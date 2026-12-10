@@ -36,6 +36,13 @@ from _knowledge_social_share_crypto import (
     validate_opaque,
     validate_positive_int,
 )
+from _knowledge_social_share_pq import (
+    BATCH_SCHEMA_PQ,
+    dispatch_unwrap_content_key,
+    dispatch_wrap_content_key,
+    select_batch_schema,
+    validate_pq_batch_wraps,
+)
 
 BATCH_KIND = "social-shared-batch"
 GRANT_KIND = "social-workspace-grant"
@@ -62,6 +69,7 @@ class BatchParameters:
     scope: WorkspaceScope
     sequence: int
     expires_at: int | None = None
+    allow_legacy_recipients: bool = False
 
 
 def _sender_fields(sender: PublicIdentity) -> dict[str, Any]:
@@ -73,14 +81,17 @@ def _sender_fields(sender: PublicIdentity) -> dict[str, Any]:
 
 
 def _validated_signed_record(
-    envelope: dict[str, Any], sender: PublicIdentity, kind: str
+    envelope: dict[str, Any],
+    sender: PublicIdentity,
+    kind: str,
+    allowed_schemas: tuple[int, ...] = (SCHEMA_VERSION,),
 ) -> dict[str, Any]:
     if set(envelope) != {"record", "signature"}:
         raise ShareError("SOCIAL_SHARE_INVALID", "sharing envelope fields are invalid", 3)
     record = envelope.get("record")
     if not isinstance(record, dict):
         raise ShareError("SOCIAL_SHARE_INVALID", "sharing record is missing", 3)
-    if record.get("schema_version") != SCHEMA_VERSION or record.get("kind") != kind:
+    if record.get("schema_version") not in allowed_schemas or record.get("kind") != kind:
         raise ShareError("SOCIAL_SHARE_INVALID", "unsupported sharing record", 3)
     expected_sender = _sender_fields(sender)
     if any(record.get(field) != value for field, value in expected_sender.items()):
@@ -164,9 +175,10 @@ def _batch_header(
     distribution_id: str,
     sender: PublicIdentity,
     payload_hash: str,
+    schema_version: int = BATCH_SCHEMA_PQ,
 ) -> dict[str, Any]:
     return {
-        "schema_version": SCHEMA_VERSION,
+        "schema_version": schema_version,
         "kind": BATCH_KIND,
         "distribution_id": distribution_id,
         "workspace_id": parameters.scope.workspace_id,
@@ -222,7 +234,7 @@ def _derive_wrap_key(
     ).derive(shared)
 
 
-def _wrap_content_key(
+def _wrap_content_key_classical(
     content_key: bytes, header: dict[str, Any], recipient: PublicIdentity
 ) -> dict[str, Any]:
     ephemeral_private = X25519PrivateKey.generate()
@@ -250,6 +262,17 @@ def _wrap_content_key(
     }
 
 
+def _wrap_content_key(
+    content_key: bytes, header: dict[str, Any], recipient: PublicIdentity
+) -> dict[str, Any]:
+    return dispatch_wrap_content_key(
+        content_key,
+        header,
+        recipient,
+        (_wrap_content_key_classical, b64e, canonical_json, ShareError),
+    )
+
+
 def create_batch_envelope(
     payload: dict[str, Any],
     sender: PrivateIdentity,
@@ -260,10 +283,15 @@ def create_batch_envelope(
     sequence = validate_positive_int(parameters.sequence, "batch_sequence")
     if parameters.expires_at is not None:
         validate_positive_int(parameters.expires_at, "expires_at")
-    parameters = BatchParameters(scope, sequence, parameters.expires_at)
+    parameters = BatchParameters(
+        scope, sequence, parameters.expires_at, parameters.allow_legacy_recipients
+    )
     unique = {(item.principal_id, item.device_id): item for item in recipients}
     if not unique or len(unique) > MAX_RECIPIENTS:
         raise ShareError("SOCIAL_SHARE_NO_RECIPIENTS", "active sharing recipient count is invalid", 5)
+    schema_version = select_batch_schema(
+        unique.values(), parameters.allow_legacy_recipients, SCHEMA_VERSION, ShareError
+    )
     distribution_id = secrets.token_hex(32)
     plaintext = canonical_json(payload)
     if len(plaintext) > MAX_BATCH_PLAINTEXT_BYTES:
@@ -273,6 +301,7 @@ def create_batch_envelope(
         distribution_id,
         sender.public,
         hashlib.sha256(plaintext).hexdigest(),
+        schema_version=schema_version,
     )
     content_key = secrets.token_bytes(KEY_BYTES)
     nonce = secrets.token_bytes(NONCE_BYTES)
@@ -300,7 +329,9 @@ def create_batch_envelope(
 def _validated_batch_record(
     envelope: dict[str, Any], sender: PublicIdentity
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    record = _validated_signed_record(envelope, sender, BATCH_KIND)
+    record = _validated_signed_record(
+        envelope, sender, BATCH_KIND, allowed_schemas=(SCHEMA_VERSION, BATCH_SCHEMA_PQ)
+    )
     _validate_workspace_record(record)
     validate_positive_int(record.get("batch_sequence"), "batch_sequence")
     validate_positive_int(record.get("created_at"), "created_at")
@@ -351,23 +382,9 @@ def validated_batch_header(
     return header
 
 
-def open_batch_envelope(
-    envelope: dict[str, Any], sender: PublicIdentity, recipient: PrivateIdentity
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    record, header = _validated_batch_record(envelope, sender)
-    matches = [
-        item
-        for item in _validated_wraps(record)
-        if item.get("recipient_principal_id") == recipient.public.principal_id
-        and item.get("recipient_device_id") == recipient.public.device_id
-    ]
-    if len(matches) != 1:
-        raise ShareError(
-            "SOCIAL_SHARE_ACCESS_DENIED",
-            "no active key grant exists for this principal and device",
-            5,
-        )
-    wrap = matches[0]
+def _unwrap_content_key_classical(
+    wrap: dict[str, Any], header: dict[str, Any], recipient: PrivateIdentity
+) -> bytes:
     if wrap.get("aead") != AEAD_NAME:
         raise ShareError("SOCIAL_SHARE_INVALID", "unsupported sharing key-wrap algorithm", 3)
     ephemeral_public = b64d(
@@ -385,13 +402,45 @@ def open_batch_envelope(
             header,
             recipient.public,
         )
-        content_key = AESGCM(wrap_key).decrypt(
+        return AESGCM(wrap_key).decrypt(
             b64d(str(wrap.get("nonce", "")), "key-wrap nonce", NONCE_BYTES),
             b64d(str(wrap.get("ciphertext", "")), "wrapped content key"),
             canonical_json(metadata),
         )
     except (InvalidTag, ValueError) as error:
         raise ShareError("SOCIAL_SHARE_DECRYPT_FAILED", "content-key unwrap failed", 4) from error
+
+
+def _unwrap_content_key(
+    wrap: dict[str, Any], header: dict[str, Any], recipient: PrivateIdentity
+) -> bytes:
+    return dispatch_unwrap_content_key(
+        wrap,
+        header,
+        recipient,
+        (_unwrap_content_key_classical, b64d, canonical_json, ShareError),
+    )
+
+
+def open_batch_envelope(
+    envelope: dict[str, Any], sender: PublicIdentity, recipient: PrivateIdentity
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    record, header = _validated_batch_record(envelope, sender)
+    wraps = _validated_wraps(record)
+    validate_pq_batch_wraps(header, wraps, ShareError)
+    matches = [
+        item
+        for item in wraps
+        if item.get("recipient_principal_id") == recipient.public.principal_id
+        and item.get("recipient_device_id") == recipient.public.device_id
+    ]
+    if len(matches) != 1:
+        raise ShareError(
+            "SOCIAL_SHARE_ACCESS_DENIED",
+            "no active key grant exists for this principal and device",
+            5,
+        )
+    content_key = _unwrap_content_key(matches[0], header, recipient)
     encrypted_payload = record.get("payload")
     if (
         len(content_key) != KEY_BYTES

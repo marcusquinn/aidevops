@@ -28,6 +28,15 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import (
     X25519PublicKey,
 )
 
+from _knowledge_social_share_pq import (
+    KEM_ALGORITHM,
+    MLKEM768_PUBLIC_BYTES,
+    MLKEM768_SEED_BYTES,
+    append_identity_kem,
+    load_device_kem,
+    parse_identity_kem,
+)
+
 SCHEMA_VERSION = 1
 IDENTITY_KIND = "social-share-identity"
 KEY_FILE = "message-device.json"
@@ -57,9 +66,11 @@ class PublicIdentity:
     device_id: str
     signing_public_key: bytes
     encryption_public_key: bytes
+    kem_algorithm: str | None = None
+    kem_public_key: bytes | None = None
 
     def descriptor(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "schema_version": SCHEMA_VERSION,
             "kind": IDENTITY_KIND,
             "principal_id": self.principal_id,
@@ -67,6 +78,7 @@ class PublicIdentity:
             "signing_public_key": b64e(self.signing_public_key),
             "encryption_public_key": b64e(self.encryption_public_key),
         }
+        return append_identity_kem(payload, self, b64e)
 
 
 @dataclass(frozen=True)
@@ -76,6 +88,7 @@ class PrivateIdentity:
     public: PublicIdentity
     signing_private_key: Ed25519PrivateKey
     encryption_private_key: X25519PrivateKey
+    kem_private_key: Any | None = None
 
 
 def b64e(data: bytes) -> str:
@@ -235,7 +248,7 @@ def _device_id(signing_public: bytes, encryption_public: bytes) -> str:
 
 
 def _public_identity(payload: dict[str, Any]) -> PublicIdentity:
-    expected = {
+    base_expected = {
         "schema_version",
         "kind",
         "principal_id",
@@ -243,8 +256,7 @@ def _public_identity(payload: dict[str, Any]) -> PublicIdentity:
         "signing_public_key",
         "encryption_public_key",
     }
-    if set(payload) != expected:
-        raise ShareError("SOCIAL_SHARE_IDENTITY_INVALID", "sharing identity fields are invalid", 3)
+    kem_algorithm, kem_public = parse_identity_kem(payload, base_expected, b64d, ShareError)
     if payload.get("schema_version") != SCHEMA_VERSION or payload.get("kind") != IDENTITY_KIND:
         raise ShareError("SOCIAL_SHARE_IDENTITY_INVALID", "unsupported sharing identity", 3)
     principal_id = validate_opaque(payload.get("principal_id"), "principal_id")
@@ -265,7 +277,14 @@ def _public_identity(payload: dict[str, Any]) -> PublicIdentity:
     device_id = str(payload.get("device_id", ""))
     if not HEX_64.fullmatch(device_id) or device_id != _device_id(signing_public, encryption_public):
         raise ShareError("SOCIAL_SHARE_IDENTITY_INVALID", "sharing device identity does not match its keys", 3)
-    return PublicIdentity(principal_id, device_id, signing_public, encryption_public)
+    return PublicIdentity(
+        principal_id,
+        device_id,
+        signing_public,
+        encryption_public,
+        kem_algorithm,
+        kem_public,
+    )
 
 
 def _sign(value: dict[str, Any], private_key: Ed25519PrivateKey) -> str:
@@ -321,8 +340,16 @@ def load_private_identity(vault_dir: Path, principal_id: str) -> PrivateIdentity
     device_id = str(key.get("device_id", ""))
     if device_id != _device_id(signing_public, encryption_public):
         raise ShareError("SOCIAL_SHARE_IDENTITY_INVALID", "Vault message device id mismatch", 3)
-    public = PublicIdentity(principal_id, device_id, signing_public, encryption_public)
-    return PrivateIdentity(public, signing_private, encryption_private)
+    kem_algorithm, kem_public, kem_private = load_device_kem(key, b64e, b64d, ShareError)
+    public = PublicIdentity(
+        principal_id,
+        device_id,
+        signing_public,
+        encryption_public,
+        kem_algorithm,
+        kem_public,
+    )
+    return PrivateIdentity(public, signing_private, encryption_private, kem_private)
 
 
 def identity_envelope(identity: PrivateIdentity) -> dict[str, Any]:

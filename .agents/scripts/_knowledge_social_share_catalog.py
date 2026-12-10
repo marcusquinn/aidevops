@@ -66,6 +66,8 @@ def _create_share_schema(connection: sqlite3.Connection) -> None:
             principal_id TEXT NOT NULL REFERENCES principals(principal_id),
             signing_public_key TEXT NOT NULL,
             encryption_public_key TEXT NOT NULL,
+            kem_algorithm TEXT,
+            kem_public_key TEXT,
             status TEXT NOT NULL CHECK(status IN ('active','revoked'))
         )""",
         """CREATE TABLE IF NOT EXISTS workspace_device_grants (
@@ -99,6 +101,14 @@ def _create_share_schema(connection: sqlite3.Connection) -> None:
     )
     for statement in statements:
         connection.execute(statement)
+    device_columns = {
+        str(row["name"])
+        for row in connection.execute("PRAGMA table_info(principal_devices)").fetchall()
+    }
+    if "kem_algorithm" not in device_columns:
+        connection.execute("ALTER TABLE principal_devices ADD COLUMN kem_algorithm TEXT")
+    if "kem_public_key" not in device_columns:
+        connection.execute("ALTER TABLE principal_devices ADD COLUMN kem_public_key TEXT")
     row = connection.execute(
         "SELECT value FROM schema_meta WHERE key='social_share_schema_version'"
     ).fetchone()
@@ -150,25 +160,47 @@ def _upsert_principal(connection: sqlite3.Connection, principal_id: str) -> None
 
 
 def _upsert_device(connection: sqlite3.Connection, identity: PublicIdentity) -> None:
+    kem_algorithm = identity.kem_algorithm if identity.kem_public_key is not None else None
+    kem_public = b64e(identity.kem_public_key) if identity.kem_public_key is not None else None
     values = (
         identity.device_id,
         identity.principal_id,
         b64e(identity.signing_public_key),
         b64e(identity.encryption_public_key),
+        kem_algorithm,
+        kem_public,
     )
     row = connection.execute(
-        "SELECT principal_id,signing_public_key,encryption_public_key,status "
+        "SELECT principal_id,signing_public_key,encryption_public_key,"
+        "kem_algorithm,kem_public_key,status "
         "FROM principal_devices WHERE device_id=?",
         (identity.device_id,),
     ).fetchone()
-    if row is not None and tuple(row)[:3] != values[1:]:
-        raise ShareError("SOCIAL_SHARE_CONFLICT", "sharing device identity conflicts with catalog", 4)
-    if row is not None and str(row["status"]) != "active":
-        raise ShareError("SOCIAL_SHARE_ACCESS_DENIED", "sharing device identity is revoked", 5)
+    if row is not None:
+        if tuple(row)[:3] != values[1:4]:
+            raise ShareError("SOCIAL_SHARE_CONFLICT", "sharing device identity conflicts with catalog", 4)
+        if str(row["status"]) != "active":
+            raise ShareError("SOCIAL_SHARE_ACCESS_DENIED", "sharing device identity is revoked", 5)
+        existing_kem_alg = row["kem_algorithm"]
+        existing_kem_pub = row["kem_public_key"]
+        if existing_kem_pub is not None:
+            if kem_public != existing_kem_pub or kem_algorithm != existing_kem_alg:
+                raise ShareError(
+                    "SOCIAL_SHARE_CONFLICT",
+                    "sharing device ML-KEM key conflicts with pinned catalog entry",
+                    4,
+                )
+        elif kem_public is not None:
+            # Allow one-way classical -> PQ upgrade for the same device identity.
+            connection.execute(
+                "UPDATE principal_devices SET kem_algorithm=?,kem_public_key=? WHERE device_id=?",
+                (kem_algorithm, kem_public, identity.device_id),
+            )
+        return
     connection.execute(
         "INSERT INTO principal_devices(device_id,principal_id,signing_public_key,"
-        "encryption_public_key,status) VALUES(?,?,?,?, 'active') "
-        "ON CONFLICT(device_id) DO NOTHING",
+        "encryption_public_key,kem_algorithm,kem_public_key,status) "
+        "VALUES(?,?,?,?,?,?,'active')",
         values,
     )
 
