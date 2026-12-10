@@ -1287,7 +1287,10 @@ _process_is_self_or_ancestor() {
 # the V2 background service while interactive sessions are mid-turn.
 _opencode_v2_busy_sessions_count() {
 	local service_pid="$1"
-	local activity_dir="${OPENCODE_DB_ACTIVITY_DIR:-${HOME}/.aidevops/.agent-workspace/work/opencode-activity}"
+	local activity_dir="${OPENCODE_DB_ACTIVITY_DIR:-${HOME}/.aidevops/.agent-workspace/state/opencode-activity}"
+	if [[ -z "${OPENCODE_DB_ACTIVITY_DIR:-}" && ! -d "$activity_dir" && -d "${HOME}/.aidevops/.agent-workspace/work/opencode-activity" ]]; then
+		activity_dir="${HOME}/.aidevops/.agent-workspace/work/opencode-activity"
+	fi
 	[[ -d "$activity_dir" ]] || {
 		printf '0\n'
 		return 0

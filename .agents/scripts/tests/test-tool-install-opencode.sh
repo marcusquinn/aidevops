@@ -59,6 +59,8 @@ extract_functions() {
 	awk '
 		/^_setup_opencode_profile_id\(\)/, /^}$/ { print; next }
 		/^_setup_opencode_profile_value\(\)/, /^}$/ { print; next }
+		/^_setup_opencode_install_package\(\)/, /^}$/ { print; next }
+		/^_setup_maybe_upgrade_opencode_v2\(\)/, /^}$/ { print; next }
 		/^_setup_opencode_timeout_cmd\(\)/, /^}$/ { print; next }
 		/^_setup_opencode_version_output\(\)/, /^}$/ { print; next }
 		/^_setup_opencode_help_output\(\)/, /^}$/ { print; next }
@@ -94,6 +96,7 @@ extract_functions() {
 		/^_setup_find_valid_opencode_alternative\(\)/, /^}$/ { print; next }
 		/^_setup_validate_opencode_binary\(\)/, /^}$/ { print; next }
 		/^_setup_opencode_force_heal\(\)/, /^}$/ { print; next }
+		/^_setup_opencode_first_time_install\(\)/, /^}$/ { print; next }
 		/^setup_opencode_cli\(\)/, /^}$/ { print; next }
 		/^setup_opencode_runtimes\(\)/, /^}$/ { print; next }
 	' "$TOOL_INSTALL" >"$SANDBOX/extract.sh"
@@ -157,6 +160,9 @@ INNER_EOF
 	export -f print_info print_success print_warning setup_prompt run_with_spinner npm_global_install 2>/dev/null || true
 	# shellcheck disable=SC1090
 	source "$SANDBOX/extract.sh"
+	export INSTALL_DIR="$REPO_ROOT"
+	# shellcheck source=../opencode-v2-runtime-upgrade-lib.sh
+	source "$REPO_ROOT/.agents/scripts/opencode-v2-runtime-upgrade-lib.sh"
 	return 0
 }
 
@@ -1138,16 +1144,176 @@ chmod +x "$v2_install_bin/npm"
 	AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_cli
 	printf 'resolved=%s\n' "$(<"$HOME/.aidevops/.opencode-v2-bin-resolved")"
 ) >"$SANDBOX/out16" 2>&1
+v2_tested_version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["profiles"]["v2"]["testedVersion"])' "$REPO_ROOT/.agents/configs/opencode-runtime-profiles.json")
 assert_eq "V2 isolated install records the stable shim" \
 	"resolved=$v2_install_home/.local/bin/opencode2" "$(tail -1 "$SANDBOX/out16")"
-assert_eq "V2 install uses npm with a private prefix" \
-	"install --no-audit --no-fund --prefix $v2_install_root @opencode/cli@latest" \
+assert_eq "V2 install uses npm with a private prefix and profile testedVersion" \
+	"install --no-audit --no-fund --prefix $v2_install_root @opencode/cli@${v2_tested_version}" \
 	"$(<"$v2_install_home/npm-install-args")"
 v2_install_exec=$(grep '^exec "' "$v2_install_home/.local/bin/opencode2")
 # The shim keeps the logical path by design (see _setup_ensure_opencode_stable_shim);
 # on macOS mktemp returns /var/..., whose physical form is /private/var/...
 assert_eq "V2 stable shim targets the private package binary" \
 	"exec \"$v2_install_root/node_modules/.bin/opencode2\" \"\$@\"" "$v2_install_exec"
+
+echo "Test 17: stale isolated V2 runtime upgrades to testedVersion with DB backup and service stop/start"
+v2_up_home="$SANDBOX/v2-upgrade-home"
+v2_up_bin="$SANDBOX/v2-upgrade-bin"
+v2_up_root="$v2_up_home/.aidevops/runtimes/opencode-v2/runtime"
+v2_up_state="$v2_up_home/.aidevops/runtimes/opencode-v2/state/opencode"
+v2_up_data="$v2_up_home/.aidevops/runtimes/opencode-v2/data/opencode"
+mkdir -p "$v2_up_home/.local/bin" "$v2_up_bin" "$v2_up_root/node_modules/.bin" "$v2_up_state" "$v2_up_data"
+printf '2.0.3\n' >"$v2_up_home/v2-current-version"
+cat >"$v2_up_root/node_modules/.bin/opencode2" <<'SHIM'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "service" ]]; then
+	printf '%s\n' "$*" >>"$HOME/service-calls"
+	exit 0
+fi
+if [[ "${1:-}" == "--version" ]]; then
+	printf 'opencode v%s\n' "$(<"$HOME/v2-current-version")"
+	exit 0
+fi
+[[ "${1:-}" == "--help" ]] && printf 'OpenCode command line interface\nrun  Run OpenCode with a message\n'
+exit 0
+SHIM
+chmod +x "$v2_up_root/node_modules/.bin/opencode2"
+cat >"$v2_up_home/.local/bin/opencode2" <<EOF
+#!/usr/bin/env bash
+# aidevops-opencode-shim
+exec "$v2_up_root/node_modules/.bin/opencode2" "\$@"
+EOF
+chmod +x "$v2_up_home/.local/bin/opencode2"
+# Create a real SQLite DB if sqlite3 is available, else a non-empty placeholder with a stub sqlite3.
+if command -v sqlite3 >/dev/null 2>&1; then
+	sqlite3 "$v2_up_data/opencode.db" "CREATE TABLE t(id INTEGER); INSERT INTO t VALUES(1);"
+else
+	printf 'sqlite-placeholder\n' >"$v2_up_data/opencode.db"
+	cat >"$v2_up_bin/sqlite3" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${2:-}" =~ \.backup\ \'([^\']+)\' ]]; then
+	cp "$1" "${BASH_REMATCH[1]}"
+	exit 0
+fi
+exit 1
+EOF
+	chmod +x "$v2_up_bin/sqlite3"
+fi
+# Stub lsof: no connected clients and no non-service DB holders.
+cat >"$v2_up_bin/lsof" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+chmod +x "$v2_up_bin/lsof"
+# Stub npm: writes args and advances the simulated V2 version to the requested version.
+cat >"$v2_up_bin/npm" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$HOME/npm-upgrade-calls"
+for arg in "$@"; do
+	if [[ "$arg" == @opencode/cli@* ]]; then
+		printf '%s\n' "${arg#@opencode/cli@}" >"$HOME/v2-current-version"
+	fi
+done
+exit 0
+EOF
+chmod +x "$v2_up_bin/npm"
+# Start a dummy idle sleep process to represent the running V2 background service.
+sleep 30 &
+v2_dummy_svc_pid=$!
+printf '{"pid":%s,"url":"http://127.0.0.1:49991"}\n' "$v2_dummy_svc_pid" >"$v2_up_state/service.json"
+(
+	source_extracted
+	export HOME="$v2_up_home"
+	jq_dir=$(dirname "$(command -v jq 2>/dev/null || printf '/usr/bin/true')")
+	sqlite_dir=$(dirname "$(command -v sqlite3 2>/dev/null || printf '/usr/bin/true')")
+	PATH="$v2_up_home/.local/bin:$v2_up_bin:$jq_dir:$sqlite_dir:/usr/bin:/bin"
+	export PATH
+	export OPENCODE_V2_UPGRADE_LSOF_CMD="$v2_up_bin/lsof"
+	AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_cli
+) >"$SANDBOX/out17" 2>&1
+kill "$v2_dummy_svc_pid" 2>/dev/null || true
+wait "$v2_dummy_svc_pid" 2>/dev/null || true
+assert_eq "stale V2 runtime runs pinned npm upgrade" \
+	"install --no-audit --no-fund --prefix $v2_up_root @opencode/cli@${v2_tested_version}" \
+	"$(<"$v2_up_home/npm-upgrade-calls")"
+assert_eq "stale V2 upgrade stops then restarts running service" \
+	$'service stop\nservice start' "$(<"$v2_up_home/service-calls")"
+v2_backup_count=$(find "$v2_up_data/backups" -name "opencode.db.pre-2.0.3-to-${v2_tested_version}-*.bak" -size +0c 2>/dev/null | wc -l | tr -d ' ')
+assert_eq "minor-version V2 upgrade creates non-empty sqlite backup" "1" "$v2_backup_count"
+assert_eq "V2 binary reports testedVersion after upgrade" "$v2_tested_version" "$(<"$v2_up_home/v2-current-version")"
+
+# Already at testedVersion -> no reinstall.
+rm -f "$v2_up_home/npm-upgrade-calls" "$v2_up_home/service-calls"
+(
+	source_extracted
+	export HOME="$v2_up_home"
+	export PATH="$v2_up_home/.local/bin:$v2_up_bin:/usr/bin:/bin"
+	export OPENCODE_V2_UPGRADE_LSOF_CMD="$v2_up_bin/lsof"
+	AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_cli
+) >"$SANDBOX/out17b" 2>&1
+assert_eq "current V2 runtime triggers no npm install" "absent" "$([[ -f "$v2_up_home/npm-upgrade-calls" ]] && printf 'present' || printf 'absent')"
+
+# Newer than testedVersion -> no downgrade/reinstall.
+printf '2.99.0\n' >"$v2_up_home/v2-current-version"
+(
+	source_extracted
+	export HOME="$v2_up_home"
+	export PATH="$v2_up_home/.local/bin:$v2_up_bin:/usr/bin:/bin"
+	export OPENCODE_V2_UPGRADE_LSOF_CMD="$v2_up_bin/lsof"
+	AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_cli
+) >"$SANDBOX/out17c" 2>&1
+assert_eq "newer V2 runtime triggers no downgrade" "absent" "$([[ -f "$v2_up_home/npm-upgrade-calls" ]] && printf 'present' || printf 'absent')"
+
+echo "Test 18: V2 runtime upgrade defers when DB holder, busy session, or connected client is active"
+printf '2.0.3\n' >"$v2_up_home/v2-current-version"
+# Case 18a: live non-service DB holder defers upgrade.
+cat >"$v2_up_bin/lsof-holder" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "-t" ]]; then
+	printf '987654\n'
+	exit 0
+fi
+exit 1
+EOF
+chmod +x "$v2_up_bin/lsof-holder"
+rm -f "$v2_up_home/npm-upgrade-calls" "$v2_up_home/service-calls" "$v2_up_state/service.json"
+(
+	source_extracted
+	export HOME="$v2_up_home"
+	export PATH="$v2_up_home/.local/bin:$v2_up_bin:/usr/bin:/bin"
+	export OPENCODE_V2_UPGRADE_LSOF_CMD="$v2_up_bin/lsof-holder"
+	AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_cli
+) >"$SANDBOX/out18a" 2>&1
+assert_eq "external DB holder defers V2 upgrade without npm install" "absent" "$([[ -f "$v2_up_home/npm-upgrade-calls" ]] && printf 'present' || printf 'absent')"
+assert_eq "external DB holder logs deferral warning" "1" "$(grep -c 'non-service holder' "$SANDBOX/out18a" || true)"
+
+# Case 18b: connected client on V2 service port defers upgrade without stopping service.
+sleep 30 &
+v2_busy_svc_pid=$!
+printf '{"pid":%s,"url":"http://127.0.0.1:49992"}\n' "$v2_busy_svc_pid" >"$v2_up_state/service.json"
+cat >"$v2_up_bin/lsof-client" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "-nP" ]]; then
+	printf 'p55555\n'
+	exit 0
+fi
+exit 1
+EOF
+chmod +x "$v2_up_bin/lsof-client"
+(
+	source_extracted
+	export HOME="$v2_up_home"
+	jq_dir=$(dirname "$(command -v jq 2>/dev/null || printf '/usr/bin/true')")
+	PATH="$v2_up_home/.local/bin:$v2_up_bin:$jq_dir:/usr/bin:/bin"
+	export PATH
+	export OPENCODE_V2_UPGRADE_LSOF_CMD="$v2_up_bin/lsof-client"
+	AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_cli
+) >"$SANDBOX/out18b" 2>&1
+kill "$v2_busy_svc_pid" 2>/dev/null || true
+wait "$v2_busy_svc_pid" 2>/dev/null || true
+assert_eq "connected client defers V2 upgrade without npm install" "absent" "$([[ -f "$v2_up_home/npm-upgrade-calls" ]] && printf 'present' || printf 'absent')"
+assert_eq "connected client does not stop V2 service" "absent" "$([[ -f "$v2_up_home/service-calls" ]] && printf 'present' || printf 'absent')"
+assert_eq "connected client logs deferral warning" "1" "$(grep -c 'connected client' "$SANDBOX/out18b" || true)"
 
 echo ""
 echo "===== Results: $PASS passed, $FAIL failed ====="

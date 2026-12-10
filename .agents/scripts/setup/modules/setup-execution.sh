@@ -10,6 +10,7 @@ _SETUP_EXECUTION_LOADED=1
 _setup_ai_session_reset_plan() {
 	_SETUP_AI_SESSION_NEEDS_AGENTS=0
 	_SETUP_AI_SESSION_NEEDS_CLI=0
+	_SETUP_AI_SESSION_NEEDS_OPENCODE=0
 	_SETUP_AI_SESSION_NEEDS_HOOKS=0
 	_SETUP_AI_SESSION_NEEDS_REPO_VERIFY=0
 	_SETUP_AI_SESSION_NEEDS_PULSE=0
@@ -62,6 +63,10 @@ _setup_ai_session_plan_file() {
 		;;
 	aidevops.sh)
 		_SETUP_AI_SESSION_NEEDS_CLI=1
+		;;
+	.agents/configs/opencode-runtime-profiles.json)
+		# GH#42483: pin bumps must reconcile the isolated OpenCode V2 runtime.
+		_SETUP_AI_SESSION_NEEDS_OPENCODE=1
 		;;
 	.agents/hooks/*)
 		_SETUP_AI_SESSION_NEEDS_HOOKS=1
@@ -280,6 +285,9 @@ _setup_run_ai_session_incremental() {
 	fi
 	if [[ "$_SETUP_AI_SESSION_NEEDS_CLI" -eq 1 ]]; then
 		_time_step "install_aidevops_cli" install_aidevops_cli || return $?
+	fi
+	if [[ "$_SETUP_AI_SESSION_NEEDS_OPENCODE" -eq 1 ]]; then
+		_time_step "$SETUP_STAGE_OPENCODE" setup_opencode_runtimes || print_warning "OpenCode runtime reconciliation encountered issues"
 	fi
 	if [[ "$_SETUP_AI_SESSION_NEEDS_HOOKS" -eq 1 ]]; then
 		_time_step "$SETUP_STAGE_HOOKS" setup_safety_hooks || return $?
