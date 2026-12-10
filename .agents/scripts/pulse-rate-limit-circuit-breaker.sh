@@ -42,6 +42,9 @@
 #   Sourced by pulse-dispatch-engine.sh. The `is_graphql_budget_sufficient`
 #   function is called at the top of `_dispatch_compute_capacity` and at the start
 #   of `apply_dispatch_max` — one cheap check that gates all dispatch.
+#   Exit 1 is a GraphQL-floor trip; exit 3 is a REST-core progress refusal with
+#   no GraphQL floor trip (GH#42446). Callers must treat both as "stop" and
+#   label them separately.
 #
 # Counter:
 #   `pulse_dispatch_circuit_broken` in ~/.aidevops/logs/pulse-stats.json
@@ -699,13 +702,14 @@ _cb_allow_dispatch_with_rest_fallback() {
 # Args:
 #   $1 - diagnostic reason the GraphQL projection is unusable.
 #
-# Returns: 1 when REST blocks dispatch; 2 when REST authorizes GraphQL fail-open.
+# Returns: 3 when REST-core blocks dispatch (not a GraphQL floor trip,
+# GH#42446); 2 when REST authorizes GraphQL fail-open.
 #######################################
 _cb_graphql_projection_unavailable() {
 	local reason="$1"
 	echo "${_CB_RL_LOG_PREFIX} WARNING: ${reason}; checking the independent REST-core progress gate before GraphQL fail-open" >>"$LOGFILE"
 	if ! _cb_rest_core_progress_allows_dispatch; then
-		return 1
+		return 3
 	fi
 
 	echo "${_CB_RL_LOG_PREFIX} WARNING: GraphQL projection unavailable but authoritative REST-core evidence permits progress — proceeding with dispatch (fail-open)" >>"$LOGFILE"
@@ -717,9 +721,12 @@ _cb_graphql_projection_unavailable() {
 # Falls back to REST-backed dispatch when GraphQL is exhausted but REST core has
 # enough headroom for issue/comment/label operations.
 #
-# Returns: 0 when dispatch may proceed, 1 when a known floor or unknown REST
-# observation should defer, 2 when GraphQL is unavailable after REST authorizes
-# fail-open dispatch.
+# Returns: 0 when dispatch may proceed, 1 when the GraphQL floor tripped with no
+# usable REST fallback, 2 when GraphQL is unavailable after REST authorizes
+# fail-open dispatch, 3 when the GraphQL floor passed (or was disabled or
+# unmeasurable) but the independent REST-core progress gate refused (known
+# floor or unknown REST evidence). Callers stop on 1 and 3 but must label 3 as
+# REST-core, not GraphQL (GH#42446).
 #######################################
 is_graphql_budget_sufficient() {
 	# Emergency bypass.
@@ -734,8 +741,8 @@ is_graphql_budget_sufficient() {
 	# gate still protects its hard floor and remains fail-closed on unknown quota
 	# evidence; AIDEVOPS_SKIP_PULSE_CIRCUIT_BREAKER=1 bypasses both explicitly.
 	if awk -v t="$threshold" 'BEGIN { exit (t + 0 == 0) ? 0 : 1 }' 2>/dev/null; then
-		_cb_rest_core_progress_allows_dispatch
-		return $?
+		_cb_rest_core_progress_allows_dispatch || return 3
+		return 0
 	fi
 
 	# Query rate limit (free endpoint, short-TTL cached).
@@ -794,8 +801,9 @@ is_graphql_budget_sufficient() {
 		rm -f "$_CIRCUIT_BREAKER_STATE_FILE" 2>/dev/null || true
 	fi
 
-	_cb_rest_core_progress_allows_dispatch
-	return $?
+	# GH#42446: the GraphQL floor passed; a refusal here is REST-core only.
+	_cb_rest_core_progress_allows_dispatch || return 3
+	return 0
 }
 
 #######################################
@@ -1097,7 +1105,7 @@ _main() {
 		echo "pulse-rate-limit-circuit-breaker.sh — Pulse GraphQL breaker + REST priority budget + Actions queue saturation"
 		echo ""
 		echo "Usage:"
-		echo "  pulse-rate-limit-circuit-breaker.sh check                          # exit 0=OK, 1=blocked, 2=GraphQL unavailable after REST allows"
+		echo "  pulse-rate-limit-circuit-breaker.sh check                          # exit 0=OK, 1=GraphQL blocked, 2=GraphQL unavailable after REST allows, 3=REST-core blocked"
 		echo "  pulse-rate-limit-circuit-breaker.sh rest-core-allows PRIORITY [CTX] # exit 0=start, 1=threshold defer, 2=unknown evidence"
 		echo "  pulse-rate-limit-circuit-breaker.sh check-actions-queue OWNER/REPO # KEY=VALUE: queued/in_progress/ratio/saturated"
 		echo "  pulse-rate-limit-circuit-breaker.sh status [--cached]              # human-readable status line"
