@@ -46,13 +46,15 @@ headless_ssh_agent_ensure "${SCRIPT_DIR}/signing-setup.sh" || true
 readonly DEFAULT_HEADLESS_MODELS="anthropic/claude-sonnet-5-5"
 readonly STATE_DIR="${AIDEVOPS_HEADLESS_RUNTIME_DIR:-${HOME}/.aidevops/.agent-workspace/headless-runtime}"
 readonly STATE_DB="${STATE_DIR}/state.db"
-# Shared OpenCode V2 readiness fallback and exit-86 prelaunch guard helpers (GH#42428).
+# Shared OpenCode V2 readiness fallback and exit-86 prelaunch guard helpers (GH#42428, GH#42495).
 # shellcheck source=./headless-runtime-profile.sh
 source "${SCRIPT_DIR}/headless-runtime-profile.sh"
 _headless_resolve_effective_opencode_profile
-_opencode_profile_binary=$(aidevops_opencode_profile_value binary "${_HEADLESS_EFFECTIVE_OPENCODE_PROFILE:-v1}" 2>/dev/null || printf 'opencode')
-readonly OPENCODE_BIN_DEFAULT="${OPENCODE_BIN:-$_opencode_profile_binary}"
-unset _opencode_profile_binary
+_headless_resolve_profile_opencode_bin "${_HEADLESS_EFFECTIVE_OPENCODE_PROFILE:-v1}" "${OPENCODE_BIN:-}" "name"
+readonly OPENCODE_BIN_DEFAULT="$_HEADLESS_RESOLVED_OPENCODE_BIN"
+if [[ "${_HEADLESS_OPENCODE_BIN_MISMATCHED:-0}" == "1" ]]; then
+	export OPENCODE_BIN="$OPENCODE_BIN_DEFAULT"
+fi
 # Linux headless dispatch may bind this to an aidevops-managed exact-version
 # runtime without mutating the general/interactive OpenCode installation.
 HEADLESS_OPENCODE_BIN="$OPENCODE_BIN_DEFAULT"

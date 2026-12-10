@@ -160,6 +160,7 @@ _resolve_canary_opencode_binary() {
 	if alt_bin=$(_find_alternative_opencode_binary); then
 		print_warning "Canary: headless OpenCode binary='${_CANARY_EFFECTIVE_OPENCODE_BIN}' is invalid (version='${wrong_version}', rc=${validate_rc}) — falling back to '${alt_bin}' (t2887)"
 		_CANARY_EFFECTIVE_OPENCODE_BIN="$alt_bin"
+		HEADLESS_OPENCODE_BIN="$alt_bin"
 		export OPENCODE_BIN="$alt_bin"
 		return 0
 	fi

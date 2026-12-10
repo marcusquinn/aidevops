@@ -202,6 +202,10 @@ _prepare_cmd_run_dispatch() {
 		_hrff_write_external_outcome "$session_key" "opencode_version_pin_failed" "0" "$_HRFF_RETRY_CLASS_INFRASTRUCTURE" || true
 		return 1
 	fi
+	if [[ "${headless_runtime:-opencode}" == "opencode" ]] &&
+		declare -F _headless_heal_opencode_binary_for_profile >/dev/null 2>&1; then
+		_headless_heal_opencode_binary_for_profile || true
+	fi
 	print_info "[lifecycle] pre_canary session=$session_key model=$selected_model pid=$$"
 	if ! _run_role_safe_canary "$role" "$selected_model"; then
 		print_warning "Canary failed — aborting dispatch for session $session_key (no claim posted)"

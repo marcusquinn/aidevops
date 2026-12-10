@@ -375,6 +375,120 @@ else
 	_fail "0-byte V2 shared DB check mismatch: '$v2_zero_check'"
 fi
 
+# 12. GH#42495: Inherited V2 OPENCODE_BIN is rejected when implicit V2 falls back
+#     to V1 (both in pulse-wrapper-config.sh and headless-runtime-helper.sh).
+STUB_BIN_DIR="${SANDBOX}/stub-bins"
+mkdir -p "$STUB_BIN_DIR"
+printf '#!/usr/bin/env bash\nprintf "1.19.6\\n"\n' >"${STUB_BIN_DIR}/opencode"
+printf '#!/usr/bin/env bash\nprintf "opencode v2.4.6\\n"\n' >"${STUB_BIN_DIR}/opencode2"
+chmod +x "${STUB_BIN_DIR}/opencode" "${STUB_BIN_DIR}/opencode2"
+
+v1_reject_v2_bin=$(env -u AIDEVOPS_OPENCODE_PROFILE -u ANTHROPIC_API_KEY -u OPENAI_API_KEY \
+	-u OPENROUTER_API_KEY -u GEMINI_API_KEY -u GOOGLE_GENERATIVE_AI_API_KEY -u XAI_API_KEY -u DEEPSEEK_API_KEY \
+	HOME="${SANDBOX}/fake-home" PATH="${STUB_BIN_DIR}:${PATH}" \
+	OPENCODE_BIN="${STUB_BIN_DIR}/opencode2" \
+	AIDEVOPS_AGENTS_DIR="${SCRIPTS_DIR}/.." \
+	AIDEVOPS_OPENCODE_V2_ROOT="${SANDBOX}/v2-unconfigured" \
+	AIDEVOPS_OPENCODE_V2_DATA_HOME="" AIDEVOPS_OPENCODE_V2_CONFIG="" \
+	AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE="" bash -c '
+	set -euo pipefail
+	source "'"${SCRIPTS_DIR}"'/headless-runtime-helper.sh" >/dev/null
+	printf "%s|%s|%s\n" "$OPENCODE_BIN_DEFAULT" "$HEADLESS_OPENCODE_BIN" "${OPENCODE_BIN:-}"
+' 2>/dev/null)
+if [[ "$v1_reject_v2_bin" == "opencode|opencode|opencode" ]]; then
+	_pass "headless-runtime rejects inherited opencode2 when unconfigured V2 falls back to V1"
+else
+	_fail "headless-runtime V1 fallback did not reject opencode2: '$v1_reject_v2_bin'"
+fi
+
+pulse_reject_v2_bin=$(env -u AIDEVOPS_OPENCODE_PROFILE -u ANTHROPIC_API_KEY -u OPENAI_API_KEY \
+	-u OPENROUTER_API_KEY -u GEMINI_API_KEY -u GOOGLE_GENERATIVE_AI_API_KEY -u XAI_API_KEY -u DEEPSEEK_API_KEY \
+	HOME="${SANDBOX}/fake-home" PATH="${STUB_BIN_DIR}:${PATH}" \
+	OPENCODE_BIN="${STUB_BIN_DIR}/opencode2" \
+	AIDEVOPS_AGENTS_DIR="${SCRIPTS_DIR}/.." \
+	AIDEVOPS_OPENCODE_V2_ROOT="${SANDBOX}/v2-unconfigured" \
+	AIDEVOPS_OPENCODE_V2_DATA_HOME="" AIDEVOPS_OPENCODE_V2_CONFIG="" \
+	AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE="" bash -c '
+	set -euo pipefail
+	SCRIPT_DIR="'"${SCRIPTS_DIR}"'"
+	source "'"${SCRIPTS_DIR}"'/shared-constants.sh"
+	source "'"${SCRIPTS_DIR}"'/worker-lifecycle-common.sh"
+	config_get() { printf "%s\n" "$2"; }
+	source "'"${SCRIPTS_DIR}"'/pulse-wrapper-config.sh"
+	printf "%s\n" "$OPENCODE_BIN"
+' 2>/dev/null)
+if [[ "$pulse_reject_v2_bin" == "${STUB_BIN_DIR}/opencode" ]]; then
+	_pass "pulse-wrapper-config resolves V1 opencode and rejects mismatched opencode2 on V2 fallback"
+else
+	_fail "pulse-wrapper-config V1 fallback mismatch: '$pulse_reject_v2_bin'"
+fi
+
+# 13. GH#42495: Reverse split-brain — configured V2 rejects inherited V1 OPENCODE_BIN.
+v2_reject_v1_bin=$(HOME="${SANDBOX}/fake-home" PATH="${STUB_BIN_DIR}:${PATH}" \
+	OPENCODE_BIN="${STUB_BIN_DIR}/opencode" \
+	AIDEVOPS_OPENCODE_PROFILE=v2 AIDEVOPS_AGENTS_DIR="${SCRIPTS_DIR}/.." \
+	AIDEVOPS_OPENCODE_V2_ROOT="$v2_fresh_db_dir" bash -c '
+	set -euo pipefail
+	source "'"${SCRIPTS_DIR}"'/headless-runtime-helper.sh" >/dev/null
+	printf "%s|%s|%s\n" "$OPENCODE_BIN_DEFAULT" "$HEADLESS_OPENCODE_BIN" "${OPENCODE_BIN:-}"
+' 2>/dev/null)
+if [[ "$v2_reject_v1_bin" == "opencode2|opencode2|opencode2" ]]; then
+	_pass "headless-runtime rejects inherited V1 opencode under V2 profile"
+else
+	_fail "headless-runtime V2 profile did not reject V1 opencode: '$v2_reject_v1_bin'"
+fi
+
+# 14. GH#42495: _invoke_opencode_validate_context fails closed with exit 86
+#     runtime_binary_profile_mismatch and clears canary-last-pass if a wrong
+#     binary still reaches invocation.
+mismatch_state_dir="${SANDBOX}/mismatch-state"
+mkdir -p "$mismatch_state_dir"
+printf '%s\n' "$(date +%s)" >"${mismatch_state_dir}/canary-last-pass"
+mismatch_guard_check=$(HOME="${SANDBOX}/fake-home" PATH="${STUB_BIN_DIR}:${PATH}" \
+	AIDEVOPS_HEADLESS_RUNTIME_DIR="$mismatch_state_dir" \
+	AIDEVOPS_OPENCODE_PROFILE=v1 AIDEVOPS_AGENTS_DIR="${SCRIPTS_DIR}/.." bash -c '
+	set -euo pipefail
+	source "'"${SCRIPTS_DIR}"'/headless-runtime-helper.sh" >/dev/null
+	output_file="'"${SANDBOX}"'/mismatch.out"
+	exit_code_file="'"${SANDBOX}"'/mismatch.exit"
+	: >"$output_file"
+	_invoke_work_dir="'"${SANDBOX}"'"
+	runtime_role="worker"
+	private_workload=0
+	public_triage=0
+	cmd=("'"${STUB_BIN_DIR}"'/opencode2" run "hi")
+	rc=0
+	_invoke_opencode_validate_context 2>/dev/null || rc=$?
+	code=$(<"$exit_code_file")
+	guard=$(<"${exit_code_file}.prelaunch_guard")
+	classified=$(classify_failure_reason "$output_file" "$code")
+	canary_exists="yes"
+	[[ -f "'"${mismatch_state_dir}"'/canary-last-pass" ]] || canary_exists="no"
+	printf "%s|%s|%s|%s|%s\n" "$rc" "$code" "$guard" "$classified" "$canary_exists"
+')
+if [[ "$mismatch_guard_check" == "1|86|runtime_binary_profile_mismatch|runtime_binary_profile_mismatch|no" ]]; then
+	_pass "_invoke_opencode_validate_context fails closed on binary-profile mismatch and clears canary-last-pass"
+else
+	_fail "binary-profile mismatch guard check failed: '$mismatch_guard_check'"
+fi
+
+# 15. GH#42495: _headless_heal_opencode_binary_for_profile heals a mismatched
+#     HEADLESS_OPENCODE_BIN through _find_alternative_opencode_binary.
+heal_check=$(HOME="${SANDBOX}/fake-home" PATH="${STUB_BIN_DIR}:${PATH}" \
+	AIDEVOPS_OPENCODE_PROFILE=v1 AIDEVOPS_AGENTS_DIR="${SCRIPTS_DIR}/.." bash -c '
+	set -euo pipefail
+	source "'"${SCRIPTS_DIR}"'/headless-runtime-helper.sh" >/dev/null
+	HEADLESS_OPENCODE_BIN="'"${STUB_BIN_DIR}"'/opencode2"
+	_find_alternative_opencode_binary() { printf "%s\n" "'"${STUB_BIN_DIR}"'/opencode"; return 0; }
+	_headless_heal_opencode_binary_for_profile 2>/dev/null
+	printf "%s|%s\n" "$HEADLESS_OPENCODE_BIN" "${OPENCODE_BIN:-}"
+')
+if [[ "$heal_check" == "${STUB_BIN_DIR}/opencode|${STUB_BIN_DIR}/opencode" ]]; then
+	_pass "_headless_heal_opencode_binary_for_profile heals mismatched HEADLESS_OPENCODE_BIN"
+else
+	_fail "binary self-heal check mismatch: '$heal_check'"
+fi
+
 printf '\nV2 headless lifecycle tests: %d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]] || exit 1
 exit 0

@@ -61,6 +61,7 @@ unset _HRFF_SCRIPT_DIR
 # authoritative regardless of reason value.
 readonly _HRFF_FALLBACK_EXIT="process_exit"
 readonly _HRFF_PRELAUNCH_NOT_INVOKED="worker_runtime_not_invoked"
+readonly _HRFF_RUNTIME_CLI_FLAG_ERROR="runtime_cli_flag_error"
 readonly _HRFF_DEFERRED_CLEANUP_MARKER=".agents/.full-loop-cleanup-deferred"
 readonly _HRFF_DEFERRED_CLEANUP_EXCLUDE_PATHSPEC=":(exclude)${_HRFF_DEFERRED_CLEANUP_MARKER}"
 readonly _HRFF_RETRY_CLASS_INFRASTRUCTURE="retryable_infrastructure"
@@ -984,11 +985,15 @@ _hrff_attempt_log_field() {
 _hrff_not_launched_cause_field() {
 	local reason="$1"
 	local cause="${_WORKER_PRELAUNCH_FAILURE_REASON:-}"
+	if [[ -z "$cause" && "${_run_runtime_error_type:-}" == "$_HRFF_RUNTIME_CLI_FLAG_ERROR" ]]; then
+		cause="$_HRFF_RUNTIME_CLI_FLAG_ERROR"
+	fi
 	[[ "$reason" == "${_HRW_REASON_NOT_LAUNCHED:-worker_not_launched}" ]] || return 0
 	local in_set=0
 	case "$cause" in
 	model_unavailable | model_selection_failed | project_node_environment_failure | \
-		runtime_profile_unconfigured | v2_launch_dir_unavailable | private_* | auth_isolation_* | \
+		runtime_profile_unconfigured | runtime_binary_profile_mismatch | runtime_cli_flag_error | \
+		v2_launch_dir_unavailable | private_* | auth_isolation_* | \
 		public_triage_* | model_replay_* | ephemeral_cleanup_failed | worker_*)
 		in_set=1
 		;;
@@ -1186,7 +1191,7 @@ _hrff_retry_class_for_reason() {
 		startup_no_model_activity | service_interruption_exhausted | worker_runtime_not_invoked | worker_not_launched | \
 		worker_sensitive_temp_preflight_failed | worker_ownership_lost | worker_ownership_unknown | worker_ledger_ready_failed | \
 		worker_claim_ready_transition_failed | worker_claim_ready_deferred | signal_terminated_continue | watchdog_stall_killed | \
-		admission_contention)
+		admission_contention | runtime_cli_flag_error)
 		printf '%s\n' "$_HRFF_RETRY_CLASS_INFRASTRUCTURE"
 		;;
 	permission_required | awaiting_maintainer_permission | worker_signing_unavailable)
@@ -1435,13 +1440,26 @@ _hrff_prelaunch_guard_evidenced() {
 		return $?
 	fi
 	case "$guard_cause" in
-	runtime_profile_unconfigured | worker_db_schema_init_failed | v2_launch_dir_unavailable | \
+	runtime_profile_unconfigured | runtime_binary_profile_mismatch | worker_db_schema_init_failed | v2_launch_dir_unavailable | \
 		private_output_filter_unavailable | private_output_filter_failed | private_sandbox_unavailable | \
 		auth_isolation_storage_failed | auth_isolation_cleanup_failed)
 		return 0
 		;;
 	esac
 	return 1
+}
+
+# GH#42495: positive evidence that the runtime rejected its CLI flags with
+# zero session activity (for example V1/V2 binary-profile skew or upstream CLI
+# flag removal). Recording it under runner-health trips the local breaker at 3
+# and clears any stale canary pass instead of looping claim/release.
+_hrff_runtime_cli_error_evidenced() {
+	[[ "${_WORKER_RUNTIME_LAUNCH_STARTED:-0}" == "1" ]] || return 1
+	[[ "${_run_runtime_error_type:-}" == "$_HRFF_RUNTIME_CLI_FLAG_ERROR" ]] || return 1
+	[[ "${_run_exit_code:-}" =~ ^[1-9][0-9]*$ ]] || return 1
+	[[ "${_run_activity_detected:-0}" == "0" ]] || return 1
+	[[ "${_HRW_PRIOR_ATTEMPT_ACTIVITY:-0}" != "1" ]] || return 1
+	return 0
 }
 
 #######################################
@@ -1472,6 +1490,9 @@ _hrff_record_runner_health_failure() {
 			reason="worker_runtime_missing"
 		elif _hrff_prelaunch_guard_evidenced; then
 			reason="worker_prelaunch_guard"
+		elif _hrff_runtime_cli_error_evidenced; then
+			rm -f "${STATE_DIR:-${HOME}/.aidevops/.agent-workspace/headless-runtime}/canary-last-pass" 2>/dev/null || true
+			reason="worker_runtime_cli_error"
 		else
 			return 0
 		fi

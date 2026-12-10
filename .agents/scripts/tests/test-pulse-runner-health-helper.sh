@@ -267,18 +267,18 @@ else
 fi
 _teardown_sandbox
 
-# --- Test 11: all 7 documented zero-attempt signals are recognised ---
+# --- Test 11: all 8 documented zero-attempt signals are recognised ---
 _setup_sandbox
 local_total=0
-for sig in no_worker_process no_branch_created low_token_usage watchdog_killed_no_commit worker_signing_unavailable worker_runtime_missing worker_prelaunch_guard; do
+for sig in no_worker_process no_branch_created low_token_usage watchdog_killed_no_commit worker_signing_unavailable worker_runtime_missing worker_prelaunch_guard worker_runtime_cli_error; do
 	_h record-outcome "$sig" "owner/repo#$local_total" >/dev/null 2>&1
 	local_total=$((local_total + 1))
 done
 counter=$(jq -r '.consecutive_zero_attempts' "$RUNNER_HEALTH_STATE_FILE" 2>/dev/null || echo "x")
-if [[ "$counter" == "7" ]]; then
-	print_result "all 7 zero-attempt signals increment counter" "PASS"
+if [[ "$counter" == "8" ]]; then
+	print_result "all 8 zero-attempt signals increment counter" "PASS"
 else
-	print_result "all 7 zero-attempt signals increment counter" "FAIL" "got: $counter"
+	print_result "all 8 zero-attempt signals increment counter" "FAIL" "got: $counter"
 fi
 _teardown_sandbox
 
@@ -414,6 +414,27 @@ if [[ "$second_rc" -eq 1 && "$third_rc" -eq 0 && "$entries" -eq 3 &&
 	print_result "two prelaunch-guard outcomes stay closed; the third trips the breaker" "PASS"
 else
 	print_result "two prelaunch-guard outcomes stay closed; the third trips the breaker" "FAIL" \
+		"second_rc=$second_rc third_rc=$third_rc entries=$entries reason=$reason"
+fi
+_teardown_sandbox
+
+# --- Test 14e: runtime CLI flag rejection trips at dedicated threshold of 3 (GH#42495) ---
+_setup_sandbox
+export RUNNER_HEALTH_FAILURE_THRESHOLD=10
+_h record-outcome worker_runtime_cli_error owner/repo#1 >/dev/null 2>&1
+_h record-outcome worker_runtime_cli_error owner/repo#2 >/dev/null 2>&1
+second_rc=0
+_h is-paused || second_rc=$?
+_h record-outcome worker_runtime_cli_error owner/repo#3 >/dev/null 2>&1
+third_rc=0
+_h is-paused || third_rc=$?
+reason=$(jq -r '.circuit_breaker.reason' "$RUNNER_HEALTH_STATE_FILE" 2>/dev/null || echo "x")
+entries=$(jq '[.last_outcomes[] | select(.signal == "worker_runtime_cli_error" and .zero_attempt)] | length' "$RUNNER_HEALTH_STATE_FILE")
+if [[ "$second_rc" -eq 1 && "$third_rc" -eq 0 && "$entries" -eq 3 &&
+	"$reason" == *"signal=worker_runtime_cli_error consecutive_zero_attempts=3"* ]]; then
+	print_result "two runtime CLI error outcomes stay closed; the third trips the breaker" "PASS"
+else
+	print_result "two runtime CLI error outcomes stay closed; the third trips the breaker" "FAIL" \
 		"second_rc=$second_rc third_rc=$third_rc entries=$entries reason=$reason"
 fi
 _teardown_sandbox

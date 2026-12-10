@@ -26,6 +26,9 @@ _HEADLESS_V2_NOT_READY_REASON=""
 _HEADLESS_V2_FALLBACK_REASON=""
 _HEADLESS_EFFECTIVE_OPENCODE_PROFILE=""
 _HEADLESS_EFFECTIVE_OPENCODE_PROFILE_KEY=""
+_HEADLESS_OPENCODE_BIN_VERSION=""
+_HEADLESS_RESOLVED_OPENCODE_BIN=""
+_HEADLESS_OPENCODE_BIN_MISMATCHED=0
 
 # Locate opencode-runtime-profile.py without overriding caller SCRIPT_DIR.
 _headless_opencode_profile_helper_path() {
@@ -112,15 +115,127 @@ _headless_effective_opencode_profile() {
 	return 0
 }
 
+# Check whether an OpenCode binary path positively matches or contradicts a
+# runtime profile (GH#42495).
+# Returns:
+#   0 = executable returns semver matching the profile major (1 for v1, 2 for v2)
+#   1 = executable positively contradicts the profile (wrong major or Claude Code)
+#   2 = missing, unexecutable, or unversioned (preserves minimal test stubs)
+_headless_opencode_binary_matches_profile() {
+	local bin="${1:-}"
+	local profile="${2:-v1}"
+	local expected_major=1
+	[[ "$profile" == "v2" ]] && expected_major=2
+	_HEADLESS_OPENCODE_BIN_VERSION=""
+	[[ -n "$bin" ]] || return 2
+	command -v "$bin" >/dev/null 2>&1 || return 2
+
+	local version_output=""
+	if declare -F timeout_sec >/dev/null 2>&1; then
+		version_output=$(timeout_sec 5 "$bin" --version 2>/dev/null || true)
+	else
+		version_output=$("$bin" --version 2>/dev/null || true)
+	fi
+	[[ -n "$version_output" ]] || return 2
+	[[ "$version_output" == *"(Claude Code)"* ]] && return 1
+
+	local semantic_version=""
+	if [[ "$version_output" =~ ([0-9]+\.[0-9]+\.[0-9]+) ]]; then
+		semantic_version="${BASH_REMATCH[1]}"
+	else
+		return 2
+	fi
+	_HEADLESS_OPENCODE_BIN_VERSION="$semantic_version"
+	local major="${semantic_version%%.*}"
+	[[ "$major" =~ ^[0-9]+$ ]] || return 2
+	[[ "$major" -eq "$expected_major" ]] || return 1
+	return 0
+}
+
+# Resolve the OpenCode binary for an effective profile in the caller's shell,
+# rejecting an inherited OPENCODE_BIN whose major version or product contradicts
+# that profile (GH#42495).
+# Args: $1 = effective profile (v1|v2), $2 = inherited OPENCODE_BIN (optional),
+#       $3 = "path" to resolve via `command -v` when falling back (optional)
+# Sets: _HEADLESS_RESOLVED_OPENCODE_BIN, _HEADLESS_OPENCODE_BIN_MISMATCHED
+_headless_resolve_profile_opencode_bin() {
+	local profile="${1:-v1}"
+	local inherited_bin="${2:-}"
+	local resolve_mode="${3:-name}"
+	local expected_bin=""
+	_HEADLESS_OPENCODE_BIN_MISMATCHED=0
+	if declare -F aidevops_opencode_profile_value >/dev/null 2>&1; then
+		expected_bin=$(aidevops_opencode_profile_value binary "$profile" 2>/dev/null) || expected_bin=""
+	fi
+	if [[ -z "$expected_bin" ]]; then
+		if [[ "$profile" == "v2" ]]; then
+			expected_bin="opencode2"
+		else
+			expected_bin="opencode"
+		fi
+	fi
+	if [[ -n "$inherited_bin" ]]; then
+		local match_rc=0
+		_headless_opencode_binary_matches_profile "$inherited_bin" "$profile" || match_rc=$?
+		if [[ "$match_rc" -ne 1 ]]; then
+			_HEADLESS_RESOLVED_OPENCODE_BIN="$inherited_bin"
+			return 0
+		fi
+		_HEADLESS_OPENCODE_BIN_MISMATCHED=1
+		printf '[lifecycle] opencode_bin_profile_mismatch inherited=%s version=%s profile=%s fallback=%s\n' \
+			"$inherited_bin" "${_HEADLESS_OPENCODE_BIN_VERSION:-unknown}" "$profile" "$expected_bin" >&2
+	fi
+	if [[ "$resolve_mode" == "path" ]]; then
+		local resolved=""
+		resolved=$(command -v "$expected_bin" 2>/dev/null || true)
+		if [[ -n "$resolved" ]]; then
+			local resolved_rc=0
+			_headless_opencode_binary_matches_profile "$resolved" "$profile" || resolved_rc=$?
+			if [[ "$resolved_rc" -ne 1 ]]; then
+				_HEADLESS_RESOLVED_OPENCODE_BIN="$resolved"
+				return 0
+			fi
+		fi
+	fi
+	_HEADLESS_RESOLVED_OPENCODE_BIN="$expected_bin"
+	return 0
+}
+
+# Validate HEADLESS_OPENCODE_BIN against the effective profile and self-heal
+# through _find_alternative_opencode_binary when a positively mismatched binary
+# is bound (GH#42495). Clears any cached canary pass when no matching binary
+# exists so subsequent dispatch preflights fail closed instead of looping.
+_headless_heal_opencode_binary_for_profile() {
+	_headless_resolve_effective_opencode_profile
+	local effective_profile="${_HEADLESS_EFFECTIVE_OPENCODE_PROFILE:-v1}"
+	local current_bin="${HEADLESS_OPENCODE_BIN:-${OPENCODE_BIN_DEFAULT:-opencode}}"
+	local match_rc=0
+	_headless_opencode_binary_matches_profile "$current_bin" "$effective_profile" || match_rc=$?
+	[[ "$match_rc" -eq 1 ]] || return 0
+
+	local wrong_version="${_HEADLESS_OPENCODE_BIN_VERSION:-unknown}"
+	local alt_bin=""
+	if declare -F _find_alternative_opencode_binary >/dev/null 2>&1 &&
+		alt_bin=$(_find_alternative_opencode_binary); then
+		printf '[lifecycle] opencode_bin_healed from=%s version=%s to=%s profile=%s\n' \
+			"$current_bin" "$wrong_version" "$alt_bin" "$effective_profile" >&2
+		HEADLESS_OPENCODE_BIN="$alt_bin"
+		export OPENCODE_BIN="$alt_bin"
+		return 0
+	fi
+	rm -f "${STATE_DIR:-${HOME}/.aidevops/.agent-workspace/headless-runtime}/canary-last-pass" 2>/dev/null || true
+	return 1
+}
+
 # Fixed allowlist of structured non-secret exit-86 prelaunch/invocation guard
-# causes emitted by _invoke_opencode_fail_guard (GH#42428).
+# causes emitted by _invoke_opencode_fail_guard (GH#42428, GH#42495).
 _headless_prelaunch_guard_is_known() {
 	case "${1:-}" in
-	runtime_profile_unconfigured | worker_db_schema_init_failed | v2_launch_dir_unavailable | \
-		private_output_filter_unavailable | private_output_filter_failed | private_sandbox_unavailable | \
-		model_replay_prewarm_rejected | auth_isolation_storage_failed | auth_isolation_cleanup_failed | \
-		public_triage_auth_isolation_failed | public_triage_anthropic_oauth_unsupported | \
-		ephemeral_cleanup_failed)
+	runtime_profile_unconfigured | runtime_binary_profile_mismatch | worker_db_schema_init_failed | \
+		v2_launch_dir_unavailable | private_output_filter_unavailable | private_output_filter_failed | \
+		private_sandbox_unavailable | model_replay_prewarm_rejected | auth_isolation_storage_failed | \
+		auth_isolation_cleanup_failed | public_triage_auth_isolation_failed | \
+		public_triage_anthropic_oauth_unsupported | ephemeral_cleanup_failed)
 		return 0
 		;;
 	esac
@@ -151,5 +266,41 @@ _classify_prelaunch_guard_failure() {
 	_failure_classification_source="prelaunch_guard"
 	_failure_classification_pattern="$guard_cause"
 	printf '%s' "$guard_cause"
+	return 0
+}
+
+# Classify deterministic top-level runtime CLI flag/option rejections (GH#42495).
+# Matches only anchored top-level CLI stderr lines (never JSON-embedded tool
+# output) with non-zero exit evidence when available so binary/flag skew is
+# classified as runtime_cli_flag_error instead of opaque default_local.
+# Args: $1=lowercased output, $2=exit code (optional)
+_classify_runtime_cli_flag_failure() {
+	local lowered="$1"
+	local exit_code="${2:-}"
+	if [[ -n "$exit_code" ]]; then
+		[[ "$exit_code" =~ ^[1-9][0-9]*$ ]] || return 1
+	fi
+	local matched_pattern=""
+	local opencode_flag_re='^[[:space:]]*unrecognized flag:[[:space:]]+-+[a-z0-9][a-z0-9_-]*[[:space:]]+in command opencode([[:space:]]|$)'
+	local unknown_opt_re='^[[:space:]]*error:[[:space:]]+unknown option[[:space:]]+['"'"'"]-+[a-z0-9][a-z0-9_-]*['"'"'"]'
+	if grep -Eq "$opencode_flag_re" <<<"$lowered"; then
+		matched_pattern="opencode_unrecognized_flag"
+	elif grep -Eq "$unknown_opt_re" <<<"$lowered"; then
+		matched_pattern="cli_unknown_option"
+	elif grep -Eq '^[[:space:]]*unknown arguments?:[[:space:]]+' <<<"$lowered" &&
+		grep -Eq '^(opencode run|positionals:|options:)' <<<"$lowered"; then
+		matched_pattern="opencode_unknown_argument"
+	else
+		return 1
+	fi
+	# shellcheck disable=SC2034 # Caller-scoped classification fields read by classify_failure_reason callers.
+	_failure_reason="local_error"
+	# shellcheck disable=SC2034
+	_failure_runtime_error_type="runtime_cli_flag_error"
+	# shellcheck disable=SC2034
+	_failure_classification_source="local_runtime"
+	# shellcheck disable=SC2034
+	_failure_classification_pattern="$matched_pattern"
+	printf '%s' "local_error"
 	return 0
 }
