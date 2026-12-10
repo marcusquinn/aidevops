@@ -10,6 +10,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.389] - 2026-12-10
+
+### Added
+
+- generate V2 runtime-parity view from live probes (#42460)
+- automated-hold clearing conditions and negative-cache re-arm bound (t19517, GH#41329) (#42436)
+
+### Changed
+
+- Maintenance: sync GitHub issue refs to TODO.md (#42485)
+- Maintenance: sync GitHub issue refs to TODO.md (#42473)
+- Refactor: split sandbox-exec-helper.sh into focused modules (GH#42444) (#42469)
+
+### Fixed
+
+- handle 0-byte V2 shared opencode.db and watcher flood in headless workers (GH#42433) (#42494)
+- resolve XDG_DATA_HOME symlinks for snapshot init (GH#42489) (#42492)
+- resolve realpath in test-gpt-image-tool.mjs projectRoot for macOS (GH#42490) (#42491)
+- wire V2 server-to-TUI toast bridge and notice emitters (#42487)
+- credit people only for origin:interactive issues they created (GH#42486) (#42488)
+- skip sealed dirty/unpublished generation on closed-unmerged PR head (#42482)
+- probe secret readability in worker sandbox before claim (GH#42474) (#42479)
+- authorize message senders against pinned descriptors (GH#42475) (#42476)
+- delta issue fetch uses --state all so closed issues are evicted (GH#42477) (#42478)
+- review every ready row, then retire from a queue (t19656) (#42468)
+- render failed open-issue fetch as unavailable, not empty (GH#42459) (#42466)
+- admit unblocked lease-only attempt-end drafts to checkpoint continuation (#42464)
+- treat clean verification-deferred families as neutral in pulse-check (GH#42453) (#42456)
+- allow OpenCode V2 snapshot git init (#42449)
+- label REST-core launch refusal separately from GraphQL circuit trips (#42450)
+
 ## [3.39.388] - 2026-12-10
 
 ### Added
