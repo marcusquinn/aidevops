@@ -467,6 +467,12 @@ _pulse_event_refill_dispatch_gate() {
 			pulse_event_refill_counter "pulse_event_refill_blocked_graphql"
 			return 1
 		fi
+		# GH#42446: GraphQL floor passed; the REST-core progress gate refused.
+		if [[ "$graphql_budget_rc" -eq 3 ]]; then
+			pulse_event_refill_log "action=blocked reason=rest_core_circuit trigger=retained"
+			pulse_event_refill_counter "pulse_event_refill_blocked_rest_core"
+			return 1
+		fi
 	fi
 	# GH#36122: shared runner-local breaker gate (supervisor (GH#41743),
 	# no_work, permission-block, runner-health); apply_dispatch_max re-checks

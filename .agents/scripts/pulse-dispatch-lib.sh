@@ -477,6 +477,12 @@ _dispatch_compute_capacity() {
 			_dispatch_stats_increment "dispatch_graphql_circuit_blocked"
 			return 1
 		fi
+		if [[ "$_cb_rc" -eq 3 ]]; then
+			# GH#42446: GraphQL floor passed; REST-core refused progress.
+			echo "[pulse-wrapper] Dispatch_max skipped: REST-core launch headroom is unavailable (GraphQL budget OK)" >>"$LOGFILE"
+			_dispatch_stats_increment "dispatch_rest_core_circuit_blocked"
+			return 1
+		fi
 		# _cb_rc == 2 means API error — fail-open, proceed with dispatch.
 	fi
 
@@ -868,6 +874,8 @@ _dispatch_floor_loop() {
 		if [[ "$budget_rc" -ne 0 ]]; then
 			if [[ "$budget_rc" -eq 2 ]]; then
 				echo "[pulse-wrapper] Dispatch_max stopping early: GraphQL circuit breaker tripped during serial loop" >>"$LOGFILE"
+			elif [[ "$budget_rc" -eq 3 ]]; then
+				echo "[pulse-wrapper] Dispatch_max stopping early: REST-core launch headroom unavailable during serial loop" >>"$LOGFILE"
 			fi
 			break
 		fi
@@ -1349,6 +1357,8 @@ _dispatch_max_should_stop() {
 	if [[ "$budget_rc" -ne 0 ]]; then
 		if [[ "$budget_rc" -eq 2 ]]; then
 			echo "[pulse-wrapper] Dispatch_max stopping early: GraphQL circuit breaker tripped during parallel loop" >>"$LOGFILE"
+		elif [[ "$budget_rc" -eq 3 ]]; then
+			echo "[pulse-wrapper] Dispatch_max stopping early: REST-core launch headroom unavailable during parallel loop" >>"$LOGFILE"
 		fi
 		return 0
 	fi

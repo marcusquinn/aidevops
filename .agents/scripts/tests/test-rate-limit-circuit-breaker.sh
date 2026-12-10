@@ -281,7 +281,7 @@ test_api_error_with_unknown_rest_fails_closed() {
 	STUB_GH_FAIL=1
 	local rc=0
 	is_graphql_budget_sufficient || rc=$?
-	if [[ "$rc" -eq 1 ]] && grep -qF 'authoritative REST-core quota evidence unavailable' "$LOGFILE"; then
+	if [[ "$rc" -eq 3 ]] && grep -qF 'authoritative REST-core quota evidence unavailable' "$LOGFILE"; then
 		pass "GraphQL API error fails closed when REST evidence is unavailable"
 	else
 		fail "GraphQL API error should not bypass unknown REST evidence" "rc=$rc"
@@ -310,7 +310,7 @@ test_graphql_api_error_respects_rest_hard_floor() {
 	STUB_GH_CORE_REMAINING=10
 	local rc=0
 	is_graphql_budget_sufficient || rc=$?
-	if [[ "$rc" -eq 1 ]] && grep -qF 'known REST-core progress launch floor reached' "$LOGFILE"; then
+	if [[ "$rc" -eq 3 ]] && grep -qF 'known REST-core progress launch floor reached' "$LOGFILE"; then
 		pass "GraphQL API error respects the REST hard floor"
 	else
 		fail "GraphQL API error should not bypass the REST hard floor" "rc=$rc"
@@ -325,7 +325,7 @@ test_malformed_graphql_projection_respects_rest_hard_floor() {
 	STUB_GH_CORE_REMAINING=10
 	local rc=0
 	is_graphql_budget_sufficient || rc=$?
-	if [[ "$rc" -eq 1 ]] && grep -qF 'known REST-core progress launch floor reached' "$LOGFILE"; then
+	if [[ "$rc" -eq 3 ]] && grep -qF 'known REST-core progress launch floor reached' "$LOGFILE"; then
 		pass "malformed GraphQL projection respects the REST hard floor"
 	else
 		fail "malformed GraphQL projection should not bypass the REST hard floor" "rc=$rc"
@@ -340,7 +340,7 @@ test_zero_graphql_limit_respects_rest_hard_floor() {
 	STUB_GH_CORE_REMAINING=10
 	local rc=0
 	is_graphql_budget_sufficient || rc=$?
-	if [[ "$rc" -eq 1 ]] && grep -qF 'GraphQL limit is 0' "$LOGFILE"; then
+	if [[ "$rc" -eq 3 ]] && grep -qF 'GraphQL limit is 0' "$LOGFILE"; then
 		pass "zero GraphQL limit respects the REST hard floor"
 	else
 		fail "zero GraphQL limit should not bypass the REST hard floor" "rc=$rc"
@@ -386,7 +386,7 @@ test_zero_graphql_threshold_keeps_rest_safety() {
 	rm -f "$_CB_REST_CORE_CACHE_FILE"
 	local rc=0
 	is_graphql_budget_sufficient || rc=$?
-	if [[ "$rc" -eq 1 ]] && grep -qF 'authoritative REST-core quota evidence unavailable' "$LOGFILE"; then
+	if [[ "$rc" -eq 3 ]] && grep -qF 'authoritative REST-core quota evidence unavailable' "$LOGFILE"; then
 		pass "GraphQL threshold=0 retains fail-closed unknown REST safety"
 	else
 		fail "GraphQL threshold=0 should not bypass unknown REST evidence" "rc=${rc}"
@@ -817,7 +817,7 @@ test_rest_core_unknown_dispatch_uses_single_probe() {
 	local rc=0 rest_calls=0
 	is_graphql_budget_sufficient || rc=$?
 	rest_calls=$(grep -c '^rest-core$' "$GH_REST_CALLS" 2>/dev/null) || rest_calls=0
-	if [[ "$rc" -eq 1 && "$rest_calls" -eq 1 ]] &&
+	if [[ "$rc" -eq 3 && "$rest_calls" -eq 1 ]] &&
 		grep -qF 'authoritative REST-core quota evidence unavailable' "$LOGFILE"; then
 		pass "unknown REST dispatch evidence uses one authoritative probe"
 	else

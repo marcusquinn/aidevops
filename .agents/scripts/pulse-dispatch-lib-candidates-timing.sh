@@ -397,6 +397,8 @@ _dispatch_enumerate_ranked_round() {
 #   1 — cycle wall-clock budget is below the per-candidate floor plus the
 #       pre-stage margin (logged here)
 #   2 — GraphQL budget is below threshold; caller should stop the loop
+#   3 — GraphQL floor passed but REST-core launch headroom is unavailable;
+#       caller should stop the loop and log it as REST-core (GH#42446)
 #######################################
 _dispatch_graphql_budget_allows_next() {
 	# Both serial and parallel candidate loops call this before any candidate
@@ -422,11 +424,19 @@ _dispatch_graphql_budget_allows_next() {
 
 	local _budget_rc=0
 	is_graphql_budget_sufficient >/dev/null 2>&1 || _budget_rc=$?
-	if [[ "$_budget_rc" -eq 1 ]]; then
+	case "$_budget_rc" in
+	1)
 		_dispatch_stats_increment "dispatch_graphql_circuit_blocked"
 		_dispatch_stats_increment_candidate_failed "graphql_circuit_breaker"
 		return 2
-	fi
+		;;
+	3)
+		# GH#42446: REST-core refusal behind a healthy GraphQL floor.
+		_dispatch_stats_increment "dispatch_rest_core_circuit_blocked"
+		_dispatch_stats_increment_candidate_failed "rest_core_circuit_breaker"
+		return 3
+		;;
+	esac
 	return 0
 }
 
