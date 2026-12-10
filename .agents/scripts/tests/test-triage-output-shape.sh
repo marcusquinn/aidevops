@@ -1423,6 +1423,111 @@ test_comment_write_failure_is_infrastructure() {
 	teardown_test_env
 }
 
+_formatted_review_variant_text() {
+	# shellcheck disable=SC2016 # Markdown code fence is literal fixture text.
+	printf '%s\n' '```markdown'
+	printf '%s   \n' '## Review: Recommendation: Approve'
+	printf '\n'
+	printf '%s  \n' '### Issue Validation'
+	cat <<'REVIEW_EOF'
+
+| Check  | Status | Notes |
+| --- | --- | --- |
+| Reproducible | Yes | Documented |
+| Not duplicate | Yes | none found |
+| Actual bug | Yes | confirmed |
+| In scope | Yes | project goal |
+
+**Root Cause**: Off-by-one in loop bound.
+
+### Scope & Recommendation
+
+* **Scope creep**: Low
+- **Complexity tier**: tier:thinking
+- **Recommendation**: APPROVE
+- **PR disposition**: NOT APPLICABLE -- implement the issue directly.
+- **Recommended labels**: bug, tier:thinking
+- **Implementation guidance**: Fix the loop bound at line 42.
+```
+REVIEW_EOF
+	return 0
+}
+
+test_dispatch_normalizes_safe_markdown_formatting_variants() {
+	setup_test_env
+	load_helpers_under_test
+	local formatted_review=""
+	formatted_review=$(_formatted_review_variant_text)
+	local payload="${TEST_ROOT}/payload.json"
+	_make_opencode_json "$payload" "$formatted_review"
+	_install_headless_stub "$payload"
+	local prompt_file=""
+	prompt_file=$(_make_managed_prompt_file "normalized-shape")
+
+	_dispatch_triage_review_worker \
+		"42497" "owner/repo" "/tmp/repo" "$prompt_file" "hash-norm" "" "issue" \
+		"" "$EXPECTED_TEXT_SNAPSHOT_HASH" "$EXPECTED_PUBLIC_REVISION" \
+		2>/dev/null
+	# shellcheck disable=SC2016 # Markdown backticks are literal fixture text.
+	local expected_tier_line='- **Complexity tier:** `tier:thinking`'
+	if grep -q '^issue comment 42497 --repo owner/repo --body-file ' "$GH_CALL_LOG" && \
+		grep -qF '**Root Cause:** Off-by-one in loop bound.' "$POSTED_BODY_LOG" && \
+		grep -qF -- "$expected_tier_line" "$POSTED_BODY_LOG" && \
+		grep -qF -- '- **PR disposition:** NOT APPLICABLE — implement the issue directly.' "$POSTED_BODY_LOG" && \
+		! grep -qF '```markdown' "$POSTED_BODY_LOG"; then
+		print_result "dispatch normalizes safe markdown variants and posts canonical review" 0
+	else
+		print_result "dispatch normalizes safe markdown variants and posts canonical review" 1 \
+			"gh calls:\n$(cat "$GH_CALL_LOG")"
+	fi
+	teardown_test_env
+	return 0
+}
+
+test_invalid_shape_records_content_free_slot_detail() {
+	setup_test_env
+	load_helpers_under_test
+	local bad_review=""
+	bad_review=$(_valid_review_text)
+	bad_review="${bad_review/| Reproducible | Yes | Documented |/| Reproducible | Yes | UNTRUSTED_SENTINEL_42497 | extra_pipe |}"
+	local payload="${TEST_ROOT}/payload.json"
+	_make_opencode_json "$payload" "$bad_review"
+	_install_headless_stub "$payload"
+	local prompt_file=""
+	prompt_file=$(_make_managed_prompt_file "shape-detail")
+
+	_dispatch_triage_review_worker \
+		"42498" "owner/repo" "/tmp/repo" "$prompt_file" "hash-shape-detail" "" "issue" \
+		"" "$EXPECTED_TEXT_SNAPSHOT_HASH" "$EXPECTED_PUBLIC_REVISION" \
+		2>/dev/null
+
+	local debug_log="${HOME}/.aidevops/logs/triage-review-debug.log"
+	if ! grep -q '^issue comment 42498 --repo owner/repo --body-file ' "$GH_CALL_LOG" && \
+		[[ -f "$debug_log" ]] && \
+		grep -q '^failure_reason: invalid-review-shape$' "$debug_log" && \
+		grep -q '^shape_detail: slot=5/16:reproducible_row$' "$debug_log" && \
+		! grep -q 'UNTRUSTED_SENTINEL_42497' "$debug_log"; then
+		print_result "invalid shape logs content-free slot detail without leaking untrusted text" 0
+	else
+		print_result "invalid shape logs content-free slot detail without leaking untrusted text" 1 \
+			"debug log:\n$(cat "$debug_log" 2>/dev/null || echo "<missing>")"
+	fi
+
+	# Verify escalation comment includes the safe shape detail when supplied.
+	: >"$POSTED_BODY_LOG"
+	_post_triage_escalation_comment "42498" "owner/repo" "invalid-review-shape" 1 2353 "slot=5/16:reproducible_row"
+	# shellcheck disable=SC2016 # Markdown backticks are literal fixture text.
+	local expected_detail_line='- **Shape detail:** `slot=5/16:reproducible_row`'
+	if grep -qF -- "$expected_detail_line" "$POSTED_BODY_LOG"; then
+		print_result "escalation comment surfaces content-free shape detail" 0
+	else
+		print_result "escalation comment surfaces content-free shape detail" 1 \
+			"posted body:\n$(cat "$POSTED_BODY_LOG" 2>/dev/null || echo "<missing>")"
+	fi
+	teardown_test_env
+	return 0
+}
+
 test_post_escalation_handles_oversized_reason() {
 	setup_test_env
 	load_helpers_under_test
@@ -1458,6 +1563,8 @@ main() {
 	test_review_shape_enforces_exact_contract
 	test_review_shape_pipe_handling
 	test_dispatch_accepts_clean_review_in_json
+	test_dispatch_normalizes_safe_markdown_formatting_variants
+	test_invalid_shape_records_content_free_slot_detail
 	test_recommendation_labels_map_exact_decisions
 	test_recommendation_label_provisioning_uses_bounded_rest_routes
 	test_recommendation_label_inventory_stops_at_page_bound

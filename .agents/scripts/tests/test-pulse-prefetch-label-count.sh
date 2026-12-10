@@ -370,6 +370,74 @@ test_needs_info_relabel_authority() {
 	return 0
 }
 
+test_parallel_triage_prefetch_preserves_order_and_timeout() {
+	local original_list_def="" original_timeout_def=""
+	original_list_def=$(declare -f gh_issue_list)
+	original_timeout_def=$(declare -f run_cmd_with_timeout)
+	CACHE_GET_MODE="value"
+	CACHE_FIXTURE='{"snapshot_complete":false,"issues":[]}'
+	gh_issue_list() {
+		local repo=""
+		while [[ $# -gt 0 ]]; do
+			if [[ "$1" == "--repo" ]]; then
+				repo="$2"
+				shift 2
+				continue
+			fi
+			shift
+		done
+		printf '%s\n' "$repo" >>"$LIVE_CALLS_FILE"
+		case "$repo" in
+		owner/repo-a) printf '[{"number":101,"title":"First","author":{"login":"alice"},"createdAt":"2026-07-20T00:00:00Z","updatedAt":"2026-07-20T00:00:00Z","labels":[{"name":"needs-maintainer-review"}]}]\n' ;;
+		owner/repo-b) printf '[{"number":202,"title":"Second","author":{"login":"bob"},"createdAt":"2026-07-20T00:00:00Z","updatedAt":"2026-07-20T00:00:00Z","labels":[{"name":"needs-maintainer-review"}]}]\n' ;;
+		owner/repo-c) printf '[{"number":303,"title":"Third","author":{"login":"carol"},"createdAt":"2026-07-20T00:00:00Z","updatedAt":"2026-07-20T00:00:00Z","labels":[{"name":"needs-maintainer-review"}]}]\n' ;;
+		owner/fail) return 1 ;;
+		*) printf '[]\n' ;;
+		esac
+		return 0
+	}
+	local entries=$'owner/repo-a|/a\nowner/repo-b|/b\nowner/repo-c|/c'
+	local output="" status=0
+	: >"$LIVE_CALLS_FILE"
+	output=$(PULSE_TRIAGE_PREFETCH_MAX_PARALLEL=3 prefetch_triage_review_status "$entries") || status=$?
+	local order_line=""
+	order_line=$(printf '%s\n' "$output" | grep '^## owner/' | tr '\n' ',')
+	if [[ "$status" -eq 0 && "$order_line" == "## owner/repo-a,## owner/repo-b,## owner/repo-c," \
+		&& "$output" == *"**Total pending triage reviews: 3**"* ]]; then
+		print_result "parallel triage prefetch preserves repo order and totals" 0
+	else
+		print_result "parallel triage prefetch preserves repo order and totals" 1
+	fi
+
+	status=0
+	local mixed_entries=$'owner/repo-a|/a\nowner/fail|/fail\nowner/repo-c|/c'
+	PULSE_TRIAGE_PREFETCH_MAX_PARALLEL=3 prefetch_triage_review_status "$mixed_entries" >/dev/null || status=$?
+	if [[ "$status" -ne 0 ]]; then
+		print_result "parallel triage prefetch fails closed when any repo shard fails" 0
+	else
+		print_result "parallel triage prefetch fails closed when any repo shard fails" 1
+	fi
+
+	local observed_timeout_file="$TEST_ROOT/triage-timeout.txt"
+	local target_file="$TEST_ROOT/triage-custom-timeout.txt"
+	run_cmd_with_timeout() {
+		printf '%s\n' "$1" >"$observed_timeout_file"
+		shift
+		"$@"
+		return $?
+	}
+	PULSE_TRIAGE_PREFETCH_TIMEOUT=45 _write_triage_review_state 'owner/repo-a|/a' "$target_file" || true
+	if [[ -s "$observed_timeout_file" && "$(<"$observed_timeout_file")" == "45" ]]; then
+		print_result "_write_triage_review_state honors configurable PULSE_TRIAGE_PREFETCH_TIMEOUT" 0
+	else
+		print_result "_write_triage_review_state honors configurable PULSE_TRIAGE_PREFETCH_TIMEOUT" 1
+	fi
+
+	eval "$original_list_def"
+	eval "$original_timeout_def"
+	return 0
+}
+
 printf '=== test-pulse-prefetch-label-count.sh ===\n'
 test_predicate_contract
 test_nmr_consumer
@@ -378,6 +446,7 @@ test_needs_info_consumer
 test_needs_info_relabel_authority
 test_atomic_triage_state_refresh
 test_failed_live_nmr_read_is_not_false_empty
+test_parallel_triage_prefetch_preserves_order_and_timeout
 printf '\nResults: %s run, %s failed.\n' "$TESTS_RUN" "$TESTS_FAILED"
 [[ "$TESTS_FAILED" -eq 0 ]] || exit 1
 exit 0
