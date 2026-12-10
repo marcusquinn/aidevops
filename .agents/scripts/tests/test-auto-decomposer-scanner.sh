@@ -462,6 +462,108 @@ else
 	echo "${TEST_RED}FAIL${TEST_NC}: 17m: _iso_cutoff_hours_ago returned: $bad_cutoff"
 fi
 
+# --- GH#42498: Outcome A close-contract guard and close-contract reconciliation ---
+assert_grep_fixed "18a: decompose prompt instructs replacing needs-decomposition with expected-children=N" \
+	'<!-- parent-close-contract: expected-children=N -->' "$SCANNER"
+assert_grep_fixed "18b: close-contract reconcile generator marker emitted" \
+	'aidevops:generator=parent-close-contract-reconcile parent=' "$SCANNER"
+
+TESTS_RUN=$((TESTS_RUN + 1))
+if _parent_needs_close_contract_reconcile_candidate \
+	'{"number":41528,"labels":[{"name":"parent-task"},{"name":"hold-for-review"}]}' \
+	$'Parent body.\n<!-- parent-close-contract: needs-decomposition -->'; then
+	echo "${TEST_GREEN}PASS${TEST_NC}: 18c: close-contract candidate matches hold-for-review + needs-decomposition"
+else
+	TESTS_FAILED=$((TESTS_FAILED + 1))
+	echo "${TEST_RED}FAIL${TEST_NC}: 18c: close-contract candidate missed hold-for-review + needs-decomposition"
+fi
+
+TESTS_RUN=$((TESTS_RUN + 1))
+if _parent_needs_close_contract_reconcile_candidate \
+	'{"number":47787,"labels":[{"name":"parent-task"},{"name":"hold-for-review"}]}' \
+	$'Marker-less parent converted after creation.'; then
+	echo "${TEST_GREEN}PASS${TEST_NC}: 18d: close-contract candidate matches marker-less non-phased held parent (GH#42262)"
+else
+	TESTS_FAILED=$((TESTS_FAILED + 1))
+	echo "${TEST_RED}FAIL${TEST_NC}: 18d: close-contract candidate missed marker-less non-phased held parent"
+fi
+
+TESTS_RUN=$((TESTS_RUN + 1))
+if ! _parent_needs_close_contract_reconcile_candidate \
+	'{"number":41982,"labels":[{"name":"parent-task"},{"name":"hold-for-review"}]}' \
+	$'Held keep-open.\n<!-- parent-close-contract: keep-open -->' &&
+	! _parent_needs_close_contract_reconcile_candidate \
+	'{"number":41528,"labels":[{"name":"parent-task"},{"name":"hold-for-review"}]}' \
+	$'Resolved.\n<!-- parent-close-contract: expected-children=16 -->' &&
+	! _parent_needs_close_contract_reconcile_candidate \
+	'{"number":41528,"labels":[{"name":"parent-task"}]}' \
+	$'No hold label.\n<!-- parent-close-contract: needs-decomposition -->'; then
+	echo "${TEST_GREEN}PASS${TEST_NC}: 18e: close-contract candidate rejects keep-open, resolved contracts, and unheld parents"
+else
+	TESTS_FAILED=$((TESTS_FAILED + 1))
+	echo "${TEST_RED}FAIL${TEST_NC}: 18e: close-contract candidate accepted an ineligible parent"
+fi
+
+# Functional dry-run: parent with prior closed Decompose issue + aged close-contract hold
+# must still file a Reconcile parent close-contract issue (and dedupe once filed).
+contract_tmp=$(mktemp -d)
+trap 'rm -rf "$contract_tmp"' EXIT
+mkdir -p "${contract_tmp}/bin"
+cat >"${contract_tmp}/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "${1:-}" == "issue" && "${2:-}" == "list" && "$*" == *"--label parent-task"* ]]; then
+	printf '%s\n' '[{"number":41528,"title":"Worktree lifecycle","body":"Summary.\n<!-- parent-close-contract: needs-decomposition -->","labels":[{"name":"parent-task"},{"name":"hold-for-review"}]}]'
+	exit 0
+fi
+if [[ "${1:-}" == "issue" && "${2:-}" == "list" && "$*" == *"--label source:auto-decomposer"* ]]; then
+	printf '%s\n' "${TEST_EXISTING_DECOMPOSE_JSON:-[]}"
+	exit 0
+fi
+if [[ "${1:-}" == "api" && "$*" == *"/issues/41528/comments"* && "$*" == *"since="* ]]; then
+	printf '0\n'
+	exit 0
+fi
+if [[ "${1:-}" == "api" && "$*" == *"/issues/41528/comments"* ]]; then
+	if [[ "$*" == *"parent-close-contract-incomplete:needs-decomposition"* ]]; then
+		# Simulate multi-page comment output where page 2 has the first match.
+		printf '\n2026-01-01T00:00:00Z\n2026-01-02T00:00:00Z\n'
+	else
+		printf '\n'
+	fi
+	exit 0
+fi
+exit 0
+STUB
+chmod +x "${contract_tmp}/bin/gh"
+
+reconcile_out=$(PATH="${contract_tmp}/bin:${PATH}" \
+	AIDEVOPS_IGNORE_WORKER_RESERVE=1 \
+	AUTO_DECOMPOSER_PARENT_STATE="${contract_tmp}/state.json" \
+	TEST_EXISTING_DECOMPOSE_JSON='[{"title":"Decompose parent-task #41528: Worktree lifecycle"}]' \
+	bash "$SCANNER" dry-run owner/repo 2>&1 || true)
+TESTS_RUN=$((TESTS_RUN + 1))
+if grep -q 'Would create: Reconcile parent close-contract #41528:' <<<"$reconcile_out"; then
+	echo "${TEST_GREEN}PASS${TEST_NC}: 18f: scanner files close-contract reconcile issue despite prior Decompose issue"
+else
+	TESTS_FAILED=$((TESTS_FAILED + 1))
+	echo "${TEST_RED}FAIL${TEST_NC}: 18f: scanner failed to file close-contract reconcile issue: $reconcile_out"
+fi
+
+reconcile_dedup_out=$(PATH="${contract_tmp}/bin:${PATH}" \
+	AIDEVOPS_IGNORE_WORKER_RESERVE=1 \
+	AUTO_DECOMPOSER_PARENT_STATE="${contract_tmp}/state.json" \
+	TEST_EXISTING_DECOMPOSE_JSON='[{"title":"Reconcile parent close-contract #41528: Worktree lifecycle"}]' \
+	bash "$SCANNER" dry-run owner/repo 2>&1 || true)
+TESTS_RUN=$((TESTS_RUN + 1))
+if grep -q 'close-contract reconcile issue already exists, skip' <<<"$reconcile_dedup_out" &&
+	! grep -q 'Would create:' <<<"$reconcile_dedup_out"; then
+	echo "${TEST_GREEN}PASS${TEST_NC}: 18g: scanner dedupes existing close-contract reconcile issue"
+else
+	TESTS_FAILED=$((TESTS_FAILED + 1))
+	echo "${TEST_RED}FAIL${TEST_NC}: 18g: scanner did not dedupe close-contract reconcile issue: $reconcile_dedup_out"
+fi
+
 # --- Summary ---
 echo ""
 echo "${TEST_BLUE}=== Results: ${TESTS_RUN} tests, ${TESTS_FAILED} failed ===${TEST_NC}"

@@ -11,6 +11,7 @@ import { retainPluginBundle } from "./runtime-bundle-lease.mjs";
 import { BoundedInteractiveOperationManager } from "./bounded-interactive-operation.mjs";
 import { createOutputSandboxReader, createOutputSandboxRecorder } from "./bounded-operation-output.mjs";
 import { compactingHook } from "./compaction.mjs";
+import { createCompactionAutoContinueGuard } from "./compaction-lifecycle.mjs";
 import { createV2CompactionReplay } from "./compaction-replay-v2.mjs";
 import { INTENT_FIELD } from "./intent-tracing.mjs";
 import { loadModelRouting } from "./model-routing.mjs";
@@ -75,6 +76,11 @@ import {
   applyV2ReasoningOutputBudget,
   createV2CatalogSnapshot,
 } from "./v2-resilience.mjs";
+import {
+  createV2CompactionLoopGuard,
+  createV2TextCompletionHandler,
+} from "./v2-compaction-loop-guard.mjs";
+import { applyV2ContextSteering, attachV2ContextMessages } from "./v2-text-completion.mjs";
 import { createV2SubagentFailover } from "./v2-subagent-failover.mjs";
 import { createV2TuiToastClient } from "./v2-tui-toast-bridge.mjs";
 import {
@@ -129,8 +135,12 @@ export const OPENCODE_V2_CAPABILITIES = Object.freeze({
   compactionEffort: true,
   reasoningOutputBudget: true,
   providerOverloadRetry: true,
-  textCompletionHook: false,
-  compactionAutocontinue: false,
+  // GH#35902: V2 bridges completed text via session.text.ended + session.hook("context")
+  // (TTSR observation, continuation steering, and compaction-loop guard).
+  textCompletionHook: true,
+  // GH#35902: V2 SessionRunner runs auto-compaction strictly pre-step with no
+  // synthetic post-compaction resume; compaction-lifecycle.mjs guards plugin reruns.
+  compactionAutocontinue: true,
   tuiToast: true,
 });
 
@@ -238,19 +248,20 @@ function replaceSystemParts(event, strings) {
 }
 
 export function createCompatibilityClient(ctx, mcpClient, { isHeadless: headless = () => false, toastDir } = {}) {
+  const session = attachV2ContextMessages({
+    async get(input) {
+      return { data: await ctx.session.get({ sessionID: input.path.id }) };
+    },
+    async update(input) {
+      await ctx.session.rename({ sessionID: input.path.id, title: input.body.title });
+      return {};
+    },
+  }, ctx);
   return {
     auth: { set: async () => ({}) },
     mcp: mcpClient,
     tui: createV2TuiToastClient({ isHeadless: headless, dir: toastDir }),
-    session: {
-      async get(input) {
-        return { data: await ctx.session.get({ sessionID: input.path.id }) };
-      },
-      async update(input) {
-        await ctx.session.rename({ sessionID: input.path.id, title: input.body.title });
-        return {};
-      },
-    },
+    session,
   };
 }
 
@@ -459,7 +470,7 @@ export async function setupAidevopsV2(ctx) {
     });
     const greetingEnabled = () => isPluginGreetingEnabled(process.env, true);
     if (!greetingEnabled()) qualityLog("INFO", "Session greeting disabled by AIDEVOPS_PLUGIN_SESSION_GREETING");
-    const { systemTransformHook, messagesTransformHook } = createTtsrHooks({
+    const { systemTransformHook, messagesTransformHook, textCompleteHook } = createTtsrHooks({
       agentsDir: AGENTS_DIR,
       scriptsDir: SCRIPTS_DIR,
       readIfExists,
@@ -474,6 +485,19 @@ export async function setupAidevopsV2(ctx) {
       // The V2 config AGENTS.md is the framework guide, not the V1 greeting
       // fallback, so the plugin block stays the greeting source (GH#32444, GH#32498).
       greetingEnabled,
+    });
+    const compactionContinuation = createCompactionAutoContinueGuard(client, { qualityLog });
+    const compactionLoopGuard = createV2CompactionLoopGuard({
+      ctx,
+      client,
+      isHeadless,
+      qualityLog,
+      continuation: compactionContinuation,
+    });
+    const handleV2TextCompletion = createV2TextCompletionHandler({
+      textCompleteHook,
+      continuationGuard,
+      qualityLog,
     });
     const remoteInteractive = isRemoteInteractiveConversation(conversation);
     const permissionBroker = createPermissionBroker({
@@ -558,14 +582,22 @@ export async function setupAidevopsV2(ctx) {
     }));
     // Released 2.0.3 dispatches these hooks separately on the base transcript.
     // Keep framework transformations identical before adding compaction's tail.
-    const transformContext = async (event) => {
+    const transformContext = async (event, { includeSteering = false } = {}) => {
       assertLocalOnlyEgress(localOnlyPolicy, event, "context", logLocalOnly);
+      compactionLoopGuard.repairContext(event);
       compactionReplay.inject(event);
       const input = v1HookInput(event);
       sessionModels.remember(event.sessionID, input.model.modelID);
-      const legacy = { system: systemStrings(event.system), messages: event.messages };
+      const legacy = { system: systemStrings(event.system), messages: event.messages, messageFormat: "v2" };
       await systemTransformHook(input, legacy);
-      await messagesTransformHook(input, legacy).catch((error) => qualityLog("WARN", `V2 message transform skipped: ${error.message}`));
+      await applyV2ContextSteering({
+        includeSteering,
+        input,
+        legacy,
+        messagesTransformHook,
+        continuationGuard,
+        qualityLog,
+      });
       legacy.system.push("OpenCode 2: if TodoWrite is unavailable, keep a short numbered task list in your responses and update it as work progresses. The Code Mode catalogue is partial; find unlisted aidevops tools with search({ namespace: \"aidevops\" }) before concluding they are unavailable.");
       try {
         applyImageSizeGuard(legacy, qualityLog);
@@ -577,11 +609,11 @@ export async function setupAidevopsV2(ctx) {
       event.messages = legacy.messages;
     };
     await register(registrations, ctx.session.hook("context", async (event) => {
-      await transformContext(event);
+      await transformContext(event, { includeSteering: true });
       applyV2ReasoningOutputBudget(event, reasoningOutputBudget, catalogSnapshot);
     }));
     await register(registrations, ctx.session.hook("compaction", async (event) => {
-      await transformContext(event);
+      await transformContext(event, { includeSteering: false });
       applyV2CompactionEffort(event, modelRouting, catalogSnapshot, { log: qualityLog });
       const output = { context: [] };
       await compactingHook({ workspaceDir: WORKSPACE_DIR, scriptsDir: SCRIPTS_DIR }, event, output, directory, { host: "opencode2" });
@@ -628,6 +660,9 @@ export async function setupAidevopsV2(ctx) {
       await Promise.all([
         handleEvent(input, observeContext),
         completed ? handleEvent({ event: completed }, observeContext) : undefined,
+        Promise.resolve(compactionContinuation.handleEvent(input)),
+        compactionLoopGuard.handleEvent(input),
+        handleV2TextCompletion(input),
         Promise.resolve(boundedOperationManager.handleEvent(input)),
         releasePreEditSessionOwnership(input).catch(() => qualityLog("WARN", "Session ownership release unavailable")),
         permissionBroker.handleEvent(input),

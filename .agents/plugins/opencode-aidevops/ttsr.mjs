@@ -200,7 +200,16 @@ function buildTokenAdvisoryMessage(advisory) {
 // Correction message builder (called only from ttsrMessagesTransform)
 // ---------------------------------------------------------------------------
 
-function buildCorrectionMessage(violations, sessionID) {
+function isV2Message(message) {
+  return !message?.info && typeof message?.role === "string";
+}
+
+function isV2MessagesOutput(output) {
+  if (output?.messageFormat === "v2") return true;
+  return Array.isArray(output?.messages) && output.messages.some(isV2Message);
+}
+
+function buildCorrectionMessage(violations, sessionID, v2Format = false) {
   const corrections = violations.map((v) => {
     const severity = v.rule.severity === "error" ? "ERROR" : "WARNING";
     return `[${severity}] ${v.rule.id}: ${v.rule.correction}`;
@@ -210,6 +219,9 @@ function buildCorrectionMessage(violations, sessionID) {
     ...corrections, "",
     "Apply these corrections in your next response.",
   ].join("\n");
+  if (v2Format) {
+    return { role: "user", content: [{ type: "text", text: correctionText }] };
+  }
   const correctionId = `ttsr-correction-${Date.now()}`;
   return {
     info: { id: correctionId, sessionID, role: "user", time: { created: Date.now() }, parentID: "" },
@@ -350,8 +362,8 @@ async function ttsrMessagesTransform(input, output, state, qualityLog, isHeadles
 
   recordFiredViolations(allViolations, state.ttsrFiredState);
 
-  const sessionID = output.messages[0]?.info?.sessionID || "";
-  output.messages.push(buildCorrectionMessage(allViolations, sessionID));
+  const sessionID = input?.sessionID || output.messages[0]?.info?.sessionID || "";
+  output.messages.push(buildCorrectionMessage(allViolations, sessionID, isV2MessagesOutput(output)));
   recordViolationEvents(allViolations, sessionID, "messages.transform");
 
   qualityLog(

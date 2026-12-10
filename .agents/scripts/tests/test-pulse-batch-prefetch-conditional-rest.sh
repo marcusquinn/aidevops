@@ -931,7 +931,37 @@ test_tickle_cooldown_skips_even_stale_owner_snapshots() {
 	return 0
 }
 
+test_parallel_owner_refresh_aggregates_counters_and_failures() {
+	setup_env
+	cat >"$REPOS_JSON" <<'JSON'
+{"initialized_repos":[
+  {"slug":"owner/repo-a","pulse":true,"local_only":false},
+  {"slug":"owner/repo-b","pulse":true,"local_only":false},
+  {"slug":"owner/failing","pulse":true,"local_only":false},
+  {"slug":"owner/repo-c","pulse":true,"local_only":false}
+],"git_parent_dirs":[]}
+JSON
+	write_gh_stub mixed
+	export PULSE_BATCH_PREFETCH_MAX_PARALLEL=4
+	local output=""
+	output=$("$HELPER" refresh)
+	unset PULSE_BATCH_PREFETCH_MAX_PARALLEL
+	if grep -q 'conditional_refreshes=6' <<<"$output" \
+		&& [[ -f "$PULSE_BATCH_PREFETCH_CACHE_DIR/issues-owner__repo-a.json" ]] \
+		&& [[ -f "$PULSE_BATCH_PREFETCH_CACHE_DIR/issues-owner__repo-b.json" ]] \
+		&& [[ -f "$PULSE_BATCH_PREFETCH_CACHE_DIR/issues-owner__repo-c.json" ]] \
+		&& [[ -f "$PULSE_BATCH_PREFETCH_CACHE_DIR/prs-owner__repo-c.json" ]] \
+		&& grep -q 'conditional REST issues: failed for owner/failing; falling back' "$LOGFILE"; then
+		print_result "parallel owner refresh aggregates counters and isolates failures" 0
+	else
+		print_result "parallel owner refresh aggregates counters and isolates failures" 1
+	fi
+	teardown_env
+	return 0
+}
+
 test_partial_failure_keeps_successful_snapshots
+test_parallel_owner_refresh_aggregates_counters_and_failures
 test_tickle_304_refreshes_stale_owner_snapshots
 test_tickle_304_skips_recent_owner_snapshots
 test_tickle_cooldown_skips_even_stale_owner_snapshots

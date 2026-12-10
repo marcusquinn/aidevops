@@ -29,6 +29,8 @@ test("OPENCODE_V2_CAPABILITIES advertises newly wired V2 resilience capabilities
   assert.equal(OPENCODE_V2_CAPABILITIES.compactionEffort, true);
   assert.equal(OPENCODE_V2_CAPABILITIES.reasoningOutputBudget, true);
   assert.equal(OPENCODE_V2_CAPABILITIES.providerOverloadRetry, true);
+  assert.equal(OPENCODE_V2_CAPABILITIES.textCompletionHook, true);
+  assert.equal(OPENCODE_V2_CAPABILITIES.compactionAutocontinue, true);
   assert.equal(OPENCODE_V2_CAPABILITIES.tuiToast, true);
 });
 

@@ -65,7 +65,7 @@ routine_tree_fixture() {
 	jq -n --argjson files "$files" --arg sha "${sha:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}" \
 		--arg mode "$ROUTINE_TREE_MODE" --argjson truncated "$ROUTINE_TREE_TRUNCATED" \
 		'{truncated:$truncated,tree:[$files[] | {path:.filename,type:"blob",mode:$mode,
-		 sha:(if .filename == "README.md" or (.filename | startswith(".github/workflows/") and endswith(".yml") and . != ".github/workflows/evil.yml")
+		 sha:(if .filename == "README.md" or .filename == "docs/assets/star-history.svg" or (.filename | startswith(".github/workflows/") and endswith(".yml") and . != ".github/workflows/evil.yml")
 		  then $sha else "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" end)}]}'
 	return 0
 }
@@ -665,12 +665,73 @@ ROUTINE_PIN_BASE=""
 ROUTINE_PIN_HEAD=""
 ROUTINE_PIN_STATUS=ahead
 
+# GH#42162: star-history marker admission by verified diff scope and SVG structure.
+PR_BODY=$'<!-- aidevops:routine-pr:star-history -->\n## Summary\n- Refresh only `docs/assets/star-history.svg`.'
+star_meta=$(jq -n --arg body "$PR_BODY" '{state:"open",draft:false,body:$body,
+ labels:[{name:"origin:worker"}],user:{login:"runner"},changed_files:1,
+ head:{ref:"automation/star-history-12345-1",sha:"1111111111111111111111111111111111111111",repo:{full_name:"owner/repo"}},
+ base:{ref:"main",sha:"2222222222222222222222222222222222222222",repo:{full_name:"owner/repo"}}}')
+ROUTINE_META="$star_meta"
+PR_FILES='[{"filename":"docs/assets/star-history.svg","status":"modified"}]'
+printf '["2025-11-10T06:57:07Z","2025-11-10T13:06:08Z","2026-01-15T09:30:00Z","2026-07-23T12:00:00Z"]\n' >"${TEST_ROOT}/stars.json"
+bash "${SCRIPT_DIR}/star-history-helper.sh" render --repo owner/repo --input "${TEST_ROOT}/stars.json" --output "${TEST_ROOT}/star-history.svg" >/dev/null 2>&1
+star_svg=$(cat "${TEST_ROOT}/star-history.svg")$'\n'
+ROUTINE_HEAD_CONTENT=$(content_fixture "$star_svg")
+expect_parity 0 'star-history rendered chart admitted without a persistent tracking issue' ''
+bash "${SCRIPT_DIR}/star-history-helper.sh" seed --repo owner/repo --output "${TEST_ROOT}/star-history-empty.svg" >/dev/null 2>&1
+ROUTINE_HEAD_CONTENT=$(content_fixture "$(cat "${TEST_ROOT}/star-history-empty.svg")"$'\n')
+expect_parity 0 'star-history empty placeholder admitted' ''
+printf '["2026-07-23T12:00:00Z"]\n' >"${TEST_ROOT}/stars-one.json"
+bash "${SCRIPT_DIR}/star-history-helper.sh" render --repo owner/repo --input "${TEST_ROOT}/stars-one.json" --output "${TEST_ROOT}/star-history-one.svg" >/dev/null 2>&1
+ROUTINE_HEAD_CONTENT=$(content_fixture "$(cat "${TEST_ROOT}/star-history-one.svg")"$'\n')
+expect_parity 0 'star-history single-star chart admitted' ''
+ROUTINE_HEAD_CONTENT=$(content_fixture "$star_svg")
+for mutation in '.head.repo.full_name="outsider/fork"' '.head.ref="feature/star-history-1"' \
+	'.head.ref="chore/badges-sync-1"' '.base.ref="develop"' '.changed_files=2' \
+	'.labels += [{name:"hold-for-review"}]' '.draft=true' \
+	'.body="<!-- aidevops:routine-pr:badges-sync -->"'; do
+	ROUTINE_META=$(jq "$mutation" <<<"$star_meta")
+	expect_parity 1 "star-history metadata denied: $mutation" ''
+done
+ROUTINE_META="$star_meta"
+ISSUE_PERMISSION="read"
+expect_parity 1 'read-only star-history author denied' ''
+ISSUE_PERMISSION="write"
+WORKER_BRIEFED_EXPECTED_HEAD=3333333333333333333333333333333333333333 \
+	expect_parity 1 'star-history mismatched Pulse head pin denied' ''
+PR_FILES='[{"filename":"docs/assets/star-history.svg","status":"modified"},{"filename":"README.md","status":"modified"}]'
+ROUTINE_META=$(jq '.changed_files=2' <<<"$star_meta")
+expect_parity 1 'star-history companion file denied' ''
+ROUTINE_META="$star_meta"
+PR_FILES='[{"filename":"src/evil.sh","status":"added"}]'
+expect_parity 1 'star-history out-of-scope file denied' ''
+PR_FILES='[{"filename":"docs/assets/star-history.svg","status":"modified"}]'
+ROUTINE_TREE_MODE=120000
+expect_parity 1 'star-history symlink denied' ''
+ROUTINE_TREE_MODE=100644
+ROUTINE_TREE_TRUNCATED=true
+expect_parity 1 'star-history truncated tree denied' ''
+ROUTINE_TREE_TRUNCATED=false
+ROUTINE_HEAD_CONTENT=$(jq '.size=9999' <<<"$(content_fixture "$star_svg")")
+expect_parity 1 'star-history truncated blob denied' ''
+ROUTINE_HEAD_CONTENT=$(content_fixture "${star_svg//<\/svg>/<script>alert(1)<\/script><\/svg>}")
+expect_parity 1 'star-history SVG script injection denied' ''
+bash "${SCRIPT_DIR}/star-history-helper.sh" render --repo other/repo --input "${TEST_ROOT}/stars.json" --output "${TEST_ROOT}/star-history-other.svg" >/dev/null 2>&1
+ROUTINE_HEAD_CONTENT=$(content_fixture "$(cat "${TEST_ROOT}/star-history-other.svg")"$'\n')
+expect_parity 1 'star-history SVG for wrong repository slug denied' ''
+ROUTINE_HEAD_CONTENT=$(content_fixture "${star_svg//#238636/#ff0000}")
+expect_parity 1 'star-history modified SVG style denied' ''
+ROUTINE_HEAD_CONTENT=$(content_fixture "${star_svg//966.0,164.4/966.0,450.0}")
+expect_parity 1 'star-history tampered polyline endpoint denied' ''
+
 _GH_PR_IDENTITY_ORIGIN=origin:worker
 _gh_validate_pr_worker_identity '<!-- aidevops:routine-pr:badges-sync -->' --repo owner/repo
 _gh_validate_pr_worker_identity '<!-- aidevops:routine-pr:sync-workflows -->' --repo owner/repo
+_gh_validate_pr_worker_identity '<!-- aidevops:routine-pr:star-history -->' --repo owner/repo
 _gh_validate_pr_worker_identity $'<!-- aidevops:routine-pr:repository-metrics -->\n## Repository metrics publication' --repo owner/repo
 for body in '<!-- aidevops:routine-pr:unknown -->' '<!-- aidevops:routine-pr:sync-workflows -->
 <!-- aidevops:routine-pr:badges-sync -->' \
+	$'<!-- aidevops:routine-pr:star-history -->\n<!-- aidevops:routine-pr:badges-sync -->' \
 	$'<!-- aidevops:routine-pr:badges-sync -->\n<!-- aidevops:routine-pr:unknown -->' \
 	$'<!-- aidevops:routine-pr:repository-metrics -->\n<!-- aidevops:routine-pr:badges-sync -->' \
 	'<!-- aidevops:repository-metrics-pr -->' \
@@ -686,7 +747,7 @@ for body in '<!-- aidevops:pulse-todo-archive id=0123 -->' \
 	if _gh_validate_pr_worker_identity "$body" --repo owner/repo; then exit 1; fi
 done
 unset _GH_PR_IDENTITY_ORIGIN
-printf 'PASS worker identity accepts the badges/sync-workflows/repository-metrics/archive markers only, not unknown or multiple policies\n'
+printf 'PASS worker identity accepts the badges/sync-workflows/star-history/repository-metrics/archive markers only, not unknown or multiple policies\n'
 
 # Retirement uses the existing helper, with no GitHub writes or new harness.
 bash -s -- "$SCRIPT_DIR" "$TEST_ROOT" <<'RETIRE_TEST'
@@ -695,7 +756,7 @@ bash -s -- "$SCRIPT_DIR" "$TEST_ROOT" <<'RETIRE_TEST'
 	TEST_ROOT="$2"
 	RETIRE_PRS='[{"body":"Ref #77"}]'
 	RETIRE_MARKED='[]'
-	RETIRE_OPEN='[{"number":77,"state":"OPEN","body":"<!-- aidevops:routine-anchor:badges-sync -->"},{"number":78,"state":"OPEN","body":"<!-- aidevops:routine-anchor:sync-workflows -->"}]'
+	RETIRE_OPEN='[{"number":77,"state":"OPEN","body":"<!-- aidevops:routine-anchor:badges-sync -->"},{"number":78,"state":"OPEN","body":"<!-- aidevops:routine-anchor:sync-workflows -->"},{"number":79,"state":"OPEN","body":"<!-- aidevops:routine-anchor:star-history -->"}]'
 	RETIRE_REOPEN_FAIL=0
 	RETIRE_CALLS="$TEST_ROOT/retirement-calls"
 	# Live issue state, independent of the listing snapshot.
@@ -750,8 +811,8 @@ bash -s -- "$SCRIPT_DIR" "$TEST_ROOT" <<'RETIRE_TEST'
 	gh_issue_comment() {
 		local body=""
 		body=$(cat)
-		[[ "$*" == '77 --repo owner/repo --body-file -' && "$body" == *'verified diff scope'* ]] || return 1
-		printf 'comment 77\n' >>"$RETIRE_CALLS"
+		[[ ("$*" == '77 --repo owner/repo --body-file -' || "$*" == '79 --repo owner/repo --body-file -') && "$body" == *'verified diff scope'* ]] || return 1
+		printf 'comment %s\n' "$1" >>"$RETIRE_CALLS"
 		return 0
 	}
 	cmd_retire_anchor badges-sync --repo owner/repo
@@ -784,8 +845,16 @@ bash -s -- "$SCRIPT_DIR" "$TEST_ROOT" <<'RETIRE_TEST'
 	RETIRE_PRS='[{"body":"Ref #78"}]'
 	cmd_retire_anchor sync-workflows --repo owner/repo
 	[[ ! -s "$RETIRE_CALLS" ]]
+	# GH#42162: star-history key keeps a referenced anchor and retires an unreferenced one.
+	RETIRE_PRS='[{"body":"For #79"}]'
+	cmd_retire_anchor star-history --repo owner/repo
+	[[ ! -s "$RETIRE_CALLS" ]]
 	RETIRE_PRS='[{"body":"Ref #777"}]'
-	printf 'PASS retirement keeps referenced anchor, retires unreferenced badge anchor only\n'
+	cmd_retire_anchor star-history --repo owner/repo
+	grep -q 'issue edit 79 .*--remove-label persistent' "$RETIRE_CALLS"
+	grep -q 'issue close 79 .*--reason not planned' "$RETIRE_CALLS"
+	[[ "$(sed -n '$p' "$RETIRE_CALLS")" == *'issue edit 79 --repo owner/repo --remove-label routine-anchor-retiring'* ]]
+	printf 'PASS retirement keeps referenced anchor, retires unreferenced badge and star-history anchors\n'
 	: >"$RETIRE_CALLS"
 	RETIRE_PRS_AFTER_CLOSE='[{"body":"For #77"}]'
 	cmd_retire_anchor badges-sync --repo owner/repo 2>/dev/null

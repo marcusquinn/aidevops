@@ -3,6 +3,7 @@
 # SPDX-FileCopyrightText: 2026 Marcus Quinn
 # Shared labels (not readonly: the merge gate re-sources this library).
 _ROUTINE_SYNC_KEY=sync-workflows
+_ROUTINE_STAR_HISTORY_KEY=star-history
 _ROUTINE_MODIFIED=modified
 
 # Shared output policy: recovery and admission must use the same allowlist.
@@ -67,17 +68,24 @@ _routine_scope_compare() {
 	return 0
 }
 
+# _routine_fetch_blob <repo> <blob_sha> — fetch one Git blob object by pinned SHA.
+_routine_fetch_blob() {
+	local repo="$1" blob_sha="$2"
+	gh api "repos/$repo/git/blobs/$blob_sha"
+	return $?
+}
+
 # _routine_scope_content <repo> <path> <status> <head_blob> <merge_base> —
 # byte-exact README/workflow policy. Prints nothing for other declared outputs.
 _routine_scope_content() {
 	local repo="$1" path="$2" status="$3" head_blob="$4" merge_base="$5"
 	local dir="${BASH_SOURCE[0]%/*}" content="" previous="null" base_tree="" base_blob="" ref=""
 	case "$path" in README.md | .github/workflows/loc-badge.yml) ;; *) return 0 ;; esac
-	content=$(gh api "repos/$repo/git/blobs/$head_blob") || return 1
+	content=$(_routine_fetch_blob "$repo" "$head_blob") || return 1
 	if [[ "$status" == "modified" ]]; then
 		base_tree=$(gh api "repos/$repo/git/trees/$merge_base?recursive=1") || return 1
 		base_blob=$(_routine_tree_blob "$base_tree" "$path") || return 1
-		previous=$(gh api "repos/$repo/git/blobs/$base_blob") || return 1
+		previous=$(_routine_fetch_blob "$repo" "$base_blob") || return 1
 	fi
 	ref=$(jq -n --argjson head "$content" --argjson base "$previous" '{head:$head,base:$base}' |
 		python3 "$dir/routine-pr-content.py" "$path" "$dir/../templates/workflows/loc-badge-caller.yml") || return 1
@@ -158,14 +166,53 @@ _routine_sync_render_admits() {
 _routine_sync_content() {
 	local repo="$1" path="$2" status="$3" head_blob="$4" merge_base="$5" policy="$6"
 	local head="" previous="null" base_tree="" base_blob=""
-	head=$(gh api "repos/$repo/git/blobs/$head_blob") || return 1
+	head=$(_routine_fetch_blob "$repo" "$head_blob") || return 1
 	if [[ "$status" == "$_ROUTINE_MODIFIED" ]]; then
 		base_tree=$(gh api "repos/$repo/git/trees/$merge_base?recursive=1") || return 1
 		base_blob=$(_routine_tree_blob "$base_tree" "$path") || return 1
-		previous=$(gh api "repos/$repo/git/blobs/$base_blob") || return 1
+		previous=$(_routine_fetch_blob "$repo" "$base_blob") || return 1
 	fi
 	_routine_sync_render_admits "$path" "$head" "$previous" "$policy" || return 1
 	return 0
+}
+
+# _routine_star_history_content <repo> <head_blob> — strict SVG structure,
+# style and bounds check matching star_history.py output for <repo> (GH#42162).
+_routine_star_history_content() {
+	local repo="$1" head_blob="$2"
+	local dir="${BASH_SOURCE[0]%/*}" head=""
+	head=$(_routine_fetch_blob "$repo" "$head_blob") || return 1
+	jq -n --argjson head "$head" '{head:$head}' |
+		python3 "$dir/routine-pr-content.py" --star-history-validate "$repo" >/dev/null || return 1
+	return 0
+}
+
+# _routine_verify_entry <key> <repo> <path> <status> <tree> <merge_base> <policy>
+# — verify one changed path against its routine allowlist, regular-blob check
+# and byte-level content validator.
+_routine_verify_entry() {
+	local key="$1" repo="$2" path="$3" status="$4" tree="$5" merge_base="$6" policy="$7"
+	local blob=""
+	case "$key" in
+	"$_ROUTINE_SYNC_KEY")
+		_is_sync_workflow_output "$path" || return 1
+		blob=$(_routine_tree_blob "$tree" "$path") || return 1
+		_routine_sync_content "$repo" "$path" "$status" "$blob" "$merge_base" "$policy"
+		return $?
+		;;
+	"$_ROUTINE_STAR_HISTORY_KEY")
+		[[ "$path" == "docs/assets/star-history.svg" ]] || return 1
+		blob=$(_routine_tree_blob "$tree" "$path") || return 1
+		_routine_star_history_content "$repo" "$blob"
+		return $?
+		;;
+	*)
+		_is_declared_output "$path" || return 1
+		blob=$(_routine_tree_blob "$tree" "$path") || return 1
+		_routine_scope_content "$repo" "$path" "$status" "$blob" "$merge_base"
+		return $?
+		;;
+	esac
 }
 
 # The marker selects a policy, never authority. Deliberately refuse a full API
@@ -175,12 +222,13 @@ _routine_sync_content() {
 _routine_pr_scope_check() {
 	local pr_number="$1" repo="$2"
 	local meta="" compare="" listing="" author="" permission="" head="" base="" merge_base=""
-	local tree="" path="" status="" blob="" fresh="" key="" prefix="" policy="" default_branch=""
+	local tree="" path="" status="" fresh="" key="" prefix="" policy="" default_branch=""
 	meta=$(gh api "repos/$repo/pulls/$pr_number") || return 1
 	# One standalone marker selects which routine's policy applies.
 	case "$(jq -r '.body // ""' <<<"$meta")" in
 	*'<!-- aidevops:routine-pr:badges-sync -->'*) key="badges-sync" prefix="chore/badges-sync-" ;;
 	*'<!-- aidevops:routine-pr:sync-workflows -->'*) key=$_ROUTINE_SYNC_KEY prefix="chore/workflow-sync-" ;;
+	*'<!-- aidevops:routine-pr:star-history -->'*) key=$_ROUTINE_STAR_HISTORY_KEY prefix="automation/star-history-" ;;
 	*) return 1 ;;
 	esac
 	jq -e --arg repo "$repo" --arg key "$key" --arg prefix "$prefix" "$_ROUTINE_JQ_DEFS"'
@@ -210,23 +258,15 @@ _routine_pr_scope_check() {
 	listing=$(jq -r '.files[] | [.filename, .status] | @tsv' <<<"$compare") || return 1
 	[[ -n "$listing" ]] || return 1
 	tree=$(gh api "repos/$repo/git/trees/$head?recursive=1") || return 1
-	if [[ "$key" == "$_ROUTINE_SYNC_KEY" ]]; then
-		# The PR must target the repository default branch the sync rendered for.
+	if [[ "$key" == "$_ROUTINE_SYNC_KEY" || "$key" == "$_ROUTINE_STAR_HISTORY_KEY" ]]; then
+		# The PR must target the repository default branch the routine rendered for.
 		default_branch=$(gh api "repos/$repo" --jq .default_branch) || return 1
 		[[ "$default_branch" == "$(jq -r .base.ref <<<"$meta")" ]] || return 1
-		policy=$(_routine_sync_policy "$repo" "$default_branch") || return 1
+		[[ "$key" != "$_ROUTINE_SYNC_KEY" ]] || policy=$(_routine_sync_policy "$repo" "$default_branch") || return 1
 	fi
 	while IFS=$'\t' read -r path status; do
 		# Every admitted output, not only content-checked ones, must be regular.
-		if [[ "$key" == "$_ROUTINE_SYNC_KEY" ]]; then
-			_is_sync_workflow_output "$path" || return 1
-			blob=$(_routine_tree_blob "$tree" "$path") || return 1
-			_routine_sync_content "$repo" "$path" "$status" "$blob" "$merge_base" "$policy" || return 1
-			continue
-		fi
-		_is_declared_output "$path" || return 1
-		blob=$(_routine_tree_blob "$tree" "$path") || return 1
-		_routine_scope_content "$repo" "$path" "$status" "$blob" "$merge_base" || return 1
+		_routine_verify_entry "$key" "$repo" "$path" "$status" "$tree" "$merge_base" "$policy" || return 1
 	done <<<"$listing"
 	# Refuse if metadata moved while evidence was read; the evidence itself is
 	# already pinned to $head, so this guards body/labels/state.

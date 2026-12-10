@@ -805,6 +805,51 @@ test_attempt_end_recovery() {
 	return 0
 }
 
+# GH#42493: intentionally held/protected draft PRs must stay untouched in both
+# status:in-review and status:blocked paths, including TOCTOU live PR label
+# additions and multi-draft ambiguity when one draft is held.
+test_protected_draft_pr_stays_untouched() {
+	local label=""
+	for label in hold-for-review needs-maintainer-review no-auto-dispatch no-takeover \
+		persistent release-approval-required origin:interactive; do
+		setup_attempt_end_case 'DISPATCH_LEASE phase=terminal expires_at=0'
+		TEST_LIVE_PR=$(printf '%s' "$TEST_LIVE_PR" | jq -c --arg l "$label" '.labels += [{name: $l}]')
+		TEST_PRS=$(pages "$TEST_LIVE_PR")
+		run_pass
+		assert_no_write "in-review attempt-end draft with PR label [${label}] stays untouched"
+	done
+	# status:in-review with CLAIM_RELEASED + held draft PR
+	setup_review_case
+	TEST_LIVE_PR=$(printf '%s' "$TEST_LIVE_PR" | jq -c '.labels += [{name: "hold-for-review"}]')
+	TEST_PRS=$(pages "$TEST_LIVE_PR")
+	run_pass
+	assert_no_write 'in-review CLAIM_RELEASED draft with PR label [hold-for-review] stays untouched'
+	# status:blocked with held draft PR
+	reset_case
+	TEST_PRS=$(pages "$(pr_json 900 true 'origin:worker,hold-for-review' 'Resolves #501')")
+	run_pass
+	assert_no_write 'status:blocked draft with PR label [hold-for-review] stays untouched'
+	# TOCTOU: protective label applied to PR between list read and live re-read
+	setup_attempt_end_case 'DISPATCH_LEASE phase=terminal expires_at=0'
+	TEST_LIVE_PR=$(printf '%s' "$TEST_LIVE_PR" | jq -c '.labels += [{name: "hold-for-review"}]')
+	run_pass
+	assert_no_write 'live PR gaining [hold-for-review] before review-evidence check stays untouched'
+	# Ambiguity: one held draft + one unheld draft for the same issue stay ambiguous
+	setup_attempt_end_case 'DISPATCH_LEASE phase=terminal expires_at=0'
+	TEST_PRS=$(pages "$TEST_LIVE_PR" "$(pr_json 901 true 'origin:worker,hold-for-review' 'Resolves #501')")
+	run_pass
+	assert_no_write 'held draft plus unheld draft for same issue remain ambiguous'
+	# Handed-over interactive draft (origin:worker + origin:interactive + origin:worker-takeover)
+	# stays eligible (matching pr-checkpoint-target-lib.sh).
+	setup_attempt_end_case 'DISPATCH_LEASE phase=terminal expires_at=0'
+	TEST_LIVE_PR=$(printf '%s' "$TEST_LIVE_PR" | jq -c '.labels += [{name: "origin:interactive"}, {name: "origin:worker-takeover"}]')
+	TEST_PRS=$(pages "$TEST_LIVE_PR")
+	run_pass
+	assert_restored "501 ${SLUG} available --add-label auto-dispatch --remove-assignee runner1" \
+		'handed-over interactive draft with origin:worker-takeover remains eligible' 6506414999
+	return 0
+}
+
 # From PR #36031: exercise the real cadence functions. Runs last because it
 # sources pulse-wrapper-cycle.sh and replaces the pass with a recorder.
 test_cycle_stamp_behavior() {
@@ -892,6 +937,7 @@ main() {
 	test_release_pattern_tracks_continuation_helper
 	test_review_checkpoint_recovery
 	test_attempt_end_recovery
+	test_protected_draft_pr_stays_untouched
 	test_cycle_stamp_behavior
 	printf '\n%d tests, %d failed\n' "$TESTS_RUN" "$TESTS_FAILED"
 	[[ "$TESTS_FAILED" -eq 0 ]] || return 1

@@ -325,44 +325,52 @@ _prefetch_triage_nmr_json() {
 	return 0
 }
 
-prefetch_triage_review_status() {
-	local repo_entries="$1"
-	local found_any=$_PREFETCH_BOOL_FALSE
-	local total_pending=0
-	local refresh_failed=$_PREFETCH_BOOL_FALSE
+_prefetch_triage_wait_for_slot() {
+	local max_parallel="$1"
+	shift
+	local live=0 pid=""
+	while true; do
+		live=0
+		for pid in "$@"; do
+			if kill -0 "$pid" 2>/dev/null; then
+				live=$((live + 1))
+			fi
+		done
+		[[ "$live" -lt "$max_parallel" ]] && return 0
+		sleep 0.2
+	done
+}
 
-	while IFS='|' read -r slug path; do
-		[[ -n "$slug" ]] || continue
+_prefetch_triage_single_repo() {
+	local slug="$1"
+	local out_file="$2"
+	local pending_file="$3"
+	local repo_pending=0
+	local repo_failed=$_PREFETCH_BOOL_FALSE
 
-		# GH#18984 (t2098): skip repos with 0 cached NMR issues
-		if _prefetch_cached_label_count_is_zero "$slug" "needs-maintainer-review"; then
-			echo "[pulse-wrapper] prefetch_triage_review_status: SKIP ${slug} — 0 NMR issues in cache" >>"$LOGFILE"
-			continue
-		fi
+	# GH#18984 (t2098): skip repos with 0 cached NMR issues
+	if _prefetch_cached_label_count_is_zero "$slug" "needs-maintainer-review"; then
+		echo "[pulse-wrapper] prefetch_triage_review_status: SKIP ${slug} — 0 NMR issues in cache" >>"$LOGFILE"
+		printf '0\n' >"$pending_file"
+		return 0
+	fi
 
-		# A failed or malformed read invalidates the complete snapshot so callers
-		# preserve the prior atomic state instead of trusting false emptiness.
-		local nmr_json=""
-		if ! nmr_json=$(_prefetch_triage_nmr_json "$slug"); then
-			refresh_failed=$_PREFETCH_BOOL_TRUE
-			continue
-		fi
+	# A failed or malformed read invalidates the complete snapshot so callers
+	# preserve the prior atomic state instead of trusting false emptiness.
+	local nmr_json=""
+	if ! nmr_json=$(_prefetch_triage_nmr_json "$slug"); then
+		printf '0\n' >"$pending_file"
+		return 1
+	fi
 
-		local nmr_count
-		nmr_count=$(echo "$nmr_json" | jq 'length')
-		[[ "$nmr_count" -gt 0 ]] || continue
+	local nmr_count=0
+	nmr_count=$(echo "$nmr_json" | jq 'length')
+	if [[ "$nmr_count" -le 0 ]]; then
+		printf '0\n' >"$pending_file"
+		return 0
+	fi
 
-		if [[ "$found_any" == "$_PREFETCH_BOOL_FALSE" ]]; then
-			echo ""
-			echo "# Needs Maintainer Review — Triage Status"
-			echo ""
-			echo "Issues with \`needs-maintainer-review\` label and their automated triage review status."
-			echo "Dispatch a thinking-tier \`/review-issue-pr\` worker for items marked **needs-review**."
-			echo "Max ${PULSE_TRIAGE_BUDGET_PER_CYCLE:-2} triage review dispatches per pulse cycle."
-			echo ""
-			found_any=$_PREFETCH_BOOL_TRUE
-		fi
-
+	{
 		echo "## ${slug}"
 		echo ""
 
@@ -393,13 +401,13 @@ prefetch_triage_review_status() {
 			local status_label
 			if [[ "$api_ok" != true ]]; then
 				status_label="unknown"
-				refresh_failed=$_PREFETCH_BOOL_TRUE
+				repo_failed=$_PREFETCH_BOOL_TRUE
 				echo "[pulse-wrapper] API error checking review status for ${slug}#${number}" >>"$LOGFILE"
 			elif [[ "$review_exists" -gt 0 ]]; then
 				status_label="reviewed"
 			else
 				status_label="needs-review"
-				total_pending=$((total_pending + 1))
+				repo_pending=$((repo_pending + 1))
 			fi
 
 			echo "- Issue #${number}: ${title} [status: **${status_label}**] [created: ${created_at}] [author: @${author}]"
@@ -408,7 +416,95 @@ prefetch_triage_review_status() {
 		done
 
 		echo ""
+	} >"$out_file"
+
+	printf '%s\n' "$repo_pending" >"$pending_file"
+	[[ "$repo_failed" != "$_PREFETCH_BOOL_TRUE" ]] || return 1
+	return 0
+}
+
+_prefetch_triage_emit_header() {
+	echo ""
+	echo "# Needs Maintainer Review — Triage Status"
+	echo ""
+	echo "Issues with \`needs-maintainer-review\` label and their automated triage review status."
+	echo "Dispatch a thinking-tier \`/review-issue-pr\` worker for items marked **needs-review**."
+	echo "Max ${PULSE_TRIAGE_BUDGET_PER_CYCLE:-2} triage review dispatches per pulse cycle."
+	echo ""
+	return 0
+}
+
+prefetch_triage_review_status() {
+	local repo_entries="$1"
+	local found_any=$_PREFETCH_BOOL_FALSE
+	local total_pending=0
+	local refresh_failed=$_PREFETCH_BOOL_FALSE
+	local -a slugs=()
+	local slug="" path=""
+
+	while IFS='|' read -r slug path; do
+		: "$path"
+		[[ -n "$slug" ]] || continue
+		slugs+=("$slug")
 	done <<<"$repo_entries"
+	[[ "${#slugs[@]}" -gt 0 ]] || return 0
+
+	local tmpdir=""
+	tmpdir=$(mktemp -d) || return 1
+	local max_parallel="${PULSE_TRIAGE_PREFETCH_MAX_PARALLEL:-8}"
+	[[ "$max_parallel" =~ ^[1-9][0-9]*$ ]] || max_parallel=8
+
+	local idx=0
+	if [[ "${#slugs[@]}" -le 1 || "$max_parallel" -le 1 ]]; then
+		local single_rc=0
+		for slug in "${slugs[@]}"; do
+			single_rc=0
+			_prefetch_triage_single_repo "$slug" "${tmpdir}/${idx}.out" "${tmpdir}/${idx}.pending" || single_rc=$?
+			printf '%s\n' "$single_rc" >"${tmpdir}/${idx}.rc"
+			idx=$((idx + 1))
+		done
+	else
+		local -a pids=()
+		local pid=""
+		for slug in "${slugs[@]}"; do
+			if [[ "${#pids[@]}" -ge "$max_parallel" ]]; then
+				_prefetch_triage_wait_for_slot "$max_parallel" "${pids[@]}"
+			fi
+			(
+				sub_rc=0
+				_prefetch_triage_single_repo "$slug" "${tmpdir}/${idx}.out" "${tmpdir}/${idx}.pending" || sub_rc=$?
+				printf '%s\n' "$sub_rc" >"${tmpdir}/${idx}.rc"
+			) &
+			pids+=($!)
+			idx=$((idx + 1))
+		done
+		for pid in "${pids[@]}"; do
+			wait "$pid" 2>/dev/null || true
+		done
+	fi
+
+	local count="${#slugs[@]}" shard_rc="" shard_pending=""
+	idx=0
+	while [[ "$idx" -lt "$count" ]]; do
+		shard_rc="1"
+		[[ -s "${tmpdir}/${idx}.rc" ]] && shard_rc=$(<"${tmpdir}/${idx}.rc")
+		[[ "$shard_rc" == "0" ]] || refresh_failed=$_PREFETCH_BOOL_TRUE
+
+		shard_pending="0"
+		[[ -s "${tmpdir}/${idx}.pending" ]] && shard_pending=$(<"${tmpdir}/${idx}.pending")
+		[[ "$shard_pending" =~ ^[0-9]+$ ]] && total_pending=$((total_pending + shard_pending))
+
+		if [[ -s "${tmpdir}/${idx}.out" ]]; then
+			if [[ "$found_any" == "$_PREFETCH_BOOL_FALSE" ]]; then
+				_prefetch_triage_emit_header
+				found_any=$_PREFETCH_BOOL_TRUE
+			fi
+			cat "${tmpdir}/${idx}.out"
+		fi
+		idx=$((idx + 1))
+	done
+
+	rm -rf "$tmpdir"
 
 	if [[ "$found_any" == "$_PREFETCH_BOOL_TRUE" ]]; then
 		echo "**Total pending triage reviews: ${total_pending}**"

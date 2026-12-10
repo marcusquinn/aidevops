@@ -216,7 +216,8 @@ test("V2 descriptor seam preserves the released identity contract without SDK de
   assert.equal(observed, context);
   assert.throws(() => defineAidevopsV2Adapter(), /setup must be a function/);
   assert.equal(OPENCODE_V2_CAPABILITIES.tools, true);
-  assert.equal(OPENCODE_V2_CAPABILITIES.textCompletionHook, false);
+  assert.equal(OPENCODE_V2_CAPABILITIES.textCompletionHook, true);
+  assert.equal(OPENCODE_V2_CAPABILITIES.compactionAutocontinue, true);
 });
 
 test("V2 event processing continues after one handler failure", async () => {
@@ -524,6 +525,10 @@ test("V2 compatibility client translates V1 session request shapes", async () =>
       async rename(input) {
         calls.push(["rename", input]);
       },
+      async context(input) {
+        calls.push(["context", input]);
+        return [{ id: "m1", type: "assistant", finish: "stop" }];
+      },
     },
   }, {});
 
@@ -531,9 +536,13 @@ test("V2 compatibility client translates V1 session request shapes", async () =>
     data: { id: "session-1", parentID: "" },
   });
   await compatibility.session.update({ path: { id: "session-1" }, body: { title: "New title" } });
+  assert.deepEqual(await compatibility.session.messages({ path: { id: "session-1" } }), {
+    data: [{ info: { id: "m1", sessionID: "session-1", role: "assistant", finish: "stop" } }],
+  });
   assert.deepEqual(calls, [
     ["get", { sessionID: "session-1" }],
     ["rename", { sessionID: "session-1", title: "New title" }],
+    ["context", { sessionID: "session-1" }],
   ]);
 });
 

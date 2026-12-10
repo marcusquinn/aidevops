@@ -789,7 +789,8 @@ _worker_briefed_pr_eligible() {
 		local body=""
 		body=$(gh_pr_view "$pr_number" --repo "$repo_slug" --json body --jq .body) || return 1
 		if [[ "$body" != *'<!-- aidevops:routine-pr:badges-sync -->'* &&
-			"$body" != *'<!-- aidevops:routine-pr:sync-workflows -->'* ]]; then
+			"$body" != *'<!-- aidevops:routine-pr:sync-workflows -->'* &&
+			"$body" != *'<!-- aidevops:routine-pr:star-history -->'* ]]; then
 			WORKER_BRIEFED_TRUST_REASON="no linked issue (t2449)"
 			return 1
 		fi
@@ -1139,7 +1140,7 @@ _worker_briefed_flag_not_open_reference() {
 	reason=$(gh api "repos/${repo_slug}/issues/${linked_issue}" --jq '.state_reason // "unknown"' 2>/dev/null) || reason="unknown"
 	body_file=$(mktemp "${TMPDIR:-/tmp}/non-closing-ref.XXXXXX") || return 0
 	printf '%s\n\n%s\n' "$marker" \
-		"Automated merge is blocked (t2449/GH#33999): this PR references issue #${linked_issue} with a non-closing keyword (For/Ref) but the issue is not open (stateReason: ${reason}). Next action (maintainer or interactive session): if the issue closed as completed and this diff only records completion evidence, rewrite the keyword to \`Resolves #${linked_issue}\` (harmless on a closed issue) and rerun the merge; if it was superseded or not planned, close this PR. The next merge pass re-evaluates automatically; all CI, review and hold gates still apply." >"$body_file"
+		"Automated merge is blocked (t2449/GH#33999): this PR references issue #${linked_issue} with a non-closing keyword (For/Ref) but the issue is not open (stateReason: ${reason}). Next action (maintainer or interactive session): if the issue closed as completed and this diff only records completion evidence, rewrite the keyword to \`Resolves #${linked_issue}\` (harmless on a closed issue) and rerun the merge; if this PR comes from a deterministic built-in workflow or script, adopt verified diff-scope admission (\`<!-- aidevops:routine-pr:<key> -->\` in \`routine-pr-scope-lib.sh\`, see \`reference/routines.md\`) instead of creating a persistent tracking issue; if it was superseded or not planned, close this PR. The next merge pass re-evaluates automatically; all CI, review and hold gates still apply." >"$body_file"
 	if declare -F gh_pr_comment >/dev/null 2>&1; then
 		gh_pr_comment "$pr_number" --repo "$repo_slug" --body-file "$body_file" >/dev/null 2>&1 || true
 	fi
