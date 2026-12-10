@@ -22,6 +22,7 @@ ensure_vault_test_python() {
 		"$(command -v python3)"; do
 		if [[ -n "$candidate" && -x "$candidate" ]] && "$candidate" "$runtime_check" >/dev/null 2>&1; then
 			export AIDEVOPS_VAULT_PYTHON="$candidate"
+			export AIDEVOPS_VAULT_TEST_MODE=1
 			export PATH="${candidate%/*}:${PATH}"
 			return 0
 		fi
@@ -31,6 +32,7 @@ ensure_vault_test_python() {
 	"$test_env/bin/python3" -m pip install --quiet --disable-pip-version-check --no-input --only-binary=:all: -r "$requirements"
 	"$test_env/bin/python3" "$runtime_check"
 	export AIDEVOPS_VAULT_PYTHON="$test_env/bin/python3"
+	export AIDEVOPS_VAULT_TEST_MODE=1
 	export PATH="${test_env}/bin:${PATH}"
 	return 0
 }

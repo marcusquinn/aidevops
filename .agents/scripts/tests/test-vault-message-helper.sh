@@ -21,6 +21,7 @@ ensure_vault_test_python() {
 		"$(command -v python3)"; do
 		if [[ -n "$candidate" && -x "$candidate" ]] && "$candidate" "$runtime_check" >/dev/null 2>&1; then
 			export AIDEVOPS_VAULT_PYTHON="$candidate"
+			export AIDEVOPS_VAULT_TEST_MODE=1
 			export PATH="${candidate%/*}:${PATH}"
 			return 0
 		fi
@@ -30,6 +31,7 @@ ensure_vault_test_python() {
 	"$test_env/bin/python3" -m pip install --quiet --disable-pip-version-check --no-input --only-binary=:all: -r "$requirements"
 	"$test_env/bin/python3" "$runtime_check"
 	export AIDEVOPS_VAULT_PYTHON="$test_env/bin/python3"
+	export AIDEVOPS_VAULT_TEST_MODE=1
 	export PATH="${test_env}/bin:${PATH}"
 	return 0
 }
@@ -644,3 +646,112 @@ if ! grep -q "VAULT_MESSAGE_DOWNGRADE_REFUSED" "$tmp_root/mldsa-downgrade.err"; 
 fi
 
 printf '%s\n' "vault message helper tests passed"
+
+# Hardening regressions: FIPS-203 key validation, lock-command legacy fallback,
+# receive DoS isolation and managed-runtime fail-closed verification.
+hard_sender="$tmp_root/hard-sender"
+hard_recipient="$tmp_root/hard-recipient"
+hard_repo="$tmp_root/hard-transport"
+mkdir -p "$hard_sender" "$hard_recipient" "$hard_repo"
+chmod 700 "$hard_sender" "$hard_recipient"
+"$MESSAGE_HELPER" init --vault-dir "$hard_sender" >/dev/null
+"$MESSAGE_HELPER" init --vault-dir "$hard_recipient" >/dev/null
+hard_sender_public="$tmp_root/hard-sender-public.json"
+hard_recipient_public="$tmp_root/hard-recipient-public.json"
+"$MESSAGE_HELPER" public --vault-dir "$hard_sender" --output "$hard_sender_public"
+"$MESSAGE_HELPER" public --vault-dir "$hard_recipient" --output "$hard_recipient_public"
+"$MESSAGE_HELPER" trust --vault-dir "$hard_recipient" --descriptor "$hard_sender_public" >/dev/null
+
+# (a) FIPS-203 invalid ML-KEM key is rejected cleanly by trust and send.
+invalid_kem_public="$tmp_root/hard-invalid-kem.json"
+python3 - "$hard_recipient_public" "$invalid_kem_public" "$tmp_root/hard-legacy.json" <<'PY'
+from __future__ import annotations
+
+import base64
+import json
+import sys
+from pathlib import Path
+
+descriptor = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+bad = dict(descriptor)
+bad["kem_public_key"] = base64.urlsafe_b64encode(b"\xff" * 1184).decode("ascii").rstrip("=")
+Path(sys.argv[2]).write_text(json.dumps(bad, sort_keys=True) + "\n", encoding="utf-8")
+for field in ("kem_public_key", "kem_algorithm", "kem_binding_signature", "kem_binding_pq_signature"):
+    descriptor.pop(field, None)
+Path(sys.argv[3]).write_text(json.dumps(descriptor, sort_keys=True) + "\n", encoding="utf-8")
+PY
+if "$MESSAGE_HELPER" trust --vault-dir "$hard_sender" --descriptor "$invalid_kem_public" >/dev/null 2>"$tmp_root/hard-trust-invalid.err"; then
+	printf '%s\n' "trust accepted a FIPS-203 invalid ML-KEM key" >&2
+	exit 1
+fi
+if ! grep -q "VAULT_MESSAGE_DESCRIPTOR_INVALID" "$tmp_root/hard-trust-invalid.err" || grep -q "Traceback" "$tmp_root/hard-trust-invalid.err"; then
+	printf '%s\n' "trust of invalid ML-KEM key did not fail cleanly" >&2
+	exit 1
+fi
+if "$MESSAGE_HELPER" send --vault-dir "$hard_sender" --recipient "$invalid_kem_public" --class human --body-file "$message_body" --repo "$hard_repo" >/dev/null 2>"$tmp_root/hard-send-invalid.err"; then
+	printf '%s\n' "send accepted a FIPS-203 invalid ML-KEM key" >&2
+	exit 1
+fi
+if ! grep -q "VAULT_MESSAGE_RECIPIENT_INVALID" "$tmp_root/hard-send-invalid.err" || grep -q "Traceback" "$tmp_root/hard-send-invalid.err"; then
+	printf '%s\n' "send to invalid ML-KEM key did not fail cleanly" >&2
+	exit 1
+fi
+
+# (c) lock-command falls back to classical encryption automatically, with a warning.
+legacy_lock_repo="$tmp_root/hard-legacy-lock"
+mkdir -p "$legacy_lock_repo"
+if ! "$MESSAGE_HELPER" send --vault-dir "$hard_sender" --recipient "$tmp_root/hard-legacy.json" --class lock-command --body-file "$message_body" --repo "$legacy_lock_repo" >/dev/null 2>"$tmp_root/hard-lock-fallback.err"; then
+	printf '%s\n' "lock-command did not fall back to a legacy recipient" >&2
+	exit 1
+fi
+if ! grep -qi "legacy\|classical\|X25519" "$tmp_root/hard-lock-fallback.err"; then
+	printf '%s\n' "lock-command legacy fallback did not warn" >&2
+	exit 1
+fi
+
+# (b) A poisoned unauthenticated envelope sorting first must not block a genuine lock-command.
+"$MESSAGE_HELPER" send --vault-dir "$hard_sender" --recipient "$hard_recipient_public" --class lock-command --body-file "$message_body" --repo "$hard_repo" >/dev/null
+python3 - "$hard_repo" <<'PY'
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+genuine = next((Path(sys.argv[1]) / ".vault" / "messages" / "inbox").glob("*/*/*/*.json"))
+envelope = json.loads(genuine.read_text(encoding="utf-8"))
+for index, mutate in enumerate((
+    lambda m: m.update({"schema_version": 99}),
+    lambda m: m.update({"kem_algorithm": "hpke-unknown"}),
+)):
+    poisoned = json.loads(json.dumps(envelope))
+    mutate(poisoned["message"])
+    poisoned["message"]["message_id"] = f"{index}" * 64
+    (genuine.parent / (f"{index}" * 64 + ".json")).write_text(json.dumps(poisoned, sort_keys=True) + "\n", encoding="utf-8")
+PY
+poison_result="$("$MESSAGE_HELPER" receive --vault-dir "$hard_recipient" --repo "$hard_repo" --allow-rejected 2>"$tmp_root/hard-poison.err")"
+if [[ "$poison_result" != *'"received": 1'* ]]; then
+	printf '%s\n' "poisoned envelope blocked genuine lock-command under --allow-rejected: $poison_result" >&2
+	exit 1
+fi
+
+# (d) Runtime verification fails closed for a missing, unmarked or tampered managed runtime.
+fake_home="$tmp_root/fake-home"
+fake_env="$fake_home/.aidevops/.agent-workspace/python-env/vault"
+mkdir -p "$fake_env/bin"
+chmod 700 "$fake_home"
+ln -s "$(command -v python3)" "$fake_env/bin/python3"
+for marker_state in missing wrong; do
+	rm -f "$fake_env/.aidevops-managed-runtime"
+	if [[ "$marker_state" == "wrong" ]]; then
+		printf '%s\n' "tampered" >"$fake_env/.aidevops-managed-runtime"
+	fi
+	if env -u AIDEVOPS_VAULT_TEST_MODE -u AIDEVOPS_VAULT_PYTHON HOME="$fake_home" "$MESSAGE_HELPER" public --vault-dir "$hard_sender" >/dev/null 2>"$tmp_root/hard-runtime-$marker_state.err"; then
+		printf '%s\n' "unverified managed runtime ($marker_state marker) was accepted" >&2
+		exit 1
+	fi
+	if ! grep -q "managed Vault crypto runtime" "$tmp_root/hard-runtime-$marker_state.err"; then
+		printf '%s\n' "runtime verification ($marker_state marker) did not fail closed with a clear error" >&2
+		exit 1
+	fi
+done
