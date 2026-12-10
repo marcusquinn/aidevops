@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 import os
 import stat
 from pathlib import Path
@@ -23,26 +24,45 @@ _SAFE_SNAPSHOT_CONFIG = {
 }
 
 
+def _parse_snapshot_option(option: str, remaining: Iterator[str]) -> tuple[bool, str]:
+    """Validate one snapshot prefix option and return (valid, git_dir_value)."""
+    result = (False, "")
+    if option == "--git-dir":
+        value = next(remaining, "")
+        result = (bool(value), value)
+    elif option in {"--work-tree", "-C"}:
+        result = (bool(next(remaining, "")), "")
+    elif option.startswith("--git-dir="):
+        value = option.split("=", 1)[1]
+        result = (bool(value), value)
+    elif option.startswith("--work-tree="):
+        result = (True, "")
+    elif option == "-c":
+        result = (next(remaining, "") in _SAFE_SNAPSHOT_CONFIG, "")
+    return result
+
+
 def _snapshot_git_dir(prefix: list[str]) -> str:
     """Validate snapshot prefix options and return the explicit --git-dir value."""
     git_dir = ""
     remaining = iter(prefix)
     for option in remaining:
-        if option in {"--git-dir", "--work-tree", "-C"}:
-            value = next(remaining, "")
-            if not value:
-                return ""
-            if option == "--git-dir":
-                git_dir = value
-        elif option.startswith(("--git-dir=", "--work-tree=")):
-            if option.startswith("--git-dir="):
-                git_dir = option.split("=", 1)[1]
-        elif option == "-c":
-            if next(remaining, "") not in _SAFE_SNAPSHOT_CONFIG:
-                return ""
-        else:
+        valid, value = _parse_snapshot_option(option, remaining)
+        if not valid:
             return ""
+        git_dir = value or git_dir
     return git_dir
+
+
+def _entry_is_private(path: str) -> bool:
+    """Reject symlinks and hardlinks; ignore entries pruned concurrently."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return True
+    if stat.S_ISLNK(info.st_mode):
+        return False
+    return not (stat.S_ISREG(info.st_mode) and info.st_nlink > 1)
 
 
 def _snapshot_has_private_files(storage: Path) -> bool:
@@ -52,20 +72,13 @@ def _snapshot_has_private_files(storage: Path) -> bool:
             raise error
 
     try:
-        for base, directories, files in os.walk(storage, onerror=reject_walk_error):
-            for name in directories + files:
-                try:
-                    info = os.lstat(os.path.join(base, name))
-                except FileNotFoundError:
-                    # Concurrent snapshot pruning may remove a listed entry.
-                    continue
-                if stat.S_ISLNK(info.st_mode) or (
-                    stat.S_ISREG(info.st_mode) and info.st_nlink > 1
-                ):
-                    return False
+        return all(
+            _entry_is_private(os.path.join(base, name))
+            for base, directories, files in os.walk(storage, onerror=reject_walk_error)
+            for name in directories + files
+        )
     except OSError:
         return False
-    return True
 
 
 def _snapshot_root() -> Path | None:
