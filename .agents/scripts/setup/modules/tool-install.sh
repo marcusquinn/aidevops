@@ -730,11 +730,82 @@ _setup_opencode_profile_value() {
 	case "$profile:$field" in
 	v2:package) printf '@opencode/cli\n' ;;
 	v2:binary) printf 'opencode2\n' ;;
+	v2:testedVersion | v2:headlessPin)
+		if [[ -n "${OPENCODE_V2_PINNED_VERSION:-}" ]]; then
+			printf '%s\n' "$OPENCODE_V2_PINNED_VERSION"
+			return 0
+		fi
+		local profiles_file=""
+		for profiles_file in \
+			"${INSTALL_DIR:-}/.agents/configs/opencode-runtime-profiles.json" \
+			"${AIDEVOPS_AGENTS_DIR:-${HOME}/.aidevops/agents}/configs/opencode-runtime-profiles.json"; do
+			[[ -f "$profiles_file" ]] || continue
+			local parsed=""
+			if command -v jq >/dev/null 2>&1; then
+				parsed=$(jq -r --arg f "$field" '.profiles.v2[$f] // empty' "$profiles_file" 2>/dev/null || true)
+			elif command -v python3 >/dev/null 2>&1; then
+				parsed=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("profiles",{}).get("v2",{}).get(sys.argv[2],""))' "$profiles_file" "$field" 2>/dev/null || true)
+			fi
+			if [[ -n "$parsed" ]]; then
+				printf '%s\n' "$parsed"
+				return 0
+			fi
+		done
+		return 1
+		;;
 	v1:package) printf 'opencode-ai\n' ;;
 	v1:binary) printf 'opencode\n' ;;
 	*) return 1 ;;
 	esac
 	return 0
+}
+
+_setup_opencode_install_package() {
+	local package="$1"
+	if [[ "$(_setup_opencode_profile_id)" == "v2" ]]; then
+		local tested_ver=""
+		tested_ver=$(_setup_opencode_profile_value testedVersion v2 2>/dev/null || true)
+		if [[ "$tested_ver" =~ ^2\.[0-9]+\.[0-9]+$ ]]; then
+			printf '%s@%s\n' "$package" "$tested_ver"
+			return 0
+		fi
+	fi
+	printf '%s@latest\n' "$package"
+	return 0
+}
+
+# GH#42483: upgrade an isolated OpenCode V2 runtime when installed < testedVersion.
+# Returns 0 only when an upgrade succeeded (so caller re-validates/refreshes shim);
+# returns 1 when no upgrade occurred (non-V2, already current, deferred, or failed).
+_setup_maybe_upgrade_opencode_v2() {
+	local binary_path="${1:-}"
+	[[ "$(_setup_opencode_profile_id)" == "v2" ]] || return 1
+	local tested_ver=""
+	tested_ver=$(_setup_opencode_profile_value testedVersion v2 2>/dev/null || true)
+	[[ "$tested_ver" =~ ^2\.[0-9]+\.[0-9]+$ ]] || return 1
+	if ! declare -F opencode_v2_upgrade_isolated_runtime >/dev/null 2>&1; then
+		local helper=""
+		for helper in \
+			"${INSTALL_DIR:-}/.agents/scripts/opencode-v2-runtime-upgrade-lib.sh" \
+			"${AIDEVOPS_AGENTS_DIR:-${HOME}/.aidevops/agents}/scripts/opencode-v2-runtime-upgrade-lib.sh"; do
+			if [[ -f "$helper" ]]; then
+				# shellcheck source=../../opencode-v2-runtime-upgrade-lib.sh
+				# shellcheck disable=SC1091  # resolved at runtime
+				source "$helper"
+				break
+			fi
+		done
+	fi
+	declare -F opencode_v2_upgrade_isolated_runtime >/dev/null 2>&1 || return 1
+	local installed_ver=""
+	if [[ "${_SETUP_OPENCODE_LAST_VALIDATED_BIN:-}" == "$binary_path" &&
+		"${_SETUP_OPENCODE_LAST_VALIDATED_PROFILE:-}" == "v2" &&
+		-n "${_SETUP_OPENCODE_LAST_VALIDATED_VERSION:-}" ]]; then
+		installed_ver="$_SETUP_OPENCODE_LAST_VALIDATED_VERSION"
+	fi
+	opencode_v2_upgrade_isolated_runtime "$installed_ver" "$tested_ver" "$binary_path" || return 1
+	[[ "${OPENCODE_V2_UPGRADE_STATUS:-}" == "upgraded" ]]
+	return $?
 }
 
 _setup_opencode_v2_install_root() {
@@ -1564,48 +1635,8 @@ _setup_opencode_force_heal() {
 	return 0
 }
 
-setup_opencode_cli() {
-	print_info "Setting up OpenCode CLI..."
-
-	# The compatibility pin is scoped to Linux headless dispatch. General setup
-	# tracks upstream; the headless launch guard restores its approved version.
-	local package binary_name
-	package=$(_setup_opencode_profile_value package) || return 1
-	binary_name=$(_setup_opencode_profile_value binary) || return 1
-	local install_pkg="${package}@latest"
-
-	# t2891: validate the resolved binary is anomalyco/opencode, not a
-	# wrong package (claude CLI etc) that took the 'opencode' bin name.
-	# Without this, alex-solovyev's runner — where command -v opencode
-	# resolves to @anthropic-ai/claude-code — silently passes through
-	# this function, leaving t2887's runtime canary to throttle the spam
-	# without ever healing the binary.
-	local current_bin
-	current_bin=$(command -v "$binary_name" 2>/dev/null || echo "")
-	local validate_rc=0
-	_setup_validate_opencode_binary "$current_bin" || validate_rc=$?
-	local valid_bin=""
-	valid_bin=$(_setup_find_valid_opencode_alternative "$current_bin" "$validate_rc" 2>/dev/null || printf '')
-	if [[ -n "$valid_bin" ]]; then
-		_setup_record_valid_opencode_binary "$valid_bin"
-		return $?
-	fi
-
-	# Already valid → record + early return.
-	if [[ $validate_rc -eq 0 ]]; then
-		_setup_record_current_opencode_binary "$current_bin"
-		return $?
-	fi
-
-	# Wrong package → auto-heal (no prompt).
-	if [[ $validate_rc -eq 1 ]]; then
-		local wrong_v
-		wrong_v=$(_setup_opencode_first_line "$(_setup_opencode_version_output "$current_bin" 2>/dev/null || printf '<unknown>')")
-		_setup_opencode_force_heal "$install_pkg" "$current_bin" "$wrong_v"
-		return 0
-	fi
-
-	# Missing → first-time install path (preserves prompt for interactive UX).
+_setup_opencode_first_time_install() {
+	local binary_name="$1" install_pkg="$2" current_bin="$3"
 	local installer=""
 	installer=$(_setup_opencode_installer 2>/dev/null || true)
 	if [[ -z "$installer" ]]; then
@@ -1621,6 +1652,7 @@ setup_opencode_cli() {
 	local install_label="OpenCode"
 	[[ "$binary_name" == "opencode2" ]] && install_label="OpenCode V2 preview"
 	setup_prompt install_oc "Install ${install_label} via $installer? [Y/n]: " "Y"
+	# shellcheck disable=SC2154  # set indirectly by setup_prompt via read
 	if [[ "$install_oc" =~ ^[Yy]?$ ]]; then
 		local install_timeout="${AIDEVOPS_OPENCODE_INSTALL_TIMEOUT:-180}"
 		if run_with_spinner "Installing ${install_label}" _setup_opencode_timeout_cmd "$install_timeout" _setup_install_opencode_package "$install_pkg"; then
@@ -1646,7 +1678,6 @@ setup_opencode_cli() {
 				return 1
 			fi
 
-			# Offer authentication
 			echo ""
 			print_info "OpenCode needs authentication to use AI models."
 			print_info "Run '$binary_name auth login' to authenticate."
@@ -1659,8 +1690,63 @@ setup_opencode_cli() {
 		print_info "Skipped OpenCode installation"
 		print_info "Install later: $installer install -g $install_pkg"
 	fi
-
 	return 0
+}
+
+setup_opencode_cli() {
+	print_info "Setting up OpenCode CLI..."
+
+	# The compatibility pin is scoped to Linux headless dispatch. General V1 setup
+	# tracks upstream; isolated V2 setup converges to profile testedVersion (GH#42483).
+	local package binary_name
+	package=$(_setup_opencode_profile_value package) || return 1
+	binary_name=$(_setup_opencode_profile_value binary) || return 1
+	local install_pkg=""
+	install_pkg=$(_setup_opencode_install_package "$package")
+
+	local current_bin
+	current_bin=$(command -v "$binary_name" 2>/dev/null || echo "")
+	local validate_rc=0
+	_setup_validate_opencode_binary "$current_bin" || validate_rc=$?
+	local valid_bin=""
+	valid_bin=$(_setup_find_valid_opencode_alternative "$current_bin" "$validate_rc" 2>/dev/null || printf '')
+	if [[ -n "$valid_bin" ]]; then
+		if _setup_maybe_upgrade_opencode_v2 "$valid_bin"; then
+			local upgraded_alt=""
+			upgraded_alt=$(_setup_opencode_v2_install_binary 2>/dev/null || printf '')
+			if [[ -n "$upgraded_alt" && -x "$upgraded_alt" ]] && _setup_validate_opencode_binary "$upgraded_alt"; then
+				valid_bin="$upgraded_alt"
+			fi
+		fi
+		_setup_record_valid_opencode_binary "$valid_bin"
+		return $?
+	fi
+
+	# Already valid → upgrade isolated V2 if behind testedVersion, then record.
+	if [[ $validate_rc -eq 0 ]]; then
+		if _setup_maybe_upgrade_opencode_v2 "$current_bin"; then
+			local upgraded_bin=""
+			upgraded_bin=$(_setup_opencode_v2_install_binary 2>/dev/null || printf '')
+			if [[ -n "$upgraded_bin" && -x "$upgraded_bin" ]] && _setup_validate_opencode_binary "$upgraded_bin"; then
+				_setup_record_valid_opencode_binary "$upgraded_bin"
+				return $?
+			fi
+		fi
+		_setup_record_current_opencode_binary "$current_bin"
+		return $?
+	fi
+
+	# Wrong package → auto-heal (no prompt).
+	if [[ $validate_rc -eq 1 ]]; then
+		local wrong_v
+		wrong_v=$(_setup_opencode_first_line "$(_setup_opencode_version_output "$current_bin" 2>/dev/null || printf '<unknown>')")
+		_setup_opencode_force_heal "$install_pkg" "$current_bin" "$wrong_v"
+		return 0
+	fi
+
+	# Missing → first-time install path (preserves prompt for interactive UX).
+	_setup_opencode_first_time_install "$binary_name" "$install_pkg" "$current_bin"
+	return $?
 }
 
 _setup_opencode_v2_preview_enabled() {
@@ -1762,6 +1848,10 @@ setup_opencode_runtimes() {
 	return 0
 }
 
+# shellcheck source=../../opencode-v2-runtime-upgrade-lib.sh
+# shellcheck disable=SC1091  # sibling helper resolved at runtime
+[[ -f "${_tool_install_dir}/../../opencode-v2-runtime-upgrade-lib.sh" ]] &&
+	source "${_tool_install_dir}/../../opencode-v2-runtime-upgrade-lib.sh"
 # shellcheck source=./tool-install-opencode-services.sh
 # shellcheck disable=SC1091  # sub-library resolved at runtime via $SCRIPT_DIR
 source "${_tool_install_dir}/tool-install-opencode-services.sh"
