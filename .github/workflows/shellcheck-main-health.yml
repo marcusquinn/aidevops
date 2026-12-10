@@ -2,8 +2,8 @@ name: ShellCheck Main Health
 
 # GH#41859: the PR gate runs ShellCheck on changed files only at
 # --severity=warning, and the full-repository gate runs at -S error. A PR that
-# changes the ShellCheck pin (SHELLCHECK_VERSION / SHELLCHECK_SHA256 in
-# .github/workflows/code-quality.yml) or a .shellcheckrc touches no .sh file, so
+# changes the ShellCheck pin (GATE_SHELLCHECK_PINNED_VERSION / _LINUX_X64_SHA256 in
+# .agents/configs/gate-definitions.conf) or a .shellcheckrc touches no .sh file, so
 # the changed-files scope checks nothing and the bump merges green. New
 # warning-level rules then fail the next unrelated PR that touches an affected
 # file: the #41629 pin bump produced 1418 findings in 351 files and PR #41727
@@ -18,7 +18,7 @@ name: ShellCheck Main Health
 # systemic at threshold 1). The full report is attached as an artifact so each
 # finding's file, line and SC code is inspectable without re-running the scan.
 #
-# The pin stays in code-quality.yml only. This workflow reads it at run time, so
+# The pin stays in gate-definitions.conf only. This workflow reads it at run time, so
 # a version bump changes exactly one file and cannot drift from the PR gate.
 
 on:
@@ -33,6 +33,7 @@ on:
   pull_request:
     paths:
       - '.github/workflows/shellcheck-main-health.yml'
+      - '.agents/configs/gate-definitions.conf'
 
 permissions:
   contents: read
@@ -57,25 +58,23 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # Single source of truth: the pin lives in code-quality.yml and is parsed
-      # from there. A malformed or missing value fails the job instead of
-      # silently scanning with a different binary or reporting "0 findings".
-      - name: Resolve ShellCheck pin from code-quality.yml
+      # Single source of truth: the pin lives in the shared gate definition
+      # (.agents/configs/gate-definitions.conf, read via gate-definition-helper.sh),
+      # the same source the PR gate in code-quality.yml uses. A malformed or
+      # missing value fails the job instead of silently scanning with a different
+      # binary or reporting "0 findings".
+      - name: Resolve ShellCheck pin from gate definition
         run: |
           set -euo pipefail
-          pin_file=".github/workflows/code-quality.yml"
-          version=$(sed -n -E \
-            "s/^[[:space:]]*SHELLCHECK_VERSION:[[:space:]]*[\"']?([^\"'[:space:]]+)[\"']?.*$/\1/p" \
-            "$pin_file" | head -n 1)
-          checksum=$(sed -n -E \
-            "s/^[[:space:]]*SHELLCHECK_SHA256:[[:space:]]*[\"']?([0-9a-fA-F]{64})[\"']?.*$/\1/p" \
-            "$pin_file" | head -n 1)
+          source .agents/scripts/gate-definition-helper.sh
+          version="${GATE_SHELLCHECK_PINNED_VERSION:-}"
+          checksum="${GATE_SHELLCHECK_LINUX_X64_SHA256:-}"
           if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Could not read a valid SHELLCHECK_VERSION from ${pin_file} (got '${version}')"
+            echo "::error::Could not read a valid GATE_SHELLCHECK_PINNED_VERSION from gate definition (got '${version}')"
             exit 1
           fi
           if [[ ! "$checksum" =~ ^[0-9a-f]{64}$ ]]; then
-            echo "::error::Could not read a valid SHELLCHECK_SHA256 from ${pin_file}"
+            echo "::error::Could not read a valid GATE_SHELLCHECK_LINUX_X64_SHA256 from gate definition"
             exit 1
           fi
           echo "Pinned ShellCheck version: ${version}"
