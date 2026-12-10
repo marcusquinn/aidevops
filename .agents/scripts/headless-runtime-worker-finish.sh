@@ -601,6 +601,10 @@ _hrw_post_pr_handoff_gate() {
 _hrw_finish_not_launched() {
 	local session_key="$1"
 	_hrff_log_prelaunch_abort "$session_key" "${_WORKER_PRELAUNCH_FAILURE_REASON:-worker_runtime_not_invoked}"
+	# GH#42465: fail-open; the 6 h never-bound closure stays the fallback.
+	if declare -F _hrff_release_prelaunch_generation >/dev/null 2>&1; then
+		_hrff_release_prelaunch_generation "$session_key" "${_WORKER_PRELAUNCH_FAILURE_REASON:-worker_runtime_not_invoked}"
+	fi
 	print_warning "[lifecycle] worker_not_launched session=${session_key} attempt_id=${AIDEVOPS_ATTEMPT_ID:-unknown} stage=${_WORKER_PRELAUNCH_LAST_STAGE:-unknown} cause=${_WORKER_PRELAUNCH_FAILURE_REASON:-unknown}; exact-head revision approval remains reusable"
 	# GH#38481, GH#42428: records evidenced missing runtime binary (exit 127)
 	# and deterministic exit-86 prelaunch guards (no activity).
