@@ -18,6 +18,10 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import {
+  assertSupportedSignatureAlgorithm,
+  verifyReceiptPqPolicy,
+} from "./pq-signature-verify.mjs";
 import { DEFAULT_STATE_DIR, validatedManifestReceipt } from "./source-access-manifest-approval.mjs";
 import { sourceAccessVersionChanged } from "./source-access-guidance.mjs";
 import { MAX_SOURCE_BYTES, hasSymlinkComponent, isGitTrackedFile, sourceDigestMatches,
@@ -220,19 +224,23 @@ function validatedSingleReceipt(options) {
   requireValidReceipt(payload.expires_at - payload.issued_at <= MAX_TTL_SECONDS);
   requireValidReceipt(typeof receipt.signature === "string");
   requireValidReceipt(receipt.signature.includes("SSH SIGNATURE"));
+  assertSupportedSignatureAlgorithm(receipt.signature_algorithm, requireValidReceipt);
   return {
     approvalId,
     canonicalPath,
     contentSha256: payload.content_sha256,
     expiresAt: payload.expires_at,
     payload,
+    pqPublicKeyPath: options.pqPublicKeyPath || "",
     publicKeyPath,
     receipt,
     repoRoot: identity.repoRoot,
     relativePath: identity.relativePath,
+    requirePqSignatures: Boolean(options.requirePqSignatures),
     run,
     snapshotPath,
     sshKeygen,
+    trustUid,
   };
 }
 
@@ -323,6 +331,13 @@ function verifyReceiptSignature(receiptData) {
         timeout: 15000,
       },
     );
+    verifyReceiptPqPolicy({
+      receiptData,
+      namespace: SIGNATURE_NAMESPACE,
+      canonicalPayload: canonicalReceiptPayload(payload),
+      trustedRegularFile,
+      requireValidReceipt,
+    });
     return {
       approvalId: receiptData.approvalId,
       approvedPath: snapshotPath,

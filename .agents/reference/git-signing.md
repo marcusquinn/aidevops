@@ -76,6 +76,25 @@ git log --show-signature -1
 Then confirm GitHub marks the pushed commit as verified. Existing commits do not
 change when signing configuration changes.
 
+## Post-quantum release manifests (ML-DSA-65)
+
+OpenSSH post-quantum hybrid key exchange (`mlkem768x25519-sha256`) protects SSH
+transport confidentiality, **not** Git commit or release-tag signatures. Until Git
+and GitHub natively support ML-DSA commit/tag signatures, protect releases with a
+detached dual-signed (`ed25519+ml-dsa-65`) manifest covering the release commit,
+version/tag, and file SHA-256 digests:
+
+```bash
+aidevops signing pq-setup
+aidevops signing sign-manifest 3.99.0 .aidevops-release-manifest.json . ~/.ssh/id_ed25519 VERSION setup.sh
+aidevops signing verify-manifest .aidevops-release-manifest.json ~/.ssh/id_ed25519.pub ~/.aidevops/release-keys/release-mldsa65.pub .
+```
+
+When `/etc/aidevops/source-access/release-mldsa65.pub` and a release manifest are
+present (or `AIDEVOPS_SOURCE_ACCESS_REQUIRE_PQ_MANIFEST=1`), `setup.sh` verifies
+both the Ed25519 Git tag signature and the ML-DSA-65 release manifest before
+deploying privileged broker code.
+
 ## Rotation
 
 1. Remove the old signing key from GitHub.

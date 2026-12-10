@@ -42,7 +42,17 @@ SCHEMA_MANIFEST_PAYLOAD = "aidevops-source-access-approval/v2"
 SCHEMA_BOUND_PAYLOAD = "aidevops-source-access-approval/v3"
 SCHEMA_BOUND_RECEIPT = "aidevops-source-access-receipt/v3"
 SCHEMA_TRUST = "aidevops-source-access-trust/v1"
+SCHEMA_TRUST_PQ = "aidevops-source-access-trust/v2"
 SIGNATURE_NAMESPACE = "aidevops-source-access-v1"
+DUAL_SIG_ALGORITHM = "ed25519+ml-dsa-65"
+PQ_SIG_SCHEMA = "aidevops-pq-signature/v1"
+PQ_SIG_ALGORITHM = "ml-dsa-65"
+MLDSA65_SIG_BYTES = 3309
+PQ_DOMAIN_PREFIX = b"aidevops-mldsa65-v1\n"
+PQ_ARMOR_BEGIN = "-----BEGIN AIDEVOPS ML-DSA-65 SIGNATURE-----"
+PQ_ARMOR_END = "-----END AIDEVOPS ML-DSA-65 SIGNATURE-----"
+_CLEAN_OPENSSL_ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}
+_MLDSA_OPENSSL_STATE: dict[str, str | None] = {"path": None, "probed": None}
 SIGNER_IDENTITY = "source-access@aidevops.sh"
 TRUST_KEY_SOURCE_DEDICATED = "dedicated"
 OVERRIDABLE_REASON = "secret-bearing basename"
@@ -125,6 +135,7 @@ def _system_executable(name: str) -> str:
 
 GIT = _system_executable("git")
 SSH_KEYGEN = _system_executable("ssh-keygen")
+OPENSSL = _system_executable("openssl")
 GITHUB_API_HOST = "api.github.com"
 GITHUB_RESPONSE_BYTES = 2 * 1024 * 1024
 GITHUB_COLLECTION_BYTES = 8 * 1024 * 1024
@@ -602,6 +613,14 @@ class Config:
     def trust_marker(self) -> Path:
         return self.config_dir / "source-access.trust"
 
+    @property
+    def pq_private_key(self) -> Path:
+        return self.config_dir / "private" / "source-access-mldsa65.key"
+
+    @property
+    def pq_public_key(self) -> Path:
+        return self.config_dir / "source-access-mldsa65.pub"
+
 
 @dataclass(frozen=True)
 class RequestSpec:
@@ -675,11 +694,38 @@ def _git_user_identity() -> dict[str, Any]:
     return {"user": uid, "group": account.pw_gid, "extra_groups": []}
 
 
+def _probe_mldsa_openssl(candidate: str) -> str:
+    if not candidate or not os.path.isfile(candidate) or not os.access(candidate, os.X_OK):
+        return ""
+    real = os.path.realpath(candidate)
+    trusted = os.geteuid() != 0 or (_root_controlled(os.path.dirname(real), directory=False) and _trusted_chain(real))
+    try:
+        probe = subprocess.run(  # nosec B603 -- fixed read-only OpenSSL ML-DSA capability probe
+            [real, "list", "-signature-algorithms"], env=_CLEAN_OPENSSL_ENV,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, timeout=5,
+        ) if trusted else None
+    except (OSError, subprocess.TimeoutExpired):
+        probe = None
+    return real if probe is not None and probe.returncode == 0 and b"ML-DSA-65" in probe.stdout else ""
+
+
+def _mldsa_openssl_executable() -> str:
+    if _MLDSA_OPENSSL_STATE["probed"] is None:
+        candidates = [OPENSSL] + ([] if os.geteuid() == 0 else [
+            "/opt/homebrew/opt/openssl@3/bin/openssl", "/usr/local/opt/openssl@3/bin/openssl",
+        ])
+        _MLDSA_OPENSSL_STATE["path"] = next((found for c in candidates if (found := _probe_mldsa_openssl(c))), "")
+        _MLDSA_OPENSSL_STATE["probed"] = "1"
+    return _MLDSA_OPENSSL_STATE["path"] or ""
+
+
 def _run(command: list[str], *, input_bytes: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
-    _require_source(bool(command) and command[0] in (GIT, SSH_KEYGEN), "required command is not approved")
+    mldsa_openssl = _mldsa_openssl_executable()
+    allowed = {GIT, SSH_KEYGEN, OPENSSL} | ({mldsa_openssl} if mldsa_openssl else set())
+    _require_source(bool(command) and command[0] in allowed, "required command is not approved")
     environment = None
     identity: dict[str, Any] = {}
-    if command and command[0] == GIT:
+    if command[0] == GIT:
         # #aidevops:trust-boundary — even ls-files runs core.fsmonitor. Never
         # execute repository hooks or inherit a caller's Git scope as the broker.
         command = [GIT, "--no-pager", "--literal-pathspecs", "-c", "core.fsmonitor=false",
@@ -687,6 +733,9 @@ def _run(command: list[str], *, input_bytes: bytes | None = None) -> subprocess.
         environment = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1",
                        "GIT_CONFIG_GLOBAL": os.devnull, "GIT_OPTIONAL_LOCKS": "0"}
         identity = _git_user_identity()
+    elif command[0] in (OPENSSL, mldsa_openssl):
+        # #aidevops:trust-boundary — scrub OPENSSL_CONF/OPENSSL_MODULES/TMPDIR before invoking OpenSSL.
+        environment = dict(_CLEAN_OPENSSL_ENV)
     try:
         return subprocess.run(  # nosec B603 -- fixed system binary allowlist, argv only, Git hooks disabled; privileges dropped first
             command,
@@ -1759,6 +1808,259 @@ def _trust_marker_content(public_key: bytes) -> bytes:
     )
 
 
+def _pq_trust_marker_content(public_key: bytes, pq_public_key: bytes, checkpoint_at: int) -> bytes:
+    pq_sha = hashlib.sha256(pq_public_key).hexdigest().encode("ascii")
+    return (
+        b"schema="
+        + SCHEMA_TRUST_PQ.encode("ascii")
+        + b"\nkey_source="
+        + TRUST_KEY_SOURCE_DEDICATED.encode("ascii")
+        + b"\npublic_key="
+        + public_key
+        + b"\npq_public_key_sha256="
+        + pq_sha
+        + b"\npq_checkpoint_at="
+        + str(int(checkpoint_at)).encode("ascii")
+        + b"\n"
+    )
+
+
+def _pq_b64e(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).decode("ascii").rstrip("=")
+
+
+def _pq_b64d(value: str) -> bytes:
+    if not isinstance(value, str) or not value:
+        return b""
+    try:
+        return base64.b64decode(
+            (value + ("=" * (-len(value) % 4))).encode("ascii"),
+            altchars=b"-_",
+            validate=True,
+        )
+    except (ValueError, UnicodeEncodeError):
+        return b""
+
+
+def _try_python_mldsa() -> tuple[Any, Any, Any, Any] | None:
+    try:
+        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.mldsa import (
+            MLDSA65PrivateKey,
+            MLDSA65PublicKey,
+        )
+        return InvalidSignature, serialization, MLDSA65PrivateKey, MLDSA65PublicKey
+    except ImportError:
+        return None
+
+
+def _pq_domain_message(namespace: str, content: bytes) -> bytes:
+    return PQ_DOMAIN_PREFIX + namespace.encode("utf-8") + b"\n" + content
+
+
+def _pq_work_root(config: Config, subdir: str = "signing") -> Path:
+    return root_data_directory(config.config_dir / "private" / subdir, config.trust_uid)
+
+
+def _read_protected_pq_key_bytes(path: Path, trust_uid: int) -> bytes:
+    """Read an unencrypted PKCS8 PEM ML-DSA-65 private key through a validated nofollow fd."""
+    _require_source(
+        _trusted_private_directory(path.parent, trust_uid),
+        "ML-DSA-65 signing key directory ownership or permissions are unsafe",
+    )
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        raise SourceAccessError("ML-DSA-65 signing key is unavailable or unsafe") from None
+    try:
+        metadata = os.fstat(descriptor)
+        _require_source(
+            all((
+                stat.S_ISREG(metadata.st_mode),
+                metadata.st_uid == trust_uid,
+                metadata.st_nlink == 1,
+                metadata.st_mode & 0o077 == 0,
+                _private_descriptor_acl_safe(descriptor),
+                metadata.st_size <= 32768,
+            )),
+            "ML-DSA-65 signing key ownership or permissions are unsafe",
+        )
+        content = os.read(descriptor, 32769)
+        final = os.fstat(descriptor)
+        current = path.lstat()
+        _require_source(
+            all((
+                len(content) <= 32768,
+                b"-----BEGIN " + b"PRIVATE KEY-----" in content,
+                (current.st_dev, current.st_ino) == (metadata.st_dev, metadata.st_ino),
+                (final.st_size, final.st_mtime_ns) == (metadata.st_size, metadata.st_mtime_ns),
+            )),
+            "ML-DSA-65 signing key is invalid or changed during read",
+        )
+        return content
+    except OSError:
+        raise SourceAccessError("ML-DSA-65 signing key is unavailable or unsafe") from None
+    finally:
+        os.close(descriptor)
+
+
+def pq_derive_public_from_key(config: Config, key_path: Path) -> bytes:
+    key_bytes = _read_protected_pq_key_bytes(key_path, config.trust_uid)
+    py_mldsa = _try_python_mldsa()
+    if py_mldsa is not None:
+        _inv, serialization, priv_cls, _pub_cls = py_mldsa
+        try:
+            key = serialization.load_pem_private_key(key_bytes, password=None)
+            _require_source(isinstance(key, priv_cls), "source-access PQ key is not ML-DSA-65")
+            return key.public_key().public_bytes(
+                serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+            )
+        except (OSError, ValueError) as exc:
+            raise SourceAccessError("failed to derive ML-DSA-65 verification key") from exc
+    mldsa_openssl = _mldsa_openssl_executable()
+    _require_source(bool(mldsa_openssl), "failed to derive ML-DSA-65 verification key")
+    with tempfile.TemporaryDirectory(prefix="pq-pub-", dir=_pq_work_root(config)) as temp_dir:
+        tmp_key = Path(temp_dir) / "pq.key"
+        atomic_write(tmp_key, key_bytes, 0o600, config.trust_uid)
+        result = _run([mldsa_openssl, "pkey", "-in", str(tmp_key), "-pubout"])
+        _require_source(result.returncode == 0 and b"BEGIN PUBLIC KEY" in result.stdout,
+                        "failed to derive ML-DSA-65 verification key")
+        return result.stdout
+
+
+def _derive_pq_public_key(config: Config) -> bytes:
+    return pq_derive_public_from_key(config, config.pq_private_key)
+
+
+def _pq_sign_raw_bytes(config: Config, key_path: Path, message: bytes) -> bytes:
+    key_bytes = _read_protected_pq_key_bytes(key_path, config.trust_uid)
+    py_mldsa = _try_python_mldsa()
+    if py_mldsa is not None:
+        _inv, serialization, priv_cls, _pub_cls = py_mldsa
+        key = serialization.load_pem_private_key(key_bytes, password=None)
+        _require_source(isinstance(key, priv_cls), "source-access PQ key is not ML-DSA-65")
+        signature = key.sign(message)
+    else:
+        mldsa_openssl = _mldsa_openssl_executable()
+        _require_source(bool(mldsa_openssl), "failed to sign with ML-DSA-65")
+        with tempfile.TemporaryDirectory(prefix="pq-sign-", dir=_pq_work_root(config)) as temp_dir:
+            tmp_key = Path(temp_dir) / "pq.key"
+            msg_path = Path(temp_dir) / "msg.bin"
+            sig_path = Path(temp_dir) / "sig.bin"
+            atomic_write(tmp_key, key_bytes, 0o600, config.trust_uid)
+            msg_path.write_bytes(message)
+            result = _run([mldsa_openssl, "pkeyutl", "-sign", "-rawin", "-inkey", str(tmp_key),
+                           "-in", str(msg_path), "-out", str(sig_path)])
+            _require_source(result.returncode == 0 and sig_path.is_file(), "failed to sign with ML-DSA-65")
+            signature = sig_path.read_bytes()
+    _require_source(len(signature) == MLDSA65_SIG_BYTES, "unexpected ML-DSA-65 signature length")
+    return signature
+
+
+def pq_sign_bytes(config: Config, namespace: str, content: bytes) -> dict[str, str]:
+    _require_source(namespace == SIGNATURE_NAMESPACE, "unsupported PQ signing namespace")
+    signature = _pq_sign_raw_bytes(config, config.pq_private_key, _pq_domain_message(namespace, content))
+    return {"schema": PQ_SIG_SCHEMA, "algorithm": PQ_SIG_ALGORITHM, "namespace": namespace, "signature": _pq_b64e(signature)}
+
+
+def pq_sign_issue_approval(config: Config, key_path: Path, content: bytes) -> str:
+    signature = _pq_sign_raw_bytes(config, key_path, _pq_domain_message(ISSUE_SIGNATURE_NAMESPACE, content))
+    return "\n".join([
+        PQ_ARMOR_BEGIN,
+        f"schema: {PQ_SIG_SCHEMA}",
+        f"algorithm: {PQ_SIG_ALGORITHM}",
+        f"namespace: {ISSUE_SIGNATURE_NAMESPACE}",
+        f"signature: {_pq_b64e(signature)}",
+        PQ_ARMOR_END,
+    ])
+
+
+def _pq_extract_sig_bytes(namespace: str, envelope: Any) -> bytes | None:
+    valid_shape = isinstance(envelope, dict) and all((
+        set(envelope) == {"schema", "algorithm", "namespace", "signature"},
+        envelope.get("schema") == PQ_SIG_SCHEMA,
+        envelope.get("algorithm") == PQ_SIG_ALGORITHM,
+        envelope.get("namespace") == namespace,
+        isinstance(envelope.get("signature"), str),
+    ))
+    sig_bytes = _pq_b64d(envelope["signature"]) if valid_shape else b""
+    return sig_bytes if len(sig_bytes) == MLDSA65_SIG_BYTES else None
+
+
+def _pq_verify_raw_pem(config: Config, pub_pem: bytes, message: bytes, sig_bytes: bytes) -> bool:
+    py_mldsa = _try_python_mldsa()
+    if py_mldsa is not None:
+        inv_sig, serialization, _priv_cls, pub_cls = py_mldsa
+        try:
+            pub = serialization.load_pem_public_key(pub_pem)
+            if isinstance(pub, pub_cls):
+                pub.verify(sig_bytes, message)
+                return True
+        except (inv_sig, ValueError, OSError):
+            return False
+        return False
+    mldsa_openssl = _mldsa_openssl_executable()
+    if not mldsa_openssl:
+        return False
+    verify_dir = _pq_work_root(config, "verification") if os.geteuid() == config.trust_uid else None
+    with tempfile.TemporaryDirectory(prefix="aidevops-sa-pq-verify-", dir=verify_dir) as temp_dir:
+        pub_path = Path(temp_dir) / "pub.pem"
+        msg_path = Path(temp_dir) / "msg.bin"
+        sig_path = Path(temp_dir) / "sig.bin"
+        pub_path.write_bytes(pub_pem)
+        msg_path.write_bytes(message)
+        sig_path.write_bytes(sig_bytes)
+        result = _run([mldsa_openssl, "pkeyutl", "-verify", "-rawin", "-pubin", "-inkey", str(pub_path),
+                       "-in", str(msg_path), "-sigfile", str(sig_path)])
+        return result.returncode == 0
+
+
+def pq_verify_envelope(config: Config, namespace: str, content: bytes, envelope: Any) -> bool:
+    sig_bytes = _pq_extract_sig_bytes(namespace, envelope)
+    trusted_pub = (
+        sig_bytes is not None
+        and _trusted_directory(config.pq_public_key.parent, config.trust_uid)
+        and _trusted_file(config.pq_public_key, config.trust_uid)
+    )
+    if not trusted_pub or sig_bytes is None:
+        return False
+    try:
+        pub_pem = config.pq_public_key.read_bytes()
+    except OSError:
+        return False
+    return _pq_verify_raw_pem(config, pub_pem, _pq_domain_message(namespace, content), sig_bytes)
+
+
+def pq_verify_armored_issue(config: Config, pub_pem: bytes, content: bytes, armored: str) -> bool:
+    lines = [line.strip() for line in armored.strip().splitlines() if line.strip()] if isinstance(armored, str) else []
+    if len(lines) != 6 or lines[0] != PQ_ARMOR_BEGIN or lines[-1] != PQ_ARMOR_END:
+        return False
+    parsed = dict(line.split(": ", 1) for line in lines[1:-1] if ": " in line)
+    sig_bytes = _pq_extract_sig_bytes(ISSUE_SIGNATURE_NAMESPACE, parsed) if len(parsed) == 4 else None
+    return sig_bytes is not None and _pq_verify_raw_pem(
+        config, pub_pem, _pq_domain_message(ISSUE_SIGNATURE_NAMESPACE, content), sig_bytes
+    )
+
+
+def read_pq_checkpoint_at(config: Config) -> int | None:
+    if not (_trusted_file(config.trust_marker, config.trust_uid) and _trusted_file(config.pq_public_key, config.trust_uid)):
+        return None
+    try:
+        lines = config.trust_marker.read_text(encoding="utf-8").splitlines()
+        expected_sha = hashlib.sha256(config.pq_public_key.read_bytes()).hexdigest()
+    except OSError:
+        return None
+    valid = len(lines) == 5 and all((
+        lines[0] == f"schema={SCHEMA_TRUST_PQ}",
+        lines[1] == f"key_source={TRUST_KEY_SOURCE_DEDICATED}",
+        lines[2].startswith("public_key=ssh-ed25519 "),
+        lines[3] == f"pq_public_key_sha256={expected_sha}",
+        re.fullmatch(r"pq_checkpoint_at=[1-9][0-9]*", lines[4]) is not None,
+    ))
+    return int(lines[4].split("=", 1)[1]) if valid else None
+
+
 def validate_key_material(config: Config) -> None:
     trust_error = "source-access signing trust ownership, permissions, or key binding are unsafe"
     _require_source(_trusted_directory(config.config_dir, config.trust_uid), trust_error)
@@ -1771,7 +2073,23 @@ def validate_key_material(config: Config) -> None:
     except OSError as exc:
         raise SourceAccessError(trust_error) from exc
     _require_source(public_key == derived_public_key + b"\n", trust_error)
-    _require_source(trust_marker == _trust_marker_content(derived_public_key), trust_error)
+    has_pq = os.path.lexists(config.pq_public_key) or os.path.lexists(config.pq_private_key)
+    if not has_pq and trust_marker.startswith(b"schema=" + SCHEMA_TRUST.encode("ascii") + b"\n"):
+        _require_source(trust_marker == _trust_marker_content(derived_public_key), trust_error)
+        return
+    _require_source(_trusted_file(config.pq_public_key, config.trust_uid), trust_error)
+    derived_pq_pub = _derive_pq_public_key(config)
+    try:
+        stored_pq_pub = config.pq_public_key.read_bytes()
+    except OSError as exc:
+        raise SourceAccessError(trust_error) from exc
+    _require_source(stored_pq_pub == derived_pq_pub, trust_error)
+    checkpoint_at = read_pq_checkpoint_at(config)
+    _require_source(checkpoint_at is not None, trust_error)
+    _require_source(
+        trust_marker == _pq_trust_marker_content(derived_public_key, derived_pq_pub, checkpoint_at),
+        trust_error,
+    )
 
 
 def _read_request_record(request_path: Path, expected_uid: int) -> dict[str, Any]:
@@ -1889,9 +2207,64 @@ def setup_key_material(config: Config) -> None:
     _prepare_trusted_directory(config.config_dir, 0o755, config.trust_uid)
     public_key = _derive_public_key(config)
     atomic_write(config.public_key, public_key + b"\n", 0o644, config.trust_uid)
+    if os.path.lexists(config.pq_private_key):
+        pq_public = _derive_pq_public_key(config)
+        checkpoint_at = read_pq_checkpoint_at(config) or _current_timestamp()
+        atomic_write(config.pq_public_key, pq_public, 0o644, config.trust_uid)
+        atomic_write(
+            config.trust_marker,
+            _pq_trust_marker_content(public_key, pq_public, checkpoint_at),
+            0o644,
+            config.trust_uid,
+        )
+    else:
+        atomic_write(
+            config.trust_marker,
+            _trust_marker_content(public_key),
+            0o644,
+            config.trust_uid,
+        )
+    validate_key_material(config)
+
+
+def setup_pq_key_material(config: Config, *, checkpoint_at: int | None = None) -> None:
+    """Provision companion ML-DSA-65 signing key and v2 trust marker with migration checkpoint."""
+    if not os.path.lexists(config.private_key):
+        _generate_dedicated_signing_key(config)
+    _prepare_trusted_directory(config.config_dir, 0o755, config.trust_uid)
+    _prepare_trusted_directory(config.pq_private_key.parent, 0o700, config.trust_uid)
+    if not os.path.lexists(config.pq_private_key):
+        py_mldsa = _try_python_mldsa()
+        if py_mldsa is not None:
+            _inv, serialization, priv_cls, _pub_cls = py_mldsa
+            key = priv_cls.generate()
+            priv_pem = key.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption(),
+            )
+            atomic_write(config.pq_private_key, priv_pem, 0o600, config.trust_uid, directory_mode=0o700)
+        else:
+            mldsa_openssl = _mldsa_openssl_executable()
+            _require_source(
+                bool(mldsa_openssl),
+                "ML-DSA-65 key generation requires managed Vault Python or OpenSSL 3.5+",
+            )
+            with tempfile.TemporaryDirectory(prefix="pq-keygen-", dir=_pq_work_root(config)) as temp_dir:
+                tmp_key = Path(temp_dir) / "pq.key"
+                result = _run([mldsa_openssl, "genpkey", "-algorithm", "ML-DSA-65",
+                               "-pkeyopt", "output_formats:seed-only", "-out", str(tmp_key)])
+                _require_source(result.returncode == 0 and tmp_key.is_file(),
+                                "ML-DSA-65 key generation requires managed Vault Python or OpenSSL 3.5+")
+                atomic_write(config.pq_private_key, tmp_key.read_bytes(), 0o600, config.trust_uid, directory_mode=0o700)
+    public_key = _derive_public_key(config)
+    pq_public = _derive_pq_public_key(config)
+    effective_checkpoint = int(checkpoint_at if checkpoint_at is not None else (read_pq_checkpoint_at(config) or _current_timestamp()))
+    atomic_write(config.public_key, public_key + b"\n", 0o644, config.trust_uid)
+    atomic_write(config.pq_public_key, pq_public, 0o644, config.trust_uid)
     atomic_write(
         config.trust_marker,
-        _trust_marker_content(public_key),
+        _pq_trust_marker_content(public_key, pq_public, effective_checkpoint),
         0o644,
         config.trust_uid,
     )
