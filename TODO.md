@@ -1500,7 +1500,7 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19653 feat(chat-agent): maintainers file chat issues without the review hold #feat ref:GH#42365 pr:#42368 completed:2026-12-09
 
-- [ ] t19654 feat(chat-agent): optionally auto-join the agent to team group channels #auto-dispatch #feat ref:GH#42367
+- [x] t19654 feat(chat-agent): optionally auto-join the agent to team group channels #auto-dispatch #feat ref:GH#42367 pr:#42373 completed:2026-12-10
 
 - [x] t19655 GH#42309 follow-up: never-bound trees in grace are held a day as pull-request-not-found #bug ref:GH#42370 pr:#42374 completed:2026-12-09
 
