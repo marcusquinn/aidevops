@@ -162,13 +162,16 @@ jobs:
 
         errors=0
         reverted_files=""
+        # GH#41328: advisory auto-fix guard consumes shared monitoring ShellCheck severity.
+        source .agents/scripts/gate-definition-helper.sh
+        sc_severity=$(gate_def_shellcheck_severity monitoring)
 
         # Validate each modified file by type
         for file in $(git diff --name-only); do
           case "$file" in
             *.sh)
-              # ShellCheck validation (error severity)
-              if ! shellcheck -S error "$file" 2>/dev/null; then
+              # ShellCheck validation (shared monitoring severity)
+              if ! shellcheck --severity="$sc_severity" "$file" 2>/dev/null; then
                 echo "FAIL: ShellCheck rejected $file"
                 git checkout -- "$file"
                 reverted_files="$reverted_files $file"

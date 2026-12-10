@@ -976,6 +976,22 @@ run_shellcheck() {
 
 	print_info "Running ShellCheck validation (ratchet)..."
 
+	# GH#41328: consume shared gate definition so severity and minimum version
+	# stay aligned with PR CI and release preflight.
+	local sc_severity="warning"
+	local gdh_path="${SCRIPT_DIR}/gate-definition-helper.sh"
+	if [[ ! -r "$gdh_path" ]]; then
+		local repo_top=""
+		repo_top=$(git rev-parse --show-toplevel 2>/dev/null || true)
+		[[ -n "$repo_top" ]] && gdh_path="${repo_top}/.agents/scripts/gate-definition-helper.sh"
+	fi
+	if [[ -r "$gdh_path" ]]; then
+		# shellcheck source=gate-definition-helper.sh
+		source "$gdh_path"
+		sc_severity=$(gate_def_shellcheck_severity pre-commit)
+		gate_def_check_tool_version shellcheck || true
+	fi
+
 	# ShellCheck regressions are quality debt, not CVE-class — ratchet applies.
 	# New files with ANY findings still block (head_count=0 → staged_count > 0
 	# is a strict increase). Files that already carried findings on main can be
@@ -987,7 +1003,7 @@ run_shellcheck() {
 
 		# Count staged-file findings (gcc format: one finding per line).
 		local staged_count head_count=0
-		staged_count=$(shellcheck -f gcc "$file" 2>/dev/null | grep -c ':[[:space:]]' || true)
+		staged_count=$(shellcheck --severity="$sc_severity" -f gcc "$file" 2>/dev/null | grep -c ':[[:space:]]' || true)
 		[[ -z "$staged_count" ]] && staged_count=0
 
 		# Count HEAD findings by materializing the content into a temp file
@@ -995,7 +1011,7 @@ run_shellcheck() {
 		local head_tmp head_dir
 		if head_tmp=$(_make_head_temp "$file"); then
 			head_dir=$(dirname "$head_tmp")
-			head_count=$(shellcheck -f gcc "$head_tmp" 2>/dev/null | grep -c ':[[:space:]]' || true)
+			head_count=$(shellcheck --severity="$sc_severity" -f gcc "$head_tmp" 2>/dev/null | grep -c ':[[:space:]]' || true)
 			[[ -z "$head_count" ]] && head_count=0
 			rm -rf "$head_dir"
 		fi
@@ -1003,7 +1019,7 @@ run_shellcheck() {
 		if ((staged_count > head_count)); then
 			print_error "NEW ShellCheck violations in $file (new: $((staged_count - head_count)), pre-existing: $head_count)"
 			# Re-run for full-detail output so the author can fix the new findings.
-			shellcheck "$file" || true
+			shellcheck --severity="$sc_severity" "$file" || true
 			((++violations))
 		elif ((staged_count > 0)); then
 			print_warning "Pre-existing ShellCheck violations in $file: $staged_count (not blocking)"
