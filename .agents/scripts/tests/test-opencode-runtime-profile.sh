@@ -105,19 +105,25 @@ setup_track_skipped() { return 0; }
 setup_track_deferred() { return 0; }
 setup_track_configured() { return 0; }
 opencode_config_path_is_v2_owned() { return 1; }
-find_opencode_config() { printf '%s\n' "$HOME/.config/opencode/opencode.json"; return 0; }
-aidevops_opencode_profile_id() { printf '%s\n' "${AIDEVOPS_OPENCODE_PROFILE:-v1}"; return 0; }
+find_opencode_config() {
+	printf '%s\n' "$HOME/.config/opencode/opencode.json"
+	return 0
+}
+aidevops_opencode_profile_id() {
+	printf '%s\n' "${AIDEVOPS_OPENCODE_PROFILE:-v1}"
+	return 0
+}
 # shellcheck source=/dev/null
 source "$REPO_ROOT/.agents/scripts/setup/modules/mcp-setup.sh"
 config="$HOME/.config/opencode/opencode.json"
 managed="$HOME/.aidevops/agents/plugins/opencode-aidevops"
 jq -n --arg old "file://$managed/index.mjs" --arg current "file://$managed/v2-plugin" \
-  '{plugin:[$old,"file:///foreign/plugins/opencode-aidevops/index.mjs"],plugins:[$current,"other-plugin"]}' >"$config"
+	'{plugin:[$old,"file:///foreign/plugins/opencode-aidevops/index.mjs"],plugins:[$current,"other-plugin"]}' >"$config"
 ln -s "$managed" "$HOME/.config/opencode/plugins/opencode-aidevops"
 chmod 755 "$HOME/.config" "$HOME/.config/opencode"
 AIDEVOPS_INSTALL_OPENCODE2_PREVIEW=0 setup_opencode_runtime_plugins
 jq -e --arg url "file://$managed/v2-plugin" \
-  '(.plugins | index($url)) != null and (.plugins | index("other-plugin")) != null and (.plugins | index("file:///foreign/plugins/opencode-aidevops/index.mjs")) != null and (has("plugin") | not)' "$config" >/dev/null
+	'(.plugins | index($url)) != null and (.plugins | index("other-plugin")) != null and (.plugins | index("file:///foreign/plugins/opencode-aidevops/index.mjs")) != null and (has("plugin") | not)' "$config" >/dev/null
 [[ ! -L "$HOME/.config/opencode/plugins/opencode-aidevops" ]]
 assert_eq "global config mode unchanged" "755" "$(test_file_mode "$HOME/.config/opencode")"
 before=$(<"$config")
@@ -157,8 +163,43 @@ if env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY -u OPENROUTER_API_KEY -u GEMINI_AP
 	printf 'FAIL: v2-readiness should fail without V2 auth\n' >&2
 	exit 1
 fi
+if env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY -u OPENROUTER_API_KEY -u GEMINI_API_KEY -u GOOGLE_GENERATIVE_AI_API_KEY -u XAI_API_KEY -u DEEPSEEK_API_KEY \
+	python3 "$HELPER" v2-readiness --headless >/dev/null 2>&1; then
+	printf 'FAIL: v2-readiness --headless should still fail without V2 auth\n' >&2
+	exit 1
+fi
 mkdir -p "$HOME/.aidevops/runtimes/opencode-v2/auth"
 printf '{"providers":{"anthropic":{"accounts":[{"email":"a@example.com","enabled":true}]}}}\n' >"$HOME/.aidevops/runtimes/opencode-v2/auth/oauth-pool.json"
 assert_eq "v2-readiness with pool + model" "ready" "$(env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY python3 "$HELPER" v2-readiness)"
+
+# GH#42535: v2-readiness accepts non-free V2 state/opencode/model.json entries,
+# rejects free-only state entries, and --headless requires auth only.
+printf '{"plugins":["file://existing"],"default_agent":"Build+"}\n' >"$v2_config"
+v2_state_dir="$HOME/.aidevops/runtimes/opencode-v2/state/opencode"
+mkdir -p "$v2_state_dir"
+assert_eq "v2-readiness --headless with auth and no model" "ready" "$(env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY python3 "$HELPER" v2-readiness --headless)"
+printf '{"recent":[{"providerID":"opencode","modelID":"big-pickle"},{"providerID":"openrouter","modelID":"foo-free"}]}\n' >"${v2_state_dir}/model.json"
+if env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY -u OPENROUTER_API_KEY -u GEMINI_API_KEY -u GOOGLE_GENERATIVE_AI_API_KEY -u XAI_API_KEY -u DEEPSEEK_API_KEY \
+	python3 "$HELPER" v2-readiness >/dev/null 2>&1; then
+	printf 'FAIL: v2-readiness should reject free-only model.json entries\n' >&2
+	exit 1
+fi
+printf '{"recent":[{"providerID":"anthropic","modelID":"claude-opus-5-5"}],"variant":{"anthropic/claude-opus-5-5":"high"}}\n' >"${v2_state_dir}/model.json"
+assert_eq "v2-readiness with state/opencode/model.json" "ready" "$(env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY python3 "$HELPER" v2-readiness)"
+
+# GH#42535: V1-to-V2 seeding falls back to V1 state/opencode/model.json when V1
+# opencode.json omits `model`, skipping free entries and preserving existing V2 state.
+v1_state_dir="$HOME/.local/state/opencode"
+mkdir -p "$v1_state_dir"
+jq -n '{default_agent: "Build+", agent: {"Build+": {mode: "primary"}}}' >"$config"
+printf '{"recent":[{"providerID":"opencode","modelID":"flint-v1.1-free"},{"providerID":"anthropic","modelID":"claude-opus-5-5"}],"variant":{"anthropic/claude-opus-5-5":"xhigh"}}\n' >"${v1_state_dir}/model.json"
+# When V2 state/opencode/model.json already holds a non-free model, do not overwrite with V1 state model.
+printf '{"plugins":["file://existing"],"default_agent":"Build+"}\n' >"$v2_config"
+AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_runtime_plugins
+jq -e '(has("model") | not)' "$v2_config" >/dev/null
+# When V2 has no state/opencode/model.json, seed model and variant from V1 state/opencode/model.json.
+rm -f "${v2_state_dir}/model.json"
+AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_runtime_plugins
+jq -e '.model == "anthropic/claude-opus-5-5" and .agents["Build+"].variant == "xhigh"' "$v2_config" >/dev/null
 
 printf 'OpenCode runtime profile tests passed\n'

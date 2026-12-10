@@ -4,6 +4,7 @@
 """Launch interactive clients with framework guidance and explicit permissions."""
 
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -121,6 +122,17 @@ def opencode_major():
     return int(match.group(1)) if match else None
 
 
+def opencode_v2_tui_ready():
+    """Return True when isolated V2 is ready (or explicitly forced) for TUI launch (GH#42535)."""
+    helper = ROOT / "scripts/_opencode_v2_readiness.py"
+    if not helper.is_file():
+        return True
+    spec = importlib.util.spec_from_file_location("_opencode_v2_readiness", helper)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.is_v2_tui_ready()
+
+
 def opencode_uses_v2_shim(native=()):
     """Return True when opencode-launcher-helper.sh will hand off this TUI launch to opencode2."""
     try:
@@ -130,15 +142,12 @@ def opencode_uses_v2_shim(native=()):
     except (OSError, ValueError):
         default_profile = "v1"
     profile = next(filter(None, (os.environ.get("AIDEVOPS_OPENCODE_PROFILE", "").strip(), str(default_profile))))
-    shim_candidates = (
-        os.environ.get("OPENCODE_V2_BIN", ""),
-        str(Path.home() / ".local/bin/opencode2"),
-        "opencode2",
-    )
+    shims = (os.environ.get("OPENCODE_V2_BIN", ""), str(Path.home() / ".local/bin/opencode2"), "opencode2")
     return all((
         not ({"--shared-db", "--session-id"} & set(native)),
         profile == "v2",
-        any(map(shutil.which, shim_candidates)),
+        any(map(shutil.which, shims)),
+        opencode_v2_tui_ready(),
     ))
 
 

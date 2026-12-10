@@ -101,8 +101,14 @@ fi
 # 2. worker-watchdog-checks.sh reads recent V2 session_message activity
 # shellcheck source=../worker-watchdog-checks.sh
 source "${SCRIPTS_DIR}/worker-watchdog-checks.sh"
-_opencode_db_path() { printf '%s\n' "$V2_DB"; return 0; }
-_resolve_session_id_from_cmd() { printf 'ses_v2_worker_1\n'; return 0; }
+_opencode_db_path() {
+	printf '%s\n' "$V2_DB"
+	return 0
+}
+_resolve_session_id_from_cmd() {
+	printf 'ses_v2_worker_1\n'
+	return 0
+}
 WORKER_PROGRESS_TIMEOUT=600
 wd_active=$(_stall_has_recent_session_activity "opencode2 run --title test")
 if [[ "$wd_active" == "true" ]]; then
@@ -222,9 +228,11 @@ INSERT INTO session_inbox VALUES ('inb_1', 'ses_killed_1', 'prompt', '{}', 'stee
 SQL
 sqlite3 "$V2_RESUME_DB" .schema | sqlite3 "$V2_RESUME_SHARED"
 
-v2_iso_check=$(unset AIDEVOPS_OPENCODE_PROFILE; AIDEVOPS_AGENTS_DIR="${SCRIPTS_DIR}/.." \
-	AIDEVOPS_OPENCODE_V2_ROOT="${SANDBOX}/v2-runtime-default" \
-	AIDEVOPS_OPENCODE_V2_DATA_HOME="" AIDEVOPS_WORKER_DB_TEMPLATE="" bash -c '
+v2_iso_check=$(
+	unset AIDEVOPS_OPENCODE_PROFILE
+	AIDEVOPS_AGENTS_DIR="${SCRIPTS_DIR}/.." \
+		AIDEVOPS_OPENCODE_V2_ROOT="${SANDBOX}/v2-runtime-default" \
+		AIDEVOPS_OPENCODE_V2_DATA_HOME="" AIDEVOPS_WORKER_DB_TEMPLATE="" bash -c '
 	set -euo pipefail
 	source "'"${SCRIPTS_DIR}"'/headless-runtime-helper.sh" >/dev/null
 	shared=$(_headless_shared_opencode_db)
@@ -240,7 +248,8 @@ v2_iso_check=$(unset AIDEVOPS_OPENCODE_PROFILE; AIDEVOPS_AGENTS_DIR="${SCRIPTS_D
 		build_sandbox_passthrough_csv anthropic triage 1
 	)
 	printf "%s|%s|%s|%s|%s|%s\n" "$shared" "$(basename "$tmpl")" "$susp" "$inbox" "${_oc_cmd[*]}" "$triage_csv"
-')
+'
+)
 if [[ "$v2_iso_check" == "${V2_RESUME_SHARED}|opencode-v2-worker-db-template.db|0:0|0|opencode2 run --standalone hello|"*AIDEVOPS_OPENCODE_V2_DATA_HOME* && "$v2_iso_check" == *AIDEVOPS_OPENCODE_V2_CONFIG_HOME* ]]; then
 	_pass "V2 default profile resolves V2 shared DB, V2 template, --standalone, triage passthrough, and clears resume claims on merge"
 else
@@ -267,6 +276,30 @@ if [[ "$v2_fallback_check" == "opencode|no|${SANDBOX}/fake-home/.local/share/ope
 	_pass "unconfigured implicit V2 falls back cleanly to V1 across binary, profile, DB, and OAuth pool"
 else
 	_fail "unconfigured implicit V2 fallback mismatch: '$v2_fallback_check'"
+fi
+
+# 8b. GH#42535: Implicit default V2 with usable V2 auth and no model in V2
+#     opencode.json stays on V2 for headless invocations (which pass --model).
+v2_auth_only_dir="${SANDBOX}/v2-auth-only"
+mkdir -p "${v2_auth_only_dir}/auth" "${v2_auth_only_dir}/config/opencode"
+printf '{"providers":{"anthropic":{"accounts":[{"email":"a@example.com","enabled":true}]}}}\n' >"${v2_auth_only_dir}/auth/oauth-pool.json"
+printf '{"plugins":["file://existing"],"default_agent":"Build+"}\n' >"${v2_auth_only_dir}/config/opencode/opencode.json"
+v2_auth_only_check=$(env -u AIDEVOPS_OPENCODE_PROFILE -u ANTHROPIC_API_KEY -u OPENAI_API_KEY \
+	-u OPENROUTER_API_KEY -u GEMINI_API_KEY -u GOOGLE_GENERATIVE_AI_API_KEY -u XAI_API_KEY -u DEEPSEEK_API_KEY \
+	HOME="${SANDBOX}/fake-home" AIDEVOPS_AGENTS_DIR="${SCRIPTS_DIR}/.." \
+	AIDEVOPS_OPENCODE_V2_ROOT="$v2_auth_only_dir" \
+	AIDEVOPS_OPENCODE_V2_DATA_HOME="" AIDEVOPS_OPENCODE_V2_CONFIG="" \
+	AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE="" bash -c '
+	set -euo pipefail
+	source "'"${SCRIPTS_DIR}"'/headless-runtime-helper.sh" >/dev/null
+	is_v2="no"
+	_headless_opencode_profile_is_v2 && is_v2="yes"
+	printf "%s|%s\n" "$OPENCODE_BIN_DEFAULT" "$is_v2"
+' 2>/dev/null)
+if [[ "$v2_auth_only_check" == "opencode2|yes" ]]; then
+	_pass "headless implicit default V2 stays on V2 with usable auth even without model in V2 opencode.json"
+else
+	_fail "headless auth-only V2 mismatch: '$v2_auth_only_check'"
 fi
 
 # 9. GH#42428: Explicit AIDEVOPS_OPENCODE_PROFILE=v2 without V2 auth/model fails
@@ -383,15 +416,16 @@ printf '#!/usr/bin/env bash\nprintf "1.19.6\\n"\n' >"${STUB_BIN_DIR}/opencode"
 printf '#!/usr/bin/env bash\nprintf "opencode v2.4.6\\n"\n' >"${STUB_BIN_DIR}/opencode2"
 chmod +x "${STUB_BIN_DIR}/opencode" "${STUB_BIN_DIR}/opencode2"
 
-v1_reject_v2_bin=$(env -u AIDEVOPS_OPENCODE_PROFILE -u ANTHROPIC_API_KEY -u OPENAI_API_KEY \
-	-u OPENROUTER_API_KEY -u GEMINI_API_KEY -u GOOGLE_GENERATIVE_AI_API_KEY -u XAI_API_KEY -u DEEPSEEK_API_KEY \
-	HOME="${SANDBOX}/fake-home" PATH="${STUB_BIN_DIR}:${PATH}" \
-	OPENCODE_BIN="${STUB_BIN_DIR}/opencode2" \
-	AIDEVOPS_AGENTS_DIR="${SCRIPTS_DIR}/.." \
-	AIDEVOPS_OPENCODE_V2_ROOT="${SANDBOX}/v2-unconfigured" \
-	AIDEVOPS_OPENCODE_V2_DATA_HOME="" AIDEVOPS_OPENCODE_V2_CONFIG="" \
-	AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE="" \
-	TEST_SCRIPTS_DIR="${SCRIPTS_DIR}" bash 2>/dev/null <<'EOF'
+v1_reject_v2_bin=$(
+	env -u AIDEVOPS_OPENCODE_PROFILE -u ANTHROPIC_API_KEY -u OPENAI_API_KEY \
+		-u OPENROUTER_API_KEY -u GEMINI_API_KEY -u GOOGLE_GENERATIVE_AI_API_KEY -u XAI_API_KEY -u DEEPSEEK_API_KEY \
+		HOME="${SANDBOX}/fake-home" PATH="${STUB_BIN_DIR}:${PATH}" \
+		OPENCODE_BIN="${STUB_BIN_DIR}/opencode2" \
+		AIDEVOPS_AGENTS_DIR="${SCRIPTS_DIR}/.." \
+		AIDEVOPS_OPENCODE_V2_ROOT="${SANDBOX}/v2-unconfigured" \
+		AIDEVOPS_OPENCODE_V2_DATA_HOME="" AIDEVOPS_OPENCODE_V2_CONFIG="" \
+		AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE="" \
+		TEST_SCRIPTS_DIR="${SCRIPTS_DIR}" bash 2>/dev/null <<'EOF'
 	set -euo pipefail
 	source "${TEST_SCRIPTS_DIR}/headless-runtime-helper.sh" >/dev/null
 	printf '%s|%s|%s\n' "$OPENCODE_BIN_DEFAULT" "$HEADLESS_OPENCODE_BIN" "${OPENCODE_BIN:-}"
@@ -403,15 +437,16 @@ else
 	_fail "headless-runtime V1 fallback did not reject opencode2: '$v1_reject_v2_bin'"
 fi
 
-pulse_reject_v2_bin=$(env -u AIDEVOPS_OPENCODE_PROFILE -u ANTHROPIC_API_KEY -u OPENAI_API_KEY \
-	-u OPENROUTER_API_KEY -u GEMINI_API_KEY -u GOOGLE_GENERATIVE_AI_API_KEY -u XAI_API_KEY -u DEEPSEEK_API_KEY \
-	HOME="${SANDBOX}/fake-home" PATH="${STUB_BIN_DIR}:${PATH}" \
-	OPENCODE_BIN="${STUB_BIN_DIR}/opencode2" \
-	AIDEVOPS_AGENTS_DIR="${SCRIPTS_DIR}/.." \
-	AIDEVOPS_OPENCODE_V2_ROOT="${SANDBOX}/v2-unconfigured" \
-	AIDEVOPS_OPENCODE_V2_DATA_HOME="" AIDEVOPS_OPENCODE_V2_CONFIG="" \
-	AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE="" \
-	TEST_SCRIPTS_DIR="${SCRIPTS_DIR}" bash 2>/dev/null <<'EOF'
+pulse_reject_v2_bin=$(
+	env -u AIDEVOPS_OPENCODE_PROFILE -u ANTHROPIC_API_KEY -u OPENAI_API_KEY \
+		-u OPENROUTER_API_KEY -u GEMINI_API_KEY -u GOOGLE_GENERATIVE_AI_API_KEY -u XAI_API_KEY -u DEEPSEEK_API_KEY \
+		HOME="${SANDBOX}/fake-home" PATH="${STUB_BIN_DIR}:${PATH}" \
+		OPENCODE_BIN="${STUB_BIN_DIR}/opencode2" \
+		AIDEVOPS_AGENTS_DIR="${SCRIPTS_DIR}/.." \
+		AIDEVOPS_OPENCODE_V2_ROOT="${SANDBOX}/v2-unconfigured" \
+		AIDEVOPS_OPENCODE_V2_DATA_HOME="" AIDEVOPS_OPENCODE_V2_CONFIG="" \
+		AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE="" \
+		TEST_SCRIPTS_DIR="${SCRIPTS_DIR}" bash 2>/dev/null <<'EOF'
 	set -euo pipefail
 	SCRIPT_DIR="${TEST_SCRIPTS_DIR}"
 	source "${TEST_SCRIPTS_DIR}/shared-constants.sh"
@@ -505,11 +540,12 @@ printf 'opencode v2.4.6\n'
 STUBEOF
 chmod +x "${BAD_V1_BIN_DIR}/opencode"
 
-bad_pulse_check=$(HOME="${SANDBOX}/fake-home" PATH="${BAD_V1_BIN_DIR}:${PATH}" \
-	OPENCODE_BIN="${STUB_BIN_DIR}/opencode2" \
-	AIDEVOPS_OPENCODE_PROFILE=v1 AIDEVOPS_AGENTS_DIR="${SCRIPTS_DIR}/.." \
-	TEST_SCRIPTS_DIR="${SCRIPTS_DIR}" \
-	bash 2>/dev/null <<'EOF'
+bad_pulse_check=$(
+	HOME="${SANDBOX}/fake-home" PATH="${BAD_V1_BIN_DIR}:${PATH}" \
+		OPENCODE_BIN="${STUB_BIN_DIR}/opencode2" \
+		AIDEVOPS_OPENCODE_PROFILE=v1 AIDEVOPS_AGENTS_DIR="${SCRIPTS_DIR}/.." \
+		TEST_SCRIPTS_DIR="${SCRIPTS_DIR}" \
+		bash 2>/dev/null <<'EOF'
 	set -euo pipefail
 	SCRIPT_DIR="${TEST_SCRIPTS_DIR}"
 	source "${TEST_SCRIPTS_DIR}/shared-constants.sh"
@@ -521,11 +557,12 @@ bad_pulse_check=$(HOME="${SANDBOX}/fake-home" PATH="${BAD_V1_BIN_DIR}:${PATH}" \
 	printf '%s|%s\n' "$OPENCODE_BIN" "$pulse_exported"
 EOF
 )
-bad_hr_check=$(HOME="${SANDBOX}/fake-home" PATH="${BAD_V1_BIN_DIR}:${PATH}" \
-	OPENCODE_BIN="${STUB_BIN_DIR}/opencode2" \
-	AIDEVOPS_OPENCODE_PROFILE=v1 AIDEVOPS_AGENTS_DIR="${SCRIPTS_DIR}/.." \
-	TEST_SCRIPTS_DIR="${SCRIPTS_DIR}" TEST_EMPTY_DIR="${EMPTY_BIN_DIR}" \
-	bash 2>/dev/null <<'EOF'
+bad_hr_check=$(
+	HOME="${SANDBOX}/fake-home" PATH="${BAD_V1_BIN_DIR}:${PATH}" \
+		OPENCODE_BIN="${STUB_BIN_DIR}/opencode2" \
+		AIDEVOPS_OPENCODE_PROFILE=v1 AIDEVOPS_AGENTS_DIR="${SCRIPTS_DIR}/.." \
+		TEST_SCRIPTS_DIR="${SCRIPTS_DIR}" TEST_EMPTY_DIR="${EMPTY_BIN_DIR}" \
+		bash 2>/dev/null <<'EOF'
 	set -euo pipefail
 	source "${TEST_SCRIPTS_DIR}/headless-runtime-helper.sh" >/dev/null
 	hr_exported="no"
@@ -553,11 +590,12 @@ exit 0
 STUBEOF
 chmod +x "$failed_heal_rh_stub"
 
-failed_heal_check=$(HOME="${SANDBOX}/fake-home" PATH="${BAD_V1_BIN_DIR}:${PATH}" \
-	AIDEVOPS_OPENCODE_PROFILE=v1 AIDEVOPS_AGENTS_DIR="${SCRIPTS_DIR}/.." \
-	FAILED_HEAL_RH_LOG="$failed_heal_rh_log" \
-	TEST_SCRIPTS_DIR="${SCRIPTS_DIR}" TEST_RH_STUB="$failed_heal_rh_stub" \
-	bash 2>/dev/null <<'EOF'
+failed_heal_check=$(
+	HOME="${SANDBOX}/fake-home" PATH="${BAD_V1_BIN_DIR}:${PATH}" \
+		AIDEVOPS_OPENCODE_PROFILE=v1 AIDEVOPS_AGENTS_DIR="${SCRIPTS_DIR}/.." \
+		FAILED_HEAL_RH_LOG="$failed_heal_rh_log" \
+		TEST_SCRIPTS_DIR="${SCRIPTS_DIR}" TEST_RH_STUB="$failed_heal_rh_stub" \
+		bash 2>/dev/null <<'EOF'
 	set -euo pipefail
 	source "${TEST_SCRIPTS_DIR}/headless-runtime-helper.sh" >/dev/null
 	_HRFF_RUNNER_HEALTH_HELPER_OVERRIDE="${TEST_RH_STUB}"
@@ -596,12 +634,13 @@ cp "${STUB_BIN_DIR}/opencode2" "${rel_caller_dir}/opencode"
 cp "${STUB_BIN_DIR}/opencode" "${rel_work_dir}/opencode"
 chmod +x "${rel_caller_dir}/opencode" "${rel_work_dir}/opencode"
 
-rel_mismatch_check=$(HOME="${SANDBOX}/fake-home" PATH="${STUB_BIN_DIR}:${PATH}" \
-	AIDEVOPS_OPENCODE_PROFILE=v2 AIDEVOPS_AGENTS_DIR="${SCRIPTS_DIR}/.." \
-	AIDEVOPS_OPENCODE_V2_ROOT="$v2_fresh_db_dir" \
-	TEST_SCRIPTS_DIR="${SCRIPTS_DIR}" TEST_CALLER_DIR="$rel_caller_dir" \
-	TEST_WORK_DIR="$rel_work_dir" TEST_SANDBOX="${SANDBOX}" \
-	bash 2>/dev/null <<'EOF'
+rel_mismatch_check=$(
+	HOME="${SANDBOX}/fake-home" PATH="${STUB_BIN_DIR}:${PATH}" \
+		AIDEVOPS_OPENCODE_PROFILE=v2 AIDEVOPS_AGENTS_DIR="${SCRIPTS_DIR}/.." \
+		AIDEVOPS_OPENCODE_V2_ROOT="$v2_fresh_db_dir" \
+		TEST_SCRIPTS_DIR="${SCRIPTS_DIR}" TEST_CALLER_DIR="$rel_caller_dir" \
+		TEST_WORK_DIR="$rel_work_dir" TEST_SANDBOX="${SANDBOX}" \
+		bash 2>/dev/null <<'EOF'
 	set -euo pipefail
 	cd "${TEST_CALLER_DIR}"
 	source "${TEST_SCRIPTS_DIR}/headless-runtime-helper.sh" >/dev/null
