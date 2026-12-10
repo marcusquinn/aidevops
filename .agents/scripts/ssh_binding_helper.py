@@ -18,11 +18,11 @@ from pathlib import Path
 from typing import Any
 
 from _pq_manifest_checkpoint import verify_pq_binding_file
+from _pq_openssl_backend import sign_pq_ssh_grant
 from command_policy_network import _normalize_host, _run_git_query
 from pq_signature_lib import (
     DUAL_SIG_ALGORITHM,
     PqSignatureError,
-    _write_file_atomic,
     format_armored,
     sign_bytes,
 )
@@ -182,55 +182,15 @@ def authorized_binding(argv: list[str], cwd: str) -> dict[str, Any]:
     return binding
 
 
-def _effective_home_and_uid() -> tuple[Path, int | None]:
-    if os.geteuid() == 0:
-        sudo_user = os.environ.get("SUDO_USER", "")
-        if sudo_user and sudo_user != "root":
-            import pwd
-            entry = pwd.getpwnam(sudo_user)
-            return Path(entry.pw_dir), entry.pw_uid
-    return Path.home(), None
-
-
-def _validate_private_pq_key(pq_key: Path) -> None:
-    info = pq_key.lstat()
-    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
-        raise ValueError("ML-DSA-65 private key must be a regular non-symlink file")
-    if info.st_mode & 0o077:
-        raise ValueError("ML-DSA-65 private key must be mode 0600")
-    if os.geteuid() == 0 and info.st_uid != 0:
-        raise ValueError("ML-DSA-65 private key must be root-owned under sudo")
-
-
 def _sign_pq_grant(argv: list[str], cwd: str, pq_key_override: str | None) -> Path:
-    binding = binding_command(argv)
-    repository = repository_at(cwd)
-    eff_home, owner_uid = _effective_home_and_uid()
-    identity = json.dumps([repository, argv], separators=(",", ":"), ensure_ascii=True)
-    path = eff_home / ".aidevops/ssh-bindings" / (hashlib.sha256(identity.encode()).hexdigest() + ".json")
-    raw = _read_public_file(path)
-    grant = json.loads(raw)
-    if (
-        not isinstance(grant, dict)
-        or grant.get("schema") != NAMESPACE
-        or grant.get("repository") != repository
-        or grant.get("argv") != argv
-        or grant.get("binding") != binding
-        or grant.get("common_dir") != repository_common_dir(cwd)
-        or grant.get("signature_algorithm") not in (None, DUAL_SIG_ALGORITHM)
-    ):
-        raise ValueError("SSH grant failed validation before ML-DSA-65 signing")
-    now = datetime.now(timezone.utc)
-    issued = datetime.fromisoformat(grant["issued_at"])
-    expires = datetime.fromisoformat(grant["expires_at"])
-    if issued.tzinfo is None or expires.tzinfo is None or not issued <= now < expires <= issued + timedelta(hours=4):
-        raise ValueError("SSH grant is expired or outside its four-hour window")
-    pq_key = Path(pq_key_override) if (pq_key_override and os.geteuid() != 0) else eff_home / ".aidevops/approval-keys/private/approval-mldsa65.key"
-    _validate_private_pq_key(pq_key)
-    envelope = sign_bytes(pq_key, NAMESPACE, raw)
-    pq_sig_path = Path(str(path) + ".pqsig")
-    _write_file_atomic(pq_sig_path, (format_armored(envelope) + "\n").encode("utf-8"), 0o644, owner_uid=owner_uid)
-    return pq_sig_path
+    expected = {
+        "namespace": NAMESPACE,
+        "repository": repository_at(cwd),
+        "argv": argv,
+        "binding": binding_command(argv),
+        "common_dir": repository_common_dir(cwd),
+    }
+    return sign_pq_ssh_grant(expected, _read_public_file, (sign_bytes, format_armored, DUAL_SIG_ALGORITHM), pq_key_override)
 
 
 def main() -> int:

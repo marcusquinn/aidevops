@@ -24,17 +24,15 @@ const SCRUBBED_OPENSSL_ENV = Object.freeze({ PATH: "/usr/bin:/bin", LC_ALL: "C" 
 let cachedOpensslPath;
 
 export function pathExistsOrSymlink(filePath) {
-  if (!filePath) return false;
   try {
-    lstatSync(filePath);
-    return true;
+    return Boolean(filePath) && Boolean(lstatSync(filePath));
   } catch {
     return false;
   }
 }
 
 export function pqDomainMessage(namespace, payload) {
-  if (typeof namespace !== "string" || !namespace || /[\r\n\0]/.test(namespace)) {
+  if (typeof namespace !== "string" || !/^[^\r\n\0]+$/.test(namespace)) {
     throw new Error("invalid ML-DSA-65 namespace");
   }
   const payloadBuf = Buffer.isBuffer(payload) ? payload : Buffer.from(String(payload), "utf8");
@@ -90,18 +88,16 @@ function trustedMldsaOpenssl(run) {
   if (cachedOpensslPath !== undefined && run === execFileSync) return cachedOpensslPath;
   const candidate = resolveTrustedExecutable("openssl");
   let resolved = "";
-  if (candidate && existsSync(candidate)) {
-    try {
-      const out = run(candidate, ["list", "-signature-algorithms"], {
-        env: SCRUBBED_OPENSSL_ENV,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-        timeout: 5000,
-      });
-      if (String(out).includes("ML-DSA-65")) resolved = candidate;
-    } catch {
-      resolved = "";
-    }
+  try {
+    const out = run(candidate, ["list", "-signature-algorithms"], {
+      env: SCRUBBED_OPENSSL_ENV,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 5000,
+    });
+    resolved = String(out).includes("ML-DSA-65") ? candidate : "";
+  } catch {
+    resolved = "";
   }
   if (run === execFileSync) cachedOpensslPath = resolved;
   return resolved;
@@ -139,14 +135,15 @@ export function verifyPqSignature({
   run = execFileSync,
 }) {
   const sigBytes = validatePqEnvelope(pqSignature, namespace);
-  if (!sigBytes || !publicKeyPath || !existsSync(publicKeyPath)) return false;
+  if (!sigBytes) return false;
   let message;
+  let publicKeyPem;
   try {
     message = pqDomainMessage(namespace, payload);
+    publicKeyPem = readFileSync(publicKeyPath, "utf8");
   } catch {
     return false;
   }
-  const publicKeyPem = readFileSync(publicKeyPath, "utf8");
   const native = tryNativeVerify(publicKeyPem, message, sigBytes);
   if (native.supported) return native.valid;
   const ossl = tryOpensslVerify({ publicKeyPath, message, sigBytes, tempBase, run });
@@ -160,19 +157,19 @@ function trustPqShaMatches(fields, pqPublicKeyPath) {
 }
 
 export function readTrustPqCheckpoint(trustPath, pqPublicKeyPath = "") {
-  if (!trustPath || !existsSync(trustPath)) return null;
   try {
-    const fields = new Map();
-    for (const rawLine of readFileSync(trustPath, "utf8").split("\n")) {
-      const line = rawLine.trim();
-      const eq = line.indexOf("=");
-      if (eq > 0) fields.set(line.slice(0, eq), line.slice(eq + 1));
-    }
+    const entries = readFileSync(trustPath, "utf8")
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line.includes("="))
+      .map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]);
+    const fields = new Map(entries);
     const rawCheckpoint = fields.get("pq_checkpoint_at") || "";
-    const valid =
-      fields.get("schema") === TRUST_V2_SCHEMA &&
-      /^[1-9][0-9]*$/.test(rawCheckpoint) &&
-      trustPqShaMatches(fields, pqPublicKeyPath);
+    const valid = [
+      fields.get("schema") === TRUST_V2_SCHEMA,
+      /^[1-9][0-9]*$/.test(rawCheckpoint),
+      trustPqShaMatches(fields, pqPublicKeyPath),
+    ].every(Boolean);
     return valid ? Number.parseInt(rawCheckpoint, 10) : null;
   } catch {
     return null;
@@ -195,20 +192,18 @@ export function verifyReceiptPqPolicy({
   requireValidReceipt(sigAlg === undefined || sigAlg === DUAL_SIG_ALGORITHM);
   const pqPublicKeyPath = receiptData.pqPublicKeyPath || companionPqPublicKeyPath(publicKeyPath);
   const pqAnchorExists = pathExistsOrSymlink(pqPublicKeyPath);
-  if (pqAnchorExists) {
-    requireValidReceipt(trustedRegularFile(pqPublicKeyPath, trustUid));
-  }
+  requireValidReceipt(!pqAnchorExists || trustedRegularFile(pqPublicKeyPath, trustUid));
   const requirePq = Boolean(
     receiptData.requirePqSignatures || process.env.AIDEVOPS_REQUIRE_PQ_SIGNATURES === "1",
   );
   const hasPqFields = sigAlg === DUAL_SIG_ALGORITHM || receipt.pq_signature !== undefined;
-  if (!requirePq && !pqAnchorExists && !hasPqFields) return;
-  if (!hasPqFields && !requirePq && pqAnchorExists) {
+  if (!requirePq && !hasPqFields) {
     const trustPath = join(dirname(publicKeyPath), "source-access.trust");
-    const checkpointAt = trustedRegularFile(trustPath, trustUid)
-      ? readTrustPqCheckpoint(trustPath, pqPublicKeyPath)
-      : null;
-    if (checkpointAt !== null && Number.isInteger(payload.issued_at) && payload.issued_at < checkpointAt) {
+    const checkpointAt =
+      pqAnchorExists && trustedRegularFile(trustPath, trustUid)
+        ? readTrustPqCheckpoint(trustPath, pqPublicKeyPath)
+        : null;
+    if (!pqAnchorExists || (checkpointAt !== null && Number.isInteger(payload.issued_at) && payload.issued_at < checkpointAt)) {
       return;
     }
   }
@@ -225,13 +220,15 @@ export function verifyReceiptPqPolicy({
   );
 }
 
+const COMPANION_SUFFIXES = [
+  ["approval.pub", "approval-mldsa65.pub"],
+  ["source-access.pub", "source-access-mldsa65.pub"],
+];
+
 export function companionPqPublicKeyPath(edPublicKeyPath) {
   if (!edPublicKeyPath) return "";
-  if (edPublicKeyPath.endsWith("approval.pub")) {
-    return edPublicKeyPath.slice(0, -"approval.pub".length) + "approval-mldsa65.pub";
-  }
-  if (edPublicKeyPath.endsWith("source-access.pub")) {
-    return edPublicKeyPath.slice(0, -"source-access.pub".length) + "source-access-mldsa65.pub";
-  }
-  return `${edPublicKeyPath}.mldsa65.pub`;
+  const match = COMPANION_SUFFIXES.find(([suffix]) => edPublicKeyPath.endsWith(suffix));
+  return match
+    ? edPublicKeyPath.slice(0, -match[0].length) + match[1]
+    : `${edPublicKeyPath}.mldsa65.pub`;
 }

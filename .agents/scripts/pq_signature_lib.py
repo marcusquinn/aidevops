@@ -16,15 +16,18 @@ import base64
 import binascii
 import hashlib
 import json
-import os
-import stat
-import subprocess  # nosec B404 -- fixed trusted binary argv list, never a shell
 import sys
-import tempfile
 from pathlib import Path
 from typing import Any
 
-from trusted_executable import trusted_executable
+from _pq_openssl_backend import (
+    generate_keypair_openssl,
+    openssl_executable,
+    sign_raw_openssl,
+    temp_root as _temp_root,
+    verify_raw_openssl as _verify_raw_openssl,
+    write_file_atomic as _write_file_atomic,
+)
 
 try:
     from cryptography.exceptions import InvalidSignature
@@ -50,7 +53,6 @@ MLDSA65_SIG_BYTES = 3309
 PQ_DOMAIN_PREFIX = b"aidevops-mldsa65-v1\n"
 ARMOR_BEGIN = "-----BEGIN AIDEVOPS ML-DSA-65 SIGNATURE-----"
 ARMOR_END = "-----END AIDEVOPS ML-DSA-65 SIGNATURE-----"
-_CLEAN_OPENSSL_ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}
 
 
 class PqSignatureError(RuntimeError):
@@ -89,41 +91,6 @@ def domain_message(namespace: str, payload: bytes) -> bytes:
     return PQ_DOMAIN_PREFIX + namespace.encode("utf-8") + b"\n" + payload
 
 
-def _is_trusted_openssl(candidate: str) -> bool:
-    try:
-        resolved = Path(candidate).resolve(strict=True)
-        info = resolved.stat()
-    except OSError:
-        return False
-    if not stat.S_ISREG(info.st_mode) or (info.st_mode & 0o022):
-        return False
-    if os.geteuid() == 0 and info.st_uid != 0:
-        return False
-    probe = subprocess.run(  # nosec B603 -- fixed read-only OpenSSL capability probe.
-        [str(resolved), "list", "-signature-algorithms"],
-        env=_CLEAN_OPENSSL_ENV,
-        capture_output=True,
-        text=True,
-        timeout=5,
-        check=False,
-    )
-    return probe.returncode == 0 and "ML-DSA-65" in probe.stdout
-
-
-def _openssl_executable() -> str | None:
-    candidates = [
-        trusted_executable("openssl"),
-        "/usr/bin/openssl",
-        "/usr/local/bin/openssl",
-        "/opt/homebrew/opt/openssl@3/bin/openssl",
-        "/opt/homebrew/bin/openssl",
-    ]
-    for candidate in candidates:
-        if candidate and _is_trusted_openssl(candidate):
-            return str(Path(candidate).resolve(strict=True))
-    return None
-
-
 def _has_python_mldsa() -> bool:
     return MLDSA65PrivateKey is not None and MLDSA65PublicKey is not None and serialization is not None
 
@@ -131,45 +98,13 @@ def _has_python_mldsa() -> bool:
 def backend_name() -> str:
     if _has_python_mldsa():
         return "python-cryptography"
-    if _openssl_executable() is not None:
+    if openssl_executable() is not None:
         return "openssl"
     raise PqSignatureError(
         "PQ_RUNTIME_UNAVAILABLE",
         "ML-DSA-65 requires managed Vault Python (cryptography 50+) or trusted OpenSSL 3.5+",
         5,
     )
-
-
-def _temp_root() -> Path:
-    if os.geteuid() == 0:
-        root = Path("/tmp")  # nosec B108 -- mkdtemp subdir enforces 0o700 under root
-    else:
-        root = Path(os.environ.get("AIDEVOPS_TEMP_DIR") or Path.home() / ".aidevops/.agent-workspace/tmp")
-        root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    return root
-
-
-def _write_file_atomic(path: Path, data: bytes, mode: int, owner_uid: int | None = None) -> None:
-    if os.path.lexists(path) and os.path.islink(path):
-        raise PqSignatureError("PQ_PATH_UNSAFE", f"Refusing to replace symlink: {path}", 3)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
-    tmp = Path(tmp_name)
-    try:
-        os.fchmod(fd, mode)
-        if owner_uid is not None and os.geteuid() == 0:
-            os.fchown(fd, owner_uid, -1)
-        with os.fdopen(fd, "wb") as handle:
-            fd = -1
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        tmp.replace(path)
-    except Exception:
-        if fd >= 0:
-            os.close(fd)
-        tmp.unlink(missing_ok=True)
-        raise
 
 
 def generate_keypair(private_path: Path, public_path: Path, *, public_owner_uid: int | None = None) -> None:
@@ -187,29 +122,10 @@ def generate_keypair(private_path: Path, public_path: Path, *, public_owner_uid:
         _write_file_atomic(private_path, priv_pem, 0o600)
         _write_file_atomic(public_path, pub_pem, 0o644, owner_uid=public_owner_uid)
         return
-    openssl = _openssl_executable()
+    openssl = openssl_executable()
     if openssl is None:
         backend_name()
-    with tempfile.TemporaryDirectory(prefix="pq-keygen-", dir=_temp_root()) as tmp_dir:
-        os.chmod(tmp_dir, 0o700)
-        tmp_priv = Path(tmp_dir) / "priv.pem"
-        tmp_pub = Path(tmp_dir) / "pub.pem"
-        subprocess.run(  # nosec B603 -- fixed OpenSSL ML-DSA-65 keygen args.
-            [openssl, "genpkey", "-algorithm", "ML-DSA-65", "-pkeyopt", "output_formats:seed-only", "-out", str(tmp_priv)],
-            env=_CLEAN_OPENSSL_ENV,
-            capture_output=True,
-            timeout=10,
-            check=True,
-        )
-        subprocess.run(  # nosec B603 -- fixed OpenSSL public key export args.
-            [openssl, "pkey", "-in", str(tmp_priv), "-pubout", "-out", str(tmp_pub)],
-            env=_CLEAN_OPENSSL_ENV,
-            capture_output=True,
-            timeout=10,
-            check=True,
-        )
-        _write_file_atomic(private_path, tmp_priv.read_bytes(), 0o600)
-        _write_file_atomic(public_path, tmp_pub.read_bytes(), 0o644, owner_uid=public_owner_uid)
+    generate_keypair_openssl(openssl, private_path, public_path, public_owner_uid=public_owner_uid)
 
 
 def _sign_raw(private_key_path: Path, message: bytes) -> bytes:
@@ -218,24 +134,13 @@ def _sign_raw(private_key_path: Path, message: bytes) -> bytes:
         if not isinstance(key, MLDSA65PrivateKey):
             raise PqSignatureError("PQ_KEY_INVALID", "Private key is not ML-DSA-65", 3)
         return key.sign(message)
-    openssl = _openssl_executable()
+    openssl = openssl_executable()
     if openssl is None:
         backend_name()
-    with tempfile.TemporaryDirectory(prefix="pq-sign-", dir=_temp_root()) as tmp_dir:
-        os.chmod(tmp_dir, 0o700)
-        msg_file = Path(tmp_dir) / "msg.bin"
-        sig_file = Path(tmp_dir) / "sig.bin"
-        msg_file.write_bytes(message)
-        res = subprocess.run(  # nosec B603 -- fixed OpenSSL ML-DSA-65 signing args.
-            [openssl, "pkeyutl", "-sign", "-rawin", "-inkey", str(private_key_path), "-in", str(msg_file), "-out", str(sig_file)],
-            env=_CLEAN_OPENSSL_ENV,
-            capture_output=True,
-            timeout=10,
-            check=False,
-        )
-        if res.returncode != 0 or not sig_file.is_file():
-            raise PqSignatureError("PQ_SIGN_FAILED", "ML-DSA-65 signing failed", 4)
-        return sig_file.read_bytes()
+    sig = sign_raw_openssl(openssl, private_key_path, message)
+    if sig is None:
+        raise PqSignatureError("PQ_SIGN_FAILED", "ML-DSA-65 signing failed", 4)
+    return sig
 
 
 def sign_bytes(private_key_path: Path, namespace: str, payload: bytes) -> dict[str, str]:
@@ -259,28 +164,6 @@ def _verify_raw_python(public_key_pem: bytes, message: bytes, signature: bytes) 
     except (InvalidSignature, ValueError):
         return False
     return False
-
-
-def _verify_raw_openssl(public_key_pem: bytes, message: bytes, signature: bytes) -> bool:
-    openssl = _openssl_executable()
-    if openssl is None:
-        return False
-    with tempfile.TemporaryDirectory(prefix="pq-verify-", dir=_temp_root()) as tmp_dir:
-        os.chmod(tmp_dir, 0o700)
-        pub_file = Path(tmp_dir) / "pub.pem"
-        msg_file = Path(tmp_dir) / "msg.bin"
-        sig_file = Path(tmp_dir) / "sig.bin"
-        pub_file.write_bytes(public_key_pem)
-        msg_file.write_bytes(message)
-        sig_file.write_bytes(signature)
-        res = subprocess.run(  # nosec B603 -- fixed OpenSSL ML-DSA-65 verify args.
-            [openssl, "pkeyutl", "-verify", "-rawin", "-pubin", "-inkey", str(pub_file), "-in", str(msg_file), "-sigfile", str(sig_file)],
-            env=_CLEAN_OPENSSL_ENV,
-            capture_output=True,
-            timeout=10,
-            check=False,
-        )
-        return res.returncode == 0
 
 
 def _verify_raw_bytes(public_key_pem: bytes, message: bytes, signature: bytes) -> bool:
