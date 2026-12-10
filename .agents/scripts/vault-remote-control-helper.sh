@@ -390,7 +390,7 @@ def cmd_receive(args: argparse.Namespace, message_helper: str, vault_helper: str
     vault_dir = vault_dir_from(args.vault_dir)
     receive_env = dict(os.environ)
     receive_env["AIDEVOPS_VAULT_MESSAGE_UNLOCKED"] = "1"
-    subprocess.run(
+    received = subprocess.run(
         [CMD_BASH, message_helper, "receive", "--allow-rejected", ARG_VAULT_DIR, str(vault_dir), ARG_REPO, args.repo]
         + (["--revoked-devices", args.revoked_devices] if args.revoked_devices else []),
         check=True,
@@ -398,12 +398,20 @@ def cmd_receive(args: argparse.Namespace, message_helper: str, vault_helper: str
         text=True,
         env=receive_env,
     )
+    # Apply only identities authorized by this receive; cached entries from a
+    # sender since revoked or rejected must not become executable.
+    try:
+        authorized_identities = set(json.loads(received.stdout.strip().splitlines()[-1]).get("authorized", []))
+    except (ValueError, IndexError, AttributeError) as exc:
+        raise RemoteError("VAULT_REMOTE_RECEIVE_INVALID", "Message receive returned no authorization summary", 3) from exc
     inbox = load_json(vault_dir / "message-inbox.json", "VAULT_REMOTE_INBOX_MISSING")
     policy = load_policy(vault_dir)
     if policy.get("kill_switch") is True:
         raise RemoteError("VAULT_REMOTE_KILL_SWITCH", "Remote control is locally disabled", 4)
     processed: list[dict[str, str]] = []
     for message_id, entry_any in sorted(dict(inbox.get("decrypted", {})).items()):
+        if message_id not in authorized_identities:
+            continue
         entry = dict(entry_any)
         message_class = str(entry.get("class", ""))
         if message_class not in {"lock-command", ACTION_UNLOCK_REQUEST, ACTION_UNLOCK_GRANT}:

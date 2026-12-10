@@ -89,6 +89,7 @@ AAD = b"aidevops-vault-device-message-v1"
 FIELD_BODY = "body"
 FIELD_CLASS = "class"
 FIELD_CREATED_AT = "created_at"
+FIELD_PATH = "path"
 FIELD_DECRYPTED = "decrypted"
 FIELD_DEVICE_ID = "device_id"
 FIELD_ENCRYPTED = "encrypted"
@@ -427,6 +428,26 @@ def decrypt_message(key: dict[str, Any], message: dict[str, Any]) -> dict[str, A
     return json.loads(plaintext.decode(ENCODING))
 
 
+def legacy_authenticated(encrypted_dir: Path, entry: Any, pinned: dict[str, Any], trusted: Any, revoked: Any, revoked_keys: Any) -> bool:
+    """True only if the legacy entry's stored envelope verifies to the same pinned signing key."""
+    if not isinstance(entry, dict) or not isinstance(entry.get(FIELD_PATH), str):
+        return False
+    try:
+        root = encrypted_dir.resolve()
+        path = (encrypted_dir / entry[FIELD_PATH]).resolve()
+        if root not in path.parents or not path.is_file():
+            return False
+        stored = load_json(path)
+        stored_message = stored.get(FIELD_MESSAGE)
+        stored_signature = stored.get("signature")
+        if not isinstance(stored_message, dict) or not isinstance(stored_signature, str):
+            return False
+        stored_pinned = authorize_sender(stored_message, stored_signature, trusted, revoked, revoked_keys)
+    except Exception:  # any parse/verification failure means unauthenticated
+        return False
+    return stored_pinned[FIELD_SIGNING_PUBLIC_KEY] == pinned[FIELD_SIGNING_PUBLIC_KEY]
+
+
 def cmd_receive(args: argparse.Namespace) -> int:
     vault_dir = vault_dir_from(args.vault_dir)
     key = load_key(vault_dir)
@@ -445,6 +466,7 @@ def cmd_receive(args: argparse.Namespace) -> int:
     received = 0
     decrypted_count = 0
     deferred_error: MessageError | None = None
+    authorized_keys: list[str] = []
     for message_file in sorted(encrypted_dir.glob("*.json")):
         envelope = load_json(message_file)
         message = envelope.get(FIELD_MESSAGE)
@@ -466,16 +488,20 @@ def cmd_receive(args: argparse.Namespace) -> int:
         replay_key = f"{pinned[FIELD_SIGNING_PUBLIC_KEY]}:{message_id}"
         stored_file = encrypted_dir / "authorized" / f"{hashlib.sha256(replay_key.encode(ENCODING)).hexdigest()}.json"
         # Migrate only entries tied to this authorized sender, never an ID alone.
-        legacy = seen.get(message_id)
-        if isinstance(legacy, dict) and legacy.get(FIELD_SENDER_DEVICE) == sender:
-            seen.setdefault(replay_key, seen.pop(message_id))
-        for entries in (encrypted, decrypted):
-            legacy_entry = entries.get(message_id)
-            if isinstance(legacy_entry, dict) and legacy_entry.get(FIELD_SENDER_DEVICE) == sender:
-                entries.setdefault(replay_key, {**entries.pop(message_id), FIELD_MESSAGE_ID: message_id})
-                if entries is encrypted:
-                    private_write_json(stored_file, envelope)
-                    entries[replay_key]["path"] = str(stored_file.relative_to(encrypted_dir))
+        # A legacy sender_device is attacker-supplied; require the stored original
+        # envelope to authenticate to this same pinned signing key before migrating.
+        if legacy_authenticated(encrypted_dir, encrypted.get(message_id), pinned, trusted, revoked, revoked_keys):
+            legacy = seen.get(message_id)
+            if isinstance(legacy, dict) and legacy.get(FIELD_SENDER_DEVICE) == sender:
+                seen.setdefault(replay_key, seen.pop(message_id))
+            for entries in (encrypted, decrypted):
+                legacy_entry = entries.get(message_id)
+                if isinstance(legacy_entry, dict) and legacy_entry.get(FIELD_SENDER_DEVICE) == sender:
+                    entries.setdefault(replay_key, {**entries.pop(message_id), FIELD_MESSAGE_ID: message_id})
+                    if entries is encrypted:
+                        private_write_json(stored_file, envelope)
+                        entries[replay_key][FIELD_PATH] = str(stored_file.relative_to(encrypted_dir))
+        authorized_keys.append(replay_key)
         if replay_key in seen:
             continue
         expires_at = message.get("expires_at")
@@ -489,7 +515,7 @@ def cmd_receive(args: argparse.Namespace) -> int:
             FIELD_SENDER_DEVICE: sender,
             FIELD_SENDER_MAILBOX_ID: pinned[FIELD_MAILBOX_ID],
             FIELD_CREATED_AT: message.get(FIELD_CREATED_AT),
-            "path": str(stored_file.relative_to(encrypted_dir)),
+            FIELD_PATH: str(stored_file.relative_to(encrypted_dir)),
         }
         if local_unlocked():
             payload = decrypt_message(key, message)
@@ -499,7 +525,7 @@ def cmd_receive(args: argparse.Namespace) -> int:
         received += 1
     private_write_json(vault_dir / INBOX_FILE, {FIELD_SCHEMA_VERSION: SCHEMA_VERSION, FIELD_ENCRYPTED: encrypted, FIELD_DECRYPTED: decrypted})
     private_write_json(vault_dir / REPLAY_FILE, {FIELD_SCHEMA_VERSION: SCHEMA_VERSION, FIELD_MESSAGES: seen})
-    print(json.dumps({"received": received, FIELD_DECRYPTED: decrypted_count, "locked": not local_unlocked()}, sort_keys=True))
+    print(json.dumps({"received": received, FIELD_DECRYPTED: decrypted_count, "locked": not local_unlocked(), "authorized": sorted(set(authorized_keys))}, sort_keys=True))
     if deferred_error is not None:
         if not args.allow_rejected or not received:
             raise deferred_error
