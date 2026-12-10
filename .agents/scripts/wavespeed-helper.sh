@@ -18,8 +18,8 @@ fi
 # Constants
 readonly WAVESPEED_API_BASE="https://api.wavespeed.ai/api/v3"
 readonly DEFAULT_MODEL="wavespeed-ai/flux-dev"
-readonly DEFAULT_POLL_INTERVAL=3
-readonly DEFAULT_TIMEOUT=300
+readonly WAVESPEED_DEFAULT_POLL_INTERVAL=3
+readonly WAVESPEED_DEFAULT_TIMEOUT=300
 
 # Print helpers (fallback if shared-constants not loaded)
 if ! command -v print_info &>/dev/null; then
@@ -75,8 +75,8 @@ cmd_generate() {
     local prompt=""
     local model="${DEFAULT_MODEL}"
     local sync_mode="false"
-    local poll_interval="${DEFAULT_POLL_INTERVAL}"
-    local timeout="${DEFAULT_TIMEOUT}"
+    local poll_interval="${WAVESPEED_DEFAULT_POLL_INTERVAL}"
+    local timeout="${WAVESPEED_DEFAULT_TIMEOUT}"
     local extra_input=""
     local output_file=""
 
