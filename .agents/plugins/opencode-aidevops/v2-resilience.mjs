@@ -117,14 +117,9 @@ export function normalizeV2RetryError(error) {
   return { name, data };
 }
 
-function isValidRetryAttempt(attempt, maxTotal) {
-  return Number.isSafeInteger(attempt) && attempt >= 1 && attempt <= maxTotal;
-}
-
-function isEligibleOverloadRetry(event, isHeadless, settings, maxTotal) {
+function isInteractiveOverloadStop(event, isHeadless, settings) {
   if (!settings.enabled || event?.decision?.retry !== false) return false;
   if (typeof isHeadless === "function" && isHeadless()) return false;
-  if (!isValidRetryAttempt(Number(event?.attempt || 0), maxTotal)) return false;
   return isProviderOverloadError(normalizeV2RetryError(event.error));
 }
 
@@ -139,18 +134,12 @@ function emitOverloadToast(client, sessionID, title, message, variant) {
  */
 export function applyV2OverloadRetry(event, { isHeadless = () => false, env = process.env, log, client } = {}) {
   const settings = overloadRetrySettings(env);
+  if (!isInteractiveOverloadStop(event, isHeadless, settings)) return false;
   const maxTotal = HOST_BASE_RETRIES + settings.maxAttempts;
   const attempt = Number(event?.attempt || 0);
-  if (!isEligibleOverloadRetry(event, isHeadless, settings, maxTotal)) {
-    if (
-      settings.enabled
-      && event?.decision?.retry === false
-      && !(typeof isHeadless === "function" && isHeadless())
-      && attempt > maxTotal
-      && isProviderOverloadError(normalizeV2RetryError(event.error))
-    ) {
-      emitOverloadToast(client, event.sessionID, "Provider overloaded", `Overload retry limit reached (${maxTotal} attempts).`, "error");
-    }
+  if (!Number.isSafeInteger(attempt) || attempt < 1) return false;
+  if (attempt > maxTotal) {
+    emitOverloadToast(client, event.sessionID, "Provider overloaded", `Overload retry limit reached (${maxTotal} attempts).`, "error");
     return false;
   }
   event.decision = { retry: true, delay: settings.delayMs };
