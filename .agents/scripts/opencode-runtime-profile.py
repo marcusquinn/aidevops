@@ -3,6 +3,7 @@
 # SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
 """Read aidevops OpenCode runtime profiles for shell and setup adapters."""
 
+import importlib.util
 import json
 import os
 import re
@@ -125,8 +126,19 @@ def selected_command(document, args):
     return profile_field(document, profile_id, args[0]) if args else profile_id
 
 
+def v2_runtime_readiness(_document, _args):
+    """Delegate isolated OpenCode V2 readiness checks to _opencode_v2_readiness.py (GH#42406)."""
+    helper_path = Path(__file__).resolve().parent / '_opencode_v2_readiness.py'
+    spec = importlib.util.spec_from_file_location('_opencode_v2_readiness', helper_path)
+    if spec is None or spec.loader is None:
+        raise SystemExit(f'OpenCode V2 readiness helper not found: {helper_path}')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.v2_runtime_readiness()
+
+
 USAGE = ('Usage: opencode-runtime-profile.py default | selected [FIELD] | detect VERSION | '
-         'installed [BINARY] | shared | get PROFILE FIELD')
+         'installed [BINARY] | shared | v2-readiness | get PROFILE FIELD')
 
 # command -> (accepted argument counts, or None for any; handler(document, args))
 COMMANDS = {
@@ -135,6 +147,7 @@ COMMANDS = {
     'detect': ((1,), lambda document, args: profile_for_version(document, args[0])),
     'installed': ((0, 1), lambda document, args: installed_profile(document, args[0] if args else None)),
     'shared': ((0,), lambda document, _args: shared_config_profile(document)),
+    'v2-readiness': ((0,), v2_runtime_readiness),
     'get': ((2,), lambda document, args: profile_field(document, args[0], args[1])),
 }
 

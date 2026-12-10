@@ -238,15 +238,33 @@ workflow_run_from_open_draft_pr() {
 	return 1
 }
 
+# All jobs ({name, conclusion}) in a workflow run as a JSON array ([] on lookup
+# failure or zero jobs). One paginated fetch feeds both failed-job extraction
+# and GH#42392 gate `needs:` conclusion verification without extra REST calls.
+fetch_run_jobs_summary_json() {
+	local repo_slug="$1" run_id="$2"
+	local jobs=""
+	# NOSONAR - $repo_slug is a validated owner/repo slug; $run_id is numeric
+	jobs=$(gh api --paginate "repos/${repo_slug}/actions/runs/${run_id}/jobs?per_page=100" \
+		--jq '.jobs[]? | {name: (.name // ""), conclusion: (.conclusion // "")}' 2>/dev/null | jq -cs '.') || jobs=""
+	printf '%s\n' "$jobs" | jq -ce 'if type == "array" then . else empty end' 2>/dev/null || printf '%s\n' '[]'
+	return 0
+}
+
+# Extract failed/timed-out job names from a fetch_run_jobs_summary_json array.
+_failed_job_names_from_summary_json() {
+	local jobs_json="$1"
+	printf '%s\n' "$jobs_json" | jq -ce '[arrays[]? | select((.conclusion // "") | test("^(failure|timed_out)$")) | .name] | unique' 2>/dev/null || printf '%s\n' '[]'
+	return 0
+}
+
 # Names of the jobs that failed in a workflow run, as a JSON array ([] when the
 # lookup fails or the run never started a job).
 fetch_run_failed_job_names_json() {
 	local repo_slug="$1" run_id="$2"
-	local names=""
-	# NOSONAR - $repo_slug is a validated owner/repo slug; $run_id is numeric
-	names=$(gh api --paginate "repos/${repo_slug}/actions/runs/${run_id}/jobs?per_page=100" \
-		--jq '.jobs[]? | select((.conclusion // "") | test("^(failure|timed_out)$")) | .name' 2>/dev/null | jq -cs 'unique') || names=""
-	printf '%s\n' "$names" | jq -ce 'if type == "array" then . else empty end' 2>/dev/null || printf '%s\n' '[]'
+	local jobs_json=""
+	jobs_json=$(fetch_run_jobs_summary_json "$repo_slug" "$run_id")
+	_failed_job_names_from_summary_json "$jobs_json"
 	return 0
 }
 
@@ -372,23 +390,28 @@ emit_workflow_run_events() {
 		# Runs arrive grouped by workflow+event, newest first. Only the newest
 		# failed run of a group is resolved for job names and cross-event
 		# supersession (GH#41163); older runs in the group share the verdict.
-		local failed_jobs_json="[]"
+		local failed_jobs_json="[]" run_jobs_summary_json="[]"
 		if [[ "$group_key" != "$current_group" ]]; then
 			current_group="$group_key"
 			group_superseded=false
-			failed_jobs_json=$(fetch_run_failed_job_names_json "$repo_slug" "$run_id")
+			run_jobs_summary_json=$(fetch_run_jobs_summary_json "$repo_slug" "$run_id")
+			failed_jobs_json=$(_failed_job_names_from_summary_json "$run_jobs_summary_json")
 			if workflow_failure_superseded_cross_event "$repo_slug" "$runs_json" "$run_json" "$default_branch" "$failed_jobs_json"; then
 				group_superseded=true
 			fi
 		fi
 		[[ "$group_superseded" == true ]] && continue
-		# GH#41490: scan-only failures already tracked on an open `scan` issue.
+		# GH#41490 / GH#42392: scan-only failures already tracked on an open `scan` issue.
 		# Older runs of a group have no job list yet: classify each run on its own jobs.
+		local scan_run_jobs_json="$run_jobs_summary_json"
 		local scan_jobs_json="$failed_jobs_json"
-		[[ "$scan_jobs_json" == "[]" ]] && scan_jobs_json=$(fetch_run_failed_job_names_json "$repo_slug" "$run_id")
+		if [[ "$scan_run_jobs_json" == "[]" ]]; then
+			scan_run_jobs_json=$(fetch_run_jobs_summary_json "$repo_slug" "$run_id")
+			scan_jobs_json=$(_failed_job_names_from_summary_json "$scan_run_jobs_json")
+		fi
 		if failed_jobs_scan_only "$scan_jobs_json" &&
-			{ ! jq -e 'index("gate")' <<<"$scan_jobs_json" >/dev/null 2>&1 ||
-				gate_job_only_aggregates_scans "$repo_slug" "$workflow_path" "$head_sha"; } &&
+			{ ! failed_jobs_includes_gate "$scan_jobs_json" ||
+				gate_job_only_aggregates_scans "$repo_slug" "$workflow_path" "$head_sha" "$scan_run_jobs_json"; } &&
 			run_tracked_on_open_scan_issue "$repo_slug" "$run_id"; then
 			echo "emit_workflow_run_events: skip ${repo_slug} run ${run_id}: scan-only failure already tracked on an open scan issue (GH#41490)" >&2
 			continue

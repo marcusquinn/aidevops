@@ -583,6 +583,28 @@ resolve_opencode_v2_bin() {
     return 1
 }
 
+# GH#42406: before routing an implicit default launch to isolated opencode2,
+# verify V2 has usable auth and a configured model so unconfigured installs
+# fall back to V1 instead of silently starting a free default model. An
+# explicit AIDEVOPS_OPENCODE_PROFILE=v2 opt-in bypasses this fallback.
+V2_NOT_READY_REASON=""
+v2_tui_runtime_ready() {
+    V2_NOT_READY_REASON=""
+    if [[ "${AIDEVOPS_OPENCODE_PROFILE:-}" == "v2" ]]; then
+        return 0
+    fi
+    local profile_helper="${SCRIPT_DIR}/opencode-runtime-profile.py"
+    if [[ ! -f "${profile_helper}" ]] || ! command -v python3 >/dev/null 2>&1; then
+        return 0
+    fi
+    local readiness_out=""
+    if readiness_out=$(python3 "${profile_helper}" v2-readiness 2>/dev/null); then
+        return 0
+    fi
+    V2_NOT_READY_REASON="${readiness_out:-V2 runtime not configured}"
+    return 1
+}
+
 # Strip OpenCode 1.x TUI flags that OpenCode 2.x top-level `opencode` rejects
 # (e.g. --agent / --model are only accepted by `opencode run` / `opencode mini`).
 V2_FILTERED_ARGS=()
@@ -1721,9 +1743,10 @@ maybe_managed_tui() {
     # GH#34125: the shared server's plugin never sees this launch's local-only
     # binding, so a bound launch stays direct (plugin runs in this environment).
     vault_runtime_policy_bound && return 0
-    # GH#35902: OpenCode 2 runs its own background service via opencode2, so
-    # do not route default V2 launches to a legacy V1 opencode-service.json.
-    if [[ "$(resolve_opencode_tui_profile)" == "v2" ]] && resolve_opencode_v2_bin >/dev/null 2>&1; then
+    # GH#35902 / GH#42406: OpenCode 2 runs its own background service via
+    # opencode2, so skip legacy V1 opencode-service.json only when V2 will
+    # actually launch (matching dispatch_isolated_or_v2_tui).
+    if [[ "$(resolve_opencode_tui_profile)" == "v2" ]] && resolve_opencode_v2_bin >/dev/null 2>&1 && v2_tui_runtime_ready; then
         return 0
     fi
     [[ -z "${shard}" && -f "${HOME}/.config/aidevops/opencode-service.json" ]] || return 0
@@ -1888,12 +1911,16 @@ dispatch_isolated_or_v2_tui() {
     shift 5
     local v2_bin=""
 
-    # OpenCode 2 isolated profile handoff (GH#35902): delegate to opencode2
-    # unless an explicit V1 shard or V1 Tabby recovery data_dir was resolved.
+    # OpenCode 2 isolated profile handoff (GH#35902, GH#42406): delegate to
+    # opencode2 unless an explicit V1 shard or V1 Tabby recovery data_dir was
+    # resolved, or implicit default V2 is not yet configured (auth + model).
     if [[ -z "${data_dir}" && -z "${session_id}" ]] && [[ "$(resolve_opencode_tui_profile)" == "v2" ]]; then
         if v2_bin=$(resolve_opencode_v2_bin); then
-            run_v2_tui "${v2_bin}" "${launch_dir}" "${tabby_shell}" "${dry_run}" "$@"
-            return $?
+            if v2_tui_runtime_ready; then
+                run_v2_tui "${v2_bin}" "${launch_dir}" "${tabby_shell}" "${dry_run}" "$@"
+                return $?
+            fi
+            print_info "OpenCode V2 not ready (${V2_NOT_READY_REASON}); falling back to V1. Run 'aidevops opencode-runtime status' for V2 setup." >&2
         fi
     fi
     if [[ -z "${session_id}" ]]; then

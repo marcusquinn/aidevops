@@ -179,14 +179,51 @@ source "${SCRIPT_DIR}/gh-failure-miner-events.sh"
 # shellcheck disable=SC1091  # sub-library resolved at runtime via $SCRIPT_DIR
 source "${SCRIPT_DIR}/gh-failure-miner-issues.sh"
 
-# GH#41490: true when every failed job is a scan job (scan, scan-daily) or the
-# aggregating gate, with at least one scan job. Input: JSON array of job names.
+# GH#42392: single-source regex helpers for scan-job classification and
+# reusable-workflow caller prefix stripping (`<caller> / <job>`).
+_gfm_caller_prefix_re() {
+	printf '%s' '^.* / '
+	return 0
+}
+
+_gfm_scan_job_re() {
+	printf '%s' '^scan(-daily)?$'
+	return 0
+}
+
+_gfm_gate_job_name() {
+	printf '%s' 'gate'
+	return 0
+}
+
+# GH#41490 / GH#42392: true when every failed job is a scan job (scan,
+# scan-daily) or the aggregating gate, with at least one scan job. Strips any
+# reusable-workflow caller prefix (`<caller> / `) before matching.
+# Input: JSON array of job names.
 failed_jobs_scan_only() {
 	local failed_jobs_json="$1"
-	printf '%s\n' "$failed_jobs_json" | jq -e '
+	local prefix_re="" scan_re="" gate_name=""
+	prefix_re=$(_gfm_caller_prefix_re)
+	scan_re=$(_gfm_scan_job_re)
+	gate_name=$(_gfm_gate_job_name)
+	printf '%s\n' "$failed_jobs_json" | jq -e \
+		--arg prefix_re "$prefix_re" --arg scan_re "$scan_re" --arg gate_name "$gate_name" '
 		arrays | length > 0
-		and all(.[]; test("^(scan|scan-daily|gate)$"))
-		and any(.[]; test("^scan(-daily)?$"))' >/dev/null 2>&1
+		and all(.[]; sub($prefix_re; "") | (test($scan_re) or . == $gate_name))
+		and any(.[]; sub($prefix_re; "") | test($scan_re))' >/dev/null 2>&1
+	return $?
+}
+
+# GH#42392: true when the failed job names include `gate` (bare or prefixed by
+# a reusable-workflow caller job such as `ci / gate`).
+failed_jobs_includes_gate() {
+	local failed_jobs_json="$1"
+	local prefix_re="" gate_name=""
+	prefix_re=$(_gfm_caller_prefix_re)
+	gate_name=$(_gfm_gate_job_name)
+	printf '%s\n' "$failed_jobs_json" | jq -e \
+		--arg prefix_re "$prefix_re" --arg gate_name "$gate_name" '
+		arrays | any(.[]; sub($prefix_re; "") == $gate_name)' >/dev/null 2>&1
 	return $?
 }
 
@@ -215,33 +252,170 @@ run_tracked_on_open_scan_issue() {
 	return 1
 }
 
-# GH#41490: when `gate` failed, true only when the workflow at the run's commit
-# declares `gate` with `needs:` listing only scan jobs (it just aggregates them).
-# Lookup or parse failures return 1 (file as before).
-# Args: repo slug, workflow path, head sha
-gate_job_only_aggregates_scans() {
-	local repo_slug="$1" workflow_path="$2" head_sha="$3"
-	local needs="" content=""
-	[[ -n "$workflow_path" && "$head_sha" =~ ^[0-9a-f]{7,40}$ ]] || return 1
-	# NOSONAR - $repo_slug is a validated slug; $workflow_path comes from the Actions API
-	content=$(gh api -H "Accept: application/vnd.github.raw+json" \
-		"repos/${repo_slug}/contents/${workflow_path}?ref=${head_sha}" 2>/dev/null) || return 1
-	needs=$(awk '
-		/^  gate:[[:space:]]*$/ { in_gate = 1; in_needs = 0; next }
+# GH#41490 / GH#42392: extract `needs:` job ids from a top-level `gate:` job in
+# a workflow YAML document. Prints one job id per line.
+_gfm_extract_gate_needs() {
+	local content="$1"
+	awk '
+		/^  gate:[[:space:]]*(#.*)?$/ { in_gate = 1; in_needs = 0; next }
 		in_gate && /^  [A-Za-z0-9_-]+:/ { in_gate = 0; in_needs = 0 }
 		in_gate && /^    needs:/ {
 			in_needs = 1
-			line = $0; sub(/^    needs:[[:space:]]*/, "", line); gsub(/[][,"\047]/, " ", line)
+			line = $0; sub(/^    needs:[[:space:]]*/, "", line); sub(/[[:space:]]*#.*$/, "", line); gsub(/[][,"\047]/, " ", line)
 			n = split(line, parts, /[[:space:]]+/)
 			for (i = 1; i <= n; i++) if (parts[i] != "") print parts[i]
 			next
 		}
-		in_gate && in_needs && /^      -[[:space:]]/ { line = $0; sub(/^      -[[:space:]]*/, "", line); gsub(/["\047[:space:]]/, "", line); print line; next }
+		in_gate && in_needs && /^      -[[:space:]]/ { line = $0; sub(/^      -[[:space:]]*/, "", line); sub(/[[:space:]]*#.*$/, "", line); gsub(/["\047[:space:]]/, "", line); if (line != "") print line; next }
 		in_gate && in_needs && /^    [A-Za-z]/ { in_needs = 0 }
-	' <<<"$content")
-	[[ -n "$needs" ]] || return 1
-	grep -Evq '^(scan|scan-daily)$' <<<"$needs" && return 1
+	' <<<"$content"
 	return 0
+}
+
+# GH#42392: extract reusable-workflow `uses:` target for a caller job.
+# Prefers the job whose key or `name:` matches $caller_label; falls back to the
+# sole `uses:` job when unambiguous. Prints the raw `uses:` value or nothing.
+_gfm_extract_reusable_uses() {
+	local content="$1" caller_label="${2:-}"
+	awk -v target="$caller_label" '
+		/^  [A-Za-z0-9_-]+:[[:space:]]*(#.*)?$/ {
+			job = $0; sub(/^  /, "", job); sub(/:[[:space:]]*(#.*)?$/, "", job)
+			name = ""
+			next
+		}
+		job != "" && /^    name:[[:space:]]*/ {
+			name = $0; sub(/^    name:[[:space:]]*/, "", name); sub(/[[:space:]]*#.*$/, "", name)
+			gsub(/^["\047]|["\047]$/, "", name); gsub(/^[[:space:]]+|[[:space:]]+$/, "", name)
+			next
+		}
+		job != "" && /^    uses:[[:space:]]*/ {
+			val = $0; sub(/^    uses:[[:space:]]*/, "", val); sub(/[[:space:]]*#.*$/, "", val)
+			gsub(/^["\047]|["\047]$/, "", val); gsub(/^[[:space:]]+|[[:space:]]+$/, "", val)
+			if (val != "") {
+				count++
+				all_uses[count] = val
+				if (target != "" && (job == target || name == target)) {
+					matched = val
+				}
+			}
+			next
+		}
+		END {
+			if (matched != "") print matched
+			else if (count == 1) print all_uses[1]
+		}
+	' <<<"$content"
+	return 0
+}
+
+# GH#42392: resolve a validated reusable workflow `uses:` reference to
+# `repo<TAB>path<TAB>ref`. Supports local `./.github/workflows/...` and remote
+# `owner/repo/.github/workflows/...@ref`. Fails closed (returns 1) on invalid
+# syntax, traversal, or unexpected characters.
+_gfm_parse_reusable_uses_target() {
+	local current_repo="$1" current_ref="$2" uses_val="$3"
+	local target_repo="" target_path="" target_ref=""
+	if [[ "$uses_val" == ./* ]]; then
+		target_repo="$current_repo"
+		target_path="${uses_val#./}"
+		target_ref="$current_ref"
+	elif [[ "$uses_val" == *@* ]]; then
+		local spec="${uses_val%@*}"
+		target_ref="${uses_val##*@}"
+		local owner="${spec%%/*}"
+		local rest="${spec#*/}"
+		[[ "$rest" != "$spec" ]] || return 1
+		local repo_name="${rest%%/*}"
+		target_path="${rest#*/}"
+		[[ "$target_path" != "$rest" ]] || return 1
+		target_repo="${owner}/${repo_name}"
+	else
+		return 1
+	fi
+	[[ "$target_repo" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || return 1
+	[[ "$target_path" =~ ^\.github/workflows/[A-Za-z0-9._/-]+\.ya?ml$ ]] || return 1
+	[[ "$target_path" != *".."* ]] || return 1
+	[[ "$target_ref" =~ ^[A-Za-z0-9._/-]+$ ]] || return 1
+	printf '%s\t%s\t%s\n' "$target_repo" "$target_path" "$target_ref"
+	return 0
+}
+
+# GH#41490 / GH#42392: when `gate` failed, true only when the workflow (or its
+# called reusable workflow) declares `gate` with `needs:` that include at least
+# one scan job and every non-scan `needs:` dependency is proven `success` or
+# `skipped` in the run's full job list. Without full job conclusions, every
+# `needs:` entry must be a scan job. Lookup or parse failures return 1 (file as
+# before).
+# Args: repo slug, workflow path, head sha, [run jobs JSON ([{name,conclusion}...])]
+gate_job_only_aggregates_scans() {
+	local repo_slug="$1" workflow_path="$2" head_sha="$3" run_jobs_json="${4:-}"
+	local needs="" content="" cur_repo="$repo_slug" cur_path="$workflow_path" cur_ref="$head_sha"
+	local gate_full_name="" gate_prefix="" remaining_prefix="" caller_label=""
+	local uses_val="" parsed="" depth=0 prefix_re="" scan_re="" gate_name=""
+	[[ -n "$workflow_path" && "$head_sha" =~ ^[0-9a-f]{7,40}$ ]] || return 1
+	prefix_re=$(_gfm_caller_prefix_re)
+	scan_re=$(_gfm_scan_job_re)
+	gate_name=$(_gfm_gate_job_name)
+
+	if [[ -n "$run_jobs_json" ]]; then
+		gate_full_name=$(printf '%s\n' "$run_jobs_json" | jq -r \
+			--arg prefix_re "$prefix_re" --arg gate_name "$gate_name" '
+			[arrays[]? | select(((.conclusion // "") | test("^(failure|timed_out)$")) and ((.name // "") | sub($prefix_re; "") == $gate_name)) | .name] | .[0] // empty' 2>/dev/null) || gate_full_name=""
+		if [[ "$gate_full_name" == *" / "* ]]; then
+			gate_prefix="${gate_full_name% / *} / "
+			remaining_prefix="${gate_full_name% / *}"
+		fi
+	fi
+
+	while [[ "$depth" -le 2 ]]; do
+		# NOSONAR - $cur_repo/$cur_path/$cur_ref are validated slugs/workflow paths/refs
+		content=$(gh api -H "Accept: application/vnd.github.raw+json" \
+			"repos/${cur_repo}/contents/${cur_path}?ref=${cur_ref}" 2>/dev/null) || return 1
+		needs=$(_gfm_extract_gate_needs "$content")
+		[[ -n "$needs" ]] && break
+		[[ "$depth" -lt 2 ]] || return 1
+		caller_label=""
+		if [[ -n "$remaining_prefix" ]]; then
+			caller_label="${remaining_prefix%% / *}"
+			if [[ "$remaining_prefix" == *" / "* ]]; then
+				remaining_prefix="${remaining_prefix#* / }"
+			else
+				remaining_prefix=""
+			fi
+		fi
+		uses_val=$(_gfm_extract_reusable_uses "$content" "$caller_label")
+		[[ -n "$uses_val" ]] || return 1
+		parsed=$(_gfm_parse_reusable_uses_target "$cur_repo" "$cur_ref" "$uses_val") || return 1
+		IFS=$'\t' read -r cur_repo cur_path cur_ref <<<"$parsed"
+		depth=$((depth + 1))
+	done
+
+	[[ -n "$needs" ]] || return 1
+	grep -Eq '^(scan|scan-daily)$' <<<"$needs" || return 1
+	# Fast path (GH#41490): gate lists only scan jobs in `needs:`.
+	if ! grep -Evq '^(scan|scan-daily)$' <<<"$needs"; then
+		return 0
+	fi
+	# GH#42392: shared reusable-workflow gates may list non-scan needs (e.g.
+	# `checks` alongside `scan-daily`). Allow skip only when the run's full job
+	# summary proves every non-scan need concluded `success` or `skipped` (never
+	# cancelled/failed/timed_out/missing) and a needed scan job actually failed.
+	[[ -n "$run_jobs_json" ]] || return 1
+	local needs_json=""
+	needs_json=$(printf '%s\n' "$needs" | jq -Rsc 'split("\n") | map(select(length > 0)) | unique') || return 1
+	printf '%s\n' "$run_jobs_json" | jq -e --argjson needs "$needs_json" --arg prefix "$gate_prefix" --arg scan_re "$scan_re" '
+		def matches($dep):
+			if ($prefix | length) > 0 then .name == ($prefix + $dep)
+			else .name == $dep end;
+		arrays as $jobs
+		| ($needs | map(select(test($scan_re)))) as $scan_needs
+		| ($needs | map(select(test($scan_re) | not))) as $other_needs
+		| ($scan_needs | length) > 0
+		and any($scan_needs[]; . as $s | any($jobs[]; matches($s) and ((.conclusion // "") | test("^(failure|timed_out)$"))))
+		and all($other_needs[]; . as $d |
+			([$jobs[] | select(matches($d))] as $found |
+			 ($found | length) > 0 and all($found[]; ((.conclusion // "") | test("^(success|skipped)$")))))' >/dev/null 2>&1
+	return $?
 }
 
 render_prefetch_summary() {
