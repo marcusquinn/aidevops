@@ -32,13 +32,8 @@ author { login __typename }
 labels(first: 100) { nodes { name } }
 """
 PR_FIELDS = "... on PullRequest { " + ITEM_FIELDS + " mergedAt isDraft }"
-# ClosedEvent.closer is the merged PR (or commit) that closed the issue; null for a manual close.
-ISSUE_FIELDS = (
-    "... on Issue { " + ITEM_FIELDS + " state stateReason"
-    " assignees(first: 5) { nodes { login } }"
-    " timelineItems(last: 1, itemTypes: [CLOSED_EVENT]) { nodes { ... on ClosedEvent { actor { login }"
-    " closer { ... on PullRequest { number url author { login } } } } } } }"
-)
+# No closer/actor fields: who implemented or closed an issue is automation, never personal activity.
+ISSUE_FIELDS = "... on Issue { " + ITEM_FIELDS + " state stateReason assignees(first: 5) { nodes { login } } }"
 SEARCH = """
 query($q: String!, $first: Int!, $after: String) {
   search(query: $q, type: ISSUE, first: $first, after: $after) {
@@ -80,18 +75,13 @@ def _gh(args):
 
 
 def _flatten(node):
-    """Plain dict: label names, logins and closing details instead of GraphQL connections."""
+    """Plain dict: label names and logins instead of GraphQL connections."""
     item = {k: v for k, v in node.items() if not isinstance(v, dict)}
     author = node.get("author") or {}
     item["author"] = author.get("login") or "ghost"
     item["bot"] = author.get("__typename") == "Bot"
     item["labels"] = [x["name"] for x in (node.get("labels") or {}).get("nodes", [])]
     item["assignees"] = [x["login"] for x in (node.get("assignees") or {}).get("nodes", [])]
-    events = (node.get("timelineItems") or {}).get("nodes") or []
-    closed = events[-1] if events else {}
-    item["closedBy"] = (closed.get("actor") or {}).get("login")
-    closer = closed.get("closer") or {}
-    item["closedByPr"] = closer if closer.get("number") else None
     return item
 
 
@@ -137,14 +127,15 @@ def gather(repo, since_iso, marker=None):
 
     totals[k] is GitHub's match count for list k, excluding security-labelled items;
     totals["hidden"] counts those excluded items updated in the window.
+    "interactive" is the origin:interactive issues CREATED in the window: what people asked
+    for. Later updates (worker PRs, closes, comments) are automation, not personal activity.
     """
     base = f"repo:{repo}"
     queries = {
         "merged": (f"{base} is:pr is:merged merged:>={since_iso}", "pr"),
-        "people": (f"{base} is:pr is:merged merged:>={since_iso} label:origin:interactive", "pr"),
         "opened": (f"{base} is:issue created:>={since_iso}", "issue"),
         "closed": (f"{base} is:issue is:closed closed:>={since_iso}", "issue"),
-        "interactive": (f"{base} is:issue label:origin:interactive updated:>={since_iso}", "issue"),
+        "interactive": (f"{base} is:issue label:origin:interactive created:>={since_iso}", "issue"),
     }
     if marker:
         queries["marker"] = (f'{base} is:issue label:"{marker}" updated:>={since_iso}', "issue")

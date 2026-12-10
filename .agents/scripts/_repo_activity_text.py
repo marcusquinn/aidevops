@@ -10,7 +10,7 @@ from _repo_activity_gather import HIDDEN_LABELS
 HIDDEN = set(HIDDEN_LABELS)
 TASK_PREFIX = re.compile(r"^((t\d+|GH#\d+)[:\s]\s*)+", re.IGNORECASE)
 TYPE = re.compile(r"^(\w+)(\([^)]*\))?!?:\s*")
-LISTS = ("merged", "people", "opened", "closed", "interactive", "marker")
+LISTS = ("merged", "opened", "closed", "interactive", "marker")
 MAX_UNITS = 30000  # chat-agent-post.mjs caps messages in UTF-16 code units
 TRUNCATED = "\n…(truncated)\n"
 
@@ -42,14 +42,6 @@ def cap_message(text, limit=MAX_UNITS):
         if used > budget:
             break
     return text[:cut] + TRUNCATED
-
-
-def is_unlabelled_human(item):
-    return not item["bot"] and not any(x.startswith("origin:") for x in item["labels"])
-
-
-def is_human(item):
-    return "origin:interactive" in item["labels"] or is_unlabelled_human(item)
 
 
 def bare_title(title):
