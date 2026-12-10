@@ -19,3 +19,25 @@ infrastructure_advisory_jq_definition() {
 			 ($labels | index("source:ci-failure-miner")) != null);'
 	return 0
 }
+
+# Print the canonical hard non-dispatchable label predicate shared by
+# pulse-repo-meta.sh (candidate builder) and pulse-wrapper-cycle-gates.sh
+# (idle available-work gate) so the two filters cannot drift (GH#42400).
+# Accepts an array of label objects ({name: ...}) or label name strings.
+pulse_non_dispatchable_labels_jq_definition() {
+	local advisory_jq=""
+	advisory_jq=$(infrastructure_advisory_jq_definition) || return 1
+	# shellcheck disable=SC2016  # jq variables are literal program syntax
+	printf '%s\n%s\n' "$advisory_jq" '
+		def aidevops_non_dispatchable_labels:
+			["status:blocked", "supervisor", "contributor", "persistent",
+			 "quality-review", "routine-tracking", "parent-task",
+			 "no-auto-dispatch", "status:needs-info", "hold-for-review",
+			 "status:done"];
+		def aidevops_has_non_dispatchable_label:
+			map(.name? // .) as $labels |
+			(any($labels[]; . as $l | (aidevops_non_dispatchable_labels | index($l)) != null)
+			 or any($labels[]; startswith("needs-") and (startswith("needs-secret:") | not))
+			 or ($labels | aidevops_infrastructure_advisory));'
+	return 0
+}

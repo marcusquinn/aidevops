@@ -24,13 +24,25 @@
 [[ -n "${_PULSE_WRAPPER_CYCLE_GATES_LOADED:-}" ]] && return 0
 _PULSE_WRAPPER_CYCLE_GATES_LOADED=1
 
+# Resolve this file's directory independently of a caller-mocked SCRIPT_DIR
+# (unit tests point SCRIPT_DIR at a temp dir for mock helpers).
+_cg_own_dir="${BASH_SOURCE[0]%/*}"
+[[ "$_cg_own_dir" == "${BASH_SOURCE[0]}" ]] && _cg_own_dir="."
+_cg_own_dir="$(cd "$_cg_own_dir" && pwd)"
+
 # Resolve SCRIPT_DIR defensively for tests/direct sourcing.
 if [[ -z "${SCRIPT_DIR:-}" ]]; then
-	_lib_path="${BASH_SOURCE[0]%/*}"
-	[[ "$_lib_path" == "${BASH_SOURCE[0]}" ]] && _lib_path="."
-	SCRIPT_DIR="$(cd "$_lib_path" && pwd)"
-	unset _lib_path
+	SCRIPT_DIR="$_cg_own_dir"
 fi
+
+if [[ -f "${_cg_own_dir}/infrastructure-advisory-lib.sh" ]]; then
+	# shellcheck source=./infrastructure-advisory-lib.sh
+	source "${_cg_own_dir}/infrastructure-advisory-lib.sh"
+elif [[ -f "${SCRIPT_DIR}/infrastructure-advisory-lib.sh" ]]; then
+	# shellcheck source=./infrastructure-advisory-lib.sh
+	source "${SCRIPT_DIR}/infrastructure-advisory-lib.sh"
+fi
+unset _cg_own_dir
 
 _PULSE_EFFICIENCY_CYCLE_STARTED=0
 _PULSE_EFFICIENCY_CYCLE_START_MS=0
@@ -278,23 +290,32 @@ _pulse_available_auto_dispatch_work_exists() {
 			*) return 2 ;;
 			esac
 		fi
-		if ! _count=$(printf '%s' "$_page" | jq -er '
+		local _exclusion_jq="" _jq_program=""
+		_exclusion_jq=$(pulse_non_dispatchable_labels_jq_definition) || {
+			printf '[pulse-wrapper] Idle available-work check could not load shared exclusion filter; preserving unknown work state (GH#42400)\n' \
+				>>"${WRAPPER_LOGFILE:-/dev/null}"
+			return 2
+		}
+		# shellcheck disable=SC2016  # jq variables are literal program syntax
+		_jq_program="${_exclusion_jq}"$'\n''
 			def is_array: type == "array";
 			def valid: type == "object" and (.state | type) == "string"
 				and (.assignees | is_array) and (.labels | is_array)
 				and all(.labels[]; type == "object" and (.name | type) == "string");
-			# Mirror the hard management/status exclusions in pulse-dispatch-core.sh.
-			def held_labels: ["publication:pending", "needs-maintainer-review", "needs-maintainer-permissions",
-				"infrastructure", "supervisor", "contributor", "persistent", "quality-review", "on hold",
-				"blocked", "parent-task", "meta", "consolidated", "status:needs-info", "status:done", "status:resolved"];
+			# Additional dispatch-core hard holds beyond the candidate builder
+			# predicate (aidevops_has_non_dispatchable_label, GH#42400).
+			def dispatch_core_extra_held_labels:
+				["publication:pending", "on hold", "blocked", "meta", "consolidated", "status:resolved"];
 			def eligible: .pull_request == null and .state == "open" and (.assignees | length) == 0
 				and any(.labels[]; .name == "auto-dispatch")
 				and any(.labels[]; .name == "status:available")
-				and all(.labels[]; .name as $label | (held_labels | index($label)) == null);
+				and ((.labels | aidevops_has_non_dispatchable_label) | not)
+				and all(.labels[]; .name as $label | (dispatch_core_extra_held_labels | index($label)) == null);
 			if (is_array | not) or (all(.[]; valid) | not) then error("invalid issue page")
 			elif any(.[]; eligible) then 1
 			elif length < 100 then 0
-			else error("incomplete issue page") end' 2>/dev/null); then
+			else error("incomplete issue page") end'
+		if ! _count=$(printf '%s' "$_page" | jq -er "$_jq_program" 2>/dev/null); then
 			printf '[pulse-wrapper] Idle available-work check returned malformed or incomplete evidence; preserving unknown work state (GH#31669)\n' \
 				>>"${WRAPPER_LOGFILE:-/dev/null}"
 			return 2
