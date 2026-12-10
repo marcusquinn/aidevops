@@ -1421,7 +1421,7 @@ _hrff_record_exit_metric() {
 	local result="${_HRW_TELEMETRY_FAILED:-failed}" activity=0 duration_ms=0 end_ms=0
 	local start_ms="${_WORKER_START_EPOCH_MS:-0}"
 	case "$reason" in
-	"${_HRW_REASON_WORKER_COMPLETE:-worker_complete}") result="success" ;;
+	"${_HRW_REASON_WORKER_COMPLETE:-worker_complete}" | merged_pr_reap) result="success" ;;
 	"${_HRW_REASON_DRAFT_CHECKPOINT:-worker_draft_checkpoint}") result="deferred" ;;
 	esac
 	[[ "$session_count" =~ ^[1-9][0-9]*$ ]] && activity=1
@@ -1456,6 +1456,8 @@ _hrff_emit_exit_trap_event() {
 	local checkpoint_reason="$2"
 	declare -F _emit_worker_runtime_event >/dev/null 2>&1 || return 0
 	if [[ "$reason" == "worker_complete" ]]; then
+		_emit_worker_runtime_event "worker.completed" "recovered" "$reason"
+	elif [[ "$reason" == "merged_pr_reap" ]]; then
 		_emit_worker_runtime_event "worker.completed" "recovered" "$reason"
 	elif [[ "$reason" == "$checkpoint_reason" ]]; then
 		_emit_worker_runtime_event "worker.deferred" "checkpointed" "$reason"
@@ -1536,7 +1538,7 @@ _hrff_finalize_exit_trap() {
 	if declare -F _hrw_record_terminal_outcome >/dev/null 2>&1; then
 		local terminal_outcome="failed"
 		local complete_reason="${_HRW_REASON_WORKER_COMPLETE:-worker_complete}"
-		[[ "$reason" == "$complete_reason" ]] && terminal_outcome="success"
+		[[ "$reason" == "$complete_reason" || "$reason" == "merged_pr_reap" ]] && terminal_outcome="success"
 		[[ "$reason" == "$checkpoint_reason" ]] && terminal_outcome="deferred"
 		_hrw_record_terminal_outcome "$session_key" "$terminal_outcome" "$reason"
 	fi
