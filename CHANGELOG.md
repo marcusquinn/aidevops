@@ -10,6 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.383] - 2026-12-10
+
+### Changed
+
+- Maintenance: mark t19653 complete (pr:#42368 completed:2026-12-09) (#42391)
+
+### Fixed
+
+- resolve selected profile in launcher and bypass legacy V1 service under v2 default (#42398)
+
 ## [3.39.382] - 2026-12-09
 
 ### Added
