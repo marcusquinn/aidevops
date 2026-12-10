@@ -601,13 +601,13 @@ list_dispatchable_issue_candidates_json() {
 
 _filter_dispatchable_issue_candidates_json() {
 	local issue_json="$1"
-	local infrastructure_advisory_jq="" jq_program=""
-	infrastructure_advisory_jq=$(infrastructure_advisory_jq_definition) || {
+	local exclusion_jq="" jq_program=""
+	exclusion_jq=$(pulse_non_dispatchable_labels_jq_definition) || {
 		printf '[]\n'
 		return 1
 	}
 	# shellcheck disable=SC2016  # jq variables are literal program syntax
-	jq_program="${infrastructure_advisory_jq}"$'\n''
+	jq_program="${exclusion_jq}"$'\n''
 		[
 			.[] |
 			(.labels | map(.name? // .)) as $labels |
@@ -617,36 +617,17 @@ _filter_dispatchable_issue_candidates_json() {
 			# gh_issue_list falls back to REST or a wrapper returns mixed results.
 			select((.pullRequest // .pull_request // null) == null) |
 			select((((.url // "") | tostring | contains("/pull/"))) | not) |
-			select(($labels | index("status:blocked")) == null) |
-			# GH#42183: needs-secret:<NAME> is a runner-capability declaration
-			# evaluated at claim time, not a workflow hold label.
-			select(([$labels[] | select(startswith("needs-") and (startswith("needs-secret:") | not))] | length) == 0) |
-			# The contributor role label identifies the standing dashboard, not
-			# authorship. Exclude it even when lifecycle labels have drifted.
-			select(any($labels[]; . == ("supervisor", "contributor", "persistent", "quality-review")) | not) |
-			select(($labels | index("routine-tracking")) == null) |
-			# GH#24152/GH#30928: only CI failure-miner infrastructure advisories are
-			# operational alerts. A generic infrastructure label may describe valid
-			# implementation work and must remain dispatchable.
-			select(($labels | aidevops_infrastructure_advisory) | not) |
-			# t2924: filter non-dispatchable management labels at candidate-build
-			# time, not dispatch time. Reduces wasted GraphQL+CPU on every pulse cycle
-			# re-evaluating issues the dispatcher would always block.
-			# The dispatch-time check (dispatch-dedup-helper.sh) remains as
-			# defense-in-depth for race conditions where labels are added between
-			# candidate build and dispatch.
-			select(($labels | index("parent-task")) == null) |
-			select(($labels | index("no-auto-dispatch")) == null) |
-			select(($labels | index("status:needs-info")) == null) |
-			# hold-for-review is a maintainer hold the dispatch policy gate always
-			# blocks (HOLD_FOR_REVIEW_BLOCKED). Evaluating it cost a 40-110s
-			# ceremony per runner per cycle before that late rejection.
-			select(($labels | index("hold-for-review")) == null) |
+			# Shared non-dispatchable label exclusions (infrastructure-advisory-lib.sh,
+			# GH#42400): status:blocked, needs-* except needs-secret:* (GH#42183),
+			# standing dashboards (supervisor/contributor/persistent/quality-review),
+			# routine-tracking, CI failure-miner infrastructure advisories
+			# (GH#24152/GH#30928), parent-task, no-auto-dispatch, status:needs-info,
+			# hold-for-review, and status:done.
+			select(($labels | aidevops_has_non_dispatchable_label) | not) |
 			(($labels | index($auto_dispatch_label)) != null) as $has_auto_dispatch |
 			select((($labels | index("status:in-progress")) == null) or $has_auto_dispatch) |
 			select((($labels | index("status:in-review")) == null) or $has_auto_dispatch) |
 			select((($labels | index("status:claimed")) == null) or $has_auto_dispatch) |
-			select(($labels | index("status:done")) == null) |
 			({
 				number,
 				title,
