@@ -7,6 +7,19 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)" || exit 1
 GIT_TRANSPORT_HELPER="${AIDEVOPS_VAULT_GIT_TRANSPORT_HELPER:-${SCRIPT_DIR}/vault-git-transport-helper.sh}"
 
+resolve_message_python() {
+	local candidate=""
+	for candidate in \
+		"${AIDEVOPS_VAULT_PYTHON:-}" \
+		"${HOME}/.aidevops/.agent-workspace/python-env/vault/bin/python3"; do
+		if [[ -n "$candidate" && -x "$candidate" ]]; then
+			printf '%s\n' "$candidate"
+			return 0
+		fi
+	done
+	command -v python3
+}
+
 if [[ "${1:-}" == "help" || "${1:-}" == "--help" || "${1:-}" == "-h" || $# -eq 0 ]]; then
 	cat <<'EOF'
 Usage: vault-message-helper.sh <command> [options]
@@ -59,7 +72,8 @@ shift || true
 
 case "$command_name" in
 	init | upgrade | public | trust | send | receive | inbox | outbox | ack | prune)
-		python3 - "$command_name" "$GIT_TRANSPORT_HELPER" "$@" <<'PY'
+		MESSAGE_PYTHON="$(resolve_message_python)" || exit 1
+		"$MESSAGE_PYTHON" - "$command_name" "$GIT_TRANSPORT_HELPER" "$@" <<'PY'
 from __future__ import annotations
 
 import argparse
@@ -440,7 +454,7 @@ def derive_mailbox_id(encryption_public_b64: str) -> str:
     return hashlib.sha256(b"mailbox:" + b64d(encryption_public_b64)).hexdigest()
 
 
-def validate_descriptor(descriptor: dict[str, Any]) -> dict[str, str]:
+def validate_descriptor(descriptor: dict[str, Any], error_code: str = "VAULT_MESSAGE_DESCRIPTOR_INVALID") -> dict[str, str]:
     """Check a public descriptor is well formed and its ids derive from its keys."""
     try:
         names = (FIELD_DEVICE_ID, FIELD_MAILBOX_ID, FIELD_SIGNING_PUBLIC_KEY, FIELD_ENCRYPTION_PUBLIC_KEY)
@@ -454,7 +468,23 @@ def validate_descriptor(descriptor: dict[str, Any]) -> dict[str, str]:
         if fields[FIELD_MAILBOX_ID] != derive_mailbox_id(fields[FIELD_ENCRYPTION_PUBLIC_KEY]):
             raise ValueError("mailbox")
     except (KeyError, ValueError) as exc:
-        raise MessageError("VAULT_MESSAGE_DESCRIPTOR_INVALID", "Device descriptor is invalid or ids do not match its keys", 3) from exc
+        raise MessageError(error_code, "Device descriptor is invalid or ids do not match its keys", 3) from exc
+    kem_fields = (FIELD_KEM_PUBLIC_KEY, FIELD_KEM_ALGORITHM, FIELD_KEM_BINDING_SIGNATURE)
+    present_kem = [field for field in kem_fields if descriptor.get(field) is not None]
+    if present_kem:
+        if len(present_kem) != len(kem_fields) or not all(isinstance(descriptor[field], str) for field in kem_fields):
+            raise MessageError(error_code, "Device descriptor ML-KEM fields are incomplete", 3)
+        if descriptor[FIELD_KEM_ALGORITHM] != KEM_ALGORITHM:
+            raise MessageError(error_code, "Unsupported device ML-KEM algorithm", 3)
+        try:
+            kem_public = b64d(str(descriptor[FIELD_KEM_PUBLIC_KEY]))
+        except ValueError as exc:
+            raise MessageError(error_code, "Device ML-KEM public key is malformed", 3) from exc
+        if len(kem_public) != MLKEM768_PUBLIC_BYTES:
+            raise MessageError(error_code, "Device ML-KEM public key has an invalid length", 3)
+        verify_payload(kem_binding(descriptor), str(descriptor[FIELD_KEM_BINDING_SIGNATURE]), fields[FIELD_SIGNING_PUBLIC_KEY], error_code)
+        for field in kem_fields:
+            fields[field] = str(descriptor[field])
     return fields
 
 
@@ -519,6 +549,7 @@ def cmd_send(args: argparse.Namespace) -> int:
     vault_dir = vault_dir_from(args.vault_dir)
     key = load_key(vault_dir)
     recipient = load_json(Path(args.recipient))
+    validate_descriptor(recipient, ERR_RECIPIENT_INVALID)
     body = Path(args.body_file).read_bytes()
     message_id = secrets.token_hex(32)
     sequence = int(key.get(FIELD_LAST_SEQUENCE, 0)) + 1
@@ -604,7 +635,7 @@ def message_schema(message: dict[str, Any]) -> int:
     if schema == MESSAGE_SCHEMA_PQ:
         if message.get(FIELD_KEM_ALGORITHM) != KEM_ALGORITHM:
             raise MessageError("VAULT_MESSAGE_UNSUPPORTED", "Unsupported Vault message key algorithm", 3)
-        require_message_string_fields(message, (FIELD_MESSAGE_ID, "sender_public_key", "ciphertext"))
+        require_message_string_fields(message, (FIELD_MESSAGE_ID, "sender_public_key", "sender_encryption_public_key", "ciphertext"))
         return MESSAGE_SCHEMA_PQ
     if schema == SCHEMA_VERSION:
         require_message_string_fields(message, (FIELD_MESSAGE_ID, "sender_public_key", "sender_encryption_public_key", "nonce", "ciphertext"))

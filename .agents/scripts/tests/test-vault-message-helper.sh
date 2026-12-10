@@ -11,6 +11,30 @@ MESSAGE_HELPER="$REPO_ROOT/.agents/scripts/vault-message-helper.sh"
 tmp_root="$(mktemp -d)"
 trap 'rm -rf "$tmp_root"' EXIT
 
+ensure_vault_test_python() {
+	local runtime_check="$REPO_ROOT/.agents/scripts/vault-runtime-check.py"
+	local requirements="$REPO_ROOT/.agents/configs/vault-requirements.txt"
+	local candidate=""
+	for candidate in \
+		"${AIDEVOPS_VAULT_PYTHON:-}" \
+		"${HOME}/.aidevops/.agent-workspace/python-env/vault/bin/python3" \
+		"$(command -v python3)"; do
+		if [[ -n "$candidate" && -x "$candidate" ]] && "$candidate" "$runtime_check" >/dev/null 2>&1; then
+			export AIDEVOPS_VAULT_PYTHON="$candidate"
+			export PATH="${candidate%/*}:${PATH}"
+			return 0
+		fi
+	done
+	local test_env="$tmp_root/python-env"
+	(umask 077 && python3 -m venv --copies "$test_env")
+	"$test_env/bin/python3" -m pip install --quiet --disable-pip-version-check --no-input --only-binary=:all: -r "$requirements"
+	"$test_env/bin/python3" "$runtime_check"
+	export AIDEVOPS_VAULT_PYTHON="$test_env/bin/python3"
+	export PATH="${test_env}/bin:${PATH}"
+	return 0
+}
+ensure_vault_test_python
+
 sender_dir="$tmp_root/sender-vault"
 recipient_dir="$tmp_root/recipient-vault"
 transport_repo="$tmp_root/public-transport"
@@ -199,11 +223,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives import hpke
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PublicKey
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
 
 helper, root, repo, message_id = sys.argv[1:]
 root = Path(root)
@@ -248,7 +271,7 @@ assert result["received"] == 0 and result["decrypted"] == 0, result
 assert identity in read(replay_path)["messages"]
 assert identity in read(inbox_path)["encrypted"]
 
-# Receive A unlocked, then replace the transport envelope with B's valid message.
+# Receive A unlocked, then replace the transport envelope with B's valid PQ message.
 write(replay_path, {"messages": {}})
 run("receive", "--vault-dir", recipient, "--repo", repo)
 original_body = read(inbox_path)["decrypted"][identity]["body"]
@@ -264,11 +287,32 @@ envelope = read(message_file)
 message = envelope["message"]
 message.update(sender_device=device["device_id"], sender_mailbox_id=device["mailbox_id"],
                sender_public_key=device["signing_public_key"], sender_encryption_public_key=device["encryption_public_key"])
-shared = X25519PrivateKey.from_private_bytes(b64d(device["encryption_private_key"])).exchange(
-    X25519PublicKey.from_public_bytes(b64d(target["encryption_public_key"])))
-aad = b"aidevops-vault-device-message-v1"
-key = HKDF(algorithm=hashes.SHA256(), length=32, salt=message_id.encode(), info=aad).derive(shared)
-message["ciphertext"] = b64e(AESGCM(key).encrypt(b64d(message["nonce"]), canonical({"class": "human", "body": b64e(b"second body")}), aad))
+# First verify that re-signing sender A's PQ ciphertext as pinned sender B fails decryption (HPKE info binds sender).
+resigned_envelope = {"message": dict(message), "signature": b64e(Ed25519PrivateKey.from_private_bytes(b64d(device["signing_private_key"])).sign(canonical(message)))}
+write(message_file, resigned_envelope)
+resigned = run("receive", "--vault-dir", recipient, "--repo", repo, check=False)
+assert resigned.returncode and "VAULT_MESSAGE_DECRYPT_FAILED" in resigned.stderr, resigned.stderr
+# Now encrypt legitimately from sender B under the same message_id using HPKE schema 2.
+info_context = {
+    "message_class_hash": message.get("message_class_hash"),
+    "message_id": message.get("message_id"),
+    "sender_device": message.get("sender_device"),
+    "sender_mailbox_id": message.get("sender_mailbox_id"),
+    "sender_public_key": message.get("sender_public_key"),
+    "recipient_device": message.get("recipient_device"),
+    "recipient_mailbox_id": target["mailbox_id"],
+    "sequence": message.get("sequence"),
+    "created_at": message.get("created_at"),
+    "expires_at": message.get("expires_at"),
+    "kem_algorithm": message.get("kem_algorithm"),
+}
+info = b"aidevops-vault-device-message-v2\n" + canonical(info_context)
+target_pq_pub = hpke.MLKEM768X25519PublicKey(
+    MLKEM768PublicKey.from_public_bytes(b64d(target["kem_public_key"])),
+    X25519PublicKey.from_public_bytes(b64d(target["encryption_public_key"])),
+)
+suite = hpke.Suite(hpke.KEM.MLKEM768_X25519, hpke.KDF.HKDF_SHA256, hpke.AEAD.AES_256_GCM)
+message["ciphertext"] = b64e(suite.encrypt(canonical({"class": "human", "body": b64e(b"second body")}), target_pq_pub, info=info))
 envelope["signature"] = b64e(Ed25519PrivateKey.from_private_bytes(b64d(device["signing_private_key"])).sign(canonical(message)))
 write(message_file, envelope)
 run("receive", "--vault-dir", recipient, "--repo", repo)
@@ -354,6 +398,14 @@ if "$MESSAGE_HELPER" send --vault-dir "$sender_dir" --recipient "$legacy_public.
 fi
 if ! grep -q "VAULT_MESSAGE_RECIPIENT_INVALID" "$tmp_root/swapped.err"; then
 	printf '%s\n' "swapped ML-KEM key did not fail with a stable error code" >&2
+	exit 1
+fi
+if "$MESSAGE_HELPER" trust --vault-dir "$sender_dir" --descriptor "$legacy_public.swapped" >/dev/null 2>"$tmp_root/trust-swapped.err"; then
+	printf '%s\n' "trust accepted a descriptor whose ML-KEM key was swapped" >&2
+	exit 1
+fi
+if ! grep -q "VAULT_MESSAGE_DESCRIPTOR_INVALID" "$tmp_root/trust-swapped.err"; then
+	printf '%s\n' "trust swapped ML-KEM key did not fail with a stable error code" >&2
 	exit 1
 fi
 pq_result="$(AIDEVOPS_VAULT_MESSAGE_UNLOCKED=1 "$MESSAGE_HELPER" receive --vault-dir "$recipient_dir" --repo "$pq_repo")"

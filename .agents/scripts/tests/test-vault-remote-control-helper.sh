@@ -12,6 +12,30 @@ MESSAGE_HELPER="$REPO_ROOT/.agents/scripts/vault-message-helper.sh"
 tmp_root="$(mktemp -d)"
 trap 'rm -rf "$tmp_root"' EXIT
 
+ensure_vault_test_python() {
+	local runtime_check="$REPO_ROOT/.agents/scripts/vault-runtime-check.py"
+	local requirements="$REPO_ROOT/.agents/configs/vault-requirements.txt"
+	local candidate=""
+	for candidate in \
+		"${AIDEVOPS_VAULT_PYTHON:-}" \
+		"${HOME}/.aidevops/.agent-workspace/python-env/vault/bin/python3" \
+		"$(command -v python3)"; do
+		if [[ -n "$candidate" && -x "$candidate" ]] && "$candidate" "$runtime_check" >/dev/null 2>&1; then
+			export AIDEVOPS_VAULT_PYTHON="$candidate"
+			export PATH="${candidate%/*}:${PATH}"
+			return 0
+		fi
+	done
+	local test_env="$tmp_root/python-env"
+	(umask 077 && python3 -m venv --copies "$test_env")
+	"$test_env/bin/python3" -m pip install --quiet --disable-pip-version-check --no-input --only-binary=:all: -r "$requirements"
+	"$test_env/bin/python3" "$runtime_check"
+	export AIDEVOPS_VAULT_PYTHON="$test_env/bin/python3"
+	export PATH="${test_env}/bin:${PATH}"
+	return 0
+}
+ensure_vault_test_python
+
 controller_dir="$tmp_root/controller-vault"
 target_dir="$tmp_root/target-vault"
 transport_repo="$tmp_root/public-transport"
