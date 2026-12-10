@@ -139,7 +139,19 @@ async function failOver(state, event, current, availability) {
     now: state.now(),
   });
   if (!next) {
-    state.log("WARN", `[aidevops] Subagent rate-limit failover found no routable '${tier}' model for session ${event.sessionID}${routingUnavailableDetail(state.routing, tier, availability)}`);
+    const detail = routingUnavailableDetail(state.routing, tier, availability);
+    state.log("WARN", `[aidevops] Subagent rate-limit failover found no routable '${tier}' model for session ${event.sessionID}${detail}`);
+    if (!state.isHeadless?.()) {
+      void state.client?.tui?.showToast?.({
+        sessionID: event.sessionID,
+        body: {
+          title: "Model routing exhausted",
+          message: `No routable '${tier}' model available for failover${detail}.`,
+          variant: "error",
+          duration: 15000,
+        },
+      });
+    }
     return false;
   }
   await state.switchModel({ sessionID: event.sessionID, model: next.model });
@@ -174,13 +186,15 @@ export function createV2SubagentRateLimitFailover({
   listModels,
   switchModel,
   routing,
+  client,
+  isHeadless = () => false,
   resolvePolicy = activeLocalOnlyPolicy,
   resolveAvailability = resolveRoutingAvailability,
   log = () => {},
   now = Date.now,
 } = {}) {
   const state = {
-    getSession, getAgent, listModels, switchModel, routing, resolvePolicy, resolveAvailability, log, now,
+    getSession, getAgent, listModels, switchModel, routing, client, isHeadless, resolvePolicy, resolveAvailability, log, now,
     switched: new Map(),
   };
   return (event) => handleRetry(state, event);
@@ -194,7 +208,7 @@ async function unsupportedHost() {
  * Bind failover to the V2 plugin context. A host lacking any required API gets
  * a handler that never acts (no failover, no cancellation).
  */
-export function createV2SubagentFailover(ctx, routing, log) {
+export function createV2SubagentFailover(ctx, routing, log, { client, isHeadless = () => false } = {}) {
   if (HOST_APIS.some(([domain, method]) => typeof ctx?.[domain]?.[method] !== "function")) return unsupportedHost;
   return createV2SubagentRateLimitFailover({
     getSession: (input) => ctx.session.get(input),
@@ -202,6 +216,8 @@ export function createV2SubagentFailover(ctx, routing, log) {
     listModels: () => ctx.model.list(),
     switchModel: (input) => ctx.session.switchModel(input),
     routing,
+    client,
+    isHeadless,
     log: (level, message) => log(level, message),
   });
 }
