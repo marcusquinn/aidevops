@@ -434,6 +434,7 @@ test_exit_trap_terminal_accounting() {
 	_check_exit_trap_accounting signal_killed:15 143 signal_killed:15 failed
 	_check_exit_trap_accounting worker_complete 0 worker_complete success
 	_check_exit_trap_accounting worker_draft_checkpoint 0 worker_draft_checkpoint deferred
+	_check_exit_trap_accounting merged_pr_reap 0 merged_pr_reap success
 	_check_exit_trap_accounting clean 0 worker_draft_checkpoint deferred dirty
 	_check_exit_trap_accounting clean 0 worker_incomplete_exit failed normal
 	_check_exit_trap_accounting clean 0 worker_incomplete_exit failed new-run
