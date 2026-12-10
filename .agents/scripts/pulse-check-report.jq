@@ -17,6 +17,7 @@ def non_failure_handoff_family:
   | ($result_names | length) == 1
   and ($result_names[0] == "post_pr_handoff" or $result_names[0] == "verification_deferred")
   and ((.examples // []) | length) > 0
+  and .failed_effective_outcomes == 0
   # GH#42453: a clean-exit external deferral is neutral like a handoff, even when
   # historical rows carry launch_failure_cause=verification_deferred.
   and all(.examples[]?; .result == $result_names[0] and (.exit_code // 1) == 0);
