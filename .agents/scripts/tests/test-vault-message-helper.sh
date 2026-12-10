@@ -315,4 +315,119 @@ if ! grep -q "VAULT_MESSAGE_INVALID" "$tmp_root/invalid.err"; then
 	exit 1
 fi
 
+# Post-quantum (hybrid ML-KEM-768 + X25519) envelopes, legacy reads and downgrade refusal.
+pq_repo="$tmp_root/pq-transport"
+legacy_repo="$tmp_root/legacy-transport"
+legacy_public="$tmp_root/recipient-legacy-public.json"
+mkdir -p "$pq_repo" "$legacy_repo"
+rm -f "$recipient_dir/message-replay-cache.json" "$recipient_dir/message-inbox.json"
+rm -rf "$recipient_dir/message-encrypted-inbox"
+
+"$MESSAGE_HELPER" send --vault-dir "$sender_dir" --recipient "$recipient_public" --class human --body-file "$message_body" --repo "$pq_repo" >/dev/null
+python3 - "$pq_repo" "$recipient_public" "$legacy_public" <<'PY'
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+message_file = next((Path(sys.argv[1]) / ".vault" / "messages" / "inbox").glob("*/*/*/*.json"))
+message = json.loads(message_file.read_text(encoding="utf-8"))["message"]
+if message["schema_version"] != 2 or message["kem_algorithm"] != "hpke-mlkem768x25519-hkdfsha256-aes256gcm" or "nonce" in message:
+    raise SystemExit("send did not produce a hybrid post-quantum envelope")
+descriptor = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+if "kem_public_key" not in descriptor:
+    raise SystemExit("public descriptor has no ML-KEM key")
+descriptor.pop("kem_public_key")
+descriptor.pop("kem_algorithm")
+Path(sys.argv[3]).write_text(json.dumps(descriptor, sort_keys=True) + "\n", encoding="utf-8")
+PY
+pq_result="$(AIDEVOPS_VAULT_MESSAGE_UNLOCKED=1 "$MESSAGE_HELPER" receive --vault-dir "$recipient_dir" --repo "$pq_repo")"
+if [[ "$pq_result" != *'"decrypted": 1'* ]]; then
+	printf '%s\n' "post-quantum message did not decrypt" >&2
+	exit 1
+fi
+
+if "$MESSAGE_HELPER" send --vault-dir "$sender_dir" --recipient "$legacy_public" --class human --body-file "$message_body" --repo "$legacy_repo" >/dev/null 2>"$tmp_root/legacy.err"; then
+	printf '%s\n' "send to a legacy recipient was not refused" >&2
+	exit 1
+fi
+if ! grep -q "VAULT_MESSAGE_RECIPIENT_NOT_PQ" "$tmp_root/legacy.err"; then
+	printf '%s\n' "legacy recipient refusal did not use stable error code" >&2
+	exit 1
+fi
+"$MESSAGE_HELPER" send --vault-dir "$sender_dir" --recipient "$legacy_public" --class human --body-file "$message_body" --repo "$legacy_repo" --allow-legacy-recipient >/dev/null 2>&1
+rm -f "$recipient_dir/message-replay-cache.json" "$recipient_dir/message-inbox.json"
+rm -rf "$recipient_dir/message-encrypted-inbox"
+legacy_result="$(AIDEVOPS_VAULT_MESSAGE_UNLOCKED=1 "$MESSAGE_HELPER" receive --vault-dir "$recipient_dir" --repo "$legacy_repo")"
+if [[ "$legacy_result" != *'"decrypted": 1'* ]]; then
+	printf '%s\n' "legacy X25519 message was not readable after the upgrade" >&2
+	exit 1
+fi
+
+python3 - "$pq_repo" <<'PY'
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+message_file = next((Path(sys.argv[1]) / ".vault" / "messages" / "inbox").glob("*/*/*/*.json"))
+envelope = json.loads(message_file.read_text(encoding="utf-8"))
+envelope["message"]["schema_version"] = 1
+message_file.write_text(json.dumps(envelope, sort_keys=True) + "\n", encoding="utf-8")
+PY
+rm -f "$recipient_dir/message-replay-cache.json" "$recipient_dir/message-inbox.json"
+rm -rf "$recipient_dir/message-encrypted-inbox"
+if "$MESSAGE_HELPER" receive --vault-dir "$recipient_dir" --repo "$pq_repo" >/dev/null 2>"$tmp_root/downgrade.err"; then
+	printf '%s\n' "schema-downgraded post-quantum message was accepted" >&2
+	exit 1
+fi
+if ! grep -q "VAULT_MESSAGE_INVALID" "$tmp_root/downgrade.err"; then
+	printf '%s\n' "schema downgrade did not fail with a stable error code" >&2
+	exit 1
+fi
+
+upgrade_dir="$tmp_root/upgrade-vault"
+mkdir -p "$upgrade_dir"
+chmod 700 "$upgrade_dir"
+"$MESSAGE_HELPER" init --vault-dir "$upgrade_dir" >/dev/null
+python3 - "$upgrade_dir/message-device.json" <<'PY'
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+key = json.loads(path.read_text(encoding="utf-8"))
+key.pop("kem_private_seed")
+key.pop("kem_public_key")
+path.write_text(json.dumps(key, sort_keys=True) + "\n", encoding="utf-8")
+PY
+before_ids="$("$MESSAGE_HELPER" public --vault-dir "$upgrade_dir")"
+if [[ "$before_ids" == *kem_public_key* ]]; then
+	printf '%s\n' "legacy key unexpectedly advertises an ML-KEM key" >&2
+	exit 1
+fi
+after_ids="$("$MESSAGE_HELPER" upgrade --vault-dir "$upgrade_dir")"
+python3 - "$before_ids" "$after_ids" <<'PY'
+from __future__ import annotations
+
+import json
+import sys
+
+before = json.loads(sys.argv[1])
+after = json.loads(sys.argv[2])
+if after.get("kem_algorithm") != "hpke-mlkem768x25519-hkdfsha256-aes256gcm":
+    raise SystemExit("upgrade did not add an ML-KEM key")
+for field in ("device_id", "mailbox_id", "signing_public_key", "encryption_public_key"):
+    if before[field] != after[field]:
+        raise SystemExit(f"upgrade changed {field}")
+PY
+if [[ "$("$MESSAGE_HELPER" upgrade --vault-dir "$upgrade_dir")" != *already-post-quantum* ]]; then
+	printf '%s\n' "second upgrade was not idempotent" >&2
+	exit 1
+fi
+
 printf '%s\n' "vault message helper tests passed"

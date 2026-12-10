@@ -14,11 +14,19 @@ Usage: vault-message-helper.sh <command> [options]
 Commands:
   init [--vault-dir DIR] [--force]
       Create local-only message signing/encryption keys and print a public descriptor.
+  upgrade [--vault-dir DIR]
+      Add a post-quantum ML-KEM-768 key to an existing device key. Device and
+      mailbox ids stay the same; re-share the public descriptor afterwards.
   public [--vault-dir DIR] [--output FILE]
       Print or write the public descriptor for another trusted device.
   send --recipient FILE --class CLASS --body-file FILE --repo DIR [--vault-dir DIR]
        [--transport git|simplex] [--expires-at EPOCH] [--pad-bytes N]
+       [--allow-legacy-recipient]
       Encrypt and sign a device message, then stage it on the selected transport.
+      Messages use hybrid ML-KEM-768 + X25519 (HPKE) key establishment. A
+      recipient descriptor without an ML-KEM key is refused unless
+      --allow-legacy-recipient accepts classical X25519-only encryption
+      (lock-command messages fall back automatically, with a warning).
   trust --descriptor FILE [--vault-dir DIR]
       Pin another device's public descriptor after verifying its device and mailbox ids.
       Receive accepts messages only from pinned devices.
@@ -50,7 +58,7 @@ command_name="${1-}"
 shift || true
 
 case "$command_name" in
-	init | public | trust | send | receive | inbox | outbox | ack | prune)
+	init | upgrade | public | trust | send | receive | inbox | outbox | ack | prune)
 		python3 - "$command_name" "$GIT_TRANSPORT_HELPER" "$@" <<'PY'
 from __future__ import annotations
 
@@ -74,8 +82,33 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
+try:
+    from cryptography.hazmat.primitives import hpke
+    from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PrivateKey, MLKEM768PublicKey
+except ImportError:  # Older cryptography builds: legacy-only until the managed Vault runtime is used.
+    hpke = None
+    MLKEM768PrivateKey = None
+    MLKEM768PublicKey = None
+
 
 SCHEMA_VERSION = 1
+# Schema 2 messages use HPKE (RFC 9180) base mode with the hybrid
+# ML-KEM-768 + X25519 KEM, HKDF-SHA256 and AES-256-GCM. The X25519 half reuses
+# the existing device encryption key, so device and mailbox ids do not change.
+MESSAGE_SCHEMA_PQ = 2
+KEM_ALGORITHM = "hpke-mlkem768x25519-hkdfsha256-aes256gcm"
+MLKEM768_SEED_BYTES = 64
+MLKEM768_PUBLIC_BYTES = 1184
+AAD_PQ = b"aidevops-vault-device-message-v2"
+FIELD_KEM_ALGORITHM = "kem_algorithm"
+FIELD_KEM_PUBLIC_KEY = "kem_public_key"
+FIELD_KEM_SEED = "kem_private_seed"
+FIELD_CLASS_HASH = "message_class_hash"
+FIELD_EXPIRES_AT = "expires_at"
+FIELD_RECIPIENT_DEVICE = "recipient_device"
+FIELD_SEQUENCE = "sequence"
+ERR_KEY_CORRUPTED = "VAULT_MESSAGE_KEY_CORRUPTED"
+LEGACY_TOLERANT_CLASSES = {"lock-command"}
 ENCODING = "utf-8"
 KEY_FILE = "message-device.json"
 INBOX_FILE = "message-inbox.json"
@@ -182,12 +215,12 @@ def key_path(vault_dir: Path) -> Path:
 def load_key(vault_dir: Path) -> dict[str, Any]:
     key = load_json(key_path(vault_dir), "VAULT_MESSAGE_UNINITIALIZED")
     if key.get(FIELD_SCHEMA_VERSION) != SCHEMA_VERSION:
-        raise MessageError("VAULT_MESSAGE_KEY_CORRUPTED", "Unsupported message key schema", 3)
+        raise MessageError(ERR_KEY_CORRUPTED, "Unsupported message key schema", 3)
     return key
 
 
 def public_descriptor(key: dict[str, Any]) -> dict[str, Any]:
-    return {
+    descriptor = {
         FIELD_SCHEMA_VERSION: SCHEMA_VERSION,
         FIELD_DEVICE_ID: str(key[FIELD_DEVICE_ID]),
         FIELD_MAILBOX_ID: str(key[FIELD_MAILBOX_ID]),
@@ -195,6 +228,85 @@ def public_descriptor(key: dict[str, Any]) -> dict[str, Any]:
         FIELD_ENCRYPTION_PUBLIC_KEY: str(key[FIELD_ENCRYPTION_PUBLIC_KEY]),
         "message_classes": sorted(MESSAGE_CLASSES),
     }
+    if key.get(FIELD_KEM_PUBLIC_KEY):
+        descriptor[FIELD_KEM_ALGORITHM] = KEM_ALGORITHM
+        descriptor[FIELD_KEM_PUBLIC_KEY] = str(key[FIELD_KEM_PUBLIC_KEY])
+    return descriptor
+
+
+def require_pq_runtime() -> None:
+    if hpke is None or MLKEM768PrivateKey is None:
+        raise MessageError(
+            "VAULT_MESSAGE_PQ_UNAVAILABLE",
+            "Post-quantum message crypto needs the managed Vault runtime (cryptography 50+); run aidevops setup and put it first on PATH",
+            5,
+        )
+
+
+def pq_suite() -> Any:
+    require_pq_runtime()
+    return hpke.Suite(hpke.KEM.MLKEM768_X25519, hpke.KDF.HKDF_SHA256, hpke.AEAD.AES_256_GCM)
+
+
+def new_kem_fields() -> dict[str, str]:
+    require_pq_runtime()
+    kem_key = MLKEM768PrivateKey.generate()
+    return {
+        FIELD_KEM_SEED: b64e(kem_key.private_bytes_raw()),
+        FIELD_KEM_PUBLIC_KEY: b64e(kem_key.public_key().public_bytes_raw()),
+    }
+
+
+def recipient_pq_public_key(recipient: dict[str, Any]) -> Any:
+    """Return the recipient hybrid HPKE public key, or None for a legacy descriptor."""
+    kem_public_b64 = recipient.get(FIELD_KEM_PUBLIC_KEY)
+    if kem_public_b64 is None:
+        return None
+    if recipient.get(FIELD_KEM_ALGORITHM) != KEM_ALGORITHM or not isinstance(kem_public_b64, str):
+        raise MessageError("VAULT_MESSAGE_RECIPIENT_INVALID", "Unsupported recipient key algorithm", 3)
+    require_pq_runtime()
+    kem_public = b64d(kem_public_b64)
+    if len(kem_public) != MLKEM768_PUBLIC_BYTES:
+        raise MessageError("VAULT_MESSAGE_RECIPIENT_INVALID", "Recipient ML-KEM public key has an invalid length", 3)
+    x25519_public = X25519PublicKey.from_public_bytes(b64d(str(recipient[FIELD_ENCRYPTION_PUBLIC_KEY])))
+    return hpke.MLKEM768X25519PublicKey(MLKEM768PublicKey.from_public_bytes(kem_public), x25519_public)
+
+
+def own_pq_private_key(key: dict[str, Any]) -> Any:
+    seed_b64 = key.get(FIELD_KEM_SEED)
+    if not isinstance(seed_b64, str):
+        raise MessageError("VAULT_MESSAGE_PQ_KEY_MISSING", "This device has no ML-KEM key; run vault-message-helper.sh upgrade", 3)
+    require_pq_runtime()
+    seed = b64d(seed_b64)
+    if len(seed) != MLKEM768_SEED_BYTES:
+        raise MessageError(ERR_KEY_CORRUPTED, "ML-KEM private seed has an invalid length", 3)
+    kem_private = MLKEM768PrivateKey.from_seed_bytes(seed)
+    if b64e(kem_private.public_key().public_bytes_raw()) != key.get(FIELD_KEM_PUBLIC_KEY):
+        raise MessageError(ERR_KEY_CORRUPTED, "ML-KEM key pair does not match", 3)
+    x25519_private = X25519PrivateKey.from_private_bytes(b64d(str(key[FIELD_ENCRYPTION_PRIVATE_KEY])))
+    return hpke.MLKEM768X25519PrivateKey(kem_private, x25519_private)
+
+
+def pq_info(message: dict[str, Any], recipient_mailbox_id: str) -> bytes:
+    """HPKE info: binds the ciphertext to the signed header and the intended recipient.
+
+    Including the sender signing key stops a relay from stripping the signature and
+    re-signing the ciphertext as a different sender.
+    """
+    context = {
+        FIELD_CLASS_HASH: message.get(FIELD_CLASS_HASH),
+        FIELD_MESSAGE_ID: message.get(FIELD_MESSAGE_ID),
+        FIELD_SENDER_DEVICE: message.get(FIELD_SENDER_DEVICE),
+        FIELD_SENDER_MAILBOX_ID: message.get(FIELD_SENDER_MAILBOX_ID),
+        "sender_public_key": message.get("sender_public_key"),
+        FIELD_RECIPIENT_DEVICE: message.get(FIELD_RECIPIENT_DEVICE),
+        FIELD_RECIPIENT_MAILBOX_ID: recipient_mailbox_id,
+        FIELD_SEQUENCE: message.get(FIELD_SEQUENCE),
+        FIELD_CREATED_AT: message.get(FIELD_CREATED_AT),
+        FIELD_EXPIRES_AT: message.get(FIELD_EXPIRES_AT),
+        FIELD_KEM_ALGORITHM: message.get(FIELD_KEM_ALGORITHM),
+    }
+    return AAD_PQ + b"\n" + canonical(context)
 
 
 def cmd_init(args: argparse.Namespace) -> int:
@@ -219,8 +331,22 @@ def cmd_init(args: argparse.Namespace) -> int:
         FIELD_ENCRYPTION_PUBLIC_KEY: b64e(encryption_public),
         FIELD_LAST_SEQUENCE: 0,
     }
+    payload.update(new_kem_fields())
     private_write_json(path, payload)
     print(json.dumps(public_descriptor(payload), sort_keys=True))
+    return 0
+
+
+def cmd_upgrade(args: argparse.Namespace) -> int:
+    vault_dir = vault_dir_from(args.vault_dir)
+    key = load_key(vault_dir)
+    if key.get(FIELD_KEM_SEED):
+        own_pq_private_key(key)
+        print(json.dumps({"upgraded": False, "reason": "already-post-quantum"}, sort_keys=True))
+        return 0
+    key.update(new_kem_fields())
+    private_write_json(key_path(vault_dir), key)
+    print(json.dumps(public_descriptor(key), sort_keys=True))
     return 0
 
 
@@ -364,26 +490,42 @@ def cmd_send(args: argparse.Namespace) -> int:
         FIELD_BODY: b64e(body),
         "padding": b64e(secrets.token_bytes(pad_bytes)) if pad_bytes else "",
     }
-    sender_private = X25519PrivateKey.from_private_bytes(b64d(str(key[FIELD_ENCRYPTION_PRIVATE_KEY])))
-    recipient_public = X25519PublicKey.from_public_bytes(b64d(str(recipient[FIELD_ENCRYPTION_PUBLIC_KEY])))
-    nonce = secrets.token_bytes(12)
-    ciphertext = AESGCM(derive_message_key(sender_private, recipient_public, message_id)).encrypt(nonce, canonical(plaintext), AAD)
+    recipient_pq_public = recipient_pq_public_key(recipient)
+    # A remote lock carries no secret and must still reach a device that has not
+    # upgraded yet, so it is the one class that falls back without an override.
+    legacy_allowed = args.allow_legacy_recipient or args.message_class in LEGACY_TOLERANT_CLASSES
+    if recipient_pq_public is None and not legacy_allowed:
+        raise MessageError(
+            "VAULT_MESSAGE_RECIPIENT_NOT_PQ",
+            "Recipient descriptor has no ML-KEM key; ask the recipient to run upgrade and re-share it, or pass --allow-legacy-recipient",
+            3,
+        )
     message = {
-        FIELD_SCHEMA_VERSION: SCHEMA_VERSION,
+        FIELD_SCHEMA_VERSION: MESSAGE_SCHEMA_PQ if recipient_pq_public is not None else SCHEMA_VERSION,
         FIELD_MESSAGE_ID: message_id,
-        "message_class_hash": hashlib.sha256(args.message_class.encode(ENCODING)).hexdigest(),
+        FIELD_CLASS_HASH: hashlib.sha256(args.message_class.encode(ENCODING)).hexdigest(),
         FIELD_SENDER_DEVICE: str(key[FIELD_DEVICE_ID]),
         FIELD_SENDER_MAILBOX_ID: str(key[FIELD_MAILBOX_ID]),
         "sender_public_key": str(key[FIELD_SIGNING_PUBLIC_KEY]),
         "sender_encryption_public_key": str(key[FIELD_ENCRYPTION_PUBLIC_KEY]),
-        "recipient_device": str(recipient["device_id"]),
+        FIELD_RECIPIENT_DEVICE: str(recipient["device_id"]),
         FIELD_RECIPIENT_MAILBOX_ID: str(recipient[FIELD_MAILBOX_ID]),
-        "sequence": sequence,
+        FIELD_SEQUENCE: sequence,
         FIELD_CREATED_AT: int(time.time()),
-        "expires_at": int(args.expires_at) if args.expires_at else None,
-        "nonce": b64e(nonce),
-        "ciphertext": b64e(ciphertext),
+        FIELD_EXPIRES_AT: int(args.expires_at) if args.expires_at else None,
     }
+    if recipient_pq_public is not None:
+        message[FIELD_KEM_ALGORITHM] = KEM_ALGORITHM
+        info = pq_info(message, str(recipient[FIELD_MAILBOX_ID]))
+        message["ciphertext"] = b64e(pq_suite().encrypt(canonical(plaintext), recipient_pq_public, info=info))
+    else:
+        print("[WARN] Sending with classical X25519 only: recipient has no ML-KEM key", file=sys.stderr)
+        sender_private = X25519PrivateKey.from_private_bytes(b64d(str(key[FIELD_ENCRYPTION_PRIVATE_KEY])))
+        recipient_public = X25519PublicKey.from_public_bytes(b64d(str(recipient[FIELD_ENCRYPTION_PUBLIC_KEY])))
+        nonce = secrets.token_bytes(12)
+        ciphertext = AESGCM(derive_message_key(sender_private, recipient_public, message_id)).encrypt(nonce, canonical(plaintext), AAD)
+        message["nonce"] = b64e(nonce)
+        message["ciphertext"] = b64e(ciphertext)
     envelope = {FIELD_MESSAGE: message, "signature": sign_payload(message, str(key["signing_private_key"]))}
     outbox_dir = vault_dir / LOCAL_OUTBOX_DIR
     message_file = outbox_dir / f"{message_id}.json"
@@ -419,7 +561,29 @@ def require_message_string_fields(message: dict[str, Any], fields: tuple[str, ..
             raise MessageError("VAULT_MESSAGE_INVALID", f"Message is missing or has invalid field: {field}", 3)
 
 
+def message_schema(message: dict[str, Any]) -> int:
+    schema = message.get(FIELD_SCHEMA_VERSION)
+    if schema == MESSAGE_SCHEMA_PQ:
+        if message.get(FIELD_KEM_ALGORITHM) != KEM_ALGORITHM:
+            raise MessageError("VAULT_MESSAGE_UNSUPPORTED", "Unsupported Vault message key algorithm", 3)
+        require_message_string_fields(message, (FIELD_MESSAGE_ID, "sender_public_key", "ciphertext"))
+        return MESSAGE_SCHEMA_PQ
+    if schema == SCHEMA_VERSION:
+        require_message_string_fields(message, (FIELD_MESSAGE_ID, "sender_public_key", "sender_encryption_public_key", "nonce", "ciphertext"))
+        return SCHEMA_VERSION
+    raise MessageError("VAULT_MESSAGE_UNSUPPORTED", "Unsupported Vault message schema", 3)
+
+
 def decrypt_message(key: dict[str, Any], message: dict[str, Any]) -> dict[str, Any]:
+    if message_schema(message) == MESSAGE_SCHEMA_PQ:
+        info = pq_info(message, str(key[FIELD_MAILBOX_ID]))
+        try:
+            plaintext = pq_suite().decrypt(b64d(str(message["ciphertext"])), own_pq_private_key(key), info=info)
+        except MessageError:
+            raise
+        except Exception as exc:
+            raise MessageError("VAULT_MESSAGE_DECRYPT_FAILED", "Vault message could not be decrypted for this device", 4) from exc
+        return json.loads(plaintext.decode(ENCODING))
     recipient_private = X25519PrivateKey.from_private_bytes(b64d(str(key[FIELD_ENCRYPTION_PRIVATE_KEY])))
     sender_public = X25519PublicKey.from_public_bytes(b64d(str(message["sender_encryption_public_key"])))
     plaintext = AESGCM(derive_message_key(recipient_private, sender_public, str(message[FIELD_MESSAGE_ID]))).decrypt(
@@ -472,7 +636,7 @@ def cmd_receive(args: argparse.Namespace) -> int:
         message = envelope.get(FIELD_MESSAGE)
         if not isinstance(message, dict):
             raise MessageError("VAULT_MESSAGE_INVALID", "Vault message envelope is invalid", 3)
-        require_message_string_fields(message, (FIELD_MESSAGE_ID, "sender_public_key", "sender_encryption_public_key", "nonce", "ciphertext"))
+        schema = message_schema(message)
         signature = envelope.get("signature")
         if not isinstance(signature, str):
             raise MessageError("VAULT_MESSAGE_INVALID", "Message is missing or has invalid field: signature", 3)
@@ -504,18 +668,19 @@ def cmd_receive(args: argparse.Namespace) -> int:
         authorized_keys.append(replay_key)
         if replay_key in seen:
             continue
-        expires_at = message.get("expires_at")
+        expires_at = message.get(FIELD_EXPIRES_AT)
         if expires_at is not None and int(expires_at) < now:
             raise MessageError("VAULT_MESSAGE_EXPIRED", "Vault message is expired", 4)
         # Preserve the envelope even if collection later reuses the message-id filename.
         private_write_json(stored_file, envelope)
         encrypted[replay_key] = {
             FIELD_MESSAGE_ID: message_id,
-            "class_hash": message.get("message_class_hash"),
+            "class_hash": message.get(FIELD_CLASS_HASH),
             FIELD_SENDER_DEVICE: sender,
             FIELD_SENDER_MAILBOX_ID: pinned[FIELD_MAILBOX_ID],
             FIELD_CREATED_AT: message.get(FIELD_CREATED_AT),
             FIELD_PATH: str(stored_file.relative_to(encrypted_dir)),
+            "post_quantum": schema == MESSAGE_SCHEMA_PQ,
         }
         if local_unlocked():
             payload = decrypt_message(key, message)
@@ -607,6 +772,9 @@ def build_parser() -> argparse.ArgumentParser:
     init_p.add_argument(ARG_VAULT_DIR)
     init_p.add_argument("--force", action=ACTION_STORE_TRUE)
     init_p.set_defaults(func=cmd_init)
+    upgrade_p = sub.add_parser("upgrade")
+    upgrade_p.add_argument(ARG_VAULT_DIR)
+    upgrade_p.set_defaults(func=cmd_upgrade)
     public_p = sub.add_parser("public")
     public_p.add_argument(ARG_VAULT_DIR)
     public_p.add_argument("--output")
@@ -624,6 +792,7 @@ def build_parser() -> argparse.ArgumentParser:
     send_p.add_argument("--transport", choices=["git", "simplex"], default="git")
     send_p.add_argument("--expires-at")
     send_p.add_argument("--pad-bytes", default="0")
+    send_p.add_argument("--allow-legacy-recipient", action=ACTION_STORE_TRUE)
     send_p.set_defaults(func=cmd_send)
     receive_p = sub.add_parser("receive")
     receive_p.add_argument(ARG_VAULT_DIR)
