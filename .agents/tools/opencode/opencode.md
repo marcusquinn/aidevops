@@ -224,8 +224,21 @@ automatic compaction. Test the resolved model and threshold before relying on
 it for expensive long-context work.
 
 The V2 preview does not copy V1's mutable OpenCode auth database or aidevops
-OAuth pool. For pooled Anthropic and OpenAI auth, enroll independently into the
-shim's private pool (never copy the V1 pool):
+OAuth pool. To check which V1 provider credentials or custom `provider` configs
+are missing in V2 and migrate opt-in V1 API keys (`type: "api"`) through V2's
+loopback integration API:
+
+```bash
+aidevops opencode-runtime status
+aidevops opencode-runtime migrate-credentials --dry-run
+aidevops opencode-runtime migrate-credentials --provider openrouter
+```
+
+`migrate-credentials` submits API keys in-process via `POST /api/integration/{id}/connect/key`
+without copying OAuth tokens or printing secret values. Custom V1 `provider`
+config blocks are listed separately because V2 uses `providers` with `package`
+and `settings.baseURL`. For pooled Anthropic and OpenAI OAuth auth, enroll
+independently into the shim's private pool (never copy the V1 pool):
 
 ```bash
 AIDEVOPS_OAUTH_POOL_FILE="$HOME/.aidevops/runtimes/opencode-v2/auth/oauth-pool.json" \
