@@ -40,25 +40,24 @@ def require_mldsa_runtime(error_cls: type[Exception]) -> None:
         )
 
 
+MLDSA_KEY_SPEC = (
+    "pq_signing_private_seed",
+    "pq_signing_public_key",
+    SIG_ALGORITHM_PQ,
+    "ML-DSA-65",
+    MLDSA65_SEED_BYTES,
+    MLDSA65PrivateKey,
+    require_mldsa_runtime,
+)
+
+
 def load_device_pq_signing(
     key: dict[str, Any],
     encode_b64: Callable[[bytes], str],
     decode_b64: Callable[[str, str, int | None], bytes],
     error_cls: type[Exception],
 ) -> tuple[str | None, bytes | None, Any | None]:
-    return load_seed_keypair(
-        key,
-        (
-            "pq_signing_private_seed",
-            "pq_signing_public_key",
-            SIG_ALGORITHM_PQ,
-            "ML-DSA-65",
-            MLDSA65_SEED_BYTES,
-            MLDSA65PrivateKey,
-            require_mldsa_runtime,
-        ),
-        (encode_b64, decode_b64, error_cls),
-    )
+    return load_seed_keypair(key, MLDSA_KEY_SPEC, (encode_b64, decode_b64, error_cls))
 
 
 def append_identity_pq_fields(
