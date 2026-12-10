@@ -82,18 +82,12 @@ write_runtime_bundle() {
 	local bundle_root="$1"
 	local bundle_id="$2"
 	mkdir -p "$bundle_root/agents/scripts/setup/modules"
-	cp "$REPO_ROOT/.agents/scripts/pulse-lifecycle-helper.sh" \
-		"$bundle_root/agents/scripts/pulse-lifecycle-helper.sh"
-	# The helper sources portable-stat.sh to date the async housekeeping marker.
-	cp "$REPO_ROOT/.agents/scripts/portable-stat.sh" \
-		"$bundle_root/agents/scripts/portable-stat.sh"
-	cp "$REPO_ROOT/.agents/scripts/mkdir-exclusive.sh" \
-		"$bundle_root/agents/scripts/mkdir-exclusive.sh"
-	# GH#41204: launchd service control resolves its domain through this lib.
-	cp "$REPO_ROOT/.agents/scripts/launchd-domain-lib.sh" \
-		"$bundle_root/agents/scripts/launchd-domain-lib.sh"
-	cp "$REPO_ROOT/.agents/scripts/setup/modules/agent-runtime.sh" \
-		"$bundle_root/agents/scripts/setup/modules/agent-runtime.sh"
+	# GH#41328: derive pulse-lifecycle-helper.sh and all transitive sourced libs
+	# (portable-stat, mkdir-exclusive, launchd-domain-lib, agent-runtime, etc.).
+	bash "$REPO_ROOT/.agents/scripts/fixture-dependency-derive.sh" copy \
+		--root "$REPO_ROOT/.agents/scripts" \
+		--dest "$bundle_root/agents/scripts" \
+		pulse-lifecycle-helper.sh
 	# PULSE_FIXTURE_MERGE_PID_FILE makes the cycle spawn an in-cycle merge
 	# routine from its own bundle, like the dispatch preflight merge pass.
 	cat >"$bundle_root/agents/scripts/pulse-wrapper.sh" <<'SH'

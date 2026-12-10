@@ -13,8 +13,11 @@ export HOME="${TEST_ROOT}/home"
 CONFIG_DIR="${HOME}/.config/aidevops"
 DEPLOYED_SCRIPTS_DIR="${HOME}/.aidevops/agents/scripts"
 mkdir -p "$CONFIG_DIR" "$DEPLOYED_SCRIPTS_DIR"
-cp "$REPO_ROOT/.agents/scripts/readme-badges-helper.sh" \
-	"${DEPLOYED_SCRIPTS_DIR}/readme-badges-helper.sh"
+# GH#41328: derive readme-badges-helper.sh and its transitive sourced libraries.
+bash "$REPO_ROOT/.agents/scripts/fixture-dependency-derive.sh" copy \
+	--root "$REPO_ROOT/.agents/scripts" \
+	--dest "$DEPLOYED_SCRIPTS_DIR" \
+	readme-badges-helper.sh
 chmod +x "${DEPLOYED_SCRIPTS_DIR}/readme-badges-helper.sh"
 
 legacy_path="${TEST_ROOT}/legacy"

@@ -130,7 +130,12 @@ assert_stderr_contains "Refusing unsafe cleanup path:" "unset test root refuses 
 
 mkdir -p "$FIXTURE_DIR" "$BIN_DIR" "$WORKTREE_DIR/.agents/scripts" \
 	"$WORKTREE_DIR/.agents/docs" "$WORKTREE_DIR/.agents/tests" "$WORKTREE_DIR/unrelated" || exit 1
-cp "$REPO_ROOT/.agents/scripts/autoagent-metric-helper.sh" "$HELPER" || exit 1
+# GH#41328: derive autoagent-metric-helper.sh and any transitive sourced libraries
+# before writing the mock agent-test-helper.sh below.
+bash "$REPO_ROOT/.agents/scripts/fixture-dependency-derive.sh" copy \
+	--root "$REPO_ROOT/.agents/scripts" \
+	--dest "$FIXTURE_DIR" \
+	autoagent-metric-helper.sh || exit 1
 chmod +x "$HELPER"
 
 cat >"$FIXTURE_DIR/agent-test-helper.sh" <<'MOCK'
