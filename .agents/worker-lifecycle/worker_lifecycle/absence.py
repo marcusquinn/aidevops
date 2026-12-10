@@ -12,13 +12,11 @@ from uuid import UUID, uuid5
 
 from .cleanup_plan import _refresh_runs, _runs
 from .directory_handle import DirectoryHandle
+from .ephemeral_sandbox import in_sandbox, runtime_directory
 from .journal_archive_lookup import archived_event_payload
 from .retirement import _event, _event_id, _lock
 from .runtime import adapter_for, require_ready
 from .storage import LifecycleRegistry, StoreConflict
-
-
-SANDBOX_PREFIX = "aidevops-sbx-"
 
 
 def _absent(path: Path) -> bool:
@@ -58,8 +56,10 @@ class RetiredParents:
             return False
         if not _absent(path) or not _absent(path.parent):
             return False
-        if _in_sandbox(self.runtime, path):
-            return True
+        return in_sandbox(self.runtime, path) or self._anchored(path)
+
+    def _anchored(self, path: Path) -> bool:
+        """True when the nearest existing ancestor is one of the anchors."""
         for ancestor in path.parents:
             try:
                 mode = ancestor.lstat().st_mode
@@ -78,25 +78,7 @@ def retired_parents(
     base = Path(os.path.realpath(Path(configured).expanduser()))
     anchors = (archive_root / ".producer-transactions", base)
     canonical = frozenset(Path(common).parent for common in (repositories or {}))
-    return RetiredParents(anchors, base, canonical, _runtime_directory())
-
-
-def _runtime_directory() -> Path | None:
-    """The per-user runtime directory (``$XDG_RUNTIME_DIR``, else ``/run/user/<uid>``)."""
-    configured = os.environ.get("XDG_RUNTIME_DIR", "")
-    fallback = f"/run/user/{os.getuid()}" if hasattr(os, "getuid") else ""
-    chosen = configured if os.path.isabs(configured) else fallback
-    return Path(os.path.realpath(chosen)) if chosen else None
-
-
-def _in_sandbox(runtime: Path | None, path: Path) -> bool:
-    """True for a path inside ``<runtime>/aidevops-sbx-*/``, never the root itself.
-
-    The runtime directory must exist: an unmounted one proves nothing.
-    """
-    parts = path.relative_to(runtime).parts if runtime and path.is_relative_to(runtime) else ()
-    return bool(runtime and runtime.is_dir() and len(parts) > 1
-                and parts[0].startswith(SANDBOX_PREFIX))
+    return RetiredParents(anchors, base, canonical, runtime_directory())
 
 
 def _parent_confirmed(parent: DirectoryHandle | RetiredParents, path: Path) -> bool:

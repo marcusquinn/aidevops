@@ -16,7 +16,8 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 import time
-from typing import TypeVar
+from typing import Any, TypeVar
+from uuid import uuid4
 
 QUEUED = "retirement-queued"
 _REVIEWING: ContextVar[bool] = ContextVar("lifecycle_cleanup_reviewing", default=False)
@@ -43,9 +44,17 @@ def reviewing() -> Iterator[None]:
         _REVIEWING.reset(token)
 
 
-def is_reviewing() -> bool:
-    """True while a cleanup review (not a retirement) is running."""
-    return _REVIEWING.get()
+def record_observation(store: Any, row: dict, observation: Any) -> None:
+    """Persist one run observation, except a live run during a review.
+
+    A review is read-only: a run that is still alive needs no write
+    transaction. An ended or unknown run is always persisted, and every
+    retirement-phase refresh keeps the established behaviour.
+    """
+    if observation.status == "alive" and _REVIEWING.get():
+        return
+    if not store.refresh_unchanged(row["run_id"], row["version"], observation):
+        store.observe(str(uuid4()), row["run_id"], row["version"], observation)
 
 
 def retirement_turn(generation: str, retire: Callable[[], Result]) -> Result | dict:
