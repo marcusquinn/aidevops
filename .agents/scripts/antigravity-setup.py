@@ -18,6 +18,7 @@ sys.path.insert(0, str(SCRIPT_DIR))
 from lib.antigravity_plugin_fs import (  # noqa: E402
     VALID_SLUG_RE,
     collect_command_sources,
+    linux_apparmor_userns_advisory,
     prune_stale_files,
     read_version,
     write_changed,
@@ -214,6 +215,9 @@ def show_status(plugin_dir: Path) -> int:
         f"at {plugin_dir} (rules={counts['rules']}, agents={counts['agents']}, "
         f"skills={counts['skills']}, sidecars={counts['sidecars']}, hooks={has_hooks})"
     )
+    advisory = linux_apparmor_userns_advisory()
+    if advisory:
+        print(advisory)
     return 0
 
 

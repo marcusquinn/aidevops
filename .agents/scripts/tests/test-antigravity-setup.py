@@ -5,7 +5,9 @@
 
 from __future__ import annotations
 
+from contextlib import redirect_stdout
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -17,8 +19,10 @@ import unittest
 from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS.parent / "hooks"))
 import antigravity_lifecycle as lifecycle  # noqa: E402
+from lib import antigravity_plugin_fs as plugin_fs  # noqa: E402
 
 _SPEC = importlib.util.spec_from_file_location("antigravity_setup", SCRIPTS / "antigravity-setup.py")
 if _SPEC is None or _SPEC.loader is None:
@@ -402,6 +406,137 @@ class AntigravitySetupTests(unittest.TestCase):
             with patch.dict(os.environ, {"AIDEVOPS_SESSION_BUS_DIR": str(bus_dir), "AIDEVOPS_SESSION_BUS_DISABLE": "1"}):
                 lifecycle.handle({"hookEventName": "SessionStart", "conversationId": "disabled-conv", "cwd": str(work_dir)})
                 self.assertFalse((bus_dir / "presence" / "agy_disabled-conv.json").exists())
+
+    def test_linux_apparmor_userns_advisory_and_status_output(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            sysctl = root / "apparmor_restrict_unprivileged_userns"
+            profiles_dir = root / "apparmor.d"
+            profiles_dir.mkdir()
+            agy_path = root / ".local/bin/agy"
+            agy_path.parent.mkdir(parents=True)
+            agy_path.write_text("#!/bin/sh\n", encoding="utf-8")
+
+            sysctl.write_text("1\n", encoding="utf-8")
+            self.assertIsNone(
+                setup.linux_apparmor_userns_advisory(
+                    platform="darwin",
+                    sysctl_path=sysctl,
+                    profiles_dir=profiles_dir,
+                    agy_bin=str(agy_path),
+                )
+            )
+            self.assertIsNone(
+                setup.linux_apparmor_userns_advisory(
+                    platform="linux",
+                    sysctl_path=sysctl,
+                    profiles_dir=profiles_dir,
+                    agy_bin="",
+                )
+            )
+
+            sysctl.write_text("0\n", encoding="utf-8")
+            self.assertIsNone(
+                setup.linux_apparmor_userns_advisory(
+                    platform="linux",
+                    sysctl_path=sysctl,
+                    profiles_dir=profiles_dir,
+                    agy_bin=str(agy_path),
+                )
+            )
+
+            sysctl.write_text("1\n", encoding="utf-8")
+            advisory = setup.linux_apparmor_userns_advisory(
+                platform="linux",
+                sysctl_path=sysctl,
+                profiles_dir=profiles_dir,
+                agy_bin=str(agy_path),
+            )
+            self.assertIsNotNone(advisory)
+            if advisory is None:
+                self.fail("expected AppArmor advisory when userns=1 and no profile exists")
+            self.assertIn("apparmor_restrict_unprivileged_userns=1", advisory)
+            self.assertIn(str(agy_path.resolve()), advisory)
+            self.assertIn("/etc/apparmor.d/agy", advisory)
+
+            # Unreadable profiles directory fails gracefully (still emits advisory without crashing).
+            with patch.object(Path, "iterdir", side_effect=PermissionError("denied")):
+                self.assertIsNotNone(
+                    setup.linux_apparmor_userns_advisory(
+                        platform="linux",
+                        sysctl_path=sysctl,
+                        profiles_dir=profiles_dir,
+                        agy_bin=str(agy_path),
+                    )
+                )
+
+            # Commented-out or explicit deny userns rules must not suppress the advisory.
+            for bad_rule in ("# userns,", "deny userns,"):
+                (profiles_dir / "agy").write_text(
+                    f"abi <abi/4.0>,\nprofile agy {agy_path.resolve()} flags=(unconfined) {{\n  {bad_rule}\n}}\n",
+                    encoding="utf-8",
+                )
+                self.assertIsNotNone(
+                    setup.linux_apparmor_userns_advisory(
+                        platform="linux",
+                        sysctl_path=sysctl,
+                        profiles_dir=profiles_dir,
+                        agy_bin=str(agy_path),
+                    )
+                )
+
+            # Unreadable canonical /etc/apparmor.d/agy assumes profile present (no false alarm).
+            with patch.object(plugin_fs, "_read_bounded_profile", side_effect=PermissionError("root-only")):
+                self.assertIsNone(
+                    setup.linux_apparmor_userns_advisory(
+                        platform="linux",
+                        sysctl_path=sysctl,
+                        profiles_dir=profiles_dir,
+                        agy_bin=str(agy_path),
+                    )
+                )
+
+            # Active profile matching resolved path suppresses the advisory.
+            (profiles_dir / "agy").write_text(
+                f"abi <abi/4.0>,\nprofile agy {agy_path.resolve()} flags=(unconfined) {{\n  userns,\n}}\n",
+                encoding="utf-8",
+            )
+            self.assertIsNone(
+                setup.linux_apparmor_userns_advisory(
+                    platform="linux",
+                    sysctl_path=sysctl,
+                    profiles_dir=profiles_dir,
+                    agy_bin=str(agy_path),
+                )
+            )
+
+            # Custom filename using @{HOME} or parent-dir wildcard also suppresses the advisory.
+            (profiles_dir / "agy").unlink()
+            wildcard_glob = str(agy_path.resolve().parents[3] / "*" / ".local/bin/agy")
+            for pattern in ("@{HOME}/.local/bin/agy", wildcard_glob):
+                (profiles_dir / "local.agy").write_text(
+                    f"abi <abi/4.0>,\ninclude <tunables/global>\nprofile agy {pattern} flags=(unconfined) {{\n  userns,\n}}\n",
+                    encoding="utf-8",
+                )
+                self.assertIsNone(
+                    setup.linux_apparmor_userns_advisory(
+                        platform="linux",
+                        sysctl_path=sysctl,
+                        profiles_dir=profiles_dir,
+                        agy_bin=str(agy_path),
+                    )
+                )
+
+            # show_status prints the advisory when present and keeps exit code 0.
+            agents = _build_fixture_agents(root)
+            plugin_dir = root / "plugin"
+            setup.install_plugin(plugin_dir, agents)
+            buf = io.StringIO()
+            with patch.object(setup, "linux_apparmor_userns_advisory", return_value="Advisory: test userns"):
+                with redirect_stdout(buf):
+                    rc = setup.show_status(plugin_dir)
+            self.assertEqual(rc, 0)
+            self.assertIn("Advisory: test userns", buf.getvalue())
 
 
 if __name__ == "__main__":

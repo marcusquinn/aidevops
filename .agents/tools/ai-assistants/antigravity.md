@@ -50,6 +50,59 @@ Antigravity sessions share the local `aidevops sessions` bus with both other Ant
 - Status check: `python3 ~/.aidevops/agents/scripts/antigravity-setup.py status`
 - Schema validation: `agy plugin validate ~/.gemini/config/plugins/aidevops --strict --json`
 
+## Troubleshooting: Linux / Ubuntu terminal sandbox
+
+On Ubuntu 24.04+ (including 26.04 LTS), `kernel.apparmor_restrict_unprivileged_userns = 1`
+is enabled by default. Because `agy` creates its Linux terminal sandbox using unprivileged
+kernel namespaces (`unshare`), sandbox initialization fails, `auto` mode is hidden from
+the TUI and `/config`, and **every** agent shell command prompts for approval. This is an
+Ubuntu AppArmor restriction, not an aidevops plugin or hook failure.
+
+Confirm the symptom in the CLI log:
+
+```bash
+rg "Terminal sandbox unavailable" ~/.gemini/antigravity-cli/log/
+```
+
+### Narrow per-binary AppArmor profile (recommended)
+
+Prefer a per-binary AppArmor profile over disabling `kernel.apparmor_restrict_unprivileged_userns`
+system-wide. Resolve the actual `agy` binary path first (`readlink -f "$(command -v agy)"`,
+typically `<HOME>/.local/bin/agy`, which stays stable across self-updates), then create
+`/etc/apparmor.d/agy` following Ubuntu's `/etc/apparmor.d/code` pattern:
+
+```apparmor
+abi <abi/4.0>,
+include <tunables/global>
+
+profile agy <resolved-agy-path> flags=(unconfined) {
+  userns,
+  include if exists <local/agy>
+}
+```
+
+- Use `abi <abi/4.0>,` for compatibility across Ubuntu 24.04 LTS (AppArmor 4.0) and
+  Ubuntu 26.04 LTS (AppArmor 5.0 supports 4.0 profiles; 26.04 hosts may optionally use `abi <abi/5.0>,`).
+- Replace `<resolved-agy-path>` with the exact output of `readlink -f "$(command -v agy)"`
+  (or `@{HOME}/.local/bin/agy` on multi-user hosts).
+- aidevops never invokes `sudo` or modifies `/etc/apparmor.d/` automatically; run the load
+  and undo commands manually:
+
+```bash
+# Load the profile
+sudo apparmor_parser -r /etc/apparmor.d/agy
+
+# Verify after starting a fresh agy session (latest log should have no match and TUI shows auto)
+rg "Terminal sandbox unavailable" ~/.gemini/antigravity-cli/log/
+python3 ~/.aidevops/agents/scripts/antigravity-setup.py status
+
+# Undo / remove the profile
+sudo apparmor_parser -R /etc/apparmor.d/agy && sudo rm /etc/apparmor.d/agy
+```
+
+**Antigravity desktop App (snap / tarball):** The desktop App hits the same Ubuntu `userns`
+restriction and needs a separate AppArmor profile pointing at its own resolved binary path.
+
 ## OpenCode consultant subagent
 
 OpenCode sessions can invoke `agy` as a quota-aware, read-only consultant subagent (`aidevops_agy_consult`, behind `aidevops_on_demand` in V1 and Code Mode deferred in V2) with canonical tier routing and main-agent domain seed alignment. See `reference/agy-consultant.md`.
