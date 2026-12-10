@@ -63,6 +63,11 @@ Usage: aidevops opencode-runtime <command>
 
 Commands:
   status                  Show the global opencode version, profile and installer
+  migrate-tabby [--dry-run] [--tabby-config PATH]
+                          Detect and migrate user-customised Tabby profiles that
+                          still launch V1 opencode to the V2-aware launcher.
+                          Writes a timestamped backup and leaves custom wrappers
+                          and opted-out (# aidevops:keep-v1) profiles untouched.
   use-stable [--yes] [--dry-run]
                           Switch a global OpenCode 2 back to stable OpenCode 1.
                           Moves OpenCode 2 data folders to timestamped backups,
@@ -312,6 +317,77 @@ _resolve_v2_preview_bin() {
 	return 1
 }
 
+_tabby_v1_audit_python() {
+	local tabby_lib="${SCRIPT_DIR}/tabby-python-lib.sh"
+	if [[ -f "$tabby_lib" ]]; then
+		# shellcheck source=tabby-python-lib.sh
+		source "$tabby_lib"
+		tabby_python && return 0
+	fi
+	if command -v python3 >/dev/null 2>&1 && python3 -c 'import yaml' >/dev/null 2>&1; then
+		printf 'python3\n'
+		return 0
+	fi
+	return 1
+}
+
+_v2_tabby_v1_launch_status() {
+	local audit_script="${SCRIPT_DIR}/tabby_v1_launch_audit.py"
+	[[ -f "$audit_script" ]] || return 0
+	local py_bin=""
+	py_bin=$(_tabby_v1_audit_python 2>/dev/null) || return 0
+	local report=""
+	report=$("$py_bin" "$audit_script" audit --format summary 2>/dev/null || true)
+	[[ -n "$report" ]] || return 0
+	local first_line="${report%%$'\n'*}"
+	printf '  Tabby V1 launch: %s\n' "$first_line"
+	if [[ "$report" == *$'\n'* ]]; then
+		local rest="${report#*$'\n'}"
+		while IFS= read -r line; do
+			[[ -n "$line" ]] && printf '                   %s\n' "${line#  }"
+		done <<<"$rest"
+	fi
+	return 0
+}
+
+cmd_migrate_tabby() {
+	local audit_script="${SCRIPT_DIR}/tabby_v1_launch_audit.py"
+	if [[ ! -f "$audit_script" ]]; then
+		printf 'Tabby V1 launch audit helper not found: %s\n' "$audit_script" >&2
+		return 1
+	fi
+	local py_bin=""
+	if ! py_bin=$(_tabby_v1_audit_python 2>/dev/null); then
+		printf 'Python with PyYAML is required for migrate-tabby; run: aidevops tabby sync\n' >&2
+		return 1
+	fi
+	local dry_run=0 tabby_config="" arg="" expect_config=0
+	for arg in "$@"; do
+		if [[ "$expect_config" -eq 1 ]]; then
+			tabby_config="$arg"
+			expect_config=0
+			continue
+		fi
+		case "$arg" in
+		--dry-run) dry_run=1 ;;
+		--tabby-config) expect_config=1 ;;
+		--tabby-config=*) tabby_config="${arg#--tabby-config=}" ;;
+		-h | --help) _usage; return 0 ;;
+		*) printf 'Unknown option: %s\n' "$arg" >&2; _usage >&2; return 1 ;;
+		esac
+	done
+	if [[ "$expect_config" -eq 1 ]]; then
+		printf 'Option --tabby-config requires a path\n' >&2
+		return 1
+	fi
+	local -a py_args=("$audit_script")
+	[[ -n "$tabby_config" ]] && py_args+=(--tabby-config "$tabby_config")
+	py_args+=(migrate)
+	[[ "$dry_run" -eq 1 ]] && py_args+=(--dry-run)
+	"$py_bin" "${py_args[@]}"
+	return $?
+}
+
 cmd_status() {
 	_load_state
 	local preview="" active_profile="" v2_readiness=""
@@ -336,6 +412,9 @@ cmd_status() {
 	fi
 	if [[ -n "$preview" || "$active_profile" == "v2" ]]; then
 		_v2_oauth_pool_readiness
+	fi
+	if [[ "$active_profile" == "v2" ]]; then
+		_v2_tabby_v1_launch_status
 	fi
 	if [[ -n "${AIDEVOPS_OPENCODE_PROFILE:-}" ]]; then
 		printf '  Override:        AIDEVOPS_OPENCODE_PROFILE=%s\n' "$AIDEVOPS_OPENCODE_PROFILE"
@@ -772,6 +851,7 @@ main() {
 	[[ $# -gt 0 ]] && shift
 	case "$command" in
 	status) cmd_status ;;
+	migrate-tabby) cmd_migrate_tabby "$@" ;;
 	use-stable) cmd_use_stable "$@" ;;
 	help | -h | --help) _usage ;;
 	*) printf 'Unknown command: %s\n' "$command" >&2; _usage >&2; return 1 ;;
