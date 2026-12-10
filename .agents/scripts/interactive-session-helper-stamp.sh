@@ -73,6 +73,20 @@ _isc_write_stamp() {
 	local start_token=""
 	start_token=$(_process_start_token "$owner_pid" 2>/dev/null || echo "")
 
+	# GH#41326: include session_id and bounded lease_until alongside PID metadata
+	# so cross-host ownership checks key on session/host identity (never login).
+	local session_id="" lease_until=""
+	if ! declare -F ownership_current_session_id >/dev/null 2>&1 && [[ -r "${SCRIPT_DIR}/ownership-resolver.sh" ]]; then
+		# shellcheck source=ownership-resolver.sh
+		source "${SCRIPT_DIR}/ownership-resolver.sh" || true
+	fi
+	if declare -F ownership_current_session_id >/dev/null 2>&1; then
+		session_id=$(ownership_current_session_id "$hostname" "$owner_pid" 2>/dev/null) || session_id=""
+		lease_until=$(ownership_compute_lease_until "" "" 2>/dev/null) || lease_until=""
+	else
+		session_id="session-${hostname}-${owner_pid}"
+	fi
+
 	# Escape user-supplied fields via jq's string literals to avoid JSON injection
 	jq -n \
 		--arg issue "$issue" \
@@ -84,6 +98,8 @@ _isc_write_stamp() {
 		--arg user "$user" \
 		--arg argv_hash "$argv_hash" \
 		--arg start_token "$start_token" \
+		--arg session_id "$session_id" \
+		--arg lease_until "$lease_until" \
 		'{
 			issue: ($issue | tonumber),
 			slug: $slug,
@@ -93,7 +109,9 @@ _isc_write_stamp() {
 			hostname: $hostname,
 			user: $user,
 			owner_argv_hash: $argv_hash,
-			owner_start_token: $start_token
+			owner_start_token: $start_token,
+			session_id: $session_id,
+			lease_until: $lease_until
 		}' >"$stamp_file" 2>/dev/null || {
 		_isc_warn "failed to write stamp: $stamp_file"
 		return 0
@@ -487,6 +505,18 @@ _isc_post_claim_comment() {
 
 	local hostname
 	hostname=$(_isc_hostname_or_fallback)
+	local host_lease_text="$hostname"
+	if ! declare -F ownership_format_claim_host_lease >/dev/null 2>&1 && [[ -r "${SCRIPT_DIR}/ownership-resolver.sh" ]]; then
+		# shellcheck source=ownership-resolver.sh
+		source "${SCRIPT_DIR}/ownership-resolver.sh" || true
+	fi
+	if declare -F ownership_format_claim_host_lease >/dev/null 2>&1; then
+		local now_iso="" lease_iso="" sess_id=""
+		now_iso=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+		lease_iso=$(ownership_compute_lease_until "" "" 2>/dev/null) || lease_iso="none"
+		sess_id=$(ownership_current_session_id "$hostname" "$$" 2>/dev/null) || sess_id="session-${hostname}-$$"
+		host_lease_text=$(ownership_format_claim_host_lease "$hostname" "$sess_id" "$now_iso" "$lease_iso" "acquire")
+	fi
 	local worktree_note=""
 	if [[ -n "$worktree_path" ]]; then
 		worktree_note=" in \`${worktree_path##*/}\`"
@@ -499,7 +529,7 @@ _isc_post_claim_comment() {
 		cat <<EOF
 <!-- ${ISC_CLAIM_AUDIT_SCHEMA} -->
 <!-- ops:start -->
-> Interactive session claimed by @${user}${worktree_note} on ${hostname}.
+> Interactive session claimed by @${user}${worktree_note} on ${host_lease_text}.
 > Pulse dispatch blocked via \`status:claimed\` + self-assignment.
 <!-- ops:end -->
 EOF

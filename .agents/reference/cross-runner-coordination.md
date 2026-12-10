@@ -82,6 +82,24 @@ a global account limit, credentials, permissions or a required approval.
 GitHub state fields runners read and write to coordinate. Each signal has a
 canonical owner and a failure mode if it drifts out of sync.
 
+### 2.0 Canonical Ownership Resolver (GH#41326 / t19514)
+
+`.agents/scripts/ownership-resolver.sh` (backed by `ownership-resolver-parse.py`)
+is the single ownership resolver for a unit of work (keyed by `<owner/repo>#<issue>`,
+with PRs and machine-local worktrees as linked projections):
+
+- **Record:** extends `aidevops-interactive-claim/v1` comments (plus assignee)
+  with bounded lease fields (`transition`, `session`, `host`, `acquired_at`,
+  `lease_until`) and structured `OWNERSHIP_TRANSITION` lines (`acquire | adopt |
+  handover | release | expire`). Local stamps and worktree registry rows act as
+  same-host caches.
+- **Cross-host liveness:** keyed strictly on `session_id` + `host`, **never** on
+  GitHub login (interactive sessions and workers often share one login).
+- **Refusal contract:** `pre-edit-check.sh` emits `WORKTREE_OWNERSHIP_CONFLICT_REASON=<token>`
+  and `WORKTREE_OWNERSHIP_CLEARING_CONDITION=<condition>` from the shared catalog.
+  Resolver unavailability falls back to existing guards plus `resolver_unavailable`
+  without introducing a new hold. Read-both compatibility preserves legacy markers.
+
 ### 2.1 Assignees
 
 A non-self assignee on an issue signals another runner claimed it. Set by

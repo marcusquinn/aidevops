@@ -2515,7 +2515,7 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
 
 - [ ] t19516 Gate parity and generated fixtures: one gate definition for local and CI, with generated copy sets #enhancement ref:GH#41328
 
-- [ ] t19515 Capability resolution: one layer for host and runtime capabilities, with re-derivation validation #enhancement ref:GH#41327
+- [x] t19515 Capability resolution: one layer for host and runtime capabilities, with re-derivation validation #enhancement ref:GH#41327 pr:#42423 completed:2026-12-10
 
 - [ ] t19514 Ownership authority: one record and one resolver for who owns this unit of work #enhancement ref:GH#41326
 

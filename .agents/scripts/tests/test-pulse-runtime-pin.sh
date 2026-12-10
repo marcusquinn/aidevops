@@ -248,13 +248,17 @@ test_worker_exit_refill_uses_active_bundle_before_lock() {
 	local now=""
 	old_root=$(write_bundle "bundle-old")
 	active_root=$(write_bundle "bundle-active")
-	# Start the real wrapper from A, as an A-pinned worker does. Only its early
-	# bootstrap dependencies are needed: successful re-exec must precede leases.
-	cp "$REPO_ROOT/.agents/scripts/pulse-wrapper.sh" "$old_root/scripts/pulse-wrapper.sh"
-	cp "$REPO_ROOT/.agents/scripts/pulse-runtime-pin.sh" "$old_root/scripts/pulse-runtime-pin.sh"
-	cp "$REPO_ROOT/.agents/scripts/mkdir-exclusive.sh" "$old_root/scripts/mkdir-exclusive.sh"
-	cp "$REPO_ROOT/.agents/scripts/runtime-bundle-manifest.sh" "$old_root/scripts/runtime-bundle-manifest.sh"
-	cp "$REPO_ROOT/.agents/scripts/runtime-bundle-lease.sh" "$active_root/scripts/runtime-bundle-lease.sh"
+	# Start the real wrapper from A, as an A-pinned worker does. Derive its
+	# transitive sourced dependencies (GH#41328) so bootstrap changes never
+	# silently break this fixture.
+	bash "$REPO_ROOT/.agents/scripts/fixture-dependency-derive.sh" copy \
+		--root "$REPO_ROOT/.agents/scripts" \
+		--dest "$old_root/scripts" \
+		pulse-wrapper.sh
+	bash "$REPO_ROOT/.agents/scripts/fixture-dependency-derive.sh" copy \
+		--root "$REPO_ROOT/.agents/scripts" \
+		--dest "$active_root/scripts" \
+		runtime-bundle-lease.sh
 	cat >"$active_root/scripts/pulse-wrapper.sh" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail

@@ -303,6 +303,23 @@ _isc_cmd_claim_pr() {
 		_isc_warn "claim-pr: failed to set origin:interactive on PR #${pr}"
 		return 0
 	}
+	# GH#41326: record the adopt transition in the shared ownership marker format
+	# (best-effort; never breaks label adoption when comment posting is unavailable).
+	if ! declare -F ownership_format_transition_comment >/dev/null 2>&1 && [[ -r "${SCRIPT_DIR}/ownership-resolver.sh" ]]; then
+		# shellcheck source=ownership-resolver.sh
+		source "${SCRIPT_DIR}/ownership-resolver.sh" || true
+	fi
+	if declare -F ownership_format_transition_comment >/dev/null 2>&1; then
+		local adopt_host="" adopt_sess="" adopt_now="" adopt_lease="" adopt_body=""
+		adopt_host=$(_isc_hostname_or_fallback)
+		adopt_sess=$(ownership_current_session_id "$adopt_host" "$$" 2>/dev/null || echo "session-${adopt_host}-$$")
+		adopt_now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+		adopt_lease=$(ownership_compute_lease_until "" "" 2>/dev/null || echo "none")
+		adopt_body=$(ownership_format_transition_comment "adopt" "interactive" "$adopt_sess" "$adopt_host" "$adopt_now" "$adopt_lease" "$pr" 2>/dev/null || echo "")
+		if [[ -n "$adopt_body" ]] && declare -F gh_issue_comment >/dev/null 2>&1; then
+			gh_issue_comment "$pr" --repo "$slug" --body "$adopt_body" >/dev/null 2>&1 || true
+		fi
+	fi
 	_isc_info "claim-pr: PR #${pr} adopted (origin:interactive); review-thread workers will defer"
 	return 0
 }

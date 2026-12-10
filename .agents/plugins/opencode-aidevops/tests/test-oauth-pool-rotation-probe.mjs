@@ -29,10 +29,26 @@ function fixture(t) {
   // The production probe always reads the actual sibling installation.
   for (const name of moduleNames) copyFileSync(join(plugin, name), join(runtime, name));
   symlinkSync(runtime, join(installed, "plugins/opencode-aidevops"), "dir");
-  // GH#41281: oauth-pool-remote-sync.sh sources launchd-domain-lib.sh (GH#41204).
-  for (const name of ["oauth-pool-rotation-probe.mjs", "oauth-pool-helper.sh", "oauth-pool-add.sh", "oauth-pool-manage.sh", "oauth-pool-diagnose.sh", "oauth-pool-remote-sync.sh", "launchd-domain-lib.sh"]) {
-    copyFileSync(join(scripts, name), join(installed, "scripts", name));
-  }
+  // GH#41281 / GH#41328: derive oauth-pool-helper.sh and its transitive sourced
+  // shell libraries (including launchd-domain-lib.sh) instead of a hand-maintained list.
+  copyFileSync(
+    join(scripts, "oauth-pool-rotation-probe.mjs"),
+    join(installed, "scripts", "oauth-pool-rotation-probe.mjs"),
+  );
+  const derived = spawnSync(
+    "bash",
+    [
+      join(scripts, "fixture-dependency-derive.sh"),
+      "copy",
+      "--root",
+      scripts,
+      "--dest",
+      join(installed, "scripts"),
+      "oauth-pool-helper.sh",
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(derived.status, 0, `fixture-dependency-derive failed: ${derived.stderr}`);
   const home = join(root, "home");
   mkdirSync(join(home, ".aidevops"), { recursive: true });
   mkdirSync(join(home, ".local/share/opencode"), { recursive: true });

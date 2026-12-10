@@ -647,9 +647,34 @@ _handle_ownership_conflict() {
 	local o_session="$3"
 	local o_created="$4"
 
+	# GH#41326: map the failing ownership proof to a fixed reason token and
+	# clearing condition via ownership-resolver.sh; if unavailable, emit
+	# resolver_unavailable and keep today's guard behaviour.
+	local conflict_reason="resolver_unavailable"
+	local conflict_clearing="create a dedicated linked worktree for this session/task and retry"
+	local or_dir="${BASH_SOURCE[0]%/*}"
+	[[ "$or_dir" == "${BASH_SOURCE[0]}" ]] && or_dir="."
+	if ! declare -F ownership_conflict_reason_and_clearing >/dev/null 2>&1 && [[ -r "${or_dir}/ownership-resolver.sh" ]]; then
+		# shellcheck source=ownership-resolver.sh
+		source "${or_dir}/ownership-resolver.sh" || true
+	fi
+	if declare -F ownership_conflict_reason_and_clearing >/dev/null 2>&1; then
+		local resolved_pair=""
+		if resolved_pair=$(ownership_conflict_reason_and_clearing \
+			"${_PRE_EDIT_OWNER_MATCH_FAILED:-}" \
+			"${_PRE_EDIT_OWNER_PROOF_REASON:-}" \
+			"${_PRE_EDIT_OWNER_SESSION_PROOF_REJECTED:-}" \
+			"${_PRE_EDIT_ANCESTRY_FAILURE:-}" 2>/dev/null) && [[ -n "$resolved_pair" ]]; then
+			conflict_reason="${resolved_pair%%|*}"
+			conflict_clearing="${resolved_pair#*|}"
+		fi
+	fi
+
 	if [[ ! -t 0 ]] || [[ "${FULL_LOOP_HEADLESS:-false}" == "true" ]] || [[ "$LOOP_MODE" == "true" ]]; then
 		echo -e "${RED}BLOCKED${NC}: linked worktree is owned by another active session/process"
 		echo "WORKTREE_OWNERSHIP_CONFLICT=true"
+		echo "WORKTREE_OWNERSHIP_CONFLICT_REASON=$conflict_reason"
+		echo "WORKTREE_OWNERSHIP_CLEARING_CONDITION=$conflict_clearing"
 		echo "ACTION_REQUIRED=create_worktree"
 		echo "WORKTREE_PATH=$wt_path"
 		echo "WORKTREE_OWNER_PID=$o_pid"
@@ -672,6 +697,8 @@ _handle_ownership_conflict() {
 	echo "Owner PID: $o_pid"
 	[[ -n "$o_session" ]] && echo "Owner session: $o_session"
 	[[ -n "$o_created" ]] && echo "Owned since: $o_created"
+	echo "Reason: $conflict_reason"
+	echo "Clearing condition: $conflict_clearing"
 	echo ""
 	echo -e "${YELLOW}Use a dedicated linked worktree for this session/task to avoid cross-session edits.${NC}"
 	echo ""

@@ -18,6 +18,14 @@
 [[ -n "${_WORKER_LIFECYCLE_COMMON_ESCALATION_LOADED:-}" ]] && return 0
 _WORKER_LIFECYCLE_COMMON_ESCALATION_LOADED=1
 
+_ESC_SCRIPT_DIR="${BASH_SOURCE[0]%/*}"
+[[ "$_ESC_SCRIPT_DIR" == "${BASH_SOURCE[0]}" ]] && _ESC_SCRIPT_DIR="."
+if [[ -f "${_ESC_SCRIPT_DIR}/external-outcome-classifier.sh" ]]; then
+	# shellcheck source=external-outcome-classifier.sh
+	source "${_ESC_SCRIPT_DIR}/external-outcome-classifier.sh"
+fi
+unset _ESC_SCRIPT_DIR
+
 #######################################
 # Escalate issue model tier after repeated worker failures.
 #
@@ -356,6 +364,13 @@ escalate_issue_tier() {
 	[[ "$issue_number" =~ ^[0-9]+$ ]] || return 0
 	[[ -n "$repo_slug" ]] || return 0
 	[[ "$failure_count" =~ ^[0-9]+$ ]] || return 0
+
+	# t19517: external deferrals (verification_deferred, rate-budget rc=75,
+	# source cooldown) are never model-capability failures and must not
+	# trigger tier escalation or no_work strikes.
+	if declare -F eoc_is_deferred_reason >/dev/null 2>&1 && eoc_is_deferred_reason "$reason"; then
+		return 0
+	fi
 
 	if [[ -z "$crash_type" ]]; then
 		if _maybe_reclassify_worker_failed_as_no_work \

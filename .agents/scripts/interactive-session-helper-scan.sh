@@ -286,7 +286,26 @@ _isc_cmd_release_if_dead() {
 	local stamp_hostname local_hostname pid stored_hash
 	stamp_hostname=$(jq -r '.hostname // empty' "$stamp_path" 2>/dev/null || echo "")
 	local_hostname=$(_isc_hostname_or_fallback)
-	[[ -n "$stamp_hostname" && "$stamp_hostname" == "$local_hostname" ]] || return 1
+	local cross_host_expired=0
+	if [[ -z "$stamp_hostname" ]]; then
+		return 1
+	fi
+	if [[ "$stamp_hostname" != "$local_hostname" ]]; then
+		# GH#41326: cross-host stamps with an explicit expired lease_until can
+		# transition via expire; active or unparseable remote leases stay closed.
+		local lease_until="" lease_epoch="" now_epoch=""
+		lease_until=$(jq -r '.lease_until // empty' "$stamp_path" 2>/dev/null || echo "")
+		[[ -n "$lease_until" ]] || return 1
+		if ! declare -F ownership_iso_to_epoch >/dev/null 2>&1 && [[ -r "${SCRIPT_DIR}/ownership-resolver.sh" ]]; then
+			# shellcheck source=ownership-resolver.sh
+			source "${SCRIPT_DIR}/ownership-resolver.sh" || true
+		fi
+		declare -F ownership_iso_to_epoch >/dev/null 2>&1 || return 1
+		lease_epoch=$(ownership_iso_to_epoch "$lease_until" 2>/dev/null || echo "")
+		now_epoch=$(date -u '+%s')
+		[[ "$lease_epoch" =~ ^[0-9]+$ && "$lease_epoch" -le "$now_epoch" ]] || return 1
+		cross_host_expired=1
+	fi
 
 	local label_rc=0
 	local lockdown=0
@@ -296,13 +315,15 @@ _isc_cmd_release_if_dead() {
 	2) return 1 ;;
 	esac
 
-	pid=$(jq -r '.pid // empty' "$stamp_path" 2>/dev/null || echo "")
-	stored_hash=$(jq -r '.owner_argv_hash // empty' "$stamp_path" 2>/dev/null || echo "")
-	local stored_start claimed_at
-	stored_start=$(jq -r '.owner_start_token // empty' "$stamp_path" 2>/dev/null || echo "")
-	claimed_at=$(jq -r '.claimed_at // empty' "$stamp_path" 2>/dev/null || echo "")
-	if [[ -n "$pid" ]] && _isc_stamp_owner_alive "$pid" "${WORKER_PROCESS_PATTERN:-}" "$stored_hash" "$stored_start" "$claimed_at"; then
-		return 1
+	if [[ "$cross_host_expired" -eq 0 ]]; then
+		pid=$(jq -r '.pid // empty' "$stamp_path" 2>/dev/null || echo "")
+		stored_hash=$(jq -r '.owner_argv_hash // empty' "$stamp_path" 2>/dev/null || echo "")
+		local stored_start claimed_at
+		stored_start=$(jq -r '.owner_start_token // empty' "$stamp_path" 2>/dev/null || echo "")
+		claimed_at=$(jq -r '.claimed_at // empty' "$stamp_path" 2>/dev/null || echo "")
+		if [[ -n "$pid" ]] && _isc_stamp_owner_alive "$pid" "${WORKER_PROCESS_PATTERN:-}" "$stored_hash" "$stored_start" "$claimed_at"; then
+			return 1
+		fi
 	fi
 
 	if [[ "$lockdown" -eq 1 ]]; then
@@ -311,6 +332,12 @@ _isc_cmd_release_if_dead() {
 		_isc_issue_is_closed "$issue" "$slug" || return 1
 		_isc_info "release-if-dead: removing dead stamp for closed lockdown issue #${issue} in ${slug}"
 		rm -f "$stamp_path" 2>/dev/null || true
+		return 0
+	fi
+
+	if [[ "$cross_host_expired" -eq 1 ]]; then
+		_isc_info "release-if-dead: expiring #${issue} in ${slug} after cross-host lease expiry (host=${stamp_hostname})"
+		_isc_release_claim_by_stamp_path "$stamp_path" "lease-expired"
 		return 0
 	fi
 
