@@ -332,6 +332,60 @@ _update_warn_gh_minimum() {
 	return 0
 }
 
+_update_semver_lt() {
+	local ver_a="${1:-}" ver_b="${2:-}"
+	local semver_re='^([0-9]+)\.([0-9]+)\.([0-9]+)$'
+	[[ "$ver_a" =~ $semver_re ]] || return 1
+	local a_maj="${BASH_REMATCH[1]}" a_min="${BASH_REMATCH[2]}" a_pat="${BASH_REMATCH[3]}"
+	[[ "$ver_b" =~ $semver_re ]] || return 1
+	local b_maj="${BASH_REMATCH[1]}" b_min="${BASH_REMATCH[2]}" b_pat="${BASH_REMATCH[3]}"
+	if ((10#$a_maj != 10#$b_maj)); then
+		((10#$a_maj < 10#$b_maj))
+		return $?
+	fi
+	if ((10#$a_min != 10#$b_min)); then
+		((10#$a_min < 10#$b_min))
+		return $?
+	fi
+	((10#$a_pat < 10#$b_pat))
+	return $?
+}
+
+_update_converge_opencode_v2() {
+	local opencode_profile="$1" opencode_tested="$2" opencode_binary="$3"
+	[[ "$opencode_profile" == "v2" && "$opencode_tested" =~ ^2\.[0-9]+\.[0-9]+$ ]] || return 0
+	local v2_upgrade_lib="$AGENTS_DIR/scripts/opencode-v2-runtime-upgrade-lib.sh"
+	if [[ -f "$v2_upgrade_lib" ]] && command -v "$opencode_binary" &>/dev/null; then
+		# shellcheck source=../opencode-v2-runtime-upgrade-lib.sh
+		# shellcheck disable=SC1091  # resolved at runtime under $AGENTS_DIR
+		source "$v2_upgrade_lib"
+		if declare -F opencode_v2_upgrade_isolated_runtime >/dev/null 2>&1; then
+			opencode_v2_upgrade_isolated_runtime "" "$opencode_tested" "$(command -v "$opencode_binary")" || true
+		fi
+	fi
+	return 0
+}
+
+_update_report_opencode_pin() {
+	local opencode_profile="$1" opencode_installed="$2" opencode_pin="$3" opencode_registry="$4"
+	local opencode_tested="$5" opencode_introduced="$6" opencode_last_canary_date="$7"
+	local opencode_last_canary_result="$8" opencode_review_deadline="$9"
+	[[ "$opencode_pin" != "latest" ]] || return 0
+	local pin_age_days="unknown"
+	pin_age_days=$(python3 - "$opencode_introduced" <<'PY' 2>/dev/null || printf 'unknown\n'
+from datetime import date
+import sys
+print((date.today() - date.fromisoformat(sys.argv[1])).days)
+PY
+	)
+	print_info "OpenCode ${opencode_profile} compatibility pin: installed=${opencode_installed}, pinned=${opencode_pin}, registry=${opencode_registry}"
+	print_info "Pin scope=${OPENCODE_PIN_PLATFORM}/${OPENCODE_PIN_RUNTIME_MODE}, age=${pin_age_days}d, plugin-tested=${opencode_tested}, last-canary=${opencode_last_canary_date} (${opencode_last_canary_result}), review-deadline=${opencode_review_deadline}"
+	if [[ "$(date -u +%Y-%m-%d)" > "$opencode_review_deadline" ]]; then
+		print_warning "OpenCode compatibility pin review is overdue; scheduled Linux-headless canary must retain or advance it"
+	fi
+	return 0
+}
+
 _update_check_tools() {
 	echo ""
 	print_header "Maintaining Key Tools"
@@ -366,17 +420,7 @@ _update_check_tools() {
 	fi
 	# GH#42483: converge an installed isolated V2 runtime to profile testedVersion
 	# even when incremental setup skipped setup_opencode_runtimes.
-	if [[ "$opencode_profile" == "v2" && "$opencode_tested" =~ ^2\.[0-9]+\.[0-9]+$ ]]; then
-		local v2_upgrade_lib="$AGENTS_DIR/scripts/opencode-v2-runtime-upgrade-lib.sh"
-		if [[ -f "$v2_upgrade_lib" ]] && command -v "$opencode_binary" &>/dev/null; then
-			# shellcheck source=../opencode-v2-runtime-upgrade-lib.sh
-			# shellcheck disable=SC1091  # resolved at runtime under $AGENTS_DIR
-			source "$v2_upgrade_lib"
-			if declare -F opencode_v2_upgrade_isolated_runtime >/dev/null 2>&1; then
-				opencode_v2_upgrade_isolated_runtime "" "$opencode_tested" "$(command -v "$opencode_binary")" || true
-			fi
-		fi
-	fi
+	_update_converge_opencode_v2 "$opencode_profile" "$opencode_tested" "$opencode_binary"
 	local key_tool_cmds="$opencode_binary gh"
 	local key_tool_pkgs="$opencode_package brew:gh"
 	_update_warn_gh_minimum
@@ -406,15 +450,10 @@ _update_check_tools() {
 		fi
 		# GH#42483: for profile v2, compare installed against testedVersion and warn
 		# only when installed < testedVersion (never flag unvetted registry newer).
-		if [[ "$cmd_name" == "$opencode_binary" && "$opencode_profile" == "v2" && "$opencode_tested" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
-			local t_maj="${BASH_REMATCH[1]}" t_min="${BASH_REMATCH[2]}" t_pat="${BASH_REMATCH[3]}"
-			approved="$opencode_tested"
-			if [[ "$installed" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
-				local i_maj="${BASH_REMATCH[1]}" i_min="${BASH_REMATCH[2]}" i_pat="${BASH_REMATCH[3]}"
-				if ((10#$i_maj < 10#$t_maj || (10#$i_maj == 10#$t_maj && (10#$i_min < 10#$t_min || (10#$i_min == 10#$t_min && 10#$i_pat < 10#$t_pat))))); then
-					stale_tools="${stale_tools:+$stale_tools, }$cmd_name ($installed -> $approved)"
-					((++stale_count))
-				fi
+		if [[ "$cmd_name" == "$opencode_binary" && "$opencode_profile" == "v2" && "$opencode_tested" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+			if _update_semver_lt "$installed" "$opencode_tested"; then
+				stale_tools="${stale_tools:+$stale_tools, }$cmd_name ($installed -> $opencode_tested)"
+				((++stale_count))
 			fi
 			continue
 		fi
@@ -432,20 +471,9 @@ _update_check_tools() {
 		echo ""
 		print_warning "Automatic maintenance did not converge these tools; review the update output for permission or package-manager blockers"
 	fi
-	if [[ "$opencode_pin" != "latest" ]]; then
-		local pin_age_days="unknown"
-		pin_age_days=$(python3 - "$opencode_introduced" <<'PY' 2>/dev/null || printf 'unknown\n'
-from datetime import date
-import sys
-print((date.today() - date.fromisoformat(sys.argv[1])).days)
-PY
-		)
-		print_info "OpenCode ${opencode_profile} compatibility pin: installed=${opencode_installed}, pinned=${opencode_pin}, registry=${opencode_registry}"
-		print_info "Pin scope=${OPENCODE_PIN_PLATFORM}/${OPENCODE_PIN_RUNTIME_MODE}, age=${pin_age_days}d, plugin-tested=${opencode_tested}, last-canary=${opencode_last_canary_date} (${opencode_last_canary_result}), review-deadline=${opencode_review_deadline}"
-		if [[ "$(date -u +%Y-%m-%d)" > "$opencode_review_deadline" ]]; then
-			print_warning "OpenCode compatibility pin review is overdue; scheduled Linux-headless canary must retain or advance it"
-		fi
-	fi
+	_update_report_opencode_pin "$opencode_profile" "$opencode_installed" "$opencode_pin" "$opencode_registry" \
+		"$opencode_tested" "$opencode_introduced" "$opencode_last_canary_date" "$opencode_last_canary_result" \
+		"$opencode_review_deadline"
 	return 0
 }
 

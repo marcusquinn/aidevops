@@ -1635,6 +1635,64 @@ _setup_opencode_force_heal() {
 	return 0
 }
 
+_setup_opencode_first_time_install() {
+	local binary_name="$1" install_pkg="$2" current_bin="$3"
+	local installer=""
+	installer=$(_setup_opencode_installer 2>/dev/null || true)
+	if [[ -z "$installer" ]]; then
+		_setup_opencode_print_missing_installer
+		return 0
+	fi
+
+	print_info "OpenCode is the AI coding tool that aidevops is built for"
+	echo "  It provides an AI-powered terminal interface for development tasks."
+	echo ""
+
+	local install_oc
+	local install_label="OpenCode"
+	[[ "$binary_name" == "opencode2" ]] && install_label="OpenCode V2 preview"
+	setup_prompt install_oc "Install ${install_label} via $installer? [Y/n]: " "Y"
+	# shellcheck disable=SC2154  # set indirectly by setup_prompt via read
+	if [[ "$install_oc" =~ ^[Yy]?$ ]]; then
+		local install_timeout="${AIDEVOPS_OPENCODE_INSTALL_TIMEOUT:-180}"
+		if run_with_spinner "Installing ${install_label}" _setup_opencode_timeout_cmd "$install_timeout" _setup_install_opencode_package "$install_pkg"; then
+			print_success "${install_label} installed"
+
+			# Persist resolved path on first-time success too (t2891).
+			local new_bin
+			local preferred_bin=""
+			preferred_bin=$(command -v "$binary_name" 2>/dev/null || echo "")
+			if [[ "$(_setup_opencode_profile_id)" == "v2" ]]; then
+				preferred_bin=$(_setup_opencode_v2_install_binary 2>/dev/null || printf '%s' "$preferred_bin")
+			fi
+			new_bin=$(_setup_find_post_install_opencode_binary "$preferred_bin" 2>/dev/null || echo "")
+			if [[ -n "$new_bin" ]] && _setup_validate_opencode_binary "$new_bin"; then
+				local stable_bin
+				stable_bin=$(_setup_ensure_opencode_stable_shim "$new_bin") || {
+					print_warning "OpenCode stable shim verification failed for '$new_bin'"
+					return 1
+				}
+				_setup_record_opencode_binary_path "$stable_bin"
+			else
+				print_warning "Post-install OpenCode validation failed"
+				return 1
+			fi
+
+			echo ""
+			print_info "OpenCode needs authentication to use AI models."
+			print_info "Run '$binary_name auth login' to authenticate."
+			echo ""
+		else
+			print_warning "OpenCode installation failed"
+			_setup_opencode_print_manual_install_hint "$installer" "$install_pkg" "$current_bin"
+		fi
+	else
+		print_info "Skipped OpenCode installation"
+		print_info "Install later: $installer install -g $install_pkg"
+	fi
+	return 0
+}
+
 setup_opencode_cli() {
 	print_info "Setting up OpenCode CLI..."
 
@@ -1646,12 +1704,6 @@ setup_opencode_cli() {
 	local install_pkg=""
 	install_pkg=$(_setup_opencode_install_package "$package")
 
-	# t2891: validate the resolved binary is anomalyco/opencode, not a
-	# wrong package (claude CLI etc) that took the 'opencode' bin name.
-	# Without this, alex-solovyev's runner — where command -v opencode
-	# resolves to @anthropic-ai/claude-code — silently passes through
-	# this function, leaving t2887's runtime canary to throttle the spam
-	# without ever healing the binary.
 	local current_bin
 	current_bin=$(command -v "$binary_name" 2>/dev/null || echo "")
 	local validate_rc=0
@@ -1693,61 +1745,8 @@ setup_opencode_cli() {
 	fi
 
 	# Missing → first-time install path (preserves prompt for interactive UX).
-	local installer=""
-	installer=$(_setup_opencode_installer 2>/dev/null || true)
-	if [[ -z "$installer" ]]; then
-		_setup_opencode_print_missing_installer
-		return 0
-	fi
-
-	print_info "OpenCode is the AI coding tool that aidevops is built for"
-	echo "  It provides an AI-powered terminal interface for development tasks."
-	echo ""
-
-	local install_oc
-	local install_label="OpenCode"
-	[[ "$binary_name" == "opencode2" ]] && install_label="OpenCode V2 preview"
-	setup_prompt install_oc "Install ${install_label} via $installer? [Y/n]: " "Y"
-	if [[ "$install_oc" =~ ^[Yy]?$ ]]; then
-		local install_timeout="${AIDEVOPS_OPENCODE_INSTALL_TIMEOUT:-180}"
-		if run_with_spinner "Installing ${install_label}" _setup_opencode_timeout_cmd "$install_timeout" _setup_install_opencode_package "$install_pkg"; then
-			print_success "${install_label} installed"
-
-			# Persist resolved path on first-time success too (t2891).
-			local new_bin
-			local preferred_bin=""
-			preferred_bin=$(command -v "$binary_name" 2>/dev/null || echo "")
-			if [[ "$(_setup_opencode_profile_id)" == "v2" ]]; then
-				preferred_bin=$(_setup_opencode_v2_install_binary 2>/dev/null || printf '%s' "$preferred_bin")
-			fi
-			new_bin=$(_setup_find_post_install_opencode_binary "$preferred_bin" 2>/dev/null || echo "")
-			if [[ -n "$new_bin" ]] && _setup_validate_opencode_binary "$new_bin"; then
-				local stable_bin
-				stable_bin=$(_setup_ensure_opencode_stable_shim "$new_bin") || {
-					print_warning "OpenCode stable shim verification failed for '$new_bin'"
-					return 1
-				}
-				_setup_record_opencode_binary_path "$stable_bin"
-			else
-				print_warning "Post-install OpenCode validation failed"
-				return 1
-			fi
-
-			# Offer authentication
-			echo ""
-			print_info "OpenCode needs authentication to use AI models."
-			print_info "Run '$binary_name auth login' to authenticate."
-			echo ""
-		else
-			print_warning "OpenCode installation failed"
-			_setup_opencode_print_manual_install_hint "$installer" "$install_pkg" "$current_bin"
-		fi
-	else
-		print_info "Skipped OpenCode installation"
-		print_info "Install later: $installer install -g $install_pkg"
-	fi
-
-	return 0
+	_setup_opencode_first_time_install "$binary_name" "$install_pkg" "$current_bin"
+	return $?
 }
 
 _setup_opencode_v2_preview_enabled() {

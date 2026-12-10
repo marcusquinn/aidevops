@@ -76,7 +76,7 @@ assert_not_contains() {
 extract_function() {
 	local output_file="$1"
 	awk '
-		/^_update_check_tools\(\)[[:space:]]*\{/ { capturing = 1 }
+		/^(_update_semver_lt|_update_converge_opencode_v2|_update_report_opencode_pin|_update_check_tools)\(\)[[:space:]]*\{/ { capturing = 1; depth = 0 }
 		capturing {
 			print
 			line = $0
@@ -84,7 +84,7 @@ extract_function() {
 			line = $0
 			close_count = gsub(/\}/, "", line)
 			depth += open_count - close_count
-			if (depth == 0) exit
+			if (depth == 0) capturing = 0
 		}
 	' "$UPDATE_LIB" >"$output_file"
 	if [[ ! -s "$output_file" ]]; then
