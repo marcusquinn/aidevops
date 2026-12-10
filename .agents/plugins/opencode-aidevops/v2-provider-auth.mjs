@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
 
+import { existsSync } from "fs";
 import {
   ensureValidToken,
   getAccounts,
+  getPoolFilePath,
   markRejectedTokenFailure,
   patchAccount,
   poolAccountKey,
@@ -150,11 +152,38 @@ function hasExplicitStaticXAIKey() {
   );
 }
 
+function assertNoSentinelWithoutPoolAccounts(provider, runtime) {
+  const vars = PROVIDER_ACTIVATION_ENV[provider];
+  if (!vars) return;
+  const isSentinel = process.env[vars[0]] === "aidevops-oauth-pool"
+    || process.env[vars[1]] === "oauth-pool";
+  if (!isSentinel) return;
+  const configured = process.env.AIDEVOPS_OAUTH_POOL_FILE || "";
+  const poolPath = runtime.getPoolFilePath();
+  if (configured && !existsSync(configured) && existsSync(`${configured}.migrated`)) {
+    throw new Error(
+      `[aidevops] OAuth pool for ${provider} moved (${configured}.migrated); run 'opencode2 service restart' to use ${poolPath}.`,
+    );
+  }
+  if (!existsSync(poolPath)) {
+    throw new Error(
+      `[aidevops] OAuth pool file missing for ${provider} (${poolPath}); run 'opencode2 service restart' or 'aidevops model-accounts-pool add ${provider}'.`,
+    );
+  }
+  throw new Error(
+    `[aidevops] OAuth pool has no ${provider} accounts in ${poolPath}; run 'aidevops model-accounts-pool add ${provider}' (or 'opencode2 service restart' if recently migrated).`,
+  );
+}
+
 function createHttpRequestHook(runtime) {
   return async function httpRequest(event) {
     const provider = event.model?.providerID;
     const skipStaticXAI = provider === "xai" && hasExplicitStaticXAIKey();
-    if (!SUPPORTED_PROVIDERS.has(provider) || skipStaticXAI || runtime.listAccounts(provider).length === 0) return;
+    if (!SUPPORTED_PROVIDERS.has(provider) || skipStaticXAI) return;
+    if (runtime.listAccounts(provider).length === 0) {
+      assertNoSentinelWithoutPoolAccounts(provider, runtime);
+      return;
+    }
     const key = affinityKey(event);
     // Retry state holds the seat key (email + optional orgId, GH#38959), so a
     // rate-limited Team seat does not also skip the same-email Personal seat.
@@ -246,6 +275,7 @@ export function createV2ProviderAuthRuntime(dependencies = {}) {
     updateAccount: dependencies.patchAccount || patchAccount,
     rejectAccount: dependencies.markRejectedTokenFailure || markRejectedTokenFailure,
     activateProvider: dependencies.ensureProviderActivation || ensureProviderActivation,
+    getPoolFilePath: dependencies.getPoolFilePath || getPoolFilePath,
     validateToken: dependencies.ensureValidToken || ensureValidToken,
     fetch: dependencies.fetch || globalThis.fetch,
     requestAccounts: new WeakMap(),

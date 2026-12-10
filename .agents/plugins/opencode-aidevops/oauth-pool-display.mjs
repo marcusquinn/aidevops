@@ -11,6 +11,7 @@
 import {
   getAccounts, getPendingToken, getPoolFilePath, poolAccountKey, poolAccountLabel,
 } from "./oauth-pool-storage.mjs";
+import { resolvePoolFile } from "./oauth-pool-constants.mjs";
 import { describeUsage } from "./oauth-pool-ordering.mjs";
 import { getEndpointCooldownValue } from "./oauth-pool-token-endpoint.mjs";
 export {
@@ -33,8 +34,9 @@ export function poolAccountAddCommand(provider) {
     if (selected !== "anthropic" && selected !== "openai" && selected !== "xai") {
       return `the V2 ${selected} pool is not connected to provider requests`;
     }
-    const poolFile = process.env.AIDEVOPS_OAUTH_POOL_FILE;
-    if (!poolFile) return `the isolated V2 pool setup in .agents/tools/opencode/opencode.md`;
+    const configuredPool = process.env.AIDEVOPS_OAUTH_POOL_FILE;
+    if (!configuredPool) return `the isolated V2 pool setup in .agents/tools/opencode/opencode.md`;
+    const poolFile = resolvePoolFile(process.env);
     const quotedFile = `'${poolFile.replaceAll("'", "'\\''")}'`;
     const mode = selected === "openai" ? "AIDEVOPS_OPENAI_ADD_MODE=callback " : "";
     return `AIDEVOPS_OAUTH_POOL_FILE=${quotedFile} ${mode}aidevops model-accounts-pool add ${selected}`;

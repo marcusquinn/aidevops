@@ -13,7 +13,13 @@ import {
 } from "fs";
 import { randomUUID } from "crypto";
 import { dirname } from "path";
-import { POOL_FILE, POOL_LOCK_FILE } from "./oauth-pool-constants.mjs";
+import { resolvePoolFile } from "./oauth-pool-constants.mjs";
+
+function currentPoolPaths() {
+  const poolFile = resolvePoolFile();
+  const lockDir = `${poolFile}.lock.d`;
+  return { poolFile, lockDir, ownerFile: `${lockDir}/owner` };
+}
 
 // ---------------------------------------------------------------------------
 // Pool file I/O
@@ -131,9 +137,10 @@ export function selectSeat(accounts, email, org) {
  * @returns {Object}
  */
 export function loadPool() {
+  const { poolFile } = currentPoolPaths();
   try {
-    if (existsSync(POOL_FILE)) {
-      const raw = readFileSync(POOL_FILE, "utf-8");
+    if (existsSync(poolFile)) {
+      const raw = readFileSync(poolFile, "utf-8");
       return JSON.parse(raw);
     }
   } catch {
@@ -148,15 +155,16 @@ export function loadPool() {
  * @param {Object} data
  */
 export function savePool(data) {
-  const dir = dirname(POOL_FILE);
+  const { poolFile } = currentPoolPaths();
+  const dir = dirname(poolFile);
   let tmp = "";
   try {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     chmodSync(dir, 0o700);
-    tmp = `${POOL_FILE}.tmp.${process.pid}.${randomUUID()}`;
+    tmp = `${poolFile}.tmp.${process.pid}.${randomUUID()}`;
     writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
     chmodSync(tmp, 0o600);
-    renameSync(tmp, POOL_FILE);
+    renameSync(tmp, poolFile);
   } catch (err) {
     if (tmp) {
       try { unlinkSync(tmp); } catch { /* absent or already renamed */ }
@@ -170,15 +178,13 @@ export function savePool(data) {
 // Pool lock helpers (used only by withPoolLock)
 // ---------------------------------------------------------------------------
 
-const LOCK_DIR = POOL_LOCK_FILE + ".d";
-const OWNER_FILE = LOCK_DIR + "/owner";
 const LOCK_WAIT_MS = 30000;
 const OWNERLESS_LOCK_GRACE_MS = 30000;
 let activeAsyncLockToken = "";
 let asyncLockTail = Promise.resolve();
 
-function ensurePoolDirectory() {
-  const dir = dirname(POOL_FILE);
+function ensurePoolDirectory(poolFile) {
+  const dir = dirname(poolFile);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   chmodSync(dir, 0o700);
 }
@@ -194,14 +200,14 @@ function processIsLive(pid) {
 }
 
 /** Return a stable snapshot only when the current lock can be reclaimed. */
-function staleLockSnapshot() {
+function staleLockSnapshot(lockDir, ownerFile) {
   try {
-    const raw = readFileSync(OWNER_FILE, "utf-8");
+    const raw = readFileSync(ownerFile, "utf-8");
     const owner = JSON.parse(raw);
     return processIsLive(owner.pid) ? null : raw;
   } catch {
     try {
-      return Date.now() - statSync(LOCK_DIR).mtimeMs >= OWNERLESS_LOCK_GRACE_MS ? "" : null;
+      return Date.now() - statSync(lockDir).mtimeMs >= OWNERLESS_LOCK_GRACE_MS ? "" : null;
     } catch {
       return null;
     }
@@ -209,60 +215,60 @@ function staleLockSnapshot() {
 }
 
 /** Remove only the unchanged stale lock observed by staleLockSnapshot. */
-function removeStaleLock(snapshot) {
+function removeStaleLock(lockDir, ownerFile, snapshot) {
   try {
-    const current = readFileSync(OWNER_FILE, "utf-8");
+    const current = readFileSync(ownerFile, "utf-8");
     if (current !== snapshot) return;
   } catch {
     if (snapshot !== "") return;
   }
-  try { unlinkSync(OWNER_FILE); } catch { /* race */ }
-  try { rmdirSync(LOCK_DIR); } catch { /* race */ }
+  try { unlinkSync(ownerFile); } catch { /* race */ }
+  try { rmdirSync(lockDir); } catch { /* race */ }
 }
 
-function tryAcquireLock() {
+function tryAcquireLock(lockDir, ownerFile) {
   const token = randomUUID();
   try {
-    mkdirSync(LOCK_DIR, { mode: 0o700 });
+    mkdirSync(lockDir, { mode: 0o700 });
   } catch (err) {
     if (err?.code === "EEXIST") return "";
     throw err;
   }
   try {
-    chmodSync(LOCK_DIR, 0o700);
+    chmodSync(lockDir, 0o700);
     writeFileSync(
-      OWNER_FILE,
+      ownerFile,
       JSON.stringify({ schema: "aidevops.oauth-lock/v1", pid: process.pid, token, createdAt: Date.now() }),
       { flag: "wx", mode: 0o600 },
     );
-    chmodSync(OWNER_FILE, 0o600);
+    chmodSync(ownerFile, 0o600);
     return token;
   } catch (err) {
-    try { unlinkSync(OWNER_FILE); } catch { /* absent */ }
-    try { rmdirSync(LOCK_DIR); } catch { /* retained for diagnosis */ }
+    try { unlinkSync(ownerFile); } catch { /* absent */ }
+    try { rmdirSync(lockDir); } catch { /* retained for diagnosis */ }
     throw err;
   }
 }
 
 /** Release the lock only when its unguessable owner token still matches. */
-function releaseLock(token) {
+function releaseLock(lockDir, ownerFile, token) {
   try {
-    const owner = JSON.parse(readFileSync(OWNER_FILE, "utf-8"));
+    const owner = JSON.parse(readFileSync(ownerFile, "utf-8"));
     if (owner.pid !== process.pid || owner.token !== token) return;
-    try { unlinkSync(OWNER_FILE); } catch { /* ignore */ }
-    try { rmdirSync(LOCK_DIR); } catch { /* ignore */ }
+    try { unlinkSync(ownerFile); } catch { /* ignore */ }
+    try { rmdirSync(lockDir); } catch { /* ignore */ }
   } catch { /* lock dir already gone — that's fine */ }
 }
 
-function waitForLockSync() {
+function waitForLockSync(lockDir, ownerFile) {
   const deadline = Date.now() + LOCK_WAIT_MS;
   const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
   while (Date.now() < deadline) {
-    const token = tryAcquireLock();
+    const token = tryAcquireLock(lockDir, ownerFile);
     if (token) return token;
-    const snapshot = staleLockSnapshot();
+    const snapshot = staleLockSnapshot(lockDir, ownerFile);
     if (snapshot !== null) {
-      removeStaleLock(snapshot);
+      removeStaleLock(lockDir, ownerFile, snapshot);
       continue;
     }
     Atomics.wait(sleepBuf, 0, 0, 50);
@@ -270,14 +276,14 @@ function waitForLockSync() {
   throw new Error("[aidevops] OAuth pool: timed out waiting for pool lock");
 }
 
-async function waitForLockAsync() {
+async function waitForLockAsync(lockDir, ownerFile) {
   const deadline = Date.now() + LOCK_WAIT_MS;
   while (Date.now() < deadline) {
-    const token = tryAcquireLock();
+    const token = tryAcquireLock(lockDir, ownerFile);
     if (token) return token;
-    const snapshot = staleLockSnapshot();
+    const snapshot = staleLockSnapshot(lockDir, ownerFile);
     if (snapshot !== null) {
-      removeStaleLock(snapshot);
+      removeStaleLock(lockDir, ownerFile, snapshot);
       continue;
     }
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -297,11 +303,12 @@ async function waitForLockAsync() {
  * @returns {T}
  */
 export function withPoolLock(fn) {
-  ensurePoolDirectory();
+  const { poolFile, lockDir, ownerFile } = currentPoolPaths();
+  ensurePoolDirectory(poolFile);
   if (activeAsyncLockToken) return fn();
-  const token = waitForLockSync();
+  const token = waitForLockSync(lockDir, ownerFile);
   try { return fn(); }
-  finally { releaseLock(token); }
+  finally { releaseLock(lockDir, ownerFile, token); }
 }
 
 /**
@@ -314,7 +321,8 @@ export function withPoolLock(fn) {
  * @returns {Promise<T>}
  */
 export async function withPoolLockAsync(fn) {
-  ensurePoolDirectory();
+  const { poolFile, lockDir, ownerFile } = currentPoolPaths();
+  ensurePoolDirectory(poolFile);
   const previous = asyncLockTail;
   let advanceQueue = () => {};
   asyncLockTail = new Promise((resolve) => { advanceQueue = resolve; });
@@ -322,12 +330,12 @@ export async function withPoolLockAsync(fn) {
 
   let token = "";
   try {
-    token = await waitForLockAsync();
+    token = await waitForLockAsync(lockDir, ownerFile);
     activeAsyncLockToken = token;
     return await fn();
   } finally {
     activeAsyncLockToken = "";
-    if (token) releaseLock(token);
+    if (token) releaseLock(lockDir, ownerFile, token);
     advanceQueue();
   }
 }
@@ -573,5 +581,5 @@ export function patchAccount(provider, ref, patch) {
   });
 }
 
-/** Get the pool file path. */
-export function getPoolFilePath() { return POOL_FILE; }
+/** Get the active pool file path. */
+export function getPoolFilePath() { return resolvePoolFile(); }

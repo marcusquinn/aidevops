@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import subprocess
 import sys
 import tempfile
 import time
@@ -131,7 +133,78 @@ def _apply_merged(target_raw: dict[str, Any], merged_provs: dict[str, list[dict[
     return result
 
 
-def _merge_and_archive(legacy_path: str, unified_path: str, legacy_data: dict[str, Any]) -> int:
+def _pid_is_live(pid: int) -> bool:
+    if pid <= 1:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _read_process_pool_env(pid: int) -> str | None:
+    """Return AIDEVOPS_OAUTH_POOL_FILE for pid if readable, empty if unset, None if unreadable."""
+    proc_env = f"/proc/{pid}/environ"
+    if os.path.isfile(proc_env):
+        try:
+            with open(proc_env, "rb") as handle:
+                for entry in handle.read().split(b"\0"):
+                    if entry.startswith(b"AIDEVOPS_OAUTH_POOL_FILE="):
+                        return entry.split(b"=", 1)[1].decode("utf-8", errors="replace")
+            return ""
+        except OSError:
+            return None
+    try:
+        result = subprocess.run(
+            ["ps", "eww", "-p", str(pid), "-o", "command="],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0 or not result.stdout.strip():
+        return None
+    if not re.search(r"(?:^|\s)(?:HOME|PATH|USER)=", result.stdout):
+        # macOS SIP or process restrictions hid the environment; treat as unreadable.
+        return None
+    match = re.search(r"(?:^|\s)AIDEVOPS_OAUTH_POOL_FILE=(\S+)", result.stdout)
+    return match.group(1) if match else ""
+
+
+def _live_service_using_legacy_pool(service_json: str, legacy_path: str) -> int | None:
+    """Return live V2 service PID if it may still read legacy_path, else None."""
+    if not service_json:
+        return None
+    info = _load_regular_dict(service_json)
+    if not info:
+        return None
+    raw_pid = info.get("pid")
+    if isinstance(raw_pid, bool) or not isinstance(raw_pid, int):
+        return None
+    if not _pid_is_live(raw_pid):
+        return None
+    pool_env = _read_process_pool_env(raw_pid)
+    if pool_env is None:
+        # Fail safe: service is live and env is unreadable, keep legacy until restart.
+        return raw_pid
+    if not pool_env:
+        return None
+    if os.path.realpath(pool_env) == os.path.realpath(legacy_path):
+        return raw_pid
+    return None
+
+
+def _merge_and_archive(
+    legacy_path: str,
+    unified_path: str,
+    legacy_data: dict[str, Any],
+    keep_legacy: bool = False,
+) -> int:
     unified_raw = _load_regular_dict(unified_path) or {}
     unified_provs = _extract_provider_lists(unified_raw)
     total_changes = 0
@@ -141,14 +214,21 @@ def _merge_and_archive(legacy_path: str, unified_path: str, legacy_data: dict[st
         total_changes += count
     if total_changes > 0 or not os.path.exists(unified_path):
         _write_json_atomic(unified_path, _apply_merged(unified_raw, unified_provs))
-    archived = f"{legacy_path}.migrated"
-    os.replace(legacy_path, archived)
-    os.chmod(archived, 0o600)
+    if not keep_legacy:
+        archived = f"{legacy_path}.migrated"
+        os.replace(legacy_path, archived)
+        os.chmod(archived, 0o600)
     return total_changes
 
 
-def migrate_legacy_pool(legacy_path: str, unified_path: str) -> int:
-    """Merge legacy V2 pool into unified pool under .lock.d and archive legacy file."""
+def migrate_legacy_pool(
+    legacy_path: str,
+    unified_path: str,
+    *,
+    keep_legacy: bool = False,
+    service_json: str = "",
+) -> int:
+    """Merge legacy V2 pool into unified pool under .lock.d and archive when safe."""
     if not legacy_path or not unified_path or os.path.islink(unified_path):
         return 0
     if os.path.realpath(legacy_path) == os.path.realpath(unified_path):
@@ -156,12 +236,19 @@ def migrate_legacy_pool(legacy_path: str, unified_path: str) -> int:
     legacy_data = _load_regular_dict(legacy_path)
     if legacy_data is None:
         return 0
+    live_pid = _live_service_using_legacy_pool(service_json, legacy_path) if not keep_legacy else None
+    retain = keep_legacy or (live_pid is not None)
     os.makedirs(os.path.dirname(unified_path) or ".", mode=0o700, exist_ok=True)
     lock_dir = f"{unified_path}.lock.d"
     if not _acquire_lock(lock_dir):
         return 1
     try:
-        print(f"migrated={_merge_and_archive(legacy_path, unified_path, legacy_data)}")
+        changes = _merge_and_archive(legacy_path, unified_path, legacy_data, keep_legacy=retain)
+        if retain:
+            pid_note = f" service_pid={live_pid}" if live_pid is not None else ""
+            print(f"migrated={changes} deferred_archive=1{pid_note}")
+        else:
+            print(f"migrated={changes}")
         return 0
     finally:
         try:
@@ -172,9 +259,25 @@ def migrate_legacy_pool(legacy_path: str, unified_path: str) -> int:
 
 def main(argv: list[str]) -> int:
     home = os.path.expanduser("~")
-    legacy = argv[1] if len(argv) > 1 else os.path.join(home, ".aidevops", "runtimes", "opencode-v2", "auth", "oauth-pool.json")
-    unified = argv[2] if len(argv) > 2 else os.path.join(home, ".aidevops", "oauth-pool.json")
-    return migrate_legacy_pool(legacy, unified)
+    positionals: list[str] = []
+    keep_legacy = False
+    service_json = ""
+    idx = 1
+    while idx < len(argv):
+        arg = argv[idx]
+        if arg == "--keep-legacy":
+            keep_legacy = True
+        elif arg == "--service-json" and idx + 1 < len(argv):
+            service_json = argv[idx + 1]
+            idx += 1
+        elif arg.startswith("--service-json="):
+            service_json = arg.split("=", 1)[1]
+        else:
+            positionals.append(arg)
+        idx += 1
+    legacy = positionals[0] if len(positionals) > 0 else os.path.join(home, ".aidevops", "runtimes", "opencode-v2", "auth", "oauth-pool.json")
+    unified = positionals[1] if len(positionals) > 1 else os.path.join(home, ".aidevops", "oauth-pool.json")
+    return migrate_legacy_pool(legacy, unified, keep_legacy=keep_legacy, service_json=service_json)
 
 
 if __name__ == "__main__":

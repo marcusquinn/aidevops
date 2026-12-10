@@ -265,4 +265,36 @@ jq -e '(.anthropic | length == 3)
   and (.openai | length == 1 and .[0].email == "oa@example.com")' "$unified_pool" >/dev/null
 assert_eq "v2-readiness resolves unified pool after migration" "ready" "$(env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY python3 "$HELPER" v2-readiness)"
 
+# GH#42588: when a live V2 service still pins the legacy OAuth pool in its env,
+# setup merges accounts into unified_pool but retains legacy_v2_pool until restart.
+rm -f "${legacy_v2_pool}.migrated"
+cat >"$legacy_v2_pool" <<'JSON'
+{
+  "anthropic": [
+    {"email": "live-svc@example.com", "status": "active", "expires": 4000}
+  ]
+}
+JSON
+AIDEVOPS_OAUTH_POOL_FILE="$legacy_v2_pool" python3 -c 'import time; time.sleep(30)' &
+live_legacy_pid=$!
+trap 'kill "$live_legacy_pid" 2>/dev/null || true; rm -rf "$SANDBOX"' EXIT
+mkdir -p "${v2_state_dir}"
+printf '{"pid": %d, "url": "http://127.0.0.1:4096"}\n' "$live_legacy_pid" >"${v2_state_dir}/service.json"
+AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_runtime_plugins
+[[ -f "$legacy_v2_pool" && ! -e "${legacy_v2_pool}.migrated" ]]
+jq -e 'any(.anthropic[]; .email == "live-svc@example.com")' "$unified_pool" >/dev/null
+kill "$live_legacy_pid" 2>/dev/null || true
+wait "$live_legacy_pid" 2>/dev/null || true
+
+# Once the restarted service uses unified_pool, setup archives legacy_v2_pool.
+AIDEVOPS_OAUTH_POOL_FILE="$unified_pool" python3 -c 'import time; time.sleep(30)' &
+live_unified_pid=$!
+trap 'kill "$live_unified_pid" 2>/dev/null || true; rm -rf "$SANDBOX"' EXIT
+printf '{"pid": %d, "url": "http://127.0.0.1:4096"}\n' "$live_unified_pid" >"${v2_state_dir}/service.json"
+AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_runtime_plugins
+[[ ! -e "$legacy_v2_pool" && -f "${legacy_v2_pool}.migrated" ]]
+kill "$live_unified_pid" 2>/dev/null || true
+wait "$live_unified_pid" 2>/dev/null || true
+rm -f "${v2_state_dir}/service.json"
+
 printf 'OpenCode runtime profile tests passed\n'
