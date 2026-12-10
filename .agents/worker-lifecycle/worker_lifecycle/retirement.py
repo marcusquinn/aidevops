@@ -36,6 +36,7 @@ from .preservation import (
 from .recovery import prepare_retirement, recovery_evidence
 from .retirement_containers import finish_retired
 from .retirement_locks import event_id as _event_id, lock_exclusive_named
+from .retirement_queue import queued
 from .storage import LifecycleRegistry, StoreConflict
 
 
@@ -331,10 +332,16 @@ def retire_worktree(
         raise StoreConflict("generation-path-mismatch")
     with _lock(store, generation):
         plan = _event(store, _event_id(generation, "planned"))
+        journaled = plan is not None
         if plan is None:
             prepared = prepare_retirement(store, path, generation, archive.recover)
             if prepared["status"] != "registered-runs-ended":
                 return prepared
+            # A cleanup-pass review queues the expensive steps (GH#42463);
+            # `prepare_retirement` above is idempotent on the retry.
+            deferred = queued(generation)
+            if deferred is not None:
+                return deferred
             with DirectoryHandle(path):
                 plan = _new_plan(store, path, generation, archive)
         if (plan.get("type") != "retirement-planned"
@@ -342,4 +349,7 @@ def retire_worktree(
                 or (plan["source"], plan["repo"], plan["base"], plan["output_root"])
                 != (str(path), repo, base, str(root))):
             raise StoreConflict("retirement-parameters-changed")
+        deferred = queued(generation) if journaled else None
+        if deferred is not None:
+            return deferred
         return _finish(store, path, generation, plan, root)

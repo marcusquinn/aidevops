@@ -283,7 +283,7 @@ _cleanup_registry_worktrees() {
 	local python="$2"
 	local budget="$3"
 	local result="" retired="" failed="" archive_failed="" held="" reconciled="" quarantined=0
-	local needs_attention=0 attention_reasons="" never_bound=0
+	local needs_attention=0 attention_reasons="" never_bound=0 examined=0 queued=0 deferred=0
 	if ! result=$("$python" -E -s -B "${_PULSE_CLEANUP_SCRIPT_DIR}/../worker-lifecycle/worker-registry.py" \
 		--state-dir "$state_dir" cleanup --repos-config "${HOME}/.config/aidevops/repos.json" \
 		--output-root "${AIDEVOPS_WORKTREE_ARCHIVE_ROOT:-${HOME}/.aidevops/recovery/archives}" \
@@ -299,6 +299,10 @@ _cleanup_registry_worktrees() {
 	quarantined=$(jq -er '(.quarantined // 0) | numbers' <<<"$result") || quarantined=0
 	# GH#42309: never-bound generations the pass closed on their own facts.
 	never_bound=$(jq -er '(.never_bound_authorized // 0) | numbers' <<<"$result") || never_bound=0
+	# GH#42463: rows reviewed, retirements queued, and queued ones left for the next pass.
+	examined=$(jq -er '(.examined // 0) | numbers' <<<"$result") || examined=0
+	queued=$(jq -er '(.retirement_queued // 0) | numbers' <<<"$result") || queued=0
+	deferred=$(jq -er '(.retirement_deferred // 0) | numbers' <<<"$result") || deferred=0
 	# GH#42174: holds past their per-reason TTL are reported, never removed.
 	needs_attention=$(jq -er '(.needs_attention // 0) | numbers' <<<"$result") || needs_attention=0
 	# The pass emits reason counts at most once per day.
@@ -313,8 +317,9 @@ _cleanup_registry_worktrees() {
 	# so its named holds must reach refused=/skip_reasons= too.
 	_cleanup_note_refusals "$result" admission
 	CLEANUP_WORKTREES_SKIPPED=0
-	printf '[pulse-wrapper] Lifecycle cleanup: retired=%s failed=%s held=%s archive_failed=%s reconciled=%s quarantined=%s needs_attention=%s never_bound=%s\n' \
-		"$retired" "$failed" "$held" "$archive_failed" "$reconciled" "$quarantined" "$needs_attention" "$never_bound" >>"$LOGFILE"
+	printf '[pulse-wrapper] Lifecycle cleanup: retired=%s failed=%s held=%s archive_failed=%s reconciled=%s quarantined=%s needs_attention=%s never_bound=%s examined=%s queued=%s deferred=%s\n' \
+		"$retired" "$failed" "$held" "$archive_failed" "$reconciled" "$quarantined" "$needs_attention" "$never_bound" \
+		"$examined" "$queued" "$deferred" >>"$LOGFILE"
 	if [[ -n "$attention_reasons" ]]; then
 		printf '[pulse-wrapper] Cleanup needs-attention: %s\n' "$attention_reasons" >>"$LOGFILE"
 	fi

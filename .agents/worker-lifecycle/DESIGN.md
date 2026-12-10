@@ -211,8 +211,9 @@ pass closes it unattended with the `reclaim-unowned` authorization
    commits in the same writer transaction as `admit`. A launch that admitted
    first makes closure refuse; one arriving after closure gets `AdmissionClosed`.
 
-The tree then retires archive-first in the same pass, keeping its branch
-(`never_bound_authorized` in the report, `never_bound=N` in the Pulse log). A
+The tree then joins the pass's retirement queue and retires archive-first,
+keeping its branch (`never_bound_authorized` in the report, `never_bound=N` in
+the Pulse log; queue: [CLEANUP.md](CLEANUP.md#registry-driven-cleanup-pass)). A
 crash after closure leaves a standing authorization that the next pass retires.
 A refusal keeps admission open, the finished-PR decision applies unchanged, and
 a hold names the refusal as `never_bound`. Inside the grace the hold reason is
