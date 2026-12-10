@@ -998,6 +998,13 @@ _install_authorized_pulse_launchd() {
 	local domain
 	command -v launchctl >/dev/null 2>&1 || return 1
 	domain=$(launchd_domain)
+	# GH#41252: headless Mac with a daemon twin (installed or opted in): the
+	# system LaunchDaemon replaces the LaunchAgent; there is no gui/<uid> to
+	# enable or bootstrap into.
+	if launchd_daemon_mode "$pulse_label"; then
+		_launchd_install_if_changed "$pulse_label" "$pulse_plist" "$pulse_plist_content" || return 1
+		return 0
+	fi
 	# GH#41204: no GUI domain (headless Mac) — say so instead of failing on
 	# an opaque enable/bootstrap error.
 	if ! launchd_domain_available; then
@@ -1005,7 +1012,13 @@ _install_authorized_pulse_launchd() {
 		return 1
 	fi
 
+	if ! command -v launchctl >/dev/null 2>&1; then
+		print_error "launchctl is not available; cannot enable Pulse LaunchAgent ${domain}/${pulse_label}"
+		return 1
+	fi
+	# shell-portability: ignore next — guarded by command -v launchctl above
 	if ! launchctl enable "${domain}/${pulse_label}"; then
+		# shell-portability: ignore next — diagnostic text, not command execution
 		print_error "Failed to enable Pulse LaunchAgent ${domain}/${pulse_label}; inspect launchctl print-disabled ${domain}"
 		return 1
 	fi

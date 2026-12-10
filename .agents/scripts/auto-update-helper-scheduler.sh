@@ -97,7 +97,8 @@ _launchd_is_loaded() {
 # Returns: 0 if registered, 1 otherwise
 #######################################
 _launchd_is_running_in_domain() {
-	launchd_label_registered "$LAUNCHD_LABEL"
+	# GH#41252: a registered system LaunchDaemon twin counts as running
+	launchd_label_active "$LAUNCHD_LABEL"
 	return $?
 }
 
@@ -289,7 +290,16 @@ _migrate_cron_to_launchd() {
 		fi
 	fi
 
-	# Remove old cron entry
+	_remove_cron_marker_entry
+
+	log_info "Migration complete: auto-update now managed by launchd"
+	return 0
+}
+
+#######################################
+# Remove the auto-update cron entry (migration cleanup)
+#######################################
+_remove_cron_marker_entry() {
 	local temp_cron
 	temp_cron=$(mktemp)
 	if crontab -l 2>/dev/null | grep -vF "$CRON_MARKER" >"$temp_cron"; then
@@ -298,8 +308,45 @@ _migrate_cron_to_launchd() {
 		crontab -r 2>/dev/null || true
 	fi
 	rm -f "$temp_cron"
+	return 0
+}
 
-	log_info "Migration complete: auto-update now managed by launchd"
+#######################################
+# GH#41252: install auto-update as a system LaunchDaemon twin (headless Mac,
+# no gui/<uid> domain). Same label, runs as the current user; the LaunchAgent
+# copy is retired so the job never runs twice.
+# Arguments:
+#   $1 - desired plist content
+#   $2 - interval (minutes)
+#   $3 - script_path
+# Returns: 0 on success, 1 on failure
+#######################################
+_cmd_enable_launchd_daemon() {
+	local new_content="$1"
+	local interval="$2"
+	local script_path="$3"
+
+	local daemon_label
+	daemon_label=$(launchd_daemon_label "$LAUNCHD_LABEL") || daemon_label="$LAUNCHD_LABEL"
+	if ! launchd_daemon_install_content "$LAUNCHD_LABEL" "$new_content" "$LAUNCHD_PLIST"; then
+		print_error "Failed to install LaunchDaemon: $daemon_label (${LAUNCHD_DAEMON_LAST_ERROR:-unknown error})"
+		return 1
+	fi
+	# A leftover cron entry would run the job a second time
+	if _crontab_has_marker; then
+		_remove_cron_marker_entry
+	fi
+	update_state "enable" "$(get_local_version)" "enabled"
+	print_success "Auto-update enabled (every ${interval} minutes)"
+	echo ""
+	echo "  Scheduler: launchd (system LaunchDaemon as $(launchd_daemon_user))"
+	echo "  Label:     $daemon_label"
+	echo "  Plist:     $(launchd_daemon_plist_path "$LAUNCHD_LABEL")"
+	echo "  Script:    $script_path"
+	echo "  Logs:      $LOG_FILE"
+	echo ""
+	echo "  Disable with: aidevops auto-update disable"
+	echo "  Check now:    aidevops auto-update check"
 	return 0
 }
 
@@ -313,8 +360,13 @@ _cmd_enable_launchd() {
 	local interval="$2"
 	local interval_seconds=$((interval * 60))
 
-	# GH#41204: without a GUI domain a legacy load "succeeds" but never runs.
-	if ! launchd_domain_available; then
+	# GH#41252: headless Mac with a daemon twin (installed, or opted in) runs
+	# as a system LaunchDaemon instead of a LaunchAgent.
+	local daemon_mode=0
+	if launchd_daemon_mode "$LAUNCHD_LABEL"; then
+		daemon_mode=1
+	elif ! launchd_domain_available; then
+		# GH#41204: without a GUI domain a legacy load "succeeds" but never runs.
 		_launchd_print_domain_unavailable
 		return 1
 	fi
@@ -330,8 +382,10 @@ _cmd_enable_launchd() {
 	fi
 	rm -f "$old_plist"
 
-	# Auto-migrate existing cron entry if present
-	_migrate_cron_to_launchd "$script_path" "$interval_seconds"
+	# Auto-migrate existing cron entry if present (daemon mode removes it itself)
+	if [[ "$daemon_mode" -eq 0 ]]; then
+		_migrate_cron_to_launchd "$script_path" "$interval_seconds"
+	fi
 
 	mkdir -p "$LAUNCHD_DIR"
 
@@ -346,6 +400,11 @@ _cmd_enable_launchd() {
 	# Generate plist content and compare to existing (t1265)
 	local new_content
 	new_content=$(_generate_auto_update_plist "$display_link" "$interval_seconds" "${PATH}")
+
+	if [[ "$daemon_mode" -eq 1 ]]; then
+		_cmd_enable_launchd_daemon "$new_content" "$interval" "$script_path"
+		return $?
+	fi
 
 	# Skip if already loaded with identical config (avoids macOS notification)
 	if _launchd_is_loaded && [[ -f "$LAUNCHD_PLIST" ]]; then
@@ -692,6 +751,17 @@ cmd_disable() {
 
 	if [[ "$backend" == "launchd" ]]; then
 		local had_entry=false
+
+		# GH#41252: remove the headless system LaunchDaemon twin as well
+		if launchd_daemon_twin_installed "$LAUNCHD_LABEL" || launchd_daemon_registered "$LAUNCHD_LABEL"; then
+			if launchd_daemon_remove "$LAUNCHD_LABEL"; then
+				had_entry=true
+			else
+				# Keep state "enabled": the daemon would still run the job
+				print_error "${LAUNCHD_DAEMON_LAST_ERROR:-LaunchDaemon ${LAUNCHD_LABEL} was not removed}"
+				return 1
+			fi
+		fi
 
 		if _launchd_is_loaded; then
 			had_entry=true

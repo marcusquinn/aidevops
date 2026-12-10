@@ -866,6 +866,17 @@ cmd_check() {
 # Print the launchd (macOS LaunchAgent) scheduler status block
 #######################################
 _cmd_status_launchd() {
+	if launchd_daemon_registered "$LAUNCHD_LABEL"; then
+		# GH#41252: headless Mac running the job as a system LaunchDaemon twin.
+		echo -e "  Scheduler: launchd (macOS system LaunchDaemon)"
+		echo -e "  Status:    ${GREEN}$(launchd_daemon_status_text "$LAUNCHD_LABEL")${NC}"
+		printf '  Label:     %s\n' "$(launchd_daemon_label "$LAUNCHD_LABEL")"
+		echo "  Plist:     $(launchd_daemon_plist_path "$LAUNCHD_LABEL")"
+		if grep -q -- "$CRON_MARKER" <<<"$(crontab -l 2>/dev/null)"; then
+			echo -e "  ${YELLOW}Note: legacy cron entry found — it would run the job twice; run 'aidevops auto-update enable' to remove it${NC}"
+		fi
+		return 0
+	fi
 	echo -e "  Scheduler: launchd (macOS LaunchAgent)"
 	if ! launchd_domain_available; then
 		# GH#41204: headless Mac — a plist or `launchctl list` entry is not a running job.
@@ -875,6 +886,7 @@ _cmd_status_launchd() {
 			echo "  Plist:     $LAUNCHD_PLIST (installed, but no launchd domain runs it)"
 		fi
 		echo "  Fix:       log in to this account once (console or Screen Sharing), then: aidevops update"
+		echo "  Or:        AIDEVOPS_LAUNCHD_HEADLESS_DAEMONS=1 aidevops update  (opt-in system LaunchDaemon, needs sudo)"
 	elif _launchd_is_running_in_domain; then
 		local launchctl_info
 		launchctl_info=$(launchctl list 2>/dev/null | grep -F "$LAUNCHD_LABEL" || true)

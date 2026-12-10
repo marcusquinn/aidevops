@@ -119,6 +119,23 @@ cmd_install() {
 	self_path=$(_resolve_self_path)
 	new_content=$(_generate_plist_content "$self_path")
 
+	# GH#41252: headless Mac — a system LaunchDaemon twin (installed, or opted
+	# in) replaces the LaunchAgent; no ~/Library/LaunchAgents copy is kept.
+	if launchd_daemon_mode "$LAUNCHD_LABEL"; then
+		local daemon_label
+		daemon_label=$(launchd_daemon_label "$LAUNCHD_LABEL") || daemon_label="$LAUNCHD_LABEL"
+		if launchd_daemon_install_content "$LAUNCHD_LABEL" "$new_content" "$LAUNCHD_PLIST"; then
+			print_success "opencode DB maintenance scheduled (weekly, system LaunchDaemon as $(launchd_daemon_user))"
+			print_info "  Label:  $daemon_label"
+			print_info "  Plist:  $(launchd_daemon_plist_path "$LAUNCHD_LABEL")"
+			_log INFO "install: LaunchDaemon twin loaded ($daemon_label → $self_path)"
+			return 0
+		fi
+		print_error "Failed to install LaunchDaemon: $daemon_label (${LAUNCHD_DAEMON_LAST_ERROR:-unknown error})"
+		_log ERROR "install: LaunchDaemon twin failed"
+		return 1
+	fi
+
 	# Content-diff: skip reload if identical and already loaded (same semantics
 	# as _launchd_install_if_changed in setup.sh).
 	if [[ -f "$LAUNCHD_PLIST" ]] && _launchd_is_loaded; then
@@ -158,6 +175,16 @@ cmd_uninstall() {
 	fi
 
 	local changed=false
+	local daemon_remove_failed=false
+	# GH#41252: remove the headless system LaunchDaemon twin as well
+	if launchd_daemon_twin_installed "$LAUNCHD_LABEL" || launchd_daemon_registered "$LAUNCHD_LABEL"; then
+		if launchd_daemon_remove "$LAUNCHD_LABEL"; then
+			changed=true
+		else
+			daemon_remove_failed=true
+			print_warning "${LAUNCHD_DAEMON_LAST_ERROR:-LaunchDaemon ${LAUNCHD_LABEL} was not removed}"
+		fi
+	fi
 	if _launchd_is_loaded; then
 		launchctl unload "$LAUNCHD_PLIST" 2>/dev/null || true
 		changed=true
@@ -165,6 +192,13 @@ cmd_uninstall() {
 	if [[ -f "$LAUNCHD_PLIST" ]]; then
 		rm -f "$LAUNCHD_PLIST"
 		changed=true
+	fi
+
+	if [[ "$daemon_remove_failed" == true ]]; then
+		if [[ "$changed" == true ]]; then
+			print_info "Removed LaunchAgent copy, but system LaunchDaemon remains installed"
+		fi
+		return 1
 	fi
 
 	if [[ "$changed" == true ]]; then
@@ -179,7 +213,10 @@ cmd_uninstall() {
 cmd_status() {
 	local installed=false
 	if _is_macos; then
-		if _launchd_is_loaded; then
+		if launchd_daemon_registered "$LAUNCHD_LABEL"; then
+			print_success "macOS $(launchd_daemon_status_text "$LAUNCHD_LABEL"): $(launchd_daemon_label "$LAUNCHD_LABEL")"
+			installed=true
+		elif _launchd_is_loaded; then
 			print_success "macOS LaunchAgent loaded: $LAUNCHD_LABEL"
 			installed=true
 		fi

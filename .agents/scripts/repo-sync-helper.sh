@@ -808,6 +808,25 @@ _enable_launchd() {
 	local new_content
 	new_content=$(_generate_plist "$display_link" "$interval_seconds" "${PATH}")
 
+	# GH#41252: headless Mac — a system LaunchDaemon twin (installed, or opted
+	# in) replaces the LaunchAgent; no ~/Library/LaunchAgents copy is kept.
+	if launchd_daemon_mode "$LAUNCHD_LABEL"; then
+		local daemon_label
+		daemon_label=$(launchd_daemon_label "$LAUNCHD_LABEL") || daemon_label="$LAUNCHD_LABEL"
+		if launchd_daemon_install_content "$LAUNCHD_LABEL" "$new_content" "$LAUNCHD_PLIST"; then
+			update_state_action "enable" "enabled"
+			print_success "Repo sync enabled as a system LaunchDaemon (every ${interval} min)"
+			echo ""
+			echo "  Scheduler: launchd (system LaunchDaemon as $(launchd_daemon_user))"
+			printf '  Label:     %s\n' "$daemon_label"
+			echo "  Plist:     $(launchd_daemon_plist_path "$LAUNCHD_LABEL")"
+			echo "  Logs:      $LOG_FILE"
+			return 0
+		fi
+		print_error "Failed to install LaunchDaemon: $daemon_label (${LAUNCHD_DAEMON_LAST_ERROR:-unknown error})"
+		return 1
+	fi
+
 	# Skip if already loaded with identical config (avoids macOS notification)
 	if _launchd_is_loaded && [[ -f "$LAUNCHD_PLIST" ]]; then
 		local existing_content
@@ -1062,6 +1081,17 @@ cmd_disable() {
 
 	if [[ "$backend" == "launchd" ]]; then
 		local had_entry=false
+		local daemon_remove_failed=false
+
+		# GH#41252: remove the headless system LaunchDaemon twin as well
+		if launchd_daemon_twin_installed "$LAUNCHD_LABEL" || launchd_daemon_registered "$LAUNCHD_LABEL"; then
+			if launchd_daemon_remove "$LAUNCHD_LABEL"; then
+				had_entry=true
+			else
+				daemon_remove_failed=true
+				print_warning "${LAUNCHD_DAEMON_LAST_ERROR:-LaunchDaemon ${LAUNCHD_LABEL} was not removed}"
+			fi
+		fi
 
 		if _launchd_is_loaded; then
 			had_entry=true
@@ -1096,6 +1126,13 @@ cmd_disable() {
 			crontab "$temp_cron"
 			rm -f "$temp_cron"
 			had_entry=true
+		fi
+
+		if [[ "$daemon_remove_failed" == "true" ]]; then
+			if [[ "$had_entry" == "true" ]]; then
+				print_info "Removed local scheduler entries, but system LaunchDaemon remains installed"
+			fi
+			return 1
 		fi
 
 		if [[ "$had_entry" == "true" ]]; then
@@ -1232,7 +1269,12 @@ cmd_status() {
 	echo ""
 
 	if [[ "$backend" == "launchd" ]]; then
-		if _launchd_is_loaded; then
+		if launchd_daemon_twin_installed "$LAUNCHD_LABEL" && launchd_daemon_registered "$LAUNCHD_LABEL"; then
+			echo -e "  Scheduler: launchd (macOS system LaunchDaemon)"
+			echo -e "  Status:    ${GREEN}$(launchd_daemon_status_text "$LAUNCHD_LABEL")${NC}"
+			echo "  Label:     $(launchd_daemon_label "$LAUNCHD_LABEL")"
+			echo "  Plist:     $(launchd_daemon_plist_path "$LAUNCHD_LABEL")"
+		elif _launchd_is_loaded; then
 			local launchctl_info pid exit_code
 			launchctl_info=$(launchctl list 2>/dev/null | grep -F "$LAUNCHD_LABEL" || true)
 			pid=$(echo "$launchctl_info" | awk '{print $1}')

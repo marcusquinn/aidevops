@@ -598,7 +598,13 @@ _uninstall_scheduler() {
 
 	if [[ "$_os" == "Darwin" ]]; then
 		local _plist="$HOME/Library/LaunchAgents/${launchd_label}.plist"
-		if _launchd_has_agent "$launchd_label"; then
+		# GH#41252: remove the headless system LaunchDaemon twin as well
+		if launchd_daemon_twin_installed "$launchd_label" || launchd_daemon_registered "$launchd_label"; then
+			if _launchd_remove_daemon_twin "$launchd_label"; then
+				print_info "${success_msg} (launchd daemon twin removed)"
+			fi
+		fi
+		if _launchd_has_gui_agent "$launchd_label" "$_plist"; then
 			launchctl unload "$_plist" 2>/dev/null || true
 			rm -f "$_plist"
 			print_info "${success_msg} (launchd agent removed)"
@@ -633,7 +639,14 @@ _uninstall_pulse() {
 	local pulse_label="$2"
 	if [[ "$_os" == "Darwin" ]]; then
 		local pulse_plist="$HOME/Library/LaunchAgents/${pulse_label}.plist"
-		if _launchd_has_agent "$pulse_label"; then
+		# GH#41252: remove the headless system LaunchDaemon twin as well
+		if launchd_daemon_twin_installed "$pulse_label" || launchd_daemon_registered "$pulse_label"; then
+			if _launchd_remove_daemon_twin "$pulse_label"; then
+				pkill -f 'Supervisor Pulse' 2>/dev/null || true
+				print_info "Supervisor pulse disabled (launchd daemon twin removed per config)"
+			fi
+		fi
+		if _launchd_has_gui_agent "$pulse_label" "$pulse_plist"; then
 			launchctl unload "$pulse_plist" || true
 			rm -f "$pulse_plist"
 			pkill -f 'Supervisor Pulse' 2>/dev/null || true
