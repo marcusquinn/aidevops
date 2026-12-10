@@ -2513,11 +2513,11 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
 
 - [ ] t19517 External outcome classifier: one transient-vs-terminal decision and a re-arm invariant #enhancement ref:GH#41329
 
-- [ ] t19516 Gate parity and generated fixtures: one gate definition for local and CI, with generated copy sets #enhancement ref:GH#41328
+- [x] t19516 Gate parity and generated fixtures: one gate definition for local and CI, with generated copy sets #enhancement ref:GH#41328 pr:#42425 completed:2026-12-10
 
 - [x] t19515 Capability resolution: one layer for host and runtime capabilities, with re-derivation validation #enhancement ref:GH#41327 pr:#42423 completed:2026-12-10
 
-- [ ] t19514 Ownership authority: one record and one resolver for who owns this unit of work #enhancement ref:GH#41326
+- [x] t19514 Ownership authority: one record and one resolver for who owns this unit of work #enhancement ref:GH#41326 pr:#42430 completed:2026-12-10
 
 - [ ] t19513 Systemic design: make ownership, capability, gate and outcome state structural #enhancement #parent ref:GH#41325
 
