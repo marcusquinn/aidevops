@@ -173,6 +173,8 @@ _validate_stack_base() {
 	if declare -F aidevops_pr_base_is_stacked_parent >/dev/null 2>&1 && [[ -n "$repo_slug" ]]; then
 		aidevops_pr_base_is_stacked_parent "$repo_slug" "$stack_base" || parent_rc=$?
 	fi
+	# --pr-base names a long-lived base (not a stacked parent): skip the parent check.
+	[[ "${FULL_LOOP_LONG_LIVED_BASE:-0}" == "1" ]] && parent_rc=0
 	if [[ "$parent_rc" -ne 0 ]]; then
 		local why="is not the head of an open PR in ${repo_slug} (not a stacked parent)"
 		[[ "$parent_rc" -eq 2 ]] && why="could not be verified as an open parent PR head (lookup failed)"
