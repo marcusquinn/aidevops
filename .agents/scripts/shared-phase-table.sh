@@ -25,7 +25,7 @@ function trim(s) {
 function norm_id(raw,    s) {
 	s = trim(raw)
 	gsub(/\*\*/, "", s)
-	gsub(/`/, "", s)
+	gsub(/\140/, "", s)
 	s = trim(s)
 	sub(/^[Pp]hase[[:space:]]+/, "", s)
 	sub(/^[Ss]tep[[:space:]]+/, "", s)
@@ -41,7 +41,7 @@ function split_row(line, out,    work, pre, mid, n, i) {
 	sub(/^\|/, "", work)
 	sub(/\|$/, "", work)
 	gsub(/\\\|/, "\034", work)
-	while (match(work, /`[^`]*\|[^`]*`/)) {
+	while (match(work, /\140[^\140]*\|[^\140]*\140/)) {
 		pre = substr(work, 1, RSTART - 1)
 		mid = substr(work, RSTART, RLENGTH)
 		gsub(/\|/, "\034", mid)
