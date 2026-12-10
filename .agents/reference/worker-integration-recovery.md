@@ -131,6 +131,15 @@ is not an external event: brief authors name `runner_capability_unmet` for it,
 and workers use that class even when a brief names another, so the runner that
 meets it continues instead of the issue blocking globally (#35605).
 
+Runner-pinned artifacts (GH#42399): when a decision or blocker pins work to a
+runner-local artifact (for example a capture under `.agent-workspace/tmp`), record
+`TERMINAL_BLOCKER_ARTIFACT=<path> sha256=<hex> runner=<login>` on its own line in
+the issue body or a trusted comment. `terminal-blocker-recovery-helper.sh pending`
+checks it on the named runner for `runner_capability_unmet` entries; a missing file
+or different hash is queued as intake `artifact_lost` (with `artifact.path` and
+`artifact.status`). The brief owner then replaces the runner pin with a
+re-acquisition step instead of leaving the issue undispatchable.
+
 #### Persistent dispatch exclusions
 
 A deterministic dispatch filter (the consolidated management-label gate, a

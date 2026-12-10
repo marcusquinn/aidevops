@@ -647,6 +647,55 @@ _tbr_check_unclassified_entry() {
 	return $?
 }
 
+#######################################
+# GH#42399: a runner_capability_unmet pin to a runner-local artifact
+# (`TERMINAL_BLOCKER_ARTIFACT=<path> sha256=<hex> runner=<login>`) deadlocks when
+# tmp cleanup removes the artifact. Prints the first pinned artifact on this
+# runner that is missing or whose hash differs as "<path> <missing|hash_differs>".
+# Args: text (issue body plus trusted comment bodies), self login.
+# Returns 0 when a lost artifact was printed, 1 otherwise.
+#######################################
+_tbr_artifact_lost() {
+	local text="$1" self="$2"
+	local line="" path="" want="" runner="" got=""
+	[[ -n "$self" ]] || return 1
+	while IFS= read -r line; do
+		path="" want="" runner=""
+		[[ "$line" =~ TERMINAL_BLOCKER_ARTIFACT=([^[:space:]]+)[[:space:]]+sha256=([0-9a-fA-F]{64})[[:space:]]+runner=([A-Za-z0-9._@/-]+) ]] || continue
+		path="${BASH_REMATCH[1]}"
+		want="${BASH_REMATCH[2]}"
+		runner="${BASH_REMATCH[3]}"
+		[[ "$runner" == "$self" ]] || continue
+		path="${path/#\~/$HOME}"
+		if [[ ! -f "$path" ]]; then
+			printf '%s missing\n' "$path"
+			return 0
+		fi
+		got=$(shasum -a 256 "$path" 2>/dev/null | awk '{print $1}') || got=""
+		if [[ "$(printf '%s' "$got" | tr 'A-F' 'a-f')" != "$(printf '%s' "$want" | tr 'A-F' 'a-f')" ]]; then
+			printf '%s hash_differs\n' "$path"
+			return 0
+		fi
+	done <<<"$text"
+	return 1
+}
+
+# GH#42399: emit an artifact_lost entry for a runner_capability_unmet issue
+# whose pinned artifact vanished, so the brief owner re-plans acquisition.
+# Args: repo issue reason opened_at issue_json comments_json
+# Returns 0 when an entry was printed, 1 otherwise.
+_tbr_emit_artifact_lost() {
+	local repo="$1" issue="$2" reason="$3" opened_at="$4" issue_json="$5" comments="$6"
+	local text="" lost="" self=""
+	[[ "$reason" == runner_capability_unmet ]] || return 1
+	self="${TERMINAL_BLOCKER_SELF_LOGIN:-}"
+	text=$(printf '%s' "$issue_json" | jq -r '.body // ""')$'\n'$(printf '%s' "$comments" | jq -r '.[]? | .body // empty' 2>/dev/null) || return 1
+	lost=$(_tbr_artifact_lost "$text" "$self") || return 1
+	_tbr_print_entry "$repo" "$issue" "$reason" "$opened_at" artifact_lost "$issue_json" \
+		"$(jq -nc --arg a "${lost%% *}" --arg s "${lost##* }" '{artifact:{path:$a,status:$s}}')"
+	return 0
+}
+
 # Print one supervisor JSON line. Only local intake carries excerpts: another
 # runner's circuit or observation (policy_remote, remote_observation), an
 # unclassified hold and a hold-for-review intake use public issue/PR evidence
