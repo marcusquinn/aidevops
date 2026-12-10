@@ -143,13 +143,13 @@ _fetch_child_pr() {
 	# explicitly target the child (casual prose mentions are ignored).
 	local pr_json
 	pr_json=$(gh pr list --repo "$repo" \
-		--search "is:pr in:body ${child_num}" \
+		--search "is:pr in:title,body ${child_num}" \
 		--state all \
 		--json number,title,state,mergedAt,mergeStateStatus,body,headRefName,closingIssuesReferences \
 		--limit 30 2>/dev/null) || pr_json="[]"
 
 	local result
-	result=$(_select_child_pr "$pr_json" "$child_num") || result="${_json_null}"
+	result=$(_select_child_pr "$pr_json" "$child_num" "$repo") || result="${_json_null}"
 	echo "$result"
 	return 0
 }
@@ -162,15 +162,20 @@ _fetch_child_pr() {
 _select_child_pr() {
 	local pr_json="$1"
 	local child_num="$2"
-	printf '%s' "$pr_json" | jq -c --argjson n "$child_num" '
+	local repo="${3:-}"
+	printf '%s' "$pr_json" | jq -c --argjson n "$child_num" --arg repo "$repo" '
 		def num: tostring;
-		def kw: "(close[sd]?|fix(e[sd])?|resolve[sd]?)[: ]+(#|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#)" + ($n | num) + "([^0-9]|$)";
+		def repo_re: ($repo | gsub("[.]"; "\\."));
+		def refpfx: if $repo == "" then "(#|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#)" else "(#|" + repo_re + "#)" end;
+		def kw: "(^|[^A-Za-z0-9_])(close[sd]?|fix(e[sd])?|resolve[sd]?)[: ]+" + refpfx + ($n | num) + "([^0-9]|$)";
+		def refok: .number == $n and ($repo == "" or .repository == null
+			or (((.repository.owner.login // "") + "/" + (.repository.name // "")) | ascii_downcase) == ($repo | ascii_downcase));
 		def tgt: "(^|[^A-Za-z0-9])(GH#|GH-|gh)" + ($n | num) + "([^0-9]|$)";
 		def rank: if .state == "MERGED" then 0 elif .state == "OPEN" then 1 else 2 end;
 		[ .[]
 		  | select(.number != null)
 		  | select(
-		      ((.closingIssuesReferences // []) | any(.number == $n))
+		      ((.closingIssuesReferences // []) | any(refok))
 		      or ((.body // "") | test(kw; "i"))
 		      or ((.title // "") | test(tgt; "i"))
 		      or ((.headRefName // "") | test(tgt; "i"))
