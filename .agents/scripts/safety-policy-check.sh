@@ -92,6 +92,7 @@ check_generator_rules() {
 check_policy_markers() {
 	local agents_guide="${SCRIPT_DIR}/../AGENTS.md"
 	local sandbox_helper="${SCRIPT_DIR}/sandbox-exec-helper.sh"
+	local sandbox_log="${SCRIPT_DIR}/sandbox-exec-log.sh"
 	local secret_handling_ref="${SCRIPT_DIR}/../reference/secret-handling.md"
 
 	# Explicit readability checks before marker checks — avoids misleading
@@ -103,6 +104,10 @@ check_policy_markers() {
 
 	if [[ ! -r "$sandbox_helper" ]]; then
 		echo "FAIL: sandbox helper not readable: $sandbox_helper" >&2
+		return 1
+	fi
+	if [[ ! -r "$sandbox_log" ]]; then
+		echo "FAIL: sandbox log module not readable: $sandbox_log" >&2
 		return 1
 	fi
 
@@ -142,12 +147,18 @@ check_policy_markers() {
 		fi
 	fi
 
-	if ! require_pattern "_sandbox_emit_redacted_output" "$sandbox_helper" \
+	# GH#42444: the secret-output guards live in the sourced log module.
+	if ! require_pattern "source \"\${SCRIPT_DIR}/sandbox-exec-log.sh\"" "$sandbox_helper" \
+		"sandbox log module not sourced by helper"; then
+		return 1
+	fi
+
+	if ! require_pattern "_sandbox_emit_redacted_output" "$sandbox_log" \
 		"sandbox output redaction function missing"; then
 		return 1
 	fi
 
-	if ! require_pattern "_sandbox_is_secret_tainted_command" "$sandbox_helper" \
+	if ! require_pattern "_sandbox_is_secret_tainted_command" "$sandbox_log" \
 		"sandbox taint handling function missing"; then
 		return 1
 	fi
