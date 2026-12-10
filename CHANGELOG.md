@@ -10,6 +10,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.397] - 2026-12-10
+
+### Changed
+
+- Maintenance: sync GitHub issue refs to TODO.md (#42594)
+- Maintenance: sync ref:GH#42504 to TODO.md (#42585)
+
+### Fixed
+
+- preserve live V2 OAuth pool across migration and guard sentinel key (#42600)
+- support V1 opencode.jsonc in credential/MCP migration and seed (#42599)
+- check runtime match in tabby-open and launch claim resume (#42601)
+- recognize OpenCode 2 opencode.exe owner PID (#42598)
+- skip unresumable V2 sessions and retry failed resumes fresh (GH#42455) (#42596)
+
 ## [3.39.396] - 2026-12-10
 
 ### Added
