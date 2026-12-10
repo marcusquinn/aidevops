@@ -71,12 +71,42 @@ mkdir -p "$SANDBOX/global-v2" "$SANDBOX/global-v1"
 ln -s "$SANDBOX/bin/oc-v2" "$SANDBOX/global-v2/opencode"
 ln -s "$SANDBOX/bin/oc-v1" "$SANDBOX/global-v1/opencode"
 assert_eq "shared: installed V2 without override" "v2" \
-	"$(env -u AIDEVOPS_OPENCODE_PROFILE -u OPENCODE_CONFIG PATH="$SANDBOX/global-v2:$PATH" python3 "$HELPER" shared)"
+	"$(env -u AIDEVOPS_OPENCODE_PROFILE -u OPENCODE_CONFIG -u OPENCODE_CONFIG_DIR -u XDG_CONFIG_HOME PATH="$SANDBOX/global-v2:$PATH" python3 "$HELPER" shared)"
 assert_eq "shared: explicit V1 rollback wins" "v1" \
-	"$(env -u OPENCODE_CONFIG AIDEVOPS_OPENCODE_PROFILE=v1 PATH="$SANDBOX/global-v2:$PATH" python3 "$HELPER" shared)"
+	"$(env -u OPENCODE_CONFIG -u OPENCODE_CONFIG_DIR -u XDG_CONFIG_HOME AIDEVOPS_OPENCODE_PROFILE=v1 PATH="$SANDBOX/global-v2:$PATH" python3 "$HELPER" shared)"
 assert_eq "shared: isolated V2 session override ignored" "v1" \
 	"$(AIDEVOPS_OPENCODE_PROFILE=v2 OPENCODE_CONFIG="$SANDBOX/isolated.json" PATH="$SANDBOX/global-v1:$PATH" \
 		python3 "$HELPER" shared 2>/dev/null)"
+
+# GH#42542: shared config must fail safe to v1 when global opencode is missing
+# or V1, skip isolated V2 runtime bins on PATH, and ignore bare/isolated V2
+# profile overrides against a global V1 binary.
+PYTHON_BIN=$(command -v python3)
+mkdir -p "$SANDBOX/empty-bin" "$SANDBOX/sys-bin" "$SANDBOX/fake-home/.aidevops/runtimes/opencode-v2/runtime/node_modules/.bin"
+ln -s "$(command -v bash)" "$SANDBOX/sys-bin/bash"
+ln -s "$(command -v env)" "$SANDBOX/sys-bin/env"
+ln -s "$SANDBOX/bin/oc-v2" "$SANDBOX/fake-home/.aidevops/runtimes/opencode-v2/runtime/node_modules/.bin/opencode"
+v2_bin_dir="$SANDBOX/fake-home/.aidevops/runtimes/opencode-v2/runtime/node_modules/.bin"
+assert_eq "installed: skips isolated V2 bin and finds later global V1" "v1" \
+	"$(HOME="$SANDBOX/fake-home" PATH="$v2_bin_dir:$SANDBOX/global-v1:$SANDBOX/sys-bin" "$PYTHON_BIN" "$HELPER" installed)"
+assert_eq "installed: skips isolated V2 bin when no global opencode exists" "" \
+	"$(HOME="$SANDBOX/fake-home" PATH="$v2_bin_dir:$SANDBOX/empty-bin:$SANDBOX/sys-bin" "$PYTHON_BIN" "$HELPER" installed)"
+assert_eq "shared: missing global opencode fails safe to v1 despite default=v2" "v1" \
+	"$(env -u AIDEVOPS_OPENCODE_PROFILE -u AIDEVOPS_OPENCODE_GLOBAL_V2 -u OPENCODE_CONFIG -u OPENCODE_CONFIG_DIR -u XDG_CONFIG_HOME \
+		HOME="$SANDBOX/fake-home" PATH="$v2_bin_dir:$SANDBOX/empty-bin:$SANDBOX/sys-bin" "$PYTHON_BIN" "$HELPER" shared 2>/dev/null)"
+assert_eq "shared: bare AIDEVOPS_OPENCODE_PROFILE=v2 refused when global opencode is V1" "v1" \
+	"$(env -u OPENCODE_CONFIG -u OPENCODE_CONFIG_DIR -u XDG_CONFIG_HOME -u AIDEVOPS_OPENCODE_GLOBAL_V2 \
+		AIDEVOPS_OPENCODE_PROFILE=v2 PATH="$SANDBOX/global-v1:$SANDBOX/sys-bin" "$PYTHON_BIN" "$HELPER" shared 2>/dev/null)"
+assert_eq "shared: AIDEVOPS_OPENCODE_GLOBAL_V2=1 still refused when global opencode is V1" "v1" \
+	"$(env -u OPENCODE_CONFIG -u OPENCODE_CONFIG_DIR -u XDG_CONFIG_HOME \
+		AIDEVOPS_OPENCODE_PROFILE=v2 AIDEVOPS_OPENCODE_GLOBAL_V2=1 PATH="$SANDBOX/global-v1:$SANDBOX/sys-bin" "$PYTHON_BIN" "$HELPER" shared 2>/dev/null)"
+assert_eq "shared: V2 XDG_CONFIG_HOME marks isolated session without OPENCODE_CONFIG" "v1" \
+	"$(env -u OPENCODE_CONFIG -u OPENCODE_CONFIG_DIR \
+		HOME="$SANDBOX/fake-home" XDG_CONFIG_HOME="$SANDBOX/fake-home/.aidevops/runtimes/opencode-v2/config" \
+		AIDEVOPS_OPENCODE_PROFILE=v2 PATH="$SANDBOX/global-v1:$SANDBOX/sys-bin" "$PYTHON_BIN" "$HELPER" shared 2>/dev/null)"
+assert_eq "shared: explicit AIDEVOPS_OPENCODE_GLOBAL_V2=1 succeeds when global opencode absent" "v2" \
+	"$(env -u OPENCODE_CONFIG -u OPENCODE_CONFIG_DIR -u XDG_CONFIG_HOME \
+		AIDEVOPS_OPENCODE_PROFILE=v2 AIDEVOPS_OPENCODE_GLOBAL_V2=1 PATH="$SANDBOX/empty-bin:$SANDBOX/sys-bin" "$PYTHON_BIN" "$HELPER" shared 2>/dev/null)"
 
 status_json=$(PATH="$SANDBOX/bin:$PATH" AIDEVOPS_AGENTS_DIR="$REPO_ROOT/.agents" \
 	AIDEVOPS_OPENCODE_PROFILE=v2 "$REPO_ROOT/.agents/scripts/opencode-pin-canary.sh" status --json)

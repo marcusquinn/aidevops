@@ -242,6 +242,12 @@ def print_table(results, statuses):
               f"{status.get('detail', '')}", file=sys.stderr)
 
 
+def _dedupe_results_by_session_id(rows):
+    """Deduplicate search hits by session ID across DBs, preferring newest and V2."""
+    ordered = sorted(rows, key=lambda r: (r["_time"], "v2" in str(r.get("source", "")).lower()))
+    return list({r["id"]: r for r in ordered}.values())
+
+
 def main(argv=None):
     """Entry point."""
     args = parse_args(argv)
@@ -251,6 +257,7 @@ def main(argv=None):
         status, rows = search_db(label, path, args, matcher)
         statuses.append(status)
         results.extend(rows)
+    results = _dedupe_results_by_session_id(results)
     results.sort(key=lambda row: row["_time"], reverse=True)
     results = results[:args.limit]
     for row in results:
