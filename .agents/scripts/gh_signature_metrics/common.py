@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
@@ -33,7 +34,13 @@ __all__ = [
 ]
 
 RECENT_WINDOW_SECONDS = 600
-_EXCLUDED_DIRS = frozenset({"/", "/tmp", "/private/tmp", "/var/tmp"})
+_EXCLUDED_DIRS = frozenset({
+    os.sep,
+    tempfile.gettempdir().rstrip(os.sep),
+    os.path.join(os.sep, "tmp"),
+    os.path.join(os.sep, "private", "tmp"),
+    os.path.join(os.sep, "var", "tmp"),
+})
 
 
 @dataclass
