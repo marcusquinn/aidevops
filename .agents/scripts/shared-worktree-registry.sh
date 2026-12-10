@@ -152,8 +152,8 @@ _get_proc_ppid() {
 _is_ai_runtime_comm() {
 	local comm="${1:-}"
 	case "$comm" in
-	# OpenCode runtime (V1: opencode/.opencode; V2 service/shim: opencode-cli/opencode2)
-	opencode | .opencode | opencode-cli | .opencode-cli | opencode2 | .opencode2)
+	# OpenCode runtime (V1: opencode/.opencode; V2 service/shim: opencode-cli/opencode2/opencode.exe)
+	opencode | .opencode | opencode-cli | .opencode-cli | opencode2 | .opencode2 | opencode.exe | .opencode.exe)
 		return 0
 		;;
 	# Claude Code CLI
@@ -176,6 +176,7 @@ _is_ai_runtime_comm() {
 # Returns: 0 if it is a shell, 1 otherwise
 _is_shell_comm() {
 	local comm="${1:-}"
+	comm="${comm#-}"
 	case "$comm" in
 	bash | sh | dash | zsh | ksh | fish)
 		return 0
@@ -191,7 +192,7 @@ _is_transient_runtime_wrapper_comm() {
 	local comm="${1:-}"
 	_is_shell_comm "$comm" && return 0
 	case "$comm" in
-	opencode-pty | .opencode-pty)
+	opencode-pty | .opencode-pty | opencode-pty.exe | .opencode-pty.exe)
 		return 0
 		;;
 	esac
