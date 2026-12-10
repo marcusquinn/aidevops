@@ -76,7 +76,7 @@ export async function notifyLocalFailure({ client, isHeadless, now, append, emit
   const recorded = recordPrivateBlocker(sessionID, check, "model_request", append);
   if (isHeadless()) return;
   try {
-    await client.tui.showToast({ body: { title: "Local-only operation stopped",
+    await client.tui.showToast({ sessionID, body: { title: "Local-only operation stopped",
       message: `${check}: model_request blocked. Local-only binding remains active; no remote fallback is allowed.${recorded ? "" : " Blocker receipt unavailable."}`,
       variant: "error", duration: 15000 } });
   } catch { /* A missing TUI never clears the stop or its receipt. */ }

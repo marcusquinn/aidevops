@@ -29,6 +29,7 @@ test("OPENCODE_V2_CAPABILITIES advertises newly wired V2 resilience capabilities
   assert.equal(OPENCODE_V2_CAPABILITIES.compactionEffort, true);
   assert.equal(OPENCODE_V2_CAPABILITIES.reasoningOutputBudget, true);
   assert.equal(OPENCODE_V2_CAPABILITIES.providerOverloadRetry, true);
+  assert.equal(OPENCODE_V2_CAPABILITIES.tuiToast, true);
 });
 
 test("applyV2CompactionEffort applies catalogued compaction effort and clamps fallback", () => {
@@ -89,22 +90,28 @@ test("applyV2OverloadRetry extends bounded retries on HTTP 529 in interactive se
   const logs = [];
   const log = (level, msg) => logs.push([level, msg]);
 
+  const toasts = [];
+  const client = { tui: { showToast: async (t) => toasts.push(t) } };
   const overloadEvent = {
     sessionID: "ses_v2_overload",
     attempt: 6,
     error: { _tag: "APIError", statusCode: 529, message: "Overloaded" },
     decision: { retry: false },
   };
-  assert.equal(applyV2OverloadRetry(overloadEvent, { isHeadless: () => false, env: {}, log }), true);
+  assert.equal(applyV2OverloadRetry(overloadEvent, { isHeadless: () => false, env: {}, log, client }), true);
   assert.deepEqual(overloadEvent.decision, { retry: true, delay: 60000 });
   assert.equal(logs.length, 1);
+  assert.equal(toasts.length, 1);
+  assert.equal(toasts[0].body.title, "Provider overloaded");
+  assert.equal(toasts[0].body.variant, "warning");
 
   const headlessEvent = { ...overloadEvent, decision: { retry: false } };
-  assert.equal(applyV2OverloadRetry(headlessEvent, { isHeadless: () => true, env: {} }), false);
+  assert.equal(applyV2OverloadRetry(headlessEvent, { isHeadless: () => true, env: {}, client }), false);
   assert.deepEqual(headlessEvent.decision, { retry: false });
+  assert.equal(toasts.length, 1);
 
   const disabledEvent = { ...overloadEvent, decision: { retry: false } };
-  assert.equal(applyV2OverloadRetry(disabledEvent, { env: { AIDEVOPS_OVERLOAD_RETRY: "0" } }), false);
+  assert.equal(applyV2OverloadRetry(disabledEvent, { env: { AIDEVOPS_OVERLOAD_RETRY: "0" }, client }), false);
 
   const authEvent = {
     sessionID: "ses_v2_auth",
@@ -112,11 +119,13 @@ test("applyV2OverloadRetry extends bounded retries on HTTP 529 in interactive se
     error: { name: "APIError", data: { statusCode: 401, message: "Unauthorized" } },
     decision: { retry: false },
   };
-  assert.equal(applyV2OverloadRetry(authEvent, { env: {} }), false);
+  assert.equal(applyV2OverloadRetry(authEvent, { env: {}, client }), false);
   assert.equal(normalizeV2RetryError(authEvent.error)?.data?.statusCode, 401);
 
   const exhaustedEvent = { ...overloadEvent, attempt: 11, decision: { retry: false } };
-  assert.equal(applyV2OverloadRetry(exhaustedEvent, { env: {} }), false);
+  assert.equal(applyV2OverloadRetry(exhaustedEvent, { env: {}, client }), false);
+  assert.equal(toasts.length, 2);
+  assert.equal(toasts[1].body.variant, "error");
 });
 
 test("showTuiToast safely invokes api.ui.toast.show when available", () => {

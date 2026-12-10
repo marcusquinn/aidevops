@@ -128,18 +128,35 @@ function isEligibleOverloadRetry(event, isHeadless, settings, maxTotal) {
   return isProviderOverloadError(normalizeV2RetryError(event.error));
 }
 
+function emitOverloadToast(client, sessionID, title, message, variant) {
+  void client?.tui?.showToast?.({ sessionID, body: { title, message, variant, duration: 10000 } });
+}
+
 /**
  * Extend retries in V2's native session.hook("retry") when the host stops
  * retrying a transient provider overload (HTTP 529 / overloaded_error) in an
  * interactive session.
  */
-export function applyV2OverloadRetry(event, { isHeadless = () => false, env = process.env, log } = {}) {
+export function applyV2OverloadRetry(event, { isHeadless = () => false, env = process.env, log, client } = {}) {
   const settings = overloadRetrySettings(env);
   const maxTotal = HOST_BASE_RETRIES + settings.maxAttempts;
-  if (!isEligibleOverloadRetry(event, isHeadless, settings, maxTotal)) return false;
-  const attempt = Number(event.attempt);
+  const attempt = Number(event?.attempt || 0);
+  if (!isEligibleOverloadRetry(event, isHeadless, settings, maxTotal)) {
+    if (
+      settings.enabled
+      && event?.decision?.retry === false
+      && !(typeof isHeadless === "function" && isHeadless())
+      && attempt > maxTotal
+      && isProviderOverloadError(normalizeV2RetryError(event.error))
+    ) {
+      emitOverloadToast(client, event.sessionID, "Provider overloaded", `Overload retry limit reached (${maxTotal} attempts).`, "error");
+    }
+    return false;
+  }
   event.decision = { retry: true, delay: settings.delayMs };
+  const delaySec = Math.round(settings.delayMs / 1000);
   const sid = sessionHash(event.sessionID || "");
-  log?.("INFO", `[provider-overload-retry] V2 retry ${attempt}/${maxTotal} in ${Math.round(settings.delayMs / 1000)}s (${sid})`);
+  log?.("INFO", `[provider-overload-retry] V2 retry ${attempt}/${maxTotal} in ${delaySec}s (${sid})`);
+  emitOverloadToast(client, event.sessionID, "Provider overloaded", `Retrying attempt ${attempt}/${maxTotal} in ${delaySec}s.`, "warning");
   return true;
 }

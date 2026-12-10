@@ -170,3 +170,17 @@ test("headless and unavailable TUI retain receipt; receipt failures remain conte
     assert.equal(receipts, 1);
   }
 });
+
+test("explains V2 event.data gateway denial with sessionID (GH#42481)", async () => {
+  const toasts = [];
+  const handler = createProviderErrorHandler({
+    client: { tui: { showToast: async (toast) => toasts.push(toast) } },
+    isHeadless: () => false,
+    resolveSessionModel: () => "anthropic/claude-sonnet-5-5",
+    now: () => 500000,
+  });
+  await handler({ event: { type: "session.error", data: { sessionID: "ses_v2_403", error: apiError() } } });
+  assert.equal(toasts.length, 1);
+  assert.equal(toasts[0].sessionID, "ses_v2_403");
+  assert.equal(toasts[0].body.title, "Provider request denied");
+});

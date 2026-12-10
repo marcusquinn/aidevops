@@ -28,6 +28,7 @@ import {
   recordObjectiveDecision,
 } from "./observability.mjs";
 import { createObjectiveReceiptTool } from "./objective-receipt-tool.mjs";
+import { createVersionDriftNotice } from "./deployed-version.mjs";
 import { installDbActivityHeartbeat } from "./db-activity-heartbeat.mjs";
 import { createPermissionBroker } from "./permission-broker.mjs";
 import { installPluginConsoleRouter } from "./plugin-console.mjs";
@@ -75,6 +76,7 @@ import {
   createV2CatalogSnapshot,
 } from "./v2-resilience.mjs";
 import { createV2SubagentFailover } from "./v2-subagent-failover.mjs";
+import { createV2TuiToastClient } from "./v2-tui-toast-bridge.mjs";
 import {
   addV1ToolsToV2Editor,
   applyLegacyToolOutput,
@@ -129,7 +131,7 @@ export const OPENCODE_V2_CAPABILITIES = Object.freeze({
   providerOverloadRetry: true,
   textCompletionHook: false,
   compactionAutocontinue: false,
-  tuiToast: false,
+  tuiToast: true,
 });
 
 function run(command, timeout = 5000) {
@@ -235,10 +237,11 @@ function replaceSystemParts(event, strings) {
   })));
 }
 
-export function createCompatibilityClient(ctx, mcpClient) {
+export function createCompatibilityClient(ctx, mcpClient, { isHeadless: headless = () => false, toastDir } = {}) {
   return {
     auth: { set: async () => ({}) },
     mcp: mcpClient,
+    tui: createV2TuiToastClient({ isHeadless: headless, dir: toastDir }),
     session: {
       async get(input) {
         return { data: await ctx.session.get({ sessionID: input.path.id }) };
@@ -384,7 +387,8 @@ export async function setupAidevopsV2(ctx) {
   try {
     await mcpRuntime.initialize();
     await mcpRuntime.client.status();
-    const client = createCompatibilityClient(ctx, mcpRuntime.client);
+    const client = createCompatibilityClient(ctx, mcpRuntime.client, { isHeadless });
+    const checkVersionDrift = createVersionDriftNotice({ client, isHeadless });
     boundedOperationManager = new BoundedInteractiveOperationManager({
       projectRoot: directory,
       scriptsDir: SCRIPTS_DIR,
@@ -517,6 +521,7 @@ export async function setupAidevopsV2(ctx) {
     }));
 
     await register(registrations, ctx.tool.hook("execute.before", async (event) => {
+      void checkVersionDrift();
       const input = v1HookInput(event);
       const output = { args: event.input || {} };
       enforceConversationPathAccess(event.tool, output.args, conversation);
@@ -600,11 +605,11 @@ export async function setupAidevopsV2(ctx) {
     // GH#37667: after account rotation, move a child whose provider OAuth pool
     // is exhausted to the next same-tier model; the switch applies to the next
     // retry attempt of the same Task run.
-    const subagentFailover = createV2SubagentFailover(ctx, modelRouting, qualityLog);
+    const subagentFailover = createV2SubagentFailover(ctx, modelRouting, qualityLog, { client, isHeadless });
     await register(registrations, ctx.session.hook("retry", async (event) => {
       providerAuth.retry(event);
       await subagentFailover(event);
-      applyV2OverloadRetry(event, { isHeadless, log: qualityLog });
+      applyV2OverloadRetry(event, { isHeadless, log: qualityLog, client });
     }));
     await register(registrations, ctx.permission.hook("evaluate", async (event) => {
       applyV2PermissionEvaluation(permissionBroker, event);

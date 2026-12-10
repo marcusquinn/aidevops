@@ -124,7 +124,7 @@ export function createProviderErrorHandler({ client, isHeadless, resolveSessionM
       return notifyLocalFailure({ client, isHeadless, now, append, emitted }, sessionID, properties.error);
     }
     if (isHeadless()) return;
-    return notifyProviderDenial({ client, resolveSessionModel, now, emitted }, sessionID, event.properties?.error);
+    return notifyProviderDenial({ client, resolveSessionModel, now, emitted }, sessionID, properties.error);
   };
 }
 
@@ -137,7 +137,7 @@ async function notifyProviderDenial({ client, resolveSessionModel, now, emitted 
   emitted.set(sessionID, timestamp);
   const modelIdentity = resolveSessionModel?.(sessionID) || "";
   try {
-    await client.tui.showToast({ body: {
+    await client.tui.showToast({ sessionID, body: {
       title: "Provider request denied", message: toastMessage(diagnostic, modelIdentity),
       variant: "warning", duration: 15000,
     } });
