@@ -102,6 +102,19 @@ every issue in it: post it on each member, each as its own comment with the
 marker, and name the cluster's other issues in each body. Re-run step 1 for
 that repo to confirm the items moved to `answered`.
 
+When an answer changes scope, files, acceptance or a design choice (for
+example it authorizes edits outside `Files Scope`), also persist it in the
+issue brief so the next worker sees a revised brief and does not re-ask. Keep
+the comment as the audit record:
+
+```bash
+~/.aidevops/agents/scripts/gh-write-helper.sh issue brief-section <N> --repo <owner/repo> --anchor <line> --section-file <file>
+```
+
+Use a stable section ID (for example `maintainer-decision`), state the decision
+and the expanded `Files Scope` in plain words, and cite the comment. A revised
+brief re-arms a terminal-blocker circuit; an unrevised one does not.
+
 For a `held-pr` answer, post the decision with
 `gh-write-helper.sh pr comment <N> --repo <owner/repo> --body-file <file>`
 (same marker), then apply it:
