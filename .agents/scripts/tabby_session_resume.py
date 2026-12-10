@@ -14,12 +14,15 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 from pathlib import Path
 
 import yaml
 
 OPENCODE_LAUNCH = "aidevops opencode"
+PROFILE_OVERRIDE_RE = re.compile(r"\bAIDEVOPS_OPENCODE_PROFILE=(['\"]?)(v1|v2)\1\b")
+V1_ONLY_FLAGS_RE = re.compile(r"(?:^|\s)(?:--shared-db|--session-id)(?:=|\s|$)")
 
 
 def default_config() -> Path:
@@ -36,19 +39,40 @@ def _normal(path: str) -> str:
     return os.path.realpath(os.path.expanduser(path)).rstrip("/") if path else ""
 
 
-def is_opencode_profile(profile: dict) -> bool:
+def _launch_string(profile: dict) -> str:
     options = profile.get("options") or {}
     launch = " ".join(str(part) for part in (options.get("args") or []))
-    launch = f"{options.get('command') or ''} {launch}"
-    return profile.get("type") == "local" and OPENCODE_LAUNCH in launch
+    return f"{options.get('command') or ''} {launch}"
+
+
+def is_opencode_profile(profile: dict) -> bool:
+    return profile.get("type") == "local" and OPENCODE_LAUNCH in _launch_string(profile)
+
+
+def profile_runtime_override(profile: dict) -> str:
+    """Return 'v1', 'v2', or 'auto' for an aidevops OpenCode Tabby profile."""
+    options = profile.get("options") or {}
+    launch = _launch_string(profile)
+    # --shared-db and --session-id always route to V1 in opencode-launcher-helper.sh.
+    if V1_ONLY_FLAGS_RE.search(launch):
+        return "v1"
+    matches = PROFILE_OVERRIDE_RE.findall(launch)
+    if matches:
+        return matches[-1][1]
+    env = options.get("env")
+    if isinstance(env, dict):
+        env_val = str(env.get("AIDEVOPS_OPENCODE_PROFILE") or "").strip().lower()
+        if env_val in ("v1", "v2"):
+            return env_val
+    return "auto"
 
 
 def _cwd(profile: dict) -> str:
     return _normal(str((profile.get("options") or {}).get("cwd") or ""))
 
 
-def profile_for(profiles: list[dict], directory: str) -> tuple[str, str] | None:
-    """Return (name, cwd) for the profile owning directory, else None.
+def _match_profile(profiles: list[dict], directory: str) -> dict | None:
+    """Return the unique aidevops OpenCode profile owning directory, else None.
 
     Exact cwd matches win. A session started in a parent folder (an
     organisation folder above a repository) falls back to its single child
@@ -68,7 +92,23 @@ def profile_for(profiles: list[dict], directory: str) -> tuple[str, str] | None:
     same_name = [p for p in profiles if isinstance(p, dict) and str(p.get("name") or "") == name]
     if not name or len(same_name) != 1 or "\t" in name or "\n" in name:
         return None
-    return name, _cwd(matches[0])
+    return matches[0]
+
+
+def profile_for(profiles: list[dict], directory: str) -> tuple[str, str] | None:
+    """Return (name, cwd) for the profile owning directory, else None."""
+    matched = _match_profile(profiles, directory)
+    if matched is None:
+        return None
+    return str(matched.get("name") or ""), _cwd(matched)
+
+
+def profile_with_runtime_for(profiles: list[dict], directory: str) -> tuple[str, str, str] | None:
+    """Return (name, cwd, runtime_override) for the profile owning directory, else None."""
+    matched = _match_profile(profiles, directory)
+    if matched is None:
+        return None
+    return str(matched.get("name") or ""), _cwd(matched), profile_runtime_override(matched)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -77,6 +117,11 @@ def main(argv: list[str] | None = None) -> int:
     lookup = sub.add_parser("profile-for", help="print the unique profile name for a directory")
     lookup.add_argument("--dir", required=True)
     lookup.add_argument("--config", default=None)
+    lookup.add_argument(
+        "--with-runtime",
+        action="store_true",
+        help="append the profile's explicit runtime override (v1, v2, or auto)",
+    )
     args = parser.parse_args(argv)
 
     config = Path(args.config) if args.config else default_config()
@@ -85,7 +130,15 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, yaml.YAMLError) as exc:
         print(f"cannot read Tabby config {config}: {exc}", file=sys.stderr)
         return 1
-    found = profile_for(data.get("profiles") or [], args.dir)
+    profiles = data.get("profiles") or []
+    if args.with_runtime:
+        found_rt = profile_with_runtime_for(profiles, args.dir)
+        if found_rt is None:
+            print(f"no unique aidevops OpenCode Tabby profile for {args.dir}", file=sys.stderr)
+            return 2
+        print(f"{found_rt[0]}\t{found_rt[1]}\t{found_rt[2]}")
+        return 0
+    found = profile_for(profiles, args.dir)
     if found is None:
         print(f"no unique aidevops OpenCode Tabby profile for {args.dir}", file=sys.stderr)
         return 2

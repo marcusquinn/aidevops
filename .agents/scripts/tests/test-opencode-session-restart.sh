@@ -112,6 +112,8 @@ chmod +x "$BIN/tmux" "$BIN/bus"
 : >"$SANDBOX/bus.log"
 
 export FAKE_LOG_DIR="$SANDBOX"
+REAL_HOME="$HOME"
+export AIDEVOPS_TABBY_PYTHON_ENV="${AIDEVOPS_TABBY_PYTHON_ENV:-${REAL_HOME}/.aidevops/.agent-workspace/python-env/tabby}"
 export HOME="$SANDBOX/home"
 export AIDEVOPS_SESSION_BUS_DIR="$SANDBOX/bus"
 export OPENCODE_DB_PATH="$SANDBOX/absent/opencode.db"
@@ -301,6 +303,141 @@ echo "Test: maintenance helper wiring"
 MAINT="${SCRIPT_DIR}/../opencode-db-maintenance-helper.sh"
 maint_help=$("$MAINT" help)
 _check "maintenance-window help documents --restart-interactive" grep -qF -- --restart-interactive <<<"$maint_help"
+
+echo "Test: tabby-open V2 runtime matching and _session_running V2 binaries (GH#42595)"
+TABBY_PROJECT="$SANDBOX/tabby-proj"
+TABBY_WORK="$SANDBOX/tabby-work"
+TABBY_RECOVERY="$TABBY_WORK/opencode-tabby-recovery"
+V2_SID="ses_0123456789TabbyV2Test"
+mkdir -p "$TABBY_PROJECT" "$TABBY_RECOVERY/$V2_SID" "$SANDBOX/v2-home/.local/bin"
+chmod 700 "$TABBY_RECOVERY" "$TABBY_RECOVERY/$V2_SID"
+cat >"$TABBY_RECOVERY/$V2_SID/recovery.json" <<EOF
+{"schema_version":2,"runtime":"v2","session_id":"${V2_SID}","directory":"${TABBY_PROJECT}","data_dir":"${SANDBOX}/v2-home/.aidevops/runtimes/opencode-v2/data","owner_pid":999999,"owner_start":"dead"}
+EOF
+chmod 600 "$TABBY_RECOVERY/$V2_SID/recovery.json"
+
+TABBY_CFG_V1="$SANDBOX/tabby-v1.yaml"
+cat >"$TABBY_CFG_V1" <<EOF
+profiles:
+  - type: local
+    name: TabbyProjV1
+    options:
+      command: /bin/bash
+      args:
+        - '-l'
+        - '-c'
+        - 'AIDEVOPS_OPENCODE_PROFILE=v1 exec aidevops opencode --tabby-shell'
+      cwd: ${TABBY_PROJECT}
+EOF
+
+TABBY_CFG_AUTO="$SANDBOX/tabby-auto.yaml"
+cat >"$TABBY_CFG_AUTO" <<EOF
+profiles:
+  - type: local
+    name: TabbyProjAuto
+    options:
+      command: /bin/bash
+      args:
+        - '-l'
+        - '-c'
+        - 'exec aidevops opencode --tabby-shell'
+      cwd: ${TABBY_PROJECT}
+EOF
+
+TABBY_CFG_V2="$SANDBOX/tabby-v2.yaml"
+cat >"$TABBY_CFG_V2" <<EOF
+profiles:
+  - type: local
+    name: TabbyProjV2
+    options:
+      command: /bin/bash
+      args:
+        - '-l'
+        - '-c'
+        - 'AIDEVOPS_OPENCODE_PROFILE=v2 exec aidevops opencode --tabby-shell'
+      cwd: ${TABBY_PROJECT}
+EOF
+
+cat >"$BIN/tabby" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$FAKE_LOG_DIR/tabby.log"
+if [[ -n "${FAKE_TABBY_CAPTURE_CLAIMS:-}" && -d "${FAKE_TABBY_CAPTURE_CLAIMS}" ]]; then
+	cat "${FAKE_TABBY_CAPTURE_CLAIMS}"/*.claim >"$FAKE_LOG_DIR/captured-claim.txt" 2>/dev/null || true
+fi
+if [[ -n "${FAKE_TABBY_SPAWN_SID:-}" ]]; then
+	bash -c 'exec -a opencode2 bash -c "trap \"exit 0\" TERM; while :; do sleep 1; done" -- --session "'"${FAKE_TABBY_SPAWN_SID}"'"' >/dev/null 2>&1 &
+	printf '%s\n' "$!" >"$FAKE_LOG_DIR/v2-tui.pid"
+fi
+exit 0
+EOF
+chmod +x "$BIN/tabby"
+: >"$SANDBOX/tabby.log"
+
+cat >"$SANDBOX/v2-home/.local/bin/opencode2" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x "$SANDBOX/v2-home/.local/bin/opencode2"
+
+# Skip Tabby YAML tests only if PyYAML is unavailable in the test environment.
+# shellcheck source=../tabby-python-lib.sh
+source "${SCRIPT_DIR}/../tabby-python-lib.sh"
+if tabby_python >/dev/null 2>&1; then
+	# 1. Explicit V1 Tabby profile: tabby-open refuses V2 session before writing claim or calling Tabby.
+	rc=0
+	out=$(AIDEVOPS_WORK_DIR="$TABBY_WORK" AIDEVOPS_TABBY_CONFIG="$TABBY_CFG_V1" \
+		OPENCODE_RESTART_TABBY_BIN="$BIN/tabby" OPENCODE_RESTART_RELAUNCH_TIMEOUT=1 \
+		"$HELPER" tabby-open "$V2_SID" 2>&1) || rc=$?
+	_check "tabby-open exits non-zero for V2 session under explicit V1 profile" test "$rc" -ne 0
+	_check "tabby-open prints V2 mismatch error with opencode2 --session command" grep -Fq "opencode2 --session ${V2_SID}" <<<"$out"
+	_check "tabby-open does not invoke Tabby on V2/V1 profile mismatch" test ! -s "$SANDBOX/tabby.log"
+	_check "tabby-open leaves no launch claim on V2/V1 profile mismatch" bash -c "! compgen -G '${TABBY_RECOVERY}/launch-claims/*.claim' >/dev/null"
+
+	# 2. Auto Tabby profile when V2 is unconfigured (falls back to V1), even if caller has AIDEVOPS_OPENCODE_PROFILE=v2.
+	rc=0
+	out=$(env -u OPENCODE_V2_BIN -u ANTHROPIC_API_KEY -u OPENAI_API_KEY -u OPENROUTER_API_KEY \
+		-u GEMINI_API_KEY -u GOOGLE_GENERATIVE_AI_API_KEY -u XAI_API_KEY -u DEEPSEEK_API_KEY \
+		HOME="$SANDBOX/unconfigured-home" AIDEVOPS_OPENCODE_PROFILE=v2 \
+		AIDEVOPS_WORK_DIR="$TABBY_WORK" AIDEVOPS_TABBY_CONFIG="$TABBY_CFG_AUTO" \
+		OPENCODE_RESTART_TABBY_BIN="$BIN/tabby" OPENCODE_RESTART_RELAUNCH_TIMEOUT=1 \
+		"$HELPER" tabby-open "$V2_SID" 2>&1) || rc=$?
+	_check "tabby-open refuses V2 session when auto Tabby profile falls back to V1" test "$rc" -ne 0
+	_check "tabby-open does not call Tabby when auto profile falls back to V1" test ! -s "$SANDBOX/tabby.log"
+
+	# 3. V2 Tabby profile: tabby-open writes runtime=v2 claim, opens Tabby profile, and _session_running detects opencode2.
+	rc=0
+	out=$(HOME="$SANDBOX/v2-home" OPENCODE_V2_BIN="$SANDBOX/v2-home/.local/bin/opencode2" \
+		AIDEVOPS_WORK_DIR="$TABBY_WORK" AIDEVOPS_TABBY_CONFIG="$TABBY_CFG_V2" \
+		OPENCODE_RESTART_TABBY_BIN="$BIN/tabby" OPENCODE_RESTART_RELAUNCH_TIMEOUT=3 \
+		FAKE_TABBY_CAPTURE_CLAIMS="$TABBY_RECOVERY/launch-claims" FAKE_TABBY_SPAWN_SID="$V2_SID" \
+		"$HELPER" tabby-open "$V2_SID" 2>&1) || rc=$?
+	if [[ -f "$SANDBOX/v2-tui.pid" ]]; then
+		v2_tui_pid=$(cat "$SANDBOX/v2-tui.pid")
+		HOLDER_PIDS+=("$v2_tui_pid")
+		kill "$v2_tui_pid" 2>/dev/null || true
+	fi
+	_check "tabby-open succeeds for V2 session under V2 Tabby profile" test "$rc" -eq 0
+	_check "tabby-open invoked Tabby profile TabbyProjV2" grep -Fq "profile TabbyProjV2" "$SANDBOX/tabby.log"
+	_check "tabby-open wrote runtime=v2 in launch claim" grep -Fq "runtime=v2" "$SANDBOX/captured-claim.txt"
+fi
+
+# 4. _session_running recognizes opencode-cli and opencode.exe as well as --session=<sid>.
+cat >"$BIN/ps-v2" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == -axo ]]; then
+	printf '/opt/bin/opencode-cli --session ses_CliCheck123456\n'
+	printf '/opt/bin/opencode.exe --session=ses_ExeCheck123456\n'
+	exit 0
+fi
+exec ps "$@"
+EOF
+chmod +x "$BIN/ps-v2"
+rc_cli=0
+OPENCODE_RESTART_PS="$BIN/ps-v2" "$HELPER" tabby-open ses_CliCheck123456 --dir "$TABBY_PROJECT" >"$SANDBOX/cli-out" 2>&1 || rc_cli=$?
+_check "_session_running detects opencode-cli --session" grep -Fq "is already running" "$SANDBOX/cli-out"
+rc_exe=0
+OPENCODE_RESTART_PS="$BIN/ps-v2" "$HELPER" tabby-open ses_ExeCheck123456 --dir "$TABBY_PROJECT" >"$SANDBOX/exe-out" 2>&1 || rc_exe=$?
+_check "_session_running detects opencode.exe --session=" grep -Fq "is already running" "$SANDBOX/exe-out"
 
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]] || exit 1
