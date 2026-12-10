@@ -1442,7 +1442,7 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19497 Convert remaining short origin/<branch> consumers to full refnames (GH#41208 follow-up) #auto-dispatch #bug ref:GH#41243 pr:#41254 completed:2026-12-03
 
-- [ ] t19499 GH#41204 phase 2: opt-in headless macOS LaunchDaemon (UserName) schedulers when gui/<uid> is unavailable #feat ref:GH#41252
+- [x] t19499 GH#41204 phase 2: opt-in headless macOS LaunchDaemon (UserName) schedulers when gui/<uid> is unavailable #feat ref:GH#41252 pr:#41297 completed:2026-12-10
 
 - [x] t19505 fix: PR CI ShellCheck severity diverges from release preflight, so warnings block releases after merge #auto-dispatch #bug ref:GH#41271 pr:#41276 completed:2026-12-03
 
