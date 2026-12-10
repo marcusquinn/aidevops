@@ -43,6 +43,10 @@ _POLL_SAFETY_MARGIN_S = 3
 
 def _post_form(url: str, fields: dict[str, str], ua: str, timeout: int = 15) -> tuple[int, dict[str, Any] | None]:
     """POST application/x-www-form-urlencoded payload and return (http_status, parsed_json)."""
+    parsed = urllib.parse.urlparse(url)
+    # #aidevops:trust-boundary: restrict OAuth device/token POSTs to https://auth.x.ai.
+    if parsed.scheme != "https" or parsed.hostname != "auth.x.ai":
+        return 0, None
     body = urllib.parse.urlencode(fields).encode("utf-8")
     req = urllib.request.Request(
         url,
@@ -55,7 +59,7 @@ def _post_form(url: str, fields: dict[str, str], ua: str, timeout: int = 15) -> 
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # nosec B310 - https://auth.x.ai validated above
             status = int(getattr(resp, "status", 200))
             raw = resp.read()
     except urllib.error.HTTPError as exc:
@@ -230,7 +234,7 @@ def cmd_xai_validate() -> None:
         req = urllib.request.Request(url, method="GET")
         req.add_header("Authorization", f"Bearer {token}")
         req.add_header("Accept", "application/json")
-        urllib.request.urlopen(req, timeout=10)
+        urllib.request.urlopen(req, timeout=10)  # nosec B310 - https://api.x.ai validated above
         print("OK")
     except urllib.error.HTTPError as exc:
         print(f"HTTP_{exc.code}")

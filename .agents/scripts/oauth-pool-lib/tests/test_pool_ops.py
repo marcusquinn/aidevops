@@ -1181,7 +1181,7 @@ class XaiPoolOpsTests(PoolOpsTestCase):
                 return False
 
             def read(self):
-                return json.dumps({"access_token": jwt_tok, "refresh_token": "xai-new-ref"}).encode()
+                return json.dumps({"access_token": jwt_tok, "refresh_token": "xai-new-ref"}).encode()  # nosec B105 - synthetic test fixture
 
         def fake_urlopen(req, timeout=15):
             captured["url"] = req.full_url
@@ -1289,7 +1289,7 @@ class XaiPoolOpsTests(PoolOpsTestCase):
                 {},
                 BytesIO(json.dumps({"error": "slow_down"}).encode()),
             ),
-            _FakeResp({"access_token": jwt_tok, "refresh_token": "xai-ref-final"}),
+            _FakeResp({"access_token": jwt_tok, "refresh_token": "xai-ref-final"}),  # nosec B105 - synthetic test fixture
         ]
 
         def fake_poll_urlopen(req, timeout=15):
@@ -1328,7 +1328,7 @@ class XaiPoolOpsTests(PoolOpsTestCase):
             (urllib.error.HTTPError("https://api.x.ai/v1/models", 403, "Forbidden", {}, BytesIO(b"")), "SuperGrok subscription"),
         ):
             out = StringIO()
-            env = {"PROV": "xai", "EXPIRES_IN": "60000", "TOKEN": "xai-test-tok", "UA": "aidevops/test"}
+            env = {"PROV": "xai", "EXPIRES_IN": "60000", "TOKEN": "xai-test-tok", "UA": "aidevops/test"}  # nosec B105 - synthetic test fixture
             if outcome is None:
                 patch_ctx = mock.patch.object(pool_ops_health, "urlopen", return_value=mock.MagicMock())
             else:
