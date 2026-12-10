@@ -443,8 +443,15 @@ elif declare -F aidevops_opencode_profile_id >/dev/null 2>&1; then
 	_pulse_opencode_profile=$(aidevops_opencode_profile_id 2>/dev/null) || _pulse_opencode_profile="v1"
 fi
 if declare -F _headless_resolve_profile_opencode_bin >/dev/null 2>&1; then
-	_headless_resolve_profile_opencode_bin "$_pulse_opencode_profile" "${OPENCODE_BIN:-}" "path"
-	OPENCODE_BIN="$_HEADLESS_RESOLVED_OPENCODE_BIN"
+	if _headless_resolve_profile_opencode_bin "$_pulse_opencode_profile" "${OPENCODE_BIN:-}" "path"; then
+		OPENCODE_BIN="$_HEADLESS_RESOLVED_OPENCODE_BIN"
+	else
+		# Confirmed incompatible fallback on PATH: drop any inherited export
+		# so child processes do not inherit the rejected executable, while
+		# keeping OPENCODE_BIN empty (safe under set -u).
+		unset OPENCODE_BIN
+		OPENCODE_BIN=""
+	fi
 else
 	_pulse_opencode_binary=""
 	if declare -F aidevops_opencode_profile_value >/dev/null 2>&1; then

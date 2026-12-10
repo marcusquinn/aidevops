@@ -50,11 +50,21 @@ readonly STATE_DB="${STATE_DIR}/state.db"
 # shellcheck source=./headless-runtime-profile.sh
 source "${SCRIPT_DIR}/headless-runtime-profile.sh"
 _headless_resolve_effective_opencode_profile
-_headless_resolve_profile_opencode_bin "${_HEADLESS_EFFECTIVE_OPENCODE_PROFILE:-v1}" "${OPENCODE_BIN:-}" "name"
-readonly OPENCODE_BIN_DEFAULT="$_HEADLESS_RESOLVED_OPENCODE_BIN"
-if [[ "${_HEADLESS_OPENCODE_BIN_MISMATCHED:-0}" == "1" ]]; then
-	export OPENCODE_BIN="$OPENCODE_BIN_DEFAULT"
+_headless_bin_resolve_rc=0
+_headless_resolve_profile_opencode_bin "${_HEADLESS_EFFECTIVE_OPENCODE_PROFILE:-v1}" "${OPENCODE_BIN:-}" "name" || _headless_bin_resolve_rc=$?
+if [[ "$_headless_bin_resolve_rc" -eq 0 ]]; then
+	readonly OPENCODE_BIN_DEFAULT="$_HEADLESS_RESOLVED_OPENCODE_BIN"
+	if [[ "${_HEADLESS_OPENCODE_BIN_MISMATCHED:-0}" == "1" ]]; then
+		export OPENCODE_BIN="$OPENCODE_BIN_DEFAULT"
+	fi
+else
+	# Confirmed incompatible fallback on PATH: do not bind or export the
+	# rejected executable; downstream heal/invocation guards will recover a
+	# compatible alternative or fail closed with runtime_binary_profile_mismatch.
+	unset OPENCODE_BIN
+	readonly OPENCODE_BIN_DEFAULT=""
 fi
+unset _headless_bin_resolve_rc
 # Linux headless dispatch may bind this to an aidevops-managed exact-version
 # runtime without mutating the general/interactive OpenCode installation.
 HEADLESS_OPENCODE_BIN="$OPENCODE_BIN_DEFAULT"

@@ -204,7 +204,18 @@ _prepare_cmd_run_dispatch() {
 	fi
 	if [[ "${headless_runtime:-opencode}" == "opencode" ]] &&
 		declare -F _headless_heal_opencode_binary_for_profile >/dev/null 2>&1; then
-		_headless_heal_opencode_binary_for_profile || true
+		local heal_rc=0
+		_headless_heal_opencode_binary_for_profile || heal_rc=$?
+		if [[ "$heal_rc" -ne 0 ]]; then
+			local mismatch_reason="runtime_binary_profile_mismatch"
+			print_error "OpenCode binary '${HEADLESS_OPENCODE_BIN:-${OPENCODE_BIN_DEFAULT:-<unresolved>}}' (version='${_HEADLESS_OPENCODE_BIN_VERSION:-unknown}') does not match effective profile '${_HEADLESS_EFFECTIVE_OPENCODE_PROFILE:-v1}' — aborting dispatch for session $session_key"
+			_hrw_record_terminal_outcome "$session_key" "$_HRW_TELEMETRY_DEFERRED" "$mismatch_reason"
+			_hrff_write_external_outcome "$session_key" "$mismatch_reason" "0" "$_HRFF_RETRY_CLASS_INFRASTRUCTURE" || true
+			if declare -F _hrff_record_runner_health_failure >/dev/null 2>&1; then
+				_hrff_record_runner_health_failure "$session_key" "$mismatch_reason"
+			fi
+			return 1
+		fi
 	fi
 	print_info "[lifecycle] pre_canary session=$session_key model=$selected_model pid=$$"
 	if ! _run_role_safe_canary "$role" "$selected_model"; then

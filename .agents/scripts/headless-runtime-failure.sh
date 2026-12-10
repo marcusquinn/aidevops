@@ -1485,6 +1485,10 @@ _hrff_record_runner_health_failure() {
 		fi
 		;;
 	crash_during_startup | worker_noop_zero_output) reason="no_worker_process" ;;
+	runtime_binary_profile_mismatch)
+		[[ "${_HRW_PRIOR_ATTEMPT_ACTIVITY:-0}" != "1" ]] || return 0
+		reason="worker_prelaunch_guard"
+		;;
 	"${_HRW_REASON_NOT_LAUNCHED:-worker_not_launched}" | "${_HRFF_PRELAUNCH_NOT_INVOKED:-worker_runtime_not_invoked}")
 		if _hrff_runtime_missing_evidenced; then
 			reason="worker_runtime_missing"

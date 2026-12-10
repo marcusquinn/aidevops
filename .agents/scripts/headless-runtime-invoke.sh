@@ -47,6 +47,53 @@ _invoke_opencode_fail_guard() {
 	return 0
 }
 
+# Resolve and validate the OpenCode executable against the effective profile
+# from the worker's intended launch directory so relative paths like ./opencode
+# cannot validate one file in the caller cwd and execute another in _invoke_work_dir.
+_invoke_opencode_validate_binary_profile() {
+	local _invoke_profile="v1"
+	_headless_opencode_profile_is_v2 && _invoke_profile="v2"
+	local _invoke_bin="${HEADLESS_OPENCODE_BIN:-${OPENCODE_BIN_DEFAULT:-}}"
+	if [[ -n "${cmd[0]+x}" && -n "${cmd[0]}" ]]; then
+		_invoke_bin="${cmd[0]}"
+	fi
+	if [[ -n "$_invoke_bin" && "$_invoke_bin" == */* && "$_invoke_bin" != /* ]]; then
+		local _invoke_launch_dir="$PWD"
+		if [[ "$_invoke_profile" == "v2" && -n "${_invoke_work_dir:-}" && -d "$_invoke_work_dir" ]]; then
+			_invoke_launch_dir="$_invoke_work_dir"
+		fi
+		local _invoke_bin_dir=""
+		local _invoke_bin_base="${_invoke_bin##*/}"
+		if _invoke_bin_dir=$(cd "$_invoke_launch_dir" 2>/dev/null && cd -- "${_invoke_bin%/*}" 2>/dev/null && pwd -P); then
+			_invoke_bin="${_invoke_bin_dir}/${_invoke_bin_base}"
+		else
+			_invoke_bin="${_invoke_launch_dir%/}/${_invoke_bin}"
+		fi
+		if [[ -n "${cmd[0]+x}" && -n "${cmd[0]}" ]]; then
+			cmd[0]="$_invoke_bin"
+		fi
+		HEADLESS_OPENCODE_BIN="$_invoke_bin"
+	fi
+	local _mismatch_detail=""
+	if [[ -z "$_invoke_bin" && "${_HEADLESS_OPENCODE_BIN_MISMATCHED:-0}" == "1" ]]; then
+		_mismatch_detail="No compatible OpenCode binary found for effective profile '${_invoke_profile}'"
+	elif [[ -n "$_invoke_bin" ]] && declare -F _headless_opencode_binary_matches_profile >/dev/null 2>&1; then
+		local _invoke_bin_rc=0
+		_headless_opencode_binary_matches_profile "$_invoke_bin" "$_invoke_profile" || _invoke_bin_rc=$?
+		if [[ "$_invoke_bin_rc" -eq 1 ]]; then
+			_mismatch_detail="OpenCode binary '${_invoke_bin}' (version='${_HEADLESS_OPENCODE_BIN_VERSION:-unknown}') does not match effective profile '${_invoke_profile}'"
+		fi
+	fi
+	if [[ -n "$_mismatch_detail" ]]; then
+		rm -f "${STATE_DIR:-${HOME}/.aidevops/.agent-workspace/headless-runtime}/canary-last-pass" 2>/dev/null || true
+		_invoke_opencode_fail_guard "runtime_binary_profile_mismatch" \
+			"$_mismatch_detail" \
+			"OpenCode binary does not match effective profile"
+		return 1
+	fi
+	return 0
+}
+
 # Validate the invocation boundary and classify its trust mode.
 # Uses caller-scoped output_file, exit_code_file, runtime_role, and mode flags.
 _invoke_opencode_validate_context() {
@@ -62,23 +109,7 @@ _invoke_opencode_validate_context() {
 			"OpenCode V2 runtime profile is unconfigured (${_HEADLESS_V2_NOT_READY_REASON:-missing V2 auth or model})"
 		return 1
 	fi
-	local _invoke_profile="v1"
-	_headless_opencode_profile_is_v2 && _invoke_profile="v2"
-	local _invoke_bin="${HEADLESS_OPENCODE_BIN:-${OPENCODE_BIN_DEFAULT:-}}"
-	if [[ -n "${cmd[0]+x}" && -n "${cmd[0]}" ]]; then
-		_invoke_bin="${cmd[0]}"
-	fi
-	if [[ -n "$_invoke_bin" ]] && declare -F _headless_opencode_binary_matches_profile >/dev/null 2>&1; then
-		local _invoke_bin_rc=0
-		_headless_opencode_binary_matches_profile "$_invoke_bin" "$_invoke_profile" || _invoke_bin_rc=$?
-		if [[ "$_invoke_bin_rc" -eq 1 ]]; then
-			rm -f "${STATE_DIR:-${HOME}/.aidevops/.agent-workspace/headless-runtime}/canary-last-pass" 2>/dev/null || true
-			_invoke_opencode_fail_guard "runtime_binary_profile_mismatch" \
-				"OpenCode binary '${_invoke_bin}' (version='${_HEADLESS_OPENCODE_BIN_VERSION:-unknown}') does not match effective profile '${_invoke_profile}'" \
-				"OpenCode binary does not match effective profile"
-			return 1
-		fi
-	fi
+	_invoke_opencode_validate_binary_profile || return 1
 	if _headless_private_workload_enabled; then
 		private_workload=1
 		if [[ ! -f "$PRIVATE_OUTPUT_FILTER" ]] || ! command -v python3 >/dev/null 2>&1; then

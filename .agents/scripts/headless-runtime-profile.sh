@@ -158,11 +158,14 @@ _headless_opencode_binary_matches_profile() {
 # Args: $1 = effective profile (v1|v2), $2 = inherited OPENCODE_BIN (optional),
 #       $3 = "path" to resolve via `command -v` when falling back (optional)
 # Sets: _HEADLESS_RESOLVED_OPENCODE_BIN, _HEADLESS_OPENCODE_BIN_MISMATCHED
+# Returns: 0 when resolved (or missing bare-name fallback), 1 when the fallback
+#          binary on PATH is confirmed incompatible with $profile.
 _headless_resolve_profile_opencode_bin() {
 	local profile="${1:-v1}"
 	local inherited_bin="${2:-}"
 	local resolve_mode="${3:-name}"
 	local expected_bin=""
+	_HEADLESS_RESOLVED_OPENCODE_BIN=""
 	_HEADLESS_OPENCODE_BIN_MISMATCHED=0
 	if declare -F aidevops_opencode_profile_value >/dev/null 2>&1; then
 		expected_bin=$(aidevops_opencode_profile_value binary "$profile" 2>/dev/null) || expected_bin=""
@@ -185,16 +188,20 @@ _headless_resolve_profile_opencode_bin() {
 		printf '[lifecycle] opencode_bin_profile_mismatch inherited=%s version=%s profile=%s fallback=%s\n' \
 			"$inherited_bin" "${_HEADLESS_OPENCODE_BIN_VERSION:-unknown}" "$profile" "$expected_bin" >&2
 	fi
-	if [[ "$resolve_mode" == "path" ]]; then
-		local resolved=""
-		resolved=$(command -v "$expected_bin" 2>/dev/null || true)
-		if [[ -n "$resolved" ]]; then
-			local resolved_rc=0
-			_headless_opencode_binary_matches_profile "$resolved" "$profile" || resolved_rc=$?
-			if [[ "$resolved_rc" -ne 1 ]]; then
-				_HEADLESS_RESOLVED_OPENCODE_BIN="$resolved"
-				return 0
-			fi
+	local resolved=""
+	resolved=$(command -v "$expected_bin" 2>/dev/null || true)
+	if [[ -n "$resolved" ]]; then
+		local resolved_rc=0
+		_headless_opencode_binary_matches_profile "$resolved" "$profile" || resolved_rc=$?
+		if [[ "$resolved_rc" -eq 1 ]]; then
+			_HEADLESS_OPENCODE_BIN_MISMATCHED=1
+			printf '[lifecycle] opencode_bin_expected_mismatch expected=%s resolved=%s version=%s profile=%s\n' \
+				"$expected_bin" "$resolved" "${_HEADLESS_OPENCODE_BIN_VERSION:-unknown}" "$profile" >&2
+			return 1
+		fi
+		if [[ "$resolve_mode" == "path" ]]; then
+			_HEADLESS_RESOLVED_OPENCODE_BIN="$resolved"
+			return 0
 		fi
 	fi
 	_HEADLESS_RESOLVED_OPENCODE_BIN="$expected_bin"
@@ -208,7 +215,9 @@ _headless_resolve_profile_opencode_bin() {
 _headless_heal_opencode_binary_for_profile() {
 	_headless_resolve_effective_opencode_profile
 	local effective_profile="${_HEADLESS_EFFECTIVE_OPENCODE_PROFILE:-v1}"
-	local current_bin="${HEADLESS_OPENCODE_BIN:-${OPENCODE_BIN_DEFAULT:-opencode}}"
+	local expected_bin="opencode"
+	[[ "$effective_profile" == "v2" ]] && expected_bin="opencode2"
+	local current_bin="${HEADLESS_OPENCODE_BIN:-${OPENCODE_BIN_DEFAULT:-$expected_bin}}"
 	local match_rc=0
 	_headless_opencode_binary_matches_profile "$current_bin" "$effective_profile" || match_rc=$?
 	[[ "$match_rc" -eq 1 ]] || return 0
