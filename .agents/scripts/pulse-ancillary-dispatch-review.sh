@@ -80,16 +80,21 @@ _run_triage_review_worker() {
 _triage_review_result_fields() {
 	local post_result="$1"
 	local infrastructure_failure_reason="$2"
-	local failure_reason="${post_result#FAILED:}"
+	local raw_failure="${post_result#FAILED:}"
+	local failure_reason="${raw_failure%%|*}"
+	local failure_detail=""
+	if [[ "$raw_failure" == *"|"* ]]; then
+		failure_detail="${raw_failure#*|}"
+	fi
 	local outcome="$_PAD_TRIAGE_OUTCOME_REVIEW_FAILED"
 	if [[ "$post_result" == "POSTED" ]]; then
-		printf 'true||%s\n' "$_PAD_TRIAGE_OUTCOME_POSTED"
+		printf 'true|||%s\n' "$_PAD_TRIAGE_OUTCOME_POSTED"
 		return 0
 	fi
 	if [[ -n "$infrastructure_failure_reason" ]]; then
 		outcome="$_PAD_TRIAGE_OUTCOME_INFRASTRUCTURE_FAILED"
 	fi
-	printf 'false|%s|%s\n' "$failure_reason" "$outcome"
+	printf 'false|%s|%s|%s\n' "$failure_reason" "$failure_detail" "$outcome"
 	return 0
 }
 
@@ -203,14 +208,14 @@ _dispatch_triage_review_worker() {
 			"$expected_text_snapshot" "$expected_public_revision")
 	fi
 
-	local triage_posted="false" failure_reason="" outcome_fields=""
+	local triage_posted="false" failure_reason="" failure_detail="" outcome_fields=""
 	outcome_fields=$(_triage_review_result_fields "$post_result" "$infra_failure_reason")
-	IFS='|' read -r triage_posted failure_reason _PAD_TRIAGE_LAST_OUTCOME <<<"$outcome_fields"
+	IFS='|' read -r triage_posted failure_reason failure_detail _PAD_TRIAGE_LAST_OUTCOME <<<"$outcome_fields"
 
 	# Update labels and content-hash cache.
 	_finalize_triage_state \
 		"$issue_num" "$repo_slug" "$content_hash" \
-		"$triage_posted" "$failure_reason" "$output_chars"
+		"$triage_posted" "$failure_reason" "$output_chars" "$failure_detail"
 
 	return 0
 }
@@ -578,19 +583,115 @@ _triage_issue_cache_metadata() {
 }
 
 #######################################
-# Return whether the review follows the exact ordered schema for the verified
-# item kind. This rejects extra/reordered headings, prose, code fences, invalid
-# table choices, duplicate fields, cross-kind schemas, and trailing text.
+# Normalize harmless Markdown formatting equivalences in a triage review while
+# preserving every strict schema and trust-boundary invariant: never strips
+# preamble/trailing prose, extra headings/lines, interior code fences, or raw
+# unescaped pipes inside table Notes cells.
+#
+# Arguments:
+#   $1 - extracted review text
+# Outputs: canonicalized review text on stdout
+#######################################
+_normalize_triage_review_text() {
+	local review_text="$1"
+	# shellcheck disable=SC2016 # Embedded Python is intentionally literal.
+	python3 -c '
+import re
+import sys
+
+text = sys.stdin.read().replace("\r\n", "\n").replace("\r", "\n")
+lines = [line.rstrip(" \t") for line in text.splitlines()]
+while lines and not lines[0]:
+    lines.pop(0)
+while lines and not lines[-1]:
+    lines.pop()
+
+if (
+    len(lines) >= 3
+    and re.fullmatch(r"```(?:markdown|md)?", lines[0])
+    and lines[-1] == "```"
+    and not any(re.match(r"^\s*```", line) for line in lines[1:-1])
+):
+    lines = lines[1:-1]
+    while lines and not lines[0]:
+        lines.pop(0)
+    while lines and not lines[-1]:
+        lines.pop()
+
+header_issue = re.compile(r"^\|\s*Check\s*\|\s*Status\s*\|\s*Notes\s*\|$")
+header_solution = re.compile(r"^\|\s*Criterion\s*\|\s*Assessment\s*\|\s*Notes\s*\|$")
+divider_re = re.compile(r"^\|\s*:?-{3,}:?\s*\|\s*:?-{3,}:?\s*\|\s*:?-{3,}:?\s*\|$")
+issue_row_re = re.compile(r"^\|\s*(Reproducible|Not duplicate|Actual bug|In scope)\s*\|\s*(Yes|No|Unclear)\s*\|\s*(.+?)\s*\|$")
+solution_row_re = re.compile(r"^\|\s*(Simplicity|Correctness|Completeness|Security)\s*\|\s*(Good|Needs Work|Concern)\s*\|\s*(.+?)\s*\|$")
+root_cause_re = re.compile(r"^\*\*Root Cause(?::\*\*|\*\*:)\s+(.+)$")
+scope_field_re = re.compile(
+    r"^[-*]\s+\*\*(Scope creep|Complexity tier|Recommendation|PR disposition|Recommended labels|Implementation guidance)(?::\*\*|\*\*:)\s+(.+)$"
+)
+tier_re = re.compile(r"^- \*\*Complexity tier:\*\* (?:\*\*)?`?(tier:(?:simple|standard|thinking))`?(?:\*\*)?$")
+disposition_re = re.compile(
+    r"^- \*\*PR disposition:\*\* (MERGE|REPAIR|REPLACE|CLOSE|NOT APPLICABLE)\s*(?:--|[-\u2013\u2014])\s+(.+)$"
+)
+
+table_divider = ""
+normalized = []
+for line in lines:
+    if header_issue.fullmatch(line):
+        table_divider = "|-------|--------|-------|"
+        normalized.append("| Check | Status | Notes |")
+        continue
+    if header_solution.fullmatch(line):
+        table_divider = "|-----------|------------|-------|"
+        normalized.append("| Criterion | Assessment | Notes |")
+        continue
+    if table_divider and divider_re.fullmatch(line):
+        normalized.append(table_divider)
+        continue
+    match = issue_row_re.fullmatch(line)
+    if match:
+        normalized.append(f"| {match.group(1)} | {match.group(2)} | {match.group(3)} |")
+        continue
+    match = solution_row_re.fullmatch(line)
+    if match:
+        normalized.append(f"| {match.group(1)} | {match.group(2)} | {match.group(3)} |")
+        continue
+    if line:
+        table_divider = ""
+    match = root_cause_re.fullmatch(line)
+    if match:
+        normalized.append(f"**Root Cause:** {match.group(1)}")
+        continue
+    match = scope_field_re.fullmatch(line)
+    if match:
+        line = f"- **{match.group(1)}:** {match.group(2)}"
+    match = tier_re.fullmatch(line)
+    if match:
+        normalized.append(f"- **Complexity tier:** `{match.group(1)}`")
+        continue
+    match = disposition_re.fullmatch(line)
+    if match:
+        normalized.append(f"- **PR disposition:** {match.group(1)} \u2014 {match.group(2)}")
+        continue
+    normalized.append(line)
+
+sys.stdout.write("\n".join(normalized))
+' <<<"$review_text" 2>/dev/null || printf '%s' "$review_text"
+	return 0
+}
+
+#######################################
+# Check the exact ordered review schema and print a strictly content-free
+# structural mismatch token (slot name and integer counts only) when invalid.
 #
 # Arguments:
 #   $1 - extracted review text
 #   $2 - verified item kind ("issue" or "pr")
+# Returns: 0 when exact match, 1 when mismatched (diagnostic token on stdout)
 #######################################
-_triage_review_structure_is_exact() {
+_triage_review_structure_mismatch_detail() {
 	local review_text="$1"
 	local item_kind="$2"
 	# shellcheck disable=SC2016 # Embedded Python is intentionally literal.
-	if python3 -c '
+	python3 -c '
 import re
 import sys
 
@@ -609,49 +710,79 @@ def pattern(value):
     return lambda line: compiled.fullmatch(line) is not None
 
 issue = [
-    pattern(r"## Review: Recommendation: (Approve|Request Changes|Decline)"),
-    exact("### Issue Validation"),
-    exact("| Check | Status | Notes |"),
-    exact("|-------|--------|-------|"),
-    pattern(r"\| Reproducible \| (Yes|No|Unclear) \| " + NOTE + r" \|"),
-    pattern(r"\| Not duplicate \| (Yes|No) \| " + NOTE + r" \|"),
-    pattern(r"\| Actual bug \| (Yes|No) \| " + NOTE + r" \|"),
-    pattern(r"\| In scope \| (Yes|No) \| " + NOTE + r" \|"),
-    pattern(r"\*\*Root Cause:\*\* .+"),
+    ("review_header", pattern(r"## Review: Recommendation: (Approve|Request Changes|Decline)")),
+    ("issue_validation_heading", exact("### Issue Validation")),
+    ("issue_table_header", exact("| Check | Status | Notes |")),
+    ("issue_table_divider", exact("|-------|--------|-------|")),
+    ("reproducible_row", pattern(r"\| Reproducible \| (Yes|No|Unclear) \| " + NOTE + r" \|")),
+    ("not_duplicate_row", pattern(r"\| Not duplicate \| (Yes|No) \| " + NOTE + r" \|")),
+    ("actual_bug_row", pattern(r"\| Actual bug \| (Yes|No) \| " + NOTE + r" \|")),
+    ("in_scope_row", pattern(r"\| In scope \| (Yes|No) \| " + NOTE + r" \|")),
+    ("root_cause", pattern(r"\*\*Root Cause:\*\* .+")),
 ]
 solution = [
-    exact("### Solution Evaluation (PR only — omit section for issues)"),
-    exact("| Criterion | Assessment | Notes |"),
-    exact("|-----------|------------|-------|"),
-    pattern(r"\| Simplicity \| (Good|Needs Work) \| " + NOTE + r" \|"),
-    pattern(r"\| Correctness \| (Good|Needs Work) \| " + NOTE + r" \|"),
-    pattern(r"\| Completeness \| (Good|Needs Work) \| " + NOTE + r" \|"),
-    pattern(r"\| Security \| (Good|Concern) \| " + NOTE + r" \|"),
+    ("solution_heading", exact("### Solution Evaluation (PR only — omit section for issues)")),
+    ("solution_table_header", exact("| Criterion | Assessment | Notes |")),
+    ("solution_table_divider", exact("|-----------|------------|-------|")),
+    ("simplicity_row", pattern(r"\| Simplicity \| (Good|Needs Work) \| " + NOTE + r" \|")),
+    ("correctness_row", pattern(r"\| Correctness \| (Good|Needs Work) \| " + NOTE + r" \|")),
+    ("completeness_row", pattern(r"\| Completeness \| (Good|Needs Work) \| " + NOTE + r" \|")),
+    ("security_row", pattern(r"\| Security \| (Good|Concern) \| " + NOTE + r" \|")),
 ]
 scope = [
-    exact("### Scope & Recommendation"),
-    pattern(r"- \*\*Scope creep:\*\* (Low|Medium|High)"),
-    pattern(r"- \*\*Complexity tier:\*\* `tier:(simple|standard|thinking)`"),
-    pattern(r"- \*\*Recommendation:\*\* (APPROVE|REQUEST CHANGES|DECLINE)"),
-    pattern(r"- \*\*PR disposition:\*\* (MERGE|REPAIR|REPLACE|CLOSE|NOT APPLICABLE) — .+"),
-    pattern(r"- \*\*Recommended labels:\*\* .+"),
-    pattern(r"- \*\*Implementation guidance:\*\* .+"),
+    ("scope_heading", exact("### Scope & Recommendation")),
+    ("scope_creep", pattern(r"- \*\*Scope creep:\*\* (Low|Medium|High)")),
+    ("complexity_tier", pattern(r"- \*\*Complexity tier:\*\* `tier:(simple|standard|thinking)`")),
+    ("recommendation", pattern(r"- \*\*Recommendation:\*\* (APPROVE|REQUEST CHANGES|DECLINE)")),
+    ("pr_disposition", pattern(r"- \*\*PR disposition:\*\* (MERGE|REPAIR|REPLACE|CLOSE|NOT APPLICABLE) — .+")),
+    ("recommended_labels", pattern(r"- \*\*Recommended labels:\*\* .+")),
+    ("implementation_guidance", pattern(r"- \*\*Implementation guidance:\*\* .+")),
 ]
-
-def matches(schema):
-    return len(lines) == len(schema) and all(check(line) for check, line in zip(schema, lines))
 
 if item_kind == "issue":
     schema = issue + scope
 elif item_kind == "pr":
     schema = issue + solution + scope
 else:
+    print("invalid_item_kind")
     raise SystemExit(1)
-raise SystemExit(0 if matches(schema) else 1)
-' "$item_kind" <<<"$review_text" >/dev/null 2>&1; then
-		return 0
-	fi
-	return 1
+
+expected = len(schema)
+actual = len(lines)
+first_mismatch = ""
+for idx, ((slot_name, check), line) in enumerate(zip(schema, lines), start=1):
+    if not check(line):
+        first_mismatch = f"slot={idx}/{expected}:{slot_name}"
+        break
+
+if actual != expected:
+    detail = f"line_count={actual}/{expected}"
+    if first_mismatch:
+        detail = f"{detail}:{first_mismatch}"
+    print(detail)
+    raise SystemExit(1)
+if first_mismatch:
+    print(first_mismatch)
+    raise SystemExit(1)
+raise SystemExit(0)
+' "$item_kind" <<<"$review_text" 2>/dev/null
+	return $?
+}
+
+#######################################
+# Return whether the review follows the exact ordered schema for the verified
+# item kind. This rejects extra/reordered headings, prose, code fences, invalid
+# table choices, duplicate fields, cross-kind schemas, and trailing text.
+#
+# Arguments:
+#   $1 - extracted review text
+#   $2 - verified item kind ("issue" or "pr")
+#######################################
+_triage_review_structure_is_exact() {
+	local review_text="$1"
+	local item_kind="$2"
+	_triage_review_structure_mismatch_detail "$review_text" "$item_kind" >/dev/null
+	return $?
 }
 
 #######################################
@@ -877,13 +1008,26 @@ _extract_and_post_triage_review() {
 		return 0
 	fi
 
-	local shape_failure=""
+	# Canonicalize safe Markdown formatting equivalences before exact schema
+	# validation so harmless divider/fence/dash/colon variations do not waste
+	# the single triage attempt while preserving every trust-boundary rejection.
+	review_text=$(_normalize_triage_review_text "$review_text")
+
+	local shape_failure="" shape_detail=""
 	shape_failure=$(_triage_review_shape_failure_reason "$review_text" "$item_kind")
 	if [[ -n "$shape_failure" ]]; then
-		echo "[pulse-wrapper] Triage review for #${issue_num} failed exact output validation (${shape_failure}; ${output_chars} extracted chars / ${raw_output_chars} raw) — suppressed" >>"$LOGFILE"
+		if [[ "$shape_failure" == "invalid-review-shape" ]]; then
+			shape_detail=$(_triage_review_structure_mismatch_detail "$review_text" "$item_kind" || true)
+			[[ "$shape_detail" =~ ^[a-z0-9_/:=-]+$ ]] || shape_detail=""
+		fi
+		echo "[pulse-wrapper] Triage review for #${issue_num} failed exact output validation (${shape_failure}${shape_detail:+; detail=${shape_detail}}; ${output_chars} extracted chars / ${raw_output_chars} raw) — suppressed" >>"$LOGFILE"
 		_log_suppressed_triage_output "$issue_num" "$repo_slug" \
-			"$shape_failure" "$output_chars"
-		printf 'FAILED:%s\n' "$shape_failure"
+			"$shape_failure" "$output_chars" "$shape_detail"
+		if [[ -n "$shape_detail" ]]; then
+			printf 'FAILED:%s|%s\n' "$shape_failure" "$shape_detail"
+		else
+			printf 'FAILED:%s\n' "$shape_failure"
+		fi
 		return 0
 	fi
 

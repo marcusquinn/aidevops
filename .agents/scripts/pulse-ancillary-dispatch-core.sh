@@ -382,6 +382,8 @@ _post_triage_escalation_comment() {
 	local failure_reason="${3:-unknown}"
 	local attempts="${4:-0}"
 	local last_output_chars="${5:-0}"
+	local failure_detail="${6:-}"
+	[[ "$failure_detail" =~ ^[a-z0-9_/:=-]+$ ]] || failure_detail=""
 
 	[[ -n "$issue_num" && -n "$repo_slug" ]] || return 0
 
@@ -413,6 +415,9 @@ _post_triage_escalation_comment() {
 	oversized-output)
 		reason_human="Worker produced a suspiciously long output (>20KB of extracted text). Likely a malfunctioning worker — format drift, runaway tool exploration, or a prompt that failed to constrain the response. See \`~/.aidevops/logs/triage-review-debug.log\` for a redacted sample (t2019)."
 		;;
+	invalid-review-shape)
+		reason_human="Worker output did not match the exact triage review template structure (safety filter suppressed the post)."
+		;;
 	esac
 
 	# Compose signature footer via the canonical helper.
@@ -435,7 +440,8 @@ The pulse attempted to post an automated triage review on this issue **${attempt
 
 - **Reason:** ${reason_human}
 - **Last attempt output size:** ${last_output_chars} chars
-- **Failure tag:** \`${failure_reason}\`
+- **Failure tag:** \`${failure_reason}\`${failure_detail:+
+- **Shape detail:** \`${failure_detail}\`}
 
 ### What a maintainer should do
 
@@ -744,6 +750,8 @@ _log_suppressed_triage_output() {
 	local repo_slug="$2"
 	local failure_reason="$3"
 	local output_chars="$4"
+	local shape_detail="${5:-}"
+	[[ "$shape_detail" =~ ^[a-z0-9_/:=-]+$ ]] || shape_detail=""
 
 	local debug_log="${HOME}/.aidevops/logs/triage-review-debug.log"
 	mkdir -p "$(dirname "$debug_log")" 2>/dev/null || return 0
@@ -754,6 +762,9 @@ _log_suppressed_triage_output() {
 		printf 'issue: %s#%s\n' "$repo_slug" "$issue_num"
 		printf 'failure_reason: %s\n' "$failure_reason"
 		printf 'output_chars: %s\n' "$output_chars"
+		if [[ -n "$shape_detail" ]]; then
+			printf 'shape_detail: %s\n' "$shape_detail"
+		fi
 	} >>"$debug_log" 2>/dev/null || true
 	return 0
 }

@@ -291,10 +291,19 @@ _write_triage_review_state() {
 	[[ -n "$target_file" && "$target_dir" != "$target_file" ]] || return 1
 	[[ -d "$target_dir" && ! -L "$target_file" ]] || return 1
 
+	local triage_timeout="${PULSE_TRIAGE_PREFETCH_TIMEOUT:-60}"
+	[[ "$triage_timeout" =~ ^[1-9][0-9]*$ ]] || triage_timeout=60
+	if declare -F _prefetch_remaining_seconds >/dev/null 2>&1; then
+		triage_timeout=$(_prefetch_remaining_seconds "$triage_timeout") || {
+			echo "[pulse-wrapper] prefetch_triage_review_status skipped — stage deadline reached — preserving prior triage state" >>"$LOGFILE"
+			return 1
+		}
+	fi
+
 	triage_tmp=$(mktemp "${target_file}.tmp.XXXXXX") || return 1
-	if ! run_cmd_with_timeout 30 prefetch_triage_review_status "$repo_entries" \
+	if ! run_cmd_with_timeout "$triage_timeout" prefetch_triage_review_status "$repo_entries" \
 		>"$triage_tmp" 2>/dev/null; then
-		echo "[pulse-wrapper] prefetch_triage_review_status failed or timed out after 30s — preserving prior triage state" >>"$LOGFILE"
+		echo "[pulse-wrapper] prefetch_triage_review_status failed or timed out after ${triage_timeout}s — preserving prior triage state" >>"$LOGFILE"
 		rm -f "$triage_tmp"
 		return 1
 	fi
