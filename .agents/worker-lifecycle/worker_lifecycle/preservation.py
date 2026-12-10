@@ -1,11 +1,14 @@
-"""Verify a WIP archive for a closed generation without removing the source."""
+"""Shared helper execution, Git lock recovery and legacy archive verification.
+
+New WIP captures pin a Git ref through `wip_capture` (GH#42502); archive
+receipts written before that change still verify through `verify_preservation`.
+"""
 
 from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -16,13 +19,11 @@ import stat
 import subprocess  # nosec B404 # fixed local helper programs, explicit argv
 import sys
 import time
-from uuid import UUID, uuid5
 
 from .archive_path import validate_archive_path
-from .cleanup_plan import prepare_cleanup
 from .enrollment import _git_directory
 from .helper_budget import helper_timeout, tracked_entries
-from .storage import LifecycleRegistry, StoreConflict, encode
+from .storage import StoreConflict
 
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
@@ -41,7 +42,10 @@ def inherit_operation_lock(descriptor: int) -> Iterator[None]:
         _OPERATION_LOCKS.reset(token)
 
 
-def _run(command: list[str], timeout: float | None = None) -> str:
+def _run(
+    command: list[str], timeout: float | None = None,
+    extra: dict[str, str] | None = None,
+) -> str:
     limit = helper_timeout(None) if timeout is None else timeout
     environment = {
         name: value for name, value in os.environ.items()
@@ -55,6 +59,8 @@ def _run(command: list[str], timeout: float | None = None) -> str:
         # failing a large tree at their own fixed default first.
         AIDEVOPS_WORKTREE_GIT_TIMEOUT=str(max(int(limit), 1)),
     )
+    # Only fixed, caller-named Git variables (a private index, a fixed identity).
+    environment.update(extra or {})
     # Archive helpers create intermediate directories; do not inherit a caller's
     # group-writable umask or change permissions on existing recovery paths.
     # A timeout must let the helper tree clean its verification scratch
@@ -283,58 +289,3 @@ def _verify(archive: Path, path: Path, root: Path, snapshot: dict) -> dict:
     manifest = verify_preservation(archive, root, snapshot)
     _helper("source-matches", str(archive), str(path), entries=snapshot_entries(snapshot))
     return manifest
-
-
-def preserve_wip(
-    store: LifecycleRegistry, path: Path, repo: str, base_branch: str, root: Path,
-) -> dict[str, object]:
-    """Close, archive and verify captured data; ignored files remain excluded.
-
-    Receipts describe the current common repository dependency, not a standalone
-    backup or removal authority. Replays verify the existing archive again.
-    """
-    if not root.is_absolute() or root.resolve(strict=True) != root:
-        raise ValueError("canonical-output-root-required")
-    validate_archive_path(root)
-    if root.is_relative_to(path) or root.is_relative_to(_git_directory(path)):
-        raise ValueError("archive-output-must-be-outside-worktree")
-    require_recoverable_git_locks(path)
-    prepared = prepare_cleanup(store, path)
-    if prepared["status"] != "registered-runs-ended":
-        return prepared
-    generation = str(prepared["generation_id"])
-    recover_abandoned_locks(path)
-    snapshot = _snapshot(path)
-    operation = str(uuid5(UUID(generation), encode({
-        "type": "preserve-wip", "snapshot": snapshot, "repo": repo,
-        "base_branch": base_branch, "output_root": str(root),
-    })))
-    with store.connection() as connection:
-        row = connection.execute(
-            "SELECT payload FROM events WHERE event_id=?", (operation,),
-        ).fetchone()
-    previous = json.loads(row["payload"]) if row else None
-    archive = Path(previous["archive"]) if previous else Path(_helper(
-        "archive", str(path), "--repo", repo, "--unattributed",
-        "--reason", "unattributed-worktree", "--base-branch", base_branch,
-        "--output-root", str(root), entries=snapshot_entries(snapshot),
-    ))
-    manifest = _verify(archive, path, root, snapshot)
-    base_reference = _retain_base(path, operation, manifest["base_sha"])
-    current = prepare_cleanup(store, path)
-    if (current["generation_id"] != generation
-            or current["status"] != "registered-runs-ended"):
-        raise StoreConflict("registered-runs-changed-during-preservation")
-    receipt = {
-        "type": "wip-preserved", "generation_id": generation,
-        "archive": str(archive), "snapshot": snapshot,
-        "manifest_sha256": hashlib.sha256(
-            (archive / "manifest.json").read_bytes()).hexdigest(),
-        "base_sha": manifest["base_sha"], "base_ref": base_reference,
-        "common_repository_required": True,
-    }
-    with store.connection(write=True) as connection:
-        store._event(connection, operation, receipt)
-    return dict(current, status="wip-archive-verified", archive=str(archive),
-                common_repository_required=True, operation_id=operation,
-                base_ref=base_reference)

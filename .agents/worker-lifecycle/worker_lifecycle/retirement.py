@@ -2,7 +2,8 @@
 
 The original public pathname is never passed to Git removal. A partial deletion
 resumes only with deletion-only evidence (GH#37326); otherwise it stops with its
-archive and remaining data retained.
+preservation and remaining data retained. New plans preserve WIP as
+`refs/aidevops/wip/<generation>`; legacy archive receipts still verify (GH#42502).
 """
 
 from __future__ import annotations
@@ -11,7 +12,6 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -30,14 +30,17 @@ from .enrollment import (
     MARKER, _directory_inode, _git_directory, _read_marker,
 )
 from .preservation import (
-    SCRIPTS, _run, inherit_operation_lock, preserve_wip, snapshot_matches,
-    verify_preservation,
+    _run, inherit_operation_lock, snapshot_matches, verify_preservation,
 )
 from .recovery import prepare_retirement, recovery_evidence
 from .retirement_containers import finish_retired
 from .retirement_locks import event_id as _event_id, lock_exclusive_named
 from .retirement_queue import retirement_turn
 from .storage import LifecycleRegistry, StoreConflict
+from .wip_capture import preserve_wip
+from .wip_ref import (
+    git_ref_receipt, native_git, preservation_fields, verify_planned_wip_ref,
+)
 
 
 @dataclass(frozen=True)
@@ -89,26 +92,24 @@ def _lock(store: LifecycleRegistry, generation: str) -> Iterator[None]:
 
 def _git(*arguments: str) -> str:
     # Reuse the framework resolver, not a PATH shim or a second resolver policy.
-    spec = importlib.util.spec_from_file_location(
-        "lifecycle_native_git", SCRIPTS / "native_git.py",
-    )
-    if spec is None or spec.loader is None:
-        raise ValueError("native-git-resolver-unavailable")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    try:
-        executable = module.real_git()
-    except RuntimeError as error:
-        raise ValueError("native-git-unavailable") from error
+    executable = native_git()
     # Native removal of a large tree outlives ordinary helper calls (GH#37326).
     return _run([executable, *arguments], native_timeout(arguments))
 
 
 def _preserved(store: LifecycleRegistry, plan: dict, root: Path) -> dict:
+    """Re-verify the plan's `wip-preserved` receipt: a git ref or a legacy archive."""
     receipt = _event(store, plan["preservation_id"])
     if (receipt is None or receipt.get("type") != "wip-preserved"
             or receipt.get("generation_id") != plan["generation_id"]):
         raise StoreConflict("preservation-receipt-unavailable")
+    if git_ref_receipt(receipt):
+        return verify_planned_wip_ref(receipt, plan)
+    return _archive_preserved(receipt, plan, root)
+
+
+def _archive_preserved(receipt: dict, plan: dict, root: Path) -> dict:
+    """Legacy archive receipts written before Git-ref preservation still verify."""
     archive = Path(receipt["archive"])
     if archive.resolve(strict=True) != archive or not archive.is_relative_to(root):
         raise StoreConflict("archive-outside-output-root")
@@ -133,7 +134,7 @@ def _new_plan(
 ) -> dict:
     repo, base, root = archive.repository, archive.base_branch, archive.root
     preserved = preserve_wip(store, path, repo, base, root)
-    if (preserved["status"] != "wip-archive-verified"
+    if (preserved["status"] != "wip-ref-verified"
             or preserved["generation_id"] != generation):
         raise StoreConflict("preservation-incomplete")
     admin = _git_directory(path)
@@ -262,7 +263,7 @@ def _finish(
     receipt = _preserved(store, plan, root)
     result: dict[str, object] = {
         "generation_id": generation, "status": "retired",
-        "archive": receipt["archive"], "common_repository_required": True,
+        **preservation_fields(receipt), "common_repository_required": True,
         "cleanup_authorized": False,
     }
     if _event(store, _event_id(generation, "retired")) is not None:

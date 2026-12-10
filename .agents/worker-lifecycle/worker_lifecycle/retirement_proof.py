@@ -12,6 +12,7 @@ from .journal_archive import read_archive_events as _read_archive_events
 from .retirement import _event, _event_id, _preserved
 from .retirement_proof_paths import verify_terminal_path_retirement
 from .storage import LifecycleRegistry, StoreConflict
+from .wip_ref import git_ref_receipt, preservation_fields
 
 
 def _timestamp(value: str) -> datetime:
@@ -122,13 +123,7 @@ def verify_retirement(
         raise StoreConflict("retirement-proof-missing-or-ambiguous")
     generation, plan = candidates[0]
     receipt = _preserved(store, plan, Path(plan["output_root"]))
-    manifest_bytes = (Path(receipt["archive"]) / "manifest.json").read_bytes()
-    manifest = json.loads(manifest_bytes)
-    if hashlib.sha256(manifest_bytes).hexdigest() != receipt["manifest_sha256"]:
-        raise StoreConflict("retirement-proof-archive-identity-changed")
-    if (manifest.get("repo") != repository
-            or manifest.get("branch") != branch
-            or manifest.get("source_worktree") != str(path)
+    if (_preserved_identity(receipt) != (repository, branch, str(path))
             or os.path.lexists(path)):
         raise StoreConflict("retirement-proof-archive-identity-changed")
     with store.connection() as connection:
@@ -138,5 +133,21 @@ def verify_retirement(
             raise StoreConflict("retirement-proof-admission-remains")
     return {
         "status": "retirement-verified", "generation_id": generation,
-        "archive": receipt["archive"], "cleanup_authorized": False,
+        **preservation_fields(receipt), "cleanup_authorized": False,
     }
+
+
+def _preserved_identity(receipt: dict) -> tuple[object, object, object]:
+    """(repository, branch, source) a verified preservation recorded.
+
+    A git-ref receipt carries them itself, bound into the pinned commit's
+    metadata by `_preserved` (GH#42502); a legacy archive keeps them in its
+    checksummed manifest.
+    """
+    if git_ref_receipt(receipt):
+        return receipt.get("repo"), receipt.get("branch"), receipt.get("source")
+    manifest_bytes = (Path(receipt["archive"]) / "manifest.json").read_bytes()
+    if hashlib.sha256(manifest_bytes).hexdigest() != receipt["manifest_sha256"]:
+        raise StoreConflict("retirement-proof-archive-identity-changed")
+    manifest = json.loads(manifest_bytes)
+    return manifest.get("repo"), manifest.get("branch"), manifest.get("source_worktree")

@@ -260,7 +260,7 @@ def _worktree_operation(store: LifecycleRegistry, args: argparse.Namespace) -> M
             store, args.path, args.pid, args.session_id,
         ))
     if args.operation == "preserve-wip":
-        from .preservation import preserve_wip
+        from .wip_capture import preserve_wip
 
         return preserve_wip(store, args.path, args.repo, args.base_branch, args.output_root)
     if args.operation == "prepare-cleanup":
