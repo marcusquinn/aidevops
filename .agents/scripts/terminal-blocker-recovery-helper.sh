@@ -1119,6 +1119,8 @@ _tbr_check_entry() {
 	# Labels let the permission-request predicate see needs-maintainer-permissions.
 	brief=$(printf '%s' "$issue_json" | jq -c '{title: (.title // ""), body: (.body // ""), labels: (.labels // [])}')
 	repo_path=$(_tbr_repo_path "$repo")
+	# GH#42399: a runner-pinned artifact that vanished cannot be satisfied by any runner.
+	[[ "$mode" == rearm ]] || ! _tbr_emit_artifact_lost "$repo" "$issue" "$reason" "$opened_at" "$issue_json" "$comments" || return 0
 	# Park future dated observations on every runner, including supervisor
 	# intake. On expiry expose the public deadline for reassessment, not an
 	# automatic worker launch that might bypass a second ledger hold.
