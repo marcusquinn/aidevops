@@ -70,7 +70,7 @@ _opencode_db_holder_is_opencode() {
 	comm="${comm##*/}"
 	comm="${comm//[[:space:]]/}"
 	case "$comm" in
-	opencode | .opencode | opencode-cli | .opencode-cli | opencode2 | .opencode2)
+	opencode | .opencode | opencode-cli | .opencode-cli | opencode2 | .opencode2 | opencode.exe | .opencode.exe)
 		return 0
 		;;
 	esac
