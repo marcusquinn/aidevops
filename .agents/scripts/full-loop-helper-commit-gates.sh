@@ -140,6 +140,19 @@ _resolve_repo_pr_base() {
 	return 0
 }
 
+# Fold --pr-base (long-lived non-default PR base, GH#42602) into the base
+# override; mutates the caller's pr_base_arg/stack_base_arg locals.
+_apply_pr_base_arg() {
+	[[ -n "${pr_base_arg:-}" ]] || return 0
+	if [[ -n "${stack_base_arg:-}" && "$stack_base_arg" != "$pr_base_arg" ]]; then
+		print_error "--pr-base and --base name different branches; use one"
+		return 1
+	fi
+	stack_base_arg="$pr_base_arg"
+	FULL_LOOP_LONG_LIVED_BASE=1
+	return 0
+}
+
 # Resolve the PR base and validate a --base override: it must differ from the
 # current branch, exist on origin, and be either the repository PR base or the
 # head of an open PR (a real stacked parent). Workers fail closed; interactive

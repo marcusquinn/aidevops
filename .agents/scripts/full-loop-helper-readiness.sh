@@ -134,6 +134,19 @@ _full_loop_required_checks_from_check_runs() {
 	return $?
 }
 
+# A PR to a non-default base is gated by that base's requirements, not the
+# default branch's contexts (which never run there, GH#42602). A base lookup
+# failure keeps the default-branch behaviour.
+_full_loop_pr_base_required_contexts() {
+	local repo="$1"
+	local pr_number="$2"
+	local pr_base_ref=""
+	pr_base_ref=$(gh api "repos/${repo}/pulls/${pr_number}" --jq '.base.ref // ""') || pr_base_ref=""
+	[[ "$pr_base_ref" =~ ^[A-Za-z0-9._/-]+$ ]] || pr_base_ref=""
+	_required_contexts_for_default_branch "$repo" "$pr_base_ref"
+	return $?
+}
+
 _full_loop_query_required_checks() {
 	local pr_number="$1"
 	local repo="$2"
@@ -161,13 +174,7 @@ _full_loop_query_required_checks() {
 		FULL_LOOP_REQUIRED_CHECKS_ERROR_DETAIL="cannot capture gh stderr"
 		return 1
 	}
-	# A PR to a non-default base is gated by that base's requirements, not the
-	# default branch's contexts (which never run there). Lookup failure keeps
-	# the default-branch behaviour.
-	local pr_base_ref=""
-	pr_base_ref=$(gh api "repos/${repo}/pulls/${pr_number}" --jq '.base.ref // ""' 2>"$required_checks_stderr_file") || pr_base_ref=""
-	[[ "$pr_base_ref" =~ ^[A-Za-z0-9._/-]+$ ]] || pr_base_ref=""
-	required_contexts=$(_required_contexts_for_default_branch "$repo" "$pr_base_ref" 2>"$required_checks_stderr_file") || required_contexts_rc=$?
+	required_contexts=$(_full_loop_pr_base_required_contexts "$repo" "$pr_number" 2>"$required_checks_stderr_file") || required_contexts_rc=$?
 	if [[ "$required_contexts_rc" -ne 0 ]] && _full_loop_local_admission_evidence "$(<"$required_checks_stderr_file")"; then
 		rm -f "$required_checks_stderr_file"
 		return 1

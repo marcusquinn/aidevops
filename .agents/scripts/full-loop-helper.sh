@@ -112,12 +112,10 @@ cmd_commit_and_pr() {
 	local issue_number="" commit_message="" pr_title="" summary_what="" summary_testing="" summary_decisions=""
 	local runtime_risk="" testing_level="" pr_metadata_overrides="" summary_regression=""
 	# GH#40607: caller-scoped for _build_pr_body (Verifier line of a runtime-pending body).
-	local runtime_verifier=""
+	local runtime_verifier="" replacement_pr="" replacement_reason=""
 	local completion_bookkeeping=0 bookkeeping_proof_pr="" bookkeeping_task_id=""
-	local replacement_pr="" replacement_reason=""
 	local -a extra_labels=()
-	local allow_parent_close=0 keep_issue_open=0 create_ready=0 skip_hooks=0 skip_rebase=0 stack_base_arg="" pr_base_arg=""
-	FULL_LOOP_LONG_LIVED_BASE=0
+	local allow_parent_close=0 keep_issue_open=0 create_ready=0 skip_hooks=0 skip_rebase=0 stack_base_arg="" pr_base_arg="" FULL_LOOP_LONG_LIVED_BASE=0
 
 	_parse_commit_and_pr_args "$@" || return 1
 
@@ -136,15 +134,7 @@ cmd_commit_and_pr() {
 		fi
 	fi
 	_validate_explicit_pr_metadata "$runtime_risk" "$testing_level" "$runtime_verifier" || return 1
-	if [[ -n "$pr_base_arg" ]]; then
-		if [[ -n "$stack_base_arg" && "$stack_base_arg" != "$pr_base_arg" ]]; then
-			print_error "--pr-base and --base name different branches; use one"
-			return 1
-		fi
-		stack_base_arg="$pr_base_arg"
-		FULL_LOOP_LONG_LIVED_BASE=1
-	fi
-	_validate_stack_base "$stack_base_arg" "$branch" "$repo" || return 1
+	_apply_pr_base_arg && _validate_stack_base "$stack_base_arg" "$branch" "$repo" || return 1
 	_validate_completion_bookkeeping_request "$completion_bookkeeping" "$bookkeeping_proof_pr" \
 		"$bookkeeping_task_id" "$allow_parent_close" "$repo" \
 		"${extra_labels[@]+"${extra_labels[@]}"}" || return 1
