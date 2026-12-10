@@ -24,10 +24,20 @@
 [[ -n "${_OAUTH_POOL_USABLE_LIB_LOADED:-}" ]] && return 0
 _OAUTH_POOL_USABLE_LIB_LOADED=1
 
+_OAUTH_POOL_LIB_DIR="${BASH_SOURCE[0]%/*}"
+[[ "$_OAUTH_POOL_LIB_DIR" == "${BASH_SOURCE[0]}" ]] && _OAUTH_POOL_LIB_DIR="."
+if [[ -f "${_OAUTH_POOL_LIB_DIR}/headless-runtime-profile.sh" ]]; then
+	# shellcheck source=headless-runtime-profile.sh
+	source "${_OAUTH_POOL_LIB_DIR}/headless-runtime-profile.sh"
+fi
+unset _OAUTH_POOL_LIB_DIR
+
 # oauth_pool_runtime_file: echo the pool file the active runtime authenticates from.
 oauth_pool_runtime_file() {
 	local profile="v1"
-	if declare -F aidevops_opencode_profile_id >/dev/null 2>&1; then
+	if declare -F _headless_effective_opencode_profile >/dev/null 2>&1; then
+		profile=$(_headless_effective_opencode_profile 2>/dev/null) || profile="v1"
+	elif declare -F aidevops_opencode_profile_id >/dev/null 2>&1; then
 		profile=$(aidevops_opencode_profile_id 2>/dev/null) || profile="v1"
 	fi
 	if [[ "$profile" == "v2" ]]; then

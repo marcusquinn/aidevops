@@ -291,6 +291,10 @@ _Per-issue no_work circuit breaker (t2769). The \`${nmr_marker}\` marker remains
 #######################################
 _worker_failure_reason_is_launch_preflight() {
 	local reason="${1:-}"
+	if declare -F _headless_prelaunch_guard_is_known >/dev/null 2>&1 &&
+		_headless_prelaunch_guard_is_known "$reason"; then
+		return 0
+	fi
 
 	case "$reason" in
 	worker_launch_rc_2 | \
@@ -302,6 +306,9 @@ _worker_failure_reason_is_launch_preflight() {
 	worker_worktree_continuation_* | \
 	worker_worktree_owner_concurrent_mutation | \
 	worker_runtime_not_invoked | \
+	runtime_profile_unconfigured | \
+	worker_db_schema_init_failed | \
+	v2_launch_dir_unavailable | \
 	admission_contention | \
 	worker_signing_unavailable | \
 	worker_sensitive_temp_preflight_failed | \

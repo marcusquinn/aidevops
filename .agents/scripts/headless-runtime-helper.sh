@@ -46,7 +46,11 @@ headless_ssh_agent_ensure "${SCRIPT_DIR}/signing-setup.sh" || true
 readonly DEFAULT_HEADLESS_MODELS="anthropic/claude-sonnet-5-5"
 readonly STATE_DIR="${AIDEVOPS_HEADLESS_RUNTIME_DIR:-${HOME}/.aidevops/.agent-workspace/headless-runtime}"
 readonly STATE_DB="${STATE_DIR}/state.db"
-_opencode_profile_binary=$(aidevops_opencode_profile_value binary 2>/dev/null || printf 'opencode')
+# Shared OpenCode V2 readiness fallback and exit-86 prelaunch guard helpers (GH#42428).
+# shellcheck source=./headless-runtime-profile.sh
+source "${SCRIPT_DIR}/headless-runtime-profile.sh"
+_headless_resolve_effective_opencode_profile
+_opencode_profile_binary=$(aidevops_opencode_profile_value binary "${_HEADLESS_EFFECTIVE_OPENCODE_PROFILE:-v1}" 2>/dev/null || printf 'opencode')
 readonly OPENCODE_BIN_DEFAULT="${OPENCODE_BIN:-$_opencode_profile_binary}"
 unset _opencode_profile_binary
 # Linux headless dispatch may bind this to an aidevops-managed exact-version
@@ -551,6 +555,22 @@ _session_hit_output_clamp() {
 # stdout: tab-delimited launch_failure_cause and next_action
 # Returns: 0 always
 #######################################
+_derive_worker_failure_evidence_special() {
+	local result_label="$1"
+	local failure_reason="$2"
+	if declare -F _worker_failure_reason_is_completion_infrastructure >/dev/null 2>&1 &&
+		_worker_failure_reason_is_completion_infrastructure "$failure_reason"; then
+		printf '%s\t%s' "$failure_reason" "resume_session_with_completion_contract"
+		return 0
+	fi
+	if declare -F _headless_prelaunch_guard_is_known >/dev/null 2>&1 &&
+		_headless_prelaunch_guard_is_known "$result_label"; then
+		printf '%s\t%s' "$result_label" "inspect_prelaunch_guard_and_runtime_profile"
+		return 0
+	fi
+	return 1
+}
+
 _derive_worker_failure_evidence() {
 	local result_label="$1"
 	local exit_code="$2"
@@ -560,11 +580,7 @@ _derive_worker_failure_evidence() {
 	local launch_failure_cause=""
 	local next_action="inspect_failure_excerpt"
 
-	if declare -F _worker_failure_reason_is_completion_infrastructure >/dev/null 2>&1 &&
-		_worker_failure_reason_is_completion_infrastructure "$failure_reason"; then
-		launch_failure_cause="$failure_reason"
-		next_action="resume_session_with_completion_contract"
-		printf '%s\t%s\n' "$launch_failure_cause" "$next_action"
+	if _derive_worker_failure_evidence_special "$result_label" "$failure_reason"; then
 		return 0
 	fi
 

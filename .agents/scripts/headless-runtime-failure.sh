@@ -930,7 +930,11 @@ _hrff_not_launched_cause_field() {
 	[[ "$reason" == "${_HRW_REASON_NOT_LAUNCHED:-worker_not_launched}" ]] || return 0
 	local in_set=0
 	case "$cause" in
-	model_unavailable | model_selection_failed | project_node_environment_failure | worker_*) in_set=1 ;;
+	model_unavailable | model_selection_failed | project_node_environment_failure | \
+		runtime_profile_unconfigured | v2_launch_dir_unavailable | private_* | auth_isolation_* | \
+		public_triage_* | model_replay_* | ephemeral_cleanup_failed | worker_*)
+		in_set=1
+		;;
 	esac
 	if [[ "$in_set" -ne 1 || ! "$cause" =~ ^[a-z][a-z0-9_]{0,63}$ ]]; then
 		cause="${_HRFF_PRELAUNCH_NOT_INVOKED:-worker_runtime_not_invoked}"
@@ -1114,6 +1118,11 @@ _hrff_capture_external_outcome_contract() {
 _hrff_retry_class_for_reason() {
 	local reason="$1"
 	local session_count="$2"
+	if declare -F _headless_prelaunch_guard_is_known >/dev/null 2>&1 &&
+		_headless_prelaunch_guard_is_known "$reason"; then
+		printf '%s\n' "$_HRFF_RETRY_CLASS_INFRASTRUCTURE"
+		return 0
+	fi
 	case "$reason" in
 	opencode_version_pin_failed | canary_failed | worker_prepare_failed | duplicate_session | \
 		worker_noop_zero_output | crash_during_startup | access_denied | auth_error | rate_limit* | provider_error | model_unavailable | \
@@ -1354,6 +1363,30 @@ _hrff_runtime_missing_evidenced() {
 	return 0
 }
 
+# GH#42428: positive evidence that a launch stopped on a deterministic exit-86
+# prelaunch guard (for example unconfigured V2 profile or DB schema init failure)
+# with zero activity. Recording it under runner-health trips the local breaker
+# instead of cycling claim/release every pulse cycle while keeping issues unblamed.
+_hrff_prelaunch_guard_evidenced() {
+	[[ "${_WORKER_RUNTIME_LAUNCH_STARTED:-0}" == "1" ]] || return 1
+	[[ "${_run_exit_code:-}" == "86" ]] || return 1
+	[[ "${_run_activity_detected:-0}" == "0" ]] || return 1
+	[[ "${_HRW_PRIOR_ATTEMPT_ACTIVITY:-0}" != "1" ]] || return 1
+	local guard_cause="${_run_runtime_error_type:-${_WORKER_PRELAUNCH_FAILURE_REASON:-}}"
+	if declare -F _headless_prelaunch_guard_is_known >/dev/null 2>&1; then
+		_headless_prelaunch_guard_is_known "$guard_cause"
+		return $?
+	fi
+	case "$guard_cause" in
+	runtime_profile_unconfigured | worker_db_schema_init_failed | v2_launch_dir_unavailable | \
+		private_output_filter_unavailable | private_output_filter_failed | private_sandbox_unavailable | \
+		auth_isolation_storage_failed | auth_isolation_cleanup_failed)
+		return 0
+		;;
+	esac
+	return 1
+}
+
 #######################################
 # Record evidenced startup and deterministic launch failures in the local runner-health
 # breaker before releasing the shared issue claim. This path is fail-open:
@@ -1378,8 +1411,13 @@ _hrff_record_runner_health_failure() {
 		;;
 	crash_during_startup | worker_noop_zero_output) reason="no_worker_process" ;;
 	"${_HRW_REASON_NOT_LAUNCHED:-worker_not_launched}" | "${_HRFF_PRELAUNCH_NOT_INVOKED:-worker_runtime_not_invoked}")
-		_hrff_runtime_missing_evidenced || return 0
-		reason="worker_runtime_missing"
+		if _hrff_runtime_missing_evidenced; then
+			reason="worker_runtime_missing"
+		elif _hrff_prelaunch_guard_evidenced; then
+			reason="worker_prelaunch_guard"
+		else
+			return 0
+		fi
 		;;
 	*) return 0 ;;
 	esac
