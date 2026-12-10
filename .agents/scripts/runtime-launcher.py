@@ -117,15 +117,36 @@ def opencode_major():
             ["opencode", "--version"], capture_output=True, text=True, timeout=5, check=False)
     except (OSError, subprocess.SubprocessError):
         return None
-    match = re.search(r"(\d+)\.\d+", result.stdout or "") if result.returncode == 0 else None
+    match = re.search(r"(\d+)\.\d+", result.stdout) if result.returncode == 0 else None
     return int(match.group(1)) if match else None
 
 
-def opencode_agent_args(agent):
+def opencode_uses_v2_shim(native=()):
+    """Return True when opencode-launcher-helper.sh will hand off this TUI launch to opencode2."""
+    try:
+        default_profile = json.loads(
+            (ROOT / "configs/opencode-runtime-profiles.json").read_text(encoding="utf-8")
+        ).get("default", "v1")
+    except (OSError, ValueError):
+        default_profile = "v1"
+    profile = next(filter(None, (os.environ.get("AIDEVOPS_OPENCODE_PROFILE", "").strip(), str(default_profile))))
+    shim_candidates = (
+        os.environ.get("OPENCODE_V2_BIN", ""),
+        str(Path.home() / ".local/bin/opencode2"),
+        "opencode2",
+    )
+    return all((
+        not ({"--shared-db", "--session-id"} & set(native)),
+        profile == "v2",
+        any(map(shutil.which, shim_candidates)),
+    ))
+
+
+def opencode_agent_args(agent, native=()):
     """OpenCode 2.x accepts --agent only on `opencode run`, not the TUI command."""
     major = opencode_major()
     name = OPENCODE_AGENT_NAMES.get(agent, agent.title())
-    return [] if major is not None and major >= 2 else ["--agent", name]
+    return [] if any((major in range(2, 100), opencode_uses_v2_shim(native))) else ["--agent", name]
 
 
 def agent_args(runtime, agent, source, prompt, dry_run):
@@ -188,10 +209,12 @@ def launch(runtime, args):
     if not dry_run and not shutil.which(binary):
         raise ValueError(f"{binary} is not installed or not on PATH. Install this runtime, then run aidevops update.")
     prompt = guidance(agent, agents[agent])
-    selected = agent_args(runtime, agent, agents[agent], prompt, dry_run)
-    command = [binary, *flags, *selected, *native]
     if runtime == "opencode":
+        selected = opencode_agent_args(agent, native)
         command = ["bash", str(ROOT / "scripts/opencode-launcher-helper.sh"), *flags, *selected, *native]
+    else:
+        selected = agent_args(runtime, agent, agents[agent], prompt, dry_run)
+        command = [binary, *flags, *selected, *native]
     if runtime == "droid":
         print("aidevops: Droid interactive mode uses your configured autonomy (/settings).", file=sys.stderr)
     if dry_run:
