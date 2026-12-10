@@ -451,6 +451,10 @@ for SNAPSHOT_COMMAND in "add ." "add --all --sparse" "write-tree" "gc --prune=7.
 done
 assert_allowed "allows OpenCode snapshot equals options and safe config" "$REPO" \
 	"git -c core.autocrlf=false --git-dir='$OPENCODE_SNAPSHOT' --work-tree='$REPO' add ."
+assert_allowed "allows OpenCode V2 snapshot init" "$REPO" \
+	"git --git-dir '${XDG_DATA_HOME}/opencode/snapshot/proj-init' --work-tree '$REPO' init"
+assert_blocked "blocks snapshot-style init outside OpenCode storage" \
+	"git --git-dir='$TEST_ROOT/redir.git' --work-tree='$REPO' init -q"
 assert_blocked "blocks snapshot outside OpenCode storage" \
 	"git --git-dir='$SNAPSHOT_REPO' --work-tree='$REPO' add ."
 assert_blocked "blocks canonical git-dir snapshot impersonation" \
@@ -464,6 +468,8 @@ assert_blocked "blocks snapshot config redirection" \
 ln -s "$REPO/.git" "${XDG_DATA_HOME}/opencode/snapshot/canonical-alias"
 assert_blocked "blocks snapshot symlink to canonical metadata" \
 	"git --git-dir='${XDG_DATA_HOME}/opencode/snapshot/canonical-alias' --work-tree='$REPO' add ."
+assert_blocked "blocks symlinked snapshot init target" \
+	"git --git-dir='${XDG_DATA_HOME}/opencode/snapshot/canonical-alias/x' --work-tree='$REPO' init"
 LINKED_SNAPSHOT_GIT_DIR=$(git -C "$LINKED" rev-parse --path-format=absolute --git-dir)
 ln -s "$LINKED_SNAPSHOT_GIT_DIR" "${XDG_DATA_HOME}/opencode/snapshot/linked-alias"
 assert_blocked "blocks snapshot symlink to linked metadata" \

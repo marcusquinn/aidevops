@@ -111,3 +111,62 @@ def is_isolated_opencode_snapshot(
     ):
         return False
     return _snapshot_storage_is_private(real_git_path, identity)
+
+
+def _snapshot_git_dir_value(prefix: list[str]) -> str:
+    """Return the explicit --git-dir value from an already-validated prefix."""
+    remaining = iter(prefix)
+    for option in remaining:
+        if option == "--git-dir":
+            return next(remaining, "")
+        if option.startswith("--git-dir="):
+            return option.split("=", 1)[1]
+    return ""
+
+
+def _snapshot_root() -> Path:
+    """Return the OpenCode snapshot root (not yet resolved or validated)."""
+    data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+    return data_home / "opencode/snapshot"
+
+
+def _snapshot_init_target(cwd: str, prefix: list[str]) -> Path | None:
+    """Resolve the init destination if it lies strictly inside the snapshot root."""
+    root = _snapshot_root()
+    value = _snapshot_git_dir_value(prefix)
+    if not (root.is_absolute() and value and root.resolve() == root):
+        return None
+    target = Path(os.path.normpath(os.path.join(cwd, value)))
+    inside = root in target.parents and target.name != ".git"
+    return target if inside and not is_registered_common_dir(str(target)) else None
+
+
+def _path_has_symlink(root: Path, target: Path) -> bool:
+    """Detect a symlink anywhere between the snapshot root and the target."""
+    return any(
+        (root.joinpath(*target.relative_to(root).parts[: n + 1])).is_symlink()
+        for n in range(len(target.relative_to(root).parts))
+    )
+
+
+def _snapshot_init_is_private(target: Path) -> bool:
+    """Reject symlinked path components and shared files in any existing store."""
+    root = _snapshot_root()
+    return not _path_has_symlink(root, target) and (
+        not target.exists() or _snapshot_has_private_files(target)
+    )
+
+
+def is_isolated_opencode_snapshot_init(cwd: str, prefix: list[str], args: list[str]) -> bool:
+    """Permit `git init` that bootstraps a private OpenCode snapshot store."""
+    #aidevops:trust-boundary -- init target must lie strictly inside the snapshot root.
+    env_redirected = any(os.environ.get(name) for name in (
+        "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_TEMPLATE_DIR",
+    ))
+    safe_args = args in ([], ["-q"], ["--quiet"], ["--bare"])
+    target = _snapshot_init_target(cwd, prefix) if _snapshot_prefix_is_safe(prefix) else None
+    return bool(
+        not env_redirected and safe_args and target and _snapshot_init_is_private(target)
+    )
