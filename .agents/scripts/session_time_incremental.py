@@ -260,7 +260,7 @@ def collect_incremental(home, db_path, state_file, since, now):
     def save_now():
         try:
             save_state(state_file, state)
-        except OSError as error:
+        except (OSError, sqlite3.Error) as error:
             raise RuntimeError(f"session-time: failed to save checkpoint {state_file}: {error}") from error
         last_saved[0] = time.monotonic()
 
