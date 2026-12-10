@@ -68,6 +68,7 @@ snapshot. If scope lookup fails or returns no slugs, log a diagnostic and exit
 cleanly rather than using persisted scope or broadening to all repositories.
 
 The wrapper already fetched all open PRs and issues. Data is in your prompt between `--- PRE-FETCHED STATE ---` markers or in the state file path provided. Use it directly — do NOT run `gh pr list` or `gh issue list` (root cause of the "only processes first repo" bug).
+`### Open Issues (unavailable: fetch failed, ...)` means the fetch failed, not that the repo is empty: run `list-candidates SLUG 100` for that repo.
 
 **Sandbox rule:** this unattended pulse runs from the aidevops agent workspace, not from each repo. Do NOT run Bash with `workdir` set to a managed repo path (for example to run `git worktree list`). OpenCode treats that as high-risk `external_directory` shell access and stalls for human permission. Use pre-fetched state or wrapper/helper functions from the current workspace; if required repo/worktree data is missing, log a diagnostic and exit cleanly.
 

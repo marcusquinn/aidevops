@@ -83,6 +83,7 @@ evidence. If scope lookup fails or returns no slugs, log a diagnostic and exit
 cleanly rather than using persisted scope or broadening to all repositories.
 
 Data is in your prompt between `--- PRE-FETCHED STATE ---` markers or in the state file path provided. Use it directly — do NOT run `gh pr list` or `gh issue list` (root cause of the "only processes first repo" bug).
+`### Open Issues (unavailable: fetch failed, ...)` means the fetch failed, not that the repo is empty: run `list-candidates SLUG 100` for that repo.
 
 **t2041 read contract — summary first, deep reads on demand.**
 
