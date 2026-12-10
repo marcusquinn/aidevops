@@ -26,6 +26,7 @@ pattern_exists() {
 pattern_exists_on_base() {
 	local pattern="$1"
 	local file_path="$2"
+	local legacy_file="${3:-}"
 
 	# Resolve the repo-relative path for git show
 	local repo_root
@@ -37,7 +38,12 @@ pattern_exists_on_base() {
 	merge_base=$(git merge-base HEAD origin/main 2>/dev/null) || return 1
 
 	local base_content
-	base_content=$(git show "${merge_base}:${rel_path}" 2>/dev/null) || return 1
+	if ! base_content=$(git show "${merge_base}:${rel_path}" 2>/dev/null); then
+		# Extracted modules may not exist on the merge base yet.
+		[[ -n "$legacy_file" ]] || return 1
+		rel_path=$(realpath --relative-to="$repo_root" "$legacy_file" 2>/dev/null) || return 1
+		base_content=$(git show "${merge_base}:${rel_path}" 2>/dev/null) || return 1
+	fi
 
 	grep -qiF "$pattern" <<<"$base_content"
 	return $?
@@ -51,13 +57,14 @@ require_pattern() {
 	local pattern="$1"
 	local file_path="$2"
 	local fail_message="$3"
+	local legacy_file="${4:-}"
 
 	if pattern_exists "$pattern" "$file_path"; then
 		return 0
 	fi
 
 	# Pattern missing — is this a regression or a stale branch?
-	if pattern_exists_on_base "$pattern" "$file_path"; then
+	if pattern_exists_on_base "$pattern" "$file_path" "$legacy_file"; then
 		# Pattern existed on base but was removed by this branch — regression
 		echo "FAIL: ${fail_message}" >&2
 		return 1
@@ -92,6 +99,7 @@ check_generator_rules() {
 check_policy_markers() {
 	local agents_guide="${SCRIPT_DIR}/../AGENTS.md"
 	local sandbox_helper="${SCRIPT_DIR}/sandbox-exec-helper.sh"
+	local sandbox_log="${SCRIPT_DIR}/sandbox-exec-log.sh"
 	local secret_handling_ref="${SCRIPT_DIR}/../reference/secret-handling.md"
 
 	# Explicit readability checks before marker checks — avoids misleading
@@ -103,6 +111,10 @@ check_policy_markers() {
 
 	if [[ ! -r "$sandbox_helper" ]]; then
 		echo "FAIL: sandbox helper not readable: $sandbox_helper" >&2
+		return 1
+	fi
+	if [[ ! -r "$sandbox_log" ]]; then
+		echo "FAIL: sandbox log module not readable: $sandbox_log" >&2
 		return 1
 	fi
 
@@ -142,13 +154,19 @@ check_policy_markers() {
 		fi
 	fi
 
-	if ! require_pattern "_sandbox_emit_redacted_output" "$sandbox_helper" \
-		"sandbox output redaction function missing"; then
+	# GH#42444: the secret-output guards live in the sourced log module.
+	if ! require_pattern "source \"\${SCRIPT_DIR}/sandbox-exec-log.sh\"" "$sandbox_helper" \
+		"sandbox log module not sourced by helper"; then
 		return 1
 	fi
 
-	if ! require_pattern "_sandbox_is_secret_tainted_command" "$sandbox_helper" \
-		"sandbox taint handling function missing"; then
+	if ! require_pattern "_sandbox_emit_redacted_output" "$sandbox_log" \
+		"sandbox output redaction function missing" "$sandbox_helper"; then
+		return 1
+	fi
+
+	if ! require_pattern "_sandbox_is_secret_tainted_command" "$sandbox_log" \
+		"sandbox taint handling function missing" "$sandbox_helper"; then
 		return 1
 	fi
 
