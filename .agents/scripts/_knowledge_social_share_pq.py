@@ -240,9 +240,10 @@ def unwrap_content_key_pq(
     own_pq = hpke.MLKEM768X25519PrivateKey(
         recipient.kem_private_key, recipient.encryption_private_key
     )
+    ciphertext = decode_b64(str(wrap.get("ciphertext", "")), "wrapped content key", None)
     try:
         return _pq_suite(error_cls).decrypt(
-            decode_b64(str(wrap.get("ciphertext", "")), "wrapped content key", None),
+            ciphertext,
             own_pq,
             info=pq_wrap_info(header, recipient.public, canonical_fn),
         )

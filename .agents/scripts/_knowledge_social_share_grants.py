@@ -60,6 +60,7 @@ def authorized_grant(
         connection.execute("BEGIN IMMEDIATE")
         state = _state(resolved, _state_row(connection, alias))
         _require_owner(state, owner, principal_id)
+        _upsert_device(connection, owner.public)
         _require_capability(connection, state, principal_id, "knowledge.manage")
         envelope = create_grant_envelope(
             owner,

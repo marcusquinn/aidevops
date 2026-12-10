@@ -16,6 +16,7 @@ from _knowledge_social_share_catalog import (
     _require_owner,
     _state,
     _state_row,
+    _upsert_device,
 )
 from _knowledge_social_share_mldsa import (
     decode_stored_pq_signing,
@@ -42,6 +43,7 @@ def authorized_export(
         connection.execute("BEGIN IMMEDIATE")
         state = _state(resolved, _state_row(connection, alias))
         _require_owner(state, owner, principal_id)
+        _upsert_device(connection, owner.public)
         _require_capability(connection, state, principal_id, "knowledge.manage")
         rows = connection.execute(
             """SELECT DISTINCT d.principal_id,d.device_id,d.signing_public_key,
@@ -69,6 +71,8 @@ def authorized_export(
                 if row["kem_public_key"] is not None
                 else None
             )
+            if bool(kem_alg) != bool(kem_pub):
+                raise ShareError("SOCIAL_SHARE_IDENTITY_INVALID", "incomplete stored KEM identity", 3)
             if kem_pub is not None and kem_alg != KEM_ALGORITHM:
                 raise ShareError("SOCIAL_SHARE_IDENTITY_INVALID", "unsupported stored KEM algorithm", 3)
             pq_sig_alg, pq_sig_pub = decode_stored_pq_signing(row, b64d, ShareError)
@@ -230,6 +234,7 @@ def authorized_revocation(
         connection.execute("BEGIN IMMEDIATE")
         state = _state(resolved, _state_row(connection, alias))
         _require_owner(state, owner, principal_id)
+        _upsert_device(connection, owner.public)
         _require_capability(connection, state, principal_id, "knowledge.manage")
         if revoked_principal_id == state.owner_principal_id:
             raise ShareError("SOCIAL_SHARE_INVALID", "workspace owner cannot self-revoke", 3)
