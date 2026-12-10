@@ -90,7 +90,8 @@ WAH_SESSION_OUTCOME_JQ='
 		(.result == "success" or .result == "post_pr_handoff")
 		and (.exit_code // 1) == 0;
 	def _wah_verification_deferred:
-		.result == "verification_deferred" and (.exit_code // 1) == 0;
+		((.result == "verification_deferred" and (.exit_code // 1) == 0)
+			or (.outcome_class // "") == "deferred");
 	def _wah_effective_failure:
 		(.effective_outcome // "") as $effective
 		| if ($effective | _wah_known_effective_outcome) then $effective == $outcome_failed
@@ -145,7 +146,7 @@ WAH_PROVIDER_MODEL_USAGE_JQ='
 			runtime_handoffs: (map(select(_wah_runtime_handoff)) | length),
 			rate_limited: (map(select(_wah_effective_failure and (.result == $rate_limit_result or .provider_error_type == $rate_limit_result or .provider_status == "429"))) | length),
 			other_failure: (map(select(_wah_effective_failure and .result != $rate_limit_result and .provider_error_type != $rate_limit_result and .provider_status != "429")) | length),
-			premature_exit: (map(select(.result == "premature_exit" or .launch_failure_cause == "model_stopped_before_completion")) | length),
+			premature_exit: (map(select((_wah_verification_deferred | not) and (.result == "premature_exit" or .launch_failure_cause == "model_stopped_before_completion"))) | length),
 			continuation_rescued: (map(select(_wah_runtime_handoff and .routing_reason == "continuation_retry")) | length),
 			latest_ts: (map(.ts // 0) | max)
 		})

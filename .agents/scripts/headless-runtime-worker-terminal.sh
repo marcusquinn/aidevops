@@ -22,6 +22,11 @@ if [[ -z "${SCRIPT_DIR:-}" ]]; then
 	unset _lib_path
 fi
 
+if [[ -f "${SCRIPT_DIR}/external-outcome-classifier.sh" ]]; then
+	# shellcheck source=external-outcome-classifier.sh
+	source "${SCRIPT_DIR}/external-outcome-classifier.sh"
+fi
+
 #######################################
 # Return success when GitHub already shows the worker target as terminal.
 #
@@ -168,10 +173,19 @@ _hrw_gh_api_read() {
 }
 
 # Flag a failed read as deferred when it reports a rate-budget refusal.
+# Routed through external-outcome-classifier.sh (t19517) so rc=75, rate-limit
+# stderr, and active primary/secondary cooldowns share one decision surface.
 # Args: $1 = gh exit status, $2 = file holding the captured stderr
 _hrw_gh_read_classify_failure() {
 	local rc="$1" err_file="$2" err=""
 	err=$(head -c 4096 "$err_file")
+	if declare -F eoc_classify_external_call >/dev/null 2>&1; then
+		eoc_classify_external_call "$rc" "$err" "" "" >/dev/null
+		if [[ "${EOC_OUTCOME_CLASS:-}" == "deferred" ]]; then
+			_HRW_VERIFICATION_DEFERRED=1
+		fi
+		return 0
+	fi
 	case "$rc|$err" in
 	75\|* | *error_kind=github-api-read-deferred* | *"API rate limit"* | *"rate limit exceeded"* | *"secondary rate limit"* | *"HTTP 429"*)
 		_HRW_VERIFICATION_DEFERRED=1

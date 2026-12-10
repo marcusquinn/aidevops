@@ -12,7 +12,14 @@ from collections import defaultdict, deque
 
 
 KNOWN_OUTCOMES = {'success', 'failed', 'deferred', 'escalated'}
+EFFECTIVE_COUNTS = {
+    'success': (1, 0),
+    'failed': (0, 1),
+    'deferred': (0, 0),
+    'escalated': (0, 0),
+}
 NOOP_RESULTS = {'worker_noop', 'no_work', 'noop', 'verification_deferred'}
+DEFERRED_OUTCOME_CLASSES = {'deferred'}
 RATE_LIMIT_RESULTS = {'rate_limit', 'rate_limit_fast'}
 PROVIDER_5XX = {'500', '502', '503', '504'}
 # t19351: task outcomes that fewer concurrent workers cannot prevent. The
@@ -115,16 +122,13 @@ def provider_signals(item, result):
 def terminal_counts(item, outcomes, result):
     """Return reconciled generic success and failure counts."""
     outcome = matching_outcome(item, outcomes)
-    effective = str(outcome.get('effective_outcome') or '') if outcome else ''
-    if effective == 'success':
-        return 1, 0
-    if effective == 'failed':
-        return 0, 1
-    if effective in {'deferred', 'escalated'}:
+    effective = EFFECTIVE_COUNTS.get(outcome.get('effective_outcome')) if outcome else None
+    if effective is not None:
+        return effective
+    if result in NOOP_RESULTS or item.get('outcome_class') in DEFERRED_OUTCOME_CLASSES:
         return 0, 0
     raw_success = result == 'success' and item.get('exit_code') == 0
-    raw_failure = not raw_success and result not in NOOP_RESULTS
-    return int(raw_success), int(raw_failure)
+    return int(raw_success), int(not raw_success)
 
 
 def task_outcome_failure(item, result):
