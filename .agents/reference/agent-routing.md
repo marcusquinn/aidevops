@@ -281,10 +281,14 @@ unchanged retry cannot create a reasoning loop or duplicate user prompts.
 
 The separately configured `specialist_advisor` route (see the routing table) is
 not a fourth tier, not an availability fallback, and not an automatic continuation
-of the parent session. `domain-focused` and `domain-light` still inherit the exact
-parent model and cannot be used to request the specialist model. `ai-research`
-accepts canonical tiers only, so `thinking` means the thinking route, not this
-specialist route.
+of the parent session. Custom overrides accept `medium`–`max` variants (`low` is
+floored to `medium`), and explicit `specialist-advisor` calls are exempt from the
+same-model parent effort ceiling so a single-provider owner can configure higher
+advisory effort without promoting the parent session (ordinary children and
+`named-model-review` remain clamped). `domain-focused` and `domain-light` still
+inherit the exact parent model and cannot be used to request the specialist model.
+`ai-research` accepts canonical tiers only, so `thinking` means the thinking route,
+not this specialist route.
 
 Pass a JSON prompt (optionally prefixed `[effort:thinking]`):
 

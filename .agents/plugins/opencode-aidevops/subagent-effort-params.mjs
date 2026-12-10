@@ -170,9 +170,14 @@ export async function routeChatParams(context, input, output) {
     const requestedVariant = floorChildVariant(
       context, requestedChildVariant(context, input, policy, desiredEffort),
     );
-    const effectiveVariant = floorChildVariant(context, await effectiveChildVariant(
-      context, childSession, childModel, requestedVariant, currentVariant,
-    ));
+    // Owner-pinned specialist advice is an explicit, tool-free escalation and
+    // is not clamped by a same-model parent's daily-driver effort (GH#42426).
+    const unclampedVariant = policy?.reason === "specialist_advice"
+      ? requestedVariant || currentVariant
+      : await effectiveChildVariant(
+        context, childSession, childModel, requestedVariant, currentVariant,
+      );
+    const effectiveVariant = floorChildVariant(context, unclampedVariant);
     if (policy) {
       policy.requestedVariant = requestedVariant;
       policy.effectiveVariant = effectiveVariant;

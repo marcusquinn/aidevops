@@ -31,6 +31,19 @@ test("shipped routes keep Luna-first simple, Anthropic-primary standard/thinking
   assert.deepEqual(routingProfile(routing, "thinking"), { tier: "thinking", model: "anthropic/claude-opus-5-5", variant: "high" });
   assert.equal(nextRoutingTier(routing, "thinking"), "");
   assert.deepEqual(routing.specialistAdvisor, { model: "openai/gpt-6-astra", variant: "medium" });
+  assert.deepEqual(
+    mergeModelRouting(routing, { specialist_advisor: { model: "anthropic/claude-opus-5-5", variant: "xhigh" } }).specialistAdvisor,
+    { model: "anthropic/claude-opus-5-5", variant: "xhigh" },
+  );
+  assert.deepEqual(
+    mergeModelRouting(routing, { specialist_advisor: { model: "anthropic/claude-opus-5-5", variant: "max" } }).specialistAdvisor,
+    { model: "anthropic/claude-opus-5-5", variant: "max" },
+  );
+  assert.deepEqual(
+    mergeModelRouting(routing, { specialist_advisor: { model: "anthropic/claude-opus-5-5", variant: "low" } }).specialistAdvisor,
+    { model: "anthropic/claude-opus-5-5", variant: "medium" },
+  );
+  assert.equal(mergeModelRouting(routing, { specialist_advisor: { model: "anthropic/claude-opus-5-5", variant: "ultra" } }).specialistAdvisor, null);
   assert.equal(mergeModelRouting(routing, { specialist_advisor: null }).specialistAdvisor, null);
   assert.equal(mergeModelRouting(routing, { specialist_advisor: { model: "invalid", variant: "low" } }).specialistAdvisor, null);
   assert.deepEqual(mergeModelRouting(routing, { tiers: {} }).specialistAdvisor, routing.specialistAdvisor);
@@ -181,4 +194,65 @@ test("Sol parent can explicitly request Astra advice in interactive and headless
     output.parts[0].text = "Use Astra for no stated reason";
     await assert.rejects(hooks.chatMessage({}, output), /JSON evidence envelope/);
   }
+});
+
+test("same-model specialist advisor keeps configured max effort while ordinary children stay clamped (GH#42426)", async () => {
+  const opus = "anthropic/claude-opus-5-5";
+  const customized = mergeModelRouting(routing, {
+    specialist_advisor: { model: opus, variant: "max" },
+  });
+  const state = { tiers: new Map(), pinned: new Set() };
+  const config = { agent: { "Build+": { mode: "primary" } } };
+  registerAgents(config, agentsDir, customized, state);
+  assert.equal(config.agent["specialist-advisor"].model, opus);
+  assert.equal(config.agent["specialist-advisor"].variant, "max");
+
+  const providers = { connected: ["anthropic"], all: [{ id: "anthropic", models: {
+    "claude-opus-5-5": { id: "claude-opus-5-5" },
+  } }] };
+  const client = {
+    provider: { list: async () => ({ data: providers }) },
+    session: {
+      get: async ({ path }) => ({ data: path.id === "parent"
+        ? { id: "parent", model: { providerID: "anthropic", modelID: "claude-opus-5-5" }, variant: "medium" }
+        : { id: path.id, parentID: "parent" } }),
+    },
+  };
+  const hooks = createSubagentEffortHooks(client, {
+    modelRouting: customized,
+    tierReasoning: loadTierReasoningPolicies([table]),
+    agentRoutingState: state,
+    isHeadless: () => false,
+  });
+
+  const advisorMsg = {
+    message: {
+      sessionID: "child-advisor", agent: "specialist-advisor", variant: "max",
+      model: { providerID: "anthropic", modelID: "claude-opus-5-5" },
+    },
+    parts: [{ type: "text", text: envelope }],
+  };
+  await hooks.chatMessage({}, advisorMsg);
+  const advisorParams = { options: { reasoning_effort: "medium" } };
+  await hooks.chatParams(
+    { message: advisorMsg.message, provider: { id: "anthropic" }, model: { id: "claude-opus-5-5" } },
+    advisorParams,
+  );
+  assert.equal(advisorParams.options.reasoningEffort, "max");
+  assert.equal(advisorParams.options.reasoning_effort, "max");
+
+  const ordinaryMsg = {
+    message: {
+      sessionID: "child-ordinary", agent: "research-only",
+      model: { providerID: "anthropic", modelID: "claude-opus-5-5" },
+    },
+    parts: [{ type: "text", text: "[effort:thinking] Inspect the retry boundary" }],
+  };
+  await hooks.chatMessage({}, ordinaryMsg);
+  const ordinaryParams = { options: {} };
+  await hooks.chatParams(
+    { message: ordinaryMsg.message, provider: { id: "anthropic" }, model: { id: "claude-opus-5-5" } },
+    ordinaryParams,
+  );
+  assert.equal(ordinaryParams.options.reasoningEffort, "medium");
 });
