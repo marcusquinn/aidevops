@@ -93,8 +93,12 @@ _invoke_opencode_create_isolated_data() {
 # Copy only the selected credential into the isolated data directory.
 _invoke_opencode_copy_isolated_auth() {
 	[[ -n "$isolated_data_dir" ]] || return 0
-	if [[ -f "$OPENCODE_AUTH_FILE" ]]; then
-		if ! copy_scoped_opencode_auth "$OPENCODE_AUTH_FILE" \
+	local source_auth_file="$OPENCODE_AUTH_FILE"
+	if declare -F _headless_shared_opencode_auth_file >/dev/null 2>&1; then
+		source_auth_file=$(_headless_shared_opencode_auth_file)
+	fi
+	if [[ -f "$source_auth_file" ]]; then
+		if ! copy_scoped_opencode_auth "$source_auth_file" \
 			"${isolated_data_dir}/opencode/auth.json" "${_invoke_provider:-}" \
 			"$([[ "$public_triage" -eq 1 ]] && printf true || printf false)"; then
 			print_error "Public triage could not isolate the selected provider credential"
@@ -179,7 +183,9 @@ _invoke_opencode_export_isolation() {
 	_WORKER_ISOLATED_DB_PATH="${isolated_data_dir}/opencode/opencode.db"
 	print_info "[lifecycle] db_isolated dir=$isolated_data_dir pid=$$"
 	if ! _headless_run_is_ephemeral "$runtime_role" && [[ ! -f "$_WORKER_ISOLATED_DB_PATH" ]]; then
-		if ! _initialize_worker_db_from_shared_schema "$_WORKER_ISOLATED_DB_PATH" "${HOME}/.local/share/opencode/opencode.db"; then
+		local shared_db=""
+		shared_db=$(_headless_shared_opencode_db)
+		if ! _initialize_worker_db_from_shared_schema "$_WORKER_ISOLATED_DB_PATH" "$shared_db"; then
 			print_error "Worker database could not initialise from the shared OpenCode schema"
 			printf '%s' "86" >"$exit_code_file"
 			return 1
@@ -254,6 +260,44 @@ _invoke_opencode_disable_fff() {
 	return 0
 }
 
+# Propagate isolated XDG paths to V2 shim overrides inside the launch subshell
+# without mutating the parent shell's shared V2 DB resolution (GH#35902).
+_invoke_opencode_export_v2_child_isolation() {
+	_headless_opencode_profile_is_v2 || return 0
+	[[ -n "${isolated_data_dir:-}" ]] || return 0
+	export AIDEVOPS_OPENCODE_V2_DATA_HOME="$isolated_data_dir"
+	if [[ "$public_triage" -eq 1 || "$private_workload" -eq 1 ]]; then
+		export AIDEVOPS_OPENCODE_V2_CACHE_HOME="${isolated_data_dir}/cache"
+		export AIDEVOPS_OPENCODE_V2_CONFIG_HOME="${isolated_data_dir}/config"
+		export AIDEVOPS_OPENCODE_V2_STATE_HOME="${isolated_data_dir}/state"
+		unset AIDEVOPS_OPENCODE_V2_CONFIG_DIR AIDEVOPS_OPENCODE_V2_CONFIG
+	fi
+	return 0
+}
+
+# Ensure headless V2 `opencode2 run` invocations always use a private standalone
+# stdio server instead of attaching to the interactive background service.
+_invoke_opencode_ensure_v2_standalone() {
+	_headless_opencode_profile_is_v2 || return 0
+	local arg=""
+	for arg in "${_oc_cmd[@]}"; do
+		case "$arg" in
+		--standalone | --server | --server=*) return 0 ;;
+		esac
+	done
+	local -a standalone_cmd=()
+	local inserted=0
+	for arg in "${_oc_cmd[@]}"; do
+		standalone_cmd+=("$arg")
+		if [[ "$arg" == "run" && "$inserted" -eq 0 ]]; then
+			standalone_cmd+=("--standalone")
+			inserted=1
+		fi
+	done
+	_oc_cmd=("${standalone_cmd[@]}")
+	return 0
+}
+
 # Build the child command and public-triage egress policy inside the subprocess.
 _invoke_opencode_prepare_child_command() {
 	if [[ "$public_triage" -eq 1 ]]; then
@@ -281,9 +325,11 @@ _invoke_opencode_prepare_child_command() {
 		egress_policy_profile="provider:${_invoke_provider}"
 		sandbox_home_args=(--home-dir "$isolated_home_dir")
 	fi
+	_invoke_opencode_export_v2_child_isolation
 	_invoke_opencode_disable_snapshots
 	_invoke_opencode_disable_fff
 	_oc_cmd=("${cmd[@]}")
+	_invoke_opencode_ensure_v2_standalone
 	if [[ "${HEADLESS:-}" == "1" && "$private_workload" -ne 1 ]]; then
 		local -a new_cmd=()
 		local inserted=0

@@ -390,16 +390,25 @@ run_isolated_probe() {
 	fi
 	(
 		cd "$probe_root/home" || exit 1
-		env -i \
-			HOME="$probe_root/home" PATH="$PATH" \
-			XDG_CONFIG_HOME="$probe_root/config" XDG_DATA_HOME="$probe_root/data" \
-			XDG_CACHE_HOME="$probe_root/cache" AIDEVOPS_HEADLESS=1 AIDEVOPS_PLUGIN_DEBUG=1 \
-			AIDEVOPS_TEMP_DIR="$canary_root" AIDEVOPS_PLUGIN_HEALTH_PROBE_FILE="$health_file" \
-			AIDEVOPS_PLUGIN_HEALTH_PROBE_NONCE="$health_nonce" \
-			AIDEVOPS_OPENCODE_PROFILE="$OPENCODE_CANARY_PROFILE" \
-			AIDEVOPS_MODEL_ROUTING_TABLE="$routing_file" \
-			GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
-			"${timeout_command[@]}" "$binary" "${probe_args[@]}"
+		local -a probe_env=(
+			HOME="$probe_root/home" PATH="$PATH"
+			XDG_CONFIG_HOME="$probe_root/config" XDG_DATA_HOME="$probe_root/data"
+			XDG_CACHE_HOME="$probe_root/cache" AIDEVOPS_HEADLESS=1 AIDEVOPS_PLUGIN_DEBUG=1
+			AIDEVOPS_TEMP_DIR="$canary_root" AIDEVOPS_PLUGIN_HEALTH_PROBE_FILE="$health_file"
+			AIDEVOPS_PLUGIN_HEALTH_PROBE_NONCE="$health_nonce"
+			AIDEVOPS_OPENCODE_PROFILE="$OPENCODE_CANARY_PROFILE"
+			AIDEVOPS_MODEL_ROUTING_TABLE="$routing_file"
+			GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+		)
+		if [[ "$OPENCODE_CANARY_PROFILE" == "v2" ]]; then
+			probe_env+=(
+				AIDEVOPS_OPENCODE_V2_CONFIG_HOME="$probe_root/config"
+				AIDEVOPS_OPENCODE_V2_DATA_HOME="$probe_root/data"
+				AIDEVOPS_OPENCODE_V2_CACHE_HOME="$probe_root/cache"
+				AIDEVOPS_OPENCODE_V2_STATE_HOME="$probe_root/state"
+			)
+		fi
+		env -i "${probe_env[@]}" "${timeout_command[@]}" "$binary" "${probe_args[@]}"
 	) >"$output_file" 2>&1 || probe_rc=$?
 	[[ -f "$request_file" ]] && request_count_after=$(wc -l <"$request_file" | tr -d ' ')
 	local tools_present=1

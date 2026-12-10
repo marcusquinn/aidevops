@@ -34,14 +34,43 @@ readonly _HEADLESS_DB_NO_ERR_FILE="/dev/null"
 readonly _HEADLESS_SESSION_TABLE_V1="session"
 readonly _HEADLESS_SESSION_TABLE_V2="session_v2"
 
+_headless_db_profile_is_v2() {
+	if declare -F _headless_opencode_profile_is_v2 >/dev/null 2>&1; then
+		_headless_opencode_profile_is_v2
+		return $?
+	fi
+	if [[ -n "${AIDEVOPS_OPENCODE_PROFILE:-}" ]]; then
+		[[ "$AIDEVOPS_OPENCODE_PROFILE" == "v2" ]]
+		return $?
+	fi
+	if declare -F aidevops_opencode_profile_id >/dev/null 2>&1; then
+		[[ "$(aidevops_opencode_profile_id 2>/dev/null || printf 'v1')" == "v2" ]]
+		return $?
+	fi
+	return 1
+}
+
 _headless_shared_opencode_db() {
-	if [[ "${AIDEVOPS_OPENCODE_PROFILE:-}" == "v2" ]]; then
+	if _headless_db_profile_is_v2; then
 		local v2_data="${AIDEVOPS_OPENCODE_V2_DATA_HOME:-${AIDEVOPS_OPENCODE_V2_ROOT:+${AIDEVOPS_OPENCODE_V2_ROOT}/data}}"
 		v2_data="${v2_data:-${HOME}/.aidevops/runtimes/opencode-v2/data}"
 		printf '%s/opencode/opencode.db' "$v2_data"
 		return 0
 	fi
 	printf '%s/.local/share/opencode/opencode.db' "${HOME}"
+	return 0
+}
+
+_headless_shared_opencode_auth_file() {
+	if _headless_db_profile_is_v2; then
+		local v2_data="${AIDEVOPS_OPENCODE_V2_DATA_HOME:-${AIDEVOPS_OPENCODE_V2_ROOT:+${AIDEVOPS_OPENCODE_V2_ROOT}/data}}"
+		v2_data="${v2_data:-${HOME}/.aidevops/runtimes/opencode-v2/data}"
+		if [[ -f "${v2_data}/opencode/auth.json" ]]; then
+			printf '%s/opencode/auth.json' "$v2_data"
+			return 0
+		fi
+	fi
+	printf '%s' "${OPENCODE_AUTH_FILE:-${HOME}/.local/share/opencode/auth.json}"
 	return 0
 }
 
@@ -375,7 +404,15 @@ _initialize_worker_db_from_shared_schema_once() {
 # _merge_worker_db still refuses a graph that no longer matches the shared DB.
 #######################################
 _worker_db_schema_template_path() {
-	printf '%s\n' "${AIDEVOPS_WORKER_DB_TEMPLATE:-${HOME}/.aidevops/cache/opencode-worker-db-template.db}"
+	if [[ -n "${AIDEVOPS_WORKER_DB_TEMPLATE:-}" ]]; then
+		printf '%s\n' "$AIDEVOPS_WORKER_DB_TEMPLATE"
+		return 0
+	fi
+	if _headless_db_profile_is_v2; then
+		printf '%s\n' "${HOME}/.aidevops/cache/opencode-v2-worker-db-template.db"
+		return 0
+	fi
+	printf '%s\n' "${HOME}/.aidevops/cache/opencode-worker-db-template.db"
 	return 0
 }
 
@@ -483,6 +520,28 @@ _initialize_worker_db_from_shared_schema() {
 	return 1
 }
 
+# Clear OpenCode V2 in-flight execution claims on a finished/killed worker DB
+# before merging into the shared interactive V2 DB. Otherwise `serve --service`
+# auto-resumes killed worker sessions on restart (GH#35902).
+_clear_v2_worker_resume_claims() {
+	local worker_db="$1"
+	local session_table="$2"
+	[[ "$session_table" == "$_HEADLESS_SESSION_TABLE_V2" ]] || return 0
+	local has_suspended="" has_inbox=""
+	has_suspended=$(sqlite3_with_timeout "$worker_db" \
+		"${_HEADLESS_SQL_SELECT} 1 FROM pragma_table_info('session_v2') WHERE name = 'time_suspended' LIMIT 1;" 2>/dev/null || true)
+	if [[ "$has_suspended" == "1" ]]; then
+		sqlite3_with_timeout "$worker_db" \
+			"UPDATE session_v2 SET time_suspended = NULL, resume_attempts = 0 WHERE time_suspended IS NOT NULL OR resume_attempts != 0;" >/dev/null 2>&1 || true
+	fi
+	has_inbox=$(sqlite3_with_timeout "$worker_db" \
+		"${_HEADLESS_SQL_SELECT} 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_inbox' LIMIT 1;" 2>/dev/null || true)
+	if [[ "$has_inbox" == "1" ]]; then
+		sqlite3_with_timeout "$worker_db" "DELETE FROM session_inbox;" >/dev/null 2>&1 || true
+	fi
+	return 0
+}
+
 #######################################
 # Merge worker's complete isolated session graph back to the shared DB.
 # Called after worker exits. Any schema drift or SQL failure rolls back and is
@@ -507,6 +566,7 @@ _merge_worker_db() {
 	fi
 	_opencode_db_graph_schema_matches "$worker_db" "$shared_db" || return 1
 	session_table=$(_headless_session_table "$shared_db")
+	_clear_v2_worker_resume_claims "$worker_db" "$session_table"
 	session_tables=$(_opencode_db_tables_with_column "$shared_db" session_id) || return 1
 	while IFS= read -r table_name; do
 		[[ -n "$table_name" && "$table_name" != "$session_table" ]] || continue

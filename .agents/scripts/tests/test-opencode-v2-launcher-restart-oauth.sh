@@ -137,6 +137,50 @@ else
 fi
 kill "$DUMMY_PID" 2>/dev/null || true
 
+# Connected interactive client defers automatic restart even when busy_sessions=0
+if command -v python3 >/dev/null 2>&1 && { command -v lsof >/dev/null 2>&1 || command -v ss >/dev/null 2>&1; }; then
+	SOCK_PORT_FILE="${SANDBOX}/sock.port"
+	python3 -c '
+import socket, sys, time
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s.bind(("127.0.0.1", 0))
+s.listen(5)
+with open(sys.argv[1], "w") as f:
+    f.write(str(s.getsockname()[1]))
+conn, _ = s.accept()
+time.sleep(20)
+' "$SOCK_PORT_FILE" &
+	SRV_PID=$!
+	for _ in $(seq 1 30); do
+		[[ -s "$SOCK_PORT_FILE" ]] && break
+		sleep 0.1
+	done
+	SRV_PORT=$(<"$SOCK_PORT_FILE")
+	python3 -c '
+import socket, sys, time
+c = socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=5)
+time.sleep(20)
+' "$SRV_PORT" &
+	CLI_PID=$!
+	sleep 0.3
+	printf '{"pid":%s,"url":"http://127.0.0.1:%s"}\n' "$SRV_PID" "$SRV_PORT" >"${V2_ROOT}/state/opencode/service.json"
+	printf '{"pid":%s,"busy_sessions":0,"updated_epoch":%s}\n' "$SRV_PID" "$now_s" >"${ACTIVITY_DIR}/${SRV_PID}-svc.json"
+	out_conn=$(HOME="$FAKE_HOME" OPENCODE_DB_ACTIVITY_DIR="$ACTIVITY_DIR" V2_RESTART_LOG="$RESTART_LOG" bash -c '
+		set -euo pipefail
+		print_warning() { printf "WARN: %s\n" "$1"; return 0; }
+		print_success() { printf "OK: %s\n" "$1"; return 0; }
+		source "'"${SCRIPTS_DIR}"'/setup/modules/agent-deploy.sh"
+		_restart_opencode_v2_service_after_deploy
+	')
+	if [[ "$out_conn" == *"connected client(s); deferring restart"* && "$(wc -l <"$RESTART_LOG" | tr -d ' ')" == "2" ]]; then
+		_pass "agent-deploy defers V2 service restart when a client is connected"
+	else
+		_fail "agent-deploy connected-client deferral mismatch: out='$out_conn' count='$(wc -l <"$RESTART_LOG" | tr -d ' ')'"
+	fi
+	kill "$CLI_PID" "$SRV_PID" 2>/dev/null || true
+	wait "$CLI_PID" "$SRV_PID" 2>/dev/null || true
+fi
+
 # 4. opencode-runtime-switch-helper.sh status reports V2 OAuth pool readiness and Google/Cursor note
 mkdir -p "${FAKE_HOME}/.aidevops" "${V2_ROOT}/auth"
 printf '{"providers":{"google":{"accounts":[{"email":"g@example.com","enabled":true}]},"cursor":{"accounts":[{"email":"c@example.com","enabled":true}]}}}\n' >"${FAKE_HOME}/.aidevops/oauth-pool.json"
