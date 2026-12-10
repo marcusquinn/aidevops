@@ -647,7 +647,9 @@ _prefetch_issues_try_delta() {
 	fi
 
 	local delta_json=""
-	delta_json=$(gh_issue_list --repo "$slug" --state open \
+	# --state all so issues closed since last_prefetch appear with state=closed
+	# and are evicted by _prefetch_open_issues_only after the merge (GH#42477).
+	delta_json=$(gh_issue_list --repo "$slug" --state all \
 		--json number,title,state,labels,updatedAt,assignees,body \
 		--search "updated:>=${last_prefetch}" \
 		--limit "$PULSE_PREFETCH_ISSUE_LIMIT" 2>"$issue_err") || delta_json=""
