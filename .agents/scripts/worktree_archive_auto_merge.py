@@ -38,15 +38,50 @@ def auto_merge(root, admin=None, validated=None):
     return oid
 
 
+def _is_ancestor(root, ancestor, descendant):
+    """Return True when ancestor is reachable from descendant."""
+    try:
+        git(root, 'merge-base', '--is-ancestor', ancestor, descendant)
+    except subprocess.CalledProcessError as error:
+        if error.returncode == 1:
+            return False
+        raise
+    return True
+
+
+def _tree_covered_by_base(root, oid, head, head_covered, base):
+    """Return True when tree ``oid`` is already covered by ``base``'s object graph.
+
+    Avoids walking the entire history of ``base`` in the two dominant cases:
+    the tree is already covered by ``base^{tree}``, or it was introduced in
+    ``base..head`` (so it cannot be covered by ``base``). Falls back to the
+    full ``base`` walk only for standalone trees outside both sets.
+    """
+    if not git(root, 'rev-list', '--objects', '--no-object-names',
+               oid, '^' + base + '^{tree}').strip():
+        return True
+    if not head_covered:
+        delta = git(root, 'rev-list', '--objects', '--no-object-names',
+                    head, '^' + base).splitlines()
+        if oid.encode('ascii') in delta:
+            return False
+    covered = git(root, 'rev-list', '--objects', '--no-object-names', base).splitlines()
+    return oid.encode('ascii') in covered
+
+
 def capture_auto_merge(root, archive, base, admin=None):
     # The archive helper passes the admin directory it resolved in this invocation.
     oid = auto_merge(root, Path(admin) if admin else None)
     if oid is None:
         return
+    head = git(root, 'rev-parse', 'HEAD').strip().decode('ascii')
+    head_covered = _is_ancestor(root, head, base)
     # Reuse the single bundle and exclude only objects durably covered by base.
-    covered = git(root, 'rev-list', '--objects', '--no-object-names', base).splitlines()
-    roots = [value for value in (git(root, 'rev-parse', 'HEAD').strip().decode('ascii'), oid)
-             if value.encode('ascii') not in covered]
+    roots = []
+    if not head_covered:
+        roots.append(head)
+    if not _tree_covered_by_base(root, oid, head, head_covered, base):
+        roots.append(oid)
     if roots:
         capture_bundle(root, archive, roots, base)
     (archive / 'auto-merge-v1.json').write_text(
