@@ -396,6 +396,35 @@ sandbox_config() {
 	return 0
 }
 
+# GH#42474: secret-readability parity with sandbox_worker_shell_which. Runs
+# `aidevops secret check NAME` through the same cleared worker environment and
+# `$SHELL -c`, so a gopass store invisible to workers is detected before claim.
+# Output is discarded: only the exit status is reported, never values.
+# Returns 0 readable, 1 missing/unreadable in the worker env, 2 probe failure.
+sandbox_worker_shell_secret_check() {
+	local name="${1:-}"
+	local -a env_args=()
+	local shell_bin="${SHELL:-}" rc=0
+	[[ "$name" =~ ^[A-Z][A-Z0-9_]{0,127}$ ]] || return 2
+	case "${shell_bin##*/}" in
+	'' | fish | nu) shell_bin=$(command -v bash 2>/dev/null) || return 2 ;;
+	esac
+	[[ -x "$shell_bin" ]] || return 2
+	_sandbox_build_env_args "${TMPDIR:-/tmp}" ""
+	# shellcheck disable=SC2016 # expanded by the probed shell.
+	local probe='c=$(command -v aidevops 2>/dev/null) || c="$HOME/.local/bin/aidevops"; [ -x "$c" ] || exit 127; exec "$c" secret check "$1"'
+	if command -v timeout >/dev/null 2>&1; then
+		timeout 20 "${env_args[@]}" "$shell_bin" -c "$probe" sh "$name" </dev/null >/dev/null 2>&1 || rc=$?
+	else
+		"${env_args[@]}" "$shell_bin" -c "$probe" sh "$name" </dev/null >/dev/null 2>&1 || rc=$?
+	fi
+	case "$rc" in
+	0) return 0 ;;
+	1 | 3) return 1 ;;
+	esac
+	return 2
+}
+
 # =============================================================================
 # Help
 # =============================================================================
@@ -411,6 +440,10 @@ Commands:
                              Exit 1 and print the first name this PATH resolves
                              but a sandboxed worker's $SHELL -c cannot (default:
                              node aidevops git gh); 0 parity, 2 probe failure
+  worker-shell-secret-check NAME
+                             Run `aidevops secret check NAME` in the worker's
+                             sandbox environment; never prints values. Exit 0
+                             readable, 1 not readable there, 2 probe failure
   audit [--last N]           Show recent sandboxed executions
   config --show              Show sandbox configuration
   help                       Show this help
@@ -476,6 +509,7 @@ main() {
 	run) sandbox_run "$@" || status=$? ;;
 	dispatch-sandbox-needed) _sandbox_dispatch_uses_seatbelt || status=$? ;;
 	worker-shell-which) sandbox_worker_shell_which "$@" || status=$? ;;
+	worker-shell-secret-check) sandbox_worker_shell_secret_check "$@" || status=$? ;;
 	audit) sandbox_audit "$@" || status=$? ;;
 	config) sandbox_config "$@" || status=$? ;;
 	help) sandbox_help || status=$? ;;
