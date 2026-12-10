@@ -24,10 +24,18 @@ function sessionHash(sessionID) {
   return createHash("sha256").update(String(sessionID || "unknown-session")).digest("hex").slice(0, 12);
 }
 
+function normalizeMessageEntry(entry) {
+  const info = entry?.info ?? entry;
+  if (!info || typeof info !== "object") return null;
+  if (info.role) return info;
+  if (info.type === "assistant") return { ...info, role: "assistant" };
+  return info;
+}
+
 function lifecycleFromMessages(messages) {
   const message = [...(Array.isArray(messages) ? messages : [])]
     .reverse()
-    .map((entry) => entry?.info ?? entry)
+    .map(normalizeMessageEntry)
     .find((info) => info?.role === "assistant" && info?.summary !== true && info?.mode !== "compaction");
 
   if (!message) return { finish: "", reason: "child_finish_missing" };
@@ -58,13 +66,23 @@ function rememberMessage(finishes, message) {
 function handleLifecycleEvent(sessions, finishes, input) {
   const event = input?.event ?? input;
   if (["session.created", "session.updated"].includes(event?.type)) {
-    rememberSession(sessions, event.properties?.info);
+    const info = event.properties?.info
+      || (event.data?.sessionID ? { id: event.data.sessionID, parentID: event.data.parentID } : null);
+    rememberSession(sessions, info);
   } else if (event?.type === "session.deleted") {
-    const sessionID = event.properties?.info?.id;
-    sessions.delete(sessionID);
-    finishes.delete(sessionID);
+    const sessionID = event.properties?.info?.id || event.data?.sessionID;
+    if (sessionID) {
+      sessions.delete(sessionID);
+      finishes.delete(sessionID);
+    }
   } else if (event?.type === "message.updated") {
     rememberMessage(finishes, event.properties?.info);
+  } else if (event?.type === "session.step.ended" && event.data?.sessionID) {
+    rememberMessage(finishes, {
+      sessionID: event.data.sessionID,
+      role: "assistant",
+      finish: event.data.finish,
+    });
   }
 }
 

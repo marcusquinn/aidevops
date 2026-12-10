@@ -41,8 +41,7 @@ _opencode_db_inventory_scan_root() {
 }
 
 # Print the isolated OpenCode 2 database path when it exists as a regular file.
-# Kept separate from opencode_db_inventory() until opencode-db-archive.sh handles
-# the V2 session_v2/session_message schema (GH#35902).
+# Included in opencode_db_inventory() for V2 archiving and maintenance (GH#35902).
 opencode_db_v2_path() {
 	local v2_root="${AIDEVOPS_OPENCODE_V2_ROOT:-}"
 	local v2_data="${AIDEVOPS_OPENCODE_V2_DATA_HOME:-}"

@@ -18,12 +18,22 @@ export function correctOpenTodoAsk(state, scope, output, queue) {
   return { corrected: true, ask: true };
 }
 
+function userMessageText(message) {
+  if (message?.info?.role === "user") {
+    const parts = Array.isArray(message.parts) ? message.parts : [];
+    return parts.filter((part) => part?.type === "text" && !part.synthetic).map((part) => part.text || "").join("\n");
+  }
+  if (!message?.info && message?.role === "user") {
+    if (typeof message.content === "string") return message.content;
+    const content = Array.isArray(message.content) ? message.content : [];
+    return content.filter((part) => part?.type === "text" && !part.synthetic).map((part) => part.text || "").join("\n");
+  }
+  return "";
+}
+
 function latestUserText(messages) {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    if (message?.info?.role !== "user") continue;
-    const parts = Array.isArray(message.parts) ? message.parts : [];
-    const text = parts.filter((part) => part?.type === "text" && !part.synthetic).map((part) => part.text || "").join("\n");
+    const text = userMessageText(messages[index]);
     if (text.trim()) return text;
   }
   return "";
@@ -54,6 +64,17 @@ function markStandaloneDelivered(state, scope) {
 
 // One-shot steering kinds, keyed by queued kind, marked after delivery.
 const DELIVERED = { filing: markFilingDelivered, ask: markAskDelivered, "ask-standalone": markStandaloneDelivered };
+
+export function buildSteeringMessage(output, messages, sessionID, text) {
+  const isV2 = output?.messageFormat === "v2"
+    || messages.some((message) => !message?.info && typeof message?.role === "string");
+  if (isV2) return { role: "user", content: [{ type: "text", text }] };
+  const id = `continuation-steering-${Date.now()}`;
+  return {
+    info: { id, sessionID, role: "user", time: { created: Date.now() }, parentID: "" },
+    parts: [{ id: `${id}-part`, sessionID, messageID: id, type: "text", text, synthetic: true }],
+  };
+}
 
 export function markSteeringDelivered(kind, state, scope) {
   DELIVERED[kind]?.(state, scope);
