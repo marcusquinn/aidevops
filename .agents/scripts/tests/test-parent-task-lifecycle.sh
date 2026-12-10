@@ -553,14 +553,18 @@ fi
 # B14: _select_child_pr ignores prose mentions, matches closing/targeted PRs (t19663)
 B14_PRS='[
  {"number":42513,"title":"fix: other","state":"MERGED","body":"Closes #42496\n## Runtime Testing\nchecked #42502 and #42504","headRefName":"bugfix/x","closingIssuesReferences":[{"number":42496}]},
- {"number":42600,"title":"fix: y","state":"OPEN","body":"Resolves #42502","headRefName":"bugfix/y","closingIssuesReferences":[]},
+ {"number":42600,"title":"fix: y","state":"OPEN","body":"Closes: #42502","headRefName":"bugfix/y","closingIssuesReferences":[]},
  {"number":42601,"title":"GH#42504: z","state":"CLOSED","body":"","headRefName":"bugfix/z","closingIssuesReferences":[]},
- {"number":42602,"title":"w","state":"MERGED","body":"Ref #42505","headRefName":"feature/auto-gh42505-w","closingIssuesReferences":[]},
- {"number":42603,"title":"v","state":"MERGED","body":"","headRefName":"b","closingIssuesReferences":[{"number":42510}]}
+ {"number":42602,"title":"w","state":"MERGED","body":"","headRefName":"feature/auto-gh42505-w","closingIssuesReferences":[]},
+ {"number":42603,"title":"v","state":"MERGED","closingIssuesReferences":[{"number":42510,"repository":{"owner":{"login":"O"},"name":"R"}}]},
+ {"number":42604,"state":"MERGED","body":"Discloses #42502 in the release notes"},
+ {"number":42605,"state":"MERGED","body":"Closes other/repo#42502"},
+ {"number":42606,"state":"MERGED","closingIssuesReferences":[{"number":42502,"repository":{"owner":{"login":"other"},"name":"repo"}}]},
+ {"number":42607,"state":"MERGED","body":"Fixes other/repo#42511. Resolves O/R#42511"},
+ {"number":42608,"state":"MERGED","closingIssuesReferences":[{"number":42502}]}
 ]'
 b14_check() {
-	local label="$1" n="$2" expect="$3" got
-	got=$(bash -c 'source "$1" >/dev/null 2>&1; _select_child_pr "$2" "$3"' _ "${SCRIPT_DIR}/parent-status-helper.sh" "$B14_PRS" "$n" | jq -r '.number // "null"')
+	local label="$1" expect="$2" got="$3"
 	TESTS_RUN=$((TESTS_RUN + 1))
 	if [[ "$got" == "$expect" ]]; then
 		echo "${TEST_GREEN}PASS${TEST_NC}: B14 ${label}"
@@ -570,12 +574,37 @@ b14_check() {
 	fi
 	return 0
 }
-b14_check "prose mention only (#42505 via Ref) matches by branch GH id only" 42505 42602
-b14_check "prose mention in testing notes is not matched" 42501 null
-b14_check "Resolves keyword matches" 42502 42600
-b14_check "GH# in title matches" 42504 42601
-b14_check "closingIssuesReferences matches" 42510 42603
-b14_check "word boundary: #4250 does not match #42502" 4250 null
+b14_select() {
+	local n="$1"
+	printf '%s\n' "$B14_PRS" | bash -c 'source "$1" >/dev/null 2>&1; _select_child_pr "$2" o/r' _ \
+		"${SCRIPT_DIR}/parent-status-helper.sh" "$n" | jq -r '.number // "null"'
+	return 0
+}
+b14_check "incidental prose does not match" null "$(b14_select 42501)"
+b14_check "bare Closes: reference outranks invalid merged references" 42600 "$(b14_select 42502)"
+b14_check "native closing reference matches the repository case-insensitively" 42603 "$(b14_select 42510)"
+b14_check "qualified body reference matches after a foreign reference" 42607 "$(b14_select 42511)"
+b14_check "word boundary: #4250 does not match #42502" null "$(b14_select 4250)"
+
+# Exercise candidate discovery and selection together; no live GitHub writes.
+b14_fetched=$(bash -c '
+	source "$1" >/dev/null 2>&1
+	gh() {
+		local args="$*"
+		case "$args" in
+		"issue view "*) printf "%s\n" "{\"state\":\"OPEN\"}" ;;
+		*"--search in:title,body 42504 "*) jq -c "map(select(.number == 42601 or .number == 42513))" <<< "$fixtures" ;;
+		*"--search "*) printf "[]\n" ;;
+		*"--limit 100 "*) jq -c "map(select(.number == 42602))" <<< "$fixtures" ;;
+		*) return 1 ;;
+		esac
+		return 0
+	}
+	fixtures="$2"
+	PARENT_STATUS_GH_OFFLINE=0 _resolve_children_state "$(printf "42504\n42505\n")" o/r
+' _ "${SCRIPT_DIR}/parent-status-helper.sh" "$B14_PRS" | cut -d '|' -f 1,5)
+b14_check "title-only search and branch-only recent listing discover their PRs" \
+	$'42504|42601\n42505|42602' "$b14_fetched"
 
 # ============================================================
 echo ""
