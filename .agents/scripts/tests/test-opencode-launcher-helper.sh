@@ -472,6 +472,103 @@ else
     _fail "Tabby launch claim was not consumed: $(cat "${claim_log}" 2>/dev/null)"
 fi
 
+# GH#42595: a V1 Tabby launch skips a runtime=v2 claim instead of opening a
+# stray blank V1 session, while a V2 Tabby launch consumes the claim and
+# resumes the validated V2 session via opencode2 --session <sid>.
+v2_tabby_session_id="ses_0123456789V2ClaimTest"
+v2_tabby_home="${tmp_root}/v2-tabby-home"
+v2_tabby_data_dir="${v2_tabby_home}/.aidevops/runtimes/opencode-v2/data"
+v2_tabby_marker_dir="${work_dir}/opencode-tabby-recovery/${v2_tabby_session_id}"
+mkdir -p "${v2_tabby_home}/.local/bin" "${v2_tabby_data_dir}/opencode" "${v2_tabby_marker_dir}"
+chmod 700 "${v2_tabby_data_dir}" "${v2_tabby_marker_dir}"
+python3 - "${v2_tabby_data_dir}/opencode/opencode.db" "${v2_tabby_marker_dir}/recovery.json" "${v2_tabby_session_id}" "${launch_dir}" "${v2_tabby_data_dir}" <<'PY'
+import json, os, sqlite3, sys
+db_path, marker_path, session_id, launch_dir, data_dir = sys.argv[1:6]
+conn = sqlite3.connect(db_path)
+conn.execute("CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT)")
+conn.execute("INSERT INTO session_v2 (id, parent_id, directory) VALUES (?, NULL, ?)", (session_id, launch_dir))
+conn.commit()
+conn.close()
+with open(marker_path, "w", encoding="utf-8") as handle:
+    json.dump(
+        {
+            "schema_version": 2,
+            "runtime": "v2",
+            "session_id": session_id,
+            "directory": launch_dir,
+            "data_dir": data_dir,
+            "owner_pid": 999999,
+            "owner_start": "dead",
+        },
+        handle,
+    )
+os.chmod(marker_path, 0o600)
+PY
+v2_claim_file="${claims_dir}/2-${v2_tabby_session_id}.claim"
+printf 'session_id=%s\ndirectory=%s\ncreated=%s\nruntime=v2\n' "${v2_tabby_session_id}" "${launch_dir}" "$(date +%s)" >"${v2_claim_file}"
+v1_skip_log="${tmp_root}/v1-skip-v2-claim.log"
+(cd "${launch_dir}" && AIDEVOPS_OPENCODE_PROFILE=v1 AIDEVOPS_TABBY_LOGIN_SHELL="${fake_login_shell}" \
+    FAKE_LOGIN_SHELL_LOG="${fake_login_shell_log}" FAKE_OPENCODE_LOG="${v1_skip_log}" \
+    PATH="${fake_bin}:$PATH" HOME="${home_dir}" AIDEVOPS_WORK_DIR="${work_dir}" \
+    "${HELPER}" --tabby-shell -- --auto >/dev/null 2>&1) || true
+if [[ -f "${v2_claim_file}" ]] \
+    && ! grep -qF -- "${v2_tabby_session_id}" "${v1_skip_log}"; then
+    _pass "V1 Tabby launch skips a runtime=v2 launch claim without consuming it"
+else
+    _fail "V1 Tabby launch should not consume a runtime=v2 claim: $(cat "${v1_skip_log}" 2>/dev/null)"
+fi
+
+# Legacy claim without runtime= field pointing to a V2 marker is also skipped by V1.
+legacy_v2_claim="${claims_dir}/3-${v2_tabby_session_id}.claim"
+rm -f "${v2_claim_file}"
+printf 'session_id=%s\ndirectory=%s\ncreated=%s\n' "${v2_tabby_session_id}" "${launch_dir}" "$(date +%s)" >"${legacy_v2_claim}"
+v1_skip_legacy_log="${tmp_root}/v1-skip-legacy-v2-claim.log"
+(cd "${launch_dir}" && AIDEVOPS_OPENCODE_PROFILE=v1 AIDEVOPS_TABBY_LOGIN_SHELL="${fake_login_shell}" \
+    FAKE_LOGIN_SHELL_LOG="${fake_login_shell_log}" FAKE_OPENCODE_LOG="${v1_skip_legacy_log}" \
+    PATH="${fake_bin}:$PATH" HOME="${home_dir}" AIDEVOPS_WORK_DIR="${work_dir}" \
+    "${HELPER}" --tabby-shell -- --auto >/dev/null 2>&1) || true
+if [[ -f "${legacy_v2_claim}" ]] \
+    && ! grep -qF -- "${v2_tabby_session_id}" "${v1_skip_legacy_log}"; then
+    _pass "V1 Tabby launch skips a legacy claim targeting a V2 recovery marker"
+else
+    _fail "V1 Tabby launch should not consume a legacy claim for a V2 marker: $(cat "${v1_skip_legacy_log}" 2>/dev/null)"
+fi
+rm -f "${legacy_v2_claim}"
+
+# Under V2 profile, Tabby launch consumes the runtime=v2 claim and resumes via opencode2 --session <sid>.
+printf 'session_id=%s\ndirectory=%s\ncreated=%s\nruntime=v2\n' "${v2_tabby_session_id}" "${launch_dir}" "$(date +%s)" >"${v2_claim_file}"
+v2_claim_log="${tmp_root}/v2-claim-opencode2.log"
+cat >"${v2_tabby_home}/.local/bin/opencode2" <<'SH'
+#!/usr/bin/env bash
+printf '%s|%s\n' "$(pwd -P)" "$*" >>"${FAKE_OPENCODE2_LOG:?}"
+exit 0
+SH
+chmod +x "${v2_tabby_home}/.local/bin/opencode2"
+(cd "${launch_dir}" && AIDEVOPS_OPENCODE_PROFILE=v2 OPENCODE_V2_BIN="${v2_tabby_home}/.local/bin/opencode2" \
+    AIDEVOPS_TABBY_LOGIN_SHELL="${fake_login_shell}" FAKE_LOGIN_SHELL_LOG="${fake_login_shell_log}" \
+    FAKE_OPENCODE2_LOG="${v2_claim_log}" PATH="${fake_bin}:${v2_tabby_home}/.local/bin:$PATH" \
+    HOME="${v2_tabby_home}" AIDEVOPS_WORK_DIR="${work_dir}" \
+    "${HELPER}" --tabby-shell -- --auto >/dev/null 2>&1) || true
+if [[ ! -e "${v2_claim_file}" ]] \
+    && grep -qF -- "${launch_dir}|--session ${v2_tabby_session_id} --auto" "${v2_claim_log}"; then
+    _pass "V2 Tabby launch consumes runtime=v2 launch claim and resumes session in opencode2"
+else
+    _fail "V2 Tabby launch claim resume unexpected: $(cat "${v2_claim_log}" 2>/dev/null)"
+fi
+
+# Implicit V1 Tabby restore in a V2 marker directory still opens launch_dir without resuming.
+v1_foreign_out=$(cd "${v2_tabby_marker_dir}" && \
+    AIDEVOPS_OPENCODE_PROFILE=v1 TERM_PROGRAM=Tabby TABBY_CONFIG_DIRECTORY="${tmp_root}/tabby" \
+    AIDEVOPS_TABBY_LOGIN_SHELL="${fake_login_shell}" \
+    PATH="${fake_bin}:$PATH" HOME="${home_dir}" AIDEVOPS_WORK_DIR="${work_dir}" \
+    "${HELPER}" --dry-run 2>&1)
+if [[ "${v1_foreign_out}" == *"cd ${launch_dir}"* ]] \
+    && [[ "${v1_foreign_out}" != *"--session ${v2_tabby_session_id}"* ]]; then
+    _pass "implicit V1 Tabby restore on a V2 marker still opens project dir without resuming"
+else
+    _fail "implicit V1 Tabby foreign-runtime restore unexpected: ${v1_foreign_out}"
+fi
+
 # Maintenance stop: the restart helper leaves a hold named after the launcher
 # PID; once released, the launcher reopens the same session in the same tab.
 hold_bin="${tmp_root}/hold-bin"

@@ -270,20 +270,27 @@ validate_launch_directory() {
 resolve_tabby_recovery() {
     local recovered_cwd="$1"
     local work_dir="$2"
+    local runtime="${3:-v1}"
+    local expected_data_dir="${4:-}"
     local resolver="${SCRIPT_DIR}/../plugins/opencode-aidevops/session-recovery-marker.mjs"
+    local -a resolver_args=(resolve --cwd "${recovered_cwd}" --work-dir "${work_dir}")
     local resolution=""
     local resolver_status=0
     local stderr_file=""
+
+    if [[ "${runtime}" == "v2" ]]; then
+        resolver_args+=(--runtime v2 --data-dir "${expected_data_dir}")
+    fi
 
     require_node_cli || return 1
     TABBY_RECOVERY_ERROR=""
     stderr_file=$(mktemp) || stderr_file=""
     if [[ -n "${stderr_file}" ]]; then
-        resolution=$(node "${resolver}" resolve --cwd "${recovered_cwd}" --work-dir "${work_dir}" 2>"${stderr_file}") && resolver_status=0 || resolver_status=$?
+        resolution=$(node "${resolver}" "${resolver_args[@]}" 2>"${stderr_file}") && resolver_status=0 || resolver_status=$?
         TABBY_RECOVERY_ERROR=$(head -c 400 "${stderr_file}" | tr '\r\n\t' '   ')
         rm -f "${stderr_file}"
     else
-        resolution=$(node "${resolver}" resolve --cwd "${recovered_cwd}" --work-dir "${work_dir}") && resolver_status=0 || resolver_status=$?
+        resolution=$(node "${resolver}" "${resolver_args[@]}") && resolver_status=0 || resolver_status=$?
     fi
     if ((resolver_status == 0)); then
         IFS=$'\t' read -r TABBY_RECOVERY_LAUNCH_DIR TABBY_RECOVERY_DATA_DIR TABBY_RECOVERY_SESSION_ID <<<"${resolution}"
@@ -302,7 +309,7 @@ resolve_tabby_recovery() {
         return 3
     fi
     if ((resolver_status == 4)); then
-        # An OpenCode V2 marker: open its project directory without resuming.
+        # Foreign-runtime marker: open its project directory without resuming.
         TABBY_RECOVERY_LAUNCH_DIR="${resolution}"
         [[ -n "${TABBY_RECOVERY_LAUNCH_DIR}" ]] || return 1
         return 4
@@ -603,6 +610,26 @@ v2_tui_runtime_ready() {
     fi
     V2_NOT_READY_REASON="${readiness_out:-V2 runtime not configured}"
     return 1
+}
+
+resolve_opencode_v2_data_dir() {
+    local v2_root="${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}"
+    printf '%s' "${AIDEVOPS_OPENCODE_V2_DATA_HOME:-${v2_root}/data}"
+    return 0
+}
+
+# Returns "v2" when an isolated launch without a V1 data_dir/session_id will
+# dispatch to opencode2, otherwise "v1".
+effective_opencode_tui_runtime() {
+    local session_id="${1:-}"
+    if [[ -z "${session_id}" ]] && [[ "$(resolve_opencode_tui_profile)" == "v2" ]]; then
+        if resolve_opencode_v2_bin >/dev/null 2>&1 && v2_tui_runtime_ready; then
+            printf 'v2'
+            return 0
+        fi
+    fi
+    printf 'v1'
+    return 0
 }
 
 # Strip OpenCode 1.x TUI flags that OpenCode 2.x top-level `opencode` rejects
@@ -1778,13 +1805,15 @@ run_shared_tui() {
     return 1
 }
 
-# consume_tabby_launch_claim <invocation-dir> — print a recovery marker
-# directory when the restart helper's `tabby-open` queued this exact session
-# for the project directory a Tabby profile was just opened in. Tabby's CLI can
-# open a named profile but cannot pass it a directory or command, so the
-# helper writes a short-lived claim and the first matching launch takes it.
+# consume_tabby_launch_claim <invocation-dir> [target-runtime] — print a
+# recovery marker directory when the restart helper's `tabby-open` queued this
+# exact session for the project directory a Tabby profile was just opened in.
+# Tabby's CLI can open a named profile but cannot pass it a directory or command,
+# so the helper writes a short-lived claim and the first runtime-compatible
+# launch takes it (GH#42595).
 consume_tabby_launch_claim() {
     local invocation_dir="$1"
+    local target_runtime="${2:-v1}"
     local recovery_root="${AIDEVOPS_WORK_DIR:-${HOME}/.aidevops/.agent-workspace/work}/opencode-tabby-recovery"
     local claims_dir="${recovery_root}/launch-claims"
     local max_age="${AIDEVOPS_TABBY_LAUNCH_CLAIM_MAX_AGE:-120}"
@@ -1794,6 +1823,8 @@ consume_tabby_launch_claim() {
     local directory=""
     local created=""
     local session=""
+    local claim_runtime=""
+    local marker_file=""
     local now=""
 
     [[ -d "${claims_dir}" && ! -L "${claims_dir}" && -O "${claims_dir}" ]] || return 1
@@ -1806,16 +1837,35 @@ consume_tabby_launch_claim() {
         directory=$(read_tabby_hold_field "${claim}" directory) || directory=""
         created=$(read_tabby_hold_field "${claim}" created) || created=""
         session=$(read_tabby_hold_field "${claim}" session_id) || session=""
+        claim_runtime=$(read_tabby_hold_field "${claim}" runtime) || claim_runtime=""
         if [[ ! "${created}" =~ ^[0-9]+$ ]] || ((now - created > max_age)); then
             rm -f "${claim}"
             continue
         fi
         [[ "${directory}" == "${here}" && "${session}" =~ ^ses_[A-Za-z0-9]{1,120}$ ]] || continue
+        marker_file="${recovery_root}/${session}/recovery.json"
+        [[ -f "${marker_file}" && ! -L "${marker_file}" ]] || continue
+        # Backward-compat with claims written before `runtime=` was added: check
+        # the recovery marker so a V1 launcher never steals a V2 claim.
+        if [[ -z "${claim_runtime}" ]]; then
+            if grep -Eq '"runtime"[[:space:]]*:[[:space:]]*"v2"' "${marker_file}" 2>/dev/null; then
+                claim_runtime="v2"
+            else
+                claim_runtime="v1"
+            fi
+        fi
+        case "${claim_runtime}" in
+        v1) ;;
+        v2)
+            [[ "${target_runtime}" == "v2" ]] || continue
+            ;;
+        *) continue ;;
+        esac
         # rename(2) is atomic: only one concurrently starting tab wins a claim.
         taken="${claim}.taken.$$"
         mv "${claim}" "${taken}" 2>/dev/null || continue
         rm -f "${taken}"
-        [[ -f "${recovery_root}/${session}/recovery.json" ]] || continue
+        [[ -f "${marker_file}" ]] || continue
         printf '%s' "${recovery_root}/${session}"
         return 0
     done
@@ -1827,12 +1877,43 @@ apply_tabby_recovery() {
     local tabby_shell="$2"
     local launch_dir_var="$3"
     local data_dir_var="$4"
-    shift 4
+    local target_runtime="$5"
+    shift 5
+    local work_dir="${AIDEVOPS_WORK_DIR:-${HOME}/.aidevops/.agent-workspace/work}"
     local recovery_status=0
 
-    if resolve_tabby_recovery \
-        "${invocation_dir}" \
-        "${AIDEVOPS_WORK_DIR:-${HOME}/.aidevops/.agent-workspace/work}"; then
+    # When V2 is active, try V2 recovery first so V2 markers (including V2
+    # launch claims from tabby-open) resume in opencode2; if the marker is a
+    # foreign V1 marker (status 4), fall through to V1 resolution so existing
+    # V1 tabs still resume in isolated V1 storage.
+    if [[ "${target_runtime}" == "v2" ]]; then
+        local v2_data_dir=""
+        v2_data_dir=$(resolve_opencode_v2_data_dir)
+        if resolve_tabby_recovery "${invocation_dir}" "${work_dir}" "v2" "${v2_data_dir}"; then
+            if opencode_args_contain_session "$@"; then
+                print_error "Tabby recovery rejects an additional OpenCode --session argument"
+                return 1
+            fi
+            printf -v "${launch_dir_var}" '%s' "${TABBY_RECOVERY_LAUNCH_DIR}"
+            # Keep data_dir empty so dispatch_isolated_or_v2_tui routes to opencode2.
+            if ((tabby_shell == 1)); then
+                TABBY_RECOVERY_ARGS=(--session "${TABBY_RECOVERY_SESSION_ID}" "$@")
+            fi
+            return 0
+        else
+            recovery_status=$?
+            if ((recovery_status == 3)); then
+                printf -v "${launch_dir_var}" '%s' "${TABBY_RECOVERY_LAUNCH_DIR}"
+                return 0
+            elif ((recovery_status == 2)); then
+                return 0
+            elif ((recovery_status != 4)); then
+                return 1
+            fi
+        fi
+    fi
+
+    if resolve_tabby_recovery "${invocation_dir}" "${work_dir}" "v1"; then
         if opencode_args_contain_session "$@"; then
             print_error "Tabby recovery rejects an additional OpenCode --session argument"
             return 1
@@ -1867,6 +1948,7 @@ print_tabby_resume_hints() {
     local fields=""
     local marker_directory=""
     local marker_data_dir=""
+    local marker_runtime=""
 
     print_error "Saved session: ${saved_session}"
     [[ -z "${TABBY_RECOVERY_ERROR:-}" ]] || print_error "Recovery failed: ${TABBY_RECOVERY_ERROR}"
@@ -1875,11 +1957,16 @@ print_tabby_resume_hints() {
     fields=$(node -e '
 const m = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
 const ok = (v) => typeof v === "string" && v.startsWith("/") && !/[\x00-\x1f]/.test(v);
-if (ok(m.directory) && ok(m.data_dir)) process.stdout.write(m.directory + "\t" + m.data_dir);
+const rt = m.runtime === "v2" ? "v2" : "v1";
+if (ok(m.directory) && ok(m.data_dir)) process.stdout.write(m.directory + "\t" + m.data_dir + "\t" + rt);
 ' "${marker}" 2>/dev/null) || return 0
-    IFS=$'\t' read -r marker_directory marker_data_dir <<<"${fields}"
+    IFS=$'\t' read -r marker_directory marker_data_dir marker_runtime <<<"${fields}"
     [[ -n "${marker_directory}" && -n "${marker_data_dir}" ]] || return 0
-    print_error "Manual resume: cd $(printf '%q' "${marker_directory}") && XDG_DATA_HOME=$(printf '%q' "${marker_data_dir}") AIDEVOPS_OPENCODE_ISOLATED_DB=1 opencode --session ${saved_session}"
+    if [[ "${marker_runtime}" == "v2" ]]; then
+        print_error "Manual resume: cd $(printf '%q' "${marker_directory}") && opencode2 --session ${saved_session}"
+    else
+        print_error "Manual resume: cd $(printf '%q' "${marker_directory}") && XDG_DATA_HOME=$(printf '%q' "${marker_data_dir}") AIDEVOPS_OPENCODE_ISOLATED_DB=1 opencode --session ${saved_session}"
+    fi
     return 0
 }
 
@@ -2001,11 +2088,13 @@ cmd_tui_launch() {
     fi
     # ${arr[@]+...}: bash 3.2 (macOS /bin/bash) treats an empty array as unbound.
     if ((use_shared_db == 0)); then
+        local target_runtime=""
+        target_runtime=$(effective_opencode_tui_runtime "${session_id}")
         if ((tabby_shell == 1 && dry_run == 0)) && ! opencode_args_contain_session ${opencode_args[@]+"${opencode_args[@]}"}; then
-            claimed_marker=$(consume_tabby_launch_claim "${invocation_dir}") && invocation_dir="${claimed_marker}"
+            claimed_marker=$(consume_tabby_launch_claim "${invocation_dir}" "${target_runtime}") && invocation_dir="${claimed_marker}"
         fi
         TABBY_RECOVERY_ARGS=(${opencode_args[@]+"${opencode_args[@]}"})
-        if ! apply_tabby_recovery "${invocation_dir}" "${tabby_shell}" launch_dir data_dir ${opencode_args[@]+"${opencode_args[@]}"}; then
+        if ! apply_tabby_recovery "${invocation_dir}" "${tabby_shell}" launch_dir data_dir "${target_runtime}" ${opencode_args[@]+"${opencode_args[@]}"}; then
             keep_tabby_tab_open "${tabby_shell}" "${dry_run}" "${invocation_dir}"
             return 1
         fi
