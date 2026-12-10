@@ -108,6 +108,8 @@ FIELD_EXPIRES_AT = "expires_at"
 FIELD_RECIPIENT_DEVICE = "recipient_device"
 FIELD_SEQUENCE = "sequence"
 ERR_KEY_CORRUPTED = "VAULT_MESSAGE_KEY_CORRUPTED"
+ERR_RECIPIENT_INVALID = "VAULT_MESSAGE_RECIPIENT_INVALID"
+FIELD_KEM_BINDING_SIGNATURE = "kem_binding_signature"
 LEGACY_TOLERANT_CLASSES = {"lock-command"}
 ENCODING = "utf-8"
 KEY_FILE = "message-device.json"
@@ -231,7 +233,38 @@ def public_descriptor(key: dict[str, Any]) -> dict[str, Any]:
     if key.get(FIELD_KEM_PUBLIC_KEY):
         descriptor[FIELD_KEM_ALGORITHM] = KEM_ALGORITHM
         descriptor[FIELD_KEM_PUBLIC_KEY] = str(key[FIELD_KEM_PUBLIC_KEY])
+        descriptor[FIELD_KEM_BINDING_SIGNATURE] = sign_payload(kem_binding(descriptor), str(key["signing_private_key"]))
     return descriptor
+
+
+def kem_binding(descriptor: dict[str, Any]) -> dict[str, Any]:
+    """Statement, signed by the device Ed25519 key, that ties the ML-KEM key to the device identity.
+
+    device_id and mailbox_id only hash the Ed25519 and X25519 keys, so without this
+    signature a modified descriptor could swap in another ML-KEM key under the same ids.
+    """
+    return {
+        "purpose": "aidevops-vault-device-kem-binding-v1",
+        FIELD_DEVICE_ID: descriptor.get(FIELD_DEVICE_ID),
+        FIELD_MAILBOX_ID: descriptor.get(FIELD_MAILBOX_ID),
+        FIELD_SIGNING_PUBLIC_KEY: descriptor.get(FIELD_SIGNING_PUBLIC_KEY),
+        FIELD_ENCRYPTION_PUBLIC_KEY: descriptor.get(FIELD_ENCRYPTION_PUBLIC_KEY),
+        FIELD_KEM_ALGORITHM: descriptor.get(FIELD_KEM_ALGORITHM),
+        FIELD_KEM_PUBLIC_KEY: descriptor.get(FIELD_KEM_PUBLIC_KEY),
+    }
+
+
+def verify_recipient_identity(recipient: dict[str, Any]) -> None:
+    signing_public = b64d(str(recipient.get(FIELD_SIGNING_PUBLIC_KEY, "")))
+    encryption_public = b64d(str(recipient.get(FIELD_ENCRYPTION_PUBLIC_KEY, "")))
+    if recipient.get(FIELD_DEVICE_ID) != hashlib.sha256(signing_public + encryption_public).hexdigest():
+        raise MessageError(ERR_RECIPIENT_INVALID, "Recipient device id does not match its keys", 3)
+    if recipient.get(FIELD_MAILBOX_ID) != hashlib.sha256(b"mailbox:" + encryption_public).hexdigest():
+        raise MessageError(ERR_RECIPIENT_INVALID, "Recipient mailbox id does not match its key", 3)
+    signature = recipient.get(FIELD_KEM_BINDING_SIGNATURE)
+    if not isinstance(signature, str):
+        raise MessageError(ERR_RECIPIENT_INVALID, "Recipient ML-KEM key is not signed by the device key", 3)
+    verify_payload(kem_binding(recipient), signature, str(recipient[FIELD_SIGNING_PUBLIC_KEY]), ERR_RECIPIENT_INVALID)
 
 
 def require_pq_runtime() -> None:
@@ -263,11 +296,12 @@ def recipient_pq_public_key(recipient: dict[str, Any]) -> Any:
     if kem_public_b64 is None:
         return None
     if recipient.get(FIELD_KEM_ALGORITHM) != KEM_ALGORITHM or not isinstance(kem_public_b64, str):
-        raise MessageError("VAULT_MESSAGE_RECIPIENT_INVALID", "Unsupported recipient key algorithm", 3)
+        raise MessageError(ERR_RECIPIENT_INVALID, "Unsupported recipient key algorithm", 3)
     require_pq_runtime()
     kem_public = b64d(kem_public_b64)
     if len(kem_public) != MLKEM768_PUBLIC_BYTES:
-        raise MessageError("VAULT_MESSAGE_RECIPIENT_INVALID", "Recipient ML-KEM public key has an invalid length", 3)
+        raise MessageError(ERR_RECIPIENT_INVALID, "Recipient ML-KEM public key has an invalid length", 3)
+    verify_recipient_identity(recipient)
     x25519_public = X25519PublicKey.from_public_bytes(b64d(str(recipient[FIELD_ENCRYPTION_PUBLIC_KEY])))
     return hpke.MLKEM768X25519PublicKey(MLKEM768PublicKey.from_public_bytes(kem_public), x25519_public)
 
@@ -344,6 +378,10 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
         own_pq_private_key(key)
         print(json.dumps({"upgraded": False, "reason": "already-post-quantum"}, sort_keys=True))
         return 0
+    if key.get(FIELD_KEM_PUBLIC_KEY):
+        # Peers already encrypt to this public key; silently replacing it would make
+        # their messages undecryptable. Rotation must be an explicit re-init.
+        raise MessageError(ERR_KEY_CORRUPTED, "ML-KEM public key exists without its private seed; restore the key file or re-run init --force and re-share the descriptor", 3)
     key.update(new_kem_fields())
     private_write_json(key_path(vault_dir), key)
     print(json.dumps(public_descriptor(key), sort_keys=True))

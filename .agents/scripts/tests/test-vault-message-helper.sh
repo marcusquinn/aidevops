@@ -338,10 +338,24 @@ if message["schema_version"] != 2 or message["kem_algorithm"] != "hpke-mlkem768x
 descriptor = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
 if "kem_public_key" not in descriptor:
     raise SystemExit("public descriptor has no ML-KEM key")
+swapped = dict(descriptor)
+kem = bytearray(swapped["kem_public_key"].encode("ascii"))
+kem[10] = ord("A") if kem[10] != ord("A") else ord("B")
+swapped["kem_public_key"] = kem.decode("ascii")
+Path(sys.argv[3] + ".swapped").write_text(json.dumps(swapped, sort_keys=True) + "\n", encoding="utf-8")
 descriptor.pop("kem_public_key")
 descriptor.pop("kem_algorithm")
+descriptor.pop("kem_binding_signature")
 Path(sys.argv[3]).write_text(json.dumps(descriptor, sort_keys=True) + "\n", encoding="utf-8")
 PY
+if "$MESSAGE_HELPER" send --vault-dir "$sender_dir" --recipient "$legacy_public.swapped" --class human --body-file "$message_body" --repo "$legacy_repo" >/dev/null 2>"$tmp_root/swapped.err"; then
+	printf '%s\n' "send accepted a descriptor whose ML-KEM key was swapped" >&2
+	exit 1
+fi
+if ! grep -q "VAULT_MESSAGE_RECIPIENT_INVALID" "$tmp_root/swapped.err"; then
+	printf '%s\n' "swapped ML-KEM key did not fail with a stable error code" >&2
+	exit 1
+fi
 pq_result="$(AIDEVOPS_VAULT_MESSAGE_UNLOCKED=1 "$MESSAGE_HELPER" receive --vault-dir "$recipient_dir" --repo "$pq_repo")"
 if [[ "$pq_result" != *'"decrypted": 1'* ]]; then
 	printf '%s\n' "post-quantum message did not decrypt" >&2
@@ -427,6 +441,26 @@ for field in ("device_id", "mailbox_id", "signing_public_key", "encryption_publi
 PY
 if [[ "$("$MESSAGE_HELPER" upgrade --vault-dir "$upgrade_dir")" != *already-post-quantum* ]]; then
 	printf '%s\n' "second upgrade was not idempotent" >&2
+	exit 1
+fi
+python3 - "$upgrade_dir/message-device.json" <<'PY'
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+key = json.loads(path.read_text(encoding="utf-8"))
+key.pop("kem_private_seed")
+path.write_text(json.dumps(key, sort_keys=True) + "\n", encoding="utf-8")
+PY
+if "$MESSAGE_HELPER" upgrade --vault-dir "$upgrade_dir" >/dev/null 2>"$tmp_root/rotate.err"; then
+	printf '%s\n' "upgrade silently replaced a published ML-KEM key whose seed was missing" >&2
+	exit 1
+fi
+if ! grep -q "VAULT_MESSAGE_KEY_CORRUPTED" "$tmp_root/rotate.err"; then
+	printf '%s\n' "missing ML-KEM seed did not fail with a stable error code" >&2
 	exit 1
 fi
 
