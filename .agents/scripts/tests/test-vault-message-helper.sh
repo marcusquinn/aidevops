@@ -225,6 +225,7 @@ from pathlib import Path
 
 from cryptography.hazmat.primitives import hpke
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
 from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PublicKey
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
 
@@ -288,7 +289,13 @@ message = envelope["message"]
 message.update(sender_device=device["device_id"], sender_mailbox_id=device["mailbox_id"],
                sender_public_key=device["signing_public_key"], sender_encryption_public_key=device["encryption_public_key"])
 # First verify that re-signing sender A's PQ ciphertext as pinned sender B fails decryption (HPKE info binds sender).
-resigned_envelope = {"message": dict(message), "signature": b64e(Ed25519PrivateKey.from_private_bytes(b64d(device["signing_private_key"])).sign(canonical(message)))}
+ed_key = Ed25519PrivateKey.from_private_bytes(b64d(device["signing_private_key"]))
+pq_key = MLDSA65PrivateKey.from_seed_bytes(b64d(device["pq_signing_private_seed"]))
+resigned_envelope = {
+    "message": dict(message),
+    "signature": b64e(ed_key.sign(canonical(message))),
+    "pq_signature": b64e(pq_key.sign(b"aidevops-vault-message-mldsa65-v1\n" + canonical(message))),
+}
 write(message_file, resigned_envelope)
 resigned = run("receive", "--vault-dir", recipient, "--repo", repo, check=False)
 assert resigned.returncode and "VAULT_MESSAGE_DECRYPT_FAILED" in resigned.stderr, resigned.stderr
@@ -305,6 +312,7 @@ info_context = {
     "created_at": message.get("created_at"),
     "expires_at": message.get("expires_at"),
     "kem_algorithm": message.get("kem_algorithm"),
+    "signature_algorithm": message.get("signature_algorithm"),
 }
 info = b"aidevops-vault-device-message-v2\n" + canonical(info_context)
 target_pq_pub = hpke.MLKEM768X25519PublicKey(
@@ -313,7 +321,8 @@ target_pq_pub = hpke.MLKEM768X25519PublicKey(
 )
 suite = hpke.Suite(hpke.KEM.MLKEM768_X25519, hpke.KDF.HKDF_SHA256, hpke.AEAD.AES_256_GCM)
 message["ciphertext"] = b64e(suite.encrypt(canonical({"class": "human", "body": b64e(b"second body")}), target_pq_pub, info=info))
-envelope["signature"] = b64e(Ed25519PrivateKey.from_private_bytes(b64d(device["signing_private_key"])).sign(canonical(message)))
+envelope["signature"] = b64e(ed_key.sign(canonical(message)))
+envelope["pq_signature"] = b64e(pq_key.sign(b"aidevops-vault-message-mldsa65-v1\n" + canonical(message)))
 write(message_file, envelope)
 run("receive", "--vault-dir", recipient, "--repo", repo)
 inbox = read(inbox_path)
@@ -390,6 +399,7 @@ Path(sys.argv[3] + ".swapped").write_text(json.dumps(swapped, sort_keys=True) + 
 descriptor.pop("kem_public_key")
 descriptor.pop("kem_algorithm")
 descriptor.pop("kem_binding_signature")
+descriptor.pop("kem_binding_pq_signature", None)
 Path(sys.argv[3]).write_text(json.dumps(descriptor, sort_keys=True) + "\n", encoding="utf-8")
 PY
 if "$MESSAGE_HELPER" send --vault-dir "$sender_dir" --recipient "$legacy_public.swapped" --class human --body-file "$message_body" --repo "$legacy_repo" >/dev/null 2>"$tmp_root/swapped.err"; then
@@ -513,6 +523,123 @@ if "$MESSAGE_HELPER" upgrade --vault-dir "$upgrade_dir" >/dev/null 2>"$tmp_root/
 fi
 if ! grep -q "VAULT_MESSAGE_KEY_CORRUPTED" "$tmp_root/rotate.err"; then
 	printf '%s\n' "missing ML-KEM seed did not fail with a stable error code" >&2
+	exit 1
+fi
+
+# Phase 4a ML-DSA-65 dual-signature verification, anti-downgrade, and unsupported-algorithm checks
+mldsa_repo="$tmp_root/mldsa-transport"
+mkdir -p "$mldsa_repo"
+rm -f "$recipient_dir/message-replay-cache.json" "$recipient_dir/message-inbox.json"
+rm -rf "$recipient_dir/message-encrypted-inbox"
+"$MESSAGE_HELPER" send --vault-dir "$sender_dir" --recipient "$recipient_public" --class human --body-file "$message_body" --repo "$mldsa_repo" >/dev/null
+
+# 1. Stripping pq_signature while keeping valid Ed25519 signature MUST fail closed.
+python3 - "$mldsa_repo" "$sender_dir/message-device.json" <<'PY'
+import base64
+import json
+import sys
+from pathlib import Path
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+
+def b64d(v):
+    return base64.urlsafe_b64decode(v + "=" * (-len(v) % 4))
+
+
+def b64e(v):
+    return base64.urlsafe_b64encode(v).decode().rstrip("=")
+
+
+def canonical(v):
+    return json.dumps(v, sort_keys=True, separators=(",", ":")).encode()
+
+
+msg_file = next((Path(sys.argv[1]) / ".vault" / "messages" / "inbox").glob("*/*/*/*.json"))
+env = json.loads(msg_file.read_text(encoding="utf-8"))
+dev = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+env["message"].pop("signature_algorithm", None)
+env.pop("pq_signature", None)
+env["signature"] = b64e(Ed25519PrivateKey.from_private_bytes(b64d(dev["signing_private_key"])).sign(canonical(env["message"])))
+msg_file.write_text(json.dumps(env, sort_keys=True) + "\n", encoding="utf-8")
+PY
+if "$MESSAGE_HELPER" receive --vault-dir "$recipient_dir" --repo "$mldsa_repo" >/dev/null 2>"$tmp_root/mldsa-strip.err"; then
+	printf '%s\n' "classical-only Ed25519 message from PQ-pinned sender unexpectedly succeeded" >&2
+	exit 1
+fi
+if ! grep -q "VAULT_MESSAGE_PQ_SIGNATURE_REQUIRED" "$tmp_root/mldsa-strip.err"; then
+	printf '%s\n' "stripped ML-DSA signature did not fail with VAULT_MESSAGE_PQ_SIGNATURE_REQUIRED" >&2
+	exit 1
+fi
+
+# 2. Corrupted ML-DSA-65 signature with valid Ed25519 signature MUST fail closed.
+rm -rf "$mldsa_repo" "$recipient_dir/message-encrypted-inbox"
+mkdir -p "$mldsa_repo"
+"$MESSAGE_HELPER" send --vault-dir "$sender_dir" --recipient "$recipient_public" --class human --body-file "$message_body" --repo "$mldsa_repo" >/dev/null
+python3 - "$mldsa_repo" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+msg_file = next((Path(sys.argv[1]) / ".vault" / "messages" / "inbox").glob("*/*/*/*.json"))
+env = json.loads(msg_file.read_text(encoding="utf-8"))
+pq_sig = env["pq_signature"]
+env["pq_signature"] = ("A" if pq_sig[0] != "A" else "B") + pq_sig[1:]
+msg_file.write_text(json.dumps(env, sort_keys=True) + "\n", encoding="utf-8")
+PY
+if "$MESSAGE_HELPER" receive --vault-dir "$recipient_dir" --repo "$mldsa_repo" >/dev/null 2>"$tmp_root/mldsa-bad.err"; then
+	printf '%s\n' "corrupted ML-DSA-65 signature with valid Ed25519 unexpectedly succeeded" >&2
+	exit 1
+fi
+if ! grep -q "VAULT_MESSAGE_BAD_PQ_SIGNATURE" "$tmp_root/mldsa-bad.err"; then
+	printf '%s\n' "corrupted ML-DSA signature did not fail with VAULT_MESSAGE_BAD_PQ_SIGNATURE" >&2
+	exit 1
+fi
+
+# 3. Unsupported signature_algorithm MUST be rejected.
+rm -rf "$recipient_dir/message-encrypted-inbox"
+python3 - "$mldsa_repo" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+msg_file = next((Path(sys.argv[1]) / ".vault" / "messages" / "inbox").glob("*/*/*/*.json"))
+env = json.loads(msg_file.read_text(encoding="utf-8"))
+env["message"]["signature_algorithm"] = "ed25519+ml-dsa-999"
+msg_file.write_text(json.dumps(env, sort_keys=True) + "\n", encoding="utf-8")
+PY
+if "$MESSAGE_HELPER" receive --vault-dir "$recipient_dir" --repo "$mldsa_repo" >/dev/null 2>"$tmp_root/mldsa-unsup.err"; then
+	printf '%s\n' "unsupported signature_algorithm unexpectedly succeeded" >&2
+	exit 1
+fi
+if ! grep -q "VAULT_MESSAGE_UNSUPPORTED" "$tmp_root/mldsa-unsup.err"; then
+	printf '%s\n' "unsupported signature_algorithm did not fail with VAULT_MESSAGE_UNSUPPORTED" >&2
+	exit 1
+fi
+
+# 4. Re-trusting a PQ-pinned sender with a classical-only descriptor MUST refuse downgrade.
+downgrade_desc="$tmp_root/sender-downgraded.json"
+python3 - "$sender_dir/message-device.json" "$downgrade_desc" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+dev = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+desc = {
+    "schema_version": 1,
+    "device_id": dev["device_id"],
+    "mailbox_id": dev["mailbox_id"],
+    "signing_public_key": dev["signing_public_key"],
+    "encryption_public_key": dev["encryption_public_key"],
+    "message_classes": ["human"],
+}
+Path(sys.argv[2]).write_text(json.dumps(desc, sort_keys=True) + "\n", encoding="utf-8")
+PY
+if "$MESSAGE_HELPER" trust --vault-dir "$recipient_dir" --descriptor "$downgrade_desc" >/dev/null 2>"$tmp_root/mldsa-downgrade.err"; then
+	printf '%s\n' "trust allowed silent downgrade of PQ-pinned sender" >&2
+	exit 1
+fi
+if ! grep -q "VAULT_MESSAGE_DOWNGRADE_REFUSED" "$tmp_root/mldsa-downgrade.err"; then
+	printf '%s\n' "silent downgrade did not fail with VAULT_MESSAGE_DOWNGRADE_REFUSED" >&2
 	exit 1
 fi
 

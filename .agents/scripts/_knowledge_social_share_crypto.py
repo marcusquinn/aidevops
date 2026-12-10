@@ -28,13 +28,18 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import (
     X25519PublicKey,
 )
 
+from _knowledge_social_share_mldsa import (
+    append_identity_pq_fields,
+    load_device_pq_signing,
+    parse_identity_pq_fields,
+    sign_identity_envelope,
+    verify_identity_envelope_pq,
+)
 from _knowledge_social_share_pq import (
     KEM_ALGORITHM,
     MLKEM768_PUBLIC_BYTES,
     MLKEM768_SEED_BYTES,
-    append_identity_kem,
     load_device_kem,
-    parse_identity_kem,
 )
 
 SCHEMA_VERSION = 1
@@ -68,6 +73,8 @@ class PublicIdentity:
     encryption_public_key: bytes
     kem_algorithm: str | None = None
     kem_public_key: bytes | None = None
+    pq_signature_algorithm: str | None = None
+    pq_signing_public_key: bytes | None = None
 
     def descriptor(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -78,7 +85,7 @@ class PublicIdentity:
             "signing_public_key": b64e(self.signing_public_key),
             "encryption_public_key": b64e(self.encryption_public_key),
         }
-        return append_identity_kem(payload, self, b64e)
+        return append_identity_pq_fields(payload, self, b64e)
 
 
 @dataclass(frozen=True)
@@ -89,6 +96,7 @@ class PrivateIdentity:
     signing_private_key: Ed25519PrivateKey
     encryption_private_key: X25519PrivateKey
     kem_private_key: Any | None = None
+    pq_signing_private_key: Any | None = None
 
 
 def b64e(data: bytes) -> str:
@@ -256,7 +264,9 @@ def _public_identity(payload: dict[str, Any]) -> PublicIdentity:
         "signing_public_key",
         "encryption_public_key",
     }
-    kem_algorithm, kem_public = parse_identity_kem(payload, base_expected, b64d, ShareError)
+    kem_algorithm, kem_public, pq_sig_alg, pq_sig_pub = parse_identity_pq_fields(
+        payload, base_expected, b64d, ShareError
+    )
     if payload.get("schema_version") != SCHEMA_VERSION or payload.get("kind") != IDENTITY_KIND:
         raise ShareError("SOCIAL_SHARE_IDENTITY_INVALID", "unsupported sharing identity", 3)
     principal_id = validate_opaque(payload.get("principal_id"), "principal_id")
@@ -284,6 +294,8 @@ def _public_identity(payload: dict[str, Any]) -> PublicIdentity:
         encryption_public,
         kem_algorithm,
         kem_public,
+        pq_sig_alg,
+        pq_sig_pub,
     )
 
 
@@ -341,6 +353,7 @@ def load_private_identity(vault_dir: Path, principal_id: str) -> PrivateIdentity
     if device_id != _device_id(signing_public, encryption_public):
         raise ShareError("SOCIAL_SHARE_IDENTITY_INVALID", "Vault message device id mismatch", 3)
     kem_algorithm, kem_public, kem_private = load_device_kem(key, b64e, b64d, ShareError)
+    pq_sig_alg, pq_sig_pub, pq_sig_priv = load_device_pq_signing(key, b64e, b64d, ShareError)
     public = PublicIdentity(
         principal_id,
         device_id,
@@ -348,22 +361,28 @@ def load_private_identity(vault_dir: Path, principal_id: str) -> PrivateIdentity
         encryption_public,
         kem_algorithm,
         kem_public,
+        pq_sig_alg,
+        pq_sig_pub,
     )
-    return PrivateIdentity(public, signing_private, encryption_private, kem_private)
+    return PrivateIdentity(public, signing_private, encryption_private, kem_private, pq_sig_priv)
 
 
 def identity_envelope(identity: PrivateIdentity) -> dict[str, Any]:
     descriptor = identity.public.descriptor()
-    return {"identity": descriptor, "signature": _sign(descriptor, identity.signing_private_key)}
+    return sign_identity_envelope(
+        descriptor,
+        identity,
+        _sign(descriptor, identity.signing_private_key),
+        (b64e, canonical_json, ShareError),
+    )
 
 
 def load_identity(path: Path) -> PublicIdentity:
     envelope = read_json(path, maximum=64 * 1024)
-    if set(envelope) != {"identity", "signature"}:
-        raise ShareError("SOCIAL_SHARE_IDENTITY_INVALID", "sharing identity envelope fields are invalid", 3)
     descriptor = envelope.get("identity")
     if not isinstance(descriptor, dict):
         raise ShareError("SOCIAL_SHARE_IDENTITY_INVALID", "sharing identity descriptor is missing", 3)
     identity = _public_identity(descriptor)
     _verify(descriptor, envelope.get("signature"), identity.signing_public_key)
+    verify_identity_envelope_pq(envelope, descriptor, identity, (b64d, canonical_json, ShareError))
     return identity

@@ -108,8 +108,12 @@ def check_crypto_runtime() -> int:
 
 
 def check_post_quantum(plaintext: bytes) -> int:
-    """Hybrid ML-KEM-768 + X25519 HPKE used by Vault device messages."""
+    """Verify hybrid ML-KEM-768+X25519 HPKE and ML-DSA-65 signatures."""
     from cryptography.hazmat.primitives import hpke
+    from cryptography.hazmat.primitives.asymmetric.mldsa import (
+        MLDSA65PrivateKey,
+        MLDSA65PublicKey,
+    )
     from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PrivateKey
     from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 
@@ -118,6 +122,12 @@ def check_post_quantum(plaintext: bytes) -> int:
     ciphertext = suite.encrypt(plaintext, private_key.public_key(), info=b"runtime-check")
     if suite.decrypt(ciphertext, private_key, info=b"runtime-check") != plaintext:
         return 1
+
+    mldsa_key = MLDSA65PrivateKey.generate()
+    mldsa_seed = mldsa_key.private_bytes_raw()
+    mldsa_pub = mldsa_key.public_key().public_bytes_raw()
+    mldsa_sig = MLDSA65PrivateKey.from_seed_bytes(mldsa_seed).sign(plaintext)
+    MLDSA65PublicKey.from_public_bytes(mldsa_pub).verify(mldsa_sig, plaintext)
     return 0
 
 

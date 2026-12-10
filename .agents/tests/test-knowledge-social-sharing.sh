@@ -658,6 +658,8 @@ with open(sys.argv[2], encoding="utf-8") as handle:
 identity = dict(env["identity"])
 identity.pop("kem_algorithm", None)
 identity.pop("kem_public_key", None)
+identity.pop("pq_signature_algorithm", None)
+identity.pop("pq_signing_public_key", None)
 signing = Ed25519PrivateKey.from_private_bytes(b64d(device["signing_private_key"]))
 canonical = json.dumps(identity, sort_keys=True, separators=(",", ":")).encode("utf-8")
 with open(sys.argv[3], "w", encoding="utf-8") as handle:
@@ -678,6 +680,7 @@ import os
 import secrets
 import sys
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
 
 
 def b64d(value):
@@ -706,9 +709,11 @@ record["key_wraps"] = [
     for w in record["key_wraps"]
 ]
 signing = Ed25519PrivateKey.from_private_bytes(b64d(device["signing_private_key"]))
+pq_signing = MLDSA65PrivateKey.from_seed_bytes(b64d(device["pq_signing_private_seed"]))
 canonical = json.dumps(record, sort_keys=True, separators=(",", ":")).encode("utf-8")
+pq_sig = b64e(pq_signing.sign(b"aidevops-social-share-record-mldsa65-v1\n" + canonical))
 with open(sys.argv[3], "w", encoding="utf-8") as handle:
-    json.dump({"record": record, "signature": b64e(signing.sign(canonical))}, handle)
+    json.dump({"record": record, "signature": b64e(signing.sign(canonical)), "pq_signature": pq_sig}, handle)
     handle.write("\n")
 os.chmod(sys.argv[3], 0o644)
 PY
@@ -789,6 +794,101 @@ assert_eq "upgraded recipient restores default schema 2 PQ exports" \
 	--alias workspace:alpha --sender "$ALICE_ID" --batch "$UPGRADED_PQ_BATCH" >/dev/null
 assert_eq "upgraded recipient imports schema 2 PQ batch cleanly" \
 	"$(store_count "$LEGACY_BASE" objects)" "1"
+
+# Phase 4a ML-DSA-65 dual-signature checks on shared-knowledge envelopes & pinning.
+assert_eq "exported identities advertise ed25519+ml-dsa-65 dual signature algorithm" \
+	"$(json_value "$ALICE_ID" signature_algorithm)" "ed25519+ml-dsa-65"
+assert_eq "signed grants advertise ed25519+ml-dsa-65 dual signatures" \
+	"$(json_value "$GRANT" record.signature_algorithm)" "ed25519+ml-dsa-65"
+assert_eq "signed batches advertise ed25519+ml-dsa-65 dual signatures" \
+	"$(json_value "$BATCH" record.signature_algorithm)" "ed25519+ml-dsa-65"
+
+CLASSICAL_FORGED_BATCH="${TMP_DIR}/classical-forged-batch.json"
+CORRUPT_PQ_BATCH="${TMP_DIR}/corrupt-pq-batch.json"
+UNSUP_SIG_BATCH="${TMP_DIR}/unsup-sig-batch.json"
+DOWNGRADED_ALICE_ID="${TMP_DIR}/downgraded-alice-id.json"
+python3 - "$ALICE_VAULT/message-device.json" "$UPGRADED_PQ_BATCH" "$ALICE_ID" \
+	"$CLASSICAL_FORGED_BATCH" "$CORRUPT_PQ_BATCH" "$UNSUP_SIG_BATCH" "$DOWNGRADED_ALICE_ID" <<'PY'
+import base64
+import json
+import os
+import sys
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+
+def b64d(value):
+    return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+
+
+def b64e(value):
+    return base64.urlsafe_b64encode(value).decode("ascii").rstrip("=")
+
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    device = json.load(handle)
+with open(sys.argv[2], encoding="utf-8") as handle:
+    env = json.load(handle)
+with open(sys.argv[3], encoding="utf-8") as handle:
+    alice_id_env = json.load(handle)
+signing = Ed25519PrivateKey.from_private_bytes(b64d(device["signing_private_key"]))
+
+# 1. Classical-only Ed25519 forgery (stripped ML-DSA-65)
+stripped = dict(env["record"])
+stripped["batch_sequence"] = int(stripped["batch_sequence"]) + 20
+stripped.pop("signature_algorithm", None)
+stripped.pop("sender_pq_signing_public_key", None)
+raw = json.dumps(stripped, sort_keys=True, separators=(",", ":")).encode("utf-8")
+with open(sys.argv[4], "w", encoding="utf-8") as handle:
+    json.dump({"record": stripped, "signature": b64e(signing.sign(raw))}, handle)
+    handle.write("\n")
+os.chmod(sys.argv[4], 0o644)
+
+# 2. Valid Ed25519 with corrupted ML-DSA-65 signature
+corrupt = json.loads(json.dumps(env))
+pq_sig = corrupt["pq_signature"]
+corrupt["pq_signature"] = ("A" if pq_sig[0] != "A" else "B") + pq_sig[1:]
+with open(sys.argv[5], "w", encoding="utf-8") as handle:
+    json.dump(corrupt, handle)
+    handle.write("\n")
+os.chmod(sys.argv[5], 0o644)
+
+# 3. Unsupported signature_algorithm
+unsup = json.loads(json.dumps(env))
+unsup["record"]["signature_algorithm"] = "ed25519+slh-dsa-999"
+raw_u = json.dumps(unsup["record"], sort_keys=True, separators=(",", ":")).encode("utf-8")
+unsup["signature"] = b64e(signing.sign(raw_u))
+with open(sys.argv[6], "w", encoding="utf-8") as handle:
+    json.dump(unsup, handle)
+    handle.write("\n")
+os.chmod(sys.argv[6], 0o644)
+
+# 4. Classical-only downgraded Alice identity for pinned sender check
+alice_desc = dict(alice_id_env["identity"])
+alice_desc.pop("pq_signature_algorithm", None)
+alice_desc.pop("pq_signing_public_key", None)
+raw_a = json.dumps(alice_desc, sort_keys=True, separators=(",", ":")).encode("utf-8")
+with open(sys.argv[7], "w", encoding="utf-8") as handle:
+    json.dump({"identity": alice_desc, "signature": b64e(signing.sign(raw_a))}, handle)
+    handle.write("\n")
+os.chmod(sys.argv[7], 0o644)
+PY
+
+expect_failure "classical-only Ed25519 batch from PQ sender fails closed" \
+	"SOCIAL_SHARE_PQ_SIGNATURE_REQUIRED" \
+	"$HELPER" share-import --base "$LEGACY_BASE" --vault-dir "$LEGACY_VAULT" \
+	--alias workspace:alpha --sender "$ALICE_ID" --batch "$CLASSICAL_FORGED_BATCH"
+expect_failure "corrupted ML-DSA-65 signature with valid Ed25519 fails closed" \
+	"SOCIAL_SHARE_SIGNATURE_INVALID" \
+	"$HELPER" share-import --base "$LEGACY_BASE" --vault-dir "$LEGACY_VAULT" \
+	--alias workspace:alpha --sender "$ALICE_ID" --batch "$CORRUPT_PQ_BATCH"
+expect_failure "unsupported sharing signature_algorithm fails closed" \
+	"SOCIAL_SHARE_UNSUPPORTED_ALGORITHM" \
+	"$HELPER" share-import --base "$LEGACY_BASE" --vault-dir "$LEGACY_VAULT" \
+	--alias workspace:alpha --sender "$ALICE_ID" --batch "$UNSUP_SIG_BATCH"
+expect_failure "downgraded classical sender identity for PQ-pinned owner fails closed" \
+	"SOCIAL_SHARE_SENDER_MISMATCH" \
+	"$HELPER" share-import --base "$LEGACY_BASE" --vault-dir "$LEGACY_VAULT" \
+	--alias workspace:alpha --sender "$DOWNGRADED_ALICE_ID" --batch "$CLASSICAL_FORGED_BATCH"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]

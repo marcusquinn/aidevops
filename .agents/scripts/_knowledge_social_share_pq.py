@@ -79,26 +79,38 @@ def parse_identity_kem(
     return KEM_ALGORITHM, kem_public
 
 
+def load_seed_keypair(
+    key: dict[str, Any],
+    spec: tuple[str, str, str, str, int, Any, Callable[[type[Exception]], None]],
+    codecs: tuple[Callable[[bytes], str], Callable[[str, str, int | None], bytes], type[Exception]],
+) -> tuple[str | None, bytes | None, Any | None]:
+    seed_field, pub_field, algorithm, label, seed_len, key_cls, require_fn = spec
+    encode_b64, decode_b64, error_cls = codecs
+    seed_raw = key.get(seed_field)
+    pub_raw = key.get(pub_field)
+    if seed_raw is None and pub_raw is None:
+        return None, None, None
+    if not isinstance(seed_raw, str) or not isinstance(pub_raw, str):
+        raise error_cls("SOCIAL_SHARE_IDENTITY_INVALID", f"Vault message {label} key fields are incomplete", 3)
+    require_fn(error_cls)
+    private_key = key_cls.from_seed_bytes(decode_b64(seed_raw, f"{label} private seed", seed_len))
+    public_key = private_key.public_key().public_bytes_raw()
+    if encode_b64(public_key) != pub_raw:
+        raise error_cls("SOCIAL_SHARE_IDENTITY_INVALID", f"Vault message {label} key pair mismatch", 3)
+    return algorithm, public_key, private_key
+
+
 def load_device_kem(
     key: dict[str, Any],
     encode_b64: Callable[[bytes], str],
     decode_b64: Callable[[str, str, int | None], bytes],
     error_cls: type[Exception],
 ) -> tuple[str | None, bytes | None, Any | None]:
-    seed_raw = key.get("kem_private_seed")
-    pub_raw = key.get("kem_public_key")
-    if seed_raw is None and pub_raw is None:
-        return None, None, None
-    if not isinstance(seed_raw, str) or not isinstance(pub_raw, str):
-        raise error_cls("SOCIAL_SHARE_IDENTITY_INVALID", "Vault message ML-KEM key fields are incomplete", 3)
-    require_pq_runtime(error_cls)
-    kem_private = MLKEM768PrivateKey.from_seed_bytes(
-        decode_b64(seed_raw, "KEM private seed", MLKEM768_SEED_BYTES)
+    return load_seed_keypair(
+        key,
+        ("kem_private_seed", "kem_public_key", KEM_ALGORITHM, "ML-KEM", MLKEM768_SEED_BYTES, MLKEM768PrivateKey, require_pq_runtime),
+        (encode_b64, decode_b64, error_cls),
     )
-    kem_public = kem_private.public_key().public_bytes_raw()
-    if encode_b64(kem_public) != pub_raw:
-        raise error_cls("SOCIAL_SHARE_IDENTITY_INVALID", "Vault message ML-KEM key pair mismatch", 3)
-    return KEM_ALGORITHM, kem_public, kem_private
 
 
 def pq_wrap_info(
