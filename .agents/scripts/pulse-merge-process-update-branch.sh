@@ -143,7 +143,7 @@ _attempt_pr_update_branch() {
 		return 1
 	fi
 
-	local _ub_output _ub_exit
+	local _ub_output="" _ub_exit=""
 	_ub_output=$(_pmp_update_branch_rest "$pr_number" "$repo_slug" "$expected_head_sha" 2>&1)
 	_ub_exit=$?
 
@@ -239,7 +239,7 @@ _resolve_pr_mergeable_status() {
 		local _was_label="$original_mergeable"
 		[[ -z "$original_mergeable" ]] && _was_label="empty"
 		# Separate local declaration from assignment to preserve exit code (SC2181).
-		local _retry_output _retry_exit
+		local _retry_output="" _retry_exit=""
 		_retry_output=$(AIDEVOPS_GH_PR_VIEW_CACHE_DISABLE=1 gh_pr_view "$pr_number" --repo "$repo_slug" \
 			--json mergeable --jq '.mergeable // ""')
 		_retry_exit=$?
@@ -425,7 +425,7 @@ _attempt_pr_ci_rebase_retry() {
 
 	echo "[pulse-merge] PR #${pr_number} in ${repo_slug}: attempting CI-drift rebase via update-branch (t2805)" >>"$LOGFILE"
 
-	local _ub_output _ub_exit
+	local _ub_output="" _ub_exit=""
 	_ub_output=$(_pmp_update_branch_rest "$pr_number" "$repo_slug" "$_head_oid" 2>&1)
 	_ub_exit=$?
 	if [[ $_ub_exit -eq 0 ]]; then

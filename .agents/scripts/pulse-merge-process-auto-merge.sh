@@ -259,7 +259,7 @@ _auto_merge_stuck_seconds() {
 	local pr_state="$3"
 	local threshold="${AIDEVOPS_PULSE_AUTO_MERGE_STUCK_SECONDS:-300}"
 
-	local enabled_at merge_state mergeable review_decision
+	local enabled_at="" merge_state="" mergeable="" review_decision=""
 	IFS=$'\t' read -r enabled_at merge_state mergeable review_decision <<<"$(printf '%s' "$pr_state" \
 		| jq -r '[.autoMergeRequest.enabledAt // "", .mergeStateStatus // "", .mergeable // "", .reviewDecision // ""] | @tsv' \
 		|| true)"
@@ -270,7 +270,7 @@ _auto_merge_stuck_seconds() {
 	[[ "$mergeable" == MERGEABLE ]] || return 1
 	[[ -n "$enabled_at" ]] || return 1
 
-	local enabled_epoch now_epoch stuck_seconds
+	local enabled_epoch="" now_epoch="" stuck_seconds=""
 	enabled_epoch=$(date -u -d "$enabled_at" +%s 2>/dev/null \
 		|| TZ=UTC date -j -f "%Y-%m-%dT%H:%M:%SZ" "$enabled_at" +%s 2>/dev/null \
 		|| echo "0")
