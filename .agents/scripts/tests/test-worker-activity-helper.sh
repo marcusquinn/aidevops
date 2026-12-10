@@ -777,6 +777,8 @@ assert_eq "8g: unknown reconciled outcomes fall back to raw failure" "1" \
 	"$(printf '%s' "$JSON" | jq -r '[.metrics.failure_groups[] | select(.issue_number == 603)] | length')"
 assert_eq "8h: latest terminal evidence wins for duplicate attempt records" "1" \
 	"$(printf '%s' "$JSON" | jq -r '[.metrics.failure_groups[] | select(.issue_number == 604)] | length')"
+assert_eq "8h2: family counts failed effective outcomes beyond sampled rows" "2 1" \
+	"$(printf '%s' "$JSON" | jq -r '.metrics.failure_families[] | select(.family == "premature-exit") | [.failed_effective_outcomes, ([.examples[] | select(.effective_outcome == "failed")] | length)] | join(" ")')"
 assert_eq "8i: legacy rows without attempt identity remain readable" "1" \
 	"$(printf '%s' "$JSON" | jq -r '[.metrics.failure_groups[] | select(.issue_number == 605)] | length')"
 assert_eq "8j: empty repo slug remains an unscoped attempt match" "0" \

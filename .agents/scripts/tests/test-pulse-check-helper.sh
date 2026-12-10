@@ -146,9 +146,21 @@ if [[ "$cmd" == "providers" ]]; then
 JSON
   exit 0
 fi
+if [[ "${PULSE_CHECK_HANDOFF_FAILURE_FIXTURE:-}" == deferred* ]]; then
+  jq -n --arg mode "$PULSE_CHECK_HANDOFF_FAILURE_FIXTURE" '
+    {window:{since:"24h"}, metrics:{failure_families:[{
+      fingerprint:"ff-v1:launch-failure", family:"launch-failure", count:12,
+      distinct_sessions:12, first_ts:1, last_ts:2, confidence:"high",
+      recovery_outcome:"recurring", launch_failure_cause:"verification_deferred",
+      kill_reason:"natural", results:{verification_deferred:12},
+      failed_effective_outcomes:(if $mode == "deferred-failed" then 1 else 0 end),
+      examples:[range(3) | {result:"verification_deferred",exit_code:0}]
+    }]}}'
+  exit 0
+fi
 if [[ "${PULSE_CHECK_HANDOFF_FAILURE_FIXTURE:-}" == "yes" ]]; then
   cat <<'JSON'
-{"window":{"since":"24h"},"metrics":{"total":20,"terminal_session_total":20,"runtime_handoffs":17,"succeeded":null,"result_counts":{"success":5,"post_pr_handoff":12,"blocked":3},"diagnostic_focus":{},"timing_ms":{"samples":20,"avg":1000,"max":2000},"recent_examples":[],"failure_groups":[],"failure_families":[{"fingerprint":"ff-v1:launch-failure","family":"launch-failure","count":12,"distinct_sessions":12,"first_ts":1,"last_ts":2,"confidence":"high","recovery_outcome":"recurring","results":{"post_pr_handoff":12},"examples":[{"result":"post_pr_handoff","exit_code":0}]}]},"pulse_stats":{},"delivery_stages":{"pr_opened":null,"pr_merged":null,"issue_solved":null,"delivered_successes":null,"check_state":"skipped"}}
+{"window":{"since":"24h"},"metrics":{"total":20,"terminal_session_total":20,"runtime_handoffs":17,"succeeded":null,"result_counts":{"success":5,"post_pr_handoff":12,"blocked":3},"diagnostic_focus":{},"timing_ms":{"samples":20,"avg":1000,"max":2000},"recent_examples":[],"failure_groups":[],"failure_families":[{"fingerprint":"ff-v1:launch-failure","family":"launch-failure","count":12,"distinct_sessions":12,"first_ts":1,"last_ts":2,"confidence":"high","recovery_outcome":"recurring","results":{"post_pr_handoff":12},"failed_effective_outcomes":0,"examples":[{"result":"post_pr_handoff","exit_code":0}]}]},"pulse_stats":{},"delivery_stages":{"pr_opened":null,"pr_merged":null,"issue_solved":null,"delivered_successes":null,"check_state":"skipped"}}
 JSON
   exit 0
 fi
@@ -503,6 +515,16 @@ assert_eq "post-PR handoff family is absent from remediation candidates" "0" \
 	"$(printf '%s' "$HANDOFF_FAMILY_JSON" | jq -r '.failure_family_remediation | length')"
 assert_eq "post-PR handoff family triggers no failure finding" "0" \
 	"$(printf '%s' "$HANDOFF_FAMILY_JSON" | jq -r '[.findings[] | select(.id == "worker-failure-family-launch-failure")] | length')"
+DEFERRED_FAMILY_JSON=$(env "${COMMON_ENV[@]}" "PULSE_CHECK_HANDOFF_FAILURE_FIXTURE=deferred" "$HELPER" json 2>&1)
+assert_eq "clean verification deferral family is absent from remediation candidates" "0" \
+	"$(printf '%s' "$DEFERRED_FAMILY_JSON" | jq -r '.failure_family_remediation | length')"
+assert_eq "clean verification deferral family triggers no failure finding" "0" \
+	"$(printf '%s' "$DEFERRED_FAMILY_JSON" | jq -r '[.findings[] | select(.id == "worker-failure-family-launch-failure")] | length')"
+FAILED_DEFERRED_JSON=$(env "${COMMON_ENV[@]}" "PULSE_CHECK_HANDOFF_FAILURE_FIXTURE=deferred-failed" "$HELPER" json 2>&1)
+assert_eq "failed effective outcome outside the sample keeps the deferral family recurrent" "1" \
+	"$(printf '%s' "$FAILED_DEFERRED_JSON" | jq -r '.summary.recurrent_failure_families')"
+assert_eq "failed effective outcome keeps the deferral family actionable" "1" \
+	"$(printf '%s' "$FAILED_DEFERRED_JSON" | jq -r '[.findings[] | select(.id == "worker-failure-family-launch-failure")] | length')"
 WATCHDOG_JSON=$(env "${COMMON_ENV[@]}" "PULSE_CHECK_WATCHDOG_FIXTURE=recurring" "$HELPER" json 2>&1)
 assert_eq "canonical genuine stalls remain actionable" "1" \
 	"$(printf '%s' "$WATCHDOG_JSON" | jq '[.findings[] | select(.id == "worker-failure-family-watchdog-stall")] | length')"

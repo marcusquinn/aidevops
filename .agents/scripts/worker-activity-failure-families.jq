@@ -61,6 +61,7 @@ def _wah_failure_family_summary:
     kill_reason: ([.[].kill_reason // empty | select(length > 0)][0] // ""),
     next_action: ([.[].next_action // empty | select(length > 0)][0] // ""),
     count: length,
+    failed_effective_outcomes: ([.[] | select(.effective_outcome == $outcome_failed)] | length),
     distinct_sessions: (map((.repo_slug // "legacy") + "|" + (.session_key // (.session_id // "unknown"))) | unique | length),
     first_ts: (map(.ts // 0) | min),
     last_ts: (map(.ts // 0) | max),
@@ -74,6 +75,6 @@ def _wah_failure_family_summary:
       else "not_applicable" end),
     results: (reduce .[] as $row ({}; .[$row.result // "unknown"] += 1)),
     models: (reduce .[] as $row ({}; .[$row.model // "unknown"] += 1)),
-    examples: (sort_by(.ts // 0) | reverse | .[0:3] | map({ts, result, exit_code, launch_failure_cause, kill_reason, next_action, model, continuation_retries}))
+    examples: (sort_by(.ts // 0) | reverse | .[0:3] | map({ts, result, exit_code, effective_outcome, launch_failure_cause, kill_reason, next_action, model, continuation_retries}))
   })
   | sort_by(.count) | reverse | .[0:10];
