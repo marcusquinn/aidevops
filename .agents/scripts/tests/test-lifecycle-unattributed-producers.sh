@@ -11,7 +11,12 @@ ROOT="${PWD}/.agents/tmp/test-lifecycle-unattributed.$$"
 mkdir -p "$ROOT"
 trap 'rm -rf "$ROOT"' EXIT
 
-fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; return 1; }
+fail() {
+	local _msg="$1"
+	printf 'FAIL: %s\n' "$_msg" >&2
+	exit 1
+	return 1
+}
 
 # 1. Both transports disable lifecycle enrollment alongside the legacy backend.
 for helper in local-branch-cleanup-helper.sh remote-branch-cleanup-helper.sh; do
@@ -37,6 +42,8 @@ auto_mode=true
 _clean_skip_registry_managed_worktree "$ROOT/wt" 2>/dev/null && fail "unenrolled worktree skipped"
 printf '{}\n' >"${gitdir}/aidevops-generation.json"
 _clean_skip_registry_managed_worktree "$ROOT/wt" 2>/dev/null || fail "enrolled worktree not skipped in auto mode"
+AIDEVOPS_LIFECYCLE_DISABLED=1 _clean_skip_registry_managed_worktree "$ROOT/wt" 2>/dev/null || fail "LIFECYCLE_DISABLED bypassed existing generation"
+AIDEVOPS_PRIVATE_WORKLOAD=1 _clean_skip_registry_managed_worktree "$ROOT/wt" 2>/dev/null || fail "PRIVATE_WORKLOAD bypassed existing generation"
 auto_mode=false
 _clean_skip_registry_managed_worktree "$ROOT/wt" 2>/dev/null && fail "interactive clean skipped enrolled worktree"
 

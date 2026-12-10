@@ -970,6 +970,14 @@ reclaim_branch_cleanup_transport() {
 		return 1
 	fi
 	real_git=$(_worktree_cleanup_real_git) || return 1
+	# GH#42509: an enrolled transport holds an open lifecycle generation; Bash
+	# removal would create an unattributed registry absence.
+	local transport_gitdir=""
+	transport_gitdir=$("$real_git" -C "$wt_path_real" rev-parse --absolute-git-dir 2>/dev/null) || transport_gitdir=""
+	if [[ -n "$transport_gitdir" && -e "${transport_gitdir}/aidevops-generation.json" ]]; then
+		log_worktree_removal_event "$_WTAR_SKIPPED" "$caller" "$wt_path" "registry-managed" "$_WTAR_MODE_SKIPPED"
+		return 1
+	fi
 	if ! _worktree_transport_is_content_free "$real_git" "$wt_path_real"; then
 		log_worktree_removal_event "$_WTAR_SKIPPED" "$caller" "$wt_path" "transport-has-content" "$_WTAR_MODE_SKIPPED"
 		return 1

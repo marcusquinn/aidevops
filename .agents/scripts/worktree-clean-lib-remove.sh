@@ -39,7 +39,6 @@ _clean_skip_registry_managed_worktree() {
 	local gitdir=""
 
 	[[ "${auto_mode:-false}" == true ]] || return 1
-	[[ "${AIDEVOPS_PRIVATE_WORKLOAD:-0}" != 1 && "${AIDEVOPS_LIFECYCLE_DISABLED:-0}" != 1 ]] || return 1
 	gitdir=$(git -C "$wt_path" rev-parse --absolute-git-dir 2>/dev/null) || return 1
 	[[ -e "${gitdir}/aidevops-generation.json" ]] || return 1
 	printf 'Skipping %s: managed by lifecycle registry\n' "$wt_path" >&2
