@@ -624,17 +624,28 @@ rbg_adm_out=$(bash "${ROOT}/runner-rbg-admission.sh" 2>&1) || rbg_adm_rc=$?
 }
 printf 'PASS review-bot-gate local-admission deferral retries cleanly\n'
 
-# Regression: full-loop-helper.sh merge defaults AIDEVOPS_GH_ADMISSION_CLASS to delivery.
+# Regression (GH#42119, GH#42418): full-loop-helper.sh delivery commands default
+# AIDEVOPS_GH_ADMISSION_CLASS to delivery while preserving explicit overrides.
 # shellcheck disable=SC2016
 delivery_check=$(unset AIDEVOPS_GH_ADMISSION_CLASS; bash -c '
 	eval "$(sed -n "/^main()/,/^}/p" "${1}/full-loop-helper.sh")"
-	cmd_merge() { printf "%s\n" "${AIDEVOPS_GH_ADMISSION_CLASS:-}"; return 0; }
-	main merge 42 owner/repo
+	cmd_start() { printf "start=%s\n" "${AIDEVOPS_GH_ADMISSION_CLASS:-}"; return 0; }
+	cmd_commit_and_pr() { printf "commit-and-pr=%s\n" "${AIDEVOPS_GH_ADMISSION_CLASS:-}"; return 0; }
+	cmd_pre_merge_gate() { printf "pre-merge-gate=%s\n" "${AIDEVOPS_GH_ADMISSION_CLASS:-}"; return 0; }
+	cmd_wait_checks() { printf "wait-checks=%s\n" "${AIDEVOPS_GH_ADMISSION_CLASS:-}"; return 0; }
+	cmd_verify_runtime() { printf "verify-runtime=%s\n" "${AIDEVOPS_GH_ADMISSION_CLASS:-}"; return 0; }
+	cmd_merge() { printf "merge=%s\n" "${AIDEVOPS_GH_ADMISSION_CLASS:-}"; return 0; }
+	cmd_status() { printf "status=%s\n" "${AIDEVOPS_GH_ADMISSION_CLASS:-}"; return 0; }
+	for sub in start commit-and-pr create-pr pre-merge-gate wait-checks verify-runtime merge status; do
+		(unset AIDEVOPS_GH_ADMISSION_CLASS; main "$sub" 42 owner/repo)
+	done
+	(export AIDEVOPS_GH_ADMISSION_CLASS=background; main start 42 owner/repo)
 ' _ "$SCRIPTS_DIR")
-[[ "$delivery_check" == "delivery" ]] || {
-	printf 'FAIL full-loop-helper.sh merge did not default AIDEVOPS_GH_ADMISSION_CLASS=delivery (got=%q)\n' "$delivery_check"
+expected_delivery_check=$'start=delivery\ncommit-and-pr=delivery\ncommit-and-pr=delivery\npre-merge-gate=delivery\nwait-checks=delivery\nverify-runtime=delivery\nmerge=delivery\nstatus=\nstart=background'
+[[ "$delivery_check" == "$expected_delivery_check" ]] || {
+	printf 'FAIL full-loop-helper.sh delivery admission defaults mismatch:\ngot:\n%s\nexpected:\n%s\n' "$delivery_check" "$expected_delivery_check"
 	exit 1
 }
-printf 'PASS full-loop-helper.sh merge defaults AIDEVOPS_GH_ADMISSION_CLASS=delivery\n'
+printf 'PASS full-loop-helper.sh delivery commands default AIDEVOPS_GH_ADMISSION_CLASS=delivery and preserve overrides\n'
 
 exit 0

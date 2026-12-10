@@ -691,6 +691,14 @@ main() {
 		return 0
 		;;
 	esac
+	# GH#42119, GH#42418: low-volume, latency-sensitive delivery commands default
+	# to the delivery admission class so local REST-core pacing does not defer
+	# approval, PR creation, gate, check-wait, or merge reads behind bulk polling.
+	case "$command" in
+	start | commit-and-pr | create-pr | pre-merge-gate | wait-checks | verify-runtime | merge)
+		export AIDEVOPS_GH_ADMISSION_CLASS="${AIDEVOPS_GH_ADMISSION_CLASS:-delivery}"
+		;;
+	esac
 	case "$command" in
 	start) cmd_start "$@" ;; resume) cmd_resume ;; status) cmd_status "$@" ;;
 	cancel) cmd_cancel ;; logs) cmd_logs "$@" ;; _run_foreground) _run_foreground "$@" ;;
@@ -700,10 +708,7 @@ main() {
 	wait-checks) cmd_wait_checks "$@" ;;
 	verify-runtime) cmd_verify_runtime "$@" ;;
 	runtime-pending-notice) cmd_runtime_pending_notice "$@" ;;
-	merge)
-		export AIDEVOPS_GH_ADMISSION_CLASS="${AIDEVOPS_GH_ADMISSION_CLASS:-delivery}"
-		cmd_merge "$@"
-		;;
+	merge) cmd_merge "$@" ;;
 	record-no-release) cmd_record_no_release "$@" ;;
 	record-deployment) cmd_record_deployment "$@" ;;
 	record-published-release) cmd_record_published_release "$@" ;;
