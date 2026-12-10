@@ -881,5 +881,62 @@ else
 	fail "locked activation stamps its manifest and preserves rollback convergence" "activation or stamp mismatch"
 fi
 
+# GH#42567: interactive exit-78 broker mismatch reconciles signed broker and
+# retries deployment once; unreleased-main (rc 2) and non-interactive (rc 1)
+# fail closed without retrying setup.
+run_source_access_exit78_test() (
+	local calls_file="$TEST_ROOT/exit78-setup.calls"
+	local reconcile_file="$TEST_ROOT/exit78-reconcile.calls"
+	local out="" rc=0
+	_AIDEVOPS_REAL_HOME="$TEST_ROOT/exit78-home"
+	mkdir -p "$_AIDEVOPS_REAL_HOME/.aidevops/agents"
+	printf '3.39.999\n' >"$_AIDEVOPS_REAL_HOME/.aidevops/agents/VERSION"
+	_update_verify_deployment_state() { return 0; }
+	_run_update_setup() {
+		local n=0
+		[[ -f "$calls_file" ]] && n=$(<"$calls_file")
+		n=$((n + 1))
+		printf '%s' "$n" >"$calls_file"
+		if [[ "$n" -eq 1 ]]; then
+			return 78
+		fi
+		return 0
+	}
+	_run_update_source_access_reconciliation() {
+		printf '%s\n' "${1:-finish}" >>"$reconcile_file"
+		return 0
+	}
+	out=$(_run_update_setup_transaction compact "deadbeef" 2>&1) || rc=$?
+	[[ "$rc" -eq 0 && "$(<"$calls_file")" == "2" && "$(<"$reconcile_file")" == "predeploy" &&
+		"$out" == *"Retrying deployment after signed source-access broker reconciliation"* ]] || return 1
+
+	# Unreleased main (reconcile returns 2): no retry, deferred warning.
+	rm -f "$calls_file" "$reconcile_file"
+	_run_update_source_access_reconciliation() {
+		printf '%s\n' "${1:-finish}" >>"$reconcile_file"
+		return 2
+	}
+	rc=0
+	out=$(_run_update_setup_transaction compact "deadbeef" 2>&1) || rc=$?
+	[[ "$rc" -eq 1 && "$(<"$calls_file")" == "1" && "$out" == *"Agent deployment deferred (exit 78)"* ]] || return 1
+
+	# Blocked/non-interactive (reconcile returns 1): no retry, refused error.
+	rm -f "$calls_file" "$reconcile_file"
+	_run_update_source_access_reconciliation() {
+		printf '%s\n' "${1:-finish}" >>"$reconcile_file"
+		return 1
+	}
+	rc=0
+	out=$(_run_update_setup_transaction compact "deadbeef" 2>&1) || rc=$?
+	[[ "$rc" -eq 1 && "$(<"$calls_file")" == "1" && "$out" == *"Agent deployment refused (exit 78)"* ]] || return 1
+	return 0
+)
+
+if run_source_access_exit78_test; then
+	pass "exit-78 broker mismatch reconciles signed release before retrying and defers unreleased main (GH#42567)"
+else
+	fail "exit-78 broker mismatch reconciles signed release before retrying and defers unreleased main (GH#42567)" "transaction exit-78 behavior mismatch"
+fi
+
 printf '%s passed, %s failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [[ "$FAIL_COUNT" -eq 0 ]]
