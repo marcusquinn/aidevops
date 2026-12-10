@@ -10,6 +10,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.384] - 2026-12-10
+
+### Added
+
+- add paypal-helper.sh read-only Transaction Search export (GH#40522) (#40525)
+- add revolut-helper.sh and wise-helper.sh read-only statement export (GH#40523) (#40530)
+
+### Fixed
+
+- omit V1 --agent TUI flag when launching isolated opencode2 from Tabby (#42403)
+- detect lost runner-pinned artifacts as artifact_lost (#42402)
+
 ## [3.39.383] - 2026-12-10
 
 ### Changed
