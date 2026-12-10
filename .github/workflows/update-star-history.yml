@@ -12,7 +12,5 @@ jobs:
   update:
     if: github.repository == 'marcusquinn/aidevops'
     uses: ./.github/workflows/star-history-reusable.yml
-    with:
-      tracking_issue: '40731'
     secrets:
       SYNC_PAT: ${{ secrets.SYNC_PAT }}

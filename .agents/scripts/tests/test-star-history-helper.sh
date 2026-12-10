@@ -8,10 +8,13 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)" || exit 1
 HELPER="$REPO_ROOT/.agents/scripts/star-history-helper.sh"
+CONTENT_VALIDATOR="$REPO_ROOT/.agents/scripts/routine-pr-content.py"
+STAR_WORKFLOW="$REPO_ROOT/.github/workflows/star-history.yml"
 WORKFLOW="$REPO_ROOT/.github/workflows/update-star-history.yml"
 REUSABLE_WORKFLOW="$REPO_ROOT/.github/workflows/star-history-reusable.yml"
 CALLER_TEMPLATE="$REPO_ROOT/.agents/templates/workflows/star-history-caller.yml"
 DOCS_WORKFLOW="$REPO_ROOT/.github/workflows/update-website-docs.yml"
+COMMITTED_CHART="$REPO_ROOT/docs/assets/star-history.svg"
 TESTS_RUN=0
 TESTS_FAILED=0
 TEMP_DIR=""
@@ -117,6 +120,32 @@ test_safe_input_handling() {
 	return 0
 }
 
+test_routine_content_validator() {
+	local temp_dir="$1"
+	local valid_svg="$temp_dir/first.svg"
+	local empty_svg="$temp_dir/empty.svg"
+	local single_svg="$temp_dir/single.svg"
+	local payload=""
+	local svg_file=""
+	for svg_file in "$valid_svg" "$empty_svg" "$single_svg" "$COMMITTED_CHART"; do
+		payload=$(python3 -c 'import base64,json,pathlib,sys; raw=pathlib.Path(sys.argv[1]).read_bytes(); print(json.dumps({"head":{"encoding":"base64","size":len(raw),"content":base64.b64encode(raw).decode()}}))' "$svg_file")
+		if printf '%s' "$payload" | python3 "$CONTENT_VALIDATOR" --star-history-validate marcusquinn/aidevops >/dev/null 2>&1; then
+			pass "routine content validator accepts $(basename "$svg_file")"
+		else
+			fail "routine content validator accepts $(basename "$svg_file")" "valid SVG rejected"
+		fi
+	done
+	local tampered="$temp_dir/tampered.svg"
+	sed 's|</svg>|<script>alert(1)</script></svg>|' "$valid_svg" >"$tampered"
+	payload=$(python3 -c 'import base64,json,pathlib,sys; raw=pathlib.Path(sys.argv[1]).read_bytes(); print(json.dumps({"head":{"encoding":"base64","size":len(raw),"content":base64.b64encode(raw).decode()}}))' "$tampered")
+	if printf '%s' "$payload" | python3 "$CONTENT_VALIDATOR" --star-history-validate marcusquinn/aidevops >/dev/null 2>&1; then
+		fail "routine content validator rejects script-injected SVG" "tampered SVG accepted"
+	else
+		pass "routine content validator rejects script-injected SVG"
+	fi
+	return 0
+}
+
 test_workflow_contract() {
 	# shellcheck disable=SC2016 # GitHub expression is an intentional literal contract.
 	local token_contract='GH_TOKEN: ${{ secrets.SYNC_PAT }}'
@@ -124,6 +153,13 @@ test_workflow_contract() {
 	local caller_token_contract='SYNC_PAT: ${{ secrets.SYNC_PAT }}'
 	assert_contains "legacy workflow delegates to shared implementation" "$WORKFLOW" 'uses: ./.github/workflows/star-history-reusable.yml'
 	assert_not_contains "legacy workflow no longer duplicates the weekly schedule" "$WORKFLOW" 'cron:'
+	assert_not_contains "scheduled workflow does not pin a persistent tracking issue" "$STAR_WORKFLOW" 'tracking_issue:'
+	assert_not_contains "legacy workflow does not pin a persistent tracking issue" "$WORKFLOW" 'tracking_issue:'
+	assert_contains "reusable workflow emits star-history routine marker" "$REUSABLE_WORKFLOW" '<!-- aidevops:routine-pr:star-history -->'
+	# shellcheck disable=SC2016 # Match runtime variables in the embedded shell literally.
+	assert_not_contains "reusable workflow does not emit tracking-issue For reference" "$REUSABLE_WORKFLOW" 'For #${TRACKING_ISSUE}'
+	# shellcheck disable=SC2016 # Match runtime variables in the embedded shell literally.
+	assert_not_contains "reusable workflow does not query tracking issue state" "$REUSABLE_WORKFLOW" 'gh issue view "$TRACKING_ISSUE"'
 	assert_contains "reusable workflow requires owner-authorised token" "$REUSABLE_WORKFLOW" "$token_contract"
 	assert_contains "reusable workflow generates only the static asset" "$REUSABLE_WORKFLOW" 'git add docs/assets/star-history.svg'
 	# shellcheck disable=SC2016 # Match the workflow expression literally.
@@ -168,6 +204,7 @@ main() {
 	test_deterministic_chart "$TEMP_DIR"
 	test_empty_and_single_point "$TEMP_DIR"
 	test_safe_input_handling "$TEMP_DIR"
+	test_routine_content_validator "$TEMP_DIR"
 	test_workflow_contract
 	printf 'Tests run: %d, failed: %d\n' "$TESTS_RUN" "$TESTS_FAILED"
 	if [[ "$TESTS_FAILED" -ne 0 ]]; then

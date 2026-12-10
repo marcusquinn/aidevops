@@ -49,8 +49,10 @@ Pick or create a command that runs once for one target. Prefer deterministic hel
 /email-health-check --tenant client-a
 ```
 
-For a routine that produces PRs (including content PRs), provision one persistent
-tracking anchor during maintainer-led setup, before the first scheduled run:
+For an agent-driven routine that produces PRs (including content PRs), provision
+one persistent tracking anchor during maintainer-led setup, before the first
+scheduled run (deterministic built-in workflows/scripts use verified diff-scope
+admission instead — see `.agents/reference/routines.md`):
 
 ```bash
 routine-log-helper.sh create-issue r002 --repo owner/repo \

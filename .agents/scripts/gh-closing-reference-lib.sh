@@ -646,12 +646,14 @@ _gh_validate_pr_worker_identity() {
 	fi
 	# Syntax only: the live merge boundary verifies author, branch and exact diff.
 	# Unknown or multiple markers cannot replace an issue identity (GH#39793:
-	# sync-workflows joins badges-sync once the gate re-renders it byte-exactly).
+	# sync-workflows joins badges-sync once the gate re-renders it byte-exactly;
+	# GH#42162: star-history joins once the gate validates the static SVG).
 	# GH#41099: the repository-metrics PR is creation-only; merge-side trust
 	# (routine-pr-scope-lib.sh) deliberately does not admit it.
 	if [[ -z "$issues" ]] &&
 		[[ "$body_text" == *'<!-- aidevops:routine-pr:badges-sync -->'* ||
 		"$body_text" == *'<!-- aidevops:routine-pr:sync-workflows -->'* ||
+		"$body_text" == *'<!-- aidevops:routine-pr:star-history -->'* ||
 		"$body_text" == *'<!-- aidevops:routine-pr:repository-metrics -->'* ]] &&
 		[[ "$(printf '%s' "$body_text" | grep -o 'aidevops:routine-pr:' | grep -c .)" == 1 ]]; then
 		return 0
