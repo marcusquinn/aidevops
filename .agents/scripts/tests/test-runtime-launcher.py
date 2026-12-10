@@ -119,8 +119,22 @@ class RuntimeLauncherTest(unittest.TestCase):
     def test_opencode_agent_flag_depends_on_major_version(self):
         agents = {"seo": Path("seo.md")}
         for major, expected in ((1, ["--agent", "SEO"]), (None, ["--agent", "SEO"]), (2, []), (3, [])):
-            with self.subTest(major=major), patch.object(LAUNCHER, "opencode_major", return_value=major):
+            with self.subTest(major=major), \
+                 patch.object(LAUNCHER, "opencode_major", return_value=major), \
+                 patch.object(LAUNCHER, "opencode_uses_v2_shim", return_value=False):
                 self.assertEqual(LAUNCHER.agent_args("opencode", "seo", agents["seo"], "p", True), expected)
+
+    def test_opencode_v2_shim_omits_agent_flag_except_v1_modes(self):
+        with patch.object(LAUNCHER, "opencode_major", return_value=1), \
+             patch.object(LAUNCHER.shutil, "which", return_value="/usr/local/bin/opencode2"), \
+             patch.dict(os.environ, {"AIDEVOPS_OPENCODE_PROFILE": "v2"}):
+            self.assertEqual(LAUNCHER.opencode_agent_args("build-plus", ["--tabby-shell"]), [])
+            self.assertEqual(LAUNCHER.opencode_agent_args("seo", ["--shared-db"]), ["--agent", "SEO"])
+            self.assertEqual(LAUNCHER.opencode_agent_args("seo", ["--session-id", "x"]), ["--agent", "SEO"])
+        with patch.object(LAUNCHER, "opencode_major", return_value=1), \
+             patch.object(LAUNCHER.shutil, "which", return_value="/usr/local/bin/opencode2"), \
+             patch.dict(os.environ, {"AIDEVOPS_OPENCODE_PROFILE": "v1"}):
+            self.assertEqual(LAUNCHER.opencode_agent_args("build-plus", ["--tabby-shell"]), ["--agent", "Build+"])
 
     def test_opencode_version_parsing_and_failure(self):
         def fake(out):

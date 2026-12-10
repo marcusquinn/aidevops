@@ -63,9 +63,9 @@ fi
 
 out_tabby=$(env -u AIDEVOPS_OPENCODE_PROFILE HOME="$FAKE_HOME" PATH="${FAKE_HOME}/.local/bin:${FAKE_BIN}:${PATH}" \
 	AIDEVOPS_TABBY_LOGIN_SHELL="/bin/bash" SHELL="/bin/bash" \
-	bash "${SCRIPTS_DIR}/opencode-launcher-helper.sh" --dir "$PROJECT_DIR" --tabby-shell --dry-run 2>&1)
-if [[ "$out_tabby" == *"AIDEVOPS_TABBY_V2_RECOVERY=1"* && "$out_tabby" == *"opencode2"* && "$out_tabby" == *"exec /bin/bash -l"* ]]; then
-	_pass "launcher --tabby-shell --dry-run preserves Tabby V2 recovery and login shell by default"
+	bash "${SCRIPTS_DIR}/opencode-launcher-helper.sh" --dir "$PROJECT_DIR" --tabby-shell --dry-run -- --auto --agent Build+ 2>&1)
+if [[ "$out_tabby" == *"AIDEVOPS_TABBY_V2_RECOVERY=1"* && "$out_tabby" == *"opencode2"* && "$out_tabby" == *"--auto"* && "$out_tabby" != *"--agent"* && "$out_tabby" != *"Build+"* && "$out_tabby" == *"exec /bin/bash -l"* ]]; then
+	_pass "launcher --tabby-shell --dry-run preserves Tabby V2 recovery, strips V1 --agent, and keeps --auto"
 else
 	_fail "launcher V2 Tabby dry-run mismatch: $out_tabby"
 fi

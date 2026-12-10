@@ -583,13 +583,40 @@ resolve_opencode_v2_bin() {
     return 1
 }
 
+# Strip OpenCode 1.x TUI flags that OpenCode 2.x top-level `opencode` rejects
+# (e.g. --agent / --model are only accepted by `opencode run` / `opencode mini`).
+V2_FILTERED_ARGS=()
+strip_v2_unsupported_tui_args() {
+    V2_FILTERED_ARGS=()
+    local skip_next=0
+    local arg=""
+    for arg in "$@"; do
+        if ((skip_next == 1)); then
+            skip_next=0
+            continue
+        fi
+        case "${arg}" in
+        --agent | --model | -m)
+            skip_next=1
+            ;;
+        --agent=* | --model=* | --pure | --fork)
+            ;;
+        *)
+            V2_FILTERED_ARGS+=("${arg}")
+            ;;
+        esac
+    done
+    return 0
+}
+
 run_v2_tui() {
     local v2_bin="$1"
     local launch_dir="$2"
     local tabby_shell="$3"
     local dry_run="$4"
     shift 4
-    local -a opencode_args=("$@")
+    strip_v2_unsupported_tui_args "$@"
+    local -a opencode_args=(${V2_FILTERED_ARGS[@]+"${V2_FILTERED_ARGS[@]}"})
     local login_shell=""
 
     if ((tabby_shell == 1)); then
