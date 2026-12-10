@@ -10,9 +10,10 @@
 //   next user turn -> `session` hook `prompt`: appended to the prompt text
 //   idle wake      -> ctx.session.synthetic({ resume: true }), a synthetic
 //                     message that starts a turn (V1: session.promptAsync)
-// Gaps: the V2 server plugin has no `session.status` (status comes from
-// `session.execution.*` events only) and no `tui.showToast`, so arrivals show
-// as `•` rows in the sidebar instead of a toast.
+// Note: the V2 server plugin has no `session.status` (status comes from
+// `session.execution.*` events only). Server-side notices route to the V2 TUI
+// via `v2-tui-toast-bridge.mjs` (GH#42481); session-bus arrivals also render
+// as `•` rows in the Messages sidebar.
 
 import { createSessionBusHooks } from "./session-bus-plugin.mjs";
 

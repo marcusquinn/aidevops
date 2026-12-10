@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
-import { dropUndeliveredAsk, markSteeringDelivered } from "./session-continuation-ask.mjs";
+import { buildSteeringMessage, dropUndeliveredAsk, markSteeringDelivered } from "./session-continuation-ask.mjs";
 import { correctUserAskStandalone } from "./session-continuation-standalone.mjs";
 import { addEditedPaths, captureCheck, defaultDirtyEdits } from "./session-continuation-capture.mjs";
 import {
@@ -308,11 +308,7 @@ function deliverSteering(state, input, output) {
   if (!pending) return { injected: false };
   state.steering.delete(key);
   if (dropUndeliveredAsk(pending, messages)) return { injected: false };
-  const id = `continuation-steering-${Date.now()}`;
-  messages.push({
-    info: { id, sessionID: key, role: "user", time: { created: Date.now() }, parentID: "" },
-    parts: [{ id: `${id}-part`, sessionID: key, messageID: id, type: "text", text: pending.text, synthetic: true }],
-  });
+  messages.push(buildSteeringMessage(output, messages, key, pending.text));
   markSteeringDelivered(pending.kind, state, scopeFor(state, { sessionID: key }));
   return { injected: true, kind: pending.kind, text: pending.text };
 }

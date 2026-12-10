@@ -22,7 +22,7 @@ tools:
 - **Subagents**: hostinger, hetzner, wordpress, seo, code-quality, browser-automation, etc.
 - **Setup**: `cd ~/Git/aidevops && .agents/scripts/generate-opencode-agents.sh`
 - **MCPs disabled globally** — enabled per-agent to save context tokens
-- **Runtime profile**: V1 is the rollback-safe default; V2 is opt-in until its Linux-headless canary passes
+- **Runtime profile**: V2 (`opencode2`, `@opencode/cli` 2.4.6) is the isolated default profile; global V1 (`opencode`) stays installed for instant rollback (`AIDEVOPS_OPENCODE_PROFILE=v1`)
 
 ### Capturing and interacting with the TUI
 
@@ -65,8 +65,8 @@ preview remains separate.
 
 | Profile | CLI package | Binary | Plugin implementation | Config loader | Config keys |
 |---------|-------------|--------|-----------------------|---------------|-------------|
-| `v1` (production default) | `opencode-ai` | `opencode` | `index.mjs` | `index.mjs` | `agent`, `plugin`, `permission`, `provider` |
-| `v2` (isolated preview) | `@opencode/cli` | `opencode2` | `v2.mjs` | `v2-plugin/` | `agents`, `plugins`, `permissions`, `providers` |
+| `v1` (rollback) | `opencode-ai` | `opencode` | `index.mjs` | `index.mjs` | `agent`, `plugin`, `permission`, `provider` |
+| `v2` (default, isolated) | `@opencode/cli` | `opencode2` | `v2.mjs` | `v2-plugin/` | `agents`, `plugins`, `permissions`, `providers` |
 
 Setup and update install both binaries by default. V1 keeps its existing config
 and data paths; the `opencode2` shim uses private config, data, cache, state, and
@@ -133,6 +133,13 @@ in `build` requests; the updated `2.4.6` runtime and `v2.mjs` adapter passed
 all six promotion gates and the isolated weekly `OpenCode Pin Canary`. Future
 V2 pin bumps still verify against the pinned V2 build rather than inferring
 compatibility from V1.
+
+V2 parity for V1's `experimental.text.complete` and `experimental.compaction.autocontinue`
+hooks is implemented in `v2.mjs` and `v2-compaction-loop-guard.mjs` (GH#35902):
+
+- **Text completion & steering (`textCompletionHook: true`)**: V2's event log is append-only, so `session.text.ended` feeds TTSR completion observation (`textCompleteHook`) and session continuation steering (`continuationGuard.completeText`) without mutating persisted assistant text. Queued steering and V2 TTSR corrections are delivered as V2 `{ role: "user", content }` messages in `session.hook("context")`.
+- **Compaction loop guard**: `session.compaction.delta` is scanned live for repetition loops. Interactive runs interrupt via `ctx.session.interrupt()`, notify via the V2 TUI toast bridge, rerun via `ctx.session.compact()`, and resume automatic compactions via `ctx.session.synthetic({ resume: true })`. Headless runs avoid interrupting the worker and instead collapse repeated `<conversation-checkpoint>` `<summary>` runs in `session.hook("context")` / `session.hook("compaction")`.
+- **Compaction auto-continue (`compactionAutocontinue: true`)**: OpenCode 2's `SessionRunner` runs automatic compaction strictly pre-step and never injects a synthetic post-compaction prompt after a completed child turn, eliminating the V1 GH#28017 completed-child resume defect structurally. For plugin-initiated compaction-loop reruns, `compaction-lifecycle.mjs` gates `ctx.session.synthetic({ resume: true })` with the same fail-closed child-completion check (`ctx.session.get` + `ctx.session.context` + `session.step.ended`).
 
 The "via aidevops" Anthropic 4.x picker entries were OpenCode 1 config-hook
 injections, not a separate OAuth transport; its native Anthropic models still

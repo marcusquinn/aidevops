@@ -3,6 +3,8 @@
  * Extracted from ttsr.mjs to keep that file's complexity below the threshold.
  */
 
+import { createHash } from "node:crypto";
+
 // ---------------------------------------------------------------------------
 // Built-in TTSR rules
 // ---------------------------------------------------------------------------
@@ -185,6 +187,22 @@ export function extractTextFromParts(parts, options = {}) {
     .join("\n");
 }
 
+function isAssistantMessage(message) {
+  const role = message?.info?.role ?? message?.role;
+  const id = message?.info?.id ?? "";
+  return role === "assistant" && !id.startsWith("ttsr-correction-");
+}
+
+function extractAssistantText(message) {
+  if (typeof message?.content === "string") return message.content;
+  return extractTextFromParts(message?.parts ?? message?.content, { excludeToolOutput: true });
+}
+
+function assistantMessageId(message, text) {
+  if (message?.info) return message.info.id ?? "";
+  return message?.id ?? `v2:${createHash("sha256").update(text).digest("hex").slice(0, 12)}`;
+}
+
 /**
  * Get the most recent N assistant messages, excluding synthetic correction messages.
  * @param {Array<object>} messages
@@ -193,11 +211,7 @@ export function extractTextFromParts(parts, options = {}) {
  */
 export function getRecentAssistantMessages(messages, windowSize) {
   return messages
-    .filter((m) => {
-      if (!m.info || m.info.role !== "assistant") return false;
-      if (m.info.id && m.info.id.startsWith("ttsr-correction-")) return false;
-      return true;
-    })
+    .filter(isAssistantMessage)
     .slice(-windowSize);
 }
 
@@ -210,9 +224,9 @@ export function getRecentAssistantMessages(messages, windowSize) {
 export function collectDedupedViolations(assistantMessages, state) {
   const allViolations = [];
   for (const msg of assistantMessages) {
-    const msgId = msg.info?.id || "";
-    const text = extractTextFromParts(msg.parts, { excludeToolOutput: true });
+    const text = extractAssistantText(msg);
     if (!text) continue;
+    const msgId = assistantMessageId(msg, text);
     const violations = scanForViolations(text, state);
     for (const v of violations) {
       const firedOn = state.ttsrFiredState.get(v.rule.id);
