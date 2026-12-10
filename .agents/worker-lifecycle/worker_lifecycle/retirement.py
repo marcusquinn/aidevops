@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import tempfile
 from uuid import UUID
 
@@ -32,6 +33,7 @@ from .enrollment import (
 from .preservation import (
     _run, inherit_operation_lock, snapshot_matches, verify_preservation,
 )
+from .reclaim.trash import move_to_trash
 from .recovery import prepare_retirement, recovery_evidence
 from .retirement_containers import finish_retired
 from .retirement_locks import event_id as _event_id, lock_exclusive_named
@@ -213,6 +215,22 @@ def _restore_private_link(plan: dict, target: Path, admin: Path) -> None:
     restore_git_link(target, admin)
 
 
+def _trash_private(path: Path, target: Path, admin: Path) -> bool:
+    """Retire the verified private tree in O(1) via same-filesystem trash.
+
+    Mirrors reclaim/host.py:_retire_to_trash (GH#41612): renames ``target``
+    into ``<worktree-base>/.reclaim-trash/`` and removes only this tree's
+    worktree metadata directory. Refuses locked worktrees and non-worktree
+    metadata paths; returns False so the caller falls back to native Git removal.
+    """
+    if admin.parent.name != "worktrees" or os.path.lexists(admin / "locked"):
+        return False
+    if move_to_trash(target, base=path.parent, name=path.name) is None:
+        return False
+    shutil.rmtree(admin)
+    return True
+
+
 def _remove_private(
     store: LifecycleRegistry, path: Path, plan: dict, receipt: dict,
     identity: Callable[..., None] = _require_private_identity,
@@ -237,8 +255,9 @@ def _remove_private(
                 "type": "retirement-removing", "generation_id": generation,
                 BOUNDARY: boundary,
             })
-        # One force permits archived dirty/ignored state, never a Git lock.
-        _git("--git-dir", plan["common"], "worktree", "remove", "--force", str(target))
+        if not _trash_private(path, target, admin):
+            # One force permits archived dirty/ignored state, never a Git lock.
+            _git("--git-dir", plan["common"], "worktree", "remove", "--force", str(target))
 
 
 def _validate_owner_evidence(store: LifecycleRegistry, generation: str) -> None:

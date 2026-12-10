@@ -284,10 +284,14 @@ _cleanup_registry_worktrees() {
 	local budget="$3"
 	local result="" retired="" failed="" archive_failed="" held="" reconciled="" quarantined=0
 	local needs_attention=0 attention_reasons="" never_bound=0 examined=0 queued=0 deferred=0
-	if ! result=$("$python" -E -s -B "${_PULSE_CLEANUP_SCRIPT_DIR}/../worker-lifecycle/worker-registry.py" \
+	local registry_rc=0
+	result=$("$python" -E -s -B "${_PULSE_CLEANUP_SCRIPT_DIR}/../worker-lifecycle/worker-registry.py" \
 		--state-dir "$state_dir" cleanup --repos-config "${HOME}/.config/aidevops/repos.json" \
 		--output-root "${AIDEVOPS_WORKTREE_ARCHIVE_ROOT:-${HOME}/.aidevops/recovery/archives}" \
-		--budget-seconds "$budget" 2>>"$LOGFILE"); then
+		--budget-seconds "$budget" 2>>"$LOGFILE") || registry_rc=$?
+	# Even a failed pass may have trashed verified trees before stopping.
+	_cleanup_launch_trash_reaper "$python"
+	if [[ "$registry_rc" -ne 0 ]]; then
 		printf '[pulse-wrapper] Admission cleanup unavailable; backlog pass reported separately\n' >>"$LOGFILE"
 		return 0
 	fi

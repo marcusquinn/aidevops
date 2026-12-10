@@ -344,7 +344,8 @@ class ForeignRetirementContract(unittest.TestCase):
                 raise OSError("fixture interruption during removal")
             return native(*arguments)
 
-        with patch.object(retirement, "_git", side_effect=interrupted):
+        with patch.object(retirement, "_trash_private", return_value=False), \
+                patch.object(retirement, "_git", side_effect=interrupted):
             with self.assertRaisesRegex(OSError, "fixture interruption"):
                 self.retire()
         result = self.retire(generation=generation)

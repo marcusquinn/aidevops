@@ -125,19 +125,51 @@ def fingerprint(root, raw, tar_metadata=False, git_metadata=False):
         os.close(parent)
 
 
+def _descend_directory_stack(root_fd, stack, parent_parts):
+    """Align ``stack`` of ``(part, dir_fd)`` to ``parent_parts``; return ``(fd, missing)``."""
+    common = 0
+    limit = min(len(stack), len(parent_parts))
+    while common < limit and stack[common][0] == parent_parts[common]:
+        common += 1
+    while len(stack) > common:
+        _, fd = stack.pop()
+        os.close(fd)
+    current_fd = stack[-1][1] if stack else root_fd
+    for index in range(common, len(parent_parts)):
+        name = parent_parts[index]
+        try:
+            child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                            dir_fd=current_fd)
+        except FileNotFoundError:
+            return None, parent_parts[:index + 1]
+        stack.append((name, child))
+        current_fd = child
+    return current_fd, None
+
+
 def supported_git_metadata(root, paths):
     """Tracked files follow Git's type/executable model, not full Unix metadata."""
-    for raw in paths:
-        relative = Path(os.fsdecode(raw))
-        try:
-            parent = open_parent(root, relative.parts[:-1])
-        except FileNotFoundError:
-            continue
-        try:
-            observed = os.stat(relative.name, dir_fd=parent, follow_symlinks=False)
+    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    stack = []
+    missing_prefix = None
+    try:
+        for raw in paths:
+            parts = tuple(os.fsdecode(raw).split('/'))
+            if not parts or not parts[-1]:
+                continue
+            parent_parts, filename = parts[:-1], parts[-1]
+            if missing_prefix is not None and parent_parts[:len(missing_prefix)] == missing_prefix:
+                continue
+            current_fd, missing_prefix = _descend_directory_stack(root_fd, stack, parent_parts)
+            if current_fd is None:
+                continue
+            try:
+                observed = os.stat(filename, dir_fd=current_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
             if not (stat.S_ISREG(observed.st_mode) or stat.S_ISLNK(observed.st_mode)):
                 raise ValueError('unsupported tracked filesystem object')
-        except FileNotFoundError:
-            continue
-        finally:
-            os.close(parent)
+    finally:
+        for _, fd in reversed(stack):
+            os.close(fd)
+        os.close(root_fd)

@@ -50,7 +50,9 @@ def _real_directory(path: Path) -> bool:
     return path.is_dir() and not path.is_symlink()
 
 
-def move_to_trash(path: Path) -> Path | None:
+def move_to_trash(
+    path: Path, *, base: Path | None = None, name: str | None = None,
+) -> Path | None:
     """Rename one verified tree into its base's trash; None when it cannot.
 
     Refuses symlinks and the trash itself. A cross-device or any other rename
@@ -58,12 +60,15 @@ def move_to_trash(path: Path) -> Path | None:
     """
     if path.is_symlink() or not path.is_dir() or is_trash(path):
         return None
-    root = trash_root(path.parent)
+    root = trash_root(path.parent if base is None else base)
+    label = path.name if name is None else name
+    if not label or "/" in label or "\\" in label or label in (".", ".."):
+        return None
     try:
         root.mkdir(mode=0o700, exist_ok=True)
         if not _real_directory(root):
             return None
-        target = root / f"{path.name}.{secrets.token_hex(6)}"
+        target = root / f"{label}.{secrets.token_hex(6)}"
         if os.path.lexists(target):
             return None
         os.rename(path, target)

@@ -160,7 +160,8 @@ class RetirementContract(unittest.TestCase):
                 raise OSError("fixture interruption after relocation")
             return result
 
-        with patch.object(retirement, "_git", side_effect=interrupted):
+        with patch.object(retirement, "_trash_private", return_value=False), \
+                patch.object(retirement, "_git", side_effect=interrupted):
             with self.assertRaisesRegex(OSError, "fixture interruption"):
                 self.retire()
         self.assertFalse(self.target.exists())
@@ -459,7 +460,8 @@ class RetirementContract(unittest.TestCase):
                 native("-C", str(self.repo), "worktree", "lock", arguments[-1])
             return native(*arguments)
 
-        with patch.object(retirement, "_git", side_effect=locked_private):
+        with patch.object(retirement, "_trash_private", return_value=False), \
+                patch.object(retirement, "_git", side_effect=locked_private):
             with self.assertRaises(subprocess.CalledProcessError) as caught:
                 self.retire()
         self.assertEqual(refusal_code(caught.exception, "cleanup-worktree"), "worktree-locked")
@@ -834,7 +836,8 @@ class RetirementContract(unittest.TestCase):
                 raise OSError("fixture interruption after removal")
             return result
 
-        with patch.object(retirement, "_git", side_effect=interrupted):
+        with patch.object(retirement, "_trash_private", return_value=False), \
+                patch.object(retirement, "_git", side_effect=interrupted):
             with self.assertRaisesRegex(OSError, "fixture interruption"):
                 self.retire()
         self.assertEqual(self.retire()["status"], "retired")
@@ -850,7 +853,8 @@ class RetirementContract(unittest.TestCase):
                 raise OSError("fixture interruption before Git metadata update")
             return native(*arguments)
 
-        with patch.object(retirement, "_git", side_effect=interrupted):
+        with patch.object(retirement, "_trash_private", return_value=False), \
+                patch.object(retirement, "_git", side_effect=interrupted):
             with self.assertRaisesRegex(OSError, "fixture interruption"):
                 self.retire()
         self.target.mkdir()
@@ -901,7 +905,8 @@ class RetirementContract(unittest.TestCase):
                 raise OSError("fixture interruption during removal")
             return native(*arguments)
 
-        with patch.object(retirement, "_git", side_effect=interrupted):
+        with patch.object(retirement, "_trash_private", return_value=False), \
+                patch.object(retirement, "_git", side_effect=interrupted):
             with self.assertRaisesRegex(OSError, "fixture interruption"):
                 self.retire()
 
@@ -1846,3 +1851,62 @@ class RetirementContract(unittest.TestCase):
                         if time.monotonic() >= deadline:
                             self.fail("owned child did not release its lock")
                         time.sleep(.02)
+
+    def test_retirement_trashes_private_tree_in_constant_time_and_reaper_deletes(self):
+        from worker_lifecycle.reclaim.trash import reap, trash_root
+
+        self.create()
+        result = self.retire()
+        self.assertEqual(result["status"], "retired")
+        self.assertFalse(self.target.exists())
+        self.assertEqual(list(self.root.glob(".lifecycle-retire-*")), [])
+        self.assertNotIn(
+            f"worktree {self.target}\n", self.git("worktree", "list", "--porcelain"),
+        )
+        entries = list(trash_root(self.root).iterdir())
+        self.assertEqual(len(entries), 1)
+        self.assertTrue(entries[0].name.startswith(f"{self.target.name}."))
+        self.assertEqual((entries[0] / "work.txt").read_text(), "unfinished result")
+        summary = reap(self.root)
+        self.assertEqual((summary["reaped"], summary["failed"], summary["remaining"]),
+                         (1, 0, 0))
+        self.assertEqual(list(trash_root(self.root).iterdir()), [])
+
+    def test_locked_private_tree_refuses_trash_and_fails_closed(self):
+        from worker_lifecycle.reclaim.trash import trash_root
+
+        self.create()
+        record = retirement._record
+
+        def lock_at_removing(store, generation, phase, data):
+            record(store, generation, phase, data)
+            if phase == "removing":
+                plan = retirement._event(store, retirement._event_id(generation, "planned"))
+                (Path(plan["git_directory"]) / "locked").write_text("operator lock\n")
+
+        with patch.object(retirement, "_record", side_effect=lock_at_removing):
+            with self.assertRaises(subprocess.CalledProcessError) as caught:
+                self.retire()
+        self.assertEqual(refusal_code(caught.exception, "cleanup-worktree"), "worktree-locked")
+        self.assertFalse(trash_root(self.root).exists())
+
+    def test_supported_git_metadata_reuses_directory_fds_and_rejects_symlinks(self):
+        scripts = Path(__file__).resolve().parents[2] / "scripts"
+        if str(scripts) not in sys.path:
+            sys.path.insert(0, str(scripts))
+        from worktree_archive_filesystem import supported_git_metadata
+
+        tree = self.root / "meta-tree"
+        (tree / "a/b").mkdir(parents=True)
+        (tree / "a/b/one.txt").write_text("1")
+        (tree / "a/b/two.txt").write_text("2")
+        (tree / "a/link.txt").symlink_to("b/one.txt")
+        supported_git_metadata(
+            tree,
+            [b"a/b/one.txt", b"a/b/two.txt", b"a/link.txt",
+             b"missing/dir/skip1.txt", b"missing/dir/skip2.txt"],
+        )
+        # Symlinked ancestor directory must still fail closed.
+        (tree / "symdir").symlink_to("a")
+        with self.assertRaises(OSError):
+            supported_git_metadata(tree, [b"symdir/b/one.txt"])
