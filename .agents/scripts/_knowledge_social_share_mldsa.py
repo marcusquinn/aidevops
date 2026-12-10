@@ -10,7 +10,7 @@ from typing import Any, Callable
 
 from cryptography.exceptions import InvalidSignature
 
-from _knowledge_social_share_pq import KEM_ALGORITHM, parse_identity_kem
+from _knowledge_social_share_pq import KEM_ALGORITHM, load_seed_keypair, parse_identity_kem
 
 try:
     from cryptography.hazmat.primitives.asymmetric.mldsa import (
@@ -46,28 +46,19 @@ def load_device_pq_signing(
     decode_b64: Callable[[str, str, int | None], bytes],
     error_cls: type[Exception],
 ) -> tuple[str | None, bytes | None, Any | None]:
-    seed_raw = key.get("pq_signing_private_seed")
-    pub_raw = key.get("pq_signing_public_key")
-    if seed_raw is None and pub_raw is None:
-        return None, None, None
-    if not isinstance(seed_raw, str) or not isinstance(pub_raw, str):
-        raise error_cls(
-            "SOCIAL_SHARE_IDENTITY_INVALID",
-            "Vault message ML-DSA-65 key fields are incomplete",
-            3,
-        )
-    require_mldsa_runtime(error_cls)
-    pq_private = MLDSA65PrivateKey.from_seed_bytes(
-        decode_b64(seed_raw, "ML-DSA-65 private seed", MLDSA65_SEED_BYTES)
+    return load_seed_keypair(
+        key,
+        (
+            "pq_signing_private_seed",
+            "pq_signing_public_key",
+            SIG_ALGORITHM_PQ,
+            "ML-DSA-65",
+            MLDSA65_SEED_BYTES,
+            MLDSA65PrivateKey,
+            require_mldsa_runtime,
+        ),
+        (encode_b64, decode_b64, error_cls),
     )
-    pq_public = pq_private.public_key().public_bytes_raw()
-    if encode_b64(pq_public) != pub_raw:
-        raise error_cls(
-            "SOCIAL_SHARE_IDENTITY_INVALID",
-            "Vault message ML-DSA-65 key pair mismatch",
-            3,
-        )
-    return SIG_ALGORITHM_PQ, pq_public, pq_private
 
 
 def append_identity_pq_fields(
@@ -181,12 +172,12 @@ def verify_identity_envelope_pq(
     sig_alg = envelope.get("signature_algorithm")
     if sig_alg is not None and sig_alg != SIG_ALGORITHM_PQ:
         raise error_cls("SOCIAL_SHARE_UNSUPPORTED_ALGORITHM", "unsupported identity signature algorithm", 3)
-    must_verify = (
-        identity.pq_signing_public_key is not None
-        or "pq_signature" in envelope
-        or sig_alg is not None
-        or os.environ.get("AIDEVOPS_REQUIRE_PQ_SIGNATURES") == "1"
-    )
+    must_verify = any((
+        identity.pq_signing_public_key is not None,
+        "pq_signature" in envelope,
+        sig_alg is not None,
+        os.environ.get("AIDEVOPS_REQUIRE_PQ_SIGNATURES") == "1",
+    ))
     if not must_verify:
         return
     if identity.pq_signing_public_key is None or sig_alg != SIG_ALGORITHM_PQ:
@@ -236,13 +227,13 @@ def verify_record_envelope_pq(
     sig_alg = record.get("signature_algorithm")
     if sig_alg is not None and sig_alg != SIG_ALGORITHM_PQ:
         raise error_cls("SOCIAL_SHARE_UNSUPPORTED_ALGORITHM", "unsupported sharing signature algorithm", 3)
-    must_verify = (
-        sender.pq_signing_public_key is not None
-        or "pq_signature" in envelope
-        or "signature_algorithm" in record
-        or "sender_pq_signing_public_key" in record
-        or os.environ.get("AIDEVOPS_REQUIRE_PQ_SIGNATURES") == "1"
-    )
+    must_verify = any((
+        sender.pq_signing_public_key is not None,
+        "pq_signature" in envelope,
+        "signature_algorithm" in record,
+        "sender_pq_signing_public_key" in record,
+        os.environ.get("AIDEVOPS_REQUIRE_PQ_SIGNATURES") == "1",
+    ))
     if not must_verify:
         return
     if (

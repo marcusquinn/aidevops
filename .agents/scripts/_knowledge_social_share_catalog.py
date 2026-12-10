@@ -165,6 +165,27 @@ def _upsert_principal(connection: sqlite3.Connection, principal_id: str) -> None
         raise ShareError("SOCIAL_SHARE_ACCESS_DENIED", "sharing principal is inactive", 5)
 
 
+def _reconcile_device_pq_key(
+    connection: sqlite3.Connection,
+    row: sqlite3.Row,
+    device_id: str,
+    spec: tuple[str, str, str, str | None, str | None],
+) -> None:
+    alg_col, pub_col, label, alg_val, pub_val = spec
+    if row[pub_col] is not None:
+        if pub_val != row[pub_col] or alg_val != row[alg_col]:
+            raise ShareError(
+                "SOCIAL_SHARE_CONFLICT",
+                f"sharing device {label} key conflicts with pinned catalog entry",
+                4,
+            )
+    elif pub_val is not None:
+        connection.execute(
+            f"UPDATE principal_devices SET {alg_col}=?,{pub_col}=? WHERE device_id=?",  # nosec B608 -- fixed internal schema column names
+            (alg_val, pub_val, device_id),
+        )
+
+
 def _upsert_device(connection: sqlite3.Connection, identity: PublicIdentity) -> None:
     kem_algorithm = identity.kem_algorithm if identity.kem_public_key is not None else None
     kem_public = b64e(identity.kem_public_key) if identity.kem_public_key is not None else None
@@ -191,30 +212,11 @@ def _upsert_device(connection: sqlite3.Connection, identity: PublicIdentity) -> 
             raise ShareError("SOCIAL_SHARE_CONFLICT", "sharing device identity conflicts with catalog", 4)
         if str(row["status"]) != "active":
             raise ShareError("SOCIAL_SHARE_ACCESS_DENIED", "sharing device identity is revoked", 5)
-        if row["kem_public_key"] is not None:
-            if kem_public != row["kem_public_key"] or kem_algorithm != row["kem_algorithm"]:
-                raise ShareError(
-                    "SOCIAL_SHARE_CONFLICT",
-                    "sharing device ML-KEM key conflicts with pinned catalog entry",
-                    4,
-                )
-        elif kem_public is not None:
-            connection.execute(
-                "UPDATE principal_devices SET kem_algorithm=?,kem_public_key=? WHERE device_id=?",
-                (kem_algorithm, kem_public, identity.device_id),
-            )
-        if row["pq_signing_public_key"] is not None:
-            if pq_sig_pub != row["pq_signing_public_key"] or pq_sig_alg != row["pq_signature_algorithm"]:
-                raise ShareError(
-                    "SOCIAL_SHARE_CONFLICT",
-                    "sharing device ML-DSA-65 key conflicts with pinned catalog entry",
-                    4,
-                )
-        elif pq_sig_pub is not None:
-            connection.execute(
-                "UPDATE principal_devices SET pq_signature_algorithm=?,pq_signing_public_key=? WHERE device_id=?",
-                (pq_sig_alg, pq_sig_pub, identity.device_id),
-            )
+        for spec in (
+            ("kem_algorithm", "kem_public_key", "ML-KEM", kem_algorithm, kem_public),
+            ("pq_signature_algorithm", "pq_signing_public_key", "ML-DSA-65", pq_sig_alg, pq_sig_pub),
+        ):
+            _reconcile_device_pq_key(connection, row, identity.device_id, spec)
         return
     connection.execute(
         "INSERT INTO principal_devices(device_id,principal_id,signing_public_key,"
