@@ -1047,10 +1047,20 @@ _dedup_layer7_claim_lock() {
 		_ds_record "$issue_number" "$repo_slug" "claim_consensus" "$_claim_started_ns"
 		echo "$claim_output" >>"$LOGFILE"
 		if [[ "$claim_exit" -eq 1 ]]; then
-			# GH#41242: a local interactive-ownership block is not a lost race.
-			if [[ "$claim_output" == *"CLAIM_BLOCKED: live_interactive_owner"* ]]; then
-				_DEDUP_LAYER7_BLOCK_REASON="live_interactive_owner"
-				echo "[pulse-wrapper] Dedup: claim blocked for #${issue_number} in ${repo_slug} — live_interactive_owner (local interactive claim stamp owns the issue)" >>"$LOGFILE"
+			# GH#41242 / GH#41326: resolve the claim-block reason token through
+			# ownership-resolver.sh (falling back to substring match if absent).
+			local block_reason=""
+			local or_path="${SCRIPT_DIR:-${BASH_SOURCE[0]%/*}}/ownership-resolver.sh"
+			if ! declare -F ownership_extract_claim_block_reason >/dev/null 2>&1 && [[ -r "$or_path" ]]; then
+				# shellcheck source=ownership-resolver.sh
+				source "$or_path" || true
+			fi
+			if declare -F ownership_extract_claim_block_reason >/dev/null 2>&1; then
+				block_reason=$(ownership_extract_claim_block_reason "$claim_output" 2>/dev/null || true)
+			fi
+			if [[ "$block_reason" == "live_interactive_owner" || "$block_reason" == "live_remote_owner" || "$claim_output" == *"CLAIM_BLOCKED: live_interactive_owner"* ]]; then
+				_DEDUP_LAYER7_BLOCK_REASON="${block_reason:-live_interactive_owner}"
+				echo "[pulse-wrapper] Dedup: claim blocked for #${issue_number} in ${repo_slug} — ${_DEDUP_LAYER7_BLOCK_REASON} (interactive ownership record owns the issue)" >>"$LOGFILE"
 				return 0
 			fi
 			echo "[pulse-wrapper] Dedup: claim lost for #${issue_number} in ${repo_slug} — another runner claimed first (GH#11086)" >>"$LOGFILE"
