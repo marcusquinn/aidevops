@@ -300,7 +300,7 @@ prepare_transport() {
 		# never hosts handed-off work. Choose the legacy backend before creation
 		# so its creator can retire it on exit: an owner-cgroup record could only
 		# be sealed after this process exits, leaking one tree per run (GH#35490).
-		AIDEVOPS_WORKTREE_MANAGER=legacy-guards \
+		AIDEVOPS_LIFECYCLE_DISABLED=1 AIDEVOPS_WORKTREE_MANAGER=legacy-guards \
 			worktree_create_registered "$REPO_PATH" "$path" HEAD --detach --no-checkout
 	) >/dev/null || return 1
 	TRANSPORT="$path"
