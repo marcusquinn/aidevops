@@ -171,7 +171,10 @@ _rh_init_state() {
 	self_login=$(_rh_self_login)
 	local now
 	now=$(_rh_now)
-	cat >"$RUNNER_HEALTH_STATE_FILE" <<EOF
+	# Create atomically and never clobber a concurrently created state file:
+	# write a private tmp, then hard-link it into place (fails if present).
+	local init_tmp="${RUNNER_HEALTH_STATE_FILE}.init.$$"
+	cat >"$init_tmp" <<EOF
 {
   "version": 1,
   "self_login": "${self_login}",
@@ -187,6 +190,12 @@ _rh_init_state() {
   }
 }
 EOF
+	ln "$init_tmp" "$RUNNER_HEALTH_STATE_FILE" 2>/dev/null || true
+	rm -f "$init_tmp"
+	# Success is only valid once the state file exists. A failed link with no
+	# concurrent winner leaves the file absent; report failure so callers do
+	# not silently succeed without recording anything (GH#42520 review).
+	[[ -f "$RUNNER_HEALTH_STATE_FILE" ]] || return 1
 	return 0
 }
 
@@ -285,6 +294,139 @@ _rh_auto_resume() {
 }
 
 #######################################
+# Modification time as epoch seconds. Uses the shared portable-stat helper
+# when available, otherwise falls back to BSD/GNU stat. Returns 0 on failure
+# so callers can treat an unknown age conservatively.
+# Args: $1 = path
+#######################################
+_rh_file_mtime_epoch() {
+	local target="$1"
+	local epoch=""
+	if declare -F _file_mtime_epoch >/dev/null 2>&1; then
+		epoch=$(_file_mtime_epoch "$target" 2>/dev/null || true)
+	else
+		case "$(uname)" in
+		Darwin* | FreeBSD* | OpenBSD* | NetBSD*)
+			epoch=$(stat -f '%m' "$target" 2>/dev/null || true)
+			;;
+		*)
+			epoch=$(stat -c '%Y' "$target" 2>/dev/null || true)
+			;;
+		esac
+	fi
+	[[ "$epoch" =~ ^[0-9]+$ ]] || epoch=0
+	printf '%s\n' "$epoch"
+	return 0
+}
+
+#######################################
+# Reclaim a stale per-runner lock directory under a serialised reaper lock.
+#
+# Two races are handled and neither removes a live holder:
+#   1. Dead PID: the recorded holder has exited — reclaim under the reaper.
+#   2. Ownerless: a process died between mkdir and the PID write, leaving no
+#      pid file. Reclaim only after an age ceiling so a live holder that is
+#      still publishing its PID is never removed.
+# Serialising reapers plus a post-lock re-check means a waiter cannot delete a
+# replacement lock that another contender created after an earlier reaper's
+# removal: the replacement is fresh or carries its owner's live PID and fails
+# the re-check (GH#42520 review; mirrors pulse-fast-fail _ff_reap_orphan_lock).
+# Args: $1 = lock dir
+# Returns: 0 if a stale lock was removed (caller retries mkdir), 1 otherwise
+#######################################
+_rh_reap_stale_lock() {
+	local lock_dir="$1"
+	local reap_dir="${lock_dir}.reap"
+	local orphan_age="${RUNNER_HEALTH_LOCK_ORPHAN_AGE_SECONDS:-5}"
+	local reap_stale="${RUNNER_HEALTH_LOCK_REAP_STALE_SECONDS:-30}"
+
+	# One reaper at a time. Reapers hold this for milliseconds; recover one
+	# left behind by a killed reaper after a conservative age ceiling.
+	if ! mkdir "$reap_dir" 2>/dev/null; then
+		local rmtime rnow rage=0
+		rmtime=$(_rh_file_mtime_epoch "$reap_dir")
+		rnow=$(date +%s)
+		rage=$((rnow - rmtime))
+		if [[ -d "$reap_dir" && "$rage" -ge "$reap_stale" ]]; then
+			rmdir "$reap_dir" 2>/dev/null || true
+		fi
+		return 1
+	fi
+
+	local removed=1
+	if [[ -d "$lock_dir" ]]; then
+		local holder="" mtime now age
+		holder=$(cat "$lock_dir/pid" 2>/dev/null || true)
+		mtime=$(_rh_file_mtime_epoch "$lock_dir")
+		now=$(date +%s)
+		age=$((now - mtime))
+		if [[ -n "$holder" ]] && [[ "$holder" =~ ^[0-9]+$ ]] && kill -0 "$holder" 2>/dev/null; then
+			: # Live holder — never reclaim.
+		elif [[ -n "$holder" ]] && [[ "$holder" =~ ^[0-9]+$ ]]; then
+			# Recorded holder is dead: reclaim immediately.
+			rm -f "$lock_dir/pid" 2>/dev/null || true
+			rmdir "$lock_dir" 2>/dev/null && removed=0
+		elif [[ "$age" -ge "$orphan_age" ]]; then
+			# Ownerless or unparseable PID, aged past the ceiling: reclaim.
+			rm -f "$lock_dir/pid" 2>/dev/null || true
+			rmdir "$lock_dir" 2>/dev/null && removed=0
+		fi
+	fi
+	rmdir "$reap_dir" 2>/dev/null || true
+	return "$removed"
+}
+
+#######################################
+# Per-runner state lock: portable mkdir lock with serialised stale-lock
+# recovery (no flock / exec FD locks). Reentrant within one process tree via a
+# depth counter, so callers can hold it across a read-modify-write transaction
+# while _rh_state_apply re-acquires it cheaply.
+#######################################
+_RH_LOCK_DEPTH=0
+_RH_LOCK_OWNER_PID=""
+
+_rh_lock_acquire() {
+	local lock_dir="${RUNNER_HEALTH_STATE_FILE}.lock.d"
+	if [[ "$_RH_LOCK_DEPTH" -gt 0 && "$_RH_LOCK_OWNER_PID" == "$$" ]]; then
+		_RH_LOCK_DEPTH=$((_RH_LOCK_DEPTH + 1))
+		return 0
+	fi
+	local max_tries="${RUNNER_HEALTH_LOCK_MAX_TRIES:-600}"
+	local tries=0
+	while ! mkdir "$lock_dir" 2>/dev/null; do
+		tries=$((tries + 1))
+		if [[ "$tries" -ge "$max_tries" ]]; then
+			return 1
+		fi
+		# Serialised stale-lock recovery (dead PID or ownerless dir). On a
+		# successful reclaim, retry mkdir immediately; mkdir arbitrates the
+		# winner and the loser re-checks a now-live replacement lock.
+		if _rh_reap_stale_lock "$lock_dir"; then
+			continue
+		fi
+		sleep 0.05 2>/dev/null || sleep 1
+	done
+	printf '%s\n' "$$" >"$lock_dir/pid" 2>/dev/null || true
+	_RH_LOCK_DEPTH=1
+	_RH_LOCK_OWNER_PID="$$"
+	return 0
+}
+
+_rh_lock_release() {
+	local lock_dir="${RUNNER_HEALTH_STATE_FILE}.lock.d"
+	[[ "$_RH_LOCK_OWNER_PID" == "$$" ]] || return 0
+	if [[ "$_RH_LOCK_DEPTH" -gt 1 ]]; then
+		_RH_LOCK_DEPTH=$((_RH_LOCK_DEPTH - 1))
+		return 0
+	fi
+	_RH_LOCK_DEPTH=0
+	_RH_LOCK_OWNER_PID=""
+	rm -f "$lock_dir/pid" 2>/dev/null || true
+	rmdir "$lock_dir" 2>/dev/null || true
+	return 0
+}
+
+#######################################
 # Atomic write: render JSON via jq pipeline, write to tmp, mv into place.
 # Args: $1 = jq filter (operates on existing state)
 #       remaining args = optional jq arguments (for example --arg name value)
@@ -293,14 +435,17 @@ _rh_state_apply() {
 	local jq_filter="$1"
 	shift
 	_rh_init_state || return 1
-	local tmp
+	_rh_lock_acquire || return 1
+	local tmp rc=1
 	tmp="${RUNNER_HEALTH_STATE_FILE}.tmp.$$"
 	if jq ${@+"$@"} "$jq_filter" <"$RUNNER_HEALTH_STATE_FILE" >"$tmp" 2>/dev/null; then
 		mv "$tmp" "$RUNNER_HEALTH_STATE_FILE"
-		return 0
+		rc=0
+	else
+		rm -f "$tmp"
 	fi
-	rm -f "$tmp"
-	return 1
+	_rh_lock_release
+	return "$rc"
 }
 
 #######################################
@@ -435,6 +580,11 @@ cmd_record_outcome() {
 		audit_only=1
 	fi
 
+	# Serialize the whole read-modify-write transaction (window expiry,
+	# counter update, ledger append, trip decision) per runner. The breaker
+	# trip itself (slow `aidevops update`) runs after the lock is released.
+	_rh_lock_acquire || return 1
+
 	# Window expiry: if the rolling window has elapsed without tripping,
 	# zero out the counter and re-anchor the window. Done BEFORE applying
 	# the new outcome so a stale window doesn't carry an old counter.
@@ -484,9 +634,14 @@ cmd_record_outcome() {
 	current_state=$(_rh_get_field '.circuit_breaker.state')
 	[[ -z "$current_state" ]] && current_state="closed"
 
+	local should_trip=0
 	if [[ "$is_zero" -eq 1 && "$audit_only" -eq 0 ]] &&
 		[[ "$current_state" == "closed" ]] &&
 		[[ "$new_counter" -ge "$signal_threshold" ]]; then
+		should_trip=1
+	fi
+	_rh_lock_release
+	if [[ "$should_trip" -eq 1 ]]; then
 		_rh_trip_breaker "$issue" "signal=${signal} consecutive_zero_attempts=${new_counter}"
 	fi
 	return 0
