@@ -408,8 +408,39 @@ with tempfile.TemporaryDirectory(prefix='aidevops-wp-fleet-', dir=base) as tempo
           not (root / 'dump').exists())
     safe_request = dict(captured[0], site=dict(good, backup_dir=str(temp / 'private-core-backups')))
     prefix = core['REMOTE'].split("\ncurrent = wp('core', 'version')", 1)[0]
+    remote_ns = {}
     with mock.patch.object(sys, 'argv', ['remote', json.dumps(safe_request)]):
-        exec(compile(prefix, '<core-remote-preflight>', 'exec'), {})
+        exec(compile(prefix, '<core-remote-preflight>', 'exec'), remote_ns)
     check('core permits separate private backup path', not Path(safe_request['site']['backup_dir']).exists())
+    # Verify package checksum verification logic (SHA-256 preferred when published, SHA-1 enforced, untrusted host rejected).
+    import hashlib
+    import urllib.error
+    sample_zip = b'PK\x03\x04wordpress-release-fixture'
+    sample_sha256 = hashlib.sha256(sample_zip).hexdigest().encode()
+    sample_sha1 = hashlib.sha1(sample_zip).hexdigest().encode()
+    pkg_url = 'https://downloads.wordpress.org/release/wordpress-6.8.2.zip'
+    remote_ns['verify_package_checksums'](
+        pkg_url, sample_zip,
+        lambda u: sample_sha256 if u.endswith('.sha256') else sample_sha1,
+    )
+    check('core package verifies matching sha256 and sha1 sidecars', True)
+    def fetch_404_sha256(url):
+        if url.endswith('.sha256'):
+            raise urllib.error.HTTPError(url, 404, 'Not Found', {}, None)
+        return sample_sha1
+    remote_ns['verify_package_checksums'](pkg_url, sample_zip, fetch_404_sha256)
+    check('core package falls back to sha1 when upstream sha256 returns 404', True)
+    for label, url, fn, expected_err in (
+        ('rejects sha256 mismatch', pkg_url, lambda u: (b'0' * 64) if u.endswith('.sha256') else sample_sha1, 'SHA256 mismatch'),
+        ('rejects sha1 mismatch', pkg_url, lambda u: sample_sha256 if u.endswith('.sha256') else (b'0' * 40), 'SHA1 mismatch'),
+        ('rejects non-https package url', 'http://downloads.wordpress.org/release/wordpress-6.8.2.zip', fetch_404_sha256, 'Untrusted'),
+        ('rejects untrusted package host', 'https://evil.invalid/release/wordpress-6.8.2.zip', fetch_404_sha256, 'Untrusted'),
+    ):
+        try:
+            remote_ns['verify_package_checksums'](url, sample_zip, fn)
+        except RuntimeError as error:
+            check('core package ' + label, expected_err in str(error))
+        else:
+            raise AssertionError(label)
 print('Tests: %d passed' % count)
 PY

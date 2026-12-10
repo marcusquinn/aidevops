@@ -82,3 +82,9 @@ Pinning `KexAlgorithms` replaces the client defaults. OpenSSH 10.0+ already pref
 - VPNs or bastion hosts for production; IP whitelisting; TLS 1.2+ for all API communications
 - Separate tokens per project/environment
 - Monitor API rate limits; alert on unusual activity; log all API calls in production
+
+## Key Permissions, Rotation & Backup Protection
+
+- Keep private key material owner-only (`0700` directories, `0600` files): `~/.ssh/id_*`, `~/.config/sops/age/keys.txt`, `~/.config/aidevops/vault/message-device.json`, `~/.config/aidevops/credentials.sh`, and `~/.localhost-setup/certs/*.key`. Verify with `aidevops security status`.
+- Keep backups in dedicated owner-only (`0700`) paths outside web roots and public repositories.
+- On device loss or credential compromise: revoke the compromised token/device immediately, rotate affected credentials and collection keys, and treat previously copied ciphertext archives as exposed (re-encrypting current files does not retroactively protect already-copied ciphertext).

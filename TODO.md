@@ -1430,7 +1430,7 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19489 PQC audit Phase 1: read-only deployment cryptographic inventory and threat model (held, planning only) #hold-for-review #no-auto-dispatch #security-review ref:GH#41227 verified:2026-12-03 completed:2026-12-03
 
-- [ ] t19490 PQC audit Phase 2: strengthen present-day security (held, planning only) #hold-for-review #no-auto-dispatch #security-review ref:GH#41228
+- [x] t19490 PQC audit Phase 2: strengthen present-day security #no-auto-dispatch #security-review ref:GH#41228 verified:2026-12-10 completed:2026-12-10
 
 - [x] t19540 PQC Phase 2 batch 1: keyed-hash credential comparison and PQ-hybrid SSH KEX guidance #auto-dispatch #enhancement #interactive tier:standard ~25m ref:GH#41505 logged:2026-12-05 -> [todo/tasks/t19540-brief.md] pr:#41507 completed:2026-12-05
 

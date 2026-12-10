@@ -79,24 +79,40 @@ detect_webapp_type() {
     return 0
 }
 
+# Detect supported TLS 1.3 ECDH/PQ-hybrid groups for nginx ssl_ecdh_curve
+detect_tls_ecdh_curves() {
+    local tls_groups=""
+    if command -v openssl >/dev/null 2>&1; then
+        tls_groups=$(openssl list -tls-groups 2>/dev/null || true)
+        if grep -qw "X25519MLKEM768" <<<"$tls_groups"; then
+            echo "X25519MLKEM768:X25519:prime256v1"
+            return 0
+        fi
+    fi
+    echo "X25519:prime256v1"
+    return 0
+}
+
 # Generate SSL certificate
 generate_ssl_cert() {
     local domain="$1"
     
     print_info "Generating SSL certificate for $domain..."
     mkdir -p "$CERT_DIR"
+    chmod 700 "$CERT_DIR"
     
     if [[ -f "$CERT_DIR/$domain.crt" ]]; then
         print_warning "SSL certificate already exists for $domain"
         return 0
     fi
     
-    openssl req -x509 -newkey rsa:2048 \
+    openssl req -x509 -newkey rsa:3072 \
         -keyout "$CERT_DIR/$domain.key" \
         -out "$CERT_DIR/$domain.crt" \
         -days 365 -nodes \
         -subj "/C=US/ST=Local/L=Local/O=Local Development/CN=$domain" \
         2>/dev/null
+    chmod 600 "$CERT_DIR/$domain.key"
     
     print_success "SSL certificate generated for $domain"
     return 0
@@ -117,6 +133,9 @@ create_localwp_nginx_config() {
         cp "$nginx_conf" "$nginx_conf.backup.$(date +%s)"
     fi
     
+    local ecdh_curves
+    ecdh_curves=$(detect_tls_ecdh_curves)
+    
     # Create nginx configuration based on webapp type
     # NOSONAR - HTTP used for localhost proxy_pass is safe (internal traffic only)
     cat > "$nginx_conf" << EOF
@@ -134,11 +153,13 @@ server {
     http2 on;
     server_name $domain;
     
-    # SSL Configuration
+    # SSL Configuration (TLS 1.3 prefers hybrid X25519MLKEM768 when OpenSSL 3.5+ supports it)
     ssl_certificate "$CERT_DIR/$domain.crt";
     ssl_certificate_key "$CERT_DIR/$domain.key";
     ssl_protocols TLSv1.2 TLSv1.3;
-    ssl_ciphers ECDHE-RSA-AES128-GCM-SHA256:ECDHE-RSA-AES256-GCM-SHA384;
+    ssl_ecdh_curve $ecdh_curves;
+    ssl_ciphers ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256;
+    ssl_conf_command Ciphersuites TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256;
     ssl_prefer_server_ciphers off;
     
     # Proxy to local development server

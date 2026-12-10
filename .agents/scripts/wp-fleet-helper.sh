@@ -63,10 +63,35 @@ def version(value):
     return parts + (0,) * (3 - len(parts))
 
 def get(url):
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme != 'https':
+        raise RuntimeError('HTTPS download URL required')
     with urllib.request.urlopen(url, timeout=60) as response:
-        if urllib.parse.urlsplit(response.url).hostname != urllib.parse.urlsplit(url).hostname:
-            raise RuntimeError('Cross-host download redirect refused')
+        final = urllib.parse.urlsplit(response.url)
+        if final.scheme != 'https' or final.hostname != parsed.hostname:
+            raise RuntimeError('Cross-host or non-HTTPS download redirect refused')
         return response.read()
+
+def verify_package_checksums(package_url, data, fetch_fn):
+    parsed = urllib.parse.urlsplit(package_url)
+    if parsed.scheme != 'https' or parsed.hostname != 'downloads.wordpress.org' or not parsed.path.startswith('/release/'):
+        raise RuntimeError('Untrusted WordPress package URL refused')
+    # Prefer upstream SHA-256 sidecar whenever WordPress.org publishes one;
+    # currently downloads.wordpress.org returns HTTP 404 for .sha256 and serves
+    # .sha1 only, followed by wp core verify-checksums against api.wordpress.org.
+    try:
+        sha256_raw = fetch_fn(package_url + '.sha256')
+    except urllib.error.HTTPError as error:
+        if error.code != 404:
+            raise
+        sha256_raw = None
+    if sha256_raw is not None:
+        expected_256 = sha256_raw.decode().strip().split()[0].lower()
+        if not re.fullmatch(r'[0-9a-f]{64}', expected_256) or hashlib.sha256(data).hexdigest() != expected_256:
+            raise RuntimeError('Package SHA256 mismatch')
+    expected_1 = fetch_fn(package_url + '.sha1').decode().strip().split()[0].lower()
+    if not re.fullmatch(r'[0-9a-f]{40}', expected_1) or hashlib.sha1(data).hexdigest() != expected_1:
+        raise RuntimeError('Package SHA1 mismatch')
 
 def probe(url):
     if urllib.parse.urlsplit(url).scheme not in ('http', 'https'):
@@ -141,10 +166,16 @@ else:
             stage = 'package'
             package = ('https://downloads.wordpress.org/release/' +
                        (locale + '/' if locale != 'en_US' else '') + 'wordpress-' + target + '.zip')
+            # Cross-check target package URL against the official api.wordpress.org offer
+            # before downloading, so expected release metadata is never invented locally.
+            offer_query = urllib.parse.urlencode({'version': current, 'locale': locale})
+            api_offers = json.loads(get('https://api.wordpress.org/core/version-check/1.7/?' + offer_query)).get('offers', [])
+            matching_urls = [o.get('download') for o in api_offers
+                             if o.get('version') == target and isinstance(o.get('download'), str)]
+            if matching_urls and package not in matching_urls:
+                raise RuntimeError('Package URL does not match official WordPress API offer')
             data = get(package)
-            expected = get(package + '.sha1').decode().strip().split()[0].lower()
-            if not re.fullmatch(r'[0-9a-f]{40}', expected) or hashlib.sha1(data).hexdigest() != expected:
-                raise RuntimeError('Package SHA1 mismatch')
+            verify_package_checksums(package, data, get)
             with tempfile.TemporaryDirectory(prefix='core-minor-', dir=storage) as temporary:
                 work = Path(temporary)
                 archive = work / 'core.zip'
