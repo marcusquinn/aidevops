@@ -958,6 +958,7 @@ reclaim_branch_cleanup_transport() {
 	local repo_context="$1"
 	local wt_path="$2"
 	local caller="$3"
+	local explicit_mode="${4:-}"
 	local name="${wt_path##*/}"
 	local creator_pid="" wt_path_real="" real_git="" common_dir="" repo_common_dir="" git_state=""
 
@@ -971,10 +972,11 @@ reclaim_branch_cleanup_transport() {
 	fi
 	real_git=$(_worktree_cleanup_real_git) || return 1
 	# GH#42509: an enrolled transport holds an open lifecycle generation; Bash
-	# removal would create an unattributed registry absence.
+	# removal would create an unattributed registry absence. Explicit
+	# interactive cleanup is attributable, so it may still reclaim it.
 	local transport_gitdir=""
 	transport_gitdir=$("$real_git" -C "$wt_path_real" rev-parse --absolute-git-dir 2>/dev/null) || transport_gitdir=""
-	if [[ -n "$transport_gitdir" && -e "${transport_gitdir}/aidevops-generation.json" ]]; then
+	if [[ "$explicit_mode" != "explicit" && -n "$transport_gitdir" && -e "${transport_gitdir}/aidevops-generation.json" ]]; then
 		log_worktree_removal_event "$_WTAR_SKIPPED" "$caller" "$wt_path" "registry-managed" "$_WTAR_MODE_SKIPPED"
 		return 1
 	fi
@@ -1004,12 +1006,14 @@ reclaim_branch_cleanup_transport() {
 
 # Reclaim retained branch-cleanup transports of one repository. Local and
 # API-free, so it runs before any GitHub-dependent cleanup can time out.
-# Args: $1=repository context, $2=audit caller, $3=optional max removals
+# Args: $1=repository context, $2=audit caller, $3=optional max removals,
+# $4=optional "explicit" (interactive cleanup may reclaim enrolled transports)
 # Prints the number of reclaimed transports; always returns 0.
 reclaim_branch_cleanup_transports() {
 	local repo_context="$1"
 	local caller="$2"
 	local limit="${3:-${AIDEVOPS_TRANSPORT_RECLAIM_MAX:-250}}"
+	local explicit_mode="${4:-}"
 	local real_git="" field="" wt_path="" detached=0 first=1 candidates="" candidate=""
 	local reclaimed=0
 
@@ -1037,7 +1041,7 @@ reclaim_branch_cleanup_transports() {
 	# Each removal rechecks Git lock state.
 	while IFS= read -r candidate; do
 		[[ -n "$candidate" && "$reclaimed" -lt "$limit" ]] || continue
-		if reclaim_branch_cleanup_transport "$repo_context" "$candidate" "$caller"; then
+		if reclaim_branch_cleanup_transport "$repo_context" "$candidate" "$caller" "$explicit_mode"; then
 			reclaimed=$((reclaimed + 1))
 		fi
 	done <<<"$candidates"
