@@ -879,6 +879,21 @@ _hrff_log_prelaunch_abort() {
 }
 
 #######################################
+# Prints the worker-lifecycle state directory; fails when unavailable.
+# Args: $1=module directory
+#######################################
+_hrff_prelaunch_state_dir() {
+	local module_dir="$1"
+	local state_dir=""
+	# shellcheck source=./worker-lifecycle-state.sh
+	source "${module_dir}/worker-lifecycle-state.sh" 2>/dev/null || return 1
+	state_dir=$(worker_lifecycle_state_dir 2>/dev/null) || return 1
+	[[ -n "$state_dir" && -d "$state_dir" ]] || return 1
+	printf '%s\n' "$state_dir"
+	return 0
+}
+
+#######################################
 # GH#42465: an attempt that never launched releases its own dispatched tree's
 # generation while it is still never-bound (no binding, run or creation
 # receipt, unchanged path, clean and pushed), journaling the abort cause, so
@@ -898,16 +913,13 @@ _hrff_release_prelaunch_generation() {
 	local module_dir="${BASH_SOURCE[0]%/*}"
 	local entry="${module_dir}/../worker-lifecycle/worker-registry.py"
 	local state_dir="" python="" timeout_bin="" result="" status="" reason=""
-	[[ -n "$work_dir" && "$work_dir" == /* && -d "$work_dir" ]] || return 0
-	[[ "${AIDEVOPS_LIFECYCLE_DISABLED:-0}" != 1 && -f "$entry" ]] || return 0
+	python=$(type -P python3) || python=""
+	[[ -n "$python" && -n "$work_dir" && "$work_dir" == /* && -d "$work_dir" &&
+		"${AIDEVOPS_LIFECYCLE_DISABLED:-0}" != 1 && -f "$entry" ]] || return 0
 	[[ "$session" =~ ^[A-Za-z0-9._:-]+$ ]] || session="$unknown"
 	[[ "$cause" =~ ^[A-Za-z0-9._:-]{1,128}$ ]] || cause="$unknown"
 	[[ "$attempt" =~ ^[A-Za-z0-9._:-]{1,128}$ ]] || attempt="$unknown"
-	python=$(type -P python3) || return 0
-	# shellcheck source=./worker-lifecycle-state.sh
-	source "${module_dir}/worker-lifecycle-state.sh" 2>/dev/null || return 0
-	state_dir=$(worker_lifecycle_state_dir 2>/dev/null) || state_dir=""
-	[[ -n "$state_dir" && -d "$state_dir" ]] || return 0
+	state_dir=$(_hrff_prelaunch_state_dir "$module_dir") || return 0
 	local -a command=("$python" -E -s -B "$entry" --state-dir "$state_dir" release-prelaunch-abort
 		--path "$work_dir" --cause "$cause" --attempt-id "$attempt")
 	# Bounded: the registry waits out writer contention for at most ~30 s.

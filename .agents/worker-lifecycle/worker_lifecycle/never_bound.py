@@ -157,6 +157,19 @@ def _close_prelaunch(store: LifecycleRegistry, path: Path, generation: str,
     return None
 
 
+def _enrolled(store: LifecycleRegistry, path: Path) -> tuple[Path, str | None, str | None]:
+    """The resolved path and its enrolled generation, or the reason there is none."""
+    refusal = "worktree-absent"
+    try:
+        path = path.resolve(strict=True)
+        refusal = "not-enrolled"
+        return path, GenerationEnrollment(store).inspect(path), None
+    except FileNotFoundError:
+        return path, None, refusal
+    except ValueError as error:
+        return path, None, _code(error)
+
+
 def release_prelaunch_abort(store: LifecycleRegistry, path: Path, cause: str,
                             attempt: str) -> dict[str, object]:
     """Close the generation of a worker that aborted before launch (GH#42465).
@@ -177,27 +190,19 @@ def release_prelaunch_abort(store: LifecycleRegistry, path: Path, cause: str,
     if not path.is_absolute():
         raise ValueError("canonical-directory-required")
     result: dict[str, object] = {"cleanup_authorized": False}
-    try:
-        path = path.resolve(strict=True)
-    except FileNotFoundError:
-        return dict(result, status="retained", reason="worktree-absent")
-    try:
-        generation = GenerationEnrollment(store).inspect(path)
-    except FileNotFoundError:
-        return dict(result, status="retained", reason="not-enrolled")
-    except ValueError as error:
-        return dict(result, status="retained", reason=_code(error))
-    result["generation_id"] = generation
-    if unowned_authorized(store, generation):
-        return dict(result, status="already-released")
-    checks = (
-        lambda: OWNED if owned(store, generation) else None,
-        lambda: _admission_refusal(store, generation, grace=False),
-        lambda: _git_lock_refusal(path),
-        lambda: _close_prelaunch(store, path, generation,
-                                 {"cause": cause, "attempt_id": attempt}),
-    )
-    refusal = next((reason for reason in (check() for check in checks) if reason), None)
+    path, generation, refusal = _enrolled(store, path)
+    if generation is not None:
+        result["generation_id"] = generation
+        if unowned_authorized(store, generation):
+            return dict(result, status="already-released")
+        checks = (
+            lambda: OWNED if owned(store, generation) else None,
+            lambda: _admission_refusal(store, generation, grace=False),
+            lambda: _git_lock_refusal(path),
+            lambda: _close_prelaunch(store, path, generation,
+                                     {"cause": cause, "attempt_id": attempt}),
+        )
+        refusal = next((reason for reason in (check() for check in checks) if reason), None)
     if refusal is not None:
         return dict(result, status="retained", reason=refusal)
     return dict(result, status="released")
