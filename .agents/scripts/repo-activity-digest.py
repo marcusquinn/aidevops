@@ -3,12 +3,16 @@
 # SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
 """repo-activity-digest.py: read-only daily activity digest of one GitHub repository.
 
-Prints Markdown sized for one chat message: releases, work merged by people
-(origin:interactive) and by automation (grouped by conventional type), issue flow, who did
-what on origin:interactive issues (all of them, grouped per person with counts; --max-items
-caps the other lists), chat-filed
-issues (--marker-label) and search links for the window. Items labelled
-security/security-review are left out.
+Prints Markdown sized for one chat message: what people asked for, releases, merged work
+(grouped by conventional type and runner), issue flow, chat-filed issues (--marker-label)
+and search links for the window. Items labelled security/security-review are left out.
+
+Attribution rule: a person's activity is the origin:interactive issues they CREATED in the
+window, because they had to prompt for them. Chat-filed issues count for their requester
+(--requester-prefix label), not the bot account that filed them. Everything after creation
+(worker PRs, merges, closes, assignments, comments) is automation and is never credited to
+a person, whoever the runner account is. The people list shows every such issue, grouped
+per person with counts; --max-items caps the other lists.
 
   repo-activity-digest.py --repo owner/repo [--hours 24] [--marker-label nextcloud-talk]
                           [--requester-prefix talk:] [--title "Daily update"] [--max-items 8]
@@ -27,13 +31,13 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import quote_plus
 
 from _repo_activity_gather import EXCLUDE, GatherError, gather
-from _repo_activity_text import (bare_title, cap_message, capped, clean_title, counts_text, filtered, is_human,
-                                 is_unlabelled_human, kind_of, link)
+from _repo_activity_text import bare_title, cap_message, capped, clean_title, counts_text, filtered, kind_of, link
 
 REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 TYPE_NAMES = {"feat": "features", "fix": "fixes", "perf": "performance", "refactor": "refactors", "docs": "docs",
               "test": "tests", "ci": "CI", "chore": "chores", "build": "build", "style": "style"}
 HIGHLIGHT_TYPES = ("feat", "fix")
+CLOSED_TEXT = {"COMPLETED": "done", "NOT_PLANNED": "not planned", "DUPLICATE": "duplicate"}
 
 
 def parse_group(spec):
@@ -69,26 +73,11 @@ class Digest:
         """True when every merged PR in the window was fetched, so attribution is exact."""
         return len(self.data["merged"]) >= self.totals.get("merged", 0)
 
-    def people_prs(self):
-        """origin:interactive merges (own exact search) plus unlabelled human merges in the fetched sample."""
-        seen, rows = set(), []
-        for p in self.data["people"] + [p for p in self.data["merged"] if is_unlabelled_human(p)]:
-            if p["number"] not in seen:
-                seen.add(p["number"])
-                rows.append(p)
-        return sorted(rows, key=lambda p: p.get("mergedAt") or "", reverse=True)
-
-    def people_count(self):
-        extra = sum(1 for p in self.data["merged"] if is_unlabelled_human(p))
-        return self.totals.get("people", len(self.data["people"])) + extra
-
     def headline(self):
-        merged = self.totals.get("merged", len(self.data["merged"]))
-        people = self.people_count()
-        # Unfetched PRs can't be classified, so only a complete fetch calls the rest automated.
-        rest = "automated" if self.merged_complete() else "others"
-        parts = [f"**{merged}** PRs merged ({people} by people, {merged - people} {rest})",
-                 f"**{self.totals.get('opened', 0)}** issues opened", f"**{self.totals.get('closed', 0)}** closed"]
+        people = self.totals.get("interactive", len(self.data["interactive"]))
+        parts = [f"**{self.totals.get('opened', 0)}** issues opened ({people} asked for by people)",
+                 f"**{self.totals.get('closed', 0)}** closed",
+                 f"**{self.totals.get('merged', len(self.data['merged']))}** PRs merged"]
         if self.data["releases"]:
             parts.append(f"**{len(self.data['releases'])}** release(s)")
         return ", ".join(parts) + "."
@@ -97,12 +86,9 @@ class Digest:
         rows = [f"- [{r['name']}]({r['url']})" for r in self.data["releases"]]
         return capped(rows, self.args.max_items, f"https://github.com/{self.args.repo}/releases")
 
-    def people_merged(self):
-        rows = [f"- {link(p)} {clean_title(p['title'])} (@{p['author']})" for p in self.people_prs()]
-        return capped(rows, self.args.max_items, self.search_url(f"is:pr is:merged merged:>={self.since_iso} label:origin:interactive"))
-
     def automated(self):
-        auto = [p for p in self.data["merged"] if not is_human(p)]
+        """Every merged PR: implementation is automated, whoever's runner account authored it."""
+        auto = self.data["merged"]
         if not auto:
             return []
         rows = [f"- {counts_text(Counter(self.group_of(p) for p in auto))}",
@@ -111,73 +97,63 @@ class Digest:
         picks = [p for p in auto if kind_of(p["title"]) in HIGHLIGHT_TYPES and self.group_of(p) not in named]
         rows += [f"- {link(p)} {clean_title(p['title'])}" for p in picks[: self.args.max_items]]
         if not self.merged_complete():
-            rows.append(f"- (counts cover the latest {len(self.data['merged'])} merged PRs, {len(auto)} of them automated)")
+            rows.append(f"- (counts cover the latest {len(auto)} of {self.totals.get('merged', 0)} merged PRs)")
         rows.append(f"- [All merged PRs]({self.search_url(f'is:pr is:merged merged:>={self.since_iso}')})")
         return rows
 
-    @staticmethod
-    def closed_how(issue):
-        """(actor, text) for an issue closed in the window: the PR author, else whoever closed it."""
-        pr = issue["closedByPr"]
-        if pr:
-            return (pr.get("author") or {}).get("login", "ghost"), f"closed by PR [#{pr['number']}]({pr['url']})"
-        reason = " as not planned" if issue.get("stateReason") == "NOT_PLANNED" else ""
-        return issue["closedBy"] or "unknown", f"closed{reason}"
+    def requesters(self, issue):
+        """Chat requesters from --requester-prefix labels (e.g. talk:alice); [] for other issues."""
+        prefix = self.args.requester_prefix
+        return [x[len(prefix):] for x in issue["labels"] if prefix and x.startswith(prefix)]
+
+    def asked_by(self, issue):
+        """Who prompted for the issue: its chat requester(s), else the GitHub account that created it."""
+        who = self.requesters(issue)
+        return f"{', '.join(who)} (via chat)" if who else "@" + issue["author"]
 
     @staticmethod
-    def open_how(issue):
-        """(actor, text) for an issue still in progress: its first assignee, else unassigned."""
-        status = next((x[7:] for x in issue["labels"] if x.startswith("status:")), "open")
-        assignees = issue["assignees"]
-        if not assignees:
-            return None, status
-        others = f", with @{', @'.join(assignees[1:])}" if len(assignees) > 1 else ""
-        return assignees[0], status + others
-
-    def interactive_entry(self, issue):
-        """(actor, bullet): who acted on the issue in the window, and what happened."""
-        if issue["state"] == "CLOSED" and (issue.get("closedAt") or "") >= self.since_iso:
-            actor, how = self.closed_how(issue)
-        elif issue["createdAt"] >= self.since_iso:
-            actor, how = issue["author"], "opened"
-        else:
-            actor, how = self.open_how(issue)
-        return actor, f"- {link(issue)} {clean_title(issue['title'])}: {how}"
+    def state_of(issue):
+        """Current state only; who implemented or closed it is automation and is not shown."""
+        if issue["state"] == "CLOSED":
+            return CLOSED_TEXT.get(issue.get("stateReason") or "", "closed")
+        if "hold-for-review" in issue["labels"]:
+            return "awaiting review"
+        return next((x[7:] for x in issue["labels"] if x.startswith("status:")), "open")
 
     def interactive(self):
-        """Every fetched origin:interactive issue grouped by actor, busiest first; not capped by --max-items."""
+        """origin:interactive issues created in the window, grouped by who asked, busiest first; never capped."""
         groups = {}
-        for issue in self.data["interactive"]:
-            actor, row = self.interactive_entry(issue)
-            groups.setdefault(actor, []).append(row)
-        order = sorted(groups, key=lambda a: (a is None, -len(groups[a]), (a or "").lower()))
+        for issue in sorted(self.data["interactive"], key=lambda i: i["createdAt"]):
+            row = f"- {link(issue)} {clean_title(issue['title'])}: {self.state_of(issue)}"
+            groups.setdefault(self.asked_by(issue), []).append(row)
         rows = []
-        for actor in order:
+        for person in sorted(groups, key=lambda p: (-len(groups[p]), p.lower())):
             # Blank line first: a bold line straight after a bullet would continue that list item.
-            rows += ["", f"**{'@' + actor if actor else 'Unassigned'}** ({len(groups[actor])})", *groups[actor]]
+            rows += ["", f"**{person}** ({len(groups[person])})", *groups[person]]
         unfetched = self.totals.get("interactive", 0) - len(self.data["interactive"])
-        if unfetched > 0:
-            url = self.search_url(f"is:issue label:origin:interactive updated:>={self.since_iso}")
+        if unfetched > 0:  # only past the search fetch limit, never a display cap
+            url = self.search_url(f"is:issue label:origin:interactive created:>={self.since_iso}")
             rows += ["", f"… and {unfetched} more ([see all]({url}))"]
         return rows
 
     def marker_line(self, issue):
-        who = [x[len(self.args.requester_prefix):] for x in issue["labels"] if self.args.requester_prefix and x.startswith(self.args.requester_prefix)]
-        state = "closed" if issue["state"] == "CLOSED" else ("awaiting review" if "hold-for-review" in issue["labels"] else "accepted")
+        who = self.requesters(issue)
         asked = f" (asked by {', '.join(who)})" if who else ""
-        return f"- {link(issue)} {clean_title(issue['title'])}: {state}{asked}"
+        return f"- {link(issue)} {clean_title(issue['title'])}: {self.state_of(issue)}{asked}"
 
     def marker(self):
-        rows = [self.marker_line(i) for i in self.data["marker"]]
+        """Earlier chat requests updated in the window; ones created in it are already in the people list."""
+        listed = {i["number"] for i in self.data["interactive"]}
+        rows = [self.marker_line(i) for i in self.data["marker"] if i["number"] not in listed]
         return capped(rows, self.args.max_items, self.search_url(f'is:issue label:"{self.args.marker_label}"'))
 
     def render(self):
         title = self.args.title or f"{self.args.repo} daily update"
         out = [f"## {title}", f"Since {self.since.strftime('%a %d %b %H:%M UTC')}: {self.headline()}"]
-        sections = [("Releases", self.releases()), ("Merged by people", self.people_merged()),
-                    ("Automated work", self.automated()), ("People's issues: who did what", self.interactive())]
+        sections = [("People's issues: who asked for what", self.interactive()), ("Releases", self.releases()),
+                    ("Automated work (merged PRs)", self.automated())]
         if self.args.marker_label:
-            sections.append((f"Requests from chat ({self.args.marker_label})", self.marker()))
+            sections.append((f"Earlier chat requests updated ({self.args.marker_label})", self.marker()))
         for name, rows in sections:
             if rows:
                 out += ["", f"**{name}**", *rows]
