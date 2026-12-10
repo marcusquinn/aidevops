@@ -217,7 +217,10 @@ same filesystem). One transaction journals `worktree-retired` and releases the
 closed admission; `git --git-dir <common> worktree prune` follows, best-effort
 (`worktree_prune_pending` when it fails). A pass killed between the rename and
 that transaction finishes from the trash entry, bound by its inode, on the next
-run. A failed rename (`EXDEV` included) keeps the tree and refuses; nothing
+run. A `.retirement-pending-<entry>` sidecar published before the rename prevents
+reaping that recovery entry even after grace expiry. Only durable retirement
+completion removes the guard; a retired-plan replay also removes a leftover guard.
+A failed rename (`EXDEV` included) keeps the tree and refuses; nothing
 falls back to recursive deletion. Pre-GH#42504 plans with a private
 `.lifecycle-retire-*` container still resume through the native move/remove
 path. The shared `worker_lifecycle/trash.py` executor stamps each entry's mtime

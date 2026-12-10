@@ -43,8 +43,9 @@ from .retirement_containers import finish_retired
 from .retirement_locks import event_id as _event_id, lock_exclusive_named
 from .retirement_queue import retirement_turn
 from .retirement_trash import (
-    planned_target, release_admission as _release_admission, require_registered_source,
-    require_trash_entry, revert_if_locked, validate_owner_evidence as _validate_owner_evidence,
+    guard_retirement, planned_target, release_admission as _release_admission,
+    require_registered_source, require_trash_entry, revert_if_locked,
+    unguard_retirement, validate_owner_evidence as _validate_owner_evidence,
 )
 from .storage import LifecycleRegistry, StoreConflict
 from .trash import move_to_trash, trash_entry
@@ -308,9 +309,11 @@ def _finish_trash(
         if not os.path.lexists(path):
             raise StoreConflict("retirement-outcome-unverified")
         _validate_owner_evidence(store, plan["generation_id"])
+        guard_retirement(target)
         _rename_to_trash(store, path, plan, receipt, target)
     require_trash_entry(target, plan)
     _release_admission(store, plan)
+    unguard_retirement(target)
     return _prune(plan)
 
 
@@ -327,6 +330,8 @@ def _finish(
     if trash:
         result.update(removal_mode=TRASH_RENAME, trash_entry=plan["trash_target"])
     if _event(store, _event_id(generation, "retired")) is not None:
+        if trash:
+            unguard_retirement(planned_target(path, plan))
         # Never inspect/remove a replacement at the public name. Only the empty
         # private container a failed `rmdir` left behind is finished here (GH#41958);
         # a trash plan retries its best-effort prune, which skips live worktrees.

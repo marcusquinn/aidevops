@@ -41,6 +41,7 @@ from worker_lifecycle.retirement_proof import verify_retirement
 from worker_lifecycle.retirement_proof_batch import verify_retirement_batch
 from worker_lifecycle.runtime import adapter_for
 from worker_lifecycle.storage import LifecycleRegistry, StoreConflict
+from worker_lifecycle.trash import pending_retirement, reap
 
 
 def age_past_clock_slack():
@@ -347,6 +348,50 @@ class RetirementContract(unittest.TestCase):
             self.retire()
         self.assertTrue(self.admitted())
 
+    def test_reaper_keeps_unfinished_retirement_even_without_grace(self):
+        self.create()
+        plan = self.interrupt_after_rename()
+        entry = Path(plan["trash_target"])
+        self.assertTrue(pending_retirement(entry).exists())
+        report = reap(self.root, grace_seconds=0)
+        self.assertEqual((report["reaped"], report["deferred_retirement"]), (0, 1))
+        self.assertTrue(entry.exists())
+        self.assertEqual(self.retire()["status"], "retired")
+        self.assertFalse(pending_retirement(entry).exists())
+        self.assertEqual(reap(self.root, grace_seconds=0)["reaped"], 1)
+
+    def test_retired_replay_removes_guard_left_after_durable_release(self):
+        self.create()
+        with patch.object(retirement, "unguard_retirement",
+                          side_effect=OSError("fixture guard cleanup interruption")):
+            with self.assertRaisesRegex(OSError, "fixture guard cleanup"):
+                self.retire()
+        entry = Path(self.planned()["trash_target"])
+        self.assertFalse(self.admitted())
+        self.assertEqual(reap(self.root, grace_seconds=0)["deferred_retirement"], 1)
+        self.assertEqual(self.retire()["status"], "retired")
+        self.assertFalse(pending_retirement(entry).exists())
+        self.assertEqual(reap(self.root, grace_seconds=0)["reaped"], 1)
+
+    def test_lock_taken_after_source_check_reverts_trash_rename(self):
+        self.create()
+        unchanged = retirement._require_source_unchanged
+
+        def lock_after_check(*arguments):
+            unchanged(*arguments)
+            self.git("worktree", "lock", str(self.target))
+
+        with patch.object(retirement, "_require_source_unchanged",
+                          side_effect=lock_after_check):
+            with self.assertRaisesRegex(ValueError, "git-worktree-locked"):
+                self.retire()
+        self.assertTrue(self.target.is_dir())
+        self.assertTrue(self.admitted())
+        self.assertIsNone(retirement._event(
+            self.store, retirement._event_id(self.generation, "retired")))
+        self.git("worktree", "unlock", str(self.target))
+        self.assertEqual(self.retire()["status"], "retired")
+
     def test_failed_rename_keeps_tree_and_never_deletes(self):
         """A refused rename (EXDEV, occupied target) leaves the tree and the admission."""
         self.create()
@@ -368,9 +413,11 @@ class RetirementContract(unittest.TestCase):
 
         with patch.object(retirement, "_git", side_effect=refuse_prune):
             result = self.retire()
+            self.assertTrue(self.retire()["worktree_prune_pending"])
         self.assertEqual((result["status"], result["worktree_prune_pending"]),
                          ("retired", True), result)
         self.assertFalse(self.admitted())
+        self.assertNotIn("worktree_prune_pending", self.retire())
 
     def test_process_cwd_in_registry_ended_tree_does_not_block_retirement(self):
         """GH#41439: unregistered process cwd is not an owner on the registry path."""

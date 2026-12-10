@@ -45,6 +45,12 @@ REAPER_NICENESS = 19
 # Restore window counted from the move into the trash (GH#42504).
 GRACE_ENVIRONMENT = "AIDEVOPS_WORKTREE_TRASH_GRACE_SECONDS"
 DEFAULT_GRACE_SECONDS = 172800
+PENDING_PREFIX = ".retirement-pending-"
+
+
+def pending_retirement(entry: Path) -> Path:
+    """Sidecar published before rename and removed only after durable retirement."""
+    return entry.with_name(PENDING_PREFIX + entry.name)
 
 
 def trash_root(base: Path) -> Path:
@@ -195,12 +201,13 @@ def reap(base: Path, *, budget_seconds: int = 0,
     approximate, because other writers share the volume.
     """
     root = trash_root(base)
-    reaped = failed = remaining = freed = deferred = 0
+    reaped = failed = remaining = freed = deferred = pending = 0
     exhausted = False
 
     def receipt(lock: str) -> dict:
         return {"schema": SCHEMA, "trash": str(root), "lock": lock,
                 "reaped": reaped, "failed": failed, "remaining": remaining,
+                "deferred_retirement": pending,
                 "deferred_grace": deferred, "grace_seconds": grace_seconds,
                 "freed_bytes": freed, "budget_exhausted": exhausted}
 
@@ -220,11 +227,18 @@ def reap(base: Path, *, budget_seconds: int = 0,
         entries = sorted(root.iterdir(), key=lambda entry: entry.name)
         now = time.time()
         for index, entry in enumerate(entries):
+            # Sidecars are recovery guards, never trash. A killed producer leaves
+            # both the guard and its tree until journal completion is retried.
+            if entry.name.startswith(PENDING_PREFIX):
+                continue
             if deadline is not None and time.monotonic() >= deadline:
                 exhausted = True
                 remaining += len(entries) - index
                 break
-            if _within_grace(entry, grace_seconds, now):
+            if os.path.lexists(pending_retirement(entry)):
+                pending += 1
+                remaining += 1
+            elif _within_grace(entry, grace_seconds, now):
                 deferred += 1
                 remaining += 1
             elif _delete(entry):

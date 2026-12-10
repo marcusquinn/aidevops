@@ -16,7 +16,22 @@ from .enrollment import _directory_inode, _git_directory
 from .preservation import require_recoverable_admin_locks, require_recoverable_git_locks
 from .retirement_locks import event_id as _event_id
 from .storage import LifecycleRegistry, StoreConflict
-from .trash import trash_entry
+from .trash import pending_retirement, trash_entry
+
+
+def guard_retirement(target: Path) -> None:
+    """Publish a reaper guard before the tree; retries keep an existing guard."""
+    target.parent.mkdir(mode=0o700, exist_ok=True)
+    if target.parent.is_symlink() or not target.parent.is_dir():
+        raise StoreConflict("retirement-trash-root-changed")
+    descriptor = os.open(pending_retirement(target),
+                         os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    os.close(descriptor)
+
+
+def unguard_retirement(target: Path) -> None:
+    """Only callers with a durable worktree-retired event may release this guard."""
+    pending_retirement(target).unlink(missing_ok=True)
 
 
 def validate_owner_evidence(store: LifecycleRegistry, generation: str) -> None:
