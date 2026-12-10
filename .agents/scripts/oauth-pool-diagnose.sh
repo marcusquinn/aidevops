@@ -363,23 +363,49 @@ _diag_check_recent_errors() {
 	return 0
 }
 
-# Check 9: OpenCode V2 isolated OAuth pool readiness (GH#35902).
+# Check 9: OpenCode V2 OAuth pool readiness (GH#35902, GH#42570).
+_diag_v2_pool_usable_count() {
+	local pool_path="$1"
+	[[ -f "$pool_path" && ! -L "$pool_path" ]] || { printf '0\n'; return 0; }
+	jq '[((.providers // .) | to_entries[] | select(.key == "anthropic" or .key == "openai") | (.value.accounts // .value // [])[] | select((.enabled // true) != false and (.status // "") != "disabled"))] | length' "$pool_path" 2>/dev/null || printf '0\n'
+	return 0
+}
+
 _diag_check_v2_pool_readiness() {
 	local v2_root="${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}"
-	local v2_pool="${AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE:-${v2_root}/auth/oauth-pool.json}"
+	local legacy_v2_pool="${v2_root}/auth/oauth-pool.json"
+	local v2_pool="" explicit_override=0
+	if [[ -n "${AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE:-}" ]]; then
+		v2_pool="${AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE}"
+		explicit_override=1
+	elif [[ -n "${AIDEVOPS_OPENCODE_V2_ROOT:-}" ]]; then
+		v2_pool="${legacy_v2_pool}"
+		explicit_override=1
+	elif [[ -f "$POOL_FILE" || ! -f "$legacy_v2_pool" ]]; then
+		v2_pool="$POOL_FILE"
+	else
+		v2_pool="$legacy_v2_pool"
+	fi
 	local v2_pool_label="OpenCode V2 OAuth pool"
 	if ! command -v opencode2 >/dev/null 2>&1 && [[ ! -d "$v2_root" && "${AIDEVOPS_OPENCODE_PROFILE:-}" != "v2" ]]; then
 		return 0
 	fi
 	if [[ ! -f "$v2_pool" || -L "$v2_pool" ]]; then
-		_diag_print "$v2_pool_label" "WARN" "No V2 pool at ${v2_pool} — enrol via: AIDEVOPS_OAUTH_POOL_FILE=${v2_pool} aidevops model-accounts-pool add <anthropic|openai>"
+		_diag_print "$v2_pool_label" "WARN" "No V2 pool at ${v2_pool} — enrol via: aidevops model-accounts-pool add <anthropic|openai>"
 	elif command -v jq >/dev/null 2>&1; then
-		local usable=0
-		usable=$(jq '[((.providers // .) | to_entries[] | select(.key == "anthropic" or .key == "openai") | (.value.accounts // .value // [])[] | select((.enabled // true) != false and (.status // "") != "disabled"))] | length' "$v2_pool" 2>/dev/null || echo "0")
+		local usable=0 legacy_usable=0
+		usable=$(_diag_v2_pool_usable_count "$v2_pool")
+		if [[ "$explicit_override" -eq 0 && "$v2_pool" != "$legacy_v2_pool" && "${usable:-0}" -eq 0 && -f "$legacy_v2_pool" && ! -L "$legacy_v2_pool" ]]; then
+			legacy_usable=$(_diag_v2_pool_usable_count "$legacy_v2_pool")
+			if [[ "$legacy_usable" =~ ^[0-9]+$ ]] && ((legacy_usable > 0)); then
+				v2_pool="$legacy_v2_pool"
+				usable="$legacy_usable"
+			fi
+		fi
 		if [[ "$usable" =~ ^[0-9]+$ ]] && ((usable > 0)); then
 			_diag_print "$v2_pool_label" "PASS" "${usable} usable anthropic/openai account(s) in ${v2_pool}"
 		else
-			_diag_print "$v2_pool_label" "WARN" "0 usable anthropic/openai accounts in ${v2_pool} — enrol separately (do not copy V1 oauth-pool.json)"
+			_diag_print "$v2_pool_label" "WARN" "0 usable anthropic/openai accounts in ${v2_pool} — enrol via: aidevops model-accounts-pool add <anthropic|openai>"
 		fi
 	fi
 	if [[ -f "$POOL_FILE" && ! -L "$POOL_FILE" ]] && command -v jq >/dev/null 2>&1; then

@@ -87,10 +87,33 @@ def _v2_state_has_model(state_home):
     )
 
 
+def resolve_v2_oauth_pool(v2_root):
+    """Resolve the OAuth pool path for OpenCode V2 (unified ~/.aidevops/oauth-pool.json by default, GH#42570)."""
+    explicit_pool = (os.environ.get('AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE') or '').strip()
+    if explicit_pool:
+        return explicit_pool
+    if (os.environ.get('AIDEVOPS_OPENCODE_V2_ROOT') or '').strip():
+        return os.path.join(v2_root, 'auth', 'oauth-pool.json')
+    unified = (os.environ.get('AIDEVOPS_OAUTH_POOL_FILE') or '').strip() or os.path.expanduser('~/.aidevops/oauth-pool.json')
+    legacy = os.path.join(v2_root, 'auth', 'oauth-pool.json')
+    if os.path.isfile(unified) or not os.path.isfile(legacy):
+        return unified
+    return legacy
+
+
+def _has_usable_v2_oauth_pool(v2_root, v2_pool):
+    if _v2_oauth_pool_has_usable_account(v2_pool):
+        return True
+    if (os.environ.get('AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE') or '').strip():
+        return False
+    legacy_pool = os.path.join(v2_root, 'auth', 'oauth-pool.json')
+    return v2_pool != legacy_pool and _v2_oauth_pool_has_usable_account(legacy_pool)
+
+
 def check_v2_readiness(headless=False):
     """Return (ready_bool, reasons_list) for the isolated OpenCode V2 runtime."""
     v2_root = os.environ.get('AIDEVOPS_OPENCODE_V2_ROOT') or os.path.expanduser('~/.aidevops/runtimes/opencode-v2')
-    v2_pool = os.environ.get('AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE') or os.path.join(v2_root, 'auth', 'oauth-pool.json')
+    v2_pool = resolve_v2_oauth_pool(v2_root)
     v2_config_home = os.environ.get('AIDEVOPS_OPENCODE_V2_CONFIG_HOME') or os.path.join(v2_root, 'config')
     v2_config_dir = os.environ.get('AIDEVOPS_OPENCODE_V2_CONFIG_DIR') or os.path.join(v2_config_home, 'opencode')
     v2_config = os.environ.get('AIDEVOPS_OPENCODE_V2_CONFIG') or os.path.join(v2_config_dir, 'opencode.json')
@@ -98,7 +121,7 @@ def check_v2_readiness(headless=False):
     v2_state_home = os.environ.get('AIDEVOPS_OPENCODE_V2_STATE_HOME') or os.path.join(v2_root, 'state')
 
     has_auth = (
-        _v2_oauth_pool_has_usable_account(v2_pool)
+        _has_usable_v2_oauth_pool(v2_root, v2_pool)
         or _v2_auth_json_has_credentials(os.path.join(v2_data_home, 'opencode', 'auth.json'))
         or _has_direct_provider_api_key()
     )

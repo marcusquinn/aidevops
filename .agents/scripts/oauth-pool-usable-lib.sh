@@ -41,8 +41,29 @@ oauth_pool_runtime_file() {
 		profile=$(aidevops_opencode_profile_id 2>/dev/null) || profile="v1"
 	fi
 	if [[ "$profile" == "v2" ]]; then
-		local v2_root="${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}"
-		printf '%s\n' "${AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE:-${v2_root}/auth/oauth-pool.json}"
+		if [[ -n "${AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE:-}" ]]; then
+			printf '%s\n' "${AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE}"
+			return 0
+		fi
+		if [[ -n "${AIDEVOPS_OPENCODE_V2_ROOT:-}" ]]; then
+			printf '%s\n' "${AIDEVOPS_OPENCODE_V2_ROOT}/auth/oauth-pool.json"
+			return 0
+		fi
+		local unified_pool="${AIDEVOPS_OAUTH_POOL_FILE:-${HOME}/.aidevops/oauth-pool.json}"
+		local legacy_v2_pool="${HOME}/.aidevops/runtimes/opencode-v2/auth/oauth-pool.json"
+		if [[ -f "$unified_pool" && -f "$legacy_v2_pool" ]]; then
+			if oauth_pool_has_usable_account anthropic "$unified_pool" || oauth_pool_has_usable_account openai "$unified_pool"; then
+				printf '%s\n' "$unified_pool"
+			elif oauth_pool_has_usable_account anthropic "$legacy_v2_pool" || oauth_pool_has_usable_account openai "$legacy_v2_pool"; then
+				printf '%s\n' "$legacy_v2_pool"
+			else
+				printf '%s\n' "$unified_pool"
+			fi
+		elif [[ -f "$unified_pool" || ! -f "$legacy_v2_pool" ]]; then
+			printf '%s\n' "$unified_pool"
+		else
+			printf '%s\n' "$legacy_v2_pool"
+		fi
 		return 0
 	fi
 	printf '%s\n' "${AIDEVOPS_OAUTH_POOL_FILE:-${HOME}/.aidevops/oauth-pool.json}"
