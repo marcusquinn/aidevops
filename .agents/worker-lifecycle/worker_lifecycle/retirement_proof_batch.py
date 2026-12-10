@@ -12,7 +12,6 @@ import sqlite3
 import subprocess  # nosec B404 # classify verification failures, never execute error argv
 import sys
 
-from .preservation import PRESERVATION_MODE, verify_wip_ref
 from .retirement_proof_paths import (
     RECLAIM_TYPE,
     RECONSTRUCTIBLE_TYPE,
@@ -23,6 +22,7 @@ from .retirement_proof_paths import (
     valid_absent_path,
 )
 from .storage import LifecycleRegistry
+from .wip_ref import PRESERVATION_MODE, verify_wip_ref
 
 
 @dataclass(frozen=True)

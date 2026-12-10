@@ -30,14 +30,17 @@ from .enrollment import (
     MARKER, _directory_inode, _git_directory, _read_marker,
 )
 from .preservation import (
-    PRESERVATION_MODE, _run, inherit_operation_lock, native_git, preserve_wip,
-    snapshot_matches, verify_preservation, verify_wip_ref,
+    _run, inherit_operation_lock, snapshot_matches, verify_preservation,
 )
 from .recovery import prepare_retirement, recovery_evidence
 from .retirement_containers import finish_retired
 from .retirement_locks import event_id as _event_id, lock_exclusive_named
 from .retirement_queue import retirement_turn
 from .storage import LifecycleRegistry, StoreConflict
+from .wip_capture import preserve_wip
+from .wip_ref import (
+    git_ref_receipt, native_git, preservation_fields, verify_planned_wip_ref,
+)
 
 
 @dataclass(frozen=True)
@@ -94,19 +97,6 @@ def _git(*arguments: str) -> str:
     return _run([executable, *arguments], native_timeout(arguments))
 
 
-def git_ref_receipt(receipt: dict) -> bool:
-    """True for a receipt pinned as `refs/aidevops/wip/<generation>` (GH#42502)."""
-    return receipt.get("preservation_mode") == PRESERVATION_MODE
-
-
-def preservation_fields(receipt: dict) -> dict[str, object]:
-    """Result metadata naming the verified preservation, by receipt mode."""
-    if git_ref_receipt(receipt):
-        return {"preservation_mode": PRESERVATION_MODE,
-                "wip_ref": receipt["wip_ref"], "wip_sha": receipt["wip_sha"]}
-    return {"archive": receipt["archive"]}
-
-
 def _preserved(store: LifecycleRegistry, plan: dict, root: Path) -> dict:
     """Re-verify the plan's `wip-preserved` receipt: a git ref or a legacy archive."""
     receipt = _event(store, plan["preservation_id"])
@@ -114,12 +104,7 @@ def _preserved(store: LifecycleRegistry, plan: dict, root: Path) -> dict:
             or receipt.get("generation_id") != plan["generation_id"]):
         raise StoreConflict("preservation-receipt-unavailable")
     if git_ref_receipt(receipt):
-        common = Path(plan["common"])
-        if (common.resolve(strict=True) != common
-                or _directory_inode(common) != plan["common_identity"]):
-            raise StoreConflict("common-repository-or-wip-ref-changed")
-        verify_wip_ref(common, receipt, plan["source"])
-        return receipt
+        return verify_planned_wip_ref(receipt, plan)
     return _archive_preserved(receipt, plan, root)
 
 

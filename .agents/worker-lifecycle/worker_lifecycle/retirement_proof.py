@@ -9,11 +9,10 @@ import os
 from pathlib import Path
 
 from .journal_archive import read_archive_events as _read_archive_events
-from .retirement import (
-    _event, _event_id, _preserved, git_ref_receipt, preservation_fields,
-)
+from .retirement import _event, _event_id, _preserved
 from .retirement_proof_paths import verify_terminal_path_retirement
 from .storage import LifecycleRegistry, StoreConflict
+from .wip_ref import git_ref_receipt, preservation_fields
 
 
 def _timestamp(value: str) -> datetime:

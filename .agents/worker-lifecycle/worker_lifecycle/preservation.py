@@ -1,8 +1,7 @@
-"""Preserve a closed generation's WIP as a Git ref without removing the source.
+"""Shared helper execution, Git lock recovery and legacy archive verification.
 
-New captures pin uncommitted state under `refs/aidevops/wip/<generation>` in
-the common repository (GH#42502). Archive-directory receipts written before
-that change still verify through `verify_preservation`.
+New WIP captures pin a Git ref through `wip_capture` (GH#42502); archive
+receipts written before that change still verify through `verify_preservation`.
 """
 
 from __future__ import annotations
@@ -10,8 +9,6 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-import hashlib
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -21,15 +18,12 @@ import signal
 import stat
 import subprocess  # nosec B404 # fixed local helper programs, explicit argv
 import sys
-import tempfile
 import time
-from uuid import UUID, uuid5
 
 from .archive_path import validate_archive_path
-from .cleanup_plan import prepare_cleanup
 from .enrollment import _git_directory
 from .helper_budget import helper_timeout, tracked_entries
-from .storage import LifecycleRegistry, StoreConflict, encode
+from .storage import StoreConflict
 
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
@@ -295,255 +289,3 @@ def _verify(archive: Path, path: Path, root: Path, snapshot: dict) -> dict:
     manifest = verify_preservation(archive, root, snapshot)
     _helper("source-matches", str(archive), str(path), entries=snapshot_entries(snapshot))
     return manifest
-
-
-WIP_REF_PREFIX = "refs/aidevops/wip/"
-PRESERVATION_MODE = "git-ref"
-_WIP_METADATA = "aidevops-wip-v1 "
-# A fixed identity and date make a replay of the same state the same commit, so
-# the create-only `update-ref` is idempotent and any other value is a conflict.
-_WIP_IDENTITY = {
-    "GIT_AUTHOR_NAME": "aidevops lifecycle",
-    "GIT_AUTHOR_EMAIL": "lifecycle@aidevops.invalid",
-    "GIT_COMMITTER_NAME": "aidevops lifecycle",
-    "GIT_COMMITTER_EMAIL": "lifecycle@aidevops.invalid",
-    "GIT_AUTHOR_DATE": "946684800 +0000", "GIT_COMMITTER_DATE": "946684800 +0000",
-}
-# Capture never starts a filesystem monitor, writes a shared index into the
-# worktree's administration directory, or runs automatic maintenance.
-_CAPTURE_CONFIG = (
-    "-c", "core.fsmonitor=false", "-c", "core.splitIndex=false",
-    "-c", "core.untrackedCache=false", "-c", "gc.auto=0",
-    "-c", "maintenance.auto=false",
-)
-_OBJECT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
-
-
-def native_git() -> str:
-    """The framework's real Git, never a PATH shim or a second resolver policy."""
-    spec = importlib.util.spec_from_file_location(
-        "lifecycle_native_git", SCRIPTS / "native_git.py",
-    )
-    if spec is None or spec.loader is None:
-        raise ValueError("native-git-resolver-unavailable")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    try:
-        return module.real_git()
-    except RuntimeError as error:
-        raise ValueError("native-git-unavailable") from error
-
-
-def wip_reference(generation: str) -> str:
-    """The common-repository ref that pins one generation's WIP commit."""
-    return WIP_REF_PREFIX + str(UUID(generation))
-
-
-def snapshot_digest(snapshot: dict) -> str:
-    return hashlib.sha256(encode(snapshot).encode("utf-8")).hexdigest()
-
-
-def _resolve(git: list[str], reference: str) -> str | None:
-    try:
-        return _run([*git, "rev-parse", "--verify", "--quiet", reference + "^{commit}"])
-    except subprocess.CalledProcessError:
-        return None
-
-
-def _branch(path: Path) -> str:
-    """The checked-out branch name, or `detached` as archive manifests recorded."""
-    try:
-        return _run([native_git(), "-C", str(path), "symbolic-ref", "--quiet",
-                     "--short", "HEAD"])
-    except subprocess.CalledProcessError:
-        return "detached"
-
-
-def _capture_trees(git: list[str], path: Path) -> tuple[str, str]:
-    """Return (index tree, working tree) built from a private copy of the index.
-
-    `write-tree` may refresh the cache-tree and `add` rewrites stat data, so both
-    run against a scratch index outside the worktree: the live index and working
-    files are only read. `add --all` includes untracked files and honours
-    `.gitignore`, so ignored files stay excluded.
-    """
-    live = _git_directory(path) / "index"
-    with tempfile.TemporaryDirectory(prefix="aidevops-wip-index-") as scratch:
-        index = Path(scratch) / "index"
-        if os.path.lexists(live):
-            shutil.copyfile(live, index)
-        private = {"GIT_INDEX_FILE": str(index)}
-        try:
-            staged = _run([*git, "write-tree"], extra=private)
-        except subprocess.CalledProcessError:
-            # Unmerged stages have no tree: hold rather than drop them.
-            raise ValueError("git_admin:wip_ref_index_unwritable") from None
-        _run([*git, "add", "--all"], extra=private)
-        working = _run([*git, "write-tree"], extra=private)
-    return staged, working
-
-
-def _commit(git: list[str], tree: str, parents: list[str], *message: str) -> str:
-    # Internal objects pinned under refs/aidevops and never pushed: an unattended
-    # pass cannot answer a signing prompt, and a signature breaks replay identity.
-    command = [*git, "commit-tree", "--no-gpg-sign", tree]
-    for parent in parents:
-        command += ["-p", parent]
-    for paragraph in message:
-        command += ["-m", paragraph]
-    return _run(command, extra=_WIP_IDENTITY)
-
-
-def _capture(path: Path, metadata: dict) -> str:
-    """Commit the worktree's exact index and working state on top of HEAD.
-
-    First parent HEAD keeps detached commits reachable; the second parent's tree
-    is the staged index, so staged and unstaged changes stay distinguishable.
-    """
-    git = [native_git(), *_CAPTURE_CONFIG, "-C", str(path)]
-    head = metadata["head_sha"]
-    if _resolve(git, "HEAD") != head:
-        raise StoreConflict("source-changed-during-preservation")
-    staged, working = _capture_trees(git, path)
-    index = _commit(git, staged, [head], "aidevops lifecycle WIP index")
-    data = dict(metadata, index_tree=staged, working_tree=working)
-    return _commit(git, working, [head, index], "aidevops lifecycle WIP preservation",
-                   _WIP_METADATA + encode(data))
-
-
-def _pin(path: Path, reference: str, wip: str) -> None:
-    git = [native_git(), "-C", str(path)]
-    try:
-        _run([*git, "update-ref", reference, wip, "0" * len(wip)])
-    except subprocess.CalledProcessError:
-        # A replay finds its own identical commit; never overwrite another value.
-        if _resolve(git, reference) != wip:
-            raise StoreConflict("wip-ref-conflict") from None
-
-
-def _commit_fields(git: list[str], commit: str) -> tuple[str, list[str], str]:
-    """(tree, parents, message) of one commit object."""
-    header, _, message = _run([*git, "cat-file", "commit", commit]).partition("\n\n")
-    fields = [line.split(" ", 1) for line in header.splitlines() if " " in line]
-    tree = next((value for key, value in fields if key == "tree"), "")
-    return tree, [value for key, value in fields if key == "parent"], message
-
-
-def _wip_metadata(message: str) -> dict | None:
-    lines = [line[len(_WIP_METADATA):] for line in message.splitlines()
-             if line.startswith(_WIP_METADATA)]
-    try:
-        value = json.loads(lines[0]) if len(lines) == 1 else None
-    except ValueError:
-        return None
-    return value if isinstance(value, dict) else None
-
-
-def _valid_wip_receipt(receipt: dict, source: str) -> bool:
-    generation, snapshot = receipt.get("generation_id"), receipt.get("snapshot")
-    wip, head = receipt.get("wip_sha"), receipt.get("head_sha")
-    try:
-        reference = wip_reference(str(generation))
-    except ValueError:
-        return False
-    return (receipt.get("preservation_mode") == PRESERVATION_MODE
-            and receipt.get("wip_ref") == reference
-            and all(isinstance(value, str) and _OBJECT_ID.fullmatch(value)
-                    for value in (wip, head))
-            and isinstance(snapshot, dict) and snapshot.get("head") == head
-            and receipt.get("source") == source)
-
-
-def verify_wip_ref(common: Path, receipt: dict, source: str) -> dict:
-    """Prove a git-ref receipt still resolves in `common` for `source` (GH#42502).
-
-    The ref must name the recorded commit, whose first parent is the recorded
-    HEAD, whose second parent records the index tree on the same HEAD, and whose
-    metadata binds generation, source, repository, branch and snapshot digest.
-    Any difference is a refusal; nothing is repaired or rewritten here.
-    """
-    if not _valid_wip_receipt(receipt, source):
-        raise StoreConflict("wip-ref-receipt-invalid")
-    git = [native_git(), "--git-dir", str(common)]
-    wip, head = receipt["wip_sha"], receipt["head_sha"]
-    if _resolve(git, receipt["wip_ref"]) != wip:
-        raise StoreConflict("wip-ref-missing-or-changed")
-    tree, parents, message = _commit_fields(git, wip)
-    metadata = _wip_metadata(message)
-    expected = {
-        "schema": 1, "generation_id": receipt["generation_id"], "source": source,
-        "repo": receipt.get("repo"), "branch": receipt.get("branch"),
-        "head_sha": head, "snapshot_sha256": snapshot_digest(receipt["snapshot"]),
-        "working_tree": tree,
-    }
-    if (metadata is None or len(parents) != 2 or parents[0] != head
-            or {key: metadata.get(key) for key in expected} != expected):
-        raise StoreConflict("wip-ref-commit-mismatch")
-    index_tree, index_parents, _ = _commit_fields(git, parents[1])
-    if index_parents != [head] or index_tree != metadata.get("index_tree"):
-        raise StoreConflict("wip-ref-commit-mismatch")
-    return metadata
-
-
-def preserve_wip(
-    store: LifecycleRegistry, path: Path, repo: str, base_branch: str, root: Path,
-) -> dict[str, object]:
-    """Close admission, then pin and verify WIP as `refs/aidevops/wip/<generation>`.
-
-    Staged, unstaged and untracked non-ignored changes become one commit in the
-    common repository; ignored files remain excluded. No archive directory or
-    restore-proof worktree is created: `root` is only validated because
-    retirement plans still record it for legacy archive receipts. Receipts
-    describe the common repository dependency, not removal authority. A replay
-    recomputes the same commit and verifies the pinned ref again.
-    """
-    if not root.is_absolute() or root.resolve(strict=True) != root:
-        raise ValueError("canonical-output-root-required")
-    validate_archive_path(root)
-    if root.is_relative_to(path) or root.is_relative_to(_git_directory(path)):
-        raise ValueError("archive-output-must-be-outside-worktree")
-    require_recoverable_git_locks(path)
-    prepared = prepare_cleanup(store, path)
-    if prepared["status"] != "registered-runs-ended":
-        return prepared
-    generation = str(prepared["generation_id"])
-    recover_abandoned_locks(path)
-    snapshot = _snapshot(path)
-    if "merge_sha256" in snapshot:
-        # An in-progress merge lives in administration files a commit cannot carry.
-        raise ValueError("git_admin:wip_ref_merge_state")
-    operation = str(uuid5(UUID(generation), encode({
-        "type": "preserve-wip-ref", "snapshot": snapshot, "repo": repo,
-        "base_branch": base_branch,
-    })))
-    source = str(path)
-    metadata = {
-        "schema": 1, "generation_id": generation, "source": source, "repo": repo,
-        "branch": _branch(path), "head_sha": str(snapshot["head"]),
-        "snapshot_sha256": snapshot_digest(snapshot),
-    }
-    wip = _capture(path, metadata)
-    # Capture read the tree after the snapshot: pin only an unchanged state.
-    if not snapshot_matches(path, snapshot):
-        raise StoreConflict("source-changed-during-preservation")
-    reference = wip_reference(generation)
-    _pin(path, reference, wip)
-    receipt = {
-        "type": "wip-preserved", "generation_id": generation,
-        "preservation_mode": PRESERVATION_MODE, "wip_ref": reference, "wip_sha": wip,
-        "head_sha": metadata["head_sha"], "branch": metadata["branch"],
-        "source": source, "repo": repo, "snapshot": snapshot,
-        "common_repository_required": True,
-    }
-    common = Path(_run([native_git(), "-C", source, "rev-parse",
-                        "--path-format=absolute", "--git-common-dir"]))
-    verify_wip_ref(common, receipt, source)
-    current = prepare_cleanup(store, path)
-    if (current["generation_id"] != generation
-            or current["status"] != "registered-runs-ended"):
-        raise StoreConflict("registered-runs-changed-during-preservation")
-    with store.connection(write=True) as connection:
-        store._event(connection, operation, receipt)
-    return dict(current, status="wip-ref-verified", preservation_mode=PRESERVATION_MODE,
-                wip_ref=reference, wip_sha=wip, common_repository_required=True,
-                operation_id=operation)

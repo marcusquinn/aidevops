@@ -18,10 +18,9 @@ import subprocess  # nosec B404 # classify helper exceptions, never execute erro
 from uuid import UUID
 
 from .absence import _absent
-from .retirement import (
-    _event, _event_id, _lock, _preserved, git_ref_receipt, preservation_fields,
-)
+from .retirement import _event, _event_id, _lock, _preserved
 from .storage import LifecycleRegistry, StoreConflict
+from .wip_ref import git_ref_receipt, preservation_fields
 
 PLANNED_ABSENCE_TYPE = "retirement-absence-reconciled"
 PLANNED_ABSENCE_OUTCOME = "planned-retirement-absent"

@@ -446,6 +446,9 @@ class RetirementContract(unittest.TestCase):
 
     def test_late_lock_blocks_private_native_removal(self):
         self.create()
+        # Git-ref preservation is fast: the resume's deletion-only check must not
+        # see fixture writes from inside the backdated boundary as late changes.
+        age_past_clock_slack()
         native = retirement._git
         removed = []
 
