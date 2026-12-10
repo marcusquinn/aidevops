@@ -6,17 +6,32 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 
+resolve_sync_python() {
+	local candidate=""
+	for candidate in \
+		"${AIDEVOPS_VAULT_PYTHON:-}" \
+		"${HOME}/.aidevops/.agent-workspace/python-env/vault/bin/python3"; do
+		if [[ -n "$candidate" && -x "$candidate" ]]; then
+			printf '%s\n' "$candidate"
+			return 0
+		fi
+	done
+	command -v python3
+}
+
 if [[ "${1:-}" == "help" || "${1:-}" == "--help" || "${1:-}" == "-h" || $# -eq 0 ]]; then
 	cat <<'EOF'
 Usage: vault-sync-helper.sh <command> [options]
 
 Commands:
-  init [vault directory option]
-      Create a local sync device key file with 0600 permissions.
+  init [vault directory option] [--force]
+      Create a local sync device key file (Ed25519 + ML-DSA-65) with 0600 permissions.
+  upgrade [vault directory option]
+      Add an ML-DSA-65 signing key to an existing classical sync device key without changing device_id.
   export --collection NAME --namespace NAME --entry NAME --output FILE [vault directory option] [--pad-bytes N]
-      Export one encrypted Vault entry as an append-only signed sync record.
-  import --input FILE [vault directory option] [--revoked-devices FILE]
-      Verify, decrypt, and stage one sync record in the local encrypted inbox.
+      Export one encrypted Vault entry as an append-only dual-signed sync record.
+  import --input FILE [vault directory option] [--revoked-devices FILE] [--trusted-devices FILE] [--require-pq-signatures]
+      Verify (Ed25519 + ML-DSA-65 with anti-downgrade ratchet), decrypt, and stage one sync record.
   rekey
       Delegate to vault-helper.sh change-passphrase; passphrases stay in TTY prompts.
 
@@ -31,8 +46,9 @@ command_name="${1-}"
 shift || true
 
 case "$command_name" in
-	init | export | import)
-		python3 - "$command_name" "$@" <<'PY'
+	init | upgrade | export | import)
+		SYNC_PYTHON="$(resolve_sync_python)" || exit 1
+		"$SYNC_PYTHON" - "$command_name" "$@" <<'PY'
 from __future__ import annotations
 
 import argparse
@@ -53,8 +69,19 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat, PublicFormat
 
+try:
+    from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey, MLDSA65PublicKey
+except ImportError:
+    MLDSA65PrivateKey = None
+    MLDSA65PublicKey = None
+
 
 SCHEMA_VERSION = 1
+SIG_ALGORITHM_PQ = "ed25519+ml-dsa-65"
+MLDSA65_SEED_BYTES = 32
+MLDSA65_PUBLIC_BYTES = 1952
+MLDSA65_SIG_BYTES = 3309
+PQ_SIG_DOMAIN = b"aidevops-vault-sync-mldsa65-v1\n"
 ARG_VAULT_DIR = "--vault-dir"
 ENCODING = "utf-8"
 KEY_FILE = "sync-device.json"
@@ -62,18 +89,25 @@ MANIFEST_FILE = "sync-manifest.json"
 INBOX_FILE = "sync-inbox.json"
 NONCE_LEN = 12
 FIELD_AUTHOR_DEVICE = "author_device"
+FIELD_AUTHOR_PQ_PUBLIC_KEY = "author_pq_public_key"
 FIELD_COLLECTION = "collection"
 FIELD_CONTENT_HASH = "content_hash"
 FIELD_DEVICE_ID = "device_id"
+FIELD_DEVICE_PQ_KEYS = "device_pq_keys"
 FIELD_DEVICE_SEQUENCES = "device_sequences"
 FIELD_ENTRY = "entry"
 FIELD_IMPORTED_RECORDS = "imported_records"
 FIELD_LAST_SEQUENCE = "last_sequence"
 FIELD_NAMESPACE_HASH = "namespace_hash"
+FIELD_PQ_SIGNATURE = "pq_signature"
+FIELD_PQ_SIGNING_PRIVATE_SEED = "pq_signing_private_seed"
+FIELD_PQ_SIGNING_PUBLIC_KEY = "pq_signing_public_key"
 FIELD_RECORDS = "records"
 FIELD_SCHEMA_VERSION = "schema_version"
 FIELD_SEQUENCE = "sequence"
+FIELD_SIG_ALGORITHM = "signature_algorithm"
 FIELD_TRANSPORT_KEY = "transport_key"
+ERR_KEY_CORRUPTED = "VAULT_SYNC_KEY_CORRUPTED"
 
 
 class SyncError(Exception):
@@ -141,8 +175,44 @@ def key_path(vault_dir: Path) -> Path:
 def load_key(vault_dir: Path) -> dict[str, Any]:
     key = load_json(key_path(vault_dir))
     if key.get(FIELD_SCHEMA_VERSION) != SCHEMA_VERSION:
-        raise SyncError("VAULT_SYNC_KEY_CORRUPTED", "Unsupported sync key schema", 3)
+        raise SyncError(ERR_KEY_CORRUPTED, "Unsupported sync key schema", 3)
     return key
+
+
+def require_pq_runtime() -> None:
+    if MLDSA65PrivateKey is None or MLDSA65PublicKey is None:
+        raise SyncError(
+            "VAULT_SYNC_PQ_UNAVAILABLE",
+            "Post-quantum sync signatures require the managed Vault runtime (cryptography 50+)",
+            5,
+        )
+
+
+def new_pq_fields() -> dict[str, str]:
+    require_pq_runtime()
+    pq_key = MLDSA65PrivateKey.generate()
+    return {
+        FIELD_PQ_SIGNING_PRIVATE_SEED: b64e(pq_key.private_bytes_raw()),
+        FIELD_PQ_SIGNING_PUBLIC_KEY: b64e(pq_key.public_key().public_bytes_raw()),
+    }
+
+
+def own_pq_seed(key: dict[str, Any]) -> str | None:
+    seed_b64 = key.get(FIELD_PQ_SIGNING_PRIVATE_SEED)
+    pub_b64 = key.get(FIELD_PQ_SIGNING_PUBLIC_KEY)
+    if seed_b64 is None and pub_b64 is None:
+        return None
+    if not isinstance(seed_b64, str) or not isinstance(pub_b64, str):
+        raise SyncError(ERR_KEY_CORRUPTED, "Vault sync ML-DSA-65 key fields are incomplete", 3)
+    require_pq_runtime()
+    try:
+        seed = b64d(seed_b64)
+        pq_key = MLDSA65PrivateKey.from_seed_bytes(seed)
+    except (binascii.Error, ValueError) as exc:
+        raise SyncError(ERR_KEY_CORRUPTED, "Vault sync ML-DSA-65 private seed is invalid", 3) from exc
+    if len(seed) != MLDSA65_SEED_BYTES or b64e(pq_key.public_key().public_bytes_raw()) != pub_b64:
+        raise SyncError(ERR_KEY_CORRUPTED, "Vault sync ML-DSA-65 key pair does not match", 3)
+    return seed_b64
 
 
 def cmd_init(args: argparse.Namespace) -> int:
@@ -162,8 +232,21 @@ def cmd_init(args: argparse.Namespace) -> int:
         FIELD_TRANSPORT_KEY: b64e(secrets.token_bytes(32)),
         FIELD_LAST_SEQUENCE: 0,
     }
+    payload.update(new_pq_fields())
     private_write_json(path, payload)
     print(f"Vault sync device initialized: {device_id[:16]}")
+    return 0
+
+
+def cmd_upgrade(args: argparse.Namespace) -> int:
+    vault_dir = vault_dir_from(args.vault_dir)
+    key = load_key(vault_dir)
+    if own_pq_seed(key) is not None:
+        print(json.dumps({"upgraded": False, "reason": "already-post-quantum", FIELD_DEVICE_ID: key[FIELD_DEVICE_ID]}, sort_keys=True))
+        return 0
+    key.update(new_pq_fields())
+    private_write_json(key_path(vault_dir), key)
+    print(json.dumps({"upgraded": True, FIELD_DEVICE_ID: key[FIELD_DEVICE_ID], FIELD_PQ_SIGNING_PUBLIC_KEY: key[FIELD_PQ_SIGNING_PUBLIC_KEY]}, sort_keys=True))
     return 0
 
 
@@ -183,7 +266,41 @@ def sign_record(record: dict[str, Any], private_key_b64: str) -> str:
     return b64e(signing_key.sign(canonical(record)))
 
 
-def verify_record(record: dict[str, Any], signature: str) -> None:
+def sign_record_pq(record: dict[str, Any], seed_b64: str) -> str:
+    require_pq_runtime()
+    pq_key = MLDSA65PrivateKey.from_seed_bytes(b64d(seed_b64))
+    return b64e(pq_key.sign(PQ_SIG_DOMAIN + canonical(record)))
+
+
+def verify_pq_signature(record: dict[str, Any], signature: str, pq_public_key_b64: str) -> None:
+    require_pq_runtime()
+    try:
+        pub_bytes = b64d(pq_public_key_b64)
+        sig_bytes = b64d(signature)
+        if len(pub_bytes) != MLDSA65_PUBLIC_BYTES or len(sig_bytes) != MLDSA65_SIG_BYTES:
+            raise ValueError("length")
+        MLDSA65PublicKey.from_public_bytes(pub_bytes).verify(sig_bytes, PQ_SIG_DOMAIN + canonical(record))
+    except (InvalidSignature, binascii.Error, ValueError) as exc:
+        raise SyncError("VAULT_SYNC_BAD_PQ_SIGNATURE", "Vault sync record ML-DSA-65 signature is invalid", 4) from exc
+
+
+def load_trusted_devices(path_value: str | None) -> dict[str, dict[str, str]]:
+    if not path_value:
+        return {}
+    data = load_json(Path(path_value))
+    raw = data.get("trusted_devices", data)
+    if not isinstance(raw, dict):
+        raise SyncError("VAULT_SYNC_TRUSTED_INVALID", "Trusted sync device map has invalid shape", 3)
+    return {str(k): dict(v) for k, v in raw.items() if isinstance(v, dict)}
+
+
+def verify_record(
+    record: dict[str, Any],
+    signature: str,
+    pq_signature: Any = None,
+    pinned_pq_key: str | None = None,
+    require_pq: bool = False,
+) -> str | None:
     try:
         author_public_key = b64d(str(record["author_public_key"]))
     except (KeyError, binascii.Error, ValueError) as exc:
@@ -191,11 +308,24 @@ def verify_record(record: dict[str, Any], signature: str) -> None:
     author_device = str(record.get(FIELD_AUTHOR_DEVICE, ""))
     if hashlib.sha256(author_public_key).hexdigest() != author_device:
         raise SyncError("VAULT_SYNC_BAD_SIGNATURE", "Vault sync record author device does not match public key", 4)
+    sig_alg = record.get(FIELD_SIG_ALGORITHM)
+    if sig_alg is not None and sig_alg != SIG_ALGORITHM_PQ:
+        raise SyncError("VAULT_SYNC_UNSUPPORTED_ALGORITHM", "Unsupported sync record signature algorithm", 3)
     public_key = Ed25519PublicKey.from_public_bytes(author_public_key)
     try:
         public_key.verify(b64d(signature), canonical(record))
     except (InvalidSignature, binascii.Error, ValueError) as exc:
         raise SyncError("VAULT_SYNC_BAD_SIGNATURE", "Vault sync record signature is invalid", 4) from exc
+    must_verify_pq = require_pq or pinned_pq_key is not None or sig_alg == SIG_ALGORITHM_PQ or pq_signature is not None
+    if not must_verify_pq:
+        return None
+    author_pq_pub = record.get(FIELD_AUTHOR_PQ_PUBLIC_KEY)
+    if sig_alg != SIG_ALGORITHM_PQ or not isinstance(pq_signature, str) or not isinstance(author_pq_pub, str):
+        raise SyncError("VAULT_SYNC_PQ_SIGNATURE_REQUIRED", "Post-quantum ML-DSA-65 signature is required for this sync record", 4)
+    if pinned_pq_key is not None and author_pq_pub != pinned_pq_key:
+        raise SyncError("VAULT_SYNC_UNTRUSTED_PQ_KEY", "Vault sync record PQ key does not match pinned device key", 4)
+    verify_pq_signature(record, pq_signature, author_pq_pub)
+    return author_pq_pub
 
 
 def cmd_export(args: argparse.Namespace) -> int:
@@ -208,7 +338,7 @@ def cmd_export(args: argparse.Namespace) -> int:
     nonce = secrets.token_bytes(NONCE_LEN)
     ciphertext = AESGCM(b64d(str(key[FIELD_TRANSPORT_KEY]))).encrypt(nonce, canonical(plaintext), b"aidevops-vault-sync-record")
     record_id = secrets.token_hex(32)
-    record = {
+    record: dict[str, Any] = {
         FIELD_SCHEMA_VERSION: SCHEMA_VERSION,
         "record_id": record_id,
         FIELD_COLLECTION: args.collection,
@@ -223,7 +353,13 @@ def cmd_export(args: argparse.Namespace) -> int:
         "expires_at": int(args.expires_at) if args.expires_at else None,
         "ciphertext": {"aead": "AES-256-GCM", "nonce": b64e(nonce), "payload": b64e(ciphertext)},
     }
-    envelope = {"record": record, "signature": sign_record(record, str(key["signing_private_key"]))}
+    pq_seed = own_pq_seed(key)
+    if pq_seed is not None:
+        record[FIELD_SIG_ALGORITHM] = SIG_ALGORITHM_PQ
+        record[FIELD_AUTHOR_PQ_PUBLIC_KEY] = str(key[FIELD_PQ_SIGNING_PUBLIC_KEY])
+    envelope: dict[str, Any] = {"record": record, "signature": sign_record(record, str(key["signing_private_key"]))}
+    if pq_seed is not None:
+        envelope[FIELD_PQ_SIGNATURE] = sign_record_pq(record, pq_seed)
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
     tmp = output.with_suffix(output.suffix + ".tmp")
@@ -238,7 +374,12 @@ def cmd_export(args: argparse.Namespace) -> int:
 def load_manifest(vault_dir: Path) -> dict[str, Any]:
     path = vault_dir / MANIFEST_FILE
     if not path.exists():
-        return {FIELD_SCHEMA_VERSION: SCHEMA_VERSION, FIELD_IMPORTED_RECORDS: {}, FIELD_DEVICE_SEQUENCES: {}}
+        return {
+            FIELD_SCHEMA_VERSION: SCHEMA_VERSION,
+            FIELD_IMPORTED_RECORDS: {},
+            FIELD_DEVICE_SEQUENCES: {},
+            FIELD_DEVICE_PQ_KEYS: {},
+        }
     return load_json(path)
 
 
@@ -252,6 +393,23 @@ def load_revoked(path_value: str | None) -> set[str]:
     return {str(item) for item in revoked}
 
 
+def _resolve_pinned_pq_key(
+    author: str,
+    local_key: dict[str, Any],
+    manifest_pq_keys: dict[str, str],
+    trusted_devices: dict[str, dict[str, str]],
+) -> str | None:
+    if author in trusted_devices:
+        trusted_pq = trusted_devices[author].get("pq_public_key")
+        if trusted_pq:
+            return str(trusted_pq)
+    if author == str(local_key.get(FIELD_DEVICE_ID, "")) and local_key.get(FIELD_PQ_SIGNING_PUBLIC_KEY):
+        return str(local_key[FIELD_PQ_SIGNING_PUBLIC_KEY])
+    if author in manifest_pq_keys:
+        return str(manifest_pq_keys[author])
+    return None
+
+
 def cmd_import(args: argparse.Namespace) -> int:
     vault_dir = vault_dir_from(args.vault_dir)
     key = load_key(vault_dir)
@@ -259,16 +417,25 @@ def cmd_import(args: argparse.Namespace) -> int:
     record = envelope.get("record")
     if not isinstance(record, dict):
         raise SyncError("VAULT_SYNC_RECORD_INVALID", "Vault sync record is invalid", 3)
+    author = str(record.get(FIELD_AUTHOR_DEVICE, ""))
+    manifest = load_manifest(vault_dir)
+    device_pq_keys = {str(k): str(v) for k, v in dict(manifest.get(FIELD_DEVICE_PQ_KEYS, {})).items()}
+    trusted_devices = load_trusted_devices(args.trusted_devices)
+    pinned_pq_key = _resolve_pinned_pq_key(author, key, device_pq_keys, trusted_devices)
     signature = str(envelope.get("signature", ""))
-    verify_record(record, signature)
+    verified_pq_pub = verify_record(
+        record,
+        signature,
+        envelope.get(FIELD_PQ_SIGNATURE),
+        pinned_pq_key=pinned_pq_key,
+        require_pq=bool(args.require_pq_signatures),
+    )
     now = int(time.time())
     expires_at = record.get("expires_at")
     if expires_at is not None and int(expires_at) < now:
         raise SyncError("VAULT_SYNC_EXPIRED", "Vault sync record is expired", 4)
-    author = str(record.get(FIELD_AUTHOR_DEVICE, ""))
     if author in load_revoked(args.revoked_devices):
         raise SyncError("VAULT_SYNC_REVOKED_DEVICE", "Vault sync record author is revoked", 4)
-    manifest = load_manifest(vault_dir)
     imported = dict(manifest.get(FIELD_IMPORTED_RECORDS, {}))
     record_id = str(record.get("record_id", ""))
     if record_id in imported:
@@ -296,9 +463,19 @@ def cmd_import(args: argparse.Namespace) -> int:
     records = dict(inbox.get(FIELD_RECORDS, {}))
     records[record_id] = {FIELD_COLLECTION: record.get(FIELD_COLLECTION), FIELD_NAMESPACE_HASH: record.get(FIELD_NAMESPACE_HASH), FIELD_ENTRY: payload.get(FIELD_ENTRY)}
     private_write_json(vault_dir / INBOX_FILE, {FIELD_SCHEMA_VERSION: SCHEMA_VERSION, FIELD_RECORDS: records})
-    imported[record_id] = {FIELD_AUTHOR_DEVICE: author, FIELD_SEQUENCE: sequence, FIELD_CONTENT_HASH: record.get(FIELD_CONTENT_HASH), "imported_at": now}
+    imported[record_id] = {FIELD_AUTHOR_DEVICE: author, FIELD_SEQUENCE: sequence, FIELD_CONTENT_HASH: record.get(FIELD_CONTENT_HASH), "imported_at": now, "pq_signed": verified_pq_pub is not None}
     device_sequences[author] = sequence
-    private_write_json(vault_dir / MANIFEST_FILE, {FIELD_SCHEMA_VERSION: SCHEMA_VERSION, FIELD_IMPORTED_RECORDS: imported, FIELD_DEVICE_SEQUENCES: device_sequences})
+    if verified_pq_pub is not None:
+        device_pq_keys[author] = verified_pq_pub
+    private_write_json(
+        vault_dir / MANIFEST_FILE,
+        {
+            FIELD_SCHEMA_VERSION: SCHEMA_VERSION,
+            FIELD_IMPORTED_RECORDS: imported,
+            FIELD_DEVICE_SEQUENCES: device_sequences,
+            FIELD_DEVICE_PQ_KEYS: device_pq_keys,
+        },
+    )
     print(record_id)
     return 0
 
@@ -310,6 +487,9 @@ def build_parser() -> argparse.ArgumentParser:
     init_p.add_argument(ARG_VAULT_DIR)
     init_p.add_argument("--force", action="store_true")
     init_p.set_defaults(func=cmd_init)
+    upgrade_p = sub.add_parser("upgrade")
+    upgrade_p.add_argument(ARG_VAULT_DIR)
+    upgrade_p.set_defaults(func=cmd_upgrade)
     export_p = sub.add_parser("export")
     export_p.add_argument(ARG_VAULT_DIR)
     export_p.add_argument("--collection", required=True)
@@ -323,6 +503,8 @@ def build_parser() -> argparse.ArgumentParser:
     import_p.add_argument(ARG_VAULT_DIR)
     import_p.add_argument("--input", required=True)
     import_p.add_argument("--revoked-devices")
+    import_p.add_argument("--trusted-devices")
+    import_p.add_argument("--require-pq-signatures", action="store_true")
     import_p.set_defaults(func=cmd_import)
     return parser
 

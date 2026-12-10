@@ -70,8 +70,20 @@ secret and must reach devices that have not upgraded. Receivers still read
 legacy schema 1 (static X25519) messages, and the inbox marks each entry with
 `post_quantum`. Upgrading does not protect schema 1 ciphertext that was already
 copied from a transport. Schema 2 needs the managed Vault runtime
-(`cryptography` 50+), which `vault-runtime-check.py` verifies. Ed25519 envelope
-signatures are unchanged until the ML-DSA phase (GH#41230).
+(`cryptography` 50+), which `vault-runtime-check.py` verifies.
+
+Post-quantum dual signatures (`ed25519+ml-dsa-65`, GH#41230): `vault-message-helper.sh`,
+`vault-audit-helper.sh`, and `vault-sync-helper.sh` generate companion ML-DSA-65
+signing keys on `init` (and add them without changing device or mailbox IDs on
+`upgrade`), attaching a domain-separated `pq_signature` alongside the classical
+Ed25519 `signature`. Verifiers enforce strict anti-downgrade rules: once a device
+is pinned with an ML-DSA-65 key, crosses an authenticated audit migration
+checkpoint, ratchets in a sync manifest, or runs under `--require-pq-signatures`,
+both Ed25519 and ML-DSA-65 must verify—a classical Ed25519 signature alone
+cannot satisfy verification, and unknown `signature_algorithm` values fail
+closed. Historical pre-checkpoint Ed25519 audit records and pre-upgrade sync or
+message envelopes remain readable during rolling migration, while pre-checkpoint
+audit truncation is rejected (`VAULT_AUDIT_PQ_ROLLBACK`).
 
 `.agents/scripts/vault-audit-helper.sh` is the dedicated Vault audit layer, kept
 separate from the general `.agents/scripts/audit-log-helper.sh` because Vault
