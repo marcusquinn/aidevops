@@ -22,6 +22,7 @@ from opencode_v2_credential_io import (  # noqa: E402
     load_loopback_service,
     load_v1_api_key,
 )
+from opencode_v2_jsonc import resolve_v1_opencode_config  # noqa: E402
 from opencode_v2_credential_parity import (  # noqa: E402
     compute_parity,
     oauth_enrol_hint,
@@ -76,7 +77,7 @@ def _resolve_paths(args: argparse.Namespace) -> CredentialPaths:
     root = _v2_root()
     return CredentialPaths(
         v1_auth=_pick_path(args.v1_auth, "", (), Path.home() / ".local" / "share" / "opencode" / "auth.json"),
-        v1_config=_pick_path(args.v1_config, "", (), Path.home() / ".config" / "opencode" / "opencode.json"),
+        v1_config=resolve_v1_opencode_config(args.v1_config),
         v2_config=_pick_path(args.v2_config, "", (), _resolve_v2_config()),
         v2_pool=_resolve_v2_pool(args.v2_pool, root),
         service_json=_pick_path(args.service_json, "AIDEVOPS_OPENCODE_V2_STATE_HOME", ("opencode", "service.json"), root / "state" / "opencode" / "service.json"),
@@ -102,14 +103,36 @@ def _print_missing_oauth_hints(report: dict[str, Any]) -> None:
         print(f"  - {item['id']}: {item['hint']}")
 
 
+def _print_missing_custom_providers(report: dict[str, Any]) -> None:
+    custom = report.get("missing_custom_providers") or []
+    if not custom:
+        return
+    print(
+        f"Custom V1 provider configs absent from V2 providers ({len(custom)} — "
+        "V2 uses `providers` with `package`/`settings.baseURL`):"
+    )
+    for pid in custom:
+        print(f"  - {pid} [custom-config]")
+
+
+def _dry_run_note(supports_key: bool | None, service_online: bool) -> str:
+    if supports_key is True:
+        return "ready"
+    if supports_key is False:
+        return "unsupported-key-method"
+    return "unlisted-in-v2" if service_online else "service-offline"
+
+
 def _print_dry_run(
     api_targets: list[str], missing_by_id: dict[str, dict[str, Any]], report: dict[str, Any]
 ) -> int:
     print(f"Dry run: {len(api_targets)} V1 API-key provider(s) would be migrated to V2:")
-    notes = {True: "ready", False: "unsupported-key-method", None: "service-offline"}
+    service_online = bool(report.get("service_online"))
     for pid in api_targets:
-        print(f"  + {pid} [api] ({notes[missing_by_id[pid]['supports_key']]})")
+        note = _dry_run_note(missing_by_id[pid]["supports_key"], service_online)
+        print(f"  + {pid} [api] ({note})")
     _print_missing_oauth_hints(report)
+    _print_missing_custom_providers(report)
     return 0
 
 
@@ -183,6 +206,7 @@ def _cmd_migrate(args: argparse.Namespace, paths: CredentialPaths) -> int:
     if not oauth_req:
         print("0 V1 API-key providers need migration into V2.")
         _print_missing_oauth_hints(report)
+        _print_missing_custom_providers(report)
     return 0
 
 

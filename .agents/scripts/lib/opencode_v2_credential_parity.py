@@ -121,16 +121,19 @@ def _print_online_summary(report: dict[str, Any]) -> None:
         print("  Hint: aidevops opencode-runtime migrate-credentials --dry-run")
 
 
-def _api_suffix(supports_key: bool | None) -> str:
+def _api_suffix(supports_key: bool | None, service_online: bool = False) -> str:
     if supports_key is True:
         return " (migratable via migrate-credentials)"
     if supports_key is False:
         return " (V2 integration does not advertise key method)"
+    if service_online:
+        return " (not listed in V2 /api/integration)"
     return " (start opencode2 to verify V2 integration)"
 
 
 def _print_text_audit(report: dict[str, Any]) -> None:
-    if not report["service_online"]:
+    service_online = bool(report["service_online"])
+    if not service_online:
         print("V2 service offline — live /api/integration parity unavailable.")
     missing_api = report["missing_api"]
     missing_oauth = report["missing_oauth"]
@@ -141,7 +144,7 @@ def _print_text_audit(report: dict[str, Any]) -> None:
     if missing_api:
         print(f"V1 API-key providers missing in V2 ({len(missing_api)}):")
         for item in missing_api:
-            print(f"  - {item['id']} [api]{_api_suffix(item['supports_key'])}")
+            print(f"  - {item['id']} [api]{_api_suffix(item['supports_key'], service_online)}")
         print("  Hint: aidevops opencode-runtime migrate-credentials --dry-run")
     if missing_oauth:
         print(f"V1 OAuth providers missing in V2 ({len(missing_oauth)} — enrol independently, never copy tokens):")

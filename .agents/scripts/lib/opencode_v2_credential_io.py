@@ -19,6 +19,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlparse
 from urllib.request import Request, urlopen
 
+from opencode_v2_jsonc import read_regular_jsonc
+
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 BRIDGED_OAUTH_PROVIDERS = frozenset({"anthropic", "openai", "xai"})
 
@@ -134,11 +136,11 @@ def _is_custom_v1_provider(entry: dict[str, Any]) -> bool:
 
 
 def load_custom_providers(v1_cfg_path: Path, v2_cfg_path: Path) -> list[str]:
-    """Return sorted custom V1 opencode.json `provider` IDs absent from V2 `providers`."""
-    v1_providers = (read_regular_json(v1_cfg_path) or {}).get("provider")
+    """Return sorted custom V1 opencode.json(c) `provider` IDs absent from V2 `providers`."""
+    v1_providers = (read_regular_jsonc(v1_cfg_path) or {}).get("provider")
     if not isinstance(v1_providers, dict):
         return []
-    v2_cfg = read_regular_json(v2_cfg_path) or {}
+    v2_cfg = read_regular_jsonc(v2_cfg_path) or {}
     v2_providers = v2_cfg.get("providers") if isinstance(v2_cfg.get("providers"), dict) else v2_cfg.get("provider")
     v2_keys = set(v2_providers.keys()) if isinstance(v2_providers, dict) else set()
     return sorted(

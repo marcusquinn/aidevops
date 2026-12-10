@@ -16,6 +16,7 @@ _LIB_DIR = str(Path(__file__).resolve().parent / "lib")
 if _LIB_DIR not in sys.path:
     sys.path.insert(0, _LIB_DIR)
 
+from opencode_v2_jsonc import resolve_v1_opencode_config  # noqa: E402
 from opencode_v2_mcp_audit import (  # noqa: E402
     atomic_write_json_private,
     create_backup,
@@ -203,11 +204,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     """CLI entry point."""
     args = _parse_args(argv)
-    v1_path = (
-        Path(args.v1_config).expanduser()
-        if args.v1_config
-        else Path.home() / ".config" / "opencode" / "opencode.json"
-    )
+    v1_path = resolve_v1_opencode_config(args.v1_config)
     v2_path = Path(args.v2_config).expanduser() if args.v2_config else _default_v2_config()
     reg_path = Path(args.registry).expanduser() if args.registry else None
     service_path = Path(args.service_json).expanduser() if args.service_json else _default_v2_service_json()
