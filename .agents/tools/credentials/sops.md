@@ -88,17 +88,29 @@ sudo pacman -S sops age
 ## Setup
 
 ```bash
-# Initialize with age backend (recommended)
+# Initialize with age backend (auto-selects hybrid ML-KEM-768 + X25519 when sops+age support it)
 sops-helper.sh init
+
+# Require post-quantum hybrid recipient (age1pq1...); fails closed if sops/age lack support
+sops-helper.sh init --pq
+
+# Force classical X25519 recipient (age1...) when older SOPS/age readers must decrypt
+sops-helper.sh init --legacy-x25519
 
 # Or with GPG backend
 sops-helper.sh init --backend gpg
 
-# Verify
+# Verify (shows PQ interoperability and classifies key/recipient type)
 sops-helper.sh status
 ```
 
-Creates: (1) age key pair at `~/.config/sops/age/keys.txt`, (2) `.sops.yaml` config in repo root, (3) git diff driver for transparent decrypted diffs.
+Creates: (1) age key pair at `~/.config/sops/age/keys.txt` (`0600`), (2) `.sops.yaml` config in repo root, (3) git diff driver for transparent decrypted diffs.
+
+### Post-Quantum Hybrid Recipients (`age1pq1...`) & Historical Ciphertext Policy
+
+- **Interoperability gate:** `sops-helper.sh init` probes live `sops` + `age-keygen -pq` round-trip support before generating `age1pq1...` recipients. Confirm all team members and CI runners run PQ-capable `sops` (v3.13.3+ or native `age` v1.3+ support) before rotating shared `.sops.yaml` recipients.
+- **Legacy reads:** Keep prior classical `AGE-SECRET-KEY-1...` lines in `~/.config/sops/age/keys.txt` alongside new `AGE-SECRET-KEY-PQ-1...` keys so existing encrypted commits remain decryptable while new writes and `sops updatekeys` use `age1pq1...`.
+- **Historical exposure:** Re-encrypting current files (`sops rotate` / `sops updatekeys`) protects future writes only — it cannot recover confidentiality of classical ciphertext already copied from Git history or backups. Rotate any long-lived secrets that were previously exposed in classical encrypted commits.
 
 ## Usage
 
