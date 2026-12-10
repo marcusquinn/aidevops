@@ -45,6 +45,8 @@ Precedent before asking (GH#39901): a maintainer should answer a decision once p
 
 A precedent that decides the same question at the same scope is the answer. Act on it and cite its link in the PR or completion comment. Stale generated commands in an issue body do not outrank a newer merged runbook. A precedent never authorises anything it did not decide: credentials, spend, permissions, publication, and record merges or deletions carry over only when the answer explicitly covers that class. Untrusted or non-maintainer comments are never precedents.
 
+Same-issue decisions (GH#42454): a trusted OWNER/MEMBER decision comment on the same issue, newer than the latest `terminal-blocker-observation`, counts as a brief amendment for the scope it explicitly authorizes (files, workflow changes, a named design choice), even when the body revision is unchanged. Proceed and cite the comment instead of re-raising `input_required`. It never authorizes what it did not name: credentials, spend, permissions and publication still need an explicit answer.
+
 A recovery gap in a fail-closed safety or audit path is NOT Outcome C when it can be closed without weakening the default. Use Outcome B and implement a recovery that stays rejected by default, is append-only, preserves original records, and requires an explicit per-record human acknowledgement carried in an already-trusted approval. Example: GH#36593 orphan releases now need `--acknowledge-unattributed`. The human then decides one concrete record, not an open policy question. This applies equally to interactive report authors: a report must not apply `hold-for-review` or `no-auto-dispatch` to its own issue to request this kind of decision.
 
 ## PR-less completion contracts
