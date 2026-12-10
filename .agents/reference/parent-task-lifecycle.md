@@ -129,6 +129,22 @@ Detailed implementation notes for Phase 1...
 Detailed implementation notes for Phase 2...
 ```
 
+**Markdown phase table format (`## Phases` or `## Children`, GH#42496):**
+
+```markdown
+Filed: 4a #42173, 4b #42174.
+
+| # | Scope | Gate |
+|---|---|---|
+| 4a | First sub-phase | none |
+| 4b | Independent parallel sub-phase | none |
+| 4c | Follows 4a once 4a closes | 4a |
+| 4d | Follows 4c once 4c closes | 4c |
+| 4e | Final cutover (held for maintainer Start Gate) | Start Gate below, 4d |
+```
+
+Alphanumeric phase IDs (`4a`–`4f`) and `Gate` columns are parsed by `shared-phase-table.sh` (sourced by `shared-phase-filing.sh` and `parent-status-helper.sh`). A `Gate` of `none` or a comma-separated list of declared phase IDs (`4a`, `4a, 4b`) auto-files once those gate phases close; any non-phase token (`Start Gate below`, date gates, maintainer decisions) fails closed to `requires-decision` so only the gated phase waits instead of placing `hold-for-review` on the whole parent. Newly auto-filed children inherit `tier:thinking` from the parent, link via `addSubIssue`, and write `#<child>` back into the table row. When some declared phase rows carry explicit `#NNN` refs, remaining blank rows keep `unfiled-phases` active even if extra follow-up sub-issues push the native sub-issue count above the declared phase count.
+
 ### Auto-Fire Markers
 
 | Marker | Behaviour |

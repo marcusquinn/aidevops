@@ -39,6 +39,9 @@ source "${SCRIPT_DIR}/shared-constants.sh" || {
 }
 set -euo pipefail
 
+# shellcheck source=shared-phase-table.sh
+[[ -f "${SCRIPT_DIR}/shared-phase-table.sh" ]] && source "${SCRIPT_DIR}/shared-phase-table.sh"
+
 readonly PARENT_STATUS_STATE_UNKNOWN="UNKNOWN"
 readonly PARENT_STATUS_VALUE_UNKNOWN="unknown"
 readonly PARENT_STATUS_NEEDS_DECOMPOSITION_MARKER='<!-- parent-close-contract: needs-decomposition -->'
@@ -474,12 +477,19 @@ _render_json() {
 			pr_num_json="${_json_null}"
 		fi
 
+		local phase_json
+		if [[ "$pnum" =~ ^[0-9]+$ ]]; then
+			phase_json="$pnum"
+		else
+			phase_json=$(printf '%s' "$pnum" | jq -Rs '.' 2>/dev/null || printf '"%s"' "$pnum")
+		fi
+
 		if [[ -n "$child_num" ]]; then
 			printf '    {"phase": %s, "name": %s, "child_number": %s, "child_state": %s, "pr_number": %s, "pr_state": %s, "pr_merged_at": %s}' \
-				"$pnum" "$pname_json" "$child_num" "$child_state_json" "$pr_num_json" "$pr_state_json" "$pr_merged_json"
+				"$phase_json" "$pname_json" "$child_num" "$child_state_json" "$pr_num_json" "$pr_state_json" "$pr_merged_json"
 		else
 			printf '    {"phase": %s, "name": %s, "child_number": null, "child_state": null, "pr_number": null, "pr_state": null, "pr_merged_at": null}' \
-				"$pnum" "$pname_json"
+				"$phase_json" "$pname_json"
 		fi
 	done <<< "$phase_lines"
 
@@ -757,8 +767,9 @@ _read_close_contract() {
 	local children_terminal="${6:-0}"
 	local verified_closed_nums="${7:-$declared_nums}"
 	local expected_children="" reason=""
-	local declared_phase_count=0
+	local declared_phase_count=0 filed_in_phases=0
 	declared_phase_count=$(printf '%s\n' "$phase_plan" | grep -c '|' 2>/dev/null || true)
+	filed_in_phases=$(printf '%s\n' "$phase_plan" | awk -F'|' '$3 != "" { c++ } END { print c+0 }')
 	expected_children=$(printf '%s\n' "$parent_body" |
 		sed -nE 's/.*<!-- parent-close-contract: expected-children=([0-9]+) -->.*/\1/p' | head -n1)
 	if [[ "$parent_body" == *"$PARENT_STATUS_KEEP_OPEN_MARKER"* ]]; then
@@ -769,7 +780,7 @@ _read_close_contract() {
 	elif [[ "$parent_body" == *"<!-- parent-close-contract: phase-plan -->"* && -z "$phase_plan" ]]; then
 		reason="invalid-phase-plan"
 	elif [[ -n "$phase_plan" ]] &&
-		[[ "$native_graph_count" -lt "$declared_phase_count" ]] &&
+		[[ "$native_graph_count" -lt "$declared_phase_count" || "$filed_in_phases" -gt 0 ]] &&
 		printf '%s\n' "$phase_plan" | awk -F'|' '$3 == "" { found=1 } END { exit !found }'; then
 		reason="unfiled-phases"
 	elif [[ "$native_graph_count" -eq 0 ]] &&
@@ -848,6 +859,10 @@ _annotate_phases_with_children() {
 	done <<< "$all_child_nums"
 
 	if [[ -n "$phase_plan" ]]; then
+		local has_explicit_refs=0
+		if printf '%s\n' "$phase_plan" | awk -F'|' '$3 != "" { found=1; exit } END { exit !found }'; then
+			has_explicit_refs=1
+		fi
 		local phase_idx=0
 		while IFS= read -r pline; do
 			[[ -z "$pline" ]] && continue
@@ -856,7 +871,7 @@ _annotate_phases_with_children() {
 			local resolved_child=""
 			if [[ -n "$pinline_ref" ]]; then
 				resolved_child="$pinline_ref"
-			elif [[ "$phase_idx" -lt "${#child_indexed_nums[@]}" ]]; then
+			elif [[ "$has_explicit_refs" -eq 0 && "$phase_idx" -lt "${#child_indexed_nums[@]}" ]]; then
 				resolved_child="${child_indexed_nums[$phase_idx]}"
 			fi
 			local cstate="" cpr_num="" cpr_state="" cpr_merged_at=""
@@ -894,6 +909,21 @@ _annotate_phases_with_children() {
 	else
 		printf 'TOTAL:0\n'
 	fi
+	return 0
+}
+
+_extract_all_phase_plan() {
+	local body="$1" plan=""
+	plan=$(_parse_phase_lines "$(_extract_phases_section "$body")")
+	if [[ -z "$plan" ]] && declare -F _parse_phase_table_in_body >/dev/null 2>&1; then
+		plan=$(_parse_phase_table_in_body "$body" | awk -F'\t' '{
+			name = $2
+			gsub(/\|/, "/", name)
+			if (length(name) > 80) name = substr(name, 1, 77) "..."
+			print $1 "|" name "|" $4
+		}')
+	fi
+	printf '%s\n' "$plan"
 	return 0
 }
 
@@ -939,7 +969,7 @@ cmd_parent_status() {
 	parent_body=$(printf '%s' "$parent_json" | jq -r '.body // ""' 2>/dev/null) || parent_body=""
 
 	local phase_plan phases_total
-	phase_plan=$(_parse_phase_lines "$(_extract_phases_section "$parent_body")")
+	phase_plan=$(_extract_all_phase_plan "$parent_body")
 	phases_total=$(printf '%s\n' "$phase_plan" | grep -c '|' 2>/dev/null || echo 0)
 	[[ -z "$phase_plan" ]] && phases_total=0
 

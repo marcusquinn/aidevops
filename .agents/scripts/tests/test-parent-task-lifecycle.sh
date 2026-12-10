@@ -501,6 +501,55 @@ assert_grep_fixed \
 	'<!-- parent-close-contract-incomplete:${_PARENT_CLOSE_CONTRACT_REASON} -->' \
 	"$ACTIONS_TARGET"
 
+_gh_ci_prepare_parent_close_contract 1 --body $'## Children\n\nFiled: 4a #101.\n\n| # | Scope | Gate |\n|---|---|---|\n| 4a | First | none |\n| 4b | Second | 4a |' --label parent-task
+contract_args=$(printf '%s\n' "${_GH_CI_CONTRACT_ARGS[@]}")
+assert_contains "B11j: ## Children phase table receives phase-plan close contract (GH#42496)" \
+	'<!-- parent-close-contract: phase-plan -->' "$contract_args"
+
+# B12: extra bugfix sub-issues (known_child_count >= declared) must not mask
+# unfiled-phases when declared rows carry explicit child refs (GH#42496).
+# shellcheck source=/dev/null
+source "$SHARED_TARGET"
+# shellcheck source=/dev/null
+source "${SCRIPT_DIR}/pulse-issue-reconcile-actions-parent.sh"
+BODY_B12=$'## Children\n\nFiled: 4a #101, 4b #102, 4f #103.\n\n| # | Scope | Gate |\n|---|---|---|\n| 4a | First | none |\n| 4b | Second | none |\n| 4c | Third | 4a |\n| 4d | Fourth | 4c |\n| 4e | Fifth | Start Gate below, 4d |\n| 4f | Sixth | none |'
+if _parent_close_contract_incomplete "$BODY_B12" 11 "graph+body" $'101\n102\n103' $'101\n102\n103\n201\n202\n203\n204\n205\n206\n207\n208' 1 &&
+	[[ "$_PARENT_CLOSE_CONTRACT_REASON" == "unfiled-phases" ]]; then
+	TESTS_RUN=$((TESTS_RUN + 1))
+	echo "${TEST_GREEN}PASS${TEST_NC}: B12a: extra bugfix sub-issues do not mask unfiled table phases (GH#42496)"
+else
+	TESTS_RUN=$((TESTS_RUN + 1))
+	TESTS_FAILED=$((TESTS_FAILED + 1))
+	echo "${TEST_RED}FAIL${TEST_NC}: B12a: expected unfiled-phases, got '${_PARENT_CLOSE_CONTRACT_REASON}'"
+fi
+BODY_B12_LEGACY=$'## Phases\n\n1. First phase\n2. Second phase'
+if ! _parent_close_contract_incomplete "$BODY_B12_LEGACY" 2 "graph" "" $'101\n102' 1; then
+	TESTS_RUN=$((TESTS_RUN + 1))
+	echo "${TEST_GREEN}PASS${TEST_NC}: B12b: legacy unannotated ## Phases with complete native graph still closes"
+else
+	TESTS_RUN=$((TESTS_RUN + 1))
+	TESTS_FAILED=$((TESTS_FAILED + 1))
+	echo "${TEST_RED}FAIL${TEST_NC}: B12b: legacy unannotated phases unexpectedly blocked (${_PARENT_CLOSE_CONTRACT_REASON})"
+fi
+
+# B13: parent-status-helper renders unfiled table phases as NOT FILED + valid JSON
+B13_STUB=$(mktemp -d)
+trap 'rm -rf "$B13_STUB"' EXIT
+jq -n --arg body "$BODY_B12" '{number:41982,title:"Phase 4",body:$body,state:"OPEN",stateReason:null,labels:[{name:"parent-task"}],url:"https://github.com/o/r/issues/41982"}' >"${B13_STUB}/issue-41982.json"
+printf '[{"number":101},{"number":102},{"number":103},{"number":201},{"number":202},{"number":203},{"number":204}]\n' >"${B13_STUB}/sub-issues-41982.json"
+for _n in 101 102 103 201 202 203 204; do
+	jq -n --argjson n "$_n" '{number:$n,title:("Child " + ($n|tostring)),body:"",state:"CLOSED",stateReason:"COMPLETED",labels:[],url:("https://github.com/o/r/issues/" + ($n|tostring))}' >"${B13_STUB}/issue-${_n}.json"
+done
+b13_json=$(PARENT_STATUS_GH_OFFLINE=1 PARENT_STATUS_STUB_DIR="$B13_STUB" bash "${SCRIPT_DIR}/parent-status-helper.sh" 41982 --repo o/r --json)
+if printf '%s' "$b13_json" | jq -e '.phases_total == 6 and (.phases[] | select(.phase == "4c") | .child_number == null) and (.phases[] | select(.phase == "4a") | .child_number == 101)' >/dev/null 2>&1; then
+	TESTS_RUN=$((TESTS_RUN + 1))
+	echo "${TEST_GREEN}PASS${TEST_NC}: B13: parent-status-helper emits valid JSON with 4c unfiled and 4a=#101"
+else
+	TESTS_RUN=$((TESTS_RUN + 1))
+	TESTS_FAILED=$((TESTS_FAILED + 1))
+	echo "${TEST_RED}FAIL${TEST_NC}: B13: parent-status-helper JSON unexpected: ${b13_json}"
+fi
+
 # ============================================================
 echo ""
 echo "${TEST_BLUE}=== Results: ${TESTS_RUN} tests, ${TESTS_FAILED} failed ===${TEST_NC}"
