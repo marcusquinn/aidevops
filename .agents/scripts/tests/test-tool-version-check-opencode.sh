@@ -8,6 +8,11 @@
 
 set -euo pipefail
 
+# Pin V1 profile for V1 upgrade, Homebrew, and pin assertions so the suite stays
+# deterministic after OpenCode V2 became the default profile (GH#42438).
+# Test 4c explicitly overrides AIDEVOPS_OPENCODE_PROFILE="v2" in its subshell.
+export AIDEVOPS_OPENCODE_PROFILE="v1"
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 TOOL_VERSION_CHECK="$REPO_ROOT/.agents/scripts/tool-version-check.sh"
 SHARED_CONSTANTS="$REPO_ROOT/.agents/scripts/shared-constants.sh"
@@ -491,7 +496,7 @@ v2_guard_rc=0
 v2_headless_bin=""
 (
 	source_extracted
-	AIDEVOPS_OPENCODE_PROFILE="v2"
+	export AIDEVOPS_OPENCODE_PROFILE="v2"
 	OPENCODE_BIN_DEFAULT="$SANDBOX/version-v2/runtime/opencode2"
 	HEADLESS_OPENCODE_BIN="$OPENCODE_BIN_DEFAULT"
 	STATE_DIR="$SANDBOX/version-v2/state"
