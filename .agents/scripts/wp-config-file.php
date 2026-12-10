@@ -246,10 +246,9 @@ if ( ! class_exists( 'WPAD_Config_File' ) ) {
 		 * @return array
 		 */
 		public static function backups( $tool ) {
-			$dirs = glob( self::backup_root( $tool ) . '/*', GLOB_ONLYDIR );
-			if ( ! is_array( $dirs ) ) {
-				return array();
-			}
+			$root = self::backup_root( $tool );
+			$dirs = is_dir( $root ) ? glob( $root . '/*', GLOB_ONLYDIR ) : array();
+			$dirs = is_array( $dirs ) ? $dirs : array();
 			rsort( $dirs );
 			return $dirs;
 		}
