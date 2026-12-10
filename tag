@@ -1,0 +1,19 @@
+object 412073d43e111fc22109cd57442ff3e6448e0227
+type commit
+tag v3.39.396
+tagger marcusquinn <6428977+marcusquinn@users.noreply.github.com> 1796939896 +0000
+
+Release v3.39.396 - AI DevOps Framework
+
+Aidevops-Version: 3.39.396
+Aidevops-Source-PR: 42586
+Aidevops-Source-Merge: 6831d9de43a17ede3b36a45a1044622a11588028
+Aidevops-Snapshot-Base: 7bd03201a711025e7a7ed78784574a2518dd2e4f
+Aidevops-Aggregated-Source: 42586@6831d9de43a17ede3b36a45a1044622a11588028
+Aidevops-Aggregated-Source: 42589@1c82b76b283ca0d56244a9a0bcc5ccf4b098f52b
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg5IliwL42sBxfqQz9UN/AwvOgBI
+tXO/S10O+PgxbPV78AAAADZ2l0AAAAAAAAAAZzaGE1MTIAAABTAAAAC3NzaC1lZDI1NTE5
+AAAAQOghwPRK0YM7VNvULXaIGeXrXgnKVpTCofk5+f8VNDk6c3vs18TO9SrE2Xh888OHqi
+MIVnDlmpEVRcnNfQFLqwM=
+-----END SSH SIGNATURE-----
