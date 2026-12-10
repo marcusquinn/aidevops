@@ -334,10 +334,45 @@ _cleanup_registry_worktrees() {
 	return 0
 }
 
+# Allocate cleanup pass budgets so the authoritative registry pass receives the
+# primary share while interim reclaim and observation-era legacy passes stay
+# bounded (preventing a 300s legacy stall under 900s disk-headroom budgets).
+_cleanup_allocate_budgets() {
+	local total="$1"
+	local legacy_cap="${AIDEVOPS_CLEANUP_LEGACY_MAX_BUDGET_SECONDS:-30}"
+	local reclaim_cap="${AIDEVOPS_CLEANUP_RECLAIM_MAX_BUDGET_SECONDS:-60}"
+	if [[ ! "$legacy_cap" =~ ^[1-9][0-9]*$ ]]; then
+		legacy_cap=30
+	fi
+	if [[ ! "$reclaim_cap" =~ ^[1-9][0-9]*$ ]]; then
+		reclaim_cap=60
+	fi
+	_CLEANUP_LEGACY_BUDGET=$((total / 6))
+	if ((_CLEANUP_LEGACY_BUDGET < 1)); then
+		_CLEANUP_LEGACY_BUDGET=1
+	elif ((_CLEANUP_LEGACY_BUDGET > legacy_cap)); then
+		_CLEANUP_LEGACY_BUDGET="$legacy_cap"
+	fi
+	_CLEANUP_RECLAIM_BUDGET=$((total / 4))
+	if ((_CLEANUP_RECLAIM_BUDGET < 1)); then
+		_CLEANUP_RECLAIM_BUDGET=1
+	elif ((_CLEANUP_RECLAIM_BUDGET > reclaim_cap)); then
+		_CLEANUP_RECLAIM_BUDGET="$reclaim_cap"
+	fi
+	_CLEANUP_REGISTRY_BUDGET=$((total - _CLEANUP_RECLAIM_BUDGET - _CLEANUP_LEGACY_BUDGET))
+	if ((_CLEANUP_REGISTRY_BUDGET < 1)); then
+		_CLEANUP_REGISTRY_BUDGET=1
+	elif ((_CLEANUP_REGISTRY_BUDGET > 900)); then
+		_CLEANUP_REGISTRY_BUDGET=900
+	fi
+	return 0
+}
+
 # Retain the public pass orchestrator here for source-location contract checks.
 cleanup_worktrees() {
 	local cleanup_budget="${1:-120}"
-	local state_dir="" python="" pass_budget=0
+	local state_dir="" python=""
+	local _CLEANUP_REGISTRY_BUDGET=0 _CLEANUP_RECLAIM_BUDGET=0 _CLEANUP_LEGACY_BUDGET=0
 	CLEANUP_WORKTREES_SKIPPED=1
 	CLEANUP_WORKTREES_REMOVED_COUNT=0
 	CLEANUP_WORKTREES_ARCHIVED_COUNT=0
@@ -351,18 +386,17 @@ cleanup_worktrees() {
 	state_dir=$(worker_lifecycle_state_dir) || return 0
 	[[ -n "$state_dir" && -d "$state_dir" ]] || return 0
 	[[ "$cleanup_budget" =~ ^[0-9]+$ && "$cleanup_budget" -ge 3 ]] || return 0
-	pass_budget=$((cleanup_budget / 3))
+	_cleanup_allocate_budgets "$cleanup_budget"
 	# The registry decides first (GH#42164): it owns enrolled generations and
 	# reclaim defers them (registry-owned), so the interim reclaim and
 	# observation-era passes only see what the registry left. Phase 4
 	# (GH#41982) removes their decisions.
 	# No pass initializes/migrates state or consults old owner files.
-	# Each gets a third of the budget; the scheduler retains its hard watchdog.
-	_cleanup_registry_worktrees "$state_dir" "$python" "$pass_budget"
+	_cleanup_registry_worktrees "$state_dir" "$python" "$_CLEANUP_REGISTRY_BUDGET"
 	# GH#42504: registry retirement renames into the same trash; reap entries
 	# past their grace even once the reclaim pass (and its launch) is gone.
 	_cleanup_launch_trash_reaper "$python"
-	_cleanup_reclaim_finished_worktrees "$state_dir" "$python" "$pass_budget"
-	_cleanup_observation_era_worktrees "$state_dir" "$python" "$pass_budget"
+	_cleanup_reclaim_finished_worktrees "$state_dir" "$python" "$_CLEANUP_RECLAIM_BUDGET"
+	_cleanup_observation_era_worktrees "$state_dir" "$python" "$_CLEANUP_LEGACY_BUDGET"
 	return 0
 }

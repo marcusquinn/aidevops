@@ -2,10 +2,11 @@
 
 import os
 from pathlib import Path
+import subprocess  # nosec B404 # construct CalledProcessError fixtures only
 import tempfile
 import unittest
 
-from worker_lifecycle import hold_policy
+from worker_lifecycle import cleanup_failure, hold_policy
 from worker_lifecycle.hold_policy import DAY, HOUR, HoldSchedule
 
 T0 = 1_800_000_000.0
@@ -109,6 +110,42 @@ class HoldScheduleContract(unittest.TestCase):
     def test_future_check_beyond_any_policy_is_not_deferred(self):
         self.holds.record(GENERATION, held("open-pull-request"), now=T0 + 30 * DAY)
         self.assertFalse(self.holds.deferred(GENERATION, now=T0))
+
+    def test_git_admin_unknown_entry_classifies_as_held_and_schedules_hold(self):
+        error = subprocess.CalledProcessError(
+            1,
+            ["python3", "-E", "-s", "-B", "/scripts/worktree_archive_snapshot.py", "--git-only", "/wt"],
+            stderr=b"archive-snapshot: git_admin:unknown_entry:aidevops-recovery-hold\n",
+        )
+        details = cleanup_failure.failure_details(error)
+        self.assertEqual(details["reason"], "git_admin_unknown_entry")
+        self.assertEqual(details["entry"], "aidevops-recovery-hold")
+        result = cleanup_failure.failure_result(GENERATION, details)
+        self.assertEqual(result["status"], "held")
+        self.assertEqual(result["_counter"], "held")
+        self.assertIs(hold_policy.policy_for(result["reason"]), hold_policy.DEFAULT_POLICY)
+        self.holds.schedule({"generation_id": GENERATION}, result, result["_counter"])
+        self.assertTrue(self.holds.deferred(GENERATION))
+
+    def test_pulse_cleanup_budget_allocation_caps_legacy_and_reclaim(self):
+        script = (Path(__file__).resolve().parents[2]
+                  / "scripts/pulse-cleanup-worktree-removal.sh")
+        probe = (
+            'source "$1"; '
+            'for total in 3 120 900; do '
+            '_cleanup_allocate_budgets "$total"; '
+            'printf "%s:%s:%s:%s\\n" "$total" '
+            '"$_CLEANUP_REGISTRY_BUDGET" "$_CLEANUP_RECLAIM_BUDGET" "$_CLEANUP_LEGACY_BUDGET"; '
+            'done'
+        )
+        completed = subprocess.run(  # nosec B603 # fixed bash + repo script
+            ["bash", "-c", probe, "_", str(script)],
+            check=True, capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(
+            completed.stdout.splitlines(),
+            ["3:1:1:1", "120:70:30:20", "900:810:60:30"],
+        )
 
 
 if __name__ == "__main__":
