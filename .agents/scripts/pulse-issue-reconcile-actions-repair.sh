@@ -247,8 +247,10 @@ _pir_collect_parent_child_evidence() {
 	_PIR_CPT_KNOWN_CHILD_COUNT=0
 	_PIR_CPT_DECLARED_NUMS=""
 	_PIR_CPT_GRAPH_NUMS=""
+	_PIR_CPT_GRAPH_OPEN_COUNT=0
 
-	graph_nums=$(_fetch_subissue_numbers "$slug" "$issue_num") || return 1
+	_pir_fetch_subissue_graph "$slug" "$issue_num" || return 1
+	graph_nums="$_PIR_CPT_RAW_GRAPH_NUMS"
 	graph_nums=$(printf '%s\n' "$graph_nums" | sort -un | grep -v "$self_issue_pattern" | grep -v '^$' || true)
 	[[ -n "$graph_nums" ]] && source_parts="${source_parts:+${source_parts}+}graph"
 	children_section=$(_extract_children_section "$issue_body")

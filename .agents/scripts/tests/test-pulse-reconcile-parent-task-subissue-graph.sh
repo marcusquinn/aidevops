@@ -216,7 +216,18 @@ case "$1" in
 			source "${TEST_ROOT}/gh-child-states.env"
 			local_state_var="ISSUE_${local_issue}_STATE"
 			local_title_var="ISSUE_${local_issue}_TITLE"
-			if [[ "$local_jq" == *".state"* ]]; then
+			if [[ "$local_jq" == *".state"* && "$local_jq" == *".title"* ]]; then
+				local_state_reads=0
+				local_state_reads_file="${TEST_ROOT}/gh-child-state-${local_issue}.reads"
+				[[ -f "$local_state_reads_file" ]] && local_state_reads=$(<"$local_state_reads_file")
+				local_state_reads=$((local_state_reads + 1))
+				printf '%s\n' "$local_state_reads" >"$local_state_reads_file"
+				if [[ "$local_state_reads" -gt 1 && -f "${TEST_ROOT}/gh-child-live-states.env" ]]; then
+					# shellcheck disable=SC1090
+					source "${TEST_ROOT}/gh-child-live-states.env"
+				fi
+				printf '%s\t%s\n' "${!local_state_var-unknown}" "${!local_title_var:-}"
+			elif [[ "$local_jq" == *".state"* ]]; then
 				local_state_reads=0
 				local_state_reads_file="${TEST_ROOT}/gh-child-state-${local_issue}.reads"
 				[[ -f "$local_state_reads_file" ]] && local_state_reads=$(<"$local_state_reads_file")
@@ -798,7 +809,7 @@ set_child_states "1481:closed:cached-child" "1482:open:new-live-child"
 reconcile_completed_parent_tasks >/dev/null 2>&1
 if grep -q "issue close 1480" "$GH_CALLS"; then
 	print_result "live child set: newly linked open child blocks close" 1
-elif grep -q "repos/test/repo/issues/1482 --jq .state" "$GH_CALLS"; then
+elif grep -qE "repos/test/repo/issues/1482 --jq .*\.state" "$GH_CALLS"; then
 	print_result "live child set: newly linked open child blocks close" 0
 else
 	print_result "live child set: newly linked open child blocks close" 1 \
@@ -834,7 +845,7 @@ set_child_states "1493:closed:known-child"
 reconcile_completed_parent_tasks >/dev/null 2>&1
 if grep -q "issue close 1492" "$GH_CALLS"; then
 	print_result "live child state: unavailable child fails the close decision closed" 1
-elif grep -q "repos/test/repo/issues/1494 --jq .state" "$GH_CALLS"; then
+elif grep -qE "repos/test/repo/issues/1494 --jq .*\.state" "$GH_CALLS"; then
 	print_result "live child state: unavailable child fails the close decision closed" 0
 else
 	print_result "live child state: unavailable child fails the close decision closed" 1 \
@@ -1254,6 +1265,106 @@ if grep -q "issue reopen 1780" "$GH_CALLS" && grep -q 'expected-children=N' "$GH
 else
 	print_result "provisional marker: undeclared closed parent is reopened with exact steps" 1 \
 		"(calls: $(tr '\n' '|' <"$GH_CALLS" | head -c 400))"
+fi
+
+# -----------------------------------------------------------------------------
+# Scenario 15 (GH#42498): budget efficiency, redundant-hold suppression,
+# already-held keep-open short-circuit, and suffixed roadmap headings.
+# -----------------------------------------------------------------------------
+reset_scenario
+set_parent_list 1800 "t1800: open native sub-issue short-circuits REST reads" \
+	$'## Children\n\n- #1801\n- #1802\n\n<!-- parent-close-contract: expected-children=2 -->'
+set_subissues "1801:CLOSED" "1802:OPEN"
+set_child_states "1801:closed:done" "1802:open:still-open"
+reconcile_completed_parent_tasks >/dev/null 2>&1
+if ! grep -q "issue close 1800" "$GH_CALLS" &&
+	! grep -q "repos/test/repo/issues/1801" "$GH_CALLS" &&
+	! grep -q "repos/test/repo/issues/1802" "$GH_CALLS"; then
+	print_result "GH#42498: open native sub-issue skips per-child REST reads" 0
+else
+	print_result "GH#42498: open native sub-issue skips per-child REST reads" 1 \
+		"(calls: $(head -c 400 "$GH_CALLS" | tr '\n' '|'))"
+fi
+
+reset_scenario
+set_parent_list 1810 "t1810: open body child stops child verification on first open child" \
+	$'## Children\n\n- #1811\n- #1812\n\n<!-- parent-close-contract: complete -->'
+set_subissues
+set_child_states "1811:open:first-open" "1812:closed:second-closed"
+reconcile_completed_parent_tasks >/dev/null 2>&1
+child_1811_calls=$(grep -c "repos/test/repo/issues/1811" "$GH_CALLS" || true)
+child_1812_calls=$(grep -c "repos/test/repo/issues/1812" "$GH_CALLS" || true)
+if [[ "$child_1811_calls" -eq 1 && "$child_1812_calls" -eq 0 ]]; then
+	print_result "GH#42498: child verifier uses 1 REST call per child and breaks on first open child" 0
+else
+	print_result "GH#42498: child verifier uses 1 REST call per child and breaks on first open child" 1 \
+		"(1811=${child_1811_calls}, 1812=${child_1812_calls})"
+fi
+
+reset_scenario
+jq -n --arg b $'Graph-only held tracker.\n\n'"$NEEDS_DECOMPOSITION_MARKER" \
+	'[{number:1820,title:"t1820: already held needs-decomposition",body:$b,state:"OPEN",updatedAt:env.PARENT_REVISION_INITIAL,labels:[{name:"parent-task"},{name:"hold-for-review"}],authorAssociation:"OWNER",author:{login:"maintainer",type:"User"}}]' \
+	>"${TEST_ROOT}/gh-issue-list.json"
+set_subissues "1821:CLOSED"
+set_child_states "1821:closed:done"
+reconcile_completed_parent_tasks >/dev/null 2>&1
+if ! grep -q "issue edit 1820" "$GH_CALLS"; then
+	print_result "GH#42498: already-held parent skips redundant hold-for-review edit" 0
+else
+	print_result "GH#42498: already-held parent skips redundant hold-for-review edit" 1 \
+		"(calls: $(head -c 400 "$GH_CALLS" | tr '\n' '|'))"
+fi
+
+reset_scenario
+jq -n --arg b $'## Children\n\n- #1831\n\n<!-- parent-close-contract: keep-open -->' \
+	'[{number:1830,title:"t1830: already held keep-open",body:$b,state:"OPEN",updatedAt:env.PARENT_REVISION_INITIAL,labels:[{name:"parent-task"},{name:"hold-for-review"}],authorAssociation:"OWNER",author:{login:"maintainer",type:"User"}}]' \
+	>"${TEST_ROOT}/gh-issue-list.json"
+set_subissues "1831:CLOSED"
+set_child_states "1831:closed:done"
+reconcile_completed_parent_tasks >/dev/null 2>&1
+if ! grep -q "api graphql" "$GH_CALLS" && ! grep -q "repos/test/repo/issues/1831" "$GH_CALLS"; then
+	print_result "GH#42498: already-held keep-open parent short-circuits with zero GraphQL/child calls" 0
+else
+	print_result "GH#42498: already-held keep-open parent short-circuits with zero GraphQL/child calls" 1 \
+		"(calls: $(head -c 400 "$GH_CALLS" | tr '\n' '|'))"
+fi
+
+reset_scenario
+set_parent_list 1840 "t1840: suffixed roadmap comment heading" \
+	$'Tracker with suffixed roadmap heading.\n\n'"$NEEDS_DECOMPOSITION_MARKER"
+printf '%s\n' '## Children and related work' '' '- #1841' '- #1842' >"${TEST_ROOT}/gh-roadmap-comments.txt"
+set_subissues "1841:CLOSED" "1842:CLOSED"
+set_child_states "1841:closed:child-a" "1842:closed:child-b"
+reconcile_completed_parent_tasks >/dev/null 2>&1
+if grep -q "issue close 1840" "$GH_CALLS"; then
+	print_result "GH#42498: suffixed roadmap comment heading '## Children and related work' closes parent" 0
+else
+	print_result "GH#42498: suffixed roadmap comment heading '## Children and related work' closes parent" 1 \
+		"(log: $(head -c 400 "$LOGFILE" | tr '\n' '|'))"
+fi
+
+reset_scenario
+set_parent_list 1850 "t1850: unrelated prefix heading rejected" \
+	$'## Childrenless notes\n\n- #1851\n\n'"$NEEDS_DECOMPOSITION_MARKER"
+set_subissues "1851:CLOSED"
+set_child_states "1851:closed:child-a"
+reconcile_completed_parent_tasks >/dev/null 2>&1
+if ! grep -q "issue close 1850" "$GH_CALLS"; then
+	print_result "GH#42498: unrelated heading '## Childrenless notes' does not match children section" 0
+else
+	print_result "GH#42498: unrelated heading '## Childrenless notes' does not match children section" 1
+fi
+
+reset_scenario
+set_parent_list 1860 "t1860: empty child state with title closed fails closed" \
+	$'## Children\n\n- #1861\n\n<!-- parent-close-contract: complete -->'
+set_subissues "1861:CLOSED"
+set_child_states "1861::closed"
+reconcile_completed_parent_tasks >/dev/null 2>&1
+if ! grep -q "issue close 1860" "$GH_CALLS"; then
+	print_result "GH#42498: empty child state with title 'closed' fails closed without tab shifting" 0
+else
+	print_result "GH#42498: empty child state with title 'closed' fails closed without tab shifting" 1
 fi
 
 # -----------------------------------------------------------------------------

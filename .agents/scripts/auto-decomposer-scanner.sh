@@ -189,21 +189,21 @@ _update_parent_state() {
 	return 0
 }
 
-# Compute the age in hours of the first `<!-- parent-needs-decomposition -->`
-# nudge comment on a parent issue. Prints the age on stdout (empty string
-# if no nudge found, or on date-parse failure). Uses GNU date on Linux
-# and BSD date on macOS via feature detection.
+# Compute the age in hours of the first comment matching a marker string.
+# Prints the age on stdout (empty string if not found or on parse failure).
+# Uses GNU date on Linux and BSD date on macOS via feature detection.
 #
 # Exit codes:
 #   0 — always (caller inspects the printed value)
-_nudge_age_hours() {
+_comment_marker_age_hours() {
 	local repo="$1"
 	local issue_num="$2"
+	local marker="$3"
 	local created_at api_path
 	api_path=$(_issue_comments_api_path "$repo" "$issue_num")
 	created_at=$(gh api --paginate "$api_path" \
-		--jq '[.[] | select(.body | contains("<!-- parent-needs-decomposition -->")) | .created_at] | first // ""' \
-		|| echo "")
+		--jq ".[] | select((.body // \"\") | contains(\"${marker}\")) | .created_at" \
+		2>/dev/null | awk 'NF && !seen { print; seen=1 }' || echo "")
 	if [[ -z "$created_at" ]]; then
 		printf ''
 		return 0
@@ -215,13 +215,22 @@ _nudge_age_hours() {
 		created_epoch=$(date -j -u -f "%Y-%m-%dT%H:%M:%SZ" "$created_at" +%s 2>/dev/null || echo "")
 	fi
 	if [[ -z "$created_epoch" ]]; then
-		log "parent #${issue_num}: cannot parse nudge timestamp '${created_at}'"
+		log "parent #${issue_num}: cannot parse marker timestamp '${created_at}'"
 		printf ''
 		return 0
 	fi
 	local now_epoch
 	now_epoch=$(date +%s)
 	printf '%s' "$(((now_epoch - created_epoch) / 3600))"
+	return 0
+}
+
+# Compute the age in hours of the first `<!-- parent-needs-decomposition -->`
+# nudge comment on a parent issue.
+_nudge_age_hours() {
+	local repo="$1"
+	local issue_num="$2"
+	_comment_marker_age_hours "$repo" "$issue_num" "<!-- parent-needs-decomposition -->"
 	return 0
 }
 
@@ -352,6 +361,7 @@ _has_recent_maintainer_comment() {
 		--jq "[.[] | select(.created_at > \"${cutoff_iso}\")
 			| select(.author_association == \"OWNER\" or .author_association == \"MEMBER\")
 			| select(.body | contains(\"<!-- parent-needs-decomposition -->\") | not)
+			| select(.body | contains(\"<!-- parent-close-contract-incomplete:\") | not)
 			| select(.body | contains(\"<!-- ops:start -->\") | not)
 			| select(.body | contains(\"<!-- provenance:start -->\") | not)
 			| select(.body | contains(\"<!-- aidevops:generator=\") | not)
@@ -404,12 +414,10 @@ _decompose_issue_exists() {
 	local repo="$1"
 	local parent_num="$2"
 	local prefetched_json="${3:-}"
-	# Titles are "Decompose parent-task #NNN: <title>" — include the colon
-	# so startswith("#1234:") cannot false-positive-match "#12345:". Filter
-	# client-side via jq --arg to avoid shell interpolation in the filter
-	# expression. --paginate retrieves all dedup-labelled issues regardless
-	# of count; stderr is not suppressed so jq errors surface in logs.
-	local title_prefix="Decompose parent-task #${parent_num}:"
+	local title_prefix="${4:-Decompose parent-task #${parent_num}:}"
+	# Titles are "Decompose parent-task #NNN: <title>" (or a caller-supplied
+	# prefix ending in ":") so startswith("#1234:") cannot false-positive-match
+	# "#12345:". Filter client-side via jq --arg to avoid shell interpolation.
 	local count="0"
 	if [[ -n "$prefetched_json" ]]; then
 		count=$(printf '%s' "$prefetched_json" \
@@ -471,9 +479,14 @@ This issue closes that loop. Implementing it clears the block on
    is traceable. Use \`#auto-dispatch\` unless the child genuinely
    needs credentials or further decomposition of its own.
 3. **Edit parent #${parent_num}'s body** to add a \`## Children\` section
-   listing each child as \`- #<NNNN> — <short description>\`. This
-   lets \`reconcile_completed_parent_tasks\` detect completion and
-   close the parent automatically once all children merge.
+   listing every child issue as \`- #<NNNN> — <short description>\` (including
+   every native sub-issue from \`gh api repos/${repo}/issues/${parent_num}/sub_issues\`),
+   and replace \`<!-- parent-close-contract: needs-decomposition -->\` (or append if
+   absent) with \`<!-- parent-close-contract: expected-children=N -->\` (exact count
+   \`N\`), \`<!-- parent-close-contract: complete -->\` if no more children are
+   planned, or \`<!-- parent-close-contract: keep-open -->\` if gated phases remain.
+   This lets \`reconcile_completed_parent_tasks\` detect completion and close the
+   parent automatically once all children merge.
 4. **If the parent is genuinely single-unit** (cannot be split, or its
    scope has changed so it no longer needs a parent), close THIS
    issue with an Outcome A rationale comment explaining why, and
@@ -482,9 +495,9 @@ This issue closes that loop. Implementing it clears the block on
 
 ## Acceptance
 
-- Parent #${parent_num} has a \`## Children\` section listing ≥2 children, OR
+- Parent #${parent_num} has a \`## Children\` section covering its children/sub-issues and no unresolved \`needs-decomposition\` close-contract marker, OR
 - Parent #${parent_num} is closed / relabelled with a rationale, OR
-- THIS issue is closed with an Outcome A rationale (parent should not have been a parent).
+- THIS issue is closed with an Outcome A rationale (parent already has a resolved close contract or should not have been a parent).
 
 ## Session Origin
 
@@ -501,11 +514,15 @@ parent may have been decomposed by another session between scan and
 dispatch. Read the CURRENT state of #${parent_num} first, not the state
 that existed when this issue was filed.
 
-- **Outcome A — premise falsified → close THIS issue.** If #${parent_num}
-  now has a \`## Children\` section, linked child PRs/issues with
-  \`Resolves #${parent_num}\` / \`Ref #${parent_num}\` / \`For #${parent_num}\`,
-  explicit \`## Phase N\` refs, or has been closed/relabelled,
-  close THIS issue with the counter-evidence. No PR needed.
+- **Outcome A — premise falsified → close THIS issue.** Apply Outcome A ONLY
+  if #${parent_num} is already closed/relabelled, OR its body ALREADY has a
+  \`## Children\` / \`## Phases\` section covering every native sub-issue AND
+  does NOT carry an unresolved \`<!-- parent-close-contract: needs-decomposition -->\`
+  marker. If children already exist as native sub-issues, comments, or
+  \`Parent: #${parent_num}\` links while the parent body still lacks
+  \`## Children\` or still carries \`needs-decomposition\`, treat that as
+  **Outcome B** and backfill the parent's \`## Children\` section and close-contract
+  marker before closing THIS issue (GH#42498).
 - **Outcome B — premise correct → implement.** Follow the \`## How\`
   steps above. Open any code PRs with \`Ref #${parent_num}\` or
   \`For #${parent_num}\` (parent stays open until children merge, per
@@ -554,7 +571,153 @@ _create_decompose_issue() {
 	# or against manual invocation from a dev shell.
 	gh_create_issue --repo "$repo" --title "$title" \
 		--label "auto-dispatch,tier:thinking,${SCANNER_LABEL},origin:worker" \
-		--body "${body}${sig}"
+		--body "${body}${sig}" || return 1
+	return 0
+}
+
+# GH#42498: Local (0-API-call) filter for parents held on an unresolved
+# needs-decomposition close contract after their known children closed.
+_parent_needs_close_contract_reconcile_candidate() {
+	local parent_obj="$1"
+	local parent_body="$2"
+	local labels_csv=""
+	labels_csv=$(printf '%s' "$parent_obj" | jq -r '
+		[.labels[]? | if type == "string" then . else (.name // empty) end] | join(",")
+	' 2>/dev/null || echo "")
+	case ",${labels_csv}," in
+	*,needs-maintainer-review,* | *,persistent,*) return 1 ;;
+	*,hold-for-review,*) ;;
+	*) return 1 ;;
+	esac
+	if [[ "$parent_body" == *"<!-- parent-close-contract: keep-open -->"* ||
+		"$parent_body" == *"<!-- parent-close-contract: complete -->"* ||
+		"$parent_body" == *"<!-- parent-close-contract: expected-children="* ||
+		"$parent_body" == *"<!-- parent-close-contract: phase-plan -->"* ]]; then
+		return 1
+	fi
+	if [[ "$parent_body" == *"<!-- parent-close-contract: needs-decomposition -->"* ]]; then
+		return 0
+	fi
+	# GH#42262 parity: marker-less parent without ## Phases is treated as needs-decomposition.
+	if [[ "$parent_body" != *"<!-- parent-close-contract:"* ]] &&
+		! grep -qE '^##[[:space:]]+Phases?([[:space:]]+.*)?[[:space:]]*$' 2>/dev/null <<<"$parent_body"; then
+		return 0
+	fi
+	return 1
+}
+
+_build_close_contract_reconcile_body() {
+	local repo="$1"
+	local parent_num="$2"
+	local parent_title="$3"
+	cat <<MD
+<!-- aidevops:generator=parent-close-contract-reconcile parent=${parent_num} -->
+
+Planning-only: GitHub parent close-contract reconciliation (no repository code changes unless filing missing child issues).
+
+## What
+
+Reconcile the incomplete \`needs-decomposition\` close contract on parent-task [#${parent_num}](https://github.com/${repo}/issues/${parent_num}) — _${parent_title}_ — whose known child issues have closed.
+
+## Why
+
+\`reconcile_completed_parent_tasks\` verified every known child of #${parent_num} is closed, then kept #${parent_num} open under \`hold-for-review\` because its body still has an unresolved \`needs-decomposition\` close contract (GH#37679 / GH#42262). Deterministic reconciliation cannot verify whether prose deliverables still have unfiled work; this worker audits the remaining scope and updates the close contract so pulse can converge #${parent_num} autonomously.
+
+## How
+
+1. **Inspect current state:** read #${parent_num}, its comments, its native sub-issues (\`gh api repos/${repo}/issues/${parent_num}/sub_issues\`), and run \`aidevops parent-status ${parent_num} --repo ${repo}\`.
+2. **Audit remaining scope** against the closed children:
+   - **All planned work is covered by existing closed children:** edit #${parent_num} via \`gh-write-helper.sh issue edit\` to add/update a \`## Children\` section listing every child issue (including every native sub-issue), replace \`<!-- parent-close-contract: needs-decomposition -->\` (or append if absent) with \`<!-- parent-close-contract: expected-children=K -->\` (exact count \`K\`) or \`<!-- parent-close-contract: complete -->\`, and remove \`hold-for-review\` ONLY if no maintainer comment requested a separate review hold. Verify \`aidevops parent-status ${parent_num} --repo ${repo}\` reports ready to close, then close THIS issue with evidence.
+   - **Safe unfiled work remains:** file the remaining worker-ready child issues (\`Parent: #${parent_num}\` + native sub-issue links), update #${parent_num}'s \`## Children\` and \`<!-- parent-close-contract: expected-children=K -->\`, remove the stale close-contract \`hold-for-review\` if unblocked, and close THIS issue.
+   - **Genuine maintainer decision or external gate blocks remaining scope:** replace \`needs-decomposition\` with \`<!-- parent-close-contract: keep-open -->\`, keep \`hold-for-review\`, post one concise decision-ready comment naming the exact question/gate, and close THIS issue.
+
+## Acceptance
+
+- Parent #${parent_num} has an explicit close contract (\`expected-children=K\`, \`complete\`, or \`keep-open\`) and a \`## Children\` section covering every native sub-issue, OR
+- Parent #${parent_num} is already closed / resolved (Outcome A).
+
+## Session Origin
+
+Auto-generated by \`.agents/scripts/auto-decomposer-scanner.sh\` (GH#42498).
+Dispatched after parent #${parent_num}'s \`<!-- parent-close-contract-incomplete:needs-decomposition -->\` hold aged ≥${SCANNER_NUDGE_AGE_HOURS}h without maintainer intervention.
+MD
+	return 0
+}
+
+_create_close_contract_reconcile_issue() {
+	local repo="$1"
+	local parent_num="$2"
+	local parent_title="$3"
+	local dry_run="$4"
+	local title="Reconcile parent close-contract #${parent_num}: ${parent_title}"
+	local body
+	body=$(_build_close_contract_reconcile_body "$repo" "$parent_num" "$parent_title")
+
+	if [[ "$dry_run" == true ]]; then
+		log "[DRY-RUN] Would create: ${title}"
+		log "[DRY-RUN] Body length: ${#body} chars"
+		return 0
+	fi
+
+	local sig_helper="${SCRIPT_DIR}/gh-signature-helper.sh"
+	local sig=""
+	[[ -x "$sig_helper" ]] && sig=$("$sig_helper" footer 2>/dev/null || echo "")
+
+	gh label create "$SCANNER_LABEL" --repo "$repo" \
+		--description "Auto-created by auto-decomposer-scanner.sh (t2442)" \
+		--color "C2E0C6" --force >/dev/null 2>&1 || true
+
+	gh_create_issue --repo "$repo" --title "$title" \
+		--label "auto-dispatch,tier:thinking,${SCANNER_LABEL},origin:worker" \
+		--body "${body}${sig}" || return 1
+	return 0
+}
+
+# GH#42498: File a worker-ready close-contract reconciliation issue when a
+# parent was held by deterministic reconciliation on needs-decomposition after
+# all known children closed. Returns 0=filed, 1=not a candidate (caller proceeds
+# to standard decompose scan), 2=candidate skipped (already filed/young/active).
+_maybe_file_close_contract_reconcile() {
+	local repo="$1" parent_num="$2" parent_title="$3" parent_obj="$4"
+	local parent_body="$5" existing_json="$6" now_epoch="$7" dry_run="$8"
+	_parent_needs_close_contract_reconcile_candidate "$parent_obj" "$parent_body" || return 1
+
+	local prefix="Reconcile parent close-contract #${parent_num}:"
+	if _decompose_issue_exists "$repo" "$parent_num" "$existing_json" "$prefix"; then
+		log "parent #${parent_num}: close-contract reconcile issue already exists, skip"
+		return 2
+	fi
+
+	local state_key="${parent_num}:contract" last_filed=0
+	last_filed=$(_read_parent_last_filed "$repo" "$state_key")
+	if [[ "$last_filed" -gt 0 ]] && [[ $((now_epoch - last_filed)) -lt "$AUTO_DECOMPOSER_INTERVAL" ]]; then
+		log "parent #${parent_num}: close-contract reconcile re-file suppressed"
+		return 2
+	fi
+
+	local hold_hours=""
+	hold_hours=$(_comment_marker_age_hours "$repo" "$parent_num" "<!-- parent-close-contract-incomplete:needs-decomposition -->")
+	[[ -n "$hold_hours" ]] || return 1
+	if [[ "$hold_hours" -lt "$SCANNER_NUDGE_AGE_HOURS" ]]; then
+		log "parent #${parent_num}: close-contract hold ${hold_hours}h old (threshold ${SCANNER_NUDGE_AGE_HOURS}h), skip"
+		return 2
+	fi
+
+	local cutoff=""
+	cutoff=$(_iso_cutoff_hours_ago "$MAINTAINER_ACTIVITY_HOURS")
+	if [[ -n "$cutoff" ]] && _has_recent_maintainer_comment "$repo" "$parent_num" "$cutoff"; then
+		log "[skip:recent-maintainer-activity] parent #${parent_num}: OWNER/MEMBER comment in last ${MAINTAINER_ACTIVITY_HOURS}h (close-contract reconcile)"
+		return 2
+	fi
+
+	log "parent #${parent_num}: close-contract needs-decomposition hold ${hold_hours}h old (threshold ${SCANNER_NUDGE_AGE_HOURS}h), filing reconcile issue"
+	if ! _create_close_contract_reconcile_issue "$repo" "$parent_num" "$parent_title" "$dry_run"; then
+		log "parent #${parent_num}: failed to create close-contract reconcile issue"
+		return 2
+	fi
+	if [[ "$dry_run" != true ]]; then
+		_update_parent_state "$repo" "$state_key" "$now_epoch"
+	fi
 	return 0
 }
 
@@ -651,6 +814,21 @@ _resolve_parent_body() {
 	return 0
 }
 
+_parent_refile_suppressed() {
+	local repo="$1" parent_num="$2" now_epoch="$3"
+	local last_filed
+	last_filed=$(_read_parent_last_filed "$repo" "$parent_num")
+	if [[ "$last_filed" -gt 0 ]]; then
+		local elapsed_since_filed=$((now_epoch - last_filed))
+		if [[ "$elapsed_since_filed" -lt "$AUTO_DECOMPOSER_INTERVAL" ]]; then
+			local days_remaining=$(((AUTO_DECOMPOSER_INTERVAL - elapsed_since_filed) / 86400))
+			log "parent #${parent_num}: re-file suppressed (filed $((elapsed_since_filed / 86400))d ago, gate ${days_remaining}d remaining)"
+			return 0
+		fi
+	fi
+	return 1
+}
+
 do_scan() {
 	local repo="$1"
 	local dry_run="$2"
@@ -660,7 +838,7 @@ do_scan() {
 	local parents_json empty_arr="[]"
 	parents_json=$(gh issue list --repo "$repo" --label "parent-task" \
 		--state open --limit "$SCANNER_PARENT_LIST_LIMIT" \
-		--json number,title,body 2>/dev/null || printf '%s' "$empty_arr")
+		--json number,title,body,labels 2>/dev/null || printf '%s' "$empty_arr")
 	if [[ "$parents_json" == "$empty_arr" ]]; then
 		log "No open parent-task issues in ${repo}"
 		return 0
@@ -672,7 +850,7 @@ do_scan() {
 
 	local issues_created=0 total_seen=0 skipped_no_nudge=0 skipped_too_young=0 skipped_existing=0 skipped_refiled=0
 	local skipped_has_children=0 skipped_maintainer_activity=0 skipped_phase_reconcile=0
-	local parent_obj="" parent_num="" parent_title="" parent_body="" skip_reason=""
+	local parent_obj="" parent_num="" parent_title="" parent_body="" skip_reason="" contract_rc=0
 	while IFS= read -r parent_obj; do
 		[[ -n "$parent_obj" ]] || continue
 		_auto_decomposer_worker_reserve_allows "$repo" || break
@@ -685,25 +863,23 @@ do_scan() {
 			break
 		fi
 
+		parent_body=$(_resolve_parent_body "$repo" "$parent_num" "$parent_obj")
+		contract_rc=0
+		_maybe_file_close_contract_reconcile "$repo" "$parent_num" "$parent_title" \
+			"$parent_obj" "$parent_body" "$existing_decompose_json" "$now_epoch" "$dry_run" || contract_rc=$?
+		[[ "$contract_rc" -eq 0 ]] && { issues_created=$((issues_created + 1)); continue; }
+		[[ "$contract_rc" -eq 2 ]] && { skipped_existing=$((skipped_existing + 1)); continue; }
+
 		if _decompose_issue_exists "$repo" "$parent_num" "$existing_decompose_json"; then
 			log "parent #${parent_num}: decompose issue already exists, skip"
 			skipped_existing=$((skipped_existing + 1))
 			continue
 		fi
-
-		local last_filed
-		last_filed=$(_read_parent_last_filed "$repo" "$parent_num")
-		if [[ "$last_filed" -gt 0 ]]; then
-			local elapsed_since_filed=$(( now_epoch - last_filed ))
-			if [[ "$elapsed_since_filed" -lt "$AUTO_DECOMPOSER_INTERVAL" ]]; then
-				local days_remaining=$(( (AUTO_DECOMPOSER_INTERVAL - elapsed_since_filed) / 86400 ))
-				log "parent #${parent_num}: re-file suppressed (filed $((elapsed_since_filed / 86400))d ago, gate ${days_remaining}d remaining)"
-				skipped_refiled=$((skipped_refiled + 1))
-				continue
-			fi
+		if _parent_refile_suppressed "$repo" "$parent_num" "$now_epoch"; then
+			skipped_refiled=$((skipped_refiled + 1))
+			continue
 		fi
 
-		parent_body=$(_resolve_parent_body "$repo" "$parent_num" "$parent_obj")
 		skip_reason=$(_evaluate_gh21017_skip_reason "$repo" "$parent_num" "$parent_body")
 		case "$skip_reason" in
 			phase-plan-awaiting-reconcile) log "[skip:phase-plan-awaiting-reconcile] parent #${parent_num}: ## Phases has zero child refs; parent reconcile will bootstrap the next phase child"; skipped_phase_reconcile=$((skipped_phase_reconcile + 1)); continue ;;
