@@ -593,3 +593,40 @@ test("shell env hook with blank agentsDir does not read VERSION from process cwd
     }
   });
 });
+
+test("shell env hook stamps OpenCode 2 runtime version and profile over stale V1 version", async () => {
+  await withCleanHeadlessProcessEnv(async () => {
+    const hook = createShellEnvHook({
+      agentsDir: "/tmp/aidevops-agents",
+      scriptsDir: "/tmp/aidevops-scripts",
+      workspaceDir: "/tmp/aidevops-workspace",
+      runtimeVersion: "2.4.6",
+      runtimeProfile: "v2",
+    });
+    const output = { env: { PATH: "/usr/bin:/bin", OPENCODE_VERSION: "1.4.8" } };
+
+    await hook({ sessionID: "oc2-session" }, output);
+
+    assert.equal(output.env.OPENCODE_VERSION, "2.4.6");
+    assert.equal(output.env.AIDEVOPS_OPENCODE_PROFILE, "v2");
+    assert.equal(output.env.OPENCODE, "1");
+  });
+});
+
+test("shell env hook does not clobber explicit OPENCODE=false under v2 profile", async () => {
+  await withCleanHeadlessProcessEnv(async () => {
+    const hook = createShellEnvHook({
+      agentsDir: "/tmp/aidevops-agents",
+      scriptsDir: "/tmp/aidevops-scripts",
+      workspaceDir: "/tmp/aidevops-workspace",
+      runtimeVersion: "2.4.6",
+      runtimeProfile: "v2",
+    });
+    const output = { env: { PATH: "/usr/bin:/bin", OPENCODE: "false" } };
+
+    await hook({ sessionID: "oc2-session" }, output);
+
+    assert.equal(output.env.OPENCODE, "false");
+    assert.equal(output.env.OPENCODE_VERSION, "2.4.6");
+  });
+});

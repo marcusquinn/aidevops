@@ -211,7 +211,7 @@ _sql_quote() {
 
 _find_explicit_session_id() {
 	local db_path="$1"
-	local explicit_session_id="${AIDEVOPS_SIG_SESSION_ID:-${OPENCODE_SESSION_ID:-}}"
+	local explicit_session_id="${AIDEVOPS_SIG_SESSION_ID:-${OPENCODE_SESSION_ID:-${AIDEVOPS_OPENCODE_SESSION_ID:-}}}"
 
 	if [[ -z "$explicit_session_id" ]]; then
 		echo ""
@@ -423,18 +423,94 @@ _interactive_sig_boundary_file() {
 	return 0
 }
 
+_harness_supports_session_metrics() {
+	local harness_id="${1:-}"
+	case "$harness_id" in
+	antigravity | antigravity-cli | antigravity-ide | claude-code | codex | gemini-cli) return 0 ;;
+	*) return 1 ;;
+	esac
+}
+
+_harness_metrics_python_call() {
+	local harness_id="$1"
+	shift
+	local py_helper="${SCRIPT_DIR}/gh_signature_harness_metrics.py"
+	[[ -r "$py_helper" ]] && command -v python3 &>/dev/null || return 0
+	local cwd repo_root wt_out main_worktree
+	cwd=$(pwd 2>/dev/null || echo "")
+	repo_root=$(git rev-parse --show-toplevel 2>/dev/null || echo "$cwd")
+	wt_out=$(git worktree list --porcelain 2>/dev/null || echo "")
+	main_worktree="${wt_out%%$'\n'*}"
+	main_worktree="${main_worktree#worktree }"
+	python3 "$py_helper" \
+		--harness "$harness_id" \
+		--cwd "$cwd" \
+		--repo-root "$repo_root" \
+		--main-worktree "$main_worktree" \
+		"$@" 2>/dev/null || true
+	return 0
+}
+
 _resolve_active_session_id() {
-	if ! _is_opencode_runtime; then
-		printf '%s' "${AIDEVOPS_SIG_SESSION_ID:-}"
+	local active_harness="${1:-}"
+	if [[ -z "$active_harness" ]]; then
+		if _is_opencode_runtime; then
+			active_harness="opencode"
+		elif declare -F _detect_harness_id >/dev/null 2>&1; then
+			active_harness=$(_detect_harness_id)
+		fi
+	fi
+
+	if [[ "$active_harness" == "opencode" ]]; then
+		local db_path
+		db_path=$(_opencode_db_path)
+		if [[ -r "$db_path" ]] && command -v sqlite3 &>/dev/null; then
+			_find_session_id "$db_path"
+			return 0
+		fi
+		printf '%s' "${AIDEVOPS_SIG_SESSION_ID:-${OPENCODE_SESSION_ID:-${AIDEVOPS_OPENCODE_SESSION_ID:-}}}"
 		return 0
 	fi
-	local db_path
-	db_path=$(_opencode_db_path)
-	if [[ -r "$db_path" ]] && command -v sqlite3 &>/dev/null; then
-		_find_session_id "$db_path"
+
+	if [[ -n "${AIDEVOPS_SIG_SESSION_ID:-}" ]]; then
+		printf '%s' "$AIDEVOPS_SIG_SESSION_ID"
 		return 0
 	fi
-	printf '%s' "${AIDEVOPS_SIG_SESSION_ID:-}"
+
+	case "$active_harness" in
+	antigravity | antigravity-cli | antigravity-ide)
+		local raw_agy="${ANTIGRAVITY_CONVERSATION_ID:-${AGY_SESSION_ID:-}}"
+		if [[ -n "$raw_agy" ]]; then
+			raw_agy="${raw_agy#agy_}"
+			printf 'agy_%s' "$raw_agy"
+			return 0
+		fi
+		;;
+	claude-code)
+		if [[ -n "${CLAUDE_SESSION_ID:-}" ]]; then
+			printf 'claude_%s' "${CLAUDE_SESSION_ID#claude_}"
+			return 0
+		fi
+		;;
+	codex)
+		if [[ -n "${CODEX_THREAD_ID:-}" ]]; then
+			printf 'codex_%s' "${CODEX_THREAD_ID#codex_}"
+			return 0
+		fi
+		;;
+	gemini-cli)
+		if [[ -n "${GEMINI_SESSION_ID:-}" ]]; then
+			printf 'gemini_%s' "${GEMINI_SESSION_ID#gemini_}"
+			return 0
+		fi
+		;;
+	esac
+
+	if _harness_supports_session_metrics "$active_harness"; then
+		_harness_metrics_python_call "$active_harness" --resolve-session-id
+		return 0
+	fi
+	printf '%s' ""
 	return 0
 }
 
@@ -529,10 +605,11 @@ _interactive_sig_lock_release() {
 	return 0
 }
 
-# Args: $1 session id, $2 ledger lines consumed by this footer (optional)
+# Args: $1 session id, $2 ledger lines consumed by this footer (optional), $3 latest event ms (optional)
 _interactive_sig_boundary_advance() {
 	local session_id="$1"
 	local consumed_lines="${2:-}"
+	local external_latest_ms="${3:-}"
 	local boundary_file boundary_dir
 	boundary_file=$(_interactive_sig_boundary_file "$session_id") || return 0
 	boundary_dir=$(_interactive_sig_boundary_dir)
@@ -541,6 +618,9 @@ _interactive_sig_boundary_advance() {
 	[[ ! -L "$boundary_file" ]] || return 0
 
 	local next_ms=$(($(date +%s) * 1000))
+	if [[ "$external_latest_ms" =~ ^[1-9][0-9]{12}$ ]] && [[ $((external_latest_ms + 1)) -gt "$next_ms" ]]; then
+		next_ms=$((external_latest_ms + 1))
+	fi
 	if _is_opencode_runtime && command -v sqlite3 &>/dev/null; then
 		local db_path
 		db_path=$(_opencode_db_path)
@@ -635,11 +715,15 @@ _resolve_issue_created_epoch() {
 	local issue_created="$2"
 
 	if [[ -n "$issue_created" ]]; then
+		local normalized_iso="$issue_created"
+		if [[ "$normalized_iso" =~ ^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})\.[0-9]+Z$ ]]; then
+			normalized_iso="${BASH_REMATCH[1]}Z"
+		fi
 		local parsed_epoch=""
-		if date -j -u -f "$_GH_SIG_ISO_FMT" "$issue_created" "+%s" &>/dev/null 2>&1; then
-			parsed_epoch=$(date -j -u -f "$_GH_SIG_ISO_FMT" "$issue_created" "+%s" 2>/dev/null || echo "")
-		elif date -d "$issue_created" "+%s" &>/dev/null 2>&1; then
-			parsed_epoch=$(date -d "$issue_created" "+%s" 2>/dev/null || echo "")
+		if date -j -u -f "$_GH_SIG_ISO_FMT" "$normalized_iso" "+%s" &>/dev/null 2>&1; then
+			parsed_epoch=$(date -j -u -f "$_GH_SIG_ISO_FMT" "$normalized_iso" "+%s" 2>/dev/null || echo "")
+		elif date -d "$normalized_iso" "+%s" &>/dev/null 2>&1; then
+			parsed_epoch=$(date -d "$normalized_iso" "+%s" 2>/dev/null || echo "")
 		fi
 
 		if [[ -n "$parsed_epoch" ]]; then
@@ -775,6 +859,7 @@ _gh_sig_env_truthy() {
 }
 
 _detect_explicit_session_type() {
+	local active_harness="${1:-}"
 	case "${AIDEVOPS_SESSION_ORIGIN:-}" in
 	worker)
 		echo "worker"
@@ -789,13 +874,28 @@ _detect_explicit_session_type() {
 	if _gh_sig_env_truthy "${FULL_LOOP_HEADLESS:-}" ||
 		_gh_sig_env_truthy "${AIDEVOPS_HEADLESS:-}" ||
 		_gh_sig_env_truthy "${OPENCODE_HEADLESS:-}" ||
+		_gh_sig_env_truthy "${CLAUDE_HEADLESS:-}" ||
 		_gh_sig_env_truthy "${GITHUB_ACTIONS:-}"; then
 		echo "worker"
 		return 0
 	fi
+	if [[ -z "$active_harness" || "$active_harness" == "codex" ]] && _gh_sig_env_truthy "${CODEX_CI:-}"; then
+		echo "worker"
+		return 0
+	fi
+	if [[ "$active_harness" == "none" ]]; then
+		echo ""
+		return 0
+	fi
+	if [[ -n "$active_harness" ]]; then
+		echo "interactive"
+		return 0
+	fi
 
-	if _gh_sig_env_truthy "${OPENCODE:-}" || [[ -n "${OPENCODE_SESSION_ID:-}" ]] ||
-		_gh_sig_env_truthy "${CLAUDE_CODE:-}" || [[ -n "${CLAUDE_SESSION_ID:-}" ]]; then
+	if _gh_sig_env_truthy "${OPENCODE:-}" || [[ -n "${OPENCODE_SESSION_ID:-}${AIDEVOPS_OPENCODE_SESSION_ID:-}" ]] ||
+		_gh_sig_env_truthy "${CLAUDE_CODE:-}" || _gh_sig_env_truthy "${CLAUDECODE:-}" || [[ -n "${CLAUDE_SESSION_ID:-}${CLAUDE_CODE_ENTRYPOINT:-}${CLAUDE_CODE_SSE_PORT:-}" ]] ||
+		_gh_sig_env_truthy "${ANTIGRAVITY_AGENT:-}" || [[ -n "${ANTIGRAVITY_CONVERSATION_ID:-}${ANTIGRAVITY_AGENTAPI_EXE:-}${ANTIGRAVITY_LS_ADDRESS:-}${AGY_SESSION_ID:-}" ]] ||
+		[[ -n "${CODEX_THREAD_ID:-}${CODEX_SANDBOX:-}" ]] || _gh_sig_env_truthy "${GEMINI_CLI:-}"; then
 		echo "interactive"
 		return 0
 	fi
@@ -805,15 +905,16 @@ _detect_explicit_session_type() {
 }
 
 _detect_session_type() {
+	local active_harness="${1:-}"
 	local explicit_type
-	explicit_type=$(_detect_explicit_session_type)
+	explicit_type=$(_detect_explicit_session_type "$active_harness")
 	if [[ -n "$explicit_type" ]]; then
 		echo "$explicit_type"
 		return 0
 	fi
 
 	# Guard: only query OpenCode DB in OpenCode runtime (GH#17689)
-	if ! _is_opencode_runtime; then
+	if [[ "$active_harness" == "none" ]] || ! _is_opencode_runtime; then
 		echo ""
 		return 0
 	fi
@@ -1116,18 +1217,21 @@ _detect_issue_cli_context() {
 		return 0
 	fi
 
-	local version
-	version=$(gh api "repos/${repo_slug}/issues/${issue_number}/comments" \
+	local match_line cli_name version
+	match_line=$(gh api "repos/${repo_slug}/issues/${issue_number}/comments" \
 		--paginate --jq '.[].body // ""' 2>/dev/null |
-		grep -oE 'plugin for \[OpenCode\]\([^)]*\) v[0-9]+\.[0-9]+\.[0-9]+' |
-		grep -oE '[0-9]+\.[0-9]+\.[0-9]+' |
+		grep -oE 'plugin for \[[^]]+\]\([^)]*\) v[0-9]+\.[0-9]+\.[0-9]+' |
 		tail -1 || echo "")
 
-	if [[ -n "$version" ]]; then
-		printf 'OpenCode|%s\n' "$version"
-	else
-		echo ""
+	if [[ -n "$match_line" ]]; then
+		cli_name=$(printf '%s' "$match_line" | sed -nE 's/^plugin for \[([^]]+)\].*/\1/p')
+		version=$(printf '%s' "$match_line" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | tail -1 || echo "")
+		if [[ -n "$cli_name" && -n "$version" ]]; then
+			printf '%s|%s\n' "$cli_name" "$version"
+			return 0
+		fi
 	fi
+	echo ""
 	return 0
 }
 
@@ -1141,11 +1245,15 @@ _detect_total_time() {
 	local issue_created="$2"
 
 	if [[ -n "$issue_created" ]]; then
+		local normalized_iso="$issue_created"
+		if [[ "$normalized_iso" =~ ^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})\.[0-9]+Z$ ]]; then
+			normalized_iso="${BASH_REMATCH[1]}Z"
+		fi
 		local created_epoch now_epoch
-		if date -j -u -f "$_GH_SIG_ISO_FMT" "$issue_created" "+%s" &>/dev/null 2>&1; then
-			created_epoch=$(date -j -u -f "$_GH_SIG_ISO_FMT" "$issue_created" "+%s" 2>/dev/null || echo "")
+		if date -j -u -f "$_GH_SIG_ISO_FMT" "$normalized_iso" "+%s" &>/dev/null 2>&1; then
+			created_epoch=$(date -j -u -f "$_GH_SIG_ISO_FMT" "$normalized_iso" "+%s" 2>/dev/null || echo "")
 		else
-			created_epoch=$(date -d "$issue_created" "+%s" 2>/dev/null || echo "")
+			created_epoch=$(date -d "$normalized_iso" "+%s" 2>/dev/null || echo "")
 		fi
 		if [[ -n "$created_epoch" ]]; then
 			now_epoch=$(date "+%s")

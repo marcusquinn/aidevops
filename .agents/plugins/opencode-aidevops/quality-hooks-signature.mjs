@@ -65,12 +65,21 @@ import {
 export { FAIL_REASON };
 export { SIG_MARKER, hasTrustedSignatureSignal, isGhWriteCommand, isMachineProtocolCommand };
 
-function _signatureHelperEnv(explicitModel = "", useProcessModelFallback = true) {
+function _signatureHelperEnv(explicitModel = "", useProcessModelFallback = true, runtimeOptions = {}) {
   const helperEnv = {
     ...process.env,
     AIDEVOPS_SIG_CLI: process.env.AIDEVOPS_SIG_CLI || "OpenCode",
     AIDEVOPS_SIG_TOKENS: process.env.AIDEVOPS_SIG_TOKENS || "0",
   };
+  if (runtimeOptions.runtimeVersion) {
+    helperEnv.OPENCODE_VERSION = runtimeOptions.runtimeVersion;
+  }
+  if (runtimeOptions.runtimeProfile === "v2") {
+    helperEnv.AIDEVOPS_OPENCODE_PROFILE = "v2";
+    if (helperEnv.OPENCODE === undefined || helperEnv.OPENCODE === "") {
+      helperEnv.OPENCODE = "1";
+    }
+  }
   const fallbackModel = useProcessModelFallback
     ? process.env.AIDEVOPS_SIG_MODEL || process.env.OPENCODE_MODEL || ""
     : "";
@@ -102,7 +111,10 @@ function _generateSignature(helperPath, bodyValue, log, options = {}) {
       // AIDEVOPS_SIGNATURE_HELPER_TIMEOUT_MS: test-load override, clamped 5s..120s (GH#38750).
       timeout: Math.min(Math.max(process.env.AIDEVOPS_SIGNATURE_HELPER_TIMEOUT_MS | 0, 5000), 120000),
       stdio: ["pipe", "pipe", "pipe"],
-      env: _signatureHelperEnv(options.model, options.useProcessModelFallback),
+      env: _signatureHelperEnv(options.model, options.useProcessModelFallback, {
+        runtimeVersion: options.runtimeVersion,
+        runtimeProfile: options.runtimeProfile,
+      }),
     });
     if (!sig || !sig.includes(SIG_MARKER)) {
       log("WARN", "gh-signature-helper output missing marker; refusing to inject");
@@ -264,6 +276,8 @@ export function checkSignatureFooterGate(cmd, log, scriptsDir, output, options =
       commandWorkdir,
       model: options.model,
       useProcessModelFallback: options.useProcessModelFallback,
+      runtimeVersion: options.runtimeVersion,
+      runtimeProfile: options.runtimeProfile,
     });
     if (result.status === "ok") {
       if (result.cmd !== cmd) {

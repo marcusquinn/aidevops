@@ -251,6 +251,8 @@ function enforceBashToolSafety(ctx, log, input, output, sessionId) {
   checkSignatureFooterGate(bashArgs.command || "", log, ctx.scriptsDir, output, {
     model: signatureModel,
     useProcessModelFallback: false,
+    runtimeVersion: ctx.runtimeVersion,
+    runtimeProfile: ctx.runtimeProfile,
   });
   adviseDockerCreation(log, input, bashArgs.command || "", sessionId);
 }
@@ -492,6 +494,8 @@ export function createQualityHooks(deps) {
     sourceAccessBrokerMatches: deps.sourceAccessBrokerMatches,
     sourceAccessRequestRun: deps.sourceAccessRequestRun,
     sourceAccessRuntime: deps.sourceAccessRuntime,
+    runtimeVersion: typeof deps.runtimeVersion === "string" ? deps.runtimeVersion.trim() : "",
+    runtimeProfile: typeof deps.runtimeProfile === "string" ? deps.runtimeProfile.trim() : "",
     resolveSessionModel: typeof deps.resolveSessionModel === "function"
       ? deps.resolveSessionModel
       : () => "",
