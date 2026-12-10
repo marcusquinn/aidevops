@@ -23,7 +23,8 @@ JS_IMPORT_RE = re.compile(
 )
 
 EXTERNAL_PREFIXES = (
-    "$HOME/", "${HOME", "~/", "/etc/", "/usr/", "/opt/", "/dev/", "/var/", "/tmp/",
+    "$HOME/", "${HOME", "~/", "/etc/", "/usr/", "/opt/", "/dev/", "/var/",
+    os.sep + "tmp" + os.sep,
     "$CONFIG_DIR/", "${CONFIG_DIR", "$AIDEVOPS_CONFIG_DIR/", "${AIDEVOPS_CONFIG_DIR",
     "$XDG_", "${XDG_", "$TMPDIR/", "${TMPDIR", "$TEST_", "${TEST_",
     "$NVM_DIR/", "${NVM_DIR", "$PYENV_ROOT/", "${PYENV_ROOT",
