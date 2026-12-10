@@ -597,7 +597,7 @@ def cmd_index(provider: str, memory_db: str, embeddings_db: str):
     indexed = 0
     skipped = 0
     for memory_id, content, mem_type, tags in rows:
-        content_hash = hashlib.md5(content.encode()).hexdigest()
+        content_hash = hashlib.sha256(content.encode()).hexdigest()
 
         # Check if already indexed with same content and same provider
         existing = emb_conn.execute(
@@ -644,7 +644,7 @@ def cmd_add(provider: str, memory_db: str, embeddings_db: str, memory_id: str):
         sys.exit(1)
 
     content, mem_type, tags = row
-    content_hash = hashlib.md5(content.encode()).hexdigest()
+    content_hash = hashlib.sha256(content.encode()).hexdigest()
 
     combined = f"[{mem_type}] {content}"
     if tags:

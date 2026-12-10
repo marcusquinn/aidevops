@@ -62,10 +62,10 @@ if ( ! class_exists( 'WPAD_Config_File' ) ) {
 		 */
 		public static function backup_root( $tool ) {
 			$home = (string) getenv( 'HOME' );
-			if ( '' === $home || ! is_dir( $home ) || ! is_writable( $home ) ) {
+			if ( ! is_dir( $home ) || ! is_writable( $home ) ) {
 				throw new WPAD_Config_Error( 'No writable HOME for backups; set HOME for the WP-CLI user', 1 );
 			}
-			return rtrim( $home, '/' ) . '/.aidevops-backups/' . $tool . '/' . substr( md5( (string) get_option( 'siteurl' ) ), 0, 12 );
+			return rtrim( $home, '/' ) . '/.aidevops-backups/' . $tool . '/' . substr( hash( 'sha256', (string) get_option( 'siteurl' ) ), 0, 16 );
 		}
 
 		/**

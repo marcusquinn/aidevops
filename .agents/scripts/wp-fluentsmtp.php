@@ -176,6 +176,7 @@ if ( ! class_exists( 'WPFS_Cli' ) ) {
 				'sender_email' => $sender,
 				'region'       => WPFS_Store::field( $provider, 'region' ),
 				'keys'         => self::key_state( $provider ),
+				// External FluentSMTP schema identifier (md5(sender)); preserve for plugin compatibility (GH#41231).
 				'key_matches'  => md5( $sender ) === $key,
 				'mapped'       => WPFS_Store::field( $mappings, $sender ) === $key ? 'yes' : 'no',
 				'senders'      => array_keys( $mappings, $key, true ),

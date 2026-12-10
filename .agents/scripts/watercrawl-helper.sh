@@ -216,15 +216,19 @@ docker_setup() {
 		print_info "Creating environment configuration..."
 		cp "$WATERCRAWL_DIR/docker/.env.example" "$WATERCRAWL_DIR/docker/.env"
 
-		# Generate secure keys
+		# Generate secure keys.
+		# External dependency (GH#41231): WaterCrawl's Django backend expects a
+		# standard 32-byte URL-safe base64 Fernet key (AES-128-CBC + HMAC-SHA256);
+		# a longer key is invalid for Fernet and cannot upgrade AES-128 unilaterally.
 		local secret_key
 		secret_key=$(openssl rand -hex 32)
 		local api_encryption_key
-		api_encryption_key=$(python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())" 2>/dev/null || openssl rand -base64 32)
+		api_encryption_key=$(python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())" 2>/dev/null || openssl rand -base64 32 | tr '+/' '-_')
 
-		# Update .env with secure values
+		# Update .env with secure values and owner-only permissions
 		sed_inplace "s|SECRET_KEY=.*|SECRET_KEY=$secret_key|" "$WATERCRAWL_DIR/docker/.env"
 		sed_inplace "s|API_ENCRYPTION_KEY=.*|API_ENCRYPTION_KEY=$api_encryption_key|" "$WATERCRAWL_DIR/docker/.env"
+		chmod 600 "$WATERCRAWL_DIR/docker/.env"
 
 		print_success "Environment file created with secure keys"
 	else
