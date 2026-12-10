@@ -10,6 +10,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.387] - 2026-12-10
+
+### Changed
+
+- Maintenance: sync GitHub issue refs to TODO.md (#42415)
+- Refactor: split release projection out of headless-runtime-failure.sh (#42394)
+
+### Fixed
+
+- fall back to V1 when default V2 is unconfigured, seed non-secret V1 config, and fix status preview (#42416)
+- handle reusable workflow caller prefixes and verified non-scan gate needs (#42420)
+- rename readonly DEFAULT_TIMEOUT, add edit subcommand, and refresh video-muapi.md (#42419)
+- default AIDEVOPS_GH_ADMISSION_CLASS=delivery across interactive delivery commands (#42422)
+- rename readonly DEFAULT_TIMEOUT to avoid shared-constants.sh collision (#42417)
+- unify idle available-work gate exclusions with candidate builder (#42414)
+
 ## [3.39.386] - 2026-12-10
 
 ### Fixed
