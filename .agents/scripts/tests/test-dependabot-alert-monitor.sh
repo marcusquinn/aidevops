@@ -54,6 +54,32 @@ TEST_CORE_REMAINING=5000
 TEST_ALERT_FAILURE_REPO=""
 TEST_ALERT_FAILURE_MESSAGE=""
 
+test_alerts_response() {
+	local endpoint="$1"
+	local repo_slug="${endpoint#repos/}"
+	repo_slug="${repo_slug%%/dependabot/alerts*}"
+	if [[ -n "$TEST_ALERT_FAILURE_REPO" && "$repo_slug" == "$TEST_ALERT_FAILURE_REPO" ]]; then
+		printf '%s\n' "$TEST_ALERT_FAILURE_MESSAGE" >&2
+		return 1
+	fi
+	case "$repo_slug" in
+	owner/project)
+		cat <<'JSON'
+[[
+  {"state":"open","dependency":{"package":{"name":"litellm","ecosystem":"pip"},"manifest_path":"requirements.txt"},"security_advisory":{"severity":"high"},"security_vulnerability":{"first_patched_version":{"identifier":"1.84.0"}}},
+  {"state":"open","dependency":{"package":{"name":"litellm","ecosystem":"pip"},"manifest_path":"requirements-lock.txt"},"security_advisory":{"severity":"critical"},"security_vulnerability":{"first_patched_version":{"identifier":"1.84.0"}}},
+  {"state":"open","dependency":{"package":{"name":"diskcache","ecosystem":"pip"},"manifest_path":"requirements.txt"},"security_advisory":{"severity":"medium"},"security_vulnerability":{"first_patched_version":null}},
+  {"state":"open","dependency":{"package":{"name":"aiohttp","ecosystem":"pip"},"manifest_path":"uv.lock"},"security_advisory":{"severity":"high"},"security_vulnerability":{"first_patched_version":{"identifier":"3.9.4"}}},
+  {"state":"open","dependency":{"package":{"name":"aiohttp","ecosystem":"pip"},"manifest_path":"uv.lock"},"security_advisory":{"severity":"medium"},"security_vulnerability":{"first_patched_version":{"identifier":"3.10.11"}}},
+  {"state":"open","dependency":{"package":{"name":"aiohttp","ecosystem":"pip"},"manifest_path":"uv.lock"},"security_advisory":{"severity":"low"},"security_vulnerability":{"first_patched_version":null}}
+]]
+JSON
+		;;
+	*) printf '[]\n' ;;
+	esac
+	return 0
+}
+
 gh() {
 	local command="${1:-}"
 	shift || true
@@ -100,27 +126,8 @@ gh() {
 			fi
 			;;
 		repos/*/dependabot/alerts*)
-			local repo_slug="${endpoint#repos/}"
-			repo_slug="${repo_slug%%/dependabot/alerts*}"
-			if [[ -n "$TEST_ALERT_FAILURE_REPO" && "$repo_slug" == "$TEST_ALERT_FAILURE_REPO" ]]; then
-				printf '%s\n' "$TEST_ALERT_FAILURE_MESSAGE" >&2
-				return 1
-			fi
-			case "$repo_slug" in
-			owner/project)
-				cat <<'JSON'
-[[
-  {"state":"open","dependency":{"package":{"name":"litellm","ecosystem":"pip"},"manifest_path":"requirements.txt"},"security_advisory":{"severity":"high"},"security_vulnerability":{"first_patched_version":{"identifier":"1.84.0"}}},
-  {"state":"open","dependency":{"package":{"name":"litellm","ecosystem":"pip"},"manifest_path":"requirements-lock.txt"},"security_advisory":{"severity":"critical"},"security_vulnerability":{"first_patched_version":{"identifier":"1.84.0"}}},
-  {"state":"open","dependency":{"package":{"name":"diskcache","ecosystem":"pip"},"manifest_path":"requirements.txt"},"security_advisory":{"severity":"medium"},"security_vulnerability":{"first_patched_version":null}},
-  {"state":"open","dependency":{"package":{"name":"aiohttp","ecosystem":"pip"},"manifest_path":"uv.lock"},"security_advisory":{"severity":"high"},"security_vulnerability":{"first_patched_version":{"identifier":"3.9.4"}}},
-  {"state":"open","dependency":{"package":{"name":"aiohttp","ecosystem":"pip"},"manifest_path":"uv.lock"},"security_advisory":{"severity":"medium"},"security_vulnerability":{"first_patched_version":{"identifier":"3.10.11"}}},
-  {"state":"open","dependency":{"package":{"name":"aiohttp","ecosystem":"pip"},"manifest_path":"uv.lock"},"security_advisory":{"severity":"low"},"security_vulnerability":{"first_patched_version":null}}
-]]
-JSON
-				;;
-			*) printf '[]\n' ;;
-			esac
+			test_alerts_response "$endpoint"
+			return $?
 			;;
 		*)
 			printf '[]\n'
@@ -203,6 +210,7 @@ gh_create_issue() {
 	return 0
 }
 
+export -f test_alerts_response
 export -f gh
 export -f gh_create_issue
 
