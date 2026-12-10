@@ -190,7 +190,7 @@ jobs:
 
           # Documentation under scripts/ is not executable shell scope.
           code_changed=$(printf '%s\n' "$changed" | grep -Ev '\.md$|^todo/' || true)
-          if printf '%s\n' "$code_changed" | grep -qE '(^|/)[^/]+\.sh$|(^|/)\.shellcheckrc$|^\.github/workflows/|^\.agents/scripts/'; then
+          if printf '%s\n' "$code_changed" | grep -qE '(^|/)[^/]+\.sh$|(^|/)\.shellcheckrc$|^\.github/workflows/|^\.agents/scripts/|^\.agents/configs/gate-definitions\.conf$'; then
             echo "Shell-relevant files changed."
             echo "shell=true" >> "$GITHUB_OUTPUT"
           else
@@ -242,16 +242,16 @@ jobs:
         fetch-depth: 0
         filter: blob:none
 
-    # GH#41629: pin ShellCheck to the version maintainers and the release
-    # preflight run, so rules added in newer releases (for example SC2337 in
-    # 0.12.0) fail the PR instead of the next release preflight.
+    # GH#41629 / GH#41328: install the ShellCheck version pinned in the shared
+    # gate definition (.agents/configs/gate-definitions.conf), so rules added
+    # in newer releases (e.g. SC2337 in 0.12.0) fail PRs instead of release preflight.
     - name: Install pinned ShellCheck
       if: needs.detect-scope.outputs.shell == 'true'
-      env:
-        SHELLCHECK_VERSION: "0.12.0"
-        SHELLCHECK_SHA256: 28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
       run: |
         set -euo pipefail
+        source .agents/scripts/gate-definition-helper.sh
+        SHELLCHECK_VERSION="${GATE_SHELLCHECK_PINNED_VERSION}"
+        SHELLCHECK_SHA256="${GATE_SHELLCHECK_LINUX_X64_SHA256}"
         archive="shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
         curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/$archive"
         echo "${SHELLCHECK_SHA256}  $RUNNER_TEMP/$archive" | sha256sum -c -
@@ -268,22 +268,23 @@ jobs:
         BASE_SHA: ${{ github.event.pull_request.base.sha }}
         HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       run: |
-        # GH#33182 & GH#41920: .shellcheckrc and .agents/scripts/.shellcheckrc
-        # both disable external-sources (SC1091), so `shellcheck -S error` is
-        # strictly per-file. On ordinary PRs, check only changed *.sh files;
-        # fail open to the full repository inventory on push events, merge-base
-        # failure, or changes to the ShellCheck pin, .shellcheckrc, or
-        # lint-file-discovery.sh. Daily shellcheck-main-health.yml covers main.
+        # GH#33182, GH#41920, GH#41328: .shellcheckrc and .agents/scripts/.shellcheckrc
+        # both disable external-sources (SC1091), so ShellCheck is strictly per-file.
+        # On ordinary PRs, check only changed *.sh files; fail open to full scope on
+        # push events, merge-base failure, or changes to gate-definitions.conf,
+        # .shellcheckrc, or lint-file-discovery.sh.
         set -euo pipefail
         echo "Running ShellCheck on ${{ matrix.os }}..."
         source .agents/scripts/lint-file-discovery.sh
+        source .agents/scripts/gate-definition-helper.sh
+        sc_severity=$(gate_def_shellcheck_severity pr-error)
         full_scope=true
         target_files=""
         if [ "${EVENT_NAME}" = "pull_request" ] && [ -n "${BASE_SHA}" ] && [ -n "${HEAD_SHA}" ]; then
           merge_base=$(git merge-base "${HEAD_SHA}" "${BASE_SHA}" 2>/dev/null || true)
           if [ -n "${merge_base}" ]; then
             pin_diff=$(git diff -U0 "${merge_base}" "${HEAD_SHA}" -- .github/workflows/code-quality.yml || true)
-            rule_files=$(git diff --name-only "${merge_base}" "${HEAD_SHA}" -- .shellcheckrc .agents/scripts/.shellcheckrc .agents/scripts/lint-file-discovery.sh || true)
+            rule_files=$(git diff --name-only "${merge_base}" "${HEAD_SHA}" -- .shellcheckrc .agents/scripts/.shellcheckrc .agents/scripts/lint-file-discovery.sh .agents/configs/gate-definitions.conf || true)
             if ! grep -Eq '^[+-][[:space:]]*SHELLCHECK_(VERSION|SHA256):' <<<"$pin_diff" && [ -z "$rule_files" ]; then
               full_scope=false
               target_files=$(git diff --name-only --diff-filter=d "${merge_base}" "${HEAD_SHA}" -- '*.sh' | grep -Ev "$LINT_EXCLUDE_PATTERN" || true)
@@ -314,8 +315,8 @@ jobs:
         if [ "$full_scope" = true ]; then
           scope_label="scripts (full repository scope)"
         fi
-        echo "Checking ${file_count} ${scope_label} with ${workers} parallel workers"
-        if xargs -0 -n 4 -P "$workers" shellcheck -S error -f gcc < "$file_list" > "$report" 2>&1; then
+        echo "Checking ${file_count} ${scope_label} with ${workers} parallel workers (severity=${sc_severity})"
+        if xargs -0 -n 4 -P "$workers" shellcheck --severity="${sc_severity}" -f gcc < "$file_list" > "$report" 2>&1; then
           echo "All ${file_count} ${scope_label} passed ShellCheck on ${{ matrix.os }}"
           exit 0
         fi
@@ -347,6 +348,8 @@ jobs:
       run: |
         set -euo pipefail
         source .agents/scripts/lint-file-discovery.sh
+        source .agents/scripts/gate-definition-helper.sh
+        sc_severity=$(gate_def_shellcheck_severity pr-warning)
         merge_base=$(git merge-base "${HEAD_SHA}" "${BASE_SHA}")
         changed=$(git diff --name-only --diff-filter=d "${merge_base}" "${HEAD_SHA}" -- '*.sh' | grep -Ev "$LINT_EXCLUDE_PATTERN" || true)
         full_scope=false
@@ -356,14 +359,14 @@ jobs:
         if grep -Eq '^[+-][[:space:]]*SHELLCHECK_(VERSION|SHA256):' <<<"$pin_diff"; then
           full_scope=true
         fi
-        rule_files=$(git diff --name-only "${merge_base}" "${HEAD_SHA}" -- .shellcheckrc .agents/scripts/.shellcheckrc .agents/scripts/lint-file-discovery.sh)
+        rule_files=$(git diff --name-only "${merge_base}" "${HEAD_SHA}" -- .shellcheckrc .agents/scripts/.shellcheckrc .agents/scripts/lint-file-discovery.sh .agents/configs/gate-definitions.conf)
         if [ -n "$rule_files" ]; then
           full_scope=true
         fi
         if [ "$full_scope" = true ]; then
           lint_shell_files
           changed="$LINT_SH_FILES"
-          echo "Full scope: ShellCheck pin, .shellcheckrc, or lint-file-discovery.sh changed"
+          echo "Full scope: ShellCheck pin, gate-definitions.conf, .shellcheckrc, or lint-file-discovery.sh changed"
         fi
         workers=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
         report="${RUNNER_TEMP}/shellcheck-warning-report.txt"
@@ -383,23 +386,23 @@ jobs:
         fi
         : > "$report"
         rc=0
-        xargs -0 -n 4 -P "$workers" shellcheck --severity=warning -f gcc < "$file_list" > "$report" 2>&1 || rc=$?
+        xargs -0 -n 4 -P "$workers" shellcheck --severity="${sc_severity}" -f gcc < "$file_list" > "$report" 2>&1 || rc=$?
         if [ "$full_scope" = true ]; then
-          echo "Checked ${count} shell file(s) at --severity=warning (full repository scope, ${workers} workers)"
+          echo "Checked ${count} shell file(s) at --severity=${sc_severity} (full repository scope, ${workers} workers)"
         else
-          echo "Checked ${count} changed shell file(s) at --severity=warning"
+          echo "Checked ${count} changed shell file(s) at --severity=${sc_severity}"
         fi
         if [ -s "$report" ] || [ "$rc" -ne 0 ]; then
           cat "$report"
           echo ""
           if [ "$full_scope" = true ]; then
-            echo "::error::This PR changes the ShellCheck pin or a .shellcheckrc, so warning-level findings across the whole repository must be fixed here (or split into a follow-up) before the rule change merges. The release preflight (shellcheck --severity=warning) rejects them."
+            echo "::error::This PR changes the ShellCheck pin, gate-definitions.conf, or a .shellcheckrc, so ${sc_severity}-level findings across the whole repository must be fixed here (or split into a follow-up) before the rule change merges. Release preflight (shellcheck --severity=${sc_severity}) rejects them."
           else
-            echo "::error::Changed shell files have warning-level ShellCheck findings that the release preflight (shellcheck --severity=warning) rejects. Fix them in this PR."
+            echo "::error::Changed shell files have ${sc_severity}-level ShellCheck findings that release preflight (shellcheck --severity=${sc_severity}) rejects. Fix them in this PR."
           fi
           exit 1
         fi
-        echo "ShellCheck passed at warning severity"
+        echo "ShellCheck passed at ${sc_severity} severity"
 
     # GH#41327 (t19515): advisory check preventing new scripts from re-deriving
     # host facts owned by .agents/scripts/platform-detect.sh.

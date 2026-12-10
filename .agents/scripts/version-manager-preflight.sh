@@ -307,13 +307,22 @@ _run_shellcheck_on_changed_files() {
 			# watchdog kill on large scripts (the wrapper caps RSS at
 			# 1 GB per invocation). Per-file runs keep each process
 			# within the limit.
-			# Severity must match the PR CI step "ShellCheck changed files at
-			# release-preflight severity" in .github/workflows/code-quality.yml
-			# (t19505, GH#41271).
+			# Severity and min version come from the shared gate definition
+			# (.agents/configs/gate-definitions.conf via gate-definition-helper.sh,
+			# t19505 / GH#41271 / GH#41328). Release preflight strictness is unchanged.
+			local gdh_path="${SCRIPT_DIR}/gate-definition-helper.sh"
+			local sc_severity="warning"
+			local sc_min_version="0.12.0"
+			if [[ -r "$gdh_path" ]]; then
+				# shellcheck source=gate-definition-helper.sh
+				source "$gdh_path"
+				sc_severity=$(gate_def_shellcheck_severity release-preflight)
+				sc_min_version=$(gate_def_min_version shellcheck)
+			fi
 			local sc_errors=0
 			local sc_file=""
 			for sc_file in "${changed_shell_files[@]}"; do
-				if ! shellcheck --severity=warning "$sc_file"; then
+				if ! shellcheck --severity="$sc_severity" "$sc_file"; then
 					sc_errors=$((sc_errors + 1))
 				fi
 			done
@@ -321,8 +330,8 @@ _run_shellcheck_on_changed_files() {
 				print_success "ShellCheck: changed shell files passed"
 			else
 				print_error "ShellCheck failed on $sc_errors file(s) changed since $baseline_ref"
-				# GH#41629: CI pins ShellCheck 0.12.0; show local version so drift is visible.
-				print_info "Local ShellCheck: $(shellcheck --version 2>&1 | sed -n 's/^version: //p') (CI pins 0.12.0)"
+				# GH#41629 / GH#41328: show local version against declared gate minimum.
+				print_info "Local ShellCheck: $(shellcheck --version 2>&1 | sed -n 's/^version: //p') (declared minimum: ${sc_min_version})"
 				return 1
 			fi
 		fi
