@@ -664,7 +664,7 @@ _record_worker_sessions() {
 # shared archive DB back into the shared active DB. Worker sessions leave the
 # active DB after 7 days of inactivity (GH#35492), but a blocked issue can be
 # re-dispatched weeks later; restoring keeps `--session <id> --continue` intact.
-# Returns 0 when the session is now active, 1 otherwise.
+# Returns 0 when the session is now active, 4 when the archive lacks it, 1 otherwise.
 # Args: $1 = shared opencode.db path, $2 = session id.
 #######################################
 _restore_archived_worker_session() {
@@ -688,11 +688,15 @@ _restore_archived_worker_session() {
 	else
 		[[ -f "$legacy_archive" ]] || return 1
 	fi
-	if restore_output=$(OPENCODE_DB_PATH="$shared_db" OPENCODE_ARCHIVE_DB="$legacy_archive" \
-		"$archive_helper" restore --session "$session_id" 2>&1); then
+	local restore_rc=0
+	restore_output=$(OPENCODE_DB_PATH="$shared_db" OPENCODE_ARCHIVE_DB="$legacy_archive" \
+		"$archive_helper" restore --session "$session_id" 2>&1) || restore_rc=$?
+	if [[ "$restore_rc" -eq 0 ]]; then
 		print_info "[lifecycle] archived_session_restored session=${session_id} pid=$$"
 		return 0
 	fi
+	# Status 4: readable archive does not contain the session (normal not-found).
+	[[ "$restore_rc" -ne 4 ]] || return 4
 	restore_output="${restore_output//$'\n'/ }"
 	print_warning "[lifecycle] archived_session_restore_failed session=${session_id} detail=${restore_output:0:300}"
 	return 1
@@ -960,7 +964,10 @@ _ensure_shared_session_active() {
 	session_table=$(_headless_session_table "$shared_db")
 	session_exists=$(sqlite3_with_timeout "$shared_db" "${_HEADLESS_SQL_SELECT} COUNT(*) FROM ${session_table} WHERE id = '${session_id_sql}';" 2>/dev/null) || return 2
 	[[ "$session_exists" != "1" ]] || return 0
-	_restore_archived_worker_session "$shared_db" "$session_id" || return 2
+	local restore_status=0
+	_restore_archived_worker_session "$shared_db" "$session_id" || restore_status=$?
+	[[ "$restore_status" -ne 4 ]] || return 1
+	[[ "$restore_status" -eq 0 ]] || return 2
 	session_exists=$(sqlite3_with_timeout "$shared_db" "${_HEADLESS_SQL_SELECT} COUNT(*) FROM ${session_table} WHERE id = '${session_id_sql}';" 2>/dev/null) || return 2
 	[[ "$session_exists" == "1" ]] || return 1
 	return 0
