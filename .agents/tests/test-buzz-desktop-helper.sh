@@ -367,6 +367,55 @@ SH
 	return 0
 }
 
+test_wrapper_v2_profile_and_fallback() {
+	reset_fixture
+	local fake_bin="${TEST_ROOT}/v2-bin"
+	local v2_root="${TEST_HOME}/.aidevops/runtimes/opencode-v2"
+	local target_cwd="${TEST_ROOT}/acp-target-cwd"
+	mkdir -p "$fake_bin" "${TEST_HOME}/.local/bin" "${v2_root}/config/opencode" "${v2_root}/data/opencode" "$target_cwd"
+	cat >"${fake_bin}/opencode" <<'SH'
+#!/usr/bin/env bash
+printf 'V1|%s|%s\n' "$(pwd -P)" "$*"
+SH
+	cat >"${TEST_HOME}/.local/bin/opencode2" <<'SH'
+#!/usr/bin/env bash
+printf 'V2|%s|%s\n' "$(pwd -P)" "$*"
+SH
+	chmod +x "${fake_bin}/opencode" "${TEST_HOME}/.local/bin/opencode2"
+	local real_cwd
+	real_cwd="$(cd "$target_cwd" && pwd -P)"
+
+	# Unconfigured V2 falls back to V1 with one stderr notice.
+	local fallback_out=""
+	fallback_out=$(env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY -u OPENROUTER_API_KEY -u GEMINI_API_KEY \
+		-u GOOGLE_GENERATIVE_AI_API_KEY -u XAI_API_KEY -u DEEPSEEK_API_KEY -u AIDEVOPS_OPENCODE_PROFILE \
+		-u AIDEVOPS_OPENCODE_REAL -u OPENCODE_V2_BIN \
+		HOME="$TEST_HOME" PATH="${fake_bin}:${TEST_HOME}/.local/bin:/usr/bin:/bin" \
+		"$WRAPPER" acp --cwd "$target_cwd" 2>&1)
+	assert_contains "wrapper falls back to V1 when implicit V2 is unconfigured" "$fallback_out" "V1|"
+	assert_contains "wrapper prints V2 fallback notice" "$fallback_out" "falling back to V1"
+
+	# Configured V2 routes through managed opencode2 shim and translates --cwd into chdir.
+	printf '{"model":"anthropic/claude-sonnet-4-6"}\n' >"${v2_root}/config/opencode/opencode.json"
+	printf '{"anthropic":{"type":"api","key":"fixture"}}\n' >"${v2_root}/data/opencode/auth.json"
+	local v2_out=""
+	v2_out=$(env -u AIDEVOPS_OPENCODE_PROFILE -u AIDEVOPS_OPENCODE_REAL -u OPENCODE_V2_BIN \
+		HOME="$TEST_HOME" PATH="${fake_bin}:${TEST_HOME}/.local/bin:/usr/bin:/bin" \
+		"$WRAPPER" acp --cwd "$target_cwd" --log-level warn 2>&1)
+	assert_eq "wrapper launches opencode2 acp without --cwd in target dir" \
+		"$v2_out" "V2|${real_cwd}|acp --log-level warn"
+
+	# Explicit AIDEVOPS_OPENCODE_PROFILE=v1 restores V1 ACP.
+	local v1_out=""
+	v1_out=$(env -u AIDEVOPS_OPENCODE_REAL -u OPENCODE_V2_BIN \
+		AIDEVOPS_OPENCODE_PROFILE=v1 \
+		HOME="$TEST_HOME" PATH="${fake_bin}:${TEST_HOME}/.local/bin:/usr/bin:/bin" \
+		"$WRAPPER" acp --cwd "$target_cwd" 2>&1)
+	assert_contains "AIDEVOPS_OPENCODE_PROFILE=v1 restores V1 ACP" "$v1_out" "acp --cwd ${target_cwd}"
+	assert_contains "AIDEVOPS_OPENCODE_PROFILE=v1 selects V1 binary" "$v1_out" "V1|"
+	return 0
+}
+
 test_symlink_store_fails_closed() {
 	reset_fixture
 	local target="${TEST_STORE}.target"
@@ -513,6 +562,7 @@ main() {
 	test_future_versions_use_structural_detection
 	test_legacy_state_migrates_before_reconciliation
 	test_wrapper_injects_acp_once
+	test_wrapper_v2_profile_and_fallback
 	test_symlink_store_fails_closed
 	test_malformed_record_fails_closed
 	test_cli_and_setup_wiring

@@ -1338,6 +1338,36 @@ assert_eq "connected client defers V2 upgrade without npm install" "absent" "$([
 assert_eq "connected client does not stop V2 service" "absent" "$([[ -f "$v2_up_home/service-calls" ]] && printf 'present' || printf 'absent')"
 assert_eq "connected client logs deferral warning" "1" "$(grep -c 'connected client' "$SANDBOX/out18b" || true)"
 
+echo "Test 19: V2 shim preserves Buzz remote-interface env for acp while scrubbing TUI"
+v2_acp_shim_home="$SANDBOX/v2-acp-shim-home"
+v2_acp_real_bin="$v2_acp_shim_home/real-opencode2"
+mkdir -p "$v2_acp_shim_home/.local/bin"
+cat >"$v2_acp_real_bin" <<'EOF'
+#!/usr/bin/env bash
+printf 'REMOTE=%s OVERLAY=%s ORIGIN=%s WORKER=%s\n' \
+	"${AIDEVOPS_REMOTE_INTERFACE:-}" "${AIDEVOPS_TEAM_INTERFACE_OVERLAY:-}" \
+	"${AIDEVOPS_SESSION_ORIGIN:-}" "${AIDEVOPS_WORKER_ID:-}"
+EOF
+chmod +x "$v2_acp_real_bin"
+(
+	source_extracted
+	export HOME="$v2_acp_shim_home"
+	_setup_write_opencode_v2_shim "$v2_acp_shim_home/.local/bin/opencode2" "$v2_acp_real_bin" ""
+)
+chmod +x "$v2_acp_shim_home/.local/bin/opencode2"
+v2_acp_out=$(HOME="$v2_acp_shim_home" AIDEVOPS_REMOTE_INTERFACE=1 \
+	AIDEVOPS_TEAM_INTERFACE_OVERLAY="/tmp/buzz-overlay.json" \
+	AIDEVOPS_SESSION_ORIGIN=interactive AIDEVOPS_WORKER_ID=stale-worker \
+	"$v2_acp_shim_home/.local/bin/opencode2" acp)
+assert_eq "V2 shim preserves Buzz remote-interface context on acp and drops worker id" \
+	"REMOTE=1 OVERLAY=/tmp/buzz-overlay.json ORIGIN=interactive WORKER=" "$v2_acp_out"
+v2_tui_out=$(HOME="$v2_acp_shim_home" AIDEVOPS_REMOTE_INTERFACE=1 \
+	AIDEVOPS_TEAM_INTERFACE_OVERLAY="/tmp/buzz-overlay.json" \
+	AIDEVOPS_SESSION_ORIGIN=interactive AIDEVOPS_WORKER_ID=stale-worker \
+	"$v2_acp_shim_home/.local/bin/opencode2")
+assert_eq "V2 shim still scrubs remote-interface context on normal TUI launch" \
+	"REMOTE= OVERLAY= ORIGIN= WORKER=" "$v2_tui_out"
+
 echo ""
 echo "===== Results: $PASS passed, $FAIL failed ====="
 [[ $FAIL -eq 0 ]] || exit 1

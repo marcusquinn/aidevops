@@ -815,6 +815,56 @@ else
         || _fail "remote interactive profile rejection unexpected: ${output}"
 fi
 
+# GH#42544: remote-interactive uses managed opencode2 acp (without --cwd) when V2 is ready,
+# and honors AIDEVOPS_OPENCODE_PROFILE=v1 rollback.
+v2_remote_home="${tmp_root}/v2-remote-home"
+mkdir -p "${v2_remote_home}/.local/bin" \
+    "${v2_remote_home}/.config/aidevops" \
+    "${v2_remote_home}/.aidevops/runtimes/opencode-v2/config/opencode" \
+    "${v2_remote_home}/.aidevops/runtimes/opencode-v2/data/opencode"
+printf '{"initialized_repos":[{"path":"%s"}]}\n' "${launch_dir}" \
+    >"${v2_remote_home}/.config/aidevops/repos.json"
+printf '{"model":"anthropic/claude-sonnet-4-6"}\n' \
+    >"${v2_remote_home}/.aidevops/runtimes/opencode-v2/config/opencode/opencode.json"
+printf '{"anthropic":{"type":"api","key":"fixture"}}\n' \
+    >"${v2_remote_home}/.aidevops/runtimes/opencode-v2/data/opencode/auth.json"
+cat >"${v2_remote_home}/.local/bin/opencode2" <<'EOF'
+#!/usr/bin/env bash
+printf 'V2_BIN=1 PWD=%s ARGS=%s REMOTE=%s OVERLAY=%s CHANNEL=%s\n' \
+    "$(pwd -P)" "$*" "${AIDEVOPS_REMOTE_INTERFACE:-}" \
+    "${AIDEVOPS_TEAM_INTERFACE_OVERLAY:-}" "${AIDEVOPS_REMOTE_REPLY_CHANNEL:-}"
+EOF
+chmod +x "${v2_remote_home}/.local/bin/opencode2"
+v2_remote_out=$(env -u AIDEVOPS_OPENCODE_PROFILE -u OPENCODE_V2_BIN \
+    PATH="${fake_bin}:${v2_remote_home}/.local/bin:$PATH" HOME="${v2_remote_home}" \
+    AIDEVOPS_WORK_DIR="${remote_work_dir}" \
+    "${HELPER}" remote-interactive --overlay "${remote_interactive_overlay}" \
+    --dir "${launch_dir}" --session-id test-host-v2 --reply-channel buzz-tools 2>&1)
+if [[ "${v2_remote_out}" == *"V2_BIN=1"* ]] \
+    && [[ "${v2_remote_out}" == *"PWD=${launch_dir}"* ]] \
+    && [[ "${v2_remote_out}" == *"ARGS=acp "* ]] \
+    && [[ "${v2_remote_out}" != *"--cwd"* ]] \
+    && [[ "${v2_remote_out}" == *"REMOTE=1"* ]] \
+    && [[ "${v2_remote_out}" == *"OVERLAY=${remote_interactive_overlay}"* ]] \
+    && [[ "${v2_remote_out}" == *"CHANNEL=buzz-tools"* ]]; then
+    _pass "remote interactive launcher routes ready V2 through managed opencode2 acp"
+else
+    _fail "remote interactive V2 launch output unexpected: ${v2_remote_out}"
+fi
+
+v1_rollback_out=$(env -u OPENCODE_V2_BIN \
+    AIDEVOPS_OPENCODE_PROFILE=v1 \
+    PATH="${fake_bin}:${v2_remote_home}/.local/bin:$PATH" HOME="${v2_remote_home}" \
+    AIDEVOPS_WORK_DIR="${remote_work_dir}" FAKE_OPENCODE_LOG="${fake_log}" \
+    "${HELPER}" remote-interactive --overlay "${remote_interactive_overlay}" \
+    --dir "${launch_dir}" --session-id test-host-v1-rollback --dry-run 2>&1)
+if [[ "${v1_rollback_out}" == *"acp --cwd"* ]] \
+    && [[ "${v1_rollback_out}" != *"opencode2"* ]]; then
+    _pass "remote interactive launcher respects AIDEVOPS_OPENCODE_PROFILE=v1 rollback"
+else
+    _fail "remote interactive V1 rollback dry-run unexpected: ${v1_rollback_out}"
+fi
+
 if ((fail_count > 0)); then
     printf '\n%b%d test(s) failed%b\n' "${TEST_RED}" "${fail_count}" "${TEST_NC}" >&2
     exit 1
