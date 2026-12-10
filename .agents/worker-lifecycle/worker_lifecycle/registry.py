@@ -309,17 +309,10 @@ def execute_operation(store: LifecycleRegistry, args: argparse.Namespace) -> Map
         upgrade_registry(store)
     if args.operation in {"cleanup", "cleanup-worktree", "retire-enrolled-only",
                           "reclaim-unowned", "release-vacant-path", "release-replaced-path",
-                          "rebind-moved-worktree"}:
+                          "rebind-moved-worktree", "release-prelaunch-abort"}:
         from .cleanup_cli import cleanup_operation
 
         return cleanup_operation(store, args)
-    if args.operation == "release-prelaunch-abort":
-        from .never_bound import release_prelaunch_abort
-
-        # Idempotent: a retried attempt replays as already-released.
-        return wait_out_contention(lambda: release_prelaunch_abort(
-            store, args.path, args.cause, args.attempt_id,
-        ))
     if args.operation in {
         "create-worktree", "admit-session", "relinquish-session", "preserve-wip",
         "prepare-cleanup", "retire-worktree", "retire-foreign-worktree",
