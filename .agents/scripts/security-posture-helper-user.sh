@@ -261,6 +261,91 @@ check_secretlint() {
 	return 1
 }
 
+# Check 7: Private key file permissions (owner-only 600)
+check_key_permissions() {
+	local label="Private key permissions"
+	local bad_files=""
+	local key_file=""
+	local perms=""
+	local -a key_paths=(
+		"$HOME/.ssh/id_ed25519"
+		"$HOME/.ssh/id_rsa"
+		"$HOME/.config/sops/age/keys.txt"
+		"$HOME/.config/aidevops/vault/message-device.json"
+		"$CREDENTIALS_FILE"
+	)
+
+	for key_file in "${key_paths[@]}"; do
+		[[ -f "$key_file" ]] || continue
+		perms=$(_file_perms "$key_file")
+		if [[ "$perms" != "600" && "$perms" != "400" ]]; then
+			bad_files="${bad_files:+${bad_files}, }${key_file} (${perms})"
+		fi
+	done
+
+	if [[ -n "$bad_files" ]]; then
+		CHECK_LABEL="$label: overly permissive key file(s): $bad_files"
+		CHECK_FIX="Run: chmod 600 on listed private key files"
+		return 1
+	fi
+
+	CHECK_LABEL="$label (owner-only)"
+	return 0
+}
+
+# Check 8: Post-quantum readiness & active feature exposure signal (informational, read-only)
+check_pqc_exposure_posture() {
+	local label="Post-quantum posture"
+	local -a signals=()
+	local vault_msg_key="$HOME/.config/aidevops/vault/message-device.json"
+	local age_key_file="$HOME/.config/sops/age/keys.txt"
+	local kex_list=""
+
+	if [[ -f "$vault_msg_key" ]]; then
+		if grep -q '"kem_public_key"' "$vault_msg_key" 2>/dev/null; then
+			signals+=("vault-msg=hybrid-pq")
+		else
+			signals+=("vault-msg=legacy-x25519")
+		fi
+	fi
+
+	if [[ -f "$age_key_file" ]]; then
+		if grep -q "age1pq1" "$age_key_file" 2>/dev/null; then
+			signals+=("sops-age=hybrid-pq")
+		else
+			signals+=("sops-age=legacy-x25519")
+		fi
+	fi
+
+	if command -v gopass &>/dev/null && gopass ls &>/dev/null 2>&1; then
+		signals+=("gopass=active")
+	fi
+
+	if command -v ssh &>/dev/null; then
+		kex_list=$(ssh -Q kex 2>/dev/null || true)
+		if grep -q "mlkem768x25519-sha256" <<<"$kex_list"; then
+			signals+=("ssh-kex=mlkem768x25519")
+		elif grep -q "sntrup761x25519-sha512" <<<"$kex_list"; then
+			signals+=("ssh-kex=sntrup761x25519")
+		else
+			signals+=("ssh-kex=classical")
+		fi
+	fi
+
+	if [[ "${#signals[@]}" -eq 0 ]]; then
+		CHECK_LABEL="$label: no PQ-tracked local features active"
+	else
+		local joined=""
+		local item=""
+		for item in "${signals[@]}"; do
+			joined="${joined:+${joined}, }${item}"
+		done
+		CHECK_LABEL="$label: ${joined}"
+	fi
+	CHECK_FIX=""
+	return 0
+}
+
 # ============================================================
 # USER-LEVEL COMMANDS (t1412.6)
 # ============================================================
@@ -376,6 +461,19 @@ cmd_status() {
 		echo -e "    Fix: $CHECK_FIX"
 		actions_needed=$((actions_needed + 1))
 	fi
+
+	# Check 7: Private key permissions
+	if check_key_permissions; then
+		echo -e "  ${GREEN}[OK]${NC} $CHECK_LABEL"
+	else
+		echo -e "  ${RED}[!!]${NC} $CHECK_LABEL"
+		echo -e "    Fix: $CHECK_FIX"
+		actions_needed=$((actions_needed + 1))
+	fi
+
+	# Check 8: Post-quantum readiness & feature exposure (informational)
+	check_pqc_exposure_posture
+	echo -e "  ${BLUE}[--]${NC} $CHECK_LABEL"
 
 	echo ""
 	if [[ "$actions_needed" -eq 0 ]]; then
