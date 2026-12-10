@@ -779,7 +779,8 @@ sys.exit(0 if sys.argv[3] in os.environ['AVAILABLE'].split(',') else 1)
         for label, fresh, fetch_rc, available, admitted in cases:
             events.write_text('')
             fixture_env = dict(env, FRESH_META=json.dumps(fresh),
-                               FETCH_RC=str(fetch_rc), AVAILABLE=','.join(available))
+                               FETCH_RC=str(fetch_rc), AVAILABLE=','.join(available),
+                               AIDEVOPS_RUNNER_CAPABILITY_WORKER_SHELL='0')
             result = subprocess.run(['bash', '-c', invocation, 'fixture', *command],
                                     env=fixture_env, capture_output=True, text=True)
             evidence = (command, label, result.returncode, result.stdout, result.stderr)
