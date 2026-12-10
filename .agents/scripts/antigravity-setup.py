@@ -15,6 +15,7 @@ import sys
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
+from lib.antigravity_apparmor import linux_apparmor_userns_advisory  # noqa: E402
 from lib.antigravity_plugin_fs import (  # noqa: E402
     VALID_SLUG_RE,
     collect_command_sources,
@@ -214,6 +215,9 @@ def show_status(plugin_dir: Path) -> int:
         f"at {plugin_dir} (rules={counts['rules']}, agents={counts['agents']}, "
         f"skills={counts['skills']}, sidecars={counts['sidecars']}, hooks={has_hooks})"
     )
+    advisory = linux_apparmor_userns_advisory()
+    if advisory:
+        print(advisory)
     return 0
 
 

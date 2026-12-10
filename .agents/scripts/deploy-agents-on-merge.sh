@@ -507,6 +507,7 @@ runtime_config_changes_detected() {
 			.agents/scripts/codex-setup.py | \
 			.agents/scripts/codex-mcp-config.py | \
 			.agents/scripts/antigravity-setup.py | \
+			.agents/scripts/lib/antigravity_apparmor.py | \
 			.agents/scripts/lib/antigravity_plugin_fs.py | \
 			.agents/scripts/lib/antigravity_plugin_render.py | \
 			.agents/hooks/antigravity_lifecycle.py | \
