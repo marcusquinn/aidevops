@@ -11,12 +11,17 @@ targeted commands retire directly.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+import time
+from typing import TypeVar
 
 QUEUED = "retirement-queued"
 _REVIEWING: ContextVar[bool] = ContextVar("lifecycle_cleanup_reviewing", default=False)
+Result = TypeVar("Result")
+Examine = Callable[[dict], "tuple[dict, str]"]
+Settle = Callable[[dict, dict, str], None]
 
 
 @contextmanager
@@ -29,8 +34,42 @@ def reviewing() -> Iterator[None]:
         _REVIEWING.reset(token)
 
 
-def queued(generation: str) -> dict[str, object] | None:
-    """Return the queued result during a review, or None to retire now."""
-    if not _REVIEWING.get():
-        return None
-    return {"generation_id": generation, "status": QUEUED, "cleanup_authorized": False}
+def retirement_turn(generation: str, retire: Callable[[], Result]) -> Result | dict:
+    """Run ``retire`` now, or return the queued result during a review."""
+    if _REVIEWING.get():
+        return {"generation_id": generation, "status": QUEUED, "cleanup_authorized": False}
+    return retire()
+
+
+def review_then_retire(
+    rows: list[dict], deadline: float, begin: Callable[[dict], None],
+    examine: Examine, settle: Settle, report: dict,
+) -> None:
+    """Review ``rows`` until ``deadline``, then retire the queue in order.
+
+    The first queued row always starts, so a pass makes progress even when the
+    review used the budget. The review's ``never_bound`` marker carries over to
+    the retirement result, and rows not reached are ``retirement_deferred``.
+    """
+    queue: list[tuple[dict, dict]] = []
+    with reviewing():
+        for row in rows:
+            if time.monotonic() >= deadline:
+                break
+            begin(row)
+            report["examined"] += 1
+            result, kind = examine(row)
+            report["never_bound_authorized"] += result.get("never_bound") == "authorized"
+            if result.get("status") == QUEUED:
+                queue.append((row, result))
+            else:
+                settle(row, result, kind)
+    report["retirement_queued"], report["retirement_deferred"] = len(queue), 0
+    for index, (row, review) in enumerate(queue):
+        if index and time.monotonic() >= deadline:
+            report["retirement_deferred"] = len(queue) - index
+            break
+        result, kind = examine(row)
+        if "never_bound" in review:
+            result.setdefault("never_bound", review["never_bound"])
+        settle(row, result, kind)

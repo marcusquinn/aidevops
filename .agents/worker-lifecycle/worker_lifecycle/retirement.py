@@ -36,7 +36,7 @@ from .preservation import (
 from .recovery import prepare_retirement, recovery_evidence
 from .retirement_containers import finish_retired
 from .retirement_locks import event_id as _event_id, lock_exclusive_named
-from .retirement_queue import queued
+from .retirement_queue import retirement_turn
 from .storage import LifecycleRegistry, StoreConflict
 
 
@@ -317,7 +317,7 @@ def retire_worktree(
     store: LifecycleRegistry, path: Path, generation: str, archive: ArchiveTarget,
 ) -> dict[str, object]:
     """Retire controlled generations, or explicitly recover fully admitted owners."""
-    repo, base, root = archive.repository, archive.base_branch, archive.root
+    root = archive.root
     if not path.is_absolute() or path.parent.resolve(strict=True) != path.parent:
         raise ValueError("canonical-source-parent-required")
     if not root.is_absolute() or root.resolve(strict=True) != root:
@@ -332,24 +332,36 @@ def retire_worktree(
         raise StoreConflict("generation-path-mismatch")
     with _lock(store, generation):
         plan = _event(store, _event_id(generation, "planned"))
-        journaled = plan is not None
         if plan is None:
             prepared = prepare_retirement(store, path, generation, archive.recover)
             if prepared["status"] != "registered-runs-ended":
                 return prepared
-            # A cleanup-pass review queues the expensive steps (GH#42463);
-            # `prepare_retirement` above is idempotent on the retry.
-            deferred = queued(generation)
-            if deferred is not None:
-                return deferred
-            with DirectoryHandle(path):
-                plan = _new_plan(store, path, generation, archive)
-        if (plan.get("type") != "retirement-planned"
-                or plan.get("generation_id") != generation
-                or (plan["source"], plan["repo"], plan["base"], plan["output_root"])
-                != (str(path), repo, base, str(root))):
-            raise StoreConflict("retirement-parameters-changed")
-        deferred = queued(generation) if journaled else None
-        if deferred is not None:
-            return deferred
-        return _finish(store, path, generation, plan, root)
+        else:
+            _require_parameters(plan, generation, path, archive)
+        # A cleanup-pass review queues the expensive steps (GH#42463);
+        # `prepare_retirement` above is idempotent on the retry.
+        return retirement_turn(
+            generation, lambda: _plan_and_finish(store, path, generation, archive, plan))
+
+
+def _require_parameters(
+    plan: dict, generation: str, path: Path, archive: ArchiveTarget,
+) -> None:
+    """Refuse a journaled plan whose identity or archive target changed."""
+    expected = (str(path), archive.repository, archive.base_branch, str(archive.root))
+    if (plan.get("type") != "retirement-planned"
+            or plan.get("generation_id") != generation
+            or (plan["source"], plan["repo"], plan["base"], plan["output_root"]) != expected):
+        raise StoreConflict("retirement-parameters-changed")
+
+
+def _plan_and_finish(
+    store: LifecycleRegistry, path: Path, generation: str, archive: ArchiveTarget,
+    plan: dict | None,
+) -> dict[str, object]:
+    """Journal a new plan when none exists, then preserve, relocate and remove."""
+    if plan is None:
+        with DirectoryHandle(path):
+            plan = _new_plan(store, path, generation, archive)
+        _require_parameters(plan, generation, path, archive)
+    return _finish(store, path, generation, plan, archive.root)

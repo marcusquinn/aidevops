@@ -33,7 +33,7 @@ from .retirement import (
 )
 from .retirement_absence import reconcile_planned_absence, report_unverified_reconciliations
 from .retirement_lookup import planned_generation
-from .retirement_queue import QUEUED, reviewing
+from .retirement_queue import review_then_retire
 from .storage import LifecycleRegistry, identifier
 
 
@@ -350,33 +350,10 @@ def cleanup_pass(
             holds.schedule(row, result, kind)
             report["results"].append(result)
 
-        # Review every ready row; retirements wait in a queue (GH#42463), so
-        # one slow archive-first retirement no longer ends the review.
-        queue: list[tuple[dict, dict]] = []
-        with reviewing():
-            for row in selected[:limit]:
-                if time.monotonic() >= deadline:
-                    break
-                _advance(store, row)
-                report["examined"] += 1
-                result, kind = examine(row)
-                report["never_bound_authorized"] += result.get("never_bound") == "authorized"
-                if result.get("status") == QUEUED:
-                    queue.append((row, result))
-                else:
-                    settle(row, result, kind)
-        # Retire in queue order (an interrupted removal first), at least one per
-        # pass; each row passes every guard again right before mutation.
-        report["retirement_queued"], report["retirement_deferred"] = len(queue), 0
-        for index, (row, review) in enumerate(queue):
-            if index and time.monotonic() >= deadline:
-                report["retirement_deferred"] = len(queue) - index
-                break
-            result, kind = examine(row)
-            # The review closed a never-bound generation; its retirement says so.
-            if "never_bound" in review:
-                result.setdefault("never_bound", review["never_bound"])
-            settle(row, result, kind)
+        # Review every ready row, then retire the queue in order (an interrupted
+        # removal first): one slow retirement no longer ends the review (GH#42463).
+        review_then_retire(selected[:limit], deadline, lambda row: _advance(store, row),
+                           examine, settle, report)
         quarantine.save(report)
         holds.finish(report, admitted)
         report_unverified_reconciliations(report)
