@@ -1,0 +1,264 @@
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
+"""O(1) retirement for verified worktrees: same-filesystem trash plus a reaper.
+
+Deleting a large worktree unlinks every entry; a dependency-heavy tree holds
+about 424k of them and took about 90 s per removal, so a reclaim pass retired
+only a few trees per budget (GH#41612). A tree that passed the removal-time
+re-check is instead renamed into ``<worktree-base>/.reclaim-trash/`` (one
+rename in the same directory, so the same filesystem) and deregistered from
+Git. The reaper deletes trash entries later, outside the cleanup lock and pass
+budget, at low priority.
+
+Shared by the reclaim pass and registry retirement (GH#42504). Registry
+retirement names its entry ``<name>.<generation_id>`` so a crash between the
+rename and the journal finishes deterministically from that entry. Every move
+stamps the entry's mtime, and the reaper keeps entries younger than the grace
+period (default 48 h): within it one ``rename`` back restores the tree.
+"""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import secrets
+import shutil
+import subprocess  # nosec B404 -- fixed rm invocation only.
+import sys
+import time
+
+TRASH_NAME = ".reclaim-trash"
+# The orphan quarantine (pulse-cleanup-worktree-state.sh, GH#41708) parks
+# unregistered leftovers under the same base; its expiry feeds this trash.
+ORPHAN_QUARANTINE_NAME = "_orphan"
+# Framework-owned directories directly under the base, never worktrees.
+RESERVED_NAMES = frozenset({TRASH_NAME, ORPHAN_QUARANTINE_NAME})
+SCHEMA = "aidevops.worktree-trash-reap/v1"
+# Reaper CPU niceness; deletion must never compete with live work.
+REAPER_NICENESS = 19
+# Restore window counted from the move into the trash (GH#42504).
+GRACE_ENVIRONMENT = "AIDEVOPS_WORKTREE_TRASH_GRACE_SECONDS"
+DEFAULT_GRACE_SECONDS = 172800
+
+
+def trash_root(base: Path) -> Path:
+    """Return the trash directory for worktrees directly under ``base``."""
+    return base / TRASH_NAME
+
+
+def trash_entry(path: Path, generation_id: str) -> Path:
+    """The deterministic trash entry a generation's tree is renamed to."""
+    return trash_root(path.parent) / f"{path.name}.{generation_id}"
+
+
+def is_trash(path: Path) -> bool:
+    """True for the trash directory or anything inside it."""
+    return TRASH_NAME in path.parts
+
+
+def _real_directory(path: Path) -> bool:
+    return path.is_dir() and not path.is_symlink()
+
+
+def _valid_generation(generation_id: str) -> bool:
+    return bool(generation_id) and "/" not in generation_id and generation_id not in (".", "..")
+
+
+def _stamp(path: Path, target: Path) -> bool:
+    """Start the grace clock now; on failure put the tree back and report it.
+
+    ``rename`` keeps the source's old mtime, so an unstamped entry could be
+    reaped by the next reaper run. Failing closed restores the source path.
+    """
+    try:
+        os.utime(target, follow_symlinks=False)
+        return True
+    except OSError:
+        pass
+    try:
+        os.rename(target, path)
+    except OSError:
+        pass
+    return False
+
+
+def move_to_trash(path: Path, generation_id: str | None = None) -> Path | None:
+    """Rename one verified tree into its base's trash; None when it cannot.
+
+    Refuses symlinks, the trash itself and an occupied target. A cross-device
+    or any other rename failure leaves the tree in place and returns None; the
+    caller decides what follows and must never fall back to recursive deletion
+    inside a cleanup pass. ``generation_id`` names the entry deterministically
+    (``<name>.<generation_id>``); otherwise a random suffix is used.
+    """
+    if path.is_symlink() or not path.is_dir() or is_trash(path):
+        return None
+    if generation_id is not None and not _valid_generation(generation_id):
+        return None
+    root = trash_root(path.parent)
+    try:
+        root.mkdir(mode=0o700, exist_ok=True)
+        if not _real_directory(root):
+            return None
+        target = (trash_entry(path, generation_id) if generation_id is not None
+                  else root / f"{path.name}.{secrets.token_hex(6)}")
+        if os.path.lexists(target):
+            return None
+        os.rename(path, target)
+    except OSError:
+        return None
+    return target if _stamp(path, target) else None
+
+
+def _free_bytes(path: Path) -> int | None:
+    try:
+        stats = os.statvfs(path)
+    except OSError:
+        return None
+    return stats.f_bavail * stats.f_frsize
+
+
+def _delete(entry: Path) -> bool:
+    """Delete one trash entry without following symlinks out of the trash."""
+    if entry.is_symlink() or not entry.is_dir():
+        try:
+            entry.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return False
+        return True
+    rm = shutil.which("rm") or "/bin/rm"
+    try:
+        # rm -rf removes symlinks themselves and never descends through them.
+        subprocess.run([rm, "-rf", "--", str(entry)],  # nosec B603 -- argv, no shell.
+                       check=False, capture_output=True)
+    except OSError:
+        return False
+    return not os.path.lexists(entry)
+
+
+def _within_grace(entry: Path, grace_seconds: int, now: float) -> bool:
+    """True while an entry is inside its restore window; unreadable counts as inside."""
+    if grace_seconds <= 0:
+        return False
+    try:
+        moved = entry.lstat().st_mtime
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return now - moved < grace_seconds
+
+
+def grace_from_environment() -> int:
+    """The configured grace period; an invalid value keeps the 48 h default."""
+    raw = os.environ.get(GRACE_ENVIRONMENT, "")
+    try:
+        value = int(raw)
+    except ValueError:
+        return DEFAULT_GRACE_SECONDS
+    return value if value >= 0 else DEFAULT_GRACE_SECONDS
+
+
+def reap(base: Path, *, budget_seconds: int = 0,
+         grace_seconds: int = DEFAULT_GRACE_SECONDS) -> dict:
+    """Delete trash entries under ``base`` past the grace period; one reaper at a time.
+
+    ``budget_seconds`` of 0 means no limit; otherwise no new entry starts after
+    it. Entries moved in less than ``grace_seconds`` ago (by mtime, which every
+    move stamps) stay and are counted as ``deferred_grace``; 0 reaps everything.
+    The lock is an advisory ``flock`` on the trash directory itself, so
+    concurrent launches collapse and a killed reaper releases it automatically.
+    ``freed_bytes`` is the filesystem free-space gain over the run: cheap and
+    approximate, because other writers share the volume.
+    """
+    root = trash_root(base)
+    reaped = failed = remaining = freed = deferred = 0
+    exhausted = False
+
+    def receipt(lock: str) -> dict:
+        return {"schema": SCHEMA, "trash": str(root), "lock": lock,
+                "reaped": reaped, "failed": failed, "remaining": remaining,
+                "deferred_grace": deferred, "grace_seconds": grace_seconds,
+                "freed_bytes": freed, "budget_exhausted": exhausted}
+
+    if not base.is_absolute() or not _real_directory(root):
+        return receipt("no-trash")
+    deadline = time.monotonic() + budget_seconds if budget_seconds > 0 else None
+    try:
+        descriptor = os.open(root, os.O_RDONLY)
+    except OSError:
+        return receipt("no-trash")
+    try:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return receipt("held-elsewhere")
+        before = _free_bytes(root)
+        entries = sorted(root.iterdir(), key=lambda entry: entry.name)
+        now = time.time()
+        for index, entry in enumerate(entries):
+            if deadline is not None and time.monotonic() >= deadline:
+                exhausted = True
+                remaining += len(entries) - index
+                break
+            if _within_grace(entry, grace_seconds, now):
+                deferred += 1
+                remaining += 1
+            elif _delete(entry):
+                reaped += 1
+            else:
+                failed += 1
+                remaining += 1
+        after = _free_bytes(root)
+        if before is not None and after is not None:
+            freed = max(after - before, 0)
+    finally:
+        os.close(descriptor)
+    return receipt("held")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Delete reclaim trash entries.")
+    default_base = Path(os.environ.get("AIDEVOPS_WORKTREE_BASE_DIR",
+                                       Path.home() / "Git" / "_worktrees"))
+    parser.add_argument("--base-dir", type=Path, default=default_base)
+    parser.add_argument("--budget-seconds", type=int, default=0,
+                        help="0 means no limit")
+    parser.add_argument("--grace-seconds", type=int, default=None,
+                        help=f"keep entries moved in more recently than this "
+                             f"(default ${GRACE_ENVIRONMENT} or "
+                             f"{DEFAULT_GRACE_SECONDS}; 0 reaps everything)")
+    parser.add_argument("--retire", type=Path, default=None,
+                        help="rename one verified worktree into the trash and "
+                             "drop its Git registration (a failed drop is "
+                             "completed by the caller's metadata prune); "
+                             "exit 0 retired, 3 not retired")
+    arguments = parser.parse_args(argv)
+    if arguments.retire is not None:
+        from worker_lifecycle.reclaim.host import retire_verified
+        retired, reason = retire_verified(arguments.retire.absolute())
+        print(json.dumps({"schema": SCHEMA, "retired": retired, "reason": reason}))
+        return 0 if retired else 3
+    grace = arguments.grace_seconds
+    if grace is None:
+        grace = grace_from_environment()
+    if grace < 0:
+        parser.error("--grace-seconds must be 0 or more")
+    try:
+        os.nice(REAPER_NICENESS)
+    except OSError:
+        pass
+    receipt = reap(arguments.base_dir.absolute(),
+                   budget_seconds=max(arguments.budget_seconds, 0),
+                   grace_seconds=grace)
+    print(json.dumps(receipt))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
