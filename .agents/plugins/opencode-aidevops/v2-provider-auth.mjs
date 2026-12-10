@@ -4,11 +4,13 @@
 import {
   ensureValidToken,
   getAccounts,
+  getPoolFilePath,
   markRejectedTokenFailure,
   patchAccount,
   poolAccountKey,
   selectRuntimePoolAccount,
 } from "./oauth-pool.mjs";
+import { assertNoSentinelWithoutPoolAccounts } from "./oauth-pool-display.mjs";
 import {
   addBetaQueryParam,
   buildRequestHeaders,
@@ -154,7 +156,11 @@ function createHttpRequestHook(runtime) {
   return async function httpRequest(event) {
     const provider = event.model?.providerID;
     const skipStaticXAI = provider === "xai" && hasExplicitStaticXAIKey();
-    if (!SUPPORTED_PROVIDERS.has(provider) || skipStaticXAI || runtime.listAccounts(provider).length === 0) return;
+    if (!SUPPORTED_PROVIDERS.has(provider) || skipStaticXAI) return;
+    if (runtime.listAccounts(provider).length === 0) {
+      assertNoSentinelWithoutPoolAccounts(provider, PROVIDER_ACTIVATION_ENV[provider], runtime.getPoolFilePath());
+      return;
+    }
     const key = affinityKey(event);
     // Retry state holds the seat key (email + optional orgId, GH#38959), so a
     // rate-limited Team seat does not also skip the same-email Personal seat.
@@ -246,6 +252,7 @@ export function createV2ProviderAuthRuntime(dependencies = {}) {
     updateAccount: dependencies.patchAccount || patchAccount,
     rejectAccount: dependencies.markRejectedTokenFailure || markRejectedTokenFailure,
     activateProvider: dependencies.ensureProviderActivation || ensureProviderActivation,
+    getPoolFilePath: dependencies.getPoolFilePath || getPoolFilePath,
     validateToken: dependencies.ensureValidToken || ensureValidToken,
     fetch: dependencies.fetch || globalThis.fetch,
     requestAccounts: new WeakMap(),

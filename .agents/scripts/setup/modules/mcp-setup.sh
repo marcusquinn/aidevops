@@ -910,10 +910,15 @@ _setup_opencode_v2_migrate_oauth_pool() {
 	command -v python3 >/dev/null 2>&1 || return 0
 	local legacy_pool="${HOME}/.aidevops/runtimes/opencode-v2/auth/oauth-pool.json"
 	local unified_pool="${AIDEVOPS_OAUTH_POOL_FILE:-${HOME}/.aidevops/oauth-pool.json}"
+	local v2_state_home="${AIDEVOPS_OPENCODE_V2_STATE_HOME:-${HOME}/.aidevops/runtimes/opencode-v2/state}"
+	local service_json="${v2_state_home}/opencode/service.json"
 	[[ -f "$legacy_pool" && ! -L "$legacy_pool" ]] || return 0
 	local summary=""
-	summary=$(python3 "$_SETUP_MCP_OPENCODE_V2_OAUTH_POOL_MIGRATE_HELPER" "$legacy_pool" "$unified_pool" 2>/dev/null || true)
-	if [[ -n "$summary" ]]; then
+	summary=$(python3 "$_SETUP_MCP_OPENCODE_V2_OAUTH_POOL_MIGRATE_HELPER" \
+		--service-json "$service_json" "$legacy_pool" "$unified_pool" 2>/dev/null || true)
+	if [[ "$summary" == *"deferred_archive=1"* ]]; then
+		print_warning "OpenCode V2 service still uses the legacy OAuth pool; merged into ~/.aidevops/oauth-pool.json and retained legacy file until 'opencode2 service restart' ($summary)"
+	elif [[ -n "$summary" ]]; then
 		print_info "OpenCode V2 OAuth pool unified into ~/.aidevops/oauth-pool.json ($summary)"
 	fi
 	return 0

@@ -8,9 +8,11 @@
  * @module oauth-pool-display
  */
 
+import { existsSync } from "fs";
 import {
   getAccounts, getPendingToken, getPoolFilePath, poolAccountKey, poolAccountLabel,
 } from "./oauth-pool-storage.mjs";
+import { resolvePoolFile } from "./oauth-pool-constants.mjs";
 import { describeUsage } from "./oauth-pool-ordering.mjs";
 import { getEndpointCooldownValue } from "./oauth-pool-token-endpoint.mjs";
 export {
@@ -27,14 +29,28 @@ export {
 
 const POOL_PROVIDERS = new Set(["anthropic", "openai", "xai", "cursor", "google"]);
 
+export function assertNoSentinelWithoutPoolAccounts(provider, vars, poolPath, env = process.env) {
+  if (!vars) return;
+  if (env[vars[0]] !== "aidevops-oauth-pool" && env[vars[1]] !== "oauth-pool") return;
+  const configured = env.AIDEVOPS_OAUTH_POOL_FILE || "";
+  if (configured && !existsSync(configured) && existsSync(`${configured}.migrated`)) {
+    throw new Error(`[aidevops] OAuth pool for ${provider} moved (${configured}.migrated); run 'opencode2 service restart' to use ${poolPath}.`);
+  }
+  if (!existsSync(poolPath)) {
+    throw new Error(`[aidevops] OAuth pool file missing for ${provider} (${poolPath}); run 'opencode2 service restart' or 'aidevops model-accounts-pool add ${provider}'.`);
+  }
+  throw new Error(`[aidevops] OAuth pool has no ${provider} accounts in ${poolPath}; run 'aidevops model-accounts-pool add ${provider}' (or 'opencode2 service restart' if recently migrated).`);
+}
+
 export function poolAccountAddCommand(provider) {
   const selected = POOL_PROVIDERS.has(provider) ? provider : "anthropic";
   if (process.env.AIDEVOPS_OPENCODE_PROFILE === "v2") {
     if (selected !== "anthropic" && selected !== "openai" && selected !== "xai") {
       return `the V2 ${selected} pool is not connected to provider requests`;
     }
-    const poolFile = process.env.AIDEVOPS_OAUTH_POOL_FILE;
-    if (!poolFile) return `the isolated V2 pool setup in .agents/tools/opencode/opencode.md`;
+    const configuredPool = process.env.AIDEVOPS_OAUTH_POOL_FILE;
+    if (!configuredPool) return `the isolated V2 pool setup in .agents/tools/opencode/opencode.md`;
+    const poolFile = resolvePoolFile(process.env);
     const quotedFile = `'${poolFile.replaceAll("'", "'\\''")}'`;
     const mode = selected === "openai" ? "AIDEVOPS_OPENAI_ADD_MODE=callback " : "";
     return `AIDEVOPS_OAUTH_POOL_FILE=${quotedFile} ${mode}aidevops model-accounts-pool add ${selected}`;
