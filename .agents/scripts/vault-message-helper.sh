@@ -22,14 +22,15 @@ Commands:
   trust --descriptor FILE [--vault-dir DIR]
       Pin another device's public descriptor after verifying its device and mailbox ids.
       Receive accepts messages only from pinned devices.
-  receive --repo DIR [--vault-dir DIR] [--revoked-devices FILE]
+  receive --repo DIR [--vault-dir DIR] [--revoked-devices FILE] [--allow-rejected]
       Collect encrypted messages. Decrypt only when AIDEVOPS_VAULT_MESSAGE_UNLOCKED=1.
       Revocation file keys: revoked_devices (device ids), revoked_signing_keys.
+      --allow-rejected reports sender rejections but allows batches with new authorized messages to proceed.
   inbox [--vault-dir DIR] [--json]
       Show encrypted/decrypted inbox counts without exposing plaintext message bodies.
   outbox [--vault-dir DIR] [--json]
       Show sent message ids and acknowledgement state.
-  ack --message-id ID --repo DIR [--vault-dir DIR]
+  ack --message-id ID --repo DIR [--vault-dir DIR] [--sender-device ID]
       Stage a signed acknowledgement for a received message.
   prune [--vault-dir DIR] [--before EPOCH]
       Remove expired decrypted cache entries and old transport staging files.
@@ -463,21 +464,36 @@ def cmd_receive(args: argparse.Namespace) -> int:
         message_id = str(message[FIELD_MESSAGE_ID])
         sender = pinned[FIELD_DEVICE_ID]
         replay_key = f"{pinned[FIELD_SIGNING_PUBLIC_KEY]}:{message_id}"
+        stored_file = encrypted_dir / "authorized" / f"{hashlib.sha256(replay_key.encode(ENCODING)).hexdigest()}.json"
+        # Migrate only entries tied to this authorized sender, never an ID alone.
+        legacy = seen.get(message_id)
+        if isinstance(legacy, dict) and legacy.get(FIELD_SENDER_DEVICE) == sender:
+            seen.setdefault(replay_key, seen.pop(message_id))
+        for entries in (encrypted, decrypted):
+            legacy_entry = entries.get(message_id)
+            if isinstance(legacy_entry, dict) and legacy_entry.get(FIELD_SENDER_DEVICE) == sender:
+                entries.setdefault(replay_key, {**entries.pop(message_id), FIELD_MESSAGE_ID: message_id})
+                if entries is encrypted:
+                    private_write_json(stored_file, envelope)
+                    entries[replay_key]["path"] = str(stored_file.relative_to(encrypted_dir))
         if replay_key in seen:
             continue
         expires_at = message.get("expires_at")
         if expires_at is not None and int(expires_at) < now:
             raise MessageError("VAULT_MESSAGE_EXPIRED", "Vault message is expired", 4)
-        encrypted[message_id] = {
+        # Preserve the envelope even if collection later reuses the message-id filename.
+        private_write_json(stored_file, envelope)
+        encrypted[replay_key] = {
+            FIELD_MESSAGE_ID: message_id,
             "class_hash": message.get("message_class_hash"),
             FIELD_SENDER_DEVICE: sender,
             FIELD_SENDER_MAILBOX_ID: pinned[FIELD_MAILBOX_ID],
             FIELD_CREATED_AT: message.get(FIELD_CREATED_AT),
-            "path": str(message_file.name),
+            "path": str(stored_file.relative_to(encrypted_dir)),
         }
         if local_unlocked():
             payload = decrypt_message(key, message)
-            decrypted[message_id] = {FIELD_CLASS: payload.get(FIELD_CLASS), FIELD_BODY: payload.get(FIELD_BODY), FIELD_SENDER_DEVICE: sender, "decrypted_at": now}
+            decrypted[replay_key] = {FIELD_MESSAGE_ID: message_id, FIELD_CLASS: payload.get(FIELD_CLASS), FIELD_BODY: payload.get(FIELD_BODY), FIELD_SENDER_DEVICE: sender, "decrypted_at": now}
             decrypted_count += 1
         seen[replay_key] = {FIELD_SENDER_DEVICE: sender, "received_at": now}
         received += 1
@@ -485,7 +501,9 @@ def cmd_receive(args: argparse.Namespace) -> int:
     private_write_json(vault_dir / REPLAY_FILE, {FIELD_SCHEMA_VERSION: SCHEMA_VERSION, FIELD_MESSAGES: seen})
     print(json.dumps({"received": received, FIELD_DECRYPTED: decrypted_count, "locked": not local_unlocked()}, sort_keys=True))
     if deferred_error is not None:
-        raise deferred_error
+        if not args.allow_rejected or not received:
+            raise deferred_error
+        print(f"{deferred_error.code}: {deferred_error}", file=sys.stderr)
     return 0
 
 
@@ -511,8 +529,13 @@ def cmd_ack(args: argparse.Namespace) -> int:
     key = load_key(vault_dir)
     inbox = load_json(vault_dir / INBOX_FILE)
     encrypted = dict(inbox.get(FIELD_ENCRYPTED, {}))
-    if args.message_id not in encrypted:
+    matches = [entry for identity, entry in encrypted.items()
+               if entry.get(FIELD_MESSAGE_ID, identity) == args.message_id
+               and (not args.sender_device or entry.get(FIELD_SENDER_DEVICE) == args.sender_device)]
+    if not matches:
         raise MessageError("VAULT_MESSAGE_ACK_UNKNOWN", "Cannot acknowledge an unknown message", 2)
+    if len(matches) != 1:
+        raise MessageError("VAULT_MESSAGE_ACK_AMBIGUOUS", "Select a sender device for this message id", 2)
     ack_id = secrets.token_hex(32)
     ack = {
         FIELD_SCHEMA_VERSION: SCHEMA_VERSION,
@@ -520,7 +543,7 @@ def cmd_ack(args: argparse.Namespace) -> int:
         FIELD_MESSAGE_ID: args.message_id,
         FIELD_SENDER_DEVICE: str(key[FIELD_DEVICE_ID]),
         FIELD_SENDER_MAILBOX_ID: str(key[FIELD_MAILBOX_ID]),
-        FIELD_RECIPIENT_MAILBOX_ID: str(encrypted[args.message_id].get(FIELD_SENDER_MAILBOX_ID, "")),
+        FIELD_RECIPIENT_MAILBOX_ID: str(matches[0].get(FIELD_SENDER_MAILBOX_ID, "")),
         "status": "received",
         FIELD_CREATED_AT: int(time.time()),
     }
@@ -539,7 +562,7 @@ def cmd_prune(args: argparse.Namespace) -> int:
     vault_dir = vault_dir_from(args.vault_dir)
     before = int(args.before or time.time())
     removed = 0
-    for directory_name in (LOCAL_ENCRYPTED_DIR, LOCAL_OUTBOX_DIR, LOCAL_ACK_DIR):
+    for directory_name in (LOCAL_ENCRYPTED_DIR, f"{LOCAL_ENCRYPTED_DIR}/authorized", LOCAL_OUTBOX_DIR, LOCAL_ACK_DIR):
         directory = vault_dir / directory_name
         if not directory.exists():
             continue
@@ -580,6 +603,7 @@ def build_parser() -> argparse.ArgumentParser:
     receive_p.add_argument(ARG_VAULT_DIR)
     receive_p.add_argument(ARG_REPO, required=True)
     receive_p.add_argument("--revoked-devices")
+    receive_p.add_argument("--allow-rejected", action=ACTION_STORE_TRUE)
     receive_p.set_defaults(func=cmd_receive)
     inbox_p = sub.add_parser("inbox")
     inbox_p.add_argument(ARG_VAULT_DIR)
@@ -592,6 +616,7 @@ def build_parser() -> argparse.ArgumentParser:
     ack_p = sub.add_parser("ack")
     ack_p.add_argument(ARG_VAULT_DIR)
     ack_p.add_argument("--message-id", required=True)
+    ack_p.add_argument("--sender-device")
     ack_p.add_argument(ARG_REPO, required=True)
     ack_p.set_defaults(func=cmd_ack)
     prune_p = sub.add_parser("prune")

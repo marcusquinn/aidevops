@@ -27,6 +27,11 @@ controller_public="$tmp_root/controller-public.json"
 "$MESSAGE_HELPER" public --vault-dir "$controller_dir" --output "$controller_public"
 "$MESSAGE_HELPER" trust --vault-dir "$target_dir" --descriptor "$controller_public" >/dev/null
 
+# An unpinned human envelope must not prevent an authorized lock in the same batch.
+"$MESSAGE_HELPER" init --vault-dir "$tmp_root/stranger" >/dev/null
+printf '%s\n' 'untrusted human message' >"$tmp_root/human.txt"
+"$MESSAGE_HELPER" send --vault-dir "$tmp_root/stranger" --recipient "$target_public" --class human --body-file "$tmp_root/human.txt" --repo "$transport_repo" >/dev/null
+
 controller_device="$(python3 - "$controller_dir/message-device.json" <<'PY'
 from __future__ import annotations
 import json, sys
@@ -47,11 +52,26 @@ if [[ ! "$lock_id" =~ ^[0-9a-f]{64}$ ]]; then
 	exit 1
 fi
 
-lock_result="$($REMOTE_HELPER receive --vault-dir "$target_dir" --repo "$transport_repo")"
+lock_result="$($REMOTE_HELPER receive --vault-dir "$target_dir" --repo "$transport_repo" 2>"$tmp_root/mixed.err")"
+if ! grep -q "VAULT_MESSAGE_UNTRUSTED_SENDER" "$tmp_root/mixed.err"; then
+	printf '%s\n' "mixed batch did not report sender rejection" >&2
+	exit 1
+fi
 if [[ "$lock_result" != *'"processed_count": 1'* || "$lock_result" != *'"result": "locked"'* ]]; then
 	printf '%s\n' "trusted lock command was not processed" >&2
 	exit 1
 fi
+
+# Remove only the rejected test envelope so the existing command-replay check
+# still exercises the remote nonce guard rather than the sender rejection path.
+python3 - "$transport_repo" "$target_dir/message-encrypted-inbox" "$controller_device" <<'PY'
+import json, sys
+from pathlib import Path
+for root in (Path(sys.argv[1]) / ".vault/messages/inbox", Path(sys.argv[2])):
+    for path in root.rglob("*.json"):
+        if json.loads(path.read_text())["message"]["sender_device"] != sys.argv[3]:
+            path.unlink()
+PY
 
 set +e
 "$REMOTE_HELPER" receive --vault-dir "$target_dir" --repo "$transport_repo" >/dev/null 2>"$tmp_root/replay.err"

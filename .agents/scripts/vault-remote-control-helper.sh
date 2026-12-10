@@ -391,7 +391,7 @@ def cmd_receive(args: argparse.Namespace, message_helper: str, vault_helper: str
     receive_env = dict(os.environ)
     receive_env["AIDEVOPS_VAULT_MESSAGE_UNLOCKED"] = "1"
     subprocess.run(
-        [CMD_BASH, message_helper, "receive", ARG_VAULT_DIR, str(vault_dir), ARG_REPO, args.repo]
+        [CMD_BASH, message_helper, "receive", "--allow-rejected", ARG_VAULT_DIR, str(vault_dir), ARG_REPO, args.repo]
         + (["--revoked-devices", args.revoked_devices] if args.revoked_devices else []),
         check=True,
         stdout=subprocess.PIPE,
@@ -414,7 +414,7 @@ def cmd_receive(args: argparse.Namespace, message_helper: str, vault_helper: str
         validate_command(vault_dir, body, sender, selected_policy)
         result = apply_command(vault_dir, vault_helper, audit_helper, body, sender)
         remember_nonce(vault_dir, body)
-        processed.append({"message_id": str(message_id), FIELD_ACTION: str(body.get(FIELD_ACTION)), FIELD_RESULT: result})
+        processed.append({"message_id": str(entry.get("message_id", message_id)), FIELD_ACTION: str(body.get(FIELD_ACTION)), FIELD_RESULT: result})
     print(json.dumps({"processed": processed, "processed_count": len(processed)}, sort_keys=True))
     return 0
 

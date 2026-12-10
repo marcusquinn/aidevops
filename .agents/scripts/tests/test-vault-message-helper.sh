@@ -190,6 +190,98 @@ if [[ "$poison_result" != *'"received": 1'* ]]; then
 	exit 1
 fi
 
+# Exercise legacy migration and a real second sender encrypting the same message id.
+python3 - "$MESSAGE_HELPER" "$tmp_root" "$poison_repo" "$poison_id" <<'PY'
+import base64
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+helper, root, repo, message_id = sys.argv[1:]
+root = Path(root)
+recipient = root / "recipient-vault"
+env = {**os.environ, "AIDEVOPS_VAULT_MESSAGE_UNLOCKED": "1"}
+
+
+def run(*args, check=True):
+    return subprocess.run([helper, *map(str, args)], check=check, capture_output=True, text=True, env=env)
+
+
+def read(path):
+    return json.loads(path.read_text())
+
+
+def write(path, data):
+    path.write_text(json.dumps(data))
+
+
+def b64d(value):
+    return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+
+
+def b64e(value):
+    return base64.urlsafe_b64encode(value).decode().rstrip("=")
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+
+
+# Current entries can be represented as the pre-upgrade ID-only schema.
+inbox_path = recipient / "message-inbox.json"
+replay_path = recipient / "message-replay-cache.json"
+inbox = read(inbox_path)
+identity, original = next(iter(inbox["encrypted"].items()))
+inbox["encrypted"] = {message_id: original}
+write(inbox_path, inbox)
+write(replay_path, {"messages": {message_id: {"sender_device": original["sender_device"], "received_at": 1}}})
+result = json.loads(run("receive", "--vault-dir", recipient, "--repo", repo).stdout)
+assert result["received"] == 0 and result["decrypted"] == 0, result
+assert identity in read(replay_path)["messages"]
+assert identity in read(inbox_path)["encrypted"]
+
+# Receive A unlocked, then replace the transport envelope with B's valid message.
+write(replay_path, {"messages": {}})
+run("receive", "--vault-dir", recipient, "--repo", repo)
+original_body = read(inbox_path)["decrypted"][identity]["body"]
+second = root / "second-sender"
+run("init", "--vault-dir", second)
+descriptor = root / "second-public.json"
+run("public", "--vault-dir", second, "--output", descriptor)
+run("trust", "--vault-dir", recipient, "--descriptor", descriptor)
+device = read(second / "message-device.json")
+target = read(root / "recipient-public.json")
+message_file = next(Path(repo).glob(".vault/messages/inbox/*/*/*/*.json"))
+envelope = read(message_file)
+message = envelope["message"]
+message.update(sender_device=device["device_id"], sender_mailbox_id=device["mailbox_id"],
+               sender_public_key=device["signing_public_key"], sender_encryption_public_key=device["encryption_public_key"])
+shared = X25519PrivateKey.from_private_bytes(b64d(device["encryption_private_key"])).exchange(
+    X25519PublicKey.from_public_bytes(b64d(target["encryption_public_key"])))
+aad = b"aidevops-vault-device-message-v1"
+key = HKDF(algorithm=hashes.SHA256(), length=32, salt=message_id.encode(), info=aad).derive(shared)
+message["ciphertext"] = b64e(AESGCM(key).encrypt(b64d(message["nonce"]), canonical({"class": "human", "body": b64e(b"second body")}), aad))
+envelope["signature"] = b64e(Ed25519PrivateKey.from_private_bytes(b64d(device["signing_private_key"])).sign(canonical(message)))
+write(message_file, envelope)
+run("receive", "--vault-dir", recipient, "--repo", repo)
+inbox = read(inbox_path)
+assert len(inbox["encrypted"]) == len(inbox["decrypted"]) == 2, inbox
+assert inbox["decrypted"][identity]["body"] == original_body
+assert len({entry["path"] for entry in inbox["encrypted"].values()}) == 2
+ambiguous = run("ack", "--vault-dir", recipient, "--repo", repo, "--message-id", message_id, check=False)
+assert ambiguous.returncode and "VAULT_MESSAGE_ACK_AMBIGUOUS" in ambiguous.stderr
+run("ack", "--vault-dir", recipient, "--repo", repo, "--message-id", message_id, "--sender-device", device["device_id"])
+assert json.loads(run("receive", "--vault-dir", recipient, "--repo", repo).stdout)["received"] == 0
+PY
+
 if "$MESSAGE_HELPER" send --vault-dir "$sender_dir" --recipient "$recipient_public" --class human --body-file "$message_body" --repo "$transport_repo" --transport simplex >/dev/null 2>"$tmp_root/simplex.err"; then
 	printf '%s\n' "SimpleX transport unexpectedly succeeded without adapter" >&2
 	exit 1
