@@ -599,6 +599,53 @@ _gh_ci_prepare_trusted_nmr_labels() {
 	return 0
 }
 
+_gh_ci_parse_phase_rows() {
+	local body="$1" phase_lib=""
+	phase_lib="$(dirname "${BASH_SOURCE[0]}")/shared-phase-filing.sh"
+	[[ -r "$phase_lib" ]] || return 1
+	(
+		# shellcheck source=/dev/null
+		source "$phase_lib" >/dev/null 2>&1 || exit 0
+		_parse_phases_section "$body"
+	) 2>/dev/null || true
+	return 0
+}
+
+_gh_ci_resolve_parent_close_marker() {
+	local body="$1" phase_rows="" children_count=0
+	local marker='<!-- parent-close-contract: needs-decomposition -->'
+	if grep -qE '^##[[:space:]]+Phases([[:space:]]|$)' <<<"$body"; then
+		if phase_rows=$(_gh_ci_parse_phase_rows "$body"); then
+			if [[ -z "$phase_rows" ]]; then
+				printf '%s\n' "[WARN] ## Phases section has no parseable phase lines; not adding phase-plan close contract. Accepted forms: '- Phase N: desc #child', '**Phase N — desc** #child', 'N. desc #child', or a Markdown phase table." >&2
+			else
+				marker='<!-- parent-close-contract: phase-plan -->'
+			fi
+		else
+			marker='<!-- parent-close-contract: phase-plan -->'
+		fi
+		printf '%s\n' "$marker"
+		return 0
+	fi
+	if grep -qE '^[[:space:]]*\|.*\|[[:space:]]*$' <<<"$body"; then
+		phase_rows=$(_gh_ci_parse_phase_rows "$body" || true)
+		if [[ -n "$phase_rows" ]]; then
+			printf '%s\n' '<!-- parent-close-contract: phase-plan -->'
+			return 0
+		fi
+	fi
+	children_count=$(awk '
+		/^##[[:space:]]+(Children|Child Issues|Sub-issues|Sub-tasks)([[:space:]]|$)/ { in_children=1; next }
+		in_children && /^##[[:space:]]/ { exit }
+		in_children { print }
+	' <<<"$body" | grep -oE '#[0-9]+' | sort -u | wc -l | tr -d ' ' || true)
+	if [[ "$children_count" =~ ^[0-9]+$ ]] && [[ "$children_count" -gt 0 ]]; then
+		marker="<!-- parent-close-contract: expected-children=${children_count} -->"
+	fi
+	printf '%s\n' "$marker"
+	return 0
+}
+
 _GH_CI_CONTRACT_ARGS=()
 _gh_ci_prepare_parent_close_contract() {
 	local is_parent_task="$1"
@@ -640,33 +687,8 @@ _gh_ci_prepare_parent_close_contract() {
 	# needs-decomposition is a provisional default meaning "no decomposition
 	# was declared at creation". It blocks closure only until the parent
 	# declares its children (GH#37679); use keep-open for an explicit hold.
-	local marker='<!-- parent-close-contract: needs-decomposition -->'
-	if grep -qE '^##[[:space:]]+Phases([[:space:]]|$)' <<<"$body"; then
-		local phase_rows="" phase_lib=""
-		phase_lib="$(dirname "${BASH_SOURCE[0]}")/shared-phase-filing.sh"
-		if [[ -r "$phase_lib" ]]; then
-			phase_rows=$( (
-				# shellcheck source=/dev/null
-				source "$phase_lib" >/dev/null 2>&1 || exit 0
-				_parse_phases_section "$body"
-			) 2>/dev/null || true)
-		fi
-		if [[ -r "$phase_lib" && -z "$phase_rows" ]]; then
-			printf '%s\n' "[WARN] ## Phases section has no parseable phase lines; not adding phase-plan close contract. Accepted forms: '- Phase N: desc #child', '**Phase N — desc** #child', 'N. desc #child'." >&2
-		else
-			marker='<!-- parent-close-contract: phase-plan -->'
-		fi
-	else
-		local children_count=0
-		children_count=$(awk '
-			/^##[[:space:]]+(Children|Child Issues|Sub-issues|Sub-tasks)([[:space:]]|$)/ { in_children=1; next }
-			in_children && /^##[[:space:]]/ { exit }
-			in_children { print }
-		' <<<"$body" | grep -oE '#[0-9]+' | sort -u | wc -l | tr -d ' ' || true)
-		if [[ "$children_count" =~ ^[0-9]+$ ]] && [[ "$children_count" -gt 0 ]]; then
-			marker="<!-- parent-close-contract: expected-children=${children_count} -->"
-		fi
-	fi
+	local marker
+	marker=$(_gh_ci_resolve_parent_close_marker "$body")
 	local contracted_body="${body}
 
 ${marker}"

@@ -54,6 +54,10 @@
 [[ -n "${_SHARED_PHASE_FILING_LOADED:-}" ]] && return 0
 _SHARED_PHASE_FILING_LOADED=1
 
+_PHASE_FILING_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+# shellcheck source=shared-phase-table.sh
+[[ -f "${_PHASE_FILING_DIR}/shared-phase-table.sh" ]] && source "${_PHASE_FILING_DIR}/shared-phase-table.sh"
+
 # Feature flag: default ON since Phase 1 (parser) and Phase 2 (close guard) landed (t2787).
 # Override: AIDEVOPS_SEQUENTIAL_PHASE_AUTOFILE=0 to disable.
 AIDEVOPS_SEQUENTIAL_PHASE_AUTOFILE="${AIDEVOPS_SEQUENTIAL_PHASE_AUTOFILE:-1}"
@@ -71,6 +75,14 @@ _phase_log() {
 	local _log="${LOGFILE:-/dev/null}"
 	echo "[phase-filing] $*" >>"$_log"
 	return 0
+}
+
+_phase_labels_has() {
+	local labels_csv="$1" needle="$2"
+	case ",${labels_csv}," in
+	*,"${needle}",*) return 0 ;;
+	esac
+	return 1
 }
 
 #######################################
@@ -299,23 +311,32 @@ _parse_phases_section() {
 
 	# Extract the ## Phases section: everything between "## Phases" and the
 	# next ## heading (or end of string). Use awk for multi-line extraction.
-	local phases_block
+	local phases_block parsed_rows=""
 	phases_block=$(awk '
 		/^## Phases/ { found=1; next }
 		found && /^## / { exit }
 		found { print }
 	' <<<"$body")
-	[[ -n "$phases_block" ]] || return 0
+	if [[ -n "$phases_block" ]]; then
+		# Dispatch each non-empty line to the appropriate per-form parser.
+		# Each helper emits a parsed row on match or nothing on no-match, so a
+		# simple serial call chain is sufficient — no duplicate emission risk.
+		parsed_rows=$(printf '%s\n' "$phases_block" | while IFS= read -r line; do
+			[[ -n "$line" ]] || continue
+			_parse_phase_line_list_form "$line"
+			_parse_phase_line_bold_form "$line" "$global_auto_fire"
+			_parse_phase_line_numbered_form "$line"
+		done)
+		if [[ -n "$parsed_rows" ]]; then
+			printf '%s\n' "$parsed_rows"
+			return 0
+		fi
+	fi
 
-	# Dispatch each non-empty line to the appropriate per-form parser.
-	# Each helper emits a parsed row on match or nothing on no-match, so a
-	# simple serial call chain is sufficient — no duplicate emission risk.
-	printf '%s\n' "$phases_block" | while IFS= read -r line; do
-		[[ -n "$line" ]] || continue
-		_parse_phase_line_list_form "$line"
-		_parse_phase_line_bold_form "$line" "$global_auto_fire"
-		_parse_phase_line_numbered_form "$line"
-	done
+	# Fallback: Markdown phase table in ## Phases or ## Children (GH#42496).
+	if declare -F _parse_phase_table_in_body >/dev/null 2>&1; then
+		_parse_phase_table_in_body "$body"
+	fi
 	return 0
 }
 
@@ -336,9 +357,13 @@ _build_phase_child_body() {
 	local phase_desc="$4"
 	local repo_slug="$5"
 	local trigger_reason="${6:-post-merge}"
+	local prior_desc="The prerequisite phase for Phase ${phase_num}"
+	if [[ "$phase_num" =~ ^[0-9]+$ ]]; then
+		prior_desc="Phase $((phase_num - 1))"
+	fi
 	local why_detail="This phase was auto-filed after the prior phase's PR merged successfully.
 Parent task #${parent_issue} (_${parent_title}_) uses sequential phase
-decomposition. Phase $((phase_num - 1)) has been completed and merged."
+decomposition. ${prior_desc} has been completed and merged."
 	if [[ "$trigger_reason" == "bootstrap" ]]; then
 		why_detail="This phase was auto-filed because parent task #${parent_issue} (_${parent_title}_)
 declares planned phases but had no worker-dispatchable child issue for the next
@@ -398,7 +423,8 @@ _phase_body_with_child_ref() {
 	local body="$1"
 	local phase_num="$2"
 	local child_issue_num="$3"
-	printf '%s\n' "$body" | awk -v n="$phase_num" -v c="$child_issue_num" '
+	local updated=""
+	updated=$(printf '%s\n' "$body" | awk -v n="$phase_num" -v c="$child_issue_num" '
 		/^## / { in_phases = ($0 ~ /^## Phases/) }
 		in_phases && !filed {
 			# Exactly the forms the _parse_phase_line_* parsers accept: a bare
@@ -416,7 +442,12 @@ _phase_body_with_child_ref() {
 			}
 		}
 		{ print }
-	'
+	')
+	if [[ "$updated" == "$body" ]] && declare -F _phase_table_body_with_child_ref >/dev/null 2>&1; then
+		_phase_table_body_with_child_ref "$body" "$phase_num" "$child_issue_num"
+		return 0
+	fi
+	printf '%s\n' "$updated"
 	return 0
 }
 
@@ -596,6 +627,7 @@ _create_or_reuse_phase_child_issue() {
 	local phase_desc="$4"
 	local repo_slug="$5"
 	local trigger_reason="${6:-post-merge}"
+	local parent_labels="${7:-}"
 	local lock_dir=""
 
 	lock_dir=$(_phase_acquire_filing_lock "$repo_slug" "$parent_issue" "$phase_num") || lock_dir=""
@@ -615,7 +647,7 @@ _create_or_reuse_phase_child_issue() {
 
 	local new_issue_url
 	new_issue_url=$(_create_phase_child_issue \
-		"$parent_issue" "$parent_title" "$phase_num" "$phase_desc" "$repo_slug" "$trigger_reason")
+		"$parent_issue" "$parent_title" "$phase_num" "$phase_desc" "$repo_slug" "$trigger_reason" "$parent_labels")
 	_phase_release_filing_lock "$lock_dir"
 	printf '%s' "${new_issue_url:-}"
 	return 0
@@ -638,9 +670,12 @@ _identify_merged_phase() {
 	local merged_phase_num=""
 
 	# Try matching by child_ref recorded in phases data
-	while IFS=$'\t' read -r p_num p_desc p_marker p_child; do
-		if [[ "$p_child" == "$child_issue" ]]; then
-			merged_phase_num="$p_num"
+	local _phase_row=""
+	while IFS= read -r _phase_row; do
+		[[ -n "$_phase_row" ]] || continue
+		_split_phase_row "$_phase_row"
+		if [[ "$_PHASE_ROW_CHILD" == "$child_issue" ]]; then
+			merged_phase_num="$_PHASE_ROW_NUM"
 			break
 		fi
 	done <<< "$phases"
@@ -655,8 +690,9 @@ _identify_merged_phase() {
 		if [[ -n "$child_title" ]]; then
 			local title_phase_num
 			title_phase_num=$(printf '%s' "$child_title" \
-				| grep -ioE '[Pp]hase[[:space:]]+[0-9]+' \
-				| grep -oE '[0-9]+' \
+				| grep -ioE '[Pp]hase[[:space:]]+[0-9]+[a-z]?' \
+				| grep -ioE '[0-9]+[a-z]?$' \
+				| tr '[:upper:]' '[:lower:]' \
 				| sed -n '1p')
 			if [[ -n "$title_phase_num" ]]; then
 				merged_phase_num="$title_phase_num"
@@ -684,6 +720,7 @@ _create_phase_child_issue() {
 	local phase_desc="$4"
 	local repo_slug="$5"
 	local trigger_reason="${6:-post-merge}"
+	local parent_labels="${7:-}"
 	local _log="${LOGFILE:-/dev/null}"
 
 	local issue_body
@@ -699,7 +736,11 @@ _create_phase_child_issue() {
 	fi
 
 	local issue_title="Phase ${phase_num} of #${parent_issue}: ${phase_desc}"
-	local issue_labels="auto-dispatch,tier:standard,origin:worker"
+	local child_tier="tier:standard"
+	if _phase_labels_has "$parent_labels" "tier:thinking"; then
+		child_tier="tier:thinking"
+	fi
+	local issue_labels="auto-dispatch,${child_tier},origin:worker"
 	local new_issue_url
 
 	# gh_create_issue is always available via shared-constants.sh (sourced
@@ -709,6 +750,12 @@ _create_phase_child_issue() {
 		--title "$issue_title" \
 		--label "$issue_labels" \
 		--body "${issue_body}${_phase_sig}" 2>>"$_log")
+
+	if [[ -n "${new_issue_url:-}" ]] && declare -F _phase_link_native_sub_issue >/dev/null 2>&1; then
+		local created_num=""
+		created_num=$(printf '%s' "$new_issue_url" | grep -oE '[0-9]+$' || true)
+		[[ -n "$created_num" ]] && _phase_link_native_sub_issue "$parent_issue" "$created_num" "$repo_slug"
+	fi
 
 	printf '%s' "${new_issue_url:-}"
 	return 0
@@ -772,6 +819,40 @@ _phase_parent_is_dependency_blocked() {
 	return 1
 }
 
+_select_next_unfiled_phase() {
+	local parent_issue="$1" repo_slug="$2" phases="$3" sequential="$4"
+	local has_dag_gates=0 _phase_row=""
+	_PHASE_SEL_NUM=""
+	_PHASE_SEL_DESC=""
+	_PHASE_SEL_MARKER=""
+	if printf '%s\n' "$phases" | awk -F'\t' '$5 != "" { found=1; exit } END { exit !found }'; then
+		has_dag_gates=1
+	fi
+	while IFS= read -r _phase_row; do
+		[[ -n "$_phase_row" ]] || continue
+		_split_phase_row "$_phase_row"
+		[[ "$_PHASE_ROW_NUM" =~ ^[0-9]+[a-z]?$ && -z "$_PHASE_ROW_CHILD" ]] || continue
+		if [[ "$_PHASE_ROW_MARKER" == "$_PHASE_MARKER_REQUIRES_DECISION" ]]; then
+			if [[ "$sequential" -eq 1 && "$has_dag_gates" -eq 0 ]]; then
+				_phase_log "Parent #${parent_issue}: Phase ${_PHASE_ROW_NUM} requires a decision, stop sequential filing"
+				return 1
+			fi
+			continue
+		fi
+		if [[ -n "${_PHASE_ROW_GATES:-}" ]] && declare -F _phase_gate_deps_satisfied >/dev/null 2>&1; then
+			if ! _phase_gate_deps_satisfied "$_PHASE_ROW_GATES" "$phases" "$repo_slug"; then
+				_phase_log "Parent #${parent_issue}: Phase ${_PHASE_ROW_NUM} gate (${_PHASE_ROW_GATES}) not satisfied yet, skip"
+				continue
+			fi
+		fi
+		_PHASE_SEL_NUM="$_PHASE_ROW_NUM"
+		_PHASE_SEL_DESC="$_PHASE_ROW_DESC"
+		_PHASE_SEL_MARKER="$_PHASE_ROW_MARKER"
+		return 0
+	done <<< "$phases"
+	return 1
+}
+
 auto_file_next_unfiled_parent_phase() {
 	local parent_issue="$1"
 	local repo_slug="$2"
@@ -792,18 +873,14 @@ auto_file_next_unfiled_parent_phase() {
 	parent_body=$(printf '%s' "$_parent_json" | jq -r '.body // ""')
 	parent_title=$(printf '%s' "$_parent_json" | jq -r '.title // ""')
 	parent_labels=$(printf '%s' "$_parent_json" | jq -r '.labels | join(",")')
-	case ",${parent_labels}," in
-	*,no-auto-dispatch,*)
+	if _phase_labels_has "$parent_labels" "no-auto-dispatch"; then
 		_phase_log "Parent #${parent_issue}: carries no-auto-dispatch, skip phase bootstrap"
 		return 1
-		;;
-	*,hold-for-review,*)
-		if [[ "$sequential" -eq 1 ]]; then
-			_phase_log "Parent #${parent_issue}: carries hold-for-review, skip sequential phase filing"
-			return 1
-		fi
-		;;
-	esac
+	fi
+	if [[ "$sequential" -eq 1 ]] && _phase_labels_has "$parent_labels" "hold-for-review"; then
+		_phase_log "Parent #${parent_issue}: carries hold-for-review, skip sequential phase filing"
+		return 1
+	fi
 	if _phase_parent_is_dependency_blocked "$parent_issue" "$repo_slug" "$parent_labels" "$parent_body" "$parent_title"; then
 		return 1
 	fi
@@ -811,35 +888,20 @@ auto_file_next_unfiled_parent_phase() {
 	local phases
 	phases=$(_parse_phases_section "$parent_body")
 	[[ -n "$phases" ]] || return 1
+	_select_next_unfiled_phase "$parent_issue" "$repo_slug" "$phases" "$sequential" || return 1
 
-	local next_phase_num="" next_desc="" next_marker="" next_child=""
-	while IFS=$'\t' read -r p_num p_desc p_marker p_child; do
-		[[ "$p_num" =~ ^[0-9]+$ ]] || continue
-		[[ -z "$p_child" ]] || continue
-		if [[ "$p_marker" == "$_PHASE_MARKER_REQUIRES_DECISION" ]]; then
-			[[ "$sequential" -eq 1 ]] || continue
-			_phase_log "Parent #${parent_issue}: Phase ${p_num} requires a decision, stop sequential filing"
-			return 1
-		fi
-		next_phase_num="$p_num"
-		next_desc="$p_desc"
-		next_marker="$p_marker"
-		next_child="$p_child"
-		break
-	done <<< "$phases"
-	[[ -n "$next_phase_num" && -n "$next_desc" && -z "$next_child" ]] || return 1
+	local next_phase_num="$_PHASE_SEL_NUM" next_desc="$_PHASE_SEL_DESC" next_marker="$_PHASE_SEL_MARKER"
+	[[ -n "$next_phase_num" && -n "$next_desc" ]] || return 1
 
 	_phase_log "Bootstrapping Phase ${next_phase_num} ('${next_desc}', marker=${next_marker}) for parent #${parent_issue}"
 	local new_issue_url
 	new_issue_url=$(_create_or_reuse_phase_child_issue \
-		"$parent_issue" "$parent_title" "$next_phase_num" "$next_desc" "$repo_slug" "$trigger_reason")
+		"$parent_issue" "$parent_title" "$next_phase_num" "$next_desc" "$repo_slug" "$trigger_reason" "$parent_labels")
 	[[ -n "$new_issue_url" ]] || return 1
 
 	local new_issue_num; new_issue_num=$(printf '%s' "$new_issue_url" | grep -oE '[0-9]+$')
 	[[ -n "$new_issue_num" ]] || return 1
 	_update_parent_phases_section "$parent_issue" "$repo_slug" "$next_phase_num" "$new_issue_num"
-	# Sequential progression must leave durable evidence, or every reconcile
-	# cycle would re-link the same child and comment again (GH#38349).
 	if [[ "$sequential" -eq 1 && "${_PHASE_SECTION_RECORDED:-0}" != "1" ]]; then
 		_phase_log "Parent #${parent_issue}: could not record #${new_issue_num} on Phase ${next_phase_num}; leave for hold"
 		return 1
@@ -908,6 +970,7 @@ _read_open_phase_parent_fields() {
 
 	_PHASE_PARENT_BODY=""
 	_PHASE_PARENT_TITLE=""
+	_PHASE_PARENT_LABELS=""
 	_parent_json=$(gh api "$parent_api" \
 		--jq '{body: (.body // ""), title: (.title // ""), state: (.state // ""), labels: [(.labels // [])[].name]}' 2>/dev/null) || _parent_json=""
 	[[ -n "$_parent_json" ]] || return 0
@@ -924,20 +987,19 @@ _read_open_phase_parent_fields() {
 	parent_labels=$(printf '%s' "${_parent_labels_b64#x}" | base64 -d 2>/dev/null) || parent_labels=""
 	_PHASE_PARENT_TITLE=$(printf '%s' "${_parent_title_b64#x}" | base64 -d 2>/dev/null) || _PHASE_PARENT_TITLE=""
 	_PHASE_PARENT_BODY=$(printf '%s' "${_parent_body_b64#x}" | base64 -d 2>/dev/null) || _PHASE_PARENT_BODY=""
+	_PHASE_PARENT_LABELS="$parent_labels"
 	if [[ "$parent_state" != "open" ]]; then
 		_phase_log "Parent #${parent_issue}: state is '${parent_state}', not open — skip auto-file"
 		_PHASE_PARENT_BODY=""
 		_PHASE_PARENT_TITLE=""
 		return 0
 	fi
-	case ",${parent_labels}," in
-	*,no-auto-dispatch,*)
+	if _phase_labels_has "$parent_labels" "no-auto-dispatch"; then
 		_phase_log "Parent #${parent_issue}: carries no-auto-dispatch, skip auto-file"
 		_PHASE_PARENT_BODY=""
 		_PHASE_PARENT_TITLE=""
 		return 0
-		;;
-	esac
+	fi
 	if _phase_parent_is_dependency_blocked "$parent_issue" "$repo_slug" "$parent_labels" "$_PHASE_PARENT_BODY" "$_PHASE_PARENT_TITLE"; then
 		_PHASE_PARENT_BODY=""
 		_PHASE_PARENT_TITLE=""
@@ -966,22 +1028,66 @@ _read_open_phase_parent_fields() {
 # Args: $1=child_issue (just closed), $2=repo_slug
 # Returns: 0 always (best-effort, failures logged)
 #######################################
+_select_next_phase_after_merge() {
+	local parent_issue="$1" phases="$2" merged_phase_num="$3" repo_slug="$4" child_issue="$5"
+	local _phase_row=""
+	_PHASE_SEL_NUM=""
+	_PHASE_SEL_DESC=""
+	_PHASE_SEL_MARKER=""
+	_PHASE_SEL_CHILD=""
+
+	while IFS= read -r _phase_row; do
+		[[ -n "$_phase_row" ]] || continue
+		_split_phase_row "$_phase_row"
+		[[ -n "${_PHASE_ROW_GATES:-}" && -z "$_PHASE_ROW_CHILD" ]] || continue
+		case ",${_PHASE_ROW_GATES}," in
+		*,"${merged_phase_num}",*) ;;
+		*) continue ;;
+		esac
+		if [[ "$_PHASE_ROW_MARKER" != "$_PHASE_MARKER_AUTO_FIRE" ]]; then
+			_phase_log "Parent #${parent_issue}: Phase ${_PHASE_ROW_NUM} gated on ${merged_phase_num} has marker '${_PHASE_ROW_MARKER}', skip"
+			continue
+		fi
+		if declare -F _phase_gate_deps_satisfied >/dev/null 2>&1 &&
+			! _phase_gate_deps_satisfied "$_PHASE_ROW_GATES" "$phases" "$repo_slug" "$child_issue"; then
+			_phase_log "Parent #${parent_issue}: Phase ${_PHASE_ROW_NUM} waiting on remaining gates (${_PHASE_ROW_GATES}), skip"
+			continue
+		fi
+		_PHASE_SEL_NUM="$_PHASE_ROW_NUM"
+		_PHASE_SEL_DESC="$_PHASE_ROW_DESC"
+		_PHASE_SEL_MARKER="$_PHASE_ROW_MARKER"
+		_PHASE_SEL_CHILD="$_PHASE_ROW_CHILD"
+		return 0
+	done <<< "$phases"
+
+	if [[ "$merged_phase_num" =~ ^[0-9]+$ ]]; then
+		local linear_next=$((merged_phase_num + 1))
+		while IFS= read -r _phase_row; do
+			[[ -n "$_phase_row" ]] || continue
+			_split_phase_row "$_phase_row"
+			if [[ "$_PHASE_ROW_NUM" == "$linear_next" ]]; then
+				_PHASE_SEL_NUM="$linear_next"
+				_PHASE_SEL_DESC="$_PHASE_ROW_DESC"
+				_PHASE_SEL_MARKER="$_PHASE_ROW_MARKER"
+				_PHASE_SEL_CHILD="$_PHASE_ROW_CHILD"
+				return 0
+			fi
+		done <<< "$phases"
+	fi
+	return 1
+}
+
 auto_file_next_phase() {
 	local child_issue="$1"
 	local repo_slug="$2"
 	local _log="${LOGFILE:-/dev/null}"
 
-	# Guard 1: feature flag
 	if [[ "${AIDEVOPS_SEQUENTIAL_PHASE_AUTOFILE:-0}" != "1" ]]; then
 		return 0
 	fi
-
-	# Guard 2: child_issue must be non-empty
 	[[ -n "$child_issue" ]] || return 0
-
 	_phase_log "Checking child #${child_issue} in ${repo_slug} for parent-task phase auto-filing"
 
-	# Find parent-task issue
 	local parent_issue
 	parent_issue=$(_find_parent_task_for_child "$child_issue" "$repo_slug")
 	if [[ -z "$parent_issue" ]]; then
@@ -990,14 +1096,12 @@ auto_file_next_phase() {
 	fi
 	_phase_log "Child #${child_issue}: found parent-task #${parent_issue}"
 
-	# Read parent issue metadata and ensure the parent is still open.
 	local parent_body parent_title
 	_read_open_phase_parent_fields "$parent_issue" "$repo_slug"
 	parent_body="$_PHASE_PARENT_BODY"
 	parent_title="$_PHASE_PARENT_TITLE"
 	[[ -n "$parent_body" ]] || return 0
 
-	# Guard 4: parse phases
 	local phases
 	phases=$(_parse_phases_section "$parent_body")
 	if [[ -z "$phases" ]]; then
@@ -1005,7 +1109,6 @@ auto_file_next_phase() {
 		return 0
 	fi
 
-	# Identify which phase the merged child corresponds to
 	local merged_phase_num
 	merged_phase_num=$(_identify_merged_phase "$child_issue" "$repo_slug" "$phases")
 	if [[ -z "$merged_phase_num" ]]; then
@@ -1014,51 +1117,32 @@ auto_file_next_phase() {
 	fi
 	_phase_log "Child #${child_issue}: corresponds to Phase ${merged_phase_num} of parent #${parent_issue}"
 
-	# Find the next phase (N+1)
-	local next_phase_num=$((merged_phase_num + 1))
-	local next_desc="" next_marker="" next_child=""
-	while IFS=$'\t' read -r p_num p_desc p_marker p_child; do
-		if [[ "$p_num" == "$next_phase_num" ]]; then
-			next_desc="$p_desc"
-			next_marker="$p_marker"
-			next_child="$p_child"
-			break
-		fi
-	done <<< "$phases"
-
-	if [[ -z "$next_desc" ]]; then
-		_phase_log "Parent #${parent_issue}: no Phase ${next_phase_num} found, all phases may be complete"
+	if ! _select_next_phase_after_merge "$parent_issue" "$phases" "$merged_phase_num" "$repo_slug" "$child_issue" || [[ -z "$_PHASE_SEL_DESC" ]]; then
+		_phase_log "Parent #${parent_issue}: no next phase unlocked after Phase ${merged_phase_num}, all phases may be complete or gated"
 		return 0
 	fi
+	local next_phase_num="$_PHASE_SEL_NUM" next_desc="$_PHASE_SEL_DESC" next_marker="$_PHASE_SEL_MARKER" next_child="$_PHASE_SEL_CHILD"
 
-	# Guard: next phase must be opted in
 	if [[ "$next_marker" != "$_PHASE_MARKER_AUTO_FIRE" ]]; then
 		_phase_log "Parent #${parent_issue}: Phase ${next_phase_num} marker is '${next_marker}', not ${_PHASE_MARKER_AUTO_FIRE} — skip"
 		return 0
 	fi
-
-	# Guard: dedup — ## Phases child_ref check is the primary mechanism
 	if [[ -n "$next_child" ]]; then
 		_phase_log "Parent #${parent_issue}: Phase ${next_phase_num} already has child #${next_child} — skip"
 		return 0
 	fi
 
 	_phase_log "Filing Phase ${next_phase_num} ('${next_desc}') for parent #${parent_issue}"
-
-	# Build and create the new phase child issue
 	local new_issue_url
 	new_issue_url=$(_create_or_reuse_phase_child_issue \
-		"$parent_issue" "$parent_title" "$next_phase_num" "$next_desc" "$repo_slug")
+		"$parent_issue" "$parent_title" "$next_phase_num" "$next_desc" "$repo_slug" "post-merge" "${_PHASE_PARENT_LABELS:-}")
 	if [[ -z "$new_issue_url" ]]; then
 		_phase_log "Failed to create Phase ${next_phase_num} issue for parent #${parent_issue}"
 		return 0
 	fi
 
-	# Extract issue number from URL
 	local new_issue_num; new_issue_num=$(printf '%s' "$new_issue_url" | grep -oE '[0-9]+$')
 	_phase_log "Filed Phase ${next_phase_num} as #${new_issue_num} for parent #${parent_issue}"
-
-	# Update parent section and post completion notification
 	_post_phase_transition_notifications \
 		"$parent_issue" "$repo_slug" "$next_phase_num" "$new_issue_num" \
 		"$merged_phase_num" "$child_issue" "$next_desc"

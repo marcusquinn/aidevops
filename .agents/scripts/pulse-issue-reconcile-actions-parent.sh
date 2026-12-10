@@ -494,17 +494,23 @@ _parent_close_contract_incomplete() {
 		;;
 	esac
 
-	local phases_section="" unfiled_count=0
+	local phases_section="" unfiled_count=0 filed_in_phases=0
 	phases_section=$(_parse_phases_section "$parent_body")
 	if [[ -n "$phases_section" ]]; then
 		_PARENT_CLOSE_CONTRACT_DECLARED=$(printf '%s\n' "$phases_section" |
-			awk -F'\t' '$1 ~ /^[0-9]+$/ { c++ } END { print c+0 }')
+			awk -F'\t' '$1 ~ /^[0-9]+[a-z]?$/ { c++ } END { print c+0 }')
 		_PARENT_CLOSE_CONTRACT_UNFILED=$(printf '%s\n' "$phases_section" |
-			awk -F'\t' '$1 ~ /^[0-9]+$/ && $4 == "" { printf "Phase %s: %s\n", $1, $2 }')
+			awk -F'\t' '$1 ~ /^[0-9]+[a-z]?$/ && $4 == "" { printf "Phase %s: %s\n", $1, $2 }')
 		unfiled_count=$(printf '%s\n' "$phases_section" |
-			awk -F'\t' '$1 ~ /^[0-9]+$/ && $4 == "" { c++ } END { print c+0 }')
+			awk -F'\t' '$1 ~ /^[0-9]+[a-z]?$/ && $4 == "" { c++ } END { print c+0 }')
+		filed_in_phases=$(printf '%s\n' "$phases_section" |
+			awk -F'\t' '$1 ~ /^[0-9]+[a-z]?$/ && $4 != "" { c++ } END { print c+0 }')
+		# GH#42496: when some declared phase rows carry explicit #NNN refs,
+		# blank rows are provably unfiled even if extra bugfix sub-issues push
+		# known_child_count >= declared. Legacy unannotated lists (0 inline
+		# refs) still defer to a complete native graph of >= declared children.
 		if [[ "$unfiled_count" -gt 0 ]] &&
-			[[ "$native_graph_complete" -eq 0 || "$known_child_count" -lt "$_PARENT_CLOSE_CONTRACT_DECLARED" ]]; then
+			[[ "$native_graph_complete" -eq 0 || "$known_child_count" -lt "$_PARENT_CLOSE_CONTRACT_DECLARED" || "$filed_in_phases" -gt 0 ]]; then
 			_PARENT_CLOSE_CONTRACT_REASON="$_PARENT_CLOSE_CONTRACT_UNFILED_PHASES"
 			return 0
 		fi
