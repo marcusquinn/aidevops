@@ -992,7 +992,8 @@ _hrff_not_launched_cause_field() {
 	local in_set=0
 	case "$cause" in
 	model_unavailable | model_selection_failed | project_node_environment_failure | \
-		runtime_profile_unconfigured | runtime_binary_profile_mismatch | runtime_cli_flag_error | \
+		runtime_profile_unconfigured | runtime_profile_helper_incompatible | \
+		runtime_binary_profile_mismatch | runtime_cli_flag_error | runtime_config_invalid | \
 		v2_launch_dir_unavailable | private_* | auth_isolation_* | \
 		public_triage_* | model_replay_* | ephemeral_cleanup_failed | worker_*)
 		in_set=1
@@ -1440,7 +1441,8 @@ _hrff_prelaunch_guard_evidenced() {
 		return $?
 	fi
 	case "$guard_cause" in
-	runtime_profile_unconfigured | runtime_binary_profile_mismatch | worker_db_schema_init_failed | v2_launch_dir_unavailable | \
+	runtime_profile_unconfigured | runtime_profile_helper_incompatible | runtime_binary_profile_mismatch | \
+		runtime_config_invalid | worker_db_schema_init_failed | v2_launch_dir_unavailable | \
 		private_output_filter_unavailable | private_output_filter_failed | private_sandbox_unavailable | \
 		auth_isolation_storage_failed | auth_isolation_cleanup_failed)
 		return 0
@@ -1485,7 +1487,7 @@ _hrff_record_runner_health_failure() {
 		fi
 		;;
 	crash_during_startup | worker_noop_zero_output) reason="no_worker_process" ;;
-	runtime_binary_profile_mismatch)
+	runtime_binary_profile_mismatch | runtime_profile_helper_incompatible)
 		[[ "${_HRW_PRIOR_ATTEMPT_ACTIVITY:-0}" != "1" ]] || return 0
 		reason="worker_prelaunch_guard"
 		;;

@@ -247,15 +247,27 @@ _profile_label() {
 	return 0
 }
 
-# Print V2 isolated OAuth pool readiness without exposing credentials (GH#35902).
+# Print V2 OAuth pool readiness without exposing credentials (GH#35902, GH#42570).
 _v2_oauth_pool_readiness() {
 	local v2_root="${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}"
-	local v2_pool="${AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE:-${v2_root}/auth/oauth-pool.json}"
-	local v1_pool="${HOME}/.aidevops/oauth-pool.json"
-	python3 - "$v2_pool" "$v1_pool" <<'PY' 2>/dev/null || return 0
+	local v1_pool="${AIDEVOPS_OAUTH_POOL_FILE:-${HOME}/.aidevops/oauth-pool.json}"
+	local legacy_v2_pool="${v2_root}/auth/oauth-pool.json"
+	local v2_pool="" explicit_override="0"
+	if [[ -n "${AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE:-}" ]]; then
+		v2_pool="${AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE}"
+		explicit_override="1"
+	elif [[ -n "${AIDEVOPS_OPENCODE_V2_ROOT:-}" ]]; then
+		v2_pool="${legacy_v2_pool}"
+		explicit_override="1"
+	elif [[ -f "$v1_pool" || ! -f "$legacy_v2_pool" ]]; then
+		v2_pool="$v1_pool"
+	else
+		v2_pool="$legacy_v2_pool"
+	fi
+	python3 - "$v2_pool" "$v1_pool" "$legacy_v2_pool" "$explicit_override" <<'PY' 2>/dev/null || return 0
 import json, os, sys
 
-v2_path, v1_path = sys.argv[1], sys.argv[2]
+v2_path, v1_path, legacy_path, explicit_override = sys.argv[1:5]
 
 def load_counts(path):
     if not os.path.isfile(path) or os.path.islink(path):
@@ -279,22 +291,26 @@ def load_counts(path):
 
 v2 = load_counts(v2_path)
 v1 = load_counts(v1_path) or {}
+supported = {k: v for k, v in (v2 or {}).items() if k in ("anthropic", "openai")}
+if not supported and explicit_override != "1" and os.path.realpath(legacy_path) != os.path.realpath(v2_path):
+    legacy = load_counts(legacy_path)
+    legacy_supported = {k: v for k, v in (legacy or {}).items() if k in ("anthropic", "openai")}
+    if legacy_supported:
+        v2_path, v2, supported = legacy_path, legacy, legacy_supported
+cmd_prefix = "" if os.path.realpath(v2_path) == os.path.realpath(v1_path) else f"AIDEVOPS_OAUTH_POOL_FILE={v2_path} "
 if v2 is None:
     print(f"  V2 OAuth pool:   not configured ({v2_path})")
-    print("  Hint:            enrol V2 accounts separately (never copy V1 oauth-pool.json):")
-    print(f"                   AIDEVOPS_OAUTH_POOL_FILE={v2_path} aidevops model-accounts-pool add anthropic")
-    print(f"                   AIDEVOPS_OAUTH_POOL_FILE={v2_path} aidevops model-accounts-pool add openai")
+    print(f"  Hint:            {cmd_prefix}aidevops model-accounts-pool add anthropic")
+    print(f"                   {cmd_prefix}aidevops model-accounts-pool add openai")
+elif supported:
+    summary = ", ".join(f"{k}={v}" for k, v in sorted(supported.items()))
+    print(f"  V2 OAuth pool:   ready ({summary})")
 else:
-    supported = {k: v for k, v in v2.items() if k in ("anthropic", "openai")}
-    if supported:
-        summary = ", ".join(f"{k}={v}" for k, v in sorted(supported.items()))
-        print(f"  V2 OAuth pool:   ready ({summary})")
-    else:
-        print(f"  V2 OAuth pool:   0 usable anthropic/openai accounts ({v2_path})")
-        print(f"  Hint:            AIDEVOPS_OAUTH_POOL_FILE={v2_path} aidevops model-accounts-pool add anthropic")
+    print(f"  V2 OAuth pool:   not configured — 0 usable anthropic/openai accounts ({v2_path})")
+    print(f"  Hint:            {cmd_prefix}aidevops model-accounts-pool add anthropic")
 v1_unbridged = sorted(k for k in ("google", "cursor") if v1.get(k, 0) > 0)
 if v1_unbridged:
-    print(f"  V2 auth note:    V1 pool has {', '.join(v1_unbridged)} account(s); v2-provider-auth.mjs currently bridges anthropic and openai only.")
+    print(f"  V2 auth note:    pool has {', '.join(v1_unbridged)} account(s); v2-provider-auth.mjs currently bridges anthropic and openai only.")
 PY
 	return 0
 }

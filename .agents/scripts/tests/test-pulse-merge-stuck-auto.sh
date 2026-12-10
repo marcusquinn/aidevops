@@ -26,7 +26,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit
-PROCESS_SCRIPT="${SCRIPT_DIR}/../pulse-merge-process.sh"
+# Native auto-merge helpers moved to pulse-merge-process-auto-merge.sh (GH#27171).
+PROCESS_SCRIPT="${SCRIPT_DIR}/../pulse-merge-process-auto-merge.sh"
 REST_STATE_SCRIPT="${SCRIPT_DIR}/../pulse-merge-rest-state.sh"
 PROTECTED_RELEASE_SCRIPT="${SCRIPT_DIR}/../protected-release-helper.sh"
 

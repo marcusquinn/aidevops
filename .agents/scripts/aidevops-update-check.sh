@@ -1216,6 +1216,21 @@ _refresh_oauth_tokens() {
 	return 0
 }
 
+# Surface unresolved auto-update deploy refusals (e.g. exit 78 source-access
+# broker mismatch, GH#42570) so users on auto-update see the required action.
+_check_auto_update_refusal() {
+	local state_file="${AIDEVOPS_AUTO_UPDATE_STATE_FILE:-$HOME/.aidevops/cache/auto-update-state.json}"
+	[[ -f "$state_file" && ! -L "$state_file" ]] || return 0
+	command -v jq >/dev/null 2>&1 || return 0
+	local status="" reason=""
+	status=$(jq -r '.last_status // ""' "$state_file" 2>/dev/null || true)
+	[[ "$status" == "deploy_refused" ]] || return 0
+	reason=$(jq -r '.last_reason // ""' "$state_file" 2>/dev/null || true)
+	reason="${reason:-Auto-update deployment was refused (exit 78); run aidevops auto-update status}"
+	echo "AUTO_UPDATE_DEPLOY_REFUSED: ${reason}"
+	return 0
+}
+
 # -----------------------------------------------------------------------------
 # _run_session_advisories: collect and emit all session-start advisories.
 # Extracted from main() to keep function complexity under 100 lines.
@@ -1228,7 +1243,7 @@ _run_session_advisories() {
 
 	local runtime_hint nudge_output session_warning security_posture
 	local secret_hygiene advisories_output contribution_watch origin_notice
-	local signing_nudge script_drift stuck_index hotfix_notice gh_slurp_notice
+	local signing_nudge script_drift stuck_index hotfix_notice gh_slurp_notice auto_update_refusal
 	runtime_hint=$(_get_runtime_hint "$app_name")
 	nudge_output=$(_check_local_models "$script_dir")
 	session_warning=$(_check_session_count "$script_dir")
@@ -1245,6 +1260,7 @@ _run_session_advisories() {
 	script_drift=$(_check_script_drift)
 	# t2245: detect stuck 3-way merge state in canonical repos.
 	stuck_index=$(_detect_stuck_index_conflict)
+	auto_update_refusal=$(_check_auto_update_refusal)
 	# t2398: check for hotfix signal tags requiring immediate runner propagation.
 	if [[ -n "$current_version" ]]; then
 		hotfix_notice=$(_check_hotfix_available "$current_version")
@@ -1265,11 +1281,13 @@ _run_session_advisories() {
 	[[ -n "$pulse_health" ]] && echo "$pulse_health"
 	[[ -n "$script_drift" ]] && echo "$script_drift"
 	[[ -n "$stuck_index" ]] && echo "$stuck_index"
+	[[ -n "$auto_update_refusal" ]] && echo "$auto_update_refusal"
 	[[ -n "${hotfix_notice:-}" ]] && echo "$hotfix_notice"
 
+	local cached_advisories="${gh_slurp_notice:+$gh_slurp_notice$'\n'}${auto_update_refusal:+$auto_update_refusal$'\n'}$advisories_output"
 	_write_cache "$cache_dir" "$output" "$runtime_hint" "$nudge_output" \
 		"$session_warning" "$security_posture" "$secret_hygiene" \
-		"${gh_slurp_notice:+$gh_slurp_notice$'\n'}$advisories_output" "$contribution_watch"
+		"$cached_advisories" "$contribution_watch"
 
 	_refresh_oauth_tokens
 

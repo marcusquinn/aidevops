@@ -666,6 +666,93 @@ else
 	_fail "relative launch-dir binary guard check mismatch: '$rel_mismatch_check'"
 fi
 
+# 19. GH#42556: A version-skewed opencode-runtime-profile.py (printing Usage: on
+#     unsupported v2-readiness subcommand) must NOT silently downgrade headless
+#     V2 to V1; it must fail closed with exit 86 and runtime_profile_helper_incompatible.
+skewed_helper="${SANDBOX}/skewed-opencode-runtime-profile.py"
+cat >"$skewed_helper" <<'PY'
+#!/usr/bin/env python3
+import sys
+if len(sys.argv) > 1 and sys.argv[1] == "selected":
+    print("v2")
+    sys.exit(0)
+print("Usage: opencode-runtime-profile.py {selected|resolve|show|set} [args...]", file=sys.stderr)
+sys.exit(2)
+PY
+chmod +x "$skewed_helper"
+skewed_guard_check=$(HOME="${SANDBOX}/fake-home" AIDEVOPS_AGENTS_DIR="${SCRIPTS_DIR}/.." \
+	AIDEVOPS_OPENCODE_PROFILE_HELPER="$skewed_helper" \
+	AIDEVOPS_OPENCODE_PROFILE="" \
+	bash -c '
+	set -euo pipefail
+	source "'"${SCRIPTS_DIR}"'/headless-runtime-helper.sh" >/dev/null
+	_headless_resolve_effective_opencode_profile
+	profile="${_HEADLESS_EFFECTIVE_OPENCODE_PROFILE:-}"
+	output_file="'"${SANDBOX}"'/skewed.out"
+	exit_code_file="'"${SANDBOX}"'/skewed.exit"
+	: >"$output_file"
+	_invoke_work_dir="'"${SANDBOX}"'"
+	runtime_role="worker"
+	private_workload=0
+	public_triage=0
+	rc=0
+	_invoke_opencode_validate_context 2>/dev/null || rc=$?
+	code=$(<"$exit_code_file")
+	guard=$(<"${exit_code_file}.prelaunch_guard")
+	cause_field=$(_hrff_not_launched_cause_field worker_not_launched)
+	printf "%s|%s|%s|%s|%s\n" "$profile" "$rc" "$code" "$guard" "$cause_field"
+')
+if [[ "$skewed_guard_check" == "v2|1|86|runtime_profile_helper_incompatible| cause=runtime_profile_helper_incompatible" ]]; then
+	_pass "skewed opencode-runtime-profile.py refuses V1 fallback and fails closed with runtime_profile_helper_incompatible"
+else
+	_fail "skewed opencode-runtime-profile.py check mismatch: '$skewed_guard_check'"
+fi
+
+# 20. GH#42556: _hrw_finish_not_launched preserves config-error cause + excerpt
+#     (never cause=unknown) and launch-worker prefers co-located deployed helper.
+config_finish_check=$(HOME="${SANDBOX}/fake-home" AIDEVOPS_AGENTS_DIR="${SCRIPTS_DIR}/.." \
+	bash -c '
+	set -euo pipefail
+	source "'"${SCRIPTS_DIR}"'/headless-runtime-helper.sh" >/dev/null
+	source "'"${SCRIPTS_DIR}"'/headless-runtime-worker.sh" >/dev/null
+	output_file="'"${SANDBOX}"'/config-err.out"
+	warn_file="'"${SANDBOX}"'/config-err.warn"
+	printf "Error: Configuration is invalid at opencode.json: V2 permissions are not supported by V1\n" >"$output_file"
+	_WORKER_PRELAUNCH_FAILURE_REASON=""
+	_WORKER_PRELAUNCH_LAST_STAGE="runtime_exec"
+	_hrff_log_prelaunch_abort() { return 0; }
+	_hrff_release_prelaunch_generation() { return 0; }
+	_hrff_record_runner_health_failure() { return 0; }
+	_hrw_release_dispatch_claim() { return 0; }
+	_report_failure_to_fast_fail() { return 0; }
+	_hrw_finish_not_launched "issue-42556" >"$warn_file" 2>&1
+	warn_out=$(<"$warn_file")
+	cause_field=$(_hrff_not_launched_cause_field worker_not_launched)
+	printf "%s|%s\n" "${_WORKER_PRELAUNCH_FAILURE_REASON}" "${cause_field}"
+	[[ "$warn_out" == *"cause=runtime_config_invalid"* && "$warn_out" == *"Configuration is invalid"* ]] || exit 1
+')
+if [[ "$config_finish_check" == "runtime_config_invalid| cause=runtime_config_invalid" ]]; then
+	_pass "_hrw_finish_not_launched classifies config failure as runtime_config_invalid with excerpt"
+else
+	_fail "_hrw_finish_not_launched config check mismatch: '$config_finish_check'"
+fi
+
+lw_skew_dir="${SANDBOX}/lw-skew"
+mkdir -p "${lw_skew_dir}/deployed/scripts/aidevops-cli" "${lw_skew_dir}/repo/.agents/scripts"
+printf '#!/usr/bin/env bash\nexit 0\n' >"${lw_skew_dir}/deployed/scripts/dispatch-single-issue-helper.sh"
+printf '#!/usr/bin/env bash\nexit 0\n' >"${lw_skew_dir}/repo/.agents/scripts/dispatch-single-issue-helper.sh"
+cp "${SCRIPTS_DIR}/aidevops-cli/aidevops-launch-worker-lib.sh" "${lw_skew_dir}/deployed/scripts/aidevops-cli/"
+lw_resolved=$(AGENTS_DIR="${lw_skew_dir}/deployed" INSTALL_DIR="${lw_skew_dir}/repo" bash -c '
+	set -euo pipefail
+	source "'"${lw_skew_dir}"'/deployed/scripts/aidevops-cli/aidevops-launch-worker-lib.sh"
+	_launch_worker_helper_path
+')
+if [[ "$lw_resolved" == "${lw_skew_dir}/deployed/scripts/dispatch-single-issue-helper.sh" ]]; then
+	_pass "_launch_worker_helper_path prefers deployed co-located helper over undeployed INSTALL_DIR"
+else
+	_fail "_launch_worker_helper_path precedence mismatch: '$lw_resolved'"
+fi
+
 printf '\nV2 headless lifecycle tests: %d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]] || exit 1
 exit 0

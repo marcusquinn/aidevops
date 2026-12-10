@@ -5,7 +5,11 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
-PROCESS_SCRIPT="${SCRIPT_DIR}/../pulse-merge-process.sh"
+# Rebase, routing and native auto-merge helpers moved out of
+# pulse-merge-process.sh (GH#27171).
+UPDATE_BRANCH_SCRIPT="${SCRIPT_DIR}/../pulse-merge-process-update-branch.sh"
+ROUTING_SCRIPT="${SCRIPT_DIR}/../pulse-merge-process-routing.sh"
+AUTO_MERGE_SCRIPT="${SCRIPT_DIR}/../pulse-merge-process-auto-merge.sh"
 
 TESTS_RUN=0
 TESTS_FAILED=0
@@ -62,9 +66,9 @@ define_functions_under_test() {
 		/^_route_pr_issue_labels_with_retry\(\) \{/,/^}$/ { print }
 		/^_route_pr_guard_and_dispatch_with_retry\(\) \{/,/^}$/ { print }
 		/^_route_pr_to_fix_worker\(\) \{/,/^}$/ { print }
-	' "$PROCESS_SCRIPT")
+	' "$UPDATE_BRANCH_SCRIPT" "$ROUTING_SCRIPT")
 	if [[ -z "$fn_src" ]]; then
-		printf 'ERROR: could not extract functions from %s\n' "$PROCESS_SCRIPT" >&2
+		printf 'ERROR: could not extract functions from %s\n' "$ROUTING_SCRIPT" >&2
 		return 1
 	fi
 	_OW_LABEL_PAT=',origin:worker,'
@@ -827,7 +831,7 @@ test_final_gate_blocks_merge_transports() {
 				/^_pmp_stage_ruleset_fallback\(\) \{/,/^}$/ { print }
 			' "${SCRIPT_DIR}/../pulse-merge.sh")
 			eval "$fn_src"
-			fn_src=$(awk '/^_enable_native_auto_merge_for_head\(\) \{/,/^}$/ { print }' "$PROCESS_SCRIPT")
+			fn_src=$(awk '/^_enable_native_auto_merge_for_head\(\) \{/,/^}$/ { print }' "$AUTO_MERGE_SCRIPT")
 			eval "$fn_src"
 			_pulse_merge_final_trust_gate() {
 				local number="$1" repo="$2" head="$3"
@@ -872,7 +876,7 @@ test_selection_holds_for_all_origins() {
 				eval "$fn_src"
 				fn_src=$(awk '/^_pm_gate_unlabeled_worker_branch\(\) \{/,/^}$/ { print }' "${SCRIPT_DIR}/../pulse-merge-partial-continuation.sh")
 				eval "$fn_src"
-				fn_src=$(awk '/^_stop_external_native_auto_merge\(\) \{/,/^}$/ { print }' "$PROCESS_SCRIPT")
+				fn_src=$(awk '/^_stop_external_native_auto_merge\(\) \{/,/^}$/ { print }' "$AUTO_MERGE_SCRIPT")
 				eval "$fn_src"
 				DRY_RUN=0
 				[[ "$scenario" != dry-run ]] || DRY_RUN=1

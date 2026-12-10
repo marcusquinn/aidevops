@@ -2182,6 +2182,42 @@ cmd_conversation() {
     return $?
 }
 
+_REMOTE_ACP_PROFILE="v1"
+_REMOTE_ACP_BINARY=""
+
+resolve_remote_interactive_acp_runtime() {
+    local runtime_anchor="$1"
+    local v2_bin=""
+    _REMOTE_ACP_PROFILE="v1"
+    _REMOTE_ACP_BINARY=""
+
+    # Pinned Buzz runtime anchors (aidevops-interactive-v1) bundle V1 opencode.json
+    # and @opencode-ai/plugin; keep them on V1 so anchored canaries stay valid.
+    if [[ -z "${runtime_anchor}" ]] && [[ "$(resolve_opencode_tui_profile)" == "v2" ]]; then
+        if v2_bin=$(resolve_opencode_v2_bin); then
+            case "${v2_bin}" in
+            */runtimes/opencode-v2/node_modules/*) v2_bin="" ;;
+            esac
+        fi
+        if [[ -n "${v2_bin}" ]]; then
+            if v2_tui_runtime_ready; then
+                _REMOTE_ACP_PROFILE="v2"
+                _REMOTE_ACP_BINARY="${v2_bin}"
+                return 0
+            fi
+            print_info "OpenCode V2 not ready (${V2_NOT_READY_REASON}); falling back to V1 for ACP. Run 'aidevops opencode-runtime status' for V2 setup." >&2
+        elif [[ "${AIDEVOPS_OPENCODE_PROFILE:-}" == "v2" ]]; then
+            print_error "AIDEVOPS_OPENCODE_PROFILE=v2 requested, but opencode2 shim is unavailable"
+            return 1
+        fi
+    fi
+
+    require_opencode_cli || return 1
+    _REMOTE_ACP_BINARY=$(command -v opencode) || return 1
+    _REMOTE_ACP_PROFILE="v1"
+    return 0
+}
+
 run_remote_interactive_session() {
     local canonical_overlay="$1"
     local canonical_dir="$2"
@@ -2189,7 +2225,23 @@ run_remote_interactive_session() {
 	local opencode_binary="$4"
 	local runtime_anchor="$5"
 	local reply_channel="$6"
+	local acp_profile="${7:-v1}"
 	local data_dir=""
+
+	if [[ "${acp_profile}" == "v2" ]]; then
+		cd "${canonical_dir}" || return 1
+		export AIDEVOPS_SESSION_ORIGIN=interactive
+		export AIDEVOPS_REMOTE_INTERFACE=1
+		export AIDEVOPS_REMOTE_PROJECT_ROOT="${canonical_dir}"
+		export AIDEVOPS_REMOTE_REPLY_CHANNEL="${reply_channel}"
+		export AIDEVOPS_TEAM_INTERFACE_OVERLAY="${canonical_overlay}"
+		export OPENCODE_DISABLE_AUTOUPDATE=1
+		export OPENCODE_DISABLE_SHARE=1
+		# OpenCode V2 `acp` rejects V1's `--cwd` flag; cwd is bound via process
+		# cwd and team-interface-acp-cwd-proxy.mjs JSON-RPC session params.
+		exec "${opencode_binary}" acp
+		return 1
+	fi
 
     data_dir=$(build_session_data_dir "buzz-${session_id}") || return 1
     mkdir -p "${data_dir}/opencode" || return 1
@@ -2211,6 +2263,28 @@ run_remote_interactive_session() {
     export OPENCODE_DISABLE_SHARE=1
     exec "${opencode_binary}" acp --cwd "${canonical_dir}"
     return 1
+}
+
+print_remote_interactive_dry_run() {
+	local acp_profile="$1"
+	local canonical_dir="$2"
+	local reply_channel="$3"
+	local overlay_digest="$4"
+	local opencode_binary="$5"
+	local runtime_anchor="$6"
+	local redacted_overlay="<validated-overlay:${overlay_digest}>"
+
+	if [[ "${acp_profile}" == "v2" ]]; then
+		printf 'cd %q && AIDEVOPS_SESSION_ORIGIN=interactive AIDEVOPS_REMOTE_INTERFACE=1 AIDEVOPS_REMOTE_PROJECT_ROOT=%q AIDEVOPS_REMOTE_REPLY_CHANNEL=%q AIDEVOPS_TEAM_INTERFACE_OVERLAY=%q OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_SHARE=1 %q acp\n' \
+			"${canonical_dir}" "${canonical_dir}" "${reply_channel}" \
+			"${redacted_overlay}" "${opencode_binary}"
+		return 0
+	fi
+	printf 'cd %q && XDG_DATA_HOME=%q XDG_CONFIG_HOME=%q AIDEVOPS_OPENCODE_ISOLATED_DB=1 AIDEVOPS_SESSION_ORIGIN=interactive AIDEVOPS_REMOTE_INTERFACE=1 AIDEVOPS_REMOTE_RUNTIME_ANCHOR=%q AIDEVOPS_REMOTE_PROJECT_ROOT=%q AIDEVOPS_REMOTE_REPLY_CHANNEL=%q AIDEVOPS_TEAM_INTERFACE_OVERLAY=%q OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_SHARE=1 %q acp --cwd %q\n' \
+		"${canonical_dir}" "<persistent-buzz-agent-shard>" "${runtime_anchor:+<pinned-runtime-config>}" \
+		"${runtime_anchor:+<pinned-runtime-anchor>}" "${canonical_dir}" "${reply_channel}" \
+		"${redacted_overlay}" "${opencode_binary}" "${canonical_dir}"
+	return 0
 }
 
 cmd_remote_interactive() {
@@ -2277,9 +2351,7 @@ cmd_remote_interactive() {
     [[ -n "${overlay_path}" ]] || { print_error "Remote interactive mode requires --overlay FILE"; return 1; }
     [[ -n "${session_id}" ]] || { print_error "Remote interactive mode requires --session-id ID"; return 1; }
     reject_remote_interactive_environment || return 1
-    require_opencode_cli || return 1
     require_node_cli || return 1
-    opencode_binary=$(command -v opencode) || return 1
     canonical_dir=$(canonical_conversation_directory "${launch_dir}") || return 1
     canonical_overlay=$(canonical_conversation_overlay "${overlay_path}") || return 1
 	overlay_digest=$(validate_conversation_overlay \
@@ -2296,16 +2368,18 @@ cmd_remote_interactive() {
 	*) return 1 ;;
 	esac
 
+	resolve_remote_interactive_acp_runtime "$runtime_anchor" || return 1
+	opencode_binary="${_REMOTE_ACP_BINARY}"
+	local acp_profile="${_REMOTE_ACP_PROFILE}"
+
 	if ((dry_run == 1)); then
-		printf 'cd %q && XDG_DATA_HOME=%q XDG_CONFIG_HOME=%q AIDEVOPS_OPENCODE_ISOLATED_DB=1 AIDEVOPS_SESSION_ORIGIN=interactive AIDEVOPS_REMOTE_INTERFACE=1 AIDEVOPS_REMOTE_RUNTIME_ANCHOR=%q AIDEVOPS_REMOTE_PROJECT_ROOT=%q AIDEVOPS_REMOTE_REPLY_CHANNEL=%q AIDEVOPS_TEAM_INTERFACE_OVERLAY=%q OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_SHARE=1 %q acp --cwd %q\n' \
-			"${canonical_dir}" "<persistent-buzz-agent-shard>" "${runtime_anchor:+<pinned-runtime-config>}" \
-			"${runtime_anchor:+<pinned-runtime-anchor>}" "${canonical_dir}" "${reply_channel}" \
-			"<validated-overlay:${overlay_digest}>" "${opencode_binary}" "${canonical_dir}"
+		print_remote_interactive_dry_run "${acp_profile}" "${canonical_dir}" \
+			"${reply_channel}" "${overlay_digest}" "${opencode_binary}" "${runtime_anchor}"
 		return 0
 	fi
 
 	run_remote_interactive_session \
-		"${canonical_overlay}" "${canonical_dir}" "${session_id}" "${opencode_binary}" "$runtime_anchor" "$reply_channel"
+		"${canonical_overlay}" "${canonical_dir}" "${session_id}" "${opencode_binary}" "$runtime_anchor" "$reply_channel" "$acp_profile"
     return $?
 }
 
