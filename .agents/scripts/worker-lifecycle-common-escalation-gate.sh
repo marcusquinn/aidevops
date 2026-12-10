@@ -307,8 +307,10 @@ _worker_failure_reason_is_launch_preflight() {
 	worker_worktree_owner_concurrent_mutation | \
 	worker_runtime_not_invoked | \
 	runtime_profile_unconfigured | \
+	runtime_profile_helper_incompatible | \
 	runtime_binary_profile_mismatch | \
 	runtime_cli_flag_error | \
+	runtime_config_invalid | \
 	worker_db_schema_init_failed | \
 	v2_launch_dir_unavailable | \
 	admission_contention | \
