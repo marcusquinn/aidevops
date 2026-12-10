@@ -2511,7 +2511,7 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
 
 - [x] t19503 perf(setup): deploy_aidevops_agents stage intermittently takes 10-38 min and holds the setup lock, timing out concurrent deploys and release reconcile #auto-dispatch #bug ref:GH#41263 verified:2026-12-03 completed:2026-12-07
 
-- [x] t19517 External outcome classifier: one transient-vs-terminal decision and a re-arm invariant #enhancement ref:GH#41329 pr:#42432 completed:2026-12-10
+- [x] t19517 External outcome classifier: one transient-vs-terminal decision and a re-arm invariant #enhancement ref:GH#41329 pr:#42432,#42436 completed:2026-12-10
 
 - [x] t19516 Gate parity and generated fixtures: one gate definition for local and CI, with generated copy sets #enhancement ref:GH#41328 pr:#42425 completed:2026-12-10
 
