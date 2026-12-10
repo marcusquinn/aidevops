@@ -300,9 +300,14 @@ def _merge_instructions(config):
 
 def _ensure_plugin_registered(config):
     """Ensure the aidevops plugin is registered in opencode config."""
-    aidevops_plugin_url = "file://" + os.path.expanduser(
-        f"~/.aidevops/agents/plugins/opencode-aidevops/{OPENCODE_PROFILE['pluginConfigTarget']}"
-    )
+    target = OPENCODE_PROFILE['pluginConfigTarget']
+    stable_v2_dir = os.path.expanduser(f"~/.aidevops/plugins/opencode-aidevops/{target}")
+    if OPENCODE_PROFILE_ID == 'v2' and os.path.isfile(os.path.join(stable_v2_dir, 'index.mjs')):
+        aidevops_plugin_url = "file://" + stable_v2_dir
+    else:
+        aidevops_plugin_url = "file://" + os.path.expanduser(
+            f"~/.aidevops/agents/plugins/opencode-aidevops/{target}"
+        )
     plugin_key = OPENCODE_PROFILE['configPluginKey']
     other_key = 'plugin' if plugin_key == 'plugins' else 'plugins'
     plugin_list = config.pop(plugin_key, config.pop(other_key, []))

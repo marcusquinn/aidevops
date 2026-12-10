@@ -214,6 +214,108 @@ else
 	_fail "oauth-pool-diagnose V2 check mismatch: $out_diag"
 fi
 
+# 6. _deploy_stable_opencode_v2_plugin creates non-symlink wrapper targeting active bundle realpath and migrates V2 opencode.json
+STABLE_HOME="${SANDBOX}/stable-home"
+B1="${STABLE_HOME}/.aidevops/runtime-bundles/bundle-1/agents"
+B2="${STABLE_HOME}/.aidevops/runtime-bundles/bundle-2/agents"
+mkdir -p "${B1}/plugins/opencode-aidevops/v2-plugin" "${B2}/plugins/opencode-aidevops/v2-plugin" \
+	"${STABLE_HOME}/.aidevops/runtimes/opencode-v2/config/opencode"
+printf 'export default { id: "aidevops", ver: 1 };\n' >"${B1}/plugins/opencode-aidevops/v2.mjs"
+printf 'export default { id: "aidevops-tui", ver: 1 };\n' >"${B1}/plugins/opencode-aidevops/v2-plugin/tui.mjs"
+printf '{"type":"module","main":"./index.mjs","exports":"./index.mjs"}\n' >"${B1}/plugins/opencode-aidevops/v2-plugin/package.json"
+printf 'export default { id: "aidevops", ver: 2 };\n' >"${B2}/plugins/opencode-aidevops/v2.mjs"
+printf 'export default { id: "aidevops-tui", ver: 2 };\n' >"${B2}/plugins/opencode-aidevops/v2-plugin/tui.mjs"
+printf '{"type":"module","main":"./index.mjs","exports":"./index.mjs"}\n' >"${B2}/plugins/opencode-aidevops/v2-plugin/package.json"
+ln -sfn "$B1" "${STABLE_HOME}/.aidevops/agents"
+
+V2_CFG_STABLE="${STABLE_HOME}/.aidevops/runtimes/opencode-v2/config/opencode/opencode.json"
+jq -n --arg legacy "file://${STABLE_HOME}/.aidevops/agents/plugins/opencode-aidevops/v2-plugin" \
+	'{plugins:[$legacy, "file:///custom/keep.mjs"]}' >"$V2_CFG_STABLE"
+
+HOME="$STABLE_HOME" bash -c '
+	set -euo pipefail
+	source "'"${SCRIPTS_DIR}"'/setup/modules/agent-deploy.sh"
+	_deploy_stable_opencode_v2_plugin "$HOME/.aidevops/agents"
+'
+STABLE_WRAPPER="${STABLE_HOME}/.aidevops/plugins/opencode-aidevops/v2-plugin"
+B1_REAL=$(cd -P "${B1}/plugins/opencode-aidevops" && pwd -P)
+B2_REAL=$(cd -P "${B2}/plugins/opencode-aidevops" && pwd -P)
+if [[ -d "$STABLE_WRAPPER" && ! -L "$STABLE_WRAPPER" && ! -L "${STABLE_WRAPPER%/*}" ]] &&
+	grep -Fq "\"${B1_REAL}/v2.mjs\"" "${STABLE_WRAPPER}/index.mjs" &&
+	grep -Fq "\"${B1_REAL}/v2-plugin/tui.mjs\"" "${STABLE_WRAPPER}/tui.mjs" &&
+	jq -e --arg stable "file://${STABLE_WRAPPER}" \
+		'.plugins == [$stable, "file:///custom/keep.mjs"] or .plugins == ["file:///custom/keep.mjs", $stable]' \
+		"$V2_CFG_STABLE" >/dev/null; then
+	_pass "stable V2 wrapper targets bundle-1 realpath and migrates V2 opencode.json"
+else
+	_fail "stable V2 wrapper bundle-1 creation/migration failed"
+fi
+
+# 7. Bundle swap updates stable wrapper atomically to bundle-2 realpath without symlinking wrapper dir
+ln -sfn "$B2" "${STABLE_HOME}/.aidevops/agents"
+HOME="$STABLE_HOME" bash -c '
+	set -euo pipefail
+	source "'"${SCRIPTS_DIR}"'/setup/modules/agent-deploy.sh"
+	_deploy_stable_opencode_v2_plugin "$HOME/.aidevops/agents"
+'
+if [[ -d "$STABLE_WRAPPER" && ! -L "$STABLE_WRAPPER" ]] &&
+	grep -Fq "\"${B2_REAL}/v2.mjs\"" "${STABLE_WRAPPER}/index.mjs" &&
+	grep -Fq "\"${B2_REAL}/v2-plugin/tui.mjs\"" "${STABLE_WRAPPER}/tui.mjs"; then
+	_pass "stable V2 wrapper updates to bundle-2 realpath across symlink swap"
+else
+	_fail "stable V2 wrapper did not update to bundle-2 realpath"
+fi
+
+# 8. setup_opencode_plugins prefers stable wrapper and deduplicates legacy symlinked entry
+jq -n --arg legacy "file://${STABLE_HOME}/.aidevops/agents/plugins/opencode-aidevops/v2-plugin" \
+	'{plugins:[$legacy, "file:///custom/keep.mjs"]}' >"$V2_CFG_STABLE"
+HOME="$STABLE_HOME" PATH="${FAKE_HOME}/.local/bin:${FAKE_BIN}:${PATH}" bash -c '
+	set -euo pipefail
+	print_info() { :; }
+	print_success() { :; }
+	print_warning() { :; }
+	print_skip() { :; }
+	setup_track_skipped() { :; }
+	setup_track_deferred() { :; }
+	setup_track_configured() { :; }
+	source "'"${SCRIPTS_DIR}"'/setup/modules/mcp-setup.sh"
+	AIDEVOPS_OPENCODE_PROFILE=v2 AIDEVOPS_OPENCODE_SKIP_VERSION_GUIDANCE=1 setup_opencode_plugins
+'
+if jq -e --arg stable "file://${STABLE_WRAPPER}" \
+	'([.plugins[] | select(contains("/plugins/opencode-aidevops/"))] == [$stable]) and ((.plugins | index("file:///custom/keep.mjs")) != null)' \
+	"$V2_CFG_STABLE" >/dev/null; then
+	_pass "setup_opencode_plugins registers stable V2 wrapper and deduplicates legacy entry"
+else
+	_fail "setup_opencode_plugins stable V2 registration mismatch: $(<"$V2_CFG_STABLE")"
+fi
+
+# 9. runtime-bundle-rollback-helper refreshes stable V2 wrapper back to bundle-1 realpath
+HOME="$STABLE_HOME" bash -c '
+	set -euo pipefail
+	source "'"${SCRIPTS_DIR}"'/runtime-bundle-rollback-helper.sh"
+	_runtime_bundle_refresh_stable_opencode_v2_plugin "'"${B1}"'"
+'
+if grep -Fq "\"${B1_REAL}/v2.mjs\"" "${STABLE_WRAPPER}/index.mjs" &&
+	grep -Fq "\"${B1_REAL}/v2-plugin/tui.mjs\"" "${STABLE_WRAPPER}/tui.mjs"; then
+	_pass "runtime-bundle-rollback refreshes stable V2 wrapper back to rolled-back bundle"
+else
+	_fail "runtime-bundle-rollback did not refresh stable V2 wrapper"
+fi
+
+# 10. agent-discovery.py prefers stable V2 wrapper when present
+mkdir -p "${STABLE_HOME}/.config/opencode"
+printf '{"plugins":["file:///legacy/plugins/opencode-aidevops/v2-plugin","file:///custom/other.mjs"]}\n' \
+	>"${STABLE_HOME}/.config/opencode/opencode.json"
+HOME="$STABLE_HOME" AIDEVOPS_OPENCODE_PROFILE=v2 \
+	python3 "${SCRIPTS_DIR}/agent-discovery.py" dummy opencode-json >/dev/null 2>&1
+if jq -e --arg expected "file://${STABLE_WRAPPER}" \
+	'(.plugins | index($expected)) != null and (.plugins | index("file:///custom/other.mjs")) != null and ([.plugins[] | select(contains("/plugins/opencode-aidevops/"))] == [$expected])' \
+	"${STABLE_HOME}/.config/opencode/opencode.json" >/dev/null; then
+	_pass "agent-discovery.py prefers stable V2 wrapper when deployed"
+else
+	_fail "agent-discovery.py stable V2 wrapper check failed: $(<"${STABLE_HOME}/.config/opencode/opencode.json")"
+fi
+
 printf '\nV2 launcher/restart/OAuth tests: %d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]] || exit 1
 exit 0
