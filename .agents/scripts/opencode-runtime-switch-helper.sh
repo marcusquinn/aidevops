@@ -70,8 +70,8 @@ Commands:
                           installs the tested OpenCode 1 release and runs setup.
                           Writes an undo script; nothing is deleted.
 
-OpenCode 1 is the stable aidevops default. OpenCode 2 is an optional preview
-available as 'opencode2'. Run use-stable from a plain terminal with OpenCode closed.
+OpenCode 2 (isolated 'opencode2') is the default runtime when configured;
+OpenCode 1 remains the stable rollback runtime. Run use-stable from a plain terminal with OpenCode closed.
 EOF
 	return 0
 }
@@ -282,10 +282,40 @@ PY
 	return 0
 }
 
+# Resolve the isolated opencode2 launcher using the same order as
+# opencode-launcher-helper.sh so status agrees with launches even when
+# ~/.local/bin is not in PATH (GH#42406).
+_resolve_v2_preview_bin() {
+	if [[ -n "${OPENCODE_V2_BIN:-}" && -x "${OPENCODE_V2_BIN}" ]]; then
+		printf '%s\n' "${OPENCODE_V2_BIN}"
+		return 0
+	fi
+	if [[ -x "${HOME}/.local/bin/opencode2" ]]; then
+		printf '%s\n' "${HOME}/.local/bin/opencode2"
+		return 0
+	fi
+	local resolved_file="${HOME}/.aidevops/.opencode-v2-bin-resolved"
+	local recorded=""
+	if [[ -f "$resolved_file" ]]; then
+		IFS= read -r recorded <"$resolved_file" || recorded=""
+		if [[ -n "$recorded" && -x "$recorded" ]]; then
+			printf '%s\n' "$recorded"
+			return 0
+		fi
+	fi
+	local from_path=""
+	from_path=$(command -v opencode2 2>/dev/null || true)
+	if [[ -n "$from_path" && -x "$from_path" ]]; then
+		printf '%s\n' "$from_path"
+		return 0
+	fi
+	return 1
+}
+
 cmd_status() {
 	_load_state
-	local preview="" active_profile=""
-	preview=$(command -v opencode2 2>/dev/null || true)
+	local preview="" active_profile="" v2_readiness=""
+	preview=$(_resolve_v2_preview_bin || true)
 	active_profile=$(_profile_helper selected || true)
 	printf 'OpenCode runtime\n'
 	printf '  Global opencode: %s\n' "${GLOBAL_PATH:-not installed}"
@@ -297,6 +327,13 @@ cmd_status() {
 	printf '  Installed by:    %s%s\n' "$GLOBAL_OWNER" "${GLOBAL_PACKAGE:+ (${GLOBAL_PACKAGE})}"
 	printf '  Data folder:     %s\n' "$DATA_DIR"
 	printf '  Preview:         %s\n' "${preview:-opencode2 not installed}"
+	if [[ "$active_profile" == "v2" && "${AIDEVOPS_OPENCODE_PROFILE:-}" != "v2" ]]; then
+		if [[ -z "$preview" ]]; then
+			printf '  Effective TUI:   v1 fallback (opencode2 not installed)\n'
+		elif ! v2_readiness=$(_profile_helper v2-readiness); then
+			printf '  Effective TUI:   v1 fallback (%s)\n' "${v2_readiness:-V2 runtime not configured}"
+		fi
+	fi
 	if [[ -n "$preview" || "$active_profile" == "v2" ]]; then
 		_v2_oauth_pool_readiness
 	fi

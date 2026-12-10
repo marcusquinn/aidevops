@@ -49,14 +49,42 @@ exit 0
 SH
 chmod +x "${FAKE_BIN}/opencode" "${FAKE_HOME}/.local/bin/opencode2"
 
-# 1. Launcher dry-run under default (v2) profile (no env override) hands off to opencode2,
-#    even when a legacy V1 opencode-service.json exists with route_new=true
-mkdir -p "${FAKE_HOME}/.config/aidevops"
+V2_ROOT="${FAKE_HOME}/.aidevops/runtimes/opencode-v2"
+
+# 1a. GH#42406: default V2 profile with unconfigured V2 auth/model falls back to V1
+#     instead of launching opencode2 with a free default model.
+out_fallback=$(env -u AIDEVOPS_OPENCODE_PROFILE \
+	-u ANTHROPIC_API_KEY -u OPENAI_API_KEY -u OPENROUTER_API_KEY \
+	-u GEMINI_API_KEY -u GOOGLE_GENERATIVE_AI_API_KEY -u XAI_API_KEY -u DEEPSEEK_API_KEY \
+	HOME="$FAKE_HOME" PATH="${FAKE_HOME}/.local/bin:${FAKE_BIN}:${PATH}" \
+	bash "${SCRIPTS_DIR}/opencode-launcher-helper.sh" --dir "$PROJECT_DIR" --dry-run 2>&1)
+if [[ "$out_fallback" == *"AIDEVOPS_OPENCODE_ISOLATED_DB=1"* && "$out_fallback" != *"${FAKE_HOME}/.local/bin/opencode2"* && "$out_fallback" == *"OpenCode V2 not ready"* ]]; then
+	_pass "launcher --dry-run falls back to V1 with notice when default V2 has no auth/model"
+else
+	_fail "launcher unconfigured V2 fallback mismatch: $out_fallback"
+fi
+
+# 1b. Explicit AIDEVOPS_OPENCODE_PROFILE=v2 still launches opencode2 even before configuration
+out_explicit_v2=$(env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY -u OPENROUTER_API_KEY \
+	-u GEMINI_API_KEY -u GOOGLE_GENERATIVE_AI_API_KEY -u XAI_API_KEY -u DEEPSEEK_API_KEY \
+	AIDEVOPS_OPENCODE_PROFILE="v2" HOME="$FAKE_HOME" PATH="${FAKE_HOME}/.local/bin:${FAKE_BIN}:${PATH}" \
+	bash "${SCRIPTS_DIR}/opencode-launcher-helper.sh" --dir "$PROJECT_DIR" --dry-run 2>&1)
+if [[ "$out_explicit_v2" == *"opencode2"* && "$out_explicit_v2" != *"AIDEVOPS_OPENCODE_ISOLATED_DB=1"* ]]; then
+	_pass "launcher --dry-run honors explicit AIDEVOPS_OPENCODE_PROFILE=v2 even when unconfigured"
+else
+	_fail "launcher explicit V2 override mismatch: $out_explicit_v2"
+fi
+
+# 1c. Launcher dry-run under default (v2) profile hands off to opencode2 once V2 auth + model exist,
+#     even when a legacy V1 opencode-service.json exists with route_new=true
+mkdir -p "${FAKE_HOME}/.config/aidevops" "${V2_ROOT}/auth" "${V2_ROOT}/config/opencode"
+printf '{"providers":{"anthropic":{"accounts":[{"email":"a@example.com","enabled":true}]}}}\n' >"${V2_ROOT}/auth/oauth-pool.json"
+printf '{"model":"anthropic/claude-opus-5-5"}\n' >"${V2_ROOT}/config/opencode/opencode.json"
 printf '{"enabled":true,"route_new":true,"port":49036}\n' >"${FAKE_HOME}/.config/aidevops/opencode-service.json"
 out_v2=$(env -u AIDEVOPS_OPENCODE_PROFILE HOME="$FAKE_HOME" PATH="${FAKE_HOME}/.local/bin:${FAKE_BIN}:${PATH}" \
 	bash "${SCRIPTS_DIR}/opencode-launcher-helper.sh" --dir "$PROJECT_DIR" --dry-run 2>&1)
 if [[ "$out_v2" == *"opencode2"* && "$out_v2" != *"AIDEVOPS_OPENCODE_ISOLATED_DB=1"* && "$out_v2" != *"opencode attach"* ]]; then
-	_pass "launcher --dry-run hands off to opencode2 by default without AIDEVOPS_OPENCODE_PROFILE"
+	_pass "launcher --dry-run hands off to opencode2 by default once V2 auth and model are configured"
 else
 	_fail "launcher default V2 dry-run mismatch: $out_v2"
 fi
@@ -71,7 +99,7 @@ else
 fi
 
 # 2. Launcher dry-run under explicit V1 rollback keeps isolated V1 storage
-rm -f "${FAKE_HOME}/.config/aidevops/opencode-service.json"
+rm -f "${FAKE_HOME}/.config/aidevops/opencode-service.json" "${V2_ROOT}/auth/oauth-pool.json" "${V2_ROOT}/config/opencode/opencode.json"
 out_v1=$(HOME="$FAKE_HOME" PATH="${FAKE_HOME}/.local/bin:${FAKE_BIN}:${PATH}" \
 	AIDEVOPS_OPENCODE_PROFILE="v1" \
 	bash "${SCRIPTS_DIR}/opencode-launcher-helper.sh" --dir "$PROJECT_DIR" --dry-run 2>&1)
@@ -82,7 +110,6 @@ else
 fi
 
 # 3. Idle-deferred V2 service restart in agent-deploy.sh
-V2_ROOT="${FAKE_HOME}/.aidevops/runtimes/opencode-v2"
 ACTIVITY_DIR="${SANDBOX}/activity"
 RESTART_LOG="${SANDBOX}/restarts.log"
 mkdir -p "${V2_ROOT}/state/opencode" "$ACTIVITY_DIR"
@@ -181,22 +208,27 @@ time.sleep(20)
 	wait "$CLI_PID" "$SRV_PID" 2>/dev/null || true
 fi
 
-# 4. opencode-runtime-switch-helper.sh status reports V2 OAuth pool readiness and Google/Cursor note
+# 4. opencode-runtime-switch-helper.sh status reports V2 OAuth pool readiness,
+#    finds ~/.local/bin/opencode2 even when ~/.local/bin is not on PATH, and notes V1 fallback (GH#42406)
 mkdir -p "${FAKE_HOME}/.aidevops" "${V2_ROOT}/auth"
 printf '{"providers":{"google":{"accounts":[{"email":"g@example.com","enabled":true}]},"cursor":{"accounts":[{"email":"c@example.com","enabled":true}]}}}\n' >"${FAKE_HOME}/.aidevops/oauth-pool.json"
-out_missing_pool=$(HOME="$FAKE_HOME" PATH="${FAKE_HOME}/.local/bin:${FAKE_BIN}:${PATH}" \
+out_missing_pool=$(env -u AIDEVOPS_OPENCODE_PROFILE \
+	-u ANTHROPIC_API_KEY -u OPENAI_API_KEY -u OPENROUTER_API_KEY \
+	-u GEMINI_API_KEY -u GOOGLE_GENERATIVE_AI_API_KEY -u XAI_API_KEY -u DEEPSEEK_API_KEY \
+	HOME="$FAKE_HOME" PATH="${FAKE_BIN}:${PATH}" \
 	bash "${SCRIPTS_DIR}/opencode-runtime-switch-helper.sh" status 2>&1)
-if [[ "$out_missing_pool" == *"V2 OAuth pool:   not configured"* && "$out_missing_pool" == *"cursor, google"* ]]; then
-	_pass "opencode-runtime status warns on unconfigured V2 OAuth pool and V1 google/cursor accounts"
+if [[ "$out_missing_pool" == *"Preview:         ${FAKE_HOME}/.local/bin/opencode2"* && "$out_missing_pool" == *"Effective TUI:   v1 fallback"* && "$out_missing_pool" == *"V2 OAuth pool:   not configured"* && "$out_missing_pool" == *"cursor, google"* ]]; then
+	_pass "opencode-runtime status finds off-PATH ~/.local/bin/opencode2, reports V1 fallback, and warns on unconfigured V2 OAuth pool"
 else
 	_fail "opencode-runtime missing pool status mismatch: $out_missing_pool"
 fi
 
 printf '{"providers":{"anthropic":{"accounts":[{"email":"a@example.com","enabled":true}]},"openai":{"accounts":[{"email":"o@example.com","enabled":true}]}}}\n' >"${V2_ROOT}/auth/oauth-pool.json"
-out_ready_pool=$(HOME="$FAKE_HOME" PATH="${FAKE_HOME}/.local/bin:${FAKE_BIN}:${PATH}" \
+printf '{"model":"anthropic/claude-opus-5-5"}\n' >"${V2_ROOT}/config/opencode/opencode.json"
+out_ready_pool=$(env -u AIDEVOPS_OPENCODE_PROFILE HOME="$FAKE_HOME" PATH="${FAKE_HOME}/.local/bin:${FAKE_BIN}:${PATH}" \
 	bash "${SCRIPTS_DIR}/opencode-runtime-switch-helper.sh" status 2>&1)
-if [[ "$out_ready_pool" == *"V2 OAuth pool:   ready (anthropic=1, openai=1)"* && "$out_ready_pool" == *"Active profile:  v2"* ]]; then
-	_pass "opencode-runtime status reports ready V2 OAuth pool counts and active v2 profile"
+if [[ "$out_ready_pool" == *"V2 OAuth pool:   ready (anthropic=1, openai=1)"* && "$out_ready_pool" == *"Active profile:  v2"* && "$out_ready_pool" != *"Effective TUI:   v1 fallback"* ]]; then
+	_pass "opencode-runtime status reports ready V2 OAuth pool counts and active v2 profile without fallback"
 else
 	_fail "opencode-runtime ready pool status mismatch: $out_ready_pool"
 fi

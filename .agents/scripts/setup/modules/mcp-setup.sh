@@ -816,6 +816,97 @@ _setup_opencode_v1_find_config() {
 	return $?
 }
 
+# GH#42406: seed non-secret V1 user preferences (model, default_agent, and
+# per-agent variant/model mapped to V2 `agents`) into isolated V2 opencode.json
+# when absent. Never copies credentials/provider keys or overwrites V2 settings.
+_setup_opencode_v2_seed_from_v1() {
+	local v2_config="$1"
+	[[ "${AIDEVOPS_OPENCODE_GLOBAL_V2:-0}" != "1" ]] || return 0
+	[[ -f "$v2_config" && ! -L "$v2_config" ]] || return 0
+	command -v python3 >/dev/null 2>&1 || return 0
+
+	local v1_config=""
+	v1_config=$(_setup_opencode_v1_find_config 2>/dev/null || true)
+	if [[ -z "$v1_config" && -f "${HOME}/.config/opencode/opencode.json" ]]; then
+		v1_config="${HOME}/.config/opencode/opencode.json"
+	fi
+	[[ -n "$v1_config" && -f "$v1_config" && ! -L "$v1_config" ]] || return 0
+	[[ ! "$v1_config" -ef "$v2_config" ]] || return 0
+
+	python3 - "$v1_config" "$v2_config" <<'PY' 2>/dev/null || true
+import json, os, sys, tempfile
+
+v1_path, v2_path = sys.argv[1], sys.argv[2]
+try:
+    with open(v1_path, 'r', encoding='utf-8') as f:
+        v1 = json.load(f)
+    with open(v2_path, 'r', encoding='utf-8') as f:
+        v2 = json.load(f)
+except (OSError, ValueError):
+    sys.exit(0)
+
+if not isinstance(v1, dict) or not isinstance(v2, dict):
+    sys.exit(0)
+
+changed = False
+for key in ('model', 'default_agent'):
+    val = v1.get(key)
+    cur = v2.get(key)
+    if isinstance(val, str) and val.strip() and not (isinstance(cur, str) and cur.strip()):
+        v2[key] = val
+        changed = True
+
+v1_agents = v1.get('agent') if isinstance(v1.get('agent'), dict) else v1.get('agents')
+if isinstance(v1_agents, dict):
+    v2_agents = v2.get('agents')
+    if v2_agents is None:
+        v2_agents = {}
+    if isinstance(v2_agents, dict):
+        agents_changed = False
+        for name, entry in v1_agents.items():
+            if not isinstance(name, str) or not isinstance(entry, dict):
+                continue
+            seeded = {}
+            for field in ('variant', 'model'):
+                val = entry.get(field)
+                if isinstance(val, str) and val.strip():
+                    seeded[field] = val
+            if not seeded:
+                continue
+            target = v2_agents.get(name)
+            if target is None:
+                v2_agents[name] = dict(seeded)
+                agents_changed = True
+            elif isinstance(target, dict):
+                for field, val in seeded.items():
+                    cur = target.get(field)
+                    if not (isinstance(cur, str) and cur.strip()):
+                        target[field] = val
+                        agents_changed = True
+        if agents_changed:
+            v2['agents'] = v2_agents
+            changed = True
+
+if not changed:
+    sys.exit(0)
+
+parent = os.path.dirname(v2_path) or '.'
+fd, tmp_path = tempfile.mkstemp(prefix='.opencode-v2-seed.', dir=parent)
+try:
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, 'w', encoding='utf-8') as out:
+        json.dump(v2, out, indent=2)
+        out.write('\n')
+    os.replace(tmp_path, v2_path)
+except OSError:
+    try:
+        os.unlink(tmp_path)
+    except OSError:
+        pass
+PY
+	return 0
+}
+
 _setup_opencode_v2_prepare_config() {
 	local config_home="$1" opencode_config_dir="$2" opencode_config="$3"
 	local opencode_config_parent="" dir=""
@@ -830,6 +921,7 @@ _setup_opencode_v2_prepare_config() {
 	if [[ ! -e "$opencode_config" ]]; then
 		(umask 077 && printf '{}\n' >"$opencode_config") || return 1
 	fi
+	_setup_opencode_v2_seed_from_v1 "$opencode_config"
 	_setup_opencode_v2_link_framework_guide "$opencode_config_dir"
 	return 0
 }
