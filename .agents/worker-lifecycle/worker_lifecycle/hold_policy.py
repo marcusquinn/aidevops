@@ -72,6 +72,7 @@ POLICIES: dict[str, HoldPolicy] = {
     "never-bound-grace": HoldPolicy(HOUR, None, "report"),
     "preservation-unknown": DEFAULT_POLICY,
     "git-worktree-locked": DEFAULT_POLICY,
+    "git_admin_unknown_entry": DEFAULT_POLICY,
     "source-absence-unconfirmed/parent-missing": DEFAULT_POLICY,
     "coverage-gap": DEFAULT_POLICY,
     "waiting-for-runs": _LIVE_RUN,
