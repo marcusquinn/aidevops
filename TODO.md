@@ -131,7 +131,7 @@ Tasks with no open blockers - ready to work on. Use `/ready` to refresh this lis
 
 
 
-- [x] t18783 OpenCode 2.x migration-readiness checks (V2 parity tracker) #feat #parent-task ref:GH#35902 logged:2026-10-29 -> [todo/tasks/t18783-brief.md] verified:2026-12-10 completed:2026-12-10
+- [ ] t18783 OpenCode 2.x migration-readiness checks (V2 parity tracker) #feat #parent-task ref:GH#35902 logged:2026-10-29 -> [todo/tasks/t18783-brief.md]
 
 
 
