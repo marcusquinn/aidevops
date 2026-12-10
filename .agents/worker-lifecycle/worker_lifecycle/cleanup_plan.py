@@ -13,6 +13,7 @@ from .enrollment import MARKER, GenerationEnrollment, _git_directory, _read_mark
 from .journal_archive import archived_admit_payload
 from .process import ObservationUnavailable, ProcessAdapter, ProcessIdentity
 from .reclaim.unowned import unowned_authorized
+from .retirement_queue import is_reviewing
 from .runtime import adapter_for, require_ready
 from .storage import LifecycleRegistry, StoreConflict
 
@@ -169,6 +170,10 @@ def _refresh_runs(
             continue
         identity = ProcessIdentity.from_dict(json.loads(row["identity"]))
         observation = adapter.observe(identity)
+        if observation.status == "alive" and is_reviewing():
+            # A review is read-only: a live run needs no write transaction; only
+            # an ended run must be persisted, and that always is.
+            continue
         if not store.refresh_unchanged(row["run_id"], row["version"], observation):
             store.observe(str(uuid4()), row["run_id"], row["version"], observation)
 

@@ -18,6 +18,9 @@ from .runtime import adapter_for, require_ready
 from .storage import LifecycleRegistry, StoreConflict
 
 
+SANDBOX_PREFIX = "aidevops-sbx-"
+
+
 def _absent(path: Path) -> bool:
     try:
         path.lstat()
@@ -40,6 +43,17 @@ class RetiredParents:
     anchors: tuple[Path, ...]
     base: Path | None = None
     canonical: frozenset[Path] = frozenset()
+    # Per-user runtime directory holding ephemeral ``aidevops-sbx-*`` sandboxes.
+    runtime: Path | None = None
+
+    def _in_sandbox(self, path: Path) -> bool:
+        """True for a path inside ``<runtime>/aidevops-sbx-*/``, never the root itself."""
+        # The runtime directory must exist: an unmounted one proves nothing.
+        if (self.runtime is None or not path.is_relative_to(self.runtime)
+                or not self.runtime.is_dir()):
+            return False
+        parts = path.relative_to(self.runtime).parts
+        return len(parts) > 1 and parts[0].startswith(SANDBOX_PREFIX)
 
     def covers(self, path: Path) -> bool:
         """True when ``path`` and its parent are gone below an existing anchor."""
@@ -49,6 +63,10 @@ class RetiredParents:
             return False
         if not _absent(path) or not _absent(path.parent):
             return False
+        if self._in_sandbox(path):
+            # Ephemeral sandboxes vanish with their session; callers still
+            # require every bound run to have ended before releasing.
+            return True
         for ancestor in path.parents:
             try:
                 mode = ancestor.lstat().st_mode
@@ -67,7 +85,16 @@ def retired_parents(
     base = Path(os.path.realpath(Path(configured).expanduser()))
     anchors = (archive_root / ".producer-transactions", base)
     canonical = frozenset(Path(common).parent for common in (repositories or {}))
-    return RetiredParents(anchors, base, canonical)
+    return RetiredParents(anchors, base, canonical, _runtime_directory())
+
+
+def _runtime_directory() -> Path | None:
+    """The per-user runtime directory (``$XDG_RUNTIME_DIR``, else ``/run/user/<uid>``)."""
+    configured = os.environ.get("XDG_RUNTIME_DIR")
+    if configured and Path(configured).is_absolute():
+        return Path(os.path.realpath(configured))
+    getuid = getattr(os, "getuid", None)
+    return Path("/run/user") / str(getuid()) if getuid else None
 
 
 def _parent_confirmed(parent: DirectoryHandle | RetiredParents, path: Path) -> bool:
