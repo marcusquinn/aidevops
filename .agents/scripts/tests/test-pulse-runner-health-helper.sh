@@ -21,6 +21,9 @@
 #  14. Deterministic signing failure trips immediately without changing the
 #      ordinary zero-attempt threshold.
 #  15. Missing runtime binary trips at its dedicated threshold of 3 (GH#38481).
+#  16. Parallel record-outcome loses no updates; the fixed runtime-missing
+#      threshold trips under concurrency and stays closed below it.
+#  17. Stale per-runner locks (dead PID or ownerless) are reclaimed.
 #
 # All tests run inside an isolated sandbox HOME; no system state is touched.
 
@@ -867,10 +870,12 @@ else
 	print_result "real dispatch decision skips nested Seatbelt" "FAIL" "rc=$rc"
 fi
 
-# --- Concurrency: parallel record-outcome calls lose no updates ---
+# --- Concurrency: parallel record-outcome loses no updates ---
 _setup_sandbox
-RUNNER_HEALTH_FAILURE_THRESHOLD=100
-export RUNNER_HEALTH_FAILURE_THRESHOLD
+# worker_runtime_missing trips at a fixed threshold of 3 regardless of the
+# configured RUNNER_HEALTH_FAILURE_THRESHOLD, so 12 concurrent calls must both
+# lose no updates and leave the breaker tripped. Do not rely on the configured
+# value to suppress trips (GH#42520 review).
 _conc_pids=()
 for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
 	_h record-outcome worker_runtime_missing "owner/repo#$i" >/dev/null 2>&1 &
@@ -879,11 +884,70 @@ done
 for _p in "${_conc_pids[@]}"; do wait "$_p" || true; done
 counter=$(jq -r '.consecutive_zero_attempts' "$RUNNER_HEALTH_STATE_FILE" 2>/dev/null || echo "0")
 ledger=$(jq -r '.last_outcomes | length' "$RUNNER_HEALTH_STATE_FILE" 2>/dev/null || echo "0")
+state=$(jq -r '.circuit_breaker.state' "$RUNNER_HEALTH_STATE_FILE" 2>/dev/null || echo "x")
 if [[ "$counter" == "12" && "$ledger" == "12" && ! -d "${RUNNER_HEALTH_STATE_FILE}.lock.d" ]]; then
 	print_result "parallel record-outcome loses no updates and releases lock" "PASS"
 else
 	print_result "parallel record-outcome loses no updates and releases lock" "FAIL" "counter=$counter ledger=$ledger"
 fi
+if [[ "$state" == "tripped" ]]; then
+	print_result "parallel worker_runtime_missing trips at its fixed threshold of 3" "PASS"
+else
+	print_result "parallel worker_runtime_missing trips at its fixed threshold of 3" "FAIL" "state=$state"
+fi
+_teardown_sandbox
+
+# --- Concurrency: breaker stays closed below the fixed threshold ---
+_setup_sandbox
+_conc_pids=()
+for i in 1 2; do
+	_h record-outcome worker_runtime_missing "owner/repo#$i" >/dev/null 2>&1 &
+	_conc_pids+=("$!")
+done
+for _p in "${_conc_pids[@]}"; do wait "$_p" || true; done
+counter=$(jq -r '.consecutive_zero_attempts' "$RUNNER_HEALTH_STATE_FILE" 2>/dev/null || echo "0")
+state=$(jq -r '.circuit_breaker.state' "$RUNNER_HEALTH_STATE_FILE" 2>/dev/null || echo "x")
+if [[ "$counter" == "2" && "$state" == "closed" && ! -d "${RUNNER_HEALTH_STATE_FILE}.lock.d" ]]; then
+	print_result "parallel worker_runtime_missing stays closed below its fixed threshold of 3" "PASS"
+else
+	print_result "parallel worker_runtime_missing stays closed below its fixed threshold of 3" "FAIL" "counter=$counter state=$state"
+fi
+_teardown_sandbox
+
+# --- Lock recovery: dead-PID holder is reclaimed ---
+_setup_sandbox
+export RUNNER_HEALTH_LOCK_MAX_TRIES=40
+_h record-outcome no_worker_process owner/repo#0 >/dev/null 2>&1
+mkdir -p "${RUNNER_HEALTH_STATE_FILE}.lock.d"
+( exit 0 ) &
+_dead_pid=$!
+wait "$_dead_pid" 2>/dev/null || true
+printf '%s\n' "$_dead_pid" >"${RUNNER_HEALTH_STATE_FILE}.lock.d/pid"
+_h record-outcome no_worker_process owner/repo#1 >/dev/null 2>&1
+counter=$(jq -r '.consecutive_zero_attempts' "$RUNNER_HEALTH_STATE_FILE" 2>/dev/null || echo "0")
+if [[ "$counter" == "2" && ! -d "${RUNNER_HEALTH_STATE_FILE}.lock.d" ]]; then
+	print_result "dead-PID lock is reclaimed and the outcome is recorded" "PASS"
+else
+	print_result "dead-PID lock is reclaimed and the outcome is recorded" "FAIL" "counter=$counter"
+fi
+unset RUNNER_HEALTH_LOCK_MAX_TRIES
+_teardown_sandbox
+
+# --- Lock recovery: ownerless (missing PID) lock is reclaimed after age ceiling ---
+_setup_sandbox
+export RUNNER_HEALTH_LOCK_MAX_TRIES=40
+_h record-outcome no_worker_process owner/repo#0 >/dev/null 2>&1
+mkdir -p "${RUNNER_HEALTH_STATE_FILE}.lock.d"
+# Backdate well beyond RUNNER_HEALTH_LOCK_ORPHAN_AGE_SECONDS (default 5).
+touch -t 202001010000 "${RUNNER_HEALTH_STATE_FILE}.lock.d"
+_h record-outcome no_worker_process owner/repo#1 >/dev/null 2>&1
+counter=$(jq -r '.consecutive_zero_attempts' "$RUNNER_HEALTH_STATE_FILE" 2>/dev/null || echo "0")
+if [[ "$counter" == "2" && ! -d "${RUNNER_HEALTH_STATE_FILE}.lock.d" ]]; then
+	print_result "ownerless lock is reclaimed after the age ceiling and the outcome is recorded" "PASS"
+else
+	print_result "ownerless lock is reclaimed after the age ceiling and the outcome is recorded" "FAIL" "counter=$counter"
+fi
+unset RUNNER_HEALTH_LOCK_MAX_TRIES
 _teardown_sandbox
 
 echo ""
