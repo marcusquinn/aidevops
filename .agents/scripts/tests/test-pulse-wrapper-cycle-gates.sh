@@ -268,12 +268,25 @@ if _pulse_check_idle_backoff_gate; then
 else
 	fail "visible work still bypasses active idle backoff"
 fi
-for excluded_label in publication:pending needs-maintainer-review needs-maintainer-permissions status:needs-info infrastructure \
+for excluded_label in publication:pending needs-maintainer-review needs-maintainer-permissions needs-investigation \
+	status:needs-info status:blocked routine-tracking no-auto-dispatch hold-for-review \
 	supervisor contributor persistent quality-review 'on hold' blocked parent-task meta consolidated status:done status:resolved; do
 	GH_OUTPUT=$(printf '%s' "$ELIGIBLE_ISSUE" | jq -c --arg label "$excluded_label" '[.labels += [{name:$label}]]')
 	query_rc=0
 	_pulse_available_auto_dispatch_work_exists || query_rc=$?
 	if [[ "$query_rc" -eq 1 ]]; then pass "idle-work excludes $excluded_label"; else fail "idle-work excludes $excluded_label"; fi
+done
+# GH#24152/GH#30928/GH#42400: CI failure-miner infrastructure advisories are excluded,
+# while generic infrastructure work and needs-secret:* capability labels stay eligible.
+GH_OUTPUT=$(printf '%s' "$ELIGIBLE_ISSUE" | jq -c '[.labels += [{name:"infrastructure"},{name:"source:ci-failure-miner"}]]')
+query_rc=0
+_pulse_available_auto_dispatch_work_exists || query_rc=$?
+if [[ "$query_rc" -eq 1 ]]; then pass "idle-work excludes CI failure-miner infrastructure advisory"; else fail "idle-work excludes CI failure-miner infrastructure advisory"; fi
+for allowed_label in infrastructure 'needs-secret:FOO'; do
+	GH_OUTPUT=$(printf '%s' "$ELIGIBLE_ISSUE" | jq -c --arg label "$allowed_label" '[.labels += [{name:$label}]]')
+	query_rc=0
+	_pulse_available_auto_dispatch_work_exists || query_rc=$?
+	if [[ "$query_rc" -eq 0 ]]; then pass "idle-work allows $allowed_label"; else fail "idle-work allows $allowed_label"; fi
 done
 for mutation in '.pull_request = {}' '.assignees = [{login:"fixture"}]' '.state = "closed"' '.labels = [{name:"auto-dispatch"}]'; do
 	GH_OUTPUT=$(printf '%s' "$ELIGIBLE_ISSUE" | jq -c "[${mutation}]")
