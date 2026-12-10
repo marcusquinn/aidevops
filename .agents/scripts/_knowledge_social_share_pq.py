@@ -249,3 +249,11 @@ def unwrap_content_key_pq(
         )
     except Exception as error:
         raise error_cls("SOCIAL_SHARE_DECRYPT_FAILED", "content-key unwrap failed", 4) from error
+
+
+def require_consistent_stored_kem(
+    kem_alg: str | None, kem_pub: bytes | None, error_cls: type[Exception]
+) -> None:
+    """Fail closed on half-populated or unsupported stored KEM catalog columns."""
+    if bool(kem_alg) != bool(kem_pub) or (kem_pub is not None and kem_alg != KEM_ALGORITHM):
+        raise error_cls("SOCIAL_SHARE_IDENTITY_INVALID", "invalid stored KEM identity", 3)

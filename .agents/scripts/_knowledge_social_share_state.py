@@ -22,8 +22,8 @@ from _knowledge_social_share_mldsa import (
     decode_stored_pq_signing,
     verify_pinned_pq_signing,
 )
+from _knowledge_social_share_pq import require_consistent_stored_kem
 from _knowledge_social_share_crypto import (
-    KEM_ALGORITHM,
     MLKEM768_PUBLIC_BYTES,
     PrivateIdentity,
     PublicIdentity,
@@ -71,10 +71,7 @@ def authorized_export(
                 if row["kem_public_key"] is not None
                 else None
             )
-            if bool(kem_alg) != bool(kem_pub):
-                raise ShareError("SOCIAL_SHARE_IDENTITY_INVALID", "incomplete stored KEM identity", 3)
-            if kem_pub is not None and kem_alg != KEM_ALGORITHM:
-                raise ShareError("SOCIAL_SHARE_IDENTITY_INVALID", "unsupported stored KEM algorithm", 3)
+            require_consistent_stored_kem(kem_alg, kem_pub, ShareError)
             pq_sig_alg, pq_sig_pub = decode_stored_pq_signing(row, b64d, ShareError)
             recipients.append(
                 PublicIdentity(
