@@ -1434,7 +1434,7 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19540 PQC Phase 2 batch 1: keyed-hash credential comparison and PQ-hybrid SSH KEX guidance #auto-dispatch #enhancement #interactive tier:standard ~25m ref:GH#41505 logged:2026-12-05 -> [todo/tasks/t19540-brief.md] pr:#41507 completed:2026-12-05
 
-- [ ] t19491 PQC audit Phase 3: protect long-lived confidential data with ML-KEM hybrid envelopes (held, planning only) #hold-for-review #no-auto-dispatch #security-review ref:GH#41229
+- [x] t19491 PQC audit Phase 3: protect long-lived confidential data with ML-KEM hybrid envelopes #no-auto-dispatch #security-review ref:GH#41229 verified:2026-12-10 completed:2026-12-10
 
 - [ ] t19492 PQC audit Phase 4: protect approvals and software updates with ML-DSA signatures (held, planning only) #hold-for-review #no-auto-dispatch #security-review ref:GH#41230
 
