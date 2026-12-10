@@ -192,6 +192,20 @@ Reclaim reports an enrolled tree as `registry-owned` and neither judges nor
 removes it; trees the registry has not enrolled keep the reclaim evidence path
 until the legacy decision code is removed (parent phase 4).
 
+### Cleanup pass phases
+
+The registry cleanup pass has two phases (GH#42463). The review gives every
+ready row (`--limit`, default 1000) its decision: hold, reconciliation,
+never-bound closure, failure. A row that reaches archive-first retirement (a
+new plan's WIP preservation, or a journaled plan's verification, relocation
+and removal) is queued instead (`worker_lifecycle/retirement_queue.py`). The
+queue then retires in order, an interrupted removal first, while the budget
+lasts and always at least one per pass. Each row passes every guard again
+right before mutation, so a queued result authorizes nothing. Rows not reached
+are reported as `retirement_deferred` and reviewed again next pass. The Pulse
+log shows `examined=`, `queued=` and `deferred=`. One slow retirement no
+longer ends the review of every other row.
+
 ### Never-bound generations
 
 A crash, reboot or refused lease between enrollment and the worker's `admit`
@@ -213,7 +227,7 @@ pass closes it unattended with the `reclaim-unowned` authorization
 
 The tree then joins the pass's retirement queue and retires archive-first,
 keeping its branch (`never_bound_authorized` in the report, `never_bound=N` in
-the Pulse log; queue: [CLEANUP.md](CLEANUP.md#registry-driven-cleanup-pass)). A
+the Pulse log; queue: [Cleanup pass phases](#cleanup-pass-phases)). A
 crash after closure leaves a standing authorization that the next pass retires.
 A refusal keeps admission open, the finished-PR decision applies unchanged, and
 a hold names the refusal as `never_bound`. Inside the grace the hold reason is

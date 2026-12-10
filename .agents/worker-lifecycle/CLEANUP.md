@@ -403,16 +403,7 @@ and revalidation provide safety, not one long transaction. This is local-host, n
 `worker-registry.py cleanup` selects registered generations from the lifecycle database, not
 filesystem age or legacy ownership records. It requires `--repos-config` and `--output-root`;
 `--budget-seconds` and `--limit` bound the pass. The budget stops admitting candidates, not a
-running filesystem operation; the caller keeps its hard watchdog.
-
-The pass has two phases (GH#42463). The review gives every ready row (`--limit`, default
-1000) its decision: hold, reconciliation, never-bound closure, failure. A row that reaches
-archive-first retirement (a new plan's WIP preservation, or a journaled plan's verification,
-relocation and removal) is queued instead (`worker_lifecycle/retirement_queue.py`). The queue
-then retires in order, an interrupted removal first, while the budget lasts and always at
-least one per pass; each row passes every guard again right before mutation, so a queued
-result authorizes nothing. Rows not reached are reported as `retirement_deferred` and are
-reviewed again next pass. The Pulse log shows `examined=`, `queued=` and `deferred=`.
+running filesystem operation; the caller keeps its hard watchdog ([phases](DESIGN.md#cleanup-pass-phases)).
 
 Before a new retirement plan, the pass applies one fail-closed PR hold (GH#36851):
 a tree whose branch name or HEAD commit matches an open PR in the configured slug
