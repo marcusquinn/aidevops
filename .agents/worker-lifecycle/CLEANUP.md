@@ -262,26 +262,26 @@ The registry CLI provides three non-destructive operations:
   permanent (re-admission of that session refuses with `session-owner-already-ended`) and never closes admission,
   archives or removes. Explicit `worktree-helper.sh remove` opts in (`WORKER_LIFECYCLE_RELINQUISH_CALLER=1`), relinquishing
   only on `waiting-for-caller` and retrying once; Pulse and release cleanup do not (GH#37432).
-- `preserve-wip --path PATH --repo OWNER/REPO --base-branch BRANCH --output-root DIR` performs preparation, creates a
-  WIP archive and verifies its captured payloads against the source fingerprint and retained base. `DIR` must already
-  exist, be canonical, owned and outside the source worktree and its administration directory. Missing evidence or
-  failed verification leaves the source intact.
+- `preserve-wip --path PATH --repo OWNER/REPO --base-branch BRANCH --output-root DIR` performs preparation, then commits
+  staged, unstaged and untracked non-ignored state on `HEAD` from a private index copy (source only read) and pins it as
+  `refs/aidevops/wip/GENERATION_ID` in the common repository (GH#42502): second parent = exact staged index; metadata
+  binds generation, source, repository, branch and snapshot digest. Status `wip-ref-verified`; no archive or
+  restore-proof worktree. `DIR` must still exist, be canonical, owned and outside the source worktree and its
+  administration directory. Missing evidence, a moved ref or failed verification leaves the source intact.
 
 `archive_path.validate_archive_path` is shared by preservation, retirement and both cleanup passes; it checks every component without following symlinks or changing permissions.
-The root and descendant directories must belong to the current user and deny group/other writes. Root/intermediate mode 0755 is allowed; individual archives must deny all group/other access.
-Ancestors must belong to root/current user and deny external writes, except sticky ancestors such as system temporary directories. Same-UID processes and administrators remain trusted.
-These POSIX ownership/mode-bit checks do not evaluate extended macOS/NFSv4 ACLs; effective access must match the mode-bit policy for these guarantees to hold.
-The archive producer remains unchanged. Unsafe paths prevent source retirement rather than triggering permission repair.
+The root and descendant directories must belong to the current user and deny group/other writes. Root/intermediate mode 0755 is allowed; individual archives must deny all group/other access. Ancestors must belong to root/current user and deny external writes, except sticky ancestors such as system temporary directories. Same-UID processes and administrators remain trusted.
+These POSIX ownership/mode-bit checks do not evaluate extended macOS/NFSv4 ACLs; effective access must match the mode-bit policy for these guarantees to hold. Unsafe paths prevent source retirement rather than triggering permission repair.
 
 All three require `--state-dir` before the subcommand; none initializes/migrates state, reopens admission, removes worktrees nor consults
-legacy ownership. Closure survives failure: do not use on trees needing more launches. Repeating preservation for the same
-generation/content/destination rechecks the archive; old registry receipts are not current proof. Results retain `cleanup_authorized=false`
-(preparation and preservation also `common_repository_required=true`).
+legacy ownership. Closure survives failure: do not use on trees needing more launches. Repeating preservation for the same generation/content
+recomputes the same WIP commit and re-verifies the ref; a ref pointing elsewhere is refused, never overwritten. Old registry receipts are not
+current proof. Results retain `cleanup_authorized=false` (preparation and preservation also `common_repository_required=true`).
 
-Archives pin `refs/aidevops/wip-base/OPERATION_ID` through branch deletion/Git GC but
-still need the common repository. Retain pins while dependent archives exist; neither
-is retired automatically. Git/filesystem work stays outside SQLite write transactions;
-only verified receipts publish transactionally.
+WIP refs keep `HEAD`, including detached commits, reachable through branch deletion/Git GC but still need the common repository; they are
+never retired automatically. Legacy archive `wip-preserved` receipts from before GH#42502 still verify by manifest checksum and their
+`refs/aidevops/wip-base/OPERATION_ID` pin; retain those pins while dependent archives exist. Git/filesystem work stays outside SQLite write
+transactions; only verified receipts publish transactionally.
 
 ## Explicit guarded retirement
 

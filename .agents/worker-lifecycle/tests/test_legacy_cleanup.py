@@ -1053,15 +1053,17 @@ class StagingSweepContract(unittest.TestCase):
         self.assertEqual(second[0]["status"], "already-escalated", second)
         self.assertTrue((container / "tree").is_dir())
 
-    def test_staging_sweep_retains_missing_manifest_with_tree_present(self):
+    def test_staging_sweep_keeps_tree_when_wip_ref_is_missing(self):
+        """GH#42502: a missing WIP ref is a definitive refusal, escalated, never removal."""
         self.create()
         self.interrupt_after_move()
         self.staging_environment()
-        [manifest] = self.output.rglob("manifest.json")
-        manifest.rename(manifest.with_name("saved-manifest.json"))
+        [reference] = self.git("for-each-ref", "--format=%(refname)",
+                               "refs/aidevops/wip/").split()
+        self.git("update-ref", "-d", reference)
         results = self.sweep({})
-        self.assertEqual(results[0]["status"], "retained", results)
-        self.assertNotIn("recovery", results[0])
+        self.assertEqual(results[0]["status"], "needs-operator-review", results)
+        self.assertIn("wip-ref-missing-or-changed", json.dumps(results[0]))
         [container] = self.root.glob(".lifecycle-retire-*")
         self.assertTrue((container / "tree").is_dir())
 

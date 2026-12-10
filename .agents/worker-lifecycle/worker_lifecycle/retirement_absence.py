@@ -18,7 +18,9 @@ import subprocess  # nosec B404 # classify helper exceptions, never execute erro
 from uuid import UUID
 
 from .absence import _absent
-from .retirement import _event, _event_id, _lock, _preserved
+from .retirement import (
+    _event, _event_id, _lock, _preserved, git_ref_receipt, preservation_fields,
+)
 from .storage import LifecycleRegistry, StoreConflict
 
 PLANNED_ABSENCE_TYPE = "retirement-absence-reconciled"
@@ -59,11 +61,12 @@ def _unverified(plan: dict, failure: str) -> dict[str, object]:
 def _preservation_claim(store: LifecycleRegistry, plan: dict) -> dict[str, object]:
     """Claim verified preservation only while the planned receipt still resolves.
 
-    `retirement._preserved` re-checks the `wip-preserved` receipt, the archive
-    manifest and contents, and the wip-base ref pin. A definitive refusal
-    records ``unverified`` plus ``needs_attention``; timeouts, access errors and
-    an unavailable Git resolver propagate so the next pass retries instead of
-    recording a false negative.
+    `retirement._preserved` re-checks the `wip-preserved` receipt: the pinned
+    `refs/aidevops/wip/<generation>` commit and its metadata (GH#42502), or a
+    legacy archive's manifest, contents and wip-base ref pin. A definitive
+    refusal records ``unverified`` plus ``needs_attention``; timeouts, access
+    errors and an unavailable Git resolver propagate so the next pass retries
+    instead of recording a false negative.
     """
     try:
         receipt = _preserved(store, plan, Path(plan["output_root"]))
@@ -76,10 +79,12 @@ def _preservation_claim(store: LifecycleRegistry, plan: dict) -> dict[str, objec
             raise
         return _unverified(plan, code if isinstance(error, StoreConflict)
                            else type(error).__name__)
+    verified = preservation_fields(receipt)
+    if not git_ref_receipt(receipt):
+        verified["wip_base_ref"] = receipt["base_ref"]
     return {
         "preservation": "verified", "preservation_id": plan["preservation_id"],
-        "archive": receipt["archive"], "wip_base_ref": receipt["base_ref"],
-        "common_repository_required": True,
+        **verified, "common_repository_required": True,
     }
 
 

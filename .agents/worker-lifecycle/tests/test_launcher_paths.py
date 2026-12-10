@@ -208,7 +208,13 @@ printf '%s %s %s\n' "$CLEANUP_WORKTREES_REMOVED_COUNT" \
         }]}))
         self.assertEqual(invoke(command).stdout.strip(), "1 1 0")
         self.assertFalse(target.exists())
-        self.assertEqual(len(list(output.rglob("manifest.json"))), 1)
+        def wip_refs():
+            """WIP is pinned as a Git ref, never an archive directory (GH#42502)."""
+            self.assertEqual(list(output.rglob("manifest.json")), [])
+            return invoke(["git", "-C", str(repo), "for-each-ref", "--format=%(refname)",
+                           "refs/aidevops/wip/"]).stdout.split()
+
+        self.assertEqual(len(wip_refs()), 1)
         self.assertFalse((self.root / "legacy-called").exists())
 
         invoke(creator)
@@ -239,7 +245,7 @@ _worktree_remove_with_native_git "$2" fixture ignored true
                 completed = invoke(command, cwd=repo)
                 self.assertEqual(json.loads(completed.stdout)["status"], "retired")
                 self.assertFalse(target.exists())
-        self.assertEqual(len(list(output.rglob("manifest.json"))), 3)
+        self.assertEqual(len(wip_refs()), 3)
 
 
 if __name__ == "__main__":

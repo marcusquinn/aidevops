@@ -1,5 +1,7 @@
-"""Qualify archive payload mechanics, not legacy lifecycle or cleanup authority.
+"""Qualify WIP preservation mechanics, not legacy lifecycle or cleanup authority.
 
+`preserve-wip` pins a Git-ref WIP commit (GH#42502); the archive payload
+mechanics below remain the contract legacy receipts still verify against.
 Requires the Git/Bash archive backend included in the portable registry validator.
 Only disposable repositories are used.
 """
@@ -289,79 +291,116 @@ class PreservationContract(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual((self.work / "mixed").read_bytes(), b"late change\n")
 
-    def test_registry_cli_preserves_and_rechecks_real_wip_without_ignored_data(self):
-        store = LifecycleRegistry.initialize(self.root / "state")
-        GenerationEnrollment(store).resolve(self.work, create=True)
+    def ended_run(self):
+        """Enroll the tree and end one real launched run that leaves a result."""
         entry = Path(__file__).resolve().parents[1]
+        self.store = LifecycleRegistry.initialize(self.root / "state")
+        GenerationEnrollment(self.store).resolve(self.work, create=True)
         self.command(sys.executable, "-E", "-s", "-B", entry / "worker-launch.py",
-                     "--state-dir", store.directory, "--worktree", self.work,
+                     "--state-dir", self.store.directory, "--worktree", self.work,
                      "--", "touch", self.work / "worker-result")
+        self.output = self.root / "verified-archives"
+        self.output.mkdir(mode=0o700)
+
+    def preserve_via_registry(self, *, check=True):
+        """Run the real `preserve-wip` CLI against an ended run (GH#42502)."""
+        entry = Path(__file__).resolve().parents[1]
+        if not hasattr(self, "store"):
+            self.ended_run()
+        result = self.command(
+            sys.executable, "-E", "-s", "-B", entry / "worker-registry.py",
+            "--state-dir", self.store.directory, "preserve-wip", "--path", self.work,
+            "--repo", "fixture/repository", "--base-branch", "develop",
+            "--output-root", self.output, check=check,
+        )
+        return json.loads(result.stdout) if check else result
+
+    def wip_tree(self, wip):
+        """{path: (mode, content)} of one pinned WIP commit tree."""
+        listing = self.git(self.repo, "ls-tree", "-r", "-z", wip).split(b"\0")
+        entries = {}
+        for line in filter(None, listing):
+            meta, name = line.split(b"\t", 1)
+            mode, _, blob = meta.split(b" ")
+            entries[name.decode()] = (mode.decode(),
+                                      self.git(self.repo, "cat-file", "blob", blob.decode()))
+        return entries
+
+    def test_registry_cli_pins_exact_wip_as_git_ref_without_ignored_data(self):
+        """Staged, unstaged, untracked, deletions and links in one ref; no archive."""
         (self.work / "mixed").write_bytes(b"staged result\n")
         self.git(self.work, "add", "mixed")
         (self.work / "mixed").write_bytes(b"unstaged result\n")
-        (self.work / "private.ignored").write_bytes(b"private fixture; do not archive\n")
-        output = self.root / "verified-archives"
-        output.mkdir(mode=0o700)
-        command = (sys.executable, "-E", "-s", "-B", entry / "worker-registry.py",
-                   "--state-dir", store.directory, "preserve-wip", "--path", self.work,
-                   "--repo", "fixture/repository", "--base-branch", "develop",
-                   "--output-root", output)
-        report = json.loads(self.command(*command).stdout)
-        self.assertEqual(report["status"], "wip-archive-verified")
+        (self.work / "binary").unlink()
+        (self.work / "link").symlink_to("mixed")
+        (self.work / "private.ignored").write_bytes(b"private fixture; do not preserve\n")
+        live = Path(os.fsdecode(self.git(self.work, "rev-parse", "--path-format=absolute",
+                                         "--git-path", "index").strip()))
+        index = live.read_bytes()
+        head = self.git(self.work, "rev-parse", "HEAD").decode().strip()
+        report = self.preserve_via_registry()
+        generation = report["generation_id"]
+        self.assertEqual(report["status"], "wip-ref-verified")
+        self.assertEqual((report["preservation_mode"], report["wip_ref"]),
+                         ("git-ref", f"refs/aidevops/wip/{generation}"))
         self.assertFalse(report["cleanup_authorized"])
         self.assertTrue(report["common_repository_required"])
-        before = store.summary()
-        self.assertEqual(json.loads(self.command(*command).stdout), report)
-        self.assertEqual(store.summary(), before)
-        archive = Path(report["archive"])
-        restored, _ = self.restore(archive)
-        self.assertEqual(self.git(restored, "diff", "--cached", "--binary"),
-                         self.git(self.work, "diff", "--cached", "--binary"))
-        self.assertEqual(self.git(restored, "diff", "--binary"),
-                         self.git(self.work, "diff", "--binary"))
-        self.assertTrue((restored / "worker-result").exists())
-        self.assertFalse((restored / "private.ignored").exists())
+        wip = report["wip_sha"]
+        self.assertEqual(self.git(self.repo, "rev-parse", "--verify", report["wip_ref"])
+                         .decode().strip(), wip)
+        # The live index and working files are only read, never rewritten.
+        self.assertEqual(live.read_bytes(), index)
+        self.assertEqual((self.work / "mixed").read_bytes(), b"unstaged result\n")
+        self.assertEqual(list(self.output.iterdir()), [])
+        tree = self.wip_tree(wip)
+        self.assertEqual(tree["mixed"][1], b"unstaged result\n")
+        self.assertEqual(tree["link"], ("120000", b"mixed"))
+        self.assertEqual(tree["local-commit"][1], b"only local\n")
+        self.assertIn("worker-result", tree)
+        self.assertNotIn("binary", tree)
+        self.assertNotIn("private.ignored", tree)
         self.assertTrue((self.work / "private.ignored").exists())
+        # First parent is HEAD; the second parent's tree is the exact staged index.
+        self.assertEqual(self.git(self.repo, "rev-parse", f"{wip}^1").decode().strip(), head)
+        self.assertEqual(self.git(self.repo, "show", f"{wip}^2:mixed"), b"staged result\n")
+        self.assertEqual(self.git(self.repo, "show", f"{wip}^2:binary"), b"\x00\xffbase")
         self.assertEqual(self.marker.read_text(), "not a lifecycle database")
         self.assertFalse((self.root / "unused-registry").exists())
-        with (archive / "diff.patch").open("ab") as stream:
-            stream.write(b"corruption")
-        self.assertEqual(self.command(*command, check=False).returncode, 2)
+        # A replay recomputes the same commit and writes nothing new.
+        before = self.store.summary()
+        self.assertEqual(self.preserve_via_registry(), report)
+        self.assertEqual(self.store.summary(), before)
+        # A moved WIP ref is refused, never overwritten, and the source stays.
+        self.git(self.repo, "update-ref", report["wip_ref"], head)
+        self.assertEqual(self.preserve_via_registry(check=False).returncode, 2)
+        self.assertEqual(self.git(self.repo, "rev-parse", report["wip_ref"]).decode().strip(), head)
         self.assertEqual((self.work / "mixed").read_bytes(), b"unstaged result\n")
-        self.assertEqual(store.summary(), before)
+        self.assertEqual(self.store.summary(), before)
 
-    def test_pinned_base_restores_after_fixture_worktree_branch_and_reflog_removal(self):
-        store = LifecycleRegistry.initialize(self.root / "state")
-        GenerationEnrollment(store).resolve(self.work, create=True)
-        entry = Path(__file__).resolve().parents[1]
-        self.command(sys.executable, "-E", "-s", "-B", entry / "worker-launch.py",
-                     "--state-dir", store.directory, "--worktree", self.work,
-                     "--", "touch", self.work / "worker-result")
-        output = self.root / "verified-archives"
-        output.mkdir(mode=0o700)
-        head = self.git(self.work, "rev-parse", "HEAD")
-        base = self.git(self.repo, "rev-parse", "develop")
-        report = json.loads(self.command(
-            sys.executable, "-E", "-s", "-B", entry / "worker-registry.py",
-            "--state-dir", store.directory, "preserve-wip", "--path", self.work,
-            "--repo", "fixture/repository", "--base-branch", "develop",
-            "--output-root", output,
-        ).stdout)
-        self.assertEqual(self.git(self.repo, "rev-parse", report["base_ref"]), base)
+    def test_clean_detached_head_stays_reachable_from_wip_ref_after_gc(self):
+        """Detached commits survive worktree, branch and reflog removal (GH#42502)."""
+        self.ended_run()
+        self.git(self.work, "checkout", "-q", "--detach")
+        (self.work / "detached").write_bytes(b"detached only\n")
+        self.git(self.work, "add", "detached", "worker-result")
+        self.git(self.work, "commit", "-qm", "detached work")
+        self.assertEqual(self.git(self.work, "status", "--porcelain"), b"")
+        head = self.git(self.work, "rev-parse", "HEAD").decode().strip()
+        report = self.preserve_via_registry()
+        wip = report["wip_sha"]
+        self.assertEqual(self.git(self.repo, "rev-parse", f"{wip}^1").decode().strip(), head)
+        # A clean tree still pins a commit whose trees equal HEAD's.
+        head_tree = self.git(self.repo, "rev-parse", f"{head}^{{tree}}")
+        self.assertEqual(self.git(self.repo, "rev-parse", f"{wip}^{{tree}}"), head_tree)
+        self.assertEqual(self.git(self.repo, "rev-parse", f"{wip}^2^{{tree}}"), head_tree)
         # Only this test's disposable repository is modified or garbage-collected.
         self.git(self.repo, "worktree", "remove", "--force", self.work)
-        self.git(self.repo, "checkout", "--orphan", "replacement")
-        self.git(self.repo, "commit", "-qm", "replacement root")
-        self.git(self.repo, "branch", "-D", "develop", "fixture/local")
+        self.git(self.repo, "branch", "-D", "fixture/local")
         self.git(self.repo, "reflog", "expire", "--expire=now", "--all")
-        self.git(self.repo, "gc", "--prune=now")
-        self.assertNotEqual(self.command(
-            "git", "-C", self.repo, "cat-file", "-e", head.decode().strip(), check=False,
-        ).returncode, 0)
-        restored, _ = self.restore(Path(report["archive"]))
-        self.assertEqual(self.git(restored, "rev-parse", "HEAD"), head)
-        self.assertEqual((restored / "local-commit").read_bytes(), b"only local\n")
-        self.assertTrue((restored / "worker-result").exists())
+        self.git(self.repo, "gc", "-q", "--prune=now")
+        self.assertEqual(self.git(self.repo, "rev-parse", report["wip_ref"]).decode().strip(), wip)
+        self.assertEqual(self.git(self.repo, "show", f"{head}:detached"), b"detached only\n")
+        self.assertEqual(self.git(self.repo, "show", f"{head}:local-commit"), b"only local\n")
 
     def test_wip_archive_excludes_ignored_files(self):
         """Honor the ignore policy without changing the original local files."""

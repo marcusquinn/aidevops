@@ -9,8 +9,10 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import subprocess  # nosec B404 # classify verification failures, never execute error argv
 import sys
 
+from .preservation import PRESERVATION_MODE, verify_wip_ref
 from .retirement_proof_paths import (
     RECLAIM_TYPE,
     RECONSTRUCTIBLE_TYPE,
@@ -99,6 +101,27 @@ def _parse_claim(raw_line: str) -> ReceiptClaim | None:
     return ReceiptClaim(parts[0], path, parts[1], parts[2], parts[3], parts[4], created)
 
 
+def _wip_ref_matches_claim(plan: dict, receipt: dict, claim: ReceiptClaim) -> bool:
+    """A git-ref receipt names the claim and its pinned commit still verifies (GH#42502)."""
+    common = plan.get("common")
+    if (not isinstance(common, str)
+            or (receipt.get("repo"), receipt.get("branch"), receipt.get("source"))
+            != (claim.repository, claim.branch, claim.path_str)
+            or plan.get("source") != claim.path_str):
+        return False
+    try:
+        verify_wip_ref(Path(common), receipt, claim.path_str)
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return False
+    return True
+
+
+def _preservation_matches_claim(plan: dict, receipt: dict, claim: ReceiptClaim) -> bool:
+    if receipt.get("preservation_mode") == PRESERVATION_MODE:
+        return _wip_ref_matches_claim(plan, receipt, claim)
+    return _archive_matches_claim(plan, receipt, claim)
+
+
 def _archive_matches_claim(plan: dict, receipt: dict, claim: ReceiptClaim) -> bool:
     archive_raw = receipt.get("archive")
     output_raw = plan.get("output_root")
@@ -143,7 +166,7 @@ def _retired_generation_matches(indices: _BatchIndices, claim: ReceiptClaim) -> 
                 matched.append((plan, receipt))
     if len(matched) != 1:
         return False
-    return _archive_matches_claim(matched[0][0], matched[0][1], claim)
+    return _preservation_matches_claim(matched[0][0], matched[0][1], claim)
 
 
 def _claim_verified(indices: _BatchIndices, claim: ReceiptClaim) -> bool:
