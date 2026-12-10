@@ -22,7 +22,7 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS.parent / "hooks"))
 import antigravity_lifecycle as lifecycle  # noqa: E402
-from lib import antigravity_plugin_fs as plugin_fs  # noqa: E402
+from lib import antigravity_apparmor as apparmor  # noqa: E402
 
 _SPEC = importlib.util.spec_from_file_location("antigravity_setup", SCRIPTS / "antigravity-setup.py")
 if _SPEC is None or _SPEC.loader is None:
@@ -486,7 +486,7 @@ class AntigravitySetupTests(unittest.TestCase):
                 )
 
             # Unreadable canonical /etc/apparmor.d/agy assumes profile present (no false alarm).
-            with patch.object(plugin_fs, "_read_bounded_profile", side_effect=PermissionError("root-only")):
+            with patch.object(apparmor, "_read_bounded_profile", side_effect=PermissionError("root-only")):
                 self.assertIsNone(
                     setup.linux_apparmor_userns_advisory(
                         platform="linux",

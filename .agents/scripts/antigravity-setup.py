@@ -15,10 +15,10 @@ import sys
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
+from lib.antigravity_apparmor import linux_apparmor_userns_advisory  # noqa: E402
 from lib.antigravity_plugin_fs import (  # noqa: E402
     VALID_SLUG_RE,
     collect_command_sources,
-    linux_apparmor_userns_advisory,
     prune_stale_files,
     read_version,
     write_changed,
