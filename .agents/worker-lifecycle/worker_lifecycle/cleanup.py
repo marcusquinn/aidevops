@@ -33,6 +33,7 @@ from .retirement import (
 )
 from .retirement_absence import reconcile_planned_absence, report_unverified_reconciliations
 from .retirement_lookup import planned_generation
+from .retirement_queue import PassSteps, review_then_retire
 from .storage import LifecycleRegistry, identifier
 
 
@@ -260,9 +261,15 @@ def cleanup_worktree(
 
 def cleanup_pass(
     store: LifecycleRegistry, config: Path, root: Path,
-    limit: int = 25, budget_seconds: float = 120,
+    limit: int = 1000, budget_seconds: float = 120,
 ) -> dict:
     """Budget between operations; the caller owns the hard watchdog.
+
+    Two phases (GH#42463): a review gives up to ``limit`` ready rows their
+    decision and queues those that reach archive-first retirement
+    (`retirement_queue`); the queue then retires in order while the budget
+    lasts, always at least one, and reports the rest as
+    ``retirement_deferred`` for the next pass to review again.
 
     No filesystem census, age policy, branch removal or broad Git pruning.
     One fail-closed PR hold applies: an open PR on the tree's branch or HEAD, or
@@ -313,12 +320,9 @@ def cleanup_pass(
             selected, lambda row: row["generation_id"] in journaled)
         # Reclaim one interrupted native removal before the rotation (GH#37326).
         selected = resume_first(selected, journaled.__contains__)
-        for row in selected[:limit]:
-            if time.monotonic() >= deadline:
-                break
+
+        def examine(row: dict) -> tuple[dict, str]:
             generation, path = identifier(row["generation_id"]), Path(row["path"])
-            _advance(store, row)
-            report["examined"] += 1
             try:
                 reason = persistent_agent_hold(store, config, generation, path) or _pull_request_hold(
                     store, repositories, generation, path, pull_requests,
@@ -334,15 +338,22 @@ def cleanup_pass(
                 # reported with its cause instead of a bare failure.
                 result = _failure_result(generation, _failure_details(error))
                 kind = str(result.get("_counter", "failed"))
-            report[kind] += 1
             result["path"] = str(path)
+            return result, kind
+
+        def settle(row: dict, result: dict, kind: str) -> None:
+            report[kind] += 1
             report["archive_failed"] += bool(result.get("archive_failure", False))
-            report["never_bound_authorized"] += result.get("never_bound") == "authorized"
             # A terminal reconciliation released its admission: never back it off.
             quarantine.record(row["generation_id"], result,
                               kind != "reconciled" and resume_failed(row, result))
             holds.schedule(row, result, kind)
             report["results"].append(result)
+
+        # Review every ready row, then retire the queue in order (an interrupted
+        # removal first): one slow retirement no longer ends the review (GH#42463).
+        steps = PassSteps(lambda row: _advance(store, row), examine, settle)
+        review_then_retire(selected[:limit], deadline, steps, report)
         quarantine.save(report)
         holds.finish(report, admitted)
         report_unverified_reconciliations(report)

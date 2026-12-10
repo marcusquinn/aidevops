@@ -403,7 +403,7 @@ and revalidation provide safety, not one long transaction. This is local-host, n
 `worker-registry.py cleanup` selects registered generations from the lifecycle database, not
 filesystem age or legacy ownership records. It requires `--repos-config` and `--output-root`;
 `--budget-seconds` and `--limit` bound the pass. The budget stops admitting candidates, not a
-running filesystem operation; the caller keeps its hard watchdog.
+running filesystem operation; the caller keeps its hard watchdog ([phases](DESIGN.md#cleanup-pass-phases)).
 
 Before a new retirement plan, the pass applies one fail-closed PR hold (GH#36851):
 a tree whose branch name or HEAD commit matches an open PR in the configured slug

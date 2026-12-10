@@ -435,14 +435,52 @@ _prefetch_repo_daily_cap() {
 }
 
 #######################################
+# Summarise why a full open-issue fetch failed, for the state file and log.
+# Rate-limit classification wins; otherwise the last non-INFO stderr line
+# (gh-wrapper routing notices are INFO and say nothing about the failure).
+# Arguments: $1=stderr file captured from gh_issue_list
+# Output: one printable line, at most 120 characters
+#######################################
+_prefetch_issue_fetch_failure_reason() {
+	local err_file="$1"
+	local reason=""
+	local esc=$'\033'
+	if _pulse_gh_err_is_rate_limit "$err_file"; then
+		printf 'rate limited'
+		return 0
+	fi
+	if [[ -s "$err_file" ]]; then
+		# Strip ANSI colour codes portably (BSD sed has no \x escapes).
+		reason=$(sed -e "s/${esc}\[[0-9;]*[A-Za-z]//g" "$err_file" 2>/dev/null |
+			grep -v -e '\[INFO\]' -e '^[[:space:]]*$' 2>/dev/null |
+			tail -n 1 | tr -cd '[:print:]' | cut -c1-120) || reason=""
+	fi
+	[[ -n "$reason" ]] || reason="no error detail"
+	printf '%s' "$reason"
+	return 0
+}
+
+#######################################
 # Render normalized issues and export them for the cache-update path.
-# Arguments: $1=issue JSON array
+# Arguments: $1=issue JSON array, $2=fetch-failure reason (empty when the
+#            list is authoritative), $3=slug
+# A non-empty $2 renders an "unavailable" marker instead of "(0) / None"
+# so the supervisor never reads a failed fetch as "no dispatchable work".
 #######################################
 _prefetch_repo_issues_render() {
 	local issue_json="$1"
+	local fetch_failed_reason="${2:-}"
+	local slug="${3:-SLUG}"
 
 	# Export updated issue list for cache update by caller (Bash 3.2: no namerefs)
 	PREFETCH_UPDATED_ISSUES="$issue_json"
+
+	if [[ -n "$fetch_failed_reason" ]]; then
+		echo "### Open Issues (unavailable: fetch failed, ${fetch_failed_reason})"
+		echo "- The issue list could not be fetched; do NOT treat this repo as having no work. Get live candidates with \`pulse-wrapper.sh --command list-candidates ${slug} 100\`."
+		echo ""
+		return 0
+	fi
 
 	# Remove issues with non-dispatchable labels (GH#20048: shared helper)
 	local filtered_json
@@ -495,7 +533,7 @@ _prefetch_repo_issues() {
 	# close them as "stale", creating churn (wrapper recreates on next cycle).
 	# GH#15060: Log errors instead of silently swallowing them with 2>/dev/null.
 	# GH#15286: Delta mode — fetch only recently-updated issues, merge into cache.
-	local issue_json="" issue_err
+	local issue_json="" issue_err fetch_failed_reason=""
 	issue_err=$(mktemp)
 
 	# GH#19963 L3: Check batch prefetch cache before per-repo API calls.
@@ -547,15 +585,22 @@ _prefetch_repo_issues() {
 				if _pulse_gh_err_is_rate_limit "$issue_err"; then
 					_pulse_mark_rate_limited "_prefetch_repo_issues:${slug}"
 				fi
-				echo "[pulse-wrapper] _prefetch_repo_issues: gh_issue_list FAILED for ${slug}: ${issue_err_msg}" >>"$LOGFILE"
+				# GH#42459: record the failure so the renderer prints an
+				# "unavailable" marker instead of a false-empty "(0) / None".
+				fetch_failed_reason=$(_prefetch_issue_fetch_failure_reason "$issue_err")
+				echo "[pulse-wrapper] _prefetch_repo_issues: gh_issue_list FAILED for ${slug} (reason: ${fetch_failed_reason}): ${issue_err_msg}" >>"$LOGFILE"
 				_prefetch_log_batch_cache_state fetch-failed issues "$slug"
-				issue_json="[]"
+				# Keep the previously cached list for the cache-update path so a
+				# failed fetch does not persist an empty list that later idle-skip
+				# replays or delta merges would present as authoritative.
+				issue_json=$(printf '%s\n' "$cache_entry" | jq -c '.issues // []' 2>/dev/null) || issue_json="[]"
+				[[ -n "$issue_json" && "$issue_json" != "$_PREFETCH_JSON_NULL" ]] || issue_json="[]"
 			fi
 		fi
 	fi
 	rm -f "$issue_err"
 	issue_json=$(echo "$issue_json" | _prefetch_open_issues_only)
-	_prefetch_repo_issues_render "$issue_json"
+	_prefetch_repo_issues_render "$issue_json" "$fetch_failed_reason" "$slug"
 	return 0
 }
 

@@ -602,6 +602,14 @@ run_prefetch_consumer_case() (
 	if [[ "$mode" == "fetch-failed" ]]; then
 		grep -q 'cache_state=fetch-failed kind=prs' "$LOGFILE" || return 1
 		grep -q 'cache_state=fetch-failed kind=issues' "$LOGFILE" || return 1
+		# GH#42459: a failed issue fetch must not render as a false-empty list.
+		grep -qF 'Open Issues (unavailable: fetch failed, simulated transport failure)' "$TEST_ROOT/issue-output.txt" || return 1
+		grep -qF 'list-candidates owner/repo 100' "$TEST_ROOT/issue-output.txt" || return 1
+		! grep -qF 'Open Issues (0)' "$TEST_ROOT/issue-output.txt" || return 1
+		grep -qF 'reason: simulated transport failure' "$LOGFILE" || return 1
+	elif [[ "$mode" == "missing" ]]; then
+		grep -qF 'Open Issues (0)' "$TEST_ROOT/issue-output.txt" || return 1
+		grep -qxF -- '- None' "$TEST_ROOT/issue-output.txt" || return 1
 	fi
 	return 0
 )

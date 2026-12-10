@@ -149,7 +149,10 @@ def argument_parser() -> argparse.ArgumentParser:
     cleanup = commands.add_parser("cleanup", help="retire controlled registry candidates")
     cleanup.add_argument("--repos-config", required=True, type=Path)
     cleanup.add_argument("--output-root", required=True, type=Path)
-    cleanup.add_argument("--limit", type=int, default=25)
+    cleanup.add_argument(
+        "--limit", type=int, default=None,
+        help="rows to review (default 1000); with --adopt-base-dir, trees to adopt (default 25)",
+    )
     cleanup.add_argument("--budget-seconds", type=float, default=120)
     cleanup.add_argument(
         "--adopt-base-dir", type=Path, default=None,
