@@ -928,8 +928,7 @@ _cmd_status_scheduler() {
 		_cmd_status_launchd
 	elif [[ "$backend" != "cron" ]]; then
 		# Linux: show systemd user timer status (backend is "systemd" or future variant)
-		# Use platform-detect.sh's shared host gate (GH#41251, GH#41327).
-		if ! aidevops_systemd_host || ! command -v systemctl &>/dev/null; then
+		if ! command -v systemctl &>/dev/null; then
 			echo -e "  Scheduler: systemd (not available on this host)"
 		else
 			local enabled_state active_state
@@ -1066,7 +1065,7 @@ _cmd_status_state() {
 _resolve_status_backend() {
 	local backend="$1"
 
-	if [[ "$backend" != "systemd" && "$backend" != "launchd" && ( -z "${AIDEVOPS_SCHEDULER:-}" || "${AIDEVOPS_SCHEDULER:-}" == "${AIDEVOPS_SCHEDULER_DETECTED:-}" ) ]] && aidevops_systemd_host && command -v systemctl &>/dev/null; then
+	if [[ "$backend" != "systemd" && "$backend" != "launchd" && ( -z "${AIDEVOPS_SCHEDULER:-}" || "${AIDEVOPS_SCHEDULER:-}" == "${AIDEVOPS_SCHEDULER_DETECTED:-}" ) ]] && command -v systemctl &>/dev/null; then
 		local timer_state
 		timer_state=$(systemctl --user is-enabled "${SYSTEMD_UNIT_NAME}.timer" 2>/dev/null || true)
 		case "$timer_state" in
