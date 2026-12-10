@@ -177,6 +177,76 @@ test_attempt_identity_correlates_sandbox_output_and_audit() {
 	return 0
 }
 
+test_redaction_handles_nonblocking_pipe_without_mutating_fd() {
+	local log_lib="${SCRIPT_DIR}/../sandbox-exec-log.sh"
+	local payload_file="${TEST_ROOT}/nonblocking-payload.log"
+	local result=""
+	local exit_code=0
+
+	set +e
+	result="$(python3 - "$log_lib" "$payload_file" <<'PY'
+import os
+import subprocess
+import sys
+import threading
+import time
+
+log_lib, payload_file = sys.argv[1], sys.argv[2]
+with open(payload_file, "w", encoding="utf-8") as fh:
+    fh.write("Authorization: Bearer supersecret-nonblock-token-12345\n")
+    fh.write(("watcher line payload " * 10 + "\n") * 1200)
+    fh.write("TAIL_SENTINEL_GH42433\n")
+
+r_fd, w_fd = os.pipe()
+os.set_blocking(w_fd, False)
+chunks = []
+
+def slow_reader():
+    time.sleep(0.15)
+    while True:
+        chunk = os.read(r_fd, 4096)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        time.sleep(0.005)
+    os.close(r_fd)
+
+reader = threading.Thread(target=slow_reader)
+reader.start()
+proc = subprocess.run(
+    ["bash", "-c", 'source "$1" && _sandbox_redact_with_python "$2"', "_", log_lib, payload_file],
+    stdout=w_fd,
+    stderr=subprocess.PIPE,
+    pass_fds=(w_fd,),
+    check=False,
+)
+still_nonblocking = not os.get_blocking(w_fd)
+os.close(w_fd)
+reader.join(timeout=15)
+output = b"".join(chunks).decode("utf-8", errors="replace")
+ok = (
+    proc.returncode == 0
+    and b"BlockingIOError" not in proc.stderr
+    and "supersecret-nonblock-token-12345" not in output
+    and "[REDACTED_SECRET]" in output
+    and "TAIL_SENTINEL_GH42433" in output
+    and still_nonblocking
+)
+print(f"ok={ok} rc={proc.returncode} nonblock={still_nonblocking} len={len(output)} err={proc.stderr.decode('utf-8', 'replace')[:120]}")
+sys.exit(0 if ok else 1)
+PY
+)"
+	exit_code=$?
+	set -e
+
+	if [[ "$exit_code" -eq 0 ]]; then
+		print_result "sandbox redaction handles non-blocking pipes without BlockingIOError or mutating FD (GH#42433)" 0
+	else
+		print_result "sandbox redaction handles non-blocking pipes without BlockingIOError or mutating FD (GH#42433)" 1 "$result"
+	fi
+	return 0
+}
+
 main() {
 	setup_test_env
 	trap teardown_test_env EXIT
@@ -188,6 +258,7 @@ main() {
 	test_stream_stdout_returns_after_child_exit
 	test_override_flag_allows_blocked_pattern
 	test_attempt_identity_correlates_sandbox_output_and_audit
+	test_redaction_handles_nonblocking_pipe_without_mutating_fd
 
 	echo ""
 	printf 'Tests run: %d\n' "$TESTS_RUN"

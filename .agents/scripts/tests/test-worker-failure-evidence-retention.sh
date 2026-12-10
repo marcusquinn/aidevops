@@ -195,6 +195,31 @@ test_json_escaped_secrets_and_tool_markers_are_not_selected() {
 	return 0
 }
 
+test_watcher_info_flood_preserves_earlier_error_and_redacts() {
+	local source_file="${TEST_ROOT}/watcher-flood.log" excerpt=""
+	python3 - "$source_file" <<'PY'
+import sys
+with open(sys.argv[1], "w", encoding="utf-8") as out:
+    out.write("FATAL: v2 standalone launch failed before turn start Bearer watcher-flood-secret-98765\n")
+    out.write('ERROR 2026-12-10T04:49:00Z message="watcher failed to initialize"\n')
+    for i in range(1200):
+        out.write(
+            f'INFO  2026-12-10T04:49:01Z +1ms service=watcher path=/repo/dir/{i} '
+            f'message="watcher subscribe started for directory {i} with extra padding text"\n'
+        )
+PY
+	excerpt=$(_metric_failure_excerpt_path "$source_file" "issue-watcher")
+	grep -q 'FATAL: v2 standalone launch failed before turn start' "$excerpt" || fail "earlier fatal error was lost under watcher flood"
+	grep -q 'message="watcher failed to initialize"' "$excerpt" || fail "watcher error line was wrongly suppressed"
+	grep -q '\[excerpt\] suppressed 1200 watcher INFO log line(s)' "$excerpt" || fail "watcher suppression summary missing"
+	if grep -q 'watcher-flood-secret-98765' "$excerpt"; then
+		fail "credential leaked in watcher-filtered excerpt"
+	fi
+	[[ "$(_file_size_bytes "$excerpt")" -le 65536 ]] || fail "watcher-filtered excerpt exceeded 65536 bytes"
+	printf 'PASS: watcher INFO flood is collapsed so earlier real errors survive with redaction (GH#42433)\n'
+	return 0
+}
+
 main() {
 	test_standalone_source_loads_portable_stat
 	test_plan_preserves_newest_recovery_evidence
@@ -204,6 +229,7 @@ main() {
 	test_failure_result_survives_source_cleanup
 	test_blocker_selection_and_redaction_survive_tail_truncation
 	test_json_escaped_secrets_and_tool_markers_are_not_selected
+	test_watcher_info_flood_preserves_earlier_error_and_redacts
 	return 0
 }
 
