@@ -26,7 +26,7 @@ from worker_lifecycle.cleanup import cleanup_pass, cleanup_worktree
 from worker_lifecycle.never_owned import adopt_backlog, reclaim_unowned, retire_enrolled_only
 from worker_lifecycle.owner_reconcile import reconcile_owner_runs
 from worker_lifecycle.cleanup_plan import (
-    enrolled_only_event_id, never_owned_authorized, prepare_cleanup,
+    _runs, enrolled_only_event_id, never_owned_authorized, prepare_cleanup,
 )
 from worker_lifecycle.creation import WorktreeSpec, create_worktree
 from worker_lifecycle.enrollment import MARKER, GenerationEnrollment, _git_directory
@@ -41,6 +41,7 @@ from worker_lifecycle.retirement_proof import verify_retirement
 from worker_lifecycle.retirement_proof_batch import verify_retirement_batch
 from worker_lifecycle.runtime import adapter_for
 from worker_lifecycle.storage import LifecycleRegistry, StoreConflict
+from worker_lifecycle.trash import pending_retirement, reap
 
 
 def age_past_clock_slack():
@@ -80,6 +81,19 @@ def legacy_preserve_wip(store, path, repo, base_branch, root):
     with store.connection(write=True) as connection:
         store._event(connection, operation, receipt)
     return dict(prepared, status="wip-ref-verified", operation_id=operation)
+
+
+def legacy_container_plan(store, path, generation, archive):
+    """Journal the private-container plan every retirement used before GH#42504.
+
+    Mirrors the retired plan producer so in-flight pre-trash plans (relocation
+    by `git worktree move`, native removal, deletion-only resume) stay covered.
+    """
+    plan = retirement._plan_fields(store, path, generation, archive)
+    container = Path(tempfile.mkdtemp(prefix=".lifecycle-retire-", dir=path.parent))
+    plan.update(container=str(container), container_identity=container.lstat().st_ino)
+    retirement._record(store, generation, "planned", plan)
+    return plan
 
 
 class RetirementContract(unittest.TestCase):
@@ -151,7 +165,13 @@ class RetirementContract(unittest.TestCase):
             retirement.ArchiveTarget("fixture/repository", "main", self.output),
         )
 
+    @staticmethod
+    def container_plans():
+        """Journal new plans in the pre-GH#42504 private-container shape."""
+        return patch.object(retirement, "_new_plan", side_effect=legacy_container_plan)
+
     def interrupt_after_move(self):
+        """Interrupt a pre-GH#42504 container plan right after `git worktree move`."""
         native = retirement._git
 
         def interrupted(*arguments):
@@ -160,10 +180,30 @@ class RetirementContract(unittest.TestCase):
                 raise OSError("fixture interruption after relocation")
             return result
 
-        with patch.object(retirement, "_git", side_effect=interrupted):
+        # Borrowed by other suites (test_legacy_cleanup), so no `self.` helpers.
+        with RetirementContract.container_plans(), \
+                patch.object(retirement, "_git", side_effect=interrupted):
             with self.assertRaisesRegex(OSError, "fixture interruption"):
                 self.retire()
         self.assertFalse(self.target.exists())
+
+    def planned(self):
+        return retirement._event(self.store, retirement._event_id(self.generation, "planned"))
+
+    def interrupt_after_rename(self):
+        """Kill a trash-rename retirement after the rename, before `worktree-retired`."""
+        with patch.object(retirement, "_release_admission",
+                          side_effect=OSError("fixture interruption after rename")):
+            with self.assertRaisesRegex(OSError, "fixture interruption"):
+                self.retire()
+        plan = self.planned()
+        self.assertEqual(plan["removal_mode"], "trash-rename")
+        self.assertFalse(self.target.exists())
+        self.assertTrue(Path(plan["trash_target"]).is_dir())
+        self.assertIsNone(retirement._event(
+            self.store, retirement._event_id(self.generation, "retired")))
+        self.assertTrue(self.admitted())
+        return plan
 
     def test_retirement_restores_git_data_but_not_ignored_files(self):
         self.create()
@@ -266,6 +306,118 @@ class RetirementContract(unittest.TestCase):
         (self.target / "replacement").write_text("keep")
         self.assertEqual(self.retire()["status"], "retired")
         self.assertEqual((self.target / "replacement").read_text(), "keep")
+
+    def test_retirement_renames_into_generation_named_trash_entry(self):
+        """GH#42504: one rename is the commit point; the reaper deletes later."""
+        self.create()
+        result = self.retire()
+        entry = self.root / ".reclaim-trash" / f"{self.target.name}.{self.generation}"
+        self.assertEqual((result["removal_mode"], result["trash_entry"]),
+                         ("trash-rename", str(entry)), result)
+        self.assertNotIn("worktree_prune_pending", result)
+        self.assertFalse(self.target.exists())
+        self.assertEqual((entry / "work.txt").read_text(), "unfinished result")
+        self.assertLess(time.time() - entry.stat().st_mtime, 3600)
+        listing = self.git("worktree", "list", "--porcelain")
+        self.assertNotIn(str(self.target), listing)
+        self.assertNotIn(".reclaim-trash", listing)
+        self.assertFalse(self.admitted())
+        self.assertEqual(list(self.root.glob(".lifecycle-retire-*")), [])
+
+    def test_killed_pass_after_rename_completes_on_next_run(self):
+        """GH#42504: a crash between rename and journal finishes from the trash entry."""
+        self.create()
+        plan = self.interrupt_after_rename()
+        self.target.mkdir()
+        (self.target / "replacement").write_text("keep")
+        result = self.retire()
+        self.assertEqual((result["status"], result["trash_entry"]),
+                         ("retired", plan["trash_target"]), result)
+        self.assertFalse(self.admitted())
+        self.assertEqual((self.target / "replacement").read_text(), "keep")
+        self.assertTrue(Path(plan["trash_target"]).is_dir())
+        self.assertEqual(self.retire(), result)
+
+    def test_changed_trash_entry_is_never_journaled_as_retired(self):
+        self.create()
+        plan = self.interrupt_after_rename()
+        entry = Path(plan["trash_target"])
+        entry.rename(entry.with_name("moved-aside"))
+        entry.mkdir()
+        with self.assertRaisesRegex(StoreConflict, "retirement-trash-entry-changed"):
+            self.retire()
+        self.assertTrue(self.admitted())
+
+    def test_reaper_keeps_unfinished_retirement_even_without_grace(self):
+        self.create()
+        plan = self.interrupt_after_rename()
+        entry = Path(plan["trash_target"])
+        self.assertTrue(pending_retirement(entry).exists())
+        report = reap(self.root, grace_seconds=0)
+        self.assertEqual((report["reaped"], report["deferred_retirement"]), (0, 1))
+        self.assertTrue(entry.exists())
+        self.assertEqual(self.retire()["status"], "retired")
+        self.assertFalse(pending_retirement(entry).exists())
+        self.assertEqual(reap(self.root, grace_seconds=0)["reaped"], 1)
+
+    def test_retired_replay_removes_guard_left_after_durable_release(self):
+        self.create()
+        with patch.object(retirement, "unguard_retirement",
+                          side_effect=OSError("fixture guard cleanup interruption")):
+            with self.assertRaisesRegex(OSError, "fixture guard cleanup"):
+                self.retire()
+        entry = Path(self.planned()["trash_target"])
+        self.assertFalse(self.admitted())
+        self.assertEqual(reap(self.root, grace_seconds=0)["deferred_retirement"], 1)
+        self.assertEqual(self.retire()["status"], "retired")
+        self.assertFalse(pending_retirement(entry).exists())
+        self.assertEqual(reap(self.root, grace_seconds=0)["reaped"], 1)
+
+    def test_lock_taken_after_source_check_reverts_trash_rename(self):
+        self.create()
+        unchanged = retirement._require_source_unchanged
+
+        def lock_after_check(*arguments):
+            unchanged(*arguments)
+            self.git("worktree", "lock", str(self.target))
+
+        with patch.object(retirement, "_require_source_unchanged",
+                          side_effect=lock_after_check):
+            with self.assertRaisesRegex(ValueError, "git-worktree-locked"):
+                self.retire()
+        self.assertTrue(self.target.is_dir())
+        self.assertTrue(self.admitted())
+        self.assertIsNone(retirement._event(
+            self.store, retirement._event_id(self.generation, "retired")))
+        self.git("worktree", "unlock", str(self.target))
+        self.assertEqual(self.retire()["status"], "retired")
+
+    def test_failed_rename_keeps_tree_and_never_deletes(self):
+        """A refused rename (EXDEV, occupied target) leaves the tree and the admission."""
+        self.create()
+        with patch.object(retirement, "move_to_trash", return_value=None):
+            with self.assertRaisesRegex(StoreConflict, "trash-rename-failed"):
+                self.retire()
+        self.assertEqual((self.target / "work.txt").read_text(), "unfinished result")
+        self.assertTrue(self.admitted())
+        self.assertEqual(self.retire()["status"], "retired")
+
+    def test_failed_prune_still_retires_and_reports_pending(self):
+        self.create()
+        native = retirement._git
+
+        def refuse_prune(*arguments):
+            if "prune" in arguments:
+                raise subprocess.CalledProcessError(1, ["git", "worktree", "prune"])
+            return native(*arguments)
+
+        with patch.object(retirement, "_git", side_effect=refuse_prune):
+            result = self.retire()
+            self.assertTrue(self.retire()["worktree_prune_pending"])
+        self.assertEqual((result["status"], result["worktree_prune_pending"]),
+                         ("retired", True), result)
+        self.assertFalse(self.admitted())
+        self.assertNotIn("worktree_prune_pending", self.retire())
 
     def test_process_cwd_in_registry_ended_tree_does_not_block_retirement(self):
         """GH#41439: unregistered process cwd is not an owner on the registry path."""
@@ -436,7 +588,7 @@ class RetirementContract(unittest.TestCase):
                 (Path(arguments[-1]) / "late.txt").write_text("unarchived")
             return result
 
-        with patch.object(retirement, "_git", side_effect=changed_private):
+        with self.container_plans(), patch.object(retirement, "_git", side_effect=changed_private):
             with self.assertRaisesRegex(StoreConflict, "private-worktree-changed"):
                 self.retire()
         private = next(self.root.glob(".lifecycle-retire-*/tree"))
@@ -459,7 +611,7 @@ class RetirementContract(unittest.TestCase):
                 native("-C", str(self.repo), "worktree", "lock", arguments[-1])
             return native(*arguments)
 
-        with patch.object(retirement, "_git", side_effect=locked_private):
+        with self.container_plans(), patch.object(retirement, "_git", side_effect=locked_private):
             with self.assertRaises(subprocess.CalledProcessError) as caught:
                 self.retire()
         self.assertEqual(refusal_code(caught.exception, "cleanup-worktree"), "worktree-locked")
@@ -834,7 +986,7 @@ class RetirementContract(unittest.TestCase):
                 raise OSError("fixture interruption after removal")
             return result
 
-        with patch.object(retirement, "_git", side_effect=interrupted):
+        with self.container_plans(), patch.object(retirement, "_git", side_effect=interrupted):
             with self.assertRaisesRegex(OSError, "fixture interruption"):
                 self.retire()
         self.assertEqual(self.retire()["status"], "retired")
@@ -850,7 +1002,7 @@ class RetirementContract(unittest.TestCase):
                 raise OSError("fixture interruption before Git metadata update")
             return native(*arguments)
 
-        with patch.object(retirement, "_git", side_effect=interrupted):
+        with self.container_plans(), patch.object(retirement, "_git", side_effect=interrupted):
             with self.assertRaisesRegex(OSError, "fixture interruption"):
                 self.retire()
         self.target.mkdir()
@@ -901,7 +1053,7 @@ class RetirementContract(unittest.TestCase):
                 raise OSError("fixture interruption during removal")
             return native(*arguments)
 
-        with patch.object(retirement, "_git", side_effect=interrupted):
+        with self.container_plans(), patch.object(retirement, "_git", side_effect=interrupted):
             with self.assertRaisesRegex(OSError, "fixture interruption"):
                 self.retire()
 
@@ -950,11 +1102,11 @@ class RetirementContract(unittest.TestCase):
         """GH#41374: only a vanished process ends a run row; a live owner stays."""
         self.create()
         generation = GenerationEnrollment(self.store).inspect(self.target)
-        states = [row["state"] for row in retirement._runs(self.store, generation)]
+        states = [row["state"] for row in _runs(self.store, generation)]
         self.assertNotIn("ended", states)
         self.assertEqual(reconcile_owner_runs(self.store, generation), 0)
         self.assertEqual(
-            {row["state"] for row in retirement._runs(self.store, generation)}, {"ended"})
+            {row["state"] for row in _runs(self.store, generation)}, {"ended"})
         live = self.root / "live-worktree"
         create_worktree(
             self.store, WorktreeSpec(self.repo, live, "HEAD", ("--detach",)),

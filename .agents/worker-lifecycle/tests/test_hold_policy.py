@@ -33,16 +33,27 @@ class HoldScheduleContract(unittest.TestCase):
         self.assertEqual(len(ready), 2)  # Exempt rows (interrupted removals) never wait.
         self.assertFalse(self.holds.deferred(GENERATION, now=T0 + 6 * HOUR))
 
-    def test_ttl_expiry_only_reports_needs_attention(self):
+    def test_ttl_expiry_reports_needs_attention_with_its_action(self):
         for day in range(8):
             result = held("pull-request-not-found")
             self.holds.record(GENERATION, result, now=T0 + day * DAY)
         self.assertTrue(result["needs_attention"])
-        # `retire` is disabled until Git-ref preservation lands (4c of #41982).
-        self.assertEqual(result["ttl_action"], "report")
+        # WIP-ref preservation (4c) and the trash grace (4d) enable `retire` (GH#42504).
+        self.assertEqual(result["ttl_action"], "retire")
         self.assertEqual(self.holds.needs_attention({GENERATION}),
                          {"pull-request-not-found": 1})
         self.assertEqual(self.holds.needs_attention(set()), {})
+
+    def test_unverified_preservation_expiry_is_never_retire(self):
+        """Preservation failure, Git locks and unknown reasons stay report-only."""
+        for reason in ("preservation-unknown", "git-worktree-locked", "never-seen-before"):
+            with self.subTest(reason=reason):
+                holds = HoldSchedule(self.directory, name=f"holds-{reason}")
+                for day in range(5):
+                    result = held(reason)
+                    holds.record(GENERATION, result, now=T0 + day * DAY)
+                self.assertTrue(result["needs_attention"])
+                self.assertEqual(result["ttl_action"], "report")
 
     def test_deferred_network_never_advances_the_ttl(self):
         self.holds.record(GENERATION, held("preservation-unknown"), now=T0)
@@ -71,7 +82,10 @@ class HoldScheduleContract(unittest.TestCase):
         self.assertIs(hold_policy.policy_for("git_admin:index_lock"), hold_policy.DEFAULT_POLICY)
         self.assertIs(hold_policy.policy_for("never-seen-before"), hold_policy.DEFAULT_POLICY)
         self.assertEqual(hold_policy.policy_for("open-pull-request").recheck_seconds, 6 * HOUR)
-        self.assertNotIn("retire", hold_policy.ENABLED_TTL_ACTIONS)
+        self.assertIn("retire", hold_policy.ENABLED_TTL_ACTIONS)
+        retiring = {key for key, policy in hold_policy.POLICIES.items()
+                    if policy.ttl_action == "retire"}
+        self.assertEqual(retiring, {"pull-request-not-found"})
 
     def test_daily_report_once_per_day_and_state_survives_reload(self):
         self.assertEqual(self.holds.daily_report({"x": 1}, now=T0), {"x": 1})

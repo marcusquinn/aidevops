@@ -3,10 +3,14 @@
 GH#42174 (child 4b of GH#41982): a held generation leaves the rotation until
 its reason's re-check time, so held rows stop consuming the pass ``limit``. Its
 hold time accrues per reason; once it reaches the reason's TTL the row is
-reported as ``needs-attention``. In this child a TTL never removes anything:
-the ``retire`` action stays disabled until Git-ref preservation (4c) lands, and
-``reconcile`` happens at examination time (``absence.py`` parent-retired rule),
-so every expiry is only reported.
+reported as ``needs-attention`` with its ``ttl_action``. ``reconcile`` happens
+at examination time (``absence.py`` parent-retired rule). ``retire`` is
+enabled (GH#42504) now that every retirement first pins a verified
+``refs/aidevops/wip/<generation>`` ref (4c) and lands in the trash, where its
+files stay recoverable for the reaper's grace period (4d); the pruned Git
+registration is re-created from that ref with ``git worktree add``. The action names the
+remedy; the expiry itself still removes nothing, and any retirement passes every
+retirement guard.
 
 The schedule file only delays examination and never grants authority. An
 unreadable file degrades to "no holds": every row is examined again, never
@@ -31,8 +35,9 @@ HOUR = 3600
 DAY = 24 * HOUR
 
 TtlAction = Literal["reconcile", "report", "retire"]
-# `retire` needs a verified WIP-ref preservation first (GH#41982 child 4c).
-ENABLED_TTL_ACTIONS: frozenset[str] = frozenset({"reconcile", "report"})
+# `retire` is safe once WIP-ref preservation (4c, GH#42502) and the trash grace
+# period (4d, GH#42504) both make a retired tree recoverable.
+ENABLED_TTL_ACTIONS: frozenset[str] = frozenset({"reconcile", "report", "retire"})
 
 
 @dataclass(frozen=True)
@@ -66,7 +71,7 @@ POLICIES: dict[str, HoldPolicy] = {
     "pull-request-state-unknown": DEFERRED_NETWORK,
     "open-pull-request": _OPEN_PULL_REQUEST,
     "pull-request-open": _OPEN_PULL_REQUEST,
-    # No PR and runs ended: `retire` once a WIP ref preserves the work (4c).
+    # No PR and runs ended: `retire`, the WIP ref and trash grace keep the work.
     "pull-request-not-found": HoldPolicy(DAY, 7 * DAY, "retire"),
     # A never-bound tree inside its liveness grace closes soon after (GH#42370).
     "never-bound-grace": HoldPolicy(HOUR, None, "report"),

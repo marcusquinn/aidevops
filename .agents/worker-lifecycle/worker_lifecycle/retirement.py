@@ -1,9 +1,15 @@
-"""Retire controlled worktrees via a journaled private Git relocation.
+"""Retire controlled worktrees via a journaled atomic rename into the trash.
 
-The original public pathname is never passed to Git removal. A partial deletion
-resumes only with deletion-only evidence (GH#37326); otherwise it stops with its
-preservation and remaining data retained. New plans preserve WIP as
-`refs/aidevops/wip/<generation>`; legacy archive receipts still verify (GH#42502).
+New plans (`removal_mode: trash-rename`, GH#42504) re-verify preservation,
+owner evidence, identity and snapshot, then rename the tree into
+`<parent>/.reclaim-trash/<name>.<generation_id>` (the commit point), journal
+`worktree-retired` with the admission release, and run `git worktree prune`.
+A crash after the rename completes from that trash entry; a failed rename
+keeps the tree and never falls back to deletion. Pre-GH#42504 plans keep their
+private `.lifecycle-retire-*` relocation and native removal; a partial deletion
+there resumes only with deletion-only evidence (GH#37326). New plans preserve
+WIP as `refs/aidevops/wip/<generation>`; legacy archive receipts still verify
+(GH#42502).
 """
 
 from __future__ import annotations
@@ -15,11 +21,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import tempfile
+import subprocess  # nosec B404 # classify Git failures only; execution is via _run
 from uuid import UUID
 
 from .archive_path import validate_archive_path
-from .cleanup_plan import _runs, never_owned_authorized, prepare_cleanup
+from .cleanup_plan import prepare_cleanup
 from .directory_handle import DirectoryHandle
 from .filesystem import validate_private_path as _private
 from .interrupted_removal import (
@@ -36,11 +42,20 @@ from .recovery import prepare_retirement, recovery_evidence
 from .retirement_containers import finish_retired
 from .retirement_locks import event_id as _event_id, lock_exclusive_named
 from .retirement_queue import retirement_turn
+from .retirement_trash import (
+    guard_retirement, planned_target, release_admission as _release_admission,
+    require_registered_source, require_trash_entry, revert_if_locked,
+    unguard_retirement, validate_owner_evidence as _validate_owner_evidence,
+)
 from .storage import LifecycleRegistry, StoreConflict
+from .trash import move_to_trash, trash_entry
 from .wip_capture import preserve_wip
 from .wip_ref import (
     git_ref_receipt, native_git, preservation_fields, verify_planned_wip_ref,
 )
+
+# Removal mode of every plan journaled since GH#42504; older plans carry none.
+TRASH_RENAME = "trash-rename"
 
 
 @dataclass(frozen=True)
@@ -129,9 +144,10 @@ def _archive_preserved(receipt: dict, plan: dict, root: Path) -> dict:
     return receipt
 
 
-def _new_plan(
+def _plan_fields(
     store: LifecycleRegistry, path: Path, generation: str, archive: ArchiveTarget,
 ) -> dict:
+    """Preserve WIP, then return the plan fields every removal mode shares."""
     repo, base, root = archive.repository, archive.base_branch, archive.root
     preserved = preserve_wip(store, path, repo, base, root)
     if (preserved["status"] != "wip-ref-verified"
@@ -140,39 +156,56 @@ def _new_plan(
     admin = _git_directory(path)
     common = Path(_git("-C", str(path), "rev-parse", "--path-format=absolute",
                        "--git-common-dir"))
-    container = Path(tempfile.mkdtemp(prefix=".lifecycle-retire-", dir=path.parent))
-    plan = {
+    return {
         "type": "retirement-planned", "generation_id": generation,
         "source": str(path), "repo": repo, "base": base, "output_root": str(root),
-        "container": str(container),
-        "container_identity": _directory_inode(container),
         "directory_identity": _directory_inode(path), "git_directory": str(admin),
         "git_identity": _directory_inode(admin), "common": str(common),
         "common_identity": _directory_inode(common),
         "preservation_id": preserved["operation_id"],
     }
+
+
+def _new_plan(
+    store: LifecycleRegistry, path: Path, generation: str, archive: ArchiveTarget,
+) -> dict:
+    """Journal a trash-rename plan; its trash entry name is fixed up front."""
+    plan = _plan_fields(store, path, generation, archive)
+    plan.update(removal_mode=TRASH_RENAME,
+                trash_target=str(trash_entry(path, generation)))
     _record(store, generation, "planned", plan)
     return plan
+
+
+def _require_source_unchanged(
+    store: LifecycleRegistry, path: Path, plan: dict, receipt: dict,
+    original: DirectoryHandle,
+) -> None:
+    """Re-check owners, identity and snapshot immediately before the source moves.
+
+    No process census: registered-runs-ended plus the snapshot comparison prove
+    no writer and no change; unregistered writers are not owners.
+    """
+    prepared = prepare_cleanup(store, path)
+    if (prepared["generation_id"] != plan["generation_id"]
+            or prepared["status"] != "registered-runs-ended"):
+        raise StoreConflict("source-changed-before-relocation")
+    if not prepared["creation_verified"]:
+        recovered = _event(store, _event_id(plan["generation_id"], "recovered"))
+        if recovered != recovery_evidence(store, path, plan["generation_id"]):
+            raise StoreConflict("recovery-evidence-changed")
+    if (_directory_inode(path) != plan["directory_identity"]
+            or not snapshot_matches(path, receipt["snapshot"])
+            or not original.matches_path()):
+        raise StoreConflict("source-changed-before-relocation")
 
 
 def _relocate_source(
     store: LifecycleRegistry, path: Path, plan: dict, receipt: dict,
 ) -> None:
-    # No process census: registered-runs-ended plus the snapshot comparison
-    # below prove no writer and no change; unregistered writers are not owners.
+    """Pre-GH#42504 plans: claim the private container via native `git worktree move`."""
     with DirectoryHandle(path) as original:
-        prepared = prepare_cleanup(store, path)
-        if (prepared["generation_id"] != plan["generation_id"]
-                or prepared["status"] != "registered-runs-ended"):
-            raise StoreConflict("source-changed-before-relocation")
-        if not prepared["creation_verified"]:
-            recovered = _event(store, _event_id(plan["generation_id"], "recovered"))
-            if recovered != recovery_evidence(store, path, plan["generation_id"]):
-                raise StoreConflict("recovery-evidence-changed")
-        if (_directory_inode(path) != plan["directory_identity"]
-                or not snapshot_matches(path, receipt["snapshot"])
-                or not original.matches_path()):
-            raise StoreConflict("source-changed-before-relocation")
+        _require_source_unchanged(store, path, plan, receipt, original)
         # No force: Git locks and unsupported moves must stop the operation.
         target = Path(plan["container"]) / "tree"
         _git("--git-dir", plan["common"], "worktree", "move", str(path), str(target))
@@ -241,20 +274,47 @@ def _remove_private(
         _git("--git-dir", plan["common"], "worktree", "remove", "--force", str(target))
 
 
-def _validate_owner_evidence(store: LifecycleRegistry, generation: str) -> None:
-    """Require closed admission and either ended owners or never-owned authorization."""
-    with store.connection() as connection:
-        admission = connection.execute(
-            "SELECT state FROM generation_admissions WHERE generation_id=?",
-            (generation,),
-        ).fetchone()
-    rows = _runs(store, generation)
-    enrolled_only = not rows and never_owned_authorized(store, generation)
-    if not enrolled_only:
-        if admission is None or admission["state"] != "closed":
-            raise StoreConflict("retirement-owner-evidence-changed")
-        if not rows or not all(row["admitted"] and row["state"] == "ended" for row in rows):
-            raise StoreConflict("retirement-owner-evidence-changed")
+def _rename_to_trash(
+    store: LifecycleRegistry, path: Path, plan: dict, receipt: dict, target: Path,
+) -> None:
+    """Re-verify the source, then rename it into its trash entry (the commit point).
+
+    A Git lock, any identity or snapshot change, or a failed rename (`EXDEV`
+    included) leaves the tree in place; nothing is ever deleted here.
+    """
+    with DirectoryHandle(path) as original:
+        require_registered_source(path, plan)
+        _require_source_unchanged(store, path, plan, receipt, original)
+        moved = move_to_trash(path, generation_id=plan["generation_id"])
+    if moved != target:
+        raise StoreConflict("trash-rename-failed")
+    revert_if_locked(path, target, plan)
+
+
+def _prune(plan: dict) -> dict[str, object]:
+    """Drop the stale registration; best-effort, and it never reopens admission."""
+    try:
+        _git("--git-dir", plan["common"], "worktree", "prune")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {"worktree_prune_pending": True}
+    return {}
+
+
+def _finish_trash(
+    store: LifecycleRegistry, path: Path, plan: dict, receipt: dict,
+) -> dict[str, object]:
+    """Rename into the trash, or resume from the entry a crash left (GH#42504)."""
+    target = planned_target(path, plan)
+    if not os.path.lexists(target):
+        if not os.path.lexists(path):
+            raise StoreConflict("retirement-outcome-unverified")
+        _validate_owner_evidence(store, plan["generation_id"])
+        guard_retirement(target)
+        _rename_to_trash(store, path, plan, receipt, target)
+    require_trash_entry(target, plan)
+    _release_admission(store, plan)
+    unguard_retirement(target)
+    return _prune(plan)
 
 
 def _finish(
@@ -266,10 +326,19 @@ def _finish(
         **preservation_fields(receipt), "common_repository_required": True,
         "cleanup_authorized": False,
     }
+    trash = plan.get("removal_mode") == TRASH_RENAME
+    if trash:
+        result.update(removal_mode=TRASH_RENAME, trash_entry=plan["trash_target"])
     if _event(store, _event_id(generation, "retired")) is not None:
+        if trash:
+            unguard_retirement(planned_target(path, plan))
         # Never inspect/remove a replacement at the public name. Only the empty
-        # private container a failed `rmdir` left behind is finished here (GH#41958).
-        result.update(finish_retired(store, plan))
+        # private container a failed `rmdir` left behind is finished here (GH#41958);
+        # a trash plan retries its best-effort prune, which skips live worktrees.
+        result.update(_prune(plan) if trash else finish_retired(store, plan))
+        return result
+    if trash:
+        result.update(_finish_trash(store, path, plan, receipt))
         return result
     container = Path(plan["container"])
     if (container.parent != path.parent
@@ -295,18 +364,7 @@ def _finish(
         raise StoreConflict("retirement-outcome-unverified")
     if os.path.lexists(target):
         raise StoreConflict("private-worktree-still-present")
-    with store.connection(write=True) as connection:
-        released = connection.execute(
-            "DELETE FROM generation_admissions "
-            "WHERE generation_id=? AND state='closed'",
-            (generation,),
-        )
-        if released.rowcount != 1:
-            raise StoreConflict("retirement-admission-changed")
-        store._event(connection, _event_id(generation, "retired"), {
-            "type": "worktree-retired", "generation_id": generation,
-            "preservation_id": plan["preservation_id"],
-        })
+    _release_admission(store, plan)
     try:
         container.rmdir()  # Empty owned container only; never recursive cleanup.
     except OSError:
