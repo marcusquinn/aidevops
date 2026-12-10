@@ -47,6 +47,7 @@ class SessionSchema:
     fields: str
     message_columns: frozenset
     filters: tuple = ()
+    row_tags: tuple = ()
 
 
 # OpenCode 2 (@opencode/core 2.4.2 src/session/sql.ts) moved sessions to
@@ -58,6 +59,7 @@ V2_SCHEMA = SessionSchema(
     "opencode-v2", "session_v2", "session_message", V2_MESSAGE_FIELDS,
     frozenset({"session_id", "type", "time_created", "data"}),
     ("m.type IN ('user', 'assistant')",),
+    (("harness", "opencode-v2"),),
 )
 V1_SCHEMA = SessionSchema(
     "opencode-v1", "session", "message", MESSAGE_FIELDS,
@@ -255,10 +257,11 @@ def consume_session_record(sessions, record, root):
     return 0
 
 
-def finalized_sessions(sessions):
+def finalized_sessions(sessions, row_tags=()):
     for row in sessions.values():
         row.pop("previous_role", None)
         row.pop("previous_completed", None)
+        row.update(row_tags)
     return list(sessions.values())
 
 
@@ -266,11 +269,7 @@ def read_generation(connection, schema, root, since):
     sessions, skipped = {}, 0
     for record in connection.execute(session_query(schema, ("m.time_created >= ?",)), (since,)):
         skipped += consume_session_record(sessions, record, root)
-    rows = finalized_sessions(sessions)
-    if schema is V2_SCHEMA:
-        for row in rows:
-            row["harness"] = "opencode-v2"
-    return rows, skipped
+    return finalized_sessions(sessions, schema.row_tags), skipped
 
 
 def query_session_db(db_path, root, since):

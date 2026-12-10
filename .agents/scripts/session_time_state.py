@@ -96,21 +96,6 @@ def file_meta(db_path):
     return [stat.st_size, stat.st_mtime_ns], stat.st_ino
 
 
-def live_db_meta(db_path):
-    """Return ([size, mtime_ns, wal_size, wal_mtime_ns], inode, latest_mtime_ms) for settled DB skipping."""
-    stat = db_path.stat()
-    wal_size, wal_mtime_ns = 0, 0
-    wal = Path(f"{db_path}-wal")
-    if wal.is_file() and not wal.is_symlink():
-        try:
-            wstat = wal.stat()
-            wal_size, wal_mtime_ns = wstat.st_size, wstat.st_mtime_ns
-        except OSError:
-            pass
-    latest_mtime_ms = max(stat.st_mtime_ns, wal_mtime_ns) // 1_000_000
-    return [stat.st_size, stat.st_mtime_ns, wal_size, wal_mtime_ns], stat.st_ino, latest_mtime_ms
-
-
 def _bucket_snapshot_rows(sessions_all, obs_all, roots):
     """Group deduplicated session and observability rows into matching roots."""
     from session_time_common import path_matches

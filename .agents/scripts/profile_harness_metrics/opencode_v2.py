@@ -20,16 +20,15 @@ from typing import Any
 
 from profile_harness_metrics.common import (
     UsageRow,
-    collapse_usage_rows,
     is_regular_file,
     is_synthetic_model,
     normalize_model,
-    parse_ts_ms,
     path_within,
     readonly_sqlite,
     to_int,
     utc_hour,
 )
+from profile_harness_metrics.intervals import collapse_usage_rows, parse_ts_ms
 
 
 def _archive_segments(directory: Path) -> list[Path]:

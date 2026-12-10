@@ -13,16 +13,15 @@ import time
 from pathlib import Path
 
 from session_time_aggregate import aggregate
-from session_time_common import DAY_MS, WINDOWS, completed_day_window, path_matches
+from session_time_common import DAY_MS, WINDOWS, completed_day_window
 from session_time_db import READ_ERROR, UNSUPPORTED_SCHEMA, db_paths
-from session_time_db_roots import query_observability_roots, query_session_db_roots
+from session_time_db_roots import (
+    append_external_for_engine,
+    query_observability_roots,
+    query_session_db_roots,
+)
 from session_time_incremental import collect_incremental
 from session_time_state import maybe_collect_snapshot
-
-try:
-    from profile_harness_metrics import collect_external_sessions as _collect_external_sessions
-except ImportError:
-    _collect_external_sessions = None
 
 STATUS_UNAVAILABLE = "unavailable"
 
@@ -51,31 +50,6 @@ def parser():
     return result
 
 
-def _place_external_row(row, roots, sessions, seen):
-    directory = row.get("directory") or ""
-    sid = row["session_id"]
-    matched = False
-    for root in roots:
-        if path_matches(directory, root):
-            matched = True
-            if sid not in seen[root]:
-                sessions[root].append(row)
-                seen[root].add(sid)
-    return matched
-
-
-def _append_external_sessions(home, explicit, roots, since, sessions, seen):
-    if explicit or _collect_external_sessions is None:
-        return False
-    if os.environ.get("PROFILE_HARNESS_USAGE_DISABLED") == "1":
-        return False
-    found_any = False
-    for row in _collect_external_sessions(home):
-        if int(row.get("last") or 0) >= since:
-            found_any = _place_external_row(row, roots, sessions, seen) or found_any
-    return found_any
-
-
 def collect_sessions(home, explicit, roots, since):
     sessions = {root: [] for root in roots}
     seen = {root: set() for root in roots}
@@ -91,8 +65,8 @@ def collect_sessions(home, explicit, roots, since):
                 if row["session_id"] not in seen[root]:
                     sessions[root].append(row)
                     seen[root].add(row["session_id"])
-    ext_read = _append_external_sessions(home, explicit, roots, since, sessions, seen)
-    any_read = (None in failures) or ext_read
+    append_external_for_engine(home, explicit, roots, since, (sessions, seen, failures))
+    any_read = None in failures
     failures.discard(None)
     source_ok = {root: any_read for root in roots}
     return sessions, source_ok, skipped_rows, session_failure(failures, any_read)

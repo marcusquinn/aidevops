@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
-"""Shared read-only primitives for multi-harness profile metrics collection."""
+"""Shared read-only primitives and dataclasses for multi-harness profile metrics."""
 
 from __future__ import annotations
 
@@ -127,35 +127,10 @@ def to_int(value: Any) -> int:
     return parsed if parsed > 0 else 0
 
 
-def _numeric_to_ms(value: float) -> int:
-    if value <= 0:
-        return 0
-    return int(value * 1000) if value < 1e11 else int(value)
-
-
-def _iso_to_ms(text: str) -> int:
-    try:
-        parsed = dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=UTC)
-        return max(0, int(parsed.timestamp() * 1000))
-    except (OSError, OverflowError, TypeError, ValueError):
-        return 0
-
-
-def parse_ts_ms(value: Any) -> int:
-    """Parse an ISO-8601 string or epoch s/ms number into epoch milliseconds."""
-    if isinstance(value, bool) or value is None:
-        return 0
-    if isinstance(value, (int, float)):
-        return _numeric_to_ms(float(value))
-    text = str(value).strip()
-    if not text:
-        return 0
-    try:
-        return _numeric_to_ms(float(text))
-    except ValueError:
-        return _iso_to_ms(text)
+def bounded_step(ts_ms: int, prev_ts_ms: int) -> int:
+    if ts_ms > 0 and prev_ts_ms > 0 and 0 < ts_ms - prev_ts_ms <= STEP_DURATION_CAP_MS:
+        return ts_ms - prev_ts_ms
+    return 0
 
 
 def file_mtime_ms(path: Path) -> int:
@@ -177,22 +152,17 @@ def utc_hour(ts_ms: int) -> str:
 
 def is_synthetic_model(model: str) -> bool:
     cleaned = str(model or "").strip().lower()
-    if not cleaned:
-        return True
-    if cleaned in _SYNTHETIC_EXACT:
+    if not cleaned or cleaned in _SYNTHETIC_EXACT:
         return True
     return cleaned.startswith("<") or cleaned.startswith("fake-") or cleaned.startswith("mock-")
 
 
 def normalize_model(model: str, harness: str = "") -> str:
-    cleaned = str(model or "").strip()
+    cleaned = _DATE_SUFFIX_RE.sub("", str(model or "").strip())
     if not cleaned:
         return ""
-    cleaned = _DATE_SUFFIX_RE.sub("", cleaned)
     if harness in _ANTIGRAVITY_HARNESSES:
-        stripped = _ANTIGRAVITY_EFFORT_RE.sub("", cleaned)
-        if stripped:
-            cleaned = stripped
+        cleaned = _ANTIGRAVITY_EFFORT_RE.sub("", cleaned) or cleaned
     return cleaned
 
 
@@ -234,71 +204,21 @@ def readonly_sqlite(db_path: Path, timeout: float = 2.0) -> sqlite3.Connection |
         return None
 
 
-def collapse_usage_rows(rows: list[UsageRow]) -> list[UsageRow]:
-    """Sum usage rows sharing ``(harness, hour, model, session_id)``."""
-    grouped: dict[tuple[str, str, str, str], UsageRow] = {}
-    for row in rows:
-        if row.requests <= 0 or is_synthetic_model(row.model):
-            continue
-        key = (row.harness, row.hour, row.model, row.session_id)
-        existing = grouped.get(key)
-        if existing is None:
-            grouped[key] = UsageRow(
-                harness=row.harness,
-                hour=row.hour,
-                model=row.model,
-                session_id=row.session_id,
-                requests=row.requests,
-                input_tokens=row.input_tokens,
-                output_tokens=row.output_tokens,
-                cache_read_tokens=row.cache_read_tokens,
-                cache_write_tokens=row.cache_write_tokens,
-                duration_ms=row.duration_ms,
-                duration_invalid=row.duration_invalid,
-            )
-            continue
-        existing.requests += row.requests
-        existing.input_tokens += row.input_tokens
-        existing.output_tokens += row.output_tokens
-        existing.cache_read_tokens += row.cache_read_tokens
-        existing.cache_write_tokens += row.cache_write_tokens
-        existing.duration_ms += row.duration_ms
-        existing.duration_invalid += row.duration_invalid
-    return list(grouped.values())
+def _matches_file(dirpath: str, name: str, suffix: str, prefix: str) -> Path | None:
+    if not name.endswith(suffix) or (prefix and not name.startswith(prefix)):
+        return None
+    candidate = Path(dirpath) / name
+    return candidate if is_regular_file(candidate) else None
 
 
-def _record_turn_interval(
-    role: str,
-    start_ms: int,
-    end_eff: int,
-    prev_role: str,
-    prev_end: int,
-    human: list[list[int]],
-    machine: list[list[int]],
-) -> None:
-    if role == "user" and prev_role == "assistant" and prev_end > 0:
-        if 0 < start_ms - prev_end <= HUMAN_GAP_CAP_MS:
-            human.append([prev_end, start_ms])
-    elif role == "assistant" and end_eff > start_ms:
-        machine.append([start_ms, end_eff])
-
-
-def intervals_from_turns(
-    turns: list[tuple[str, int, int]],
-) -> tuple[list[list[int]], list[list[int]], int, int]:
-    """Build ``(human, machine, first_ms, last_ms)`` from ordered ``(role, start, end)`` turns."""
-    human: list[list[int]] = []
-    machine: list[list[int]] = []
-    first_ms = 0
-    last_ms = 0
-    prev_role = ""
-    prev_end = 0
-    for role, start_ms, end_ms in sorted(turns, key=lambda item: (item[1], item[2])):
-        if start_ms <= 0:
-            continue
-        end_eff = max(start_ms, end_ms)
-        first_ms = start_ms if first_ms == 0 else min(first_ms, start_ms)
-        last_ms = max(last_ms, end_eff)
-        _record_turn_interval(role, start_ms, end_eff, prev_role, prev_end, human, machine)
-        prev_role, prev_end = role, end_eff
-    return human, machine, first_ms, last_ms
+def walk_matching(base: Path, suffix: str, prefix: str = "") -> list[Path]:
+    if not is_safe_dir(base):
+        return []
+    found: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
+        dirnames[:] = sorted(d for d in dirnames if not (Path(dirpath) / d).is_symlink())
+        for name in sorted(filenames):
+            match = _matches_file(dirpath, name, suffix, prefix)
+            if match is not None:
+                found.append(match)
+    return found

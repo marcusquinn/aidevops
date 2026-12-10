@@ -1,23 +1,21 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
-"""Multi-harness read-only metrics collection for profile README and session-time."""
+"""Multi-harness usage and session-time collection for profile README reports."""
 
-from profile_harness_metrics.cache import (
-    collect_combined_usage,
+from __future__ import annotations
+
+from profile_harness_metrics.common import HARNESS_LABELS
+from profile_harness_metrics.external_bridge import (
+    append_external_sessions,
     collect_external_sessions,
-    default_cache_db,
+    merge_external_incremental,
 )
-from profile_harness_metrics.common import (
-    HARNESS_LABELS,
-    is_synthetic_model,
-    normalize_model,
-)
+from profile_harness_metrics.rollup import collect_combined_usage
 
 __all__ = [
     "HARNESS_LABELS",
+    "append_external_sessions",
     "collect_combined_usage",
     "collect_external_sessions",
-    "default_cache_db",
-    "is_synthetic_model",
-    "normalize_model",
+    "merge_external_incremental",
 ]
