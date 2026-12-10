@@ -42,27 +42,43 @@ fail() {
 	return 0
 }
 
-resolve_py() {
+ensure_pq_test_python() {
+	local requirements="${REPO_ROOT}/.agents/configs/vault-requirements.txt"
 	local candidate=""
 	for candidate in \
 		"${AIDEVOPS_VAULT_PYTHON:-}" \
-		"${HOME}/.aidevops/.agent-workspace/python-env/vault/bin/python3"; do
-		if [[ -n "$candidate" && -x "$candidate" ]]; then
+		"${HOME}/.aidevops/.agent-workspace/python-env/vault/bin/python3" \
+		"$(command -v python3 2>/dev/null || true)"; do
+		if [[ -n "$candidate" && -x "$candidate" ]] &&
+			"$candidate" "${SCRIPTS_DIR}/pq_signature_lib.py" runtime-check >/dev/null 2>&1; then
 			printf '%s\n' "$candidate"
 			return 0
 		fi
 	done
-	command -v python3
-	return $?
+	local test_env="${TEST_ROOT}/python-env"
+	(umask 077 && python3 -m venv --copies "$test_env")
+	"$test_env/bin/python3" -m pip install --quiet --disable-pip-version-check --no-input --only-binary=:all: -r "$requirements"
+	"$test_env/bin/python3" "${SCRIPTS_DIR}/pq_signature_lib.py" runtime-check >/dev/null
+	printf '%s\n' "${test_env}/bin/python3"
+	return 0
 }
 
-PY_BIN="$(resolve_py)"
+PY_BIN="$(ensure_pq_test_python)"
 export AIDEVOPS_VAULT_PYTHON="$PY_BIN"
+export AIDEVOPS_APPROVAL_TEST_MODE=1
 export AIDEVOPS_TEMP_DIR="$TEST_ROOT/tmp"
 mkdir -p "$AIDEVOPS_TEMP_DIR"
 chmod 700 "$AIDEVOPS_TEMP_DIR"
 
-echo "Phase 4b ML-DSA-65 dual-signature tests (Python: ${PY_BIN})"
+NODE_MLDSA_AVAILABLE=0
+_ossl_sig_algs=$(openssl list -signature-algorithms 2>/dev/null || true)
+if node --input-type=module -e 'import { generateKeyPairSync } from "node:crypto"; generateKeyPairSync("ml-dsa-65");' >/dev/null 2>&1 ||
+	[[ "$_ossl_sig_algs" == *"ML-DSA-65"* ]]; then
+	NODE_MLDSA_AVAILABLE=1
+fi
+export NODE_MLDSA_AVAILABLE
+
+echo "Phase 4b ML-DSA-65 dual-signature tests (Python: ${PY_BIN}, Node ML-DSA: ${NODE_MLDSA_AVAILABLE})"
 
 # -----------------------------------------------------------------------------
 # 1. Core pq_signature_lib.py + pq-signature-verify.mjs 3-way interop
@@ -139,7 +155,8 @@ test_core_pq_interop() {
 			pqSignature: { ...sig, algorithm: "slh-dsa-999" },
 			tempBase: process.argv[4],
 		});
-		if (!ok || badPayload || badAlg) process.exit(1);
+		const expectOk = process.env.NODE_MLDSA_AVAILABLE === "1";
+		if (ok !== expectOk || badPayload || badAlg) process.exit(1);
 	' "${PLUGIN_DIR}/pq-signature-verify.mjs" "${dir}/pq.pub" "${dir}/sig.json" "$AIDEVOPS_TEMP_DIR"; then
 		pass "Node verifies Python ML-DSA-65 signature and rejects tampering/unsupported alg"
 	else
@@ -314,7 +331,8 @@ def run_node(obj, req_pq=False):
                         canonical_target, str(state_dir), str(cfg.public_key), str(uid), "1" if req_pq else "0", reason, str(now + 10)],
                        capture_output=True, text=True, check=False)
     return r.returncode == 0
-assert run_node(dual_receipt) and not run_node(classical_post) and not run_node(bad_pq) and not run_node(unsup)
+expect_node_pq = os.environ.get("NODE_MLDSA_AVAILABLE") == "1"
+assert (run_node(dual_receipt) == expect_node_pq) and not run_node(classical_post) and not run_node(bad_pq) and not run_node(unsup)
 assert run_node(hist_r, False) and not run_node(hist_r, True)
 cfg.pq_public_key.write_text(cfg.pq_public_key.read_text(encoding="utf-8") + "\n# tampered\n", encoding="utf-8")
 try:
@@ -374,7 +392,8 @@ test_worker_permission_grant_dual_sig() {
 			writeGrant("dual", { payload, signature: edSig, signature_algorithm: "ed25519+ml-dsa-65", pq_signature: pqSig }),
 			{ publicKey: pub, tempBase },
 		);
-		if (dual.reason !== "verified") throw new Error("dual failed: " + dual.reason);
+		const expectedDual = process.env.NODE_MLDSA_AVAILABLE === "1" ? "verified" : "grant_pq_signature_invalid";
+		if (dual.reason !== expectedDual) throw new Error("dual failed: " + dual.reason);
 
 		const classical = verifyPermissionGrant(
 			writeGrant("classical", { payload, signature: edSig }),
