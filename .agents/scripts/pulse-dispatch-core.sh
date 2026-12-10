@@ -699,10 +699,11 @@ _run_eligibility_gate_or_abort() {
 }
 
 #######################################
-# Verify and roll back queued ownership created by this exact pre-launch claim.
+# Verify and roll back queued or partial pre-launch ownership created by this
+# exact pre-launch claim.
 # The claim comment remains present while this runs, providing a lease identity
 # that prevents an older abort from clearing a newer dispatch attempt.
-# Args: issue number, repo slug, runner login, claim comment id
+# Args: issue number, repo slug, runner login, claim comment id, [abort reason]
 # Returns: 0 when ownership is absent or verified rolled back; 1 on uncertainty.
 #######################################
 _rollback_prelaunch_ownership() {
@@ -710,6 +711,7 @@ _rollback_prelaunch_ownership() {
 	local repo_slug="$2"
 	local self_login="$3"
 	local claim_comment_id="$4"
+	local abort_reason="${5:-}"
 	local comments_endpoint="repos/${repo_slug}/issues/${issue_number}/comments?per_page=100"
 	local comments_json=""
 	local latest_claim_id=""
@@ -734,17 +736,33 @@ _rollback_prelaunch_ownership() {
 	local issue_meta_json=""
 	issue_meta_json=$(gh_issue_view "$issue_number" --repo "$repo_slug" \
 		--json state,labels,assignees,locked 2>/dev/null) || return 1
-	local owns_queued=""
-	owns_queued=$(printf '%s' "$issue_meta_json" | jq -r --arg self "$self_login" --arg open_state "$_PULSE_DISPATCH_OPEN_STATE" '
-		(.state == $open_state) and
-		(([.labels[].name] | index("status:queued")) != null) and
-		(([.assignees[].login] | index($self)) != null)
+	local assignment_failed=0
+	[[ "$abort_reason" == *assignment_failed* ]] && assignment_failed=1
+	local rollback_mode=""
+	rollback_mode=$(printf '%s' "$issue_meta_json" | jq -r \
+		--arg self "$self_login" \
+		--arg open_state "$_PULSE_DISPATCH_OPEN_STATE" \
+		--argjson assignment_failed "$assignment_failed" '
+		([.labels[]?.name] // []) as $labels
+		| ([.assignees[]?.login] // []) as $assignees
+		| ([$labels[] | select(startswith("status:"))] | length == 0) as $no_status
+		| (($labels | index("status:queued")) != null) as $has_queued
+		| ([$labels[] | select(
+			. == "status:in-progress" or . == "status:in-review"
+			or . == "status:claimed" or . == "status:blocked" or . == "status:done"
+		)] | length == 0) as $no_active_or_terminal
+		| if (.state != $open_state) or ($no_active_or_terminal | not) then ""
+		  elif (($assignees | index($self)) != null) and ($has_queued or $no_status or $assignment_failed == 1) then "assigned"
+		  elif (($assignees | length) == 0) and $no_status and $assignment_failed == 1 then "status_only"
+		  else ""
+		  end
 	' 2>/dev/null) || return 1
-	[[ "$owns_queued" == "true" ]] || return 0
+	[[ -n "$rollback_mode" ]] || return 0
 
-	if ! set_issue_status "$issue_number" "$repo_slug" "available" \
-		--remove-assignee "$self_login" >/dev/null 2>&1; then
-		echo "[dispatch_with_dedup] Pre-launch rollback failed for #${issue_number}: unable to restore available ownership" >>"$LOGFILE"
+	local -a rollback_args=("$issue_number" "$repo_slug" "available")
+	[[ "$rollback_mode" == "assigned" ]] && rollback_args+=(--remove-assignee "$self_login")
+	if ! set_issue_status "${rollback_args[@]}" >/dev/null 2>&1; then
+		echo "[dispatch_with_dedup] Pre-launch rollback failed for #${issue_number}: unable to restore available ownership (mode=${rollback_mode})" >>"$LOGFILE"
 		return 1
 	fi
 	if declare -F unlock_issue_after_worker >/dev/null 2>&1; then
@@ -774,7 +792,7 @@ _rollback_prelaunch_ownership() {
 		return 1
 	fi
 
-	echo "[dispatch_with_dedup] Pre-launch rollback verified for #${issue_number}: queued ownership removed and ${lock_summary}" >>"$LOGFILE"
+	echo "[dispatch_with_dedup] Pre-launch rollback verified for #${issue_number}: pre-launch ownership removed (mode=${rollback_mode}) and ${lock_summary}" >>"$LOGFILE"
 	return 0
 }
 
@@ -828,7 +846,7 @@ _release_dispatch_claim_on_abort() {
 		# Sealed refusal precedes queued ownership publication. No rollback is
 		# necessary (or safe to infer) for that deterministic no-worker outcome.
 		if [[ "$reason" == worker_launch_rc_* && "$reason" != worker_launch_rc_2:worktree_reuse_sealed_generation ]] &&
-			! _rollback_prelaunch_ownership "$issue_number" "$repo_slug" "$self_login" "$_claim_comment_id"; then
+			! _rollback_prelaunch_ownership "$issue_number" "$repo_slug" "$self_login" "$_claim_comment_id" "$reason"; then
 			echo "[dispatch_with_dedup] Retaining dispatch claim ${_claim_comment_id} after uncertain pre-launch rollback for #${issue_number} (${reason})" >>"$LOGFILE"
 			return 1
 		fi

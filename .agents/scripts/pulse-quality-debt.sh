@@ -233,12 +233,13 @@ _enrichment_fetch_issue_data() {
 	local issue_number="$1"
 	local repo_slug="$2"
 
-	local issue_json="" issue_body="" issue_title="" issue_state="" prior_attempt=""
+	local issue_json="" issue_body="" issue_title="" issue_state="" issue_labels="[]" prior_attempt=""
 	issue_json=$(gh issue view "$issue_number" --repo "$repo_slug" \
-		--json title,body,state 2>/dev/null) || issue_json="{}"
+		--json title,body,state,labels 2>/dev/null) || issue_json="{}"
 	issue_title=$(printf '%s' "$issue_json" | jq -r '.title // ""')
 	issue_body=$(printf '%s' "$issue_json" | jq -r '.body // ""')
 	issue_state=$(printf '%s' "$issue_json" | jq -r '.state // ""')
+	issue_labels=$(printf '%s' "$issue_json" | jq -c '[.labels[]? | if type == "object" then (.name // empty) else . end | strings]' 2>/dev/null) || issue_labels="[]"
 
 	prior_attempt="$_PQD_DEFAULT_PRIOR_ATTEMPT"
 	if declare -F _objective_disposition_json >/dev/null 2>&1; then
@@ -249,10 +250,11 @@ _enrichment_fetch_issue_data() {
 		--arg title "$issue_title" \
 		--arg body "$issue_body" \
 		--arg state "$issue_state" \
+		--argjson labels "$issue_labels" \
 		--arg source_none "$_PQD_PRIOR_SOURCE_NONE" \
 		--arg outcome_unknown "$_PQD_PRIOR_OUTCOME_UNKNOWN" \
 		--argjson prior_attempt "$prior_attempt" \
-		'{title: $title, body: $body, state: $state, prior_attempt: {
+		'{title: $title, body: $body, state: $state, labels: $labels, prior_attempt: {
 			source: ($prior_attempt.source // $source_none),
 			attempt_id: ($prior_attempt.attempt_id // ""),
 			effective_outcome: ($prior_attempt.effective_outcome // $outcome_unknown),
@@ -266,11 +268,12 @@ _enrichment_fetch_issue_data() {
 
 #######################################
 # Emit issue data only when enrichment remains actionable.
-# Closed/reconciled entries are retired; unknown states remain retryable.
+# Closed/reconciled/terminal entries are retired; active/held or unknown states
+# remain retryable without launching an enrichment worker against live work.
 _enrichment_fetch_actionable_issue_data() {
 	local issue_number="$1"
 	local repo_slug="$2"
-	local issue_data="" issue_state=""
+	local issue_data="" issue_state="" label_action=""
 
 	if _enrichment_should_skip_for_objective "$issue_number" "$repo_slug"; then
 		echo "[pulse-wrapper] Enrichment: skipping #${issue_number} in ${repo_slug}; reconciled outcome is non-failure" >>"$LOGFILE"
@@ -288,6 +291,26 @@ _enrichment_fetch_actionable_issue_data() {
 	OPEN) ;;
 	*)
 		echo "[pulse-wrapper] Enrichment: deferring #${issue_number} in ${repo_slug}; issue state unavailable" >>"$LOGFILE"
+		return 1
+		;;
+	esac
+	label_action=$(printf '%s' "$issue_data" | jq -r '
+		([.labels[]? | if type == "object" then (.name // empty) else . end | strings]) as $l
+		| ([$l[] | select(. == "status:done" or . == "parent-task" or . == "no-auto-dispatch")] | first // "") as $retire
+		| ([$l[] | select(. == "status:in-progress" or . == "status:queued" or . == "status:in-review" or . == "status:claimed" or . == "hold-for-review")] | first // "") as $defer
+		| if $retire != "" then "retire:" + $retire
+		  elif $defer != "" then "defer:" + $defer
+		  else "ok"
+		  end
+	' 2>/dev/null) || label_action="ok"
+	case "$label_action" in
+	retire:*)
+		echo "[pulse-wrapper] Enrichment: skipping #${issue_number} in ${repo_slug}; non-enrichable label ${label_action#retire:}" >>"$LOGFILE"
+		_ff_with_lock _ff_mark_enrichment_done "$issue_number" "$repo_slug" || true
+		return 1
+		;;
+	defer:*)
+		echo "[pulse-wrapper] Enrichment: deferring #${issue_number} in ${repo_slug}; active/held label ${label_action#defer:}" >>"$LOGFILE"
 		return 1
 		;;
 	esac
@@ -440,7 +463,8 @@ _enrichment_launch() {
 		local -x AIDEVOPS_WORKTREE_MANAGER=legacy-guards
 		worktree_path=$(_enrichment_prepare_worktree "$repo_path" "$issue_number" "$session_key") || return 2
 		push_cleanup _enrichment_cleanup_worktree
-		WORKER_ISSUE_NUMBER="$issue_number" WORKER_REPO_SLUG="$repo_slug" \
+		AIDEVOPS_WORKER_ENRICHMENT_TARGET=1 \
+			WORKER_ISSUE_NUMBER="$issue_number" WORKER_REPO_SLUG="$repo_slug" \
 			WORKER_WORKTREE_PATH="$worktree_path" "$HEADLESS_RUNTIME_HELPER" run \
 			--role worker --session-key "$session_key" --dir "$worktree_path" \
 			--model "$resolved_model" --title "Enrichment analysis: Issue #${issue_number}" \

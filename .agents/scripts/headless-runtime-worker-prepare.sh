@@ -32,6 +32,8 @@ source "${BASH_SOURCE[0]%/*}/pulse-dispatch-worker-systemd.sh"
 source "${BASH_SOURCE[0]%/*}/systemd-scope-launch.sh"
 : "${_HRW_ROLE_WORKER:=worker}"
 _HRW_PR_REPAIR_OWNERSHIP_LINKED_ISSUE="linked-issue"
+_HRW_OUTCOME_LOST="lost"
+_HRW_OUTCOME_UNKNOWN="unknown"
 
 # Defensive SCRIPT_DIR fallback (test harnesses may not set it)
 if [[ -z "${SCRIPT_DIR:-}" ]]; then
@@ -101,6 +103,51 @@ _hrw_verify_checkpoint_target() {
 	fi
 	"$ownership_helper" verify-pr-checkpoint-target "${checkpoint_args[@]}"
 	return $?
+}
+
+#aidevops:trust-boundary — Enrichment workers analyze unclaimed open issues
+# without holding a runner assignment. Bind the exemption strictly to an
+# enrichment session key matching the exact target issue and verify live on
+# GitHub that the issue is open and neither claimed/in-flight nor terminal.
+# Fail closed on unreadable or mismatched state.
+_hrw_verify_enrichment_target() {
+	local issue_number="$1"
+	local repo_slug="$2"
+	local target_session="${3:-}"
+	_HRW_OWNERSHIP_FENCE_OUTCOME=""
+	if [[ ! "$issue_number" =~ ^[1-9][0-9]*$ || ! "$target_session" =~ ^enrichment-${issue_number}-[0-9A-Za-z._-]+$ ]]; then
+		_HRW_OWNERSHIP_FENCE_OUTCOME="$_HRW_OUTCOME_LOST"
+		_hrw_ownership_log error "invalid enrichment ownership contract issue=${issue_number} repo=${repo_slug} session=${target_session:-missing}"
+		return 1
+	fi
+	local issue_json="" verdict=""
+	if ! issue_json=$(gh issue view "$issue_number" --repo "$repo_slug" --json state,labels 2>/dev/null) || [[ -z "$issue_json" ]]; then
+		_HRW_OWNERSHIP_FENCE_OUTCOME="$_HRW_OUTCOME_UNKNOWN"
+		_hrw_ownership_log warning "enrichment target unreadable issue=${issue_number} repo=${repo_slug}"
+		return 1
+	fi
+	verdict=$(printf '%s' "$issue_json" | jq -r --arg fallback "$_HRW_OUTCOME_UNKNOWN" '
+		([.labels[]? | if type == "object" then (.name // empty) else . end | strings]) as $l
+		| ([$l[] | select(. == "status:in-progress" or . == "status:queued" or . == "status:in-review"
+			or . == "status:claimed" or . == "status:done" or . == "parent-task"
+			or . == "no-auto-dispatch" or . == "hold-for-review")] | first // "") as $blocked
+		| if (.state // "") != "OPEN" then "state=" + (.state // $fallback)
+		  elif $blocked != "" then "label=" + $blocked
+		  else "ok"
+		  end
+	' 2>/dev/null) || verdict=""
+	if [[ "$verdict" == "ok" ]]; then
+		_hrw_ownership_log info "enrichment target verified issue=${issue_number} repo=${repo_slug}"
+		return 0
+	fi
+	if [[ -z "$verdict" ]]; then
+		_HRW_OWNERSHIP_FENCE_OUTCOME="$_HRW_OUTCOME_UNKNOWN"
+		_hrw_ownership_log warning "enrichment target state unparseable issue=${issue_number} repo=${repo_slug}"
+		return 1
+	fi
+	_HRW_OWNERSHIP_FENCE_OUTCOME="$_HRW_OUTCOME_LOST"
+	_hrw_ownership_log warning "enrichment target unavailable issue=${issue_number} repo=${repo_slug} ${verdict}"
+	return 1
 }
 
 #######################################
@@ -195,6 +242,11 @@ _hrw_verify_dispatch_ownership() {
 		fi
 	fi
 
+	if [[ "${AIDEVOPS_WORKER_ENRICHMENT_TARGET:-0}" == "1" ]]; then
+		_hrw_verify_enrichment_target "$issue_number" "$repo_slug" "${session_key:-}"
+		return $?
+	fi
+
 	local runner_login="${WORKER_GITHUB_LOGIN:-${AIDEVOPS_WORKER_GITHUB_LOGIN:-}}"
 	if [[ -z "$runner_login" ]]; then
 		_hrw_ownership_log error "incomplete worker ownership contract issue=${issue_number} repo=${repo_slug:-missing} runner=${runner_login:-missing}"
@@ -282,7 +334,7 @@ _hrw_verify_issue_worker_ownership() {
 		fi
 		_hrw_ownership_fence_persist "$issue_number" "$read_attempt" "$ownership_rc" "$ownership_output"
 		if [[ "$ownership_rc" -eq 1 && "$ownership_output" != *"state=unparseable"* ]]; then
-			outcome="lost"
+			outcome="$_HRW_OUTCOME_LOST"
 			if [[ "$lost_used" -lt "$lost_rereads" ]]; then
 				lost_used=$((lost_used + 1))
 				_hrw_ownership_log info "ownership disagreement on issue=${issue_number}; re-reading before concluding loss (re-read ${lost_used}/${lost_rereads})"
@@ -290,7 +342,7 @@ _hrw_verify_issue_worker_ownership() {
 				continue
 			fi
 		else
-			outcome="unknown"
+			outcome="$_HRW_OUTCOME_UNKNOWN"
 			if [[ "$unknown_used" -lt "$unknown_retries" ]]; then
 				unknown_used=$((unknown_used + 1))
 				_hrw_ownership_log info "ownership read unavailable on issue=${issue_number} rc=${ownership_rc}; retrying (retry ${unknown_used}/${unknown_retries})"

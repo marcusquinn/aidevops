@@ -282,6 +282,7 @@ _invoke_opencode() {
 	local isolated_data_dir=""
 	local isolated_home_dir=""
 	local isolated_data_precreated=0
+	local _HEADLESS_INVOCATION_PINNED_PROFILE=""
 	_invoke_opencode_validate_context || return 0
 	_invoke_opencode_prepare_isolation || return 0
 

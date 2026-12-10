@@ -1163,10 +1163,13 @@ _normalize_unassign_available_stale() {
 		candidates=$(printf '%s' "$listing" | jq -r --arg cutoff "$((now_epoch - threshold))" --arg frac "$frac_re" '
 			[.[] | select(
 				(.labels | map(.name)) as $l
-				| ($l | index("status:available")) and ($l | index("auto-dispatch"))
+				| (($l | index("status:available")) != null
+					or ([$l[] | select(startswith("status:"))] | length == 0))
+				and ($l | index("auto-dispatch"))
 				and ((.assignees // []) | length > 0)
 				and ([$l[] | select(. == "status:queued" or . == "status:in-progress"
 					or . == "status:in-review" or . == "status:claimed"
+					or . == "status:blocked" or . == "status:done"
 					or . == "hold-for-review" or . == "needs-maintainer-review"
 					or . == "parent-task" or . == "persistent" or . == "no-auto-dispatch")] | length == 0)
 				and ((.updatedAt | sub($frac; "Z") | strptime("%Y-%m-%dT%H:%M:%SZ") | mktime) < ($cutoff | tonumber))
@@ -1179,14 +1182,20 @@ _normalize_unassign_available_stale() {
 			[[ "$processed" -lt "$cap" ]] || break
 			processed=$((processed + 1))
 
-			local issue_json="" stale=""
+			local issue_json="" stale="" has_available=""
 			issue_json=$(printf '%s' "$listing" | jq -c --argjson n "$num" '.[] | select(.number == $n)' 2>/dev/null) || issue_json=""
 			[[ -n "$issue_json" ]] || continue
+			has_available=$(printf '%s' "$issue_json" | jq -r 'any(.labels[]?; .name == "status:available")' 2>/dev/null) || has_available="false"
 			stale=$(_pir_prior_lifecycle_assignees "$slug" "$num" "$issue_json") || stale=""
 			if [[ -n "$stale" ]]; then
-				if gh issue edit "$num" --repo "$slug" --remove-assignee "$stale" >/dev/null 2>&1; then
+				if [[ "$has_available" == "true" ]]; then
+					if gh issue edit "$num" --repo "$slug" --remove-assignee "$stale" >/dev/null 2>&1; then
+						released=$((released + 1))
+						echo "[pulse-wrapper] Available stale assignment: released prior-lifecycle assignees (${stale}) on #${num} in ${slug}" >>"$LOGFILE"
+					fi
+				elif set_issue_status "$num" "$slug" "available" --remove-assignee "$stale" >/dev/null 2>&1; then
 					released=$((released + 1))
-					echo "[pulse-wrapper] Available stale assignment: released prior-lifecycle assignees (${stale}) on #${num} in ${slug}" >>"$LOGFILE"
+					echo "[pulse-wrapper] Available stale assignment: restored status:available and released prior-lifecycle assignees (${stale}) on #${num} in ${slug}" >>"$LOGFILE"
 				fi
 				continue
 			fi

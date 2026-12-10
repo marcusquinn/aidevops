@@ -91,12 +91,18 @@ _invoke_opencode_validate_binary_profile() {
 			"OpenCode binary does not match effective profile"
 		return 1
 	fi
+	# Pin the validated profile for the rest of this invocation so exporting
+	# isolated XDG_DATA_HOME cannot re-probe V2 readiness and flip V1 -> V2
+	# mid-launch (GH#42546).
+	# shellcheck disable=SC2034 # Read by _headless_resolve_effective_opencode_profile in caller scope.
+	_HEADLESS_INVOCATION_PINNED_PROFILE="$_invoke_profile"
 	return 0
 }
 
 # Validate the invocation boundary and classify its trust mode.
 # Uses caller-scoped output_file, exit_code_file, runtime_role, and mode flags.
 _invoke_opencode_validate_context() {
+	_HEADLESS_INVOCATION_PINNED_PROFILE=""
 	if [[ -z "${_invoke_work_dir:-}" ]]; then
 		print_error "Worker launch requires an explicit work directory"
 		printf '%s' "75" >"$exit_code_file"

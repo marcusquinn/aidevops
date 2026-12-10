@@ -358,6 +358,44 @@ _dispatch_runtime_verify_high_worker 40 o/r 77
 check "real verifier dispatcher refuses no-takeover" "1" "$?"
 unset STUB_VERIFIER
 
+# GH#42546: stale interactive sessions idle past _PMRP_SESSION_ACTIVE_SECONDS
+# do not suppress ATTENTION; newly active sessions on the same head receive
+# one notice without re-notifying older sessions; unresolved heads escalate to
+# ATTENTION past _PMRP_ATTENTION_ESCALATION_SECONDS.
+printf 'lift\n' >"${STUB_DIR}/decision"
+printf '%s\n' "$HEAD_A" >"${STUB_DIR}/head"
+export STUB_RISK=Critical STUB_LEVEL=runtime-pending
+now_ts=$(date +%s)
+stale_ts=$((now_ts - 7200))
+fresh_ts=$((now_ts - 60))
+_PMRP_SESSION_ACTIVE_SECONDS=3600
+_PMRP_ATTENTION_ESCALATION_SECONDS=3600
+
+printf '[{"session_id":"ses_stale","kind":"antigravity","messageable":true,"repo":"o/r","last_activity_epoch":%s}]\n' "$stale_ts" >"${STUB_DIR}/sessions"
+before_sent=$(sent_count)
+_pmrp_route_held_pr 41 o/r
+check "stale-only interactive session sends no notice" "$before_sent" "$(sent_count)"
+check "stale-only interactive session logs ATTENTION" "1" "$(grep -cF 'ATTENTION: PR #41 in o/r is held as runtime-pending' "$LOGFILE")"
+
+printf '[{"session_id":"ses_stale","kind":"antigravity","messageable":true,"repo":"o/r","last_activity_epoch":%s},{"session_id":"ses_fresh1","kind":"antigravity","messageable":true,"repo":"o/r","last_activity_epoch":%s}]\n' "$stale_ts" "$fresh_ts" >"${STUB_DIR}/sessions"
+_pmrp_route_held_pr 41 o/r
+check "fresh interactive session receives notice while stale is ignored" "$((before_sent + 1))" "$(sent_count)"
+check "fresh notice targeted ses_fresh1" "ses_fresh1" "$(tail -n 1 "${STUB_DIR}/sent")"
+
+printf '[{"session_id":"ses_fresh1","kind":"antigravity","messageable":true,"repo":"o/r","last_activity_epoch":%s},{"session_id":"ses_fresh2","kind":"antigravity","messageable":true,"repo":"o/r","last_activity_epoch":%s}]\n' "$fresh_ts" "$fresh_ts" >"${STUB_DIR}/sessions"
+_pmrp_route_held_pr 41 o/r
+check "newly active session on same head receives notice without re-notifying first" "$((before_sent + 2))" "$(sent_count)"
+check "incremental notice targeted ses_fresh2 only" "ses_fresh2" "$(tail -n 1 "${STUB_DIR}/sent")"
+
+_pmrp_route_held_pr 41 o/r
+check "no second notice when all active sessions already notified" "$((before_sent + 2))" "$(sent_count)"
+check "no premature unresolved ATTENTION before escalation window" "0" "$(grep -cF 'PR #41 in o/r is still held as runtime-pending' "$LOGFILE")"
+
+printf '%s %s\n' "$HEAD_A" "$((now_ts - 3700))" >"${PULSE_RUNTIME_PENDING_NOTICE_STATE_DIR}/o__r-41.sent-at"
+_pmrp_route_held_pr 41 o/r
+check "unresolved escalation sends no duplicate session notice" "$((before_sent + 2))" "$(sent_count)"
+check "unresolved head past escalation window logs ATTENTION" "1" "$(grep -cF 'ATTENTION: PR #41 in o/r is still held as runtime-pending' "$LOGFILE")"
+
 if [[ "$FAILURES" -gt 0 ]]; then
 	printf '%s failure(s)\n' "$FAILURES"
 	exit 1
