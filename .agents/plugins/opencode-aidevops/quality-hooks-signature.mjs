@@ -48,7 +48,7 @@ import { existsSync } from "fs";
 import { execFileSync } from "child_process";
 import { join } from "path";
 
-import { FAIL_REASON, formatGateThrowMessage } from "./quality-hooks-signature-failures.mjs";
+import { FAIL_REASON, buildSignatureHelperEnv, formatGateThrowMessage } from "./quality-hooks-signature-failures.mjs";
 import { repairBodyFile } from "./quality-hooks-signature-body-file.mjs";
 import { bodyFileArgument, hasUnparseableBody, unquotedTokens } from "./quality-hooks-signature-shell-words.mjs";
 import {
@@ -64,33 +64,6 @@ import {
 // keep this file under the qlty per-file complexity threshold (t2893).
 export { FAIL_REASON };
 export { SIG_MARKER, hasTrustedSignatureSignal, isGhWriteCommand, isMachineProtocolCommand };
-
-function _signatureHelperEnv(explicitModel = "", useProcessModelFallback = true, runtimeOptions = {}) {
-  const helperEnv = {
-    ...process.env,
-    AIDEVOPS_SIG_CLI: process.env.AIDEVOPS_SIG_CLI || "OpenCode",
-    AIDEVOPS_SIG_TOKENS: process.env.AIDEVOPS_SIG_TOKENS || "0",
-  };
-  if (runtimeOptions.runtimeVersion) {
-    helperEnv.OPENCODE_VERSION = runtimeOptions.runtimeVersion;
-  }
-  if (runtimeOptions.runtimeProfile === "v2") {
-    helperEnv.AIDEVOPS_OPENCODE_PROFILE = "v2";
-    if (helperEnv.OPENCODE === undefined || helperEnv.OPENCODE === "") {
-      helperEnv.OPENCODE = "1";
-    }
-  }
-  const fallbackModel = useProcessModelFallback
-    ? process.env.AIDEVOPS_SIG_MODEL || process.env.OPENCODE_MODEL || ""
-    : "";
-  const model = explicitModel || fallbackModel;
-  if (model) {
-    helperEnv.AIDEVOPS_SIG_MODEL = model;
-  } else {
-    delete helperEnv.AIDEVOPS_SIG_MODEL;
-  }
-  return helperEnv;
-}
 
 /**
  * Generate a signature footer by invoking gh-signature-helper.sh synchronously.
@@ -111,7 +84,7 @@ function _generateSignature(helperPath, bodyValue, log, options = {}) {
       // AIDEVOPS_SIGNATURE_HELPER_TIMEOUT_MS: test-load override, clamped 5s..120s (GH#38750).
       timeout: Math.min(Math.max(process.env.AIDEVOPS_SIGNATURE_HELPER_TIMEOUT_MS | 0, 5000), 120000),
       stdio: ["pipe", "pipe", "pipe"],
-      env: _signatureHelperEnv(options.model, options.useProcessModelFallback, {
+      env: buildSignatureHelperEnv(options.model, options.useProcessModelFallback, {
         runtimeVersion: options.runtimeVersion,
         runtimeProfile: options.runtimeProfile,
       }),

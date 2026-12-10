@@ -494,8 +494,8 @@ export function createQualityHooks(deps) {
     sourceAccessBrokerMatches: deps.sourceAccessBrokerMatches,
     sourceAccessRequestRun: deps.sourceAccessRequestRun,
     sourceAccessRuntime: deps.sourceAccessRuntime,
-    runtimeVersion: typeof deps.runtimeVersion === "string" ? deps.runtimeVersion.trim() : "",
-    runtimeProfile: typeof deps.runtimeProfile === "string" ? deps.runtimeProfile.trim() : "",
+    runtimeVersion: deps.runtimeVersion,
+    runtimeProfile: deps.runtimeProfile,
     resolveSessionModel: typeof deps.resolveSessionModel === "function"
       ? deps.resolveSessionModel
       : () => "",
