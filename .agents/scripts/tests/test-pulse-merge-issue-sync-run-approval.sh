@@ -6,7 +6,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 2
-PROCESS_SCRIPT="${SCRIPT_DIR}/../pulse-merge-process.sh"
+# Issue Sync run approval moved to pulse-merge-process-auto-merge.sh (GH#27171).
+PROCESS_SCRIPT="${SCRIPT_DIR}/../pulse-merge-process-auto-merge.sh"
 MERGE_SCRIPT="${SCRIPT_DIR}/../pulse-merge.sh"
 TEST_ROOT="$(mktemp -d)"
 LOGFILE="${TEST_ROOT}/pulse.log"
