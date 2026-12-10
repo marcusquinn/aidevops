@@ -7,16 +7,32 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 
 resolve_audit_python() {
+	local runtime_check="${SCRIPT_DIR}/vault-runtime-check.py"
 	local candidate=""
-	for candidate in \
-		"${AIDEVOPS_VAULT_PYTHON:-}" \
-		"${HOME}/.aidevops/.agent-workspace/python-env/vault/bin/python3"; do
-		if [[ -n "$candidate" && -x "$candidate" ]]; then
+	if [[ "${AIDEVOPS_VAULT_TEST_MODE:-0}" == "1" && -n "${AIDEVOPS_VAULT_PYTHON:-}" && -x "${AIDEVOPS_VAULT_PYTHON}" ]]; then
+		printf '%s\n' "${AIDEVOPS_VAULT_PYTHON}"
+		return 0
+	fi
+	if command -v python3 >/dev/null 2>&1 && [[ -r "$runtime_check" ]]; then
+		candidate=$(command -v python3)
+		if "$candidate" "$runtime_check" >/dev/null 2>&1; then
 			printf '%s\n' "$candidate"
 			return 0
 		fi
-	done
+	fi
+	local managed="${HOME}/.aidevops/.agent-workspace/python-env/vault/bin/python3"
+	local env_dir="${managed%/bin/python3}"
+	local marker="${env_dir}/.aidevops-managed-runtime"
+	if [[ -x "$managed" && -f "$marker" && ! -L "$marker" && -r "$runtime_check" ]]; then
+		if "$managed" "$runtime_check" --check-ancestors "$HOME" "$env_dir" >/dev/null 2>&1 &&
+			"$managed" "$runtime_check" --check-path "$env_dir" "$marker" >/dev/null 2>&1 &&
+			"$managed" "$runtime_check" >/dev/null 2>&1; then
+			printf '%s\n' "$managed"
+			return 0
+		fi
+	fi
 	command -v python3
+	return $?
 }
 
 usage() {
@@ -73,6 +89,7 @@ import secrets
 import shutil
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -93,7 +110,13 @@ SIG_ALGORITHM_PQ = "ed25519+ml-dsa-65"
 MLDSA65_SEED_BYTES = 32
 MLDSA65_PUBLIC_BYTES = 1952
 MLDSA65_SIG_BYTES = 3309
-PQ_SIG_DOMAIN = b"aidevops-vault-audit-mldsa65-v1\n"
+PQ_DOMAIN_RECORD = b"aidevops-vault-audit-record-mldsa65-v1\n"
+PQ_DOMAIN_RECEIPT = b"aidevops-vault-audit-receipt-mldsa65-v1\n"
+PQ_DOMAIN_ANCHOR = b"aidevops-vault-audit-anchor-mldsa65-v1\n"
+FIELD_PQ_UPGRADED_CHECKPOINT = "pq_upgraded_checkpoint_sequence"
+FIELD_PUBLIC_KEY = "public_key"
+ERR_PQ_DOWNGRADE = "VAULT_AUDIT_PQ_DOWNGRADE"
+ERR_UNSUPPORTED_ALG = "VAULT_AUDIT_UNSUPPORTED_ALGORITHM"
 GENESIS_HASH = "0" * 64
 ENCODING = "utf-8"
 KEY_FILE = "audit-device.json"
@@ -290,10 +313,10 @@ def sign_payload(payload: dict[str, Any], private_key_b64: str) -> str:
     return b64e(private_key.sign(canonical(payload)))
 
 
-def sign_pq_payload(payload: dict[str, Any], seed_b64: str) -> str:
+def sign_pq_payload(payload: dict[str, Any], seed_b64: str, domain: bytes = PQ_DOMAIN_RECORD) -> str:
     require_pq_runtime()
     pq_key = MLDSA65PrivateKey.from_seed_bytes(b64d(seed_b64))
-    return b64e(pq_key.sign(PQ_SIG_DOMAIN + canonical(payload)))
+    return b64e(pq_key.sign(domain + canonical(payload)))
 
 
 def verify_signature(payload: dict[str, Any], signature: str, public_key_b64: str, code: str = "VAULT_AUDIT_BAD_SIGNATURE") -> None:
@@ -304,14 +327,20 @@ def verify_signature(payload: dict[str, Any], signature: str, public_key_b64: st
         raise AuditError(code, "Vault audit signature is invalid", 4) from exc
 
 
-def verify_pq_signature(payload: dict[str, Any], signature: str, public_key_b64: str, code: str = "VAULT_AUDIT_BAD_PQ_SIGNATURE") -> None:
+def verify_pq_signature(
+    payload: dict[str, Any],
+    signature: str,
+    public_key_b64: str,
+    code: str = "VAULT_AUDIT_BAD_PQ_SIGNATURE",
+    domain: bytes = PQ_DOMAIN_RECORD,
+) -> None:
     require_pq_runtime()
     try:
         pub_bytes = b64d(public_key_b64)
         sig_bytes = b64d(signature)
         if len(pub_bytes) != MLDSA65_PUBLIC_BYTES or len(sig_bytes) != MLDSA65_SIG_BYTES:
             raise ValueError("length")
-        MLDSA65PublicKey.from_public_bytes(pub_bytes).verify(sig_bytes, PQ_SIG_DOMAIN + canonical(payload))
+        MLDSA65PublicKey.from_public_bytes(pub_bytes).verify(sig_bytes, domain + canonical(payload))
     except (InvalidSignature, ValueError) as exc:
         raise AuditError(code, "Vault audit ML-DSA-65 signature is invalid", 4) from exc
 
@@ -416,11 +445,13 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
         print(json.dumps({"upgraded": False, "reason": "already-post-quantum"}, sort_keys=True))
         return 0
     records = read_records(log_path(vault_dir))
-    verify_records(records, str(key[FIELD_DEVICE_ID]), str(key[FIELD_AUDIT_PUBLIC_KEY]))
+    verify_records(records, RecordVerifyPolicy(str(key[FIELD_DEVICE_ID]), str(key[FIELD_AUDIT_PUBLIC_KEY])))
     sequence, prev_hash = last_state(records)
     sequence += 1
+    previous_key = dict(key)
     key.update(new_pq_fields())
     key[FIELD_PQ_CHECKPOINT_SEQUENCE] = sequence
+    key[FIELD_PQ_UPGRADED_CHECKPOINT] = sequence
     checkpoint = {
         FIELD_SIG_ALGORITHM: SIG_ALGORITHM_PQ,
         FIELD_AUDIT_RECORD_PQ_PUBLIC_KEY: str(key[FIELD_AUDIT_PQ_PUBLIC_KEY]),
@@ -439,8 +470,14 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
         "session_id": "none",
         FIELD_REASON: "authenticated ML-DSA-65 migration checkpoint",
     }
-    record = _append_signed_record(vault_dir, key, event_payload, migration_checkpoint=checkpoint)
+    # Persist new key material first so an append failure never leaves an
+    # unrecoverable PQ-signed record in the log; roll back key file on failure.
     private_write_json(key_path(vault_dir), key)
+    try:
+        record = _append_signed_record(vault_dir, key, event_payload, migration_checkpoint=checkpoint)
+    except Exception:
+        private_write_json(key_path(vault_dir), previous_key)
+        raise
     print(json.dumps({"upgraded": True, "checkpoint_sequence": sequence, FIELD_HEAD: record[FIELD_RECORD_HASH]}, sort_keys=True))
     return 0
 
@@ -481,33 +518,43 @@ def cmd_append(args: argparse.Namespace) -> int:
     return 0
 
 
-def trusted_record_keys(
+@dataclass(frozen=True)
+class RecordVerifyPolicy:
+    trusted_device_id: str | None
+    trusted_public_key: str
+    trusted_pq_public_key: str | None = None
+    pq_checkpoint_seq: int | None = None
+    pq_upgraded_checkpoint_seq: int | None = None
+    require_pq: bool = False
+
+
+def trusted_record_policy(
     vault_dir: Path,
     explicit_public_key: str | None,
     explicit_pq_public_key: str | None = None,
-) -> tuple[str | None, str, str | None, int | None]:
+    require_pq: bool = False,
+) -> RecordVerifyPolicy:
     if explicit_public_key:
-        return None, explicit_public_key, explicit_pq_public_key, None
+        return RecordVerifyPolicy(None, explicit_public_key, explicit_pq_public_key, None, None, require_pq)
     key = load_key(vault_dir)
     pq_pub = explicit_pq_public_key or (str(key[FIELD_AUDIT_PQ_PUBLIC_KEY]) if key.get(FIELD_AUDIT_PQ_PUBLIC_KEY) else None)
     raw_checkpoint = key.get(FIELD_PQ_CHECKPOINT_SEQUENCE)
     checkpoint_seq = int(raw_checkpoint) if raw_checkpoint is not None else (1 if pq_pub else None)
-    return str(key[FIELD_DEVICE_ID]), str(key[FIELD_AUDIT_PUBLIC_KEY]), pq_pub, checkpoint_seq
+    raw_upgraded = key.get(FIELD_PQ_UPGRADED_CHECKPOINT)
+    upgraded_seq = int(raw_upgraded) if raw_upgraded is not None else (checkpoint_seq if checkpoint_seq and checkpoint_seq > 1 else None)
+    return RecordVerifyPolicy(str(key[FIELD_DEVICE_ID]), str(key[FIELD_AUDIT_PUBLIC_KEY]), pq_pub, checkpoint_seq, upgraded_seq, require_pq)
 
 
 def _verify_record_pq(
     record: dict[str, Any],
     signature_payload: dict[str, Any],
-    sequence: int,
-    trusted_pq_key: str | None,
-    active_pq_key: str | None,
-    pq_checkpoint_seq: int | None,
-    pq_enforced: bool,
-    require_pq: bool,
+    policy: RecordVerifyPolicy,
+    state: tuple[int, bool, str | None],
 ) -> tuple[bool, str | None]:
+    sequence, pq_enforced, active_pq_key = state
     sig_alg = record.get(FIELD_SIG_ALGORITHM)
     if sig_alg is not None and sig_alg != SIG_ALGORITHM_PQ:
-        raise AuditError("VAULT_AUDIT_UNSUPPORTED_ALGORITHM", "Unsupported audit signature algorithm", 3)
+        raise AuditError(ERR_UNSUPPORTED_ALG, "Unsupported audit signature algorithm", 3)
     checkpoint = record.get(FIELD_MIGRATION_CHECKPOINT)
     if checkpoint is not None:
         if (
@@ -518,35 +565,41 @@ def _verify_record_pq(
         ):
             raise AuditError(ERR_CORRUPTED, "Vault audit migration checkpoint is invalid", 3)
         pq_enforced = True
-    has_pq_marker = sig_alg == SIG_ALGORITHM_PQ or FIELD_PQ_SIGNATURE in record
-    must_verify_pq = require_pq or pq_enforced or has_pq_marker or (pq_checkpoint_seq is not None and sequence >= pq_checkpoint_seq)
+    has_pq_marker = (
+        sig_alg == SIG_ALGORITHM_PQ
+        or FIELD_PQ_SIGNATURE in record
+        or FIELD_AUDIT_RECORD_PQ_PUBLIC_KEY in record
+    )
+    must_verify_pq = (
+        policy.require_pq
+        or pq_enforced
+        or has_pq_marker
+        or (policy.pq_checkpoint_seq is not None and sequence >= policy.pq_checkpoint_seq)
+    )
     if not must_verify_pq:
         return False, active_pq_key
+    if policy.require_pq and policy.trusted_pq_public_key is None:
+        raise AuditError("VAULT_AUDIT_TRUSTED_PQ_KEY_REQUIRED", "Pinned ML-DSA-65 audit key is required under PQ signature policy", 4)
     pq_sig = record.get(FIELD_PQ_SIGNATURE)
     rec_pq_pub = record.get(FIELD_AUDIT_RECORD_PQ_PUBLIC_KEY)
     if sig_alg != SIG_ALGORITHM_PQ or not isinstance(pq_sig, str) or not isinstance(rec_pq_pub, str):
-        raise AuditError("VAULT_AUDIT_PQ_DOWNGRADE", "Post-quantum ML-DSA-65 signature is required for this audit record", 4)
-    expected_pq = trusted_pq_key or active_pq_key or rec_pq_pub
+        raise AuditError(ERR_PQ_DOWNGRADE, "Post-quantum ML-DSA-65 signature is required for this audit record", 4)
+    expected_pq = policy.trusted_pq_public_key if policy.trusted_pq_public_key is not None else (active_pq_key if active_pq_key is not None else rec_pq_pub)
     if rec_pq_pub != expected_pq:
         raise AuditError("VAULT_AUDIT_UNTRUSTED_PQ_KEY", "Vault audit record PQ key is not trusted", 4)
-    verify_pq_signature(signature_payload, pq_sig, expected_pq)
+    verify_pq_signature(signature_payload, pq_sig, expected_pq, domain=PQ_DOMAIN_RECORD)
     return True, expected_pq
 
 
-def verify_records(
-    records: list[dict[str, Any]],
-    trusted_device_id: str | None,
-    trusted_public_key: str,
-    trusted_pq_public_key: str | None = None,
-    pq_checkpoint_seq: int | None = None,
-    require_pq: bool = False,
-) -> tuple[int, str]:
+def verify_records(records: list[dict[str, Any]], policy: RecordVerifyPolicy) -> tuple[int, str]:
     expected_prev = GENESIS_HASH
     expected_sequence = 1
     last_hash = GENESIS_HASH
-    pq_enforced = require_pq
-    active_pq_key = trusted_pq_public_key
+    pq_enforced = policy.require_pq
+    active_pq_key = policy.trusted_pq_public_key
     for record in records:
+        if record.get(FIELD_SCHEMA_VERSION) != SCHEMA_VERSION:
+            raise AuditError(ERR_CORRUPTED, "Unsupported audit record schema version", 3)
         try:
             sequence = int(record.get(FIELD_SEQUENCE, -1))
         except (TypeError, ValueError) as exc:
@@ -555,9 +608,9 @@ def verify_records(
             raise AuditError("VAULT_AUDIT_SEQUENCE_GAP", "Vault audit sequence is missing or reordered", 6)
         if record.get(FIELD_PREV_HASH) != expected_prev:
             raise AuditError("VAULT_AUDIT_CHAIN_BROKEN", "Vault audit hash chain is broken", 6)
-        if trusted_device_id and record.get(FIELD_DEVICE_ID) != trusted_device_id:
+        if policy.trusted_device_id and record.get(FIELD_DEVICE_ID) != policy.trusted_device_id:
             raise AuditError("VAULT_AUDIT_UNTRUSTED_DEVICE", "Vault audit record device is not trusted", 4)
-        if record.get(FIELD_AUDIT_RECORD_PUBLIC_KEY) != trusted_public_key:
+        if record.get(FIELD_AUDIT_RECORD_PUBLIC_KEY) != policy.trusted_public_key:
             raise AuditError("VAULT_AUDIT_UNTRUSTED_KEY", "Vault audit record key is not trusted", 4)
         encrypted_event = record.get("encrypted_event")
         if not isinstance(encrypted_event, dict):
@@ -569,15 +622,17 @@ def verify_records(
         if record_hash(public_without_hash) != stored_hash:
             raise AuditError("VAULT_AUDIT_RECORD_TAMPERED", "Vault audit record hash changed", 6)
         signature_payload = {k: record[k] for k in sorted(record) if k not in {FIELD_SIGNATURE, FIELD_PQ_SIGNATURE}}
-        verify_signature(signature_payload, str(record.get(FIELD_SIGNATURE, "")), trusted_public_key)
+        verify_signature(signature_payload, str(record.get(FIELD_SIGNATURE, "")), policy.trusted_public_key)
         pq_enforced, active_pq_key = _verify_record_pq(
-            record, signature_payload, sequence, trusted_pq_public_key, active_pq_key, pq_checkpoint_seq, pq_enforced, require_pq
+            record, signature_payload, policy, (sequence, pq_enforced, active_pq_key)
         )
         expected_prev = stored_hash
         last_hash = stored_hash
         expected_sequence += 1
-    if pq_checkpoint_seq is not None and pq_checkpoint_seq > 1 and (expected_sequence - 1) < pq_checkpoint_seq:
+    if policy.pq_upgraded_checkpoint_seq is not None and (expected_sequence - 1) < policy.pq_upgraded_checkpoint_seq:
         raise AuditError("VAULT_AUDIT_PQ_ROLLBACK", "Audit log was truncated before its authenticated PQ migration checkpoint", 6)
+    if policy.trusted_pq_public_key is not None and records and not pq_enforced:
+        raise AuditError(ERR_PQ_DOWNGRADE, "Pinned ML-DSA-65 audit key requires post-quantum signatures in log", 4)
     return expected_sequence - 1, last_hash
 
 
@@ -590,13 +645,13 @@ def load_trusted_observers(path_value: str | None) -> dict[str, tuple[str, str |
         raise AuditError(ERR_TRUSTED_KEYS_INVALID, "Trusted observer keys file has invalid shape", 3)
     observers: dict[str, tuple[str, str | None]] = {}
     for device, entry in raw.items():
-        if isinstance(entry, str):
+        if isinstance(entry, str) and entry:
             observers[str(device)] = (entry, None)
-        elif isinstance(entry, dict) and isinstance(entry.get("public_key"), str):
+        elif isinstance(entry, dict) and isinstance(entry.get(FIELD_PUBLIC_KEY), str) and entry.get(FIELD_PUBLIC_KEY):
             pq_key = entry.get("pq_public_key")
-            if pq_key is not None and not isinstance(pq_key, str):
-                raise AuditError(ERR_TRUSTED_KEYS_INVALID, "Trusted observer PQ key must be a string", 3)
-            observers[str(device)] = (str(entry["public_key"]), pq_key)
+            if pq_key is not None and (not isinstance(pq_key, str) or not pq_key):
+                raise AuditError(ERR_TRUSTED_KEYS_INVALID, "Trusted observer PQ key must be a non-empty string", 3)
+            observers[str(device)] = (str(entry[FIELD_PUBLIC_KEY]), pq_key)
         else:
             raise AuditError(ERR_TRUSTED_KEYS_INVALID, "Trusted observer key entry has invalid shape", 3)
     return observers
@@ -610,8 +665,8 @@ def verify_receipt(
 ) -> None:
     receipt = load_json(path)
     body = receipt.get(FIELD_RECEIPT)
-    if not isinstance(body, dict):
-        raise AuditError("VAULT_AUDIT_RECEIPT_CORRUPTED", "Receipt body is missing", 3)
+    if not isinstance(body, dict) or body.get(FIELD_SCHEMA_VERSION) != SCHEMA_VERSION:
+        raise AuditError("VAULT_AUDIT_RECEIPT_CORRUPTED", "Receipt body is missing or unsupported", 3)
     if expected_head and body.get(FIELD_OBSERVED_HEAD) != expected_head:
         raise AuditError("VAULT_AUDIT_RECEIPT_MISMATCH", "Receipt does not match audit head", 6)
     observer_device = str(body.get(FIELD_OBSERVER_DEVICE, ""))
@@ -623,31 +678,33 @@ def verify_receipt(
         raise AuditError("VAULT_AUDIT_UNTRUSTED_RECEIPT_KEY", "Receipt public key does not match trusted peer key", 4)
     sig_alg = body.get(FIELD_SIG_ALGORITHM)
     if sig_alg is not None and sig_alg != SIG_ALGORITHM_PQ:
-        raise AuditError("VAULT_AUDIT_UNSUPPORTED_ALGORITHM", "Unsupported receipt signature algorithm", 3)
+        raise AuditError(ERR_UNSUPPORTED_ALG, "Unsupported receipt signature algorithm", 3)
     verify_signature(body, str(receipt.get(FIELD_SIGNATURE, "")), trusted_public_key, "VAULT_AUDIT_BAD_RECEIPT_SIGNATURE")
-    must_verify_pq = require_pq or trusted_pq_key is not None or sig_alg == SIG_ALGORITHM_PQ or FIELD_PQ_SIGNATURE in receipt
+    must_verify_pq = (
+        require_pq
+        or trusted_pq_key is not None
+        or sig_alg == SIG_ALGORITHM_PQ
+        or FIELD_PQ_SIGNATURE in receipt
+        or FIELD_OBSERVER_PQ_PUBLIC_KEY in body
+    )
     if must_verify_pq:
         if require_pq and trusted_pq_key is None:
             raise AuditError("VAULT_AUDIT_TRUSTED_PQ_PEER_REQUIRED", "Pinned ML-DSA-65 peer key is required under PQ signature policy", 4)
         pq_sig = receipt.get(FIELD_PQ_SIGNATURE)
         obs_pq_pub = body.get(FIELD_OBSERVER_PQ_PUBLIC_KEY)
         if sig_alg != SIG_ALGORITHM_PQ or not isinstance(pq_sig, str) or not isinstance(obs_pq_pub, str):
-            raise AuditError("VAULT_AUDIT_PQ_DOWNGRADE", "Post-quantum ML-DSA-65 signature is required for this receipt", 4)
-        expected_pq = trusted_pq_key or obs_pq_pub
+            raise AuditError(ERR_PQ_DOWNGRADE, "Post-quantum ML-DSA-65 signature is required for this receipt", 4)
+        expected_pq = trusted_pq_key if trusted_pq_key is not None else obs_pq_pub
         if obs_pq_pub != expected_pq:
             raise AuditError("VAULT_AUDIT_UNTRUSTED_RECEIPT_KEY", "Receipt PQ key does not match trusted peer key", 4)
-        verify_pq_signature(body, pq_sig, expected_pq, "VAULT_AUDIT_BAD_RECEIPT_PQ_SIGNATURE")
+        verify_pq_signature(body, pq_sig, expected_pq, "VAULT_AUDIT_BAD_RECEIPT_PQ_SIGNATURE", domain=PQ_DOMAIN_RECEIPT)
 
 
 def cmd_verify(args: argparse.Namespace) -> int:
     vault_dir = vault_dir_from(args.vault_dir)
     records = read_records(Path(args.log) if args.log else log_path(vault_dir))
-    trusted_device_id, trusted_public_key, trusted_pq_key, checkpoint_seq = trusted_record_keys(
-        vault_dir, args.trusted_public_key, args.trusted_pq_public_key
-    )
-    sequence, head = verify_records(
-        records, trusted_device_id, trusted_public_key, trusted_pq_key, checkpoint_seq, bool(args.require_pq_signatures)
-    )
+    policy = trusted_record_policy(vault_dir, args.trusted_public_key, args.trusted_pq_public_key, bool(args.require_pq_signatures))
+    sequence, head = verify_records(records, policy)
     trusted_observers = load_trusted_observers(args.trusted_peer_keys)
     for receipt_file in args.receipt or []:
         verify_receipt(Path(receipt_file), head, trusted_observers, bool(args.require_pq_signatures))
@@ -675,7 +732,7 @@ def cmd_receipt(args: argparse.Namespace) -> int:
         body[FIELD_OBSERVER_PQ_PUBLIC_KEY] = str(key[FIELD_AUDIT_PQ_PUBLIC_KEY])
     envelope: dict[str, Any] = {FIELD_RECEIPT: body, FIELD_SIGNATURE: sign_payload(body, str(key[FIELD_AUDIT_PRIVATE_KEY]))}
     if pq_seed is not None:
-        envelope[FIELD_PQ_SIGNATURE] = sign_pq_payload(body, pq_seed)
+        envelope[FIELD_PQ_SIGNATURE] = sign_pq_payload(body, pq_seed, domain=PQ_DOMAIN_RECEIPT)
     output = Path(args.output) if args.output else vault_dir / RECEIPTS_DIR / f"{body['receipt_id']}.json"
     write_public_json(output, envelope)
     print(str(output))
@@ -700,7 +757,7 @@ def cmd_anchor(args: argparse.Namespace) -> int:
         anchor[FIELD_AUDIT_RECORD_PQ_PUBLIC_KEY] = str(key[FIELD_AUDIT_PQ_PUBLIC_KEY])
     envelope: dict[str, Any] = {FIELD_ANCHOR: anchor, FIELD_SIGNATURE: sign_payload(anchor, str(key[FIELD_AUDIT_PRIVATE_KEY]))}
     if pq_seed is not None:
-        envelope[FIELD_PQ_SIGNATURE] = sign_pq_payload(anchor, pq_seed)
+        envelope[FIELD_PQ_SIGNATURE] = sign_pq_payload(anchor, pq_seed, domain=PQ_DOMAIN_ANCHOR)
     output = Path(args.output) if args.output else vault_dir / ANCHORS_DIR / f"{anchor['anchor_id']}.json"
     write_public_json(output, envelope)
     print(str(output))
@@ -730,8 +787,8 @@ def cmd_replicate(args: argparse.Namespace) -> int:
 def cmd_report(args: argparse.Namespace) -> int:
     vault_dir = vault_dir_from(args.vault_dir)
     records = read_records(log_path(vault_dir))
-    trusted_device_id, trusted_public_key, trusted_pq_key, checkpoint_seq = trusted_record_keys(vault_dir, None)
-    sequence, head = verify_records(records, trusted_device_id, trusted_public_key, trusted_pq_key, checkpoint_seq)
+    policy = trusted_record_policy(vault_dir, None)
+    sequence, head = verify_records(records, policy)
     receipt_count = len(list((vault_dir / RECEIPTS_DIR).glob(JSON_GLOB))) if (vault_dir / RECEIPTS_DIR).exists() else 0
     anchor_count = len(list((vault_dir / ANCHORS_DIR).glob(JSON_GLOB))) if (vault_dir / ANCHORS_DIR).exists() else 0
     data = {
@@ -740,7 +797,7 @@ def cmd_report(args: argparse.Namespace) -> int:
         FIELD_HEAD: head,
         "receipts": receipt_count,
         "anchors": anchor_count,
-        "post_quantum_signatures": trusted_pq_key is not None,
+        "post_quantum_signatures": policy.trusted_pq_public_key is not None,
     }
     if args.json:
         print(json.dumps(data, sort_keys=True))

@@ -8,16 +8,32 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)" || exit 1
 GIT_TRANSPORT_HELPER="${AIDEVOPS_VAULT_GIT_TRANSPORT_HELPER:-${SCRIPT_DIR}/vault-git-transport-helper.sh}"
 
 resolve_message_python() {
+	local runtime_check="${SCRIPT_DIR}/vault-runtime-check.py"
 	local candidate=""
-	for candidate in \
-		"${AIDEVOPS_VAULT_PYTHON:-}" \
-		"${HOME}/.aidevops/.agent-workspace/python-env/vault/bin/python3"; do
-		if [[ -n "$candidate" && -x "$candidate" ]]; then
+	if [[ "${AIDEVOPS_VAULT_TEST_MODE:-0}" == "1" && -n "${AIDEVOPS_VAULT_PYTHON:-}" && -x "${AIDEVOPS_VAULT_PYTHON}" ]]; then
+		printf '%s\n' "${AIDEVOPS_VAULT_PYTHON}"
+		return 0
+	fi
+	if command -v python3 >/dev/null 2>&1 && [[ -r "$runtime_check" ]]; then
+		candidate=$(command -v python3)
+		if "$candidate" "$runtime_check" >/dev/null 2>&1; then
 			printf '%s\n' "$candidate"
 			return 0
 		fi
-	done
+	fi
+	local managed="${HOME}/.aidevops/.agent-workspace/python-env/vault/bin/python3"
+	local env_dir="${managed%/bin/python3}"
+	local marker="${env_dir}/.aidevops-managed-runtime"
+	if [[ -x "$managed" && -f "$marker" && ! -L "$marker" && -r "$runtime_check" ]]; then
+		if "$managed" "$runtime_check" --check-ancestors "$HOME" "$env_dir" >/dev/null 2>&1 &&
+			"$managed" "$runtime_check" --check-path "$env_dir" "$marker" >/dev/null 2>&1 &&
+			"$managed" "$runtime_check" >/dev/null 2>&1; then
+			printf '%s\n' "$managed"
+			return 0
+		fi
+	fi
 	command -v python3
+	return $?
 }
 
 if [[ "${1:-}" == "help" || "${1:-}" == "--help" || "${1:-}" == "-h" || $# -eq 0 ]]; then
@@ -123,7 +139,11 @@ MLDSA65_SEED_BYTES = 32
 MLDSA65_PUBLIC_BYTES = 1952
 MLDSA65_SIG_BYTES = 3309
 AAD_PQ = b"aidevops-vault-device-message-v2"
-PQ_SIG_DOMAIN = b"aidevops-vault-message-mldsa65-v1\n"
+PQ_DOMAIN_MESSAGE = b"aidevops-vault-message-mldsa65-v1\n"
+PQ_DOMAIN_ACK = b"aidevops-vault-message-ack-mldsa65-v1\n"
+PQ_DOMAIN_KEM_BINDING = b"aidevops-vault-message-kem-binding-mldsa65-v1\n"
+PQ_DOMAIN_PQ_BINDING = b"aidevops-vault-message-pq-binding-mldsa65-v1\n"
+ERR_DOWNGRADE_REFUSED = "VAULT_MESSAGE_DOWNGRADE_REFUSED"
 FIELD_KEM_ALGORITHM = "kem_algorithm"
 FIELD_KEM_PUBLIC_KEY = "kem_public_key"
 FIELD_KEM_SEED = "kem_private_seed"
@@ -269,12 +289,12 @@ def public_descriptor(key: dict[str, Any]) -> dict[str, Any]:
         descriptor[FIELD_KEM_PUBLIC_KEY] = str(key[FIELD_KEM_PUBLIC_KEY])
         descriptor[FIELD_KEM_BINDING_SIGNATURE] = sign_payload(kem_binding(descriptor), str(key["signing_private_key"]))
         if pq_seed is not None:
-            descriptor[FIELD_KEM_BINDING_PQ_SIGNATURE] = sign_pq_payload(kem_binding(descriptor), pq_seed)
+            descriptor[FIELD_KEM_BINDING_PQ_SIGNATURE] = sign_pq_payload(kem_binding(descriptor), pq_seed, domain=PQ_DOMAIN_KEM_BINDING)
     if pq_seed is not None:
         descriptor[FIELD_PQ_SIG_ALGORITHM] = SIG_ALGORITHM_PQ
         descriptor[FIELD_PQ_SIG_PUBLIC_KEY] = str(key[FIELD_PQ_SIG_PUBLIC_KEY])
         descriptor[FIELD_PQ_BINDING_SIGNATURE] = sign_payload(pq_signing_binding(descriptor), str(key["signing_private_key"]))
-        descriptor[FIELD_PQ_BINDING_PQ_SIGNATURE] = sign_pq_payload(pq_signing_binding(descriptor), pq_seed)
+        descriptor[FIELD_PQ_BINDING_PQ_SIGNATURE] = sign_pq_payload(pq_signing_binding(descriptor), pq_seed, domain=PQ_DOMAIN_PQ_BINDING)
     return descriptor
 
 
@@ -319,6 +339,17 @@ def verify_recipient_identity(recipient: dict[str, Any]) -> None:
     if not isinstance(signature, str):
         raise MessageError(ERR_RECIPIENT_INVALID, "Recipient ML-KEM key is not signed by the device key", 3)
     verify_payload(kem_binding(recipient), signature, str(recipient[FIELD_SIGNING_PUBLIC_KEY]), ERR_RECIPIENT_INVALID)
+    if recipient.get(FIELD_PQ_SIG_PUBLIC_KEY) is not None:
+        kem_pq_sig = recipient.get(FIELD_KEM_BINDING_PQ_SIGNATURE)
+        if not isinstance(kem_pq_sig, str):
+            raise MessageError(ERR_RECIPIENT_INVALID, "Recipient ML-KEM key requires ML-DSA-65 binding signature", 3)
+        verify_pq_payload(
+            kem_binding(recipient),
+            kem_pq_sig,
+            str(recipient[FIELD_PQ_SIG_PUBLIC_KEY]),
+            ERR_RECIPIENT_INVALID,
+            domain=PQ_DOMAIN_KEM_BINDING,
+        )
 
 
 def require_pq_runtime() -> None:
@@ -494,10 +525,10 @@ def sign_payload(payload: dict[str, Any], private_key_b64: str) -> str:
     return b64e(signing_key.sign(canonical(payload)))
 
 
-def sign_pq_payload(payload: dict[str, Any], seed_b64: str) -> str:
+def sign_pq_payload(payload: dict[str, Any], seed_b64: str, domain: bytes = PQ_DOMAIN_MESSAGE) -> str:
     require_pq_runtime()
     pq_key = MLDSA65PrivateKey.from_seed_bytes(b64d(seed_b64))
-    return b64e(pq_key.sign(PQ_SIG_DOMAIN + canonical(payload)))
+    return b64e(pq_key.sign(domain + canonical(payload)))
 
 
 def verify_payload(payload: dict[str, Any], signature: str, public_key_b64: str, code: str = "VAULT_MESSAGE_BAD_SIGNATURE") -> None:
@@ -508,14 +539,20 @@ def verify_payload(payload: dict[str, Any], signature: str, public_key_b64: str,
         raise MessageError(code, "Vault message signature is invalid", 4) from exc
 
 
-def verify_pq_payload(payload: dict[str, Any], signature: str, public_key_b64: str, code: str = "VAULT_MESSAGE_BAD_PQ_SIGNATURE") -> None:
+def verify_pq_payload(
+    payload: dict[str, Any],
+    signature: str,
+    public_key_b64: str,
+    code: str = "VAULT_MESSAGE_BAD_PQ_SIGNATURE",
+    domain: bytes = PQ_DOMAIN_MESSAGE,
+) -> None:
     require_pq_runtime()
     try:
         pub_bytes = b64d(public_key_b64)
         sig_bytes = b64d(signature)
         if len(pub_bytes) != MLDSA65_PUBLIC_BYTES or len(sig_bytes) != MLDSA65_SIG_BYTES:
             raise ValueError("length")
-        MLDSA65PublicKey.from_public_bytes(pub_bytes).verify(sig_bytes, PQ_SIG_DOMAIN + canonical(payload))
+        MLDSA65PublicKey.from_public_bytes(pub_bytes).verify(sig_bytes, domain + canonical(payload))
     except (InvalidSignature, ValueError) as exc:
         raise MessageError(code, "Vault message ML-DSA-65 signature is invalid", 4) from exc
 
@@ -549,8 +586,17 @@ def derive_mailbox_id(encryption_public_b64: str) -> str:
     return hashlib.sha256(b"mailbox:" + b64d(encryption_public_b64)).hexdigest()
 
 
+def _enforce_pinned_pq_upgrade(existing: dict[str, str], fields: dict[str, str]) -> None:
+    if existing.get(FIELD_KEM_PUBLIC_KEY) and fields.get(FIELD_KEM_PUBLIC_KEY) != existing.get(FIELD_KEM_PUBLIC_KEY):
+        raise MessageError(ERR_DOWNGRADE_REFUSED, "Refusing to downgrade or silently replace pinned ML-KEM key", 4)
+    if existing.get(FIELD_PQ_SIG_PUBLIC_KEY) and fields.get(FIELD_PQ_SIG_PUBLIC_KEY) != existing.get(FIELD_PQ_SIG_PUBLIC_KEY):
+        raise MessageError(ERR_DOWNGRADE_REFUSED, "Refusing to downgrade or silently replace pinned ML-DSA-65 key", 4)
+
+
 def validate_descriptor(descriptor: dict[str, Any], error_code: str = "VAULT_MESSAGE_DESCRIPTOR_INVALID") -> dict[str, str]:
     """Check a public descriptor is well formed and its ids derive from its keys."""
+    if descriptor.get(FIELD_SCHEMA_VERSION) != SCHEMA_VERSION:
+        raise MessageError(error_code, "Unsupported device descriptor schema version", 3)
     try:
         names = (FIELD_DEVICE_ID, FIELD_MAILBOX_ID, FIELD_SIGNING_PUBLIC_KEY, FIELD_ENCRYPTION_PUBLIC_KEY)
         fields = {name: descriptor[name] for name in names}
@@ -565,8 +611,8 @@ def validate_descriptor(descriptor: dict[str, Any], error_code: str = "VAULT_MES
     except (KeyError, ValueError) as exc:
         raise MessageError(error_code, "Device descriptor is invalid or ids do not match its keys", 3) from exc
     kem_fields = (FIELD_KEM_PUBLIC_KEY, FIELD_KEM_ALGORITHM, FIELD_KEM_BINDING_SIGNATURE)
-    present_kem = [field for field in kem_fields if descriptor.get(field) is not None]
-    if present_kem:
+    present_kem = [field for field in kem_fields if field in descriptor and descriptor.get(field) is not None]
+    if present_kem or any(field in descriptor for field in kem_fields):
         if len(present_kem) != len(kem_fields) or not all(isinstance(descriptor[field], str) for field in kem_fields):
             raise MessageError(error_code, "Device descriptor ML-KEM fields are incomplete", 3)
         if descriptor[FIELD_KEM_ALGORITHM] != KEM_ALGORITHM:
@@ -581,8 +627,9 @@ def validate_descriptor(descriptor: dict[str, Any], error_code: str = "VAULT_MES
         for field in kem_fields:
             fields[field] = str(descriptor[field])
     pq_sig_fields = (FIELD_PQ_SIG_ALGORITHM, FIELD_PQ_SIG_PUBLIC_KEY, FIELD_PQ_BINDING_SIGNATURE, FIELD_PQ_BINDING_PQ_SIGNATURE)
+    has_any_pq_field = any(field in descriptor for field in (*pq_sig_fields, FIELD_KEM_BINDING_PQ_SIGNATURE))
     present_pq_sig = [field for field in pq_sig_fields if descriptor.get(field) is not None]
-    if present_pq_sig:
+    if has_any_pq_field:
         if len(present_pq_sig) != len(pq_sig_fields) or not all(isinstance(descriptor[field], str) for field in pq_sig_fields):
             raise MessageError(error_code, "Device descriptor ML-DSA-65 fields are incomplete", 3)
         if descriptor[FIELD_PQ_SIG_ALGORITHM] != SIG_ALGORITHM_PQ:
@@ -595,14 +642,14 @@ def validate_descriptor(descriptor: dict[str, Any], error_code: str = "VAULT_MES
             raise MessageError(error_code, "Device ML-DSA-65 public key has an invalid length", 3)
         binding_doc = pq_signing_binding(descriptor)
         verify_payload(binding_doc, str(descriptor[FIELD_PQ_BINDING_SIGNATURE]), fields[FIELD_SIGNING_PUBLIC_KEY], error_code)
-        verify_pq_payload(binding_doc, str(descriptor[FIELD_PQ_BINDING_PQ_SIGNATURE]), str(descriptor[FIELD_PQ_SIG_PUBLIC_KEY]), error_code)
+        verify_pq_payload(binding_doc, str(descriptor[FIELD_PQ_BINDING_PQ_SIGNATURE]), str(descriptor[FIELD_PQ_SIG_PUBLIC_KEY]), error_code, domain=PQ_DOMAIN_PQ_BINDING)
         for field in pq_sig_fields:
             fields[field] = str(descriptor[field])
         if present_kem:
             kem_pq_sig = descriptor.get(FIELD_KEM_BINDING_PQ_SIGNATURE)
             if not isinstance(kem_pq_sig, str):
                 raise MessageError(error_code, "Device descriptor ML-KEM binding requires ML-DSA-65 signature", 3)
-            verify_pq_payload(kem_binding(descriptor), kem_pq_sig, fields[FIELD_PQ_SIG_PUBLIC_KEY], error_code)
+            verify_pq_payload(kem_binding(descriptor), kem_pq_sig, fields[FIELD_PQ_SIG_PUBLIC_KEY], error_code, domain=PQ_DOMAIN_KEM_BINDING)
             fields[FIELD_KEM_BINDING_PQ_SIGNATURE] = kem_pq_sig
     return fields
 
@@ -611,7 +658,10 @@ def load_trusted(vault_dir: Path) -> dict[str, dict[str, str]]:
     path = vault_dir / TRUSTED_FILE
     if not path.exists():
         return {}
-    devices = load_json(path).get("devices", {})
+    raw_doc = load_json(path)
+    if raw_doc.get(FIELD_SCHEMA_VERSION) != SCHEMA_VERSION:
+        raise MessageError("VAULT_MESSAGE_TRUSTED_INVALID", "Unsupported trusted device store schema", 3)
+    devices = raw_doc.get("devices", {})
     if not isinstance(devices, dict):
         raise MessageError("VAULT_MESSAGE_TRUSTED_INVALID", "Trusted device store is invalid", 3)
     return {str(k): dict(v) for k, v in devices.items() if isinstance(v, dict)}
@@ -623,10 +673,7 @@ def cmd_trust(args: argparse.Namespace) -> int:
     devices = load_trusted(vault_dir)
     existing = devices.get(fields[FIELD_DEVICE_ID])
     if existing is not None:
-        if existing.get(FIELD_KEM_PUBLIC_KEY) and fields.get(FIELD_KEM_PUBLIC_KEY) != existing.get(FIELD_KEM_PUBLIC_KEY):
-            raise MessageError("VAULT_MESSAGE_DOWNGRADE_REFUSED", "Refusing to downgrade or silently replace pinned ML-KEM key", 4)
-        if existing.get(FIELD_PQ_SIG_PUBLIC_KEY) and fields.get(FIELD_PQ_SIG_PUBLIC_KEY) != existing.get(FIELD_PQ_SIG_PUBLIC_KEY):
-            raise MessageError("VAULT_MESSAGE_DOWNGRADE_REFUSED", "Refusing to downgrade or silently replace pinned ML-DSA-65 key", 4)
+        _enforce_pinned_pq_upgrade(existing, fields)
     devices[fields[FIELD_DEVICE_ID]] = fields
     private_write_json(vault_dir / TRUSTED_FILE, {FIELD_SCHEMA_VERSION: SCHEMA_VERSION, "devices": devices})
     print(json.dumps({FIELD_DEVICE_ID: fields[FIELD_DEVICE_ID], "trusted": True}, sort_keys=True))
@@ -640,6 +687,7 @@ def authorize_sender(
     revoked: set[str],
     revoked_keys: set[str],
     pq_signature: Any = None,
+    has_pq_sig_field: bool = False,
     require_pq_signatures: bool = False,
 ) -> dict[str, str]:
     """Authorize against pinned descriptors only; never trust message-supplied identity."""
@@ -660,18 +708,20 @@ def authorize_sender(
         or message.get(FIELD_SENDER_DEVICE) != device_id
     ):
         raise MessageError("VAULT_MESSAGE_UNTRUSTED_SENDER", "Vault message sender is not a pinned trusted device", 4)
+    pinned_pq_key = pinned.get(FIELD_PQ_SIG_PUBLIC_KEY)
+    if pinned_pq_key and b64d(pinned_pq_key).hex() in revoked_keys:
+        raise MessageError("VAULT_MESSAGE_REVOKED_DEVICE", "Vault message sender ML-DSA-65 key is revoked", 4)
     sig_alg = message.get(FIELD_SIG_ALGORITHM)
     if sig_alg is not None and sig_alg != SIG_ALGORITHM_PQ:
         raise MessageError(ERR_UNSUPPORTED, "Unsupported Vault message signature algorithm", 3)
     verify_payload(message, signature, pinned[FIELD_SIGNING_PUBLIC_KEY])
-    pinned_pq_key = pinned.get(FIELD_PQ_SIG_PUBLIC_KEY)
-    must_verify_pq = require_pq_signatures or bool(pinned_pq_key) or sig_alg == SIG_ALGORITHM_PQ or pq_signature is not None
+    must_verify_pq = require_pq_signatures or bool(pinned_pq_key) or sig_alg == SIG_ALGORITHM_PQ or has_pq_sig_field
     if must_verify_pq:
         if not pinned_pq_key:
             raise MessageError("VAULT_MESSAGE_PQ_SIGNATURE_REQUIRED", "Pinned sender has no ML-DSA-65 key; re-trust upgraded descriptor", 4)
         if sig_alg != SIG_ALGORITHM_PQ or not isinstance(pq_signature, str):
             raise MessageError("VAULT_MESSAGE_PQ_SIGNATURE_REQUIRED", "Post-quantum ML-DSA-65 signature is required for this sender", 4)
-        verify_pq_payload(message, pq_signature, pinned_pq_key)
+        verify_pq_payload(message, pq_signature, pinned_pq_key, domain=PQ_DOMAIN_MESSAGE)
     return pinned
 
 
@@ -693,7 +743,10 @@ def cmd_send(args: argparse.Namespace) -> int:
     vault_dir = vault_dir_from(args.vault_dir)
     key = load_key(vault_dir)
     recipient = load_json(Path(args.recipient))
-    validate_descriptor(recipient, ERR_RECIPIENT_INVALID)
+    validated_recipient = validate_descriptor(recipient, ERR_RECIPIENT_INVALID)
+    pinned_recipient = load_trusted(vault_dir).get(validated_recipient[FIELD_DEVICE_ID])
+    if pinned_recipient is not None:
+        _enforce_pinned_pq_upgrade(pinned_recipient, validated_recipient)
     body = Path(args.body_file).read_bytes()
     message_id = secrets.token_hex(32)
     sequence = int(key.get(FIELD_LAST_SEQUENCE, 0)) + 1
@@ -831,6 +884,7 @@ def legacy_authenticated(encrypted_dir: Path, entry: Any, pinned: dict[str, Any]
             revoked,
             revoked_keys,
             pq_signature=stored.get(FIELD_PQ_SIGNATURE),
+            has_pq_sig_field=FIELD_PQ_SIGNATURE in stored,
         )
     except Exception:  # any parse/verification failure means unauthenticated
         return False
@@ -873,6 +927,7 @@ def cmd_receive(args: argparse.Namespace) -> int:
                 revoked,
                 revoked_keys,
                 pq_signature=envelope.get(FIELD_PQ_SIGNATURE),
+                has_pq_sig_field=FIELD_PQ_SIGNATURE in envelope,
                 require_pq_signatures=bool(args.require_pq_signatures),
             )
         except MessageError as exc:
@@ -979,7 +1034,7 @@ def cmd_ack(args: argparse.Namespace) -> int:
         ack[FIELD_SIG_ALGORITHM] = SIG_ALGORITHM_PQ
     envelope: dict[str, Any] = {"ack": ack, "signature": sign_payload(ack, str(key["signing_private_key"]))}
     if pq_seed is not None:
-        envelope[FIELD_PQ_SIGNATURE] = sign_pq_payload(ack, pq_seed)
+        envelope[FIELD_PQ_SIGNATURE] = sign_pq_payload(ack, pq_seed, domain=PQ_DOMAIN_ACK)
     ack_dir = vault_dir / LOCAL_ACK_DIR
     ack_file = ack_dir / f"{ack_id}.json"
     public_write_json(ack_file, envelope)

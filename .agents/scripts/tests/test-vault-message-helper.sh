@@ -572,7 +572,7 @@ if ! grep -q "VAULT_MESSAGE_PQ_SIGNATURE_REQUIRED" "$tmp_root/mldsa-strip.err"; 
 fi
 
 # 2. Corrupted ML-DSA-65 signature with valid Ed25519 signature MUST fail closed.
-rm -rf "$mldsa_repo"
+rm -rf "$mldsa_repo" "$recipient_dir/message-encrypted-inbox"
 mkdir -p "$mldsa_repo"
 "$MESSAGE_HELPER" send --vault-dir "$sender_dir" --recipient "$recipient_public" --class human --body-file "$message_body" --repo "$mldsa_repo" >/dev/null
 python3 - "$mldsa_repo" <<'PY'
@@ -596,6 +596,7 @@ if ! grep -q "VAULT_MESSAGE_BAD_PQ_SIGNATURE" "$tmp_root/mldsa-bad.err"; then
 fi
 
 # 3. Unsupported signature_algorithm MUST be rejected.
+rm -rf "$recipient_dir/message-encrypted-inbox"
 python3 - "$mldsa_repo" <<'PY'
 import json
 import sys

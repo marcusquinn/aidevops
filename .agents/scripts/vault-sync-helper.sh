@@ -7,16 +7,32 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 
 resolve_sync_python() {
+	local runtime_check="${SCRIPT_DIR}/vault-runtime-check.py"
 	local candidate=""
-	for candidate in \
-		"${AIDEVOPS_VAULT_PYTHON:-}" \
-		"${HOME}/.aidevops/.agent-workspace/python-env/vault/bin/python3"; do
-		if [[ -n "$candidate" && -x "$candidate" ]]; then
+	if [[ "${AIDEVOPS_VAULT_TEST_MODE:-0}" == "1" && -n "${AIDEVOPS_VAULT_PYTHON:-}" && -x "${AIDEVOPS_VAULT_PYTHON}" ]]; then
+		printf '%s\n' "${AIDEVOPS_VAULT_PYTHON}"
+		return 0
+	fi
+	if command -v python3 >/dev/null 2>&1 && [[ -r "$runtime_check" ]]; then
+		candidate=$(command -v python3)
+		if "$candidate" "$runtime_check" >/dev/null 2>&1; then
 			printf '%s\n' "$candidate"
 			return 0
 		fi
-	done
+	fi
+	local managed="${HOME}/.aidevops/.agent-workspace/python-env/vault/bin/python3"
+	local env_dir="${managed%/bin/python3}"
+	local marker="${env_dir}/.aidevops-managed-runtime"
+	if [[ -x "$managed" && -f "$marker" && ! -L "$marker" && -r "$runtime_check" ]]; then
+		if "$managed" "$runtime_check" --check-ancestors "$HOME" "$env_dir" >/dev/null 2>&1 &&
+			"$managed" "$runtime_check" --check-path "$env_dir" "$marker" >/dev/null 2>&1 &&
+			"$managed" "$runtime_check" >/dev/null 2>&1; then
+			printf '%s\n' "$managed"
+			return 0
+		fi
+	fi
 	command -v python3
+	return $?
 }
 
 if [[ "${1:-}" == "help" || "${1:-}" == "--help" || "${1:-}" == "-h" || $# -eq 0 ]]; then
@@ -55,6 +71,7 @@ import argparse
 import base64
 import binascii
 import hashlib
+import hmac
 import json
 import os
 import secrets
@@ -106,8 +123,14 @@ FIELD_RECORDS = "records"
 FIELD_SCHEMA_VERSION = "schema_version"
 FIELD_SEQUENCE = "sequence"
 FIELD_SIG_ALGORITHM = "signature_algorithm"
+FIELD_MANIFEST_MAC = "manifest_mac"
+FIELD_PQ_SIGNED = "pq_signed"
+FIELD_SIGNING_PRIVATE_KEY = "signing_private_key"
 FIELD_TRANSPORT_KEY = "transport_key"
 ERR_KEY_CORRUPTED = "VAULT_SYNC_KEY_CORRUPTED"
+ERR_TRUSTED_INVALID = "VAULT_SYNC_TRUSTED_INVALID"
+ERR_MANIFEST_CORRUPTED = "VAULT_SYNC_MANIFEST_CORRUPTED"
+MANIFEST_MAC_DOMAIN = b"aidevops-vault-sync-manifest-v1\n"
 
 
 class SyncError(Exception):
@@ -227,7 +250,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         FIELD_SCHEMA_VERSION: SCHEMA_VERSION,
         "created_at": int(time.time()),
         FIELD_DEVICE_ID: device_id,
-        "signing_private_key": b64e(signing_key.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())),
+        FIELD_SIGNING_PRIVATE_KEY: b64e(signing_key.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())),
         "signing_public_key": b64e(public_key),
         FIELD_TRANSPORT_KEY: b64e(secrets.token_bytes(32)),
         FIELD_LAST_SEQUENCE: 0,
@@ -284,25 +307,37 @@ def verify_pq_signature(record: dict[str, Any], signature: str, pq_public_key_b6
         raise SyncError("VAULT_SYNC_BAD_PQ_SIGNATURE", "Vault sync record ML-DSA-65 signature is invalid", 4) from exc
 
 
-def load_trusted_devices(path_value: str | None) -> dict[str, dict[str, str]]:
+def load_trusted_devices(path_value: str | None) -> dict[str, dict[str, str]] | None:
     if not path_value:
-        return {}
+        return None
     data = load_json(Path(path_value))
     raw = data.get("trusted_devices", data)
     if not isinstance(raw, dict):
-        raise SyncError("VAULT_SYNC_TRUSTED_INVALID", "Trusted sync device map has invalid shape", 3)
-    return {str(k): dict(v) for k, v in raw.items() if isinstance(v, dict)}
+        raise SyncError(ERR_TRUSTED_INVALID, "Trusted sync device map has invalid shape", 3)
+    devices: dict[str, dict[str, str]] = {}
+    for device_id, entry in raw.items():
+        if not isinstance(entry, dict):
+            raise SyncError(ERR_TRUSTED_INVALID, "Trusted sync device entry must be an object", 3)
+        pq_pub = entry.get("pq_public_key")
+        if pq_pub is not None and (not isinstance(pq_pub, str) or not pq_pub):
+            raise SyncError(ERR_TRUSTED_INVALID, "Trusted sync device pq_public_key must be a non-empty string", 3)
+        devices[str(device_id)] = {str(k): str(v) for k, v in entry.items() if v is not None}
+    return devices
 
 
 def verify_record(
     record: dict[str, Any],
     signature: str,
     pq_signature: Any = None,
+    has_pq_sig_field: bool = False,
     pinned_pq_key: str | None = None,
     require_pq: bool = False,
 ) -> str | None:
+    if record.get(FIELD_SCHEMA_VERSION) != SCHEMA_VERSION:
+        raise SyncError("VAULT_SYNC_RECORD_INVALID", "Unsupported sync record schema version", 3)
     try:
         author_public_key = b64d(str(record["author_public_key"]))
+        public_key = Ed25519PublicKey.from_public_bytes(author_public_key)
     except (KeyError, binascii.Error, ValueError) as exc:
         raise SyncError("VAULT_SYNC_BAD_SIGNATURE", "Vault sync record author public key is invalid", 4) from exc
     author_device = str(record.get(FIELD_AUTHOR_DEVICE, ""))
@@ -311,17 +346,24 @@ def verify_record(
     sig_alg = record.get(FIELD_SIG_ALGORITHM)
     if sig_alg is not None and sig_alg != SIG_ALGORITHM_PQ:
         raise SyncError("VAULT_SYNC_UNSUPPORTED_ALGORITHM", "Unsupported sync record signature algorithm", 3)
-    public_key = Ed25519PublicKey.from_public_bytes(author_public_key)
     try:
         public_key.verify(b64d(signature), canonical(record))
     except (InvalidSignature, binascii.Error, ValueError) as exc:
         raise SyncError("VAULT_SYNC_BAD_SIGNATURE", "Vault sync record signature is invalid", 4) from exc
-    must_verify_pq = require_pq or pinned_pq_key is not None or sig_alg == SIG_ALGORITHM_PQ or pq_signature is not None
+    must_verify_pq = (
+        require_pq
+        or pinned_pq_key is not None
+        or sig_alg == SIG_ALGORITHM_PQ
+        or has_pq_sig_field
+        or FIELD_AUTHOR_PQ_PUBLIC_KEY in record
+    )
     if not must_verify_pq:
         return None
     author_pq_pub = record.get(FIELD_AUTHOR_PQ_PUBLIC_KEY)
     if sig_alg != SIG_ALGORITHM_PQ or not isinstance(pq_signature, str) or not isinstance(author_pq_pub, str):
         raise SyncError("VAULT_SYNC_PQ_SIGNATURE_REQUIRED", "Post-quantum ML-DSA-65 signature is required for this sync record", 4)
+    if require_pq and pinned_pq_key is None:
+        raise SyncError("VAULT_SYNC_TRUSTED_PQ_KEY_REQUIRED", "Pinned ML-DSA-65 sync device key is required under PQ signature policy", 4)
     if pinned_pq_key is not None and author_pq_pub != pinned_pq_key:
         raise SyncError("VAULT_SYNC_UNTRUSTED_PQ_KEY", "Vault sync record PQ key does not match pinned device key", 4)
     verify_pq_signature(record, pq_signature, author_pq_pub)
@@ -357,7 +399,7 @@ def cmd_export(args: argparse.Namespace) -> int:
     if pq_seed is not None:
         record[FIELD_SIG_ALGORITHM] = SIG_ALGORITHM_PQ
         record[FIELD_AUTHOR_PQ_PUBLIC_KEY] = str(key[FIELD_PQ_SIGNING_PUBLIC_KEY])
-    envelope: dict[str, Any] = {"record": record, "signature": sign_record(record, str(key["signing_private_key"]))}
+    envelope: dict[str, Any] = {"record": record, "signature": sign_record(record, str(key[FIELD_SIGNING_PRIVATE_KEY]))}
     if pq_seed is not None:
         envelope[FIELD_PQ_SIGNATURE] = sign_record_pq(record, pq_seed)
     output = Path(args.output)
@@ -371,7 +413,12 @@ def cmd_export(args: argparse.Namespace) -> int:
     return 0
 
 
-def load_manifest(vault_dir: Path) -> dict[str, Any]:
+def _manifest_mac(body: dict[str, Any], local_key: dict[str, Any]) -> str:
+    mac_key = hashlib.sha256(MANIFEST_MAC_DOMAIN + b64d(str(local_key[FIELD_SIGNING_PRIVATE_KEY]))).digest()
+    return hmac.new(mac_key, canonical(body), hashlib.sha256).hexdigest()
+
+
+def load_manifest(vault_dir: Path, local_key: dict[str, Any]) -> dict[str, Any]:
     path = vault_dir / MANIFEST_FILE
     if not path.exists():
         return {
@@ -380,7 +427,26 @@ def load_manifest(vault_dir: Path) -> dict[str, Any]:
             FIELD_DEVICE_SEQUENCES: {},
             FIELD_DEVICE_PQ_KEYS: {},
         }
-    return load_json(path)
+    manifest = load_json(path)
+    if manifest.get(FIELD_SCHEMA_VERSION) != SCHEMA_VERSION:
+        raise SyncError(ERR_MANIFEST_CORRUPTED, "Unsupported sync manifest schema version", 3)
+    imported = manifest.get(FIELD_IMPORTED_RECORDS)
+    sequences = manifest.get(FIELD_DEVICE_SEQUENCES)
+    pq_keys = manifest.get(FIELD_DEVICE_PQ_KEYS, {})
+    if not isinstance(imported, dict) or not isinstance(sequences, dict) or not isinstance(pq_keys, dict):
+        raise SyncError(ERR_MANIFEST_CORRUPTED, "Sync manifest structure is invalid", 3)
+    if FIELD_MANIFEST_MAC in manifest:
+        stored_mac = manifest.get(FIELD_MANIFEST_MAC)
+        body = {k: manifest[k] for k in manifest if k != FIELD_MANIFEST_MAC}
+        if not isinstance(stored_mac, str) or not hmac.compare_digest(stored_mac, _manifest_mac(body, local_key)):
+            raise SyncError(ERR_MANIFEST_CORRUPTED, "Sync manifest integrity check failed", 4)
+    for item in imported.values():
+        if isinstance(item, dict) and item.get(FIELD_PQ_SIGNED) is True:
+            item_author = str(item.get(FIELD_AUTHOR_DEVICE, ""))
+            pinned = pq_keys.get(item_author)
+            if not isinstance(pinned, str) or not pinned:
+                raise SyncError("VAULT_SYNC_PQ_DOWNGRADE", "Sync manifest lost pinned ML-DSA-65 key for PQ-signed peer", 4)
+    return manifest
 
 
 def load_revoked(path_value: str | None) -> set[str]:
@@ -397,11 +463,11 @@ def _resolve_pinned_pq_key(
     author: str,
     local_key: dict[str, Any],
     manifest_pq_keys: dict[str, str],
-    trusted_devices: dict[str, dict[str, str]],
+    trusted_devices: dict[str, dict[str, str]] | None,
 ) -> str | None:
-    if author in trusted_devices:
+    if trusted_devices is not None and author in trusted_devices:
         trusted_pq = trusted_devices[author].get("pq_public_key")
-        if trusted_pq:
+        if trusted_pq is not None:
             return str(trusted_pq)
     if author == str(local_key.get(FIELD_DEVICE_ID, "")) and local_key.get(FIELD_PQ_SIGNING_PUBLIC_KEY):
         return str(local_key[FIELD_PQ_SIGNING_PUBLIC_KEY])
@@ -418,15 +484,18 @@ def cmd_import(args: argparse.Namespace) -> int:
     if not isinstance(record, dict):
         raise SyncError("VAULT_SYNC_RECORD_INVALID", "Vault sync record is invalid", 3)
     author = str(record.get(FIELD_AUTHOR_DEVICE, ""))
-    manifest = load_manifest(vault_dir)
+    manifest = load_manifest(vault_dir, key)
     device_pq_keys = {str(k): str(v) for k, v in dict(manifest.get(FIELD_DEVICE_PQ_KEYS, {})).items()}
     trusted_devices = load_trusted_devices(args.trusted_devices)
+    if trusted_devices is not None and author not in trusted_devices:
+        raise SyncError("VAULT_SYNC_UNTRUSTED_DEVICE", "Vault sync record author is not in trusted devices list", 4)
     pinned_pq_key = _resolve_pinned_pq_key(author, key, device_pq_keys, trusted_devices)
     signature = str(envelope.get("signature", ""))
     verified_pq_pub = verify_record(
         record,
         signature,
         envelope.get(FIELD_PQ_SIGNATURE),
+        has_pq_sig_field=FIELD_PQ_SIGNATURE in envelope,
         pinned_pq_key=pinned_pq_key,
         require_pq=bool(args.require_pq_signatures),
     )
@@ -463,19 +532,18 @@ def cmd_import(args: argparse.Namespace) -> int:
     records = dict(inbox.get(FIELD_RECORDS, {}))
     records[record_id] = {FIELD_COLLECTION: record.get(FIELD_COLLECTION), FIELD_NAMESPACE_HASH: record.get(FIELD_NAMESPACE_HASH), FIELD_ENTRY: payload.get(FIELD_ENTRY)}
     private_write_json(vault_dir / INBOX_FILE, {FIELD_SCHEMA_VERSION: SCHEMA_VERSION, FIELD_RECORDS: records})
-    imported[record_id] = {FIELD_AUTHOR_DEVICE: author, FIELD_SEQUENCE: sequence, FIELD_CONTENT_HASH: record.get(FIELD_CONTENT_HASH), "imported_at": now, "pq_signed": verified_pq_pub is not None}
+    imported[record_id] = {FIELD_AUTHOR_DEVICE: author, FIELD_SEQUENCE: sequence, FIELD_CONTENT_HASH: record.get(FIELD_CONTENT_HASH), "imported_at": now, FIELD_PQ_SIGNED: verified_pq_pub is not None}
     device_sequences[author] = sequence
     if verified_pq_pub is not None:
         device_pq_keys[author] = verified_pq_pub
-    private_write_json(
-        vault_dir / MANIFEST_FILE,
-        {
-            FIELD_SCHEMA_VERSION: SCHEMA_VERSION,
-            FIELD_IMPORTED_RECORDS: imported,
-            FIELD_DEVICE_SEQUENCES: device_sequences,
-            FIELD_DEVICE_PQ_KEYS: device_pq_keys,
-        },
-    )
+    manifest_body = {
+        FIELD_SCHEMA_VERSION: SCHEMA_VERSION,
+        FIELD_IMPORTED_RECORDS: imported,
+        FIELD_DEVICE_SEQUENCES: device_sequences,
+        FIELD_DEVICE_PQ_KEYS: device_pq_keys,
+    }
+    manifest_body[FIELD_MANIFEST_MAC] = _manifest_mac(manifest_body, key)
+    private_write_json(vault_dir / MANIFEST_FILE, manifest_body)
     print(record_id)
     return 0
 
