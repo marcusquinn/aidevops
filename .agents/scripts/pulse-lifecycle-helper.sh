@@ -321,13 +321,56 @@ _pulse_launchd_supervisor_present() {
 	return 0
 }
 
-# Print the launchd target that owns the pulse label: the system domain when a
-# headless daemon twin is registered, else the GUI domain.
+_pulse_launchd_daemon_unregistered() {
+	local pulse_label="$1"
+	local os_name="${AIDEVOPS_PULSE_OS_NAME:-}"
+	local pulse_plist="${HOME}/Library/LaunchAgents/${pulse_label}.plist"
+	[[ -n "$os_name" ]] || os_name=$(uname -s 2>/dev/null || printf 'unknown')
+	[[ "$os_name" == "Darwin" ]] || return 1
+	declare -F launchd_daemon_twin_installed >/dev/null 2>&1 || return 1
+	declare -F launchd_daemon_registered >/dev/null 2>&1 || return 1
+	[[ ! -f "$pulse_plist" ]] || return 1
+	! launchd_label_registered "$pulse_label" || return 1
+	launchd_daemon_twin_installed "$pulse_label" && ! launchd_daemon_registered "$pulse_label"
+	return $?
+}
+
+# Return 0 only when immediate sudo kickstart of a registered system daemon
+# twin is both explicitly permitted and runnable without prompting (cached or
+# passwordless sudo). Otherwise callers defer activation to the registered
+# scheduler instead of failing setup or falling back unmanaged.
+_pulse_launchd_daemon_can_kickstart() {
+	declare -F launchd_daemon_sudo_permitted >/dev/null 2>&1 || return 1
+	launchd_daemon_sudo_permitted || return 1
+	sudo -n true >/dev/null 2>&1
+	return $?
+}
+
+_pulse_reconcile_defers_to_system_daemon() {
+	local pulse_label="$1"
+	local os_name="${AIDEVOPS_PULSE_OS_NAME:-}"
+	local launchd_target=""
+	[[ -n "$os_name" ]] || os_name=$(uname -s 2>/dev/null || printf 'unknown')
+	[[ "$os_name" == "Darwin" ]] || return 1
+	declare -F launchd_daemon_registered >/dev/null 2>&1 || return 1
+	launchd_target=$(_pulse_launchd_target "$pulse_label")
+	[[ "$launchd_target" == system/* ]] || return 1
+	launchd_daemon_registered "$pulse_label" || return 1
+	if _pulse_launchd_daemon_can_kickstart; then
+		return 1
+	fi
+	return 0
+}
+
+# Print the launchd target that owns the pulse label: the account-scoped system
+# domain when a headless daemon twin is registered or installed, else GUI domain.
 _pulse_launchd_target() {
 	local pulse_label="$1"
-	if declare -F launchd_daemon_registered >/dev/null 2>&1 && ! launchd_label_registered "$pulse_label" && launchd_daemon_registered "$pulse_label"; then
-		launchd_daemon_target "$pulse_label"
-		return 0
+	if declare -F launchd_daemon_registered >/dev/null 2>&1 && ! launchd_label_registered "$pulse_label"; then
+		if launchd_daemon_registered "$pulse_label" || launchd_daemon_twin_installed "$pulse_label"; then
+			launchd_daemon_target "$pulse_label"
+			return 0
+		fi
 	fi
 	printf '%s/%s\n' "$(launchd_domain)" "$pulse_label"
 	return 0
@@ -392,8 +435,16 @@ _pulse_start_managed() {
 		_pl_err "systemd accepted the Pulse start but no new activated-bundle process appeared"
 		return 1
 	fi
+	if _pulse_launchd_daemon_unregistered "$pulse_label"; then
+		_pl_err "System LaunchDaemon plist $(launchd_daemon_plist_path "$pulse_label") exists but $(launchd_daemon_target "$pulse_label") is not registered; re-run with AIDEVOPS_LAUNCHD_HEADLESS_DAEMONS=1 aidevops update to re-bootstrap it (refusing unmanaged fallback)"
+		return 1
+	fi
 	launchd_target=$(_pulse_launchd_target "$pulse_label")
 	if _pulse_launchd_supervisor_present; then
+		if [[ "$launchd_target" == system/* ]] && ! _pulse_launchd_daemon_can_kickstart; then
+			_pl_info "System LaunchDaemon ${launchd_target} is registered, but sudo kickstart is not authorized/cached; deferring Pulse activation to the next scheduler tick (refusing unmanaged fallback)"
+			return 0
+		fi
 		_pl_info "Requesting Pulse restart from launchd supervisor ${pulse_label}"
 		# KeepAlive may already have replaced the process stopped by reconciliation.
 		# Snapshot again immediately before kickstart so only a process created by
@@ -401,7 +452,7 @@ _pulse_start_managed() {
 		baseline_pids=$(_pulse_pids)
 		local kickstart_rc=0
 		if [[ "$launchd_target" == system/* ]]; then
-			# System-domain daemon twin: kickstart needs root (sudo -n, never prompts here).
+			# System-domain daemon twin: kickstart needs root (explicitly permitted and cached above).
 			sudo -n launchctl kickstart -k "$launchd_target" >/dev/null 2>&1 || kickstart_rc=$?
 		else
 			launchctl kickstart -k "$launchd_target" >/dev/null 2>&1 || kickstart_rc=$?
@@ -1280,6 +1331,7 @@ _restart_if_running() {
 # activation won the lock immediately before this process.
 _reconcile_managed() {
 	local runtime_module="${_PULSE_AGENTS_DIR}/scripts/setup/modules/agent-runtime.sh"
+	local pulse_label="${AIDEVOPS_PULSE_LAUNCHD_LABEL:-com.aidevops.aidevops-supervisor-pulse}"
 	local reconcile_rc=0
 	local bundle_id=""
 	local supervisor_disabled=false
@@ -1315,6 +1367,13 @@ _reconcile_managed() {
 		[[ "$reconcile_rc" -eq 0 ]] && _pl_info "Pulse remains stopped because its supervisor is disabled"
 	elif _pulse_reconcile_defers_to_cycle_boundary; then
 		# The owning scheduler starts the activated bundle after the cycle exits.
+		_stop_reconciliation_processes standalone-merge || reconcile_rc=$?
+	elif _pulse_launchd_daemon_unregistered "$pulse_label"; then
+		_pl_err "System LaunchDaemon plist $(launchd_daemon_plist_path "$pulse_label") exists but $(launchd_daemon_target "$pulse_label") is not registered; re-run with AIDEVOPS_LAUNCHD_HEADLESS_DAEMONS=1 aidevops update to re-bootstrap it (refusing unmanaged fallback)"
+		reconcile_rc=1
+	elif _pulse_reconcile_defers_to_system_daemon "$pulse_label"; then
+		bundle_id=$(_pulse_runtime_bundle_id)
+		_pl_info "Deferring Pulse activation to registered system LaunchDaemon $(_pulse_launchd_target "$pulse_label"): sudo kickstart requires explicit opt-in and cached credentials; next scheduler tick starts bundle ${bundle_id}"
 		_stop_reconciliation_processes standalone-merge || reconcile_rc=$?
 	else
 		_stop_reconciliation_processes || reconcile_rc=$?

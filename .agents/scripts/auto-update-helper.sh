@@ -870,7 +870,7 @@ _cmd_status_launchd() {
 		# GH#41252: headless Mac running the job as a system LaunchDaemon twin.
 		echo -e "  Scheduler: launchd (macOS system LaunchDaemon)"
 		echo -e "  Status:    ${GREEN}$(launchd_daemon_status_text "$LAUNCHD_LABEL")${NC}"
-		printf '  Label:     %s\n' "$LAUNCHD_LABEL"
+		printf '  Label:     %s\n' "$(launchd_daemon_label "$LAUNCHD_LABEL")"
 		echo "  Plist:     $(launchd_daemon_plist_path "$LAUNCHD_LABEL")"
 		if grep -q -- "$CRON_MARKER" <<<"$(crontab -l 2>/dev/null)"; then
 			echo -e "  ${YELLOW}Note: legacy cron entry found — it would run the job twice; run 'aidevops auto-update enable' to remove it${NC}"

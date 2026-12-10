@@ -1143,7 +1143,8 @@ _check_pulse_health() {
 			launchd_domain_target=$(launchd_domain)
 			if launchd_daemon_registered "$plist_label"; then
 				# GH#41252: headless Mac running the pulse as a system LaunchDaemon twin
-				hint=" Scheduler $(launchd_daemon_status_text "$plist_label"); inspect: launchctl print system/${plist_label}"
+				# shell-portability: ignore next — diagnostic text, not command execution
+				hint=" Scheduler $(launchd_daemon_status_text "$plist_label"); inspect: launchctl print $(launchd_daemon_target "$plist_label")"
 			elif ! launchd_domain_available; then
 				hint=" Scheduler NOT RUNNING ($(launchd_domain_unavailable_reason)); log in to this account once, then run: aidevops update (or opt in to a system LaunchDaemon: AIDEVOPS_LAUNCHD_HEADLESS_DAEMONS=1 aidevops update)"
 			else

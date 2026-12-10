@@ -99,6 +99,21 @@ _launchd_has_agent() {
 	return $?
 }
 
+# Check specifically for a GUI LaunchAgent copy (plist, GUI domain registration,
+# or exact launchctl list entry), excluding system LaunchDaemon twins (GH#41252).
+# Used by uninstallers so a retained daemon twin is never reported as a removed
+# GUI LaunchAgent.
+_launchd_has_gui_agent() {
+	local label="$1"
+	local plist_path="${2:-$HOME/Library/LaunchAgents/${label}.plist}"
+	local output=""
+	[[ -f "$plist_path" ]] && return 0
+	launchd_label_registered "$label" && return 0
+	output=$(launchctl list 2>/dev/null) || true
+	awk -v lbl="$label" '$NF == lbl { found=1; exit } END { exit !found }' <<<"$output"
+	return $?
+}
+
 # GH#41252: remove the system LaunchDaemon twin of <label> (uninstall/disable).
 # Warns with the manual command when sudo is not permitted; never fatal.
 _launchd_remove_daemon_twin() {

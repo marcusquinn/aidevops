@@ -39,13 +39,17 @@ setup_fixture() {
 	# GH#41252: daemon-twin fixtures. The daemon dir override is set per test
 	# so existing GUI-domain tests keep their exact behaviour.
 	TEST_DAEMON_LOADED=false
+	TEST_DAEMON_LOADED_TARGETS=""
 	TEST_DAEMON_BOOTSTRAP_FAIL=false
+	TEST_DAEMON_BOOTOUT_FAIL=false
+	TEST_SUDO_CACHED=true
 	TEST_DAEMON_DIR="$HOME/LaunchDaemons"
 	mkdir -p "$TEST_DAEMON_DIR"
 	: >"$HOME/sudo.log"
 	: >"$HOME/daemon-events"
 	unset AIDEVOPS_LAUNCHD_HEADLESS_DAEMONS
 	export AIDEVOPS_LAUNCHD_DAEMON_USER=tester
+	TEST_DAEMON_LABEL="${TEST_LABEL}.tester"
 	TEST_PLIST="$HOME/Library/LaunchAgents/$TEST_LABEL.plist"
 	printf 'fixture plist\n' >"$TEST_PLIST"
 	print_info() {
@@ -90,6 +94,7 @@ sudo() {
 	printf 'sudo %s\n' "$*" >>"$HOME/sudo.log"
 	[[ "${1:-}" != -n ]] || shift
 	case "${1:-}" in
+	true) [[ "$TEST_SUDO_CACHED" == true ]] ;;
 	install) cp "${@: -2:1}" "${@: -1}" ;;
 	launchctl)
 		shift
@@ -101,16 +106,42 @@ sudo() {
 }
 
 launchctl() {
-	# GH#41252: system-domain (LaunchDaemon twin) calls keep separate state.
-	if [[ "${2:-}" == system || "${2:-}" == system/* ]]; then
+	# GH#41252: system-domain (LaunchDaemon twin) calls keep separate per-target state.
+	if [[ "${2:-}" == system || "${2:-}" == system/* || "${3:-}" == system/* ]]; then
 		printf 'launchctl %s\n' "$*" >>"$HOME/daemon-events"
+		local target="${2:-}"
+		if [[ "$1" == kickstart && "${2:-}" == -k ]]; then
+			target="${3:-}"
+		fi
 		case "$1" in
-		print) [[ "$TEST_DAEMON_LOADED" == true ]] || return 1 ;;
+		print)
+			if [[ -n "$TEST_DAEMON_LOADED_TARGETS" ]]; then
+				[[ " ${TEST_DAEMON_LOADED_TARGETS} " == *" ${target} "* ]] || return 1
+			else
+				[[ "$TEST_DAEMON_LOADED" == true ]] || return 1
+			fi
+			;;
 		bootstrap)
 			[[ "$TEST_DAEMON_BOOTSTRAP_FAIL" == false ]] || return 1
+			local plist_file="${3:-}"
+			local boot_label=""
+			boot_label=$(basename "$plist_file" .plist)
 			TEST_DAEMON_LOADED=true
+			if [[ " ${TEST_DAEMON_LOADED_TARGETS} " != *" system/${boot_label} "* ]]; then
+				TEST_DAEMON_LOADED_TARGETS="${TEST_DAEMON_LOADED_TARGETS} system/${boot_label}"
+			fi
 			;;
-		bootout) TEST_DAEMON_LOADED=false ;;
+		bootout)
+			[[ "$TEST_DAEMON_BOOTOUT_FAIL" == false ]] || return 1
+			TEST_DAEMON_LOADED_TARGETS=" ${TEST_DAEMON_LOADED_TARGETS} "
+			TEST_DAEMON_LOADED_TARGETS="${TEST_DAEMON_LOADED_TARGETS// ${target} / }"
+			TEST_DAEMON_LOADED_TARGETS="${TEST_DAEMON_LOADED_TARGETS# }"
+			TEST_DAEMON_LOADED_TARGETS="${TEST_DAEMON_LOADED_TARGETS% }"
+			[[ -n "$TEST_DAEMON_LOADED_TARGETS" ]] || TEST_DAEMON_LOADED=false
+			;;
+		kickstart)
+			[[ "$TEST_DAEMON_LOADED" == true ]] || return 1
+			;;
 		esac
 		return 0
 	fi
@@ -348,13 +379,13 @@ _twin_sudo_calls() {
 test_daemon_twin_installs_after_optin() {
 	_twin_enable_headless
 	export AIDEVOPS_LAUNCHD_HEADLESS_DAEMONS=1
-	local content daemon_plist="$TEST_DAEMON_DIR/$TEST_LABEL.plist"
+	local content daemon_plist="$TEST_DAEMON_DIR/$TEST_DAEMON_LABEL.plist"
 	content=$(_twin_plist_fixture)
 	_launchd_install_if_changed "$TEST_LABEL" "$TEST_PLIST" "$content" >"$HOME/out" 2>&1 || return 1
 	[[ -f "$daemon_plist" ]] || return 1
 	grep -q "<key>UserName</key>" "$daemon_plist" || return 1
 	grep -q "<string>tester</string>" "$daemon_plist" || return 1
-	grep -q "<string>${TEST_LABEL}</string>" "$daemon_plist" || return 1
+	grep -q "<string>${TEST_DAEMON_LABEL}</string>" "$daemon_plist" || return 1
 	[[ "$TEST_DAEMON_LOADED" == true ]] || return 1
 	grep -q "^launchctl bootstrap system $daemon_plist\$" "$HOME/daemon-events" || return 1
 	grep -q "install -o root -g wheel -m 644" "$HOME/sudo.log" || return 1
@@ -398,7 +429,7 @@ test_daemon_twin_requires_optin() {
 	# NON_INTERACTIVE=true and no flag: no prompt, no sudo, loud failure.
 	if _launchd_install_if_changed "$TEST_LABEL" "$TEST_PLIST" "$content" >"$HOME/out" 2>&1; then return 1; fi
 	[[ ! -s "$HOME/sudo.log" ]] || return 1
-	[[ ! -e "$TEST_DAEMON_DIR/$TEST_LABEL.plist" ]] || return 1
+	[[ ! -e "$TEST_DAEMON_DIR/$TEST_DAEMON_LABEL.plist" ]] || return 1
 	grep -q 'has no GUI (Aqua) login session' "$HOME/out" || return 1
 	grep -q 'AIDEVOPS_LAUNCHD_HEADLESS_DAEMONS=1' "$HOME/out" || return 1
 	# An explicit refusal behaves the same.
@@ -416,7 +447,7 @@ test_desktop_account_never_sudos() {
 	export AIDEVOPS_LAUNCHD_HEADLESS_DAEMONS=1
 	_launchd_install_if_changed "$TEST_LABEL" "$TEST_PLIST" "$content" >"$HOME/out" 2>&1 || return 1
 	[[ ! -s "$HOME/sudo.log" ]] || return 1
-	[[ ! -e "$TEST_DAEMON_DIR/$TEST_LABEL.plist" ]] || return 1
+	[[ ! -e "$TEST_DAEMON_DIR/$TEST_DAEMON_LABEL.plist" ]] || return 1
 	[[ "$TEST_LOADED" == true && -f "$TEST_PLIST" ]]
 }
 
@@ -433,17 +464,17 @@ test_daemon_twin_refuses_root_user() {
 
 test_daemon_twin_remove_on_disable() {
 	test_daemon_twin_installs_after_optin || return 1
-	local daemon_plist="$TEST_DAEMON_DIR/$TEST_LABEL.plist"
+	local daemon_plist="$TEST_DAEMON_DIR/$TEST_DAEMON_LABEL.plist"
 	# Without sudo permission the twin stays and the manual command is shown.
 	unset AIDEVOPS_LAUNCHD_HEADLESS_DAEMONS
 	if _launchd_remove_daemon_twin "$TEST_LABEL" >"$HOME/out" 2>&1; then return 1; fi
 	[[ -f "$daemon_plist" ]] || return 1
-	grep -q "sudo launchctl bootout system/${TEST_LABEL}" "$HOME/out" || return 1
+	grep -q "sudo launchctl bootout system/${TEST_DAEMON_LABEL}" "$HOME/out" || return 1
 	# With permission both the registration and the plist are removed.
 	export AIDEVOPS_LAUNCHD_HEADLESS_DAEMONS=1
 	_launchd_remove_daemon_twin "$TEST_LABEL" >"$HOME/out" 2>&1 || return 1
 	[[ ! -e "$daemon_plist" && "$TEST_DAEMON_LOADED" == false ]] || return 1
-	grep -q "^launchctl bootout system/${TEST_LABEL}\$" "$HOME/daemon-events"
+	grep -q "^launchctl bootout system/${TEST_DAEMON_LABEL}\$" "$HOME/daemon-events"
 }
 
 test_daemon_twin_pulse_install() {
@@ -455,8 +486,116 @@ test_daemon_twin_pulse_install() {
 	}
 	setup_supervisor_pulse Darwin >"$HOME/out" 2>&1 || return 1
 	[[ "$PULSE_ENABLED" == true && "$TEST_DAEMON_LOADED" == true ]] || return 1
-	[[ -f "$TEST_DAEMON_DIR/$TEST_LABEL.plist" ]] || return 1
+	[[ -f "$TEST_DAEMON_DIR/$TEST_DAEMON_LABEL.plist" ]] || return 1
 	! grep -Eq '^(enable|load|bootstrap)$' "$TEST_EVENTS"
+}
+
+test_daemon_twin_account_isolation() {
+	_twin_enable_headless
+	export AIDEVOPS_LAUNCHD_HEADLESS_DAEMONS=1
+	export AIDEVOPS_LAUNCHD_DAEMON_USER=alice
+	local content alice_plist="$TEST_DAEMON_DIR/${TEST_LABEL}.alice.plist"
+	content=$(_twin_plist_fixture)
+	_launchd_install_if_changed "$TEST_LABEL" "$TEST_PLIST" "$content" >"$HOME/out" 2>&1 || return 1
+	[[ -f "$alice_plist" ]] || return 1
+	# Switch to a desktop account bob: alice's daemon must not affect bob's
+	# detection, target selection, or GUI LaunchAgent setup.
+	export AIDEVOPS_LAUNCHD_DAEMON_USER=bob
+	export AIDEVOPS_LAUNCHD_DOMAIN_AVAILABLE=1
+	unset AIDEVOPS_LAUNCHD_HEADLESS_DAEMONS
+	if launchd_daemon_twin_installed "$TEST_LABEL"; then return 1; fi
+	if launchd_daemon_registered "$TEST_LABEL"; then return 1; fi
+	if launchd_daemon_mode "$TEST_LABEL"; then return 1; fi
+	[[ "$(_pulse_launchd_target "$TEST_LABEL")" == "$(launchd_domain)/${TEST_LABEL}" ]] || return 1
+	local calls
+	calls=$(_twin_sudo_calls)
+	_launchd_install_if_changed "$TEST_LABEL" "$TEST_PLIST" "$content" >"$HOME/out" 2>&1 || return 1
+	[[ "$(_twin_sudo_calls)" == "$calls" && -f "$alice_plist" && "$TEST_LOADED" == true ]] || return 1
+	# Defence in depth: refuse overwriting or removing a plist owned by another UserName.
+	cp "$alice_plist" "$TEST_DAEMON_DIR/${TEST_LABEL}.bob.plist"
+	export AIDEVOPS_LAUNCHD_HEADLESS_DAEMONS=1
+	if launchd_daemon_install "$TEST_LABEL" "$TEST_PLIST"; then return 1; fi
+	grep -q "owned by 'alice'" <<<"$LAUNCHD_DAEMON_LAST_ERROR" || return 1
+	if launchd_daemon_remove "$TEST_LABEL"; then return 1; fi
+	grep -q "owned by 'alice'" <<<"$LAUNCHD_DAEMON_LAST_ERROR" || return 1
+	[[ -f "$TEST_DAEMON_DIR/${TEST_LABEL}.bob.plist" ]]
+}
+
+test_daemon_twin_bootout_failure_retains_plist() {
+	test_daemon_twin_installs_after_optin || return 1
+	local daemon_plist="$TEST_DAEMON_DIR/$TEST_DAEMON_LABEL.plist"
+	TEST_DAEMON_BOOTOUT_FAIL=true
+	export AIDEVOPS_LAUNCHD_HEADLESS_DAEMONS=1
+	if launchd_daemon_remove "$TEST_LABEL"; then return 1; fi
+	[[ -f "$daemon_plist" && "$TEST_DAEMON_LOADED" == true ]] || return 1
+	grep -q "remains registered" <<<"$LAUNCHD_DAEMON_LAST_ERROR"
+}
+
+test_pulse_unregistered_daemon_plist_diagnosed() {
+	test_daemon_twin_installs_after_optin || return 1
+	TEST_DAEMON_LOADED=false
+	TEST_DAEMON_LOADED_TARGETS=""
+	[[ "$(_pulse_launchd_target "$TEST_LABEL")" == "system/${TEST_DAEMON_LABEL}" ]] || return 1
+	_start_activated_runtime() {
+		printf 'unmanaged\n' >>"$TEST_EVENTS"
+		return 0
+	}
+	if _pulse_start_managed >"$HOME/out" 2>&1; then return 1; fi
+	grep -q "not registered" "$HOME/out" || return 1
+	! grep -q '^unmanaged$' "$TEST_EVENTS" || return 1
+	! grep -q '^kickstart$' "$TEST_EVENTS"
+}
+
+test_pulse_reconcile_defers_daemon_without_sudo() {
+	test_daemon_twin_installs_after_optin || return 1
+	_PULSE_AGENTS_DIR="$TEST_REPO_ROOT/.agents"
+	AIDEVOPS_RUNTIME_TRANSITION_LOCK_DIR="$HOME/runtime-lock"
+	AIDEVOPS_PULSE_MANAGED_ENABLED=true
+	_pulse_refresh_active_runtime() { return 0; }
+	_pulse_runtime_bundle_id() {
+		printf 'bundle-test\n'
+		return 0
+	}
+	_pulse_pids() { return 0; }
+	_pulse_async_housekeeping_pid() { return 1; }
+	_stop_reconciliation_processes() {
+		printf 'stop:%s\n' "${1:-all}" >>"$TEST_EVENTS"
+		return 0
+	}
+	_start_activated_runtime() {
+		printf 'unmanaged\n' >>"$TEST_EVENTS"
+		return 1
+	}
+	# Case 1: no opt-in flag — reconcile defers before stopping Pulse, zero sudo.
+	unset AIDEVOPS_LAUNCHD_HEADLESS_DAEMONS
+	local calls
+	calls=$(_twin_sudo_calls)
+	_reconcile_managed >"$HOME/out" 2>&1 || return 1
+	[[ "$(_twin_sudo_calls)" == "$calls" ]] || return 1
+	grep -q "Deferring Pulse activation to registered system LaunchDaemon system/${TEST_DAEMON_LABEL}" "$HOME/out" || return 1
+	grep -q '^stop:standalone-merge$' "$TEST_EVENTS" || return 1
+	! grep -q '^stop:all$' "$TEST_EVENTS" || return 1
+	! grep -q '^unmanaged$' "$TEST_EVENTS" || return 1
+	# Case 2: explicit opt-in but uncached non-interactive sudo — still defers cleanly.
+	export AIDEVOPS_LAUNCHD_HEADLESS_DAEMONS=1
+	TEST_SUDO_CACHED=false
+	: >"$TEST_EVENTS"
+	_reconcile_managed >"$HOME/out" 2>&1 || return 1
+	grep -q '^stop:standalone-merge$' "$TEST_EVENTS" || return 1
+	! grep -q '^stop:all$' "$TEST_EVENTS" || return 1
+	! grep -q "launchctl kickstart" "$HOME/daemon-events"
+}
+
+test_uninstall_retains_daemon_without_gui_false_success() {
+	test_daemon_twin_installs_after_optin || return 1
+	# shellcheck source=../setup/modules/schedulers-linux.sh
+	source "$TEST_REPO_ROOT/.agents/scripts/setup/modules/schedulers-linux.sh"
+	unset AIDEVOPS_LAUNCHD_HEADLESS_DAEMONS
+	: >"$TEST_EVENTS"
+	_uninstall_pulse Darwin "$TEST_LABEL" >"$HOME/out" 2>&1 || return 1
+	grep -q "remains installed" "$HOME/out" || return 1
+	! grep -q "launchd agent removed" "$HOME/out" || return 1
+	! grep -q '^unload$' "$TEST_EVENTS"
 }
 
 test_daemon_render_adds_user_path_home() {
@@ -473,6 +612,8 @@ test_daemon_render_adds_user_path_home() {
 	grep -q '<key>EnvironmentVariables</key>' "$out" || return 1
 	grep -q "<key>HOME</key>" "$out" || return 1
 	grep -q '<string>x.y</string>' "$out" || return 1
+	launchd_daemon_render_plist "$src" tester "$HOME" "$path_dirs" "x.y.tester" >"$out" || return 1
+	grep -q '<key>Label</key><string>x.y.tester</string>' "$out" || return 1
 	# The rendered PATH is the full service PATH, verbatim.
 	grep -qF "<string>${path_dirs}</string>" "$out" || return 1
 	# GH#41204 residual: setup symlinks the keg-only setsid into the Homebrew
@@ -504,6 +645,10 @@ main() {
 		test_daemon_twin_stale_without_optin_never_sudos test_daemon_twin_requires_optin \
 		test_desktop_account_never_sudos test_daemon_twin_refuses_root_user \
 		test_daemon_twin_remove_on_disable test_daemon_twin_pulse_install \
+		test_daemon_twin_account_isolation test_daemon_twin_bootout_failure_retains_plist \
+		test_pulse_unregistered_daemon_plist_diagnosed \
+		test_pulse_reconcile_defers_daemon_without_sudo \
+		test_uninstall_retains_daemon_without_gui_false_success \
 		test_daemon_render_adds_user_path_home; do
 		TESTS_RUN=$((TESTS_RUN + 1))
 		if output=$(setup_fixture && "$test_name"); then

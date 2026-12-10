@@ -113,10 +113,11 @@ launchd_domain_advisory() {
 # Headless system-domain LaunchDaemon twins (GH#41252)
 # =============================================================================
 # When gui/<uid> is unavailable, an opted-in operator gets each scheduler as a
-# system-domain LaunchDaemon with the same label and UserName=<user>, written
-# root-owned to /Library/LaunchDaemons. The daemon "twin" replaces the
-# LaunchAgent: while a twin is installed no LaunchAgent plist is kept, so a job
-# can never run twice. sudo is only ever invoked after explicit opt-in:
+# system-domain LaunchDaemon with an account-scoped label (<label>.<user>) and
+# UserName=<user>, written root-owned to /Library/LaunchDaemons. The daemon
+# "twin" replaces the LaunchAgent: while a twin is installed no LaunchAgent
+# plist is kept, so a job can never run twice, and multiple macOS accounts on
+# the same host never collide. sudo is only ever invoked after explicit opt-in:
 #   AIDEVOPS_LAUNCHD_HEADLESS_DAEMONS=1   explicit non-interactive opt-in
 #   AIDEVOPS_LAUNCHD_HEADLESS_DAEMONS=0   explicit refusal (no prompt)
 #   unset + interactive terminal          one confirmation prompt per run
@@ -143,13 +144,6 @@ launchd_daemon_dir() {
 	return 0
 }
 
-# Print the daemon twin plist path for <label>.
-launchd_daemon_plist_path() {
-	local label="$1"
-	printf '%s/%s.plist\n' "$(launchd_daemon_dir)" "$label"
-	return 0
-}
-
 # Print the account the daemon twin runs as.
 launchd_daemon_user() {
 	local user="${AIDEVOPS_LAUNCHD_DAEMON_USER:-}"
@@ -160,27 +154,87 @@ launchd_daemon_user() {
 	return 0
 }
 
-# Return 0 when the daemon twin plist for <label> is installed.
+# Print the account-scoped daemon twin label for <label> (<label>.<user>).
+# Scoping by account prevents multiple macOS accounts on the same host from
+# colliding on /Library/LaunchDaemons plists or system/<label> targets.
+launchd_daemon_label() {
+	local label="$1"
+	local user="" slug=""
+	[[ -n "$label" ]] || return 1
+	user=$(launchd_daemon_user)
+	[[ -n "$user" ]] || return 1
+	slug=$(printf '%s' "$user" | tr -cs 'A-Za-z0-9._-' '-' | sed -e 's/^-//' -e 's/-$//')
+	[[ -n "$slug" ]] || return 1
+	printf '%s.%s\n' "$label" "$slug"
+	return 0
+}
+
+# Print the daemon twin plist path for <label>.
+launchd_daemon_plist_path() {
+	local label="$1"
+	local daemon_label=""
+	daemon_label=$(launchd_daemon_label "$label") || return 1
+	printf '%s/%s.plist\n' "$(launchd_daemon_dir)" "$daemon_label"
+	return 0
+}
+
+# Print the account recorded in an installed daemon twin plist.
+launchd_daemon_twin_user() {
+	local label="$1"
+	local plist content rest
+	plist=$(launchd_daemon_plist_path "$label") || return 1
+	[[ -r "$plist" ]] || return 1
+	content=$(<"$plist") || return 1
+	[[ "$content" == *"<key>UserName</key>"* ]] || return 1
+	rest="${content#*<key>UserName</key>}"
+	rest="${rest#*<string>}"
+	printf '%s\n' "${rest%%</string>*}"
+	return 0
+}
+
+# Return 0 when the daemon twin plist for <label> exists and belongs to the
+# current account (<key>UserName</key> matches launchd_daemon_user).
+launchd_daemon_twin_owned() {
+	local label="$1"
+	local expected_user="" actual_user=""
+	[[ -n "$label" ]] || return 1
+	expected_user=$(launchd_daemon_user)
+	[[ -n "$expected_user" ]] || return 1
+	actual_user=$(launchd_daemon_twin_user "$label") || return 1
+	[[ "$actual_user" == "$expected_user" ]]
+	return $?
+}
+
+# Return 0 when the current account's daemon twin plist for <label> is installed.
 launchd_daemon_twin_installed() {
 	local label="$1"
 	[[ -n "$label" ]] || return 1
-	[[ -f "$(launchd_daemon_plist_path "$label")" ]]
+	launchd_daemon_twin_owned "$label"
 	return $?
 }
 
 # Print the system-domain launchd target for <label>.
 launchd_daemon_target() {
 	local label="$1"
-	printf 'system/%s\n' "$label"
+	local daemon_label=""
+	daemon_label=$(launchd_daemon_label "$label") || return 1
+	printf 'system/%s\n' "$daemon_label"
 	return 0
 }
 
-# Return 0 when <label> is registered in the system launchd domain.
+# Return 0 when the current account's daemon twin for <label> is registered in
+# the system launchd domain.
 launchd_daemon_registered() {
 	local label="$1"
+	local target="" plist=""
 	[[ -n "$label" ]] || return 1
 	command -v launchctl >/dev/null 2>&1 || return 1
-	if launchctl print "$(launchd_daemon_target "$label")" >/dev/null 2>&1; then
+	target=$(launchd_daemon_target "$label") || return 1
+	plist=$(launchd_daemon_plist_path "$label") || return 1
+	if [[ -f "$plist" ]] && ! launchd_daemon_twin_owned "$label"; then
+		return 1
+	fi
+	if launchctl print "$target" >/dev/null 2>&1; then
 		return 0
 	fi
 	return 1
@@ -192,20 +246,6 @@ launchd_label_active() {
 	launchd_label_registered "$label" && return 0
 	launchd_daemon_registered "$label" && return 0
 	return 1
-}
-
-# Print the account recorded in an installed daemon twin plist.
-launchd_daemon_twin_user() {
-	local label="$1"
-	local plist content rest
-	plist=$(launchd_daemon_plist_path "$label")
-	[[ -r "$plist" ]] || return 1
-	content=$(<"$plist") || return 1
-	[[ "$content" == *"<key>UserName</key>"* ]] || return 1
-	rest="${content#*<key>UserName</key>}"
-	rest="${rest#*<string>}"
-	printf '%s\n' "${rest%%</string>*}"
-	return 0
 }
 
 # Print the status-line text for a registered daemon twin.
@@ -295,14 +335,15 @@ _launchd_xml_escape() {
 	return 0
 }
 
-# Render a LaunchAgent plist file as its daemon twin on stdout: same label and
-# keys, plus UserName, a full service PATH and HOME.
-# Args: $1=agent plist file, $2=user, $3=home dir, $4=service PATH
+# Render a LaunchAgent plist file as its daemon twin on stdout: optional
+# account-scoped Label rewrite, plus UserName, a full service PATH and HOME.
+# Args: $1=agent plist file, $2=user, $3=home dir, $4=service PATH, $5=daemon label (optional)
 launchd_daemon_render_plist() {
 	local src="$1"
 	local user="$2"
 	local home="$3"
 	local svc_path="$4"
+	local daemon_label="${5:-}"
 	[[ -r "$src" && -n "$user" && -n "$home" && -n "$svc_path" ]] || return 1
 	if grep -qF '<key>UserName</key>' "$src"; then
 		return 1
@@ -313,9 +354,10 @@ launchd_daemon_render_plist() {
 	grep -qF '<key>HOME</key>' "$src" && has_home=1
 	LD_USER=$(_launchd_xml_escape "$user") LD_HOME=$(_launchd_xml_escape "$home") \
 		LD_PATH=$(_launchd_xml_escape "$svc_path") \
+		LD_LABEL=$(_launchd_xml_escape "$daemon_label") \
 		LD_HAS_ENV="$has_env" LD_HAS_PATH="$has_path" LD_HAS_HOME="$has_home" \
 		awk '
-		function sval(v) { return "<string>" v "</string>" }
+		function sval(v) { return s_open v s_close }
 		function path_lines() { return "\t\t<key>PATH</key>\n\t\t" sval(svc) }
 		function home_lines() { return "\t\t<key>HOME</key>\n\t\t" sval(home) }
 		function env_block() {
@@ -323,13 +365,39 @@ launchd_daemon_render_plist() {
 		}
 		BEGIN {
 			user = ENVIRON["LD_USER"]; home = ENVIRON["LD_HOME"]; svc = ENVIRON["LD_PATH"]
+			dlabel = ENVIRON["LD_LABEL"]
 			has_env = ENVIRON["LD_HAS_ENV"] + 0; has_path = ENVIRON["LD_HAS_PATH"] + 0
 			has_home = ENVIRON["LD_HAS_HOME"] + 0
-			top_done = 0; env_pending = 0; path_pending = 0; dict_open = "<dict>"
+			top_done = 0; env_pending = 0; path_pending = 0; label_pending = 0
+			dict_open = "<dict>"; s_open = "<string>"; s_close = "</string>"
 		}
 		{
 			line = $0
-			if (path_pending && index(line, "<string>") > 0) {
+			if (label_pending && index(line, s_open) > 0) {
+				label_pending = 0
+				s_idx = index(line, s_open)
+				e_idx = index(line, s_close)
+				if (e_idx > s_idx) {
+					print substr(line, 1, s_idx - 1) sval(dlabel) substr(line, e_idx + length(s_close))
+				} else {
+					print "\t" sval(dlabel)
+				}
+				next
+			}
+			if (dlabel != "" && index(line, "<key>Label</key>") > 0) {
+				k_idx = index(line, "<key>Label</key>")
+				after = substr(line, k_idx + 16)
+				s_idx = index(after, s_open)
+				e_idx = index(after, s_close)
+				if (s_idx > 0 && e_idx > s_idx) {
+					print substr(line, 1, k_idx + 15) substr(after, 1, s_idx - 1) sval(dlabel) substr(after, e_idx + length(s_close))
+					next
+				}
+				label_pending = 1
+				print line
+				next
+			}
+			if (path_pending && index(line, s_open) > 0) {
 				print "\t\t" sval(svc)
 				path_pending = 0
 				next
@@ -374,25 +442,39 @@ launchd_daemon_install() {
 	local label="$1"
 	local src="$2"
 	LAUNCHD_DAEMON_LAST_ERROR=""
-	local user home svc_path target rendered=""
+	local user home svc_path daemon_label target existing_user="" rendered=""
 	user=$(launchd_daemon_user)
 	home="${HOME:-}"
 	if [[ -z "$user" || "$user" == "root" ]]; then
 		LAUNCHD_DAEMON_LAST_ERROR="refusing a daemon twin that runs as '${user:-unknown}'; run setup as the account that owns the schedulers"
 		return 1
 	fi
+	daemon_label=$(launchd_daemon_label "$label") || {
+		LAUNCHD_DAEMON_LAST_ERROR="could not derive account-scoped daemon label for ${label}"
+		return 1
+	}
 	svc_path="${PATH:-}"
 	if declare -F aidevops_service_path >/dev/null 2>&1; then
 		svc_path=$(aidevops_service_path "$svc_path")
 	fi
-	target=$(launchd_daemon_plist_path "$label")
+	target=$(launchd_daemon_plist_path "$label") || {
+		LAUNCHD_DAEMON_LAST_ERROR="could not derive daemon plist path for ${label}"
+		return 1
+	}
+	if [[ -f "$target" ]]; then
+		existing_user=$(launchd_daemon_twin_user "$label" 2>/dev/null) || existing_user=""
+		if [[ -n "$existing_user" && "$existing_user" != "$user" ]]; then
+			LAUNCHD_DAEMON_LAST_ERROR="refusing to overwrite LaunchDaemon ${target} owned by '${existing_user}' (current user '${user}')"
+			return 1
+		fi
+	fi
 	rendered=$(mktemp "${TMPDIR:-/tmp}/aidevops-daemon-twin.XXXXXX") || {
 		LAUNCHD_DAEMON_LAST_ERROR="mktemp failed"
 		return 1
 	}
-	if ! launchd_daemon_render_plist "$src" "$user" "$home" "$svc_path" >"$rendered" || [[ ! -s "$rendered" ]]; then
+	if ! launchd_daemon_render_plist "$src" "$user" "$home" "$svc_path" "$daemon_label" >"$rendered" || [[ ! -s "$rendered" ]]; then
 		rm -f "$rendered"
-		LAUNCHD_DAEMON_LAST_ERROR="could not render daemon twin for ${label} from ${src}"
+		LAUNCHD_DAEMON_LAST_ERROR="could not render daemon twin for ${daemon_label} from ${src}"
 		return 1
 	fi
 	if [[ -f "$target" ]] && cmp -s "$rendered" "$target" && launchd_daemon_registered "$label"; then
@@ -425,10 +507,10 @@ launchd_daemon_install() {
 	fi
 	if ! launchd_daemon_registered "$label"; then
 		# shell-portability: ignore next — diagnostic text, not command execution
-		LAUNCHD_DAEMON_LAST_ERROR="${label} is not registered in the system domain after bootstrap (launchctl print ${sys_ref})"
+		LAUNCHD_DAEMON_LAST_ERROR="${daemon_label} is not registered in the system domain after bootstrap (launchctl print ${sys_ref})"
 		return 1
 	fi
-	_launchd_daemon_say info "LaunchDaemon ${label} installed (system domain, runs as ${user})"
+	_launchd_daemon_say info "LaunchDaemon ${daemon_label} installed (system domain, runs as ${user})"
 	return 0
 }
 
@@ -470,26 +552,49 @@ launchd_daemon_install_content() {
 }
 
 # Boot out and delete the daemon twin of <label>. No-op when none exists.
+# Verifies bootout actually unregistered the daemon before deleting its plist.
 # Returns: 0 removed/absent, 1 sudo not permitted or removal failed
 launchd_daemon_remove() {
 	local label="$1"
 	LAUNCHD_DAEMON_LAST_ERROR=""
-	local target sys_ref
-	target=$(launchd_daemon_plist_path "$label")
+	local daemon_label target sys_ref current_user existing_user=""
+	daemon_label=$(launchd_daemon_label "$label") || {
+		LAUNCHD_DAEMON_LAST_ERROR="could not derive account-scoped daemon label for ${label}"
+		return 1
+	}
+	target=$(launchd_daemon_plist_path "$label") || {
+		LAUNCHD_DAEMON_LAST_ERROR="could not derive daemon plist path for ${label}"
+		return 1
+	}
 	sys_ref=$(launchd_daemon_target "$label")
+	current_user=$(launchd_daemon_user)
+	if [[ -f "$target" ]]; then
+		existing_user=$(launchd_daemon_twin_user "$label" 2>/dev/null) || existing_user=""
+		if [[ -n "$existing_user" && "$existing_user" != "$current_user" ]]; then
+			LAUNCHD_DAEMON_LAST_ERROR="refusing to remove LaunchDaemon ${target} owned by '${existing_user}' (current user '${current_user}')"
+			return 1
+		fi
+	fi
 	if [[ ! -f "$target" ]] && ! launchd_daemon_registered "$label"; then
 		return 0
 	fi
 	if ! launchd_daemon_sudo_permitted; then
 		# shell-portability: ignore next — diagnostic text, not command execution
-		LAUNCHD_DAEMON_LAST_ERROR="LaunchDaemon ${label} remains installed; remove it with: sudo launchctl bootout ${sys_ref} && sudo rm ${target}"
+		LAUNCHD_DAEMON_LAST_ERROR="LaunchDaemon ${daemon_label} remains installed; remove it with: sudo launchctl bootout ${sys_ref} && sudo rm ${target}"
 		return 1
 	fi
-	_launchd_daemon_sudo launchctl bootout "$sys_ref" >/dev/null 2>&1 || true
+	if launchd_daemon_registered "$label"; then
+		_launchd_daemon_sudo launchctl bootout "$sys_ref" >/dev/null 2>&1 || true
+		if launchd_daemon_registered "$label"; then
+			# shell-portability: ignore next — diagnostic text, not command execution
+			LAUNCHD_DAEMON_LAST_ERROR="launchctl bootout ${sys_ref} failed; daemon remains registered (retaining ${target})"
+			return 1
+		fi
+	fi
 	if [[ -f "$target" ]] && ! _launchd_daemon_sudo rm -f "$target"; then
 		LAUNCHD_DAEMON_LAST_ERROR="sudo rm ${target} failed"
 		return 1
 	fi
-	_launchd_daemon_say info "LaunchDaemon ${label} removed"
+	_launchd_daemon_say info "LaunchDaemon ${daemon_label} removed"
 	return 0
 }

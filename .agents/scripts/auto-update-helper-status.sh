@@ -45,7 +45,7 @@ fi
 _cmd_status_launchd_daemon() {
 	echo -e "  Scheduler: launchd (macOS system LaunchDaemon)"
 	echo -e "  Status:    ${GREEN}$(launchd_daemon_status_text "$LAUNCHD_LABEL")${NC}"
-	printf '  Label:     %s\n' "$LAUNCHD_LABEL"
+	printf '  Label:     %s\n' "$(launchd_daemon_label "$LAUNCHD_LABEL")"
 	echo "  Plist:     $(launchd_daemon_plist_path "$LAUNCHD_LABEL")"
 	return 0
 }

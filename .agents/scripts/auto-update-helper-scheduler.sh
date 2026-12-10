@@ -326,8 +326,10 @@ _cmd_enable_launchd_daemon() {
 	local interval="$2"
 	local script_path="$3"
 
+	local daemon_label
+	daemon_label=$(launchd_daemon_label "$LAUNCHD_LABEL") || daemon_label="$LAUNCHD_LABEL"
 	if ! launchd_daemon_install_content "$LAUNCHD_LABEL" "$new_content" "$LAUNCHD_PLIST"; then
-		print_error "Failed to install LaunchDaemon: $LAUNCHD_LABEL (${LAUNCHD_DAEMON_LAST_ERROR:-unknown error})"
+		print_error "Failed to install LaunchDaemon: $daemon_label (${LAUNCHD_DAEMON_LAST_ERROR:-unknown error})"
 		return 1
 	fi
 	# A leftover cron entry would run the job a second time
@@ -338,7 +340,7 @@ _cmd_enable_launchd_daemon() {
 	print_success "Auto-update enabled (every ${interval} minutes)"
 	echo ""
 	echo "  Scheduler: launchd (system LaunchDaemon as $(launchd_daemon_user))"
-	echo "  Label:     $LAUNCHD_LABEL"
+	echo "  Label:     $daemon_label"
 	echo "  Plist:     $(launchd_daemon_plist_path "$LAUNCHD_LABEL")"
 	echo "  Script:    $script_path"
 	echo "  Logs:      $LOG_FILE"
@@ -745,7 +747,7 @@ cmd_disable() {
 		local had_entry=false
 
 		# GH#41252: remove the headless system LaunchDaemon twin as well
-		if launchd_daemon_twin_installed "$LAUNCHD_LABEL"; then
+		if launchd_daemon_twin_installed "$LAUNCHD_LABEL" || launchd_daemon_registered "$LAUNCHD_LABEL"; then
 			if launchd_daemon_remove "$LAUNCHD_LABEL"; then
 				had_entry=true
 			else
