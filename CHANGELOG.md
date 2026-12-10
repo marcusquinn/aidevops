@@ -10,6 +10,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.395] - 2026-12-10
+
+### Added
+
+- include multi-harness usage and session time (#42584)
+- registry retirement renames into trash with generation_id; shared trash executor with 48h grace (GH#42504) (#42573)
+
+### Changed
+
+- Refactor: split pulse-merge-process.sh below 2000 lines (GH#27171) (#42574)
+
+### Fixed
+
+- reconcile signed source-access broker before deploy and distinguish unreleased main broker drift (#42587)
+- fail closed on profile helper skew, verify startup readiness, and clean prelaunch orphans (#42582)
+- route opencode-acp and Buzz ACP through V2 when active profile is v2 (#42581)
+- repair five red shell suites on main (GH#42576) (#42579)
+
 ## [3.39.394] - 2026-12-10
 
 ### Added
