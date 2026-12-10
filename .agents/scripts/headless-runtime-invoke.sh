@@ -26,6 +26,27 @@ if [[ -z "${SCRIPT_DIR:-}" ]]; then
 	unset _invoke_lib_path
 fi
 
+# Record a non-secret exit-86 prelaunch/invocation guard cause into the excerpt,
+# exit-code sentinel, and prelaunch reason so failures are classified instead of
+# emitting classification=pending / local_runtime_error (GH#42428).
+_invoke_opencode_fail_guard() {
+	local guard_cause="$1"
+	local message="$2"
+	local excerpt_detail="${3:-$message}"
+	local code="${4:-86}"
+	print_error "$message"
+	_WORKER_PRELAUNCH_FAILURE_REASON="$guard_cause"
+	if [[ -n "${exit_code_file:-}" ]]; then
+		printf '%s' "$code" >"$exit_code_file"
+		printf '%s' "$guard_cause" >"${exit_code_file}.prelaunch_guard" 2>/dev/null || true
+	fi
+	if [[ -n "${output_file:-}" ]]; then
+		printf '\n[WORKER_EXIT_DIAGNOSTICS] prelaunch_guard=%s exit_code=%s detail=%s\n' \
+			"$guard_cause" "$code" "$excerpt_detail" >>"$output_file" 2>/dev/null || true
+	fi
+	return 0
+}
+
 # Validate the invocation boundary and classify its trust mode.
 # Uses caller-scoped output_file, exit_code_file, runtime_role, and mode flags.
 _invoke_opencode_validate_context() {
@@ -34,16 +55,23 @@ _invoke_opencode_validate_context() {
 		printf '%s' "75" >"$exit_code_file"
 		return 1
 	fi
+	if _headless_opencode_profile_is_v2 &&
+		declare -F _headless_v2_readiness_check >/dev/null 2>&1 &&
+		! _headless_v2_readiness_check; then
+		_invoke_opencode_fail_guard "runtime_profile_unconfigured" \
+			"OpenCode V2 runtime profile is unconfigured (${_HEADLESS_V2_NOT_READY_REASON:-missing V2 auth or model})"
+		return 1
+	fi
 	if _headless_private_workload_enabled; then
 		private_workload=1
 		if [[ ! -f "$PRIVATE_OUTPUT_FILTER" ]] || ! command -v python3 >/dev/null 2>&1; then
-			print_error "Private workload output filter is unavailable"
-			printf '%s' "86" >"$exit_code_file"
+			_invoke_opencode_fail_guard "private_output_filter_unavailable" \
+				"Private workload output filter is unavailable"
 			return 1
 		fi
 		if [[ ! -x "$SANDBOX_EXEC_HELPER" || "${AIDEVOPS_HEADLESS_SANDBOX_DISABLED:-}" == "1" ]]; then
-			print_error "Private workloads require the sandbox launcher"
-			printf '%s' "86" >"$exit_code_file"
+			_invoke_opencode_fail_guard "private_sandbox_unavailable" \
+				"Private workloads require the sandbox launcher"
 			return 1
 		fi
 	fi
@@ -63,8 +91,8 @@ _invoke_opencode_create_isolated_data() {
 	[[ "${AIDEVOPS_HEADLESS_AUTH_ISOLATION:-1}" == "1" ]] || return 0
 	if [[ "${runtime_role:-}" == "${HEADLESS_ROLE_MODEL_REPLAY:-model-replay}" &&
 		-n "${AIDEVOPS_WORKER_PREWARM_DIR:-}" ]]; then
-		print_error "Model replay rejects inherited or pre-warmed runtime state"
-		printf '%s' "86" >"$exit_code_file"
+		_invoke_opencode_fail_guard "model_replay_prewarm_rejected" \
+			"Model replay rejects inherited or pre-warmed runtime state"
 		return 1
 	fi
 	if [[ -n "${AIDEVOPS_WORKER_PREWARM_DIR:-}" && -d "${AIDEVOPS_WORKER_PREWARM_DIR:-}" ]]; then
@@ -75,15 +103,15 @@ _invoke_opencode_create_isolated_data() {
 		isolated_data_dir=$(_create_headless_runtime_temp_dir "auth")
 	fi
 	if [[ -z "$isolated_data_dir" ]]; then
-		print_error "Headless auth isolation could not create crash-resilient storage"
-		printf '%s' "86" >"$exit_code_file"
+		_invoke_opencode_fail_guard "auth_isolation_storage_failed" \
+			"Headless auth isolation could not create crash-resilient storage"
 		return 1
 	fi
 	if [[ "$isolated_data_precreated" -eq 1 ]]; then
 		_register_headless_runtime_temp_path "$isolated_data_dir"
 	elif ! _register_headless_runtime_sensitive_temp_path "$isolated_data_dir"; then
-		print_error "Headless auth isolation could not register crash-resilient cleanup"
-		printf '%s' "86" >"$exit_code_file"
+		_invoke_opencode_fail_guard "auth_isolation_cleanup_failed" \
+			"Headless auth isolation could not register crash-resilient cleanup"
 		return 1
 	fi
 	mkdir -p "${isolated_data_dir}/opencode"
@@ -101,8 +129,8 @@ _invoke_opencode_copy_isolated_auth() {
 		if ! copy_scoped_opencode_auth "$source_auth_file" \
 			"${isolated_data_dir}/opencode/auth.json" "${_invoke_provider:-}" \
 			"$([[ "$public_triage" -eq 1 ]] && printf true || printf false)"; then
-			print_error "Public triage could not isolate the selected provider credential"
-			printf '%s' "86" >"$exit_code_file"
+			_invoke_opencode_fail_guard "public_triage_auth_isolation_failed" \
+				"Public triage could not isolate the selected provider credential"
 			return 1
 		fi
 		if [[ "$public_triage" -eq 1 && -n "${_invoke_provider:-}" ]] && \
@@ -116,8 +144,8 @@ _invoke_opencode_copy_isolated_auth() {
 		if [[ "$public_triage" -eq 1 && "${_invoke_provider:-}" == "anthropic" ]] &&
 			jq -e '.anthropic.type == "oauth"' \
 			"${isolated_data_dir}/opencode/auth.json" >/dev/null 2>&1; then
-			print_error "Public triage provider authentication unavailable: Anthropic OAuth requires the plugin disabled by OPENCODE_PURE (Model not found)"
-			printf '%s' "86" >"$exit_code_file"
+			_invoke_opencode_fail_guard "public_triage_anthropic_oauth_unsupported" \
+				"Public triage provider authentication unavailable: Anthropic OAuth requires the plugin disabled by OPENCODE_PURE (Model not found)"
 			return 1
 		fi
 	fi
@@ -185,12 +213,17 @@ _invoke_opencode_export_isolation() {
 	if ! _headless_run_is_ephemeral "$runtime_role" && [[ ! -f "$_WORKER_ISOLATED_DB_PATH" ]]; then
 		local shared_db=""
 		shared_db=$(_headless_shared_opencode_db)
-		if ! _initialize_worker_db_from_shared_schema "$_WORKER_ISOLATED_DB_PATH" "$shared_db"; then
-			print_error "Worker database could not initialise from the shared OpenCode schema"
-			printf '%s' "86" >"$exit_code_file"
+		if _headless_opencode_profile_is_v2 && [[ ! -f "$shared_db" ]] &&
+			! _seed_worker_db_from_schema_template "$_WORKER_ISOLATED_DB_PATH"; then
+			print_info "[lifecycle] db_schema_init_skipped reason=v2_shared_db_absent dir=$isolated_data_dir pid=$$"
+		elif [[ ! -f "$_WORKER_ISOLATED_DB_PATH" ]] &&
+			! _initialize_worker_db_from_shared_schema "$_WORKER_ISOLATED_DB_PATH" "$shared_db"; then
+			_invoke_opencode_fail_guard "worker_db_schema_init_failed" \
+				"Worker database could not initialise from the shared OpenCode schema"
 			return 1
+		else
+			print_info "[lifecycle] db_schema_initialized dir=$isolated_data_dir pid=$$"
 		fi
-		print_info "[lifecycle] db_schema_initialized dir=$isolated_data_dir pid=$$"
 	else
 		_sync_worker_db_migration_metadata "$isolated_data_dir"
 	fi
@@ -385,7 +418,8 @@ _invoke_opencode_run_sandboxed() {
 			python3 "$PRIVATE_OUTPUT_FILTER" >"$output_file" 2>/dev/null
 		local -a private_pipeline_status=("${PIPESTATUS[@]}")
 		if [[ "${private_pipeline_status[1]:-1}" -ne 0 ]]; then
-			printf '%s' "86" >"$exit_code_file"
+			_invoke_opencode_fail_guard "private_output_filter_failed" \
+				"Private workload output filter exited non-zero"
 		else
 			printf '%s' "${private_pipeline_status[0]:-1}" >"$exit_code_file"
 		fi
@@ -399,8 +433,8 @@ _invoke_opencode_run_sandboxed() {
 # Execute without privilege isolation only when the policy permits it.
 _invoke_opencode_run_bare() {
 	if [[ "$private_workload" -eq 1 ]]; then
-		print_error "Private workload sandbox became unavailable before launch"
-		printf '%s' "86" >"$exit_code_file"
+		_invoke_opencode_fail_guard "private_sandbox_unavailable" \
+			"Private workload sandbox became unavailable before launch"
 		return 86
 	fi
 	if _headless_opencode_sandbox_required "$runtime_role" "$private_workload" "$egress_mode"; then
@@ -440,13 +474,15 @@ _invoke_opencode_run_bare() {
 _invoke_opencode_set_working_directory() {
 	_headless_opencode_profile_is_v2 || return 0
 	if [[ -z "${_invoke_work_dir:-}" || ! -d "$_invoke_work_dir" ]]; then
-		print_error "OpenCode V2 launch directory is unavailable: ${_invoke_work_dir:-<unset>}"
-		printf '%s' "86" >"$exit_code_file"
+		_invoke_opencode_fail_guard "v2_launch_dir_unavailable" \
+			"OpenCode V2 launch directory is unavailable: ${_invoke_work_dir:-<unset>}" \
+			"OpenCode V2 launch directory is unavailable"
 		return 86
 	fi
 	if ! cd "$_invoke_work_dir"; then
-		print_error "OpenCode V2 could not enter launch directory: $_invoke_work_dir"
-		printf '%s' "86" >"$exit_code_file"
+		_invoke_opencode_fail_guard "v2_launch_dir_unavailable" \
+			"OpenCode V2 could not enter launch directory: $_invoke_work_dir" \
+			"OpenCode V2 could not enter launch directory"
 		return 86
 	fi
 	return 0
@@ -807,9 +843,11 @@ _invoke_opencode_finalize_data() {
 			print_warning "Model replay could not capture concrete runtime request evidence"
 		fi
 		if ! _finalize_isolated_runtime_data "$isolated_data_dir" "$runtime_role"; then
-			print_error "Isolated runtime data cleanup failed for role=$runtime_role"
 			if _headless_run_is_ephemeral "$runtime_role"; then
-				printf '%s' "86" >"$exit_code_file"
+				_invoke_opencode_fail_guard "ephemeral_cleanup_failed" \
+					"Isolated runtime data cleanup failed for role=$runtime_role"
+			else
+				print_error "Isolated runtime data cleanup failed for role=$runtime_role"
 			fi
 		fi
 	fi

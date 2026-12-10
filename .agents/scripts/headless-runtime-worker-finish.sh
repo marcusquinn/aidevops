@@ -55,7 +55,9 @@ _hrw_failed_run_release_reason() {
 	# GH#41346: the launcher refused admission while the registry writer stayed
 	# busy, so nothing ran. Release as not-launched so the issue requeues without
 	# a failure and a checkpoint continuation keeps its exact-head approval.
-	if [[ "$failure_reason" == "admission_contention" ]]; then
+	if [[ "$failure_reason" == "admission_contention" ]] ||
+		(declare -F _headless_prelaunch_guard_is_known >/dev/null 2>&1 &&
+			_headless_prelaunch_guard_is_known "$failure_reason"); then
 		printf '%s\n' "$_HRW_REASON_NOT_LAUNCHED"
 		return 0
 	fi
@@ -600,7 +602,8 @@ _hrw_finish_not_launched() {
 	local session_key="$1"
 	_hrff_log_prelaunch_abort "$session_key" "${_WORKER_PRELAUNCH_FAILURE_REASON:-worker_runtime_not_invoked}"
 	print_warning "[lifecycle] worker_not_launched session=${session_key} attempt_id=${AIDEVOPS_ATTEMPT_ID:-unknown} stage=${_WORKER_PRELAUNCH_LAST_STAGE:-unknown} cause=${_WORKER_PRELAUNCH_FAILURE_REASON:-unknown}; exact-head revision approval remains reusable"
-	# GH#38481: records only an evidenced missing runtime binary (exit 127).
+	# GH#38481, GH#42428: records evidenced missing runtime binary (exit 127)
+	# and deterministic exit-86 prelaunch guards (no activity).
 	if declare -F _hrff_record_runner_health_failure >/dev/null 2>&1; then
 		_hrff_record_runner_health_failure "$session_key" "$_HRW_REASON_NOT_LAUNCHED"
 	fi

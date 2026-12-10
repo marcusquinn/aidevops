@@ -195,12 +195,15 @@ else
 	_fail "pulse-cleanup.sh V2 check mismatch: '$pulse_check'"
 fi
 
-# 7. Default V2 profile resolves V2 shared DB, separate template, standalone flag,
-#    sandbox V2 passthrough, and clears time_suspended/session_inbox on merge.
+# 7. Default V2 profile (when configured with auth + model) resolves V2 shared DB,
+#    separate template, standalone flag, sandbox V2 passthrough, and clears
+#    time_suspended/session_inbox on merge.
 V2_RESUME_DIR="${SANDBOX}/resume-worker"
 V2_RESUME_DB="${V2_RESUME_DIR}/opencode/opencode.db"
 V2_RESUME_SHARED="${SANDBOX}/v2-runtime-default/data/opencode/opencode.db"
-mkdir -p "${V2_RESUME_DB%/*}" "${V2_RESUME_SHARED%/*}"
+mkdir -p "${V2_RESUME_DB%/*}" "${V2_RESUME_SHARED%/*}" "${SANDBOX}/v2-runtime-default/config/opencode"
+printf '{"anthropic":{"type":"api","key":"test-v2-key"}}\n' >"${SANDBOX}/v2-runtime-default/data/opencode/auth.json"
+printf '{"model":"anthropic/claude-sonnet-5-5"}\n' >"${SANDBOX}/v2-runtime-default/config/opencode/opencode.json"
 now_ms=$(($(date +%s) * 1000))
 sqlite3 "$V2_RESUME_DB" <<SQL
 CREATE TABLE project (id text PRIMARY KEY, worktree text NOT NULL, name text, time_created integer NOT NULL, time_updated integer NOT NULL, sandboxes text NOT NULL);
@@ -242,6 +245,87 @@ if [[ "$v2_iso_check" == "${V2_RESUME_SHARED}|opencode-v2-worker-db-template.db|
 	_pass "V2 default profile resolves V2 shared DB, V2 template, --standalone, triage passthrough, and clears resume claims on merge"
 else
 	_fail "V2 isolation check mismatch: '$v2_iso_check'"
+fi
+
+# 8. GH#42428: Unconfigured implicit default V2 falls back cleanly to V1 across
+#    binary, profile, shared DB, OAuth pool, and command builder.
+v2_fallback_check=$(env -u AIDEVOPS_OPENCODE_PROFILE -u ANTHROPIC_API_KEY -u OPENAI_API_KEY \
+	-u OPENROUTER_API_KEY -u GEMINI_API_KEY -u GOOGLE_GENERATIVE_AI_API_KEY -u XAI_API_KEY -u DEEPSEEK_API_KEY \
+	HOME="${SANDBOX}/fake-home" AIDEVOPS_AGENTS_DIR="${SCRIPTS_DIR}/.." \
+	AIDEVOPS_OPENCODE_V2_ROOT="${SANDBOX}/v2-unconfigured" \
+	AIDEVOPS_OPENCODE_V2_DATA_HOME="" AIDEVOPS_OPENCODE_V2_CONFIG="" \
+	AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE="" bash -c '
+	set -euo pipefail
+	source "'"${SCRIPTS_DIR}"'/headless-runtime-helper.sh" >/dev/null
+	is_v2="no"
+	_headless_opencode_profile_is_v2 && is_v2="yes"
+	shared=$(_headless_shared_opencode_db)
+	pool=$(oauth_pool_runtime_file)
+	printf "%s|%s|%s|%s\n" "$OPENCODE_BIN_DEFAULT" "$is_v2" "$shared" "$pool"
+' 2>/dev/null)
+if [[ "$v2_fallback_check" == "opencode|no|${SANDBOX}/fake-home/.local/share/opencode/opencode.db|${SANDBOX}/fake-home/.aidevops/oauth-pool.json" ]]; then
+	_pass "unconfigured implicit V2 falls back cleanly to V1 across binary, profile, DB, and OAuth pool"
+else
+	_fail "unconfigured implicit V2 fallback mismatch: '$v2_fallback_check'"
+fi
+
+# 9. GH#42428: Explicit AIDEVOPS_OPENCODE_PROFILE=v2 without V2 auth/model fails
+#    closed at prelaunch with exit 86 and classified cause runtime_profile_unconfigured.
+v2_explicit_check=$(env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY \
+	-u OPENROUTER_API_KEY -u GEMINI_API_KEY -u GOOGLE_GENERATIVE_AI_API_KEY -u XAI_API_KEY -u DEEPSEEK_API_KEY \
+	HOME="${SANDBOX}/fake-home" AIDEVOPS_AGENTS_DIR="${SCRIPTS_DIR}/.." \
+	AIDEVOPS_OPENCODE_PROFILE=v2 AIDEVOPS_OPENCODE_V2_ROOT="${SANDBOX}/v2-unconfigured" \
+	AIDEVOPS_OPENCODE_V2_DATA_HOME="" AIDEVOPS_OPENCODE_V2_CONFIG="" \
+	AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE="" bash -c '
+	set -euo pipefail
+	source "'"${SCRIPTS_DIR}"'/headless-runtime-helper.sh" >/dev/null
+	output_file="'"${SANDBOX}"'/v2-explicit.out"
+	exit_code_file="'"${SANDBOX}"'/v2-explicit.exit"
+	: >"$output_file"
+	_invoke_work_dir="'"${SANDBOX}"'"
+	runtime_role="worker"
+	private_workload=0
+	public_triage=0
+	rc=0
+	_invoke_opencode_validate_context 2>/dev/null || rc=$?
+	code=$(<"$exit_code_file")
+	guard=$(<"${exit_code_file}.prelaunch_guard")
+	classified=$(classify_failure_reason "$output_file" "$code")
+	evidence=$(_derive_worker_failure_evidence "$classified" "$code" "0" "natural" "$classified")
+	cause="${evidence%%$'\''\t'\''*}"
+	printf "%s|%s|%s|%s|%s|%s\n" "$rc" "$code" "$guard" "$classified" "$cause" "${_WORKER_PRELAUNCH_FAILURE_REASON:-}"
+')
+if [[ "$v2_explicit_check" == "1|86|runtime_profile_unconfigured|runtime_profile_unconfigured|runtime_profile_unconfigured|runtime_profile_unconfigured" ]]; then
+	_pass "explicit unconfigured V2 fails closed with exit 86 and runtime_profile_unconfigured classification"
+else
+	_fail "explicit unconfigured V2 check mismatch: '$v2_explicit_check'"
+fi
+
+# 10. GH#42428: Configured V2 runner with absent V2 shared DB skips schema pre-seed
+#     instead of burning 30s and failing with exit 86.
+v2_fresh_db_dir="${SANDBOX}/v2-configured-no-db"
+mkdir -p "${v2_fresh_db_dir}/config/opencode" "${v2_fresh_db_dir}/data/opencode" "${SANDBOX}/v2-fresh-worker/opencode"
+printf '{"anthropic":{"type":"api","key":"test-v2-key"}}\n' >"${v2_fresh_db_dir}/data/opencode/auth.json"
+printf '{"model":"anthropic/claude-sonnet-5-5"}\n' >"${v2_fresh_db_dir}/config/opencode/opencode.json"
+v2_fresh_check=$(HOME="${SANDBOX}/fake-home" AIDEVOPS_AGENTS_DIR="${SCRIPTS_DIR}/.." \
+	AIDEVOPS_OPENCODE_PROFILE=v2 AIDEVOPS_OPENCODE_V2_ROOT="$v2_fresh_db_dir" \
+	AIDEVOPS_OPENCODE_V2_DATA_HOME="" AIDEVOPS_WORKER_DB_TEMPLATE="${SANDBOX}/missing-template.db" bash -c '
+	set -euo pipefail
+	source "'"${SCRIPTS_DIR}"'/headless-runtime-helper.sh" >/dev/null
+	isolated_data_dir="'"${SANDBOX}"'/v2-fresh-worker"
+	runtime_role="worker"
+	public_triage=0
+	private_workload=0
+	exit_code_file="'"${SANDBOX}"'/v2-fresh.exit"
+	output_file="'"${SANDBOX}"'/v2-fresh.out"
+	_invoke_persisted_session=""
+	_invoke_opencode_export_isolation >/dev/null
+	printf "ok"
+')
+if [[ "$v2_fresh_check" == "ok" ]]; then
+	_pass "configured V2 with absent shared DB skips schema pre-seed without exit 86"
+else
+	_fail "configured V2 absent shared DB check mismatch: '$v2_fresh_check'"
 fi
 
 printf '\nV2 headless lifecycle tests: %d passed, %d failed\n' "$PASS" "$FAIL"

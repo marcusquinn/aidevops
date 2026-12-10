@@ -120,6 +120,21 @@ record_not_launched worker_not_launched 0 runtime_command_missing 127 0 0
 record_not_launched worker_failed 1 runtime_command_missing 127 0 0
 assert_eq "not-launched outcomes without complete runtime-missing evidence record nothing" \
 	"0" "$(wc -l <"$FIXTURE_HEALTH_LOG" | tr -d ' ')"
+# GH#42428: deterministic exit-86 prelaunch guards with zero activity record
+# worker_prelaunch_guard; partial/noisy evidence records nothing.
+: >"$FIXTURE_HEALTH_LOG"
+record_not_launched worker_not_launched 1 runtime_profile_unconfigured 86 0 0
+record_not_launched worker_runtime_not_invoked 1 worker_db_schema_init_failed 86 0 0
+assert_eq "evidenced exit-86 prelaunch guards record worker_prelaunch_guard" \
+	"worker_prelaunch_guard|worker_prelaunch_guard" "$(cut -d' ' -f2 "$FIXTURE_HEALTH_LOG" | paste -sd'|' -)"
+: >"$FIXTURE_HEALTH_LOG"
+record_not_launched worker_not_launched 1 runtime_profile_unconfigured 1 0 0
+record_not_launched worker_not_launched 1 runtime_profile_unconfigured 86 1 0
+record_not_launched worker_not_launched 1 runtime_profile_unconfigured 86 0 1
+record_not_launched worker_not_launched 0 runtime_profile_unconfigured 86 0 0
+record_not_launched worker_not_launched 1 unknown_guard_cause 86 0 0
+assert_eq "incomplete exit-86 prelaunch evidence records nothing" \
+	"0" "$(wc -l <"$FIXTURE_HEALTH_LOG" | tr -d ' ')"
 
 check_classification \
 	"openai_rate_limit" \
@@ -283,6 +298,18 @@ check_classification_with_exit "admission_permission_category_stays_local" \
 check_classification_with_exit "admission_quoted_in_tool_output_stays_local" \
 	'{"type":"tool-result","part":{"output":"[worker-lifecycle] admission-denied reason=OperationalError code=database-locked category=contention"}}' 75 "local_error"
 
+# GH#42428: anchored exit-86 prelaunch guard diagnostics classify to the named
+# guard cause instead of local_error / default_local; tool-quoted text does not.
+prelaunch_excerpt="[WORKER_EXIT_DIAGNOSTICS] prelaunch_guard=runtime_profile_unconfigured exit_code=86 detail=OpenCode V2 runtime profile is unconfigured
+[WORKER_EXIT_DIAGNOSTICS] exit_code=86 model=anthropic/claude-sonnet-5-5 role=worker session_key=issue-42428
+[WORKER_EXIT_DIAGNOSTICS] cause=runtime_profile_unconfigured (prelaunch guard exit_code=86)"
+check_classification "prelaunch_guard_v2_unconfigured" "$prelaunch_excerpt" \
+	"runtime_profile_unconfigured" "" "" "runtime_profile_unconfigured" "prelaunch_guard"
+check_classification_with_exit "prelaunch_guard_explicit_exit_86" "$prelaunch_excerpt" 86 "runtime_profile_unconfigured"
+check_classification_with_exit "prelaunch_guard_wrong_exit_stays_local" "$prelaunch_excerpt" 1 "local_error"
+check_classification_with_exit "prelaunch_guard_quoted_in_tool_output_stays_local" \
+	'{"type":"tool-result","part":{"output":"[WORKER_EXIT_DIAGNOSTICS] prelaunch_guard=runtime_profile_unconfigured exit_code=86"}}' 86 "local_error"
+
 empty_canary_path=$(write_fixture "empty_canary" "")
 assert_eq "empty canary output is inconclusive" "inconclusive" \
 	"$(_classify_canary_failure_reason "$empty_canary_path" "1")"
@@ -325,6 +352,8 @@ assert_eq "admission contention is retryable infrastructure without a session" \
 	"$_HRFF_RETRY_CLASS_INFRASTRUCTURE" "$(_hrff_retry_class_for_reason "admission_contention" "0")"
 assert_eq "admission contention stays infrastructure with session evidence" \
 	"$_HRFF_RETRY_CLASS_INFRASTRUCTURE" "$(_hrff_retry_class_for_reason "admission_contention" "1")"
+assert_eq "prelaunch guard is retryable infrastructure without a session" \
+	"$_HRFF_RETRY_CLASS_INFRASTRUCTURE" "$(_hrff_retry_class_for_reason "runtime_profile_unconfigured" "0")"
 
 # GH#41346: a launcher deferral never reached the provider, so no model backs off.
 backoff_details=$(write_fixture "backoff_details" "$admission_denied")
@@ -336,8 +365,9 @@ backoff_calls_file="$FIXTURE_DIR/backoff.calls"
 	_headless_private_workload_enabled() { return 1; }
 	parse_retry_after_seconds() { printf '0'; return 0; }
 	record_provider_backoff "openai" "admission_contention" "$backoff_details" "openai/gpt-6.1" 1
+	record_provider_backoff "openai" "runtime_profile_unconfigured" "$backoff_details" "openai/gpt-6.1" 1
 )
-assert_eq "admission contention records no provider backoff" "0" \
+assert_eq "admission contention and prelaunch guards record no provider backoff" "0" \
 	"$(wc -l <"$backoff_calls_file" | tr -d ' ')"
 (
 	db_query() { printf 'write\n' >>"$backoff_calls_file"; return 0; }
@@ -360,14 +390,19 @@ assert_eq "provider_error control still records provider backoff" "1" \
 	_run_failure_reason="admission_contention"
 	_run_result_label="admission_contention"
 	printf 'admission=%s\n' "$(_hrw_failed_run_release_reason)"
+	_run_failure_reason="runtime_profile_unconfigured"
+	_run_result_label="runtime_profile_unconfigured"
+	printf 'prelaunch=%s\n' "$(_hrw_failed_run_release_reason)"
 	_run_failure_reason="local_error"
 	_run_result_label="local_error"
 	printf 'local=%s\n' "$(_hrw_failed_run_release_reason)"
 ) >"$FIXTURE_DIR/release-reasons.txt"
 assert_eq "admission contention releases as not launched" "admission=worker_not_launched" \
 	"$(sed -n 1p "$FIXTURE_DIR/release-reasons.txt")"
-assert_eq "other local failures keep the generic release reason" "local=worker_failed" \
+assert_eq "prelaunch guard releases as not launched" "prelaunch=worker_not_launched" \
 	"$(sed -n 2p "$FIXTURE_DIR/release-reasons.txt")"
+assert_eq "other local failures keep the generic release reason" "local=worker_failed" \
+	"$(sed -n 3p "$FIXTURE_DIR/release-reasons.txt")"
 
 write_retry_fixture() {
 	local name="$1"
@@ -459,6 +494,9 @@ source "$SCRIPT_DIR/worker-lifecycle-common-escalation-gate.sh"
 _report_failure_to_fast_fail "issue-owner-repo-903" "admission_contention" "" >/dev/null 2>&1
 assert_eq "admission contention is not counted as a fast-fail" "absent" \
 	"$(jq -r 'if has("owner/repo/903") then "present" else "absent" end' "$FF_STATE")"
+_report_failure_to_fast_fail "issue-owner-repo-905" "runtime_profile_unconfigured" "" >/dev/null 2>&1
+assert_eq "prelaunch guard is not counted as a fast-fail" "absent" \
+	"$(jq -r 'if has("owner/repo/905") then "present" else "absent" end' "$FF_STATE")"
 _report_failure_to_fast_fail "issue-owner-repo-904" "local_error" "" >/dev/null 2>&1
 assert_eq "local_error control is still counted as a fast-fail" "present" \
 	"$(jq -r 'if has("owner/repo/904") then "present" else "absent" end' "$FF_STATE")"

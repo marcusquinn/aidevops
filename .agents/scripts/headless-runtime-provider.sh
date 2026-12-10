@@ -567,6 +567,12 @@ record_provider_backoff() {
 	if [[ "$reason" == "admission_contention" ]]; then
 		return 0
 	fi
+	# GH#42428: deterministic exit-86 prelaunch/invocation guards stop locally
+	# before provider traffic and must not back off a healthy model or provider.
+	if declare -F _headless_prelaunch_guard_is_known >/dev/null 2>&1 &&
+		_headless_prelaunch_guard_is_known "$reason"; then
+		return 0
+	fi
 
 	# Auth errors and account quota exhaustion back off at provider level
 	# (shared credentials/account state). Rate limits and provider errors back

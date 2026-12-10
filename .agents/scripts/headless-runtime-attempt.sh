@@ -591,6 +591,14 @@ _append_run_attempt_diagnostics() {
 			fi
 		fi
 	fi
+	local _prelaunch_guard=""
+	if [[ -n "${exit_code_file:-}" && -f "${exit_code_file}.prelaunch_guard" ]]; then
+		_prelaunch_guard=$(<"${exit_code_file}.prelaunch_guard") || _prelaunch_guard=""
+		rm -f "${exit_code_file}.prelaunch_guard" 2>/dev/null || true
+		if [[ -n "$_prelaunch_guard" && -z "${_WORKER_PRELAUNCH_FAILURE_REASON:-}" ]]; then
+			_WORKER_PRELAUNCH_FAILURE_REASON="$_prelaunch_guard"
+		fi
+	fi
 	{
 		printf '\n[WORKER_EXIT_DIAGNOSTICS] exit_code=%s model=%s role=%s session_key=%s\n' "$exit_code" "$selected_model" "$role" "$session_key"
 		printf '[WORKER_EXIT_DIAGNOSTICS] structured exit_code=%s kill_reason=%s session_key=%s\n' "$exit_code" "${_metric_kill_reason:-unknown}" "$session_key"
@@ -601,6 +609,13 @@ _append_run_attempt_diagnostics() {
 		124) printf '[WORKER_EXIT_DIAGNOSTICS] cause=watchdog_kill (no LLM activity within timeout)\n' ;;
 		137) printf '[WORKER_EXIT_DIAGNOSTICS] cause=SIGKILL (OOM or external kill)\n' ;;
 		143) printf '[WORKER_EXIT_DIAGNOSTICS] cause=SIGTERM (graceful termination)\n' ;;
+		86)
+			if [[ -n "$_prelaunch_guard" ]]; then
+				printf '[WORKER_EXIT_DIAGNOSTICS] cause=%s (prelaunch guard exit_code=86)\n' "$_prelaunch_guard"
+			else
+				printf '[WORKER_EXIT_DIAGNOSTICS] classification=pending (exit_code=%s)\n' "$exit_code"
+			fi
+			;;
 		0) [[ "$diag_incomplete_msgs" -le 0 ]] || printf '[WORKER_EXIT_DIAGNOSTICS] cause=mid_turn_death (session %s has %s incomplete assistant messages — API likely dropped)\n' "$diag_session_id" "$diag_incomplete_msgs" ;;
 		*) printf '[WORKER_EXIT_DIAGNOSTICS] classification=pending (exit_code=%s)\n' "$exit_code" ;;
 		esac

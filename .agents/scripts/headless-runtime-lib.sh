@@ -319,6 +319,10 @@ classify_failure_reason() {
 	if _classify_lifecycle_admission_contention "$lowered" "$exit_code"; then
 		return 0
 	fi
+	if declare -F _classify_prelaunch_guard_failure >/dev/null 2>&1 &&
+		_classify_prelaunch_guard_failure "$lowered" "$exit_code"; then
+		return 0
+	fi
 	if _classify_local_runtime_failure "$lowered"; then
 		return 0
 	fi
@@ -1594,10 +1598,15 @@ CANARY_SATURATION_PERCENT="${CANARY_SATURATION_PERCENT:-98}"
 CANARY_OVERLOAD_LOAD_MULTIPLIER="${CANARY_OVERLOAD_LOAD_MULTIPLIER:-4}"
 
 _headless_opencode_profile_is_v2() {
-	# Explicit env wins; otherwise resolve through the profile document (same
-	# resolver as setup/Pulse). Cached per shell process, never exported.
+	# Explicit env wins; otherwise resolve effective profile (falling back from
+	# unconfigured default V2 to V1 when headless-runtime-profile.sh is loaded, GH#42428).
 	if [[ -n "${AIDEVOPS_OPENCODE_PROFILE:-}" ]]; then
 		[[ "$AIDEVOPS_OPENCODE_PROFILE" == "v2" ]] && return 0
+		return 1
+	fi
+	if declare -F _headless_resolve_effective_opencode_profile >/dev/null 2>&1; then
+		_headless_resolve_effective_opencode_profile
+		[[ "${_HEADLESS_EFFECTIVE_OPENCODE_PROFILE:-v1}" == "v2" ]] && return 0
 		return 1
 	fi
 	if [[ -z "${_HEADLESS_OPENCODE_DEFAULT_PROFILE:-}" ]]; then
