@@ -213,9 +213,11 @@ _invoke_opencode_export_isolation() {
 	if ! _headless_run_is_ephemeral "$runtime_role" && [[ ! -f "$_WORKER_ISOLATED_DB_PATH" ]]; then
 		local shared_db=""
 		shared_db=$(_headless_shared_opencode_db)
-		if _headless_opencode_profile_is_v2 && [[ ! -f "$shared_db" ]] &&
+		if _headless_opencode_profile_is_v2 && ! _shared_opencode_db_has_schema "$shared_db" &&
 			! _seed_worker_db_from_schema_template "$_WORKER_ISOLATED_DB_PATH"; then
-			print_info "[lifecycle] db_schema_init_skipped reason=v2_shared_db_absent dir=$isolated_data_dir pid=$$"
+			local skip_reason="v2_shared_db_absent"
+			[[ -f "$shared_db" ]] && skip_reason="v2_shared_db_uninitialized"
+			print_info "[lifecycle] db_schema_init_skipped reason=${skip_reason} dir=$isolated_data_dir pid=$$"
 		elif [[ ! -f "$_WORKER_ISOLATED_DB_PATH" ]] &&
 			! _initialize_worker_db_from_shared_schema "$_WORKER_ISOLATED_DB_PATH" "$shared_db"; then
 			_invoke_opencode_fail_guard "worker_db_schema_init_failed" \

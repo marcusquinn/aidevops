@@ -573,7 +573,7 @@ SQL
 _hold_exclusive_sqlite_lock() {
 	local db_path="$1"
 	local holder_pid="" probe=0
-	printf 'BEGIN EXCLUSIVE;\n.shell sleep 60\nCOMMIT;\n' | sqlite3 "$db_path" >/dev/null 2>&1 &
+	printf '.timeout 5000\n.bail on\nBEGIN EXCLUSIVE;\n.shell sleep 60\nCOMMIT;\n' | sqlite3 "$db_path" >/dev/null 2>&1 &
 	holder_pid=$!
 	while [[ "$probe" -lt 50 ]]; do
 		if ! sqlite3 "$db_path" "SELECT COUNT(*) FROM sqlite_master;" >/dev/null 2>&1; then
@@ -622,6 +622,7 @@ SQL
 	export AIDEVOPS_WORKER_DB_TEMPLATE="$template"
 	export AIDEVOPS_WORKER_DB_INIT_ATTEMPTS=2
 	export AIDEVOPS_WORKER_DB_INIT_RETRY_DELAY=3
+	export AIDEVOPS_SQLITE_TIMEOUT_MS=200
 	# A short busy timeout keeps the locked attempts fast; restore it afterwards.
 	saved_timeout_fn=$(declare -f sqlite3_with_timeout)
 	sqlite3_with_timeout() {
@@ -654,7 +655,7 @@ SQL
 	fi
 
 	eval "$saved_timeout_fn"
-	unset AIDEVOPS_WORKER_DB_TEMPLATE AIDEVOPS_WORKER_DB_INIT_ATTEMPTS AIDEVOPS_WORKER_DB_INIT_RETRY_DELAY
+	unset AIDEVOPS_WORKER_DB_TEMPLATE AIDEVOPS_WORKER_DB_INIT_ATTEMPTS AIDEVOPS_WORKER_DB_INIT_RETRY_DELAY AIDEVOPS_SQLITE_TIMEOUT_MS
 
 	if [[ "$live_status" -eq 0 && "$template_state" == $'7\n1\n0' && "$ledgerless_stored" == "no" &&
 		"$seeded_status" == "0" && "$seeded_state" == $'7\n1\n0' && "$seeded_logged" == "yes" &&
@@ -1114,6 +1115,18 @@ SQL
 
 	sqlite_wrapper=$(declare -f sqlite3_with_timeout | sed '1s/sqlite3_with_timeout/sqlite3_with_timeout_original_for_test/')
 	eval "$sqlite_wrapper"
+	local readonly_wrapper
+	readonly_wrapper=$(declare -f sqlite3_readonly_with_timeout | sed '1s/sqlite3_readonly_with_timeout/sqlite3_readonly_with_timeout_original_for_test/')
+	eval "$readonly_wrapper"
+	sqlite3_readonly_with_timeout() {
+		local db_path="${1:-}"
+		local sql_arg="${2:-}"
+		if [[ "$db_path" == "$shared_db" && "$sql_arg" == ".schema __drizzle_migrations" ]]; then
+			return 1
+		fi
+		sqlite3_readonly_with_timeout_original_for_test "$@"
+		return $?
+	}
 	sqlite3_with_timeout() {
 		local db_path="${1:-}"
 		local sql_arg="${2:-}"
@@ -1138,6 +1151,8 @@ SQL
 
 	eval "$(declare -f sqlite3_with_timeout_original_for_test | sed '1s/sqlite3_with_timeout_original_for_test/sqlite3_with_timeout/')"
 	unset -f sqlite3_with_timeout_original_for_test
+	eval "$(declare -f sqlite3_readonly_with_timeout_original_for_test | sed '1s/sqlite3_readonly_with_timeout_original_for_test/sqlite3_readonly_with_timeout/')"
+	unset -f sqlite3_readonly_with_timeout_original_for_test
 
 	if [[ "$rc" == "1" && "$create_attempts" == "0" ]]; then
 		print_result "copy worker DB migration ledger stops when schema query fails" 0

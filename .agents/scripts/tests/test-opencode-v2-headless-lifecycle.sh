@@ -328,6 +328,53 @@ else
 	_fail "configured V2 absent shared DB check mismatch: '$v2_fresh_check'"
 fi
 
+# 11. GH#42433: 0-byte V2 shared opencode.db skips schema pre-seed without exit
+#     86, read probes never create a 0-byte file, and _merge_worker_db bootstraps
+#     a 0-byte V2 shared DB atomically from a healthy worker DB.
+v2_zero_db_dir="${SANDBOX}/v2-zero-byte-db"
+mkdir -p "${v2_zero_db_dir}/config/opencode" "${v2_zero_db_dir}/data/opencode" "${SANDBOX}/v2-zero-worker/opencode"
+printf '{"anthropic":{"type":"api","key":"test-v2-key"}}\n' >"${v2_zero_db_dir}/data/opencode/auth.json"
+printf '{"model":"anthropic/claude-sonnet-5-5"}\n' >"${v2_zero_db_dir}/config/opencode/opencode.json"
+: >"${v2_zero_db_dir}/data/opencode/opencode.db"
+v2_zero_check=$(HOME="${SANDBOX}/fake-home" AIDEVOPS_AGENTS_DIR="${SCRIPTS_DIR}/.." \
+	AIDEVOPS_OPENCODE_PROFILE=v2 AIDEVOPS_OPENCODE_V2_ROOT="$v2_zero_db_dir" \
+	AIDEVOPS_OPENCODE_V2_DATA_HOME="" AIDEVOPS_WORKER_DB_TEMPLATE="${SANDBOX}/missing-template.db" bash -c '
+	set -euo pipefail
+	source "'"${SCRIPTS_DIR}"'/headless-runtime-helper.sh" >/dev/null
+	# Read probes on an absent path must never create a 0-byte DB file.
+	absent_probe="'"${SANDBOX}"'/probe-must-not-exist.db"
+	_opencode_db_has_table "$absent_probe" "session_v2" && exit 1 || true
+	[[ ! -e "$absent_probe" ]] || exit 1
+	_initialize_worker_db_from_shared_schema_once "'"${SANDBOX}"'/probe-worker.db" "$absent_probe" 2>/dev/null && exit 1 || true
+	[[ ! -e "$absent_probe" ]] || exit 1
+	# 0-byte shared V2 DB must skip schema pre-seed cleanly without exit 86.
+	isolated_data_dir="'"${SANDBOX}"'/v2-zero-worker"
+	runtime_role="worker"
+	public_triage=0
+	private_workload=0
+	exit_code_file="'"${SANDBOX}"'/v2-zero.exit"
+	output_file="'"${SANDBOX}"'/v2-zero.out"
+	_invoke_persisted_session=""
+	skip_log=$(_invoke_opencode_export_isolation 2>&1)
+	[[ "$skip_log" == *"reason=v2_shared_db_uninitialized"* ]] || { printf "bad_log=%s\n" "$skip_log"; exit 1; }
+	# Populate worker DB as opencode2 standalone would, then merge into 0-byte shared DB.
+	sqlite3 "${isolated_data_dir}/opencode/opencode.db" "
+		CREATE TABLE project (id TEXT PRIMARY KEY, worktree TEXT NOT NULL);
+		CREATE TABLE session_v2 (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, time_suspended INTEGER, resume_attempts INTEGER DEFAULT 0);
+		INSERT INTO project VALUES ('\''proj_boot'\'', '\''/tmp/p'\'');
+		INSERT INTO session_v2 VALUES ('\''ses_boot_1'\'', '\''proj_boot'\'', 123456, 2);
+	"
+	_merge_worker_db "$isolated_data_dir" >/dev/null 2>&1
+	shared=$(_headless_shared_opencode_db)
+	row=$(sqlite3 -readonly "$shared" "SELECT id || '\'':'\'' || COALESCE(time_suspended, '\''null'\'') || '\'':'\'' || resume_attempts FROM session_v2 WHERE id='\''ses_boot_1'\'';")
+	printf "ok|%s\n" "$row"
+')
+if [[ "$v2_zero_check" == "ok|ses_boot_1:null:0" ]]; then
+	_pass "0-byte V2 shared DB skips pre-seed, read probes never create 0-byte files, and merge bootstraps cleanly (GH#42433)"
+else
+	_fail "0-byte V2 shared DB check mismatch: '$v2_zero_check'"
+fi
+
 printf '\nV2 headless lifecycle tests: %d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]] || exit 1
 exit 0

@@ -61,6 +61,33 @@ _headless_shared_opencode_db() {
 	return 0
 }
 
+# Open an existing non-empty SQLite DB read-only so read probes never create a
+# 0-byte file on disk when the DB is absent (GH#42433).
+# Args: $1 = DB path, $2... = sqlite3 arguments.
+sqlite3_readonly_with_timeout() {
+	local db_path="$1"
+	shift
+	[[ -s "$db_path" ]] || return 1
+	sqlite3 -readonly -cmd ".timeout ${AIDEVOPS_SQLITE_TIMEOUT_MS:-5000}" "$db_path" "$@"
+	return $?
+}
+
+# Return 0 when shared_db is non-empty and either contains user tables or fails
+# the read-only probe (e.g., transient lock so retry/template fallback still
+# runs). Return 1 when absent, 0-byte, or a valid empty SQLite file with no
+# user tables (GH#42433).
+_shared_opencode_db_has_schema() {
+	local shared_db="$1"
+	local has_table=""
+	[[ -s "$shared_db" ]] || return 1
+	if has_table=$(sqlite3_readonly_with_timeout "$shared_db" \
+		"${_HEADLESS_SQL_SELECT} 1 FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' LIMIT 1;" 2>/dev/null); then
+		[[ -n "$has_table" ]] && return 0
+		return 1
+	fi
+	return 0
+}
+
 _headless_shared_opencode_auth_file() {
 	if _headless_db_profile_is_v2; then
 		local v2_data="${AIDEVOPS_OPENCODE_V2_DATA_HOME:-${AIDEVOPS_OPENCODE_V2_ROOT:+${AIDEVOPS_OPENCODE_V2_ROOT}/data}}"
@@ -113,12 +140,12 @@ _copy_worker_db_migration_ledger_table() {
 	local err_file="${4:-$_HEADLESS_DB_NO_ERR_FILE}"
 	local has_shared has_worker schema shared_db_sql
 
-	has_shared=$(sqlite3_with_timeout "$shared_db" "${_HEADLESS_SQL_SELECT} 1 FROM sqlite_master WHERE type = 'table' AND name = '${ledger_table}' LIMIT 1;" 2>/dev/null || true)
+	has_shared=$(sqlite3_readonly_with_timeout "$shared_db" "${_HEADLESS_SQL_SELECT} 1 FROM sqlite_master WHERE type = 'table' AND name = '${ledger_table}' LIMIT 1;" 2>/dev/null || true)
 	[[ -n "$has_shared" ]] || return 0
 
-	has_worker=$(sqlite3_with_timeout "$worker_db" "${_HEADLESS_SQL_SELECT} 1 FROM sqlite_master WHERE type = 'table' AND name = '${ledger_table}' LIMIT 1;" 2>/dev/null || true)
+	has_worker=$(sqlite3_readonly_with_timeout "$worker_db" "${_HEADLESS_SQL_SELECT} 1 FROM sqlite_master WHERE type = 'table' AND name = '${ledger_table}' LIMIT 1;" 2>/dev/null || true)
 	if [[ -z "$has_worker" ]]; then
-		if ! schema=$(sqlite3_with_timeout "$shared_db" ".schema ${ledger_table}" 2>>"$err_file") || [[ -z "$schema" ]] || ! printf '%s\n' "$schema" | sqlite3_with_timeout "$worker_db" >/dev/null 2>>"$err_file"; then
+		if ! schema=$(sqlite3_readonly_with_timeout "$shared_db" ".schema ${ledger_table}" 2>>"$err_file") || [[ -z "$schema" ]] || ! printf '%s\n' "$schema" | sqlite3_with_timeout "$worker_db" >/dev/null 2>>"$err_file"; then
 			print_warning "OpenCode worker DB could not create ${ledger_table} migration ledger from shared DB"
 			return 1
 		fi
@@ -173,14 +200,14 @@ _worker_db_migration_ledgers_match_shared() {
 	local ledger_table shared_count worker_count expected_ledgers=0
 	local has_table
 
-	[[ -f "$worker_db" && -f "$shared_db" ]] || return 1
+	[[ -s "$worker_db" && -s "$shared_db" ]] || return 1
 	for ledger_table in __drizzle_migrations data_migration migration; do
-		if ! has_table=$(sqlite3_with_timeout "$shared_db" "${_HEADLESS_SQL_SELECT} 1 FROM sqlite_master WHERE type = 'table' AND name = '${ledger_table}' LIMIT 1;"); then
+		if ! has_table=$(sqlite3_readonly_with_timeout "$shared_db" "${_HEADLESS_SQL_SELECT} 1 FROM sqlite_master WHERE type = 'table' AND name = '${ledger_table}' LIMIT 1;"); then
 			return 0
 		fi
 		[[ -n "$has_table" ]] || continue
 
-		if ! shared_count=$(sqlite3_with_timeout "$shared_db" "${_HEADLESS_SQL_SELECT} COUNT(*) FROM main.\"${ledger_table}\";"); then
+		if ! shared_count=$(sqlite3_readonly_with_timeout "$shared_db" "${_HEADLESS_SQL_SELECT} COUNT(*) FROM main.\"${ledger_table}\";"); then
 			return 0
 		fi
 		[[ "$shared_count" =~ ^[0-9]+$ ]] || shared_count=0
@@ -189,12 +216,12 @@ _worker_db_migration_ledgers_match_shared() {
 		fi
 		expected_ledgers=1
 
-		if ! has_table=$(sqlite3_with_timeout "$worker_db" "${_HEADLESS_SQL_SELECT} 1 FROM sqlite_master WHERE type = 'table' AND name = '${ledger_table}' LIMIT 1;"); then
+		if ! has_table=$(sqlite3_readonly_with_timeout "$worker_db" "${_HEADLESS_SQL_SELECT} 1 FROM sqlite_master WHERE type = 'table' AND name = '${ledger_table}' LIMIT 1;"); then
 			return 0
 		fi
 		[[ -n "$has_table" ]] || return 1
 
-		if ! worker_count=$(sqlite3_with_timeout "$worker_db" "${_HEADLESS_SQL_SELECT} COUNT(*) FROM main.\"${ledger_table}\";"); then
+		if ! worker_count=$(sqlite3_readonly_with_timeout "$worker_db" "${_HEADLESS_SQL_SELECT} COUNT(*) FROM main.\"${ledger_table}\";"); then
 			return 0
 		fi
 		[[ "$worker_count" =~ ^[0-9]+$ ]] || worker_count=0
@@ -238,7 +265,7 @@ _opencode_db_tables_with_column() {
 	local column_name_sql
 
 	column_name_sql=$(sql_escape "$column_name")
-	sqlite3_with_timeout "$db_path" \
+	sqlite3_readonly_with_timeout "$db_path" \
 		"${_HEADLESS_SQL_SELECT} DISTINCT m.name FROM sqlite_master AS m JOIN pragma_table_info(m.name) AS p WHERE m.type = 'table' AND m.name NOT LIKE 'sqlite_%' AND p.name = '${column_name_sql}' ORDER BY m.name;"
 	return $?
 }
@@ -253,7 +280,7 @@ _opencode_db_has_table() {
 	local table_name_sql result
 
 	table_name_sql=$(sql_escape "$table_name")
-	result=$(sqlite3_with_timeout "$db_path" "${_HEADLESS_SQL_SELECT} 1 FROM sqlite_master WHERE type = 'table' AND name = '${table_name_sql}' LIMIT 1;" 2>/dev/null || true)
+	result=$(sqlite3_readonly_with_timeout "$db_path" "${_HEADLESS_SQL_SELECT} 1 FROM sqlite_master WHERE type = 'table' AND name = '${table_name_sql}' LIMIT 1;" 2>/dev/null || true)
 	[[ "$result" == "1" ]]
 }
 
@@ -363,7 +390,7 @@ _initialize_worker_db_from_shared_schema_once() {
 	_WORKER_DB_INIT_STEP=""
 	_WORKER_DB_INIT_DETAIL=""
 	[[ -d "${worker_db%/*}" ]] || err_file="$_HEADLESS_DB_NO_ERR_FILE"
-	if ! schema_sql=$(sqlite3_with_timeout "$shared_db" ".schema --nosys" 2>"$err_file") || [[ -z "$schema_sql" ]]; then
+	if ! schema_sql=$(sqlite3_readonly_with_timeout "$shared_db" ".schema --nosys" 2>"$err_file") || [[ -z "$schema_sql" ]]; then
 		_worker_db_init_attempt_failed "read_shared_schema" "$err_file"
 		return 1
 	fi
@@ -376,7 +403,7 @@ _initialize_worker_db_from_shared_schema_once() {
 		rm -f "$worker_db" "${worker_db}-wal" "${worker_db}-shm" 2>/dev/null || true
 		return 1
 	fi
-	if ! user_version=$(sqlite3_with_timeout "$shared_db" "PRAGMA user_version;" 2>"$err_file") ||
+	if ! user_version=$(sqlite3_readonly_with_timeout "$shared_db" "PRAGMA user_version;" 2>"$err_file") ||
 		[[ ! "$user_version" =~ ^[0-9]+$ ]]; then
 		_worker_db_init_attempt_failed "read_user_version" "$err_file"
 		return 1
@@ -443,11 +470,11 @@ _store_worker_db_schema_template() {
 _worker_db_schema_template_usable() {
 	local db="$1"
 	local check="" ledger_table="" rows=""
-	check=$(sqlite3_with_timeout "$db" "PRAGMA quick_check;" 2>/dev/null) || return 1
+	check=$(sqlite3_readonly_with_timeout "$db" "PRAGMA quick_check;" 2>/dev/null) || return 1
 	[[ "$check" == "ok" ]] || return 1
 	for ledger_table in __drizzle_migrations data_migration migration; do
 		_opencode_db_has_table "$db" "$ledger_table" || continue
-		rows=$(sqlite3_with_timeout "$db" "${_HEADLESS_SQL_SELECT} COUNT(*) FROM main.\"${ledger_table}\";" 2>/dev/null) || continue
+		rows=$(sqlite3_readonly_with_timeout "$db" "${_HEADLESS_SQL_SELECT} COUNT(*) FROM main.\"${ledger_table}\";" 2>/dev/null) || continue
 		[[ "$rows" =~ ^[1-9][0-9]*$ ]] && return 0
 	done
 	return 1
@@ -542,6 +569,47 @@ _clear_v2_worker_resume_claims() {
 	return 0
 }
 
+# Bootstrap an absent or 0-byte shared V2 DB atomically from a healthy worker DB
+# when pre-seed was skipped on an uninitialized V2 runner (GH#42433).
+# Returns 0 if bootstrapped (caller should treat merge as complete), 1 otherwise.
+_bootstrap_empty_v2_shared_db() {
+	local worker_db="$1"
+	local shared_db="$2"
+	local shared_dir="${shared_db%/*}"
+	local lock_dir="${shared_db}.bootstrap.lock"
+	local tmp_db="${shared_db}.bootstrap.$$"
+	local tmp_sql="" check="" waited=0
+
+	_headless_db_profile_is_v2 || return 1
+	[[ -s "$worker_db" && ! -s "$shared_db" ]] || return 1
+	_opencode_db_has_table "$worker_db" "$_HEADLESS_SESSION_TABLE_V2" || return 1
+	mkdir -p "$shared_dir" 2>/dev/null || return 1
+	while ! mkdir "$lock_dir" 2>/dev/null; do
+		waited=$((waited + 1))
+		[[ "$waited" -lt 25 ]] || return 1
+		sleep 0.2
+	done
+	if [[ -s "$shared_db" ]]; then
+		rmdir "$lock_dir" 2>/dev/null || true
+		return 1
+	fi
+	_clear_v2_worker_resume_claims "$worker_db" "$_HEADLESS_SESSION_TABLE_V2"
+	rm -f "$tmp_db" 2>/dev/null || true
+	tmp_sql=$(sql_escape "$tmp_db")
+	if (umask 077 && sqlite3_with_timeout "$worker_db" "VACUUM INTO '${tmp_sql}';" >/dev/null 2>&1) &&
+		check=$(sqlite3_readonly_with_timeout "$tmp_db" "PRAGMA quick_check;" 2>/dev/null) &&
+		[[ "$check" == "ok" ]] &&
+		mv -f "$tmp_db" "$shared_db" 2>/dev/null; then
+		rmdir "$lock_dir" 2>/dev/null || true
+		_record_worker_sessions "$worker_db" || print_warning "[lifecycle] worker_session_ledger_write_failed pid=$$"
+		print_info "[lifecycle] v2_shared_db_bootstrapped_from_worker pid=$$"
+		return 0
+	fi
+	rm -f "$tmp_db" 2>/dev/null || true
+	rmdir "$lock_dir" 2>/dev/null || true
+	return 1
+}
+
 #######################################
 # Merge worker's complete isolated session graph back to the shared DB.
 # Called after worker exits. Any schema drift or SQL failure rolls back and is
@@ -561,8 +629,11 @@ _merge_worker_db() {
 	if [[ ! -f "$worker_db" ]]; then
 		return 0
 	fi
-	if [[ ! -f "$shared_db" ]]; then
-		return 1
+	if [[ ! -s "$shared_db" ]]; then
+		if _bootstrap_empty_v2_shared_db "$worker_db" "$shared_db"; then
+			return 0
+		fi
+		[[ -s "$shared_db" ]] || return 1
 	fi
 	_opencode_db_graph_schema_matches "$worker_db" "$shared_db" || return 1
 	session_table=$(_headless_session_table "$shared_db")
@@ -957,10 +1028,10 @@ _ensure_shared_session_active() {
 	local session_id_sql session_exists session_table
 	session_id_sql=$(sql_escape "$session_id")
 	session_table=$(_headless_session_table "$shared_db")
-	session_exists=$(sqlite3_with_timeout "$shared_db" "${_HEADLESS_SQL_SELECT} COUNT(*) FROM ${session_table} WHERE id = '${session_id_sql}';" 2>/dev/null) || return 1
+	session_exists=$(sqlite3_readonly_with_timeout "$shared_db" "${_HEADLESS_SQL_SELECT} COUNT(*) FROM ${session_table} WHERE id = '${session_id_sql}';" 2>/dev/null) || return 1
 	[[ "$session_exists" != "1" ]] || return 0
 	_restore_archived_worker_session "$shared_db" "$session_id" || return 1
-	session_exists=$(sqlite3_with_timeout "$shared_db" "${_HEADLESS_SQL_SELECT} COUNT(*) FROM ${session_table} WHERE id = '${session_id_sql}';" 2>/dev/null) || return 1
+	session_exists=$(sqlite3_readonly_with_timeout "$shared_db" "${_HEADLESS_SQL_SELECT} COUNT(*) FROM ${session_table} WHERE id = '${session_id_sql}';" 2>/dev/null) || return 1
 	[[ "$session_exists" == "1" ]] || return 1
 	return 0
 }
@@ -977,7 +1048,7 @@ _seed_worker_db_session_context() {
 	local clear_session_sql="" copy_session_sql="" clear_project_sql="" copy_project_sql=""
 	local clear_event_sequence_sql="" copy_event_sequence_sql="" clear_event_sql="" copy_event_sql=""
 
-	[[ -n "$isolated_dir" && -n "$session_id" && -f "$shared_db" ]] || return 1
+	[[ -n "$isolated_dir" && -n "$session_id" && -s "$shared_db" ]] || return 1
 	mkdir -p "${isolated_dir}/opencode" 2>/dev/null || return 1
 	session_id_sql=$(sql_escape "$session_id")
 	session_table=$(_headless_session_table "$shared_db")
