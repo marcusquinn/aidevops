@@ -23,6 +23,7 @@ PROFILE_HELPER="${SCRIPT_DIR}/opencode-runtime-profile.py"
 SERVICE_HELPER="${SCRIPT_DIR}/opencode-service-helper.py"
 MCP_MIGRATE_HELPER="${SCRIPT_DIR}/opencode_v2_mcp_migrate.py"
 CREDENTIAL_MIGRATE_HELPER="${SCRIPT_DIR}/opencode_v2_credential_migrate.py"
+HISTORY_MIGRATE_HELPER="${SCRIPT_DIR}/opencode_v2_history_migrate.py"
 SERVICE_CONFIG="${HOME}/.config/aidevops/opencode-service.json"
 WORK_DIR="${AIDEVOPS_WORK_DIR:-${HOME}/.aidevops/.agent-workspace/work}"
 CONFIG_DIR="${HOME}/.config/opencode"
@@ -76,6 +77,9 @@ Commands:
   migrate-credentials [--provider ID] [--dry-run] [--yes]
                           Audit V1->V2 provider credential parity and migrate
                           opt-in V1 API keys via V2's loopback integration API
+  migrate-history [--dry-run] [--source PATH] [--limit N]
+                          Audit and import active V1 session history into the
+                          isolated OpenCode 2 database via V2's session import API
   use-stable [--yes] [--dry-run]
                           Switch a global OpenCode 2 back to stable OpenCode 1.
                           Moves OpenCode 2 data folders to timestamped backups,
@@ -562,6 +566,82 @@ cmd_migrate_credentials() {
 	return $?
 }
 
+# GH#42527: report active V1 session history import progress when V2 is active.
+_v2_history_parity_status() {
+	[[ -f "$HISTORY_MIGRATE_HELPER" ]] || return 0
+	command -v python3 >/dev/null 2>&1 || return 0
+	local summary=""
+	summary=$(python3 "$HISTORY_MIGRATE_HELPER" audit --format summary 2>/dev/null || true)
+	[[ -n "$summary" ]] || return 0
+	local first=1 line=""
+	while IFS= read -r line; do
+		[[ -n "$line" ]] || continue
+		if [[ "$first" -eq 1 ]]; then
+			printf '  V1 history:      %s\n' "$line"
+			first=0
+		else
+			printf '                   %s\n' "$line"
+		fi
+	done <<<"$summary"
+	return 0
+}
+
+cmd_migrate_history() {
+	[[ -f "$HISTORY_MIGRATE_HELPER" ]] || {
+		printf 'History migration helper not found: %s\n' "$HISTORY_MIGRATE_HELPER" >&2
+		return 1
+	}
+	command -v python3 >/dev/null 2>&1 || {
+		printf 'python3 is required for migrate-history.\n' >&2
+		return 1
+	}
+	local -a global_args=()
+	local -a sub_args=()
+	local expect_opt="" arg="" opt_name="" opt_val=""
+	for arg in "$@"; do
+		if [[ -n "$expect_opt" ]]; then
+			if [[ -z "$arg" ]]; then
+				printf 'Option --%s requires a non-empty value\n' "$expect_opt" >&2
+				return 1
+			fi
+			if [[ "$expect_opt" == limit ]]; then
+				sub_args+=("--${expect_opt}" "$arg")
+			else
+				global_args+=("--${expect_opt}" "$arg")
+			fi
+			expect_opt=""
+			continue
+		fi
+		case "$arg" in
+		--dry-run) sub_args+=("$arg") ;;
+		--source | --v2-db | --state-file | --service-json | --limit)
+			expect_opt="${arg#--}"
+			;;
+		--source=* | --v2-db=* | --state-file=* | --service-json=* | --limit=*)
+			opt_name="${arg%%=*}"
+			opt_val="${arg#*=}"
+			if [[ -z "$opt_val" ]]; then
+				printf 'Option %s requires a non-empty value\n' "$opt_name" >&2
+				return 1
+			fi
+			if [[ "$opt_name" == --limit ]]; then
+				sub_args+=("$opt_name" "$opt_val")
+			else
+				global_args+=("$opt_name" "$opt_val")
+			fi
+			;;
+		-h | --help) _usage; return 0 ;;
+		*) printf 'Unknown option: %s\n' "$arg" >&2; _usage >&2; return 1 ;;
+		esac
+	done
+	if [[ -n "$expect_opt" ]]; then
+		printf 'Missing value for --%s\n' "$expect_opt" >&2
+		return 1
+	fi
+	python3 "$HISTORY_MIGRATE_HELPER" ${global_args[@]+"${global_args[@]}"} migrate ${sub_args[@]+"${sub_args[@]}"}
+	return $?
+}
+
 cmd_status() {
 	_load_state
 	local preview="" active_profile="" v2_readiness=""
@@ -588,6 +668,7 @@ cmd_status() {
 		_v2_oauth_pool_readiness
 		_v2_provider_parity_status
 		_v2_mcp_parity_status
+		_v2_history_parity_status
 	fi
 	if [[ "$active_profile" == "v2" ]]; then
 		_v2_tabby_v1_launch_status
@@ -1030,6 +1111,7 @@ main() {
 	migrate-tabby) cmd_migrate_tabby "$@" ;;
 	migrate-mcp) cmd_migrate_mcp "$@" ;;
 	migrate-credentials) cmd_migrate_credentials "$@" ;;
+	migrate-history) cmd_migrate_history "$@" ;;
 	use-stable) cmd_use_stable "$@" ;;
 	help | -h | --help) _usage ;;
 	*) printf 'Unknown command: %s\n' "$command" >&2; _usage >&2; return 1 ;;

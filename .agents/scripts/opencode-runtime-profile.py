@@ -7,7 +7,6 @@ import importlib.util
 import json
 import os
 import re
-import shutil
 import subprocess  # nosec B404 -- fixed `--version` argv probe only, never a shell
 import sys
 from pathlib import Path
@@ -64,13 +63,24 @@ def profile_for_major(document, major):
     return ''
 
 
+def _load_sibling_module(module_name):
+    """Load a sibling helper module from this script's directory."""
+    helper_path = Path(__file__).resolve().parent / f'{module_name}.py'
+    spec = importlib.util.spec_from_file_location(module_name, helper_path)
+    if spec is None or spec.loader is None:
+        raise SystemExit(f'OpenCode helper not found: {helper_path}')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def installed_profile(document, binary=None):
     """Return the profile of the installed global OpenCode binary, or '' if unknown.
 
     This is the single installed-major detector shared by plugin setup, binary
     validation, agent config generation and the config verifier (GH#38922).
     """
-    binary = binary or shutil.which('opencode')
+    binary = binary or _load_sibling_module('_opencode_shared_profile').find_global_opencode_binary()
     if not binary:
         return ''
     try:
@@ -87,22 +97,9 @@ def installed_profile(document, binary=None):
 
 
 def shared_config_profile(document):
-    """Return the profile that governs the shared ~/.config/opencode config.
-
-    An explicit AIDEVOPS_OPENCODE_PROFILE wins, except when it comes from an
-    isolated runtime session whose OPENCODE_CONFIG targets another file. Then
-    the installed global `opencode` decides, and the document default last.
-    """
-    override = os.environ.get('AIDEVOPS_OPENCODE_PROFILE')
-    if override:
-        session_config = os.environ.get('OPENCODE_CONFIG')
-        shared_config = os.path.expanduser('~/.config/opencode/opencode.json')
-        if not session_config or os.path.realpath(os.path.expanduser(session_config)) == os.path.realpath(
-                shared_config):
-            return override
-        print(f'  Ignoring AIDEVOPS_OPENCODE_PROFILE={override} from isolated runtime session '
-              f'(OPENCODE_CONFIG targets another file)', file=sys.stderr)
-    return installed_profile(document) or document['default']
+    """Return the profile that governs the shared ~/.config/opencode config (GH#42542)."""
+    helper = _load_sibling_module('_opencode_shared_profile')
+    return helper.resolve_shared_config_profile(document, installed_profile(document))
 
 
 def format_value(value):
@@ -130,13 +127,7 @@ def v2_runtime_readiness(_document, args):
     """Delegate isolated OpenCode V2 readiness checks to _opencode_v2_readiness.py (GH#42406, GH#42535)."""
     if args and args != ['--headless']:
         raise SystemExit(USAGE)
-    helper_path = Path(__file__).resolve().parent / '_opencode_v2_readiness.py'
-    spec = importlib.util.spec_from_file_location('_opencode_v2_readiness', helper_path)
-    if spec is None or spec.loader is None:
-        raise SystemExit(f'OpenCode V2 readiness helper not found: {helper_path}')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.v2_runtime_readiness(headless=bool(args))
+    return _load_sibling_module('_opencode_v2_readiness').v2_runtime_readiness(headless=bool(args))
 
 
 USAGE = ('Usage: opencode-runtime-profile.py default | selected [FIELD] | detect VERSION | '

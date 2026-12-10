@@ -237,8 +237,24 @@ aidevops opencode-runtime migrate-credentials --provider openrouter
 `migrate-credentials` submits API keys in-process via `POST /api/integration/{id}/connect/key`
 without copying OAuth tokens or printing secret values. Custom V1 `provider`
 config blocks are listed separately because V2 uses `providers` with `package`
-and `settings.baseURL`. For pooled Anthropic and OpenAI OAuth auth, enroll
-independently into the shim's private pool (never copy the V1 pool):
+and `settings.baseURL`.
+
+To import active V1 session history (default and per-project V1 SQLite databases)
+into the isolated V2 database without modifying V1 databases or unpacking sealed
+`opencode-archive*.db` segments:
+
+```bash
+aidevops opencode-runtime migrate-history --dry-run
+aidevops opencode-runtime migrate-history
+```
+
+`migrate-history` creates a verified SQLite backup of the V2 database before
+importing, preserves parent-before-child session ordering, and persists a
+resumable state file so reruns only import new V1 sessions. Sealed monthly
+archive segments remain read-only and searchable via `session_text_search.py`.
+
+For pooled Anthropic and OpenAI OAuth auth, enroll independently into the
+shim's private pool (never copy the V1 pool):
 
 ```bash
 AIDEVOPS_OAUTH_POOL_FILE="$HOME/.aidevops/runtimes/opencode-v2/auth/oauth-pool.json" \
