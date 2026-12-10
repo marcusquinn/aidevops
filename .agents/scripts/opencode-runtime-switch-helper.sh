@@ -361,27 +361,31 @@ cmd_migrate_tabby() {
 		printf 'Python with PyYAML is required for migrate-tabby; run: aidevops tabby sync\n' >&2
 		return 1
 	fi
-	local dry_run=0 tabby_config="" arg="" expect_config=0
+	local dry_run=0 tabby_config="" arg="" expect_config=0 has_config=0
 	for arg in "$@"; do
 		if [[ "$expect_config" -eq 1 ]]; then
 			tabby_config="$arg"
+			has_config=1
 			expect_config=0
 			continue
 		fi
 		case "$arg" in
 		--dry-run) dry_run=1 ;;
 		--tabby-config) expect_config=1 ;;
-		--tabby-config=*) tabby_config="${arg#--tabby-config=}" ;;
+		--tabby-config=*)
+			tabby_config="${arg#--tabby-config=}"
+			has_config=1
+			;;
 		-h | --help) _usage; return 0 ;;
 		*) printf 'Unknown option: %s\n' "$arg" >&2; _usage >&2; return 1 ;;
 		esac
 	done
-	if [[ "$expect_config" -eq 1 ]]; then
-		printf 'Option --tabby-config requires a path\n' >&2
+	if [[ "$expect_config" -eq 1 ]] || [[ "$has_config" -eq 1 && -z "$tabby_config" ]]; then
+		printf 'Option --tabby-config requires a non-empty path\n' >&2
 		return 1
 	fi
 	local -a py_args=("$audit_script")
-	[[ -n "$tabby_config" ]] && py_args+=(--tabby-config "$tabby_config")
+	[[ "$has_config" -eq 1 ]] && py_args+=(--tabby-config "$tabby_config")
 	py_args+=(migrate)
 	[[ "$dry_run" -eq 1 ]] && py_args+=(--dry-run)
 	"$py_bin" "${py_args[@]}"

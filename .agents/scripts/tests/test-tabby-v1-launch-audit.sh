@@ -23,13 +23,15 @@ pass_count=0
 fail_count=0
 
 _pass() {
-	printf 'PASS: %s\n' "$1"
+	local msg="$1"
+	printf 'PASS: %s\n' "$msg"
 	pass_count=$((pass_count + 1))
 	return 0
 }
 
 _fail() {
-	printf 'FAIL: %s\n' "$1" >&2
+	local msg="$1"
+	printf 'FAIL: %s\n' "$msg" >&2
 	fail_count=$((fail_count + 1))
 	return 0
 }
@@ -192,6 +194,91 @@ if [[ "$status_out" == *"Tabby V1 launch: 1 Tabby profile(s) still launch V1 (0 
 	_pass "opencode-runtime status reports remaining Tabby V1 custom wrapper profile"
 else
 	_fail "status output mismatch: $status_out"
+fi
+
+# 6. Edge-case hardening: empty --tabby-config, inline keep-v1 comment, quoted
+# semicolon, mismatched post-session shell, V2 token in assignment, quoted comma
+# in inline args, and folded YAML >- retention.
+if bash "$SWITCH_HELPER" migrate-tabby --tabby-config "" >/dev/null 2>&1 || bash "$SWITCH_HELPER" migrate-tabby --tabby-config= >/dev/null 2>&1; then
+	_fail "empty --tabby-config value was not rejected"
+else
+	_pass "empty --tabby-config value rejected without falling back to default config"
+fi
+
+EDGE_FIXTURE="${TMP_DIR}/edge-config.yaml"
+cat >"$EDGE_FIXTURE" <<'EOF'
+profiles:
+  - name: InlineKeepV1
+    type: local
+    options:
+      command: /bin/zsh
+      args:
+        - -l
+        - -c
+        - 'opencode; exec zsh' # aidevops:keep-v1
+  - name: QuotedSemicolon
+    type: local
+    options:
+      command: /bin/zsh
+      args:
+        - -l
+        - -c
+        - 'export NOTE="a;b=c"; opencode; exec zsh'
+  - name: MismatchedShell
+    type: local
+    options:
+      command: /bin/zsh
+      args:
+        - -l
+        - -c
+        - 'opencode; exec bash'
+  - name: AssignMentionsV2
+    type: local
+    options:
+      command: /bin/zsh
+      args:
+        - -l
+        - -c
+        - 'export NOTE="opencode2"; opencode; exec zsh'
+  - name: InlineCommaArg
+    type: local
+    options:
+      command: /bin/zsh
+      args: ['-l', '-c', 'opencode; exec zsh', 'tabby,project']
+  - name: FoldedScalar
+    type: local
+    options:
+      command: /bin/zsh
+      args:
+        - -l
+        - -c
+        - >-
+          opencode; exec zsh
+EOF
+
+edge_check=$("$PYTHON_BIN" - "$SCRIPTS_DIR" "$EDGE_FIXTURE" <<'PY'
+import sys, yaml
+sys.path.insert(0, sys.argv[1])
+from tabby_v1_launch_audit import migrate_tabby_config
+
+text = open(sys.argv[2], encoding="utf-8").read()
+updated, migrated, wrappers, opted_out = migrate_tabby_config(text)
+assert {f.name for f in opted_out} == {"InlineKeepV1"}, opted_out
+assert {f.name for f in migrated} == {"AssignMentionsV2", "InlineCommaArg"}, migrated
+assert {f.name for f in wrappers} == {"QuotedSemicolon", "MismatchedShell", "FoldedScalar"}, wrappers
+doc = yaml.safe_load(updated)
+by_name = {p["name"]: p for p in doc["profiles"]}
+assert by_name["InlineCommaArg"]["options"]["args"] == [
+    "-l", "-c", "exec aidevops opencode --tabby-shell", "tabby,project"
+], by_name["InlineCommaArg"]
+assert by_name["InlineKeepV1"]["options"]["args"][2] == "opencode; exec zsh"
+print("ok")
+PY
+)
+if [[ "$edge_check" == "ok" ]]; then
+	_pass "edge cases: inline keep-v1, quoted semicolon, mismatched shell, V2-in-assignment, inline comma, folded YAML"
+else
+	_fail "edge cases failed: $edge_check"
 fi
 
 printf '\nResults: %d passed, %d failed\n' "$pass_count" "$fail_count"
