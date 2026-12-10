@@ -15,10 +15,9 @@
 #   PARENT_STATUS_STUB_DIR   — directory containing stub JSON files (test mode)
 #
 # Rate-limit budget per invocation:
-#   ~1 REST call for parent body, 1 for sub-issues, 1 per child for PR state,
-#   plus 1 paginated comments read only for a provisional needs-decomposition
-#   contract (GH#37679).
-#   For a 7-phase parent: ~9 REST calls, 0 GraphQL points.
+#   Parent issue and sub-issue reads, one bounded recent-PR listing shared by
+#   all children, and one PR search per child. A provisional needs-decomposition
+#   contract also reads paginated comments (GH#37679).
 #
 # t2741: https://github.com/marcusquinn/aidevops/issues/20477
 
@@ -47,6 +46,7 @@ readonly PARENT_STATUS_VALUE_UNKNOWN="unknown"
 readonly PARENT_STATUS_NEEDS_DECOMPOSITION_MARKER='<!-- parent-close-contract: needs-decomposition -->'
 readonly PARENT_STATUS_KEEP_OPEN_MARKER='<!-- parent-close-contract: keep-open -->'
 readonly PARENT_STATUS_COMPLETE_MARKER='<!-- parent-close-contract: complete -->'
+readonly PARENT_STATUS_PR_FIELDS='number,title,state,mergedAt,mergeStateStatus,body,headRefName,closingIssuesReferences'
 
 # =============================================================================
 # Helpers — gh API wrappers (offline-aware)
@@ -122,11 +122,12 @@ _fetch_sub_issues() {
 }
 
 # Fetch linked PR state for an issue (uses search for associated PRs).
-# Returns a compact JSON object: {number, state, mergedAt, mergeable, title}
-# or "{}" if none found.
+# Takes the child number, repository slug and shared recent-PR JSON array.
+# Returns a compact PR object or "null" if none found.
 _fetch_child_pr() {
 	local child_num="$1"
 	local repo="$2"
+	local recent_prs="$3"
 	local _json_null="null"
 
 	if [[ "${PARENT_STATUS_GH_OFFLINE:-0}" == "1" ]]; then
@@ -139,22 +140,46 @@ _fetch_child_pr() {
 		return 0
 	fi
 
-	# Search for open and closed PRs that reference this issue.
-	# The Development section (closes/resolves/fixes) is the canonical link.
+	# Search indexed title/body text as well as the shared recent PR list:
+	# GitHub's head search matches prefixes, not mid-branch issue IDs.
 	local pr_json
 	pr_json=$(gh pr list --repo "$repo" \
-		--search "is:pr in:body ${child_num}" \
+		--search "in:title,body ${child_num} OR gh${child_num}" \
 		--state all \
-		--json number,title,state,mergedAt,mergeStateStatus \
-		--limit 5 2>/dev/null) || pr_json="[]"
+		--json "$PARENT_STATUS_PR_FIELDS" \
+		--limit 30 2>/dev/null) || pr_json="[]"
 
-	# Return the first PR that references "#<child_num>" in its body exactly
-	local owner="${repo%%/*}"
-	local reponame="${repo##*/}"
 	local result
-	result=$(printf '%s' "$pr_json" | jq --argjson n "$child_num" \
-		'[.[] | select(.number != null)] | first // null' 2>/dev/null) || result="${_json_null}"
+	result=$(printf '%s\n' "$pr_json" "$recent_prs" | _select_child_pr "$child_num" "$repo") || result="${_json_null}"
 	echo "$result"
+	return 0
+}
+
+# Select the representative PR that closes/targets child issue N.
+# Matches closingIssuesReferences, closing keywords in body, or GH#N / ghN in
+# title or branch (word-bounded). Prefers MERGED, then OPEN, then CLOSED.
+# Reads PR candidate arrays from stdin. Arguments: child issue number, repo slug.
+# Echo: compact PR object (body/refs stripped) or "null"
+_select_child_pr() {
+	local child_num="$1"
+	local repo="$2"
+	jq -cs --argjson n "$child_num" --arg repo "$repo" '
+		def num: tostring;
+		def same_repo: ascii_downcase == ($repo | ascii_downcase);
+		def kw: "\\b(close[sd]?|fix(e[sd])?|resolve[sd]?)[: ]+(?<slug>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#" + ($n | num) + "(?![0-9])";
+		def tgt: "(^|[^A-Za-z0-9])(GH#|GH-|gh)" + ($n | num) + "([^0-9]|$)";
+		def rank: if .state == "MERGED" then 0 elif .state == "OPEN" then 1 else 2 end;
+		[ add[]
+		  | select(.number != null)
+		  | select(
+		      any(.closingIssuesReferences[]?; .number == $n and
+		        ([.repository.owner.login, .repository.name] | join("/") | same_repo))
+		      or ((.body // "") | any(capture(kw; "ig"); .slug == null or (.slug | same_repo)))
+		      or ((.title // "") | test(tgt; "i"))
+		      or ((.headRefName // "") | test(tgt; "i"))
+		    )
+		  | del(.body, .headRefName, .closingIssuesReferences)
+		] | sort_by(rank) | first // null' 2>/dev/null || return 1
 	return 0
 }
 
@@ -266,6 +291,7 @@ _resolve_children_state() {
 	local repo="$2"
 	[[ -z "$children_nums" ]] && return 0
 	local incomplete=0
+	local recent_prs=""
 
 	while IFS= read -r num; do
 		[[ -z "$num" ]] && continue
@@ -291,7 +317,16 @@ _resolve_children_state() {
 			continue
 		fi
 
-		pr_json=$(_fetch_child_pr "$num" "$repo")
+		# Bound branch-only and metadata-only discovery to the latest 100 PRs.
+		# Load once, after finding the first real child; offline mode uses stubs.
+		if [[ -z "$recent_prs" ]]; then
+			recent_prs="[]"
+			if [[ "${PARENT_STATUS_GH_OFFLINE:-0}" != "1" ]]; then
+				recent_prs=$(gh pr list --repo "$repo" --state all --limit 100 \
+					--json "$PARENT_STATUS_PR_FIELDS" 2>/dev/null) || recent_prs="[]"
+			fi
+		fi
+		pr_json=$(_fetch_child_pr "$num" "$repo" "$recent_prs")
 		local pr_num pr_state pr_merged_at
 		pr_num=$(printf '%s' "$pr_json" | jq -r '.number // ""' 2>/dev/null) || pr_num=""
 		pr_state=$(printf '%s' "$pr_json" | jq -r '.state // ""' 2>/dev/null) || pr_state=""
@@ -1092,4 +1127,6 @@ main() {
 	return 0
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]:-$0}" == "$0" ]]; then
+	main "$@"
+fi

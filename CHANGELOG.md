@@ -10,6 +10,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.392] - 2026-12-10
+
+### Added
+
+- document Ubuntu AppArmor userns fix and add status advisory (#42524)
+
+## [3.39.391] - 2026-12-10
+
+### Added
+
+- add ML-DSA-65 dual signatures to Vault and shared knowledge (t19492) (#42523)
+- hybrid ML-KEM-768+X25519 key wrapping for shared knowledge (t19491) (#42511)
+
+### Changed
+
+- Documentation: refresh static star history (#42518)
+
+### Fixed
+
+- safely upgrade isolated OpenCode V2 runtime to testedVersion (#42525)
+- stop unattributed registry absences (t19662) (#42516)
+- prevent V1/V2 OPENCODE_BIN split-brain and trip runner-health on CLI flag errors (#42515)
+- parse Markdown phase tables with alphanumeric IDs and Gate dependencies (t19658) (#42513)
+
 ## [3.39.390] - 2026-12-10
 
 ### Added

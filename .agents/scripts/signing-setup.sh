@@ -15,8 +15,12 @@ readonly SSH_KEY_HEADLESS="$HOME/.ssh/id_ed25519_signing"
 readonly SSH_KEY_HEADLESS_PUB="$HOME/.ssh/id_ed25519_signing.pub"
 readonly ALLOWED_SIGNERS_FILE="$HOME/.ssh/allowed_signers"
 readonly SSH_AGENT_ENV="$HOME/.ssh/agent.env"
+readonly PQ_RELEASE_KEY_DIR="${AIDEVOPS_PQ_RELEASE_KEY_DIR:-$HOME/.aidevops/release-keys}"
+readonly PQ_RELEASE_PRIVATE_KEY="$PQ_RELEASE_KEY_DIR/release-mldsa65.key"
+readonly PQ_RELEASE_PUBLIC_KEY="$PQ_RELEASE_KEY_DIR/release-mldsa65.pub"
 
 _SIGNING_SETUP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+readonly PQ_SIGNATURE_LIB="${_SIGNING_SETUP_DIR}/pq_signature_lib.py"
 # shellcheck source=./headless-ssh-agent-lib.sh
 source "${_SIGNING_SETUP_DIR}/headless-ssh-agent-lib.sh"
 
@@ -108,6 +112,37 @@ _global_config_value() {
 	return 0
 }
 
+_pq_python_bin() {
+	if [[ -n "${AIDEVOPS_VAULT_PYTHON:-}" && -x "${AIDEVOPS_VAULT_PYTHON}" ]]; then
+		printf '%s\n' "${AIDEVOPS_VAULT_PYTHON}"
+		return 0
+	fi
+	if [[ -x "$HOME/.aidevops/.agent-workspace/python-env/vault/bin/python3" ]]; then
+		printf '%s\n' "$HOME/.aidevops/.agent-workspace/python-env/vault/bin/python3"
+		return 0
+	fi
+	if command -v python3 >/dev/null 2>&1; then
+		command -v python3
+		return 0
+	fi
+	return 1
+}
+
+_check_pq_release_key_status() {
+	echo ""
+	echo "Post-quantum ML-DSA-65 release manifest signing:"
+	if [[ -f "$PQ_RELEASE_PUBLIC_KEY" ]]; then
+		local py_bin="" fp="unknown"
+		if py_bin=$(_pq_python_bin) && [[ -f "$PQ_SIGNATURE_LIB" ]]; then
+			fp=$("$py_bin" "$PQ_SIGNATURE_LIB" fingerprint --pub "$PQ_RELEASE_PUBLIC_KEY" 2>/dev/null || echo "unknown")
+		fi
+		_print_ok "ML-DSA-65 release public key exists: $PQ_RELEASE_PUBLIC_KEY ($fp)"
+	else
+		_print_info "No ML-DSA-65 release manifest key — run: aidevops signing pq-setup"
+	fi
+	return 0
+}
+
 # Check current signing setup
 cmd_check() {
 	echo "Checking git commit signing configuration..."
@@ -171,6 +206,7 @@ cmd_check() {
 	else
 		_print_warn "No headless signing key — run: aidevops signing headless-setup"
 	fi
+	_check_pq_release_key_status
 	return 0
 }
 
@@ -407,6 +443,150 @@ cmd_agent_start() {
 	return 0
 }
 
+# Provision companion FIPS 204 ML-DSA-65 release manifest signing keypair.
+# Git itself does not yet support PQ commit/tag signatures (and PQ SSH KEX does
+# not protect Git signatures), so releases carry a detached ML-DSA-65 manifest.
+cmd_pq_setup() {
+	local key_dir="${1:-$PQ_RELEASE_KEY_DIR}"
+	local priv_key="${key_dir}/release-mldsa65.key"
+	local pub_key="${key_dir}/release-mldsa65.pub"
+	local py_bin=""
+
+	if ! py_bin=$(_pq_python_bin) || [[ ! -f "$PQ_SIGNATURE_LIB" ]]; then
+		_print_error "Python3 and pq_signature_lib.py are required for ML-DSA-65 setup"
+		return 1
+	fi
+	if [[ -f "$priv_key" && -f "$pub_key" ]]; then
+		_print_info "ML-DSA-65 release signing key already exists: $pub_key"
+		return 0
+	fi
+	mkdir -p "$key_dir"
+	chmod 700 "$key_dir"
+	local result=""
+	if ! result=$("$py_bin" "$PQ_SIGNATURE_LIB" keygen --private "$priv_key" --public "$pub_key"); then
+		_print_error "Failed to generate ML-DSA-65 release signing keypair"
+		return 1
+	fi
+	_print_ok "Generated ML-DSA-65 release signing keypair in $key_dir"
+	echo "$result"
+	return 0
+}
+
+# Sign a dual Ed25519 + ML-DSA-65 release manifest (commit, version, tag, file SHA-256 digests).
+# Usage: signing-setup.sh sign-manifest <version> <output-manifest.json> [repo-path] [ssh-key] [file...]
+cmd_sign_manifest() {
+	local version="${1:-}"
+	local output_path="${2:-}"
+	local repo_path="${3:-$(pwd)}"
+	local ssh_key="${4:-${AIDEVOPS_RELEASE_SSH_KEY:-$HOME/.ssh/id_ed25519}}"
+	shift 4 2>/dev/null || true
+
+	if [[ -z "$version" || -z "$output_path" ]]; then
+		echo "Usage: aidevops signing sign-manifest <version> <output-manifest.json> [repo-path] [ssh-key] [file...]"
+		return 1
+	fi
+	if [[ ! -f "$PQ_RELEASE_PRIVATE_KEY" || ! -f "$PQ_RELEASE_PUBLIC_KEY" ]]; then
+		_print_error "No ML-DSA-65 release keypair at $PQ_RELEASE_KEY_DIR (run: aidevops signing pq-setup)"
+		return 1
+	fi
+	if [[ ! -f "$ssh_key" ]]; then
+		_print_error "No Ed25519 SSH signing key at $ssh_key"
+		return 1
+	fi
+	local py_bin="" commit_sha=""
+	if ! py_bin=$(_pq_python_bin) || [[ ! -f "$PQ_SIGNATURE_LIB" ]]; then
+		_print_error "Python3 and pq_signature_lib.py are required"
+		return 1
+	fi
+	commit_sha=$(git -C "$repo_path" rev-parse HEAD 2>/dev/null || echo "")
+	if [[ -z "$commit_sha" ]]; then
+		_print_error "Cannot resolve HEAD commit in $repo_path"
+		return 1
+	fi
+	local -a files=("$@")
+	if [[ ${#files[@]} -eq 0 ]]; then
+		local candidate=""
+		for candidate in \
+			"VERSION" \
+			"setup.sh" \
+			".agents/scripts/source-access-helper.py" \
+			".agents/scripts/source_access_core.py" \
+			".agents/scripts/source_access_documents.py" \
+			".agents/scripts/setup/modules/source-access.sh"; do
+			[[ -f "${repo_path}/${candidate}" ]] && files+=("$candidate")
+		done
+		[[ ${#files[@]} -gt 0 ]] || files=("VERSION" "setup.sh")
+	fi
+
+	local -a args=(
+		"$PQ_SIGNATURE_LIB" "sign-manifest"
+		"--repo" "$repo_path"
+		"--version" "$version"
+		"--commit" "$commit_sha"
+		"--tag" "v${version#v}"
+		"--ssh-key" "$ssh_key"
+		"--pq-key" "$PQ_RELEASE_PRIVATE_KEY"
+		"--pq-pub" "$PQ_RELEASE_PUBLIC_KEY"
+		"--output" "$output_path"
+	)
+	local file_path=""
+	for file_path in "${files[@]}"; do
+		args+=("--file" "$file_path")
+	done
+	"$py_bin" "${args[@]}"
+	return $?
+}
+
+# Verify a detached dual-signed Ed25519 + ML-DSA-65 release manifest.
+# Usage: signing-setup.sh verify-manifest <manifest.json> [ssh-pub] [pq-pub] [repo-path] [expected-commit] [expected-version] [signer-identity]
+cmd_verify_manifest() {
+	local manifest_path="${1:-}"
+	local ssh_pub="${2:-}"
+	local pq_pub="${3:-$PQ_RELEASE_PUBLIC_KEY}"
+	local repo_path="${4:-}"
+	local expected_commit="${5:-}"
+	local expected_version="${6:-}"
+	local signer_identity="${7:-$TRUSTED_EMAIL}"
+	local ssh_pub_tmp=""
+
+	if [[ -z "$manifest_path" ]]; then
+		echo "Usage: aidevops signing verify-manifest <manifest.json> [ssh-pub] [pq-pub] [repo-path] [expected-commit] [expected-version] [signer-identity]"
+		return 1
+	fi
+	if [[ -z "$ssh_pub" ]]; then
+		if [[ "$signer_identity" == "$TRUSTED_EMAIL" ]]; then
+			local temp_base="${AIDEVOPS_TEMP_DIR:-${HOME}/.aidevops/.agent-workspace/tmp}"
+			mkdir -p "$temp_base"
+			ssh_pub_tmp=$(mktemp "${temp_base}/aidevops-trusted-key.XXXXXX") || return 1
+			chmod 600 "$ssh_pub_tmp"
+			printf '%s\n' "$TRUSTED_KEY" >"$ssh_pub_tmp"
+			ssh_pub="$ssh_pub_tmp"
+		else
+			ssh_pub="$SSH_KEY_DEFAULT"
+		fi
+	fi
+	local py_bin=""
+	if ! py_bin=$(_pq_python_bin) || [[ ! -f "$PQ_SIGNATURE_LIB" ]]; then
+		[[ -n "$ssh_pub_tmp" ]] && rm -f "$ssh_pub_tmp"
+		_print_error "Python3 and pq_signature_lib.py are required"
+		return 1
+	fi
+	local -a args=(
+		"$PQ_SIGNATURE_LIB" "verify-manifest"
+		"--manifest" "$manifest_path"
+		"--ssh-pub" "$ssh_pub"
+		"--pq-pub" "$pq_pub"
+		"--signer-identity" "$signer_identity"
+	)
+	[[ -n "$repo_path" ]] && args+=("--repo" "$repo_path")
+	[[ -n "$expected_commit" ]] && args+=("--expected-commit" "$expected_commit")
+	[[ -n "$expected_version" ]] && args+=("--expected-version" "$expected_version")
+	local rc=0
+	"$py_bin" "${args[@]}" || rc=$?
+	[[ -n "$ssh_pub_tmp" ]] && rm -f "$ssh_pub_tmp"
+	return "$rc"
+}
+
 # Verify a signed tag
 cmd_verify_tag() {
 	local tag="${1:-}"
@@ -525,6 +705,9 @@ cmd_help() {
 	echo "  check            Show current signing configuration"
 	echo "  verify-tag       Verify a signed git tag"
 	echo "  verify-update    Verify HEAD commit is signed by trusted maintainer"
+	echo "  pq-setup         Provision companion ML-DSA-65 release manifest keypair"
+	echo "  sign-manifest    Sign a release manifest (commit, tag, file digests) with ML-DSA-65"
+	echo "  verify-manifest  Verify an ML-DSA-65 release manifest against a trusted public key"
 	echo ""
 	echo "Headless worker workflow:"
 	echo "  1. aidevops signing headless-setup   # one-time setup (run in terminal)"
@@ -548,6 +731,9 @@ main() {
 	check) cmd_check ;;
 	verify-tag) cmd_verify_tag "$@" ;;
 	verify-update) cmd_verify_update "$@" ;;
+	pq-setup) cmd_pq_setup "$@" ;;
+	sign-manifest) cmd_sign_manifest "$@" ;;
+	verify-manifest) cmd_verify_manifest "$@" ;;
 	help | --help | -h) cmd_help ;;
 	*)
 		echo "Unknown command: $command"

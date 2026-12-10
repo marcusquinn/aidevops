@@ -51,6 +51,13 @@ cmd_status() {
 		_print_warn "No approval public key found"
 		_approval_commands_setup_hint
 	fi
+	local pq_pub=""
+	pq_pub=$(_approval_pq_pub_for "$APPROVAL_PUB")
+	if [[ -f "$pq_pub" ]]; then
+		_print_ok "Companion ML-DSA-65 key exists: $pq_pub"
+	else
+		_print_info "No companion ML-DSA-65 approval key (optional PQ upgrade: $(approval_cli_prefix) approve setup-pq)"
+	fi
 
 	_approval_commands_blank_line
 	if [[ -d "$APPROVAL_PRIVATE_DIR" ]]; then
@@ -82,6 +89,7 @@ cmd_help() {
 	_approval_commands_blank_line
 	echo "Commands (require sudo):"
 	echo "  setup                      Generate root-protected approval key pair"
+	echo "  setup-pq                   Add companion ML-DSA-65 key and authenticated migration checkpoint"
 	echo "  issue <number...> [slug]   Approve one or more issues with one confirmation"
 	echo "  pr <number...> [slug]      Approve one or more PRs with one confirmation"
 	echo "  batch <kind:number...> [slug] Approve mixed issues/PRs with one confirmation"
