@@ -159,7 +159,7 @@ class LocalArchiveVerification(unittest.TestCase):
             f"rev-list --objects --no-object-names {head_sha}\n",
             verify_commands,
         )
-        self.assertIn(f"^" + base_sha, verify_commands)
+        self.assertIn(f"^{base_sha}", verify_commands)
         restored, _ = self.restore(archive)
         self.assertEqual(
             self.git(restored, "rev-parse", "AUTO_MERGE").decode().strip(),
