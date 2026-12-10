@@ -401,6 +401,14 @@ jobs:
         fi
         echo "ShellCheck passed at warning severity"
 
+    # GH#41327 (t19515): advisory check preventing new scripts from re-deriving
+    # host facts owned by .agents/scripts/platform-detect.sh.
+    - name: Host-fact re-derivation check (advisory)
+      if: needs.detect-scope.outputs.shell == 'true'
+      run: |
+        set -euo pipefail
+        bash .agents/scripts/capability-rederivation-check.sh --no-exit-code
+
     - name: Bash 3.2 syntax validation (pinned bash:3.2 container)
       if: needs.detect-scope.outputs.shell == 'true'
       env:

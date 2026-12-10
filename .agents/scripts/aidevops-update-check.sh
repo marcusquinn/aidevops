@@ -263,10 +263,16 @@ _build_output_line() {
 # -----------------------------------------------------------------------------
 _is_auto_update_active() {
 	local launchd_label="com.aidevops.aidevops-auto-update"
+	local pd_dir="${BASH_SOURCE[0]%/*}"
+	[[ "$pd_dir" == "${BASH_SOURCE[0]}" ]] && pd_dir="."
+	if [[ -z "${AIDEVOPS_PLATFORM:-}" && -r "${pd_dir}/platform-detect.sh" ]]; then
+		# shellcheck source=platform-detect.sh
+		source "${pd_dir}/platform-detect.sh"
+	fi
 	# GH#41204: require registration in the live GUI domain; `launchctl list`
 	# can report a job that no domain will ever run on a headless Mac.
 	# GH#41252: a registered system LaunchDaemon twin also counts.
-	if [[ "$(uname)" == "Darwin" ]] && launchd_label_active "$launchd_label"; then
+	if [[ "${AIDEVOPS_PLATFORM:-}" == "macos" ]] && launchd_label_active "$launchd_label"; then
 		return 0
 	fi
 	if grep -q 'aidevops-auto-update' <<<"$(crontab -l 2>/dev/null)"; then

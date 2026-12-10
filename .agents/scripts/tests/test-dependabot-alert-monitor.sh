@@ -54,6 +54,32 @@ TEST_CORE_REMAINING=5000
 TEST_ALERT_FAILURE_REPO=""
 TEST_ALERT_FAILURE_MESSAGE=""
 
+test_alerts_response() {
+	local endpoint="$1"
+	local repo_slug="${endpoint#repos/}"
+	repo_slug="${repo_slug%%/dependabot/alerts*}"
+	if [[ -n "$TEST_ALERT_FAILURE_REPO" && "$repo_slug" == "$TEST_ALERT_FAILURE_REPO" ]]; then
+		printf '%s\n' "$TEST_ALERT_FAILURE_MESSAGE" >&2
+		return 1
+	fi
+	case "$repo_slug" in
+	owner/project)
+		cat <<'JSON'
+[[
+  {"state":"open","dependency":{"package":{"name":"litellm","ecosystem":"pip"},"manifest_path":"requirements.txt"},"security_advisory":{"severity":"high"},"security_vulnerability":{"first_patched_version":{"identifier":"1.84.0"}}},
+  {"state":"open","dependency":{"package":{"name":"litellm","ecosystem":"pip"},"manifest_path":"requirements-lock.txt"},"security_advisory":{"severity":"critical"},"security_vulnerability":{"first_patched_version":{"identifier":"1.84.0"}}},
+  {"state":"open","dependency":{"package":{"name":"diskcache","ecosystem":"pip"},"manifest_path":"requirements.txt"},"security_advisory":{"severity":"medium"},"security_vulnerability":{"first_patched_version":null}},
+  {"state":"open","dependency":{"package":{"name":"aiohttp","ecosystem":"pip"},"manifest_path":"uv.lock"},"security_advisory":{"severity":"high"},"security_vulnerability":{"first_patched_version":{"identifier":"3.9.4"}}},
+  {"state":"open","dependency":{"package":{"name":"aiohttp","ecosystem":"pip"},"manifest_path":"uv.lock"},"security_advisory":{"severity":"medium"},"security_vulnerability":{"first_patched_version":{"identifier":"3.10.11"}}},
+  {"state":"open","dependency":{"package":{"name":"aiohttp","ecosystem":"pip"},"manifest_path":"uv.lock"},"security_advisory":{"severity":"low"},"security_vulnerability":{"first_patched_version":null}}
+]]
+JSON
+		;;
+	*) printf '[]\n' ;;
+	esac
+	return 0
+}
+
 gh() {
 	local command="${1:-}"
 	shift || true
@@ -61,10 +87,18 @@ gh() {
 	api)
 		local endpoint=""
 		local jq_expr=""
+		local include=0
 		while [[ $# -gt 0 ]]; do
 			case "$1" in
 			--paginate|--slurp)
 				shift
+				;;
+			--include)
+				include=1
+				shift
+				;;
+			-H)
+				shift 2
 				;;
 			--jq)
 				jq_expr="${2:-}"
@@ -78,6 +112,11 @@ gh() {
 		done
 		printf '%s\n' "$endpoint" >>"${TEST_TMP}/api.log"
 		printf '%s|%s\n' "${AIDEVOPS_GH_ROUTE_DECISION:-unset}" "$endpoint" >>"${TEST_TMP}/routes.log"
+		# Dormancy validator probes: unchanged repos answer 304 like gh 2.102.
+		if [[ "$include" == "1" ]]; then
+			printf 'gh: HTTP 304\n' >&2
+			return 1
+		fi
 		case "$endpoint" in
 		rate_limit)
 			if [[ "$jq_expr" == *'.resources.core.remaining'* ]]; then
@@ -87,27 +126,8 @@ gh() {
 			fi
 			;;
 		repos/*/dependabot/alerts*)
-			local repo_slug="${endpoint#repos/}"
-			repo_slug="${repo_slug%%/dependabot/alerts*}"
-			if [[ -n "$TEST_ALERT_FAILURE_REPO" && "$repo_slug" == "$TEST_ALERT_FAILURE_REPO" ]]; then
-				printf '%s\n' "$TEST_ALERT_FAILURE_MESSAGE" >&2
-				return 1
-			fi
-			case "$repo_slug" in
-			owner/project)
-				cat <<'JSON'
-[[
-  {"state":"open","dependency":{"package":{"name":"litellm","ecosystem":"pip"},"manifest_path":"requirements.txt"},"security_advisory":{"severity":"high"},"security_vulnerability":{"first_patched_version":{"identifier":"1.84.0"}}},
-  {"state":"open","dependency":{"package":{"name":"litellm","ecosystem":"pip"},"manifest_path":"requirements-lock.txt"},"security_advisory":{"severity":"critical"},"security_vulnerability":{"first_patched_version":{"identifier":"1.84.0"}}},
-  {"state":"open","dependency":{"package":{"name":"diskcache","ecosystem":"pip"},"manifest_path":"requirements.txt"},"security_advisory":{"severity":"medium"},"security_vulnerability":{"first_patched_version":null}},
-  {"state":"open","dependency":{"package":{"name":"aiohttp","ecosystem":"pip"},"manifest_path":"uv.lock"},"security_advisory":{"severity":"high"},"security_vulnerability":{"first_patched_version":{"identifier":"3.9.4"}}},
-  {"state":"open","dependency":{"package":{"name":"aiohttp","ecosystem":"pip"},"manifest_path":"uv.lock"},"security_advisory":{"severity":"medium"},"security_vulnerability":{"first_patched_version":{"identifier":"3.10.11"}}},
-  {"state":"open","dependency":{"package":{"name":"aiohttp","ecosystem":"pip"},"manifest_path":"uv.lock"},"security_advisory":{"severity":"low"},"security_vulnerability":{"first_patched_version":null}}
-]]
-JSON
-				;;
-			*) printf '[]\n' ;;
-			esac
+			test_alerts_response "$endpoint"
+			return $?
 			;;
 		*)
 			printf '[]\n'
@@ -190,6 +210,7 @@ gh_create_issue() {
 	return 0
 }
 
+export -f test_alerts_response
 export -f gh
 export -f gh_create_issue
 
@@ -316,12 +337,95 @@ if ! grep -q 'stopping Dependabot fanout after rate-limit response from owner/fi
 	fail "rate-limited fanout did not log its stop decision"
 fi
 
+disabled_marker() {
+	local repo_slug="$1"
+	_dam_disabled_marker_for_repo "$repo_slug"
+	return 0
+}
+
+count_alert_reads() {
+	local repo_slug="$1"
+	grep -c "^repos/${repo_slug}/dependabot/alerts" "${TEST_TMP}/api.log" || true
+	return 0
+}
+
+# GH#42387: rate-limit 403s (primary, secondary/abuse) are never cached as
+# disabled and still return the fanout-abort code.
+[[ ! -f "$(disabled_marker owner/first)" ]] || fail "rate-limit 403 was cached as disabled"
+TEST_ALERT_FAILURE_MESSAGE="gh: You have triggered an abuse detection mechanism (HTTP 403)"
+dependabot_alert_monitor_scan_repo "owner/first" "1"
+scan_rc=$?
+[[ "$scan_rc" == "$_DAM_RATE_LIMIT_RC" ]] || fail "abuse-detection 403 returned ${scan_rc}, expected ${_DAM_RATE_LIMIT_RC}"
+[[ ! -f "$(disabled_marker owner/first)" ]] || fail "abuse-detection 403 was cached as disabled"
+# A generic 403 while core budget is exhausted is a rate limit, not disabled.
+TEST_CORE_REMAINING=0
+TEST_ALERT_FAILURE_MESSAGE="gh: Forbidden (HTTP 403)"
+dependabot_alert_monitor_scan_repo "owner/first" "1"
+scan_rc=$?
+[[ "$scan_rc" == "$_DAM_RATE_LIMIT_RC" ]] || fail "exhausted-budget 403 returned ${scan_rc}, expected ${_DAM_RATE_LIMIT_RC}"
+[[ ! -f "$(disabled_marker owner/first)" ]] || fail "exhausted-budget 403 was cached as disabled"
+TEST_CORE_REMAINING=5000
+
 # Permission/configuration failures remain repo-local and do not suppress peers.
 : >"${TEST_TMP}/api.log"
-TEST_ALERT_FAILURE_MESSAGE="gh: Dependabot alerts are disabled (HTTP 403)"
+TEST_ALERT_FAILURE_MESSAGE="gh: Dependabot alerts are disabled for this repository. (HTTP 403)"
 dependabot_alert_monitor_scan_repos "$fanout_repos_json" "1" || fail "repo-local failure scan failed"
 if ! grep -q 'repos/owner/second/dependabot/alerts' "${TEST_TMP}/api.log"; then
 	fail "non-rate-limit repository failure stopped the remaining fanout"
 fi
+[[ -f "$(disabled_marker owner/first)" ]] || fail "disabled-alerts 403 was not cached"
+rate_limit_reads="$(grep -c '^rate_limit$' "${TEST_TMP}/api.log" || true)"
+[[ "$rate_limit_reads" == "1" ]] || fail "disabled-alerts 403 spent extra rate_limit reads (${rate_limit_reads} total)"
+
+# The immediate second scan skips the cached repo: one alert read across two scans.
+dependabot_alert_monitor_scan_repos "$fanout_repos_json" "1" || fail "cached-disabled rescan failed"
+[[ "$(count_alert_reads owner/first)" == "1" ]] || fail "cached disabled repo was re-read within TTL"
+[[ "$(count_alert_reads owner/second)" == "2" ]] || fail "cached disabled repo suppressed peer scans"
+grep -q 'Dependabot alerts disabled/inaccessible for owner/first (cached); skipping' "$LOGFILE" ||
+	fail "cached disabled skip was not logged"
+
+# After TTL expiry the repo is re-checked; a successful read clears the marker.
+printf '%s\n' "$(($(date +%s) - 90000))" >"$(disabled_marker owner/first)"
+TEST_ALERT_FAILURE_REPO=""
+: >"${TEST_TMP}/api.log"
+dependabot_alert_monitor_scan_repos "$fanout_repos_json" "1" || fail "expired-marker scan failed"
+[[ "$(count_alert_reads owner/first)" == "1" ]] || fail "expired disabled marker still skipped the repo"
+[[ ! -f "$(disabled_marker owner/first)" ]] || fail "successful read did not clear the disabled marker"
+
+# Proven-dormant repos (valid state, no pending wake) are skipped; awake repos scan.
+# shellcheck source=../pulse-repo-dormancy.sh
+source "${SCRIPTS_DIR}/pulse-repo-dormancy.sh"
+PULSE_DORMANCY_DIR="${TEST_TMP}/dormancy"
+export PULSE_DORMANCY_DIR
+mkdir -p "$PULSE_DORMANCY_DIR"
+printf '{"entered":%s,"reason":"no_candidates_or_prs_or_claims","wake":"","issues_etag":"\\"i1\\"","commits_etag":"\\"c1\\""}\n' \
+	"$(date +%s)" >"${PULSE_DORMANCY_DIR}/owner--second.json"
+: >"${TEST_TMP}/api.log"
+dependabot_alert_monitor_scan_repos "$fanout_repos_json" "1" || fail "dormancy fanout scan failed"
+[[ "$(count_alert_reads owner/second)" == "0" ]] || fail "proven-dormant repo was scanned"
+[[ "$(count_alert_reads owner/first)" == "1" ]] || fail "awake repo was not scanned during dormancy fanout"
+[[ "$(count_alert_reads owner/third)" == "1" ]] || fail "awake repo without dormancy state was not scanned"
+grep -q 'repo owner/second proven dormant; skipping Dependabot alert read' "$LOGFILE" ||
+	fail "dormant skip was not logged"
+
+# Dormancy disabled keeps full existing behaviour.
+: >"${TEST_TMP}/api.log"
+PULSE_REPO_DORMANCY_ENABLED=0 dependabot_alert_monitor_scan_repos "$fanout_repos_json" "1" ||
+	fail "dormancy-disabled scan failed"
+[[ "$(count_alert_reads owner/second)" == "1" ]] || fail "dormancy-disabled run skipped a repo"
+
+# A pending wake marker wakes the repo and it is scanned.
+printf 'interactive:1:x\n' >"${PULSE_DORMANCY_DIR}/owner--second.wake"
+: >"${TEST_TMP}/api.log"
+dependabot_alert_monitor_scan_repos "$fanout_repos_json" "1" || fail "woken-repo scan failed"
+[[ "$(count_alert_reads owner/second)" == "1" ]] || fail "repo with pending wake was skipped"
+
+# Standalone runs without the pulse dormancy gate scan every repo.
+printf '{"entered":%s,"wake":"","issues_etag":"\\"i1\\"","commits_etag":"\\"c1\\""}\n' \
+	"$(date +%s)" >"${PULSE_DORMANCY_DIR}/owner--third.json"
+unset -f pulse_repo_scan_allowed
+: >"${TEST_TMP}/api.log"
+dependabot_alert_monitor_scan_repos "$fanout_repos_json" "1" || fail "standalone scan failed"
+[[ "$(count_alert_reads owner/third)" == "1" ]] || fail "standalone run applied dormancy skipping"
 
 printf 'PASS dependabot alert monitor grouped managed repo alerts\n'

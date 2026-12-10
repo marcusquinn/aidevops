@@ -23,6 +23,10 @@
 #                               (/run/systemd/system exists; same check as sd_booted)
 #   aidevops_scheduler_backend — prints the effective backend (honours AIDEVOPS_SCHEDULER)
 #   aidevops_use_systemd      — returns 0 when the effective backend is systemd
+#   aidevops_host_fact_resolve_shellcheck — prints the real compiled shellcheck path (read-only)
+#   aidevops_host_fact_resolve_node       — prints a usable host/project node path (read-only)
+#   aidevops_host_fact_is_nix_managed     — returns 0 when <cmd> resolves into /nix/store/
+#   aidevops_host_fact_list               — prints the owned host-fact identifiers
 #
 # AIDEVOPS_SCHEDULER override (Linux): an explicit value set before sourcing
 # survives detection. "cron" is honoured on a systemd host; "systemd" on a
@@ -386,6 +390,157 @@ aidevops_open() {
 	# shellcheck disable=SC2086  # intentional word splitting for multi-word commands
 	$AIDEVOPS_OPEN_CMD "$target"
 	return $?
+}
+
+# ---------------------------------------------------------------------------
+# Host facts — read-only binary & ownership resolvers (GH#41327 / t19515)
+# ---------------------------------------------------------------------------
+# platform-detect.sh owns read-only host facts: platform, scheduler backend,
+# systemd host gate, and host binary resolution for shellcheck and node.
+# Never installs, upgrades, or repairs; emits a named refusal on stderr when a
+# requested fact cannot be resolved instead of falling back silently.
+
+_aidevops_host_fact_canonical_path() {
+	local target="$1"
+	[[ -n "$target" ]] || return 1
+	readlink -f "$target" 2>/dev/null || realpath "$target" 2>/dev/null || printf '%s\n' "$target"
+	return 0
+}
+
+_aidevops_host_fact_is_script() {
+	local candidate="$1"
+	local header=""
+	[[ -r "$candidate" ]] || return 1
+	IFS= read -r -n 2 header <"$candidate" 2>/dev/null || [[ -n "$header" ]] || return 1
+	[[ "$header" == "#!" ]]
+	return $?
+}
+
+# Resolve the real compiled shellcheck binary, skipping wrapper copies and
+# shims (GH#41235, GH#41249, GH#41327). Read-only: prints path or refuses with
+# a diagnostic on stderr and returns 1.
+aidevops_host_fact_resolve_shellcheck() {
+	local candidate="" resolved="" dir=""
+	local real_env="${SHELLCHECK_REAL_PATH:-}"
+	if [[ -n "$real_env" && -x "$real_env" ]]; then
+		_aidevops_host_fact_canonical_path "$real_env"
+		return 0
+	fi
+	# If PATH's shellcheck is the aidevops shim/wrapper, ask it first so
+	# shim-adjacent shellcheck.real is honoured consistently.
+	local path_sc=""
+	path_sc=$(command -v shellcheck 2>/dev/null || true)
+	if [[ -n "$path_sc" && -x "$path_sc" ]]; then
+		resolved=$(_aidevops_host_fact_canonical_path "$path_sc")
+		if [[ "$resolved" == */shellcheck-wrapper.sh && -f "$resolved" ]]; then
+			candidate=$(bash "$path_sc" --print-real-path 2>/dev/null || true)
+			if [[ -n "$candidate" && -x "$candidate" ]]; then
+				_aidevops_host_fact_canonical_path "$candidate"
+				return 0
+			fi
+		elif ! _aidevops_host_fact_is_script "$path_sc"; then
+			printf '%s\n' "$resolved"
+			return 0
+		fi
+	fi
+	if [[ "${AIDEVOPS_HOST_FACT_NO_FALLBACK_PATHS:-0}" != "1" ]]; then
+		for candidate in /opt/homebrew/bin/shellcheck.real /usr/local/bin/shellcheck.real /usr/bin/shellcheck.real; do
+			if [[ -x "$candidate" ]] && ! _aidevops_host_fact_is_script "$candidate"; then
+				_aidevops_host_fact_canonical_path "$candidate"
+				return 0
+			fi
+		done
+	fi
+	while IFS= read -r -d ':' dir || [[ -n "$dir" ]]; do
+		dir="${dir%$'\n'}"
+		[[ -n "$dir" ]] || continue
+		candidate="${dir}/shellcheck"
+		if [[ -x "$candidate" ]] && ! _aidevops_host_fact_is_script "$candidate"; then
+			_aidevops_host_fact_canonical_path "$candidate"
+			return 0
+		fi
+	done <<<"${PATH:-}"
+	if [[ "${AIDEVOPS_HOST_FACT_NO_FALLBACK_PATHS:-0}" != "1" ]]; then
+		for candidate in /opt/homebrew/bin/shellcheck /usr/local/bin/shellcheck /usr/bin/shellcheck \
+			/opt/homebrew/opt/shellcheck/bin/shellcheck /usr/local/opt/shellcheck/bin/shellcheck; do
+			if [[ -x "$candidate" ]] && ! _aidevops_host_fact_is_script "$candidate"; then
+				_aidevops_host_fact_canonical_path "$candidate"
+				return 0
+			fi
+		done
+	fi
+	printf '[platform-detect] host-fact binary:shellcheck unresolved: no compiled shellcheck binary found in SHELLCHECK_REAL_PATH, PATH, or standard Homebrew/system locations\n' >&2
+	return 1
+}
+
+# Resolve a usable host or project Node binary without installing or mutating
+# anything (GH#41327). Optional $1=project_dir delegates to project-node-runtime.sh
+# when available so repo version pins (.nvmrc/.node-version/engines.node) are
+# honoured; otherwise checks PATH and standard Homebrew/nvm/volta/fnm locations.
+aidevops_host_fact_resolve_node() {
+	local project_dir="${1:-}"
+	local candidate="" bin_dir="" self_dir=""
+	if [[ -n "$project_dir" && -d "$project_dir" ]]; then
+		self_dir="${BASH_SOURCE[0]%/*}"
+		[[ "$self_dir" == "${BASH_SOURCE[0]}" ]] && self_dir="."
+		if [[ -r "${self_dir}/project-node-runtime.sh" ]]; then
+			# shellcheck source=project-node-runtime.sh
+			source "${self_dir}/project-node-runtime.sh"
+			if declare -F _project_node_bin >/dev/null 2>&1; then
+				if bin_dir=$(AIDEVOPS_NODE_INSTALL=none _project_node_bin "$project_dir" 2>/dev/null) && [[ -n "$bin_dir" && -x "${bin_dir}/node" ]]; then
+					printf '%s\n' "${bin_dir}/node"
+					return 0
+				fi
+			fi
+		fi
+	fi
+	candidate=$(command -v node 2>/dev/null || true)
+	if [[ -n "$candidate" && -x "$candidate" ]]; then
+		_aidevops_host_fact_canonical_path "$candidate"
+		return 0
+	fi
+	if [[ "${AIDEVOPS_HOST_FACT_NO_FALLBACK_PATHS:-0}" != "1" ]]; then
+		for candidate in /opt/homebrew/bin/node /usr/local/bin/node /usr/bin/node \
+			/opt/homebrew/opt/node/bin/node /usr/local/opt/node/bin/node \
+			"${HOME:-}/.volta/bin/node" "${HOME:-}/.local/share/fnm/current/bin/node"; do
+			if [[ -x "$candidate" ]]; then
+				_aidevops_host_fact_canonical_path "$candidate"
+				return 0
+			fi
+		done
+		if [[ -d "${HOME:-}/.nvm/versions/node" ]]; then
+			candidate=$(find "${HOME}/.nvm/versions/node" -maxdepth 3 -path '*/bin/node' -type f 2>/dev/null | sort -r | head -n 1 || true)
+			if [[ -n "$candidate" && -x "$candidate" ]]; then
+				_aidevops_host_fact_canonical_path "$candidate"
+				return 0
+			fi
+		fi
+	fi
+	printf '[platform-detect] host-fact binary:node unresolved: no node binary found in PATH or standard Homebrew/nvm/volta/fnm locations\n' >&2
+	return 1
+}
+
+# Return 0 when <cmd> resolves into /nix/store/ (including through the aidevops
+# ShellCheck shim, GH#41249 / GH#41327). Read-only host fact.
+aidevops_host_fact_is_nix_managed() {
+	local cmd="$1"
+	local binary="" resolved=""
+	[[ -n "$cmd" ]] || return 1
+	if [[ "$cmd" == "shellcheck" ]]; then
+		resolved=$(aidevops_host_fact_resolve_shellcheck 2>/dev/null) || return 1
+	else
+		binary=$(command -v "$cmd" 2>/dev/null) || return 1
+		[[ "$binary" == /* ]] || return 1
+		resolved=$(_aidevops_host_fact_canonical_path "$binary") || return 1
+	fi
+	[[ "$resolved" == /nix/store/* ]]
+	return $?
+}
+
+# Print the canonical list of host facts owned by platform-detect.sh.
+aidevops_host_fact_list() {
+	printf '%s\n' platform scheduler_backend systemd_host binary:node binary:shellcheck
+	return 0
 }
 
 # When run directly (not sourced), print detected platform info

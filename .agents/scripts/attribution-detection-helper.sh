@@ -544,21 +544,24 @@ cmd_setup_private_repo() {
 # Scheduler install/uninstall
 # ---------------------------------------------------------------------------
 
-cmd_install() {
-	local script_path
-	script_path="$(realpath "${BASH_SOURCE[0]}")"
-
-	# Source platform-detect.sh for accurate scheduler backend detection (GH#17695 Finding C)
-	if [[ -z "${AIDEVOPS_SCHEDULER:-}" ]]; then
-		local _pd_path
-		_pd_path="$(dirname "${BASH_SOURCE[0]}")/platform-detect.sh"
-		if [[ -f "$_pd_path" ]]; then
-			# shellcheck source=platform-detect.sh
-			source "$_pd_path"
-		fi
+_attribution_scheduler_backend() {
+	local pd_path="${BASH_SOURCE[0]%/*}/platform-detect.sh"
+	if [[ -r "$pd_path" ]]; then
+		# shellcheck source=platform-detect.sh
+		AIDEVOPS_PLATFORM_LIBRARY_ONLY=1 source "$pd_path"
+		aidevops_scheduler_backend
+		return 0
 	fi
+	printf '[attribution-detection] platform-detect.sh missing at %s; cannot resolve scheduler backend\n' "$pd_path" >&2
+	return 1
+}
 
-	if [[ "${AIDEVOPS_SCHEDULER:-}" == "launchd" ]] || [[ "$(uname -s)" == "Darwin" ]]; then
+cmd_install() {
+	local script_path backend
+	script_path="$(realpath "${BASH_SOURCE[0]}")"
+	backend=$(_attribution_scheduler_backend) || return 1
+
+	if [[ "$backend" == "launchd" ]]; then
 		_install_launchd "$script_path"
 	else
 		_install_cron "$script_path"
@@ -638,17 +641,10 @@ _install_cron() {
 }
 
 cmd_uninstall() {
-	# Source platform-detect.sh for accurate scheduler backend detection (GH#17695 Finding C)
-	if [[ -z "${AIDEVOPS_SCHEDULER:-}" ]]; then
-		local _pd_path
-		_pd_path="$(dirname "${BASH_SOURCE[0]}")/platform-detect.sh"
-		if [[ -f "$_pd_path" ]]; then
-			# shellcheck source=platform-detect.sh
-			source "$_pd_path"
-		fi
-	fi
+	local backend
+	backend=$(_attribution_scheduler_backend) || return 1
 
-	if [[ "${AIDEVOPS_SCHEDULER:-}" == "launchd" ]] || [[ "$(uname -s)" == "Darwin" ]]; then
+	if [[ "$backend" == "launchd" ]]; then
 		if [[ -f "$PLIST_FILE" ]]; then
 			launchctl unload "$PLIST_FILE" 2>/dev/null || true
 			rm -f "$PLIST_FILE"
