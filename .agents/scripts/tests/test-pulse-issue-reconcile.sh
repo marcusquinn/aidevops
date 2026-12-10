@@ -278,9 +278,10 @@ test_should_predicates() {
 	result=$(bash -c "
 		${pred_defs}
 
-		# _should_ciw: true for status:available, false otherwise
+		# _should_ciw: true for status:available (non-parent), false for parent-task or status:done
 		_should_ciw 'origin:worker,status:available' && echo 'ciw:1' || echo 'ciw:0'
 		_should_ciw 'origin:worker,status:done'      && echo 'ciw-done:1' || echo 'ciw-done:0'
+		_should_ciw 'status:available,parent-task'   && echo 'ciw-parent:1' || echo 'ciw-parent:0'
 
 		# _should_rsd: true for status:done
 		_should_rsd 'status:done,tier:standard' && echo 'rsd:1' || echo 'rsd:0'
@@ -314,6 +315,8 @@ test_should_predicates() {
 		"_should_ciw: status:available should return 0" || all_ok=0
 	_assert_should_predicate_result "$result" 'ciw-done:0' \
 		"_should_ciw: status:done should return 1" || all_ok=0
+	_assert_should_predicate_result "$result" 'ciw-parent:0' \
+		"_should_ciw: parent-task with status:available should return 1 (GH#42498)" || all_ok=0
 	_assert_should_predicate_result "$result" 'rsd:1' \
 		"_should_rsd: status:done should return 0" || all_ok=0
 	_assert_should_predicate_result "$result" 'rsd-avail:0' \

@@ -502,12 +502,15 @@ _pir_stale_approved_parent_may_reconcile() {
 }
 
 # Stage 1 predicate: issue has status:available (candidate for close-via-merged-PR).
+# Parent trackers belong to Stage 4 and must never enter Stage 1 merged-PR close (GH#42498).
 # Args: $1 = labels_csv (comma-separated label names from pre-fetched JSON)
 # Note: unquoted case patterns avoid adding to the string-literal ratchet count.
 _should_ciw() {
-	local labels_csv="$1"
-	case "$labels_csv" in
-	*status:available*) return 0 ;;
+	local csv="$1"
+	local parent_label="${_PIR_PT_LABEL:-parent-task}"
+	case ",${csv}," in
+	*,"${parent_label}",*) return 1 ;;
+	*,status:available,*) return 0 ;;
 	esac
 	return 1
 }
@@ -1561,6 +1564,8 @@ _action_cpt_single() {
 	_SP_CPT_NUDGED=0
 	_SP_CPT_ESCALATED=0
 	_SP_CPT_REOPENED=0
+	_PIR_CPT_CURRENT_ISSUE_NUM="$issue_num"
+	_PIR_CPT_CURRENT_LABELS_CSV="$labels_csv"
 	if _pir_labels_csv_contains "$labels_csv" "${_PIR_NMR_LABEL:-needs-maintainer-review}" ||
 		_pir_labels_csv_contains "$labels_csv" "${_PIR_PERSISTENT_LABEL:-persistent}"; then
 		return 0
@@ -1570,6 +1575,14 @@ _action_cpt_single() {
 	# child/body/revision evidence from complete live reads before reopening.
 	if [[ "$issue_state" == "CLOSED" || "$issue_state" == "closed" ]]; then
 		_repair_recently_closed_parent "$slug" "$issue_num" "$issue_state" || true
+		return 0
+	fi
+
+	# GH#42498: an open parent explicitly marked keep-open and already held under
+	# hold-for-review cannot auto-close or progress phases; avoid re-reading every
+	# child and comment on every reconcile cycle.
+	if [[ "$issue_body" == *"$_PARENT_CLOSE_CONTRACT_KEEP_OPEN_MARKER"* ]] &&
+		_pir_labels_csv_contains "$labels_csv" "${_PIR_HOLD_FOR_REVIEW_LABEL:-hold-for-review}"; then
 		return 0
 	fi
 
@@ -1627,7 +1640,9 @@ _action_cpt_single() {
 		return 0
 	fi
 
-	if [[ "$can_close" == "1" ]]; then
+	# GH#42498: GraphQL subIssues already returned live node states; if any native
+	# sub-issue is OPEN, skip redundant live parent and per-child REST reads.
+	if [[ "$can_close" == "1" && "${_PIR_CPT_GRAPH_OPEN_COUNT:-0}" -eq 0 ]]; then
 		_pir_parent_mutation_is_allowed "$slug" "$issue_num" "" "$_PIR_PARENT_MUTATION_CLOSE" || return 0
 		if _try_close_parent_tracker "$slug" "$issue_num" "$child_nums" "$child_source" "$issue_body"; then
 			_SP_CPT_CLOSED=1
