@@ -9,6 +9,7 @@
 # and setup/modules/source-access.sh in an isolated temp directory.
 
 set -euo pipefail
+umask 022
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPTS_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -42,6 +43,7 @@ fail() {
 	return 0
 }
 
+PY_BIN=""
 ensure_pq_test_python() {
 	local requirements="${REPO_ROOT}/.agents/configs/vault-requirements.txt"
 	local candidate=""
@@ -51,19 +53,28 @@ ensure_pq_test_python() {
 		"$(command -v python3 2>/dev/null || true)"; do
 		if [[ -n "$candidate" && -x "$candidate" ]] &&
 			"$candidate" "${SCRIPTS_DIR}/pq_signature_lib.py" runtime-check >/dev/null 2>&1; then
-			printf '%s\n' "$candidate"
+			PY_BIN="$candidate"
 			return 0
 		fi
 	done
 	local test_env="${TEST_ROOT}/python-env"
-	(umask 077 && python3 -m venv --copies "$test_env")
-	"$test_env/bin/python3" -m pip install --quiet --disable-pip-version-check --no-input --only-binary=:all: -r "$requirements"
-	"$test_env/bin/python3" "${SCRIPTS_DIR}/pq_signature_lib.py" runtime-check >/dev/null
-	printf '%s\n' "${test_env}/bin/python3"
+	(umask 077 && python3 -m venv --copies "$test_env") >/dev/null 2>&1 || return 1
+	"$test_env/bin/python3" -m pip install --quiet --disable-pip-version-check --no-input --only-binary=:all: -r "$requirements" >/dev/null 2>&1 || return 1
+	"$test_env/bin/python3" "${SCRIPTS_DIR}/pq_signature_lib.py" runtime-check >/dev/null 2>&1 || return 1
+	PY_BIN="${test_env}/bin/python3"
 	return 0
 }
 
-PY_BIN="$(ensure_pq_test_python)"
+if ! ensure_pq_test_python; then
+	_rc=0
+	python3 "${SCRIPTS_DIR}/pq_signature_lib.py" runtime-check >/dev/null 2>&1 || _rc=$?
+	if [[ "$_rc" -eq 5 ]]; then
+		echo "SKIP: ML-DSA-65 runtime unavailable (verified fail-closed exit 5)"
+		exit 0
+	fi
+	echo "FAIL: pq_signature_lib runtime-check exited ${_rc}, expected 5 without ML-DSA runtime" >&2
+	exit 1
+fi
 export AIDEVOPS_VAULT_PYTHON="$PY_BIN"
 export AIDEVOPS_APPROVAL_TEST_MODE=1
 export AIDEVOPS_TEMP_DIR="$TEST_ROOT/tmp"
@@ -176,6 +187,7 @@ _run_approval_pq_verify() {
 	local updated_at="${5:-}"
 	bash -c '
 		set -euo pipefail
+umask 022
 		SCRIPT_DIR="$1"
 		APPROVAL_NAMESPACE="aidevops-approve"
 		_print_error() { :; }
@@ -265,7 +277,7 @@ subprocess.run(["git", "-C", str(repo_dir), "config", "user.email", "test@exampl
 subprocess.run(["git", "-C", str(repo_dir), "config", "user.name", "Test"], check=True)
 target = repo_dir / "sample.py"; target.write_text("print('phase4b')\n", encoding="utf-8")
 subprocess.run(["git", "-C", str(repo_dir), "add", "sample.py"], check=True)
-subprocess.run(["git", "-C", str(repo_dir), "commit", "-q", "-m", "init"], check=True)
+subprocess.run(["git", "-C", str(repo_dir), "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init"], check=True)
 cfg_dir, state_dir = work_dir / "etc", work_dir / "state"
 cfg_dir.mkdir(mode=0o755); state_dir.mkdir(mode=0o755)
 uid = os.getuid()
@@ -502,7 +514,7 @@ test_release_manifest_dual_sig() {
 	git -C "$repo" config user.email "release@example.com"
 	git -C "$repo" config user.name "Release"
 	git -C "$repo" add VERSION setup.sh .agents/scripts/pq_signature_lib.py .agents/scripts/_pq_manifest_checkpoint.py
-	git -C "$repo" commit -q -m "release v3.99.0"
+	git -C "$repo" -c commit.gpgsign=false commit -q -m "release v3.99.0"
 	local head_sha=""
 	head_sha=$(git -C "$repo" rev-parse HEAD)
 

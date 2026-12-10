@@ -2252,8 +2252,8 @@ def setup_pq_key_material(config: Config, *, checkpoint_at: int | None = None) -
             )
             with tempfile.TemporaryDirectory(prefix="pq-keygen-", dir=_pq_work_root(config)) as temp_dir:
                 tmp_key = Path(temp_dir) / "pq.key"
-                result = _run([mldsa_openssl, "genpkey", "-algorithm", "ML-DSA-65",
-                               "-pkeyopt", "output_formats:seed-only", "-out", str(tmp_key)])
+                result = _run([mldsa_openssl, "genpkey", "-provparam", "ml-dsa.output_formats=seed-only",
+                               "-algorithm", "ML-DSA-65", "-out", str(tmp_key)])
                 _require_source(result.returncode == 0 and tmp_key.is_file(),
                                 "ML-DSA-65 key generation requires managed Vault Python or OpenSSL 3.5+")
                 atomic_write(config.pq_private_key, tmp_key.read_bytes(), 0o600, config.trust_uid, directory_mode=0o700)

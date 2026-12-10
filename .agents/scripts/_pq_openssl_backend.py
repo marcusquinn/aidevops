@@ -97,7 +97,7 @@ def generate_keypair_openssl(
         tmp_priv = Path(tmp_dir) / "priv.pem"
         tmp_pub = Path(tmp_dir) / "pub.pem"
         subprocess.run(  # nosec B603 -- fixed OpenSSL ML-DSA-65 keygen args.
-            [openssl, "genpkey", "-algorithm", "ML-DSA-65", "-pkeyopt", "output_formats:seed-only", "-out", str(tmp_priv)],
+            [openssl, "genpkey", "-provparam", "ml-dsa.output_formats=seed-only", "-algorithm", "ML-DSA-65", "-out", str(tmp_priv)],
             env=_CLEAN_OPENSSL_ENV, capture_output=True, timeout=10, check=True,
         )
         subprocess.run(  # nosec B603 -- fixed OpenSSL public key export args.
