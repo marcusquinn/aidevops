@@ -77,6 +77,7 @@ readonly LOCK_DIR="$HOME/.aidevops/locks"
 readonly LOCK_FILE="$LOCK_DIR/auto-update.lock"
 readonly LOG_FILE="$HOME/.aidevops/logs/auto-update.log"
 readonly STATE_FILE="$HOME/.aidevops/cache/auto-update-state.json"
+[[ -z "${STATUS_DEPLOY_REFUSED+x}" ]] && readonly STATUS_DEPLOY_REFUSED="deploy_refused"
 readonly CRON_MARKER="# aidevops-auto-update"
 readonly DEFAULT_INTERVAL=10
 readonly DEFAULT_SKILL_FRESHNESS_HOURS=24
@@ -460,7 +461,7 @@ _run_setup_ai_session_with_fallback() {
 		# Setup uses coloured diagnostics; store plain text for status consumers.
 		reason=$(printf '%s' "$reason" | sed $'s/\033\\[[0-9;]*m//g')
 		reason="${reason:-Setup refused deployment (exit 78); see auto-update log for details}"
-		update_state "update" "$version" "deploy_refused" "$reason"
+		update_state "update" "$version" "$STATUS_DEPLOY_REFUSED" "$reason"
 		log_warn "Deployment refused; skipping full-setup retry: $reason"
 	fi
 	return "$setup_rc"
@@ -821,6 +822,22 @@ _cmd_check_acquire() {
 	return 0
 }
 
+_state_has_unresolved_deploy_refusal() {
+	local current="$1"
+	[[ -f "$STATE_FILE" ]] || return 1
+	local prev_status="" deployed_ver="" deployed_sha="" head_sha=""
+	prev_status=$(jq -r '.last_status // ""' "$STATE_FILE" 2>/dev/null || true)
+	[[ "$prev_status" == "$STATUS_DEPLOY_REFUSED" ]] || return 1
+	deployed_ver=$(cat "$HOME/.aidevops/agents/VERSION" 2>/dev/null || echo "none")
+	[[ "$deployed_ver" != "$current" ]] && return 0
+	if [[ -f "$HOME/.aidevops/.deployed-sha" && -d "$INSTALL_DIR/.git" ]]; then
+		deployed_sha=$(tr -d '[:space:]' <"$HOME/.aidevops/.deployed-sha" 2>/dev/null || true)
+		head_sha=$(git -C "$INSTALL_DIR" rev-parse HEAD 2>/dev/null || true)
+		[[ -n "$deployed_sha" && -n "$head_sha" && "$deployed_sha" != "$head_sha" ]] && return 0
+	fi
+	return 1
+}
+
 cmd_check() {
 	ensure_dirs
 
@@ -847,8 +864,10 @@ cmd_check() {
 			run_freshness_checks
 			return 1
 		fi
-		update_state "check" "$current" "up_to_date"
 		_cmd_check_stale_agent_redeploy "$current"
+		if ! _state_has_unresolved_deploy_refusal "$current"; then
+			update_state "check" "$current" "up_to_date"
+		fi
 		run_freshness_checks
 		return 0
 	fi
@@ -1008,7 +1027,7 @@ _cmd_status_state() {
 
 	echo ""
 	echo "  Last check:         $last_ts ($last_action: $last_status)"
-	if [[ "$last_status" == "deploy_refused" ]]; then
+	if [[ "$last_status" == "$STATUS_DEPLOY_REFUSED" ]]; then
 		local last_reason
 		last_reason=$(jq -r '.last_reason // "See auto-update log for refusal details"' "$STATE_FILE" 2>/dev/null)
 		printf '  Deploy refusal:     %s\n' "$last_reason"

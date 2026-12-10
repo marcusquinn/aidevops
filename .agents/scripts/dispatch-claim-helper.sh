@@ -549,17 +549,43 @@ _filter_orphan_prelaunch_claims() {
 		return 0
 	fi
 
-	local assignee_count
-		assignee_count=$(_dch_timed orphan_assignment gh api "repos/${repo_slug}/issues/${issue_number}" --jq '.assignees | length' 2>/dev/null) || {
+	local issue_state_json="" assignee_count="" sole_assignee="" orphan_queued_owner=""
+	local label_queued="status:queued"
+	local label_available="status:available"
+	issue_state_json=$(_dch_timed orphan_assignment gh api "repos/${repo_slug}/issues/${issue_number}" \
+		--jq "{count: ((.assignees // []) | length), sole: ((.assignees // [])[0].login // \"\"), queued_only: ((((.labels // []) | map(.name)) | map(select(startswith(\"status:\")))) == [\"${label_queued}\"])}" 2>/dev/null) || {
 		printf '%s' "$parsed_claims"
 		return 0
 	}
 	# Metadata uncertainty must not convert an otherwise active claim into an
 	# orphan. The claim expiry path remains available on the next successful read.
+	if [[ "$issue_state_json" =~ ^[0-9]+$ ]]; then
+		# Backward compatibility for test stubs returning a bare assignee count.
+		assignee_count="$issue_state_json"
+	else
+		assignee_count=$(printf '%s' "$issue_state_json" | jq -r '.count // empty' 2>/dev/null) || assignee_count=""
+		sole_assignee=$(printf '%s' "$issue_state_json" | jq -r '.sole // ""' 2>/dev/null) || sole_assignee=""
+	fi
 	[[ "$assignee_count" =~ ^[0-9]+$ ]] || { printf '%s' "$parsed_claims"; return 0; }
 	if [[ "$assignee_count" -gt 0 ]]; then
-		printf '%s' "$parsed_claims"
-		return 0
+		local queued_only="false"
+		if [[ ! "$issue_state_json" =~ ^[0-9]+$ ]]; then
+			queued_only=$(printf '%s' "$issue_state_json" | jq -r '.queued_only // false' 2>/dev/null) || queued_only="false"
+		fi
+		# GH#42556: when a killed prelaunch launcher left this runner as sole
+		# assignee in status:queued with an expired prelaunch-only lease, allow
+		# _post_orphan_claim_release (_dch_orphan_release_valid) to verify and
+		# release both the lease and the stranded queued assignment.
+		local effective_self_runner="$self_runner"
+		if [[ "$assignee_count" -eq 1 && "$queued_only" == "true" ]]; then
+			[[ -n "$effective_self_runner" ]] || effective_self_runner=$(_resolve_runner "" 2>/dev/null || true)
+		fi
+		if [[ "$assignee_count" -eq 1 && -n "$effective_self_runner" && "$sole_assignee" == "$effective_self_runner" && "$queued_only" == "true" ]]; then
+			orphan_queued_owner="$sole_assignee"
+		else
+			printf '%s' "$parsed_claims"
+			return 0
+		fi
 	fi
 
 	local filtered_claims orphaned_claims removed_count
@@ -579,6 +605,11 @@ _filter_orphan_prelaunch_claims() {
 				--argjson now "$(_now_epoch)" --argjson max_age "$DISPATCH_CLAIM_MAX_AGE" \
 				--argjson include_terminal false --argjson permission_trusted_authors "$permission_trusted_authors" \
 				-f "${DISPATCH_CLAIM_HELPER_DIR}/dispatch-lease-claims.jq") || return 1
+		elif [[ -n "$orphan_queued_owner" ]]; then
+			gh issue edit "$issue_number" --repo "$repo_slug" \
+				--remove-assignee "$orphan_queued_owner" \
+				--remove-label "$label_queued" \
+				--add-label "$label_available" >/dev/null 2>&1 || true
 		fi
 	fi
 	printf '%s' "$filtered_claims"

@@ -1026,7 +1026,7 @@ _setup_opencode_quote_value() {
 
 # Bump when the generated V2 shim changes so existing shims regenerate.
 _setup_opencode_v2_shim_version_marker() {
-	printf '%s\n' '# aidevops:opencode-v2-shim-version=6'
+	printf '%s\n' '# aidevops:opencode-v2-shim-version=8'
 	return 0
 }
 
@@ -1081,22 +1081,43 @@ export TMPDIR="${AIDEVOPS_OPENCODE_V2_TMPDIR:-${_aidevops_v2_root}/tmp}"
 export TMP="$TMPDIR" TEMP="$TMPDIR"
 export OPENCODE_CONFIG_DIR="${AIDEVOPS_OPENCODE_V2_CONFIG_DIR:-${XDG_CONFIG_HOME}/opencode}"
 export OPENCODE_CONFIG="${AIDEVOPS_OPENCODE_V2_CONFIG:-${OPENCODE_CONFIG_DIR}/opencode.json}"
-export AIDEVOPS_OAUTH_POOL_FILE="${AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE:-${_aidevops_v2_root}/auth/oauth-pool.json}"
+if [[ -n "${AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE:-}" ]]; then
+	export AIDEVOPS_OAUTH_POOL_FILE="${AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE}"
+elif [[ -n "${AIDEVOPS_OPENCODE_V2_ROOT:-}" ]]; then
+	export AIDEVOPS_OAUTH_POOL_FILE="${_aidevops_v2_root}/auth/oauth-pool.json"
+elif [[ -f "${AIDEVOPS_OAUTH_POOL_FILE:-${HOME}/.aidevops/oauth-pool.json}" || ! -f "${_aidevops_v2_root}/auth/oauth-pool.json" ]]; then
+	export AIDEVOPS_OAUTH_POOL_FILE="${AIDEVOPS_OAUTH_POOL_FILE:-${HOME}/.aidevops/oauth-pool.json}"
+else
+	export AIDEVOPS_OAUTH_POOL_FILE="${_aidevops_v2_root}/auth/oauth-pool.json"
+fi
 _aidevops_v2_auth_dir="${AIDEVOPS_OAUTH_POOL_FILE%/*}"
 mkdir -p "$OPENCODE_CONFIG_DIR" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME" "$TEMP" "$_aidevops_v2_auth_dir"
-chmod 700 "${_aidevops_v2_root}" "$OPENCODE_CONFIG_DIR" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME" "$TMPDIR" "$_aidevops_v2_auth_dir" 2>/dev/null || true
+chmod 700 "${_aidevops_v2_root}" "$OPENCODE_CONFIG_DIR" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME" "$TMPDIR" 2>/dev/null || true
+case "$_aidevops_v2_auth_dir" in "${_aidevops_v2_root}" | "${_aidevops_v2_root}"/*) chmod 700 "$_aidevops_v2_auth_dir" 2>/dev/null || true ;; esac
 if [[ "$_aidevops_v2_private_server" -eq 0 ]]; then
 	unset OPENCODE OPENCODE_PID AGENT OPENCODE_SESSION_ID OPENCODE_MODEL \
 		AIDEVOPS_OPENCODE_SESSION_ID AIDEVOPS_SESSION_ID AIDEVOPS_OPERATION_ID AIDEVOPS_TASK_OPERATION_ID \
-		AIDEVOPS_SESSION_ORIGIN AIDEVOPS_SIG_MODEL AIDEVOPS_SIG_SESSION_ID \
+		AIDEVOPS_SIG_MODEL AIDEVOPS_SIG_SESSION_ID \
 		FULL_LOOP_HEADLESS AIDEVOPS_HEADLESS OPENCODE_HEADLESS \
 		AIDEVOPS_WORKER_ID AIDEVOPS_PARENT_WORKER_ID AIDEVOPS_ROOT_WORKER_ID AIDEVOPS_CORRELATION_ID \
 		AIDEVOPS_CAUSATION_ID AIDEVOPS_PARENT_EVENT_ID AIDEVOPS_ROOT_EVENT_ID \
 		AIDEVOPS_TABBY_SESSION_RECOVERY AIDEVOPS_OPENCODE_ISOLATED_DB AIDEVOPS_OPENCODE_SERVER_OWNER \
-		AIDEVOPS_TEAM_INTERFACE_OVERLAY AIDEVOPS_REMOTE_INTERFACE AIDEVOPS_REMOTE_RUNTIME_ANCHOR AIDEVOPS_REMOTE_PROJECT_ROOT \
 		AIDEVOPS_AGENTS_DIR AIDEVOPS_ACTIVE_AGENTS_DIR AIDEVOPS_ACTIVE_BUNDLE_ROOT AIDEVOPS_RUNTIME_BUNDLE_LEASE_FILE \
 		AIDEVOPS_VERSION
+	# GH#42544: `opencode2 acp` spawns its own private ACP server (OPENCODE_CLIENT=acp),
+	# so preserve managed remote-interface overlay context when launched by Buzz ACP.
+	if [[ "$_aidevops_v2_subcommand" != "acp" || "${AIDEVOPS_REMOTE_INTERFACE:-}" != "1" ]]; then
+		unset AIDEVOPS_SESSION_ORIGIN AIDEVOPS_TEAM_INTERFACE_OVERLAY AIDEVOPS_REMOTE_INTERFACE \
+			AIDEVOPS_REMOTE_RUNTIME_ANCHOR AIDEVOPS_REMOTE_PROJECT_ROOT
+	fi
 fi
+EOF
+	return 0
+}
+
+_setup_append_opencode_v2_tabby_recovery() {
+	local temp_shim="$1"
+	cat >>"$temp_shim" <<'EOF' || return 1
 if [[ -z "$_aidevops_v2_subcommand" && "${TERM_PROGRAM:-}" == "Tabby" && -n "${TABBY_CONFIG_DIRECTORY:-}" \
 	&& "${AIDEVOPS_TABBY_V2_RECOVERY:-1}" != "0" ]]; then
 	export AIDEVOPS_TABBY_V2_RECOVERY=1
@@ -1172,6 +1193,7 @@ if [[ "\${OPENCODE_PURE:-}" != "1" && "\${AIDEVOPS_SANDBOXED:-}" != "true" ]]; t
 fi
 EOF
 	_setup_append_opencode_v2_session_guard "$temp_shim" || return 1
+	_setup_append_opencode_v2_tabby_recovery "$temp_shim" || return 1
 	cat >>"$temp_shim" <<EOF || return 1
 _aidevops_v2_has_port=0
 for _aidevops_v2_arg in "\$@"; do

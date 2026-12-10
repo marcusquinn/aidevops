@@ -319,3 +319,111 @@ test_launch_report_waits_before_success_message() {
 	print_result "launch report waits for readiness before Worker launched" "$passed" "wait_line=$wait_line ok_line=$ok_line"
 	return 0
 }
+
+test_runtime_profile_helper_guard_blocks_skewed_helper() {
+	local dir=""
+	dir=$(mktemp -d)
+	local skewed="${dir}/opencode-runtime-profile.py"
+	cat >"$skewed" <<'PY'
+#!/usr/bin/env python3
+import sys
+if len(sys.argv) > 1 and sys.argv[1] == "selected":
+    print("v2")
+    sys.exit(0)
+print("Usage: opencode-runtime-profile.py {selected|resolve|show|set} [args...]", file=sys.stderr)
+sys.exit(2)
+PY
+	chmod +x "$skewed"
+
+	local out="" rc=0
+	out=$(AIDEVOPS_OPENCODE_PROFILE_HELPER="$skewed" _dsi_check_runtime_profile_helper 2>&1) || rc=$?
+	local dry_out="" dry_rc=0
+	dry_out=$(AIDEVOPS_OPENCODE_PROFILE_HELPER="$skewed" cmd_dispatch 123 owner/repo --dry-run 2>&1) || dry_rc=$?
+	rm -rf "$dir"
+
+	local passed=1
+	if [[ "$rc" -eq 1 && "$out" == *"runtime_profile_helper_incompatible"* &&
+		"$dry_rc" -eq 1 && "$dry_out" == *"runtime_profile_helper_incompatible"* ]]; then
+		passed=0
+	fi
+	print_result "runtime profile helper guard blocks skewed helper before dispatch or dry-run" "$passed" \
+		"rc=$rc dry_rc=$dry_rc out=$out"
+	return 0
+}
+
+test_readiness_rejects_post_marker_startup_crash_with_excerpt() {
+	MOCK_LEDGER_RECORD=""
+	local session_key="manual-cli-crash-$$"
+	local dir="" runtime_log=""
+	dir=$(_readiness_fixture_dir)
+	runtime_log=$(_dsi_detached_runtime_log "${dir}/launcher.log")
+	{
+		printf '%s\n' "[lifecycle] worker_started session=${session_key}"
+		printf '%s\n' "Error: Configuration is invalid at opencode.json: V2 permissions are not supported"
+	} >"$runtime_log"
+
+	local out="" rc=0
+	out=$(AIDEVOPS_DSI_READY_TIMEOUT_SECONDS=0 _dsi_wait_for_worker_readiness 12345 owner/repo "$session_key" "$$" "${dir}/launcher.log" 2>&1) || rc=$?
+
+	# Also verify a worker that writes worker_started and dies during the stability window fails readiness.
+	printf '%s\n' "[lifecycle] worker_started session=${session_key}" >"$runtime_log"
+	(sleep 0.2) &
+	local dying_pid=$!
+	local crash_out="" crash_rc=0
+	crash_out=$(AIDEVOPS_DSI_READY_TIMEOUT_SECONDS=2 AIDEVOPS_DSI_STARTUP_STABILITY_TENTHS=6 \
+		_dsi_wait_for_worker_readiness 12345 owner/repo "$session_key" "$dying_pid" "${dir}/launcher.log" 2>&1) || crash_rc=$?
+	wait "$dying_pid" 2>/dev/null || true
+	rm -rf "$dir"
+
+	local passed=1
+	if [[ "$rc" -eq 1 && "$out" == *"Configuration is invalid"* && "$out" == *"Stderr/log:"* &&
+		"$crash_rc" -eq 1 && "$crash_out" == *"exited immediately after startup"* ]]; then
+		passed=0
+	fi
+	print_result "readiness gate rejects post-marker startup errors and early exit with excerpt" "$passed" \
+		"rc=$rc crash_rc=$crash_rc out=$out crash_out=$crash_out"
+	return 0
+}
+
+test_prelaunch_signal_trap_resets_and_disarms() {
+	local dir=""
+	dir=$(mktemp -d)
+	local log_file="${dir}/reset.log"
+	local rc=0
+	bash -c '
+		set -euo pipefail
+		source "'"$HELPER_PATH"'"
+		_dsi_reset_after_prelaunch_failure() {
+			printf "reset:%s:%s:%s:%s\n" "$1" "$2" "$3" "$4" >>"'"$log_file"'"
+			return 0
+		}
+		_dsi_arm_prelaunch_trap 42556 owner/repo runner-self
+		kill -TERM $$
+	' 2>/dev/null || rc=$?
+
+	local disarmed_rc=0
+	bash -c '
+		set -euo pipefail
+		source "'"$HELPER_PATH"'"
+		_dsi_reset_after_prelaunch_failure() {
+			printf "unexpected-reset\n" >>"'"$log_file"'"
+			return 0
+		}
+		_dsi_arm_prelaunch_trap 42556 owner/repo runner-self
+		_dsi_disarm_prelaunch_trap
+		exit 0
+	' 2>/dev/null || disarmed_rc=$?
+
+	local log_content=""
+	[[ -f "$log_file" ]] && log_content=$(<"$log_file")
+	rm -rf "$dir"
+
+	local passed=1
+	if [[ "$rc" -eq 143 && "$disarmed_rc" -eq 0 &&
+		"$log_content" == "reset:42556:owner/repo:runner-self:prelaunch_signal_TERM" ]]; then
+		passed=0
+	fi
+	print_result "prelaunch signal trap releases claim/assignment on SIGTERM and stays silent when disarmed" "$passed" \
+		"rc=$rc disarmed_rc=$disarmed_rc log=$log_content"
+	return 0
+}

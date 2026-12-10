@@ -404,6 +404,10 @@ assert_eq "prelaunch guard is retryable infrastructure without a session" \
 	"$_HRFF_RETRY_CLASS_INFRASTRUCTURE" "$(_hrff_retry_class_for_reason "runtime_profile_unconfigured" "0")"
 assert_eq "binary profile mismatch is retryable infrastructure without a session" \
 	"$_HRFF_RETRY_CLASS_INFRASTRUCTURE" "$(_hrff_retry_class_for_reason "runtime_binary_profile_mismatch" "0")"
+assert_eq "profile helper incompatibility is retryable infrastructure without a session" \
+	"$_HRFF_RETRY_CLASS_INFRASTRUCTURE" "$(_hrff_retry_class_for_reason "runtime_profile_helper_incompatible" "0")"
+assert_eq "runtime config invalid is retryable infrastructure without a session" \
+	"$_HRFF_RETRY_CLASS_INFRASTRUCTURE" "$(_hrff_retry_class_for_reason "runtime_config_invalid" "0")"
 assert_eq "runtime CLI flag error is retryable infrastructure without a session" \
 	"$_HRFF_RETRY_CLASS_INFRASTRUCTURE" "$(_hrff_retry_class_for_reason "runtime_cli_flag_error" "0")"
 
@@ -555,6 +559,12 @@ assert_eq "binary profile mismatch is not counted as a fast-fail" "absent" \
 _report_failure_to_fast_fail "issue-owner-repo-907" "runtime_cli_flag_error" "" >/dev/null 2>&1
 assert_eq "runtime CLI flag error is not counted as a fast-fail" "absent" \
 	"$(jq -r 'if has("owner/repo/907") then "present" else "absent" end' "$FF_STATE")"
+_report_failure_to_fast_fail "issue-owner-repo-908" "runtime_profile_helper_incompatible" "" >/dev/null 2>&1
+assert_eq "profile helper incompatibility is not counted as a fast-fail" "absent" \
+	"$(jq -r 'if has("owner/repo/908") then "present" else "absent" end' "$FF_STATE")"
+_report_failure_to_fast_fail "issue-owner-repo-909" "runtime_config_invalid" "" >/dev/null 2>&1
+assert_eq "runtime config invalid is not counted as a fast-fail" "absent" \
+	"$(jq -r 'if has("owner/repo/909") then "present" else "absent" end' "$FF_STATE")"
 _report_failure_to_fast_fail "issue-owner-repo-904" "local_error" "" >/dev/null 2>&1
 assert_eq "local_error control is still counted as a fast-fail" "present" \
 	"$(jq -r 'if has("owner/repo/904") then "present" else "absent" end' "$FF_STATE")"

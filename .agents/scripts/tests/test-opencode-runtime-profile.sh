@@ -232,4 +232,37 @@ rm -f "${v2_state_dir}/model.json"
 AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_runtime_plugins
 jq -e '.model == "anthropic/claude-opus-5-5" and .agents["Build+"].variant == "xhigh"' "$v2_config" >/dev/null
 
+# GH#42570: legacy isolated V2 OAuth pool automatically merges into unified
+# ~/.aidevops/oauth-pool.json under .lock.d and archives to .migrated.
+unified_pool="$HOME/.aidevops/oauth-pool.json"
+legacy_v2_pool="$HOME/.aidevops/runtimes/opencode-v2/auth/oauth-pool.json"
+cat >"$unified_pool" <<'JSON'
+{
+  "anthropic": [
+    {"email": "keep@example.com", "status": "active", "expires": 2000},
+    {"email": "upgrade@example.com", "status": "active", "expires": 1000}
+  ]
+}
+JSON
+cat >"$legacy_v2_pool" <<'JSON'
+{
+  "anthropic": [
+    {"email": "keep@example.com", "status": "auth-error", "expires": 9999},
+    {"email": "upgrade@example.com", "status": "active", "expires": 3000},
+    {"email": "only-v2@example.com", "status": "active", "expires": 1500}
+  ],
+  "openai": [
+    {"email": "oa@example.com", "status": "active", "expires": 2500}
+  ]
+}
+JSON
+AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_runtime_plugins
+[[ ! -e "$legacy_v2_pool" && -f "${legacy_v2_pool}.migrated" ]]
+jq -e '(.anthropic | length == 3)
+  and (.anthropic[] | select(.email == "keep@example.com") | .status == "active" and .expires == 2000)
+  and (.anthropic[] | select(.email == "upgrade@example.com") | .expires == 3000)
+  and (.anthropic[] | select(.email == "only-v2@example.com") | .expires == 1500)
+  and (.openai | length == 1 and .[0].email == "oa@example.com")' "$unified_pool" >/dev/null
+assert_eq "v2-readiness resolves unified pool after migration" "ready" "$(env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY python3 "$HELPER" v2-readiness)"
+
 printf 'OpenCode runtime profile tests passed\n'

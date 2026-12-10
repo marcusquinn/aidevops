@@ -83,6 +83,7 @@ extract_functions() {
 		/^_setup_opencode_quote_value\(\)/, /^}$/ { print; next }
 		/^_setup_opencode_v2_shim_version_marker\(\)/, /^}$/ { print; next }
 		/^_setup_append_opencode_v2_session_guard\(\)/, /^}$/ { print; next }
+		/^_setup_append_opencode_v2_tabby_recovery\(\)/, /^}$/ { print; next }
 		/^_setup_write_opencode_v2_shim\(\)/, /^}$/ { print; next }
 		/^_setup_write_opencode_v1_shim\(\)/, /^}$/ { print; next }
 		/^_setup_opencode_shim_is_current\(\)/, /^}$/ { print; next }
@@ -1025,8 +1026,8 @@ chmod +x "$v2_real_dir/opencode2"
 ) >"$SANDBOX/out14" 2>&1
 assert_eq "V2 isolation shim path" "$v2_shim" "$(tail -1 "$SANDBOX/out14")"
 v2_root="$v2_home/.aidevops/runtimes/opencode-v2"
-assert_eq "V2 shim exports isolated roots" \
-	"v2|$v2_root/config|$v2_root/data|$v2_root/cache|$v2_root/state|$v2_root/tmp|$v2_root/config/opencode/opencode.json|$v2_root/auth/oauth-pool.json" \
+assert_eq "V2 shim exports isolated roots and unified OAuth pool" \
+	"v2|$v2_root/config|$v2_root/data|$v2_root/cache|$v2_root/state|$v2_root/tmp|$v2_root/config/opencode/opencode.json|$v2_home/.aidevops/oauth-pool.json" \
 	"$(HOME="$v2_home" "$v2_shim" env-check)"
 custom_v2_root="$v2_home/custom-v2-root"
 assert_eq "V2 shim honors a custom isolation root" \
@@ -1089,13 +1090,18 @@ assert_eq "V2 TUI falls back to HOME for an unresolvable recovery marker" "pwd=$
 	"$(cd "$v2_marker_dir" && HOME="$v2_home" "$v2_shim" 2>/dev/null)"
 assert_eq "V2 TUI outside a recovery marker keeps its directory" "pwd=$v2_project_dir" \
 	"$(cd "$v2_project_dir" && HOME="$v2_home" "$v2_shim" 2>/dev/null)"
-for isolated_dir in config data cache state tmp auth; do
+for isolated_dir in config data cache state tmp; do
 	if [[ -d "$v2_root/$isolated_dir" ]]; then
 		assert_eq "V2 shim creates isolated $isolated_dir directory" "present" "present"
 	else
 		assert_eq "V2 shim creates isolated $isolated_dir directory" "present" "absent"
 	fi
 done
+if [[ -d "$custom_v2_root/auth" ]]; then
+	assert_eq "V2 shim creates isolated auth directory for custom root" "present" "present"
+else
+	assert_eq "V2 shim creates isolated auth directory for custom root" "present" "absent"
+fi
 
 echo "Test 15: dual-runtime setup preserves V1 and fail-opens the V2 preview"
 (
@@ -1331,6 +1337,36 @@ wait "$v2_busy_svc_pid" 2>/dev/null || true
 assert_eq "connected client defers V2 upgrade without npm install" "absent" "$([[ -f "$v2_up_home/npm-upgrade-calls" ]] && printf 'present' || printf 'absent')"
 assert_eq "connected client does not stop V2 service" "absent" "$([[ -f "$v2_up_home/service-calls" ]] && printf 'present' || printf 'absent')"
 assert_eq "connected client logs deferral warning" "1" "$(grep -c 'connected client' "$SANDBOX/out18b" || true)"
+
+echo "Test 19: V2 shim preserves Buzz remote-interface env for acp while scrubbing TUI"
+v2_acp_shim_home="$SANDBOX/v2-acp-shim-home"
+v2_acp_real_bin="$v2_acp_shim_home/real-opencode2"
+mkdir -p "$v2_acp_shim_home/.local/bin"
+cat >"$v2_acp_real_bin" <<'EOF'
+#!/usr/bin/env bash
+printf 'REMOTE=%s OVERLAY=%s ORIGIN=%s WORKER=%s\n' \
+	"${AIDEVOPS_REMOTE_INTERFACE:-}" "${AIDEVOPS_TEAM_INTERFACE_OVERLAY:-}" \
+	"${AIDEVOPS_SESSION_ORIGIN:-}" "${AIDEVOPS_WORKER_ID:-}"
+EOF
+chmod +x "$v2_acp_real_bin"
+(
+	source_extracted
+	export HOME="$v2_acp_shim_home"
+	_setup_write_opencode_v2_shim "$v2_acp_shim_home/.local/bin/opencode2" "$v2_acp_real_bin" ""
+)
+chmod +x "$v2_acp_shim_home/.local/bin/opencode2"
+v2_acp_out=$(HOME="$v2_acp_shim_home" AIDEVOPS_REMOTE_INTERFACE=1 \
+	AIDEVOPS_TEAM_INTERFACE_OVERLAY="/tmp/buzz-overlay.json" \
+	AIDEVOPS_SESSION_ORIGIN=interactive AIDEVOPS_WORKER_ID=stale-worker \
+	"$v2_acp_shim_home/.local/bin/opencode2" acp)
+assert_eq "V2 shim preserves Buzz remote-interface context on acp and drops worker id" \
+	"REMOTE=1 OVERLAY=/tmp/buzz-overlay.json ORIGIN=interactive WORKER=" "$v2_acp_out"
+v2_tui_out=$(HOME="$v2_acp_shim_home" AIDEVOPS_REMOTE_INTERFACE=1 \
+	AIDEVOPS_TEAM_INTERFACE_OVERLAY="/tmp/buzz-overlay.json" \
+	AIDEVOPS_SESSION_ORIGIN=interactive AIDEVOPS_WORKER_ID=stale-worker \
+	"$v2_acp_shim_home/.local/bin/opencode2")
+assert_eq "V2 shim still scrubs remote-interface context on normal TUI launch" \
+	"REMOTE= OVERLAY= ORIGIN= WORKER=" "$v2_tui_out"
 
 echo ""
 echo "===== Results: $PASS passed, $FAIL failed ====="

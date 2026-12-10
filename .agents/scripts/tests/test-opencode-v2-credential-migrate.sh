@@ -356,5 +356,36 @@ else
 	fail "opencode-runtime migrate-credentials --dry-run unexpected: $cli_dry"
 fi
 
+# ---------------------------------------------------------------------------
+# Test 6: GH#42570 automatic static V1 API-key migration during setup/auto-update
+# ---------------------------------------------------------------------------
+printf 'Test 6: setup _setup_opencode_v2_migrate_api_keys auto-migrates static API keys\n'
+printf '%s\n' '{"connected": ["opencode"], "received_keys": {}}' >"$STATE_FILE"
+# Opt-out must skip migration cleanly.
+HOME="$HOME_DIR" AIDEVOPS_OPENCODE_V2_ROOT="$V2_ROOT" AIDEVOPS_OPENCODE_V2_AUTO_MIGRATE_API_KEYS=0 bash -c '
+	set -euo pipefail
+	print_info() { printf "%s\n" "$1"; }
+	source "'"${AGENTS_SCRIPTS_DIR}"'/setup/modules/mcp-setup.sh"
+	_setup_opencode_v2_migrate_api_keys "'"${V2_CFG}"'"
+' >/dev/null 2>&1
+if jq -e '(.connected | index("openrouter")) == null' "$STATE_FILE" >/dev/null; then
+	pass "AIDEVOPS_OPENCODE_V2_AUTO_MIGRATE_API_KEYS=0 skips auto-migration"
+else
+	fail "Auto-migration ran despite opt-out"
+fi
+auto_out=$(HOME="$HOME_DIR" AIDEVOPS_OPENCODE_V2_ROOT="$V2_ROOT" bash -c '
+	set -euo pipefail
+	print_info() { printf "%s\n" "$1"; }
+	source "'"${AGENTS_SCRIPTS_DIR}"'/setup/modules/mcp-setup.sh"
+	_setup_opencode_v2_migrate_api_keys "'"${V2_CFG}"'"
+' 2>&1)
+if jq -e '(.connected | index("openrouter")) != null and .received_keys.openrouter == "dummy-or-test-key-42529"' "$STATE_FILE" >/dev/null &&
+	[[ "$auto_out" != *"dummy-or-test-key-42529"* ]] &&
+	[[ "$auto_out" == *"Verified connected in V2 /api/integration: openrouter"* ]]; then
+	pass "setup auto-migrates static V1 API key into live V2 without logging secrets"
+else
+	fail "setup API-key auto-migration mismatch: out=$auto_out state=$(cat "$STATE_FILE")"
+fi
+
 printf '\nResults: %d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]

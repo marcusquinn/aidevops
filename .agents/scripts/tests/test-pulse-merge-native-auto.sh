@@ -46,6 +46,10 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit
 PROCESS_SCRIPT="${SCRIPT_DIR}/../pulse-merge-process.sh"
+# Native auto-merge/protected-release and green+BEHIND helpers moved out of
+# PROCESS_SCRIPT (GH#27171); PROCESS_SCRIPT still sources them.
+AUTO_MERGE_SCRIPT="${SCRIPT_DIR}/../pulse-merge-process-auto-merge.sh"
+UPDATE_BRANCH_SCRIPT="${SCRIPT_DIR}/../pulse-merge-process-update-branch.sh"
 REST_STATE_SCRIPT="${SCRIPT_DIR}/../pulse-merge-rest-state.sh"
 MERGE_SCRIPT="${SCRIPT_DIR}/../pulse-merge.sh"
 # _pmp_record_processed_pr_result moved here from pulse-merge-process.sh (GH#27171).
@@ -209,42 +213,42 @@ define_helpers_under_test() {
 	local release_function="" release_source=""
 	for release_function in _pmp_is_protected_release_pr _pmp_protected_release_head_binding \
 		_pmp_protected_release_queue_decision _pmp_hold_protected_release_pr; do
-		release_source=$(awk -v name="$release_function" '$0 ~ "^" name "\\(\\) \\{" { active=1 } active { print } active && /^}$/ { exit }' "$PROCESS_SCRIPT")
+		release_source=$(awk -v name="$release_function" '$0 ~ "^" name "\\(\\) \\{" { active=1 } active { print } active && /^}$/ { exit }' "$AUTO_MERGE_SCRIPT")
 		eval "$release_source"
 	done
 	# shellcheck source=/dev/null
 	source "$REST_STATE_SCRIPT"
 	src_stuck=$(awk '
 		/^_auto_merge_stuck_seconds\(\)[[:space:]]*\{[[:space:]]*$/, /^\}[[:space:]]*$/ { print }
-	' "$PROCESS_SCRIPT")
+	' "$AUTO_MERGE_SCRIPT")
 	src_repo_allow=$(awk '
 		/^_repo_allows_auto_merge\(\)[[:space:]]*\{[[:space:]]*$/, /^\}[[:space:]]*$/ { print }
-	' "$PROCESS_SCRIPT")
+	' "$AUTO_MERGE_SCRIPT")
 	src_existing_green_behind=$(awk '
 		/^_attempt_existing_auto_merge_behind_update_branch\(\)[[:space:]]*\{[[:space:]]*$/, /^\}[[:space:]]*$/ { print }
-	' "$PROCESS_SCRIPT")
+	' "$UPDATE_BRANCH_SCRIPT")
 	src_green_behind=$(awk '
 		/^_attempt_green_behind_update_branch\(\)[[:space:]]*\{[[:space:]]*$/, /^\}[[:space:]]*$/ { print }
-	' "$PROCESS_SCRIPT")
+	' "$UPDATE_BRANCH_SCRIPT")
 	src_set_native=$(awk '
 		/^_set_native_auto_merge_or_skip\(\)[[:space:]]*\{[[:space:]]*$/, /^\}[[:space:]]*$/ { print }
-	' "$PROCESS_SCRIPT")
+	' "$AUTO_MERGE_SCRIPT")
 	src_stop_external=$(awk '
 		/^_stop_external_native_auto_merge\(\)[[:space:]]*\{[[:space:]]*$/, /^\}[[:space:]]*$/ { print }
-	' "$PROCESS_SCRIPT")
+	' "$AUTO_MERGE_SCRIPT")
 	src_enable_native=$(awk '
 		/^_enable_native_auto_merge_for_head\(\)[[:space:]]*\{[[:space:]]*$/, /^\}[[:space:]]*$/ { print }
-	' "$PROCESS_SCRIPT")
+	' "$AUTO_MERGE_SCRIPT")
 	src_handle_existing=$(awk '
 		/^_handle_existing_native_auto_merge\(\)[[:space:]]*\{[[:space:]]*$/, /^\}[[:space:]]*$/ { print }
-	' "$PROCESS_SCRIPT")
+	' "$AUTO_MERGE_SCRIPT")
 	if [[ -z "$src_stuck" || -z "$src_repo_allow" || -z "$src_existing_green_behind" \
 		|| -z "$src_green_behind" || -z "$src_stop_external" || -z "$src_enable_native" \
 		|| -z "$src_handle_existing" || -z "$src_set_native" ]] \
 		|| ! declare -F _pmp_extract_update_branch_state >/dev/null 2>&1 \
 		|| ! declare -F _pmp_rest_pr_merge_state >/dev/null 2>&1 \
 		|| ! declare -F _pmp_update_branch_rest >/dev/null 2>&1; then
-		printf 'ERROR: could not extract helpers from %s\n' "$PROCESS_SCRIPT" >&2
+		printf 'ERROR: could not extract helpers from %s\n' "$AUTO_MERGE_SCRIPT" >&2
 		return 1
 	fi
 	# shellcheck disable=SC1090

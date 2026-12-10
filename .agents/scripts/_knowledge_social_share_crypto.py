@@ -38,7 +38,6 @@ from _knowledge_social_share_mldsa import (
 from _knowledge_social_share_pq import (
     KEM_ALGORITHM,
     MLKEM768_PUBLIC_BYTES,
-    MLKEM768_SEED_BYTES,
     load_device_kem,
 )
 

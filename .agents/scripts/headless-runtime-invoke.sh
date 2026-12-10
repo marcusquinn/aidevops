@@ -109,11 +109,19 @@ _invoke_opencode_validate_context() {
 		return 1
 	fi
 	if _headless_opencode_profile_is_v2 &&
-		declare -F _headless_v2_readiness_check >/dev/null 2>&1 &&
-		! _headless_v2_readiness_check; then
-		_invoke_opencode_fail_guard "runtime_profile_unconfigured" \
-			"OpenCode V2 runtime profile is unconfigured (${_HEADLESS_V2_NOT_READY_REASON:-missing V2 auth or model})"
-		return 1
+		declare -F _headless_v2_readiness_check >/dev/null 2>&1; then
+		local _v2_ready_rc=0
+		_headless_v2_readiness_check || _v2_ready_rc=$?
+		if [[ "$_v2_ready_rc" -eq 2 ]]; then
+			_invoke_opencode_fail_guard "runtime_profile_helper_incompatible" \
+				"OpenCode runtime-profile helper is incompatible with this launcher (${_HEADLESS_V2_NOT_READY_REASON:-helper usage error})" \
+				"opencode-runtime-profile.py rejected launcher flags (CLI/agents version skew)"
+			return 1
+		elif [[ "$_v2_ready_rc" -ne 0 ]]; then
+			_invoke_opencode_fail_guard "runtime_profile_unconfigured" \
+				"OpenCode V2 runtime profile is unconfigured (${_HEADLESS_V2_NOT_READY_REASON:-missing V2 auth or model})"
+			return 1
+		fi
 	fi
 	_invoke_opencode_validate_binary_profile || return 1
 	if _headless_private_workload_enabled; then

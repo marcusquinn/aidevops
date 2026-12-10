@@ -11,7 +11,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit
 MERGE_SCRIPT="${SCRIPT_DIR}/../pulse-merge.sh"
-PROCESS_SCRIPT="${SCRIPT_DIR}/../pulse-merge-process.sh"
+# _handle_review_blocked_ci_repair moved to pulse-merge-process-routing.sh (GH#27171).
+PROCESS_SCRIPT="${SCRIPT_DIR}/../pulse-merge-process-routing.sh"
 FINALIZER_SCRIPT="${SCRIPT_DIR}/../pulse-merge-feedback-finalizer.sh"
 FEEDBACK_REVIEW_SCRIPT="${SCRIPT_DIR}/../pulse-merge-feedback-review.sh"
 FEEDBACK_CI_REPAIR_SCRIPT="${SCRIPT_DIR}/../pulse-merge-feedback-ci-repair.sh"

@@ -24,6 +24,7 @@ _HRP_PROFILE_SCRIPT_DIR="$(cd "$_HRP_PROFILE_SCRIPT_DIR" && pwd)"
 
 _HEADLESS_V2_NOT_READY_REASON=""
 _HEADLESS_V2_FALLBACK_REASON=""
+_HEADLESS_V2_HELPER_INCOMPATIBLE=0
 _HEADLESS_EFFECTIVE_OPENCODE_PROFILE=""
 _HEADLESS_EFFECTIVE_OPENCODE_PROFILE_KEY=""
 _HEADLESS_OPENCODE_BIN_VERSION=""
@@ -31,14 +32,20 @@ _HEADLESS_RESOLVED_OPENCODE_BIN=""
 _HEADLESS_OPENCODE_BIN_MISMATCHED=0
 
 # Locate opencode-runtime-profile.py without overriding caller SCRIPT_DIR.
+# Prefer the co-located sibling script so a newer launcher never invokes an
+# older deployed helper across CLI/agents version skew (GH#42556).
 _headless_opencode_profile_helper_path() {
-	local candidate="${AIDEVOPS_AGENTS_DIR:-}/scripts/opencode-runtime-profile.py"
-	if [[ -n "${AIDEVOPS_AGENTS_DIR:-}" && -f "$candidate" ]]; then
-		printf '%s\n' "$candidate"
+	if [[ -n "${AIDEVOPS_OPENCODE_PROFILE_HELPER:-}" && -f "${AIDEVOPS_OPENCODE_PROFILE_HELPER}" ]]; then
+		printf '%s\n' "$AIDEVOPS_OPENCODE_PROFILE_HELPER"
 		return 0
 	fi
 	if [[ -f "${_HRP_PROFILE_SCRIPT_DIR}/opencode-runtime-profile.py" ]]; then
 		printf '%s\n' "${_HRP_PROFILE_SCRIPT_DIR}/opencode-runtime-profile.py"
+		return 0
+	fi
+	local candidate="${AIDEVOPS_AGENTS_DIR:-}/scripts/opencode-runtime-profile.py"
+	if [[ -n "${AIDEVOPS_AGENTS_DIR:-}" && -f "$candidate" ]]; then
+		printf '%s\n' "$candidate"
 		return 0
 	fi
 	candidate="${HOME}/.aidevops/agents/scripts/opencode-runtime-profile.py"
@@ -49,22 +56,48 @@ _headless_opencode_profile_helper_path() {
 	return 1
 }
 
+# Detect usage/CLI-contract or interpreter failures from opencode-runtime-profile.py
+# so version skew fails closed instead of falling back to V1 (GH#42556).
+_headless_v2_readiness_output_is_helper_error() {
+	local text="${1:-}"
+	case "$text" in
+	*"Usage: opencode-runtime-profile.py"* | *"Traceback (most recent call last)"* | \
+		*"SyntaxError:"* | *"ImportError:"* | *"ModuleNotFoundError:"* | \
+		*"can't open file"* | *"OpenCode runtime profile document not found"* | \
+		*"Unknown OpenCode runtime profile:"* | *"OpenCode V2 readiness helper not found:"*)
+		return 0
+		;;
+	esac
+	return 1
+}
+
 # Check whether isolated OpenCode V2 has usable auth using the shared
 # opencode-runtime-profile.py v2-readiness --headless helper (GH#42406,
-# GH#42428, GH#42535: headless callers pass --model explicitly on the CLI).
-# Sets _HEADLESS_V2_NOT_READY_REASON on failure.
+# GH#42428, GH#42535, GH#42556).
+# Returns:
+#   0 = V2 ready (or helper/python3 unavailable)
+#   1 = V2 genuinely unconfigured (safe for implicit V1 fallback)
+#   2 = Helper usage/contract error (must fail closed, never fall back to V1)
 _headless_v2_readiness_check() {
 	_HEADLESS_V2_NOT_READY_REASON=""
+	_HEADLESS_V2_HELPER_INCOMPATIBLE=0
 	local helper=""
 	if ! helper=$(_headless_opencode_profile_helper_path) || ! command -v python3 >/dev/null 2>&1; then
 		return 0
 	fi
-	local readiness_out=""
+	local readiness_out="" readiness_rc=0
 	if readiness_out=$(python3 "$helper" v2-readiness --headless 2>&1); then
 		return 0
+	else
+		readiness_rc=$?
 	fi
 	readiness_out="${readiness_out//$'\r'/ }"
 	readiness_out="${readiness_out//$'\n'/; }"
+	if [[ "$readiness_rc" -ge 2 ]] || _headless_v2_readiness_output_is_helper_error "$readiness_out"; then
+		_HEADLESS_V2_HELPER_INCOMPATIBLE=1
+		_HEADLESS_V2_NOT_READY_REASON="${readiness_out:-opencode-runtime-profile.py exited ${readiness_rc}}"
+		return 2
+	fi
 	_HEADLESS_V2_NOT_READY_REASON="${readiness_out:-V2 runtime not configured}"
 	return 1
 }
@@ -92,7 +125,7 @@ _headless_resolve_effective_opencode_profile() {
 		return 0
 	fi
 	local cache_key=""
-	cache_key="${HOME:-}|${XDG_CONFIG_HOME:-}|${XDG_DATA_HOME:-}|${AIDEVOPS_AGENTS_DIR:-}|${AIDEVOPS_OPENCODE_V2_ROOT:-}|${AIDEVOPS_OPENCODE_V2_CONFIG:-}|${AIDEVOPS_OPENCODE_V2_CONFIG_HOME:-}|${AIDEVOPS_OPENCODE_V2_CONFIG_DIR:-}|${AIDEVOPS_OPENCODE_V2_DATA_HOME:-}|${AIDEVOPS_OPENCODE_V2_STATE_HOME:-}|${AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE:-}|${ANTHROPIC_API_KEY:+1}|${OPENAI_API_KEY:+1}|${OPENROUTER_API_KEY:+1}|${GEMINI_API_KEY:+1}|${GOOGLE_GENERATIVE_AI_API_KEY:+1}|${XAI_API_KEY:+1}|${DEEPSEEK_API_KEY:+1}"
+	cache_key="${HOME:-}|${XDG_CONFIG_HOME:-}|${XDG_DATA_HOME:-}|${AIDEVOPS_AGENTS_DIR:-}|${AIDEVOPS_OPENCODE_PROFILE_HELPER:-}|${AIDEVOPS_OPENCODE_V2_ROOT:-}|${AIDEVOPS_OPENCODE_V2_CONFIG:-}|${AIDEVOPS_OPENCODE_V2_CONFIG_HOME:-}|${AIDEVOPS_OPENCODE_V2_CONFIG_DIR:-}|${AIDEVOPS_OPENCODE_V2_DATA_HOME:-}|${AIDEVOPS_OPENCODE_V2_STATE_HOME:-}|${AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE:-}|${ANTHROPIC_API_KEY:+1}|${OPENAI_API_KEY:+1}|${OPENROUTER_API_KEY:+1}|${GEMINI_API_KEY:+1}|${GOOGLE_GENERATIVE_AI_API_KEY:+1}|${XAI_API_KEY:+1}|${DEEPSEEK_API_KEY:+1}"
 	if [[ -n "$_HEADLESS_EFFECTIVE_OPENCODE_PROFILE" && "$_HEADLESS_EFFECTIVE_OPENCODE_PROFILE_KEY" == "$cache_key" ]]; then
 		return 0
 	fi
@@ -103,8 +136,15 @@ _headless_resolve_effective_opencode_profile() {
 	local effective="v1"
 	_HEADLESS_V2_FALLBACK_REASON=""
 	if [[ "$requested" == "v2" ]]; then
-		if _headless_v2_readiness_check; then
+		local v2_readiness_rc=0
+		_headless_v2_readiness_check || v2_readiness_rc=$?
+		if [[ "$v2_readiness_rc" -eq 0 ]]; then
 			effective="v2"
+		elif [[ "$v2_readiness_rc" -eq 2 ]]; then
+			# GH#42556: helper usage/contract skew must never silently downgrade to V1.
+			effective="v2"
+			printf '[lifecycle] opencode_v2_helper_incompatible reason=%s\n' \
+				"${_HEADLESS_V2_NOT_READY_REASON:-runtime_profile_helper_incompatible}" >&2
 		else
 			effective="v1"
 			_HEADLESS_V2_FALLBACK_REASON="${_HEADLESS_V2_NOT_READY_REASON:-V2 runtime not configured}"
@@ -248,7 +288,8 @@ _headless_heal_opencode_binary_for_profile() {
 # causes emitted by _invoke_opencode_fail_guard (GH#42428, GH#42495).
 _headless_prelaunch_guard_is_known() {
 	case "${1:-}" in
-	runtime_profile_unconfigured | runtime_binary_profile_mismatch | worker_db_schema_init_failed | \
+	runtime_profile_unconfigured | runtime_profile_helper_incompatible | runtime_binary_profile_mismatch | \
+		runtime_config_invalid | worker_db_schema_init_failed | \
 		v2_launch_dir_unavailable | private_output_filter_unavailable | private_output_filter_failed | \
 		private_sandbox_unavailable | model_replay_prewarm_rejected | auth_isolation_storage_failed | \
 		auth_isolation_cleanup_failed | public_triage_auth_isolation_failed | \

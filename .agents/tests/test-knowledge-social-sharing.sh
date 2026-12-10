@@ -795,6 +795,34 @@ assert_eq "upgraded recipient restores default schema 2 PQ exports" \
 assert_eq "upgraded recipient imports schema 2 PQ batch cleanly" \
 	"$(store_count "$LEGACY_BASE" objects)" "1"
 
+# Legacy workspace owner: create workspace with a classical device, upgrade, export schema 2.
+LOWNER_BASE="${TMP_DIR}/lowner/knowledge"
+LOWNER_VAULT="${TMP_DIR}/lowner/vault"
+LOWNER_BATCH="${TMP_DIR}/lowner-batch.json"
+mkdir -p "${LOWNER_BASE}/_knowledge"
+chmod 0700 "${LOWNER_BASE}" "${LOWNER_BASE}/_knowledge"
+"$CORPUS_HELPER" provision --base "$LOWNER_BASE" >/dev/null
+"$MESSAGE_HELPER" init --vault-dir "$LOWNER_VAULT" >/dev/null
+python3 - "$LOWNER_VAULT/message-device.json" <<'PY'
+import json
+import sys
+with open(sys.argv[1], encoding="utf-8") as handle:
+    device = json.load(handle)
+for key in ("kem_algorithm", "kem_private_key", "kem_private_seed", "kem_public_key", "kem_binding_signature"):
+    device.pop(key, None)
+device["schema_version"] = 1
+with open(sys.argv[1], "w", encoding="utf-8") as handle:
+    json.dump(device, handle, indent=2, sort_keys=True)
+    handle.write("\n")
+PY
+"$HELPER" workspace-create --base "$LOWNER_BASE" --vault-dir "$LOWNER_VAULT" \
+	--alias workspace:lowner >/dev/null
+"$MESSAGE_HELPER" upgrade --vault-dir "$LOWNER_VAULT" >/dev/null
+"$HELPER" share-export --base "$LOWNER_BASE" --vault-dir "$LOWNER_VAULT" \
+	--alias workspace:lowner --output "$LOWNER_BATCH" >/dev/null
+assert_eq "upgraded legacy workspace owner exports default schema 2 PQ batch" \
+	"$(json_value "$LOWNER_BATCH" record.schema_version)" "2"
+
 # Phase 4a ML-DSA-65 dual-signature checks on shared-knowledge envelopes & pinning.
 assert_eq "exported identities advertise ed25519+ml-dsa-65 dual signature algorithm" \
 	"$(json_value "$ALICE_ID" signature_algorithm)" "ed25519+ml-dsa-65"

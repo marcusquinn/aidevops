@@ -50,9 +50,12 @@ _launch_worker_default_repo() {
 _launch_worker_helper_path() {
 	local source_dir helper_path
 	source_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-	helper_path="$source_dir/.agents/scripts/dispatch-single-issue-helper.sh"
-	[[ ! -f "$helper_path" ]] && helper_path="$INSTALL_DIR/.agents/scripts/dispatch-single-issue-helper.sh"
+	# GH#42556: prefer the co-located runtime bundle and deployed AGENTS_DIR over
+	# an undeployed INSTALL_DIR checkout so CLI and helper scripts never skew.
+	helper_path="${source_dir%/aidevops-cli}/dispatch-single-issue-helper.sh"
+	[[ ! -f "$helper_path" ]] && helper_path="$source_dir/.agents/scripts/dispatch-single-issue-helper.sh"
 	[[ ! -f "$helper_path" ]] && helper_path="$AGENTS_DIR/scripts/dispatch-single-issue-helper.sh"
+	[[ ! -f "$helper_path" ]] && helper_path="$INSTALL_DIR/.agents/scripts/dispatch-single-issue-helper.sh"
 	if [[ ! -f "$helper_path" ]]; then
 		print_error "dispatch-single-issue-helper.sh not found. Run: aidevops update"
 		return 1

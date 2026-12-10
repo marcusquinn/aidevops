@@ -175,7 +175,10 @@ with tempfile.TemporaryDirectory(prefix='primary-delivery-') as temporary:
     config_path.parent.mkdir(parents=True)
     custom = {'description': 'user-owned', 'prompt': 'user workflow', 'mode': 'primary'}
     initial = {'instructions': ['personal.md'], 'agent': {'Personal': custom}, 'username': 'fixture'}
-    env = {**os.environ, 'HOME': str(home), 'XDG_CONFIG_HOME': str(home / '.config')}
+    # Pin the V1 profile: the shared-config profile otherwise follows whichever
+    # global opencode binary the host has (none on CI runners).
+    env = {**os.environ, 'HOME': str(home), 'XDG_CONFIG_HOME': str(home / '.config'),
+           'AIDEVOPS_OPENCODE_PROFILE': 'v1'}
     for route, args in (
         ('unified', ['agent-discovery.py', 'opencode', 'opencode-json']),
         ('compatibility', ['opencode-agent-discovery.py']),

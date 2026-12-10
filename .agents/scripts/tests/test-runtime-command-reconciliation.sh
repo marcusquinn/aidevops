@@ -24,6 +24,9 @@ printf '%s\n' '# build command' >"$TEST_HOME/.aidevops/agents/commands/aidevops-
 printf '%s\n' '# session command' >"$TEST_HOME/.aidevops/agents/scripts/commands/session-analysis.md"
 
 HOME="$TEST_HOME"
+# Pin the V1 profile so shared-config generation does not depend on the host's
+# global opencode binary (absent on CI runners).
+export AIDEVOPS_OPENCODE_PROFILE=v1
 # shellcheck source=../generate-runtime-config.sh
 source "$REPO_ROOT/.agents/scripts/generate-runtime-config.sh"
 

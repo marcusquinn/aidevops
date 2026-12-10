@@ -12,6 +12,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit
 MERGE_SCRIPT="${SCRIPT_DIR}/../pulse-merge.sh"
 MERGE_PROCESS_SCRIPT="${SCRIPT_DIR}/../pulse-merge-process.sh"
+# Issue Sync run approval moved to pulse-merge-process-auto-merge.sh (GH#27171).
+AUTO_MERGE_SCRIPT="${SCRIPT_DIR}/../pulse-merge-process-auto-merge.sh"
 REQUIRED_CHECKS_SCRIPT="${SCRIPT_DIR}/../pulse-merge-required-checks.sh"
 # GH#38259: extracted merge stages run through the timing wrapper.
 # shellcheck source=../pulse-merge-timing.sh
@@ -186,7 +188,7 @@ define_function_under_test() {
 	local src_issue_sync
 	src_issue_sync=$(awk '
 		/^_pmp_approve_issue_sync_action_required_runs\(\) \{/,/^\}$/ { print }
-	' "$MERGE_PROCESS_SCRIPT")
+	' "$AUTO_MERGE_SCRIPT")
 	src_terminal=$(awk '
 		/^_pulse_merge_failure_is_terminal\(\) \{/,/^\}$/ { print }
 	' "$MERGE_SCRIPT")

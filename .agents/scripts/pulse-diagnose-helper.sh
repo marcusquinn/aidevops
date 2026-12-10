@@ -101,8 +101,8 @@ pw-merged|pulse-wrapper.sh|1380|Deterministic merge: merged PR #|Deterministic m
 pw-merge-failed|pulse-wrapper.sh|1398|Deterministic merge: FAILED PR #|Deterministic merge attempt failed
 pw-merge-skip-mergeable|pulse-wrapper.sh|715|Merge pass: skipping PR #.*mergeable=|Merge pass skipped — PR not in MERGEABLE state
 pw-merge-skip-unknown-retry|pulse-wrapper.sh|710|Merge pass: skipping PR #.*was UNKNOWN, still not MERGEABLE|Merge pass skipped — mergeable UNKNOWN, still not MERGEABLE after retry
-pw-merge-head-desync-resync|pulse-merge-process.sh|0|Merge pass: PR #.*desynced from branch ref.*update-branch resync rc=|PR head desynced from branch ref — update-branch resync attempted (GitHub missed the latest push)
-pw-merge-head-desync-attention|pulse-merge-process.sh|0|\[pulse-merge\] ATTENTION: PR #.*desynced from branch ref|PR head desynced from branch ref (GitHub missed the latest push); push to the branch or close/reopen the PR
+pw-merge-head-desync-resync|pulse-merge-process-update-branch.sh|214|Merge pass: PR #.*desynced from branch ref.*update-branch resync rc=|PR head desynced from branch ref — update-branch resync attempted (GitHub missed the latest push)
+pw-merge-head-desync-attention|pulse-merge-process-update-branch.sh|217|\[pulse-merge\] ATTENTION: PR #.*desynced from branch ref|PR head desynced from branch ref (GitHub missed the latest push); push to the branch or close/reopen the PR
 pw-merge-resolved-retry|pulse-wrapper.sh|708|Merge pass: PR #.*mergeable resolved to MERGEABLE after retry|Merge pass resolved UNKNOWN to MERGEABLE after retry
 pw-merge-skip-checks|pulse-wrapper.sh|820|Merge pass: skipping PR #.*required status check|Merge pass skipped — required status checks failing
 pw-merge-skip-checks-fetch|pulse-wrapper.sh|814|Merge pass: skipping PR #.*required checks fetch failed|Merge pass skipped — could not fetch required checks
@@ -124,8 +124,8 @@ pw-skip-parent-close|pulse-wrapper.sh|1152|Deterministic merge: skipping close o
 pw-skip-dup-closing-comment|pulse-wrapper.sh|1162|Deterministic merge: skipped duplicate closing comment|Skipped duplicate closing comment on linked issue
 pw-update-branch-ok|pulse-wrapper.sh|679|Merge pass: PR #.*update-branch succeeded|Update-branch succeeded (synced PR with base)
 pw-update-branch-fail|pulse-wrapper.sh|686|Merge pass: PR #.*update-branch failed|Update-branch failed — falling through to conflict handling
-pw-update-branch-cooldown|pulse-merge-process.sh|640|Merge pass: PR #.*semantic conflict cooldown active|Update-branch skipped — unchanged interactive head is in semantic-conflict cooldown
-pw-update-branch-cooldown-recorded|pulse-merge-process.sh|130|Merge pass: PR #.*recorded semantic update-branch conflict cooldown|Recorded semantic-conflict cooldown for the current PR head
+pw-update-branch-cooldown|pulse-merge-process-update-branch.sh|142|Merge pass: PR #.*semantic conflict cooldown active|Update-branch skipped — unchanged interactive head is in semantic-conflict cooldown
+pw-update-branch-cooldown-recorded|pulse-merge-process-update-branch.sh|110|Merge pass: PR #.*recorded semantic update-branch conflict cooldown|Recorded semantic-conflict cooldown for the current PR head
 pw-skip-conflicting-nmr|pulse-wrapper.sh|1289|Merge pass: skipping CONFLICTING-close.*needs-maintainer-review|Skipped CONFLICTING-close — linked issue has NMR
 pw-update-branch-refetch|pulse-wrapper.sh|1307|Merge pass: PR #.*update-branch succeeded, refetched|Update-branch succeeded on CONFLICTING PR, refetched mergeable state
 pw-approve-self|pulse-wrapper.sh|332|approve_collaborator_pr: PR #.*is self-authored.*skipping approval|Skipped PR approval — self-authored PR

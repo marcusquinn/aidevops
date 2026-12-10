@@ -355,6 +355,12 @@ set -euo pipefail
 local_state_dir="${MOCK_GH_STATE_DIR:?}"
 release_body_file="${local_state_dir}/release_body.txt"
 issue_call_file="${local_state_dir}/issue_calls.txt"
+issue_edit_file="${local_state_dir}/issue_edits.log"
+
+if [[ "${1:-}" == "issue" && "${2:-}" == "edit" ]]; then
+	printf '%s\n' "$*" >>"$issue_edit_file"
+	exit 0
+fi
 
 if [[ "${1:-}" != "api" ]]; then
 	exit 1
@@ -371,7 +377,11 @@ fi
 
 if [[ "$endpoint" == repos/*/issues/[0-9]* && "$endpoint" != */comments* ]]; then
 	printf '1\n' >>"$issue_call_file"
-	printf '%s\n' "${MOCK_ASSIGNEE_COUNT:-0}"
+	if [[ -n "${MOCK_ISSUE_STATE_JSON:-}" ]]; then
+		printf '%s\n' "$MOCK_ISSUE_STATE_JSON"
+	else
+		printf '%s\n' "${MOCK_ASSIGNEE_COUNT:-0}"
+	fi
 	exit 0
 fi
 

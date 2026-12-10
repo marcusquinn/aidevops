@@ -11,7 +11,7 @@ BUZZ_PARENT_RE = re.compile(
     r"(?:buzz\.app|xyz\.block\.buzz|buzz[-_]desktop|buzz[-_]app|buzzodz|buzz\.acp|(?:^|/)buzz(?:\s|$))",
     re.IGNORECASE,
 )
-OPENCODE_ACP_RE = re.compile(r"(?:^|[\s/])opencode(?:\s+\S+)*\s+acp(?:\s|$)")
+OPENCODE_ACP_RE = re.compile(r"(?:^|[\s/])opencode2?(?:\s+\S+)*\s+acp(?:\s|$)")
 
 
 def is_aidevops_acp_wrapper(command: str) -> bool:

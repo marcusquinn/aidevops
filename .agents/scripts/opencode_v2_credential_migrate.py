@@ -56,13 +56,29 @@ def _pick_path(override: str, env_var: str, suffix: tuple[str, ...], fallback: P
     return Path(env_val).expanduser().joinpath(*suffix) if env_val else fallback
 
 
+def _resolve_v2_pool(override: str, root: Path) -> Path:
+    if override:
+        return Path(override).expanduser()
+    explicit_pool = os.environ.get("AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE", "").strip()
+    if explicit_pool:
+        return Path(explicit_pool).expanduser()
+    auth_home = os.environ.get("AIDEVOPS_OPENCODE_V2_AUTH_HOME", "").strip()
+    if auth_home:
+        return Path(auth_home).expanduser() / "oauth-pool.json"
+    legacy = root / "auth" / "oauth-pool.json"
+    if os.environ.get("AIDEVOPS_OPENCODE_V2_ROOT", "").strip():
+        return legacy
+    unified = Path(os.environ.get("AIDEVOPS_OAUTH_POOL_FILE", "").strip() or str(Path.home() / ".aidevops" / "oauth-pool.json")).expanduser()
+    return unified if (unified.is_file() or not legacy.is_file()) else legacy
+
+
 def _resolve_paths(args: argparse.Namespace) -> CredentialPaths:
     root = _v2_root()
     return CredentialPaths(
         v1_auth=_pick_path(args.v1_auth, "", (), Path.home() / ".local" / "share" / "opencode" / "auth.json"),
         v1_config=_pick_path(args.v1_config, "", (), Path.home() / ".config" / "opencode" / "opencode.json"),
         v2_config=_pick_path(args.v2_config, "", (), _resolve_v2_config()),
-        v2_pool=_pick_path(args.v2_pool, "AIDEVOPS_OPENCODE_V2_AUTH_HOME", ("oauth-pool.json",), root / "auth" / "oauth-pool.json"),
+        v2_pool=_resolve_v2_pool(args.v2_pool, root),
         service_json=_pick_path(args.service_json, "AIDEVOPS_OPENCODE_V2_STATE_HOME", ("opencode", "service.json"), root / "state" / "opencode" / "service.json"),
     )
 
