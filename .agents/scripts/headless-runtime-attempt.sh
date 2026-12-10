@@ -222,13 +222,27 @@ _v2_persisted_session_unresumable_reason() {
 	fi
 	_ensure_shared_session_active "$shared_db" "$session_id" >/dev/null 2>&1 || session_status=$?
 	if [[ "$session_status" -ne 0 ]]; then
-		if [[ "$session_status" -eq 1 ]]; then
+		# Status 1 can also mean a query failure; require a direct query to confirm absence.
+		if [[ "$session_status" -eq 1 ]] && _v2_session_confirmed_absent "$shared_db" "$session_id"; then
 			printf '%s' "v2_session_not_in_store"
 		else
 			printf '%s' "v2_store_uncheckable"
 		fi
 		return 0
 	fi
+	return 1
+}
+
+# Succeed only when a successful SQLite query confirms the session row is absent.
+_v2_session_confirmed_absent() {
+	local shared_db="$1"
+	local session_id="${2//\'/\'\'}"
+	local count="" table=""
+	for table in session_v2 session; do
+		count=$(sqlite3 "$shared_db" "SELECT COUNT(*) FROM ${table} WHERE id = '${session_id}';" 2>/dev/null) || continue
+		[[ "$count" == "0" ]] && return 0
+		return 1
+	done
 	return 1
 }
 
@@ -569,6 +583,7 @@ _retry_run_attempt_without_stale_session() {
 		return 1
 	}
 	_register_headless_runtime_temp_path "$exit_code_file"
+	_rl_fast_sentinel="${exit_code_file}.rate_limit_fast"
 	exit_code=0
 	cmd=()
 	while IFS= read -r -d '' arg; do cmd+=("$arg"); done < <(
