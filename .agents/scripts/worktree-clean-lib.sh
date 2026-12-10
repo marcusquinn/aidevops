@@ -145,11 +145,14 @@ _clean_preflight_main_worktree() {
 # Drain retained branch-cleanup deletion transports first (GH#35490). The pass
 # is local and API-free, so a bounded capacity cleanup recovers dispatch slots
 # even when the GitHub-dependent merged-branch pass later times out.
+# Args: $1=repository context, $2=automatic cleanup (defaults to true).
 _clean_reclaim_branch_cleanup_transports() {
 	local repo_context="$1"
-	local explicit_mode="${2:-}"
+	local auto_cleanup="${2:-true}"
+	local explicit_mode=""
 	local reclaimed=0
 	declare -F reclaim_branch_cleanup_transports >/dev/null 2>&1 || return 0
+	[[ "$auto_cleanup" == true ]] || explicit_mode="explicit"
 	reclaimed=$(reclaim_branch_cleanup_transports "$repo_context" "${_WTAR_WH_CALLER:-worktree-helper.sh}" "" "$explicit_mode") || reclaimed=0
 	[[ "$reclaimed" =~ ^[0-9]+$ && "$reclaimed" -gt 0 ]] || return 0
 	echo -e "${GREEN}Reclaimed ${reclaimed} retained branch-cleanup transport worktree(s)${NC}" >&2
@@ -191,9 +194,7 @@ cmd_clean() {
 		full_loop_reconcile_cleanup_receipts
 	fi
 	if [[ "$_WT_CLEAN_CAPACITY_MODE" != true ]]; then
-		local reclaim_mode=""
-		[[ "$auto_mode" == true ]] || reclaim_mode="explicit"
-		_clean_reclaim_branch_cleanup_transports "$main_worktree_path" "$reclaim_mode"
+		_clean_reclaim_branch_cleanup_transports "$main_worktree_path" "$auto_mode"
 	fi
 
 	echo -e "${BOLD}Checking for worktrees with merged branches...${NC}" >&2
