@@ -383,4 +383,36 @@ SHIM
 _native_case v2 opencode2 'opencode v2.3.0' $'OpenCode command line interface\nrun  Run OpenCode with a message'
 _native_case v1 opencode '1.18.29' 'opencode run [message]'
 
+# V2 shim v5 must preserve isolated XDG dirs for headless/pure/standalone
+# callers (so headless workers and canaries never write to the shared interactive
+# V2 DB) while keeping interactive launches isolated from V1 ~/.local/share.
+shim_probe_bin="$SANDBOX/bin/opencode2-env-probe"
+cat >"$shim_probe_bin" <<'SHIM'
+#!/usr/bin/env bash
+printf 'DATA=%s|CONFIG=%s|CACHE=%s|STATE=%s|OC_CFG=%s\n' \
+	"$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME" "$OPENCODE_CONFIG"
+SHIM
+chmod +x "$shim_probe_bin"
+shim_v5="$SANDBOX/opencode2-shim-v5"
+_setup_write_opencode_v2_shim "$shim_v5" "$shim_probe_bin" "$SANDBOX/bin"
+chmod +x "$shim_v5"
+iso_root="$SANDBOX/isolated-worker"
+out_interactive=$(XDG_DATA_HOME="$HOME/.local/share" XDG_CONFIG_HOME="$HOME/.config" \
+	XDG_CACHE_HOME="$HOME/.cache" XDG_STATE_HOME="$HOME/.local/state" \
+	"$shim_v5" --auto)
+[[ "$out_interactive" == "DATA=$HOME/.aidevops/runtimes/opencode-v2/data|CONFIG=$HOME/.aidevops/runtimes/opencode-v2/config|CACHE=$HOME/.aidevops/runtimes/opencode-v2/cache|STATE=$HOME/.aidevops/runtimes/opencode-v2/state|OC_CFG=$HOME/.aidevops/runtimes/opencode-v2/config/opencode/opencode.json" ]] ||
+	{ printf 'interactive V2 shim did not isolate from V1 XDG: %s\n' "$out_interactive" >&2; exit 1; }
+out_headless=$(AIDEVOPS_HEADLESS=1 XDG_DATA_HOME="$iso_root/data" XDG_CONFIG_HOME="$iso_root/config" \
+	XDG_CACHE_HOME="$iso_root/cache" XDG_STATE_HOME="$iso_root/state" \
+	"$shim_v5" run --standalone "ping")
+[[ "$out_headless" == "DATA=$iso_root/data|CONFIG=$iso_root/config|CACHE=$iso_root/cache|STATE=$iso_root/state|OC_CFG=$iso_root/config/opencode/opencode.json" ]] ||
+	{ printf 'headless standalone V2 shim clobbered isolated XDG: %s\n' "$out_headless" >&2; exit 1; }
+out_pure=$(OPENCODE_PURE=1 XDG_DATA_HOME="$iso_root/pure-data" XDG_CONFIG_HOME="$iso_root/pure-cfg" \
+	"$shim_v5" run "ping")
+[[ "$out_pure" == "DATA=$iso_root/pure-data|CONFIG=$iso_root/pure-cfg|"* ]] ||
+	{ printf 'OPENCODE_PURE V2 shim clobbered isolated XDG: %s\n' "$out_pure" >&2; exit 1; }
+out_standalone_v1_xdg=$(XDG_DATA_HOME="$HOME/.local/share" "$shim_v5" run --standalone "ping")
+[[ "$out_standalone_v1_xdg" == "DATA=$HOME/.aidevops/runtimes/opencode-v2/data|"* ]] ||
+	{ printf 'standalone V2 shim leaked into V1 ~/.local/share: %s\n' "$out_standalone_v1_xdg" >&2; exit 1; }
+
 printf 'OpenCode V2 setup tests passed\n'

@@ -195,6 +195,55 @@ else
 	_fail "pulse-cleanup.sh V2 check mismatch: '$pulse_check'"
 fi
 
+# 7. Default V2 profile resolves V2 shared DB, separate template, standalone flag,
+#    sandbox V2 passthrough, and clears time_suspended/session_inbox on merge.
+V2_RESUME_DIR="${SANDBOX}/resume-worker"
+V2_RESUME_DB="${V2_RESUME_DIR}/opencode/opencode.db"
+V2_RESUME_SHARED="${SANDBOX}/v2-runtime-default/data/opencode/opencode.db"
+mkdir -p "${V2_RESUME_DB%/*}" "${V2_RESUME_SHARED%/*}"
+now_ms=$(($(date +%s) * 1000))
+sqlite3 "$V2_RESUME_DB" <<SQL
+CREATE TABLE project (id text PRIMARY KEY, worktree text NOT NULL, name text, time_created integer NOT NULL, time_updated integer NOT NULL, sandboxes text NOT NULL);
+CREATE TABLE session_v2 (
+  id text PRIMARY KEY, project_id text NOT NULL, parent_id text, slug text NOT NULL,
+  directory text NOT NULL, title text NOT NULL, version text NOT NULL,
+  time_created integer NOT NULL, time_updated integer NOT NULL,
+  time_suspended integer, resume_attempts integer DEFAULT 0 NOT NULL
+);
+CREATE TABLE session_message (id text PRIMARY KEY, session_id text NOT NULL, type text NOT NULL, seq integer NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL);
+CREATE TABLE session_inbox (id text PRIMARY KEY, session_id text NOT NULL, type text NOT NULL, payload text NOT NULL, delivery text NOT NULL, enqueued_seq integer NOT NULL, time_created integer NOT NULL);
+INSERT INTO project VALUES ('proj_r', '/repo/wt', 'WT', ${now_ms}, ${now_ms}, '[]');
+INSERT INTO session_v2 VALUES ('ses_killed_1', 'proj_r', NULL, 'k1', '/repo/wt', 'Killed worker', '2.4.6', ${now_ms}, ${now_ms}, ${now_ms}, 2);
+INSERT INTO session_message VALUES ('m_k1', 'ses_killed_1', 'user', 1, ${now_ms}, ${now_ms}, '{"text":"go"}');
+INSERT INTO session_inbox VALUES ('inb_1', 'ses_killed_1', 'prompt', '{}', 'steer', 1, ${now_ms});
+SQL
+sqlite3 "$V2_RESUME_DB" .schema | sqlite3 "$V2_RESUME_SHARED"
+
+v2_iso_check=$(unset AIDEVOPS_OPENCODE_PROFILE; AIDEVOPS_AGENTS_DIR="${SCRIPTS_DIR}/.." \
+	AIDEVOPS_OPENCODE_V2_ROOT="${SANDBOX}/v2-runtime-default" \
+	AIDEVOPS_OPENCODE_V2_DATA_HOME="" AIDEVOPS_WORKER_DB_TEMPLATE="" bash -c '
+	set -euo pipefail
+	source "'"${SCRIPTS_DIR}"'/headless-runtime-helper.sh" >/dev/null
+	shared=$(_headless_shared_opencode_db)
+	tmpl=$(_worker_db_schema_template_path)
+	_merge_worker_db "'"${V2_RESUME_DIR}"'"
+	_verify_worker_db_merge "'"${V2_RESUME_DB}"'" "'"${V2_RESUME_SHARED}"'"
+	susp=$(sqlite3 "'"${V2_RESUME_SHARED}"'" "SELECT COALESCE(time_suspended, 0) || \":\" || resume_attempts FROM session_v2 WHERE id = '\''ses_killed_1'\'';")
+	inbox=$(sqlite3 "'"${V2_RESUME_SHARED}"'" "SELECT COUNT(*) FROM session_inbox;")
+	_oc_cmd=(opencode2 run "hello")
+	_invoke_opencode_ensure_v2_standalone
+	triage_csv=$(
+		export AIDEVOPS_OPENCODE_V2_DATA_HOME=/tmp/x AIDEVOPS_OPENCODE_V2_CONFIG_HOME=/tmp/c
+		build_sandbox_passthrough_csv anthropic triage 1
+	)
+	printf "%s|%s|%s|%s|%s|%s\n" "$shared" "$(basename "$tmpl")" "$susp" "$inbox" "${_oc_cmd[*]}" "$triage_csv"
+')
+if [[ "$v2_iso_check" == "${V2_RESUME_SHARED}|opencode-v2-worker-db-template.db|0:0|0|opencode2 run --standalone hello|"*AIDEVOPS_OPENCODE_V2_DATA_HOME* && "$v2_iso_check" == *AIDEVOPS_OPENCODE_V2_CONFIG_HOME* ]]; then
+	_pass "V2 default profile resolves V2 shared DB, V2 template, --standalone, triage passthrough, and clears resume claims on merge"
+else
+	_fail "V2 isolation check mismatch: '$v2_iso_check'"
+fi
+
 printf '\nV2 headless lifecycle tests: %d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]] || exit 1
 exit 0

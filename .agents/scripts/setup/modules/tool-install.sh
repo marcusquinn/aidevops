@@ -955,7 +955,7 @@ _setup_opencode_quote_value() {
 
 # Bump when the generated V2 shim changes so existing shims regenerate.
 _setup_opencode_v2_shim_version_marker() {
-	printf '%s\n' '# aidevops:opencode-v2-shim-version=4'
+	printf '%s\n' '# aidevops:opencode-v2-shim-version=5'
 	return 0
 }
 
@@ -984,22 +984,36 @@ for _aidevops_v2_arg in "$@"; do
 	fi
 	case ${_aidevops_v2_arg} in
 	--standalone | --server=*) _aidevops_v2_private_server=1 ;;
-	--server)
-		_aidevops_v2_private_server=1
-		_aidevops_v2_skip_value=1
-		;;
-	-s | --session)
-		_aidevops_v2_session_arg=1
-		_aidevops_v2_skip_value=1
-		;;
+	--server) _aidevops_v2_private_server=1; _aidevops_v2_skip_value=1 ;;
+	-s | --session) _aidevops_v2_session_arg=1; _aidevops_v2_skip_value=1 ;;
 	--session=* | -c | --continue) _aidevops_v2_session_arg=1 ;;
-	--log-level | --hostname | --mdns-domain | --cors | -m | --model | --prompt | --agent | --replay-limit | --config | --cwd | --directory | --port)
-		_aidevops_v2_skip_value=1
-		;;
+	--log-level | --hostname | --mdns-domain | --cors | -m | --model | --prompt | --agent | --replay-limit | --config | --cwd | --directory | --port) _aidevops_v2_skip_value=1 ;;
 	-*) ;;
 	*) [[ -n "$_aidevops_v2_subcommand" ]] || _aidevops_v2_subcommand="${_aidevops_v2_arg}" ;;
 	esac
 done
+_aidevops_v2_iso=0
+[[ "$_aidevops_v2_private_server" -eq 1 || "${AIDEVOPS_HEADLESS:-}" == "1" || "${OPENCODE_PURE:-}" == "1" || "${AIDEVOPS_SANDBOXED:-}" == "true" ]] && _aidevops_v2_iso=1
+_aidevops_v2_cfg="${AIDEVOPS_OPENCODE_V2_CONFIG_HOME:-}"
+[[ -z "$_aidevops_v2_cfg" && "$_aidevops_v2_iso" -eq 1 && -n "${XDG_CONFIG_HOME:-}" && "$XDG_CONFIG_HOME" != "${HOME}/.config" ]] && _aidevops_v2_cfg="$XDG_CONFIG_HOME"
+_aidevops_v2_dat="${AIDEVOPS_OPENCODE_V2_DATA_HOME:-}"
+[[ -z "$_aidevops_v2_dat" && "$_aidevops_v2_iso" -eq 1 && -n "${XDG_DATA_HOME:-}" && "$XDG_DATA_HOME" != "${HOME}/.local/share" ]] && _aidevops_v2_dat="$XDG_DATA_HOME"
+_aidevops_v2_cac="${AIDEVOPS_OPENCODE_V2_CACHE_HOME:-}"
+[[ -z "$_aidevops_v2_cac" && "$_aidevops_v2_iso" -eq 1 && -n "${XDG_CACHE_HOME:-}" && "$XDG_CACHE_HOME" != "${HOME}/.cache" ]] && _aidevops_v2_cac="$XDG_CACHE_HOME"
+_aidevops_v2_sta="${AIDEVOPS_OPENCODE_V2_STATE_HOME:-}"
+[[ -z "$_aidevops_v2_sta" && "$_aidevops_v2_iso" -eq 1 && -n "${XDG_STATE_HOME:-}" && "$XDG_STATE_HOME" != "${HOME}/.local/state" ]] && _aidevops_v2_sta="$XDG_STATE_HOME"
+export XDG_CONFIG_HOME="${_aidevops_v2_cfg:-${_aidevops_v2_root}/config}"
+export XDG_DATA_HOME="${_aidevops_v2_dat:-${_aidevops_v2_root}/data}"
+export XDG_CACHE_HOME="${_aidevops_v2_cac:-${_aidevops_v2_root}/cache}"
+export XDG_STATE_HOME="${_aidevops_v2_sta:-${_aidevops_v2_root}/state}"
+export TMPDIR="${AIDEVOPS_OPENCODE_V2_TMPDIR:-${_aidevops_v2_root}/tmp}"
+export TMP="$TMPDIR" TEMP="$TMPDIR"
+export OPENCODE_CONFIG_DIR="${AIDEVOPS_OPENCODE_V2_CONFIG_DIR:-${XDG_CONFIG_HOME}/opencode}"
+export OPENCODE_CONFIG="${AIDEVOPS_OPENCODE_V2_CONFIG:-${OPENCODE_CONFIG_DIR}/opencode.json}"
+export AIDEVOPS_OAUTH_POOL_FILE="${AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE:-${_aidevops_v2_root}/auth/oauth-pool.json}"
+_aidevops_v2_auth_dir="${AIDEVOPS_OAUTH_POOL_FILE%/*}"
+mkdir -p "$OPENCODE_CONFIG_DIR" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME" "$TEMP" "$_aidevops_v2_auth_dir"
+chmod 700 "${_aidevops_v2_root}" "$OPENCODE_CONFIG_DIR" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME" "$TMPDIR" "$_aidevops_v2_auth_dir" 2>/dev/null || true
 if [[ "$_aidevops_v2_private_server" -eq 0 ]]; then
 	unset OPENCODE OPENCODE_PID AGENT OPENCODE_SESSION_ID OPENCODE_MODEL \
 		AIDEVOPS_OPENCODE_SESSION_ID AIDEVOPS_SESSION_ID AIDEVOPS_OPERATION_ID AIDEVOPS_TASK_OPERATION_ID \
@@ -1074,19 +1088,6 @@ _aidevops_v2_root="\${AIDEVOPS_OPENCODE_V2_ROOT:-\${HOME}/.aidevops/runtimes/ope
 _aidevops_v2_caller_config_home="\${XDG_CONFIG_HOME:-\${HOME}/.config}"
 # gh must retain the caller's auth location, including in a shared V2 service.
 export GH_CONFIG_DIR="\${GH_CONFIG_DIR:-\${_aidevops_v2_caller_config_home}/gh}"
-export XDG_CONFIG_HOME="\${AIDEVOPS_OPENCODE_V2_CONFIG_HOME:-\${_aidevops_v2_root}/config}"
-export XDG_DATA_HOME="\${AIDEVOPS_OPENCODE_V2_DATA_HOME:-\${_aidevops_v2_root}/data}"
-export XDG_CACHE_HOME="\${AIDEVOPS_OPENCODE_V2_CACHE_HOME:-\${_aidevops_v2_root}/cache}"
-export XDG_STATE_HOME="\${AIDEVOPS_OPENCODE_V2_STATE_HOME:-\${_aidevops_v2_root}/state}"
-export TMPDIR="\${AIDEVOPS_OPENCODE_V2_TMPDIR:-\${_aidevops_v2_root}/tmp}"
-export TMP="\$TMPDIR"
-export TEMP="\$TMP"
-export OPENCODE_CONFIG_DIR="\${AIDEVOPS_OPENCODE_V2_CONFIG_DIR:-\${XDG_CONFIG_HOME}/opencode}"
-export OPENCODE_CONFIG="\${AIDEVOPS_OPENCODE_V2_CONFIG:-\${OPENCODE_CONFIG_DIR}/opencode.json}"
-export AIDEVOPS_OAUTH_POOL_FILE="\${AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE:-\${_aidevops_v2_root}/auth/oauth-pool.json}"
-_aidevops_v2_auth_dir="\${AIDEVOPS_OAUTH_POOL_FILE%/*}"
-mkdir -p "\$OPENCODE_CONFIG_DIR" "\$XDG_DATA_HOME" "\$XDG_CACHE_HOME" "\$XDG_STATE_HOME" "\$TEMP" "\$_aidevops_v2_auth_dir"
-chmod 700 "\${_aidevops_v2_root}" "\$OPENCODE_CONFIG_DIR" "\$XDG_DATA_HOME" "\$XDG_CACHE_HOME" "\$XDG_STATE_HOME" "\$TMPDIR" "\$_aidevops_v2_auth_dir" 2>/dev/null || true
 EOF
 	_setup_append_opencode_v2_session_guard "$temp_shim" || return 1
 	cat >>"$temp_shim" <<EOF || return 1

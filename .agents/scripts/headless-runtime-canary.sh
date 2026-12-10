@@ -221,7 +221,12 @@ _prepare_canary_isolation() {
 	local _canary_provider
 	_canary_provider=$(extract_provider "$canary_model" 2>/dev/null || printf '%s' "$_canary_default_provider")
 	[[ -n "$_canary_provider" ]] || _canary_provider="$_canary_default_provider"
-	local _oc_auth="${XDG_DATA_HOME:-$HOME/.local/share}/opencode/auth.json"
+	local _oc_auth=""
+	if declare -F _headless_shared_opencode_auth_file >/dev/null 2>&1; then
+		_oc_auth=$(_headless_shared_opencode_auth_file)
+	else
+		_oc_auth="${XDG_DATA_HOME:-$HOME/.local/share}/opencode/auth.json"
+	fi
 	if [[ -f "$_oc_auth" ]]; then
 		copy_scoped_opencode_auth "$_oc_auth" "${_canary_data_dir}/opencode/auth.json" "$_canary_provider"
 	fi
@@ -280,6 +285,13 @@ _execute_canary_probe() {
 	_headless_opencode_profile_is_v2 && _canary_shell_dir="$HOME"
 	(
 		cd "$_canary_shell_dir" || exit 1
+		if _headless_opencode_profile_is_v2; then
+			export AIDEVOPS_OPENCODE_V2_CONFIG_HOME="$_canary_config_dir"
+			export AIDEVOPS_OPENCODE_V2_DATA_HOME="$_canary_data_dir"
+			export AIDEVOPS_OPENCODE_V2_CACHE_HOME="${_canary_data_dir}/cache"
+			export AIDEVOPS_OPENCODE_V2_STATE_HOME="${_canary_data_dir}/state"
+			unset AIDEVOPS_OPENCODE_V2_CONFIG_DIR AIDEVOPS_OPENCODE_V2_CONFIG
+		fi
 		XDG_CONFIG_HOME="$_canary_config_dir" XDG_DATA_HOME="$_canary_data_dir" \
 			AIDEVOPS_HEADLESS=1 \
 			run_without_opencode_session_env "${_canary_timeout_cmd[@]}" \

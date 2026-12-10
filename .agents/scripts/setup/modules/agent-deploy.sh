@@ -1309,12 +1309,41 @@ _opencode_v2_busy_sessions_count() {
 	return 0
 }
 
+# Count live non-service client PIDs with ESTABLISHED TCP connections to the V2
+# background service port (GH#35902). Deferring automatic restarts while TUI
+# tabs are connected prevents ECONNRESET disconnects and stale-socket model
+# switch errors on the next interactive prompt.
+_opencode_v2_connected_clients_count() {
+	local service_pid="$1"
+	local service_file="$2"
+	local service_url="" service_port="" count=0
+	service_url=$(jq -r '.url // empty' "$service_file" 2>/dev/null) || service_url=""
+	if [[ "$service_url" =~ :([0-9]+)(/|$) ]]; then
+		service_port="${BASH_REMATCH[1]}"
+	fi
+	if [[ -z "$service_port" ]]; then
+		printf '0\n'
+		return 0
+	fi
+	if command -v lsof >/dev/null 2>&1; then
+		count=$(lsof -nP -iTCP:"$service_port" -sTCP:ESTABLISHED -F p 2>/dev/null |
+			awk -v svc="p${service_pid}" '/^p[0-9]+$/ && $0 != svc && !seen[$0]++ { c++ } END { print c + 0 }') || count=0
+	elif command -v ss >/dev/null 2>&1; then
+		count=$(ss -Htn state established "( sport = :${service_port} )" 2>/dev/null |
+			awk 'NF > 0 { c++ } END { print c + 0 }') || count=0
+	fi
+	[[ "$count" =~ ^[0-9]+$ ]] || count=0
+	printf '%s\n' "$count"
+	return 0
+}
+
 # OpenCode V2 runs a long-lived background service. After the runtime bundle
 # swaps underneath it, locations that service opens for the first time stop
 # loading the aidevops plugin, so provider OAuth hooks are absent and requests
-# fail with "API key is invalid". Restart the service when idle; if any V2
-# session is currently busy, defer with a warning so active turns are not
-# interrupted (override with AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART=1).
+# fail with "API key is invalid". Restart the service when idle and no TUI
+# clients are attached; if any V2 session is busy or a client is connected,
+# defer with a warning so active or open interactive tabs are not disrupted
+# (override with AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART=1).
 # Restart through the managed opencode2 shim: it drops the caller's session and
 # headless environment so the restarted service stays interactive (GH#32498).
 _restart_opencode_v2_service_after_deploy() {
@@ -1337,10 +1366,15 @@ _restart_opencode_v2_service_after_deploy() {
 	fi
 
 	if [[ "${AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART:-0}" != "1" ]]; then
-		local busy_sessions=0
+		local busy_sessions=0 connected_clients=0
 		busy_sessions=$(_opencode_v2_busy_sessions_count "$service_pid")
 		if [[ "$busy_sessions" =~ ^[0-9]+$ ]] && ((busy_sessions > 0)); then
 			print_warning "OpenCode V2 service has ${busy_sessions} busy session(s); deferring restart — run 'opencode2 service restart' when idle (or set AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART=1)"
+			return 0
+		fi
+		connected_clients=$(_opencode_v2_connected_clients_count "$service_pid" "$service_file")
+		if [[ "$connected_clients" =~ ^[0-9]+$ ]] && ((connected_clients > 0)); then
+			print_warning "OpenCode V2 service has ${connected_clients} connected client(s); deferring restart — run 'opencode2 service restart' when idle (or set AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART=1)"
 			return 0
 		fi
 	fi
