@@ -222,6 +222,7 @@ Stop without retrying in-session when the helper says so; preserve every lock an
 publication guard. The issue returns to available after a short per-issue backoff,
 with no human hold or runner-capability cooldown.
 A brief precondition measured on this runner (local telemetry, logs, data or checkouts) that is unmet here is runner_capability_unmet, even when the brief names external_trigger_pending or input_required: another runner may meet it. Name the precondition and the value observed here.
+Automated holds (runner_capability_unmet, external_trigger_pending, source_cooldown, verification_deferred) record a machine-readable clearing condition (aidevops-hold-clearing/v1) and re-arm on condition change under a negative-cache bound (t19517); human-authority holds (hold-for-review, needs-maintainer-review, no-auto-dispatch) never clear automatically.
 A VAULT_POLICY_DENIED with check unclassifiable_shell_read or classification_unavailable inside the worker's own worktree, asking for a local-only relaunch, is runner_capability_unmet; protected_read, classification_mutation, and owner-signed SSH or network grant denials remain permission_required.
 For an evidenced unresolved permission boundary, including a continued session
 whose prior protected-source denial has no changed exact-context grant, use the

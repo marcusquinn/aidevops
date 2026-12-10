@@ -5,6 +5,62 @@
 # pass calls it each cycle. Never launch workers, reopen issues, or infer success
 # from process exit: only the original terminal predicate may verify a marker.
 
+_HRV_SCRIPT_DIR="${BASH_SOURCE[0]%/*}"
+[[ "$_HRV_SCRIPT_DIR" == "${BASH_SOURCE[0]}" ]] && _HRV_SCRIPT_DIR="."
+if [[ -f "${_HRV_SCRIPT_DIR}/external-outcome-classifier.sh" ]]; then
+	# shellcheck source=external-outcome-classifier.sh
+	source "${_HRV_SCRIPT_DIR}/external-outcome-classifier.sh"
+fi
+unset _HRV_SCRIPT_DIR
+
+# Prune markers strictly past the stated retention window (t19517). Freshly
+# verified or active markers are never deleted so replay stays idempotent.
+# Args: $1 = marker path, $2 = now epoch
+# Returns: 0 if pruned, 1 if retained
+_hrv_prune_stale_marker() {
+	local path="$1" now="$2"
+	local retention="${AIDEVOPS_VERIFICATION_DEFERRED_RETENTION_SECONDS:-86400}"
+	local verified="" recorded_at="" expires_at="" cutoff=0
+	[[ "$retention" =~ ^[1-9][0-9]*$ ]] || retention=86400
+	verified=$(jq -r '.verified // false' "$path" 2>/dev/null) || return 1
+	recorded_at=$(jq -r '.clearing_condition.recorded_at // 0' "$path" 2>/dev/null) || recorded_at=0
+	expires_at=$(jq -r '.clearing_condition.expires_at // 0' "$path" 2>/dev/null) || expires_at=0
+	[[ "$recorded_at" =~ ^[0-9]+$ ]] || recorded_at=0
+	[[ "$expires_at" =~ ^[0-9]+$ ]] || expires_at=0
+	if [[ "$verified" == "true" ]]; then
+		cutoff=$((expires_at > 0 ? expires_at : (recorded_at > 0 ? recorded_at + retention : 0)))
+		if ((cutoff > 0 && now >= cutoff + retention)); then
+			rm -f "$path" 2>/dev/null || true
+			return 0
+		fi
+		return 1
+	fi
+	if ((expires_at > 0 && now >= expires_at + retention)); then
+		rm -f "$path" 2>/dev/null || true
+		return 0
+	fi
+	return 1
+}
+
+# Check whether an unverified deferred marker's clearing condition allows a
+# retry pass. Legacy markers without clearing_condition default to re-evaluate.
+# Args: $1 = marker path, $2 = now epoch
+_hrv_clearing_allows_retry() {
+	local path="$1" now="$2" cond_json="" reason=""
+	if ! declare -F eoc_should_rearm >/dev/null 2>&1; then
+		return 0
+	fi
+	cond_json=$(jq -c '.clearing_condition // empty' "$path" 2>/dev/null) || cond_json=""
+	if [[ -z "$cond_json" ]]; then
+		return 0
+	fi
+	# When core cooldown is inactive (checked in _hrv_drain), pass "reset" for
+	# rate_limit_reset triggers so markers drain immediately after reset.
+	reason=$(eoc_should_rearm "verification_deferred" "$cond_json" "reset" "$now" 2>/dev/null) || return 1
+	[[ -n "$reason" ]] || return 1
+	return 0
+}
+
 _hrv_retry_one() {
 	local path="$1" row="" session="" worktree="" branch="" head="" tmp=""
 	[[ -f "$path" && ! -L "$path" ]] || return 1
@@ -49,12 +105,13 @@ _hrv_retry_one() {
 
 _hrv_drain() {
 	local dir="${AIDEVOPS_VERIFICATION_DEFERRED_DIR:-${HOME}/.aidevops/.agent-workspace/verification-deferred}"
-	local path="" checked=0 verified=0 limit=10 cursor="" round=""
+	local path="" checked=0 verified=0 limit=10 cursor="" round="" now=""
 	[[ -d "$dir" ]] || return 0
 	# The shared gh wrapper also enforces admission if a budget resets mid-pass.
 	if declare -F _gh_primary_cooldown_active >/dev/null 2>&1 && _gh_primary_cooldown_active core; then
 		return 0
 	fi
+	now=$(date +%s)
 	[[ ! -f "$dir/.cursor" ]] || IFS= read -r cursor <"$dir/.cursor" || true
 	# Round-robin bookkeeping is separate from proof markers. Unverifiable old
 	# rows must not starve newer attempts, even if a pass reaches its time limit.
@@ -66,7 +123,11 @@ _hrv_drain() {
 				[[ ! "$path" > "$cursor" ]] || continue
 			fi
 			[[ -f "$path" && ! -L "$path" ]] || continue
+			if _hrv_prune_stale_marker "$path" "$now"; then
+				continue
+			fi
 			jq -e '.verified != true' "$path" >/dev/null 2>&1 || continue
+			_hrv_clearing_allows_retry "$path" "$now" || continue
 			printf '%s\n' "$path" >"$dir/.cursor" || return 1
 			checked=$((checked + 1))
 			if _hrv_retry_one "$path"; then
