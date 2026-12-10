@@ -879,6 +879,37 @@ _cgh_incremental_verify() {
 	return 0
 }
 
+# Writes a multi-pack-index reachability bitmap when this Git supports it
+# (>= 2.34) and the repository has no alternates. A failure is a warning, never
+# a maintenance failure (GH#42539).
+_cgh_write_midx_bitmap() {
+	local repo="$1"
+	local version="" major="" minor="" objdir=""
+
+	version=$("$REAL_GIT" --version 2>/dev/null) || version=""
+	version="${version#git version }"
+	major="${version%%.*}"
+	minor="${version#*.}"
+	minor="${minor%%.*}"
+	if [[ ! "$major" =~ ^[0-9]+$ || ! "$minor" =~ ^[0-9]+$ ]] ||
+		[[ "$major" -lt 2 || ("$major" -eq 2 && "$minor" -lt 34) ]]; then
+		printf 'MIDX_BITMAP=skipped reason=git-version\n'
+		return 0
+	fi
+	objdir=$("$REAL_GIT" -C "$repo" rev-parse --git-path objects 2>/dev/null) || objdir=""
+	[[ "$objdir" == /* ]] || objdir="${repo}/${objdir}"
+	if [[ -s "${objdir}/info/alternates" ]]; then
+		printf 'MIDX_BITMAP=skipped reason=alternates\n'
+		return 0
+	fi
+	if "$REAL_GIT" -C "$repo" multi-pack-index write --bitmap >&2; then
+		printf 'MIDX_BITMAP=written\n'
+	else
+		printf 'MIDX_BITMAP=warning reason=write-failed\n'
+	fi
+	return 0
+}
+
 _cgh_incremental_step() {
 	local repo="$1"
 	local common="$2"
@@ -897,7 +928,7 @@ _cgh_incremental_step() {
 	_cgh_load_git_processes "$(date +%s)"
 	_cgh_count_repack_processes "$common" "$repo"
 	_cgh_pack_report "$repo"
-	printf 'INCREMENTAL_PLAN=write %s (gc.auto=0 maintenance.auto=false maintenance.strategy=incremental) and an includeIf gitdir entry for the canonical path in the user Git config; git maintenance run --task=loose-objects --task=incremental-repack; git commit-graph write --reachable --split=replace; register the canonical path; install timers\n' "${inc_file##*/}"
+	printf 'INCREMENTAL_PLAN=write %s (gc.auto=0 maintenance.auto=false maintenance.strategy=incremental) and an includeIf gitdir entry for the canonical path in the user Git config; git maintenance run --task=loose-objects --task=incremental-repack; git commit-graph write --reachable --split=replace --changed-paths; git multi-pack-index write --bitmap (Git>=2.34, no alternates; warning only); register the canonical path; install timers\n' "${inc_file##*/}"
 	if [[ "$CGH_REPACK_COUNT" -ne 0 ]]; then
 		printf 'INCREMENTAL_RESULT=refused reason=live-repack-process count=%s\n' "$CGH_REPACK_COUNT"
 		printf 'STOP_GUIDANCE=stop every gc/repack/pack-objects group on this repository first (never remove gc.pid, which makes git start another full repack), then rerun\n'
@@ -918,7 +949,10 @@ _cgh_incremental_step() {
 		"$REAL_GIT" -C "$repo" maintenance run --task=loose-objects --task=incremental-repack >&2 || outcome="tasks-failed"
 	fi
 	if [[ "$outcome" == "ok" ]]; then
-		"$REAL_GIT" -C "$repo" commit-graph write --reachable --split=replace >&2 || outcome="commit-graph-failed"
+		"$REAL_GIT" -C "$repo" commit-graph write --reachable --split=replace --changed-paths >&2 || outcome="commit-graph-failed"
+	fi
+	if [[ "$outcome" == "ok" ]]; then
+		_cgh_write_midx_bitmap "$repo"
 	fi
 	if [[ "$outcome" == "ok" ]]; then
 		# Run from the canonical path so the registered entry is never a worktree.

@@ -33,6 +33,10 @@ Commands:
   verify-structure ARCHIVE_DIR          Check schema, inventory and artifact hashes
                                         only (no Git import, no restore)
   source-matches ARCHIVE_DIR WORKTREE   Exit 0 only if WORKTREE is unchanged since capture
+  prune-wip-base --repo DIR --state-dir DIR [--output-root DIR] [--dry-run|--apply]
+                                        Delete refs/aidevops/wip-base/* pins that no
+                                        archive or unretired registry receipt needs;
+                                        unreadable state deletes nothing.
   prune --older-than 14d --max-total-size 20G [--dry-run|--apply]
       [--output-root DIR] [--budget-seconds N] [--producer-ttl-days 30]
                                         Producer archives expire only once their
@@ -1031,6 +1035,34 @@ prune_archives() {
 	return $?
 }
 
+# GH#42539: prune expired refs/aidevops/wip-base pins (CAS delete, fail closed).
+prune_wip_base() {
+	local repo="" state_dir="" mode="" output_root="$ARCHIVE_ROOT"
+	local option="" expect=""
+	for option in "$@"; do
+		case "$expect" in
+		repo) repo="$option"; expect=""; continue ;;
+		state) state_dir="$option"; expect=""; continue ;;
+		output-root) output_root="$option"; expect=""; continue ;;
+		esac
+		case "$option" in
+		--dry-run | --apply)
+			[[ -z "$mode" ]] || { die "choose one wip-base mode"; return 1; }
+			mode="${option#--}"
+			;;
+		--repo) expect="repo" ;;
+		--state-dir) expect="state" ;;
+		--output-root) expect="output-root" ;;
+		*) die "unknown prune-wip-base option: ${option}"; return 1 ;;
+		esac
+	done
+	[[ -z "$expect" ]] || { die "prune-wip-base option requires a value"; return 1; }
+	[[ -n "$repo" && -n "$state_dir" ]] || { die "prune-wip-base requires --repo and --state-dir"; return 1; }
+	[[ -n "$mode" ]] || { die "prune-wip-base requires --dry-run or --apply"; return 1; }
+	python3 "${SCRIPT_DIR}/worktree_wip_base_prune.py" "$repo" "$output_root" "$state_dir" "$mode"
+	return $?
+}
+
 # GH#36607: one-time cleanup of partial producer captures leaked by earlier
 # versions. Removes only manifest-less, unpinned <repo>/<issue>/<stamp>
 # directories of reserved/capturing reservations whose source is intact,
@@ -1118,6 +1150,7 @@ main() {
 	verify-structure) [[ $# -eq 1 ]] || { usage >&2; return 1; }; verify_archive "$@" structural ;;
 	source-matches) [[ $# -eq 2 ]] || { usage >&2; return 1; }; source_matches "$@" ;;
 	prune) prune_archives "$@" ;;
+	prune-wip-base) prune_wip_base "$@" ;;
 	sweep-scratch) [[ $# -eq 0 ]] || { usage >&2; return 1; }; sweep_scratch ;;
 	sweep-partials) sweep_partials "$@" ;;
 	sweep-restore-slots) sweep_restore_slots "$@" ;;

@@ -392,6 +392,7 @@ mi_wt=$("$GIT" -C "$IM_WT" config --get gc.auto)
 mi_registered=$("$GIT" config --global --get-all maintenance.repo)
 if [[ "$mi_apply" == *"INCREMENTAL_RESULT=ok"* && "$mi_main" == "0" && "$mi_wt" == "0" &&
 	"$mi_registered" == *"$IM_REPO"* && "$mi_registered" != *"$IM_WT"* &&
+	"$mi_apply" == *"MIDX_BITMAP="* &&
 	-f "${IM_REPO}/.git/objects/pack/multi-pack-index" ]]; then
 	pass "maintenance-incremental sets gc.auto=0 for canonical and worktree, registers canonical, writes the multi-pack-index"
 else
