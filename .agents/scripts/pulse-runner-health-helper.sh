@@ -304,10 +304,15 @@ _rh_file_mtime_epoch() {
 	local epoch=""
 	if declare -F _file_mtime_epoch >/dev/null 2>&1; then
 		epoch=$(_file_mtime_epoch "$target" 2>/dev/null || true)
-	elif epoch=$(stat -f '%m' "$target" 2>/dev/null); then
-		:
-	elif epoch=$(stat -c '%Y' "$target" 2>/dev/null); then
-		:
+	else
+		case "$(uname)" in
+		Darwin* | FreeBSD* | OpenBSD* | NetBSD*)
+			epoch=$(stat -f '%m' "$target" 2>/dev/null || true)
+			;;
+		*)
+			epoch=$(stat -c '%Y' "$target" 2>/dev/null || true)
+			;;
+		esac
 	fi
 	[[ "$epoch" =~ ^[0-9]+$ ]] || epoch=0
 	printf '%s\n' "$epoch"
