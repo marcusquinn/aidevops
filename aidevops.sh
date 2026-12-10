@@ -5,7 +5,7 @@
 # AI DevOps Framework CLI
 # Usage: aidevops <command> [options]
 #
-# Version: 3.39.385
+# Version: 3.39.386
 
 set -euo pipefail
 

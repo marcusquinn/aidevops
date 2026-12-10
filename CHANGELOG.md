@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.386] - 2026-12-10
+
+### Fixed
+
+- keep stable non-symlink V2 plugin wrapper across bundle swaps (For #35902) (#42412)
+
 ## [3.39.385] - 2026-12-10
 
 ### Added
