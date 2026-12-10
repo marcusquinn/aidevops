@@ -10,6 +10,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.393] - 2026-12-10
+
+### Added
+
+- migrate V1 session history into isolated V2 (#42568)
+- provider credential parity and guided API-key migration (#42565)
+- onboard user-defined V1 MCP servers into isolated V2 config (#42563)
+- GH#42552 multi-harness GitHub signatures, session stats, and OpenCode 2 detection (#42555)
+- detect and migrate custom Tabby V1 launch profiles (#42551)
+- preserve retirement WIP as refs/aidevops/wip/\<generation> Git refs (t19659) (#42543)
+- add ML-DSA-65 dual signatures to approvals, source-access, bindings, and release manifests (t19492) (#42531)
+
+### Changed
+
+- Maintenance: sync GitHub issue refs to TODO.md (#42541)
+
+### Fixed
+
+- move sandbox location and run refresh out of complexity-limited files (#42559)
+- read ShellCheck pin from gate definition in main-health scan (GH#42549) (#42557)
+- systemic pulse and worker fixes for unattended issues (#42558)
+- preserve gopass store resolution across V2 XDG isolation (#42550)
+- serialize record-outcome state updates with per-runner lock (#42534)
+- recognize state/opencode/model.json and headless mode in v2-readiness (#42545)
+- filter \_fetch_child_pr to closing/targeted PRs (t19663) (#42533)
+
 ## [3.39.392] - 2026-12-10
 
 ### Added
