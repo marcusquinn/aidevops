@@ -179,6 +179,14 @@ def argument_parser() -> argparse.ArgumentParser:
     unowned.add_argument("--path", required=True, type=Path)
     unowned.add_argument("--repos-config", required=True, type=Path)
     unowned.add_argument("--output-root", required=True, type=Path)
+    prelaunch = commands.add_parser(
+        "release-prelaunch-abort",
+        help="close the still never-bound generation of a worker that aborted before "
+             "launch, journaling the cause; never archives or deletes (GH#42465)",
+    )
+    prelaunch.add_argument("--path", required=True, type=Path)
+    prelaunch.add_argument("--cause", required=True)
+    prelaunch.add_argument("--attempt-id", required=True)
     vacant = commands.add_parser(
         "release-vacant-path",
         help="release the stale reservation of an absent path before re-creating it; never deletes",
@@ -302,6 +310,13 @@ def execute_operation(store: LifecycleRegistry, args: argparse.Namespace) -> Map
         from .cleanup_cli import cleanup_operation
 
         return cleanup_operation(store, args)
+    if args.operation == "release-prelaunch-abort":
+        from .never_bound import release_prelaunch_abort
+
+        # Idempotent: a retried attempt replays as already-released.
+        return wait_out_contention(lambda: release_prelaunch_abort(
+            store, args.path, args.cause, args.attempt_id,
+        ))
     if args.operation in {
         "create-worktree", "admit-session", "relinquish-session", "preserve-wip",
         "prepare-cleanup", "retire-worktree", "retire-foreign-worktree",
