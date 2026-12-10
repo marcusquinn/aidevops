@@ -387,5 +387,72 @@ else
 	fail "setup API-key auto-migration mismatch: out=$auto_out state=$(cat "$STATE_FILE")"
 fi
 
+# ---------------------------------------------------------------------------
+# Test 7: GH#42590 V1 opencode.jsonc discovery, JSONC parsing, dry-run custom
+# providers, and online-unlisted vs service-offline distinction
+# ---------------------------------------------------------------------------
+printf 'Test 7: GH#42590 opencode.jsonc custom providers and online-unlisted dry-run\n'
+JSONC_HOME="${TMP_DIR}/jsonc-home"
+mkdir -p "${JSONC_HOME}/.config/opencode" "${JSONC_HOME}/.local/share/opencode"
+cat >"${JSONC_HOME}/.config/opencode/opencode.jsonc" <<'JSONC'
+{
+  // Top-level comment; URL string below must not be truncated at //
+  "model": "custom-gw/my-model",
+  /* Block comment */
+  "provider": {
+    "custom-gw": {
+      "npm": "@ai-sdk/openai-compatible",
+      "options": {
+        "baseURL": "https://gateway.example.com/v1", // inline comment
+        "timeout": 30000,
+      },
+    },
+  },
+}
+JSONC
+cat >"${JSONC_HOME}/.local/share/opencode/auth.json" <<'JSON'
+{
+  "openrouter": { "type": "api", "key": "dummy-or-key-42590" },
+  "custom-gw": { "type": "api", "key": "dummy-gw-key-42590" }
+}
+JSON
+chmod 600 "${JSONC_HOME}/.local/share/opencode/auth.json"
+printf '%s\n' '{"connected": ["opencode"], "received_keys": {}}' >"$STATE_FILE"
+
+jsonc_dry=$(HOME="$JSONC_HOME" AIDEVOPS_OPENCODE_V2_ROOT="$V2_ROOT" \
+	python3 "$MIGRATE_PY" --v2-config "$V2_CFG" --service-json "$V2_SVC" migrate --dry-run 2>&1)
+if grep -q 'custom-gw \[custom-config\]' <<<"$jsonc_dry" &&
+	grep -q 'custom-gw \[api\] (unlisted-in-v2)' <<<"$jsonc_dry" &&
+	! grep -q 'custom-gw \[api\] (service-offline)' <<<"$jsonc_dry"; then
+	pass "opencode.jsonc custom providers and online-unlisted status reported in migrate --dry-run"
+else
+	fail "opencode.jsonc dry-run output unexpected: $jsonc_dry"
+fi
+
+# Symlinked opencode.jsonc must still be refused (#aidevops:trust-boundary).
+JSONC_SYM_HOME="${TMP_DIR}/jsonc-sym-home"
+mkdir -p "${JSONC_SYM_HOME}/.config/opencode" "${JSONC_SYM_HOME}/.local/share/opencode"
+ln -s "${JSONC_HOME}/.config/opencode/opencode.jsonc" "${JSONC_SYM_HOME}/.config/opencode/opencode.jsonc"
+printf '{}\n' >"${JSONC_SYM_HOME}/.local/share/opencode/auth.json"
+sym_audit=$(HOME="$JSONC_SYM_HOME" AIDEVOPS_OPENCODE_V2_ROOT="$V2_ROOT" \
+	python3 "$MIGRATE_PY" --v2-config "$V2_CFG" --service-json "$V2_SVC" audit --format json 2>&1)
+if jq -e '.missing_custom_providers == []' <<<"$sym_audit" >/dev/null 2>&1; then
+	pass "symlinked opencode.jsonc is refused by read_regular_jsonc"
+else
+	fail "symlinked opencode.jsonc was not refused: $sym_audit"
+fi
+
+# Sibling _opencode_v2_seed.py parses V1 opencode.jsonc cleanly.
+SEED_V2_CFG="${TMP_DIR}/seed-v2-opencode.json"
+printf '{}\n' >"$SEED_V2_CFG"
+python3 "${AGENTS_SCRIPTS_DIR}/setup/_opencode_v2_seed.py" \
+	"${JSONC_HOME}/.config/opencode/opencode.jsonc" "$SEED_V2_CFG" \
+	"${TMP_DIR}/missing-v1-state.json" "${TMP_DIR}/missing-v2-state.json"
+if jq -e '.model == "custom-gw/my-model"' "$SEED_V2_CFG" >/dev/null 2>&1; then
+	pass "_opencode_v2_seed.py seeds model from V1 opencode.jsonc"
+else
+	fail "_opencode_v2_seed.py failed on opencode.jsonc: $(cat "$SEED_V2_CFG")"
+fi
+
 printf '\nResults: %d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]

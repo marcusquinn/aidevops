@@ -837,8 +837,12 @@ _setup_opencode_v2_seed_from_v1() {
 
 	local v1_config=""
 	v1_config=$(_setup_opencode_v1_find_config 2>/dev/null || true)
-	if [[ -z "$v1_config" && -f "${HOME}/.config/opencode/opencode.json" ]]; then
-		v1_config="${HOME}/.config/opencode/opencode.json"
+	if [[ -z "$v1_config" ]]; then
+		if [[ -f "${HOME}/.config/opencode/opencode.json" ]]; then
+			v1_config="${HOME}/.config/opencode/opencode.json"
+		elif [[ -f "${HOME}/.config/opencode/opencode.jsonc" ]]; then
+			v1_config="${HOME}/.config/opencode/opencode.jsonc"
+		fi
 	fi
 	if [[ -n "$v1_config" && ("$v1_config" -ef "$v2_config" || -L "$v1_config" || ! -f "$v1_config") ]]; then
 		v1_config=""
@@ -871,8 +875,12 @@ _setup_opencode_v2_report_missing_user_mcps() {
 
 	local v1_config=""
 	v1_config=$(_setup_opencode_v1_find_config 2>/dev/null || true)
-	if [[ -z "$v1_config" && -f "${HOME}/.config/opencode/opencode.json" ]]; then
-		v1_config="${HOME}/.config/opencode/opencode.json"
+	if [[ -z "$v1_config" ]]; then
+		if [[ -f "${HOME}/.config/opencode/opencode.json" ]]; then
+			v1_config="${HOME}/.config/opencode/opencode.json"
+		elif [[ -f "${HOME}/.config/opencode/opencode.jsonc" ]]; then
+			v1_config="${HOME}/.config/opencode/opencode.jsonc"
+		fi
 	fi
 	if [[ -z "$v1_config" || "$v1_config" -ef "$v2_config" || -L "$v1_config" || ! -f "$v1_config" ]]; then
 		return 0

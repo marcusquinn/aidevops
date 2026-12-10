@@ -5,8 +5,18 @@
 
 import json
 import os
+from pathlib import Path
 import sys
 import tempfile
+
+_LIB_DIR = str(Path(__file__).resolve().parent.parent / 'lib')
+if _LIB_DIR not in sys.path:
+    sys.path.insert(0, _LIB_DIR)
+
+try:
+    from opencode_v2_jsonc import read_regular_jsonc as _read_jsonc
+except ImportError:
+    _read_jsonc = None
 
 
 def _non_empty(value):
@@ -100,11 +110,19 @@ def _write_json_atomic(path, payload):
             os.unlink(tmp_path)
 
 
+def _load_v1_config(path):
+    if not path:
+        return None
+    if _read_jsonc is not None:
+        return _read_jsonc(Path(path))
+    return _load_dict(path)
+
+
 def main(argv):
     v2 = _load_dict(argv[2]) if len(argv) >= 5 else None
     if v2 is None:
         return 0
-    v1 = _load_dict(argv[1]) or {}
+    v1 = _load_v1_config(argv[1]) or {}
     if _seed_from_v1_config(v1, v2) | _seed_from_v1_state(v2, argv[3], argv[4]):
         _write_json_atomic(argv[2], v2)
     return 0

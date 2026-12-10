@@ -17,6 +17,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlparse
 from urllib.request import Request, urlopen
 
+from opencode_v2_jsonc import read_regular_jsonc
+
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _REGISTRY_NAME_RE = re.compile(r"""\bname:\s*["']([^"']+)["']""")
 
@@ -98,7 +100,7 @@ def diff_v1_user_mcps(
     v1_path: Path, v2_path: Path, registry_names: set[str]
 ) -> tuple[dict[str, dict[str, Any]], list[str]]:
     """Return (missing_user_servers, skipped_collisions) between V1 and V2 configs."""
-    v1_cfg = read_regular_json(v1_path)
+    v1_cfg = read_regular_jsonc(v1_path)
     if not v1_cfg:
         return {}, []
     v2_servers = _extract_mcp_map(read_regular_json(v2_path) or {})

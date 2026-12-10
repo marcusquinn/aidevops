@@ -396,5 +396,36 @@ else
 	fail "opencode-runtime migrate-mcp --name output unexpected: $cli_dry"
 fi
 
+# ---------------------------------------------------------------------------
+# Test 6: GH#42590 V1 opencode.jsonc discovery and JSONC parsing in migrate-mcp
+# ---------------------------------------------------------------------------
+printf 'Test 6: GH#42590 opencode.jsonc MCP discovery and parsing\n'
+JSONC_MCP_HOME="${TMP_DIR}/jsonc-mcp-home"
+mkdir -p "${JSONC_MCP_HOME}/.config/opencode"
+cat >"${JSONC_MCP_HOME}/.config/opencode/opencode.jsonc" <<'JSONC'
+{
+  // Comment before MCP servers
+  "mcp": {
+    "jsonc-remote": {
+      "type": "remote",
+      "url": "https://mcp.example.com/sse", // URL contains //
+      "enabled": true,
+    },
+    /* Block comment */
+    "jsonc-local": {
+      "type": "local",
+      "command": ["npx", "-y", "example-mcp"],
+    },
+  },
+}
+JSONC
+jsonc_mcp_dry=$(HOME="$JSONC_MCP_HOME" XDG_CONFIG_HOME="${JSONC_MCP_HOME}/.config" AIDEVOPS_OPENCODE_V2_ROOT="$V2_ROOT" \
+	bash "$SWITCH_HELPER" migrate-mcp --dry-run 2>&1)
+if grep -q 'jsonc-remote \[remote\]' <<<"$jsonc_mcp_dry" && grep -q 'jsonc-local \[local\]' <<<"$jsonc_mcp_dry"; then
+	pass "opencode-runtime migrate-mcp discovers and parses V1 opencode.jsonc"
+else
+	fail "migrate-mcp failed on opencode.jsonc: $jsonc_mcp_dry"
+fi
+
 printf '\nResults: %d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]
