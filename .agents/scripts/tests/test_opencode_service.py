@@ -364,6 +364,7 @@ class ServiceTests(unittest.TestCase):
         binary.chmod(0o700)
         environment = dict(os.environ, HOME=str(self.home), TERM_PROGRAM="fixture",
                            TABBY_CONFIG_DIRECTORY="", PATH=str(binary.parent) + ":" + os.environ["PATH"],
+                           AIDEVOPS_OPENCODE_PROFILE="v1",
                            AIDEVOPS_TEMP_DIR=str(self.home / "tmp"))
         launcher = str(Path(SPEC.origin).with_name("opencode-launcher-helper.sh"))
 

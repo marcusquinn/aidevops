@@ -555,7 +555,7 @@ resolve_opencode_tui_profile() {
     local profile_helper="${SCRIPT_DIR}/opencode-runtime-profile.py"
     if [[ -f "${profile_helper}" ]] && command -v python3 >/dev/null 2>&1; then
         local resolved=""
-        resolved=$(python3 "${profile_helper}" resolve --json 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("profile",""))' 2>/dev/null || true)
+        resolved=$(python3 "${profile_helper}" selected 2>/dev/null || true)
         if [[ -n "${resolved}" ]]; then
             printf '%s' "${resolved}"
             return 0
@@ -1694,6 +1694,11 @@ maybe_managed_tui() {
     # GH#34125: the shared server's plugin never sees this launch's local-only
     # binding, so a bound launch stays direct (plugin runs in this environment).
     vault_runtime_policy_bound && return 0
+    # GH#35902: OpenCode 2 runs its own background service via opencode2, so
+    # do not route default V2 launches to a legacy V1 opencode-service.json.
+    if [[ "$(resolve_opencode_tui_profile)" == "v2" ]] && resolve_opencode_v2_bin >/dev/null 2>&1; then
+        return 0
+    fi
     [[ -z "${shard}" && -f "${HOME}/.config/aidevops/opencode-service.json" ]] || return 0
     route=$(python3 "${SCRIPT_DIR}/opencode-service-helper.py" route) || return 1
     [[ "${route}" == "managed" ]] || return 0
