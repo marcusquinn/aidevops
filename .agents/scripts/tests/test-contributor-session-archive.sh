@@ -1024,7 +1024,7 @@ test_state_snapshot_batches_multi_root_without_db_scan() {
 		return 0
 	fi
 	# Stale snapshot falls back to live SQLite query cleanly.
-	python3 -c 'import os, sys, time; old = time.time() - 7200; os.utime(sys.argv[1], (old, old))' "$state_file"
+	python3 -c 'import glob, os, sys, time; old = time.time() - 7200; [os.utime(f, (old, old)) for f in glob.glob(sys.argv[1] + "*")]' "${state_file%.json}.db"
 	HOME="${TEST_DIR}/home" AIDEVOPS_SESSION_SCAN_COUNTER="$counter" \
 		AIDEVOPS_SESSION_TIME_STATE_FILE="$state_file" \
 		AIDEVOPS_SESSION_TIME_STATE_SNAPSHOT=1 \
@@ -1171,6 +1171,58 @@ PY
 	return 0
 }
 
+test_sqlite_state_incremental_checkpoint_and_json_migration() {
+	local test_name="SQLite state checkpoints only dirty rows, migrates legacy JSON and keeps 0600 WAL"
+	setup
+	local state_file="${TEST_DIR}/session-time-state.json"
+	local result=0
+	PYTHONPATH="${SCRIPT_DIR}/.." python3 - "$state_file" <<'PY' || result=1
+import json
+import sqlite3
+import stat
+import sys
+from pathlib import Path
+
+from session_time_state import load_state, save_state, state_db_path, STATE_VERSION
+
+state_file = Path(sys.argv[1])
+legacy = {"version": STATE_VERSION, "obs": {"o1": {"rowid": 3, "skipped": 0, "rows": {"a": {"intervals": [], "directory": "/p"}}}},
+          "sessions": {"/src.db": {"rowid": 7, "skipped": 1, "complete": True, "live_sig": [1, 2],
+                                    "sessions": {"s1": {"session_id": "s1", "x": 1}, "s2": {"session_id": "s2", "x": 2}},
+                                    "generations": {"g": {"rowid": 2, "sessions": {"s9": {"session_id": "s9"}}, "skipped": 0}}}}}
+state_file.write_text(json.dumps(legacy))
+state = load_state(state_file)
+db_path = state_db_path(state_file)
+assert db_path.suffix == ".db" and db_path.exists() and not state_file.exists()
+assert stat.S_IMODE(db_path.stat().st_mode) == 0o600
+assert state["sessions"] == legacy["sessions"] and state["obs"] == legacy["obs"]
+
+conn = sqlite3.connect(db_path)
+conn.execute("PRAGMA journal_mode").fetchone()
+assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+conn.close()
+
+state["sessions"]["/src.db"]["sessions"]["s1"]["x"] = 99
+state["sessions"]["/src.db"]["rowid"] = 8
+del state["sessions"]["/src.db"]["sessions"]["s2"]
+save_state(state_file, state)
+reloaded = load_state(state_file)
+entry = reloaded["sessions"]["/src.db"]
+assert entry["rowid"] == 8 and set(entry["sessions"]) == {"s1"} and entry["sessions"]["s1"]["x"] == 99
+assert entry["generations"]["g"]["sessions"] == {"s9": {"session_id": "s9"}}
+assert reloaded["obs"] == legacy["obs"]
+
+# Unchanged state writes no item rows.
+save_state(state_file, reloaded)
+del reloaded["obs"]["o1"]
+save_state(state_file, reloaded)
+assert load_state(state_file)["obs"] == {}
+PY
+	print_result "$test_name" "$result"
+	teardown
+	return 0
+}
+
 main() {
 	if [[ ! -f "$SOURCE_SESSION_LIB" ]]; then
 		echo "Session library not found: ${SOURCE_SESSION_LIB}" >&2
@@ -1198,6 +1250,7 @@ main() {
 	test_unsupported_session_schema_reports_unavailable
 	test_state_snapshot_batches_multi_root_without_db_scan
 	test_incremental_archive_resumes_and_append_continues
+	test_sqlite_state_incremental_checkpoint_and_json_migration
 	test_settled_boundary_null_tail_and_stale_temp_cleanup
 	test_session_time_includes_external_harnesses
 

@@ -417,7 +417,7 @@ _get_profile_session_times() {
 	local session_json
 	local timeout_s="${PROFILE_README_SESSION_TIME_TIMEOUT_S:-600}"
 	[[ "$timeout_s" =~ ^[1-9][0-9]*$ ]] || timeout_s=600
-	local state_file="${AIDEVOPS_SESSION_TIME_STATE_FILE:-${HOME}/.aidevops/.agent-workspace/observability/session-time-state.json}"
+	local state_file="${AIDEVOPS_SESSION_TIME_STATE_FILE:-${HOME}/.aidevops/.agent-workspace/observability/session-time-state.db}"
 	local rc=0
 	mkdir -p "${state_file%/*}" 2>/dev/null || true
 	local -a cmd=("${SCRIPT_DIR}/contributor-activity-helper.sh" session-time

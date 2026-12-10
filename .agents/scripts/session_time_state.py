@@ -5,9 +5,10 @@ t19433 / GH#40628. See session_time_incremental.py for the collection design.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
-import tempfile
+import sqlite3
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -36,23 +37,236 @@ class Scan:
 
 
 def empty_state():
-    return {"version": STATE_VERSION, "sessions": {}, "obs": {}}
+    return TrackedState({"version": STATE_VERSION, "sessions": {}, "obs": {}})
+
+
+class TrackedState(dict):
+    """State dict that remembers what the SQLite store already holds.
+
+    `_persisted` maps (kind, source) to {"meta": digest, "items": {(field, key): digest}}
+    so save_state writes only rows whose serialised value changed.
+    """
+
+    _persisted = None
+
+
+KINDS = ("sessions", "obs")
+SCHEMA_SQL = (
+    "CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)",
+    "CREATE TABLE IF NOT EXISTS sources (kind TEXT NOT NULL, source TEXT NOT NULL, meta TEXT NOT NULL, "
+    "PRIMARY KEY (kind, source))",
+    "CREATE TABLE IF NOT EXISTS items (kind TEXT NOT NULL, source TEXT NOT NULL, field TEXT NOT NULL, "
+    "item_key TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (kind, source, field, item_key))",
+)
+
+
+def state_db_path(path):
+    """SQLite store for a state path: `.db`/`.sqlite` as-is, else a sibling `.db`."""
+    target = Path(path)
+    if target.suffix in (".db", ".sqlite"):
+        return target
+    return target.with_suffix(".db")
+
+
+def _connect(db_path):
+    target = Path(db_path)
+    if target.is_symlink() or not target.parent.is_dir():
+        raise OSError("session-time state path is not a safe regular-file target")
+    existed = target.exists()
+    connection = sqlite3.connect(str(target), timeout=5.0)
+    try:
+        if not existed:
+            os.chmod(target, 0o600)
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("PRAGMA busy_timeout=5000")
+        connection.execute("PRAGMA synchronous=NORMAL")
+        for statement in SCHEMA_SQL:
+            connection.execute(statement)
+        connection.commit()
+    except sqlite3.Error:
+        connection.close()
+        raise
+    return connection
+
+
+def _dumps(value):
+    return json.dumps(value, separators=(",", ":"), sort_keys=True)
+
+
+def _digest(text):
+    return hashlib.blake2b(text.encode("utf-8"), digest_size=8).digest()
+
+
+def _split_entry(entry):
+    """Split a source entry into scalar metadata and per-item dict rows."""
+    meta, items = {}, {}
+    for field_name, value in entry.items():
+        if isinstance(value, dict) and field_name in ("sessions", "rows", "generations"):
+            if field_name == "generations":
+                meta[field_name] = sorted(value)
+                for generation, generation_entry in value.items():
+                    meta_g, items_g = _split_entry(generation_entry)
+                    items[(f"generation-meta:{generation}", "")] = _dumps(meta_g)
+                    for (sub_field, key), text in items_g.items():
+                        items[(f"generation:{generation}:{sub_field}", key)] = text
+            else:
+                for key, item in value.items():
+                    items[(field_name, str(key))] = _dumps(item)
+                meta.setdefault("_dicts", []).append(field_name)
+        else:
+            meta[field_name] = value
+    return meta, items
+
+
+def _join_entry(meta, items_by_field):
+    entry = {key: value for key, value in meta.items() if key not in ("_dicts", "generations")}
+    for field_name in meta.get("_dicts", []):
+        entry[field_name] = items_by_field.get(field_name, {})
+    if "generations" in meta:
+        generations = {}
+        for generation in meta["generations"]:
+            generation_meta = json.loads(items_by_field.get(f"generation-meta:{generation}", {}).get("", "{}"))
+            prefix = f"generation:{generation}:"
+            nested = {name[len(prefix):]: rows for name, rows in items_by_field.items() if name.startswith(prefix)}
+            generations[generation] = _join_entry(generation_meta, nested)
+        entry["generations"] = generations
+    return entry
+
+
+def _load_rows(connection):
+    sources = {}
+    for kind, source, meta in connection.execute("SELECT kind, source, meta FROM sources"):
+        sources[(kind, source)] = [json.loads(meta), {}]
+    for kind, source, field_name, key, data in connection.execute(
+        "SELECT kind, source, field, item_key, data FROM items"
+    ):
+        slot = sources.get((kind, source))
+        if slot is not None:
+            slot[1].setdefault(field_name, {})[key] = data
+    return sources
+
+
+def _hydrate(items_by_field):
+    """Decode item JSON strings; generation-meta rows stay raw for _join_entry."""
+    decoded = {}
+    for field_name, rows in items_by_field.items():
+        if field_name.startswith("generation-meta:"):
+            decoded[field_name] = rows
+        else:
+            decoded[field_name] = {key: json.loads(text) for key, text in rows.items()}
+    return decoded
+
+
+def _read_state(connection):
+    state = empty_state()
+    persisted = {}
+    for (kind, source), (meta, items_by_field) in _load_rows(connection).items():
+        if kind not in KINDS:
+            continue
+        digests = {"meta": _digest(_dumps(meta)), "items": {}}
+        for field_name, rows in items_by_field.items():
+            for key, text in rows.items():
+                digests["items"][(field_name, key)] = _digest(text)
+        persisted[(kind, source)] = digests
+        state[kind][source] = _join_entry(meta, _hydrate(items_by_field))
+    state._persisted = persisted
+    return state
+
+
+def _migrate_legacy_json(connection, json_path):
+    """Import a legacy monolithic JSON state once; the JSON is retired after commit."""
+    try:
+        loaded = json.loads(Path(json_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(loaded, dict) or loaded.get("version") != STATE_VERSION:
+        return False
+    state = empty_state()
+    state["sessions"] = loaded.get("sessions") or {}
+    state["obs"] = loaded.get("obs") or {}
+    _write_state(connection, state)
+    return True
+
+
+def _is_current(connection):
+    row = connection.execute("SELECT v FROM meta WHERE k = 'version'").fetchone()
+    return row is not None and row[0] == str(STATE_VERSION)
 
 
 def load_state(path):
+    db_path = state_db_path(path)
     try:
-        loaded = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        connection = _connect(db_path)
+    except (OSError, sqlite3.Error):
         return empty_state()
-    if not isinstance(loaded, dict) or loaded.get("version") != STATE_VERSION:
+    try:
+        if not _is_current(connection):
+            connection.execute("DELETE FROM sources")
+            connection.execute("DELETE FROM items")
+            connection.commit()
+            legacy = Path(path)
+            if legacy != db_path and legacy.is_file() and not legacy.is_symlink():
+                if _migrate_legacy_json(connection, legacy):
+                    _retire_legacy_json(legacy)
+        return _read_state(connection)
+    except (sqlite3.Error, ValueError):
         return empty_state()
-    loaded.setdefault("sessions", {})
-    loaded.setdefault("obs", {})
-    return loaded
+    finally:
+        connection.close()
+
+
+def _retire_legacy_json(legacy):
+    try:
+        legacy.unlink()
+    except OSError:
+        pass
+
+
+def _write_state(connection, state):
+    """Upsert only changed rows and delete vanished ones inside one transaction."""
+    persisted = getattr(state, "_persisted", None) or {}
+    fresh = {}
+    with connection:
+        connection.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('version', ?)", (str(STATE_VERSION),))
+        for kind in KINDS:
+            for source, entry in state.get(kind, {}).items():
+                key = (kind, source)
+                meta, items = _split_entry(entry)
+                meta_text = _dumps(meta)
+                old = persisted.get(key, {"meta": None, "items": {}})
+                digests = {"meta": _digest(meta_text), "items": {}}
+                if digests["meta"] != old["meta"]:
+                    connection.execute(
+                        "INSERT OR REPLACE INTO sources (kind, source, meta) VALUES (?, ?, ?)",
+                        (kind, source, meta_text),
+                    )
+                for item_id, text in items.items():
+                    digests["items"][item_id] = _digest(text)
+                    if old["items"].get(item_id) != digests["items"][item_id]:
+                        connection.execute(
+                            "INSERT OR REPLACE INTO items (kind, source, field, item_key, data) "
+                            "VALUES (?, ?, ?, ?, ?)",
+                            (kind, source, item_id[0], item_id[1], text),
+                        )
+                for item_id in old["items"]:
+                    if item_id not in digests["items"]:
+                        connection.execute(
+                            "DELETE FROM items WHERE kind = ? AND source = ? AND field = ? AND item_key = ?",
+                            (kind, source, item_id[0], item_id[1]),
+                        )
+                fresh[key] = digests
+        for key in list(persisted):
+            if key not in fresh:
+                connection.execute("DELETE FROM sources WHERE kind = ? AND source = ?", key)
+                connection.execute("DELETE FROM items WHERE kind = ? AND source = ?", key)
+    try:
+        state._persisted = fresh
+    except AttributeError:
+        pass
 
 
 def cleanup_stale_temps(target):
-    """Remove orphaned temp files left behind by interrupted state writes."""
+    """Remove orphaned temp files left behind by interrupted legacy state writes."""
     prefix = f".{target.name}."
     cutoff = time.time() - STALE_TEMP_AGE_S
     try:
@@ -70,19 +284,30 @@ def cleanup_stale_temps(target):
 
 
 def save_state(path, state):
+    """Checkpoint dirty rows to the SQLite store; retire legacy JSON after commit."""
     target = Path(path)
-    if target.is_symlink() or not target.parent.is_dir():
-        raise OSError("session-time state path is not a safe regular-file target")
+    db_path = state_db_path(target)
     cleanup_stale_temps(target)
-    handle, temporary = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
+    connection = _connect(db_path)
     try:
-        os.fchmod(handle, 0o600)
-        with os.fdopen(handle, "w", encoding="utf-8") as stream:
-            json.dump(state, stream, separators=(",", ":"))
-        os.replace(temporary, target)
+        _write_state(connection, state)
+        connection.execute("PRAGMA wal_checkpoint(PASSIVE)")
     finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+        connection.close()
+    if target != db_path and target.is_file() and not target.is_symlink():
+        _retire_legacy_json(target)
+
+
+def state_mtime(path):
+    """Newest mtime of the SQLite store and its WAL, or None when absent."""
+    db_path = state_db_path(path)
+    times = []
+    for candidate in (db_path, Path(f"{db_path}-wal")):
+        try:
+            times.append(candidate.stat().st_mtime)
+        except OSError:
+            continue
+    return max(times) if times else None
 
 
 def file_identity(db_path):
@@ -131,13 +356,13 @@ def _load_fresh_snapshot_state(state_file, explicit_db):
     """Return validated non-empty snapshot state, or None when unusable."""
     if not state_file or explicit_db or os.environ.get("AIDEVOPS_SESSION_TIME_STATE_SNAPSHOT") != "1":
         return None
-    path = Path(state_file)
+    path = state_db_path(state_file)
     if path.is_symlink() or not path.is_file():
         return None
-    try:
-        age = time.time() - path.stat().st_mtime
-    except OSError:
+    mtime = state_mtime(path)
+    if mtime is None:
         return None
+    age = time.time() - mtime
     max_age = _snapshot_max_age()
     if max_age > 0 and (age < 0 or age > max_age):
         return None
