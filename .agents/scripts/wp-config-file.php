@@ -65,11 +65,7 @@ if ( ! class_exists( 'WPAD_Config_File' ) ) {
 			if ( ! is_dir( $home ) || ! is_writable( $home ) ) {
 				throw new WPAD_Config_Error( 'No writable HOME for backups; set HOME for the WP-CLI user', 1 );
 			}
-			$siteurl     = (string) get_option( 'siteurl' );
-			$base        = rtrim( $home, '/' ) . '/.aidevops-backups/' . $tool . '/';
-			$sha256_path = $base . substr( hash( 'sha256', $siteurl ), 0, 16 );
-			$legacy_path = $base . substr( md5( $siteurl ), 0, 12 );
-			return ( ! is_dir( $sha256_path ) && is_dir( $legacy_path ) ) ? $legacy_path : $sha256_path;
+			return rtrim( $home, '/' ) . '/.aidevops-backups/' . $tool . '/' . substr( hash( 'sha256', (string) get_option( 'siteurl' ) ), 0, 16 );
 		}
 
 		/**
