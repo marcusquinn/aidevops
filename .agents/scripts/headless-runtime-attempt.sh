@@ -197,6 +197,52 @@ _persisted_session_head_merged() {
 	return 0
 }
 
+# GH#42455: an OpenCode V2 standalone run resolves `--session` only from its
+# isolated store, which is seeded from the shared V2 DB. Print why a persisted
+# session cannot be resumed there and return 0; return 1 (no output) when the
+# session is resumable or the profile is not V2. An unknown store state counts
+# as unresumable, because a failed V2 resume exits 1 before any model call.
+_v2_persisted_session_unresumable_reason() {
+	local session_id="$1"
+	local shared_db=""
+	[[ -n "$session_id" ]] || return 1
+	declare -F _headless_opencode_profile_is_v2 >/dev/null 2>&1 || return 1
+	_headless_opencode_profile_is_v2 || return 1
+	if ! declare -F _headless_shared_opencode_db >/dev/null 2>&1 ||
+		! declare -F _ensure_shared_session_active >/dev/null 2>&1 ||
+		! command -v sqlite3 >/dev/null 2>&1; then
+		printf '%s' "v2_store_uncheckable"
+		return 0
+	fi
+	shared_db=$(_headless_shared_opencode_db) || shared_db=""
+	if [[ -z "$shared_db" || ! -f "$shared_db" ]]; then
+		printf '%s' "v2_store_absent"
+		return 0
+	fi
+	if ! _ensure_shared_session_active "$shared_db" "$session_id" >/dev/null 2>&1; then
+		printf '%s' "v2_session_not_in_store"
+		return 0
+	fi
+	return 1
+}
+
+# GH#42455: succeed when a V2 run that resumed a persisted session exited 1
+# with no model activity and no other recorded cause (prelaunch guard, fast
+# rate limit, watchdog kill or permission event). Uses caller-scoped attempt
+# state from _execute_run_attempt.
+_v2_resumed_session_failed_without_activity() {
+	[[ "${exit_code:-}" == "1" && -n "${persisted_session:-}" ]] || return 1
+	declare -F _headless_opencode_profile_is_v2 >/dev/null 2>&1 || return 1
+	_headless_opencode_profile_is_v2 || return 1
+	[[ "${_run_watchdog_hard_killed:-0}" == "0" ]] || return 1
+	[[ -z "${_rl_fast_sentinel:-}" || ! -f "$_rl_fast_sentinel" ]] || return 1
+	[[ -z "${exit_code_file:-}" || ! -f "${exit_code_file}.prelaunch_guard" ]] || return 1
+	[[ -z "${permission_request_file:-}" || ! -f "$permission_request_file" ]] || return 1
+	declare -F output_has_activity >/dev/null 2>&1 || return 1
+	[[ "$(output_has_activity "$output_file" 2>/dev/null || printf '%s' "1")" == "0" ]] || return 1
+	return 0
+}
+
 # Resolve prompt transport, provider/session state, and the runtime command.
 _prepare_run_attempt_command() {
 	local prepare_status=0
@@ -282,6 +328,14 @@ _prepare_run_attempt_command() {
 		)
 		;;
 	opencode | *)
+		local resume_skip_reason=""
+		if [[ -n "$persisted_session" ]] &&
+			resume_skip_reason=$(_v2_persisted_session_unresumable_reason "$persisted_session"); then
+			# GH#42455: start fresh instead of exiting 1 on an unresumable V2 session.
+			print_info "[lifecycle] session_resume_skipped session=${session_key} reason=${resume_skip_reason}"
+			clear_session_id "$provider" "$session_key"
+			persisted_session=""
+		fi
 		while IFS= read -r -d '' arg; do cmd+=("$arg"); done < <(
 			_build_run_cmd "$selected_model" "$work_dir" "$prompt_arg" "$title" \
 				"$variant_override" "$agent_name" "$persisted_session" "${extra_args[@]+"${extra_args[@]}"}"
@@ -472,13 +526,22 @@ _retry_run_attempt_fresh_database() {
 	return 0
 }
 
-# Retry once without a stale persisted OpenCode session ID.
+# Retry once without a stale persisted OpenCode session ID. Clearing
+# persisted_session below bounds this to one fresh retry per attempt.
 _retry_run_attempt_without_stale_session() {
 	[[ "$exit_code" != "0" && "$runtime" != "claude" && -n "$persisted_session" ]] || return 0
 	local output_text=""
 	output_text=$(cat "$output_file" 2>/dev/null || true)
-	[[ "$output_text" == *"Session not found"* ]] || return 0
-	print_warning "Stale session ID detected for ${session_key} — clearing and retrying without --session (GH#16978)"
+	if [[ "$output_text" == *"Session not found"* ]]; then
+		print_warning "Stale session ID detected for ${session_key} — clearing and retrying without --session (GH#16978)"
+	elif _v2_resumed_session_failed_without_activity; then
+		# GH#42455: V2 standalone can exit 1 on resume without naming the
+		# cause. Classify it, drop the session and retry fresh in this attempt
+		# rather than releasing the issue for redispatch into the same session.
+		print_warning "[lifecycle] session_resume_failed session=${session_key} exit_code=${exit_code} activity=false profile=v2 action=clear_and_retry_fresh"
+	else
+		return 0
+	fi
 	clear_session_id "$provider" "$session_key"
 	persisted_session=""
 	_invoke_persisted_session=""

@@ -906,6 +906,8 @@ _execute_run_attempt() {
 
 	_retry_run_attempt_fresh_database || return $?
 
+	# One fresh-session retry: "Session not found", or a V2 resume that exited
+	# 1 with no activity (session_resume_failed, GH#42455).
 	_retry_run_attempt_without_stale_session || return $?
 
 	if [[ -f "$_rl_fast_sentinel" ]]; then
