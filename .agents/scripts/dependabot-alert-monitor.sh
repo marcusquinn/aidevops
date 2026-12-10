@@ -14,6 +14,10 @@ DEPENDABOT_ALERT_MONITOR_REPOS_JSON="${DEPENDABOT_ALERT_MONITOR_REPOS_JSON:-${AI
 DEPENDABOT_ALERT_MONITOR_MAX_REPOS="${DEPENDABOT_ALERT_MONITOR_MAX_REPOS:-50}"
 DEPENDABOT_ALERT_MONITOR_CORE_RESERVE="${DEPENDABOT_ALERT_MONITOR_CORE_RESERVE:-250}"
 DEPENDABOT_ALERT_MONITOR_CORE_COST_PER_REPO="${DEPENDABOT_ALERT_MONITOR_CORE_COST_PER_REPO:-2}"
+# GH#42387: per-repo "alerts disabled/inaccessible" markers live here and are
+# trusted for DISABLED_TTL_SECONDS (default 24h) before the repo is re-checked.
+DEPENDABOT_ALERT_MONITOR_CACHE_DIR="${DEPENDABOT_ALERT_MONITOR_CACHE_DIR:-${DEPENDABOT_ALERT_MONITOR_STATE_DIR}}"
+DEPENDABOT_ALERT_MONITOR_DISABLED_TTL_SECONDS="${DEPENDABOT_ALERT_MONITOR_DISABLED_TTL_SECONDS:-86400}"
 _DAM_RATE_LIMIT_RC=75
 
 _dam_log() {
@@ -118,6 +122,79 @@ _dam_error_is_rate_limit() {
   return 1
 }
 
+# A non-rate-limit diagnostic that proves the repo's alert endpoint is
+# configured off (not a transient or budget failure).
+_dam_error_is_alerts_disabled() {
+  local error_text="$1"
+  local normalized=""
+  normalized=$(printf '%s' "$error_text" | tr '[:upper:]' '[:lower:]')
+  case "$normalized" in
+    *"dependabot alerts are disabled"* | *"vulnerability alerts are disabled"*) return 0 ;;
+  esac
+  return 1
+}
+
+_dam_error_is_http_403() {
+  local error_text="$1"
+  [[ "$error_text" == *"(HTTP 403)"* || "$error_text" == *"HTTP 403"* ]]
+  return $?
+}
+
+_dam_disabled_marker_for_repo() {
+  local repo_slug="$1"
+  local slug_key=""
+  slug_key="$(_dam_slug_key "$repo_slug")"
+  printf '%s/%s.disabled\n' "$DEPENDABOT_ALERT_MONITOR_CACHE_DIR" "$slug_key"
+  return 0
+}
+
+_dam_record_disabled() {
+  local repo_slug="$1"
+  local marker=""
+  marker="$(_dam_disabled_marker_for_repo "$repo_slug")"
+  mkdir -p "$DEPENDABOT_ALERT_MONITOR_CACHE_DIR" 2>/dev/null || return 0
+  printf '%s\n' "$(date +%s)" >"$marker" 2>/dev/null || true
+  return 0
+}
+
+_dam_clear_disabled() {
+  local repo_slug="$1"
+  local marker=""
+  marker="$(_dam_disabled_marker_for_repo "$repo_slug")"
+  [[ -f "$marker" ]] || return 0
+  rm -f "$marker" 2>/dev/null || true
+  return 0
+}
+
+# Return 0 when a recorded disabled-alerts marker is still within its TTL.
+# Malformed, future-dated, or expired markers are treated as absent.
+_dam_disabled_cache_fresh() {
+  local repo_slug="$1"
+  local ttl="$DEPENDABOT_ALERT_MONITOR_DISABLED_TTL_SECONDS"
+  local marker="" recorded="" now=0
+  [[ "$ttl" =~ ^[0-9]+$ ]] || ttl=86400
+  [[ "$ttl" -gt 0 ]] || return 1
+  marker="$(_dam_disabled_marker_for_repo "$repo_slug")"
+  [[ -f "$marker" ]] || return 1
+  recorded=$(<"$marker") || return 1
+  recorded="${recorded%%[[:space:]]*}"
+  [[ "$recorded" =~ ^[1-9][0-9]*$ ]] || return 1
+  now=$(date +%s)
+  [[ "$recorded" -le "$now" && $((now - recorded)) -lt "$ttl" ]] || return 1
+  return 0
+}
+
+# Return 0 only for a proven-dormant repo. Fail-open: when the pulse dormancy
+# gate is not loaded (standalone runs) or the state is unknown/woken, scan.
+_dam_repo_proven_dormant() {
+  local repo_slug="$1"
+  declare -F pulse_repo_scan_allowed >/dev/null 2>&1 || return 1
+  if pulse_repo_scan_allowed "$repo_slug"; then
+    return 1
+  fi
+  return 0
+}
+
 _dam_fetch_alert_groups() {
   local repo_slug="$1"
   local alerts_json=""
@@ -134,12 +211,23 @@ _dam_fetch_alert_groups() {
     if _dam_error_is_rate_limit "$error_text"; then
       return "$_DAM_RATE_LIMIT_RC"
     fi
+    # The diagnostic already proves a configuration 403: cache it without
+    # spending another core request on the rate_limit endpoint (GH#42387).
+    if _dam_error_is_alerts_disabled "$error_text"; then
+      _dam_record_disabled "$repo_slug"
+      return 1
+    fi
     local remaining=""
     remaining=$(_dam_core_remaining 2>/dev/null) || remaining=""
     [[ "$remaining" == "0" ]] && return "$_DAM_RATE_LIMIT_RC"
+    # Any other 403 with proven remaining budget is a per-repo access refusal.
+    if [[ "$remaining" =~ ^[1-9][0-9]*$ ]] && _dam_error_is_http_403 "$error_text"; then
+      _dam_record_disabled "$repo_slug"
+    fi
     return 1
   fi
   rm -f "$error_file" 2>/dev/null || true
+  _dam_clear_disabled "$repo_slug"
   # One package upgrade remediates every alert for that package, so the package
   # (not package+patched version) is the unit of work and of the issue title
   # (GH#38328). Patched versions are listed, never ordered: version ordering is
@@ -306,6 +394,11 @@ dependabot_alert_monitor_scan_repo() {
   local skipped=0
   local package_name ecosystem patched_version manifests severities alert_count unpatched_count group_key
 
+  if _dam_disabled_cache_fresh "$repo_slug"; then
+    _dam_log "Dependabot alerts disabled/inaccessible for ${repo_slug} (cached); skipping"
+    return 0
+  fi
+
   groups="$(_dam_fetch_alert_groups "$repo_slug")"
   local fetch_rc=$?
   if [[ "$fetch_rc" -eq "$_DAM_RATE_LIMIT_RC" ]]; then
@@ -377,6 +470,12 @@ dependabot_alert_monitor_scan_repos() {
     if [[ "$repo_count" -gt "$max_repos" ]]; then
       _dam_log "max repo limit reached (${max_repos}); skipping remainder"
       break
+    fi
+    # Proven-dormant repos skip the alert read (GH#42387, pattern GH#42327).
+    # A cached disabled marker skips locally first, without a dormancy probe.
+    if ! _dam_disabled_cache_fresh "$repo_slug" && _dam_repo_proven_dormant "$repo_slug"; then
+      _dam_log "repo ${repo_slug} proven dormant; skipping Dependabot alert read"
+      continue
     fi
     dependabot_alert_monitor_scan_repo "$repo_slug" "$dry_run"
     scan_rc=$?
