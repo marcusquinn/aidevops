@@ -402,8 +402,12 @@ _merge_record_rbg_override() {
 	local pr_number="$1" repo="$2" merge_sha="$3"
 	local head_sha="${FULL_LOOP_VERIFIED_PR_HEAD_SHA:-unknown}"
 	local reason="$_FULL_LOOP_RBG_OVERRIDE_REASON"
-	local sig_footer="" body=""
-	sig_footer=$(gh-signature-helper.sh footer --model "${AIDEVOPS_MODEL:-unknown}" 2>/dev/null) || sig_footer=""
+	local sig_footer="" body="" sig_helper="${SCRIPT_DIR}/gh-signature-helper.sh"
+	if [[ -x "$sig_helper" ]]; then
+		sig_footer=$("$sig_helper" footer ${AIDEVOPS_MODEL:+--model "$AIDEVOPS_MODEL"} 2>/dev/null) || sig_footer=""
+	else
+		sig_footer=$(gh-signature-helper.sh footer ${AIDEVOPS_MODEL:+--model "$AIDEVOPS_MODEL"} 2>/dev/null) || sig_footer=""
+	fi
 	body="<!-- ops:start — workers: skip this comment, it is audit trail not implementation context -->
 ## Review-bot-gate maintainer override (GH#36901)
 
@@ -482,8 +486,12 @@ _merge_lift_runtime_waiver_hold() {
 _merge_record_runtime_waiver() {
 	local pr_number="$1" repo="$2" merge_sha="$3"
 	local head_sha="${FULL_LOOP_VERIFIED_PR_HEAD_SHA:-$FULL_LOOP_EXPECTED_PR_HEAD_SHA}"
-	local reason="$_FULL_LOOP_RUNTIME_WAIVER_REASON" body="" sig_footer=""
-	sig_footer=$(gh-signature-helper.sh footer --model "${AIDEVOPS_MODEL:-unknown}" 2>/dev/null) || sig_footer=""
+	local reason="$_FULL_LOOP_RUNTIME_WAIVER_REASON" body="" sig_footer="" sig_helper="${SCRIPT_DIR}/gh-signature-helper.sh"
+	if [[ -x "$sig_helper" ]]; then
+		sig_footer=$("$sig_helper" footer ${AIDEVOPS_MODEL:+--model "$AIDEVOPS_MODEL"} 2>/dev/null) || sig_footer=""
+	else
+		sig_footer=$(gh-signature-helper.sh footer ${AIDEVOPS_MODEL:+--model "$AIDEVOPS_MODEL"} 2>/dev/null) || sig_footer=""
+	fi
 	body="<!-- ops:start — workers: skip this comment, it is audit trail not implementation context -->
 ## Runtime-verification maintainer waiver (GH#40444)
 

@@ -371,9 +371,10 @@ export async function setupAidevopsV2(ctx) {
   });
   recordPluginHealthStage("imported", { runtime: "v2" });
   retainPluginBundle(MODULE_AGENTS_DIR);
+  const runtimeVersion = hostRuntimeVersion(ctx);
   const releaseObservability = observabilityRelease(initObservability({
     aidevopsVersion: currentAidevopsVersion(),
-    runtimeVersion: hostRuntimeVersion(ctx),
+    runtimeVersion,
     adapterId: "opencode-v2",
   }));
 
@@ -451,6 +452,8 @@ export async function setupAidevopsV2(ctx) {
       logsDir: LOGS_DIR,
       repositoryDir: directory,
       continuationGuard,
+      runtimeVersion,
+      runtimeProfile: "v2",
       resolveSessionModel: (sessionID) => sessionModels.resolve(sessionID),
       ownedListenerRoots: (sessionID) => boundedOperationManager.ownedListenerRoots(sessionID),
     });
@@ -459,6 +462,8 @@ export async function setupAidevopsV2(ctx) {
       agentsDir: AGENTS_DIR,
       scriptsDir: SCRIPTS_DIR,
       workspaceDir: WORKSPACE_DIR,
+      runtimeVersion,
+      runtimeProfile: "v2",
       onSessionIdentity: (sessionID, modelID) => sessionModels.remember(sessionID, modelID),
     });
     const shouldInjectGreeting = createRootSessionGreetingGate({
@@ -481,7 +486,7 @@ export async function setupAidevopsV2(ctx) {
       shouldInjectGreeting,
       initializedAtMs,
       runtimeName: "OpenCode",
-      runtimeVersion: hostRuntimeVersion(ctx),
+      runtimeVersion,
       // The V2 config AGENTS.md is the framework guide, not the V1 greeting
       // fallback, so the plugin block stays the greeting source (GH#32444, GH#32498).
       greetingEnabled,
@@ -571,7 +576,7 @@ export async function setupAidevopsV2(ctx) {
     // recent images, in front of the compaction checkpoint.
     const compactionReplay = createV2CompactionReplay({
       storeDir: join(WORKSPACE_DIR, "compaction-replay"),
-      hostVersion: hostRuntimeVersion(ctx),
+      hostVersion: runtimeVersion,
       qualityLog,
     });
     await register(registrations, ctx.session.hook("prompt", async (event) => {

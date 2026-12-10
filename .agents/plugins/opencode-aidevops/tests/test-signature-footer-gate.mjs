@@ -722,6 +722,52 @@ printf '\n\n${SIG_MARKER}\n---\n[aidevops.sh](https://aidevops.sh) v9.9.9 stub\n
     }
   });
 
+  test("pre-execution hook forwards OpenCode 2 runtime version and profile to signature helper", async () => {
+    const keys = [
+      "OPENCODE",
+      "OPENCODE_VERSION",
+      "AIDEVOPS_OPENCODE_PROFILE",
+      "AIDEVOPS_SIG_CLI",
+      "AIDEVOPS_SIG_CLI_VERSION",
+      "OPENCODE_PID",
+      "OPENCODE_PID_START_IDENTITY",
+      "OPENCODE_SESSION_ID",
+    ];
+    const saved = keys.map((key) => process.env[key]);
+    const dir = mkdtempSync(join(tmpdir(), "oc2-hook-version-"));
+    try {
+      for (const key of keys) delete process.env[key];
+      process.env.OPENCODE_PID = String(process.pid);
+      process.env.OPENCODE_PID_START_IDENTITY = processStartIdentity(process.pid);
+      process.env.OPENCODE_SESSION_ID = "oc2-sig-session";
+      const scriptsDir = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "scripts");
+      const hooks = createQualityHooks({
+        scriptsDir,
+        logsDir: dir,
+        runtimeVersion: "2.4.6",
+        runtimeProfile: "v2",
+        resolveSessionModel: () => "anthropic/claude-opus-4-6",
+      });
+
+      const output = {
+        args: { command: 'gh issue comment 1 --repo o/r --body "oc2 test"', workdir: dir },
+      };
+      await hooks.toolExecuteBefore(
+        { tool: "bash", sessionID: "oc2-sig-session" },
+        output,
+      );
+
+      assert.match(output.args.command, /plugin for \[OpenCode\]\(https:\/\/opencode\.ai\) v2\.4\.6/);
+      assert.match(output.args.command, / with claude-opus-4-6/);
+    } finally {
+      keys.forEach((key, index) => {
+        if (saved[index] === undefined) delete process.env[key];
+        else process.env[key] = saved[index];
+      });
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("allows same-command body-file creation for exec-time shim repair", () => {
     const dir = setupStubHelper();
     const bodyFile = join(dir, "created-later.md");
