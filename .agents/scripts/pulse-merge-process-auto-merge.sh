@@ -20,16 +20,14 @@
 #   - pulse-merge-process.sh (_check_required_checks_passing)
 #
 # Part of aidevops framework: https://aidevops.sh
-
-# Apply strict mode only when executed directly (not when sourced)
-[[ "${BASH_SOURCE[0]}" == "${0}" ]] && set -euo pipefail
+# Library only: sourced, never executed directly.
 
 # Include guard
 [[ -n "${_PULSE_MERGE_PROCESS_AUTO_MERGE_LOADED:-}" ]] && return 0
 _PULSE_MERGE_PROCESS_AUTO_MERGE_LOADED=1
 
 # Sibling helper resolution when this module is sourced standalone.
-_PULSE_MERGE_PROCESS_DIR="${_PULSE_MERGE_PROCESS_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
+_PULSE_MERGE_PROCESS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # --- Functions ---
 

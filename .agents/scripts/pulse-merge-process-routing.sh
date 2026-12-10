@@ -20,9 +20,7 @@
 #   - pulse-merge-process-update-branch.sh (_attempt_pr_ci_rebase_retry)
 #
 # Part of aidevops framework: https://aidevops.sh
-
-# Apply strict mode only when executed directly (not when sourced)
-[[ "${BASH_SOURCE[0]}" == "${0}" ]] && set -euo pipefail
+# Library only: sourced, never executed directly.
 
 # Include guard
 [[ -n "${_PULSE_MERGE_PROCESS_ROUTING_LOADED:-}" ]] && return 0

@@ -20,9 +20,7 @@
 #   - pulse-merge-process.sh (_check_required_checks_passing, update-branch defaults)
 #
 # Part of aidevops framework: https://aidevops.sh
-
-# Apply strict mode only when executed directly (not when sourced)
-[[ "${BASH_SOURCE[0]}" == "${0}" ]] && set -euo pipefail
+# Library only: sourced, never executed directly.
 
 # Include guard
 [[ -n "${_PULSE_MERGE_PROCESS_UPDATE_BRANCH_LOADED:-}" ]] && return 0
