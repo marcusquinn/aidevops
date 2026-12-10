@@ -997,11 +997,16 @@ env-check)
 		"${TMPDIR:-}" "${OPENCODE_CONFIG:-}" "${AIDEVOPS_OAUTH_POOL_FILE:-}"
 	;;
 auth-env) printf '%s|%s\n' "${XDG_CONFIG_HOME:-}" "${GH_CONFIG_DIR:-}" ;;
+gopass-env)
+	printf '%s|%s|%s\n' "${GOPASS_HOMEDIR:-}" "${AIDEVOPS_CALLER_XDG_CONFIG_HOME:-}" "${AIDEVOPS_CALLER_XDG_DATA_HOME:-}"
+	;;
 "") printf 'pwd=%s\n' "$PWD" ;;
 --session) printf 'session=%s pwd=%s\n' "${2:-}" "$PWD" ;;
 *)
 	if [[ "$*" == *auth-env* ]]; then
 		printf '%s|%s\n' "${XDG_CONFIG_HOME:-}" "${GH_CONFIG_DIR:-}"
+	elif [[ "$*" == *gopass-env* ]]; then
+		printf '%s|%s|%s\n' "${GOPASS_HOMEDIR:-}" "${AIDEVOPS_CALLER_XDG_CONFIG_HOME:-}" "${AIDEVOPS_CALLER_XDG_DATA_HOME:-}"
 	elif [[ "$*" == *session-env* ]]; then
 		printf '%s|%s|%s|%s|%s|%s\n' "${AIDEVOPS_HEADLESS:-}" "${OPENCODE_PID:-}" \
 			"${AIDEVOPS_SESSION_ORIGIN:-}" "${AIDEVOPS_AGENTS_DIR:-}" "${GITHUB_ACTIONS:-}" "${OPENAI_API_KEY:-}"
@@ -1036,6 +1041,18 @@ assert_eq "V2 shared service preserves caller's XDG gh config" \
 assert_eq "V2 shared service honors explicit GH_CONFIG_DIR" \
 	"$v2_root/config|$v2_home/custom-gh" \
 	"$(HOME="$v2_home" XDG_CONFIG_HOME="$v2_home/caller-config" GH_CONFIG_DIR="$v2_home/custom-gh" "$v2_shim" service auth-env)"
+assert_eq "V2 shim exports GOPASS_HOMEDIR and caller XDG defaults for default XDG" \
+	"$v2_home|$v2_home/.config|$v2_home/.local/share" \
+	"$(env -u GOPASS_HOMEDIR -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u AIDEVOPS_CALLER_XDG_CONFIG_HOME -u AIDEVOPS_CALLER_XDG_DATA_HOME HOME="$v2_home" "$v2_shim" gopass-env)"
+assert_eq "V2 shim preserves custom caller XDG without forcing GOPASS_HOMEDIR to HOME" \
+	"|$v2_home/custom-cfg|$v2_home/custom-data" \
+	"$(env -u GOPASS_HOMEDIR -u AIDEVOPS_CALLER_XDG_CONFIG_HOME -u AIDEVOPS_CALLER_XDG_DATA_HOME HOME="$v2_home" XDG_CONFIG_HOME="$v2_home/custom-cfg" XDG_DATA_HOME="$v2_home/custom-data" "$v2_shim" serve gopass-env)"
+assert_eq "V2 shim preserves explicit GOPASS_HOMEDIR" \
+	"$v2_home/custom-gopass|$v2_home/.config|$v2_home/.local/share" \
+	"$(env -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u AIDEVOPS_CALLER_XDG_CONFIG_HOME -u AIDEVOPS_CALLER_XDG_DATA_HOME HOME="$v2_home" GOPASS_HOMEDIR="$v2_home/custom-gopass" "$v2_shim" service gopass-env)"
+assert_eq "V2 shim does not export host gopass env under OPENCODE_PURE=1" \
+	"||" \
+	"$(env -u GOPASS_HOMEDIR -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u AIDEVOPS_CALLER_XDG_CONFIG_HOME -u AIDEVOPS_CALLER_XDG_DATA_HOME HOME="$v2_home" OPENCODE_PURE=1 "$v2_shim" run --standalone gopass-env)"
 assert_eq "V2 serve gets isolated default port" "serve --port 4097 --hostname 127.0.0.1" \
 	"$(HOME="$v2_home" "$v2_shim" serve --hostname 127.0.0.1)"
 assert_eq "V2 serve preserves explicit port" "serve --port 4999" "$(HOME="$v2_home" "$v2_shim" serve --port 4999)"

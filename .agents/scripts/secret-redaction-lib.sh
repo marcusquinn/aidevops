@@ -46,12 +46,12 @@ collect_secret_values() {
 
 	if has_gopass; then
 		local secrets
-		secrets=$(gopass ls --flat "${GOPASS_PREFIX}/" 2>/dev/null || true)
+		secrets=$(run_gopass ls --flat "${GOPASS_PREFIX}/" 2>/dev/null || true)
 		while IFS= read -r secret_path; do
 			[[ -z "$secret_path" ]] && continue
 			local scalar_val=""
 			local entry_val=""
-			scalar_val=$(gopass show -o "$secret_path" 2>/dev/null || true)
+			scalar_val=$(run_gopass show -o "$secret_path" 2>/dev/null || true)
 			entry_val=$(get_gopass_entry_value "$secret_path")
 			local name="${secret_path#"${GOPASS_PREFIX}"/}"
 			if redaction_value_usable "$scalar_val"; then
@@ -293,13 +293,15 @@ read_scoped_gopass_value() {
 build_secret_env() {
 	local -a specific_names=("$@")
 	local -a emitted_names=()
+	local gopass_ready=false
 
 	if has_gopass; then
+		gopass_ready=true
 		if [[ ${#specific_names[@]} -gt 0 ]]; then
 			# Inject only specific secrets
 			local available_secrets=""
 			# Whole-store listing: an empty prefix folder is not an error.
-			if ! available_secrets=$(gopass ls --flat 2>/dev/null); then
+			if ! available_secrets=$(run_gopass ls --flat 2>/dev/null); then
 				print_error "Unable to list gopass secrets for injection" >&2
 				return 1
 			fi
@@ -322,7 +324,7 @@ build_secret_env() {
 		else
 			# Inject all secrets
 			local secrets
-			secrets=$(gopass ls --flat "${GOPASS_PREFIX}/" 2>/dev/null || true)
+			secrets=$(run_gopass ls --flat "${GOPASS_PREFIX}/" 2>/dev/null || true)
 			while IFS= read -r secret_path; do
 				[[ -z "$secret_path" ]] && continue
 				local name="${secret_path#"${GOPASS_PREFIX}"/}"
@@ -377,7 +379,11 @@ build_secret_env() {
 	done < <(resolve_credential_files)
 	for name in "${specific_names[@]}"; do
 		if ! secret_env_name_emitted "$name" "${emitted_names[@]}"; then
-			print_error "secret $name unavailable: gopass/GPG locked or entry missing; unlock GPG in a terminal and retry" >&2
+			if [[ "$gopass_ready" != true ]] && command -v gopass &>/dev/null; then
+				print_error "secret $name unavailable: gopass store not initialized under current XDG paths (check GOPASS_HOMEDIR / XDG_DATA_HOME) and entry missing from credentials.sh" >&2
+			else
+				print_error "secret $name unavailable: gopass/GPG locked or entry missing; unlock GPG in a terminal and retry" >&2
+			fi
 			return 1
 		fi
 	done

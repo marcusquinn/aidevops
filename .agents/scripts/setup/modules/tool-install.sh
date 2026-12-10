@@ -1026,7 +1026,7 @@ _setup_opencode_quote_value() {
 
 # Bump when the generated V2 shim changes so existing shims regenerate.
 _setup_opencode_v2_shim_version_marker() {
-	printf '%s\n' '# aidevops:opencode-v2-shim-version=5'
+	printf '%s\n' '# aidevops:opencode-v2-shim-version=6'
 	return 0
 }
 
@@ -1157,8 +1157,19 @@ export OPENCODE_DISABLE_AUTOUPDATE="\${OPENCODE_DISABLE_AUTOUPDATE:-1}"
 export OPENCODE_DISABLE_TERMINAL_TITLE="\${OPENCODE_DISABLE_TERMINAL_TITLE:-1}"
 _aidevops_v2_root="\${AIDEVOPS_OPENCODE_V2_ROOT:-\${HOME}/.aidevops/runtimes/opencode-v2}"
 _aidevops_v2_caller_config_home="\${XDG_CONFIG_HOME:-\${HOME}/.config}"
+_aidevops_v2_caller_data_home="\${XDG_DATA_HOME:-\${HOME}/.local/share}"
 # gh must retain the caller's auth location, including in a shared V2 service.
 export GH_CONFIG_DIR="\${GH_CONFIG_DIR:-\${_aidevops_v2_caller_config_home}/gh}"
+# Preserve caller gopass resolution across V2 XDG isolation without breaking
+# sandboxed/pure runs or overriding explicit GOPASS_HOMEDIR/custom XDG dirs (GH#42526).
+#aidevops:trust-boundary
+if [[ "\${OPENCODE_PURE:-}" != "1" && "\${AIDEVOPS_SANDBOXED:-}" != "true" ]]; then
+	export AIDEVOPS_CALLER_XDG_CONFIG_HOME="\${AIDEVOPS_CALLER_XDG_CONFIG_HOME:-\${_aidevops_v2_caller_config_home}}"
+	export AIDEVOPS_CALLER_XDG_DATA_HOME="\${AIDEVOPS_CALLER_XDG_DATA_HOME:-\${_aidevops_v2_caller_data_home}}"
+	if [[ -z "\${GOPASS_HOMEDIR:-}" && "\${_aidevops_v2_caller_config_home}" == "\${HOME}/.config" && "\${_aidevops_v2_caller_data_home}" == "\${HOME}/.local/share" ]]; then
+		export GOPASS_HOMEDIR="\${HOME}"
+	fi
+fi
 EOF
 	_setup_append_opencode_v2_session_guard "$temp_shim" || return 1
 	cat >>"$temp_shim" <<EOF || return 1

@@ -69,21 +69,56 @@ export function credentialFileSecret(name, { home = homedir() } = {}) {
   return '';
 }
 
-export function gopassSecret(name, { timeoutMs = GOPASS_TIMEOUT_MS } = {}) {
+function isV2RuntimePath(candidate, env, home) {
+  if (!candidate) return false;
+  const v2Root = (env.AIDEVOPS_OPENCODE_V2_ROOT || join(home, '.aidevops', 'runtimes', 'opencode-v2')).replace(/\/+$/, '');
+  return (
+    candidate === v2Root
+    || candidate.startsWith(`${v2Root}/`)
+    || candidate.endsWith('/runtimes/opencode-v2')
+    || candidate.includes('/runtimes/opencode-v2/')
+  );
+}
+
+function v2GopassFallbackEnv(env, home) {
+  // #aidevops:trust-boundary: never escape pure/sandboxed isolation or override explicit GOPASS_HOMEDIR.
+  if (env.OPENCODE_PURE === '1' || env.AIDEVOPS_SANDBOXED === 'true' || env.GOPASS_HOMEDIR) return null;
+  if (!isV2RuntimePath(env.XDG_CONFIG_HOME, env, home) && !isV2RuntimePath(env.XDG_DATA_HOME, env, home)) return null;
+  const defaultCfg = join(home, '.config');
+  const defaultData = join(home, '.local', 'share');
+  let callerCfg = env.AIDEVOPS_CALLER_XDG_CONFIG_HOME || defaultCfg;
+  let callerData = env.AIDEVOPS_CALLER_XDG_DATA_HOME || defaultData;
+  if (isV2RuntimePath(callerCfg, env, home)) callerCfg = defaultCfg;
+  if (isV2RuntimePath(callerData, env, home)) callerData = defaultData;
+  const fallback = { ...env, XDG_CONFIG_HOME: callerCfg, XDG_DATA_HOME: callerData };
+  if (callerCfg.replace(/\/+$/, '') === defaultCfg && callerData.replace(/\/+$/, '') === defaultData) {
+    fallback.GOPASS_HOMEDIR = home;
+  }
+  return fallback;
+}
+
+export function gopassSecret(name, { env = process.env, home = homedir(), timeoutMs = GOPASS_TIMEOUT_MS } = {}) {
   if (!NAME_RE.test(name)) return '';
+  const run = (runEnv) => execFileSync('gopass', ['show', '-o', `aidevops/${name}`], {
+    encoding: 'utf-8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+    timeout: timeoutMs,
+    env: runEnv,
+  }).replace(/\r?\n$/, '');
   try {
-    const out = execFileSync('gopass', ['show', '-o', `aidevops/${name}`], {
-      encoding: 'utf-8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: timeoutMs,
-    });
-    return out.replace(/\r?\n$/, '');
+    return run(env);
   } catch {
-    return '';
+    const fallbackEnv = v2GopassFallbackEnv(env, home);
+    if (!fallbackEnv) return '';
+    try {
+      return run(fallbackEnv);
+    } catch {
+      return '';
+    }
   }
 }
 
 export function resolveSecret(name, { env = process.env, home = homedir(), timeoutMs } = {}) {
   if (!NAME_RE.test(name)) return '';
-  return env[name] || credentialFileSecret(name, { home }) || gopassSecret(name, { timeoutMs });
+  return env[name] || credentialFileSecret(name, { home }) || gopassSecret(name, { env, home, timeoutMs });
 }

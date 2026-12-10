@@ -51,16 +51,94 @@ source "${SCRIPT_DIR}/secret-systemd-creds-lib.sh"
 # shellcheck disable=SC1091
 source "${SCRIPT_DIR}/secret-redaction-lib.sh"
 
+_SECRET_GOPASS_FALLBACK_MODE=""
+_SECRET_GOPASS_FALLBACK_CFG=""
+_SECRET_GOPASS_FALLBACK_DATA=""
+_SECRET_GOPASS_FALLBACK_HOMEDIR=""
+
+_secret_path_is_v2_runtime() {
+	local candidate="${1:-}"
+	[[ -n "$candidate" ]] || return 1
+	local v2_root="${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}"
+	v2_root="${v2_root%/}"
+	case "$candidate" in
+	"$v2_root" | "$v2_root"/* | */runtimes/opencode-v2 | */runtimes/opencode-v2/*)
+		return 0
+		;;
+	esac
+	return 1
+}
+
+_secret_is_v2_isolated_xdg() {
+	#aidevops:trust-boundary
+	[[ "${OPENCODE_PURE:-}" != "1" && "${AIDEVOPS_SANDBOXED:-}" != true ]] || return 1
+	[[ -z "${GOPASS_HOMEDIR:-}" ]] || return 1
+	if _secret_path_is_v2_runtime "${XDG_CONFIG_HOME:-}" || _secret_path_is_v2_runtime "${XDG_DATA_HOME:-}"; then
+		return 0
+	fi
+	return 1
+}
+
+run_gopass() {
+	if [[ "$_SECRET_GOPASS_FALLBACK_MODE" == "xdg" ]]; then
+		if [[ -n "$_SECRET_GOPASS_FALLBACK_HOMEDIR" ]]; then
+			env GOPASS_HOMEDIR="$_SECRET_GOPASS_FALLBACK_HOMEDIR" \
+				XDG_CONFIG_HOME="$_SECRET_GOPASS_FALLBACK_CFG" \
+				XDG_DATA_HOME="$_SECRET_GOPASS_FALLBACK_DATA" \
+				gopass "$@"
+		else
+			env XDG_CONFIG_HOME="$_SECRET_GOPASS_FALLBACK_CFG" \
+				XDG_DATA_HOME="$_SECRET_GOPASS_FALLBACK_DATA" \
+				gopass "$@"
+		fi
+		return $?
+	fi
+	gopass "$@"
+	return $?
+}
+
+_secret_resolve_v2_gopass_fallback() {
+	local caller_cfg="${AIDEVOPS_CALLER_XDG_CONFIG_HOME:-${HOME}/.config}"
+	local caller_data="${AIDEVOPS_CALLER_XDG_DATA_HOME:-${HOME}/.local/share}"
+	_secret_path_is_v2_runtime "$caller_cfg" && caller_cfg="${HOME}/.config"
+	_secret_path_is_v2_runtime "$caller_data" && caller_data="${HOME}/.local/share"
+	local homedir=""
+	if [[ "${caller_cfg%/}" == "${HOME}/.config" && "${caller_data%/}" == "${HOME}/.local/share" ]]; then
+		homedir="${HOME}"
+	fi
+	local probe_rc=0
+	if [[ -n "$homedir" ]]; then
+		env GOPASS_HOMEDIR="$homedir" XDG_CONFIG_HOME="$caller_cfg" XDG_DATA_HOME="$caller_data" gopass ls &>/dev/null || probe_rc=$?
+	else
+		env XDG_CONFIG_HOME="$caller_cfg" XDG_DATA_HOME="$caller_data" gopass ls &>/dev/null || probe_rc=$?
+	fi
+	[[ "$probe_rc" -eq 0 ]] || return 1
+	_SECRET_GOPASS_FALLBACK_MODE="xdg"
+	_SECRET_GOPASS_FALLBACK_CFG="$caller_cfg"
+	_SECRET_GOPASS_FALLBACK_DATA="$caller_data"
+	_SECRET_GOPASS_FALLBACK_HOMEDIR="$homedir"
+	return 0
+}
+
 # Check if gopass is available and initialized
 has_gopass() {
 	if ! command -v gopass &>/dev/null; then
 		return 1
 	fi
-	# Check if gopass store is initialized
-	if ! gopass ls &>/dev/null; then
-		return 1
+	if [[ "$_SECRET_GOPASS_FALLBACK_MODE" == "xdg" ]]; then
+		run_gopass ls &>/dev/null
+		return $?
 	fi
-	return 0
+	# Check if gopass store is initialized
+	if gopass ls &>/dev/null; then
+		return 0
+	fi
+	# Defence in depth: retry with caller XDG paths when isolated opencode-v2
+	# XDG variables hide an initialized host gopass store (GH#42526).
+	if _secret_is_v2_isolated_xdg && _secret_resolve_v2_gopass_fallback; then
+		return 0
+	fi
+	return 1
 }
 
 # Check if credentials.sh is a multi-tenant loader (not direct credentials)
@@ -141,7 +219,7 @@ stranded_loader_names() {
 gopass_owns_secret() {
 	local name="$1"
 	local listing=""
-	listing=$(gopass ls --flat 2>/dev/null) || return 0
+	listing=$(run_gopass ls --flat 2>/dev/null) || return 0
 	# Here-string, not a pipe: with pipefail, grep -q exiting early on a large
 	# whole-store listing could SIGPIPE printf and report a listed name as unowned.
 	if grep -Fxq -- "${GOPASS_PREFIX}/${name}" <<<"$listing"; then
@@ -164,10 +242,10 @@ get_secret_value() {
 	if has_gopass && gopass_owns_secret "$name"; then
 		local err_file="" show_rc=0
 		if ! err_file=$(mktemp 2>/dev/null); then
-			gopass show -o "${GOPASS_PREFIX}/${name}" 2>/dev/null || return 3
+			run_gopass show -o "${GOPASS_PREFIX}/${name}" 2>/dev/null || return 3
 			return 0
 		fi
-		gopass show -o "${GOPASS_PREFIX}/${name}" 2>"$err_file" || show_rc=$?
+		run_gopass show -o "${GOPASS_PREFIX}/${name}" 2>"$err_file" || show_rc=$?
 		if [[ "$show_rc" -ne 0 ]]; then
 			cat "$err_file" >&2
 			rm -f "$err_file"
@@ -209,7 +287,7 @@ get_secret_value() {
 # newlines are preserved byte-for-byte and encoded safely by build_secret_env.
 get_gopass_entry_value() {
 	local secret_path="$1"
-	gopass show -n "$secret_path" 2>/dev/null || true
+	run_gopass show -n "$secret_path" 2>/dev/null || true
 	return 0
 }
 
@@ -233,7 +311,7 @@ get_injected_gopass_value() {
 	local secret_path="$1"
 	local retry="${2:-false}"
 	if [[ -t 0 && -t 2 ]]; then
-		gopass show -n "$secret_path" 2>/dev/null || return 1
+		run_gopass show -n "$secret_path" 2>/dev/null || return 1
 	else
 		local timeout
 		timeout=$(injected_gopass_timeout 1) || return 1
@@ -242,10 +320,18 @@ import os, signal, subprocess, sys
 
 timeout = int(sys.argv[2])
 attempts = 2 if sys.argv[3] == "true" else 1
+child_env = os.environ.copy()
+if sys.argv[4] == "xdg":
+    if sys.argv[5]:
+        child_env["XDG_CONFIG_HOME"] = sys.argv[5]
+    if sys.argv[6]:
+        child_env["XDG_DATA_HOME"] = sys.argv[6]
+    if sys.argv[7]:
+        child_env["GOPASS_HOMEDIR"] = sys.argv[7]
 for attempt in range(attempts):
     process = subprocess.Popen(["gopass", "show", "-n", sys.argv[1]],
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                               start_new_session=True)
+                               env=child_env, start_new_session=True)
     try:
         value, _ = process.communicate(timeout=min(55, timeout * (attempt + 1)))
     except subprocess.TimeoutExpired:
@@ -258,7 +344,9 @@ for attempt in range(attempts):
         sys.exit(1)
     sys.stdout.buffer.write(value)
     break
-' "$secret_path" "$timeout" "$retry" || return $?
+' "$secret_path" "$timeout" "$retry" "$_SECRET_GOPASS_FALLBACK_MODE" \
+			"$_SECRET_GOPASS_FALLBACK_CFG" "$_SECRET_GOPASS_FALLBACK_DATA" \
+			"$_SECRET_GOPASS_FALLBACK_HOMEDIR" || return $?
 	fi
 	return 0
 }
@@ -810,7 +898,7 @@ cmd_set() {
 		print_success "Stored $name in systemd-creds (decrypt-verified)"
 	elif has_gopass; then
 		local gopass_output
-		if ! gopass_output=$(printf '%s' "$value" | gopass insert --force "${GOPASS_PREFIX}/${name}" 2>&1); then
+		if ! gopass_output=$(printf '%s' "$value" | run_gopass insert --force "${GOPASS_PREFIX}/${name}" 2>&1); then
 			if [[ "$gopass_output" == *"BLOCKED by canonical Git guard"* ]]; then
 				print_error "Failed to store $name in gopass because the canonical Git guard blocked the password-store update"
 			elif [[ "$gopass_output" == *"GPG"* || "$gopass_output" == *"gpg"* ]]; then
@@ -1053,7 +1141,7 @@ cmd_rm() {
 			rm -f -- "$CONFIG_DIR/creds/$name.cred" || rc=1
 		fi
 		if has_gopass && gopass_owns_secret "$name"; then
-			if ! gopass rm -f "${GOPASS_PREFIX}/${name}" </dev/null >/dev/null 2>&1; then
+			if ! run_gopass rm -f "${GOPASS_PREFIX}/${name}" </dev/null >/dev/null 2>&1; then
 				print_error "Failed to remove $name from gopass" >&2
 				rc=1
 			fi
@@ -1103,7 +1191,7 @@ cmd_list() {
 
 	if has_gopass; then
 		local secrets
-		secrets=$(gopass ls --flat "${GOPASS_PREFIX}/" 2>/dev/null || true)
+		secrets=$(run_gopass ls --flat "${GOPASS_PREFIX}/" 2>/dev/null || true)
 		if [[ -n "$secrets" ]]; then
 			print_info "Secrets in gopass (${GOPASS_PREFIX}/):"
 			echo ""
@@ -1194,7 +1282,7 @@ cmd_inventory() (
 		gopass_status="error"
 		local listing=""
 		# Whole-store listing: an empty prefix folder is "available", not an error.
-		if listing=$(gopass ls --flat 2>/dev/null); then
+		if has_gopass && listing=$(run_gopass ls --flat 2>/dev/null); then
 			gopass_status="available"
 			local secret_path=""
 			local inventory_name=""
@@ -1516,9 +1604,9 @@ cmd_status() {
 		gopass_version=$(gopass version 2>/dev/null | head -1 || echo "unknown")
 		echo -e "  gopass:       ${GREEN}installed${NC} ($gopass_version)"
 
-		if gopass ls &>/dev/null; then
+		if has_gopass; then
 			local secret_count
-			secret_count=$(gopass ls --flat "${GOPASS_PREFIX}/" 2>/dev/null | wc -l | tr -d ' ')
+			secret_count=$(run_gopass ls --flat "${GOPASS_PREFIX}/" 2>/dev/null | wc -l | tr -d ' ')
 			echo -e "  gopass store: ${GREEN}initialized${NC} ($secret_count secrets in ${GOPASS_PREFIX}/)"
 		else
 			echo -e "  gopass store: ${YELLOW}not initialized${NC}"
