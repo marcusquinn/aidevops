@@ -504,6 +504,7 @@ export async function AidevopsPlugin({ directory, client }) {
     repositoryDir: directory,
     continuationGuard,
     sourceAccessRuntime,
+    runtimeVersion: DETECTED_OPENCODE_RUNTIME_VERSION || undefined,
     resolveSessionModel: (sessionId) => sessionModels.resolve(sessionId),
     ownedListenerRoots: (sessionId) => boundedOperationManager.ownedListenerRoots(sessionId),
   });
@@ -514,6 +515,7 @@ export async function AidevopsPlugin({ directory, client }) {
     scriptsDir: SCRIPTS_DIR,
     workspaceDir: WORKSPACE_DIR,
     sourceAccessRuntime,
+    runtimeVersion: DETECTED_OPENCODE_RUNTIME_VERSION || undefined,
     onSessionIdentity: (sessionId, modelId) => sessionModels.remember(sessionId, modelId),
   });
   const tierReasoning = Object.fromEntries(

@@ -189,6 +189,11 @@ function projectFrameworkEnvironment(env, config) {
 
   const version = resolveVersion(config);
   if (version) env.AIDEVOPS_VERSION = version;
+  if (config.runtimeVersion) env.OPENCODE_VERSION = config.runtimeVersion;
+  if (config.runtimeProfile === "v2") {
+    env.AIDEVOPS_OPENCODE_PROFILE = "v2";
+    if (env.OPENCODE === undefined || env.OPENCODE === "") env.OPENCODE = "1";
+  }
 }
 
 function projectSessionIdentity(input, env, onSessionIdentity) {
@@ -222,6 +227,8 @@ function normalizeDependencies(deps) {
     scriptsDir = "",
     workspaceDir = "",
     version,
+    runtimeVersion,
+    runtimeProfile,
     onSessionIdentity,
     sourceAccessRuntime,
   } = deps || {};
@@ -232,6 +239,8 @@ function normalizeDependencies(deps) {
     workspaceDir,
     sourceAccessRuntime,
     precomputedVersion: typeof version === "string" ? version.trim() : "",
+    runtimeVersion: typeof runtimeVersion === "string" ? runtimeVersion.trim() : "",
+    runtimeProfile: typeof runtimeProfile === "string" ? runtimeProfile.trim() : "",
     onSessionIdentity: typeof onSessionIdentity === "function" ? onSessionIdentity : () => {},
   };
 }

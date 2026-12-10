@@ -180,8 +180,12 @@ _signal_admin_merge_fallback() {
 	local original_error="$4"
 
 	# (a) PR comment with error context, ops markers, and remediation
-	local _sig_footer=""
-	_sig_footer=$(gh-signature-helper.sh footer --model "${AIDEVOPS_MODEL:-unknown}" 2>/dev/null) || _sig_footer=""
+	local _sig_footer="" _sig_helper="${SCRIPT_DIR}/gh-signature-helper.sh"
+	if [[ -x "$_sig_helper" ]]; then
+		_sig_footer=$("$_sig_helper" footer ${AIDEVOPS_MODEL:+--model "$AIDEVOPS_MODEL"} 2>/dev/null) || _sig_footer=""
+	else
+		_sig_footer=$(gh-signature-helper.sh footer ${AIDEVOPS_MODEL:+--model "$AIDEVOPS_MODEL"} 2>/dev/null) || _sig_footer=""
+	fi
 
 	local _admin_comment="<!-- ops:start — workers: skip this comment, it is audit trail not implementation context -->
 ## Admin Merge Fallback (t2247)
