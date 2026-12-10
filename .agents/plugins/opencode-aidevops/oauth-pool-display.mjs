@@ -8,6 +8,7 @@
  * @module oauth-pool-display
  */
 
+import { existsSync } from "fs";
 import {
   getAccounts, getPendingToken, getPoolFilePath, poolAccountKey, poolAccountLabel,
 } from "./oauth-pool-storage.mjs";
@@ -27,6 +28,19 @@ export {
 // ---------------------------------------------------------------------------
 
 const POOL_PROVIDERS = new Set(["anthropic", "openai", "xai", "cursor", "google"]);
+
+export function assertNoSentinelWithoutPoolAccounts(provider, vars, poolPath, env = process.env) {
+  if (!vars) return;
+  if (env[vars[0]] !== "aidevops-oauth-pool" && env[vars[1]] !== "oauth-pool") return;
+  const configured = env.AIDEVOPS_OAUTH_POOL_FILE || "";
+  if (configured && !existsSync(configured) && existsSync(`${configured}.migrated`)) {
+    throw new Error(`[aidevops] OAuth pool for ${provider} moved (${configured}.migrated); run 'opencode2 service restart' to use ${poolPath}.`);
+  }
+  if (!existsSync(poolPath)) {
+    throw new Error(`[aidevops] OAuth pool file missing for ${provider} (${poolPath}); run 'opencode2 service restart' or 'aidevops model-accounts-pool add ${provider}'.`);
+  }
+  throw new Error(`[aidevops] OAuth pool has no ${provider} accounts in ${poolPath}; run 'aidevops model-accounts-pool add ${provider}' (or 'opencode2 service restart' if recently migrated).`);
+}
 
 export function poolAccountAddCommand(provider) {
   const selected = POOL_PROVIDERS.has(provider) ? provider : "anthropic";

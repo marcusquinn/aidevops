@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
 
-import { existsSync } from "fs";
 import {
   ensureValidToken,
   getAccounts,
@@ -11,6 +10,7 @@ import {
   poolAccountKey,
   selectRuntimePoolAccount,
 } from "./oauth-pool.mjs";
+import { assertNoSentinelWithoutPoolAccounts } from "./oauth-pool-display.mjs";
 import {
   addBetaQueryParam,
   buildRequestHeaders,
@@ -152,36 +152,13 @@ function hasExplicitStaticXAIKey() {
   );
 }
 
-function assertNoSentinelWithoutPoolAccounts(provider, runtime) {
-  const vars = PROVIDER_ACTIVATION_ENV[provider];
-  if (!vars) return;
-  const isSentinel = process.env[vars[0]] === "aidevops-oauth-pool"
-    || process.env[vars[1]] === "oauth-pool";
-  if (!isSentinel) return;
-  const configured = process.env.AIDEVOPS_OAUTH_POOL_FILE || "";
-  const poolPath = runtime.getPoolFilePath();
-  if (configured && !existsSync(configured) && existsSync(`${configured}.migrated`)) {
-    throw new Error(
-      `[aidevops] OAuth pool for ${provider} moved (${configured}.migrated); run 'opencode2 service restart' to use ${poolPath}.`,
-    );
-  }
-  if (!existsSync(poolPath)) {
-    throw new Error(
-      `[aidevops] OAuth pool file missing for ${provider} (${poolPath}); run 'opencode2 service restart' or 'aidevops model-accounts-pool add ${provider}'.`,
-    );
-  }
-  throw new Error(
-    `[aidevops] OAuth pool has no ${provider} accounts in ${poolPath}; run 'aidevops model-accounts-pool add ${provider}' (or 'opencode2 service restart' if recently migrated).`,
-  );
-}
-
 function createHttpRequestHook(runtime) {
   return async function httpRequest(event) {
     const provider = event.model?.providerID;
     const skipStaticXAI = provider === "xai" && hasExplicitStaticXAIKey();
     if (!SUPPORTED_PROVIDERS.has(provider) || skipStaticXAI) return;
     if (runtime.listAccounts(provider).length === 0) {
-      assertNoSentinelWithoutPoolAccounts(provider, runtime);
+      assertNoSentinelWithoutPoolAccounts(provider, PROVIDER_ACTIVATION_ENV[provider], runtime.getPoolFilePath());
       return;
     }
     const key = affinityKey(event);
