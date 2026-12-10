@@ -10,6 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.394] - 2026-12-10
+
+### Added
+
+- unify V1/V2 OAuth pool, auto-migrate V1 API keys, surface auto-update refusals, and add README Upgrading guide (#42575)
+
+### Fixed
+
+- reconcile upgraded owner PQ keys on shared-knowledge export/grant (#42572)
+- prevent V2 rewrite of shared V1 opencode.json and snapshot before writes (#42569)
+
 ## [3.39.393] - 2026-12-10
 
 ### Added
