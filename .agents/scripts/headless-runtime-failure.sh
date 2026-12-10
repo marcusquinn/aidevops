@@ -1455,7 +1455,9 @@ _hrff_emit_exit_trap_event() {
 	local reason="$1"
 	local checkpoint_reason="$2"
 	declare -F _emit_worker_runtime_event >/dev/null 2>&1 || return 0
-	if [[ "$reason" == "worker_complete" || "$reason" == "merged_pr_reap" ]]; then
+	if [[ "$reason" == "worker_complete" ]]; then
+		_emit_worker_runtime_event "worker.completed" "recovered" "$reason"
+	elif [[ "$reason" == "merged_pr_reap" ]]; then
 		_emit_worker_runtime_event "worker.completed" "recovered" "$reason"
 	elif [[ "$reason" == "$checkpoint_reason" ]]; then
 		_emit_worker_runtime_event "worker.deferred" "checkpointed" "$reason"
