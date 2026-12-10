@@ -240,6 +240,16 @@ def _classify_canonical_operation(
     return result
 
 
+def _classify_init_command(
+    real_git_path: str, cwd: str, prefix: list[str], args: list[str], check_unresolved: bool
+) -> tuple[bool, str]:
+    """Classify `git init`: private OpenCode snapshot stores, else the init policy."""
+    if is_isolated_opencode_snapshot_init(cwd, prefix, args):
+        return True, "isolated OpenCode snapshot initialisation"
+    # GH#41602: init acts on its explicit destination, never on the caller's cwd.
+    return classify_init(real_git_path, cwd, prefix, args, check_unresolved)
+
+
 def classify_git_argv(
     argv: list[str], cwd: str, real_git_path: str, check_unresolved: bool = False
 ) -> tuple[bool, str]:
@@ -258,10 +268,9 @@ def classify_git_argv(
     if early:
         return early
     if subcommand == "init":
-        if is_isolated_opencode_snapshot_init(effective_cwd, prefix, args):
-            return True, "isolated OpenCode snapshot initialisation"
-        # GH#41602: init acts on its explicit destination, never on the caller's cwd.
-        return classify_init(real_git_path, effective_cwd, prefix, args, check_unresolved)
+        return _classify_init_command(
+            real_git_path, effective_cwd, prefix, args, check_unresolved
+        )
     try:
         is_canonical = _is_canonical(real_git_path, effective_cwd, prefix)
         if not is_canonical:
