@@ -76,6 +76,13 @@ _headless_v2_readiness_check() {
 # - Implicit default v2 checks v2-readiness --headless; when V2 has no usable
 #   auth, falls back cleanly to v1 with one stderr lifecycle notice.
 _headless_resolve_effective_opencode_profile() {
+	if [[ -n "${_HEADLESS_INVOCATION_PINNED_PROFILE:-}" ]]; then
+		case "$_HEADLESS_INVOCATION_PINNED_PROFILE" in
+		v2) _HEADLESS_EFFECTIVE_OPENCODE_PROFILE="v2" ;;
+		*) _HEADLESS_EFFECTIVE_OPENCODE_PROFILE="v1" ;;
+		esac
+		return 0
+	fi
 	if [[ -n "${AIDEVOPS_OPENCODE_PROFILE:-}" ]]; then
 		case "$AIDEVOPS_OPENCODE_PROFILE" in
 		v2) _HEADLESS_EFFECTIVE_OPENCODE_PROFILE="v2" ;;
@@ -300,6 +307,11 @@ _classify_runtime_cli_flag_failure() {
 	elif grep -Eq '^[[:space:]]*unknown arguments?:[[:space:]]+' <<<"$lowered" &&
 		grep -Eq '^(opencode run|positionals:|options:)' <<<"$lowered"; then
 		matched_pattern="opencode_unknown_argument"
+	elif grep -Eq '^opencode run \[message\.\.\]([[:space:]]|$)' <<<"$lowered" &&
+		grep -Eq '^options:[[:space:]]*$' <<<"$lowered" &&
+		grep -Eq '^[[:space:]]+--log-level([[:space:]]|$)' <<<"$lowered" &&
+		! grep -Eq '^\{[[:space:]]*"type"[[:space:]]*:' <<<"$lowered"; then
+		matched_pattern="opencode_cli_usage_exit"
 	else
 		return 1
 	fi

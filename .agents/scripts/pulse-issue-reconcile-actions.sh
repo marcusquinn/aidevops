@@ -747,6 +747,31 @@ _pir_stranded_hold_label() {
 	return 1
 }
 
+# Returns 0 when the only hold labels present are normal in-flight lifecycle
+# statuses (queued/in-progress/in-review/claimed), with no review/lock/blocked
+# hold. Used so an active canonical consolidated spec (auto-dispatch removed
+# while a PR is open) is recorded as "ok" instead of a false anomaly (GH#42546).
+_pir_stranded_active_lifecycle_only() {
+	local labels_csv="$1"
+	local label="" has_active=0
+	local -a labels=()
+	IFS=',' read -r -a labels <<<"$labels_csv"
+	for label in ${labels[@]+"${labels[@]}"}; do
+		[[ -n "$label" ]] || continue
+		case "$label" in
+		status:in-review | status:in-progress | status:queued | status:claimed)
+			has_active=1
+			;;
+		status:blocked | needs-maintainer-review | needs-maintainer-permissions | \
+			hold-for-review | persistent | parent-task | consolidation-in-progress)
+			return 1
+			;;
+		esac
+	done
+	[[ "$has_active" -eq 1 ]]
+	return $?
+}
+
 # Prints "<is_pull_request> <state>" for an issue number, e.g. "false closed".
 _pir_stranded_issue_kind_state() {
 	local slug="$1"
@@ -979,6 +1004,11 @@ _action_reconcile_stranded_consolidated() {
 	_pir_stranded_stamp_fresh "$slug" "$issue_num" "$fingerprint" && return 1
 	#aidevops:trust-boundary -- review, recovery, lifecycle and lock holds stay mutation-free.
 	if _pir_stranded_hold_label "$labels_csv"; then
+		if _pir_stranded_active_lifecycle_only "$labels_csv" &&
+			[[ -n "$(_pir_extract_superseded_issue_nums "$issue_body")" ]]; then
+			_pir_stranded_record "$slug" "$issue_num" "$fingerprint" "ok"
+			return 1
+		fi
 		_pir_stranded_record "$slug" "$issue_num" "$fingerprint" "hold_label_present"
 		return 1
 	fi
