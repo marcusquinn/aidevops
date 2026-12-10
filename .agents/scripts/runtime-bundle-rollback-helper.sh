@@ -722,10 +722,48 @@ _runtime_bundle_rollback_execute() {
 	fi
 
 	_RUNTIME_BUNDLE_TRANSACTION_MUTATED=false
+	_runtime_bundle_refresh_stable_opencode_v2_plugin "$target_root"
 	aidevops_runtime_transition_lock_release
 	trap - EXIT
 	_runtime_bundle_rollback_info "Rolled back the active runtime bundle from $source_id ($source_version) to $target_id ($target_version)."
 	_runtime_bundle_rollback_info "Reason: $(_runtime_bundle_one_line "$reason")"
+	return 0
+}
+
+_runtime_bundle_refresh_stable_opencode_v2_plugin() {
+	local target_agents_root="$1"
+	local dest_dir="${HOME}/.aidevops/plugins/opencode-aidevops/v2-plugin"
+	local plugin_src="${target_agents_root}/plugins/opencode-aidevops"
+	local plugin_src_real="" escaped_root="" tmp_file=""
+
+	[[ -d "$dest_dir" && ! -L "$dest_dir" && -f "${plugin_src}/v2.mjs" ]] || return 0
+	plugin_src_real=$(cd -P "$plugin_src" 2>/dev/null && pwd -P) || return 0
+	escaped_root="${plugin_src_real//\\/\\\\}"
+	escaped_root="${escaped_root//\"/\\\"}"
+
+	tmp_file=$(mktemp "$dest_dir/.index.mjs.XXXXXX") || return 0
+	if printf '%s\n' \
+		"// SPDX-License-Identifier: MIT" \
+		"// Managed by aidevops runtime-bundle rollback — stable non-symlink wrapper for OpenCode V2." \
+		"export { default } from \"${escaped_root}/v2.mjs\";" \
+		"export * from \"${escaped_root}/v2.mjs\";" >"$tmp_file" && chmod 644 "$tmp_file" && mv -f "$tmp_file" "$dest_dir/index.mjs"; then
+		:
+	else
+		rm -f "$tmp_file"
+	fi
+
+	if [[ -f "$plugin_src_real/v2-plugin/tui.mjs" ]]; then
+		tmp_file=$(mktemp "$dest_dir/.tui.mjs.XXXXXX") || return 0
+		if printf '%s\n' \
+			"// SPDX-License-Identifier: MIT" \
+			"// Managed by aidevops runtime-bundle rollback — stable non-symlink TUI wrapper for OpenCode V2." \
+			"export { default } from \"${escaped_root}/v2-plugin/tui.mjs\";" \
+			"export * from \"${escaped_root}/v2-plugin/tui.mjs\";" >"$tmp_file" && chmod 644 "$tmp_file" && mv -f "$tmp_file" "$dest_dir/tui.mjs"; then
+			:
+		else
+			rm -f "$tmp_file"
+		fi
+	fi
 	return 0
 }
 

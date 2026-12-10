@@ -546,15 +546,18 @@ _setup_opencode_plugins_register_file_url() {
 	# managed entry may still coexist with it after an interrupted migration.
 	local already_registered
 	local managed_prefix="file://${HOME}/.aidevops/agents/plugins/opencode-aidevops/"
-	already_registered=$(jq --arg url "$plugin_url" --arg key "$plugin_key" --arg other "$other_plugin_key" --arg prefix "$managed_prefix" --arg kind string \
-		'(has($other) | not) and ([(.[$key] // [])[] | select(type == $kind and startswith($prefix))] == [$url])' \
+	local stable_prefix="file://${HOME}/.aidevops/plugins/opencode-aidevops/"
+	already_registered=$(jq --arg url "$plugin_url" --arg key "$plugin_key" --arg other "$other_plugin_key" \
+		--arg prefix "$managed_prefix" --arg stable "$stable_prefix" --arg kind string \
+		'(has($other) | not) and ([(.[$key] // [])[] | select(type == $kind and (startswith($prefix) or startswith($stable)))] == [$url])' \
 		"$opencode_config" || echo "0")
 
 	if [[ "$already_registered" != "true" ]]; then
 		local tmp_config="${opencode_config}.tmp.$$"
-		if jq --arg url "$plugin_url" --arg key "$plugin_key" --arg other "$other_plugin_key" --arg prefix "$managed_prefix" \
+		if jq --arg url "$plugin_url" --arg key "$plugin_key" --arg other "$other_plugin_key" \
+			--arg prefix "$managed_prefix" --arg stable "$stable_prefix" \
 			'.[$key] = (((.[$key] // []) + (.[$other] // []))
-			| map(select((type != "string") or (startswith($prefix) | not)))
+			| map(select((type != "string") or ((startswith($prefix) or startswith($stable)) | not)))
 			+ [$url] | unique) | del(.[$other])' \
 			"$opencode_config" >"$tmp_config"; then
 			mv "$tmp_config" "$opencode_config"
@@ -648,7 +651,8 @@ _setup_opencode_plugins_remove_managed_symlink() {
 	[[ -L "$aidevops_plugin_dst" ]] || return 0
 	link_target=$(readlink "$aidevops_plugin_dst" 2>/dev/null || true)
 	case "$link_target" in
-	"$HOME/.aidevops/agents/plugins/opencode-aidevops" | "$HOME/.aidevops/agents/plugins/opencode-aidevops/"*) ;;
+	"$HOME/.aidevops/agents/plugins/opencode-aidevops" | "$HOME/.aidevops/agents/plugins/opencode-aidevops/"* | \
+		"$HOME/.aidevops/plugins/opencode-aidevops" | "$HOME/.aidevops/plugins/opencode-aidevops/"*) ;;
 	*) return 0 ;;
 	esac
 	if rm -f "$aidevops_plugin_dst"; then
@@ -849,6 +853,22 @@ _setup_opencode_v1_ensure_config() {
 	return 0
 }
 
+_setup_opencode_v2_resolve_entrypoint() {
+	local aidevops_plugin_src="$1"
+	local default_entrypoint="$2"
+	local stable_v2_dir="$HOME/.aidevops/plugins/opencode-aidevops/v2-plugin"
+
+	if declare -F _deploy_stable_opencode_v2_plugin >/dev/null 2>&1 && [[ -f "$aidevops_plugin_src/v2.mjs" ]]; then
+		_deploy_stable_opencode_v2_plugin "$HOME/.aidevops/agents" || true
+	fi
+	if [[ -f "$stable_v2_dir/index.mjs" ]]; then
+		printf '%s\n' "$stable_v2_dir"
+	else
+		printf '%s\n' "$default_entrypoint"
+	fi
+	return 0
+}
+
 setup_opencode_plugins() {
 	local profile="${AIDEVOPS_OPENCODE_PROFILE:-v1}"
 	local binary_name="opencode"
@@ -902,6 +922,7 @@ setup_opencode_plugins() {
 	local aidevops_plugin_symlink_src="$aidevops_plugin_src"
 	if [[ "$profile" == "v2" ]]; then
 		aidevops_plugin_dst="$plugins_dir/aidevops-v2"
+		aidevops_plugin_entrypoint=$(_setup_opencode_v2_resolve_entrypoint "$aidevops_plugin_src" "$aidevops_plugin_entrypoint")
 		aidevops_plugin_symlink_src="$aidevops_plugin_entrypoint"
 	fi
 

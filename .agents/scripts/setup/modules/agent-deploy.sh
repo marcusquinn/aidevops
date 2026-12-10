@@ -1444,6 +1444,123 @@ _deploy_stable_buzz_plugin() {
 	return 0
 }
 
+_write_stable_plugin_file_atomic() {
+	local dest_file="$1"
+	local content="$2"
+	local dest_dir="${dest_file%/*}"
+	local name="${dest_file##*/}"
+	local tmp_file=""
+
+	tmp_file=$(mktemp "$dest_dir/.${name}.XXXXXX") || return 1
+	if ! printf '%s' "$content" >"$tmp_file"; then
+		rm -f "$tmp_file"
+		return 1
+	fi
+	if [[ -f "$dest_file" && ! -L "$dest_file" ]] && cmp -s "$tmp_file" "$dest_file"; then
+		rm -f "$tmp_file"
+		return 0
+	fi
+	if ! chmod 644 "$tmp_file" || ! mv -f "$tmp_file" "$dest_file"; then
+		rm -f "$tmp_file"
+		return 1
+	fi
+	return 0
+}
+
+_migrate_opencode_v2_config_to_stable_plugin() {
+	local dest_dir="$1"
+	local legacy_url="file://${HOME}/.aidevops/agents/plugins/opencode-aidevops/v2-plugin"
+	local stable_url="file://${dest_dir}"
+	local v2_root="${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}"
+	local v2_cfg_home="${AIDEVOPS_OPENCODE_V2_CONFIG_HOME:-${v2_root}/config}"
+	local v2_cfg_dir="${AIDEVOPS_OPENCODE_V2_CONFIG_DIR:-${v2_cfg_home}/opencode}"
+	local v2_cfg="${AIDEVOPS_OPENCODE_V2_CONFIG:-${v2_cfg_dir}/opencode.json}"
+	local global_cfg="${HOME}/.config/opencode/opencode.json"
+	local cfg="" tmp_cfg=""
+
+	command -v jq >/dev/null 2>&1 || return 0
+	for cfg in "$v2_cfg" "$global_cfg"; do
+		[[ -f "$cfg" ]] || continue
+		if ! jq -e --arg legacy "$legacy_url" \
+			'(.plugins // []) | any(. == $legacy)' "$cfg" >/dev/null 2>&1; then
+			continue
+		fi
+		tmp_cfg=$(mktemp "${cfg%/*}/.opencode.json.XXXXXX") || continue
+		if jq --arg legacy "$legacy_url" --arg stable "$stable_url" \
+			'.plugins = ((.plugins // []) | map(if . == $legacy then $stable else . end) | unique)' \
+			"$cfg" >"$tmp_cfg" 2>/dev/null; then
+			mv -f "$tmp_cfg" "$cfg" || rm -f "$tmp_cfg"
+		else
+			rm -f "$tmp_cfg"
+		fi
+	done
+	return 0
+}
+
+# _deploy_stable_opencode_v2_plugin agents_dir [dest_dir]
+# OpenCode V2 validates local plugin directories via ConfigPluginSource.scan:
+# realpath(dir) must contain realpath(Bun.resolveSync(entry, dir)). Because
+# ~/.aidevops/agents is a symlink to a versioned runtime bundle and Bun caches
+# Bun.resolveSync targets in-process, swapping ~/.aidevops/agents while
+# `opencode2 serve --service` stays alive causes V2 to silently drop the plugin
+# on new locations and reloads. Keep a real, non-symlinked wrapper directory at
+# ~/.aidevops/plugins/opencode-aidevops/v2-plugin whose re-exports point at the
+# active bundle's resolved realpath, updated atomically on deploy.
+_deploy_stable_opencode_v2_plugin() {
+	local agents_dir="$1"
+	local dest_dir="${2:-$HOME/.aidevops/plugins/opencode-aidevops/v2-plugin}"
+	local plugin_src="$agents_dir/plugins/opencode-aidevops"
+	local plugin_src_real="" parent_dir="" escaped_root=""
+	local pkg_json="" index_js="" tui_js=""
+
+	[[ -d "$plugin_src" ]] || return 0
+	plugin_src_real=$(cd -P "$plugin_src" 2>/dev/null && pwd -P) || return 0
+	[[ -f "$plugin_src_real/v2.mjs" ]] || return 0
+
+	parent_dir="${dest_dir%/*}"
+	if [[ -L "$parent_dir" ]]; then
+		rm -f "$parent_dir" || return 1
+	fi
+	if [[ -L "$dest_dir" ]]; then
+		rm -f "$dest_dir" || return 1
+	fi
+	mkdir -p "$dest_dir" || return 1
+
+	escaped_root="${plugin_src_real//\\/\\\\}"
+	escaped_root="${escaped_root//\"/\\\"}"
+
+	if [[ -f "$plugin_src_real/v2-plugin/package.json" ]]; then
+		pkg_json="$(<"$plugin_src_real/v2-plugin/package.json")"$'\n'
+	else
+		pkg_json=$'{\n  "type": "module",\n  "main": "./index.mjs",\n  "exports": "./index.mjs"\n}\n'
+	fi
+	_write_stable_plugin_file_atomic "$dest_dir/package.json" "$pkg_json" || return 1
+
+	index_js=$(printf '%s\n' \
+		"// SPDX-License-Identifier: MIT" \
+		"// Managed by aidevops setup.sh — stable non-symlink wrapper for OpenCode V2." \
+		"// Targets the active bundle realpath so Bun.resolveSync never drops the plugin across bundle swaps." \
+		"export { default } from \"${escaped_root}/v2.mjs\";" \
+		"export * from \"${escaped_root}/v2.mjs\";")$'\n'
+	_write_stable_plugin_file_atomic "$dest_dir/index.mjs" "$index_js" || return 1
+
+	if [[ -f "$plugin_src_real/v2-plugin/tui.mjs" ]]; then
+		tui_js=$(printf '%s\n' \
+			"// SPDX-License-Identifier: MIT" \
+			"// Managed by aidevops setup.sh — stable non-symlink TUI wrapper for OpenCode V2." \
+			"export { default } from \"${escaped_root}/v2-plugin/tui.mjs\";" \
+			"export * from \"${escaped_root}/v2-plugin/tui.mjs\";")$'\n'
+		_write_stable_plugin_file_atomic "$dest_dir/tui.mjs" "$tui_js" || return 1
+	else
+		rm -f "$dest_dir/tui.mjs"
+	fi
+
+	if [[ "$dest_dir" == "$HOME/.aidevops/plugins/opencode-aidevops/v2-plugin" ]]; then
+		_migrate_opencode_v2_config_to_stable_plugin "$dest_dir"
+	fi
+	return 0
+}
+
 # GH#41057: carry private primary-agent root links (<name>.md -> custom/... or
 # draft/...) from the active tree into the staged bundle so activation is atomic
 # for existing agents. New/renamed agents are still added by the post-activation
@@ -1520,6 +1637,8 @@ deploy_aidevops_agents() {
 	print_success "Deployed agents to $target_dir"
 	_time_agent_deploy_step _deploy_stable_buzz_plugin "$source_dir" ||
 		print_warning "Failed to update stable Buzz plugin folder (~/.aidevops/plugins/buzz-aidevops)"
+	_time_agent_deploy_step _deploy_stable_opencode_v2_plugin "$target_dir" ||
+		print_warning "Failed to update stable OpenCode V2 plugin wrapper (~/.aidevops/plugins/opencode-aidevops/v2-plugin)"
 	_time_agent_deploy_step _install_canonical_git_guard_shim "$target_dir" || return 1
 	_time_agent_deploy_step _sync_agent_bin_shims "$target_dir" || return 1
 
