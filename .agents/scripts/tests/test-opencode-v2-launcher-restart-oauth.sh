@@ -348,6 +348,32 @@ else
 	_fail "agent-discovery.py stable V2 wrapper check failed: $(<"${STABLE_HOME}/.config/opencode/opencode.json")"
 fi
 
+# 11. GH#42535: launcher hands off to opencode2 when V2 model lives in state/opencode/model.json
+#     even though V2 opencode.json omits `model`.
+STATE_MODEL_HOME="${SANDBOX}/state-model-home"
+mkdir -p "${STATE_MODEL_HOME}/.local/bin" "${STATE_MODEL_HOME}/.aidevops/runtimes/opencode-v2/auth" \
+	"${STATE_MODEL_HOME}/.aidevops/runtimes/opencode-v2/config/opencode" \
+	"${STATE_MODEL_HOME}/.aidevops/runtimes/opencode-v2/state/opencode"
+cp "${FAKE_HOME}/.local/bin/opencode2" "${STATE_MODEL_HOME}/.local/bin/opencode2"
+chmod +x "${STATE_MODEL_HOME}/.local/bin/opencode2"
+printf '{"providers":{"anthropic":{"accounts":[{"email":"a@example.com","enabled":true}]}}}\n' \
+	>"${STATE_MODEL_HOME}/.aidevops/runtimes/opencode-v2/auth/oauth-pool.json"
+printf '{"plugins":["file://existing"],"default_agent":"Build+"}\n' \
+	>"${STATE_MODEL_HOME}/.aidevops/runtimes/opencode-v2/config/opencode/opencode.json"
+printf '{"recent":[{"providerID":"anthropic","modelID":"claude-opus-5-5"}]}\n' \
+	>"${STATE_MODEL_HOME}/.aidevops/runtimes/opencode-v2/state/opencode/model.json"
+out_state_model=$(env -u AIDEVOPS_OPENCODE_PROFILE \
+	-u ANTHROPIC_API_KEY -u OPENAI_API_KEY -u OPENROUTER_API_KEY \
+	-u GEMINI_API_KEY -u GOOGLE_GENERATIVE_AI_API_KEY -u XAI_API_KEY -u DEEPSEEK_API_KEY \
+	HOME="$STATE_MODEL_HOME" PATH="${STATE_MODEL_HOME}/.local/bin:${FAKE_BIN}:${PATH}" \
+	AIDEVOPS_TABBY_LOGIN_SHELL="/bin/bash" SHELL="/bin/bash" \
+	bash "${SCRIPTS_DIR}/opencode-launcher-helper.sh" --dir "$PROJECT_DIR" --tabby-shell --dry-run -- --auto 2>&1)
+if [[ "$out_state_model" == *"${STATE_MODEL_HOME}/.local/bin/opencode2"* && "$out_state_model" != *"AIDEVOPS_OPENCODE_ISOLATED_DB=1"* && "$out_state_model" != *"falling back to V1"* ]]; then
+	_pass "launcher routes Tabby launch to opencode2 when model is in state/opencode/model.json"
+else
+	_fail "launcher state/opencode/model.json routing mismatch: $out_state_model"
+fi
+
 printf '\nV2 launcher/restart/OAuth tests: %d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]] || exit 1
 exit 0

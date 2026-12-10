@@ -49,9 +49,10 @@ _headless_opencode_profile_helper_path() {
 	return 1
 }
 
-# Check whether isolated OpenCode V2 has usable auth and a configured model
-# using the shared opencode-runtime-profile.py v2-readiness helper (GH#42406,
-# GH#42428). Sets _HEADLESS_V2_NOT_READY_REASON on failure.
+# Check whether isolated OpenCode V2 has usable auth using the shared
+# opencode-runtime-profile.py v2-readiness --headless helper (GH#42406,
+# GH#42428, GH#42535: headless callers pass --model explicitly on the CLI).
+# Sets _HEADLESS_V2_NOT_READY_REASON on failure.
 _headless_v2_readiness_check() {
 	_HEADLESS_V2_NOT_READY_REASON=""
 	local helper=""
@@ -59,7 +60,7 @@ _headless_v2_readiness_check() {
 		return 0
 	fi
 	local readiness_out=""
-	if readiness_out=$(python3 "$helper" v2-readiness 2>&1); then
+	if readiness_out=$(python3 "$helper" v2-readiness --headless 2>&1); then
 		return 0
 	fi
 	readiness_out="${readiness_out//$'\r'/ }"
@@ -72,8 +73,8 @@ _headless_v2_readiness_check() {
 # so the cache and once-per-process fallback notice persist across calls.
 # - Explicit AIDEVOPS_OPENCODE_PROFILE always wins (explicit v2 fails closed at
 #   prelaunch instead of silently falling back to v1).
-# - Implicit default v2 checks v2-readiness; when V2 has no usable auth or
-#   model, falls back cleanly to v1 with one stderr lifecycle notice.
+# - Implicit default v2 checks v2-readiness --headless; when V2 has no usable
+#   auth, falls back cleanly to v1 with one stderr lifecycle notice.
 _headless_resolve_effective_opencode_profile() {
 	if [[ -n "${AIDEVOPS_OPENCODE_PROFILE:-}" ]]; then
 		case "$AIDEVOPS_OPENCODE_PROFILE" in
@@ -84,7 +85,7 @@ _headless_resolve_effective_opencode_profile() {
 		return 0
 	fi
 	local cache_key=""
-	cache_key="${HOME:-}|${XDG_CONFIG_HOME:-}|${XDG_DATA_HOME:-}|${AIDEVOPS_AGENTS_DIR:-}|${AIDEVOPS_OPENCODE_V2_ROOT:-}|${AIDEVOPS_OPENCODE_V2_CONFIG:-}|${AIDEVOPS_OPENCODE_V2_CONFIG_HOME:-}|${AIDEVOPS_OPENCODE_V2_CONFIG_DIR:-}|${AIDEVOPS_OPENCODE_V2_DATA_HOME:-}|${AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE:-}|${ANTHROPIC_API_KEY:+1}|${OPENAI_API_KEY:+1}|${OPENROUTER_API_KEY:+1}|${GEMINI_API_KEY:+1}|${GOOGLE_GENERATIVE_AI_API_KEY:+1}|${XAI_API_KEY:+1}|${DEEPSEEK_API_KEY:+1}"
+	cache_key="${HOME:-}|${XDG_CONFIG_HOME:-}|${XDG_DATA_HOME:-}|${AIDEVOPS_AGENTS_DIR:-}|${AIDEVOPS_OPENCODE_V2_ROOT:-}|${AIDEVOPS_OPENCODE_V2_CONFIG:-}|${AIDEVOPS_OPENCODE_V2_CONFIG_HOME:-}|${AIDEVOPS_OPENCODE_V2_CONFIG_DIR:-}|${AIDEVOPS_OPENCODE_V2_DATA_HOME:-}|${AIDEVOPS_OPENCODE_V2_STATE_HOME:-}|${AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE:-}|${ANTHROPIC_API_KEY:+1}|${OPENAI_API_KEY:+1}|${OPENROUTER_API_KEY:+1}|${GEMINI_API_KEY:+1}|${GOOGLE_GENERATIVE_AI_API_KEY:+1}|${XAI_API_KEY:+1}|${DEEPSEEK_API_KEY:+1}"
 	if [[ -n "$_HEADLESS_EFFECTIVE_OPENCODE_PROFILE" && "$_HEADLESS_EFFECTIVE_OPENCODE_PROFILE_KEY" == "$cache_key" ]]; then
 		return 0
 	fi

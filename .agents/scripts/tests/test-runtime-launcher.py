@@ -135,6 +135,18 @@ class RuntimeLauncherTest(unittest.TestCase):
              patch.object(LAUNCHER.shutil, "which", return_value="/usr/local/bin/opencode2"), \
              patch.dict(os.environ, {"AIDEVOPS_OPENCODE_PROFILE": "v1"}):
             self.assertEqual(LAUNCHER.opencode_agent_args("build-plus", ["--tabby-shell"]), ["--agent", "Build+"])
+        # GH#42535: implicit default V2 falling back to V1 keeps --agent Build+.
+        clean_env = {k: v for k, v in os.environ.items() if k != "AIDEVOPS_OPENCODE_PROFILE"}
+        with patch.object(LAUNCHER, "opencode_major", return_value=1), \
+             patch.object(LAUNCHER.shutil, "which", return_value="/usr/local/bin/opencode2"), \
+             patch.object(LAUNCHER, "opencode_v2_tui_ready", return_value=False), \
+             patch.dict(os.environ, clean_env, clear=True):
+            self.assertEqual(LAUNCHER.opencode_agent_args("build-plus", ["--tabby-shell"]), ["--agent", "Build+"])
+        with patch.object(LAUNCHER, "opencode_major", return_value=1), \
+             patch.object(LAUNCHER.shutil, "which", return_value="/usr/local/bin/opencode2"), \
+             patch.object(LAUNCHER, "opencode_v2_tui_ready", return_value=True), \
+             patch.dict(os.environ, clean_env, clear=True):
+            self.assertEqual(LAUNCHER.opencode_agent_args("build-plus", ["--tabby-shell"]), [])
 
     def test_opencode_version_parsing_and_failure(self):
         def fake(out):

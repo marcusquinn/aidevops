@@ -16,6 +16,7 @@ source "${BASH_SOURCE[0]%/*}/../_opencode_config_paths.sh"
 
 # GH#38922: prefer the runtime-profile helper from this source tree.
 _SETUP_MCP_OPENCODE_PROFILE_HELPER="${BASH_SOURCE[0]%/*}/../../opencode-runtime-profile.py"
+_SETUP_MCP_OPENCODE_V2_SEED_HELPER="${BASH_SOURCE[0]%/*}/../_opencode_v2_seed.py"
 
 _SETUP_GOOGLE_ANALYTICS_MCP_KEY="google-analytics-mcp"
 _SETUP_GOOGLE_ANALYTICS_MCP_LABEL="Google Analytics MCP"
@@ -392,7 +393,10 @@ _setup_browser_tools_playwright() {
 		print_info "Using configured Playwright browser; skipping bundled Chromium download"
 	fi
 	local browser_list
-	browser_list=$(IFS=' '; echo "${install_browsers[*]}")
+	browser_list=$(
+		IFS=' '
+		echo "${install_browsers[*]}"
+	)
 	install_command="node ~/.aidevops/agents/scripts/playwright-runtime.mjs install ${browser_list}"
 
 	local install_playwright
@@ -816,13 +820,16 @@ _setup_opencode_v1_find_config() {
 	return $?
 }
 
-# GH#42406: seed non-secret V1 user preferences (model, default_agent, and
-# per-agent variant/model mapped to V2 `agents`) into isolated V2 opencode.json
-# when absent. Never copies credentials/provider keys or overwrites V2 settings.
+# GH#42406 / GH#42535: seed non-secret V1 user preferences (model,
+# default_agent, and per-agent variant/model mapped to V2 `agents`, falling
+# back to V1 state/opencode/model.json when V1 opencode.json omits `model`)
+# into isolated V2 opencode.json when absent. Never copies credentials/provider
+# keys or overwrites existing V2 settings.
 _setup_opencode_v2_seed_from_v1() {
 	local v2_config="$1"
 	[[ "${AIDEVOPS_OPENCODE_GLOBAL_V2:-0}" != "1" ]] || return 0
 	[[ -f "$v2_config" && ! -L "$v2_config" ]] || return 0
+	[[ -f "$_SETUP_MCP_OPENCODE_V2_SEED_HELPER" ]] || return 0
 	command -v python3 >/dev/null 2>&1 || return 0
 
 	local v1_config=""
@@ -830,80 +837,22 @@ _setup_opencode_v2_seed_from_v1() {
 	if [[ -z "$v1_config" && -f "${HOME}/.config/opencode/opencode.json" ]]; then
 		v1_config="${HOME}/.config/opencode/opencode.json"
 	fi
-	[[ -n "$v1_config" && -f "$v1_config" && ! -L "$v1_config" ]] || return 0
-	[[ ! "$v1_config" -ef "$v2_config" ]] || return 0
+	if [[ -n "$v1_config" && ("$v1_config" -ef "$v2_config" || -L "$v1_config" || ! -f "$v1_config") ]]; then
+		v1_config=""
+	fi
 
-	python3 - "$v1_config" "$v2_config" <<'PY' 2>/dev/null || true
-import json, os, sys, tempfile
+	local v1_state_home=""
+	v1_state_home=$(_setup_opencode_v1_ambient_path "${XDG_STATE_HOME:-}")
+	v1_state_home="${v1_state_home:-${HOME}/.local/state}"
+	local v1_state_model="${v1_state_home}/opencode/model.json"
+	local v2_state_home="${AIDEVOPS_OPENCODE_V2_STATE_HOME:-${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}/state}"
+	local v2_state_model="${v2_state_home}/opencode/model.json"
+	if [[ -z "$v1_config" && (! -f "$v1_state_model" || -L "$v1_state_model") ]]; then
+		return 0
+	fi
 
-v1_path, v2_path = sys.argv[1], sys.argv[2]
-try:
-    with open(v1_path, 'r', encoding='utf-8') as f:
-        v1 = json.load(f)
-    with open(v2_path, 'r', encoding='utf-8') as f:
-        v2 = json.load(f)
-except (OSError, ValueError):
-    sys.exit(0)
-
-if not isinstance(v1, dict) or not isinstance(v2, dict):
-    sys.exit(0)
-
-changed = False
-for key in ('model', 'default_agent'):
-    val = v1.get(key)
-    cur = v2.get(key)
-    if isinstance(val, str) and val.strip() and not (isinstance(cur, str) and cur.strip()):
-        v2[key] = val
-        changed = True
-
-v1_agents = v1.get('agent') if isinstance(v1.get('agent'), dict) else v1.get('agents')
-if isinstance(v1_agents, dict):
-    v2_agents = v2.get('agents')
-    if v2_agents is None:
-        v2_agents = {}
-    if isinstance(v2_agents, dict):
-        agents_changed = False
-        for name, entry in v1_agents.items():
-            if not isinstance(name, str) or not isinstance(entry, dict):
-                continue
-            seeded = {}
-            for field in ('variant', 'model'):
-                val = entry.get(field)
-                if isinstance(val, str) and val.strip():
-                    seeded[field] = val
-            if not seeded:
-                continue
-            target = v2_agents.get(name)
-            if target is None:
-                v2_agents[name] = dict(seeded)
-                agents_changed = True
-            elif isinstance(target, dict):
-                for field, val in seeded.items():
-                    cur = target.get(field)
-                    if not (isinstance(cur, str) and cur.strip()):
-                        target[field] = val
-                        agents_changed = True
-        if agents_changed:
-            v2['agents'] = v2_agents
-            changed = True
-
-if not changed:
-    sys.exit(0)
-
-parent = os.path.dirname(v2_path) or '.'
-fd, tmp_path = tempfile.mkstemp(prefix='.opencode-v2-seed.', dir=parent)
-try:
-    os.fchmod(fd, 0o600)
-    with os.fdopen(fd, 'w', encoding='utf-8') as out:
-        json.dump(v2, out, indent=2)
-        out.write('\n')
-    os.replace(tmp_path, v2_path)
-except OSError:
-    try:
-        os.unlink(tmp_path)
-    except OSError:
-        pass
-PY
+	python3 "$_SETUP_MCP_OPENCODE_V2_SEED_HELPER" \
+		"$v1_config" "$v2_config" "$v1_state_model" "$v2_state_model" 2>/dev/null || true
 	return 0
 }
 
