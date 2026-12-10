@@ -2111,15 +2111,73 @@ _pcc_dispatch_interactive_handover_draft() {
 }
 
 #######################################
+# GH#42461: lease-only attempt-end evidence that pulse-draft-checkpoint-unblock.sh
+# accepted (`attempt_ended_expired` / `attempt_ended_terminal`) and then
+# restored status:available for. The newest trusted ownership event on the
+# issue must be an unedited DISPATCH_LEASE that is terminal, or ready with an
+# expires_at older than the stale grace period, with no later release or
+# claim; and a trusted unedited draft-checkpoint-unblock marker for this PR
+# must follow it. A continuation launched from this evidence posts a newer
+# claim, so it fires at most once per attempt end.
+# Args: $1=comments JSON, $2=PR number, $3=current epoch, $4=trusted logins JSON
+# Output: lease comment id
+# Returns: 0 when current evidence, 1 otherwise
+#######################################
+_pcc_attempt_end_unblock_evidence() {
+	local comments="$1" pr="$2" now_epoch="$3" trusted_logins="${4:-[]}"
+	local age="${PULSE_DRAFT_REVIEW_STALE_SECONDS:-1800}"
+	[[ "$now_epoch" =~ ^[1-9][0-9]*$ && "$pr" =~ ^[1-9][0-9]*$ ]] || return 1
+	[[ "$age" =~ ^[1-9][0-9]*$ ]] || age=1800
+	jq -er --argjson now "$now_epoch" --argjson age "$age" --argjson trusted_logins "$trusted_logins" \
+		--arg marker "kind=draft-checkpoint-unblock pr=${pr} " "${_PCC_JQ_RELEASE_DEFS}"'
+		[flatten[] | select(trusted_event)]
+		| sort_by(.id) as $c
+		| ([$c[] | select(ownership($c))] | last) as $lease
+		| select($lease != null and ($lease | unedited))
+		| ([$lease | body_lines | select(coordination_line)] | last) as $line
+		| select($line | startswith("DISPATCH_LEASE "))
+		| select(($line | is_terminal_lease) or
+			(($line | field("expires_at") | tonumber? // 0) as $e | $e > 0 and $e <= ($now - $age)))
+		| select(any($c[]; .id > $lease.id and unedited and ((.body // "") | contains($marker))))
+		| $lease.id | tostring
+	' <<<"$comments"
+	return $?
+}
+
+#######################################
+# Continue a worker draft whose attempt ended without CLAIM_RELEASED and was
+# unblocked by pulse-draft-checkpoint-unblock.sh (GH#42461). Without this route
+# the unblock restored status:available that continuation never admitted.
+# Args: same as _pcc_dispatch_expired_recovery_draft
+# Returns: 0 dispatched/deduplicated, 1 dispatch failed, 3 not applicable
+#######################################
+_pcc_dispatch_attempt_end_unblocked_draft() {
+	local repo="$1" path="$2" issue="$3" pr="$4" login="$5" runner="$6"
+	local comments="$8" trusted_logins="${10:-[]}" lease_id=""
+	lease_id=$(_pcc_attempt_end_unblock_evidence "$comments" "$pr" "$(date +%s)" "$trusted_logins") || return 3
+	[[ "$lease_id" =~ ^[1-9][0-9]*$ ]] || return 3
+	printf 'STALE_PR_CONTINUATION: issue #%s in %s — PR #%s preserved for exact-head continuation assignee=%s release=none reason=attempt_ended lease_comment=%s\n' \
+		"$issue" "$repo" "$pr" "$runner" "$lease_id"
+	PCC_ALLOW_RELEASED=true
+	_pcc_dispatch "$repo" "$path" "$pr" "$issue" "$runner" "$login" || return 1
+	return 0
+}
+
+#######################################
 # Admission routes for a draft with no current stall release: an expired
-# orphan-recovery claim (GH#34008), then a pulse interactive handover
-# (GH#39908). Same arguments as _pcc_dispatch_interactive_handover_draft.
+# orphan-recovery claim (GH#34008), a lease-only attempt end the unblock pass
+# restored (GH#42461), then a pulse interactive handover (GH#39908). Same
+# arguments as _pcc_dispatch_interactive_handover_draft.
 # Returns: 0 dispatched/deduplicated, 1 not applicable or failed
 #######################################
 _pcc_dispatch_without_stall_release() {
 	local repo="$1" path="$2" issue="$3" pr="$4" login="$5" runner="$6"
 	local pr_json="$7" comments="$8" head_date="$9" trusted_logins="${10:-[]}" route_rc=0
 	_pcc_dispatch_expired_recovery_draft "$repo" "$path" "$issue" "$pr" "$login" \
+		"$runner" "$pr_json" "$comments" "$head_date" "$trusted_logins" || route_rc=$?
+	[[ "$route_rc" -eq 3 ]] || return "$route_rc"
+	route_rc=0
+	_pcc_dispatch_attempt_end_unblocked_draft "$repo" "$path" "$issue" "$pr" "$login" \
 		"$runner" "$pr_json" "$comments" "$head_date" "$trusted_logins" || route_rc=$?
 	[[ "$route_rc" -eq 3 ]] || return "$route_rc"
 	route_rc=0

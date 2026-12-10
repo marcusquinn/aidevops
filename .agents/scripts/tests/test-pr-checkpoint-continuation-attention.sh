@@ -597,6 +597,41 @@ if [[ "$output" == *"has no current stall release"* && -z "$DISPATCH_ARGS" ]]; t
 else
 	print_result "ordinary worker draft still requires a stall release" 1 "output=${output:-missing}"
 fi
+
+# GH#42461: a lease-only attempt end that the unblock pass restored must reach
+# continuation instead of looping on "no current stall release".
+unblock_marker_comment="$(jq -nc '[{id:50,created_at:"2026-09-30T02:00:00Z",author_association:"MEMBER",user:{login:"pulse"},body:"<!-- aidevops:ops kind=draft-checkpoint-unblock pr=42 release=41 -->"}]')"
+unblocked_comments="$(expired_claim_comments "$unblock_marker_comment")"
+if output=$(_pcc_attempt_end_unblock_evidence "$unblocked_comments" 42 1791427000) && [[ "$output" == 41 ]]; then
+	print_result "expired lease plus unblock marker is attempt-end evidence" 0
+else
+	print_result "expired lease plus unblock marker is attempt-end evidence" 1 "output=${output:-missing}"
+fi
+if ! _pcc_attempt_end_unblock_evidence "$(expired_claim_comments)" 42 1791427000 >/dev/null 2>&1; then
+	print_result "attempt-end evidence requires the unblock marker" 0
+else
+	print_result "attempt-end evidence requires the unblock marker" 1
+fi
+if ! _pcc_attempt_end_unblock_evidence "$unblocked_comments" 42 1789999999 >/dev/null 2>&1; then
+	print_result "unexpired lease is not attempt-end evidence" 0
+else
+	print_result "unexpired lease is not attempt-end evidence" 1
+fi
+STUB_ISSUE_JSON="$RELEASED_ISSUE_JSON"
+STUB_COMMENTS_JSON="$unblocked_comments"
+STUB_PR_JSON="$(valid_pr_json 'Resolves #123' '' '' | with_head_commit)"
+export STUB_ISSUE_JSON STUB_COMMENTS_JSON STUB_PR_JSON
+DISPATCH_ARGS=""
+PCC_ALLOW_RELEASED=false
+_pcc_dispatch_stalled owner/repo "${TEST_ROOT}/repo" 123 42 current-runner >"$output_file" || true
+output="$(<"$output_file")"
+if [[ "$output" == *"reason=attempt_ended lease_comment=41"* && "$output" != *"has no current stall release"* &&
+	"$DISPATCH_ARGS" == *"continue-pr worker/issue-123"* ]]; then
+	print_result "unblocked lease-only draft reaches exact-head continuation" 0
+else
+	print_result "unblocked lease-only draft reaches exact-head continuation" 1 \
+		"output=${output:-missing} args=${DISPATCH_ARGS:-missing}"
+fi
 PCC_ALLOW_RELEASED=false
 PCC_LINK_KIND="closing"
 
