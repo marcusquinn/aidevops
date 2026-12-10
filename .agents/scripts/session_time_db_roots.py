@@ -10,6 +10,7 @@ from session_time_common import path_matches
 from session_time_db import (
     OBS_PLAN_QUERY,
     OBS_QUERY,
+    V2_SCHEMA,
     append_observability,
     consume_session_record,
     detect_schemas,
@@ -48,6 +49,13 @@ def roots_session_query(schema, roots, since):
     return session_query(schema, ("m.time_created >= ?", f"({predicate})")), (since, *root_params)
 
 
+def _tag_root_rows(rows, schema):
+    if schema is V2_SCHEMA:
+        for row in rows:
+            row["harness"] = "opencode-v2"
+    return rows
+
+
 def consume_roots(source, roots, since, skipped):
     """Return one generation's finalized sessions by root."""
     connection, schema = source
@@ -57,7 +65,7 @@ def consume_roots(source, roots, since, skipped):
         for root in roots:
             if path_matches(record[2], root):
                 skipped[root] += consume_session_record(sessions[root], record, root)
-    return {root: finalized_sessions(sessions[root]) for root in roots}
+    return {root: _tag_root_rows(finalized_sessions(sessions[root]), schema) for root in roots}
 
 
 def query_session_db_roots(db_path, roots, since):

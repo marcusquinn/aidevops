@@ -266,7 +266,11 @@ def read_generation(connection, schema, root, since):
     sessions, skipped = {}, 0
     for record in connection.execute(session_query(schema, ("m.time_created >= ?",)), (since,)):
         skipped += consume_session_record(sessions, record, root)
-    return finalized_sessions(sessions), skipped
+    rows = finalized_sessions(sessions)
+    if schema is V2_SCHEMA:
+        for row in rows:
+            row["harness"] = "opencode-v2"
+    return rows, skipped
 
 
 def query_session_db(db_path, root, since):

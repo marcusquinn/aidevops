@@ -45,12 +45,23 @@ def keep_generations(entry, schemas):
     entry["generations"] = {name: item for name, item in entry.get("generations", {}).items() if name in names}
 
 
-def public_rows(sessions):
-    return [{k: v for k, v in row.items() if k not in INTERNAL_KEYS} for row in sessions.values()]
+def public_rows(sessions, harness=None):
+    rows = []
+    for row in sessions.values():
+        item = {k: v for k, v in row.items() if k not in INTERNAL_KEYS}
+        if harness and "harness" not in item:
+            item["harness"] = harness
+        rows.append(item)
+    return rows
 
 
 def entry_rows(entry):
-    return merge_generations(public_rows(item["sessions"]) for item in stored_generations(entry))
+    found = {V1_SCHEMA.name: entry, **entry.get("generations", {})}
+    return merge_generations(
+        public_rows(found[schema.name]["sessions"], "opencode-v2" if schema.name == "opencode-v2" else None)
+        for schema in SCHEMAS
+        if schema.name in found
+    )
 
 
 def entry_skipped(entry):

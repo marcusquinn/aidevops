@@ -42,7 +42,12 @@ from session_time_db import (
     session_query,
 )
 from session_time_incremental_obs import collect_observability_incremental
-from session_time_state import Scan, file_meta, load_state, save_state
+from session_time_state import Scan, file_meta, live_db_meta, load_state, save_state
+
+try:
+    from profile_harness_metrics import collect_external_sessions as _collect_external_sessions
+except ImportError:
+    _collect_external_sessions = None
 
 SETTLE_MS = 2 * 3600 * 1000
 SESSION_CHUNK_ROWS = 50000
@@ -115,13 +120,15 @@ def advance_session_chunk(source, entry, high, scan):
 
 def with_pending(source, entry, pending, since):
     """Public rows: settled state plus unsettled rows folded into copies."""
+    _, schema = source
+    harness = "opencode-v2" if schema.name == "opencode-v2" else None
     touched = {record[0] for record in pending}
     working = {sid: copy.deepcopy(row) for sid, row in entry["sessions"].items() if sid in touched}
     high = max((record[-1] for record in pending), default=entry["rowid"])
     fold_ordered_records(source, working, pending, (since, high))
     merged = dict(entry["sessions"])
     merged.update(working)
-    return public_rows(merged)
+    return public_rows(merged, harness)
 
 
 def _advance_or_extend(source, entry, bounds, pending, scan):
@@ -137,6 +144,7 @@ def _advance_or_extend(source, entry, bounds, pending, scan):
 def scan_rows(source, entry, scan, record_anchor=False, source_label=""):
     """Advance one source to its current top rowid within the time budget."""
     connection, schema = source
+    harness = "opencode-v2" if schema.name == "opencode-v2" else None
     top_query = f"SELECT max(rowid) FROM {schema.message_table}"  # nosec B608
     top = connection.execute(top_query).fetchone()[0] or 0
     if top < entry["rowid"]:
@@ -147,14 +155,14 @@ def scan_rows(source, entry, scan, record_anchor=False, source_label=""):
             maybe_record_anchor(source, entry, record_anchor)
             if source_label:
                 scan.incomplete_sources.append(f"{source_label} ({entry['rowid']}/{top})")
-            return public_rows(entry["sessions"]), True, False, False
+            return public_rows(entry["sessions"], harness), True, False, False
         high = min(top, cursor + SESSION_CHUNK_ROWS)
         pending = _advance_or_extend(source, entry, (cursor, high), pending, scan)
         cursor = high
     maybe_record_anchor(source, entry, record_anchor)
     if pending:
         return with_pending(source, entry, pending, scan.since), True, True, False
-    return public_rows(entry["sessions"]), True, True, True
+    return public_rows(entry["sessions"], harness), True, True, True
 
 
 def scan_session_source(db_path, entry, scan, archive_meta=None):
@@ -197,17 +205,45 @@ def _append_unique_rows(sessions, seen, rows):
             seen.add(sid)
 
 
+def _cached_settled_live_rows(path, entry, scan):
+    try:
+        sig, inode, latest_mtime_ms = live_db_meta(path)
+    except OSError:
+        return None, None
+    if (
+        entry.get("complete")
+        and entry.get("live_sig") == sig
+        and entry.get("inode") == inode
+        and latest_mtime_ms < scan.now - SETTLE_MS
+    ):
+        return entry_rows(entry), (sig, inode, latest_mtime_ms)
+    return None, (sig, inode, latest_mtime_ms)
+
+
+def _update_source_completion(entry, archive_meta, live_meta, scan, flags):
+    if archive_meta is not None and all(flags):
+        entry["complete"], entry["identity"], entry["inode"] = True, archive_meta[0], archive_meta[1]
+    elif live_meta is not None:
+        if all(flags) and live_meta[2] < scan.now - SETTLE_MS:
+            entry["complete"], entry["live_sig"], entry["inode"] = True, live_meta[0], live_meta[1]
+        else:
+            entry["complete"] = False
+            entry.pop("live_sig", None)
+
+
 def source_rows(path, entry, archive, scan):
     archive_meta = file_meta(path) if archive else None
     cached = cached_archive_rows(entry, archive_meta)
     if cached is not None:
         return cached, True, True
+    live_cached, live_meta = (None, None) if archive else _cached_settled_live_rows(path, entry, scan)
+    if live_cached is not None:
+        return live_cached, True, True
     if scan.expired():
         scan.incomplete_sources.append(f"{path.name} (deferred)")
         return entry_rows(entry), True, False
     rows, ok, done, persisted = scan_session_source(path, entry, scan, archive_meta)
-    if archive_meta is not None and all((ok, done, persisted)):
-        entry["complete"], entry["identity"], entry["inode"] = True, archive_meta[0], archive_meta[1]
+    _update_source_completion(entry, archive_meta, live_meta, scan, (ok, done, persisted))
     return rows, ok, done
 
 
@@ -232,6 +268,31 @@ def checkpoint_interval_seconds():
         return max(0.0, float(raw))
     except ValueError:
         return DEFAULT_CHECKPOINT_INTERVAL_S
+
+
+def _external_cache_db(state_file):
+    from pathlib import Path
+
+    env_cache = os.environ.get("PROFILE_HARNESS_ROLLUP_DB_FILE", "").strip()
+    if env_cache:
+        return Path(env_cache).expanduser()
+    return Path(state_file).parent / "profile-harness-rollup.db" if state_file else None
+
+
+def _merge_external_incremental(home, db_path, state_file, rows, since):
+    if db_path or _collect_external_sessions is None:
+        return False
+    if os.environ.get("PROFILE_HARNESS_USAGE_DISABLED") == "1":
+        return False
+    seen = {row["session_id"] for row in rows}
+    found = False
+    for item in _collect_external_sessions(home, cache_db=_external_cache_db(state_file)):
+        if int(item.get("last") or 0) >= since:
+            found = True
+            if item["session_id"] not in seen:
+                rows.append(item)
+                seen.add(item["session_id"])
+    return found
 
 
 def collect_incremental(home, db_path, state_file, since, now):
@@ -259,9 +320,10 @@ def collect_incremental(home, db_path, state_file, since, now):
     rows, session_ok, sessions_done, skipped = collect_sessions_incremental(home, db_path, state, scan)
     obs_rows, obs_ok, obs_done, obs_skipped = collect_observability_incremental(home, state, scan)
     save_now()
+    ext_ok = _merge_external_incremental(home, db_path, state_file, rows, since)
     return {
         "sessions": {"": rows},
-        "session_ok": {"": session_ok},
+        "session_ok": {"": session_ok or ext_ok},
         "skipped": {"": skipped},
         "obs_rows": {"": obs_rows},
         "obs_ok": obs_ok,

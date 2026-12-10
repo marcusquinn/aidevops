@@ -29,7 +29,14 @@ def empty_totals():
         "counts": {"interactive": 0, "worker": 0},
         "first": [],
         "last": [],
+        "harnesses": set(),
     }
+
+
+def _session_type(row):
+    if "is_worker" in row:
+        return "worker" if row["is_worker"] else "interactive"
+    return classify(row.get("title", ""), row.get("directory", ""))
 
 
 def accumulate_row(totals, row, obs_rows, since, now):
@@ -37,14 +44,15 @@ def accumulate_row(totals, row, obs_rows, since, now):
     human = union(row.get("human", []), since, now)
     machine_source = row.get("machine", []) + obs_rows.get(session_id, {}).get("intervals", [])
     machine = union(machine_source, since, now)
-    if not human and not machine and row.get("last", 0) < since:
+    if not human and not machine and (row.get("last", 0) < since or row.get("first", 0) >= now):
         return
-    session_type = classify(row.get("title", ""), row.get("directory", ""))
+    session_type = _session_type(row)
     totals["counts"][session_type] += 1
     totals["human"][session_type].extend(human)
     totals["machine"][session_type] += sum(right - left for left, right in machine)
     totals["first"].append(max(since, row.get("first", since)))
     totals["last"].append(min(now, row.get("last", now)))
+    totals["harnesses"].add(str(row.get("harness") or "opencode"))
 
 
 def observed_days(totals):
@@ -75,6 +83,7 @@ def totals_payload(totals, obs_rows, since, now, sources_ok):
         "total_machine_hours": hours(interactive_machine + worker_machine),
         "total_sessions": totals["counts"]["interactive"] + totals["counts"]["worker"],
         "observed_days": observed_days(totals),
+        "harnesses": sorted(totals["harnesses"]),
         "status": "ok" if sources_ok else "unavailable",
         "provenance": "session-message-intervals+observability-request-intervals" if obs_rows else "session-message-intervals",
         "human_attention_semantics": "unioned wall-clock intervals",
