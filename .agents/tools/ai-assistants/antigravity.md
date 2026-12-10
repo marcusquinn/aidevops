@@ -92,8 +92,9 @@ profile agy <resolved-agy-path> flags=(unconfined) {
 # Load the profile
 sudo apparmor_parser -r /etc/apparmor.d/agy
 
-# Verify after starting a fresh agy session (latest log should have no match and TUI shows auto)
-rg "Terminal sandbox unavailable" ~/.gemini/antigravity-cli/log/
+# Verify after starting a fresh agy session (newest log should have no match and TUI shows auto)
+latest_log=$(find ~/.gemini/antigravity-cli/log -maxdepth 1 -type f -printf '%T@ %p\n' | sort -rn | head -n 1 | cut -d' ' -f2-)
+rg "Terminal sandbox unavailable" "$latest_log"
 python3 ~/.aidevops/agents/scripts/antigravity-setup.py status
 
 # Undo / remove the profile

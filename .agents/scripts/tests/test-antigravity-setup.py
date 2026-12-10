@@ -470,12 +470,18 @@ class AntigravitySetupTests(unittest.TestCase):
                     )
                 )
 
-            # Commented-out or explicit deny userns rules must not suppress the advisory.
-            for bad_rule in ("# userns,", "deny userns,"):
-                (profiles_dir / "agy").write_text(
-                    f"abi <abi/4.0>,\nprofile agy {agy_path.resolve()} flags=(unconfined) {{\n  {bad_rule}\n}}\n",
-                    encoding="utf-8",
-                )
+            # Commented-out, denied, wrong-block, or prefix-only attachments must not suppress the advisory.
+            invalid_profiles = (
+                f"abi <abi/4.0>,\nprofile agy {agy_path.resolve()} flags=(unconfined) {{\n  # userns,\n}}\n",
+                f"abi <abi/4.0>,\nprofile agy {agy_path.resolve()} flags=(unconfined) {{\n  deny userns,\n}}\n",
+                f"abi <abi/4.0>,\nprofile agy {agy_path.resolve()}-old flags=(unconfined) {{\n  userns,\n}}\n",
+                (
+                    f"abi <abi/4.0>,\nprofile agy {agy_path.resolve()} flags=(unconfined) {{\n  deny userns,\n}}\n"
+                    "profile other /usr/bin/other flags=(unconfined) {\n  userns,\n}\n"
+                ),
+            )
+            for invalid_profile in invalid_profiles:
+                (profiles_dir / "agy").write_text(invalid_profile, encoding="utf-8")
                 self.assertIsNotNone(
                     setup.linux_apparmor_userns_advisory(
                         platform="linux",
@@ -485,18 +491,20 @@ class AntigravitySetupTests(unittest.TestCase):
                     )
                 )
 
-            # Unreadable canonical /etc/apparmor.d/agy assumes profile present (no false alarm).
+            # Unreadable canonical /etc/apparmor.d/agy returns a qualified advisory instead of claiming verified.
             with patch.object(apparmor, "_read_bounded_profile", side_effect=PermissionError("root-only")):
-                self.assertIsNone(
-                    setup.linux_apparmor_userns_advisory(
-                        platform="linux",
-                        sysctl_path=sysctl,
-                        profiles_dir=profiles_dir,
-                        agy_bin=str(agy_path),
-                    )
+                unreadable_advisory = setup.linux_apparmor_userns_advisory(
+                    platform="linux",
+                    sysctl_path=sysctl,
+                    profiles_dir=profiles_dir,
+                    agy_bin=str(agy_path),
                 )
+            self.assertIsNotNone(unreadable_advisory)
+            if unreadable_advisory is None:
+                self.fail("expected qualified advisory for unreadable canonical profile")
+            self.assertIn("not readable without root", unreadable_advisory)
 
-            # Active profile matching resolved path suppresses the advisory.
+            # Active profile matching resolved path suppresses the advisory unless disabled via disable/.
             (profiles_dir / "agy").write_text(
                 f"abi <abi/4.0>,\nprofile agy {agy_path.resolve()} flags=(unconfined) {{\n  userns,\n}}\n",
                 encoding="utf-8",
@@ -509,9 +517,38 @@ class AntigravitySetupTests(unittest.TestCase):
                     agy_bin=str(agy_path),
                 )
             )
+            disable_dir = profiles_dir / "disable"
+            disable_dir.mkdir()
+            (disable_dir / "agy").symlink_to(profiles_dir / "agy")
+            self.assertIsNotNone(
+                setup.linux_apparmor_userns_advisory(
+                    platform="linux",
+                    sysctl_path=sysctl,
+                    profiles_dir=profiles_dir,
+                    agy_bin=str(agy_path),
+                )
+            )
+            (disable_dir / "agy").unlink()
+
+            # Backup filenames (e.g. .bak, ~) must not suppress the advisory.
+            (profiles_dir / "agy").unlink()
+            for backup_name in ("agy.bak", "agy~", "agy.dpkg-old"):
+                backup_file = profiles_dir / backup_name
+                backup_file.write_text(
+                    f"abi <abi/4.0>,\nprofile agy {agy_path.resolve()} flags=(unconfined) {{\n  userns,\n}}\n",
+                    encoding="utf-8",
+                )
+                self.assertIsNotNone(
+                    setup.linux_apparmor_userns_advisory(
+                        platform="linux",
+                        sysctl_path=sysctl,
+                        profiles_dir=profiles_dir,
+                        agy_bin=str(agy_path),
+                    )
+                )
+                backup_file.unlink()
 
             # Custom filename using @{HOME} or parent-dir wildcard also suppresses the advisory.
-            (profiles_dir / "agy").unlink()
             wildcard_glob = str(agy_path.resolve().parents[3] / "*" / ".local/bin/agy")
             for pattern in ("@{HOME}/.local/bin/agy", wildcard_glob):
                 (profiles_dir / "local.agy").write_text(
