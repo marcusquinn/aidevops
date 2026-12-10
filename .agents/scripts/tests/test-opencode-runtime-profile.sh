@@ -133,4 +133,32 @@ jq -e 'has("plugin") and (has("plugins") | not)' "$config" >/dev/null
 AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_runtime_plugins
 jq -e 'has("plugins")' "$HOME/.aidevops/runtimes/opencode-v2/config/opencode/opencode.json" >/dev/null
 
+# GH#42406: isolated V2 setup seeds non-secret V1 preferences (model, default_agent,
+# agent.<name>.variant -> agents.<name>.variant) without copying provider credentials
+# or overwriting existing V2 settings.
+v2_config="$HOME/.aidevops/runtimes/opencode-v2/config/opencode/opencode.json"
+jq -n '{
+  model: "anthropic/claude-opus-5-5",
+  default_agent: "Build+",
+  agent: {"Build+": {variant: "high", model: "anthropic/claude-opus-5-5"}},
+  provider: {anthropic: {options: {apiKey: "secret-must-not-copy"}}}
+}' >"$config"
+printf '{"plugins":["file://existing"]}\n' >"$v2_config"
+AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_runtime_plugins
+jq -e '.model == "anthropic/claude-opus-5-5" and .default_agent == "Build+" and .agents["Build+"].variant == "high" and (has("provider") | not)' "$v2_config" >/dev/null
+# Existing V2 user override must never be clobbered on rerun.
+jq '.model = "openai/gpt-5.4" | .agents["Build+"].variant = "medium"' "$v2_config" >"${v2_config}.tmp" && mv "${v2_config}.tmp" "$v2_config"
+AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_runtime_plugins
+jq -e '.model == "openai/gpt-5.4" and .agents["Build+"].variant == "medium"' "$v2_config" >/dev/null
+
+# GH#42406: v2-readiness requires both auth and model.
+if env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY -u OPENROUTER_API_KEY -u GEMINI_API_KEY -u GOOGLE_GENERATIVE_AI_API_KEY -u XAI_API_KEY -u DEEPSEEK_API_KEY \
+	python3 "$HELPER" v2-readiness >/dev/null 2>&1; then
+	printf 'FAIL: v2-readiness should fail without V2 auth\n' >&2
+	exit 1
+fi
+mkdir -p "$HOME/.aidevops/runtimes/opencode-v2/auth"
+printf '{"providers":{"anthropic":{"accounts":[{"email":"a@example.com","enabled":true}]}}}\n' >"$HOME/.aidevops/runtimes/opencode-v2/auth/oauth-pool.json"
+assert_eq "v2-readiness with pool + model" "ready" "$(env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY python3 "$HELPER" v2-readiness)"
+
 printf 'OpenCode runtime profile tests passed\n'
