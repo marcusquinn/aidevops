@@ -126,9 +126,29 @@ def _api_suffix(supports_key: bool | None, service_online: bool = False) -> str:
         return " (migratable via migrate-credentials)"
     if supports_key is False:
         return " (V2 integration does not advertise key method)"
-    if service_online:
-        return " (not listed in V2 /api/integration)"
-    return " (start opencode2 to verify V2 integration)"
+    return " (not listed in V2 /api/integration)" if service_online else " (start opencode2 to verify V2 integration)"
+
+
+def dry_run_note(supports_key: bool | None, service_online: bool) -> str:
+    """Return short dry-run status tag for one V1 API-key provider."""
+    if supports_key is True:
+        return "ready"
+    if supports_key is False:
+        return "unsupported-key-method"
+    return "unlisted-in-v2" if service_online else "service-offline"
+
+
+def print_missing_custom_providers(report: dict[str, Any]) -> None:
+    """Print V1 custom provider configs absent from V2 providers."""
+    custom = report.get("missing_custom_providers") or []
+    if not custom:
+        return
+    print(
+        f"Custom V1 provider configs absent from V2 providers ({len(custom)} — "
+        "V2 uses `providers` with `package`/`settings.baseURL`):"
+    )
+    for pid in custom:
+        print(f"  - {pid} [custom-config]")
 
 
 def _print_text_audit(report: dict[str, Any]) -> None:

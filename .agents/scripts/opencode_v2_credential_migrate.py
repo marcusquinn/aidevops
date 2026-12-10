@@ -25,9 +25,11 @@ from opencode_v2_credential_io import (  # noqa: E402
 from opencode_v2_jsonc import resolve_v1_opencode_config  # noqa: E402
 from opencode_v2_credential_parity import (  # noqa: E402
     compute_parity,
+    dry_run_note,
     oauth_enrol_hint,
     partition_requested,
     print_audit,
+    print_missing_custom_providers,
 )
 
 
@@ -103,36 +105,16 @@ def _print_missing_oauth_hints(report: dict[str, Any]) -> None:
         print(f"  - {item['id']}: {item['hint']}")
 
 
-def _print_missing_custom_providers(report: dict[str, Any]) -> None:
-    custom = report.get("missing_custom_providers") or []
-    if not custom:
-        return
-    print(
-        f"Custom V1 provider configs absent from V2 providers ({len(custom)} — "
-        "V2 uses `providers` with `package`/`settings.baseURL`):"
-    )
-    for pid in custom:
-        print(f"  - {pid} [custom-config]")
-
-
-def _dry_run_note(supports_key: bool | None, service_online: bool) -> str:
-    if supports_key is True:
-        return "ready"
-    if supports_key is False:
-        return "unsupported-key-method"
-    return "unlisted-in-v2" if service_online else "service-offline"
-
-
 def _print_dry_run(
     api_targets: list[str], missing_by_id: dict[str, dict[str, Any]], report: dict[str, Any]
 ) -> int:
     print(f"Dry run: {len(api_targets)} V1 API-key provider(s) would be migrated to V2:")
     service_online = bool(report.get("service_online"))
     for pid in api_targets:
-        note = _dry_run_note(missing_by_id[pid]["supports_key"], service_online)
+        note = dry_run_note(missing_by_id[pid]["supports_key"], service_online)
         print(f"  + {pid} [api] ({note})")
     _print_missing_oauth_hints(report)
-    _print_missing_custom_providers(report)
+    print_missing_custom_providers(report)
     return 0
 
 
@@ -206,7 +188,7 @@ def _cmd_migrate(args: argparse.Namespace, paths: CredentialPaths) -> int:
     if not oauth_req:
         print("0 V1 API-key providers need migration into V2.")
         _print_missing_oauth_hints(report)
-        _print_missing_custom_providers(report)
+        print_missing_custom_providers(report)
     return 0
 
 

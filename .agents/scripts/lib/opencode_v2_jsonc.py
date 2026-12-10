@@ -6,89 +6,17 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 from typing import Any
 
-
-def _strip_jsonc_comments(text: str) -> str:
-    """Strip // and /* */ comments while preserving string literals and newlines."""
-    out: list[str] = []
-    i = 0
-    n = len(text)
-    in_string = False
-    while i < n:
-        ch = text[i]
-        if in_string:
-            out.append(ch)
-            if ch == "\\" and i + 1 < n:
-                out.append(text[i + 1])
-                i += 2
-                continue
-            if ch == '"':
-                in_string = False
-            i += 1
-            continue
-        if ch == '"':
-            in_string = True
-            out.append(ch)
-            i += 1
-            continue
-        nxt = text[i + 1] if i + 1 < n else ""
-        if ch == "/" and nxt == "/":
-            i += 2
-            while i < n and text[i] != "\n":
-                i += 1
-            continue
-        if ch == "/" and nxt == "*":
-            i += 2
-            while i + 1 < n and not (text[i] == "*" and text[i + 1] == "/"):
-                if text[i] == "\n":
-                    out.append("\n")
-                i += 1
-            i = min(i + 2, n)
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
-
-
-def _strip_trailing_commas(text: str) -> str:
-    """Remove trailing commas before } or ] outside JSON string literals."""
-    out: list[str] = []
-    i = 0
-    n = len(text)
-    in_string = False
-    while i < n:
-        ch = text[i]
-        if in_string:
-            out.append(ch)
-            if ch == "\\" and i + 1 < n:
-                out.append(text[i + 1])
-                i += 2
-                continue
-            if ch == '"':
-                in_string = False
-            i += 1
-            continue
-        if ch == '"':
-            in_string = True
-            out.append(ch)
-            i += 1
-            continue
-        if ch == ",":
-            j = i + 1
-            while j < n and text[j] in " \t\r\n":
-                j += 1
-            if j < n and text[j] in "}]":
-                i += 1
-                continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
+_JSONC_COMMENT_RE = re.compile(r'(?P<str>"(?:\\.|[^"\\])*")|//[^\r\n]*|/\*[\s\S]*?\*/')
+_JSONC_TRAILING_COMMA_RE = re.compile(r'(?P<str>"(?:\\.|[^"\\])*")|,(?=\s*[}\]])')
 
 
 def strip_jsonc(text: str) -> str:
     """Convert JSONC text (comments and trailing commas) into strict JSON."""
-    return _strip_trailing_commas(_strip_jsonc_comments(text))
+    no_comments = _JSONC_COMMENT_RE.sub(lambda m: m.group("str") or "", text)
+    return _JSONC_TRAILING_COMMA_RE.sub(lambda m: m.group("str") or "", no_comments)
 
 
 def resolve_v1_opencode_config(explicit: str = "", config_dir: Path | None = None) -> Path:
@@ -111,8 +39,7 @@ def read_regular_jsonc(path: Path) -> dict[str, Any] | None:
     if path.is_symlink() or not path.is_file():
         return None
     try:
-        raw = path.read_text(encoding="utf-8")
-        data = json.loads(strip_jsonc(raw))
+        data = json.loads(strip_jsonc(path.read_text(encoding="utf-8")))
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
