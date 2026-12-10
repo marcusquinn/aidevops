@@ -36,6 +36,7 @@ from .preservation import (
 from .recovery import prepare_retirement, recovery_evidence
 from .retirement_containers import finish_retired
 from .retirement_locks import event_id as _event_id, lock_exclusive_named
+from .retirement_queue import retirement_turn
 from .storage import LifecycleRegistry, StoreConflict
 
 
@@ -316,7 +317,7 @@ def retire_worktree(
     store: LifecycleRegistry, path: Path, generation: str, archive: ArchiveTarget,
 ) -> dict[str, object]:
     """Retire controlled generations, or explicitly recover fully admitted owners."""
-    repo, base, root = archive.repository, archive.base_branch, archive.root
+    root = archive.root
     if not path.is_absolute() or path.parent.resolve(strict=True) != path.parent:
         raise ValueError("canonical-source-parent-required")
     if not root.is_absolute() or root.resolve(strict=True) != root:
@@ -335,11 +336,29 @@ def retire_worktree(
             prepared = prepare_retirement(store, path, generation, archive.recover)
             if prepared["status"] != "registered-runs-ended":
                 return prepared
-            with DirectoryHandle(path):
-                plan = _new_plan(store, path, generation, archive)
-        if (plan.get("type") != "retirement-planned"
-                or plan.get("generation_id") != generation
-                or (plan["source"], plan["repo"], plan["base"], plan["output_root"])
-                != (str(path), repo, base, str(root))):
-            raise StoreConflict("retirement-parameters-changed")
-        return _finish(store, path, generation, plan, root)
+        # A cleanup-pass review queues the expensive steps (GH#42463);
+        # `prepare_retirement` above is idempotent on the retry.
+        return retirement_turn(
+            generation, lambda: _plan_and_finish(store, path, generation, archive, plan))
+
+
+def _plan_and_finish(
+    store: LifecycleRegistry, path: Path, generation: str, archive: ArchiveTarget,
+    plan: dict | None,
+) -> dict[str, object]:
+    """Journal a plan when none exists, check it, then preserve, relocate and remove."""
+    plan = plan or _journal_plan(store, path, generation, archive)
+    expected = ("retirement-planned", generation, str(path), archive.repository,
+                archive.base_branch, str(archive.root))
+    fields = ("type", "generation_id", "source", "repo", "base", "output_root")
+    if tuple(map(plan.get, fields)) != expected:
+        raise StoreConflict("retirement-parameters-changed")
+    return _finish(store, path, generation, plan, archive.root)
+
+
+def _journal_plan(
+    store: LifecycleRegistry, path: Path, generation: str, archive: ArchiveTarget,
+) -> dict:
+    """Preserve WIP and journal the plan while the source directory is held."""
+    with DirectoryHandle(path):
+        return _new_plan(store, path, generation, archive)

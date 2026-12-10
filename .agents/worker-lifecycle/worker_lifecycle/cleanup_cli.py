@@ -10,14 +10,17 @@ from .upgrade import upgrade_registry
 
 def _cleanup(store: LifecycleRegistry, args: argparse.Namespace) -> Mapping[str, object]:
     if args.adopt_base_dir is None:
+        # The review covers every ready row; retirements are budgeted (GH#42463).
         return cleanup.cleanup_pass(
-            store, args.repos_config, args.output_root, args.limit, args.budget_seconds,
+            store, args.repos_config, args.output_root,
+            1000 if args.limit is None else args.limit, args.budget_seconds,
         )
     # Adoption enrolls, so it needs the enrollment schema.
     upgrade_registry(store)
     return never_owned.adopt_backlog(
         store, args.repos_config, args.output_root, args.adopt_base_dir,
-        never_owned.AdoptionLimits(args.limit, args.budget_seconds),
+        never_owned.AdoptionLimits(25 if args.limit is None else args.limit,
+                                   args.budget_seconds),
     )
 
 

@@ -1458,6 +1458,19 @@ class RetirementContract(unittest.TestCase):
         self.assertNotIn("pull_request", event)
         self.git("rev-parse", "--verify", "refs/heads/branch-lost-dispatch")  # Branch kept.
 
+    def test_cleanup_reviews_every_row_before_retiring_the_queue(self):
+        """GH#42463: retirements wait for the review, then retire in queue order."""
+        targets = [self.root / "worktrees" / name for name in ("lost-one", "lost-two")]
+        for target in targets:
+            self.never_bound_fixture(target.name)
+        result = self.finished_pass(prs=[])
+        self.assertEqual(
+            (result["examined"], result["retirement_queued"], result["retired"],
+             result["retirement_deferred"], result["never_bound_authorized"]),
+            (2, 2, 2, 0, 2), result)
+        self.assertEqual([row["status"] for row in result["results"]], ["retired", "retired"])
+        self.assertFalse(any(target.exists() for target in targets))
+
     def test_cleanup_holds_never_bound_trees_that_do_not_qualify(self):
         def untracked():
             (self.target / "untracked.txt").write_text("keep")
