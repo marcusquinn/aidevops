@@ -568,7 +568,7 @@ exit 0
     # GH#40166: independent Pulse processes share only positive name/timestamp
     # metadata. The existing locked-store and timeout fixtures above stay intact.
     host_env = dict(cycle_env, AIDEVOPS_TEMP_DIR=str(root / 'host-cache'))
-    host_file = root / 'host-cache/runner-capability/readable.json'
+    host_file = root / 'host-cache/runner-capability/readable-worker.json'
     def host_check(cycle, extra=None, parallel=False):
         argv = ['bash', '-c', 'source "$1/runner-capability-helper.sh"; '
                 '_PULSE_CYCLE_ID="$4"; runner_capability_check "$2" "$3" fresh',

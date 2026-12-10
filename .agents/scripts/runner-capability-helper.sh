@@ -705,7 +705,7 @@ def capability_state(filename, timeout=None):
     # Expired cycle files contain only names/counts; retain a day for diagnostics.
     for old in directory.glob('*.json'):
         try:
-            if old.name != 'readable.json' and not old.is_symlink() and old.stat().st_mtime < time.time() - 86400:
+            if old.name not in ('readable.json', 'readable-worker.json') and not old.is_symlink() and old.stat().st_mtime < time.time() - 86400:
                 old.unlink()
         except FileNotFoundError:
             pass
@@ -840,6 +840,28 @@ def remember_readable(handle, state, name, checked_at=None):
     handle.truncate()
     handle.flush()
 
+def worker_secret_readable(name):
+    # GH#42474: the pulse environment can read a store the sandboxed worker
+    # cannot (gopass not visible). Probe through the worker env builder; only
+    # an exit status comes back. Probe failure (rc 2) fails open.
+    if os.environ.get('AIDEVOPS_RUNNER_CAPABILITY_WORKER_SHELL', '1') in ('0', 'off', 'false', 'no'):
+        return True
+    helper = Path(sys.argv[5]).parent / 'sandbox-exec-helper.sh'
+    if not helper.is_file():
+        return True
+    try:
+        probe = subprocess.run(['bash', str(helper), 'worker-shell-secret-check', name],
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+    if probe.returncode == 1:
+        print(f'runner_health: secret name={name} is readable in the pulse environment but not in a sandboxed worker; '
+              'the secret store is likely not visible to workers. Candidates declaring it defer without claiming',
+              file=sys.stderr)
+        return False
+    return True
+
 def check_secrets(secrets, cycle):
     # Loaded runners can exceed 5s; default 15s, clamped 1-60, invalid -> default.
     try:
@@ -861,7 +883,7 @@ def check_secrets(secrets, cycle):
             # Pulse cycles share positive metadata on this host, but never share
             # locked-store verdicts. Keep the lock through the decrypt so a
             # concurrent cycle reuses its result instead of loading gpg-agent.
-            with capability_state('readable.json' if cycle else '', lock_timeout) as (host, readable):
+            with capability_state('readable-worker.json' if cycle else '', lock_timeout) as (host, readable):
                 if name in fresh_readable(readable, readable_ttl(), time.time()):
                     reused += 1
                     remember_readable(handle, state, name, readable[name])
@@ -870,6 +892,8 @@ def check_secrets(secrets, cycle):
                 if not cli:
                     unmet('tool_missing name=aidevops')
                 reason = run_check([cli, 'secret', 'check', name], f'name={name}', timeout=secret_timeout, secret=True)
+                if not reason and not worker_secret_readable(name):
+                    reason = f'secret_missing name={name} scope=worker_sandbox'
                 write_host_readable(host, readable, name, not reason, reason)
             # A timed-out lock falls back to the ordinary check, never an
             # unbounded wait. Only retry definitive-failure invalidation:
@@ -877,7 +901,7 @@ def check_secrets(secrets, cycle):
             # from the holder, and a transient timeout must not evict the
             # holder's fresh success (GH#41555).
             if host is None and cycle and reason and definitive_failure(reason):
-                with capability_state('readable.json', lock_timeout) as (host, readable):
+                with capability_state('readable-worker.json', lock_timeout) as (host, readable):
                     write_host_readable(host, readable, name, False, reason)
             if reason.startswith('secret_unreadable '):
                 unreadable(name, handle, state)
