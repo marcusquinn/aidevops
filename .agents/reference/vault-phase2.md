@@ -59,6 +59,20 @@ codes on stderr; standalone receive and batches without new authorized messages
 retain failure status. Optional SimpleX delivery is an adapter path, not a trust
 boundary, and fails closed when unavailable.
 
+Message encryption is post-quantum hybrid (schema 2): HPKE base mode with
+ML-KEM-768 + X25519, HKDF-SHA256 and AES-256-GCM, with the signed header and the
+recipient mailbox bound into the HPKE `info`. The X25519 half reuses the device
+encryption key, so `upgrade` adds an ML-KEM key without changing device or
+mailbox ids; re-share the public descriptor afterwards. Senders refuse recipient
+descriptors without an ML-KEM key unless `--allow-legacy-recipient` is passed;
+only `lock-command` falls back automatically, because a remote lock carries no
+secret and must reach devices that have not upgraded. Receivers still read
+legacy schema 1 (static X25519) messages, and the inbox marks each entry with
+`post_quantum`. Upgrading does not protect schema 1 ciphertext that was already
+copied from a transport. Schema 2 needs the managed Vault runtime
+(`cryptography` 50+), which `vault-runtime-check.py` verifies. Ed25519 envelope
+signatures are unchanged until the ML-DSA phase (GH#41230).
+
 `.agents/scripts/vault-audit-helper.sh` is the dedicated Vault audit layer, kept
 separate from the general `.agents/scripts/audit-log-helper.sh` because Vault
 events have a stricter trust boundary: full event payloads are encrypted for

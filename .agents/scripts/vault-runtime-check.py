@@ -104,6 +104,20 @@ def check_crypto_runtime() -> int:
     signing_key = Ed25519PrivateKey.generate()
     signature = signing_key.sign(plaintext)
     signing_key.public_key().verify(signature, plaintext)
+    return check_post_quantum(plaintext)
+
+
+def check_post_quantum(plaintext: bytes) -> int:
+    """Hybrid ML-KEM-768 + X25519 HPKE used by Vault device messages."""
+    from cryptography.hazmat.primitives import hpke
+    from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PrivateKey
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+
+    private_key = hpke.MLKEM768X25519PrivateKey(MLKEM768PrivateKey.generate(), X25519PrivateKey.generate())
+    suite = hpke.Suite(hpke.KEM.MLKEM768_X25519, hpke.KDF.HKDF_SHA256, hpke.AEAD.AES_256_GCM)
+    ciphertext = suite.encrypt(plaintext, private_key.public_key(), info=b"runtime-check")
+    if suite.decrypt(ciphertext, private_key, info=b"runtime-check") != plaintext:
+        return 1
     return 0
 
 
