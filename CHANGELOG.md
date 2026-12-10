@@ -10,6 +10,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.385] - 2026-12-10
+
+### Added
+
+- opt-in headless macOS LaunchDaemon scheduler mode (GH#41252) (#41297)
+
+### Changed
+
+- Maintenance: sync GitHub issue refs to TODO.md (#42405)
+
+### Fixed
+
+- preserve isolated worker XDG/DB and defer service restart for connected TUI clients (For #35902) (#42408)
+
 ## [3.39.384] - 2026-12-10
 
 ### Added
