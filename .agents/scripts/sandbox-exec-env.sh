@@ -16,8 +16,7 @@
 # Part of aidevops framework: https://aidevops.sh
 
 # Include guard
-[[ -n "${_SANDBOX_ENV_LIB_LOADED:-}" ]] && return 0
-_SANDBOX_ENV_LIB_LOADED=1
+declare -F _sandbox_make_short_tmpdir >/dev/null && return 0
 
 # Maximum child TMPDIR length: Chrome's ProcessSingleton appends ~46 chars
 # (/.org.chromium.Chromium.XXXXXX/SingletonSocket) and macOS sun_path is 103.
@@ -281,18 +280,7 @@ _sandbox_prepare_worker_egress() {
 	return 0
 }
 
-# Dispatch the sandboxed command via _sandbox_exec_with_pgkill.
-# Handles optional macOS seatbelt network blocking.
-# Arguments:
-#   $1 - block_network (true|false)
-#   $2 - timeout_secs
-#   $3 - stdout_file
-#   $4 - stderr_file
-#   $5 - egress backend path (empty for none)
-#   $6 - normalized egress policy file
-#   $7 - worker ID
-# Remaining args: env_args elements followed by "--" followed by cmd_args elements.
-# Caller passes: "${env_args[@]}" "--" "${cmd_args[@]}"
+# Probe whether an existing Seatbelt profile prevents applying another profile.
 _sandbox_already_sandboxed() {
 	# A trivial profile fails to apply when a Seatbelt profile is already active.
 	if sandbox-exec -p '(version 1)(allow default)' true >/dev/null 2>&1; then

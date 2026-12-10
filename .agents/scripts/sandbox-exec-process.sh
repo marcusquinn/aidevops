@@ -7,17 +7,17 @@
 # Child spawn, poll, group-kill cleanup and the secondary watchdog body.
 # Split verbatim from sandbox-exec-helper.sh (GH#42444).
 #
-# Usage: source "${SCRIPT_DIR}/sandbox-exec-process.sh"
+# Internal module: consumers must source sandbox-exec-helper.sh instead.
 #
 # Dependencies:
 #   - shared-constants.sh, process-safety-lib.sh and the constants defined in
 #     sandbox-exec-helper.sh (sourced by the orchestrator)
+#   - snapshot helpers and the orchestrator's _sandbox_spawn_watchdog_bg
 #
 # Part of aidevops framework: https://aidevops.sh
 
 # Include guard
-[[ -n "${_SANDBOX_PROCESS_LIB_LOADED:-}" ]] && return 0
-_SANDBOX_PROCESS_LIB_LOADED=1
+declare -F _sandbox_spawn_watchdog >/dev/null && return 0
 
 # Terminate the sandbox child's process group, or the direct child when no
 # owned group exists. TERM, brief grace, then KILL survivors.

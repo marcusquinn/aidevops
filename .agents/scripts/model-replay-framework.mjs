@@ -41,7 +41,12 @@ function runtimeContractFileNames() {
     "headless-runtime-provider-classifier.py",
     "network-tier-helper.sh",
     "resource-metrics-helper.sh",
+    "sandbox-exec-env.sh",
     "sandbox-exec-helper.sh",
+    "sandbox-exec-log.sh",
+    "sandbox-exec-process.sh",
+    "sandbox-exec-run.sh",
+    "sandbox-exec-snapshot.sh",
     "sensitive-temp-helper.sh",
   ];
   const runtimeNames = readdirSync(SCRIPT_DIR)

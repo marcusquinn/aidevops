@@ -26,6 +26,7 @@ pattern_exists() {
 pattern_exists_on_base() {
 	local pattern="$1"
 	local file_path="$2"
+	local legacy_file="${3:-}"
 
 	# Resolve the repo-relative path for git show
 	local repo_root
@@ -37,7 +38,12 @@ pattern_exists_on_base() {
 	merge_base=$(git merge-base HEAD origin/main 2>/dev/null) || return 1
 
 	local base_content
-	base_content=$(git show "${merge_base}:${rel_path}" 2>/dev/null) || return 1
+	if ! base_content=$(git show "${merge_base}:${rel_path}" 2>/dev/null); then
+		# Extracted modules may not exist on the merge base yet.
+		[[ -n "$legacy_file" ]] || return 1
+		rel_path=$(realpath --relative-to="$repo_root" "$legacy_file" 2>/dev/null) || return 1
+		base_content=$(git show "${merge_base}:${rel_path}" 2>/dev/null) || return 1
+	fi
 
 	grep -qiF "$pattern" <<<"$base_content"
 	return $?
@@ -51,13 +57,14 @@ require_pattern() {
 	local pattern="$1"
 	local file_path="$2"
 	local fail_message="$3"
+	local legacy_file="${4:-}"
 
 	if pattern_exists "$pattern" "$file_path"; then
 		return 0
 	fi
 
 	# Pattern missing — is this a regression or a stale branch?
-	if pattern_exists_on_base "$pattern" "$file_path"; then
+	if pattern_exists_on_base "$pattern" "$file_path" "$legacy_file"; then
 		# Pattern existed on base but was removed by this branch — regression
 		echo "FAIL: ${fail_message}" >&2
 		return 1
@@ -154,12 +161,12 @@ check_policy_markers() {
 	fi
 
 	if ! require_pattern "_sandbox_emit_redacted_output" "$sandbox_log" \
-		"sandbox output redaction function missing"; then
+		"sandbox output redaction function missing" "$sandbox_helper"; then
 		return 1
 	fi
 
 	if ! require_pattern "_sandbox_is_secret_tainted_command" "$sandbox_log" \
-		"sandbox taint handling function missing"; then
+		"sandbox taint handling function missing" "$sandbox_helper"; then
 		return 1
 	fi
 

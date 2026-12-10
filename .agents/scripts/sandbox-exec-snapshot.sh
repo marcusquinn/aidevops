@@ -16,8 +16,7 @@
 # Part of aidevops framework: https://aidevops.sh
 
 # Include guard
-[[ -n "${_SANDBOX_SNAPSHOT_LIB_LOADED:-}" ]] && return 0
-_SANDBOX_SNAPSHOT_LIB_LOADED=1
+declare -F _sandbox_read_proc_stat >/dev/null && return 0
 
 # Identities already appended to the current snapshot file
 # (" pid:pgid:start "), so each descendant is written once per process group

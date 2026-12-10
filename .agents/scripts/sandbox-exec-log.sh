@@ -16,8 +16,7 @@
 # Part of aidevops framework: https://aidevops.sh
 
 # Include guard
-[[ -n "${_SANDBOX_LOG_LIB_LOADED:-}" ]] && return 0
-_SANDBOX_LOG_LIB_LOADED=1
+declare -F _sandbox_attempt_id >/dev/null && return 0
 
 _sandbox_attempt_id() {
 	local raw_attempt_id="${AIDEVOPS_ATTEMPT_ID:-}"
@@ -198,6 +197,7 @@ _sandbox_emit_redacted_output() {
 	local output_file="$1"
 	local stream_name="$2"
 	local tainted_flag="$3"
+	local stderr_stream="stderr"
 
 	if [[ ! -f "$output_file" ]] || [[ ! -s "$output_file" ]]; then
 		return 0
@@ -209,7 +209,7 @@ _sandbox_emit_redacted_output() {
 
 	if [[ "$tainted_flag" == "true" ]]; then
 		local warning_msg="[sandbox] WARNING: secret-tainted command detected — output is redacted"
-		if [[ "$stream_name" == "stderr" ]]; then
+		if [[ "$stream_name" == "$stderr_stream" ]]; then
 			printf '%s\n' "$warning_msg" >&2
 		else
 			printf '%s\n' "$warning_msg"
@@ -217,13 +217,13 @@ _sandbox_emit_redacted_output() {
 	fi
 
 	if command -v python3 >/dev/null 2>&1; then
-		if [[ "$stream_name" == "stderr" ]]; then
+		if [[ "$stream_name" == "$stderr_stream" ]]; then
 			_sandbox_redact_with_python "$truncated_file" >&2
 		else
 			_sandbox_redact_with_python "$truncated_file"
 		fi
 	else
-		if [[ "$stream_name" == "stderr" ]]; then
+		if [[ "$stream_name" == "$stderr_stream" ]]; then
 			cat "$truncated_file" >&2
 		else
 			cat "$truncated_file"

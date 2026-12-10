@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
 # =============================================================================
-# Sandbox Exec -- Run Dispatch and Argument Handling
+# Sandbox Exec -- Run Dispatch and Execution Hooks
 # =============================================================================
-# Sandbox dispatch, pre/post exec hooks, argument parsing and validation.
+# Sandbox dispatch and pre/post exec hooks. Argument parsing and validation
+# remain in sandbox-exec-helper.sh; change options in that orchestrator.
 # Split verbatim from sandbox-exec-helper.sh (GH#42444).
 #
 # Usage: source "${SCRIPT_DIR}/sandbox-exec-run.sh"
@@ -16,9 +17,20 @@
 # Part of aidevops framework: https://aidevops.sh
 
 # Include guard
-[[ -n "${_SANDBOX_RUN_LIB_LOADED:-}" ]] && return 0
-_SANDBOX_RUN_LIB_LOADED=1
+declare -F _sandbox_run_dispatch >/dev/null && return 0
 
+# Dispatch the sandboxed command via _sandbox_exec_with_pgkill.
+# Handles optional macOS seatbelt network blocking.
+# Arguments:
+#   $1 - block_network (true|false)
+#   $2 - timeout_secs
+#   $3 - stdout_file
+#   $4 - stderr_file
+#   $5 - egress backend path (empty for none)
+#   $6 - normalized egress policy file
+#   $7 - worker ID
+# Remaining args: env_args elements followed by "--" followed by cmd_args elements.
+# Caller passes: "${env_args[@]}" "--" "${cmd_args[@]}"
 _sandbox_run_dispatch() {
 	local block_network="$1"
 	local timeout_secs="$2"
