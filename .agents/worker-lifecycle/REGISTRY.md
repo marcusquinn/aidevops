@@ -74,12 +74,8 @@ unavailable PR lookup never ages a tree. Retired or reconciled rows are
 forgotten; failures leave the entry to the quarantine's backoff.
 
 When accrued time reaches the TTL the row is reported as `needs-attention`
-(`needs_attention`, `needs_attention_reasons`) with its `ttl_action`. `retire`
-is enabled since GH#42504 for `pull-request-not-found` only, because every
-retirement first pins a verified WIP ref and lands in the trash for the grace
-period; preservation failures, Git locks and unknown reasons stay `report`. The
-expiry itself still removes nothing: the row stays held until a pass retires it
-through every retirement guard. The schedule
+(`needs_attention`, `needs_attention_reasons`) with its `ttl_action`; the expiry
+removes nothing (`retire` contract: [DESIGN.md](DESIGN.md)). The schedule
 only delays examination; an unreadable file means every row is examined. The
 Pulse line `Lifecycle cleanup:` carries `needs_attention=<n>`, and at most once
 per day `Cleanup needs-attention: <reason>=<count>,...` lists the reasons.
