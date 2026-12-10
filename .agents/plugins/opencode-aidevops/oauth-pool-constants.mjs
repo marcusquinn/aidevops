@@ -64,6 +64,19 @@ export const GOOGLE_OAUTH_SCOPES = "https://www.googleapis.com/auth/generative-l
 export const GOOGLE_HEALTH_CHECK_URL = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1";
 
 // ---------------------------------------------------------------------------
+// xAI SuperGrok Subscription OAuth constants (GH#42547, aligned with @opencode/cli 2.4.6)
+// ---------------------------------------------------------------------------
+
+export const XAI_CLIENT_ID = "b1a00492-073a-47ea-816f-4c329264a828";
+export const XAI_OAUTH_BASE = "https://auth.x.ai/oauth2";
+export const XAI_DEVICE_CODE_ENDPOINT = `${XAI_OAUTH_BASE}/device/code`;
+export const XAI_TOKEN_ENDPOINT = `${XAI_OAUTH_BASE}/token`;
+export const XAI_REVOKE_ENDPOINT = `${XAI_OAUTH_BASE}/revoke`;
+export const XAI_DEVICE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code";
+export const XAI_OAUTH_SCOPES = "openid profile email offline_access grok-cli:access api:access";
+export const XAI_HEALTH_CHECK_URL = "https://api.x.ai/v1/models";
+
+// ---------------------------------------------------------------------------
 // Cursor constants (t1549)
 // ---------------------------------------------------------------------------
 

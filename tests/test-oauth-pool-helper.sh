@@ -403,6 +403,83 @@ PY
 
 run_test_openai_add_routing
 
+_seed_xai_pool_fixture() {
+	local test_home="$1"
+	mkdir -p "$test_home/.aidevops" "$test_home/.local/share/opencode"
+	local now_ms
+	now_ms=$(python3 -c "import time; print(int(time.time() * 1000))")
+	python3 - "$test_home/.aidevops/oauth-pool.json" "$test_home/.local/share/opencode/auth.json" "$now_ms" <<'PY'
+import json, sys
+pool_path, auth_path, now_ms = sys.argv[1], sys.argv[2], int(sys.argv[3])
+pool = {
+    "xai": [
+        {
+            "email": "grok1@example.com", "access": "xai-secret-token-one", "refresh": "xai-secret-refresh-one",
+            "expires": now_ms + 3600000, "status": "active", "cooldownUntil": None, "lastUsed": "2026-01-01T00:00:00Z",
+        },
+        {
+            "email": "grok2@example.com", "access": "xai-secret-token-two", "refresh": "xai-secret-refresh-two",
+            "expires": now_ms + 3600000, "status": "idle", "cooldownUntil": None, "lastUsed": "2026-01-02T00:00:00Z",
+        },
+    ]
+}
+auth = {"xai": {"type": "oauth", "access": "xai-secret-token-one", "refresh": "xai-secret-refresh-one", "expires": now_ms + 3600000}}
+with open(pool_path, "w", encoding="utf-8") as f:
+    json.dump(pool, f, indent=2)
+with open(auth_path, "w", encoding="utf-8") as f:
+    json.dump(auth, f, indent=2)
+PY
+	return 0
+}
+
+run_test_xai_pool_lifecycle() {
+	printf "\n=== xAI SuperGrok OAuth pool lifecycle (GH#42547) ===\n"
+	local test_home out active_access status_grok2 remaining_count
+	test_home="$(mktemp -d)"
+	trap 'rm -rf "$test_home"' RETURN
+	_seed_xai_pool_fixture "$test_home"
+
+	out=$(HOME="$test_home" XDG_DATA_HOME="$test_home/.local/share" bash "$SCRIPT_PATH" list xai 2>&1)
+	if [[ "$out" == *"grok1@example.com"* && "$out" == *"grok2@example.com"* && "$out" != *"xai-secret-"* ]]; then
+		pass "list xai displays both seats without leaking tokens"
+	else
+		fail "list xai unexpected output" "$out"
+	fi
+
+	out=$(HOME="$test_home" XDG_DATA_HOME="$test_home/.local/share" bash "$SCRIPT_PATH" status xai 2>&1)
+	if [[ "$out" == *"xai pool:"* && "$out" == *"Available now  : 2"* && "$out" != *"xai-secret-"* ]]; then
+		pass "status xai reports 2 available seats without leaking tokens"
+	else
+		fail "status xai unexpected output" "$out"
+	fi
+
+	out=$(HOME="$test_home" XDG_DATA_HOME="$test_home/.local/share" bash "$SCRIPT_PATH" set-priority xai grok2@example.com 10 2>&1)
+	[[ "$out" == *"Set priority 10"* ]] && pass "set-priority xai updates priority" || fail "set-priority xai failed" "$out"
+
+	out=$(HOME="$test_home" XDG_DATA_HOME="$test_home/.local/share" bash "$SCRIPT_PATH" rotate xai 2>&1)
+	active_access=$(jq -r '.xai.access' "$test_home/.local/share/opencode/auth.json")
+	if [[ "$out" == *"Rotated xai: grok1@example.com -> grok2@example.com"* && "$active_access" == "xai-secret-token-two" && "$out" != *"xai-secret-"* ]]; then
+		pass "rotate xai switches auth.json to grok2 without printing tokens"
+	else
+		fail "rotate xai unexpected result" "out=$out access=$active_access"
+	fi
+
+	out=$(HOME="$test_home" XDG_DATA_HOME="$test_home/.local/share" bash "$SCRIPT_PATH" mark-failure xai rate_limit 60 2>&1)
+	status_grok2=$(jq -r '.xai[] | select(.email=="grok2@example.com") | .status' "$test_home/.aidevops/oauth-pool.json")
+	[[ "$status_grok2" == "rate-limited" ]] && pass "mark-failure xai marks active seat rate-limited" || fail "mark-failure xai failed" "out=$out status=$status_grok2"
+
+	out=$(HOME="$test_home" XDG_DATA_HOME="$test_home/.local/share" bash "$SCRIPT_PATH" reset-cooldowns xai 2>&1)
+	status_grok2=$(jq -r '.xai[] | select(.email=="grok2@example.com") | .status' "$test_home/.aidevops/oauth-pool.json")
+	[[ "$status_grok2" == "idle" ]] && pass "reset-cooldowns xai restores seat to idle" || fail "reset-cooldowns xai failed" "out=$out status=$status_grok2"
+
+	out=$(HOME="$test_home" XDG_DATA_HOME="$test_home/.local/share" bash "$SCRIPT_PATH" remove xai grok2@example.com 2>&1)
+	remaining_count=$(jq '.xai | length' "$test_home/.aidevops/oauth-pool.json")
+	[[ "$remaining_count" == "1" ]] && pass "remove xai removes target seat" || fail "remove xai failed" "out=$out count=$remaining_count"
+	return 0
+}
+
+run_test_xai_pool_lifecycle
+
 printf "\nSummary: %s passed, %s failed\n" "$PASS_COUNT" "$FAIL_COUNT"
 if [[ "$FAIL_COUNT" -gt 0 ]]; then
 	exit 1

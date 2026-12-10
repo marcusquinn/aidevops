@@ -25,12 +25,12 @@ export {
 // Pool tool action handlers
 // ---------------------------------------------------------------------------
 
-const POOL_PROVIDERS = new Set(["anthropic", "openai", "cursor", "google"]);
+const POOL_PROVIDERS = new Set(["anthropic", "openai", "xai", "cursor", "google"]);
 
 export function poolAccountAddCommand(provider) {
   const selected = POOL_PROVIDERS.has(provider) ? provider : "anthropic";
   if (process.env.AIDEVOPS_OPENCODE_PROFILE === "v2") {
-    if (selected !== "anthropic" && selected !== "openai") {
+    if (selected !== "anthropic" && selected !== "openai" && selected !== "xai") {
       return `the V2 ${selected} pool is not connected to provider requests`;
     }
     const poolFile = process.env.AIDEVOPS_OAUTH_POOL_FILE;

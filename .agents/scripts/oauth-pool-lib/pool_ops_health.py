@@ -53,11 +53,20 @@ def _build_google_validate_request(token: str) -> Request:
     return req
 
 
+def _build_xai_validate_request(token: str) -> Request:
+    req = Request("https://api.x.ai/v1/models", method="GET")
+    req.add_header("Authorization", f"Bearer {token}")
+    req.add_header("Accept", "application/json")
+    return req
+
+
 def _format_validate_http_error(err: HTTPError, prov: str) -> str:
     if err.code == 401:
         return "    Validity: INVALID (401 - needs refresh)"
     if prov == "google" and err.code == 403:
         return "    Validity: OK (403 - token valid, check AI Pro/Ultra subscription)"
+    if prov == "xai" and err.code == 403:
+        return "    Validity: OK (403 - token valid, check SuperGrok subscription/entitlement)"
     return f"    Validity: HTTP {err.code}"
 
 
@@ -71,7 +80,7 @@ def cmd_check_validate() -> None:
     token = os.environ["TOKEN"]
     ua = os.environ["UA"]
 
-    if prov not in ("anthropic", "google"):
+    if prov not in ("anthropic", "google", "xai"):
         raise SystemExit(0)
     if not token:
         print("    Validity: no access token")
@@ -82,6 +91,8 @@ def cmd_check_validate() -> None:
 
     if prov == "anthropic":
         req = _build_anthropic_validate_request(token, ua)
+    elif prov == "xai":
+        req = _build_xai_validate_request(token)
     else:
         req = _build_google_validate_request(token)
     try:

@@ -45,7 +45,7 @@ def _v2_oauth_pool_has_usable_account(pool_path):
     providers = data.get('providers') if isinstance(data.get('providers'), dict) else data
     return any(
         isinstance(acct, dict) and acct.get('enabled', True) is not False and acct.get('status') != 'disabled'
-        for name in ('anthropic', 'openai')
+        for name in ('anthropic', 'openai', 'xai')
         for acct in _pool_accounts(providers, name)
     )
 

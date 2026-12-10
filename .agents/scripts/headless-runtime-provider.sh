@@ -33,6 +33,7 @@ readonly _HEADLESS_RUNTIME_PROVIDER_LOADED=1
 
 # GH#38713: entitlement-rejection reason; its expired rows persist as history.
 _HRP_REASON_MODEL_UNAVAILABLE="model_unavailable"
+_HRP_OAUTH_POOL_KEY_SOURCE="oauth-pool"
 
 # GH#39475: shared OAuth pool resolver and usability rule (also used by
 # model-availability-helper.sh). SCRIPT_DIR is set by every sourcing caller.
@@ -55,6 +56,7 @@ provider_signature_override_var() {
 	case "$provider" in
 	anthropic) printf '%s' "AIDEVOPS_HEADLESS_AUTH_SIGNATURE_ANTHROPIC" ;;
 	openai) printf '%s' "AIDEVOPS_HEADLESS_AUTH_SIGNATURE_OPENAI" ;;
+	xai) printf '%s' "AIDEVOPS_HEADLESS_AUTH_SIGNATURE_XAI" ;;
 	*) printf '%s' "" ;;
 	esac
 	return 0
@@ -119,6 +121,16 @@ get_auth_signature() {
 			auth_material="${auth_material}|status=${auth_status}|mtime=${auth_mtime}|env=missing"
 		fi
 		;;
+	xai)
+		if [[ -n "${XAI_API_KEY:-}" && "${AIDEVOPS_XAI_API_KEY_SOURCE:-}" != "$_HRP_OAUTH_POOL_KEY_SOURCE" ]]; then
+			auth_material="${auth_material}|env=$(sha256_text "$XAI_API_KEY")"
+		else
+			local auth_status auth_mtime
+			auth_status=$(timeout_sec 10 "${HEADLESS_OPENCODE_BIN:-$OPENCODE_BIN_DEFAULT}" auth status 2>/dev/null || true)
+			auth_mtime=$(file_mtime "$OPENCODE_AUTH_FILE")
+			auth_material="${auth_material}|status=${auth_status}|mtime=${auth_mtime}|env=missing"
+		fi
+		;;
 	opencode | opencode-go | zai-coding-plan)
 		# Gateway and OpenCode-managed subscription providers use auth.json;
 		# its mtime changes on re-auth, which clears stale backoff.
@@ -134,7 +146,7 @@ get_auth_signature() {
 	# pool account is added or removed; auth.json does not change then, so
 	# provider backoff recorded while the old accounts were exhausted cleared
 	# only by time.
-	if [[ "$provider" == "anthropic" || "$provider" == "openai" ]] &&
+	if [[ "$provider" == "anthropic" || "$provider" == "openai" || "$provider" == "xai" ]] &&
 		! provider_static_auth_available "$provider"; then
 		auth_material="${auth_material}|pool=$(oauth_pool_account_set_fingerprint "$provider")"
 	fi
@@ -162,6 +174,19 @@ provider_auth_available() {
 	openai)
 		# OpenAI: API key env var OR OpenCode OAuth session (OAuth subscription includes Codex)
 		if [[ -n "${OPENAI_API_KEY:-}" ]]; then
+			return 0
+		fi
+		if opencode_auth_has_provider "$provider"; then
+			return 0
+		fi
+		if opencode2_oauth_pool_auth_available "$provider"; then
+			return 0
+		fi
+		return 1
+		;;
+	xai)
+		# xAI: API key env var OR OpenCode auth OR unified OAuth pool (SuperGrok subscription)
+		if [[ -n "${XAI_API_KEY:-}" ]]; then
 			return 0
 		fi
 		if opencode_auth_has_provider "$provider"; then
@@ -202,12 +227,17 @@ provider_static_auth_available() {
 	anthropic)
 		# GH#36707: OpenCode plugins export the selected pool token as
 		# ANTHROPIC_API_KEY; an inheriting child has no independent capacity.
-		if [[ -n "${ANTHROPIC_API_KEY:-}" && "${AIDEVOPS_ANTHROPIC_API_KEY_SOURCE:-}" != "oauth-pool" ]]; then
+		if [[ -n "${ANTHROPIC_API_KEY:-}" && "${AIDEVOPS_ANTHROPIC_API_KEY_SOURCE:-}" != "$_HRP_OAUTH_POOL_KEY_SOURCE" ]]; then
 			return 0
 		fi
 		;;
 	openai)
-		if [[ -n "${OPENAI_API_KEY:-}" && "${AIDEVOPS_OPENAI_API_KEY_SOURCE:-}" != "oauth-pool" ]]; then
+		if [[ -n "${OPENAI_API_KEY:-}" && "${AIDEVOPS_OPENAI_API_KEY_SOURCE:-}" != "$_HRP_OAUTH_POOL_KEY_SOURCE" ]]; then
+			return 0
+		fi
+		;;
+	xai)
+		if [[ -n "${XAI_API_KEY:-}" && "${AIDEVOPS_XAI_API_KEY_SOURCE:-}" != "$_HRP_OAUTH_POOL_KEY_SOURCE" ]]; then
 			return 0
 		fi
 		;;
@@ -464,7 +494,7 @@ attempt_pool_recovery() {
 	# The mark-failure call below is safe (only updates the pool JSON metadata,
 	# does not touch auth.json). The rotate call is the dangerous one.
 	case "$provider" in
-	anthropic | openai | cursor | google) ;;
+	anthropic | openai | cursor | google | xai) ;;
 	*)
 		return 1
 		;;
