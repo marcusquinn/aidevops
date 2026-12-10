@@ -116,6 +116,7 @@ release_lane_read() { return 2; }
 	printf 'wrong sentinel\n' >"$adopt_active/scripts/deploy-agents-on-merge.sh"
 	if _full_loop_release_cmd_adopt_published 90 v1.2.3 >"${TEST_ROOT}/adopt-missing.log" 2>&1; then exit 1; fi
 	grep -q "aidevops update" "${TEST_ROOT}/adopt-missing.log"
+	# GH#41328: REPO_ROOT here is a synthetic sentinel repo (line 24), not .agents/scripts/.
 	cp "$REPO_ROOT/.agents/scripts/deploy-agents-on-merge.sh" "$adopt_active/scripts/deploy-agents-on-merge.sh"
 	_full_loop_release_adoption_verify test/repo 90 v1.2.3
 	adopt_lane=$(jq '.updated_at="changed"' <<<"$adopt_lane")
