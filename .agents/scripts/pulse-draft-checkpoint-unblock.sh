@@ -65,6 +65,25 @@ _PDCU_LIST_JQ_DEFS='
 	def items(what): if type != "array" then error("unreadable " + what)
 		elif (.[0]? | type) == "array" then [.[][]] else . end;
 '
+# GH#42493: mirror pr-checkpoint-target-lib.sh::_pr_checkpoint_pr_metadata_is_eligible
+# (plus release-approval-required) so intentionally held draft PRs are never
+# reopened to status:available only to stall in dedup/persistent_exclusion.
+# shellcheck disable=SC2016 # jq program text, not shell expansion.
+_PDCU_PR_PROTECTED_JQ_DEFS='
+	def pdcu_pr_label_names: [.labels[]? | (.name? // .) | strings];
+	def pdcu_pr_protected:
+		pdcu_pr_label_names as $names
+		| ($names | any(. == "origin:worker-takeover")) as $handed_over
+		| ($names | any(
+			(. == "origin:interactive" and ($handed_over | not))
+			or . == "hold-for-review"
+			or . == "no-auto-dispatch"
+			or . == "no-takeover"
+			or . == "needs-maintainer-review"
+			or . == "persistent"
+			or . == "release-approval-required"
+		));
+'
 
 #######################################
 # List unprotected projected blocks, or GH#33115 in-review checkpoints.
@@ -93,16 +112,20 @@ _pdcu_blocked_issues() {
 
 #######################################
 # Map open origin:worker draft PRs to linked issues.
-# Args: $1=repo slug, $2=include non-closing checkpoint references (optional)
-# Stdout: "issue<TAB>pr<TAB>head_sha" per closing reference
+# Args: $1=repo slug, $2=include non-closing checkpoint references (optional),
+#       $3=include protective-label column before head_sha (optional)
+# Stdout: "issue<TAB>pr<TAB>head_sha" (default), or
+#         "issue<TAB>pr<TAB>protected<TAB>head_sha" when $3 is true
 # Returns: 0 on a readable list, 1 otherwise
 #######################################
 _pdcu_draft_closing_refs() {
-	local repo_slug="$1" include_checkpoint="${2:-false}"
+	local repo_slug="$1" include_checkpoint="${2:-false}" with_protection="${3:-false}"
 	local prs_json=""
 	prs_json=$(_pmpc_gh_read api "repos/${repo_slug}/pulls?state=open&per_page=100" \
 		--paginate --slurp 2>/dev/null) || return 1
-	printf '%s' "$prs_json" | jq -r --arg slug "$repo_slug" --argjson checkpoint "$include_checkpoint" "${_PDCU_LIST_JQ_DEFS}"'
+	printf '%s' "$prs_json" | jq -r --arg slug "$repo_slug" \
+		--argjson checkpoint "$include_checkpoint" --argjson with_protection "$with_protection" \
+		"${_PDCU_LIST_JQ_DEFS}${_PDCU_PR_PROTECTED_JQ_DEFS}"'
 		($slug | ascii_downcase | gsub("[.]"; "\\.")) as $slug_re
 		| ("(^|[^a-z0-9_])(close[ds]?|fix(es|ed)?|resolve[ds]?" + (if $checkpoint then "|for|refs?" else "" end) + ")[\\s:]+((" + $slug_re
 			+ ")?#|https?://github\\.com/" + $slug_re + "/issues/)(?<n>[0-9]+)") as $ref
@@ -116,9 +139,15 @@ _pdcu_draft_closing_refs() {
 		| select($checkpoint or (((.base.repo.default_branch | type) == "string")
 			and ((.base.repo.default_branch | length) > 0) and .base.ref == .base.repo.default_branch))
 		| . as $pr
+		| ($pr | pdcu_pr_protected) as $protected
 		| [(.body // "") | ascii_downcase | match($ref; "g") | .captures[] | select(.name == "n") | .string]
 		| unique[]
-		| [., ($pr.number | tostring), ($pr.head.sha // "")] | @tsv
+		| if $with_protection then
+			[., ($pr.number | tostring), ($protected | tostring), ($pr.head.sha // "")]
+		else
+			[., ($pr.number | tostring), ($pr.head.sha // "")]
+		end
+		| @tsv
 	' 2>/dev/null || return 1
 	return 0
 }
@@ -453,9 +482,11 @@ _pdcu_review_evidence() {
 			and (.body | test($lease + $phase + " "))
 	' >/dev/null 2>&1 || return 1
 	pr=$(_pmpc_gh_read api "repos/${repo_slug}/pulls/${pr_number}" 2>/dev/null) || return 1
-	printf '%s' "$pr" | jq -e --arg runner "$runner" --arg head "$head_sha" --arg state open '
+	printf '%s' "$pr" | jq -e --arg runner "$runner" --arg head "$head_sha" --arg state open \
+		"${_PDCU_PR_PROTECTED_JQ_DEFS}"'
 		.state == $state and .draft == true and .user.login == $runner and .head.sha == $head
 		and any(.labels[]?; .name == "origin:worker")
+		and (pdcu_pr_protected | not)
 	' >/dev/null 2>&1 || return 1
 	issue_num=$(printf '%s' "$issue_json" | jq -r '.number') || return 1
 	live=$(_pmpc_gh_read api "repos/${repo_slug}/issues/${issue_num}" 2>/dev/null) || return 1
@@ -570,7 +601,7 @@ _pdcu_log_summary() {
 #######################################
 _pdcu_reconcile_status() {
 	local repo_slug="$1" deadline="$2" stop="${3:-$2}" status="${4:-blocked}"
-	local issues="" refs="" issue_json="" issue_num="" matches="" pr_number="" head_sha="" now_epoch=""
+	local issues="" refs="" issue_json="" issue_num="" matches="" pr_number="" pr_protected="" head_sha="" now_epoch=""
 	local visited=0 restored=0 cursor_file="" ordered="" try_rc=0
 	[[ "$repo_slug" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ && "$deadline" =~ ^[0-9]+$ ]] || return 1
 	[[ "$stop" =~ ^[0-9]+$ ]] || stop="$deadline"
@@ -591,7 +622,7 @@ _pdcu_reconcile_status() {
 	fi
 	local checkpoint=false
 	[[ "$status" != in-review ]] || checkpoint=true
-	if ! refs=$(_pdcu_draft_closing_refs "$repo_slug" "$checkpoint"); then
+	if ! refs=$(_pdcu_draft_closing_refs "$repo_slug" "$checkpoint" true); then
 		echo "[pulse-wrapper] ${_PDCU_MARKER_KIND}: ${repo_slug} — pass failed: open PR listing unreadable (GH#36028)" >>"${LOGFILE:-/dev/null}"
 		return 1
 	fi
@@ -606,12 +637,16 @@ _pdcu_reconcile_status() {
 		[[ -n "$matches" ]] || continue
 		# Several drafts claiming one issue are ambiguous: leave them alone.
 		[[ "$matches" != *$'\n'* ]] || continue
+		IFS=$'\t' read -r _ pr_number pr_protected head_sha <<<"$matches"
+		if [[ "$pr_protected" != false ]]; then
+			_pdcu_log "$repo_slug" "$issue_num" "$pr_number" "kept ${status}: draft PR carries a protective label"
+			continue
+		fi
 		now_epoch=$(date +%s) || return 1
 		if [[ "$now_epoch" -ge "$stop" ]] || { [[ "$visited" -gt 0 ]] && [[ "$now_epoch" -ge "$deadline" ]]; }; then
 			_pdcu_log_summary "$repo_slug" "$visited" "$restored" "deadline reached before #${issue_num}; the rest resume next sweep"
 			return 3
 		fi
-		IFS=$'\t' read -r _ pr_number head_sha <<<"$matches"
 		visited=$((visited + 1))
 		try_rc=0
 		if _pdcu_try_issue "$repo_slug" "$issue_json" "$pr_number" "$head_sha" "$stop" "$status"; then
