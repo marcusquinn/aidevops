@@ -154,6 +154,22 @@ explicit_profile=$(
 )
 [[ "$explicit_profile" == "v2" ]] ||
 	{ printf 'update-check scrub dropped an explicit profile\n' >&2; exit 1; }
+# GH#42542: V2-owned XDG dirs and V2 runtime node_modules/.bin PATH entries
+# must also be scrubbed, while unrelated user XDG paths survive.
+v2_scrub_result=$(
+	export AIDEVOPS_OPENCODE_PROFILE=v2
+	export XDG_CONFIG_HOME="$HOME/.aidevops/runtimes/opencode-v2/config"
+	export XDG_DATA_HOME="$SANDBOX/user-xdg-data"
+	export XDG_CACHE_HOME="$HOME/.aidevops/runtimes/opencode-v2/cache"
+	export XDG_STATE_HOME="$HOME/.aidevops/runtimes/opencode-v2/state"
+	export PATH="$HOME/.aidevops/runtimes/opencode-v2/runtime/node_modules/.bin:$SANDBOX/bin:/usr/bin:/bin"
+	_scrub_inherited_opencode_session_env
+	printf '%s|%s|%s|%s|%s|%s' \
+		"${AIDEVOPS_OPENCODE_PROFILE:-}" "${XDG_CONFIG_HOME:-}" "${XDG_DATA_HOME:-}" \
+		"${XDG_CACHE_HOME:-}" "${XDG_STATE_HOME:-}" "$PATH"
+)
+[[ "$v2_scrub_result" == "||$SANDBOX/user-xdg-data|||$SANDBOX/bin:/usr/bin:/bin" ]] ||
+	{ printf 'update-check scrub did not strip V2 XDG/PATH state: %s\n' "$v2_scrub_result" >&2; exit 1; }
 isolated_pool="$SANDBOX/isolated-oauth-pool.json"
 resolved_pool=$(AIDEVOPS_OAUTH_POOL_FILE="$isolated_pool" node --input-type=module -e \
 	'import(process.argv[1]).then((module) => process.stdout.write(module.POOL_FILE))' \

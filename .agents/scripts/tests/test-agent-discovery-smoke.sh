@@ -198,7 +198,8 @@ test_opencode_v2_config_and_v1_rollback() {
   "mcp": {"custom": {"type": "local", "command": ["custom-mcp"], "enabled": false, "env": {"MODE": "test"}}}
 }
 JSON
-	if ! output=$(HOME="$fake_home" AIDEVOPS_OPENCODE_PROFILE=v2 \
+	if ! output=$(HOME="$fake_home" TEST_OPENCODE_VERSION='opencode v2.0.3' \
+		AIDEVOPS_OPENCODE_PROFILE=v2 \
 		AIDEVOPS_OPENCODE_PROFILE_FILE="$profile_file" \
 		python3 "$SCRIPTS_DIR/agent-discovery.py" dummy opencode-json 2>&1); then
 		print_result "OpenCode V2 config migration and V1 rollback" 1 "$output"
@@ -230,7 +231,8 @@ PY
 		return 0
 	fi
 
-	if ! output=$(HOME="$fake_home" AIDEVOPS_OPENCODE_PROFILE=v1 \
+	if ! output=$(HOME="$fake_home" TEST_OPENCODE_VERSION='opencode v2.0.3' \
+		AIDEVOPS_OPENCODE_PROFILE=v1 \
 		AIDEVOPS_OPENCODE_PROFILE_FILE="$profile_file" \
 		python3 "$SCRIPTS_DIR/agent-discovery.py" dummy opencode-json 2>&1); then
 		print_result "OpenCode V2 config migration and V1 rollback" 1 "$output"
@@ -292,6 +294,107 @@ PY
 		print_result "$label" 0
 	else
 		print_result "$label" 1 "V2 config assertions failed"
+	fi
+	return 0
+}
+
+test_opencode_v1_protected_from_v2_and_backed_up() {
+	local fake_home="$TEST_DIR/fake-home-gh42542"
+	local config_path="$fake_home/.config/opencode/opencode.json"
+	local backup_base="$fake_home/.aidevops/opencode-backups"
+	local profile_file="$REPO_ROOT/.agents/configs/opencode-runtime-profiles.json"
+	local output snapshot_count first_snapshot
+
+	mkdir -p "$fake_home/.aidevops" "$fake_home/.config/opencode"
+	ln -sfn "$TEST_DIR/agents" "$fake_home/.aidevops/agents"
+	printf '{"autoupdate": false, "agent": {"custom": {"prompt": "keep-v1"}}}\n' >"$config_path"
+
+	# 1. Global V1 opencode + AIDEVOPS_OPENCODE_PROFILE=v2 must stay V1 and snapshot before rewrite.
+	if ! output=$(HOME="$fake_home" TEST_OPENCODE_VERSION='1.19.6' \
+		AIDEVOPS_OPENCODE_PROFILE=v2 AIDEVOPS_OPENCODE_PROFILE_FILE="$profile_file" \
+		python3 "$SCRIPTS_DIR/agent-discovery.py" dummy opencode-json 2>&1); then
+		print_result "GH#42542: V1 shared config protected and snapshotted" 1 "$output"
+		return 0
+	fi
+	if ! python3 - "$config_path" <<'PY'; then
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    config = json.load(handle)
+
+for v2_key in ("agents", "plugins", "permissions", "providers", "update"):
+    assert v2_key not in config, v2_key
+assert config["autoupdate"] is False
+assert "agent" in config
+assert config["agent"]["custom"]["prompt"] == "keep-v1"
+PY
+		print_result "GH#42542: V1 shared config protected and snapshotted" 1 "V1 config was rewritten to V2"
+		return 0
+	fi
+
+	snapshot_count=$(find "$backup_base" -mindepth 1 -maxdepth 1 -type d -name '20*_*' 2>/dev/null | wc -l | tr -d ' ')
+	if [[ "$snapshot_count" -ne 1 ]]; then
+		print_result "GH#42542: V1 shared config protected and snapshotted" 1 "Expected 1 backup snapshot, got $snapshot_count"
+		return 0
+	fi
+	local candidate_dir=""
+	first_snapshot=""
+	for candidate_dir in "$backup_base"/20*_*; do
+		if [[ -d "$candidate_dir" ]]; then
+			first_snapshot="$candidate_dir"
+			break
+		fi
+	done
+	if [[ -z "$first_snapshot" ]] || ! grep -Fq '"keep-v1"' "$first_snapshot/opencode.json"; then
+		print_result "GH#42542: V1 shared config protected and snapshotted" 1 "Backup snapshot missing prior content"
+		return 0
+	fi
+
+	# 2. Once steady-state, an unchanged rerun must not create a duplicate snapshot.
+	if ! output=$(HOME="$fake_home" TEST_OPENCODE_VERSION='1.19.6' \
+		AIDEVOPS_OPENCODE_PROFILE=v2 AIDEVOPS_OPENCODE_PROFILE_FILE="$profile_file" \
+		python3 "$SCRIPTS_DIR/agent-discovery.py" dummy opencode-json 2>&1); then
+		print_result "GH#42542: V1 shared config protected and snapshotted" 1 "$output"
+		return 0
+	fi
+	local steady_snapshot_count
+	steady_snapshot_count=$(find "$backup_base" -mindepth 1 -maxdepth 1 -type d -name '20*_*' 2>/dev/null | wc -l | tr -d ' ')
+	if ! output=$(HOME="$fake_home" TEST_OPENCODE_VERSION='1.19.6' \
+		AIDEVOPS_OPENCODE_PROFILE=v2 AIDEVOPS_OPENCODE_PROFILE_FILE="$profile_file" \
+		python3 "$SCRIPTS_DIR/agent-discovery.py" dummy opencode-json 2>&1); then
+		print_result "GH#42542: V1 shared config protected and snapshotted" 1 "$output"
+		return 0
+	fi
+	snapshot_count=$(find "$backup_base" -mindepth 1 -maxdepth 1 -type d -name '20*_*' 2>/dev/null | wc -l | tr -d ' ')
+	if [[ "$snapshot_count" -ne "$steady_snapshot_count" ]]; then
+		print_result "GH#42542: V1 shared config protected and snapshotted" 1 "Steady-state unchanged rerun created extra snapshot ($steady_snapshot_count -> $snapshot_count)"
+		return 0
+	fi
+
+	# 3. Missing opencode on PATH (default=v2) must still keep V1 shape.
+	local python_bin
+	python_bin=$(command -v python3)
+	if ! output=$(HOME="$fake_home" PATH="/usr/bin:/bin" \
+		AIDEVOPS_OPENCODE_PROFILE_FILE="$profile_file" \
+		"$python_bin" "$SCRIPTS_DIR/agent-discovery.py" dummy opencode-json 2>&1); then
+		print_result "GH#42542: V1 shared config protected and snapshotted" 1 "$output"
+		return 0
+	fi
+	if python3 - "$config_path" <<'PY'; then
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    config = json.load(handle)
+
+for v2_key in ("agents", "plugins", "permissions", "providers", "update"):
+    assert v2_key not in config, v2_key
+assert config["autoupdate"] is False
+PY
+		print_result "GH#42542: V1 shared config protected and snapshotted" 0
+	else
+		print_result "GH#42542: V1 shared config protected and snapshotted" 1 "Missing-PATH run wrote V2 keys"
 	fi
 	return 0
 }
@@ -446,6 +549,7 @@ main() {
 	test_opencode_config_persists_managed_directory_permissions
 	test_opencode_v2_config_and_v1_rollback
 	test_opencode_installed_v2_without_override
+	test_opencode_v1_protected_from_v2_and_backed_up
 	test_opencode_agent_discovery_runs
 	test_opencode_agent_discovery_cli_is_non_mutating
 	test_missing_subagent_warning

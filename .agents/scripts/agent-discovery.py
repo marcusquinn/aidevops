@@ -12,7 +12,7 @@ _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(_SCRIPT_DIR, 'lib'))
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
-from discovery_utils import atomic_json_write
+from discovery_utils import atomic_json_write, snapshot_opencode_config
 from opencode_v2_mcp_migrate import mcp_server_to_v1, mcp_server_to_v2
 from agent_config import (
     discover_primary_agents, validate_subagent_refs,
@@ -33,26 +33,50 @@ agents_dir = os.path.expanduser("~/.aidevops/agents")
 OPENCODE_SHARED_CONFIG_PATH = os.path.expanduser("~/.config/opencode/opencode.json")
 
 
-def _shared_profile_selector():
-    """Load the shared-config profile selector from opencode-runtime-profile.py.
+_PROFILE_MODULE = None
+_PROFILE_DOCUMENT = None
 
-    The selector ignores an AIDEVOPS_OPENCODE_PROFILE exported by the isolated
-    opencode2 shim (its OPENCODE_CONFIG targets a private file), so a setup run
-    from such a session never rewrites the shared config in V2 shape. Without
-    an override it detects the installed global `opencode` (GH#38922).
-    """
+
+def _load_profile_module():
+    """Load opencode-runtime-profile.py once for shared profile and safety checks."""
+    global _PROFILE_MODULE
+    if _PROFILE_MODULE is not None:
+        return _PROFILE_MODULE
     helper = Path(__file__).resolve().parent / 'opencode-runtime-profile.py'
     try:
         spec = importlib.util.spec_from_file_location('opencode_runtime_profile', helper)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        return module.shared_config_profile
+        _PROFILE_MODULE = module
+        return module
     except (AttributeError, ImportError, OSError, SyntaxError):
-        return lambda document: document['default']
+        return None
+
+
+def _shared_profile_selector():
+    """Load the shared-config profile selector from opencode-runtime-profile.py.
+
+    The selector ignores an AIDEVOPS_OPENCODE_PROFILE exported by the isolated
+    opencode2 shim, refuses V2 schema when global `opencode` is 1.x, and fails
+    safe to v1 when the helper or binary is unavailable (GH#38922, GH#42542).
+    """
+    module = _load_profile_module()
+    if module is not None and hasattr(module, 'shared_config_profile'):
+        return module.shared_config_profile
+    return lambda _document: 'v1'
+
+
+def _global_opencode_is_v1():
+    """Return True when the installed global `opencode` binary probes as V1."""
+    module = _load_profile_module()
+    if module is None or _PROFILE_DOCUMENT is None or not hasattr(module, 'installed_profile'):
+        return False
+    return module.installed_profile(_PROFILE_DOCUMENT) == 'v1'
 
 
 def _load_opencode_profile():
     """Load the selected OpenCode major from the shared runtime profile."""
+    global _PROFILE_DOCUMENT
     candidates = [
         os.environ.get('AIDEVOPS_OPENCODE_PROFILE_FILE'),
         os.path.join(agents_dir, 'configs', 'opencode-runtime-profiles.json'),
@@ -63,6 +87,7 @@ def _load_opencode_profile():
         try:
             with open(candidate, 'r', encoding='utf-8') as handle:
                 document = json.load(handle)
+            _PROFILE_DOCUMENT = document
             profile_id = select_profile(document)
             profile = document['profiles'][profile_id]
             return profile_id, profile
@@ -417,6 +442,18 @@ def output_opencode_json():
         # V2 MCP registration is owned by the plugin's mcp.transform adapter.
         # User-defined and previously persisted entries remain under mcp.servers.
         pass
+
+    if OPENCODE_PROFILE_ID == 'v2' and _global_opencode_is_v1():
+        print(
+            f"Error: Refusing to write V2 schema to {config_path} while global opencode is V1",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    payload_bytes = json.dumps(config, indent=2).encode('utf-8')
+    snapshot_path = snapshot_opencode_config(config_path, payload_bytes)
+    if snapshot_path:
+        print(f"  Backed up opencode.json to {os.path.dirname(snapshot_path)}")
 
     atomic_json_write(config_path, config)
 

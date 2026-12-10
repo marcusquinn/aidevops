@@ -7,7 +7,6 @@ import importlib.util
 import json
 import os
 import re
-import shutil
 import subprocess  # nosec B404 -- fixed `--version` argv probe only, never a shell
 import sys
 from pathlib import Path
@@ -64,13 +63,62 @@ def profile_for_major(document, major):
     return ''
 
 
+def _v2_runtime_roots():
+    """Return normalized roots belonging to the isolated OpenCode V2 runtime."""
+    roots = []
+    for raw in (os.environ.get('AIDEVOPS_OPENCODE_V2_ROOT'), '~/.aidevops/runtimes/opencode-v2'):
+        if not raw:
+            continue
+        expanded = os.path.normpath(os.path.expanduser(raw))
+        roots.append(expanded)
+        resolved = os.path.realpath(expanded)
+        if resolved not in roots:
+            roots.append(resolved)
+    return roots
+
+
+def _path_is_within(candidate, root):
+    return candidate == root or candidate.startswith(root + os.sep)
+
+
+def _path_is_v2_owned(path):
+    """Return True when path (or its realpath) lies inside an isolated V2 runtime."""
+    if not path:
+        return False
+    marker = os.path.join('.aidevops', 'runtimes', 'opencode-v2')
+    expanded = os.path.normpath(os.path.expanduser(path))
+    forms = (expanded, os.path.realpath(expanded))
+    roots = _v2_runtime_roots()
+    for form in forms:
+        if any(_path_is_within(form, root) for root in roots):
+            return True
+        if form.endswith(os.sep + marker) or (os.sep + marker + os.sep) in form:
+            return True
+    return False
+
+
+def _find_global_opencode_binary():
+    """Find the first global `opencode` on PATH, skipping isolated V2 runtime bins."""
+    path_env = os.environ.get('PATH', '')
+    for entry in path_env.split(os.pathsep):
+        if not entry:
+            continue
+        candidate = os.path.join(entry, 'opencode')
+        if not (os.path.isfile(candidate) and os.access(candidate, os.X_OK)):
+            continue
+        if _path_is_v2_owned(candidate):
+            continue
+        return candidate
+    return None
+
+
 def installed_profile(document, binary=None):
     """Return the profile of the installed global OpenCode binary, or '' if unknown.
 
     This is the single installed-major detector shared by plugin setup, binary
     validation, agent config generation and the config verifier (GH#38922).
     """
-    binary = binary or shutil.which('opencode')
+    binary = binary or _find_global_opencode_binary()
     if not binary:
         return ''
     try:
@@ -86,23 +134,63 @@ def installed_profile(document, binary=None):
     return profile_for_major(document, int(match.group(1))) if match else ''
 
 
+def _isolated_session_reason():
+    """Return a non-empty reason when ambient env marks an isolated runtime session."""
+    session_config = os.environ.get('OPENCODE_CONFIG')
+    if session_config:
+        shared_config = os.path.expanduser('~/.config/opencode/opencode.json')
+        if os.path.realpath(os.path.expanduser(session_config)) != os.path.realpath(shared_config):
+            return 'OPENCODE_CONFIG targets another file'
+    if _path_is_v2_owned(os.environ.get('OPENCODE_CONFIG_DIR')):
+        return 'OPENCODE_CONFIG_DIR targets isolated V2 runtime'
+    if _path_is_v2_owned(os.environ.get('XDG_CONFIG_HOME')):
+        return 'XDG_CONFIG_HOME targets isolated V2 runtime'
+    return ''
+
+
+def _resolve_v2_shared_override(installed):
+    """Evaluate AIDEVOPS_OPENCODE_PROFILE=v2 against the global opencode binary."""
+    if installed == 'v1':
+        print('  Ignoring AIDEVOPS_OPENCODE_PROFILE=v2 for shared ~/.config/opencode/opencode.json '
+              '(global opencode is V1; isolated opencode2 uses its own config)', file=sys.stderr)
+        return 'v1'
+    if installed == 'v2' or os.environ.get('AIDEVOPS_OPENCODE_GLOBAL_V2') == '1':
+        return 'v2'
+    print('  Ignoring AIDEVOPS_OPENCODE_PROFILE=v2 for shared ~/.config/opencode/opencode.json '
+          '(set AIDEVOPS_OPENCODE_GLOBAL_V2=1 to write V2 schema without a global V2 binary)',
+          file=sys.stderr)
+    return 'v1'
+
+
+def _resolve_shared_override(document, override, installed):
+    """Evaluate AIDEVOPS_OPENCODE_PROFILE for ~/.config/opencode/opencode.json."""
+    reason = _isolated_session_reason()
+    if reason:
+        print(f'  Ignoring AIDEVOPS_OPENCODE_PROFILE={override} from isolated runtime session '
+              f'({reason})', file=sys.stderr)
+        return None
+    if override == 'v2':
+        return _resolve_v2_shared_override(installed)
+    return override if override in document['profiles'] else None
+
+
 def shared_config_profile(document):
     """Return the profile that governs the shared ~/.config/opencode config.
 
-    An explicit AIDEVOPS_OPENCODE_PROFILE wins, except when it comes from an
-    isolated runtime session whose OPENCODE_CONFIG targets another file. Then
-    the installed global `opencode` decides, and the document default last.
+    Shared ~/.config/opencode/opencode.json belongs to the global `opencode`
+    binary. Explicit AIDEVOPS_OPENCODE_PROFILE=v1 rollback always wins; V2 is
+    emitted only when global `opencode` probes as 2.x, or when
+    AIDEVOPS_OPENCODE_GLOBAL_V2=1 is explicitly set while global `opencode` is
+    not 1.x. Missing/unparseable global binaries fail safe to v1 rather than
+    inheriting document['default'] (GH#42542).
     """
+    installed = installed_profile(document)
     override = os.environ.get('AIDEVOPS_OPENCODE_PROFILE')
     if override:
-        session_config = os.environ.get('OPENCODE_CONFIG')
-        shared_config = os.path.expanduser('~/.config/opencode/opencode.json')
-        if not session_config or os.path.realpath(os.path.expanduser(session_config)) == os.path.realpath(
-                shared_config):
-            return override
-        print(f'  Ignoring AIDEVOPS_OPENCODE_PROFILE={override} from isolated runtime session '
-              f'(OPENCODE_CONFIG targets another file)', file=sys.stderr)
-    return installed_profile(document) or document['default']
+        resolved = _resolve_shared_override(document, override, installed)
+        if resolved:
+            return resolved
+    return installed or 'v1'
 
 
 def format_value(value):
