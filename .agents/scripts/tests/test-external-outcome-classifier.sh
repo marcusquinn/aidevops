@@ -370,12 +370,74 @@ test_pr2_capability_clearing_and_storm_bound() {
 	return 0
 }
 
+test_pr2_rearm_accounting_and_fingerprint_bound() {
+	local p2_home="${TEST_ROOT}/p2-home-fp"
+	local ro_home="${TEST_ROOT}/p2-home-ro"
+	local rc=0 now=""
+	mkdir -p "$p2_home" "${ro_home}/.aidevops/logs"
+	# Make dispatch-negative-cache a regular file so mkdir/mktemp fails deterministically.
+	printf 'blocked\n' >"${ro_home}/.aidevops/logs/dispatch-negative-cache"
+
+	# 1. Unwritable dispatch-negative-cache rejects re-arm and retains the hold.
+	(
+		export HOME="$ro_home"
+		export LOGFILE="${TEST_ROOT}/p2-ro-pulse.log"
+		export AIDEVOPS_REARM_MAX_PER_WINDOW=3
+		_DISPATCH_CAPABILITY_COOLDOWN_TTL_SECONDS=3600
+		_dispatch_stats_increment() {
+			printf '%s\n' "$1" >>"${TEST_ROOT}/p2-ro-stats.log"
+			return 0
+		}
+		# shellcheck source=../pulse-dispatch-lib-candidates-capability.sh
+		source "${SCRIPTS_DIR}/pulse-dispatch-lib-candidates-capability.sh"
+		now=$(date +%s)
+		if _dispatch_rearm_storm_allow owner/repo 404 "$H_CAPABILITY" "$now"; then
+			exit 1
+		fi
+		grep -q '^dispatch_rearm_storm_accounting_failed$' "${TEST_ROOT}/p2-ro-stats.log" || exit 2
+	) || rc=$?
+	assert_rc "unwritable negative-cache fails closed and retains hold" 0 "$rc"
+
+	# 2. Capability-fingerprint releases consume and enforce the re-arm storm budget.
+	rc=0
+	(
+		export HOME="$p2_home"
+		export LOGFILE="${TEST_ROOT}/p2-fp-pulse.log"
+		export AIDEVOPS_REARM_MAX_PER_WINDOW=1
+		export AIDEVOPS_REARM_WINDOW_SECONDS=3600
+		_DISPATCH_CAPABILITY_COOLDOWN_TTL_SECONDS=3600
+		_DISPATCH_CAPABILITY_FIELDS_JQ='[.number, .updatedAt, ""] | @tsv'
+		_dispatch_stats_increment() {
+			printf '%s\n' "$1" >>"${TEST_ROOT}/p2-fp-stats.log"
+			return 0
+		}
+		# shellcheck source=../pulse-dispatch-lib-candidates-capability.sh
+		source "${SCRIPTS_DIR}/pulse-dispatch-lib-candidates-capability.sh"
+		now=$(date +%s)
+		local cand='{"number":405,"repo_slug":"owner/repo","repo_path":"","updatedAt":"2026-12-10T00:00:00Z","labels":[]}'
+		_dispatch_capability_cooldown_record "$cand" 'DISPATCH_BLOCK_REASON reason=runner_capability_unmet signal=missing_secret cooldown=eligible' "$now"
+		# First fingerprint change is within budget (max=1) and releases immediately.
+		if _dispatch_capability_cooldown_active 405 owner/repo "fp-changed-1"; then
+			exit 1
+		fi
+		# Re-record cooldown; second fingerprint change in same window is storm-bounded and stays held.
+		_dispatch_capability_cooldown_record "$cand" 'DISPATCH_BLOCK_REASON reason=runner_capability_unmet signal=missing_secret cooldown=eligible' "$now"
+		if ! _dispatch_capability_cooldown_active 405 owner/repo "fp-changed-2"; then
+			exit 2
+		fi
+		grep -q '^dispatch_rearm_storm_bounded$' "${TEST_ROOT}/p2-fp-stats.log" || exit 3
+	) || rc=$?
+	assert_rc "capability-fingerprint releases enforce negative-cache storm budget" 0 "$rc"
+	return 0
+}
+
 test_outcome_taxonomy
 test_human_authority_holds_excluded
 test_automated_clearing_and_rearm
 test_call_site_integration
 test_pr2_deferred_and_source_clearing
 test_pr2_capability_clearing_and_storm_bound
+test_pr2_rearm_accounting_and_fingerprint_bound
 
 printf '\nSummary: %d passed, %d failed\n' "$PASS" "$FAIL"
 if [[ "$FAIL" -gt 0 ]]; then

@@ -28,15 +28,34 @@ _dispatch_rearm_storm_path() {
 	return 0
 }
 
+# Log and count failed durable re-arm accounting so callers retain the hold.
+_dispatch_rearm_storm_fail_accounting() {
+	local repo="$1" issue="$2" hold_kind="$3" step="$4"
+	local msg="[pulse-wrapper] Dispatch_max: #${issue} (${repo}) re-arm accounting failed (${step}) for ${hold_kind}; retaining hold"
+	if [[ -n "${LOGFILE:-}" ]]; then
+		printf '%s\n' "$msg" >>"$LOGFILE" 2>/dev/null || printf '%s\n' "$msg" >&2
+	else
+		printf '%s\n' "$msg" >&2
+	fi
+	if declare -F _dispatch_stats_increment >/dev/null 2>&1; then
+		_dispatch_stats_increment "dispatch_rearm_storm_accounting_failed"
+	fi
+	return 1
+}
+
 # Enforce bounded automated re-arm rate via the negative-cache directory.
-# Returns 0 (and records attempt) when within budget, 1 when storm-bounded.
+# Returns 0 (and durably records attempt) when within budget, 1 when
+# storm-bounded or when accounting cannot be persisted.
 _dispatch_rearm_storm_allow() {
 	local repo="$1" issue="$2" hold_kind="$3" now="$4"
 	local path="" window_start=0 count=0 tmp=""
 	if declare -F eoc_is_human_authority_hold >/dev/null 2>&1 && eoc_is_human_authority_hold "$hold_kind"; then
 		return 1
 	fi
-	path=$(_dispatch_rearm_storm_path "$repo" "$issue" "$hold_kind") || return 0
+	path=$(_dispatch_rearm_storm_path "$repo" "$issue" "$hold_kind") || {
+		_dispatch_rearm_storm_fail_accounting "$repo" "$issue" "$hold_kind" "path"
+		return 1
+	}
 	if [[ -f "$path" && ! -L "$path" ]]; then
 		IFS=$'\t' read -r window_start count <"$path" || true
 	fi
@@ -51,17 +70,25 @@ _dispatch_rearm_storm_allow() {
 		return 1
 	fi
 	count=$((count + 1))
-	mkdir -p "${path%/*}" 2>/dev/null || return 0
-	tmp=$(mktemp "${path}.XXXXXX" 2>/dev/null) || return 0
+	mkdir -p "${path%/*}" 2>/dev/null || {
+		_dispatch_rearm_storm_fail_accounting "$repo" "$issue" "$hold_kind" "mkdir"
+		return 1
+	}
+	tmp=$(mktemp "${path}.XXXXXX" 2>/dev/null) || {
+		_dispatch_rearm_storm_fail_accounting "$repo" "$issue" "$hold_kind" "mktemp"
+		return 1
+	}
 	chmod 600 "$tmp" 2>/dev/null || {
 		rm -f "$tmp"
-		return 0
+		_dispatch_rearm_storm_fail_accounting "$repo" "$issue" "$hold_kind" "chmod"
+		return 1
 	}
-	if printf '%s\t%s\n' "$window_start" "$count" >"$tmp" && mv -f "$tmp" "$path"; then
+	if printf '%s\t%s\n' "$window_start" "$count" >"$tmp" 2>/dev/null && mv -f "$tmp" "$path" 2>/dev/null; then
 		return 0
 	fi
 	rm -f "$tmp"
-	return 0
+	_dispatch_rearm_storm_fail_accounting "$repo" "$issue" "$hold_kind" "write"
+	return 1
 }
 
 # Atomically write a clearing-condition sidecar next to a capability cooldown.
@@ -185,12 +212,19 @@ _dispatch_capability_cooldown_active() {
 	# GH#37752: a record imported from this runner's own release observation
 	# is bound to the brief revision, not a clock; the TTL only bounds
 	# log-derived records.
-	if [[ ! "$stamp" =~ ^[0-9]+$ || "$cached" != "$fingerprint" ]] ||
+	if [[ ! "$stamp" =~ ^[0-9]+$ ]] ||
 		((now < stamp)) ||
 		{ [[ "$signal" != worker_observation ]] &&
 			((now - stamp >= _DISPATCH_CAPABILITY_COOLDOWN_TTL_SECONDS)); }; then
 		rm -f "$file" "${file}.clearing.json" 2>/dev/null || true
 		return 1
+	fi
+	if [[ "$cached" != "$fingerprint" ]]; then
+		if _dispatch_rearm_storm_allow "$repo" "$issue" "$_PDC_HOLD_CAPABILITY" "$now"; then
+			rm -f "$file" "${file}.clearing.json" 2>/dev/null || true
+			return 1
+		fi
+		return 0
 	fi
 	# Worker evidence is login-bound even if two identities share this HOME.
 	if [[ -n "$owner" ]]; then
