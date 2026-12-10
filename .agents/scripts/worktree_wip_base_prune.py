@@ -28,12 +28,12 @@ class Unreadable(Exception):
 
 
 def git(repo, *arguments):
+    """Run git in REPO and return the completed process."""
     binary = shutil.which("git")
     if binary is None:
         raise Unreadable("git unavailable")
-    result = subprocess.run([binary, "-C", str(repo), *arguments], capture_output=True,
-                            text=True, timeout=GIT_TIMEOUT, check=False)
-    return result
+    return subprocess.run([binary, "-C", str(repo), *arguments], capture_output=True,
+                          text=True, timeout=GIT_TIMEOUT, check=False)
 
 
 def pins(repo):
@@ -85,8 +85,7 @@ def registry_state(state_dir):
             connection.close()
     except (sqlite3.Error, ValueError) as error:
         raise Unreadable(f"registry unreadable: {error}") from error
-    live = {reference for reference, generation in receipts if generation not in retired}
-    return live
+    return {reference for reference, generation in receipts if generation not in retired}
 
 
 def prune(repo, root, state_dir, mode):
@@ -117,6 +116,7 @@ def prune(repo, root, state_dir, mode):
 
 
 def main():
+    """Validate arguments and run the prune pass."""
     if len(sys.argv) != 5 or sys.argv[4] not in ("dry-run", "apply"):
         raise SystemExit(__doc__)
     repo = Path(sys.argv[1])
