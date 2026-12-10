@@ -107,10 +107,10 @@ EOF
 	else
 		cat >"$stub_dir/launchctl" <<'EOF'
 #!/usr/bin/env bash
-# Stub: empty list (no aidevops label). GH#41204: health checks verify
-# registration with `launchctl print gui/<uid>/<label>`, which real launchd
-# answers with 113 when the service is absent.
-if [[ "$1" == "print" && "$2" == */*/* ]]; then
+# Stub: empty list (no aidevops label). GH#41204 / GH#41252: health checks verify
+# registration with `launchctl print gui/<uid>/<label>` and `launchctl print system/<label>`,
+# which real launchd answers with 113 when the service is absent.
+if [[ "$1" == "print" && "$2" == */* ]]; then
 	exit 113
 fi
 exit 0
@@ -481,6 +481,40 @@ if [[ "$rc" -eq 0 ]]; then
 else
 	print_result "enable --idempotent exits 0 when daemon already loaded" "FAIL" \
 		"got rc=$rc"
+fi
+
+# Test 8 (GH#42570): deploy_refused stays preserved while deployed VERSION is stale
+# and aidevops-update-check.sh surfaces AUTO_UPDATE_DEPLOY_REFUSED at session start.
+test_deploy_refused_persists_and_surfaces() (
+	local fixture
+	fixture=$(mktemp -d)
+	trap 'rm -rf "$fixture"' EXIT
+	local HOME="$fixture"
+	local STATE_FILE="$fixture/state.json"
+	local INSTALL_DIR="$fixture/repo"
+	mkdir -p "$HOME/.aidevops/agents" "$INSTALL_DIR"
+	printf '3.39.390\n' >"$HOME/.aidevops/agents/VERSION"
+	printf '{"last_status":"deploy_refused","last_reason":"Refusing incompatible source-access runtime deployment"}\n' >"$STATE_FILE"
+	# shellcheck source=../auto-update-helper-check.sh
+	source "$AGENT_SCRIPT_DIR/auto-update-helper-check.sh"
+	_state_has_unresolved_deploy_refusal "3.39.393" || return 1
+	printf '3.39.393\n' >"$HOME/.aidevops/agents/VERSION"
+	if _state_has_unresolved_deploy_refusal "3.39.393"; then
+		return 1
+	fi
+	local notice=""
+	notice=$(AIDEVOPS_AUTO_UPDATE_STATE_FILE="$STATE_FILE" bash -c '
+		set -euo pipefail
+		eval "$(sed -n "/^_check_auto_update_refusal() {/,/^}/p" "'"${AGENT_SCRIPT_DIR}"'/aidevops-update-check.sh")"
+		_check_auto_update_refusal
+	')
+	[[ "$notice" == "AUTO_UPDATE_DEPLOY_REFUSED: Refusing incompatible source-access runtime deployment" ]] || return 1
+	return 0
+)
+if test_deploy_refused_persists_and_surfaces; then
+	print_result "deploy_refused persists across stale checks and surfaces in aidevops-update-check.sh" "PASS"
+else
+	print_result "deploy_refused persists across stale checks and surfaces in aidevops-update-check.sh" "FAIL"
 fi
 
 echo ""

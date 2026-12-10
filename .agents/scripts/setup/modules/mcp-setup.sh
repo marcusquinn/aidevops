@@ -17,7 +17,9 @@ source "${BASH_SOURCE[0]%/*}/../_opencode_config_paths.sh"
 # GH#38922: prefer the runtime-profile helper from this source tree.
 _SETUP_MCP_OPENCODE_PROFILE_HELPER="${BASH_SOURCE[0]%/*}/../../opencode-runtime-profile.py"
 _SETUP_MCP_OPENCODE_V2_SEED_HELPER="${BASH_SOURCE[0]%/*}/../_opencode_v2_seed.py"
+_SETUP_MCP_OPENCODE_V2_OAUTH_POOL_MIGRATE_HELPER="${BASH_SOURCE[0]%/*}/../_opencode_v2_oauth_pool_migrate.py"
 _SETUP_MCP_OPENCODE_V2_MCP_MIGRATE_HELPER="${BASH_SOURCE[0]%/*}/../../opencode_v2_mcp_migrate.py"
+_SETUP_MCP_OPENCODE_V2_CRED_MIGRATE_HELPER="${BASH_SOURCE[0]%/*}/../../opencode_v2_credential_migrate.py"
 
 _SETUP_GOOGLE_ANALYTICS_MCP_KEY="google-analytics-mcp"
 _SETUP_GOOGLE_ANALYTICS_MCP_LABEL="Google Analytics MCP"
@@ -890,6 +892,51 @@ _setup_opencode_v2_report_missing_user_mcps() {
 	return 0
 }
 
+# GH#42570: merge any legacy isolated V2 preview OAuth pool into the single
+# .lock.d-locked ~/.aidevops/oauth-pool.json and archive the legacy copy so V1,
+# V2, and fleet remote-sync coordinate through one pool file.
+_setup_opencode_v2_migrate_oauth_pool() {
+	[[ "${AIDEVOPS_OPENCODE_GLOBAL_V2:-0}" != "1" ]] || return 0
+	[[ -z "${AIDEVOPS_OPENCODE_V2_ROOT:-}" && -z "${AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE:-}" ]] || return 0
+	[[ -f "$_SETUP_MCP_OPENCODE_V2_OAUTH_POOL_MIGRATE_HELPER" ]] || return 0
+	command -v python3 >/dev/null 2>&1 || return 0
+	local legacy_pool="${HOME}/.aidevops/runtimes/opencode-v2/auth/oauth-pool.json"
+	local unified_pool="${AIDEVOPS_OAUTH_POOL_FILE:-${HOME}/.aidevops/oauth-pool.json}"
+	[[ -f "$legacy_pool" && ! -L "$legacy_pool" ]] || return 0
+	local summary=""
+	summary=$(python3 "$_SETUP_MCP_OPENCODE_V2_OAUTH_POOL_MIGRATE_HELPER" "$legacy_pool" "$unified_pool" 2>/dev/null || true)
+	if [[ -n "$summary" ]]; then
+		print_info "OpenCode V2 OAuth pool unified into ~/.aidevops/oauth-pool.json ($summary)"
+	fi
+	return 0
+}
+
+# GH#42570: automatically migrate missing static V1 type:api keys into a live
+# loopback V2 service during setup / auto-update (opt-out: AIDEVOPS_OPENCODE_V2_AUTO_MIGRATE_API_KEYS=0).
+# Never copies OAuth tokens or prints secret values; skips silently when V2 is offline.
+_setup_opencode_v2_migrate_api_keys() {
+	local v2_config="$1"
+	[[ "${AIDEVOPS_OPENCODE_GLOBAL_V2:-0}" != "1" ]] || return 0
+	[[ "${AIDEVOPS_OPENCODE_V2_AUTO_MIGRATE_API_KEYS:-1}" != "0" ]] || return 0
+	[[ -f "$_SETUP_MCP_OPENCODE_V2_CRED_MIGRATE_HELPER" ]] || return 0
+	command -v python3 >/dev/null 2>&1 || return 0
+	local v1_auth="${HOME}/.local/share/opencode/auth.json"
+	local v2_root="${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}"
+	local v2_state_home="${AIDEVOPS_OPENCODE_V2_STATE_HOME:-${v2_root}/state}"
+	local service_json="${v2_state_home}/opencode/service.json"
+	[[ -f "$v1_auth" && ! -L "$v1_auth" && -f "$service_json" && ! -L "$service_json" ]] || return 0
+	local out=""
+	out=$(python3 "$_SETUP_MCP_OPENCODE_V2_CRED_MIGRATE_HELPER" \
+		--v1-auth "$v1_auth" --v2-config "$v2_config" --service-json "$service_json" \
+		migrate --yes 2>/dev/null || true)
+	if [[ "$out" == *"Verified connected in V2 /api/integration:"* ]]; then
+		local verified_line=""
+		verified_line=$(grep -m1 'Verified connected in V2 /api/integration:' <<<"$out" || true)
+		[[ -n "$verified_line" ]] && print_info "OpenCode V2 API-key auto-migration: $verified_line"
+	fi
+	return 0
+}
+
 _setup_opencode_v2_prepare_config() {
 	local config_home="$1" opencode_config_dir="$2" opencode_config="$3"
 	local opencode_config_parent="" dir=""
@@ -904,7 +951,9 @@ _setup_opencode_v2_prepare_config() {
 	if [[ ! -e "$opencode_config" ]]; then
 		(umask 077 && printf '{}\n' >"$opencode_config") || return 1
 	fi
+	_setup_opencode_v2_migrate_oauth_pool
 	_setup_opencode_v2_seed_from_v1 "$opencode_config"
+	_setup_opencode_v2_migrate_api_keys "$opencode_config"
 	_setup_opencode_v2_report_missing_user_mcps "$opencode_config"
 	_setup_opencode_v2_link_framework_guide "$opencode_config_dir"
 	return 0

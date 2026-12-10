@@ -223,10 +223,16 @@ the effective trigger. The option does not take effect when the host has disable
 automatic compaction. Test the resolved model and threshold before relying on
 it for expensive long-context work.
 
-The V2 preview does not copy V1's mutable OpenCode auth database or aidevops
-OAuth pool. To check which V1 provider credentials or custom `provider` configs
-are missing in V2 and migrate opt-in V1 API keys (`type: "api"`) through V2's
-loopback integration API:
+OpenCode V1 and V2 share the single `.lock.d`-locked aidevops OAuth pool
+(`~/.aidevops/oauth-pool.json`, GH#42570) so V1, V2, and `oauth-pool-remote-sync`
+coordinate token refreshes without racing on duplicate refresh tokens. During
+`aidevops update` / `setup.sh`, any legacy preview pool at
+`~/.aidevops/runtimes/opencode-v2/auth/oauth-pool.json` is automatically merged
+under `.lock.d` (newest healthy expiry wins per account) and archived to
+`oauth-pool.json.migrated`. Static V1 API keys (`type: "api"` in
+`~/.local/share/opencode/auth.json`) are also migrated automatically into a
+running loopback V2 service during `aidevops update` (opt out with
+`AIDEVOPS_OPENCODE_V2_AUTO_MIGRATE_API_KEYS=0`), or run manually on demand:
 
 ```bash
 aidevops opencode-runtime status
@@ -235,9 +241,9 @@ aidevops opencode-runtime migrate-credentials --provider openrouter
 ```
 
 `migrate-credentials` submits API keys in-process via `POST /api/integration/{id}/connect/key`
-without copying OAuth tokens or printing secret values. Custom V1 `provider`
-config blocks are listed separately because V2 uses `providers` with `package`
-and `settings.baseURL`.
+without copying V1 OpenCode `auth.json` OAuth tokens or printing secret values.
+Custom V1 `provider` config blocks are listed separately because V2 uses
+`providers` with `package` and `settings.baseURL`.
 
 To import active V1 session history (default and per-project V1 SQLite databases)
 into the isolated V2 database without modifying V1 databases or unpacking sealed
@@ -253,17 +259,15 @@ importing, preserves parent-before-child session ordering, and persists a
 resumable state file so reruns only import new V1 sessions. Sealed monthly
 archive segments remain read-only and searchable via `session_text_search.py`.
 
-For pooled Anthropic and OpenAI OAuth auth, enroll independently into the
-shim's private pool (never copy the V1 pool):
+For pooled Anthropic and OpenAI OAuth auth, enroll into the shared aidevops pool
+(set `AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE` only when intentionally isolating a
+separate sandbox pool; never copy one pool file into a second live pool):
 
 ```bash
-AIDEVOPS_OAUTH_POOL_FILE="$HOME/.aidevops/runtimes/opencode-v2/auth/oauth-pool.json" \
-  "$HOME/.aidevops/agents/scripts/oauth-pool-helper.sh" add anthropic
-AIDEVOPS_OAUTH_POOL_FILE="$HOME/.aidevops/runtimes/opencode-v2/auth/oauth-pool.json" \
+"$HOME/.aidevops/agents/scripts/oauth-pool-helper.sh" add anthropic
 AIDEVOPS_OPENAI_ADD_MODE=callback \
   "$HOME/.aidevops/agents/scripts/oauth-pool-helper.sh" add openai
-AIDEVOPS_OAUTH_POOL_FILE="$HOME/.aidevops/runtimes/opencode-v2/auth/oauth-pool.json" \
-  "$HOME/.aidevops/agents/scripts/oauth-pool-helper.sh" status all
+"$HOME/.aidevops/agents/scripts/oauth-pool-helper.sh" status all
 ```
 
 When `opencode` itself is version 2 or later, OpenAI pool enrollment automatically
