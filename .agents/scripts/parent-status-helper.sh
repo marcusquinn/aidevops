@@ -139,22 +139,44 @@ _fetch_child_pr() {
 		return 0
 	fi
 
-	# Search for open and closed PRs that reference this issue.
-	# The Development section (closes/resolves/fixes) is the canonical link.
+	# Search for PRs mentioning the number, then keep only those that close or
+	# explicitly target the child (casual prose mentions are ignored).
 	local pr_json
 	pr_json=$(gh pr list --repo "$repo" \
 		--search "is:pr in:body ${child_num}" \
 		--state all \
-		--json number,title,state,mergedAt,mergeStateStatus \
-		--limit 5 2>/dev/null) || pr_json="[]"
+		--json number,title,state,mergedAt,mergeStateStatus,body,headRefName,closingIssuesReferences \
+		--limit 30 2>/dev/null) || pr_json="[]"
 
-	# Return the first PR that references "#<child_num>" in its body exactly
-	local owner="${repo%%/*}"
-	local reponame="${repo##*/}"
 	local result
-	result=$(printf '%s' "$pr_json" | jq --argjson n "$child_num" \
-		'[.[] | select(.number != null)] | first // null' 2>/dev/null) || result="${_json_null}"
+	result=$(_select_child_pr "$pr_json" "$child_num") || result="${_json_null}"
 	echo "$result"
+	return 0
+}
+
+# Select the representative PR that closes/targets child issue N.
+# Matches closingIssuesReferences, closing keywords in body, or GH#N / ghN in
+# title or branch (word-bounded). Prefers MERGED, then OPEN, then CLOSED.
+# Arguments: $1 - PR list JSON, $2 - child issue number
+# Echo: compact PR object (body/refs stripped) or "null"
+_select_child_pr() {
+	local pr_json="$1"
+	local child_num="$2"
+	printf '%s' "$pr_json" | jq -c --argjson n "$child_num" '
+		def num: tostring;
+		def kw: "(close[sd]?|fix(e[sd])?|resolve[sd]?)[: ]+(#|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#)" + ($n | num) + "([^0-9]|$)";
+		def tgt: "(^|[^A-Za-z0-9])(GH#|GH-|gh)" + ($n | num) + "([^0-9]|$)";
+		def rank: if .state == "MERGED" then 0 elif .state == "OPEN" then 1 else 2 end;
+		[ .[]
+		  | select(.number != null)
+		  | select(
+		      ((.closingIssuesReferences // []) | any(.number == $n))
+		      or ((.body // "") | test(kw; "i"))
+		      or ((.title // "") | test(tgt; "i"))
+		      or ((.headRefName // "") | test(tgt; "i"))
+		    )
+		  | del(.body, .headRefName, .closingIssuesReferences)
+		] | sort_by(rank) | first // null' 2>/dev/null
 	return 0
 }
 
@@ -1092,4 +1114,6 @@ main() {
 	return 0
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]:-$0}" == "$0" ]]; then
+	main "$@"
+fi

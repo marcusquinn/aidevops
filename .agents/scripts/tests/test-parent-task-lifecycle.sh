@@ -550,6 +550,33 @@ else
 	echo "${TEST_RED}FAIL${TEST_NC}: B13: parent-status-helper JSON unexpected: ${b13_json}"
 fi
 
+# B14: _select_child_pr ignores prose mentions, matches closing/targeted PRs (t19663)
+B14_PRS='[
+ {"number":42513,"title":"fix: other","state":"MERGED","body":"Closes #42496\n## Runtime Testing\nchecked #42502 and #42504","headRefName":"bugfix/x","closingIssuesReferences":[{"number":42496}]},
+ {"number":42600,"title":"fix: y","state":"OPEN","body":"Resolves #42502","headRefName":"bugfix/y","closingIssuesReferences":[]},
+ {"number":42601,"title":"GH#42504: z","state":"CLOSED","body":"","headRefName":"bugfix/z","closingIssuesReferences":[]},
+ {"number":42602,"title":"w","state":"MERGED","body":"Ref #42505","headRefName":"feature/auto-gh42505-w","closingIssuesReferences":[]},
+ {"number":42603,"title":"v","state":"MERGED","body":"","headRefName":"b","closingIssuesReferences":[{"number":42510}]}
+]'
+b14_check() {
+	local label="$1" n="$2" expect="$3" got
+	got=$(bash -c 'source "$1" >/dev/null 2>&1; _select_child_pr "$2" "$3"' _ "${SCRIPT_DIR}/parent-status-helper.sh" "$B14_PRS" "$n" | jq -r '.number // "null"')
+	TESTS_RUN=$((TESTS_RUN + 1))
+	if [[ "$got" == "$expect" ]]; then
+		echo "${TEST_GREEN}PASS${TEST_NC}: B14 ${label}"
+	else
+		TESTS_FAILED=$((TESTS_FAILED + 1))
+		echo "${TEST_RED}FAIL${TEST_NC}: B14 ${label}: expected ${expect}, got ${got}"
+	fi
+	return 0
+}
+b14_check "prose mention only (#42505 via Ref) matches by branch GH id only" 42505 42602
+b14_check "prose mention in testing notes is not matched" 42501 null
+b14_check "Resolves keyword matches" 42502 42600
+b14_check "GH# in title matches" 42504 42601
+b14_check "closingIssuesReferences matches" 42510 42603
+b14_check "word boundary: #4250 does not match #42502" 4250 null
+
 # ============================================================
 echo ""
 echo "${TEST_BLUE}=== Results: ${TESTS_RUN} tests, ${TESTS_FAILED} failed ===${TEST_NC}"
