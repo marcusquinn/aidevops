@@ -1506,7 +1506,7 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19656 lifecycle cleanup: review every ready row each pass, retire from a separate queue (one slow retirement no longer ends the review) #bug ref:GH#42463 pr:#42468 logged:2026-12-10 completed:2026-12-10
 
-- [ ] t19657 dispatch: a worker that aborts at prelaunch should release its own never-bound worktree generation instead of leaving it for the 6 h never-bound closure #auto-dispatch #bug tier:thinking ref:GH#42465 logged:2026-12-10
+- [x] t19657 dispatch: a worker that aborts at prelaunch should release its own never-bound worktree generation instead of leaving it for the 6 h never-bound closure #auto-dispatch #bug tier:thinking ref:GH#42465 logged:2026-12-10 pr:#42470 completed:2026-12-10
 
 ## In Progress
 
