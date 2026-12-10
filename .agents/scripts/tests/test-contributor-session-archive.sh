@@ -674,7 +674,7 @@ test_session_engine_sibling_modules_deploy_together() {
 		"${SCRIPT_DIR}/../session_time_db.py" "${SCRIPT_DIR}/../session_time_db_roots.py" \
 		"${SCRIPT_DIR}/../session_time_aggregate.py" "${SCRIPT_DIR}/../session_time_archive.py" \
 		"${SCRIPT_DIR}/../session_time_incremental.py" "${SCRIPT_DIR}/../session_time_incremental_obs.py" \
-		"${SCRIPT_DIR}/../session_time_state.py" \
+		"${SCRIPT_DIR}/../session_time_state.py" "${SCRIPT_DIR}/../session_time_store.py" "${SCRIPT_DIR}/../session_time_codec.py" \
 		"${SCRIPT_DIR}/../opencode_db_compat.py" "${SCRIPT_DIR}/../opencode_db_discovery.py" "$deploy_dir/"
 	cp -R "${SCRIPT_DIR}/../profile_harness_metrics" "$deploy_dir/"
 	local output
