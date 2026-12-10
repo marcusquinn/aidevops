@@ -10,6 +10,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.388] - 2026-12-10
+
+### Added
+
+- unify ShellCheck gate definitions and add parity test (GH#41328) (#42425)
+- allow xhigh/max specialist_advisor variants and exempt from same-model parent clamp (#42434)
+- derive fixture copy sets from source graph (For #41328) (#42424)
+- shared external-outcome classifier and completion/rate-limit routing (t19517, For #41329) (#42432)
+- single ownership resolver and conflict reason tokens (GH#41326) (#42430)
+- host-fact resolvers and re-derivation validator (GH#41327) (#42423)
+
+### Changed
+
+- Tests: pin V1 profile in test-tool-version-check-opencode.sh (#42439)
+- Maintenance: mark t19516 complete (pr:#42425 completed:2026-12-10) (#42435)
+- Maintenance: mark t19515 complete (pr:#42423 completed:2026-12-10) (#42407)
+
+### Fixed
+
+- fall back unconfigured V2 to V1, classify exit-86 guards, and trip runner-health (#42437)
+- keep runtime-events emitter contract for merged_pr_reap (#42431)
+
 ## [3.39.387] - 2026-12-10
 
 ### Changed
