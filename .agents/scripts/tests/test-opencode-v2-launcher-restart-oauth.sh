@@ -335,10 +335,15 @@ else
 fi
 
 # 10. agent-discovery.py prefers stable V2 wrapper when present
-mkdir -p "${STABLE_HOME}/.config/opencode"
+mkdir -p "${STABLE_HOME}/.config/opencode" "${STABLE_HOME}/global-v2-bin"
+cat >"${STABLE_HOME}/global-v2-bin/opencode" <<'SHIM'
+#!/usr/bin/env bash
+printf 'opencode v2.4.6\n'
+SHIM
+chmod +x "${STABLE_HOME}/global-v2-bin/opencode"
 printf '{"plugins":["file:///legacy/plugins/opencode-aidevops/v2-plugin","file:///custom/other.mjs"]}\n' \
 	>"${STABLE_HOME}/.config/opencode/opencode.json"
-HOME="$STABLE_HOME" AIDEVOPS_OPENCODE_PROFILE=v2 \
+HOME="$STABLE_HOME" PATH="${STABLE_HOME}/global-v2-bin:${PATH}" AIDEVOPS_OPENCODE_PROFILE=v2 \
 	python3 "${SCRIPTS_DIR}/agent-discovery.py" dummy opencode-json >/dev/null 2>&1
 if jq -e --arg expected "file://${STABLE_WRAPPER}" \
 	'(.plugins | index($expected)) != null and (.plugins | index("file:///custom/other.mjs")) != null and ([.plugins[] | select(contains("/plugins/opencode-aidevops/"))] == [$expected])' \
