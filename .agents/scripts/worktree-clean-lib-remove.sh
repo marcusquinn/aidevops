@@ -26,7 +26,24 @@ _clean_skip_pinned_worktree() {
 	# GH#41651: durable recovery hold beats every removal route, including the
 	# terminal-PR path in _clean_classify_worktree that bypasses should_skip_cleanup.
 	_skip_cleanup_for_recovery_hold "$wt_path" "$wt_branch" && return 0
+	_clean_skip_registry_managed_worktree "$wt_path" && return 0
 	return 1
+}
+
+# Returns 0 when a non-interactive sweep must leave the worktree to the
+# lifecycle registry: it holds an open generation marker, so Bash removal would
+# create an unattributed registry absence (GH#42509). Interactive clean and
+# legacy (unenrolled) worktrees are unaffected.
+_clean_skip_registry_managed_worktree() {
+	local wt_path="$1"
+	local gitdir=""
+
+	[[ "${auto_mode:-false}" == true ]] || return 1
+	gitdir=$(git -C "$wt_path" rev-parse --absolute-git-dir 2>/dev/null) || return 1
+	[[ -e "${gitdir}/aidevops-generation.json" ]] || return 1
+	printf 'Skipping %s: managed by lifecycle registry\n' "$wt_path" >&2
+	log_worktree_removal_event "$_WTAR_SKIPPED" "$_WTAR_WH_CALLER" "$wt_path" "registry-managed" "$_WT_CLEAN_MODE_SKIPPED"
+	return 0
 }
 
 # Determine if a worktree entry is merged, and print it if so.
