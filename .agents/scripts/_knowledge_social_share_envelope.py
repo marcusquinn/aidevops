@@ -25,7 +25,6 @@ from _knowledge_social_share_crypto import (
     HEX_64,
     KEM_ALGORITHM,
     KEY_BYTES,
-    MLKEM768PublicKey,
     SCHEMA_VERSION,
     PrivateIdentity,
     PublicIdentity,
@@ -35,13 +34,15 @@ from _knowledge_social_share_crypto import (
     b64d,
     b64e,
     canonical_json,
-    hpke,
-    require_pq_runtime,
     validate_opaque,
     validate_positive_int,
 )
+from _knowledge_social_share_pq import (
+    BATCH_SCHEMA_PQ,
+    unwrap_content_key_pq,
+    wrap_content_key_pq,
+)
 
-BATCH_SCHEMA_PQ = 2
 BATCH_KIND = "social-shared-batch"
 GRANT_KIND = "social-workspace-grant"
 REVOCATION_KIND = "social-workspace-revocation"
@@ -53,7 +54,6 @@ MAX_BATCH_PLAINTEXT_BYTES = 64 * 1024 * 1024
 CAPABILITIES = {"knowledge.read", "knowledge.write"}
 BATCH_AAD = b"aidevops-social-shared-batch-v1"
 WRAP_INFO = b"aidevops-social-shared-key-wrap-v1"
-WRAP_INFO_PQ = b"aidevops-social-shared-key-wrap-v2"
 
 
 @dataclass(frozen=True)
@@ -68,6 +68,7 @@ class BatchParameters:
     scope: WorkspaceScope
     sequence: int
     expires_at: int | None = None
+    allow_legacy_recipients: bool = False
 
 
 def _sender_fields(sender: PublicIdentity) -> dict[str, Any]:
@@ -232,55 +233,11 @@ def _derive_wrap_key(
     ).derive(shared)
 
 
-def _pq_suite() -> Any:
-    require_pq_runtime()
-    return hpke.Suite(hpke.KEM.MLKEM768_X25519, hpke.KDF.HKDF_SHA256, hpke.AEAD.AES_256_GCM)
-
-
-def _pq_wrap_info(header: dict[str, Any], recipient: PublicIdentity) -> bytes:
-    context = {
-        "schema_version": header["schema_version"],
-        "distribution_id": header["distribution_id"],
-        "workspace_id": header["workspace_id"],
-        "corpus_id": header["corpus_id"],
-        "key_generation": header["key_generation"],
-        "batch_sequence": header["batch_sequence"],
-        "sender_principal_id": header["sender_principal_id"],
-        "sender_device_id": header["sender_device_id"],
-        "sender_signing_public_key": header["sender_signing_public_key"],
-        "recipient_principal_id": recipient.principal_id,
-        "recipient_device_id": recipient.device_id,
-        "kem_algorithm": KEM_ALGORITHM,
-    }
-    return WRAP_INFO_PQ + b"\n" + canonical_json(context)
-
-
-def _wrap_content_key_pq(
-    content_key: bytes, header: dict[str, Any], recipient: PublicIdentity
-) -> dict[str, Any]:
-    require_pq_runtime()
-    if recipient.kem_public_key is None or recipient.kem_algorithm != KEM_ALGORITHM:
-        raise ShareError("SOCIAL_SHARE_RECIPIENT_NOT_PQ", "recipient has no ML-KEM key", 3)
-    recipient_pq_pub = hpke.MLKEM768X25519PublicKey(
-        MLKEM768PublicKey.from_public_bytes(recipient.kem_public_key),
-        X25519PublicKey.from_public_bytes(recipient.encryption_public_key),
-    )
-    ciphertext = _pq_suite().encrypt(
-        content_key, recipient_pq_pub, info=_pq_wrap_info(header, recipient)
-    )
-    return {
-        "recipient_principal_id": recipient.principal_id,
-        "recipient_device_id": recipient.device_id,
-        "kem_algorithm": KEM_ALGORITHM,
-        "ciphertext": b64e(ciphertext),
-    }
-
-
 def _wrap_content_key(
     content_key: bytes, header: dict[str, Any], recipient: PublicIdentity
 ) -> dict[str, Any]:
     if recipient.kem_public_key is not None:
-        return _wrap_content_key_pq(content_key, header, recipient)
+        return wrap_content_key_pq(content_key, header, recipient, (b64e, canonical_json, ShareError))
     ephemeral_private = X25519PrivateKey.generate()
     ephemeral_public = ephemeral_private.public_key().public_bytes(
         serialization.Encoding.Raw, serialization.PublicFormat.Raw
@@ -311,19 +268,19 @@ def create_batch_envelope(
     sender: PrivateIdentity,
     recipients: list[PublicIdentity],
     parameters: BatchParameters,
-    *,
-    allow_legacy_recipients: bool = False,
 ) -> dict[str, Any]:
     scope = _validated_scope(parameters.scope)
     sequence = validate_positive_int(parameters.sequence, "batch_sequence")
     if parameters.expires_at is not None:
         validate_positive_int(parameters.expires_at, "expires_at")
-    parameters = BatchParameters(scope, sequence, parameters.expires_at)
+    parameters = BatchParameters(
+        scope, sequence, parameters.expires_at, parameters.allow_legacy_recipients
+    )
     unique = {(item.principal_id, item.device_id): item for item in recipients}
     if not unique or len(unique) > MAX_RECIPIENTS:
         raise ShareError("SOCIAL_SHARE_NO_RECIPIENTS", "active sharing recipient count is invalid", 5)
     all_pq = all(item.kem_public_key is not None for item in unique.values())
-    if not all_pq and not allow_legacy_recipients:
+    if not all_pq and not parameters.allow_legacy_recipients:
         raise ShareError(
             "SOCIAL_SHARE_RECIPIENT_NOT_PQ",
             "sharing recipient identity has no ML-KEM key; upgrade and re-grant or pass --allow-legacy-recipients",
@@ -424,31 +381,7 @@ def _unwrap_content_key(
 ) -> bytes:
     schema_version = int(header["schema_version"])
     if "kem_algorithm" in wrap:
-        if set(wrap) != {
-            "recipient_principal_id",
-            "recipient_device_id",
-            "kem_algorithm",
-            "ciphertext",
-        } or wrap.get("kem_algorithm") != KEM_ALGORITHM:
-            raise ShareError("SOCIAL_SHARE_INVALID", "unsupported sharing key-wrap algorithm", 3)
-        if recipient.kem_private_key is None:
-            raise ShareError(
-                "SOCIAL_SHARE_PQ_KEY_MISSING",
-                "local device has no ML-KEM key; run vault-message-helper.sh upgrade",
-                3,
-            )
-        require_pq_runtime()
-        own_pq = hpke.MLKEM768X25519PrivateKey(
-            recipient.kem_private_key, recipient.encryption_private_key
-        )
-        try:
-            return _pq_suite().decrypt(
-                b64d(str(wrap.get("ciphertext", "")), "wrapped content key"),
-                own_pq,
-                info=_pq_wrap_info(header, recipient.public),
-            )
-        except Exception as error:
-            raise ShareError("SOCIAL_SHARE_DECRYPT_FAILED", "content-key unwrap failed", 4) from error
+        return unwrap_content_key_pq(wrap, header, recipient, (b64d, canonical_json, ShareError))
     if schema_version == BATCH_SCHEMA_PQ:
         raise ShareError(
             "SOCIAL_SHARE_INVALID",

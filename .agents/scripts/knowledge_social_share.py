@@ -199,8 +199,8 @@ def _share_export(args: argparse.Namespace) -> dict[str, Any]:
                 WorkspaceScope(state.workspace_id, state.corpus_id, state.key_generation),
                 state.export_sequence,
                 args.expires_at,
+                allow_legacy_recipients=bool(args.allow_legacy_recipients),
             ),
-            allow_legacy_recipients=bool(args.allow_legacy_recipients),
         )
         write_json_atomic(args.output, envelope, private=False)
     return {

@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
+"""Post-quantum hybrid ML-KEM-768+X25519 HPKE helpers for social sharing."""
+
+from __future__ import annotations
+
+from typing import Any, Callable
+
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+
+try:
+    from cryptography.hazmat.primitives import hpke
+    from cryptography.hazmat.primitives.asymmetric.mlkem import (
+        MLKEM768PrivateKey,
+        MLKEM768PublicKey,
+    )
+except ImportError:
+    hpke = None
+    MLKEM768PrivateKey = None
+    MLKEM768PublicKey = None
+
+KEM_ALGORITHM = "hpke-mlkem768x25519-hkdfsha256-aes256gcm"
+MLKEM768_SEED_BYTES = 64
+MLKEM768_PUBLIC_BYTES = 1184
+BATCH_SCHEMA_PQ = 2
+WRAP_INFO_PQ = b"aidevops-social-shared-key-wrap-v2"
+PQ_WRAP_FIELDS = frozenset(
+    {"recipient_principal_id", "recipient_device_id", "kem_algorithm", "ciphertext"}
+)
+
+
+def require_pq_runtime(error_cls: type[Exception]) -> None:
+    if hpke is None or MLKEM768PrivateKey is None or MLKEM768PublicKey is None:
+        raise error_cls(
+            "SOCIAL_SHARE_PQ_UNAVAILABLE",
+            "post-quantum sharing requires the managed Vault runtime (cryptography 50+)",
+            5,
+        )
+
+
+def _pq_suite(error_cls: type[Exception]) -> Any:
+    require_pq_runtime(error_cls)
+    return hpke.Suite(hpke.KEM.MLKEM768_X25519, hpke.KDF.HKDF_SHA256, hpke.AEAD.AES_256_GCM)
+
+
+def parse_identity_kem(
+    payload: dict[str, Any],
+    decode_b64: Callable[[str, str, int | None], bytes],
+    error_cls: type[Exception],
+) -> tuple[str | None, bytes | None]:
+    if "kem_public_key" not in payload:
+        return None, None
+    kem_alg = payload.get("kem_algorithm")
+    kem_pub_raw = payload.get("kem_public_key")
+    if kem_alg != KEM_ALGORITHM or not isinstance(kem_pub_raw, str):
+        raise error_cls("SOCIAL_SHARE_IDENTITY_INVALID", "unsupported sharing KEM algorithm", 3)
+    require_pq_runtime(error_cls)
+    kem_public = decode_b64(kem_pub_raw, "KEM public key", MLKEM768_PUBLIC_BYTES)
+    try:
+        MLKEM768PublicKey.from_public_bytes(kem_public)
+    except ValueError as error:
+        raise error_cls("SOCIAL_SHARE_IDENTITY_INVALID", "sharing KEM public key is invalid", 3) from error
+    return KEM_ALGORITHM, kem_public
+
+
+def load_device_kem(
+    key: dict[str, Any],
+    encode_b64: Callable[[bytes], str],
+    decode_b64: Callable[[str, str, int | None], bytes],
+    error_cls: type[Exception],
+) -> tuple[str | None, bytes | None, Any | None]:
+    seed_raw = key.get("kem_private_seed")
+    pub_raw = key.get("kem_public_key")
+    if seed_raw is None and pub_raw is None:
+        return None, None, None
+    if not isinstance(seed_raw, str) or not isinstance(pub_raw, str):
+        raise error_cls("SOCIAL_SHARE_IDENTITY_INVALID", "Vault message ML-KEM key fields are incomplete", 3)
+    require_pq_runtime(error_cls)
+    kem_private = MLKEM768PrivateKey.from_seed_bytes(
+        decode_b64(seed_raw, "KEM private seed", MLKEM768_SEED_BYTES)
+    )
+    kem_public = kem_private.public_key().public_bytes_raw()
+    if encode_b64(kem_public) != pub_raw:
+        raise error_cls("SOCIAL_SHARE_IDENTITY_INVALID", "Vault message ML-KEM key pair mismatch", 3)
+    return KEM_ALGORITHM, kem_public, kem_private
+
+
+def pq_wrap_info(
+    header: dict[str, Any],
+    recipient: Any,
+    canonical_fn: Callable[[Any], bytes],
+) -> bytes:
+    context = {
+        "schema_version": header["schema_version"],
+        "distribution_id": header["distribution_id"],
+        "workspace_id": header["workspace_id"],
+        "corpus_id": header["corpus_id"],
+        "key_generation": header["key_generation"],
+        "batch_sequence": header["batch_sequence"],
+        "sender_principal_id": header["sender_principal_id"],
+        "sender_device_id": header["sender_device_id"],
+        "sender_signing_public_key": header["sender_signing_public_key"],
+        "recipient_principal_id": recipient.principal_id,
+        "recipient_device_id": recipient.device_id,
+        "kem_algorithm": KEM_ALGORITHM,
+    }
+    return WRAP_INFO_PQ + b"\n" + canonical_fn(context)
+
+
+def wrap_content_key_pq(
+    content_key: bytes,
+    header: dict[str, Any],
+    recipient: Any,
+    helpers: tuple[Callable[[bytes], str], Callable[[Any], bytes], type[Exception]],
+) -> dict[str, Any]:
+    encode_b64, canonical_fn, error_cls = helpers
+    require_pq_runtime(error_cls)
+    if recipient.kem_public_key is None or recipient.kem_algorithm != KEM_ALGORITHM:
+        raise error_cls("SOCIAL_SHARE_RECIPIENT_NOT_PQ", "recipient has no ML-KEM key", 3)
+    recipient_pq_pub = hpke.MLKEM768X25519PublicKey(
+        MLKEM768PublicKey.from_public_bytes(recipient.kem_public_key),
+        X25519PublicKey.from_public_bytes(recipient.encryption_public_key),
+    )
+    ciphertext = _pq_suite(error_cls).encrypt(
+        content_key, recipient_pq_pub, info=pq_wrap_info(header, recipient, canonical_fn)
+    )
+    return {
+        "recipient_principal_id": recipient.principal_id,
+        "recipient_device_id": recipient.device_id,
+        "kem_algorithm": KEM_ALGORITHM,
+        "ciphertext": encode_b64(ciphertext),
+    }
+
+
+def unwrap_content_key_pq(
+    wrap: dict[str, Any],
+    header: dict[str, Any],
+    recipient: Any,
+    helpers: tuple[Callable[[str, str, int | None], bytes], Callable[[Any], bytes], type[Exception]],
+) -> bytes:
+    decode_b64, canonical_fn, error_cls = helpers
+    if set(wrap) != PQ_WRAP_FIELDS or wrap.get("kem_algorithm") != KEM_ALGORITHM:
+        raise error_cls("SOCIAL_SHARE_INVALID", "unsupported sharing key-wrap algorithm", 3)
+    if recipient.kem_private_key is None:
+        raise error_cls(
+            "SOCIAL_SHARE_PQ_KEY_MISSING",
+            "local device has no ML-KEM key; run vault-message-helper.sh upgrade",
+            3,
+        )
+    require_pq_runtime(error_cls)
+    own_pq = hpke.MLKEM768X25519PrivateKey(
+        recipient.kem_private_key, recipient.encryption_private_key
+    )
+    try:
+        return _pq_suite(error_cls).decrypt(
+            decode_b64(str(wrap.get("ciphertext", "")), "wrapped content key", None),
+            own_pq,
+            info=pq_wrap_info(header, recipient.public, canonical_fn),
+        )
+    except Exception as error:
+        raise error_cls("SOCIAL_SHARE_DECRYPT_FAILED", "content-key unwrap failed", 4) from error

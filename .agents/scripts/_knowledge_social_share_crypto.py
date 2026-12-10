@@ -28,21 +28,15 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import (
     X25519PublicKey,
 )
 
-try:
-    from cryptography.hazmat.primitives import hpke
-    from cryptography.hazmat.primitives.asymmetric.mlkem import (
-        MLKEM768PrivateKey,
-        MLKEM768PublicKey,
-    )
-except ImportError:
-    hpke = None
-    MLKEM768PrivateKey = None
-    MLKEM768PublicKey = None
+from _knowledge_social_share_pq import (
+    KEM_ALGORITHM,
+    MLKEM768_PUBLIC_BYTES,
+    MLKEM768_SEED_BYTES,
+    load_device_kem,
+    parse_identity_kem,
+)
 
 SCHEMA_VERSION = 1
-KEM_ALGORITHM = "hpke-mlkem768x25519-hkdfsha256-aes256gcm"
-MLKEM768_SEED_BYTES = 64
-MLKEM768_PUBLIC_BYTES = 1184
 IDENTITY_KIND = "social-share-identity"
 KEY_FILE = "message-device.json"
 KEY_BYTES = 32
@@ -61,15 +55,6 @@ class ShareError(RuntimeError):
         super().__init__(message)
         self.code = code
         self.exit_code = exit_code
-
-
-def require_pq_runtime() -> None:
-    if hpke is None or MLKEM768PrivateKey is None or MLKEM768PublicKey is None:
-        raise ShareError(
-            "SOCIAL_SHARE_PQ_UNAVAILABLE",
-            "post-quantum sharing requires the managed Vault runtime (cryptography 50+)",
-            5,
-        )
 
 
 @dataclass(frozen=True)
@@ -297,20 +282,7 @@ def _public_identity(payload: dict[str, Any]) -> PublicIdentity:
     device_id = str(payload.get("device_id", ""))
     if not HEX_64.fullmatch(device_id) or device_id != _device_id(signing_public, encryption_public):
         raise ShareError("SOCIAL_SHARE_IDENTITY_INVALID", "sharing device identity does not match its keys", 3)
-    kem_algorithm: str | None = None
-    kem_public: bytes | None = None
-    if "kem_public_key" in payload:
-        kem_algorithm_raw = payload.get("kem_algorithm")
-        kem_public_raw = payload.get("kem_public_key")
-        if kem_algorithm_raw != KEM_ALGORITHM or not isinstance(kem_public_raw, str):
-            raise ShareError("SOCIAL_SHARE_IDENTITY_INVALID", "unsupported sharing KEM algorithm", 3)
-        require_pq_runtime()
-        kem_public = b64d(kem_public_raw, "KEM public key", MLKEM768_PUBLIC_BYTES)
-        try:
-            MLKEM768PublicKey.from_public_bytes(kem_public)
-        except ValueError as error:
-            raise ShareError("SOCIAL_SHARE_IDENTITY_INVALID", "sharing KEM public key is invalid", 3) from error
-        kem_algorithm = KEM_ALGORITHM
+    kem_algorithm, kem_public = parse_identity_kem(payload, b64d, ShareError)
     return PublicIdentity(
         principal_id,
         device_id,
@@ -374,21 +346,7 @@ def load_private_identity(vault_dir: Path, principal_id: str) -> PrivateIdentity
     device_id = str(key.get("device_id", ""))
     if device_id != _device_id(signing_public, encryption_public):
         raise ShareError("SOCIAL_SHARE_IDENTITY_INVALID", "Vault message device id mismatch", 3)
-    kem_seed_raw = key.get("kem_private_seed")
-    kem_public_raw = key.get("kem_public_key")
-    kem_algorithm: str | None = None
-    kem_public: bytes | None = None
-    kem_private: Any | None = None
-    if kem_seed_raw is not None or kem_public_raw is not None:
-        if not isinstance(kem_seed_raw, str) or not isinstance(kem_public_raw, str):
-            raise ShareError("SOCIAL_SHARE_IDENTITY_INVALID", "Vault message ML-KEM key fields are incomplete", 3)
-        require_pq_runtime()
-        kem_seed = b64d(kem_seed_raw, "KEM private seed", MLKEM768_SEED_BYTES)
-        kem_private = MLKEM768PrivateKey.from_seed_bytes(kem_seed)
-        kem_public = kem_private.public_key().public_bytes_raw()
-        if b64e(kem_public) != kem_public_raw:
-            raise ShareError("SOCIAL_SHARE_IDENTITY_INVALID", "Vault message ML-KEM key pair mismatch", 3)
-        kem_algorithm = KEM_ALGORITHM
+    kem_algorithm, kem_public, kem_private = load_device_kem(key, b64e, b64d, ShareError)
     public = PublicIdentity(
         principal_id,
         device_id,
