@@ -27,6 +27,7 @@ from _knowledge_social_share_crypto import (
 )
 from _knowledge_social_share_data import build_snapshot, restore_snapshot
 from _knowledge_social_share_envelope import (
+    BATCH_SCHEMA_PQ,
     BatchParameters,
     WorkspaceScope,
     create_batch_envelope,
@@ -104,6 +105,11 @@ def parse_args() -> argparse.Namespace:
     _alias(export)
     export.add_argument("--output", type=Path, required=True)
     export.add_argument("--expires-at", type=int)
+    export.add_argument(
+        "--allow-legacy-recipients",
+        action="store_true",
+        help="permit classical-only X25519 wrapping for recipients without ML-KEM-768 keys",
+    )
 
     import_command = commands.add_parser(
         "share-import", help="authorize, decrypt, and rebuild a local shared index"
@@ -194,12 +200,14 @@ def _share_export(args: argparse.Namespace) -> dict[str, Any]:
                 state.export_sequence,
                 args.expires_at,
             ),
+            allow_legacy_recipients=bool(args.allow_legacy_recipients),
         )
         write_json_atomic(args.output, envelope, private=False)
     return {
         **_state_result(state),
         "batch_sequence": state.export_sequence,
         "recipients": len(recipients),
+        "post_quantum": int(envelope["record"]["schema_version"]) >= BATCH_SCHEMA_PQ,
     }
 
 

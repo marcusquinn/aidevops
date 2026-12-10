@@ -242,10 +242,27 @@ PY
 	return 0
 }
 
-if [[ ! -x "$VAULT_PYTHON" ]]; then
-	printf 'FAIL: managed Vault Python is unavailable: %s\n' "$VAULT_PYTHON" >&2
-	exit 1
-fi
+ensure_vault_test_python() {
+	local runtime_check="${SCRIPT_DIR}/../scripts/vault-runtime-check.py"
+	local requirements="${SCRIPT_DIR}/../configs/vault-requirements.txt"
+	local candidate=""
+	for candidate in \
+		"${AIDEVOPS_VAULT_PYTHON:-}" \
+		"${HOME}/.aidevops/.agent-workspace/python-env/vault/bin/python3" \
+		"$(command -v python3)"; do
+		if [[ -n "$candidate" && -x "$candidate" ]] && "$candidate" "$runtime_check" >/dev/null 2>&1; then
+			VAULT_PYTHON="$candidate"
+			return 0
+		fi
+	done
+	local test_env="${TMP_DIR}/python-env"
+	(umask 077 && python3 -m venv --copies "$test_env")
+	"$test_env/bin/python3" -m pip install --quiet --disable-pip-version-check --no-input --only-binary=:all: -r "$requirements"
+	"$test_env/bin/python3" "$runtime_check" >/dev/null
+	VAULT_PYTHON="${test_env}/bin/python3"
+	return 0
+}
+ensure_vault_test_python
 export AIDEVOPS_VAULT_TEST_MODE=1
 export AIDEVOPS_VAULT_PYTHON="$VAULT_PYTHON"
 export PATH="${VAULT_PYTHON%/*}:${PATH}"
@@ -281,6 +298,10 @@ expect_failure "Vault identity paths reject symlinked parent components" \
 alice_principal=$(json_value "$ALICE_ID" identity.principal_id)
 bob_principal=$(json_value "$BOB_ID" identity.principal_id)
 bob_device=$(json_value "$BOB_ID" identity.device_id)
+assert_eq "exported identities advertise hybrid ML-KEM-768+X25519 algorithm" \
+	"$(json_value "$ALICE_ID" identity.kem_algorithm)" "hpke-mlkem768x25519-hkdfsha256-aes256gcm"
+assert_eq "exported identities include ML-KEM-768 public key" \
+	"$([[ -n "$(json_value "$BOB_ID" identity.kem_public_key)" ]] && printf present || printf missing)" "present"
 mkdir "${TMP_DIR}/unsafe-output"
 chmod 0777 "${TMP_DIR}/unsafe-output"
 expect_failure "sharing outputs reject directories writable by other users" \
@@ -365,8 +386,35 @@ expect_failure "workspace owners cannot orphan a workspace by self-revoking" \
 	"$HELPER" workspace-revoke --base "$ALICE_BASE" --vault-dir "$ALICE_VAULT" \
 	--alias workspace:alpha --principal-id "$alice_principal" --output "$SELF_REVOCATION"
 
-"$HELPER" share-export --base "$ALICE_BASE" --vault-dir "$ALICE_VAULT" \
-	--alias workspace:alpha --output "$BATCH" >/dev/null
+batch_export_result=$("$HELPER" share-export --base "$ALICE_BASE" --vault-dir "$ALICE_VAULT" \
+	--alias workspace:alpha --output "$BATCH")
+assert_eq "PQ-capable exports default to schema version 2" \
+	"$(json_value "$BATCH" record.schema_version)" "2"
+assert_eq "PQ-capable exports report post_quantum true" \
+	"$(
+		python3 - "$batch_export_result" <<'PY'
+import json
+import sys
+print("true" if json.loads(sys.argv[1]).get("post_quantum") is True else "false")
+PY
+	)" "true"
+assert_eq "schema 2 key wraps use hybrid ML-KEM-768+X25519 without classical nonce or ephemeral key" \
+	"$(
+		python3 - "$BATCH" <<'PY'
+import json
+import sys
+with open(sys.argv[1], encoding="utf-8") as handle:
+    wraps = json.load(handle)["record"]["key_wraps"]
+ok = bool(wraps) and all(
+    w.get("kem_algorithm") == "hpke-mlkem768x25519-hkdfsha256-aes256gcm"
+    and "nonce" not in w
+    and "ephemeral_public_key" not in w
+    and isinstance(w.get("ciphertext"), str)
+    for w in wraps
+)
+print("ok" if ok else "bad")
+PY
+	)" "ok"
 batch_payload=$(<"$BATCH")
 assert_absent "ciphertext transport omits shared plaintext" "$batch_payload" "encrypted workspace marker"
 assert_absent "ciphertext transport omits physical corpus paths" "$batch_payload" "$ALICE_BASE"
@@ -539,6 +587,208 @@ set_share_generation "$BOB_BASE" "$regranted_generation"
 	--alias workspace:alpha --sender "$ALICE_ID" --batch "$REGRANTED_BATCH" >/dev/null
 assert_eq "owner principal remains distinct from revoked member" \
 	"$([[ "$alice_principal" != "$bob_principal" ]] && printf distinct || printf same)" "distinct"
+
+# Phase 3b post-quantum hybrid key-wrapping security & downgrade checks
+BAD_KEM_ID="${TMP_DIR}/bad-kem-id.json"
+python3 - "$BAD_KEM_ID" "$bob_principal" <<'PY'
+import base64
+import hashlib
+import json
+import os
+import sys
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+
+
+def encode(value):
+    return base64.urlsafe_b64encode(value).decode("ascii").rstrip("=")
+
+
+signing = Ed25519PrivateKey.generate()
+enc = X25519PrivateKey.generate()
+signing_public = signing.public_key().public_bytes(
+    serialization.Encoding.Raw, serialization.PublicFormat.Raw
+)
+encryption_public = enc.public_key().public_bytes(
+    serialization.Encoding.Raw, serialization.PublicFormat.Raw
+)
+identity = {
+    "schema_version": 1,
+    "kind": "social-share-identity",
+    "principal_id": sys.argv[2],
+    "device_id": hashlib.sha256(signing_public + encryption_public).hexdigest(),
+    "signing_public_key": encode(signing_public),
+    "encryption_public_key": encode(encryption_public),
+    "kem_algorithm": "hpke-mlkem768x25519-hkdfsha256-aes256gcm",
+    "kem_public_key": encode(b"too-short"),
+}
+canonical = json.dumps(identity, sort_keys=True, separators=(",", ":")).encode("utf-8")
+with open(sys.argv[1], "w", encoding="utf-8") as handle:
+    json.dump({"identity": identity, "signature": encode(signing.sign(canonical))}, handle)
+    handle.write("\n")
+os.chmod(sys.argv[1], 0o600)
+PY
+expect_failure "truncated ML-KEM public key in signed identity is rejected" \
+	"invalid KEM public key length" \
+	"$HELPER" workspace-grant --base "$ALICE_BASE" --vault-dir "$ALICE_VAULT" \
+	--alias workspace:alpha --recipient "$BAD_KEM_ID" --output "${TMP_DIR}/bad-kem-grant.json"
+
+DOWNGRADED_BOB_ID="${TMP_DIR}/downgraded-bob-id.json"
+python3 - "$BOB_VAULT/message-device.json" "$BOB_ROTATED_ID" "$DOWNGRADED_BOB_ID" <<'PY'
+import base64
+import json
+import os
+import sys
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+
+def b64d(value):
+    return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+
+
+def b64e(value):
+    return base64.urlsafe_b64encode(value).decode("ascii").rstrip("=")
+
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    device = json.load(handle)
+with open(sys.argv[2], encoding="utf-8") as handle:
+    env = json.load(handle)
+identity = dict(env["identity"])
+identity.pop("kem_algorithm", None)
+identity.pop("kem_public_key", None)
+signing = Ed25519PrivateKey.from_private_bytes(b64d(device["signing_private_key"]))
+canonical = json.dumps(identity, sort_keys=True, separators=(",", ":")).encode("utf-8")
+with open(sys.argv[3], "w", encoding="utf-8") as handle:
+    json.dump({"identity": identity, "signature": b64e(signing.sign(canonical))}, handle)
+    handle.write("\n")
+os.chmod(sys.argv[3], 0o600)
+PY
+expect_failure "re-granting a PQ-pinned device without ML-KEM key fails closed" \
+	"SOCIAL_SHARE_CONFLICT" \
+	"$HELPER" workspace-grant --base "$ALICE_BASE" --vault-dir "$ALICE_VAULT" \
+	--alias workspace:alpha --recipient "$DOWNGRADED_BOB_ID" --output "${TMP_DIR}/downgraded-grant.json"
+
+DOWNGRADED_BATCH="${TMP_DIR}/downgraded-schema2-batch.json"
+python3 - "$ALICE_VAULT/message-device.json" "$REGRANTED_BATCH" "$DOWNGRADED_BATCH" <<'PY'
+import base64
+import json
+import os
+import secrets
+import sys
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+
+def b64d(value):
+    return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+
+
+def b64e(value):
+    return base64.urlsafe_b64encode(value).decode("ascii").rstrip("=")
+
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    device = json.load(handle)
+with open(sys.argv[2], encoding="utf-8") as handle:
+    env = json.load(handle)
+record = dict(env["record"])
+record["batch_sequence"] = int(record["batch_sequence"]) + 10
+record["key_wraps"] = [
+    {
+        "recipient_principal_id": w["recipient_principal_id"],
+        "recipient_device_id": w["recipient_device_id"],
+        "ephemeral_public_key": b64e(secrets.token_bytes(32)),
+        "aead": "AES-256-GCM",
+        "nonce": b64e(secrets.token_bytes(12)),
+        "ciphertext": w["ciphertext"],
+    }
+    for w in record["key_wraps"]
+]
+signing = Ed25519PrivateKey.from_private_bytes(b64d(device["signing_private_key"]))
+canonical = json.dumps(record, sort_keys=True, separators=(",", ":")).encode("utf-8")
+with open(sys.argv[3], "w", encoding="utf-8") as handle:
+    json.dump({"record": record, "signature": b64e(signing.sign(canonical))}, handle)
+    handle.write("\n")
+os.chmod(sys.argv[3], 0o644)
+PY
+expect_failure "schema 2 post-quantum batches reject classical key wraps" \
+	"schema 2 post-quantum batch" \
+	"$HELPER" share-import --base "$BOB_BASE" --vault-dir "$BOB_VAULT" \
+	--alias workspace:alpha --sender "$ALICE_ID" --batch "$DOWNGRADED_BATCH"
+
+# Legacy classical-only recipient: refused by default, opt-in with --allow-legacy-recipients,
+# then one-way upgraded via vault-message-helper.sh upgrade to schema 2 PQ.
+LEGACY_BASE="${TMP_DIR}/legacy/knowledge"
+LEGACY_VAULT="${TMP_DIR}/legacy/vault"
+LEGACY_ID="${TMP_DIR}/legacy-id.json"
+LEGACY_UPGRADED_ID="${TMP_DIR}/legacy-upgraded-id.json"
+LEGACY_GRANT="${TMP_DIR}/legacy-grant.json"
+LEGACY_UPGRADED_GRANT="${TMP_DIR}/legacy-upgraded-grant.json"
+LEGACY_BATCH="${TMP_DIR}/legacy-batch.json"
+UPGRADED_PQ_BATCH="${TMP_DIR}/upgraded-pq-batch.json"
+mkdir -p "${LEGACY_BASE}/_knowledge"
+chmod 0700 "${LEGACY_BASE}" "${LEGACY_BASE}/_knowledge"
+"$CORPUS_HELPER" provision --base "$LEGACY_BASE" >/dev/null
+"$MESSAGE_HELPER" init --vault-dir "$LEGACY_VAULT" >/dev/null
+python3 - "$LEGACY_VAULT/message-device.json" <<'PY'
+import json
+import sys
+with open(sys.argv[1], encoding="utf-8") as handle:
+    device = json.load(handle)
+for key in ("kem_algorithm", "kem_private_key", "kem_private_seed", "kem_public_key", "kem_binding_signature"):
+    device.pop(key, None)
+device["schema_version"] = 1
+with open(sys.argv[1], "w", encoding="utf-8") as handle:
+    json.dump(device, handle, indent=2, sort_keys=True)
+    handle.write("\n")
+PY
+"$HELPER" identity-export --base "$LEGACY_BASE" --vault-dir "$LEGACY_VAULT" \
+	--output "$LEGACY_ID" >/dev/null
+"$HELPER" workspace-grant --base "$ALICE_BASE" --vault-dir "$ALICE_VAULT" \
+	--alias workspace:alpha --recipient "$LEGACY_ID" --output "$LEGACY_GRANT" >/dev/null
+"$HELPER" workspace-accept --base "$LEGACY_BASE" --vault-dir "$LEGACY_VAULT" \
+	--alias workspace:alpha --sender "$ALICE_ID" --grant "$LEGACY_GRANT" >/dev/null
+
+expect_failure "exports refuse classical-only recipients without explicit legacy opt-in" \
+	"SOCIAL_SHARE_RECIPIENT_NOT_PQ" \
+	"$HELPER" share-export --base "$ALICE_BASE" --vault-dir "$ALICE_VAULT" \
+	--alias workspace:alpha --output "${TMP_DIR}/refused-legacy-batch.json"
+
+legacy_export_result=$("$HELPER" share-export --base "$ALICE_BASE" --vault-dir "$ALICE_VAULT" \
+	--alias workspace:alpha --allow-legacy-recipients --output "$LEGACY_BATCH")
+assert_eq "explicit legacy opt-in emits schema version 1 batch" \
+	"$(json_value "$LEGACY_BATCH" record.schema_version)" "1"
+assert_eq "explicit legacy opt-in reports post_quantum false" \
+	"$(
+		python3 - "$legacy_export_result" <<'PY'
+import json
+import sys
+print("false" if json.loads(sys.argv[1]).get("post_quantum") is False else "true")
+PY
+	)" "false"
+"$HELPER" share-import --base "$LEGACY_BASE" --vault-dir "$LEGACY_VAULT" \
+	--alias workspace:alpha --sender "$ALICE_ID" --batch "$LEGACY_BATCH" >/dev/null
+"$HELPER" share-import --base "$BOB_BASE" --vault-dir "$BOB_VAULT" \
+	--alias workspace:alpha --sender "$ALICE_ID" --batch "$LEGACY_BATCH" >/dev/null
+assert_eq "legacy recipient decrypts schema 1 fallback batch" \
+	"$(store_count "$LEGACY_BASE" objects)" "1"
+
+"$MESSAGE_HELPER" upgrade --vault-dir "$LEGACY_VAULT" >/dev/null
+"$HELPER" identity-export --base "$LEGACY_BASE" --vault-dir "$LEGACY_VAULT" \
+	--output "$LEGACY_UPGRADED_ID" >/dev/null
+"$HELPER" workspace-grant --base "$ALICE_BASE" --vault-dir "$ALICE_VAULT" \
+	--alias workspace:alpha --recipient "$LEGACY_UPGRADED_ID" --output "$LEGACY_UPGRADED_GRANT" >/dev/null
+"$HELPER" workspace-accept --base "$LEGACY_BASE" --vault-dir "$LEGACY_VAULT" \
+	--alias workspace:alpha --sender "$ALICE_ID" --grant "$LEGACY_UPGRADED_GRANT" >/dev/null
+"$HELPER" share-export --base "$ALICE_BASE" --vault-dir "$ALICE_VAULT" \
+	--alias workspace:alpha --output "$UPGRADED_PQ_BATCH" >/dev/null
+assert_eq "upgraded recipient restores default schema 2 PQ exports" \
+	"$(json_value "$UPGRADED_PQ_BATCH" record.schema_version)" "2"
+"$HELPER" share-import --base "$LEGACY_BASE" --vault-dir "$LEGACY_VAULT" \
+	--alias workspace:alpha --sender "$ALICE_ID" --batch "$UPGRADED_PQ_BATCH" >/dev/null
+assert_eq "upgraded recipient imports schema 2 PQ batch cleanly" \
+	"$(store_count "$LEGACY_BASE" objects)" "1"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]

@@ -378,7 +378,8 @@ usage() {
   knowledge-social-helper.sh workspace-accept [--base PATH] --alias ALIAS \
     [--vault-dir DIR] --sender FILE --grant FILE
   knowledge-social-helper.sh share-export [--base PATH] --alias ALIAS \
-    [--vault-dir DIR] --output FILE [--expires-at EPOCH]
+    [--vault-dir DIR] --output FILE [--expires-at EPOCH] \
+    [--allow-legacy-recipients]
   knowledge-social-helper.sh share-import [--base PATH] --alias ALIAS \
     [--vault-dir DIR] --sender FILE --batch FILE
   knowledge-social-helper.sh workspace-revoke [--base PATH] --alias ALIAS \
@@ -442,7 +443,9 @@ Provider registry:
 Encrypted workspace sharing:
   Public identity and grant files contain only opaque IDs, public keys, and signed
   metadata. Shared snapshots are encrypted once with a random AES-256-GCM content
-  key and wrapped separately to each active Vault message-device X25519 key. The
+  key and wrapped separately to each active Vault message-device hybrid
+  ML-KEM-768+X25519 HPKE key (legacy X25519-only recipients require explicit
+  --allow-legacy-recipients). The
   recipient authorizes the signed header before decryption and rebuilds SQLite/FTS
   locally. Revocation blocks local query first and excludes the member from every
   later key generation; it cannot erase plaintext already delivered to a device.

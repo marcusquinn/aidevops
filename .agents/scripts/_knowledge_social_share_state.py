@@ -18,6 +18,8 @@ from _knowledge_social_share_catalog import (
     _state_row,
 )
 from _knowledge_social_share_crypto import (
+    KEM_ALGORITHM,
+    MLKEM768_PUBLIC_BYTES,
     PrivateIdentity,
     PublicIdentity,
     ShareError,
@@ -39,7 +41,7 @@ def authorized_export(
         _require_capability(connection, state, principal_id, "knowledge.manage")
         rows = connection.execute(
             """SELECT DISTINCT d.principal_id,d.device_id,d.signing_public_key,
-                               d.encryption_public_key
+                               d.encryption_public_key,d.kem_algorithm,d.kem_public_key
                  FROM workspace_device_grants wd
                  JOIN principal_devices d ON d.device_id=wd.device_id
                     AND d.principal_id=wd.principal_id
@@ -54,15 +56,26 @@ def authorized_export(
                 ORDER BY d.principal_id,d.device_id""",
             (state.workspace_id, state.corpus_id),
         ).fetchall()
-        recipients = [
-            PublicIdentity(
-                str(row["principal_id"]),
-                str(row["device_id"]),
-                b64d(str(row["signing_public_key"]), "signing public key", 32),
-                b64d(str(row["encryption_public_key"]), "encryption public key", 32),
+        recipients: list[PublicIdentity] = []
+        for row in rows:
+            kem_alg = str(row["kem_algorithm"]) if row["kem_algorithm"] is not None else None
+            kem_pub = (
+                b64d(str(row["kem_public_key"]), "KEM public key", MLKEM768_PUBLIC_BYTES)
+                if row["kem_public_key"] is not None
+                else None
             )
-            for row in rows
-        ]
+            if kem_pub is not None and kem_alg != KEM_ALGORITHM:
+                raise ShareError("SOCIAL_SHARE_IDENTITY_INVALID", "unsupported stored KEM algorithm", 3)
+            recipients.append(
+                PublicIdentity(
+                    str(row["principal_id"]),
+                    str(row["device_id"]),
+                    b64d(str(row["signing_public_key"]), "signing public key", 32),
+                    b64d(str(row["encryption_public_key"]), "encryption public key", 32),
+                    kem_alg,
+                    kem_pub,
+                )
+            )
         if not recipients:
             raise ShareError("SOCIAL_SHARE_NO_RECIPIENTS", "no active workspace recipients", 5)
         reserved = WorkspaceState(
@@ -107,7 +120,7 @@ def authorized_import(
         if recipient.public.principal_id != principal_id:
             raise ShareError("SOCIAL_SHARE_ACCESS_DENIED", "sharing recipient is not authenticated", 5)
         recipient_grant = connection.execute(
-            """SELECT 1 FROM workspace_device_grants wd
+            """SELECT d.kem_algorithm,d.kem_public_key FROM workspace_device_grants wd
                  JOIN principal_devices d ON d.device_id=wd.device_id
                     AND d.principal_id=wd.principal_id
                 WHERE wd.workspace_id=? AND wd.principal_id=? AND wd.device_id=?
@@ -138,6 +151,17 @@ def authorized_import(
         ).fetchone()
         if recipient_grant is None:
             raise ShareError("SOCIAL_SHARE_ACCESS_DENIED", "sharing device grant is inactive", 5)
+        if recipient_grant["kem_public_key"] is not None:
+            if (
+                recipient.public.kem_public_key is None
+                or recipient.public.kem_algorithm != str(recipient_grant["kem_algorithm"])
+                or b64e(recipient.public.kem_public_key) != str(recipient_grant["kem_public_key"])
+            ):
+                raise ShareError(
+                    "SOCIAL_SHARE_ACCESS_DENIED",
+                    "sharing device PQ KEM key does not match pinned grant",
+                    5,
+                )
         if (
             sender.principal_id != state.owner_principal_id
             or sender.device_id != state.owner_device_id
