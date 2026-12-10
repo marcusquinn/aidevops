@@ -97,6 +97,7 @@ const fs = require('fs');
 const { execSync } = require('child_process');
 const sa = JSON.parse(fs.readFileSync('$key_file', 'utf8'));
 
+// External provider contract (GH#41231): Google OAuth service-account assertions require RS256.
 const header = Buffer.from(JSON.stringify({alg:'RS256',typ:'JWT'})).toString('base64url');
 const now = Math.floor(Date.now()/1000);
 const payload = Buffer.from(JSON.stringify({

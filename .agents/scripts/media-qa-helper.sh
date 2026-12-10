@@ -553,8 +553,8 @@ compare_media() {
 	local temporary_dir
 	local result
 	temporary_dir=$(mktemp -d "${TMPDIR:-/tmp}/media-qa-compare.XXXXXX")
-	ffmpeg -v error -y -i "$first" -map 0:v:0 -f framemd5 "${temporary_dir}/a.md5"
-	ffmpeg -v error -y -i "$second" -map 0:v:0 -f framemd5 "${temporary_dir}/b.md5"
+	ffmpeg -v error -y -i "$first" -map 0:v:0 -f framehash -hash sha256 "${temporary_dir}/a.sha256"
+	ffmpeg -v error -y -i "$second" -map 0:v:0 -f framehash -hash sha256 "${temporary_dir}/b.sha256"
 	result=$(python3 -c '
 import json, sys
 def hashes(path):
@@ -564,7 +564,7 @@ mismatched = [index for index, pair in enumerate(zip(a, b)) if pair[0] != pair[1
 identical = len(a) == len(b) and not mismatched
 print(json.dumps({"frames_a": len(a), "frames_b": len(b), "mismatched": len(mismatched),
     "first_mismatch": mismatched[0] if mismatched else None, "identical": identical}, separators=(",", chr(58))))
-' "${temporary_dir}/a.md5" "${temporary_dir}/b.md5")
+' "${temporary_dir}/a.sha256" "${temporary_dir}/b.sha256")
 	rm -rf "$temporary_dir"
 	printf '%s\n' "$result"
 	if [[ "$result" != *'"identical":true'* ]]; then

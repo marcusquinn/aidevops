@@ -808,17 +808,18 @@ _pms_failure_fingerprint() {
 		2>/dev/null
 }
 
-# Hash a fingerprint string to a short hex digest for the dedup marker.
-# Uses sha256sum if available, falls back to shasum or md5 — all produce a
-# stable ASCII hex string suitable for an HTML comment.
+# Hash a fingerprint string to a short SHA-256 hex digest for the dedup marker.
+# Uses sha256sum, shasum, openssl, or python3 — consistent SHA-256 everywhere.
 _pms_hash_fingerprint() {
 	local input="$1"
 	if command -v sha256sum >/dev/null 2>&1; then
 		printf '%s' "$input" | sha256sum | awk '{print substr($1, 1, 16)}'
 	elif command -v shasum >/dev/null 2>&1; then
 		printf '%s' "$input" | shasum -a 256 | awk '{print substr($1, 1, 16)}'
+	elif command -v openssl >/dev/null 2>&1; then
+		printf '%s' "$input" | openssl dgst -sha256 -r | awk '{print substr($1, 1, 16)}'
 	else
-		printf '%s' "$input" | md5 | awk '{print substr($1, 1, 16)}'
+		python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:16])' "$input"
 	fi
 }
 

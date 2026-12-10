@@ -1438,7 +1438,7 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [ ] t19492 PQC audit Phase 4: protect approvals and software updates with ML-DSA signatures (held, planning only) #hold-for-review #no-auto-dispatch #security-review ref:GH#41230
 
-- [ ] t19493 PQC audit Phase 5: external constraints and lower-priority cleanup (held, planning only) #hold-for-review #no-auto-dispatch #security-review ref:GH#41231
+- [x] t19493 PQC audit Phase 5: external constraints and lower-priority cleanup #no-auto-dispatch #security-review ref:GH#41231 verified:2026-12-10 completed:2026-12-10
 
 - [x] t19497 Convert remaining short origin/<branch> consumers to full refnames (GH#41208 follow-up) #auto-dispatch #bug ref:GH#41243 pr:#41254 completed:2026-12-03
 
