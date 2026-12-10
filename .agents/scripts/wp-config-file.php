@@ -62,17 +62,14 @@ if ( ! class_exists( 'WPAD_Config_File' ) ) {
 		 */
 		public static function backup_root( $tool ) {
 			$home = (string) getenv( 'HOME' );
-			if ( '' === $home || ! is_dir( $home ) || ! is_writable( $home ) ) {
+			if ( ! is_dir( $home ) || ! is_writable( $home ) ) {
 				throw new WPAD_Config_Error( 'No writable HOME for backups; set HOME for the WP-CLI user', 1 );
 			}
 			$siteurl     = (string) get_option( 'siteurl' );
 			$base        = rtrim( $home, '/' ) . '/.aidevops-backups/' . $tool . '/';
 			$sha256_path = $base . substr( hash( 'sha256', $siteurl ), 0, 16 );
 			$legacy_path = $base . substr( md5( $siteurl ), 0, 12 );
-			if ( ! is_dir( $sha256_path ) && is_dir( $legacy_path ) ) {
-				return $legacy_path;
-			}
-			return $sha256_path;
+			return ( ! is_dir( $sha256_path ) && is_dir( $legacy_path ) ) ? $legacy_path : $sha256_path;
 		}
 
 		/**
@@ -253,9 +250,10 @@ if ( ! class_exists( 'WPAD_Config_File' ) ) {
 		 * @return array
 		 */
 		public static function backups( $tool ) {
-			$root = self::backup_root( $tool );
-			$dirs = is_dir( $root ) ? glob( $root . '/*', GLOB_ONLYDIR ) : array();
-			$dirs = is_array( $dirs ) ? $dirs : array();
+			$dirs = glob( self::backup_root( $tool ) . '/*', GLOB_ONLYDIR );
+			if ( ! is_array( $dirs ) ) {
+				return array();
+			}
 			rsort( $dirs );
 			return $dirs;
 		}
