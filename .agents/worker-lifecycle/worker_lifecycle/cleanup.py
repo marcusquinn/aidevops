@@ -22,7 +22,7 @@ from .filesystem import validate_private_path as _private
 from .finished_pull_requests import FinishedDetail, finished_evidence
 from .hold_policy import HoldSchedule
 from .interrupted_removal import journaled_removals, resume_failed, resume_first
-from .never_bound import close_never_bound, outcome as never_bound_outcome
+from .never_bound import GRACE, close_never_bound, outcome as never_bound_outcome
 from .persistent_agent import persistent_agent_hold
 from .preservation import require_recoverable_git_locks
 from .pull_requests import OpenPullRequestCache
@@ -49,27 +49,43 @@ def _position(store: LifecycleRegistry) -> str:
     return identifier(path.read_text(encoding="ascii").strip())
 
 
-def _advance(store: LifecycleRegistry, row: dict) -> None:
-    """Persist scheduling position before work; this file never grants authority.
+class _Cursor:
+    """The rotation position, written once per phase instead of once per row.
 
-    A resumed interrupted removal runs ahead of the rotation and keeps the cursor.
+    Replacing a file in the store directory costs an fsync and bumps the
+    directory's mtime, so a per-row write made a long review slow. The position
+    never grants authority; it only schedules the next pass, so the last
+    reviewed generation is flushed when the review ends (also on an exception).
     """
-    if row.get("resume"):
-        return
-    temporary = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="ascii", dir=store.directory,
-            prefix=".cleanup-position-", delete=False,
-        ) as stream:
-            temporary = Path(stream.name)
-            stream.write(identifier(row["generation_id"]) + "\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, store.directory / "cleanup-position")
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+
+    def __init__(self, store: LifecycleRegistry) -> None:
+        self._store = store
+        self._pending: str | None = None
+
+    def advance(self, row: dict) -> None:
+        """Remember a row's position. A resumed removal keeps the cursor."""
+        if not row.get("resume"):
+            self._pending = identifier(row["generation_id"])
+
+    def flush(self) -> None:
+        """Persist the remembered position, if any, atomically."""
+        pending, self._pending = self._pending, None
+        if pending is None:
+            return
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="ascii", dir=self._store.directory,
+                prefix=".cleanup-position-", delete=False,
+            ) as stream:
+                temporary = Path(stream.name)
+                stream.write(pending + "\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, self._store.directory / "cleanup-position")
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
 
 
 def _pull_request_hold(
@@ -233,7 +249,8 @@ def _retire_candidate(
     return never_bound_outcome(
         close_never_bound(store, scope, generation, path),
         lambda: _candidate(store, scope.repositories, scope.root, generation, path),
-        lambda: finished_candidate(store, scope, generation, path, cache))
+        lambda: finished_candidate(store, scope, generation, path, cache),
+        lambda: {"generation_id": generation, "status": "held", "reason": GRACE})
 
 
 def cleanup_worktree(
@@ -324,7 +341,9 @@ def cleanup_pass(
         def examine(row: dict) -> tuple[dict, str]:
             generation, path = identifier(row["generation_id"]), Path(row["path"])
             try:
-                reason = persistent_agent_hold(store, config, generation, path) or _pull_request_hold(
+                reason = persistent_agent_hold(
+                    store, config, generation, path, scope.buzz_base,
+                ) or _pull_request_hold(
                     store, repositories, generation, path, pull_requests,
                 )
                 result = (_retire_candidate(store, scope, generation, path,
@@ -352,7 +371,8 @@ def cleanup_pass(
 
         # Review every ready row, then retire the queue in order (an interrupted
         # removal first): one slow retirement no longer ends the review (GH#42463).
-        steps = PassSteps(lambda row: _advance(store, row), examine, settle)
+        cursor = _Cursor(store)
+        steps = PassSteps(cursor.advance, examine, settle, cursor.flush)
         review_then_retire(selected[:limit], deadline, steps, report)
         quarantine.save(report)
         holds.finish(report, admitted)

@@ -20,7 +20,6 @@ import re
 from typing import Callable
 from uuid import UUID, uuid5
 
-from .absence import retired_parents
 from .admission import AdmissionClosed, AdmissionRegistry
 from .cleanup_scope import CleanupScope
 from .enrollment import GenerationEnrollment
@@ -103,7 +102,7 @@ def _refusal(store: LifecycleRegistry, scope: CleanupScope, generation: str,
     """First hold reason among the read-only never-bound checks, in order."""
     checks = (
         lambda: OWNED if owned(store, generation) else None,
-        lambda: None if path.parent == retired_parents(scope.root, scope.repositories).base
+        lambda: None if path.parent == scope.retired.base
         else "never-bound-outside-worktree-base",
         lambda: _admission_refusal(store, generation),
         lambda: _git_lock_refusal(path),
@@ -209,7 +208,8 @@ def release_prelaunch_abort(store: LifecycleRegistry, path: Path, cause: str,
 
 
 def outcome(refusal: str | None, retire: Callable[[], dict],
-            finished: Callable[[], dict]) -> dict:
+            finished: Callable[[], dict],
+            grace_hold: Callable[[], dict] | None = None) -> dict:
     """The pass result for a coverage-gap generation after `close_never_bound`.
 
     A closed generation retires through the ordinary never-owned path
@@ -217,10 +217,14 @@ def outcome(refusal: str | None, retire: Callable[[], dict],
     hold of a never-bound tree names the refusal as ``never_bound``. Inside the
     liveness grace the hold reason is the grace itself, so the hold schedule
     re-checks the tree soon after the grace instead of a day later on the
-    finished-PR reason (kept as ``finished_reason``).
+    finished-PR reason. With ``grace_hold`` the tree is held directly: the
+    finished-PR lookup (a live GitHub call per branch) would only be overwritten
+    by the grace reason, so it is skipped.
     """
     if refusal is None:
         return dict(retire(), never_bound="authorized")
+    if refusal == GRACE and grace_hold is not None:
+        return dict(grace_hold(), never_bound=GRACE)
     result = finished()
     if refusal != OWNED and result.get("status") == "held":
         result["never_bound"] = refusal

@@ -1349,14 +1349,17 @@ class RetirementContract(unittest.TestCase):
 
     def test_reclaim_unowned_refuses_change_during_check(self):
         generation = self.unowned_fixture()
-        checked = unowned.nothing_to_lose
+        taken = unowned.fingerprint_state
+        calls = []
 
         def change_after_check(path, **options):
-            verdict = checked(path, **options)
-            (path / "late.txt").write_text("arrived during the check")
-            return verdict
+            state = taken(path, **options)
+            if not calls:  # Only the first read judges; the second is the CAS.
+                (path / "late.txt").write_text("arrived during the check")
+            calls.append(path)
+            return state
 
-        with patch.object(unowned, "nothing_to_lose", side_effect=change_after_check):
+        with patch.object(unowned, "fingerprint_state", side_effect=change_after_check):
             result = self.reclaim()
         self.assertEqual((result["status"], result["reason"]),
                          ("reclaim-refused", "evidence-changed"))
@@ -1592,10 +1595,14 @@ class RetirementContract(unittest.TestCase):
     def test_never_bound_tree_in_grace_is_rechecked_hourly(self):
         """GH#42370: the grace, not the finished-PR reason, schedules the re-check."""
         generation = self.never_bound_fixture("in-grace", age=60)
-        result = self.finished_pass(prs=[])
+        with patch.object(finished_pull_requests, "registry_prs",
+                          side_effect=AssertionError("live PR lookup")) as lookup:
+            result = cleanup_pass(self.store, self.cleanup_config(), self.output)
+        # The grace holds directly: no per-branch `gh` lookup only to overwrite it.
+        lookup.assert_not_called()
         row = next(item for item in result["results"] if item["path"] == str(self.target))
-        self.assertEqual((row["status"], row["reason"], row["finished_reason"]),
-                         ("held", never_bound.GRACE, "pull-request-not-found"), row)
+        self.assertEqual((row["status"], row["reason"], row["never_bound"]),
+                         ("held", never_bound.GRACE, never_bound.GRACE), row)
         self.assertEqual(row["recheck_seconds"], 3600, row)
         entry = HoldSchedule(self.store.directory).entries[generation]
         self.assertEqual((entry["reason"], entry["attention"]), (never_bound.GRACE, False))

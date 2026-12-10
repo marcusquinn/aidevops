@@ -6,6 +6,7 @@ pinned WIP commit, and never repairs or rewrites one.
 
 from __future__ import annotations
 
+from functools import lru_cache
 import hashlib
 import importlib.util
 import json
@@ -25,8 +26,12 @@ WIP_METADATA = "aidevops-wip-v1 "
 _OBJECT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
+@lru_cache(maxsize=1)
 def native_git() -> str:
-    """The framework's real Git, never a PATH shim or a second resolver policy."""
+    """The framework's real Git, never a PATH shim or a second resolver policy.
+
+    Resolved once per process; a failure raises and is not cached.
+    """
     spec = importlib.util.spec_from_file_location(
         "lifecycle_native_git", SCRIPTS / "native_git.py",
     )

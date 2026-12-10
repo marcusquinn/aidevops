@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import cached_property
 import json
 from pathlib import Path
 import re
 import subprocess  # nosec B404 # exception type only; Git execution is audited in retirement.py
 
+from .absence import RetiredParents, retired_parents
 from .permissions import FilePolicy, read_owned_file
+from .persistent_agent import buzz_worktree_base
 from .retirement import _git
 
 # Group write is accepted only for the owner's user-private group (umask 002).
@@ -21,6 +24,15 @@ class CleanupScope:
     root: Path
     # Repository configuration, for holds that read it (persistent Buzz base).
     config: Path | None = None
+
+    # Resolved on first use and kept for the pass, not per reviewed row.
+    @cached_property
+    def retired(self) -> RetiredParents:
+        return retired_parents(self.root, self.repositories)
+
+    @cached_property
+    def buzz_base(self) -> Path | None:
+        return buzz_worktree_base(self.config)
 
 
 def _repository_entries(config: Path) -> list:

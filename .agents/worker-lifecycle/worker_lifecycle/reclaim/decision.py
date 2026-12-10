@@ -30,7 +30,7 @@ from ..storage import LifecycleRegistry, StoreCapacity, StoreConflict, encode
 from .host import EVIDENCE_CHANGED, git
 
 __all__ = ["ARCHIVE", "ARCHIVED", "AUTHORIZED", "REFUSE", "REMOVE", "REMOVED", "cas_verify",
-           "classify", "event_id", "fingerprint", "record"]
+           "classify", "event_id", "fingerprint", "fingerprint_state", "record"]
 
 REMOVE = "remove"
 ARCHIVE = "archive"
@@ -78,6 +78,18 @@ def fingerprint(path: Path, *, timeout: int = 60, remaining: Budget | None = Non
     instance's journaled authorization. Returns None when anything is unreadable
     or ``remaining`` (the live pass budget) cannot cover the next command.
     """
+    state = fingerprint_state(path, timeout=timeout, remaining=remaining)
+    return None if state is None else state[0]
+
+
+def fingerprint_state(
+    path: Path, *, timeout: int = 60, remaining: Budget | None = None,
+) -> tuple[str, str, str] | None:
+    """Return ``(digest, porcelain status, unpushed count)`` or None when unreadable.
+
+    The status and count are the very outputs the digest covers, so a caller
+    judging the tree's state can reuse them instead of running Git again.
+    """
     try:
         identity = os.lstat(path)
     except OSError:
@@ -94,7 +106,8 @@ def fingerprint(path: Path, *, timeout: int = 60, remaining: Budget | None = Non
         if status != 0:
             return None
         parts.append(output)
-    return hashlib.sha256("\0\0".join(parts).encode("utf-8")).hexdigest()
+    digest = hashlib.sha256("\0\0".join(parts).encode("utf-8")).hexdigest()
+    return digest, parts[2], parts[3]
 
 
 Verifier = Callable[[Path], "tuple[bool, str]"]

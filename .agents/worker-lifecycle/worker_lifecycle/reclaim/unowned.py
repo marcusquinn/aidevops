@@ -35,8 +35,8 @@ from uuid import UUID, uuid5
 
 from ..admission import AdmissionClosed, AdmissionRegistry
 from ..storage import LifecycleRegistry, StoreConflict
-from .decision import _preservable, fingerprint
-from .host import EVIDENCE_CHANGED, nothing_to_lose
+from .decision import _preservable, fingerprint, fingerprint_state
+from .host import EVIDENCE_CHANGED, state_verdict
 
 __all__ = ["UNOWNED_AUTHORIZED", "authorize", "unowned_authorized", "unowned_event_id"]
 
@@ -74,10 +74,13 @@ def _checked(path: Path, *, archive_first: bool = False) -> tuple[str | None, st
     of a refusal; unreadable state always refuses. The fingerprint is re-taken
     after the git check, so a change during the check refuses (compare-and-swap).
     """
-    digest = fingerprint(path, timeout=TIMEOUT)
-    if digest is None:
+    taken = fingerprint_state(path, timeout=TIMEOUT)
+    if taken is None:
         return None, "fingerprint-unavailable"
-    clean, detail = nothing_to_lose(path, timeout=TIMEOUT)
+    # The fingerprint already read the status and unpushed count it hashes, so
+    # the state is judged from those outputs instead of re-reading them.
+    digest, dirty, unpushed = taken
+    clean, detail = state_verdict(dirty, unpushed)
     state = NOTHING_TO_LOSE
     if not clean:
         if not (archive_first and _preservable(detail)):
