@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.392] - 2026-12-10
+
+### Added
+
+- document Ubuntu AppArmor userns fix and add status advisory (#42524)
+
 ## [3.39.391] - 2026-12-10
 
 ### Added
