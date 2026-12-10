@@ -130,6 +130,10 @@ source "${SCRIPT_DIR}/approval-helper-commands.sh"
 # shellcheck disable=SC1091  # module resolved at runtime via SCRIPT_DIR
 source "${SCRIPT_DIR}/approval-helper-continuity.sh"
 
+# shellcheck source=./approval-pq-helper.sh
+# shellcheck disable=SC1091  # module resolved at runtime via SCRIPT_DIR
+source "${SCRIPT_DIR}/approval-pq-helper.sh"
+
 _permission_comments_endpoint() {
 	local slug="$1"
 	local target_number="$2"
@@ -599,6 +603,7 @@ _sign_approval_payload() {
 		return 1
 	fi
 
+	_approval_sign_pq_payload "$payload" "$actual_key" "${sig_file}.pq" || return 1
 	return 0
 }
 
@@ -606,8 +611,12 @@ _build_signed_comment() {
 	local payload="$1"
 	local sig_file="$2"
 	local target_type="${3:-issue}"
-	local signature lock_notice
+	local signature pq_signature="" pq_block="" lock_notice
 	signature=$(<"$sig_file")
+	if [[ -s "${sig_file}.pq" ]]; then
+		pq_signature=$(<"${sig_file}.pq")
+		pq_block=$'\n\n```\n'"${pq_signature}"$'\n```'
+	fi
 
 	# PRs use GitHub's "conversation locked" terminology; issues use "issue locked".
 	if [[ "$target_type" == "pr" ]]; then
@@ -626,7 +635,7 @@ ${payload}
 
 \`\`\`
 ${signature}
-\`\`\`
+\`\`\`${pq_block}
 
 This approval was signed with a root-protected SSH key. It cannot be forged by automation.
 
@@ -1265,12 +1274,12 @@ _approve_target_after_confirmation() {
 	sig_file=$(mktemp)
 
 	if ! _sign_approval_payload "$payload" "$actual_key" "$sig_file"; then
-		rm -f "$sig_file"
+		rm -f "$sig_file" "${sig_file}.pq"
 		return 1
 	fi
 
 	comment_body=$(_build_signed_comment "$payload" "$sig_file" "$target_type")
-	rm -f "$sig_file"
+	rm -f "$sig_file" "${sig_file}.pq"
 
 	if [[ "$target_type" == "issue" ]]; then
 		if ! gh_issue_comment "$target_number" --repo "$slug" --body "$comment_body"; then
@@ -1670,6 +1679,8 @@ _verify_comment_signature() {
 	local body="$1"
 	local pub_key="$2"
 	local mode="${3:-verify}"
+	local comment_created_at="${4:-}"
+	local comment_updated_at="${5:-}"
 	local verify_args=(-Y verify)
 	local payload signature payload_file sig_file allowed_signers_file
 
@@ -1698,6 +1709,11 @@ _verify_comment_signature() {
 		-n "$APPROVAL_NAMESPACE" \
 		-s "$sig_file" <"$payload_file" >/dev/null 2>&1; then
 		rm -f "$payload_file" "$sig_file" "$allowed_signers_file"
+		if ! _approval_verify_pq_comment "$body" "$payload" "$pub_key" "$mode" "$comment_created_at" "$comment_updated_at"; then
+			# Exit 2 distinguishes a PQ policy/signature failure on a locally
+			# trusted Ed25519 signer from an unknown-key UNVERIFIABLE_SIGNER.
+			return 2
+		fi
 		return 0
 	fi
 
@@ -1707,8 +1723,9 @@ _verify_comment_signature() {
 
 _approval_classify_legacy_comment() {
 	local target_type="$1" target_number="$2" slug="$3" body="$4" pub_key="$5" payload="$6"
+	local comment_created_at="${7:-}" comment_updated_at="${8:-}"
 	local legacy_payload_prefix=""
-	if ! _verify_comment_signature "$body" "$pub_key"; then
+	if ! _verify_comment_signature "$body" "$pub_key" verify "$comment_created_at" "$comment_updated_at"; then
 		printf 'MALFORMED_APPROVAL\n'
 		return 0
 	fi
@@ -1744,7 +1761,10 @@ _approval_classify_signed_comment() {
 	local body="$5"
 	local pub_key="$6"
 	local expected_head_sha="${7:-}"
+	local comment_created_at="${8:-}"
+	local comment_updated_at="${9:-}"
 	local payload="" snapshot_json="" current_digest="" signed_digest="" normalized_slug="" issued_at="" mismatch_classification=""
+	local verify_rc=0
 	normalized_slug=$(printf '%s' "$slug" | tr '[:upper:]' '[:lower:]')
 
 	payload=$(_extract_fenced_block "$body" 1)
@@ -1754,7 +1774,7 @@ _approval_classify_signed_comment() {
 	fi
 
 	if [[ "$payload" == APPROVE:* ]]; then
-		_approval_classify_legacy_comment "$target_type" "$target_number" "$slug" "$body" "$pub_key" "$payload"
+		_approval_classify_legacy_comment "$target_type" "$target_number" "$slug" "$body" "$pub_key" "$payload" "$comment_created_at" "$comment_updated_at"
 		return 0
 	fi
 
@@ -1763,10 +1783,11 @@ _approval_classify_signed_comment() {
 		return 0
 	fi
 
-	if ! _verify_comment_signature "$body" "$pub_key"; then
+	_verify_comment_signature "$body" "$pub_key" verify "$comment_created_at" "$comment_updated_at" || verify_rc=$?
+	if [[ "$verify_rc" -ne 0 ]]; then
 		# #aidevops:trust-boundary — embedded-key integrity is diagnostic only.
-		# It never grants signer trust or permits snapshot verification/dispatch.
-		if _verify_comment_signature "$body" "$pub_key" integrity; then
+		# Never mask a PQ policy/signature failure (rc 2) as UNVERIFIABLE_SIGNER.
+		if [[ "$verify_rc" -ne 2 ]] && _verify_comment_signature "$body" "$pub_key" integrity; then
 			printf 'UNVERIFIABLE_SIGNER\n'
 		else
 			printf 'MALFORMED_APPROVAL\n'
@@ -2008,7 +2029,9 @@ _approval_classify_marked_comments() {
 			((.body // "") | @base64),
 			(.user.login // $missing),
 			(.user.type // $missing),
-			(.author_association // $missing)
+			(.author_association // $missing),
+			(.created_at // ""),
+			(.updated_at // .created_at // "")
 		]
 		| @tsv
 	' <<<"$comments_json") || {
@@ -2016,7 +2039,7 @@ _approval_classify_marked_comments() {
 		return 5
 	}
 
-	while IFS=$'\t' read -r comment_id encoded_body commenter user_type association; do
+	while IFS=$'\t' read -r comment_id encoded_body commenter user_type association comment_created_at comment_updated_at; do
 		local body="" classification="" authority_rc=0
 		body=$(printf '%s' "$encoded_body" | base64 "$base64_decode_flag") || {
 			saw_malformed=1
@@ -2038,7 +2061,7 @@ _approval_classify_marked_comments() {
 				continue
 			fi
 		fi
-		classification=$(_approval_classify_signed_comment "$target_type" "$target_number" "$slug" "$comment_id" "$body" "$pub_key" "$expected_head_sha")
+		classification=$(_approval_classify_signed_comment "$target_type" "$target_number" "$slug" "$comment_id" "$body" "$pub_key" "$expected_head_sha" "$comment_created_at" "$comment_updated_at")
 		case "$classification" in
 		VERIFIED)
 			printf 'VERIFIED\n'
@@ -2316,6 +2339,7 @@ main() {
 
 	case "$command" in
 	setup) cmd_setup "$@" ;;
+	setup-pq) cmd_setup_pq "$@" ;;
 	issue | issue-approved) cmd_issue_approved "$@" ;;
 	pr | pr-approved) cmd_pr_approved "$@" ;;
 	batch) cmd_batch_approved "$@" ;;

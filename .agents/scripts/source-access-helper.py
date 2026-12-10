@@ -115,8 +115,13 @@ SCHEMA_BOUND_PAYLOAD = _SOURCE_CORE.SCHEMA_BOUND_PAYLOAD
 SCHEMA_BOUND_RECEIPT = _SOURCE_CORE.SCHEMA_BOUND_RECEIPT
 SCHEMA_TRUST = _SOURCE_CORE.SCHEMA_TRUST
 SIGNATURE_NAMESPACE = _SOURCE_CORE.SIGNATURE_NAMESPACE
+DUAL_SIG_ALGORITHM = _SOURCE_CORE.DUAL_SIG_ALGORITHM
 SIGNER_IDENTITY = _SOURCE_CORE.SIGNER_IDENTITY
 SSH_KEYGEN = _SOURCE_CORE.SSH_KEYGEN
+pq_sign_bytes = _SOURCE_CORE.pq_sign_bytes
+pq_verify_envelope = _SOURCE_CORE.pq_verify_envelope
+read_pq_checkpoint_at = _SOURCE_CORE.read_pq_checkpoint_at
+setup_pq_key_material = _SOURCE_CORE.setup_pq_key_material
 TRUST_KEY_SOURCE_DEDICATED = _SOURCE_CORE.TRUST_KEY_SOURCE_DEDICATED
 ApprovalBinding = _SOURCE_CORE.ApprovalBinding
 ApprovalSpec = _SOURCE_CORE.ApprovalSpec
@@ -171,6 +176,16 @@ __all__ = [
     "validate_key_material",
     "verify_approval",
 ]
+
+
+def _attach_pq_signature(config: Config, receipt: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
+    if not config.pq_private_key.exists():
+        return receipt
+    return {
+        **receipt,
+        "signature_algorithm": DUAL_SIG_ALGORITHM,
+        "pq_signature": pq_sign_bytes(config, SIGNATURE_NAMESPACE, canonical_json(payload)),
+    }
 
 
 def _sign_payload(config: Config, payload: dict[str, Any]) -> str:
@@ -244,11 +259,15 @@ def approve_request(config: Config, spec: ApprovalSpec) -> dict[str, Any]:
         "issued_at": issued_at,
         "expires_at": issued_at + spec.ttl_seconds,
     }
-    receipt = {
-        "schema": SCHEMA_RECEIPT,
-        "payload": payload,
-        "signature": _sign_payload(config, payload),
-    }
+    receipt = _attach_pq_signature(
+        config,
+        {
+            "schema": SCHEMA_RECEIPT,
+            "payload": payload,
+            "signature": _sign_payload(config, payload),
+        },
+        payload,
+    )
     atomic_write(snapshot_path, content, 0o444, config.trust_uid, directory_mode=0o755)
     receipt_path = config.state_dir / "approvals" / str(spec.expected_uid) / f"{approval_id}.json"
     atomic_write(receipt_path, canonical_json(receipt) + b"\n", 0o644, config.trust_uid)
@@ -354,11 +373,15 @@ def _approve_manifest_request(
         "issued_at": issued_at,
         "expires_at": issued_at + spec.ttl_seconds,
     }
-    receipt = {
-        "schema": SCHEMA_MANIFEST_RECEIPT,
-        "payload": payload,
-        "signature": _sign_payload(config, payload),
-    }
+    receipt = _attach_pq_signature(
+        config,
+        {
+            "schema": SCHEMA_MANIFEST_RECEIPT,
+            "payload": payload,
+            "signature": _sign_payload(config, payload),
+        },
+        payload,
+    )
     for snapshot_path, content in contents.items():
         atomic_write(Path(snapshot_path), content, 0o444, config.trust_uid, directory_mode=0o755)
     receipt_path = config.state_dir / "approvals" / str(spec.expected_uid) / f"{approval_id}.json"
@@ -370,7 +393,41 @@ def _approve_manifest_request(
     return payload
 
 
-def _verify_signature(config: Config, payload: dict[str, Any], signature: str) -> bool:
+def _pq_historical_exempt(config: Config, payload: dict[str, Any]) -> bool:
+    checkpoint_at = read_pq_checkpoint_at(config)
+    issued_at = payload.get("issued_at")
+    return (
+        checkpoint_at is not None
+        and isinstance(issued_at, int)
+        and not isinstance(issued_at, bool)
+        and issued_at < checkpoint_at
+    )
+
+
+def _verify_pq_receipt_policy(config: Config, payload: dict[str, Any], receipt: dict[str, Any] | None) -> bool:
+    sig_alg = receipt.get("signature_algorithm") if receipt is not None else None
+    has_pq_anchor = os.path.lexists(config.pq_public_key)
+    anchor_ok = (not has_pq_anchor) or _trusted_file(config.pq_public_key, config.trust_uid)
+    require_pq = os.environ.get("AIDEVOPS_REQUIRE_PQ_SIGNATURES") == "1"
+    has_pq_fields = receipt is not None and (sig_alg == DUAL_SIG_ALGORITHM or "pq_signature" in receipt)
+    if not anchor_ok or (sig_alg is not None and sig_alg != DUAL_SIG_ALGORITHM):
+        return False
+    if not has_pq_fields and not require_pq:
+        return (not has_pq_anchor) or _pq_historical_exempt(config, payload)
+    return (
+        has_pq_anchor
+        and receipt is not None
+        and sig_alg == DUAL_SIG_ALGORITHM
+        and pq_verify_envelope(config, SIGNATURE_NAMESPACE, canonical_json(payload), receipt.get("pq_signature"))
+    )
+
+
+def _verify_signature(
+    config: Config,
+    payload: dict[str, Any],
+    signature: str,
+    receipt: dict[str, Any] | None = None,
+) -> bool:
     if not _trusted_directory(config.public_key.parent, config.trust_uid):
         return False
     if not _trusted_file(config.public_key, config.trust_uid):
@@ -403,10 +460,12 @@ def _verify_signature(config: Config, payload: dict[str, Any], signature: str) -
             ],
             input_bytes=canonical_json(payload),
         )
-        return result.returncode == 0
+        if result.returncode != 0:
+            return False
+    return _verify_pq_receipt_policy(config, payload, receipt)
 
 
-def _validated_receipt(config: Config, binding: ApprovalBinding) -> tuple[dict[str, Any], str]:
+def _validated_receipt(config: Config, binding: ApprovalBinding) -> tuple[dict[str, Any], str, dict[str, Any]]:
     _require_valid_approval(_trusted_directory(binding.receipt_path.parent, config.trust_uid))
     _require_valid_approval(_trusted_file(binding.receipt_path, config.trust_uid))
     receipt = json.loads(binding.receipt_path.read_text(encoding="utf-8"))
@@ -445,7 +504,7 @@ def _validated_receipt(config: Config, binding: ApprovalBinding) -> tuple[dict[s
     _require_valid_approval(expires_at - issued_at <= MAX_TTL_SECONDS)
     signature = receipt.get("signature")
     _require_valid_approval(isinstance(signature, str))
-    return payload, signature
+    return payload, signature, receipt
 
 
 def verify_approval(config: Config, spec: VerificationSpec) -> bool:
@@ -466,8 +525,8 @@ def verify_approval(config: Config, spec: VerificationSpec) -> bool:
             uid=spec.uid,
         )
         try:
-            payload, signature = _validated_receipt(config, binding)
-            _require_valid_approval(_verify_signature(config, payload, signature))
+            payload, signature, receipt = _validated_receipt(config, binding)
+            _require_valid_approval(_verify_signature(config, payload, signature, receipt=receipt))
             return True
         except (OSError, ValueError, TypeError, json.JSONDecodeError, SourceAccessError):
             return _verify_manifest_approval(
@@ -646,7 +705,7 @@ def _verify_manifest_approval(
             _require_valid_approval(expires_at - issued_at <= MAX_TTL_SECONDS)
             signature = receipt.get("signature")
             _require_valid_approval(isinstance(signature, str))
-            _require_valid_approval(_verify_signature(config, payload, signature))
+            _require_valid_approval(_verify_signature(config, payload, signature, receipt=receipt))
             return True
         except (OSError, ValueError, TypeError, json.JSONDecodeError, SourceAccessError):
             continue
@@ -759,6 +818,22 @@ class _BundleApproval:
             self.core.require_source_only_content(content)
         return body, snapshot, context
 
+    def _issue_pq_key_path(self) -> Path:
+        return self.spec.home / ".aidevops" / "approval-keys" / "private" / "approval-mldsa65.key"
+
+    def pq_issue_public_key(self) -> str | None:
+        issue_pq_key = self._issue_pq_key_path()
+        issue_pq_pub = self.spec.home / ".aidevops" / "approval-keys" / "approval-mldsa65.pub"
+        if not (os.path.lexists(issue_pq_key) or os.path.lexists(issue_pq_pub)):
+            return None
+        derived = self.core.pq_derive_public_from_key(self.config, issue_pq_key)
+        if os.path.lexists(self.config.pq_public_key):
+            self.check(_trusted_file(self.config.pq_public_key, self.config.trust_uid),
+                       "source-access ML-DSA-65 public key is unsafe")
+            self.check(derived != self.config.pq_public_key.read_bytes(),
+                       "issue and source ML-DSA-65 approval require independent keys")
+        return derived.decode("ascii")
+
     def public_keys(self) -> tuple[str, str]:
         validate_key_material(self.config)
         issue_key = self.spec.home / ".aidevops" / "approval-keys" / "private" / "approval.key"
@@ -778,6 +853,7 @@ class _BundleApproval:
     def prepare(self) -> dict[str, Any]:
         original, source, context = self.current_source()
         issue_public, source_public = self.public_keys()
+        issue_pq_public = self.pq_issue_public_key()
         self.core.private_bundle_parent(self.config, self.spec.expected_uid)
         self.core.root_data_directory(self.config.state_dir / "revocations" / str(self.spec.expected_uid), self.config.trust_uid, 0o755)
         prepared_at = self.now()
@@ -797,6 +873,8 @@ class _BundleApproval:
                "issue_public": issue_public, "source_public": source_public,
                "ttl_seconds": self.spec.ttl_seconds,
                "approval_id": hashlib.sha256(canonical_json(body)).hexdigest()}
+        if issue_pq_public is not None:
+            row["issue_pq_public"] = issue_pq_public
         self.save(row)
         self.check(self.spec.confirm is not None, "bundle approval requires explicit confirmation")
         scope = {"repository": self.reader.repository, "issue": self.reader.number,
@@ -828,6 +906,7 @@ class _BundleApproval:
         self.check(source["entries"] == row["body"]["entries"] and source["repository"] == row["body"]["repository"]
                    and context == row["body"]["runtime_context"], "source or runtime changed after confirmation")
         self.check(self.public_keys() == (row["issue_public"], row["source_public"]), "signing trust changed after confirmation")
+        self.check(self.pq_issue_public_key() == row.get("issue_pq_public"), "PQ signing trust changed after confirmation")
         self.check(row["confirmed_at"] <= self.now() < row["confirmed_at"] + row["ttl_seconds"],
                    "confirmed consent expired; it cannot be renewed automatically")
 
@@ -840,8 +919,9 @@ class _BundleApproval:
 
     def comment_body(self, row: dict[str, Any]) -> str:
         payload = self.core.issue_snapshot_bytes(row["issue_payload"]).decode("utf-8")
+        pq_block = f"\n\n```\n{row['issue_pq_signature'].strip()}\n```" if row.get("issue_pq_signature") else ""
         return ("<!-- aidevops-signed-approval -->\n## Maintainer Approval (cryptographically signed)\n\n"
-                f"```\n{payload}\n```\n\n```\n{row['issue_signature'].strip()}\n```\n\n"
+                f"```\n{payload}\n```\n\n```\n{row['issue_signature'].strip()}\n```{pq_block}\n\n"
                 "This approval was signed with a root-protected SSH key. It cannot be forged by automation.\n\n"
                 "> **This issue is now locked.** To propose scope changes, open a new issue referencing this one.")
 
@@ -859,6 +939,10 @@ class _BundleApproval:
         self.validate_source(row)
         if row["state"] == "CONFIRMED":
             row["issue_signature"] = self.issue_signature(row)
+            if row.get("issue_pq_public"):
+                row["issue_pq_signature"] = self.core.pq_sign_issue_approval(
+                    self.config, self._issue_pq_key_path(), self.core.issue_snapshot_bytes(row["issue_payload"])
+                )
             row["state"] = "POSTING"
             self.save(row)  # Never blindly repeat an ambiguous remote write.
             self.core.github_issue_action(self.spec.expected_uid, self.reader, "publish", self.comment_body(row).encode("utf-8"))
@@ -898,7 +982,7 @@ class _BundleApproval:
             receipt = json.loads(content.decode("utf-8"))
             self.check(receipt.get("schema") == SCHEMA_BOUND_RECEIPT and receipt.get("payload") == payload
                        and isinstance(receipt.get("signature"), str), "stored bundle does not match confirmed consent")
-            self.check(_verify_signature(self.config, payload, receipt["signature"]), "stored bundle signature is invalid")
+            self.check(_verify_signature(self.config, payload, receipt["signature"], receipt=receipt), "stored bundle signature is invalid")
             for entry in payload["entries"]:
                 self.check(_trusted_file(Path(entry["snapshot_path"]), self.config.trust_uid), "stored snapshot is unsafe")
                 _content, digest = secure_state_content(entry["snapshot_path"], self.config.trust_uid)
@@ -925,8 +1009,12 @@ class _BundleApproval:
                 atomic_write(stage / name, content, 0o444, self.config.trust_uid, directory_mode=0o700)
             with self.core.protected_key_descriptor(self.config.private_key, self.config.trust_uid) as descriptor:
                 signature = self.core.descriptor_signature(self.config, descriptor, SIGNATURE_NAMESPACE, canonical_json(payload))
-            receipt = {"schema": SCHEMA_BOUND_RECEIPT, "payload": payload, "signature": signature}
-            self.check(_verify_signature(self.config, payload, signature), "source signature verification failed")
+            receipt = _attach_pq_signature(
+                self.config,
+                {"schema": SCHEMA_BOUND_RECEIPT, "payload": payload, "signature": signature},
+                payload,
+            )
+            self.check(_verify_signature(self.config, payload, signature, receipt=receipt), "source signature verification failed")
             atomic_write(stage / "receipt.json", canonical_json(receipt), 0o644, self.config.trust_uid, directory_mode=0o700)
             with self.core.bundle_transaction_lock(self.config, self.spec.expected_uid, self.spec.request_id, "commit"):
                 current = self.load()
@@ -966,7 +1054,15 @@ def _verify_bundle_issue_signature(config: Config, row: dict[str, Any]) -> bool:
         result = _run([SSH_KEYGEN, "-Y", "verify", "-f", str(allowed), "-I", "approval@aidevops.sh",
                        "-n", _SOURCE_CORE.ISSUE_SIGNATURE_NAMESPACE, "-s", str(signature)],
                       input_bytes=_SOURCE_CORE.issue_snapshot_bytes(row["issue_payload"]))
-        return result.returncode == 0
+        if result.returncode != 0:
+            return False
+    if row.get("issue_pq_public") or row.get("issue_pq_signature"):
+        pq_pub = row.get("issue_pq_public")
+        pq_sig = row.get("issue_pq_signature")
+        return isinstance(pq_pub, str) and isinstance(pq_sig, str) and _SOURCE_CORE.pq_verify_armored_issue(
+            config, pq_pub.encode("ascii"), _SOURCE_CORE.issue_snapshot_bytes(row["issue_payload"]), pq_sig
+        )
+    return True
 
 
 def approve_bundle(config: Config, spec: ApprovalSpec, repository: str, issue: int) -> dict[str, Any]:
@@ -1099,6 +1195,7 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command", required=True)
     _add_proposal_commands(subparsers)
     subparsers.add_parser("setup")
+    subparsers.add_parser("setup-pq")
     request = subparsers.add_parser("request")
     request.add_argument("--session", required=True)
     request.add_argument("--path", required=True, action="append")
@@ -1243,12 +1340,22 @@ def _run_trust_check(_args: argparse.Namespace, config: Config, _uid: int, _home
     return 0
 
 
+def _run_setup_pq(_args: argparse.Namespace, config: Config, _uid: int, _home: Path) -> int:
+    _require_root_tty(config)
+    if not _confirm_setup():
+        raise SourceAccessError("source-access setup-pq cancelled")
+    setup_pq_key_material(config)
+    print(f"Configured ML-DSA-65 companion key: {config.pq_public_key}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     uid, home = real_user()
     config = Config()
     handlers = {
         "setup": _run_setup,
+        "setup-pq": _run_setup_pq,
         "request": _run_request,
         "propose": _run_propose,
         "withdraw-proposal": _run_withdraw_proposal,
