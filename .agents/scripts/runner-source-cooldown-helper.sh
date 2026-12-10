@@ -76,8 +76,12 @@ try:
             data = read_record()
             until = now + int(duration)
             if data.get('until', 0) < until:
+                clearing = dict(schema='aidevops-hold-clearing/v1', hold_kind='source_cooldown',
+                                automated=True, trigger='time_expiry', value=host,
+                                recorded_at=now, expires_at=until)
                 data = dict(schema=1, repo=repo.lower(), issue=int(issue), runner=runner,
-                            host=host, status=int(status), observed=now, until=until)
+                            host=host, status=int(status), observed=now, until=until,
+                            clearing_condition=clearing)
                 fd, name = tempfile.mkstemp(prefix=key + '.', dir=directory)
                 try:
                     with os.fdopen(fd, 'w') as output:

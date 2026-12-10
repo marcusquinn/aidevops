@@ -5,6 +5,104 @@
 [[ -n "${_PULSE_DISPATCH_CANDIDATES_CAPABILITY_LIB_LOADED:-}" ]] && return 0
 _PULSE_DISPATCH_CANDIDATES_CAPABILITY_LIB_LOADED=1
 
+_PDC_SCRIPT_DIR="${BASH_SOURCE[0]%/*}"
+[[ "$_PDC_SCRIPT_DIR" == "${BASH_SOURCE[0]}" ]] && _PDC_SCRIPT_DIR="."
+if [[ -f "${_PDC_SCRIPT_DIR}/external-outcome-classifier.sh" ]]; then
+	# shellcheck source=external-outcome-classifier.sh
+	source "${_PDC_SCRIPT_DIR}/external-outcome-classifier.sh"
+fi
+unset _PDC_SCRIPT_DIR
+
+_DISPATCH_REARM_MAX_PER_WINDOW="${AIDEVOPS_REARM_MAX_PER_WINDOW:-3}"
+[[ "$_DISPATCH_REARM_MAX_PER_WINDOW" =~ ^[1-9][0-9]*$ ]] || _DISPATCH_REARM_MAX_PER_WINDOW=3
+_DISPATCH_REARM_WINDOW_SECONDS="${AIDEVOPS_REARM_WINDOW_SECONDS:-3600}"
+[[ "$_DISPATCH_REARM_WINDOW_SECONDS" =~ ^[1-9][0-9]*$ ]] || _DISPATCH_REARM_WINDOW_SECONDS=3600
+_PDC_HOLD_CAPABILITY="runner_capability_unmet"
+
+# Negative-cache path bounding automated hold re-arm loops (t19517).
+_dispatch_rearm_storm_path() {
+	local repo="$1" issue="$2" hold_kind="$3"
+	[[ "$issue" =~ ^[0-9]+$ && "$repo" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ && -n "$hold_kind" ]] || return 1
+	printf '%s/.aidevops/logs/dispatch-negative-cache/rearm--%s--%s--%s--%s\n' \
+		"$HOME" "${repo%%/*}" "${repo##*/}" "$issue" "${hold_kind//[^A-Za-z0-9_.-]/_}"
+	return 0
+}
+
+# Enforce bounded automated re-arm rate via the negative-cache directory.
+# Returns 0 (and records attempt) when within budget, 1 when storm-bounded.
+_dispatch_rearm_storm_allow() {
+	local repo="$1" issue="$2" hold_kind="$3" now="$4"
+	local path="" window_start=0 count=0 tmp=""
+	if declare -F eoc_is_human_authority_hold >/dev/null 2>&1 && eoc_is_human_authority_hold "$hold_kind"; then
+		return 1
+	fi
+	path=$(_dispatch_rearm_storm_path "$repo" "$issue" "$hold_kind") || return 0
+	if [[ -f "$path" && ! -L "$path" ]]; then
+		IFS=$'\t' read -r window_start count <"$path" || true
+	fi
+	[[ "$window_start" =~ ^[0-9]+$ ]] || window_start=0
+	[[ "$count" =~ ^[0-9]+$ ]] || count=0
+	if ((window_start == 0 || now < window_start || now - window_start >= _DISPATCH_REARM_WINDOW_SECONDS)); then
+		window_start="$now"
+		count=0
+	fi
+	if ((count >= _DISPATCH_REARM_MAX_PER_WINDOW)); then
+		_dispatch_stats_increment "dispatch_rearm_storm_bounded"
+		return 1
+	fi
+	count=$((count + 1))
+	mkdir -p "${path%/*}" 2>/dev/null || return 0
+	tmp=$(mktemp "${path}.XXXXXX" 2>/dev/null) || return 0
+	chmod 600 "$tmp" 2>/dev/null || {
+		rm -f "$tmp"
+		return 0
+	}
+	if printf '%s\t%s\n' "$window_start" "$count" >"$tmp" && mv -f "$tmp" "$path"; then
+		return 0
+	fi
+	rm -f "$tmp"
+	return 0
+}
+
+# Atomically write a clearing-condition sidecar next to a capability cooldown.
+_dispatch_capability_clearing_write() {
+	local file="$1" signal="$2" fingerprint="$3" deployed="$4" burst="$5" stamp="$6"
+	local trigger="deploy_version_or_capability_change" value="$fingerprint" expires_at=0
+	local clearing_json="" tmp="" sidecar="${file}.clearing.json"
+	declare -F eoc_build_clearing_condition >/dev/null 2>&1 || return 0
+	if [[ "$signal" == "worker_observation" ]]; then
+		if [[ "$burst" == "1" && -n "$deployed" && "$deployed" != unknown ]]; then
+			trigger="deploy_version_change"
+			value="$deployed"
+		fi
+	else
+		expires_at=$((stamp + _DISPATCH_CAPABILITY_COOLDOWN_TTL_SECONDS))
+	fi
+	clearing_json=$(eoc_build_clearing_condition "$_PDC_HOLD_CAPABILITY" "$trigger" "$value" "$expires_at" "$stamp" 2>/dev/null) || return 0
+	tmp=$(mktemp "${sidecar}.XXXXXX" 2>/dev/null) || return 0
+	chmod 600 "$tmp" 2>/dev/null || {
+		rm -f "$tmp"
+		return 0
+	}
+	if printf '%s\n' "$clearing_json" >"$tmp" && mv -f "$tmp" "$sidecar"; then
+		return 0
+	fi
+	rm -f "$tmp"
+	return 0
+}
+
+# Evaluate a capability cooldown's clearing-condition sidecar on burst deploy change.
+_dispatch_capability_clearing_burst_allows_release() {
+	local file="$1" current="$2" now="$3"
+	local sidecar="${file}.clearing.json" cond_json=""
+	declare -F eoc_should_rearm >/dev/null 2>&1 || return 0
+	if [[ -f "$sidecar" && ! -L "$sidecar" ]]; then
+		cond_json=$(<"$sidecar")
+	fi
+	eoc_should_rearm "$_PDC_HOLD_CAPABILITY" "$cond_json" "$current" "$now" >/dev/null 2>&1 || return 1
+	return 0
+}
+
 _dispatch_capability_cooldown_dir() {
 	printf '%s/.aidevops/logs/dispatch-capability-cooldown\n' "$HOME"
 	return 0
@@ -91,7 +189,7 @@ _dispatch_capability_cooldown_active() {
 		((now < stamp)) ||
 		{ [[ "$signal" != worker_observation ]] &&
 			((now - stamp >= _DISPATCH_CAPABILITY_COOLDOWN_TTL_SECONDS)); }; then
-		rm -f "$file" 2>/dev/null || true
+		rm -f "$file" "${file}.clearing.json" 2>/dev/null || true
 		return 1
 	fi
 	# Worker evidence is login-bound even if two identities share this HOME.
@@ -114,8 +212,11 @@ _dispatch_capability_cooldown_active() {
 				rm -f "$tmp"
 				return 0
 			fi
+			_dispatch_capability_clearing_write "$file" "$signal" "$cached" "$deployed" "1" "$stamp"
 		fi
-		if [[ "$burst" == 1 && -n "$current" && "$current" != unknown && "$current" != "$deployed" ]]; then
+		if [[ "$burst" == 1 && -n "$current" && "$current" != unknown && "$current" != "$deployed" ]] &&
+			_dispatch_capability_clearing_burst_allows_release "$file" "$current" "$now" &&
+			_dispatch_rearm_storm_allow "$repo" "$issue" "$_PDC_HOLD_CAPABILITY" "$now"; then
 			# Persist the login-bound observation cutoff before removing the hold.
 			# Failure to persist must leave the hold intact, not recreate it later.
 			release_file="${file}.framework-release.$(_dispatch_capability_fingerprint "$owner" '' '')"
@@ -124,7 +225,7 @@ _dispatch_capability_cooldown_active() {
 				rm -f "$tmp"
 				return 0
 			fi
-			rm -f "$file" || return 0
+			rm -f "$file" "${file}.clearing.json" || return 0
 			echo "[pulse-wrapper] Dispatch_max: #${issue} (${repo}) capability hold released: framework changed after burst" >>"$LOGFILE"
 			_dispatch_stats_increment "dispatch_candidate_capability_framework_released"
 			return 1
@@ -161,6 +262,7 @@ _dispatch_capability_cooldown_record() {
 	tmp=$(mktemp "${file}.XXXXXX") || return 0
 	chmod 600 "$tmp" 2>/dev/null || { rm -f "$tmp"; return 0; }
 	if printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$stamp" "$fingerprint" "$signal" "$owner" "$deployed" "$burst" >"$tmp" && mv -f "$tmp" "$file"; then
+		_dispatch_capability_clearing_write "$file" "$signal" "$fingerprint" "$deployed" "$burst" "$stamp"
 		# GH#37752: a fresh local verdict anchors the capability it was made under.
 		# Preserve any capability-change cutoff until a newer observation replaces
 		# it. If the inputs changed since the anchor (the observation import was

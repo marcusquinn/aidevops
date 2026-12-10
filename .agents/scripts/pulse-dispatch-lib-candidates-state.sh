@@ -5,6 +5,21 @@
 [[ -n "${_PULSE_DISPATCH_CANDIDATES_STATE_LIB_LOADED:-}" ]] && return 0
 _PULSE_DISPATCH_CANDIDATES_STATE_LIB_LOADED=1
 
+# Pulse sweep entry point for checking whether an automated hold's clearing
+# condition allows re-arm (t19517). Strictly excludes human-authority holds
+# (hold-for-review, needs-maintainer-review, no-auto-dispatch) and enforces
+# the negative-cache storm bound.
+_dispatch_automated_hold_clearing_check() {
+	local repo="$1" issue="$2" hold_kind="$3" cond_json="${4:-}" current_val="${5:-}" now="${6:-}"
+	[[ "$now" =~ ^[0-9]+$ ]] || now=$(date +%s)
+	declare -F eoc_should_rearm >/dev/null 2>&1 || return 1
+	eoc_should_rearm "$hold_kind" "$cond_json" "$current_val" "$now" >/dev/null 2>&1 || return 1
+	if declare -F _dispatch_rearm_storm_allow >/dev/null 2>&1; then
+		_dispatch_rearm_storm_allow "$repo" "$issue" "$hold_kind" "$now" || return 1
+	fi
+	return 0
+}
+
 #######################################
 # GH#35038: consolidated issues that the dispatch management-label gate
 # (_has_consolidated_label in pulse-dispatch-commit-gates.sh) always rejects

@@ -242,10 +242,140 @@ test_call_site_integration() {
 	return 0
 }
 
+test_pr2_deferred_and_source_clearing() {
+	local p2_home="${TEST_ROOT}/p2-home"
+	local deferred_dir="${TEST_ROOT}/p2-deferred"
+	local dummy_wt="${TEST_ROOT}/p2-wt"
+	local rc=0 marker="" schema="" trigger="" now=""
+
+	mkdir -p "$p2_home" "$deferred_dir" "$dummy_wt"
+	git -C "$dummy_wt" init -q
+	git -C "$dummy_wt" config user.email "test@example.com"
+	git -C "$dummy_wt" config user.name "Test"
+	printf 'ok\n' >"${dummy_wt}/README.md"
+	git -C "$dummy_wt" add README.md
+	git -C "$dummy_wt" commit -qm "init"
+
+	# 1. _hrw_record_verification_deferred embeds clearing_condition with retention bound.
+	(
+		export HOME="$p2_home"
+		export AIDEVOPS_VERIFICATION_DEFERRED_DIR="$deferred_dir"
+		export DISPATCH_REPO_SLUG="owner/repo"
+		export AIDEVOPS_ATTEMPT_ID="att-1"
+		# shellcheck source=../headless-runtime-worker-terminal.sh
+		source "${SCRIPTS_DIR}/headless-runtime-worker-terminal.sh"
+		_hrw_issue_number_for_session() {
+			printf '101\n'
+			return 0
+		}
+		_hrw_record_verification_deferred "issue-101" "$dummy_wt"
+	)
+	marker="${deferred_dir}/owner_repo-issue-101-att-1.json"
+	schema=$(jq -r '.clearing_condition.schema // ""' "$marker")
+	trigger=$(jq -r '.clearing_condition.trigger // ""' "$marker")
+	assert_eq "verification-deferred marker records clearing schema" "aidevops-hold-clearing/v1" "$schema"
+	assert_eq "verification-deferred marker records rate_limit_reset trigger" "rate_limit_reset" "$trigger"
+
+	# 2. _hrv_prune_stale_marker preserves fresh verified markers and prunes expired stale markers.
+	(
+		export AIDEVOPS_VERIFICATION_DEFERRED_RETENTION_SECONDS=60
+		# shellcheck source=../headless-runtime-verification-retry.sh
+		source "${SCRIPTS_DIR}/headless-runtime-verification-retry.sh"
+		now=$(date +%s)
+		jq -c '. + {verified:true}' "$marker" >"${marker}.fresh"
+		if _hrv_prune_stale_marker "${marker}.fresh" "$now"; then
+			exit 1
+		fi
+		[[ -f "${marker}.fresh" ]] || exit 2
+		if ! _hrv_prune_stale_marker "${marker}.fresh" "$((now + 200000))"; then
+			exit 3
+		fi
+		[[ ! -f "${marker}.fresh" ]] || exit 4
+	) || rc=$?
+	assert_rc "verification-deferred retention preserves fresh and prunes stale markers" 0 "$rc"
+
+	# 3. runner-source-cooldown-helper.sh embeds clearing_condition while preserving check stdout.
+	rc=0
+	(
+		export HOME="$p2_home"
+		export WORKER_REPO_SLUG="owner/repo"
+		export WORKER_ISSUE_NUMBER="202"
+		bash "${SCRIPTS_DIR}/runner-source-cooldown-helper.sh" record owner/repo 202 example.com 429 300 >/dev/null
+		out=$(bash "${SCRIPTS_DIR}/runner-source-cooldown-helper.sh" check owner/repo 202)
+		[[ "$out" == "runner_capability_unmet reason=source_cooldown until="* ]] || exit 1
+		local cd_file=""
+		cd_file=$(find "${p2_home}/.aidevops/logs/dispatch-source-cooldown" -name '*.json' | awk 'NR==1 {print}')
+		[[ -n "$cd_file" ]] || exit 2
+		[[ "$(jq -r '.clearing_condition.schema' "$cd_file")" == "aidevops-hold-clearing/v1" ]] || exit 3
+		[[ "$(jq -r '.clearing_condition.trigger' "$cd_file")" == "time_expiry" ]] || exit 4
+		[[ "$(jq -r '.clearing_condition.automated' "$cd_file")" == "true" ]] || exit 5
+	) || rc=$?
+	assert_rc "runner-source-cooldown-helper embeds clearing_condition with stable stdout" 0 "$rc"
+	return 0
+}
+
+test_pr2_capability_clearing_and_storm_bound() {
+	local p2_home="${TEST_ROOT}/p2-home-cap"
+	local rc=0 count=0
+	mkdir -p "$p2_home"
+
+	# 4. Capability cooldown sidecar + negative-cache storm bound + human-hold exclusion.
+	(
+		export HOME="$p2_home"
+		export LOGFILE="${TEST_ROOT}/p2-pulse.log"
+		export AIDEVOPS_REARM_MAX_PER_WINDOW=2
+		export AIDEVOPS_REARM_WINDOW_SECONDS=600
+		_DISPATCH_CAPABILITY_COOLDOWN_TTL_SECONDS=3600
+		_DISPATCH_CAPABILITY_FIELDS_JQ='[.number, .updatedAt, ""] | @tsv'
+		_dispatch_stats_increment() {
+			printf '%s\n' "$1" >>"${TEST_ROOT}/p2-stats.log"
+			return 0
+		}
+		# shellcheck source=../pulse-dispatch-lib-candidates-capability.sh
+		source "${SCRIPTS_DIR}/pulse-dispatch-lib-candidates-capability.sh"
+		# shellcheck source=../pulse-dispatch-lib-candidates-state.sh
+		source "${SCRIPTS_DIR}/pulse-dispatch-lib-candidates-state.sh"
+
+		local cand='{"number":303,"repo_slug":"owner/repo","repo_path":"","updatedAt":"2026-12-10T00:00:00Z","labels":[]}'
+		_dispatch_capability_cooldown_record "$cand" 'DISPATCH_BLOCK_REASON reason=runner_capability_unmet signal=missing_secret cooldown=eligible' 1000
+		local sidecar="${p2_home}/.aidevops/logs/dispatch-capability-cooldown/owner--repo--303.clearing.json"
+		[[ -f "$sidecar" ]] || exit 1
+		[[ "$(jq -r '.schema' "$sidecar")" == "aidevops-hold-clearing/v1" ]] || exit 2
+		[[ "$(jq -r '.hold_kind' "$sidecar")" == "$H_CAPABILITY" ]] || exit 3
+
+		# Storm bound: max 2 re-arms allowed in window, 3rd blocked by negative cache, window rollover allows again.
+		local cond=""
+		cond=$(<"$sidecar")
+		_dispatch_automated_hold_clearing_check owner/repo 303 "$H_CAPABILITY" "$cond" "changed-fp" 1100 || exit 4
+		_dispatch_automated_hold_clearing_check owner/repo 303 "$H_CAPABILITY" "$cond" "changed-fp" 1101 || exit 5
+		if _dispatch_automated_hold_clearing_check owner/repo 303 "$H_CAPABILITY" "$cond" "changed-fp" 1102; then
+			exit 6
+		fi
+		count=$(grep -c '^dispatch_rearm_storm_bounded$' "${TEST_ROOT}/p2-stats.log" || true)
+		[[ "$count" -eq 1 ]] || exit 7
+		_dispatch_automated_hold_clearing_check owner/repo 303 "$H_CAPABILITY" "$cond" "changed-fp" 2000 || exit 8
+
+		# Human-authority holds are strictly excluded in pulse sweep check.
+		if _dispatch_automated_hold_clearing_check owner/repo 303 "hold-for-review" "$cond" "changed-fp" 2001; then
+			exit 9
+		fi
+		if _dispatch_automated_hold_clearing_check owner/repo 303 "needs-maintainer-review" "$cond" "changed-fp" 2001; then
+			exit 10
+		fi
+		if _dispatch_automated_hold_clearing_check owner/repo 303 "no-auto-dispatch" "$cond" "changed-fp" 2001; then
+			exit 11
+		fi
+	) || rc=$?
+	assert_rc "capability clearing sidecar, negative-cache storm bound, and human-hold exclusion" 0 "$rc"
+	return 0
+}
+
 test_outcome_taxonomy
 test_human_authority_holds_excluded
 test_automated_clearing_and_rearm
 test_call_site_integration
+test_pr2_deferred_and_source_clearing
+test_pr2_capability_clearing_and_storm_bound
 
 printf '\nSummary: %d passed, %d failed\n' "$PASS" "$FAIL"
 if [[ "$FAIL" -gt 0 ]]; then
