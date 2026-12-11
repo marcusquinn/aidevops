@@ -301,6 +301,19 @@ class AdministrationCases:
                 path.unlink()
         self.assertFalse(list(self.archives.rglob('manifest.json')))
 
+    def test_recovery_hold_is_a_named_refusal(self):
+        # GH#42613: a regular hold file is named; a symlink stays a symlink refusal.
+        with tempfile.TemporaryDirectory() as temporary:
+            admin = Path(temporary)
+            hold = admin / "aidevops-recovery-hold"
+            hold.write_text("hold")
+            with self.assertRaisesRegex(ValueError, "git_admin:recovery_hold:aidevops-recovery-hold"):
+                administration_files(admin, admin, True)
+            hold.unlink()
+            hold.symlink_to(admin / "target")
+            with self.assertRaisesRegex(ValueError, "git_admin:symlink:aidevops-recovery-hold"):
+                administration_files(admin, admin, True)
+
     def test_legacy_branches_requires_empty_independent_directory(self):
         with tempfile.TemporaryDirectory() as temporary:
             admin = Path(temporary)
