@@ -283,6 +283,8 @@ In a CLI shell that allows redirects, you may instead write the same body with a
 
 Verify it posted: `gh api repos/<owner/repo>/issues/<PR_NUMBER>/comments --jq '[.[] | select(.body | test("MERGE_SUMMARY"))] | length'` must return `1`.
 
+For `research`/assessment PRs (reports under `todo/research/`), put the verdict, rationale and next steps in **Key decisions** (never `none`) and cite the report path; see 4.8.
+
 **4.3 Managed Label `status:in-review` (t1343):** `commit-and-pr` handles automatic status bookkeeping; no further handoff is necessary when it already set `status:in-review`. Workers and managed manual PRs that still need a progress-to-review handoff must use the explicit verified path after the PR is non-draft:
 
 ```bash
@@ -463,6 +465,8 @@ merge API and never infers publication intent.
 **4.7 Maintained-App Local Base Synchronization (MANDATORY):** After a maintained non-aidevops merge, read the merged PR's verified `baseRefName`, resolve the registered canonical checkout, and use the clean `fast-forward-current` or lossless `sync-mirror` operation documented in `workflows/git-workflow.md`. Full-loop consent authorizes this guarded synchronization. Verify local `HEAD` equals `origin/<baseRefName>` before recording `LOCAL_BASE_SYNCED`.
 
 **4.8 Closing Comments:** Managed repos receive structured issue and PR closing comments with the normal pre-close verification. External sessions do not close the upstream issue; follow upstream conventions and leave at most one concise issue comment linking the PR when useful.
+
+Closing a `research`/assessment issue backed by a merged report PR: the comment MUST include (a) a clickable blob link to the report (`https://github.com/<owner>/<repo>/blob/<base>/<path>`), (b) the verdict with a 1-2 sentence rationale, and (c) actionable next steps (recommended implementation/config path, manual checklist if any, and a follow-up issue link or why none is needed). Never close with a bare verdict.
 
 **4.9 Conditional Postflight + Deploy:** only after `release:published`, verify the tag, GitHub release, required checks, and deployed agent version. Reuse `deploy-agents-on-merge.sh`; incremental is default and `--full` is explicit only. `release:not-requested` skips these stages and still completes closing/cleanup. `release:failed` keeps the lifecycle open.
 

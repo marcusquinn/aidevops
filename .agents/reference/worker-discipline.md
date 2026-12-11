@@ -138,6 +138,10 @@ checks only the task, receipt, closures, successor, labels and branch predicates
 it does NOT verify parent comments or dependency repoints. Verify those handoffs
 yourself before emitting the marker; classification grants no write authority.
 
+## Research and assessment closing comments
+
+When closing a `research`/assessment issue backed by a merged report PR (for example `todo/research/*.md`), the issue closing comment and the PR `MERGE_SUMMARY` MUST include: (a) a clickable blob link to the report (`https://github.com/<owner>/<repo>/blob/<base>/<path>`); (b) the verdict with a 1-2 sentence rationale; (c) actionable next steps (recommended implementation/config path, manual checklist summary if any, and a follow-up issue link or why none is needed). A bare verdict such as "compatible with wrapper/config, not as-is" with an unlinked path (GH#42622 incident) leaves maintainers without a handoff. The deterministic closeout (`_pm_research_report_links` in `scripts/pulse-merge-pr-closeout.sh`) appends report links automatically but cannot supply the verdict or next steps.
+
 ## Worker scope enforcement (t1894)
 
 Workers must only act on the specific issue/PR they were dispatched for.
