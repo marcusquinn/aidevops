@@ -1925,6 +1925,80 @@ else
 	fail "delivered previous-attempt tree retirement (GH#41730)"
 fi
 
+test_sealed_python_uv_ignored_artifacts() (
+	local sandbox="" repo_slug="owner/repo" entry=""
+	sandbox=$(mktemp -d) || return 1
+	trap 'rm -rf "$sandbox"' EXIT
+	mkdir -p "$sandbox/bin" "$sandbox/repo"
+	local SCRIPT_DIR="$sandbox/bin" LOGFILE="$sandbox/pulse.log"
+	local PATH="$SCRIPT_DIR:$PATH"
+	export PATH SEALED_PY_CALLS="$sandbox/calls.log"
+	: >"$LOGFILE"
+	: >"$SEALED_PY_CALLS"
+	git() { command -p git "$@"; return $?; }
+	cat >"$SCRIPT_DIR/gh" <<'PY_SEALED_GH'
+#!/usr/bin/env bash
+case "$*" in
+"api repos/owner/repo") printf '%s\n' '{"fork":false}' ;;
+"api --paginate --slurp repos/owner/repo/pulls?state=open&per_page=100") printf '[[]]\n' ;;
+*) exit 1 ;;
+esac
+PY_SEALED_GH
+	chmod +x "$SCRIPT_DIR/gh"
+	source "${SCRIPTS_DIR}/pulse-dispatch-sealed-worktree.sh"
+	_DLW_SYSTEMD_MODULE_DIR="$SCRIPTS_DIR"
+	cat >"$SCRIPT_DIR/worktree-helper.sh" <<'PY_SEALED_HELPER'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >>"$SEALED_PY_CALLS"
+command -p git -C "$2" worktree remove --force "$2" || exit 1
+printf '{"status":"retired"}\n'
+PY_SEALED_HELPER
+	chmod +x "$SCRIPT_DIR/worktree-helper.sh"
+	# Positive: ignored Python/uv caches and gitignored uv.lock at root or nested.
+	for entry in '!! .venv/' '!! .venv/pyvenv.cfg' '!! services/api/.venv/bin/python' \
+		'!! __pycache__/mod.cpython-312.pyc' '!! pkg/__pycache__/' \
+		'!! .pytest_cache/v/cache/lastfailed' '!! services/api/.mypy_cache/3.12/mod.meta.json' \
+		'!! .ruff_cache/0.8.0/files' '!! app.egg-info/PKG-INFO' '!! src/app.egg-info/PKG-INFO' \
+		'!! uv.lock' '!! services/api/uv.lock'; do
+		_dlw_is_ignored_runtime_artifact "$entry" || return 1
+	done
+	# Negative: untracked/tracked entries, bare files, empty-prefix .egg-info, non-dot venv, secrets.
+	for entry in '?? .venv/' '?? uv.lock' ' M uv.lock' '!! .venv' '!! __pycache__' \
+		'!! .egg-info/PKG-INFO' '!! a/.egg-info/PKG-INFO' '!! src/app.egg-info' \
+		'!! uv.lock.bak' '!! my_uv.lock' '!! venv/bin/python' '!! .env.local' '!! scratch/output.txt'; do
+		_dlw_is_ignored_runtime_artifact "$entry" && return 1
+	done
+	# End-to-end: zero-ahead sealed Python/uv worktree retires cleanly when only ignored artifacts exist.
+	git -C "$sandbox/repo" init -q || return 1
+	local -x GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.invalid GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.invalid
+	printf '.venv/\n__pycache__/\n.pytest_cache/\n.mypy_cache/\n.ruff_cache/\n*.egg-info/\nuv.lock\n.env.local\n' >"$sandbox/repo/.gitignore"
+	git -C "$sandbox/repo" add .gitignore && git -C "$sandbox/repo" commit -q -m initial || return 1
+	local head_sha=""
+	head_sha=$(git -C "$sandbox/repo" rev-parse HEAD) || return 1
+	git -C "$sandbox/repo" update-ref refs/remotes/origin/main "$head_sha" || return 1
+	git -C "$sandbox/repo" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main || return 1
+	git -C "$sandbox/repo" worktree add -q -b feature/auto-gh42650 "$sandbox/pywt" "$head_sha" || return 1
+	mkdir -p "$sandbox/pywt/.venv/bin" "$sandbox/pywt/pkg/__pycache__" "$sandbox/pywt/.pytest_cache" "$sandbox/pywt/src/app.egg-info"
+	printf 'home = /usr/bin\n' >"$sandbox/pywt/.venv/pyvenv.cfg"
+	printf 'pyc\n' >"$sandbox/pywt/pkg/__pycache__/mod.cpython-312.pyc"
+	printf 'cache\n' >"$sandbox/pywt/.pytest_cache/README.md"
+	printf 'Name: app\n' >"$sandbox/pywt/src/app.egg-info/PKG-INFO"
+	printf 'version = 1\n' >"$sandbox/pywt/uv.lock"
+	# Ignored non-cache secret still blocks retirement.
+	printf 'SECRET=1\n' >"$sandbox/pywt/.env.local"
+	_dlw_retire_empty_sealed "$sandbox/pywt" feature/auto-gh42650 "$repo_slug" && return 1
+	[[ "$_DLW_SEALED_REASON" == dirty && -d "$sandbox/pywt" && ! -s "$SEALED_PY_CALLS" ]] || return 1
+	rm "$sandbox/pywt/.env.local"
+	_dlw_retire_empty_sealed "$sandbox/pywt" feature/auto-gh42650 "$repo_slug" || return 1
+	[[ ! -d "$sandbox/pywt" && "$(tr '\n' ' ' <"$SEALED_PY_CALLS")" == 'remove ' ]] || return 1
+	return 0
+)
+if test_sealed_python_uv_ignored_artifacts; then
+	pass "sealed retirement ignores gitignored Python/uv artifacts (.venv, __pycache__, caches, egg-info, uv.lock) while preserving non-cache/untracked files (GH#42650)"
+else
+	fail "sealed retirement ignores gitignored Python/uv artifacts (GH#42650)"
+fi
+
 # =============================================================================
 # Summary
 # =============================================================================

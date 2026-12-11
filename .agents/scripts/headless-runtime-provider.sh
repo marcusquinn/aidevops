@@ -370,6 +370,9 @@ PY
 clear_provider_backoff() {
 	local provider="$1"
 	db_query "DELETE FROM provider_backoff WHERE provider = '$(sql_escape "$provider")';" >/dev/null
+	if declare -F _clear_model_unavailable_availability >/dev/null 2>&1; then
+		_clear_model_unavailable_availability "$provider"
+	fi
 	return 0
 }
 
@@ -576,6 +579,36 @@ clear_model_unavailable_history() {
 	[[ -n "$model" ]] || return 0
 	db_query "DELETE FROM provider_backoff WHERE reason = 'model_unavailable'
 	AND provider IN ('$(sql_escape "$model")', 'pulse/$(sql_escape "$model")');" >/dev/null || true
+	if declare -F _clear_model_unavailable_availability >/dev/null 2>&1; then
+		_clear_model_unavailable_availability "$model"
+	fi
+	return 0
+}
+
+# GH#42649: mirror model_unavailable backoffs into model-availability-helper.sh's
+# model_availability SQLite cache (without mutating OpenCode-owned models.json)
+# so availability checks/tier resolution also stop nominating the dead model.
+_sync_model_unavailable_availability() {
+	local raw_model="$1"
+	local ttl_seconds="$2"
+	local clean_model="${raw_model#pulse/}"
+	[[ "$clean_model" == */* ]] || return 0
+	[[ "$ttl_seconds" =~ ^[0-9]+$ && "$ttl_seconds" -gt 0 ]] || ttl_seconds=3600
+	local availability_helper="${MODEL_AVAILABILITY_HELPER:-${SCRIPT_DIR:-}/model-availability-helper.sh}"
+	if [[ -n "$availability_helper" && -x "$availability_helper" ]]; then
+		"$availability_helper" mark-unavailable "$clean_model" "model_unavailable" "$ttl_seconds" --quiet >/dev/null 2>&1 || true
+	fi
+	return 0
+}
+
+_clear_model_unavailable_availability() {
+	local raw_model="$1"
+	local clean_model="${raw_model#pulse/}"
+	[[ "$clean_model" == */* ]] || return 0
+	local availability_helper="${MODEL_AVAILABILITY_HELPER:-${SCRIPT_DIR:-}/model-availability-helper.sh}"
+	if [[ -n "$availability_helper" && -x "$availability_helper" ]]; then
+		"$availability_helper" invalidate "$clean_model" >/dev/null 2>&1 || true
+	fi
 	return 0
 }
 
@@ -662,6 +695,10 @@ ON CONFLICT(provider) DO UPDATE SET
     details = excluded.details,
     updated_at = excluded.updated_at;
 " >/dev/null
+	if [[ "$reason" == "${_HRP_REASON_MODEL_UNAVAILABLE:-model_unavailable}" ]] &&
+		declare -F _sync_model_unavailable_availability >/dev/null 2>&1; then
+		_sync_model_unavailable_availability "$model" "$retry_seconds"
+	fi
 	return 0
 }
 
@@ -698,12 +735,22 @@ backoff_active_for_key() {
 
 model_backoff_active() {
 	local model="$1"
+	local role="${2:-}"
 	local provider
 	provider=$(extract_provider "$model" 2>/dev/null || printf '%s' "")
 
-	# Check model-level backoff (rate limits, provider errors)
+	# Check model-level backoff (rate limits, provider errors, model_unavailable)
 	if backoff_active_for_key "$model" "$provider"; then
 		return 0
+	fi
+
+	# GH#42649: pulse role isolates rate-limit/provider backoffs under pulse/<model>
+	# (#15167) so supervisor limits do not block worker dispatch; honour those
+	# role-scoped rows when selecting for pulse itself.
+	if [[ "$role" == "pulse" && "$model" != pulse/* ]]; then
+		if backoff_active_for_key "pulse/${model}" "$provider"; then
+			return 0
+		fi
 	fi
 
 	# Check provider-level backoff (auth errors affect all models)

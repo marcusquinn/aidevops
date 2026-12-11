@@ -72,11 +72,12 @@ export class OpenCodeClient {
   }
 
   /** Queue a prompt; returns immediately. `text` is the user turn, `system` an extra system prompt. */
-  async promptAsync(id, { text, system, agent, model }) {
+  async promptAsync(id, { text, system, agent, model, variant }) {
     const body = { parts: [{ type: "text", text }] };
     if (system) body.system = system;
     if (agent) body.agent = agent;
     if (model) body.model = { providerID: model.providerID, modelID: model.modelID };
+    if (variant) body.variant = variant;
     await this.call("POST", `/session/${id}/prompt_async`, { body, timeoutMs: 60000 });
   }
 

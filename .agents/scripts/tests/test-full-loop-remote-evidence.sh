@@ -62,6 +62,10 @@ if [[ "${1:-}" == "api" && "${2:-}" == "repos/testorg/testrepo" ]]; then
 	printf '%s\n' 'main'
 	exit 0
 fi
+if [[ "${1:-}" == "api" && "${2:-}" == "repos/testorg/testrepo/pulls/42" ]]; then
+	printf '%s\n' 'main'
+	exit 0
+fi
 if [[ "${1:-}" == "api" && "${2:-}" == *"/protection/required_status_checks" ]]; then
 	if [[ "${GH_TEST_MODE:-pass}" == "cli-no-required" ]]; then
 		printf '%s\n' 'gh: HTTP 403: branch protection unavailable' >&2

@@ -312,6 +312,9 @@ _cb_rest_core_thresholds() {
 # Stdout: "<remaining> <limit> <reset-epoch>".
 # Returns: 0 on valid evidence; 2 on unavailable or malformed evidence.
 # Cached observations are never used past their TTL or GitHub reset epoch.
+# When the live probe fails or is deferred by local pacing, local transport
+# header evidence up to AIDEVOPS_PULSE_REST_CORE_LOCAL_EVIDENCE_MAX_AGE
+# (default 60s, never past reset) is used instead of reporting unknown.
 #######################################
 _cb_rest_core_observation() {
 	local ttl="${1:-$_CB_REST_CORE_PROBE_TTL}"
@@ -339,7 +342,18 @@ _cb_rest_core_observation() {
 	fi
 
 	local response
-	response=$(_cb_rest_core_probe) || return 2
+	if ! response=$(_cb_rest_core_probe); then
+		# GH#42645: local pacing defers this probe exactly when the transport
+		# is busiest. Recent authoritative header evidence (reset still ahead,
+		# reservations subtracted, exhaustion/cooldown reported as zero) stays
+		# usable for a bounded age instead of collapsing to "unknown".
+		local local_max_age
+		local_max_age=$(_cb_rest_core_local_evidence_max_age "$ttl")
+		if [[ "$local_max_age" -gt "$ttl" ]] && _cb_rest_core_local_observation "$local_max_age" "$now"; then
+			return 0
+		fi
+		return 2
+	fi
 	remaining=$(_cb_rest_core_header "$response" "X-RateLimit-Remaining")
 	limit=$(_cb_rest_core_header "$response" "X-RateLimit-Limit")
 	reset=$(_cb_rest_core_header "$response" "X-RateLimit-Reset")

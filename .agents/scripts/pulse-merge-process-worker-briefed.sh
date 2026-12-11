@@ -489,7 +489,8 @@ _PM_PLANNING_CHECKPOINT_MAX_FILES=50
 _worker_briefed_pr_is_planning_checkpoint() {
 	local pr_number="$1"
 	local repo_slug="$2"
-	local files_json="" file_count="" paths="" path="" head_before="" head_after=""
+	local extra_globs="${3:-}"
+	local files_json="" file_count="" paths="" path="" head_before="" head_after="" glob="" ok=0
 	[[ "$pr_number" =~ ^[0-9]+$ && -n "$repo_slug" ]] || return 2
 	# Bind the verdict to one head: read it before and after the file list and
 	# fail closed if it moved (a push between reads could swap in other files).
@@ -511,9 +512,22 @@ _worker_briefed_pr_is_planning_checkpoint() {
 	while IFS= read -r path; do
 		case "$path" in
 		TODO.md | todo/*.md) ;;
-		*) return 1 ;;
+		*)
+			# Repo-configured data-evidence globs (GH#42651); never matches
+			# traversal paths and is empty unless the caller passes globs.
+			ok=0
+			if [[ -n "$extra_globs" && "$path" != *..* && "$path" != /* ]]; then
+				while IFS= read -r glob; do
+					# shellcheck disable=SC2254
+					[[ -n "$glob" ]] && case "$path" in $glob) ok=1 ;; esac
+				done <<<"$extra_globs"
+			fi
+			[[ "$ok" == 1 ]] || return 1
+			;;
 		esac
 	done <<<"$paths"
+	# Extra-glob verdicts are never published for head pinning (relink only).
+	[[ -z "$extra_globs" ]] || return 0
 	# Publish the verified head so the merge transport can pin it
 	# (--match-head-commit); a later push then cannot reuse this verdict.
 	if [[ -n "${WORKER_BRIEFED_PLANNING_HEAD_FILE:-}" ]]; then
@@ -565,6 +579,80 @@ _worker_briefed_issue_read() {
 }
 
 #######################################
+# Repo-configured data-evidence path globs (GH#42651), newline separated.
+# Sources: env PULSE_DATA_EVIDENCE_PATH_GLOBS (comma separated) and repos.json
+# `.initialized_repos[] | select(.slug==SLUG) | .data_evidence_paths[]`.
+# Empty output means only planning paths qualify. Args: $1=repo_slug
+#######################################
+_worker_briefed_data_evidence_globs() {
+	local repo_slug="$1"
+	local repos_json="${REPOS_JSON:-${HOME}/.config/aidevops/repos.json}"
+	if [[ -n "${PULSE_DATA_EVIDENCE_PATH_GLOBS:-}" ]]; then
+		printf '%s\n' "$PULSE_DATA_EVIDENCE_PATH_GLOBS" | tr ',' '\n'
+	fi
+	if [[ -f "$repos_json" ]] && command -v jq >/dev/null 2>&1; then
+		jq -r --arg s "$repo_slug" '(.initialized_repos // [])[] | select(.slug == $s)
+			| (.data_evidence_paths // [])[] | strings' "$repos_json" 2>/dev/null || true
+	fi
+	return 0
+}
+
+#######################################
+# Relink a For/Ref PR to `Resolves #N` when its issue closed as completed
+# (GH#42651, follow-up to GH#38682). #aidevops:trust-boundary — all must hold:
+# issue state_reason is completed, PR author has write/maintain/admin, and every
+# changed path is planning or repo-configured data evidence. Rewrites exactly one
+# For/Ref line, posts one marker-keyed receipt, never merges.
+# Args: $1=pr_number, $2=repo_slug, $3=linked issue, $4=issue API path
+# Returns: 0=relinked, 1=ineligible or any failure (fail closed)
+#######################################
+_worker_briefed_relink_completed_data_pr() {
+	local pr_number="$1"
+	local repo_slug="$2"
+	local linked_issue="$3"
+	local issue_api="$4"
+	local marker="<!-- aidevops:non-closing-ref-relink:v1 -->"
+	local pr_api; pr_api=$(printf 'repos/%s/pulls/%s' "$repo_slug" "$pr_number") || return 1
+	local reason="" author="" globs="" body="" new_body="" body_file="" existing="" n_lines=0
+	[[ "${DRY_RUN:-0}" != "1" ]] || return 1
+	[[ "$pr_number" =~ ^[1-9][0-9]*$ && "$linked_issue" =~ ^[1-9][0-9]*$ && -n "$repo_slug" ]] || return 1
+	_worker_briefed_issue_read "$issue_api" '.state_reason // ""' "relink: state_reason lookup failed" || return 1
+	reason="$WORKER_BRIEFED_READ_OUT"
+	[[ "$reason" == "completed" ]] || return 1
+	author=$(gh api "$pr_api" --jq '.user.login // ""' 2>/dev/null) || return 1
+	[[ -n "$author" ]] || return 1
+	_issue_author_has_maintainer_authority "$repo_slug" "$author" || return 1
+	globs=$(_worker_briefed_data_evidence_globs "$repo_slug")
+	# The globs argument is non-empty even without config so the data path
+	# (no head publication) is always used; "-" never matches a real path.
+	_worker_briefed_pr_is_planning_checkpoint "$pr_number" "$repo_slug" "${globs:--}" || return 1
+	if [[ "${WORKER_BRIEFED_BODY_AVAILABLE:-0}" == 1 ]]; then
+		body="$WORKER_BRIEFED_BODY"
+	else
+		body=$(gh api "$pr_api" --jq '.body // ""' 2>/dev/null) || return 1
+	fi
+	n_lines=$(printf '%s\n' "$body" | grep -Eic "(^|[^[:alnum:]])(For|Ref) #${linked_issue}([^0-9]|$)") || n_lines=0
+	[[ "$n_lines" == 1 ]] || return 1
+	new_body=$(printf '%s\n' "$body" | sed -E "s/(^|[^[:alnum:]])(For|Ref|for|ref|FOR|REF) #${linked_issue}([^0-9]|$)/\1Resolves #${linked_issue}\3/") || return 1
+	[[ -n "$new_body" && "$new_body" != "$body" ]] || return 1
+	body_file=$(mktemp "${TMPDIR:-/tmp}/relink-body.XXXXXX") || return 1
+	printf '%s\n' "$new_body" >"$body_file"
+	if ! declare -F gh_pr_edit_safe >/dev/null 2>&1 ||
+		! gh_pr_edit_safe "$pr_number" --repo "$repo_slug" --body-file "$body_file" >/dev/null 2>&1; then
+		rm -f "$body_file"
+		return 1
+	fi
+	existing=$(gh api --paginate --slurp "repos/${repo_slug}/issues/${pr_number}/comments?per_page=100" 2>/dev/null |
+		jq -r --arg m "$marker" '.[][] | select((.body // "") | contains($m)) | .id' 2>/dev/null) || existing=""
+	if [[ -z "$existing" ]] && declare -F gh_pr_comment >/dev/null 2>&1; then
+		printf '%s\n\n%s\n' "$marker" "Automated relink (GH#42651): issue #${linked_issue} closed as completed, the PR author has write access and every changed path is planning or configured data evidence, so the \`For/Ref #${linked_issue}\` line was rewritten to \`Resolves #${linked_issue}\`. The next merge pass runs all normal gates." >"$body_file"
+		gh_pr_comment "$pr_number" --repo "$repo_slug" --body-file "$body_file" >/dev/null 2>&1 || true
+	fi
+	rm -f "$body_file"
+	return 0
+}
+
+#######################################
 # Classify how a worker PR links its issue (GH#33999). Sets
 # WORKER_BRIEFED_LINK_KIND to "closing" for a closing-keyword link (unchanged
 # behaviour). For a For/Ref-only association
@@ -608,6 +696,13 @@ _worker_briefed_link_kind() {
 	issue_state="${state_labels%%$'\t'*}"
 	issue_labels="${state_labels#*$'\t'}"
 	if [[ "$issue_state" != "open" ]]; then
+		# GH#42651: a completed issue + collaborator author + data-only diff is
+		# relinked to a closing keyword; the next pass runs the normal gates.
+		if _worker_briefed_relink_completed_data_pr "$pr_number" "$repo_slug" "$linked_issue" "$issue_api"; then
+			WORKER_BRIEFED_TRUST_REASON="non-closing reference to completed issue #${linked_issue} relinked to a closing keyword; next pass re-evaluates (GH#42651)"
+			echo "[pulse-merge] worker-briefed auto-merge: PR #${pr_number} in ${repo_slug} — relinked data-only For/Ref #${linked_issue} to Resolves (GH#42651)" >>"$LOGFILE"
+			return 1
+		fi
 		WORKER_BRIEFED_TRUST_REASON="non-closing reference to issue #${linked_issue} which is not open (GH#33999)"
 		# GH#38496: no merge pass can land this head; see the marker sync below.
 		_WORKER_BRIEFED_PERMANENT_BLOCK="non_closing_reference_not_open"
@@ -761,12 +856,23 @@ _worker_briefed_trust_check() {
 	return 0
 }
 
-_worker_briefed_pr_eligible() {
-	local pr_number="$1" repo_slug="$2" labels_str="$3" is_draft="$4" linked_issue="$5"
-	# Feature flag — when OFF, all origin:worker PRs fall back to manual merge
+# #aidevops:trust-boundary — honor AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0 for
+# both origin:worker and origin:worker-takeover PRs across initial selection
+# and final exact-head trust evaluation (GH#42648).
+_worker_briefed_auto_merge_disabled() {
+	local pr_number="$1" repo_slug="$2"
 	if [[ "${AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE:-1}" == "0" ]]; then
 		WORKER_BRIEFED_TRUST_REASON="AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0 (t2449)"
 		echo "[pulse-merge] worker-briefed auto-merge: disabled by AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0 for PR #${pr_number} in ${repo_slug} (t2449)" >>"$LOGFILE"
+		return 0
+	fi
+	return 1
+}
+
+_worker_briefed_pr_eligible() {
+	local pr_number="$1" repo_slug="$2" labels_str="$3" is_draft="$4" linked_issue="$5"
+	# Feature flag — when OFF, origin:worker and origin:worker-takeover PRs fall back to manual merge
+	if _worker_briefed_auto_merge_disabled "$pr_number" "$repo_slug"; then
 		return 1
 	fi
 
@@ -860,7 +966,19 @@ worker_briefed_trust_verdict() {
 		fi
 		labels_str=$(jq -r '[.labels[].name] | join(",")' <<<"$pr_meta") || return 1
 		is_draft=$(jq -r '.isDraft' <<<"$pr_meta") || return 1
-		[[ ",${labels_str}," == *",origin:worker,"* ]] || { printf 'allow\n'; return 0; }
+		local labels_padded=",${labels_str},"
+		if [[ "$labels_padded" != *",origin:worker,"* ]]; then
+			# #aidevops:trust-boundary — GH#42648: origin:worker-takeover recovery PRs
+			# must still honor AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0 at the final
+			# exact-head trust gate while preserving flag-on takeover rules.
+			if [[ "$labels_padded" == *",origin:worker-takeover,"* ]] &&
+				_worker_briefed_auto_merge_disabled "$pr_number" "$repo_slug"; then
+				printf 'deny:%s\n' "$WORKER_BRIEFED_TRUST_REASON"
+				return 1
+			fi
+			printf 'allow\n'
+			return 0
+		fi
 		# The deterministic pass exempts verified exact-head Issue Sync / TODO
 		# handoff PRs before the worker-briefed gate. Preserve that narrow route;
 		# the shared predicate verifies bot identity, repo ownership and head.

@@ -602,8 +602,11 @@ printf 'Test 7: headless run and auth paths consume the isolated runtime binding
 model_source="$REPO_ROOT/.agents/scripts/headless-runtime-model.sh"
 provider_source="$REPO_ROOT/.agents/scripts/headless-runtime-provider.sh"
 # shellcheck disable=SC2016 # Literal source pattern, not a shell expansion.
-binding_count=$(grep -c 'HEADLESS_OPENCODE_BIN:-\$OPENCODE_BIN_DEFAULT' "$model_source" "$provider_source" | awk -F: '{ total += $2 } END { print total + 0 }')
-assert_eq "isolated runtime reaches run and auth call sites" "3" "$binding_count"
+binding_count=$(grep -c 'HEADLESS_OPENCODE_BIN:-\$OPENCODE_BIN_DEFAULT' "$model_source")
+assert_eq "isolated runtime reaches model run call site" "1" "$binding_count"
+# shellcheck disable=SC2016 # Literal source pattern, not a shell expansion.
+binding_count=$(grep -c 'HEADLESS_OPENCODE_BIN:-\$OPENCODE_BIN_DEFAULT' "$provider_source")
+assert_eq "isolated runtime reaches all three provider auth paths" "3" "$binding_count"
 
 printf '\nResults: %d passed, %d failed\n' "$PASS" "$FAIL"
 if [[ "$FAIL" -gt 0 ]]; then

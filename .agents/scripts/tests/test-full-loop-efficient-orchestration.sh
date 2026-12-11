@@ -117,6 +117,11 @@ gh() {
 		printf '%s\n' 'main'
 		return 0
 	fi
+	if [[ "$1" == "api" && "$2" == "repos/owner/repo/pulls/42" ]]; then
+		[[ "$CHECK_MODE" != "api-error" ]] || return 1
+		printf '%s\n' 'main'
+		return 0
+	fi
 	if [[ "$1" == "api" && "$2" == *"/protection/required_status_checks" ]]; then
 		if [[ "$CHECK_MODE" == "no-required" ]]; then
 			printf '%s\n' 'gh: HTTP 404: Not Found' >&2

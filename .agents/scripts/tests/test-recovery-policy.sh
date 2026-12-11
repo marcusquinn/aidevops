@@ -528,6 +528,17 @@ gh() {
 			printf '9050\n'
 			return 0
 			;;
+		"api repos/owner/repo/issues/51 --jq .id")
+			printf '9051\n'
+			return 0
+			;;
+		"api repos/owner/repo/issues/"*" --jq .state")
+			local all="$*" num=""
+			num="${all#api repos/owner/repo/issues/}"
+			num="${num%% *}"
+			cat "${SPLIT_DIR}/state-${num}" 2>/dev/null || printf 'open\n'
+			return 0
+			;;
 		"api -X GET search/issues"*)
 			jq -nc '{items:[]}'
 			return 0
@@ -549,7 +560,7 @@ _split_reset() {
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >>"${SPLIT_DIR}/calls.log"
 if [[ "\$1 \$2" == "issue create" ]]; then
-	printf 'https://github.com/owner/repo/issues/50\n'
+	printf 'https://github.com/owner/repo/issues/%s\n' "\$(cat "${SPLIT_DIR}/next-issue" 2>/dev/null || printf 50)"
 elif [[ "\$1 \$2" == "issue comment" ]]; then
 	while [[ \$# -gt 0 ]]; do
 		[[ "\$1" == --body-file ]] && jq -nc --rawfile b "\$2" '{body:\$b}' >>"${SPLIT_DIR}/comments.jsonl"
@@ -615,6 +626,20 @@ test_apply_split() {
 		status=0
 	fi
 	print_result "apply-split repairs missing receipt and record without duplicating the split" "$status"
+
+	# GH#42652: a closed first split starts round 2 instead of being reused.
+	status=1
+	_split_reset
+	jq -nc '{id:9050,number:50,body:"<!-- aidevops:recovery-policy:session_cap_split:7 -->\nbody"}' >"${SPLIT_DIR}/edges.jsonl"
+	jq -nc '{body:"<!-- aidevops:recovery-policy:session_cap_split:7 -->\nSplit task: #50\n"}' >"${SPLIT_DIR}/comments.jsonl"
+	printf 'closed\n' >"${SPLIT_DIR}/state-50"
+	printf '51\n' >"${SPLIT_DIR}/next-issue"
+	if _apply_split &&
+		[[ "$(_count '^issue create' "${SPLIT_DIR}/calls.log")" -eq 1 ]] &&
+		jq -e 'select(.body | startswith("<!-- aidevops:recovery-policy:session_cap_split:7:r2 -->\nSplit task: #51"))' "${SPLIT_DIR}/comments.jsonl" >/dev/null; then
+		status=0
+	fi
+	print_result "apply-split ignores a closed split and files a round-2 split" "$status"
 
 	status=1
 	_split_reset

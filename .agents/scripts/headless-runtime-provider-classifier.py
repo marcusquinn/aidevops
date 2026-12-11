@@ -9,7 +9,11 @@ import re
 import sys
 from pathlib import Path
 
-from headless_runtime_provider_events import provider_event_record
+from headless_runtime_provider_events import (
+    plaintext_model_unavailable,
+    provider_event_record,
+    structured_model_unavailable,
+)
 
 RUNTIME_LINE = re.compile(r"\[(worker_exit_diagnostics|provider_error|runtime_error)\]", re.I)
 AUTH_RUNTIME_LINE = re.compile(r"\b(token refresh failed|invalid_grant|invalid refresh token)\b", re.I)
@@ -127,18 +131,6 @@ CREDENTIAL_MISSING_RESULT = (
 )
 
 
-CODEX_ENTITLEMENT_TEXT = "is not supported when using codex with a chatgpt account"
-MODEL_UNAVAILABLE_TOKENS = ("model_not_found", CODEX_ENTITLEMENT_TEXT)
-
-
-def structured_model_unavailable(record, details):
-    """GH#36698: a definite pre-generation entitlement rejection is model-scoped.
-
-    Only 400/404 qualify; a 403 stays access_denied even when it names the model.
-    """
-    return record["status"] in (400, 404) and any(token in details for token in MODEL_UNAVAILABLE_TOKENS)
-
-
 def classify_structured(record):
     if record.get("credential_missing"):
         return CREDENTIAL_MISSING_RESULT
@@ -175,9 +167,10 @@ def classify_plaintext(text):
         "insufficient_quota", "insufficient quota", "quota_exceeded", "quota exceeded",
         "exceeded your current quota", "credit_exhausted", "credit exhausted", "exhausted your credit",
     )
-    if CODEX_ENTITLEMENT_TEXT in text:
-        result = "model_unavailable", "model_unavailable", "400", "trusted_model_unavailable|codex_entitlement"
-    elif any(token in text for token in quota):
+    unavail = plaintext_model_unavailable(text)
+    if unavail is not None:
+        return unavail
+    if any(token in text for token in quota):
         result = "quota_exceeded", "quota_exceeded", "429", "trusted_quota|insufficient_quota|quota_exceeded|credit_exhausted"
     elif any(token in text for token in ("rate limit", "rate_limit", "too many requests")) or re.search(r"\b429\b", text):
         result = "rate_limit", "rate_limit", "429", "trusted_rate_limit|429|too_many_requests"

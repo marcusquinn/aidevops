@@ -989,6 +989,23 @@ _tbr_stamp_dependency_held() {
 	return 0
 }
 
+# GH#42652: print "split=<N> continuations=<a,b>" when the parent carries a
+# session_cap_split receipt and every native blocked_by edge is closed; else
+# print nothing and return 1. The latest receipt names the current-round split.
+_tbr_closed_split_state() {
+	local repo="$1" issue="$2" comments="$3"
+	local split="" edges="" continuations=""
+	split=$(printf '%s' "$comments" | jq -r --arg m "<!-- aidevops:recovery-policy:session_cap_split:${issue}" '
+		[.[] | select((.body // "") | startswith($m))
+			| (.body | capture("Split task: #(?<n>[0-9]+)").n // empty)] | last // empty' 2>/dev/null) || return 1
+	[[ "$split" =~ ^[1-9][0-9]*$ ]] || return 1
+	edges=$(gh api "repos/${repo}/issues/${issue}/dependencies/blocked_by" 2>/dev/null) || return 1
+	printf '%s' "$edges" | jq -e --argjson s "$split" 'length > 0 and all(.[]; .state == "closed") and any(.[]; .number == $s)' >/dev/null 2>&1 || return 1
+	continuations=$(printf '%s' "$edges" | jq -r --argjson s "$split" '[.[] | select(.number != $s) | .number] | sort | join(",")') || return 1
+	printf 'split=%s continuations=%s\n' "$split" "${continuations:--}"
+	return 0
+}
+
 # Returns 0 (skip) when the stamped snapshot still holds: issue not updated
 # since, and the live dependency signature equals the stamped one.
 _tbr_skip_dependency_held() {
@@ -1130,13 +1147,19 @@ _tbr_check_entry() {
 	# intake. On expiry expose the public deadline for reassessment, not an
 	# automatic worker launch that might bypass a second ledger hold.
 	terminal_blocker_dated_hold_active "$comments" >/dev/null && return 1
-	local cap_hold=""
+	local cap_hold="" cap_action="" closed_split=""
 	if cap_hold=$(terminal_blocker_session_cap_hold_active "$brief" "$repo" "$issue"); then
 		[[ "$mode" != rearm ]] || return 1
 		_tbr_decision_active "$key" "$comments" && return 1
+		# GH#42652: a completed split is reconciled, never re-offered as a split.
+		closed_split=$(_tbr_closed_split_state "$repo" "$issue" "$comments") || closed_split=""
+		cap_action=session_cap_split
+		[[ -n "$cap_hold" ]] || cap_action=verify_session_cap
+		[[ -z "$closed_split" ]] || cap_action=reconcile_split_parent
 		_tbr_print_entry "$repo" "$issue" "$reason" "$opened_at" "$intake" "$issue_json" |
-			jq -c --arg evidence "$cap_hold" '. + {scheduling: {
-				next_action: (if $evidence == "" then "verify_session_cap" else "session_cap_split" end), evidence: $evidence}}'
+			jq -c --arg evidence "$cap_hold" --arg action "$cap_action" --arg closed "$closed_split" \
+				'. + {scheduling: ({next_action: $action, evidence: $evidence}
+					+ (if $closed == "" then {} else {closed_split: $closed} end))}'
 		return $?
 	fi
 	local hold_rc=0

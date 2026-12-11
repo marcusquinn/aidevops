@@ -141,8 +141,10 @@ _full_loop_pr_base_required_contexts() {
 	local repo="$1"
 	local pr_number="$2"
 	local pr_base_ref=""
-	pr_base_ref=$(gh api "repos/${repo}/pulls/${pr_number}" --jq '.base.ref // ""') || pr_base_ref=""
-	[[ "$pr_base_ref" =~ ^[A-Za-z0-9._/-]+$ ]] || pr_base_ref=""
+	# An unknown PR base must not select the resolver's default-branch fallback.
+	# Preserve transport diagnostics so local admission deferrals remain retryable.
+	pr_base_ref=$(gh api "repos/${repo}/pulls/${pr_number}" --jq '.base.ref // ""') || return 1
+	[[ "$pr_base_ref" =~ ^[A-Za-z0-9._/-]+$ ]] || return 1
 	_required_contexts_for_default_branch "$repo" "$pr_base_ref"
 	return $?
 }
@@ -175,7 +177,10 @@ _full_loop_query_required_checks() {
 		return 1
 	}
 	required_contexts=$(_full_loop_pr_base_required_contexts "$repo" "$pr_number" 2>"$required_checks_stderr_file") || required_contexts_rc=$?
-	if [[ "$required_contexts_rc" -ne 0 ]] && _full_loop_local_admission_evidence "$(<"$required_checks_stderr_file")"; then
+	if [[ "$required_contexts_rc" -ne 0 ]]; then
+		# A passing rollup cannot establish completeness while base policy is
+		# unknown. Keep admission metadata, but reject every unresolved lookup.
+		_full_loop_local_admission_evidence "$(<"$required_checks_stderr_file")" || true
 		rm -f "$required_checks_stderr_file"
 		return 1
 	fi
@@ -218,10 +223,6 @@ _full_loop_query_required_checks() {
 		# GH#37923: an empty PR rollup is not evidence that requirements are
 		# absent. Authoritative positive requirements are evaluated from exact-head
 		# REST check-runs; an unresolved resolver (error) never means "none".
-		if [[ "$required_contexts_rc" -ne 0 ]]; then
-			FULL_LOOP_REQUIRED_CHECKS_ERROR_DETAIL="required contexts unresolved and PR check rollup is empty"
-			return 1
-		fi
 		if [[ -n "$required_contexts" ]]; then
 			required_checks=$(_full_loop_required_checks_from_check_runs "$repo" "$head_sha" "$required_contexts") || {
 				FULL_LOOP_REQUIRED_CHECKS_ERROR_DETAIL="PR check rollup is empty and exact-head check-runs are unavailable"
