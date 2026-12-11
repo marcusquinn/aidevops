@@ -230,6 +230,7 @@ define_helpers_under_test() {
 		/^_worker_briefed_data_evidence_globs\(\) \{/,/^\}$/ { print }
 		/^_worker_briefed_relink_completed_data_pr\(\) \{/,/^\}$/ { print }
 		/^_worker_briefed_trust_check\(\) \{/,/^\}$/ { print }
+		/^_worker_briefed_auto_merge_disabled\(\) \{/,/^\}$/ { print }
 		/^_worker_briefed_pr_eligible\(\) \{/,/^\}$/ { print }
 		/^worker_briefed_trust_verdict\(\) \{/,/^\}$/ { print }
 		/^_worker_briefed_record_bot_decision\(\) \{/,/^\}$/ { print }
@@ -549,6 +550,74 @@ test_case_j_feature_flag_off_blocked() {
 				"Exit was non-zero but expected log message not found"
 		fi
 	fi
+	teardown_test_env
+	return 0
+}
+
+# =============================================================================
+# Case (j2): GH#42648 — origin:worker-takeover PRs must honor
+# AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0 at both initial selection
+# (_pm_gate_origin_authority) and final exact-head trust evaluation
+# (_pulse_merge_final_trust_gate / worker_briefed_trust_verdict), while
+# preserving flag-on behavior.
+# =============================================================================
+test_case_j2_takeover_feature_flag_off_blocked() {
+	setup_test_env
+	define_helpers_under_test || { teardown_test_env; return 0; }
+	_define_starter_gate_chain || {
+		print_result "Case (j2): takeover flag-off gate setup" 1 "could not extract gate chain"
+		teardown_test_env
+		return 0
+	}
+
+	SC_PR_LABELS="origin:worker-takeover,status:in-review"
+	SC_DRAFT=false
+	SC_REVIEW=NONE
+	SC_COLLAB_RC=0
+	_pm_gate_unlabeled_worker_branch() { return 0; }
+	_feedback_route_labels_include() { return 1; }
+	local bot_evidence='{"schema":"test-schema","repo":"owner/repo","pr":109,"head_sha":"head","permitted":true,"state":"pass","merge_gate":"clear","status":"PASS"}'
+	printf '#!/usr/bin/env bash\nprintf "%%s" %q\n' "$bot_evidence" >"${TEST_ROOT}/scripts/review-bot-gate-helper.sh"
+
+	# 1. Flag OFF: initial selection gate (_pm_gate_origin_authority / _check_pr_merge_gates) refuses
+	export AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0
+	: >"$LOGFILE"
+	local initial_rc=0
+	_check_pr_merge_gates "109" "owner/repo" "worker" "NONE" "" "$SC_PR_LABELS" "head" || initial_rc=$?
+	if [[ "$initial_rc" -ne 0 ]] && grep -q "disabled by AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0" "$LOGFILE"; then
+		print_result "Case (j2a): origin:worker-takeover blocked at initial merge gate when flag=0 (GH#42648)" 0
+	else
+		print_result "Case (j2a): origin:worker-takeover blocked at initial merge gate when flag=0 (GH#42648)" 1 \
+			"exit=${initial_rc}, log: $(tr '\n' '|' <"$LOGFILE")"
+	fi
+
+	# 2. Flag OFF: final exact-head trust verdict & _pulse_merge_final_trust_gate refuse distinctly
+	: >"$LOGFILE"
+	local verdict="" verdict_rc=0 final_rc=0
+	verdict=$(worker_briefed_trust_verdict "109" "owner/repo") || verdict_rc=$?
+	_pulse_merge_final_trust_gate "109" "owner/repo" "head" || final_rc=$?
+	if [[ "$verdict_rc" -ne 0 && "$verdict" == "deny:AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0 (t2449)" && "$final_rc" -ne 0 ]] &&
+		grep -q "disabled by AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0" "$LOGFILE"; then
+		print_result "Case (j2b): origin:worker-takeover blocked at final trust gate when flag=0 (GH#42648)" 0
+	else
+		print_result "Case (j2b): origin:worker-takeover blocked at final trust gate when flag=0 (GH#42648)" 1 \
+			"verdict_rc=${verdict_rc} verdict=${verdict} final_rc=${final_rc}, log: $(tr '\n' '|' <"$LOGFILE")"
+	fi
+
+	# 3. Flag ON: existing takeover behavior preserved across both gates
+	export AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=1
+	: >"$LOGFILE"
+	local on_initial_rc=0 on_verdict="" on_verdict_rc=0 on_final_rc=0
+	_check_pr_merge_gates "109" "owner/repo" "worker" "NONE" "" "$SC_PR_LABELS" "head" || on_initial_rc=$?
+	on_verdict=$(worker_briefed_trust_verdict "109" "owner/repo") || on_verdict_rc=$?
+	_pulse_merge_final_trust_gate "109" "owner/repo" "head" || on_final_rc=$?
+	if [[ "$on_initial_rc" -eq 0 && "$on_verdict_rc" -eq 0 && "$on_verdict" == "allow" && "$on_final_rc" -eq 0 ]]; then
+		print_result "Case (j2c): origin:worker-takeover preserves flag=1 behavior across both gates (GH#42648)" 0
+	else
+		print_result "Case (j2c): origin:worker-takeover preserves flag=1 behavior across both gates (GH#42648)" 1 \
+			"initial=${on_initial_rc} verdict_rc=${on_verdict_rc} verdict=${on_verdict} final=${on_final_rc}"
+	fi
+
 	teardown_test_env
 	return 0
 }
@@ -1445,6 +1514,7 @@ main() {
 	test_case_h_draft_pr_blocked
 	test_case_i_worker_takeover_excluded
 	test_case_j_feature_flag_off_blocked
+	test_case_j2_takeover_feature_flag_off_blocked
 	test_case_k_non_owner_with_crypto_passes
 	test_case_l_non_owner_without_crypto_blocked
 	test_case_m_owner_no_crypto_still_passes
