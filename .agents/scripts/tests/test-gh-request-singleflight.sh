@@ -594,12 +594,12 @@ test_rate_state_validation_scope_and_reset() {
 
 test_readonly_rate_replacement_detaches_stdin() {
 	local fixture="" result=""
-	fixture=$(rate_fixture 123 "$(( $(_ghrs_now) + 3600 ))")
+	fixture=$(rate_fixture 123 "$(($(_ghrs_now) + 3600))")
 	gh_request_state_rate_put "$fixture"
 	chmod 400 "$AIDEVOPS_GH_REQUEST_STATE_RATE_FILE"
 	assert_eq "rate replacement starts with a read-only destination" "400" \
 		"$(file_mode "$AIDEVOPS_GH_REQUEST_STATE_RATE_FILE")"
-	fixture=$(rate_fixture 456 "$(( $(_ghrs_now) + 3600 ))")
+	fixture=$(rate_fixture 456 "$(($(_ghrs_now) + 3600))")
 	(
 		# Inspect the actual invocation without requiring a PTY or BSD mv on Linux.
 		mv() {
