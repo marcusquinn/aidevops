@@ -136,6 +136,12 @@ load_functions() {
 	# GH#39027: extracted readiness output renders its prefix via approval_cli_prefix.
 	# shellcheck source=../shared-approval-cli.sh
 	source "${SCRIPT_DIR}/../shared-approval-cli.sh"
+	# GH#42671: keep real prefix rendering, but do not discover the runner's
+	# user-local launcher (or sudo command) in canonical approval assertions.
+	_approval_cli_launcher() {
+		printf '/usr/bin/aidevops\n'
+		return 0
+	}
 	# Unregistered fixture repos: the Cloudron release gate makes no API calls.
 	export AIDEVOPS_REPOS_FILE="${TEST_ROOT}/no-repos.json"
 	# shellcheck source=../cloudron-release-merge-guard-lib.sh
