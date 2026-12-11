@@ -14,6 +14,17 @@ _ISSUE_HOLD_MARKER_LIB_LOADED=1
 # GH#38821: human-owned hold labels shared by the dependency reconciler and the
 # blocked-companion normalizer so the two cannot drift. Space-separated.
 ISSUE_HUMAN_HOLD_LABELS="hold-for-review no-auto-dispatch"
+# GH#42612: date-gated review hold label (e.g. review:2026-12-15). Distinct from
+# triage recommendation labels (review:approve, review:feedback, review:decline).
+ISSUE_REVIEW_DATE_LABEL_RE='^review:[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+_IHM_REVIEW_DATE_CSV_RE=',review:[0-9]{4}-[0-9]{2}-[0-9]{2},'
+
+# Succeeds when a ",a,b," wrapped label CSV carries a review:YYYY-MM-DD label.
+issue_labels_csv_have_review_date() {
+	local csv="$1"
+	[[ "$csv" =~ $_IHM_REVIEW_DATE_CSV_RE ]]
+	return $?
+}
 
 # Succeeds when a ",a,b," wrapped label CSV carries a human-owned hold label.
 issue_labels_csv_have_human_hold() {
@@ -22,6 +33,7 @@ issue_labels_csv_have_human_hold() {
 	for hold in $ISSUE_HUMAN_HOLD_LABELS; do
 		[[ "$csv" == *",${hold},"* ]] && return 0
 	done
+	issue_labels_csv_have_review_date "$csv" && return 0
 	return 1
 }
 
@@ -220,6 +232,43 @@ issue_not_before_blocks() {
 	active | invalid) return 0 ;;
 	esac
 	return 1
+}
+
+# GH#42612: strict Gregorian UTC evaluation of review:YYYY-MM-DD labels.
+# Ignores non-date review:* labels (review:approve/feedback/decline).
+# Any date-shaped label with an impossible calendar date (e.g. review:2026-02-30)
+# reports "invalid 0 -" (fail closed). Multiple valid dates use the latest date.
+# shellcheck disable=SC2016 # jq program; $vars are jq variables.
+_IHM_REVIEW_DATE_JQ='
+if type != "array" then error("labels must be an array") else . end
+| [.[] | (if type == "object" then (.name // "") elif type == "string" then . else "" end)
+	| select(test($re))
+	| sub("^review:"; "")
+	| . as $d
+	| {date: $d, epoch: (try (($d + "T00:00:00Z") | fromdateiso8601 | if strftime("%Y-%m-%d") == $d then . else null end) catch null)}] as $dates
+| if ($dates | length) == 0 then $none_state
+  elif any($dates[]; .epoch == null) then "invalid 0 -"
+  else ($dates | max_by(.epoch)) as $max
+	| if $max.epoch > $now then "pending \($max.epoch) \($max.date)"
+	  else "due \($max.epoch) \($max.date)" end
+  end'
+
+# issue_review_date_state — evaluate review:YYYY-MM-DD labels (GH#42612).
+# Args: $1 labels JSON array (strings or {name} objects), $2 optional now epoch.
+# Output: "none", "invalid 0 -", "pending <epoch> <YYYY-MM-DD>" or
+#         "due <epoch> <YYYY-MM-DD>".
+# Returns: 0 on readable labels array, 2 on unreadable input (fail closed).
+issue_review_date_state() {
+	local labels_json="${1:-[]}"
+	local now="${2:-}"
+	local state=""
+	local none_state=none
+	[[ "$now" =~ ^[0-9]+$ ]] || now=$(date -u +%s) || return 2
+	state=$(printf '%s' "$labels_json" | jq -r --arg re "$ISSUE_REVIEW_DATE_LABEL_RE" \
+		--arg none_state "$none_state" --argjson now "$now" "$_IHM_REVIEW_DATE_JQ" 2>/dev/null) || return 2
+	[[ "$state" =~ ^(none|invalid\ 0\ -|(pending|due)\ [0-9]+\ [0-9]{4}-[0-9]{2}-[0-9]{2})$ ]] || return 2
+	printf '%s\n' "$state"
+	return 0
 }
 
 # issue_body_has_defer_marker — detect an explicit non-dispatch hold in issue text.

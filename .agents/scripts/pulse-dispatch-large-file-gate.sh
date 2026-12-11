@@ -725,6 +725,7 @@ _large_file_gate_open_debt_preserves_state() {
 			or . == "hold-for-review"
 			or . == "needs-maintainer-review"
 			or . == "no-auto-dispatch"
+			or test("^review:[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 		)] | first // ""
 	' 2>/dev/null) || {
 		echo "[pulse-wrapper] large-file-gate: label inspection failed for open debt #${issue_number} in ${repo_slug}; preserving current state" >>"${LOGFILE:-/dev/null}"

@@ -333,10 +333,11 @@ excerpts or secret names. A wrong release costs one worker run, whose blocker
 exit then records the reason. The entry retires once the issue closes, loses
 `status:blocked`, gains another hold label or gains a terminal-blocker record.
 
-Maintainer replies on held issues (GH#38311): a `hold-for-review` issue waits
-for a maintainer decision, and a reply on the issue is that decision. The
-helper queues two intakes on the supervisor pass only, never `rearm`, and
-skips issues that also carry `needs-maintainer-review`,
+Maintainer replies on held issues (GH#38311, GH#42612): a `hold-for-review` or
+date-gated `review:YYYY-MM-DD` issue waits for a maintainer decision or a
+scheduled review date, and a reply on the issue is that decision. The helper
+queues three intakes on the supervisor pass only, never `rearm`, and skips
+issues that also carry `needs-maintainer-review`,
 `needs-maintainer-permissions`, `status:in-progress` or `status:claimed`:
 
 - **`answered_hold`**: this runner's own OWNER/MEMBER login posted a comment
@@ -346,7 +347,8 @@ skips issues that also carry `needs-maintainer-review`,
   Read the hold reason (body and trusted comments before the label), then
   take one outcome:
   - **Revise or resume**: persist the revision in the brief, remove
-    `hold-for-review`, and set `status:available` when nothing else blocks.
+    `hold-for-review` (and any `review:YYYY-MM-DD`), and set `status:available`
+    when nothing else blocks.
   - **Retire**: close as not planned, citing the reply.
   - **Keep holding**: record it; post nothing new.
   - **Question or ambiguous**: answer from evidence or post the canonical ask below once.
@@ -357,9 +359,30 @@ skips issues that also carry `needs-maintainer-review`,
   `<!-- aidevops:hold-reply:<reply_comment_id> -->`, so the reply is never
   queued again. Record the decision with `record` (resume: `brief_revision`;
   keep or ask: `human_decision`).
+- **`review_date_due`** (GH#42612): an issue carries a valid Gregorian UTC
+  `review:YYYY-MM-DD` label (paired with `hold-for-review` or standalone; triage
+  labels `review:approve`, `review:feedback`, and `review:decline` are ignored).
+  Before `YYYY-MM-DDT00:00:00Z`, the issue stays quietly parked (suppressing
+  `unexplained_hold` and parking in `/decisions`; an early maintainer reply
+  still wakes immediately via `answered_hold`). Once `YYYY-MM-DD` arrives, the
+  labeling actor's runner queues `review_date_due` (the repo owner's runner
+  falls back 24h later if unreceipted). Re-evaluate the hold's stated gate or
+  criteria against live evidence and take one outcome:
+  - **Release**: gate met — remove `review:YYYY-MM-DD` and `hold-for-review`,
+    and set `status:available` when nothing else blocks (`wake: brief_revision`).
+  - **Reschedule**: soak or external wait still pending — swap to a new future
+    `review:YYYY-MM-DD` (`wake: external_trigger`).
+  - **Close**: superseded or moot — close with evidence (`wake: brief_revision`).
+  - **Escalate**: maintainer call still required — post the canonical ask below
+    once (`wake: human_decision`).
+
+  Post one receipt containing `<!-- aidevops:review-date-checked:<YYYY-MM-DD> -->`
+  so the same due date is never re-queued. Invalid calendar dates (for example
+  `review:2026-02-30`) fail closed and still block dispatch.
 - **`unexplained_hold`**: this runner's login applied the hold more than a
   day ago (`BLOCKER_RECOVERY_HOLD_EXPLAIN_AGE`) and no trusted comment from an
-  hour before the label onward states why. Post one decision packet: reason,
+  hour before the label onward states why (and no valid future
+  `review:YYYY-MM-DD` label schedules it). Post one decision packet: reason,
   owner, smallest input, **Recommended path:** and wake condition, or point to
   the issue that holds the decision ("The decision and evidence are on #N").
   Never remove the hold for this intake. Record `wake: human_decision`.
