@@ -38,11 +38,14 @@ STRUCTURED_STANDARD_RESULTS = {
 
 def provider_event_record(error_name, error):
     """OpenCode v2 top-level provider events: kind in error.type, message at error level."""
-    prefix = "provider."
-    if not isinstance(error_name, str) or not error_name.startswith(prefix) or error_name == prefix:
-        return None
-    message = error.get("message")
-    return {"provider_kind": error_name[len(prefix):].lower(), "message": message if isinstance(message, str) else ""}
+    prefix, _, kind = str(error_name).lower().partition(".")
+    message = str(error.get("message")).lower()
+    result = ("provider_error", "api_error", "none", f"structured_provider_event|{kind}")
+    if kind == "no-route" or message.startswith("model unavailable:"):
+        result = ("model_unavailable", "model_unavailable", "404", "structured_provider_event|no_route")
+    elif kind == "auth" and ("missing scope" in message or "insufficient permission" in message):
+        result = ("auth_error", "auth_error", "401", "structured_provider_event|auth")
+    return {"event_result": result} if prefix == "provider" and kind else None
 
 
 def structured_api_error(obj):
@@ -146,23 +149,11 @@ def structured_model_unavailable(record, details):
     return record["status"] in (400, 404) and any(token in details for token in MODEL_UNAVAILABLE_TOKENS)
 
 
-def classify_provider_event(record):
-    """OpenCode v2 `provider.<kind>` events: never silent default_local."""
-    kind = re.sub(r"[^a-z0-9_-]", "", record["provider_kind"]) or "unknown"
-    message = record["message"].strip().lower()
-    result = ("provider_error", "api_error", "none", f"structured_provider_event|{kind}")
-    if kind == "no-route" or message.startswith("model unavailable:"):
-        result = ("model_unavailable", "model_unavailable", "404", "structured_provider_event|no_route")
-    elif kind == "auth" and any(token in message for token in ("missing scope", "insufficient permission")):
-        result = ("auth_error", "auth_error", "401", "structured_provider_event|auth")
-    return result
-
-
 def classify_structured(record):
     if record.get("credential_missing"):
         return CREDENTIAL_MISSING_RESULT
-    if "provider_kind" in record:
-        return classify_provider_event(record)
+    if "event_result" in record:
+        return record["event_result"]
     status = record["status"]
     details = f"{record['message']}\n{record['body']}".lower()
     if structured_model_unavailable(record, details):
