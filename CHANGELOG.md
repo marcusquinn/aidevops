@@ -10,6 +10,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.400] - 2026-12-11
+
+### Added
+
+- add css-trial subcommand to accessibility-audit-helper.sh (#42659)
+- auto-relink data-only For #N PRs whose issue closed completed (GH#42651) (#42653)
+
+### Changed
+
+- Refactor: move provider event mapping to sibling module (GH#42641) (#42642)
+- Refactor: split checkpoint continuation ownership and attention modules (#42637)
+
+### Fixed
+
+- prevent TTY prompts during atomic GitHub cache writes (#42664)
+- trigger same-tier fallback on inference-time HTTP 404 Model unavailable (#42661)
+- clamp product reservation target to max_workers - 1 when ordinary repos are active (#42663)
+- preserve declared custom local provider definitions in isolated config (#42658)
+- ignore gitignored Python/uv artifacts in sealed-worktree retirement (#42660)
+- honor AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0 for origin:worker-takeover PRs (#42656)
+- reconcile session-cap parents after split closes (GH#42652) (#42654)
+- use bounded-age transport evidence when REST-core gate probe is deferred (#42646)
+- bound terminal action for exhausted checkpoint continuation attention (GH#42639) (#42640)
+
 ## [3.39.399] - 2026-12-11
 
 ### Added
