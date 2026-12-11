@@ -827,6 +827,7 @@ test_final_gate_blocks_merge_transports() {
 			local _PULSE_FINAL_REQUIRES_SYNCHRONOUS_MERGE=0
 			fn_src=$(awk '
 				/^_pmp_admin_final_gate_or_route\(\) \{/,/^}$/ { print }
+				/^_pmp_gh_squash_merge\(\) \{/,/^}$/ { print }
 				/^_pmp_stage_admin_merge\(\) \{/,/^}$/ { print }
 				/^_pmp_stage_ruleset_fallback\(\) \{/,/^}$/ { print }
 			' "${SCRIPT_DIR}/../pulse-merge.sh")

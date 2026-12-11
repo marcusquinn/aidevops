@@ -1404,11 +1404,35 @@ _pmp_admin_final_gate_or_route() {
 	return 1
 }
 
+# GH#42536: squash merge with an explicit subject and body built from the PR
+# body's closing intent, so WIP-commit `Resolves #N` lines never reach the
+# squash commit. Extra gh flags (--admin/--auto) pass through; output+rc as gh.
+_pmp_gh_squash_merge() {
+	local pr_body="" subject="" body_file="" out="" rc=0
+	pr_body=$(gh pr view "$pr_number" --repo "$repo_slug" --json body --jq '.body // ""' 2>&1) || {
+		printf 'squash body unavailable: %s\n' "$pr_body"
+		return 1
+	}
+	subject=$(gh pr view "$pr_number" --repo "$repo_slug" --json title --jq '.title' 2>&1) || {
+		printf 'squash subject unavailable: %s\n' "$subject"
+		return 1
+	}
+	body_file=$(_gh_build_squash_body_file "$pr_number" "$pr_body") || {
+		printf 'squash body build failed\n'
+		return 1
+	}
+	[[ "$subject" == *"(#${pr_number})" ]] || subject+=" (#${pr_number})"
+	out=$(gh pr merge "$pr_number" --repo "$repo_slug" "$@" --squash --match-head-commit "$pr_head_ref_oid" --subject "$subject" --body-file "$body_file" 2>&1) || rc=$?
+	rm -f "$body_file"
+	printf '%s\n' "$out"
+	return "$rc"
+}
+
 _pmp_stage_admin_merge() {
 	local original_output="" missing_output="" missing_exit=0
 	# #aidevops:trust-boundary — revalidate at the mutation, not only selection.
 	_pmp_admin_final_gate_or_route || return 1
-	merge_output=$(gh pr merge "$pr_number" --repo "$repo_slug" --squash --admin --match-head-commit "$pr_head_ref_oid" 2>&1)
+	merge_output=$(_pmp_gh_squash_merge --admin)
 	_merge_exit=$?
 	if [[ $_merge_exit -ne 0 ]] && gh_merge_remediate_stale_auth_cache "$merge_output" "pulse merge PR #${pr_number} in ${repo_slug}" "$LOGFILE"; then
 		original_output="$merge_output"
@@ -1416,7 +1440,7 @@ _pmp_stage_admin_merge() {
 			_pulse_merge_maybe_dispatch_preflight_remediation "$pr_number" "$repo_slug"
 			return 1
 		fi
-		merge_output=$(gh pr merge "$pr_number" --repo "$repo_slug" --squash --admin --match-head-commit "$pr_head_ref_oid" 2>&1)
+		merge_output=$(_pmp_gh_squash_merge --admin)
 		_merge_exit=$?
 		[[ $_merge_exit -eq 0 ]] || merge_output="${original_output}
 
@@ -1507,7 +1531,7 @@ _pmp_stage_ruleset_fallback() {
 		fi
 		# Live authority can now require synchronous merging even if selection did not.
 		[[ "${_PULSE_FINAL_REQUIRES_SYNCHRONOUS_MERGE:-0}" != "1" ]] || return 1
-		auto_output=$(gh pr merge "$pr_number" --repo "$repo_slug" --auto --squash --match-head-commit "$pr_head_ref_oid" 2>&1)
+		auto_output=$(_pmp_gh_squash_merge --auto)
 		auto_exit=$?
 	fi
 	if [[ $auto_exit -eq 0 ]]; then
@@ -1523,7 +1547,7 @@ ${auto_output}"
 		_pulse_merge_maybe_dispatch_preflight_remediation "$pr_number" "$repo_slug"
 		return 1
 	fi
-	merge_output=$(gh pr merge "$pr_number" --repo "$repo_slug" --squash --match-head-commit "$pr_head_ref_oid" 2>&1)
+	merge_output=$(_pmp_gh_squash_merge)
 	_merge_exit=$?
 	if [[ $_merge_exit -ne 0 ]] && gh_merge_remediate_stale_auth_cache "$merge_output" "pulse direct merge PR #${pr_number} in ${repo_slug}" "$LOGFILE"; then
 		direct_original="$merge_output"
@@ -1531,7 +1555,7 @@ ${auto_output}"
 			_pulse_merge_maybe_dispatch_preflight_remediation "$pr_number" "$repo_slug"
 			return 1
 		fi
-		merge_output=$(gh pr merge "$pr_number" --repo "$repo_slug" --squash --match-head-commit "$pr_head_ref_oid" 2>&1)
+		merge_output=$(_pmp_gh_squash_merge)
 		_merge_exit=$?
 		[[ $_merge_exit -eq 0 ]] || merge_output="${direct_original}
 
