@@ -240,6 +240,12 @@ test_full_loop_readiness_integration() {
 	print_warning() { return 0; }
 	# shellcheck source=../full-loop-helper-commit.sh
 	source "${SCRIPTS_DIR}/full-loop-helper-commit.sh"
+	# These reconciliation cases have a known policy; policy-discovery failures
+	# are covered by the readiness suites and must not authorize this fixture.
+	_full_loop_pr_base_required_contexts() {
+		printf 'required-ci\n'
+		return 0
+	}
 	gh_pr_checks_exact_json() {
 		local repo_slug="$1"
 		local pr_number="$2"
