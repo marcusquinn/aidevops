@@ -35,19 +35,22 @@ cleanup() {
 trap cleanup EXIT
 
 pass() {
-	echo "PASS: $1"
+	local msg="$1"
+	echo "PASS: $msg"
 	PASS=$((PASS + 1))
 	return 0
 }
 
 fail() {
-	echo "FAIL: $1" >&2
+	local msg="$1"
+	echo "FAIL: $msg" >&2
 	FAIL=$((FAIL + 1))
 	return 0
 }
 
 skip() {
-	echo "SKIP: $1"
+	local msg="$1"
+	echo "SKIP: $msg"
 	SKIP=$((SKIP + 1))
 	return 0
 }
@@ -131,6 +134,17 @@ else
 	fail "css-trial should fail for missing .css file"
 fi
 assert_contains "$missing_css_out" "CSS file not found" "missing .css file error is explicit"
+
+set +e
+missing_css_val_out=$(bash "$HELPER" css-trial --rules target-size --css --json 'https://example.com' 2>&1)
+missing_css_val_rc=$?
+set -e
+if [[ "$missing_css_val_rc" -ne 0 ]]; then
+	pass "css-trial rejects --css followed immediately by --json"
+else
+	fail "css-trial should reject --css followed immediately by --json"
+fi
+assert_contains "$missing_css_val_out" "--css requires a value" "missing --css operand error is explicit"
 
 # =============================================================================
 # 2. Hermetic Node mock suite (verifies paired-run mechanics without browsers)
@@ -277,10 +291,15 @@ mock_pngjs_diff=$(
 )
 assert_contains "$mock_pngjs_diff" "shot (#header): 1 px differ" "mock color change with pngjs reports N px differ"
 
+cat >"${MOCK_DIR}/mock-no-pngjs.mjs" <<'EOF'
+export const unavailable = true;
+EOF
+
 # 2c. Mock color change WITHOUT pngjs -> byte compare fallback (no fabricated pixel count)
 mock_byte_diff=$(
 	AIDEVOPS_PLAYWRIGHT_MODULE="${MOCK_DIR}/mock-playwright.mjs" \
 		AIDEVOPS_AXE_PLAYWRIGHT_MODULE="${MOCK_DIR}/mock-axe.mjs" \
+		AIDEVOPS_PNGJS_MODULE="${MOCK_DIR}/mock-no-pngjs.mjs" \
 		AIDEVOPS_PLAYWRIGHT_RUNTIME_DIR="${TMP_DIR}/empty-runtime" \
 		bash "$HELPER" css-trial --width 390 --rules color-contrast --css '#hero{color:#cc0000}' \
 		--probe '#hero' --shot '#header' --out "${TMP_DIR}/mock-byte-diff" --delay 0 \

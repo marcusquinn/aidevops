@@ -102,11 +102,14 @@ const VALUE_SETTERS = {
   '--urls-file': (o, v) => { o.urlsFile = v; },
 };
 
+const KNOWN_FLAGS = new Set([...Object.keys(VALUE_SETTERS), '--json', '--help', '-h']);
+
 function applyFlagOption(options, args, index) {
   const flag = args[index];
   if (Object.hasOwn(VALUE_SETTERS, flag)) {
-    if (args[index + 1] === undefined) throw new Error(`${flag} requires a value`);
-    VALUE_SETTERS[flag](options, args[index + 1]);
+    const next = args[index + 1];
+    if (next === undefined || KNOWN_FLAGS.has(next)) throw new Error(`${flag} requires a value`);
+    VALUE_SETTERS[flag](options, next);
     return 1;
   }
   if (flag === '--json') { options.json = true; return 0; }

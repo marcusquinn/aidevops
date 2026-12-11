@@ -146,6 +146,7 @@ async function runSinglePass({ browser, AxeBuilder, url, options, candidateCss, 
   const context = await browser.newContext({
     viewport: { width: options.width, height: options.height },
     reducedMotion: 'reduce',
+    bypassCSP: true,
   });
   try {
     const page = await context.newPage();
@@ -175,6 +176,7 @@ async function runTrialForUrl({ browser, AxeBuilder, PNG, url, index, options })
   const afterPath = options.shot ? join(targetDir, 'after.png') : null;
 
   const before = await runSinglePass({ browser, AxeBuilder, url, options, candidateCss: null, shotPath: beforePath });
+  if (options.delaySeconds > 0) await sleepMs(Math.round(options.delaySeconds * 1000));
   const after = await runSinglePass({ browser, AxeBuilder, url, options, candidateCss: options.css.content, shotPath: afterPath });
   return {
     url,
