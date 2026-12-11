@@ -297,7 +297,7 @@ mock_multi_json=$(
 		AIDEVOPS_PNGJS_MODULE="${MOCK_DIR}/mock-pngjs.mjs" \
 		bash "$HELPER" css-trial --width 390 --rules target-size --css "${TMP_DIR}/fix.css" \
 		--probe '#tiny-a' --shot '#header' --out "${TMP_DIR}/mock-multi" --delay 0 \
-		--urls-file "${TMP_DIR}/urls.txt" --json 2>&1
+		--urls-file "${TMP_DIR}/urls.txt" --json
 )
 if echo "$mock_multi_json" | node -e '
   const data = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
