@@ -40,6 +40,9 @@ def structured_model_unavailable(record, details):
     return record["status"] in (400, 404) and any(token in details for token in MODEL_UNAVAILABLE_TOKENS)
 
 
+_MODEL_UNAVAILABLE_PLAIN_TOKENS = ("model_not_found", "model_unavailable", "model unavailable")
+
+
 def plaintext_model_unavailable(text):
     """GH#36698 / GH#42649: recognize Codex entitlement and trusted runtime/canary
     plaintext 404/400 model-unavailable or provider.no-route lines while keeping
@@ -47,13 +50,14 @@ def plaintext_model_unavailable(text):
     """
     if CODEX_ENTITLEMENT_TEXT in text:
         return "model_unavailable", "model_unavailable", "400", "trusted_model_unavailable|codex_entitlement"
-    if re.search(r"\b403\b", text):
-        return None
-    if "provider.no-route" in text:
-        return "model_unavailable", "model_unavailable", "404", "trusted_model_unavailable|gateway_404"
-    if any(token in text for token in ("model_not_found", "model_unavailable", "model unavailable")):
-        if re.search(r"\b404\b", text) or "model unavailable:" in text:
-            return "model_unavailable", "model_unavailable", "404", "trusted_model_unavailable|gateway_404"
-        if re.search(r"\b400\b", text):
-            return "model_unavailable", "model_unavailable", "400", "trusted_model_unavailable|gateway_404"
-    return None
+    status = None
+    if not re.search(r"\b403\b", text):
+        has_token = any(token in text for token in _MODEL_UNAVAILABLE_PLAIN_TOKENS)
+        is_404 = bool(re.search(r"\b404\b", text)) or "model unavailable:" in text
+        if "provider.no-route" in text:
+            status = "404"
+        elif has_token and is_404:
+            status = "404"
+        elif has_token and re.search(r"\b400\b", text):
+            status = "400"
+    return ("model_unavailable", "model_unavailable", status, "trusted_model_unavailable|gateway_404") if status else None
