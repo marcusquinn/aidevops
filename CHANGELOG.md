@@ -10,6 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.401] - 2026-12-11
+
+### Added
+
+- add OpenCode (Rune) launcher attaching to isolated opencode2 service (#42630)
+
+### Fixed
+
+- send opencode.variant so creative executors observe parent effort (#42667)
+
 ## [3.39.400] - 2026-12-11
 
 ### Added
