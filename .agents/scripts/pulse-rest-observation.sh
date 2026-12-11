@@ -3,6 +3,27 @@
 # SPDX-FileCopyrightText: 2026 Marcus Quinn
 # Read-only transport evidence for Pulse; this never admits an HTTP request.
 
+#######################################
+# Return the bounded age (seconds) at which local transport header evidence
+# still authorizes the gate after the live probe failed or was deferred by
+# local pacing (GH#42645). The transport refreshes this evidence on every
+# response and subtracts outstanding reservations, so a quiet transport means
+# little untracked consumption. Never below the probe TTL; 0 disables.
+# Args: $1=probe TTL.
+#######################################
+_cb_rest_core_local_evidence_max_age() {
+	local ttl="$1"
+	local max_age="${AIDEVOPS_PULSE_REST_CORE_LOCAL_EVIDENCE_MAX_AGE:-60}"
+	[[ "$ttl" =~ ^[0-9]+$ ]] || ttl=0
+	[[ "$max_age" =~ ^[0-9]+$ ]] || max_age=60
+	[[ "$max_age" -le 300 ]] || max_age=300
+	if [[ "$max_age" -gt 0 && "$max_age" -lt "$ttl" ]]; then
+		max_age="$ttl"
+	fi
+	printf '%s\n' "$max_age"
+	return 0
+}
+
 _cb_rest_core_local_observation() {
 	local ttl="$1"
 	local now="$2"
