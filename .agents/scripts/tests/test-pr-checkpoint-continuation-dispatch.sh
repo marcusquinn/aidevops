@@ -1063,6 +1063,36 @@ else
 	print_result "bounded retry exhaustion is explicit" 1 "output=${output:-missing}"
 fi
 
+# GH#42639: an aged continuation-attention record reaches the guarded terminal
+# action; a fresh one does not. Subshell keeps the stubs local.
+for aged_case in aged:1 fresh:0; do
+	age_hours="${aged_case##*:}"
+	terminal_out=$(
+		_pcc_post_continuation_attention() { return 0; }
+		_pr_checkpoint_trusted_logins() { printf '[]\n'; return 0; }
+		_pcc_terminal_checkpoint_action() {
+			printf 'terminal_action=%s release=%s cause=%s\n' "$3" "$5" "$6"
+			return 0
+		}
+		_PCC_TERMINAL_ACTION_SECONDS=3600
+		stamp=$(date -u -d "${age_hours} hours ago" "+%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || date -u -v-"${age_hours}"H "+%Y-%m-%dT%H:%M:%SZ")
+		[[ "$age_hours" != 0 ]] || stamp=$(date -u "+%Y-%m-%dT%H:%M:%SZ")
+		_pcc_issue_comments() {
+			jq -nc --arg stamp "$stamp" '[[
+				{id:5,user:{login:"worker-bot"},author_association:"MEMBER",created_at:$stamp,updated_at:$stamp,body:"CLAIM_RELEASED reason=worker_failed runner=worker-bot"},
+				{id:6,user:{login:"pulse"},author_association:"MEMBER",created_at:$stamp,updated_at:$stamp,body:"<!-- aidevops:checkpoint-continuation-attention pr=42 head=0123456789abcdef0123456789abcdef01234567 -->"}]]'
+			return 0
+		}
+		_pcc_exhausted_attention "owner/repo" "123" "42" "0123456789abcdef0123456789abcdef01234567"
+	) || true
+	if [[ "${aged_case%%:*}" == aged && "$terminal_out" == *"terminal_action=42 release=5 cause=exhausted_attention"* ]] ||
+		[[ "${aged_case%%:*}" == fresh && "$terminal_out" != *terminal_action=* ]]; then
+		print_result "exhausted continuation attention terminal action (${aged_case%%:*} record)" 0
+	else
+		print_result "exhausted continuation attention terminal action (${aged_case%%:*} record)" 1 "output=${terminal_out:-missing}"
+	fi
+done
+
 STUB_PR_JSON="$(valid_pr_json 'Resolves #123' '' '' 'stale-runner')"
 STUB_ISSUE_JSON="$(valid_issue_json '' 'stale-runner')"
 STATUS_CALLS=""

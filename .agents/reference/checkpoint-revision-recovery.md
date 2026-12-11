@@ -193,6 +193,15 @@ approval template keep their existing routes. Structured `resource_contended` re
 instead use the bounded stall route above, so a working approval template cannot
 strand transient contention behind a manual approval.
 
+**Exhausted continuation attention (GH#42639).** An exact-head continuation that reaches its
+bounded-retry state posts one `CHECKPOINT_CONTINUATION_ATTENTION` record. After that record (or the
+newest trusted release, whichever is newer) is older than `AIDEVOPS_PCC_TERMINAL_ACTION_SECONDS`,
+`_pcc_exhausted_terminal` runs the same guarded terminal action with cause `exhausted_attention`,
+against the current ownership event: landable drafts are marked ready, others are closed with the
+branch kept. A runner-local launch or claim failure (`checkpoint_claim_failed`,
+`review_worktree_preparation_failed`, `local_error`) is a per-runner skip in the scanner state, not a
+maintainer hold, so another runner can continue the head.
+
 **Landable paused heads land at once (GH#38651).** Where `dispatch-stalled` would pause a head
 (two stalls with no higher tier, or the fuse), a draft that is already landable (the land
 criteria above) is marked ready immediately with cause `paused_landable`, without waiting for
