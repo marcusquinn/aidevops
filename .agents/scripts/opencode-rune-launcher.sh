@@ -21,9 +21,15 @@ fi
 [[ -z "${RED+x}" ]] && RED=$'\033[0;31m'
 [[ -z "${NC+x}" ]] && NC=$'\033[0m'
 
-print_info() { printf '%b[INFO]%b %s\n' "${YELLOW}" "${NC}" "$*"; return 0; }
-print_success() { printf '%b[OK]%b %s\n' "${GREEN}" "${NC}" "$*"; return 0; }
-print_error() { printf '%b[ERROR]%b %s\n' "${RED}" "${NC}" "$*" >&2; return 0; }
+print_info() { local msg="$*"; printf '%b[INFO]%b %s\n' "${YELLOW}" "${NC}" "${msg}"; return 0; }
+print_success() { local msg="$*"; printf '%b[OK]%b %s\n' "${GREEN}" "${NC}" "${msg}"; return 0; }
+print_error() { local msg="$*"; printf '%b[ERROR]%b %s\n' "${RED}" "${NC}" "${msg}" >&2; return 0; }
+
+# GH#34125 / GH#42625: AIDEVOPS_RUNTIME_POLICY binding vocabulary (vault_runtime_policy_bound).
+# shellcheck source=vault-data-policy-helper.sh
+if [[ -f "${SCRIPT_DIR}/vault-data-policy-helper.sh" ]]; then
+	source "${SCRIPT_DIR}/vault-data-policy-helper.sh"
+fi
 
 RUNE_APP_NAME="OpenCode Rune AIDevOps"
 RUNE_BUNDLE_ID="sh.aidevops.opencode.rune"
@@ -255,6 +261,34 @@ ensure_v2_service_ready() {
 	return 1
 }
 
+# #aidevops:trust-boundary — refuse endpoint-selecting passthrough args so
+# OPENCODE_SERVER_PASSWORD is never sent to an unvalidated or remote server.
+_rune_validate_passthrough_args() {
+	local arg=""
+	for arg in "$@"; do
+		case "$arg" in
+		--server | --server=* | --url | --url=* | --server-url | --server-url=* | --host | --host=* | --port | --port=*)
+			print_error "Refusing passthrough option '${arg}': opencode-rune binds the loopback endpoint from service.json"
+			return 1
+			;;
+		esac
+	done
+	return 0
+}
+
+_rune_abspath() {
+	local path="$1"
+	local dir="" base=""
+	if [[ "$path" == /* ]]; then
+		printf '%s\n' "$path"
+		return 0
+	fi
+	dir=$(cd "$(dirname "$path")" && pwd) || return 1
+	base=$(basename "$path")
+	printf '%s/%s\n' "$dir" "$base"
+	return 0
+}
+
 cmd_rune_launch() {
 	local launch_dir="" source_binary="" no_start=0 from_app=0 dry_run=0
 	local -a rune_args=()
@@ -281,12 +315,25 @@ cmd_rune_launch() {
 		*) print_error "Unknown launch option: ${opt}"; return 1 ;;
 		esac
 	done
+	# #aidevops:trust-boundary — Rune attaches to the shared opencode2 daemon,
+	# which does not carry a launch's local-only binding (GH#34125 / GH#42625).
+	if declare -F vault_runtime_policy_bound >/dev/null 2>&1 && vault_runtime_policy_bound; then
+		print_error "VAULT_POLICY_DENIED: AIDEVOPS_RUNTIME_POLICY binds this launch to local AI, but 'opencode-rune' would run in a process without that binding. Launch a direct session instead: AIDEVOPS_RUNTIME_POLICY=local-only aidevops opencode --direct"
+		return 64
+	fi
+	if ((${#rune_args[@]} > 0)); then
+		_rune_validate_passthrough_args "${rune_args[@]}" || return 1
+	fi
 	if [[ -z "$launch_dir" ]]; then
 		if ((from_app == 1)); then launch_dir="$HOME"; else launch_dir="$PWD"; fi
 	fi
 	local rune_binary=""
 	rune_binary=$(detect_rune_binary "$source_binary") || {
 		print_error "OpenCode (Rune) not found. Install it from the anomalyco/opencode-rune releases, or set AIDEVOPS_OPENCODE_RUNE_BINARY / --source-binary"
+		return 1
+	}
+	rune_binary=$(_rune_abspath "$rune_binary") || {
+		print_error "Failed to resolve absolute path for Rune binary: ${rune_binary}"
 		return 1
 	}
 	local rc=0
@@ -350,10 +397,14 @@ cmd_rune_status() {
 
 rune_xml_escape() {
 	local value="$1"
-	value="${value//&/&amp;}"
-	value="${value//</&lt;}"
-	value="${value//>/&gt;}"
-	printf '%s' "$value"
+	(
+		# Disable Bash 5.2+ patsub_replacement locally so '&' in replacements stays literal.
+		shopt -u patsub_replacement 2>/dev/null || true
+		value="${value//&/&amp;}"
+		value="${value//</&lt;}"
+		value="${value//>/&gt;}"
+		printf '%s' "$value"
+	)
 	return 0
 }
 
@@ -386,9 +437,11 @@ EOF
 
 rune_wrapper_content() {
 	local helper="$1"
+	local quoted_helper=""
+	printf -v quoted_helper '%q' "$helper"
 	cat <<EOF
 #!/usr/bin/env bash
-helper="${helper}"
+helper=${quoted_helper}
 if [[ ! -x "\${helper}" ]]; then
   osascript -e 'display alert "OpenCode Rune AIDevOps launcher is not installed" message "Run aidevops update, then open this app again."' >/dev/null 2>&1 || true
   exit 1

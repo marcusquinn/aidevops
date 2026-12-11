@@ -2484,7 +2484,7 @@ main() {
     # that does not carry this launch's binding; refuse instead of silently
     # running unbound.
     local session_route="${1:-}"
-    if [[ "${session_route}" == "desktop" ]]; then
+    if [[ "${session_route}" == "desktop" || "${session_route}" == "rune" ]]; then
         case "${2:-launch}" in
         status | install | install-app | install-shortcut | help | --help | -h) session_route="" ;;
         esac
