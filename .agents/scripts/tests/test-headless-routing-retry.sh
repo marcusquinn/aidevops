@@ -648,4 +648,118 @@ fi
 	[[ "$(_choose_model_auto triage standard)" == "anthropic/claude-sonnet-5-5" ]]
 )
 
+# GH#42649: cmd_run pre-launch canary retries same-tier fallback on fresh
+# model_unavailable (for pulse, routines, and direct headless-runtime-helper run)
+# while respecting explicit --model pins and non-model_unavailable canary exits.
+(
+	canary_state="${fixture_dir}/canary-state"
+	mkdir -p "$canary_state"
+	STATE_DIR="$canary_state"
+	role="pulse"
+	tier_override="standard"
+	model_override=""
+	selected_model="opencode-go/deepseek-v4.1-flash"
+	title="Supervisor Pulse"
+	prompt="check"
+	probed_file="${fixture_dir}/canary-probed.txt"
+	: >"$probed_file"
+	vault_data_policy_check() { return 0; }
+	print_warning() { return 0; }
+	choose_model() {
+		printf '%s\n' "openai/gpt-6.1-sol"
+		return 0
+	}
+	_run_role_safe_canary() {
+		local _r="$1" m="$2"
+		: "$_r"
+		printf '%s\n' "$m" >>"$probed_file"
+		if [[ "$m" == "opencode-go/deepseek-v4.1-flash" ]]; then
+			date +%s >"${STATE_DIR}/canary-last-fail"
+			printf 'model_unavailable\n' >"${STATE_DIR}/canary-last-fail.reason"
+			return 1
+		fi
+		return 0
+	}
+	_run_role_safe_canary_with_fallback
+	[[ "$selected_model" == "openai/gpt-6.1-sol" ]]
+	[[ "$(paste -sd, "$probed_file")" == "opencode-go/deepseek-v4.1-flash,openai/gpt-6.1-sol" ]]
+
+	# Explicit --model pin must not switch on canary model_unavailable.
+	model_override="opencode-go/deepseek-v4.1-flash"
+	selected_model="opencode-go/deepseek-v4.1-flash"
+	if _run_role_safe_canary_with_fallback; then
+		exit 1
+	fi
+
+	# Non-model_unavailable canary failure (e.g. timeout) does not switch models.
+	model_override=""
+	selected_model="opencode-go/deepseek-v4.1-flash"
+	_run_role_safe_canary() {
+		date +%s >"${STATE_DIR}/canary-last-fail"
+		printf 'timeout\n' >"${STATE_DIR}/canary-last-fail.reason"
+		return 1
+	}
+	if _run_role_safe_canary_with_fallback; then
+		exit 1
+	fi
+)
+
+# GH#42649: role=pulse model_unavailable backs off the shared model key so both
+# pulse retries and workers skip the dead model, while role=pulse rate_limit
+# stays isolated under pulse/<model> (#15167) and is still honoured by pulse.
+(
+	# shellcheck source=../shared-constants.sh
+	source "${SCRIPTS_DIR}/shared-constants.sh"
+	# shellcheck source=../headless-runtime-lib.sh
+	source "${SCRIPTS_DIR}/headless-runtime-lib.sh"
+	# shellcheck source=../headless-runtime-result.sh
+	source "${SCRIPTS_DIR}/headless-runtime-result.sh"
+	eval "$real_get_configured_models_def"
+	pulse_home="${fixture_dir}/pulse-home"
+	mkdir -p "${pulse_home}/.local/share/opencode" "${pulse_home}/.aidevops/.agent-workspace/headless-runtime"
+	export HOME="$pulse_home"
+	export OPENCODE_AUTH_FILE="${pulse_home}/.local/share/opencode/auth.json"
+	export STATE_DIR="${pulse_home}/.aidevops/.agent-workspace/headless-runtime"
+	export STATE_DB="${STATE_DIR}/state.db"
+	export MODEL_AVAILABILITY_HELPER="/nonexistent/model-availability-helper.sh"
+	export _HEADLESS_PRIVATE_WORKLOAD=0
+	_headless_private_workload_enabled() { return 1; }
+	printf '%s\n' '{"opencode-go":{"type":"api","key":"test-go"},"openai":{"type":"api","key":"test-openai"}}' >"$OPENCODE_AUTH_FILE"
+	init_state_db
+	_allowlisted_tier_candidates() {
+		printf '%s\n' "opencode-go/kimi-k3.1-pro" "openai/gpt-6.1-sol"
+		return 0
+	}
+	model_tier_candidates() {
+		_allowlisted_tier_candidates "$1"
+		return 0
+	}
+	get_auth_signature() {
+		printf 'sig-%s' "$1"
+		return 0
+	}
+	set_last_provider() { return 0; }
+	print_warning() { return 0; }
+	attempt_pool_recovery() { return 1; }
+
+	# 1) pulse rate_limit -> pulse/<model>: pulse skips it, worker still selects it (#15167).
+	details_file="${fixture_dir}/pulse-rl.txt"
+	printf 'rate limit 429\n' >"$details_file"
+	role="pulse" provider="opencode-go" failure_reason="rate_limit" output_file="$details_file" \
+		selected_model="opencode-go/kimi-k3.1-pro" suppress_persistent_output=0 exit_code=1 \
+		_finish_failed_run_result || true
+	[[ "$(_choose_model_auto pulse standard)" == "openai/gpt-6.1-sol" ]]
+	[[ "$(_choose_model_auto worker standard)" == "opencode-go/kimi-k3.1-pro" ]]
+
+	# 2) pulse model_unavailable -> <model>: both pulse and worker skip the dead model.
+	clear_provider_backoff "pulse/opencode-go/kimi-k3.1-pro"
+	details_file="${fixture_dir}/pulse-404.txt"
+	printf 'HTTP 404 Model unavailable\n' >"$details_file"
+	role="pulse" provider="opencode-go" failure_reason="model_unavailable" output_file="$details_file" \
+		selected_model="opencode-go/kimi-k3.1-pro" suppress_persistent_output=0 exit_code=1 \
+		_finish_failed_run_result || true
+	[[ "$(_choose_model_auto pulse standard)" == "openai/gpt-6.1-sol" ]]
+	[[ "$(_choose_model_auto worker standard)" == "openai/gpt-6.1-sol" ]]
+)
+
 printf 'PASS: headless routing exhausts bounded same-tier provider candidates\n'

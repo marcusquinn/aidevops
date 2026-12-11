@@ -128,11 +128,17 @@ CREDENTIAL_MISSING_RESULT = (
 
 
 CODEX_ENTITLEMENT_TEXT = "is not supported when using codex with a chatgpt account"
-MODEL_UNAVAILABLE_TOKENS = ("model_not_found", CODEX_ENTITLEMENT_TEXT)
+MODEL_UNAVAILABLE_TOKENS = (
+    "model_not_found",
+    "model_unavailable",
+    "model unavailable",
+    CODEX_ENTITLEMENT_TEXT,
+)
 
 
 def structured_model_unavailable(record, details):
-    """GH#36698: a definite pre-generation entitlement rejection is model-scoped.
+    """GH#36698 / GH#42649: a definite pre-generation entitlement or gateway 404
+    model-unavailable rejection is model-scoped.
 
     Only 400/404 qualify; a 403 stays access_denied even when it names the model.
     """
@@ -170,6 +176,22 @@ SERVER_STATUS_WORDS = (
 )
 
 
+def plaintext_model_unavailable(text):
+    """GH#42649: recognize trusted runtime/canary plaintext 404 model-unavailable
+    and provider.no-route lines while keeping 403 as access_denied.
+    """
+    if re.search(r"\b403\b", text):
+        return None
+    if "provider.no-route" in text:
+        return "404"
+    if any(token in text for token in ("model_not_found", "model_unavailable", "model unavailable")):
+        if re.search(r"\b404\b", text) or "model unavailable:" in text:
+            return "404"
+        if re.search(r"\b400\b", text):
+            return "400"
+    return None
+
+
 def classify_plaintext(text):
     quota = (
         "insufficient_quota", "insufficient quota", "quota_exceeded", "quota exceeded",
@@ -177,6 +199,8 @@ def classify_plaintext(text):
     )
     if CODEX_ENTITLEMENT_TEXT in text:
         result = "model_unavailable", "model_unavailable", "400", "trusted_model_unavailable|codex_entitlement"
+    elif (unavail_status := plaintext_model_unavailable(text)) is not None:
+        result = "model_unavailable", "model_unavailable", unavail_status, "trusted_model_unavailable|gateway_404"
     elif any(token in text for token in quota):
         result = "quota_exceeded", "quota_exceeded", "429", "trusted_quota|insufficient_quota|quota_exceeded|credit_exhausted"
     elif any(token in text for token in ("rate limit", "rate_limit", "too many requests")) or re.search(r"\b429\b", text):
