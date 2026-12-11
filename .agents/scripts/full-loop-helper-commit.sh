@@ -124,7 +124,7 @@ _parse_commit_and_pr_args() {
 		arg="${args[$index]}"
 		pr_metadata_overrides="${pr_metadata_overrides:-} ${arg#--}"
 		case "$arg" in
-		--issue | --message | --title | --summary | --testing | --risk-level | --testing-level | --runtime-verifier | --decisions | --regression-evidence | --label | --proof-pr | --task-id | --replace-pr | --replacement-reason | --base)
+		--issue | --message | --title | --summary | --testing | --risk-level | --testing-level | --runtime-verifier | --decisions | --regression-evidence | --label | --proof-pr | --task-id | --replace-pr | --replacement-reason | --base | --pr-base)
 			if [[ $((index + 1)) -ge ${#args[@]} ]]; then
 				print_error "${arg} requires a value"
 				return 1
@@ -177,6 +177,7 @@ _parse_commit_and_pr_args() {
 		--replace-pr) replacement_pr="$value"; index=$((index + 2)) ;;
 		--replacement-reason) replacement_reason="$value"; index=$((index + 2)) ;;
 		--base) stack_base_arg="$value"; index=$((index + 2)) ;; # stacked PR base
+		--pr-base) pr_base_arg="$value"; index=$((index + 2)) ;; # long-lived non-default PR base (GH#42602)
 		--completion-bookkeeping)
 			completion_bookkeeping=1
 			index=$((index + 1))

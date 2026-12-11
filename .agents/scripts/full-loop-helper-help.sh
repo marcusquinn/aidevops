@@ -53,7 +53,7 @@ Commands:
   status [--json]               Show observed executor and lifecycle state
   cancel                        Cancel active loop
   logs [N]                      Show last N log lines (default: 50)
-  commit-and-pr|create-pr --issue N --message "msg" [--base <parent-branch>]
+  commit-and-pr|create-pr --issue N --message "msg" [--base <parent-branch>] [--pr-base <long-lived-branch>]
                                   Stage, commit, rebase, push, create PR, post merge summary
                 [--title TEXT]            Set the PR title (default: commit message)
                 [--summary TEXT]          Fill the PR Summary section
