@@ -571,6 +571,13 @@ _pm_gate_repository_and_issue() {
 	return 0
 }
 
+_pm_labels_have_review_date() {
+	local labels_padded=",${1},"
+	local review_date_re=',review:[0-9]{4}-[0-9]{2}-[0-9]{2},'
+	[[ "$labels_padded" =~ $review_date_re ]]
+	return $?
+}
+
 _pm_gate_origin_authority() {
 	local pr_number="$1" repo_slug="$2" linked_issue="$3" pr_author="$4"
 	local trusted_issue_sync="$5" author_permission="$6" info_json="" labels_str="" is_draft="false"
@@ -605,7 +612,9 @@ _pm_gate_origin_authority() {
 			_pmrp_route_held_pr "$pr_number" "$repo_slug" "$linked_issue" "$labels_str" || true
 		fi
 	fi
-	if [[ "$is_draft" == "true" || ",${labels_str}," == *",hold-for-review,"* ]]; then
+	local _pm_rdate_re=',review:[0-9]{4}-[0-9]{2}-[0-9]{2},'
+	local _pm_labels_padded=",${labels_str},"
+	if [[ "$is_draft" == "true" || "$_pm_labels_padded" == *",hold-for-review,"* || "$_pm_labels_padded" =~ $_pm_rdate_re ]]; then
 		local stop_rc=0
 		echo "[pulse-wrapper] Merge pass: skipping PR #${pr_number} in ${repo_slug} — PR is draft or has hold-for-review" >>"$LOGFILE"
 		# #aidevops:trust-boundary — selection must revoke an already armed merge.
@@ -947,6 +956,7 @@ _pm_pr_labels_mark_intentional_followup() {
 		return 0
 		;;
 	esac
+	_pm_labels_have_review_date "$pr_labels_csv" && return 0
 	return 1
 }
 
@@ -1194,6 +1204,7 @@ _pmp_stage_handle_conflict() {
 _pmp_review_threads_parked_skip() {
 	local blocker=""
 	[[ "${pr_is_draft:-}" != "$PULSE_MERGE_BOOL_TRUE" && ",${pr_labels:-}," != *",hold-for-review,"* ]] || return 1
+	! _pm_labels_have_review_date "${pr_labels:-}" || return 1
 	_pulse_merge_review_thread_parked_at_head "$repo_slug" "$pr_number" "$pr_head_ref_oid" || return 1
 	! _pulse_merge_review_thread_repeat_exhausted "$repo_slug" "$pr_number" || return 1
 	declare -F _pmrc_snapshot_review_threads_clear >/dev/null 2>&1 || return 1
