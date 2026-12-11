@@ -10,6 +10,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.398] - 2026-12-11
+
+### Added
+
+- support date-gated review:YYYY-MM-DD hold labels across dispatch, recovery, and /decisions (#42616)
+
+### Changed
+
+- Maintenance: sync GitHub issue refs to TODO.md (#42614)
+- Tests: assert two-session prose cap budget=2 in terminal-blocker-reopen (#42607)
+
+### Fixed
+
+- classify aidevops-recovery-hold as named refusal (GH#42613) (#42615)
+- build squash merge body from PR closing intent only (GH#42536) (#42611)
+- prevent debt-gate status clobber, open-PR unassign, comment session risk escalation, and worker lease-token vault test block (#42609)
+- extract \_apply_pr_base_arg in closed-issue bookkeeping test (GH#42608) (#42610)
+- resolve required checks for the PR base branch and add --pr-base (GH#42602) (#42605)
+- harden message helper runtime gate, receive isolation, ML-KEM validation (#42564)
+
 ## [3.39.397] - 2026-12-10
 
 ### Changed
