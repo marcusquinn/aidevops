@@ -411,6 +411,39 @@ printf 'const a = "We collect payment details and credentials";\n' >"${YAML_REPO
 catalog_code_risk=$(cd "$YAML_REPO" && _derive_runtime_risk "" "src/i18n/en/copy.js" "Edit privacy copy" "$catalog_base" "WORKTREE")
 assert_contains "payment words in code outside catalogs stay Critical" "<$catalog_code_risk>" "<Critical>"
 
+# GH#42606: bare noun "session" in pure single-line code comments (such as moved
+# shell comments in a mechanical file split) is prose, not Critical runtime risk.
+# Non-session critical terms, session operations, and executable session code stay Critical.
+COMMENT_SESSION_REPO="${TEST_ROOT}/comment-session-repo"
+mkdir -p "${COMMENT_SESSION_REPO}/src"
+"$TEST_NATIVE_GIT" -C "$COMMENT_SESSION_REPO" init -q
+"$TEST_NATIVE_GIT" -C "$COMMENT_SESSION_REPO" config user.name "Runtime Risk Test"
+"$TEST_NATIVE_GIT" -C "$COMMENT_SESSION_REPO" config user.email "runtime-risk@example.invalid"
+printf '#!/usr/bin/env bash\nhelper() { printf "ok\\n"; }\n' >"${COMMENT_SESSION_REPO}/src/split.sh"
+"$TEST_NATIVE_GIT" -C "$COMMENT_SESSION_REPO" add src/split.sh
+"$TEST_NATIVE_GIT" -C "$COMMENT_SESSION_REPO" -c commit.gpgSign=false commit -qm "fixture: base split script"
+comment_session_base=$("$TEST_NATIVE_GIT" -C "$COMMENT_SESSION_REPO" rev-parse HEAD)
+cat >"${COMMENT_SESSION_REPO}/src/split.sh" <<'EOF'
+#!/usr/bin/env bash
+# session. Hand it over first when that session is gone or proven idle;
+helper() {
+	printf 'still owned by an active or unverified session %s\n' "${1:-}"
+}
+EOF
+comment_session_risk=$(cd "$COMMENT_SESSION_REPO" && _derive_runtime_risk "" "src/split.sh" "Extract remediation helpers" "$comment_session_base" "WORKTREE")
+assert_contains "GH#42606 bare session noun in shell comment prose derives Medium" "<$comment_session_risk>" "<Medium>"
+for comment_critical_line in \
+	"# destroy session before logout" \
+	"# auth token for this session" \
+	"# inspect session.destroy() before continuing" \
+	"# check \$session value here" \
+	"# session" \
+	'local session="active" # comment about session'; do
+	printf '#!/usr/bin/env bash\n%s\nhelper() { printf "updated\\n"; }\n' "$comment_critical_line" >"${COMMENT_SESSION_REPO}/src/split.sh"
+	comment_crit_risk=$(cd "$COMMENT_SESSION_REPO" && _derive_runtime_risk "" "src/split.sh" "Extract remediation helpers" "$comment_session_base" "WORKTREE")
+	assert_contains "GH#42606 sensitive comment/code stays Critical: ${comment_critical_line}" "<$comment_crit_risk>" "<Critical>"
+done
+
 # GH#35709: runtime-owned leftovers must match product staging exclusions.
 RUNTIME_STATE_REPO="${TEST_ROOT}/runtime-state-repo"
 mkdir -p "${RUNTIME_STATE_REPO}/todo/x" "${RUNTIME_STATE_REPO}/.agents/loop-state/nested"

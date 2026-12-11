@@ -447,12 +447,80 @@ EOF
 	return 0
 }
 
+test_fix6_pass2c_skips_open_pr_and_api_error() {
+	local out=""
+	out=$(
+		set -euo pipefail
+		LOGFILE="${WORK}/fix6.log"
+		: >"$LOGFILE"
+		# shellcheck source=../pulse-issue-reconcile-stale.sh
+		source "${SCRIPTS_DIR}/pulse-issue-reconcile-stale.sh"
+		REPOS_FILE="${WORK}/repos-fix6.json"
+		printf '{"initialized_repos":[{"slug":"o/r","local_only":false}]}\n' >"$REPOS_FILE"
+		DEDUP_CALLS="${WORK}/fix6.dedup"
+		GH_CALLS="${WORK}/fix6.gh"
+		: >"$DEDUP_CALLS"
+		: >"$GH_CALLS"
+		cat >"${WORK}/fake-dedup-fix6.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$DEDUP_CALLS"
+exit 0
+EOF
+		chmod +x "${WORK}/fake-dedup-fix6.sh"
+		export DEDUP_CALLS GH_CALLS
+		repo_allows_pulse_write_actions() { return 0; }
+		_normalize_repo_listing() {
+			printf '[{"number":201,"assignees":[{"login":"runner-a"}],"labels":[{"name":"status:available"},{"name":"auto-dispatch"}],"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"},{"number":202,"assignees":[{"login":"runner-b"}],"labels":[{"name":"status:available"},{"name":"auto-dispatch"}],"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"},{"number":203,"assignees":[{"login":"runner-c"}],"labels":[{"name":"status:available"},{"name":"auto-dispatch"}],"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"}]\n'
+			return 0
+		}
+		gh_pr_list() {
+			local search_num=""
+			while [[ $# -gt 0 ]]; do
+				if [[ "$1" == "--search" ]]; then
+					search_num="${2:-}"
+					shift 2
+					continue
+				fi
+				shift
+			done
+			if [[ "$search_num" == "201" ]]; then
+				printf '1\n'
+				return 0
+			elif [[ "$search_num" == "202" ]]; then
+				return 1
+			fi
+			printf '0\n'
+			return 0
+		}
+		_pir_prior_lifecycle_assignees() {
+			if [[ "$2" == "201" ]]; then
+				printf 'runner-a\n'
+			elif [[ "$2" == "202" ]]; then
+				printf 'runner-b\n'
+			elif [[ "$2" == "203" ]]; then
+				printf 'runner-c\n'
+			fi
+			return 0
+		}
+		gh() {
+			printf '%s\n' "$*" >>"$GH_CALLS"
+			return 0
+		}
+		_normalize_unassign_available_stale "runner-a" "$REPOS_FILE" "1796900000" "${WORK}/fake-dedup-fix6.sh"
+		printf '%s|%s\n' "$(tr '\n' ';' <"$GH_CALLS")" "$(tr '\n' ';' <"$DEDUP_CALLS")"
+	)
+	assert_eq "Fix 6 (GH#42606): Pass 2c skips open-PR and API-failure issues, releases verified 0-PR stale issue" \
+		"issue edit 203 --repo o/r --remove-assignee runner-c;|" "$out"
+	return 0
+}
+
 test_fix1_partial_assignment_rollback
 test_fix1_statusless_zombie_reconcile
 test_fix2_pinned_profile_and_cli_usage
 test_fix3_enrichment_guard_and_ownership
 test_fix4_active_consolidated_spec_hygiene
 test_fix5_phase_nudge_workflow
+test_fix6_pass2c_skips_open_pr_and_api_error
 
 printf '\nSystemic pulse/worker fixes tests: %d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]] || exit 1
