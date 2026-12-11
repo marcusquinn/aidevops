@@ -39,6 +39,7 @@ function runtimeContractFileNames() {
     "command-policy-helper.py",
     "headless-private-output-filter.py",
     "headless-runtime-provider-classifier.py",
+    "headless_runtime_provider_events.py",
     "network-tier-helper.sh",
     "resource-metrics-helper.sh",
     "sandbox-exec-env.sh",

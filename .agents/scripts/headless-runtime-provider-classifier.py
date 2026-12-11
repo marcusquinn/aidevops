@@ -9,6 +9,8 @@ import re
 import sys
 from pathlib import Path
 
+from headless_runtime_provider_events import provider_event_record
+
 RUNTIME_LINE = re.compile(r"\[(worker_exit_diagnostics|provider_error|runtime_error)\]", re.I)
 AUTH_RUNTIME_LINE = re.compile(r"\b(token refresh failed|invalid_grant|invalid refresh token)\b", re.I)
 PROVIDER_RUNTIME_LINE = re.compile(
@@ -45,6 +47,9 @@ def structured_api_error(obj):
         # GH#40693: no credential for that provider in this process (for example
         # a compaction pin outside the worker's scoped auth). Not a provider fault.
         return {"credential_missing": True}
+    provider_event = provider_event_record(error_name, error)
+    if provider_event:
+        return provider_event
     data = error.get("data") if isinstance(error.get("data"), dict) else {}
     status = data.get("statusCode")
     if error_name != "APIError" or not isinstance(status, int) or isinstance(status, bool):
@@ -137,6 +142,8 @@ def structured_model_unavailable(record, details):
 def classify_structured(record):
     if record.get("credential_missing"):
         return CREDENTIAL_MISSING_RESULT
+    if "event_result" in record:
+        return record["event_result"]
     status = record["status"]
     details = f"{record['message']}\n{record['body']}".lower()
     if structured_model_unavailable(record, details):
