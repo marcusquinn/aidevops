@@ -124,26 +124,30 @@ if [[ "$stale_rc" -eq 0 ]] || ! grep -q "VAULT_MESSAGE_EXPIRED" "$tmp_root/stale
 fi
 
 set +e
-"$REMOTE_HELPER" send-unlock-grant --vault-dir "$controller_dir" --recipient "$target_public" --repo "$transport_repo" --target-device "$target_device" --reason "remote unlock" >/dev/null 2>"$tmp_root/sudo.err"
+AIDEVOPS_DISPATCH_LEASE_TOKEN="non-secret-worker-lease" "$REMOTE_HELPER" send-unlock-grant --vault-dir "$controller_dir" --recipient "$target_public" --repo "$transport_repo" --target-device "$target_device" --reason "remote unlock" >/dev/null 2>"$tmp_root/sudo.err"
 sudo_rc=$?
 set -e
 if [[ "$sudo_rc" -eq 0 ]] || ! grep -Eq "VAULT_REMOTE_(SUDO|TTY)_REQUIRED" "$tmp_root/sudo.err"; then
-	printf '%s\n' "remote unlock grant did not require sudo and hidden TTY" >&2
+	printf '%s\n' "remote unlock grant did not require sudo and hidden TTY (worker lease token must not trigger secret env denial)" >&2
 	exit 1
 fi
 
-set +e
-AIDEVOPS_VAULT_PASSPHRASE="wrong-passphrase" "$REMOTE_HELPER" send-unlock-grant --vault-dir "$controller_dir" --recipient "$target_public" --repo "$transport_repo" --target-device "$target_device" --reason "remote unlock" >/dev/null 2>"$tmp_root/passphrase.err"
-passphrase_rc=$?
-set -e
-if [[ "$passphrase_rc" -eq 0 ]] || ! grep -Eq "VAULT_REMOTE_(SECRET_ENV_DENIED|SUDO_REQUIRED|TTY_REQUIRED)" "$tmp_root/passphrase.err"; then
-	printf '%s\n' "remote unlock did not fail closed when a passphrase-like env var was present" >&2
-	exit 1
-fi
-if grep -q "wrong-passphrase" "$tmp_root/passphrase.err"; then
-	printf '%s\n' "remote unlock leaked the passphrase-like value" >&2
-	exit 1
-fi
+for denied_var in "AIDEVOPS_VAULT_PASSPHRASE=wrong-passphrase" "AIDEVOPS_VAULT_TOKEN=wrong-token" "VAULT_SECRET=wrong-secret" "AIDEVOPS_EXTRA_PASSWORD=wrong-password"; do
+	denied_name="${denied_var%%=*}"
+	denied_val="${denied_var#*=}"
+	set +e
+	env "${denied_name}=${denied_val}" "$REMOTE_HELPER" send-unlock-grant --vault-dir "$controller_dir" --recipient "$target_public" --repo "$transport_repo" --target-device "$target_device" --reason "remote unlock" >/dev/null 2>"$tmp_root/passphrase.err"
+	passphrase_rc=$?
+	set -e
+	if [[ "$passphrase_rc" -eq 0 ]] || ! grep -q "VAULT_REMOTE_SECRET_ENV_DENIED" "$tmp_root/passphrase.err"; then
+		printf '%s\n' "remote unlock did not deny sensitive env var ${denied_name}" >&2
+		exit 1
+	fi
+	if grep -q "$denied_val" "$tmp_root/passphrase.err"; then
+		printf '%s\n' "remote unlock leaked sensitive env var value for ${denied_name}" >&2
+		exit 1
+	fi
+done
 
 python3 - "$controller_dir/message-device.json" "$revoked_file" <<'PY'
 from __future__ import annotations
