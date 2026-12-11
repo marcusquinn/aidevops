@@ -900,7 +900,8 @@ jobs:
         # Fixture cleanup needs a registered managed-run owner, which needs the
         # user's systemd manager AND the separate D-Bus user-session socket.
         # Linger starts the manager but does not provide/activate the bus units.
-        sudo apt-get update -qq
+        # Third-party apt sources (e.g. packages.microsoft.com) can 403; stale indexes suffice.
+        sudo apt-get update -qq || echo "::warning::apt-get update failed; using cached indexes"
         sudo apt-get install -y dbus-user-session
         sudo loginctl enable-linger profile-contract
         uid="$(id -u profile-contract)"
