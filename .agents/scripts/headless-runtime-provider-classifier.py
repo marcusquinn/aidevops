@@ -9,6 +9,8 @@ import re
 import sys
 from pathlib import Path
 
+from headless_runtime_provider_events import provider_event_record
+
 RUNTIME_LINE = re.compile(r"\[(worker_exit_diagnostics|provider_error|runtime_error)\]", re.I)
 AUTH_RUNTIME_LINE = re.compile(r"\b(token refresh failed|invalid_grant|invalid refresh token)\b", re.I)
 PROVIDER_RUNTIME_LINE = re.compile(
@@ -34,18 +36,6 @@ STRUCTURED_STANDARD_RESULTS = {
     403: ("access_denied", "access_denied", "403", "structured_api_error|403"),
     429: ("rate_limit", "rate_limit", "429", "structured_api_error|429"),
 }
-
-
-def provider_event_record(error_name, error):
-    """OpenCode v2 top-level provider events: kind in error.type, message at error level."""
-    prefix, _, kind = str(error_name).lower().partition(".")
-    message = str(error.get("message")).lower()
-    result = ("provider_error", "api_error", "none", f"structured_provider_event|{kind}")
-    if kind == "no-route" or message.startswith("model unavailable:"):
-        result = ("model_unavailable", "model_unavailable", "404", "structured_provider_event|no_route")
-    elif kind == "auth" and ("missing scope" in message or "insufficient permission" in message):
-        result = ("auth_error", "auth_error", "401", "structured_provider_event|auth")
-    return {"event_result": result} if prefix == "provider" and kind else None
 
 
 def structured_api_error(obj):
