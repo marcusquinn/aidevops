@@ -152,15 +152,18 @@ _dlw_sealed_hold_record() {
 	return 0
 }
 
-# Ignored runtime artifacts that never represent task work (GH#41335, GH#41350).
-# OpenCode installs plugin dependencies under .opencode/ in every worktree it
-# runs in (generated .gitignore, package files, node_modules). Workers also run
-# the project's dependency install, leaving regenerable dependency/build caches
-# (node_modules/, .turbo/, .next/, .wxt/, .source/, playwright-report/,
-# test-results/, generated .husky/_/) at the root or under any package. Only
-# ignored (`!! `) entries qualify, and the cache must be a directory component
-# (a bare file named node_modules is not one). Untracked entries and every other
-# ignored path (.env*, scratch output) stay dirty.
+# Ignored runtime artifacts that never represent task work (GH#41335, GH#41350,
+# GH#42650). OpenCode installs plugin dependencies under .opencode/ in every
+# worktree it runs in (generated .gitignore, package files, node_modules).
+# Workers also run the project's dependency install or test/lint tools, leaving
+# regenerable dependency/build caches (JS/Node: node_modules/, .turbo/, .next/,
+# .wxt/, .source/, playwright-report/, test-results/, generated .husky/_/;
+# Python/uv: .venv/, __pycache__/, .pytest_cache/, .mypy_cache/, .ruff_cache/,
+# <pkg>.egg-info/, and gitignored-only uv.lock) at the root or under any
+# package. Only ignored (`!! `) entries qualify, and directory caches must be a
+# directory component (a bare file named node_modules or .venv is not one).
+# Untracked entries and every other ignored path (.env*, scratch output) stay
+# dirty.
 # The .opencode list mirrors `_pcr_is_metadata_noise` in
 # pulse-canonical-recovery.sh (untracked canonical-checkout noise); the cache
 # list is specific to ignored entries in worker worktrees and is not shared.
@@ -176,8 +179,12 @@ _dlw_is_ignored_runtime_artifact() {
 	# The leading slash lets root-level and nested directories share one pattern.
 	case "/${entry:3}" in
 	*/node_modules/* | */.turbo/* | */.next/* | */.wxt/* | */.source/* | \
-		*/playwright-report/* | */test-results/* | */.husky/_/*) return 0 ;;
+		*/playwright-report/* | */test-results/* | */.husky/_/* | \
+		*/.venv/* | */__pycache__/* | */.pytest_cache/* | */.mypy_cache/* | \
+		*/.ruff_cache/* | */uv.lock) return 0 ;;
 	esac
+	# Match <pkg>.egg-info/ directories without crossing slashes or accepting bare `.egg-info/`.
+	[[ "/${entry:3}" =~ /[^/]+\.egg-info/ ]] && return 0
 	return 1
 }
 
