@@ -232,6 +232,43 @@ _rp_find_split() {
 	return 0
 }
 
+# GH#42652: round 1 keeps the original marker; round N>1 appends ":rN" so the
+# exact-prefix dedupe never matches an earlier round's split.
+_rp_round_marker() {
+	local parent="$1"
+	local round="$2"
+	if [[ "$round" -le 1 ]]; then
+		printf '<!-- aidevops:recovery-policy:session_cap_split:%s -->' "$parent"
+	else
+		printf '<!-- aidevops:recovery-policy:session_cap_split:%s:r%s -->' "$parent" "$round"
+	fi
+	return 0
+}
+
+# Walk rounds from 1: a closed split advances to the next round; the first
+# round with no split, or with an open split, is current. Prints the marker on
+# line 1 and the open split number (if any) on line 2.
+_rp_resolve_round() {
+	local repo="$1"
+	local parent="$2"
+	local round=1 found="" state="" marker=""
+	while [[ "$round" -le 20 ]]; do
+		marker=$(_rp_round_marker "$parent" "$round")
+		found=$(_rp_find_split "$repo" "$parent" "$marker")
+		if [[ -z "$found" ]]; then
+			printf '%s\n' "$marker"
+			return 0
+		fi
+		state=$(gh api "repos/${repo}/issues/${found}" --jq '.state' 2>/dev/null) || state=""
+		if [[ "$state" != "closed" ]]; then
+			printf '%s\n%s\n' "$marker" "$found"
+			return 0
+		fi
+		round=$((round + 1))
+	done
+	return 1
+}
+
 _rp_split_body() {
 	local marker="$1"
 	local parent="$2"
@@ -307,14 +344,20 @@ recovery_policy_apply_split() {
 		return 1
 	}
 	revision=$(printf '%s' "$policy" | jq -r '.revision')
-	local parent_json="" marker="<!-- aidevops:recovery-policy:session_cap_split:${issue} -->"
+	local parent_json=""
 	parent_json=$(gh api "repos/${repo}/issues/${issue}") || return 1
 	printf '%s' "$parent_json" | jq -e '.state == "open" and ((.assignees // []) | length == 0) and (has("pull_request") | not)' >/dev/null || {
 		printf 'apply-split: parent #%s must be an open, unassigned issue\n' "$issue" >&2
 		return 1
 	}
 	local split=""
-	split=$(_rp_find_split "$repo" "$issue" "$marker")
+	local resolved="" marker=""
+	resolved=$(_rp_resolve_round "$repo" "$issue") || {
+		printf 'apply-split: too many split rounds for #%s\n' "$issue" >&2
+		return 1
+	}
+	marker=$(sed -n 1p <<<"$resolved")
+	split=$(sed -n 2p <<<"$resolved")
 
 	# Step 2: create the split only when none exists. Labels: declared + tier.
 	local body_file="" url=""
