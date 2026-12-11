@@ -10,6 +10,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.399] - 2026-12-11
+
+### Added
+
+- require report link, verdict, next steps in research closing comments (#42628)
+- deterministic apply-split helper for session_cap_split (GH#42618) (#42619)
+
+### Changed
+
+- Documentation: OpenCode (Rune) compatibility assessment (GH#42622) (#42624)
+
+### Fixed
+
+- probe custom routing-table providers (#42634)
+- allow configured secondary PR bases and exclude base-held worker PRs from backlog guardrail (#42633)
+
 ## [3.39.398] - 2026-12-11
 
 ### Added
