@@ -58,6 +58,7 @@ Usage: aidevops opencode [options] [--] [opencode args...]
        aidevops opencode-desktop [launch options]
        aidevops opencode-desktop install-shortcut [options]
        aidevops opencode-desktop status [options]
+       aidevops opencode-rune [launch|status|install-shortcut] [options]
 
 Launch OpenCode with an isolated per-project SQLite DB by default.
 
@@ -2489,7 +2490,7 @@ main() {
         esac
     fi
     case "${session_route}" in
-    managed | attach | desktop)
+    managed | attach | desktop | rune)
         if vault_runtime_policy_bound; then
             print_error "VAULT_POLICY_DENIED: AIDEVOPS_RUNTIME_POLICY binds this launch to local AI, but '${1}' would run in a process without that binding. Launch a direct session instead: AIDEVOPS_RUNTIME_POLICY=local-only aidevops opencode --direct"
             return 64
@@ -2521,6 +2522,11 @@ main() {
         shift || true
         cmd_desktop "$@"
         return $?
+        ;;
+    rune)
+        shift || true
+        exec "${SCRIPT_DIR}/opencode-rune-launcher.sh" "$@"
+        return 1
         ;;
     server)
         shift || true

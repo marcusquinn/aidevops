@@ -57,15 +57,17 @@ aidevops (this repo, `main`):
 
 Rune speaks the same V2 service protocol as `opencode2` (`/api/info`, `service.json`), so sharing the isolated daemon is feasible. As a bare double-click launch it is unsafe: it will not find the isolated daemon, and if it finds a differing version it replaces it with an unmanaged one. Do not recommend Rune to aidevops users until a wrapper exists and the live checks below pass. No upstream blocker was found; all gaps are on the aidevops launch side. Items marked *unverified* cannot be proven from source alone.
 
-## Recommended integration design
+## Implemented integration design (GH#42625)
 
-1. Add a Rune launch mode to `opencode-launcher-helper.sh` (separate from the V1 `opencode-desktop` path), starting the Rune executable with the full `opencode2` shim environment exported: `XDG_*`, `OPENCODE_CONFIG_DIR`, `OPENCODE_CONFIG`, `AIDEVOPS_OAUTH_POOL_FILE`, `AIDEVOPS_OPENCODE_PROFILE=v2`, `OPENCODE_DISABLE_AUTOUPDATE=1`. Preferably source the same env builder the shim uses instead of duplicating it.
-2. Make it fail closed on version mismatch: before launching, read `<root>/state/opencode/service.json`, query `/api/info`, and compare to the Rune bundled version (`opencode-cli.version` beside the bundle, `Contents/Resources` on macOS). On mismatch refuse and print the exact versions and the `aidevops opencode-runtime` actions, rather than let Rune replace the daemon.
-3. Extend `detect_desktop_binary` for `/Applications/OpenCode (Rune).app/Contents/MacOS/*`, `~/Applications`, and Linux AppImage/`/opt`/`/usr/share/opencode-rune` locations; keep the V1 Electron `OpenCode.app` path as is.
-4. Alternative if env overlay proves unreliable: set `OPENCODE_SERVER_URL` and `OPENCODE_SERVER_PASSWORD` for the app (skips discovery and replacement). This needs a stable password for the aidevops service; not currently provided, so it would be a larger change.
-5. Keep `aidevops opencode-runtime use-stable` semantics: Rune must never be pointed at the V1 data dir.
+`aidevops opencode-rune` (alias `oc-rune`; also `opencode-launcher-helper.sh rune`) is implemented in `.agents/scripts/opencode-rune-launcher.sh` as an explicit-server attach, not a managed-sidecar env overlay:
 
-Follow-up brief outline (only after live acceptance passes): files `.agents/scripts/opencode-launcher-helper.sh`, `.agents/scripts/tests/test-opencode-launcher-helper.sh`; reference pattern: existing desktop launch and `resolve_opencode_v2_bin`; verification: that test file plus `.agents/scripts/linters-local.sh --changed`.
+1. Ensure the isolated `opencode2` service is running (`opencode2 service start` when `service.json` is absent or its pid is stale; `--no-start` fails instead).
+2. Read `url` and `password` from `<v2_root>/state/opencode/service.json`. The URL must be loopback (`127.0.0.1`, `localhost` or `[::1]`); anything else is refused so the password is never sent off-host.
+3. Exec Rune with `OPENCODE_SERVER_URL` and `OPENCODE_SERVER_PASSWORD` in its environment (never argv; redacted in `--dry-run`; `status` omits it), plus `OPENCODE_DISABLE_AUTOUPDATE=1` and `AIDEVOPS_OPENCODE_PROFILE=v2`.
+4. Because `sidecar::managed()` returns `false` when `OPENCODE_SERVER_URL` or `--server` is set, Rune never spawns, version-replaces or stops the daemon, and login-shell `XDG_STATE_HOME` stripping is irrelevant. The daemon keeps its `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR` and `AIDEVOPS_OAUTH_POOL_FILE`; V1 `~/.local/share/opencode/` is untouched.
+5. Rune binaries are detected on macOS (`/Applications` and `~/Applications` `OpenCode (Rune).app`) and Linux (`opencode-rune` on PATH, `/opt`, `~/.local/bin`, AppImage), or via `--source-binary` / `AIDEVOPS_OPENCODE_RUNE_BINARY`. `install-shortcut` (macOS) writes `OpenCode Rune AIDevOps.app`.
+
+The V1 `opencode-desktop` path and `aidevops opencode-runtime use-stable` are unchanged. Version-mismatch fail-closed checks from the earlier design are unnecessary because the daemon is never replaced.
 
 ## macOS live-GUI acceptance checklist (operator)
 
@@ -74,11 +76,11 @@ Unverified from source; run on a macOS host, with a backup of `~/.aidevops/runti
 1. Install `OpenCode (Rune).app` from the official DMG into `/Applications`. Do not launch it yet.
 2. Record `cat ~/.aidevops/runtimes/opencode-v2/state/opencode/service.json` (redact password), `opencode2 --version`, and the Rune bundled version file.
 3. With `opencode2` TUI running, launch Rune from Finder. Expect (to confirm the risk): different state dir, possibly a second daemon. Record `ps eww` for both daemons and whether the aidevops daemon was replaced.
-4. Quit everything. Launch Rune from a shell with the shim env exported (design step 1). Confirm it adopts the aidevops daemon (same pid in `service.json`).
+4. Quit everything. Run `aidevops opencode-rune status`, then `aidevops opencode-rune`. Confirm it adopts the aidevops daemon (same pid in `service.json`).
 5. `lsof -p <daemon pid> | rg 'opencode.*\.db'` must show only `~/.aidevops/runtimes/opencode-v2/data/...`; `~/.local/share/opencode/opencode.db` must be unmodified (compare mtime/hash).
 6. In Rune, confirm: OAuth pool accounts usable (`AIDEVOPS_OAUTH_POOL_FILE` visible in `ps eww`), Build+ agent and aidevops plugins listed, MCP servers connected.
 7. Create a session in Rune and confirm it appears in the `opencode2` TUI (and Tabby), and vice versa.
-8. Force a version mismatch (older/newer CLI) and confirm the wrapper refuses instead of replacing; confirm terminal PTY handoff is not lost.
+8. Force a version mismatch (older/newer CLI) and confirm the aidevops daemon is not replaced; confirm terminal PTY handoff is not lost.
 9. After a Rune `dev` auto-update, repeat steps 4-6.
 10. Roll back: quit Rune, `aidevops opencode-runtime use-stable`, confirm V1 data unchanged.
 
