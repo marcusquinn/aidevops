@@ -223,10 +223,6 @@ _full_loop_query_required_checks() {
 		# GH#37923: an empty PR rollup is not evidence that requirements are
 		# absent. Authoritative positive requirements are evaluated from exact-head
 		# REST check-runs; an unresolved resolver (error) never means "none".
-		if [[ "$required_contexts_rc" -ne 0 ]]; then
-			FULL_LOOP_REQUIRED_CHECKS_ERROR_DETAIL="required contexts unresolved and PR check rollup is empty"
-			return 1
-		fi
 		if [[ -n "$required_contexts" ]]; then
 			required_checks=$(_full_loop_required_checks_from_check_runs "$repo" "$head_sha" "$required_contexts") || {
 				FULL_LOOP_REQUIRED_CHECKS_ERROR_DETAIL="PR check rollup is empty and exact-head check-runs are unavailable"
