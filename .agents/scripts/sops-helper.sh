@@ -8,7 +8,7 @@
 # Supports age, GPG, AWS KMS, GCP KMS, Azure Key Vault backends.
 #
 # Usage:
-#   sops-helper.sh init [--backend age|gpg]   # Initialize SOPS for current repo
+#   sops-helper.sh init [--backend age|gpg] [--pq|--legacy-x25519]  # Initialize SOPS for current repo
 #   sops-helper.sh encrypt <file>             # Encrypt a config file
 #   sops-helper.sh decrypt <file>             # Decrypt a config file (to stdout)
 #   sops-helper.sh edit <file>                # Edit encrypted file in-place
@@ -28,10 +28,13 @@ set -euo pipefail
 
 readonly DIM='\033[2m'
 
-# Paths
-readonly SOPS_CONFIG=".sops.yaml"
-readonly SOPS_AGE_KEY_DIR="$HOME/.config/sops/age"
-readonly SOPS_AGE_KEY_FILE="$SOPS_AGE_KEY_DIR/keys.txt"
+# Paths (allow SOPS_AGE_KEY_FILE / SOPS_CONFIG override for testing and custom installs)
+readonly SOPS_CONFIG="${SOPS_CONFIG:-.sops.yaml}"
+readonly SOPS_AGE_KEY_DIR="${SOPS_AGE_KEY_DIR:-$HOME/.config/sops/age}"
+readonly SOPS_AGE_KEY_FILE="${SOPS_AGE_KEY_FILE:-$SOPS_AGE_KEY_DIR/keys.txt}"
+readonly AGE_KEY_MODE_PQ="pq"
+readonly AGE_KEY_MODE_LEGACY="legacy"
+readonly AGE_KEY_MODE_AUTO="auto"
 
 # Check if SOPS is installed
 has_sops() {
@@ -45,12 +48,70 @@ has_age() {
 	return $?
 }
 
-# Get the age public key from the key file
+# Check if installed age-keygen supports -pq (hybrid ML-KEM-768 + X25519, age v1.3+)
+age_supports_pq() {
+	command -v age-keygen &>/dev/null || return 1
+	local help_out=""
+	help_out=$(age-keygen --help 2>&1 || true)
+	grep -qw -- '-pq' <<<"$help_out"
+	return $?
+}
+
+# Classify an age public key as hybrid-pq, legacy-x25519, or unknown
+classify_age_public_key() {
+	local pub_key="${1:-}"
+	case "$pub_key" in
+	age1pq1*) echo "hybrid-pq" ;;
+	age1*) echo "legacy-x25519" ;;
+	*) echo "unknown" ;;
+	esac
+	return 0
+}
+
+# Verify that the installed sops binary can actually encrypt and decrypt an
+# age1pq1... hybrid ML-KEM-768 + X25519 recipient (live interoperability probe).
+sops_supports_age_pq() {
+	has_sops || return 1
+	age_supports_pq || return 1
+	local probe_dir=""
+	probe_dir=$(mktemp -d "${TMPDIR:-/tmp}/sops-pq-probe.XXXXXX") || return 1
+	local probe_key="${probe_dir}/keys.txt"
+	local probe_in="${probe_dir}/probe.yaml"
+	local probe_enc="${probe_dir}/probe.enc.yaml"
+	local probe_pub=""
+	local rc=1
+	if age-keygen -pq -o "$probe_key" >/dev/null 2>&1; then
+		chmod 600 "$probe_key"
+		probe_pub=$(awk '/^# public key: / {print substr($0, 15); exit}' "$probe_key")
+		if [[ "$probe_pub" == age1pq1* ]]; then
+			printf 'pqc_probe: ok\n' >"$probe_in"
+			if env SOPS_AGE_KEY_FILE="$probe_key" sops encrypt --input-type yaml --output-type yaml --age "$probe_pub" "$probe_in" >"$probe_enc" 2>/dev/null; then
+				local decrypted=""
+				decrypted=$(env SOPS_AGE_KEY_FILE="$probe_key" sops decrypt --input-type yaml --output-type yaml "$probe_enc" 2>/dev/null || true)
+				if grep -q "pqc_probe: ok" <<<"$decrypted"; then
+					rc=0
+				fi
+			fi
+		fi
+	fi
+	rm -rf "$probe_dir"
+	return "$rc"
+}
+
+# Get the age public key from the key file (supports both age1pq1... and legacy age1...)
 get_age_public_key() {
 	if [[ ! -f "$SOPS_AGE_KEY_FILE" ]]; then
 		return 1
 	fi
-	grep "^# public key:" "$SOPS_AGE_KEY_FILE" | head -1 | sed 's/^# public key: //'
+	local pub_key=""
+	pub_key=$(awk '/^# public key: / {print substr($0, 15); exit}' "$SOPS_AGE_KEY_FILE" 2>/dev/null || true)
+	if [[ -z "$pub_key" ]] && command -v age-keygen &>/dev/null; then
+		local derived_keys=""
+		derived_keys=$(age-keygen -y "$SOPS_AGE_KEY_FILE" 2>/dev/null || true)
+		pub_key="${derived_keys%%$'\n'*}"
+	fi
+	[[ -n "$pub_key" ]] || return 1
+	printf '%s\n' "$pub_key"
 	return 0
 }
 
@@ -137,8 +198,51 @@ cmd_install() {
 	return 0
 }
 
+# Generate a new age key (hybrid PQ or classical X25519 based on mode and interop)
+_generate_age_key() {
+	local key_mode="${1:-$AGE_KEY_MODE_AUTO}"
+	local use_pq=false
+	case "$key_mode" in
+	"$AGE_KEY_MODE_PQ")
+		if ! sops_supports_age_pq; then
+			print_error "Post-quantum age recipients (age1pq1...) require age v1.3+ (-pq) and a PQ-capable sops binary"
+			print_info "Upgrade age and sops, or pass --legacy-x25519 for classical compatibility"
+			return 1
+		fi
+		use_pq=true
+		;;
+	"$AGE_KEY_MODE_LEGACY")
+		use_pq=false
+		;;
+	*)
+		if sops_supports_age_pq; then
+			use_pq=true
+		else
+			print_warning "Installed age/sops lacks verified age1pq1... PQ interoperability; generating classical X25519 key"
+			use_pq=false
+		fi
+		;;
+	esac
+
+	mkdir -p "$(dirname "$SOPS_AGE_KEY_FILE")"
+	chmod 700 "$(dirname "$SOPS_AGE_KEY_FILE")"
+	if [[ "$use_pq" == "true" ]]; then
+		print_info "Generating post-quantum hybrid age key pair (ML-KEM-768 + X25519)..."
+		age-keygen -pq -o "$SOPS_AGE_KEY_FILE" 2>&1
+		print_warning "All team and CI SOPS readers must support age1pq1... recipients (use --legacy-x25519 if older readers must decrypt)"
+	else
+		print_info "Generating classical X25519 age key pair..."
+		age-keygen -o "$SOPS_AGE_KEY_FILE" 2>&1
+	fi
+	chmod 600 "$SOPS_AGE_KEY_FILE"
+	print_success "Age key generated at $SOPS_AGE_KEY_FILE"
+	return 0
+}
+
 # Initialize SOPS with age backend (key generation + .sops.yaml creation)
+# Args: $1 = key_mode (auto|pq|legacy)
 _cmd_init_age() {
+	local key_mode="${1:-$AGE_KEY_MODE_AUTO}"
 	if ! has_age; then
 		print_error "age not installed. Run: brew install age (macOS) or apt install age (Linux)"
 		return 1
@@ -146,18 +250,20 @@ _cmd_init_age() {
 
 	# Generate age key if not exists
 	if [[ ! -f "$SOPS_AGE_KEY_FILE" ]]; then
-		print_info "Generating age key pair..."
-		mkdir -p "$SOPS_AGE_KEY_DIR"
-		chmod 700 "$SOPS_AGE_KEY_DIR"
-		age-keygen -o "$SOPS_AGE_KEY_FILE" 2>&1
-		chmod 600 "$SOPS_AGE_KEY_FILE"
-		print_success "Age key generated at $SOPS_AGE_KEY_FILE"
+		_generate_age_key "$key_mode" || return 1
 	fi
 
 	local pub_key
 	pub_key=$(get_age_public_key)
 	if [[ -z "$pub_key" ]]; then
 		print_error "Could not read age public key"
+		return 1
+	fi
+	local key_class
+	key_class=$(classify_age_public_key "$pub_key")
+	if [[ "$key_mode" == "$AGE_KEY_MODE_PQ" && "$key_class" != "hybrid-pq" ]]; then
+		print_error "Existing age key at $SOPS_AGE_KEY_FILE is $key_class, not hybrid-pq (age1pq1...)"
+		print_info "To migrate: back up $SOPS_AGE_KEY_FILE, generate a PQ key (age-keygen -pq), keep old secret keys in keys.txt for legacy reads, update .sops.yaml, and run sops updatekeys"
 		return 1
 	fi
 
@@ -233,12 +339,21 @@ _cmd_init_git_diff_driver() {
 # Initialize SOPS for current repository
 cmd_init() {
 	local backend="age"
+	local key_mode="$AGE_KEY_MODE_AUTO"
 
 	while [[ $# -gt 0 ]]; do
 		case "$1" in
 		--backend | -b)
 			backend="$2"
 			shift 2
+			;;
+		--pq)
+			key_mode="$AGE_KEY_MODE_PQ"
+			shift
+			;;
+		--legacy-x25519)
+			key_mode="$AGE_KEY_MODE_LEGACY"
+			shift
 			;;
 		*) shift ;;
 		esac
@@ -251,7 +366,7 @@ cmd_init() {
 
 	case "$backend" in
 	age)
-		_cmd_init_age || return 1
+		_cmd_init_age "$key_mode" || return 1
 		;;
 	gpg)
 		_cmd_init_gpg || return 1
@@ -401,6 +516,35 @@ cmd_diff() {
 	return $?
 }
 
+# Display age backend & PQ readiness section for cmd_status
+_status_age_backend() {
+	if ! has_age; then
+		echo -e "  age:          ${DIM}not installed${NC}"
+		return 0
+	fi
+	local age_version
+	age_version=$(age --version 2>/dev/null || echo "unknown")
+	local pq_label="classical only"
+	if sops_supports_age_pq; then
+		pq_label="PQ hybrid ready (age1pq1 / ML-KEM-768 + X25519)"
+	elif age_supports_pq; then
+		pq_label="age supports -pq; sops PQ interop unverified"
+	fi
+	echo -e "  age:          ${GREEN}installed${NC} ($age_version; $pq_label)"
+
+	if [[ -f "$SOPS_AGE_KEY_FILE" ]]; then
+		local pub_key key_class
+		pub_key=$(get_age_public_key || true)
+		key_class=$(classify_age_public_key "$pub_key")
+		echo -e "  age key:      ${GREEN}configured${NC} (${key_class})"
+		echo -e "                ${DIM}$pub_key${NC}"
+	else
+		echo -e "  age key:      ${YELLOW}not generated${NC}"
+		echo -e "                Run: sops-helper.sh init"
+	fi
+	return 0
+}
+
 # Show SOPS status
 cmd_status() {
 	local file="${1:-}"
@@ -421,23 +565,7 @@ cmd_status() {
 	fi
 
 	# age backend
-	if has_age; then
-		local age_version
-		age_version=$(age --version 2>/dev/null || echo "unknown")
-		echo -e "  age:          ${GREEN}installed${NC} ($age_version)"
-
-		if [[ -f "$SOPS_AGE_KEY_FILE" ]]; then
-			local pub_key
-			pub_key=$(get_age_public_key)
-			echo -e "  age key:      ${GREEN}configured${NC}"
-			echo -e "                ${DIM}$pub_key${NC}"
-		else
-			echo -e "  age key:      ${YELLOW}not generated${NC}"
-			echo -e "                Run: sops-helper.sh init"
-		fi
-	else
-		echo -e "  age:          ${DIM}not installed${NC}"
-	fi
+	_status_age_backend
 
 	# GPG backend
 	if command -v gpg &>/dev/null; then
@@ -450,7 +578,13 @@ cmd_status() {
 
 	# .sops.yaml config
 	if [[ -f "$SOPS_CONFIG" ]]; then
-		echo -e "  Config:       ${GREEN}$SOPS_CONFIG${NC}"
+		local recipient_summary="configured"
+		if grep -q "age1pq1" "$SOPS_CONFIG" 2>/dev/null; then
+			recipient_summary="hybrid-pq (age1pq1)"
+		elif grep -q "age1" "$SOPS_CONFIG" 2>/dev/null; then
+			recipient_summary="legacy-x25519 (age1)"
+		fi
+		echo -e "  Config:       ${GREEN}$SOPS_CONFIG${NC} (${recipient_summary})"
 	else
 		echo -e "  Config:       ${YELLOW}no .sops.yaml${NC}"
 	fi
@@ -514,7 +648,8 @@ cmd_help() {
 	print_info "Commands:"
 	echo ""
 	echo "  install                           Install SOPS and age"
-	echo "  init [--backend age|gpg]          Initialize SOPS for current repo"
+	echo "  init [--backend age|gpg] [--pq|--legacy-x25519]"
+	echo "                                    Initialize SOPS (auto-enables PQ age1pq1 when sops+age support it)"
 	echo "  encrypt <file>                    Encrypt a config file in-place"
 	echo "  decrypt <file> [--in-place]       Decrypt (stdout or in-place)"
 	echo "  edit <file>                       Edit encrypted file (decrypt/edit/re-encrypt)"
@@ -595,4 +730,6 @@ main() {
 	return 0
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+	main "$@"
+fi

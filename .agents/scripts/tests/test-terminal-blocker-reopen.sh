@@ -133,6 +133,10 @@ for wording in 'at most one session' 'One worker session at most'; do
 done
 if terminal_blocker_session_cap_hold_active '{"body":"No session count here."}' owner/repo 42; then exit 1; fi
 if terminal_blocker_session_cap_hold_active '{"body":"An issue gets at most two sessions."}' owner/repo 42; then exit 1; fi
+# Two distinct merged partial PRs exhaust a prose cap of two.
+TEST_TIMELINE=$(jq -c '. + [{"event":"cross-referenced","source":{"issue":{"number":102,"repository_url":"https://api.github.com/repos/owner/repo","pull_request":{}}}}]' <<<"$TEST_TIMELINE")
+prose_two=$(terminal_blocker_session_cap_hold_active '{"body":"An issue gets at most two sessions."}' owner/repo 42) || exit 1
+[[ "$prose_two" == *'budget=2 '* ]]
 printf 'PASS prose session-cap wording\n'
 
 # Exercise the supervisor's remote-intake path without local excerpts or writes.

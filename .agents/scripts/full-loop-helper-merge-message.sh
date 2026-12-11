@@ -324,7 +324,7 @@ _merge_validate_verified_head_aggregation_binding() {
 	return 0
 }
 
-_merge_prepare_verified_head_aggregation_body() {
+_merge_prepare_aggregation_body_inner() {
 	local pr_number="$1"
 	local repo="$2"
 	local source_body_file="${3:-}"
@@ -353,5 +353,25 @@ _merge_prepare_verified_head_aggregation_body() {
 		_merge_remove_body_snapshot "$FULL_LOOP_MERGE_BODY_SNAPSHOT"
 		return 1
 	fi
+	return 0
+}
+
+# GH#42536: after aggregation binding, a squash merge with no caller body gets
+# an explicit body carrying only the PR body's closing intent. GitHub's default
+# squash body concatenates commit messages, so a WIP-commit `Resolves #N` would
+# close an issue the PR links with `For #N`.
+_merge_prepare_verified_head_aggregation_body() {
+	local pr_number="$1" repo="$2" source_body_file="${3:-}" merge_method="${4:-}"
+	local pr_body=""
+	_merge_prepare_aggregation_body_inner "$pr_number" "$repo" "$source_body_file" || return 1
+	[[ "$merge_method" == "--squash" && -z "$FULL_LOOP_MERGE_PREPARED_BODY_FILE" ]] || return 0
+	pr_body=$(_flm_gh_read gh pr view "$pr_number" --repo "$repo" --json body --jq '.body // ""') || {
+		print_error "Could not read PR #${pr_number} body to build the squash merge body"
+		return 1
+	}
+	# shellcheck source=./gh-closing-reference-lib.sh
+	source "${SCRIPT_DIR}/gh-closing-reference-lib.sh" || return 1
+	FULL_LOOP_MERGE_BODY_SNAPSHOT=$(_gh_build_squash_body_file "$pr_number" "$pr_body") || return 1
+	FULL_LOOP_MERGE_PREPARED_BODY_FILE="$FULL_LOOP_MERGE_BODY_SNAPSHOT"
 	return 0
 }

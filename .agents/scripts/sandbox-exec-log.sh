@@ -160,6 +160,7 @@ _sandbox_redact_with_python() {
 	python3 - "$input_file" <<'PY'
 import os
 import re
+import select
 import sys
 
 path = sys.argv[1]
@@ -186,7 +187,23 @@ patterns = [
 for pattern, repl in patterns:
     text = pattern.sub(repl, text)
 
-sys.stdout.write(text)
+# GH#42433: write in a non-blocking-safe loop without mutating O_NONBLOCK on
+# an inherited pipe descriptor (which would alter the parent process's FD).
+sys.stdout.flush()
+data = memoryview(text.encode("utf-8", errors="surrogateescape"))
+fd = sys.stdout.fileno()
+written = 0
+while written < len(data):
+    try:
+        n = os.write(fd, data[written:])
+    except BlockingIOError:
+        select.select([], [fd], [])
+        continue
+    except BrokenPipeError:
+        break
+    if n == 0:
+        break
+    written += n
 PY
 	return 0
 }

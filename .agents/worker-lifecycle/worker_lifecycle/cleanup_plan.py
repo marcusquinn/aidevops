@@ -6,13 +6,14 @@ import os
 from pathlib import Path
 import stat
 import time
-from uuid import UUID, uuid4, uuid5
+from uuid import UUID, uuid5
 
 from .admission import AdmissionRegistry
 from .enrollment import MARKER, GenerationEnrollment, _git_directory, _read_marker
 from .journal_archive import archived_admit_payload
 from .process import ObservationUnavailable, ProcessAdapter, ProcessIdentity
 from .reclaim.unowned import unowned_authorized
+from .retirement_queue import record_observation
 from .runtime import adapter_for, require_ready
 from .storage import LifecycleRegistry, StoreConflict
 
@@ -169,8 +170,7 @@ def _refresh_runs(
             continue
         identity = ProcessIdentity.from_dict(json.loads(row["identity"]))
         observation = adapter.observe(identity)
-        if not store.refresh_unchanged(row["run_id"], row["version"], observation):
-            store.observe(str(uuid4()), row["run_id"], row["version"], observation)
+        record_observation(store, row, observation)
 
 
 def caller_ancestors(adapter: ProcessAdapter) -> set[ProcessIdentity]:

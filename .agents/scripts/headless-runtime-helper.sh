@@ -46,13 +46,25 @@ headless_ssh_agent_ensure "${SCRIPT_DIR}/signing-setup.sh" || true
 readonly DEFAULT_HEADLESS_MODELS="anthropic/claude-sonnet-5-5"
 readonly STATE_DIR="${AIDEVOPS_HEADLESS_RUNTIME_DIR:-${HOME}/.aidevops/.agent-workspace/headless-runtime}"
 readonly STATE_DB="${STATE_DIR}/state.db"
-# Shared OpenCode V2 readiness fallback and exit-86 prelaunch guard helpers (GH#42428).
+# Shared OpenCode V2 readiness fallback and exit-86 prelaunch guard helpers (GH#42428, GH#42495).
 # shellcheck source=./headless-runtime-profile.sh
 source "${SCRIPT_DIR}/headless-runtime-profile.sh"
 _headless_resolve_effective_opencode_profile
-_opencode_profile_binary=$(aidevops_opencode_profile_value binary "${_HEADLESS_EFFECTIVE_OPENCODE_PROFILE:-v1}" 2>/dev/null || printf 'opencode')
-readonly OPENCODE_BIN_DEFAULT="${OPENCODE_BIN:-$_opencode_profile_binary}"
-unset _opencode_profile_binary
+_headless_bin_resolve_rc=0
+_headless_resolve_profile_opencode_bin "${_HEADLESS_EFFECTIVE_OPENCODE_PROFILE:-v1}" "${OPENCODE_BIN:-}" "name" || _headless_bin_resolve_rc=$?
+if [[ "$_headless_bin_resolve_rc" -eq 0 ]]; then
+	readonly OPENCODE_BIN_DEFAULT="$_HEADLESS_RESOLVED_OPENCODE_BIN"
+	if [[ "${_HEADLESS_OPENCODE_BIN_MISMATCHED:-0}" == "1" ]]; then
+		export OPENCODE_BIN="$OPENCODE_BIN_DEFAULT"
+	fi
+else
+	# Confirmed incompatible fallback on PATH: do not bind or export the
+	# rejected executable; downstream heal/invocation guards will recover a
+	# compatible alternative or fail closed with runtime_binary_profile_mismatch.
+	unset OPENCODE_BIN
+	readonly OPENCODE_BIN_DEFAULT=""
+fi
+unset _headless_bin_resolve_rc
 # Linux headless dispatch may bind this to an aidevops-managed exact-version
 # runtime without mutating the general/interactive OpenCode installation.
 HEADLESS_OPENCODE_BIN="$OPENCODE_BIN_DEFAULT"
@@ -270,6 +282,7 @@ _invoke_opencode() {
 	local isolated_data_dir=""
 	local isolated_home_dir=""
 	local isolated_data_precreated=0
+	local _HEADLESS_INVOCATION_PINNED_PROFILE=""
 	_invoke_opencode_validate_context || return 0
 	_invoke_opencode_prepare_isolation || return 0
 
@@ -906,6 +919,8 @@ _execute_run_attempt() {
 
 	_retry_run_attempt_fresh_database || return $?
 
+	# One fresh-session retry: "Session not found", or a V2 resume that exited
+	# 1 with no activity (session_resume_failed, GH#42455).
 	_retry_run_attempt_without_stale_session || return $?
 
 	if [[ -f "$_rl_fast_sentinel" ]]; then

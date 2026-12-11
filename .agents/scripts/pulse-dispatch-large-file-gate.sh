@@ -698,12 +698,62 @@ _large_file_gate_find_existing_debt_issue() {
 }
 
 #######################################
-# Restore the labels required for an active canonical debt issue.
+# Return 0 when an already-open debt issue carries an active lifecycle status or
+# explicit hold (or live labels cannot be verified — fail closed) so the gate
+# never clobbers in-progress/in-review work or lifts a hold back to available.
 # Arguments: issue_number, repo_slug
+#######################################
+_large_file_gate_open_debt_preserves_state() {
+	local issue_number="$1"
+	local repo_slug="$2"
+	local labels_json="" held_label=""
+
+	labels_json=$(gh_issue_view "$issue_number" --repo "$repo_slug" --json labels 2>/dev/null) || {
+		echo "[pulse-wrapper] large-file-gate: live labels unreadable for open debt #${issue_number} in ${repo_slug}; preserving current state" >>"${LOGFILE:-/dev/null}"
+		return 0
+	}
+	if ! printf '%s' "$labels_json" | jq -e 'type == "object" and (.labels | type == "array")' >/dev/null 2>&1; then
+		echo "[pulse-wrapper] large-file-gate: invalid label payload for open debt #${issue_number} in ${repo_slug}; preserving current state" >>"${LOGFILE:-/dev/null}"
+		return 0
+	fi
+	held_label=$(printf '%s' "$labels_json" | jq -r '
+		[.labels[]? | (.name? // .) | select(
+			. == "status:queued"
+			or . == "status:in-progress"
+			or . == "status:in-review"
+			or . == "status:claimed"
+			or . == "hold-for-review"
+			or . == "needs-maintainer-review"
+			or . == "no-auto-dispatch"
+			or test("^review:[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+		)] | first // ""
+	' 2>/dev/null) || {
+		echo "[pulse-wrapper] large-file-gate: label inspection failed for open debt #${issue_number} in ${repo_slug}; preserving current state" >>"${LOGFILE:-/dev/null}"
+		return 0
+	}
+	if [[ -n "$held_label" ]]; then
+		echo "[pulse-wrapper] large-file-gate: preserving ${held_label} on open debt #${issue_number} in ${repo_slug}" >>"${LOGFILE:-/dev/null}"
+		return 0
+	fi
+	return 1
+}
+
+#######################################
+# Restore the labels required for an active canonical debt issue.
+# Arguments: issue_number, repo_slug, [issue_state: reopen|open]
 #######################################
 _large_file_gate_normalize_debt_issue() {
 	local issue_number="$1"
 	local repo_slug="$2"
+	local issue_state="${3:-reopen}"
+
+	# Already-open canonical debt issues may be queued, in-progress, in-review
+	# (with an open PR), claimed, or held. Never reset them to available +
+	# auto-dispatch on subsequent pulse cycles (GH#42606).
+	if [[ "$issue_state" == open ]] &&
+		_large_file_gate_open_debt_preserves_state "$issue_number" "$repo_slug"; then
+		return 0
+	fi
 
 	# The simplification gate runs independently of dispatch and must not
 	# undo a brief-owner hold for the same body on each pulse cycle.
@@ -1120,7 +1170,7 @@ _large_file_gate_create_debt_issue() {
 		if ! _large_file_gate_close_duplicate_debt_issues "$repo_slug" "$lf_path" "$_existing"; then
 			echo "[pulse-wrapper] WARN: duplicate reconciliation incomplete for canonical file-size-debt #${_existing}; next pulse will retry" >>"$LOGFILE"
 		fi
-		if ! _large_file_gate_normalize_debt_issue "$_existing" "$repo_slug"; then
+		if ! _large_file_gate_normalize_debt_issue "$_existing" "$repo_slug" "$_existing_state"; then
 			echo "[pulse-wrapper] WARN: failed to normalize canonical file-size-debt #${_existing}; deferring" >>"$LOGFILE"
 			return 0
 		fi

@@ -15,7 +15,11 @@ from pathlib import Path
 from session_time_aggregate import aggregate
 from session_time_common import DAY_MS, WINDOWS, completed_day_window
 from session_time_db import READ_ERROR, UNSUPPORTED_SCHEMA, db_paths
-from session_time_db_roots import query_observability_roots, query_session_db_roots
+from session_time_db_roots import (
+    append_external_for_engine,
+    query_observability_roots,
+    query_session_db_roots,
+)
 from session_time_incremental import collect_incremental
 from session_time_state import maybe_collect_snapshot
 
@@ -61,6 +65,7 @@ def collect_sessions(home, explicit, roots, since):
                 if row["session_id"] not in seen[root]:
                     sessions[root].append(row)
                     seen[root].add(row["session_id"])
+    append_external_for_engine(home, explicit, roots, since, (sessions, seen, failures))
     any_read = None in failures
     failures.discard(None)
     source_ok = {root: any_read for root in roots}

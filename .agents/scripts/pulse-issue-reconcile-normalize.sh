@@ -510,7 +510,7 @@ _fetch_label_invariant_rows() {
 			(any($labels[].name; . == ("quality-review", "routine-tracking", "source:health-dashboard", "supervisor", "contributor")) | tostring),
 			(any($labels[].name; startswith("needs-") and (startswith("needs-secret:") | not)) | tostring),
 			([$labels[].name | select(IN($owned | split(" ")[]))] | join(" ")),
-			((any($labels[].name; IN($holds | split(" ")[])) and any($labels[].name; . == $ai)) | tostring),
+			((any($labels[].name; IN($holds | split(" ")[]) or test("^review:[0-9]{4}-[0-9]{2}-[0-9]{2}$")) and any($labels[].name; . == $ai)) | tostring),
 			(((.assignees // []) | length) | tostring),
 			((.updatedAt // .createdAt) | sub("\\.[0-9]+Z$"; "Z") | strptime("%Y-%m-%dT%H:%M:%SZ") | mktime | tostring)
 		] | join("|")

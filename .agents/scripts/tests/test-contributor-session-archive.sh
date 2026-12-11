@@ -674,12 +674,58 @@ test_session_engine_sibling_modules_deploy_together() {
 		"${SCRIPT_DIR}/../session_time_db.py" "${SCRIPT_DIR}/../session_time_db_roots.py" \
 		"${SCRIPT_DIR}/../session_time_aggregate.py" "${SCRIPT_DIR}/../session_time_archive.py" \
 		"${SCRIPT_DIR}/../session_time_incremental.py" "${SCRIPT_DIR}/../session_time_incremental_obs.py" \
-		"${SCRIPT_DIR}/../session_time_state.py" \
+		"${SCRIPT_DIR}/../session_time_state.py" "${SCRIPT_DIR}/../session_time_store.py" "${SCRIPT_DIR}/../session_time_codec.py" \
 		"${SCRIPT_DIR}/../opencode_db_compat.py" "${SCRIPT_DIR}/../opencode_db_discovery.py" "$deploy_dir/"
+	cp -R "${SCRIPT_DIR}/../profile_harness_metrics" "$deploy_dir/"
 	local output
 	output=$(HOME="${TEST_DIR}/home" python3 "${deploy_dir}/session-time-interval-engine.py" --all-dirs --period day)
 	if [[ "$(printf '%s' "$output" | jq -r '.status')" != "unavailable" ]]; then
 		print_result "$test_name" 1 "isolated deployed engine did not load sibling modules: ${output}"
+		teardown
+		return 0
+	fi
+	print_result "$test_name" 0
+	teardown
+	return 0
+}
+
+test_session_time_includes_external_harnesses() {
+	local test_name="session engine includes external harnesses and respects explicit db isolation"
+	setup
+	local fake_home="${TEST_DIR}/home"
+	local ag_dir="${fake_home}/.gemini/antigravity/brain/conv-ext/.system_generated/logs"
+	local codex_dir="${fake_home}/.codex/sessions/2026/12/09"
+	mkdir -p "$ag_dir" "$codex_dir"
+	local day_ts
+	day_ts=$(python3 -c 'import datetime as dt; d = dt.datetime.now(dt.timezone.utc).date() - dt.timedelta(days=1); print(d.isoformat())')
+	cat >"${ag_dir}/transcript.jsonl" <<EOF
+{"type":"USER_INPUT","created_at":"${day_ts}T10:00:00Z"}
+{"type":"PLANNER_RESPONSE","created_at":"${day_ts}T10:01:00Z","model":"gemini-4-neon-tiered-high","input_tokens":100,"output_tokens":20}
+{"type":"TOOL_RESULT","created_at":"${day_ts}T10:02:00Z"}
+{"type":"USER_INPUT","created_at":"${day_ts}T10:05:00Z"}
+{"type":"PLANNER_RESPONSE","created_at":"${day_ts}T10:06:00Z","model":"gemini-4-neon-tiered-high","input_tokens":100,"output_tokens":20}
+EOF
+	cat >"${codex_dir}/rollout-worker.jsonl" <<EOF
+{"type":"session_meta","timestamp":"${day_ts}T11:00:00Z","payload":{"id":"cx-w1","cwd":"/demo/repo","source":"exec"}}
+{"type":"event_msg","timestamp":"${day_ts}T11:00:05Z","payload":{"type":"user_message","message":"run"}}
+{"type":"token_usage_record","timestamp":"${day_ts}T11:01:05Z","payload":{"response_id":"r1","model":"gpt-5.4","usage":{"input_tokens":500,"cached_input_tokens":200,"output_tokens":50}}}
+EOF
+	local out
+	out=$(HOME="$fake_home" python3 "${SCRIPT_DIR}/../session-time-interval-engine.py" --all-dirs --period week)
+	local summary
+	summary=$(printf '%s' "$out" | jq -r '[.status, .interactive_sessions, .worker_sessions, (.harnesses | join(","))] | @tsv' 2>/dev/null || true)
+	if [[ "$summary" != $'ok\t1\t1\tantigravity,codex' ]]; then
+		print_result "$test_name" 1 "unexpected external harness session summary: ${summary} raw=${out}"
+		teardown
+		return 0
+	fi
+	# Explicit --db-path must NOT pull in external harnesses
+	local explicit_db="${TEST_DIR}/empty.db"
+	create_session_db "$explicit_db"
+	local isolated_out
+	isolated_out=$(HOME="$fake_home" python3 "${SCRIPT_DIR}/../session-time-interval-engine.py" --all-dirs --period week --db-path "$explicit_db")
+	if [[ "$(printf '%s' "$isolated_out" | jq -r '.total_sessions')" != "0" ]]; then
+		print_result "$test_name" 1 "explicit --db-path leaked external harnesses: ${isolated_out}"
 		teardown
 		return 0
 	fi
@@ -978,7 +1024,7 @@ test_state_snapshot_batches_multi_root_without_db_scan() {
 		return 0
 	fi
 	# Stale snapshot falls back to live SQLite query cleanly.
-	python3 -c 'import os, sys, time; old = time.time() - 7200; os.utime(sys.argv[1], (old, old))' "$state_file"
+	python3 -c 'import glob, os, sys, time; old = time.time() - 7200; [os.utime(f, (old, old)) for f in glob.glob(sys.argv[1] + "*")]' "${state_file%.json}.db"
 	HOME="${TEST_DIR}/home" AIDEVOPS_SESSION_SCAN_COUNTER="$counter" \
 		AIDEVOPS_SESSION_TIME_STATE_FILE="$state_file" \
 		AIDEVOPS_SESSION_TIME_STATE_SNAPSHOT=1 \
@@ -1125,6 +1171,58 @@ PY
 	return 0
 }
 
+test_sqlite_state_incremental_checkpoint_and_json_migration() {
+	local test_name="SQLite state checkpoints only dirty rows, migrates legacy JSON and keeps 0600 WAL"
+	setup
+	local state_file="${TEST_DIR}/session-time-state.json"
+	local result=0
+	PYTHONPATH="${SCRIPT_DIR}/.." python3 - "$state_file" <<'PY' || result=1
+import json
+import sqlite3
+import stat
+import sys
+from pathlib import Path
+
+from session_time_state import load_state, save_state, state_db_path, STATE_VERSION
+
+state_file = Path(sys.argv[1])
+legacy = {"version": STATE_VERSION, "obs": {"o1": {"rowid": 3, "skipped": 0, "rows": {"a": {"intervals": [], "directory": "/p"}}}},
+          "sessions": {"/src.db": {"rowid": 7, "skipped": 1, "complete": True, "live_sig": [1, 2],
+                                    "sessions": {"s1": {"session_id": "s1", "x": 1}, "s2": {"session_id": "s2", "x": 2}},
+                                    "generations": {"g": {"rowid": 2, "sessions": {"s9": {"session_id": "s9"}}, "skipped": 0}}}}}
+state_file.write_text(json.dumps(legacy))
+state = load_state(state_file)
+db_path = state_db_path(state_file)
+assert db_path.suffix == ".db" and db_path.exists() and not state_file.exists()
+assert stat.S_IMODE(db_path.stat().st_mode) == 0o600
+assert state["sessions"] == legacy["sessions"] and state["obs"] == legacy["obs"]
+
+conn = sqlite3.connect(db_path)
+conn.execute("PRAGMA journal_mode").fetchone()
+assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+conn.close()
+
+state["sessions"]["/src.db"]["sessions"]["s1"]["x"] = 99
+state["sessions"]["/src.db"]["rowid"] = 8
+del state["sessions"]["/src.db"]["sessions"]["s2"]
+save_state(state_file, state)
+reloaded = load_state(state_file)
+entry = reloaded["sessions"]["/src.db"]
+assert entry["rowid"] == 8 and set(entry["sessions"]) == {"s1"} and entry["sessions"]["s1"]["x"] == 99
+assert entry["generations"]["g"]["sessions"] == {"s9": {"session_id": "s9"}}
+assert reloaded["obs"] == legacy["obs"]
+
+# Unchanged state writes no item rows.
+save_state(state_file, reloaded)
+del reloaded["obs"]["o1"]
+save_state(state_file, reloaded)
+assert load_state(state_file)["obs"] == {}
+PY
+	print_result "$test_name" "$result"
+	teardown
+	return 0
+}
+
 main() {
 	if [[ ! -f "$SOURCE_SESSION_LIB" ]]; then
 		echo "Session library not found: ${SOURCE_SESSION_LIB}" >&2
@@ -1152,7 +1250,9 @@ main() {
 	test_unsupported_session_schema_reports_unavailable
 	test_state_snapshot_batches_multi_root_without_db_scan
 	test_incremental_archive_resumes_and_append_continues
+	test_sqlite_state_incremental_checkpoint_and_json_migration
 	test_settled_boundary_null_tail_and_stale_temp_cleanup
+	test_session_time_includes_external_harnesses
 
 	echo ""
 	echo "Tests run: ${TESTS_RUN}"

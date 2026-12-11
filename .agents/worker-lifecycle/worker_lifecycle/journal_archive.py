@@ -42,12 +42,13 @@ _Index = dict[str, tuple[str, ...]]
 # Verified archives are immutable, so one parse per file identity serves a whole
 # reclaim pass. Only admit payloads are kept, bounding memory.
 _ARCHIVED_ADMITS: dict[_FileKey, dict[str, str]] = {}
-# Per state directory: (directory identity, unverifiable archives, index).
-# Creating an archive changes the directory mtime. `compact` writes the content
-# after creating the file, and writing does not change the directory mtime, so
-# the version also holds each unverifiable archive's identity. Completing one
-# changes its size and mtime, which rebuilds the index rather than keeping a miss.
-_ADMIT_INDEX: dict[str, tuple[tuple[int, int], tuple[tuple[str, _FileKey | None], ...], _Index]] = {}
+# Per state directory: (archive names with file identities, unverifiable
+# archives, index). A new archive adds a name; `compact` writes the content after
+# creating the file, which changes that file's size and mtime, so completing an
+# archive rebuilds the index rather than keeping a miss. Other files in the
+# directory (cleanup cursor, locks) never invalidate it.
+_ADMIT_INDEX: dict[str, tuple[tuple[tuple[str, _FileKey | None], ...],
+                              tuple[tuple[str, _FileKey | None], ...], _Index]] = {}
 
 
 def _file_key(store: LifecycleRegistry, name: str) -> _FileKey | None:
@@ -93,16 +94,16 @@ def _build_index(store: LifecycleRegistry, names: list[str]) -> tuple[tuple[tupl
 def _admit_index(store: LifecycleRegistry) -> _Index:
     directory = str(store.directory)
     try:
-        stat = os.stat(store.directory)
-        version = (stat.st_ino, stat.st_mtime_ns)
-        cached = _ADMIT_INDEX.get(directory)
-        if (cached is not None and cached[0] == version
-                and all(_file_key(store, name) == key for name, key in cached[1])):
-            return cached[2]
         names = sorted(name for name in os.listdir(store.directory)
                        if name.startswith("events-archive-") and name.endswith(".json"))
     except OSError:
         return {}
+    # Keyed on the archives themselves, not the directory mtime: cursor and lock
+    # files replaced in the directory must not invalidate the index.
+    version = tuple((name, _file_key(store, name)) for name in names)
+    cached = _ADMIT_INDEX.get(directory)
+    if cached is not None and cached[0] == version:
+        return cached[2]
     unverified, index = _build_index(store, names)
     _ADMIT_INDEX[directory] = (version, unverified, index)
     return index

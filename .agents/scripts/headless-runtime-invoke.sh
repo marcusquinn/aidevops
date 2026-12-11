@@ -47,21 +47,83 @@ _invoke_opencode_fail_guard() {
 	return 0
 }
 
+# Resolve and validate the OpenCode executable against the effective profile
+# from the worker's intended launch directory so relative paths like ./opencode
+# cannot validate one file in the caller cwd and execute another in _invoke_work_dir.
+_invoke_opencode_validate_binary_profile() {
+	local _invoke_profile="v1"
+	_headless_opencode_profile_is_v2 && _invoke_profile="v2"
+	local _invoke_bin="${HEADLESS_OPENCODE_BIN:-${OPENCODE_BIN_DEFAULT:-}}"
+	if [[ -n "${cmd[0]+x}" && -n "${cmd[0]}" ]]; then
+		_invoke_bin="${cmd[0]}"
+	fi
+	if [[ -n "$_invoke_bin" && "$_invoke_bin" == */* && "$_invoke_bin" != /* ]]; then
+		local _invoke_launch_dir="$PWD"
+		if [[ "$_invoke_profile" == "v2" && -n "${_invoke_work_dir:-}" && -d "$_invoke_work_dir" ]]; then
+			_invoke_launch_dir="$_invoke_work_dir"
+		fi
+		local _invoke_bin_dir=""
+		local _invoke_bin_base="${_invoke_bin##*/}"
+		if _invoke_bin_dir=$(cd "$_invoke_launch_dir" 2>/dev/null && cd -- "${_invoke_bin%/*}" 2>/dev/null && pwd -P); then
+			_invoke_bin="${_invoke_bin_dir}/${_invoke_bin_base}"
+		else
+			_invoke_bin="${_invoke_launch_dir%/}/${_invoke_bin}"
+		fi
+		if [[ -n "${cmd[0]+x}" && -n "${cmd[0]}" ]]; then
+			cmd[0]="$_invoke_bin"
+		fi
+		HEADLESS_OPENCODE_BIN="$_invoke_bin"
+	fi
+	local _mismatch_detail=""
+	if [[ -z "$_invoke_bin" && "${_HEADLESS_OPENCODE_BIN_MISMATCHED:-0}" == "1" ]]; then
+		_mismatch_detail="No compatible OpenCode binary found for effective profile '${_invoke_profile}'"
+	elif [[ -n "$_invoke_bin" ]] && declare -F _headless_opencode_binary_matches_profile >/dev/null 2>&1; then
+		local _invoke_bin_rc=0
+		_headless_opencode_binary_matches_profile "$_invoke_bin" "$_invoke_profile" || _invoke_bin_rc=$?
+		if [[ "$_invoke_bin_rc" -eq 1 ]]; then
+			_mismatch_detail="OpenCode binary '${_invoke_bin}' (version='${_HEADLESS_OPENCODE_BIN_VERSION:-unknown}') does not match effective profile '${_invoke_profile}'"
+		fi
+	fi
+	if [[ -n "$_mismatch_detail" ]]; then
+		rm -f "${STATE_DIR:-${HOME}/.aidevops/.agent-workspace/headless-runtime}/canary-last-pass" 2>/dev/null || true
+		_invoke_opencode_fail_guard "runtime_binary_profile_mismatch" \
+			"$_mismatch_detail" \
+			"OpenCode binary does not match effective profile"
+		return 1
+	fi
+	# Pin the validated profile for the rest of this invocation so exporting
+	# isolated XDG_DATA_HOME cannot re-probe V2 readiness and flip V1 -> V2
+	# mid-launch (GH#42546).
+	# shellcheck disable=SC2034 # Read by _headless_resolve_effective_opencode_profile in caller scope.
+	_HEADLESS_INVOCATION_PINNED_PROFILE="$_invoke_profile"
+	return 0
+}
+
 # Validate the invocation boundary and classify its trust mode.
 # Uses caller-scoped output_file, exit_code_file, runtime_role, and mode flags.
 _invoke_opencode_validate_context() {
+	_HEADLESS_INVOCATION_PINNED_PROFILE=""
 	if [[ -z "${_invoke_work_dir:-}" ]]; then
 		print_error "Worker launch requires an explicit work directory"
 		printf '%s' "75" >"$exit_code_file"
 		return 1
 	fi
 	if _headless_opencode_profile_is_v2 &&
-		declare -F _headless_v2_readiness_check >/dev/null 2>&1 &&
-		! _headless_v2_readiness_check; then
-		_invoke_opencode_fail_guard "runtime_profile_unconfigured" \
-			"OpenCode V2 runtime profile is unconfigured (${_HEADLESS_V2_NOT_READY_REASON:-missing V2 auth or model})"
-		return 1
+		declare -F _headless_v2_readiness_check >/dev/null 2>&1; then
+		local _v2_ready_rc=0
+		_headless_v2_readiness_check || _v2_ready_rc=$?
+		if [[ "$_v2_ready_rc" -eq 2 ]]; then
+			_invoke_opencode_fail_guard "runtime_profile_helper_incompatible" \
+				"OpenCode runtime-profile helper is incompatible with this launcher (${_HEADLESS_V2_NOT_READY_REASON:-helper usage error})" \
+				"opencode-runtime-profile.py rejected launcher flags (CLI/agents version skew)"
+			return 1
+		elif [[ "$_v2_ready_rc" -ne 0 ]]; then
+			_invoke_opencode_fail_guard "runtime_profile_unconfigured" \
+				"OpenCode V2 runtime profile is unconfigured (${_HEADLESS_V2_NOT_READY_REASON:-missing V2 auth or model})"
+			return 1
+		fi
 	fi
+	_invoke_opencode_validate_binary_profile || return 1
 	if _headless_private_workload_enabled; then
 		private_workload=1
 		if [[ ! -f "$PRIVATE_OUTPUT_FILTER" ]] || ! command -v python3 >/dev/null 2>&1; then
@@ -213,9 +275,11 @@ _invoke_opencode_export_isolation() {
 	if ! _headless_run_is_ephemeral "$runtime_role" && [[ ! -f "$_WORKER_ISOLATED_DB_PATH" ]]; then
 		local shared_db=""
 		shared_db=$(_headless_shared_opencode_db)
-		if _headless_opencode_profile_is_v2 && [[ ! -f "$shared_db" ]] &&
+		if _headless_opencode_profile_is_v2 && ! _shared_opencode_db_has_schema "$shared_db" &&
 			! _seed_worker_db_from_schema_template "$_WORKER_ISOLATED_DB_PATH"; then
-			print_info "[lifecycle] db_schema_init_skipped reason=v2_shared_db_absent dir=$isolated_data_dir pid=$$"
+			local skip_reason="v2_shared_db_absent"
+			[[ -f "$shared_db" ]] && skip_reason="v2_shared_db_uninitialized"
+			print_info "[lifecycle] db_schema_init_skipped reason=${skip_reason} dir=$isolated_data_dir pid=$$"
 		elif [[ ! -f "$_WORKER_ISOLATED_DB_PATH" ]] &&
 			! _initialize_worker_db_from_shared_schema "$_WORKER_ISOLATED_DB_PATH" "$shared_db"; then
 			_invoke_opencode_fail_guard "worker_db_schema_init_failed" \

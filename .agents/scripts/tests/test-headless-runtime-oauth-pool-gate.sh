@@ -247,6 +247,28 @@ AIDEVOPS_OPENCODE_PROFILE=v1 opencode2_oauth_pool_auth_available anthropic || rc
 assert_equals "1" "$rc" "pool ignored when auth.json exists" || true
 rm -f "$OPENCODE_AUTH_FILE"
 
+# GH#42547: xAI SuperGrok OAuth pool accounts satisfy V2 readiness and headless auth.
+printf '%s\n' '{"xai":[{"email":"grok@example.test","status":"active"}]}' >"$TMP_DIR/v2root/auth/oauth-pool.json"
+rc=0
+AIDEVOPS_OPENCODE_PROFILE=v2 AIDEVOPS_OPENCODE_V2_ROOT="$TMP_DIR/v2root" opencode2_oauth_pool_auth_available xai || rc=$?
+assert_equals "0" "$rc" "v2 profile accepts usable xai pool account" || true
+rc=0
+readiness_out=$(AIDEVOPS_OPENCODE_V2_ROOT="$TMP_DIR/v2root" python3 "$AGENTS_SCRIPTS/_opencode_v2_readiness.py" --headless) || rc=$?
+assert_equals "0" "$rc" "_opencode_v2_readiness.py accepts xai-only V2 pool" || true
+assert_equals "ready" "$readiness_out" "_opencode_v2_readiness.py prints ready for xai-only V2 pool" || true
+
+XAI_API_KEY="static-xai-test-key"
+export XAI_API_KEY
+rc=0
+provider_static_auth_available xai || rc=$?
+assert_equals "0" "$rc" "explicit static XAI_API_KEY is recognized as static auth" || true
+AIDEVOPS_XAI_API_KEY_SOURCE="oauth-pool"
+export AIDEVOPS_XAI_API_KEY_SOURCE
+rc=0
+provider_static_auth_available xai || rc=$?
+assert_equals "1" "$rc" "pool-injected XAI_API_KEY is not treated as static auth" || true
+unset XAI_API_KEY AIDEVOPS_XAI_API_KEY_SOURCE
+
 if [[ "$failures" -ne 0 ]]; then
 	printf '\n%d OAuth pool gate regression test(s) failed\n' "$failures" >&2
 	exit 1

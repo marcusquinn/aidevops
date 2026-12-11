@@ -500,6 +500,9 @@ _runtime_diff_has_critical_pattern() {
 					_runtime_yaml_line_is_session_prose "$content"; then
 					continue
 				fi
+				if _runtime_comment_line_is_session_prose "$current_path" "$content"; then
+					continue
+				fi
 				return 0
 			fi
 		fi
@@ -544,6 +547,52 @@ _runtime_yaml_line_is_session_prose() {
 	*) value="${value%%[[:space:]]#*}" ;;
 	esac
 	[[ "$value" =~ [^[:space:]][[:space:]]+[^[:space:]] ]] && return 0
+	return 1
+}
+
+# Pure single-line code comments carry human prose, not executable logic
+# (analogous to GH#40564 PR prose and GH#40896 YAML prose). When a comment line
+# mentions the bare noun "session" in multi-word prose without non-session
+# critical terms, session operations, or code member/accessor references, do not
+# escalate the diff to Critical (GH#42606).
+_runtime_comment_line_is_session_prose() {
+	local current_path="$1"
+	local content="$2"
+	local trimmed="" comment_body=""
+	local member_re='(^|[^[:alnum:]_])sessions?[[:space:]]*(\.[[:alpha:]_]|\(|\[|->|::|=)'
+	local accessor_re='(\.|\$|->|::)sessions?([^[:alnum:]_]|$)'
+
+	trimmed="${content#"${content%%[![:space:]]*}"}"
+	case "$trimmed" in
+	\#!* | \#include* | \#define* | \#if* | \#elif* | \#else* | \#endif* | \#pragma* | \#error* | \#undef*)
+		return 1
+		;;
+	\#*)
+		comment_body="${trimmed#\#}"
+		;;
+	//*)
+		comment_body="${trimmed#//}"
+		;;
+	--[[:space:]]*)
+		comment_body="${trimmed#--}"
+		;;
+	\;*)
+		case "$current_path" in
+		*.ini | *.cfg | *.conf) comment_body="${trimmed#\;}" ;;
+		*) return 1 ;;
+		esac
+		;;
+	*)
+		return 1
+		;;
+	esac
+
+	comment_body="${comment_body#"${comment_body%%[![:space:]]*}"}"
+	_runtime_context_has_non_session_critical_pattern "$comment_body" && return 1
+	_runtime_context_has_session_operation_pattern "$comment_body" && return 1
+	_runtime_prose_has_critical_pattern "$comment_body" && return 1
+	[[ "$comment_body" =~ $member_re || "$comment_body" =~ $accessor_re ]] && return 1
+	[[ "$comment_body" =~ [^[:space:]][[:space:]]+[^[:space:]] ]] && return 0
 	return 1
 }
 

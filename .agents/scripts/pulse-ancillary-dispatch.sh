@@ -309,6 +309,7 @@ _finalize_triage_state() {
 	local triage_posted="$4"
 	local failure_reason="$5"
 	local output_chars="$6"
+	local failure_detail="${7:-}"
 
 	# GH#17829: Surface triage failures visibly. Add label so maintainers
 	# can identify issues needing manual triage; remove on success.
@@ -350,7 +351,7 @@ _finalize_triage_state() {
 		local cap_attempts="${TRIAGE_MAX_RETRIES:-1}"
 		_post_triage_escalation_comment \
 			"$issue_num" "$repo_slug" \
-			"$failure_reason" "$cap_attempts" "$output_chars"
+			"$failure_reason" "$cap_attempts" "$output_chars" "$failure_detail"
 		_triage_update_cache "$issue_num" "$repo_slug" "$content_hash"
 	else
 		echo "[pulse-wrapper] Skipping triage cache for #${issue_num} — review not posted, will retry on next cycle" >>"$LOGFILE"

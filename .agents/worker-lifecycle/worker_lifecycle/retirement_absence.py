@@ -2,7 +2,8 @@
 
 A `retirement-planned` generation whose source, private `.lifecycle-retire-*`
 container, relocated tree and `.git/worktrees/<name>` admin directory have all
-disappeared cannot be finished by `retirement._finish` (its container checks
+disappeared (for a trash-rename plan, GH#42504: source, trash entry and admin
+directory) cannot be finished by `retirement._finish` (its container checks
 raise `FileNotFoundError` every pass) and is never accepted by
 `absence.reconcile_absence` (which defers to the plan). This module owns that
 case. It deletes nothing: one journal event plus the release of the closed
@@ -18,8 +19,9 @@ import subprocess  # nosec B404 # classify helper exceptions, never execute erro
 from uuid import UUID
 
 from .absence import _absent
-from .retirement import _event, _event_id, _lock, _preserved
+from .retirement import TRASH_RENAME, _event, _event_id, _lock, _preserved
 from .storage import LifecycleRegistry, StoreConflict
+from .wip_ref import git_ref_receipt, preservation_fields
 
 PLANNED_ABSENCE_TYPE = "retirement-absence-reconciled"
 PLANNED_ABSENCE_OUTCOME = "planned-retirement-absent"
@@ -38,12 +40,25 @@ def _source_parent_confirmed(path: Path, covers: Callable[[Path], bool] | None) 
     return stat.S_ISDIR(mode) and path.parent.resolve(strict=True) == path.parent
 
 
+def _planned_paths(path: Path, plan: dict) -> tuple[Path, ...]:
+    """Every path a plan may still hold data in, for its removal mode.
+
+    A trash-rename plan (GH#42504) holds the source, its trash entry and the Git
+    admin dir; a pre-GH#42504 plan holds the source, its private container and
+    tree, and the Git admin dir.
+    """
+    admin = Path(plan["git_directory"])
+    if plan.get("removal_mode") == TRASH_RENAME:
+        return (path, Path(plan["trash_target"]), admin)
+    container = Path(plan["container"])
+    return (path, container, container / "tree", admin)
+
+
 def _planned_paths_absent(
     path: Path, plan: dict, covers: Callable[[Path], bool] | None,
 ) -> bool:
-    """Source, private container, private tree and Git admin dir are all gone."""
-    container = Path(plan["container"])
-    paths = (path, container, container / "tree", Path(plan["git_directory"]))
+    """Every path the plan may hold data in is gone (`_planned_paths`)."""
+    paths = _planned_paths(path, plan)
     # `_absent` accepts only FileNotFoundError: links and access errors are present.
     return all(_absent(item) for item in paths) and _source_parent_confirmed(path, covers)
 
@@ -59,11 +74,12 @@ def _unverified(plan: dict, failure: str) -> dict[str, object]:
 def _preservation_claim(store: LifecycleRegistry, plan: dict) -> dict[str, object]:
     """Claim verified preservation only while the planned receipt still resolves.
 
-    `retirement._preserved` re-checks the `wip-preserved` receipt, the archive
-    manifest and contents, and the wip-base ref pin. A definitive refusal
-    records ``unverified`` plus ``needs_attention``; timeouts, access errors and
-    an unavailable Git resolver propagate so the next pass retries instead of
-    recording a false negative.
+    `retirement._preserved` re-checks the `wip-preserved` receipt: the pinned
+    `refs/aidevops/wip/<generation>` commit and its metadata (GH#42502), or a
+    legacy archive's manifest, contents and wip-base ref pin. A definitive
+    refusal records ``unverified`` plus ``needs_attention``; timeouts, access
+    errors and an unavailable Git resolver propagate so the next pass retries
+    instead of recording a false negative.
     """
     try:
         receipt = _preserved(store, plan, Path(plan["output_root"]))
@@ -76,10 +92,12 @@ def _preservation_claim(store: LifecycleRegistry, plan: dict) -> dict[str, objec
             raise
         return _unverified(plan, code if isinstance(error, StoreConflict)
                            else type(error).__name__)
+    verified = preservation_fields(receipt)
+    if not git_ref_receipt(receipt):
+        verified["wip_base_ref"] = receipt["base_ref"]
     return {
         "preservation": "verified", "preservation_id": plan["preservation_id"],
-        "archive": receipt["archive"], "wip_base_ref": receipt["base_ref"],
-        "common_repository_required": True,
+        **verified, "common_repository_required": True,
     }
 
 
@@ -113,9 +131,13 @@ def _commit(
             "generation_id": generation, "cleanup_authorized": False,
             "type": PLANNED_ABSENCE_TYPE, "status": "source-absent-reconciled",
             "outcome": PLANNED_ABSENCE_OUTCOME, "path": str(path),
-            "container": plan["container"], "git_directory": plan["git_directory"],
+            "git_directory": plan["git_directory"],
             "removal_journaled": removing, **claim,
         }
+        if plan.get("removal_mode") == TRASH_RENAME:
+            evidence.update(removal_mode=TRASH_RENAME, trash_target=plan["trash_target"])
+        else:
+            evidence["container"] = plan["container"]
         store._event(connection, _event_id(generation, "absence-reconciled"), evidence)
         released = connection.execute(
             "DELETE FROM generation_admissions "

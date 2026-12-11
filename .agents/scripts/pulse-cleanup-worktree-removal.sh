@@ -100,11 +100,13 @@ _cleanup_note_refusals() {
 # as a transient user service, so a reaper forked from it was killed mid-tree
 # when the pass finished and the trash grew. On a systemd host, start the
 # reaper as its own transient user unit; return 1 to use the setsid fallback.
-# Args: $1 = python3 path, $2 = reaper script, $3 = worktree base
+# Args: $1 = python3 path, $2 = reaper script, $3 = worktree base,
+#       $4 = trash grace period in seconds
 _cleanup_launch_trash_reaper_unit() {
 	local python="$1"
 	local reaper="$2"
 	local base="$3"
+	local grace="$4"
 	local unit="aidevops-reclaim-trash-reap-${BASHPID:-$$}-${RANDOM}${RANDOM}"
 	[[ "${AIDEVOPS_SKIP_SYSTEMD_CLEANUP_SERVICE:-0}" != "1" ]] || return 1
 	if ! declare -F aidevops_systemd_host >/dev/null 2>&1 && [[ -r "${_PULSE_CLEANUP_SCRIPT_DIR}/platform-detect.sh" ]]; then
@@ -120,7 +122,7 @@ _cleanup_launch_trash_reaper_unit() {
 		--property "StandardOutput=append:${LOGFILE}" \
 		--property "StandardError=append:${LOGFILE}" \
 		--setenv "HOME=${HOME}" --setenv "PATH=${PATH:-/usr/bin:/bin}" \
-		-- "$python" -E -s -B "$reaper" --base-dir "$base" \
+		-- "$python" -E -s -B "$reaper" --base-dir "$base" --grace-seconds "$grace" \
 		</dev/null >/dev/null 2>&1 || return 1
 	printf '[pulse-wrapper] Worktree trash reaper launched unit=%s\n' "$unit" >>"$LOGFILE"
 	return 0
@@ -132,27 +134,33 @@ _cleanup_launch_trash_reaper_unit() {
 # a pass retires. The base matches worktree-reclaim.py's own default. The reaper
 # holds a flock on the trash directory, so repeat launches collapse to one
 # deleter and an interrupted reap resumes on the next launch.
+# GH#42504: entries younger than the grace period (default 48 h, override with
+# AIDEVOPS_WORKTREE_TRASH_GRACE_SECONDS) stay restorable by one rename. The value
+# is passed as a flag because the systemd unit does not inherit the environment.
 # Args: $1 = python3 path
 _cleanup_launch_trash_reaper() {
 	local python="$1"
 	local reaper="${_PULSE_CLEANUP_SCRIPT_DIR}/../worker-lifecycle/worktree-trash-reap.py"
 	local base="${AIDEVOPS_WORKTREE_BASE_DIR:-${HOME:+${HOME}/Git/_worktrees}}"
 	local trash="${base}/.reclaim-trash"
+	local grace="${AIDEVOPS_WORKTREE_TRASH_GRACE_SECONDS:-172800}"
 	local first="" reaper_pid=""
+	[[ "$grace" =~ ^[0-9]{1,9}$ ]] || grace=172800
 	[[ -n "$base" && -d "$trash" && ! -L "$trash" && -f "$reaper" ]] || return 0
 	first=$(find "$trash" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null) || return 0
 	[[ -n "$first" ]] || return 0
-	_cleanup_launch_trash_reaper_unit "$python" "$reaper" "$base" && return 0
+	_cleanup_launch_trash_reaper_unit "$python" "$reaper" "$base" "$grace" && return 0
 	if command -v setsid >/dev/null 2>&1; then
-		setsid nohup "$python" -E -s -B "$reaper" --base-dir "$base" \
+		setsid nohup "$python" -E -s -B "$reaper" --base-dir "$base" --grace-seconds "$grace" \
 			</dev/null >>"$LOGFILE" 2>&1 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- &
 	elif command -v perl >/dev/null 2>&1; then
 		# Stock macOS lacks setsid(1); perl's POSIX::setsid is always present.
 		perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or exit 127' \
-			nohup "$python" -E -s -B "$reaper" --base-dir "$base" \
+			nohup "$python" -E -s -B "$reaper" --base-dir "$base" --grace-seconds "$grace" \
 			</dev/null >>"$LOGFILE" 2>&1 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- &
 	else
-		nohup "$python" -E -s -B "$reaper" --base-dir "$base" </dev/null >>"$LOGFILE" 2>&1 &
+		nohup "$python" -E -s -B "$reaper" --base-dir "$base" --grace-seconds "$grace" \
+			</dev/null >>"$LOGFILE" 2>&1 &
 	fi
 	reaper_pid=$!
 	disown "$reaper_pid" 2>/dev/null || true
@@ -351,6 +359,9 @@ cleanup_worktrees() {
 	# No pass initializes/migrates state or consults old owner files.
 	# Each gets a third of the budget; the scheduler retains its hard watchdog.
 	_cleanup_registry_worktrees "$state_dir" "$python" "$pass_budget"
+	# GH#42504: registry retirement renames into the same trash; reap entries
+	# past their grace even once the reclaim pass (and its launch) is gone.
+	_cleanup_launch_trash_reaper "$python"
 	_cleanup_reclaim_finished_worktrees "$state_dir" "$python" "$pass_budget"
 	_cleanup_observation_era_worktrees "$state_dir" "$python" "$pass_budget"
 	return 0

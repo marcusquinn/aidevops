@@ -430,7 +430,7 @@ prepare_delete_transport() {
 		# owner-cgroup record that only a later exit could seal (GH#35490).
 		# No checkout: the transport only fetches, reads and pushes refs, and it
 		# is now created on every scan, including dry runs (GH#36601).
-		AIDEVOPS_WORKTREE_MANAGER=legacy-guards \
+		AIDEVOPS_LIFECYCLE_DISABLED=1 AIDEVOPS_WORKTREE_MANAGER=legacy-guards \
 			worktree_create_registered "$REPO_PATH" "$worktree" HEAD --detach --no-checkout
 	) >/dev/null; then
 		DELETE_TRANSPORT_WORKTREE=""

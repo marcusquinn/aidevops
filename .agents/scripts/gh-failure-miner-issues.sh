@@ -190,11 +190,19 @@ compute_pattern_id() {
 	local input_value="$1"
 	# SHA-256 for content fingerprinting (not cryptographic security).
 	# Truncated to 12 hex chars for human-readable dedup IDs.
-	if command -v shasum >/dev/null 2>&1; then
-		printf '%s' "$input_value" | shasum -a 256 | awk '{print $1}' | cut -c1-12
+	if command -v sha256sum >/dev/null 2>&1; then
+		printf '%s' "$input_value" | sha256sum | awk '{print substr($1, 1, 12)}'
 		return 0
 	fi
-	printf '%s' "$input_value" | md5 | cut -c1-12
+	if command -v shasum >/dev/null 2>&1; then
+		printf '%s' "$input_value" | shasum -a 256 | awk '{print substr($1, 1, 12)}'
+		return 0
+	fi
+	if command -v openssl >/dev/null 2>&1; then
+		printf '%s' "$input_value" | openssl dgst -sha256 -r | awk '{print substr($1, 1, 12)}'
+		return 0
+	fi
+	python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:12])' "$input_value"
 	return 0
 }
 

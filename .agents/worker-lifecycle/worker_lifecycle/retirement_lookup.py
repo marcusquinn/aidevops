@@ -18,8 +18,9 @@ def planned_generation(store: LifecycleRegistry, path: Path) -> str:
         if plan is None:
             continue
         identity = (plan.get("type"), plan.get("source"), plan.get("generation_id"))
+        # A trash-rename plan (GH#42504) names its trash entry, not a container.
         if all((identity == ("retirement-planned", str(path), generation),
-                isinstance(plan.get("container"), str),
+                isinstance(plan.get("container", plan.get("trash_target")), str),
                 _event(store, _event_id(generation, "retired")) is None)):
             matches.append(generation)
     if len(matches) != 1:

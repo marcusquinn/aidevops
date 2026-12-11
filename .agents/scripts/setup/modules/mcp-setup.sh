@@ -16,6 +16,10 @@ source "${BASH_SOURCE[0]%/*}/../_opencode_config_paths.sh"
 
 # GH#38922: prefer the runtime-profile helper from this source tree.
 _SETUP_MCP_OPENCODE_PROFILE_HELPER="${BASH_SOURCE[0]%/*}/../../opencode-runtime-profile.py"
+_SETUP_MCP_OPENCODE_V2_SEED_HELPER="${BASH_SOURCE[0]%/*}/../_opencode_v2_seed.py"
+_SETUP_MCP_OPENCODE_V2_OAUTH_POOL_MIGRATE_HELPER="${BASH_SOURCE[0]%/*}/../_opencode_v2_oauth_pool_migrate.py"
+_SETUP_MCP_OPENCODE_V2_MCP_MIGRATE_HELPER="${BASH_SOURCE[0]%/*}/../../opencode_v2_mcp_migrate.py"
+_SETUP_MCP_OPENCODE_V2_CRED_MIGRATE_HELPER="${BASH_SOURCE[0]%/*}/../../opencode_v2_credential_migrate.py"
 
 _SETUP_GOOGLE_ANALYTICS_MCP_KEY="google-analytics-mcp"
 _SETUP_GOOGLE_ANALYTICS_MCP_LABEL="Google Analytics MCP"
@@ -392,7 +396,10 @@ _setup_browser_tools_playwright() {
 		print_info "Using configured Playwright browser; skipping bundled Chromium download"
 	fi
 	local browser_list
-	browser_list=$(IFS=' '; echo "${install_browsers[*]}")
+	browser_list=$(
+		IFS=' '
+		echo "${install_browsers[*]}"
+	)
 	install_command="node ~/.aidevops/agents/scripts/playwright-runtime.mjs install ${browser_list}"
 
 	local install_playwright
@@ -816,94 +823,130 @@ _setup_opencode_v1_find_config() {
 	return $?
 }
 
-# GH#42406: seed non-secret V1 user preferences (model, default_agent, and
-# per-agent variant/model mapped to V2 `agents`) into isolated V2 opencode.json
-# when absent. Never copies credentials/provider keys or overwrites V2 settings.
+# GH#42406 / GH#42535: seed non-secret V1 user preferences (model,
+# default_agent, and per-agent variant/model mapped to V2 `agents`, falling
+# back to V1 state/opencode/model.json when V1 opencode.json omits `model`)
+# into isolated V2 opencode.json when absent. Never copies credentials/provider
+# keys or overwrites existing V2 settings.
 _setup_opencode_v2_seed_from_v1() {
 	local v2_config="$1"
 	[[ "${AIDEVOPS_OPENCODE_GLOBAL_V2:-0}" != "1" ]] || return 0
 	[[ -f "$v2_config" && ! -L "$v2_config" ]] || return 0
+	[[ -f "$_SETUP_MCP_OPENCODE_V2_SEED_HELPER" ]] || return 0
 	command -v python3 >/dev/null 2>&1 || return 0
 
 	local v1_config=""
 	v1_config=$(_setup_opencode_v1_find_config 2>/dev/null || true)
-	if [[ -z "$v1_config" && -f "${HOME}/.config/opencode/opencode.json" ]]; then
-		v1_config="${HOME}/.config/opencode/opencode.json"
+	if [[ -z "$v1_config" ]]; then
+		if [[ -f "${HOME}/.config/opencode/opencode.json" ]]; then
+			v1_config="${HOME}/.config/opencode/opencode.json"
+		elif [[ -f "${HOME}/.config/opencode/opencode.jsonc" ]]; then
+			v1_config="${HOME}/.config/opencode/opencode.jsonc"
+		fi
 	fi
-	[[ -n "$v1_config" && -f "$v1_config" && ! -L "$v1_config" ]] || return 0
-	[[ ! "$v1_config" -ef "$v2_config" ]] || return 0
+	if [[ -n "$v1_config" && ("$v1_config" -ef "$v2_config" || -L "$v1_config" || ! -f "$v1_config") ]]; then
+		v1_config=""
+	fi
 
-	python3 - "$v1_config" "$v2_config" <<'PY' 2>/dev/null || true
-import json, os, sys, tempfile
+	local v1_state_home=""
+	v1_state_home=$(_setup_opencode_v1_ambient_path "${XDG_STATE_HOME:-}")
+	v1_state_home="${v1_state_home:-${HOME}/.local/state}"
+	local v1_state_model="${v1_state_home}/opencode/model.json"
+	local v2_state_home="${AIDEVOPS_OPENCODE_V2_STATE_HOME:-${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}/state}"
+	local v2_state_model="${v2_state_home}/opencode/model.json"
+	if [[ -z "$v1_config" && (! -f "$v1_state_model" || -L "$v1_state_model") ]]; then
+		return 0
+	fi
 
-v1_path, v2_path = sys.argv[1], sys.argv[2]
-try:
-    with open(v1_path, 'r', encoding='utf-8') as f:
-        v1 = json.load(f)
-    with open(v2_path, 'r', encoding='utf-8') as f:
-        v2 = json.load(f)
-except (OSError, ValueError):
-    sys.exit(0)
+	python3 "$_SETUP_MCP_OPENCODE_V2_SEED_HELPER" \
+		"$v1_config" "$v2_config" "$v1_state_model" "$v2_state_model" 2>/dev/null || true
+	return 0
+}
 
-if not isinstance(v1, dict) or not isinstance(v2, dict):
-    sys.exit(0)
+# GH#42530: read-only notice during setup when user-defined V1 MCP servers are
+# absent from the isolated V2 opencode.json. Never copies credentials or mutates
+# V2 config during setup; points operators to opt-in migrate-mcp.
+_setup_opencode_v2_report_missing_user_mcps() {
+	local v2_config="$1"
+	[[ "${AIDEVOPS_OPENCODE_GLOBAL_V2:-0}" != 1 ]] || return 0
+	[[ -f "$v2_config" && ! -L "$v2_config" ]] || return 0
+	[[ -f "$_SETUP_MCP_OPENCODE_V2_MCP_MIGRATE_HELPER" ]] || return 0
+	command -v python3 >/dev/null 2>&1 || return 0
 
-changed = False
-for key in ('model', 'default_agent'):
-    val = v1.get(key)
-    cur = v2.get(key)
-    if isinstance(val, str) and val.strip() and not (isinstance(cur, str) and cur.strip()):
-        v2[key] = val
-        changed = True
+	local v1_config=""
+	v1_config=$(_setup_opencode_v1_find_config 2>/dev/null || true)
+	if [[ -z "$v1_config" ]]; then
+		if [[ -f "${HOME}/.config/opencode/opencode.json" ]]; then
+			v1_config="${HOME}/.config/opencode/opencode.json"
+		elif [[ -f "${HOME}/.config/opencode/opencode.jsonc" ]]; then
+			v1_config="${HOME}/.config/opencode/opencode.jsonc"
+		fi
+	fi
+	if [[ -z "$v1_config" || "$v1_config" -ef "$v2_config" || -L "$v1_config" || ! -f "$v1_config" ]]; then
+		return 0
+	fi
 
-v1_agents = v1.get('agent') if isinstance(v1.get('agent'), dict) else v1.get('agents')
-if isinstance(v1_agents, dict):
-    v2_agents = v2.get('agents')
-    if v2_agents is None:
-        v2_agents = {}
-    if isinstance(v2_agents, dict):
-        agents_changed = False
-        for name, entry in v1_agents.items():
-            if not isinstance(name, str) or not isinstance(entry, dict):
-                continue
-            seeded = {}
-            for field in ('variant', 'model'):
-                val = entry.get(field)
-                if isinstance(val, str) and val.strip():
-                    seeded[field] = val
-            if not seeded:
-                continue
-            target = v2_agents.get(name)
-            if target is None:
-                v2_agents[name] = dict(seeded)
-                agents_changed = True
-            elif isinstance(target, dict):
-                for field, val in seeded.items():
-                    cur = target.get(field)
-                    if not (isinstance(cur, str) and cur.strip()):
-                        target[field] = val
-                        agents_changed = True
-        if agents_changed:
-            v2['agents'] = v2_agents
-            changed = True
+	local summary=""
+	summary=$(python3 "$_SETUP_MCP_OPENCODE_V2_MCP_MIGRATE_HELPER" \
+		--v1-config "$v1_config" --v2-config "$v2_config" \
+		audit --format summary 2>/dev/null || true)
+	if [[ -n "$summary" ]]; then
+		local line=""
+		while IFS= read -r line; do
+			[[ -n "$line" ]] || continue
+			print_warning "OpenCode V2 MCP parity: $line"
+		done <<<"$summary"
+	fi
+	return 0
+}
 
-if not changed:
-    sys.exit(0)
+# GH#42570: merge any legacy isolated V2 preview OAuth pool into the single
+# .lock.d-locked ~/.aidevops/oauth-pool.json and archive the legacy copy so V1,
+# V2, and fleet remote-sync coordinate through one pool file.
+_setup_opencode_v2_migrate_oauth_pool() {
+	[[ "${AIDEVOPS_OPENCODE_GLOBAL_V2:-0}" != "1" ]] || return 0
+	[[ -z "${AIDEVOPS_OPENCODE_V2_ROOT:-}" && -z "${AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE:-}" ]] || return 0
+	[[ -f "$_SETUP_MCP_OPENCODE_V2_OAUTH_POOL_MIGRATE_HELPER" ]] || return 0
+	command -v python3 >/dev/null 2>&1 || return 0
+	local legacy_pool="${HOME}/.aidevops/runtimes/opencode-v2/auth/oauth-pool.json"
+	local unified_pool="${AIDEVOPS_OAUTH_POOL_FILE:-${HOME}/.aidevops/oauth-pool.json}"
+	local v2_state_home="${AIDEVOPS_OPENCODE_V2_STATE_HOME:-${HOME}/.aidevops/runtimes/opencode-v2/state}"
+	local service_json="${v2_state_home}/opencode/service.json"
+	[[ -f "$legacy_pool" && ! -L "$legacy_pool" ]] || return 0
+	local summary=""
+	summary=$(python3 "$_SETUP_MCP_OPENCODE_V2_OAUTH_POOL_MIGRATE_HELPER" \
+		--service-json "$service_json" "$legacy_pool" "$unified_pool" 2>/dev/null || true)
+	if [[ "$summary" == *"deferred_archive=1"* ]]; then
+		print_warning "OpenCode V2 service still uses the legacy OAuth pool; merged into ~/.aidevops/oauth-pool.json and retained legacy file until 'opencode2 service restart' ($summary)"
+	elif [[ -n "$summary" ]]; then
+		print_info "OpenCode V2 OAuth pool unified into ~/.aidevops/oauth-pool.json ($summary)"
+	fi
+	return 0
+}
 
-parent = os.path.dirname(v2_path) or '.'
-fd, tmp_path = tempfile.mkstemp(prefix='.opencode-v2-seed.', dir=parent)
-try:
-    os.fchmod(fd, 0o600)
-    with os.fdopen(fd, 'w', encoding='utf-8') as out:
-        json.dump(v2, out, indent=2)
-        out.write('\n')
-    os.replace(tmp_path, v2_path)
-except OSError:
-    try:
-        os.unlink(tmp_path)
-    except OSError:
-        pass
-PY
+# GH#42570: automatically migrate missing static V1 type:api keys into a live
+# loopback V2 service during setup / auto-update (opt-out: AIDEVOPS_OPENCODE_V2_AUTO_MIGRATE_API_KEYS=0).
+# Never copies OAuth tokens or prints secret values; skips silently when V2 is offline.
+_setup_opencode_v2_migrate_api_keys() {
+	local v2_config="$1"
+	[[ "${AIDEVOPS_OPENCODE_GLOBAL_V2:-0}" != "1" ]] || return 0
+	[[ "${AIDEVOPS_OPENCODE_V2_AUTO_MIGRATE_API_KEYS:-1}" != "0" ]] || return 0
+	[[ -f "$_SETUP_MCP_OPENCODE_V2_CRED_MIGRATE_HELPER" ]] || return 0
+	command -v python3 >/dev/null 2>&1 || return 0
+	local v1_auth="${HOME}/.local/share/opencode/auth.json"
+	local v2_root="${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}"
+	local v2_state_home="${AIDEVOPS_OPENCODE_V2_STATE_HOME:-${v2_root}/state}"
+	local service_json="${v2_state_home}/opencode/service.json"
+	[[ -f "$v1_auth" && ! -L "$v1_auth" && -f "$service_json" && ! -L "$service_json" ]] || return 0
+	local out=""
+	out=$(python3 "$_SETUP_MCP_OPENCODE_V2_CRED_MIGRATE_HELPER" \
+		--v1-auth "$v1_auth" --v2-config "$v2_config" --service-json "$service_json" \
+		migrate --yes 2>/dev/null || true)
+	if [[ "$out" == *"Verified connected in V2 /api/integration:"* ]]; then
+		local verified_line=""
+		verified_line=$(grep -m1 'Verified connected in V2 /api/integration:' <<<"$out" || true)
+		[[ -n "$verified_line" ]] && print_info "OpenCode V2 API-key auto-migration: $verified_line"
+	fi
 	return 0
 }
 
@@ -921,7 +964,10 @@ _setup_opencode_v2_prepare_config() {
 	if [[ ! -e "$opencode_config" ]]; then
 		(umask 077 && printf '{}\n' >"$opencode_config") || return 1
 	fi
+	_setup_opencode_v2_migrate_oauth_pool
 	_setup_opencode_v2_seed_from_v1 "$opencode_config"
+	_setup_opencode_v2_migrate_api_keys "$opencode_config"
+	_setup_opencode_v2_report_missing_user_mcps "$opencode_config"
 	_setup_opencode_v2_link_framework_guide "$opencode_config_dir"
 	return 0
 }

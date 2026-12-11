@@ -1646,6 +1646,89 @@ else
 	fail "rejected-head reuse fence (GH#38355)"
 fi
 
+test_sealed_rejected_head_skips_hold() (
+	# GH#42448: a sealed dirty/unpublished generation on a closed-unmerged PR head
+	# must be skipped (preserved intact) so dispatch starts a fresh branch instead
+	# of recording a 24h sealed hold.
+	local sandbox="${TMP}/sealed-rejected-head" repo_slug="owner/repo" tree="" initial="" rejected=""
+	local branch="feature/auto-20261210-054500-gh42448" rc=0 hold_file=""
+	local LOGFILE="$sandbox/diagnostic.log" GH_CALLS="$sandbox/gh-calls"
+	export AIDEVOPS_DISPATCH_SEALED_HOLD_DIR="$sandbox/holds"
+	mkdir -p "$sandbox/repo" || return 1
+	unset -f git
+	unset _PULSE_DISPATCH_WORKER_SYSTEMD_LOADED
+	source "${SCRIPTS_DIR}/pulse-dispatch-worker-systemd.sh"
+	_dlw_classify_reuse_candidate() { printf 'sealed\n'; return 0; }
+	_dlw_head_is_merged_pr() { return 1; }
+	local pr_state="closed" merged_at="null" pr_sha="" gh_rc=0
+	gh() {
+		printf '%s\n' "$*" >>"$GH_CALLS"
+		[[ "$gh_rc" -eq 0 ]] || return "$gh_rc"
+		printf '[{"number":906,"state":"%s","merged_at":%s,"head":{"ref":"%s","sha":"%s","repo":{"full_name":"owner/repo"}}}]\n' \
+			"$pr_state" "$merged_at" "$branch" "$pr_sha"
+		return 0
+	}
+	git -C "$sandbox/repo" init -q || return 1
+	tree=$(git -C "$sandbox/repo" mktree </dev/null) || return 1
+	local -x GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.invalid GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.invalid
+	initial=$(printf 'initial\n' | git -C "$sandbox/repo" commit-tree "$tree") || return 1
+	rejected=$(printf 'conflict route closed head\n' | git -C "$sandbox/repo" commit-tree "$tree" -p "$initial") || return 1
+	git -C "$sandbox/repo" update-ref refs/remotes/origin/main "$initial" || return 1
+	git -C "$sandbox/repo" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main || return 1
+	git -C "$sandbox/repo" worktree add -q -b "$branch" "$sandbox/wt" "$rejected" || return 1
+	pr_sha="$rejected"
+	hold_file=$(_dlw_sealed_hold_file 42448 "$repo_slug") || return 1
+
+	# 1. Sealed + dirty + closed-unmerged PR head -> skip (rc=1), preserve dirt, no hold.
+	printf 'dirty artifact\n' >"$sandbox/wt/untracked-work.txt"
+	_dlw_select_issue_worktree "$sandbox/repo" 42448 "$repo_slug" || rc=$?
+	[[ "$rc" -eq 1 && -z "$_DLW_REUSE_PATH" && -z "$_DLW_REUSE_REFUSAL" ]] || return 1
+	[[ -f "$sandbox/wt/untracked-work.txt" && "$(git -C "$sandbox/wt" rev-parse HEAD)" == "$rejected" ]] || return 1
+	[[ ! -e "$hold_file" ]] || return 1
+	grep -q 'WORKTREE_REUSE_REJECTED_HEAD issue=#42448 pr=#906 class=sealed action=fresh_branch_from_default' "$LOGFILE" || return 1
+
+	# 2. Sealed + clean unpublished commit + closed-unmerged PR head -> skip (rc=1), no hold.
+	rm -f "$sandbox/wt/untracked-work.txt"
+	: >"$LOGFILE"
+	rc=0
+	_dlw_select_issue_worktree "$sandbox/repo" 42448 "$repo_slug" || rc=$?
+	[[ "$rc" -eq 1 && -z "$_DLW_REUSE_PATH" && -z "$_DLW_REUSE_REFUSAL" ]] || return 1
+	[[ -d "$sandbox/wt" && "$(git -C "$sandbox/wt" rev-parse HEAD)" == "$rejected" ]] || return 1
+	[[ ! -e "$hold_file" ]] || return 1
+	grep -q 'WORKTREE_REUSE_REJECTED_HEAD issue=#42448 pr=#906 class=sealed action=fresh_branch_from_default' "$LOGFILE" || return 1
+
+	# 3. Sealed + dirty + open PR on same branch -> still refuses and records hold.
+	printf 'dirty artifact\n' >"$sandbox/wt/untracked-work.txt"
+	pr_state="open" merged_at="null" gh_rc=0
+	rc=0
+	_dlw_select_issue_worktree "$sandbox/repo" 42448 "$repo_slug" || rc=$?
+	[[ "$rc" -eq 2 && "$_DLW_REUSE_REFUSAL" == worktree_reuse_sealed_generation && -f "$hold_file" ]] || return 1
+	rm -f "$hold_file"
+
+	# 4. Sealed + dirty + unreadable PR list -> still refuses and records hold.
+	pr_state="closed" merged_at="null" gh_rc=1
+	rc=0
+	_dlw_select_issue_worktree "$sandbox/repo" 42448 "$repo_slug" || rc=$?
+	[[ "$rc" -eq 2 && "$_DLW_REUSE_REFUSAL" == worktree_reuse_sealed_generation && -f "$hold_file" ]] || return 1
+	grep -q 'reuse_rejected_head_unverified' "$LOGFILE" || return 1
+	rm -f "$hold_file"
+
+	# 5. Sealed + dirty + zero-ahead (HEAD == initial) -> still refuses, no PR lookup.
+	git -C "$sandbox/wt" reset -q --hard "$initial" || return 1
+	: >"$GH_CALLS"
+	pr_state="closed" merged_at="null" pr_sha="$initial" gh_rc=0
+	rc=0
+	_dlw_select_issue_worktree "$sandbox/repo" 42448 "$repo_slug" || rc=$?
+	[[ "$rc" -eq 2 && "$_DLW_REUSE_REFUSAL" == worktree_reuse_sealed_generation && -f "$hold_file" ]] || return 1
+	! grep -q 'pulls?state=all&head=' "$GH_CALLS" || return 1
+	return 0
+)
+if test_sealed_rejected_head_skips_hold; then
+	pass "sealed dirty/unpublished generation on closed-unmerged PR head skips hold and starts fresh; open/unverified/zero-ahead still hold (GH#42448)"
+else
+	fail "sealed rejected-head skip fence (GH#42448)"
+fi
+
 test_retiring_container_does_not_block_fresh_launch() (
 	# GH#41374: real Git state; only lifecycle classification is stubbed.
 	local sandbox="${TMP}/retiring-container" repo_slug="owner/repo" rc=0

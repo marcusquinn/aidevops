@@ -12,6 +12,7 @@ from uuid import UUID, uuid5
 
 from .cleanup_plan import _refresh_runs, _runs
 from .directory_handle import DirectoryHandle
+from .ephemeral_sandbox import in_sandbox, runtime_directory
 from .journal_archive_lookup import archived_event_payload
 from .retirement import _event, _event_id, _lock
 from .runtime import adapter_for, require_ready
@@ -40,15 +41,25 @@ class RetiredParents:
     anchors: tuple[Path, ...]
     base: Path | None = None
     canonical: frozenset[Path] = frozenset()
+    # Per-user runtime directory holding ephemeral ``aidevops-sbx-*`` sandboxes.
+    runtime: Path | None = None
 
     def covers(self, path: Path) -> bool:
-        """True when ``path`` and its parent are gone below an existing anchor."""
+        """True when ``path`` and its parent are gone below an existing anchor.
+
+        An ephemeral sandbox path vanishes with its session; callers still
+        require every bound run to have ended before releasing it.
+        """
         if not path.is_absolute() or path in self.canonical:
             return False
         if self.base is not None and path.parent == self.base:
             return False
         if not _absent(path) or not _absent(path.parent):
             return False
+        return in_sandbox(self.runtime, path) or self._anchored(path)
+
+    def _anchored(self, path: Path) -> bool:
+        """True when the nearest existing ancestor is one of the anchors."""
         for ancestor in path.parents:
             try:
                 mode = ancestor.lstat().st_mode
@@ -67,7 +78,7 @@ def retired_parents(
     base = Path(os.path.realpath(Path(configured).expanduser()))
     anchors = (archive_root / ".producer-transactions", base)
     canonical = frozenset(Path(common).parent for common in (repositories or {}))
-    return RetiredParents(anchors, base, canonical)
+    return RetiredParents(anchors, base, canonical, runtime_directory())
 
 
 def _parent_confirmed(parent: DirectoryHandle | RetiredParents, path: Path) -> bool:

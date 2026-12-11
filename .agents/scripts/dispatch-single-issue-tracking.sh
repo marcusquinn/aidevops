@@ -373,6 +373,41 @@ _dsi_ready_timeout_seconds() {
 #   $5 - launcher_log path
 # Returns: 0 ready, 1 failed/not-ready before timeout
 #######################################
+_dsi_runtime_log_has_startup_failure() {
+	local runtime_log="$1"
+	[[ -n "$runtime_log" && -s "$runtime_log" ]] || return 1
+	grep -Eq 'worker_not_launched|prelaunch_guard=|opencode_v2_helper_incompatible|Configuration is invalid|V2 permissions are not supported by OpenCode V1|runtime_profile_helper_incompatible' \
+		"$runtime_log" 2>/dev/null
+	return $?
+}
+
+_dsi_print_runtime_error_excerpt() {
+	local runtime_log="$1"
+	[[ -n "$runtime_log" && -s "$runtime_log" ]] || return 0
+	local excerpt=""
+	excerpt=$(grep -Em 5 'ERROR|Error:|Configuration is invalid|V2 permissions are not supported|Usage: opencode-runtime-profile\.py|prelaunch_guard=|worker_not_launched|opencode_v2_helper_incompatible|opencode_v2_fallback_to_v1' \
+		"$runtime_log" 2>/dev/null || true)
+	[[ -n "$excerpt" ]] || excerpt=$(tail -n 5 "$runtime_log" 2>/dev/null || true)
+	[[ -n "$excerpt" ]] || return 0
+	local line=""
+	while IFS= read -r line; do
+		[[ -n "$line" ]] || continue
+		_dsi_info "  Stderr/log:   ${line:0:220}" >&2
+	done <<<"$excerpt"
+	return 0
+}
+
+_dsi_fail_worker_readiness() {
+	local message="$1"
+	local launcher_log="$2"
+	local runtime_log="$3"
+	_dsi_err "$message"
+	_dsi_info "  Launcher log: ${launcher_log}"
+	_dsi_info "  Runtime log:  ${runtime_log:-<not reported by launcher>}"
+	_dsi_print_runtime_error_excerpt "$runtime_log"
+	return 1
+}
+
 _dsi_wait_for_worker_readiness() {
 	local issue_number="$1"
 	local repo_slug="$2"
@@ -382,8 +417,11 @@ _dsi_wait_for_worker_readiness() {
 	local runtime_log=""
 	local timeout_s
 	timeout_s=$(_dsi_ready_timeout_seconds)
+	local stability_tenths="${AIDEVOPS_DSI_STARTUP_STABILITY_TENTHS:-15}"
+	[[ "$stability_tenths" =~ ^[0-9]+$ ]] || stability_tenths=15
 	local attempts=0
 	local max_attempts=$((timeout_s * 10))
+	local abort_msg="Worker launch failed — runtime aborted during startup"
 
 	while [[ "$attempts" -le "$max_attempts" ]]; do
 		if [[ -z "$runtime_log" ]]; then
@@ -391,13 +429,41 @@ _dsi_wait_for_worker_readiness() {
 		fi
 		if [[ -n "$runtime_log" && -s "$runtime_log" ]] &&
 			grep -Fq -e "worker_started" -e "worker_start session=${session_key}" "$runtime_log" 2>/dev/null; then
+			# GH#42556: worker_started is emitted before opencode finishes config
+			# load. Verify the child survives a brief startup window and logged no
+			# fatal startup/config error before reporting "[OK] Worker launched".
+			if _dsi_runtime_log_has_startup_failure "$runtime_log"; then
+				_dsi_fail_worker_readiness "$abort_msg" "$launcher_log" "$runtime_log"
+				return 1
+			fi
+			local settle_ticks=0
+			[[ "$timeout_s" -gt 0 ]] && settle_ticks="$stability_tenths"
+			local tick=0
+			while [[ "$tick" -lt "$settle_ticks" ]]; do
+				if _dsi_runtime_log_has_startup_failure "$runtime_log"; then
+					_dsi_fail_worker_readiness "$abort_msg" "$launcher_log" "$runtime_log"
+					return 1
+				fi
+				if [[ -n "$worker_pid" ]] && ! kill -0 "$worker_pid" 2>/dev/null; then
+					_dsi_fail_worker_readiness "Worker launch failed — detached child exited immediately after startup" "$launcher_log" "$runtime_log"
+					return 1
+				fi
+				sleep 0.1
+				tick=$((tick + 1))
+			done
+			if _dsi_runtime_log_has_startup_failure "$runtime_log"; then
+				_dsi_fail_worker_readiness "$abort_msg" "$launcher_log" "$runtime_log"
+				return 1
+			fi
+			if [[ -n "$worker_pid" ]] && ! kill -0 "$worker_pid" 2>/dev/null; then
+				_dsi_fail_worker_readiness "Worker launch failed — detached child exited before readiness" "$launcher_log" "$runtime_log"
+				return 1
+			fi
 			return 0
 		fi
 
 		if [[ -n "$worker_pid" ]] && ! kill -0 "$worker_pid" 2>/dev/null; then
-			_dsi_err "Worker launch failed — detached child exited before readiness"
-			_dsi_info "  Launcher log: ${launcher_log}"
-			_dsi_info "  Runtime log:  ${runtime_log:-<not reported by launcher>}"
+			_dsi_fail_worker_readiness "Worker launch failed — detached child exited before readiness" "$launcher_log" "$runtime_log"
 			return 1
 		fi
 
@@ -412,5 +478,6 @@ _dsi_wait_for_worker_readiness() {
 	_dsi_info "  Worker PID:   ${worker_pid}"
 	_dsi_info "  Launcher log: ${launcher_log}"
 	_dsi_info "  Runtime log:  ${runtime_log:-<not reported by launcher>}"
+	_dsi_print_runtime_error_excerpt "$runtime_log"
 	return 1
 }

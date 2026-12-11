@@ -71,3 +71,37 @@ export function formatGateThrowMessage(failure, cmdSnippet) {
     `AIDEVOPS_GH_SHIM_DISABLE=1 — but this plugin hook still blocks.`
   );
 }
+
+/**
+ * Build the environment passed to gh-signature-helper.sh during pre-exec repair.
+ * @param {string} explicitModel
+ * @param {boolean} useProcessModelFallback
+ * @param {{ runtimeVersion?: string, runtimeProfile?: string }} runtimeOptions
+ * @returns {NodeJS.ProcessEnv}
+ */
+export function buildSignatureHelperEnv(explicitModel = "", useProcessModelFallback = true, runtimeOptions = {}) {
+  const helperEnv = {
+    ...process.env,
+    AIDEVOPS_SIG_CLI: process.env.AIDEVOPS_SIG_CLI || "OpenCode",
+    AIDEVOPS_SIG_TOKENS: process.env.AIDEVOPS_SIG_TOKENS || "0",
+  };
+  const runtimeVersion = typeof runtimeOptions.runtimeVersion === "string" ? runtimeOptions.runtimeVersion.trim() : "";
+  const runtimeProfile = typeof runtimeOptions.runtimeProfile === "string" ? runtimeOptions.runtimeProfile.trim() : "";
+  if (runtimeVersion) {
+    helperEnv.OPENCODE_VERSION = runtimeVersion;
+  }
+  if (runtimeProfile === "v2") {
+    helperEnv.AIDEVOPS_OPENCODE_PROFILE = "v2";
+    if (!helperEnv.OPENCODE) helperEnv.OPENCODE = "1";
+  }
+  const fallbackModel = useProcessModelFallback
+    ? process.env.AIDEVOPS_SIG_MODEL || process.env.OPENCODE_MODEL || ""
+    : "";
+  const model = explicitModel || fallbackModel;
+  if (model) {
+    helperEnv.AIDEVOPS_SIG_MODEL = model;
+  } else {
+    delete helperEnv.AIDEVOPS_SIG_MODEL;
+  }
+  return helperEnv;
+}

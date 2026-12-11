@@ -59,8 +59,20 @@ def run(command: list[str], timeout: Timeout = 60) -> tuple[int, str]:
     return completed.returncode, completed.stdout.strip()
 
 
+def _git_executable() -> str:
+    """The cached native Git; the PATH name only when it cannot be resolved.
+
+    Imported lazily: ``wip_ref`` depends on modules that import this package.
+    """
+    from ..wip_ref import native_git  # Deferred: avoids an import cycle.
+    try:
+        return native_git()
+    except ValueError:
+        return "git"
+
+
 def git(path: Path, *arguments: str, timeout: Timeout = 60) -> tuple[int, str]:
-    return run(["git", "-C", str(path), *arguments], timeout=timeout)
+    return run([_git_executable(), "-C", str(path), *arguments], timeout=timeout)
 
 
 # Marker written by full-loop-helper-merge-cleanup.sh to defer cleanup to a
@@ -94,13 +106,26 @@ def nothing_to_lose(path: Path, *, timeout: int = 60,
                         "--ignore-submodules=none", timeout=bound)
     if status != 0:
         return False, "status-unreadable"
+    if not state_verdict(dirty, "0")[0]:
+        return False, "uncommitted-changes"
+    status, unpushed = git(path, "rev-list", "--count", "HEAD", "--not", "--remotes",
+                           timeout=bound)
+    if status != 0:
+        return False, "unpushed-state-unreadable"
+    return state_verdict(dirty, unpushed)
+
+
+def state_verdict(dirty: str, unpushed: str) -> tuple[bool, str]:
+    """Judge already-read porcelain status (``-z``) and unpushed count.
+
+    Lets a caller that holds both outputs (the evidence fingerprint reads the
+    same commands) decide without running Git again.
+    """
     # Only the untracked deferral marker is framework state; a tracked change to
     # that path reports a different status code and still refuses.
     if any(entry and entry != DEFERRED_MARKER_STATUS for entry in dirty.split("\0")):
         return False, "uncommitted-changes"
-    status, unpushed = git(path, "rev-list", "--count", "HEAD", "--not", "--remotes",
-                           timeout=bound)
-    if status != 0 or not unpushed.isdigit():
+    if not unpushed.isdigit():
         return False, "unpushed-state-unreadable"
     return (unpushed == "0"), ("nothing-to-lose" if unpushed == "0"
                                else f"unpushed-commits-{unpushed}")

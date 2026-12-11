@@ -116,12 +116,52 @@ class AbsenceContract(unittest.TestCase):
         self.assertEqual(report["results"][0]["status"], "retry-required")
         self.assertTrue(self.reserved())
 
+    def runtime(self, name="aidevops-sbx-1000"):
+        """A per-user runtime directory fixture and a worktree path below `name`."""
+        runtime = self.root / "run"
+        runtime.mkdir()
+        self.target = runtime / name / "session" / "worktree"
+        self.target.parent.mkdir(parents=True)
+        return runtime
+
     def test_missing_parent_is_not_confirmed_absence(self):
         self.target = self.root / "parent" / "worktree"
         self.target.parent.mkdir()
         self.missing()
         self.target.parent.rmdir()
-        report = self.cleanup()
+        with patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(self.root / "none")}):
+            report = self.cleanup()
+        self.assertEqual(report["results"][0]["status"], "source-absence-unconfirmed")
+        self.assertTrue(self.reserved())
+
+    def test_dead_ephemeral_sandbox_admission_is_reconciled(self):
+        runtime = self.runtime()
+        self.missing()
+        shutil.rmtree(runtime / "aidevops-sbx-1000" / "session")
+        with patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(runtime)}):
+            report = self.cleanup()
+        self.assertEqual(report["results"][0]["status"], "source-absent-reconciled")
+        self.assertEqual(report["results"][0]["outcome"], "parent-retired")
+        self.assertFalse(self.reserved())
+
+    def test_sandbox_admission_with_live_run_stays_held(self):
+        runtime = self.runtime()
+        self.git("worktree", "add", "--detach", str(self.target), "HEAD")
+        owner = admit_session(self.store, self.target, os.getpid(), "live-owner")
+        self.generation = owner["generation_id"]
+        self.git("worktree", "remove", "--force", str(self.target))
+        shutil.rmtree(runtime / "aidevops-sbx-1000" / "session")
+        with patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(runtime)}):
+            report = self.cleanup()
+        self.assertEqual(report["results"][0]["status"], "waiting-for-runs")
+        self.assertTrue(self.reserved())
+
+    def test_missing_parent_outside_sandbox_prefix_stays_held(self):
+        runtime = self.runtime(name="other-directory")
+        self.missing()
+        shutil.rmtree(runtime / "other-directory" / "session")
+        with patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(runtime)}):
+            report = self.cleanup()
         self.assertEqual(report["results"][0]["status"], "source-absence-unconfirmed")
         self.assertTrue(self.reserved())
 

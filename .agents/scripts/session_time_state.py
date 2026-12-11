@@ -5,17 +5,23 @@ t19433 / GH#40628. See session_time_incremental.py for the collection design.
 
 from __future__ import annotations
 
-import json
 import os
-import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-# Rebuild aggregates folded before cross-chunk message ordering was tracked.
-STATE_VERSION = 2
-STALE_TEMP_AGE_S = 3600
+from session_time_store import (  # noqa: F401  (re-exported state API)
+    STATE_VERSION,
+    TrackedState,
+    cleanup_stale_temps,
+    empty_state,
+    load_state,
+    save_state,
+    state_db_path,
+    state_mtime,
+)
+
 
 
 @dataclass
@@ -33,56 +39,6 @@ class Scan:
 
     def expired(self):
         return time.monotonic() > self.deadline
-
-
-def empty_state():
-    return {"version": STATE_VERSION, "sessions": {}, "obs": {}}
-
-
-def load_state(path):
-    try:
-        loaded = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return empty_state()
-    if not isinstance(loaded, dict) or loaded.get("version") != STATE_VERSION:
-        return empty_state()
-    loaded.setdefault("sessions", {})
-    loaded.setdefault("obs", {})
-    return loaded
-
-
-def cleanup_stale_temps(target):
-    """Remove orphaned temp files left behind by interrupted state writes."""
-    prefix = f".{target.name}."
-    cutoff = time.time() - STALE_TEMP_AGE_S
-    try:
-        entries = list(target.parent.iterdir())
-    except OSError:
-        return
-    for candidate in entries:
-        if not candidate.name.startswith(prefix) or candidate.is_symlink():
-            continue
-        try:
-            if candidate.lstat().st_mtime < cutoff:
-                candidate.unlink()
-        except OSError:
-            continue
-
-
-def save_state(path, state):
-    target = Path(path)
-    if target.is_symlink() or not target.parent.is_dir():
-        raise OSError("session-time state path is not a safe regular-file target")
-    cleanup_stale_temps(target)
-    handle, temporary = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
-    try:
-        os.fchmod(handle, 0o600)
-        with os.fdopen(handle, "w", encoding="utf-8") as stream:
-            json.dump(state, stream, separators=(",", ":"))
-        os.replace(temporary, target)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
 
 
 def file_identity(db_path):
@@ -131,13 +87,13 @@ def _load_fresh_snapshot_state(state_file, explicit_db):
     """Return validated non-empty snapshot state, or None when unusable."""
     if not state_file or explicit_db or os.environ.get("AIDEVOPS_SESSION_TIME_STATE_SNAPSHOT") != "1":
         return None
-    path = Path(state_file)
+    path = state_db_path(state_file)
     if path.is_symlink() or not path.is_file():
         return None
-    try:
-        age = time.time() - path.stat().st_mtime
-    except OSError:
+    mtime = state_mtime(path)
+    if mtime is None:
         return None
+    age = time.time() - mtime
     max_age = _snapshot_max_age()
     if max_age > 0 and (age < 0 or age > max_age):
         return None

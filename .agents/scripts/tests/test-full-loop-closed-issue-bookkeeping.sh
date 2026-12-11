@@ -46,6 +46,7 @@ extract_function() {
 COMMIT_HELPER="${SCRIPTS_DIR}/full-loop-helper-commit.sh"
 BOOKKEEPING_HELPER="${SCRIPTS_DIR}/full-loop-helper-commit-bookkeeping.sh"
 MAIN_HELPER="${SCRIPTS_DIR}/full-loop-helper.sh"
+GATES_HELPER="${SCRIPTS_DIR}/full-loop-helper-commit-gates.sh"
 # cmd_commit_and_pr validates the squash subject before any mutation.
 # shellcheck source=../full-loop-helper-subject.sh
 source "${SCRIPTS_DIR}/full-loop-helper-subject.sh"
@@ -66,6 +67,8 @@ eval "$(extract_function "$BOOKKEEPING_HELPER" _validate_completion_bookkeeping_
 eval "$(extract_function "$BOOKKEEPING_HELPER" _validate_closed_issue_completion_bookkeeping)"
 eval "$(extract_function "$COMMIT_HELPER" _create_or_continue_pr)"
 eval "$(extract_function "$MAIN_HELPER" cmd_commit_and_pr)"
+eval "$(extract_function "$GATES_HELPER" _apply_pr_base_arg)"
+eval "$(extract_function "$MAIN_HELPER" _append_validator_testing_notes)"
 eval "$(extract_function "$COMMIT_HELPER" _require_commit_and_pr_inputs)"
 eval "$(extract_function "$MAIN_HELPER" _commit_and_pr_validate_title)"
 eval "$(extract_function "$MAIN_HELPER" _diff_is_planning_only)"

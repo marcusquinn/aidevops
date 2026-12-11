@@ -66,6 +66,10 @@ def _create_share_schema(connection: sqlite3.Connection) -> None:
             principal_id TEXT NOT NULL REFERENCES principals(principal_id),
             signing_public_key TEXT NOT NULL,
             encryption_public_key TEXT NOT NULL,
+            kem_algorithm TEXT,
+            kem_public_key TEXT,
+            pq_signature_algorithm TEXT,
+            pq_signing_public_key TEXT,
             status TEXT NOT NULL CHECK(status IN ('active','revoked'))
         )""",
         """CREATE TABLE IF NOT EXISTS workspace_device_grants (
@@ -99,6 +103,18 @@ def _create_share_schema(connection: sqlite3.Connection) -> None:
     )
     for statement in statements:
         connection.execute(statement)
+    device_columns = {
+        str(row["name"])
+        for row in connection.execute("PRAGMA table_info(principal_devices)").fetchall()
+    }
+    if "kem_algorithm" not in device_columns:
+        connection.execute("ALTER TABLE principal_devices ADD COLUMN kem_algorithm TEXT")
+    if "kem_public_key" not in device_columns:
+        connection.execute("ALTER TABLE principal_devices ADD COLUMN kem_public_key TEXT")
+    if "pq_signature_algorithm" not in device_columns:
+        connection.execute("ALTER TABLE principal_devices ADD COLUMN pq_signature_algorithm TEXT")
+    if "pq_signing_public_key" not in device_columns:
+        connection.execute("ALTER TABLE principal_devices ADD COLUMN pq_signing_public_key TEXT")
     row = connection.execute(
         "SELECT value FROM schema_meta WHERE key='social_share_schema_version'"
     ).fetchone()
@@ -149,26 +165,64 @@ def _upsert_principal(connection: sqlite3.Connection, principal_id: str) -> None
         raise ShareError("SOCIAL_SHARE_ACCESS_DENIED", "sharing principal is inactive", 5)
 
 
+def _reconcile_device_pq_key(
+    connection: sqlite3.Connection,
+    row: sqlite3.Row,
+    device_id: str,
+    spec: tuple[str, str, str, str | None, str | None],
+) -> None:
+    alg_col, pub_col, label, alg_val, pub_val = spec
+    if row[pub_col] is not None:
+        if pub_val != row[pub_col] or alg_val != row[alg_col]:
+            raise ShareError(
+                "SOCIAL_SHARE_CONFLICT",
+                f"sharing device {label} key conflicts with pinned catalog entry",
+                4,
+            )
+    elif pub_val is not None:
+        connection.execute(
+            f"UPDATE principal_devices SET {alg_col}=?,{pub_col}=? WHERE device_id=?",  # nosec B608 -- fixed internal schema column names
+            (alg_val, pub_val, device_id),
+        )
+
+
 def _upsert_device(connection: sqlite3.Connection, identity: PublicIdentity) -> None:
+    kem_algorithm = identity.kem_algorithm if identity.kem_public_key is not None else None
+    kem_public = b64e(identity.kem_public_key) if identity.kem_public_key is not None else None
+    pq_sig_alg = identity.pq_signature_algorithm if identity.pq_signing_public_key is not None else None
+    pq_sig_pub = b64e(identity.pq_signing_public_key) if identity.pq_signing_public_key is not None else None
     values = (
         identity.device_id,
         identity.principal_id,
         b64e(identity.signing_public_key),
         b64e(identity.encryption_public_key),
+        kem_algorithm,
+        kem_public,
+        pq_sig_alg,
+        pq_sig_pub,
     )
     row = connection.execute(
-        "SELECT principal_id,signing_public_key,encryption_public_key,status "
+        "SELECT principal_id,signing_public_key,encryption_public_key,"
+        "kem_algorithm,kem_public_key,pq_signature_algorithm,pq_signing_public_key,status "
         "FROM principal_devices WHERE device_id=?",
         (identity.device_id,),
     ).fetchone()
-    if row is not None and tuple(row)[:3] != values[1:]:
-        raise ShareError("SOCIAL_SHARE_CONFLICT", "sharing device identity conflicts with catalog", 4)
-    if row is not None and str(row["status"]) != "active":
-        raise ShareError("SOCIAL_SHARE_ACCESS_DENIED", "sharing device identity is revoked", 5)
+    if row is not None:
+        if tuple(row)[:3] != values[1:4]:
+            raise ShareError("SOCIAL_SHARE_CONFLICT", "sharing device identity conflicts with catalog", 4)
+        if str(row["status"]) != "active":
+            raise ShareError("SOCIAL_SHARE_ACCESS_DENIED", "sharing device identity is revoked", 5)
+        for spec in (
+            ("kem_algorithm", "kem_public_key", "ML-KEM", kem_algorithm, kem_public),
+            ("pq_signature_algorithm", "pq_signing_public_key", "ML-DSA-65", pq_sig_alg, pq_sig_pub),
+        ):
+            _reconcile_device_pq_key(connection, row, identity.device_id, spec)
+        return
     connection.execute(
         "INSERT INTO principal_devices(device_id,principal_id,signing_public_key,"
-        "encryption_public_key,status) VALUES(?,?,?,?, 'active') "
-        "ON CONFLICT(device_id) DO NOTHING",
+        "encryption_public_key,kem_algorithm,kem_public_key,"
+        "pq_signature_algorithm,pq_signing_public_key,status) "
+        "VALUES(?,?,?,?,?,?,?,?,'active')",
         values,
     )
 

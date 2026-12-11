@@ -288,6 +288,8 @@ test_prepare_attempt_skips_resume_for_merged_recorded_head() {
 	local failures=""
 	if ! failures=$(
 		export WORKER_REPO_SLUG="owner/one" DISPATCH_REPO_SLUG="owner/one"
+		# V1 resume path; V2 adds a store check (GH#42455) a V2 host would trip.
+		export AIDEVOPS_OPENCODE_PROFILE="v1"
 		local merged_head="1111111111111111111111111111111111111111"
 		local open_head="2222222222222222222222222222222222222222"
 		local nopr_head="3333333333333333333333333333333333333333"
@@ -371,6 +373,8 @@ test_prepare_attempt_skips_resume_for_merged_recorded_head() {
 test_routine_session_keys_start_fresh_every_run() {
 	local failures=""
 	if ! failures=$(
+		# V1 resume path; V2 adds a store check (GH#42455) a V2 host would trip.
+		export AIDEVOPS_OPENCODE_PROFILE="v1"
 		_recover_deleted_cwd_before_launch() { return 0; }
 		_prepare_runtime_prompt_transport() {
 			_HEADLESS_RUN_PROMPT_ARG="prompt"

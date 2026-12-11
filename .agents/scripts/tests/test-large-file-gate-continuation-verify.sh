@@ -450,11 +450,41 @@ assert_eq \
 GH_OPEN_RESPONSE="55555"
 GH_CLOSED_RESPONSE=""
 GH_CREATE_RESPONSE_URL=""
+GH_LABELS_RESPONSE='{"labels":[{"name":"file-size-debt"},{"name":"status:available"}]}'
+: >"$GH_CALLS_LOG"
 out=$(_large_file_gate_create_debt_issue "over.sh" "9999" "owner/repo" "$TMP")
 assert_eq \
 	"open exists → existing (short-circuit)" \
 	"#55555 (existing)" \
 	"$out"
+assert_eq \
+	"open available debt issue still normalizes stale labels" \
+	"1" \
+	"$(grep -cF 'set_issue_status 55555 owner/repo available' "$GH_CALLS_LOG" || true)"
+
+# ---- Test 8b — GH#42606: open debt with active status, hold, or unreadable labels is preserved ----
+for _preserved_case in \
+	'status:queued|{"labels":[{"name":"file-size-debt"},{"name":"status:queued"}]}' \
+	'status:in-progress|{"labels":[{"name":"file-size-debt"},{"name":"status:in-progress"}]}' \
+	'status:in-review|{"labels":[{"name":"file-size-debt"},{"name":"status:in-review"}]}' \
+	'status:claimed|{"labels":[{"name":"file-size-debt"},{"name":"status:claimed"}]}' \
+	'hold-for-review|{"labels":[{"name":"file-size-debt"},{"name":"hold-for-review"}]}' \
+	'no-auto-dispatch|{"labels":[{"name":"file-size-debt"},{"name":"no-auto-dispatch"}]}' \
+	'unreadable-labels|'; do
+	_case_name="${_preserved_case%%|*}"
+	GH_LABELS_RESPONSE="${_preserved_case#*|}"
+	: >"$GH_CALLS_LOG"
+	out=$(_large_file_gate_create_debt_issue "over.sh" "9999" "owner/repo" "$TMP")
+	assert_eq \
+		"GH#42606 open debt (${_case_name}) still returns existing" \
+		"#55555 (existing)" \
+		"$out"
+	assert_eq \
+		"GH#42606 open debt (${_case_name}) does not reset status to available" \
+		"0" \
+		"$(grep -cF 'set_issue_status 55555 owner/repo available' "$GH_CALLS_LOG" || true)"
+done
+GH_LABELS_RESPONSE=""
 
 # ---- Target freshness uses real Git objects without requiring mirror sync ----
 fixture_repo="${TMP}/objects.git"

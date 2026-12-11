@@ -26,6 +26,11 @@ from session_time_db import (
     write_selected_count,
 )
 
+try:
+    from profile_harness_metrics import append_external_sessions as _append_external
+except ImportError:
+    _append_external = None
+
 
 def root_filter(column, roots):
     clauses = []
@@ -48,6 +53,13 @@ def roots_session_query(schema, roots, since):
     return session_query(schema, ("m.time_created >= ?", f"({predicate})")), (since, *root_params)
 
 
+def append_external_for_engine(home, explicit, roots, since, target):
+    sessions, seen, failures = target
+    if not explicit and _append_external is not None:
+        if _append_external(home, roots, since, (sessions, seen), path_matches):
+            failures.add(None)
+
+
 def consume_roots(source, roots, since, skipped):
     """Return one generation's finalized sessions by root."""
     connection, schema = source
@@ -57,7 +69,7 @@ def consume_roots(source, roots, since, skipped):
         for root in roots:
             if path_matches(record[2], root):
                 skipped[root] += consume_session_record(sessions[root], record, root)
-    return {root: finalized_sessions(sessions[root]) for root in roots}
+    return {root: finalized_sessions(sessions[root], schema.row_tags) for root in roots}
 
 
 def query_session_db_roots(db_path, roots, since):

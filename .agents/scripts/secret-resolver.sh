@@ -52,25 +52,68 @@ _aidevops_credential_file_value() {
 	return 0
 }
 
+_aidevops_path_is_v2_runtime() {
+	local candidate="${1:-}"
+	[[ -n "$candidate" ]] || return 1
+	local v2_root="${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}"
+	v2_root="${v2_root%/}"
+	case "$candidate" in
+	"$v2_root" | "$v2_root"/* | */runtimes/opencode-v2 | */runtimes/opencode-v2/*)
+		return 0
+		;;
+	esac
+	return 1
+}
+
+_aidevops_gopass_exec() {
+	local secs="$1"
+	shift
+	if [[ -t 0 && -t 2 ]]; then
+		"$@" 2>/dev/null || return 1
+	elif declare -F timeout_sec >/dev/null 2>&1; then
+		timeout_sec "$secs" "$@" </dev/null 2>/dev/null || return 1
+	elif command -v timeout >/dev/null 2>&1; then
+		timeout "$secs" "$@" </dev/null 2>/dev/null || return 1
+	elif command -v gtimeout >/dev/null 2>&1; then
+		gtimeout "$secs" "$@" </dev/null 2>/dev/null || return 1
+	else
+		return 1
+	fi
+	return 0
+}
+
 # Run gopass with stderr discarded. Interactive terminals may answer a pinentry
 # prompt; otherwise the call is bounded so headless callers never hang
 # (AIDEVOPS_SECRET_RESOLVE_TIMEOUT seconds, default 10). Bounding uses
 # shared-constants' timeout_sec, else timeout/gtimeout; with none available
 # (standalone sourcing on bare macOS) a non-interactive gopass call is skipped.
+# Retries once with caller XDG paths when isolated opencode-v2 XDG paths hide
+# an initialized host gopass store (GH#42526).
 _aidevops_gopass_run() {
 	local secs="${AIDEVOPS_SECRET_RESOLVE_TIMEOUT:-10}"
 	[[ "$secs" =~ ^[1-9][0-9]*$ ]] || secs=10
-	if [[ -t 0 && -t 2 ]]; then
-		gopass "$@" 2>/dev/null || return 1
-	elif declare -F timeout_sec >/dev/null 2>&1; then
-		timeout_sec "$secs" gopass "$@" </dev/null 2>/dev/null || return 1
-	elif command -v timeout >/dev/null 2>&1; then
-		timeout "$secs" gopass "$@" </dev/null 2>/dev/null || return 1
-	elif command -v gtimeout >/dev/null 2>&1; then
-		gtimeout "$secs" gopass "$@" </dev/null 2>/dev/null || return 1
-	else
+	local output=""
+	if output=$(_aidevops_gopass_exec "$secs" gopass "$@"); then
+		printf '%s' "$output"
+		return 0
+	fi
+	#aidevops:trust-boundary
+	if [[ "${OPENCODE_PURE:-}" == "1" || "${AIDEVOPS_SANDBOXED:-}" == "true" || -n "${GOPASS_HOMEDIR:-}" ]]; then
 		return 1
 	fi
+	if ! _aidevops_path_is_v2_runtime "${XDG_CONFIG_HOME:-}" && ! _aidevops_path_is_v2_runtime "${XDG_DATA_HOME:-}"; then
+		return 1
+	fi
+	local caller_cfg="${AIDEVOPS_CALLER_XDG_CONFIG_HOME:-${HOME}/.config}"
+	local caller_data="${AIDEVOPS_CALLER_XDG_DATA_HOME:-${HOME}/.local/share}"
+	_aidevops_path_is_v2_runtime "$caller_cfg" && caller_cfg="${HOME}/.config"
+	_aidevops_path_is_v2_runtime "$caller_data" && caller_data="${HOME}/.local/share"
+	if [[ "${caller_cfg%/}" == "${HOME}/.config" && "${caller_data%/}" == "${HOME}/.local/share" ]]; then
+		output=$(_aidevops_gopass_exec "$secs" env GOPASS_HOMEDIR="$HOME" XDG_CONFIG_HOME="$caller_cfg" XDG_DATA_HOME="$caller_data" gopass "$@") || return 1
+	else
+		output=$(_aidevops_gopass_exec "$secs" env XDG_CONFIG_HOME="$caller_cfg" XDG_DATA_HOME="$caller_data" gopass "$@") || return 1
+	fi
+	printf '%s' "$output"
 	return 0
 }
 

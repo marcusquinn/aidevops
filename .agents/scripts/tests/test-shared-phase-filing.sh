@@ -1021,6 +1021,161 @@ else
 fi
 
 # =============================================================================
+# Test 25: Markdown phase tables in ## Children with alphanumeric IDs & Gates (GH#42496)
+# =============================================================================
+printf '%s--- Test 25: Markdown phase tables with alphanumeric IDs and Gate column ---%s\n' "$TEST_BLUE" "$TEST_NC"
+
+TABLE_BODY_41982='## Children
+
+Filed 2026-12-08 (no gate): 4a #42173, 4b #42174, 4f #42175. File 4c, 4d, 4e when their gates open (4e: Start Gate below, at the earliest 2026-12-15).
+
+| # | Scope | Gate |
+|---|---|---|
+| 4a | Restore proofs create an unregistered verification copy | none |
+| 4b | Reconcile junk admissions + hold policy (`recheck|ttl|report`) | none |
+| 4c | Git-ref preservation replaces archive-directory preservation | 4a |
+| 4d | Registry removal via rename-to-trash + prune | 4c |
+| 4e | Delete legacy pass and reclaim decisions | Start Gate below, 4d |
+| 4f | Worktree attribution report | none |'
+
+table_out=$(_parse_phases_section "$TABLE_BODY_41982")
+table_count=$(printf '%s\n' "$table_out" | grep -c '^[0-9]')
+if [[ "$table_count" -eq 6 ]]; then
+	pass "Parsed 6 alphanumeric rows from ## Children phase table"
+else
+	fail "Expected 6 table rows, got ${table_count}" "$table_out"
+fi
+
+t4a_child=$(printf '%s\n' "$table_out" | awk -F'\t' '$1 == "4a" { print $4 }')
+t4b_desc=$(printf '%s\n' "$table_out" | awk -F'\t' '$1 == "4b" { print $2 }')
+t4c_row=$(printf '%s\n' "$table_out" | awk -F'\t' '$1 == "4c" { print $3 "|" $4 "|" $5 }')
+t4e_row=$(printf '%s\n' "$table_out" | awk -F'\t' '$1 == "4e" { print $3 "|" $4 "|" $5 }')
+
+if [[ "$t4a_child" == "42173" && "$t4b_desc" == *"recheck|ttl|report"* ]]; then
+	pass "Lead-in child refs resolved and backtick pipes preserved inside Scope"
+else
+	fail "Lead-in ref or backtick pipe failed" "4a=${t4a_child} 4b=${t4b_desc}"
+fi
+
+if [[ "$t4c_row" == "auto-fire||4a" ]]; then
+	pass "Phase 4c parsed as unfiled auto-fire gated on 4a"
+else
+	fail "Phase 4c row mismatch" "got '${t4c_row}'"
+fi
+
+if [[ "$t4e_row" == "requires-decision||4d" ]]; then
+	pass "Phase 4e with Start Gate fails closed to requires-decision"
+else
+	fail "Phase 4e row mismatch" "got '${t4e_row}'"
+fi
+
+# Plain bullet ## Children must NOT be parsed as a phase table
+plain_children_out=$(_parse_phases_section $'## Children\n\n- #101 — First\n- #102 — Second')
+if [[ -z "$plain_children_out" ]]; then
+	pass "Plain ## Children bullet list returns empty from _parse_phases_section"
+else
+	fail "Plain ## Children should not emit phase rows" "$plain_children_out"
+fi
+
+# Table backfill records #child cleanly and round-trips through parser
+table_backfilled=$(_phase_body_with_child_ref "$TABLE_BODY_41982" "4c" "42501")
+t4c_after=$(_parse_phases_section "$table_backfilled" | awk -F'\t' '$1 == "4c" { print $4 }')
+table_backfilled_repeat=$(_phase_body_with_child_ref "$table_backfilled" "4c" "42501")
+if [[ "$t4c_after" == "42501" && "$table_backfilled_repeat" == "$table_backfilled" ]]; then
+	pass "Table row child-ref backfill round-trips and is idempotent"
+else
+	fail "Table backfill failed" "after=${t4c_after}"
+fi
+
+# Non-numeric phase_num in _build_phase_child_body must not fail bash arithmetic
+body_4c=$(_build_phase_child_body "41982" "Phase 4" "4c" "Git-ref preservation" "owner/repo")
+if grep -q 'Phase 4c' <<<"$body_4c" && grep -q 'Parent: #41982' <<<"$body_4c"; then
+	pass "Alphanumeric phase ID builds valid worker-ready child body"
+else
+	fail "Alphanumeric child body failed" "$body_4c"
+fi
+
+# Sequential idle-parent progression files 4c when 4a (#42173) is closed, never files Start-Gated 4e
+seq_record_ok=1
+seq_parent_labels="parent-task,tier:thinking"
+seq_parent_body="$TABLE_BODY_41982"
+_create_or_reuse_phase_child_issue() {
+	local parent_issue="$1" parent_title="$2" phase_num="$3" phase_desc="$4" repo_slug="$5" trigger="${6:-}" plabels="${7:-}"
+	: "$parent_issue" "$parent_title" "$phase_desc" "$repo_slug"
+	printf '%s %s %s\n' "$phase_num" "$trigger" "$plabels" >>"$seq_filed_log"
+	printf 'https://github.com/owner/repo/issues/9400'
+	return 0
+}
+gh() {
+	local args="$*"
+	if [[ " $args " == *" api repos/owner/repo/issues/600/dependencies/blocked_by "* ]]; then
+		return 0
+	fi
+	if [[ " $args " == *" api repos/owner/repo/issues/600 "* ]]; then
+		jq -n --arg body "$seq_parent_body" --arg labels "$seq_parent_labels" \
+			'{state: "open", body: $body, title: "Parent 41982", labels: ($labels | split(",") | map(select(. != "")))}'
+		return 0
+	fi
+	if [[ " $args " == *" api repos/owner/repo/issues/42173 "* ]]; then
+		printf 'closed\n'
+		return 0
+	fi
+	if [[ " $args " == *" api repos/owner/repo/issues/42501 "* ]]; then
+		printf 'closed\n'
+		return 0
+	fi
+	if [[ " $args " == *" api repos/owner/repo/issues/42502 "* ]]; then
+		printf 'closed\n'
+		return 0
+	fi
+	return 1
+}
+: >"$seq_filed_log"
+if auto_file_next_unfiled_parent_phase 600 owner/repo sequential && grep -qx '4c sequential parent-task,tier:thinking' "$seq_filed_log"; then
+	pass "Sequential progression files 4c once gate 4a (#42173) is closed and forwards parent tier labels"
+else
+	fail "Sequential progression should file 4c" "$(cat "$seq_filed_log")"
+fi
+
+# Negative case: once 4c and 4d are filed & closed, Start-Gated 4e is NOT auto-filed
+seq_parent_body=$(_phase_body_with_child_ref "$(_phase_body_with_child_ref "$TABLE_BODY_41982" "4c" "42501")" "4d" "42502")
+: >"$seq_filed_log"
+if ! auto_file_next_unfiled_parent_phase 600 owner/repo sequential && [[ ! -s "$seq_filed_log" ]]; then
+	pass "Negative case: Start-Gated 4e is never auto-filed by sequential progression"
+else
+	fail "Start-Gated 4e must not be auto-filed" "$(cat "$seq_filed_log")"
+fi
+
+# Post-merge auto_file_next_phase fires 4c directly when 4a (#42173) closes
+unset _SHARED_PHASE_FILING_LOADED
+source "${SCRIPT_DIR}/shared-phase-filing.sh"
+export AIDEVOPS_SEQUENTIAL_PHASE_AUTOFILE=1
+seq_parent_body="$TABLE_BODY_41982"
+_update_parent_phases_section() {
+	_PHASE_SECTION_RECORDED=1
+	return 0
+}
+gh_issue_comment() { return 0; }
+_create_or_reuse_phase_child_issue() {
+	local parent_issue="$1" parent_title="$2" phase_num="$3" phase_desc="$4" repo_slug="$5" trigger="${6:-}" plabels="${7:-}"
+	: "$parent_issue" "$parent_title" "$phase_desc" "$repo_slug"
+	printf '%s %s %s\n' "$phase_num" "$trigger" "$plabels" >>"$seq_filed_log"
+	printf 'https://github.com/owner/repo/issues/9400'
+	return 0
+}
+_find_parent_task_for_child() {
+	printf '600'
+	return 0
+}
+: >"$seq_filed_log"
+auto_file_next_phase "42173" "owner/repo"
+if grep -qx '4c post-merge parent-task,tier:thinking' "$seq_filed_log"; then
+	pass "Post-merge auto_file_next_phase unlocks and files 4c when 4a (#42173) merges"
+else
+	fail "Post-merge should file 4c on 4a merge" "$(cat "$seq_filed_log")"
+fi
+
+# =============================================================================
 # Summary
 # =============================================================================
 printf '\n%s=== Results: %d/%d passed ===%s\n' \

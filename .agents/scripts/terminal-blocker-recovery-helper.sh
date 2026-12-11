@@ -105,7 +105,7 @@ TBR_UNCLASSIFIED_MAX="${BLOCKER_RECOVERY_UNCLASSIFIED_MAX:-10}"
 # shellcheck disable=SC2016 # jq variables are bound by callers.
 _TBR_OTHER_HOLDS_JQ='def other_holds($blocked): [.[] | select(. == "needs-maintainer-permissions" or
 	. == "hold-for-review" or . == "no-auto-dispatch" or . == "parent-task" or
-	. == "needs-maintainer-review" or
+	. == "needs-maintainer-review" or test("^review:[0-9]{4}-[0-9]{2}-[0-9]{2}$") or
 	(startswith("status:") and . != $blocked and . != "status:available"))];'
 # GH#38360: a companion that already names a human or dependency owner makes a
 # hold classified; only bare or needs-ai-recovery holds enter unclassified intake.
@@ -119,7 +119,7 @@ _TBR_INTERRUPTED_RELEASE_JQ='def interrupted_release: (any(.[]; startswith("stat
 	any(.[]; . == "needs-ai-recovery" or . == "needs-dependency" or . == "needs-maintainer-input" or
 	. == "needs-source-access");'
 # Shape predicates for listing/comment validation.
-_TBR_SHAPE_JQ='def arr: type == ([] | type); def bool: type == (true | type);'
+_TBR_SHAPE_JQ='def arr: type == ([] | type); def bool: type == (true | type); def str: type == ("" | type); def num: type == (0 | type);'
 # Evaluated-issue memory older than this is pruned after a complete pass.
 TBR_DISCOVERY_RETENTION_DAYS=30
 # shellcheck source=terminal-blocker-recovery-holds.sh
@@ -191,6 +191,7 @@ _tbr_run_stage() {
 		export BLOCKER_RECOVERY_UNCLASSIFIED_MAX="$TBR_UNCLASSIFIED_MAX"
 		export BLOCKER_RECOVERY_HOLD_INTERVAL="$TBR_HOLD_INTERVAL" BLOCKER_RECOVERY_HOLD_EXPLAIN_AGE="$TBR_HOLD_EXPLAIN_AGE"
 		export BLOCKER_RECOVERY_HOLD_MAX="$TBR_HOLD_MAX"
+		export BLOCKER_RECOVERY_REVIEW_DATE_FALLBACK_AGE="$TBR_REVIEW_DATE_FALLBACK_AGE"
 		timeout_sec "$remaining" bash "${_TBR_SCRIPT_DIR}/terminal-blocker-recovery-helper.sh" _stage "$action" "$@"
 	) || rc=$?
 	TBR_LAST_STAGE_RC="$rc"
@@ -338,10 +339,11 @@ tbr_enqueue() {
 	_tbr_valid_ref "$repo" "$issue" || return 1
 	_tbr_registered_repo "$repo" || return $?
 	[[ "$reason" =~ ^[a-z_]+$ ]] || reason="unknown"
-	# GH#38311: answered_hold / unexplained_hold mark hold-for-review issues;
-	# public evidence only, and this helper never removes the hold.
+	# GH#38311/GH#42612: answered_hold / review_date_due / unexplained_hold mark
+	# hold-for-review or review:YYYY-MM-DD issues; public evidence only, and this
+	# helper never removes the hold.
 	case "$intake" in
-	policy_remote | remote_observation | unclassified_hold | answered_hold | unexplained_hold | persistent_exclusion) ;;
+	policy_remote | remote_observation | unclassified_hold | answered_hold | review_date_due | unexplained_hold | persistent_exclusion) ;;
 	*) intake="local" ;;
 	esac
 	_tbr_init_dirs || return 1
@@ -350,8 +352,11 @@ tbr_enqueue() {
 	tmp="${file}.tmp.$$"
 	jq -nc --arg repo "$repo" --argjson issue "$issue" --arg reason "$reason" \
 		--arg opened_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg intake "$intake" --argjson extra "$extra" \
-		'{repo:$repo, issue:$issue, reason:$reason, opened_at:$opened_at, intake:$intake}
-		+ ($extra | if type == "object" then {reply_comment_id} | with_entries(select(.value | type == "number")) else {} end)' >"$tmp" || {
+		"${_TBR_SHAPE_JQ}"'{repo:$repo, issue:$issue, reason:$reason, opened_at:$opened_at, intake:$intake}
+		+ ($extra | if type == "object" then
+			(if (.reply_comment_id | num) then {reply_comment_id} else {} end)
+			+ (if (.review_date | str) and (.review_date | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")) then {review_date} else {} end)
+		  else {} end)' >"$tmp" || {
 		rm -f "$tmp"
 		return 1
 	}
@@ -1088,7 +1093,7 @@ _tbr_check_entry() {
 	# releases an unclassified or hold-for-review intake; only the supervisor
 	# pass re-checks them.
 	case "$intake" in
-	unclassified_hold | answered_hold | unexplained_hold | persistent_exclusion) [[ "$mode" != rearm ]] || return 1 ;;
+	unclassified_hold | answered_hold | review_date_due | unexplained_hold | persistent_exclusion) [[ "$mode" != rearm ]] || return 1 ;;
 	esac
 	if [[ "$intake" == policy_remote ]]; then
 		_tbr_check_entry_policy "$file" "$repo" "$issue" "$key" || return $?

@@ -140,6 +140,19 @@ _resolve_repo_pr_base() {
 	return 0
 }
 
+# Fold --pr-base (long-lived non-default PR base, GH#42602) into the base
+# override; mutates the caller's pr_base_arg/stack_base_arg locals.
+_apply_pr_base_arg() {
+	[[ -n "${pr_base_arg:-}" ]] || return 0
+	if [[ -n "${stack_base_arg:-}" && "$stack_base_arg" != "$pr_base_arg" ]]; then
+		print_error "--pr-base and --base name different branches; use one"
+		return 1
+	fi
+	stack_base_arg="$pr_base_arg"
+	FULL_LOOP_LONG_LIVED_BASE=1
+	return 0
+}
+
 # Resolve the PR base and validate a --base override: it must differ from the
 # current branch, exist on origin, and be either the repository PR base or the
 # head of an open PR (a real stacked parent). Workers fail closed; interactive
@@ -173,6 +186,8 @@ _validate_stack_base() {
 	if declare -F aidevops_pr_base_is_stacked_parent >/dev/null 2>&1 && [[ -n "$repo_slug" ]]; then
 		aidevops_pr_base_is_stacked_parent "$repo_slug" "$stack_base" || parent_rc=$?
 	fi
+	# --pr-base names a long-lived base (not a stacked parent): skip the parent check.
+	[[ "${FULL_LOOP_LONG_LIVED_BASE:-0}" == "1" ]] && parent_rc=0
 	if [[ "$parent_rc" -ne 0 ]]; then
 		local why="is not the head of an open PR in ${repo_slug} (not a stacked parent)"
 		[[ "$parent_rc" -eq 2 ]] && why="could not be verified as an open parent PR head (lookup failed)"

@@ -12,6 +12,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit
 MERGE_SCRIPT="${SCRIPT_DIR}/../pulse-merge.sh"
 MERGE_PROCESS_SCRIPT="${SCRIPT_DIR}/../pulse-merge-process.sh"
+# Issue Sync run approval moved to pulse-merge-process-auto-merge.sh (GH#27171).
+AUTO_MERGE_SCRIPT="${SCRIPT_DIR}/../pulse-merge-process-auto-merge.sh"
 REQUIRED_CHECKS_SCRIPT="${SCRIPT_DIR}/../pulse-merge-required-checks.sh"
 # GH#38259: extracted merge stages run through the timing wrapper.
 # shellcheck source=../pulse-merge-timing.sh
@@ -186,7 +188,7 @@ define_function_under_test() {
 	local src_issue_sync
 	src_issue_sync=$(awk '
 		/^_pmp_approve_issue_sync_action_required_runs\(\) \{/,/^\}$/ { print }
-	' "$MERGE_PROCESS_SCRIPT")
+	' "$AUTO_MERGE_SCRIPT")
 	src_terminal=$(awk '
 		/^_pulse_merge_failure_is_terminal\(\) \{/,/^\}$/ { print }
 	' "$MERGE_SCRIPT")
@@ -199,6 +201,7 @@ define_function_under_test() {
 		/^_pmp_route_preflight_ci_failures\(\) \{/,/^\}$/ { print }
 		/^_pmp_active_checks_allow_native_defer\(\) \{/,/^\}$/ { print }
 		/^_pmp_admin_final_gate_or_route\(\) \{/,/^\}$/ { print }
+		/^_pmp_gh_squash_merge\(\) \{/,/^\}$/ { print }
 		/^_pmp_stage_admin_merge\(\) \{/,/^\}$/ { print }
 		/^_pmp_base_has_update_rule\(\) \{/,/^\}$/ { print }
 		/^_pmp_update_restricted_marker\(\) \{/,/^\}$/ { print }
@@ -216,6 +219,8 @@ define_function_under_test() {
 	fi
 	# shellcheck disable=SC1090
 	source "${SCRIPT_DIR}/../gh-merge-cache-remediation-lib.sh"
+	# shellcheck source=../gh-closing-reference-lib.sh
+	source "${SCRIPT_DIR}/../gh-closing-reference-lib.sh"
 	# shellcheck disable=SC1090
 	eval "$src_invalidate"
 	# shellcheck disable=SC1090
@@ -476,7 +481,7 @@ test_ruleset_violation_enables_auto_merge_without_admin() {
 		teardown_test_env
 		return 0
 	fi
-	if ! grep -qE 'gh pr merge 77 --repo owner/repo --squash --admin' "$GH_LOG"; then
+	if ! grep -qE 'gh pr merge 77 --repo owner/repo --admin --squash --match-head-commit head-current --subject .* --body-file ' "$GH_LOG"; then
 		print_result "ruleset violation fallback tries admin first" 1 "gh log: $(cat "$GH_LOG")"
 		teardown_test_env
 		return 0
@@ -486,12 +491,12 @@ test_ruleset_violation_enables_auto_merge_without_admin() {
 		teardown_test_env
 		return 0
 	fi
-	if ! grep -qE 'gh pr merge 77 --repo owner/repo --auto --squash --match-head-commit head-current$' "$GH_LOG"; then
+	if ! grep -qE 'gh pr merge 77 --repo owner/repo --auto --squash --match-head-commit head-current --subject .* --body-file ' "$GH_LOG"; then
 		print_result "ruleset violation fallback enables native auto-merge" 1 "gh log: $(cat "$GH_LOG")"
 		teardown_test_env
 		return 0
 	fi
-	if grep -qE 'gh pr merge 77 --repo owner/repo --squash$' "$GH_LOG"; then
+	if grep -qE 'gh pr merge 77 --repo owner/repo --squash --match-head-commit head-current --subject' "$GH_LOG"; then
 		print_result "ruleset violation fallback avoids direct policy-prohibited merge" 1 "gh log: $(cat "$GH_LOG")"
 		teardown_test_env
 		return 0
@@ -521,7 +526,7 @@ test_ruleset_violation_skips_native_auto_merge_when_disabled() {
 
 	if [[ "$result" -eq 3 ]] &&
 		! grep -qE 'gh pr merge 77 .*--auto' "$GH_LOG" &&
-		grep -qE 'gh pr merge 77 --repo owner/repo --squash --match-head-commit head-current$' "$GH_LOG" &&
+		grep -qE 'gh pr merge 77 --repo owner/repo --squash --match-head-commit head-current --subject .* --body-file ' "$GH_LOG" &&
 		grep -qF 'native auto-merge skipped: repository does not allow auto-merge' "$LOGFILE"; then
 		print_result "ruleset fallback skips native auto-merge when repository disables it" 0
 	else

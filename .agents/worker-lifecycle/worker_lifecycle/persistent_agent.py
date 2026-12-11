@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import subprocess  # nosec B404 # classify Git exception types only; execution is via retirement._git
+from typing import cast
 
 from .enrollment import GenerationEnrollment
 from .permissions import FilePolicy, read_owned_file
@@ -79,15 +80,22 @@ def _path_inside_base(path: Path, base: Path | None) -> bool:
     return False
 
 
+_RESOLVE: object = object()
+
+
 def is_persistent_agent_worktree(
     path: Path, config: Path | None = None, branch: str | None = None,
+    base: Path | None | object = _RESOLVE,
 ) -> bool:
     """Return True for persistent Buzz agent homes (GH#41521, GH#42082).
 
     Automatic registry cleanup never closes admission or retires these trees;
     Buzz maintenance (`team-interface-buzz-worktree.sh`) owns their lifecycle.
+    A caller reviewing many rows passes the base it resolved once (``base``,
+    which may itself be None for "no base"); otherwise it is resolved here.
     """
-    if _path_inside_base(path, buzz_worktree_base(config)):
+    resolved = buzz_worktree_base(config) if base is _RESOLVE else cast("Path | None", base)
+    if _path_inside_base(path, resolved):
         return True
     if branch is None:
         try:
@@ -99,6 +107,7 @@ def is_persistent_agent_worktree(
 
 def persistent_agent_hold(
     store: LifecycleRegistry, config: Path, generation: str, path: Path,
+    base: Path | None | object = _RESOLVE,
 ) -> str | None:
     """Hold persistent Buzz agent homes before automatic cleanup closes admission (GH#42082).
 
@@ -111,7 +120,7 @@ def persistent_agent_hold(
         path.lstat()
     except FileNotFoundError:
         return None
-    if not is_persistent_agent_worktree(path, config):
+    if not is_persistent_agent_worktree(path, config, base=base):
         return None
     if GenerationEnrollment(store).inspect(path) != generation:
         raise ValueError("cleanup-generation-changed")

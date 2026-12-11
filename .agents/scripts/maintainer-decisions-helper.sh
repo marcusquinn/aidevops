@@ -150,27 +150,33 @@ def supervisor_asks:
 | ($requests | last) as $anchor
 | ([$requests[] | select(.q != "" and ($answer == null or .t > $answer.t))] | last) as $question
 | (if $anchor != null and $reply != null and $reply.t > $anchor.t then $reply else null end) as $fresh_reply
+| ([$labels[] | select(test("^review:[0-9]{4}-[0-9]{2}-[0-9]{2}$")) | sub("^review:"; "") | . as $d
+	| {date: $d, epoch: (try (($d + "T00:00:00Z") | fromdateiso8601 | if strftime("%Y-%m-%d") == $d then . else null end) catch null)}]) as $review_dates
+| (if ($review_dates | length) > 0 and (any($review_dates[]; .epoch == null) | not) then ($review_dates | max_by(.epoch)) else null end) as $review
+| ($review != null and $review.epoch > ($now | tonumber)) as $future_review
 | (if ($labels | index("needs-maintainer-permissions")) then "permission"
 	elif ($labels | index("needs-credentials")) and (($labels | index("needs-maintainer-input")) | not) then "credentials"
 	else null end) as $label_kind
-| (if $anchor == null then ($label_kind // "manual")
-	elif $answer != null and $answer.t > $anchor.t then "answered"
-	elif ($park != null and $park.t > $anchor.t)
-		or ($fresh_reply == null and $anchor.src == "recovery_record" and ($anchor.wake // "") == "external_trigger") then "parked"
+| (if $anchor != null and $answer != null and $answer.t > $anchor.t then "answered"
+	elif ($future_review and $fresh_reply == null)
+		or ($anchor != null and (($park != null and $park.t > $anchor.t)
+			or ($fresh_reply == null and $anchor.src == "recovery_record" and ($anchor.wake // "") == "external_trigger"))) then "parked"
+	elif $anchor == null then ($label_kind // "manual")
 	elif $fresh_reply != null then "replied"
 	elif $question != null then ($label_kind // "decide")
 	else ($label_kind // "no-question") end) as $kind
-| [$labels[] | select(IN("needs-maintainer-input", "needs-maintainer-permissions", "needs-credentials", "needs-source-access", "hold-for-review", "status:blocked"))] as $hold_labels
-| select(($hold_labels | any(startswith("needs-"))) or ($asks | length) > 0 or ($recorded | length) > 0)
+| [$labels[] | select(IN("needs-maintainer-input", "needs-maintainer-permissions", "needs-credentials", "needs-source-access", "hold-for-review", "status:blocked") or test("^review:[0-9]{4}-[0-9]{2}-[0-9]{2}$"))] as $hold_labels
+| select(($hold_labels | any(startswith("needs-"))) or ($asks | length) > 0 or ($recorded | length) > 0 or ($review != null))
 | {
 	repo: $repo, number: .number, url: .url, title: (.title | clean), kind: $kind,
-	reason: ($anchor.reason // ""),
+	reason: (($anchor.reason // "") | if length > 0 then . elif $review != null then ("review:" + $review.date) else . end),
 	question: (($question.q // "") | if . == "" then null else . end),
 	recommendation: ($question.recommendation // null),
 	asked_at: ($anchor.t // null), asked_by: ($anchor.by // null), asked_src: ($anchor.src // null),
 	answered_at: ($answer.t // null), answered_by: ($answer.by // null),
 	replied_at: ($fresh_reply.t // null), reply_excerpt: ($fresh_reply.excerpt // null),
 	park_action: ($park.action // null),
+	review_date: ($review.date // null),
 	age_days: days($anchor.t // $park.t // .createdAt),
 	hold_labels: $hold_labels, type: "issue"
 }

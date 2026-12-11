@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from session_time_db import SCHEMAS, V1_SCHEMA, merge_generations
 
 INTERNAL_KEYS = ("previous_role", "previous_completed", "previous_created")
@@ -45,12 +47,23 @@ def keep_generations(entry, schemas):
     entry["generations"] = {name: item for name, item in entry.get("generations", {}).items() if name in names}
 
 
-def public_rows(sessions):
-    return [{k: v for k, v in row.items() if k not in INTERNAL_KEYS} for row in sessions.values()]
+def public_rows(sessions, harness=None):
+    rows = []
+    for row in sessions.values():
+        item = {k: v for k, v in row.items() if k not in INTERNAL_KEYS}
+        if harness and "harness" not in item:
+            item["harness"] = harness
+        rows.append(item)
+    return rows
 
 
 def entry_rows(entry):
-    return merge_generations(public_rows(item["sessions"]) for item in stored_generations(entry))
+    found = {V1_SCHEMA.name: entry, **entry.get("generations", {})}
+    return merge_generations(
+        public_rows(found[schema.name]["sessions"], "opencode-v2" if schema.name == "opencode-v2" else None)
+        for schema in SCHEMAS
+        if schema.name in found
+    )
 
 
 def entry_skipped(entry):
@@ -135,3 +148,39 @@ def cached_archive_rows(entry, archive_meta):
     if entry.get("inode") is None:
         entry["inode"] = inode
     return entry_rows(entry)
+
+
+def _live_db_meta(db_path):
+    stat = db_path.stat()
+    wal_size, wal_mtime_ns = 0, 0
+    wal = Path(f"{db_path}-wal")
+    if wal.is_file() and not wal.is_symlink():
+        try:
+            wstat = wal.stat()
+            wal_size, wal_mtime_ns = wstat.st_size, wstat.st_mtime_ns
+        except OSError:
+            pass
+    latest_mtime_ms = max(stat.st_mtime_ns, wal_mtime_ns) // 1_000_000
+    return [stat.st_size, stat.st_mtime_ns, wal_size, wal_mtime_ns], stat.st_ino, latest_mtime_ms
+
+
+def settled_live_hit(path, entry, cutoff_ms):
+    """Return (is_cached, live_meta) for a non-archive DB whose file+WAL are settled."""
+    try:
+        sig, inode, latest_mtime_ms = _live_db_meta(path)
+    except OSError:
+        return False, None
+    hit = bool(entry.get("complete") and entry.get("live_sig") == sig and entry.get("inode") == inode and latest_mtime_ms < cutoff_ms)
+    return hit, (sig, inode, latest_mtime_ms)
+
+
+def record_source_completion(entry, archive_meta, live_meta, cutoff_ms, complete):
+    """Persist archive or settled-live completion markers on ``entry``."""
+    if archive_meta is not None and complete:
+        entry["complete"], entry["identity"], entry["inode"] = True, archive_meta[0], archive_meta[1]
+    elif live_meta is not None:
+        if complete and live_meta[2] < cutoff_ms:
+            entry["complete"], entry["live_sig"], entry["inode"] = True, live_meta[0], live_meta[1]
+        else:
+            entry["complete"] = False
+            entry.pop("live_sig", None)

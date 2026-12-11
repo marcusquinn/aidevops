@@ -1315,6 +1315,64 @@ test_check_releases_claim_with_uncorrelated_launch_text() {
 }
 
 #######################################
+# Test (GH#42556): an expired prelaunch-only orphan that left this runner as
+# sole assignee in status:queued is released AND unqueued/unassigned; active
+# status:in-progress or foreign assignees stay protected.
+#######################################
+test_check_releases_stranded_queued_prelaunch_orphan() {
+	local tmp_dir="" mock_path="" output="" exit_code=0 claim_created_at=""
+	claim_created_at="$(iso_seconds_ago 300)"
+
+	tmp_dir="$(mktemp -d)"
+	mock_path="$(create_claim_orphan_mock_gh "$tmp_dir")"
+	output=$(PATH="${mock_path}:$PATH" \
+		MOCK_GH_STATE_DIR="$tmp_dir" \
+		MOCK_CLAIM_CREATED_AT="$claim_created_at" \
+		MOCK_ISSUE_STATE_JSON='{"count":1,"sole":"mockrunner","queued_only":true}' \
+		AIDEVOPS_DEVICE_ID=orphan-device \
+		DISPATCH_CLAIM_MAX_AGE=600 \
+		DISPATCH_CLAIM_ORPHAN_GRACE=120 \
+		"$CLAIM_HELPER" check 42 owner/repo 2>&1) || exit_code=$?
+	if [[ "$exit_code" -eq 1 && -f "${tmp_dir}/release_body.txt" && -f "${tmp_dir}/issue_edits.log" ]] &&
+		grep -Fq -- '--remove-assignee mockrunner --remove-label status:queued --add-label status:available' "${tmp_dir}/issue_edits.log"; then
+		print_result "stranded self-assigned status:queued prelaunch orphan is released and unqueued" 0
+	else
+		print_result "stranded self-assigned status:queued prelaunch orphan is released and unqueued" 1 \
+			"exit=${exit_code} output=${output} edits=$(cat "${tmp_dir}/issue_edits.log" 2>/dev/null || printf none)"
+	fi
+	rm -rf "$tmp_dir"
+
+	# Active status:in-progress or a foreign sole assignee must never be released.
+	local case_label="" state_json=""
+	for case_label in in_progress foreign_assignee; do
+		if [[ "$case_label" == "in_progress" ]]; then
+			state_json='{"count":1,"sole":"mockrunner","queued_only":false}'
+		else
+			state_json='{"count":1,"sole":"other-runner","queued_only":true}'
+		fi
+		tmp_dir="$(mktemp -d)"
+		mock_path="$(create_claim_orphan_mock_gh "$tmp_dir")"
+		exit_code=0
+		output=$(PATH="${mock_path}:$PATH" \
+			MOCK_GH_STATE_DIR="$tmp_dir" \
+			MOCK_CLAIM_CREATED_AT="$claim_created_at" \
+			MOCK_ISSUE_STATE_JSON="$state_json" \
+			AIDEVOPS_DEVICE_ID=orphan-device \
+			DISPATCH_CLAIM_MAX_AGE=600 \
+			DISPATCH_CLAIM_ORPHAN_GRACE=120 \
+			"$CLAIM_HELPER" check 42 owner/repo 2>&1) || exit_code=$?
+		if [[ ! -f "${tmp_dir}/release_body.txt" && ! -f "${tmp_dir}/issue_edits.log" ]]; then
+			print_result "stranded queued orphan recovery refuses ${case_label}" 0
+		else
+			print_result "stranded queued orphan recovery refuses ${case_label}" 1 \
+				"exit=${exit_code} output=${output}"
+		fi
+		rm -rf "$tmp_dir"
+	done
+	return 0
+}
+
+#######################################
 # Automatic release fails closed on uncertain ownership, expiry or live events.
 #######################################
 test_orphan_release_revalidation() {
@@ -1985,6 +2043,7 @@ main() {
 	test_checkpoint_sweep_cli
 	test_check_preserves_fresh_claim_only_marker
 	test_check_releases_claim_with_uncorrelated_launch_text
+	test_check_releases_stranded_queued_prelaunch_orphan
 	test_orphan_release_revalidation
 	test_lease_parser_binds_authenticated_generations
 	test_claim_rejects_stale_same_runner_claim

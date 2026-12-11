@@ -180,8 +180,12 @@ _signal_admin_merge_fallback() {
 	local original_error="$4"
 
 	# (a) PR comment with error context, ops markers, and remediation
-	local _sig_footer=""
-	_sig_footer=$(gh-signature-helper.sh footer --model "${AIDEVOPS_MODEL:-unknown}" 2>/dev/null) || _sig_footer=""
+	local _sig_footer="" _sig_helper="${SCRIPT_DIR}/gh-signature-helper.sh"
+	if [[ -x "$_sig_helper" ]]; then
+		_sig_footer=$("$_sig_helper" footer ${AIDEVOPS_MODEL:+--model "$AIDEVOPS_MODEL"} 2>/dev/null) || _sig_footer=""
+	else
+		_sig_footer=$(gh-signature-helper.sh footer ${AIDEVOPS_MODEL:+--model "$AIDEVOPS_MODEL"} 2>/dev/null) || _sig_footer=""
+	fi
 
 	local _admin_comment="<!-- ops:start — workers: skip this comment, it is audit trail not implementation context -->
 ## Admin Merge Fallback (t2247)
@@ -1129,7 +1133,7 @@ cmd_merge() {
 			_canonical_dir=$(_merge_current_canonical_dir_for_cleanup "$_cleanup_worktree" 2>/dev/null || true)
 		fi
 	fi
-	_merge_prepare_verified_head_aggregation_body "$pr_number" "$repo" "$merge_body_file" || return 1
+	_merge_prepare_verified_head_aggregation_body "$pr_number" "$repo" "$merge_body_file" "$merge_method" || return 1
 	local _merge_body_snapshot="$FULL_LOOP_MERGE_BODY_SNAPSHOT"
 	merge_body_file="$FULL_LOOP_MERGE_PREPARED_BODY_FILE"
 	# Retarget any open PRs stacked on this branch before the head branch is

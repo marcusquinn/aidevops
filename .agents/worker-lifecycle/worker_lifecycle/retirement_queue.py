@@ -16,7 +16,8 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 import time
-from typing import TypeVar
+from typing import Any, TypeVar
+from uuid import uuid4
 
 QUEUED = "retirement-queued"
 _REVIEWING: ContextVar[bool] = ContextVar("lifecycle_cleanup_reviewing", default=False)
@@ -30,6 +31,7 @@ class PassSteps:
     begin: Callable[[dict], None]
     examine: Callable[[dict], "tuple[dict, str]"]
     settle: Callable[[dict, dict, str], None]
+    flush: Callable[[], None] = lambda: None
 
 
 @contextmanager
@@ -40,6 +42,19 @@ def reviewing() -> Iterator[None]:
         yield
     finally:
         _REVIEWING.reset(token)
+
+
+def record_observation(store: Any, row: dict, observation: Any) -> None:
+    """Persist one run observation, except a live run during a review.
+
+    A review is read-only: a run that is still alive needs no write
+    transaction. An ended or unknown run is always persisted, and every
+    retirement-phase refresh keeps the established behaviour.
+    """
+    if observation.status == "alive" and _REVIEWING.get():
+        return
+    if not store.refresh_unchanged(row["run_id"], row["version"], observation):
+        store.observe(str(uuid4()), row["run_id"], row["version"], observation)
 
 
 def retirement_turn(generation: str, retire: Callable[[], Result]) -> Result | dict:
@@ -57,18 +72,22 @@ def review_then_retire(rows: list[dict], deadline: float, steps: PassSteps, repo
     the retirement result, and rows not reached are ``retirement_deferred``.
     """
     queue: list[tuple[dict, dict]] = []
-    with reviewing():
-        for row in rows:
-            if time.monotonic() >= deadline:
-                break
-            steps.begin(row)
-            report["examined"] += 1
-            result, kind = steps.examine(row)
-            report["never_bound_authorized"] += result.get("never_bound") == "authorized"
-            if result.get("status") == QUEUED:
-                queue.append((row, result))
-            else:
-                steps.settle(row, result, kind)
+    try:
+        with reviewing():
+            for row in rows:
+                if time.monotonic() >= deadline:
+                    break
+                steps.begin(row)
+                report["examined"] += 1
+                result, kind = steps.examine(row)
+                report["never_bound_authorized"] += result.get("never_bound") == "authorized"
+                if result.get("status") == QUEUED:
+                    queue.append((row, result))
+                else:
+                    steps.settle(row, result, kind)
+    finally:
+        # One cursor write per review, before any retirement starts.
+        steps.flush()
     report["retirement_queued"], report["retirement_deferred"] = len(queue), 0
     for index, (row, review) in enumerate(queue):
         if index and time.monotonic() >= deadline:

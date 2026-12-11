@@ -426,18 +426,42 @@ PULSE_EVENT_REFILL_TRIGGER_FILE="${PULSE_EVENT_REFILL_TRIGGER_FILE:-${AIDEVOPS_P
 PULSE_EVENT_REFILL_HELPER="${PULSE_EVENT_REFILL_HELPER:-${SCRIPT_DIR}/pulse-event-refill.sh}"
 PULSE_EVENT_REFILL_WRAPPER="${PULSE_EVENT_REFILL_WRAPPER:-${SCRIPT_DIR}/pulse-wrapper.sh}"
 export AIDEVOPS_PULSE_EVENT_REFILL_ENABLED PULSE_EVENT_REFILL_TRIGGER_FILE
-# GH#39095: resolve the binary for the active OpenCode profile. Under
-# AIDEVOPS_OPENCODE_PROFILE=v2 workers must run the isolated `opencode2`
-# runtime; a hardcoded `command -v opencode` picked whichever `opencode` came
-# first on the launchd PATH (possibly a V1 install), and because launchd
-# exports OPENCODE_BIN the wrong binary reached every worker launch.
-_pulse_opencode_binary=""
-if declare -F aidevops_opencode_profile_value >/dev/null 2>&1; then
-	_pulse_opencode_binary=$(aidevops_opencode_profile_value binary 2>/dev/null) || _pulse_opencode_binary=""
+# GH#39095, GH#42495: resolve the binary for the effective OpenCode profile
+# (honouring V2 readiness fallback to V1, GH#42428). Because launchd/systemd
+# may export OPENCODE_BIN, resolving raw default `v2` (`opencode2`) when V2
+# falls back to V1 exports a V2 binary to V1 workers, causing immediate
+# `Unrecognized flag: --dir/--variant` crashes on every dispatch.
+if ! declare -F _headless_effective_opencode_profile >/dev/null 2>&1 &&
+	[[ -r "${SCRIPT_DIR}/headless-runtime-profile.sh" ]]; then
+	# shellcheck source=./headless-runtime-profile.sh
+	source "${SCRIPT_DIR}/headless-runtime-profile.sh"
 fi
-_pulse_opencode_binary="${_pulse_opencode_binary:-opencode}"
-OPENCODE_BIN="${OPENCODE_BIN:-$(command -v "$_pulse_opencode_binary" 2>/dev/null || echo "$_pulse_opencode_binary")}"
-unset _pulse_opencode_binary
+_pulse_opencode_profile="v1"
+if declare -F _headless_effective_opencode_profile >/dev/null 2>&1; then
+	_pulse_opencode_profile=$(_headless_effective_opencode_profile 2>/dev/null) || _pulse_opencode_profile="v1"
+elif declare -F aidevops_opencode_profile_id >/dev/null 2>&1; then
+	_pulse_opencode_profile=$(aidevops_opencode_profile_id 2>/dev/null) || _pulse_opencode_profile="v1"
+fi
+if declare -F _headless_resolve_profile_opencode_bin >/dev/null 2>&1; then
+	if _headless_resolve_profile_opencode_bin "$_pulse_opencode_profile" "${OPENCODE_BIN:-}" "path"; then
+		OPENCODE_BIN="$_HEADLESS_RESOLVED_OPENCODE_BIN"
+	else
+		# Confirmed incompatible fallback on PATH: drop any inherited export
+		# so child processes do not inherit the rejected executable, while
+		# keeping OPENCODE_BIN empty (safe under set -u).
+		unset OPENCODE_BIN
+		OPENCODE_BIN=""
+	fi
+else
+	_pulse_opencode_binary=""
+	if declare -F aidevops_opencode_profile_value >/dev/null 2>&1; then
+		_pulse_opencode_binary=$(aidevops_opencode_profile_value binary "$_pulse_opencode_profile" 2>/dev/null) || _pulse_opencode_binary=""
+	fi
+	_pulse_opencode_binary="${_pulse_opencode_binary:-opencode}"
+	OPENCODE_BIN="${OPENCODE_BIN:-$(command -v "$_pulse_opencode_binary" 2>/dev/null || echo "$_pulse_opencode_binary")}"
+	unset _pulse_opencode_binary
+fi
+unset _pulse_opencode_profile
 # PULSE_DIR: working directory for the supervisor pulse session.
 # Defaults to a neutral workspace path so pulse sessions are not associated
 # with any specific managed repo in the host app's session database.

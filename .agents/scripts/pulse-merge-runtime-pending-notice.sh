@@ -46,6 +46,12 @@ _PMRP_RECHECK_SENT_SECONDS="${PULSE_RUNTIME_PENDING_RECHECK_SENT_SECONDS:-1800}"
 # GH#40607: how long a High worker-eligible head stays with interactive
 # verifiers before a verifier worker may take it.
 _PMRP_VERIFY_HIGH_INTERACTIVE_SECONDS="${PULSE_RUNTIME_VERIFY_HIGH_INTERACTIVE_SECONDS:-$_PMRP_RECHECK_SENT_SECONDS}"
+# GH#42546: ignore stale interactive sessions idle beyond this window when
+# deciding whether a live verifier exists (0 disables freshness filtering).
+_PMRP_SESSION_ACTIVE_SECONDS="${PULSE_RUNTIME_PENDING_SESSION_ACTIVE_SECONDS:-3600}"
+# GH#42546: escalate to ATTENTION if a notified head remains held this long
+# without new unnotified active sessions (0 disables escalation).
+_PMRP_ATTENTION_ESCALATION_SECONDS="${PULSE_RUNTIME_PENDING_ATTENTION_ESCALATION_SECONDS:-3600}"
 _PMRP_REASON_CHARS=400
 unset _pmrp_script_dir
 
@@ -59,14 +65,24 @@ _pmrp_read_epoch() {
 	return 0
 }
 
-# Print the messageable interactive session IDs on a repository, one per line.
+# Print the messageable, recently active interactive session IDs on a
+# repository, one per line. Sessions without an activity timestamp pass
+# through so minimal fixtures remain compatible.
 _pmrp_interactive_sessions() {
 	local repo="$1"
+	local now="${2:-}"
+	local active_window="${_PMRP_SESSION_ACTIVE_SECONDS:-3600}"
+	[[ "$now" =~ ^[0-9]+$ ]] || now=$(date +%s)
+	[[ "$active_window" =~ ^[0-9]+$ ]] || active_window=3600
 	local listing=""
 	listing=$("$_PMRP_SESSION_BUS_HELPER" list --json 2>/dev/null) || return 0
-	printf '%s' "$listing" | jq -r --arg repo "$repo" '
+	printf '%s' "$listing" | jq -r --arg repo "$repo" --argjson now "$now" --argjson active_window "$active_window" '
 		.[]? | select(.messageable == true and (.kind // "") != "headless" and (.kind // "") != "cli"
-			and ((.repo // "") | ascii_downcase) == ($repo | ascii_downcase))
+			and ((.repo // "") | ascii_downcase) == ($repo | ascii_downcase)
+			and (
+				((.last_activity_epoch // .updated_epoch // 0) | tonumber? // 0) as $ts
+				| ($active_window <= 0) or ($ts <= 0) or (($now - $ts) <= $active_window)
+			))
 		| .session_id // empty
 		| select(test("^[A-Za-z0-9_-]{1,128}$"))' 2>/dev/null || true
 	return 0
@@ -88,14 +104,20 @@ _pmrp_notice_text() {
 }
 
 # Print the ATTENTION line for a helper JSON object ($1).
+# Mode ($3): "no_session" (default) or "unresolved_escalation".
 _pmrp_attention_line() {
 	local notice="$1"
 	local now="$2"
-	printf '%s' "$notice" | jq -r --argjson now "$now" --argjson max "$_PMRP_REASON_CHARS" '
+	local mode="${3:-no_session}"
+	printf '%s' "$notice" | jq -r --argjson now "$now" --argjson max "$_PMRP_REASON_CHARS" --arg mode "$mode" '
 		(if (.held_since // "") == "" then "unknown age"
 			else ((($now - (.held_since | fromdateiso8601)) / 60) | floor | "held \(.) min") end) as $age
 		| (.reason | gsub("[[:cntrl:]]+"; " ") | gsub("\\s+"; " ") | .[0:$max]) as $reason
-		| "[pulse-merge] ATTENTION: PR #\(.pr) in \(.repo) is held as runtime-pending (\($age)) and no interactive session is live on this repository; verify with: \(.command) — reason: \($reason) (GH#39645)"' 2>/dev/null
+		| if $mode == "unresolved_escalation" then
+			"[pulse-merge] ATTENTION: PR #\(.pr) in \(.repo) is still held as runtime-pending (\($age)) after interactive notice went unresolved; verify with: \(.command) — reason: \($reason) (GH#39645)"
+		  else
+			"[pulse-merge] ATTENTION: PR #\(.pr) in \(.repo) is held as runtime-pending (\($age)) and no interactive session is live on this repository; verify with: \(.command) — reason: \($reason) (GH#39645)"
+		  end' 2>/dev/null
 	return 0
 }
 
@@ -241,6 +263,100 @@ _pmrp_route_runtime_verify_high() {
 	return 0
 }
 
+# Print active session IDs from $1 that have not yet been notified for head $2.
+_pmrp_unnotified_sessions() {
+	local sessions="$1"
+	local head="$2"
+	local sessions_file="$3"
+	local recorded_head="" session=""
+	if [[ -f "$sessions_file" ]]; then
+		IFS= read -r recorded_head <"$sessions_file" || recorded_head=""
+	fi
+	if [[ "$recorded_head" != "$head" ]]; then
+		printf '%s\n' "$sessions"
+		return 0
+	fi
+	while IFS= read -r session; do
+		[[ -n "$session" ]] || continue
+		if ! grep -Fxq "$session" "$sessions_file" 2>/dev/null; then
+			printf '%s\n' "$session"
+		fi
+	done <<<"$sessions"
+	return 0
+}
+
+# Deliver runtime-pending notices to active unnotified interactive sessions,
+# or emit ATTENTION when no active session exists or an earlier notice has gone
+# unresolved past _PMRP_ATTENTION_ESCALATION_SECONDS (GH#42546).
+_pmrp_deliver_interactive_notice() {
+	local repo_slug="$1"
+	local pr_number="$2"
+	local head="$3"
+	local notice="$4"
+	local key="$5"
+	local now="$6"
+	local sent_head="$7"
+	local sent_file="${_PMRP_STATE_DIR}/${key}.sent"
+	local sessions_file="${_PMRP_STATE_DIR}/${key}.sent-sessions"
+	local sent_at_file="${_PMRP_STATE_DIR}/${key}.sent-at"
+	local sessions="" target_sessions="" session="" text="" text_file=""
+	local delivered=0 first_sent_at=0 recorded_at="" recorded_head=""
+	local -a delivered_sessions=()
+
+	sessions=$(_pmrp_interactive_sessions "$repo_slug" "$now")
+	if [[ -z "$sessions" ]]; then
+		_pmrp_attention_line "$notice" "$now" >>"$LOGFILE" || true
+		return 0
+	fi
+	if [[ "$sent_head" != "$head" ]]; then
+		target_sessions="$sessions"
+	else
+		target_sessions=$(_pmrp_unnotified_sessions "$sessions" "$head" "$sessions_file")
+	fi
+	if [[ -z "$target_sessions" ]]; then
+		if [[ -f "$sent_at_file" ]]; then
+			IFS= read -r recorded_at <"$sent_at_file" || recorded_at=""
+			recorded_head="${recorded_at%% *}"
+			[[ "$recorded_head" == "$head" ]] && first_sent_at="${recorded_at#"$head" }"
+			[[ "$first_sent_at" =~ ^[0-9]+$ ]] || first_sent_at=0
+		fi
+		if [[ "${_PMRP_ATTENTION_ESCALATION_SECONDS:-3600}" =~ ^[1-9][0-9]*$ &&
+			"$first_sent_at" -gt 0 && $((now - first_sent_at)) -ge "$_PMRP_ATTENTION_ESCALATION_SECONDS" ]]; then
+			_pmrp_attention_line "$notice" "$now" "unresolved_escalation" >>"$LOGFILE" || true
+		fi
+		return 0
+	fi
+	text=$(_pmrp_notice_text "$notice") || return 0
+	# The bus CLI opens --text-file as a path; it does not read "-" as stdin.
+	text_file=$(mktemp "${_PMRP_STATE_DIR}/notice.XXXXXX" 2>/dev/null) || return 0
+	if ! printf '%s\n' "$text" >"$text_file" 2>/dev/null; then
+		rm -f "$text_file"
+		return 0
+	fi
+	while IFS= read -r session; do
+		[[ -n "$session" ]] || continue
+		if "$_PMRP_SESSION_BUS_HELPER" send "$session" --sender pulse --text-file "$text_file" >/dev/null 2>&1; then
+			delivered=$((delivered + 1))
+			delivered_sessions+=("$session")
+		fi
+	done <<<"$target_sessions"
+	rm -f "$text_file"
+	if [[ "$delivered" -gt 0 ]]; then
+		printf '%s\n' "$head" >"$sent_file" 2>/dev/null || true
+		if [[ ! -f "$sessions_file" ]] || [[ "$(head -n 1 "$sessions_file" 2>/dev/null || true)" != "$head" ]]; then
+			printf '%s\n' "$head" >"$sessions_file" 2>/dev/null || true
+		fi
+		printf '%s\n' "${delivered_sessions[@]}" >>"$sessions_file" 2>/dev/null || true
+		if [[ ! -f "$sent_at_file" ]] || [[ "$(awk '{print $1}' "$sent_at_file" 2>/dev/null || true)" != "$head" ]]; then
+			printf '%s %s\n' "$head" "$now" >"$sent_at_file" 2>/dev/null || true
+		fi
+		echo "[pulse-merge] runtime-pending notice for ${repo_slug}#${pr_number}@${head:0:12} sent to ${delivered} interactive session(s) (GH#39645)" >>"$LOGFILE"
+	else
+		echo "[pulse-merge] runtime-pending notice for ${repo_slug}#${pr_number}@${head:0:12} could not be delivered; will retry (GH#39645)" >>"$LOGFILE"
+	fi
+	return 0
+}
+
 # Route one held PR. Never fails the merge pass. The caller only passes
 # non-draft PRs carrying hold-for-review.
 # Arguments: $1 PR number, $2 repo slug, $3 linked issue (optional),
@@ -270,7 +386,7 @@ _pmrp_route_held_pr() {
 
 	# A non-liftable hold (PR-only, unrecorded or unreadable scope) exits 1 with
 	# no output: nothing to route.
-	local notice="" head="" sent_head="" sessions="" session="" text="" delivered=0
+	local notice="" head="" sent_head=""
 	notice=$("$_PMRP_FULL_LOOP_HELPER" runtime-pending-notice "$pr_number" "$repo_slug" 2>/dev/null) || return 0
 	head=$(printf '%s' "$notice" | jq -r '.head // ""' 2>/dev/null) || return 0
 	[[ "$head" =~ ^[0-9a-f]{40}$ ]] || return 0
@@ -312,34 +428,6 @@ _pmrp_route_held_pr() {
 		;;
 	esac
 
-	sessions=$(_pmrp_interactive_sessions "$repo_slug")
-	if [[ -z "$sessions" ]]; then
-		_pmrp_attention_line "$notice" "$now" >>"$LOGFILE" || true
-		return 0
-	fi
-	# Dedupe after the no-session branch: if the notified session exits without
-	# verifying, the still-held PR must surface ATTENTION instead of going silent.
-	[[ "$sent_head" != "$head" ]] || return 0
-	text=$(_pmrp_notice_text "$notice") || return 0
-	# The bus CLI opens --text-file as a path; it does not read "-" as stdin.
-	local text_file=""
-	text_file=$(mktemp "${_PMRP_STATE_DIR}/notice.XXXXXX" 2>/dev/null) || return 0
-	if ! printf '%s\n' "$text" >"$text_file" 2>/dev/null; then
-		rm -f "$text_file"
-		return 0
-	fi
-	while IFS= read -r session; do
-		[[ -n "$session" ]] || continue
-		if "$_PMRP_SESSION_BUS_HELPER" send "$session" --sender pulse --text-file "$text_file" >/dev/null 2>&1; then
-			delivered=$((delivered + 1))
-		fi
-	done <<<"$sessions"
-	rm -f "$text_file"
-	if [[ "$delivered" -gt 0 ]]; then
-		printf '%s\n' "$head" >"$sent_file" 2>/dev/null || true
-		echo "[pulse-merge] runtime-pending notice for ${repo_slug}#${pr_number}@${head:0:12} sent to ${delivered} interactive session(s) (GH#39645)" >>"$LOGFILE"
-	else
-		echo "[pulse-merge] runtime-pending notice for ${repo_slug}#${pr_number}@${head:0:12} could not be delivered; will retry (GH#39645)" >>"$LOGFILE"
-	fi
+	_pmrp_deliver_interactive_notice "$repo_slug" "$pr_number" "$head" "$notice" "$key" "$now" "$sent_head"
 	return 0
 }

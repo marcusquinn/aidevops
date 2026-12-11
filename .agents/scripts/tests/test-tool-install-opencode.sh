@@ -59,6 +59,8 @@ extract_functions() {
 	awk '
 		/^_setup_opencode_profile_id\(\)/, /^}$/ { print; next }
 		/^_setup_opencode_profile_value\(\)/, /^}$/ { print; next }
+		/^_setup_opencode_install_package\(\)/, /^}$/ { print; next }
+		/^_setup_maybe_upgrade_opencode_v2\(\)/, /^}$/ { print; next }
 		/^_setup_opencode_timeout_cmd\(\)/, /^}$/ { print; next }
 		/^_setup_opencode_version_output\(\)/, /^}$/ { print; next }
 		/^_setup_opencode_help_output\(\)/, /^}$/ { print; next }
@@ -81,6 +83,7 @@ extract_functions() {
 		/^_setup_opencode_quote_value\(\)/, /^}$/ { print; next }
 		/^_setup_opencode_v2_shim_version_marker\(\)/, /^}$/ { print; next }
 		/^_setup_append_opencode_v2_session_guard\(\)/, /^}$/ { print; next }
+		/^_setup_append_opencode_v2_tabby_recovery\(\)/, /^}$/ { print; next }
 		/^_setup_write_opencode_v2_shim\(\)/, /^}$/ { print; next }
 		/^_setup_write_opencode_v1_shim\(\)/, /^}$/ { print; next }
 		/^_setup_opencode_shim_is_current\(\)/, /^}$/ { print; next }
@@ -94,6 +97,7 @@ extract_functions() {
 		/^_setup_find_valid_opencode_alternative\(\)/, /^}$/ { print; next }
 		/^_setup_validate_opencode_binary\(\)/, /^}$/ { print; next }
 		/^_setup_opencode_force_heal\(\)/, /^}$/ { print; next }
+		/^_setup_opencode_first_time_install\(\)/, /^}$/ { print; next }
 		/^setup_opencode_cli\(\)/, /^}$/ { print; next }
 		/^setup_opencode_runtimes\(\)/, /^}$/ { print; next }
 	' "$TOOL_INSTALL" >"$SANDBOX/extract.sh"
@@ -157,6 +161,9 @@ INNER_EOF
 	export -f print_info print_success print_warning setup_prompt run_with_spinner npm_global_install 2>/dev/null || true
 	# shellcheck disable=SC1090
 	source "$SANDBOX/extract.sh"
+	export INSTALL_DIR="$REPO_ROOT"
+	# shellcheck source=../opencode-v2-runtime-upgrade-lib.sh
+	source "$REPO_ROOT/.agents/scripts/opencode-v2-runtime-upgrade-lib.sh"
 	return 0
 }
 
@@ -991,11 +998,16 @@ env-check)
 		"${TMPDIR:-}" "${OPENCODE_CONFIG:-}" "${AIDEVOPS_OAUTH_POOL_FILE:-}"
 	;;
 auth-env) printf '%s|%s\n' "${XDG_CONFIG_HOME:-}" "${GH_CONFIG_DIR:-}" ;;
+gopass-env)
+	printf '%s|%s|%s\n' "${GOPASS_HOMEDIR:-}" "${AIDEVOPS_CALLER_XDG_CONFIG_HOME:-}" "${AIDEVOPS_CALLER_XDG_DATA_HOME:-}"
+	;;
 "") printf 'pwd=%s\n' "$PWD" ;;
 --session) printf 'session=%s pwd=%s\n' "${2:-}" "$PWD" ;;
 *)
 	if [[ "$*" == *auth-env* ]]; then
 		printf '%s|%s\n' "${XDG_CONFIG_HOME:-}" "${GH_CONFIG_DIR:-}"
+	elif [[ "$*" == *gopass-env* ]]; then
+		printf '%s|%s|%s\n' "${GOPASS_HOMEDIR:-}" "${AIDEVOPS_CALLER_XDG_CONFIG_HOME:-}" "${AIDEVOPS_CALLER_XDG_DATA_HOME:-}"
 	elif [[ "$*" == *session-env* ]]; then
 		printf '%s|%s|%s|%s|%s|%s\n' "${AIDEVOPS_HEADLESS:-}" "${OPENCODE_PID:-}" \
 			"${AIDEVOPS_SESSION_ORIGIN:-}" "${AIDEVOPS_AGENTS_DIR:-}" "${GITHUB_ACTIONS:-}" "${OPENAI_API_KEY:-}"
@@ -1014,8 +1026,8 @@ chmod +x "$v2_real_dir/opencode2"
 ) >"$SANDBOX/out14" 2>&1
 assert_eq "V2 isolation shim path" "$v2_shim" "$(tail -1 "$SANDBOX/out14")"
 v2_root="$v2_home/.aidevops/runtimes/opencode-v2"
-assert_eq "V2 shim exports isolated roots" \
-	"v2|$v2_root/config|$v2_root/data|$v2_root/cache|$v2_root/state|$v2_root/tmp|$v2_root/config/opencode/opencode.json|$v2_root/auth/oauth-pool.json" \
+assert_eq "V2 shim exports isolated roots and unified OAuth pool" \
+	"v2|$v2_root/config|$v2_root/data|$v2_root/cache|$v2_root/state|$v2_root/tmp|$v2_root/config/opencode/opencode.json|$v2_home/.aidevops/oauth-pool.json" \
 	"$(HOME="$v2_home" "$v2_shim" env-check)"
 custom_v2_root="$v2_home/custom-v2-root"
 assert_eq "V2 shim honors a custom isolation root" \
@@ -1030,6 +1042,18 @@ assert_eq "V2 shared service preserves caller's XDG gh config" \
 assert_eq "V2 shared service honors explicit GH_CONFIG_DIR" \
 	"$v2_root/config|$v2_home/custom-gh" \
 	"$(HOME="$v2_home" XDG_CONFIG_HOME="$v2_home/caller-config" GH_CONFIG_DIR="$v2_home/custom-gh" "$v2_shim" service auth-env)"
+assert_eq "V2 shim exports GOPASS_HOMEDIR and caller XDG defaults for default XDG" \
+	"$v2_home|$v2_home/.config|$v2_home/.local/share" \
+	"$(env -u GOPASS_HOMEDIR -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u AIDEVOPS_CALLER_XDG_CONFIG_HOME -u AIDEVOPS_CALLER_XDG_DATA_HOME HOME="$v2_home" "$v2_shim" gopass-env)"
+assert_eq "V2 shim preserves custom caller XDG without forcing GOPASS_HOMEDIR to HOME" \
+	"|$v2_home/custom-cfg|$v2_home/custom-data" \
+	"$(env -u GOPASS_HOMEDIR -u AIDEVOPS_CALLER_XDG_CONFIG_HOME -u AIDEVOPS_CALLER_XDG_DATA_HOME HOME="$v2_home" XDG_CONFIG_HOME="$v2_home/custom-cfg" XDG_DATA_HOME="$v2_home/custom-data" "$v2_shim" serve gopass-env)"
+assert_eq "V2 shim preserves explicit GOPASS_HOMEDIR" \
+	"$v2_home/custom-gopass|$v2_home/.config|$v2_home/.local/share" \
+	"$(env -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u AIDEVOPS_CALLER_XDG_CONFIG_HOME -u AIDEVOPS_CALLER_XDG_DATA_HOME HOME="$v2_home" GOPASS_HOMEDIR="$v2_home/custom-gopass" "$v2_shim" service gopass-env)"
+assert_eq "V2 shim does not export host gopass env under OPENCODE_PURE=1" \
+	"||" \
+	"$(env -u GOPASS_HOMEDIR -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u AIDEVOPS_CALLER_XDG_CONFIG_HOME -u AIDEVOPS_CALLER_XDG_DATA_HOME HOME="$v2_home" OPENCODE_PURE=1 "$v2_shim" run --standalone gopass-env)"
 assert_eq "V2 serve gets isolated default port" "serve --port 4097 --hostname 127.0.0.1" \
 	"$(HOME="$v2_home" "$v2_shim" serve --hostname 127.0.0.1)"
 assert_eq "V2 serve preserves explicit port" "serve --port 4999" "$(HOME="$v2_home" "$v2_shim" serve --port 4999)"
@@ -1066,13 +1090,18 @@ assert_eq "V2 TUI falls back to HOME for an unresolvable recovery marker" "pwd=$
 	"$(cd "$v2_marker_dir" && HOME="$v2_home" "$v2_shim" 2>/dev/null)"
 assert_eq "V2 TUI outside a recovery marker keeps its directory" "pwd=$v2_project_dir" \
 	"$(cd "$v2_project_dir" && HOME="$v2_home" "$v2_shim" 2>/dev/null)"
-for isolated_dir in config data cache state tmp auth; do
+for isolated_dir in config data cache state tmp; do
 	if [[ -d "$v2_root/$isolated_dir" ]]; then
 		assert_eq "V2 shim creates isolated $isolated_dir directory" "present" "present"
 	else
 		assert_eq "V2 shim creates isolated $isolated_dir directory" "present" "absent"
 	fi
 done
+if [[ -d "$custom_v2_root/auth" ]]; then
+	assert_eq "V2 shim creates isolated auth directory for custom root" "present" "present"
+else
+	assert_eq "V2 shim creates isolated auth directory for custom root" "present" "absent"
+fi
 
 echo "Test 15: dual-runtime setup preserves V1 and fail-opens the V2 preview"
 (
@@ -1138,16 +1167,206 @@ chmod +x "$v2_install_bin/npm"
 	AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_cli
 	printf 'resolved=%s\n' "$(<"$HOME/.aidevops/.opencode-v2-bin-resolved")"
 ) >"$SANDBOX/out16" 2>&1
+v2_tested_version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["profiles"]["v2"]["testedVersion"])' "$REPO_ROOT/.agents/configs/opencode-runtime-profiles.json")
 assert_eq "V2 isolated install records the stable shim" \
 	"resolved=$v2_install_home/.local/bin/opencode2" "$(tail -1 "$SANDBOX/out16")"
-assert_eq "V2 install uses npm with a private prefix" \
-	"install --no-audit --no-fund --prefix $v2_install_root @opencode/cli@latest" \
+assert_eq "V2 install uses npm with a private prefix and profile testedVersion" \
+	"install --no-audit --no-fund --prefix $v2_install_root @opencode/cli@${v2_tested_version}" \
 	"$(<"$v2_install_home/npm-install-args")"
 v2_install_exec=$(grep '^exec "' "$v2_install_home/.local/bin/opencode2")
 # The shim keeps the logical path by design (see _setup_ensure_opencode_stable_shim);
 # on macOS mktemp returns /var/..., whose physical form is /private/var/...
 assert_eq "V2 stable shim targets the private package binary" \
 	"exec \"$v2_install_root/node_modules/.bin/opencode2\" \"\$@\"" "$v2_install_exec"
+
+echo "Test 17: stale isolated V2 runtime upgrades to testedVersion with DB backup and service stop/start"
+v2_up_home="$SANDBOX/v2-upgrade-home"
+v2_up_bin="$SANDBOX/v2-upgrade-bin"
+v2_up_root="$v2_up_home/.aidevops/runtimes/opencode-v2/runtime"
+v2_up_state="$v2_up_home/.aidevops/runtimes/opencode-v2/state/opencode"
+v2_up_data="$v2_up_home/.aidevops/runtimes/opencode-v2/data/opencode"
+mkdir -p "$v2_up_home/.local/bin" "$v2_up_bin" "$v2_up_root/node_modules/.bin" "$v2_up_state" "$v2_up_data"
+printf '2.0.3\n' >"$v2_up_home/v2-current-version"
+cat >"$v2_up_root/node_modules/.bin/opencode2" <<'SHIM'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "service" ]]; then
+	printf '%s\n' "$*" >>"$HOME/service-calls"
+	exit 0
+fi
+if [[ "${1:-}" == "--version" ]]; then
+	printf 'opencode v%s\n' "$(<"$HOME/v2-current-version")"
+	exit 0
+fi
+[[ "${1:-}" == "--help" ]] && printf 'OpenCode command line interface\nrun  Run OpenCode with a message\n'
+exit 0
+SHIM
+chmod +x "$v2_up_root/node_modules/.bin/opencode2"
+cat >"$v2_up_home/.local/bin/opencode2" <<EOF
+#!/usr/bin/env bash
+# aidevops-opencode-shim
+exec "$v2_up_root/node_modules/.bin/opencode2" "\$@"
+EOF
+chmod +x "$v2_up_home/.local/bin/opencode2"
+# Create a real SQLite DB if sqlite3 is available, else a non-empty placeholder with a stub sqlite3.
+if command -v sqlite3 >/dev/null 2>&1; then
+	sqlite3 "$v2_up_data/opencode.db" "CREATE TABLE t(id INTEGER); INSERT INTO t VALUES(1);"
+else
+	printf 'sqlite-placeholder\n' >"$v2_up_data/opencode.db"
+	cat >"$v2_up_bin/sqlite3" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${2:-}" =~ \.backup\ \'([^\']+)\' ]]; then
+	cp "$1" "${BASH_REMATCH[1]}"
+	exit 0
+fi
+exit 1
+EOF
+	chmod +x "$v2_up_bin/sqlite3"
+fi
+# Stub lsof: no connected clients and no non-service DB holders.
+cat >"$v2_up_bin/lsof" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+chmod +x "$v2_up_bin/lsof"
+# Stub npm: writes args and advances the simulated V2 version to the requested version.
+cat >"$v2_up_bin/npm" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$HOME/npm-upgrade-calls"
+for arg in "$@"; do
+	if [[ "$arg" == @opencode/cli@* ]]; then
+		printf '%s\n' "${arg#@opencode/cli@}" >"$HOME/v2-current-version"
+	fi
+done
+exit 0
+EOF
+chmod +x "$v2_up_bin/npm"
+# Start a dummy idle sleep process to represent the running V2 background service.
+sleep 30 &
+v2_dummy_svc_pid=$!
+printf '{"pid":%s,"url":"http://127.0.0.1:49991"}\n' "$v2_dummy_svc_pid" >"$v2_up_state/service.json"
+(
+	source_extracted
+	export HOME="$v2_up_home"
+	jq_dir=$(dirname "$(command -v jq 2>/dev/null || printf '/usr/bin/true')")
+	sqlite_dir=$(dirname "$(command -v sqlite3 2>/dev/null || printf '/usr/bin/true')")
+	PATH="$v2_up_home/.local/bin:$v2_up_bin:$jq_dir:$sqlite_dir:/usr/bin:/bin"
+	export PATH
+	export OPENCODE_V2_UPGRADE_LSOF_CMD="$v2_up_bin/lsof"
+	AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_cli
+) >"$SANDBOX/out17" 2>&1
+kill "$v2_dummy_svc_pid" 2>/dev/null || true
+wait "$v2_dummy_svc_pid" 2>/dev/null || true
+assert_eq "stale V2 runtime runs pinned npm upgrade" \
+	"install --no-audit --no-fund --prefix $v2_up_root @opencode/cli@${v2_tested_version}" \
+	"$(<"$v2_up_home/npm-upgrade-calls")"
+assert_eq "stale V2 upgrade stops then restarts running service" \
+	$'service stop\nservice start' "$(<"$v2_up_home/service-calls")"
+v2_backup_count=$(find "$v2_up_data/backups" -name "opencode.db.pre-2.0.3-to-${v2_tested_version}-*.bak" -size +0c 2>/dev/null | wc -l | tr -d ' ')
+assert_eq "minor-version V2 upgrade creates non-empty sqlite backup" "1" "$v2_backup_count"
+assert_eq "V2 binary reports testedVersion after upgrade" "$v2_tested_version" "$(<"$v2_up_home/v2-current-version")"
+
+# Already at testedVersion -> no reinstall.
+rm -f "$v2_up_home/npm-upgrade-calls" "$v2_up_home/service-calls"
+(
+	source_extracted
+	export HOME="$v2_up_home"
+	export PATH="$v2_up_home/.local/bin:$v2_up_bin:/usr/bin:/bin"
+	export OPENCODE_V2_UPGRADE_LSOF_CMD="$v2_up_bin/lsof"
+	AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_cli
+) >"$SANDBOX/out17b" 2>&1
+assert_eq "current V2 runtime triggers no npm install" "absent" "$([[ -f "$v2_up_home/npm-upgrade-calls" ]] && printf 'present' || printf 'absent')"
+
+# Newer than testedVersion -> no downgrade/reinstall.
+printf '2.99.0\n' >"$v2_up_home/v2-current-version"
+(
+	source_extracted
+	export HOME="$v2_up_home"
+	export PATH="$v2_up_home/.local/bin:$v2_up_bin:/usr/bin:/bin"
+	export OPENCODE_V2_UPGRADE_LSOF_CMD="$v2_up_bin/lsof"
+	AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_cli
+) >"$SANDBOX/out17c" 2>&1
+assert_eq "newer V2 runtime triggers no downgrade" "absent" "$([[ -f "$v2_up_home/npm-upgrade-calls" ]] && printf 'present' || printf 'absent')"
+
+echo "Test 18: V2 runtime upgrade defers when DB holder, busy session, or connected client is active"
+printf '2.0.3\n' >"$v2_up_home/v2-current-version"
+# Case 18a: live non-service DB holder defers upgrade.
+cat >"$v2_up_bin/lsof-holder" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "-t" ]]; then
+	printf '987654\n'
+	exit 0
+fi
+exit 1
+EOF
+chmod +x "$v2_up_bin/lsof-holder"
+rm -f "$v2_up_home/npm-upgrade-calls" "$v2_up_home/service-calls" "$v2_up_state/service.json"
+(
+	source_extracted
+	export HOME="$v2_up_home"
+	export PATH="$v2_up_home/.local/bin:$v2_up_bin:/usr/bin:/bin"
+	export OPENCODE_V2_UPGRADE_LSOF_CMD="$v2_up_bin/lsof-holder"
+	AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_cli
+) >"$SANDBOX/out18a" 2>&1
+assert_eq "external DB holder defers V2 upgrade without npm install" "absent" "$([[ -f "$v2_up_home/npm-upgrade-calls" ]] && printf 'present' || printf 'absent')"
+assert_eq "external DB holder logs deferral warning" "1" "$(grep -c 'non-service holder' "$SANDBOX/out18a" || true)"
+
+# Case 18b: connected client on V2 service port defers upgrade without stopping service.
+sleep 30 &
+v2_busy_svc_pid=$!
+printf '{"pid":%s,"url":"http://127.0.0.1:49992"}\n' "$v2_busy_svc_pid" >"$v2_up_state/service.json"
+cat >"$v2_up_bin/lsof-client" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "-nP" ]]; then
+	printf 'p55555\n'
+	exit 0
+fi
+exit 1
+EOF
+chmod +x "$v2_up_bin/lsof-client"
+(
+	source_extracted
+	export HOME="$v2_up_home"
+	jq_dir=$(dirname "$(command -v jq 2>/dev/null || printf '/usr/bin/true')")
+	PATH="$v2_up_home/.local/bin:$v2_up_bin:$jq_dir:/usr/bin:/bin"
+	export PATH
+	export OPENCODE_V2_UPGRADE_LSOF_CMD="$v2_up_bin/lsof-client"
+	AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_cli
+) >"$SANDBOX/out18b" 2>&1
+kill "$v2_busy_svc_pid" 2>/dev/null || true
+wait "$v2_busy_svc_pid" 2>/dev/null || true
+assert_eq "connected client defers V2 upgrade without npm install" "absent" "$([[ -f "$v2_up_home/npm-upgrade-calls" ]] && printf 'present' || printf 'absent')"
+assert_eq "connected client does not stop V2 service" "absent" "$([[ -f "$v2_up_home/service-calls" ]] && printf 'present' || printf 'absent')"
+assert_eq "connected client logs deferral warning" "1" "$(grep -c 'connected client' "$SANDBOX/out18b" || true)"
+
+echo "Test 19: V2 shim preserves Buzz remote-interface env for acp while scrubbing TUI"
+v2_acp_shim_home="$SANDBOX/v2-acp-shim-home"
+v2_acp_real_bin="$v2_acp_shim_home/real-opencode2"
+mkdir -p "$v2_acp_shim_home/.local/bin"
+cat >"$v2_acp_real_bin" <<'EOF'
+#!/usr/bin/env bash
+printf 'REMOTE=%s OVERLAY=%s ORIGIN=%s WORKER=%s\n' \
+	"${AIDEVOPS_REMOTE_INTERFACE:-}" "${AIDEVOPS_TEAM_INTERFACE_OVERLAY:-}" \
+	"${AIDEVOPS_SESSION_ORIGIN:-}" "${AIDEVOPS_WORKER_ID:-}"
+EOF
+chmod +x "$v2_acp_real_bin"
+(
+	source_extracted
+	export HOME="$v2_acp_shim_home"
+	_setup_write_opencode_v2_shim "$v2_acp_shim_home/.local/bin/opencode2" "$v2_acp_real_bin" ""
+)
+chmod +x "$v2_acp_shim_home/.local/bin/opencode2"
+v2_acp_out=$(HOME="$v2_acp_shim_home" AIDEVOPS_REMOTE_INTERFACE=1 \
+	AIDEVOPS_TEAM_INTERFACE_OVERLAY="/tmp/buzz-overlay.json" \
+	AIDEVOPS_SESSION_ORIGIN=interactive AIDEVOPS_WORKER_ID=stale-worker \
+	"$v2_acp_shim_home/.local/bin/opencode2" acp)
+assert_eq "V2 shim preserves Buzz remote-interface context on acp and drops worker id" \
+	"REMOTE=1 OVERLAY=/tmp/buzz-overlay.json ORIGIN=interactive WORKER=" "$v2_acp_out"
+v2_tui_out=$(HOME="$v2_acp_shim_home" AIDEVOPS_REMOTE_INTERFACE=1 \
+	AIDEVOPS_TEAM_INTERFACE_OVERLAY="/tmp/buzz-overlay.json" \
+	AIDEVOPS_SESSION_ORIGIN=interactive AIDEVOPS_WORKER_ID=stale-worker \
+	"$v2_acp_shim_home/.local/bin/opencode2")
+assert_eq "V2 shim still scrubs remote-interface context on normal TUI launch" \
+	"REMOTE= OVERLAY= ORIGIN= WORKER=" "$v2_tui_out"
 
 echo ""
 echo "===== Results: $PASS passed, $FAIL failed ====="

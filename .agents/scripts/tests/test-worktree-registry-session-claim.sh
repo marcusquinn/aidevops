@@ -852,6 +852,62 @@ test_shared_opencode_cli_pid_isolates_different_sessions() {
 	return 0
 }
 
+test_opencode2_opencode_exe_owner_resolution() {
+	local rc=0 resolved=""
+
+	# GH#42578: @opencode/cli 2.4.6 binary comm is opencode.exe (also cover login -zsh)
+	resolved=$(
+		unset OPENCODE_PID AIDEVOPS_LIFECYCLE_RUNTIME_PID AIDEVOPS_MANAGED_WORKTREE_RUN
+		_get_proc_comm() {
+			if [[ "$1" == "$PPID" ]]; then
+				printf 'bash'
+			elif [[ "$1" == "3000" ]]; then
+				printf '%s' '-zsh'
+			elif [[ "$1" == "2000" ]]; then
+				printf 'opencode-pty'
+			elif [[ "$1" == "1000" ]]; then
+				printf 'opencode.exe'
+			else
+				printf 'launchd'
+			fi
+		}
+		_get_proc_ppid() {
+			if [[ "$1" == "$PPID" ]]; then
+				printf '3000'
+			elif [[ "$1" == "3000" ]]; then
+				printf '2000'
+			elif [[ "$1" == "2000" ]]; then
+				printf '1000'
+			else
+				printf '1'
+			fi
+		}
+		_resolve_worktree_owner_pid ""
+	)
+	[[ "$resolved" == "1000" ]] || rc=1
+
+	# GH#42578: AIDEVOPS_LIFECYCLE_RUNTIME_PID fallback recognizes opencode.exe
+	resolved=$(
+		unset OPENCODE_PID AIDEVOPS_MANAGED_WORKTREE_RUN
+		export AIDEVOPS_LIFECYCLE_RUNTIME_PID="$OWNER_PID"
+		_get_proc_comm() {
+			if [[ "$1" == "$PPID" ]]; then
+				printf 'python3'
+			elif [[ "$1" == "$OWNER_PID" ]]; then
+				printf 'opencode.exe'
+			else
+				printf 'launchd'
+			fi
+		}
+		_get_proc_ppid() { printf '1'; }
+		_resolve_worktree_owner_pid ""
+	)
+	[[ "$resolved" == "$OWNER_PID" ]] || rc=1
+
+	print_result "GH#42578: OpenCode 2 opencode.exe resolves via ancestor walk and runtime PID fallback" "$rc"
+	return 0
+}
+
 main() {
 	start_live_pids
 	test_snapshot_is_read_only
@@ -877,6 +933,7 @@ main() {
 	test_opencode2_ancestor_walk_resolves_opencode_cli
 	test_opencode2_runtime_pid_fallback_validates_comm
 	test_shared_opencode_cli_pid_isolates_different_sessions
+	test_opencode2_opencode_exe_owner_resolution
 	test_owner_writers_fail_when_process_generation_is_unavailable
 	printf 'Results: %s/%s passed, %s failed\n' "$((TESTS_RUN - TESTS_FAILED))" "$TESTS_RUN" "$TESTS_FAILED"
 	[[ "$TESTS_FAILED" -eq 0 ]] && return 0

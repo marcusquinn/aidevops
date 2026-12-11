@@ -36,6 +36,20 @@ sudo ssh-keygen -Y sign \
   -n aidevops-ssh-binding-v1 "$REQUEST_FILE"
 ```
 
+When the companion FIPS 204 ML-DSA-65 trust anchor
+`~/.aidevops/approval-keys/approval-mldsa65.pub` is installed (via
+`sudo aidevops approve setup-pq`), `prepare` records
+`"signature_algorithm": "ed25519+ml-dsa-65"` and offline verification requires
+**both** the Ed25519 `.sig` and a matching ML-DSA-65 `.pqsig` signature:
+
+```bash
+sudo python3 .agents/scripts/ssh_binding_helper.py sign-pq \
+  --cwd "$AUTHORIZED_REPO" --argv-json '<exact-argv-json>'
+```
+
+Classical-only `.sig` grants and unsupported signature algorithms fail closed
+once `approval-mldsa65.pub` is present or `AIDEVOPS_REQUIRE_PQ_SIGNATURES=1`.
+
 Do not change the approval key permissions, expose its contents, automate owner
 consent, or grant workers access to its directory. The parser reads only the
 request, its `.sig` companion, and the installed owner public trust anchor

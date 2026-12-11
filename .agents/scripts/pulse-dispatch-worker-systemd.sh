@@ -165,6 +165,36 @@ _dlw_reuse_candidate_excluded_unclassified() {
 	return 1
 }
 
+# GH#42448: a sealed dirty/unpublished generation whose HEAD belongs to a
+# closed-unmerged PR (for example closed by the conflict or CI feedback route)
+# is never reused anyway; holding it strands redispatch instead of starting a
+# fresh branch. Skip (preserve) it intact (GH#27138) without recording a hold.
+# Args: path, branch, repo slug, issue number.
+_dlw_sealed_head_rejected() {
+	local wt_path="$1" wt_branch="$2" repo_slug="$3" issue_number="$4"
+	[[ "${_DLW_SEALED_REASON:-}" == dirty || "${_DLW_SEALED_REASON:-}" == unpublished_commits ]] || return 1
+	declare -F _dlw_reuse_head_rejected >/dev/null 2>&1 || return 1
+	_dlw_reuse_head_rejected "$wt_path" "$wt_branch" "$repo_slug" || return 1
+	echo "[dispatch_worker_launch] WORKTREE_REUSE_REJECTED_HEAD issue=#${issue_number} pr=#${_DLW_REJECTED_HEAD_PR} class=sealed action=fresh_branch_from_default" >>"${LOGFILE:-/dev/null}"
+	return 0
+}
+
+# Handle one sealed reuse candidate: retire if empty/merged, skip if rejected
+# by a closed-unmerged PR (GH#42448), otherwise record a hold (returns 1).
+_dlw_handle_sealed_candidate() {
+	local repo_path="$1" wt_path="$2" wt_branch="$3" issue_number="$4" repo_slug="$5"
+	local sealed_snapshot=""
+	sealed_snapshot=$(_dlw_sealed_snapshot "$repo_path" "$issue_number" "$repo_slug") || sealed_snapshot=""
+	if _dlw_retire_empty_sealed "$wt_path" "$wt_branch" "$repo_slug"; then
+		return 0
+	fi
+	if _dlw_sealed_head_rejected "$wt_path" "$wt_branch" "$repo_slug" "$issue_number"; then
+		return 0
+	fi
+	_dlw_sealed_hold_record "$repo_path" "$issue_number" "$repo_slug" "$_DLW_SEALED_REASON" "$sealed_snapshot" || true
+	return 1
+}
+
 # Select the single reusable worktree for an issue. Branch names only nominate
 # candidates; enrolled generations must match the exact task. Never first-match.
 # Sets _DLW_REUSE_PATH, _DLW_REUSE_BRANCH, _DLW_REUSE_GENERATION ("" = legacy)
@@ -175,7 +205,7 @@ _dlw_reuse_candidate_excluded_unclassified() {
 _dlw_select_issue_worktree() {
 	local repo_path="$1" issue_number="$2" repo_slug="${3:-}"
 	local merged_partial="${4:-}"
-	local line="" wt_path="" wt_branch="" class="" count=0 unknown=0 sealed=0 sealed_snapshot="" listing=""
+	local line="" wt_path="" wt_branch="" class="" count=0 unknown=0 sealed=0 listing=""
 	_DLW_REUSE_PATH="" _DLW_REUSE_BRANCH="" _DLW_REUSE_GENERATION="" _DLW_REUSE_REFUSAL=""
 	if ! listing=$(git -C "$repo_path" worktree list --porcelain 2>/dev/null); then
 		_DLW_REUSE_REFUSAL="worktree_reuse_evidence_unavailable"
@@ -207,12 +237,9 @@ _dlw_select_issue_worktree() {
 		fi
 		[[ -n "$class" ]] || continue
 		if [[ "$class" == "sealed" ]]; then
-			sealed_snapshot=$(_dlw_sealed_snapshot "$repo_path" "$issue_number" "$repo_slug") || sealed_snapshot=""
-			if _dlw_retire_empty_sealed "$wt_path" "$wt_branch" "$repo_slug"; then
-				continue
+			if ! _dlw_handle_sealed_candidate "$repo_path" "$wt_path" "$wt_branch" "$issue_number" "$repo_slug"; then
+				sealed=$((sealed + 1))
 			fi
-			_dlw_sealed_hold_record "$repo_path" "$issue_number" "$repo_slug" "$_DLW_SEALED_REASON" "$sealed_snapshot" || true
-			sealed=$((sealed + 1))
 			continue
 		fi
 		# GH#38355: never resume commits that a closed, unmerged PR rejected.

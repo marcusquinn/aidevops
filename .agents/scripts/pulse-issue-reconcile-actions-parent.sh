@@ -44,19 +44,17 @@ _pir_pr_merged_at() {
 }
 
 #######################################
-# Fetch sub-issue numbers via GitHub GraphQL (t2138).
-#
-# Uses the native `subIssues` relationship on the issue node. Returns
-# newline-separated child issue numbers on stdout. A complete empty graph
-# returns success with empty output so legacy body evidence remains usable.
-# API, metering, projection, and pagination failures return non-zero so callers
-# can defer every mutation rather than confuse unavailable evidence with an
-# authoritative empty graph.
+# Fetch sub-issue numbers and open-node count via GitHub GraphQL (t2138, GH#42498).
+# Sets _PIR_CPT_RAW_GRAPH_NUMS and _PIR_CPT_GRAPH_OPEN_COUNT without requiring a
+# command substitution subshell so callers retain open-child state for zero-cost
+# short-circuiting. Fails closed on API, metering, projection, or pagination errors.
 #
 # Args: $1 = slug (owner/name), $2 = issue number
 #######################################
-_fetch_subissue_numbers() {
+_pir_fetch_subissue_graph() {
 	local slug="$1" issue_num="$2"
+	_PIR_CPT_RAW_GRAPH_NUMS=""
+	_PIR_CPT_GRAPH_OPEN_COUNT=0
 	[[ "$slug" == */* ]] || return 1
 	[[ "$issue_num" =~ ^[0-9]+$ ]] || return 1
 
@@ -66,7 +64,7 @@ _fetch_subissue_numbers() {
 	# reconciler close parents before the tail children are checked.
 	# The jq filter returns `PAGINATED` when hasNextPage=true so this source is
 	# marked unavailable instead of authorizing a partial-union close.
-	local graphql_response="" graphql_result="" reported_cost=""
+	local graphql_response="" graphql_result="" reported_cost="" open_count=""
 	# shellcheck disable=SC2016  # GraphQL variable markers ($owner/$name/$number) are intentional literals, not bash expansions
 	graphql_response=$(AIDEVOPS_GH_GRAPHQL_COST_FROM_RESPONSE=1 AIDEVOPS_GH_ROUTE_DECISION="pulse-subissues-exact-cost" \
 		gh api graphql \
@@ -96,7 +94,23 @@ _fetch_subissue_numbers() {
 	if [[ "$graphql_result" == "PAGINATED" ]]; then
 		return 1
 	fi
-	printf '%s\n' "$graphql_result"
+	local closed_state=closed
+	open_count=$(printf '%s' "$graphql_response" | jq -r --argjson self "$issue_num" --arg closed_state "$closed_state" '
+		[.data.repository.issue.subIssues.nodes[]
+			| select(.number != $self)
+			| ((.state // "") | ascii_downcase)
+			| select(. != "" and . != $closed_state)] | length
+	' 2>/dev/null) || open_count=0
+	[[ "$open_count" =~ ^[0-9]+$ ]] || open_count=0
+	_PIR_CPT_RAW_GRAPH_NUMS="$graphql_result"
+	_PIR_CPT_GRAPH_OPEN_COUNT="$open_count"
+	return 0
+}
+
+_fetch_subissue_numbers() {
+	local slug="$1" issue_num="$2"
+	_pir_fetch_subissue_graph "$slug" "$issue_num" || return 1
+	printf '%s\n' "$_PIR_CPT_RAW_GRAPH_NUMS"
 	return 0
 }
 
@@ -110,7 +124,7 @@ _extract_children_section() {
 	local body="$1"
 	printf '%s' "$body" | awk '
 		BEGIN { in_section = 0 }
-		/^##[[:space:]]+(Children|Child [Ii]ssues|Sub-?[Tt]asks)[[:space:]]*$/ {
+		/^##[[:space:]]+(Children|Child [Ii]ssues|Sub-?[Tt]asks)([[:space:]:(-]|$)/ {
 			in_section = 1; next
 		}
 		in_section && /^##[[:space:]]/ { exit }
@@ -212,11 +226,11 @@ _fetch_children_from_trusted_roadmap_comments() {
 
 	local trusted_bodies=""
 	trusted_bodies=$(gh api --paginate "repos/${slug}/issues/${issue_num}/comments" \
-		--jq '.[] | select((.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR") and (.body | test("(?im)^##[[:space:]]+(Dispatch roadmap|Children|Child issues|Sub-tasks)[[:space:]]*$"))) | .body' \
+		--jq '.[] | select((.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR") and (.body | test("(?im)^##[[:space:]]+(Dispatch roadmap|Children|Child issues|Sub-tasks)([[:space:]:(-]|$)"))) | .body' \
 		2>/dev/null) || return 1
 	printf '%s\n' "$trusted_bodies" | awk '
 		BEGIN { in_section = 0 }
-		/^##[[:space:]]+(Dispatch roadmap|Children|Child [Ii]ssues|Sub-?[Tt]asks)[[:space:]]*$/ { in_section = 1; next }
+		/^##[[:space:]]+(Dispatch roadmap|Children|Child [Ii]ssues|Sub-?[Tt]asks)([[:space:]:(-]|$)/ { in_section = 1; next }
 		in_section && /^##[[:space:]]/ { in_section = 0 }
 		in_section { print }
 	' | grep -oE '#[0-9]+' | grep -oE '[0-9]+' | sort -un || true
@@ -356,6 +370,11 @@ _PIR_PARENT_TRUST_BASIS="$_PIR_PARENT_TRUST_TRUSTED"
 _PIR_EXTERNAL_GATE_VERIFICATION=""
 _PIR_APPROVAL_STALE=STALE_APPROVAL
 _PIR_EXTERNAL_CONTRIBUTOR_LABEL=external-contributor
+_PIR_HOLD_FOR_REVIEW_LABEL=hold-for-review
+_PIR_CPT_RAW_GRAPH_NUMS=""
+_PIR_CPT_GRAPH_OPEN_COUNT=0
+_PIR_CPT_CURRENT_ISSUE_NUM=""
+_PIR_CPT_CURRENT_LABELS_CSV=""
 
 _parent_comments_api_path() {
 	local slug="$1" parent_num="$2"
@@ -475,17 +494,23 @@ _parent_close_contract_incomplete() {
 		;;
 	esac
 
-	local phases_section="" unfiled_count=0
+	local phases_section="" unfiled_count=0 filed_in_phases=0
 	phases_section=$(_parse_phases_section "$parent_body")
 	if [[ -n "$phases_section" ]]; then
 		_PARENT_CLOSE_CONTRACT_DECLARED=$(printf '%s\n' "$phases_section" |
-			awk -F'\t' '$1 ~ /^[0-9]+$/ { c++ } END { print c+0 }')
+			awk -F'\t' '$1 ~ /^[0-9]+[a-z]?$/ { c++ } END { print c+0 }')
 		_PARENT_CLOSE_CONTRACT_UNFILED=$(printf '%s\n' "$phases_section" |
-			awk -F'\t' '$1 ~ /^[0-9]+$/ && $4 == "" { printf "Phase %s: %s\n", $1, $2 }')
+			awk -F'\t' '$1 ~ /^[0-9]+[a-z]?$/ && $4 == "" { printf "Phase %s: %s\n", $1, $2 }')
 		unfiled_count=$(printf '%s\n' "$phases_section" |
-			awk -F'\t' '$1 ~ /^[0-9]+$/ && $4 == "" { c++ } END { print c+0 }')
+			awk -F'\t' '$1 ~ /^[0-9]+[a-z]?$/ && $4 == "" { c++ } END { print c+0 }')
+		filed_in_phases=$(printf '%s\n' "$phases_section" |
+			awk -F'\t' '$1 ~ /^[0-9]+[a-z]?$/ && $4 != "" { c++ } END { print c+0 }')
+		# GH#42496: when some declared phase rows carry explicit #NNN refs,
+		# blank rows are provably unfiled even if extra bugfix sub-issues push
+		# known_child_count >= declared. Legacy unannotated lists (0 inline
+		# refs) still defer to a complete native graph of >= declared children.
 		if [[ "$unfiled_count" -gt 0 ]] &&
-			[[ "$native_graph_complete" -eq 0 || "$known_child_count" -lt "$_PARENT_CLOSE_CONTRACT_DECLARED" ]]; then
+			[[ "$native_graph_complete" -eq 0 || "$known_child_count" -lt "$_PARENT_CLOSE_CONTRACT_DECLARED" || "$filed_in_phases" -gt 0 ]]; then
 			_PARENT_CLOSE_CONTRACT_REASON="$_PARENT_CLOSE_CONTRACT_UNFILED_PHASES"
 			return 0
 		fi
@@ -632,14 +657,36 @@ _Posted once by parent close-contract reconciliation._"
 	return 0
 }
 
+_pir_parent_has_review_hold_label() {
+	local parent_num="$1"
+	local hold_label="${_PIR_HOLD_FOR_REVIEW_LABEL:-hold-for-review}"
+	if [[ -n "${_PIR_LIVE_PARENT_JSON:-}" ]] &&
+		printf '%s' "$_PIR_LIVE_PARENT_JSON" | jq -e --argjson issue "$parent_num" '.number == $issue' >/dev/null 2>&1; then
+		printf '%s' "$_PIR_LIVE_PARENT_JSON" | jq -e --arg hold "$hold_label" \
+			--arg string_type "$_PIR_JSON_TYPE_STRING" '
+			[.labels[]? | if type == $string_type then . else (.name // empty) end] | index($hold) != null
+		' >/dev/null 2>&1
+		return $?
+	fi
+	if [[ "${_PIR_CPT_CURRENT_ISSUE_NUM:-}" == "$parent_num" ]] &&
+		declare -F _pir_labels_csv_contains >/dev/null 2>&1 &&
+		_pir_labels_csv_contains "${_PIR_CPT_CURRENT_LABELS_CSV:-}" "$hold_label"; then
+		return 0
+	fi
+	return 1
+}
+
 _mark_parent_review_hold() {
 	local slug="$1" parent_num="$2"
+	if _pir_parent_has_review_hold_label "$parent_num"; then
+		return 0
+	fi
 	if declare -F gh_issue_edit_safe >/dev/null 2>&1; then
 		gh_issue_edit_safe "$parent_num" --repo "$slug" \
 			--add-label "hold-for-review" >/dev/null 2>&1 || true
 	else
 		gh issue edit "$parent_num" --repo "$slug" \
-			--add-label "hold-for-review" >/dev/null 2>&1 || true
+			--add-label "$_PIR_HOLD_FOR_REVIEW_LABEL" >/dev/null 2>&1 || true
 	fi
 	return 0
 }
@@ -680,6 +727,10 @@ _pir_closed_parent_repair_reason() {
 #######################################
 _pir_cpt_children_terminal_flag() {
 	local slug="$1" child_nums="$2" parent_body="$3"
+	if [[ "${_PIR_CPT_GRAPH_OPEN_COUNT:-0}" -gt 0 ]]; then
+		printf '0\n'
+		return 0
+	fi
 	if [[ "$parent_body" == *"$_PARENT_CLOSE_CONTRACT_NEEDS_DECOMPOSITION_MARKER"* ]] ||
 		_parent_has_non_child_unchecked_criteria "$parent_body" "" 0; then
 		if _pir_verify_parent_children_closed "$slug" "$child_nums"; then
@@ -765,17 +816,27 @@ _repair_closed_parent_contract() {
 #######################################
 _pir_verify_parent_children_closed() {
 	local slug="$1" child_nums="$2"
-	local child_num="" child_state="" child_title_line=""
+	local child_num="" child_row="" child_state="" child_title_line=""
 	local all_closed="true"
 	_PIR_CPT_VERIFIED_CHILD_COUNT=0
 	_PIR_CPT_VERIFIED_CHILD_SUMMARY=""
 
 	while IFS= read -r child_num; do
 		[[ -n "$child_num" && "$child_num" =~ ^[0-9]+$ ]] || continue
-		child_state=$(gh api "repos/${slug}/issues/${child_num}" \
-			--jq '.state // empty' 2>/dev/null) || child_state=""
-		child_title_line=$(gh api "repos/${slug}/issues/${child_num}" \
-			--jq '.title // ""' 2>/dev/null) || child_title_line=""
+		# Fetch state and title in one REST call (GH#42498) instead of two
+		# sequential requests per child, and stop on the first non-closed child.
+		# Split with parameter expansion rather than IFS=$'\t' read so an empty
+		# state with a non-empty title cannot shift the title into child_state.
+		child_row=$(gh api "repos/${slug}/issues/${child_num}" \
+			--jq '"\(.state // "")\t\((.title // "") | gsub("[\r\n\t]+"; " "))"' \
+			2>/dev/null) || child_row=""
+		if [[ "$child_row" == *$'\t'* ]]; then
+			child_state="${child_row%%$'\t'*}"
+			child_title_line="${child_row#*$'\t'}"
+		else
+			child_state="$child_row"
+			child_title_line=""
+		fi
 		# An unreadable child is unresolved evidence, not permission to omit it
 		# from the all-closed decision. Fail the whole verification pass closed.
 		[[ -n "$child_state" ]] || return 1
@@ -790,6 +851,7 @@ _pir_verify_parent_children_closed() {
 			_PIR_CPT_VERIFIED_CHILD_SUMMARY="${_PIR_CPT_VERIFIED_CHILD_SUMMARY}
 - #${child_num}: ${child_title_line} — ⏳ OPEN"
 			all_closed="false"
+			break
 			;;
 		esac
 	done <<<"$child_nums"

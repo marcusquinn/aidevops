@@ -21,6 +21,9 @@ source "${SCRIPT_DIR}/shared-constants.sh"
 
 PROFILE_HELPER="${SCRIPT_DIR}/opencode-runtime-profile.py"
 SERVICE_HELPER="${SCRIPT_DIR}/opencode-service-helper.py"
+MCP_MIGRATE_HELPER="${SCRIPT_DIR}/opencode_v2_mcp_migrate.py"
+CREDENTIAL_MIGRATE_HELPER="${SCRIPT_DIR}/opencode_v2_credential_migrate.py"
+HISTORY_MIGRATE_HELPER="${SCRIPT_DIR}/opencode_v2_history_migrate.py"
 SERVICE_CONFIG="${HOME}/.config/aidevops/opencode-service.json"
 WORK_DIR="${AIDEVOPS_WORK_DIR:-${HOME}/.aidevops/.agent-workspace/work}"
 CONFIG_DIR="${HOME}/.config/opencode"
@@ -63,6 +66,20 @@ Usage: aidevops opencode-runtime <command>
 
 Commands:
   status                  Show the global opencode version, profile and installer
+  migrate-tabby [--dry-run] [--tabby-config PATH]
+                          Detect and migrate user-customised Tabby profiles that
+                          still launch V1 opencode to the V2-aware launcher.
+                          Writes a timestamped backup and leaves custom wrappers
+                          and opted-out (# aidevops:keep-v1) profiles untouched.
+  migrate-mcp [--dry-run] [--name NAME] [--no-test]
+                          Audit and merge missing user-defined V1 MCP servers
+                          into the isolated OpenCode 2 config (mcp.servers)
+  migrate-credentials [--provider ID] [--dry-run] [--yes]
+                          Audit V1->V2 provider credential parity and migrate
+                          opt-in V1 API keys via V2's loopback integration API
+  migrate-history [--dry-run] [--source PATH] [--limit N]
+                          Audit and import active V1 session history into the
+                          isolated OpenCode 2 database via V2's session import API
   use-stable [--yes] [--dry-run]
                           Switch a global OpenCode 2 back to stable OpenCode 1.
                           Moves OpenCode 2 data folders to timestamped backups,
@@ -230,15 +247,27 @@ _profile_label() {
 	return 0
 }
 
-# Print V2 isolated OAuth pool readiness without exposing credentials (GH#35902).
+# Print V2 OAuth pool readiness without exposing credentials (GH#35902, GH#42570).
 _v2_oauth_pool_readiness() {
 	local v2_root="${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}"
-	local v2_pool="${AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE:-${v2_root}/auth/oauth-pool.json}"
-	local v1_pool="${HOME}/.aidevops/oauth-pool.json"
-	python3 - "$v2_pool" "$v1_pool" <<'PY' 2>/dev/null || return 0
+	local v1_pool="${AIDEVOPS_OAUTH_POOL_FILE:-${HOME}/.aidevops/oauth-pool.json}"
+	local legacy_v2_pool="${v2_root}/auth/oauth-pool.json"
+	local v2_pool="" explicit_override="0"
+	if [[ -n "${AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE:-}" ]]; then
+		v2_pool="${AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE}"
+		explicit_override="1"
+	elif [[ -n "${AIDEVOPS_OPENCODE_V2_ROOT:-}" ]]; then
+		v2_pool="${legacy_v2_pool}"
+		explicit_override="1"
+	elif [[ -f "$v1_pool" || ! -f "$legacy_v2_pool" ]]; then
+		v2_pool="$v1_pool"
+	else
+		v2_pool="$legacy_v2_pool"
+	fi
+	python3 - "$v2_pool" "$v1_pool" "$legacy_v2_pool" "$explicit_override" <<'PY' 2>/dev/null || return 0
 import json, os, sys
 
-v2_path, v1_path = sys.argv[1], sys.argv[2]
+v2_path, v1_path, legacy_path, explicit_override = sys.argv[1:5]
 
 def load_counts(path):
     if not os.path.isfile(path) or os.path.islink(path):
@@ -262,22 +291,27 @@ def load_counts(path):
 
 v2 = load_counts(v2_path)
 v1 = load_counts(v1_path) or {}
+supported = {k: v for k, v in (v2 or {}).items() if k in ("anthropic", "openai", "xai")}
+if not supported and explicit_override != "1" and os.path.realpath(legacy_path) != os.path.realpath(v2_path):
+    legacy = load_counts(legacy_path)
+    legacy_supported = {k: v for k, v in (legacy or {}).items() if k in ("anthropic", "openai", "xai")}
+    if legacy_supported:
+        v2_path, v2, supported = legacy_path, legacy, legacy_supported
+cmd_prefix = "" if os.path.realpath(v2_path) == os.path.realpath(v1_path) else f"AIDEVOPS_OAUTH_POOL_FILE={v2_path} "
 if v2 is None:
     print(f"  V2 OAuth pool:   not configured ({v2_path})")
-    print("  Hint:            enrol V2 accounts separately (never copy V1 oauth-pool.json):")
-    print(f"                   AIDEVOPS_OAUTH_POOL_FILE={v2_path} aidevops model-accounts-pool add anthropic")
-    print(f"                   AIDEVOPS_OAUTH_POOL_FILE={v2_path} aidevops model-accounts-pool add openai")
+    print(f"  Hint:            {cmd_prefix}aidevops model-accounts-pool add anthropic")
+    print(f"                   {cmd_prefix}aidevops model-accounts-pool add openai")
+    print(f"                   {cmd_prefix}aidevops model-accounts-pool add xai")
+elif supported:
+    summary = ", ".join(f"{k}={v}" for k, v in sorted(supported.items()))
+    print(f"  V2 OAuth pool:   ready ({summary})")
 else:
-    supported = {k: v for k, v in v2.items() if k in ("anthropic", "openai")}
-    if supported:
-        summary = ", ".join(f"{k}={v}" for k, v in sorted(supported.items()))
-        print(f"  V2 OAuth pool:   ready ({summary})")
-    else:
-        print(f"  V2 OAuth pool:   0 usable anthropic/openai accounts ({v2_path})")
-        print(f"  Hint:            AIDEVOPS_OAUTH_POOL_FILE={v2_path} aidevops model-accounts-pool add anthropic")
+    print(f"  V2 OAuth pool:   not configured — 0 usable anthropic/openai/xai accounts ({v2_path})")
+    print(f"  Hint:            {cmd_prefix}aidevops model-accounts-pool add anthropic")
 v1_unbridged = sorted(k for k in ("google", "cursor") if v1.get(k, 0) > 0)
 if v1_unbridged:
-    print(f"  V2 auth note:    V1 pool has {', '.join(v1_unbridged)} account(s); v2-provider-auth.mjs currently bridges anthropic and openai only.")
+    print(f"  V2 auth note:    pool has {', '.join(v1_unbridged)} account(s); v2-provider-auth.mjs bridges anthropic, openai, and xai.")
 PY
 	return 0
 }
@@ -312,6 +346,319 @@ _resolve_v2_preview_bin() {
 	return 1
 }
 
+_tabby_v1_audit_python() {
+	local tabby_lib="${SCRIPT_DIR}/tabby-python-lib.sh"
+	if [[ -f "$tabby_lib" ]]; then
+		# shellcheck source=tabby-python-lib.sh
+		source "$tabby_lib"
+		tabby_python && return 0
+	fi
+	if command -v python3 >/dev/null 2>&1 && python3 -c 'import yaml' >/dev/null 2>&1; then
+		printf 'python3\n'
+		return 0
+	fi
+	return 1
+}
+
+_v2_tabby_v1_launch_status() {
+	local audit_script="${SCRIPT_DIR}/tabby_v1_launch_audit.py"
+	[[ -f "$audit_script" ]] || return 0
+	local py_bin=""
+	py_bin=$(_tabby_v1_audit_python 2>/dev/null) || return 0
+	local report=""
+	report=$("$py_bin" "$audit_script" audit --format summary 2>/dev/null || true)
+	[[ -n "$report" ]] || return 0
+	local first_line="${report%%$'\n'*}"
+	printf '  Tabby V1 launch: %s\n' "$first_line"
+	if [[ "$report" == *$'\n'* ]]; then
+		local rest="${report#*$'\n'}"
+		while IFS= read -r line; do
+			[[ -n "$line" ]] && printf '                   %s\n' "${line#  }"
+		done <<<"$rest"
+	fi
+	return 0
+}
+
+cmd_migrate_tabby() {
+	local audit_script="${SCRIPT_DIR}/tabby_v1_launch_audit.py"
+	if [[ ! -f "$audit_script" ]]; then
+		printf 'Tabby V1 launch audit helper not found: %s\n' "$audit_script" >&2
+		return 1
+	fi
+	local py_bin=""
+	if ! py_bin=$(_tabby_v1_audit_python 2>/dev/null); then
+		printf 'Python with PyYAML is required for migrate-tabby; run: aidevops tabby sync\n' >&2
+		return 1
+	fi
+	local dry_run=0 tabby_config="" arg="" expect_config=0 has_config=0
+	for arg in "$@"; do
+		if [[ "$expect_config" -eq 1 ]]; then
+			tabby_config="$arg"
+			has_config=1
+			expect_config=0
+			continue
+		fi
+		case "$arg" in
+		--dry-run) dry_run=1 ;;
+		--tabby-config) expect_config=1 ;;
+		--tabby-config=*)
+			tabby_config="${arg#--tabby-config=}"
+			has_config=1
+			;;
+		-h | --help) _usage; return 0 ;;
+		*) printf 'Unknown option: %s\n' "$arg" >&2; _usage >&2; return 1 ;;
+		esac
+	done
+	if [[ "$expect_config" -eq 1 ]] || [[ "$has_config" -eq 1 && -z "$tabby_config" ]]; then
+		printf 'Option --tabby-config requires a non-empty path\n' >&2
+		return 1
+	fi
+	local -a py_args=("$audit_script")
+	[[ "$has_config" -eq 1 ]] && py_args+=(--tabby-config "$tabby_config")
+	py_args+=(migrate)
+	[[ "$dry_run" -eq 1 ]] && py_args+=(--dry-run)
+	"$py_bin" "${py_args[@]}"
+	return $?
+}
+
+# GH#42530: report user-defined V1 MCP servers absent from isolated V2 config.
+_v2_mcp_parity_status() {
+	[[ -f "$MCP_MIGRATE_HELPER" ]] || return 0
+	command -v python3 >/dev/null 2>&1 || return 0
+	local summary=""
+	summary=$(python3 "$MCP_MIGRATE_HELPER" audit --format summary 2>/dev/null || true)
+	[[ -n "$summary" ]] || return 0
+	local first=1 line=""
+	while IFS= read -r line; do
+		[[ -n "$line" ]] || continue
+		if [[ "$first" -eq 1 ]]; then
+			printf '  V2 user MCPs:    %s\n' "$line"
+			first=0
+		else
+			printf '                   %s\n' "$line"
+		fi
+	done <<<"$summary"
+	return 0
+}
+
+cmd_migrate_mcp() {
+	[[ -f "$MCP_MIGRATE_HELPER" ]] || {
+		printf 'MCP migration helper not found: %s\n' "$MCP_MIGRATE_HELPER" >&2
+		return 1
+	}
+	command -v python3 >/dev/null 2>&1 || {
+		printf 'python3 is required for migrate-mcp.\n' >&2
+		return 1
+	}
+	local -a global_args=()
+	local -a sub_args=()
+	local expect_opt="" arg="" opt_val=""
+	for arg in "$@"; do
+		if [[ -n "$expect_opt" ]]; then
+			if [[ -z "$arg" ]]; then
+				printf 'Option --%s requires a non-empty value\n' "$expect_opt" >&2
+				return 1
+			fi
+			case "$expect_opt" in
+			name) sub_args+=("--name" "$arg") ;;
+			v1-config) global_args+=("--v1-config" "$arg") ;;
+			v2-config) global_args+=("--v2-config" "$arg") ;;
+			service-json) global_args+=("--service-json" "$arg") ;;
+			*) ;;
+			esac
+			expect_opt=""
+			continue
+		fi
+		case "$arg" in
+		--dry-run | --no-test) sub_args+=("$arg") ;;
+		--name) expect_opt="name" ;;
+		--name=*)
+			opt_val="${arg#--name=}"
+			[[ -n "$opt_val" ]] || { printf 'Option --name requires a non-empty value\n' >&2; return 1; }
+			sub_args+=("--name" "$opt_val")
+			;;
+		--v1-config) expect_opt="v1-config" ;;
+		--v1-config=*)
+			opt_val="${arg#--v1-config=}"
+			[[ -n "$opt_val" ]] || { printf 'Option --v1-config requires a non-empty value\n' >&2; return 1; }
+			global_args+=("--v1-config" "$opt_val")
+			;;
+		--v2-config) expect_opt="v2-config" ;;
+		--v2-config=*)
+			opt_val="${arg#--v2-config=}"
+			[[ -n "$opt_val" ]] || { printf 'Option --v2-config requires a non-empty value\n' >&2; return 1; }
+			global_args+=("--v2-config" "$opt_val")
+			;;
+		--service-json) expect_opt="service-json" ;;
+		--service-json=*)
+			opt_val="${arg#--service-json=}"
+			[[ -n "$opt_val" ]] || { printf 'Option --service-json requires a non-empty value\n' >&2; return 1; }
+			global_args+=("--service-json" "$opt_val")
+			;;
+		-h | --help) _usage; return 0 ;;
+		*) printf 'Unknown option: %s\n' "$arg" >&2; _usage >&2; return 1 ;;
+		esac
+	done
+	if [[ -n "$expect_opt" ]]; then
+		printf 'Missing value for --%s\n' "$expect_opt" >&2
+		return 1
+	fi
+	python3 "$MCP_MIGRATE_HELPER" ${global_args[@]+"${global_args[@]}"} migrate ${sub_args[@]+"${sub_args[@]}"}
+	return $?
+}
+
+# GH#42529: report secret-free V1->V2 provider credential parity when V2 is active.
+_v2_provider_parity_status() {
+	[[ -f "$CREDENTIAL_MIGRATE_HELPER" ]] || return 0
+	command -v python3 >/dev/null 2>&1 || return 0
+	local summary=""
+	summary=$(python3 "$CREDENTIAL_MIGRATE_HELPER" audit --format summary 2>/dev/null || true)
+	[[ -n "$summary" ]] || return 0
+	local first=1 line=""
+	while IFS= read -r line; do
+		[[ -n "$line" ]] || continue
+		if [[ "$first" -eq 1 ]]; then
+			printf '  V2 providers:    %s\n' "$line"
+			first=0
+		else
+			printf '                   %s\n' "$line"
+		fi
+	done <<<"$summary"
+	return 0
+}
+
+cmd_migrate_credentials() {
+	[[ -f "$CREDENTIAL_MIGRATE_HELPER" ]] || {
+		printf 'Credential migration helper not found: %s\n' "$CREDENTIAL_MIGRATE_HELPER" >&2
+		return 1
+	}
+	command -v python3 >/dev/null 2>&1 || {
+		printf 'python3 is required for migrate-credentials.\n' >&2
+		return 1
+	}
+	local -a global_args=()
+	local -a sub_args=()
+	local expect_opt="" arg="" opt_name="" opt_val=""
+	for arg in "$@"; do
+		if [[ -n "$expect_opt" ]]; then
+			if [[ -z "$arg" ]]; then
+				printf 'Option --%s requires a non-empty value\n' "$expect_opt" >&2
+				return 1
+			fi
+			if [[ "$expect_opt" == provider ]]; then
+				sub_args+=("--${expect_opt}" "$arg")
+			else
+				global_args+=("--${expect_opt}" "$arg")
+			fi
+			expect_opt=""
+			continue
+		fi
+		case "$arg" in
+		--dry-run | --yes | -y) sub_args+=("$arg") ;;
+		--provider | --v1-auth | --v1-config | --v2-config | --v2-pool | --service-json)
+			expect_opt="${arg#--}"
+			;;
+		--provider=* | --v1-auth=* | --v1-config=* | --v2-config=* | --v2-pool=* | --service-json=*)
+			opt_name="${arg%%=*}"
+			opt_val="${arg#*=}"
+			if [[ -z "$opt_val" ]]; then
+				printf 'Option %s requires a non-empty value\n' "$opt_name" >&2
+				return 1
+			fi
+			if [[ "$opt_name" == --provider ]]; then
+				sub_args+=("$opt_name" "$opt_val")
+			else
+				global_args+=("$opt_name" "$opt_val")
+			fi
+			;;
+		-h | --help) _usage; return 0 ;;
+		*) printf 'Unknown option: %s\n' "$arg" >&2; _usage >&2; return 1 ;;
+		esac
+	done
+	if [[ -n "$expect_opt" ]]; then
+		printf 'Missing value for --%s\n' "$expect_opt" >&2
+		return 1
+	fi
+	python3 "$CREDENTIAL_MIGRATE_HELPER" ${global_args[@]+"${global_args[@]}"} migrate ${sub_args[@]+"${sub_args[@]}"}
+	return $?
+}
+
+# GH#42527: report active V1 session history import progress when V2 is active.
+_v2_history_parity_status() {
+	[[ -f "$HISTORY_MIGRATE_HELPER" ]] || return 0
+	command -v python3 >/dev/null 2>&1 || return 0
+	local summary=""
+	summary=$(python3 "$HISTORY_MIGRATE_HELPER" audit --format summary 2>/dev/null || true)
+	[[ -n "$summary" ]] || return 0
+	local first=1 line=""
+	while IFS= read -r line; do
+		[[ -n "$line" ]] || continue
+		if [[ "$first" -eq 1 ]]; then
+			printf '  V1 history:      %s\n' "$line"
+			first=0
+		else
+			printf '                   %s\n' "$line"
+		fi
+	done <<<"$summary"
+	return 0
+}
+
+cmd_migrate_history() {
+	[[ -f "$HISTORY_MIGRATE_HELPER" ]] || {
+		printf 'History migration helper not found: %s\n' "$HISTORY_MIGRATE_HELPER" >&2
+		return 1
+	}
+	command -v python3 >/dev/null 2>&1 || {
+		printf 'python3 is required for migrate-history.\n' >&2
+		return 1
+	}
+	local -a global_args=()
+	local -a sub_args=()
+	local expect_opt="" arg="" opt_name="" opt_val=""
+	for arg in "$@"; do
+		if [[ -n "$expect_opt" ]]; then
+			if [[ -z "$arg" ]]; then
+				printf 'Option --%s requires a non-empty value\n' "$expect_opt" >&2
+				return 1
+			fi
+			if [[ "$expect_opt" == limit ]]; then
+				sub_args+=("--${expect_opt}" "$arg")
+			else
+				global_args+=("--${expect_opt}" "$arg")
+			fi
+			expect_opt=""
+			continue
+		fi
+		case "$arg" in
+		--dry-run) sub_args+=("$arg") ;;
+		--source | --v2-db | --state-file | --service-json | --limit)
+			expect_opt="${arg#--}"
+			;;
+		--source=* | --v2-db=* | --state-file=* | --service-json=* | --limit=*)
+			opt_name="${arg%%=*}"
+			opt_val="${arg#*=}"
+			if [[ -z "$opt_val" ]]; then
+				printf 'Option %s requires a non-empty value\n' "$opt_name" >&2
+				return 1
+			fi
+			if [[ "$opt_name" == --limit ]]; then
+				sub_args+=("$opt_name" "$opt_val")
+			else
+				global_args+=("$opt_name" "$opt_val")
+			fi
+			;;
+		-h | --help) _usage; return 0 ;;
+		*) printf 'Unknown option: %s\n' "$arg" >&2; _usage >&2; return 1 ;;
+		esac
+	done
+	if [[ -n "$expect_opt" ]]; then
+		printf 'Missing value for --%s\n' "$expect_opt" >&2
+		return 1
+	fi
+	python3 "$HISTORY_MIGRATE_HELPER" ${global_args[@]+"${global_args[@]}"} migrate ${sub_args[@]+"${sub_args[@]}"}
+	return $?
+}
+
 cmd_status() {
 	_load_state
 	local preview="" active_profile="" v2_readiness=""
@@ -336,6 +683,12 @@ cmd_status() {
 	fi
 	if [[ -n "$preview" || "$active_profile" == "v2" ]]; then
 		_v2_oauth_pool_readiness
+		_v2_provider_parity_status
+		_v2_mcp_parity_status
+		_v2_history_parity_status
+	fi
+	if [[ "$active_profile" == "v2" ]]; then
+		_v2_tabby_v1_launch_status
 	fi
 	if [[ -n "${AIDEVOPS_OPENCODE_PROFILE:-}" ]]; then
 		printf '  Override:        AIDEVOPS_OPENCODE_PROFILE=%s\n' "$AIDEVOPS_OPENCODE_PROFILE"
@@ -772,6 +1125,10 @@ main() {
 	[[ $# -gt 0 ]] && shift
 	case "$command" in
 	status) cmd_status ;;
+	migrate-tabby) cmd_migrate_tabby "$@" ;;
+	migrate-mcp) cmd_migrate_mcp "$@" ;;
+	migrate-credentials) cmd_migrate_credentials "$@" ;;
+	migrate-history) cmd_migrate_history "$@" ;;
 	use-stable) cmd_use_stable "$@" ;;
 	help | -h | --help) _usage ;;
 	*) printf 'Unknown command: %s\n' "$command" >&2; _usage >&2; return 1 ;;

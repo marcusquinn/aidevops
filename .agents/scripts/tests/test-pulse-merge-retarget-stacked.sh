@@ -397,7 +397,7 @@ test_retarget_called_before_merge() {
 	# early-exit reader under pipefail, so no SIGPIPE flake (GH#35943).
 	local retarget_pos="" merge_pos=""
 	retarget_pos=$(grep -n -m1 -- '_retarget_stacked_children' <<<"$func_body" | cut -d: -f1) || retarget_pos=""
-	merge_pos=$(grep -n -m1 -- 'gh pr merge' <<<"$func_body" | cut -d: -f1) || merge_pos=""
+	merge_pos=$(grep -n -m1 -E -- 'gh pr merge|_pmp_gh_squash_merge' <<<"$func_body" | cut -d: -f1) || merge_pos=""
 
 	if [[ -z "$retarget_pos" || -z "$merge_pos" ]]; then
 		print_result "retarget called before merge in _process_single_ready_pr" 1 \

@@ -54,14 +54,11 @@ class AdmissionRecovery(unittest.TestCase):
         types = [event["type"] for event in events]
         self.assertNotIn("created-worktree", types)
         self.assertIn("worktree-recovery-authorized", types)
-        archive = report["results"][0]["archive"]
-        restored = self.root / "restored"
-        retirement._run([
-            "bash", str(retirement.SCRIPTS / "worktree-archive-helper.sh"),
-            "restore", archive, "--target", str(restored), "--verification-copy",
-        ])
-        self.assertEqual((restored / "result.txt").read_text(), "unfinished result\n")
-        self.assertFalse((restored / "private.ignored").exists())
+        wip = report["results"][0]["wip_sha"]
+        self.assertEqual(self.git("rev-parse", report["results"][0]["wip_ref"]), wip)
+        self.assertEqual(self.git("show", f"{wip}:result.txt"), "unfinished result")
+        names = self.git("ls-tree", "-r", "--name-only", wip).split()
+        self.assertNotIn("private.ignored", names)
 
     def test_live_owner_is_not_recovered(self):
         admit_session(self.store, self.target, os.getpid(), "live-fixture")
@@ -72,15 +69,9 @@ class AdmissionRecovery(unittest.TestCase):
 
     def test_recovery_resumes_without_removing_public_replacement(self):
         self.ended_owner()
-        native = retirement._git
-
-        def interrupted(*args):
-            result = native(*args)
-            if "move" in args:
-                raise OSError("fixture interruption")
-            return result
-
-        with patch.object(retirement, "_git", side_effect=interrupted):
+        # GH#42504: interrupted after the rename into the trash, before the journal.
+        with patch.object(retirement, "_release_admission",
+                          side_effect=OSError("fixture interruption")):
             report = self.cleanup()
         self.assertEqual(report["failed"], 1, report)
         self.assertFalse(self.target.exists())

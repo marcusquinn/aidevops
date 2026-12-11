@@ -922,8 +922,8 @@ _session_running() {
 	"$OPENCODE_RESTART_PS" -axo args= 2>/dev/null |
 		awk -v want="$sid" '
 			{ n = split($0, a, " "); b = a[1]; sub(/.*\//, "", b) }
-			b != "opencode" && b != ".opencode" { next }
-			{ for (i = 2; i < n; i++) if ((a[i] == "--session" || a[i] == "-s") && a[i + 1] == want) { found = 1; exit } }
+			b != "opencode" && b != ".opencode" && b != "opencode2" && b != ".opencode2" && b != "opencode-cli" && b != ".opencode-cli" && b != "opencode.exe" && b != ".opencode.exe" { next }
+			{ for (i = 2; i <= n; i++) if (((a[i] == "--session" || a[i] == "-s") && i < n && a[i + 1] == want) || a[i] == ("--session=" want)) { found = 1; exit } }
 			END { exit found ? 0 : 1 }'
 	return $?
 }
@@ -951,6 +951,71 @@ _tabby_bin() {
 	return 0
 }
 
+TABBY_OPEN_ERROR=""
+
+_tabby_marker_runtime() {
+	local sid="$1"
+	local marker="${RESTART_TABBY_RECOVERY_DIR}/${sid}/recovery.json"
+	local runtime=""
+	[[ -f "$marker" ]] || { printf 'v1'; return 0; }
+	runtime=$(jq -r '.runtime // "v1"' "$marker" 2>/dev/null || printf 'v1')
+	[[ -n "$runtime" ]] || runtime="v1"
+	printf '%s' "$runtime"
+	return 0
+}
+
+_tabby_v2_bin_available() {
+	if [[ -n "${OPENCODE_V2_BIN:-}" && -x "${OPENCODE_V2_BIN}" ]]; then
+		return 0
+	fi
+	if [[ -x "${HOME}/.local/bin/opencode2" ]]; then
+		return 0
+	fi
+	local from_path=""
+	from_path=$(command -v opencode2 2>/dev/null || true)
+	[[ -n "$from_path" && -x "$from_path" ]] || return 1
+	return 0
+}
+
+# _tabby_profile_effective_runtime <profile_override> — determine which OpenCode
+# runtime a newly opened Tabby profile tab (`aidevops opencode --tabby-shell`)
+# will launch. Ignores a caller-only AIDEVOPS_OPENCODE_PROFILE=v2 exported by an
+# interactive opencode2 shell, since the new Tabby tab starts in a fresh login
+# shell unless the profile itself sets AIDEVOPS_OPENCODE_PROFILE.
+_tabby_profile_effective_runtime() {
+	local profile_override="${1:-auto}"
+	local profile_helper="${SCRIPT_DIR}/opencode-runtime-profile.py"
+	local default_profile="v1"
+
+	if [[ "$profile_override" == "v1" ]]; then
+		printf 'v1'
+		return 0
+	fi
+	if [[ "$profile_override" == "v2" ]]; then
+		if _tabby_v2_bin_available; then
+			printf 'v2'
+		else
+			printf 'v1'
+		fi
+		return 0
+	fi
+	if [[ "${AIDEVOPS_OPENCODE_PROFILE:-}" == "v1" ]]; then
+		printf 'v1'
+		return 0
+	fi
+	if [[ -f "$profile_helper" ]] && command -v python3 >/dev/null 2>&1; then
+		default_profile=$(python3 "$profile_helper" default 2>/dev/null || printf 'v1')
+	fi
+	if [[ "$default_profile" == "v2" ]] && _tabby_v2_bin_available; then
+		if [[ ! -f "$profile_helper" ]] || ! command -v python3 >/dev/null 2>&1 || python3 "$profile_helper" v2-readiness >/dev/null 2>&1; then
+			printf 'v2'
+			return 0
+		fi
+	fi
+	printf 'v1'
+	return 0
+}
+
 # _tabby_open_session <sid> <cwd> — open the session in a new tab of the
 # project's Tabby profile, so it keeps the profile's name and colours. Tabby's
 # CLI cannot pass a directory or command to a profile, so a short-lived claim
@@ -959,20 +1024,31 @@ _tabby_bin() {
 _tabby_open_session() {
 	local sid="$1"
 	local cwd="$2"
-	local tabby py lookup name profile_dir claims claim
+	local tabby py lookup name profile_dir profile_override claims claim
+	local marker_runtime profile_runtime
+	TABBY_OPEN_ERROR=""
 	[[ "$sid" =~ ^ses_[A-Za-z0-9]{1,120}$ ]] || return 1
 	[[ -f "${RESTART_TABBY_RECOVERY_DIR}/${sid}/recovery.json" ]] || return 1
 	tabby=$(_tabby_bin) || return 1
 	# shellcheck source=tabby-python-lib.sh
 	source "${SCRIPT_DIR}/tabby-python-lib.sh" || return 1
 	py=$(tabby_python) || return 1
-	lookup=$("$py" "${SCRIPT_DIR}/tabby_session_resume.py" profile-for --dir "$cwd" 2>/dev/null) || return 1
-	IFS=$'\t' read -r name profile_dir <<<"$lookup"
+	lookup=$("$py" "${SCRIPT_DIR}/tabby_session_resume.py" profile-for --with-runtime --dir "$cwd" 2>/dev/null) || return 1
+	IFS=$'\t' read -r name profile_dir profile_override <<<"$lookup"
 	[[ -n "$name" && "$profile_dir" == /* ]] || return 1
+	marker_runtime=$(_tabby_marker_runtime "$sid")
+	profile_runtime=$(_tabby_profile_effective_runtime "${profile_override:-auto}")
+	# GH#42595: refuse before writing a claim or opening a Tabby tab when a V2
+	# session would land in a V1 Tabby profile (which would drop the foreign
+	# marker and open a stray blank V1 session).
+	if [[ "$marker_runtime" == "v2" && "$profile_runtime" != "v2" ]]; then
+		TABBY_OPEN_ERROR="Session ${sid} is an OpenCode V2 session, but Tabby profile '${name}' launches V1; resume directly with: cd -- $(printf '%q' "$cwd") && opencode2 --session ${sid}"
+		return 1
+	fi
 	claims="${RESTART_TABBY_RECOVERY_DIR}/launch-claims"
 	(umask 077 && mkdir -p "$claims") || return 1
 	claim="${claims}/$(date +%s)-${sid}.claim"
-	(umask 077 && printf 'session_id=%s\ndirectory=%s\ncreated=%s\n' "$sid" "$profile_dir" "$(date +%s)" >"${claim}.tmp") || return 1
+	(umask 077 && printf 'session_id=%s\ndirectory=%s\ncreated=%s\nruntime=%s\n' "$sid" "$profile_dir" "$(date +%s)" "$marker_runtime" >"${claim}.tmp") || return 1
 	mv -f "${claim}.tmp" "$claim" || return 1
 	if "$tabby" profile "$name" >/dev/null 2>&1 && _wait_session_running "$sid"; then
 		rm -f "$claim"
@@ -1147,7 +1223,11 @@ cmd_tabby_open() {
 	[[ "$dir" == /* ]] || { print_error "No Tabby recovery marker for ${sid}; pass --dir"; return 1; }
 	_restore_archived_session "$sid"
 	if ! _tabby_open_session "$sid" "$dir"; then
-		print_error "Could not reopen ${sid} in a Tabby profile tab (needs Tabby, a unique aidevops OpenCode profile for ${dir}, and the session's recovery marker)"
+		if [[ -n "${TABBY_OPEN_ERROR:-}" ]]; then
+			print_error "${TABBY_OPEN_ERROR}"
+		else
+			print_error "Could not reopen ${sid} in a Tabby profile tab (needs Tabby, a unique aidevops OpenCode profile for ${dir}, and the session's recovery marker)"
+		fi
 		return 1
 	fi
 	if [[ -f "$RESTART_MANIFEST" ]] && jq -e --arg s "$sid" '.entries[]? | select(.session_id == $s)' "$RESTART_MANIFEST" >/dev/null 2>&1; then

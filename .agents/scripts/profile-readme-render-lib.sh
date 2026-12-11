@@ -68,6 +68,12 @@ _friendly_app_name() {
 	org.mozilla.firefox) echo "Firefox" ;;
 	com.google.Chrome) echo "Chrome" ;;
 	com.microsoft.VSCode) echo "VS Code" ;;
+	com.google.antigravity) echo "Antigravity" ;;
+	com.google.antigravity-ide) echo "Antigravity IDE" ;;
+	ai.opencode.desktop) echo "OpenCode" ;;
+	com.tddworks.claudebar) echo "ClaudeBar" ;;
+	com.anthropic.claudefordesktop) echo "Claude" ;;
+	com.openai.codex) echo "Codex" ;;
 	com.canva.affinity) echo "Affinity" ;;
 	org.libreoffice.script) echo "LibreOffice" ;;
 	com.webcatalog.juli.facebook) echo "Facebook" ;;
@@ -267,12 +273,95 @@ EOF
 	return 0
 }
 
+# --- Map harness identifier to display name ---
+_harness_display_name() {
+	local harness="$1"
+	case "$harness" in
+	opencode) echo "OpenCode" ;;
+	opencode-v2) echo "OpenCode 2" ;;
+	antigravity) echo "Antigravity" ;;
+	agy) echo "Antigravity CLI (agy)" ;;
+	antigravity-ide) echo "Antigravity IDE" ;;
+	claude-code) echo "Claude Code" ;;
+	codex) echo "Codex" ;;
+	amp) echo "Amp" ;;
+	hermes) echo "Hermes" ;;
+	pi) echo "Pi" ;;
+	gemini-cli) echo "Gemini CLI" ;;
+	*) echo "$harness" ;;
+	esac
+	return 0
+}
+
+# --- Render one AI harness usage table row ---
+_render_harness_usage_row() {
+	local row="$1"
+	local label req_30d tok_30d req_all tok_all sess_all
+	IFS=$'\t' read -r label req_30d tok_30d req_all tok_all sess_all < <(
+		printf '%s' "$row" | jq -r '[
+			(.label // .harness // "Unknown"),
+			(.requests_30d // 0),
+			(.tokens_30d // 0),
+			(.requests_all // 0),
+			(.tokens_all // 0),
+			(.sessions_all // 0)
+		] | @tsv'
+	)
+	printf '| %s | %s | %s | %s | %s | %s |' \
+		"$label" "$(_format_number "$req_30d")" "$(_format_tokens "$tok_30d")" \
+		"$(_format_number "$req_all")" "$(_format_tokens "$tok_all")" "$(_format_number "$sess_all")"
+	return 0
+}
+
+# --- Render the AI Harness Usage table when multiple or non-OpenCode harnesses exist ---
+_render_harness_usage_table() {
+	local harnesses_json="$1"
+	if ! printf '%s' "$harnesses_json" | jq -e --arg array_type "${PROFILE_JSON_ARRAY_TYPE:-array}" '
+		type == $array_type
+		and ([.[] | select((.requests_all // 0) > 0)] as $active
+			| (($active | length) >= 2) or any($active[]; (.harness // "") != "opencode"))
+	' >/dev/null 2>&1; then
+		return 0
+	fi
+
+	local rows="" row=""
+	while IFS= read -r row; do
+		rows="${rows}$(_render_harness_usage_row "$row")
+"
+	done < <(printf '%s' "$harnesses_json" | jq -c 'sort_by(-(.requests_all // 0), .harness) | .[] | select((.requests_all // 0) > 0)')
+
+	local tot_req_30d tot_tok_30d tot_req_all tot_tok_all tot_sess_all
+	IFS=$'\t' read -r tot_req_30d tot_tok_30d tot_req_all tot_tok_all tot_sess_all < <(
+		printf '%s' "$harnesses_json" | jq -r '
+			[.[] | select((.requests_all // 0) > 0)]
+			| [
+				(map(.requests_30d // 0) | add // 0),
+				(map(.tokens_30d // 0) | add // 0),
+				(map(.requests_all // 0) | add // 0),
+				(map(.tokens_all // 0) | add // 0),
+				(map(.sessions_all // 0) | add // 0)
+			] | @tsv'
+	)
+
+	cat <<EOF
+
+## AI Harness Usage
+
+| Harness | Requests (30d) | Tokens (30d) | Requests (all time) | Tokens (all time) | Sessions (all time) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+${rows}| **Total** | **$(_format_number "$tot_req_30d")** | **$(_format_tokens "$tot_tok_30d")** | **$(_format_number "$tot_req_all")** | **$(_format_tokens "$tot_tok_all")** | **$(_format_number "$tot_sess_all")** |
+
+_Counts combine local harness logs across installed coding assistants (OpenCode, OpenCode 2, Antigravity, agy, Claude Code, Codex, Amp, Hermes, Pi, Gemini CLI). Terminal multiplexers such as Herdr attribute usage to each underlying harness without double-counting._
+EOF
+	return 0
+}
+
 # --- Re-emit the published model usage sections when the source is incomplete ---
 # Usage: _render_preserved_model_usage_sections <previous_readme_path>
-# Copies every "## AI Model Usage" section inside the STATS markers verbatim,
-# in the same shape _render_model_usage_table emits. Without a previous
-# README it states that usage is still being indexed instead of rendering an
-# unrelated fallback population (t19429).
+# Copies every "## AI Model Usage" and "## AI Harness Usage" section inside
+# the STATS markers verbatim, in the same shape the renderers emit. Without a
+# previous README it states that usage is still being indexed instead of
+# rendering an unrelated fallback population (t19429).
 _render_preserved_model_usage_sections() {
 	local previous_readme="${1:-}"
 	local sections=""
@@ -280,7 +369,7 @@ _render_preserved_model_usage_sections() {
 		sections=$(awk '
 			/<!-- STATS-START -->/ { in_stats = 1; next }
 			/<!-- STATS-END -->/ { in_stats = 0; keep = 0; next }
-			/^## / { keep = in_stats && ($0 ~ /^## AI Model Usage/) }
+			/^## / { keep = in_stats && ($0 ~ /^## AI (Model|Harness) Usage/) }
 			keep { print }
 		' "$previous_readme")
 	fi
@@ -540,6 +629,32 @@ _profile_period_json() {
 	return 0
 }
 
+# --- Format a footnote listing assistant harnesses included in session time ---
+_format_session_harnesses_note() {
+	local year_json="$1"
+	if ! printf '%s' "$year_json" | jq -e --arg array_type "${PROFILE_JSON_ARRAY_TYPE:-array}" '
+		(.harnesses | type) == $array_type
+		and (((.harnesses | length) >= 2) or any(.harnesses[]; . != "opencode"))
+	' >/dev/null 2>&1; then
+		return 0
+	fi
+	local harness="" labels=""
+	while IFS= read -r harness; do
+		[[ -n "$harness" ]] || continue
+		local name
+		name=$(_harness_display_name "$harness")
+		if [[ -n "$labels" ]]; then
+			labels="${labels}, ${name}"
+		else
+			labels="$name"
+		fi
+	done < <(printf '%s' "$year_json" | jq -r '.harnesses[]')
+	if [[ -n "$labels" ]]; then
+		printf '\n\n_Assistant session sources: %s._' "$labels"
+	fi
+	return 0
+}
+
 _generate_work_with_ai_table() {
 	local screen_json="$1"
 	local day_json="$2"
@@ -609,6 +724,8 @@ _generate_work_with_ai_table() {
 		[[ "$session_observed_days" -gt 0 && "$session_observed_days" -lt 330 ]]; then
 		session_coverage_note=$'\n\n'"_AI session 365-day totals cover ${session_observed_days} days of local assistant session history (not extrapolated)._"
 	fi
+	local session_harnesses_note=""
+	session_harnesses_note=$(_format_session_harnesses_note "$year_json")
 
 	cat <<EOF
 ## Work with AI
@@ -628,7 +745,7 @@ ${screen_notes}
 
 _Periods are completed local calendar days ending at midnight; today is excluded._
 
-_Human attention is unioned wall-clock time, so overlapping sessions are not double-counted. AI generation is additive machine work across sessions; it is not wall-clock concurrency._${session_coverage_note}
+_Human attention is unioned wall-clock time, so overlapping sessions are not double-counted. AI generation is additive machine work across sessions; it is not wall-clock concurrency._${session_coverage_note}${session_harnesses_note}
 EOF
 	return 0
 }
@@ -650,11 +767,12 @@ cmd_generate() {
 	month_json=$(_profile_period_json "$session_periods" "28d")
 	year_json=$(_profile_period_json "$session_periods" "year")
 
-	local model_usage_bundle model_json_30d model_json_all model_usage_status
+	local model_usage_bundle model_json_30d model_json_all model_usage_status harnesses_json
 	model_usage_bundle=$(_get_profile_model_usage_bundle)
 	model_usage_status=$(printf '%s' "$model_usage_bundle" | jq -r '.status // "ok"')
 	model_json_30d=$(printf '%s' "$model_usage_bundle" | jq -c '.recent // []')
 	model_json_all=$(printf '%s' "$model_usage_bundle" | jq -c '.all // []')
+	harnesses_json=$(printf '%s' "$model_usage_bundle" | jq -c '.harnesses // []')
 
 	local token_totals_30d token_totals_all
 	token_totals_30d=$(_token_totals_from_model_usage "$model_json_30d")
@@ -699,6 +817,7 @@ EOF
 	else
 		_render_model_usage_table "AI Model Usage (last 30 days)" "$model_json_30d" "$token_totals_30d"
 		_render_model_usage_table "AI Model Usage (all time)" "$model_json_all" "$token_totals_all"
+		_render_harness_usage_table "$harnesses_json"
 	fi
 	_generate_top_apps_section
 

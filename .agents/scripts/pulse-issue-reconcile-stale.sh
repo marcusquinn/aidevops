@@ -1096,6 +1096,34 @@ _normalize_stale_per_repo_backstop_due() {
 }
 
 #######################################
+# Return 0 when an open PR references issue $1 in repo $2, or when open-PR
+# verification fails (fail closed so Pass 2c never strips an assignee required
+# by an open PR's Maintainer Review & Assignee Gate, GH#42606).
+# Return 1 only when verified zero open PRs reference the issue.
+#######################################
+_normalize_available_has_open_pr() {
+	local issue_num="$1"
+	local slug="$2"
+	local open_pr_count="" open_pr_rc=0
+
+	declare -F gh_pr_list >/dev/null 2>&1 || return 1
+	open_pr_count=$(gh_pr_list --repo "$slug" --state open --search "$issue_num" --json number --jq 'length' 2>/dev/null) || open_pr_rc=$?
+	if [[ "$open_pr_rc" -ne 0 ]]; then
+		echo "[pulse-wrapper] Available stale assignment: skip #${issue_num} in ${slug} — cannot verify open PR count" >>"$LOGFILE"
+		return 0
+	fi
+	if [[ ! "$open_pr_count" =~ ^[0-9]+$ ]]; then
+		echo "[pulse-wrapper] Available stale assignment: skip #${issue_num} in ${slug} — invalid open PR count" >>"$LOGFILE"
+		return 0
+	fi
+	if [[ "$open_pr_count" -gt 0 ]]; then
+		echo "[pulse-wrapper] Available stale assignment: skip #${issue_num} in ${slug} — ${open_pr_count} open PR(s) reference this issue" >>"$LOGFILE"
+		return 0
+	fi
+	return 1
+}
+
+#######################################
 # Pass 2c (GH#39327): release stale assignees from open status:available +
 # auto-dispatch issues. _normalize_unassign_stale only sees active-status
 # issues and _action_rsd_single only heals status:done, so a reopened issue
@@ -1163,10 +1191,13 @@ _normalize_unassign_available_stale() {
 		candidates=$(printf '%s' "$listing" | jq -r --arg cutoff "$((now_epoch - threshold))" --arg frac "$frac_re" '
 			[.[] | select(
 				(.labels | map(.name)) as $l
-				| ($l | index("status:available")) and ($l | index("auto-dispatch"))
+				| (($l | index("status:available")) != null
+					or ([$l[] | select(startswith("status:"))] | length == 0))
+				and ($l | index("auto-dispatch"))
 				and ((.assignees // []) | length > 0)
 				and ([$l[] | select(. == "status:queued" or . == "status:in-progress"
 					or . == "status:in-review" or . == "status:claimed"
+					or . == "status:blocked" or . == "status:done"
 					or . == "hold-for-review" or . == "needs-maintainer-review"
 					or . == "parent-task" or . == "persistent" or . == "no-auto-dispatch")] | length == 0)
 				and ((.updatedAt | sub($frac; "Z") | strptime("%Y-%m-%dT%H:%M:%SZ") | mktime) < ($cutoff | tonumber))
@@ -1179,14 +1210,23 @@ _normalize_unassign_available_stale() {
 			[[ "$processed" -lt "$cap" ]] || break
 			processed=$((processed + 1))
 
-			local issue_json="" stale=""
+			local issue_json="" stale="" has_available=""
 			issue_json=$(printf '%s' "$listing" | jq -c --argjson n "$num" '.[] | select(.number == $n)' 2>/dev/null) || issue_json=""
 			[[ -n "$issue_json" ]] || continue
+			has_available=$(printf '%s' "$issue_json" | jq -r 'any(.labels[]?; .name == "status:available")' 2>/dev/null) || has_available="false"
+			if _normalize_available_has_open_pr "$num" "$slug"; then
+				continue
+			fi
 			stale=$(_pir_prior_lifecycle_assignees "$slug" "$num" "$issue_json") || stale=""
 			if [[ -n "$stale" ]]; then
-				if gh issue edit "$num" --repo "$slug" --remove-assignee "$stale" >/dev/null 2>&1; then
+				if [[ "$has_available" == "true" ]]; then
+					if gh issue edit "$num" --repo "$slug" --remove-assignee "$stale" >/dev/null 2>&1; then
+						released=$((released + 1))
+						echo "[pulse-wrapper] Available stale assignment: released prior-lifecycle assignees (${stale}) on #${num} in ${slug}" >>"$LOGFILE"
+					fi
+				elif set_issue_status "$num" "$slug" "available" --remove-assignee "$stale" >/dev/null 2>&1; then
 					released=$((released + 1))
-					echo "[pulse-wrapper] Available stale assignment: released prior-lifecycle assignees (${stale}) on #${num} in ${slug}" >>"$LOGFILE"
+					echo "[pulse-wrapper] Available stale assignment: restored status:available and released prior-lifecycle assignees (${stale}) on #${num} in ${slug}" >>"$LOGFILE"
 				fi
 				continue
 			fi

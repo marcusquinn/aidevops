@@ -127,6 +127,8 @@ PULSE_EVENTS_TICKLE_MAX_CACHE_AGE="${PULSE_EVENTS_TICKLE_MAX_CACHE_AGE:-900}"
 BATCH_SEARCH_LIMIT="${PULSE_BATCH_SEARCH_LIMIT:-200}"
 LOGFILE="${LOGFILE:-${HOME}/.aidevops/logs/pulse-wrapper.log}"
 PULSE_BATCH_CONDITIONAL_REST_ENABLED="${PULSE_BATCH_CONDITIONAL_REST_ENABLED:-1}"
+PULSE_BATCH_PREFETCH_MAX_PARALLEL="${PULSE_BATCH_PREFETCH_MAX_PARALLEL:-6}"
+[[ "$PULSE_BATCH_PREFETCH_MAX_PARALLEL" =~ ^[1-9][0-9]*$ ]] || PULSE_BATCH_PREFETCH_MAX_PARALLEL=6
 PULSE_BATCH_SEARCH_LAST_RESORT="${_PULSE_BATCH_SEARCH_LAST_RESORT_ENV:-${PULSE_BATCH_SEARCH_LAST_RESORT:-1}}"
 unset _PULSE_BATCH_SEARCH_LAST_RESORT_ENV
 
@@ -792,19 +794,112 @@ _conditional_rest_refresh_slug() {
 	return 1
 }
 
+_batch_prefetch_wait_for_slot() {
+	local max_parallel="$1"
+	shift
+	local live=0 pid=""
+	while true; do
+		live=0
+		for pid in "$@"; do
+			if kill -0 "$pid" 2>/dev/null; then
+				live=$((live + 1))
+			fi
+		done
+		[[ "$live" -lt "$max_parallel" ]] && return 0
+		sleep 0.2
+	done
+}
+
+_conditional_rest_per_slug_serial() {
+	local kind="$1"
+	shift
+	local slug=""
+	for slug in "$@"; do
+		[[ -n "$slug" ]] || continue
+		if ! _conditional_rest_refresh_slug "$kind" "$slug"; then
+			_CONDITIONAL_REST_FAILED_SLUGS="${_CONDITIONAL_REST_FAILED_SLUGS:+${_CONDITIONAL_REST_FAILED_SLUGS},}${slug}"
+		fi
+	done
+	[[ -z "$_CONDITIONAL_REST_FAILED_SLUGS" ]] || return 1
+	return 0
+}
+
+_conditional_rest_collect_shard_results() {
+	local tmpdir="$1"
+	shift
+	local idx=0 slug="" result_file="" sub_rc="" c304="" cref="" cmiss="" cwr=""
+	for slug in "$@"; do
+		result_file="${tmpdir}/${idx}.result"
+		sub_rc="1" c304="0" cref="0" cmiss="0" cwr="0"
+		if [[ -s "$result_file" ]]; then
+			IFS='|' read -r sub_rc c304 cref cmiss cwr <"$result_file" || true
+		fi
+		[[ "$c304" =~ ^[0-9]+$ ]] && _OWNER_CONDITIONAL_304=$((_OWNER_CONDITIONAL_304 + c304))
+		[[ "$cref" =~ ^[0-9]+$ ]] && _OWNER_CONDITIONAL_REFRESHES=$((_OWNER_CONDITIONAL_REFRESHES + cref))
+		[[ "$cmiss" =~ ^[0-9]+$ ]] && _OWNER_CONDITIONAL_MISSES=$((_OWNER_CONDITIONAL_MISSES + cmiss))
+		[[ "$cwr" =~ ^[0-9]+$ ]] && _OWNER_CACHE_WRITES=$((_OWNER_CACHE_WRITES + cwr))
+		if [[ "$sub_rc" != "0" ]]; then
+			_CONDITIONAL_REST_FAILED_SLUGS="${_CONDITIONAL_REST_FAILED_SLUGS:+${_CONDITIONAL_REST_FAILED_SLUGS},}${slug}"
+		fi
+		idx=$((idx + 1))
+	done
+	return 0
+}
+
 _conditional_rest_per_slug() {
 	local kind="$1"
 	local slugs="${2:-}"
 	# Bash 3.2 output parameter, scoped by each owner/collection caller.
 	_CONDITIONAL_REST_FAILED_SLUGS=""
 	[[ -n "$slugs" ]] || return 1
+	local -a slug_list=()
 	local slug=""
 	while IFS= read -r slug; do
 		[[ -n "$slug" ]] || continue
-		if ! _conditional_rest_refresh_slug "$kind" "$slug"; then
-			_CONDITIONAL_REST_FAILED_SLUGS="${_CONDITIONAL_REST_FAILED_SLUGS:+${_CONDITIONAL_REST_FAILED_SLUGS},}${slug}"
+		slug_list+=("$slug")
+	done < <(tr ',' '\n' <<<"$slugs")
+	[[ "${#slug_list[@]}" -gt 0 ]] || return 1
+
+	local max_parallel="${PULSE_BATCH_PREFETCH_MAX_PARALLEL:-6}"
+	[[ "$max_parallel" =~ ^[1-9][0-9]*$ ]] || max_parallel=6
+	if [[ "${#slug_list[@]}" -le 1 || "$max_parallel" -le 1 ]]; then
+		_conditional_rest_per_slug_serial "$kind" "${slug_list[@]}"
+		return $?
+	fi
+
+	local tmpdir=""
+	mkdir -p "$BATCH_CACHE_DIR" 2>/dev/null || true
+	tmpdir=$(mktemp -d "${BATCH_CACHE_DIR}/.cond-rest.XXXXXX" 2>/dev/null) || {
+		_conditional_rest_per_slug_serial "$kind" "${slug_list[@]}"
+		return $?
+	}
+
+	local -a pids=()
+	local idx=0 pid=""
+	for slug in "${slug_list[@]}"; do
+		if [[ "${#pids[@]}" -ge "$max_parallel" ]]; then
+			_batch_prefetch_wait_for_slot "$max_parallel" "${pids[@]}"
 		fi
-	done < <(tr ',' '\n' <<< "$slugs")
+		(
+			_OWNER_CONDITIONAL_304=0
+			_OWNER_CONDITIONAL_REFRESHES=0
+			_OWNER_CONDITIONAL_MISSES=0
+			_OWNER_CACHE_WRITES=0
+			sub_rc=0
+			_conditional_rest_refresh_slug "$kind" "$slug" || sub_rc=$?
+			printf '%s|%s|%s|%s|%s\n' \
+				"$sub_rc" "$_OWNER_CONDITIONAL_304" "$_OWNER_CONDITIONAL_REFRESHES" \
+				"$_OWNER_CONDITIONAL_MISSES" "$_OWNER_CACHE_WRITES" >"${tmpdir}/${idx}.result"
+		) &
+		pids+=($!)
+		idx=$((idx + 1))
+	done
+	for pid in "${pids[@]}"; do
+		wait "$pid" 2>/dev/null || true
+	done
+
+	_conditional_rest_collect_shard_results "$tmpdir" "${slug_list[@]}"
+	rm -rf "$tmpdir"
 	[[ -z "$_CONDITIONAL_REST_FAILED_SLUGS" ]] || return 1
 	return 0
 }
@@ -1081,22 +1176,93 @@ _events_tickle_skip_is_safe() {
 # =============================================================================
 # Subcommand: refresh
 # =============================================================================
+_batch_filter_awake_slugs_serial() {
+	local slug=""
+	for slug in "$@"; do
+		[[ -n "$slug" ]] || continue
+		pulse_repo_scan_allowed "$slug" || continue
+		_BATCH_AWAKE_SLUGS="${_BATCH_AWAKE_SLUGS:+${_BATCH_AWAKE_SLUGS},}${slug}"
+		if pulse_repo_wake_pending "$slug"; then
+			_BATCH_FORCE_REFRESH=1
+		fi
+	done
+	return 0
+}
+
+_batch_filter_awake_slugs() {
+	local slugs="$1"
+	_BATCH_AWAKE_SLUGS=""
+	_BATCH_FORCE_REFRESH=0
+	local -a repo_slugs=()
+	local slug=""
+	IFS=',' read -r -a repo_slugs <<<"$slugs"
+	[[ "${#repo_slugs[@]}" -gt 0 ]] || return 0
+
+	local max_parallel="${PULSE_BATCH_PREFETCH_MAX_PARALLEL:-6}"
+	[[ "$max_parallel" =~ ^[1-9][0-9]*$ ]] || max_parallel=6
+	if [[ "${#repo_slugs[@]}" -le 1 || "$max_parallel" -le 1 ]]; then
+		_batch_filter_awake_slugs_serial "${repo_slugs[@]}"
+		return 0
+	fi
+
+	local tmpdir=""
+	mkdir -p "$BATCH_CACHE_DIR" 2>/dev/null || true
+	tmpdir=$(mktemp -d "${BATCH_CACHE_DIR}/.dormancy-probe.XXXXXX" 2>/dev/null) || {
+		_batch_filter_awake_slugs_serial "${repo_slugs[@]}"
+		return 0
+	}
+
+	local -a pids=()
+	local idx=0 pid=""
+	for slug in "${repo_slugs[@]}"; do
+		[[ -n "$slug" ]] || { idx=$((idx + 1)); continue; }
+		if [[ "${#pids[@]}" -ge "$max_parallel" ]]; then
+			_batch_prefetch_wait_for_slot "$max_parallel" "${pids[@]}"
+		fi
+		(
+			if pulse_repo_scan_allowed "$slug"; then
+				if pulse_repo_wake_pending "$slug"; then
+					printf '1|1\n' >"${tmpdir}/${idx}.awake"
+				else
+					printf '1|0\n' >"${tmpdir}/${idx}.awake"
+				fi
+			else
+				printf '0|0\n' >"${tmpdir}/${idx}.awake"
+			fi
+		) &
+		pids+=($!)
+		idx=$((idx + 1))
+	done
+	for pid in "${pids[@]}"; do
+		wait "$pid" 2>/dev/null || true
+	done
+
+	local awake_flag="" wake_flag=""
+	idx=0
+	for slug in "${repo_slugs[@]}"; do
+		awake_flag="0" wake_flag="0"
+		if [[ -s "${tmpdir}/${idx}.awake" ]]; then
+			IFS='|' read -r awake_flag wake_flag <"${tmpdir}/${idx}.awake" || true
+		fi
+		if [[ "$awake_flag" == "1" ]]; then
+			_BATCH_AWAKE_SLUGS="${_BATCH_AWAKE_SLUGS:+${_BATCH_AWAKE_SLUGS},}${slug}"
+			[[ "$wake_flag" == "1" ]] && _BATCH_FORCE_REFRESH=1
+		fi
+		idx=$((idx + 1))
+	done
+	rm -rf "$tmpdir"
+	return 0
+}
+
 _refresh_awake_owner() {
 	local owner="$1" slugs="$2" graphql_remaining="$3"
 	# Filter only enabled slugs selected by _group_repos_by_owner. Never use
 	# this scheduling state for PR merge/repair/checkpoint recovery stages.
-	local awake_slugs="" slug="" force_refresh=0 repo_slugs=()
 	# shellcheck source=./pulse-repo-dormancy.sh
 	source "${SCRIPT_DIR}/pulse-repo-dormancy.sh"
-	IFS=',' read -r -a repo_slugs <<<"$slugs"
-	for slug in "${repo_slugs[@]}"; do
-		pulse_repo_scan_allowed "$slug" || continue
-		awake_slugs="${awake_slugs:+$awake_slugs,}$slug"
-		if pulse_repo_wake_pending "$slug"; then
-			force_refresh=1
-		fi
-	done
-	slugs="$awake_slugs"
+	_batch_filter_awake_slugs "$slugs"
+	local force_refresh="${_BATCH_FORCE_REFRESH:-0}"
+	slugs="${_BATCH_AWAKE_SLUGS:-}"
 	[[ -n "$slugs" ]] || return 0
 
 	# Owner tickle can suppress a refresh only when no per-repo wake is pending.

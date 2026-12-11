@@ -71,12 +71,42 @@ mkdir -p "$SANDBOX/global-v2" "$SANDBOX/global-v1"
 ln -s "$SANDBOX/bin/oc-v2" "$SANDBOX/global-v2/opencode"
 ln -s "$SANDBOX/bin/oc-v1" "$SANDBOX/global-v1/opencode"
 assert_eq "shared: installed V2 without override" "v2" \
-	"$(env -u AIDEVOPS_OPENCODE_PROFILE -u OPENCODE_CONFIG PATH="$SANDBOX/global-v2:$PATH" python3 "$HELPER" shared)"
+	"$(env -u AIDEVOPS_OPENCODE_PROFILE -u OPENCODE_CONFIG -u OPENCODE_CONFIG_DIR -u XDG_CONFIG_HOME PATH="$SANDBOX/global-v2:$PATH" python3 "$HELPER" shared)"
 assert_eq "shared: explicit V1 rollback wins" "v1" \
-	"$(env -u OPENCODE_CONFIG AIDEVOPS_OPENCODE_PROFILE=v1 PATH="$SANDBOX/global-v2:$PATH" python3 "$HELPER" shared)"
+	"$(env -u OPENCODE_CONFIG -u OPENCODE_CONFIG_DIR -u XDG_CONFIG_HOME AIDEVOPS_OPENCODE_PROFILE=v1 PATH="$SANDBOX/global-v2:$PATH" python3 "$HELPER" shared)"
 assert_eq "shared: isolated V2 session override ignored" "v1" \
 	"$(AIDEVOPS_OPENCODE_PROFILE=v2 OPENCODE_CONFIG="$SANDBOX/isolated.json" PATH="$SANDBOX/global-v1:$PATH" \
 		python3 "$HELPER" shared 2>/dev/null)"
+
+# GH#42542: shared config must fail safe to v1 when global opencode is missing
+# or V1, skip isolated V2 runtime bins on PATH, and ignore bare/isolated V2
+# profile overrides against a global V1 binary.
+PYTHON_BIN=$(command -v python3)
+mkdir -p "$SANDBOX/empty-bin" "$SANDBOX/sys-bin" "$SANDBOX/fake-home/.aidevops/runtimes/opencode-v2/runtime/node_modules/.bin"
+ln -s "$(command -v bash)" "$SANDBOX/sys-bin/bash"
+ln -s "$(command -v env)" "$SANDBOX/sys-bin/env"
+ln -s "$SANDBOX/bin/oc-v2" "$SANDBOX/fake-home/.aidevops/runtimes/opencode-v2/runtime/node_modules/.bin/opencode"
+v2_bin_dir="$SANDBOX/fake-home/.aidevops/runtimes/opencode-v2/runtime/node_modules/.bin"
+assert_eq "installed: skips isolated V2 bin and finds later global V1" "v1" \
+	"$(HOME="$SANDBOX/fake-home" PATH="$v2_bin_dir:$SANDBOX/global-v1:$SANDBOX/sys-bin" "$PYTHON_BIN" "$HELPER" installed)"
+assert_eq "installed: skips isolated V2 bin when no global opencode exists" "" \
+	"$(HOME="$SANDBOX/fake-home" PATH="$v2_bin_dir:$SANDBOX/empty-bin:$SANDBOX/sys-bin" "$PYTHON_BIN" "$HELPER" installed)"
+assert_eq "shared: missing global opencode fails safe to v1 despite default=v2" "v1" \
+	"$(env -u AIDEVOPS_OPENCODE_PROFILE -u AIDEVOPS_OPENCODE_GLOBAL_V2 -u OPENCODE_CONFIG -u OPENCODE_CONFIG_DIR -u XDG_CONFIG_HOME \
+		HOME="$SANDBOX/fake-home" PATH="$v2_bin_dir:$SANDBOX/empty-bin:$SANDBOX/sys-bin" "$PYTHON_BIN" "$HELPER" shared 2>/dev/null)"
+assert_eq "shared: bare AIDEVOPS_OPENCODE_PROFILE=v2 refused when global opencode is V1" "v1" \
+	"$(env -u OPENCODE_CONFIG -u OPENCODE_CONFIG_DIR -u XDG_CONFIG_HOME -u AIDEVOPS_OPENCODE_GLOBAL_V2 \
+		AIDEVOPS_OPENCODE_PROFILE=v2 PATH="$SANDBOX/global-v1:$SANDBOX/sys-bin" "$PYTHON_BIN" "$HELPER" shared 2>/dev/null)"
+assert_eq "shared: AIDEVOPS_OPENCODE_GLOBAL_V2=1 still refused when global opencode is V1" "v1" \
+	"$(env -u OPENCODE_CONFIG -u OPENCODE_CONFIG_DIR -u XDG_CONFIG_HOME \
+		AIDEVOPS_OPENCODE_PROFILE=v2 AIDEVOPS_OPENCODE_GLOBAL_V2=1 PATH="$SANDBOX/global-v1:$SANDBOX/sys-bin" "$PYTHON_BIN" "$HELPER" shared 2>/dev/null)"
+assert_eq "shared: V2 XDG_CONFIG_HOME marks isolated session without OPENCODE_CONFIG" "v1" \
+	"$(env -u OPENCODE_CONFIG -u OPENCODE_CONFIG_DIR \
+		HOME="$SANDBOX/fake-home" XDG_CONFIG_HOME="$SANDBOX/fake-home/.aidevops/runtimes/opencode-v2/config" \
+		AIDEVOPS_OPENCODE_PROFILE=v2 PATH="$SANDBOX/global-v1:$SANDBOX/sys-bin" "$PYTHON_BIN" "$HELPER" shared 2>/dev/null)"
+assert_eq "shared: explicit AIDEVOPS_OPENCODE_GLOBAL_V2=1 succeeds when global opencode absent" "v2" \
+	"$(env -u OPENCODE_CONFIG -u OPENCODE_CONFIG_DIR -u XDG_CONFIG_HOME \
+		AIDEVOPS_OPENCODE_PROFILE=v2 AIDEVOPS_OPENCODE_GLOBAL_V2=1 PATH="$SANDBOX/empty-bin:$SANDBOX/sys-bin" "$PYTHON_BIN" "$HELPER" shared 2>/dev/null)"
 
 status_json=$(PATH="$SANDBOX/bin:$PATH" AIDEVOPS_AGENTS_DIR="$REPO_ROOT/.agents" \
 	AIDEVOPS_OPENCODE_PROFILE=v2 "$REPO_ROOT/.agents/scripts/opencode-pin-canary.sh" status --json)
@@ -105,19 +135,25 @@ setup_track_skipped() { return 0; }
 setup_track_deferred() { return 0; }
 setup_track_configured() { return 0; }
 opencode_config_path_is_v2_owned() { return 1; }
-find_opencode_config() { printf '%s\n' "$HOME/.config/opencode/opencode.json"; return 0; }
-aidevops_opencode_profile_id() { printf '%s\n' "${AIDEVOPS_OPENCODE_PROFILE:-v1}"; return 0; }
+find_opencode_config() {
+	printf '%s\n' "$HOME/.config/opencode/opencode.json"
+	return 0
+}
+aidevops_opencode_profile_id() {
+	printf '%s\n' "${AIDEVOPS_OPENCODE_PROFILE:-v1}"
+	return 0
+}
 # shellcheck source=/dev/null
 source "$REPO_ROOT/.agents/scripts/setup/modules/mcp-setup.sh"
 config="$HOME/.config/opencode/opencode.json"
 managed="$HOME/.aidevops/agents/plugins/opencode-aidevops"
 jq -n --arg old "file://$managed/index.mjs" --arg current "file://$managed/v2-plugin" \
-  '{plugin:[$old,"file:///foreign/plugins/opencode-aidevops/index.mjs"],plugins:[$current,"other-plugin"]}' >"$config"
+	'{plugin:[$old,"file:///foreign/plugins/opencode-aidevops/index.mjs"],plugins:[$current,"other-plugin"]}' >"$config"
 ln -s "$managed" "$HOME/.config/opencode/plugins/opencode-aidevops"
 chmod 755 "$HOME/.config" "$HOME/.config/opencode"
 AIDEVOPS_INSTALL_OPENCODE2_PREVIEW=0 setup_opencode_runtime_plugins
 jq -e --arg url "file://$managed/v2-plugin" \
-  '(.plugins | index($url)) != null and (.plugins | index("other-plugin")) != null and (.plugins | index("file:///foreign/plugins/opencode-aidevops/index.mjs")) != null and (has("plugin") | not)' "$config" >/dev/null
+	'(.plugins | index($url)) != null and (.plugins | index("other-plugin")) != null and (.plugins | index("file:///foreign/plugins/opencode-aidevops/index.mjs")) != null and (has("plugin") | not)' "$config" >/dev/null
 [[ ! -L "$HOME/.config/opencode/plugins/opencode-aidevops" ]]
 assert_eq "global config mode unchanged" "755" "$(test_file_mode "$HOME/.config/opencode")"
 before=$(<"$config")
@@ -157,8 +193,108 @@ if env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY -u OPENROUTER_API_KEY -u GEMINI_AP
 	printf 'FAIL: v2-readiness should fail without V2 auth\n' >&2
 	exit 1
 fi
+if env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY -u OPENROUTER_API_KEY -u GEMINI_API_KEY -u GOOGLE_GENERATIVE_AI_API_KEY -u XAI_API_KEY -u DEEPSEEK_API_KEY \
+	python3 "$HELPER" v2-readiness --headless >/dev/null 2>&1; then
+	printf 'FAIL: v2-readiness --headless should still fail without V2 auth\n' >&2
+	exit 1
+fi
 mkdir -p "$HOME/.aidevops/runtimes/opencode-v2/auth"
 printf '{"providers":{"anthropic":{"accounts":[{"email":"a@example.com","enabled":true}]}}}\n' >"$HOME/.aidevops/runtimes/opencode-v2/auth/oauth-pool.json"
 assert_eq "v2-readiness with pool + model" "ready" "$(env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY python3 "$HELPER" v2-readiness)"
+
+# GH#42535: v2-readiness accepts non-free V2 state/opencode/model.json entries,
+# rejects free-only state entries, and --headless requires auth only.
+printf '{"plugins":["file://existing"],"default_agent":"Build+"}\n' >"$v2_config"
+v2_state_dir="$HOME/.aidevops/runtimes/opencode-v2/state/opencode"
+mkdir -p "$v2_state_dir"
+assert_eq "v2-readiness --headless with auth and no model" "ready" "$(env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY python3 "$HELPER" v2-readiness --headless)"
+printf '{"recent":[{"providerID":"opencode","modelID":"big-pickle"},{"providerID":"openrouter","modelID":"foo-free"}]}\n' >"${v2_state_dir}/model.json"
+if env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY -u OPENROUTER_API_KEY -u GEMINI_API_KEY -u GOOGLE_GENERATIVE_AI_API_KEY -u XAI_API_KEY -u DEEPSEEK_API_KEY \
+	python3 "$HELPER" v2-readiness >/dev/null 2>&1; then
+	printf 'FAIL: v2-readiness should reject free-only model.json entries\n' >&2
+	exit 1
+fi
+printf '{"recent":[{"providerID":"anthropic","modelID":"claude-opus-5-5"}],"variant":{"anthropic/claude-opus-5-5":"high"}}\n' >"${v2_state_dir}/model.json"
+assert_eq "v2-readiness with state/opencode/model.json" "ready" "$(env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY python3 "$HELPER" v2-readiness)"
+
+# GH#42535: V1-to-V2 seeding falls back to V1 state/opencode/model.json when V1
+# opencode.json omits `model`, skipping free entries and preserving existing V2 state.
+v1_state_dir="$HOME/.local/state/opencode"
+mkdir -p "$v1_state_dir"
+jq -n '{default_agent: "Build+", agent: {"Build+": {mode: "primary"}}}' >"$config"
+printf '{"recent":[{"providerID":"opencode","modelID":"flint-v1.1-free"},{"providerID":"anthropic","modelID":"claude-opus-5-5"}],"variant":{"anthropic/claude-opus-5-5":"xhigh"}}\n' >"${v1_state_dir}/model.json"
+# When V2 state/opencode/model.json already holds a non-free model, do not overwrite with V1 state model.
+printf '{"plugins":["file://existing"],"default_agent":"Build+"}\n' >"$v2_config"
+AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_runtime_plugins
+jq -e '(has("model") | not)' "$v2_config" >/dev/null
+# When V2 has no state/opencode/model.json, seed model and variant from V1 state/opencode/model.json.
+rm -f "${v2_state_dir}/model.json"
+AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_runtime_plugins
+jq -e '.model == "anthropic/claude-opus-5-5" and .agents["Build+"].variant == "xhigh"' "$v2_config" >/dev/null
+
+# GH#42570: legacy isolated V2 OAuth pool automatically merges into unified
+# ~/.aidevops/oauth-pool.json under .lock.d and archives to .migrated.
+unified_pool="$HOME/.aidevops/oauth-pool.json"
+legacy_v2_pool="$HOME/.aidevops/runtimes/opencode-v2/auth/oauth-pool.json"
+cat >"$unified_pool" <<'JSON'
+{
+  "anthropic": [
+    {"email": "keep@example.com", "status": "active", "expires": 2000},
+    {"email": "upgrade@example.com", "status": "active", "expires": 1000}
+  ]
+}
+JSON
+cat >"$legacy_v2_pool" <<'JSON'
+{
+  "anthropic": [
+    {"email": "keep@example.com", "status": "auth-error", "expires": 9999},
+    {"email": "upgrade@example.com", "status": "active", "expires": 3000},
+    {"email": "only-v2@example.com", "status": "active", "expires": 1500}
+  ],
+  "openai": [
+    {"email": "oa@example.com", "status": "active", "expires": 2500}
+  ]
+}
+JSON
+AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_runtime_plugins
+[[ ! -e "$legacy_v2_pool" && -f "${legacy_v2_pool}.migrated" ]]
+jq -e '(.anthropic | length == 3)
+  and (.anthropic[] | select(.email == "keep@example.com") | .status == "active" and .expires == 2000)
+  and (.anthropic[] | select(.email == "upgrade@example.com") | .expires == 3000)
+  and (.anthropic[] | select(.email == "only-v2@example.com") | .expires == 1500)
+  and (.openai | length == 1 and .[0].email == "oa@example.com")' "$unified_pool" >/dev/null
+assert_eq "v2-readiness resolves unified pool after migration" "ready" "$(env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY python3 "$HELPER" v2-readiness)"
+
+# GH#42588: when a live V2 service still pins the legacy OAuth pool in its env,
+# setup merges accounts into unified_pool but retains legacy_v2_pool until restart.
+rm -f "${legacy_v2_pool}.migrated"
+cat >"$legacy_v2_pool" <<'JSON'
+{
+  "anthropic": [
+    {"email": "live-svc@example.com", "status": "active", "expires": 4000}
+  ]
+}
+JSON
+AIDEVOPS_OAUTH_POOL_FILE="$legacy_v2_pool" python3 -c 'import time; time.sleep(30)' &
+live_legacy_pid=$!
+trap 'kill "$live_legacy_pid" 2>/dev/null || true; rm -rf "$SANDBOX"' EXIT
+mkdir -p "${v2_state_dir}"
+printf '{"pid": %d, "url": "http://127.0.0.1:4096"}\n' "$live_legacy_pid" >"${v2_state_dir}/service.json"
+AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_runtime_plugins
+[[ -f "$legacy_v2_pool" && ! -e "${legacy_v2_pool}.migrated" ]]
+jq -e 'any(.anthropic[]; .email == "live-svc@example.com")' "$unified_pool" >/dev/null
+kill "$live_legacy_pid" 2>/dev/null || true
+wait "$live_legacy_pid" 2>/dev/null || true
+
+# Once the restarted service uses unified_pool, setup archives legacy_v2_pool.
+AIDEVOPS_OAUTH_POOL_FILE="$unified_pool" python3 -c 'import time; time.sleep(30)' &
+live_unified_pid=$!
+trap 'kill "$live_unified_pid" 2>/dev/null || true; rm -rf "$SANDBOX"' EXIT
+printf '{"pid": %d, "url": "http://127.0.0.1:4096"}\n' "$live_unified_pid" >"${v2_state_dir}/service.json"
+AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_runtime_plugins
+[[ ! -e "$legacy_v2_pool" && -f "${legacy_v2_pool}.migrated" ]]
+kill "$live_unified_pid" 2>/dev/null || true
+wait "$live_unified_pid" 2>/dev/null || true
+rm -f "${v2_state_dir}/service.json"
 
 printf 'OpenCode runtime profile tests passed\n'

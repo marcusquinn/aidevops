@@ -92,6 +92,192 @@ _source_access_git() {
 	return $?
 }
 
+# Note: OpenSSH `git verify-tag` verifies Ed25519 signatures only; PQ SSH key
+# exchange (mlkem768x25519-sha256) protects transport confidentiality, NOT Git
+# commit or release tag signatures (GH#41230). When a pinned ML-DSA-65 release
+# key and signed release manifest are present (or required), verify both.
+_source_access_pq_manifest_py_helpers() {
+	cat <<'PY'
+import base64, hashlib, json, os, subprocess, sys, tempfile
+from pathlib import Path
+(repo_root, tag_commit, version, pq_pub_path, manifest_path, git_bin, ssh_keygen,
+ openssl_bin, signer_identity, allowed_signers_text, core_src, helper_src,
+ docs_src, setup_src, test_mode) = sys.argv[1:16]
+CLEAN_ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "GIT_NO_REPLACE_OBJECTS": "1"}
+ENC_ASCII = "ascii"
+ENC_UTF8 = "utf-8"
+K_SCHEMA = "schema"
+K_SIGNED_AT = "signed_at"
+
+def git_show(spec: str) -> bytes:
+    res = subprocess.run([git_bin, "-C", repo_root, "show", spec], env=CLEAN_ENV,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, timeout=15)
+    if res.returncode != 0:
+        raise SystemExit(1)
+    return res.stdout
+
+def spki_fingerprint(pem_bytes: bytes) -> str:
+    lines = [ln.strip() for ln in pem_bytes.decode(ENC_ASCII).strip().splitlines()]
+    if len(lines) < 3 or lines[0] != "-----BEGIN PUBLIC KEY-----" or lines[-1] != "-----END PUBLIC KEY-----":
+        raise SystemExit(1)
+    der = base64.b64decode("".join(lines[1:-1]).encode(ENC_ASCII), validate=True)
+    return "SHA256:" + base64.b64encode(hashlib.sha256(der).digest()).decode(ENC_ASCII).rstrip("=")
+
+def b64d_urlsafe(val: object) -> bytes:
+    if not isinstance(val, str) or not val:
+        raise SystemExit(1)
+    return base64.b64decode((val + ("=" * (-len(val) % 4))).encode(ENC_ASCII), altchars=b"-_", validate=True)
+
+def verify_pq(pub_pem: bytes, message: bytes, sig_bytes: bytes) -> bool:
+    try:
+        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PublicKey
+        pub = serialization.load_pem_public_key(pub_pem)
+        if not isinstance(pub, MLDSA65PublicKey):
+            return False
+        pub.verify(sig_bytes, message)
+        return True
+    except ImportError:
+        pass
+    except (InvalidSignature, ValueError):
+        return False
+    cands = [openssl_bin] + (["/opt/homebrew/opt/openssl@3/bin/openssl", "/usr/local/opt/openssl@3/bin/openssl"]
+                             if test_mode == "1" and os.geteuid() != 0 else [])
+    chosen = ""
+    for cand in cands:
+        if not cand or not os.path.isfile(cand):
+            continue
+        p = subprocess.run([cand, "list", "-signature-algorithms"], env=CLEAN_ENV,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, timeout=5)
+        if p.returncode == 0 and b"ML-DSA-65" in p.stdout:
+            chosen = cand
+            break
+    if not chosen:
+        return False
+    with tempfile.TemporaryDirectory(prefix="aidevops-sa-mldsa-") as tmp:
+        os.chmod(tmp, 0o700)
+        pub_f, msg_f, sig_f = Path(tmp) / "pub.pem", Path(tmp) / "msg.bin", Path(tmp) / "sig.bin"
+        pub_f.write_bytes(pub_pem); msg_f.write_bytes(message); sig_f.write_bytes(sig_bytes)
+        res = subprocess.run([chosen, "pkeyutl", "-verify", "-rawin", "-pubin", "-inkey", str(pub_f),
+                              "-in", str(msg_f), "-sigfile", str(sig_f)], env=CLEAN_ENV,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, timeout=10)
+        return res.returncode == 0
+PY
+	return 0
+}
+
+_source_access_pq_manifest_py_verify() {
+	cat <<'PY'
+doc = json.loads(Path(manifest_path).read_bytes().decode(ENC_UTF8))
+if not isinstance(doc, dict) or set(doc) != {"manifest", "ed25519_signature", "pq_signature"}:
+    raise SystemExit(1)
+record = doc["manifest"]
+expected_keys = {K_SCHEMA, "version", "commit", "tag", K_SIGNED_AT, "signature_algorithm", "pq_key_fingerprint", "files"}
+if (not isinstance(record, dict) or set(record) != expected_keys
+        or record[K_SCHEMA] != "aidevops-release-manifest/v1"
+        or record["signature_algorithm"] != "ed25519+ml-dsa-65"
+        or type(record[K_SIGNED_AT]) is not int or record[K_SIGNED_AT] <= 0
+        or record["commit"] != tag_commit or record["version"] != version
+        or record["tag"] != f"v{version.lstrip('v')}"):
+    raise SystemExit(1)
+pub_pem = Path(pq_pub_path).read_bytes()
+if record["pq_key_fingerprint"] != spki_fingerprint(pub_pem):
+    raise SystemExit(1)
+files = record["files"]
+if not isinstance(files, dict) or not all(s in files for s in (core_src, helper_src, docs_src, setup_src)):
+    raise SystemExit(1)
+for rel_path, expected_sha in files.items():
+    if (not isinstance(rel_path, str) or not rel_path or rel_path.startswith("/")
+            or ".." in Path(rel_path).parts or not isinstance(expected_sha, str)):
+        raise SystemExit(1)
+    if hashlib.sha256(git_show(f"{tag_commit}:{rel_path}")).hexdigest() != expected_sha:
+        raise SystemExit(1)
+payload = json.dumps(record, sort_keys=True, separators=(",", ":")).encode(ENC_UTF8)
+ssh_sig = doc["ed25519_signature"]
+if not isinstance(ssh_sig, str) or "BEGIN SSH SIGNATURE" not in ssh_sig:
+    raise SystemExit(1)
+with tempfile.TemporaryDirectory(prefix="aidevops-sa-ssh-") as tmp:
+    os.chmod(tmp, 0o700)
+    allowed_f, sig_f = Path(tmp) / "allowed_signers", Path(tmp) / "manifest.sig"
+    allowed_f.write_text(allowed_signers_text, encoding=ENC_UTF8)
+    os.chmod(allowed_f, 0o600)
+    sig_f.write_text(ssh_sig + "\n", encoding=ENC_UTF8)
+    ssh_res = subprocess.run([ssh_keygen, "-Y", "verify", "-f", str(allowed_f), "-I", signer_identity,
+                              "-n", "aidevops-release-manifest-v1", "-s", str(sig_f)], input=payload,
+                             env=CLEAN_ENV, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, timeout=10)
+    if ssh_res.returncode != 0:
+        raise SystemExit(1)
+pq_env = doc["pq_signature"]
+if (not isinstance(pq_env, dict) or set(pq_env) != {K_SCHEMA, "algorithm", "namespace", "signature"}
+        or pq_env[K_SCHEMA] != "aidevops-pq-signature/v1" or pq_env["algorithm"] != "ml-dsa-65"
+        or pq_env["namespace"] != "aidevops-release-manifest-v1"):
+    raise SystemExit(1)
+sig_bytes = b64d_urlsafe(pq_env["signature"])
+if len(sig_bytes) != 3309 or not verify_pq(pub_pem, b"aidevops-mldsa65-v1\naidevops-release-manifest-v1\n" + payload, sig_bytes):
+    raise SystemExit(1)
+PY
+	return 0
+}
+
+_source_access_verify_pq_release_manifest() {
+	local repo_root="$1"
+	local tag_commit="$2"
+	local version="$3"
+	local pq_pub="${_SOURCE_ACCESS_BROKER_DIR}/release-mldsa65.pub"
+	local require_pq="${AIDEVOPS_SOURCE_ACCESS_REQUIRE_PQ_MANIFEST:-0}"
+	local test_mode="${AIDEVOPS_SOURCE_ACCESS_TEST_MODE:-0}"
+	local git_bin=""
+	local ssh_keygen=""
+	local py_bin=""
+	local openssl_bin=""
+	local signer_keys_joined=""
+	local signer_key=""
+	local has_pq_pub=0
+
+	if [[ "$test_mode" == "1" && -n "${AIDEVOPS_SOURCE_ACCESS_PQ_RELEASE_PUB:-}" ]]; then
+		pq_pub="$AIDEVOPS_SOURCE_ACCESS_PQ_RELEASE_PUB"
+	fi
+	[[ -e "$pq_pub" || -L "$pq_pub" ]] && has_pq_pub=1
+	if [[ "$require_pq" != "1" && "$has_pq_pub" -eq 0 ]]; then
+		return 0
+	fi
+	if [[ "$test_mode" == "1" ]]; then
+		[[ -f "$pq_pub" && ! -L "$pq_pub" ]] || return 1
+	else
+		_source_access_root_owned_mode "$pq_pub" 644 file || return 1
+	fi
+	local manifest_path="${repo_root}/.aidevops-release-manifest.json"
+	if [[ "$test_mode" == "1" && -n "${AIDEVOPS_SOURCE_ACCESS_PQ_MANIFEST:-}" ]]; then
+		manifest_path="$AIDEVOPS_SOURCE_ACCESS_PQ_MANIFEST"
+	fi
+	[[ -f "$manifest_path" && ! -L "$manifest_path" ]] || return 1
+	git_bin=$(_source_access_system_path git) || return 1
+	ssh_keygen=$(_source_access_system_path ssh-keygen) || return 1
+	openssl_bin=$(_source_access_system_path openssl 2>/dev/null || true)
+	local -a py_flags=("-I" "-B")
+	if [[ "$test_mode" == "1" && -n "${AIDEVOPS_VAULT_PYTHON:-}" && -x "${AIDEVOPS_VAULT_PYTHON}" ]]; then
+		py_bin="$AIDEVOPS_VAULT_PYTHON"
+		py_flags=("-s" "-E" "-B")
+	else
+		py_bin=$(_source_access_system_path python3) || return 1
+	fi
+	for signer_key in "${_SOURCE_ACCESS_RELEASE_SIGNER_KEYS[@]}"; do
+		signer_keys_joined+="${_SOURCE_ACCESS_RELEASE_SIGNER_IDENTITY} namespaces=\"aidevops-release-manifest-v1\" ${signer_key}"$'\n'
+	done
+	{
+		_source_access_pq_manifest_py_helpers
+		_source_access_pq_manifest_py_verify
+	} | "$py_bin" "${py_flags[@]}" - \
+		"$repo_root" "$tag_commit" "$version" "$pq_pub" "$manifest_path" \
+		"$git_bin" "$ssh_keygen" "$openssl_bin" \
+		"$_SOURCE_ACCESS_RELEASE_SIGNER_IDENTITY" "$signer_keys_joined" \
+		"$_SOURCE_ACCESS_CORE_SOURCE" "$_SOURCE_ACCESS_HELPER_SOURCE" \
+		"$_SOURCE_ACCESS_DOCUMENTS_SOURCE" "$_SOURCE_ACCESS_SETUP_SOURCE" \
+		"$test_mode" >/dev/null 2>&1
+	return $?
+}
+
 _source_access_verify_release_tag() {
 	local repo_root="$1"
 	local tag_object="$2"
@@ -177,6 +363,7 @@ _source_access_release_commit() {
 	_source_access_git -C "$repo_root" cat-file -e "${tag_commit}:${_SOURCE_ACCESS_CORE_SOURCE}" 2>/dev/null || return 1
 	_source_access_git -C "$repo_root" cat-file -e "${tag_commit}:${_SOURCE_ACCESS_HELPER_SOURCE}" 2>/dev/null || return 1
 	_source_access_git -C "$repo_root" cat-file -e "${tag_commit}:${_SOURCE_ACCESS_SETUP_SOURCE}" 2>/dev/null || return 1
+	_source_access_verify_pq_release_manifest "$repo_root" "$tag_commit" "$version" || return 1
 
 	printf '%s\n' "$tag_commit"
 	return 0
@@ -276,12 +463,31 @@ _source_access_broker_current() {
 	return 0
 }
 
+_source_access_trust_v2_pq_matches() {
+	local marker_pq_sha="$1"
+	local marker_checkpoint="$2"
+	local pq_pub="${_SOURCE_ACCESS_BROKER_DIR}/source-access-mldsa65.pub"
+	local actual_sha=""
+
+	_source_access_root_owned_mode "$pq_pub" 644 file || return 1
+	[[ "$marker_pq_sha" == pq_public_key_sha256=* ]] || return 1
+	[[ "$marker_checkpoint" == pq_checkpoint_at=* ]] || return 1
+	[[ "${marker_checkpoint#pq_checkpoint_at=}" =~ ^[1-9][0-9]*$ ]] || return 1
+	actual_sha=$(_source_access_system python3 -I -c \
+		'import hashlib,sys; from pathlib import Path; print(hashlib.sha256(Path(sys.argv[1]).read_bytes()).hexdigest())' \
+		"$pq_pub" 2>/dev/null) || return 1
+	[[ "${marker_pq_sha#pq_public_key_sha256=}" == "$actual_sha" ]]
+	return $?
+}
+
 _source_access_trust_current() {
 	local public_key="${_SOURCE_ACCESS_BROKER_DIR}/source-access.pub"
 	local trust_marker="${_SOURCE_ACCESS_BROKER_DIR}/source-access.trust"
 	local marker_schema=""
 	local marker_key_source=""
 	local marker_public_key=""
+	local marker_pq_sha=""
+	local marker_checkpoint=""
 	local marker_extra=""
 	local public_key_value=""
 	local public_key_extra=""
@@ -298,14 +504,36 @@ _source_access_trust_current() {
 	{
 		IFS= read -r marker_schema &&
 			IFS= read -r marker_key_source &&
-			IFS= read -r marker_public_key &&
-			! IFS= read -r marker_extra
+			IFS= read -r marker_public_key
 	} <"$trust_marker" || return 1
+	if [[ "$marker_schema" == "schema=aidevops-source-access-trust/v2" ]]; then
+		{
+			IFS= read -r _ &&
+				IFS= read -r _ &&
+				IFS= read -r _ &&
+				IFS= read -r marker_pq_sha &&
+				IFS= read -r marker_checkpoint &&
+				! IFS= read -r marker_extra
+		} <"$trust_marker" || return 1
+		_source_access_trust_v2_pq_matches "$marker_pq_sha" "$marker_checkpoint" || return 1
+	elif [[ "$marker_schema" == "schema=aidevops-source-access-trust/v1" ]]; then
+		local pq_pub="${_SOURCE_ACCESS_BROKER_DIR}/source-access-mldsa65.pub"
+		if [[ -e "$pq_pub" || -L "$pq_pub" ]]; then
+			return 1
+		fi
+		{
+			IFS= read -r _ &&
+				IFS= read -r _ &&
+				IFS= read -r _ &&
+				! IFS= read -r marker_extra
+		} <"$trust_marker" || return 1
+	else
+		return 1
+	fi
 	{
 		IFS= read -r public_key_value &&
 			! IFS= read -r public_key_extra
 	} <"$public_key" || return 1
-	[[ "$marker_schema" == "schema=aidevops-source-access-trust/v1" ]] || return 1
 	[[ "$marker_key_source" == "key_source=dedicated" ]] || return 1
 	[[ "$marker_public_key" == public_key=* ]] || return 1
 	marker_public_key="${marker_public_key#public_key=}"

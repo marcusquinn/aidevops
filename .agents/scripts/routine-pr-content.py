@@ -188,6 +188,9 @@ if __name__ == "__main__":
             print(sync_ref(blob(json.load(sys.stdin)["head"]))[:40].decode())
         elif sys.argv[1] == "--sync-validate":
             print(validate_sync(sys.argv[2], json.load(sys.stdin)))
+        elif sys.argv[1] == "--star-history-validate":
+            from _routine_pr_star_history import validate_star_history
+            print(validate_star_history(sys.argv[2], blob(json.load(sys.stdin)["head"])))
         else:
             print(validate(sys.argv[1], sys.argv[2], json.load(sys.stdin)))
     except (ValueError, KeyError, TypeError, OSError, IndexError) as error:

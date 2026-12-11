@@ -459,8 +459,28 @@ _is_assigned_check_hold_for_review() {
 	local meta_json="$1"
 	local issue_number="${2:-unknown}"
 	local repo_slug="${3:-unknown}"
-	_is_assigned_check_label_block "$meta_json" "$issue_number" "$repo_slug" \
-		"hold-for-review" "HOLD_FOR_REVIEW_BLOCKED" "hold-for-review-check"
+	local block_signal="HOLD_FOR_REVIEW_BLOCKED"
+	if _is_assigned_check_label_block "$meta_json" "$issue_number" "$repo_slug" \
+		"hold-for-review" "$block_signal" "hold-for-review-check"; then
+		return 0
+	fi
+	# GH#42612 #aidevops:trust-boundary: date-gated review:YYYY-MM-DD labels block
+	# dispatch unconditionally (including once the date arrives, when Pulse wakes a
+	# review rather than blind auto-dispatch). Triage review:approve/feedback/decline
+	# labels do not match the strict date pattern.
+	local review_date_hit="" _jq_rc=0
+	review_date_hit=$(printf '%s' "$meta_json" |
+		jq -r '(.labels // [])[].name | select(test("^review:[0-9]{4}-[0-9]{2}-[0-9]{2}$"))' 2>/dev/null | sed -n '1p') || _jq_rc=$?
+	if [[ "$_jq_rc" -ne 0 ]]; then
+		printf 'GUARD_UNCERTAIN (reason=jq-failure call=review-date-hold-check issue=%s repo=%s)\n' \
+			"$issue_number" "$repo_slug"
+		return 0
+	fi
+	if [[ -n "$review_date_hit" ]]; then
+		printf '%s (label=%s)\n' "$block_signal" "$review_date_hit"
+		return 0
+	fi
+	return 1
 }
 
 #######################################

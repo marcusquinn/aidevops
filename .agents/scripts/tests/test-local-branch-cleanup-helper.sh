@@ -140,15 +140,16 @@ assert_has "$result" 'failed race ref changed after scan'
 [[ "$(git -C "$REPO" rev-parse refs/heads/race)" == "$TEST_NEW_SHA" ]] || fail 'moved ref lost'
 [[ "$(git -C "$REPO" worktree list --porcelain)" != *"$ROOT/transport"* ]] || fail 'transport left registered after refusal'
 
-# Guarded cleanup reclaims transports leaked before GH#35490 (registered with
-# the default backend by a creator that has exited) but keeps live or
-# content-bearing ones.
+# GH#42509: an unenrolled transport leaked by a dead creator is still reclaimed
+# (the forward producer no longer enrolls), but an enrolled transport is left to
+# the lifecycle registry so Bash removal cannot create an unattributed absence.
+# Live or content-bearing transports are kept either way.
 SCRIPTS="${TEST_DIR}/.."
 export AIDEVOPS_CLEANUP_LOG="$ROOT/cleanup.log"
 leaked=$(bash -c 'source "$1/shared-constants.sh"; source "$1/worktree-paths.sh"
 	source "$1/shared-worktree-create.sh"
 	path=$(aidevops_generate_worktree_path "$2" "local-branch-cleanup-$$") || exit 1
-	AIDEVOPS_WORKTREE_CREATE_OWNER_PID=$$ worktree_create_registered "$2" "$path" HEAD --detach --no-checkout >/dev/null 2>&1 || exit 1
+	AIDEVOPS_LIFECYCLE_DISABLED=1 AIDEVOPS_WORKTREE_CREATE_OWNER_PID=$$ worktree_create_registered "$2" "$path" HEAD --detach --no-checkout >/dev/null 2>&1 || exit 1
 	printf "%s\n" "$path"' _ "$SCRIPTS" "$REPO") || fail 'could not create leaked transport fixture'
 live="$ROOT/transport/repo-local-branch-cleanup-$$"
 git -C "$REPO" worktree add -q --detach --no-checkout "$live" HEAD
@@ -156,6 +157,10 @@ dead_pid=$(bash -c 'printf "%s" "$$"')
 content="$ROOT/transport/repo-remote-branch-cleanup-${dead_pid}"
 git -C "$REPO" worktree add -q --detach "$content" HEAD
 printf 'work\n' >"$content/untracked"
+enrolled="$ROOT/transport/repo-local-branch-cleanup-${dead_pid}"
+git -C "$REPO" worktree add -q --detach --no-checkout "$enrolled" HEAD
+enrolled_gitdir=$(git -C "$enrolled" rev-parse --absolute-git-dir)
+printf '{}\n' >"${enrolled_gitdir}/aidevops-generation.json"
 reclaimed=$(bash -c 'source "$1/shared-constants.sh"; source "$1/audit-worktree-removal-helper.sh"
 	# Fixture creators and content are checked below; unrelated login daemons
 	# must not turn this deterministic census into degraded host visibility.
@@ -164,9 +169,11 @@ reclaimed=$(bash -c 'source "$1/shared-constants.sh"; source "$1/audit-worktree-
 [[ ! -e "$leaked" && "$(git -C "$REPO" worktree list --porcelain)" != *"$leaked"* ]] || fail 'leaked transport not reclaimed'
 [[ -d "$live" ]] || fail 'transport with a live creator was reclaimed'
 [[ -f "$content/untracked" ]] || fail 'content-bearing transport was reclaimed'
+[[ -d "$enrolled" ]] || fail 'enrolled transport was reclaimed behind the registry'
 assert_has "$(cat "$AIDEVOPS_CLEANUP_LOG")" 'branch-cleanup-transport-reclaim'
 git -C "$REPO" worktree remove --force "$live"
 git -C "$REPO" worktree remove --force "$content"
+git -C "$REPO" worktree remove --force "$enrolled"
 
 # local_only (no origin): local default-branch ancestry is merge evidence.
 rm -f "$BIN/git"

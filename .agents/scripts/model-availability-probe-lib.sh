@@ -832,6 +832,12 @@ probe_provider() {
 		return $?
 	fi
 
+	# Custom providers declared in the active/framework model routing table (GH#42627)
+	if declare -F _custom_provider_is_declared >/dev/null 2>&1 && _custom_provider_is_declared "$provider"; then
+		_probe_custom_provider "$provider" "$quiet"
+		return $?
+	fi
+
 	# Resolve API key or OAuth token — resolve_api_key checks env vars,
 	# gopass, credentials.sh, and OpenCode auth.json (in that order).
 	local api_key key_exit=0

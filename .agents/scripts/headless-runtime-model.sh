@@ -803,6 +803,8 @@ _build_run_cmd() {
 	if [[ -n "$agent_name" ]]; then
 		printf '%s\0' --agent "$agent_name"
 	fi
+	# V1 and V2 share this resume form. On V2, _prepare_run_attempt_command
+	# drops sessions the standalone store cannot resolve (GH#42455).
 	if [[ -n "$persisted_session" ]]; then
 		printf '%s\0' --session "$persisted_session" --continue
 	fi

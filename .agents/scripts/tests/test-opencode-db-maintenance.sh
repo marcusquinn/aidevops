@@ -858,14 +858,16 @@ case "${@: -1}" in
 101) printf '/Applications/OpenCode.app/Contents/MacOS/opencode-cli\n' ;;
 102) printf 'opencode2\n' ;;
 103) printf 'bash\n' ;;
+104) printf '/opt/test/.aidevops/runtimes/opencode-v2/runtime/node_modules/@opencode/cli/bin/opencode.exe\n' ;;
 esac
 MOCK_PS_V2
 	chmod +x "$mock_ps"
 	OPENCODE_DB_PS_COMMAND="$mock_ps" _opencode_db_holder_is_opencode 101 &&
 		OPENCODE_DB_PS_COMMAND="$mock_ps" _opencode_db_holder_is_opencode 102 &&
+		OPENCODE_DB_PS_COMMAND="$mock_ps" _opencode_db_holder_is_opencode 104 &&
 		! OPENCODE_DB_PS_COMMAND="$mock_ps" _opencode_db_holder_is_opencode 103
 ); then
-	_pass "idle gate accepts opencode-cli and opencode2 holders and rejects unrelated processes"
+	_pass "idle gate accepts opencode-cli, opencode2, and opencode.exe holders and rejects unrelated processes"
 else
 	_fail "idle gate V2 holder comm check failed"
 fi

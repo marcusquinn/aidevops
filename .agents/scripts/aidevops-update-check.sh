@@ -629,17 +629,19 @@ _in_isolated_runtime_session() {
 # -----------------------------------------------------------------------------
 # _scrub_inherited_opencode_session_env: run in a background setup subshell.
 # GH#33046: an inherited per-process OPENCODE_CONFIG/OPENCODE_CONFIG_DIR must
-# never become setup's write target. GH#41007: a foreign OPENCODE_CONFIG is also
-# the only evidence that AIDEVOPS_OPENCODE_PROFILE came from an isolated runtime
-# session (the opencode2 shim), so drop that profile with it. Same rule as
-# shared_config_profile() in opencode-runtime-profile.py; a profile exported
-# without a foreign OPENCODE_CONFIG stays an explicit operator choice.
+# never become setup's write target. GH#41007/GH#42542: a foreign OPENCODE_CONFIG
+# or V2-owned OPENCODE_CONFIG_DIR/XDG_CONFIG_HOME proves AIDEVOPS_OPENCODE_PROFILE
+# came from an isolated runtime session (the opencode2 shim), so drop the profile,
+# V2-owned XDG dirs, and the isolated V2 runtime node_modules/.bin PATH entry.
+# A profile exported without any isolated markers stays an explicit operator choice.
 # -----------------------------------------------------------------------------
 _scrub_inherited_opencode_session_env() {
 	local session_config="${OPENCODE_CONFIG:-}"
 	local shared_config="${HOME}/.config/opencode/opencode.json"
-	local session_real="" shared_real=""
-	if [[ -n "${AIDEVOPS_OPENCODE_PROFILE:-}" && -n "$session_config" ]]; then
+	local v2_root="${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}"
+	local session_real="" shared_real="" isolated=0
+	v2_root="${v2_root%/}"
+	if [[ -n "$session_config" ]]; then
 		session_real=$(python3 -c 'import os, sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' \
 			"$session_config" 2>/dev/null) || session_real=""
 		shared_real=$(python3 -c 'import os, sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' \
@@ -647,10 +649,39 @@ _scrub_inherited_opencode_session_env() {
 		session_config="${session_config/#\~/$HOME}"
 		if [[ -z "$session_real" || "$session_real" != "$shared_real" ]] &&
 			[[ "$session_config" != "$shared_config" && ! "$session_config" -ef "$shared_config" ]]; then
-			unset AIDEVOPS_OPENCODE_PROFILE
+			isolated=1
 		fi
 	fi
+	local dir_val="" xdg_var=""
+	for dir_val in "${OPENCODE_CONFIG_DIR:-}" "${XDG_CONFIG_HOME:-}"; do
+		case "${dir_val%/}" in
+		"$v2_root" | "$v2_root"/* | */.aidevops/runtimes/opencode-v2 | */.aidevops/runtimes/opencode-v2/*)
+			isolated=1
+			;;
+		esac
+	done
+	[[ "$isolated" -eq 1 && -n "${AIDEVOPS_OPENCODE_PROFILE:-}" ]] && unset AIDEVOPS_OPENCODE_PROFILE
 	unset OPENCODE_CONFIG OPENCODE_CONFIG_DIR
+	for xdg_var in XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME; do
+		dir_val="${!xdg_var:-}"
+		case "${dir_val%/}" in
+		"$v2_root" | "$v2_root"/* | */.aidevops/runtimes/opencode-v2 | */.aidevops/runtimes/opencode-v2/*)
+			unset "$xdg_var"
+			;;
+		esac
+	done
+	local -a path_entries=()
+	local cleaned_path="" entry=""
+	IFS=':' read -r -a path_entries <<<"${PATH:-}"
+	for entry in ${path_entries[@]+"${path_entries[@]}"}; do
+		case "${entry%/}" in
+		"${v2_root}/runtime/node_modules/.bin" | */.aidevops/runtimes/opencode-v2/runtime/node_modules/.bin)
+			continue
+			;;
+		esac
+		cleaned_path="${cleaned_path:+${cleaned_path}:}${entry}"
+	done
+	[[ -n "$cleaned_path" ]] && PATH="$cleaned_path"
 	return 0
 }
 
@@ -1185,6 +1216,21 @@ _refresh_oauth_tokens() {
 	return 0
 }
 
+# Surface unresolved auto-update deploy refusals (e.g. exit 78 source-access
+# broker mismatch, GH#42570) so users on auto-update see the required action.
+_check_auto_update_refusal() {
+	local state_file="${AIDEVOPS_AUTO_UPDATE_STATE_FILE:-$HOME/.aidevops/cache/auto-update-state.json}"
+	[[ -f "$state_file" && ! -L "$state_file" ]] || return 0
+	command -v jq >/dev/null 2>&1 || return 0
+	local status="" reason=""
+	status=$(jq -r '.last_status // ""' "$state_file" 2>/dev/null || true)
+	[[ "$status" == "deploy_refused" ]] || return 0
+	reason=$(jq -r '.last_reason // ""' "$state_file" 2>/dev/null || true)
+	reason="${reason:-Auto-update deployment was refused (exit 78); run aidevops auto-update status}"
+	echo "AUTO_UPDATE_DEPLOY_REFUSED: ${reason}"
+	return 0
+}
+
 # -----------------------------------------------------------------------------
 # _run_session_advisories: collect and emit all session-start advisories.
 # Extracted from main() to keep function complexity under 100 lines.
@@ -1197,7 +1243,7 @@ _run_session_advisories() {
 
 	local runtime_hint nudge_output session_warning security_posture
 	local secret_hygiene advisories_output contribution_watch origin_notice
-	local signing_nudge script_drift stuck_index hotfix_notice gh_slurp_notice
+	local signing_nudge script_drift stuck_index hotfix_notice gh_slurp_notice auto_update_refusal
 	runtime_hint=$(_get_runtime_hint "$app_name")
 	nudge_output=$(_check_local_models "$script_dir")
 	session_warning=$(_check_session_count "$script_dir")
@@ -1214,6 +1260,7 @@ _run_session_advisories() {
 	script_drift=$(_check_script_drift)
 	# t2245: detect stuck 3-way merge state in canonical repos.
 	stuck_index=$(_detect_stuck_index_conflict)
+	auto_update_refusal=$(_check_auto_update_refusal)
 	# t2398: check for hotfix signal tags requiring immediate runner propagation.
 	if [[ -n "$current_version" ]]; then
 		hotfix_notice=$(_check_hotfix_available "$current_version")
@@ -1234,11 +1281,13 @@ _run_session_advisories() {
 	[[ -n "$pulse_health" ]] && echo "$pulse_health"
 	[[ -n "$script_drift" ]] && echo "$script_drift"
 	[[ -n "$stuck_index" ]] && echo "$stuck_index"
+	[[ -n "$auto_update_refusal" ]] && echo "$auto_update_refusal"
 	[[ -n "${hotfix_notice:-}" ]] && echo "$hotfix_notice"
 
+	local cached_advisories="${gh_slurp_notice:+$gh_slurp_notice$'\n'}${auto_update_refusal:+$auto_update_refusal$'\n'}$advisories_output"
 	_write_cache "$cache_dir" "$output" "$runtime_hint" "$nudge_output" \
 		"$session_warning" "$security_posture" "$secret_hygiene" \
-		"${gh_slurp_notice:+$gh_slurp_notice$'\n'}$advisories_output" "$contribution_watch"
+		"$cached_advisories" "$contribution_watch"
 
 	_refresh_oauth_tokens
 

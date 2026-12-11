@@ -94,12 +94,38 @@ def scrub_output(raw):
     return scrub("".join(lines))
 
 
+_WATCHER_NOISE_RE = re.compile(
+    r'(?:message="watcher\b|service=watcher\b|\bwatcher\s+(?:subscribe|subscribed|started|stopping|stopped|ready|ignore)\b)',
+    re.I,
+)
+_IMPORTANT_LINE_RE = re.compile(
+    r'(?:\[WORKER_|BLOCKED(?:\s*:|\s*$)|\b(?:error|err|warn|warning|fatal|panic|exception|traceback|failed|exit_code=)\b)',
+    re.I,
+)
+
+
+def filter_watcher_noise(scrubbed):
+    """Collapse repetitive V2 watcher INFO floods so real errors survive the 64 KiB cap (GH#42433)."""
+    kept = []
+    suppressed = 0
+    for line in scrubbed.splitlines(keepends=True):
+        if _WATCHER_NOISE_RE.search(line) and not _IMPORTANT_LINE_RE.search(line):
+            suppressed += 1
+            continue
+        kept.append(line)
+    if suppressed == 0:
+        return scrubbed
+    notice = f"[excerpt] suppressed {suppressed} watcher INFO log line(s)\n"
+    return notice + "".join(kept)
+
+
 def write_excerpt(source, destination):
     raw = Path(source).read_text(errors="replace")
     blocker = blocker_text(raw)
     summary = ("\n" + MARKER + blocker).encode()[:BLOCKER_LIMIT] + b"\n" if blocker else b""
-    # Redact the complete input before slicing, so a cut token cannot escape.
-    tail = scrub_output(raw).encode()[-(LIMIT - len(summary)):]
+    # Redact the complete input before filtering or slicing, so a cut token cannot escape.
+    filtered = filter_watcher_noise(scrub_output(raw))
+    tail = filtered.encode()[-(LIMIT - len(summary)):]
     fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "wb") as output:
         output.write(tail + summary)

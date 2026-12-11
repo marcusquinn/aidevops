@@ -131,7 +131,7 @@ Tasks with no open blockers - ready to work on. Use `/ready` to refresh this lis
 
 
 
-- [ ] t18783 OpenCode 2.x migration-readiness checks (V2 parity tracker) #feat #parent-task ref:GH#35902 logged:2026-10-29 -> [todo/tasks/t18783-brief.md]
+- [x] t18783 OpenCode 2.x migration-readiness checks (V2 parity tracker) #feat #parent-task ref:GH#35902 logged:2026-10-29 -> [todo/tasks/t18783-brief.md] verified:2026-12-10 completed:2026-12-10
 
 
 
@@ -1262,7 +1262,7 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 
 
-- [ ] t19189 Run SRT synthetic qualification on NixOS arm64 and Intel macOS hosts #feat #no-auto-dispatch ref:GH#39363
+- [-] t19189 Run SRT synthetic qualification on NixOS arm64 and Intel macOS hosts #feat #no-auto-dispatch ref:GH#39363 declined:2026-12-11
 
 
 
@@ -1430,15 +1430,15 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19489 PQC audit Phase 1: read-only deployment cryptographic inventory and threat model (held, planning only) #hold-for-review #no-auto-dispatch #security-review ref:GH#41227 verified:2026-12-03 completed:2026-12-03
 
-- [ ] t19490 PQC audit Phase 2: strengthen present-day security (held, planning only) #hold-for-review #no-auto-dispatch #security-review ref:GH#41228
+- [x] t19490 PQC audit Phase 2: strengthen present-day security #no-auto-dispatch #security-review ref:GH#41228 verified:2026-12-10 completed:2026-12-10
 
 - [x] t19540 PQC Phase 2 batch 1: keyed-hash credential comparison and PQ-hybrid SSH KEX guidance #auto-dispatch #enhancement #interactive tier:standard ~25m ref:GH#41505 logged:2026-12-05 -> [todo/tasks/t19540-brief.md] pr:#41507 completed:2026-12-05
 
-- [ ] t19491 PQC audit Phase 3: protect long-lived confidential data with ML-KEM hybrid envelopes (held, planning only) #hold-for-review #no-auto-dispatch #security-review ref:GH#41229
+- [x] t19491 PQC audit Phase 3: protect long-lived confidential data with ML-KEM hybrid envelopes #no-auto-dispatch #security-review ref:GH#41229 verified:2026-12-10 completed:2026-12-10
 
-- [ ] t19492 PQC audit Phase 4: protect approvals and software updates with ML-DSA signatures (held, planning only) #hold-for-review #no-auto-dispatch #security-review ref:GH#41230
+- [x] t19492 PQC audit Phase 4: protect approvals and software updates with ML-DSA signatures #no-auto-dispatch #security-review ref:GH#41230 verified:2026-12-10 completed:2026-12-10
 
-- [ ] t19493 PQC audit Phase 5: external constraints and lower-priority cleanup (held, planning only) #hold-for-review #no-auto-dispatch #security-review ref:GH#41231
+- [x] t19493 PQC audit Phase 5: external constraints and lower-priority cleanup #no-auto-dispatch #security-review ref:GH#41231 verified:2026-12-10 completed:2026-12-10
 
 - [x] t19497 Convert remaining short origin/<branch> consumers to full refnames (GH#41208 follow-up) #auto-dispatch #bug ref:GH#41243 pr:#41254 completed:2026-12-03
 
@@ -1506,7 +1506,7 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19656 lifecycle cleanup: review every ready row each pass, retire from a separate queue (one slow retirement no longer ends the review) #bug ref:GH#42463 pr:#42468 logged:2026-12-10 completed:2026-12-10
 
-- [ ] t19657 dispatch: a worker that aborts at prelaunch should release its own never-bound worktree generation instead of leaving it for the 6 h never-bound closure #auto-dispatch #bug tier:thinking ref:GH#42465 logged:2026-12-10
+- [x] t19657 dispatch: a worker that aborts at prelaunch should release its own never-bound worktree generation instead of leaving it for the 6 h never-bound closure #auto-dispatch #bug tier:thinking ref:GH#42465 pr:#42470 logged:2026-12-10 completed:2026-12-10
 
 ## In Progress
 
@@ -2591,3 +2591,5 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
 - [x] t19639 repo-activity-digest: daily repository digest for chat-agent update channels #feat ref:GH#42276 logged:2026-12-09 pr:#42278 completed:2026-12-09
 
 - [x] t19650 dispatch: claim-ready abort under GitHub core pressure wastes the launch and blocks redispatch for 2 h #auto-dispatch #bug tier:thinking ref:GH#42340 logged:2026-12-09 pr:#42344 completed:2026-12-09
+
+- [ ] t19661 lifecycle(4e): delete legacy cleanup pass and reclaim/Bash removal decisions (Start-Gated) #auto-dispatch #enhancement #fix-the-fixer ref:GH#42505

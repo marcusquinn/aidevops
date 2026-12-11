@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -25,12 +26,11 @@ from worker_lifecycle.cleanup import cleanup_pass, cleanup_worktree
 from worker_lifecycle.never_owned import adopt_backlog, reclaim_unowned, retire_enrolled_only
 from worker_lifecycle.owner_reconcile import reconcile_owner_runs
 from worker_lifecycle.cleanup_plan import (
-    enrolled_only_event_id, never_owned_authorized, prepare_cleanup,
+    _runs, enrolled_only_event_id, never_owned_authorized, prepare_cleanup,
 )
 from worker_lifecycle.creation import WorktreeSpec, create_worktree
 from worker_lifecycle.enrollment import MARKER, GenerationEnrollment, _git_directory
 from worker_lifecycle.hold_policy import HoldSchedule
-from worker_lifecycle.preservation import _helper
 from worker_lifecycle.reclaim import unowned
 from worker_lifecycle.reclaim.unowned import (
     UNOWNED_AUTHORIZED, authorize as authorize_unowned, unowned_authorized, unowned_event_id,
@@ -38,8 +38,10 @@ from worker_lifecycle.reclaim.unowned import (
 from worker_lifecycle.recovery import prepare_retirement, recovery_evidence
 from worker_lifecycle.refusal import refusal_code
 from worker_lifecycle.retirement_proof import verify_retirement
+from worker_lifecycle.retirement_proof_batch import verify_retirement_batch
 from worker_lifecycle.runtime import adapter_for
 from worker_lifecycle.storage import LifecycleRegistry, StoreConflict
+from worker_lifecycle.trash import pending_retirement, reap
 
 
 def age_past_clock_slack():
@@ -49,6 +51,49 @@ def age_past_clock_slack():
     content a fast runner wrote inside that window would count as a late change.
     """
     time.sleep(interrupted_removal.CLOCK_SLACK_NS / 1e9)
+
+
+def legacy_preserve_wip(store, path, repo, base_branch, root):
+    """Write the archive-backed receipt every plan recorded before GH#42502.
+
+    Mirrors the retired archive producer with the archive primitives that
+    legacy verification still uses, so journals from before the transition can
+    be exercised. Only the returned status matches the new plan gate.
+    """
+    prepared = prepare_cleanup(store, path)
+    generation = str(prepared["generation_id"])
+    snapshot = preservation._snapshot(path)
+    operation = str(uuid5(UUID(generation), "legacy-preserve-wip-fixture"))
+    archive = Path(preservation._helper(
+        "archive", str(path), "--repo", repo, "--unattributed",
+        "--reason", "unattributed-worktree", "--base-branch", base_branch,
+        "--output-root", str(root),
+    ))
+    manifest = preservation._verify(archive, path, root, snapshot)
+    receipt = {
+        "type": "wip-preserved", "generation_id": generation,
+        "archive": str(archive), "snapshot": snapshot,
+        "manifest_sha256": hashlib.sha256((archive / "manifest.json").read_bytes()).hexdigest(),
+        "base_sha": manifest["base_sha"],
+        "base_ref": preservation._retain_base(path, operation, manifest["base_sha"]),
+        "common_repository_required": True,
+    }
+    with store.connection(write=True) as connection:
+        store._event(connection, operation, receipt)
+    return dict(prepared, status="wip-ref-verified", operation_id=operation)
+
+
+def legacy_container_plan(store, path, generation, archive):
+    """Journal the private-container plan every retirement used before GH#42504.
+
+    Mirrors the retired plan producer so in-flight pre-trash plans (relocation
+    by `git worktree move`, native removal, deletion-only resume) stay covered.
+    """
+    plan = retirement._plan_fields(store, path, generation, archive)
+    container = Path(tempfile.mkdtemp(prefix=".lifecycle-retire-", dir=path.parent))
+    plan.update(container=str(container), container_identity=container.lstat().st_ino)
+    retirement._record(store, generation, "planned", plan)
+    return plan
 
 
 class RetirementContract(unittest.TestCase):
@@ -79,6 +124,19 @@ class RetirementContract(unittest.TestCase):
     def git(self, *arguments):
         return retirement._git("-C", str(self.repo), *arguments)
 
+    def wip_refs(self):
+        """Pinned WIP refs in the common repository; no archive is ever written."""
+        self.assertEqual(list(self.output.rglob("manifest.json")), [])
+        return self.git("for-each-ref", "--format=%(refname)", "refs/aidevops/wip/").split()
+
+    def wip_files(self, result):
+        """Files the verified WIP commit preserved, read from the pinned ref."""
+        sha = result["wip_sha"]
+        self.assertEqual(result["wip_ref"], f"refs/aidevops/wip/{result['generation_id']}")
+        self.assertEqual(self.git("rev-parse", result["wip_ref"]), sha)
+        names = self.git("ls-tree", "-r", "-z", "--name-only", sha).split("\0")
+        return {name: self.git("show", f"{sha}:{name}") for name in names if name}
+
     def create(self):
         program = (
             "import os,sys; from pathlib import Path; "
@@ -107,7 +165,13 @@ class RetirementContract(unittest.TestCase):
             retirement.ArchiveTarget("fixture/repository", "main", self.output),
         )
 
+    @staticmethod
+    def container_plans():
+        """Journal new plans in the pre-GH#42504 private-container shape."""
+        return patch.object(retirement, "_new_plan", side_effect=legacy_container_plan)
+
     def interrupt_after_move(self):
+        """Interrupt a pre-GH#42504 container plan right after `git worktree move`."""
         native = retirement._git
 
         def interrupted(*arguments):
@@ -116,10 +180,30 @@ class RetirementContract(unittest.TestCase):
                 raise OSError("fixture interruption after relocation")
             return result
 
-        with patch.object(retirement, "_git", side_effect=interrupted):
+        # Borrowed by other suites (test_legacy_cleanup), so no `self.` helpers.
+        with RetirementContract.container_plans(), \
+                patch.object(retirement, "_git", side_effect=interrupted):
             with self.assertRaisesRegex(OSError, "fixture interruption"):
                 self.retire()
         self.assertFalse(self.target.exists())
+
+    def planned(self):
+        return retirement._event(self.store, retirement._event_id(self.generation, "planned"))
+
+    def interrupt_after_rename(self):
+        """Kill a trash-rename retirement after the rename, before `worktree-retired`."""
+        with patch.object(retirement, "_release_admission",
+                          side_effect=OSError("fixture interruption after rename")):
+            with self.assertRaisesRegex(OSError, "fixture interruption"):
+                self.retire()
+        plan = self.planned()
+        self.assertEqual(plan["removal_mode"], "trash-rename")
+        self.assertFalse(self.target.exists())
+        self.assertTrue(Path(plan["trash_target"]).is_dir())
+        self.assertIsNone(retirement._event(
+            self.store, retirement._event_id(self.generation, "retired")))
+        self.assertTrue(self.admitted())
+        return plan
 
     def test_retirement_restores_git_data_but_not_ignored_files(self):
         self.create()
@@ -140,11 +224,10 @@ class RetirementContract(unittest.TestCase):
         self.assertNotIn(
             f"worktree {self.target}\n", self.git("worktree", "list", "--porcelain"),
         )
-        restored = self.root / "restored"
-        _helper("restore", result["archive"], "--target", str(restored),
-                "--verification-copy")
-        self.assertEqual((restored / "work.txt").read_text(), "unfinished result")
-        self.assertFalse((restored / "cache.ignored").exists())
+        files = self.wip_files(result)
+        self.assertEqual(files["work.txt"], "unfinished result")
+        self.assertNotIn("cache.ignored", files)
+        self.assertEqual(len(self.wip_refs()), 1)
         self.target.mkdir()
         (self.target / "replacement").write_text("keep")
         self.assertEqual(self.retire(), result)
@@ -158,24 +241,18 @@ class RetirementContract(unittest.TestCase):
         config.write_bytes(b'[codex]\n\tlocalEnvironmentConfigPath = /fixture/environment.toml\n')
         return config
 
-    def test_codex_config_retirement_preserves_bytes_without_restoring_config(self):
-        """Retire through the real backend while retaining omitted config bytes."""
+    def test_codex_config_retirement_preserves_work_without_restoring_config(self):
+        """Runtime-local config never restores; the WIP ref keeps the work (GH#42502)."""
         self.create()
         config = self.codex_config()
-        content = config.read_bytes()
         result = self.retire()
         self.assertEqual(result["status"], "retired")
         self.assertFalse(self.target.exists())
         self.assertFalse(config.exists())
         self.assertNotIn(f"worktree {self.target}\n", self.git("worktree", "list", "--porcelain"))
-        archive = Path(result["archive"])
-        self.assertEqual((archive / "worktree-config-v1").read_bytes(), content)
-        _helper("verify", str(archive))
-        restored = self.root / "codex-restored"
-        _helper("restore", str(archive), "--target", str(restored), "--verification-copy")
-        admin = retirement._git("-C", str(restored), "rev-parse", "--absolute-git-dir")
-        self.assertFalse((Path(admin) / "config.worktree").exists())
-        self.assertEqual((restored / "work.txt").read_text(), "unfinished result")
+        files = self.wip_files(result)
+        self.assertEqual(files["work.txt"], "unfinished result")
+        self.assertNotIn("config.worktree", files)
 
     def test_codex_config_does_not_authorize_unowned_retirement(self):
         """Runtime config must not bypass the existing ownership requirement."""
@@ -220,8 +297,7 @@ class RetirementContract(unittest.TestCase):
         self.assertTrue(self.target.is_dir())
         self.assertEqual(config.read_bytes(), changed)
         self.assertEqual((self.target / "work.txt").read_text(), "unfinished result")
-        archive = next(self.output.rglob("worktree-config-v1"))
-        self.assertEqual(archive.read_bytes(), original)
+        self.assertEqual(len(self.wip_refs()), 1)
 
     def test_resume_after_move_preserves_public_replacement(self):
         self.create()
@@ -230,6 +306,118 @@ class RetirementContract(unittest.TestCase):
         (self.target / "replacement").write_text("keep")
         self.assertEqual(self.retire()["status"], "retired")
         self.assertEqual((self.target / "replacement").read_text(), "keep")
+
+    def test_retirement_renames_into_generation_named_trash_entry(self):
+        """GH#42504: one rename is the commit point; the reaper deletes later."""
+        self.create()
+        result = self.retire()
+        entry = self.root / ".reclaim-trash" / f"{self.target.name}.{self.generation}"
+        self.assertEqual((result["removal_mode"], result["trash_entry"]),
+                         ("trash-rename", str(entry)), result)
+        self.assertNotIn("worktree_prune_pending", result)
+        self.assertFalse(self.target.exists())
+        self.assertEqual((entry / "work.txt").read_text(), "unfinished result")
+        self.assertLess(time.time() - entry.stat().st_mtime, 3600)
+        listing = self.git("worktree", "list", "--porcelain")
+        self.assertNotIn(str(self.target), listing)
+        self.assertNotIn(".reclaim-trash", listing)
+        self.assertFalse(self.admitted())
+        self.assertEqual(list(self.root.glob(".lifecycle-retire-*")), [])
+
+    def test_killed_pass_after_rename_completes_on_next_run(self):
+        """GH#42504: a crash between rename and journal finishes from the trash entry."""
+        self.create()
+        plan = self.interrupt_after_rename()
+        self.target.mkdir()
+        (self.target / "replacement").write_text("keep")
+        result = self.retire()
+        self.assertEqual((result["status"], result["trash_entry"]),
+                         ("retired", plan["trash_target"]), result)
+        self.assertFalse(self.admitted())
+        self.assertEqual((self.target / "replacement").read_text(), "keep")
+        self.assertTrue(Path(plan["trash_target"]).is_dir())
+        self.assertEqual(self.retire(), result)
+
+    def test_changed_trash_entry_is_never_journaled_as_retired(self):
+        self.create()
+        plan = self.interrupt_after_rename()
+        entry = Path(plan["trash_target"])
+        entry.rename(entry.with_name("moved-aside"))
+        entry.mkdir()
+        with self.assertRaisesRegex(StoreConflict, "retirement-trash-entry-changed"):
+            self.retire()
+        self.assertTrue(self.admitted())
+
+    def test_reaper_keeps_unfinished_retirement_even_without_grace(self):
+        self.create()
+        plan = self.interrupt_after_rename()
+        entry = Path(plan["trash_target"])
+        self.assertTrue(pending_retirement(entry).exists())
+        report = reap(self.root, grace_seconds=0)
+        self.assertEqual((report["reaped"], report["deferred_retirement"]), (0, 1))
+        self.assertTrue(entry.exists())
+        self.assertEqual(self.retire()["status"], "retired")
+        self.assertFalse(pending_retirement(entry).exists())
+        self.assertEqual(reap(self.root, grace_seconds=0)["reaped"], 1)
+
+    def test_retired_replay_removes_guard_left_after_durable_release(self):
+        self.create()
+        with patch.object(retirement, "unguard_retirement",
+                          side_effect=OSError("fixture guard cleanup interruption")):
+            with self.assertRaisesRegex(OSError, "fixture guard cleanup"):
+                self.retire()
+        entry = Path(self.planned()["trash_target"])
+        self.assertFalse(self.admitted())
+        self.assertEqual(reap(self.root, grace_seconds=0)["deferred_retirement"], 1)
+        self.assertEqual(self.retire()["status"], "retired")
+        self.assertFalse(pending_retirement(entry).exists())
+        self.assertEqual(reap(self.root, grace_seconds=0)["reaped"], 1)
+
+    def test_lock_taken_after_source_check_reverts_trash_rename(self):
+        self.create()
+        unchanged = retirement._require_source_unchanged
+
+        def lock_after_check(*arguments):
+            unchanged(*arguments)
+            self.git("worktree", "lock", str(self.target))
+
+        with patch.object(retirement, "_require_source_unchanged",
+                          side_effect=lock_after_check):
+            with self.assertRaisesRegex(ValueError, "git-worktree-locked"):
+                self.retire()
+        self.assertTrue(self.target.is_dir())
+        self.assertTrue(self.admitted())
+        self.assertIsNone(retirement._event(
+            self.store, retirement._event_id(self.generation, "retired")))
+        self.git("worktree", "unlock", str(self.target))
+        self.assertEqual(self.retire()["status"], "retired")
+
+    def test_failed_rename_keeps_tree_and_never_deletes(self):
+        """A refused rename (EXDEV, occupied target) leaves the tree and the admission."""
+        self.create()
+        with patch.object(retirement, "move_to_trash", return_value=None):
+            with self.assertRaisesRegex(StoreConflict, "trash-rename-failed"):
+                self.retire()
+        self.assertEqual((self.target / "work.txt").read_text(), "unfinished result")
+        self.assertTrue(self.admitted())
+        self.assertEqual(self.retire()["status"], "retired")
+
+    def test_failed_prune_still_retires_and_reports_pending(self):
+        self.create()
+        native = retirement._git
+
+        def refuse_prune(*arguments):
+            if "prune" in arguments:
+                raise subprocess.CalledProcessError(1, ["git", "worktree", "prune"])
+            return native(*arguments)
+
+        with patch.object(retirement, "_git", side_effect=refuse_prune):
+            result = self.retire()
+            self.assertTrue(self.retire()["worktree_prune_pending"])
+        self.assertEqual((result["status"], result["worktree_prune_pending"]),
+                         ("retired", True), result)
+        self.assertFalse(self.admitted())
+        self.assertNotIn("worktree_prune_pending", self.retire())
 
     def test_process_cwd_in_registry_ended_tree_does_not_block_retirement(self):
         """GH#41439: unregistered process cwd is not an owner on the registry path."""
@@ -324,6 +512,19 @@ class RetirementContract(unittest.TestCase):
         self.assertEqual(result["reason"], "git_admin:unfinished_operation")
         self.assertTrue(self.target.exists())
 
+    def test_snapshot_recovery_hold_is_a_held_refusal(self):
+        """GH#42613: aidevops-recovery-hold reports a named class, not unknown_entry."""
+        command = [sys.executable, "-E", "-s", "-B",
+                   str(self.root / "worktree_archive_snapshot.py"),
+                   "--git-only", str(self.target)]
+        refused = subprocess.CalledProcessError(
+            1, command,
+            stderr=b"archive-snapshot: git_admin:recovery_hold:aidevops-recovery-hold\n",
+        )
+        details = cleanup_failure.failure_details(refused)
+        self.assertEqual(details["reason"], "git_admin:recovery_hold")
+        self.assertTrue(cleanup_failure.abandoned_state(details))
+
     def test_snapshot_refusal_reports_only_the_admin_class(self):
         """GH#41931: snapshot failures name the class, never argv or free text."""
         command = [sys.executable, "-E", "-s", "-B",
@@ -385,7 +586,7 @@ class RetirementContract(unittest.TestCase):
         self.assertIn(
             f"worktree {self.target}\n", self.git("worktree", "list", "--porcelain"),
         )
-        self.assertEqual(len(list(self.output.rglob("manifest.json"))), 1)
+        self.assertEqual(len(self.wip_refs()), 1)
 
     def test_late_write_after_move_preserves_private_source(self):
         self.create()
@@ -400,16 +601,19 @@ class RetirementContract(unittest.TestCase):
                 (Path(arguments[-1]) / "late.txt").write_text("unarchived")
             return result
 
-        with patch.object(retirement, "_git", side_effect=changed_private):
+        with self.container_plans(), patch.object(retirement, "_git", side_effect=changed_private):
             with self.assertRaisesRegex(StoreConflict, "private-worktree-changed"):
                 self.retire()
         private = next(self.root.glob(".lifecycle-retire-*/tree"))
         self.assertEqual((private / "late.txt").read_text(), "unarchived")
         self.assertEqual(removed, [])
-        self.assertEqual(len(list(self.output.rglob("manifest.json"))), 1)
+        self.assertEqual(len(self.wip_refs()), 1)
 
     def test_late_lock_blocks_private_native_removal(self):
         self.create()
+        # Git-ref preservation is fast: the resume's deletion-only check must not
+        # see fixture writes from inside the backdated boundary as late changes.
+        age_past_clock_slack()
         native = retirement._git
         removed = []
 
@@ -420,7 +624,7 @@ class RetirementContract(unittest.TestCase):
                 native("-C", str(self.repo), "worktree", "lock", arguments[-1])
             return native(*arguments)
 
-        with patch.object(retirement, "_git", side_effect=locked_private):
+        with self.container_plans(), patch.object(retirement, "_git", side_effect=locked_private):
             with self.assertRaises(subprocess.CalledProcessError) as caught:
                 self.retire()
         self.assertEqual(refusal_code(caught.exception, "cleanup-worktree"), "worktree-locked")
@@ -429,7 +633,7 @@ class RetirementContract(unittest.TestCase):
         self.assertEqual(len(removed), 1)
         self.assertEqual(removed[0][-1], str(private))
         self.assertEqual(removed[0].count("--force"), 1)
-        self.assertEqual(len(list(self.output.rglob("manifest.json"))), 1)
+        self.assertEqual(len(self.wip_refs()), 1)
         self.git("worktree", "unlock", str(private))
         self.assertEqual(self.retire()["status"], "retired")
 
@@ -496,7 +700,9 @@ class RetirementContract(unittest.TestCase):
         self.assertEqual(result["status"], "retired")
         self.assertFalse(self.target.exists())
         self.assertIn("chore/probe", self.git("branch", "--list", "chore/probe"))
-        self.assertTrue(list(Path(result["archive"]).rglob("staged.patch")))
+        # The WIP commit's second parent records the exact staged index.
+        self.assertEqual(self.git("show", f"{result['wip_sha']}^2:README.md"), "staged change")
+        self.assertEqual(self.wip_files(result)["README.md"], "staged change")
         with self.store.connection() as connection:
             self.assertIsNone(connection.execute(
                 "SELECT 1 FROM generation_admissions").fetchone())
@@ -540,10 +746,59 @@ class RetirementContract(unittest.TestCase):
         with self.assertRaises(StoreConflict):
             verify_retirement(self.store, self.target, "fixture/repository", "chore/probe", created_at)
         self.target.unlink()
+        claim = "\t".join(("receipt.json", str(self.target), "fixture/repository",
+                           "chore/probe", created_at))
+        self.assertEqual(verify_retirement_batch(self.store, claim)["verified"], ["receipt.json"])
+        # A moved WIP ref is never proof, by single or batch verification.
+        self.git("update-ref", result["wip_ref"], f"{result['wip_sha']}^1")
+        with self.assertRaisesRegex(StoreConflict, "wip-ref-missing-or-changed"):
+            verify_retirement(self.store, self.target, "fixture/repository", "chore/probe", created_at)
+        self.assertEqual(verify_retirement_batch(self.store, claim)["verified"], [])
+
+    def test_legacy_archive_receipt_still_retires_and_proves(self):
+        """Archive receipts recorded before GH#42502 keep verifying, never a WIP ref."""
+        self.git("worktree", "add", "-b", "chore/legacy", str(self.target))
+        (self.target / "README.md").write_text("legacy change")
+        GenerationEnrollment(self.store).resolve(self.target, create=True)
+        created_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        with patch.object(retirement, "preserve_wip", side_effect=legacy_preserve_wip):
+            result = self.enrolled_only(True)
+        self.assertEqual(result["status"], "retired", result)
+        self.assertNotIn("wip_ref", result)
+        self.assertTrue((Path(result["archive"]) / "manifest.json").is_file())
+        self.assertEqual(self.git("for-each-ref", "refs/aidevops/wip/"), "")
+        proof = verify_retirement(
+            self.store, self.target, "fixture/repository", "chore/legacy", created_at)
+        self.assertEqual((proof["status"], proof["archive"]),
+                         ("retirement-verified", result["archive"]))
+        claim = "\t".join(("receipt.json", str(self.target), "fixture/repository",
+                           "chore/legacy", created_at))
+        self.assertEqual(verify_retirement_batch(self.store, claim)["verified"], ["receipt.json"])
         manifest = Path(result["archive"]) / "manifest.json"
         manifest.write_text(manifest.read_text() + "\n")
         with self.assertRaises(StoreConflict):
-            verify_retirement(self.store, self.target, "fixture/repository", "chore/probe", created_at)
+            verify_retirement(
+                self.store, self.target, "fixture/repository", "chore/legacy", created_at)
+        self.assertEqual(verify_retirement_batch(self.store, claim)["verified"], [])
+
+    def test_legacy_archive_plan_resumes_and_reconciles_absence(self):
+        """An in-flight legacy plan finishes, and its planned absence still verifies."""
+        self.create()
+        with patch.object(retirement, "preserve_wip", side_effect=legacy_preserve_wip):
+            self.interrupt_after_move()
+        plan = retirement._event(self.store, retirement._event_id(self.generation, "planned"))
+        receipt = retirement._event(self.store, plan["preservation_id"])
+        self.assertNotIn("preservation_mode", receipt)
+        result = self.retire()
+        self.assertEqual((result["status"], result["archive"]), ("retired", receipt["archive"]))
+        self.assertEqual(self.retire(), result)
+        absent = retirement_absence._preservation_claim(self.store, plan)
+        self.assertEqual((absent["preservation"], absent["archive"], absent["wip_base_ref"]),
+                         ("verified", receipt["archive"], receipt["base_ref"]), absent)
+        manifest = Path(receipt["archive"]) / "manifest.json"
+        manifest.write_bytes(manifest.read_bytes() + b"\n")
+        with self.assertRaisesRegex(StoreConflict, "archive-manifest-changed"):
+            self.retire()
 
     def test_enrolled_only_refuses_any_admitted_run(self):
         self.create()
@@ -701,13 +956,13 @@ class RetirementContract(unittest.TestCase):
             with self.assertRaisesRegex(AdmissionClosed, "generation-not-open"):
                 AdmissionRegistry(contender).admit(run, identity, generation)
         self.assertFalse(self.target.exists())
-        self.assertTrue(Path(result["archive"]).is_dir())
+        self.assertEqual(self.wip_refs(), [result["wip_ref"]])
         with self.store.connection() as connection:
             self.assertIsNone(connection.execute(
                 "SELECT 1 FROM bindings WHERE generation_id=?", (generation,),
             ).fetchone())
 
-    def test_changed_archive_stops_resumption(self):
+    def test_moved_wip_ref_stops_resumption(self):
         self.create()
         generation = GenerationEnrollment(self.store).inspect(self.target)
         self.interrupt_after_move()
@@ -715,9 +970,8 @@ class RetirementContract(unittest.TestCase):
             self.store, retirement._event_id(generation, "planned"),
         )
         receipt = retirement._event(self.store, plan["preservation_id"])
-        manifest = Path(receipt["archive"]) / "manifest.json"
-        manifest.write_bytes(manifest.read_bytes() + b"\n")
-        with self.assertRaisesRegex(StoreConflict, "archive-manifest-changed"):
+        self.git("update-ref", receipt["wip_ref"], receipt["head_sha"])
+        with self.assertRaisesRegex(StoreConflict, "wip-ref-missing-or-changed"):
             self.retire()
         private = Path(plan["container"]) / "tree"
         self.assertEqual((private / "work.txt").read_text(), "unfinished result")
@@ -745,7 +999,7 @@ class RetirementContract(unittest.TestCase):
                 raise OSError("fixture interruption after removal")
             return result
 
-        with patch.object(retirement, "_git", side_effect=interrupted):
+        with self.container_plans(), patch.object(retirement, "_git", side_effect=interrupted):
             with self.assertRaisesRegex(OSError, "fixture interruption"):
                 self.retire()
         self.assertEqual(self.retire()["status"], "retired")
@@ -761,7 +1015,7 @@ class RetirementContract(unittest.TestCase):
                 raise OSError("fixture interruption before Git metadata update")
             return native(*arguments)
 
-        with patch.object(retirement, "_git", side_effect=interrupted):
+        with self.container_plans(), patch.object(retirement, "_git", side_effect=interrupted):
             with self.assertRaisesRegex(OSError, "fixture interruption"):
                 self.retire()
         self.target.mkdir()
@@ -812,7 +1066,7 @@ class RetirementContract(unittest.TestCase):
                 raise OSError("fixture interruption during removal")
             return native(*arguments)
 
-        with patch.object(retirement, "_git", side_effect=interrupted):
+        with self.container_plans(), patch.object(retirement, "_git", side_effect=interrupted):
             with self.assertRaisesRegex(OSError, "fixture interruption"):
                 self.retire()
 
@@ -823,10 +1077,8 @@ class RetirementContract(unittest.TestCase):
         self.assertEqual((report["retired"], report["failed"]), (1, 0), report)
         self.assertEqual(list(self.root.glob(".lifecycle-retire-*")), [])
         self.assertNotIn(".lifecycle-retire-", self.git("worktree", "list", "--porcelain"))
-        restored = self.root / "restored"
-        _helper("restore", report["results"][0]["archive"], "--target", str(restored),
-                "--verification-copy")
-        self.assertEqual((restored / "work.txt").read_text(), "unfinished result")
+        files = self.wip_files(report["results"][0])
+        self.assertEqual(files["work.txt"], "unfinished result")
 
     def test_partial_remove_keeps_data_written_after_removal_began(self):
         self.create()
@@ -863,11 +1115,11 @@ class RetirementContract(unittest.TestCase):
         """GH#41374: only a vanished process ends a run row; a live owner stays."""
         self.create()
         generation = GenerationEnrollment(self.store).inspect(self.target)
-        states = [row["state"] for row in retirement._runs(self.store, generation)]
+        states = [row["state"] for row in _runs(self.store, generation)]
         self.assertNotIn("ended", states)
         self.assertEqual(reconcile_owner_runs(self.store, generation), 0)
         self.assertEqual(
-            {row["state"] for row in retirement._runs(self.store, generation)}, {"ended"})
+            {row["state"] for row in _runs(self.store, generation)}, {"ended"})
         live = self.root / "live-worktree"
         create_worktree(
             self.store, WorktreeSpec(self.repo, live, "HEAD", ("--detach",)),
@@ -963,27 +1215,28 @@ class RetirementContract(unittest.TestCase):
         self.assertEqual((result["retired"], result["failed"]), (1, 0))
         self.assertEqual(self.output.stat().st_mode & 0o777, 0o755)
         self.assertFalse(self.target.exists())
-        archive = result["results"][0]["archive"]
-        restored = self.root / "restored"
-        _helper("restore", archive, "--target", str(restored), "--verification-copy")
-        self.assertEqual((restored / "work.txt").read_text(), "unfinished result")
-        self.assertFalse((restored / "cache.ignored").exists())
+        files = self.wip_files(result["results"][0])
+        self.assertEqual(files["work.txt"], "unfinished result")
+        self.assertNotIn("cache.ignored", files)
 
-    def test_writable_archive_parent_prevents_retirement(self):
+    def test_writable_archive_root_prevents_retirement(self):
+        self.create()
+        self.output.chmod(0o777)
+        with self.assertRaisesRegex(ValueError, "archive-path-externally-writable"):
+            self.retire()
+        self.assertTrue(self.target.exists())
+        self.assertEqual(self.wip_refs(), [])
+
+    def test_git_ref_retirement_writes_nothing_under_the_archive_root(self):
+        """GH#42502: no archive directory, so an archive subdirectory is irrelevant."""
         self.create()
         parent = self.output / "fixture__repository" / "unattributed"
         parent.mkdir(parents=True)
         parent.chmod(0o777)
-        with self.assertRaisesRegex(ValueError, "archive-path-externally-writable"):
-            self.retire()
-        self.assertTrue(self.target.exists())
-        self.assertEqual(parent.stat().st_mode & 0o777, 0o777)
-        report = cleanup_pass(self.store, self.cleanup_config(), self.output)
-        result = report["results"][0]
-        self.assertEqual(result["reason"], "archive-path-externally-writable")
-        self.assertEqual(result["filesystem_path"], str(parent))
-        self.assertEqual(result["path"], str(self.target))
-        self.assertTrue(self.target.exists())
+        self.assertEqual(self.retire()["status"], "retired")
+        self.assertFalse(self.target.exists())
+        self.assertEqual(list(parent.iterdir()), [])
+        self.assertEqual(len(self.wip_refs()), 1)
 
     def vanish_planned_retirement(self, keep_admin=False):
         """Remove the relocated tree, its container and admin dir outside the executor."""
@@ -1017,8 +1270,9 @@ class RetirementContract(unittest.TestCase):
         self.assertEqual(result["preservation_id"], plan["preservation_id"])
         self.assertNotIn("needs_attention", result)
         self.assertFalse(self.admitted())
-        self.assertTrue(Path(receipt["archive"]).is_dir())
-        self.assertEqual(self.git("rev-parse", receipt["base_ref"]), receipt["base_sha"])
+        self.assertEqual((result["wip_ref"], result["wip_sha"]),
+                         (receipt["wip_ref"], receipt["wip_sha"]))
+        self.assertEqual(self.git("rev-parse", receipt["wip_ref"]), receipt["wip_sha"])
         self.assertEqual(cleanup_pass(self.store, config, self.output)["examined"], 0)
         replay = retirement_absence.reconcile_planned_absence(
             self.store, self.target, self.generation)
@@ -1028,7 +1282,7 @@ class RetirementContract(unittest.TestCase):
     def test_planned_absence_without_resolvable_preservation_needs_attention(self):
         plan = self.vanish_planned_retirement()
         receipt = retirement._event(self.store, plan["preservation_id"])
-        self.git("update-ref", "-d", receipt["base_ref"])
+        self.git("update-ref", "-d", receipt["wip_ref"])
         report = cleanup_pass(self.store, self.cleanup_config(), self.output)
         result = report["results"][0]
         self.assertEqual((report["reconciled"], report["failed"]), (1, 0), report)
@@ -1037,7 +1291,7 @@ class RetirementContract(unittest.TestCase):
         self.assertNotIn("preservation_id", result)
         self.assertEqual(report["needs_attention"], 1, report)
         self.assertFalse(self.admitted())
-        self.assertTrue(Path(receipt["archive"]).is_dir())
+        self.assertEqual(self.wip_refs(), [])
 
     def test_planned_absence_with_admin_dir_present_keeps_finish_behaviour(self):
         plan = self.vanish_planned_retirement(keep_admin=True)
@@ -1110,9 +1364,7 @@ class RetirementContract(unittest.TestCase):
         result = cleanup_worktree(self.store, config, self.output, self.target)
         self.assertEqual(result["status"], "retired")
         self.assertFalse(self.target.exists())
-        restored = self.root / "restored"
-        _helper("restore", result["archive"], "--target", str(restored), "--verification-copy")
-        self.assertEqual((restored / "work.txt").read_text(), "unfinished result")
+        self.assertEqual(self.wip_files(result)["work.txt"], "unfinished result")
 
     def test_explicit_cleanup_cli_resumes_missing_source_and_preserves_branch(self):
         self.create()
@@ -1131,9 +1383,9 @@ class RetirementContract(unittest.TestCase):
         self.assertEqual(result["status"], "retired", result)
         self.assertEqual(self.git("rev-parse", "preserved-branch"), head)
         self.assertEqual(list(self.root.glob(".lifecycle-retire-*")), [])
-        restored = self.root / "resumed-restored"
-        _helper("restore", result["archive"], "--target", str(restored), "--verification-copy")
-        self.assertEqual((restored / "work.txt").read_text(), "unfinished result")
+        self.assertEqual(self.wip_files(result)["work.txt"], "unfinished result")
+        # The WIP commit sits on the branch tip, which cleanup leaves untouched.
+        self.assertEqual(self.git("rev-parse", f"{result['wip_sha']}^1"), head)
 
     def test_explicit_resume_keeps_repository_scope(self):
         self.create()
@@ -1210,7 +1462,7 @@ class RetirementContract(unittest.TestCase):
         result = self.reclaim()
         self.assertEqual(result["status"], "retired", result)
         self.assertFalse(self.target.exists())
-        self.assertTrue(list(Path(result["archive"]).rglob("manifest.json")))
+        self.assertEqual(self.wip_refs(), [result["wip_ref"]])
         event = retirement._event(self.store, unowned_event_id(generation))
         self.assertEqual(event["type"], UNOWNED_AUTHORIZED)
         self.assertEqual((event["owner_check"], event["git_state"], event["path"]),
@@ -1262,14 +1514,17 @@ class RetirementContract(unittest.TestCase):
 
     def test_reclaim_unowned_refuses_change_during_check(self):
         generation = self.unowned_fixture()
-        checked = unowned.nothing_to_lose
+        taken = unowned.fingerprint_state
+        calls = []
 
         def change_after_check(path, **options):
-            verdict = checked(path, **options)
-            (path / "late.txt").write_text("arrived during the check")
-            return verdict
+            state = taken(path, **options)
+            if not calls:  # Only the first read judges; the second is the CAS.
+                (path / "late.txt").write_text("arrived during the check")
+            calls.append(path)
+            return state
 
-        with patch.object(unowned, "nothing_to_lose", side_effect=change_after_check):
+        with patch.object(unowned, "fingerprint_state", side_effect=change_after_check):
             result = self.reclaim()
         self.assertEqual((result["status"], result["reason"]),
                          ("reclaim-refused", "evidence-changed"))
@@ -1374,8 +1629,7 @@ class RetirementContract(unittest.TestCase):
         result = self.finished_pass(state="CLOSED", prs=False)
         self.assertEqual(result["retired"], 1, result)
         self.assertFalse(self.target.exists())
-        archive = Path(result["results"][0]["archive"])
-        self.assertTrue(list(archive.rglob("manifest.json")))
+        self.assertEqual(self.wip_files(result["results"][0])["keep.txt"], "local work")
         event = retirement._event(self.store, unowned_event_id(generation))
         self.assertEqual((event["git_state"], event["pull_request"]),
                          ("archive-first", {"state": "closed", "numbers": [7]}))
@@ -1451,7 +1705,7 @@ class RetirementContract(unittest.TestCase):
         self.assertEqual((result["retired"], result["never_bound_authorized"]), (1, 1), result)
         self.assertEqual(result["results"][0]["never_bound"], "authorized")
         self.assertFalse(self.target.exists())
-        self.assertTrue(list(Path(result["results"][0]["archive"]).rglob("manifest.json")))
+        self.assertEqual(self.wip_refs(), [result["results"][0]["wip_ref"]])
         event = retirement._event(self.store, unowned_event_id(generation))
         self.assertEqual((event["owner_check"], event["git_state"]),
                          ("never-bound", "nothing-to-lose"))
@@ -1506,10 +1760,14 @@ class RetirementContract(unittest.TestCase):
     def test_never_bound_tree_in_grace_is_rechecked_hourly(self):
         """GH#42370: the grace, not the finished-PR reason, schedules the re-check."""
         generation = self.never_bound_fixture("in-grace", age=60)
-        result = self.finished_pass(prs=[])
+        with patch.object(finished_pull_requests, "registry_prs",
+                          side_effect=AssertionError("live PR lookup")) as lookup:
+            result = cleanup_pass(self.store, self.cleanup_config(), self.output)
+        # The grace holds directly: no per-branch `gh` lookup only to overwrite it.
+        lookup.assert_not_called()
         row = next(item for item in result["results"] if item["path"] == str(self.target))
-        self.assertEqual((row["status"], row["reason"], row["finished_reason"]),
-                         ("held", never_bound.GRACE, "pull-request-not-found"), row)
+        self.assertEqual((row["status"], row["reason"], row["never_bound"]),
+                         ("held", never_bound.GRACE, never_bound.GRACE), row)
         self.assertEqual(row["recheck_seconds"], 3600, row)
         entry = HoldSchedule(self.store.directory).entries[generation]
         self.assertEqual((entry["reason"], entry["attention"]), (never_bound.GRACE, False))

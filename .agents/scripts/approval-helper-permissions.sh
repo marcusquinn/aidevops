@@ -368,8 +368,11 @@ _confirm_permission_approval() {
 _build_permission_grant_comment() {
 	local payload="$1"
 	local sig_file="$2"
-	local signature
+	local signature pq_block=""
 	signature=$(<"$sig_file")
+	if [[ -s "${sig_file}.pq" ]]; then
+		pq_block=$'\n\n```\n'"$(<"${sig_file}.pq")"$'\n```'
+	fi
 	cat <<EOF
 ${PERMISSION_GRANT_MARKER}
 ## Worker permission grant (cryptographically signed)
@@ -380,7 +383,7 @@ ${payload}
 
 \`\`\`
 ${signature}
-\`\`\`
+\`\`\`${pq_block}
 
 This grant authorizes only the embedded capabilities, target, request digest, and expiry. It does not approve issue scope or merge/release.
 EOF
@@ -413,7 +416,26 @@ _write_local_permission_grant() {
 	grant_path=$(_permission_grant_path "$slug" "$target_number")
 	grant_tmp=$(mktemp) || return 1
 	real_user=$(_approval_real_user)
-	if ! jq -n --arg payload "$payload" --rawfile signature "$sig_file" \
+	if [[ -s "${sig_file}.pq" ]]; then
+		local pq_json=""
+		pq_json=$(awk '
+			/^schema: / { schema = substr($0, 9) }
+			/^algorithm: / { alg = substr($0, 12) }
+			/^namespace: / { ns = substr($0, 12) }
+			/^signature: / { sig = substr($0, 12) }
+			END {
+				if (schema != "" && alg != "" && ns != "" && sig != "") {
+					printf "{\"schema\":\"%s\",\"algorithm\":\"%s\",\"namespace\":\"%s\",\"signature\":\"%s\"}\n", schema, alg, ns, sig
+				}
+			}
+		' "${sig_file}.pq")
+		if [[ -z "$pq_json" ]] || ! jq -n --arg payload "$payload" --rawfile signature "$sig_file" \
+			--argjson pq_signature "$pq_json" \
+			'{payload: $payload, signature: $signature, signature_algorithm: "ed25519+ml-dsa-65", pq_signature: $pq_signature}' >"$grant_tmp"; then
+			rm -f "$grant_tmp"
+			return 1
+		fi
+	elif ! jq -n --arg payload "$payload" --rawfile signature "$sig_file" \
 		'{payload: $payload, signature: $signature}' >"$grant_tmp"; then
 		rm -f "$grant_tmp"
 		return 1
@@ -488,20 +510,20 @@ _persist_signed_permission_grant() {
 
 	if [[ "$target_type" == "$_PERMISSION_TARGET_ISSUE" ]]; then
 		if ! gh_issue_comment "$target_number" --repo "$slug" --body "$comment_body"; then
-			rm -f "$sig_file"
+			rm -f "$sig_file" "${sig_file}.pq"
 			_record_permission_grant_failure "grant_comment_write_failed" "$target_number" "$slug" \
 				"$request_id" "$worker_session" "Signed grant comment could not be persisted"
 			return 1
 		fi
 	elif ! gh_pr_comment "$target_number" --repo "$slug" --body "$comment_body"; then
-		rm -f "$sig_file"
+		rm -f "$sig_file" "${sig_file}.pq"
 		_record_permission_grant_failure "grant_comment_write_failed" "$target_number" "$slug" \
 			"$request_id" "$worker_session" "Signed grant comment could not be persisted"
 		return 1
 	fi
 
 	if ! _permission_request_is_latest "$request_json" "$target_number" "$slug"; then
-		rm -f "$sig_file"
+		rm -f "$sig_file" "${sig_file}.pq"
 		_record_permission_approval_rejection "request_superseded_after_signing" "$target_number" "$slug" \
 			"$request_id" "$worker_session" "Permission request changed after the signed grant comment was posted"
 		_print_error "Permission grant was posted, but the request is no longer latest; dispatch remains blocked"
@@ -509,12 +531,12 @@ _persist_signed_permission_grant() {
 	fi
 
 	if ! _write_local_permission_grant "$payload" "$sig_file" "$slug" "$target_number"; then
-		rm -f "$sig_file"
+		rm -f "$sig_file" "${sig_file}.pq"
 		_record_permission_grant_failure "grant_file_write_failed" "$target_number" "$slug" \
 			"$request_id" "$worker_session" "Local signed grant file could not be persisted"
 		return 1
 	fi
-	rm -f "$sig_file"
+	rm -f "$sig_file" "${sig_file}.pq"
 
 	if ! _apply_permission_approval_state "$target_type" "$target_number" "$slug" "$request_json"; then
 		_record_permission_grant_failure "approval_state_update_failed" "$target_number" "$slug" \
@@ -558,8 +580,11 @@ _confirm_permission_withdrawal() {
 _build_permission_withdrawal_comment() {
 	local payload="$1"
 	local sig_file="$2"
-	local signature
+	local signature pq_block=""
 	signature=$(<"$sig_file")
+	if [[ -s "${sig_file}.pq" ]]; then
+		pq_block=$'\n\n```\n'"$(<"${sig_file}.pq")"$'\n```'
+	fi
 	cat <<EOF
 ${PERMISSION_WITHDRAWAL_MARKER}
 ## Worker permission request withdrawn (cryptographically signed)
@@ -570,7 +595,7 @@ ${payload}
 
 \`\`\`
 ${signature}
-\`\`\`
+\`\`\`${pq_block}
 
 This withdrawal grants no capability. It releases only the dispatch hold for the embedded request digest; any newer request still blocks.
 EOF
@@ -602,7 +627,7 @@ _persist_signed_permission_withdrawal() {
 	local worker_session="${8:-}"
 	local comment_body comment_rc=0
 	comment_body=$(_build_permission_withdrawal_comment "$payload" "$sig_file")
-	rm -f "$sig_file"
+	rm -f "$sig_file" "${sig_file}.pq"
 	if [[ "$target_type" == "$_PERMISSION_TARGET_ISSUE" ]]; then
 		gh_issue_comment "$target_number" --repo "$slug" --body "$comment_body" || comment_rc=$?
 	else
@@ -661,7 +686,7 @@ _sign_permission_withdrawal() {
 	' <<<"$request_json") || return 1
 	sig_file=$(mktemp)
 	if ! _sign_approval_payload "$payload" "$actual_key" "$sig_file"; then
-		rm -f "$sig_file"
+		rm -f "$sig_file" "${sig_file}.pq"
 		_record_permission_grant_failure "withdrawal_signing_failed" "$target_number" "$slug" "$request_id" \
 			"$worker_session" "Signed withdrawal payload could not be signed"
 		return 1
@@ -701,7 +726,7 @@ _sign_permission_grant() {
 	}
 	sig_file=$(mktemp)
 	if ! _sign_approval_payload "$payload" "$actual_key" "$sig_file"; then
-		rm -f "$sig_file"
+		rm -f "$sig_file" "${sig_file}.pq"
 		_record_permission_grant_failure "grant_signing_failed" "$target_number" "$slug" "$request_id" \
 			"$worker_session" "Signed grant payload could not be signed"
 		return 1
@@ -997,7 +1022,7 @@ _execute_permissions_batch_withdrawal() {
 
 # Latest trusted signed decision (grant or withdrawal) for one request. The
 # signed payload schema, not the marker, decides how it is interpreted.
-_fetch_latest_permission_grant_body() {
+_fetch_latest_permission_grant_record() {
 	local target_number="$1"
 	local slug="$2"
 	local request_id="$3"
@@ -1006,11 +1031,21 @@ _fetch_latest_permission_grant_body() {
 	pages=$(gh api "$endpoint" --paginate --slurp 2>/dev/null) || return 1
 	# GH#40722: same masked-association re-attribution as the request lookup.
 	comments=$(_trusted_permission_comments_with_write_authors "$pages" "$slug") || return 1
-	jq -r --arg marker "$PERMISSION_GRANT_MARKER" --arg withdrawal "$PERMISSION_WITHDRAWAL_MARKER" \
+	jq -c --arg marker "$PERMISSION_GRANT_MARKER" --arg withdrawal "$PERMISSION_WITHDRAWAL_MARKER" \
 		--arg request "$request_id" '
 		[.[] | select((.body // "") | (contains($marker) or contains($withdrawal)) and contains($request))]
-		| sort_by(.id) | last | .body // ""
+		| sort_by(.id) | last // {} | {body: (.body // ""), created_at: (.created_at // ""), updated_at: (.updated_at // .created_at // "")}
 	' <<<"$comments"
+	return $?
+}
+
+_fetch_latest_permission_grant_body() {
+	local target_number="$1"
+	local slug="$2"
+	local request_id="$3"
+	local record=""
+	record=$(_fetch_latest_permission_grant_record "$target_number" "$slug" "$request_id") || return 1
+	jq -r '.body // ""' <<<"$record"
 	return $?
 }
 
@@ -1122,7 +1157,11 @@ cmd_verify_permissions() {
 	# withdrawal it keeps the historical MALFORMED_REQUEST (blocking) result.
 	local grantable=1
 	_permission_request_is_grantable "$request_json" || grantable=0
-	grant_body=$(_fetch_latest_permission_grant_body "$target_number" "$slug" "$request_id") || { printf 'API_ERROR\n'; return 6; }
+	local grant_record="" grant_created_at="" grant_updated_at="" verify_rc=0
+	grant_record=$(_fetch_latest_permission_grant_record "$target_number" "$slug" "$request_id") || { printf 'API_ERROR\n'; return 6; }
+	grant_body=$(jq -r '.body // ""' <<<"$grant_record")
+	grant_created_at=$(jq -r '.created_at // ""' <<<"$grant_record")
+	grant_updated_at=$(jq -r '.updated_at // ""' <<<"$grant_record")
 	if [[ -z "$grant_body" ]]; then
 		[[ "$grantable" -eq 1 ]] || { printf 'MALFORMED_REQUEST\n'; return 5; }
 		printf 'NO_APPROVAL\n'
@@ -1130,14 +1169,11 @@ cmd_verify_permissions() {
 	fi
 	[[ -f "$APPROVAL_PUB" ]] || { printf 'NO_KEY\n'; return 2; }
 	payload=$(_extract_fenced_block "$grant_body" 1)
-	if ! _verify_comment_signature "$grant_body" "$APPROVAL_PUB"; then
+	_verify_comment_signature "$grant_body" "$APPROVAL_PUB" verify "$grant_created_at" "$grant_updated_at" || verify_rc=$?
+	if [[ "$verify_rc" -ne 0 ]]; then
 		# #aidevops:trust-boundary — embedded-key integrity is diagnostic only.
-		# It never grants signer trust or permits dispatch; it distinguishes an
-		# intact signed grant or withdrawal from another host's key from a
-		# malformed/tampered comment so other runners fail closed locally
-		# without re-applying the shared hold label on GitHub (matching
-		# cmd_verify's UNVERIFIABLE_SIGNER contract).
-		if _verify_comment_signature "$grant_body" "$APPROVAL_PUB" integrity &&
+		# Never mask a PQ policy/signature failure (rc 2) as UNVERIFIABLE_SIGNER.
+		if [[ "$verify_rc" -ne 2 ]] && _verify_comment_signature "$grant_body" "$APPROVAL_PUB" integrity &&
 			_permission_response_payload_matches_request "$payload" "$request_json" "$grantable"; then
 			printf 'UNVERIFIABLE_SIGNER\n'
 			return 8

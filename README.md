@@ -25,7 +25,7 @@ token efficiency, and quality control built in.**
 [![Maintainability](https://qlty.sh/gh/marcusquinn/projects/aidevops/maintainability.svg)](https://qlty.sh/gh/marcusquinn/projects/aidevops)
 [![Codacy Badge](https://app.codacy.com/project/badge/Grade/2b1adbd66c454dae92234341e801b984)](https://app.codacy.com/gh/marcusquinn/aidevops/dashboard?utm_source=gh&utm_medium=referral&utm_content=&utm_campaign=Badge_grade)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Version](https://img.shields.io/badge/Version-3.39.388-blue.svg)](https://github.com/marcusquinn/aidevops/releases)
+[![Version](https://img.shields.io/badge/Version-3.39.399-blue.svg)](https://github.com/marcusquinn/aidevops/releases)
 [![npm version](https://img.shields.io/npm/v/aidevops)](https://www.npmjs.com/package/aidevops)
 [![Homebrew](https://img.shields.io/badge/homebrew-marcusquinn%2Ftap-orange)](https://github.com/marcusquinn/homebrew-tap)
 
@@ -57,6 +57,41 @@ The “100x more capable” goal is an ambition to substantiate, not a guarantee
 measured result. The canonical purpose and decision criteria are in
 [`.agents/aidevops/purpose.md`](.agents/aidevops/purpose.md).
 
+## Upgrading
+
+Most updates deploy automatically via the background auto-updater (every 10
+minutes) or on demand with `aidevops update`. Check status anytime with
+`aidevops auto-update status`.
+
+- **When auto-update pauses for the source-access broker (`deploy_refused` / exit 78):**
+  Security releases that update the root-owned source-access broker
+  (`source-access-helper.py`) cannot be applied unattended by design. When
+  session startup prints `AUTO_UPDATE_DEPLOY_REFUSED` (or `aidevops auto-update status`
+  reports `deploy_refused`), run once in an interactive terminal:
+
+  ```bash
+  aidevops update
+  aidevops setup --scope source-access
+  ```
+
+  Approve the `sudo` prompt to reconcile the installed broker; automatic updates
+  resume immediately afterward.
+- **Upgrading from OpenCode 1.x to OpenCode 2.x (default runtime):**
+  `aidevops update` installs `opencode2` alongside V1 `opencode`, unifies V1
+  and V2 onto the single `.lock.d`-locked `~/.aidevops/oauth-pool.json`, seeds
+  V2 model preferences, and migrates static V1 `type: "api"` keys into a running
+  `opencode2` service automatically. Inspect or run optional migrations anytime:
+
+  ```bash
+  aidevops opencode-runtime status
+  aidevops opencode-runtime migrate-credentials --dry-run
+  aidevops opencode-runtime migrate-mcp --dry-run
+  aidevops opencode-runtime migrate-history --dry-run
+  ```
+
+  To roll back temporarily, set `AIDEVOPS_OPENCODE_PROFILE=v1` or run
+  `aidevops opencode-runtime use-stable`.
+
 ## Quick Setup
 
 New to aidevops? Work through these six steps once, in order, so nothing is
@@ -76,13 +111,14 @@ methods: [Installation](#installation). Check the result with
 `aidevops status`; `aidevops doctor --fix` resolves duplicate installs and PATH
 conflicts.
 
-**OpenCode version:** aidevops supports OpenCode 1 as the stable default.
-OpenCode 2 is a preview. Setup installs it as a separate `opencode2` command,
-so you can try it without replacing `opencode`. Don't install OpenCode with
-`brew install opencode`, because Homebrew's formula now installs OpenCode 2.
-`aidevops opencode-runtime status` shows which version `opencode` runs.
-`aidevops opencode-runtime use-stable` switches an OpenCode 2 install back to
-OpenCode 1 and keeps a backup of your OpenCode data.
+**OpenCode version:** aidevops defaults to OpenCode 2 (`opencode2`), installed
+in an isolated runtime alongside OpenCode 1 (`opencode`) as the rollback binary.
+`aidevops opencode` (used by Tabby profiles) routes to `opencode2` once V2 auth
+and model configuration are ready. Don't install OpenCode with
+`brew install opencode`, because Homebrew's formula replaces the global V1
+rollback binary. `aidevops opencode-runtime status` shows active runtime and
+provider parity; `aidevops opencode-runtime use-stable` switches back to
+OpenCode 1 while keeping a backup of your data.
 
 ### 2. Open Tabby and start OpenCode
 

@@ -6,6 +6,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 MERGE_SCRIPT="${SCRIPT_DIR}/../pulse-merge.sh"
+# GH#21426: the remediation dispatch helpers moved to their own sub-library.
+REMEDIATION_SCRIPT="${SCRIPT_DIR}/../pulse-merge-review-thread-remediation.sh"
 # The trusted body-review classifier moved to the review sub-library; the stale
 # path made every case error out while reporting "Tests run: 0".
 FEEDBACK_SCRIPT="${SCRIPT_DIR}/../pulse-merge-feedback-review.sh"
@@ -122,31 +124,31 @@ define_helpers_under_test() {
 	define_review_gate_stubs || return 1
 	src_interactive_handover=$(awk '
 		/^_pulse_merge_review_thread_interactive_handover\(\)[[:space:]]*\{[[:space:]]*$/, /^\}[[:space:]]*$/ { print }
-	' "$MERGE_SCRIPT")
+	' "$REMEDIATION_SCRIPT")
 	[[ -n "$src_interactive_handover" ]] || {
-		printf 'ERROR: could not extract _pulse_merge_review_thread_interactive_handover from %s\n' "$MERGE_SCRIPT" >&2
+		printf 'ERROR: could not extract _pulse_merge_review_thread_interactive_handover from %s\n' "$REMEDIATION_SCRIPT" >&2
 		return 1
 	}
 	# shellcheck disable=SC1090
 	eval "$src_interactive_handover"
 	src_repo_path=$(awk '
 		/^_pulse_merge_repo_path_for_slug\(\)[[:space:]]*\{[[:space:]]*$/, /^\}[[:space:]]*$/ { print }
-	' "$MERGE_SCRIPT")
+	' "$REMEDIATION_SCRIPT")
 	src_repeat_exhausted=$(awk '
 		/^_pulse_merge_review_thread_repeat_exhausted\(\)[[:space:]]*\{[[:space:]]*$/, /^\}[[:space:]]*$/ { print }
-	' "$MERGE_SCRIPT")
+	' "$REMEDIATION_SCRIPT")
 	src_dispatch=$(awk '
 		/^_pulse_merge_dispatch_review_thread_remediation\(\)[[:space:]]*\{[[:space:]]*$/, /^\}[[:space:]]*$/ { print }
-	' "$MERGE_SCRIPT")
+	' "$REMEDIATION_SCRIPT")
 	src_maybe_dispatch=$(awk '
 		/^_pulse_merge_maybe_dispatch_review_thread_remediation\(\)[[:space:]]*\{[[:space:]]*$/, /^\}[[:space:]]*$/ { print }
-	' "$MERGE_SCRIPT")
+	' "$REMEDIATION_SCRIPT")
 	src_preflight_dispatch=$(awk '
 		/^_pulse_merge_maybe_dispatch_preflight_remediation\(\)[[:space:]]*\{[[:space:]]*$/, /^\}[[:space:]]*$/ { print }
-	' "$MERGE_SCRIPT")
+	' "$REMEDIATION_SCRIPT")
 	src_enabled=$(awk '
 		/^_pulse_merge_changes_requested_thread_remediation_first_enabled\(\)[[:space:]]*\{[[:space:]]*$/, /^\}[[:space:]]*$/ { print }
-	' "$MERGE_SCRIPT")
+	' "$REMEDIATION_SCRIPT")
 	src_trusted_body_review=$(awk '
 		/^_review_feedback_has_trusted_body_change_request\(\)[[:space:]]*\{[[:space:]]*$/, /^\}[[:space:]]*$/ { print }
 	' "$FEEDBACK_SCRIPT")
@@ -154,7 +156,7 @@ define_helpers_under_test() {
 		/^_(handle_changes_requested_review_gate|review_routing_deferred_for_owner_or_head)\(\)[[:space:]]*\{[[:space:]]*$/, /^\}[[:space:]]*$/ { print }
 	' "$MERGE_SCRIPT")
 	if [[ -z "$src_repo_path" || -z "$src_repeat_exhausted" || -z "$src_dispatch" || -z "$src_maybe_dispatch" || -z "$src_preflight_dispatch" || -z "$src_enabled" || -z "$src_trusted_body_review" || -z "$src_changes_gate" ]]; then
-		printf 'ERROR: could not extract helpers from %s\n' "$MERGE_SCRIPT" >&2
+		printf 'ERROR: could not extract helpers from %s and %s\n' "$REMEDIATION_SCRIPT" "$MERGE_SCRIPT" >&2
 		return 1
 	fi
 	# shellcheck disable=SC1090

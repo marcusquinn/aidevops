@@ -21,7 +21,8 @@ run_enrichment() {
 	local worktree_path=""
 	[[ "${AIDEVOPS_MANAGED_WORKTREE_RUN:-0}" == 1 && -n "${INVOCATION_ID:-}" ]] || return 2
 	worktree_path=$(_enrichment_prepare_worktree "$repo_path" "$issue_number" "$session_key") || return 2
-	exec env WORKER_ISSUE_NUMBER="$issue_number" WORKER_REPO_SLUG="$repo_slug" \
+	exec env AIDEVOPS_WORKER_ENRICHMENT_TARGET=1 \
+		WORKER_ISSUE_NUMBER="$issue_number" WORKER_REPO_SLUG="$repo_slug" \
 		WORKER_WORKTREE_PATH="$worktree_path" "$HEADLESS_RUNTIME_HELPER" run \
 		--role worker --session-key "$session_key" --dir "$worktree_path" \
 		--model "$model" --title "Enrichment analysis: Issue #${issue_number}" \

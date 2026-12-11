@@ -17,7 +17,15 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from _pq_manifest_checkpoint import verify_pq_binding_file
+from _pq_openssl_backend import sign_pq_ssh_grant
 from command_policy_network import _normalize_host, _run_git_query
+from pq_signature_lib import (
+    DUAL_SIG_ALGORITHM,
+    PqSignatureError,
+    format_armored,
+    sign_bytes,
+)
 from trusted_executable import require_trusted_executable
 
 NAMESPACE = "aidevops-ssh-binding-v1"
@@ -170,27 +178,51 @@ def authorized_binding(argv: list[str], cwd: str) -> dict[str, Any]:
         )
     if verified.returncode:
         raise ValueError("SSH grant owner signature is invalid")
+    verify_pq_binding_file(path, grant, raw, (NAMESPACE, _read_public_file))
     return binding
+
+
+def _sign_pq_grant(argv: list[str], cwd: str, pq_key_override: str | None) -> Path:
+    expected = {
+        "namespace": NAMESPACE,
+        "repository": repository_at(cwd),
+        "argv": argv,
+        "binding": binding_command(argv),
+        "common_dir": repository_common_dir(cwd),
+    }
+    return sign_pq_ssh_grant(expected, _read_public_file, (sign_bytes, format_armored, DUAL_SIG_ALGORITHM), pq_key_override)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("prepare", "verify"))
+    parser.add_argument("action", choices=("prepare", "verify", "sign-pq"))
     parser.add_argument("--argv-json", required=True)
     parser.add_argument("--cwd", default=os.getcwd())
+    parser.add_argument("--pq-key")
     args = parser.parse_args()
     try:
         argv = json.loads(args.argv_json)
         if args.action == "verify":
             authorized_binding(argv, args.cwd)
             print("SSH binding verified (endpoint tiers still apply)")
+        elif args.action == "sign-pq":
+            pq_sig_path = _sign_pq_grant(argv, args.cwd, args.pq_key)
+            print(f"ML-DSA-65 signature written: {pq_sig_path}")
         else:
             binding = binding_command(argv)
             repository = repository_at(args.cwd)
             now = datetime.now(timezone.utc)
-            grant = {"schema": NAMESPACE, "repository": repository, "common_dir": repository_common_dir(args.cwd),
-                     "argv": argv, "binding": binding,
-                     "issued_at": now.isoformat(), "expires_at": (now + timedelta(hours=4)).isoformat()}
+            grant: dict[str, Any] = {
+                "schema": NAMESPACE,
+                "repository": repository,
+                "common_dir": repository_common_dir(args.cwd),
+                "argv": argv,
+                "binding": binding,
+                "issued_at": now.isoformat(),
+                "expires_at": (now + timedelta(hours=4)).isoformat(),
+            }
+            if os.path.lexists(Path.home() / ".aidevops/approval-keys/approval-mldsa65.pub"):
+                grant["signature_algorithm"] = DUAL_SIG_ALGORITHM
             path = grant_path(repository, argv)
             path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             # Do not replace an existing signed grant or follow a symlink.
@@ -199,7 +231,7 @@ def main() -> int:
                 output.write("\n")
             path.chmod(0o600)
             print(f"Unsigned request: {path}\nOwner must review and sign; see reference/ssh-bindings.md")
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, PqSignatureError) as exc:
         print(f"SSH binding denied: {exc}. {RECOVERY}")
         return 1
     return 0

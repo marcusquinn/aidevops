@@ -24,12 +24,12 @@ const z = tool.schema;
 
 export function createPoolTool(client) {
   return tool({
-    description: "Manage OAuth account pool for provider credential rotation. Actions: list, rotate, remove, assign-pending, check, status, reset-cooldowns, set-priority. Providers: anthropic, openai, cursor, google. Shell equivalent: oauth-pool-helper.sh.",
+    description: "Manage OAuth account pool for provider credential rotation. Actions: list, rotate, remove, assign-pending, check, status, reset-cooldowns, set-priority. Providers: anthropic, openai, xai, cursor, google. Shell equivalent: oauth-pool-helper.sh.",
     args: {
       action: z.enum(["list", "remove", "status", "reset-cooldowns", "rotate", "assign-pending", "check", "set-priority"]).describe("Action to perform"),
       email: z.string().optional().describe("Account email (for remove/assign-pending/set-priority)"),
       org: z.string().optional().describe("Seat selector when one email has several Anthropic seats (e.g. Team + Personal): organization name or UUID prefix, as shown by list"),
-      provider: z.enum(["anthropic", "openai", "cursor", "google"]).optional().describe("Provider (default: anthropic)"),
+      provider: z.enum(["anthropic", "openai", "xai", "cursor", "google"]).optional().describe("Provider (default: anthropic)"),
       priority: z.number().optional().describe("Rotation priority for set-priority (higher = preferred; 0 = LRU)"),
     },
     async execute(args) {

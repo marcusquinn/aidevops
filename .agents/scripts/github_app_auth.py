@@ -90,6 +90,8 @@ def jwt(profile):
         return base64.urlsafe_b64encode(value).rstrip(b"=")
 
     now = int(time.time())
+    # External provider contract (GH#41231): GitHub Apps require RS256 JWTs;
+    # keep short lifetimes (9m), scoped installation permissions, and 0600 key files.
     unsigned = encode(b'{"alg":"RS256","typ":"JWT"}') + b"." + encode(
         json.dumps({"iat": now - 60, "exp": now + 540, "iss": issuer}).encode())
     openssl = shutil.which("openssl")

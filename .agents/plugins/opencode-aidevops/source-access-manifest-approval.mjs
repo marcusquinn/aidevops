@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { BOUND_RECEIPT_SCHEMA, BOUND_PAYLOAD_SCHEMA, boundManifestIdentity } from "./source-access-bound-manifest.mjs";
+import { assertSupportedSignatureAlgorithm } from "./pq-signature-verify.mjs";
 import { sourceAccessGit } from "./source-access-git.mjs";
 
 const MANIFEST_RECEIPT_SCHEMA = "aidevops-source-access-receipt/v2";
@@ -216,6 +217,7 @@ function validateManifestReceipt(receiptName, context) {
   context.requireValidReceipt(payload.expires_at - payload.issued_at <= MAX_TTL_SECONDS);
   context.requireValidReceipt(typeof receipt.signature === "string");
   context.requireValidReceipt(receipt.signature.includes("SSH SIGNATURE"));
+  assertSupportedSignatureAlgorithm(receipt.signature_algorithm, context.requireValidReceipt);
   const requestedEntry = entries.find(({ path }) => path === context.canonicalPath);
   context.requireValidReceipt(requestedEntry);
   return {
@@ -224,13 +226,16 @@ function validateManifestReceipt(receiptName, context) {
     contentSha256: requestedEntry.entry.content_sha256,
     expiresAt: payload.expires_at,
     payload,
+    pqPublicKeyPath: context.pqPublicKeyPath,
     publicKeyPath: context.publicKeyPath,
     receipt,
     repoRoot: context.requestedIdentity.repoRoot,
     relativePath: context.requestedIdentity.relativePath,
+    requirePqSignatures: context.requirePqSignatures,
     run: context.run,
     snapshotPath,
     sshKeygen: context.sshKeygen,
+    trustUid: context.trustUid,
   };
 }
 
@@ -274,9 +279,11 @@ export function validatedManifestReceipt(options, dependencies) {
     git,
     gitRun,
     now,
+    pqPublicKeyPath: options.pqPublicKeyPath,
     publicKeyPath,
     reason,
     requestedIdentity,
+    requirePqSignatures: Boolean(options.requirePqSignatures),
     run,
     sessionId,
     sshKeygen,

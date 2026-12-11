@@ -381,6 +381,56 @@ test_onboarding_reports_gopass_names() {
 	return 0
 }
 
+test_v2_isolated_xdg_resolver_fallback() {
+	setup
+	store_gopass V2_RESOLVER_KEY "v2-resolver-value"
+	cat >"$TEST_DIR/bin/gopass" <<'EOF'
+#!/usr/bin/env bash
+if [[ -z "${GOPASS_HOMEDIR:-}" && "${XDG_DATA_HOME:-}" == */runtimes/opencode-v2/* ]]; then
+	printf 'password-store is not initialized\n' >&2
+	exit 1
+fi
+cmd="${1:-}"
+shift || true
+case "$cmd" in
+ls)
+	printf 'aidevops/V2_RESOLVER_KEY\n'
+	exit 0
+	;;
+show)
+	[[ "${1:-}" == "-o" ]] && shift
+	cat "${AIDEVOPS_TEST_DIR}/store/${1#aidevops/}"
+	exit 0
+	;;
+esac
+exit 1
+EOF
+	chmod +x "$TEST_DIR/bin/gopass"
+	local v2_root="$TEST_DIR/home/.aidevops/runtimes/opencode-v2"
+	local sh_val="" pure_rc=0 node_val="" node_pure=""
+	sh_val=$(RESOLVE_NAME=V2_RESOLVER_KEY resolve_with aidevops_resolve_secret \
+		XDG_CONFIG_HOME="$v2_root/config" XDG_DATA_HOME="$v2_root/data" 2>/dev/null || true)
+	RESOLVE_NAME=V2_RESOLVER_KEY resolve_with aidevops_resolve_secret \
+		OPENCODE_PURE=1 XDG_CONFIG_HOME="$v2_root/config" XDG_DATA_HOME="$v2_root/data" >/dev/null 2>&1 || pure_rc=$?
+	node_val=$(env -i PATH="$PATH" HOME="$TEST_DIR/home" AIDEVOPS_TEST_DIR="$TEST_DIR" \
+		XDG_CONFIG_HOME="$v2_root/config" XDG_DATA_HOME="$v2_root/data" node --input-type=module -e '
+const { resolveSecret } = await import(process.argv[1] + "/secret-resolver.mjs");
+process.stdout.write(resolveSecret("V2_RESOLVER_KEY"));
+' "$SCRIPTS" 2>/dev/null || true)
+	node_pure=$(env -i PATH="$PATH" HOME="$TEST_DIR/home" AIDEVOPS_TEST_DIR="$TEST_DIR" \
+		OPENCODE_PURE=1 XDG_CONFIG_HOME="$v2_root/config" XDG_DATA_HOME="$v2_root/data" node --input-type=module -e '
+const { resolveSecret } = await import(process.argv[1] + "/secret-resolver.mjs");
+process.stdout.write(resolveSecret("V2_RESOLVER_KEY"));
+' "$SCRIPTS" 2>/dev/null || true)
+	if [[ "$sh_val" == "v2-resolver-value" && "$pure_rc" -eq 1 && "$node_val" == "v2-resolver-value" && -z "$node_pure" ]]; then
+		print_result "shell and Node secret resolvers recover gopass under V2 XDG isolation while honoring OPENCODE_PURE" 0
+	else
+		print_result "shell and Node secret resolvers recover gopass under V2 XDG isolation while honoring OPENCODE_PURE" 1 "sh=$sh_val pure_rc=$pure_rc node=$node_val node_pure=$node_pure"
+	fi
+	teardown
+	return 0
+}
+
 main() {
 	test_resolver_precedence
 	test_resolver_missing_is_silent
@@ -393,6 +443,7 @@ main() {
 	test_node_resolver_and_higgsfield_client
 	test_node_parser_matches_bash_assignments
 	test_onboarding_reports_gopass_names
+	test_v2_isolated_xdg_resolver_fallback
 	printf '\n%d run, %d failed\n' "$TESTS_RUN" "$TESTS_FAILED"
 	[[ "$TESTS_FAILED" -eq 0 ]] || return 1
 	return 0

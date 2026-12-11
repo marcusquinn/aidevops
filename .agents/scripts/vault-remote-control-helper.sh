@@ -100,6 +100,7 @@ POLICIES = {POLICY_DISABLED, POLICY_REQUEST_ONLY, POLICY_SUDO_PASSPHRASE, POLICY
 ALLOWING_POLICIES = {POLICY_REQUEST_ONLY, POLICY_SUDO_PASSPHRASE, POLICY_SUDO_PASSPHRASE_QUORUM}
 TRUE_UNLOCK_POLICIES = {POLICY_SUDO_PASSPHRASE, POLICY_SUDO_PASSPHRASE_QUORUM}
 SENSITIVE_ENV_MARKERS = ("PASSPHRASE", "PASSWORD", "RECOVERY", "SECRET", "TOKEN")
+GLOBAL_SECRET_ENV_MARKERS = ("PASSPHRASE", "PASSWORD")
 
 
 class RemoteError(Exception):
@@ -238,9 +239,13 @@ def cmd_revoke_controller(args: argparse.Namespace) -> int:
 
 def require_no_secret_env() -> None:
     for name in os.environ:
-        if name.startswith("AIDEVOPS_VAULT_REMOTE_TEST_"):
+        upper = name.upper()
+        if upper.startswith("AIDEVOPS_VAULT_REMOTE_TEST_"):
             continue
-        if name.startswith("AIDEVOPS_") and any(marker in name.upper() for marker in SENSITIVE_ENV_MARKERS):
+        is_vault_var = upper.startswith("AIDEVOPS_VAULT_") or upper.startswith("VAULT_")
+        if is_vault_var and any(marker in upper for marker in SENSITIVE_ENV_MARKERS):
+            raise RemoteError("VAULT_REMOTE_SECRET_ENV_DENIED", "Remote unlock refuses passphrase-like environment variables", 2)
+        if upper.startswith("AIDEVOPS_") and any(marker in upper for marker in GLOBAL_SECRET_ENV_MARKERS):
             raise RemoteError("VAULT_REMOTE_SECRET_ENV_DENIED", "Remote unlock refuses passphrase-like environment variables", 2)
 
 

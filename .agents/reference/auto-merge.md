@@ -117,6 +117,10 @@ Audit log: `[pulse-merge] auto-merged origin:worker (worker-briefed) PR #N (auth
 
 Test coverage: `.agents/scripts/tests/test-pulse-merge-worker-briefed.sh` (15 cases: a–o).
 
+### Verified Diff-Scope Routine PRs (GH#39785, GH#39793, GH#42162)
+
+Deterministic built-in scripts and workflows that touch only fixed, byte-verifiable outputs (`badges-sync`, `sync-workflows`, `star-history`) do not need a linked issue or a permanent `persistent` tracking anchor. Instead, they carry one standalone machine marker (`<!-- aidevops:routine-pr:<key> -->`) while retaining `origin:worker`. The marker selects a live scope policy in `routine-pr-scope-lib.sh` (never trust by itself): live write/maintain/admin PR author permission, same-repo head on the routine's branch prefix, complete SHA-pinned diff restricted to declared regular blobs, strict content validation in `routine-pr-content.py`, TOCTOU metadata re-read, and head pinning. All other CI, review-bot, `CHANGES_REQUESTED`, `hold-for-review`, and branch-protection gates remain unchanged. When fixing a deterministic built-in workflow whose PR is blocked by t2449, extend verified diff-scope admission instead of creating a persistent tracking issue; reserve persistent anchors for agent-driven routines (see `reference/routines.md`).
+
 ### Trusted-Issue-Author Allowlist (t3062, Criterion 2 extension)
 
 The allowlist allows peer runners (separate machine/account, `COLLABORATOR` association) to file issues that workers can then auto-merge without per-issue crypto ceremony.

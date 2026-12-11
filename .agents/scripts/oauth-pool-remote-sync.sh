@@ -106,7 +106,7 @@ _rs_parse_args() {
 		print_error "--host and --email are required"
 		return 1
 	fi
-	if [[ ! "$_RS_PROVIDER" =~ ^(anthropic|openai|cursor|google)$ ]]; then
+	if [[ ! "$_RS_PROVIDER" =~ ^(anthropic|openai|cursor|google|xai)$ ]]; then
 		print_error "Invalid --provider: $_RS_PROVIDER"
 		return 1
 	fi

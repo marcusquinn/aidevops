@@ -486,12 +486,27 @@ _init_sops_support() {
 			sops_ready=false
 		fi
 
-		# Generate age key if none exists
+		# Generate age key if none exists (prefer hybrid ML-KEM-768 + X25519 when age & sops interoperate)
 		local age_key_file="$HOME/.config/sops/age/keys.txt"
 		if [[ "$sops_ready" == "true" ]] && [[ ! -f "$age_key_file" ]]; then
-			print_info "Generating age key for SOPS..."
 			mkdir -p "$(dirname "$age_key_file")"
-			age-keygen -o "$age_key_file" 2>/dev/null
+			chmod 700 "$(dirname "$age_key_file")"
+			local sops_helper_path="${HOME}/.aidevops/agents/scripts/sops-helper.sh"
+			local use_pq_age=false
+			local age_help=""
+			age_help=$(age-keygen --help 2>&1 || true)
+			if grep -qw -- '-pq' <<<"$age_help" && [[ -f "$sops_helper_path" ]]; then
+				if bash -c 'source "$1" >/dev/null 2>&1; sops_supports_age_pq' _ "$sops_helper_path" 2>/dev/null; then
+					use_pq_age=true
+				fi
+			fi
+			if [[ "$use_pq_age" == "true" ]]; then
+				print_info "Generating post-quantum hybrid age key for SOPS (ML-KEM-768 + X25519)..."
+				age-keygen -pq -o "$age_key_file" 2>/dev/null
+			else
+				print_info "Generating classical X25519 age key for SOPS..."
+				age-keygen -o "$age_key_file" 2>/dev/null
+			fi
 			chmod 600 "$age_key_file"
 			print_success "Age key generated at $age_key_file"
 		fi

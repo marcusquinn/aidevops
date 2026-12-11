@@ -22,7 +22,7 @@ tools:
 - **Subagents**: hostinger, hetzner, wordpress, seo, code-quality, browser-automation, etc.
 - **Setup**: `cd ~/Git/aidevops && .agents/scripts/generate-opencode-agents.sh`
 - **MCPs disabled globally** — enabled per-agent to save context tokens
-- **Runtime profile**: V1 is the rollback-safe default; V2 is opt-in until its Linux-headless canary passes
+- **Runtime profile**: V2 (`opencode2`, `@opencode/cli` 2.4.6) is the isolated default profile; global V1 (`opencode`) stays installed for instant rollback (`AIDEVOPS_OPENCODE_PROFILE=v1`)
 
 ### Capturing and interacting with the TUI
 
@@ -65,8 +65,8 @@ preview remains separate.
 
 | Profile | CLI package | Binary | Plugin implementation | Config loader | Config keys |
 |---------|-------------|--------|-----------------------|---------------|-------------|
-| `v1` (production default) | `opencode-ai` | `opencode` | `index.mjs` | `index.mjs` | `agent`, `plugin`, `permission`, `provider` |
-| `v2` (isolated preview) | `@opencode/cli` | `opencode2` | `v2.mjs` | `v2-plugin/` | `agents`, `plugins`, `permissions`, `providers` |
+| `v1` (rollback) | `opencode-ai` | `opencode` | `index.mjs` | `index.mjs` | `agent`, `plugin`, `permission`, `provider` |
+| `v2` (default, isolated) | `@opencode/cli` | `opencode2` | `v2.mjs` | `v2-plugin/` | `agents`, `plugins`, `permissions`, `providers` |
 
 Setup and update install both binaries by default. V1 keeps its existing config
 and data paths; the `opencode2` shim uses private config, data, cache, state, and
@@ -133,6 +133,13 @@ in `build` requests; the updated `2.4.6` runtime and `v2.mjs` adapter passed
 all six promotion gates and the isolated weekly `OpenCode Pin Canary`. Future
 V2 pin bumps still verify against the pinned V2 build rather than inferring
 compatibility from V1.
+
+V2 parity for V1's `experimental.text.complete` and `experimental.compaction.autocontinue`
+hooks is implemented in `v2.mjs` and `v2-compaction-loop-guard.mjs` (GH#35902):
+
+- **Text completion & steering (`textCompletionHook: true`)**: V2's event log is append-only, so `session.text.ended` feeds TTSR completion observation (`textCompleteHook`) and session continuation steering (`continuationGuard.completeText`) without mutating persisted assistant text. Queued steering and V2 TTSR corrections are delivered as V2 `{ role: "user", content }` messages in `session.hook("context")`.
+- **Compaction loop guard**: `session.compaction.delta` is scanned live for repetition loops. Interactive runs interrupt via `ctx.session.interrupt()`, notify via the V2 TUI toast bridge, rerun via `ctx.session.compact()`, and resume automatic compactions via `ctx.session.synthetic({ resume: true })`. Headless runs avoid interrupting the worker and instead collapse repeated `<conversation-checkpoint>` `<summary>` runs in `session.hook("context")` / `session.hook("compaction")`.
+- **Compaction auto-continue (`compactionAutocontinue: true`)**: OpenCode 2's `SessionRunner` runs automatic compaction strictly pre-step and never injects a synthetic post-compaction prompt after a completed child turn, eliminating the V1 GH#28017 completed-child resume defect structurally. For plugin-initiated compaction-loop reruns, `compaction-lifecycle.mjs` gates `ctx.session.synthetic({ resume: true })` with the same fail-closed child-completion check (`ctx.session.get` + `ctx.session.context` + `session.step.ended`).
 
 The "via aidevops" Anthropic 4.x picker entries were OpenCode 1 config-hook
 injections, not a separate OAuth transport; its native Anthropic models still
@@ -216,18 +223,51 @@ the effective trigger. The option does not take effect when the host has disable
 automatic compaction. Test the resolved model and threshold before relying on
 it for expensive long-context work.
 
-The V2 preview does not copy V1's mutable OpenCode auth database or aidevops
-OAuth pool. For pooled Anthropic and OpenAI auth, enroll independently into the
-shim's private pool (never copy the V1 pool):
+OpenCode V1 and V2 share the single `.lock.d`-locked aidevops OAuth pool
+(`~/.aidevops/oauth-pool.json`, GH#42570) so V1, V2, and `oauth-pool-remote-sync`
+coordinate token refreshes without racing on duplicate refresh tokens. During
+`aidevops update` / `setup.sh`, any legacy preview pool at
+`~/.aidevops/runtimes/opencode-v2/auth/oauth-pool.json` is automatically merged
+under `.lock.d` (newest healthy expiry wins per account) and archived to
+`oauth-pool.json.migrated`. Static V1 API keys (`type: "api"` in
+`~/.local/share/opencode/auth.json`) are also migrated automatically into a
+running loopback V2 service during `aidevops update` (opt out with
+`AIDEVOPS_OPENCODE_V2_AUTO_MIGRATE_API_KEYS=0`), or run manually on demand:
 
 ```bash
-AIDEVOPS_OAUTH_POOL_FILE="$HOME/.aidevops/runtimes/opencode-v2/auth/oauth-pool.json" \
-  "$HOME/.aidevops/agents/scripts/oauth-pool-helper.sh" add anthropic
-AIDEVOPS_OAUTH_POOL_FILE="$HOME/.aidevops/runtimes/opencode-v2/auth/oauth-pool.json" \
+aidevops opencode-runtime status
+aidevops opencode-runtime migrate-credentials --dry-run
+aidevops opencode-runtime migrate-credentials --provider openrouter
+```
+
+`migrate-credentials` submits API keys in-process via `POST /api/integration/{id}/connect/key`
+without copying V1 OpenCode `auth.json` OAuth tokens or printing secret values.
+Custom V1 `provider` config blocks are listed separately because V2 uses
+`providers` with `package` and `settings.baseURL`.
+
+To import active V1 session history (default and per-project V1 SQLite databases)
+into the isolated V2 database without modifying V1 databases or unpacking sealed
+`opencode-archive*.db` segments:
+
+```bash
+aidevops opencode-runtime migrate-history --dry-run
+aidevops opencode-runtime migrate-history
+```
+
+`migrate-history` creates a verified SQLite backup of the V2 database before
+importing, preserves parent-before-child session ordering, and persists a
+resumable state file so reruns only import new V1 sessions. Sealed monthly
+archive segments remain read-only and searchable via `session_text_search.py`.
+
+For pooled Anthropic and OpenAI OAuth auth, enroll into the shared aidevops pool
+(set `AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE` only when intentionally isolating a
+separate sandbox pool; never copy one pool file into a second live pool):
+
+```bash
+"$HOME/.aidevops/agents/scripts/oauth-pool-helper.sh" add anthropic
 AIDEVOPS_OPENAI_ADD_MODE=callback \
   "$HOME/.aidevops/agents/scripts/oauth-pool-helper.sh" add openai
-AIDEVOPS_OAUTH_POOL_FILE="$HOME/.aidevops/runtimes/opencode-v2/auth/oauth-pool.json" \
-  "$HOME/.aidevops/agents/scripts/oauth-pool-helper.sh" status all
+"$HOME/.aidevops/agents/scripts/oauth-pool-helper.sh" status all
 ```
 
 When `opencode` itself is version 2 or later, OpenAI pool enrollment automatically
@@ -305,7 +345,7 @@ Optional navigation bindings in `tui.json` are `messages_last_user`, `messages_p
 
 ### Messages between sessions
 
-Live OpenCode 1.x and V2 sessions on this machine can list each other and exchange short messages through the `aidevops_sessions` tool and `aidevops sessions` in a shell. A **Messages** sidebar section under **Prompts** shows the session's latest 6 messages: `←` received, `→` sent, `•` not yet delivered. Click a row to read the full message in a dialog. It is hidden when there is no traffic; set `AIDEVOPS_TUI_MESSAGES=false` to turn it off. In OpenCode 1.x each arrival also shows a toast; V2 has no plugin toast API. Details: `reference/session-bus.md`.
+Live OpenCode 1.x and V2 sessions on this machine can list each other and exchange short messages through the `aidevops_sessions` tool and `aidevops sessions` in a shell. A **Messages** sidebar section under **Prompts** shows the session's latest 6 messages: `←` received, `→` sent, `•` not yet delivered. Click a row to read the full message in a dialog. It is hidden when there is no traffic; set `AIDEVOPS_TUI_MESSAGES=false` to turn it off. In OpenCode 1.x each arrival also shows a toast; V2 server-plugin notices (local-only blocks, provider denials, stale-bundle updates, routing exhaustion, and overload retries) bridge to the V2 TUI toast API (`v2-plugin/tui.mjs`, disable with `AIDEVOPS_TUI_TOASTS=false`). Details: `reference/session-bus.md`.
 
 ### Workflow Order
 

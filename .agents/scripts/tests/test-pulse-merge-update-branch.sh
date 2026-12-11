@@ -27,7 +27,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit
 # (test_nmr_guard_exists_before_close, test_mergeable_refetch_after_update_branch)
 # read it from $MERGE_SCRIPT.
 MERGE_SCRIPT="${SCRIPT_DIR}/../pulse-merge.sh"
-PROCESS_SCRIPT="${SCRIPT_DIR}/../pulse-merge-process.sh"
+# Update-branch helpers moved to pulse-merge-process-update-branch.sh (GH#27171).
+PROCESS_SCRIPT="${SCRIPT_DIR}/../pulse-merge-process-update-branch.sh"
 REST_STATE_SCRIPT="${SCRIPT_DIR}/../pulse-merge-rest-state.sh"
 
 readonly TEST_RED='\033[0;31m'

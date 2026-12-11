@@ -426,7 +426,10 @@ test_non_aggregation_head_without_body_is_unchanged() {
 	TEST_HEAD_COMMIT_MESSAGE="fix: ordinary non-aggregation change"
 	rm -f "${TEST_ROOT}/capture-count" "${TEST_ROOT}/snapshot-paths"
 	cmd_merge 42 testorg/testrepo --squash >/dev/null 2>&1 || rc=$?
-	if [[ "$rc" -eq 0 && ! -e "${TEST_ROOT}/capture-count" ]]; then
+	# GH#42536: a squash without a caller body gets an explicit PR-body-derived
+	# body (no commit-message closing keywords), not GitHub's default body.
+	if [[ "$rc" -eq 0 && -f "${TEST_ROOT}/captured-body-1" ]] &&
+		! grep -qi 'resolves' "${TEST_ROOT}/captured-body-1"; then
 		print_result "non-aggregation head without body keeps normal merge behavior" 0
 	else
 		print_result "non-aggregation head without body keeps normal merge behavior" 1 "rc=${rc}"

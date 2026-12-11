@@ -53,6 +53,9 @@ source "${SCRIPT_DIR}/gh-signature-helper-detect.sh"
 # shellcheck disable=SC1091  # sub-library resolved at runtime via $SCRIPT_DIR
 source "${SCRIPT_DIR}/gh-signature-helper-session.sh"
 
+_GH_SIG_HARNESS_NONE="none"
+_GH_SIG_SESSION_TYPE_WORKER="worker"
+
 # =============================================================================
 # _parse_generate_args — parse CLI args for cmd_generate
 # =============================================================================
@@ -140,14 +143,30 @@ _resolve_cli_inputs() {
 			fi
 		fi
 	elif [[ -z "$cli_version" ]]; then
-		local cli_lower
-		cli_lower=$(printf '%s' "$cli_name" | tr '[:upper:]' '[:lower:]')
-		if [[ "$cli_lower" == *opencode* ]]; then
-			cli_version=$(_detect_opencode_version)
+		local harness_id
+		harness_id=$(_cli_name_to_harness_id "$cli_name")
+		if [[ -n "$harness_id" ]]; then
+			cli_version=$(_detect_harness_version "$harness_id")
 		fi
 	fi
 
 	printf '%s|%s\n' "$cli_name" "$cli_version"
+	return 0
+}
+
+_resolve_effective_harness() {
+	local explicit_cli_name="$1"
+	if [[ -z "$explicit_cli_name" ]]; then
+		_detect_harness_id
+		return 0
+	fi
+	local req_id
+	req_id=$(_cli_name_to_harness_id "$explicit_cli_name")
+	if [[ -n "$req_id" ]] && _harness_is_active "$req_id"; then
+		echo "$req_id"
+		return 0
+	fi
+	echo "$_GH_SIG_HARNESS_NONE"
 	return 0
 }
 
@@ -248,7 +267,7 @@ _build_signature() {
 		fi
 		if [[ "$session_type" == "interactive" ]]; then
 			sig="${sig} on this with the user in an interactive session."
-		elif [[ "$session_type" == "worker" ]]; then
+		elif [[ "$session_type" == "$_GH_SIG_SESSION_TYPE_WORKER" ]]; then
 			sig="${sig} on this as a headless worker."
 		elif [[ "$session_type" == "routine" ]]; then
 			sig="${sig} on this as a headless bash routine."
@@ -296,16 +315,90 @@ _build_signature() {
 # generate — produce the signature line
 # =============================================================================
 
+# Populate metrics for non-OpenCode transcript-backed harnesses (Antigravity,
+# Claude Code, Codex CLI, Gemini CLI) in a single read-only Python pass.
+_resolve_external_harness_metrics() {
+	local harness_id="$1" issue_ref="$2" issue_created="$3" interactive_since_ms="$4"
+	local issue_created_epoch="" effective_since_ms=""
+	if [[ -n "$issue_ref" ]] || [[ -n "$issue_created" ]]; then
+		issue_created_epoch=$(_resolve_issue_created_epoch "$issue_ref" "$issue_created")
+	fi
+	effective_since_ms=$(_gh_sig_effective_since_ms "$issue_created_epoch" "$interactive_since_ms")
+
+	local -a py_args=()
+	[[ -n "${AIDEVOPS_SIG_SESSION_ID:-}" ]] && py_args+=(--session-id "$AIDEVOPS_SIG_SESSION_ID")
+	[[ -n "$effective_since_ms" ]] && py_args+=(--since-ms "$effective_since_ms")
+
+	local raw_metrics="" line="" key="" val=""
+	local ext_model="" ext_tokens="" ext_start_ms="" ext_latest_ms="" ext_cli_ver="" ext_type=""
+	raw_metrics=$(_harness_metrics_python_call "$harness_id" ${py_args[@]+"${py_args[@]}"})
+	while IFS= read -r line; do
+		key="${line%%=*}"
+		val="${line#*=}"
+		case "$key" in
+		model) ext_model="$val" ;;
+		tokens) ext_tokens="$val" ;;
+		session_start_ms) ext_start_ms="$val" ;;
+		latest_event_ms) ext_latest_ms="$val" ;;
+		cli_version) ext_cli_ver="$val" ;;
+		session_type) ext_type="$val" ;;
+		esac
+	done <<<"$raw_metrics"
+
+	[[ -z "$model" ]] && model="${ext_model:-$(_detect_env_model "$harness_id")}"
+	[[ -z "$tokens" ]] && tokens="$ext_tokens"
+	if [[ -n "$ext_cli_ver" ]]; then
+		local env_ver_override=""
+		case "$harness_id" in
+		claude-code) env_ver_override="${CLAUDE_VERSION:-}" ;;
+		codex) env_ver_override="${CODEX_VERSION:-}" ;;
+		gemini-cli) env_ver_override="${GEMINI_CLI_VERSION:-}" ;;
+		antigravity | antigravity-ide) env_ver_override="${ANTIGRAVITY_VERSION:-}" ;;
+		antigravity-cli) env_ver_override="${AGY_VERSION:-${ANTIGRAVITY_VERSION:-}}" ;;
+		esac
+		if [[ -z "${explicit_cli_version:-}" && -z "${AIDEVOPS_SIG_CLI_VERSION:-}" && -z "$env_ver_override" ]] || [[ -z "$cli_version" ]]; then
+			cli_version="$ext_cli_ver"
+		fi
+	fi
+	external_latest_ms="$ext_latest_ms"
+	if [[ -z "${AIDEVOPS_SESSION_ORIGIN:-}" && "$ext_type" == "$_GH_SIG_SESSION_TYPE_WORKER" ]]; then
+		session_type="$_GH_SIG_SESSION_TYPE_WORKER"
+	elif [[ -z "$session_type" && -n "$ext_type" ]]; then
+		session_type="$ext_type"
+	fi
+
+	local duration_start_ms="$ext_start_ms"
+	if [[ -n "$effective_since_ms" ]] && { [[ -z "$duration_start_ms" ]] || [[ "$effective_since_ms" -gt "$duration_start_ms" ]]; }; then
+		duration_start_ms="$effective_since_ms"
+	fi
+	if [[ "$duration_start_ms" =~ ^[1-9][0-9]*$ ]]; then
+		local now_ms session_secs
+		now_ms=$(($(date +%s) * 1000))
+		session_secs=$(((now_ms - duration_start_ms) / 1000))
+		if [[ "$session_secs" -gt 0 ]] 2>/dev/null; then
+			session_time_str=$(_format_duration "$session_secs")
+		fi
+	fi
+	if [[ -n "$issue_ref" ]] || [[ -n "$issue_created" ]]; then
+		local total_secs
+		total_secs=$(_detect_total_time "$issue_ref" "$issue_created")
+		if [[ -n "$total_secs" ]] && [[ "$total_secs" -gt 0 ]] 2>/dev/null; then
+			total_time_str=$(_format_duration "$total_secs")
+		fi
+	fi
+	return 0
+}
+
 # Populate session-derived metrics (model, tokens, time, issue totals, type)
 # for cmd_generate, including interactive new-artifact boundary scoping (GH#42168).
 _resolve_session_signature_metrics() {
-	local issue_ref="$1" issue_created="$2" session_type_override="$3"
-	session_type=$(_detect_session_type)
+	local issue_ref="$1" issue_created="$2" session_type_override="$3" active_harness="${4:-}"
+	session_type=$(_detect_session_type "$active_harness")
 	local effective_session_type="${session_type_override:-$session_type}"
-	local interactive_session_id="" interactive_since_ms=""
+	local interactive_session_id="" interactive_since_ms="" external_latest_ms=""
 	local interactive_locked="" ledger_cursor="" ledger_snapshot=""
-	if [[ "${_GH_SIG_INTERACTIVE_NEW_ARTIFACT_SCOPE:-0}" == "1" && "$effective_session_type" == "interactive" && -z "$issue_ref" && -z "$issue_created" ]]; then
-		interactive_session_id=$(_resolve_active_session_id)
+	if [[ "${_GH_SIG_INTERACTIVE_NEW_ARTIFACT_SCOPE:-0}" == "1" && "$effective_session_type" == "interactive" && -z "$issue_ref" && -z "$issue_created" && "$active_harness" != "$_GH_SIG_HARNESS_NONE" ]]; then
+		interactive_session_id=$(_resolve_active_session_id "$active_harness")
 		if [[ -n "$interactive_session_id" ]]; then
 			# Serialize read -> collect -> advance (GH#42215); released below.
 			if _interactive_sig_lock_acquire "$interactive_session_id"; then
@@ -316,25 +409,33 @@ _resolve_session_signature_metrics() {
 			ledger_snapshot=$(_child_ledger_line_count "$interactive_session_id")
 		fi
 	fi
-	[[ -z "$model" ]] && model=$(_detect_session_model)
-	if [[ -z "$tokens" ]]; then
-		if [[ -n "$issue_ref" ]] || [[ -n "$issue_created" ]]; then
-			tokens=$(_detect_issue_scoped_tokens "$issue_ref" "$issue_created")
+	if _harness_supports_session_metrics "$active_harness"; then
+		_resolve_external_harness_metrics "$active_harness" "$issue_ref" "$issue_created" "$interactive_since_ms"
+	else
+		[[ -z "$model" ]] && [[ "$active_harness" != "$_GH_SIG_HARNESS_NONE" ]] && model=$(_detect_session_model)
+		if [[ -z "$tokens" && "$active_harness" != "$_GH_SIG_HARNESS_NONE" ]]; then
+			if [[ -n "$issue_ref" ]] || [[ -n "$issue_created" ]]; then
+				tokens=$(_detect_issue_scoped_tokens "$issue_ref" "$issue_created")
+			fi
+			[[ -z "$tokens" ]] && tokens=$(_detect_session_tokens_with_since "" "$interactive_since_ms")
 		fi
-		[[ -z "$tokens" ]] && tokens=$(_detect_session_tokens_with_since "" "$interactive_since_ms")
+		local time_metrics
+		time_metrics=$(_collect_time_metrics "$issue_ref" "$issue_created" "$interactive_since_ms")
+		IFS='|' read -r session_time_str total_time_str <<<"$time_metrics"
 	fi
-	local child_tokens_sum
-	child_tokens_sum=$(_sum_child_tokens "$interactive_session_id" "$interactive_since_ms" "$ledger_cursor" "$ledger_snapshot")
+	local child_tokens_sum=""
+	if [[ "$active_harness" != "$_GH_SIG_HARNESS_NONE" ]]; then
+		local ledger_parent="$interactive_session_id"
+		[[ -n "$ledger_parent" ]] || ledger_parent=$(_resolve_active_session_id "$active_harness")
+		child_tokens_sum=$(_sum_child_tokens "$ledger_parent" "$interactive_since_ms" "$ledger_cursor" "$ledger_snapshot")
+	fi
 	if [[ -n "$child_tokens_sum" ]] && [[ "$child_tokens_sum" -gt 0 ]] 2>/dev/null; then
 		local parent_tokens="${tokens:-0}"
 		parent_tokens=$(printf '%s' "$parent_tokens" | tr -cd '0-9')
 		tokens=$((${parent_tokens:-0} + child_tokens_sum))
 	fi
-	local time_metrics
-	time_metrics=$(_collect_time_metrics "$issue_ref" "$issue_created" "$interactive_since_ms")
-	IFS='|' read -r session_time_str total_time_str <<<"$time_metrics"
 	if [[ -n "$interactive_session_id" ]]; then
-		_interactive_sig_boundary_advance "$interactive_session_id" "$ledger_snapshot"
+		_interactive_sig_boundary_advance "$interactive_session_id" "$ledger_snapshot" "$external_latest_ms"
 		[[ -z "$interactive_locked" ]] || _interactive_sig_lock_release "$interactive_session_id"
 	fi
 	if [[ -n "$issue_ref" ]]; then
@@ -357,6 +458,8 @@ cmd_generate() {
 	local session_type_override time_secs
 	IFS='|' read -r model tokens cli_name cli_version issue_ref issue_created solved no_session \
 		session_type_override time_secs <<<"$parsed"
+	local explicit_cli_name="$cli_name"
+	local explicit_cli_version="$cli_version"
 
 	# Auto-detect CLI name/version
 	local cli_resolved
@@ -372,13 +475,18 @@ cmd_generate() {
 		fi
 	fi
 
+	# Resolve active harness for session telemetry (avoids scraping an unrelated
+	# ambient runtime when an explicit --cli override targets another tool).
+	local active_harness=""
+	active_harness=$(_resolve_effective_harness "$explicit_cli_name")
+
 	# Skip session DB detection when --no-session is set (GH#13046).
 	# Used by callers running outside OpenCode (e.g., pulse-wrapper via launchd)
 	# where session DB lookups would return misleading data from unrelated sessions.
 	local session_time_str="" total_time_str="" issue_total_tokens="" session_type=""
 
 	if [[ "$no_session" != "true" ]]; then
-		_resolve_session_signature_metrics "$issue_ref" "$issue_created" "$session_type_override"
+		_resolve_session_signature_metrics "$issue_ref" "$issue_created" "$session_type_override" "$active_harness"
 	fi
 
 	# Apply explicit overrides (--time and --session-type take precedence)
@@ -402,15 +510,27 @@ cmd_generate() {
 
 cmd_footer() {
 	# Check for --body flag to enable dedup (skip if body already has signature)
-	local args=() body_to_check=""
+	local args=() body_to_check="" explicit_cli="" explicit_session_type=""
 	while [[ $# -gt 0 ]]; do
-		case "$1" in
+		local opt="$1"
+		local val="${2:-}"
+		case "$opt" in
 		--body)
-			body_to_check="$2"
+			body_to_check="$val"
+			shift 2
+			;;
+		--cli)
+			explicit_cli="$val"
+			args+=("$opt" "$val")
+			shift 2
+			;;
+		--session-type)
+			explicit_session_type="$val"
+			args+=("$opt" "$val")
 			shift 2
 			;;
 		*)
-			args+=("$1")
+			args+=("$opt")
 			shift
 			;;
 		esac
@@ -426,8 +546,9 @@ cmd_footer() {
 	local sig
 	# ${args[@]+"${args[@]}"} handles empty array under set -u (Bash 3.2 compat)
 	sig=$(_GH_SIG_INTERACTIVE_NEW_ARTIFACT_SCOPE=1 cmd_generate ${args[@]+"${args[@]}"})
-	local session_type
-	session_type=$(_detect_session_type)
+	local active_harness="" session_type=""
+	active_harness=$(_resolve_effective_harness "${explicit_cli:-${AIDEVOPS_SIG_CLI:-}}")
+	session_type="${explicit_session_type:-$(_detect_session_type "$active_harness")}"
 	local origin_marker=""
 	case "$session_type" in
 	interactive) origin_marker=$'<!-- aidevops:origin:interactive -->\n' ;;
@@ -480,13 +601,13 @@ cmd_record_child() {
 		return 1
 	fi
 
-	# Auto-detect parent session from runtime DB (OpenCode only — GH#17689)
-	if [[ -z "$parent_session_id" ]] && _is_opencode_runtime; then
-		local db_path
-		db_path=$(_opencode_db_path)
-		if [[ -r "$db_path" ]] && command -v sqlite3 &>/dev/null; then
-			parent_session_id=$(_find_session_id "$db_path")
-		fi
+	local active_harness=""
+	active_harness=$(_detect_harness_id)
+
+	# Auto-detect parent session from active harness store (OpenCode DB or
+	# transcript-backed harnesses such as Antigravity, Claude Code, Codex, Gemini CLI).
+	if [[ -z "$parent_session_id" ]]; then
+		parent_session_id=$(_resolve_active_session_id "$active_harness")
 	fi
 
 	if [[ -z "$parent_session_id" ]]; then
@@ -494,12 +615,16 @@ cmd_record_child() {
 		return 1
 	fi
 
-	# Auto-detect child tokens from runtime DB if not provided (OpenCode only — GH#17689)
-	if [[ -z "$child_tokens" ]] && _is_opencode_runtime; then
-		local db_path
-		db_path=$(_opencode_db_path)
-		if [[ -r "$db_path" ]] && command -v sqlite3 &>/dev/null; then
-			child_tokens=$(_sum_session_tokens_for_session "$db_path" "$child_session_id" "")
+	# Auto-detect child tokens from active runtime store if not provided
+	if [[ -z "$child_tokens" ]]; then
+		if [[ "$active_harness" == "opencode" ]] || _is_opencode_runtime; then
+			local db_path
+			db_path=$(_opencode_db_path)
+			if [[ -r "$db_path" ]] && command -v sqlite3 &>/dev/null; then
+				child_tokens=$(_sum_session_tokens_for_session "$db_path" "$child_session_id" "")
+			fi
+		elif _harness_supports_session_metrics "$active_harness"; then
+			child_tokens=$(_harness_metrics_python_call "$active_harness" --child-tokens --session-id "$child_session_id")
 		fi
 	fi
 
@@ -565,19 +690,17 @@ Options (record-child):
   --parent SESSION_ID       Parent session ID (auto-detected if omitted)
   --tokens N                Child token count (auto-detected from DB if omitted)
 
-Auto-detected fields (OpenCode sessions):
-  - CLI name and version
+Auto-detected fields (OpenCode 1.x/2.x, Antigravity App/CLI, Claude Code, Codex CLI, Gemini CLI):
+  - Harness CLI name, URL, and version (including OpenCode V2 isolated installs)
+  - Model ID (from OpenCode DB, transcript metadata, or runtime env vars)
   - Full token usage (input, output, cache and reasoning, plus child sessions)
   - Child subagent tokens (from ledger written by record-child)
-  - Session time (duration since session start)
+  - Session time (duration since session start, interactive boundary, or worker attempt start)
+  - Session type (interactive, worker, routine)
   - Issue total tokens (sum of all signature footers by the authenticated
     GitHub user on the issue's comments, plus current session tokens).
     Lower bound — workers killed before commenting are not counted.
-
-Auto-detected fields (Claude Code sessions — GH#17689):
-  - Model (from ANTHROPIC_MODEL or CLAUDE_MODEL env vars)
-  - Session type (worker if FULL_LOOP_HEADLESS=true, interactive otherwise)
-  - Note: OpenCode DB is NOT queried in non-OpenCode runtimes.
+  - Note: OpenCode DB is NOT queried in non-OpenCode runtimes (GH#17689).
 
 Environment variables (override auto-detection):
   AIDEVOPS_SIG_CLI          CLI name

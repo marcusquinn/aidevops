@@ -1650,6 +1650,48 @@ for closed_state in CLOSED closed; do
 done
 
 # =============================================================================
+# Test 28 — GH#42578: interactive stamp resolves OpenCode 2 opencode.exe owner
+# =============================================================================
+opencode_exe_stamp=$(_isc_stamp_path 42578 testowner/testrepo)
+rm -f "$opencode_exe_stamp" >/dev/null 2>&1 || true
+opencode_exe_stamped_pid=$(
+	unset OPENCODE_PID AIDEVOPS_LIFECYCLE_RUNTIME_PID AIDEVOPS_MANAGED_WORKTREE_RUN
+	_get_proc_comm() {
+		if [[ "$1" == "$PPID" ]]; then
+			printf 'bash'
+		elif [[ "$1" == "425781" ]]; then
+			printf 'zsh'
+		elif [[ "$1" == "425782" ]]; then
+			printf 'opencode-pty'
+		elif [[ "$1" == "425783" ]]; then
+			printf 'opencode.exe'
+		else
+			printf 'launchd'
+		fi
+	}
+	_get_proc_ppid() {
+		if [[ "$1" == "$PPID" ]]; then
+			printf '425781'
+		elif [[ "$1" == "425781" ]]; then
+			printf '425782'
+		elif [[ "$1" == "425782" ]]; then
+			printf '425783'
+		else
+			printf '1'
+		fi
+	}
+	_isc_write_stamp 42578 testowner/testrepo /tmp/wt-42578 testuser
+	jq -r '.pid // empty' "$opencode_exe_stamp" 2>/dev/null || true
+)
+if [[ "$opencode_exe_stamped_pid" == "425783" ]]; then
+	print_result "GH#42578: interactive claim stamp records opencode.exe owner PID, not helper PPID" 0
+else
+	print_result "GH#42578: interactive claim stamp records opencode.exe owner PID, not helper PPID" 1 \
+		"(got pid=${opencode_exe_stamped_pid:-empty}, expected 425783)"
+fi
+rm -f "$opencode_exe_stamp" >/dev/null 2>&1 || true
+
+# =============================================================================
 # Summary
 # =============================================================================
 printf '\n'

@@ -92,7 +92,8 @@ class PrelaunchRelease(unittest.TestCase):
         report = self.cleanup()
         self.assertEqual(report["retired"], 1, report)
         self.assertFalse(target.exists())
-        self.assertTrue(list(Path(report["results"][0]["archive"]).rglob("manifest.json")))
+        retired = report["results"][0]
+        self.assertEqual(self.git("rev-parse", retired["wip_ref"]), retired["wip_sha"])
         self.git("rev-parse", "--verify", "refs/heads/branch-aborted")  # Branch kept.
 
     def test_release_never_closes_owned_changed_or_locked_trees(self):

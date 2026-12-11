@@ -235,6 +235,13 @@ exit 1
                         "command": f"opencode acp --cwd {live_cwd}",
                     },
                     {
+                        "pid": 50012,
+                        "ppid": 50000,
+                        "uid": os.getuid(),
+                        "agent": "ops-v2-agent",
+                        "command": f"{self.root}/bin/opencode2 acp",
+                    },
+                    {
                         "pid": 50011,
                         "ppid": 50000,
                         "uid": os.getuid(),
@@ -247,13 +254,14 @@ exit 1
         rc_warn, out_warn, err_warn = self._run("--json")
         self.assertEqual(rc_warn, 1, err_warn)
         warn_data = json.loads(out_warn)
-        self.assertEqual(len(warn_data["findings"]), 1)
+        self.assertEqual(len(warn_data["findings"]), 2)
         finding = warn_data["findings"][0]
         self.assertEqual(finding["category"], "processes")
         self.assertEqual(finding["severity"], "warning")
         self.assertFalse(finding["repairable"])
         self.assertIn("buzz.acp", finding["summary"])
         self.assertIn("ops-agent", finding["summary"])
+        self.assertIn("ops-v2-agent", warn_data["findings"][1]["summary"])
 
         # --fix must NOT kill the built-in buzz.acp process.
         rc_fix, out_fix, err_fix = self._run("--fix", "--json")

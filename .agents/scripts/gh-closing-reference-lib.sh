@@ -505,6 +505,34 @@ _gh_pr_body_closing_issues() {
 	return 0
 }
 
+# Build an explicit squash-commit body file from the PR body's closing intent
+# only (GH#42536). GitHub's default squash body concatenates commit messages,
+# so a WIP commit carrying `Resolves #N` would close an issue the PR body links
+# with a non-closing `For #N`. Prints the file path on success.
+# Args: $1 PR number, $2 PR body text
+_gh_build_squash_body_file() {
+	local pr_number="$1" pr_body="$2"
+	local temp_dir="${AIDEVOPS_TEMP_DIR:-${HOME}/.aidevops/.agent-workspace/tmp}"
+	local body_file="" issues="" issue=""
+	(umask 077 && mkdir -p "$temp_dir") || return 1
+	body_file=$(umask 077 && mktemp "${temp_dir%/}/squash-body.XXXXXX") || return 1
+	issues=$(_gh_pr_body_closing_issues "$pr_body")
+	{
+		printf 'Squash merge of PR #%s.\n' "$pr_number"
+		if [[ -n "$issues" ]]; then
+			printf '\n'
+			while IFS= read -r issue; do
+				[[ -n "$issue" ]] && printf 'Resolves #%s\n' "$issue"
+			done <<<"$issues"
+		fi
+	} >"$body_file" || {
+		rm -f "$body_file"
+		return 1
+	}
+	printf '%s\n' "$body_file"
+	return 0
+}
+
 _gh_drop_closing_pull_request_refs() {
 	local repo_slug="$1" candidates="$2"
 	local candidate="" issue_json="" kept="" newline=$'\n'
@@ -646,12 +674,14 @@ _gh_validate_pr_worker_identity() {
 	fi
 	# Syntax only: the live merge boundary verifies author, branch and exact diff.
 	# Unknown or multiple markers cannot replace an issue identity (GH#39793:
-	# sync-workflows joins badges-sync once the gate re-renders it byte-exactly).
+	# sync-workflows joins badges-sync once the gate re-renders it byte-exactly;
+	# GH#42162: star-history joins once the gate validates the static SVG).
 	# GH#41099: the repository-metrics PR is creation-only; merge-side trust
 	# (routine-pr-scope-lib.sh) deliberately does not admit it.
 	if [[ -z "$issues" ]] &&
 		[[ "$body_text" == *'<!-- aidevops:routine-pr:badges-sync -->'* ||
 		"$body_text" == *'<!-- aidevops:routine-pr:sync-workflows -->'* ||
+		"$body_text" == *'<!-- aidevops:routine-pr:star-history -->'* ||
 		"$body_text" == *'<!-- aidevops:routine-pr:repository-metrics -->'* ]] &&
 		[[ "$(printf '%s' "$body_text" | grep -o 'aidevops:routine-pr:' | grep -c .)" == 1 ]]; then
 		return 0

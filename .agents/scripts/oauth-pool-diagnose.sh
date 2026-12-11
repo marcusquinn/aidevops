@@ -63,14 +63,15 @@ Preferred CLI (same commands, no path needed):
   aidevops model-accounts-pool <command>
 
 Commands:
-  add [anthropic|openai|cursor|google]            Add an account (OAuth; OpenAI defaults to device flow)
-  check [anthropic|openai|cursor|google|all]      Health check: token expiry + live validity
+  add [anthropic|openai|cursor|google|xai]        Add an account (OAuth; OpenAI/xAI use device flow)
+  check [anthropic|openai|cursor|google|xai|all]  Health check: token expiry + live validity
   diagnose [anthropic]                            Full pipeline diagnostics (pool, plugin, CCH, runtime)
   probe-rotation anthropic                       Offline simulated rotation (no accounts/network/restart)
-  list [anthropic|openai|cursor|google|all]       List accounts with per-account status
-  status [anthropic|openai|cursor|google|all]     Pool aggregate stats (counts, availability)
-  refresh [anthropic|openai|google] [email|all]   Refresh expired tokens without re-auth (uses refresh_token)
-  rotate [anthropic|openai|cursor|google]         Switch to next available account NOW (auto-refreshes expired tokens)
+  list [anthropic|openai|cursor|google|xai|all]   List accounts with per-account status
+  status [anthropic|openai|cursor|google|xai|all] Pool aggregate stats (counts, availability)
+  refresh [anthropic|openai|google|xai] [email|all]
+                                                  Refresh expired tokens without re-auth (uses refresh_token)
+  rotate [anthropic|openai|cursor|google|xai]     Switch to next available account NOW (auto-refreshes expired tokens)
   set-priority <provider> <email> <N> [--org O]   Set rotation priority (higher N = preferred; 0 = default)
   mark-failure <provider> <reason> [retry_secs]   Mark current account cooldown/status from runtime failures
   reset-cooldowns [provider|all]                  Clear rate-limit cooldowns so all accounts retry
@@ -93,6 +94,7 @@ Examples:
   oauth-pool-helper.sh add openai                         # ChatGPT Plus/Pro (device flow default)
   oauth-pool-helper.sh add cursor                         # Cursor Pro (reads from IDE)
   oauth-pool-helper.sh add google                         # Google AI Pro/Ultra/Workspace (browser OAuth)
+  oauth-pool-helper.sh add xai                            # xAI SuperGrok (OAuth2 device flow)
   oauth-pool-helper.sh import claude-cli                  # Import from Claude CLI auth
   oauth-pool-helper.sh check                              # Check all accounts
   oauth-pool-helper.sh list                               # List all accounts
@@ -363,30 +365,56 @@ _diag_check_recent_errors() {
 	return 0
 }
 
-# Check 9: OpenCode V2 isolated OAuth pool readiness (GH#35902).
+# Check 9: OpenCode V2 OAuth pool readiness (GH#35902, GH#42570).
+_diag_v2_pool_usable_count() {
+	local pool_path="$1"
+	[[ -f "$pool_path" && ! -L "$pool_path" ]] || { printf '0\n'; return 0; }
+	jq '[((.providers // .) | to_entries[] | select(.key == "anthropic" or .key == "openai" or .key == "xai") | (.value.accounts // .value // [])[] | select((.enabled // true) != false and (.status // "") != "disabled"))] | length' "$pool_path" 2>/dev/null || printf '0\n'
+	return 0
+}
+
 _diag_check_v2_pool_readiness() {
 	local v2_root="${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}"
-	local v2_pool="${AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE:-${v2_root}/auth/oauth-pool.json}"
+	local legacy_v2_pool="${v2_root}/auth/oauth-pool.json"
+	local v2_pool="" explicit_override=0
+	if [[ -n "${AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE:-}" ]]; then
+		v2_pool="${AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE}"
+		explicit_override=1
+	elif [[ -n "${AIDEVOPS_OPENCODE_V2_ROOT:-}" ]]; then
+		v2_pool="${legacy_v2_pool}"
+		explicit_override=1
+	elif [[ -f "$POOL_FILE" || ! -f "$legacy_v2_pool" ]]; then
+		v2_pool="$POOL_FILE"
+	else
+		v2_pool="$legacy_v2_pool"
+	fi
 	local v2_pool_label="OpenCode V2 OAuth pool"
 	if ! command -v opencode2 >/dev/null 2>&1 && [[ ! -d "$v2_root" && "${AIDEVOPS_OPENCODE_PROFILE:-}" != "v2" ]]; then
 		return 0
 	fi
 	if [[ ! -f "$v2_pool" || -L "$v2_pool" ]]; then
-		_diag_print "$v2_pool_label" "WARN" "No V2 pool at ${v2_pool} — enrol via: AIDEVOPS_OAUTH_POOL_FILE=${v2_pool} aidevops model-accounts-pool add <anthropic|openai>"
+		_diag_print "$v2_pool_label" "WARN" "No V2 pool at ${v2_pool} — enrol via: aidevops model-accounts-pool add <anthropic|openai|xai>"
 	elif command -v jq >/dev/null 2>&1; then
-		local usable=0
-		usable=$(jq '[((.providers // .) | to_entries[] | select(.key == "anthropic" or .key == "openai") | (.value.accounts // .value // [])[] | select((.enabled // true) != false and (.status // "") != "disabled"))] | length' "$v2_pool" 2>/dev/null || echo "0")
+		local usable=0 legacy_usable=0
+		usable=$(_diag_v2_pool_usable_count "$v2_pool")
+		if [[ "$explicit_override" -eq 0 && "$v2_pool" != "$legacy_v2_pool" && "${usable:-0}" -eq 0 && -f "$legacy_v2_pool" && ! -L "$legacy_v2_pool" ]]; then
+			legacy_usable=$(_diag_v2_pool_usable_count "$legacy_v2_pool")
+			if [[ "$legacy_usable" =~ ^[0-9]+$ ]] && ((legacy_usable > 0)); then
+				v2_pool="$legacy_v2_pool"
+				usable="$legacy_usable"
+			fi
+		fi
 		if [[ "$usable" =~ ^[0-9]+$ ]] && ((usable > 0)); then
-			_diag_print "$v2_pool_label" "PASS" "${usable} usable anthropic/openai account(s) in ${v2_pool}"
+			_diag_print "$v2_pool_label" "PASS" "${usable} usable anthropic/openai/xai account(s) in ${v2_pool}"
 		else
-			_diag_print "$v2_pool_label" "WARN" "0 usable anthropic/openai accounts in ${v2_pool} — enrol separately (do not copy V1 oauth-pool.json)"
+			_diag_print "$v2_pool_label" "WARN" "0 usable anthropic/openai/xai accounts in ${v2_pool} — enrol via: aidevops model-accounts-pool add <anthropic|openai|xai>"
 		fi
 	fi
 	if [[ -f "$POOL_FILE" && ! -L "$POOL_FILE" ]] && command -v jq >/dev/null 2>&1; then
 		local unbridged=""
 		unbridged=$(jq -r '[((.providers // .) | to_entries[] | select((.key == "google" or .key == "cursor") and ((.value.accounts // .value // []) | length > 0)) | .key)] | join(", ")' "$POOL_FILE" 2>/dev/null || true)
 		if [[ -n "$unbridged" ]]; then
-			_diag_print "OpenCode V2 provider scope" "WARN" "V1 pool holds ${unbridged} account(s); v2-provider-auth.mjs bridges anthropic and openai only"
+			_diag_print "OpenCode V2 provider scope" "WARN" "V1 pool holds ${unbridged} account(s); v2-provider-auth.mjs bridges anthropic, openai, and xai"
 		fi
 	fi
 	return 0

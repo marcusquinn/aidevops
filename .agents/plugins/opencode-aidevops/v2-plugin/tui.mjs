@@ -20,6 +20,7 @@ import {
 import { sanitizeTerminalTitle, withTerminalTitleStatus } from "../terminal-title.mjs";
 import { setupMessagesSlot } from "../tui-messages.mjs";
 import { setupPromptsSlot } from "../tui-prompts.mjs";
+import { TOAST_POLL_MS, readPendingV2TuiToasts } from "../v2-tui-toast-bridge.mjs";
 
 // Distinct from the server plugin id so TUI and server registries never collide.
 export const AIDEVOPS_V2_TUI_PLUGIN_ID = "aidevops-tui";
@@ -316,13 +317,58 @@ export function showTuiToast(api, toast) {
   }
 }
 
+export function isToastBridgeEnabled(env = process.env) {
+  return !["false", "0", "none"].includes(String(env.AIDEVOPS_TUI_TOASTS ?? "").trim().toLowerCase());
+}
+
+function activeSessionFamilyIDs(api) {
+  const route = safeCall(() => api?.ui?.router?.current(), undefined);
+  if (route?.type !== "session" || !route.sessionID) return new Set();
+  const { ids } = sessionFamily(api.data, route.sessionID);
+  return new Set(ids.filter(Boolean));
+}
+
+export function createToastBridgeSync(
+  api,
+  { env = process.env, dir, now = Date.now, seen = new Set(), showToast = showTuiToast } = {},
+) {
+  return function syncToasts() {
+    const activeSessionIDs = activeSessionFamilyIDs(api);
+    const pending = readPendingV2TuiToasts({ dir, env, now, seen, activeSessionIDs });
+    let shown = 0;
+    for (const toast of pending) {
+      if (showToast(api, toast)) shown += 1;
+    }
+    return shown;
+  };
+}
+
+export function setupToastBridge(
+  api,
+  { env = process.env, pollMs = TOAST_POLL_MS, timers = globalThis, ...options } = {},
+) {
+  if (!isToastBridgeEnabled(env) || typeof api?.ui?.toast?.show !== "function") return undefined;
+  const sync = createToastBridgeSync(api, { env, ...options });
+  sync();
+  const timer = timers.setInterval(sync, pollMs);
+  timer?.unref?.();
+  return () => timers.clearInterval(timer);
+}
+
 export default {
   id: AIDEVOPS_V2_TUI_PLUGIN_ID,
   setup(api) {
     const prompts = setupPromptsSlot(api);
     // t18888: Messages registers after Prompts so it renders directly under it.
     const messages = setupMessagesSlot(api, { after: prompts?.ready });
-    const cleanups = [setupTerminalTitle(api), setupVersionSlots(api), prompts, messages, setupTabbyRecovery(api)].filter(Boolean);
+    const cleanups = [
+      setupTerminalTitle(api),
+      setupVersionSlots(api),
+      prompts,
+      messages,
+      setupTabbyRecovery(api),
+      setupToastBridge(api),
+    ].filter(Boolean);
     return () => {
       for (const cleanup of cleanups) cleanup();
     };

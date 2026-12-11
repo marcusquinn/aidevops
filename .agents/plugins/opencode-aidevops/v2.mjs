@@ -11,6 +11,7 @@ import { retainPluginBundle } from "./runtime-bundle-lease.mjs";
 import { BoundedInteractiveOperationManager } from "./bounded-interactive-operation.mjs";
 import { createOutputSandboxReader, createOutputSandboxRecorder } from "./bounded-operation-output.mjs";
 import { compactingHook } from "./compaction.mjs";
+import { createCompactionAutoContinueGuard } from "./compaction-lifecycle.mjs";
 import { createV2CompactionReplay } from "./compaction-replay-v2.mjs";
 import { INTENT_FIELD } from "./intent-tracing.mjs";
 import { loadModelRouting } from "./model-routing.mjs";
@@ -28,6 +29,7 @@ import {
   recordObjectiveDecision,
 } from "./observability.mjs";
 import { createObjectiveReceiptTool } from "./objective-receipt-tool.mjs";
+import { createVersionDriftNotice } from "./deployed-version.mjs";
 import { installDbActivityHeartbeat } from "./db-activity-heartbeat.mjs";
 import { createPermissionBroker } from "./permission-broker.mjs";
 import { installPluginConsoleRouter } from "./plugin-console.mjs";
@@ -74,7 +76,13 @@ import {
   applyV2ReasoningOutputBudget,
   createV2CatalogSnapshot,
 } from "./v2-resilience.mjs";
+import {
+  createV2CompactionLoopGuard,
+  createV2TextCompletionHandler,
+} from "./v2-compaction-loop-guard.mjs";
+import { applyV2ContextSteering, attachV2ContextMessages } from "./v2-text-completion.mjs";
 import { createV2SubagentFailover } from "./v2-subagent-failover.mjs";
+import { createV2TuiToastClient } from "./v2-tui-toast-bridge.mjs";
 import {
   addV1ToolsToV2Editor,
   applyLegacyToolOutput,
@@ -127,9 +135,13 @@ export const OPENCODE_V2_CAPABILITIES = Object.freeze({
   compactionEffort: true,
   reasoningOutputBudget: true,
   providerOverloadRetry: true,
-  textCompletionHook: false,
-  compactionAutocontinue: false,
-  tuiToast: false,
+  // GH#35902: V2 bridges completed text via session.text.ended + session.hook("context")
+  // (TTSR observation, continuation steering, and compaction-loop guard).
+  textCompletionHook: true,
+  // GH#35902: V2 SessionRunner runs auto-compaction strictly pre-step with no
+  // synthetic post-compaction resume; compaction-lifecycle.mjs guards plugin reruns.
+  compactionAutocontinue: true,
+  tuiToast: true,
 });
 
 function run(command, timeout = 5000) {
@@ -235,19 +247,21 @@ function replaceSystemParts(event, strings) {
   })));
 }
 
-export function createCompatibilityClient(ctx, mcpClient) {
+export function createCompatibilityClient(ctx, mcpClient, { isHeadless: headless = () => false, toastDir } = {}) {
+  const session = attachV2ContextMessages({
+    async get(input) {
+      return { data: await ctx.session.get({ sessionID: input.path.id }) };
+    },
+    async update(input) {
+      await ctx.session.rename({ sessionID: input.path.id, title: input.body.title });
+      return {};
+    },
+  }, ctx);
   return {
     auth: { set: async () => ({}) },
     mcp: mcpClient,
-    session: {
-      async get(input) {
-        return { data: await ctx.session.get({ sessionID: input.path.id }) };
-      },
-      async update(input) {
-        await ctx.session.rename({ sessionID: input.path.id, title: input.body.title });
-        return {};
-      },
-    },
+    tui: createV2TuiToastClient({ isHeadless: headless, dir: toastDir }),
+    session,
   };
 }
 
@@ -357,9 +371,10 @@ export async function setupAidevopsV2(ctx) {
   });
   recordPluginHealthStage("imported", { runtime: "v2" });
   retainPluginBundle(MODULE_AGENTS_DIR);
+  const runtimeVersion = hostRuntimeVersion(ctx);
   const releaseObservability = observabilityRelease(initObservability({
     aidevopsVersion: currentAidevopsVersion(),
-    runtimeVersion: hostRuntimeVersion(ctx),
+    runtimeVersion,
     adapterId: "opencode-v2",
   }));
 
@@ -384,7 +399,8 @@ export async function setupAidevopsV2(ctx) {
   try {
     await mcpRuntime.initialize();
     await mcpRuntime.client.status();
-    const client = createCompatibilityClient(ctx, mcpRuntime.client);
+    const client = createCompatibilityClient(ctx, mcpRuntime.client, { isHeadless });
+    const checkVersionDrift = createVersionDriftNotice({ client, isHeadless });
     boundedOperationManager = new BoundedInteractiveOperationManager({
       projectRoot: directory,
       scriptsDir: SCRIPTS_DIR,
@@ -436,6 +452,8 @@ export async function setupAidevopsV2(ctx) {
       logsDir: LOGS_DIR,
       repositoryDir: directory,
       continuationGuard,
+      runtimeVersion,
+      runtimeProfile: "v2",
       resolveSessionModel: (sessionID) => sessionModels.resolve(sessionID),
       ownedListenerRoots: (sessionID) => boundedOperationManager.ownedListenerRoots(sessionID),
     });
@@ -444,6 +462,8 @@ export async function setupAidevopsV2(ctx) {
       agentsDir: AGENTS_DIR,
       scriptsDir: SCRIPTS_DIR,
       workspaceDir: WORKSPACE_DIR,
+      runtimeVersion,
+      runtimeProfile: "v2",
       onSessionIdentity: (sessionID, modelID) => sessionModels.remember(sessionID, modelID),
     });
     const shouldInjectGreeting = createRootSessionGreetingGate({
@@ -455,7 +475,7 @@ export async function setupAidevopsV2(ctx) {
     });
     const greetingEnabled = () => isPluginGreetingEnabled(process.env, true);
     if (!greetingEnabled()) qualityLog("INFO", "Session greeting disabled by AIDEVOPS_PLUGIN_SESSION_GREETING");
-    const { systemTransformHook, messagesTransformHook } = createTtsrHooks({
+    const { systemTransformHook, messagesTransformHook, textCompleteHook } = createTtsrHooks({
       agentsDir: AGENTS_DIR,
       scriptsDir: SCRIPTS_DIR,
       readIfExists,
@@ -466,10 +486,23 @@ export async function setupAidevopsV2(ctx) {
       shouldInjectGreeting,
       initializedAtMs,
       runtimeName: "OpenCode",
-      runtimeVersion: hostRuntimeVersion(ctx),
+      runtimeVersion,
       // The V2 config AGENTS.md is the framework guide, not the V1 greeting
       // fallback, so the plugin block stays the greeting source (GH#32444, GH#32498).
       greetingEnabled,
+    });
+    const compactionContinuation = createCompactionAutoContinueGuard(client, { qualityLog });
+    const compactionLoopGuard = createV2CompactionLoopGuard({
+      ctx,
+      client,
+      isHeadless,
+      qualityLog,
+      continuation: compactionContinuation,
+    });
+    const handleV2TextCompletion = createV2TextCompletionHandler({
+      textCompleteHook,
+      continuationGuard,
+      qualityLog,
     });
     const remoteInteractive = isRemoteInteractiveConversation(conversation);
     const permissionBroker = createPermissionBroker({
@@ -517,6 +550,7 @@ export async function setupAidevopsV2(ctx) {
     }));
 
     await register(registrations, ctx.tool.hook("execute.before", async (event) => {
+      void checkVersionDrift();
       const input = v1HookInput(event);
       const output = { args: event.input || {} };
       enforceConversationPathAccess(event.tool, output.args, conversation);
@@ -542,7 +576,7 @@ export async function setupAidevopsV2(ctx) {
     // recent images, in front of the compaction checkpoint.
     const compactionReplay = createV2CompactionReplay({
       storeDir: join(WORKSPACE_DIR, "compaction-replay"),
-      hostVersion: hostRuntimeVersion(ctx),
+      hostVersion: runtimeVersion,
       qualityLog,
     });
     await register(registrations, ctx.session.hook("prompt", async (event) => {
@@ -553,14 +587,22 @@ export async function setupAidevopsV2(ctx) {
     }));
     // Released 2.0.3 dispatches these hooks separately on the base transcript.
     // Keep framework transformations identical before adding compaction's tail.
-    const transformContext = async (event) => {
+    const transformContext = async (event, { includeSteering = false } = {}) => {
       assertLocalOnlyEgress(localOnlyPolicy, event, "context", logLocalOnly);
+      compactionLoopGuard.repairContext(event);
       compactionReplay.inject(event);
       const input = v1HookInput(event);
       sessionModels.remember(event.sessionID, input.model.modelID);
-      const legacy = { system: systemStrings(event.system), messages: event.messages };
+      const legacy = { system: systemStrings(event.system), messages: event.messages, messageFormat: "v2" };
       await systemTransformHook(input, legacy);
-      await messagesTransformHook(input, legacy).catch((error) => qualityLog("WARN", `V2 message transform skipped: ${error.message}`));
+      await applyV2ContextSteering({
+        includeSteering,
+        input,
+        legacy,
+        messagesTransformHook,
+        continuationGuard,
+        qualityLog,
+      });
       legacy.system.push("OpenCode 2: if TodoWrite is unavailable, keep a short numbered task list in your responses and update it as work progresses. The Code Mode catalogue is partial; find unlisted aidevops tools with search({ namespace: \"aidevops\" }) before concluding they are unavailable.");
       try {
         applyImageSizeGuard(legacy, qualityLog);
@@ -572,11 +614,11 @@ export async function setupAidevopsV2(ctx) {
       event.messages = legacy.messages;
     };
     await register(registrations, ctx.session.hook("context", async (event) => {
-      await transformContext(event);
+      await transformContext(event, { includeSteering: true });
       applyV2ReasoningOutputBudget(event, reasoningOutputBudget, catalogSnapshot);
     }));
     await register(registrations, ctx.session.hook("compaction", async (event) => {
-      await transformContext(event);
+      await transformContext(event, { includeSteering: false });
       applyV2CompactionEffort(event, modelRouting, catalogSnapshot, { log: qualityLog });
       const output = { context: [] };
       await compactingHook({ workspaceDir: WORKSPACE_DIR, scriptsDir: SCRIPTS_DIR }, event, output, directory, { host: "opencode2" });
@@ -600,11 +642,11 @@ export async function setupAidevopsV2(ctx) {
     // GH#37667: after account rotation, move a child whose provider OAuth pool
     // is exhausted to the next same-tier model; the switch applies to the next
     // retry attempt of the same Task run.
-    const subagentFailover = createV2SubagentFailover(ctx, modelRouting, qualityLog);
+    const subagentFailover = createV2SubagentFailover(ctx, modelRouting, qualityLog, { client, isHeadless });
     await register(registrations, ctx.session.hook("retry", async (event) => {
       providerAuth.retry(event);
       await subagentFailover(event);
-      applyV2OverloadRetry(event, { isHeadless, log: qualityLog });
+      applyV2OverloadRetry(event, { isHeadless, log: qualityLog, client });
     }));
     await register(registrations, ctx.permission.hook("evaluate", async (event) => {
       applyV2PermissionEvaluation(permissionBroker, event);
@@ -623,6 +665,9 @@ export async function setupAidevopsV2(ctx) {
       await Promise.all([
         handleEvent(input, observeContext),
         completed ? handleEvent({ event: completed }, observeContext) : undefined,
+        Promise.resolve(compactionContinuation.handleEvent(input)),
+        compactionLoopGuard.handleEvent(input),
+        handleV2TextCompletion(input),
         Promise.resolve(boundedOperationManager.handleEvent(input)),
         releasePreEditSessionOwnership(input).catch(() => qualityLog("WARN", "Session ownership release unavailable")),
         permissionBroker.handleEvent(input),

@@ -183,11 +183,10 @@ run there too. Do not install duplicate adapters for single-writer routines.
 
 ## Routine PR trust and tracking anchors
 
-A routine may publish repository changes through a PR without a new task issue
-per run. An `origin:worker` PR still needs a verifiable maintainer brief: the
-t2449 worker-briefed trust gate does not accept a routine ID or a TODO.md link
-alone. Use one persistent tracking issue per PR-producing routine instead of
-adding a special merge exemption.
+A routine may publish repository changes through a PR without a new task issue per run. Choose the admission route by whether an LLM interprets a brief:
+
+- **Deterministic built-in scripts and workflows** with verifiable fixed-scope outputs (`badges-sync`, `sync-workflows`, `star-history`) MUST use verified diff-scope admission (`<!-- aidevops:routine-pr:<key> -->` in `routine-pr-scope-lib.sh`, GH#39785 / GH#39793 / GH#42162). Do not create permanent `persistent` tracking issues for deterministic generators: there is no LLM brief to trust, a check on the actual diff is stronger evidence, and per-repo anchors create open issue noise.
+- **Agent-driven routines** (where an LLM interprets a maintainer SOP and may edit arbitrary files) still need a verifiable maintainer brief: the t2449 worker-briefed trust gate does not accept a routine ID or a TODO.md link alone. Use one persistent tracking issue per PR-producing agent routine instead of adding a special merge exemption.
 
 During maintainer-led `/routine` setup, run:
 
@@ -196,84 +195,23 @@ routine-log-helper.sh create-issue r004 --repo owner/repo \
   --title "r004: Nightly repo triage" --schedule "cron(15 2 * * *)" --type "agent:Build+"
 ```
 
-The helper provisions missing labels and creates an anchor labelled `routines`,
-`routine-tracking`, `persistent`, and `no-auto-dispatch`; its stdout is the issue
-number. The latter two labels record the durable tracking-only purpose: keep it
-open and never dispatch it as an implementation task. Do not add `parent-task`.
-Existing local tracking state is reused, so verify that its repository and open
-issue number are correct before installing the SOP. Existing anchors need these
-labels applied during migration; closed anchors must be reopened or replaced by
-the maintainer, not silently reused as merge authority.
+The helper provisions missing labels and creates an anchor labelled `routines`, `routine-tracking`, `persistent`, and `no-auto-dispatch`; its stdout is the issue number. The latter two labels record the durable tracking-only purpose: keep it open and never dispatch it as an implementation task. Do not add `parent-task`. Existing local tracking state is reused, so verify that its repository and open issue number are correct before installing the SOP. Existing anchors need these labels applied during migration; closed anchors must be reopened or replaced by the maintainer, not silently reused as merge authority.
 
-Write the actual standalone `Ref #N` line into the maintainer-authored routine
-SOP nested under its TODO.md entry and into any scheduler prompt/prompt file.
-Every generated PR must copy that line into its body. Use `Ref`, not `Resolves`,
-`Fixes`, or `Closes`: a successful run must not close the recurring anchor.
-Keep the anchor focused on tracking the routine rather than describing a partial
-implementation or a child-task checklist that triggers partial-closeout handling.
+Write the actual standalone `Ref #N` line into the maintainer-authored routine SOP nested under its TODO.md entry and into any scheduler prompt/prompt file. Every generated PR must copy that line into its body. Use `Ref`, not `Resolves`, `Fixes`, or `Closes`: a successful run must not close the recurring anchor. Keep the anchor focused on tracking the routine rather than describing a partial implementation or a child-task checklist that triggers partial-closeout handling.
 
-The normal GH#17671 boundary remains binding: the linked anchor's author must
-pass the existing OWNER/MEMBER, live maintainer permission, trusted-author, or
-verified cryptographic approval checks. A `routine-tracking` label is not proof
-of authority. A missing link, closed anchor, `parent-task` anchor, untrusted
-author, or failed metadata lookup still denies worker-briefed admission. All
-other CI, review, approval and branch-protection gates remain unchanged; never
-remove `origin:worker` or use `--admin` to bypass them.
+The normal GH#17671 boundary remains binding: the linked anchor's author must pass the existing OWNER/MEMBER, live maintainer permission, trusted-author, or verified cryptographic approval checks. A `routine-tracking` label is not proof of authority. A missing link, closed anchor, `parent-task` anchor, untrusted author, or failed metadata lookup still denies worker-briefed admission. All other CI, review, approval and branch-protection gates remain unchanged; never remove `origin:worker` or use `--admin` to bypass them.
 
-Validate the generated PR body and run `full-loop-helper.sh pre-merge-gate N
-owner/repo` before attempting the normal guarded merge. Existing routines can
-adopt this convention by creating/reusing a maintainer-authored anchor and
-updating their persisted SOP/prompt once; no new issue is required each run.
+Validate the generated PR body and run `full-loop-helper.sh pre-merge-gate N owner/repo` before attempting the normal guarded merge. Existing routines can adopt this convention by creating/reusing a maintainer-authored anchor and updating their persisted SOP/prompt once; no new issue is required each run.
 
-Badge sync r921 uses `<!-- aidevops:routine-pr:badges-sync -->` instead of an
-anchor (GH#39785), retaining `origin:worker`. The marker selects a live diff-scope
-policy, not trust: the author needs write/maintain/admin permission, the head
-must be in the base repository on `chore/badges-sync-*`, and the complete diff
-must touch only declared outputs. README edits are confined byte-for-byte to
-the badge block; the metrics workflow must equal the canonical rendered caller
-and pin a framework commit reachable from main. Missing evidence, API errors
-and full/truncated file pages fail closed. CI, review and hold gates still apply.
-The verdict is bound to the head it checked: Pulse re-runs it pinned to the head
-it merges, and full-loop pins the admitted head for the merge transport.
+Badge sync r921 uses `<!-- aidevops:routine-pr:badges-sync -->` instead of an anchor (GH#39785), retaining `origin:worker`. The marker selects a live diff-scope policy, not trust: the author needs write/maintain/admin permission, the head must be in the base repository on `chore/badges-sync-*`, and the complete diff must touch only declared outputs. README edits are confined byte-for-byte to the badge block; the metrics workflow must equal the canonical rendered caller and pin a framework commit reachable from main. Missing evidence, API errors and full/truncated file pages fail closed. CI, review and hold gates still apply. The verdict is bound to the head it checked: Pulse re-runs it pinned to the head it merges, and full-loop pins the admitted head for the merge transport.
 
-Each badge sync run calls `routine-log-helper.sh retire-anchor badges-sync
---repo SLUG`. It marks an unreferenced legacy anchor `routine-anchor-retiring`,
-removes `persistent` and closes it as not planned. Any open PR body mentioning
-`#N` (`Ref`, `For`, closing keywords) keeps it open. A reference that appears
-during the close reopens it with `persistent`; the marker is cleared only after
-retirement or restoration completes, so a failed step is retried in any state.
-Legacy PRs still use the existing linked-issue trust route unchanged.
+Each badge sync run calls `routine-log-helper.sh retire-anchor badges-sync --repo SLUG`. It marks an unreferenced legacy anchor `routine-anchor-retiring`, removes `persistent` and closes it as not planned. Any open PR body mentioning `#N` (`Ref`, `For`, closing keywords) keeps it open. A reference that appears during the close reopens it with `persistent`; the marker is cleared only after retirement or restoration completes, so a failed step is retried in any state. Legacy PRs still use the existing linked-issue trust route unchanged.
 
-Workflow sync PRs use `<!-- aidevops:routine-pr:sync-workflows -->`
-(GH#39793) when the run is headless, has no explicit `--issue`, touches one
-managed caller (`issue-sync`, `review-bot-gate`, `review-bot-gate-fork-review`,
-`maintainer-gate`, `loc-badge`, `issue-triage-gate`; never `linked-issue-check`
-or CONTRIBUTING.md), uses a `chore/workflow-sync-*` branch and pins a 40-hex
-ref. The gate keeps every badge-sync check (write permission, same-repo head,
-complete SHA-pinned file list, regular blobs, no hold, head pinning) and also
-requires the PR base to be the repository default branch. It then re-renders
-the caller byte-for-byte in `routine-pr-content.py` from the template at the
-pinned ref in `marcusquinn/aidevops` (reachable from main, and not older than
-the base caller's pin when it has one), the declared registry policy
-(`workflow_reusable_repo`, `runner`, mirror helper provenance and secret
-injection), the base file's runner and the default-branch filter. Nothing from
-the PR is executed; any mismatch, unknown workflow, unreachable ref, pin
-downgrade or missing evidence denies.
+Workflow sync PRs use `<!-- aidevops:routine-pr:sync-workflows -->` (GH#39793) when the run is headless, has no explicit `--issue`, touches one managed caller (`issue-sync`, `review-bot-gate`, `review-bot-gate-fork-review`, `maintainer-gate`, `loc-badge`, `issue-triage-gate`; never `linked-issue-check` or CONTRIBUTING.md), uses a `chore/workflow-sync-*` branch and pins a 40-hex ref. The gate keeps every badge-sync check (write permission, same-repo head, complete SHA-pinned file list, regular blobs, no hold, head pinning) and also requires the PR base to be the repository default branch. It then re-renders the caller byte-for-byte in `routine-pr-content.py` from the template at the pinned ref in `marcusquinn/aidevops` (reachable from main, and not older than the base caller's pin when it has one), the declared registry policy (`workflow_reusable_repo`, `runner`, mirror helper provenance and secret injection), the base file's runner and the default-branch filter. Nothing from the PR is executed; any mismatch, unknown workflow, unreachable ref, pin downgrade or missing evidence denies.
 
-The publisher and the gate share one decision, `_routine_sync_render_admits`
-in `routine-pr-scope-lib.sh` (GH#39830). Before choosing the marker, the
-publisher runs it over the exact bytes it will write and the caller at the PR
-merge base. The publisher renders from the deployed template, so a template
-change not yet in the pinned ref fails this check and the run keeps the anchor
-identity instead of opening a marker PR the gate would reject. When such a run
-pushes to an open exact-branch marker PR, the helper replaces the marker with
-the anchor `Ref` line, because `ensure-pr-anchor` skips marker bodies. Runs that cannot
-meet these conditions (for example a floating `@main` pin) keep
-`ensure-anchor` / `ensure-pr-anchor`. The sync helper never retires its anchor
-automatically: those runs still need it, and `ensure-anchor` reuses only an
-open anchor, so per-run retirement would create a new anchor each cycle.
-Maintainer-defined agent routines also retain their `create-issue` tracking
-anchors.
+The publisher and the gate share one decision, `_routine_sync_render_admits` in `routine-pr-scope-lib.sh` (GH#39830). Before choosing the marker, the publisher runs it over the exact bytes it will write and the caller at the PR merge base. The publisher renders from the deployed template, so a template change not yet in the pinned ref fails this check and the run keeps the anchor identity instead of opening a marker PR the gate would reject. When such a run pushes to an open exact-branch marker PR, the helper replaces the marker with the anchor `Ref` line, because `ensure-pr-anchor` skips marker bodies. Runs that cannot meet these conditions (for example a floating `@main` pin) keep `ensure-anchor` / `ensure-pr-anchor`. The sync helper never retires its anchor automatically: those runs still need it, and `ensure-anchor` reuses only an open anchor, so per-run retirement would create a new anchor each cycle. Maintainer-defined agent routines also retain their `create-issue` tracking anchors.
+
+Star History refresh PRs (`.github/workflows/star-history-reusable.yml`) use `<!-- aidevops:routine-pr:star-history -->` instead of a persistent tracking issue (GH#42162), retaining `origin:worker`. The gate keeps every shared routine-scope check (live write/maintain/admin author permission, same-repo head, base equal to the repository default branch, `automation/star-history-*` head branch prefix, non-draft, no `hold-for-review`, complete SHA-pinned diff, single regular blob at `docs/assets/star-history.svg`, TOCTOU metadata re-read, and head pinning) and validates the SVG blob in `routine-pr-content.py` (`--star-history-validate`) against `star_history.py`'s exact template, style block, axis geometry, repository slug, and monotonic chart bounds. Legacy `tracking_issue` caller inputs are deprecated and ignored; `routine-log-helper.sh retire-anchor star-history --repo SLUG` retires any unreferenced `<!-- aidevops:routine-anchor:star-history -->` issue.
 
 ## Scheduler ownership
 

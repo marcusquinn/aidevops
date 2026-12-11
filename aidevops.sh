@@ -5,7 +5,7 @@
 # AI DevOps Framework CLI
 # Usage: aidevops <command> [options]
 #
-# Version: 3.39.388
+# Version: 3.39.399
 
 set -euo pipefail
 
@@ -370,6 +370,29 @@ _run_update_setup_transaction() {
 		_update_wait_for_setup_handoff "$expected_sha" "$checkout_ready_epoch"
 		return $?
 	fi
+	if [[ "$setup_exit" -eq 78 ]]; then
+		local reconcile_rc=0
+		_run_update_source_access_reconciliation predeploy || reconcile_rc=$?
+		if [[ "$reconcile_rc" -eq 0 ]]; then
+			print_info "Retrying deployment after signed source-access broker reconciliation..."
+			setup_exit=0
+			AIDEVOPS_UPDATE_ROLLBACK_RECEIPT="$rollback_receipt" _run_update_setup "$output_mode" || setup_exit=$?
+			if [[ "$setup_exit" -eq 75 ]]; then
+				rm -f "$rollback_receipt"
+				_update_wait_for_setup_handoff "$expected_sha" "$checkout_ready_epoch"
+				return $?
+			fi
+		fi
+		if [[ "$setup_exit" -eq 78 ]]; then
+			rm -f "$rollback_receipt"
+			if [[ "$reconcile_rc" -eq 2 ]]; then
+				print_warning "Agent deployment deferred (exit 78): active runtime preserved while awaiting a signed release for source-access broker changes"
+			else
+				print_error "Agent deployment refused (exit 78): reconcile the signed source-access broker in an interactive terminal and retry 'aidevops update'"
+			fi
+			return 1
+		fi
+	fi
 	if [[ "$setup_exit" -ne 0 ]]; then
 		rm -f "$rollback_receipt"
 		print_error "Agent deployment failed: setup exited with code $setup_exit"
@@ -434,29 +457,63 @@ _update_source_access_automated_session() {
 }
 
 _run_update_source_access_reconciliation() {
+	local mode="${1:-finish}"
+	local predeploy_mode="predeploy"
 	local broker_dir="/etc/aidevops/source-access"
+	local target_scripts="${INSTALL_DIR}/.agents/scripts"
 	local deployed_scripts="${_AIDEVOPS_REAL_HOME}/.aidevops/agents/scripts"
 	local broker_current=true
 
-	[[ -f "$deployed_scripts/source_access_core.py" ]] || return 0
-	[[ -f "$deployed_scripts/source-access-helper.py" ]] || return 0
+	if [[ ! -f "$target_scripts/source_access_core.py" || ! -f "$target_scripts/source-access-helper.py" ]]; then
+		target_scripts="$deployed_scripts"
+	fi
+	[[ -f "$target_scripts/source_access_core.py" ]] || return 0
+	[[ -f "$target_scripts/source-access-helper.py" ]] || return 0
 	[[ -f "$broker_dir/source_access_core.py" && ! -L "$broker_dir/source_access_core.py" ]] || broker_current=false
 	[[ -f "$broker_dir/source-access-helper.py" && ! -L "$broker_dir/source-access-helper.py" ]] || broker_current=false
 	[[ -f "$broker_dir/source-access.pub" && ! -L "$broker_dir/source-access.pub" ]] || broker_current=false
 	[[ -f "$broker_dir/source-access.trust" && ! -L "$broker_dir/source-access.trust" ]] || broker_current=false
+	if [[ -f "$target_scripts/source_access_documents.py" ]]; then
+		[[ -f "$broker_dir/source_access_documents.py" && ! -L "$broker_dir/source_access_documents.py" ]] || broker_current=false
+		[[ ! -w "$broker_dir/source_access_documents.py" ]] || broker_current=false
+	fi
 	[[ ! -w "$broker_dir" ]] || broker_current=false
 	[[ ! -w "$broker_dir/source_access_core.py" ]] || broker_current=false
 	[[ ! -w "$broker_dir/source-access-helper.py" ]] || broker_current=false
 	[[ ! -w "$broker_dir/source-access.pub" ]] || broker_current=false
 	[[ ! -w "$broker_dir/source-access.trust" ]] || broker_current=false
 	if [[ "$broker_current" == "true" ]] &&
-		/usr/bin/cmp -s "$deployed_scripts/source_access_core.py" "$broker_dir/source_access_core.py" &&
-		/usr/bin/cmp -s "$deployed_scripts/source-access-helper.py" "$broker_dir/source-access-helper.py"; then
+		/usr/bin/cmp -s "$target_scripts/source_access_core.py" "$broker_dir/source_access_core.py" &&
+		/usr/bin/cmp -s "$target_scripts/source-access-helper.py" "$broker_dir/source-access-helper.py" &&
+		{ [[ ! -f "$target_scripts/source_access_documents.py" ]] ||
+			/usr/bin/cmp -s "$target_scripts/source_access_documents.py" "$broker_dir/source_access_documents.py"; }; then
 		return 0
 	fi
 
-	if [[ -t 0 && -t 1 ]] && _update_source_access_automated_session; then
+	# GH#42567: when local main carries unreleased broker edits beyond the
+	# signed v<VERSION> tag, setup --stage source-access will refuse them.
+	# Avoid prompting for privilege until a matching signed release exists.
+	if [[ -d "${INSTALL_DIR}/.git" && -r "${INSTALL_DIR}/VERSION" ]]; then
+		local repo_ver="" release_tag=""
+		IFS= read -r repo_ver <"${INSTALL_DIR}/VERSION" || repo_ver=""
+		repo_ver="${repo_ver#"${repo_ver%%[![:space:]]*}"}"
+		repo_ver="${repo_ver%"${repo_ver##*[![:space:]]}"}"
+		release_tag="v${repo_ver}"
+		if [[ -n "$repo_ver" ]] && git -C "$INSTALL_DIR" rev-parse --verify --quiet "${release_tag}^{commit}" >/dev/null 2>&1 &&
+			! git -C "$INSTALL_DIR" diff --quiet "$release_tag" -- \
+				.agents/scripts/source-access-helper.py \
+				.agents/scripts/source_access_core.py \
+				.agents/scripts/source_access_documents.py 2>/dev/null; then
+			print_warning "Source-access broker maintenance deferred: ${INSTALL_DIR} has unreleased broker changes beyond ${release_tag}; active runtime stays protected until the next signed release"
+			[[ "$mode" == "$predeploy_mode" ]] && return 2
+			return 0
+		fi
+	fi
+
+	if [[ -t 0 && -t 1 ]] && declare -F _update_source_access_automated_session >/dev/null 2>&1 &&
+		_update_source_access_automated_session; then
 		print_warning "Source-access broker maintenance deferred: automated session cannot answer an interactive privilege prompt; the next interactive update will retry automatically"
+		[[ "$mode" == "$predeploy_mode" ]] && return 1
 		return 0
 	fi
 
@@ -467,10 +524,12 @@ _run_update_source_access_reconciliation() {
 			return 0
 		fi
 		print_warning "Source-access broker maintenance was blocked; it will retry during the next interactive update"
+		[[ "$mode" == "$predeploy_mode" ]] && return 1
 		return 0
 	fi
 
 	print_warning "Source-access broker maintenance requires an attached terminal for privilege confirmation; the next interactive update will retry automatically"
+	[[ "$mode" == "$predeploy_mode" ]] && return 1
 	return 0
 }
 
@@ -628,7 +687,7 @@ _update_already_current() {
 	deployed_sha=$(tr -d '[:space:]' <"$stamp_file" 2>/dev/null) || deployed_sha=""
 	[[ -n "$deployed_sha" && "$deployed_sha" != "$local_hash" ]] || return 0
 	if _update_repo_verify_files_changed "$deployed_sha" "$local_hash"; then _AIDEVOPS_UPDATE_RECONCILE_REPO_VERIFY=true; fi
-	if git -C "$INSTALL_DIR" diff --name-only "$deployed_sha" "$local_hash" -- .agents/scripts/ .agents/agents/ .agents/workflows/ .agents/prompts/ .agents/hooks/ .agents/worker-lifecycle/ setup.sh .agents/scripts/setup/modules/ aidevops.sh 2>/dev/null | grep . >/dev/null; then
+	if git -C "$INSTALL_DIR" diff --name-only "$deployed_sha" "$local_hash" -- .agents/scripts/ .agents/agents/ .agents/workflows/ .agents/prompts/ .agents/hooks/ .agents/worker-lifecycle/ .agents/configs/opencode-runtime-profiles.json setup.sh .agents/scripts/setup/modules/ aidevops.sh 2>/dev/null | grep . >/dev/null; then
 		print_warning "Deployed scripts drifted (${deployed_sha:0:7}→${local_hash:0:7})"
 		print_info "Re-running incremental setup to deploy latest scripts..."
 		_run_update_setup_transaction "$update_output_mode" "$local_hash" "$checkout_ready_epoch" || return 1

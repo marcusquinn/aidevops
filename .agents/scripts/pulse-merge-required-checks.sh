@@ -446,8 +446,14 @@ _pmrc_classic_requirements_after_settings_failure() {
 #######################################
 _required_contexts_for_default_branch_uncached() {
 	local repo_slug="$1"
+	local target_branch="${2:-}"
 	local default_branch="" default_branch_rc=0
-	default_branch=$(_pmrc_gh_read gh api "repos/${repo_slug}" --jq '.default_branch' 2>&1) || default_branch_rc=$?
+	if [[ -n "$target_branch" ]]; then
+		# Non-default PR base: resolve requirements for that branch itself.
+		default_branch="$target_branch"
+	else
+		default_branch=$(_pmrc_gh_read gh api "repos/${repo_slug}" --jq '.default_branch' 2>&1) || default_branch_rc=$?
+	fi
 	if [[ "$default_branch_rc" -ne 0 || -z "$default_branch" ]]; then
 		_pmrc_emit_local_deferral "$default_branch"
 		aidevops_log_line "[pulse-merge] _required_contexts_for_default_branch: failed to resolve default branch for ${repo_slug} (read_exit=${default_branch_rc}, output_bytes=${#default_branch}) — caller will fail closed (t2922)"
@@ -481,12 +487,14 @@ _required_contexts_for_default_branch_uncached() {
 
 _required_contexts_for_default_branch() {
 	local repo_slug="$1"
+	local target_branch="${2:-}"
 	local cache_dir="${AIDEVOPS_PULSE_REQUIRED_CONTEXTS_CACHE_DIR:-}"
 	local cache_key="" cache_body_file="" cache_rc_file="" cache_rc=""
 	local contexts="" rc=0 timeout_seconds=""
 
 	if [[ -n "$cache_dir" && -d "$cache_dir" ]]; then
 		cache_key=$(_pmrc_cache_key "$repo_slug")
+		[[ -z "$target_branch" ]] || cache_key="${cache_key}@$(_pmrc_cache_key "$target_branch")"
 		cache_body_file="${cache_dir}/${cache_key}.body"
 		cache_rc_file="${cache_dir}/${cache_key}.rc"
 		if [[ -f "$cache_rc_file" && -f "$cache_body_file" ]]; then
@@ -506,10 +514,10 @@ _required_contexts_for_default_branch() {
 
 	timeout_seconds=$(_pmrc_required_contexts_timeout_seconds) || return 1
 	if [[ -n "$cache_body_file" ]]; then
-		contexts=$(AIDEVOPS_GH_READ_TIMEOUT="$timeout_seconds" _required_contexts_for_default_branch_uncached "$repo_slug" 2>"${cache_body_file}.error") || rc=$?
+		contexts=$(AIDEVOPS_GH_READ_TIMEOUT="$timeout_seconds" _required_contexts_for_default_branch_uncached "$repo_slug" "$target_branch" 2>"${cache_body_file}.error") || rc=$?
 		[[ "$rc" -eq 0 ]] || _pmrc_emit_local_deferral "$(<"${cache_body_file}.error")"
 	else
-		contexts=$(AIDEVOPS_GH_READ_TIMEOUT="$timeout_seconds" _required_contexts_for_default_branch_uncached "$repo_slug") || rc=$?
+		contexts=$(AIDEVOPS_GH_READ_TIMEOUT="$timeout_seconds" _required_contexts_for_default_branch_uncached "$repo_slug" "$target_branch") || rc=$?
 	fi
 	if [[ "$rc" -eq 0 && -n "$cache_body_file" && -n "$cache_rc_file" ]]; then
 		printf '%s\n' "$rc" >"$cache_rc_file"

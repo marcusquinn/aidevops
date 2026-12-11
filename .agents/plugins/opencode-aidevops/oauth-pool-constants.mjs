@@ -11,6 +11,7 @@
  * @module oauth-pool-constants
  */
 
+import { existsSync, lstatSync } from "fs";
 import { join } from "path";
 import { homedir, platform } from "os";
 
@@ -20,9 +21,49 @@ import { homedir, platform } from "os";
 
 const HOME = homedir();
 
-/** Pool credential file path */
-export const POOL_FILE = process.env.AIDEVOPS_OAUTH_POOL_FILE
-  || join(HOME, ".aidevops", "oauth-pool.json");
+function isRegularNonSymlinkFile(path) {
+  try {
+    const stat = lstatSync(path);
+    return stat.isFile() && !stat.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolve the active OAuth pool file path dynamically (GH#42588).
+ *
+ * Pre-unification OpenCode V2 services pin AIDEVOPS_OAUTH_POOL_FILE to the
+ * legacy isolated path in process.env. Once setup migrates that file to
+ * `<legacy>.migrated` and populates `~/.aidevops/oauth-pool.json`, transparently
+ * redirect that exact default legacy path to the unified pool so hot-reloaded
+ * or running V2 services do not lose provider auth. Explicit custom
+ * AIDEVOPS_OAUTH_POOL_FILE overrides (tests/custom roots) remain unchanged.
+ *
+ * @param {NodeJS.ProcessEnv} [env]
+ * @param {{ home?: string }} [options]
+ * @returns {string}
+ */
+export function resolvePoolFile(env = process.env, { home = HOME } = {}) {
+  const defaultUnified = join(home, ".aidevops", "oauth-pool.json");
+  const defaultLegacy = join(home, ".aidevops", "runtimes", "opencode-v2", "auth", "oauth-pool.json");
+  const configured = env?.AIDEVOPS_OAUTH_POOL_FILE || "";
+  if (!configured) return defaultUnified;
+  // #aidevops:trust-boundary — only follow an archived default legacy V2 pool
+  // into a regular non-symlink unified pool; never redirect custom overrides.
+  if (
+    configured === defaultLegacy
+    && !existsSync(configured)
+    && isRegularNonSymlinkFile(`${defaultLegacy}.migrated`)
+    && isRegularNonSymlinkFile(defaultUnified)
+  ) {
+    return defaultUnified;
+  }
+  return configured;
+}
+
+/** Pool credential file path (module-load snapshot; storage calls resolvePoolFile() dynamically) */
+export const POOL_FILE = resolvePoolFile();
 
 /** Advisory lock identity shared with oauth-pool-helper.sh (`.lock.d` protocol) */
 export const POOL_LOCK_FILE = POOL_FILE + ".lock";
@@ -62,6 +103,19 @@ export const GOOGLE_OAUTH_AUTHORIZE_URL = "https://accounts.google.com/o/oauth2/
 export const GOOGLE_REDIRECT_URI = "urn:ietf:wg:oauth:2.0:oob";
 export const GOOGLE_OAUTH_SCOPES = "https://www.googleapis.com/auth/generative-language https://www.googleapis.com/auth/cloud-platform openid email profile";
 export const GOOGLE_HEALTH_CHECK_URL = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1";
+
+// ---------------------------------------------------------------------------
+// xAI SuperGrok Subscription OAuth constants (GH#42547, aligned with @opencode/cli 2.4.6)
+// ---------------------------------------------------------------------------
+
+export const XAI_CLIENT_ID = "b1a00492-073a-47ea-816f-4c329264a828";
+export const XAI_OAUTH_BASE = "https://auth.x.ai/oauth2";
+export const XAI_DEVICE_CODE_ENDPOINT = `${XAI_OAUTH_BASE}/device/code`;
+export const XAI_TOKEN_ENDPOINT = `${XAI_OAUTH_BASE}/token`;
+export const XAI_REVOKE_ENDPOINT = `${XAI_OAUTH_BASE}/revoke`;
+export const XAI_DEVICE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code";
+export const XAI_OAUTH_SCOPES = "openid profile email offline_access grok-cli:access api:access";
+export const XAI_HEALTH_CHECK_URL = "https://api.x.ai/v1/models";
 
 // ---------------------------------------------------------------------------
 // Cursor constants (t1549)
