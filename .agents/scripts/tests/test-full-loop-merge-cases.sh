@@ -1635,6 +1635,71 @@ test_non_squash_skips_subject_override() {
 	return 0
 }
 
+# GH#42669: requirements belong to the PR base, never the default or head ref.
+test_required_checks_use_actual_base() {
+	local scenario="" result=0
+	for scenario in default secondary secondary-required unreadable-policy unreadable-base empty-base invalid-base; do
+		result=0
+		(
+			local scripts_dir="${SCRIPT_DIR}/.." base="data/snapshots" rc=0
+			SCRIPT_DIR="$scripts_dir"
+			# shellcheck source=/dev/null
+			source "$scripts_dir/shared-constants.sh"
+			# shellcheck source=/dev/null
+			source "$scripts_dir/full-loop-helper-commit.sh"
+			[[ "$scenario" != default ]] || base="main"
+			gh() {
+				[[ "$*" == 'api repos/testorg/testrepo/pulls/42 --jq .base.ref // ""' ]] || return 1
+				case "$scenario" in
+				unreadable-base) return 1 ;;
+				empty-base) return 0 ;;
+				invalid-base) printf 'null value\n' ;;
+				*) printf '%s\n' "$base" ;;
+				esac
+				return 0
+			}
+			_required_contexts_for_default_branch() {
+				local repo="$1" target="${2:-}"
+				# Model a default branch with no requirements: an unknown base
+				# must fail before this fallback can incorrectly authorize a merge.
+				[[ -n "$target" ]] || return 0
+				[[ "$repo" == testorg/testrepo && "$target" == "$base" ]] || return 1
+				case "$scenario" in
+				default | secondary-required) printf 'required-ci\n' ;;
+				secondary) return 0 ;;
+				*) return 1 ;;
+				esac
+				return 0
+			}
+			gh_pr_checks_exact_json() {
+				# Simulate a fresh exact-head rollup without the required job yet.
+				case "$scenario" in
+				default | secondary-required) printf '[{"name":"reported-ci","bucket":"pass"}]\n' ;;
+				*) printf '[]\n' ;;
+				esac
+				return 0
+			}
+			_full_loop_query_required_checks 42 testorg/testrepo feature/test \
+				0123456789012345678901234567890123456789 || rc=$?
+			case "$scenario" in
+			secondary)
+				[[ "$rc" -eq 0 && "$FULL_LOOP_REQUIRED_CHECKS_JSON" == '[]' &&
+					"$FULL_LOOP_REQUIRED_CHECKS_SUCCESS_EVIDENCE" == no-required-checks ]] || return 1
+				;;
+			default | secondary-required)
+				# An absent required job must remain pending, not disappear.
+				[[ "$rc" -eq 0 ]] || return 1
+				printf '%s' "$FULL_LOOP_REQUIRED_CHECKS_JSON" | jq -e \
+					'any(.[]; .name == "required-ci" and .bucket == "pending")' >/dev/null || return 1
+				;;
+			*) [[ "$rc" -ne 0 ]] || return 1 ;;
+			esac
+		) || result=1
+		print_result "required checks: actual PR base ($scenario)" "$result"
+	done
+	return 0
+}
+
 test_local_deferral_survives_context_resolution() {
 	local result=0
 	(
@@ -1647,6 +1712,7 @@ test_local_deferral_survives_context_resolution() {
 		# shellcheck source=/dev/null
 		source "$scripts_dir/full-loop-helper-commit.sh"
 		aidevops_log_line() { return 0; }
+		gh() { printf 'main\n'; return 0; }
 		_pmrc_gh_read() {
 			case "$3" in
 			repos/testorg/testrepo) printf 'main\n' ;;
@@ -1691,6 +1757,7 @@ test_exact_check_deferral_preserves_retry_deadline() {
 			# shellcheck source=/dev/null
 			source "$scripts_dir/full-loop-helper-merge.sh"
 			aidevops_log_line() { return 0; }
+			gh() { printf 'main\n'; return 0; }
 			_required_contexts_for_default_branch() { printf '["required-ci"]\n'; }
 			gh_pr_checks_exact_json() {
 				printf '%s\n' 'gh_pr_checks_exact_json: [gh-transport] error_kind=github-api-read-deferred attempted=false deferred_by=local_admission retry_at=1893456000 reason="fixture exact-check wait" operation=required-check-rollup-read' >&2
