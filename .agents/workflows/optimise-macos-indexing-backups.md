@@ -55,3 +55,7 @@ Run:
 ~/.aidevops/agents/scripts/optimise-indexing-backups-helper.sh macos scan --dry-run --json
 ~/.aidevops/agents/scripts/optimise-indexing-backups-helper.sh macos status
 ```
+
+## Optional coverage audit
+
+Run `optimise-indexing-backups-helper.sh macos spotlight` (read-only, opt-in; no apply changes). It reports Spotlight counts validated by an `/Applications` positive control (failures are `unknown`, never 0) next to Time Machine and Backblaze coverage for repo roots, isolated runtime cache leaves and Antigravity locations. Treat Spotlight and backup coverage as independent decisions; validate any Search Privacy change by rerunning the same query before and after. See `tools/terminal/optimise-macos-indexing-backups.md`.
