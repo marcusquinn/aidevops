@@ -237,6 +237,20 @@ _prrts_retryable_prelaunch_failure_once() {
 	esac
 }
 
+# GH#42639: a launch or claim failure observed on this runner says nothing about
+# other runners. It is a per-runner skip, never a fleet-visible maintainer hold.
+_prrts_runner_local_launch_failure() {
+	local blocker_reason="$1"
+	case "$blocker_reason" in
+	checkpoint_claim_failed | review_worktree_preparation_failed | local_error)
+		return 0
+		;;
+	*)
+		return 1
+		;;
+	esac
+}
+
 _prrts_prelaunch_failure_needs_maintainer_attention() {
 	local blocked_by="$1"
 	[[ "$blocked_by" == "$PRRTS_BLOCKED_BY_CODE" ]]
@@ -380,6 +394,9 @@ _prrts_should_dispatch() {
 	if [[ "$state_repeated_same_fingerprint" == "$PRRTS_BOOL_TRUE" && "$analysis_complete" == "$PRRTS_BOOL_TRUE" && "$maintainer_attention" == "$PRRTS_BOOL_TRUE" ]]; then
 		if [[ "$last_attempt_count" -eq 1 ]] && _prrts_retryable_prelaunch_failure_once "$blocker_reason"; then
 			retry_stale_head_validation="$PRRTS_BOOL_TRUE"
+		elif _prrts_runner_local_launch_failure "$blocker_reason"; then
+			_prrts_log "dispatch: ${repo_slug}#${pr_number} skipped on this runner — local launch failure ${blocker_reason}; other runners may continue"
+			return "$PRRTS_RC_DISPATCH_DEFERRED"
 		else
 			_prrts_log "dispatch: ${repo_slug}#${pr_number} skipped — analysis complete and blocked by ${blocked_by:-decision}; maintainer attention pending"
 			return "$PRRTS_RC_MAINTAINER_ATTENTION"

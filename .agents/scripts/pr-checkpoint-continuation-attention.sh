@@ -591,6 +591,37 @@ _pcc_exhausted_attention() {
 	# The decision must not live only in runner-local scanner state.
 	_pcc_post_continuation_attention "$repo" "$issue" "$pr" "$head" \
 		"${PRRTS_WORKTREE_FAILURE_REASON:-bounded_retry_exhausted}" || true
+	_pcc_exhausted_terminal "$repo" "$issue" "$pr" "$head" || true
+	return 0
+}
+
+#######################################
+# GH#42639: bounded terminal action for an exhausted continuation. Once the
+# newest trusted continuation-attention record for this head is older than the
+# terminal window, take the guarded terminal action (land if landable, else
+# close keeping the branch) against the current ownership event.
+# Args: repo, issue, pr, head
+# Output: STALLED_CHECKPOINT_TERMINAL_* line when evaluated
+# Returns: 0 action taken or recorded, 1 not due, deferred or skipped
+#######################################
+_pcc_exhausted_terminal() {
+	local repo="$1" issue="$2" pr="$3" head="$4"
+	local marker="aidevops:checkpoint-continuation-attention pr=${pr} head=${head}"
+	local comments="" trusted_logins="" epochs="" attention_epoch="" release_id="" release_epoch=""
+	comments=$(_pcc_issue_comments "$repo" "$issue") || return 1
+	trusted_logins=$(_pr_checkpoint_trusted_logins "$comments" "$repo") || return 1
+	epochs=$(jq -r --arg key "$marker" --argjson trusted_logins "$trusted_logins" \
+		"${_PCC_JQ_RELEASE_DEFS}"'
+		[flatten[] | select(trusted_event)] | sort_by(.id) as $c
+		| ([$c[] | select((.body // "") | contains($key)) | .created_at | epoch] | max // 0) as $att
+		| ([$c[] | select(ownership($c))] | last) as $rel
+		| [($att | tostring), (($rel.id // 0) | tostring), (($rel.created_at // "" | if . == "" then 0 else epoch end) | tostring)]
+		| @tsv
+	' <<<"$comments" 2>/dev/null) || return 1
+	IFS=$'\t' read -r attention_epoch release_id release_epoch <<<"$epochs"
+	[[ "$release_id" =~ ^[1-9][0-9]*$ ]] || return 1
+	_pcc_terminal_action_due "${attention_epoch:-0}" "${release_epoch:-0}" || return 1
+	_pcc_terminal_checkpoint_action "$repo" "$issue" "$pr" "$head" "$release_id" exhausted_attention || return 1
 	return 0
 }
 
