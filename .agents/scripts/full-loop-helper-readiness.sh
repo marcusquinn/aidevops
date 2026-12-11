@@ -177,7 +177,10 @@ _full_loop_query_required_checks() {
 		return 1
 	}
 	required_contexts=$(_full_loop_pr_base_required_contexts "$repo" "$pr_number" 2>"$required_checks_stderr_file") || required_contexts_rc=$?
-	if [[ "$required_contexts_rc" -ne 0 ]] && _full_loop_local_admission_evidence "$(<"$required_checks_stderr_file")"; then
+	if [[ "$required_contexts_rc" -ne 0 ]]; then
+		# A passing rollup cannot establish completeness while base policy is
+		# unknown. Keep admission metadata, but reject every unresolved lookup.
+		_full_loop_local_admission_evidence "$(<"$required_checks_stderr_file")" || true
 		rm -f "$required_checks_stderr_file"
 		return 1
 	fi

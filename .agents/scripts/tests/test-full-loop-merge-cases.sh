@@ -1672,11 +1672,9 @@ test_required_checks_use_actual_base() {
 				return 0
 			}
 			gh_pr_checks_exact_json() {
-				# Simulate a fresh exact-head rollup without the required job yet.
-				case "$scenario" in
-				default | secondary-required) printf '[{"name":"reported-ci","bucket":"pass"}]\n' ;;
-				*) printf '[]\n' ;;
-				esac
+				# Even a nonempty passing rollup cannot establish completeness
+				# when the base or its policy could not be resolved.
+				printf '[{"name":"reported-ci","bucket":"pass"}]\n'
 				return 0
 			}
 			_full_loop_query_required_checks 42 testorg/testrepo feature/test \
