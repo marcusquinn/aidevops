@@ -6,6 +6,10 @@
 
 set -euo pipefail
 
+# GH#42671: command-scope config overrides repository-local signing settings.
+# Ignore inherited overrides so only the disposable fixture key can sign tags;
+# disabling global/system config alone does not isolate a worker's Git settings.
+unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_CONFIG
 export GIT_CONFIG_GLOBAL=/dev/null
 export GIT_CONFIG_NOSYSTEM=1
 
