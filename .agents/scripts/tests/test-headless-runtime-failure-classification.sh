@@ -242,6 +242,11 @@ check_classification \
 	"auth_error" "auth_error" "401" "" "trusted_provider"
 
 check_classification \
+	"opencode_v2_provider_auth_permission_denied" \
+	'{"type":"error","error":{"type":"provider.auth","message":"Permission denied"}}' \
+	"auth_error" "auth_error" "401" "" "trusted_provider"
+
+check_classification \
 	"opencode_v2_provider_other_kind" \
 	'{"type":"error","error":{"type":"provider.timeout","message":"upstream timed out"}}' \
 	"provider_error" "api_error" "none" "" "trusted_provider"

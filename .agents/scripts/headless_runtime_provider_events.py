@@ -11,6 +11,9 @@ def provider_event_record(error_name, error):
     result = ("provider_error", "api_error", "none", f"structured_provider_event|{kind}")
     if kind == "no-route" or message.startswith("model unavailable:"):
         result = ("model_unavailable", "model_unavailable", "404", "structured_provider_event|no_route")
-    elif kind == "auth" and ("missing scope" in message or "insufficient permission" in message):
+    elif kind == "auth" and any(
+        marker in message
+        for marker in ("missing scope", "insufficient permission", "permission denied", "permission_denied")
+    ):
         result = ("auth_error", "auth_error", "401", "structured_provider_event|auth")
     return {"event_result": result} if prefix == "provider" and kind else None
