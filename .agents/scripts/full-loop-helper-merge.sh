@@ -1133,7 +1133,7 @@ cmd_merge() {
 			_canonical_dir=$(_merge_current_canonical_dir_for_cleanup "$_cleanup_worktree" 2>/dev/null || true)
 		fi
 	fi
-	_merge_prepare_verified_head_aggregation_body "$pr_number" "$repo" "$merge_body_file" || return 1
+	_merge_prepare_verified_head_aggregation_body "$pr_number" "$repo" "$merge_body_file" "$merge_method" || return 1
 	local _merge_body_snapshot="$FULL_LOOP_MERGE_BODY_SNAPSHOT"
 	merge_body_file="$FULL_LOOP_MERGE_PREPARED_BODY_FILE"
 	# Retarget any open PRs stacked on this branch before the head branch is
