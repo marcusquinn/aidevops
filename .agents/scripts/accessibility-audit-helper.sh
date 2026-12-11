@@ -68,6 +68,15 @@ check_curl() {
 	return 0
 }
 
+check_node() {
+	if ! command -v node &>/dev/null; then
+		print_error "Node.js is required for css-trial"
+		print_info "Install Node.js (v18+) to run Playwright accessibility trials"
+		return 1
+	fi
+	return 0
+}
+
 check_wave_key() {
 	if [[ -z "$WAVE_API_KEY" ]]; then
 		print_error "WAVE_API_KEY not set"
@@ -661,6 +670,51 @@ compare_engines() {
 }
 
 # =============================================================================
+# Paired CSS Trial (Playwright + @axe-core/playwright)
+# =============================================================================
+
+run_css_trial() {
+	check_node || return 1
+
+	local trial_script="${SCRIPT_DIR}/accessibility/playwright-css-trial.mjs"
+	if [[ ! -f "$trial_script" ]]; then
+		print_error "css-trial runner not found: $trial_script"
+		return 1
+	fi
+
+	local has_out=0
+	local has_delay=0
+	local wants_help=0
+	local arg
+	for arg in "$@"; do
+		case "$arg" in
+		--out) has_out=1 ;;
+		--delay) has_delay=1 ;;
+		--help | -h) wants_help=1 ;;
+		esac
+	done
+
+	local -a extra_args=()
+	if [[ "$wants_help" -eq 0 ]]; then
+		if [[ "$has_out" -eq 0 ]]; then
+			local timestamp
+			timestamp=$(date +"%Y%m%d_%H%M%S")
+			extra_args+=(--out "${AUDIT_REPORTS_DIR}/css-trial_${timestamp}")
+		fi
+		if [[ "$has_delay" -eq 0 ]]; then
+			extra_args+=(--delay "$AUDIT_RATE_LIMIT_DELAY")
+		fi
+	fi
+
+	if [[ "${#extra_args[@]}" -gt 0 ]]; then
+		node "$trial_script" "${extra_args[@]}" "$@"
+	else
+		node "$trial_script" "$@"
+	fi
+	return $?
+}
+
+# =============================================================================
 # Status / Dependency Check
 # =============================================================================
 
@@ -707,6 +761,19 @@ show_status() {
 		echo -e "${GREEN}configured${NC}"
 	else
 		echo -e "${YELLOW}not set${NC}  (export WAVE_API_KEY=<key>)"
+	fi
+
+	echo -n "  @axe-core/pw:   "
+	local pw_runtime_dir="${AIDEVOPS_PLAYWRIGHT_RUNTIME_DIR:-$HOME/.aidevops/runtimes/playwright}"
+	local axe_pw_pkg="${pw_runtime_dir}/node_modules/@axe-core/playwright/package.json"
+	if [[ -f "$axe_pw_pkg" ]]; then
+		local axe_pw_ver="installed"
+		if command -v jq &>/dev/null; then
+			axe_pw_ver="v$(jq -r '.version // "unknown"' "$axe_pw_pkg" 2>/dev/null || echo "unknown")"
+		fi
+		echo -e "${GREEN}installed${NC} (${axe_pw_ver})"
+	else
+		echo -e "${YELLOW}not installed${NC}  (node ~/.aidevops/agents/scripts/playwright-runtime.mjs install --with-axe)"
 	fi
 
 	echo ""
@@ -812,6 +879,16 @@ _cmd_compare() {
 	return $?
 }
 
+_cmd_css_trial() {
+	if [[ "$#" -eq 0 ]]; then
+		print_error "Please provide css-trial options and at least one URL"
+		print_info "Usage: $0 css-trial --rules <comma-list> --css <snippet|file> [--width <px>] [--probe <selector>] [--shot <selector>] [--out <dir>] <url> [url ...]"
+		return 1
+	fi
+	run_css_trial "$@"
+	return $?
+}
+
 _cmd_help() {
 	print_header_line "Accessibility Audit Helper"
 	echo "Usage: $0 [command] [options]"
@@ -824,6 +901,7 @@ _cmd_help() {
 	echo "  lighthouse <url> [strategy]    Lighthouse accessibility-only audit"
 	echo "  bulk <urls-file> [engine]      Audit multiple URLs from file"
 	echo "  compare <url>                  Run all engines and compare results"
+	echo "  css-trial [options] <url...>   Paired before/after CSS axe + pixel-diff trial"
 	echo "  status                         Show installed tools and configuration"
 	echo "  install-deps                   Install required dependencies"
 	echo "  help                           Show this help"
@@ -853,6 +931,7 @@ _cmd_help() {
 	echo "  $0 lighthouse https://example.com mobile"
 	echo "  $0 bulk websites.txt axe"
 	echo "  $0 compare https://example.com"
+	echo "  $0 css-trial --width 390 --rules target-size --css 'a[rel=\"bookmark\"]{display:inline-block}' --probe 'a[rel=\"bookmark\"]' --shot 'header' https://example.com"
 	echo "  $0 status"
 	echo ""
 	echo "Reports saved to: $AUDIT_REPORTS_DIR"
@@ -875,6 +954,7 @@ main() {
 	"lighthouse" | "lh") _cmd_lighthouse "$@" ;;
 	"bulk") _cmd_bulk "$@" ;;
 	"compare") _cmd_compare "$@" ;;
+	"css-trial") _cmd_css_trial "$@" ;;
 	"status") show_status ;;
 	"install-deps") install_deps ;;
 	"help" | *) _cmd_help ;;
