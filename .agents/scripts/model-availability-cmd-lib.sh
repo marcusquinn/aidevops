@@ -125,9 +125,14 @@ cmd_probe() {
 		esac
 	done
 
+	local available_providers="$KNOWN_PROVIDERS"
+	if declare -F _all_known_providers >/dev/null 2>&1; then
+		available_providers=$(_all_known_providers)
+	fi
+
 	if [[ -n "$target" ]] && ! is_known_provider "$target"; then
 		print_error "Unknown provider: $target"
-		print_info "Available: $KNOWN_PROVIDERS"
+		print_info "Available: $available_providers"
 		return 1
 	fi
 
@@ -135,14 +140,15 @@ cmd_probe() {
 	if [[ -n "$target" ]]; then
 		providers_to_probe=("$target")
 	elif [[ "$all" == "true" ]]; then
-		# Probe all known providers
-		for p in $KNOWN_PROVIDERS; do
+		# Probe all known providers (built-in + custom routing-table providers)
+		for p in $available_providers; do
 			providers_to_probe+=("$p")
 		done
 	else
-		# Probe only providers with configured keys
-		for p in $KNOWN_PROVIDERS; do
-			if resolve_api_key "$p" >/dev/null 2>&1; then
+		# Probe providers with configured keys and explicit no-key custom providers
+		for p in $available_providers; do
+			if resolve_api_key "$p" >/dev/null 2>&1 ||
+				(declare -F _custom_provider_is_no_key >/dev/null 2>&1 && _custom_provider_is_no_key "$p"); then
 				providers_to_probe+=("$p")
 			fi
 		done

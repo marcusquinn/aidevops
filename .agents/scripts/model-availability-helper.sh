@@ -87,7 +87,13 @@ get_provider_endpoint() {
 	opencode) echo "https://opencode.ai/zen/v1/models" ;;
 	local) echo "http://localhost:8080/v1/models" ;;
 	ollama) echo "http://localhost:11434/api/tags" ;;
-	*) return 1 ;;
+	*)
+		if declare -F _custom_provider_endpoint >/dev/null 2>&1; then
+			_custom_provider_endpoint "$provider"
+			return $?
+		fi
+		return 1
+		;;
 	esac
 	return 0
 }
@@ -106,7 +112,13 @@ get_provider_key_vars() {
 	deepseek) echo "DEEPSEEK_API_KEY" ;;
 	opencode) echo "OPENCODE_API_KEY" ;;
 	local | ollama) echo "" ;;
-	*) return 1 ;;
+	*)
+		if declare -F _custom_provider_key_vars >/dev/null 2>&1; then
+			_custom_provider_key_vars "$provider"
+			return $?
+		fi
+		return 1
+		;;
 	esac
 	return 0
 }
@@ -116,7 +128,13 @@ is_known_provider() {
 	local provider="$1"
 	case "$provider" in
 	anthropic | openai | google | openrouter | groq | deepseek | zai-coding-plan | opencode-go | local | ollama) return 0 ;;
-	*) return 1 ;;
+	*)
+		if declare -F _custom_provider_is_declared >/dev/null 2>&1; then
+			_custom_provider_is_declared "$provider"
+			return $?
+		fi
+		return 1
+		;;
 	esac
 }
 
@@ -538,6 +556,10 @@ invalidate_cache() {
 # shellcheck source=./model-availability-probe-lib.sh
 # shellcheck disable=SC1091  # sub-library resolved at runtime via $SCRIPT_DIR
 source "${SCRIPT_DIR}/model-availability-probe-lib.sh"
+
+# shellcheck source=./model-availability-custom-lib.sh
+# shellcheck disable=SC1091  # sub-library resolved at runtime via $SCRIPT_DIR
+source "${SCRIPT_DIR}/model-availability-custom-lib.sh"
 
 # shellcheck source=./model-availability-cmd-lib.sh
 # shellcheck disable=SC1091  # sub-library resolved at runtime via $SCRIPT_DIR
