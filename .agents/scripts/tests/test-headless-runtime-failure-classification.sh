@@ -230,6 +230,27 @@ check_classification \
 {"type":"error","error":{"name":"APIError","data":{"message":"Bad Gateway","statusCode":502,"isRetryable":true,"responseBody":"upstream unavailable"}}}' \
 	"provider_error" "server_error" "502" "" "trusted_provider"
 
+# OpenCode v2 provider.* top-level events: model-scoped failover and auth backoff.
+check_classification \
+	"opencode_v2_provider_no_route" \
+	'{"type":"error","error":{"type":"provider.no-route","message":"Model unavailable: example/model"}}' \
+	"model_unavailable" "model_unavailable" "404" "" "trusted_provider"
+
+check_classification \
+	"opencode_v2_provider_auth_missing_scope" \
+	'{"type":"error","error":{"type":"provider.auth","message":"You have insufficient permissions for this operation. Missing scopes: api.responses.write."}}' \
+	"auth_error" "auth_error" "401" "" "trusted_provider"
+
+check_classification \
+	"opencode_v2_provider_other_kind" \
+	'{"type":"error","error":{"type":"provider.timeout","message":"upstream timed out"}}' \
+	"provider_error" "api_error" "none" "" "trusted_provider"
+
+check_classification \
+	"opencode_v2_provider_event_in_tool_output_ignored" \
+	'{"type":"tool_use","part":{"state":{"output":"{\"type\":\"error\",\"error\":{\"type\":\"provider.no-route\",\"message\":\"Model unavailable: x/y\"}}"}}}' \
+	"local_error" "" "" "" "default_local"
+
 check_classification \
 	"untrusted_provider_note_mentions_403" \
 	'Provider documentation note: clients can receive 403 Forbidden responses.' \

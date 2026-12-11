@@ -45,6 +45,10 @@ def structured_api_error(obj):
         # GH#40693: no credential for that provider in this process (for example
         # a compaction pin outside the worker's scoped auth). Not a provider fault.
         return {"credential_missing": True}
+    if isinstance(error_name, str) and error_name.startswith("provider.") and len(error_name) > len("provider."):
+        # OpenCode v2 top-level provider events: kind in error.type, message at error level.
+        message = error.get("message")
+        return {"provider_kind": error_name[len("provider."):].lower(), "message": message if isinstance(message, str) else ""}
     data = error.get("data") if isinstance(error.get("data"), dict) else {}
     status = data.get("statusCode")
     if error_name != "APIError" or not isinstance(status, int) or isinstance(status, bool):
@@ -134,9 +138,22 @@ def structured_model_unavailable(record, details):
     return record["status"] in (400, 404) and any(token in details for token in MODEL_UNAVAILABLE_TOKENS)
 
 
+def classify_provider_event(record):
+    """OpenCode v2 `provider.<kind>` events: never silent default_local."""
+    kind = re.sub(r"[^a-z0-9_-]", "", record["provider_kind"]) or "unknown"
+    message = record["message"].strip().lower()
+    if kind == "no-route" or message.startswith("model unavailable:"):
+        return "model_unavailable", "model_unavailable", "404", "structured_provider_event|no_route"
+    if kind == "auth" and any(token in message for token in ("missing scope", "insufficient permission")):
+        return "auth_error", "auth_error", "401", "structured_provider_event|auth"
+    return "provider_error", "api_error", "none", f"structured_provider_event|{kind}"
+
+
 def classify_structured(record):
     if record.get("credential_missing"):
         return CREDENTIAL_MISSING_RESULT
+    if "provider_kind" in record:
+        return classify_provider_event(record)
     status = record["status"]
     details = f"{record['message']}\n{record['body']}".lower()
     if structured_model_unavailable(record, details):
