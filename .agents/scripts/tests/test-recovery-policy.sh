@@ -494,7 +494,140 @@ test_supervisor_prompt_contract() {
 	return 0
 }
 
+# GH#42618: apply-split with a stateful GitHub mock. State lives in files so
+# subshell calls (command substitution, pipes) share it.
+SPLIT_DIR="${TEST_ROOT}/split"
+SPLIT_ACTION='{"session_budget":2,"conditions":["Budget spent"],"split_pattern":"One task per partition","issue_template":"Name remaining units.","labels":["auto-dispatch"]}'
+
+eval "$(declare -f gh | sed '1s/^gh /_policy_gh /')"
+
+gh() {
+	if [[ "${1:-}" == api ]]; then
+		case "$*" in
+		"api repos/owner/repo/issues/7")
+			jq -nc '{state:"open",assignees:[],number:7}'
+			return 0
+			;;
+		"api --paginate repos/owner/repo/issues/7/comments?per_page=100")
+			jq -s '.' "${SPLIT_DIR}/comments.jsonl"
+			return 0
+			;;
+		"api repos/owner/repo/issues/7/dependencies/blocked_by")
+			jq -s '.' "${SPLIT_DIR}/edges.jsonl"
+			return 0
+			;;
+		"api repos/owner/repo/issues/7/dependencies/blocked_by --jq .[].id")
+			jq -r '.id' "${SPLIT_DIR}/edges.jsonl"
+			return 0
+			;;
+		"api -X POST repos/owner/repo/issues/7/dependencies/blocked_by -F issue_id="*)
+			local all="$*"; jq -nc --argjson id "${all##*issue_id=}" '{id:$id,number:50,body:"<!-- aidevops:recovery-policy:session_cap_split:7 -->\nbody"}' >>"${SPLIT_DIR}/edges.jsonl"
+			return 0
+			;;
+		"api repos/owner/repo/issues/50 --jq .id")
+			printf '9050\n'
+			return 0
+			;;
+		"api -X GET search/issues"*)
+			jq -nc '{items:[]}'
+			return 0
+			;;
+		esac
+	fi
+	_policy_gh "$@"
+	return $?
+}
+
+_split_reset() {
+	rm -rf "$SPLIT_DIR"
+	mkdir -p "$SPLIT_DIR"
+	: >"${SPLIT_DIR}/comments.jsonl"
+	: >"${SPLIT_DIR}/edges.jsonl"
+	: >"${SPLIT_DIR}/calls.log"
+	printf '## Remaining ledger rows\n- row 3\n' >"${SPLIT_DIR}/remaining.md"
+	cat >"${SPLIT_DIR}/write.sh" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"${SPLIT_DIR}/calls.log"
+if [[ "\$1 \$2" == "issue create" ]]; then
+	printf 'https://github.com/owner/repo/issues/50\n'
+elif [[ "\$1 \$2" == "issue comment" ]]; then
+	while [[ \$# -gt 0 ]]; do
+		[[ "\$1" == --body-file ]] && jq -nc --rawfile b "\$2" '{body:\$b}' >>"${SPLIT_DIR}/comments.jsonl"
+		shift
+	done
+fi
+exit 0
+EOF
+	cat >"${SPLIT_DIR}/record.sh" <<EOF
+#!/usr/bin/env bash
+printf 'record %s %s %s\n' "\$2" "\$3" "\$(cat)" >>"${SPLIT_DIR}/records.log"
+exit 0
+EOF
+	: >"${SPLIT_DIR}/records.log"
+	FIX_PUSH=true FIX_CONFIG="$POLICY_CONFIG"
+	FIX_DOC=$(_policy_doc "{\"session_cap_split\": ${SPLIT_ACTION}}")
+	return 0
+}
+
+_apply_split() {
+	RP_GH_WRITE_HELPER="${SPLIT_DIR}/write.sh" RP_RECORD_HELPER="${SPLIT_DIR}/record.sh" \
+		recovery_policy_apply_split owner/repo 7 --title "Split" --remaining-file "${SPLIT_DIR}/remaining.md" --merged-prs "11,12" >/dev/null
+	return $?
+}
+
+_count() {
+	grep -c -- "$1" "$2" || true
+	return 0
+}
+
+test_apply_split() {
+	local status=1
+	_split_reset
+	if _apply_split &&
+		[[ "$(_count '^issue create' "${SPLIT_DIR}/calls.log")" -eq 1 ]] &&
+		grep -q -- '--label tier:standard --label auto-dispatch' "${SPLIT_DIR}/calls.log" &&
+		[[ "$(wc -l <"${SPLIT_DIR}/edges.jsonl")" -eq 1 ]] &&
+		[[ "$(wc -l <"${SPLIT_DIR}/comments.jsonl")" -eq 1 ]] &&
+		jq -e '.body | startswith("<!-- aidevops:recovery-policy:session_cap_split:7 -->\nSplit task: #50")' "${SPLIT_DIR}/comments.jsonl" >/dev/null &&
+		grep -q 'dependency_change' "${SPLIT_DIR}/records.log"; then
+		status=0
+	fi
+	print_result "apply-split creates split, edge, receipt and record" "$status"
+
+	status=1
+	if _apply_split &&
+		[[ "$(_count '^issue create' "${SPLIT_DIR}/calls.log")" -eq 1 ]] &&
+		[[ "$(wc -l <"${SPLIT_DIR}/edges.jsonl")" -eq 1 ]] &&
+		[[ "$(wc -l <"${SPLIT_DIR}/comments.jsonl")" -eq 1 ]]; then
+		status=0
+	fi
+	print_result "apply-split rerun skips the existing split (one split, edge, receipt)" "$status"
+
+	# Partial run: split exists with its edge but no receipt and no record.
+	status=1
+	_split_reset
+	jq -nc '{id:9050,number:50,body:"<!-- aidevops:recovery-policy:session_cap_split:7 -->\nbody"}' >"${SPLIT_DIR}/edges.jsonl"
+	if _apply_split &&
+		[[ "$(_count '^issue create' "${SPLIT_DIR}/calls.log")" -eq 0 ]] &&
+		[[ "$(wc -l <"${SPLIT_DIR}/edges.jsonl")" -eq 1 ]] &&
+		[[ "$(wc -l <"${SPLIT_DIR}/comments.jsonl")" -eq 1 ]] &&
+		grep -q 'dependency_change' "${SPLIT_DIR}/records.log"; then
+		status=0
+	fi
+	print_result "apply-split repairs missing receipt and record without duplicating the split" "$status"
+
+	status=1
+	_split_reset
+	FIX_DOC=$(_policy_doc "{\"outlier_hold\": ${OUTLIER_ACTION}}")
+	if ! _apply_split && [[ "$(_count '^issue create' "${SPLIT_DIR}/calls.log")" -eq 0 ]]; then
+		status=0
+	fi
+	print_result "apply-split refuses when session_cap_split is not enabled" "$status"
+	return 0
+}
+
 test_no_policy_is_distinct_and_unchanged
+test_apply_split
 test_conventional_fallback
 test_enabled_action_loads_pinned
 test_fail_closed_cases

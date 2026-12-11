@@ -112,7 +112,12 @@ denials, trust or approval gates. Labels never authorize an action themselves.
      template, labels, Files Scope, reference pattern and verification. Persist
      `blocked-by` on the original issue pointing to it; do not redispatch the
       original while that dependency is open. Reuse any existing matching split.
-      Start the split body with `<!-- aidevops:recovery-policy:session_cap_split:<parent> -->`.
+       Start the split body with `<!-- aidevops:recovery-policy:session_cap_split:<parent> -->`.
+       Apply the mechanical steps with `recovery-policy-helper.sh apply-split <repo>
+       <parent> --title <t> --remaining-file <md> [--merged-prs <n,n>]` (GH#42618): it
+       rechecks the revision, creates the split, adds the `blocked_by` edge, posts the
+       receipt and records `wake=dependency_change`; reruns repair missing steps. Only
+       the "Remaining ledger rows" file needs model judgment.
       Do not copy the parent's `consolidated` (or other management) labels onto the
       split task; apply only the declared labels plus tier/origin.
    - **`brief_authority`**: only for `files_scope_excluded`/`input_required` whose
