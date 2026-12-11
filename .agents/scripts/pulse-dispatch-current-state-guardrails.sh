@@ -117,21 +117,20 @@ _dispatch_repo_pr_backlog_threshold() {
 }
 
 #######################################
-# Emit the permanent t2449 block markers for one repository as a JSON object
-# {"<pr_number>": "<head_sha>"} (GH#38496). The merge pass writes one marker per
-# PR (pulse-merge-process-worker-briefed.sh::_worker_briefed_sync_permanent_block_marker)
-# as "<head>\t<class>\t<epoch>"; keep the directory and naming in sync. Markers
-# older than PULSE_T2449_BLOCK_MARKER_TTL (default 7200s) are ignored so a PR
-# the merge pass has stopped re-evaluating counts again.
+# Read "<head>\t<tag>\t<epoch>" per-PR markers for one repository as a JSON
+# object {"<pr_number>": {"head": "<head>", "tag": "<tag>"}}. Markers older
+# than the TTL are ignored so a PR the merge pass has stopped re-evaluating
+# counts again.
 #
-# Args: $1 - repository slug
+# Args: $1 - repository slug, $2 - state dir, $3 - TTL seconds, $4 - head regex
 # Stdout: JSON object (empty object when none or on any error).
 #######################################
-_dispatch_repo_t2449_permanent_block_heads() {
+_dispatch_repo_pr_state_markers() {
 	local repo_slug="$1"
-	local state_dir="${PULSE_T2449_BLOCK_STATE_DIR:-${HOME}/.aidevops/.agent-workspace/pulse-t2449-permanent-blocks}"
-	local ttl="${PULSE_T2449_BLOCK_MARKER_TTL:-7200}"
-	local marker="" pr_number="" head_sha="" block_class="" recorded_at="" now="" result="{}"
+	local state_dir="$2"
+	local ttl="$3"
+	local head_re="$4"
+	local marker="" pr_number="" head_sha="" tag="" recorded_at="" now="" result="{}"
 	[[ "$ttl" =~ ^[1-9][0-9]*$ ]] || ttl=7200
 	if [[ ! "$repo_slug" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ || ! -d "$state_dir" ]]; then
 		printf '%s\n' "$result"
@@ -142,13 +141,51 @@ _dispatch_repo_t2449_permanent_block_heads() {
 		[[ -f "$marker" && ! -L "$marker" ]] || continue
 		pr_number="${marker##*--pr-}"
 		[[ "$pr_number" =~ ^[1-9][0-9]*$ ]] || continue
-		head_sha="" block_class="" recorded_at=""
-		IFS=$'\t' read -r head_sha block_class recorded_at <"$marker" || true
-		[[ "$head_sha" =~ ^[0-9a-f]{40}$ && -n "$block_class" && "$recorded_at" =~ ^[0-9]+$ ]] || continue
+		head_sha="" tag="" recorded_at=""
+		IFS=$'\t' read -r head_sha tag recorded_at <"$marker" || true
+		[[ "$head_sha" =~ $head_re && -n "$tag" && "$recorded_at" =~ ^[0-9]+$ ]] || continue
 		((now - recorded_at < ttl)) || continue
-		result=$(jq -c --arg pr "$pr_number" --arg head "$head_sha" '. + {($pr): $head}' <<<"$result" 2>/dev/null) || result="{}"
+		result=$(jq -c --arg pr "$pr_number" --arg head "$head_sha" --arg tag "$tag" \
+			'. + {($pr): {head: $head, tag: $tag}}' <<<"$result" 2>/dev/null) || result="{}"
 	done
 	printf '%s\n' "$result"
+	return 0
+}
+
+#######################################
+# Emit the permanent t2449 block markers for one repository as a JSON object
+# {"<pr_number>": "<head_sha>"} (GH#38496). The merge pass writes one marker per
+# PR (pulse-merge-process-worker-briefed.sh::_worker_briefed_sync_permanent_block_marker)
+# as "<head>\t<class>\t<epoch>"; keep the directory and naming in sync. Markers
+# older than PULSE_T2449_BLOCK_MARKER_TTL (default 7200s) are ignored.
+#
+# Args: $1 - repository slug
+# Stdout: JSON object (empty object when none or on any error).
+#######################################
+_dispatch_repo_t2449_permanent_block_heads() {
+	local repo_slug="$1"
+	local state_dir="${PULSE_T2449_BLOCK_STATE_DIR:-${HOME}/.aidevops/.agent-workspace/pulse-t2449-permanent-blocks}"
+	local markers="{}"
+	markers=$(_dispatch_repo_pr_state_markers "$repo_slug" "$state_dir" "${PULSE_T2449_BLOCK_MARKER_TTL:-7200}" '^[0-9a-f]{40}$') || markers="{}"
+	jq -c 'map_values(.head)' <<<"$markers" 2>/dev/null || printf '{}\n'
+	return 0
+}
+
+#######################################
+# Emit the base-mismatch hold markers for one repository as a JSON object
+# {"<pr_number>": {"head": "<head_sha>", "tag": "<held_base>"}} (GH#42632).
+# The merge guard writes one marker per held worker PR
+# (shared-pr-base.sh::_aidevops_pr_base_sync_hold_marker) as
+# "<head>\t<base>\t<epoch>"; keep the directory and naming in sync. Markers
+# older than PULSE_PR_BASE_HOLD_MARKER_TTL (default 7200s) are ignored.
+#
+# Args: $1 - repository slug
+# Stdout: JSON object (empty object when none or on any error).
+#######################################
+_dispatch_repo_pr_base_hold_heads() {
+	local repo_slug="$1"
+	local state_dir="${PULSE_PR_BASE_HOLD_STATE_DIR:-${HOME}/.aidevops/.agent-workspace/pulse-pr-base-holds}"
+	_dispatch_repo_pr_state_markers "$repo_slug" "$state_dir" "${PULSE_PR_BASE_HOLD_MARKER_TTL:-7200}" '^[0-9a-f]{7,40}$'
 	return 0
 }
 
@@ -167,6 +204,14 @@ _DISPATCH_READY_WORKER_PR_JQ_DEFS='
 		(.headRefOid // "") as $head
 		| ($blocked[(.number | tostring)] // "") as $marked
 		| ($head != "" and $marked == $head);
+	def base_hold_marked($held):
+		(.headRefOid // "") as $head
+		| (.baseRefName // "") as $base
+		| ($held[(.number | tostring)] // {}) as $marked
+		| ($head != "" and $base != ""
+			and ($marked.head? // "") == $head and ($marked.tag? // "") == $base);
+	def pulse_unmergeable($blocked; $held):
+		t2449_marked($blocked) or base_hold_marked($held);
 '
 
 #######################################
@@ -175,8 +220,8 @@ _DISPATCH_READY_WORKER_PR_JQ_DEFS='
 # (pulse-merge-backlog.sh::_pmp_guardrail_counted_pr_keys; keep the directory,
 # file name and "<epoch>\t|<n>|<n>|" format in sync) and evaluates those PRs
 # first, so the backlog that suppresses dispatch drains before other work.
-# Permanently t2449-blocked PRs are left out: pulse cannot merge them.
-# Ordering only: the merge pass still enforces every merge gate.
+# Permanently t2449-blocked and base-mismatch-held PRs are left out: pulse
+# cannot merge them. Ordering only: the merge pass still enforces every gate.
 #
 # Args: $1 - repository slug, $2 - PR list JSON the guardrail counted
 #######################################
@@ -184,12 +229,13 @@ _dispatch_record_pr_backlog_guardrail_marker() {
 	local repo_slug="$1"
 	local pr_json="$2"
 	local state_dir="${PULSE_PR_BACKLOG_GUARDRAIL_STATE_DIR:-${HOME}/.aidevops/.agent-workspace/pulse-pr-backlog-guardrail}"
-	local blocked_heads="{}" numbers="" marker="" tmp_marker=""
+	local blocked_heads="{}" held_heads="{}" numbers="" marker="" tmp_marker=""
 	[[ "$repo_slug" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || return 0
 	blocked_heads=$(_dispatch_repo_t2449_permanent_block_heads "$repo_slug") || blocked_heads="{}"
-	numbers=$(jq -r --argjson blocked "$blocked_heads" "${_DISPATCH_READY_WORKER_PR_JQ_DEFS}"'
+	held_heads=$(_dispatch_repo_pr_base_hold_heads "$repo_slug") || held_heads="{}"
+	numbers=$(jq -r --argjson blocked "$blocked_heads" --argjson held "$held_heads" "${_DISPATCH_READY_WORKER_PR_JQ_DEFS}"'
 		if type == "array" then
-			[.[] | select(ready_worker_pr) | select(t2449_marked($blocked) | not)
+			[.[] | select(ready_worker_pr) | select(pulse_unmergeable($blocked; $held) | not)
 				| .number | select(type == "number" and . >= 1) | tostring]
 			| if length > 0 then "|" + join("|") + "|" else "" end
 		else "" end
@@ -209,34 +255,44 @@ _dispatch_record_pr_backlog_guardrail_marker() {
 # Count one open-PR listing for the backlog guardrail: all listed PRs, ready
 # worker PRs (non-draft origin:worker/origin:worker-takeover without
 # hold-for-review/needs-maintainer-review, GH#33727), and the subset marked
-# permanently t2449-blocked at their listed head (GH#38496). A missing head or
-# a new push keeps a marked PR counted. A full page may hide unmarked worker
-# PRs beyond fetch_limit, so exclusions are dropped (fail closed) when the
-# listing may be truncated.
+# permanently t2449-blocked at their listed head (GH#38496), plus the subset
+# the merge guard holds for a base mismatch at their listed head and base
+# (GH#42632; a PR marked both ways counts once, as t2449). A missing head or
+# base, a new push or a retarget keeps a marked PR counted. A full page may
+# hide unmarked worker PRs beyond fetch_limit, so exclusions are dropped (fail
+# closed) when the listing may be truncated.
 #
 # Args: $1 - repository slug, $2 - PR list JSON, $3 - fetch limit
-# Stdout: "<open_prs_total> <ready_worker_prs> <t2449_excluded>".
+# Stdout: "<open_prs_total> <ready_worker_prs> <t2449_excluded> <base_held_excluded>".
 #######################################
 _dispatch_repo_pr_backlog_counts() {
 	local repo_slug="$1"
 	local pr_json="$2"
 	local fetch_limit="$3"
-	local blocked_heads="{}" counts="" open_prs_total=0 ready_worker_prs=0 t2449_excluded=0
+	local blocked_heads="{}" held_heads="{}" counts="" open_prs_total=0 ready_worker_prs=0 t2449_excluded=0 base_held_excluded=0
 	blocked_heads=$(_dispatch_repo_t2449_permanent_block_heads "$repo_slug") || blocked_heads="{}"
-	counts=$(jq -r --argjson blocked "$blocked_heads" "${_DISPATCH_READY_WORKER_PR_JQ_DEFS}"'
+	held_heads=$(_dispatch_repo_pr_base_hold_heads "$repo_slug") || held_heads="{}"
+	counts=$(jq -r --argjson blocked "$blocked_heads" --argjson held "$held_heads" "${_DISPATCH_READY_WORKER_PR_JQ_DEFS}"'
 		if type == "array" then
 			length as $total
-			| [.[] | select(ready_worker_pr) | t2449_marked($blocked)]
-			| "\($total) \(length) \(map(select(.)) | length)"
-		else "0 0 0" end
+			| [.[] | select(ready_worker_pr)
+				| if t2449_marked($blocked) then "t2449"
+				elif base_hold_marked($held) then "base"
+				else "counted" end]
+			| "\($total) \(length) \(map(select(. == "t2449")) | length) \(map(select(. == "base")) | length)"
+		else "0 0 0 0" end
 	' <<<"$pr_json" 2>/dev/null) || counts=""
-	read -r open_prs_total ready_worker_prs t2449_excluded <<<"$counts"
+	read -r open_prs_total ready_worker_prs t2449_excluded base_held_excluded <<<"$counts"
 	[[ "$open_prs_total" =~ ^[0-9]+$ ]] || open_prs_total=0
 	[[ "$ready_worker_prs" =~ ^[0-9]+$ ]] || ready_worker_prs=0
 	[[ "$t2449_excluded" =~ ^[0-9]+$ ]] || t2449_excluded=0
+	[[ "$base_held_excluded" =~ ^[0-9]+$ ]] || base_held_excluded=0
 	[[ "$fetch_limit" =~ ^[0-9]+$ ]] || fetch_limit=0
-	((open_prs_total < fetch_limit)) || t2449_excluded=0
-	printf '%s %s %s\n' "$open_prs_total" "$ready_worker_prs" "$t2449_excluded"
+	if ((open_prs_total >= fetch_limit)); then
+		t2449_excluded=0
+		base_held_excluded=0
+	fi
+	printf '%s %s %s %s\n' "$open_prs_total" "$ready_worker_prs" "$t2449_excluded" "$base_held_excluded"
 	return 0
 }
 
@@ -249,6 +305,9 @@ _dispatch_repo_pr_backlog_counts() {
 # (GH#33727). Worker PRs the merge pass marked permanently t2449-blocked at
 # their current head cannot be merged by pulse either, so they are excluded
 # and reported as t2449_blocked_excluded (GH#38496); transient blocks count.
+# Worker PRs the merge guard holds for a base mismatch at their current head
+# and base are excluded the same way and reported as
+# base_mismatch_held_excluded (GH#42632).
 #
 # Args:
 #   $1 - repository slug
@@ -278,24 +337,29 @@ _dispatch_filter_repo_pr_backlog_candidates() {
 	local max_age="${PULSE_DISPATCH_GUARDRAIL_PR_LIST_MAX_AGE:-120}"
 	[[ "$max_age" =~ ^[1-9][0-9]*$ ]] || max_age=120
 	pr_json=$(PULSE_PR_LIST_PROVIDER_CACHE_TTL="$max_age" AIDEVOPS_GH_PR_LIST_CACHE_TTL="$max_age" \
-		pulse_pr_list_get --repo "$repo_slug" --state open --json number,isDraft,labels,headRefOid --limit "$fetch_limit" 2>/dev/null) || {
+		pulse_pr_list_get --repo "$repo_slug" --state open --json number,isDraft,labels,headRefOid,baseRefName --limit "$fetch_limit" 2>/dev/null) || {
 		printf '%s\n' "$candidates_json"
 		return 0
 	}
-	local ready_worker_prs=0 t2449_excluded=0 counts=""
+	local ready_worker_prs=0 t2449_excluded=0 base_held_excluded=0 counts=""
 	counts=$(_dispatch_repo_pr_backlog_counts "$repo_slug" "$pr_json" "$fetch_limit") || counts=""
-	read -r open_prs_total ready_worker_prs t2449_excluded <<<"$counts"
+	read -r open_prs_total ready_worker_prs t2449_excluded base_held_excluded <<<"$counts"
 	[[ "$open_prs_total" =~ ^[0-9]+$ ]] || open_prs_total=0
 	[[ "$ready_worker_prs" =~ ^[0-9]+$ ]] || ready_worker_prs=0
 	[[ "$t2449_excluded" =~ ^[0-9]+$ && "$t2449_excluded" -le "$ready_worker_prs" ]] || t2449_excluded=0
-	open_prs=$((ready_worker_prs - t2449_excluded))
+	[[ "$base_held_excluded" =~ ^[0-9]+$ && $((t2449_excluded + base_held_excluded)) -le "$ready_worker_prs" ]] || base_held_excluded=0
+	open_prs=$((ready_worker_prs - t2449_excluded - base_held_excluded))
 	if ((open_prs < pr_threshold)); then
 		if ((open_prs_total >= pr_threshold)); then
 			# Make the excluded draft/interactive/held backlog visible: these PRs
 			# would have tripped the pre-GH#33727 all-PR count.
 			local not_applied_reason="draft_interactive_or_held_prs_excluded"
-			((ready_worker_prs < pr_threshold)) || not_applied_reason="t2449_blocked_prs_excluded"
-			echo "[pulse-wrapper] Repository PR backlog guardrail not applied: repo=${repo_slug} open_prs_total=${open_prs_total} open_prs_counted=${open_prs} threshold=${pr_threshold} reason=${not_applied_reason} t2449_blocked_excluded=${t2449_excluded}" >>"${LOGFILE:-/dev/null}"
+			if ((ready_worker_prs >= pr_threshold)); then
+				not_applied_reason="t2449_and_base_mismatch_held_prs_excluded"
+				((base_held_excluded > 0)) || not_applied_reason="t2449_blocked_prs_excluded"
+				((t2449_excluded > 0)) || not_applied_reason="base_mismatch_held_prs_excluded"
+			fi
+			echo "[pulse-wrapper] Repository PR backlog guardrail not applied: repo=${repo_slug} open_prs_total=${open_prs_total} open_prs_counted=${open_prs} threshold=${pr_threshold} reason=${not_applied_reason} t2449_blocked_excluded=${t2449_excluded} base_mismatch_held_excluded=${base_held_excluded}" >>"${LOGFILE:-/dev/null}"
 		fi
 		printf '%s\n' "$candidates_json"
 		return 0
@@ -331,7 +395,7 @@ _dispatch_filter_repo_pr_backlog_candidates() {
 	done <<<"$repair_candidates"
 	candidate_count=$(jq 'length' <<<"$candidates_json" 2>/dev/null) || candidate_count=0
 	filtered_count=$(jq 'length' <<<"$filtered_json" 2>/dev/null) || filtered_count="$candidate_count"
-	echo "[pulse-wrapper] Repository PR backlog guardrail: repo=${repo_slug} open_prs_total=${open_prs_total} open_prs_counted=${open_prs} threshold=${pr_threshold} ordinary_candidates_suppressed=$((candidate_count - filtered_count)) exempt_candidates=${filtered_count} t2449_blocked_excluded=${t2449_excluded}" >>"$LOGFILE"
+	echo "[pulse-wrapper] Repository PR backlog guardrail: repo=${repo_slug} open_prs_total=${open_prs_total} open_prs_counted=${open_prs} threshold=${pr_threshold} ordinary_candidates_suppressed=$((candidate_count - filtered_count)) exempt_candidates=${filtered_count} t2449_blocked_excluded=${t2449_excluded} base_mismatch_held_excluded=${base_held_excluded}" >>"$LOGFILE"
 	_dispatch_stats_increment "pulse_dispatch_repo_pr_backlog_guardrail_applied"
 	_dispatch_record_pr_backlog_guardrail_marker "$repo_slug" "$pr_json"
 	printf '%s\n' "$filtered_json"

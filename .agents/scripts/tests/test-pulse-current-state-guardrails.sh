@@ -403,6 +403,73 @@ JSON
 	return 0
 }
 
+# GH#42632: worker PRs the merge guard holds for a base mismatch cannot be
+# merged by pulse, so they leave open_prs_counted while the hold marker matches
+# their live head and base, and are reported as base_mismatch_held_excluded.
+test_open_pr_backlog_excludes_base_mismatch_held_prs() {
+	reset_guardrail_env
+	local repos_file="${TEST_ROOT}/repos-pr-backlog-base-held.json"
+	cat >"$repos_file" <<'JSON'
+{"initialized_repos":[
+  {"slug":"owner/held","path":"/tmp","pulse":true},
+  {"slug":"owner/held-low","path":"/tmp","pulse":true,"dispatch_open_pr_threshold":5}
+]}
+JSON
+	export REPOS_JSON="$repos_file"
+	local hold_dir="${TEST_ROOT}/pr-base-holds" t2449_dir="${TEST_ROOT}/t2449-blocks-base-held"
+	rm -rf "$hold_dir" "$t2449_dir"
+	mkdir -p "$hold_dir" "$t2449_dir"
+	export PULSE_PR_BASE_HOLD_STATE_DIR="$hold_dir" PULSE_T2449_BLOCK_STATE_DIR="$t2449_dir"
+	pulse_pr_list_get() {
+		local fields="" previous_arg="" arg=""
+		for arg in "$@"; do
+			[[ "$previous_arg" == "--json" ]] && fields="$arg"
+			previous_arg="$arg"
+		done
+		[[ ",${fields}," == *",baseRefName,"* ]] || {
+			printf '[]\n'
+			return 0
+		}
+		# 12 ready worker PRs: 0-6 on develop, 7-11 on the data branch.
+		jq -n '[range(0; 12) | {number: ., isDraft: false, labels: [{name: "origin:worker"}],
+			headRefOid: (tostring | ("0" * (40 - length)) + .),
+			baseRefName: (if . < 7 then "develop" else "data" end)}]'
+		return 0
+	}
+	local now="" pr="" head="" repo=""
+	now=$(date +%s)
+	for repo in held held-low; do
+		for pr in 7 8 9 10 11; do
+			head=$(printf '%040d' "$pr")
+			printf '%s\tdata\t%s\n' "$head" "$now" >"${hold_dir}/owner--${repo}--pr-${pr}"
+		done
+		# Stale markers keep their PR counted: a new push (10) and a retarget (11).
+		printf '%s\tdata\t%s\n' "$(printf '%040d' 99)" "$now" >"${hold_dir}/owner--${repo}--pr-10"
+		printf '%s\told-base\t%s\n' "$(printf '%040d' 11)" "$now" >"${hold_dir}/owner--${repo}--pr-11"
+		# Expired marker keeps its PR counted.
+		printf '%s\tdata\t%s\n' "$(printf '%040d' 6)" "$((now - 9000))" >"${hold_dir}/owner--${repo}--pr-6"
+		# A PR marked both ways is excluded once, as t2449.
+		printf '%s\tci_failed\t%s\n' "$(printf '%040d' 9)" "$now" >"${t2449_dir}/owner--${repo}--pr-9"
+	done
+	local candidates='[{"number":1,"labels":[{"name":"bug"}]}]'
+	local held="" held_low=""
+	held=$(_dispatch_filter_repo_pr_backlog_candidates owner/held "$candidates" | jq 'length')
+	held_low=$(_dispatch_filter_repo_pr_backlog_candidates owner/held-low "$candidates" | jq 'length')
+	local marker_dir="${PULSE_PR_BACKLOG_GUARDRAIL_STATE_DIR:-${HOME}/.aidevops/.agent-workspace/pulse-pr-backlog-guardrail}"
+	local held_low_marker=""
+	[[ -f "${marker_dir}/owner--held-low" ]] && { IFS=$'\t' read -r _ held_low_marker <"${marker_dir}/owner--held-low" || true; }
+	unset PULSE_PR_BASE_HOLD_STATE_DIR PULSE_T2449_BLOCK_STATE_DIR
+	if [[ "$held" == "1" && "$held_low" == "0" && "$held_low_marker" == "|1|2|3|4|5|6|10|11|" ]] &&
+		grep -q 'not applied: repo=owner/held open_prs_total=12 open_prs_counted=9 threshold=12 reason=t2449_and_base_mismatch_held_prs_excluded t2449_blocked_excluded=1 base_mismatch_held_excluded=2' "$LOGFILE" &&
+		grep -q 'guardrail: repo=owner/held-low open_prs_total=12 open_prs_counted=9 threshold=5 ordinary_candidates_suppressed=1 exempt_candidates=0 t2449_blocked_excluded=1 base_mismatch_held_excluded=2' "$LOGFILE"; then
+		print_result "guardrail: base-mismatch-held worker PRs leave the PR backlog count" 0
+	else
+		print_result "guardrail: base-mismatch-held worker PRs leave the PR backlog count" 1 \
+			"held=${held} held_low=${held_low} marker=${held_low_marker} log=$(tr '\n' ' ' <"$LOGFILE")"
+	fi
+	return 0
+}
+
 test_historical_pr_events_cannot_throttle() {
 	reset_guardrail_env
 	printf '%s\n' 'PR opened #1' 'PR merged #1' 'merged PR #2' 'opened PR #3' >>"$LOGFILE"
@@ -986,6 +1053,7 @@ test_reconciled_outcomes_shape_all_worker_pressure_consumers
 test_capacity_counts_only_pressure_failures
 test_open_pr_backlog_is_repo_scoped_with_debt_exemption
 test_open_pr_backlog_counts_only_ready_worker_prs
+test_open_pr_backlog_excludes_base_mismatch_held_prs
 test_historical_pr_events_cannot_throttle
 test_no_dispatchable_evidence_keeps_probe_slot
 test_no_dispatchable_evidence_preserves_min_floor_slots

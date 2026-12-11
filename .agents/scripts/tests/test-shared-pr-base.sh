@@ -8,6 +8,8 @@
 #   3. merge guard: matching base / stacked parent / non-worker → proceed
 #   4. merge guard: wrong base built on PR base → retarget + skip
 #   5. merge guard: wrong base not built on PR base → hold comment + skip
+#   6. merge guard: configured pr_base_branches_allowed base → proceed, and
+#      held PRs record a backlog-guardrail marker (GH#42632)
 
 set -euo pipefail
 
@@ -45,6 +47,7 @@ setup() {
 	export LOGFILE="${TEST_ROOT}/pulse.log"
 	export GH_CALLS="${TEST_ROOT}/gh-calls.log"
 	export STATE="${TEST_ROOT}/state"
+	export PULSE_PR_BASE_HOLD_STATE_DIR="${TEST_ROOT}/pr-base-holds"
 	unset WORKER_PR_BASE_BRANCH DISPATCH_REPO_PR_BASE_BRANCH AIDEVOPS_PR_BASE_BRANCH
 	printf '{"initialized_repos":[{"slug":"o/configured","pr_base_branch":"develop"}]}\n' \
 		>"${HOME}/.config/aidevops/repos.json"
@@ -85,7 +88,9 @@ reset_state() {
 	: >"$LOGFILE"
 	rm -f "${STATE:?}"/*
 	printf 'dev\n' >"${STATE}/default"
+	rm -rf "${PULSE_PR_BASE_HOLD_STATE_DIR:?}"
 	_AIDEVOPS_PR_BASE_CACHE=""
+	_AIDEVOPS_PR_BASE_ALLOWED_CACHE=""
 	_PMP_HUMAN_GATED=0
 	return 0
 }
@@ -149,6 +154,44 @@ test_guard_holds() {
 	check "guard: unbuilt wrong base holds" "$([[ "$rc" -eq 1 && "$_PMP_HUMAN_GATED" -eq 1 ]] && echo 0 || echo 1)" "rc=$rc gated=$_PMP_HUMAN_GATED"
 	check "guard: hold does not retarget" "$(grep -q 'PATCH' "$GH_CALLS" && echo 1 || echo 0)"
 	check "guard: hold posts diagnosis" "$(grep -q 'COMMENT 12 .*pr-base-mismatch held' "$GH_CALLS" && echo 0 || echo 1)"
+	local marker="${PULSE_PR_BASE_HOLD_STATE_DIR}/o--plain--pr-12" head="" base=""
+	[[ -f "$marker" ]] && IFS=$'\t' read -r head base _ <"$marker"
+	check "guard: hold records backlog marker (GH#42632)" \
+		"$([[ "$head" == "abc1234" && "$base" == "main" ]] && echo 0 || echo 1)" "head=$head base=$base"
+	# Once the base matches again the marker is cleared.
+	aidevops_pr_base_merge_guard 12 o/plain dev abc1234 ",origin:worker," || true
+	check "guard: proceeding clears the hold marker" "$([[ -f "$marker" ]] && echo 1 || echo 0)"
+	return 0
+}
+
+# GH#42632: pr_base_branches_allowed lets worker PRs on a configured secondary
+# integration base proceed without a hold, comment or retarget.
+test_guard_allowed_secondary_base() {
+	reset_state
+	printf '40\n' >"${STATE}/ahead-dev"
+	printf '2\n' >"${STATE}/ahead-data"
+	printf '{"initialized_repos":[{"slug":"o/configured","pr_base_branch":"develop"},{"slug":"o/data","pr_base_branches_allowed":["data","bad..ref"]}]}\n' \
+		>"${HOME}/.config/aidevops/repos.json"
+	local out="" rc=0
+	out=$(aidevops_pr_base_allowed_branches o/data "")
+	check "allowed bases: repos.json list, invalid refs dropped" "$([[ "$out" == "data" ]] && echo 0 || echo 1)" "$out"
+	mkdir -p "${TEST_ROOT}/wd-data"
+	printf '{"pr_base_branches_allowed":"data-repo"}\n' >"${TEST_ROOT}/wd-data/.aidevops.json"
+	out=$(aidevops_pr_base_allowed_branches o/data "${TEST_ROOT}/wd-data")
+	check "allowed bases: .aidevops.json beats repos.json" "$([[ "$out" == "data-repo" ]] && echo 0 || echo 1)" "$out"
+
+	aidevops_pr_base_merge_guard 13 o/data data abc1234 ",origin:worker," || rc=$?
+	check "guard: configured secondary base proceeds" "$([[ "$rc" -eq 0 && "$_PMP_HUMAN_GATED" -eq 0 ]] && echo 0 || echo 1)" "rc=$rc"
+	check "guard: secondary base posts no comment and no retarget" \
+		"$(grep -qE 'COMMENT|PATCH|compare' "$GH_CALLS" && echo 1 || echo 0)" "$(cat "$GH_CALLS")"
+	check "guard: secondary base records no hold marker" \
+		"$([[ -f "${PULSE_PR_BASE_HOLD_STATE_DIR}/o--data--pr-13" ]] && echo 1 || echo 0)"
+
+	# The same base stays held when unconfigured (and PR text cannot allow it).
+	rc=0
+	aidevops_pr_base_merge_guard 14 o/plain data abc1234 ",origin:worker,pr_base_branches_allowed:data," || rc=$?
+	check "guard: unconfigured mismatched base still held" \
+		"$([[ "$rc" -eq 1 && "$_PMP_HUMAN_GATED" -eq 1 ]] && grep -q 'COMMENT 14 .*pr-base-mismatch held' "$GH_CALLS" && echo 0 || echo 1)" "rc=$rc"
 	return 0
 }
 
@@ -159,6 +202,7 @@ main() {
 	test_guard_proceeds
 	test_guard_retargets
 	test_guard_holds
+	test_guard_allowed_secondary_base
 	printf '\n%s tests run, %s failed\n' "$TESTS_RUN" "$TESTS_FAILED"
 	[[ "$TESTS_FAILED" -eq 0 ]] || return 1
 	return 0
