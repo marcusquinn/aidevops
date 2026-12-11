@@ -107,6 +107,9 @@ if [[ "$*" == *"/compare/2222222222222222222222222222222222222222...0123456789ab
 	jq -n --slurpfile files "${TEST_ROOT}/pr-files.json" '{files:$files[0]}'
 	exit $?
 fi
+# PR author / body reads (GH#42651 relink)
+[[ "$*" == *"repos/"*"/pulls/"[0-9]* && "$*" == *"user.login"* ]] && { cat "${TEST_ROOT}/pr-author.txt" 2>/dev/null; exit $?; }
+[[ "$*" == *"repos/"*"/pulls/"[0-9]* && "$*" == *".body"* ]] && { cat "${TEST_ROOT}/pr-body.txt" 2>/dev/null; exit $?; }
 # PR head SHA read (bound before/after the file list)
 [[ "$*" == *"repos/"*"/pulls/"[0-9]* && "$*" == *"head.sha"* ]] && { printf '%s\n' "${MOCK_PR_HEAD_SHA:-0123456789abcdef0123456789abcdef01234567}"; exit 0; }
 
@@ -224,6 +227,8 @@ define_helpers_under_test() {
 		/^_worker_briefed_pr_is_planning_checkpoint\(\) \{/,/^\}$/ { print }
 		/^_worker_briefed_issue_read\(\) \{/,/^\}$/ { print }
 		/^_worker_briefed_link_kind\(\) \{/,/^\}$/ { print }
+		/^_worker_briefed_data_evidence_globs\(\) \{/,/^\}$/ { print }
+		/^_worker_briefed_relink_completed_data_pr\(\) \{/,/^\}$/ { print }
 		/^_worker_briefed_trust_check\(\) \{/,/^\}$/ { print }
 		/^_worker_briefed_pr_eligible\(\) \{/,/^\}$/ { print }
 		/^worker_briefed_trust_verdict\(\) \{/,/^\}$/ { print }
@@ -1028,6 +1033,47 @@ test_non_closing_reference_gates() {
 	return 0
 }
 
+# GH#42651: completed issue + collaborator author + data-only diff relinks For
+# to Resolves; not_planned, read-only author or a code path keep the block.
+test_non_closing_relink_completed_data_pr() {
+	setup_test_env
+	define_helpers_under_test || { teardown_test_env; return 0; }
+	export AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=1
+	TEST_CLOSING_ISSUE=""
+	PULSE_DATA_EVIDENCE_PATH_GLOBS="data/*.jsonl"
+	export PULSE_DATA_EVIDENCE_PATH_GLOBS
+	gh_pr_edit_safe() { printf 'edit %s\n' "$*" >>"$GH_LOG"; return 0; }
+	gh_pr_comment() { printf 'comment %s\n' "$*" >>"$GH_LOG"; return 0; }
+	printf 'worker-bot\n' >"${TEST_ROOT}/pr-author.txt"
+	printf 'Summary\n\nFor #42\n' >"${TEST_ROOT}/pr-body.txt"
+	printf '[{"filename":"data/a.jsonl"}]' >"${TEST_ROOT}/pr-files.json"
+	printf 'write' >"${TEST_ROOT}/permission.txt"
+	printf '{"author_association":"OWNER","state":"closed","state_reason":"completed","labels":[]}' >"${TEST_ROOT}/issue.json"
+	local ok=0 notplanned=0 readonly_rc=0 code=0 edits_ok=0 edits_after=0
+	_worker_briefed_relink_completed_data_pr "100" "owner/repo" "42" "repos/owner/repo/issues/42" || ok=1
+	grep -q 'edit 100 --repo owner/repo --body-file' "$GH_LOG" && edits_ok=1
+	: >"$GH_LOG"
+	printf '{"state":"closed","state_reason":"not_planned","labels":[]}' >"${TEST_ROOT}/issue.json"
+	_worker_briefed_relink_completed_data_pr "100" "owner/repo" "42" "repos/owner/repo/issues/42" || notplanned=1
+	printf '{"state":"closed","state_reason":"completed","labels":[]}' >"${TEST_ROOT}/issue.json"
+	printf 'read' >"${TEST_ROOT}/permission.txt"
+	_worker_briefed_relink_completed_data_pr "100" "owner/repo" "42" "repos/owner/repo/issues/42" || readonly_rc=1
+	printf 'write' >"${TEST_ROOT}/permission.txt"
+	printf '[{"filename":"data/a.jsonl"},{"filename":".agents/scripts/x.sh"}]' >"${TEST_ROOT}/pr-files.json"
+	_worker_briefed_relink_completed_data_pr "100" "owner/repo" "42" "repos/owner/repo/issues/42" || code=1
+	grep -q '^edit ' "$GH_LOG" && edits_after=1
+	unset TEST_CLOSING_ISSUE PULSE_DATA_EVIDENCE_PATH_GLOBS
+	if [[ "$ok" == 0 && "$edits_ok" == 1 && "$notplanned" == 1 && "$readonly_rc" == 1 && "$code" == 1 && "$edits_after" == 0 ]]; then
+		print_result "relink: completed+collaborator+data-only relinks; not_planned/read-only/code keep block (GH#42651)" 0
+	else
+		print_result "relink: completed+collaborator+data-only relinks; not_planned/read-only/code keep block (GH#42651)" 1 \
+			"ok=${ok} edits_ok=${edits_ok} notplanned=${notplanned} readonly=${readonly_rc} code=${code} edits_after=${edits_after}"
+	fi
+	unset -f gh_pr_edit_safe gh_pr_comment
+	teardown_test_env
+	return 0
+}
+
 # GH#36922: a non-closing parent-task link is eligible only for a planning
 # checkpoint diff, still needs the issue-author trust chain, and refusals keep
 # metadata failure distinct from link-policy refusal.
@@ -1415,6 +1461,7 @@ main() {
 	test_partial_comment_and_title_association
 	test_partial_worker_association_reaches_authority_gate
 	test_non_closing_reference_gates
+	test_non_closing_relink_completed_data_pr
 	test_parent_planning_checkpoint_gates
 	test_starter_sync_scoped_trust
 	test_services_sync_scoped_trust
