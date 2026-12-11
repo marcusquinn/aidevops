@@ -37,6 +37,31 @@ _pm_routing_feedback() {
 }
 
 #######################################
+# Link todo/research/*.md report paths cited in a merge summary.
+# Paths whose blob URL is already present are skipped (idempotent).
+# Args: $1=repo slug, $2=base ref, $3=merge summary
+# Stdout: "### Research report" markdown section or empty
+# Returns: 0 always
+#######################################
+_pm_research_report_links() {
+	local repo_slug="$1"
+	local base_ref="$2"
+	local summary="$3"
+	local paths path url out=""
+	[[ "$summary" == *todo/research/* ]] || return 0
+	paths=$(printf '%s\n' "$summary" | grep -oE 'todo/research/[A-Za-z0-9._/-]+\.md' | sort -u || true)
+	while IFS= read -r path; do
+		[[ -n "$path" ]] || continue
+		url="https://github.com/${repo_slug}/blob/${base_ref}/${path}"
+		[[ "$summary" == *"$url"* ]] && continue
+		out="${out}
+- [${path}](${url})"
+	done <<<"$paths"
+	[[ -n "$out" ]] && printf '### Research report%s' "$out"
+	return 0
+}
+
+#######################################
 # Build the closing comment body for a merged PR (with signature footer).
 # Args: $1=pr_number, $2=repo_slug, $3=linked_issue, $4=merge_summary, $5=pr_base_ref_name (optional)
 # Stdout: closing comment body
@@ -56,6 +81,13 @@ _Merged by deterministic merge pass (pulse-wrapper.sh)._"
 		body="Completed via PR #${pr_number}, merged to ${pr_base_ref_name}.
 
 _Merged by deterministic merge pass (pulse-wrapper.sh). Neither MERGE_SUMMARY comment nor PR body text was available._"
+	fi
+	local research_links=""
+	research_links=$(_pm_research_report_links "$repo_slug" "$pr_base_ref_name" "$merge_summary")
+	if [[ -n "$research_links" ]]; then
+		body="${body}
+
+${research_links}"
 	fi
 	local routing_feedback=""
 	routing_feedback=$(_pm_routing_feedback "$repo_slug" "$linked_issue")
