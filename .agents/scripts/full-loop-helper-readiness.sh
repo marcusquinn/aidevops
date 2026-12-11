@@ -141,8 +141,10 @@ _full_loop_pr_base_required_contexts() {
 	local repo="$1"
 	local pr_number="$2"
 	local pr_base_ref=""
-	pr_base_ref=$(gh api "repos/${repo}/pulls/${pr_number}" --jq '.base.ref // ""') || pr_base_ref=""
-	[[ "$pr_base_ref" =~ ^[A-Za-z0-9._/-]+$ ]] || pr_base_ref=""
+	# An unknown PR base must not select the resolver's default-branch fallback.
+	# Preserve transport diagnostics so local admission deferrals remain retryable.
+	pr_base_ref=$(gh api "repos/${repo}/pulls/${pr_number}" --jq '.base.ref // ""') || return 1
+	[[ "$pr_base_ref" =~ ^[A-Za-z0-9._/-]+$ ]] || return 1
 	_required_contexts_for_default_branch "$repo" "$pr_base_ref"
 	return $?
 }
