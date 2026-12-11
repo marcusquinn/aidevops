@@ -1149,6 +1149,24 @@ _pcc_stall_release_evidence() {
 	return $?
 }
 
+#######################################
+# Continue an unassigned worker draft left by a stall/timeout release
+# (GH#33654). Stall releases unassign the issue, so neither stale-assignment
+# recovery nor the blocked-release attention path sees it, and the draft held
+# the objective indefinitely. This verifies the release evidence, emits the
+# STALE_PR_CONTINUATION signal and reuses _pcc_dispatch with released-issue
+# eligibility, which re-verifies the exact worker draft, claims the issue for
+# the authenticated runner before launch and restores it on failure.
+# Retries are bounded per head: once a continuation of this head also stalled,
+# post one attention record instead of looping. After the record has aged past
+# _PCC_ATTENTION_REARM_SECONDS, runners that never tried the head each get one
+# continuation, so a stall on one runner does not freeze the work for all.
+# GH#37514: once every runner has tried it, _pcc_fleet_rearm_allowed re-arms
+# one continuation per doubling window until the per-PR fuse.
+# Args: $1=repo slug, $2=repo path, $3=linked issue, $4=draft PR, $5=login
+# Returns: 0 dispatched, deduplicated or attention recorded; 1 not applicable
+#          or failed; 2 invalid arguments
+#######################################
 _pcc_dispatch_stalled() {
 	local repo="$1" path="$2" issue="$3" pr="$4" login="$5"
 	local assigned_owner="${6:-}"
