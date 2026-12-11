@@ -36,6 +36,15 @@ STRUCTURED_STANDARD_RESULTS = {
 }
 
 
+def provider_event_record(error_name, error):
+    """OpenCode v2 top-level provider events: kind in error.type, message at error level."""
+    prefix = "provider."
+    if not isinstance(error_name, str) or not error_name.startswith(prefix) or error_name == prefix:
+        return None
+    message = error.get("message")
+    return {"provider_kind": error_name[len(prefix):].lower(), "message": message if isinstance(message, str) else ""}
+
+
 def structured_api_error(obj):
     error = obj.get("error")
     if obj.get("type") != "error" or not isinstance(error, dict):
@@ -45,10 +54,9 @@ def structured_api_error(obj):
         # GH#40693: no credential for that provider in this process (for example
         # a compaction pin outside the worker's scoped auth). Not a provider fault.
         return {"credential_missing": True}
-    if isinstance(error_name, str) and error_name.startswith("provider.") and len(error_name) > len("provider."):
-        # OpenCode v2 top-level provider events: kind in error.type, message at error level.
-        message = error.get("message")
-        return {"provider_kind": error_name[len("provider."):].lower(), "message": message if isinstance(message, str) else ""}
+    provider_event = provider_event_record(error_name, error)
+    if provider_event:
+        return provider_event
     data = error.get("data") if isinstance(error.get("data"), dict) else {}
     status = data.get("statusCode")
     if error_name != "APIError" or not isinstance(status, int) or isinstance(status, bool):
@@ -142,11 +150,12 @@ def classify_provider_event(record):
     """OpenCode v2 `provider.<kind>` events: never silent default_local."""
     kind = re.sub(r"[^a-z0-9_-]", "", record["provider_kind"]) or "unknown"
     message = record["message"].strip().lower()
+    result = ("provider_error", "api_error", "none", f"structured_provider_event|{kind}")
     if kind == "no-route" or message.startswith("model unavailable:"):
-        return "model_unavailable", "model_unavailable", "404", "structured_provider_event|no_route"
-    if kind == "auth" and any(token in message for token in ("missing scope", "insufficient permission")):
-        return "auth_error", "auth_error", "401", "structured_provider_event|auth"
-    return "provider_error", "api_error", "none", f"structured_provider_event|{kind}"
+        result = ("model_unavailable", "model_unavailable", "404", "structured_provider_event|no_route")
+    elif kind == "auth" and any(token in message for token in ("missing scope", "insufficient permission")):
+        result = ("auth_error", "auth_error", "401", "structured_provider_event|auth")
+    return result
 
 
 def classify_structured(record):
