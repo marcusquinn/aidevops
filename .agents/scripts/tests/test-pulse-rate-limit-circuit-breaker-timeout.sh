@@ -115,9 +115,46 @@ LOCAL_STATUS="${LOCAL_STATUS/\"available\"/\"exhausted\"}"
 [[ ! -f "$TIMEOUT_CALL_LOG" ]] || exit 1
 LOCAL_STATUS="$valid_status"
 
+# GH#42645: evidence older than the 2s probe TTL but within the bounded local
+# age stays authoritative when local pacing defers the live probe (exit 75).
+aged_status="${valid_status/\"observation_age_seconds\":0/\"observation_age_seconds\":3}"
+LOCAL_STATUS="$aged_status"
+rm -f "$TIMEOUT_CALL_LOG"
+[[ "$(_cb_rest_core_observation 2)" == "97 5000 ${local_reset}" && -f "$TIMEOUT_CALL_LOG" ]] || {
+	printf 'FAIL: deferred probe hides recent local response-header evidence\n' >&2
+	exit 1
+}
+export AIDEVOPS_PULSE_REST_CORE_RESERVE=500 AIDEVOPS_PULSE_REST_CORE_HARD_FLOOR=50
+export AIDEVOPS_PULSE_REST_CORE_IN_FLIGHT_ALLOWANCE=0
+LOCAL_STATUS="${aged_status/\"remaining\":100/\"remaining\":1533}"
+_cb_rest_core_progress_allows_dispatch || {
+	printf 'FAIL: progress gate blocked despite recent available local evidence\n' >&2
+	exit 1
+}
+for blocked_state in exhausted cooldown; do
+	# The transport reports exhausted only when reservations cover remaining.
+	LOCAL_STATUS="${aged_status/\"available\"/\"${blocked_state}\"}"
+	LOCAL_STATUS="${LOCAL_STATUS/\"reserved\":3/\"reserved\":100}"
+	if _cb_rest_core_progress_allows_dispatch; then
+		printf 'FAIL: progress gate allowed dispatch on %s local evidence\n' "$blocked_state" >&2
+		exit 1
+	fi
+done
+grep -q 'known REST-core progress launch floor reached' "$LOGFILE" || exit 1
+unset AIDEVOPS_PULSE_REST_CORE_RESERVE AIDEVOPS_PULSE_REST_CORE_HARD_FLOOR AIDEVOPS_PULSE_REST_CORE_IN_FLIGHT_ALLOWANCE
+LOCAL_STATUS="$aged_status"
+AIDEVOPS_PULSE_REST_CORE_LOCAL_EVIDENCE_MAX_AGE=0
+export AIDEVOPS_PULSE_REST_CORE_LOCAL_EVIDENCE_MAX_AGE
+if _cb_rest_core_observation 2 >/dev/null 2>&1; then
+	printf 'FAIL: disabled local evidence age bound still granted an observation\n' >&2
+	exit 1
+fi
+unset AIDEVOPS_PULSE_REST_CORE_LOCAL_EVIDENCE_MAX_AGE
+LOCAL_STATUS="$valid_status"
+
 for invalid_status in \
 	'{"state":"unknown"}' \
-	"${LOCAL_STATUS/\"observation_age_seconds\":0/\"observation_age_seconds\":3}" \
+	"${LOCAL_STATUS/\"observation_age_seconds\":0/\"observation_age_seconds\":61}" \
 	"${LOCAL_STATUS/\"local_response_headers\"/\"projection\"}" \
 	"${LOCAL_STATUS/\"reserved\":3/\"reserved\":-1}" \
 	"${LOCAL_STATUS/\"reset\":${local_reset}/\"reset\":1}" \
