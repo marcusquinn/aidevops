@@ -4,6 +4,9 @@
   "description": "Playwright-based WCAG contrast extraction for all visible elements",
   "type": "module",
   "private": true,
+  "scripts": {
+    "lint": "node --check playwright-contrast.mjs && node --check contrast-formatters.mjs && node --check playwright-css-trial.mjs"
+  },
   "dependencies": {
     "playwright": "1.55.1"
   }
