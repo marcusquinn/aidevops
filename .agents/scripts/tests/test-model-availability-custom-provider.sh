@@ -452,6 +452,33 @@ else
 fi
 
 bash "$HELPER" invalidate "studio-glm" >/dev/null 2>&1
+
+# 14. GH#42649: model-scoped mark-unavailable <provider/model> overrides cache
+# for that model only without marking sibling models or the provider unavailable.
+bash "$HELPER" mark-unavailable "studio-glm/studio-glm-5.3-flash" "model_unavailable" 120 --quiet >/dev/null 2>&1
+rc_model_mark=$?
+bash "$HELPER" check "studio-glm/studio-glm-5.3-flash" --quiet >/dev/null 2>&1
+rc_marked_model=$?
+bash "$HELPER" check "studio-glm/sibling-model" --quiet >/dev/null 2>&1
+rc_sibling_model=$?
+bash "$HELPER" check "studio-glm" --quiet >/dev/null 2>&1
+rc_provider_health=$?
+if [[ "$rc_model_mark" -eq 0 && "$rc_marked_model" -eq 1 && "$rc_sibling_model" -eq 0 && "$rc_provider_health" -eq 0 ]]; then
+	print_result "mark-unavailable <provider/model> marks only that model unavailable while keeping provider and siblings healthy" 0
+else
+	print_result "mark-unavailable <provider/model> marks only that model unavailable while keeping provider and siblings healthy" 1 "(mark=$rc_model_mark model=$rc_marked_model sibling=$rc_sibling_model provider=$rc_provider_health)"
+fi
+
+bash "$HELPER" invalidate "studio-glm/studio-glm-5.3-flash" >/dev/null 2>&1
+bash "$HELPER" check "studio-glm/studio-glm-5.3-flash" --quiet >/dev/null 2>&1
+rc_after_model_invalidate=$?
+if [[ "$rc_after_model_invalidate" -eq 0 ]]; then
+	print_result "invalidate <provider/model> clears model-scoped unavailable entry" 0
+else
+	print_result "invalidate <provider/model> clears model-scoped unavailable entry" 1 "(rc=$rc_after_model_invalidate)"
+fi
+
+bash "$HELPER" invalidate "studio-glm" >/dev/null 2>&1
 MODEL_AVAILABILITY_HELPER="$HELPER"
 # shellcheck source=/dev/null
 source "${TEST_SCRIPTS_DIR}/pulse-model-routing.sh"

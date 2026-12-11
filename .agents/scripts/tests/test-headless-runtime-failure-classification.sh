@@ -256,6 +256,44 @@ check_classification \
 	'{"type":"tool_use","part":{"state":{"output":"{\"type\":\"error\",\"error\":{\"type\":\"provider.no-route\",\"message\":\"Model unavailable: x/y\"}}"}}}' \
 	"local_error" "" "" "" "default_local"
 
+# GH#42649: OpenCode v1 APIError HTTP 404 "Model unavailable" and trusted
+# plaintext gateway 404 lines classify as model_unavailable; 403 stays
+# access_denied and untrusted prose stays default_local.
+check_classification \
+	"opencode_v1_gateway_404_model_unavailable" \
+	'{"type":"error","error":{"name":"APIError","data":{"message":"Model unavailable","statusCode":404,"isRetryable":false,"responseBody":"{\"error\":\"Model unavailable\"}"}}}' \
+	"model_unavailable" "model_unavailable" "404" "" "trusted_provider"
+
+check_classification \
+	"opencode_v1_gateway_404_model_unavailable_code" \
+	'{"type":"error","error":{"name":"APIError","data":{"message":"Not Found","statusCode":404,"responseBody":"{\"error\":{\"code\":\"model_unavailable\"}}"}}}' \
+	"model_unavailable" "model_unavailable" "404" "" "trusted_provider"
+
+check_classification \
+	"opencode_v1_403_model_unavailable_stays_access_denied" \
+	'{"type":"error","error":{"name":"APIError","data":{"message":"Model unavailable","statusCode":403,"responseBody":"forbidden"}}}' \
+	"access_denied" "access_denied" "403" "" "trusted_provider"
+
+check_classification \
+	"trusted_plaintext_gateway_404_model_unavailable" \
+	'Provider returned HTTP 404: Model unavailable' \
+	"model_unavailable" "model_unavailable" "404" "" "trusted_provider"
+
+check_classification \
+	"trusted_opencode_error_log_provider_no_route" \
+	'timestamp=2026-12-11T16:00:00Z level=error providerID=opencode-go message="provider.no-route: Model unavailable: opencode-go/deepseek-v4.1-flash"' \
+	"model_unavailable" "model_unavailable" "404" "" "trusted_provider"
+
+check_classification \
+	"trusted_plaintext_403_model_unavailable_stays_access_denied" \
+	'Provider returned HTTP 403: Model unavailable' \
+	"access_denied" "access_denied" "403" "" "trusted_provider"
+
+check_classification \
+	"untrusted_plaintext_404_model_unavailable_ignored" \
+	'Docs example: HTTP 404 Model unavailable' \
+	"local_error" "" "" "" "default_local"
+
 check_classification \
 	"untrusted_provider_note_mentions_403" \
 	'Provider documentation note: clients can receive 403 Forbidden responses.' \
