@@ -13,6 +13,11 @@
 # tracked `.agents/recovery-policy.md#Recovery policy` applies instead.
 #
 # Usage: recovery-policy-helper.sh <owner/repo>
+#        recovery-policy-helper.sh apply-split <owner/repo> <issue> --title <t>
+#            --remaining-file <md> [--merged-prs <n,n,...>] [--tier <label>]
+#   apply-split (GH#42618) mechanically applies the session_cap_split action:
+#   split task, native blocked_by edge, parent receipt, wake=dependency_change
+#   record. Idempotent; a rerun repairs missing side effects, never duplicates.
 #
 # Exit codes:
 #   0  valid policy; stdout is {repo, revision, path, heading, actions}
@@ -195,6 +200,187 @@ recovery_policy_load() {
 	return 0
 }
 
+# --- apply-split (GH#42618) -------------------------------------------------
+_RP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+: "${RP_GH_WRITE_HELPER:=${_RP_DIR}/gh-write-helper.sh}"
+: "${RP_RECORD_HELPER:=${_RP_DIR}/terminal-blocker-recovery-helper.sh}"
+
+# Print the split issue number already tied to the parent, or nothing.
+# Reliable sources first (parent receipt, native edges); search is the fallback
+# for a run that created the split but died before the edge or receipt.
+_rp_find_split() {
+	local repo="$1"
+	local parent="$2"
+	local marker="$3"
+	local found=""
+	found=$(gh api --paginate "repos/${repo}/issues/${parent}/comments?per_page=100" 2>/dev/null |
+		jq -rs --arg m "$marker" '[.[][] | select((.body // "") | startswith($m))
+			| (.body | capture("Split task: #(?<n>[0-9]+)").n // empty)] | first // empty') || found=""
+	if [[ "$found" =~ ^[1-9][0-9]*$ ]]; then
+		printf '%s\n' "$found"
+		return 0
+	fi
+	found=$(gh api "repos/${repo}/issues/${parent}/dependencies/blocked_by" 2>/dev/null |
+		jq -r --arg m "$marker" '[.[] | select((.body // "") | gsub("^\\s+"; "") | startswith($m)) | .number] | first // empty') || found=""
+	if [[ "$found" =~ ^[1-9][0-9]*$ ]]; then
+		printf '%s\n' "$found"
+		return 0
+	fi
+	found=$(gh api -X GET search/issues -f q="repo:${repo} is:issue in:body \"session_cap_split:${parent}\"" 2>/dev/null |
+		jq -r --arg m "$marker" '[.items[] | select((.body // "") | gsub("^\\s+"; "") | startswith($m)) | .number] | sort | first // empty') || found=""
+	[[ "$found" =~ ^[1-9][0-9]*$ ]] && printf '%s\n' "$found"
+	return 0
+}
+
+_rp_split_body() {
+	local marker="$1"
+	local parent="$2"
+	local template="$3"
+	local merged="$4"
+	local remaining_file="$5"
+	printf '%s\n\n## Session-cap split of #%s\n\n' "$marker" "$parent"
+	printf 'Parent #%s spent its declared session budget. This task carries the unfinished work.\n\n' "$parent"
+	[[ -z "$merged" ]] || printf 'Merged partial PRs: %s\n\n' "$merged"
+	printf '### Policy template\n\n%s\n\n### Remaining ledger rows\n\n' "$template"
+	cat "$remaining_file"
+	printf '\n\nParent: For #%s (blocked by this task).\n' "$parent"
+	return 0
+}
+
+_rp_parse_split_args() {
+	# Sets RP_TITLE, RP_REMAINING, RP_MERGED, RP_TIER from the option list.
+	RP_TITLE="" RP_REMAINING="" RP_MERGED="" RP_TIER="tier:standard"
+	local merged_raw="" pr=""
+	local opt="" val=""
+	while [[ $# -gt 0 ]]; do
+		opt="${1:-}"
+		[[ $# -ge 2 ]] || {
+			printf 'apply-split: missing value for %s\n' "$opt" >&2
+			return 2
+		}
+		val="${2:-}"
+		case "$opt" in
+		--title) RP_TITLE="$val" ;;
+		--remaining-file) RP_REMAINING="$val" ;;
+		--merged-prs) merged_raw="$val" ;;
+		--tier) RP_TIER="$val" ;;
+		*)
+			printf 'apply-split: unknown argument %s\n' "$opt" >&2
+			return 2
+			;;
+		esac
+		shift 2
+	done
+	[[ -n "$RP_TITLE" && -s "$RP_REMAINING" ]] || {
+		printf 'apply-split: --title and a non-empty --remaining-file are required\n' >&2
+		return 2
+	}
+	for pr in ${merged_raw//,/ }; do
+		[[ "$pr" =~ ^#?[1-9][0-9]*$ ]] || {
+			printf 'apply-split: bad merged PR %s\n' "$pr" >&2
+			return 2
+		}
+		RP_MERGED="${RP_MERGED:+${RP_MERGED}, }#${pr#\#}"
+	done
+	return 0
+}
+
+recovery_policy_apply_split() {
+	local repo="${1:-}"
+	local issue="${2:-}"
+	[[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && "$issue" =~ ^[1-9][0-9]*$ ]] || {
+		printf 'apply-split: need <owner/repo> <issue>\n' >&2
+		return 2
+	}
+	shift 2
+	_rp_parse_split_args "$@" || return 2
+
+	# Step 1: policy, parent state.
+	local policy="" policy2="" revision="" action=""
+	policy=$(recovery_policy_load "$repo") || {
+		printf 'apply-split: no usable recovery policy\n' >&2
+		return 1
+	}
+	action=$(printf '%s' "$policy" | jq -c '.actions.session_cap_split // empty')
+	[[ -n "$action" ]] || {
+		printf 'apply-split: session_cap_split is not enabled by policy\n' >&2
+		return 1
+	}
+	revision=$(printf '%s' "$policy" | jq -r '.revision')
+	local parent_json="" marker="<!-- aidevops:recovery-policy:session_cap_split:${issue} -->"
+	parent_json=$(gh api "repos/${repo}/issues/${issue}") || return 1
+	printf '%s' "$parent_json" | jq -e '.state == "open" and ((.assignees // []) | length == 0) and (has("pull_request") | not)' >/dev/null || {
+		printf 'apply-split: parent #%s must be an open, unassigned issue\n' "$issue" >&2
+		return 1
+	}
+	local split=""
+	split=$(_rp_find_split "$repo" "$issue" "$marker")
+
+	# Step 2: create the split only when none exists. Labels: declared + tier.
+	local body_file="" url=""
+	if [[ -z "$split" ]]; then
+		policy2=$(recovery_policy_load "$repo") || return 1
+		[[ "$(printf '%s' "$policy2" | jq -r '.revision')" == "$revision" ]] || {
+			printf 'apply-split: policy revision changed; rerun\n' >&2
+			return 1
+		}
+		body_file=$(mktemp) || return 1
+		_rp_split_body "$marker" "$issue" "$(printf '%s' "$action" | jq -r '.issue_template')" "$RP_MERGED" "$RP_REMAINING" >"$body_file"
+		local -a label_args=(--label "$RP_TIER")
+		local label=""
+		while IFS= read -r label; do
+			label_args+=(--label "$label")
+		done < <(printf '%s' "$action" | jq -r '.labels[]')
+		url=$(bash "$RP_GH_WRITE_HELPER" issue create --repo "$repo" --title "$RP_TITLE" --body-file "$body_file" "${label_args[@]}") || {
+			rm -f "$body_file"
+			printf 'apply-split: split creation failed\n' >&2
+			return 1
+		}
+		rm -f "$body_file"
+		split="${url##*/}"
+		[[ "$split" =~ ^[1-9][0-9]*$ ]] || {
+			printf 'apply-split: cannot parse created issue %s\n' "$url" >&2
+			return 1
+		}
+	fi
+
+	# Step 3: native blocked_by edge, compared by global issue id.
+	local split_id="" edges=""
+	split_id=$(gh api "repos/${repo}/issues/${split}" --jq '.id') || return 1
+	[[ "$split_id" =~ ^[0-9]+$ ]] || return 1
+	edges=$(gh api "repos/${repo}/issues/${issue}/dependencies/blocked_by" --jq '.[].id') || return 1
+	if ! grep -qx "$split_id" <<<"$edges"; then
+		gh api -X POST "repos/${repo}/issues/${issue}/dependencies/blocked_by" -F "issue_id=${split_id}" >/dev/null || return 1
+	fi
+
+	# Step 4: one parent receipt carrying the marker.
+	local has_receipt=""
+	has_receipt=$(gh api --paginate "repos/${repo}/issues/${issue}/comments?per_page=100" |
+		jq -rs --arg m "$marker" '[.[][] | select((.body // "") | startswith($m))] | length') || return 1
+	if [[ "$has_receipt" == "0" ]]; then
+		body_file=$(mktemp) || return 1
+		printf '%s\nSplit task: #%s\nPolicy revision: %s\n\nSession budget spent; remaining work moved to #%s, which now blocks this issue.\n' \
+			"$marker" "$split" "$revision" "$split" >"$body_file"
+		bash "$RP_GH_WRITE_HELPER" issue comment "$issue" --repo "$repo" --body-file "$body_file" >/dev/null || {
+			rm -f "$body_file"
+			return 1
+		}
+		rm -f "$body_file"
+	fi
+
+	# Step 5: wake on dependency change.
+	jq -nc --arg next "Wait for split #${split}; parent resumes when it closes" --arg ev "session_cap_split applied at policy revision ${revision}" \
+		'{wake:"dependency_change",next_action:$next,evidence:$ev}' |
+		bash "$RP_RECORD_HELPER" record "$repo" "$issue" || return 1
+	printf 'apply-split: repo=%s parent=%s split=%s\n' "$repo" "$issue" "$split"
+	return 0
+}
+
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
-	recovery_policy_load "$@"
+	if [[ "${1:-}" == apply-split ]]; then
+		shift
+		recovery_policy_apply_split "$@"
+	else
+		recovery_policy_load "$@"
+	fi
 fi
