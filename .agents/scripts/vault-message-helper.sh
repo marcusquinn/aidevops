@@ -7,33 +7,41 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)" || exit 1
 GIT_TRANSPORT_HELPER="${AIDEVOPS_VAULT_GIT_TRANSPORT_HELPER:-${SCRIPT_DIR}/vault-git-transport-helper.sh}"
 
+# shellcheck source=runtime-env.sh
+source "${SCRIPT_DIR}/runtime-env.sh"
+
 resolve_message_python() {
 	local runtime_check="${SCRIPT_DIR}/vault-runtime-check.py"
-	local candidate=""
-	if [[ "${AIDEVOPS_VAULT_TEST_MODE:-0}" == "1" && -n "${AIDEVOPS_VAULT_PYTHON:-}" && -x "${AIDEVOPS_VAULT_PYTHON}" ]]; then
-		printf '%s\n' "${AIDEVOPS_VAULT_PYTHON}"
-		return 0
-	fi
-	if command -v python3 >/dev/null 2>&1 && [[ -r "$runtime_check" ]]; then
-		candidate=$(command -v python3)
-		if "$candidate" "$runtime_check" >/dev/null 2>&1; then
-			printf '%s\n' "$candidate"
-			return 0
-		fi
-	fi
 	local managed="${HOME}/.aidevops/.agent-workspace/python-env/vault/bin/python3"
-	local env_dir="${managed%/bin/python3}"
-	local marker="${env_dir}/.aidevops-managed-runtime"
-	if [[ -x "$managed" && -f "$marker" && ! -L "$marker" && -r "$runtime_check" ]]; then
-		if "$managed" "$runtime_check" --check-ancestors "$HOME" "$env_dir" >/dev/null 2>&1 &&
-			"$managed" "$runtime_check" --check-path "$env_dir" "$marker" >/dev/null 2>&1 &&
-			"$managed" "$runtime_check" >/dev/null 2>&1; then
+	if [[ "${AIDEVOPS_VAULT_TEST_MODE:-0}" == "1" && -n "${AIDEVOPS_VAULT_PYTHON:-}" ]]; then
+		managed="$AIDEVOPS_VAULT_PYTHON"
+		if [[ -x "$managed" && -r "$runtime_check" ]] && "$managed" "$runtime_check" >/dev/null 2>&1; then
 			printf '%s\n' "$managed"
 			return 0
 		fi
+		printf 'ERROR: managed Vault test crypto runtime failed verification\n' >&2
+		return 1
 	fi
-	command -v python3
-	return $?
+	local env_dir="${managed%/bin/python3}"
+	local marker="${env_dir}/.aidevops-managed-runtime"
+	local marker_value=""
+	local system_python=""
+	system_python=$(aidevops_resolve_trusted_tool python3) || system_python=""
+	if [[ ! -x "$managed" || ! -r "$runtime_check" || -z "$system_python" ||
+		! -f "$marker" || -L "$marker" ]]; then
+		printf 'ERROR: managed Vault crypto runtime is unavailable; run aidevops setup\n' >&2
+		return 1
+	fi
+	marker_value=$(<"$marker")
+	if [[ "$marker_value" != "aidevops-vault-runtime-v1" ]] ||
+		! "$system_python" "$runtime_check" --check-ancestors "$HOME" "$env_dir" >/dev/null 2>&1 ||
+		! "$system_python" "$runtime_check" --check-path "$env_dir" "$marker" >/dev/null 2>&1 ||
+		! "$managed" "$runtime_check" >/dev/null 2>&1; then
+		printf 'ERROR: managed Vault crypto runtime failed verification\n' >&2
+		return 1
+	fi
+	printf '%s\n' "$managed"
+	return 0
 }
 
 if [[ "${1:-}" == "help" || "${1:-}" == "--help" || "${1:-}" == "-h" || $# -eq 0 ]]; then
@@ -328,30 +336,6 @@ def pq_signing_binding(descriptor: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def verify_recipient_identity(recipient: dict[str, Any]) -> None:
-    signing_public = b64d(str(recipient.get(FIELD_SIGNING_PUBLIC_KEY, "")))
-    encryption_public = b64d(str(recipient.get(FIELD_ENCRYPTION_PUBLIC_KEY, "")))
-    if recipient.get(FIELD_DEVICE_ID) != hashlib.sha256(signing_public + encryption_public).hexdigest():
-        raise MessageError(ERR_RECIPIENT_INVALID, "Recipient device id does not match its keys", 3)
-    if recipient.get(FIELD_MAILBOX_ID) != hashlib.sha256(b"mailbox:" + encryption_public).hexdigest():
-        raise MessageError(ERR_RECIPIENT_INVALID, "Recipient mailbox id does not match its key", 3)
-    signature = recipient.get(FIELD_KEM_BINDING_SIGNATURE)
-    if not isinstance(signature, str):
-        raise MessageError(ERR_RECIPIENT_INVALID, "Recipient ML-KEM key is not signed by the device key", 3)
-    verify_payload(kem_binding(recipient), signature, str(recipient[FIELD_SIGNING_PUBLIC_KEY]), ERR_RECIPIENT_INVALID)
-    if recipient.get(FIELD_PQ_SIG_PUBLIC_KEY) is not None:
-        kem_pq_sig = recipient.get(FIELD_KEM_BINDING_PQ_SIGNATURE)
-        if not isinstance(kem_pq_sig, str):
-            raise MessageError(ERR_RECIPIENT_INVALID, "Recipient ML-KEM key requires ML-DSA-65 binding signature", 3)
-        verify_pq_payload(
-            kem_binding(recipient),
-            kem_pq_sig,
-            str(recipient[FIELD_PQ_SIG_PUBLIC_KEY]),
-            ERR_RECIPIENT_INVALID,
-            domain=PQ_DOMAIN_KEM_BINDING,
-        )
-
-
 def require_pq_runtime() -> None:
     if hpke is None or MLKEM768PrivateKey is None or MLDSA65PrivateKey is None or MLDSA65PublicKey is None:
         raise MessageError(
@@ -413,9 +397,11 @@ def recipient_pq_public_key(recipient: dict[str, Any]) -> Any:
     kem_public = b64d(kem_public_b64)
     if len(kem_public) != MLKEM768_PUBLIC_BYTES:
         raise MessageError(ERR_RECIPIENT_INVALID, "Recipient ML-KEM public key has an invalid length", 3)
-    verify_recipient_identity(recipient)
-    x25519_public = X25519PublicKey.from_public_bytes(b64d(str(recipient[FIELD_ENCRYPTION_PUBLIC_KEY])))
-    return hpke.MLKEM768X25519PublicKey(MLKEM768PublicKey.from_public_bytes(kem_public), x25519_public)
+    try:
+        x25519_public = X25519PublicKey.from_public_bytes(b64d(str(recipient[FIELD_ENCRYPTION_PUBLIC_KEY])))
+        return hpke.MLKEM768X25519PublicKey(MLKEM768PublicKey.from_public_bytes(kem_public), x25519_public)
+    except ValueError as exc:
+        raise MessageError(ERR_RECIPIENT_INVALID, "Recipient ML-KEM public key is invalid", 3) from exc
 
 
 def own_pq_private_key(key: dict[str, Any]) -> Any:
@@ -433,7 +419,7 @@ def own_pq_private_key(key: dict[str, Any]) -> Any:
     return hpke.MLKEM768X25519PrivateKey(kem_private, x25519_private)
 
 
-def pq_info(message: dict[str, Any], recipient_mailbox_id: str) -> bytes:
+def pq_info(message: dict[str, Any], recipient_mailbox_id: str, recipient_device: str) -> bytes:
     """HPKE info: binds the ciphertext to the signed header and the intended recipient.
 
     Including the sender signing key stops a relay from stripping the signature and
@@ -445,7 +431,7 @@ def pq_info(message: dict[str, Any], recipient_mailbox_id: str) -> bytes:
         FIELD_SENDER_DEVICE: message.get(FIELD_SENDER_DEVICE),
         FIELD_SENDER_MAILBOX_ID: message.get(FIELD_SENDER_MAILBOX_ID),
         "sender_public_key": message.get("sender_public_key"),
-        FIELD_RECIPIENT_DEVICE: message.get(FIELD_RECIPIENT_DEVICE),
+        FIELD_RECIPIENT_DEVICE: recipient_device,
         FIELD_RECIPIENT_MAILBOX_ID: recipient_mailbox_id,
         FIELD_SEQUENCE: message.get(FIELD_SEQUENCE),
         FIELD_CREATED_AT: message.get(FIELD_CREATED_AT),
@@ -623,6 +609,11 @@ def validate_descriptor(descriptor: dict[str, Any], error_code: str = "VAULT_MES
             raise MessageError(error_code, "Device ML-KEM public key is malformed", 3) from exc
         if len(kem_public) != MLKEM768_PUBLIC_BYTES:
             raise MessageError(error_code, "Device ML-KEM public key has an invalid length", 3)
+        require_pq_runtime()
+        try:
+            MLKEM768PublicKey.from_public_bytes(kem_public)
+        except ValueError as exc:
+            raise MessageError(error_code, "Device ML-KEM public key is not a valid FIPS-203 key", 3) from exc
         verify_payload(kem_binding(descriptor), str(descriptor[FIELD_KEM_BINDING_SIGNATURE]), fields[FIELD_SIGNING_PUBLIC_KEY], error_code)
         for field in kem_fields:
             fields[field] = str(descriptor[field])
@@ -785,7 +776,7 @@ def cmd_send(args: argparse.Namespace) -> int:
         message[FIELD_SIG_ALGORITHM] = SIG_ALGORITHM_PQ
     if recipient_pq_public is not None:
         message[FIELD_KEM_ALGORITHM] = KEM_ALGORITHM
-        info = pq_info(message, str(recipient[FIELD_MAILBOX_ID]))
+        info = pq_info(message, str(recipient[FIELD_MAILBOX_ID]), str(recipient[FIELD_DEVICE_ID]))
         message["ciphertext"] = b64e(pq_suite().encrypt(canonical(plaintext), recipient_pq_public, info=info))
     else:
         print("[WARN] Sending with classical X25519 only: recipient has no ML-KEM key", file=sys.stderr)
@@ -847,7 +838,7 @@ def message_schema(message: dict[str, Any]) -> int:
 
 def decrypt_message(key: dict[str, Any], message: dict[str, Any]) -> dict[str, Any]:
     if message_schema(message) == MESSAGE_SCHEMA_PQ:
-        info = pq_info(message, str(key[FIELD_MAILBOX_ID]))
+        info = pq_info(message, str(key[FIELD_MAILBOX_ID]), str(key[FIELD_DEVICE_ID]))
         try:
             plaintext = pq_suite().decrypt(b64d(str(message["ciphertext"])), own_pq_private_key(key), info=info)
         except MessageError:
@@ -911,15 +902,15 @@ def cmd_receive(args: argparse.Namespace) -> int:
     deferred_error: MessageError | None = None
     authorized_keys: list[str] = []
     for message_file in sorted(encrypted_dir.glob("*.json")):
-        envelope = load_json(message_file)
-        message = envelope.get(FIELD_MESSAGE)
-        if not isinstance(message, dict):
-            raise MessageError("VAULT_MESSAGE_INVALID", "Vault message envelope is invalid", 3)
-        schema = message_schema(message)
-        signature = envelope.get("signature")
-        if not isinstance(signature, str):
-            raise MessageError("VAULT_MESSAGE_INVALID", "Message is missing or has invalid field: signature", 3)
         try:
+            envelope = load_json(message_file)
+            message = envelope.get(FIELD_MESSAGE)
+            if not isinstance(message, dict):
+                raise MessageError("VAULT_MESSAGE_INVALID", "Vault message envelope is invalid", 3)
+            schema = message_schema(message)
+            signature = envelope.get("signature")
+            if not isinstance(signature, str):
+                raise MessageError("VAULT_MESSAGE_INVALID", "Message is missing or has invalid field: signature", 3)
             pinned = authorize_sender(
                 message,
                 signature,
@@ -931,7 +922,7 @@ def cmd_receive(args: argparse.Namespace) -> int:
                 require_pq_signatures=bool(args.require_pq_signatures),
             )
         except MessageError as exc:
-            # Unauthorized messages never touch the replay cache or inbox, and must not
+            # Unauthorized or malformed messages never touch the replay cache or inbox, and must not
             # block genuine messages; report the first failure after processing the rest.
             deferred_error = deferred_error or exc
             continue
@@ -959,6 +950,15 @@ def cmd_receive(args: argparse.Namespace) -> int:
         expires_at = message.get(FIELD_EXPIRES_AT)
         if expires_at is not None and int(expires_at) < now:
             raise MessageError("VAULT_MESSAGE_EXPIRED", "Vault message is expired", 4)
+        payload = None
+        if local_unlocked():
+            try:
+                payload = decrypt_message(key, message)
+            except MessageError as exc:
+                if not args.allow_rejected:
+                    raise
+                deferred_error = deferred_error or exc
+                continue
         # Preserve the envelope even if collection later reuses the message-id filename.
         private_write_json(stored_file, envelope)
         encrypted[replay_key] = {
@@ -971,8 +971,7 @@ def cmd_receive(args: argparse.Namespace) -> int:
             "post_quantum": schema == MESSAGE_SCHEMA_PQ,
             "post_quantum_signed": message.get(FIELD_SIG_ALGORITHM) == SIG_ALGORITHM_PQ,
         }
-        if local_unlocked():
-            payload = decrypt_message(key, message)
+        if payload is not None:
             decrypted[replay_key] = {FIELD_MESSAGE_ID: message_id, FIELD_CLASS: payload.get(FIELD_CLASS), FIELD_BODY: payload.get(FIELD_BODY), FIELD_SENDER_DEVICE: sender, "decrypted_at": now}
             decrypted_count += 1
         seen[replay_key] = {FIELD_SENDER_DEVICE: sender, "received_at": now}
