@@ -21,6 +21,12 @@ def validate_admin_entry(entry, name, allow_merge=False):
         # named refusal, never an unknown entry. The archive producer keeps it;
         # the lifecycle retires only after its own guarded staleness recovery.
         raise ValueError("git_admin:worktree_locked:locked")
+    if name == "aidevops-recovery-hold":
+        # GH#42613: an intentional preservation hold for unpublished post-terminal
+        # commits (headless-runtime-worker-orphan.sh). Symlinks keep precedence.
+        if entry.is_symlink():
+            raise ValueError(f"git_admin:symlink:{name}")
+        raise ValueError(f"git_admin:recovery_hold:{name}")
     if (name in OPERATIONS and not (allow_merge and name == 'MERGE_HEAD')) or name == "aidevops/js-install-partial":
         raise ValueError(f"git_admin:unfinished_operation:{name}")
     if entry.is_symlink():

@@ -512,6 +512,19 @@ class RetirementContract(unittest.TestCase):
         self.assertEqual(result["reason"], "git_admin:unfinished_operation")
         self.assertTrue(self.target.exists())
 
+    def test_snapshot_recovery_hold_is_a_held_refusal(self):
+        """GH#42613: aidevops-recovery-hold reports a named class, not unknown_entry."""
+        command = [sys.executable, "-E", "-s", "-B",
+                   str(self.root / "worktree_archive_snapshot.py"),
+                   "--git-only", str(self.target)]
+        refused = subprocess.CalledProcessError(
+            1, command,
+            stderr=b"archive-snapshot: git_admin:recovery_hold:aidevops-recovery-hold\n",
+        )
+        details = cleanup_failure.failure_details(refused)
+        self.assertEqual(details["reason"], "git_admin:recovery_hold")
+        self.assertTrue(cleanup_failure.abandoned_state(details))
+
     def test_snapshot_refusal_reports_only_the_admin_class(self):
         """GH#41931: snapshot failures name the class, never argv or free text."""
         command = [sys.executable, "-E", "-s", "-B",
