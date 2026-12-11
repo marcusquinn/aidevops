@@ -592,6 +592,35 @@ test_rate_state_validation_scope_and_reset() {
 	return 0
 }
 
+test_readonly_rate_replacement_detaches_stdin() {
+	local fixture="" result=""
+	fixture=$(rate_fixture 123 "$(( $(_ghrs_now) + 3600 ))")
+	gh_request_state_rate_put "$fixture"
+	chmod 400 "$AIDEVOPS_GH_REQUEST_STATE_RATE_FILE"
+	assert_eq "rate replacement starts with a read-only destination" "400" \
+		"$(file_mode "$AIDEVOPS_GH_REQUEST_STATE_RATE_FILE")"
+	fixture=$(rate_fixture 456 "$(( $(_ghrs_now) + 3600 ))")
+	(
+		# Inspect the actual invocation without requiring a PTY or BSD mv on Linux.
+		mv() {
+			local force="${1:-}" separator="${2:-}" input=""
+			[[ "$force" == "-f" && "$separator" == "--" ]] || return 1
+			if IFS= read -r input; then
+				return 1
+			fi
+			command mv "$@" || return 1
+			return 0
+		}
+		printf 'caller stdin must not reach mv\n' | gh_request_state_rate_put "$fixture"
+	)
+	result=$(gh_request_state_rate_get normal 20)
+	assert_eq "forced read-only replacement ignores caller stdin" "456" \
+		"$(printf '%s' "$result" | jq -r '.resources.graphql.remaining')"
+	assert_eq "replacement restores private writable cache mode" "600" \
+		"$(file_mode "$AIDEVOPS_GH_REQUEST_STATE_RATE_FILE")"
+	return 0
+}
+
 test_relative_rate_path_uses_current_directory() {
 	local relative_file="relative-rate.json"
 	local now="" reset_at="" fixture="" result=""
@@ -662,6 +691,7 @@ main() {
 	test_request_invalidation_generations_are_atomic
 	test_idle_request_state_is_garbage_collected
 	test_rate_state_validation_scope_and_reset
+	test_readonly_rate_replacement_detaches_stdin
 	test_relative_rate_path_uses_current_directory
 	test_concurrent_rate_probe_is_singleflight
 	printf 'PASS: shared GitHub request-state regression suite\n'
