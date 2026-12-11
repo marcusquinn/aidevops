@@ -856,12 +856,23 @@ _worker_briefed_trust_check() {
 	return 0
 }
 
-_worker_briefed_pr_eligible() {
-	local pr_number="$1" repo_slug="$2" labels_str="$3" is_draft="$4" linked_issue="$5"
-	# Feature flag — when OFF, all origin:worker PRs fall back to manual merge
+# #aidevops:trust-boundary — honor AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0 for
+# both origin:worker and origin:worker-takeover PRs across initial selection
+# and final exact-head trust evaluation (GH#42648).
+_worker_briefed_auto_merge_disabled() {
+	local pr_number="$1" repo_slug="$2"
 	if [[ "${AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE:-1}" == "0" ]]; then
 		WORKER_BRIEFED_TRUST_REASON="AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0 (t2449)"
 		echo "[pulse-merge] worker-briefed auto-merge: disabled by AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0 for PR #${pr_number} in ${repo_slug} (t2449)" >>"$LOGFILE"
+		return 0
+	fi
+	return 1
+}
+
+_worker_briefed_pr_eligible() {
+	local pr_number="$1" repo_slug="$2" labels_str="$3" is_draft="$4" linked_issue="$5"
+	# Feature flag — when OFF, origin:worker and origin:worker-takeover PRs fall back to manual merge
+	if _worker_briefed_auto_merge_disabled "$pr_number" "$repo_slug"; then
 		return 1
 	fi
 
@@ -955,7 +966,19 @@ worker_briefed_trust_verdict() {
 		fi
 		labels_str=$(jq -r '[.labels[].name] | join(",")' <<<"$pr_meta") || return 1
 		is_draft=$(jq -r '.isDraft' <<<"$pr_meta") || return 1
-		[[ ",${labels_str}," == *",origin:worker,"* ]] || { printf 'allow\n'; return 0; }
+		local labels_padded=",${labels_str},"
+		if [[ "$labels_padded" != *",origin:worker,"* ]]; then
+			# #aidevops:trust-boundary — GH#42648: origin:worker-takeover recovery PRs
+			# must still honor AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0 at the final
+			# exact-head trust gate while preserving flag-on takeover rules.
+			if [[ "$labels_padded" == *",origin:worker-takeover,"* ]] &&
+				_worker_briefed_auto_merge_disabled "$pr_number" "$repo_slug"; then
+				printf 'deny:%s\n' "$WORKER_BRIEFED_TRUST_REASON"
+				return 1
+			fi
+			printf 'allow\n'
+			return 0
+		fi
 		# The deterministic pass exempts verified exact-head Issue Sync / TODO
 		# handoff PRs before the worker-briefed gate. Preserve that narrow route;
 		# the shared predicate verifies bot identity, repo ownership and head.
