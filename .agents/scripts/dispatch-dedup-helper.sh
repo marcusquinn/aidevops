@@ -1666,57 +1666,67 @@ _ddh_main_issue_command() {
 	esac
 }
 
-# Latest stale-recovery marker state of a comment-pages JSON: escalated, retry
-# (same-maintainer OWNER/MEMBER release marker), none, or invalid.
-# shellcheck disable=SC2016 # jq variables are supplied via --arg
-_DDH_STALE_RELEASE_STATE_JQ='
-	[.[][] | select((.body // "")
-		| test("<!-- stale-recovery-tick:escalated|<!-- stale-recovery-release:verified -->"))]
-	| sort_by(.created_at, .id) | last
-	| if . == null then "none"
-	  elif ((.body // "")
-		| contains("<!-- stale-recovery-tick:escalated")) then "escalated"
-	  elif ((.body // "")
-		| contains("<!-- stale-recovery-release:verified -->"))
-		and (.author_association | IN($owner, $member))
-		and .user.login == $login then "retry"
-	  else "invalid" end'
+# An empty login means a parent lookup: only a trusted, standalone escalation
+# can supply evidence. A release marker is never borrowed for a retry. The
+# caller of a local retry already passed the live admin/maintain check.
+#aidevops:trust-boundary
+_ddh_stale_release_state() {
+	local pages="$1" login="${2:-}"
+	# shellcheck disable=SC2016 # jq variables are supplied via --arg
+	jq -er --arg login "$login" '
+		def trusted: any(.author_association | strings; test("^(OWNER|MEMBER|COLLABORATOR)$"));
+		def arr: type == ([] | type);
+		def body: .body // "";
+		if (arr | not) or length == 0 or any(.[]; arr | not)
+			or any(.[][]; (.body | type) != "string") then error("invalid comments")
+		elif any(.[][]; body | test("cost-circuit-breaker:fired|worker-recovery-loop:blocked|dispatch-circuit-breaker:worker_recovery_loop"))
+			then "circuit"
+		else
+			[.[][] | select(body | test("<!-- stale-recovery-tick:escalated|<!-- stale-recovery-release:verified -->"))]
+			| sort_by(.created_at, .id) | last
+			| if . == null then "none"
+			  elif (body | contains("<!-- stale-recovery-release:verified -->")) then
+				if $login != "" and trusted and .user.login == $login then "retry" else "released" end
+			  elif ($login != "" or trusted) and
+				(body | test("(?m)^<!-- stale-recovery-tick:escalated( \\(threshold=[0-9]+\\))? -->\\r?$"))
+				then "escalated"
+			  else "invalid" end
+		end
+	' <<<"$pages" 2>/dev/null || return 1
+	return 0
+}
 
 # GH#42779: a consolidated successor created while its parent held the t2008
 # fuse inherits status:blocked + needs-ai-recovery without the escalation
 # comment. Its mandatory `_Supersedes #P — this issue is the consolidated
 # spec._` line is the machine-readable reference: print the first superseded
-# same-repo parent whose current marker is an escalation. Returns 1 when the
-# issue is not such a successor or no parent holds a current escalation.
+# same-repo parent whose current marker is an escalation. Check every source
+# before releasing: a different parent may carry an independent circuit.
 #aidevops:trust-boundary
 _ddh_inherited_stale_escalation() {
 	local issue_json="$1" repo_slug="$2"
-	local parent="" parents="" parent_comments="" parent_state=""
-	# Only the bare AI-recovery fuse: a human or dependency companion owns its hold.
+	local parent="" parents="" parent_comments="" parent_state="" source_issue=""
 	# shellcheck disable=SC2016 # jq variables are supplied via --arg
-	printf '%s' "$issue_json" | jq -e --arg blocked status:blocked '
-		[.labels[].name] as $l
-		| ($l | index("consolidated") != null) and ($l | index($blocked) != null)
-		and ($l | index("needs-ai-recovery") != null)
-		and ($l | all(. != "needs-dependency" and . != "needs-maintainer-input"
-			and . != "needs-credentials" and . != "needs-source-access"))
-	' >/dev/null 2>&1 || return 1
-	parents=$(printf '%s' "$issue_json" | jq -r '
+	parents=$(jq -er --arg blocked status:blocked '
+		select([.labels[].name] | index("consolidated") != null
+			and index($blocked) != null and index("needs-ai-recovery") != null) |
 		[(.body // "") | split("\n")[] | sub("\r$"; "")
 			| capture("^_Supersedes #(?<n>[1-9][0-9]*) (—|-) this issue is the consolidated spec\\._$")?
-			| .n] | unique | .[:5][]
-	' 2>/dev/null) || return 1
+			| .n] | unique[]
+	' <<<"$issue_json" 2>/dev/null) || return 1
 	while IFS= read -r parent; do
-		[[ "$parent" =~ ^[1-9][0-9]*$ ]] || continue
+		[[ "$parent" =~ ^[1-9][0-9]*$ ]] || return 1
 		parent_comments=$(gh api "repos/${repo_slug}/issues/${parent}/comments" --paginate --slurp 2>/dev/null) || return 1
-		parent_state=$(printf '%s' "$parent_comments" | jq -r --arg login "" --arg owner OWNER --arg member MEMBER \
-			"$_DDH_STALE_RELEASE_STATE_JQ" 2>/dev/null) || return 1
-		if [[ "$parent_state" == escalated ]]; then
-			printf '%s\n' "$parent"
-			return 0
-		fi
+		parent_state=$(_ddh_stale_release_state "$parent_comments") || return 1
+		case "$parent_state" in
+		escalated) source_issue="${source_issue:-$parent}" ;;
+		none | released) ;;
+		*) return 1 ;;
+		esac
 	done <<<"$parents"
-	return 1
+	[[ -n "$source_issue" ]] || return 1
+	printf '%s\n' "$source_issue"
+	return 0
 }
 
 # Release only the stale-recovery hold after a maintainer has reviewed the
@@ -1742,24 +1752,22 @@ _ddh_release_stale_recovery() {
 			and . != "hold-for-review"
 			and . != "lockdown"
 			and . != "parent-task"
+			and . != "needs-dependency" and . != "needs-maintainer-input"
+			and . != "needs-credentials" and . != "needs-source-access"
+			and . != "needs-maintainer-permissions" and . != "needs-maintainer-review"
+			and (test("^review:[0-9]{4}-[0-9]{2}-[0-9]{2}$") | not)
 		))
 		and ([.assignees[]] | length == 0) and (.pull_request == null)
 	' >/dev/null || { printf '%s\n' 'release-stale-recovery: issue must be open, unassigned, not a PR, have exactly one blocked or available status, and have no independent hold labels' >&2; return 1; }
 	comments=$(gh api "repos/${repo_slug}/issues/${issue_number}/comments" --paginate --slurp 2>/dev/null) || { printf '%s\n' 'release-stale-recovery: unable to retrieve issue comments' >&2; return 1; }
-	release_state=$(printf '%s' "$comments" | jq -r --arg login "$login" --arg owner OWNER --arg member MEMBER \
-		"$_DDH_STALE_RELEASE_STATE_JQ" 2>/dev/null) || { printf '%s\n' 'release-stale-recovery: unable to parse release state' >&2; return 1; }
+	release_state=$(_ddh_stale_release_state "$comments" "$login") || { printf '%s\n' 'release-stale-recovery: unable to parse release state' >&2; return 1; }
+	[[ "$release_state" != circuit ]] || { printf '%s\n' 'release-stale-recovery: independent circuit breaker found' >&2; return 1; }
 	# GH#42779: with no marker of its own, a consolidated successor may carry
 	# the superseded parent's escalation; release it as that escalation.
 	if [[ "$release_state" == none ]] && inherited_from=$(_ddh_inherited_stale_escalation "$issue_json" "$repo_slug"); then
 		release_state=escalated
 	fi
 	[[ "$release_state" == escalated || "$release_state" == retry ]] || { printf '%s\n' 'release-stale-recovery: no current escalation marker, inherited consolidation escalation or same-maintainer retry found' >&2; return 1; }
-	# Do not turn a newer independent circuit breaker into a dispatchable issue.
-	printf '%s' "$comments" | jq -e '
-		[.[][] | select((.body // "")
-			| test("cost-circuit-breaker:fired|worker-recovery-loop:blocked|dispatch-circuit-breaker:worker_recovery_loop"))]
-		| length == 0
-	' >/dev/null || { printf '%s\n' 'release-stale-recovery: independent circuit breaker found or comments invalid' >&2; return 1; }
 	# Commit the reset event first. If the label transition failed, a verified
 	# same-maintainer marker allows an idempotent retry without another comment.
 	if [[ "$release_state" == escalated ]]; then
@@ -1780,6 +1788,7 @@ Other independent dispatch and review gates remain in force.
 		.state == "open"
 		and ([.labels[].name] | index("status:available") != null)
 		and ([.labels[].name] | index("status:blocked") == null)
+		and ([.labels[].name] | index("needs-ai-recovery") == null)
 		and ([.labels[].name] | index("auto-dispatch") != null)
 	' >/dev/null || { printf '%s\n' 'release-stale-recovery: updated issue is not open and available with auto-dispatch' >&2; return 1; }
 	printf 'STALE_RECOVERY_RELEASED: issue #%s in %s\n' "$issue_number" "$repo_slug"

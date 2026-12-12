@@ -742,9 +742,10 @@ test_inherited_consolidation_hold_intake() {
 			two_hours=$(date -u -r "$(($(date +%s) - 7200))" +%Y-%m-%dT%H:%M:%SZ) || exit 1
 		fresh=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 		# 70 is the inherited hold; 71 carries the label without the successor
-		# line; 72 is too fresh; 73 is an ordinary hold under the day minimum.
+		# line; 72 is too fresh; 73 is ordinary; 74 lacks the AI companion.
 		_unclassified_listing_page "70|${two_hours}|${held}|CLOSED" "71|${two_hours}|${held}|" \
-			"72|${fresh}|${held}|" "73|${two_hours}|status:blocked,needs-ai-recovery|"
+			"72|${fresh}|${held}|" "73|${two_hours}|status:blocked,needs-ai-recovery|" \
+			"74|${two_hours}|status:blocked,consolidated|"
 		for issue in 70 71 72 73; do
 			_unclassified_issue "$issue" open "$two_hours" "$held"
 		done
@@ -763,7 +764,7 @@ test_inherited_consolidation_hold_intake() {
 		[[ "$(find "${TBR_ROOT}/queue" -name '*.json' | wc -l | tr -d ' ')" == 1 ]] || exit 1
 		[[ "$(jq -r '.reason + " " + .intake' "${TBR_ROOT}/queue/owner--repo--70.json")" == "unknown unclassified_hold" ]] || exit 1
 		# Listing filters drop the fresh and ordinary holds without a read.
-		! rg -q 'issues/(72|73)' "${TB_UNCLASSIFIED_FIXTURE}/requests" || exit 1
+		! rg -q 'issues/(72|73|74)' "${TB_UNCLASSIFIED_FIXTURE}/requests" || exit 1
 		out=$(tbr_pending 2>/dev/null) || rc=$?
 		[[ "$rc" -le 2 && "$(jq -sc 'map(.issue)' <<<"$out")" == '[70]' ]] || exit 1
 		exit 0

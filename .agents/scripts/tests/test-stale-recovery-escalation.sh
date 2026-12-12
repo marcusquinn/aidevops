@@ -62,9 +62,7 @@ STUB_DIR="${TEST_ROOT}/bin"
 mkdir -p "$STUB_DIR"
 GH_CALLS_FILE="${TEST_ROOT}/gh_calls.log"
 
-_write_stub_gh_api() {
-	local tick_count="$1"
-	local transition_visible="$2"
+_write_stub_gh_preamble() {
 	cat >"${STUB_DIR}/gh" <<STUB_API_EOF
 #!/usr/bin/env bash
 # Stub gh for test-stale-recovery-escalation.sh
@@ -75,6 +73,42 @@ for _arg in "\$@"; do
 	[[ "\$_prev" != "--body-file" || ! -f "\$_arg" ]] || cat "\$_arg" >> "${GH_CALLS_FILE}"
 	_prev="\$_arg"
 done
+STUB_API_EOF
+	# Exercise the public release command and real comment/status wrappers.
+	# Only the gh transport is replaced. Read-back reflects actual label deltas.
+	cat >>"${STUB_DIR}/gh" <<'STUB_RELEASE'
+if [[ "$1" == api && -n "${GH_TEST_RELEASE:-}" ]]; then
+	case "$2" in
+	user) printf 'maintainer\n'; exit 0 ;;
+	*/permission) printf '%s\n' "${GH_TEST_PERMISSION:-maintain}"; exit 0 ;;
+	*/issues/99999/comments) printf '%s\n' "$GH_TEST_LOCAL"; exit 0 ;;
+	*/issues/99990/comments) printf '%s\n' "$GH_TEST_PARENT"; exit 0 ;;
+	*/comments) printf '%s\n' "$GH_TEST_OTHER"; exit 0 ;;
+	*/issues/99999) cat "$GH_TEST_RELEASE"; exit $? ;;
+	-X)
+		case "$3 $4" in
+		"DELETE /repos/owner/repo/issues/99999/labels/"*)
+			label="${4##*/}"
+			jq --arg label "${label//%3A/:}" '.labels |= map(select(.name != $label))' \
+				"$GH_TEST_RELEASE" >"$GH_TEST_RELEASE.tmp" || exit 1 ;;
+		"POST /repos/owner/repo/issues/99999/labels")
+			jq --arg label "${6#labels\[\]=}" '.labels += [{name:$label}]' \
+				"$GH_TEST_RELEASE" >"$GH_TEST_RELEASE.tmp" || exit 1 ;;
+		*) exit 1 ;;
+		esac
+		mv "$GH_TEST_RELEASE.tmp" "$GH_TEST_RELEASE"
+		exit $? ;;
+	esac
+fi
+STUB_RELEASE
+	return 0
+}
+
+_write_stub_gh_api() {
+	local tick_count="$1"
+	local transition_visible="$2"
+	_write_stub_gh_preamble || return 1
+	cat >>"${STUB_DIR}/gh" <<STUB_API_EOF
 
 # gh api .../comments --jq '... | length'
 # Returns the pre-computed tick count directly (t2008 test shim)
@@ -904,57 +938,68 @@ done
 
 # GH#42779: a consolidated successor that inherited the t2008 fuse has no
 # escalation marker of its own; its _Supersedes line references the parent's.
-# Args: $1 successor labels JSON fragment, $2 parent comments JSON pages.
+gh42779_body='_Supersedes #99990 — this issue is the consolidated spec._'
+gh42779_labels='status:blocked,needs-ai-recovery,consolidated'
+gh42779_escalated='[[{"created_at":"2026-01-01T00:00:01Z","author_association":"COLLABORATOR","body":"<!-- stale-recovery-tick:escalated (threshold=2) -->"}]]'
+gh42779_retry='[[{"created_at":"2026-01-01T00:00:02Z","user":{"login":"maintainer"},"author_association":"COLLABORATOR","body":"<!-- stale-recovery-release:verified -->"}]]'
+gh42779_circuit='[[{"body":"<!-- worker-recovery-loop:blocked -->"}]]'
+
 gh42779_release() {
-	local labels="$1" parent_pages="$2"
-	GH_TEST_LABELS="$labels" GH_TEST_PARENT="$parent_pages" bash -c '
-	source "$1" help >/dev/null
-	GH_TEST_STATE=blocked
-	gh() {
-		case "$2" in
-		user) printf "maintainer\n" ;;
-		*/permission) printf "admin\n" ;;
-		*/issues/99990/comments) printf "%s\n" "$GH_TEST_PARENT" ;;
-		*/comments) printf "%s\n" "[[{\"created_at\":\"2026-01-01T00:00:02Z\",\"body\":\"Superseded spec discussion\"}]]" ;;
-		*/issues/99999)
-			jq -nc --arg state "$GH_TEST_STATE" --argjson labels "[${GH_TEST_LABELS}]" \
-				"{state:\"open\",assignees:[],body:\"_Supersedes #99990 — this issue is the consolidated spec._\nmerged\",
-				labels:(if \$state == \"available\" then [{name:\"status:available\"},{name:\"auto-dispatch\"},{name:\"consolidated\"}] else \$labels end)}" ;;
-		esac
-	}
-	gh_issue_comment() { printf "COMMENT %s\n" "$*" >&2; return 0; }
-	set_issue_status() { printf "STATUS\n" >&2; GH_TEST_STATE=available; return 0; }
-	_ddh_release_stale_recovery 99999 owner/repo reviewed
-' bash "${TEST_SCRIPTS_DIR}/dispatch-dedup-helper.sh" 2>&1
+	local labels="$1" parent_pages="$2" local_pages="${3:-[[]]}" body="${4:-$gh42779_body}" other="${5:-[[]]}"
+	local issue="${TEST_ROOT}/successor.json"
+	write_stub_gh 0 || return 1
+	jq -nc --arg labels "$labels" --arg body "$body" \
+		'{state:"open",assignees:[],body:$body,labels:($labels | split(",") | map({name:.}))}' >"$issue" || return 1
+	PATH="${STUB_DIR}:${OLD_PATH}" GH_TEST_RELEASE="$issue" GH_TEST_PARENT="$parent_pages" \
+		GH_TEST_LOCAL="$local_pages" GH_TEST_OTHER="$other" \
+		"${TEST_SCRIPTS_DIR}/dispatch-dedup-helper.sh" release-stale-recovery 99999 owner/repo reviewed
+	return $?
+}
+
+gh42779_refuses() {
+	local name="$1" result=""
+	shift
+	if result=$(gh42779_release "$@" 2>&1) || [[ "$result" != *release-stale-recovery:* ]] ||
+		grep -Eq '^issue (comment|edit)|^api -X ' "$GH_CALLS_FILE"; then
+		print_result "$name" 1 "$result"
+	else
+		print_result "$name" 0
+	fi
 	return 0
 }
-gh42779_labels='{"name":"status:blocked"},{"name":"needs-ai-recovery"},{"name":"consolidated"},{"name":"auto-dispatch"}'
-gh42779_escalated='[[{"created_at":"2026-01-01T00:00:01Z","body":"<!-- stale-recovery-tick:escalated -->"}]]'
-release_result=$(gh42779_release "$gh42779_labels" "$gh42779_escalated")
-if [[ "$release_result" == *COMMENT*"inherited from superseded #99990"* && "$release_result" == *STATUS* &&
-	"$release_result" == *STALE_RECOVERY_RELEASED* ]]; then
+
+if release_result=$(gh42779_release "$gh42779_labels" "$gh42779_escalated" 2>&1) &&
+	[[ "$release_result" == *STALE_RECOVERY_RELEASED* ]] &&
+	awk '/inherited from superseded #99990/ {audit=NR} /^api -X / && !first {first=NR}
+		END {exit !(audit && first > audit)}' "$GH_CALLS_FILE" &&
+	jq -e '[.labels[].name] | sort == ["auto-dispatch","consolidated","status:available"]' "${TEST_ROOT}/successor.json" >/dev/null; then
 	print_result "Consolidated successor releases the parent's inherited escalation (GH#42779)" 0
 else
 	print_result "Consolidated successor releases the parent's inherited escalation (GH#42779)" 1 "$release_result"
 fi
-release_result=$(gh42779_release "$gh42779_labels" '[[{"created_at":"2026-01-01T00:00:01Z","body":"<!-- stale-recovery-tick:escalated -->"},{"created_at":"2026-01-01T00:00:02Z","user":{"login":"maintainer"},"author_association":"OWNER","body":"<!-- stale-recovery-release:verified -->"}]]')
-if [[ "$release_result" == *"inherited consolidation escalation"* && "$release_result" != *COMMENT* && "$release_result" != *STATUS* ]]; then
-	print_result "Released parent escalation is not inherited" 0
+if release_result=$(gh42779_release "$gh42779_labels" "$gh42779_escalated" "$gh42779_retry" 2>&1) &&
+	[[ "$release_result" == *STALE_RECOVERY_RELEASED* ]] && ! grep -q '^issue comment' "$GH_CALLS_FILE"; then
+	print_result "Same maintain collaborator can retry a failed status change without another audit" 0
 else
-	print_result "Released parent escalation is not inherited" 1 "$release_result"
+	print_result "Same maintain collaborator can retry a failed status change without another audit" 1 "$release_result"
 fi
-release_result=$(gh42779_release '{"name":"status:blocked"},{"name":"needs-ai-recovery"},{"name":"needs-dependency"},{"name":"consolidated"}' "$gh42779_escalated")
-if [[ "$release_result" != *COMMENT* && "$release_result" != *STATUS* ]]; then
-	print_result "Inherited dependency hold is not released as a stale-recovery fuse" 0
+gh42779_multi=$(printf '_Supersedes #%s - this issue is the consolidated spec._\n' 10 20 30 40 50 99990)
+if release_result=$(gh42779_release "$gh42779_labels" "$gh42779_escalated" '[[]]' "$gh42779_multi" 2>&1) &&
+	[[ "$release_result" == *STALE_RECOVERY_RELEASED* ]]; then
+	print_result "Escalation beyond the fifth parent is found" 0
 else
-	print_result "Inherited dependency hold is not released as a stale-recovery fuse" 1 "$release_result"
+	print_result "Escalation beyond the fifth parent is found" 1 "$release_result"
 fi
-release_result=$(gh42779_release '{"name":"status:blocked"},{"name":"needs-ai-recovery"}' "$gh42779_escalated")
-if [[ "$release_result" != *COMMENT* && "$release_result" != *STATUS* ]]; then
-	print_result "Unconsolidated issue cannot borrow another issue's escalation" 0
-else
-	print_result "Unconsolidated issue cannot borrow another issue's escalation" 1 "$release_result"
-fi
+gh42779_refuses "Independent parent circuit prevents release" "$gh42779_labels" \
+	"$(jq -sc 'add' <<<"$gh42779_escalated $gh42779_circuit")"
+gh42779_refuses "A second parent circuit prevents release" "$gh42779_labels" "$gh42779_escalated" \
+	'[[]]' "${gh42779_body}"$'\n_Supersedes #99991 - this issue is the consolidated spec._' "$gh42779_circuit"
+gh42779_refuses "Released parent escalation is not inherited" "$gh42779_labels" \
+	"$(jq -sc 'add' <<<"$gh42779_escalated $gh42779_retry")"
+gh42779_refuses "Untrusted parent cannot supply evidence" "$gh42779_labels" "${gh42779_escalated/COLLABORATOR/NONE}"
+gh42779_refuses "Different maintainer cannot borrow a retry" "$gh42779_labels" "$gh42779_escalated" "${gh42779_retry/maintainer/other}"
+gh42779_refuses "Inherited dependency hold is not released" "$gh42779_labels,needs-dependency" "$gh42779_escalated"
+gh42779_refuses "Unconsolidated issue cannot borrow an escalation" "${gh42779_labels/consolidated/unconsolidated}" "$gh42779_escalated"
 
 # =============================================================================
 # Summary
