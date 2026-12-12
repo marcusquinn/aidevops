@@ -12,19 +12,16 @@ import {
   selectRuntimePoolAccount,
 } from "./oauth-pool.mjs";
 import { assertNoSentinelWithoutPoolAccounts } from "./oauth-pool-display.mjs";
-import {
-  addBetaQueryParam,
-  buildRequestHeaders,
-  transformRequestBody,
-  transformResponseStream,
-} from "./provider-auth-request.mjs";
+import { transformResponseStream } from "./provider-auth-request.mjs";
 import {
   isOpenAIAuthFailureResponse,
   isOpenAIUsageLimitResponse,
   parseRetryAfterMs,
-  transformOpenAIRequestBody,
 } from "./openai-provider-auth.mjs";
-import { isCodexBackendRequest } from "./openai-codex-request.mjs";
+import {
+  anthropicRequest, buildProviderRequest, POOL_MARKER, recoverOpenAISeat,
+  requestBodyAllowed, selectOpenAISeat, transformedBody,
+} from "./v2-provider-request.mjs";
 import { usageUpdateFromHeaders } from "./oauth-pool-ordering.mjs";
 import { createCacheKeepalive } from "./cache-keepalive.mjs";
 
@@ -40,91 +37,6 @@ function affinityKey(event) {
     event.model?.providerID || "",
     event.model?.id || event.model?.modelID || "",
   ].join(":");
-}
-
-function requestBodyAllowed(request) {
-  return !["GET", "HEAD"].includes(request.method.toUpperCase());
-}
-
-async function transformedBody(request, provider, sessionID, rawBody) {
-  if (provider === "xai" || !requestBodyAllowed(request)) return undefined;
-  // The V2 HTTP hook receives already-encoded bytes; decoding them as text is lossy.
-  if (request.headers.get("content-encoding")) return undefined;
-  const body = rawBody ?? await request.clone().text().catch(() => null);
-  if (body === null) return undefined;
-  return provider === "anthropic"
-    ? transformRequestBody(body, { sessionID })
-    : transformOpenAIRequestBody(body);
-}
-
-function rebuildRequest(request, url, headers, body) {
-  const init = {
-    method: request.method,
-    headers,
-    redirect: request.redirect,
-    signal: request.signal,
-  };
-  if (requestBodyAllowed(request)) init.body = body ?? request.body;
-  if (typeof init.body === "string") headers.delete("content-length");
-  // Node requires duplex when forwarding the original ReadableStream body.
-  else if (init.body) init.duplex = "half";
-  return new Request(url, init);
-}
-
-function anthropicRequest(request, accessToken, body) {
-  const headers = buildRequestHeaders(request, {}, accessToken);
-  const betaRequest = addBetaQueryParam(request);
-  const url = betaRequest instanceof Request ? betaRequest.url : betaRequest.toString();
-  return rebuildRequest(request, url, headers, body);
-}
-
-const CODEX_RESPONSES = "https://chatgpt.com/backend-api/codex/responses";
-const POOL_MARKER = "aidevops-oauth-pool";
-
-// GH#42731: without a native ChatGPT credential the host builds a Platform
-// request. Only our activation marker authorizes switching that request to OAuth.
-function pooledOpenAIRequest(request) {
-  const url = new URL(request.url);
-  if (url.origin === "https://chatgpt.com" && isCodexBackendRequest(request)) return true;
-  if (request.headers.get("authorization") !== `Bearer ${POOL_MARKER}`) return false;
-  if (url.origin !== "https://api.openai.com" || url.pathname !== "/v1/responses" || request.method !== "POST") {
-    throw new Error("[aidevops] Unsupported OpenAI OAuth pool destination");
-  }
-  return true;
-}
-
-function codexBody(body) {
-  const payload = JSON.parse(body);
-  payload.store = false;
-  payload.stream = true;
-  payload.instructions ??= "You are a coding assistant.";
-  delete payload.max_output_tokens;
-  delete payload.temperature;
-  delete payload.top_p;
-  return JSON.stringify(payload);
-}
-
-function openAIRequest(request, account, body) {
-  const headers = new Headers(request.headers);
-  headers.set("authorization", `Bearer ${account.access}`);
-  headers.delete("chatgpt-account-id");
-  if (account.accountId) headers.set("chatgpt-account-id", account.accountId);
-  if (isCodexBackendRequest(request)) return rebuildRequest(request, request.url, headers, body);
-  headers.delete("openai-organization");
-  headers.delete("openai-project");
-  return rebuildRequest(request, CODEX_RESPONSES, headers, body === undefined ? body : codexBody(body));
-}
-
-function xaiRequest(request, account) {
-  const headers = new Headers(request.headers);
-  headers.set("authorization", `Bearer ${account.access}`);
-  return rebuildRequest(request, request.url, headers, undefined);
-}
-
-function buildProviderRequest(provider, request, account, body) {
-  if (provider === "anthropic") return anthropicRequest(request, account.access, body);
-  if (provider === "xai") return xaiRequest(request, account);
-  return openAIRequest(request, account, body);
 }
 
 const PROVIDER_ACTIVATION_ENV = {
@@ -183,18 +95,16 @@ function hasExplicitStaticXAIKey() {
   );
 }
 
-async function unavailableOpenAISeat(runtime, event) {
-  // V2 wraps HTTP hook exceptions in a generic stream error. Keep the
-  // actionable diagnostic in the plugin log and the interactive TUI.
-  const message = "No OpenAI pool account available; check account status and cooldowns";
-  console.error(`[aidevops] ${message}`);
-  if (!event.kind || event.kind === "primary") {
-    await runtime.tui?.showToast({
-      sessionID: event.sessionID,
-      body: { title: "OpenAI OAuth", message, variant: "error", duration: 10000 },
-    }).catch(() => {});
+async function selectRequestAccount(runtime, event, provider, retry) {
+  const checkEmpty = () => assertNoSentinelWithoutPoolAccounts(
+    provider, PROVIDER_ACTIVATION_ENV[provider], runtime.getPoolFilePath(),
+  );
+  if (provider === "openai") return selectOpenAISeat(runtime, event, retry, checkEmpty);
+  if (runtime.listAccounts(provider).length === 0) {
+    checkEmpty();
+    return null;
   }
-  throw new Error(`[aidevops] ${message}`);
+  return runtime.selectAccount(provider, retry?.seat || "");
 }
 
 function createHttpRequestHook(runtime) {
@@ -202,23 +112,12 @@ function createHttpRequestHook(runtime) {
     const provider = event.model?.providerID;
     const skipStaticXAI = provider === "xai" && hasExplicitStaticXAIKey();
     if (!SUPPORTED_PROVIDERS.has(provider) || skipStaticXAI) return;
-    if (provider === "openai" && !pooledOpenAIRequest(event.request)) return;
-    if (runtime.listAccounts(provider).length === 0) {
-      assertNoSentinelWithoutPoolAccounts(provider, PROVIDER_ACTIVATION_ENV[provider], runtime.getPoolFilePath());
-      if (provider === "openai" && !isCodexBackendRequest(event.request)) return unavailableOpenAISeat(runtime, event);
-      return;
-    }
     const key = affinityKey(event);
     // Retry state holds the seat key (email + optional orgId, GH#38959), so a
     // rate-limited Team seat does not also skip the same-email Personal seat.
     const retry = runtime.retryState.get(key);
-    const refreshed = retry?.retrySeat;
-    if (provider === "openai") runtime.retryState.delete(key);
-    const account = refreshed
-      ? runtime.listAccounts(provider).find((a) => poolAccountKey(a) === refreshed &&
-          ["active", "idle"].includes(a.status) && !(a.cooldownUntil > Date.now()))
-      : await runtime.selectAccount(provider, retry?.seat || "");
-    if (provider === "openai" && !account?.access) return unavailableOpenAISeat(runtime, event);
+    if (retry?.retrySeat) runtime.retryState.delete(key);
+    const account = await selectRequestAccount(runtime, event, provider, retry);
     if (!account?.access) return;
     runtime.activateProvider(provider);
     const original = event.request;
@@ -228,13 +127,13 @@ function createHttpRequestHook(runtime) {
     const body = await transformedBody(original, provider, event.sessionID, rawBody);
     event.request = buildProviderRequest(provider, event.request, account, body);
     runtime.requestAccounts.set(event.request, account);
-    if (refreshed) runtime.requestContexts.set(event.request, { refreshed: true });
+    if (retry?.retrySeat) runtime.requestContexts.set(event.request, { refreshed: true });
     if (rawBody !== null) runtime.requestContexts.set(event.request, {
       rawBody, url: original.url, method: original.method,
       headers: new Headers(original.headers), seat: poolAccountKey(account),
       sessionID: event.sessionID,
     });
-    if (provider !== "openai") runtime.retryState.delete(key);
+    runtime.retryState.delete(key);
     runtime.updateAccount(provider, poolAccountKey(account), {
       lastUsed: new Date().toISOString(),
       status: "active",
@@ -281,20 +180,10 @@ function createHttpResponseHook(runtime) {
         lastUsed: new Date().toISOString(),
       });
       runtime.retryState.set(key, { seat: poolAccountKey(account), delay: 0 });
+    } else if (authFailed && provider === "openai") {
+      runtime.retryState.set(key, await recoverOpenAISeat(runtime, account, context));
     } else if (authFailed) {
-      if (provider === "openai" && !context?.refreshed) {
-        // Let the host rebuild/recheck the request rather than replaying a
-        // consumed stream outside its egress hooks. Never cache token material.
-        if (await runtime.refreshOpenAI(account)) {
-          runtime.retryState.set(key, { refreshSeat: poolAccountKey(account) });
-          return;
-        }
-        // A failed refresh already applies its own backoff.
-      } else if (provider !== "openai" || runtime.listAccounts(provider).some((current) =>
-        poolAccountKey(current) === poolAccountKey(account) && current.access === account.access)) {
-        // Do not penalize a new sign-in that replaced the rejected bearer in flight.
-        runtime.rejectAccount(provider, account);
-      }
+      runtime.rejectAccount(provider, account);
       runtime.retryState.set(key, { seat: poolAccountKey(account), delay: 0 });
     }
     if (provider === "anthropic") event.response = transformResponseStream(event.response);
