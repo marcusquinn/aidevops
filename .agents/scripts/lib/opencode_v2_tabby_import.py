@@ -51,7 +51,8 @@ def _prepare_v2(ids: list[str], ctx: Ctx) -> tuple[bool, str]:
     if load_loopback_service(ctx.service_json) is None:
         print("V2 service is offline or not on loopback; start opencode2 before applying.", file=sys.stderr)
         return False, ""
-    assert ctx.v2_db is not None
+    if ctx.v2_db is None:
+        raise ValueError("V2 database path is required before backup")
     backup = str(backup_v2_db(ctx.v2_db))
     print(f"V2 SQLite backup written: {backup}")
     return True, backup
@@ -62,7 +63,8 @@ def import_and_verify(ids: list[str], where: dict[str, Path], ctx: Ctx) -> tuple
     if not ok:
         return False, ""
     failures = _import_selected(ids, where, ctx)
-    assert ctx.v2_db is not None
+    if ctx.v2_db is None:
+        raise ValueError("V2 database path is required before parity verification")
     for sid in ids:
         if sid in failures:
             passed, reason = False, failures[sid]
