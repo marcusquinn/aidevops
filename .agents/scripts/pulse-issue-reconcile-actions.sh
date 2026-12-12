@@ -800,11 +800,27 @@ _pir_stranded_supersession_at() {
 	local slug="$1"
 	local issue_num="$2"
 	local successor="$3"
-	local comments="" latest=""
+	local comments="" latest="" login="" permission="" writers=""
 	comments=$(gh api --paginate "repos/${slug}/issues/${issue_num}/comments?per_page=100" 2>/dev/null) || return 1
-	latest=$(printf '%s' "$comments" | jq -rs --arg n "$successor" '
+	# #aidevops:trust-boundary — mirror dependency-supersession-lib.sh: a
+	# CONTRIBUTOR marker is trusted only when its author has write permission.
+	while IFS= read -r login; do
+		[[ -n "$login" ]] || continue
+		permission=$(gh api "repos/${slug}/collaborators/${login}/permission" --jq '.permission' 2>/dev/null) || continue
+		case "$permission" in
+		admin | maintain | write) writers+="${login} " ;;
+		esac
+	done < <(printf '%s' "$comments" | jq -rs --arg n "$successor" '
 		[flatten[] | select(type == "object")
-			| select((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))
+			| select(.author_association == "CONTRIBUTOR")
+			| select((.body // "") | gsub("\r"; "") | split("\n") | map(select(test("\\S"))) | (.[0] // "")
+				| test("^\\s*Superseded by #" + $n + "\\b"; "i"))
+			| (.user.login // empty) | strings | select(test("^[A-Za-z0-9_-]+\\z")) | ascii_downcase] | unique[]' 2>/dev/null)
+	latest=$(printf '%s' "$comments" | jq -rs --arg n "$successor" --arg writers "$writers" '
+		($writers | split(" ")) as $allowed
+		| [flatten[] | select(type == "object")
+			| select(((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))
+				or (.author_association == "CONTRIBUTOR" and ((.user.login // "" | ascii_downcase) as $u | $allowed | index($u))))
 			| select((.body // "") | gsub("\r"; "") | split("\n") | map(select(test("\\S"))) | (.[0] // "")
 				| test("^\\s*Superseded by #" + $n + "\\b"; "i"))
 			| (.created_at // empty)] | max // ""' 2>/dev/null) || return 1
