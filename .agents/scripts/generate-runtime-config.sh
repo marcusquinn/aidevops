@@ -225,6 +225,7 @@ sys.path.insert(0, script_dir)
 
 try:
     from agent_config import discover_primary_agents
+    from interactive_profiles import recorded_profiles
 except Exception:
     sys.exit(1)
 
@@ -246,6 +247,20 @@ if not isinstance(configured, dict):
 expected = set(sorted_agents.keys())
 actual = {name for name, value in configured.items() if not (isinstance(value, dict) and value.get("disable") is True)}
 
+# A previous install can have all the right names but the wrong selector.
+# Skip operator overrides, including changes to the visibility flag alone.
+managed = recorded_profiles(config_path)
+for name, generated in sorted_agents.items():
+    profile = configured.get(name)
+    expected_hidden = generated.get("hidden")
+    if not isinstance(profile, dict) or expected_hidden is None:
+        continue
+    if name in managed and profile != managed[name]:
+        continue
+    if generated["prompt"] != (profile.get("system") or profile.get("prompt")):
+        continue
+    if bool(profile.get("hidden")) != expected_hidden:
+        sys.exit(1)
 sys.exit(0 if expected <= actual else 1)
 PY
 	return $?

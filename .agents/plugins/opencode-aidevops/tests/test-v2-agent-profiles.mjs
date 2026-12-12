@@ -29,10 +29,10 @@ function editor(initial = []) {
   };
 }
 
-test("V2 and V1 derive all main agents from the same index and canonical prompt files", () => {
+test("V2 exposes one coordinator without removing indexed worker profiles", () => {
   const root = new URL("../../../", import.meta.url).pathname;
   const profiles = loadV2PrimaryProfiles(root);
-  assert.equal(profiles.length, 16);
+  assert.equal(profiles.length, 18);
   const build = profiles.find((profile) => profile.name === "Build+");
   const source = readFileSync(join(root, "build-plus.md"), "utf8").trim();
   assert.ok(build.system.startsWith(source.slice(source.indexOf("<!-- SPDX-License-Identifier:"))));
@@ -40,17 +40,15 @@ test("V2 and V1 derive all main agents from the same index and canonical prompt 
   for (const { name } of profiles) assert.ok(build.system.includes(name));
   assert.ok(build.system.length < source.length);
   const target = editor([{ id: "build", mode: "primary", permissions: [] }]);
-  assert.equal(registerV2PrimaryProfiles(target, profiles), true);
+  assert.equal(registerV2PrimaryProfiles(target, profiles, {}), true);
   assert.equal(target.selected, "Build+");
   assert.equal(target.get("build"), undefined);
-  assert.equal(target.get("Build+").mode, "primary");
-  assert.equal(target.agents.size, 16);
   assert.deepEqual(target.list().filter((agent) => !agent.hidden).map((agent) => agent.id), ["Build+"]);
-  for (const agent of target.list()) assert.equal(agent.mode, "primary");
-  const explicit = editor();
-  registerV2PrimaryProfiles(explicit, profiles, { AIDEVOPS_SPECIALIST_VISIBILITY: "show" });
-  assert.equal(explicit.list().filter((agent) => !agent.hidden).length, 16);
-  assert.deepEqual(explicit.get("PR").permissions, target.get("PR").permissions);
+  assert.ok(target.list().every((agent) => agent.mode === "primary"));
+  const expanded = editor();
+  registerV2PrimaryProfiles(expanded, profiles, { AIDEVOPS_SPECIALIST_VISIBILITY: "show" });
+  assert.deepEqual(expanded.list(), target.list().map((agent) => ({ ...agent, hidden: false })));
+  assert.equal(target.agents.size, profiles.length);
   assert.equal(target.get("PR").system, readFileSync(join(root, "pr.md"), "utf8").trim());
 });
 
@@ -66,6 +64,7 @@ test("V2 preserves operator agents and restrictive canonical tool rules", () => 
     const target = editor([{ id: "build", mode: "primary", permissions: [] }, custom]);
     assert.equal(registerV2PrimaryProfiles(target, profiles), true);
     assert.equal(target.get("Review"), custom);
+    assert.equal(custom.hidden, false);
     const clean = editor();
     registerV2PrimaryProfiles(clean, profiles);
     assert.deepEqual(clean.get("Review").permissions, [

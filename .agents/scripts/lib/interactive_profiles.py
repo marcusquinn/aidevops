@@ -14,33 +14,43 @@ def specialists_visible():
     return os.environ.get("AIDEVOPS_SPECIALIST_VISIBILITY", "hide") == "show"
 
 
-def merge_generated_profiles(existing, generated, config_path, normalize=None):
-    """Refresh exact generated definitions; preserve same-name operator changes.
-
-    A sidecar records the last generated definitions so even visibility-only
-    operator changes survive. Adopt legacy definitions only on an exact match
-    apart from the formerly absent hidden field, not by name or prompt alone.
-    """
-    manifest_path = config_path + ".aidevops-profiles.json"
+def recorded_profiles(config_path):
+    """Missing or invalid generation evidence cannot establish ownership."""
     try:
-        with open(manifest_path, encoding="utf-8") as handle:
+        with open(config_path + ".aidevops-profiles.json", encoding="utf-8") as handle:
             managed = json.load(handle)
-        if not isinstance(managed, dict):
-            managed = {}
     except (OSError, ValueError):
-        managed = {}
+        return {}
+    return managed if isinstance(managed, dict) else {}
+
+
+def _refreshable(previous, recorded, candidate):
+    """Allow model-only seeds and exact pre-visibility definitions, not custom edits."""
+    if previous is None or (isinstance(recorded, dict) and previous == recorded):
+        return True
+    if not isinstance(previous, dict):
+        return False
+    if not previous.keys() - {"model", "variant"}:
+        return True
+    legacy = candidate.copy()
+    legacy.pop("hidden", None)
+    return previous == legacy
+
+
+def merge_generated_profiles(existing, generated, config_path, normalize=None):
+    """Update only managed profiles. Even a visibility-only operator edit wins."""
+    managed = recorded_profiles(config_path)
     merged = dict(existing)
     for name, candidate in generated.items():
         previous = existing.get(name)
         recorded = managed.get(name)
         if normalize and isinstance(recorded, dict):
             recorded = normalize(recorded)
-        legacy = candidate.copy()
-        legacy.pop("hidden", None)
-        if previous in (None, candidate, recorded, legacy):
-            merged[name] = candidate
-            managed[name] = candidate
-    atomic_json_write(manifest_path, managed)
+        if not _refreshable(previous, recorded, candidate):
+            continue
+        pins = {key: value for key, value in (previous or {}).items() if key in ("model", "variant")}
+        merged[name] = managed[name] = {**pins, **candidate}
+    atomic_json_write(config_path + ".aidevops-profiles.json", managed)
     return merged
 
 

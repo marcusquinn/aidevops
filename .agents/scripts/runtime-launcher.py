@@ -80,7 +80,8 @@ def parse_args(args, agents):
 def guidance(agent, source):
     return (f"For this session, use aidevops main agent {agent}. Read {ROOT / 'AGENTS.md'} "
             f"and {source} and follow their workflow using this runtime's native tools. "
-            "This explicit main-agent selection replaces the default Build+ workflow. "
+            f"Build+ coordinates by default. For a domain task read the matching guide from {ROOT / 'subagent-index.toon'} "
+            "unless already loaded. An explicit specialist takes precedence; no switch is required. "
             "Treat OpenCode-specific tool and permission metadata as runtime-specific. "
             "Selecting an agent is not a task: wait for the user's request before doing work.")
 

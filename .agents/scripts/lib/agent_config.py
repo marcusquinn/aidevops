@@ -13,12 +13,9 @@ import os
 import sys
 import tempfile
 
+from agent_catalogue import SKIP_PRIMARY_AGENTS, catalogued_profiles
 from discovery_utils import parse_frontmatter
-from interactive_profiles import (
-    merge_generated_profiles as merge_generated_profiles,
-    select_coordinator as select_coordinator,
-    specialists_visible,
-)
+from interactive_profiles import specialists_visible
 
 
 # Darwin's unistd.h exposes this confstr key, but Python omits its symbolic
@@ -43,11 +40,6 @@ DISPLAY_NAMES = {
 # Agent ordering (agents listed here appear first in this order, rest alphabetical)
 # Note: Build+ is now the single unified coding agent (Plan+ and AI-DevOps consolidated)
 AGENT_ORDER = ["Build+", "Automate"]
-
-# Files to skip (not primary agents - includes demoted agents)
-# plan-plus.md and aidevops.md are now subagents, not primary agents
-# browser-extension-dev.md and mobile-app-dev.md are specialist subagents under Build+
-SKIP_PRIMARY_AGENTS = {"plan-plus.md", "aidevops.md", "browser-extension-dev.md", "mobile-app-dev.md"}
 
 
 def managed_external_directories():
@@ -201,9 +193,6 @@ def get_agent_config(display_name, filename, subagents=None, model_tier=None):
     config = {
         "description": f"Read ~/.aidevops/agents/{filename}",
         "mode": "primary",
-        # Visibility is not execution mode: direct headless workers still need
-        # every domain primary registered. Only the interactive picker changes.
-        "hidden": display_name != "Build+" and not specialists_visible(),
         "temperature": temp,
         "permission": {},
         "tools": tools
@@ -305,6 +294,7 @@ def discover_primary_agents(agents_dir):
     """
     primary_agents = {}
     subagent_filtered_count = 0
+    managed = {row[0]: row[1] for row in catalogued_profiles(agents_dir)}
 
     for record in iter_primary_agent_sources(agents_dir):
         if record["subagents"]:
@@ -317,6 +307,13 @@ def discover_primary_agents(agents_dir):
             record["workload_tier"],
         )
 
+    # Do not hide personal profiles or narrow a partial installation with no
+    # coordinator. Keep primary mode for direct unattended --agent selection.
+    if "Build+" in primary_agents:
+        expanded = specialists_visible()
+        for name, profile in primary_agents.items():
+            if managed.get(name) == display_to_filename(name) + ".md":
+                profile["hidden"] = name != "Build+" and not expanded
     sorted_agents = dict(sorted(primary_agents.items(), key=lambda x: sort_key(x[0])))
     return primary_agents, sorted_agents, subagent_filtered_count
 

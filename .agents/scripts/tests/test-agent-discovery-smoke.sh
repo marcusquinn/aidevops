@@ -561,6 +561,8 @@ for writer, profile in [("agent-discovery.py", "v1"), ("agent-discovery.py", "v2
     home = root / (writer + profile)
     agents = home / ".aidevops/agents"
     shutil.copytree(root / "agents", agents)
+    shutil.copyfile(scripts.parent / "subagent-index.toon", agents / "subagent-index.toon")
+    (agents / "personal.md").write_text("---\nmode: primary\n---\nPersonal\n")
     config_dir = home / ".config/opencode"
     config_dir.mkdir(parents=True)
     config_path = config_dir / "opencode.json"
@@ -581,6 +583,7 @@ for writer, profile in [("agent-discovery.py", "v1"), ("agent-discovery.py", "v2
     config = generate()
     assert config["default_agent"] == "Build+"
     assert config[key]["Build+"]["hidden"] is False
+    assert not config[key]["Personal"].get("hidden")
     research = config[key]["Research"]
     assert research["mode"] == "primary" and research["hidden"] is True
     env["AIDEVOPS_SPECIALIST_VISIBILITY"] = "show"

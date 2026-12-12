@@ -19,6 +19,10 @@ source files, purposes, workload tiers and triggers. `reference/domain-index.md`
 maps task intent to deeper guidance. These files, not a host's picker, are the
 discovery surface for Claude, OpenCode, Codex and Antigravity alike.
 
+Use `scripts/subagent-index-helper.sh profiles` to list guides and worker
+targets, or `profiles audio` to narrow the result and show declared routes.
+The unfiltered view reads only the index; neither command activates tools.
+
 1. Search the index by intent or name, then read the matching canonical root
    guide and its relevant specialist entry points before acting. Do not load
    every domain prompt into the initial conversation.

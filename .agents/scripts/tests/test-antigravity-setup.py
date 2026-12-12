@@ -43,6 +43,7 @@ def _build_fixture_agents(root: Path, agents_body: str = "# AI DevOps\n\nCore ru
     (agents / "scripts/commands").mkdir(parents=True)
     (agents / "hooks").mkdir(parents=True)
     (agents / "VERSION").write_text("3.99.0\n", encoding="utf-8")
+    shutil.copyfile(SCRIPTS.parent / "subagent-index.toon", agents / "subagent-index.toon")
     (agents / "AGENTS.md").write_text("---\nmode: subagent\n---\n\n" + agents_body, encoding="utf-8")
     (agents / "build-plus.md").write_text(
         "---\ndescription: Build+ unified workflow\nmode: primary\ntools:\n  read: true\n  edit: true\n  bash: true\n---\n\n# Build+\n",
