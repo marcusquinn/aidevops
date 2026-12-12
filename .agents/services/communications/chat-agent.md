@@ -115,10 +115,54 @@ Add the DAV secrets to `secrets`, put `localRoot` under `sandbox.protectRoots` (
 1. **Create the agent user** (admin): display name such as "Team AI", member of no privileged groups. Sign in once as it and create an app password (Settings → Security → Devices & sessions). Store both with `aidevops secret set`.
 2. **Share what it needs** as that user's shares: project folders (edit), calendars and task lists (CalDAV), a shared address book (CardDAV). Notes app: set its `notesPath` to the shared notes folder (`PUT /apps/notes/api/v1/settings`). A folder that already contains shares cannot be re-shared (HTTP 403); files posted in channels the agent belongs to are shared with it automatically.
 3. **Enable notify_push** for instant mentions (below). Without it the agent still works, polling every 20 s.
-4. **Configure the profile** (`chat-agent-helper.sh setup <profile>`): `nextcloud.url`, secret names, `opencode.workdir` (the repo whose agents and guidance the sessions should use), `opencode.agent`, `opencode.model`, `opencode.variant` (reasoning effort, e.g. `high`; required for creative executors such as `affinity`, which refuse to run when the parent session's model or effort is not observed: set it, or the Task fails with "Creative parent model/effort unavailable"), `systemPromptFile` (role, scope, response style, authorisation rules, the file-link rule above), `allowGroups`, `pathMap`, `sandbox`.
+4. **Configure the profile** (`chat-agent-helper.sh setup <profile>`): `nextcloud.url`, secret names, `opencode.workdir` (the repo whose agents and guidance the sessions should use), `opencode.agent`, `opencode.model`, `opencode.variant` (reasoning effort, required for creative delegation; see below), `systemPromptFile` (role, scope, response style, authorisation rules, the file-link rule above), `allowGroups`, `pathMap`, `sandbox`.
 5. `doctor`, then `install`. Add the agent user to channels; it answers @mentions there.
 
 On a dedicated machine use launchd user agents with automatic login, or the jobs start only after someone logs in.
+
+### Model, effort and profile-specific instructions
+
+Merge these fields into the profile's existing `opencode` object. This is an
+example, not a global default. Check the **profile server's** connected provider
+and supported variants; an interactive client can have a different catalogue.
+
+```json
+{
+  "model": "openai/gpt-6.3-astra",
+  "variant": "high"
+}
+```
+
+Keep `variant` separate from the model ID. If a creative task reports
+`Creative parent model/effort unavailable`, check both fields on the parent
+turn before changing file permissions. The specialist needs to inherit both.
+
+For site-specific procedures, keep `systemPromptFile` and optionally merge
+this example into `opencode.env`. `OPENCODE_CONFIG_CONTENT` is a JSON **string**.
+Preserve any existing settings and instructions. Substitute a trusted,
+operator-controlled file readable by the sandbox, not a channel upload.
+This affects every room on that profile.
+
+```json
+{
+  "OPENCODE_CONFIG_CONTENT": "{\"instructions\":[\"/absolute/path/to/chat-workflow.md\"]}"
+}
+```
+
+For an installed profile, check `chat-agent-helper.sh status <profile>` and
+wait for active and queued work to finish. Restart only the affected roles:
+
+- Model, effort or `systemPromptFile`: `chat-agent-helper.sh restart <profile> bridge`.
+  The bridge sends the model and variant on each new or resumed prompt.
+  Existing rooms pick them up on their next turn; do not use `!reset`.
+- Server environment or sandbox: `chat-agent-helper.sh restart <profile> server`.
+  If changing both roles, restart the server first and verify health before
+  restarting the bridge.
+
+Compare `chat-agent-helper.sh rooms <profile>` before and after. Verify the next
+assistant turn's model and effort, not just the startup log. For native artwork,
+follow the [Affinity Talk workflow](../../tools/design/affinity-setup.md#nextcloud-talk-working-copies):
+a headless chat server does not make a desktop app headless.
 
 ### Provisioned channels (optional)
 
