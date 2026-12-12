@@ -10,6 +10,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.403] - 2026-12-12
+
+### Added
+
+- add bounded OpenCode v2 incident reporting (#42717)
+
+### Changed
+
+- Maintenance: mark t19669 complete (pr:#42733 completed:2026-12-12) (#42734)
+- GH#42711 fix(headless): restore V2 OpenAI OAuth and route standard and thinking to GPT-6.3 Astra (#42713)
+- Maintenance: track inherited CI failures t19668 and t19669 (#42730)
+
+### Fixed
+
+- preserve assistant completions and verify V1 transcript imports (#42722)
+- Restore generated slash commands in isolated OpenCode 2 profiles (#42737)
+- bound terminal blocker circuit fixtures (t19669, GH#42729) (#42733)
+- install ripgrep for affected script suites (#42732)
+- Clarify when it is safe to close a session (#42725)
+
 ## [3.39.402] - 2026-12-12
 
 ### Added
