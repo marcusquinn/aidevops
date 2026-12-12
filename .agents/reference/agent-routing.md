@@ -86,7 +86,7 @@ set lives in `configs/worker-permission-policy.json`.
 - Use `simple` only for bounded, low-consequence advisory work with objective parent-verifiable evidence. The parent must validate the result; fluent output alone is not successful completion.
 - A thinking-tier parent does not require thinking-tier children. When reliable, offload bounded, independent, output-heavy discovery, analysis, and tool work to simple or standard children; keep small low-output calls direct when delegation overhead outweighs context savings.
 - Batch independent children in one parallel call. Require final-only summaries with the decision, evidence (paths/lines or commands), uncertainty, and next action; raw logs stay in child context and the parent owns synthesis.
-- Keep the parent progressing on non-overlapping work. Do not finalize with children pending; use their returned evidence or complete the work locally and disregard late results.
+- Keep the parent progressing on non-overlapping work. If only an asynchronous child remains, end the current response with a short progress update so the host can deliver its result. Do not reason in a waiting loop. This is a yield, not completion; integrate the result when it arrives.
 - Subagents must not dispatch further subagents. OpenCode clamps configured child reasoning to the parent's known effort only for the exact same model. Different models retain their tier's reasoning: effort names are not comparable compute budgets across models. A medium parent does not globally cap children at medium.
 - Browser children use `playwright` (Playwright) by default. `playwriter` (Playwriter) is a different, legacy tool: delegate to it only when the user's own message names Playwriter, never from "Playwright", "browser" or a paraphrase, and never auto-correct one name into the other (GH#35617; `tools/browser/browser-automation.md`).
 - OpenCode `playwright` children in interactive and headless sessions prefer connected GPT-6 Luna xhigh for bounded browser operations even under a standard/thinking parent. This does not change the simple tier. Explicit agent model pins win. If Luna is unavailable, use connected Sol medium or the connected parent model/effort; if Luna was removed from the simple route, use normal tier routing. Report browser state and evidence to the parent on capability failure; do not automatically replay clicks or escalate a child that has acted on a site. The parent can continue with its existing model or explicitly request a fresh, bounded stronger child after assessing effects. Model/variant labels do not prove a cost saving; compare verified outcomes, retries and allowance use before broadening.
@@ -246,6 +246,21 @@ tokens per call. Choose pragmatic, reversible routes using the task, current
 pricing and available outcomes; a separate benchmark project is not a prerequisite.
 Keep workload tier, concrete model and reasoning effort distinct; current defaults
 and estimate limitations live in `tools/context/model-routing.md`.
+
+On OpenCode 2, begin a new managed `research-only` prompt with `[effort:simple]`
+or `[effort:standard]` to request a configured route from the parent's provider.
+The adapter checks host availability and the same-model effort ceiling. It leaves resumed
+children, pins, operator agents, restricted conversations, bound local policy and
+unknown routes to the host. `AIDEVOPS_V2_RESEARCH_ROUTING=0` restores inheritance.
+A different child model is indistinguishable from a pin during native retry;
+keep host retry rather than inferring permission to switch from the tier label.
+Child ancestry and a matching configured effort are observations, not proof that
+the router chose a model or that the result was accepted.
+
+For example, in a matched two-file lookup on V2.4.6 both routes gave the
+correct answer. Delegating reduced peak parent input from 19,286 to 16,616
+tokens but raised whole-family usage from 35,632 to 80,156 tokens including
+cache. Prefer direct lookup in this case, not a blanket ban on delegation.
 
 - Delegate when a child can discard substantial irrelevant material or investigate an independent question. Use tools directly for deterministic answers or small results already needed by the parent; do not buy a second opinion merely for reassurance.
 - Supply the question, narrow source scope, acceptance evidence and stop condition rather than the whole parent transcript. Request a few hundred words when sufficient; summary length and advisory output limits do not cap hidden reasoning or total work.

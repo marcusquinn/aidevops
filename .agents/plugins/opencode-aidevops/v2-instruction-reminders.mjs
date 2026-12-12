@@ -10,8 +10,19 @@ function deliveredSources(part) {
   if (typeof text !== "string") return [];
   const entries = part?.metadata?.experimental?.instructions;
   if (!Array.isArray(entries)) return [text];
-  const delivered = entries.map((entry) => entry?.text)
-    .filter((source) => typeof source === "string" && text.includes(source));
+  const delivered = [];
+  for (const entry of entries) {
+    const source = entry?.text;
+    if (typeof source !== "string" || !text.includes(source)) continue;
+    // 2.4.6 joins the global and project guides in ONE core metadata
+    // entry. Split only at its native separator, never trim a body or
+    // search arbitrary system prose for something resembling a guide.
+    if (typeof entry.key === "string" && entry.key.startsWith("core/instruction") && source.startsWith("Instructions from: ")) {
+      delivered.push(...source.split(/\n\n(?=Instructions from: \/[^\r\n]+\/AGENTS\.md\n)/));
+    } else {
+      delivered.push(source);
+    }
+  }
   return [text, ...delivered];
 }
 

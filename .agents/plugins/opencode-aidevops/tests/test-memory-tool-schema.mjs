@@ -15,11 +15,11 @@ import { createTools } from "../tools.mjs";
 
 const SCRIPTS_DIR = "/tmp/aidevops-test-scripts";
 
-function withMemoryHelper(fn) {
+async function withMemoryHelper(fn) {
   const dir = mkdtempSync(join(tmpdir(), "aidevops-memory-tool-"));
   writeFileSync(join(dir, "memory-helper.sh"), "#!/usr/bin/env bash\n", { mode: 0o755 });
   try {
-    return fn(dir);
+    return await fn(dir);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -41,6 +41,23 @@ describe("aidevops_memory tool schema", () => {
 });
 
 describe("aidevops_memory execution", () => {
+  test("feedback requires a specific recalled learning and explicit observed outcome", async () => {
+    await withMemoryHelper(async (scriptsDir) => {
+      const calls = [];
+      const memory = createTools(scriptsDir, (cmd) => {
+        calls.push(cmd);
+        return "recorded";
+      }).aidevops_memory;
+      const feedback = { action: "feedback", query: "mem_20260101000000_abcd1234", signal: "reused" };
+      for (const item of [{ query: "" }, { query: "topic" }, { signal: null }, { signal: "--value 10" }]) {
+        assert.match(await memory.execute({ ...feedback, ...item }), /Error: feedback/);
+      }
+      assert.equal(await memory.execute(feedback), "recorded");
+      assert.equal(calls.length, 1);
+      assert.match(calls[0], /feedback 'mem_20260101000000_abcd1234' --signal 'reused'$/);
+    });
+  });
+
   test("empty payload returns actionable validation without invoking helper", async () => {
     const calls = [];
     const result = await withMemoryHelper(async (scriptsDir) => {

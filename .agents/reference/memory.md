@@ -136,6 +136,15 @@ Inspired by [Ori Mnemos](https://github.com/aayoawoyemi/Ori-Mnemos) Q-value syst
 
 **Ranking:** FTS5 blended score = `bm25(learnings) - (usefulness_score * 0.3)`. Hybrid (RRF): usefulness added as third signal. Default recall excludes debunked/retracted and superseded rows before access tracking, so simply seeing a false memory no longer keeps it fresh. Call `feedback` after tasks where recalled memories contributed; use `feedback <id> --signal false` when a retrieved memory is disproven.
 
+FTS weights the keyword score of automatic batch-review `CONTEXT` entries at
+one quarter until positive feedback exists. It does not remove them, penalise
+manual notes, or change exact lookups. Text recall prints the target ID; JSON
+retains scores and access counts. In OpenCode, use `aidevops_memory` with
+`action: "feedback"`, `query` set to the complete local `mem_...` ID, and
+`signal: "cited"`, `"reused"` or `"dead_end"` for an observed outcome.
+Do not rate every result or ask the user to grade routine searches. A hit is
+not reuse. The score and corresponding outcome commit together.
+
 ## Pattern Tracking
 
 Handled by cross-session memory and pulse supervisor outcome observation (Step 2a). Pulse observes success/failure from GitHub PR state (merged vs closed-without-merge) and files improvement issues when patterns emerge. Commands: `/patterns refactor|report|recommend <type>`, `/route "task description"`. Note: `pattern-tracker-helper.sh` archived; pattern data in `memory.db` remains accessible.

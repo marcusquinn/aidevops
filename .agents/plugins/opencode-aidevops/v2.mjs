@@ -28,6 +28,8 @@ import {
   handleEvent,
   initObservability,
   recordObjectiveDecision,
+  recordRoutingDecision,
+  v2LifecycleReceipt,
 } from "./observability.mjs";
 import { createObjectiveReceiptTool } from "./objective-receipt-tool.mjs";
 import { createVersionDriftNotice } from "./deployed-version.mjs";
@@ -69,6 +71,7 @@ import {
 import { applyV2ContextBudget, readV2ContextBudget } from "./v2-context-budget.mjs";
 import { applyV2PermissionEvaluation } from "./v2-permission-evaluation.mjs";
 import { registerV2SubagentProfiles } from "./v2-subagent-profiles.mjs";
+import { createChildLineage, routeV2Research } from "./v2-subagent-routing.mjs";
 import { registerV2OnDemandMcpAgents } from "./v2-on-demand-mcp-agents.mjs";
 import { createV2ProviderAuthRuntime } from "./v2-provider-auth.mjs";
 import { bindV2RoutePolicy } from "./v2-route-policy.mjs";
@@ -289,6 +292,16 @@ export function createV2CompletionNormalizer() {
   };
 }
 
+// ctx.event.subscribe is server-wide, but setup and all its consumers
+// (including accounting, recovery and the bus) are location-scoped. Keep
+// global and legacy events with no location, not other projects' sessions.
+function ownsV2Event(location, event) {
+  const source = event?.location;
+  if (!location || !source) return true;
+  if (source.workspaceID && location.workspaceID !== source.workspaceID) return false;
+  return !source.directory || !location.directory || source.directory === location.directory;
+}
+
 export async function startEventLoop(ctx, handler) {
   let iterator;
   let stopped = false;
@@ -301,7 +314,8 @@ export async function startEventLoop(ctx, handler) {
       const next = await iterator.next();
       if (next.done) break;
       try {
-        await handler({ event: next.value?.event || next.value });
+        const event = next.value?.event || next.value;
+        if (ownsV2Event(ctx.location, event)) await handler({ event });
       } catch (error) {
         if (process.env.AIDEVOPS_PLUGIN_DEBUG === "1") {
           console.error(`[aidevops] V2 event handler failed: ${error.message}`);
@@ -522,9 +536,13 @@ export async function setupAidevopsV2(ctx) {
       join(AGENTS_DIR, "custom", "configs", "model-routing-table.json"),
       join(AGENTS_DIR, "configs", "model-routing-table.json"),
     ]);
+    const childLineage = createChildLineage(modelRouting);
+    let managedResearch = false;
     await register(registrations, ctx.agent.transform((editor) => {
       registerV2PrimaryProfiles(editor, primaryProfiles);
+      const existing = editor.get("research-only");
       registerV2SubagentProfiles(editor, { agentsDir: AGENTS_DIR, routing: modelRouting });
+      managedResearch = !existing && Boolean(editor.get("research-only"));
       // V1 managed-directory parity, including its read-only conversation exclusion;
       // before MCP agents so they inherit it from `general` (GH#35170).
       if (!isRestrictedConversation(conversation)) {
@@ -559,6 +577,10 @@ export async function setupAidevopsV2(ctx) {
       permissionBroker.recordToolCall(input, output);
       await toolExecuteBefore(input, output);
       event.input = output.args;
+      if (event.tool === "subagent" && !isRestrictedConversation(conversation)) {
+        await routeV2Research(event, { ctx, routing: modelRouting, policy: localOnlyPolicy,
+          assertRoute, managed: managedResearch, log: qualityLog });
+      }
       // t18905: after the gates, so only tools that will run are published.
       sessionBus.toolBefore(event);
       providerAuth.cacheKeepalive.toolStarted(event.sessionID, event.id);
@@ -568,7 +590,14 @@ export async function setupAidevopsV2(ctx) {
       const output = legacyToolOutput(event.result || {});
       // t18888: before quality hooks, so output scrubbing also covers peer messages.
       sessionBus.toolAfter(event, output);
-      await toolExecuteAfter(v1HookInput(event), output);
+      const input = v1HookInput(event);
+      const dir = process.env.AIDEVOPS_HEADLESS_PROMPT_DIR;
+      if (dir && process.env.AIDEVOPS_WORKER_RECOVERY_EFFECTIVE === "staged"
+          && event.tool === "read" && event.status === "completed"
+          && (event.input?.path ?? event.input?.filePath) === join(dir, "worker-recovery.md")) {
+        input.workerRecoveryRead = true;
+      }
+      await toolExecuteAfter(input, output);
       if (event.status === "completed") applyLegacyToolOutput(event.result, output);
     }));
     await register(registrations, ctx.shell.hook("create.before", async (event) => {
@@ -668,10 +697,13 @@ export async function setupAidevopsV2(ctx) {
     const heartbeat = installDbActivityHeartbeat();
     dbActivityHeartbeat = heartbeat;
     stopEvents = await startEventLoop(ctx, async (input) => {
+      const decision = childLineage(input.event);
+      if (decision) recordRoutingDecision(input.event.data.sessionID, decision);
       const completed = normalizeCompletion(input.event);
+      const lifecycle = v2LifecycleReceipt(input.event);
       const observeContext = { resolveSessionModel: (sessionID) => sessionModels.resolve(sessionID) };
       await Promise.all([
-        handleEvent(input, observeContext),
+        lifecycle ? handleEvent(lifecycle, observeContext) : undefined,
         completed ? handleEvent({ event: completed }, observeContext) : undefined,
         Promise.resolve(compactionContinuation.handleEvent(input)),
         compactionLoopGuard.handleEvent(input),

@@ -231,6 +231,16 @@ const transportReleases = [];
 // Public API
 // ---------------------------------------------------------------------------
 
+// A server subscription also carries catalogue refreshes and high-rate
+// lifecycle fragments. They have no V1 properties, so projecting each of
+// them used to write a nearly empty runtime:opencode row without a session.
+// Leave the original stream intact for permission, recovery and bus hooks.
+export function v2LifecycleReceipt(event) {
+  const sessionID = event?.data?.sessionID;
+  if (!sessionID || !/^session\.(?:created|deleted|execution\.|compaction\.|error|.*\.(?:failed|cancelled|retry))/.test(event.type)) return;
+  return { event: { type: event.type, properties: { sessionID } } };
+}
+
 /** Consume captured V2 step metadata into the existing OC1 recording contract. */
 export function consumeV2Completion(event, started, key) {
   const begin = started.get(key);
@@ -240,11 +250,15 @@ export function consumeV2Completion(event, started, key) {
     Number.isFinite(begin?.created), Number.isFinite(event?.created)].every(Boolean);
   if (!recordable) return null;
   started.delete(key);
+  // V2 reports disjoint counters, usually without V1's total.
+  const { input, output, reasoning, cache, total } = data.tokens;
+  const measured = [input, output, reasoning, cache?.read, cache?.write]
+    .reduce((sum, count) => sum + (Number.isFinite(count) ? count : 0), 0);
   return { type: "message.updated", properties: { info: {
     id: data.assistantMessageID, sessionID: data.sessionID, role: "assistant",
     providerID: begin.data.model.providerID, modelID: begin.data.model.id,
     agent: begin.data.agent, variant: begin.data.model.variant,
-    tokens: data.tokens, cost: data.cost, finish: data.finish,
+    tokens: { ...data.tokens, total: total ?? measured }, cost: data.cost, finish: data.finish,
     time: { created: begin.created, completed: event.created },
   } } };
 }
@@ -395,12 +409,15 @@ function handleMessageUpdated(event, context = {}) {
   if (!isCompletedAssistant) return;
 
   // Deduplicate — event may fire multiple times for same message
-  if (recordedMessages.has(msg.id)) return;
-  recordedMessages.add(msg.id);
+  const key = `${msg.sessionID}/${msg.id}`;
+  if (recordedMessages.has(key)) return;
+  recordedMessages.add(key);
 
   const routing = consumeRoutingDecision(msg);
+  const mode = process.env.AIDEVOPS_WORKER_RECOVERY_EFFECTIVE;
   recordOpenCodeRuntimeEvent(event, "message.completed", {
     ...partStreamSummaries.consume(msg),
+    ...(["inline", "staged", "fallback"].includes(mode) && { worker_recovery_mode: mode }),
     routing_tier: routing.tier || null,
     routing_candidate_index: routing.candidateIndex,
     routing_attempt: routing.attempt,
@@ -448,7 +465,7 @@ function handleMessageUpdated(event, context = {}) {
     requested_effort, resolved_effort, observed_effort, effort_source, provider_confirmed_effort,
     requested_model, observed_model, runtime_name, runtime_version, adapter_version,
     policy_fingerprint, billing_mode, cost_source, pricing_quality
-  ) VALUES (
+  ) SELECT
     ${sqlEscape(msg.sessionID)},
     ${sqlEscape(msg.id)},
     ${sqlEscape(msg.providerID)},
@@ -486,9 +503,15 @@ function handleMessageUpdated(event, context = {}) {
     ${sqlEscape(provenance.runtime_version)}, ${sqlEscape(provenance.adapter_version)},
     ${sqlEscape(provenance.policy_fingerprint)}, ${sqlEscape(provenance.billing_mode)},
     ${sqlEscape(provenance.cost_source)}, ${sqlEscape(provenance.pricing_quality)}
+  WHERE NOT EXISTS (
+    SELECT 1 FROM llm_requests WHERE session_id = ${sqlEscape(msg.sessionID)}
+      AND message_id = ${sqlEscape(msg.id)}
   );`;
 
-  sqliteExec(sql);
+  // The indexed session lookup and insert are a single SQLite write, even
+  // across independent plugin processes. Keep changes() on the same queued
+  // connection; no startup rebuild or deletion of historical observations.
+  sqliteExec(sql + sessionSummarySql(msg, cost, toolCallCount));
   // GH#41457: JSONL mirror consumed by token-use, dashboard, dataset and profile helpers.
   const inCost = calculateCost({ input: msg.tokens?.input, cache: msg.tokens?.cache }, msg.modelID);
   appendMetricsRecord(
@@ -496,30 +519,27 @@ function handleMessageUpdated(event, context = {}) {
     buildMetricsRecord(msg, { total: cost, input: inCost, output: Math.max(0, Math.round((cost - inCost) * 1e8) / 1e8) }, projectPath),
   );
   attachObjectiveMessage(msg);
-
-  // Update session summary (upsert)
-  updateSessionSummary(msg, cost, toolCallCount);
 }
 
 /**
  * Update the session_summaries table with aggregated data.
- * Uses INSERT OR REPLACE with accumulated values.
+ * Count only a new request in the immediately preceding INSERT.
  *
  * @param {object} msg - Assistant message
  * @param {number} cost - Pre-calculated cost for this request
  * @param {number} toolCallCount - Current tool call count for session
  */
-function updateSessionSummary(msg, cost, toolCallCount) {
+function sessionSummarySql(msg, cost, toolCallCount) {
   const now = new Date().toISOString();
   const projectPath = msg.path?.root || msg.path?.cwd || null;
   const hasError = msg.error ? 1 : 0;
 
-  const sql = `
+  return `
 INSERT INTO session_summaries (
   session_id, first_seen, last_seen, request_count,
   total_tokens_input, total_tokens_output, total_cost,
   total_tool_calls, total_errors, project_path, models_used
-) VALUES (
+) SELECT
   ${sqlEscape(msg.sessionID)},
   ${sqlEscape(now)},
   ${sqlEscape(now)},
@@ -531,7 +551,7 @@ INSERT INTO session_summaries (
   ${hasError},
   ${sqlEscape(projectPath)},
   ${sqlEscape(msg.modelID || "")}
-)
+WHERE changes() = 1
 ON CONFLICT(session_id) DO UPDATE SET
   last_seen = ${sqlEscape(now)},
   request_count = request_count + 1,
@@ -546,8 +566,6 @@ ON CONFLICT(session_id) DO UPDATE SET
     ELSE models_used
   END;
 `;
-
-  sqliteExec(sql);
 }
 
 /**
@@ -613,6 +631,7 @@ export function recordToolCall(input, output, intent, durationMs, intentSource) 
       success: isSuccess === 1,
       tool_name: toolName,
       outcome_category: outcomeCategory,
+      ...(input.workerRecoveryRead && isSuccess && { worker_recovery_read: true }),
     },
   });
   projectRuntimeEvent(runtimeEnvelope);

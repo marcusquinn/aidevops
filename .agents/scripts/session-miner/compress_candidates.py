@@ -50,7 +50,11 @@ def _summarize_cluster(observations: list[dict]) -> dict | None:
         "first_seen": min(timestamps) if timestamps else None,
         "last_seen": max(timestamps) if timestamps else None,
         "qualification_basis": basis,
-        "requires_judgment": len(polarities) > 1,
+        # Exact repeats used to be dropped before clustering. Keep their
+        # evidence local for review, not newly eligible for issue publication.
+        "requires_judgment": len(polarities) > 1 or (
+            not explicit and len({item["text"] for item in observations}) == 1
+        ),
         "contradictions": sorted(polarities) if len(polarities) > 1 else [],
     }
 
@@ -59,15 +63,16 @@ def compress_instruction_candidates(
     records: Iterable[dict], redactor: Callable[[str], str], normalizer: Callable[[str], str],
 ) -> dict[str, list[dict]]:
     """Cluster observations by target and fingerprint, retaining qualification evidence."""
-    clusters: dict[tuple[str, str], list[dict]] = defaultdict(list)
+    clusters: dict[tuple[str, str, str], list[dict]] = defaultdict(list)
     for record in records:
         extracted = _extract_candidate(record, redactor, normalizer)
         if extracted is not None:
             target_file, candidate = extracted
-            clusters[(target_file, candidate["fingerprint"])].append(candidate)
+            scope = record.get("scope_digest") or record.get("session_dir") or ""
+            clusters[(scope, target_file, candidate["fingerprint"])].append(candidate)
 
     result: dict[str, list[dict]] = {}
-    for (target_file, _fingerprint), observations in sorted(clusters.items()):
+    for (_scope, target_file, _fingerprint), observations in sorted(clusters.items()):
         candidate = _summarize_cluster(observations)
         if candidate is not None:
             result.setdefault(target_file, []).append(candidate)

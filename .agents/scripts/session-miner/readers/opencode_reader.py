@@ -118,6 +118,7 @@ def _session_rows(
     # Only fixed identifiers are interpolated; scope values are bound parameters.
     query = (
         f"SELECT s.id AS id, {column('title')} AS title, {column('directory')} AS directory,"  # nosec B608
+        f" {column('parent_id')} AS parent_id,"
         f" {column('time_created')} AS time_created, {column('time_updated')} AS time_updated"
         " FROM session s WHERE 1 = 1"
         + repo_scope_clause(repo_dir)
@@ -245,6 +246,7 @@ def _iter_v1_sessions(
             time_created_ms=int(row["time_created"] or 0),
             time_updated_ms=int(row["time_updated"] or 0),
             messages=messages,
+            is_child=bool(row["parent_id"]),
         )
 
 

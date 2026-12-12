@@ -116,8 +116,16 @@ def ledger_rows(db: Path, since: str, parents: dict[str, set[str]]):
         if "parent_session_id" in columns:
             for row in conn.execute("SELECT DISTINCT session_id, parent_session_id FROM llm_requests WHERE parent_session_id IS NOT NULL AND parent_session_id != ''"):
                 parents[row[0]].add(row[1])
-        # Static SQL supports older schemas; only allowlisted fields leave this reader.
-        for raw in conn.execute("SELECT * FROM llm_requests WHERE timestamp >= ?", (since,)):
+        # Some V2 releases wrote each message once per open location. Retain
+        # unidentified legacy requests; never collapse equal token counts.
+        query = "SELECT * FROM llm_requests WHERE timestamp >= ?"
+        if "message_id" in columns:
+            query = """SELECT * FROM (
+                SELECT *, row_number() OVER (
+                    PARTITION BY session_id, message_id ORDER BY timestamp
+                ) AS receipt_rank FROM llm_requests WHERE timestamp >= ?
+            ) WHERE receipt_rank = 1 OR coalesce(message_id, '') = '' OR coalesce(session_id, '') = ''"""
+        for raw in conn.execute(query, (since,)):
             yield {field: raw[field] if field in columns else None for field in selected}
 
 

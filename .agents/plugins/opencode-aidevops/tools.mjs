@@ -88,8 +88,12 @@ function getMemoryArgsError(args) {
     error = 'Error: query is required for memory recall. Use {action:"recall", query:"<keywords>", limit:"5"}.';
   } else if (action === "store" && !content) {
     error = 'Error: content is required to store a memory. Use {action:"store", content:"<lesson>", confidence:"medium"}; do not store placeholders.';
+  } else if (action === "feedback") {
+    if (!/^mem_\d{14}_[a-f0-9]{8}$/.test(query) || !["cited", "reused", "dead_end"].includes(args.signal)) {
+      error = "Error: feedback requires an exact recalled mem_ ID in query and a cited, reused or dead_end signal.";
+    }
   } else if (action !== "recall" && action !== "store") {
-    error = `Unknown action: ${action}. Use "recall" or "store".`;
+    error = `Unknown action: ${action}. Use "recall", "store" or "feedback".`;
   }
 
   return error;
@@ -160,11 +164,14 @@ function storeMemory(scriptsDir, memoryHelper, args, run) {
 function recallMemory(memoryHelper, args, run) {
   const query = args.query.trim();
   const limit = String(args.limit ?? "").trim() || "5";
-  const cmd = `bash "${memoryHelper}" recall --query ${shellEscape(query)} --limit ${shellEscape(limit)}`;
+  const feedback = args.action === "feedback";
+  const cmd = feedback
+    ? `bash "${memoryHelper}" feedback ${shellEscape(query)} --signal ${shellEscape(args.signal)}`
+    : `bash "${memoryHelper}" recall --query ${shellEscape(query)} --limit ${shellEscape(limit)}`;
   try {
-    return run(cmd, 10000) || "No memories found for this query.";
+    return run(cmd, 10000) || (feedback ? "No feedback receipt returned." : "No memories found for this query.");
   } catch (err) {
-    return `Memory recall failed: ${memoryFailureDetail(err)}`;
+    return `Memory ${feedback ? "feedback" : "recall"} failed: ${memoryFailureDetail(err)}`;
   }
 }
 
@@ -182,16 +189,13 @@ function recallMemory(memoryHelper, args, run) {
 function createMemoryTool(scriptsDir, run) {
   return tool({
     description:
-      'Recall or store memories in the aidevops cross-session memory system. ' +
-      'Args: action ("recall"|"store"), query (non-empty string, for recall), ' +
-      'limit (string, default "5", for recall), ' +
-      'content (non-empty string, for store), confidence ("low"|"medium"|"high", default "medium", for store). ' +
-      'A recall query matching a complete mem_... or obs_... ID uses exact lookup; an unknown ID returns no result without semantic fallback. ' +
-      'Stored local memory does not reach other users; for shared framework lessons, update the narrowest reference or use framework-issue-helper.sh log. ' +
-      'Do not call with an empty payload; use {action:"recall",query:"...",limit:"5"} or {action:"store",content:"...",confidence:"medium"}.',
+      'Personal memory. Use {action:"recall",query:"...",limit:"5"}; complete mem_... or obs_... IDs use exact lookup only. ' +
+      'Store personal lessons with {action:"store",content:"...",confidence:"medium"}; shared fixes belong in the owning reference. ' +
+      'For evidenced outcomes only: {action:"feedback",query:"mem_...",signal:"reused"}. Never reward access alone or send empty calls.',
     args: {
-      action: z.enum(["recall", "store"]).optional().describe('Memory operation to perform; defaults to "recall"'),
+      action: z.enum(["recall", "store", "feedback"]).optional().describe('Defaults to "recall"'),
       query: z.string().optional().describe("Search query or exact mem_.../obs_... ID for memory recall"),
+      signal: z.enum(["cited", "reused", "dead_end"]).optional().describe("Observed result for feedback only"),
       limit: z.union([z.string(), z.number()]).optional().describe('Maximum recall results; defaults to "5"'),
       content: z.string().optional().describe("Memory content to store"),
       confidence: z.enum(["low", "medium", "high"]).optional().describe('Stored memory confidence; defaults to "medium"'),

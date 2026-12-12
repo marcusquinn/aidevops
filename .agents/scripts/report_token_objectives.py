@@ -63,18 +63,26 @@ def attached_request_rows(conn: sqlite3.Connection, owner: dict[str, str]) -> tu
         if message_column
         else "SELECT id, cost, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_cache_write FROM llm_requests"
     )
-    rows = conn.execute(request_query).fetchall()
+    identified = message_column and "session_id" in columns
+    if identified:
+        request_query = request_query.replace(" FROM llm_requests", ", session_id FROM llm_requests")
+    seen = set()
     matched: list[tuple[Any, ...]] = []
     matched_refs: set[str] = set()
-    for row in rows:
+    for row in conn.execute(request_query):
         aliases = {str(row[0]), f"request:{row[0]}"}
         if message_column and row[7]:
             aliases.add(str(row[7]))
             aliases.add(f"opencode-message:{hashlib.sha256(str(row[7]).encode()).hexdigest()[:24]}")
         refs = aliases.intersection(owner)
         if refs:
-            matched.append(row[:7])
             matched_refs.update(refs)
+            if identified and row[7] and row[8]:
+                key = (row[8], row[7])
+                if key in seen:
+                    continue
+                seen.add(key)
+            matched.append(row[:7])
     return matched, len(set(owner).difference(matched_refs))
 
 

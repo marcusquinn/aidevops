@@ -159,9 +159,9 @@ def classify_instruction_candidate(text: str) -> Optional[dict[str, Any]]:
     }
 
 
-def _mark_instruction_text_seen(text: str, seen_texts: set[int]) -> bool:
-    """Record text dedup state and return True when this text is new."""
-    text_hash = hash(text[:200])
+def _mark_instruction_text_seen(text: str, seen_texts: set[bytes]) -> bool:
+    """Deduplicate complete turns within a session, not across users or sessions."""
+    text_hash = hashlib.sha256(text.encode("utf-8")).digest()
     if text_hash in seen_texts:
         return False
     seen_texts.add(text_hash)
@@ -181,7 +181,10 @@ def _build_instruction_candidate_record(
         r"\b(always|never|prefer|please|should|must|do not|don't|use)\b", "", text.lower(),
     )
     fingerprint = re.sub(r"[^\w\s]", "", fingerprint)
-    fingerprint = re.sub(r"\s+", " ", fingerprint).strip()[:200]
+    fingerprint = re.sub(r"\s+", " ", fingerprint).strip()
+    # Preserve the bounded display key without merging two different endings.
+    if len(fingerprint) > 200:
+        fingerprint = fingerprint[:160] + ":" + hashlib.sha256(fingerprint.encode()).hexdigest()[:32]
     polarity = "negative" if re.search(r"\b(never|avoid|do not|don't|skip)\b", text, re.IGNORECASE) else "positive"
     return {
         "type": "instruction_candidate",
@@ -189,6 +192,8 @@ def _build_instruction_candidate_record(
         "message_id": row["message_id"],
         "session_title": row["session_title"] or "",
         "session_dir": _sanitize_path(row["session_dir"] or ""),
+        "harness": row.get("harness", ""),
+        "scope_digest": hashlib.sha256(row["session_dir"].encode()).hexdigest() if row["session_dir"] else "",
         "timestamp": row["msg_time"],
         "text": text[:2000],
         "display_text": redact_instruction_candidate_text(text[:2000]),
@@ -225,7 +230,7 @@ def extract_instruction_windows(text: str) -> list[str]:
 
 
 def _extract_message_instruction_candidates(
-    row: Mapping[str, Any], texts: list[str], seen_texts: set[int],
+    row: Mapping[str, Any], texts: list[str], seen_texts: set[bytes],
 ) -> list[dict[str, Any]]:
     """Extract all instruction candidates from one user message's text parts."""
     records: list[dict[str, Any]] = []
@@ -250,6 +255,7 @@ def _message_row(session: NormalizedSession, message: NormalizedMessage) -> dict
         "message_id": message.message_id,
         "session_title": session.title,
         "session_dir": session.directory,
+        "harness": session.harness,
         "msg_time": message.timestamp_ms,
     }
 
@@ -261,19 +267,16 @@ class InstructionCollector(Collector):
     banner = "Extracting instruction candidates..."
     label = "instruction candidates"
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-        self._seen_texts: set[int] = set()
-
     def feed(self, session: NormalizedSession) -> None:
         """Collect candidates from one session's user messages."""
-        if not session_in_scope(session, self.repo_dir):
+        if session.is_child or not session_in_scope(session, self.repo_dir):
             return
+        seen: set[bytes] = set()
         for message in session.messages:
             if message.role != "user" or not newer_than(message.timestamp_ms, self.since_ms):
                 continue
             self.records.extend(_extract_message_instruction_candidates(
-                _message_row(session, message), message.text_parts(), self._seen_texts,
+                _message_row(session, message), message.text_parts(), seen,
             ))
 
 

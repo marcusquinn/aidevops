@@ -32,6 +32,23 @@ test("V2 factors only native single-document copies still present in this reques
   assert.equal(compactV2Reminders([{ ...joined, text: "removed" }], [reminder])[0], reminder);
 });
 
+test("2.4.6 joins two guides inside a single delivered core instruction entry", () => {
+  const body = GUIDE.repeat(20);
+  const document = `Instructions from: ${LOADED}\n${body}`;
+  const entry = `${document}\n\nInstructions from: /repo/AGENTS.md\nDifferent local rules.\n`;
+  const message = { role: "user", metadata: { instruction: { paths: [REPO_COPY] } },
+    content: `Instructions from: ${REPO_COPY}\n${body}` };
+  function project(source, key = "core/instructions", text = source) {
+    const metadata = { experimental: { instructions: [{ key, text: source }] } };
+    return compactV2Reminders([{ text: `prefix\n${text}\nsuffix`, metadata }], [message])[0];
+  }
+  assert.ok(project(entry).content.includes(LOADED));
+  assert.equal(project(entry, "another-plugin"), message);
+  assert.equal(project(entry, "core/instructions", document), message);
+  assert.equal(project(entry.replace("Rule one.", "Rule one. ")), message);
+  assert.equal(project(entry.replace("\n\nInstructions", "\nInstructions")), message);
+});
+
 function files(map) {
   return (path) => {
     if (!(path in map)) throw new Error(`ENOENT: ${path}`);
