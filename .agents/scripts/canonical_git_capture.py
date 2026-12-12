@@ -118,7 +118,15 @@ def check_config(fd: int, work: Path) -> None:
     }, "unrecognized OpenCode settings")
 
 
-def check_alternate(objects: int, work: Path, store: Path) -> None:
+def source_index(gitdir: Path):
+    with directory(gitdir) as source:
+        index = identity(source, "index")
+        require(index is None or (stat.S_ISREG(index[2]) and index[-1] == 1),
+                "indirect or shared source index")
+        return os.fstat(source).st_ino, index
+
+
+def check_alternate(objects: int, work: Path, store: Path):
     with directory("info", objects) as info:
         alternate = read_small(info, "alternates")
     # Never start Git with publisher rights, even for a repository probe.
@@ -137,6 +145,7 @@ def check_alternate(objects: int, work: Path, store: Path) -> None:
     require(common != store and common not in store.parents and store not in common.parents
             and (common / "objects").resolve(strict=True) == common / "objects"
             and alternate == f"{common}/objects\n", "unexpected source object store")
+    return gitdir, source_index(gitdir), common, source_index(common)
 
 
 def new_file(fd: int, name: str, data: bytes) -> None:
@@ -154,18 +163,57 @@ def copy_index(src: int, dst: int, name: str, target: str) -> None:
             os.utime(output.fileno(), ns=(info.st_atime_ns, info.st_mtime_ns))
 
 
-def clean_stage(stage: int) -> None:
+def checked_stage(stage, owned):
+    for name, expected in owned.items():
+        current = identity(stage, name)
+        # Creating loose objects changes the directory timestamps and link count.
+        if name == "objects" and current:
+            current = current[:3]
+        require(current == expected, "stage member replaced")
+    require(set(os.listdir(stage)) <= set(owned) | {"index"}, "unknown stage member")
+
+
+def checked_index(stage):
+    """Git may replace our copied input. Accept only checksum-backed new output."""
+    with os.fdopen(os.open("index", READ, dir_fd=stage), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                and stream.read(4) == b"DIRC" and info.st_size >= 32, "invalid index")
+        stream.seek(0)
+        digest = hashlib.sha1(usedforsecurity=False)
+        remaining = info.st_size - 20
+        while remaining:
+            block = stream.read(min(65536, remaining))
+            require(block, "truncated index")
+            digest.update(block)
+            remaining -= len(block)
+        require(stream.read(20) == digest.digest(), "unverified index")
+        return info
+
+
+def clean_stage(stage: int, owned: dict) -> None:
     """Clean only the bounded Git layout, relative to the original open handle."""
+    checked_stage(stage, owned)
     for name in os.listdir(stage):
-        if name in {"HEAD", "index", "index.lock"} or SPLIT.fullmatch(name):
+        if name == "index":
+            info = checked_index(stage)
+            require(os.path.samestat(info, os.stat(name, dir_fd=stage, follow_symlinks=False)),
+                    "stage index replaced")
+            os.unlink(name, dir_fd=stage)
+        elif name == "HEAD" or SPLIT.fullmatch(name):
+            require(identity(stage, name) == owned[name], "foreign stage member")
             os.unlink(name, dir_fd=stage)
         elif name == "objects":
             with directory(name, stage) as objects:
+                require(identity(stage, name)[:3] == owned[name], "foreign object directory")
                 for prefix in os.listdir(objects):
                     require(re.fullmatch("[0-9a-f]{2}", prefix), "foreign output directory")
                     with directory(prefix, objects) as fanout:
                         for leaf in os.listdir(fanout):
                             require(re.fullmatch("[0-9a-f]{38}", leaf), "foreign object")
+                            item = verify_object(fanout, prefix, leaf, cleaning=True)
+                            require(os.path.samestat(item, os.stat(leaf, dir_fd=fanout, follow_symlinks=False)),
+                                    "foreign loose object")
                             os.unlink(leaf, dir_fd=fanout)
                     os.rmdir(prefix, dir_fd=objects)
             os.rmdir(name, dir_fd=stage)
@@ -178,25 +226,28 @@ def quarantine(fd: int, name: str):
     """Own only a fresh directory. Never recursively clean a caller-selected path."""
     os.mkdir(name, 0o700, dir_fd=fd)
     with directory(name, fd) as stage:
+        os.mkdir("objects", 0o700, dir_fd=stage)
+        os.mkdir("refs", 0o700, dir_fd=stage)
+        new_file(stage, "HEAD", b"ref: refs/heads/snapshot\n")
+        owned = {"HEAD": identity(stage, "HEAD"), "refs": identity(stage, "refs"),
+                 "objects": identity(stage, "objects")[:3]}
         try:
-            os.mkdir("objects", 0o700, dir_fd=stage)
-            os.mkdir("refs", 0o700, dir_fd=stage)
-            new_file(stage, "HEAD", b"ref: refs/heads/snapshot\n")
-            yield stage
+            yield stage, owned
         finally:
-            clean_stage(stage)
+            clean_stage(stage, owned)
             require(os.path.samestat(os.fstat(stage), os.stat(name, dir_fd=fd, follow_symlinks=False)),
                     "capture directory replaced")
             os.rmdir(name, dir_fd=fd)
 
 
-def verify_object(fd: int, prefix: str, name: str) -> os.stat_result:
+def verify_object(fd: int, prefix: str, name: str, *, cleaning=False) -> os.stat_result:
     """Validate loose Git object bytes and return the exact inode inspected."""
     digest = hashlib.sha1(usedforsecurity=False)
     inflate = zlib.decompressobj()
     with os.fdopen(os.open(name, READ, dir_fd=fd), "rb") as stream:
         info = os.fstat(stream.fileno())
-        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "unsafe object")
+        require(stat.S_ISREG(info.st_mode) and (info.st_nlink == 1 or (cleaning and info.st_nlink == 2)),
+                "unsafe object")
         while chunk := stream.read(65536):
             while chunk:
                 digest.update(inflate.decompress(chunk, 65536))
@@ -243,6 +294,7 @@ def index_lock(fd: int, index: str):
 
 
 def publish_index(stage, fd, index, original, output):
+    verified = checked_index(stage)
     lock = index + ".lock"
     reserved = os.fstat(output.fileno())
     require(reserved.st_nlink == 1 and os.path.samestat(
@@ -250,9 +302,7 @@ def publish_index(stage, fd, index, original, output):
     ), "index lock replaced")
     with os.fdopen(os.open("index", READ, dir_fd=stage), "rb") as source:
         info = os.fstat(source.fileno())
-        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
-                and source.read(4) == b"DIRC", "invalid Git index")
-        source.seek(0)
+        require(os.path.samestat(verified, info), "stage index changed")
         shutil.copyfileobj(source, output)
         output.flush()
         os.utime(output.fileno(), ns=(info.st_atime_ns, info.st_mtime_ns))
@@ -332,36 +382,37 @@ def capture(git: str, argv: list[str]) -> bytes:
         check_config(fd, work)
         require(identity(fd, index + ".lock") is None, "index locked")
         original = identity(fd, index)
-        check_alternate(objects, work, store)
+        source = check_alternate(objects, work, store)
         name = ".capture-" + secrets.token_hex(16)
         private = store / name
         env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = str(store / "objects")
         env["TMPDIR"] = str(private)
         with isolated_git(git, private, work, argv[4:], env) as run:
             confine(store, fd)
-            return transaction(fd, objects, index, original, private, argv, run)
+            return transaction(fd, objects, index, original, private, argv, run, source)
 
 
-def transaction(fd, objects, index, original, private, argv, run):
+def transaction(fd, objects, index, original, private, argv, run, source):
     store = private.parent
     with index_lock(fd, index) as lock:
-        with quarantine(fd, private.name) as stage:
+        with quarantine(fd, private.name) as (stage, owned):
             if original:
                 copy_index(fd, stage, index, "index")
             if argv[5:] == ["--no-split-index"]:
                 for shared in os.listdir(fd):
                     if SPLIT.fullmatch(shared):
                         copy_index(fd, stage, shared, shared)
+                        owned[shared] = identity(stage, shared)
             result = run(stage)
             require(os.path.samestat(os.fstat(fd), store.lstat())
                     and os.path.samestat(os.fstat(objects), (store / "objects").lstat())
                     and os.path.samestat(os.fstat(stage), private.lstat())
                     and original == identity(fd, index), "capture target changed")
-            require(all(s in {"HEAD", "index", "refs", "objects"} or SPLIT.fullmatch(s)
-                        for s in os.listdir(stage)), "foreign stage files")
+            checked_stage(stage, owned)
             require(os.path.samestat(os.fstat(lock.fileno()), os.stat(
                 index + ".lock", dir_fd=fd, follow_symlinks=False)), "index lock changed")
             inspect_store(fd)
+            require(source == check_alternate(objects, Path.cwd(), store), "source index changed")
             publish_objects(stage, objects)
             if identity(stage, "index"):
                 publish_index(stage, fd, index, original, lock)

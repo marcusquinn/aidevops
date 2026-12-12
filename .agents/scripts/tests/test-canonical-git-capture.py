@@ -130,6 +130,13 @@ def exercise(root, git):
     hook.chmod(0o700)
     step(UPDATE, blocked=True)
     hook.unlink()
+    real_index = work / ".git/index"
+    real_index.rename(root / "saved-index")
+    real_index.symlink_to(index)
+    step(UPDATE, b"change\0", blocked=True)
+    assert not index.exists()
+    real_index.unlink()
+    (root / "saved-index").rename(real_index)
     assert contents(work) == before
     print("PASS shim: rejects malformed operations, redirects, external aliases, hooks and config")
     # Hold Git at its actual stdin boundary, after it creates index.lock.
@@ -154,7 +161,7 @@ def exercise(root, git):
             saved.rename(objects)
     assert not list(store.glob(".capture-*"))
     print("PASS shim: post-check object-directory replacement denied; checkout byte-identical")
-    for change in ("lock", "quarantine objects", "hook"):
+    for change in ("lock", "quarantine objects", "hook", "HEAD"):
         with subprocess.Popen([SHIM, *prefix, *UPDATE], cwd=work, env=selected,
                               stdin=subprocess.PIPE, stderr=subprocess.PIPE) as process:
             for _ in range(500):
@@ -170,6 +177,9 @@ def exercise(root, git):
             elif change == "quarantine objects":
                 (stage / "objects").rename(stage / "originals")
                 (stage / "objects").symlink_to(real_objects)
+            elif change == "HEAD":
+                (stage / "HEAD").unlink()
+                (stage / "HEAD").write_bytes(b"replacement")
             else:
                 (stage / "hooks").mkdir()
                 inserted = stage / "hooks/post-index-change"
@@ -181,6 +191,9 @@ def exercise(root, git):
             if change == "lock":
                 assert lock.read_bytes() == b"competing writer"
                 lock.unlink()
+            elif change == "HEAD":
+                assert (stage / "HEAD").read_bytes() == b"replacement"
+                shutil.rmtree(stage)
             else:
                 # The executor must leave unfamiliar files alone, even on error.
                 assert (stage / "objects").is_symlink() if change == "quarantine objects" else inserted.exists()
