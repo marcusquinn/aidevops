@@ -532,8 +532,8 @@ if (cd "$REPO" && PATH="${SCRIPT_DIR}:${TEST_SYS_PATH}" "$SHIM" --git-dir "$OPEN
 else
 	fail "PATH shim executes snapshot lifecycle without touching canonical index or HEAD"
 fi
-# GH#42714: native v2 lifecycle and security-review reproducer. The guard must
-# remain fail-closed until execution can be bound to the inspected private store.
+# GH#42714: keep the original unconfined native control. Classification alone
+# must never authorize v2; the separate shim test exercises bound execution.
 if python3 - "$REPO" "$OPENCODE_SNAPSHOT" "$NATIVE_GIT" "$GUARD" <<'PY'; then
 import hashlib
 import os
@@ -651,6 +651,11 @@ PY
 	pass "native v2 reproducer and fail-closed guard controls"
 else
 	fail "native v2 reproducer and fail-closed guard controls"
+fi
+if python3 "$SCRIPT_DIR/tests/test-canonical-git-capture.py" "$NATIVE_GIT"; then
+	pass "bound private v2 capture and isolation controls"
+else
+	fail "bound private v2 capture and isolation controls"
 fi
 assert_allowed "allows canonical linked worktree removal" "$REPO" "git worktree remove --force '$LINKED'"
 assert_allowed "allows canonical linked worktree removal with option terminator" "$REPO" "git worktree remove -f -- '$LINKED'"

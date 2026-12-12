@@ -6,7 +6,9 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+import hashlib
 import os
+import re
 import stat
 from pathlib import Path
 
@@ -110,15 +112,54 @@ def _snapshot_storage_is_private(real_git_path: str, identity: tuple[str, ...]) 
     )) and _snapshot_has_private_files(storage)
 
 
+_CAPTURE_ARGS = {
+    ("update-index", "--add", "--remove", "--replace", "-z", "--stdin"),
+    ("update-index", "--force-remove", "-z", "--stdin"),
+    ("update-index", "--no-split-index"),
+    ("write-tree",),
+}
+TEMP_INDEX = re.compile(r"index\.opencode-[0-9]{13}-[0-9]+-[a-z0-9]+")
+
+
+def capture_target(argv: list[str]) -> tuple[Path, Path, str]:
+    """Validate the exact v2.4.6 protocol. This is NOT permission to exec Git."""
+    if (len(argv) < 5 or argv[0] != "--git-dir" or argv[2] != "--work-tree"
+            or tuple(argv[4:]) not in _CAPTURE_ARGS):
+        raise ValueError("unexpected capture operation")
+    # No inherited Git indirection, config, trace destination or alternate.
+    if any(key.startswith("GIT_") and key not in {
+        "GIT_INDEX_FILE", "GIT_TERMINAL_PROMPT", "GIT_OPTIONAL_LOCKS", "GIT_PAGER",
+    } for key in os.environ):
+        raise ValueError("unexpected Git environment")
+    root = _snapshot_root()
+    work = Path.cwd()
+    raw = Path(argv[1])
+    if not root or str(work) != argv[3] or not raw.is_absolute() or ".." in raw.parts:
+        raise ValueError("invalid capture roots")
+    # Hash.fast is a path key, not an authentication primitive.
+    key = hashlib.sha1(os.fsencode(work), usedforsecurity=False).hexdigest()
+    store = root / raw.parent.name / raw.name
+    initializing = raw.name != key
+    if (not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", raw.parent.name)
+            or not re.fullmatch(key + r"(?:\.init-[0-9]+-[a-z0-9]+)?", raw.name)
+            or raw.resolve(strict=True) != store or store.resolve(strict=True) != store
+            or work in store.parents or store in work.parents or ".git" in store.parts
+            or is_registered_common_dir(str(store))):
+        raise ValueError("unverified capture store")
+    index = Path(os.environ.get("GIT_INDEX_FILE", ""))
+    seed = initializing and argv[4:] == ["update-index", "--no-split-index"]
+    if (index.parent != raw or not index.is_absolute()
+            or not (index.name == "index" if seed else TEMP_INDEX.fullmatch(index.name))
+            or (initializing and not seed)):
+        raise ValueError("unexpected private index")
+    return store, work, index.name
+
+
 def is_isolated_opencode_snapshot(
     real_git_path: str, cwd: str, prefix: list[str], subcommand: str, args: list[str]
 ) -> bool:
     """Permit index/object maintenance, never checkout writes, in private snapshots."""
-    # GH#42714: do not add v2 update-index/GIT_INDEX_FILE eligibility here until
-    # execution is bound to the inspected store. The shim validates in a separate
-    # process before exec; even two inode inventories cannot prevent a member
-    # swap after approval. The guard suite retains a disposable native-Git
-    # reproducer. Keep the existing fail-closed policy pending security review.
+    # V2 is execution-only via canonical_git_capture.py, never a reusable allow.
     safe_args = {
         "add": ([], ["."], ["--all"], ["--all", "--sparse"]),
         "write-tree": ([],),

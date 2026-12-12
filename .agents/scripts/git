@@ -105,6 +105,13 @@ if shim_is_fast_read_only "$@"; then
 fi
 
 export AIDEVOPS_CANONICAL_GIT_GUARD_ACTIVE=1
+# GH#42714 #aidevops:trust-boundary: a v2 capture is never an approval
+# followed by ordinary Git. The executor owns the entire call or denies it.
+if [[ "${1:-}" == --git-dir && "${2:-}" == */opencode/snapshot/* &&
+	"${3:-}" == --work-tree && ( "${5:-}" == update-index ||
+	( "${5:-}" == write-tree && -n "${GIT_INDEX_FILE+x}" ) ) ]]; then
+	exec python3 -IB "$SCRIPT_DIR/canonical_git_capture.py" "$REAL_GIT" "$@"
+fi
 python3 "$GUARD" --cwd "$PWD" --real-git "$REAL_GIT" -- "$@" || exit $?
 unset AIDEVOPS_CANONICAL_GIT_GUARD_ACTIVE
 
