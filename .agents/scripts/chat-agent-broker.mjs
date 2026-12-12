@@ -100,7 +100,10 @@ export class Broker {
     return turn;
   }
 
-  /** {users, unknown}: everyone who reads this channel. Unknown participants fail file scope closed. */
+  /**
+   * {users, unknown, groups}: everyone who reads this channel, and each user's Nextcloud groups
+   * from the reconciled roles (missing → []). Unknown participants fail file scope closed.
+   */
   async audience(token) {
     const hit = this.audiences.get(token);
     if (hit && Date.now() - hit.at < AUDIENCE_CACHE_MS) return hit.value;
@@ -113,7 +116,9 @@ export class Broker {
       if (!found) unknown.push(`${p.actorType}:${p.displayName || p.actorId}`);
       for (const u of found || []) if (u !== uid) users.add(u);
     }
-    const value = { users: [...users].sort(), unknown };
+    const sorted = [...users].sort();
+    const groups = Object.fromEntries(sorted.map((u) => [u, Array.isArray(roles[u]) ? roles[u] : []]));
+    const value = { users: sorted, unknown, groups };
     this.audiences.set(token, { at: Date.now(), value });
     return value;
   }
@@ -161,7 +166,7 @@ export class Broker {
       unknownParticipants: aud.unknown,
       fileRoots: this.files ? roots : null,
       issues: this.issues ? { repo: this.issues.repo, filedThisTurn: turn.issuesFiled || [], held: !this.issues.maintainerTurn(turn) } : null,
-      data: this.data ? { teamQueries: aud.unknown.length === 0 } : null,
+      data: this.data ? { teamQueries: aud.unknown.length === 0, queriesHere: await this.data.allowed(aud) } : null,
     };
     if (this.files && reason) body.fileScopeClosed = reason;
     return { body };

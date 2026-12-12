@@ -5,10 +5,12 @@
 // The model never writes a query. An operator-owned adapter (broker.data.command) describes a
 // fixed set of named queries and runs them; the broker only chooses which one, with parameters
 // it has validated against the adapter's own declaration:
-//   <command> describe          → {"queries": {"<name>": {description, visibility, params}}}
+//   <command> describe          → {"queries": {"<name>": {description, visibility, groups?, params}}}
 //   <command> run <name>        ← validated params as JSON on stdin; → JSON on stdout
 // visibility "public": any channel. "team": only when every participant is a known account
-// (no guests, e-mail, federated or bot participants). Adapter exit 3 means bad input (stderr is
+// (no guests, e-mail, federated or bot participants). groups (Nextcloud group IDs, optional)
+// narrows a query further: every reader must also belong to at least one listed group, judged
+// from the reconciled group roles; unknown membership fails closed. Adapter exit 3 means bad input (stderr is
 // the message shown); any other failure is a 502 with no adapter output. The adapter gets a
 // minimal environment plus the variables named in broker.data.env, and every run is logged.
 
@@ -74,17 +76,43 @@ function cleanParams(params) {
   return Object.fromEntries(entries);
 }
 
+/** Group IDs as non-empty strings; a malformed list becomes a group nobody is in (fail closed). */
+function cleanGroups(groups) {
+  if (groups === undefined || groups === null) return [];
+  const ok = Array.isArray(groups) ? groups.filter((g) => typeof g === "string" && g.trim()).map((g) => g.trim()) : [];
+  return ok.length ? ok.slice(0, 50) : ["\u0000invalid-groups"];
+}
+
 /** The adapter's declaration, keeping only well-formed queries and parameters. */
 function cleanCatalog(raw) {
   const queries = isObject(raw) && isObject(raw.queries) ? raw.queries : {};
   const entries = Object.entries(queries)
     .filter(([name, q]) => NAME_RE.test(name) && isObject(q))
-    .map(([name, q]) => [name, {
-      description: String(q.description || "").slice(0, 500),
-      visibility: VISIBILITY.has(q.visibility) ? q.visibility : "team",
-      params: cleanParams(q.params),
-    }]);
+    .map(([name, q]) => {
+      const groups = cleanGroups(q.groups);
+      return [name, {
+        description: String(q.description || "").slice(0, 500),
+        // A group restriction implies team: every reader must be a known account first.
+        visibility: !groups.length && VISIBILITY.has(q.visibility) ? q.visibility : "team",
+        ...(groups.length ? { groups } : {}),
+        params: cleanParams(q.params),
+      }];
+    });
   return Object.fromEntries(entries);
+}
+
+/** Why this audience may not run q, or "" when it may. aud: {users, unknown, groups}. */
+export function denial(name, q, aud) {
+  if (q.visibility === "team" && aud.unknown.length) {
+    return `${name} is team-only and this channel has participants without a known account`;
+  }
+  if (!q.groups) return "";
+  const listed = new Set(q.groups);
+  const outside = aud.users.filter((u) => !(aud.groups?.[u] || []).some((g) => listed.has(g)));
+  if (!aud.users.length || outside.length) {
+    return `${name} is limited to members of ${q.groups.join(", ")}; this channel has ${outside.length || "no"} reader(s) outside those groups (ask in a direct message or a channel of those groups)`;
+  }
+  return "";
 }
 
 /** The BrokerError for a failed adapter run; logs why without echoing adapter output. */
@@ -145,10 +173,15 @@ export class DataDesk {
     const queries = await this.catalog();
     const q = NAME_RE.test(String(name)) ? queries[name] : null;
     if (!q) throw new BrokerError(404, `unknown query ${name || "(none)"}: GET /v1/data lists them`);
-    if (q.visibility === "team" && aud.unknown.length) {
-      throw new BrokerError(403, `${name} is team-only and this channel has participants without a known account`);
-    }
+    const why = denial(name, q, aud);
+    if (why) throw new BrokerError(403, why);
     return q;
+  }
+
+  /** Names of the queries this channel's audience may run; null when the catalog is unavailable. */
+  async allowed(aud) {
+    const queries = await this.catalog().catch(() => null);
+    return queries ? Object.keys(queries).filter((n) => !denial(n, queries[n], aud)) : null;
   }
 
   /** Run one named query. aud: {users, unknown}; turn: the live turn; where: {channel}. */
