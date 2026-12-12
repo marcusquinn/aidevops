@@ -64,18 +64,26 @@ def request_aliases(request_id: Any, message_id: Any) -> set[str]:
     return aliases
 
 
+def request_rows(conn: sqlite3.Connection):
+    """Project only the needed columns on current ledgers; pad legacy rows."""
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(llm_requests)")}
+    fields = ("id", "cost", "tokens_input", "tokens_output", "tokens_reasoning",
+              "tokens_cache_read", "tokens_cache_write", "message_id", "session_id")
+    if columns.issuperset(fields):
+        return conn.execute("""SELECT id, cost, tokens_input, tokens_output, tokens_reasoning,
+                               tokens_cache_read, tokens_cache_write, message_id, session_id FROM llm_requests""")
+    cursor = conn.execute("SELECT * FROM llm_requests")
+    cursor.row_factory = sqlite3.Row
+    return (tuple(row[k] if k in columns else None for k in fields) for row in cursor)
+
+
 def attached_request_rows(conn: sqlite3.Connection, owner: dict[str, str]) -> tuple[list[tuple[Any, ...]], int]:
     if not owner:
         return [], 0
-    columns = {row[1] for row in conn.execute("PRAGMA table_info(llm_requests)")}
-    # Keep a stable row shape on older ledgers. Only select fixed column names.
-    fields = ("id", "cost", "tokens_input", "tokens_output", "tokens_reasoning",
-              "tokens_cache_read", "tokens_cache_write", "message_id", "session_id")
-    projection = ", ".join(field if field in columns else "NULL" for field in fields)
     seen = set()
     matched: list[tuple[Any, ...]] = []
     matched_refs: set[str] = set()
-    for row in conn.execute("SELECT " + projection + " FROM llm_requests"):
+    for row in request_rows(conn):
         message_id, session_id = row[7:]
         refs = request_aliases(row[0], message_id).intersection(owner)
         if not refs:

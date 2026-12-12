@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Marcus Quinn
 
 import { join } from "node:path";
+import { retryFailedRequest } from "./observability-sqlite.mjs";
 
 // ctx.event.subscribe is server-wide, but setup and all its consumers
 // (including accounting, recovery and the bus) are location-scoped. Keep
@@ -98,6 +99,9 @@ export function createV2Observer({ childLineage, handleEvent, resolveSessionMode
     const sessionID = event?.data?.sessionID;
     const completed = normalizeCompletion(event, childLineage(event));
     if (completed) return handleEvent({ event: completed }, { ...context, observedRouting: completed.observedRouting });
+    // An end-only redelivery no longer has a start to normalize. Retry just
+    // the original transaction if the transport reported a write failure.
+    if (event?.type === "session.step.ended") return retryFailedRequest(`${sessionID}/${event.data?.assistantMessageID}`);
     if (!sessionID || !/^session\.(?:created|deleted|execution\.|compaction\.|error|.*\.(?:failed|cancelled|retry))/.test(event.type)) return;
     return handleEvent({ event: { type: event.type, properties: { sessionID } } }, context);
   };

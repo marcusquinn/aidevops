@@ -22,7 +22,7 @@ import { join, dirname } from "path";
 import { homedir } from "os";
 import {
   acquireSqlite, canonicalizeSqliteDbPath, setDbPath, sqliteAvailable, sqliteExec, sqliteExecSync,
-  sqlEscape,
+  sqlEscape, retryFailedRequest, writeRequest,
 } from "./observability-sqlite.mjs";
 import {
   createSchema as _createSchema,
@@ -390,9 +390,10 @@ function handleMessageUpdated(event, context = {}) {
   const isCompletedAssistant = [msg, msg?.role === "assistant", msg?.time?.completed].every(Boolean);
   if (!isCompletedAssistant) return;
 
-  // Deduplicate — event may fire multiple times for same message
+  // Only retry the failed ledger transaction, not the JSONL mirror, routing
+  // feedback, runtime projection or objective attachment.
   const key = `${msg.sessionID}/${msg.id}`;
-  if (recordedMessages.has(key)) return;
+  if (recordedMessages.has(key)) return retryFailedRequest(key);
   recordedMessages.add(key);
 
   const routing = consumeRoutingDecision(msg, context.observedRouting);
@@ -424,12 +425,9 @@ function handleMessageUpdated(event, context = {}) {
   const errorType = msg.error?.name || null;
   rememberRoutingFeedback(msg, routing, cost, errorType, aidevopsVersion, PRICING_VERSION);
 
-  // The transport uses the sqlite3 CLI. Bail closes the connection on any
-  // statement error, rolling back both writes; the queue resumes in a fresh
-  // child. Forget failed attempts so redelivery in this process can retry.
   const sql = requestInsertSql(msg, routing, { cost, toolCallCount, projectPath, errorType });
   const summary = sessionSummarySql(msg, cost, toolCallCount);
-  sqliteExec(`.bail on\nBEGIN IMMEDIATE;\n${sql}${summary}COMMIT;\n.bail off`, () => recordedMessages.delete(key));
+  writeRequest(key, `.bail on\nBEGIN IMMEDIATE;\n${sql}${summary}COMMIT;\n.bail off`);
   // GH#41457: JSONL mirror consumed by token-use, dashboard, dataset and profile helpers.
   const inCost = calculateCost({ input: msg.tokens?.input, cache: msg.tokens?.cache }, msg.modelID);
   appendMetricsRecord(
@@ -437,6 +435,10 @@ function handleMessageUpdated(event, context = {}) {
     buildMetricsRecord(msg, { total: cost, input: inCost, output: Math.max(0, Math.round((cost - inCost) * 1e8) / 1e8) }, projectPath),
   );
   attachObjectiveMessage(msg);
+}
+
+function tokenCount(value) {
+  return Number.isFinite(value) ? value : 0;
 }
 
 // The indexed session lookup and insert are a single SQLite write, even
@@ -461,12 +463,12 @@ function requestInsertSql(msg, routing, { cost, toolCallCount, projectPath, erro
     ${sqlEscape(msg.providerID)},
     ${sqlEscape(msg.modelID)},
     ${sqlEscape(msg.agent)},
-    ${msg.tokens?.input || 0},
-    ${msg.tokens?.output || 0},
-    ${msg.tokens?.reasoning || 0},
-    ${msg.tokens?.cache?.read || 0},
-    ${msg.tokens?.cache?.write || 0},
-    ${msg.tokens?.total || 0},
+    ${tokenCount(msg.tokens?.input)},
+    ${tokenCount(msg.tokens?.output)},
+    ${tokenCount(msg.tokens?.reasoning)},
+    ${tokenCount(msg.tokens?.cache?.read)},
+    ${tokenCount(msg.tokens?.cache?.write)},
+    ${tokenCount(msg.tokens?.total)},
     ${cost},
     ${durationMs},
     ${sqlEscape(msg.finish || null)},
@@ -474,7 +476,7 @@ function requestInsertSql(msg, routing, { cost, toolCallCount, projectPath, erro
     ${sqlEscape(msg.error?.data?.message || null)},
     ${toolCallCount},
     ${sqlEscape(projectPath)},
-    ${sqlEscape(msg.variant || routing.variant || null)},
+    ${sqlEscape(firstTruthy([msg.variant, routing.variant]))},
     ${sqlEscape(routing.parentSessionID || null)},
     ${sqlEscape(routing.tier || null)},
     ${Number.isInteger(routing.candidateIndex) ? routing.candidateIndex : -1},
@@ -522,8 +524,8 @@ INSERT INTO session_summaries (
   ${sqlEscape(now)},
   ${sqlEscape(now)},
   1,
-  ${msg.tokens?.input || 0},
-  ${msg.tokens?.output || 0},
+  ${tokenCount(msg.tokens?.input)},
+  ${tokenCount(msg.tokens?.output)},
   ${cost},
   ${toolCallCount},
   ${hasError},
@@ -531,16 +533,16 @@ INSERT INTO session_summaries (
   ${sqlEscape(msg.modelID || "")}
 WHERE changes() = 1
 ON CONFLICT(session_id) DO UPDATE SET
-  last_seen = ${sqlEscape(now)},
+  last_seen = excluded.last_seen,
   request_count = request_count + 1,
-  total_tokens_input = total_tokens_input + ${msg.tokens?.input || 0},
-  total_tokens_output = total_tokens_output + ${msg.tokens?.output || 0},
-  total_cost = total_cost + ${cost},
-  total_tool_calls = ${toolCallCount},
-  total_errors = total_errors + ${hasError},
+  total_tokens_input = total_tokens_input + excluded.total_tokens_input,
+  total_tokens_output = total_tokens_output + excluded.total_tokens_output,
+  total_cost = total_cost + excluded.total_cost,
+  total_tool_calls = excluded.total_tool_calls,
+  total_errors = total_errors + excluded.total_errors,
   models_used = CASE
-    WHEN instr(',' || models_used || ',', ',' || ${sqlEscape(msg.modelID || "")} || ',') = 0
-    THEN models_used || ',' || ${sqlEscape(msg.modelID || "")}
+    WHEN instr(',' || models_used || ',', ',' || excluded.models_used || ',') = 0
+    THEN models_used || ',' || excluded.models_used
     ELSE models_used
   END;
 `;
