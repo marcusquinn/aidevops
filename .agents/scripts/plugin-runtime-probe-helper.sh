@@ -359,9 +359,15 @@ def main_v2(args, parser):
                 raise RuntimeError('session create returned no id')
             if label == 'untitled':
                 parent_id = session_id
-            api('PATCH', '/api/session/' + session_id, {'title': 'probe-renamed'})
+            subject = 'probe-renamed'
+            api('PATCH', '/api/session/' + session_id, {'title': subject})
             fetched = (api('GET', '/api/session/' + session_id).get('data') or {})
-            renamed = fetched.get('title') == 'probe-renamed'
+            # GET can race the root-only address write (addressedRootTitle).
+            # Accept only the exact subject or that root's own decoration.
+            expected = [subject]
+            if label != 'child' and re.fullmatch(r'ses_[A-Za-z0-9]{6,}', session_id):
+                expected.append(f'{subject} · @{session_id[-6:].lower()}')
+            renamed = fetched.get('title') in expected
             failures += 0 if renamed else 1
             emit({'probe': 'v2-' + label, 'created_title': 'set' if created.get('title') else 'absent',
                   'child': label == 'child', 'renamed': renamed})
