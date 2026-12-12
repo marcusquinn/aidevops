@@ -30,7 +30,9 @@ Tool `aidevops_sessions` (interactive TUI, `serve` and ACP processes only):
 
 `to` accepts a session ID, `@<id>` (the last 6 session-ID characters), handle, `#<issue>`, `PR#<n>`, repo name, worktree path or `channel:<app>:<channel>` (a binding; see below). Exact matches win; if several live sessions match, the call fails and lists the candidates. Sending to yourself is rejected. The sender is always the caller's root session, taken from the tool context, never from arguments.
 
-Interactive root-session titles end with `· @<id>` (GH#37630), so the address shows in the OpenCode sidebar and the terminal tab; presence records store the title without it. Subagent and headless worker titles carry no token. `AIDEVOPS_SESSION_TITLE_ID=false` turns it off.
+Copy `@<id>` from an interactive session title or `aidevops sessions list`, `show` or `who`. For example, `aidevops sessions show @abc123` checks the target before `aidevops sessions send @abc123 "Ready for review"`. An explicit address matches only a live session ID suffix, never text in another title. Use the full session ID for offline delivery or ambiguous addresses.
+
+OpenCode appends `· @<id>` to named interactive roots (GH#37630). OpenCode 2 also repairs missing addresses when execution starts; it leaves untitled sessions to native title generation. The terminal tab shows the same address. The `agy` CLI uses its window title; Antigravity App exposes the address in session-start metadata and the bus listing, not its native conversation name. Presence titles and JSON stay undecorated. Subagents and headless worker titles carry no token. `AIDEVOPS_SESSION_TITLE_ID=false` disables automatic address decoration.
 
 ### Subagents and waiting for a reply
 

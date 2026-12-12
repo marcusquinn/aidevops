@@ -38,7 +38,7 @@ import { applyImageSizeGuard } from "./quality-hooks-image.mjs";
 import { createQualityHooks } from "./quality-hooks.mjs";
 import { releasePreEditSessionOwnership } from "./pre-edit-check-process.mjs";
 import { createSessionContinuationGuard } from "./session-continuation-guard.mjs";
-import { createV2SessionBusHooks } from "./session-bus-v2.mjs";
+import { createV2SessionBusHooks, updateV2SessionTitle } from "./session-bus-v2.mjs";
 import { remoteBusContext } from "./session-bus-plugin.mjs";
 import { createSessionModelStore, createShellEnvHook } from "./shell-env.mjs";
 import {
@@ -253,7 +253,7 @@ export function createCompatibilityClient(ctx, mcpClient, { isHeadless: headless
       return { data: await ctx.session.get({ sessionID: input.path.id }) };
     },
     async update(input) {
-      await ctx.session.rename({ sessionID: input.path.id, title: input.body.title });
+      await updateV2SessionTitle(ctx.session, input.path.id, input.body.title);
       return {};
     },
   }, ctx);
