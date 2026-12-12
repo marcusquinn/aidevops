@@ -94,14 +94,15 @@ main() {
 	require_literal 'Do not rely on an earlier status snapshot.' \
 		"$SESSION_DOC" 'capture check accepts stale Git status' || return 1
 	require_literal 'no session-owned repository changes remain uncommitted' \
-		"$SESSION_DOC" 'Ready to close permits uncommitted session-owned changes' || return 1
+		"$SESSION_DOC" 'Safe to close permits uncommitted session-owned changes' || return 1
 	# GH#33927: close readiness covers held objective phases, not only PRs.
 	require_literal 'every unresolved objective phase is' \
-		"$SESSION_DOC" 'Ready to close ignores held objective phases' || return 1
+		"$SESSION_DOC" 'Safe to close ignores held objective phases' || return 1
 	require_literal 'Another session holding the plan is not an executor.' \
-		"$SESSION_DOC" 'Ready to close accepts a plan held elsewhere as ownership' || return 1
+		"$SESSION_DOC" 'Safe to close accepts a plan held elsewhere as ownership' || return 1
 	require_literal 'becomes one bounded numbered ask naming' \
 		"$SESSION_DOC" 'missing human-only authority is not surfaced as an ask' || return 1
+	check_close_advice || return 1
 	check_link_and_step_rules || return 1
 
 	if grep -Fq -- "Cleanup: commit or stash changes, then run \`wt merge\`" "$SESSION_DOC"; then
@@ -110,6 +111,26 @@ main() {
 	fi
 
 	printf 'PASS: completion summaries prioritize delivered outcomes over routine cleanup\n'
+	return 0
+}
+
+check_close_advice() {
+	require_literal "This session: \`Safe to close\` or \`Not yet: why\`" \
+		"$AGENTS_DOC" 'shared guidance omits the two close recommendations' || return 1
+	require_literal '**Close:** <Safe to close | Not yet: <specific reason>>' \
+		"$SESSION_DOC" 'close template must answer whether to keep this session open' || return 1
+	require_literal 'Independent queued follow-ups do not keep this session open.' \
+		"$SESSION_DOC" 'queued follow-ups may be confused with session obligations' || return 1
+	require_literal 'Safe to close — resume later if needed' \
+		"$SESSION_DOC" 'optional continuation lacks unambiguous close advice' || return 1
+	require_literal 'Safe to close — resume via #R after #N lands' \
+		"$SESSION_DOC" 'deferred work lacks a concrete safe resume path' || return 1
+	require_literal 'Not yet: waiting on 1' \
+		"$SESSION_DOC" 'required asks lack a concrete reason to stay' || return 1
+	if grep -Eiq -- '^[[:space:]]*(- )?\*\*Close:\*\*.*blocked' "$SESSION_DOC"; then
+		printf 'FAIL: a close example substitutes objective status for close advice\n' >&2
+		return 1
+	fi
 	return 0
 }
 

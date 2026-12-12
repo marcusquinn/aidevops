@@ -225,6 +225,19 @@ else
 	print_result "check_overlap: detects overlapping files with in-flight issue" 1 "(rc=${overlap_rc}, signal=${signal})"
 fi
 
+# Caller result variables named like the helper's old locals must not be shadowed.
+for shadow_name in signal result_var; do
+	printf -v "$shadow_name" '%s' ""
+	overlap_rc=1
+	_footprint_check_overlap "200" "test/repo" "$candidate_body" "$shadow_name" && overlap_rc=0 || overlap_rc=$?
+	if [[ "$overlap_rc" -eq 0 && "${!shadow_name}" == *FOOTPRINT_OVERLAP* ]]; then
+		print_result "check_overlap: caller result variable '${shadow_name}' receives overlap text" 0
+	else
+		print_result "check_overlap: caller result variable '${shadow_name}' receives overlap text" 1 "(rc=${overlap_rc}, value=${!shadow_name})"
+	fi
+done
+signal=""
+
 # =============================================================================
 # Test 8 — _footprint_check_overlap allows disjoint file sets
 # =============================================================================
@@ -806,6 +819,20 @@ else
 	fi
 fi
 
+# GH#42755: a defer recorded before the consolidation-task exemption wakes
+# instead of suppressing the candidate until cooldown expiry.
+_footprint_defer_record_overlap "521" "test/repo" \
+	"$(_footprint_extract_paths "$candidate_body")" "$inflight_data" "401" ".agents/scripts/pulse-wrapper.sh"
+cons_json=$(jq -cn --arg body "$candidate_body" '{body:$body,labels:[{"name":"consolidation-task"}]}')
+if _footprint_defer_should_suppress "521" "test/repo" "$cons_json"; then
+	print_result "durable defer: consolidation-task candidate wakes" 1 "(still suppressed)"
+elif [[ "$(_footprint_defer_status_json "521" "test/repo" | jq -r '.wake_reason')" == "candidate_consolidation_task" ]]; then
+	print_result "durable defer: consolidation-task candidate wakes" 0
+else
+	print_result "durable defer: consolidation-task candidate wakes" 1 \
+		"(state=$(_footprint_defer_status_json "521" "test/repo"))"
+fi
+
 # =============================================================================
 # Test 18 — bounded cooldown expiry wakes the live check
 # =============================================================================
@@ -906,6 +933,22 @@ elif [[ "$(_footprint_defer_status_json "508" "test/repo" | jq -r '.wake_reason'
 else
 	print_result "durable defer: coordinator blocker wakes live check" 1 \
 		"(state=$(_footprint_defer_status_json "508" "test/repo"))"
+fi
+unset MOCK_BLOCKER_EXTRA_LABEL
+
+# GH#42755: a consolidation-task blocker edits issues only, so it releases the
+# defer through the same shared per-issue rule as parent-task.
+_footprint_defer_record_overlap "520" "test/repo" \
+	"$(_footprint_extract_paths "$candidate_body")" "$inflight_data" "401" ".agents/scripts/pulse-wrapper.sh"
+MOCK_BLOCKER_EXTRA_LABEL=consolidation-task
+export MOCK_BLOCKER_EXTRA_LABEL
+if _footprint_defer_should_suppress "520" "test/repo" "$snapshot_json"; then
+	print_result "durable defer: consolidation-task blocker wakes live check" 1 "(still suppressed)"
+elif [[ "$(_footprint_defer_status_json "520" "test/repo" | jq -r '.wake_reason')" == "blocker_coordinator_released" ]]; then
+	print_result "durable defer: consolidation-task blocker wakes live check" 0
+else
+	print_result "durable defer: consolidation-task blocker wakes live check" 1 \
+		"(state=$(_footprint_defer_status_json "520" "test/repo"))"
 fi
 unset MOCK_BLOCKER_EXTRA_LABEL
 
@@ -1314,6 +1357,37 @@ if dir_out=$(_footprint_find_overlap 'todo/x/a.md' 'todo/x/a.md|914' '' '' "$dir
 else
 	print_result "find_overlap: identical file under directory still blocks" 1 "(got: ${dir_out:-none})"
 fi
+
+# GH#42755 — an in-flight consolidation-task inlines its parent's Files Scope
+# but edits issues only, so it reserves nothing; the same body without the
+# label (an ordinary implementation issue) still blocks.
+consolidation_test_rc=0
+(
+	_FOOTPRINT_CACHE_REPO=""
+	_FOOTPRINT_CACHE_EPOCH=0
+	fetch_json=""
+	_footprint_fetch_active_issues() {
+		printf '%s\n' "$fetch_json"
+		return 0
+	}
+	inlined_body=$'## Consolidation target: #820\n\nplanning-only: this task edits GitHub issues, not repository files; parent Files Scope defects below do not apply.\n\n## Parent body (verbatim)\n\n### Files Scope\n\n- EDIT: src/components/OrderActions.tsx\n'
+	fetch_json=$(jq -cn --arg body "$inlined_body" \
+		'[{number:821,body:$body,labels:[{name:"status:in-progress"},{name:"consolidation-task"}]}]')
+	# shellcheck disable=SC2016 # Literal Markdown declaration.
+	candidate='- EDIT: `src/components/OrderActions.tsx`'
+	# Not named "signal": _footprint_emit_overlap's local would shadow it.
+	cons_signal=""
+	_footprint_check_overlap 822 cons/repo "$candidate" cons_signal && exit 1
+	[[ -z "$cons_signal" ]] || exit 1
+	# Control: identical body and file, no consolidation-task label.
+	_FOOTPRINT_CACHE_REPO=""
+	_FOOTPRINT_CACHE_EPOCH=0
+	fetch_json=$(jq -cn --arg body "$inlined_body" \
+		'[{number:823,body:$body,labels:[{name:"status:in-progress"}]}]')
+	_footprint_check_overlap 824 ctrl/repo "$candidate" cons_signal || exit 1
+	[[ "$cons_signal" == *issue=#823* ]] || exit 1
+) || consolidation_test_rc=1
+print_result "inflight: consolidation-task reserves nothing; unlabeled control still blocks" "$consolidation_test_rc"
 
 echo ""
 echo "Tests: ${TESTS_RUN} run, ${TESTS_FAILED} failed"

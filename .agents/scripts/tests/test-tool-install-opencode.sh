@@ -35,6 +35,9 @@ trap 'rm -rf "$SANDBOX"' EXIT
 
 mkdir -p "$SANDBOX/home" "$SANDBOX/bin" "$SANDBOX/npm-stub"
 export HOME="$SANDBOX/home"
+# Start from the sandbox defaults even inside a V2 session. The V2 cases
+# select their own profile and expect a pool relative to the fixture HOME.
+unset AIDEVOPS_OPENCODE_PROFILE AIDEVOPS_OAUTH_POOL_FILE
 
 PASS=0
 FAIL=0

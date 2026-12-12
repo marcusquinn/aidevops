@@ -21,14 +21,14 @@ Full PTY access: run any CLI (`vim`, `psql`, `ssh`, `htop`, dev servers). Long-r
 
 ## What Next Block
 
-Users run many sessions and may not remember a session's purpose or read its
-issues. Every interactive turn that returns control ends with this block, after
-all other content, so the user can triage the session from the bottom of the
-screen alone. Headless workers skip it.
+End every interactive turn returning control with this block so users can
+triage sessions from the bottom of the screen. Headless workers skip it.
+**Close** answers: can the user close this session now without losing work,
+interrupting execution or leaving a commitment unowned or unrecorded?
 
 ```markdown
 **What next**
-- **Session:** <aim in plain words, ≤15> — <Active | Blocked | Done>
+- **Session:** <aim in plain words, ≤15> — <Active | Waiting for … | Done>
 - **Needed from you:** <None | numbered asks below>
   1. **<yes/no question about a named object>?**
      - <full URL of that object, alone on its line>
@@ -41,39 +41,35 @@ screen alone. Headless workers skip it.
      - reply `3 done` or `3: <value>`
 - **Left to capture:** <None | uncaptured work, its exact location, and why it remains>
   - <full URL or absolute path of that location>
-- **Close:** <Ready to close — start `/new` for your next task | Not yet: <reason> | Blocked on #N; resume via #R>
-  - <full URL of #N>
-  - <full URL of #R>
+- **Close:** <Safe to close | Not yet: <specific reason>>
 - **Reply:** e.g. `1y 2b 3: <value>` · `ok` = all bold defaults · or plain text
 ```
 
-Rules:
-
-- **Fixed shape.** Always use these five labels, verbatim and in this order:
-  **Session**, **Needed from you**, **Left to capture**, **Close**, then
-  **Reply** only when asks exist. Never rename, merge or drop fields (no
-  "Not yet done:", "Closing:").
-- **Questions live only under Needed from you.** Session, Left to capture and
-  Close are statements, never questions or `y/n` prompts. Never write `None`
-  or "nothing" there while a numbered ask follows anywhere in the block.
-- **Needed from you** is the only place user attention is requested. Repeat any
-  question asked earlier in the reply here as a numbered ask;
-  never write `None` while a question is open. Background work owned by a named
-  executor (pulse, worker, routine) is not a user action; say which executor
-  owns it on the Session line if relevant. Omit the **Reply** line when there
-  are no asks.
+- **Fixed shape.** Use the labels above verbatim and in order. Omit only
+  **Reply**, and only when there are no asks.
+- **Questions live only under Needed from you.** Repeat earlier questions
+  here as numbered asks; never write `None` while a question is open.
+  Keep the other fields declarative. Background work is not a user action;
+  name its executor (Pulse, worker, routine) under **Session** if relevant.
 - **Link everything the user must look at.** Every ask, and every PR, issue,
   commit, file, preview or dashboard cited as done, blocked or uncaptured,
   carries a clickable link so the user can inspect and answer without asking
   for links, recalling the session or searching. Each link is a bare full URL
   on its own line. See Clickable Evidence Links.
-- **Check live Git state before writing `None`** under Left to capture or
-  Close; see Capture Check step 2.
-- **Close is a recommendation, never an ask.** Starting `/new` is the user's
-  call; state it (`Ready to close — start /new for your next task`) and never
-  number it or ask `y/n`. When asks are open, Close says which ones block
-  closing (`Not yet: waiting on 1`); mark an ask `(optional)` when the session
-  can close without an answer.
+- **Check live Git state** before writing `None` under Left to capture or
+  recommending closure; see Capture Check step 2.
+- **Close is a recommendation, never an ask.** Put the objective's status
+  under **Session**, not **Close**. Starting `/new` is optional advice.
+  - `Safe to close` means nothing needs this session to stay open. Use
+    `Safe to close — resume later if needed` for an optional return. If a
+    return is required, give the trigger and path (see Continuation Reminders).
+  - `Not yet` must say what still needs this session, for example
+    `Not yet: waiting on 1 to commit the changes`. Mark asks `(optional)`
+    if closing without an answer is fine. If you can safely do the work
+    now, do it instead of returning control with a status update.
+  - Independent queued follow-ups do not keep this session open. Report
+    them as queued, not running. An unanswered research question is not
+    unfinished work unless answering it was part of the agreed outcome.
 - **No no-op answers.** When an answer would only mean "do nothing" (the same
   as closing the session or not replying), do not offer it. An optional ask
   offers only the action (`y = release now`) and says that closing or not
@@ -108,24 +104,21 @@ Rules:
   (stable purpose plus current phase). `Done` means the objective is Delivered
   (see Execution Ownership and Truthful Stops). When only an inspection or
   report of a larger objective finished, say so and give the objective's real
-  state, for example `status check done; objective Blocked on #N`.
-- **Left to capture** is filled from the capture check below, not from memory of
-  intent. Capture owed items yourself (issue, TODO, doc, memory) before
-  replying; list only what you could not capture, with the reason and durable
-  location. This includes session-owned changes that lack a Git commit when a
-  commit is required for durable capture. Items already filed or committed are
-  cited in the body, not here.
-- **Ready to close** only when: no open question to the user other than asks
+  state, for example `status check done; verification waiting for #N`.
+- **Left to capture** comes from the Capture Check, not memory. File or commit
+  owed items before replying. List only uncaptured work (including missing
+  required commits), why it remains and where to find it. Cite filed issues
+  and commits in the body instead.
+- **Safe to close** only when: no open question to the user other than asks
   marked `(optional)`; no session-owned repository changes remain uncommitted;
-  every PR is merged
-  or handed to a named live executor; every unresolved objective phase is
-  Externally blocked with an owner and resume condition, or Active under a
-  named live executor (see Execution Ownership and Truthful Stops); deferred
-  and follow-up work has an issue or
-  TODO number; evidenced lessons are routed per `reference/self-improvement.md`;
+  every PR is merged or handed to a named live executor that can continue
+  after closure; every unresolved objective phase is Externally blocked with
+  an owner and resume condition, or Active under such an executor (see
+  Execution Ownership and Truthful Stops); deferred and follow-up work has
+  an issue or TODO number; lessons are routed per `reference/self-improvement.md`;
   and the commitment scan (unfulfilled promises, unnotified parties, displaced
   requests) is clean. Otherwise say `Not yet` with the concrete reason.
-  Another session holding the plan is not an executor.
+  Another session holding the plan is not an executor. Neither is a queue entry.
 - **Held phases.** For each held or blocked phase, classify what it waits on.
   Missing human-only authority or input (deployment, customer write,
   activation, private source evidence) becomes one bounded numbered ask naming
@@ -134,8 +127,8 @@ Rules:
   action. Open issues alone never force an ask; `None` stays valid when no
   human input is needed. Handoff prose, merged source and dispatch labels never
   create operational authority or acceptance evidence.
-- Short conversational replies with no asks may use one line with the same
-  fields, for example `What next: nothing needed from you; session active (aim: …).`
+- Short replies without asks may use one line, for example:
+  `What next — Session: CPU audit — Done · Needed from you: None · Left to capture: None · Close: Safe to close.`
   Any open ask uses the full block so its options get their own line.
 
 Example (work merged; only a publication decision remains):
@@ -148,7 +141,7 @@ Example (work merged; only a publication decision remains):
      - https://github.com/<owner>/<repo>/pull/123
      - y = release now · no reply = ships with the next release
 - **Left to capture:** None
-- **Close:** Ready to close — start `/new` for your next task
+- **Close:** Safe to close
 - **Reply:** `1y` to release; otherwise just close
 ```
 
@@ -272,7 +265,7 @@ can follow them without knowing where the setting lives:
 - **Done when** states the reply that completes the ask and how the agent
   verifies it; run that verification before reporting the step complete.
 
-### Capture Check (after a full loop or before `Ready to close`)
+### Capture Check (after a full loop or before `Safe to close`)
 
 1. Scan the conversation for user aims and directions not yet delivered or tracked.
 2. Inspect live Git status in every touched repository and linked worktree.
@@ -311,8 +304,10 @@ issues land, close the session instead of holding it open:
   proves the aim delivered.
 - Add a `blocked-by:#N` body marker and a native edge (GraphQL `addBlockedBy`)
   for every issue it waits on; the reminder is actionable once the last closes.
-- Cite it on the **Session** line (`Blocked on #A, #B; resume via #R`) and treat
-  the session as `Ready to close`.
+- After the Capture Check passes, separate the wait from the close advice:
+  **Session:** `verify the export fix — Waiting for #N`;
+  **Close:** `Safe to close — resume via #R after #N lands`.
+  Link the dependency and reminder on their own lines.
 
 ## Execution Ownership and Truthful Stops
 

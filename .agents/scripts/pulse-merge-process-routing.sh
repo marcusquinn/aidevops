@@ -420,9 +420,8 @@ _route_pr_guard_and_dispatch_with_retry() {
 # Returns: 0 if dispatched, 1 if not routable, 75 if finalization is deferred,
 #          76 if ambiguous state was preserved for maintainer review, or
 #          77 (conflict only) while an on-branch repair attempt owns the PR
-#          (GH#38169, pulse-merge-conflict-repair.sh). Only the worker-origin
-#          branch passes repair context; stale interactive handovers keep the
-#          close-and-redispatch route.
+#          (GH#38169, pulse-merge-conflict-repair.sh). Confirmed handovers
+#          use the same bounded repair path as worker-origin PRs.
 #
 # Design: case-statement dispatch over kind — no dynamic function calls.
 # Per-kind return semantics are handled by the CALLER, not here.
@@ -430,14 +429,10 @@ _route_pr_guard_and_dispatch_with_retry() {
 # and _process_single_ready_pr.
 #######################################
 _route_pr_to_fix_worker() {
-	local pr_number="$1"
-	local repo_slug="$2"
-	local linked_issue="$3"
-	local kind="$4"
-	local pr_labels="${5:-}"
-	local pr_title="${6:-}"
-	local updated_at="${7:-}"
-	local head_ref_oid="${8:-}"
+	local pr_number="$1" repo_slug="$2"
+	local linked_issue="$3" kind="$4"
+	local pr_labels="${5:-}" pr_title="${6:-}"
+	local updated_at="${7:-}" head_ref_oid="${8:-}"
 	local checks_json="${9:-}"
 	local issue_labels=""
 	local issue_has_worker_origin=0
@@ -509,7 +504,7 @@ _route_pr_to_fix_worker() {
 
 	# Stale interactive PRs: handover first, then dispatch
 	if [[ "$label_list" == *"$_PMP_ORIGIN_INTERACTIVE_PATTERN"* ]] \
-		&& _interactive_pr_is_stale "$pr_number" "$repo_slug" "$updated_at" "$head_ref_oid"; then
+		&& _interactive_pr_is_stale "$pr_number" "$repo_slug" "$updated_at" "$head_ref_oid" "" 0 "$kind"; then
 		if ! _interactive_pr_trigger_handover "$pr_number" "$repo_slug"; then
 			echo "[pulse-wrapper] _route_pr_to_fix_worker: interactive handover was not confirmed for PR #${pr_number} in ${repo_slug} — refusing destructive routing" >>"$LOGFILE"
 			return 1
@@ -521,7 +516,8 @@ _route_pr_to_fix_worker() {
 			return 1
 		fi
 		_route_pr_guard_and_dispatch_with_retry "$has_routed_label" "$pr_number" "$repo_slug" \
-			"$linked_issue" "$kind" "$routed_label" "$pr_title" "$checks_json"
+			"$linked_issue" "$kind" "$routed_label" "$pr_title" "$checks_json" \
+			",${pr_labels},${issue_labels}," "$head_ref_oid"
 		return $?
 	fi
 

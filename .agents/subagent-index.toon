@@ -1,8 +1,8 @@
-<!--TOON:agents[16]{name,file,purpose,model_tier,triggers}:
+<!--TOON:agents[18]{name,file,purpose,model_tier,triggers}:
 3D Modelling,3d-modelling.md,Editable 3D parametric CAD configurable products and rendering,thinking,3d modelling modeling blender freecad cad lidar mesh splat render parts exploded
 Audio,audio.md,Music composition arrangement sound design and audio editing,thinking,audio music ableton daw midi stems composition mixing mastering
 Aidevops,aidevops.md,Framework operations setup troubleshooting and aidevops extension,thinking,aidevops framework setup configuration troubleshooting mcp agent skill release
-Build+,build-plus.md,Enhanced Build with context tools,thinking,code fix refactor bug ci tests pr implementation
+Build+,build-plus.md,Interactive coordinator for all domains and full-loop delivery,thinking,code fix refactor bug ci tests pr implementation
 Automate,automate.md,Scheduling dispatch monitoring and background orchestration,standard,schedule cron dispatch pulse monitoring automation routine
 Business,business.md,Company orchestration including provider-neutral accounting finance invoicing and receipts,standard,company ops accounting bookkeeping reconciliation finance invoice receipts cash flow accounting software strategy runners
 Content,content.md,All media production and distribution including AI video generation and social media,thinking,blog video script social newsletter podcast image voice
@@ -10,7 +10,9 @@ Health,health.md,Health and wellness,thinking,health wellness nutrition fitness 
 Legal,legal.md,Legal compliance,thinking,legal compliance privacy policy terms contract gdpr
 Marketing-Sales,marketing-sales.md,Marketing strategy email campaigns paid ads CRO direct response copy CRM pipeline proposals outreach,thinking,ads cro email crm copy outreach proposals sales funnel
 PR,pr.md,Public relations earned media journalist research media lists newsjacking and coverage tracking,thinking,pr public relations press journalist media list pitch newsjacking coverage tracking reactive comment newsworthiness
+Private-Local-Ai,private-local-ai.md,Privacy-first investigation after verifying the compute boundary,thinking,private investigation local ai sensitive data
 Product,product.md,Product management validation onboarding monetisation growth UI and analytics,thinking,product prd roadmap validation onboarding monetisation growth analytics ux
+Reports,reports.md,Report planning evidence contracts exporters and routine handoffs,standard,report evidence export citations routine
 Research,research.md,Research and analysis tasks,standard,research compare market competitor technical analysis realtime
 SEO,seo.md,SEO GEO search-intent and keyword analysis,thinking,seo geo ai search ranking keyword search intent conversational query autocomplete fanout gsc schema sitemap backlinks trends
 Vault,vault.md,Vault security operations encrypted stores fleet trust provider routing and protected-data dispatch,thinking,vault encrypted memory protected data lock unlock rekey device trust remote lock remote unlock secure sync needs_vault

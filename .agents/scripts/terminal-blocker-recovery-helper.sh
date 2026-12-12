@@ -854,11 +854,32 @@ _tbr_seed_reason() {
 	return 0
 }
 
+_tbr_handle_markerless_hold() {
+	local repo="$1" issue="$2" issue_json="$3" comments="$4" intake="${5:-}" evidence=""
+	evidence=$(_tbr_latest_legacy_release "$comments" "$(_terminal_blocker_self_login)") || return 2
+	if [[ -n "$evidence" ]]; then
+		_tbr_release_legacy_hold "$repo" "$issue" "$issue_json" "$comments" "$evidence"
+		return $?
+	fi
+	# GH#42780 #aidevops:trust-boundary: the live labels request review,
+	# not a retry. A peer marker excludes unclassified intake, but cannot
+	# authorize release. Retain only public evidence for the supervisor.
+	if [[ "$intake" == remote_observation ]] && _tbr_unclassified_labels_ok "$issue_json" &&
+		jq -e '[.labels[].name] | index("needs-ai-recovery") != null and
+			(map(select(test("^status:"))) | length == 1)' <<<"$issue_json" >/dev/null; then
+		printf 'rearm_decision issue=%s reason=no_authoritative_evidence action=supervisor_review\n' "$issue" >&2
+		return 4
+	fi
+	# GH#35569: retire unverifiable intake, never project availability.
+	printf 'rearm_decision issue=%s observed_rev=unknown current_rev=unknown reason=no_authoritative_evidence action=retire_entry\n' "$issue" >&2
+	return 1
+}
+
 _tbr_release_circuit_hold() {
 	local repo="$1"
 	local issue="$2"
 	local issue_json="$3"
-	local comments="$4"
+	local comments="$4" intake_kind="${5:-}"
 	local labels=""
 	local blocked_status="status:blocked"
 	labels=$(printf '%s' "$issue_json" | jq -ce '.labels | select(type == "array") | map(.name)' 2>/dev/null) || return 2
@@ -882,18 +903,9 @@ _tbr_release_circuit_hold() {
 		"${_TBC_ORDER_JQ}"'[ $observation, $circuit ] | map(select(. != null)) |
 		sort_by(.created_at, (comment_id // 9007199254740992), .body) | last // empty') || return 2
 	if [[ -z "$evidence" ]]; then
-		evidence=$(_tbr_latest_legacy_release "$comments" "$(_terminal_blocker_self_login)") || return 2
-		if [[ -n "$evidence" ]]; then
-			_tbr_release_legacy_hold "$repo" "$issue" "$issue_json" "$comments" "$evidence"
-			return $?
-		fi
+		_tbr_handle_markerless_hold "$repo" "$issue" "$issue_json" "$comments" "$intake_kind"
+		return $?
 	fi
-	[[ -n "$evidence" ]] || {
-		# GH#35569: retire unverifiable intake, never project availability.
-		# Missing evidence is final for this entry, not a transient API failure.
-		printf 'rearm_decision issue=%s observed_rev=unknown current_rev=unknown reason=no_authoritative_evidence action=retire_entry\n' "$issue" >&2
-		return 1
-	}
 	parsed=$(printf '%s' "$evidence" | jq -er '.body | capture("<!-- aidevops:terminal-blocker-(?:observation|circuit) revision=(?<revision>[a-f0-9]{24}) blocker=(?<blocker>[a-f0-9]{24}) -->") | "\(.revision) \(.blocker)"') || return 2
 	IFS=' ' read -r observed_rev fingerprint <<<"$parsed"
 	reason=$(_terminal_blocker_reason "$fingerprint")
@@ -901,6 +913,13 @@ _tbr_release_circuit_hold() {
 	# classes. Any other fingerprint also maps to unknown; keep it held.
 	if [[ "$reason" == "$_TBC_UNKNOWN" ]]; then
 		[[ "$fingerprint" == "$(_terminal_blocker_hash "v2:${_TBC_UNKNOWN}")" ]] || return 2
+	fi
+	# GH#42764: a non-holding observation cannot re-arm a separate blocked
+	# status. Leave it to the supervisor, without superseding any circuit.
+	if [[ -z "$circuit" ]] && ! terminal_blocker_observation_recoverable "$reason"; then
+		printf 'rearm_decision issue=%s observed_rev=%s current_rev=unknown reason=non_holding_observation\n' "$issue" "$observed_rev" >&2
+		jq -e --arg blocked "$blocked_status" 'index($blocked) != null' <<<"$labels" >/dev/null && return 4
+		return 1
 	fi
 	repo_path=$(_tbr_repo_path "$repo")
 	local input_hold_rc=0
@@ -1062,7 +1081,7 @@ _tbr_mark_inflight() {
 _tbr_handle_rearmed_hold() {
 	local file="$1" mode="$2" repo="$3" issue="$4" issue_json="$5" comments="$6" brief="$7" updated_at="$8"
 	local reason="$9" key="${10}" opened_at="${11}" intake="${12}" release_rc=0
-	_tbr_release_circuit_hold "$repo" "$issue" "$issue_json" "$comments" || release_rc=$?
+	_tbr_release_circuit_hold "$repo" "$issue" "$issue_json" "$comments" "$intake" || release_rc=$?
 	# GH#36126: dependency-held. Keep the entry and its decision, and do not
 	# stamp rearm_checked_updated_at: a blocker closing need not touch this
 	# issue's updated_at. GH#41710: stamp the dependency snapshot instead, so
@@ -1072,9 +1091,8 @@ _tbr_handle_rearmed_hold() {
 		return 1
 	fi
 	if [[ "$release_rc" -eq 4 ]]; then
-		# GH#39232: decided permission hold. Keep the entry and its decision;
-		# the supervisor already owns it, so print nothing, unless its
-		# external_trigger re-check is due (GH#40120).
+		# Supervisor-owned hold (including decided permissions, GH#39232).
+		# Keep the entry and respect any standing decision or due re-check.
 		_tbr_stamp_rearm_check "$file" "$updated_at" "$comments" "$brief" decided || return 2
 		[[ "$mode" != rearm ]] || return 1
 		_tbr_decision_active "$key" "$comments" && return 1

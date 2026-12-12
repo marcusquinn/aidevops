@@ -1010,6 +1010,8 @@ _dispatch_candidate_benign_block_reason() {
 _dispatch_recent_dirty_worktree_marker_active() {
 	local issue_number="$1"
 	local repo_slug="$2"
+	# shellcheck source=./dispatch-preflight-read.sh
+	source "${BASH_SOURCE[0]%/*}/dispatch-preflight-read.sh"
 	local hold_seconds="${DISPATCH_DIRTY_WORKTREE_HOLD_SECONDS:-900}"
 	_DISPATCH_DIRTY_MARKER_STATE="$_DISPATCH_VALUE_UNKNOWN"
 	_DISPATCH_DIRTY_MARKER_EVIDENCE_KIND="local_state_failed"
@@ -1034,7 +1036,7 @@ _dispatch_recent_dirty_worktree_marker_active() {
 	# or a later resolution. Still paginate: a busy thread can exceed one page.
 	transport_error_template=$(_dispatch_cycle_cache_path "pulse-dirty-marker-transport" ".XXXXXX") || return 0
 	transport_error=$(mktemp "$transport_error_template" 2>/dev/null) || return 0
-	comments_json=$(gh api "repos/${repo_slug}/issues/${issue_number}/comments?per_page=100&since=${since_iso}" \
+	comments_json=$(_dispatch_preflight_read gh api "repos/${repo_slug}/issues/${issue_number}/comments?per_page=100&since=${since_iso}" \
 		--paginate --slurp 2>"$transport_error") || gh_rc=$?
 	if [[ "$gh_rc" -ne 0 ]]; then
 		_DISPATCH_DIRTY_MARKER_EVIDENCE_KIND="transport_failed"

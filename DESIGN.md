@@ -474,6 +474,16 @@ Don't:
 - Exports and verification state remain explicit. Missing outputs are unavailable,
   not fabricated download links or an implication of production certification.
 
+## Interactive agent selection
+
+Build+ is the single default interactive coordinator across domains. Generated
+specialist profiles stay available to direct workers but are hidden from the
+OpenCode picker unless `AIDEVOPS_SPECIALIST_VISIBILITY=show` is set during
+generation and launch. Preserve operator profiles and native fallback; do not
+turn catalogue discovery into a mandatory domain-selection screen. See
+`.agents/reference/interactive-capabilities.md` for the portable catalogue and
+unchanged browser, MCP and completion boundaries.
+
 ## Agent Prompt Guide
 
 When implementing AI DevOps UI or artwork:

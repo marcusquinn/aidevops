@@ -21,7 +21,7 @@ New to aidevops? Type `/onboarding`.
 - Session DBs: OpenCode `$XDG_DATA_HOME/opencode/` (per project); Claude Code `~/.claude/projects/`. All paths, images: `reference/memory-lookup.md`.
 - Write-time hooks: Claude Code `git_safety_guard.py` + `complexity_advisory_pre_edit.py`; OpenCode `opencode-aidevops` tool hooks. If unavailable, enforce rules below explicitly.
 - Prompt-injection scanning is runtime-agnostic: `prompt-guard-helper.sh scan` / `scan-file`.
-- Primary agent: Build+ detects deliberation vs execution; domain triggers route to specialists. Full routing: `reference/agent-routing.md`, `reference/domain-index.md`.
+- Build+ (`build-plus.md`) coordinates discussion vs execution across domains. Routing: `reference/agent-routing.md`, `reference/domain-index.md`.
 - Site operations: run `site-context-helper.sh readiness <hostname>` before browser auth; see `reference/site-operations.md`.
 
 ## Pre-Edit Git Check
@@ -57,7 +57,7 @@ Skip if you lack Edit/Write/Bash tools. Otherwise, before any file modification 
 - Never present intent as completed work. Every claim needs proof: path, command output, PR/issue, metric.
 - Stuck: replan, inspect state; use `session-introspect-helper.sh patterns` for loops.
 - Safety stops and fuses pause only the unsafe execution path, never the objective. Preserve a durable checkpoint, keep remaining criteria open, and continue through a safer route; see `reference/safety-stop-recovery.md`.
-- Completion messages: state aim and solved outcome, then linked delivery bullets; routine-owned cleanup: one no-action line unless user action is required or work is at risk. Every interactive turn returning control ends with the `What next` block (needed from user, left to capture, close readiness): fixed labels; only asks AI can't do, numbered, options on own line, object URLs on own line, human actions as linked steps; `/new` is advice, not an ask; see `reference/session.md`.
+- Completion: state aim and solved outcome, then linked bullets; routine-owned cleanup: one no-action line unless user action is required or work is at risk. Each interactive turn returning control ends with the `What next` block (needed from user, left to capture, close readiness). This session: `Safe to close` or `Not yet: why`. Fixed labels; number human-only asks; options and object URLs on own lines; human actions as linked steps. See `reference/session.md`.
 - Memory recall is mandatory before non-trivial edits, debugging, PR review, git side effects, or design decisions: CLI `memory-helper.sh recall --query "<task keywords>" --limit 5`; OpenCode tool `aidevops_memory` with `{action:"recall", query:"<task keywords>", limit:"5"}`. Store only personal/install lessons; route shared lessons to docs or `framework-issue-helper.sh log`; see `reference/memory.md`. Empty `aidevops_memory` calls are invalid; never use them as placeholders.
 - Before non-trivial code changes, run one collision check: `prework-discovery-helper.sh --keywords "<task>" --files "<f1,f2>" [--repo owner/repo]`.
 - Before third-party API/error mapping changes, verify the installed version and local exports; use `templates/brief-template.md`.
@@ -161,7 +161,7 @@ Code changes use `/full-loop`; operational execution (reports, audits, monitorin
 
 ## Agent Routing and Capabilities
 
-Build+ coordinates by default. Read matching specialists first: browser/mobile, SEO, WordPress, public relations, media/design, ads/CRO, legal/privacy, finance, calendar, Cloudflare, Proxmox. Search `reference/domain-index.md` by intent, `subagent-index.toon` by name. Discovery ≠ runtime availability ≠ authorization. Delegation, services and skills: `reference/agent-routing.md`, `reference/orchestration.md`, `reference/services.md`, `reference/skills.md`.
+Build+ coordinates by default. Read matching guides directly: browser/mobile, SEO, WordPress, public relations, media/design, ads/CRO, legal/privacy, finance, calendar, Cloudflare, Proxmox. Search `reference/domain-index.md` by intent, `subagent-index.toon` by name. Discovery ≠ runtime availability ≠ authorization. Delegation, services and skills: `reference/agent-routing.md`, `reference/orchestration.md`, `reference/services.md`, `reference/skills.md`.
 
 ## Worker Diagnostics
 

@@ -28,7 +28,7 @@
 #   9. rulesets_required_with_plain_branch — plain branch pattern applies → return 1
 #   10. rulesets_excludes_default_branch — exclusion wins → return 0
 #   11. rulesets_non_matching_branch — non-default ruleset ignored → return 0
-#   12. default_branch_api_error — can't get default branch → return 1 (fail-closed)
+#   12. pr_base_api_error — can't get PR base → return 1 (fail-closed)
 #   13. branch_protection_api_error — can't get branch protection → return 1 (fail-closed)
 #   14. private_plan_unavailable — known private-plan response plus no active
 #       required rulesets resolves to no configured checks
@@ -282,6 +282,13 @@ if [[ "$1" == "api" && "$2" == repos/*/branches/* && "$2" != */protection/* ]]; 
 		exit 1
 	fi
 	apply_jq '{"name":"main","protected":false}' "$@"
+	exit 0
+fi
+
+# Resolve the PR base before looking up its required contexts (GH#42763).
+if [[ "$1" == "pr" && "$2" == "view" && "$*" == *"baseRefName"* ]]; then
+	[[ "${MOCK_PR_BASE_MODE:-ok}" != error ]] || exit 1
+	apply_jq '{"baseRefName":"main"}' "$@"
 	exit 0
 fi
 
@@ -599,14 +606,15 @@ test_rulesets_non_matching_branch_ignored() {
 	return 0
 }
 
-test_default_branch_api_error() {
+test_pr_base_api_error() {
 	reset_logs
-	export MOCK_REPO_MODE="error"
+	export MOCK_PR_BASE_MODE="error"
 	export MOCK_BP_MODE="three_required"
 	export MOCK_ROLLUP_MODE="all_required_pass"
-	assert_returns 1 "default branch API error → blocked (fail-closed)"
-	assert_log_contains "failed to resolve default branch" \
-		"db_error: fail-closed message logged"
+	assert_returns 1 "PR base API error → blocked (fail-closed)"
+	assert_log_contains "base branch unknown" \
+		"pr_base_error: fail-closed message logged"
+	unset MOCK_PR_BASE_MODE
 	return 0
 }
 
@@ -708,7 +716,7 @@ main() {
 	test_rulesets_required_with_plain_branch
 	test_rulesets_excludes_default_branch
 	test_rulesets_non_matching_branch_ignored
-	test_default_branch_api_error
+	test_pr_base_api_error
 	test_branch_protection_api_error
 	test_private_plan_unavailable_without_required_rulesets
 	test_private_plan_unavailable_ruleset_error

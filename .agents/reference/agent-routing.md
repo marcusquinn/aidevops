@@ -40,13 +40,23 @@ declared fallback, or remain conceptual and report the unavailable capability.
 
 ## View ownership
 
-- `subagent-index.toon` is the primary-registration view: it maps broad triggers to a coordinator and is not a readiness claim.
+- `subagent-index.toon` maps broad triggers to canonical guides. `scripts/subagent-index-helper.sh profiles` projects the roster, roles and OpenCode worker targets; add a term (e.g. `profiles audio`) for matching guides and their declared routes. Neither view proves availability or permission.
 - `reference/domain-index.md` is the user-intent view: it selects the narrowest entry point, including Accounting for bookkeeping, invoices, receipts, and reconciliation. Business remains the company-operations coordinator.
 - `configs/capability-registry.json` is the executable-readiness view: its generated inventory is `reference/capability-registry.md`, and it gates provider actions only. Registration and intent matching never imply installed, authenticated, or authorized access.
 
 Every selected agent inherits the ambient improvement contract in
 `reference/self-improvement.md`. Commands may expose controls, but routing must
 not depend on a user remembering to request learning or feedback capture.
+
+## One interactive coordinator
+
+Start with Build+ on every host. A domain is a choice of knowledge, not a
+request to change the session owner. Keep the user's goal and completion
+criteria in the parent, including when a task crosses domains.
+
+- **Read** the narrowest applicable guidance directly. This also works without a picker or child agents. Don't run catalogue queries for a known route: e.g. go directly to `tools/browser/browser-automation.md` for browser work.
+- **Delegate** only when isolation or output volume warrants it, using an available bounded role below. A guide's file name, `mode` and declared routes are not callable IDs. Without a suitable child, read the guide and stay within the parent's authority.
+- **Dispatch** an authorized unattended task directly to its worker profile when supported. Keep the worker's own prompt, model policy, tools and completion contract. Do not prepend Build+, insert a routing conversation or substitute an interactive child. Verify runtime support before dispatch; never rely on silent fallback.
 
 ## Routing order
 
@@ -335,7 +345,7 @@ when materially different high-impact interpretations remain after bounded advic
 
 ## Primary agents
 
-Full index: `subagent-index.toon`.
+These are routing examples, not a list of visible tabs. Full index: `subagent-index.toon`.
 
 | Agent | Trigger words | Use for |
 |-------|---------------|---------|

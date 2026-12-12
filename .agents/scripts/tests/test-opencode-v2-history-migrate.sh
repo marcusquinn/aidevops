@@ -117,7 +117,7 @@ with sqlite3.connect(v1_db) as c:
     )
     c.execute(
         "INSERT INTO message VALUES (?,?,?,?,?)",
-        ("msg_a1", "ses_parent_01", 1700000005200, 1700000005300, json.dumps({"role": "assistant", "agent": "build", "modelID": "claude-opus-4-6", "providerID": "anthropic", "finish": "stop", "time": {"created": 1700000005200}})),
+        ("msg_a1", "ses_parent_01", 1700000005200, 1700000005300, json.dumps({"role": "assistant", "agent": "build", "modelID": "claude-opus-4-6", "providerID": "anthropic", "finish": "stop", "time": {"created": 1700000005200, "completed": 1700000005300}})),
     )
     c.execute(
         "INSERT INTO part VALUES (?,?,?,?,?,?)",
@@ -389,6 +389,91 @@ if grep -q 'V1 history:' <<<"$status_out" && grep -q '4 session(s) in 2 V1 DB(s)
 	pass "opencode-runtime status reports V1 history import counts"
 else
 	fail "opencode-runtime status output unexpected: $status_out"
+fi
+
+# ---------------------------------------------------------------------------
+# Test 6: assistant completion preserved; transcript verification catches drops
+# ---------------------------------------------------------------------------
+printf 'Test 6: Assistant completion projection and transcript verification\n'
+if PYTHONPATH="${AGENTS_SCRIPTS_DIR}/lib:${AGENTS_SCRIPTS_DIR}" python3 - <<'PY'
+import json
+from opencode_v2_history_schema import build_import_payload
+from opencode_v2_history_verify import compare_transcript, expected_transcript
+
+sess = {"id": "ses_x1", "time_created": 10, "time_updated": 99}
+u = ({"id": "msg_u", "time_created": 11, "data": json.dumps({"role": "user"})},
+     [{"id": "p1", "data": json.dumps({"type": "text", "text": "hi"})}])
+done = ({"id": "msg_a", "time_created": 12, "time_updated": 20,
+         "data": json.dumps({"role": "assistant", "time": {"created": 12, "completed": 15}})},
+        [{"id": "p2", "data": json.dumps({"type": "text", "text": "yo"})}])
+cut = ({"id": "msg_b", "time_created": 13, "time_updated": 30,
+        "data": json.dumps({"role": "assistant", "time": {"created": 13}})},
+       [{"id": "p3", "data": json.dumps({"type": "tool", "callID": "c", "tool": "bash", "state": {"status": "running", "input": {}}})}])
+payload = build_import_payload(sess, [u, done, cut])
+msgs = {m["id"]: m for m in payload["messages"]}
+assert msgs["msg_a"]["time"]["completed"] == 15, msgs["msg_a"]
+assert msgs["msg_b"]["time"]["completed"] == 30, msgs["msg_b"]
+assert msgs["msg_b"]["content"] == [], "pending tool must not be projected"
+
+exp = expected_transcript(payload)
+full = [{"id": m["id"], "type": m["type"], "data": m} for m in payload["messages"]]
+assert compare_transcript(exp, full) == ""
+users_only = [f for f in full if f["type"] == "user"]
+assert compare_transcript(exp, users_only).startswith("message-mismatch"), "dropped assistants undetected"
+swapped = [dict(f) for f in full]
+swapped[0]["type"] = "assistant"
+assert compare_transcript(exp, swapped).startswith("role-mismatch")
+for role, field, empty in (("user", "text", ""), ("assistant", "content", [])):
+    expected = [{"id": "m", "type": role, field: empty}]
+    for data in (None, {}, {field: None}):
+        assert compare_transcript(expected, [{"id": "m", "type": role, "data": data}]).startswith("content-mismatch")
+    assert compare_transcript(expected, [{"id": "m", "type": role, "data": {field: empty}}]) == ""
+PY
+then
+	pass "Assistant time.completed preserved; dropped assistant replies detected"
+else
+	fail "Assistant completion / transcript verification assertions failed"
+fi
+
+printf 'Test 7: Prior imports audited and repaired status cleared with no pending sessions\n'
+if python3 - "$MIGRATE_PY" "$V1_DB" "$V2_DB" "$V2_STATE" <<'PY'
+import json, sqlite3, subprocess, sys
+from pathlib import Path
+
+script, v1, v2, state_path = sys.argv[1:]
+state_file = Path(state_path)
+sid = "ses_parent_01"
+base = [sys.executable, script, "--source", v1, "--v2-db", v2, "--state-file", state_path]
+with sqlite3.connect(v2) as conn:
+    original = conn.execute("SELECT * FROM session_message WHERE id = 'msg_a1'").fetchone()
+    conn.execute("DELETE FROM session_message WHERE id = 'msg_a1'")
+state_before = state_file.read_bytes()
+audit = json.loads(subprocess.check_output(base + ["audit", "--format", "json"], text=True))
+assert audit["pending_sessions"] == 0, audit
+assert sid in audit["partial_sessions"], audit
+for fmt in ("text", "summary"):
+    assert sid in subprocess.check_output(base + ["audit", "--format", fmt], text=True)
+assert sid in subprocess.check_output(base + ["migrate", "--dry-run"], text=True)
+assert state_file.read_bytes() == state_before, "read-only inspection changed state"
+subprocess.check_call(base + ["migrate"])
+assert sid in json.loads(state_file.read_text())["partial_sessions"]
+with sqlite3.connect(v2) as conn:
+    conn.execute("INSERT INTO session_message VALUES (?,?,?,?,?)", original)
+subprocess.check_call(base + ["migrate"])
+assert sid not in json.loads(state_file.read_text())["partial_sessions"]
+
+# Unavailable verification must not clear an existing recovery entry.
+state = json.loads(state_file.read_text())
+state["partial_sessions"][sid] = "previous failure"
+state_file.write_text(json.dumps(state))
+unavailable = [sys.executable, script, "--source", v1, "--v2-db", v2 + ".missing", "--state-file", state_path]
+subprocess.check_call(unavailable + ["migrate"])
+assert json.loads(state_file.read_text())["partial_sessions"][sid] == "previous failure"
+PY
+then
+	pass "Audit/dry-run detect partial imports; successful no-op recheck clears status, unavailable retains it"
+else
+	fail "Prior-import audit or recovery-state assertions failed"
 fi
 
 printf '\nResults: %d passed, %d failed\n' "$PASS" "$FAIL"

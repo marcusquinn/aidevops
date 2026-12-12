@@ -208,7 +208,7 @@ define_helpers_under_test() {
 	# Stale detection and owner notice helpers with registry/timeout dependencies.
 	local fn fn_src
 	for fn in _interactive_pr_check_activity_age _interactive_pr_session_bus _interactive_pr_idle_session_evidence \
-		_interactive_pr_session_gates _interactive_pr_notify_idle_owner; do
+		_interactive_pr_published_dead_claim _interactive_pr_session_gates _interactive_pr_notify_idle_owner; do
 		fn_src=$(awk -v name="$fn" '$0 ~ "^" name "\\(\\) \\{" { on = 1 } on { print } on && /^\}$/ { on = 0 }' "$CONFLICT_SCRIPT")
 		if [[ -z "$fn_src" ]]; then
 			printf 'ERROR: could not extract %s from %s\n' "$fn" "$CONFLICT_SCRIPT" >&2
@@ -720,6 +720,39 @@ test_N1_unassigned_status_label_is_orphan() {
 	return 0
 }
 
+test_N2_published_dead_claim() {
+	local stamp="${TEST_ROOT}/claim.json" tree="${TEST_ROOT}/published" head="" observed="" meta=""
+	local -a proof
+	reset_mock_state
+	if (
+		unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+		git init -q "${TEST_ROOT}/source" &&
+			git -C "${TEST_ROOT}/source" -c user.name=Test -c user.email=test@example.invalid commit -qm initial --allow-empty &&
+			git -C "${TEST_ROOT}/source" worktree add -q --detach "$tree" HEAD || exit 1
+		head=$(git -C "$tree" rev-parse HEAD) || exit 1
+		observed=$(_iso_hours_ago 24)
+		meta=$(jq -cn --arg at "$observed" '{updated_at:$at,labels:["status:in-review"],assignees:["owner"]}')
+		jq -n --arg tree "$tree" --arg host "$(hostname)" --arg at "$observed" --arg until_at "$(_iso_hours_ago 20)" \
+			'{worktree_path:$tree,hostname:$host,slug:"owner/repo",issue:42,user:"owner",pid:99999999,
+			  session_id:"session",claimed_at:$at,lease_until:$until_at}' >"$stamp"
+		proof=("$stamp" owner/repo 42 "$meta")
+		_interactive_pr_published_dead_claim "${proof[@]}" "$head" "$observed" || exit 1
+		_interactive_pr_published_dead_claim "${proof[@]}" "$head" "$(_iso_hours_ago 1)" && exit 1
+		_interactive_pr_published_dead_claim "${proof[@]}" 0000000000000000000000000000000000000000 "$observed" && exit 1
+		touch "$tree/unpublished"
+		_interactive_pr_published_dead_claim "${proof[@]}" "$head" "$observed" && exit 1
+		rm "$tree/unpublished"
+		jq --argjson pid "$$" '.pid=$pid' "$stamp" >"$stamp.live"
+		_interactive_pr_published_dead_claim "$stamp.live" owner/repo 42 "$meta" "$head" "$observed" && exit 1
+		exit 0
+	); then
+		print_result "N2: only clean published work with an expired dead owner qualifies" 0
+	else
+		print_result "N2: published dead claim evidence" 1
+	fi
+	return 0
+}
+
 # =============================================================================
 # Main
 # =============================================================================
@@ -767,6 +800,7 @@ main() {
 	test_M4_handover_notifies_idle_owner_once
 	test_M5_handover_without_session_evidence_sends_no_notice
 	test_N1_unassigned_status_label_is_orphan
+	test_N2_published_dead_claim
 
 	printf '\n=== %d test(s), %d failure(s) ===\n' "$TESTS_RUN" "$TESTS_FAILED"
 	if [[ "$TESTS_FAILED" -gt 0 ]]; then
