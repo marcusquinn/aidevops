@@ -16,48 +16,7 @@ import { duplicateInstructionReference } from "./context-catalogue.mjs";
 // tool result is stored, so later requests replay identical bytes and the prompt
 // cache prefix stays stable. Differing, unreadable or unmatched content is kept.
 //
-// V2 supplies synthetic messages separately. Only project the current request:
-// never change persisted messages, replay data, or user-authored lookalikes.
-
-function systemDocuments(parts) {
-  const documents = new Map();
-  for (const part of parts) {
-    const text = typeof part === "string" ? part : part?.text;
-    if (typeof text !== "string") continue;
-    const entries = part?.metadata?.experimental?.instructions;
-    const sources = Array.isArray(entries) ? entries.map((entry) => entry?.text) : [];
-    for (const source of [text, ...sources]) {
-      if (typeof source !== "string" || !text.includes(source)) continue;
-      const match = /^Instructions from: (\/[^\r\n]+\/AGENTS\.md)\n([\s\S]+)$/.exec(source);
-      if (match && !match[2].includes("\nInstructions from: ")) documents.set(match[2], match[1]);
-    }
-  }
-  return documents;
-}
-
-// OpenCode 2.4.6 SessionRequestMessage.metadata is stored message metadata,
-// distinct from providerMetadata. Older hosts may omit it; keep all text then.
-export function compactV2Reminders(system, messages) {
-  if (!Array.isArray(system) || !Array.isArray(messages)) return messages;
-  let documents;
-  return messages.map((message) => {
-    const paths = message?.metadata?.instruction?.paths;
-    if (message?.role !== "user" || !Array.isArray(paths) || paths.length !== 1) return message;
-    const source = paths[0];
-    if (typeof source !== "string" || !/^\/[^\r\n]+\/AGENTS\.md$/.test(source)) return message;
-    const content = message.content;
-    const part = Array.isArray(content) && content.length === 1 ? content[0] : null;
-    const text = part?.type === "text" ? part.text : content;
-    const header = `Instructions from: ${source}\n`;
-    if (typeof text !== "string" || !text.startsWith(header)) return message;
-    documents ??= systemDocuments(system);
-    const loaded = documents.get(text.slice(header.length));
-    if (!loaded || loaded === source) return message;
-    const pointer = duplicateInstructionReference(source, loaded);
-    if (pointer.length >= text.length) return message;
-    return { ...message, content: part ? [{ ...part, text: pointer }] : pointer };
-  });
-}
+// OpenCode 2 supplies separate synthetic messages; see v2-instruction-reminders.mjs.
 
 const MAX_SESSIONS = 200;
 const INSTRUCTION_HEADER = /(?:^|\n)Instructions from: ([^\n]+)\n/g;

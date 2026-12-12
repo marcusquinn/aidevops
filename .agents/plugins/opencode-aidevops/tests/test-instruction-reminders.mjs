@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: 2026 Marcus Quinn
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { compactV2Reminders, createInstructionReminderCompactor, extractInstructionSources } from "../instruction-reminders.mjs";
+import { createInstructionReminderCompactor, extractInstructionSources } from "../instruction-reminders.mjs";
+import { compactV2Reminders } from "../v2-instruction-reminders.mjs";
 
 const GUIDE = "# Guide\nRule one.\nRule two.\n";
 const LOADED = "/home/user/.aidevops/agents/AGENTS.md";

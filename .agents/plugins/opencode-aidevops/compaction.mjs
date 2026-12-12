@@ -9,6 +9,7 @@ import { createHash } from "crypto";
 import { isAbsolute, join, resolve } from "path";
 
 import { getSessionBusState } from "./session-bus-compaction.mjs";
+import { readIfExists, readCommand as run } from "./compaction-sources.mjs";
 
 // t18886: existing callers import the session-bus note from this module.
 export { getSessionBusState };
@@ -17,59 +18,8 @@ const CAMPAIGN_CHECKPOINT_MAX_BYTES = 512 * 1024;
 const CAMPAIGN_CATEGORY_LIMIT = 10;
 const CAMPAIGN_SCHEMA_VERSION = 1;
 
-/**
- * Read a file if it exists, or return empty string.
- * @param {string} filepath
- * @returns {string}
- */
-function readIfExists(filepath) {
-  try {
-    if (existsSync(filepath)) {
-      return readFileSync(filepath, "utf-8").trim();
-    }
-  } catch {
-    // ignore
-  }
-  return "";
-}
-
-/**
- * Read operational state without interpreting directory names as shell text.
- * @param {string} cmd
- * @param {string[]} args
- * @returns {string}
- */
-function run(cmd, args) {
-  try {
-    return execFileSync(cmd, args, {
-      encoding: "utf-8",
-      timeout: 5000,
-      stdio: ["pipe", "pipe", "pipe"],
-    }).trim();
-  } catch {
-    return "";
-  }
-}
-
-/**
- * Only cap supplemental history, never the active loop, user inputs, media or
- * session-bus state. Don't split a structured record into a misleading fragment.
- */
-function historicalFile(path, maxBytes) {
-  try {
-    const stat = statSync(path);
-    if (!stat.isFile()) return "";
-    if (stat.size > maxBytes) {
-      return `Historical snapshot omitted (${stat.size} bytes). Retrieve relevant sections if needed: ${path}`;
-    }
-    return readIfExists(path);
-  } catch {
-    return "";
-  }
-}
-
 function getAgentState(workspaceDir) {
-  const content = historicalFile(join(workspaceDir, "mail", "registry.toon"), 2048);
+  const content = readIfExists(join(workspaceDir, "mail", "registry.toon"), 2048);
   return content ? `## Active Agent State\n${content}` : "";
 }
 
@@ -227,7 +177,7 @@ function getCheckpointState(workspaceDir, directory) {
   const checkpointFile = getScopedCheckpointPath(workspaceDir, directory);
   if (!checkpointFile) return "";
 
-  const content = historicalFile(checkpointFile, 16384);
+  const content = readIfExists(checkpointFile, 16384);
   if (!content) return "";
 
   return [

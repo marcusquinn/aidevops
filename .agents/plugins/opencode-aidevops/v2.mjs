@@ -13,7 +13,7 @@ import { createOutputSandboxReader, createOutputSandboxRecorder } from "./bounde
 import { compactingHook } from "./compaction.mjs";
 import { createCompactionAutoContinueGuard } from "./compaction-lifecycle.mjs";
 import { createV2CompactionReplay } from "./compaction-replay-v2.mjs";
-import { compactV2Reminders } from "./instruction-reminders.mjs";
+import { compactV2Reminders } from "./v2-instruction-reminders.mjs";
 import { INTENT_FIELD } from "./intent-tracing.mjs";
 import { loadModelRouting } from "./model-routing.mjs";
 import { getOnDemandMcpAgents } from "./mcp-registry.mjs";
@@ -58,7 +58,7 @@ import { adaptToolDefinition } from "./tool-definition.mjs";
 import { createTools, tool } from "./tools.mjs";
 import { createSchemaGatedTools } from "./tool-schema.mjs";
 import { createTtsrHooks, isPluginGreetingEnabled } from "./ttsr.mjs";
-import { createRootSessionGreetingGate } from "./root-session-greeting-gate.mjs";
+import { createRootSessionGreetingGate, useV2VersionMetadata } from "./root-session-greeting-gate.mjs";
 import { isAcpServer, isHeadless } from "./proxy-lifecycle.mjs";
 import { createV2McpActivationTool, createV2McpRuntime } from "./v2-mcp-adapter.mjs";
 import {
@@ -488,10 +488,7 @@ export async function setupAidevopsV2(ctx) {
       initializedAtMs,
       runtimeName: "OpenCode",
       runtimeVersion,
-      // The service has no tty. Retain version metadata for other clients;
-      // an explicit greeting preference or disabled slots keep the old path.
-      versionOnly: !process.env.AIDEVOPS_PLUGIN_SESSION_GREETING
-        && !["none", "false"].includes(process.env.AIDEVOPS_TUI_VERSION_SLOTS?.trim()),
+      versionOnly: useV2VersionMetadata(),
       greetingEnabled,
     });
     const compactionContinuation = createCompactionAutoContinueGuard(client, { qualityLog });
