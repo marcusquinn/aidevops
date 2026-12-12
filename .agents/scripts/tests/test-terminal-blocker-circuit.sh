@@ -23,6 +23,12 @@ export AIDEVOPS_BLOCKER_RECOVERY_DIR="${TEST_ROOT}/default-recovery-queue"
 # Never consult the runner's registry, including from spawned helper CLIs.
 export REPOS_JSON="${TEST_ROOT}/repos.json"
 printf '{"initialized_repos":[{"slug":"owner/repo"}]}\n' >"$REPOS_JSON"
+# Function fixtures deliberately unset gh after each case. Keep their fallback
+# offline, including spawned CLI helpers, rather than calling the runner's gh.
+mkdir -p "${TEST_ROOT}/bin"
+printf '#!/usr/bin/env bash\nexit 1\n' >"${TEST_ROOT}/bin/gh"
+chmod +x "${TEST_ROOT}/bin/gh"
+export PATH="${TEST_ROOT}/bin:${PATH}"
 # GH#36232: fixtures date permission_required holds against the wall clock.
 # Keep them inside the unevidenced-permission backoff window; the window test
 # sets its own window and clock.
