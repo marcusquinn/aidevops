@@ -20,8 +20,20 @@ tools:
 - **Command**: `/optimise-macos-indexing-backups`.
 - **Helper**: `scripts/optimise-indexing-backups-helper.sh macos scan`.
 - **Default**: dry-run recommendations only.
+- **Beyond indexing**: for applications, file watchers, workers and builds, see `/optimise-cpu` (`tools/terminal/optimise-cpu.md`). Do not carry approval between workflows.
 
 <!-- AI-CONTEXT-END -->
+
+## Distinguish Apple background work
+
+Use repeated CPU-time deltas and Activity Monitor's disk counters during the same workload. Process names vary by macOS version. Check these separately; neither a large index nor a feature being enabled proves current CPU use.
+
+- **Volume search:** `mdutil -s /` reports indexing policy for that volume, not activity. Check `mds`, `mds_stores` and `mdworker*` against recent writes and the `macos spotlight` report.
+- **App search and suggestions:** `corespotlightd`, `spotlightknowledged*` and `suggestd` can be busy independently of volume search. Do not infer Apple Intelligence activity or a specific requesting app from their names alone.
+- **iCloud and File Provider:** compare `bird`, `cloudd` and `fileproviderd` activity with Finder's iCloud status and the relevant provider's progress or errors. Shared services can handle other apps. Check whether the writer targets a synced folder, including Desktop or Documents if enabled. A deletion backlog can outlast a build; compare progress before assuming a stall.
+- **Photos and media:** distinguish library sync (`photolibraryd`, `cloudphotod`) from analysis or conversion (`photoanalysisd`, `mediaanalysisd`, `VideoConversionService`). Check Photos' sync status if available. Recent imports or OS upgrades can trigger finite work.
+
+Use aggregate status only. Do not enumerate filenames, download placeholders, inspect private CloudDocs or Accounts databases, wipe indexes or history, disable Apple services or sign out. Missing status is unknown, not an empty queue. An indexing or backup approval does not cover cloud sync or feature changes.
 
 ## Safe exclusions
 

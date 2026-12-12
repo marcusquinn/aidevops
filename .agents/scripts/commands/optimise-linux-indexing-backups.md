@@ -21,3 +21,5 @@ mode: subagent
 | `/optimise-linux-indexing-backups status` | Show last successful run and reminder state |
 
 Default mode never requires sudo and does not rewrite unknown backup jobs. Use the generated exclude file from `--apply` in restic, borg, kopia, duplicity, rsnapshot, rclone, or other backup tooling as appropriate.
+
+For CPU use beyond indexing and backups, start a separate read-only `/optimise-cpu` audit.
