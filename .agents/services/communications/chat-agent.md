@@ -42,6 +42,8 @@ chat-agent-helper.sh status               # all profiles
 
 In chat: `@Team AI <request>`. Also `@Team AI !status`, `!reset` (start a fresh session) and `!help`.
 
+Setting up another instance or team: follow "New deployment checklist", "System prompt checklist" and, for live data, "Data adapters".
+
 <!-- AI-CONTEXT-END -->
 
 ## Design
@@ -110,6 +112,18 @@ The sandbox is one boundary for every channel of a profile. When channel members
 
 Add the DAV secrets to `secrets`, put `localRoot` under `sandbox.protectRoots` (not `allowPaths`), and tell the agent in its system prompt to clarify a request and get the requester's confirmation before filing.
 
+#### Data adapters
+
+The adapter is the data boundary; the broker only decides who may see each query.
+
+- **Least privilege at the source.** Databases: a read-only role or a `READ ONLY` transaction with a statement timeout. Provider APIs (payments, analytics, CRM): a dedicated read-only token with only the scopes the queries use, not the application's runtime token or a personal one. Prefer the provider's aggregate (metrics) endpoints when the token has that scope; otherwise list the records and aggregate inside the adapter.
+- **Aggregates out, nothing personal.** Everything printed reaches the model and the channel, so output totals and counts per category only: never names, e-mail or billing addresses, invoice, order or customer identifiers.
+- **Money.** Sum integer minor units and convert to major units last. Report per currency and never convert or add currencies together. Say in a `notes` field what totals include (tax, discounts, refunds, provider fees) so the agent can repeat it.
+- **Bounded and partial.** Paginate with a page cap and a time budget below `timeoutSeconds`, and report `truncated`. Run independent sources concurrently. When one source fails, return the rest with `{"available": false, "reason": "…"}` for that section rather than failing the whole query, and print only a generic reason to stderr.
+- **HTTP clients.** Send an explicit `User-Agent`: some API fronts reject default library agents.
+- **Freshness.** Include a `readAt` timestamp and tell the agent to quote it.
+- **Sensitive figures** (finance, HR) use `groups`. Before relying on it, exercise the deployed broker module with synthetic audiences (`DataDesk` and `userGroups` from `chat-agent-broker-data.mjs`, roles from the profile's `state.json`): an in-group reader must succeed, and a reader outside the groups or a guest must get a 403 with a reason.
+
 ## Setup (Nextcloud)
 
 1. **Create the agent user** (admin): display name such as "Team AI", member of no privileged groups. Sign in once as it and create an app password (Settings → Security → Devices & sessions). Store both with `aidevops secret set`.
@@ -119,6 +133,31 @@ Add the DAV secrets to `secrets`, put `localRoot` under `sandbox.protectRoots` (
 5. `doctor`, then `install`. Add the agent user to channels; it answers @mentions there.
 
 On a dedicated machine use launchd user agents with automatic login, or the jobs start only after someone logs in.
+
+### New deployment checklist
+
+One profile per Nextcloud instance, or per audience that needs a different boundary. Each profile needs its own `opencode.port` and `broker.port`; launchd labels and state directories follow the profile name.
+
+1. **Choose the boundary.** One folder tree that every member of every channel may see: `sandbox` with `allowPaths`. Channels with different members, issue filing or live application data: keep the sync tree under `sandbox.protectRoots` and use the broker. Wider operator access (application data, the operator's `gh` login) reaches the agent only through named queries and broker-filed issues, never as credentials inside the sandbox.
+2. **Agent user and groups** (Setup 1–3). Note the Nextcloud group IDs, which can differ from display names, for `allowGroups`, `maintainerGroups`, `--auto-join-group` and query `groups`. `chat-agent-nc-access.py … --dry-run` prints `roles`, so you can check them.
+3. **Files** (broker): a sync-client account whose synced root becomes `broker.files.localRoot`, its DAV app password in `secrets`, and a `reconcile.command` that prints `access` and `roles`.
+4. **Profile and secrets.** `opencode.workdir` is a clone of the repository whose guidance the sessions should follow. Store every secret with `aidevops secret set` and list it by name only.
+5. **Issues**: `broker.issues.repo`, `labels`/`markerLabel` (for example `nextcloud-talk`), `requesterLabelPrefix` (for example `talk:`), `typeLabels`, and `maintainers` or `maintainerGroups`. Labels are created on first use. Everyone else's issues carry `hold-for-review`, so nothing is dispatched until a maintainer has clarified, confirmed, declined or asked for more.
+6. **Data** (optional): an adapter under `custom/scripts/` (see "Data adapters"), its variables in both `secrets` and `broker.data.env`.
+7. **System prompt** (below).
+8. **Channels**: add the agent to channels, or use auto-join for group rooms (dry-run first).
+9. `doctor`, `install`, then test live: a direct message, a group channel, and a channel with a guest (file and team-data access must close there). File one test issue, check its labels, then close it.
+10. **Digest** (optional): a `run:custom/scripts/<name>.sh` routine on the owner host (see "Daily repository digest"). Post a preview to a direct message before pointing it at the team channel.
+
+### System prompt checklist
+
+`systemPromptFile` is the operator's policy. Each turn the bridge also adds the broker's capability description, so the file should cover the policy, not the API:
+
+- Who the users are, what the agent helps with, and the reply style (short; Talk renders Markdown).
+- For bugs and feature requests: search existing issues first, clarify, restate the request and get the requester's confirmation before filing, and explain that a maintainer reviews it before work starts.
+- For each data query: what it covers, units and caveats, quoting `readAt`, and never estimating a figure the query did not return.
+- When the broker refuses (403), repeat its reason and suggest a direct message or a channel with the right people. Never work around a refusal.
+- The file-link rule, and what the agent cannot reach, so that it says so instead of guessing.
 
 ### Provisioned channels (optional)
 
@@ -166,6 +205,10 @@ chat-agent-helper.sh attach <profile> [token]    # open a channel's session in t
 chat-agent-helper.sh restart <profile> [bridge|server]
 chat-agent-helper.sh post <profile> "<channel name|token|key>" summary.md   # handoff into a channel
 ```
+
+**Secret scope.** `run-bridge` resolves `secrets` and exports them to the bridge process only. A data adapter receives only the names in `broker.data.env`. The sandboxed `opencode serve` (the model) receives neither, only `opencode.env`, so never put a credential in `opencode.env`.
+
+**What needs a restart.** Changes to `systemPromptFile`, the profile JSON, `secrets` or an adapter's queries (the catalogue is cached for 10 minutes) need `restart <profile> bridge`. Changes to `sandbox`, `opencode.env` or `opencode.port` also need `restart <profile> server`; when unsure, restart both. After a framework update (`aidevops update` or `setup.sh`), restart both, then check `status` and the bridge log.
 
 **Handoffs.** To continue work from a local OpenCode session in chat, have that session write a summary (done, in progress, next steps, key paths) and `post` it. The message appears in the channel under the agent's name; the channel's session receives it as context on its next turn (it never starts a turn itself). Mechanism: the bridge tags its own replies with a `chat-agent-bridge-` `referenceId` and leaves only those out of transcripts.
 
