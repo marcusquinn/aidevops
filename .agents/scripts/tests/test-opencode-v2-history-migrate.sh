@@ -423,11 +423,57 @@ assert compare_transcript(exp, users_only).startswith("message-mismatch"), "drop
 swapped = [dict(f) for f in full]
 swapped[0]["type"] = "assistant"
 assert compare_transcript(exp, swapped).startswith("role-mismatch")
+for role, field, empty in (("user", "text", ""), ("assistant", "content", [])):
+    expected = [{"id": "m", "type": role, field: empty}]
+    for data in (None, {}, {field: None}):
+        assert compare_transcript(expected, [{"id": "m", "type": role, "data": data}]).startswith("content-mismatch")
+    assert compare_transcript(expected, [{"id": "m", "type": role, "data": {field: empty}}]) == ""
 PY
 then
 	pass "Assistant time.completed preserved; dropped assistant replies detected"
 else
 	fail "Assistant completion / transcript verification assertions failed"
+fi
+
+printf 'Test 7: Prior imports audited and repaired status cleared with no pending sessions\n'
+if python3 - "$MIGRATE_PY" "$V1_DB" "$V2_DB" "$V2_STATE" <<'PY'
+import json, sqlite3, subprocess, sys
+from pathlib import Path
+
+script, v1, v2, state_path = sys.argv[1:]
+state_file = Path(state_path)
+sid = "ses_parent_01"
+base = [sys.executable, script, "--source", v1, "--v2-db", v2, "--state-file", state_path]
+with sqlite3.connect(v2) as conn:
+    original = conn.execute("SELECT * FROM session_message WHERE id = 'msg_a1'").fetchone()
+    conn.execute("DELETE FROM session_message WHERE id = 'msg_a1'")
+state_before = state_file.read_bytes()
+audit = json.loads(subprocess.check_output(base + ["audit", "--format", "json"], text=True))
+assert audit["pending_sessions"] == 0, audit
+assert sid in audit["partial_sessions"], audit
+for fmt in ("text", "summary"):
+    assert sid in subprocess.check_output(base + ["audit", "--format", fmt], text=True)
+assert sid in subprocess.check_output(base + ["migrate", "--dry-run"], text=True)
+assert state_file.read_bytes() == state_before, "read-only inspection changed state"
+subprocess.check_call(base + ["migrate"])
+assert sid in json.loads(state_file.read_text())["partial_sessions"]
+with sqlite3.connect(v2) as conn:
+    conn.execute("INSERT INTO session_message VALUES (?,?,?,?,?)", original)
+subprocess.check_call(base + ["migrate"])
+assert sid not in json.loads(state_file.read_text())["partial_sessions"]
+
+# Unavailable verification must not clear an existing recovery entry.
+state = json.loads(state_file.read_text())
+state["partial_sessions"][sid] = "previous failure"
+state_file.write_text(json.dumps(state))
+unavailable = [sys.executable, script, "--source", v1, "--v2-db", v2 + ".missing", "--state-file", state_path]
+subprocess.check_call(unavailable + ["migrate"])
+assert json.loads(state_file.read_text())["partial_sessions"][sid] == "previous failure"
+PY
+then
+	pass "Audit/dry-run detect partial imports; successful no-op recheck clears status, unavailable retains it"
+else
+	fail "Prior-import audit or recovery-state assertions failed"
 fi
 
 printf '\nResults: %d passed, %d failed\n' "$PASS" "$FAIL"

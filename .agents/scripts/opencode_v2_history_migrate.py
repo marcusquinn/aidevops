@@ -176,22 +176,23 @@ def _run_migrate(
     state_path: Path,
     archives: list[Path],
 ) -> int:
-    report = audit_sources(sources, v2_db, state_path, archives)
-    known = existing_v2_session_ids(v2_db)
-    partial: dict[str, str] = {}
-    for db in sources:
-        partial.update(find_partial_imports(db, read_v1_sessions_meta(db), known, v2_db))
+    verified_ok: set[str] = set()
+    report = audit_sources(sources, v2_db, state_path, archives, verified_ok)
+    partial = report["partial_sessions"]
     if args.dry_run:
         print_audit(report, "text")
-        if partial:
-            print(f"Partial prior imports (transcript differs from V1): {json.dumps(partial, sort_keys=True)}")
         print("Dry run: no V1 or V2 databases modified.")
         return 0
     if report["pending_sessions"] == 0:
+        state = load_json_file(state_path)
+        old_partial = dict(state.get("partial_sessions", {}))
+        for sid in verified_ok:
+            state.get("partial_sessions", {}).pop(sid, None)
         if partial:
-            state = load_json_file(state_path)
             state.setdefault("partial_sessions", {}).update(partial)
+        if state.get("partial_sessions", {}) != old_partial:
             save_json_private(state_path, state)
+        if partial:
             print(f"{len(partial)} prior import(s) have transcripts differing from V1: {json.dumps(partial, sort_keys=True)}")
         print("0 active V1 sessions need migration; V2 history unchanged.")
         return 0
