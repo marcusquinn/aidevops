@@ -153,6 +153,16 @@ STUB_PR_LABELS="origin:worker,needs-maintainer-review"
 check "blocking live PR label skips repair" 1 "$(route)"
 
 reset_stubs
+STUB_PR_LABELS="origin:interactive"
+handover=",origin:interactive,origin:worker-takeover,"
+check "issue-only takeover cannot authorize a live interactive PR" 1 "$(route "$handover")"
+STUB_PR_LABELS="origin:interactive,origin:worker-takeover,hold-for-review"
+check "takeover does not override review hold" 1 "$(route "$handover")"
+STUB_PR_LABELS="origin:interactive,origin:worker-takeover"
+check "confirmed takeover uses bounded on-branch repair" 77 "$(route "$handover")"
+check "only confirmed takeover launches" 1 "$(launch_count)"
+
+reset_stubs
 STUB_HEAD_REPO="fork/repo"
 check "fork head skips repair" 1 "$(route)"
 
