@@ -425,8 +425,10 @@ function handleMessageUpdated(event, context = {}) {
   const errorType = msg.error?.name || null;
   rememberRoutingFeedback(msg, routing, cost, errorType, aidevopsVersion, PRICING_VERSION);
 
-  const sql = requestInsertSql(msg, routing, { cost, toolCallCount, projectPath, errorType });
-  const summary = sessionSummarySql(msg, cost, toolCallCount);
+  // A deferred write must retain its observation time, not its retry time.
+  const receipt = { cost, toolCallCount, projectPath, errorType, observedAt: new Date().toISOString() };
+  const sql = requestInsertSql(msg, routing, receipt);
+  const summary = sessionSummarySql(msg, receipt);
   writeRequest(key, `.bail on\nBEGIN IMMEDIATE;\n${sql}${summary}COMMIT;\n.bail off`);
   // GH#41457: JSONL mirror consumed by token-use, dashboard, dataset and profile helpers.
   const inCost = calculateCost({ input: msg.tokens?.input, cache: msg.tokens?.cache }, msg.modelID);
@@ -443,11 +445,11 @@ function tokenCount(value) {
 
 // The indexed session lookup and insert are a single SQLite write, even
 // across independent plugin processes. Never rewrite historical observations.
-function requestInsertSql(msg, routing, { cost, toolCallCount, projectPath, errorType }) {
+function requestInsertSql(msg, routing, { cost, toolCallCount, projectPath, errorType, observedAt }) {
   const durationMs = msg.time.created ? Math.round(msg.time.completed - msg.time.created) : "NULL";
   const provenance = requestProvenance(msg, routing, getPricingProvenance(msg.modelID), runtime);
   return `INSERT INTO llm_requests (
-    session_id, message_id, provider_id, model_id, agent,
+    timestamp, session_id, message_id, provider_id, model_id, agent,
     tokens_input, tokens_output, tokens_reasoning,
     tokens_cache_read, tokens_cache_write, tokens_total,
     cost, duration_ms, finish_reason, error_type, error_message,
@@ -458,6 +460,7 @@ function requestInsertSql(msg, routing, { cost, toolCallCount, projectPath, erro
     requested_model, observed_model, runtime_name, runtime_version, adapter_version,
     policy_fingerprint, billing_mode, cost_source, pricing_quality
   ) SELECT
+    ${sqlEscape(observedAt)},
     ${sqlEscape(msg.sessionID)},
     ${sqlEscape(msg.id)},
     ${sqlEscape(msg.providerID)},
@@ -503,15 +506,11 @@ function requestInsertSql(msg, routing, { cost, toolCallCount, projectPath, erro
 
 /**
  * Update the session_summaries table with aggregated data.
- * Count only a new request in the immediately preceding INSERT.
- *
- * @param {object} msg - Assistant message
- * @param {number} cost - Pre-calculated cost for this request
- * @param {number} toolCallCount - Current tool call count for session
+ * Count only a new request in the immediately preceding INSERT. Redelivery
+ * can arrive out of order: extend both time bounds and never lower the
+ * cumulative tool count. Request quantities remain additive.
  */
-function sessionSummarySql(msg, cost, toolCallCount) {
-  const now = new Date().toISOString();
-  const projectPath = msg.path?.root || msg.path?.cwd || null;
+function sessionSummarySql(msg, { cost, toolCallCount, projectPath, observedAt }) {
   const hasError = msg.error ? 1 : 0;
 
   return `
@@ -521,8 +520,8 @@ INSERT INTO session_summaries (
   total_tool_calls, total_errors, project_path, models_used
 ) SELECT
   ${sqlEscape(msg.sessionID)},
-  ${sqlEscape(now)},
-  ${sqlEscape(now)},
+  ${sqlEscape(observedAt)},
+  ${sqlEscape(observedAt)},
   1,
   ${tokenCount(msg.tokens?.input)},
   ${tokenCount(msg.tokens?.output)},
@@ -533,12 +532,13 @@ INSERT INTO session_summaries (
   ${sqlEscape(msg.modelID || "")}
 WHERE changes() = 1
 ON CONFLICT(session_id) DO UPDATE SET
-  last_seen = excluded.last_seen,
+  first_seen = min(first_seen, excluded.first_seen),
+  last_seen = max(last_seen, excluded.last_seen),
   request_count = request_count + 1,
   total_tokens_input = total_tokens_input + excluded.total_tokens_input,
   total_tokens_output = total_tokens_output + excluded.total_tokens_output,
   total_cost = total_cost + excluded.total_cost,
-  total_tool_calls = excluded.total_tool_calls,
+  total_tool_calls = max(coalesce(total_tool_calls, 0), excluded.total_tool_calls),
   total_errors = total_errors + excluded.total_errors,
   models_used = CASE
     WHEN instr(',' || models_used || ',', ',' || excluded.models_used || ',') = 0
