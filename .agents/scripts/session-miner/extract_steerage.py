@@ -87,6 +87,10 @@ _SYNTHETIC_WRAPPER_PREFIXES = (
     "<!-- ops:start",
     "<!-- aidevops:",
     "[aidevops session-bus]",
+    "[effort:",
+    "Instructions from: ",
+    "## Verbatim user input (replayed after context compaction)",
+    "<background-result ",
 )
 _QUOTED_PAYLOAD_PREFIXES = (">", "```", "BEGIN PROMPT", "BEGIN INSTRUCTIONS")
 _LINE_NUMBERED_EXCERPT = re.compile(r"(?:^|\n)\s*\d+:\s")
@@ -108,7 +112,12 @@ def is_automated_or_short(text: Optional[str]) -> bool:
         return True
     stripped = text.lstrip()
     prefixes = _AUTOMATED_PREFIXES + _SYNTHETIC_WRAPPER_PREFIXES + _QUOTED_PAYLOAD_PREFIXES
-    return any(stripped.startswith(prefix) for prefix in prefixes)
+    # V1 can prepend transport context to the seed inside a nominally
+    # user-authored part. Exclude the machine contract, not all issue titles:
+    # a later, genuinely human correction in that session still matters.
+    return (stripped.startswith(prefixes)
+            or "Read and execute the complete seed prompt attached as seed-prompt.md" in text
+            or ("TERMINAL_BLOCKER_REASON" in text and "BLOCKED:" in text and "You are a" in text))
 
 
 def _sentence_windows(text: str) -> list[str]:
@@ -183,6 +192,8 @@ def _build_steerage_record(
         "message_id": message.message_id,
         "session_title": session.title or "",
         "session_dir": sanitize_path(session.directory or ""),
+        "harness": session.harness,
+        "scope_digest": hashlib.sha256(session.directory.encode()).hexdigest() if session.directory else "",
         "timestamp": message.timestamp_ms,
         "user_text": window["text"],
         "source_hash": hashlib.sha256(source_text.encode("utf-8")).hexdigest(),
@@ -198,28 +209,20 @@ class SteerageCollector(Collector):
     banner = "Extracting user steerage signals..."
     label = "steerage signals"
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-        self._seen_texts: set[int] = set()
-
-    def _is_new_text(self, text: str) -> bool:
-        """Return True once for each distinct human-authored text (by 200-char prefix)."""
-        if is_automated_or_short(text):
-            return False
-        text_hash = hash(text[:200])
-        if text_hash in self._seen_texts:
-            return False
-        self._seen_texts.add(text_hash)
-        return True
-
     def feed(self, session: NormalizedSession) -> None:
         """Collect steerage records from one session's user messages."""
-        if not session_in_scope(session, self.repo_dir):
+        if session.is_child or not session_in_scope(session, self.repo_dir):
             return
+        seen: set[bytes] = set()
         for message in session.messages:
             if message.role != "user" or not newer_than(message.timestamp_ms, self.since_ms):
                 continue
-            for text in filter(self._is_new_text, message.text_parts()):
+            for text in message.text_parts():
+                # extract_guidance_windows owns the automation and length filter.
+                digest = hashlib.sha256(text.encode("utf-8")).digest()
+                if digest in seen:
+                    continue
+                seen.add(digest)
                 self.records.extend(
                     _build_steerage_record(session, message, window, text)
                     for window in extract_guidance_windows(text)

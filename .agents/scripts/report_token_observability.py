@@ -75,12 +75,23 @@ def _observability_request_rows(
     if not session_ids or not {"session_id", "model_id"}.issubset(columns):
         return []
     selected = ["session_id", "model_id"]
-    for column in ("cost", "parent_session_id", "agent"):
+    for column in ("cost", "parent_session_id", "agent", "message_id"):
         if column in columns:
             selected.append(column)
     placeholders = ",".join("?" for _ in session_ids)
     query = "SELECT " + ", ".join(selected) + " FROM llm_requests WHERE session_id IN (" + placeholders + ")"
-    return conn.execute(query, session_ids).fetchall()
+    # Older V2 servers delivered one completion to every location listener.
+    # Never coalesce legacy rows lacking an identity or edit the original ledger.
+    seen = set()
+    rows = []
+    for row in conn.execute(query, session_ids):
+        if "message_id" in columns and row["session_id"] and row["message_id"]:
+            key = (row["session_id"], row["message_id"])
+            if key in seen:
+                continue
+            seen.add(key)
+        rows.append(row)
+    return rows
 
 
 def _add_observability_request(result: dict[str, Any], row: sqlite3.Row, columns: set[str]) -> float:

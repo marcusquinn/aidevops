@@ -120,11 +120,17 @@ function sanitizeArray(value, context, depth) {
   return items;
 }
 
+function ordinaryField(key, value) {
+  if (key === "worker_recovery_mode") return ["inline", "staged", "fallback"].includes(value);
+  if (key === "worker_recovery_read") return typeof value === "boolean";
+  return ORDINARY_PAYLOAD_KEYS.has(key);
+}
+
 function sanitizeObject(value, context, depth) {
   const output = {};
   const keys = Object.keys(value).sort();
   for (const objectKey of keys.slice(0, MAX_KEYS)) {
-    if (depth === 0 && context.strictTopLevel && !ORDINARY_PAYLOAD_KEYS.has(objectKey)) {
+    if (depth === 0 && context.strictTopLevel && !ordinaryField(objectKey, value[objectKey])) {
       context.counters.redactions++;
       continue;
     }

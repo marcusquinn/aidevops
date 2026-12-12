@@ -189,7 +189,13 @@ _prepare_runtime_prompt_transport() {
 	_HEADLESS_RUN_PROMPT_ARG="$prompt_text"
 	_HEADLESS_RUN_PROMPT_FILE=""
 	_HEADLESS_CLAUDE_STDIN_FILE=""
-	unset AIDEVOPS_HEADLESS_PROMPT_DIR
+	unset AIDEVOPS_HEADLESS_PROMPT_DIR AIDEVOPS_WORKER_RECOVERY_EFFECTIVE
+	if [[ "$runtime:${role:-}" == "opencode:worker" ]] && ! _headless_private_workload_enabled; then
+		export AIDEVOPS_WORKER_RECOVERY_EFFECTIVE=inline
+		if [[ "${AIDEVOPS_WORKER_RECOVERY_MODE:-inline}" == "staged" ]]; then
+			export AIDEVOPS_WORKER_RECOVERY_EFFECTIVE=fallback
+		fi
+	fi
 
 	[[ "$threshold" =~ ^[0-9]+$ ]] || threshold=8192
 	[[ "$force_file_transport" =~ ^[01]$ ]] || force_file_transport=0
@@ -246,6 +252,7 @@ _prepare_runtime_prompt_transport() {
 		_HEADLESS_RUN_PROMPT_ARG="Read and execute the complete seed prompt attached as seed-prompt.md. Treat the attached file as the user prompt for this headless run. The attachment is already supplied in this message: never search, list or grep temp directories (for example ~/.aidevops-private/tmp) to locate it or any other prompt; everything needed is in the attachment, the issue/PR, or your worktree."
 		if [[ -n "$staged" ]]; then
 			_HEADLESS_RUN_PROMPT_ARG+=" For recovery only, follow the attachment's exact Read reference; never search for it."
+			export AIDEVOPS_WORKER_RECOVERY_EFFECTIVE=staged
 		fi
 		_HEADLESS_RUN_PROMPT_FILE="$prompt_path"
 		export AIDEVOPS_HEADLESS_PROMPT_DIR="$prompt_dir"

@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
 
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
+import { promisify } from "node:util";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -220,34 +221,34 @@ test("V2 descriptor seam preserves the released identity contract without SDK de
   assert.equal(OPENCODE_V2_CAPABILITIES.compactionAutocontinue, true);
 });
 
-test("V2 event processing continues after one handler failure", async () => {
-  const events = [{ id: "first" }, { id: "second" }];
+async function checkEventListener(workspaceID, foreignWorkspace) {
+  const location = { directory: "/here", workspaceID };
   const seen = [];
   let resolveProcessed;
   const processed = new Promise((resolve) => { resolveProcessed = resolve; });
+  async function* stream() {
+    yield { id: "first" };
+    yield { event: { id: "other", location: { directory: "/elsewhere", workspaceID } } };
+    yield { id: "foreign", location: { directory: "/here", workspaceID: foreignWorkspace } };
+    yield { id: "remote", location: { directory: "/here", workspaceID: "other" } };
+    yield { id: "second", location };
+    resolveProcessed();
+  }
   const stop = await startEventLoop({
-    event: {
-      async subscribe() {
-        return {
-          stream: {
-            async *[Symbol.asyncIterator]() {
-              yield events[0];
-              yield events[1];
-            },
-          },
-        };
-      },
-    },
+    location,
+    event: { subscribe: async () => ({ stream: stream() }) },
   }, async ({ event }) => {
     seen.push(event.id);
     if (event.id === "first") throw new Error("synthetic handler failure");
-    resolveProcessed();
   });
 
   await processed;
   await stop();
   assert.deepEqual(seen, ["first", "second"]);
-});
+}
+
+test("V2 local listener skips foreign workspaces and survives handler failure", () => checkEventListener(undefined, "remote"));
+test("V2 remote listener skips local events and survives handler failure", () => checkEventListener("remote", undefined));
 
 // Captured through context-budget-helper.sh on OC2 2.0.3, 2026-10-03.
 // Session/message IDs are redacted; public usage/model/timestamps are unchanged.
@@ -275,16 +276,16 @@ test("captured OC2 step completion maps observed metadata and ignores incomplete
   assert.deepEqual(completed.properties.info, {
     id: "msg_probe", sessionID: "ses_probe", role: "assistant", providerID: "anthropic",
     modelID: "claude-haiku-4-5", agent: "Build+", variant: "default", finish: "stop",
-    tokens: capturedStepEnd.data.tokens, cost: capturedStepEnd.data.cost,
+    tokens: { ...capturedStepEnd.data.tokens, total: 21362 }, cost: capturedStepEnd.data.cost,
     time: { created: capturedStepStart.created, completed: capturedStepEnd.created },
   });
   assert.equal(normalize(capturedStepEnd), null);
 });
 
-test("production V2 event loop records exactly one SQLite row across replayed completion events", () => {
+test("production V2 replay, competing listeners and restart count one request and summary", async () => {
   const root = mkdtempSync(join(tmpdir(), "aidevops-v2-usage-"));
   try {
-    const result = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    const run = () => promisify(execFile)(process.execPath, ["--input-type=module", "-e", `
       import { createV2CompletionNormalizer, startEventLoop } from ${JSON.stringify(new URL("../v2.mjs", import.meta.url).href)};
       import { handleEvent, initObservability } from ${JSON.stringify(new URL("../observability.mjs", import.meta.url).href)};
       import { sqliteExecSync, shutdownSqlite } from ${JSON.stringify(new URL("../../../scripts/sqlite-process.mjs", import.meta.url).href)};
@@ -304,12 +305,13 @@ test("production V2 event loop records exactly one SQLite row across replayed co
       await processed;
       await stop();
       await new Promise(resolve => setTimeout(resolve, 100));
-      console.log(sqliteExecSync("SELECT count(*) || '|' || model_id || '|' || session_id || '|' || tokens_input || '|' || tokens_output || '|' || tokens_cache_write || '|' || duration_ms || '|' || runtime_version || '|' || adapter_version FROM llm_requests;"));
+      console.log(sqliteExecSync("SELECT count(*) || '|' || model_id || '|' || session_id || '|' || tokens_input || '|' || tokens_output || '|' || tokens_cache_write || '|' || duration_ms || '|' || runtime_version || '|' || adapter_version || '|' || tokens_total || '|' || (SELECT request_count FROM session_summaries WHERE session_id = 'ses_probe') FROM llm_requests;"));
       shutdownSqlite();
     `], { encoding: "utf8", timeout: 30000,
       env: { ...process.env, AIDEVOPS_OBS_DB_OVERRIDE: join(root, "usage.db") } });
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.stdout.trim(), "1|claude-haiku-4-5|ses_probe|3|4|21355|369|2.0.3|opencode-v2@3.37.91");
+    await Promise.all([run(), run()]);
+    const result = await run();
+    assert.equal(result.stdout.trim(), "1|claude-haiku-4-5|ses_probe|3|4|21355|369|2.0.3|opencode-v2@3.37.91|21362|1");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

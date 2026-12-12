@@ -400,6 +400,11 @@ bundles, prompt caching, and compaction checkpoints reduce unnecessary context
 without hiding required evidence. Model comparisons and sealed historical replay
 can inform routing, but cannot silently rewrite production policy.
 
+Run `~/.aidevops/agents/scripts/observability-helper.sh efficiency --days 1`
+for a [local usage and memory report](.agents/reference/observability.md).
+Add `--learning` to check retained signals for repeated corrections without
+publishing conversations or calling a model.
+
 OpenCode defaults resolved models with larger windows to a ~240K usable-input
 compaction budget, without expanding smaller native windows or overriding
 explicit per-model context/input limits. GPT-6.1 Sol/Terra, GPT-6 Sol/Luna and

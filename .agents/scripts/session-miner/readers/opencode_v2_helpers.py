@@ -179,6 +179,7 @@ def _v2_session_rows(
     )
     query = (
         f"SELECT s.id AS id, {col('title')} AS title, {col('directory')} AS directory,"  # nosec B608
+        f" {col('parent_id')} AS parent_id,"
         f" {col('time_created')} AS time_created, {col('time_updated')} AS time_updated"
         " FROM session_v2 s WHERE 1 = 1"
         + repo_scope_clause(repo_dir)
@@ -224,4 +225,5 @@ def iter_v2_sessions(
             time_created_ms=int(row["time_created"] or 0),
             time_updated_ms=int(row["time_updated"] or 0),
             messages=_load_v2_messages(conn, sid, options),
+            is_child=bool(row["parent_id"]),
         )

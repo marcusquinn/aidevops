@@ -820,21 +820,22 @@ format_results_text() {
 	fi
 
 	if command -v jq &>/dev/null; then
-		echo "$input" | jq -r '.[] | "[\(.type)] (\(.confidence)) - Score: \(.score // "N/A" | tostring | .[0:6])\(if (.usefulness_score // 0) != 0 then " | Useful: \(.usefulness_score)" else "" end)\n  \(.content)\n  Tags: \(.tags)\n  Created: \(.created_at) | Accessed: \(.access_count)x\n"' 2>/dev/null
+		printf '%s' "$input" | jq -r '.[] | "[\(.type)] (\(.confidence)) \(.id)\(if (.usefulness_score // 0) != 0 then " | Useful: \(.usefulness_score)" else "" end)\n  \(.content)\n  Tags: \(.tags)\n  Created: \(.created_at)\n"' 2>/dev/null || return 1
 	else
 		# Basic fallback without jq - parse JSON manually
 		echo "$input" | sed 's/},{/}\n{/g' | while read -r line; do
-			local type content tags created access_count
+			local type content tags created memory_id
+			memory_id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
 			type=$(echo "$line" | sed -n 's/.*"type":"\([^"]*\)".*/\1/p')
 			content=$(echo "$line" | sed -n 's/.*"content":"\([^"]*\)".*/\1/p' | head -c 100)
 			tags=$(echo "$line" | sed -n 's/.*"tags":"\([^"]*\)".*/\1/p')
 			created=$(echo "$line" | sed -n 's/.*"created_at":"\([^"]*\)".*/\1/p')
-			access_count=$(echo "$line" | sed -n 's/.*"access_count":\([0-9]*\).*/\1/p')
-			[[ -n "$type" ]] && echo "[$type] $content..."
-			[[ -n "$tags" ]] && echo "  Tags: $tags | Created: $created | Accessed: ${access_count:-0}x"
+			[[ -n "$type" ]] && printf '[%s] %s %s...\n' "$type" "$memory_id" "$content"
+			[[ -n "$tags" ]] && printf '  Tags: %s | Created: %s\n' "$tags" "$created"
 			echo ""
 		done
 	fi
+	return 0
 }
 
 #######################################

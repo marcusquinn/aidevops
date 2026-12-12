@@ -149,6 +149,12 @@ watchdog, signing, CI limits, PR handoff and exit checks remain inline. Compare
 matched dispatches for recovery reads, verified completion, incorrect holds,
 retries and total usage before considering default enablement.
 
+`observability-helper.sh efficiency` counts sessions with observed `inline`,
+`staged` or `fallback` delivery (staging requested but the full seed retained).
+`staged_with_read` requires a successful V2 Read at the exact attachment path.
+Neither the path nor the seed is part of these new fields. A read is evidence
+of access, not comprehension. An uneventful worker may need no recovery read.
+
 Both compaction hosts retain their own templates and automatic recovery.
 `compaction.mjs` asks for defining user words, authority, corrections, queued
 input, attachments, delivery proof and next actions even when replay is partial.

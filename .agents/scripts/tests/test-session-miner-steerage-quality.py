@@ -73,6 +73,13 @@ def _test_synthetic_and_doc_excerpt_filtering() -> None:
         not extract_guidance_windows("[aidevops session-bus] Always remember to run checks."),
         "session-bus payload accepted",
     )
+    for machine in (
+        "Prefixed by transport. Read and execute the complete seed prompt attached as seed-prompt.md.",
+        "You are a worker. Return BLOCKED: reason and TERMINAL_BLOCKER_REASON.",
+        "[effort:simple] Do not delegate.",
+    ):
+        text = machine + " Always use focused checks before committing."
+        require(not extract_guidance_windows(text) and not extract_instruction_windows(text), machine)
 
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
@@ -106,6 +113,17 @@ def _test_synthetic_and_doc_excerpt_filtering() -> None:
     require(len(steerage) == 1 and "synthetic" not in steerage[0]["user_text"], steerage)
     instructions = extract_instruction_candidates(conn)
     require(len(instructions) == 1 and "synthetic" not in instructions[0]["text"], instructions)
+    conn.execute("INSERT INTO session VALUES ('s2', 'Issue #1', '/work/repo')")
+    for number, session in enumerate(("s1", "s2"), start=2):
+        message = f"m{number}"
+        conn.execute("INSERT INTO message VALUES (?, ?, 2000, ?)", (message, session, '{"role":"user"}'))
+        conn.execute("INSERT INTO part SELECT ?, ?, data FROM part WHERE id='p2'", (f"p{number+1}", message))
+    require(len(extract_instruction_candidates(conn)) == 2, "lost independent repetition or counted a replay")
+    require(len(extract_steerage(conn)) == 2, "steerage recurrence did not survive")
+    conn.execute("ALTER TABLE session ADD COLUMN parent_id TEXT")
+    conn.execute("UPDATE session SET parent_id='s1' WHERE id='s2'")
+    require(len(extract_instruction_candidates(conn)) == 1, "an unmarked child became a user instruction")
+    require(len(extract_steerage(conn)) == 1, "an unmarked child became user steerage")
     conn.close()
 
 

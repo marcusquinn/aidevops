@@ -22,11 +22,13 @@ import {
   selectOpenAIRequestAccount,
   selectRuntimePoolAccount,
 } from "./oauth-pool.mjs";
+import { createV2Observer, isWorkerRecoveryRead, startEventLoop } from "./v2-events.mjs";
+export { createV2CompletionNormalizer, startEventLoop } from "./v2-events.mjs";
 import {
-  consumeV2Completion,
   disposeObservability,
   handleEvent,
   initObservability,
+  objectiveForLaunch,
   recordObjectiveDecision,
 } from "./observability.mjs";
 import { createObjectiveReceiptTool } from "./objective-receipt-tool.mjs";
@@ -69,6 +71,7 @@ import {
 import { applyV2ContextBudget, readV2ContextBudget } from "./v2-context-budget.mjs";
 import { applyV2PermissionEvaluation } from "./v2-permission-evaluation.mjs";
 import { registerV2SubagentProfiles } from "./v2-subagent-profiles.mjs";
+import { annotateResearchLaunch, createChildLineage, routeV2Research } from "./v2-subagent-routing.mjs";
 import { registerV2OnDemandMcpAgents } from "./v2-on-demand-mcp-agents.mjs";
 import { createV2ProviderAuthRuntime } from "./v2-provider-auth.mjs";
 import { bindV2RoutePolicy } from "./v2-route-policy.mjs";
@@ -273,53 +276,6 @@ async function register(registrations, promise) {
   return registration;
 }
 
-// OpenCode 2.0.3 public SessionEvent.Step uses data + envelope.created, not
-// message.updated (or the unreleased session.next.* shape in PR #33024).
-export function createV2CompletionNormalizer() {
-  const started = new Map();
-  return (event) => {
-    const data = event?.data;
-    const key = `${data?.sessionID}/${data?.assistantMessageID}`;
-    if (started.size > 1000) started.delete(started.keys().next().value);
-    if (event?.type === "session.step.started") {
-      started.set(key, event);
-      return null;
-    }
-    return consumeV2Completion(event, started, key);
-  };
-}
-
-export async function startEventLoop(ctx, handler) {
-  let iterator;
-  let stopped = false;
-  const subscription = await ctx.event.subscribe();
-  const iterable = subscription?.stream || subscription;
-  if (!iterable?.[Symbol.asyncIterator]) return async () => {};
-  iterator = iterable[Symbol.asyncIterator]();
-  const loop = (async () => {
-    while (!stopped) {
-      const next = await iterator.next();
-      if (next.done) break;
-      try {
-        await handler({ event: next.value?.event || next.value });
-      } catch (error) {
-        if (process.env.AIDEVOPS_PLUGIN_DEBUG === "1") {
-          console.error(`[aidevops] V2 event handler failed: ${error.message}`);
-        }
-      }
-    }
-  })().catch((error) => {
-    if (!stopped && process.env.AIDEVOPS_PLUGIN_DEBUG === "1") {
-      console.error(`[aidevops] V2 event subscription failed: ${error.message}`);
-    }
-  });
-  return async () => {
-    stopped = true;
-    await iterator?.return?.().catch(() => {});
-    await loop;
-  };
-}
-
 /**
  * Return the released V2 descriptor: Plugin.define in SDK 2.0.3 is identity.
  * The host supplies the context; importing that SDK solely for identity pulls
@@ -522,9 +478,13 @@ export async function setupAidevopsV2(ctx) {
       join(AGENTS_DIR, "custom", "configs", "model-routing-table.json"),
       join(AGENTS_DIR, "configs", "model-routing-table.json"),
     ]);
+    const canOfferReceipt = Boolean(baseTools.aidevops_objective_receipt) && !isHeadless();
+    let managedResearch = false;
     await register(registrations, ctx.agent.transform((editor) => {
       registerV2PrimaryProfiles(editor, primaryProfiles);
+      const existing = editor.get("research-only");
       registerV2SubagentProfiles(editor, { agentsDir: AGENTS_DIR, routing: modelRouting });
+      managedResearch = !existing && Boolean(editor.get("research-only")) && !isRestrictedConversation(conversation);
       // V1 managed-directory parity, including its read-only conversation exclusion;
       // before MCP agents so they inherit it from `general` (GH#35170).
       if (!isRestrictedConversation(conversation)) {
@@ -559,6 +519,10 @@ export async function setupAidevopsV2(ctx) {
       permissionBroker.recordToolCall(input, output);
       await toolExecuteBefore(input, output);
       event.input = output.args;
+      if (event.tool === "subagent") {
+        await routeV2Research(event, { ctx, routing: modelRouting, policy: localOnlyPolicy,
+          assertRoute, managed: managedResearch, log: qualityLog });
+      }
       // t18905: after the gates, so only tools that will run are published.
       sessionBus.toolBefore(event);
       providerAuth.cacheKeepalive.toolStarted(event.sessionID, event.id);
@@ -568,7 +532,12 @@ export async function setupAidevopsV2(ctx) {
       const output = legacyToolOutput(event.result || {});
       // t18888: before quality hooks, so output scrubbing also covers peer messages.
       sessionBus.toolAfter(event, output);
-      await toolExecuteAfter(v1HookInput(event), output);
+      if (canOfferReceipt && managedResearch) {
+        annotateResearchLaunch(event, output, objectiveForLaunch);
+      }
+      const input = v1HookInput(event);
+      if (isWorkerRecoveryRead(event)) input.workerRecoveryRead = true;
+      await toolExecuteAfter(input, output);
       if (event.status === "completed") applyLegacyToolOutput(event.result, output);
     }));
     await register(registrations, ctx.shell.hook("create.before", async (event) => {
@@ -660,7 +629,10 @@ export async function setupAidevopsV2(ctx) {
       applyV2PermissionEvaluation(permissionBroker, event);
     }));
 
-    const normalizeCompletion = createV2CompletionNormalizer();
+    const observe = createV2Observer({
+      childLineage: createChildLineage(modelRouting), handleEvent,
+      resolveSessionModel: (sessionID) => sessionModels.resolve(sessionID),
+    });
     const providerErrorHandler = createProviderErrorHandler({ client, isHeadless,
       policy: localOnlyPolicy, resolveSessionModel: (sessionID) => sessionModels.resolve(sessionID) });
     // GH#35898: busy/idle heartbeat for the OpenCode DB archive idle gate
@@ -668,11 +640,8 @@ export async function setupAidevopsV2(ctx) {
     const heartbeat = installDbActivityHeartbeat();
     dbActivityHeartbeat = heartbeat;
     stopEvents = await startEventLoop(ctx, async (input) => {
-      const completed = normalizeCompletion(input.event);
-      const observeContext = { resolveSessionModel: (sessionID) => sessionModels.resolve(sessionID) };
       await Promise.all([
-        handleEvent(input, observeContext),
-        completed ? handleEvent({ event: completed }, observeContext) : undefined,
+        observe(input.event),
         Promise.resolve(compactionContinuation.handleEvent(input)),
         compactionLoopGuard.handleEvent(input),
         handleV2TextCompletion(input),

@@ -95,18 +95,21 @@ export function sqliteAvailable() {
   }
 }
 
-export function sqliteExec(sql) {
+/** A caller caching an enqueued write can invalidate that cache on failure. */
+export function sqliteExec(sql, onError) {
   const queueMax = Number.isFinite(SQLITE_QUEUE_MAX) && SQLITE_QUEUE_MAX > 0 ? SQLITE_QUEUE_MAX : 1000;
   const transport = transportFor(getDbPath());
   if (transport.queue.length >= queueMax) {
     if (process.env.AIDEVOPS_SQLITE_QUEUE_WARN !== "0") {
       console.error(`[aidevops] SQLite async queue full (${queueMax}); dropping observability write`);
     }
+    onError?.();
     return false;
   }
   transport.queue.push({
     sql,
     callback: (error) => {
+      if (error) onError?.();
       if (error && !isSqliteBusyError(error.message)) {
         console.error(`[aidevops] SQLite async exec failed: ${error.message}`);
       }

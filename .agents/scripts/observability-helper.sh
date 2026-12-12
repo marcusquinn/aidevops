@@ -628,6 +628,7 @@ cmd_help() {
 Observability Helper — LLM request and runtime-event evidence
 Usage: observability-helper.sh [command] [options]
 Commands: ingest | record (--model X) | rate-limits | cache-health | runtime-events [limit]
+          efficiency [--days 1..30] [--learning] (read-only usage, recovery and feedback coverage)
           rule-violations [limit] (rank rules alongside prompt-hook-candidates.conf)
           storage [--json] | retention [--dry-run|--apply] [--before ISO] [--max-rows N]
           retention-maintenance [--dry-run|--apply] [--max-partitions N] [--max-duration-seconds N] | help
@@ -655,6 +656,10 @@ main() {
 	local command="${1:-help}"
 	shift || true
 	case "$command" in
+	efficiency)
+		python3 -B "$SCRIPT_DIR/harness-efficiency.py" "$@" || return 1
+		return 0
+		;;
 	storage | storage-inventory | retention | archive | retention-maintenance | maintain-retention) ;;
 	*)
 		init_log_file
