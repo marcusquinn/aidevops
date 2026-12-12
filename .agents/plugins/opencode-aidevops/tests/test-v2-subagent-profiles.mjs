@@ -4,11 +4,25 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { registerV2SubagentProfiles } from "../v2-subagent-profiles.mjs";
-import { createChildLineage, routeV2Research } from "../v2-subagent-routing.mjs";
+import { annotateResearchLaunch, createChildLineage, routeV2Research } from "../v2-subagent-routing.mjs";
 import { normalizeModelRouting } from "../model-routing.mjs";
 
 const AGENTS_DIR = new URL("../../../", import.meta.url).pathname;
 const ROUTING = { specialistAdvisor: { model: "openai/gpt-6-astra", variant: "medium" } };
+
+test("a native launch offers attribution only, never a completion or acceptance", () => {
+  const event = { tool: "subagent", status: "completed", input: { agent: "research-only" }, sessionID: "ses_parent" };
+  const output = { output: "launched", metadata: { status: "running", sessionID: "ses_child" } };
+  const context = () => ({ objectiveID: "objective:one", runID: "run:one" });
+  annotateResearchLaunch({ ...event, status: "error" }, output, context);
+  annotateResearchLaunch({ ...event, input: { ...event.input, sessionID: "ses_child" } }, output, context);
+  annotateResearchLaunch(event, output, () => null);
+  assert.equal(output.output, "launched");
+  annotateResearchLaunch(event, output, context);
+  assert.equal(output.metadata.aidevopsObjective.contributionID, "opencode-child:ses_child");
+  assert.match(output.output, /After reviewing the background result/);
+  assert.doesNotMatch(output.output, /outcome=|verified|accepted_unchanged/);
+});
 
 test("native research routing respects tier, permission, pins and parent ceiling", async () => {
   const routing = normalizeModelRouting({ tiers: {
@@ -39,6 +53,10 @@ test("native research routing respects tier, permission, pins and parent ceiling
   }
   for (const opts of [{ managed: false }, { policy: { bound: true } }, { env: { AIDEVOPS_V2_RESEARCH_ROUTING: "0" } },
     { assertRoute() { throw new Error("not allowed"); } }]) assert.equal(await run({}, opts), undefined);
+  for (const response of [{ data: null }, { data: { id: "research-only" }, error: {} },
+    { data: { id: "other" } }, { id: "research-only", model: "operator/pin" }]) {
+    assert.equal(await run({}, { ctx: { ...ctx, agent: { get: () => response } } }), undefined);
+  }
   parent.variant = "low";
   assert.equal(await run(standard), undefined);
   assert.equal(await run(), "local/small#high", "different models have independent variant scales");

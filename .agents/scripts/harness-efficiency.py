@@ -9,6 +9,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
@@ -37,7 +38,7 @@ def events(db, since):
         FROM active a CROSS JOIN runtime_events e ON e.session_id = a.session_id
         WHERE e.occurred_at >= ? AND (e.event_type = 'subagent.acceptance' OR
             (e.event_type IN ('message.completed','tool.completed') AND instr(e.payload_json, 'worker_recovery_') > 0))
-          AND json_valid(e.payload_json) ORDER BY e.id
+          AND json_valid(e.payload_json) ORDER BY e.occurred_at, e.id
     """, (since, since))
     modes = defaultdict(set)
     reads = set()
@@ -126,6 +127,21 @@ def signal(record):
     return kind, hashlib.sha256(key.encode()).hexdigest()
 
 
+def read_chunk(path, remaining):
+    # Reject special files even if a directory entry changes between
+    # enumeration and open. The descriptor's size bounds the actual read.
+    flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError
+        if info.st_size > 8_000_000:
+            raise OverflowError
+        if info.st_size > remaining:
+            return None
+        return stream.read(info.st_size)
+
+
 def retained_records(root, since_ms, counts):
     remaining = 64_000_000
     for run in sorted(root.glob("pulse_*"), reverse=True)[:30]:
@@ -140,17 +156,17 @@ def retained_records(root, since_ms, counts):
                 if path.is_symlink() or path.parent.is_symlink():
                     continue
                 try:
-                    size = path.stat().st_size
-                    if size > 8_000_000:
-                        counts["oversize_chunks"] += 1
-                        continue
-                    remaining -= size
-                    if remaining < 0:
+                    raw = read_chunk(path, remaining)
+                    if raw is None:
                         counts["partial_byte_limit"] = 1
                         return
-                    chunk = json.loads(path.read_bytes())
+                    remaining -= len(raw)
+                    chunk = json.loads(raw)
                     if not isinstance(chunk, dict) or not isinstance(chunk.get("records"), list):
                         raise ValueError
+                except OverflowError:
+                    counts["oversize_chunks"] += 1
+                    continue
                 except (ValueError, OSError, RecursionError):
                     counts["unreadable_chunks"] += 1
                     continue

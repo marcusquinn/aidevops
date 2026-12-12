@@ -221,20 +221,22 @@ test("V2 descriptor seam preserves the released identity contract without SDK de
   assert.equal(OPENCODE_V2_CAPABILITIES.compactionAutocontinue, true);
 });
 
-test("V2 event processing continues after one handler failure", async () => {
-  const events = [{ id: "first" }, { id: "second", location: { directory: "/here" } }];
+for (const workspaceID of [undefined, "remote"]) test(`V2 ${workspaceID ?? "local"} listener isolates locations and survives handler failure`, async () => {
+  const location = { directory: "/here", workspaceID };
+  const events = [{ id: "first" }, { id: "second", location }];
   const seen = [];
   let resolveProcessed;
   const processed = new Promise((resolve) => { resolveProcessed = resolve; });
   const stop = await startEventLoop({
-    location: { directory: "/here" },
+    location,
     event: {
       async subscribe() {
         return {
           stream: {
             async *[Symbol.asyncIterator]() {
               yield events[0];
-              yield { event: { id: "other", location: { directory: "/elsewhere" } } };
+              yield { event: { id: "other", location: { directory: "/elsewhere", workspaceID } } };
+              if (workspaceID) yield { id: "local", location: { directory: "/here" } };
               yield { id: "remote", location: { directory: "/here", workspaceID: "other" } };
               yield events[1];
             },
@@ -245,7 +247,7 @@ test("V2 event processing continues after one handler failure", async () => {
   }, async ({ event }) => {
     seen.push(event.id);
     if (event.id === "first") throw new Error("synthetic handler failure");
-    resolveProcessed();
+    if (event.id === "second") resolveProcessed();
   });
 
   await processed;

@@ -27,6 +27,7 @@ import {
   disposeObservability,
   handleEvent,
   initObservability,
+  objectiveForLaunch,
   recordObjectiveDecision,
   recordRoutingDecision,
   v2LifecycleReceipt,
@@ -71,7 +72,7 @@ import {
 import { applyV2ContextBudget, readV2ContextBudget } from "./v2-context-budget.mjs";
 import { applyV2PermissionEvaluation } from "./v2-permission-evaluation.mjs";
 import { registerV2SubagentProfiles } from "./v2-subagent-profiles.mjs";
-import { createChildLineage, routeV2Research } from "./v2-subagent-routing.mjs";
+import { annotateResearchLaunch, createChildLineage, routeV2Research } from "./v2-subagent-routing.mjs";
 import { registerV2OnDemandMcpAgents } from "./v2-on-demand-mcp-agents.mjs";
 import { createV2ProviderAuthRuntime } from "./v2-provider-auth.mjs";
 import { bindV2RoutePolicy } from "./v2-route-policy.mjs";
@@ -298,7 +299,7 @@ export function createV2CompletionNormalizer() {
 function ownsV2Event(location, event) {
   const source = event?.location;
   if (!location || !source) return true;
-  if (source.workspaceID && location.workspaceID !== source.workspaceID) return false;
+  if ((location.workspaceID ?? "") !== (source.workspaceID ?? "")) return false;
   return !source.directory || !location.directory || source.directory === location.directory;
 }
 
@@ -590,6 +591,10 @@ export async function setupAidevopsV2(ctx) {
       const output = legacyToolOutput(event.result || {});
       // t18888: before quality hooks, so output scrubbing also covers peer messages.
       sessionBus.toolAfter(event, output);
+      if (event.tool === "subagent" && managedResearch && baseTools.aidevops_objective_receipt
+          && !isHeadless() && !isRestrictedConversation(conversation)) {
+        annotateResearchLaunch(event, output, objectiveForLaunch);
+      }
       const input = v1HookInput(event);
       const dir = process.env.AIDEVOPS_HEADLESS_PROMPT_DIR;
       if (dir && process.env.AIDEVOPS_WORKER_RECOVERY_EFFECTIVE === "staged"

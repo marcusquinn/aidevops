@@ -7,7 +7,11 @@ import { clampReasoningVariant } from "./subagent-effort.mjs";
 import { selectSameTierFailoverCandidate } from "./v2-subagent-failover.mjs";
 
 const tiers = ["simple", "standard", "thinking"];
-const unwrap = (result) => result?.data ?? result;
+
+function unwrap(result) {
+  if (!result || typeof result !== "object" || result.error) return;
+  return "data" in result ? result.data : result;
+}
 
 // No implicit provider change, promotion to a larger tier, guessed model
 // spelling, or rewriting of operator-defined agent settings. A model listed
@@ -40,7 +44,7 @@ export async function routeV2Research(event, { ctx, routing, policy, assertRoute
     const [agent, parent, models] = await Promise.all([
       ctx.agent.get({ agentID: args.agent }), ctx.session.get({ sessionID: event.sessionID }), ctx.model.list(),
     ]).then((values) => values.map(unwrap));
-    if (!agent || agent.model || parent?.parentID || !Array.isArray(models)) return;
+    if (agent?.id !== args.agent || agent.model || parent?.parentID || !Array.isArray(models)) return;
     const model = researchModel({ routing, tier, parent: parent?.model, models, availability: availability(), policy });
     if (!model) return;
     assertRoute(model);
@@ -49,6 +53,23 @@ export async function routeV2Research(event, { ctx, routing, policy, assertRoute
     // The native inherited route still goes through the context and HTTP gates.
     log?.("WARN", "V2 research route unavailable; keeping host selection");
   }
+}
+
+// V2 returns a running child, not the finished answer. Supply the existing
+// receipt tool's identity once, only from native metadata. Never auto-accept.
+export function annotateResearchLaunch(event, output, objectiveForLaunch) {
+  if (event.tool !== "subagent" || event.status !== "completed" || event.input?.agent !== "research-only"
+      || event.input.sessionID || output.metadata?.status !== "running") return;
+  const parent = event.sessionID;
+  const child = output.metadata.sessionID;
+  if (parent === child || ![parent, child].every((id) => typeof id === "string" && /^ses_[A-Za-z0-9]+$/.test(id))) return;
+  const context = objectiveForLaunch(parent, child);
+  if (!context || ![context.objectiveID, context.runID].every((id) => typeof id === "string" && /^[\w:.-]{1,128}$/.test(id))) return;
+  const contributionID = `opencode-child:${child}`;
+  output.metadata = { ...output.metadata, aidevopsObjective: { ...context, contributionID, childSessionID: child } };
+  output.output += `\n\n[AIDEvOps parent receipt] If only waiting, end this response now. After reviewing the background result,`
+    + ` aidevops_objective_receipt: parent_session_id=${parent} objective_id=${context.objectiveID}`
+    + ` run_id=${context.runID} contribution_id=${contributionID}. Launch is not acceptance.`;
 }
 
 // Derive ancestry only from native creation events, never a prompt or a

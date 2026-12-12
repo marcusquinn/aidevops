@@ -336,6 +336,15 @@ export function objectiveContextForSession(sessionID) {
   return objectiveEvidence.contextForSession(sessionID);
 }
 
+// A native V2 child launch can finish before the parent's first step ends.
+// Bind it to the same context used by the eventual message attachments.
+export function objectiveForLaunch(parentID, childID) {
+  if (!dbReady) return;
+  const context = objectiveContextForSession(parentID) || objectiveEvidence.begin(parentID, childID);
+  objectiveEvidence.inherit(childID, parentID);
+  return context;
+}
+
 function attachObjectiveMessage(msg) {
   const objective = objectiveContextForSession(msg.sessionID) || objectiveEvidence.begin(msg.sessionID, msg.id);
   objectiveEvidence.attach(msg.sessionID, msg.id, objective);
