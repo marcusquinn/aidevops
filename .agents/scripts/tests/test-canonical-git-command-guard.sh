@@ -530,6 +530,109 @@ if (cd "$REPO" && PATH="${SCRIPT_DIR}:${TEST_SYS_PATH}" "$SHIM" --git-dir "$OPEN
 else
 	fail "PATH shim executes snapshot lifecycle without touching canonical index or HEAD"
 fi
+# GH#42714: real v2 lock/replace/rename lifecycle, using only disposable fixtures.
+if python3 - "$REPO" "$OPENCODE_SNAPSHOT" "$SHIM" "$NATIVE_GIT" "$GUARD" <<'PY'
+import hashlib
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import sys
+
+repo, store, shim, native, guard = map(Path, sys.argv[1:])
+prefix = ["--git-dir", str(store), "--work-tree", str(repo)]
+update = ["update-index", "--add", "--remove", "--replace", "-z", "--stdin"]
+index = store / "index.opencode-123456789-123-abc"
+env = dict(os.environ, GIT_INDEX_FILE=str(index))
+
+def run(args, *, data=None, environment=env, executable=shim):
+    return subprocess.run([str(executable), *prefix, *args], cwd=repo,
+                          env=environment, input=data, capture_output=True, check=True).stdout
+
+def permitted(args, expected, environment=env):
+    command = shlex.join(["git", *prefix, *args])
+    result = subprocess.run([sys.executable, str(guard), "--cwd", str(repo),
+                             "--command", command], env=environment, capture_output=True)
+    assert result.returncode == (0 if expected else 42), (command, result.stderr)
+
+def contents(root):
+    return {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in root.rglob("*") if p.is_file()}
+
+def capture(mode, text):
+    file = repo / "v2-capture.txt"
+    file.write_text(text)
+    before = contents(repo)
+    if mode == "link":
+        os.link(store / "index", index)
+    elif mode == "copy":
+        shutil.copy2(store / "index", index)
+    old_index = (store / "index").read_bytes()
+    permitted(update, True)
+    run(update, data=b"v2-capture.txt\0")
+    assert (store / "index").read_bytes() == old_index
+    assert not Path(str(index) + ".lock").exists()
+    tree = run(["write-tree"]).decode().strip()
+    actual = run(["show", tree + ":v2-capture.txt"], executable=native)
+    assert actual.decode() == text
+    os.replace(index, store / "index")
+    assert contents(repo) == before, "capture changed checkout files, indexes, objects or refs"
+    return tree
+
+first = capture("copy", "first\n")
+second = capture("link", "second\n")
+assert first != second
+# No existing index on an initial capture; no prefix-only permission shortcut.
+run(["update-index", "--no-split-index"], environment=dict(os.environ))
+run(["update-index", "--force-remove", "-z", "--stdin"], data=b"v2-capture.txt\0")
+run(["write-tree"])
+index.unlink()
+for args in (["update-index"], ["update-index", "--index-info"],
+             [*update, "--really-refresh"], ["write-tree", "--prefix=escape"]):
+    permitted(args, False)
+permitted(update, False, dict(env, GIT_INDEX_FILE=str(repo / ".git/index")))
+permitted(update, False, dict(env, GIT_INDEX_FILE=str(store / "arbitrary")))
+permitted(update, False, dict(env, GIT_OBJECT_DIRECTORY=str(repo / ".git/objects")))
+permitted(update, False, dict(env, GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.worktree",
+                              GIT_CONFIG_VALUE_0=str(repo)))
+index.symlink_to(repo / ".git/index")
+permitted(update, False)
+index.unlink()
+os.link(repo / ".git/index", index)
+permitted(update, False)
+index.unlink()
+os.link(store / "index", index)
+outside = repo.parent / "external-index-alias"
+os.link(index, outside)
+permitted(update, False)  # Internal pair plus an external alias is still unsafe.
+outside.unlink()
+permitted(update, True)
+index.unlink()
+lock = Path(str(index) + ".lock")
+lock.symlink_to(repo / ".git/index")
+permitted(update, False)
+lock.unlink()
+run(["config", "core.fsmonitor", "unsafe-monitor"], executable=native, environment=dict(os.environ))
+permitted(update, False)
+run(["config", "--unset", "core.fsmonitor"], executable=native, environment=dict(os.environ))
+# Replacing the store/member after an earlier approval never reuses that approval.
+objects = store / "objects"
+saved = store / "saved-objects"
+objects.rename(saved)
+objects.symlink_to(repo / ".git/objects", target_is_directory=True)
+permitted(update, False)
+objects.unlink()
+saved.rename(objects)
+permitted(update, True)
+(repo / "v2-capture.txt").unlink()
+print("v2 capture verified: copy, internal hardlink, refresh, valid consecutive trees, private locks and unchanged checkout")
+PY
+then
+	pass "v2 private snapshot capture and negative controls"
+else
+	fail "v2 private snapshot capture and negative controls"
+fi
 assert_allowed "allows canonical linked worktree removal" "$REPO" "git worktree remove --force '$LINKED'"
 assert_allowed "allows canonical linked worktree removal with option terminator" "$REPO" "git worktree remove -f -- '$LINKED'"
 assert_allowed "resolves removal target after -C" "$TEST_ROOT" "git -C repo worktree remove ../linked"
