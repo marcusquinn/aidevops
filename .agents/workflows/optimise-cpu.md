@@ -73,6 +73,48 @@ Use Task Manager (Details → CPU time), Resource Monitor (CPU and Disk) or the 
 
 Correlate SearchIndexer, sync clients, scheduled tasks, IDE subprocesses and generated-file churn. See `tools/terminal/optimise-windows-indexing-backups.md` for Windows Search, File History and OneDrive recommendations. Do not change Defender exclusions, services, registry, scheduled tasks or sync configuration.
 
+## Optional OpenCode v2 incident window
+
+Only after the ordinary process sample, when investigating an identified v2
+service incident, optionally run this standard-library Python reporter. The
+default CPU audit never scans logs. On macOS, Linux or WSL with Python 3:
+
+```bash
+python3 -B ~/.aidevops/agents/scripts/opencode_v2_incident_report.py \
+  --log "/identified/v2/data/log/opencode.log" \
+  --start "2026-12-11T12:00:00Z" --end "2026-12-11T12:05:00Z" \
+  --max-bytes 8388608
+```
+
+Replace the example path and UTC interval with the authorised local log and
+incident window. `--data-root` instead selects an isolated v2 application data
+root (reads only `log/opencode.log`); without either option the reporter honours
+`XDG_DATA_HOME`, then `~/.local/share/opencode`. Verify that this is the v2 profile,
+not v1. On native Windows with an available Python 3 profile use `py -3 -B` and
+the installed script's Windows path in PowerShell, with the same arguments on
+one line. WSL paths and data roots belong to the distribution, not the host.
+No live service, registration file, credentials or session database is needed.
+
+Output is aggregate JSON with fixed fields: requested inclusive/exclusive UTC
+bounds, observed first/last record timestamps, bounded-tail/changed-snapshot
+indicators, skipped records, subscribe calls, native starts/stops, exact-target
+same-run/type reopens within one second, watcher types and peak stop minute.
+Client disconnections/stalls and service invocation attempts are separate;
+multiple stalled clients do not prove multiple outages, and candidate starts
+do not confirm service replacement. Detached server/client joins and complete
+coverage remain unknown. Counts are observed lower bounds, not full-window
+totals; null means unavailable, and zero means no supported observation only.
+The parser supports v2 key/value records, not v1 or Rust interpolated messages.
+It cannot establish that a watch belongs to skills from its target alone.
+
+Compare the same UTC window with measured process CPU deltas and existing guard
+timestamps. `entries` is non-recursive; subscribe volume is not native watcher
+turnover, CPU usage or a proven stall cause. A bounded tail may miss the window;
+use an already available regular-file snapshot or a larger explicit bound (up
+to 64 MiB), without polling. If Python, the format or coverage is unavailable,
+report partial evidence and fall back to process CPU samples/native monitors.
+Never stop live sessions, disable skills or change flags based on this report.
+
 ## Compare like with like
 
 Use at least three short windows before calling a problem sustained. For matched processes, `100 × ΔCPU seconds / elapsed seconds` is percent of **one logical core** and can exceed 100. Task Manager may instead normalise across the whole host. Record units, logical CPUs and effective limits. A snapshot misses short-lived children and may miss restricted processes or PID reuse; use job-level counters or existing stage timings to corroborate. Do not sum overlapping group and child totals. Use the subagent's reporting format and approval rules; do not chain indexing commands or their apply flags automatically.
