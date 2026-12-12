@@ -10,6 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.406] - 2026-12-12
+
+### Fixed
+
+- t19670 reduce repeated context and account for research and learning (#42797)
+- repair four red shell suites on main (GH#42795) (#42796)
+- surface and release consolidated successors that inherit a stale-recovery hold (#42784)
+
 ## [3.39.405] - 2026-12-12
 
 ### Added
