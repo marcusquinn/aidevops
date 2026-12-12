@@ -41,8 +41,7 @@ dep_supersession_reason_applies() {
 # Read one hop and print "STATE|REASON|SUCCESSOR|PROCEED" (successor may be
 # empty; PROCEED is 1 when a trusted comment's first line is "Dependants:
 # proceed", which releases dependants of a blocker closed without a successor).
-# aidevops:trust-boundary — only OWNER/MEMBER/COLLABORATOR comments whose first
-# non-blank line starts "Superseded by #N" can name a successor; newest wins.
+# Only the first non-blank line can name a successor; newest trusted marker wins.
 # Args: $1 - repo slug, $2 - issue or PR number
 # Returns: 0 on a complete, cost-metered response; 1 otherwise.
 #######################################
@@ -52,6 +51,7 @@ _dep_supersession_fetch() {
 	local owner="${repo%%/*}"
 	local name="${repo#*/}"
 	local response="" reported_cost=""
+	local parsed="" login="" permission="" writers=""
 	# shellcheck disable=SC2016  # GraphQL variables are expanded by GitHub.
 	response=$(AIDEVOPS_GH_GRAPHQL_COST_FROM_RESPONSE=1 \
 		AIDEVOPS_GH_ROUTE_DECISION="dependency-supersession-exact-cost" \
@@ -60,7 +60,7 @@ query($owner:String!,$name:String!,$number:Int!) {
   repository(owner:$owner, name:$name) {
     issueOrPullRequest(number:$number) {
       __typename
-      ... on Issue { state stateReason comments(last: 100) { nodes { authorAssociation body } } }
+      ... on Issue { state stateReason comments(last: 100) { nodes { authorAssociation author { login } body } } }
       ... on PullRequest { state }
     }
   }
@@ -68,17 +68,36 @@ query($owner:String!,$name:String!,$number:Int!) {
 }' -F owner="$owner" -F name="$name" -F number="$number" 2>/dev/null) || return 1
 	reported_cost=$(printf '%s' "$response" | jq -r '.data.rateLimit.cost // empty' 2>/dev/null) || return 1
 	[[ "$reported_cost" =~ ^[1-9][0-9]*$ ]] || return 1
-	printf '%s' "$response" | jq -er '
+	# #aidevops:trust-boundary — private org writers can appear as CONTRIBUTOR.
+	# Keep marker order, and request permission only for distinct candidate logins.
+	parsed=$(printf '%s' "$response" | jq -ec '
 		.data.repository.issueOrPullRequest
 		| select(type == "object" and (.state | type) == "string")
-		| [(.comments.nodes // [])[]
-				| select(type == "object")
-				| select((.authorAssociation // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))
-				| (.body // "") | gsub("\r"; "") | split("\n") | map(select(test("\\S"))) | (.[0] // "")] as $firsts
+		| {state, stateReason, markers: [(.comments.nodes // [])[]
+			| select(type == "object")
+			| (if (.authorAssociation | IN("OWNER", "MEMBER", "COLLABORATOR")) then null
+			   elif .authorAssociation == "CONTRIBUTOR" then
+			     .author.login | strings | select(test("^[A-Za-z0-9_-]+\\z")) | ascii_downcase
+			   else empty end) as $login
+			| (.body // "") | gsub("\r"; "") | split("\n") | map(select(test("\\S"))) | (.[0] // "")
+			| capture("^\\s*(?:Superseded by #(?<n>[0-9]+)|(?<proceed>Dependants:\\s*proceed))\\b"; "i")
+			| . + {login:$login}]}' 2>/dev/null) || return 1
+
+	while IFS= read -r login; do
+		[[ -n "$login" ]] || continue
+		permission=$(gh api "repos/${repo}/collaborators/${login}/permission" --jq '.permission' 2>/dev/null) || continue
+		case "$permission" in
+		admin | maintain | write) writers+="${login} " ;;
+		esac
+	done < <(jq -r '[.markers[].login | strings] | unique[]' <<<"$parsed")
+
+	jq -er --arg writers "$writers" '
+		($writers | split(" ")) as $allowed
+		| [.markers[] | select(.login == null or (.login as $user | $allowed | index($user)))] as $trusted
 		| [.state, (.stateReason // ""),
-			([$firsts[] | capture("^\\s*Superseded by #(?<n>[0-9]+)\\b"; "i") | .n] | last // ""),
-			(if any($firsts[]; test("^\\s*Dependants:\\s*proceed\\b"; "i")) then "1" else "0" end)]
-		| join("|")' 2>/dev/null
+			([$trusted[].n | strings] | last // ""),
+			(if any($trusted[]; .proceed) then "1" else "0" end)]
+		| join("|")' <<<"$parsed" 2>/dev/null
 	return $?
 }
 
