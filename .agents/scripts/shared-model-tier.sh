@@ -240,8 +240,8 @@ model_tier_candidates() {
 
 	case "$tier" in
 	simple) printf '%s\n' "openai/gpt-6-luna" "anthropic/claude-haiku-5-5" ;;
-	standard) printf '%s\n' "anthropic/claude-sonnet-5-5" "openai/gpt-6.3-astra" "opencode-go/deepseek-v4.1-flash" ;;
-	thinking) printf '%s\n' "anthropic/claude-opus-5-5" "openai/gpt-6.3-astra" ;;
+	standard) printf '%s\n' "openai/gpt-6.3-astra" "anthropic/claude-sonnet-5-5" "opencode-go/deepseek-v4.1-flash" ;;
+	thinking) printf '%s\n' "openai/gpt-6.3-astra" "anthropic/claude-opus-5-5" ;;
 	*) return 1 ;;
 	esac
 	return 0
