@@ -485,4 +485,3 @@ _required_contexts_for_default_branch() {
 	fi
 	return "$rc"
 }
-

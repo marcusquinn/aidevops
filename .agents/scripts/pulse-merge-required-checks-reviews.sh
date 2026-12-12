@@ -121,4 +121,3 @@ _pmrc_ruleset_review_summary() {
 	printf '%s' "$summary"
 	return 0
 }
-

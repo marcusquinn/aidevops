@@ -287,4 +287,3 @@ _pmrc_snapshot_bot_activity_json() {
 	printf '%s\n' "$activity"
 	return 0
 }
-

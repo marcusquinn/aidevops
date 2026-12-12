@@ -520,4 +520,3 @@ _pmrc_is_superseded_forge_recorder() {
 	echo "[pulse-merge] pre-merge snapshot: IGNORED non-required concurrency-superseded forge-event recorder '${name}' for PR #${pr_number} in ${repo_slug} (GH#39664)" >>"$LOGFILE"
 	return 0
 }
-
