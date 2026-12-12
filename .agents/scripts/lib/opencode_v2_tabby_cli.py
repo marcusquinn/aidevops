@@ -17,17 +17,7 @@ from pathlib import Path
 import sys
 from typing import Any
 
-from opencode_v2_history_io import (
-    backup_v2_db,
-    existing_v2_session_ids,
-    load_loopback_service,
-    open_sqlite_ro,
-    post_session_import,
-    read_v1_session_messages,
-    read_v1_sessions_meta,
-)
-from opencode_v2_history_schema import build_import_payload
-from opencode_v2_tabby_parity import verify_transcript_parity
+from opencode_v2_tabby_import import import_and_verify
 import opencode_v2_tabby_redirect as redirect
 from opencode_v2_tabby_select import Ctx, classify_saved_tabs, print_preview, resolve_selection
 
@@ -50,29 +40,6 @@ def add_parser(sub: Any) -> None:
     p_rb.add_argument("--run-id", default="", help="Only this receipt (default: all active)")
 
 
-def _import_one(sid: str, db: Path, service: tuple[str, dict[str, str]]) -> str:
-    """Import one session; return a failure reason or an empty string."""
-    row = next(r for r in read_v1_sessions_meta(db) if r.get("id") == sid)
-    with open_sqlite_ro(db) as conn:
-        payload = build_import_payload(row, read_v1_session_messages(conn, sid))
-    if payload is None:
-        return "invalid-schema"
-    status, detail = post_session_import(service[0], service[1], payload)
-    return "" if status in ("imported", "already_present") else (detail or status)
-
-
-def _import_selected(session_ids: list[str], where: dict[str, Path], ctx: Ctx) -> dict[str, str]:
-    """Import selected sessions not yet in V2; return per-session failure reasons."""
-    known = existing_v2_session_ids(ctx.v2_db)
-    service = load_loopback_service(ctx.service_json)
-    failures: dict[str, str] = {}
-    for sid in (s for s in session_ids if s not in known):
-        reason = "v2-service-offline" if service is None else _import_one(sid, where[sid], service)
-        if reason:
-            failures[sid] = reason
-    return failures
-
-
 def _build_plan(picked: list[tuple[dict[str, Any], str]], tabs: list[Any], dirs: dict[str, str]) -> list[dict[str, Any]]:
     """One entry per (session, launch directory); duplicate tabs share a redirect."""
     cwd_by_ref = {t.ref: t.cwd for t in tabs}
@@ -86,33 +53,6 @@ def _build_plan(picked: list[tuple[dict[str, Any], str]], tabs: list[Any], dirs:
             plan.append({"ref": item["ref"], "kind": item["kind"], "session_id": sid,
                          "directory": dirs[sid], "claim_directory": claim_dir})
     return plan
-
-
-def _prepare_v2(ids: list[str], ctx: Ctx) -> tuple[bool, str]:
-    """Back up V2 when imports are needed; return (ok, backup path)."""
-    if all(sid in existing_v2_session_ids(ctx.v2_db) for sid in ids):
-        return True, ""
-    if load_loopback_service(ctx.service_json) is None:
-        print("V2 service is offline or not on loopback; start opencode2 before applying.", file=sys.stderr)
-        return False, ""
-    assert ctx.v2_db is not None
-    backup = str(backup_v2_db(ctx.v2_db))
-    print(f"V2 SQLite backup written: {backup}")
-    return True, backup
-
-
-def _import_and_verify(ids: list[str], where: dict[str, Path], ctx: Ctx) -> tuple[bool, str]:
-    ok, backup = _prepare_v2(ids, ctx)
-    if not ok:
-        return False, ""
-    failures = _import_selected(ids, where, ctx)
-    assert ctx.v2_db is not None
-    for sid in ids:
-        passed, reason = (False, failures[sid]) if sid in failures else verify_transcript_parity(where[sid], ctx.v2_db, sid)
-        if not passed:
-            print(f"Parity check failed for {sid}: {reason}; no tab redirected.", file=sys.stderr)
-            return False, ""
-    return True, backup
 
 
 def _plan_apply(args: argparse.Namespace, ctx: Ctx) -> tuple[list[dict[str, Any]], dict[str, Path], str]:
@@ -142,7 +82,7 @@ def _apply(args: argparse.Namespace, ctx: Ctx) -> int:
     if args.dry_run or not plan:
         print("Dry run: nothing written." if args.dry_run else "Idempotent no-op: receipts already cover every selection.")
         return 0
-    ok, backup = _import_and_verify(sorted({e["session_id"] for e in plan}), where, ctx)
+    ok, backup = import_and_verify(sorted({e["session_id"] for e in plan}), where, ctx)
     if not ok or ctx.data_dir is None:
         return 1
     run_id = datetime.now().strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}"
