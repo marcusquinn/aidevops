@@ -33,8 +33,8 @@ function issueLines(broker, h, turn) {
 
 function dataLines(broker, h) {
   return [
-    `- Live data: \`curl -s ${h} ${broker.url}/v1/data\` lists the named queries (description, parameters, visibility); run one with \`/v1/data/run?name=<query>&<param>=<value>\` (percent-encode values). These are the only data queries available: you cannot write SQL or reach the database another way, and they never change data.`,
-    "- Answer from the returned rows, say the figures were read at `readAt`, and link the public pages they include. A 403 means the query is team-only and someone in this channel is not a known account. A question no query covers is a feature request: offer to file it.",
+    `- Live data: \`curl -s ${h} ${broker.url}/v1/data\` lists the named queries (description, parameters, visibility, any group restriction); \`GET /v1/scope\` shows which ones this channel may run (\`data.queriesHere\`); run one with \`/v1/data/run?name=<query>&<param>=<value>\` (percent-encode values). These are the only data queries available: you cannot write SQL or reach the database another way, and they never change data.`,
+    "- Answer from the returned rows, say the figures were read at `readAt`, and link the public pages they include. A 403 means someone in this channel may not see that query's figures (an unknown account, or a reader outside its groups): repeat the broker's reason, suggest a direct message or a channel of the right people, and never work around it. A question no query covers is a feature request: offer to file it.",
   ];
 }
 
