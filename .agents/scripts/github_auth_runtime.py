@@ -10,7 +10,6 @@ unchanged, labelled with the reason, so coverage gaps are visible in
 gh-api-calls.log instead of failing unrelated Pulse work.
 """
 
-import argparse
 import json
 import os
 from pathlib import Path
@@ -135,6 +134,9 @@ def main():
         if classify(args) == "local":
             return execute(shim, args, {"initialized_repos": []}, config_path)
         return execute(shim, args, registry(registry_path), config_path)
+    # Pulse's exec-gh path never builds the management CLI parser.
+    import argparse
+
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("action", choices=("set", "status", "check", "clear", "usage"))
     parser.add_argument("repo", nargs="?")
