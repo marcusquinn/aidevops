@@ -101,6 +101,11 @@ function cleanCatalog(raw) {
   return Object.fromEntries(entries);
 }
 
+/** {user: [group]} for each reader from the reconciled roles; a missing or non-list entry is []. */
+export function userGroups(users, roles) {
+  return Object.fromEntries(users.map((u) => [u, Array.isArray(roles[u]) ? roles[u] : []]));
+}
+
 /** Why this audience may not run q, or "" when it may. aud: {users, unknown, groups}. */
 export function denial(name, q, aud) {
   if (q.visibility === "team" && aud.unknown.length) {

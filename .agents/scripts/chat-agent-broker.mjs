@@ -23,7 +23,7 @@ import { FileScope } from "./chat-agent-broker-files.mjs";
 import { BrokerError, cleanRel, scopeRoots } from "./chat-agent-broker-paths.mjs";
 import { loadKey, send, readBody } from "./chat-agent-broker-http.mjs";
 import { IssueDesk } from "./chat-agent-broker-issues.mjs";
-import { DataDesk } from "./chat-agent-broker-data.mjs";
+import { DataDesk, userGroups } from "./chat-agent-broker-data.mjs";
 import { brokerPromptSection } from "./chat-agent-broker-prompt.mjs";
 
 const AUDIENCE_CACHE_MS = 60000;
@@ -117,8 +117,7 @@ export class Broker {
       for (const u of found || []) if (u !== uid) users.add(u);
     }
     const sorted = [...users].sort();
-    const groups = Object.fromEntries(sorted.map((u) => [u, Array.isArray(roles[u]) ? roles[u] : []]));
-    const value = { users: sorted, unknown, groups };
+    const value = { users: sorted, unknown, groups: userGroups(sorted, roles) };
     this.audiences.set(token, { at: Date.now(), value });
     return value;
   }
