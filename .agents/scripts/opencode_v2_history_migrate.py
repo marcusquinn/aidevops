@@ -167,7 +167,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "tabby":
         service_path = Path(args.service_json).expanduser() if args.service_json else _default_service_json()
-        return opencode_v2_tabby_cli.run(args, sources, archives, v2_db, service_path, v2_data_dir())
+        ctx = opencode_v2_tabby_cli.Ctx(sources, archives, v2_db, service_path, v2_data_dir())
+        return opencode_v2_tabby_cli.run(args, ctx)
     return _run_migrate(args, sources, v2_db, state_path, archives)
 
 

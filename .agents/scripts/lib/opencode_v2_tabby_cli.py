@@ -15,7 +15,7 @@ from datetime import datetime
 import os
 from pathlib import Path
 import sys
-from typing import Any
+from typing import Any, NamedTuple
 
 from opencode_v2_history_io import (
     backup_v2_db,
@@ -37,6 +37,8 @@ from tabby_opencode_recovery import (
     mark_duplicates,
 )
 
+_UNCHANGED_KINDS = ("unrelated", "none", "stale-marker", "already-v2")
+_EXPLICIT_KINDS = ("title", "archive")
 _KIND_NOTE = {
     "exact": "exact recovery marker",
     "suffix": "unique session-ID suffix + project",
@@ -47,6 +49,16 @@ _KIND_NOTE = {
     "already-v2": "already V2: unchanged",
     "unrelated": "not OpenCode: unchanged",
 }
+
+
+class Ctx(NamedTuple):
+    """Resolved runtime paths shared by every ``tabby`` subcommand."""
+
+    sources: list[Path]
+    archives: list[Path]
+    v2_db: Path | None
+    service_json: Path
+    data_dir: Path | None
 
 
 def add_parser(sub: Any) -> None:
@@ -67,10 +79,10 @@ def add_parser(sub: Any) -> None:
     p_rb.add_argument("--run-id", default="", help="Only this receipt (default: all active)")
 
 
-def _sessions(sources: list[Path], archives: list[Path]) -> tuple[list[SessionRow], dict[str, Path]]:
+def _sessions(ctx: Ctx) -> tuple[list[SessionRow], dict[str, Path]]:
     rows: dict[str, SessionRow] = {}
     where: dict[str, Path] = {}
-    for archived, dbs in ((False, sources), (True, archives)):
+    for archived, dbs in ((False, ctx.sources), (True, ctx.archives)):
         for db in dbs:
             for row in read_v1_sessions_meta(db):
                 sid = row.get("id")
@@ -81,14 +93,12 @@ def _sessions(sources: list[Path], archives: list[Path]) -> tuple[list[SessionRo
     return list(rows.values()), where
 
 
-def _classify(args: argparse.Namespace, sources: list[Path], archives: list[Path]):
-    recovery = load_recovery(args.recovery_json, args.tabby_storage)
-    tabs = extract_tabs(recovery)
-    sessions, where = _sessions(sources, archives)
-    root = redirect.recovery_root()
-    classified = [classify_tab(t, sessions, root) for t in tabs]
+def _classify(args: argparse.Namespace, ctx: Ctx) -> tuple[list[Any], list[dict[str, Any]], dict[str, Path], dict[str, str]]:
+    tabs = extract_tabs(load_recovery(args.recovery_json, args.tabby_storage))
+    sessions, where = _sessions(ctx)
+    classified = [classify_tab(t, sessions, redirect.recovery_root()) for t in tabs]
     mark_duplicates(classified)
-    return tabs, classified, where
+    return tabs, classified, where, {s.id: s.directory for s in sessions}
 
 
 def _print_preview(classified: list[dict[str, Any]]) -> None:
@@ -97,7 +107,7 @@ def _print_preview(classified: list[dict[str, Any]]) -> None:
         counts[item["kind"]] = counts.get(item["kind"], 0) + 1
     print(f"{len(classified)} saved Tabby tab(s): " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
     for item in classified:
-        if item["kind"] in ("unrelated", "none", "stale-marker", "already-v2"):
+        if item["kind"] in _UNCHANGED_KINDS:
             continue
         cands = ", ".join(c["id"] + (" [archive]" if c.get("archived") else "") for c in item["candidates"])
         dup = f" (duplicate of {item['duplicate_of']})" if item.get("duplicate_of") else ""
@@ -105,118 +115,131 @@ def _print_preview(classified: list[dict[str, Any]]) -> None:
     print("Preview only: no Tabby, V1 or V2 data modified. Apply with: tabby apply --select REF[=SESSION_ID] ...")
 
 
+def _validate_pick(item: dict[str, Any], sid: str) -> str:
+    """Return an error for selecting *sid* on this tab, or an empty string."""
+    ref, kind, ids = item["ref"], item["kind"], [c["id"] for c in item["candidates"]]
+    if kind in _UNCHANGED_KINDS:
+        return f"{ref}: {_KIND_NOTE[kind]}"
+    if kind in _EXPLICIT_KINDS and not sid:
+        return f"{ref}: needs explicit REF=SESSION_ID ({_KIND_NOTE[kind]})"
+    if sid and sid not in ids:
+        return f"{ref}: {sid} is not a candidate for this tab"
+    return ""
+
+
 def _resolve_selection(args: argparse.Namespace, classified: list[dict[str, Any]]) -> tuple[list[tuple[dict[str, Any], str]], list[str]]:
     by_ref = {c["ref"]: c for c in classified}
     chosen: dict[str, str] = {}
     errors: list[str] = []
     if args.select_confident:
-        for item in classified:
-            if item["kind"] in CONFIDENT_KINDS and len(item["candidates"]) == 1:
-                chosen[item["ref"]] = item["candidates"][0]["id"]
+        chosen.update({c["ref"]: c["candidates"][0]["id"] for c in classified
+                       if c["kind"] in CONFIDENT_KINDS and len(c["candidates"]) == 1})
+    redirected = redirect.active_sessions()
     for spec in args.select:
         ref, _, sid = spec.partition("=")
         item = by_ref.get(ref)
         if item is None:
             errors.append(f"unknown tab reference {ref}")
-            continue
-        ids = [c["id"] for c in item["candidates"]]
-        if item["kind"] == "already-v2" and ids and ids[0] in redirect.active_sessions():
+        elif item["kind"] == "already-v2" and item["candidates"] and item["candidates"][0]["id"] in redirected:
             continue  # redirected by an active receipt: re-selecting is an idempotent no-op
-        if item["kind"] in ("unrelated", "none", "stale-marker", "already-v2"):
-            errors.append(f"{ref}: {_KIND_NOTE[item['kind']]}")
-        elif item["kind"] in ("title", "archive") and not sid:
-            errors.append(f"{ref}: needs explicit REF=SESSION_ID ({_KIND_NOTE[item['kind']]})")
-        elif sid and sid not in ids:
-            errors.append(f"{ref}: {sid} is not a candidate for this tab")
+        elif (error := _validate_pick(item, sid)):
+            errors.append(error)
         else:
-            chosen[ref] = sid or ids[0]
+            chosen[ref] = sid or item["candidates"][0]["id"]
     return [(by_ref[r], s) for r, s in chosen.items()], errors
 
 
-def _import_selected(session_ids: list[str], where: dict[str, Path], v2_db: Path | None, service: tuple[str, dict[str, str]] | None) -> dict[str, str]:
+def _import_one(sid: str, db: Path, service: tuple[str, dict[str, str]]) -> str:
+    """Import one session; return a failure reason or an empty string."""
+    row = next(r for r in read_v1_sessions_meta(db) if r.get("id") == sid)
+    with open_sqlite_ro(db) as conn:
+        payload = build_import_payload(row, read_v1_session_messages(conn, sid))
+    if payload is None:
+        return "invalid-schema"
+    status, detail = post_session_import(service[0], service[1], payload)
+    return "" if status in ("imported", "already_present") else (detail or status)
+
+
+def _import_selected(session_ids: list[str], where: dict[str, Path], ctx: Ctx) -> dict[str, str]:
     """Import selected sessions not yet in V2; return per-session failure reasons."""
-    known = existing_v2_session_ids(v2_db)
+    known = existing_v2_session_ids(ctx.v2_db)
+    service = load_loopback_service(ctx.service_json)
     failures: dict[str, str] = {}
-    for sid in session_ids:
-        if sid in known:
-            continue
-        if service is None:
-            failures[sid] = "v2-service-offline"
-            continue
-        db = where[sid]
-        row = next(r for r in read_v1_sessions_meta(db) if r.get("id") == sid)
-        with open_sqlite_ro(db) as conn:
-            payload = build_import_payload(row, read_v1_session_messages(conn, sid))
-        if payload is None:
-            failures[sid] = "invalid-schema"
-            continue
-        status, detail = post_session_import(service[0], service[1], payload)
-        if status not in ("imported", "already_present"):
-            failures[sid] = detail or status
+    for sid in (s for s in session_ids if s not in known):
+        reason = "v2-service-offline" if service is None else _import_one(sid, where[sid], service)
+        if reason:
+            failures[sid] = reason
     return failures
 
 
-def _build_plan(picked: list[tuple[dict[str, Any], str]], tabs: list[Any], where: dict[str, Path], sessions_dir: dict[str, str]) -> list[dict[str, Any]]:
-    tab_by_ref = {t.ref: t for t in tabs}
+def _build_plan(picked: list[tuple[dict[str, Any], str]], tabs: list[Any], dirs: dict[str, str]) -> list[dict[str, Any]]:
+    """One entry per (session, launch directory); duplicate tabs share a redirect."""
+    cwd_by_ref = {t.ref: t.cwd for t in tabs}
+    done = redirect.active_keys()
     plan: list[dict[str, Any]] = []
     for item, sid in picked:
-        tab = tab_by_ref[item["ref"]]
-        exact = item["kind"] == "exact"
-        plan.append({"ref": item["ref"], "kind": item["kind"], "session_id": sid,
-                     "directory": sessions_dir[sid], "claim_directory": "" if exact else os.path.realpath(tab.cwd)})
+        claim_dir = "" if item["kind"] == "exact" else os.path.realpath(cwd_by_ref[item["ref"]])
+        key = (sid, claim_dir)
+        if key not in done:
+            done.add(key)
+            plan.append({"ref": item["ref"], "kind": item["kind"], "session_id": sid,
+                         "directory": dirs[sid], "claim_directory": claim_dir})
     return plan
 
 
-def _apply(args: argparse.Namespace, sources: list[Path], archives: list[Path], v2_db: Path | None, service_json: Path, data_dir: Path | None) -> int:
-    tabs, classified, where = _classify(args, sources, archives)
+def _prepare_v2(ids: list[str], ctx: Ctx) -> tuple[bool, str]:
+    """Back up V2 when imports are needed; return (ok, backup path)."""
+    if all(sid in existing_v2_session_ids(ctx.v2_db) for sid in ids):
+        return True, ""
+    if load_loopback_service(ctx.service_json) is None:
+        print("V2 service is offline or not on loopback; start opencode2 before applying.", file=sys.stderr)
+        return False, ""
+    assert ctx.v2_db is not None
+    backup = str(backup_v2_db(ctx.v2_db))
+    print(f"V2 SQLite backup written: {backup}")
+    return True, backup
+
+
+def _import_and_verify(ids: list[str], where: dict[str, Path], ctx: Ctx) -> tuple[bool, str]:
+    ok, backup = _prepare_v2(ids, ctx)
+    if not ok:
+        return False, ""
+    failures = _import_selected(ids, where, ctx)
+    assert ctx.v2_db is not None
+    for sid in ids:
+        passed, reason = (False, failures[sid]) if sid in failures else redirect.verify_transcript_parity(where[sid], ctx.v2_db, sid)
+        if not passed:
+            print(f"Parity check failed for {sid}: {reason}; no tab redirected.", file=sys.stderr)
+            return False, ""
+    return True, backup
+
+
+def _apply(args: argparse.Namespace, ctx: Ctx) -> int:
+    tabs, classified, where, dirs = _classify(args, ctx)
     picked, errors = _resolve_selection(args, classified)
     for message in errors:
         print(f"Rejected selection: {message}", file=sys.stderr)
     if errors or not (picked or args.select or args.select_confident):
         print("Nothing applied: fix the selection (see preview).", file=sys.stderr)
         return 1
-    if not picked:
-        print("Idempotent no-op: receipts already cover every selection.")
-        return 0
-    sessions_dir = {s.id: s.directory for s in _sessions(sources, archives)[0]}
-    plan = _build_plan(picked, tabs, where, sessions_dir)
-    done = redirect.active_keys()
-    fresh: list[dict[str, Any]] = []
-    for e in plan:  # duplicate tabs share one redirect per (session, launch directory)
-        key = (e["session_id"], e["claim_directory"])
-        if key not in done:
-            done.add(key)
-            fresh.append(e)
-    missing = [e["session_id"] for e in fresh if not os.path.isdir(e["directory"])]
+    plan = _build_plan(picked, tabs, dirs)
+    missing = [e["session_id"] for e in plan if not os.path.isdir(e["directory"])]
     if missing:
         print(f"Session directory missing for: {', '.join(missing)}; nothing applied.", file=sys.stderr)
         return 1
-    print(f"Plan: {len(plan)} selected, {len(plan) - len(fresh)} already redirected, {len(fresh)} to redirect.")
-    if args.dry_run or not fresh:
+    print(f"Plan: {len(plan)} to redirect.")
+    if args.dry_run or not plan:
         print("Dry run: nothing written." if args.dry_run else "Idempotent no-op: receipts already cover every selection.")
         return 0
-    if v2_db is None or data_dir is None:
+    if ctx.v2_db is None or ctx.data_dir is None:
         print("Isolated V2 database not found.", file=sys.stderr)
         return 1
-    ids = sorted({e["session_id"] for e in fresh})
-    service = load_loopback_service(service_json)
-    backup = ""
-    if any(sid not in existing_v2_session_ids(v2_db) for sid in ids):
-        if service is None:
-            print("V2 service is offline or not on loopback; start opencode2 before applying.", file=sys.stderr)
-            return 1
-        backup = str(backup_v2_db(v2_db))
-        print(f"V2 SQLite backup written: {backup}")
-    failures = _import_selected(ids, where, v2_db, service)
-    for sid in ids:
-        ok, reason = (False, failures[sid]) if sid in failures else redirect.verify_transcript_parity(where[sid], v2_db, sid)
-        if not ok:
-            print(f"Parity check failed for {sid}: {reason}; no tab redirected.", file=sys.stderr)
-            return 1
+    ok, backup = _import_and_verify(sorted({e["session_id"] for e in plan}), where, ctx)
+    if not ok:
+        return 1
     run_id = datetime.now().strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}"
-    entries = [redirect.redirect_entry(e, run_id, data_dir, args.claim_ttl_hours) for e in fresh]
-    path = redirect.new_receipt(run_id, backup, entries)
-    print(f"Redirected {len(entries)} tab(s) to V2 after full transcript parity. Receipt: {path}")
+    entries = [redirect.redirect_entry(e, run_id, ctx.data_dir, args.claim_ttl_hours) for e in plan]
+    print(f"Redirected {len(entries)} tab(s) to V2 after full transcript parity. Receipt: {redirect.new_receipt(run_id, backup, entries)}")
     print("Restart Tabby to resume them in V2. Undo: tabby rollback")
     return 0
 
@@ -225,7 +248,6 @@ def _status() -> int:
     receipts = redirect.load_receipts()
     if not receipts:
         print("No Tabby V2 migration receipts.")
-        return 0
     for receipt in receipts:
         print(f"{receipt['run_id']}: {receipt['state']}")
         for entry in receipt["entries"]:
@@ -237,7 +259,6 @@ def _rollback(run_id: str) -> int:
     active = [r for r in redirect.load_receipts() if r.get("state") == "active" and run_id in ("", r["run_id"])]
     if not active:
         print("No active receipt to roll back.")
-        return 0
     for receipt in active:
         for line in redirect.rollback_receipt(receipt):
             print(line)
@@ -245,16 +266,15 @@ def _rollback(run_id: str) -> int:
     return 0
 
 
-def run(args: argparse.Namespace, sources: list[Path], archives: list[Path], v2_db: Path | None, service_json: Path, data_dir: Path | None) -> int:
+def run(args: argparse.Namespace, ctx: Ctx) -> int:
     """Dispatch a ``tabby`` subcommand."""
     cmd = args.tabby_command
     try:
         if cmd == "preview":
-            _, classified, _ = _classify(args, sources, archives)
-            _print_preview(classified)
+            _print_preview(_classify(args, ctx)[1])
             return 0
         if cmd == "apply":
-            return _apply(args, sources, archives, v2_db, service_json, data_dir)
+            return _apply(args, ctx)
     except ValueError as exc:
         print(f"Tabby recovery data unavailable: {exc}", file=sys.stderr)
         return 1

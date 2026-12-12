@@ -98,17 +98,27 @@ def verify_transcript_parity(v1_db: Path, v2_db: Path, session_id: str) -> tuple
         v2 = _v2_messages(v2_db, session_id)
     except sqlite3.Error:
         return False, "v2-unreadable"
-    expected = {m["id"]: m for m in payload["messages"]}
+    return _compare_messages({m["id"]: m for m in payload["messages"]}, v2)
+
+
+def _message_problem(want: dict[str, Any], got: dict[str, Any]) -> str:
+    if got.get("type") != want["type"] or _signature(got) != _signature(want):
+        return "message-content-mismatch"
+    if want["type"] != "assistant":
+        return ""
+    time_obj = got.get("time")
+    if not isinstance(time_obj, dict):
+        return "assistant-time-missing"
+    return "" if "completed" in time_obj else "assistant-incomplete"
+
+
+def _compare_messages(expected: dict[str, dict[str, Any]], v2: dict[str, dict[str, Any]]) -> tuple[bool, str]:
     if set(expected) != set(v2):
         return False, f"message-count-mismatch v1={len(expected)} v2={len(v2)}"
     for msg_id, want in expected.items():
-        got = v2[msg_id]
-        if got.get("type") != want["type"] or _signature(got) != _signature(want):
-            return False, "message-content-mismatch"
-        if want["type"] == "assistant" and not isinstance(got.get("time"), dict):
-            return False, "assistant-time-missing"
-        if want["type"] == "assistant" and "completed" not in got["time"]:
-            return False, "assistant-incomplete"
+        problem = _message_problem(want, v2[msg_id])
+        if problem:
+            return False, problem
     return True, "ok"
 
 
@@ -180,33 +190,34 @@ def active_sessions() -> set[str]:
     return {sid for sid, _ in active_keys()}
 
 
+def _stage_marker(sid: str, run_id: str) -> tuple[str, str]:
+    """Back up a non-V2 marker; return (action, backup path)."""
+    marker = recovery_root() / sid / "recovery.json"
+    if not (marker.is_file() and not marker.is_symlink()):
+        return "created", ""
+    try:
+        existing = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        existing = {}
+    if existing.get("runtime") == "v2":
+        return "kept", ""
+    backup_path = _private_dir(_migration_dir() / "backups" / run_id) / f"{sid}.recovery.json"
+    _atomic_write(backup_path, marker.read_text(encoding="utf-8"))
+    return "replaced", str(backup_path)
+
+
 def redirect_entry(entry: dict[str, Any], run_id: str, data_dir: Path, ttl_hours: int) -> dict[str, Any]:
     """Redirect one verified tab; returns its receipt entry."""
-    sid, directory = entry["session_id"], entry["directory"]
-    root = _private_dir(recovery_root())
-    marker = root / sid / "recovery.json"
-    action, backup = "created", ""
-    if marker.is_file() and not marker.is_symlink():
-        try:
-            existing = json.loads(marker.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            existing = {}
-        if existing.get("runtime") == "v2":
-            action = "kept"
-        else:
-            backup_dir = _private_dir(_migration_dir() / "backups" / run_id)
-            backup_path = backup_dir / f"{sid}.recovery.json"
-            _atomic_write(backup_path, marker.read_text(encoding="utf-8"))
-            backup, action = str(backup_path), "replaced"
+    sid = entry["session_id"]
+    _private_dir(recovery_root())
+    action, backup = _stage_marker(sid, run_id)
     if action != "kept":
-        write_v2_marker(sid, directory, data_dir)
-    claim = ""
-    if entry["kind"] != "exact":
-        claim = str(arm_claim(sid, entry["claim_directory"], ttl_hours))
+        write_v2_marker(sid, entry["directory"], data_dir)
+    claim = "" if entry["kind"] == "exact" else str(arm_claim(sid, entry["claim_directory"], ttl_hours))
     return {
-        "ref": entry["ref"], "kind": entry["kind"], "session_id": sid, "directory": directory,
-        "claim_directory": entry.get("claim_directory", ""),
-        "marker_action": action, "marker_sha256": _sha(marker), "marker_backup": backup, "claim_file": claim,
+        "ref": entry["ref"], "kind": entry["kind"], "session_id": sid, "directory": entry["directory"],
+        "claim_directory": entry.get("claim_directory", ""), "marker_action": action,
+        "marker_sha256": _sha(recovery_root() / sid / "recovery.json"), "marker_backup": backup, "claim_file": claim,
     }
 
 
@@ -224,30 +235,31 @@ def entry_status(entry: dict[str, Any]) -> str:
     return "pending" if Path(claim).is_file() else "consumed"
 
 
+def _rollback_entry(entry: dict[str, Any]) -> str:
+    sid = entry["session_id"]
+    claim = entry.get("claim_file") or ""
+    if claim and Path(claim).is_file():
+        Path(claim).unlink()
+    marker = recovery_root() / sid / "recovery.json"
+    if not marker.is_file() or _sha(marker) != entry["marker_sha256"]:
+        return f"{sid}: marker changed since migration; left untouched"
+    action = entry["marker_action"]
+    if action == "kept":
+        return f"{sid}: existing V2 marker kept"
+    if action == "replaced":
+        _atomic_write(marker, Path(entry["marker_backup"]).read_text(encoding="utf-8"))
+        return f"{sid}: V1 marker restored"
+    marker.unlink()
+    try:
+        marker.parent.rmdir()
+    except OSError:
+        pass
+    return f"{sid}: migration marker removed"
+
+
 def rollback_receipt(receipt: dict[str, Any]) -> list[str]:
     """Undo one active receipt; returns one-line outcomes without tab data."""
-    lines: list[str] = []
-    for entry in receipt.get("entries", []):
-        sid = entry["session_id"]
-        claim = entry.get("claim_file") or ""
-        if claim and Path(claim).is_file():
-            Path(claim).unlink()
-        marker = recovery_root() / sid / "recovery.json"
-        if not marker.is_file() or _sha(marker) != entry["marker_sha256"]:
-            lines.append(f"{sid}: marker changed since migration; left untouched")
-            continue
-        if entry["marker_action"] == "kept":
-            lines.append(f"{sid}: existing V2 marker kept")
-        elif entry["marker_action"] == "replaced":
-            _atomic_write(marker, Path(entry["marker_backup"]).read_text(encoding="utf-8"))
-            lines.append(f"{sid}: V1 marker restored")
-        else:
-            marker.unlink()
-            try:
-                marker.parent.rmdir()
-            except OSError:
-                pass
-            lines.append(f"{sid}: migration marker removed")
+    lines = [_rollback_entry(entry) for entry in receipt.get("entries", [])]
     receipt["state"] = "rolled_back"
     receipt["rolled_back_at"] = datetime.now(timezone.utc).isoformat()
     _save_receipt(receipt)
