@@ -1510,6 +1510,10 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19665 Chat-agent broker prompt: describe group-restricted data query refusals #bug ref:GH#42686 pr:#42689 completed:2026-12-12
 
+- [x] t19668 red-main: test-canonical-model-tiers.sh #bug ref:GH#42728 pr:#42732 completed:2026-12-12
+
+- [x] t19669 red-main: test-terminal-blocker-circuit.sh #bug ref:GH#42729 pr:#42733 completed:2026-12-12
+
 ## In Progress
 
 

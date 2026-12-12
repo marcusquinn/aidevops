@@ -30,7 +30,7 @@ test("shipped routes keep Luna-first simple, Anthropic-primary standard/thinking
   assert.deepEqual(routingProfile(routing, "standard"), { tier: "standard", model: "anthropic/claude-sonnet-5-5", variant: "medium" });
   assert.deepEqual(routingProfile(routing, "thinking"), { tier: "thinking", model: "anthropic/claude-opus-5-5", variant: "high" });
   assert.equal(nextRoutingTier(routing, "thinking"), "");
-  assert.deepEqual(routing.specialistAdvisor, { model: "openai/gpt-6-astra", variant: "medium" });
+  assert.deepEqual(routing.specialistAdvisor, { model: "openai/gpt-6.3-astra", variant: "medium" });
   assert.deepEqual(
     mergeModelRouting(routing, { specialist_advisor: { model: "anthropic/claude-opus-5-5", variant: "xhigh" } }).specialistAdvisor,
     { model: "anthropic/claude-opus-5-5", variant: "xhigh" },
@@ -47,9 +47,9 @@ test("shipped routes keep Luna-first simple, Anthropic-primary standard/thinking
   assert.equal(mergeModelRouting(routing, { specialist_advisor: null }).specialistAdvisor, null);
   assert.equal(mergeModelRouting(routing, { specialist_advisor: { model: "invalid", variant: "low" } }).specialistAdvisor, null);
   assert.deepEqual(mergeModelRouting(routing, { tiers: {} }).specialistAdvisor, routing.specialistAdvisor);
-  const partial = mergeModelRouting(routing, { tiers: { standard: { models: ["openai/gpt-6.1-terra"], reasoning: {} } } });
+  const partial = mergeModelRouting(routing, { tiers: { standard: { models: ["openai/gpt-6.3-astra"], reasoning: {} } } });
   assert.deepEqual(routingProfile(partial, "standard"), {
-    tier: "standard", model: "openai/gpt-6.1-terra", variant: "medium",
+    tier: "standard", model: "openai/gpt-6.3-astra", variant: "medium",
   });
   assert.deepEqual(routingProfile(routing, "simple"), { tier: "simple", model: "openai/gpt-6-luna", variant: "high" });
 });
@@ -76,7 +76,7 @@ test("registration supplies canonical tool-free adviser and defaults without rep
   assert.equal(config.model, "anthropic/claude-opus-5-5");
   assert.equal(config.agent["Build+"].variant, "high");
   const advisor = config.agent["specialist-advisor"];
-  assert.equal(advisor.model, "openai/gpt-6-astra");
+  assert.equal(advisor.model, "openai/gpt-6.3-astra");
   assert.equal(advisor.variant, "medium");
   assert.deepEqual(advisor.tools, { "*": false });
   assert.deepEqual(advisor.permission, { "*": "deny" });
@@ -135,12 +135,12 @@ test("unreadable provider state reports a read failure without substituting the 
     });
     const output = {
       message: { sessionID: "child", agent: "specialist-advisor",
-        model: { providerID: "openai", modelID: "gpt-6-astra" } },
+        model: { providerID: "openai", modelID: "gpt-6.3-astra" } },
       parts: [{ type: "text", text: envelope }],
     };
     await assert.rejects(hooks.chatMessage({}, output),
-      /Specialist advisory route unavailable: unable to read provider state for openai\/gpt-6-astra.*No automatic substitute/);
-    assert.equal(output.message.model.modelID, "gpt-6-astra");
+      /Specialist advisory route unavailable: unable to read provider state for openai\/gpt-6\.3-astra.*No automatic substitute/);
+    assert.equal(output.message.model.modelID, "gpt-6.3-astra");
   }
 });
 
@@ -158,18 +158,25 @@ test("Sol parent can explicitly request Astra advice in interactive and headless
   const providers = { connected: ["openai"], all: [{ id: "openai", models: {
     "gpt-6-astra": { id: "gpt-6-astra" }, "gpt-6.1-sol": { id: "gpt-6.1-sol" },
   } }] };
+  // Pin ChatGPT-OAuth-denylisted routes so OAuth refusal stays covered after
+  // the shipped defaults moved to OAuth-supported gpt-6.3-astra (GH#42711).
+  const legacy = mergeModelRouting(routing, {
+    specialist_advisor: { model: "openai/gpt-6-astra", variant: "medium" },
+    tiers: { standard: { models: ["anthropic/claude-sonnet-5-5", "openai/gpt-6.1-sol"],
+      reasoning: { "anthropic/claude-sonnet-5-5": "medium", "openai/gpt-6.1-sol": "medium" } } },
+  });
   for (const isHeadless of [false, true]) {
     writeFileSync(authPath, JSON.stringify({ openai: { type: "api", key: "test-only" } }));
     const state = { tiers: new Map(), pinned: new Set() };
     const config = { agent: {} };
-    registerAgents(config, agentsDir, routing, state);
+    registerAgents(config, agentsDir, legacy, state);
     const client = { provider: { list: async () => ({ data: providers }) }, session: {
       get: async ({ path }) => ({ data: path.id === "child"
         ? { id: "child", parentID: "parent" }
         : { id: "parent", model: { providerID: "openai", modelID: "gpt-5.6-sol" }, variant: "medium" } }),
     } };
     const hooks = createSubagentEffortHooks(client, {
-      modelRouting: routing, tierReasoning: loadTierReasoningPolicies([table]), agentRoutingState: state,
+      modelRouting: legacy, tierReasoning: loadTierReasoningPolicies([table]), agentRoutingState: state,
       isHeadless: () => isHeadless,
     });
     const output = {

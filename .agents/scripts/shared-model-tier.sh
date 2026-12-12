@@ -240,8 +240,8 @@ model_tier_candidates() {
 
 	case "$tier" in
 	simple) printf '%s\n' "openai/gpt-6-luna" "anthropic/claude-haiku-5-5" ;;
-	standard) printf '%s\n' "anthropic/claude-sonnet-5-5" "openai/gpt-6.1-sol" "openai/gpt-6.1-terra" "opencode-go/deepseek-v4.1-flash" ;;
-	thinking) printf '%s\n' "anthropic/claude-opus-5-5" "openai/gpt-6.1-sol" ;;
+	standard) printf '%s\n' "anthropic/claude-sonnet-5-5" "openai/gpt-6.3-astra" "opencode-go/deepseek-v4.1-flash" ;;
+	thinking) printf '%s\n' "anthropic/claude-opus-5-5" "openai/gpt-6.3-astra" ;;
 	*) return 1 ;;
 	esac
 	return 0
@@ -669,6 +669,7 @@ get_model_pricing() {
 	ms="${ms%%-202*}"
 	case "$ms" in
 	*gpt-5.6-sol-pro*) echo "$fallback_default_pricing" ;;
+	*gpt-6.3-astra*) echo "8.0|40.0|0.40|10.0" ;;
 	*gpt-6-astra*) echo "10.0|50.0|1.0|12.50" ;;
 	*gpt-6.1-sol*) echo "2.0|10.0|0.10|2.50" ;;
 	*gpt-6.1-terra*) echo "1.0|5.0|0.05|1.25" ;;
