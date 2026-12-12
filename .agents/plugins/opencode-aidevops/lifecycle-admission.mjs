@@ -81,6 +81,18 @@ function safeReason(value) {
   return typeof value === "string" && /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(value) ? value : "";
 }
 
+/** Bounded printable parser text (fixed strings from the command-policy parser). */
+function safeText(value) {
+  return typeof value === "string" ? value.replace(/[^\x20-\x7e]/g, " ").slice(0, 400) : "";
+}
+
+function parseDetail(error) {
+  try {
+    const payload = parsePolicyPayload(error?.stdout?.toString());
+    return { detail: safeText(payload.detail), hint: safeText(payload.hint) };
+  } catch { return { detail: "", hint: "" }; }
+}
+
 function failureReason(error) {
   try {
     const reason = safeReason(parsePolicyPayload(error?.stdout?.toString()).reason);
@@ -133,6 +145,10 @@ export function admitToolOwner({ scriptsDir, repositoryDir, input, output, bash,
     // Fail closed (nothing admitted) but report host-load timeouts as transient,
     // matching the other policy gates; the refused call may be read-only.
     if (reason === "helper-timeout") throw transientPolicyTimeoutError("lifecycle owner admission");
+    if (reason === "command-unsupported") {
+      const { detail, hint } = parseDetail(error);
+      throw new Error(`BLOCKED: command shape is unsupported (${detail || "command could not be parsed"}); this is NOT a permission denial. Rewrite the command and retry${hint ? `: ${hint}` : ": drop env/wrapper prefixes and safety-sensitive assignments such as GIT_CONFIG_*, or write a script and run it"}`);
+    }
     if (REASON_GUIDANCE[reason]) {
       throw new Error(`BLOCKED: ${reason}; ${REASON_GUIDANCE[reason]}`);
     }

@@ -14,6 +14,7 @@ import time
 from uuid import uuid4
 
 from canonical_write_policy_paths import classify_location
+from command_policy_dispatch import CommandParseError
 from worker_lifecycle_command_targets import command_targets
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "worker-lifecycle"))
@@ -144,6 +145,12 @@ def admit_targets_with_retry(cwd, targets, pid, session_id):
     raise RuntimeError("store-contention-retry-exhausted")
 
 
+def _safe_text(value, limit=400):
+    """Bound parser text to printable characters; drop control characters."""
+    text = "".join(char if char.isprintable() else " " for char in value)
+    return text[:limit]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cwd", type=Path, required=True)
@@ -170,7 +177,14 @@ def main():
             subprocess.SubprocessError, ObservationUnavailable) as error:
         # Expose safe protocol reasons, never host paths or SQL exception text.
         payload = {}
-        if str(error) in SAFE_REASONS:
+        if isinstance(error, CommandParseError):
+            # GH#42769: an unsupported command shape is a rewrite request, not a
+            # permission denial. Surface the parser's own reason and hint.
+            reason = "command-unsupported"
+            payload["detail"] = _safe_text(str(error))
+            if error.hint:
+                payload["hint"] = _safe_text(error.hint)
+        elif str(error) in SAFE_REASONS:
             reason = str(error)
         elif isinstance(error, sqlite3.Error):
             # GH#37577: same stable SQLite code and category as cleanup/retire paths.
