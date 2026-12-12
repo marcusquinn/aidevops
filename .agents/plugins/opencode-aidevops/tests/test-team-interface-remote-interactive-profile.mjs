@@ -11,6 +11,7 @@ import {fileURLToPath, pathToFileURL} from "node:url";
 
 import {
   applyRemoteInteractiveAgentSelection,
+  BUZZ_REPLY_MCP_SERVER,
   canonicalJson,
   conversationSystemBlock,
   createOverlayDocument,
@@ -18,6 +19,7 @@ import {
   loadCanonicalAgentRoster,
   loadTeamInterfaceConversation,
   REMOTE_INTERACTIVE_PERMISSION_PROFILE,
+  replyChannelSessionMcps,
 } from "../team-interface-context.mjs";
 
 const testDirectory = path.dirname(fileURLToPath(import.meta.url));
@@ -151,6 +153,38 @@ test("remote interactive guidance follows the launcher reply channel (GH#40868)"
       /publishes only content inside exactly one <buzz-reply>/,
     );
     assert.throws(() => load({AIDEVOPS_REMOTE_REPLY_CHANNEL: "relay"}), /reply channel is unsupported/);
+  } finally {
+    fs.rmSync(fixture.root, {recursive: true, force: true});
+  }
+});
+
+test("buzz-tools sessions keep the Buzz server and stop fast without it (GH#42799)", () => {
+  const fixture = createFixture();
+  try {
+    const plugin = loadTeamInterfaceConversation(
+      {...fixture.env, AIDEVOPS_REMOTE_REPLY_CHANNEL: "buzz-tools"},
+      agentsDirectory,
+      {pluginEntryPath, repositoryDir: fixture.projectRoot},
+    );
+    assert.deepEqual(replyChannelSessionMcps(plugin), [BUZZ_REPLY_MCP_SERVER]);
+    assert.deepEqual(replyChannelSessionMcps(fixture.conversation), [], "envelope sessions own no ACP server");
+    assert.deepEqual(replyChannelSessionMcps(null), []);
+
+    const available = conversationSystemBlock(plugin, {buzzToolsAvailable: true});
+    assert.match(available, /Reply with the Buzz send tool/);
+    assert.doesNotMatch(available, /are not registered/);
+
+    const missing = conversationSystemBlock(plugin, {buzzToolsAvailable: false});
+    assert.match(missing, /Buzz reply tools \(the buzz namespace\) are not registered/);
+    assert.match(missing, /Do not search for them/);
+    assert.match(missing, /do not substitute other tools such as automation/);
+    assert.match(missing, /Make no tool calls: reply once in plain text/);
+    assert.doesNotMatch(missing, /Reply with the Buzz send tool/);
+    assert.match(
+      conversationSystemBlock(fixture.conversation, {buzzToolsAvailable: false}),
+      /publishes only content inside exactly one <buzz-reply>/,
+      "envelope guidance never depends on Buzz tool availability",
+    );
   } finally {
     fs.rmSync(fixture.root, {recursive: true, force: true});
   }
