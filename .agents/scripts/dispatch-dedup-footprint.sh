@@ -1386,29 +1386,31 @@ _footprint_refresh_inflight_cache() {
 # Legacy stdout callers remain supported, but command substitution cannot
 # preserve cache writes, even when nested inside another helper.
 _footprint_get_inflight() {
-	local repo_slug="$1" exclude_issue="${2:-}" result_var="${3:-}"
-	_footprint_refresh_inflight_cache "$repo_slug"
-	local filtered_data=""
-	if [[ -n "$exclude_issue" ]]; then
-		filtered_data=$(printf '%b' "$_FOOTPRINT_CACHE_DATA" | grep -v "|${exclude_issue}$" | grep -v '^$' || true)
+	# Locals use an _fgi_ prefix so they never shadow the caller's result_var.
+	local _fgi_repo_slug="$1" _fgi_exclude_issue="${2:-}" _fgi_result_var="${3:-}"
+	_footprint_refresh_inflight_cache "$_fgi_repo_slug"
+	local _fgi_filtered_data=""
+	if [[ -n "$_fgi_exclude_issue" ]]; then
+		_fgi_filtered_data=$(printf '%b' "$_FOOTPRINT_CACHE_DATA" | grep -v "|${_fgi_exclude_issue}$" | grep -v '^$' || true)
 	else
-		filtered_data=$(printf '%b' "$_FOOTPRINT_CACHE_DATA" | grep -v '^$' || true)
+		_fgi_filtered_data=$(printf '%b' "$_FOOTPRINT_CACHE_DATA" | grep -v '^$' || true)
 	fi
-	if [[ -n "$result_var" ]]; then
-		printf -v "$result_var" '%s' "$filtered_data"
+	if [[ -n "$_fgi_result_var" ]]; then
+		printf -v "$_fgi_result_var" '%s' "$_fgi_filtered_data"
 	else
-		printf '%s\n' "$filtered_data"
+		printf '%s\n' "$_fgi_filtered_data"
 	fi
 	return 0
 }
 
 # Keep the stdout interface for existing callers and offer an in-process result.
+# Locals use an _feo_ prefix so they never shadow the caller's result_var.
 _footprint_emit_overlap() {
-	local signal="$1" result_var="${2:-}"
-	if [[ -n "$result_var" ]]; then
-		printf -v "$result_var" '%s' "$signal"
+	local _feo_signal="$1" _feo_result_var="${2:-}"
+	if [[ -n "$_feo_result_var" ]]; then
+		printf -v "$_feo_result_var" '%s' "$_feo_signal"
 	else
-		printf '%s\n' "$signal"
+		printf '%s\n' "$_feo_signal"
 	fi
 	return 0
 }
