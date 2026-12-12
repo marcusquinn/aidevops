@@ -119,13 +119,15 @@ def controller_store(pnpm, directory):
         raise Rejected("hoisted-store-query-failed") from None
 
 
-def matching_store(repo, worktree):
+def matching_store(repo, worktree, modules=None):
     """Prefer the independently resolved controller store; otherwise skip cloning."""
     pnpm = shutil.which("pnpm")
     if pnpm is None:
         raise Rejected("hoisted-pnpm-unavailable")
-    expected = installed_store(repo / "node_modules")
-    # .npmrc identity is checked before staging. An explicit trusted controller
+    if optional_bytes(repo / ".npmrc") != optional_bytes(worktree / ".npmrc"):
+        raise Rejected("stale-npmrc-identity")
+    expected = installed_store(modules if modules is not None else repo / "node_modules")
+    # .npmrc identity is checked again for reconciliation. A trusted controller
     # setting may differ from the sandbox default; only the query supplies argv.
     for directory in (repo, worktree):
         store = controller_store(pnpm, directory)
@@ -165,7 +167,7 @@ def stage_clones(repo, worktree):
     repo, worktree = repository_identity(repo, worktree)
     targets = clone_targets(repo, worktree)
     before = installed_stamp(targets[0][0])
-    matching_store(repo, worktree)
+    matching_store(repo, worktree, targets[0][0])
     staged = []
     try:
         for source, relative in targets:

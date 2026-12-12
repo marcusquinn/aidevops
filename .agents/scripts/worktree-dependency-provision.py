@@ -75,7 +75,7 @@ def reconcile_hoisted(worktree, timeout, repo):
     """Bounded frozen pnpm reconciliation; kills the whole process group on timeout."""
     from _worktree_dependency_hoisted_clone import matching_store
     repo, worktree = repository_identity(repo, worktree)
-    store = matching_store(repo, worktree)
+    store = matching_store(repo, worktree, worktree / "node_modules")
     pnpm = shutil.which("pnpm")
     if pnpm is None or not 0 < timeout <= 3600:
         raise Rejected("hoisted-reconcile-failed")
