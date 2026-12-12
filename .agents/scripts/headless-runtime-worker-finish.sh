@@ -644,6 +644,33 @@ _hrw_finish_not_launched() {
 	return 0
 }
 
+_hrw_finish_no_deliverables() {
+	local session_key="$1"
+	local activity_count="" reason="worker_failed" crash_type=""
+	# GH#42767: Git output and runtime activity are different signals. A model
+	# can read the brief and stop without committing; that is incomplete work,
+	# not a startup failure that should feed the t2769 infrastructure breaker.
+	# Use the raw resolver so unavailable evidence is not coerced into zero.
+	activity_count=$(_hrff_resolved_attempt_activity_count \
+		"${_WORKER_START_EPOCH_MS:-0}" "${_WORKER_PERSISTED_SESSION_ID:-}") || activity_count=""
+	if [[ "$activity_count" =~ ^[0-9]+$ ]]; then
+		if [[ "$activity_count" -eq 0 ]]; then
+			reason="worker_noop_zero_output"
+			crash_type="$_HRW_CRASH_NO_WORK"
+		else
+			reason="premature_exit"
+			crash_type="$_HRW_CRASH_OVERWHELMED"
+		fi
+	fi
+	print_info "[lifecycle] no_deliverables session=${session_key} activity=${activity_count:-unknown} reason=${reason}"
+	local release_reason="$reason"
+	[[ "$crash_type" == "$_HRW_CRASH_NO_WORK" ]] && release_reason="worker_noop"
+	_hrw_release_dispatch_claim "$session_key" "$release_reason"
+	_report_failure_to_fast_fail "$session_key" "$reason" "$crash_type"
+	_hrw_mark_failed_terminal_state "$_HRW_STATUS_FAILED" "${crash_type:-$reason}"
+	return 0
+}
+
 _hrw_finish_success_run() {
 	local session_key="$1"
 	local work_dir="$2"
@@ -681,11 +708,8 @@ _hrw_finish_success_run() {
 		output_class=$(_worker_produced_output "$session_key" "$work_dir")
 		case "$output_class" in
 		noop)
-			print_info "[lifecycle] worker_noop session=$session_key — zero commits, no pushed branch, no PR"
-			_hrw_release_dispatch_claim "$session_key" "worker_noop"
-			_report_failure_to_fast_fail "$session_key" "worker_noop_zero_output" "$_HRW_CRASH_NO_WORK"
+			_hrw_finish_no_deliverables "$session_key"
 			release_needed=0
-			_hrw_mark_failed_terminal_state "$_HRW_STATUS_FAILED" "$_HRW_CRASH_NO_WORK"
 			;;
 		branch_orphan)
 			_handle_worker_branch_orphan "$session_key" "$work_dir"
