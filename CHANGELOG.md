@@ -10,6 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.407] - 2026-12-12
+
+### Added
+
+- per-member OpenCode V2 model pin for remote-interactive agents, including compaction (#42805)
+
+### Fixed
+
+- keep the ACP Buzz reply MCP callable and stop fast when it is missing (#42804)
+
 ## [3.39.406] - 2026-12-12
 
 ### Fixed
