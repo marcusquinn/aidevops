@@ -616,7 +616,7 @@ cmd_update() {
 	print_info "Fetching latest version..."
 	_AIDEVOPS_UPDATE_RECONCILE_REPO_VERIFY=false
 	_update_install_framework "$current_version" "$update_output_mode" || return 1
-	_update_finish "$skip_project_sync"
+	_update_finish "$skip_project_sync" || return 1
 	return 0
 }
 

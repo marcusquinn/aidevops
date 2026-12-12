@@ -144,5 +144,11 @@ with tempfile.TemporaryDirectory(prefix="command-registration-", dir=os.environ.
     result = subprocess.run(["bash", "-c", driver], env=env, text=True, capture_output=True)
     assert result.returncode == 1, result.stdout + result.stderr
     assert "PROJECT_SYNC=skipped" not in result.stdout
+    cmd_update = "cmd_update() {" + cli.split("cmd_update() {", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
+    update_driver = (driver + cmd_update + '\n_update_install_framework() { return 0; }\n'
+                     'print_header() { return 0; }\nprint_info() { return 0; }\n'
+                     'cmd_update --skip-project-sync --compact\n')
+    result = subprocess.run(["bash", "-c", update_driver], env=env, text=True, capture_output=True)
+    assert result.returncode == 1, result.stdout + result.stderr
     print("PASS: update finish repairs registrations with project sync skipped and propagates recovery failure")
 PY
