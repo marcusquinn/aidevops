@@ -24,6 +24,8 @@ runner_capability_check_fresh() {
 
 _runner_capability_check_fresh_logged() {
 	local repo_path="$1" issue_number="$2" repo_slug="$3"
+	# shellcheck source=./dispatch-preflight-read.sh
+	source "${BASH_SOURCE[0]%/*}/dispatch-preflight-read.sh"
 	local capability_meta_json=""
 	local reason=""
 	# GH#40669: source refusals expire independently of capability fingerprints.
@@ -50,7 +52,7 @@ _runner_capability_check_fresh_logged() {
 		_runner_capability_log_deferral "$issue_number" "$repo_slug" "$reason" ""
 		return 1
 	fi
-	capability_meta_json=$(gh api "repos/${repo_slug}/issues/${issue_number}" \
+	capability_meta_json=$(_dispatch_preflight_read gh api "repos/${repo_slug}/issues/${issue_number}" \
 		--jq '{number, state, body, labels}' 2>/dev/null) || capability_meta_json=""
 	if ! printf '%s' "$capability_meta_json" | jq -e --argjson number "$issue_number" \
 		'.number == $number and .state == "open" and (.body | type == "string") and (.labels | type == "array")' >/dev/null 2>&1; then

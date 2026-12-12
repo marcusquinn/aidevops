@@ -103,7 +103,9 @@ _dispatch_secret_missing_names() {
 
 _dispatch_skip_for_secrets() {
 	local issue_number="$1" repo_slug="$2" issue_json="" missing="" created="" age=0 threshold=""
-	issue_json=$(gh api "repos/${repo_slug}/issues/${issue_number}" 2>/dev/null) || {
+	# shellcheck source=./dispatch-preflight-read.sh
+	source "${BASH_SOURCE[0]%/*}/dispatch-preflight-read.sh"
+	issue_json=$(_dispatch_preflight_read gh api "repos/${repo_slug}/issues/${issue_number}" 2>/dev/null) || {
 		echo "[pulse-wrapper] #${issue_number}: secret gate issue fetch failed; yielding" >>"$LOGFILE"
 		return 0
 	}
@@ -641,6 +643,8 @@ _dispatch_skip_for_benign_block() {
 _dispatch_skip_for_issue_body() {
 	local issue_number="$1"
 	local repo_slug="$2"
+	# shellcheck source=./dispatch-preflight-read.sh
+	source "${BASH_SOURCE[0]%/*}/dispatch-preflight-read.sh"
 
 	# t1899/t1937: Skip issues with placeholder/empty bodies — dispatching a
 	# worker to an undescribed issue wastes a session. Use REST here instead of
@@ -649,7 +653,7 @@ _dispatch_skip_for_issue_body() {
 	# before workers ever launch.
 	local issue_raw="" issue_body="" body_read_rc=0
 	declare -F gh_record_call >/dev/null 2>&1 && gh_record_call rest "pulse-dispatch-lib.sh" || true
-	issue_raw=$(gh api "repos/${repo_slug}/issues/${issue_number}" 2>/dev/null) || body_read_rc=$?
+	issue_raw=$(_dispatch_preflight_read gh api "repos/${repo_slug}/issues/${issue_number}" 2>/dev/null) || body_read_rc=$?
 	if [[ "$body_read_rc" -eq 0 ]]; then
 		issue_body=$(jq -r '.body // ""' <<<"$issue_raw" 2>/dev/null) || body_read_rc=$?
 	fi

@@ -1026,9 +1026,11 @@ _fetch_latest_permission_grant_record() {
 	local target_number="$1"
 	local slug="$2"
 	local request_id="$3"
+	# shellcheck source=./dispatch-preflight-read.sh
+	source "${BASH_SOURCE[0]%/*}/dispatch-preflight-read.sh"
 	local pages comments endpoint
 	endpoint=$(_permission_comments_endpoint "$slug" "$target_number")
-	pages=$(gh api "$endpoint" --paginate --slurp 2>/dev/null) || return 1
+	pages=$(_dispatch_preflight_read gh api "$endpoint" --paginate --slurp 2>/dev/null) || return 1
 	# GH#40722: same masked-association re-attribution as the request lookup.
 	comments=$(_trusted_permission_comments_with_write_authors "$pages" "$slug") || return 1
 	jq -c --arg marker "$PERMISSION_GRANT_MARKER" --arg withdrawal "$PERMISSION_WITHDRAWAL_MARKER" \
