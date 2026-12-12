@@ -5,7 +5,7 @@
 # Headless Runtime Worker Finish -- run-finish helpers
 # =============================================================================
 # Sourced by headless-runtime-worker.sh after its constants and dependencies.
-# Function bodies are kept unchanged; _cmd_run_finish stays in the orchestrator.
+# _cmd_run_finish stays in the orchestrator.
 
 # Include guard
 [[ -n "${_HEADLESS_RUNTIME_WORKER_FINISH_LIB_LOADED:-}" ]] && return 0
@@ -667,7 +667,9 @@ _hrw_finish_no_deliverables() {
 	[[ "$crash_type" == "$_HRW_CRASH_NO_WORK" ]] && release_reason="worker_noop"
 	_hrw_release_dispatch_claim "$session_key" "$release_reason"
 	_report_failure_to_fast_fail "$session_key" "$reason" "$crash_type"
-	_hrw_mark_failed_terminal_state "$_HRW_STATUS_FAILED" "${crash_type:-$reason}"
+	local terminal_reason="$reason"
+	[[ "$crash_type" == "$_HRW_CRASH_NO_WORK" ]] && terminal_reason="$crash_type"
+	_hrw_mark_failed_terminal_state "$_HRW_STATUS_FAILED" "$terminal_reason"
 	return 0
 }
 
