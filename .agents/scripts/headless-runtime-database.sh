@@ -548,39 +548,27 @@ _initialize_worker_db_from_shared_schema() {
 }
 
 #######################################
-# Seed an isolated V2 worker DB with the selected provider's native credential
-# rows from the shared V2 DB (GH#42711). OpenCode V2 imports auth.json into its
-# `credential` table only as a one-time DB migration, so a worker DB initialised
-# from the shared schema never imports the auth.json copied by
-# _invoke_opencode_copy_isolated_auth. Without the native `chatgpt-browser`
-# credential, OpenAI resolves only through the plugin's API-key sentinel and
-# pooled ChatGPT OAuth tokens reach the Platform API, which rejects them with
-# 401 "Missing scopes: api.responses.write".
-# Scoped to one provider like copy_scoped_opencode_auth. The worker merge only
-# copies session/project graphs, so seeded rows never flow back.
-# Args: $1 = worker DB path, $2 = shared DB path, $3 = provider ID.
-# Returns: 0 when seeded or not applicable, 1 on SQL failure.
+# GH#42711: the schema template includes the one-time V2 auth import marker
+# but no credentials. Let OpenCode import the scoped, post-rotation auth.json
+# itself so ChatGPT uses Codex rather than the Platform API. Never copy seats
+# from the interactive DB or change the shared/template migration ledger.
 #######################################
-_seed_worker_db_provider_credentials() {
-	local worker_db="$1"
-	local shared_db="$2"
-	local provider="$3"
-	local shared_db_sql="" provider_sql="" column_list="" has_integration=""
+_prepare_worker_openai_import() {
+	local isolated_dir="$1"
+	local worker_db="${isolated_dir}/opencode/opencode.db"
+	local auth="${isolated_dir}/opencode/auth.json" changed=""
 
-	[[ -n "$provider" && -f "$worker_db" && -s "$shared_db" ]] || return 0
-	_opencode_db_has_table "$shared_db" credential || return 0
-	_opencode_db_has_table "$worker_db" credential || return 0
-	has_integration=$(sqlite3_readonly_with_timeout "$shared_db" \
-		"${_HEADLESS_SQL_SELECT} 1 FROM pragma_table_info('credential') WHERE name = 'integration_id' LIMIT 1;" 2>/dev/null || true)
-	[[ "$has_integration" == "1" ]] || return 0
-	column_list=$(_opencode_db_named_column_list "$shared_db" "$worker_db" credential) || return 1
-	[[ -n "$column_list" ]] || return 1
-	shared_db_sql=$(sql_escape "$shared_db")
-	provider_sql=$(sql_escape "$provider")
-	sqlite3_with_timeout "$worker_db" "
-ATTACH DATABASE '${shared_db_sql}' AS shared_credentials;
-INSERT OR REPLACE INTO main.credential (${column_list}) SELECT ${column_list} FROM shared_credentials.credential WHERE integration_id = '${provider_sql}';
-DETACH DATABASE shared_credentials;" >/dev/null 2>&1 || return 1
+	# #aidevops:trust-boundary — only re-enable the native import for the
+	# single selected provider, never an unscoped fallback copy.
+	[[ -s "$worker_db" && ! -L "$worker_db" && -f "$auth" && ! -L "$auth" ]] || return 0
+	jq -e 'keys == ["openai"] and .openai.type == "oauth"' "$auth" >/dev/null 2>&1 || return 0
+	_opencode_db_has_table "$worker_db" migration || return 0
+	changed=$(sqlite3_with_timeout "$worker_db" "
+DELETE FROM migration WHERE id = '20260805200742_import_legacy_credentials';
+SELECT changes();" 2>/dev/null) || return 1
+	if [[ "$changed" == "1" ]]; then
+		print_info "[lifecycle] db_auth_import_pending provider=openai pid=$$"
+	fi
 	return 0
 }
 

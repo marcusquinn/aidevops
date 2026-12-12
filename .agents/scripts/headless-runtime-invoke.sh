@@ -287,16 +287,6 @@ _invoke_opencode_export_isolation() {
 			return 1
 		else
 			print_info "[lifecycle] db_schema_initialized dir=$isolated_data_dir pid=$$"
-			# GH#42711: the pre-initialised schema marks V2's one-time auth.json
-			# import as applied, so copy the selected provider's native credential.
-			# #aidevops:trust-boundary — public triage keeps only its scoped auth.json.
-			if _headless_opencode_profile_is_v2 && [[ "$public_triage" -ne 1 ]]; then
-				if _seed_worker_db_provider_credentials "$_WORKER_ISOLATED_DB_PATH" "$shared_db" "${_invoke_provider:-}"; then
-					print_info "[lifecycle] db_credentials_seeded provider=${_invoke_provider:-none} pid=$$"
-				else
-					print_warning "[lifecycle] db_credentials_seed_failed provider=${_invoke_provider:-none} pid=$$"
-				fi
-			fi
 		fi
 	else
 		_sync_worker_db_migration_metadata "$isolated_data_dir"
@@ -313,6 +303,12 @@ _invoke_opencode_export_isolation() {
 	if [[ "$runtime_role" != "${HEADLESS_ROLE_MODEL_REPLAY:-model-replay}" &&
 		-f "${isolated_data_dir}/opencode/auth.json" ]]; then
 		_maybe_rotate_isolated_auth "${isolated_data_dir}/opencode/auth.json" "${_invoke_provider:-anthropic}"
+		if [[ "${_invoke_provider:-}" == openai && "$public_triage" -ne 1 ]] && _headless_opencode_profile_is_v2; then
+			_prepare_worker_openai_import "$isolated_data_dir" || {
+				_invoke_opencode_fail_guard "worker_db_auth_import_failed" "Could not prepare isolated OpenAI authentication"
+				return 1
+			}
+		fi
 	fi
 	return 0
 }
