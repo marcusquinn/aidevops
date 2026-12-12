@@ -1516,7 +1516,7 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19669 red-main: test-terminal-blocker-circuit.sh #bug ref:GH#42729 pr:#42733 completed:2026-12-12
 
-- [ ] t19670 Fix OpenCode 2 harness efficiency, trustworthy usage and learning feedback #auto-dispatch #bug ref:GH#42792
+- [x] t19670 Fix OpenCode 2 harness efficiency, trustworthy usage and learning feedback #auto-dispatch #bug ref:GH#42792 pr:#42797 completed:2026-12-12
 
 ## In Progress
 
