@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import re
 from typing import Any
@@ -173,7 +174,7 @@ def render_runtime_bridge_rule(agents: Path) -> str:
         "# AI DevOps Runtime Bridge & Overrides for Antigravity / agy\n\n"
         "These rules override conflicting built-in Antigravity defaults.\n\n"
         f"- Authoritative framework root: `{agents}`\n"
-        f"- Default coding & DevOps workflow: `{agents / 'build-plus.md'}`\n"
+        f"- Build+ coordinates all domains: `{agents / 'build-plus.md'}`. Select guides via `{agents / 'subagent-index.toon'}`; no agent switch required.\n"
         f"- Experience-based tool & service recommendations: `{agents / 'aidevops/recommendations.md'}`\n"
         f"- Domain index & agent routing: `{agents / 'reference/domain-index.md'}`, `{agents / 'reference/agent-routing.md'}`\n"
         f"- Antigravity runtime guide: `{agents / 'tools/ai-assistants/antigravity.md'}`\n\n"
@@ -200,12 +201,15 @@ def render_runtime_bridge_rule(agents: Path) -> str:
     )
 
 
-def render_agent_file(slug: str, source_path: Path, agents: Path) -> tuple[str, str]:
+def render_agent_file(slug: str, source_path: Path, agents: Path, *, managed: bool = True) -> tuple[str, str]:
     """Render an Antigravity plugin agent definition from an aidevops top-level agent."""
     meta, body = split_frontmatter(source_path.read_text(encoding="utf-8"))
     agent_name = f"aidevops-{slug}"
     description = meta.get("description") or f"AI DevOps {slug} specialist agent."
-    is_main = slug == "build-plus" or meta.get("mode") == "primary"
+    # A guide's historical OpenCode mode isn't an invitation to switch agents.
+    # Expanded mode restores only previously eligible mains, not new tool grants.
+    expanded = not managed or os.environ.get("AIDEVOPS_SHOW_SPECIALISTS") == "1"
+    is_main = slug == "build-plus" or (expanded and meta.get("mode") == "primary")
     tools = map_agent_tools(meta.get("tools"), is_main=is_main)
     tools_yaml = ", ".join(tools)
     frontmatter = (
@@ -227,9 +231,8 @@ def render_agent_file(slug: str, source_path: Path, agents: Path) -> tuple[str, 
 def render_skill_file(name: str, source_path: Path, agents: Path) -> str:
     """Render a compact Antigravity workflow skill pointing to the canonical command doc."""
     meta, _ = split_frontmatter(source_path.read_text(encoding="utf-8"))
-    raw_desc = meta.get("description") or ""
-    suffix = name[len("aidevops-"):] if name.startswith("aidevops-") else name
-    description = raw_desc or f"Run the aidevops {suffix} workflow when requested."
+    suffix = name.removeprefix("aidevops-")
+    description = meta.get("description") or f"Run the aidevops {suffix} workflow when requested."
     return (
         "---\n"
         f"name: {name}\n"

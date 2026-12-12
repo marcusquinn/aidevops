@@ -9,6 +9,29 @@ import sys
 MANAGED_PROMPT_PREFIX = "{file:~/.aidevops/agents/"
 
 
+def _operator_profile(prior, generated):
+    """Model-only seed entries are not replacements for a generated profile."""
+    source = prior.get("prompt") or prior.get("system")
+    if not source:
+        return bool(prior.keys() - {"model", "variant"})
+    expected = generated.get("prompt") or generated.get("system")
+    return source not in (expected, MANAGED_PROMPT_PREFIX + "prompts/build.txt}")
+
+
+def merge_generated_profiles(existing, generated):
+    """Refresh managed profiles but never replace a same-name operator prompt."""
+    merged = dict(existing)
+    for name, profile in generated.items():
+        prior = existing.get(name)
+        if isinstance(prior, dict) and not profile.get("disable"):
+            if prior.get("disable") or _operator_profile(prior, profile):
+                continue
+            pins = {key: prior[key] for key in ("model", "variant") if prior.get(key)}
+            profile = {**pins, **profile}
+        merged[name] = profile
+    return merged
+
+
 def _managed_prompt_path(ref, agents_dir):
     """Absolute path for a managed ``{file:~/.aidevops/agents/...}`` ref, else None."""
     if not isinstance(ref, str) or not ref.startswith(MANAGED_PROMPT_PREFIX) or not ref.endswith("}"):

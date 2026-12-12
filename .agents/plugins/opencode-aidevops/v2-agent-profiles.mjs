@@ -83,7 +83,7 @@ export function loadV2PrimaryProfiles(agentsDir) {
   }
 }
 
-export function registerV2PrimaryProfiles(editor, profiles) {
+export function registerV2PrimaryProfiles(editor, profiles, env = process.env) {
   if (!profiles.some((profile) => profile.name === "Build+")) return false;
   for (const profile of profiles) {
     if (editor.get(profile.name)) continue; // Operator/project profiles take precedence.
@@ -91,8 +91,10 @@ export function registerV2PrimaryProfiles(editor, profiles) {
       agent.name = profile.name;
       agent.description = profile.description;
       agent.system = profile.system;
+      // Selector visibility is not permission or worker eligibility. Direct
+      // --agent runs require primary mode even for a specialist.
       agent.mode = "primary";
-      agent.hidden = false;
+      agent.hidden = profile.name !== "Build+" && env.AIDEVOPS_SHOW_SPECIALISTS !== "1";
       agent.permissions.push(...profile.denied);
     });
   }

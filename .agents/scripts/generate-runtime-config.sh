@@ -246,6 +246,13 @@ if not isinstance(configured, dict):
 expected = set(sorted_agents.keys())
 actual = {name for name, value in configured.items() if not (isinstance(value, dict) and value.get("disable") is True)}
 
+# A previous install can have all the right names but the wrong selector.
+# Compare only framework prompts, never an operator's same-name replacement.
+for name, generated in sorted_agents.items():
+    profile = configured.get(name)
+    if isinstance(profile, dict) and generated.get("prompt") == (profile.get("system") or profile.get("prompt")):
+        if bool(profile.get("hidden")) != bool(generated.get("hidden")):
+            sys.exit(1)
 sys.exit(0 if expected <= actual else 1)
 PY
 	return $?

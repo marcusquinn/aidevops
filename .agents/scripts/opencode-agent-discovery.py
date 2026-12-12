@@ -10,7 +10,7 @@ from agent_config import (
     discover_primary_agents, validate_subagent_refs,
     apply_disabled_agents, display_to_filename,
 )
-from agent_prompt_refs import prune_missing_prompt_agents
+from agent_prompt_refs import merge_generated_profiles, prune_missing_prompt_agents
 from opencode_operator_agents import extend_opencode_operator_subagents
 from subagent_validation import PLUGIN_ACTIVATION_SUBAGENTS
 from mcp_config import (
@@ -76,7 +76,7 @@ else:
     print("  Disabled default 'build' and 'plan' agents")
     print("  Disabled 'Plan+', 'AI-DevOps', 'Browser-Extension-Dev', 'Mobile-App-Dev' (available as @subagents)")
 
-    config['agent'] = {**config.get('agent', {}), **sorted_agents}
+    config['agent'] = merge_generated_profiles(config.get('agent', {}), sorted_agents)
     prune_missing_prompt_agents(config['agent'], agents_dir)
 
     # Set Build+ as the default agent (first in Tab cycle, auto-selected on startup)

@@ -15,6 +15,7 @@ import sys
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
+from lib.agent_catalogue import catalogued_profiles  # noqa: E402
 from lib.antigravity_apparmor import linux_apparmor_userns_advisory  # noqa: E402
 from lib.antigravity_plugin_fs import (  # noqa: E402
     VALID_SLUG_RE,
@@ -97,11 +98,12 @@ def _sync_agents(plugin_dir: Path, agents: Path, expected: set[Path]) -> int:
         return 0
     agents_out = plugin_dir / "agents"
     count = 0
+    managed = {row[1] for row in catalogued_profiles(agents)}
     for source in sorted(agents.glob("*.md")):
         slug = source.stem.lower()
         if not source.is_file() or source.name == "AGENTS.md" or not VALID_SLUG_RE.fullmatch(slug):
             continue
-        filename, rendered = render_agent_file(slug, source, agents)
+        filename, rendered = render_agent_file(slug, source, agents, managed=source.name in managed)
         target = agents_out / filename
         write_changed(target, rendered)
         expected.add(target)

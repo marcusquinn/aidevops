@@ -513,6 +513,8 @@ runtime_config_changes_detected() {
 			.agents/hooks/antigravity_lifecycle.py | \
 			.agents/scripts/mcp-config-adapter.sh | \
 			.agents/scripts/prompt-injection-adapter.sh | \
+			.agents/scripts/lib/agent_catalogue.py | \
+			.agents/scripts/lib/agent_prompt_refs.py | \
 			.agents/scripts/lib/agent_config.py) return 0 ;;
 		esac
 	done <<<"$changed_files"
