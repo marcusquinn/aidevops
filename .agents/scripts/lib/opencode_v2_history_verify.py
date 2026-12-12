@@ -24,18 +24,19 @@ def expected_transcript(payload: dict[str, Any]) -> list[dict[str, Any]]:
         if msg["type"] == "user":
             entry["text"] = msg.get("text", "")
         else:
-            entry["parts"] = len(msg.get("content", []))
+            entry["content"] = list(msg.get("content", []))
         out.append(entry)
     return out
 
 
 def _content_mismatch(exp: dict[str, Any], data: Any) -> bool:
+    """True when stored data is missing/unreadable or differs from expected content."""
     if not isinstance(data, dict):
-        return False
+        return True
     if exp["type"] == "user":
-        return "text" in data and data["text"] != exp["text"]
+        return "text" not in data or data["text"] != exp["text"]
     content = data.get("content")
-    return isinstance(content, list) and len(content) != exp["parts"]
+    return not isinstance(content, list) or content != exp["content"]
 
 
 def compare_transcript(expected: list[dict[str, Any]], actual: list[dict[str, Any]]) -> str:
@@ -62,9 +63,16 @@ def verify_session(v2_db: Path | None, sid: str, payload: dict[str, Any]) -> str
 
 
 def find_partial_imports(
-    db_path: Path, rows: list[dict[str, Any]], known_v2: set[str], v2_db: Path | None
+    db_path: Path,
+    rows: list[dict[str, Any]],
+    known_v2: set[str],
+    v2_db: Path | None,
+    verified_ok: set[str] | None = None,
 ) -> dict[str, str]:
-    """Sessions already in V2 whose transcript differs from V1 (surfaced, never mutated)."""
+    """Sessions already in V2 whose transcript differs from V1 (surfaced, never mutated).
+
+    Session IDs whose current verification succeeds are added to *verified_ok* when given.
+    """
     present = [r for r in rows if str(r.get("id") or "") in known_v2]
     partial: dict[str, str] = {}
     if v2_db is None or not present:
@@ -76,4 +84,6 @@ def find_partial_imports(
             reason = verify_session(v2_db, sid, payload) if payload else ""
             if reason and reason != "verification-unavailable":
                 partial[sid] = reason
+            elif not reason and payload and verified_ok is not None:
+                verified_ok.add(sid)
     return partial

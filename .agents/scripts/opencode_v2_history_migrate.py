@@ -92,6 +92,7 @@ def _import_session(
         skipped[key] = skipped.get(key, 0) + 1
         ctx.state.setdefault("partial_sessions", {})[sid] = reason
         return ""
+    ctx.state.get("partial_sessions", {}).pop(sid, None)
     ctx.known_v2.add(sid)
     ctx.state["imported_ids"].append(sid)
     return "imported" if status == "imported" else "already"
@@ -101,7 +102,10 @@ def _import_one_db(
     db_path: Path, ctx: _ImportCtx, limit_remaining: int | None
 ) -> tuple[int, int, dict[str, int]]:
     rows = topological_session_order(read_v1_sessions_meta(db_path))
-    partial = find_partial_imports(db_path, rows, ctx.known_v2, ctx.v2_db)
+    verified_ok: set[str] = set()
+    partial = find_partial_imports(db_path, rows, ctx.known_v2, ctx.v2_db, verified_ok)
+    for sid in verified_ok:
+        ctx.state.get("partial_sessions", {}).pop(sid, None)
     if partial:
         ctx.state.setdefault("partial_sessions", {}).update(partial)
     pending_rows = [r for r in rows if str(r.get("id") or "") not in ctx.known_v2]
@@ -173,11 +177,22 @@ def _run_migrate(
     archives: list[Path],
 ) -> int:
     report = audit_sources(sources, v2_db, state_path, archives)
+    known = existing_v2_session_ids(v2_db)
+    partial: dict[str, str] = {}
+    for db in sources:
+        partial.update(find_partial_imports(db, read_v1_sessions_meta(db), known, v2_db))
     if args.dry_run:
         print_audit(report, "text")
+        if partial:
+            print(f"Partial prior imports (transcript differs from V1): {json.dumps(partial, sort_keys=True)}")
         print("Dry run: no V1 or V2 databases modified.")
         return 0
     if report["pending_sessions"] == 0:
+        if partial:
+            state = load_json_file(state_path)
+            state.setdefault("partial_sessions", {}).update(partial)
+            save_json_private(state_path, state)
+            print(f"{len(partial)} prior import(s) have transcripts differing from V1: {json.dumps(partial, sort_keys=True)}")
         print("0 active V1 sessions need migration; V2 history unchanged.")
         return 0
     service_path = Path(args.service_json).expanduser() if args.service_json else _default_service_json()

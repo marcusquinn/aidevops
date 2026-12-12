@@ -121,9 +121,9 @@ def read_v2_session_messages(v2_db: Path | None, session_id: str) -> list[dict[s
     except sqlite3.Error:
         return None
     with conn:
-        if not table_columns(conn, "session_message"):
-            return None
         try:
+            if not table_columns(conn, "session_message"):
+                return None
             rows = conn.execute(
                 "SELECT id, type, data FROM session_message WHERE session_id = ? "
                 "ORDER BY time_created ASC, id ASC",
