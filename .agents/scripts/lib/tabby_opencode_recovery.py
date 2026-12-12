@@ -64,21 +64,26 @@ def _real(path: str) -> str:
 def _decode_value(raw: bytes, start: int) -> Any | None:
     """Decode the JSON value following a localStorage key at *start*."""
     window = raw[start : start + 8_000_000]
+    body = window[1:] if window[:1] in (b"\x00", b"\x01") else window
     for encoding in ("utf-8", "utf-16-le"):
-        text_bytes = window[1:] if window[:1] in (b"\x00", b"\x01") else window
+        value = _json_prefix(body.decode(encoding, errors="ignore"))
+        if value is not None:
+            return value
+    return None
+
+
+def _json_prefix(text: str) -> Any | None:
+    """Parse the first JSON array/object that starts within 64 characters."""
+    for opener in ("[", "{"):
+        idx = text.find(opener)
+        if not 0 <= idx < 64:
+            continue
         try:
-            text = text_bytes.decode(encoding, errors="ignore")
+            value, _ = json.JSONDecoder().raw_decode(text[idx:])
         except ValueError:
             continue
-        for opener in ("[", "{"):
-            idx = text.find(opener)
-            if 0 <= idx < 64:
-                try:
-                    value, _ = json.JSONDecoder().raw_decode(text[idx:])
-                except ValueError:
-                    continue
-                if isinstance(value, (list, dict)):
-                    return value
+        if isinstance(value, (list, dict)):
+            return value
     return None
 
 
@@ -261,25 +266,32 @@ def classify_tab(tab: TabLeaf, sessions: list[SessionRow], recovery_root: Path) 
                             "runtime": tab.runtime, "in_split": tab.in_split, "candidates": []}
     if tab.runtime == "other":
         return {**base, "kind": "unrelated"}
-    by_id = {row.id: row for row in sessions}
     marker = _read_marker(recovery_root, tab.cwd) if tab.cwd else None
     if marker is not None:
-        sid, mrt = marker
-        if mrt == "v2":
-            return {**base, "kind": "already-v2", "candidates": [{"id": sid, "archived": False}]}
-        if mrt == "v1" and sid in by_id:
-            return {**base, "kind": "exact", "candidates": [_candidate(by_id[sid])]}
-        return {**base, "kind": "stale-marker"}
+        return {**base, **_marker_result(marker, {row.id: row for row in sessions})}
     if tab.runtime == "v2":
         return {**base, "kind": "already-v2"}
+    return {**base, **_text_result(tab, sessions)}
+
+
+def _marker_result(marker: tuple[str, str], by_id: dict[str, SessionRow]) -> dict[str, Any]:
+    sid, runtime = marker
+    if runtime == "v2":
+        return {"kind": "already-v2", "candidates": [{"id": sid, "archived": False}]}
+    if runtime == "v1" and sid in by_id:
+        return {"kind": "exact", "candidates": [_candidate(by_id[sid])]}
+    return {"kind": "stale-marker"}
+
+
+def _text_result(tab: TabLeaf, sessions: list[SessionRow]) -> dict[str, Any]:
     suffix = _suffix_match(tab, sessions)
     if len(suffix) == 1:
         kind = "archive" if suffix[0].archived else "suffix"
-        return {**base, "kind": kind, "candidates": [_candidate(suffix[0])]}
+        return {"kind": kind, "candidates": [_candidate(suffix[0])]}
     titled = _title_match(tab, sessions)
     if titled:
-        return {**base, "kind": "title", "candidates": [_candidate(r) for r in titled]}
-    return {**base, "kind": "none"}
+        return {"kind": "title", "candidates": [_candidate(r) for r in titled]}
+    return {"kind": "none"}
 
 
 def mark_duplicates(classified: list[dict[str, Any]]) -> None:
