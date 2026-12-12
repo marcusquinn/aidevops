@@ -576,16 +576,26 @@ _dispatch_dedup_scope_gates() {
 	# cycle) and decays naturally when the blocking issue's status labels clear.
 	_dss_t0=$(_ds_now_ns)
 	_ds_stage_start "$issue_number" "$repo_slug" "footprint" "$_dss_t0" _ds_stage_attempt_id
+	# GH#42755: a consolidation-task child inlines its parent's body verbatim,
+	# including the parent's Files Scope, but only edits GitHub issues. Its
+	# inlined paths are evidence, not write intent: skip the overlap check so
+	# it neither waits on in-flight PRs nor writes a reservation (same label
+	# key as GH#32979 and GH#35623; the in-flight side lives in the footprint
+	# module's per-issue rule).
 	local _footprint_signal=""
-	# Retain the bounded repo cache in this shell; a command substitution loses
-	# both the outer check's and the inner inflight reader's cache updates.
-	_footprint_check_overlap "$issue_number" "$repo_slug" "$_dispatch_issue_body" _footprint_signal 2>/dev/null || true
-	if [[ -n "$_footprint_signal" ]]; then
-		echo "[dispatch_with_dedup] (t2117) Dispatch deferred for #${issue_number} in ${repo_slug}: ${_footprint_signal}" >>"$LOGFILE"
-		_ds_record "$issue_number" "$repo_slug" "dedup.footprint" "$_dss_t0"
-		return 1
+	if [[ -n "$issue_meta_json" ]] && printf '%s' "$issue_meta_json" |
+		jq -e '[.labels[]? | if type == "object" then (.name // "") else . end] | index("consolidation-task") != null' >/dev/null 2>&1; then
+		echo "[dispatch_with_dedup] (t2117) footprint skipped for #${issue_number} in ${repo_slug}: consolidation-task edits issues only (GH#42755)" >>"$LOGFILE"
+	else
+		# Retain the bounded repo cache in this shell; a command substitution
+		# loses both the outer check's and the inner inflight reader's cache updates.
+		_footprint_check_overlap "$issue_number" "$repo_slug" "$_dispatch_issue_body" _footprint_signal 2>/dev/null || true
 	fi
 	_ds_record "$issue_number" "$repo_slug" "dedup.footprint" "$_dss_t0"
+	if [[ -n "$_footprint_signal" ]]; then
+		echo "[dispatch_with_dedup] (t2117) Dispatch deferred for #${issue_number} in ${repo_slug}: ${_footprint_signal}" >>"$LOGFILE"
+		return 1
+	fi
 	return 0
 }
 
