@@ -25,10 +25,20 @@ when their trigger applies; never remove them merely to meet a token target.
   instruction file already in the session system prompt (for example the repo
   `.agents/AGENTS.md` copy of the deployed guide). It runs once in
   `tool.execute.after`, before storage, so replayed history stays byte-stable;
-  host `metadata.loaded` dedupe is untouched. OpenCode 2 publishes nearby
-  instructions as a separate synthetic message and is not rewritten.
-- The plugin session greeting is on by default in OpenCode 1 and 2
-  (`AIDEVOPS_PLUGIN_SESSION_GREETING=1|0` forces it on or off). Versions are
+  host `metadata.loaded` dedupe is untouched.
+- OpenCode 2: project a nearby synthetic reminder to a pointer in the current
+  request only when native `metadata.instruction.paths` names one matching
+  AGENTS.md and the entire body is still supplied from another system source.
+  Preserve stored messages, multipart content, ordinary user text and unknown
+  shapes. This applies to normal requests and compaction; do not rewrite history.
+- OpenCode 2 derives the Build+ guide list from the primary index, not a second
+  inventory. Parse tool restrictions before omitting the coordinator's catalogue
+  header. Specialist primaries remain selectable, including unattended dispatch;
+  reading their guidance never grants delegation or tool access.
+- OpenCode 1 greets by default. OpenCode 2 supplies silent version metadata and
+  immediate task guidance by default (versions are shown in the TUI); setting
+  `AIDEVOPS_TUI_VERSION_SLOTS=none` or `false` restores the spoken fallback.
+  `AIDEVOPS_PLUGIN_SESSION_GREETING=1|0` overrides the plugin default. Versions are
   resolved by the plugin (OpenCode 1: the detected CLI version; OpenCode 2: the
   service version), so the model needs no VERSION/cache reads. The shared
   root-session gate keeps the identical block on every request of an
@@ -119,6 +129,32 @@ when their trigger applies; never remove them merely to meet a token target.
 - Successful verbose test/build receipts already use `output-compaction.mjs`.
   Do not discard failure diagnostics or blindly summarise source files. Read
   targeted ranges and load retained evidence when needed.
+
+## Worker and continuation boundaries
+
+The default worker seed keeps the full unattended contract. To trial selective
+loading set `AIDEVOPS_WORKER_RECOVERY_MODE=staged` on the dispatcher. Only
+OpenCode workers in their assigned linked worktree with a private seed attachment
+and an exact current contract suffix qualify. Private workloads, Claude stdin,
+inline prompts and mismatches retain the original. No permission grant changes.
+Unset the variable or use `inline` to roll back.
+
+`headless-runtime-contract.sh` supplies the same recovery text either way.
+Staging verifies `worker-recovery.md` beside the seed before referencing it.
+The worker must Read that path before a recovery decision or blocker; if the
+attempt has expired, use the deployed source named in the seed. Never search
+private temp storage. Worktree rules, stop conditions, completion exceptions,
+watchdog, signing, CI limits, PR handoff and exit checks remain inline. Compare
+matched dispatches for recovery reads, verified completion, incorrect holds,
+retries and total usage before considering default enablement.
+
+Both compaction hosts retain their own templates and automatic recovery.
+`compaction.mjs` asks for defining user words, authority, corrections, queued
+input, attachments, delivery proof and next actions even when replay is partial.
+Keep mutable state out of the stable prefix. Oversized supplemental registry
+(2 KiB), repository checkpoint (16 KiB) and memory recall (4 KiB) become
+retrieval notes, not partial records. This does not trim active loop constraints,
+rewrite the transcript or reduce user replay/media limits.
 
 ## Astra compaction
 
