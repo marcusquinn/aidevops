@@ -27,15 +27,6 @@ _pmrc_is_explicit_advisory_failure() {
 # Exact context matching excludes Actions jobs such as Qlty Regression Gate.
 PMRC_QUOTA_EXHAUSTED_DESCRIPTION_RE='out of ((analysis )?minutes|credits)'
 
-_pmrc_repo_has_qlty_credit_limit() {
-	local repo_slug="$1" metadata=""
-	metadata=$(gh api "repos/${repo_slug}" 2>/dev/null) || return 1
-	jq -e '(.private | type) == "boolean"
-		and (.owner.type == "User" or .owner.type == "Organization")
-		and (.private or .owner.type == "Organization")' <<<"$metadata" >/dev/null 2>&1
-	return $?
-}
-
 _pmrc_is_quota_exhausted_status_failure() {
 	local check_name="$1"
 	local checks_json="$2"
@@ -486,38 +477,6 @@ _pmrc_nonrequired_failure_is_advisory() {
 		return 0
 	fi
 	return 1
-}
-
-# Ignore only aged individual check runs after proving every required context
-# has a passing terminal result. Missing or malformed evidence fails closed.
-# GH#39166: passing matches the snapshot loop and branch protection
-# (success, neutral, skipped), so path-filtered required workflows on
-# planning-only PRs do not leave a hung advisory run blocking forever.
-_pmrc_stale_pending_age() {
-	local repo_slug="$1" head_sha="$2" checks_json="$3" required_json="$4" name="$5"
-	local limit="${PULSE_MERGE_STALE_NONREQUIRED_PENDING_SECONDS:-3600}"
-	local now="${PULSE_MERGE_NOW_EPOCH:-$(date +%s)}" started="" epoch="" commit_json=""
-	[[ "$limit" =~ ^[0-9]+$ && "$now" =~ ^[0-9]+$ ]] || return 1
-	jq -e --argjson required "$required_json" --arg completed "$PMRC_CHECK_COMPLETED" \
-		--arg success "$PMRC_CHECK_SUCCESS" --arg neutral "$PMRC_CHECK_NEUTRAL" --arg skipped "$PMRC_CHECK_SKIPPED" '
-		. as $checks | all($required[]; . as $context |
-			any($checks[]; (.name == $context or any(.members[]?; .name == $context))
-				and .status == $completed
-				and (.conclusion == $success or .conclusion == $neutral or .conclusion == $skipped)))
-	' <<<"$checks_json" >/dev/null 2>&1 || return 1
-	started=$(jq -er --arg name "$name" --arg maintainer "$PMRC_MAINTAINER_GATE" --arg review "$PMRC_REVIEW_BOT_GATE" '
-		[.[] | select(.name == $name and .source == "check_run" and .family != $maintainer and .family != $review)
-		| .observed_at // ""] | if length == 1 then .[0] else error("ambiguous check") end
-	' <<<"$checks_json" 2>/dev/null) || return 1
-	if [[ -z "$started" ]]; then
-		[[ -n "$head_sha" ]] || return 1
-		commit_json=$(_pmrc_gh_read gh api "repos/${repo_slug}/commits/${head_sha}" 2>/dev/null) || return 1
-		started=$(jq -r '.commit.committer.date // ""' <<<"$commit_json") || return 1
-	fi
-	epoch=$(_pmrc_iso_to_epoch "$started") || return 1
-	[[ "$epoch" =~ ^[0-9]+$ && "$now" -ge "$epoch" && $((now - epoch)) -gt "$limit" ]] || return 1
-	printf '%s\n' "$((now - epoch))"
-	return 0
 }
 
 _pmrc_pending_is_ignored() {

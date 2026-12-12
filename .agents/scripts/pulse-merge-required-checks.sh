@@ -57,6 +57,170 @@ source "${_PULSE_MERGE_REQUIRED_CHECKS_DIR}/pulse-merge-required-checks-classifi
 # shellcheck disable=SC1091 # Sibling module resolved relative to this library.
 source "${_PULSE_MERGE_REQUIRED_CHECKS_DIR}/pulse-merge-required-checks-reviews.sh"
 
+_pmrc_gh_read() {
+	local rc=0
+	if declare -F _gh_with_timeout >/dev/null 2>&1; then
+		_gh_with_timeout read "$@" || rc=$?
+	else
+		"$@" || rc=$?
+	fi
+	return "$rc"
+}
+
+#######################################
+# Resolve whether active rulesets applying to a PR base branch require every
+# review thread to be resolved. GitHub exposes the effective rules for a branch,
+# so this does not rely on user-defined ruleset names or duplicate ref matching.
+#
+# Args: $1=repo_slug, $2=base_branch
+# Stdout: true or false
+# Returns: 0=requirement resolved, 1=API/parse error
+#######################################
+_pmrc_review_thread_resolution_required() {
+	local repo_slug="$1"
+	local base_branch="$2"
+	local encoded_branch="" rules_json="" required=""
+
+	[[ -n "$repo_slug" && -n "$base_branch" ]] || return 1
+	encoded_branch=$(jq -nr --arg branch "$base_branch" '$branch | @uri') || return 1
+	[[ -n "$encoded_branch" ]] || return 1
+	rules_json=$(AIDEVOPS_GH_QUOTA_COST=1 \
+		AIDEVOPS_GH_ROUTE_DECISION="pulse-effective-rules-rest" \
+		_pmrc_gh_read gh api "repos/${repo_slug}/rules/branches/${encoded_branch}" 2>/dev/null) || {
+		aidevops_log_line "[pulse-merge] pre-merge snapshot: effective rules fetch failed for ${repo_slug} branch ${base_branch} — failing closed (GH#28130)"
+		return 1
+	}
+	# shellcheck disable=SC2016 # jq program, not a shell interpolation context.
+	required=$(aidevops_run_with_log_stderr jq -r --arg array_type "$PMRC_JSON_ARRAY" '
+		if type != $array_type then error("effective rules response must be an array")
+		else [
+			.[]?
+			| select(.type == "pull_request")
+			| (.parameters?.required_review_thread_resolution? // false)
+		] | any
+		end
+	' <<<"$rules_json") || {
+		aidevops_log_line "[pulse-merge] pre-merge snapshot: effective rules parse failed for ${repo_slug} branch ${base_branch} — failing closed (GH#28130)"
+		return 1
+	}
+	case "$required" in
+	true | false) printf '%s\n' "$required" ;;
+	*) return 1 ;;
+	esac
+	return 0
+}
+
+_pmrc_snapshot_review_threads_clear() {
+	local repo_slug="$1"
+	local pr_number="$2"
+	local base_branch="$3"
+	local owner="${repo_slug%%/*}" name="${repo_slug##*/}" response="" counts="" has_next=""
+	local total_count="" bot_count="" resolution_required="" reported_cost=""
+	# Retain gemini-code-assist so unresolved historical bot threads stay typed.
+	local bot_re="coderabbitai|gemini-code-assist|augment-code|augmentcode|copilot"
+	# GH#40728: exact unresolved counts for the interactive-owned merge memo.
+	_PMRC_LAST_REVIEW_THREAD_COUNTS=""
+
+	# This fixed query has a documented/calibrated GraphQL cost of one point.
+	# Request the operation-owned cost in the same response and fail closed if
+	# GitHub ever changes that contract; exact-capture telemetry can therefore
+	# attribute this otherwise irreducible GraphQL review-thread read without a
+	# racy before/after pool delta (GH#27777).
+	# shellcheck disable=SC2016
+	response=$(AIDEVOPS_GH_GRAPHQL_COST_FROM_RESPONSE=1 AIDEVOPS_GH_ROUTE_DECISION="pulse-review-threads-exact-cost" \
+		_pmrc_gh_read gh api graphql -F owner="$owner" -F name="$name" -F pr="$pr_number" -f query='
+		query($owner: String!, $name: String!, $pr: Int!) {
+			repository(owner: $owner, name: $name) {
+				pullRequest(number: $pr) {
+					reviewThreads(first: 100) {
+						pageInfo { hasNextPage }
+						nodes { isResolved comments(first: 1) { nodes { author { login } } } }
+					}
+				}
+			}
+			rateLimit { cost }
+		}
+	' 2>/dev/null) || return 1
+	[[ -n "$response" ]] || return 1
+	if ! printf '%s' "$response" | jq -e 'try (.data.repository.pullRequest != null) catch false' >/dev/null; then
+		return 1
+	fi
+	reported_cost=$(printf '%s' "$response" | jq -r '.data.rateLimit.cost // empty') || return 1
+	if [[ "$reported_cost" != "1" ]]; then
+		aidevops_log_line "[pulse-merge] pre-merge snapshot: review-thread GraphQL cost contract changed for ${repo_slug} PR #${pr_number} — failing closed (GH#27777)"
+		return 1
+	fi
+	has_next=$(printf '%s' "$response" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage // false') || return 1
+	[[ "$has_next" == "false" ]] || return 1
+	counts=$(printf '%s' "$response" | jq -r --arg bots "$bot_re" '
+		[.data.repository.pullRequest.reviewThreads.nodes[]?
+		| select((.isResolved // false) == false)] as $unresolved
+		| [
+			($unresolved | length),
+			([$unresolved[]
+				| select((.comments.nodes[0].author.login // "") | test($bots; "i"))
+			] | length)
+		] | @tsv
+	') || return 1
+	IFS=$'\t' read -r total_count bot_count <<<"$counts"
+	[[ "$total_count" =~ ^[0-9]+$ && "$bot_count" =~ ^[0-9]+$ ]] || return 1
+	_PMRC_LAST_REVIEW_THREAD_COUNTS="${repo_slug}#${pr_number}:${total_count}:${bot_count}"
+	if [[ "$bot_count" -gt 0 ]]; then
+		_PULSE_MERGE_PREFLIGHT_BLOCKER_KIND="$PMRC_BLOCKER_REVIEW_BOT_THREADS"
+		aidevops_log_line "[pulse-merge] pre-merge snapshot: PR #${pr_number} in ${repo_slug} has ${bot_count} unresolved review-bot thread(s) — merge blocked until resolved or classified (GH#27137)"
+		return 1
+	fi
+	[[ "$total_count" -gt 0 ]] || return 0
+	resolution_required=$(_pmrc_review_thread_resolution_required "$repo_slug" "$base_branch") || return 1
+	if [[ "$resolution_required" == "$PMRC_BOOL_TRUE" ]]; then
+		_PULSE_MERGE_PREFLIGHT_BLOCKER_KIND="$PMRC_BLOCKER_REQUIRED_REVIEW_THREADS"
+		aidevops_log_line "[pulse-merge] pre-merge snapshot: PR #${pr_number} in ${repo_slug} has ${total_count} unresolved review thread(s), and branch ${base_branch} requires thread resolution — merge blocked (GH#28130)"
+		return 1
+	fi
+	return 0
+}
+
+_pmrc_repo_has_qlty_credit_limit() {
+	local repo_slug="$1" metadata=""
+	metadata=$(gh api "repos/${repo_slug}" 2>/dev/null) || return 1
+	jq -e '(.private | type) == "boolean"
+		and (.owner.type == "User" or .owner.type == "Organization")
+		and (.private or .owner.type == "Organization")' <<<"$metadata" >/dev/null 2>&1
+	return $?
+}
+
+# Ignore only aged individual check runs after proving every required context
+# has a passing terminal result. Missing or malformed evidence fails closed.
+# GH#39166: passing matches the snapshot loop and branch protection
+# (success, neutral, skipped), so path-filtered required workflows on
+# planning-only PRs do not leave a hung advisory run blocking forever.
+_pmrc_stale_pending_age() {
+	local repo_slug="$1" head_sha="$2" checks_json="$3" required_json="$4" name="$5"
+	local limit="${PULSE_MERGE_STALE_NONREQUIRED_PENDING_SECONDS:-3600}"
+	local now="${PULSE_MERGE_NOW_EPOCH:-$(date +%s)}" started="" epoch="" commit_json=""
+	[[ "$limit" =~ ^[0-9]+$ && "$now" =~ ^[0-9]+$ ]] || return 1
+	jq -e --argjson required "$required_json" --arg completed "$PMRC_CHECK_COMPLETED" \
+		--arg success "$PMRC_CHECK_SUCCESS" --arg neutral "$PMRC_CHECK_NEUTRAL" --arg skipped "$PMRC_CHECK_SKIPPED" '
+		. as $checks | all($required[]; . as $context |
+			any($checks[]; (.name == $context or any(.members[]?; .name == $context))
+				and .status == $completed
+				and (.conclusion == $success or .conclusion == $neutral or .conclusion == $skipped)))
+	' <<<"$checks_json" >/dev/null 2>&1 || return 1
+	started=$(jq -er --arg name "$name" --arg maintainer "$PMRC_MAINTAINER_GATE" --arg review "$PMRC_REVIEW_BOT_GATE" '
+		[.[] | select(.name == $name and .source == "check_run" and .family != $maintainer and .family != $review)
+		| .observed_at // ""] | if length == 1 then .[0] else error("ambiguous check") end
+	' <<<"$checks_json" 2>/dev/null) || return 1
+	if [[ -z "$started" ]]; then
+		[[ -n "$head_sha" ]] || return 1
+		commit_json=$(_pmrc_gh_read gh api "repos/${repo_slug}/commits/${head_sha}" 2>/dev/null) || return 1
+		started=$(jq -r '.commit.committer.date // ""' <<<"$commit_json") || return 1
+	fi
+	epoch=$(_pmrc_iso_to_epoch "$started") || return 1
+	[[ "$epoch" =~ ^[0-9]+$ && "$now" -ge "$epoch" && $((now - epoch)) -gt "$limit" ]] || return 1
+	printf '%s\n' "$((now - epoch))"
+	return 0
+}
+
 _pmrc_snapshot_checks_acceptable() {
 	local repo_slug="$1"
 	local pr_number="$2"
@@ -432,6 +596,198 @@ _check_required_pr_checks_passing_fallback() {
 		fi
 		return 1
 	fi
+	return 0
+}
+
+#######################################
+# Resolve the maximum approval count and current-head approval count from active
+# rulesets matching the repository default branch. This is separate from
+# required status checks: GitHub stores ruleset approval requirements under
+# pull_request rules, not as CI contexts, so an empty status context list is not
+# enough to allow a merge.
+#
+# Args: $1=repo_slug, $2=default_branch, $3=optional pre-fetched rulesets JSON
+# Stdout: tab-separated maximum required approvals and current-head approvals
+# Returns: 0=requirement resolved, 1=ruleset API/parse error
+#######################################
+_ruleset_required_review_policy_for_default_branch() {
+	local repo_slug="$1"
+	local default_branch="$2"
+	local rulesets_json="${3:-}"
+	local rulesets_rc=0
+
+	if [[ -z "$rulesets_json" ]]; then
+		rulesets_json=$(_pmrc_gh_read gh api "repos/${repo_slug}/rulesets" 2>&1) || rulesets_rc=$?
+		if [[ "$rulesets_rc" -ne 0 ]]; then
+			_pmrc_emit_local_deferral "$rulesets_json"
+			# GH#32951: private repos on plans without rulesets cannot carry a
+			# ruleset approval policy, so the plan-unsupported 403 is a
+			# definitive "none", matching the required-contexts path (GH#29484).
+			if _pmrc_private_plan_feature_unavailable "$rulesets_json"; then
+				aidevops_log_line "[pulse-merge] _ruleset_required_review_policy_for_default_branch: rulesets unavailable for ${repo_slug} on the private plan (HTTP 403) — no ruleset approval policy (GH#32951)"
+				printf '0\t0'
+				return 0
+			fi
+			aidevops_log_line "[pulse-merge] _ruleset_required_review_policy_for_default_branch: rulesets list failed for ${repo_slug} — caller will fail closed (GH#24577)"
+			return 1
+		fi
+	fi
+	if ! _pmrc_rulesets_list_schema_valid "$rulesets_json"; then
+		aidevops_log_line "[pulse-merge] _ruleset_required_review_policy_for_default_branch: rulesets list parse failed for ${repo_slug} — caller will fail closed (GH#30638)"
+		return 1
+	fi
+	[[ "$rulesets_json" != "[]" ]] || {
+		printf '0\t0'
+		return 0
+	}
+
+	local active_ids=""
+	# shellcheck disable=SC2016  # jq variables are not shell expansions.
+	active_ids=$(printf '%s' "$rulesets_json" | aidevops_run_with_log_stderr jq -r \
+		--arg active "$PMRC_RULESET_ACTIVE" --arg branch "$PMRC_RULESET_BRANCH" \
+		'.[] | select(.enforcement == $active and .target == $branch) | .id') || {
+		aidevops_log_line "[pulse-merge] _ruleset_required_review_policy_for_default_branch: rulesets list parse failed for ${repo_slug} — caller will fail closed (GH#24577)"
+		return 1
+	}
+	[[ -n "$active_ids" ]] || {
+		printf '0\t0'
+		return 0
+	}
+
+	local max_required=0
+	local max_current_head_required=0
+	local id="" detail="" include_patterns="" exclude_patterns="" pattern=""
+	local matches_default=0 excluded_default=0 policy="" approval_count="" current_head_required=""
+	while IFS= read -r id; do
+		[[ -n "$id" ]] || continue
+		detail=$(_pmrc_gh_read gh api "repos/${repo_slug}/rulesets/${id}" 2>/dev/null) || {
+			aidevops_log_line "[pulse-merge] _ruleset_required_review_policy_for_default_branch: ruleset detail ${id} failed for ${repo_slug} — caller will fail closed (GH#24577)"
+			return 1
+		}
+		if ! _pmrc_branch_ruleset_detail_schema_valid "$detail" "$id"; then
+			aidevops_log_line "[pulse-merge] _ruleset_required_review_policy_for_default_branch: ruleset detail ${id} parse failed for ${repo_slug} — caller will fail closed (GH#30638)"
+			return 1
+		fi
+		include_patterns=$(printf '%s' "$detail" | aidevops_run_with_log_stderr jq -r '.conditions.ref_name.include | .[]') || return 1
+		exclude_patterns=$(printf '%s' "$detail" | aidevops_run_with_log_stderr jq -r '.conditions.ref_name.exclude // [] | .[]') || return 1
+
+		matches_default=0
+		while IFS= read -r pattern; do
+			[[ -n "$pattern" ]] || continue
+			_ruleset_ref_matches_default_branch "$pattern" "$default_branch" || continue
+			matches_default=1
+			break
+		done <<<"$include_patterns"
+		[[ "$matches_default" -eq 1 ]] || continue
+
+		excluded_default=0
+		while IFS= read -r pattern; do
+			[[ -n "$pattern" ]] || continue
+			_ruleset_ref_matches_default_branch "$pattern" "$default_branch" || continue
+			excluded_default=1
+			break
+		done <<<"$exclude_patterns"
+		[[ "$excluded_default" -eq 0 ]] || continue
+
+		policy=$(_ruleset_pull_request_policy_from_detail "$detail") || {
+			aidevops_log_line "[pulse-merge] _ruleset_required_review_policy_for_default_branch: pull-request policy parse failed for ruleset ${id} in ${repo_slug} — caller will fail closed (GH#30638)"
+			return 1
+		}
+		IFS=$'\t' read -r approval_count current_head_required <<<"$policy"
+		if [[ ! "$approval_count" =~ ^[0-9]+$ || ! "$current_head_required" =~ ^[0-9]+$ ]]; then
+			aidevops_log_line "[pulse-merge] _ruleset_required_review_policy_for_default_branch: invalid policy aggregate for ruleset ${id} in ${repo_slug} — caller will fail closed (GH#30638)"
+			return 1
+		fi
+		[[ "$approval_count" -gt "$max_required" ]] && max_required="$approval_count"
+		[[ "$current_head_required" -gt "$max_current_head_required" ]] && max_current_head_required="$current_head_required"
+	done <<<"$active_ids"
+
+	printf '%s\t%s' "$max_required" "$max_current_head_required"
+	return 0
+}
+
+#######################################
+# Resolve only the maximum approval count for callers that do not evaluate
+# review freshness themselves.
+#
+# Args: $1=repo_slug, $2=default_branch, $3=optional pre-fetched rulesets JSON
+# Stdout: integer maximum required_approving_review_count (0 when none)
+# Returns: 0=requirement resolved, 1=ruleset API/parse error
+#######################################
+_ruleset_required_review_count_for_default_branch() {
+	local repo_slug="$1"
+	local default_branch="$2"
+	local rulesets_json="${3:-}"
+	local policy="" required_count="" current_head_required=""
+	policy=$(_ruleset_required_review_policy_for_default_branch "$repo_slug" "$default_branch" "$rulesets_json") || return 1
+	IFS=$'\t' read -r required_count current_head_required <<<"$policy"
+	[[ "$required_count" =~ ^[0-9]+$ && "$current_head_required" =~ ^[0-9]+$ ]] || return 1
+	printf '%s' "$required_count"
+	return 0
+}
+
+#######################################
+# Verify active ruleset pull_request approval requirements for one PR.
+#
+# Args: $1=repo_slug, $2=pr_number, $3=pr_author, $4=expected_head_sha
+# Returns: 0=passes/no ruleset approval requirement, 1=missing/unverifiable
+#######################################
+_check_ruleset_required_reviews_passing() {
+	local repo_slug="$1"
+	local pr_number="$2"
+	local pr_author="$3"
+	local expected_head_sha="${4:-}"
+
+	local default_branch="" policy="" required_count="" required_current_head_count=""
+	default_branch=$(_pmrc_gh_read gh api "repos/${repo_slug}" --jq '.default_branch' 2>/dev/null) || default_branch=""
+	if [[ -z "$default_branch" ]]; then
+		echo "[pulse-merge] _check_ruleset_required_reviews_passing: failed to resolve default branch for ${repo_slug} — failing closed (GH#24577)" >>"$LOGFILE"
+		return 1
+	fi
+	policy=$(_ruleset_required_review_policy_for_default_branch "$repo_slug" "$default_branch") || return 1
+	IFS=$'\t' read -r required_count required_current_head_count <<<"$policy"
+	if [[ ! "$required_count" =~ ^[0-9]+$ || ! "$required_current_head_count" =~ ^[0-9]+$ ]]; then
+		echo "[pulse-merge] _check_ruleset_required_reviews_passing: invalid ruleset approval policy for ${repo_slug} — failing closed (GH#30638)" >>"$LOGFILE"
+		return 1
+	fi
+	[[ "$required_count" -eq 0 ]] && return 0
+	if [[ -z "$pr_author" ]]; then
+		echo "[pulse-merge] _check_ruleset_required_reviews_passing: PR #${pr_number} in ${repo_slug} has no verifiable author — failing closed (GH#30586)" >>"$LOGFILE"
+		return 1
+	fi
+	if [[ "$required_current_head_count" -gt 0 && -z "$expected_head_sha" ]]; then
+		echo "[pulse-merge] _check_ruleset_required_reviews_passing: PR #${pr_number} in ${repo_slug} requires current-head approval but has no expected head — failing closed (GH#30638)" >>"$LOGFILE"
+		return 1
+	fi
+
+	local reviews_pages="" approval_counts="" approved_count="" current_head_approved_count=""
+	local review_page_count="" review_total_count="" state_changing_count="" current_head_state_count="" review_payload_bytes=""
+	reviews_pages=$(AIDEVOPS_GH_ROUTE_DECISION="pulse-ruleset-reviews-rest" \
+		_pmrc_gh_read gh api "repos/${repo_slug}/pulls/${pr_number}/reviews?per_page=100" --paginate --slurp 2>&1) || {
+		_pmrc_emit_local_deferral "$reviews_pages"
+		reviews_pages=""
+	}
+	if [[ -z "$reviews_pages" || "$reviews_pages" == null ]]; then
+		echo "[pulse-merge] _check_ruleset_required_reviews_passing: review fetch failed for PR #${pr_number} in ${repo_slug} with ruleset requiring ${required_count} approval(s) (transport=failed) — failing closed (GH#24577)" >>"$LOGFILE"
+		return 1
+	fi
+	# #aidevops:trust-boundary — the parser returns counters only; raw review
+	# bodies and identities never reach diagnostics.
+	approval_counts=$(printf '%s' "$reviews_pages" |
+		_pmrc_ruleset_review_summary "$pr_author" "$expected_head_sha" "$required_current_head_count") || approval_counts=""
+	IFS=$'\t' read -r approved_count current_head_approved_count review_page_count review_total_count state_changing_count current_head_state_count <<<"$approval_counts"
+	if ! _pmrc_ruleset_review_summary_valid "$approved_count" "$current_head_approved_count" "$review_page_count" \
+		"$review_total_count" "$state_changing_count" "$current_head_state_count"; then
+		echo "[pulse-merge] _check_ruleset_required_reviews_passing: review parse failed for PR #${pr_number} in ${repo_slug} — failing closed (GH#24577)" >>"$LOGFILE"
+		return 1
+	fi
+	if [[ "$approved_count" -lt "$required_count" || "$current_head_approved_count" -lt "$required_current_head_count" ]]; then
+		review_payload_bytes=$(printf '%s' "$reviews_pages" | LC_ALL=C wc -c | tr -d '[:space:]') || review_payload_bytes=0
+		[[ "$review_payload_bytes" =~ ^[0-9]+$ ]] || review_payload_bytes=0
+		echo "[pulse-merge] _check_ruleset_required_reviews_passing: PR #${pr_number} in ${repo_slug} has ${approved_count}/${required_count} ruleset-required approval(s), including ${current_head_approved_count}/${required_current_head_count} required on expected head ${expected_head_sha:0:12} — deferring merge; diagnostic transport=success pages=${review_page_count} reviews=${review_total_count} state_changing=${state_changing_count} expected_head_state_changing=${current_head_state_count} payload_bytes=${review_payload_bytes} (GH#31891)" >>"$LOGFILE"
+		return 1
+	fi
+	echo "[pulse-merge] _check_ruleset_required_reviews_passing: PR #${pr_number} in ${repo_slug} satisfies ${approved_count}/${required_count} ruleset-required approval(s), including ${current_head_approved_count}/${required_current_head_count} required on expected head ${expected_head_sha:0:12} (GH#30638)" >>"$LOGFILE"
 	return 0
 }
 

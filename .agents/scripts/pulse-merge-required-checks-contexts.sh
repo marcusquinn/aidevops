@@ -7,16 +7,6 @@
 [[ -n "${_PULSE_MERGE_REQUIRED_CHECKS_CONTEXTS_LOADED:-}" ]] && return 0
 _PULSE_MERGE_REQUIRED_CHECKS_CONTEXTS_LOADED=1
 
-_pmrc_gh_read() {
-	local rc=0
-	if declare -F _gh_with_timeout >/dev/null 2>&1; then
-		_gh_with_timeout read "$@" || rc=$?
-	else
-		"$@" || rc=$?
-	fi
-	return "$rc"
-}
-
 _pmrc_required_contexts_timeout_seconds() {
 	local timeout_seconds="${AIDEVOPS_PULSE_REQUIRED_CONTEXTS_TIMEOUT_SECONDS:-30}"
 	local deadline="${_PMP_MERGE_PASS_DEADLINE_EPOCH:-0}"
