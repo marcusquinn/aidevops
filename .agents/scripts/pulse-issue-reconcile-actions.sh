@@ -794,7 +794,7 @@ _pir_stranded_live_body() {
 # aidevops:trust-boundary — same author/first-line rule as _dep_supersession_fetch.
 # Args: $1=slug, $2=issue, $3=successor
 # Stdout: ISO-8601 UTC time, or empty when no such comment is visible
-# Returns: 0 on a complete read, 1 when comments are unavailable
+# Returns: 0 on a complete read, 1 when comments or permissions are unavailable
 #######################################
 _pir_stranded_supersession_at() {
 	local slug="$1"
@@ -806,9 +806,17 @@ _pir_stranded_supersession_at() {
 	# CONTRIBUTOR marker is trusted only when its author has write permission.
 	while IFS= read -r login; do
 		[[ -n "$login" ]] || continue
-		permission=$(gh api "repos/${slug}/collaborators/${login}/permission" --jq '.permission' 2>/dev/null) || continue
-		case "$permission" in
+		# A missing collaborator is not a writer. Other failures must defer
+		# reconciliation rather than stamp an incomplete reopen comparison.
+		if ! permission=$(gh api "repos/${slug}/collaborators/${login}/permission" --include --jq '.permission' 2>/dev/null); then
+			[[ "$permission" =~ ^HTTP/[0-9.]+[[:space:]]404[[:space:]] ]] && continue
+			return 1
+		fi
+		# With --include the filtered permission follows the response headers.
+		case "${permission##*$'\n'}" in
 		admin | maintain | write) writers+="${login} " ;;
+		read | triage | none) continue ;;
+		*) return 1 ;;
 		esac
 	done < <(printf '%s' "$comments" | jq -rs --arg n "$successor" '
 		[flatten[] | select(type == "object")
