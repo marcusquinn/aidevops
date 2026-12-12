@@ -3,66 +3,10 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 Marcus Quinn
 
-import json
 import os
 import sys
 
-from discovery_utils import atomic_json_write
-
 MANAGED_PROMPT_PREFIX = "{file:~/.aidevops/agents/"
-
-
-def recorded_profiles(config_path):
-    """Missing or invalid generation evidence cannot establish ownership."""
-    try:
-        with open(config_path + ".aidevops-profiles.json", encoding="utf-8") as handle:
-            managed = json.load(handle)
-    except (OSError, ValueError):
-        return {}
-    return managed if isinstance(managed, dict) else {}
-
-
-def _refreshable(previous, recorded, candidate):
-    """Allow model-only seeds and exact pre-visibility definitions, not custom edits."""
-    if previous is None or previous == recorded:
-        return True
-    if not isinstance(previous, dict):
-        return False
-    if not previous.keys() - {"model", "variant"}:
-        return True
-    return "hidden" not in previous and previous == {
-        key: value for key, value in candidate.items() if key != "hidden"
-    }
-
-
-def merge_generated_profiles(existing, generated, config_path, normalize=None):
-    """Update only managed profiles. Even a visibility-only operator edit wins."""
-    managed = recorded_profiles(config_path)
-    merged = dict(existing)
-    for name, profile in generated.items():
-        prior = existing.get(name)
-        recorded = managed.get(name)
-        if normalize and isinstance(recorded, dict):
-            recorded = normalize(recorded)
-        if not _refreshable(prior, recorded, profile):
-            continue
-        pins = {key: value for key, value in (prior or {}).items() if key in ("model", "variant")}
-        merged[name] = managed[name] = {**pins, **profile}
-    atomic_json_write(config_path + ".aidevops-profiles.json", managed)
-    return merged
-
-
-def select_coordinator(config, agents):
-    """Keep a native fallback when the operator's Build+ cannot be selected."""
-    coordinator = agents.get("Build+", {})
-    if (coordinator.get("mode") == "primary" and not coordinator.get("hidden")
-            and not coordinator.get("disable")):
-        config["default_agent"] = "Build+"
-        return
-    if agents.get("build") == {"disable": True}:
-        agents.pop("build")
-    if config.get("default_agent") == "Build+":
-        config.pop("default_agent")
 
 
 def _managed_prompt_path(ref, agents_dir):

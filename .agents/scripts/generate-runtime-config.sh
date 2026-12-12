@@ -225,7 +225,7 @@ sys.path.insert(0, script_dir)
 
 try:
     from agent_config import discover_primary_agents
-    from agent_prompt_refs import recorded_profiles
+    from interactive_profiles import recorded_profiles
 except Exception:
     sys.exit(1)
 

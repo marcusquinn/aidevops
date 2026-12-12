@@ -20,7 +20,8 @@ from agent_config import (
     apply_disabled_agents, sort_key, display_to_filename,
     managed_external_directories,
 )
-from agent_prompt_refs import merge_generated_profiles, prune_missing_prompt_agents, select_coordinator
+from agent_prompt_refs import prune_missing_prompt_agents
+from interactive_profiles import merge_generated_profiles, select_coordinator
 from opencode_operator_agents import extend_opencode_operator_subagents
 from subagent_validation import PLUGIN_ACTIVATION_SUBAGENTS
 from mcp_config import (

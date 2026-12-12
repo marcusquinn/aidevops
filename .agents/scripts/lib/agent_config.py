@@ -15,6 +15,7 @@ import tempfile
 
 from agent_catalogue import SKIP_PRIMARY_AGENTS, catalogued_profiles
 from discovery_utils import parse_frontmatter
+from interactive_profiles import specialists_visible
 
 
 # Darwin's unistd.h exposes this confstr key, but Python omits its symbolic
@@ -231,11 +232,6 @@ def get_agent_config(display_name, filename, subagents=None, model_tier=None):
         print(f"    {display_name}: filtered to {len(subagents)} subagents")
 
     return config
-
-
-def specialists_visible():
-    """Opt back into the specialist picker without changing worker registration."""
-    return os.environ.get("AIDEVOPS_SPECIALIST_VISIBILITY", "hide") == "show"
 
 
 def sort_key(name):

@@ -515,6 +515,7 @@ runtime_config_changes_detected() {
 			.agents/scripts/prompt-injection-adapter.sh | \
 			.agents/scripts/lib/agent_catalogue.py | \
 			.agents/scripts/lib/agent_prompt_refs.py | \
+			.agents/scripts/lib/interactive_profiles.py | \
 			.agents/scripts/lib/agent_config.py) return 0 ;;
 		esac
 	done <<<"$changed_files"
