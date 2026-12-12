@@ -227,6 +227,23 @@ def default_plugin_dir() -> Path:
     return config_root / "plugins" / "aidevops"
 
 
+def install_cli_title(settings: Path, agents: Path) -> None:
+    """Set only an absent agy window title; never replace a user command or opt-out."""
+    script = agents / "hooks" / "antigravity_title.py"
+    if not script.is_file() or not settings.parent.is_dir() or settings.is_symlink():
+        return
+    if os.environ.get("AIDEVOPS_SESSION_TITLE_ID", "").strip().lower() in {"false", "0"}:
+        return
+    try:
+        data = json.loads(settings.read_text(encoding="utf-8")) if settings.is_file() else {}
+        if not isinstance(data, dict) or "title" in data:
+            return
+        data["title"] = {"type": "command", "command": "python3 " + shlex.quote(str(script))}
+        write_changed(settings, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+    except (ValueError, OSError):
+        print("Antigravity: could not safely configure agy window title; settings preserved.", file=sys.stderr)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("plugin", "all", "status"))
@@ -238,6 +255,11 @@ def main() -> int:
     if args.mode == "status":
         return show_status(args.plugin_dir)
     install_plugin(args.plugin_dir, args.agents, version=args.version)
+    # Plugin-only, staged and alternate-config installs must not touch real CLI settings.
+    home = Path.home()
+    if (args.mode == "all" and args.plugin_dir == home / ".gemini/config/plugins/aidevops"
+            and args.agents == home / ".aidevops/agents"):
+        install_cli_title(home / ".gemini/antigravity-cli/settings.json", args.agents)
     return 0
 
 

@@ -22,6 +22,7 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS.parent / "hooks"))
 import antigravity_lifecycle as lifecycle  # noqa: E402
+from antigravity_title import window_title  # noqa: E402
 from lib import antigravity_apparmor as apparmor  # noqa: E402
 
 _SPEC = importlib.util.spec_from_file_location("antigravity_setup", SCRIPTS / "antigravity-setup.py")
@@ -62,6 +63,26 @@ def _build_fixture_agents(root: Path, agents_body: str = "# AI DevOps\n\nCore ru
 
 
 class AntigravitySetupTests(unittest.TestCase):
+    def test_cli_title_uses_conversation_id_and_preserves_custom_settings(self) -> None:
+        payload = {"conversation_id": "1234-ABC123", "session_id": "wrong-id0000",
+                   "conversation_title": "Review\x07 tabs · @old123"}
+        with patch.dict(os.environ, {"AIDEVOPS_SESSION_TITLE_ID": "1", "AIDEVOPS_SESSION_BUS_DISABLE": "0"}):
+            self.assertEqual(window_title(payload), "Review tabs · @abc123")
+            self.assertEqual(window_title({"session_id": "wrong-id0000"}), "Antigravity")
+            with tempfile.TemporaryDirectory() as temporary:
+                settings = Path(temporary) / "settings.json"
+                settings.write_text('{"model":"keep"}', encoding="utf-8")
+                setup.install_cli_title(settings, SCRIPTS.parent)
+                installed = json.loads(settings.read_text(encoding="utf-8"))
+                self.assertEqual(installed["model"], "keep")
+                self.assertIn("antigravity_title.py", installed["title"]["command"])
+                for custom in ('{"title":{"command":"mine"}}', '{"title":null}', "{broken"):
+                    settings.write_text(custom, encoding="utf-8")
+                    setup.install_cli_title(settings, SCRIPTS.parent)
+                    self.assertEqual(settings.read_text(encoding="utf-8"), custom)
+            os.environ["AIDEVOPS_SESSION_TITLE_ID"] = "false"
+            self.assertEqual(window_title(payload), "Review tabs")
+
     def test_install_plugin_idempotent_and_preserves_config_json(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -346,7 +367,7 @@ class AntigravitySetupTests(unittest.TestCase):
                 }
                 (inbox / f"1700000000001-{msg_id}.json").write_text(json.dumps(payload) + "\n", encoding="utf-8")
 
-            with patch.dict(os.environ, {"AIDEVOPS_SESSION_BUS_DIR": str(bus_dir)}):
+            with patch.dict(os.environ, {"AIDEVOPS_SESSION_BUS_DIR": str(bus_dir), "AIDEVOPS_SESSION_TITLE_ID": "1"}):
                 start_out = lifecycle.handle({
                     "hookEventName": "SessionStart",
                     "conversationId": conv_id,
@@ -355,6 +376,8 @@ class AntigravitySetupTests(unittest.TestCase):
                 })
                 start_msg = start_out["injectSteps"][0]["systemMessage"]["systemMessage"]
                 self.assertIn(sid, start_msg)
+                self.assertIn("@2d5cfa", start_msg)
+                self.assertIn("@2d5cfa", start_out["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"])
                 self.assertIn("aidevops sessions", start_msg)
                 presence = json.loads((bus_dir / "presence" / f"{sid}.json").read_text(encoding="utf-8"))
                 self.assertEqual(presence["kind"], "antigravity")
@@ -362,7 +385,8 @@ class AntigravitySetupTests(unittest.TestCase):
                 self.assertTrue(presence["messageable"])
                 self.assertEqual(presence["status"], "busy")
 
-                self.assertEqual(lifecycle.handle({"hookEventName": "PreInvocation", "conversationId": conv_id, "cwd": str(work_dir)}), {})
+                self.assertEqual(lifecycle.handle({"hookEventName": "PreInvocation", "conversationId": conv_id,
+                                                   "cwd": str(work_dir), "lastUserInput": "Review tabs"}), {})
                 queue_msg("msg_pre1", "ask", "Need status on PR?")
                 pre_out = lifecycle.handle({"hookEventName": "PreInvocation", "conversationId": conv_id, "cwd": str(work_dir)})
                 injected = pre_out["injectSteps"][0]["systemMessage"]["systemMessage"]
@@ -399,6 +423,7 @@ class AntigravitySetupTests(unittest.TestCase):
                 self.assertEqual(stop_done["decision"], "stop")
                 idle_presence = json.loads((bus_dir / "presence" / f"{sid}.json").read_text(encoding="utf-8"))
                 self.assertEqual(idle_presence["status"], "idle")
+                self.assertEqual(idle_presence["title"], "Review tabs")
                 notices = list((bus_dir / "inbox" / "ses_watch1").glob("*.json"))
                 self.assertEqual(len(notices), 1)
                 self.assertEqual(json.loads(notices[0].read_text(encoding="utf-8"))["type"], "idle-notice")

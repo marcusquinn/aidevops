@@ -13,6 +13,7 @@ import sys
 from typing import Any
 
 import _antigravity_session_bus as session_bus
+from antigravity_title import session_address
 import git_safety_guard as guard
 import secret_file_read_guard as secret_guard
 
@@ -38,8 +39,10 @@ def _session_start_output(event: dict[str, Any]) -> dict[str, Any]:
     except Exception:  # noqa: BLE001 -- session-bus registration must fail open.
         record, framed_inbox = None, []
 
+    address = session_address(record["session_id"]) if record else ""
     bus_note = (
-        f" Session bus active (handle: {record['handle']}, id: {record['session_id']}): "
+        f" Session bus active (handle: {record['handle']}, id: {record['session_id']}"
+        f"{', address: ' + address if address else ''}): "
         "coordinate with other live Antigravity and OpenCode sessions via "
         "'aidevops sessions list|who|send|ask|reply|inbox'."
         if record is not None
@@ -53,6 +56,9 @@ def _session_start_output(event: dict[str, Any]) -> dict[str, Any]:
         f"Keep canonical repositories read-only; make edits in a linked worktree.{bus_note}"
     )
     steps: list[dict[str, Any]] = [{"systemMessage": {"systemMessage": message}}]
+    if address:
+        # App hooks can expose a user-facing label but cannot rename a conversation.
+        steps[0]["systemMessage"]["metadata"] = {"user_markdown": f"Session address: `{address}`"}
     if framed_inbox:
         steps.append({"systemMessage": {"systemMessage": "\n\n".join(framed_inbox)}})
     return {"injectSteps": steps}
