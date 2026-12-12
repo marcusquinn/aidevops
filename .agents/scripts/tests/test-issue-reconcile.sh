@@ -846,6 +846,33 @@ else
 	print_result "future-dated normalize pass stamp sorts first" 1 "(first: ${FIRST_PASS})"
 fi
 
+# GH#42708: a closing PR created early (old number) but merged recently must
+# reach the lookup even when >200 newer-numbered merged PRs exist, while open
+# and closed-unmerged PRs and missing merge timestamps stay rejected. One
+# batched lookup per repo (bounded pages, no per-issue search).
+_rest_api_call() {
+	printf 'call\n' >>"${TEST_ROOT}/oimp_calls"
+	case "$4" in
+	*page=1) jq -cn '[{number:10,merged_at:"2026-12-11T17:21:00Z",body:"Resolves #555"},{number:11,merged_at:null,body:"Resolves #556"},{number:12,merged_at:null,state:"closed",body:"Fixes #557"}] + [range(1000;1097) | {number:.,merged_at:"2026-12-11T10:00:00Z",body:""}]' ;;
+	*) printf '[]\n' ;;
+	esac
+	return 0
+}
+_gh_pr_list_merged() {
+	jq -cn '[range(2000;2200) | {number:.,mergedAt:"2026-12-11T10:00:00Z",body:""}]'
+	return 0
+}
+: >"${TEST_ROOT}/oimp_calls"
+OIMP_LOOKUP=$(_build_oimp_lookup_for_slug owner/repo)
+OIMP_MATCH=$(_pir_lookup_oimp_pr_for_issue 555 "$OIMP_LOOKUP")
+OIMP_CALLS=$(wc -l <"${TEST_ROOT}/oimp_calls" | tr -d ' ')
+if [[ "$OIMP_MATCH" == "10" && "$OIMP_LOOKUP" != *"556="* && "$OIMP_LOOKUP" != *"557="* && "$OIMP_CALLS" -le 3 ]]; then
+	print_result "GH#42708: late-merged older-number PR is in OIMP lookup; unmerged rejected; bounded calls" 0
+else
+	print_result "GH#42708: late-merged older-number PR is in OIMP lookup; unmerged rejected; bounded calls" 1 \
+		"(lookup=${OIMP_LOOKUP} match=${OIMP_MATCH} calls=${OIMP_CALLS})"
+fi
+
 # =============================================================================
 # Summary
 # =============================================================================

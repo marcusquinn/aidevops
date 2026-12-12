@@ -167,6 +167,32 @@ _gh_pr_list_merged() {
 }
 
 #######################################
+# GH#42708: recently-updated closed PRs for a repo, projected to
+# {number, body, mergedAt}. Bounded pages; stops at the first short page.
+# Args:    $1 = slug (owner/repo)
+# Returns: JSON array on stdout (exit 0), or exit 1 on any API/parse failure.
+#######################################
+_oimp_recent_closed_prs() {
+	local slug="$1"
+	local max_pages="${OIMP_RECENT_PAGES:-3}"
+	[[ "$max_pages" =~ ^[1-9][0-9]*$ ]] || max_pages=3
+	local combined="[]" page=1 raw="" count=0
+	while [[ "$page" -le "$max_pages" ]]; do
+		if declare -F _rest_api_call >/dev/null 2>&1; then
+			raw=$(_rest_api_call read gh api "/repos/${slug}/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=${page}") || return 1
+		else
+			raw=$(gh api -X GET "/repos/${slug}/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=${page}") || return 1
+		fi
+		count=$(printf '%s' "$raw" | jq 'length' 2>/dev/null) || return 1
+		combined=$(printf '%s\n%s\n' "$combined" "$raw" | jq -sc '.[0] + [.[1][] | select(.merged_at != null) | {number, body, mergedAt: .merged_at}]') || return 1
+		[[ "$count" -ge 100 ]] || break
+		page=$((page + 1))
+	done
+	printf '%s' "$combined"
+	return 0
+}
+
+#######################################
 # t2985: Build a per-repo "issue → merged PR" lookup string for stage-3
 # reconcile (oimp).
 #
@@ -195,11 +221,16 @@ _gh_pr_list_merged() {
 # This collapses what was previously two gh API calls per issue (search +
 # pr view --json body) into the single per-repo prefetch.
 #
-# Limit 200 merged PRs per repo. Both native gh and the current REST adapter
-# distinguish merged from closed-but-unmerged. Asking for closed here makes
-# the REST adapter scan until it finds 200 UNMERGED PRs, only to discard every
-# result below. Keep the mergedAt guard too: incomplete/malformed data must
-# never authorise closing an issue whose PR is open or closed-unmerged.
+# Window (GH#42708): `gh pr list --state merged` orders by PR creation, so a
+# PR created early but merged recently (e.g. into a non-default data branch,
+# where GitHub does not auto-close) falls outside a 200-newest-created window
+# in high-volume repos. The primary read is therefore REST
+# `pulls?state=closed&sort=updated&direction=desc`, up to
+# OIMP_RECENT_PAGES (default 3) pages of 100, keeping only merged_at != null.
+# Updated order is not strictly merge-time order, but a merge bumps updated_at,
+# so recent merges surface regardless of creation number. If the REST read
+# fails, fall back to the creation-ordered merged list. The mergedAt guard is
+# kept: open/closed-unmerged/incomplete data must never authorise closing.
 #
 # Args:    $1 = slug (owner/repo)
 # Returns: prints lookup string on stdout (may be empty); exit 0 always.
@@ -212,8 +243,11 @@ _build_oimp_lookup_for_slug() {
 	# --json body costs more bytes per call but the trip count goes from
 	# ~200/cycle to 8/cycle — net ~30x reduction in API round-trips.
 	local merged_prs_json
-	merged_prs_json=$(_gh_pr_list_merged --repo "$slug" --state merged \
-		--json number,body,mergedAt --limit 200 2>/dev/null) || merged_prs_json="[]"
+	merged_prs_json=$(_oimp_recent_closed_prs "$slug" 2>/dev/null) || merged_prs_json=""
+	if [[ -z "$merged_prs_json" ]]; then
+		merged_prs_json=$(_gh_pr_list_merged --repo "$slug" --state merged \
+			--json number,body,mergedAt --limit 200 2>/dev/null) || merged_prs_json="[]"
+	fi
 	[[ -n "$merged_prs_json" && "$merged_prs_json" != "null" ]] || return 0
 
 	# jq scan() with one capture group returns ["issue_num"] per match.
