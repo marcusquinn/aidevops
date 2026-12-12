@@ -23,7 +23,7 @@ const request = (extra = {}) => JSON.stringify({
 const providers = { connected: ["anthropic", "openai"], all: [
   { id: "anthropic", models: { "claude-fable-5-2": { id: "claude-fable-5-2" },
     "claude-opus-5-5": { id: "claude-opus-5-5" } } },
-  { id: "openai", models: { "gpt-6.1-sol": { id: "gpt-6.1-sol" } } },
+  { id: "openai", models: { "gpt-6.1-sol": { id: "gpt-6.1-sol" }, "gpt-6.3-astra": { id: "gpt-6.3-astra" } } },
 ] };
 
 function fixture(t, { providerState = providers, routingTable = routing } = {}) {

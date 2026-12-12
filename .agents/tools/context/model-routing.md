@@ -32,8 +32,8 @@ model: simple
 | Tier | Current ordered mapping | Use When |
 |------|-------|----------|
 | `simple` | openai/gpt-6-luna → anthropic/claude-haiku-5-5 | Complete low-consequence execution contracts; also the OpenCode compaction route |
-| `standard` | anthropic/claude-sonnet-5-5 (medium) → openai/gpt-6.1-sol → openai/gpt-6.1-terra → opencode-go/deepseek-v4.1-flash (high) | Established-pattern implementation with normal judgment and recovery |
-| `thinking` | anthropic/claude-opus-5-5 (high) → openai/gpt-6.1-sol | Daily-driver coordination, consequential decisions and synthesis-heavy work |
+| `standard` | anthropic/claude-sonnet-5-5 (medium) → openai/gpt-6.3-astra (medium) → opencode-go/deepseek-v4.1-flash (high) | Established-pattern implementation with normal judgment and recovery |
+| `thinking` | anthropic/claude-opus-5-5 (high) → openai/gpt-6.3-astra (high) | Daily-driver coordination, consequential decisions and synthesis-heavy work |
 
 **Model IDs**: Always fully-qualified (`claude-sonnet-5-5`, not `claude-sonnet-4`). Short-form → `ProviderModelNotFoundError`. CLI prefix: `anthropic/`, `google/`, `openai/`.
 
@@ -125,8 +125,9 @@ is always denied because secrets must flow through secret tooling, not prompts.
 - **Pulse**: Resolves `thinking` through `model-availability-helper.sh resolve thinking`, so it follows routing-table order, health checks, local routing-table overrides, and `AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST`.
 - **Workers**: Follow configured candidate order within canonical `simple`, `standard`, or `thinking` routes after allowlist filtering and auth checks.
 - **Local switch**: Set `AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST=openai` to force both pulse and workers onto the default OpenAI fallbacks. If you want OpenAI primary but Anthropic fallback, reorder `custom/configs/model-routing-table.json` and omit the allowlist.
-- **Current default mapping**: The active routing table maps `simple` to OpenAI Luna then Anthropic Haiku 5.5. `standard` maps to Anthropic Sonnet 5.5, then OpenAI Sol, then Terra, then OpenCode Go DeepSeek V4.1 Flash. `thinking` maps to Anthropic Opus 5.5 then OpenAI Sol. Availability and provider policy decide the exact model at execution time.
-- **Reasoning mapping**: `medium` is the minimum selected variant (including custom-table overrides and headless environment overrides). OpenCode subagent children follow the same floor, even under a `low` parent ceiling (GH#33342). Only explicit native agent pins keep their own variant. Simple-tier Luna and Haiku 5.5 use `high` (GH#36169: both cost $0.10/$0.50 per 1M input/output tokens). For Haiku 5.5 that holds only up to 100K prompt context: above 100K the whole request bills at 5x ($0.50 in, $2.50 out, $0.05 cache read, $0.625 cache write; OpenCode catalogue `cost.tiers`, GH#39952). Long worker sessions and compactions often exceed 100K, where Haiku is only about 2x cheaper than Sonnet 5.5 on cache reads ($0.05 vs $0.10), which dominate session cost, and 4x cheaper on input and output, including `high`/`xhigh` reasoning billed at $2.50 per 1M. Sol, Terra, Sonnet 5.5 and specialist Astra use `medium`. Thinking-tier Opus 5.5 uses `high`, which is the background ceiling: no shipped route uses xhigh/max for workers. Interactive effort remains the user's choice; Haiku 5.5 has adaptive effort variants (`low` to `max`, API default `medium`), while the older Haiku 4.5 has only budget variants (`high`, `max`), so a custom Haiku 4.5 route should keep `high`. Models with no known variant keep their provider default; never guess one. The same model can serve two tiers: tier lookup keeps the requested tier (headless) or the tier whose variant matches (OpenCode telemetry) rather than the first tier listing the model.
+- **Current default mapping**: The active routing table maps `simple` to OpenAI Luna then Anthropic Haiku 5.5. `standard` maps to Anthropic Sonnet 5.5, then OpenAI GPT-6.3 Astra at `medium`, then OpenCode Go DeepSeek V4.1 Flash. `thinking` maps to Anthropic Opus 5.5 then OpenAI GPT-6.3 Astra at `high`. Availability and provider policy decide the exact model at execution time.
+- **Astra 6.3 update (2026-12-12, GH#42711)**: OpenAI's `standard` and `thinking` candidates moved from `openai/gpt-6.1-sol`/`gpt-6.1-terra` (both rejected by ChatGPT OAuth, see `chatgpt_oauth_restrictions`) to `openai/gpt-6.3-astra`, at `medium` for `standard` and `high` for `thinking` (maintainer decision). Both variants passed live ChatGPT OAuth smoke tests through OpenCode V2. OpenCode catalogue pricing is $8/$40 per 1M input/output tokens, with $0.40 cache read and $10 cache write. The specialist advisor moved from `gpt-6-astra` (also OAuth-rejected) to `gpt-6.3-astra` at `medium`.
+- **Reasoning mapping**: `medium` is the minimum selected variant (including custom-table overrides and headless environment overrides). OpenCode subagent children follow the same floor, even under a `low` parent ceiling (GH#33342). Only explicit native agent pins keep their own variant. Simple-tier Luna and Haiku 5.5 use `high` (GH#36169: both cost $0.10/$0.50 per 1M input/output tokens). For Haiku 5.5 that holds only up to 100K prompt context: above 100K the whole request bills at 5x ($0.50 in, $2.50 out, $0.05 cache read, $0.625 cache write; OpenCode catalogue `cost.tiers`, GH#39952). Long worker sessions and compactions often exceed 100K, where Haiku is only about 2x cheaper than Sonnet 5.5 on cache reads ($0.05 vs $0.10), which dominate session cost, and 4x cheaper on input and output, including `high`/`xhigh` reasoning billed at $2.50 per 1M. Standard Sonnet 5.5, standard Astra 6.3 and specialist Astra 6.3 use `medium`. Thinking-tier Opus 5.5 and Astra 6.3 use `high`, the background ceiling. Interactive effort remains the user's choice; Haiku 5.5 has adaptive effort variants (`low` to `max`, API default `medium`), while the older Haiku 4.5 has only budget variants (`high`, `max`), so a custom Haiku 4.5 route should keep `high`. Models with no known variant keep their provider default; never guess one. The same model can serve two tiers: tier lookup keeps the requested tier (headless) or the tier whose variant matches (OpenCode telemetry) rather than the first tier listing the model.
 - **Haiku 5.5 update (2026-10-07, GH#33278)**: The `simple`-tier Anthropic fallback moved from Haiku 4.5 to `anthropic/claude-haiku-5-5` at `medium`. Anthropic's pricing page lists $0.10 in / $0.50 out / $0.01 cache read for prompts up to 100K tokens and 5x those rates above 100K. Cost estimates apply that tier from `configs/model-pricing.json` `context_tiers` when prompt context (uncached input + cache read + cache write) exceeds 100K: the OpenCode plugin's live estimates and zero-cost backfills, and `observability-helper.sh`. Existing nonzero estimates are not repriced, and `budget-tracker-helper.sh` (input/output only, no context) uses base rates (GH#39952). It has a 1M window, 128K output and adaptive thinking. models.dev lists it natively, so no catalog bridge entry is needed; a live OpenCode headless run succeeded. Setup migrates provider-prefixed Haiku 4.5 pins once (`migration-haiku-5-5.sh`, same files and backups as the Sonnet 5.5 migration).
 - **Sonnet 5.5 update (2026-09-28, GH#32848)**: Sonnet references moved from Sonnet 4.6 / Sonnet 5 to `anthropic/claude-sonnet-5-5`. It costs the same as Sonnet 5 for input and output ($2/$10); Anthropic's pricing page lists its cache read at $0.10 (0.05x input; corrected 2026-10-07). It is 30%+ faster, and uses fewer tokens per task. A live OpenCode headless run succeeded at the default and `medium` variants. Until models.dev lists it, `anthropic-catalog-bridge.mjs` registers the ID from the Sonnet 5 catalog metadata; the native entry wins once published. Setup migrates provider-prefixed user pins once (`migration-sonnet-5-5.sh`: config.jsonc, settings.json, custom routing table, opencode.json, `*_MODEL(S)` lines in credentials.sh), with backups under `~/.aidevops/config-backups/migrations/`. Claude Code accepts the ID with an unknown-catalog warning and assumes a 200K window until it updates.
 - **Anthropic generation update (2026-09-27)**: Anthropic OAuth is available again. The fallbacks moved from Sonnet 4.6 / Opus 4.6 to Sonnet 5 / Opus 5.5 after live headless smoke tests, including tool calls. OpenAI stayed primary at that point (superseded 2026-11-04); the provider-family A/B in `workflows/optimize-tiers.md` (`--preset openai-anthropic`) supplies evidence before any primary change. Plugin config load drops legacy `(via aidevops)` Anthropic model overrides left by versions before GH#32447, because they masked native tool-call, attachment and cost metadata. OpenCode uses `interactive_default` when configured, otherwise the thinking model, as its default only when no explicit user model exists; existing model/variant pins are preserved.
@@ -136,8 +137,8 @@ is always denied because secrets must flow through secret tooling, not prompts.
 - **Standard update (2026-09-27)**: `standard` moved from GPT-5.6 Terra to GPT-6 Sol, with Terra kept as the first same-tier fallback. OpenAI's Standard pricing lists Sol at $2/$0.20/$10 (input/cached/output per 1M) versus Terra's $2/$0.20/$12. Both now run at medium. Standard and thinking therefore share Sol medium as primary, with different fallbacks; whether thinking should move to high is a follow-up decision, not part of the minimum-effort change. Watch the 800K per-issue breaker in `configs/dispatch-cost-budgets.conf` for trips during the first week.
 - **Generation update (2026-09-22)**: GPT-6 Luna and GPT-6 Sol became the simple and thinking primaries. Both now use medium. Catalog visibility is not a guarantee of headless OAuth availability: the runtime still probes and follows same-tier fallbacks.
 - **Entitlement failover (GH#36698)**: Credential presence does not establish model entitlement. A definite pre-generation rejection (`model_not_found`, or Codex `is not supported when using Codex with a ChatGPT account`) marks only that model unavailable for the current auth. Interactive OpenCode re-prompts the same child on the next connected candidate of the same tier, in routing-table order, and logs `requested=… rejected=… next=…`. It never substitutes a lower tier; if no same-tier candidate remains, the Task reports the tier, requested model and rejected models. Headless workers record a model-level `model_unavailable` backoff, so other models from that provider stay usable. Records expire after 15 minutes (interactive) or, headless, 1 hour for a first rejection. Each repeated headless rejection under the same auth doubles the previous backoff, up to `AIDEVOPS_MODEL_UNAVAILABLE_BACKOFF_MAX_S` (default 24 hours), so an unentitled model costs about one burst a day instead of one an hour (GH#38713). Concurrent rejections during an active backoff do not escalate it. Records clear at once when the OpenAI auth changes. A successful run with the model resets its history, and `headless-runtime-helper.sh backoff clear <model>` resets it by hand. A restored subscription returns the model to its configured position with no config edit.
-- **Capability escalation**: The exact structured marker `BLOCKED: capability limit - <evidence>` advances headless workers through an explicitly configured `reasoning_escalation` ladder before `escalation_order`. No reasoning ladder is shipped by default: thinking stops at Sol medium. Escalation never re-runs an identical model and reasoning route (GH#32929): when the next tier resolves to the current route, as standard and thinking both do at Sol medium, the runtime tries that tier's ladder, then its next healthy distinct candidate (thinking: Opus 5.5 high), then the following tier; nothing distinct is terminal. Use bounded specialist advice before abandoning a genuinely difficult task, not automatic whole-session Astra promotion. Unknown variants and models never receive guessed reasoning settings. Explicit model pins remain pinned. Interactive OpenCode escalates tiers only when child identity is known and it has attempted no side effects. Generic `BLOCKED` remains terminal. Permission, authentication, provider, rate-limit, secret, policy, trust-boundary, locality, and billing failures never escalate capability to bypass controls.
-- **OpenAI tier rationale**: Luna handles bounded work; Sol medium handles both established-pattern implementation and parent coordination. Terra remains a standard fallback. The separate `specialist_advisor` route selects Astra medium by default only for explicit bounded advisory requests (custom overrides accept `medium`–`max`, with `low` floored to `medium`, and are exempt from the same-model parent effort ceiling); it is neither a tier nor an automatic fallback. Request contract and feedback policy: `reference/agent-routing.md` "Specialist advice before avoidable user decisions".
+- **Capability escalation**: The exact structured marker `BLOCKED: capability limit - <evidence>` advances headless workers through an explicitly configured `reasoning_escalation` ladder before `escalation_order`. No ladder ships by default. Astra medium and Astra high are distinct routes. Escalation never repeats an identical model and effort (GH#32929): it tries the next tier's ladder, then its next healthy distinct candidate, then the following tier. No distinct route is terminal. Explicit model pins remain pinned. Interactive OpenCode escalates tiers only when child identity is known and it has attempted no side effects. Generic `BLOCKED` remains terminal. Permission, authentication, provider, rate-limit, secret, policy, trust-boundary, locality, and billing failures never escalate capability to bypass controls.
+- **OpenAI tier rationale**: Luna handles bounded work. GPT-6.3 Astra uses medium for standard implementation and high for thinking. The separate `specialist_advisor` profile uses Astra medium only for explicit bounded advisory requests (custom overrides accept `medium`–`max`, with `low` floored to `medium`, and are exempt from the same-model parent effort ceiling); the profile is neither a tier nor an automatic fallback. Request contract and feedback policy: `reference/agent-routing.md` "Specialist advice before avoidable user decisions".
 - **Named-model review (GH#40771)**: A user-named catalogued model (for example `anthropic/claude-fable-5-2`) runs a bounded, tool-free child via the OpenCode `named-model-review` profile; it is neither a tier nor a fallback. The optional `named_model_pins.allowed` array in the routing table restricts which `provider/model` ids a parent may pin (absent = catalogue-wide); the same auth, `chatgpt_oauth_restrictions`, local-only and rate-limit checks as tier routing apply, and failure is `Named model route unavailable: <reason>` with no substitute. A parent's reasoning effort (for example xhigh) never raises a child's effort on another model; only the identical model is clamped. Envelope, metadata and the headless attachment fallback: `reference/agent-routing.md` "Named-model review".
 - **OpenAI pro caveat**: `openai/gpt-5.6-sol-pro` passed a live OpenCode ChatGPT OAuth smoke test on 2026-07-10, but OpenAI publishes neither an API price nor comparative Sol Pro benchmarks. It remains excluded from automatic workers pending repository-specific completion-rate evidence. Historical `gpt-5.5-pro` and older `*-pro`/`o3-pro` IDs remain excluded.
 - **Anthropic-primary update (2026-11-04, maintainer decision)**: Every tier now lists Anthropic first: Haiku 5.5, Sonnet 5.5, Opus 5.5. OpenAI Luna, Sol and Terra stay as same-tier fallbacks, so a restored OpenAI subscription is used again with no config change. This reverses the GH#32539 OpenAI-primary default. That trial measured OpenAI standard workers at about a third of the Anthropic cost per verified issue, so expect higher API-equivalent cost estimates. Unpinned OpenCode sessions without `interactive_default` now start on Opus 5.5, the thinking primary.
@@ -152,12 +153,9 @@ is always denied because secrets must flow through secret tooling, not prompts.
 
 ### Practical model and effort selection
 
-The September 2026 defaults are an educated, reversible operating choice, not a
-benchmark superiority claim. User feedback on September 6 reports Astra consuming
-allowance roughly 5–10× faster than Sol over two days; workload-controlled evidence
-and exact OAuth allowance conversion are unavailable. This reverses the September 5
-Astra-low default trial: Luna low and Terra low under-spec bounded work; medium
-now applies to all known routes, including narrow Astra specialist advice.
+The December 2026 OpenAI defaults reflect ChatGPT OAuth availability, not a
+benchmark superiority claim. September feedback about older Astra models
+consuming allowance faster than Sol is not a measured comparison of GPT-6.3 Astra.
 Use ordinary completion, verification, retries and parent repair to improve these
 choices, following `reference/agent-routing.md` "Improve efficiency during ordinary
 work". Historical replay remains opt-in for material unresolved comparisons, not
@@ -174,7 +172,9 @@ the owner-configured `specialist_advisor` route, which retains its configured
 parent effort change when genuinely needed for other children, not a bypass of
 that cap.
 
-Pricing source: [OpenAI Standard pricing](https://developers.openai.com/api/docs/pricing?latest-pricing=standard),
+The OpenCode catalogue lists GPT-6.3 Astra at $8/$0.40/$40 per million
+input/cached-input/output tokens ($10 cache writes). Historical pricing
+source: [OpenAI Standard pricing](https://developers.openai.com/api/docs/pricing?latest-pricing=standard),
 checked 2026-09-05, 2026-09-27 and 2026-09-30. Per million short-context input/cached-input/output tokens:
 GPT-6 Luna $0.10/$0.01/$0.50; GPT-6.1 Sol $2/$0.10/$10 (cache writes $2.50);
 superseded GPT-6 Sol $2/$0.20/$10; GPT-6 Astra $10/$1/$50;
@@ -197,24 +197,20 @@ physical model sizes. Source review: September 6, 2026; official
 
 | Model | Documented positioning | Operating recommendation (not a guaranteed capability boundary) |
 |-------|------------------------|---------------------------------------------|
-| Luna | Cost-sensitive, high-volume work | Extraction, classification, single-artifact summaries, objective checks; medium effort and parent validation |
-| Terra | Intelligence/cost balance (GPT-5.6 generation) | Standard-tier availability fallback; GPT-6.1 Sol is cheaper per output token |
-| Sol | Complex professional work | Standard work, main session, pulse coordination, cross-file reasoning and thinking workers at medium |
-| Astra | Hard end-to-end reasoning and coding | Narrow expert critique or proposal for evidenced difficult design, security/performance reasoning, domain synthesis or geometry; medium effort initially |
+| Luna | Cost-sensitive, high-volume work | Simple work and compaction at high effort |
+| Terra and Sol | Earlier standard and thinking candidates | GPT-6.1 Terra and Sol are unavailable through ChatGPT OAuth |
+| Astra | Hard end-to-end reasoning and coding | GPT-6.3 Astra at medium for standard workers and specialist advice; high for thinking workers and thinking-tier Pulse |
 | Pro mode / legacy Pro IDs | GPT-5.6 guidance describes Pro as execution mode with additional work/tokens, not a separate model slug | Not an automatic route; an OAuth smoke-tested historical ID is not comparative quality or cost evidence |
 
-All four catalog entries advertise 1.05M context and 128K maximum output. These
-are provider maxima, not this runtime's configured working budget or a reason to
-send full transcripts. Astra's listed API token rates are 2.5× Sol's, whereas the
-reported 5–10× ratio concerns observed subscription allowance burn. Neither ratio
-alone establishes per-task economics. Track verified outcomes, total parent/child
+Provider context limits are not this runtime's configured working budget or a
+reason to send full transcripts. Track verified outcomes, total parent/child
 work, repair and time; use existing routing feedback rather than a new benchmark
 gate. Under-spec model/effort when safe, escalate only for material evidence or an
 explicit request, and keep all security and verification requirements unchanged.
 
 The dated repository evaluation and its blocked isolated-pilot evidence live in
-`reference/model-effort-evaluation.md`. Its 2026-09-10 decision retains these
-routes because production objective coverage was absent and the replay could not
+`reference/model-effort-evaluation.md`. Its 2026-09-10 decision retained the
+then-current routes because production objective coverage was absent and the replay could not
 pass its enforcing filesystem-sandbox prerequisite; it is not a superiority
 claim and defines the evidence required before reconsideration.
 
@@ -237,9 +233,9 @@ For example, after validating Anthropic OAuth and both model variants locally:
   "interactive_default": { "model": "anthropic/claude-opus-5-5", "variant": "medium" },
   "tiers": {
     "simple": { "models": ["anthropic/claude-haiku-5-5", "openai/gpt-6-luna"] },
-    "standard": { "models": ["anthropic/claude-sonnet-5-5", "openai/gpt-6.1-terra"] },
+    "standard": { "models": ["anthropic/claude-sonnet-5-5", "openai/gpt-6.3-astra"] },
     "thinking": {
-      "models": ["anthropic/claude-opus-5-5", "openai/gpt-6.1-sol"],
+      "models": ["anthropic/claude-opus-5-5", "openai/gpt-6.3-astra"],
       "reasoning": { "anthropic/claude-opus-5-5": "xhigh" }
     }
   }
@@ -256,8 +252,8 @@ Example custom override for OpenAI-capable headless routing:
 ```json
 {
   "tiers": {
-    "standard": { "models": ["openai/gpt-6.1-terra", "anthropic/claude-sonnet-5-5"] },
-    "thinking": { "models": ["openai/gpt-6.1-sol", "anthropic/claude-opus-5-5"] }
+    "standard": { "models": ["openai/gpt-6.3-astra", "anthropic/claude-sonnet-5-5"] },
+    "thinking": { "models": ["openai/gpt-6.3-astra", "anthropic/claude-opus-5-5"] }
   }
 }
 ```
