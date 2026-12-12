@@ -2,12 +2,34 @@
 // SPDX-FileCopyrightText: 2026 Marcus Quinn
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createInstructionReminderCompactor, extractInstructionSources } from "../instruction-reminders.mjs";
+import { compactV2Reminders, createInstructionReminderCompactor, extractInstructionSources } from "../instruction-reminders.mjs";
 
 const GUIDE = "# Guide\nRule one.\nRule two.\n";
 const LOADED = "/home/user/.aidevops/agents/AGENTS.md";
 const REPO_COPY = "/repo/.agents/AGENTS.md";
 const OTHER = "/repo/.agents/tools/AGENTS.md";
+
+test("V2 factors only native single-document copies still present in this request", () => {
+  const body = GUIDE.repeat(20);
+  const text = `Instructions from: ${REPO_COPY}\n${body}`;
+  const loaded = `Instructions from: ${LOADED}\n${body}`;
+  const metadata = { instruction: { paths: [REPO_COPY] } };
+  const reminder = { role: "user", metadata, content: [{ type: "text", text }] };
+  const joined = { text: `prefix\n${loaded}`, metadata: { experimental: { instructions: [{ text: loaded }] } } };
+  const [result] = compactV2Reminders([joined], [reminder]);
+  assert.ok(result.content[0].text.includes(LOADED));
+  assert.ok(result.content[0].text.includes(REPO_COPY));
+  assert.equal(reminder.content[0].text, text);
+  assert.equal(compactV2Reminders([], [reminder])[0], reminder);
+  for (const other of [
+    { ...reminder, metadata: undefined },
+    { ...reminder, role: "assistant" },
+    { ...reminder, metadata: { instruction: { paths: [OTHER] } } },
+    { ...reminder, content: text.trimEnd() },
+    { ...reminder, content: [...reminder.content, { type: "text", text: "extra" }] },
+  ]) assert.equal(compactV2Reminders([loaded], [other])[0], other);
+  assert.equal(compactV2Reminders([{ ...joined, text: "removed" }], [reminder])[0], reminder);
+});
 
 function files(map) {
   return (path) => {

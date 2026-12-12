@@ -257,6 +257,14 @@ export function buildSessionStartGreetingInstruction(agentsDir, readIfExists, op
     ? `We're running aidevops v${version} in ${runtime} v${runtimeVersion}.`
     : `We're running aidevops v${version}.`;
 
+  if (options.versionOnly) {
+    return [
+      versionLine,
+      "Version metadata only. No startup greeting, status or update check. Execute or fully answer the initial task in the SAME assistant turn; call tools immediately unless blocked. Attempt the configured tool before reporting it unavailable.",
+      "For required runtime refreshes run bounded `aidevops update` yourself, then `aidevops release reconcile <source-PR>` for a deferred release.",
+    ].join("\n");
+  }
+
   // Present on every request of a root session (stable prefix), so it stays
   // compact; the AGENTS.md fallback it replaces is stripped by the caller.
   return [
@@ -433,7 +441,8 @@ async function ttsrTextComplete(input, output, state, qualityLog) {
  * @param {number} [deps.refreshTtlMs]
  * @param {number} [deps.initializedAtMs]
  * @param {string} [deps.runtimeName] Runtime label that overrides the greeting cache
- * @param {string} [deps.runtimeVersion] Runtime version that overrides the greeting cache
+  * @param {string} [deps.runtimeVersion] Runtime version that overrides the greeting cache
+ * @param {boolean} [deps.versionOnly] Provide silent version metadata instead of a chat greeting
  * @param {() => boolean} [deps.greetingEnabled] - defaults to isPluginGreetingEnabled()
  * @returns {{ loadTtsrRules: Function, systemTransformHook: Function, messagesTransformHook: Function, textCompleteHook: Function }}
  */
@@ -450,6 +459,7 @@ export function createTtsrHooks(deps) {
     initializedAtMs: deps.initializedAtMs,
     runtimeName: deps.runtimeName,
     runtimeVersion: deps.runtimeVersion,
+    versionOnly: deps.versionOnly,
   };
   const greetingEnabled = deps.greetingEnabled || (() => isPluginGreetingEnabled());
   const systemTransformContext = {

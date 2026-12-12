@@ -13,6 +13,7 @@ import { createOutputSandboxReader, createOutputSandboxRecorder } from "./bounde
 import { compactingHook } from "./compaction.mjs";
 import { createCompactionAutoContinueGuard } from "./compaction-lifecycle.mjs";
 import { createV2CompactionReplay } from "./compaction-replay-v2.mjs";
+import { compactV2Reminders } from "./instruction-reminders.mjs";
 import { INTENT_FIELD } from "./intent-tracing.mjs";
 import { loadModelRouting } from "./model-routing.mjs";
 import { getOnDemandMcpAgents } from "./mcp-registry.mjs";
@@ -487,8 +488,10 @@ export async function setupAidevopsV2(ctx) {
       initializedAtMs,
       runtimeName: "OpenCode",
       runtimeVersion,
-      // The V2 config AGENTS.md is the framework guide, not the V1 greeting
-      // fallback, so the plugin block stays the greeting source (GH#32444, GH#32498).
+      // The service has no tty. Retain version metadata for other clients;
+      // an explicit greeting preference or disabled slots keep the old path.
+      versionOnly: !process.env.AIDEVOPS_PLUGIN_SESSION_GREETING
+        && !["none", "false"].includes(process.env.AIDEVOPS_TUI_VERSION_SLOTS?.trim()),
       greetingEnabled,
     });
     const compactionContinuation = createCompactionAutoContinueGuard(client, { qualityLog });
@@ -593,7 +596,11 @@ export async function setupAidevopsV2(ctx) {
       compactionReplay.inject(event);
       const input = v1HookInput(event);
       sessionModels.remember(event.sessionID, input.model.modelID);
-      const legacy = { system: systemStrings(event.system), messages: event.messages, messageFormat: "v2" };
+      const legacy = {
+        system: systemStrings(event.system),
+        messages: compactV2Reminders(event.system, event.messages),
+        messageFormat: "v2",
+      };
       await systemTransformHook(input, legacy);
       await applyV2ContextSteering({
         includeSteering,
