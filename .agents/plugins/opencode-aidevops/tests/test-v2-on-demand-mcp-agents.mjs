@@ -155,6 +155,51 @@ test("V2 configured MCPs start disabled, activate only as their agent and track 
   await runtime.dispose();
 });
 
+test("GH#42799: an ACP reply-channel MCP stays enabled and directly callable", async () => {
+  const configured = new Map([
+    ["buzz", { type: "remote", url: "http://127.0.0.1:9/mcp", headers: {} }],
+    ["custom.server", { type: "remote", url: "https://example.invalid/mcp" }],
+  ]);
+  let transformed;
+  let transform;
+  const apply = () => {
+    transformed = new Map(structuredClone([...configured]));
+    transform({
+      list: () => [...transformed], get: (name) => transformed.get(name),
+      set: (name, value) => transformed.set(name, value),
+      update: (name, change) => change(transformed.get(name)),
+    });
+  };
+  const ctx = { mcp: {
+    async transform(callback) { transform = callback; apply(); return { async dispose() {} }; },
+    async reload() { apply(); },
+    async list() { return { data: [] }; },
+  } };
+  const runtime = createV2McpRuntime(ctx, process.cwd(), { sessionMcpNames: ["buzz"] });
+  await runtime.initialize();
+  assert.equal(transformed.get("buzz").disabled, undefined, "never disable the session reply channel");
+  assert.equal(runtime.userMcps.has("buzz"), false, "no on-demand activation agent");
+  assert.equal(runtime.toolPolicy()["buzz_*"], undefined, "no global tool deny");
+  assert.equal(runtime.hasSessionMcp("buzz"), true);
+  assert.equal(transformed.get("custom.server").disabled, true, "other servers stay on demand");
+  configured.delete("buzz");
+  apply();
+  assert.equal(runtime.hasSessionMcp("buzz"), false, "absence is observable for the blocker guidance");
+  configured.set("buzz", { type: "remote", url: "http://127.0.0.1:9/mcp", disabled: true });
+  apply();
+  assert.equal(runtime.hasSessionMcp("buzz"), false, "a disabled reply server is not callable");
+  await runtime.dispose();
+
+  // Without the reply-channel binding, a same-named server is an ordinary user MCP.
+  configured.set("buzz", { type: "remote", url: "http://127.0.0.1:9/mcp" });
+  const ordinary = createV2McpRuntime(ctx, process.cwd());
+  await ordinary.initialize();
+  assert.equal(transformed.get("buzz").disabled, true);
+  assert.equal(ordinary.userMcps.has("buzz"), true);
+  assert.equal(ordinary.hasSessionMcp("buzz"), false);
+  await ordinary.dispose();
+});
+
 test("V2 user activation never takes over an existing agent or colliding namespace", () => {
   const host = editor([{ id: "custom-mcp", system: "operator", permissions: [] }]);
   const userMcps = new Map([

@@ -80,13 +80,28 @@ function disableNamespaceCollisions(editor, userMcps, registryPatterns, toolPoli
   }
 }
 
-function captureUserMcps(editor, { userMcps, registryNames, disabledOverrides }) {
+// GH#42799: an ACP client (Buzz Desktop) supplies its own reply-channel MCP
+// server in `session/new|load|resume`. V2 lists it with configured servers, but
+// it is session-owned and must stay directly callable: hiding it behind an
+// on-demand activation agent removes the session's only reply channel.
+function isSessionMcp(name, server, sessionMcpNames, registryNames) {
+  return sessionMcpNames.has(name) && !registryNames.has(name) && server?.type === "remote";
+}
+
+function captureUserMcps(editor, { userMcps, registryNames, disabledOverrides, sessionMcpNames, presentSessionMcps }) {
   const resolved = {};
   const previous = new Map(userMcps);
   userMcps.clear();
+  presentSessionMcps.clear();
   // MCPEditor.list() returns [name, config] tuples, not runtime Server rows.
   for (const [name, server] of editor.list()) {
+    // Session servers stay in `resolved` so local-only egress checks still see them.
     resolved[name] = server;
+    if (isSessionMcp(name, server, sessionMcpNames, registryNames)) {
+      // A server disabled elsewhere is not callable, so report it as absent.
+      if (server.disabled !== true) presentSessionMcps.add(name);
+      continue;
+    }
     editor.update(name, (draft) => { draft.disabled = true; });
     if (registryNames.has(name)) continue;
     const mcp = previous.get(name) || userMcpProfile(name);
@@ -117,6 +132,8 @@ export function createV2McpRuntime(ctx, workspaceDir, options = {}) {
   const registry = getMcpRegistry();
   const registryNames = new Set(registry.map(({ name }) => name));
   const registryPatterns = new Set(registry.map(({ toolPattern }) => toolPattern));
+  const sessionMcpNames = new Set(options.sessionMcpNames || []);
+  const presentSessionMcps = new Set();
   let userSignature = "";
   let refresh = Promise.resolve();
   let disposed = false;
@@ -134,7 +151,7 @@ export function createV2McpRuntime(ctx, workspaceDir, options = {}) {
     await addTransform((editor) => {
       for (const pattern of Object.keys(toolPolicy)) delete toolPolicy[pattern];
       Object.assign(toolPolicy, managedToolPolicy);
-      const resolved = captureUserMcps(editor, { userMcps, registryNames, disabledOverrides });
+      const resolved = captureUserMcps(editor, { userMcps, registryNames, disabledOverrides, sessionMcpNames, presentSessionMcps });
       disableNamespaceCollisions(editor, userMcps, registryPatterns, toolPolicy);
       applyManagedMcps(editor, definitions, disabledOverrides, resolved);
       captureLocalOnlyMcpConfig(resolved, options.repositoryDir);
@@ -180,5 +197,9 @@ export function createV2McpRuntime(ctx, workspaceDir, options = {}) {
     }
   }
 
-  return { ...runtime, client, initialize, dispose, userMcps, toolPolicy: () => ({ ...toolPolicy }) };
+  return {
+    ...runtime, client, initialize, dispose, userMcps, toolPolicy: () => ({ ...toolPolicy }),
+    // True once the host has listed this session-owned server (GH#42799).
+    hasSessionMcp: (name) => presentSessionMcps.has(name),
+  };
 }

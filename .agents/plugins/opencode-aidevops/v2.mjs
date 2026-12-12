@@ -51,6 +51,7 @@ import {
   isRemoteInteractiveConversation,
   isRestrictedConversation,
   loadTeamInterfaceConversation,
+  replyChannelSessionMcps,
 } from "./team-interface-context.mjs";
 import { enforceConversationPathAccess } from "./team-interface-path-guard.mjs";
 import { assertLocalOnlyEgress, formatLocalOnlyBinding, initLocalOnlyPolicy } from "./local-only-policy.mjs";
@@ -346,9 +347,12 @@ export async function setupAidevopsV2(ctx) {
     pluginEntryPath: PLUGIN_ENTRY_PATH,
     repositoryDir: directory,
   });
+  const sessionMcpNames = replyChannelSessionMcps(conversation);
   const mcpRuntime = createV2McpRuntime(ctx, WORKSPACE_DIR, {
     repositoryDir: directory,
     onUserMcpsChanged: () => ctx.agent.reload?.(),
+    // GH#42799: the Buzz reply-channel server is session-owned, never on demand.
+    sessionMcpNames,
   });
   let boundedOperationManager;
   let stopEvents;
@@ -585,7 +589,11 @@ export async function setupAidevopsV2(ctx) {
       } catch (error) {
         qualityLog("WARN", `V2 image guard skipped: ${error.message}`);
       }
-      if (isRemoteInteractiveConversation(conversation)) appendConversationSystemContext(legacy, conversation);
+      if (isRemoteInteractiveConversation(conversation)) {
+        appendConversationSystemContext(legacy, conversation, {
+          buzzToolsAvailable: sessionMcpNames.every((name) => mcpRuntime.hasSessionMcp(name)),
+        });
+      }
       replaceSystemParts(event, legacy.system);
       event.messages = legacy.messages;
     };
