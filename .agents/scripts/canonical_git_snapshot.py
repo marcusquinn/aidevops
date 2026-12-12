@@ -141,9 +141,11 @@ def capture_target(argv: list[str]) -> tuple[Path, Path, str]:
     store = root / raw.parent.name / raw.name
     initializing = raw.name != key
     if (not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", raw.parent.name)
-            or not re.fullmatch(key + r"(?:\.init-[0-9]+-[a-z0-9]+)?", raw.name)
-            or raw.resolve(strict=True) != store or store.resolve(strict=True) != store
-            or work in store.parents or store in work.parents or ".git" in store.parts
+            or not re.fullmatch(key + r"(?:\.init-[0-9]+-[a-z0-9]+)?", raw.name)):
+        raise ValueError("unexpected capture key")
+    if raw.resolve(strict=True) != store or store.resolve(strict=True) != store:
+        raise ValueError("redirected capture store")
+    if (work in store.parents or store in work.parents or ".git" in store.parts
             or is_registered_common_dir(str(store))):
         raise ValueError("unverified capture store")
     index = Path(os.environ.get("GIT_INDEX_FILE", ""))

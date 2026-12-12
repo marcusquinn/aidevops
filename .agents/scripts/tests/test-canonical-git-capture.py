@@ -37,6 +37,11 @@ def contents(repo):
             for p in repo.rglob("*") if p.is_file()}
 
 
+def check(condition, detail):
+    if not condition:
+        raise AssertionError(detail)
+
+
 def exercise(root, git):
     work = root / "repo with spaces"
     work.mkdir()
@@ -53,13 +58,13 @@ def exercise(root, git):
     selected = dict(env, GIT_INDEX_FILE=str(index))
 
     def native(*args):
-        return subprocess.check_output([git, *args], cwd=work, env=env)
+        return subprocess.check_output([git, *args], cwd=work, env=env)  # nosec B603 -- suite's native Git, fixed plumbing
 
     def step(args, data=b"", environment=selected, *, blocked=False):
-        result = subprocess.run([SHIM, *prefix, *args], input=data, env=environment,
+        result = subprocess.run([SHIM, *prefix, *args], input=data, env=environment,  # nosec B603 -- repository shim
                                 cwd=work, capture_output=True, timeout=15)
-        assert result.returncode == (42 if blocked else 0), (args, result.returncode, result.stderr)
-        assert not list(store.glob(".capture-*"))
+        check(result.returncode == (42 if blocked else 0), (args, result.returncode, result.stderr))
+        check(not list(store.glob(".capture-*")), "unclean capture stage")
         return result.stdout.strip().decode()
 
     native("init", "-q")
@@ -75,6 +80,10 @@ def exercise(root, git):
     alternate.write_text(f"{real_objects}\n")
     current = store / "index"
     shutil.copy2(work / ".git/index", current)
+    seeded = native(*prefix, "write-tree").strip().decode()
+    os.link(current, index)
+    check(step(TREE) == seeded, "unchanged seed tree")
+    index.unlink()
     trees = set()
     for mode in ("missing", "copy", "link"):
         if mode == "copy":
@@ -85,18 +94,18 @@ def exercise(root, git):
         before = contents(work)
         old = current.read_bytes()
         step(UPDATE, b"original\0change\0")
-        assert old == current.read_bytes()
+        check(old == current.read_bytes(), "original index changed")
         tree = step(TREE)
-        assert native(*prefix, "show", tree + ":change") == mode.encode()
-        assert native(*prefix, "show", tree + ":original") == b"seed\n"
+        check(native(*prefix, "show", tree + ":change") == mode.encode(), "wrong edit captured")
+        check(native(*prefix, "show", tree + ":original") == b"seed\n", "missing seed")
         trees.add(tree)
         os.replace(index, current)
-        assert contents(work) == before, "checkout, canonical index or metadata changed"
-    assert len(trees) == 3
+        check(contents(work) == before, "checkout, canonical index or metadata changed")
+    check(len(trees) == 3, "reused stale tree")
     os.link(current, index)
     step(["update-index", "--no-split-index"])
     step(REMOVE, b"change\0")
-    assert native(*prefix, "ls-tree", "--name-only", step(TREE)) == b"original\n"
+    check(native(*prefix, "ls-tree", "--name-only", step(TREE)) == b"original\n", "removal not captured")
     index.unlink()
     print("PASS shim: consecutive missing, copied and hardlinked temporary indexes, remove, write-tree")
     before = contents(work)
@@ -134,71 +143,76 @@ def exercise(root, git):
     real_index.rename(root / "saved-index")
     real_index.symlink_to(index)
     step(UPDATE, b"change\0", blocked=True)
-    assert not index.exists()
+    check(not index.exists(), "reverse index alias was published")
     real_index.unlink()
     (root / "saved-index").rename(real_index)
-    assert contents(work) == before
+    check(contents(work) == before, "checkout changed on denial")
     print("PASS shim: rejects malformed operations, redirects, external aliases, hooks and config")
+    concurrent_changes(work, store, prefix, selected, index)
+
+
+def replace_member(change, stage, real_objects, lock):
+    objects = stage.parent / "objects"
+    if change == "objects":
+        objects.rename(stage.parent / "saved")
+        objects.symlink_to(real_objects)
+    elif change == "lock":
+        lock.unlink()
+        lock.write_bytes(b"competing writer")
+    elif change == "quarantine objects":
+        (stage / "objects").rename(stage / "originals")
+        (stage / "objects").symlink_to(real_objects)
+    elif change == "HEAD":
+        (stage / "HEAD").unlink()
+        (stage / "HEAD").write_bytes(b"replacement")
+    else:
+        (stage / "hooks").mkdir()
+        inserted = stage / "hooks/post-index-change"
+        inserted.write_text("#!/bin/sh\ntouch hook-ran\n")
+        inserted.chmod(0o700)
+
+
+def check_replacement(change, stage, lock):
+    objects = stage.parent / "objects"
+    if change == "objects":
+        objects.unlink()
+        (stage.parent / "saved").rename(objects)
+        check(not stage.exists(), "leftover stage")
+    elif change == "lock":
+        check(lock.read_bytes() == b"competing writer", "competing lock changed")
+        lock.unlink()
+    elif change == "HEAD":
+        check((stage / "HEAD").read_bytes() == b"replacement", "foreign HEAD changed")
+        shutil.rmtree(stage)
+    else:
+        inserted = stage / "hooks/post-index-change"
+        check((stage / "objects").is_symlink() if change == "quarantine objects" else inserted.exists(),
+              "foreign member removed")
+        shutil.rmtree(stage)
+
+
+def concurrent_changes(work, store, prefix, selected, index):
     # Hold Git at its actual stdin boundary, after it creates index.lock.
     (work / "change").write_text("unique concurrent edit")
     before = contents(work)
-    with subprocess.Popen([SHIM, *prefix, *UPDATE], cwd=work, env=selected,
-                          stdin=subprocess.PIPE, stderr=subprocess.PIPE) as process:
-        for _ in range(500):
-            if list(store.glob(".capture-*/index.lock")) or process.poll() is not None:
-                break
-            time.sleep(0.01)
-        assert list(store.glob(".capture-*/index.lock")), "Git did not reach locked execution"
-        saved = store / "saved"
-        objects.rename(saved)
-        objects.symlink_to(real_objects)
-        try:
-            _, err = process.communicate(b"change\0", timeout=10)
-            assert process.returncode == 42, err
-            assert contents(work) == before and not index.exists()
-        finally:
-            objects.unlink()
-            saved.rename(objects)
-    assert not list(store.glob(".capture-*"))
-    print("PASS shim: post-check object-directory replacement denied; checkout byte-identical")
-    for change in ("lock", "quarantine objects", "hook", "HEAD"):
-        with subprocess.Popen([SHIM, *prefix, *UPDATE], cwd=work, env=selected,
+    real_objects = work / ".git/objects"
+    lock = Path(str(index) + ".lock")
+    for change in ("objects", "lock", "quarantine objects", "hook", "HEAD"):
+        with subprocess.Popen([SHIM, *prefix, *UPDATE], cwd=work, env=selected,  # nosec B603 -- fixed repository shim
                               stdin=subprocess.PIPE, stderr=subprocess.PIPE) as process:
             for _ in range(500):
                 ready = list(store.glob(".capture-*/index.lock"))
                 if ready or process.poll() is not None:
                     break
                 time.sleep(0.01)
-            assert ready, "missing Git lock"
+            check(ready, "missing Git lock")
             stage = ready[0].parent
-            if change == "lock":
-                lock.unlink()
-                lock.write_bytes(b"competing writer")
-            elif change == "quarantine objects":
-                (stage / "objects").rename(stage / "originals")
-                (stage / "objects").symlink_to(real_objects)
-            elif change == "HEAD":
-                (stage / "HEAD").unlink()
-                (stage / "HEAD").write_bytes(b"replacement")
-            else:
-                (stage / "hooks").mkdir()
-                inserted = stage / "hooks/post-index-change"
-                inserted.write_text("#!/bin/sh\ntouch hook-ran\n")
-                inserted.chmod(0o700)
+            replace_member(change, stage, real_objects, lock)
             _, err = process.communicate(b"change\0", timeout=10)
-            assert process.returncode == 42, err
-            assert contents(work) == before and not index.exists()
-            if change == "lock":
-                assert lock.read_bytes() == b"competing writer"
-                lock.unlink()
-            elif change == "HEAD":
-                assert (stage / "HEAD").read_bytes() == b"replacement"
-                shutil.rmtree(stage)
-            else:
-                # The executor must leave unfamiliar files alone, even on error.
-                assert (stage / "objects").is_symlink() if change == "quarantine objects" else inserted.exists()
-                shutil.rmtree(stage)
-    print("PASS shim: concurrent lock, quarantine and hook changes fail closed")
+            check(process.returncode == 42, err)
+            check(contents(work) == before and not index.exists(), change)
+            check_replacement(change, stage, lock)
+    print("PASS shim: concurrent objects, lock, quarantine, HEAD and hook changes fail closed")
 
 
 if __name__ == "__main__":

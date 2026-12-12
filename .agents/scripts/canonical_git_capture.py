@@ -22,69 +22,15 @@ if __name__ == "__main__":
     # The shim runs with -IB: no PYTHONPATH, user site or bytecode writes.
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from canonical_git_confinement import confine, seal_metadata
-from canonical_git_snapshot import TEMP_INDEX, capture_target
+from canonical_git_confinement import (
+    confine, directory, identity, inspect_store, isolated_git, require,
+)
+from canonical_git_snapshot import capture_target
 from native_git import real_git
 
-DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 CREATE = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
 SPLIT = re.compile(r"sharedindex\.[0-9a-f]{40}")
-
-
-def require(condition: object, reason: str) -> None:
-    if not condition:
-        raise PermissionError(reason)
-
-
-@contextmanager
-def directory(name: str | Path, parent: int | None = None):
-    # O_NOFOLLOW protects only the final component of an openat call.
-    parts = Path(name).parts
-    fd = os.open(parts[0], DIRECTORY, dir_fd=parent)
-    try:
-        for component in parts[1:]:
-            child = os.open(component, DIRECTORY, dir_fd=fd)
-            os.close(fd)
-            fd = child
-        yield fd
-    finally:
-        os.close(fd)
-
-
-def identity(fd: int, name: str) -> tuple[int, ...] | None:
-    try:
-        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-    except FileNotFoundError:
-        return None
-    return (info.st_dev, info.st_ino, info.st_mode, info.st_ctime_ns, info.st_nlink)
-
-
-def inspect_store(fd: int) -> None:
-    """Only the current index and its private temporary aliases may share an inode."""
-    root = os.fstat(fd)
-    require(root.st_uid == os.geteuid() and not root.st_mode & 0o022, "unsafe store owner or mode")
-    current = identity(fd, "index")
-    aliases = 0
-
-    def fail(error: OSError) -> None:
-        raise error
-
-    for base, dirs, files, here in os.fwalk(".", dir_fd=fd, onerror=fail):
-        for name in dirs + files:
-            if base == "./hooks":
-                require(name.endswith(".sample"), "unexpected hook")
-            info = os.stat(name, dir_fd=here, follow_symlinks=False)
-            require(info.st_dev == root.st_dev and info.st_uid == root.st_uid, "foreign store member")
-            if stat.S_ISDIR(info.st_mode):
-                require(name != ".git", "nested repository")
-                continue
-            require(stat.S_ISREG(info.st_mode), "indirect or special store member")
-            if info.st_nlink > 1:
-                require(base == "." and (name == "index" or TEMP_INDEX.fullmatch(name))
-                        and current and current[:2] == (info.st_dev, info.st_ino), "shared file")
-                aliases += 1
-    require(not aliases or (current and current[-1] == aliases), "external index alias")
 
 
 def read_small(fd: int, name: str) -> str:
@@ -142,8 +88,9 @@ def check_alternate(objects: int, work: Path, store: Path):
             common = (gitdir / read_small(source, "commondir").rstrip("\n")).resolve(strict=True)
         require(identity(source, "HEAD") and gitdir != store and gitdir not in store.parents
                 and store not in gitdir.parents, "invalid source metadata")
-    require(common != store and common not in store.parents and store not in common.parents
-            and (common / "objects").resolve(strict=True) == common / "objects"
+    require(common != store and common not in store.parents and store not in common.parents,
+            "overlapping metadata")
+    require((common / "objects").resolve(strict=True) == common / "objects"
             and alternate == f"{common}/objects\n", "unexpected source object store")
     return gitdir, source_index(gitdir), common, source_index(common)
 
@@ -191,6 +138,21 @@ def checked_index(stage):
         return info
 
 
+def clean_objects(objects: int, expected: tuple) -> None:
+    info = os.fstat(objects)
+    require((info.st_dev, info.st_ino, info.st_mode) == expected, "foreign object directory")
+    for prefix in os.listdir(objects):
+        require(re.fullmatch("[0-9a-f]{2}", prefix), "foreign output directory")
+        with directory(prefix, objects) as fanout:
+            for leaf in os.listdir(fanout):
+                require(re.fullmatch("[0-9a-f]{38}", leaf), "foreign object")
+                item = verify_object(fanout, prefix, leaf, cleaning=True)
+                require(os.path.samestat(item, os.stat(leaf, dir_fd=fanout, follow_symlinks=False)),
+                        "foreign loose object")
+                os.unlink(leaf, dir_fd=fanout)
+        os.rmdir(prefix, dir_fd=objects)
+
+
 def clean_stage(stage: int, owned: dict) -> None:
     """Clean only the bounded Git layout, relative to the original open handle."""
     checked_stage(stage, owned)
@@ -205,17 +167,7 @@ def clean_stage(stage: int, owned: dict) -> None:
             os.unlink(name, dir_fd=stage)
         elif name == "objects":
             with directory(name, stage) as objects:
-                require(identity(stage, name)[:3] == owned[name], "foreign object directory")
-                for prefix in os.listdir(objects):
-                    require(re.fullmatch("[0-9a-f]{2}", prefix), "foreign output directory")
-                    with directory(prefix, objects) as fanout:
-                        for leaf in os.listdir(fanout):
-                            require(re.fullmatch("[0-9a-f]{38}", leaf), "foreign object")
-                            item = verify_object(fanout, prefix, leaf, cleaning=True)
-                            require(os.path.samestat(item, os.stat(leaf, dir_fd=fanout, follow_symlinks=False)),
-                                    "foreign loose object")
-                            os.unlink(leaf, dir_fd=fanout)
-                    os.rmdir(prefix, dir_fd=objects)
+                clean_objects(objects, owned[name])
             os.rmdir(name, dir_fd=stage)
         elif name == "refs":
             os.rmdir(name, dir_fd=stage)
@@ -257,6 +209,18 @@ def verify_object(fd: int, prefix: str, name: str, *, cleaning=False) -> os.stat
         return info
 
 
+def install_loose(src: int, dst: int, prefix: str, name: str) -> None:
+    require(re.fullmatch("[0-9a-f]{38}", name), "unexpected loose object")
+    item = verify_object(src, prefix, name)
+    try:
+        os.link(name, name, src_dir_fd=src, dst_dir_fd=dst, follow_symlinks=False)
+    except FileExistsError:
+        verify_object(dst, prefix, name)
+    else:
+        require(os.path.samestat(item, os.stat(name, dir_fd=dst, follow_symlinks=False)),
+                "loose object replaced")
+
+
 def publish_objects(stage: int, objects: int) -> None:
     """Install only new loose objects, never opening an existing member for writing."""
     with directory("objects", stage) as source:
@@ -268,15 +232,7 @@ def publish_objects(stage: int, objects: int) -> None:
                 pass
             with directory(prefix, source) as src, directory(prefix, objects) as dst:
                 for name in os.listdir(src):
-                    require(re.fullmatch("[0-9a-f]{38}", name), "unexpected loose object")
-                    item = verify_object(src, prefix, name)
-                    try:
-                        os.link(name, name, src_dir_fd=src, dst_dir_fd=dst, follow_symlinks=False)
-                    except FileExistsError:
-                        verify_object(dst, prefix, name)
-                    else:
-                        require(os.path.samestat(item, os.stat(name, dir_fd=dst, follow_symlinks=False)),
-                                "loose object replaced")
+                    install_loose(src, dst, prefix, name)
 
 
 @contextmanager
@@ -318,57 +274,6 @@ def publish_index(stage, fd, index, original, output):
             "unexpected published index")
 
 
-@contextmanager
-def isolated_git(git, private, work, args, env):
-    """Fork before either one-way sandbox. Git cannot inherit store-wide rights."""
-    gate, signal = os.pipe()
-    result, writer = os.pipe()
-    pid = os.fork()
-    if not pid:
-        try:
-            os.close(signal)
-            os.close(result)
-            expected = os.read(gate, 128)
-            if not expected:
-                os._exit(42)
-            with directory(private) as stage:
-                confine(private, stage)
-                info = os.fstat(stage)
-                require(expected == f"{info.st_dev}:{info.st_ino}".encode(), "stage changed")
-            os.dup2(writer, 1)
-            seal_metadata()
-            os.execve(git, [git, "--git-dir", str(private), "--work-tree", str(work),
-                            "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
-                            "-c", "core.autocrlf=false", "-c", "core.splitIndex=false",
-                            "-c", "index.version=4", "-c", "index.threads=1", *args], env)
-        except BaseException:
-            os._exit(42)
-    os.close(gate)
-    os.close(writer)
-    status = None
-
-    def run(stage):
-        nonlocal status
-        info = os.fstat(stage)
-        os.write(signal, f"{info.st_dev}:{info.st_ino}".encode())
-        with os.fdopen(result, "rb", closefd=False) as output:
-            data = output.read(128)
-        require(len(data) < 128, "unexpected Git output")
-        _, status = os.waitpid(pid, 0)
-        require(status == 0, "confined Git operation failed")
-        require(re.fullmatch(rb"[0-9a-f]{40}\n", data) if args == ["write-tree"] else not data,
-                "invalid capture output")
-        return data
-
-    try:
-        yield run
-    finally:
-        os.close(signal)
-        os.close(result)
-        if status is None:
-            os.waitpid(pid, 0)
-
-
 def capture(git: str, argv: list[str]) -> bytes:
     store, work, index = capture_target(argv)
     require(not any((p / ".git").exists() for p in store.parents),
@@ -381,18 +286,19 @@ def capture(git: str, argv: list[str]) -> bytes:
         inspect_store(fd)
         check_config(fd, work)
         require(identity(fd, index + ".lock") is None, "index locked")
-        original = identity(fd, index)
-        source = check_alternate(objects, work, store)
+        baseline = index, identity(fd, index), check_alternate(objects, work, store)
         name = ".capture-" + secrets.token_hex(16)
         private = store / name
         env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = str(store / "objects")
         env["TMPDIR"] = str(private)
         with isolated_git(git, private, work, argv[4:], env) as run:
             confine(store, fd)
-            return transaction(fd, objects, index, original, private, argv, run, source)
+            return transaction((fd, objects), baseline, private, argv, run)
 
 
-def transaction(fd, objects, index, original, private, argv, run, source):
+def transaction(handles, baseline, private, argv, run):
+    fd, objects = handles
+    index, original, source = baseline
     store = private.parent
     with index_lock(fd, index) as lock:
         with quarantine(fd, private.name) as (stage, owned):
@@ -403,6 +309,7 @@ def transaction(fd, objects, index, original, private, argv, run, source):
                     if SPLIT.fullmatch(shared):
                         copy_index(fd, stage, shared, shared)
                         owned[shared] = identity(stage, shared)
+            copied = identity(stage, "index")
             result = run(stage)
             require(os.path.samestat(os.fstat(fd), store.lstat())
                     and os.path.samestat(os.fstat(objects), (store / "objects").lstat())
@@ -414,7 +321,11 @@ def transaction(fd, objects, index, original, private, argv, run, source):
             inspect_store(fd)
             require(source == check_alternate(objects, Path.cwd(), store), "source index changed")
             publish_objects(stage, objects)
-            if identity(stage, "index"):
+            # A no-op write-tree may leave a manyFiles/skipHash seed untouched.
+            # Never publish it as new Git output or require a synthetic checksum.
+            if copied and identity(stage, "index") == copied:
+                os.unlink("index", dir_fd=stage)
+            elif identity(stage, "index"):
                 publish_index(stage, fd, index, original, lock)
             return result
 
