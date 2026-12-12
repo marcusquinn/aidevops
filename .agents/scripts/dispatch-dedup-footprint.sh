@@ -97,6 +97,9 @@ _FOOTPRINT_OPEN_PRS_JSON=""
 _FOOTPRINT_OPEN_PRS_MEMO_COMPLETE=0
 # One page of open PRs; a full page may be truncated, so it is never complete.
 _FOOTPRINT_OPEN_PRS_LIMIT=100
+# GH#42755: operational consolidation children edit issues only; their inlined
+# parent Files Scope is evidence, never a footprint claim.
+_FOOTPRINT_CONSOLIDATION_LABEL="consolidation-task"
 
 #######################################
 # Compute a portable SHA-256 digest for text.
@@ -306,7 +309,8 @@ _footprint_defer_candidate_body() {
 #######################################
 # Resolve the footprint paths one active issue reserves. Single per-issue rule
 # shared by _footprint_refresh_inflight_cache and the durable defer wake rule
-# (GH#40634): parent-task reserves nothing; a claimed issue needs
+# (GH#40634): parent-task (and GH#42755 consolidation-task, which inlines its
+# parent's Files Scope but edits issues only) reserves nothing; a claimed issue needs
 # implementation evidence (GH#36817); an in-review, non-claimed issue with a
 # linked open PR reserves that PR's files (GH#40406), and one that no open PR
 # references at all, per a complete PR list, reserves nothing (GH#40873).
@@ -448,9 +452,10 @@ _footprint_defer_blocker_wake_reason() {
 	fi
 	local status_prefix="status:"
 	local review_label="${status_prefix}in-review"
-	flags=$(printf '%s' "$blocker_json" | jq -r --arg review_label "$review_label" '
+	flags=$(printf '%s' "$blocker_json" | jq -r --arg review_label "$review_label" \
+		--arg cons "$_FOOTPRINT_CONSOLIDATION_LABEL" '
 		[(.labels // [])[]? | if type == "object" then .name else . end] as $names
-		| [((($names | index("parent-task")) != null) | tostring),
+		| [((($names | index("parent-task")) != null or ($names | index($cons)) != null) | tostring),
 			((($names | index("status:claimed")) != null) | tostring),
 			((($names | index($review_label)) != null) | tostring),
 			((.body // "") | tostring | @base64)] | @tsv' 2>/dev/null) || flags=""
@@ -503,6 +508,13 @@ _footprint_defer_should_suppress() {
 	printf '%s' "$state_json" | jq -e '.active == true' >/dev/null 2>&1 || return 1
 	if printf '%s' "$candidate_json" | jq -e '[(.labels // [])[]? | if type == "object" then .name else . end] | index("force-dispatch") != null' >/dev/null 2>&1; then
 		_footprint_defer_wake "$state_path" "$state_json" "operator_reconsideration" || true
+		return 1
+	fi
+	# GH#42755: the live gate exempts consolidation-task candidates, so a record
+	# written before that exemption must not keep suppressing them until expiry.
+	if printf '%s' "$candidate_json" | jq -e --arg cons "$_FOOTPRINT_CONSOLIDATION_LABEL" \
+		'[(.labels // [])[]? | if type == "object" then .name else . end] | index($cons) != null' >/dev/null 2>&1; then
+		_footprint_defer_wake "$state_path" "$state_json" "candidate_consolidation_task" || true
 		return 1
 	fi
 	# Local expiry first, so an expired record costs no GitHub read.
@@ -1327,10 +1339,13 @@ _footprint_refresh_inflight_cache() {
 	local issue_rows=""
 	local status_prefix="status:"
 	local review_label="${status_prefix}in-review"
-	issue_rows=$(printf '%s' "$all_inflight" | jq -r --arg review_label "$review_label" '
+	# GH#42755: consolidation-task shares the parent-task "reserves nothing"
+	# flag; its body inlines the parent's Files Scope but it edits issues only.
+	issue_rows=$(printf '%s' "$all_inflight" | jq -r --arg review_label "$review_label" \
+		--arg cons "$_FOOTPRINT_CONSOLIDATION_LABEL" '
 		.[]? | select(.number != null)
 		| [(.number | tostring),
-			(any((.labels // [])[]?; .name == "parent-task") | tostring),
+			(any((.labels // [])[]?; .name == "parent-task" or .name == $cons) | tostring),
 			(any((.labels // [])[]?; .name == "status:claimed") | tostring),
 			(any((.labels // [])[]?; .name == $review_label) | tostring),
 			((.body // "") | tostring | @base64)]
