@@ -155,6 +155,9 @@ fi
 
 # 5. headless-runtime-database.sh V2 merge + seed + shared DB routing
 export HOME="${SANDBOX}/fake-home"
+# Dispatch-context variables set by a worker/dispatcher session leak into the
+# fixtures (e.g. runner-health keys); tests derive them from their own inputs.
+unset WORKER_ISSUE_NUMBER WORKER_REPO_SLUG WORKER_WORKTREE_PATH
 export AIDEVOPS_HEADLESS_RUNTIME_DIR="${SANDBOX}/headless-state"
 export AIDEVOPS_OPENCODE_V2_ROOT="${SANDBOX}/v2-runtime"
 export AIDEVOPS_OPENCODE_PROFILE="v2"
@@ -534,6 +537,16 @@ fi
 BAD_V1_BIN_DIR="${SANDBOX}/bad-v1-bin"
 EMPTY_BIN_DIR="${SANDBOX}/empty-bin"
 mkdir -p "$BAD_V1_BIN_DIR" "$EMPTY_BIN_DIR"
+# System PATH without any host-installed opencode (e.g. /usr/bin/opencode),
+# which would otherwise satisfy the "missing binary" case on some hosts.
+NO_OPENCODE_SYS_DIR="${SANDBOX}/no-opencode-sys"
+mkdir -p "$NO_OPENCODE_SYS_DIR"
+for _sys_bin in /usr/bin/* /bin/*; do
+	case "${_sys_bin##*/}" in
+	opencode | opencode2 | opencode-*) continue ;;
+	esac
+	[[ -e "${NO_OPENCODE_SYS_DIR}/${_sys_bin##*/}" ]] || ln -s "$_sys_bin" "${NO_OPENCODE_SYS_DIR}/${_sys_bin##*/}"
+done
 cat >"${BAD_V1_BIN_DIR}/opencode" <<'STUBEOF'
 #!/usr/bin/env bash
 printf 'opencode v2.4.6\n'
@@ -561,14 +574,14 @@ bad_hr_check=$(
 	HOME="${SANDBOX}/fake-home" PATH="${BAD_V1_BIN_DIR}:${PATH}" \
 		OPENCODE_BIN="${STUB_BIN_DIR}/opencode2" \
 		AIDEVOPS_OPENCODE_PROFILE=v1 AIDEVOPS_AGENTS_DIR="${SCRIPTS_DIR}/.." \
-		TEST_SCRIPTS_DIR="${SCRIPTS_DIR}" TEST_EMPTY_DIR="${EMPTY_BIN_DIR}" \
+		TEST_SCRIPTS_DIR="${SCRIPTS_DIR}" TEST_EMPTY_DIR="${EMPTY_BIN_DIR}" TEST_SYS_DIR="${NO_OPENCODE_SYS_DIR}" \
 		bash 2>/dev/null <<'EOF'
 	set -euo pipefail
 	source "${TEST_SCRIPTS_DIR}/headless-runtime-helper.sh" >/dev/null
 	hr_exported="no"
 	[[ "$(env | grep -c '^OPENCODE_BIN=' || true)" -eq 0 ]] || hr_exported="yes"
 	aidevops_opencode_profile_value() { printf 'opencode\n'; return 0; }
-	PATH="${TEST_EMPTY_DIR}:/usr/bin:/bin" _headless_resolve_profile_opencode_bin "v1" "" "path"
+	PATH="${TEST_EMPTY_DIR}:${TEST_SYS_DIR}" _headless_resolve_profile_opencode_bin "v1" "" "path"
 	printf '%s|%s|%s|%s\n' "$OPENCODE_BIN_DEFAULT" "$HEADLESS_OPENCODE_BIN" "$hr_exported" "$_HEADLESS_RESOLVED_OPENCODE_BIN"
 EOF
 )
