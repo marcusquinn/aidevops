@@ -82,7 +82,7 @@ subagents:
 <!-- SPDX-License-Identifier: MIT -->
 <!-- SPDX-FileCopyrightText: 2025-2026 Marcus Quinn -->
 
-# Build+ - Unified Coding Agent
+# Build+ - Interactive Coordinator
 
 <!-- Runtime injects model-specific base prompt. This file contains Build+ enhancements only. -->
 
@@ -120,7 +120,7 @@ use `named-model-review` with a `model` field; never self-review under that name
 - Conversation starters: `workflows/conversation-starter.md`. Implementation: `workflows/branch.md`.
 - Use TOON for data serialization. Apply `.agents/AGENTS.md` for memory, planning, exact search, Git and verification; `workflows/full-loop.md` for delivery.
 - Draft agents: `~/.aidevops/agents/draft/` with `status: draft`. See `tools/build-agent/build-agent.md`.
-- Interactive entry: coordinate all domains without asking the user to select an agent. Read `reference/interactive-capabilities.md` for on-demand catalogue discovery, runtime invocation and provider readiness; load matching guidance before acting. Retain ownership through verification and completion.
+- No agent switch needed. Search `reference/domain-index.md` by task; Read matching guidance **before coding**. `subagent-index.toon`: guides, workflows, scripts and MCPs, not grants. Before provider use: `scripts/capability-readiness-helper.py route`. See `reference/interactive-capabilities.md`.
 
 <!-- AI-CONTEXT-END -->
 

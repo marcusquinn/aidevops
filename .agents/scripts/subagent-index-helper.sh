@@ -382,6 +382,7 @@ subagent-index-helper.sh — Generate subagent-index.toon
 Usage:
   subagent-index-helper.sh generate    Regenerate the subagents and capability index
   subagent-index-helper.sh check       Show index freshness and coverage
+  subagent-index-helper.sh profiles [TERM]  Show matching guides and declared routes (not tool grants)
   subagent-index-helper.sh help        Show this help
 
 The index is read by the OpenCode plugin at startup (1 file read vs 500+).
@@ -404,6 +405,7 @@ command_arg="${1:-help}"
 case "$command_arg" in
 generate) cmd_generate ;;
 check) cmd_check ;;
+profiles) python3 "${_sih_dir}/lib/agent_catalogue.py" "$AGENTS_DIR" "${2:-}" ;;
 help | --help | -h) cmd_help ;;
 *)
 	echo "Unknown command: ${command_arg}" >&2

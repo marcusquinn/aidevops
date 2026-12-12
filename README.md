@@ -25,7 +25,7 @@ token efficiency, and quality control built in.**
 [![Maintainability](https://qlty.sh/gh/marcusquinn/projects/aidevops/maintainability.svg)](https://qlty.sh/gh/marcusquinn/projects/aidevops)
 [![Codacy Badge](https://app.codacy.com/project/badge/Grade/2b1adbd66c454dae92234341e801b984)](https://app.codacy.com/gh/marcusquinn/aidevops/dashboard?utm_source=gh&utm_medium=referral&utm_content=&utm_campaign=Badge_grade)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Version](https://img.shields.io/badge/Version-3.39.402-blue.svg)](https://github.com/marcusquinn/aidevops/releases)
+[![Version](https://img.shields.io/badge/Version-3.39.403-blue.svg)](https://github.com/marcusquinn/aidevops/releases)
 [![npm version](https://img.shields.io/npm/v/aidevops)](https://www.npmjs.com/package/aidevops)
 [![Homebrew](https://img.shields.io/badge/homebrew-marcusquinn%2Ftap-orange)](https://github.com/marcusquinn/homebrew-tap)
 
@@ -324,7 +324,7 @@ runtime readiness requirements.
 ```text
 User intent
    ↓
-Build+ or a domain primary
+Build+ (interactive) or a directly assigned worker
    ↓
 Focused guidance + capability-readiness check
    ↓
@@ -416,11 +416,12 @@ table; model pins, retries and provider health gates remain unchanged.
 
 ## Primary Agents
 
-Build+ is the default interactive coordinator across domains: describe the goal
-without selecting a specialist first. It discovers canonical domain guides on
-demand while retaining the same safety, authority and verification boundaries.
-Specialist primaries remain registered for directly dispatched workers. In
-OpenCode they are hidden from the default picker; set
+Start with **Build+** and describe the outcome. You don't need to choose a
+domain first. For example, ask for an SEO audit and a browser check in the
+same session. Build+ reads the relevant guides and keeps responsibility for
+the result. Unattended jobs can still start directly with a specialist.
+
+OpenCode hides managed specialists from the default picker. Set
 `AIDEVOPS_SPECIALIST_VISIBILITY=show` during configuration generation and host
 launch to restore them. Unset it and regenerate to return to the default.
 Restart the host after configuration changes. Operator profiles are preserved.
@@ -446,9 +447,11 @@ See [interactive capabilities](.agents/reference/interactive-capabilities.md).
 | **Vault** | Protected-data classification, encrypted stores, fleet trust, secure sync, and lock policy |
 | **Video** | Editing, compositing, grading, animation, source projects, and verified delivery |
 
-Specialists under `.agents/tools/`, `.agents/services/`, `.agents/workflows/`,
-and `.agents/reference/` are loaded on demand. Describe the task to Build+ or use
-`/skills recommend "TASK"` rather than memorising the catalogue.
+Explore guides with `~/.aidevops/agents/scripts/subagent-index-helper.sh profiles`
+or add a term such as `audio` to see matching routes. You can also use
+`/skills recommend "TASK"`. Tools, services and
+workflows load on demand. For the optional expanded OpenCode selector, see
+[agent configuration](.agents/tools/opencode/opencode.md#maintaining-agent-parity).
 
 ## Domain Coverage
 
@@ -690,8 +693,8 @@ then check initialized projects for framework and template drift.
 | Capture or recall a lesson | `/remember`, `/recall`, `/patterns` |
 
 Runtime command names may be namespaced, such as `/aidevops-full-loop`, where a
-client reserves or groups slash commands differently. OpenCode exposes main
-agents in its agent picker.
+client reserves or groups slash commands differently. OpenCode shows Build+
+by default alongside any personal agents and host controls.
 
 ## Configuration
 
