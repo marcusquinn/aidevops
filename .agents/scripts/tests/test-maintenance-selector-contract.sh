@@ -49,8 +49,10 @@ required_functions = {
     ".agents/scripts/pulse-fix-the-fixer-detector.sh": ["cmd_run"],
     ".agents/scripts/pulse-issue-reconcile-normalize.sh": ["_normalize_label_invariants"],
     ".agents/scripts/pulse-issue-reconcile-parent.sh": ["reconcile_completed_parent_tasks"],
-    ".agents/scripts/pulse-issue-reconcile.sh": [
+    ".agents/scripts/pulse-issue-reconcile-assignments.sh": [
         "_normalize_reassign_self",
+    ],
+    ".agents/scripts/pulse-issue-reconcile.sh": [
         "reconcile_issues_single_pass",
         "reconcile_labelless_aidevops_issues",
     ],
@@ -145,7 +147,7 @@ safety_functions = {
         "_cleanup_merged_prs_for_all_repos"
     ],
     ".agents/scripts/pulse-dirty-pr-sweep.sh": ["dirty_pr_sweep_all_repos"],
-    ".agents/scripts/pulse-issue-reconcile.sh": [
+    ".agents/scripts/pulse-issue-reconcile-assignments.sh": [
         "_normalize_unassign_stampless_interactive"
     ],
     ".agents/scripts/pulse-issue-reconcile-stale.sh": [
@@ -177,7 +179,7 @@ for relative_path, function_names in safety_functions.items():
             )
 
 guarded_safety_writes = {
-    ".agents/scripts/pulse-issue-reconcile.sh": [
+    ".agents/scripts/pulse-issue-reconcile-assignments.sh": [
         "_normalize_unassign_stampless_interactive"
     ],
     ".agents/scripts/pulse-issue-reconcile-stale.sh": [
