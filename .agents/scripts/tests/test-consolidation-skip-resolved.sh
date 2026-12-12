@@ -612,13 +612,26 @@ test_dispatch_skip_handoff() {
 	else
 		print_result "in-flight consolidation child defers parent dispatch" 1 "rc=$rc"
 	fi
+	unset TEST_MANUAL_HOLD TEST_CHILD_EXISTS
+	teardown_stub
+	return 0
+}
 
-	# GH#42755: a consolidation-task candidate skips the footprint overlap
-	# check (no deferral, no reservation); an ordinary candidate still defers.
+# GH#42755: a consolidation-task candidate skips the footprint overlap check
+# (no deferral, no reservation); an ordinary candidate still defers.
+test_footprint_skips_consolidation_task() {
+	setup_stub
+	# shellcheck disable=SC1091
+	source "${REPO_ROOT}/.agents/scripts/pulse-dispatch-core.sh"
 	_issue_needs_consolidation() {
 		_CONSOLIDATION_CHILD_PENDING=0
 		return 1
 	}
+	_ds_now_ns() { printf '0\n'; }
+	_ds_stage_start() { return 0; }
+	_ds_record() { return 0; }
+	_issue_targets_large_files() { return 1; }
+	local rc=0
 	local fp_calls="${TEST_ROOT}/footprint-calls.log"
 	: >"$fp_calls"
 	_footprint_check_overlap() {
@@ -644,7 +657,6 @@ test_dispatch_skip_handoff() {
 	else
 		print_result "ordinary candidate still deferred by footprint overlap" 1 "rc=$rc"
 	fi
-	unset TEST_MANUAL_HOLD TEST_CHILD_EXISTS
 	teardown_stub
 	return 0
 }
@@ -715,6 +727,7 @@ main() {
 	test_self_reference_excluded
 	test_count_merged_children_direct
 	test_dispatch_skip_handoff
+	test_footprint_skips_consolidation_task
 	test_file_size_debt_resolved_closes
 	test_file_size_debt_still_over_proceeds
 
