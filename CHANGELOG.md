@@ -10,6 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.404] - 2026-12-12
+
+### Added
+
+- complete portable discovery and preserve personal profiles on upgrade (#42746)
+
+### Fixed
+
+- Recover the exact signed snapshot after protected branch interruption (#42748)
+- Prefer OpenAI for Pulse, workers and unpinned primary sessions (#42740)
+
 ## [3.39.403] - 2026-12-12
 
 ### Added
