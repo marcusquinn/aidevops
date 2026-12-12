@@ -103,10 +103,29 @@ fs.writeFileSync(${JSON.stringify(publication)}, JSON.stringify({
   guard.response({id: 2, result: selected});
   guard.request(prompt);
   assert.throws(() => guard.request({method: "session/set_config_option"}), /not permitted/);
+  // GH#42798: a session opened on another model (a resume, or a per-member pin)
+  // is switched by the proxy itself, verified, and only then released.
+  const otherModel = {configOptions: [selected.configOptions[0], {id: "model", currentValue: "openrouter/openai/example"}]};
+  guard.request(sessionLoad);
+  const apply = guard.response({id: 3, result: otherModel});
+  assert.deepEqual(apply.send.params, {sessionId: "ses-1", configId: "model", value: route.model});
+  assert.match(apply.send.id, /^aidevops-route-/);
+  assert.throws(() => guard.request(prompt), /no verified route/, "held until the applied route verifies");
+  assert.throws(() => guard.request({method: "session/new", id: apply.send.id, params: {}}), /Reserved ACP request ID/);
+  const released = guard.response({id: apply.send.id, result: selected});
+  assert.equal(released.replace.id, 3);
+  assert.deepEqual(released.replace.result.configOptions, selected.configOptions);
+  guard.request(prompt);
+  guard.request(sessionLoad);
+  const failed = guard.response({id: 3, result: otherModel});
+  assert.throws(() => guard.response({id: failed.send.id, error: {code: -32603}}), /could not apply model/);
+  guard.request(sessionLoad);
+  const drifted = guard.response({id: 3, result: otherModel});
+  assert.throws(() => guard.response({id: drifted.send.id, result: otherModel}), /expected agent/);
   guard.request(sessionLoad);
   assert.throws(() => guard.response({id: 3, result: {configOptions: [
-    selected.configOptions[0], {id: "model", currentValue: "openrouter/openai/example"},
-  ]}}), /expected agent/);
+    {id: "mode", currentValue: "SEO"}, selected.configOptions[1],
+  ]}}), /expected agent/, "a different agent is never switched, only refused");
   assert.throws(() => guard.request(prompt), /no verified route/);
   guard.dispose();
   const result = spawnSync(

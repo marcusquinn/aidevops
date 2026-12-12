@@ -963,6 +963,36 @@ else
     _fail "remote interactive V1 rollback dry-run unexpected: ${v1_rollback_out}"
 fi
 
+# GH#42798: a per-member pin is verified like the shared model and never ignored.
+remote_pin() {
+    local profile="$1"
+    local pin="$2"
+    env -u OPENCODE_V2_BIN -u AIDEVOPS_OPENCODE_PROFILE ${profile:+AIDEVOPS_OPENCODE_PROFILE="${profile}"} \
+        PATH="${fake_bin}:${v2_remote_home}/.local/bin:$PATH" HOME="${v2_remote_home}" \
+        AIDEVOPS_WORK_DIR="${remote_work_dir}" \
+        "${HELPER}" remote-interactive --overlay "${remote_interactive_overlay}" \
+        --dir "${launch_dir}" --session-id test-host-pin --reply-channel buzz-tools \
+        --model-pin "${pin}" --dry-run 2>&1
+    return $?
+}
+pin_ok=$(remote_pin "" anthropic/claude-opus-5-5) && pin_ok_status=0 || pin_ok_status=$?
+pin_unrouted=$(remote_pin "" openai/gpt-6.3-astra) && pin_unrouted_status=0 || pin_unrouted_status=$?
+pin_v1=$(remote_pin v1 anthropic/claude-opus-5-5) && pin_v1_status=0 || pin_v1_status=$?
+pin_bad=$(remote_pin "" not-a-model) && pin_bad_status=0 || pin_bad_status=$?
+if [[ "${pin_ok_status}" == "0" ]] \
+    && [[ "${pin_ok}" == *"opencode2"*" acp"* ]] \
+    && [[ "${pin_ok}" == *"model-pin: anthropic/claude-opus-5-5"* ]] \
+    && [[ "${pin_unrouted_status}" != "0" ]] \
+    && [[ "${pin_unrouted}" == *"Remote ACP refused: no V2 auth configured for openai"* ]] \
+    && [[ "${pin_v1_status}" != "0" ]] \
+    && [[ "${pin_v1}" == *"requires the OpenCode V2 remote runtime"* ]] \
+    && [[ "${pin_bad_status}" != "0" ]] \
+    && [[ "${pin_bad}" == *"--model-pin must be a full provider/model ID"* ]]; then
+    _pass "remote interactive model pins are verified, V2-only, and fail closed"
+else
+    _fail "remote interactive model pin handling unexpected: ${pin_ok} / ${pin_unrouted} / ${pin_v1} / ${pin_bad}"
+fi
+
 if ((fail_count > 0)); then
     printf '\n%b%d test(s) failed%b\n' "${TEST_RED}" "${fail_count}" "${TEST_NC}" >&2
     exit 1
