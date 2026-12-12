@@ -191,12 +191,12 @@ trap 'rm -rf "$fixture_dir"' EXIT
 	[[ "$_capability_escalation_tier" == "standard" ]]
 	[[ "$_capability_escalation_model" == "openai/gpt-6.3-astra" ]]
 	[[ "$_capability_escalation_variant" == "medium" ]]
-	[[ "$(model_tier_candidate_index "$_capability_escalation_tier" "$_capability_escalation_model")" == "1" ]]
+	[[ "$(model_tier_candidate_index "$_capability_escalation_tier" "$_capability_escalation_model")" == "0" ]]
 )
 
 # Exercise the real result handler, preserving the session and model while
 # increasing reasoning only on the structured capability signal with an opt-in
-# custom ladder. Shared defaults stop at Sol medium; Astra is advisory-only.
+# custom ladder. The shipped tiers do not configure a reasoning ladder.
 (
 	if model_tier_next_variant thinking openai/gpt-5.6-sol medium; then
 		exit 1
@@ -329,7 +329,7 @@ routing_capture="${fixture_dir}/adaptive-routing.txt"
 	variant_override=$(resolve_headless_variant "$role" "$tier_override" "$selected_model")
 	_cmd_run_attempt_loop
 )
-[[ "$(<"$routing_capture")" == "standard|1|medium|openai/gpt-6.3-astra|medium" ]]
+[[ "$(<"$routing_capture")" == "standard|0|medium|openai/gpt-6.3-astra|medium" ]]
 
 (
 	attempt_exit=81

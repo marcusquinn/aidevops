@@ -25,10 +25,10 @@ const envelope = JSON.stringify({
   output: "Propose an invariant and parent-verifiable check",
 });
 
-test("shipped routes keep Luna-first simple, Anthropic-primary standard/thinking, and Astra outside automatic escalation", () => {
+test("shipped routes prefer Luna for simple and Astra at distinct standard and thinking efforts", () => {
   assert.deepEqual(routingProfile(routing, "simple"), { tier: "simple", model: "openai/gpt-6-luna", variant: "high" });
-  assert.deepEqual(routingProfile(routing, "standard"), { tier: "standard", model: "anthropic/claude-sonnet-5-5", variant: "medium" });
-  assert.deepEqual(routingProfile(routing, "thinking"), { tier: "thinking", model: "anthropic/claude-opus-5-5", variant: "high" });
+  assert.deepEqual(routingProfile(routing, "standard"), { tier: "standard", model: "openai/gpt-6.3-astra", variant: "medium" });
+  assert.deepEqual(routingProfile(routing, "thinking"), { tier: "thinking", model: "openai/gpt-6.3-astra", variant: "high" });
   assert.equal(nextRoutingTier(routing, "thinking"), "");
   assert.deepEqual(routing.specialistAdvisor, { model: "openai/gpt-6.3-astra", variant: "medium" });
   assert.deepEqual(
@@ -73,7 +73,7 @@ test("registration supplies canonical tool-free adviser and defaults without rep
   const state = { tiers: new Map(), pinned: new Set() };
   const config = { agent: { "Build+": { mode: "primary" } } };
   registerAgents(config, agentsDir, routing, state);
-  assert.equal(config.model, "anthropic/claude-opus-5-5");
+  assert.equal(config.model, "openai/gpt-6.3-astra");
   assert.equal(config.agent["Build+"].variant, "high");
   const advisor = config.agent["specialist-advisor"];
   assert.equal(advisor.model, "openai/gpt-6.3-astra");
