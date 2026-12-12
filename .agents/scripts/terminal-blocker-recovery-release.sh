@@ -221,7 +221,13 @@ _tbr_release_legacy_hold() {
 	terminal_blocker_backoff_active "$comments" >/dev/null || backoff_rc=$?
 	[[ "$backoff_rc" -lt 2 ]] || return 2
 	retry=$(_terminal_blocker_latest_retry_comment "$comments") || return 2
-	[[ -n "$retry" ]] || return 2
+	# GH#42764: a bare CLAIM_RELEASED can seed markerless intake. A successful
+	# read with no retry is a known hold, not an indeterminate read.
+	if [[ -z "$retry" ]]; then
+		jq -e --arg blocked "$blocked" 'any(.labels[]; .name == $blocked)' <<<"$issue_json" >/dev/null || return 2
+		printf 'rearm_decision issue=%s observed_rev=legacy current_rev=legacy reason=no_trusted_retry\n' "$issue" >&2
+		return 4
+	fi
 	events=$(gh api "repos/${repo}/issues/${issue}/events?per_page=100" --paginate --slurp 2>/dev/null) || return 2
 	# shellcheck disable=SC2016 # jq variables are supplied via --arg/--argjson
 	local label_filter='
