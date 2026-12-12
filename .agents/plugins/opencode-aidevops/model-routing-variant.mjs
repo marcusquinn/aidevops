@@ -17,6 +17,13 @@ export function normalizeSpecialistAdvisor(value) {
   return normalized;
 }
 
+export function mergeSpecialistAdvisor(base, override, thinking, minimum) {
+  if (Object.hasOwn(override, "specialist_advisor")) return normalizeSpecialistAdvisor(override.specialist_advisor);
+  // A custom thinking list must not retain an unrelated framework advisor.
+  if (!Array.isArray(override?.tiers?.thinking?.models)) return base?.specialistAdvisor || null;
+  return normalizeSpecialistAdvisor({ model: thinking.model, variant: thinking.variant || minimum });
+}
+
 export function reasoningFloor(value) {
   return ["high", "xhigh", "max"].includes(value) ? value : "medium";
 }

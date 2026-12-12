@@ -11,6 +11,8 @@ import {createInterface} from "node:readline";
 import {fileURLToPath} from "node:url";
 
 import {TurnState} from "../_team_interface_acp_reply.mjs";
+import {createRouteGuard} from "../_team_interface_acp_route.mjs";
+import {recordPluginHealthStage} from "../../plugins/opencode-aidevops/plugin-health.mjs";
 
 const testDirectory = path.dirname(fileURLToPath(import.meta.url));
 const proxy = path.resolve(testDirectory, "../team-interface-acp-cwd-proxy.mjs");
@@ -86,6 +88,27 @@ fs.writeFileSync(${JSON.stringify(publication)}, JSON.stringify({
     method: "session/resume",
     params: {sessionId: "ses-1", cwd: path.join(fixtureRoot, "wrong"), mcpServers: []},
   };
+  const route = {agent: "Build+", model: "anthropic/claude-opus-5-5"};
+  const env = {AIDEVOPS_TEMP_DIR: fixtureRoot, AIDEVOPS_REMOTE_INTERFACE: "1", AIDEVOPS_REMOTE_ACP_ROUTE: JSON.stringify(route)};
+  const guard = createRouteGuard(env);
+  const selected = {sessionId: "ses-1", configOptions: [
+    {id: "mode", currentValue: route.agent}, {id: "model", currentValue: route.model},
+  ]};
+  const prompt = {method: "session/prompt", params: {sessionId: "ses-1"}};
+  guard.request(sessionNew);
+  assert.throws(() => guard.response({id: 2, result: selected}), /did not initialize/);
+  assert.ok(recordPluginHealthStage("factory_initialized", {runtime: "v2", remoteInteractive: true}, env));
+  assert.throws(() => guard.request(prompt), /no verified route/);
+  guard.request(sessionNew);
+  guard.response({id: 2, result: selected});
+  guard.request(prompt);
+  assert.throws(() => guard.request({method: "session/set_config_option"}), /not permitted/);
+  guard.request(sessionLoad);
+  assert.throws(() => guard.response({id: 3, result: {configOptions: [
+    selected.configOptions[0], {id: "model", currentValue: "openrouter/openai/example"},
+  ]}}), /expected agent/);
+  assert.throws(() => guard.request(prompt), /no verified route/);
+  guard.dispose();
   const result = spawnSync(
     process.execPath,
     [proxy, "--cwd", fixtureRoot, "--buzz-cli", publisher, "--", process.execPath, child],

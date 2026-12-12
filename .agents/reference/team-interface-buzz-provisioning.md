@@ -203,6 +203,25 @@ cancel the complete import in Buzz Desktop.
 
 ## Register the full interactive runtime
 
+For unpinned OpenCode 2 launches, set `model` (the full `provider/model` ID)
+and `default_agent` (defaults to `Build+`) in the managed V2 `opencode.json`.
+`opencode-runtime-profile.py v2-readiness --acp` checks the named provider
+against the same OAuth pool as the shim, native credentials or `auth.json`.
+Buzz strips direct API key variables. A recent TUI selection alone is not a
+remote default. The launcher refuses a missing remote plugin or a different
+agent/model before forwarding prompts. Use `AIDEVOPS_OPENCODE_PROFILE=v1`
+for explicit rollback; pinned V1 anchors are unchanged.
+
+Set `AIDEVOPS_PROVIDER_ALLOWLIST` and/or `AIDEVOPS_MODEL_ALLOWLIST` in the
+operator environment before starting V2. These comma-separated exact IDs
+intersect with each other and, for workers, `AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST`.
+The V2 plugin checks interactive, ACP, child and headless requests. `opencode`
+(Zen) and `openrouter` require explicit inclusion by provider, full model ID,
+or the managed config's `enabled_providers`. For example, `openai/example`
+does not permit `openrouter/openai/example`. `disabled_providers` still wins.
+Replacing `tiers.thinking.models` in a custom routing table also changes the
+advisor default unless that table sets `specialist_advisor` explicitly.
+
 The canonical custom-harness manifest is machine-neutral. Materialization binds
 the stable absolute aidevops launcher and the absolute, registered project root
 used as the trust anchor. It sets both the aidevops trust binding and Buzz's

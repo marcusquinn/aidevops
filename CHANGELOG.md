@@ -10,6 +10,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.405] - 2026-12-12
+
+### Added
+
+- migrate saved V1 conversations with verified V2 recovery (#42747)
+
+### Changed
+
+- Maintenance: sync GitHub issue state to TODO.md [skip ci] (#42777)
+
+### Fixed
+
+- accept bracketed routes and preserve patterns across marker changes (#42790)
+- confine OpenCode v2 undo snapshot capture (#42716)
+- prefix footprint helper locals to avoid result-var shadowing (#42787)
+- isolate native guard, offline preclaim and installer fixtures on macOS (#42785)
+- retain remote AI review holds without granting retry authority (#42782)
+- exempt consolidation-task from footprint overlap gate (#42781)
+- recover blocked scope checkpoints and published dead-session conflicts (#42776)
+- verify contributor permissions for supersession markers (GH#42773) (#42774)
+- exclude unenrolled sealed worktrees from reuse instead of refusing dispatch (GH#42771) (#42772)
+- surface CommandParseError reason in lifecycle admission (GH#42769) (#42770)
+- separate missing deliverables from zero runtime activity (#42768)
+- resolve required checks against each verified PR base (GH#42763) (#42765)
+- surface blocked entries without re-arm evidence (#42766)
+- recover short local-admission preflight deferrals (GH#42756) (#42757)
+- ignore narrative dependency mentions (#42753)
+
 ## [3.39.404] - 2026-12-12
 
 ### Added

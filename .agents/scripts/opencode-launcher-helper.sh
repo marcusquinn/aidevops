@@ -2290,12 +2290,14 @@ resolve_remote_interactive_acp_runtime() {
             esac
         fi
         if [[ -n "${v2_bin}" ]]; then
-            if v2_tui_runtime_ready; then
+            # Even an explicit v2 selection cannot bypass remote authorization.
+            if _REMOTE_ACP_ROUTE=$(python3 "${SCRIPT_DIR}/opencode-runtime-profile.py" v2-readiness --acp) && [[ -n "${_REMOTE_ACP_ROUTE}" ]]; then
                 _REMOTE_ACP_PROFILE="v2"
                 _REMOTE_ACP_BINARY="${v2_bin}"
                 return 0
             fi
-            print_info "OpenCode V2 not ready (${V2_NOT_READY_REASON}); falling back to V1 for ACP. Run 'aidevops opencode-runtime status' for V2 setup." >&2
+            print_error "Remote ACP refused: ${_REMOTE_ACP_ROUTE:-cannot verify V2 route}. Select V1 explicitly for rollback." >&2
+            return 1
         elif [[ "${AIDEVOPS_OPENCODE_PROFILE:-}" == "v2" ]]; then
             print_error "AIDEVOPS_OPENCODE_PROFILE=v2 requested, but opencode2 shim is unavailable"
             return 1
@@ -2320,6 +2322,7 @@ run_remote_interactive_session() {
 
 	if [[ "${acp_profile}" == "v2" ]]; then
 		cd "${canonical_dir}" || return 1
+		export AIDEVOPS_REMOTE_ACP_ROUTE="${_REMOTE_ACP_ROUTE}"
 		export AIDEVOPS_SESSION_ORIGIN=interactive
 		export AIDEVOPS_REMOTE_INTERFACE=1
 		export AIDEVOPS_REMOTE_PROJECT_ROOT="${canonical_dir}"
@@ -2329,7 +2332,8 @@ run_remote_interactive_session() {
 		export OPENCODE_DISABLE_SHARE=1
 		# OpenCode V2 `acp` rejects V1's `--cwd` flag; cwd is bound via process
 		# cwd and team-interface-acp-cwd-proxy.mjs JSON-RPC session params.
-		exec "${opencode_binary}" acp
+		exec node "${SCRIPT_DIR}/team-interface-acp-cwd-proxy.mjs" --cwd "${canonical_dir}" \
+			--no-publish -- "${opencode_binary}" acp
 		return 1
 	fi
 
