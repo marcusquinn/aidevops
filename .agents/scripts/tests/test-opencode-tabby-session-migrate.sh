@@ -140,6 +140,8 @@ tokens = [
     tab("AlreadyV2", projects["b"], "OC | v2", args="exec aidevops opencode2 --tabby-shell"),
     tab("Defect", m_defect, "OC | defect"),
 ]
+recovery_json.with_name("ambiguous.json").write_text(json.dumps(tokens))
+tokens[-2] = tab("AlreadyV2", projects["e"], "OC | v2", args="exec aidevops opencode2 --tabby-shell")
 recovery_json.write_text(json.dumps(tokens))
 PY
 
@@ -229,6 +231,12 @@ printf 'Test 2: explicit selection rules\n'
 TITLE_REF=$(ref_of SplitTitle)
 ARCH_REF=$(ref_of Archive)
 DIR_REF=$(ref_of DirOnly)
+ambiguous=$(mig tabby apply --recovery-json "${TMP_DIR}/ambiguous.json" --select "$(ref_of Suffix)" 2>&1 || true)
+if grep -q 'ambiguous OpenCode launch directory' <<<"$ambiguous"; then
+	pass "an unselected V2 tab sharing the launch directory prevents a claim"
+else
+	fail "shared launch directory not rejected: $ambiguous"
+fi
 if mig tabby apply --recovery-json "$RECOVERY_JSON" >/dev/null 2>&1; then
 	fail "apply without a selection succeeded"
 else
@@ -336,7 +344,13 @@ else
 fi
 
 printf 'Test 6: rollback restores V1 markers and removes claims\n'
+touch "${RECOVERY_ROOT}/ses_suffix00AAAA1234BB/.interrupted.tmp"
 rb_out=$(bash "$SWITCH_HELPER" migrate-tabby-sessions rollback 2>&1)
+if [[ -f "${RECOVERY_ROOT}/ses_suffix00AAAA1234BB/.interrupted.tmp" && ! -e "${RECOVERY_ROOT}/ses_suffix00AAAA1234BB/recovery.json" ]]; then
+	pass "rollback preserves unrelated files while removing the migration marker"
+else
+	fail "nonempty marker directory mishandled"
+fi
 if cmp -s <(sha256sum <"${RECOVERY_ROOT}/ses_exact0000001/recovery.json") <(printf '%s  -\n' "$EXACT_BEFORE") &&
 	[[ ! -e "${RECOVERY_ROOT}/ses_title0000003" && ! -e "${RECOVERY_ROOT}/ses_arch0000004" ]] &&
 	[[ -z "$(find "${RECOVERY_ROOT}/launch-claims" -name '*.claim' 2>/dev/null)" ]] && grep -q 'V1 marker restored' <<<"$rb_out"; then

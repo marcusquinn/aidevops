@@ -47,11 +47,12 @@ def verify_transcript_parity(v1_db: Path, v2_db: Path, session_id: str) -> tuple
         return False, "v1-session-missing"
     try:
         with open_sqlite_ro(v1_db) as conn:
-            payload = build_import_payload(rows[0], read_v1_session_messages(conn, session_id))
+            payload = build_import_payload(rows[0], read_v1_session_messages(conn, session_id),
+                                           require_full_content=True)
     except sqlite3.Error:
         return False, "v1-unreadable"
     if payload is None:
-        return False, "invalid-schema"
+        return False, "invalid-schema-or-unsupported-content"
     try:
         v2 = _v2_messages(v2_db, session_id)
     except sqlite3.Error:
@@ -67,7 +68,10 @@ def _message_problem(want: dict[str, Any], got: dict[str, Any]) -> str:
     time_obj = got.get("time")
     if not isinstance(time_obj, dict):
         return "assistant-time-missing"
-    return "" if "completed" in time_obj else "assistant-incomplete"
+    completed = time_obj.get("completed")
+    if not isinstance(completed, int) or isinstance(completed, bool):
+        return "assistant-incomplete"
+    return "" if completed == want["time"]["completed"] else "assistant-completion-mismatch"
 
 
 def _compare_messages(expected: dict[str, dict[str, Any]], v2: dict[str, dict[str, Any]]) -> tuple[bool, str]:
