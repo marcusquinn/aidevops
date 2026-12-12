@@ -13,6 +13,7 @@ import { createOutputSandboxReader, createOutputSandboxRecorder } from "./bounde
 import { compactingHook } from "./compaction.mjs";
 import { createCompactionAutoContinueGuard } from "./compaction-lifecycle.mjs";
 import { createV2CompactionReplay } from "./compaction-replay-v2.mjs";
+import { compactV2Reminders } from "./v2-instruction-reminders.mjs";
 import { INTENT_FIELD } from "./intent-tracing.mjs";
 import { loadModelRouting } from "./model-routing.mjs";
 import { getOnDemandMcpAgents } from "./mcp-registry.mjs";
@@ -57,7 +58,7 @@ import { adaptToolDefinition } from "./tool-definition.mjs";
 import { createTools, tool } from "./tools.mjs";
 import { createSchemaGatedTools } from "./tool-schema.mjs";
 import { createTtsrHooks, isPluginGreetingEnabled } from "./ttsr.mjs";
-import { createRootSessionGreetingGate } from "./root-session-greeting-gate.mjs";
+import { createRootSessionGreetingGate, useV2VersionMetadata } from "./root-session-greeting-gate.mjs";
 import { isAcpServer, isHeadless } from "./proxy-lifecycle.mjs";
 import { createV2McpActivationTool, createV2McpRuntime } from "./v2-mcp-adapter.mjs";
 import {
@@ -487,8 +488,7 @@ export async function setupAidevopsV2(ctx) {
       initializedAtMs,
       runtimeName: "OpenCode",
       runtimeVersion,
-      // The V2 config AGENTS.md is the framework guide, not the V1 greeting
-      // fallback, so the plugin block stays the greeting source (GH#32444, GH#32498).
+      versionOnly: useV2VersionMetadata(),
       greetingEnabled,
     });
     const compactionContinuation = createCompactionAutoContinueGuard(client, { qualityLog });
@@ -593,7 +593,11 @@ export async function setupAidevopsV2(ctx) {
       compactionReplay.inject(event);
       const input = v1HookInput(event);
       sessionModels.remember(event.sessionID, input.model.modelID);
-      const legacy = { system: systemStrings(event.system), messages: event.messages, messageFormat: "v2" };
+      const legacy = {
+        system: systemStrings(event.system),
+        messages: compactV2Reminders(event.system, event.messages),
+        messageFormat: "v2",
+      };
       await systemTransformHook(input, legacy);
       await applyV2ContextSteering({
         includeSteering,

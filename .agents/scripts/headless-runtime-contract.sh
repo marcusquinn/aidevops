@@ -142,7 +142,7 @@ EOF
 	return 0
 }
 
-# Terminal blocker classes, integration recovery and the activity watchdog.
+# Terminal blocker classes and integration recovery. The watchdog always stays inline.
 _worker_headless_contract_blocker_text() {
 	cat <<'EOF'
 
@@ -291,6 +291,12 @@ and scope-guard checks still apply. Keep sensitive evidence in protected telemet
 Do not invent classes or emit multiple reason lines. Keep raw stderr, private paths, secrets,
 and sensitive evidence in protected telemetry; public recovery messages are
 runtime-generated from allowlisted reason/action text, never copied model prose.
+EOF
+	return 0
+}
+
+_worker_headless_contract_watchdog_text() {
+	cat <<'EOF'
 
 Activity watchdog constraint -- CRITICAL:
 A continuous watchdog monitors your output. If you produce no tool calls or text
@@ -353,6 +359,37 @@ _worker_headless_contract_text() {
 	_worker_headless_contract_setup_text
 	_worker_headless_contract_execution_text
 	_worker_headless_contract_blocker_text
+	_worker_headless_contract_watchdog_text
+	_worker_headless_contract_exit_text
+	return 0
+}
+
+# Stage ONLY the uncommon decision protocol, beside an already protected seed.
+# Match the complete framework suffix, not a marker in user/issue content. Keep
+# the original intact for fallback, resumed seeds and all other transports.
+_worker_stage_recovery() {
+	local seed="$1"
+	local directory="$2"
+	local contract="" recovery="" prefix=""
+	contract=$(_worker_headless_contract_text) || return 1
+	[[ -n "$contract" && "$seed" == *$'\n\n'"$contract" ]] || return 1
+	prefix="${seed%"$contract"}"
+	recovery=$(_worker_headless_contract_blocker_text) || return 1
+	[[ -n "$recovery" ]] || return 1
+	printf '%s\n' "$recovery" >"$directory/worker-recovery.md" || return 1
+	[[ -r "$directory/worker-recovery.md" && "$(<"$directory/worker-recovery.md")" == "$recovery" ]] || return 1
+	printf '%s' "$prefix"
+	_worker_headless_contract_setup_text
+	_worker_headless_contract_execution_text
+	printf '\nMandatory recovery reference (Read this exact file only): %s/worker-recovery.md\n' "$directory"
+	cat <<'EOF'
+Read it BEFORE deciding a scope, access, dependency, contention, external event, input or integration problem, or reporting BLOCKED. Do not search temp storage. If unavailable, Read the deployed ~/.aidevops/agents/scripts/headless-runtime-contract.sh from _worker_headless_contract_blocker_text through _worker_headless_contract_recovery_text. Never invent a reason or grant.
+- Before edits, discover and add missing ### Files Scope to the assigned issue via gh-write-helper.sh issue edit and re-read. Never cross excluded paths or hard boundaries.
+- Stop on denied access or runner-local source HTTP 429/403; preserve the checkpoint, follow the source cooldown protocol immediately. Never retry denied reads, switch network/VPN, bypass guards, install missing tools or clear locks.
+- Check declared local tools, CI equivalents and allowed substitutes; check trusted precedents before requesting input. Preserve locks, respect bounded waits and distinguish runner-local failures from permissions.
+- In the SAME final assistant message put BLOCKED: <evidence>, one supported TERMINAL_BLOCKER_REASON line if established (none if unknown), required owner/question or trigger and any INTEGRATION_RECOVERY_REQUEST exactly as specified. Sensitive evidence stays private.
+EOF
+	_worker_headless_contract_watchdog_text
 	_worker_headless_contract_exit_text
 	return 0
 }

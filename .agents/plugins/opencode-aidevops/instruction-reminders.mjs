@@ -16,8 +16,7 @@ import { duplicateInstructionReference } from "./context-catalogue.mjs";
 // tool result is stored, so later requests replay identical bytes and the prompt
 // cache prefix stays stable. Differing, unreadable or unmatched content is kept.
 //
-// OpenCode 2 loads nearby instructions as a separate synthetic message instead
-// of Read output, so this compactor is a no-op there (no `metadata.loaded`).
+// OpenCode 2 supplies separate synthetic messages; see v2-instruction-reminders.mjs.
 
 const MAX_SESSIONS = 200;
 const INSTRUCTION_HEADER = /(?:^|\n)Instructions from: ([^\n]+)\n/g;

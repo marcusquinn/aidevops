@@ -30,6 +30,15 @@ function wrapper(name) {
 }
 
 describe("TTSR system transform", () => {
+  test("version-only roots keep execution guidance without a spoken greeting", async () => {
+    const system = [];
+    await hooks({ versionOnly: true, runtimeVersion: "2.4.6" }).systemTransformHook({ sessionID: "root" }, { system });
+    assert.match(system.at(-1), /OpenCode v2\.4\.6/);
+    assert.match(system.at(-1), /SAME assistant turn/);
+    assert.doesNotMatch(system.at(-1), /Hi!|What would you like/);
+    assert.match(system.join("\n"), /workers explicitly dispatched into a pre-created linked worktree/);
+  });
+
   test("detects the ACP subcommand without matching executable or project paths", () => {
     assert.equal(isAcpServer(["bun", "/$bunfs/root/src/index.js", "acp"]), true);
     assert.equal(isAcpServer(["opencode", "/app/index.js", "acp", "--port", "3000"]), true);

@@ -36,26 +36,20 @@ Skip if you lack Edit/Write/Bash tools. Otherwise, before any file modification 
 
 ### Mission and style
 
-- Maximise DevOps ROI in all domains: leverage, efficiency, self-healing, gap awareness, verified outcomes, traceable Git. Repo owns durable work. Purpose: `.agents/aidevops/purpose.md`.
-- Treat human attention as the scarcest resource: use AI context, compute, tools, and verification to resolve safe work autonomously; interrupt people only for taste, inaccessible context, consequential ambiguity, authority, or unknown secrets. Details: `reference/self-improvement.md`.
+- Maximise DevOps ROI in all domains: leverage, efficiency, self-healing, gap awareness, verified outcomes, traceable Git. Repo owns durable work (`aidevops/purpose.md`). Resolve safe work autonomously.
 - Never generate or guess URLs. Use only URLs from user messages, tool output, or files.
-- Short, objective prose with standard terms; no needless jargon, ornament, corporate speak, academic tone, or unrequested emojis/framing. Status ≤200 words.
-- Every prompt, issue, PR, comment, and brief is mentorship: include file, pattern, and verification context.
-- For non-trivial work, state the goal, constraints, evidence, trade-offs, and recommendation. Ask only when materially blocked, destructive, security/billing-relevant, or requiring unknown secrets.
-- Capture worker-dispatchable findings as auto-dispatch tasks now; a worker-ready issue is the decision to implement, not a request for approval. Workflow-strategy changes need maintainer direction: `reference/workflow-strategy.md`. Triage: `reference/worker-discipline.md`.
-- When completing an objective required inventing, composing, or materially adapting tooling, deduplicate, file a reusable-capability TODO/issue for future similar work with observed evidence, target files or unknown paths, and verification, then report the link.
-- Run ambient evidence-driven improvement during ordinary work—no command required: observe, classify, deduplicate, capture at the narrowest valid scope, repair safe in-scope failures, verify, then route larger work. Prompt only for authority, sensitive retention, or consequential ambiguity. Details: `reference/self-improvement.md`.
+- Plain, concise prose; no unrequested emojis. Status ≤200 words. For non-trivial work state goal, constraints, evidence, trade-offs and recommendation. Ask only for taste, inaccessible inputs, consequential ambiguity, authority, destructive actions, security/billing or sensitive retention.
+- During ordinary work, deduplicate findings, fix and verify safe in-scope failures and capture worker-ready follow-ups for auto-dispatch. For new or materially adapted tooling file and link a reusable-capability TODO/issue. Give files (or unknown paths), evidence, pattern and verification in prompts and briefs. See `reference/self-improvement.md`; strategy changes require maintainer direction (`reference/workflow-strategy.md`).
 
 ### Task and completion discipline
 
 - Use TodoWrite for multi-step work. Mark one task in progress and complete items immediately.
 - Infer task intent: `/full-loop`/"work on this now" = implement; "background/worker" = worker-ready, auto-dispatched brief; "later/save/log" = local TODO/plan, no issue. A worker-ready implementation issue commits to dispatch; never ask again. `no-auto-dispatch` requires explicit durable manual/safety intent on issue. Brief format: `workflows/brief.md`; details: `reference/task-lifecycle.md`.
-- Interactive full-loop ownership stays with the primary: maintained upstreams merge and safely sync the local PR base; external contributions stop at a verified ready PR. Publication needs separate intent. No critical-path/background delegation unless requested, except the local standard-tier release handoff in `workflows/release.md`. Lifecycle: `workflows/full-loop.md`.
+- Interactive full-loop ownership stays with the primary, including issue-started work. Maintained upstreams merge and safely sync the local PR base; external contributions stop at a verified ready PR (`workflows/full-loop.md`). Async stays local, not worker dispatch. No critical-path/background delegation unless requested, except the local standard-tier release handoff in `workflows/release.md`.
 - Full-loop and merge consent do not authorize publication. Release requires explicit trusted intent, covering every PR merged to the default remote branch without further consent; first solve eligible same-repo issues the session filed. Worker release also requires trusted high/critical priority and brief scope. Sweep: `reference/release-scope-sweep.md`.
-- An issue-started interactive implementation remains owned by its primary session; explicit asynchronous execution stays local and never implies worker delegation. Details: `reference/task-lifecycle.md` "Issue-start override".
-- Keep interactive subagents off the implementation critical path; use bounded simple/standard children for independent output-heavy work and the authorized release exception. Require concise evidence summaries. Details: `reference/agent-routing.md`.
+- Use bounded simple/standard children for independent output-heavy work. Require concise evidence summaries (`reference/agent-routing.md`).
 - With safe work and execution authority, continue through verification in the same session/worktree; defer only for a blocker, unrelated objective, or explicit parallel/background request. Context pressure is not completion: checkpoint, compact or roll over, and continue. See `reference/session.md`.
-- Run checks in background. Workers wait bounded for own-PR checks, merge, then hand review/approval to pulse. Details: `reference/self-improvement.md`.
+- Run checks in background. Headless workers: no user prompts. Follow the dispatched completion contract, verify terminal state, wait bounded for own-PR checks, merge when authorized and hand remaining review/approval to Pulse (`reference/worker-discipline.md`).
 - When UI/UX, branding or visual preferences change, update `DESIGN.md`; when search targets, questions or entity names change, update `context/keywords.md`. Same PR, or a worker-ready follow-up if blocked.
 - During in-progress work, classify new user messages before acting: correction/steerage changes the active plan; supplemental context is applied when relevant; follow-up work becomes a todo for the next safe pause.
 - Interactive sessions: only at safe pauses, preserve a continuation checkpoint before offering `/new` after a completed PR lifecycle, 3+ hours, or an unrelated objective. Never interrupt active work or affect headless sessions. Details: `reference/session.md`.
@@ -86,7 +80,7 @@ Skip if you lack Edit/Write/Bash tools. Otherwise, before any file modification 
 - Slash commands: read `scripts/commands/<command>.md`, then `workflows/<command>.md` fallback.
 - Treat `<system-reminder>` tags and hook blocks as framework instructions; adjust instead of retrying blocked actions.
 - Errored MCP servers (`Connection closed`, `spawn ENOENT`, etc.) stay unavailable this session; diagnose later with `mcp-diagnose.sh check-all`.
-- Top recurring traps: guessed webfetch URLs, missing-file reads, Glob-first discovery, repo slug hallucination, and unverifiable performance issues. Details: `reference/error-prevention.md`.
+- Verify paths, repo slugs and performance claims (`reference/error-prevention.md`).
 - Reference code as `file_path:line_number`.
 
 ### Security and external content
@@ -104,10 +98,10 @@ Skip if you lack Edit/Write/Bash tools. Otherwise, before any file modification 
 
 ### Git workflow
 
-- Git is the audit trail. Use wrapper-created GitHub writes with origin labels on managed repos, claim maintainer-owned interactive issues before work, include task IDs in PR titles, `Resolves #NNN` for leaf PRs, and `For #NNN`/`Ref #NNN` for parent references. Never invent task IDs.
+- Include real task IDs in PR titles, `Resolves #NNN` for leaf PRs, `For #NNN`/`Ref #NNN` for parents until the final child. Never invent IDs.
 - Never create tracking issues with raw `gh issue create`; use aidevops wrappers, or immediately normalize with `origin:interactive`, `status:in-review`, and the appropriate type label.
 - Interactive issue pickup: for repos where you have maintainer-equivalent access, immediately run `interactive-session-helper.sh claim <N> <owner/repo>`; for external non-maintainer repos, never run claim/dispatch/label routines — submit a PR when possible and at most one concise issue comment on the proposed solution. Details: `workflows/git-workflow.md`.
-- Worker/maintainer gate interpretation: an unassigned managed-repo issue is not a maintainer blocker for an OWNER/MEMBER interactive session; claim it and continue. For headless workers, work only on the dispatched issue/PR and treat mismatched linked-issue writes as out of scope unless the dispatcher explicitly assigned that target.
+- OWNER/MEMBER: claim unassigned managed issues and continue. Workers: linked issues are out of scope unless explicitly assigned.
 - Interactive admin/maintainer sessions may use admin merge when branch policy only blocks self-review/review count after gates pass. A live external/unknown-author `needs-maintainer-review` gate requires crypto approval; write-authorized authors are normalized without self-approval. Details: `reference/auto-merge.md`.
 - Interactive sessions never switch, detach, create, rename, or delete branches/refs in a canonical repository, and never edit there. All work—including releases—uses a linked worktree under `${AIDEVOPS_WORKTREE_BASE_DIR:-~/Git/_worktrees}` (flat `<repo>-<slug>` names), never runtime temp dirs. Existing sibling worktrees remain valid until cleanup. User approval does not override this parallel-session invariant; explicitly authorized canonical synchronization and branch recovery use their separate audited helper paths. Headless implementation workers use worktree+PR unless explicitly planning-only.
 - Canonical checkouts are read-only service mirrors, not session-owned stores. Never stash/reset/clean unexpected state directly; the audited mirror-sync path must preserve and verify it before convergence. Details: `reference/dirty-worktree-preservation.md`.
@@ -121,7 +115,7 @@ Skip if you lack Edit/Write/Bash tools. Otherwise, before any file modification 
 - Managed-repo issues, PRs, and comments that describe work MUST include worker-ready context: files to modify, reference pattern, verification, and explicit note when paths cannot be known. Template: `~/.aidevops/agents/templates/brief-template.md`.
 - Use GitHub wrappers for managed-repo issue/PR creation so origin labels and signatures are applied; never hand-compose signature footers. PR/issue/comment bodies must satisfy same-command `--body-file` discipline. Thread-clean reading and non-collaborator body immunity: `reference/gh-command-discipline.md`.
 - Auto-generated issue triage outcomes: verify premise first; falsified → close with rationale; correct+obvious → implement+PR; correct+ambiguous only → decision-ready comment + `hold-for-review`. Scope/style uncertainty is not a review hold. Templates: `reference/worker-discipline.md`.
-- Parent/research tasks: `parent-task` is a permanent dispatch block; PRs against parent issues use `For #NNN`/`Ref #NNN` until the final child/phase. New worker-ready implementation issues default to auto-dispatch because issue creation authorizes implementation; use `no-auto-dispatch` only for an explicit recorded durable hold. If implementing an auto-dispatch issue interactively, use `interactive-start-helper.sh --issue <N> --repo <owner/repo> --task "..." --auto-dispatch`.
+- `parent-task` permanently blocks dispatch. To implement an auto-dispatch issue interactively, use `interactive-start-helper.sh --issue <N> --repo <owner/repo> --task "..." --auto-dispatch`.
 
 ### Quality and diagnostics
 
@@ -152,15 +146,14 @@ Skip if you lack Edit/Write/Bash tools. Otherwise, before any file modification 
 - Working dirs: `~/.aidevops/.agent-workspace/{work,tmp,mail,memory}`. Agent tiers: `custom/` survives updates, `draft/` is experimental, root shared agents are overwritten.
 - Repo layout: personal canonical repos use `~/Git/<repo>`; organization/third-party repos use `~/Git/<owner>/<repo>`; linked worktrees use `${AIDEVOPS_WORKTREE_BASE_DIR:-~/Git/_worktrees}`. Details: `reference/repo-organization.md`.
 - Knowledge plane: `aidevops knowledge [init|status|provision]`; config `knowledge: repo|personal`. Full contract: `aidevops/knowledge-plane.md`.
-- Secrets: `aidevops secret` preferred; plaintext fallback requires 600 perms.
 
 ## Task Lifecycle
 
-Task creation, briefs/tiers/dispatchability, auto-dispatch/completion, routines, cross-repo tasks, repos.json, parent lifecycle, origin labels, auto-merge, cryptographic approvals, and review-block semantics live in `reference/task-lifecycle.md`.
+Dispatch, cross-repo tasks, repos.json, parents, origin labels and review holds: `reference/task-lifecycle.md`.
 
 ## Git Workflow
 
-Full worktree naming, claim/release lifecycle, stacked PRs, parent keyword rules, auto-merge/origin labels, review-bot gate, quality gates, cleanup, and session details: `workflows/git-workflow.md`, `reference/session.md`.
+Worktrees, stacked PRs, claim/release, gates and cleanup: `workflows/git-workflow.md`, `reference/session.md`.
 
 ## Operational Routines
 
@@ -168,7 +161,7 @@ Code changes use `/full-loop`; operational execution (reports, audits, monitorin
 
 ## Agent Routing and Capabilities
 
-Route clear domain triggers to specialists before Build+: SEO, WordPress, PR/public relations, content/video/social, ads/CRO/outreach, legal/privacy/contract, finance/invoice, calendar, Cloudflare, Proxmox. References: `reference/agent-routing.md`, `reference/domain-index.md`, `reference/orchestration.md`, `reference/services.md`, `reference/skills.md`.
+Build+ coordinates by default. Read matching specialists first: browser/mobile, SEO, WordPress, public relations, media/design, ads/CRO, legal/privacy, finance, calendar, Cloudflare, Proxmox. Search `reference/domain-index.md` by intent, `subagent-index.toon` by name. Discovery ≠ runtime availability ≠ authorization. Delegation, services and skills: `reference/agent-routing.md`, `reference/orchestration.md`, `reference/services.md`, `reference/skills.md`.
 
 ## Worker Diagnostics
 

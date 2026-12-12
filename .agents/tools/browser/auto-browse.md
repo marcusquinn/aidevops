@@ -52,7 +52,7 @@ Auto-browse is not a new browser engine. It is a controller that decides when to
 | Authenticated dashboard export | curl-copy/sweet-cookie/DevTools network | Endpoint cannot be isolated or action sequence required |
 | Known form/navigation flow | Standalone Playwright (Brave preferred)/playwright-cli/agent-browser | Login persistence or interactive user-browser access needed |
 | Recurring logged-in workflow | dev-browser or persistent Playwright profile | User's live browser is required |
-| Interactive existing user session | Playwright Extension or chromium-debug-use | User is unavailable or flow must become isolated/repeatable |
+| Explicit everyday browser request (interactive only) | Paired `opencode-browse` (`opencode-browse.md`); existing tabs require user handoff | Offer pairing, selected-tab Playwright Extension or a dedicated profile; workers and CI stay isolated |
 | Unknown/dynamic UI | Playwright with bounded selector discovery | If selectors fail, browser-use CLI 3.0; vision-only/canvas paths may need Skyvern or Browser Use Cloud |
 | Profile/proxy/geo isolation | browser-profiles/proxy-integration | Only after explicit authorization |
 

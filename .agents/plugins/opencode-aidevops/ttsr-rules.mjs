@@ -52,9 +52,9 @@ export const BUILTIN_TTSR_RULES = [
     id: "pre-edit-check",
     description: "Run pre-edit-check.sh before modifying files",
     pattern: "(?:I'll (?:create|modify|edit|write)|Let me (?:create|modify|edit|write)).*(?:on main|on master)\\b",
-    correction: "Run pre-edit-check.sh before modifying files. NEVER edit on main/master branch.",
+    correction: "Never edit a canonical checkout. Run pre-edit-check.sh unless the trusted dispatcher already prepared this worker's linked worktree.",
     severity: "error",
-    systemPrompt: "Before ANY file modification: run pre-edit-check.sh. NEVER edit on main/master.",
+    systemPrompt: "Before edits run pre-edit-check.sh. Exception: workers explicitly dispatched into a pre-created linked worktree must use it, not recreate or recheck it. NEVER edit canonical main/master.",
   },
   {
     id: "mission-first-verification",

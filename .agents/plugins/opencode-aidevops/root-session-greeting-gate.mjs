@@ -3,6 +3,35 @@
 
 const GREETING_SKIP_LOG_LIMIT = 256;
 const ROOT_LOOKUP_CACHE_LIMIT = 256;
+const MAX_PINNED_GREETINGS = 500;
+
+/**
+ * Resolve the greeting block once per session and replay the same bytes on
+ * every later request (GH#32744). The block sits inside the cached framework
+ * prefix, so re-reading VERSION after a mid-session deploy would otherwise
+ * rewrite that prefix for every open session. Requests without a session ID
+ * are resolved fresh and never cached.
+ * @param {Map<string, string>} pinned
+ * @param {string | undefined} sessionID
+ * @param {() => string} build
+ * @returns {string}
+ */
+export function pinSessionGreeting(pinned, sessionID, build) {
+  if (!sessionID) return build();
+  const existing = pinned.get(sessionID);
+  if (existing !== undefined) return existing;
+  const greeting = build();
+  pinned.set(sessionID, greeting);
+  if (pinned.size > MAX_PINNED_GREETINGS) pinned.delete(pinned.keys().next().value);
+  return greeting;
+}
+
+// The service has no tty. Retain version metadata for other clients;
+// an explicit greeting preference or disabled slots keep the old path.
+export function useV2VersionMetadata(env = process.env) {
+  return !env.AIDEVOPS_PLUGIN_SESSION_GREETING
+    && !["none", "false"].includes(env.AIDEVOPS_TUI_VERSION_SLOTS?.trim());
+}
 
 /**
  * Greeting gate for OpenCode 1 and 2: every request of a root interactive

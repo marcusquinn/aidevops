@@ -7,6 +7,16 @@ Read subagents on-demand when trigger words clearly match. Full index: `subagent
 
 This index describes what is catalogued, not what is usable now. Query `scripts/capability-readiness-helper.py query [capability] --runtime <runtime>` and gate routing with its `route` command. Canonical machine-readable definitions and generated counts are in `configs/capability-registry.json` and `reference/capability-registry.md`.
 
+## Build entry points
+
+Before implementation, read only the matching guides. Use the table below for other intents and related tools.
+
+- Images/thumbnails: `content/production-image.md`. Video/animation: `content/production-video.md` + `tools/video/video-prompt-design.md`. Audio/voice: `content/production-audio.md` + `tools/voice/speech-to-speech.md`.
+- UGC/ads/social: `content.md` → `content/story.md` → relevant `content/production-*.md`. SEO/blog: `seo/` + `content/distribution-*.md`. WordPress: `tools/wordpress/wp-dev.md`.
+- UI/layout/CSS: `tools/design/design-md.md`, `workflows/ui-verification.md`, `tools/ui/frontend-debugging.md`; add Playwright emulation only for an explicit or risk-justified browser matrix. Accessibility: `tools/accessibility/accessibility-audit.md`.
+- Design system/brand/style: under `tools/design/` read `design-md.md`, `design-inspiration.md`, `ui-ux-inspiration.md`, `ui-ux-catalogue.toon` and `brand-identity.md`.
+- Browser: `tools/browser/browser-automation.md` → `tools/browser/playwright.md` for isolated automation, `tools/browser/opencode-browse.md` for explicitly requested interactive everyday browser access.
+
 ## View boundaries
 
 - `subagent-index.toon` owns primary-agent registration. Its broad triggers choose a coordinator; they do not establish a user-intent route or service readiness.
