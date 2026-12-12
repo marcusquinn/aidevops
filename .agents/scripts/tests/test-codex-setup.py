@@ -34,6 +34,8 @@ class CodexSetupTests(unittest.TestCase):
             self.assertEqual(first, (root / "AGENTS.md").read_text())
             self.assertIn("Personal instructions\n", first)
             self.assertIn("build-plus.md", first)
+            self.assertIn("interactive coordinator across domains", first)
+            self.assertIn("reference/interactive-capabilities.md", first)
             self.assertEqual((root / "AGENTS.override.md").read_text(), "Override\n")
 
     def test_malformed_markers_unchanged(self):

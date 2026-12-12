@@ -189,7 +189,7 @@ registers specialist workers as `mode: primary` with `hidden: true`: `run
 exceptions (notably `aidevops.md`). Personal profiles and host controls are
 separate. Visibility never changes permissions.
 
-For the expanded selector, export `AIDEVOPS_SHOW_SPECIALISTS=1` before
+For the expanded selector, export `AIDEVOPS_SPECIALIST_VISIBILITY=show` before
 regenerating config and starting OpenCode. Unset it and regenerate to revert.
 Restart the host, including the V2 service: plugin registration reads its own
 process environment. For direct guidance without switching, use

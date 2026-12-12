@@ -383,13 +383,6 @@ Use a 4px base with an 8px rhythm:
 - Populate unlocked reference inventory only from the deterministic names-only helper contract. Validate bounds, ordering, names, backend health, helper ownership, and a post-read unlocked state; locked, unknown, malformed, timed-out, and lock-raced responses clear names immediately.
 - Use compact border-led cards, fluid 210px minimum metric/capability grids, a desktop table that becomes labelled cards below 720px, cyan primary setup/unlock actions (the standard primary button), and visible focus rings even when decorative borders are hidden.
 
-## Interactive agent selection
-
-Show Build+ as the default aidevops entry point across hosts. Users describe
-the task without first choosing a domain. Keep specialist names discoverable
-through guidance and optional advanced selection. Never hide personal agents
-to simplify the framework list or use visibility to signal permissions.
-
 ## Logo and icon rules
 
 App-specific rules; construction values live in the Brand core.
@@ -480,6 +473,16 @@ Don't:
   distinguish view-only changes from authoritative geometry configuration.
 - Exports and verification state remain explicit. Missing outputs are unavailable,
   not fabricated download links or an implication of production certification.
+
+## Interactive agent selection
+
+Build+ is the single default interactive coordinator across domains. Generated
+specialist profiles stay available to direct workers but are hidden from the
+OpenCode picker unless `AIDEVOPS_SPECIALIST_VISIBILITY=show` is set during
+generation and launch. Preserve operator profiles and native fallback; do not
+turn catalogue discovery into a mandatory domain-selection screen. See
+`.agents/reference/interactive-capabilities.md` for the portable catalogue and
+unchanged browser, MCP and completion boundaries.
 
 ## Agent Prompt Guide
 

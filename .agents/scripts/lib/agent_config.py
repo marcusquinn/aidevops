@@ -233,6 +233,11 @@ def get_agent_config(display_name, filename, subagents=None, model_tier=None):
     return config
 
 
+def specialists_visible():
+    """Opt back into the specialist picker without changing worker registration."""
+    return os.environ.get("AIDEVOPS_SPECIALIST_VISIBILITY", "hide") == "show"
+
+
 def sort_key(name):
     """Sort key: ordered agents first, then alphabetical."""
     if name in AGENT_ORDER:
@@ -308,10 +313,11 @@ def discover_primary_agents(agents_dir):
 
     # Do not hide personal profiles or narrow a partial installation with no
     # coordinator. Keep primary mode for direct unattended --agent selection.
-    if "Build+" in primary_agents and os.environ.get("AIDEVOPS_SHOW_SPECIALISTS") != "1":
+    if "Build+" in primary_agents:
+        expanded = specialists_visible()
         for name, profile in primary_agents.items():
-            if name != "Build+" and managed.get(name) == display_to_filename(name) + ".md":
-                profile["hidden"] = True
+            if managed.get(name) == display_to_filename(name) + ".md":
+                profile["hidden"] = name != "Build+" and not expanded
     sorted_agents = dict(sorted(primary_agents.items(), key=lambda x: sort_key(x[0])))
     return primary_agents, sorted_agents, subagent_filtered_count
 

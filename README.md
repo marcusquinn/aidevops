@@ -421,6 +421,12 @@ domain first. For example, ask for an SEO audit and a browser check in the
 same session. Build+ reads the relevant guides and keeps responsibility for
 the result. Unattended jobs can still start directly with a specialist.
 
+OpenCode hides managed specialists from the default picker. Set
+`AIDEVOPS_SPECIALIST_VISIBILITY=show` during configuration generation and host
+launch to restore them. Unset it and regenerate to return to the default.
+Restart the host after configuration changes. Operator profiles are preserved.
+See [interactive capabilities](.agents/reference/interactive-capabilities.md).
+
 | Agent | Focus |
 |---|---|
 | **3D Modelling** | Editable 3D creation, parametric CAD, reconstruction, configurable products, and rendering |
@@ -442,7 +448,8 @@ the result. Unattended jobs can still start directly with a specialist.
 | **Video** | Editing, compositing, grading, animation, source projects, and verified delivery |
 
 Explore guides with `~/.aidevops/agents/scripts/subagent-index-helper.sh profiles`
-or add a term such as `audio` to see matching routes. Tools, services and
+or add a term such as `audio` to see matching routes. You can also use
+`/skills recommend "TASK"`. Tools, services and
 workflows load on demand. For the optional expanded OpenCode selector, see
 [agent configuration](.agents/tools/opencode/opencode.md#maintaining-agent-parity).
 

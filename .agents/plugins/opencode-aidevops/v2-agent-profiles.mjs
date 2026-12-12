@@ -94,7 +94,7 @@ export function registerV2PrimaryProfiles(editor, profiles, env = process.env) {
       // Selector visibility is not permission or worker eligibility. Direct
       // --agent runs require primary mode even for a specialist.
       agent.mode = "primary";
-      agent.hidden = profile.name !== "Build+" && env.AIDEVOPS_SHOW_SPECIALISTS !== "1";
+      agent.hidden = profile.name !== "Build+" && env.AIDEVOPS_SPECIALIST_VISIBILITY !== "show";
       agent.permissions.push(...profile.denied);
     });
   }

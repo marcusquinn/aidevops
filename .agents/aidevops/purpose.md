@@ -41,8 +41,8 @@ progress. This is the intended ownership contract, not a claim that every
 forge-loss recovery path is already proven; `t18404` owns that validation and
 any implementation gaps.
 
-Build+ is the default for development, systems, and apps. Domain primaries add
-focus rather than define a weaker class of work. Delegation may use a relevant
+Build+ is the default interactive coordinator across all domains. Domain guides add
+focus without requiring users to select an agent. Delegation may use a relevant
 primary or a lighter profile with narrower scope, while retaining the same
 applicable safety, authority, and verification boundaries. No covered
 non-coding domain is outside DevOps.

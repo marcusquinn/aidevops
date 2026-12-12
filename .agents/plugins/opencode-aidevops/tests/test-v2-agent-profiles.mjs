@@ -46,7 +46,7 @@ test("V2 exposes one coordinator without removing indexed worker profiles", () =
   assert.deepEqual(target.list().filter((agent) => !agent.hidden).map((agent) => agent.id), ["Build+"]);
   assert.ok(target.list().every((agent) => agent.mode === "primary"));
   const expanded = editor();
-  registerV2PrimaryProfiles(expanded, profiles, { AIDEVOPS_SHOW_SPECIALISTS: "1" });
+  registerV2PrimaryProfiles(expanded, profiles, { AIDEVOPS_SPECIALIST_VISIBILITY: "show" });
   assert.deepEqual(expanded.list(), target.list().map((agent) => ({ ...agent, hidden: false })));
   assert.equal(target.agents.size, profiles.length);
   assert.equal(target.get("PR").system, readFileSync(join(root, "pr.md"), "utf8").trim());
@@ -77,6 +77,11 @@ test("V2 preserves operator agents and restrictive canonical tool rules", () => 
     assert.equal(registerV2PrimaryProfiles(fallback, invalid), false);
     assert.ok(fallback.get("build"));
     assert.equal(fallback.selected, undefined);
+    const operator = editor([{ id: "Build+", mode: "subagent", hidden: true, system: "Custom", permissions: [] },
+      { id: "build", mode: "primary", permissions: [] }]);
+    assert.equal(registerV2PrimaryProfiles(operator, profiles), false);
+    assert.ok(operator.get("build"));
+    assert.equal(operator.get("Build+").system, "Custom");
     writeFileSync(join(root, "review.md"), "---\ntools:\n  shell: maybe\n---\nUnsafe");
     assert.deepEqual(loadV2PrimaryProfiles(root), []);
   } finally {

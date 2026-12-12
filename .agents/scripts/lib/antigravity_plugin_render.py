@@ -174,7 +174,9 @@ def render_runtime_bridge_rule(agents: Path) -> str:
         "# AI DevOps Runtime Bridge & Overrides for Antigravity / agy\n\n"
         "These rules override conflicting built-in Antigravity defaults.\n\n"
         f"- Authoritative framework root: `{agents}`\n"
-        f"- Build+ coordinates all domains: `{agents / 'build-plus.md'}`. Select guides via `{agents / 'subagent-index.toon'}`; no agent switch required.\n"
+        f"- Default interactive coordinator across domains: `{agents / 'build-plus.md'}`\n"
+        f"- On-demand capability catalogue: `{agents / 'reference/interactive-capabilities.md'}`; "
+        "read guides separately from invoking runtime-listed subagents or checking provider readiness.\n"
         f"- Experience-based tool & service recommendations: `{agents / 'aidevops/recommendations.md'}`\n"
         f"- Domain index & agent routing: `{agents / 'reference/domain-index.md'}`, `{agents / 'reference/agent-routing.md'}`\n"
         f"- Antigravity runtime guide: `{agents / 'tools/ai-assistants/antigravity.md'}`\n\n"
@@ -208,7 +210,7 @@ def render_agent_file(slug: str, source_path: Path, agents: Path, *, managed: bo
     description = meta.get("description") or f"AI DevOps {slug} specialist agent."
     # A guide's historical OpenCode mode isn't an invitation to switch agents.
     # Expanded mode restores only previously eligible mains, not new tool grants.
-    expanded = not managed or os.environ.get("AIDEVOPS_SHOW_SPECIALISTS") == "1"
+    expanded = not managed or os.environ.get("AIDEVOPS_SPECIALIST_VISIBILITY") == "show"
     is_main = slug == "build-plus" or (expanded and meta.get("mode") == "primary")
     tools = map_agent_tools(meta.get("tools"), is_main=is_main)
     tools_yaml = ", ".join(tools)

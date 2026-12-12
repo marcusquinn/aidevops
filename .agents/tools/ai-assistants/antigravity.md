@@ -20,7 +20,7 @@ Plugin path: `~/.gemini/config/plugins/aidevops/` (override with `ANTIGRAVITY_CO
 | Manifest & logo | `plugin.json`, `assets/logo.svg` | Registers `aidevops` (enabled by default; user toggle in `config.json` is never overwritten) |
 | Framework rules | `rules/AGENTS.md`, `rules/aidevops-antigravity.md` | Always-on framework rules (auto-split on H2 `##` headings if >23.5 KB to prevent 24 KB truncation) and Antigravity tool bridge |
 | Contextual rules | `rules/aidevops-build-plus.md`, `rules/aidevops-recommendations.md` | `model_decision` rules for Build+ execution and experience-based tool/service recommendations |
-| Main & subagents | `agents/aidevops-*.md` | `aidevops-build-plus` coordinates; indexed specialists are subagents without `invoke_subagent`. Generate with `AIDEVOPS_SHOW_SPECIALISTS=1` to restore only the previous main-capable profiles. |
+| Main & subagents | `agents/aidevops-*.md` | `aidevops-build-plus` coordinates; indexed specialists are subagents without `invoke_subagent`. Generate with `AIDEVOPS_SPECIALIST_VISIBILITY=show` to restore only the previous main-capable profiles. |
 | Workflow skills | `skills/aidevops-*/SKILL.md` | Workflow pointer skills generated from shared `aidevops` command definitions |
 | Safety & lifecycle hooks | `hooks.json` -> `~/.aidevops/agents/hooks/antigravity_lifecycle.py` | `SessionStart`, `PreInvocation`, `PreToolUse`, and `Stop` enforcement via shared safety guards plus cross-session `aidevops sessions` presence and inbox delivery |
 | Wake relay sidecar | `sidecars/session-bus-relay/sidecar.json` -> `~/.aidevops/agents/hooks/antigravity_session_bus_relay.py` | Optional Antigravity App sidecar (user-enabled) that wakes idle App tabs via `agentapi send-message` when peer asks or replies arrive |
