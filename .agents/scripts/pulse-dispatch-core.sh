@@ -984,6 +984,8 @@ _dispatch_metadata_error_is_config() {
 #######################################
 _dispatch_fetch_issue_metadata() {
 	local issue_number="$1" repo_slug="$2"
+	# shellcheck source=./dispatch-preflight-read.sh
+	source "${BASH_SOURCE[0]%/*}/dispatch-preflight-read.sh"
 	local max_attempts="${AIDEVOPS_DISPATCH_METADATA_ATTEMPTS:-2}"
 	local retry_delay="${AIDEVOPS_DISPATCH_METADATA_RETRY_DELAY:-3}"
 	[[ "$max_attempts" =~ ^[1-9]$ ]] || max_attempts=2
@@ -993,7 +995,7 @@ _dispatch_fetch_issue_metadata() {
 	while :; do
 		fetch_rc=0
 		[[ -z "$err_file" ]] || : >"$err_file"
-		issue_meta_json=$(gh_issue_view "$issue_number" --repo "$repo_slug" \
+		issue_meta_json=$(_dispatch_preflight_read gh_issue_view "$issue_number" --repo "$repo_slug" \
 			--json number,title,state,labels,assignees,body,author,createdAt 2>"${err_file:-/dev/null}") || fetch_rc=$?
 		if [[ "$fetch_rc" -eq 0 && -n "$issue_meta_json" ]]; then
 			[[ -z "$err_file" ]] || rm -f "$err_file"

@@ -11,6 +11,7 @@ from agent_config import (
     apply_disabled_agents, display_to_filename,
 )
 from agent_prompt_refs import prune_missing_prompt_agents
+from interactive_profiles import merge_generated_profiles, select_coordinator
 from opencode_operator_agents import extend_opencode_operator_subagents
 from subagent_validation import PLUGIN_ACTIVATION_SUBAGENTS
 from mcp_config import (
@@ -76,12 +77,12 @@ else:
     print("  Disabled default 'build' and 'plan' agents")
     print("  Disabled 'Plan+', 'AI-DevOps', 'Browser-Extension-Dev', 'Mobile-App-Dev' (available as @subagents)")
 
-    config['agent'] = {**config.get('agent', {}), **sorted_agents}
+    config['agent'] = merge_generated_profiles(config.get('agent', {}), sorted_agents, config_path)
     prune_missing_prompt_agents(config['agent'], agents_dir)
 
     # Set Build+ as the default agent (first in Tab cycle, auto-selected on startup)
-    config['default_agent'] = "Build+"
-    print("  Set Build+ as default agent")
+    select_coordinator(config, config['agent'])
+    print("  Selected Build+ when available; preserved operator profiles")
 
 # =============================================================================
 # INSTRUCTIONS - Auto-load aidevops AGENTS.md for full framework context

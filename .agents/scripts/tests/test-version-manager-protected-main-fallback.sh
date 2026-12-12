@@ -416,7 +416,15 @@ fi
 [[ -z "$("$REAL_GIT" ls-remote --tags "$REMOTE" refs/tags/v1.2.3)" ]]
 printf 'PASS protected release reconciliation binds the exact preserved tag object\n'
 
-_version_manager_reconcile_protected_release_tag test/repo v1.2.3 status >/dev/null
+pin=$(jq -cn --arg object "$TAG_OBJECT" --arg commit "$RELEASE_COMMIT" --arg head "$RECOVERY_HEAD" \
+	'{tag:"v1.2.3",preserved_tag_recovery:{tag_object:$object,release_commit:$commit,protected_head:$head}}')
+if _version_manager_reconcile_protected_release_tag test/repo v1.2.3 reconcile \
+	"$(jq '.preserved_tag_recovery.protected_head=.preserved_tag_recovery.release_commit' <<<"$pin")" >/dev/null 2>&1; then
+	printf 'FAIL protected release retry accepted a different pinned branch head\n'
+	exit 1
+fi
+printf 'PASS protected release retry rejects drift from the interrupted branch pin\n'
+_version_manager_reconcile_protected_release_tag test/repo v1.2.3 status "$pin" >/dev/null
 [[ "$_VERSION_MANAGER_PROTECTED_RELEASE_RESULT" == "pr-pending" ]]
 [[ -z "$("$REAL_GIT" ls-remote --tags "$REMOTE" refs/tags/v1.2.3)" ]]
 printf 'PASS final tag publication remains blocked while the recovery PR is open\n'

@@ -66,43 +66,43 @@ actual=$(resolve_headless_variant "worker" "simple" "openai/gpt-6-luna")
 assert_equals "high" "$actual" "GPT-6 Luna simple worker uses high routed effort (GH#36169)" || true
 
 with_clean_variant_env
-actual=$(resolve_headless_variant "worker" "standard" "openai/gpt-6.1-terra")
-assert_equals "medium" "$actual" "GPT-6.1 Terra standard worker uses medium routed effort floor" || true
+actual=$(resolve_headless_variant "worker" "standard" "openai/gpt-6.3-astra")
+assert_equals "medium" "$actual" "GPT-6.3 Astra standard worker uses medium routed effort (GH#42711)" || true
 
 with_clean_variant_env
-actual=$(resolve_headless_variant "worker" "thinking" "openai/gpt-6.1-sol")
-assert_equals "medium" "$actual" "GPT-6.1 Sol thinking worker uses medium routed effort" || true
+actual=$(resolve_headless_variant "worker" "thinking" "openai/gpt-6.3-astra")
+assert_equals "high" "$actual" "GPT-6.3 Astra thinking worker uses high routed effort (GH#42711)" || true
 
 with_clean_variant_env
-actual=$(resolve_headless_variant "worker" "thinking" "openai/gpt-6.1-sol-fast")
-assert_equals "" "$actual" "unmapped Sol Fast ID does not inherit another model's reasoning" || true
+actual=$(resolve_headless_variant "worker" "thinking" "openai/gpt-6.3-astra-fast")
+assert_equals "" "$actual" "unmapped Astra Fast ID does not inherit another model's reasoning" || true
 
 with_clean_variant_env
 actual=$(resolve_headless_variant "worker" "standard" "openai/gpt-6.1-sol")
-assert_equals "medium" "$actual" "GPT-6.1 Sol standard worker uses medium routed effort" || true
+assert_equals "" "$actual" "superseded GPT-6.1 Sol does not inherit GPT-6.3 Astra reasoning" || true
 
 with_clean_variant_env
 actual=$(resolve_headless_variant "worker" "thinking" "openai/gpt-6-sol")
-assert_equals "" "$actual" "superseded GPT-6 Sol does not inherit GPT-6.1 Sol reasoning" || true
+assert_equals "" "$actual" "superseded GPT-6 Sol does not inherit GPT-6.3 Astra reasoning" || true
 
 with_clean_variant_env
 AIDEVOPS_HEADLESS_VARIANT_THINKING="high"
-actual=$(resolve_headless_variant "worker" "thinking" "openai/gpt-6.1-sol")
-assert_equals "high" "$actual" "explicit GPT-6.1 Sol high variant remains stable" || true
+actual=$(resolve_headless_variant "worker" "thinking" "openai/gpt-6.3-astra")
+assert_equals "high" "$actual" "explicit GPT-6.3 Astra high variant remains stable" || true
 
 with_clean_variant_env
 AIDEVOPS_HEADLESS_VARIANT_THINKING="max"
-actual=$(resolve_headless_variant "worker" "thinking" "openai/gpt-6.1-sol")
-assert_equals "max" "$actual" "explicit GPT-6.1 Sol max opt-in remains available" || true
+actual=$(resolve_headless_variant "worker" "thinking" "openai/gpt-6.3-astra")
+assert_equals "max" "$actual" "explicit GPT-6.3 Astra max opt-in remains available" || true
 
 with_clean_variant_env
 AIDEVOPS_HEADLESS_VARIANT_THINKING="xhigh"
-actual=$(resolve_headless_variant "worker" "thinking" "openai/gpt-6.1-sol")
-assert_equals "xhigh" "$actual" "explicit GPT-6.1 Sol xhigh opt-in remains available" || true
+actual=$(resolve_headless_variant "worker" "thinking" "openai/gpt-6.3-astra")
+assert_equals "xhigh" "$actual" "explicit GPT-6.3 Astra xhigh opt-in remains available" || true
 
 with_clean_variant_env
-actual=$(resolve_headless_variant "pulse" "thinking" "openai/gpt-6.1-sol")
-assert_equals "medium" "$actual" "pulse thinking tier uses the same medium runtime mapping" || true
+actual=$(resolve_headless_variant "pulse" "thinking" "openai/gpt-6.3-astra")
+assert_equals "high" "$actual" "pulse thinking tier uses the same high runtime mapping" || true
 
 with_clean_variant_env
 

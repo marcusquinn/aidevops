@@ -13,10 +13,12 @@ from opencode_v2_history_io import (
     load_json_file,
     read_v1_sessions_meta,
 )
+from opencode_v2_history_verify import find_partial_imports
 
 
 def audit_sources(
-    sources: list[Path], v2_db: Path | None, state_path: Path, archives: list[Path]
+    sources: list[Path], v2_db: Path | None, state_path: Path, archives: list[Path],
+    verified_ok: set[str] | None = None,
 ) -> dict[str, Any]:
     """Compare active V1 session IDs across *sources* against V2 DB + state file."""
     state = load_json_file(state_path)
@@ -24,9 +26,11 @@ def audit_sources(
     per_source: list[dict[str, Any]] = []
     seen_v1: set[str] = set()
     imported_unique: set[str] = set()
+    partial: dict[str, str] = {}
 
     for db in sources:
         rows = read_v1_sessions_meta(db)
+        partial.update(find_partial_imports(db, rows, known_v2, v2_db, verified_ok))
         ids = {str(r["id"]) for r in rows if isinstance(r.get("id"), str)}
         seen_v1 |= ids
         present = ids & known_v2
@@ -40,6 +44,7 @@ def audit_sources(
         "total_sessions": len(seen_v1),
         "imported_sessions": len(imported_unique),
         "pending_sessions": len(seen_v1 - known_v2),
+        "partial_sessions": partial,
         "sealed_archives": [str(p) for p in archives],
         "sources": per_source,
     }
@@ -86,3 +91,5 @@ def print_audit(report: dict[str, Any], fmt: str) -> None:
         _print_summary(report)
     else:
         _print_text(report)
+    if fmt != "json" and report.get("partial_sessions"):
+        print(f"Partial prior imports (transcript differs from V1): {json.dumps(report['partial_sessions'], sort_keys=True)}")

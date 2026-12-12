@@ -303,6 +303,12 @@ _invoke_opencode_export_isolation() {
 	if [[ "$runtime_role" != "${HEADLESS_ROLE_MODEL_REPLAY:-model-replay}" &&
 		-f "${isolated_data_dir}/opencode/auth.json" ]]; then
 		_maybe_rotate_isolated_auth "${isolated_data_dir}/opencode/auth.json" "${_invoke_provider:-anthropic}"
+		if [[ "${_invoke_provider:-}" == openai && "$public_triage" -ne 1 ]] && _headless_opencode_profile_is_v2; then
+			_prepare_worker_openai_import "$isolated_data_dir" || {
+				_invoke_opencode_fail_guard "worker_db_auth_import_failed" "Could not prepare isolated OpenAI authentication"
+				return 1
+			}
+		fi
 	fi
 	return 0
 }

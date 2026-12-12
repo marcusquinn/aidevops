@@ -13,6 +13,11 @@ working directory. The default main agent is `build-plus`. Setup and update depl
 the shared launcher with the CLI and framework bundle; no shell aliases or global
 permission settings are needed.
 
+Describe the outcome to Build+ without selecting a domain. On hosts such as
+Claude Code and Codex the launcher points to the same guides; no agent picker
+is required. Explicit specialist names remain an advanced option where the
+host supports selection. Use `--dry-run` to see the actual adapter arguments.
+
 ```bash
 aidevops codex
 aidevops codex automate
@@ -46,7 +51,7 @@ still apply. Codex hook trust remains separate from sandbox/approval flags.
 | --- | --- | --- |
 | `codex` | `codex --sandbox danger-full-access --ask-for-approval never` | Session `developer_instructions` |
 | `claude`, `claude-code` | `claude --dangerously-skip-permissions` | Appended system instructions |
-| `opencode`, `oc` | Existing isolated launcher, `--auto` | Native `--agent` |
+| `opencode`, `oc` | Existing isolated launcher, `--auto` | V1 `--agent` (expand the selector for specialist tabs); V2 interactive uses the configured default, not a `run` flag |
 | `cursor`, `cursor-agent` | `cursor-agent --yolo` | Initial interactive context |
 | `droid` | `droid`, configured interactive autonomy | Initial interactive context |
 | `gemini`, `gemini-cli` | `gemini --yolo` | `--prompt-interactive` |

@@ -39,7 +39,9 @@ def guidance(home, agents):
     path = home / "AGENTS.md"
     text = path.read_text() if path.exists() else ""
     block = (f"{START}\nRead {agents / 'AGENTS.md'} for aidevops framework rules.\n"
-             f"Use {agents / 'build-plus.md'} as the default coding workflow.\n"
+             f"Use {agents / 'build-plus.md'} as the default interactive coordinator across domains.\n"
+             f"Discover specialists on demand via {agents / 'reference/interactive-capabilities.md'}; "
+             "catalogue entries are not automatically callable or ready providers.\n"
              f"Read {agents / 'tools/ai-assistants/codex-cli.md'} for Codex controls, "
              f"skills, hooks and runtime differences.\n{END}")
     if START in text or END in text:

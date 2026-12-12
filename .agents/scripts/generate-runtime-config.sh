@@ -225,6 +225,7 @@ sys.path.insert(0, script_dir)
 
 try:
     from agent_config import discover_primary_agents
+    from interactive_profiles import recorded_profiles
 except Exception:
     sys.exit(1)
 
@@ -246,6 +247,20 @@ if not isinstance(configured, dict):
 expected = set(sorted_agents.keys())
 actual = {name for name, value in configured.items() if not (isinstance(value, dict) and value.get("disable") is True)}
 
+# A previous install can have all the right names but the wrong selector.
+# Skip operator overrides, including changes to the visibility flag alone.
+managed = recorded_profiles(config_path)
+for name, generated in sorted_agents.items():
+    profile = configured.get(name)
+    expected_hidden = generated.get("hidden")
+    if not isinstance(profile, dict) or expected_hidden is None:
+        continue
+    if name in managed and profile != managed[name]:
+        continue
+    if generated["prompt"] != (profile.get("system") or profile.get("prompt")):
+        continue
+    if bool(profile.get("hidden")) != expected_hidden:
+        sys.exit(1)
 sys.exit(0 if expected <= actual else 1)
 PY
 	return $?
@@ -260,6 +275,10 @@ _opencode_command_output_matches_source() {
 	local expected_file=""
 
 	[[ -d "$command_dir" ]] || return 1
+	for command_name in $_HARDCODED_COMMAND_NAMES; do
+		[[ -s "$command_dir/$command_name.md" ]] || return 1
+	done
+	_opencode_v2_commands verify "$command_dir" || return 1
 	if [[ "${AIDEVOPS_COMMANDS_FORCE_BASH:-0}" != "1" && -f "$helper" ]] && command -v python3 >/dev/null 2>&1; then
 		python3 "$helper" verify-opencode "$AGENTS_DIR" "$command_dir" "${_HARDCODED_COMMAND_NAMES:-}"
 		return $?
@@ -430,7 +449,7 @@ _verify_generated_runtime_output() {
 		;;
 	esac
 	if [[ "$runtime_id" == "opencode" && ( "$subcommand" == "all" || "$subcommand" == "commands" ) ]]; then
-		print_info "Restart OpenCode to load updated runtime commands"
+		print_info "OpenCode 2 reloads commands automatically; use /reload if needed"
 	fi
 	return 0
 }

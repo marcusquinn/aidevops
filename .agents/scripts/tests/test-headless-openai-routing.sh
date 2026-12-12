@@ -40,6 +40,8 @@ setup_test_env() {
 	export HOME="${TEST_ROOT}/home"
 	mkdir -p "${HOME}/.local/share/opencode" "${HOME}/.aidevops/logs"
 	export OPENCODE_AUTH_FILE="${HOME}/.local/share/opencode/auth.json"
+	export AIDEVOPS_OAUTH_POOL_FILE="${HOME}/.aidevops/oauth-pool.json"
+	export AIDEVOPS_MODEL_ROUTING_TABLE="${SCRIPT_DIR}/../../configs/model-routing-table.json"
 	unset OPENAI_API_KEY ANTHROPIC_API_KEY
 	# API-key OpenAI auth: the ChatGPT OAuth denylist (GH#38901) does not apply.
 	printf '{"openai":{"type":"api","key":"test-openai-key"},"anthropic":{"type":"oauth","access":"test-anthropic-access"}}\n' >"${HOME}/.local/share/opencode/auth.json"
@@ -66,11 +68,11 @@ select_model() {
 test_openai_allowlist_selects_standard_tier_model() {
 	local selected=""
 	selected=$(select_model standard)
-	if [[ "$selected" == "openai/gpt-6.1-sol" ]]; then
+	if [[ "$selected" == "openai/gpt-6.3-astra" ]]; then
 		print_result "OpenAI allowlist selects standard tier from routing table" 0
 		return 0
 	fi
-	print_result "OpenAI allowlist selects standard tier from routing table" 1 "Expected openai/gpt-6.1-sol, got ${selected:-<empty>}"
+	print_result "OpenAI allowlist selects standard tier from routing table" 1 "Expected openai/gpt-6.3-astra, got ${selected:-<empty>}"
 	return 0
 }
 
@@ -88,26 +90,29 @@ test_openai_allowlist_selects_simple_tier_model() {
 test_openai_allowlist_selects_thinking_tier_model() {
 	local selected=""
 	selected=$(select_model thinking)
-	if [[ "$selected" == "openai/gpt-6.1-sol" ]]; then
+	if [[ "$selected" == "openai/gpt-6.3-astra" ]]; then
 		print_result "OpenAI allowlist selects thinking tier from routing table" 0
 		return 0
 	fi
-	print_result "OpenAI allowlist selects thinking tier from routing table" 1 "Expected openai/gpt-6.1-sol, got ${selected:-<empty>}"
+	print_result "OpenAI allowlist selects thinking tier from routing table" 1 "Expected openai/gpt-6.3-astra, got ${selected:-<empty>}"
 	return 0
 }
 
 # GH#38901: under ChatGPT OAuth, worker selection skips models the routing
 # table lists in chatgpt_oauth_restrictions.openai_unsupported, matching the
 # dispatch-side resolver, instead of spending an attempt on a known rejection.
-# GH#39200: gpt-6.1-terra joined gpt-6.1-sol on the list, so neither the
-# standard nor the thinking tier has an OpenAI candidate under OAuth.
+# Put the old denied candidates ahead of Astra to exercise filtering rather
+# than accidentally passing because the caller's pool is exhausted.
 test_chatgpt_oauth_skips_unsupported_models() {
+	local table="${TEST_ROOT}/oauth-routing.json"
+	jq '.tiers.standard.models |= ["openai/gpt-6.1-sol"] + . |
+		.tiers.thinking.models |= ["openai/gpt-6.1-terra"] + .' "$AIDEVOPS_MODEL_ROUTING_TABLE" >"$table"
 	printf '{"openai":{"type":"oauth","access":"test-openai-access"}}\n' >"${HOME}/.local/share/opencode/auth.json"
 	local standard="" standard_status=0 thinking="" thinking_status=0
-	standard=$(select_model standard 2>/dev/null) || standard_status=$?
-	thinking=$(select_model thinking 2>/dev/null) || thinking_status=$?
+	standard=$(AIDEVOPS_MODEL_ROUTING_TABLE="$table" select_model standard 2>/dev/null) || standard_status=$?
+	thinking=$(AIDEVOPS_MODEL_ROUTING_TABLE="$table" select_model thinking 2>/dev/null) || thinking_status=$?
 	printf '{"openai":{"type":"api","key":"test-openai-key"}}\n' >"${HOME}/.local/share/opencode/auth.json"
-	if [[ -z "$standard" && "$standard_status" -eq 75 && -z "$thinking" && "$thinking_status" -eq 75 ]]; then
+	if [[ "$standard" == "openai/gpt-6.3-astra" && "$standard_status" -eq 0 && "$thinking" == "$standard" && "$thinking_status" -eq 0 ]]; then
 		print_result "ChatGPT OAuth skips denylisted OpenAI models" 0
 		return 0
 	fi
@@ -166,38 +171,37 @@ test_entitlement_rejections_classify_as_model_unavailable() {
 }
 
 test_entitlement_backoff_is_model_scoped() {
-	# API-key auth keeps Sol eligible, so only the learned backoff can skip it.
+	# API-key auth keeps Astra eligible, so only the learned backoff can skip it.
+	# GH#42711: Astra is the only OpenAI standard candidate, so its backoff leaves
+	# no OpenAI standard route (exit 75) while simple-tier Luna stays usable.
 	printf '{"openai":{"type":"api","key":"test-openai-key"}}\n' >"${HOME}/.local/share/opencode/auth.json"
-	local status="" standard="" simple=""
-	bash "$HELPER_SCRIPT" backoff set openai/gpt-6.1-sol model_unavailable 3600
+	local status="" standard="" standard_rc=0 simple=""
+	bash "$HELPER_SCRIPT" backoff set openai/gpt-6.3-astra model_unavailable 3600
 	status=$(bash "$HELPER_SCRIPT" backoff status)
-	# Sol is skipped for the next same-tier OpenAI candidate; Luna stays usable.
-	standard=$(select_model standard)
+	standard=$(select_model standard 2>/dev/null) || standard_rc=$?
 	simple=$(select_model simple)
-	bash "$HELPER_SCRIPT" backoff clear openai/gpt-6.1-sol >/dev/null 2>&1 || true
-	if [[ "$status" == *"openai/gpt-6.1-sol|model_unavailable|"* && "$standard" == "openai/gpt-6.1-terra" && "$simple" == "openai/gpt-6-luna" ]]; then
+	bash "$HELPER_SCRIPT" backoff clear openai/gpt-6.3-astra >/dev/null 2>&1 || true
+	if [[ "$status" == *"openai/gpt-6.3-astra|model_unavailable|"* && -z "$standard" && "$standard_rc" -eq 75 && "$simple" == "openai/gpt-6-luna" ]]; then
 		print_result "Entitlement rejection backs off only the rejected model" 0
 		return 0
 	fi
 	print_result "Entitlement rejection backs off only the rejected model" 1 \
-		"status=${status:-<empty>} standard=${standard:-<empty>} simple=${simple:-<empty>}"
+		"status=${status:-<empty>} standard=${standard:-<empty>} standard_rc=${standard_rc} simple=${simple:-<empty>}"
 	return 0
 }
 
 test_entitlement_backoff_stops_dispatch_when_tier_has_no_fallback() {
 	# GH#40765: once every same-tier candidate is rejected, selection and the
 	# dispatcher's canary exit 75 (before any claim) instead of re-picking the
-	# rejected model. Both rows go through record_provider_backoff, the writer
+	# rejected model. The row goes through record_provider_backoff, the writer
 	# the canary uses for a model_unavailable probe.
 	printf '{"openai":{"type":"api","key":"test-openai-key"}}\n' >"${HOME}/.local/share/opencode/auth.json"
 	local select_rc=0 canary_rc=0
-	bash "$HELPER_SCRIPT" backoff set openai/gpt-6.1-sol model_unavailable 3600
-	bash "$HELPER_SCRIPT" backoff set openai/gpt-6.1-terra model_unavailable 3600
+	bash "$HELPER_SCRIPT" backoff set openai/gpt-6.3-astra model_unavailable 3600
 	select_model standard >/dev/null 2>&1 || select_rc=$?
 	AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST=openai AIDEVOPS_SKIP_CANARY_NEG_CACHE=1 \
-		bash "$HELPER_SCRIPT" canary --role worker --tier standard --initial-model openai/gpt-6.1-sol >/dev/null 2>&1 || canary_rc=$?
-	bash "$HELPER_SCRIPT" backoff clear openai/gpt-6.1-sol >/dev/null 2>&1 || true
-	bash "$HELPER_SCRIPT" backoff clear openai/gpt-6.1-terra >/dev/null 2>&1 || true
+		bash "$HELPER_SCRIPT" canary --role worker --tier standard --initial-model openai/gpt-6.3-astra >/dev/null 2>&1 || canary_rc=$?
+	bash "$HELPER_SCRIPT" backoff clear openai/gpt-6.3-astra >/dev/null 2>&1 || true
 	if [[ "$select_rc" -eq 75 && "$canary_rc" -eq 75 ]]; then
 		print_result "Rejected same-tier models stop selection and canary with exit 75" 0
 		return 0
@@ -210,8 +214,8 @@ test_entitlement_backoff_stops_dispatch_when_tier_has_no_fallback() {
 test_entitlement_backoff_clears_on_auth_change() {
 	printf '{"openai":{"type":"api","key":"test-openai-key"}}\n' >"${HOME}/.local/share/opencode/auth.json"
 	local before="" after=""
-	bash "$HELPER_SCRIPT" backoff set openai/gpt-6.1-sol model_unavailable 3600
-	before=$(select_model standard)
+	bash "$HELPER_SCRIPT" backoff set openai/gpt-6.3-astra model_unavailable 3600
+	before=$(select_model standard 2>/dev/null || true)
 	# A re-login (new credential) changes the auth signature and clears the record.
 	printf '{"openai":{"type":"api","key":"test-openai-key-relogin"}}\n' >"${HOME}/.local/share/opencode/auth.json"
 	# The signature uses whole-second mtime; force a distinct one so a rewrite in
@@ -219,7 +223,8 @@ test_entitlement_backoff_clears_on_auth_change() {
 	touch -d '2 minutes' "${HOME}/.local/share/opencode/auth.json" 2>/dev/null ||
 		touch -t "$(date -v+2M +%Y%m%d%H%M.%S 2>/dev/null)" "${HOME}/.local/share/opencode/auth.json" 2>/dev/null || true
 	after=$(select_model standard)
-	if [[ "$before" == "openai/gpt-6.1-terra" && "$after" == "openai/gpt-6.1-sol" ]]; then
+	bash "$HELPER_SCRIPT" backoff clear openai/gpt-6.3-astra >/dev/null 2>&1 || true
+	if [[ -z "$before" && "$after" == "openai/gpt-6.3-astra" ]]; then
 		print_result "Model backoff clears when the OpenAI auth changes" 0
 		return 0
 	fi

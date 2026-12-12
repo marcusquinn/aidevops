@@ -39,6 +39,12 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:none
+      # GH#42728: suites use rg directly; ubuntu-latest does not ship ripgrep.
+      # Match the dependency setup in shell-suite-main-health.yml.
+      - name: Install suite dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ripgrep
       - name: Compare affected suites with base
         env:
           BASE_REF: ${{ github.base_ref }}

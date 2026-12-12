@@ -702,7 +702,7 @@ test("V2 pooled OpenAI requests preserve zstd bytes and transform only plain JSO
   const event = {
     sessionID: "zstd-session",
     model: { providerID: "openai", id: "test-model" },
-    request: new Request("https://example.test/responses", {
+    request: new Request("https://chatgpt.com/backend-api/codex/responses", {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -722,7 +722,7 @@ test("V2 pooled OpenAI requests preserve zstd bytes and transform only plain JSO
   assert.equal(event.request.headers.get("chatgpt-account-id"), "test-account");
 
   const plain = JSON.stringify(original);
-  event.request = new Request("https://example.test/responses", {
+  event.request = new Request("https://chatgpt.com/backend-api/codex/responses", {
     method: "POST",
     headers: { "content-type": "application/json", "content-length": String(Buffer.byteLength(plain)) },
     body: plain,
@@ -733,6 +733,67 @@ test("V2 pooled OpenAI requests preserve zstd bytes and transform only plain JSO
   assert.equal(transformed.input, original.input);
   assert.equal(event.request.headers.get("content-encoding"), null);
   assert.equal(event.request.headers.get("content-length"), null);
+});
+
+test("V2 OpenAI routes only pool activation to Codex and retries a single refreshed seat once", async () => {
+  const account = { email: "seat@example.test", access: "first", status: "idle" };
+  let refreshes = 0, rejections = 0, available = true;
+  const notices = [];
+  const runtime = createV2ProviderAuthRuntime({
+    tui: { showToast: async ({ body }) => notices.push(body.message) },
+    getAccounts: (provider) => provider === "openai" ? [account] : [],
+    selectRuntimePoolAccount: async () => available ? { ...account } : null,
+    patchAccount: () => {},
+    ensureProviderActivation: () => {},
+    forceRefreshOpenAIToken: async () => {
+      refreshes++;
+      account.access = "refreshed";
+      return account.access;
+    },
+    markRejectedTokenFailure: () => { rejections++; },
+  });
+  const event = (bearer = "aidevops-oauth-pool", url = "https://api.openai.com/v1/responses") => ({
+    sessionID: "pool", model: { providerID: "openai", id: "test" },
+    request: new Request(url, {
+      method: "POST", headers: { authorization: `Bearer ${bearer}` },
+      body: JSON.stringify({ input: [], store: true, max_output_tokens: 50 }),
+    }),
+  });
+  const first = event();
+  await runtime.httpRequest(first);
+  assert.equal(first.request.url, "https://chatgpt.com/backend-api/codex/responses");
+  assert.equal(first.request.headers.get("authorization"), "Bearer first");
+  assert.deepEqual(await first.request.json(), {
+    input: [], store: false, stream: true, instructions: "You are a coding assistant.",
+  });
+  await runtime.httpResponse({ ...first, response: new Response(null, { status: 401 }) });
+  assert.deepEqual([refreshes, rejections], [1, 0]);
+  const retry = { ...first, attempt: 1 };
+  runtime.retry(retry);
+  assert.deepEqual(retry.decision, { retry: true, delay: 0 });
+  const second = event();
+  await runtime.httpRequest(second);
+  assert.equal(second.request.headers.get("authorization"), "Bearer refreshed");
+  await runtime.httpResponse({ ...second, response: new Response(null, { status: 401 }) });
+  assert.deepEqual([refreshes, rejections], [1, 1]);
+  const exhausted = { ...second, attempt: 2 };
+  runtime.retry(exhausted);
+  assert.equal(exhausted.decision, undefined);
+  const changed = event();
+  await runtime.httpRequest(changed);
+  changed.request.headers.set("authorization", "Bearer unrelated");
+  await runtime.httpResponse({ ...changed, response: new Response(null, { status: 401 }) });
+  assert.deepEqual([refreshes, rejections], [1, 1]);
+  available = false;
+  await assert.rejects(runtime.httpRequest(event()), /No OpenAI pool account available/);
+  assert.match(notices[0], /No OpenAI pool account available/);
+  await assert.rejects(runtime.httpRequest(event(undefined, "https://example.test/responses")), /Unsupported/);
+  const explicit = event("explicit");
+  const original = explicit.request;
+  await runtime.httpRequest(explicit);
+  assert.equal(explicit.request, original);
+  await runtime.httpResponse({ ...explicit, response: new Response(null, { status: 401 }) });
+  assert.deepEqual([refreshes, rejections], [1, 1]);
 });
 
 test("V2 provider hooks rotate pooled accounts after a retryable response", async () => {

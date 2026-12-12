@@ -971,7 +971,7 @@ cmd_record_restore() {
 		return 1
 		;;
 	esac
-	[[ "$reason" =~ ^[a-z0-9-]{1,64}$ ]] || reason=""
+	[[ "$reason" =~ ^[a-z0-9-]{1,64}$ || "$reason" =~ ^os-error-E[A-Z0-9_]{1,54}$ ]] || reason=""
 	wt=$(_jsr_resolve_worktree "$wt") || return 1
 	state_dir=$(_jsr_state_dir "$wt") || return 0
 	content=$(jq -cn --arg outcome "$outcome" --arg reason "$reason" --argjson at "$(date +%s)" \

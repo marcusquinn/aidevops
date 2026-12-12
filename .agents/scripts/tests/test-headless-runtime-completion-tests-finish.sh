@@ -86,6 +86,9 @@ test_cmd_run_finish_emits_noop_for_zero_output() {
 	local work_dir="${TEST_ROOT}/repo-finish-noop"
 	_setup_test_git_repo "$work_dir" 0
 	unset DISPATCH_REPO_SLUG 2>/dev/null || true
+	# GH#42767: no Git changes alone no longer prove zero runtime activity.
+	local _WORKER_START_EPOCH_MS="1234567890000" _WORKER_ISOLATED_DB_PATH=""
+	local _WORKER_ATTEMPT_ACTIVITY_START_MS="1234567890000" _WORKER_ATTEMPT_ACTIVITY_COUNT=0
 
 	# Stub lifecycle functions to capture what was called
 	local released_reason="" fast_fail_reason="" fast_fail_crash="" recorded_outcome=""

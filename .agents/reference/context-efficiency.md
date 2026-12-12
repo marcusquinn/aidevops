@@ -33,8 +33,9 @@ when their trigger applies; never remove them merely to meet a token target.
   shapes. This applies to normal requests and compaction; do not rewrite history.
 - OpenCode 2 derives the Build+ guide list from the primary index, not a second
   inventory. Parse tool restrictions before omitting the coordinator's catalogue
-  header. Specialist primaries remain selectable, including unattended dispatch;
-  reading their guidance never grants delegation or tool access.
+  header. Only Build+ is visible by default among managed profiles. Hiding a
+  selector entry doesn't save its full prompt: only the selected profile was
+  delivered. Keep direct worker dispatch; guidance confers no tool access.
 - OpenCode 1 greets by default. OpenCode 2 supplies silent version metadata and
   immediate task guidance by default (versions are shown in the TUI); setting
   `AIDEVOPS_TUI_VERSION_SLOTS=none` or `false` restores the spoken fallback.

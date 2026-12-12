@@ -100,8 +100,8 @@ _dlw_log_reuse_status_failure() {
 }
 
 # Classify one branch-nominated candidate. Echoes "managed <generation>",
-# "legacy", "sealed" or nothing (different enrolled task). Returns 1 when
-# evidence is unavailable: the caller must refuse, not guess.
+# "legacy", "sealed" or nothing (different or no enrolled task, GH#42771).
+# Returns 1 when evidence is unavailable: the caller must refuse, not guess.
 _dlw_classify_reuse_candidate() {
 	local wt_path="$1" issue_number="$2" repo_slug="$3"
 	local helper="" output="" rc=0 state_dir="" lifecycle="" reuse=""
