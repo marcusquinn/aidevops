@@ -510,7 +510,7 @@ export async function setupAidevopsV2(ctx) {
       isRemoteInteractive: () => remoteInteractive,
       projectRoot: directory,
     });
-    providerAuth = createV2ProviderAuthRuntime();
+    providerAuth = createV2ProviderAuthRuntime({ tui: client.tui });
     // Terminal title status is owned by the V2 TUI entrypoint (v2-plugin/tui.mjs):
     // this service process has no reliable terminal and must not write titles.
 
