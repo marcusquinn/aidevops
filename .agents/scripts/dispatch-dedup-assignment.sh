@@ -601,11 +601,13 @@ _is_assigned_check_dispatch_cooldown() {
 _ddh_fetch_issue_comments() {
 	local issue_number="$1"
 	local repo_slug="$2"
+	# shellcheck source=./dispatch-preflight-read.sh
+	source "${BASH_SOURCE[0]%/*}/dispatch-preflight-read.sh"
 	local comments_post_endpoint=""
 	comments_post_endpoint=$(_ddh_issue_comments_endpoint "$repo_slug" "$issue_number")
 	local comments_endpoint="${comments_post_endpoint}?per_page=100"
 
-	gh api --paginate --slurp "$comments_endpoint" 2>/dev/null
+	_dispatch_preflight_read gh api --paginate --slurp "$comments_endpoint" 2>/dev/null
 	return $?
 }
 

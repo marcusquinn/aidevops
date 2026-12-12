@@ -185,6 +185,8 @@ def comment_list: if type == $array_type and all(.[]; type == $array_type) then 
 _trusted_permission_comments_with_write_authors() {
 	local pages="$1"
 	local slug="$2"
+	# shellcheck source=./dispatch-preflight-read.sh
+	source "${BASH_SOURCE[0]%/*}/dispatch-preflight-read.sh"
 	# Underscore admits Enterprise Managed User logins (name_shortcode).
 	local login_pattern='^[A-Za-z0-9][A-Za-z0-9_-]*(\[bot\])?$'
 	local base candidate_logins login permission trusted_logins_json="[]"
@@ -205,7 +207,7 @@ _trusted_permission_comments_with_write_authors() {
 	fi
 	while IFS= read -r login; do
 		[[ "$login" =~ $login_pattern ]] || return 1 # cannot look up permission: fail closed
-		permission=$(gh api "repos/${slug}/collaborators/${login}/permission" --jq '.permission' 2>/dev/null) || return 1
+		permission=$(_dispatch_preflight_read gh api "repos/${slug}/collaborators/${login}/permission" --jq '.permission' 2>/dev/null) || return 1
 		case "$permission" in
 		admin | maintain | write)
 			trusted_logins_json=$(jq -c --arg login "$login" '. + [$login]' <<<"$trusted_logins_json") || return 1
@@ -227,9 +229,11 @@ _fetch_permission_request_json() {
 	local target_number="$1"
 	local slug="$2"
 	local request_id="$3"
+	# shellcheck source=./dispatch-preflight-read.sh
+	source "${BASH_SOURCE[0]%/*}/dispatch-preflight-read.sh"
 	local pages comments body endpoint
 	endpoint=$(_permission_comments_endpoint "$slug" "$target_number")
-	pages=$(gh api "$endpoint" --paginate --slurp 2>/dev/null) || return 1
+	pages=$(_dispatch_preflight_read gh api "$endpoint" --paginate --slurp 2>/dev/null) || return 1
 	comments=$(_trusted_permission_comments_with_write_authors "$pages" "$slug") || return 1
 	# aidevops:trust-boundary — quoted markers must not shadow real requests.
 	body=$(jq -r --arg marker "$PERMISSION_REQUEST_MARKER" --arg request "$request_id" '
@@ -244,9 +248,11 @@ _fetch_permission_request_json() {
 _fetch_latest_permission_request_json() {
 	local target_number="$1"
 	local slug="$2"
+	# shellcheck source=./dispatch-preflight-read.sh
+	source "${BASH_SOURCE[0]%/*}/dispatch-preflight-read.sh"
 	local pages comments body endpoint
 	endpoint=$(_permission_comments_endpoint "$slug" "$target_number")
-	pages=$(gh api "$endpoint" --paginate --slurp 2>/dev/null) || return 2
+	pages=$(_dispatch_preflight_read gh api "$endpoint" --paginate --slurp 2>/dev/null) || return 2
 	comments=$(_trusted_permission_comments_with_write_authors "$pages" "$slug") || return 2
 	body=$(jq -r --arg marker "$PERMISSION_REQUEST_MARKER" '
 		[.[] | select((.body // "") | startswith($marker))]
@@ -1026,9 +1032,11 @@ _fetch_latest_permission_grant_record() {
 	local target_number="$1"
 	local slug="$2"
 	local request_id="$3"
+	# shellcheck source=./dispatch-preflight-read.sh
+	source "${BASH_SOURCE[0]%/*}/dispatch-preflight-read.sh"
 	local pages comments endpoint
 	endpoint=$(_permission_comments_endpoint "$slug" "$target_number")
-	pages=$(gh api "$endpoint" --paginate --slurp 2>/dev/null) || return 1
+	pages=$(_dispatch_preflight_read gh api "$endpoint" --paginate --slurp 2>/dev/null) || return 1
 	# GH#40722: same masked-association re-attribution as the request lookup.
 	comments=$(_trusted_permission_comments_with_write_authors "$pages" "$slug") || return 1
 	jq -c --arg marker "$PERMISSION_GRANT_MARKER" --arg withdrawal "$PERMISSION_WITHDRAWAL_MARKER" \

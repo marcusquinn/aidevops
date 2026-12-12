@@ -94,6 +94,9 @@ mkdir -p "$FAKE_REPO"
 # The pre-claim gate sources runner-capability-helper.sh from SCRIPT_DIR
 # (GH#33404). Use the real helper so its fresh issue-state read stays covered.
 cp "${SCRIPTS_DIR}/runner-capability-helper.sh" "${TMP}/runner-capability-helper.sh"
+# Keep its bounded-read dependencies in the isolated helper tree (GH#42756).
+cp "${SCRIPTS_DIR}/dispatch-preflight-read.sh" "${TMP}/dispatch-preflight-read.sh"
+cp "${SCRIPTS_DIR}/dispatch-claim-runtime.sh" "${TMP}/dispatch-claim-runtime.sh"
 
 # =============================================================================
 # Stub: worktree-helper.sh that emits configurable output

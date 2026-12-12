@@ -181,7 +181,9 @@ _cb_rate_limit_json() {
 # rate_limit JSON is a projection and can identify a different principal.
 #######################################
 _cb_rest_core_probe() {
-	_cb_gh_read gh api -i user
+	# This authoritative quota read gates launches; background pacing must not
+	# make healthy headroom unknowable. Delivery still obeys quota/cooldowns.
+	AIDEVOPS_GH_ADMISSION_CLASS=delivery _cb_gh_read gh api -i user
 	return $?
 }
 
