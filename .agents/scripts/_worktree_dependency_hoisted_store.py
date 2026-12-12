@@ -11,25 +11,40 @@ import subprocess  # nosec B404 -- fixed read-only pnpm store query, no shell.
 from _worktree_dependency_identity import Rejected, regular_bytes
 
 
+def _unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate metadata key")
+    return fields
+
+
+def _store_value(text):
+    # pnpm 10 can serialize the entire .modules.yaml document as JSON.
+    if text.lstrip().startswith("{"):
+        return json.loads(text, object_pairs_hook=_unique_fields).get("storeDir")
+    fields = re.findall(r"^storeDir:(.*)$", text, re.MULTILINE)
+    if len(fields) != 1:
+        raise ValueError("missing or duplicate store")
+    value = fields[0].strip()
+    if value.startswith('"'):
+        return json.loads(value)
+    if value.startswith("'") and value.endswith("'"):
+        return value[1:-1].replace("''", "'")
+    if any(char in value for char in "#{}[]&*!|>\"'"):
+        raise ValueError("unsupported scalar")
+    return value
+
+
 def installed_store(modules):
     """Read a bounded trusted scalar, never use installed metadata as argv authority."""
     try:
         text = regular_bytes(modules / ".modules.yaml", limit=1024 * 1024).decode("utf-8")
-        fields = re.findall(r"^storeDir:(.*)$", text, re.MULTILINE)
-        if len(fields) != 1:
-            raise ValueError("missing or duplicate store")
-        value = fields[0].strip()
-        if value.startswith('"'):
-            value = json.loads(value)
-        elif value.startswith("'") and value.endswith("'"):
-            value = value[1:-1].replace("''", "'")
-        elif any(char in value for char in "#{}[]&*!|>\"'"):
-            raise ValueError("unsupported scalar")
+        value = _store_value(text)
         if (not isinstance(value, str) or not value.startswith("/")
                 or any(ord(char) < 32 for char in value)):
             raise ValueError("invalid store")
         return Path(os.path.normpath(value))
-    except (ValueError, OSError, Rejected):
+    except (ValueError, OSError, Rejected, RecursionError):
         raise Rejected("hoisted-store-metadata-invalid") from None
 
 

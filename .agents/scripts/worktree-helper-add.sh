@@ -38,6 +38,9 @@ _WORKTREE_ADD_CGROUP_MANAGER="pulse-cgroup-v1"
 : "${WORKTREE_NODE_MODULES_RESTORE_MAX_DIRS:=2}"
 : "${AIDEVOPS_WORKTREE_JS_BOOTSTRAP_ENABLED:=1}"
 
+# Match only complete validator tokens, including Python's symbolic errno codes.
+_WORKTREE_REJECTION_RE='^dependency-provision-rejected reason=([a-z0-9-]{1,64}|os-error-E[A-Z0-9_]{1,54})$'
+
 # Defensive SCRIPT_DIR fallback
 if [[ -z "${SCRIPT_DIR:-}" ]]; then
 	_lib_path="${BASH_SOURCE[0]%/*}"
@@ -580,7 +583,7 @@ _restore_worktree_node_modules_one() {
 		return 0
 	fi
 	[[ -z "$err" ]] || printf '%s\n' "$err" >&2
-	if [[ "$err" =~ dependency-provision-rejected\ reason=([a-z0-9-]+) ]]; then
+	if [[ "$err" =~ $_WORKTREE_REJECTION_RE ]]; then
 		reason="${BASH_REMATCH[1]}"
 	fi
 	[[ -n "$rel" ]] || _restore_worktree_node_modules_record "$wt_path" rejected "$reason"
@@ -669,7 +672,7 @@ _restore_worktree_hoisted_workspace() {
 	fi
 	out=$(python3 "$validator" "$repo_root" "$wt_path" . --hoisted-stage 2>&1) || reason="stage-failed"
 	while IFS= read -r line; do
-		if [[ "$line" =~ dependency-provision-rejected\ reason=([a-z0-9-]+) ]]; then
+		if [[ "$line" =~ $_WORKTREE_REJECTION_RE ]]; then
 			reason="${BASH_REMATCH[1]}"
 			printf '%s\n' "$line" >&2
 		elif [[ "$line" == *$'\t'* ]]; then
@@ -702,7 +705,7 @@ _restore_worktree_hoisted_workspace() {
 	fi
 	if [[ -z "$reason" ]]; then
 		out=$(_hoisted_reconcile "$wt_path" "$repo_root" 2>&1) || reason="hoisted-reconcile-failed"
-		if [[ "$out" =~ dependency-provision-rejected\ reason=([a-z0-9-]+) ]]; then
+		if [[ "$out" =~ $_WORKTREE_REJECTION_RE ]]; then
 			reason="${BASH_REMATCH[1]}"
 		fi
 	fi

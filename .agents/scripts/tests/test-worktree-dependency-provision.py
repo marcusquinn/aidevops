@@ -431,6 +431,8 @@ fi
         self.make_hoisted()
         metadata = self.modules / ".modules.yaml"
         for value in ("", "storeDir: relative\n", "storeDir: []\n", 'storeDir: "broken\n',
+                      '{"storeDir": "/wrong", "storeDir": "/other"}', '{"storeDir": null}',
+                      '{"nested": {"storeDir": "/wrong"}}', '{"storeDir": "relative"}',
                       f"storeDir: {self.store}\nstoreDir: {self.store}\n"):
             with self.subTest(value=value):
                 metadata.write_text(value)
@@ -448,6 +450,7 @@ fi
     def test_hoisted_matching_xdg_store_reconciles(self):
         from unittest.mock import patch
         bin_dir = self.make_hoisted()
+        self.write(self.modules / ".modules.yaml", {"layoutVersion": 5, "storeDir": str(self.store)})
         original = (self.modules / ".modules.yaml").read_bytes()
         (self.wt / "node_modules").mkdir()
         (self.wt / "node_modules/.modules.yaml").write_bytes(original)
@@ -460,11 +463,13 @@ fi
     def test_hoisted_controller_store_is_independent_authority(self):
         from unittest.mock import patch
         import _worktree_dependency_hoisted_clone as clone
-        self.make_hoisted()
-        with patch.object(clone, "controller_store", side_effect=[self.store]) as query:
+        bin_dir = self.make_hoisted()
+        with patch.dict(os.environ, {"PATH": str(bin_dir) + os.pathsep + os.environ["PATH"]}), \
+                patch.object(clone, "controller_store", return_value=self.store) as query:
             self.assertEqual(clone.matching_store(self.repo, self.wt), self.store)
+            query.assert_called_once()
             self.assertEqual(query.call_args.args[1], self.repo)
-        with patch.object(clone, "controller_store", return_value=self.root / "other"):
+            query.return_value = self.root / "other"
             with self.assertRaisesRegex(provision.Rejected, "hoisted-store-mismatch"):
                 clone.matching_store(self.repo, self.wt)
 
