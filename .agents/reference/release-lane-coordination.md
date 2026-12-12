@@ -194,8 +194,16 @@ The reopen CAS rotates the token, nulls `tag`, drops `intended_tag` and
 `preparing_contract` (kept as `prepublication_recovery.fenced_claim_tag`), and
 re-arms a fresh contract on the next launch. A lane still in
 `publication-committing` (a crash rather than a failed exit) remains
-reconcile-only. `reconcile` alone cannot resolve this shape, because it has no
-tag to find.
+reconcile-only. Without a signed tag there is nothing to reconcile.
+
+If the original host has the verified signed snapshot and the protected branch
+was pushed before the publisher stopped (GH#42742), run `aidevops release
+reconcile <source-pr>` there. Only an exact fenced claim with a dead executor,
+no surviving process, unchanged authorization, absent publication channels,
+no staged ref and no PR qualifies. Reconciliation verifies the branch against
+the signed commit or its clean merge into main, pins the head through the
+preserved-tag CAS and queues the normal protected PR. It never starts a new
+bump, abandons the claim or replaces a mismatching branch.
 
 ### Core-quota deferral (GH#41648)
 
