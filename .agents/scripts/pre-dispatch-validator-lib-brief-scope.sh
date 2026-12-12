@@ -64,6 +64,13 @@ _brief_files_scope_section() {
 	return 0
 }
 
+# Literal route components such as [id], [...all] and [slug].astro are not
+# glob character classes. Share the grammar with the missing-path advisory.
+_BRIEF_LITERAL_PART='([A-Za-z0-9_.-]+|\[(\.\.\.)?[A-Za-z0-9_-]+\](\.[A-Za-z0-9_.-]+)?)'
+_BRIEF_LITERAL_PATH="${_BRIEF_LITERAL_PART}(/${_BRIEF_LITERAL_PART})*"
+# shellcheck disable=SC2016 # literal Markdown backticks and regex anchors
+_BRIEF_LITERAL_ENTRY='^[[:space:]]*-[[:space:]]*((EDIT|NEW):[[:space:]]*)?`?('"${_BRIEF_LITERAL_PATH}"')`?[[:space:]]*$'
+
 _brief_files_scope_has_path() {
 	local issue_body="$1"
 	local scope_section=""
@@ -71,21 +78,19 @@ _brief_files_scope_has_path() {
 	scope_section=$(_brief_files_scope_section "$issue_body")
 
 	[[ -n "$scope_section" ]] || return 1
-	# Preserve the existing literal-path contract before considering glob entries.
-	# shellcheck disable=SC2016 # literal regular expression anchors
-	if grep -qE '^[[:space:]]*-[[:space:]]*((EDIT|NEW):[[:space:]]*)?`?[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*`?[[:space:]]*$' \
-		<<<"$scope_section"; then
-		return 0
-	fi
-
 	local entry="" path=""
 	# A glob must be anchored beneath a literal repository-relative directory.
 	# shellcheck disable=SC2016 # literal Markdown backticks and regex anchors
 	local glob_entry='^[[:space:]]*-[[:space:]]*((EDIT|NEW):[[:space:]]*)?`?([A-Za-z0-9_.-]+(/[A-Za-z0-9_.*-]+)+)`?[[:space:]]*$'
 	while IFS= read -r entry; do
-		[[ "$entry" =~ $glob_entry ]] || continue
-		path="${BASH_REMATCH[3]}"
-		[[ "$path" == *'*'* && "$path" != *'**'* ]] || continue
+		if [[ "$entry" =~ $_BRIEF_LITERAL_ENTRY ]]; then
+			path="${BASH_REMATCH[3]}"
+		elif [[ "$entry" =~ $glob_entry ]]; then
+			path="${BASH_REMATCH[3]}"
+			[[ "$path" == *'*'* && "$path" != *'**'* ]] || continue
+		else
+			continue
+		fi
 		[[ "/${path}/" != *'/../'* ]] || continue
 		return 0
 	done <<<"$scope_section"
@@ -118,17 +123,16 @@ _brief_files_scope_missing_paths() {
 	[[ -n "$scope_section" ]] || return 0
 
 	# shellcheck disable=SC2016 # literal Markdown backticks and regex anchors
-	local new_decl='^[[:space:]]*[-*][[:space:]]*NEW:[[:space:]]*`?([A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*)`?'
+	local new_decl='^[[:space:]]*[-*][[:space:]]*NEW:[[:space:]]*`?('"${_BRIEF_LITERAL_PATH}"')`?'
 	while IFS= read -r line; do
 		[[ "$line" =~ $new_decl ]] && declared_new+="${BASH_REMATCH[1]}"$'\n'
 	done <<<"$issue_body"
 
-	# shellcheck disable=SC2016 # literal Markdown backticks and regex anchors
-	local literal_entry='^[[:space:]]*-[[:space:]]*((EDIT|NEW):[[:space:]]*)?`?([A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*)`?[[:space:]]*$'
 	while IFS= read -r line; do
-		[[ "$line" =~ $literal_entry ]] || continue
+		[[ "$line" =~ $_BRIEF_LITERAL_ENTRY ]] || continue
 		[[ "${BASH_REMATCH[2]}" != "NEW" ]] || continue
 		path="${BASH_REMATCH[3]}"
+		[[ "/${path}/" != *'/../'* ]] || continue
 		[[ "$declared_new" != *$'\n'"${path}"$'\n'* ]] || continue
 		[[ "$reported" != *$'\n'"${path}"$'\n'* ]] || continue
 		git -C "$repo_path" cat-file -e "${default_ref}:${path}" 2>/dev/null && continue

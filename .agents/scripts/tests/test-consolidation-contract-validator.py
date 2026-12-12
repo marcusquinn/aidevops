@@ -99,6 +99,20 @@ class ContractTests(unittest.TestCase):
         successor += "\n- NEW: log/*/*/x-*.jsonl\n"
         self.assertTrue(VALIDATOR.validate([SOURCE], successor))
 
+    def test_scope_preserves_paths_not_markdown(self):
+        scope = "### Files Scope\n- "
+        route = "src/app/orders/[id]/page.tsx"
+        pattern = "log/*/*/x-*.jsonl"
+        for before, after in [(route, f"EDIT: {route}"), (f"`{route}`", f"EDIT: `{route}`"),
+                              (pattern, f"NEW: `{pattern}`"), (f"`NEW: {pattern}`", f"NEW: {pattern}")]:
+            with self.subTest(before=before, after=after):
+                self.assertEqual(VALIDATOR.validate([scope + before], f"{MARKER}\n{scope}{after}"), [])
+        # Brackets alone must not impose the generated-file preservation rule.
+        self.assertEqual(VALIDATOR.scope_errors(scope + route, ""), [])
+        self.assertTrue(VALIDATOR.scope_errors(scope + f"EDIT: `{pattern}`", scope + "EDIT: log/x.jsonl"))
+        self.assertIn("EDIT scope entry changed to NEW",
+                      VALIDATOR.scope_errors(scope + f"EDIT: `{route}`", scope + f"NEW: {route}"))
+
     def test_edit_cannot_be_changed_to_new(self):
         successor = SUCCESSOR.replace("EDIT: src/existing.sh", "NEW: src/existing.sh")
         self.assertIn("source 1: EDIT scope entry changed to NEW",
