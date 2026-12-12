@@ -285,6 +285,16 @@ if [[ "$1" == "api" && "$2" == repos/*/branches/* && "$2" != */protection/* ]]; 
 	exit 0
 fi
 
+# Match: gh pr view NUM --json baseRefName (GH#42763): PR base is the default branch.
+if [[ "$1" == "pr" && "$2" == "view" && "$*" == *"baseRefName"* ]]; then
+	if [[ "${MOCK_REPO_MODE:-}" == "error" ]]; then
+		printf '%s\n' 'gh: mock PR base lookup error' >&2
+		exit 1
+	fi
+	apply_jq '{"baseRefName":"main"}' "$@"
+	exit 0
+fi
+
 # Match: gh pr view NUM --json headRefOid (GH#21799)
 # Returns a fake HEAD SHA so the helper can issue REST check-runs queries.
 if [[ "$1" == "pr" && "$2" == "view" && "$*" == *"headRefOid"* ]]; then
@@ -605,7 +615,8 @@ test_default_branch_api_error() {
 	export MOCK_BP_MODE="three_required"
 	export MOCK_ROLLUP_MODE="all_required_pass"
 	assert_returns 1 "default branch API error → blocked (fail-closed)"
-	assert_log_contains "failed to resolve default branch" \
+	# GH#42763: the PR base is resolved per PR; its lookup failure fails closed.
+	assert_log_contains "base branch unknown" \
 		"db_error: fail-closed message logged"
 	return 0
 }
