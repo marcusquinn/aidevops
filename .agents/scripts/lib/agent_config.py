@@ -196,6 +196,9 @@ def get_agent_config(display_name, filename, subagents=None, model_tier=None):
     config = {
         "description": f"Read ~/.aidevops/agents/{filename}",
         "mode": "primary",
+        # Visibility is not execution mode: direct headless workers still need
+        # every domain primary registered. Only the interactive picker changes.
+        "hidden": display_name != "Build+" and not specialists_visible(),
         "temperature": temp,
         "permission": {},
         "tools": tools
@@ -235,6 +238,42 @@ def get_agent_config(display_name, filename, subagents=None, model_tier=None):
         print(f"    {display_name}: filtered to {len(subagents)} subagents")
 
     return config
+
+
+def specialists_visible():
+    """Opt back into the specialist picker without changing worker registration."""
+    return os.environ.get("AIDEVOPS_SPECIALIST_VISIBILITY", "hide") == "show"
+
+
+def merge_generated_profiles(existing, generated):
+    """Refresh exact generated definitions; preserve same-name operator changes.
+
+    Legacy definitions did not have hidden. Ignore only that managed preference
+    when comparing, never infer ownership from a profile name or prompt alone.
+    """
+    merged = dict(existing)
+    for name, candidate in generated.items():
+        previous = existing.get(name)
+        if previous is None or (
+            isinstance(previous, dict) and
+            {key: value for key, value in previous.items() if key != "hidden"} ==
+            {key: value for key, value in candidate.items() if key != "hidden"}
+        ):
+            merged[name] = candidate
+    return merged
+
+
+def select_coordinator(config, agents):
+    """Keep the host fallback when an operator Build+ cannot be selected."""
+    coordinator = agents.get("Build+", {})
+    if (coordinator.get("mode") == "primary" and not coordinator.get("hidden")
+            and not coordinator.get("disable")):
+        config["default_agent"] = "Build+"
+    else:
+        if agents.get("build") == {"disable": True}:
+            agents.pop("build")
+        if config.get("default_agent") == "Build+":
+            config.pop("default_agent")
 
 
 def sort_key(name):

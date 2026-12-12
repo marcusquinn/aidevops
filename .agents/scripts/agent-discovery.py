@@ -19,6 +19,7 @@ from agent_config import (
     discover_primary_agents, validate_subagent_refs,
     apply_disabled_agents, sort_key, display_to_filename,
     managed_external_directories,
+    merge_generated_profiles, select_coordinator,
 )
 from agent_prompt_refs import prune_missing_prompt_agents
 from opencode_operator_agents import extend_opencode_operator_subagents
@@ -286,7 +287,7 @@ def _update_opencode_agents(config, sorted_agents_local, primary_agents_local):
             for name, agent in existing.items()
         }
         converted = {name: _agent_to_v2(agent) for name, agent in sorted_agents_local.items()}
-        config['agents'] = {**existing, **converted}
+        config['agents'] = merge_generated_profiles(existing, converted)
         prune_missing_prompt_agents(config['agents'], agents_dir)
     else:
         existing = config.pop('agent', config.pop('agents', {}))
@@ -300,9 +301,9 @@ def _update_opencode_agents(config, sorted_agents_local, primary_agents_local):
             name: _agent_to_v1(agent) if 'permissions' in agent else agent
             for name, agent in sorted_agents_local.items()
         }
-        config['agent'] = {**existing, **converted}
+        config['agent'] = merge_generated_profiles(existing, converted)
         prune_missing_prompt_agents(config['agent'], agents_dir)
-    config['default_agent'] = "Build+"
+    select_coordinator(config, config['agents'] if OPENCODE_PROFILE_ID == 'v2' else config['agent'])
 
 
 def _merge_instructions(config):
