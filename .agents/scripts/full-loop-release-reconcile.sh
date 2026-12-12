@@ -27,6 +27,7 @@ _FULL_LOOP_RELEASE_CONCLUSION_SUCCESS="success"
 _FULL_LOOP_RELEASE_JSON_STRING_TYPE="string"
 _FULL_LOOP_RELEASE_MODE_RECONCILE="reconcile"
 _FULL_LOOP_RELEASE_PHASE_REMOTE="remote-publication"
+_FULL_LOOP_RELEASE_PHASE_COMMITTING="publication-committing"
 _FULL_LOOP_RELEASE_PHASE_RECONCILE_REQUIRED="reconcile-required"
 _FULL_LOOP_RELEASE_STEP_QUEUE_POSTFLIGHT="Queue exact-tag postflight"
 _FULL_LOOP_RELEASE_STEP_DEFERRED_POSTFLIGHT="Record deferred postflight"
@@ -235,6 +236,72 @@ _full_loop_release_preserved_claim_deferred() {
 	return 0
 }
 
+# GH#42742: the publisher may die after pushing its merge but before staging
+# the signed tag. Parent topology alone does not prove a clean merge tree.
+#aidevops:trust-boundary
+_full_loop_release_interrupted_head() {
+	local repo="$1"
+	local tag="$2"
+	local snapshot="$3"
+	local release_commit="$4"
+	local branch="" head="" staging="" empty="" tree="" expected=""
+	[[ "$tag" == "$(_full_loop_release_latest_tag)" ]] || return 1
+	branch=$(_version_manager_protected_release_branch_name "${tag#v}") || return 1
+	staging=$(git -C "$REPO_ROOT" ls-remote origin "refs/aidevops/release-tags/$tag") || return 1
+	[[ -z "$staging" ]] || return 1
+	empty=$(gh api --method GET "repos/${repo}/pulls" -f state=all -f "head=${repo%%/*}:$branch" \
+		--jq 'type == "array" and length == 0') || return 1
+	[[ "$empty" == "$_FULL_LOOP_RELEASE_TRUE" ]] || return 1
+	_version_manager_remote_branch_head "$branch" || return 1
+	head="$_VERSION_MANAGER_PROTECTED_RELEASE_HEAD"
+	[[ "$head" =~ $_FULL_LOOP_RELEASE_SHA_REGEX ]] || return 1
+	_version_manager_fetch_recovery_branch "$branch" || return 1
+	[[ "$head" == "$(git -C "$REPO_ROOT" rev-parse "refs/remotes/origin/$branch")" ]] || return 1
+	_version_manager_verify_recovery_head "$head" "$release_commit" "$snapshot" origin/main || return 1
+	if [[ "$head" != "$release_commit" ]]; then
+		tree=$(git -C "$REPO_ROOT" rev-parse "${head}^{tree}") || return 1
+		expected=$(git -C "$REPO_ROOT" merge-tree --write-tree "${head}^1" "$release_commit") || return 1
+		[[ "$tree" == "$expected" ]] || return 1
+	fi
+	printf '%s\n' "$head"
+	return 0
+}
+
+#aidevops:trust-boundary
+_full_loop_release_verify_preserved_owner() {
+	local repo="$1"
+	local source_pr="$2"
+	local tag_name="$3"
+	local observation="" executor_state="" owner_pid="" release_path="" permission=""
+	observation=$(_release_lane_executor_observe "$_AIDEVOPS_RELEASE_LANE_JSON") || return 1
+	executor_state=$(jq -r '.state // "unknown"' <<<"$observation" 2>/dev/null) || executor_state="unreadable"
+	if [[ "$executor_state" != "dead" ]]; then
+		_full_loop_release_preserved_claim_deferred "$source_pr" \
+			"previous release executor is ${executor_state}, not proven dead"
+		return 75
+	fi
+	owner_pid=$(jq -er '.executor.pid | select(type == "number" and . > 0 and floor == .)' \
+		<<<"$_AIDEVOPS_RELEASE_LANE_JSON") || return 1
+	# Only a previously recovered lane belongs to a reconciliation worktree.
+	release_path="${AIDEVOPS_WORKTREE_BASE_DIR:-${HOME}/Git/_worktrees}/aidevops-release-${source_pr}-${owner_pid}"
+	if [[ "$(jq -r '.phase' <<<"$_AIDEVOPS_RELEASE_LANE_JSON")" == "$_FULL_LOOP_RELEASE_PHASE_REMOTE" ]]; then
+		release_path="${AIDEVOPS_WORKTREE_BASE_DIR:-${HOME}/Git/_worktrees}/aidevops-release-reconcile-${tag_name#v}-${owner_pid}"
+	fi
+	if ! _full_loop_recovery_process_uses_path "$release_path"; then
+		_full_loop_release_preserved_claim_deferred "$source_pr" \
+			"cannot prove no live process still uses ${release_path}"
+		return 75
+	fi
+	permission=$(gh api "repos/${repo}" \
+		--jq '.permissions.push == true or .permissions.maintain == true or .permissions.admin == true') || return 1
+	if [[ "$permission" != "$_FULL_LOOP_RELEASE_TRUE" ]]; then
+		_full_loop_release_preserved_claim_deferred "$source_pr" \
+			"GitHub credentials lack push, maintain or admin permission on ${repo}"
+		return 75
+	fi
+	return 0
+}
+
 #aidevops:trust-boundary
 # A signed candidate is not publication authority. Claim only its exact modern
 # snapshot lane, after proving the old local executor and descendants are gone.
@@ -247,11 +314,14 @@ _full_loop_release_claim_preserved_tag() {
 	local repo="$1"
 	local source_pr="$2"
 	local tag_name="$3"
+	local expected_head="${4:-}"
 	local expected_sources="" source_json="" snapshot="" release_parent=""
-	local lane_head="" release_path="" observation="" permission="" state_json="" token=""
-	local owner_pid="" lane_summary="" executor_state="" reclaim_evidence="" reclaim_rc=0
+	local lane_head="" state_json="" token=""
+	local lane_summary="" reclaim_evidence="" reclaim_rc=0
+	local interrupted_head=""
 	release_lane_read "$repo" || return 1
 	lane_head="$_AIDEVOPS_RELEASE_LANE_HEAD"
+	[[ -z "$expected_head" || "$expected_head" == "$lane_head" ]] || return 1
 	_version_manager_local_tag_identity "$tag_name" || return 1
 	reclaim_evidence=$(_release_lane_resolve_reclaim_evidence "$repo") || reclaim_rc=$?
 	case "$reclaim_rc" in
@@ -265,6 +335,7 @@ _full_loop_release_claim_preserved_tag() {
 	esac
 	if ! jq -e --argjson pr "$source_pr" --arg tag "$tag_name" \
 		--arg phase "$_FULL_LOOP_RELEASE_PHASE_REMOTE" \
+		--arg committing "$_FULL_LOOP_RELEASE_PHASE_COMMITTING" --arg repo "$repo" \
 		--arg reconcile "$_FULL_LOOP_RELEASE_PHASE_RECONCILE_REQUIRED" \
 		--arg object "$_VERSION_MANAGER_LOCAL_TAG_OBJECT" \
 		--arg commit "$_VERSION_MANAGER_LOCAL_TAG_COMMIT" \
@@ -276,6 +347,11 @@ _full_loop_release_claim_preserved_tag() {
 		and (.reserved_authorization_refresh // null) == null
 		and (.prepublication_recovery // null) == null
 		and (((.phase == "preparing" or .phase == $reconcile) and .tag == null)
+			or (.phase == $committing and .repository == $repo
+				and .reservation_contract == "fenced-prepublication/v1"
+				and .preparing_contract == "fenced-preparing/v1"
+				and .tag == $tag and .intended_tag == $tag
+				and .preserved_tag_recovery == null)
 			or (.phase == $phase and .tag == $tag
 				and .preserved_tag_recovery.tag_object == $object
 				and .preserved_tag_recovery.release_commit == $commit))
@@ -293,44 +369,27 @@ _full_loop_release_claim_preserved_tag() {
 	snapshot=$(jq -er '.snapshot_sha' <<<"$_AIDEVOPS_RELEASE_LANE_JSON") || return 1
 	release_parent=$(git -C "$REPO_ROOT" rev-parse "${_VERSION_MANAGER_LOCAL_TAG_COMMIT}^") || return 1
 	[[ "$snapshot" == "$release_parent" ]] || return 1
-	observation=$(_release_lane_executor_observe "$_AIDEVOPS_RELEASE_LANE_JSON") || return 1
-	executor_state=$(jq -r '.state // "unknown"' <<<"$observation" 2>/dev/null) || executor_state="unreadable"
-	if [[ "$executor_state" != "dead" ]]; then
-		_full_loop_release_preserved_claim_deferred "$source_pr" \
-			"previous release executor is ${executor_state}, not proven dead"
-		return 75
-	fi
-	owner_pid=$(jq -er '.executor.pid | select(type == "number" and . > 0 and floor == .)' \
-		<<<"$_AIDEVOPS_RELEASE_LANE_JSON") || return 1
-	# preparing and reconcile-required both belong to the original release run.
-	release_path="${AIDEVOPS_WORKTREE_BASE_DIR:-${HOME}/Git/_worktrees}/aidevops-release-${source_pr}-${owner_pid}"
-	if [[ "$(jq -r '.phase' <<<"$_AIDEVOPS_RELEASE_LANE_JSON")" == "$_FULL_LOOP_RELEASE_PHASE_REMOTE" ]]; then
-		release_path="${AIDEVOPS_WORKTREE_BASE_DIR:-${HOME}/Git/_worktrees}/aidevops-release-reconcile-${tag_name#v}-${owner_pid}"
-	fi
-	if ! _full_loop_recovery_process_uses_path "$release_path"; then
-		_full_loop_release_preserved_claim_deferred "$source_pr" \
-			"cannot prove no live process still uses ${release_path}"
-		return 75
-	fi
-	permission=$(gh api "repos/${repo}" \
-		--jq '.permissions.push == true or .permissions.maintain == true or .permissions.admin == true') || return 1
-	if [[ "$permission" != "true" ]]; then
-		_full_loop_release_preserved_claim_deferred "$source_pr" \
-			"GitHub credentials lack push, maintain or admin permission on ${repo}"
-		return 75
-	fi
+	_full_loop_release_verify_preserved_owner "$repo" "$source_pr" "$tag_name" || return $?
 	_full_loop_recovery_verify_channels_absent "$repo" "$tag_name" || return 1
+	if [[ "$(jq -r '.phase' <<<"$_AIDEVOPS_RELEASE_LANE_JSON")" == "$_FULL_LOOP_RELEASE_PHASE_COMMITTING" ]]; then
+		interrupted_head=$(_full_loop_release_interrupted_head "$repo" "$tag_name" "$snapshot" \
+			"$_VERSION_MANAGER_LOCAL_TAG_COMMIT") || return 1
+		[[ "$interrupted_head" =~ $_FULL_LOOP_RELEASE_SHA_REGEX ]] || return 1
+	fi
 	token=$(uuidgen) || return 1
 	state_json=$(jq -c --arg token "$token" --arg tag "$tag_name" \
 		--arg phase "$_FULL_LOOP_RELEASE_PHASE_REMOTE" \
+		--arg head "$interrupted_head" \
 		--arg object "$_VERSION_MANAGER_LOCAL_TAG_OBJECT" --arg commit "$_VERSION_MANAGER_LOCAL_TAG_COMMIT" \
 		--arg owner "${_AIDEVOPS_RELEASE_LANE_OWNER_PREFIX}$$" \
 		--arg now "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" --argjson executor "$(_release_lane_executor_capture)" \
 		--argjson reclaim "$reclaim_evidence" '
-		.executor as $previous_executor | .phase=$phase | .tag=$tag
+		(.preserved_tag_recovery.protected_head // $head) as $pinned
+		| .executor as $previous_executor | .phase=$phase | .tag=$tag
 		| .operation_token=$token | .owner=$owner | .executor=$executor | .updated_at=$now
 		| .preserved_tag_recovery={tag_object:$object,release_commit:$commit,
 			previous_executor:$previous_executor,claimed_at:$now}
+		| if $pinned != "" then .preserved_tag_recovery.protected_head=$pinned end
 		| if $reclaim == null then . else .preserved_tag_recovery.reservation_lineage=$reclaim end
 	' <<<"$_AIDEVOPS_RELEASE_LANE_JSON") || return 1
 	_release_lane_write "$repo" "$state_json" "$lane_head" || return $?
@@ -342,9 +401,10 @@ _full_loop_release_queue_preserved_tag() {
 	local repo="$1"
 	local source_pr="$2"
 	local tag_name="$3"
+	local expected_head="${4:-}"
 	local tag_object="" release_commit="" lane_token=""
 	_full_loop_release_verify_protected_source_provenance "$repo" "$tag_name" || return 1
-	_full_loop_release_claim_preserved_tag "$repo" "$source_pr" "$tag_name" || return $?
+	_full_loop_release_claim_preserved_tag "$repo" "$source_pr" "$tag_name" "$expected_head" || return $?
 	tag_object="$_VERSION_MANAGER_LOCAL_TAG_OBJECT"
 	release_commit="$_VERSION_MANAGER_LOCAL_TAG_COMMIT"
 	lane_token="$_AIDEVOPS_RELEASE_LANE_TOKEN"
@@ -355,12 +415,19 @@ _full_loop_release_queue_preserved_tag() {
 		# Existing protected-main mutation boundaries recheck this rotated token
 		# and the immutable local tag, in addition to any aggregate fence.
 		_version_manager_verify_preserved_lane_fence() {
+			local pinned=""
 			release_lane_read "$repo" || return 1
 			jq -e --argjson pr "$source_pr" --arg token "$lane_token" --arg tag "$tag_name" \
 				--arg phase "$_FULL_LOOP_RELEASE_PHASE_REMOTE" '
 				.active == true and .source_pr == $pr and .phase == $phase
 				and .operation_token == $token and .tag == $tag and .terminal_receipt == null
 			' <<<"$_AIDEVOPS_RELEASE_LANE_JSON" >/dev/null || return 1
+			pinned=$(jq -r '.preserved_tag_recovery.protected_head // empty' <<<"$_AIDEVOPS_RELEASE_LANE_JSON") || return 1
+			if [[ -n "$pinned" ]]; then
+				[[ "$pinned" == "$_VERSION_MANAGER_PROTECTED_RELEASE_HEAD" ]] || return 1
+				_version_manager_remote_branch_head "$_VERSION_MANAGER_PROTECTED_RELEASE_BRANCH" || return 1
+				[[ "$pinned" == "$_VERSION_MANAGER_PROTECTED_RELEASE_HEAD" ]] || return 1
+			fi
 			_version_manager_local_tag_identity "$tag_name" || return 1
 			[[ "$_VERSION_MANAGER_LOCAL_TAG_OBJECT" == "$tag_object" &&
 				"$_VERSION_MANAGER_LOCAL_TAG_COMMIT" == "$release_commit" ]]

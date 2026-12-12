@@ -805,6 +805,13 @@ _full_loop_release_recover_existing_protected_pr_lane() {
 	local mode="$4"
 	[[ "$mode" == "$_FULL_LOOP_RELEASE_MODE_RECONCILE" ]] || return 0
 	release_lane_read "$repo" || return 1
+	# GH#42742: explicit intent has been verified, but the publisher exited
+	# before creating a PR. Bind the preserved-tag attempt to this lane revision.
+	if [[ "$(jq -r '.phase' <<<"$_AIDEVOPS_RELEASE_LANE_JSON")" == "$_FULL_LOOP_RELEASE_PHASE_COMMITTING" ]]; then
+		[[ "$_AIDEVOPS_RELEASE_LANE_HEAD" =~ $_FULL_LOOP_RELEASE_SHA_REGEX ]] || return 1
+		_full_loop_release_queue_preserved_tag "$repo" "$requested_pr" "$tag_name" "$_AIDEVOPS_RELEASE_LANE_HEAD"
+		return $?
+	fi
 	if ! jq -e --argjson source_pr "$requested_pr" '
 		.active == true and .source_pr == $source_pr and .phase == "preparing" and .tag == null
 		and .terminal_receipt == null and .reservation_contract == "fenced-prepublication/v1"
