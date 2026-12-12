@@ -29,7 +29,8 @@ def add_parser(sub: Any) -> None:
                             ("apply", "Import, verify and redirect selected tabs")):
         p = tsub.add_parser(name, help=help_text)
         p.add_argument("--recovery-json", default="", help="Exported tabsRecovery JSON file")
-        p.add_argument("--tabby-storage", default="", help="Chromium Local Storage leveldb dir (copied, never modified)")
+        p.add_argument("--tabby-storage", default="",
+                       help="Chromium Local Storage leveldb dir (copied, never modified)")
         if name == "apply":
             p.add_argument("--select", action="append", default=[], metavar="REF[=SESSION_ID]")
             p.add_argument("--select-confident", action="store_true", help="Select all exact and suffix matches")
@@ -40,7 +41,9 @@ def add_parser(sub: Any) -> None:
     p_rb.add_argument("--run-id", default="", help="Only this receipt (default: all active)")
 
 
-def _build_plan(picked: list[tuple[dict[str, Any], str]], tabs: list[Any], dirs: dict[str, str]) -> list[dict[str, Any]]:
+def _build_plan(
+    picked: list[tuple[dict[str, Any], str]], tabs: list[Any], dirs: dict[str, str]
+) -> list[dict[str, Any]]:
     """One entry per (session, launch directory); duplicate tabs share a redirect."""
     cwd_by_ref = {t.ref: t.cwd for t in tabs}
     done = redirect.active_keys()
@@ -62,15 +65,21 @@ def _plan_apply(args: argparse.Namespace, ctx: Ctx) -> tuple[list[dict[str, Any]
     for message in errors:
         print(f"Rejected selection: {message}", file=sys.stderr)
     plan = _build_plan(picked, tabs, dirs)
+    has_selection = bool(picked or args.select or args.select_confident)
+    return plan, where, _plan_error(args, ctx, plan, bool(errors) or not has_selection)
+
+
+def _plan_error(args: argparse.Namespace, ctx: Ctx, plan: list[dict[str, Any]], bad_selection: bool) -> str:
+    """First blocking problem with the plan, or an empty string."""
+    if bad_selection:
+        return "Nothing applied: fix the selection (see preview)."
     missing = [e["session_id"] for e in plan if not os.path.isdir(e["directory"])]
-    error = ""
-    if errors or not (picked or args.select or args.select_confident):
-        error = "Nothing applied: fix the selection (see preview)."
-    elif missing:
-        error = f"Session directory missing for: {', '.join(missing)}; nothing applied."
-    elif plan and (ctx.v2_db is None or ctx.data_dir is None) and not args.dry_run:
-        error = "Isolated V2 database not found."
-    return plan, where, error
+    if missing:
+        return f"Session directory missing for: {', '.join(missing)}; nothing applied."
+    no_db = ctx.v2_db is None or ctx.data_dir is None
+    if plan and no_db and not args.dry_run:
+        return "Isolated V2 database not found."
+    return ""
 
 
 def _apply(args: argparse.Namespace, ctx: Ctx) -> int:
@@ -80,14 +89,16 @@ def _apply(args: argparse.Namespace, ctx: Ctx) -> int:
         return 1
     print(f"Plan: {len(plan)} to redirect.")
     if args.dry_run or not plan:
-        print("Dry run: nothing written." if args.dry_run else "Idempotent no-op: receipts already cover every selection.")
+        print("Dry run: nothing written." if args.dry_run
+              else "Idempotent no-op: receipts already cover every selection.")
         return 0
     ok, backup = import_and_verify(sorted({e["session_id"] for e in plan}), where, ctx)
     if not ok or ctx.data_dir is None:
         return 1
     run_id = datetime.now().strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}"
     entries = [redirect.redirect_entry(e, run_id, ctx.data_dir, args.claim_ttl_hours) for e in plan]
-    print(f"Redirected {len(entries)} tab(s) to V2 after full transcript parity. Receipt: {redirect.new_receipt(run_id, backup, entries)}")
+    receipt = redirect.new_receipt(run_id, backup, entries)
+    print(f"Redirected {len(entries)} tab(s) to V2 after full transcript parity. Receipt: {receipt}")
     print("Restart Tabby to resume them in V2. Undo: tabby rollback")
     return 0
 

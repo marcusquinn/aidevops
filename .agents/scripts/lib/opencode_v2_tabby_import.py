@@ -64,7 +64,10 @@ def import_and_verify(ids: list[str], where: dict[str, Path], ctx: Ctx) -> tuple
     failures = _import_selected(ids, where, ctx)
     assert ctx.v2_db is not None
     for sid in ids:
-        passed, reason = (False, failures[sid]) if sid in failures else verify_transcript_parity(where[sid], ctx.v2_db, sid)
+        if sid in failures:
+            passed, reason = False, failures[sid]
+        else:
+            passed, reason = verify_transcript_parity(where[sid], ctx.v2_db, sid)
         if not passed:
             print(f"Parity check failed for {sid}: {reason}; no tab redirected.", file=sys.stderr)
             return False, ""
