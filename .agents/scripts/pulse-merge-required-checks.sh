@@ -496,7 +496,7 @@ _pulse_merge_preflight_snapshot_gate() {
 		echo "[pulse-merge] pre-merge snapshot: head changed for PR #${pr_number} in ${repo_slug} (expected=${expected_head_sha:-unknown}, current=${current_head_sha:-unknown}) — prior gate state revoked (GH#27137)" >>"$LOGFILE"
 		return 1
 	fi
-	required_contexts=$(_required_contexts_for_default_branch "$repo_slug") || {
+	required_contexts=$(_pmrc_pr_base_required_contexts "$repo_slug" "$pr_number" "$base_branch") || {
 		_PULSE_MERGE_PREFLIGHT_BLOCKER_KIND="$PMRC_BLOCKER_SNAPSHOT_UNAVAILABLE"
 		_pmrc_snapshot_log_failure "$repo_slug" "${PMRC_SUBJECT_PR_PREFIX}${pr_number}" "required-context lookup"
 		return 1
@@ -875,7 +875,7 @@ _check_ruleset_required_reviews_passing() {
 _required_checks_terminal_failure_names() {
 	local repo_slug="$1" pr_number="$2" pr_sha="${3:-}"
 	local required_contexts="" rollup_json="" req_json=""
-	required_contexts=$(_required_contexts_for_default_branch "$repo_slug") || return 1
+	required_contexts=$(_pmrc_pr_base_required_contexts "$repo_slug" "$pr_number") || return 1
 	if [[ -z "$pr_sha" ]]; then
 		pr_sha=$(AIDEVOPS_GH_PR_VIEW_CACHE_DISABLE=1 gh_pr_view "$pr_number" --repo "$repo_slug" \
 			--json headRefOid --jq '.headRefOid // ""') || return 1
@@ -894,6 +894,35 @@ _required_checks_terminal_failure_names() {
 }
 
 #######################################
+# Resolve required contexts for the PR's own verified base branch (GH#42763).
+# Mirrors full-loop readiness (_full_loop_pr_base_required_contexts): a PR into
+# a non-default base is gated by that base's branch/ruleset requirements, never
+# the default branch's. An unknown or malformed base fails closed; it must not
+# fall back to the default-branch resolver.
+#
+# Args: $1=repo_slug, $2=pr_number, $3=verified base ref (optional; looked up
+#       live with the PR-view cache disabled when omitted)
+# Stdout: newline-delimited contexts; empty means none configured
+# Returns: 0=resolved, 1=base unknown/invalid or resolver failure
+#######################################
+_pmrc_pr_base_required_contexts() {
+	local repo_slug="$1"
+	local pr_number="$2"
+	local base_ref="${3:-}"
+
+	if [[ -z "$base_ref" ]]; then
+		base_ref=$(AIDEVOPS_GH_PR_VIEW_CACHE_DISABLE=1 gh_pr_view "$pr_number" --repo "$repo_slug" \
+			--json baseRefName --jq '.baseRefName // ""' 2>/dev/null) || base_ref=""
+	fi
+	if [[ ! "$base_ref" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+		echo "[pulse-merge] _pmrc_pr_base_required_contexts: base branch unknown for PR #${pr_number} in ${repo_slug} — failing closed (GH#42763)" >>"$LOGFILE"
+		return 1
+	fi
+	_required_contexts_for_default_branch "$repo_slug" "$base_ref"
+	return $?
+}
+
+#######################################
 # Return whether any branch-protection-required check on a PR is in a terminal
 # failed state. Pending states are explicitly non-terminal: queued, pending,
 # in_progress, waiting, skipped-by-dependency, expected, absent-from-rollup,
@@ -908,9 +937,9 @@ _check_required_checks_has_terminal_failure() {
 	local expected_head_sha="${3:-}"
 
 	local required_contexts=""
-	required_contexts=$(_required_contexts_for_default_branch "$repo_slug") || return 2
+	required_contexts=$(_pmrc_pr_base_required_contexts "$repo_slug" "$pr_number") || return 2
 	if [[ -z "$required_contexts" ]]; then
-		echo "[pulse-merge] _check_required_checks_has_terminal_failure: no required contexts for ${repo_slug} — allowing (t3567)" >>"$LOGFILE"
+		echo "[pulse-merge] _check_required_checks_has_terminal_failure: no required contexts for PR #${pr_number} base in ${repo_slug} — allowing (t3567)" >>"$LOGFILE"
 		return 1
 	fi
 
@@ -980,9 +1009,9 @@ _check_required_checks_have_pending_or_in_progress() {
 	local expected_head_sha="${3:-}"
 
 	local required_contexts=""
-	required_contexts=$(_required_contexts_for_default_branch "$repo_slug") || return 2
+	required_contexts=$(_pmrc_pr_base_required_contexts "$repo_slug" "$pr_number") || return 2
 	if [[ -z "$required_contexts" ]]; then
-		echo "[pulse-merge] _check_required_checks_have_pending_or_in_progress: no required contexts for ${repo_slug} — no active required checks (GH#26406)" >>"$LOGFILE"
+		echo "[pulse-merge] _check_required_checks_have_pending_or_in_progress: no required contexts for PR #${pr_number} base in ${repo_slug} — no active required checks (GH#26406)" >>"$LOGFILE"
 		return 1
 	fi
 

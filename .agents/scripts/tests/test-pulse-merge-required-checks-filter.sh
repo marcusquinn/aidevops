@@ -242,6 +242,26 @@ if [[ "$1" == "api" && "$2" == repos/* && "$*" != *"/branches/"* \
 fi
 
 if [[ "$1" == "api" && "$*" == *"protection/required_status_checks"* ]]; then
+	# GH#42763: per-branch requirements. Default branch is "main"; the allowed
+	# long-lived non-default PR base is "lts".
+	case "${MOCK_GH_MODE:-all_pass}" in
+	base_default_only)
+		if [[ "$*" == *"/branches/main/"* ]]; then
+			apply_jq '{"contexts":["Format","Lint","Typecheck","Unit Tests"]}' "$@"
+		else
+			apply_jq '{"contexts":[]}' "$@"
+		fi
+		exit 0
+		;;
+	base_target_*)
+		if [[ "$*" == *"/branches/lts/"* ]]; then
+			apply_jq '{"contexts":["target-a"]}' "$@"
+		else
+			apply_jq '{"contexts":[]}' "$@"
+		fi
+		exit 0
+		;;
+	esac
 	case "${MOCK_GH_MODE:-all_pass}" in
 	classic404_*)
 		if [[ "${MOCK_CLASSIC_PRIVATE_PLAN:-false}" == true ]]; then
@@ -295,6 +315,19 @@ if [[ "$1" == "api" && "$2" == repos/*/branches/main ]]; then
 	exit 0
 fi
 
+if [[ "$1" == "pr" && "$2" == "view" && "$*" == *"baseRefName"* ]]; then
+	# GH#42763: PR base lookup. MOCK_PR_BASE=FAIL errors; EMPTY returns "".
+	case "${MOCK_PR_BASE:-main}" in
+	FAIL)
+		printf '%s\n' 'gh: mock base lookup failure' >&2
+		exit 1
+		;;
+	EMPTY) apply_jq '{"baseRefName":""}' "$@" ;;
+	*) apply_jq "{\"baseRefName\":\"${MOCK_PR_BASE:-main}\"}" "$@" ;;
+	esac
+	exit 0
+fi
+
 if [[ "$1" == "pr" && "$2" == "view" && "$*" == *"headRefOid"* ]]; then
 	apply_jq '{"headRefOid":"abc123def456789000000000000000000000abcd"}' "$@"
 	exit 0
@@ -344,6 +377,26 @@ if [[ "$1" == "api" && "$*" == *"/check-runs"* ]]; then
 		local_json='{"check_runs":[
 			{"name":"required-a","conclusion":null,"status":"queued"},
 			{"name":"required-b","conclusion":"success","status":"completed"}
+		]}'
+		;;
+	base_default_only | base_target_missing)
+		local_json='{"check_runs":[
+			{"name":"unrelated-ok","conclusion":"success","status":"completed"}
+		]}'
+		;;
+	base_target_pending)
+		local_json='{"check_runs":[
+			{"name":"target-a","conclusion":null,"status":"in_progress"}
+		]}'
+		;;
+	base_target_failed)
+		local_json='{"check_runs":[
+			{"name":"target-a","conclusion":"failure","status":"completed"}
+		]}'
+		;;
+	base_target_pass)
+		local_json='{"check_runs":[
+			{"name":"target-a","conclusion":"success","status":"completed"}
 		]}'
 		;;
 	expected_only)
@@ -484,6 +537,7 @@ define_function_under_test() {
 	eval_function_from_file _check_required_checks_passing "$MERGE_SCRIPT" || return 1
 	eval_function_from_file _pr_required_checks_pass "$MERGE_SCRIPT" || return 1
 	eval_function_from_file _pmrc_gh_read "$REQUIRED_CHECKS_SCRIPT" || return 1
+	eval_function_from_file _pmrc_pr_base_required_contexts "$REQUIRED_CHECKS_SCRIPT" || return 1
 	eval_function_from_file _check_required_pr_checks_passing_fallback "$REQUIRED_CHECKS_SCRIPT" || return 1
 	eval_function_from_file _ruleset_required_review_policy_for_default_branch "$REQUIRED_CHECKS_SCRIPT" || return 1
 	eval_function_from_file _ruleset_required_review_count_for_default_branch "$REQUIRED_CHECKS_SCRIPT" || return 1
@@ -817,11 +871,93 @@ test_terminal_classifier_uses_supplied_head() {
 		print_result "terminal classifier binds checks to supplied head" 1 "Expected rc=0, got rc=${actual_rc}"
 	elif ! grep -Fq -- "/commits/review-head-terminal/check-runs" "$GH_CALL_LOG"; then
 		print_result "terminal classifier binds checks to supplied head" 1 "Expected supplied SHA in REST check-run call"
-	elif grep -Fq -- "pr view 19023" "$GH_CALL_LOG"; then
+	elif grep -Fq -- "--json headRefOid" "$GH_CALL_LOG"; then
 		print_result "terminal classifier binds checks to supplied head" 1 "Unexpected volatile headRefOid lookup"
 	else
 		print_result "terminal classifier binds checks to supplied head" 0
 	fi
+	return 0
+}
+
+# GH#42763: run a PR-level predicate for a given PR base and assert its rc.
+# Args: $1=expected rc, $2=label, $3=mode, $4=PR base (main|lts|FAIL|EMPTY),
+#       $5=function (passing|terminal)
+assert_base_aware_returns() {
+	local expected_rc="$1" label="$2" mode="$3" pr_base="$4" fn="$5"
+	local actual_rc=0
+	: >"$LOGFILE"
+	export MOCK_GH_MODE="$mode" MOCK_PR_BASE="$pr_base"
+	if [[ "$fn" == "passing" ]]; then
+		_check_required_checks_passing "marcusquinn/aidevops" "19023" "abc123def456789000000000000000000000abcd" >/dev/null || actual_rc=$?
+	else
+		_check_required_checks_has_terminal_failure "marcusquinn/aidevops" "19023" "abc123def456789000000000000000000000abcd" || actual_rc=$?
+	fi
+	unset MOCK_PR_BASE
+	if [[ "$actual_rc" -eq "$expected_rc" ]]; then
+		print_result "$label" 0
+	else
+		print_result "$label" 1 "Expected rc=$expected_rc, got rc=$actual_rc"
+	fi
+	return 0
+}
+
+test_pr_base_aware_required_contexts() {
+	local cache_dir="${TEST_ROOT}/contexts-cache"
+	mkdir -p "$cache_dir"
+	export AIDEVOPS_PULSE_REQUIRED_CONTEXTS_CACHE_DIR="$cache_dir"
+
+	# Default branch requires four contexts; the PR targets unprotected "lts".
+	# Prime the default-branch lookup first, in the same cache lifetime.
+	export MOCK_GH_MODE="base_default_only"
+	local primed=""
+	primed=$(_required_contexts_for_default_branch "marcusquinn/aidevops") || primed="ERR"
+	if [[ "$primed" == *Unit\ Tests* ]]; then
+		print_result "base-aware: default-branch lookup primed with four contexts" 0
+	else
+		print_result "base-aware: default-branch lookup primed with four contexts" 1 "got '$primed'"
+	fi
+	assert_base_aware_returns 0 "base-aware: unprotected non-default base not stalled by default contexts" \
+		base_default_only lts passing
+	assert_base_aware_returns 1 "base-aware: unprotected non-default base has no terminal failure" \
+		base_default_only lts terminal
+	assert_base_aware_returns 1 "base-aware: default-base PR still blocked by four never-reported contexts" \
+		base_default_only main passing
+	rm -rf "$cache_dir"
+
+	# Reverse: only the non-default target requires a context.
+	mkdir -p "$cache_dir"
+	assert_base_aware_returns 0 "base-aware: target-required check passing allows merge" \
+		base_target_pass lts passing
+	assert_base_aware_returns 1 "base-aware: target-required check missing blocks (default requires none)" \
+		base_target_missing lts passing
+	assert_base_aware_returns 1 "base-aware: target-required check pending blocks" \
+		base_target_pending lts passing
+	assert_base_aware_returns 1 "base-aware: target-required check failed blocks" \
+		base_target_failed lts passing
+	assert_base_aware_returns 0 "base-aware: terminal classifier flags failed target check" \
+		base_target_failed lts terminal
+	assert_base_aware_returns 1 "base-aware: terminal classifier ignores pending target check" \
+		base_target_pending lts terminal
+	assert_base_aware_returns 1 "base-aware: terminal classifier ignores missing target check" \
+		base_target_missing lts terminal
+	assert_base_aware_returns 1 "base-aware: default-base PR is not gated by target-only context" \
+		base_target_failed main terminal
+	rm -rf "$cache_dir"
+
+	# Unknown base and rules lookup failure must fail closed, never pass.
+	assert_base_aware_returns 1 "base-aware: base lookup failure fails closed (passing)" \
+		base_default_only FAIL passing
+	assert_base_aware_returns 1 "base-aware: empty base fails closed (passing)" \
+		base_default_only EMPTY passing
+	assert_base_aware_returns 2 "base-aware: base lookup failure defers terminal classifier" \
+		base_default_only FAIL terminal
+	assert_base_aware_returns 1 "base-aware: rules lookup failure fails closed (passing)" \
+		rulesets_generic_forbidden lts passing
+	assert_base_aware_returns 2 "base-aware: rules lookup failure defers terminal classifier" \
+		rulesets_generic_forbidden lts terminal
+
+	unset AIDEVOPS_PULSE_REQUIRED_CONTEXTS_CACHE_DIR
+	export MOCK_GH_MODE="all_pass"
 	return 0
 }
 
@@ -835,7 +971,7 @@ test_pending_classifier_uses_supplied_head() {
 		print_result "pending classifier binds checks to supplied head" 1 "Expected rc=0, got rc=${actual_rc}"
 	elif ! grep -Fq -- "/commits/review-head-pending/check-runs" "$GH_CALL_LOG"; then
 		print_result "pending classifier binds checks to supplied head" 1 "Expected supplied SHA in REST check-run call"
-	elif grep -Fq -- "pr view 19023" "$GH_CALL_LOG"; then
+	elif grep -Fq -- "--json headRefOid" "$GH_CALL_LOG"; then
 		print_result "pending classifier binds checks to supplied head" 1 "Unexpected volatile headRefOid lookup"
 	else
 		print_result "pending classifier binds checks to supplied head" 0
@@ -1258,6 +1394,7 @@ main() {
 	test_skipping_required_allows_merge
 	test_terminal_classifier_uses_supplied_head
 	test_pending_classifier_uses_supplied_head
+	test_pr_base_aware_required_contexts
 	test_ruleset_review_only_missing_blocks_merge
 	test_ruleset_review_count_accepts_prefetched_rulesets_json
 	test_ruleset_review_only_approved_allows_merge
