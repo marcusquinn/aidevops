@@ -1,0 +1,38 @@
+object 6d4a29b9af3bdb1a9d96c4ec208d5a9116e41bec
+type commit
+tag v3.39.405
+tagger marcusquinn <6428977+marcusquinn@users.noreply.github.com> 1797101054 +0000
+
+Release v3.39.405 - AI DevOps Framework
+
+Aidevops-Version: 3.39.405
+Aidevops-Source-PR: 42789
+Aidevops-Source-Merge: 8547ffd5d9e393b29b7566b9520e1f696b79e143
+Aidevops-Snapshot-Base: d5d8cd83b405d84eea92020f80d122cb7fa4f018
+Aidevops-Aggregated-Source: 42716@dc022392aa13383256dbddc5ca2d10df713b4f67
+Aidevops-Aggregated-Source: 42726@9fb61b2b935641fe1d1324ad09806a3e9d4d1522
+Aidevops-Aggregated-Source: 42747@41f2c43721dfcedd7d213c8be86440fa4f28300e
+Aidevops-Aggregated-Source: 42752@9df8cacd436e9e943305516498e6af5fd9ad5f51
+Aidevops-Aggregated-Source: 42753@34a394a9fc2d0db3e0426e78d87d5e3cb3e5c294
+Aidevops-Aggregated-Source: 42757@5a75e89f3e99ab873e6fb26232b0b091b86fe1eb
+Aidevops-Aggregated-Source: 42761@14c32cf8c7e309887bf3e18ba11d9ec92be144e9
+Aidevops-Aggregated-Source: 42765@1d65cf365dd8b16971b199461eb89c59fb6cefcd
+Aidevops-Aggregated-Source: 42766@d3191ebceb8b6d4b92fe5c083c7a5bdf86b91b17
+Aidevops-Aggregated-Source: 42768@cfe21152dc28a8cd9612f64f28bf58f83dc90bd8
+Aidevops-Aggregated-Source: 42770@827ff74f0af64d08ce38d9fa7dbb79f8cac901a2
+Aidevops-Aggregated-Source: 42772@c9f677666aa2dbece45fd8b670b548bd7c8c4590
+Aidevops-Aggregated-Source: 42774@c49a9d2ec582f47b419541562bbe2914372f47fa
+Aidevops-Aggregated-Source: 42776@7a02df8e93e0476d7c95fcb88b47b8407cae0e2a
+Aidevops-Aggregated-Source: 42777@8c64f77a156886c0a7934457c0feefe64d2a1684
+Aidevops-Aggregated-Source: 42781@0a46ca05e996670c6d14f5169967daad2ba2044c
+Aidevops-Aggregated-Source: 42782@b714abc8d45213b301d287e8f2f175380fe6bd9e
+Aidevops-Aggregated-Source: 42785@087a253a3b6410c758f0b21dadd1c81597df6edf
+Aidevops-Aggregated-Source: 42787@945cb6d6447207ff1873a9979f3d572487d0181a
+Aidevops-Aggregated-Source: 42789@8547ffd5d9e393b29b7566b9520e1f696b79e143
+Aidevops-Aggregated-Source: 42790@3a81e3977894f0953b855d71c24a5d80cfc825c7
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg5IliwL42sBxfqQz9UN/AwvOgBI
+tXO/S10O+PgxbPV78AAAADZ2l0AAAAAAAAAAZzaGE1MTIAAABTAAAAC3NzaC1lZDI1NTE5
+AAAAQDeHI0wuqSSrOcZ6bw2ou62VU9r98gKiHqjLMFGkIt22vH/vfoXJ2eiXjYhM8gTkwq
+urLa/0xbas7icl2EJvlAQ=
+-----END SSH SIGNATURE-----
