@@ -666,6 +666,45 @@ _deploy_source_commands_bash_fallback() {
 	return 0
 }
 
+# opencode2 has a private XDG config root. Expose only generator-owned Markdown
+# there, not the shared directory (which can contain V1-only user commands).
+# Use the same selection for cache verification and repair, including inline
+# commands such as /review-issue-pr that have no source Markdown file.
+_opencode_v2_commands() {
+	local action="$1" shared="$2"
+	local root="${AIDEVOPS_OPENCODE_V2_ROOT:-$HOME/.aidevops/runtimes/opencode-v2}"
+	local config_home="${AIDEVOPS_OPENCODE_V2_CONFIG_HOME:-$root/config}"
+	local config="${AIDEVOPS_OPENCODE_V2_CONFIG_DIR:-$config_home/opencode}"
+	local agents="${AGENTS_DIR:-$HOME/.aidevops/agents}"
+	local name="" file=""
+	local -a missing=()
+
+	[[ -d "$config" && ! "$config" -ef "$shared/.." ]] || return 0
+	case "${AIDEVOPS_INSTALL_OPENCODE2_PREVIEW:-1}" in
+	0 | false | FALSE | no | NO) [[ "${AIDEVOPS_OPENCODE_PROFILE:-}" == v2 ]] || return 0 ;;
+	esac
+	# Never write through a user-managed command directory link.
+	[[ ! -L "$config/commands" ]] || return 0
+	for file in "$shared"/*.md; do
+		[[ -f "$file" && ! -L "$file" ]] || continue
+		name="${file##*/}"
+		name="${name%.md}"
+		[[ "$name" != AGENTS && "${name#aidevops-}" != SKILL ]] || continue
+		if [[ " $_HARDCODED_COMMAND_NAMES " != *" $name "* ]]; then
+			[[ -f "$agents/commands/$name.md" || -f "$agents/scripts/commands/${name#aidevops-}.md" ]] || continue
+		fi
+		# Preserve overrides in either directory supported by V2.
+		[[ ! -e "$config/command/$name.md" && ! -L "$config/command/$name.md" ]] || continue
+		[[ ! -e "$config/commands/$name.md" && ! -L "$config/commands/$name.md" ]] || continue
+		[[ "$action" == deploy ]] || return 1
+		missing+=("$file")
+	done
+	[[ ${#missing[@]} -gt 0 ]] || return 0
+	(umask 077 && mkdir -p "$config/commands") || return 1
+	ln -s "${missing[@]}" "$config/commands/" || return 1
+	return 0
+}
+
 _generate_commands_for_runtime() {
 	local runtime_id="$1"
 	local display_name
@@ -719,6 +758,9 @@ _generate_commands_for_runtime() {
 	# Only prune after replacements have been deployed successfully.
 	_prune_legacy_commands "$runtime_id" "$cmd_dir" || return 1
 
+	if [[ "$runtime_id" == opencode ]]; then
+		_opencode_v2_commands deploy "$cmd_dir" || return 1
+	fi
 	if [[ "$skipped_count" -gt 0 ]]; then
 		print_warning "$display_name: skipped $skipped_count command file(s) that disappeared during generation"
 	fi
