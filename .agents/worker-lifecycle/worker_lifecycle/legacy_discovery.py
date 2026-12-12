@@ -1,14 +1,18 @@
 """Read-only discovery for the temporary cleanup; paths grant no authority."""
 
-from functools import partial
 import os
 from pathlib import Path
 import subprocess  # nosec B404 # exception classification only
+import time
 
 from .enrollment import _git_directory
+from .helper_budget import helper_timeout
+from .legacy_options import advance, queue
+from .preservation import _run
 from .reclaim.trash import RESERVED_NAMES
-from .retirement import _git, _id
+from .retirement import _id
 from .retirement_containers import CONTAINER_PREFIXES
+from .wip_ref import native_git
 
 
 def same_tree(path, plan):
@@ -18,8 +22,9 @@ def same_tree(path, plan):
         raise ValueError("worktree-replaced")
 
 
-def _registered(common: str) -> list[str]:
-    output = _git("--git-dir", common, "worktree", "list", "--porcelain", "-z")
+def _registered(common: str, remaining: float) -> list[str]:
+    output = _run([native_git(), "--git-dir", common, "worktree", "list", "--porcelain", "-z"],
+                  timeout=min(remaining, helper_timeout(None)))
     paths = [field.removeprefix("worktree ") for field in output.split("\0")
              if field.startswith("worktree ")]
     if not paths:
@@ -80,7 +85,7 @@ def _retirement_container(path: str) -> bool:
                for name in (candidate.name, candidate.parent.name))
 
 
-def discover(items, repositories):
+def discover(items, repositories, deadline, store):
     """Union Git registrations, central directories and historical registry paths.
 
     Missing process records remain missing. Never manufacture generations, owners
@@ -89,12 +94,21 @@ def discover(items, repositories):
     paths = {item["path"]: item for item in items}
     errors = []
     root = managed_root()
-    sources = [(str(root), partial(_directories, root))]
-    sources.extend((common, partial(_registered, common))
-                   for common in sorted(repositories))
-    for source, collect in sources:
+    sources = [{"path": str(root), "local": True}]
+    sources.extend({"path": common, "local": False} for common in sorted(repositories))
+    cursor = "legacy-discovery-position"
+    if store is not None:
+        sources = queue(store, sources, cursor)
+    last = None
+    for entry in sources:
+        source = entry["path"]
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            errors.append({"path": source, "reason": "discovery-budget-exhausted"})
+            break
+        last = source  # Rotate past failed and timed-out probes too.
         try:
-            found = collect()
+            found = _directories(root) if entry["local"] else _registered(source, remaining)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             errors.append({"path": source, "reason": type(error).__name__})
             continue
@@ -103,4 +117,6 @@ def discover(items, repositories):
                 "path": path, "generations": set(), "runs": {}, "last_event": 0,
                 "modern": False, "unbound": True,
             })
+    if store is not None and last is not None:
+        advance(store, last, cursor)
     return sorted(paths.values(), key=lambda item: (item["last_event"], item["path"])), errors

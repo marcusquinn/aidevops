@@ -2,7 +2,7 @@
 
 import os
 from pathlib import Path
-import subprocess  # nosec B404 # construct CalledProcessError fixtures only
+import subprocess  # nosec B404 # error fixtures and fixed allocator probe
 import tempfile
 import unittest
 
@@ -138,8 +138,11 @@ class HoldScheduleContract(unittest.TestCase):
             '"$_CLEANUP_REGISTRY_BUDGET" "$_CLEANUP_RECLAIM_BUDGET" "$_CLEANUP_LEGACY_BUDGET"; '
             'done'
         )
+        bash = next(path for path in ("/bin/bash", "/usr/bin/bash", "/run/current-system/sw/bin/bash")
+                    if os.access(path, os.X_OK))
         completed = subprocess.run(  # nosec B603 # fixed bash + repo script
-            ["bash", "-c", probe, "_", str(script)],
+            [bash, "-c", probe, "_", str(script)],
+            env={"PATH": os.defpath},
             check=True, capture_output=True, text=True, timeout=15,
         )
         self.assertEqual(

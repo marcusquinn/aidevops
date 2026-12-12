@@ -119,6 +119,20 @@ def _validate_tracked_entry(parent_fd, filename):
         raise ValueError('unsupported tracked filesystem object')
 
 
+_MAX_CACHED_DIRS = 16
+
+
+def _validate_deep_entry(root, parent_parts, filename):
+    try:
+        parent = open_parent(root, parent_parts)
+    except FileNotFoundError:
+        return
+    try:
+        _validate_tracked_entry(parent, filename)
+    finally:
+        os.close(parent)
+
+
 def supported_git_metadata(root, paths):
     """Tracked files follow Git's type/executable model, not full Unix metadata."""
     root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -131,6 +145,9 @@ def supported_git_metadata(root, paths):
                 continue
             parent_parts, filename = parts[:-1], parts[-1]
             if missing_prefix is not None and parent_parts[:len(missing_prefix)] == missing_prefix:
+                continue
+            if len(parent_parts) > _MAX_CACHED_DIRS:
+                _validate_deep_entry(root, parent_parts, filename)
                 continue
             current_fd, missing_prefix = _descend_directory_stack(root_fd, stack, parent_parts)
             if current_fd is not None:
