@@ -82,7 +82,7 @@ source "${SCRIPT_DIR}/generate-runtime-config-mcp.sh"
 # Constants
 # =============================================================================
 
-AGENTS_DIR="${HOME}/.aidevops/agents"
+AGENTS_DIR="${AIDEVOPS_AGENTS_DIR:-${HOME}/.aidevops/agents}"
 # Bypass flag: set to true when --verify-parity is active so the cache is
 # skipped and fresh outputs are generated for regression comparison.
 # --dry-run is handled by main() before any generation call, so it never
@@ -569,6 +569,7 @@ Subcommands:
 
 Options:
   --runtime <id>   Generate for a specific runtime only
+  --force          Bypass the source cache without running other generators
   --verify-parity  Compare output with old generators (regression test)
   --dry-run        Show what would be generated without writing
   --help           Show this help
@@ -667,6 +668,10 @@ main() {
 			;;
 		--verify-parity)
 			verify_parity=true
+			;;
+		--force)
+			# Recovery bypasses caches without running the legacy parity generators.
+			_SKIP_CACHE=true
 			;;
 		--dry-run)
 			dry_run=true

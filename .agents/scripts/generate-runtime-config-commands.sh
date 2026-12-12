@@ -692,8 +692,8 @@ _generate_commands_for_runtime() {
 
 	local command_count=0
 	local skipped_count=0
-	local main_src_dir="$HOME/.aidevops/agents/commands"
-	local skills_src_dir="$HOME/.aidevops/agents/scripts/commands"
+	local main_src_dir="${AGENTS_DIR:-$HOME/.aidevops/agents}/commands"
+	local skills_src_dir="${AGENTS_DIR:-$HOME/.aidevops/agents}/scripts/commands"
 
 	print_info "Generating $display_name commands..."
 
@@ -723,7 +723,7 @@ _generate_commands_for_runtime() {
 		print_warning "$display_name: skipped $skipped_count command file(s) that disappeared during generation"
 	fi
 	if [[ "$runtime_id" == "codex" ]]; then
-		python3 "${SCRIPT_DIR}/codex-setup.py" skills || return 1
+		python3 "${SCRIPT_DIR}/codex-setup.py" skills --agents "${AGENTS_DIR:-$HOME/.aidevops/agents}" || return 1
 	fi
 	print_success "$display_name: $command_count commands in $cmd_dir"
 	return 0

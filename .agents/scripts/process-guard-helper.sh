@@ -516,6 +516,41 @@ _is_buzz_acp_runtime() {
 }
 
 #######################################
+# Verify only the currently registered v2 shared service, never its children.
+# Read only the PID from registration; connection information is not logged.
+#######################################
+_is_registered_opencode_v2_service() {
+	local pid="$1"
+	local v2_root="${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}"
+	local state_home="${AIDEVOPS_OPENCODE_V2_STATE_HOME:-${v2_root}/state}"
+	local service_file="${state_home}/opencode/service.json"
+	local registered_pid="" process_uid="" executable_path="" command_line=""
+
+	[[ "$pid" =~ ^[1-9][0-9]*$ && "$pid" -gt 1 ]] || return 1
+	[[ -r "$service_file" ]] || return 1
+	command -v jq >/dev/null 2>&1 || return 1
+	registered_pid=$(jq -er '.pid | select(type == "number" and . > 1 and . == floor)' "$service_file" 2>/dev/null) || return 1
+	[[ "$registered_pid" == "$pid" ]] || return 1
+	# ps proves current liveness and ownership without sending even signal zero.
+	process_uid=$(ps -o uid= -p "$pid" 2>/dev/null | tr -d '[:space:]') || return 1
+	[[ "$process_uid" == "$(id -u)" ]] || return 1
+	case "$(_process_guard_platform)" in
+	Darwin) executable_path=$(_get_process_executable_path "$pid") ;;
+	Linux) executable_path=$(readlink "${AIDEVOPS_PROCESS_GUARD_PROC_ROOT:-/proc}/${pid}/exe" 2>/dev/null) || return 1 ;;
+	*) return 1 ;;
+	esac
+	case "$executable_path" in
+	"${v2_root}/runtime/node_modules/@opencode/cli/bin/opencode" | "${v2_root}/runtime/node_modules/@opencode/cli/bin/opencode.exe") ;;
+	*) return 1 ;;
+	esac
+	command_line=$(_get_process_command "$pid")
+	if [[ "$command_line" == "$executable_path serve --service" || "$command_line" == "${executable_path##*/} serve --service" ]]; then
+		return 0
+	fi
+	return 1
+}
+
+#######################################
 # Describe the lifecycle owner that supersedes the generic runtime limit.
 # Arguments:
 #   $1 - PID
@@ -542,6 +577,10 @@ _runtime_management_owner() {
 	fi
 	if _is_managed_opencode_server_process "$pid"; then
 		printf '%s' "opencode-server-service"
+		return 0
+	fi
+	if _is_registered_opencode_v2_service "$pid"; then
+		printf '%s' "opencode-v2-service"
 		return 0
 	fi
 	if _is_opencode_desktop_process "$pid"; then
