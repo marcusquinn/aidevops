@@ -29,6 +29,7 @@ const FALLBACK_PRICING = {
   },
   "haiku-4":   { input: 0.80,  output: 4.0,   cacheRead: 0.08,   cacheWrite: 1.0   },
   "haiku-3":   { input: 0.80,  output: 4.0,   cacheRead: 0.08,   cacheWrite: 1.0   },
+  "gpt-6.3-astra": { input: 8.0,  output: 40.0, cacheRead: 0.40, cacheWrite: 10.0  },
   "gpt-6-astra":   { input: 10.0, output: 50.0, cacheRead: 1.0, cacheWrite: 12.50 },
   "gpt-6.1-sol":   { input: 2.0,  output: 10.0, cacheRead: 0.10, cacheWrite: 2.50  },
   "gpt-6.1-terra": { input: 1.0,  output: 5.0,  cacheRead: 0.05, cacheWrite: 1.25  },

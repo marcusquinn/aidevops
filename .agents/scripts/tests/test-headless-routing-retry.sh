@@ -154,7 +154,7 @@ trap 'rm -rf "$fixture_dir"' EXIT
 		local requested_tier="${1:-standard}"
 		case "$requested_tier" in
 		simple) printf '%s\n' "openai/gpt-6-luna" ;;
-		standard) printf '%s\n' "openai/gpt-6.1-terra" ;;
+		standard) printf '%s\n' "openai/gpt-6.3-astra" ;;
 		thinking) printf '%s\n' "openai/gpt-5.6-sol" ;;
 		*) return 1 ;;
 		esac
@@ -189,9 +189,9 @@ trap 'rm -rf "$fixture_dir"' EXIT
 
 	_resolve_capability_escalation worker simple
 	[[ "$_capability_escalation_tier" == "standard" ]]
-	[[ "$_capability_escalation_model" == "openai/gpt-6.1-terra" ]]
+	[[ "$_capability_escalation_model" == "openai/gpt-6.3-astra" ]]
 	[[ "$_capability_escalation_variant" == "medium" ]]
-	[[ "$(model_tier_candidate_index "$_capability_escalation_tier" "$_capability_escalation_model")" == "2" ]]
+	[[ "$(model_tier_candidate_index "$_capability_escalation_tier" "$_capability_escalation_model")" == "1" ]]
 )
 
 # Exercise the real result handler, preserving the session and model while
@@ -262,7 +262,7 @@ routing_capture="${fixture_dir}/adaptive-routing.txt"
 		local requested_tier="${1:-standard}"
 		case "$requested_tier" in
 		simple) printf '%s\n' "openai/gpt-6-luna" ;;
-		standard) printf '%s\n' "openai/gpt-6.1-terra" ;;
+		standard) printf '%s\n' "openai/gpt-6.3-astra" ;;
 		*) return 1 ;;
 		esac
 		return 0
@@ -325,11 +325,11 @@ routing_capture="${fixture_dir}/adaptive-routing.txt"
 
 	_select_cmd_run_model
 	[[ "$tier_override" == "standard" ]]
-	[[ "$selected_model" == "openai/gpt-6.1-terra" ]]
+	[[ "$selected_model" == "openai/gpt-6.3-astra" ]]
 	variant_override=$(resolve_headless_variant "$role" "$tier_override" "$selected_model")
 	_cmd_run_attempt_loop
 )
-[[ "$(<"$routing_capture")" == "standard|2|medium|openai/gpt-6.1-terra|medium" ]]
+[[ "$(<"$routing_capture")" == "standard|1|medium|openai/gpt-6.3-astra|medium" ]]
 
 (
 	attempt_exit=81
