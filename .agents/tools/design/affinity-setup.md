@@ -67,6 +67,50 @@ Tips from acceptance testing:
 - **Iterate with versions.** Ask for `-v2` copies rather than edits in place, so earlier versions stay comparable.
 - **Fonts must be installed.** Fonts from `DESIGN.md` must be installed on the Mac. The agent checks availability and reports substitutes.
 
+### Nextcloud Talk working copies
+
+First check the [Talk profile's model and effort](../../services/communications/chat-agent.md#model-effort-and-profile-specific-instructions).
+The chat sandbox and Affinity's MCP file permissions are separate. The parent
+can read a synced project while Affinity refuses `Document.load` on that path.
+Do not widen the sandbox or grant the specialist access to the whole sync root.
+
+**Desktop use:** Affinity 3.3.3 on macOS has no documented headless or no-focus
+load option. Asynchronous calls can still open windows. If the operator needs
+an uninterrupted desktop, defer native work or use a dedicated logged-in Mac.
+Do not activate, hide or switch windows. Use non-GUI tools for PDF-only work
+when appropriate; a PDF proof is not an editable native file.
+
+For an approved project and an operator-approved Desktop location, use this
+procedure in the profile's instructions. Check Desktop sync and sharing policy
+before staging confidential material. The following names are examples, not
+a requirement to install a particular helper.
+
+1. **Parent:** Confirm the channel's authority, the source and the destination.
+   Use one closed, regular source file inside the approved project. Reject
+   symlinks and path escapes. Copy it to a unique private directory (mode
+   `0700`) under Desktop as `working.afpub` (preserve the source extension).
+   Compare SHA-256 hashes and retain the original hash for the return check.
+2. **Handoff:** Give `affinity` the exact staged paths, authorised edits and
+   relevant design constraints. Include the [operating guide](affinity.md) in
+   the brief if the specialist cannot read it. The parent handles filesystem
+   checks; the specialist need not request an external directory read.
+3. **Specialist:** Read the SDK preamble and relevant topics. Confirm the copy
+   is not open and both outputs are absent. Load only the staged file. Verify
+   path and document identity before each change. Stop on missing linked assets,
+   ambiguous identity or denied access. Export to `result.pdf` and Save As
+   `result.af` in the same directory. Close only your own clean document.
+   Reopen the native result to check the edits, then close it cleanly.
+4. **Parent:** Verify both outputs as below, including PDF pages and dimensions.
+   If the source hash changed or a target exists, stop. Return new versioned
+   files to the authorised project without overwriting. Compare returned hashes
+   with the exports and confirm sync before sharing links. Retire only verified,
+   closed temporary copies; preserve incomplete work for recovery.
+
+Test with a disposable document first. On macOS with Affinity 3.3.3, a staged
+`.afpub` opened with `Document.load`, exported with `PDF (for print)` and saved
+as a new `.af` without changing the source. Test duplicate-name refusal too.
+This verifies file handling, not the appearance or completeness of an edit.
+
 ## 4. Verify outputs
 
 Use these checks from a terminal (or ask the primary agent to run them):
@@ -87,9 +131,11 @@ Then open the exports and compare them with the brief and brand source assets. S
 | No `affinity` agent or `affinity-studio` server | OpenCode was not restarted after `aidevops update`, or you are not on macOS. |
 | Connection refused or closed | Affinity is not running, the MCP server toggle is off, or an update changed the endpoint. Reopen Affinity, re-enable the server, and ask the agent to reconnect. |
 | `NOT_ALLOWED` | Enable the named toggle in Affinity's MCP settings. |
+| Talk specialist's `Read` rejected or `PERMISSION_DENIED` on `Document.load` | Identify which call failed. Keep project reads with the parent; use an approved [staged working copy](#nextcloud-talk-working-copies) for native loading. |
 | `PERMISSION_DENIED` on save/export | Save new files and exports under Desktop, or enable Desktop file access. |
 | No approval prompt before scripts | Expected. Affinity's toggles are the authority; OpenCode's default `--auto` launcher would auto-approve prompts anyway (GH#32425). |
 | Response says OK but contains `Error:`, or the stream drops | The outcome is unknown. The agent inspects the document and destination before any retry. |
+| `Do not know how to serialize a BigInt` | Convert SDK identifiers to strings before JSON logging. A logging error does not mean the preceding edit failed; inspect before retrying. |
 | Artwork looks off-brand | Check that `DESIGN.md` specifies the primary-action colour and full icon construction (gradients, glows, shadows), not only tokens. Then ask for a `-v2` rebuild. |
 
 Do not paste unfiltered `opencode mcp list` output into chats or issues: other servers' arguments can contain credentials.
