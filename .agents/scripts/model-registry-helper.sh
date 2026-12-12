@@ -1178,11 +1178,11 @@ _route_lookup_models() {
 		;;
 	standard)
 		primary_model="${primary_model:-anthropic/claude-sonnet-5-5}"
-		fallback_model="${fallback_model:-openai/gpt-6.1-sol}"
+		fallback_model="${fallback_model:-openai/gpt-6.3-astra}"
 		;;
 	thinking)
 		primary_model="${primary_model:-anthropic/claude-opus-5-5}"
-		fallback_model="${fallback_model:-openai/gpt-6.1-sol}"
+		fallback_model="${fallback_model:-openai/gpt-6.3-astra}"
 		;;
 	esac
 

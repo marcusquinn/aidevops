@@ -547,6 +547,43 @@ _initialize_worker_db_from_shared_schema() {
 	return 1
 }
 
+#######################################
+# Seed an isolated V2 worker DB with the selected provider's native credential
+# rows from the shared V2 DB (GH#42711). OpenCode V2 imports auth.json into its
+# `credential` table only as a one-time DB migration, so a worker DB initialised
+# from the shared schema never imports the auth.json copied by
+# _invoke_opencode_copy_isolated_auth. Without the native `chatgpt-browser`
+# credential, OpenAI resolves only through the plugin's API-key sentinel and
+# pooled ChatGPT OAuth tokens reach the Platform API, which rejects them with
+# 401 "Missing scopes: api.responses.write".
+# Scoped to one provider like copy_scoped_opencode_auth. The worker merge only
+# copies session/project graphs, so seeded rows never flow back.
+# Args: $1 = worker DB path, $2 = shared DB path, $3 = provider ID.
+# Returns: 0 when seeded or not applicable, 1 on SQL failure.
+#######################################
+_seed_worker_db_provider_credentials() {
+	local worker_db="$1"
+	local shared_db="$2"
+	local provider="$3"
+	local shared_db_sql="" provider_sql="" column_list="" has_integration=""
+
+	[[ -n "$provider" && -f "$worker_db" && -s "$shared_db" ]] || return 0
+	_opencode_db_has_table "$shared_db" credential || return 0
+	_opencode_db_has_table "$worker_db" credential || return 0
+	has_integration=$(sqlite3_readonly_with_timeout "$shared_db" \
+		"${_HEADLESS_SQL_SELECT} 1 FROM pragma_table_info('credential') WHERE name = 'integration_id' LIMIT 1;" 2>/dev/null || true)
+	[[ "$has_integration" == "1" ]] || return 0
+	column_list=$(_opencode_db_named_column_list "$shared_db" "$worker_db" credential) || return 1
+	[[ -n "$column_list" ]] || return 1
+	shared_db_sql=$(sql_escape "$shared_db")
+	provider_sql=$(sql_escape "$provider")
+	sqlite3_with_timeout "$worker_db" "
+ATTACH DATABASE '${shared_db_sql}' AS shared_credentials;
+INSERT OR REPLACE INTO main.credential (${column_list}) SELECT ${column_list} FROM shared_credentials.credential WHERE integration_id = '${provider_sql}';
+DETACH DATABASE shared_credentials;" >/dev/null 2>&1 || return 1
+	return 0
+}
+
 # Clear OpenCode V2 in-flight execution claims on a finished/killed worker DB
 # before merging into the shared interactive V2 DB. Otherwise `serve --service`
 # auto-resumes killed worker sessions on restart (GH#35902).
