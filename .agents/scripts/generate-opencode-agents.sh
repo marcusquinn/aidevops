@@ -40,6 +40,12 @@ Usage: generate-opencode-agents.sh [help|--help|-h]
 Generate the legacy OpenCode agent configuration. With no arguments, the
 generator updates the configured OpenCode files. Help and argument validation
 are observational and complete before any files are changed.
+
+Build+ is the default interactive coordinator. Specialist worker profiles stay
+registered as primary but are hidden from the picker. Set
+AIDEVOPS_SPECIALIST_VISIBILITY=show during generation and host launch to restore
+the specialist picker; unset it and regenerate to hide them again. Restart the
+host after configuration changes. Same-name operator profiles are preserved.
 EOF
 	return 0
 }
@@ -413,7 +419,7 @@ echo "  Subagents: $subagent_count auto-discovered from subfolders (@mentionable
 echo "  Instructions: ~/.aidevops/agents/AGENTS.md (auto-loaded every session)"
 echo "  Global rules: ~/.config/opencode/AGENTS.md (version check + pre-edit)"
 echo ""
-echo "Tab order: Build+ → (alphabetical)"
+echo "Default interactive coordinator: Build+ (specialist visibility: ${AIDEVOPS_SPECIALIST_VISIBILITY:-hide})"
 echo "  Note: Plan+ and AI-DevOps consolidated into Build+ (available as @plan-plus, @aidevops)"
 echo ""
 echo "MCP Loading Strategy:"
