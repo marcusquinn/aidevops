@@ -25,9 +25,9 @@ def _import_one(sid: str, db: Path, service: tuple[str, dict[str, str]]) -> str:
     """Import one session; return a failure reason or an empty string."""
     row = next(r for r in read_v1_sessions_meta(db) if r.get("id") == sid)
     with open_sqlite_ro(db) as conn:
-        payload = build_import_payload(row, read_v1_session_messages(conn, sid))
+        payload = build_import_payload(row, read_v1_session_messages(conn, sid), require_full_content=True)
     if payload is None:
-        return "invalid-schema"
+        return "invalid-schema-or-unsupported-content"
     status, detail = post_session_import(service[0], service[1], payload)
     return "" if status in ("imported", "already_present") else (detail or status)
 

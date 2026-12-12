@@ -11,6 +11,7 @@ Tabby configuration and Chromium storage are never written.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from datetime import datetime
 import os
 from pathlib import Path
@@ -44,12 +45,22 @@ def add_parser(sub: Any) -> None:
 def _build_plan(
     picked: list[tuple[dict[str, Any], str]], tabs: list[Any], dirs: dict[str, str]
 ) -> list[dict[str, Any]]:
-    """One entry per (session, launch directory); duplicate tabs share a redirect."""
+    """Exact markers can be shared; a directory claim needs a unique consumer."""
     cwd_by_ref = {t.ref: t.cwd for t in tabs}
+    consumers = Counter(os.path.realpath(t.cwd) for t in tabs
+                        if t.runtime != "other" and os.path.isabs(t.cwd))
     done = redirect.active_keys()
+    reserved = {directory for _, directory in done if directory}
     plan: list[dict[str, Any]] = []
     for item, sid in picked:
-        claim_dir = "" if item["kind"] == "exact" else os.path.realpath(cwd_by_ref[item["ref"]])
+        claim_dir = ""
+        if item["kind"] != "exact":
+            cwd = cwd_by_ref[item["ref"]]
+            if not os.path.isabs(cwd) or not os.path.isdir(cwd):
+                raise ValueError(f"{item['ref']}: an absolute, existing launch directory is required")
+            claim_dir = os.path.realpath(cwd)
+            if consumers[claim_dir] != 1 or (claim_dir in reserved and (sid, claim_dir) not in done):
+                raise ValueError(f"{item['ref']}: ambiguous OpenCode launch directory; use an exact marker")
         key = (sid, claim_dir)
         if key not in done:
             done.add(key)
@@ -140,9 +151,12 @@ def run(args: argparse.Namespace, ctx: Ctx) -> int:
         if cmd == "preview":
             print_preview(classify_saved_tabs(args, ctx)[1])
             return 0
-        if cmd == "apply":
+        if cmd == "status":
+            return _status()
+        if cmd == "apply" and args.dry_run:
             return _apply(args, ctx)
-    except ValueError as exc:
+        with redirect.migration_lock():
+            return _apply(args, ctx) if cmd == "apply" else _rollback(args.run_id)
+    except (ValueError, OSError) as exc:
         print(f"Tabby recovery data unavailable: {exc}", file=sys.stderr)
         return 1
-    return _status() if cmd == "status" else _rollback(args.run_id)

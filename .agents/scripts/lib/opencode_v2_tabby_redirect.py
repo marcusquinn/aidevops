@@ -10,7 +10,10 @@ receipt this module writes.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
+import fcntl
 import hashlib
 import json
 import os
@@ -31,10 +34,35 @@ def recovery_root() -> Path:
     return work_dir() / "opencode-tabby-recovery"
 
 
+def _sync_dir(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def _private_dir(path: Path) -> Path:
-    path.mkdir(parents=True, exist_ok=True)
+    if path.is_symlink():
+        raise OSError("Refusing symlink recovery directory")
+    if not path.exists():
+        if not path.parent.exists():
+            _private_dir(path.parent)
+        path.mkdir(mode=0o700, exist_ok=True)
+        _sync_dir(path.parent)
     os.chmod(path, 0o700)
     return path
+
+
+@contextmanager
+def migration_lock() -> Iterator[None]:
+    """Serialize apply and rollback from selection through the final receipt."""
+    fd = os.open(_private_dir(recovery_root()), os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
 
 
 def _atomic_write(path: Path, text: str) -> None:
@@ -43,11 +71,14 @@ def _atomic_write(path: Path, text: str) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(text)
+            handle.flush()
+            os.fchmod(fd, 0o600)
+            os.fsync(fd)
         os.replace(tmp, path)
+        _sync_dir(path.parent)
     finally:
         if tmp.exists():
             tmp.unlink()
-    os.chmod(path, 0o600)
 
 
 def _sha(path: Path) -> str:
@@ -123,8 +154,12 @@ def active_sessions() -> set[str]:
 def _stage_marker(sid: str, run_id: str) -> tuple[str, str]:
     """Back up a non-V2 marker; return (action, backup path)."""
     marker = recovery_root() / sid / "recovery.json"
-    if not (marker.is_file() and not marker.is_symlink()):
+    if marker.parent.is_symlink() or marker.is_symlink():
+        raise OSError("Refusing symlink recovery marker")
+    if not marker.exists():
         return "created", ""
+    if not marker.is_file():
+        raise OSError("Expected a regular recovery marker")
     try:
         existing = json.loads(marker.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -184,6 +219,7 @@ def _rollback_entry(entry: dict[str, Any]) -> str:
     claim = entry.get("claim_file") or ""
     if claim and Path(claim).is_file():
         Path(claim).unlink()
+        _sync_dir(Path(claim).parent)
     marker = recovery_root() / sid / "recovery.json"
     action = entry["marker_action"]
     if not marker.is_file() or _sha(marker) != entry["marker_sha256"]:
@@ -192,7 +228,9 @@ def _rollback_entry(entry: dict[str, Any]) -> str:
         _atomic_write(marker, Path(entry["marker_backup"]).read_text(encoding="utf-8"))
     elif action == "created":
         marker.unlink()
-        marker.parent.rmdir()
+        _sync_dir(marker.parent)
+        with suppress(OSError):
+            marker.parent.rmdir()
     notes = {
         "changed": "marker changed since migration; left untouched",
         "kept": "existing V2 marker kept",

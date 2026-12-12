@@ -181,10 +181,11 @@ never titles, env or arguments:
 | `archive` | match lives in a sealed archive | `--select REF=SESSION_ID` |
 | `none`, `stale-marker`, `already-v2`, `unrelated` | never guessed from directory | unchanged |
 
-Duplicate tabs for one conversation are flagged and redirected once. `apply`
-backs up the V2 database, imports only selected sessions, verifies every
-projected message against V2 (assistant turns need `time.completed`) and
-redirects nothing if any session differs. Exact tabs get their marker replaced
+Duplicate exact tabs share a marker. Directory claims require an existing
+absolute launch directory unique among saved OpenCode tabs, including V2 tabs.
+`apply` backs up the V2 database, imports only selected sessions and verifies
+every projected message against V2, including assistant completion timestamps.
+Unsupported message parts or mismatches block redirects. Exact tabs get their marker replaced
 by a V2 marker (the V1 marker is backed up). Other kinds arm a one-shot launch
 claim for the tab's project directory, valid until `--claim-ttl-hours` (default
 72); the next V2-aware `--tabby-shell` launch consumes it. A 0600 receipt under

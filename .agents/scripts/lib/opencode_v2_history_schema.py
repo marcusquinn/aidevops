@@ -208,14 +208,25 @@ def project_message(
 def build_import_payload(
     session_row: dict[str, Any],
     messages_with_parts: list[tuple[dict[str, Any], list[dict[str, Any]]]],
+    *, require_full_content: bool = False,
 ) -> dict[str, Any] | None:
     """Build exact V2 POST /api/experimental/session/import request body."""
     info = project_session_info(session_row)
     if info is None:
         return None
-    messages = [
-        projected
-        for msg_row, parts in messages_with_parts
-        if (projected := project_message(msg_row, parts)) is not None
-    ]
+    messages = []
+    for msg_row, parts in messages_with_parts:
+        projected = project_message(msg_row, parts)
+        if require_full_content:
+            if projected is None:
+                return None
+            if projected["type"] == "user":
+                for part in parts:
+                    data = _parse_json_obj(part.get("data"))
+                    if data.get("type") != "text" or not isinstance(data.get("text"), str):
+                        return None
+            elif len(projected["content"]) != len(parts):
+                return None
+        if projected is not None:
+            messages.append(projected)
     return {"info": info, "messages": messages, "location": info["location"]}
