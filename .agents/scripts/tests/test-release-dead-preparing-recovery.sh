@@ -494,10 +494,12 @@ printf 'PASS missing preparation refuses uncertain ownership, publication, regis
 		}
 		git() {
 			[[ "$*" == *"ls-remote origin refs/aidevops/release-tags/v1.2.4" ]] || return 1
+			[[ "$STAGING_RC" -eq 0 ]] || return "$STAGING_RC"
 			printf '%s' "$STAGING"
 			return 0
 		}
 		gh() {
+			[[ "$PR_RC" -eq 0 ]] || return "$PR_RC"
 			printf '%s\n' "$PR_EMPTY"
 			return 0
 		}
@@ -512,8 +514,14 @@ printf 'PASS missing preparation refuses uncertain ownership, publication, regis
 			printf '%s:%s\n' "$rc" "$head"
 			return 0
 		}
-		STAGING='' PR_EMPTY=true BRANCH_RC=0
+		STAGING='' PR_EMPTY=true BRANCH_RC=0 STAGING_RC=0 PR_RC=0
 		[[ "$(resolve)" == "0:" ]]
+		# Lookup failures are never read as absence.
+		STAGING_RC=128
+		[[ "$(resolve)" == 1:* ]]
+		STAGING_RC=0 PR_RC=1
+		[[ "$(resolve)" == 1:* ]]
+		PR_RC=0
 		[[ "$(resolve 6666666666666666666666666666666666666666)" == 1:* ]]
 		STAGING=$'7777777777777777777777777777777777777777\trefs/aidevops/release-tags/v1.2.4'
 		[[ "$(resolve)" == 1:* ]]
