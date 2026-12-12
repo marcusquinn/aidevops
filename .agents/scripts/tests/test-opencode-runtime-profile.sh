@@ -118,6 +118,8 @@ assert_eq "V2 canary metadata" "$(python3 "$HELPER" get v2 lastCanaryResult)" "$
 export HOME="$SANDBOX/home" AIDEVOPS_AGENTS_DIR="$REPO_ROOT/.agents"
 unset AIDEVOPS_OPENCODE_PROFILE OPENCODE_CONFIG OPENCODE_CONFIG_DIR XDG_CONFIG_HOME
 unset AIDEVOPS_OPENCODE_V2_ROOT AIDEVOPS_OPENCODE_V2_CONFIG_HOME AIDEVOPS_OPENCODE_V2_CONFIG_DIR AIDEVOPS_OPENCODE_V2_CONFIG
+unset AIDEVOPS_OAUTH_POOL_FILE AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE AIDEVOPS_OPENCODE_V2_DATA_HOME AIDEVOPS_OPENCODE_V2_STATE_HOME
+unset AIDEVOPS_PROVIDER_ALLOWLIST AIDEVOPS_MODEL_ALLOWLIST AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST
 export PATH="$SANDBOX/bin:$PATH"
 mkdir -p "$HOME/.config/opencode/plugins" "$HOME/.aidevops/agents/plugins/opencode-aidevops/v2-plugin"
 touch "$HOME/.aidevops/agents/plugins/opencode-aidevops/index.mjs"
@@ -198,6 +200,19 @@ if env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY -u OPENROUTER_API_KEY -u GEMINI_AP
 	printf 'FAIL: v2-readiness --headless should still fail without V2 auth\n' >&2
 	exit 1
 fi
+# GH#42786: even an authenticated aggregator cannot authorize a direct route.
+printf '{"model":"anthropic/claude-opus-5-5","default_agent":"Build+"}\n' >"$v2_config"
+mkdir -p "$HOME/.aidevops/runtimes/opencode-v2/data/opencode"
+auth_file="$HOME/.aidevops/runtimes/opencode-v2/data/opencode/auth.json"
+printf '{"openrouter":{"type":"api","key":"fixture"}}\n' >"$auth_file"
+for mode in '' --headless --acp; do
+	if reason=$(env -u ANTHROPIC_API_KEY python3 "$HELPER" v2-readiness ${mode:+"$mode"}); then
+		printf 'FAIL: unrelated credential accepted for Anthropic (%s)\n' "$mode" >&2
+		exit 1
+	fi
+	assert_eq "V2 missing provider $mode" "no V2 auth configured for anthropic" "$reason"
+done
+rm -f "$auth_file"
 mkdir -p "$HOME/.aidevops/runtimes/opencode-v2/auth"
 printf '{"providers":{"anthropic":{"accounts":[{"email":"a@example.com","enabled":true}]}}}\n' >"$HOME/.aidevops/runtimes/opencode-v2/auth/oauth-pool.json"
 assert_eq "v2-readiness with pool + model" "ready" "$(env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY python3 "$HELPER" v2-readiness)"

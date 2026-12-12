@@ -71,6 +71,7 @@ import { applyV2PermissionEvaluation } from "./v2-permission-evaluation.mjs";
 import { registerV2SubagentProfiles } from "./v2-subagent-profiles.mjs";
 import { registerV2OnDemandMcpAgents } from "./v2-on-demand-mcp-agents.mjs";
 import { createV2ProviderAuthRuntime } from "./v2-provider-auth.mjs";
+import { bindV2RoutePolicy } from "./v2-route-policy.mjs";
 import {
   applyV2CompactionEffort,
   applyV2OverloadRetry,
@@ -381,6 +382,7 @@ export async function setupAidevopsV2(ctx) {
 
   // GH#34125 #aidevops:trust-boundary: bind before any hook registers.
   const localOnlyPolicy = initLocalOnlyPolicy(process.env);
+  const assertRoute = bindV2RoutePolicy(process.env, isHeadless());
   const logLocalOnly = (line) => console.error(line);
   // GH#38424: content-free binding state, so operators can confirm this process is bound.
   logLocalOnly(formatLocalOnlyBinding(localOnlyPolicy));
@@ -588,6 +590,7 @@ export async function setupAidevopsV2(ctx) {
     // Released 2.0.3 dispatches these hooks separately on the base transcript.
     // Keep framework transformations identical before adding compaction's tail.
     const transformContext = async (event, { includeSteering = false } = {}) => {
+      assertRoute(event.model);
       assertLocalOnlyEgress(localOnlyPolicy, event, "context", logLocalOnly);
       compactionLoopGuard.repairContext(event);
       compactionReplay.inject(event);
@@ -638,6 +641,7 @@ export async function setupAidevopsV2(ctx) {
       // GH#34125: check the outgoing Request, and again after our own
       // provider-auth rewrite so no aidevops mutation can change the endpoint.
       // Other installed plugins are trusted in-process code (reference/vault.md).
+      assertRoute(event.model);
       assertLocalOnlyEgress(localOnlyPolicy, event, "http", logLocalOnly);
       await providerAuth.httpRequest(event);
       assertLocalOnlyEgress(localOnlyPolicy, event, "http", logLocalOnly);
@@ -682,11 +686,13 @@ export async function setupAidevopsV2(ctx) {
     });
     recordPluginHealthStage("factory_initialized", {
       runtime: "v2",
+      remoteInteractive,
       tools: Object.keys(baseTools).length,
       capabilities: OPENCODE_V2_CAPABILITIES,
     });
 
     return async () => {
+      if (remoteInteractive) recordPluginHealthStage("remote_disposed", { runtime: "v2" });
       await disposeAidevopsV2({ stopEvents, boundedOperationManager, mcpRuntime, registrations, releaseObservability, dbActivityHeartbeat, sessionBus, providerAuth });
     };
   } catch (error) {

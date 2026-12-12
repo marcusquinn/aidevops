@@ -107,6 +107,12 @@ export function mergeModelRouting(base, override = {}) {
   for (const tier of DEFAULT_ESCALATION_ORDER) {
     merged.tiers[tier] = mergeTier(base?.tiers?.[tier], override?.tiers?.[tier]);
   }
+  // An operator replacing thinking candidates must not retain a framework
+  // advisor outside that list. Explicit advisor pins (including null) win.
+  if (Array.isArray(override?.tiers?.thinking?.models) && !Object.hasOwn(override, "specialist_advisor")) {
+    const { model, variant } = routingProfile(merged, "thinking");
+    merged.specialistAdvisor = normalizeSpecialistAdvisor({ model, variant: variant || merged.minimumReasoning });
+  }
   merged.escalationOrder = Array.isArray(override?.escalation_order)
     ? normalizeModelRouting(override).escalationOrder
     : [...(base?.escalationOrder || DEFAULT_ESCALATION_ORDER)];

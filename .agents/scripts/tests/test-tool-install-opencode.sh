@@ -1347,6 +1347,10 @@ v2_acp_real_bin="$v2_acp_shim_home/real-opencode2"
 mkdir -p "$v2_acp_shim_home/.local/bin"
 cat >"$v2_acp_real_bin" <<'EOF'
 #!/usr/bin/env bash
+if [[ "${1:-}" == acp ]]; then
+	[[ "${AIDEVOPS_OPENCODE_ISOLATED_DB:-}" == 1 && "$XDG_DATA_HOME" == "$HOME/.aidevops/runtimes/opencode-v2/data" ]] || exit 1
+	[[ -z "${OPENCODE_CONFIG:-}${OPENCODE_CONFIG_DIR:-}" ]] || exit 1
+fi
 printf 'REMOTE=%s OVERLAY=%s ORIGIN=%s WORKER=%s\n' \
 	"${AIDEVOPS_REMOTE_INTERFACE:-}" "${AIDEVOPS_TEAM_INTERFACE_OVERLAY:-}" \
 	"${AIDEVOPS_SESSION_ORIGIN:-}" "${AIDEVOPS_WORKER_ID:-}"

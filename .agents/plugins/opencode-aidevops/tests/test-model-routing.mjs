@@ -34,6 +34,27 @@ import {
 import { isHeadlessWorkerSandbox } from "../compaction-worker-pin.mjs";
 import { authSignatureFromHeaders, clearModelUnavailable, isModelUnavailable, markModelUnavailable } from "../model-unavailability.mjs";
 import { poolRateLimitedUntil, rateLimitedProviders } from "../provider-rate-limits.mjs";
+import { bindV2RoutePolicy } from "../v2-route-policy.mjs";
+
+test("V2 route restrictions match whole provider and model identities, including children", () => {
+  const direct = {providerID: "openai", id: "example"};
+  const proxy = {providerID: "openrouter", id: "openai/example"};
+  const defaults = bindV2RoutePolicy({}, false);
+  defaults(direct);
+  assert.throws(() => defaults(proxy), /not allowed/);
+  assert.throws(() => defaults({providerID: "opencode", id: "free"}), /not allowed/);
+  const env = {AIDEVOPS_MODEL_ALLOWLIST: "openrouter/openai/example", AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST: "openai"};
+  bindV2RoutePolicy(env, false)(proxy);
+  assert.throws(() => bindV2RoutePolicy(env, true)(proxy), /not allowed/);
+  assert.throws(() => bindV2RoutePolicy(env, false)(direct), /not allowed/);
+});
+
+test("custom thinking models replace the default advisor unless explicitly pinned", () => {
+  const base = mergeModelRouting(null, {specialist_advisor: {model: "openai/example", variant: "high"}});
+  const tiers = {thinking: {models: ["anthropic/example"]}};
+  assert.equal(mergeModelRouting(base, {tiers}).specialistAdvisor.model, "anthropic/example");
+  assert.equal(mergeModelRouting(base, {tiers, specialist_advisor: base.specialistAdvisor}).specialistAdvisor.model, "openai/example");
+});
 
 test("ChatGPT OAuth restrictions survive overlays and do not restrict API keys", () => {
   const shipped = loadModelRouting([new URL("../../../configs/model-routing-table.json", import.meta.url)]);

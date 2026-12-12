@@ -9,6 +9,7 @@ import {createInterface} from "node:readline";
 import {detectRestartReason, formatRestartError, parseArguments} from "./_team_interface_acp_health.mjs";
 import {childEnvironment, publishReply} from "./_team_interface_acp_publish.mjs";
 import {TurnState} from "./_team_interface_acp_reply.mjs";
+import {createRouteGuard} from "./_team_interface_acp_route.mjs";
 
 const CONFIG_EXIT = 78;
 const SESSION_CWD_METHODS = new Set(["session/new", "session/load", "session/resume"]);
@@ -66,6 +67,7 @@ async function forwardRequests(input, childInput, output, runtime, child) {
     if (await maybeTriggerRestart(message, output, childInput, runtime, child)) {
       return;
     }
+    runtime.guard?.request(message);
     if (runtime.turns && message?.method === "session/prompt") {
       const directReply = runtime.turns.begin(message);
       if (directReply) {
@@ -93,6 +95,7 @@ async function forwardResponses(childOutput, output, runtime) {
     } catch {
       throw new Error("ACP child emitted malformed NDJSON");
     }
+    runtime.guard?.response(message);
     if (runtime.turns) {
       if (message?.method === "session/update") runtime.turns.append(message);
       const turn = runtime.turns.finish(message);
@@ -111,14 +114,17 @@ async function main() {
     cwd,
     initialAgentsRealpath,
   } = parseArguments(process.argv.slice(2));
+  const env = childEnvironment();
+  const guard = createRouteGuard(env);
   const child = spawn(command, commandArguments, {
-    env: childEnvironment(),
+    env,
     shell: false,
     stdio: ["pipe", "pipe", "inherit"],
   });
   const exited = once(child, "exit");
   const input = createInterface({input: process.stdin, crlfDelay: Infinity});
   const runtime = {
+    guard,
     agentsLink,
     buzzCli,
     cwd,
@@ -151,10 +157,13 @@ async function main() {
     process.exitCode = runtime.restartTriggered ? 0 : (code ?? 1);
   } catch (error) {
     input.close();
+    process.stdin.pause();
     child.stdin.destroy();
     child.kill("SIGTERM");
     await exited;
     throw error;
+  } finally {
+    guard?.dispose();
   }
 }
 
