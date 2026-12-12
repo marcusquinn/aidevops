@@ -80,10 +80,12 @@ def optional_bytes(path):
 
 
 def matching_store(repo, worktree, modules=None):
-    """Prefer the independently resolved controller store; otherwise skip cloning."""
+    """Return the controller executable and its independently verified store."""
     pnpm = shutil.which("pnpm")
     if pnpm is None:
         raise Rejected("hoisted-pnpm-unavailable")
+    # Relative PATH entries must not be reinterpreted under a subprocess cwd.
+    pnpm = os.path.abspath(pnpm)
     if optional_bytes(repo / ".npmrc") != optional_bytes(worktree / ".npmrc"):
         raise Rejected("stale-npmrc-identity")
     expected = installed_store(modules if modules is not None else repo / "node_modules")
@@ -94,7 +96,7 @@ def matching_store(repo, worktree, modules=None):
         if store == expected:
             store = contained_path(store)
             trusted(store.stat())
-            return store
+            return pnpm, store
     raise Rejected("hoisted-store-mismatch")
 
 

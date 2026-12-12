@@ -433,6 +433,7 @@ fi
         for value in ("", "storeDir: relative\n", "storeDir: []\n", 'storeDir: "broken\n',
                       '{"storeDir": "/wrong", "storeDir": "/other"}', '{"storeDir": null}',
                       '{"nested": {"storeDir": "/wrong"}}', '{"storeDir": "relative"}',
+                      'storeDir: /v10\n"storeDir": /other\n', "storeDir: /v10\n  continuation\n",
                       f"storeDir: {self.store}\nstoreDir: {self.store}\n"):
             with self.subTest(value=value):
                 metadata.write_text(value)
@@ -454,7 +455,7 @@ fi
         original = (self.modules / ".modules.yaml").read_bytes()
         (self.wt / "node_modules").mkdir()
         (self.wt / "node_modules/.modules.yaml").write_bytes(original)
-        with patch.dict(os.environ, {"PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
+        with patch.dict(os.environ, {"PATH": os.path.relpath(bin_dir) + os.pathsep + os.environ["PATH"],
                                      "XDG_DATA_HOME": str(self.store)}):
             provision.reconcile_hoisted(self.wt, 10, self.repo)
         self.assertTrue((self.wt / "reconcile.json").exists())
@@ -466,9 +467,9 @@ fi
         bin_dir = self.make_hoisted()
         with patch.dict(os.environ, {"PATH": str(bin_dir) + os.pathsep + os.environ["PATH"]}), \
                 patch.object(clone, "controller_store", return_value=self.store) as query:
-            self.assertEqual(clone.matching_store(self.repo, self.wt), self.store)
-            query.assert_called_once()
-            self.assertEqual(query.call_args.args[1], self.repo)
+            executable = str(bin_dir / "pnpm")
+            self.assertEqual(clone.matching_store(self.repo, self.wt), (executable, self.store))
+            query.assert_called_once_with(executable, self.repo)
             query.return_value = self.root / "other"
             with self.assertRaisesRegex(provision.Rejected, "hoisted-store-mismatch"):
                 clone.matching_store(self.repo, self.wt)
@@ -515,8 +516,8 @@ fi
     def test_hoisted_timeout_has_fixed_reason_and_kills_process_group(self):
         from unittest.mock import patch
         bin_dir = self.make_hoisted()
-        with patch("_worktree_dependency_hoisted_clone.matching_store", return_value=self.store), \
-                patch.dict(os.environ, {"PATH": str(bin_dir) + os.pathsep + os.environ["PATH"]}), \
+        resolved = (str(bin_dir / "pnpm"), self.store)
+        with patch("_worktree_dependency_hoisted_clone.matching_store", return_value=resolved), \
                 patch.object(provision, "repository_identity", return_value=(self.repo, self.wt)), \
                 patch.object(provision.subprocess, "Popen") as launch, \
                 patch.object(provision.os, "killpg") as kill:

@@ -14,7 +14,6 @@ import errno
 import os
 from pathlib import Path
 import re
-import shutil
 import signal
 import subprocess  # nosec B404 -- bounded fixed pnpm reconciliation only, never a shell.
 from subprocess import SubprocessError
@@ -75,10 +74,9 @@ def reconcile_hoisted(worktree, timeout, repo):
     """Bounded frozen pnpm reconciliation; kills the whole process group on timeout."""
     from _worktree_dependency_hoisted_clone import matching_store
     repo, worktree = repository_identity(repo, worktree)
-    store = matching_store(repo, worktree, worktree / "node_modules")
-    pnpm = shutil.which("pnpm")
-    if pnpm is None or not 0 < timeout <= 3600:
+    if not 0 < timeout <= 3600:
         raise Rejected("hoisted-reconcile-failed")
+    pnpm, store = matching_store(repo, worktree, worktree / "node_modules")
     command = [pnpm, "install", "--frozen-lockfile", "--prefer-offline", "--ignore-scripts",
                "--store-dir", str(store)]
     proc = subprocess.Popen(  # nosec B603 -- resolved pnpm, fixed arguments, no shell.
