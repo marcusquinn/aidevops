@@ -114,37 +114,42 @@ _pulse_macos_verify() {
 _pulse_macos_checks_pass() {
 	local repo="$1" pr="$2" head="$3" checks="" branch="" rules=""
 	# Query the immutable commit, not the PR's mutable current-head check list.
-	# isRequired uses this PR's branch protection/ruleset context. Incomplete or
-	# unknown rollups fail closed, including a truncated (>100 contexts) response.
+	# isRequired uses this PR's branch protection/ruleset context. Pin both
+	# the head and protection metadata across pages; never trust a prefix.
 	# shellcheck disable=SC2016 # GraphQL variables are bound by gh, not Bash.
-	checks=$(gh api graphql -f owner="${repo%/*}" -f name="${repo#*/}" -F pr="$pr" -f head="$head" -f query='
-		query($owner:String!, $name:String!, $pr:Int!, $head:GitObjectID!) {
+	checks=$(gh api graphql --paginate --slurp -f owner="${repo%/*}" -f name="${repo#*/}" -F pr="$pr" -f head="$head" -f query='
+		query($owner:String!, $name:String!, $pr:Int!, $head:GitObjectID!, $endCursor:String) {
 		  repository(owner:$owner, name:$name) {
 		    pullRequest(number:$pr) { headRefOid baseRefName baseRef { branchProtectionRule {
 		      requiresStatusChecks requiredStatusChecks { context app { databaseId } }
 		    } } }
 		    object(oid:$head) { ... on Commit {
-		    oid statusCheckRollup { contexts(first:100) {
-		      nodes { __typename
+		    oid statusCheckRollup { contexts(first:100, after:$endCursor) {
+		      totalCount nodes { __typename ... on Node { id }
 		        ... on CheckRun { name isRequired(pullRequestNumber:$pr) status conclusion checkSuite { app { databaseId } } }
-		        ... on StatusContext { context isRequired(pullRequestNumber:$pr) state }
-		      } pageInfo { hasNextPage }
+		        ... on StatusContext { context isRequired(pullRequestNumber:$pr) state creator { __typename login ... on Bot { databaseId } } }
+		      } pageInfo { hasNextPage endCursor }
 		    } }
 		  } } }
 		}') || return 1
+	checks=$(_pulse_macos_complete_rollup "$head" <<<"$checks") || return 1
 	branch=$(jq -er --arg head "$head" '.data.repository.pullRequest |
 		select(.headRefOid == $head and .baseRef != null) | .baseRefName | select(type == "string" and length > 0) | @uri' <<<"$checks") || return 1
 	# Enumerate requirements too: absent required contexts are not in the rollup.
 	# This endpoint returns active rules, including inherited organization rules.
 	rules=$(gh api --paginate --slurp "repos/$repo/rules/branches/$branch") || return 1
+	# aidevops:trust-boundary — legacy StatusContext has no checkSuite. Only
+	# map the GitHub Actions app to its immutable Bot ID (as in review-bot-gate);
+	# never infer app identity from the status name or actor login alone.
 	jq -e --arg head "$head" --argjson pages "$rules" '
 		def passed: (.__typename == "CheckRun" and .status == "COMPLETED" and .conclusion == "SUCCESS") or
 			(.__typename == "StatusContext" and .state == "SUCCESS");
+		def actions_status: .__typename == "StatusContext" and .isRequired == true and
+			.creator.__typename == "Bot" and .creator.databaseId == 41898282 and .creator.login == "github-actions";
 		($pages | add) as $rules |
 		select(($rules | type) == "array" and all($rules[]; .type != "workflows")) |
-		.data.repository as $repo | $repo.object | select(.oid == $head) |
-		.statusCheckRollup.contexts | select(.pageInfo.hasNextPage == false and (.nodes | type) == "array") |
-		.nodes as $nodes |
+		.data.repository as $repo |
+		$repo.object.statusCheckRollup.contexts.nodes as $nodes |
 		([$repo.pullRequest.baseRef.branchProtectionRule.requiredStatusChecks[]? |
 			{context, app: .app.databaseId}] +
 		 [$rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks[] |
@@ -153,7 +158,28 @@ _pulse_macos_checks_pass() {
 		all($required[]; . as $requirement | any($nodes[];
 			(.name // .context) == $requirement.context and passed and
 			($requirement.app == null or $requirement.app == -1 or
-			 .checkSuite.app.databaseId == $requirement.app)))' <<<"$checks" >/dev/null || return 1
+			 .checkSuite.app.databaseId == $requirement.app or
+			 ($requirement.app == 15368 and actions_status))))' <<<"$checks" >/dev/null || return 1
+	return 0
+}
+
+_pulse_macos_complete_rollup() {
+	local head="$1"
+	jq -ce --arg head "$head" '
+		arrays | select(length > 0 and all(.[]; .errors == null)) |
+		.[0].data.repository.pullRequest as $pr |
+		select($pr.headRefOid == $head and all(.[];
+			.data.repository | .pullRequest == $pr and .object.oid == $head)) |
+		map(.data.repository.object.statusCheckRollup.contexts) as $pages |
+		select($pages[-1].pageInfo.hasNextPage == false and
+			all($pages[:-1][]; .pageInfo.hasNextPage == true) and
+			all($pages[]; (.nodes | type) == "array" and .totalCount == $pages[0].totalCount)) |
+		[$pages[].nodes[]] as $nodes |
+		select(($nodes | length) == $pages[0].totalCount and
+			([$nodes[].id | strings | select(length > 0)] | length) == ($nodes | length) and
+			($nodes | unique_by(.id) | length) == ($nodes | length)) |
+		.[-1] | .data.repository.object.statusCheckRollup.contexts.nodes = $nodes
+	' || return 1
 	return 0
 }
 
