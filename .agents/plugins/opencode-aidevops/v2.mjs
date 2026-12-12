@@ -22,15 +22,14 @@ import {
   selectOpenAIRequestAccount,
   selectRuntimePoolAccount,
 } from "./oauth-pool.mjs";
+import { createV2Observer, isWorkerRecoveryRead, startEventLoop } from "./v2-events.mjs";
+export { createV2CompletionNormalizer, startEventLoop } from "./v2-events.mjs";
 import {
-  consumeV2Completion,
   disposeObservability,
   handleEvent,
   initObservability,
   objectiveForLaunch,
   recordObjectiveDecision,
-  recordRoutingDecision,
-  v2LifecycleReceipt,
 } from "./observability.mjs";
 import { createObjectiveReceiptTool } from "./objective-receipt-tool.mjs";
 import { createVersionDriftNotice } from "./deployed-version.mjs";
@@ -277,64 +276,6 @@ async function register(registrations, promise) {
   return registration;
 }
 
-// OpenCode 2.0.3 public SessionEvent.Step uses data + envelope.created, not
-// message.updated (or the unreleased session.next.* shape in PR #33024).
-export function createV2CompletionNormalizer() {
-  const started = new Map();
-  return (event) => {
-    const data = event?.data;
-    const key = `${data?.sessionID}/${data?.assistantMessageID}`;
-    if (started.size > 1000) started.delete(started.keys().next().value);
-    if (event?.type === "session.step.started") {
-      started.set(key, event);
-      return null;
-    }
-    return consumeV2Completion(event, started, key);
-  };
-}
-
-// ctx.event.subscribe is server-wide, but setup and all its consumers
-// (including accounting, recovery and the bus) are location-scoped. Keep
-// global and legacy events with no location, not other projects' sessions.
-function ownsV2Event(location, event) {
-  const source = event?.location;
-  if (!location || !source) return true;
-  if ((location.workspaceID ?? "") !== (source.workspaceID ?? "")) return false;
-  return !source.directory || !location.directory || source.directory === location.directory;
-}
-
-export async function startEventLoop(ctx, handler) {
-  let iterator;
-  let stopped = false;
-  const subscription = await ctx.event.subscribe();
-  const iterable = subscription?.stream || subscription;
-  if (!iterable?.[Symbol.asyncIterator]) return async () => {};
-  iterator = iterable[Symbol.asyncIterator]();
-  const loop = (async () => {
-    while (!stopped) {
-      const next = await iterator.next();
-      if (next.done) break;
-      try {
-        const event = next.value?.event || next.value;
-        if (ownsV2Event(ctx.location, event)) await handler({ event });
-      } catch (error) {
-        if (process.env.AIDEVOPS_PLUGIN_DEBUG === "1") {
-          console.error(`[aidevops] V2 event handler failed: ${error.message}`);
-        }
-      }
-    }
-  })().catch((error) => {
-    if (!stopped && process.env.AIDEVOPS_PLUGIN_DEBUG === "1") {
-      console.error(`[aidevops] V2 event subscription failed: ${error.message}`);
-    }
-  });
-  return async () => {
-    stopped = true;
-    await iterator?.return?.().catch(() => {});
-    await loop;
-  };
-}
-
 /**
  * Return the released V2 descriptor: Plugin.define in SDK 2.0.3 is identity.
  * The host supplies the context; importing that SDK solely for identity pulls
@@ -537,13 +478,13 @@ export async function setupAidevopsV2(ctx) {
       join(AGENTS_DIR, "custom", "configs", "model-routing-table.json"),
       join(AGENTS_DIR, "configs", "model-routing-table.json"),
     ]);
-    const childLineage = createChildLineage(modelRouting);
+    const canOfferReceipt = Boolean(baseTools.aidevops_objective_receipt) && !isHeadless();
     let managedResearch = false;
     await register(registrations, ctx.agent.transform((editor) => {
       registerV2PrimaryProfiles(editor, primaryProfiles);
       const existing = editor.get("research-only");
       registerV2SubagentProfiles(editor, { agentsDir: AGENTS_DIR, routing: modelRouting });
-      managedResearch = !existing && Boolean(editor.get("research-only"));
+      managedResearch = !existing && Boolean(editor.get("research-only")) && !isRestrictedConversation(conversation);
       // V1 managed-directory parity, including its read-only conversation exclusion;
       // before MCP agents so they inherit it from `general` (GH#35170).
       if (!isRestrictedConversation(conversation)) {
@@ -578,7 +519,7 @@ export async function setupAidevopsV2(ctx) {
       permissionBroker.recordToolCall(input, output);
       await toolExecuteBefore(input, output);
       event.input = output.args;
-      if (event.tool === "subagent" && !isRestrictedConversation(conversation)) {
+      if (event.tool === "subagent") {
         await routeV2Research(event, { ctx, routing: modelRouting, policy: localOnlyPolicy,
           assertRoute, managed: managedResearch, log: qualityLog });
       }
@@ -591,17 +532,11 @@ export async function setupAidevopsV2(ctx) {
       const output = legacyToolOutput(event.result || {});
       // t18888: before quality hooks, so output scrubbing also covers peer messages.
       sessionBus.toolAfter(event, output);
-      if (event.tool === "subagent" && managedResearch && baseTools.aidevops_objective_receipt
-          && !isHeadless() && !isRestrictedConversation(conversation)) {
+      if (canOfferReceipt && managedResearch) {
         annotateResearchLaunch(event, output, objectiveForLaunch);
       }
       const input = v1HookInput(event);
-      const dir = process.env.AIDEVOPS_HEADLESS_PROMPT_DIR;
-      if (dir && process.env.AIDEVOPS_WORKER_RECOVERY_EFFECTIVE === "staged"
-          && event.tool === "read" && event.status === "completed"
-          && (event.input?.path ?? event.input?.filePath) === join(dir, "worker-recovery.md")) {
-        input.workerRecoveryRead = true;
-      }
+      if (isWorkerRecoveryRead(event)) input.workerRecoveryRead = true;
       await toolExecuteAfter(input, output);
       if (event.status === "completed") applyLegacyToolOutput(event.result, output);
     }));
@@ -694,7 +629,10 @@ export async function setupAidevopsV2(ctx) {
       applyV2PermissionEvaluation(permissionBroker, event);
     }));
 
-    const normalizeCompletion = createV2CompletionNormalizer();
+    const observe = createV2Observer({
+      childLineage: createChildLineage(modelRouting), handleEvent,
+      resolveSessionModel: (sessionID) => sessionModels.resolve(sessionID),
+    });
     const providerErrorHandler = createProviderErrorHandler({ client, isHeadless,
       policy: localOnlyPolicy, resolveSessionModel: (sessionID) => sessionModels.resolve(sessionID) });
     // GH#35898: busy/idle heartbeat for the OpenCode DB archive idle gate
@@ -702,14 +640,8 @@ export async function setupAidevopsV2(ctx) {
     const heartbeat = installDbActivityHeartbeat();
     dbActivityHeartbeat = heartbeat;
     stopEvents = await startEventLoop(ctx, async (input) => {
-      const decision = childLineage(input.event);
-      if (decision) recordRoutingDecision(input.event.data.sessionID, decision);
-      const completed = normalizeCompletion(input.event);
-      const lifecycle = v2LifecycleReceipt(input.event);
-      const observeContext = { resolveSessionModel: (sessionID) => sessionModels.resolve(sessionID) };
       await Promise.all([
-        lifecycle ? handleEvent(lifecycle, observeContext) : undefined,
-        completed ? handleEvent({ event: completed }, observeContext) : undefined,
+        observe(input.event),
         Promise.resolve(compactionContinuation.handleEvent(input)),
         compactionLoopGuard.handleEvent(input),
         handleV2TextCompletion(input),

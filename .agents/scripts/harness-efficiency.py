@@ -4,16 +4,15 @@
 """On-demand diagnostics. No provider, writes, transcript crawl or issue creation."""
 
 import argparse
-import hashlib
 import json
 import os
-import re
 import sqlite3
-import stat
 from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+from harness_learning import learning
 
 
 def read_database(path, report, *args):
@@ -105,106 +104,6 @@ def memory(db):
     """).fetchone())
 
 
-def signal(record):
-    """Group only newly filtered, scoped windows. A fingerprint is not authority."""
-    scope = record.get("scope_digest")
-    if not isinstance(scope, str) or not re.fullmatch("[0-9a-f]{64}", scope):
-        return None
-    if record.get("type") == "instruction_candidate":
-        kind = "instruction"
-        text = record.get("fingerprint")
-    else:
-        labels = record.get("classifications")
-        if not isinstance(labels, list):
-            return None
-        kind = next((item.get("category") for item in labels
-                     if isinstance(item, dict) and item.get("category") in ("correction", "preference")), None)
-        text = record.get("user_text")
-    if not kind or not isinstance(text, str) or not text.strip():
-        return None
-    normalized = " ".join(text.casefold().split())
-    key = json.dumps([scope, kind, record.get("target_file"), normalized])
-    return kind, hashlib.sha256(key.encode()).hexdigest()
-
-
-def read_chunk(path, remaining):
-    # Reject special files even if a directory entry changes between
-    # enumeration and open. The descriptor's size bounds the actual read.
-    flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
-    with os.fdopen(os.open(path, flags), "rb") as stream:
-        info = os.fstat(stream.fileno())
-        if not stat.S_ISREG(info.st_mode):
-            raise ValueError
-        if info.st_size > 8_000_000:
-            raise OverflowError
-        if info.st_size > remaining:
-            return None
-        return stream.read(info.st_size)
-
-
-def retained_records(root, since_ms, counts):
-    remaining = 64_000_000
-    for run in sorted(root.glob("pulse_*"), reverse=True)[:30]:
-        if run.is_symlink() or not run.is_dir():
-            continue
-        for store in [run, *run.glob("store.*")]:
-            if store.is_symlink():
-                continue
-            for path in store.glob("chunks_*/*.json"):
-                if not path.name.startswith(("steerage_", "instruction_candidate_")):
-                    continue
-                if path.is_symlink() or path.parent.is_symlink():
-                    continue
-                try:
-                    raw = read_chunk(path, remaining)
-                    if raw is None:
-                        counts["partial_byte_limit"] = 1
-                        return
-                    remaining -= len(raw)
-                    chunk = json.loads(raw)
-                    if not isinstance(chunk, dict) or not isinstance(chunk.get("records"), list):
-                        raise ValueError
-                except OverflowError:
-                    counts["oversize_chunks"] += 1
-                    continue
-                except (ValueError, OSError, RecursionError):
-                    counts["unreadable_chunks"] += 1
-                    continue
-                for record in chunk["records"]:
-                    if not isinstance(record, dict) or not isinstance(record.get("timestamp"), (int, float)):
-                        continue
-                    if record["timestamp"] >= since_ms:
-                        yield record
-
-
-def learning(root, since_ms):
-    counts = Counter()
-    groups = defaultdict(lambda: defaultdict(set))
-    for record in retained_records(root, since_ms, counts):
-        key = signal(record)
-        session = record.get("session_id")
-        if not key or not isinstance(session, str) or not session:
-            counts["unqualified_or_legacy"] += 1
-            continue
-        group = groups[key]
-        group["sessions"].add(session)
-        if isinstance(record.get("harness"), str) and record["harness"]:
-            group["sources"].add(record["harness"])
-        if record.get("polarity") in ("positive", "negative"):
-            group["polarity"].add(record["polarity"])
-        if isinstance(record.get("source_hash"), str) and re.fullmatch("[a-f0-9]{64}", record["source_hash"]):
-            group["locators"].add(record["source_hash"][:12])
-    review = []
-    for (kind, digest), group in groups.items():
-        if len(group["sessions"]) < 2:
-            continue
-        review.append({"signal": kind, "id": digest[:12], "sessions": len(group["sessions"]),
-                       "harnesses": len(group["sources"]), "conflict": len(group["polarity"]) > 1,
-                       "evidence": sorted(group["locators"])[:2]})
-    review.sort(key=lambda r: (-r["conflict"], -r["sessions"], r["id"]))
-    return {"available": root.is_dir(), **counts, "recurring": len(review), "review_only": review[:5]}
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--days", type=int, default=1)
@@ -213,14 +112,17 @@ def main():
     if not 1 <= args.days <= 30:
         parser.error("--days must be 1 to 30")
     root = Path.home() / ".aidevops/.agent-workspace"
-    path = Path(os.environ.get("AIDEVOPS_OBS_DB_OVERRIDE") or root / "observability/llm-requests.db")
+    path = Path(os.environ.get("AIDEVOPS_OBS_DB_OVERRIDE") or os.environ.get("AIDEVOPS_RUNTIME_EVENTS_DB")
+                or root / "observability/llm-requests.db")
+    memory_root = Path(os.environ.get("AIDEVOPS_MEMORY_DIR") or root / "memory")
     start = datetime.now(timezone.utc) - timedelta(days=args.days)
     since = start.isoformat(timespec="milliseconds").replace("+00:00", "Z")
     result = {"since": since, "usage": read_database(path, ledger, since),
               "active_session_events": read_database(path, events, since),
-              "local_memory_snapshot": read_database(root / "memory/memory.db", memory)}
+              "local_memory_snapshot": read_database(memory_root / "memory.db", memory)}
     if args.learning:
-        result["retained_signals"] = learning(root / "session-miner", int(start.timestamp() * 1000))
+        miner = Path(os.environ.get("SESSION_MINER_MINER_DIR") or root / "session-miner")
+        result["retained_signals"] = learning(miner, int(start.timestamp() * 1000))
     print(json.dumps(result, sort_keys=True))
 
 

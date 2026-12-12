@@ -231,37 +231,7 @@ const transportReleases = [];
 // Public API
 // ---------------------------------------------------------------------------
 
-// A server subscription also carries catalogue refreshes and high-rate
-// lifecycle fragments. They have no V1 properties, so projecting each of
-// them used to write a nearly empty runtime:opencode row without a session.
-// Leave the original stream intact for permission, recovery and bus hooks.
-export function v2LifecycleReceipt(event) {
-  const sessionID = event?.data?.sessionID;
-  if (!sessionID || !/^session\.(?:created|deleted|execution\.|compaction\.|error|.*\.(?:failed|cancelled|retry))/.test(event.type)) return;
-  return { event: { type: event.type, properties: { sessionID } } };
-}
-
-/** Consume captured V2 step metadata into the existing OC1 recording contract. */
-export function consumeV2Completion(event, started, key) {
-  const begin = started.get(key);
-  const data = event?.data;
-  const recordable = [event?.type === "session.step.ended", begin?.data?.model,
-    data?.sessionID, data?.assistantMessageID, data?.tokens,
-    Number.isFinite(begin?.created), Number.isFinite(event?.created)].every(Boolean);
-  if (!recordable) return null;
-  started.delete(key);
-  // V2 reports disjoint counters, usually without V1's total.
-  const { input, output, reasoning, cache, total } = data.tokens;
-  const measured = [input, output, reasoning, cache?.read, cache?.write]
-    .reduce((sum, count) => sum + (Number.isFinite(count) ? count : 0), 0);
-  return { type: "message.updated", properties: { info: {
-    id: data.assistantMessageID, sessionID: data.sessionID, role: "assistant",
-    providerID: begin.data.model.providerID, modelID: begin.data.model.id,
-    agent: begin.data.agent, variant: begin.data.model.variant,
-    tokens: { ...data.tokens, total: total ?? measured }, cost: data.cost, finish: data.finish,
-    time: { created: begin.created, completed: event.created },
-  } } };
-}
+export { consumeV2Completion } from "./v2-events.mjs";
 
 /**
  * Initialise the observability system.
@@ -297,7 +267,7 @@ export function disposeObservability() {
  * Filters for assistant message completions and records metadata.
  *
  * @param {{ event: import("@opencode-ai/sdk").Event }} input
- * @param {{ resolveSessionModel?: (sessionId: string) => string }} [context]
+ * @param {{ resolveSessionModel?: (sessionId: string) => string, observedRouting?: object }} [context]
  */
 export function handleEvent(input, context = {}) {
   if (!dbReady) return;
@@ -336,18 +306,21 @@ export function objectiveContextForSession(sessionID) {
   return objectiveEvidence.contextForSession(sessionID);
 }
 
+function ensureObjective(sessionID, boundaryID) {
+  return objectiveContextForSession(sessionID) ?? objectiveEvidence.begin(sessionID, boundaryID);
+}
+
 // A native V2 child launch can finish before the parent's first step ends.
 // Bind it to the same context used by the eventual message attachments.
 export function objectiveForLaunch(parentID, childID) {
   if (!dbReady) return;
-  const context = objectiveContextForSession(parentID) || objectiveEvidence.begin(parentID, childID);
+  const context = ensureObjective(parentID, childID);
   objectiveEvidence.inherit(childID, parentID);
   return context;
 }
 
 function attachObjectiveMessage(msg) {
-  const objective = objectiveContextForSession(msg.sessionID) || objectiveEvidence.begin(msg.sessionID, msg.id);
-  objectiveEvidence.attach(msg.sessionID, msg.id, objective);
+  objectiveEvidence.attach(msg.sessionID, msg.id, ensureObjective(msg.sessionID, msg.id));
 }
 
 export function recordRoutingDecision(sessionID, decision = {}) {
@@ -422,7 +395,8 @@ function handleMessageUpdated(event, context = {}) {
   if (recordedMessages.has(key)) return;
   recordedMessages.add(key);
 
-  const routing = consumeRoutingDecision(msg);
+  const routing = consumeRoutingDecision(msg, context.observedRouting);
+  if (context.observedRouting) objectiveEvidence.inherit(msg.sessionID, routing.parentSessionID);
   const mode = process.env.AIDEVOPS_WORKER_RECOVERY_EFFECTIVE;
   recordOpenCodeRuntimeEvent(event, "message.completed", {
     ...partStreamSummaries.consume(msg),
@@ -444,26 +418,33 @@ function handleMessageUpdated(event, context = {}) {
     Array.from(recordedMessages).slice(0, 5000).forEach((id) => recordedMessages.delete(id));
   }
 
-  const durationMs = msg.time.completed && msg.time.created
-    ? Math.round(msg.time.completed - msg.time.created)
-    : null;
-
-  const errorType = msg.error?.name || null;
-  const errorMessage = msg.error?.data?.message || null;
-
-  // Get tool call count for this session from our in-memory tracker
-  const sessionState = sessionToolCounts.get(msg.sessionID);
-  const toolCallCount = sessionState?.total || 0;
-
+  const toolCallCount = sessionToolCounts.get(msg.sessionID)?.total ?? 0;
   const projectPath = msg.path?.root || msg.path?.cwd || null;
-
-  // Calculate cost from tokens — OpenCode does not provide msg.cost
-  const pricing = getPricingProvenance(msg.modelID);
   const cost = calculateCost(msg.tokens, msg.modelID);
-  const provenance = requestProvenance(msg, routing, pricing, runtime);
+  const errorType = msg.error?.name || null;
   rememberRoutingFeedback(msg, routing, cost, errorType, aidevopsVersion, PRICING_VERSION);
 
-  const sql = `INSERT INTO llm_requests (
+  // The transport uses the sqlite3 CLI. Bail closes the connection on any
+  // statement error, rolling back both writes; the queue resumes in a fresh
+  // child. Forget failed attempts so redelivery in this process can retry.
+  const sql = requestInsertSql(msg, routing, { cost, toolCallCount, projectPath, errorType });
+  const summary = sessionSummarySql(msg, cost, toolCallCount);
+  sqliteExec(`.bail on\nBEGIN IMMEDIATE;\n${sql}${summary}COMMIT;\n.bail off`, () => recordedMessages.delete(key));
+  // GH#41457: JSONL mirror consumed by token-use, dashboard, dataset and profile helpers.
+  const inCost = calculateCost({ input: msg.tokens?.input, cache: msg.tokens?.cache }, msg.modelID);
+  appendMetricsRecord(
+    OBS_DIR,
+    buildMetricsRecord(msg, { total: cost, input: inCost, output: Math.max(0, Math.round((cost - inCost) * 1e8) / 1e8) }, projectPath),
+  );
+  attachObjectiveMessage(msg);
+}
+
+// The indexed session lookup and insert are a single SQLite write, even
+// across independent plugin processes. Never rewrite historical observations.
+function requestInsertSql(msg, routing, { cost, toolCallCount, projectPath, errorType }) {
+  const durationMs = msg.time.created ? Math.round(msg.time.completed - msg.time.created) : "NULL";
+  const provenance = requestProvenance(msg, routing, getPricingProvenance(msg.modelID), runtime);
+  return `INSERT INTO llm_requests (
     session_id, message_id, provider_id, model_id, agent,
     tokens_input, tokens_output, tokens_reasoning,
     tokens_cache_read, tokens_cache_write, tokens_total,
@@ -487,10 +468,10 @@ function handleMessageUpdated(event, context = {}) {
     ${msg.tokens?.cache?.write || 0},
     ${msg.tokens?.total || 0},
     ${cost},
-    ${durationMs !== null ? durationMs : "NULL"},
+    ${durationMs},
     ${sqlEscape(msg.finish || null)},
     ${sqlEscape(errorType)},
-    ${sqlEscape(errorMessage)},
+    ${sqlEscape(msg.error?.data?.message || null)},
     ${toolCallCount},
     ${sqlEscape(projectPath)},
     ${sqlEscape(msg.variant || routing.variant || null)},
@@ -516,18 +497,6 @@ function handleMessageUpdated(event, context = {}) {
     SELECT 1 FROM llm_requests WHERE session_id = ${sqlEscape(msg.sessionID)}
       AND message_id = ${sqlEscape(msg.id)}
   );`;
-
-  // The indexed session lookup and insert are a single SQLite write, even
-  // across independent plugin processes. Keep changes() on the same queued
-  // connection; no startup rebuild or deletion of historical observations.
-  sqliteExec(sql + sessionSummarySql(msg, cost, toolCallCount));
-  // GH#41457: JSONL mirror consumed by token-use, dashboard, dataset and profile helpers.
-  const inCost = calculateCost({ input: msg.tokens?.input, cache: msg.tokens?.cache }, msg.modelID);
-  appendMetricsRecord(
-    OBS_DIR,
-    buildMetricsRecord(msg, { total: cost, input: inCost, output: Math.max(0, Math.round((cost - inCost) * 1e8) / 1e8) }, projectPath),
-  );
-  attachObjectiveMessage(msg);
 }
 
 /**
@@ -590,10 +559,7 @@ ON CONFLICT(session_id) DO UPDATE SET
 export function recordToolCall(input, output, intent, durationMs, intentSource) {
   if (!dbReady) return;
 
-  const toolName = input.tool || "";
-  const sessionID = input.sessionID || "";
-  const callID = input.callID || "";
-
+  const { tool: toolName, sessionID, callID = "" } = input;
   if (!sessionID || !toolName) return;
 
   // Update in-memory counter
@@ -606,10 +572,7 @@ export function recordToolCall(input, output, intent, durationMs, intentSource) 
 
   // Prune old sessions to prevent unbounded memory growth
   if (sessionToolCounts.size > 1000) {
-    const keys = Array.from(sessionToolCounts.keys());
-    for (const k of keys.slice(0, 500)) {
-      sessionToolCounts.delete(k);
-    }
+    Array.from(sessionToolCounts.keys()).slice(0, 500).forEach((key) => sessionToolCounts.delete(key));
   }
 
   const outcomeCategory = classifyToolOutcome(output);

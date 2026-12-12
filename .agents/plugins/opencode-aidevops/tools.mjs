@@ -46,11 +46,11 @@ function cleanProcessStream(value) {
   return scrubCredentials(raw.replace(ANSI_ESCAPE_PATTERN, "").trim()).scrubbed.slice(0, 4096);
 }
 
-function aidevopsFailureReason(error) {
+function aidevopsFailureReason(error, fallback = "execution error") {
   if (error?.code === "ETIMEDOUT") return "timed out";
   if (Number.isInteger(error?.status)) return `exit ${error.status}`;
   if (error?.signal) return `signal ${error.signal}`;
-  return "execution error";
+  return fallback;
 }
 
 function aidevopsFailureDetail(error) {
@@ -80,23 +80,21 @@ function getMemoryArgsError(args) {
   const action = String(args.action || "recall");
   const query = typeof args.query === "string" ? args.query.trim() : "";
   const content = typeof args.content === "string" ? args.content.trim() : "";
-  let error = "";
 
   if (!args.action && !query && !content) {
-    error = 'Error: aidevops_memory requires a complete payload. Use {action:"recall", query:"<keywords>", limit:"5"} or {action:"store", content:"<lesson>", confidence:"medium"}; do not use empty calls as placeholders.';
-  } else if (action === "recall" && !query) {
-    error = 'Error: query is required for memory recall. Use {action:"recall", query:"<keywords>", limit:"5"}.';
-  } else if (action === "store" && !content) {
-    error = 'Error: content is required to store a memory. Use {action:"store", content:"<lesson>", confidence:"medium"}; do not store placeholders.';
-  } else if (action === "feedback") {
-    if (!/^mem_\d{14}_[a-f0-9]{8}$/.test(query) || !["cited", "reused", "dead_end"].includes(args.signal)) {
-      error = "Error: feedback requires an exact recalled mem_ ID in query and a cited, reused or dead_end signal.";
-    }
-  } else if (action !== "recall" && action !== "store") {
-    error = `Unknown action: ${action}. Use "recall", "store" or "feedback".`;
+    return 'Error: aidevops_memory requires a complete payload. Use {action:"recall", query:"<keywords>", limit:"5"} or {action:"store", content:"<lesson>", confidence:"medium"}; do not use empty calls as placeholders.';
   }
-
-  return error;
+  switch (action) {
+    case "recall":
+      return query ? "" : 'Error: query is required for memory recall. Use {action:"recall", query:"<keywords>", limit:"5"}.';
+    case "store":
+      return content ? "" : 'Error: content is required to store a memory. Use {action:"store", content:"<lesson>", confidence:"medium"}; do not store placeholders.';
+    case "feedback":
+      return /^mem_\d{14}_[a-f0-9]{8}$/.test(query) && ["cited", "reused", "dead_end"].includes(args.signal)
+        ? "" : "Error: feedback requires an exact recalled mem_ ID in query and a cited, reused or dead_end signal.";
+    default:
+      return `Unknown action: ${action}. Use "recall", "store" or "feedback".`;
+  }
 }
 
 /**
@@ -117,21 +115,17 @@ function createAidevopsTool(run) {
   });
 }
 
-function memoryFailureDetail(err) {
+function memoryFailureMessage(err) {
   const stderr = cleanProcessStream(err?.stderr);
-  const stdout = cleanProcessStream(err?.stdout);
-  const message = cleanProcessStream(err?.message);
-  let detail;
-  if (stderr && err?.code !== "ETIMEDOUT") {
-    detail = stderr;
-  } else {
-    const reason =
-      err?.code === "ETIMEDOUT" || Number.isInteger(err?.status) || err?.signal
-        ? aidevopsFailureReason(err)
-        : message || "unknown error";
-    const extra = stderr || stdout;
-    detail = extra && extra !== reason ? `${reason} (${stderr ? "stderr" : "stdout"}: ${extra})` : reason;
-  }
+  if (stderr && err?.code !== "ETIMEDOUT") return stderr;
+  const reason = aidevopsFailureReason(err, cleanProcessStream(err?.message) || "unknown error");
+  const extra = stderr || cleanProcessStream(err?.stdout);
+  if (!extra || extra === reason) return reason;
+  return `${reason} (${stderr ? "stderr" : "stdout"}: ${extra})`;
+}
+
+function memoryFailureDetail(err) {
+  const detail = memoryFailureMessage(err);
   const hint = /VAULT_LOCKED/.test(detail) ? " — run aidevops vault unlock" : "";
   return `${detail}${hint}`;
 }
@@ -161,25 +155,26 @@ function storeMemory(scriptsDir, memoryHelper, args, run) {
   return `${result}${hint}`;
 }
 
-function recallMemory(memoryHelper, args, run) {
-  const query = args.query.trim();
-  const limit = String(args.limit ?? "").trim() || "5";
-  const feedback = args.action === "feedback";
-  const cmd = feedback
-    ? `bash "${memoryHelper}" feedback ${shellEscape(query)} --signal ${shellEscape(args.signal)}`
-    : `bash "${memoryHelper}" recall --query ${shellEscape(query)} --limit ${shellEscape(limit)}`;
+function runMemoryQuery(memoryHelper, args, run) {
+  const query = shellEscape(args.query.trim());
+  const operation = args.action === "feedback" ? "feedback" : "recall";
+  const command = {
+    feedback: `feedback ${query} --signal ${shellEscape(args.signal)}`,
+    recall: `recall --query ${query} --limit ${shellEscape(String(args.limit ?? "").trim() || "5")}`,
+  };
+  const empty = { feedback: "No feedback receipt returned.", recall: "No memories found for this query." };
   try {
-    return run(cmd, 10000) || (feedback ? "No feedback receipt returned." : "No memories found for this query.");
+    return run(`bash "${memoryHelper}" ${command[operation]}`, 10000) || empty[operation];
   } catch (err) {
-    return `Memory ${feedback ? "feedback" : "recall"} failed: ${memoryFailureDetail(err)}`;
+    return `Memory ${operation} failed: ${memoryFailureDetail(err)}`;
   }
 }
 
 /**
- * Create the unified memory tool (recall and store in one tool).
+ * Create the unified memory tool (recall, store and explicit feedback).
  *
  * Consolidates the former aidevops_memory_recall and aidevops_memory_store tools.
- * Both operations share the same helper script and execution pattern — a single
+ * All operations share the same helper script and execution pattern — a single
  * tool with an action discriminator is cleaner for the LLM and reduces tool count.
  *
  * @param {string} scriptsDir - Path to scripts directory
@@ -216,7 +211,7 @@ function createMemoryTool(scriptsDir, run) {
 
       return action === "store"
         ? storeMemory(scriptsDir, memoryHelper, args, run)
-        : recallMemory(memoryHelper, args, run);
+        : runMemoryQuery(memoryHelper, args, run);
     },
   });
 }

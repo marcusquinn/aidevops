@@ -31,13 +31,17 @@ function researchModel({ routing, tier, parent, models, availability, policy }) 
   return model;
 }
 
+function newResearchLaunch(event) {
+  return event.tool === "subagent" && event.input?.agent === "research-only" && !event.input.sessionID;
+}
+
 // V2's native subagent tool takes a provider/model#variant, not V1's
 // chat.message/chat.params hooks. Only the parent can request a new route.
 export async function routeV2Research(event, { ctx, routing, policy, assertRoute,
   managed, log, availability = resolveRoutingAvailability, env = process.env }) {
   const args = event.input;
-  if (event.tool !== "subagent" || args?.agent !== "research-only" || !managed
-    || args.sessionID || args.model != null || policy?.bound || env.AIDEVOPS_V2_RESEARCH_ROUTING === "0") return;
+  if (!managed || !newResearchLaunch(event) || args.model != null) return;
+  if (policy?.bound || env.AIDEVOPS_V2_RESEARCH_ROUTING === "0") return;
   const tier = /^\s*\[effort:(simple|standard)\](?:\s|$)/i.exec(args.prompt)?.[1].toLowerCase();
   if (!tier) return;
   try {
@@ -58,8 +62,7 @@ export async function routeV2Research(event, { ctx, routing, policy, assertRoute
 // V2 returns a running child, not the finished answer. Supply the existing
 // receipt tool's identity once, only from native metadata. Never auto-accept.
 export function annotateResearchLaunch(event, output, objectiveForLaunch) {
-  if (event.tool !== "subagent" || event.status !== "completed" || event.input?.agent !== "research-only"
-      || event.input.sessionID || output.metadata?.status !== "running") return;
+  if (!newResearchLaunch(event) || event.status !== "completed" || output.metadata?.status !== "running") return;
   const parent = event.sessionID;
   const child = output.metadata.sessionID;
   if (parent === child || ![parent, child].every((id) => typeof id === "string" && /^ses_[A-Za-z0-9]+$/.test(id))) return;

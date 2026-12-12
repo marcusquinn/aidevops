@@ -136,9 +136,9 @@ Inspired by [Ori Mnemos](https://github.com/aayoawoyemi/Ori-Mnemos) Q-value syst
 
 **Ranking:** FTS5 blended score = `bm25(learnings) - (usefulness_score * 0.3)`. Hybrid (RRF): usefulness added as third signal. Default recall excludes debunked/retracted and superseded rows before access tracking, so simply seeing a false memory no longer keeps it fresh. Call `feedback` after tasks where recalled memories contributed; use `feedback <id> --signal false` when a retrieved memory is disproven.
 
-FTS weights the keyword score of automatic batch-review `CONTEXT` entries at
-one quarter until positive feedback exists. It does not remove them, penalise
-manual notes, or change exact lookups. Text recall prints the target ID; JSON
+FTS gives automatic batch reviews and templated supervisor release-success
+receipts one quarter of their keyword weight until positive feedback exists.
+It keeps manual notes and exact lookups intact. Text recall prints the ID; JSON
 retains scores and access counts. In OpenCode, use `aidevops_memory` with
 `action: "feedback"`, `query` set to the complete local `mem_...` ID, and
 `signal: "cited"`, `"reused"` or `"dead_end"` for an observed outcome.

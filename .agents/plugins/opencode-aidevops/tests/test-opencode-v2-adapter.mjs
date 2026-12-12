@@ -221,39 +221,34 @@ test("V2 descriptor seam preserves the released identity contract without SDK de
   assert.equal(OPENCODE_V2_CAPABILITIES.compactionAutocontinue, true);
 });
 
-for (const workspaceID of [undefined, "remote"]) test(`V2 ${workspaceID ?? "local"} listener isolates locations and survives handler failure`, async () => {
+async function checkEventListener(workspaceID, foreignWorkspace) {
   const location = { directory: "/here", workspaceID };
-  const events = [{ id: "first" }, { id: "second", location }];
   const seen = [];
   let resolveProcessed;
   const processed = new Promise((resolve) => { resolveProcessed = resolve; });
+  async function* stream() {
+    yield { id: "first" };
+    yield { event: { id: "other", location: { directory: "/elsewhere", workspaceID } } };
+    yield { id: "foreign", location: { directory: "/here", workspaceID: foreignWorkspace } };
+    yield { id: "remote", location: { directory: "/here", workspaceID: "other" } };
+    yield { id: "second", location };
+    resolveProcessed();
+  }
   const stop = await startEventLoop({
     location,
-    event: {
-      async subscribe() {
-        return {
-          stream: {
-            async *[Symbol.asyncIterator]() {
-              yield events[0];
-              yield { event: { id: "other", location: { directory: "/elsewhere", workspaceID } } };
-              if (workspaceID) yield { id: "local", location: { directory: "/here" } };
-              yield { id: "remote", location: { directory: "/here", workspaceID: "other" } };
-              yield events[1];
-            },
-          },
-        };
-      },
-    },
+    event: { subscribe: async () => ({ stream: stream() }) },
   }, async ({ event }) => {
     seen.push(event.id);
     if (event.id === "first") throw new Error("synthetic handler failure");
-    if (event.id === "second") resolveProcessed();
   });
 
   await processed;
   await stop();
   assert.deepEqual(seen, ["first", "second"]);
-});
+}
+
+test("V2 local listener skips foreign workspaces and survives handler failure", () => checkEventListener(undefined, "remote"));
+test("V2 remote listener skips local events and survives handler failure", () => checkEventListener("remote", undefined));
 
 // Captured through context-budget-helper.sh on OC2 2.0.3, 2026-10-03.
 // Session/message IDs are redacted; public usage/model/timestamps are unchanged.

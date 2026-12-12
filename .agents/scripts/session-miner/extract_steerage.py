@@ -218,8 +218,7 @@ class SteerageCollector(Collector):
             if message.role != "user" or not newer_than(message.timestamp_ms, self.since_ms):
                 continue
             for text in message.text_parts():
-                if is_automated_or_short(text):
-                    continue
+                # extract_guidance_windows owns the automation and length filter.
                 digest = hashlib.sha256(text.encode("utf-8")).digest()
                 if digest in seen:
                     continue

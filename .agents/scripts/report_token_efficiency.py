@@ -21,9 +21,16 @@ from typing import Any
 
 from report_token_objectives import collect_objective_evidence
 
-TOKEN_FIELDS = ("tokens_input", "tokens_output", "tokens_reasoning", "tokens_cache_read", "tokens_cache_write")
+TOKEN_RATES = {
+    "tokens_input": "input",
+    "tokens_output": "output",
+    "tokens_reasoning": "output",
+    "tokens_cache_read": "cache_read",
+    "tokens_cache_write": "cache_write",
+}
+TOKEN_FIELDS = tuple(TOKEN_RATES)
 OPTIONAL_FIELDS = ("provider_id", "variant", "parent_session_id", "pricing_version", "cost", "error_type", "routing_attempt", "routing_escalated", "routing_tier")
-RATE_FIELDS = ("input", "output", "output", "cache_read", "cache_write")
+RATE_FIELDS = frozenset(TOKEN_RATES.values())
 
 
 def new_totals() -> dict[str, Any]:
@@ -36,7 +43,7 @@ def model_rates(model: str, pricing: dict[str, Any]) -> dict[str, float] | None:
     rates = pricing.get("models", {}).get(name)
     if not isinstance(rates, dict):
         return None
-    if any(not isinstance(rates.get(key), (int, float)) or not math.isfinite(rates[key]) or rates[key] < 0 for key in set(RATE_FIELDS)):
+    if any(not isinstance(rates.get(key), (int, float)) or not math.isfinite(rates[key]) or rates[key] < 0 for key in RATE_FIELDS):
         return None
     return rates
 
@@ -51,7 +58,7 @@ def add_request(total: dict[str, Any], row: dict[str, Any], pricing: dict[str, A
     rates = model_rates(row["model_id"] or "", pricing)
     if rates is not None:
         total["priced_requests"] += 1
-        total["known_repriced_cost_usd"] += sum((row[field] or 0) * rates[rate] / 1e6 for field, rate in zip(TOKEN_FIELDS, RATE_FIELDS))
+        total["known_repriced_cost_usd"] += sum((row[field] or 0) * rates[rate] / 1e6 for field, rate in TOKEN_RATES.items())
     total["errors"] += bool(row.get("error_type"))
     for source, observed, value, threshold in (
         ("routing_attempt", "retry_observed_requests", "retry_requests", 1),
