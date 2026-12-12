@@ -36,13 +36,11 @@ from opencode_v2_history_io import (  # noqa: E402
     post_session_import,
     read_v1_session_messages,
     read_v1_sessions_meta,
-    read_v2_session_messages,
     save_json_private,
 )
+from opencode_v2_history_verify import find_partial_imports, verify_session  # noqa: E402
 from opencode_v2_history_schema import (  # noqa: E402
     build_import_payload,
-    compare_transcript,
-    expected_transcript,
     topological_session_order,
 )
 
@@ -63,84 +61,71 @@ def _default_state_file() -> Path:
     return data_root / "opencode" / "aidevops-maintenance" / "v1-history-migration-state.json"
 
 
-def _verify_session(v2_db: Path | None, sid: str, payload: dict[str, Any]) -> str:
-    """Return '' when V2 holds the exact V1 transcript; else a reason string."""
-    actual = read_v2_session_messages(v2_db, sid)
-    if actual is None:
-        return "verification-unavailable"
-    return compare_transcript(expected_transcript(payload), actual)
+class _ImportCtx:
+    """Shared mutable import context for one migrate run."""
+
+    def __init__(
+        self,
+        service: tuple[str, dict[str, str]],
+        known_v2: set[str],
+        state: dict[str, Any],
+        v2_db: Path | None,
+    ) -> None:
+        self.service = service
+        self.known_v2 = known_v2
+        self.state = state
+        self.v2_db = v2_db
 
 
-def _partial_prior_imports(
-    db_path: Path,
-    rows: list[dict[str, Any]],
-    known_v2: set[str],
-    v2_db: Path | None,
-    state: dict[str, Any],
-) -> dict[str, str]:
-    """Find sessions already in V2 whose transcript differs from V1 (surfaced, never mutated)."""
-    partial: dict[str, str] = {}
-    present = [r for r in rows if str(r.get("id") or "") in known_v2]
-    if v2_db is None or not present:
-        return partial
-    with open_sqlite_ro(db_path) as conn:
-        for row in present:
-            sid = str(row["id"])
-            payload = build_import_payload(row, read_v1_session_messages(conn, sid))
-            if payload is None:
-                continue
-            reason = _verify_session(v2_db, sid, payload)
-            if reason and reason != "verification-unavailable":
-                partial[sid] = reason
-    if partial:
-        state.setdefault("partial_sessions", {}).update(partial)
-    return partial
+def _import_session(
+    ctx: _ImportCtx, payload: dict[str, Any], skipped: dict[str, int]
+) -> str:
+    """POST one session and verify V2 transcript; return 'imported', 'already', or ''."""
+    sid = payload["info"]["id"]
+    status, detail = post_session_import(ctx.service[0], ctx.service[1], payload)
+    if status not in ("imported", "already_present"):
+        skipped[detail] = skipped.get(detail, 0) + 1
+        return "unreachable" if status == "unreachable" else ""
+    reason = verify_session(ctx.v2_db, sid, payload)
+    if reason:
+        key = f"unverified-import:{reason.split(':')[0]}"
+        skipped[key] = skipped.get(key, 0) + 1
+        ctx.state.setdefault("partial_sessions", {})[sid] = reason
+        return ""
+    ctx.known_v2.add(sid)
+    ctx.state["imported_ids"].append(sid)
+    return "imported" if status == "imported" else "already"
 
 
 def _import_one_db(
-    db_path: Path,
-    service: tuple[str, dict[str, str]],
-    known_v2: set[str],
-    state: dict[str, Any],
-    limit_remaining: int | None,
-    v2_db: Path | None = None,
+    db_path: Path, ctx: _ImportCtx, limit_remaining: int | None
 ) -> tuple[int, int, dict[str, int]]:
     rows = topological_session_order(read_v1_sessions_meta(db_path))
-    partial = _partial_prior_imports(db_path, rows, known_v2, v2_db, state)
-    pending_rows = [r for r in rows if str(r.get("id") or "") not in known_v2]
+    partial = find_partial_imports(db_path, rows, ctx.known_v2, ctx.v2_db)
+    if partial:
+        ctx.state.setdefault("partial_sessions", {}).update(partial)
+    pending_rows = [r for r in rows if str(r.get("id") or "") not in ctx.known_v2]
     if limit_remaining is not None:
         pending_rows = pending_rows[:limit_remaining]
-    imported, already, skipped = 0, 0, {}
+    counts = {"imported": 0, "already": 0}
+    skipped: dict[str, int] = {}
     if partial:
         skipped["partial-prior-import"] = len(partial)
     if not pending_rows:
-        return imported, already, skipped
+        return 0, 0, skipped
 
-    base_url, headers = service
     with open_sqlite_ro(db_path) as conn:
         for row in pending_rows:
-            sid = str(row["id"])
-            payload = build_import_payload(row, read_v1_session_messages(conn, sid))
+            payload = build_import_payload(row, read_v1_session_messages(conn, str(row["id"])))
             if payload is None:
                 skipped["invalid-schema"] = skipped.get("invalid-schema", 0) + 1
                 continue
-            status, detail = post_session_import(base_url, headers, payload)
-            if status in ("imported", "already_present"):
-                reason = _verify_session(v2_db, sid, payload)
-                if reason:
-                    key = f"unverified-import:{reason.split(':')[0]}"
-                    skipped[key] = skipped.get(key, 0) + 1
-                    state.setdefault("partial_sessions", {})[sid] = reason
-                    continue
-                imported += int(status == "imported")
-                already += int(status == "already_present")
-                known_v2.add(sid)
-                state["imported_ids"].append(sid)
-            else:
-                skipped[detail] = skipped.get(detail, 0) + 1
-                if status == "unreachable":
-                    break
-    return imported, already, skipped
+            outcome = _import_session(ctx, payload, skipped)
+            if outcome in counts:
+                counts[outcome] += 1
+            elif outcome == "unreachable":
+                break
+    return counts["imported"], counts["already"], skipped
 
 
 def _run_import_loop(
@@ -158,8 +143,9 @@ def _run_import_loop(
     all_skipped: dict[str, int] = {}
     remaining = limit if limit > 0 else None
 
+    ctx = _ImportCtx(service, known_v2, state, v2_db)
     for db in sources:
-        imp, alr, skp = _import_one_db(db, service, known_v2, state, remaining, v2_db)
+        imp, alr, skp = _import_one_db(db, ctx, remaining)
         imported_total += imp
         already_total += alr
         for reason, cnt in skp.items():

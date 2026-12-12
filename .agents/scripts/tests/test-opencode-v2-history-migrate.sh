@@ -395,9 +395,10 @@ fi
 # Test 6: assistant completion preserved; transcript verification catches drops
 # ---------------------------------------------------------------------------
 printf 'Test 6: Assistant completion projection and transcript verification\n'
-if PYTHONPATH="${AGENTS_SCRIPTS_DIR}/lib" python3 - <<'PY'
+if PYTHONPATH="${AGENTS_SCRIPTS_DIR}/lib:${AGENTS_SCRIPTS_DIR}" python3 - <<'PY'
 import json
-from opencode_v2_history_schema import build_import_payload, compare_transcript, expected_transcript
+from opencode_v2_history_schema import build_import_payload
+from opencode_v2_history_verify import compare_transcript, expected_transcript
 
 sess = {"id": "ses_x1", "time_created": 10, "time_updated": 99}
 u = ({"id": "msg_u", "time_created": 11, "data": json.dumps({"role": "user"})},
