@@ -19,7 +19,7 @@ from tabby_opencode_recovery import (
     mark_duplicates,
 )
 
-_UNCHANGED_KINDS = ("unrelated", "none", "stale-marker", "already-v2")
+_UNCHANGED_KINDS = ("unrelated", "none", "stale-marker", "already-v2", "unsupported-launch")
 _EXPLICIT_KINDS = ("title", "archive")
 _KIND_NOTE = {
     "exact": "exact recovery marker",
@@ -30,6 +30,7 @@ _KIND_NOTE = {
     "stale-marker": "marker without a known V1 session: unchanged",
     "already-v2": "already V2: unchanged",
     "unrelated": "not OpenCode: unchanged",
+    "unsupported-launch": "requires aidevops opencode --tabby-shell without a V1/session override: unchanged",
 }
 
 

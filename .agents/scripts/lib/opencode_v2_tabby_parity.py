@@ -29,7 +29,9 @@ def _signature(msg: dict[str, Any]) -> tuple[Any, ...]:
 
 def _v2_messages(v2_db: Path, session_id: str) -> dict[str, dict[str, Any]]:
     with open_sqlite_ro(v2_db) as conn:
-        rows = conn.execute("SELECT id, data FROM session_message WHERE session_id = ?", (session_id,)).fetchall()
+        rows = conn.execute(
+            "SELECT id, data, time_created, type FROM session_message WHERE session_id = ?", (session_id,)
+        ).fetchall()
     out: dict[str, dict[str, Any]] = {}
     for row in rows:
         try:
@@ -37,6 +39,8 @@ def _v2_messages(v2_db: Path, session_id: str) -> dict[str, dict[str, Any]]:
         except (TypeError, ValueError):
             data = {}
         out[str(row[0])] = data if isinstance(data, dict) else {}
+        out[str(row[0])]["_storage_created"] = row[2]
+        out[str(row[0])]["_storage_type"] = row[3]
     return out
 
 
@@ -61,6 +65,11 @@ def verify_transcript_parity(v1_db: Path, v2_db: Path, session_id: str) -> tuple
 
 
 def _message_problem(want: dict[str, Any], got: dict[str, Any]) -> str:
+    if (got.get("id") != want["id"] or got.get("_storage_type") != want["type"]
+            or got.get("_storage_created") != want["time"]["created"]
+            or not isinstance(got.get("time"), dict)
+            or got["time"].get("created") != want["time"]["created"]):
+        return "message-identity-or-chronology-mismatch"
     if got.get("type") != want["type"] or _signature(got) != _signature(want):
         return "message-content-mismatch"
     if want["type"] != "assistant":

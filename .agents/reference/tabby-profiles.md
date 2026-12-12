@@ -177,18 +177,23 @@ colours, order and lazy start are untouched. Close Tabby before restoring.
 `preview` is read-only and prints opaque tab refs, profile names and match kinds,
 never titles, env or arguments:
 
+Select and configure V2 before applying. Only saved
+`aidevops opencode --tabby-shell` launches without a V1, shared-storage or session
+override are eligible; direct `opencode` commands are `unsupported-launch` and
+remain unchanged. This tool does not rewrite saved profile commands.
+
 | Kind | Evidence | Selection |
 |------|----------|-----------|
 | `exact` | tab cwd is a V1 recovery marker with a known session | `--select REF` or `--select-confident`; archives always require `REF=SESSION_ID` |
 | `suffix` | unique session-ID suffix in the title plus the project | `--select REF` or `--select-confident` |
 | `title` | truncated title only, same directory | `--select REF=SESSION_ID` |
 | `archive` | match lives in a sealed archive | `--select REF=SESSION_ID` |
-| `none`, `stale-marker`, `already-v2`, `unrelated` | never guessed from directory | unchanged |
+| `none`, `stale-marker`, `already-v2`, `unrelated`, `unsupported-launch` | never guessed from directory | unchanged |
 
 Duplicate exact tabs share a marker. Directory claims require an existing
 absolute launch directory unique among saved OpenCode tabs, including V2 tabs.
 `apply` backs up the V2 database, imports only selected sessions and verifies
-every projected message against V2, including assistant completion timestamps.
+every projected message against V2, including creation/order and assistant completion timestamps.
 Unsupported message parts or mismatches block redirects. Exact tabs get their marker replaced
 by a V2 marker (the V1 marker is backed up). Other kinds arm a one-shot launch
 claim for the tab's project directory, valid until `--claim-ttl-hours` (default

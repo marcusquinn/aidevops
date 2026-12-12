@@ -15,6 +15,7 @@ from collections import Counter
 from datetime import datetime
 import os
 from pathlib import Path
+import subprocess
 import sys
 from typing import Any
 
@@ -31,7 +32,7 @@ def add_parser(sub: Any) -> None:
         p = tsub.add_parser(name, help=help_text)
         p.add_argument("--recovery-json", default="", help="Exported tabsRecovery JSON file")
         p.add_argument("--tabby-storage", default="",
-                       help="Chromium Local Storage leveldb dir (copied, never modified)")
+                       help="Reserved: refuses raw LevelDB; use --recovery-json")
         if name == "apply":
             p.add_argument("--select", action="append", default=[], metavar="REF[=SESSION_ID]")
             p.add_argument("--select-confident", action="store_true", help="Select all exact and suffix matches")
@@ -109,6 +110,9 @@ def _apply(args: argparse.Namespace, ctx: Ctx) -> int:
     if any(r.get("state") == "applying" for r in redirect.load_receipts()):
         print("Unfinished redirect: check tabby status and run tabby rollback before retrying.", file=sys.stderr)
         return 1
+    if not _v2_launcher_ready():
+        print("Select and configure the V2 runtime before redirecting saved tabs; nothing applied.", file=sys.stderr)
+        return 1
     ok, backup = import_and_verify(sorted({e["session_id"] for e in plan}), where, ctx)
     if not ok or ctx.data_dir is None:
         return 1
@@ -122,6 +126,18 @@ def _apply(args: argparse.Namespace, ctx: Ctx) -> int:
     print(f"Redirected {len(plan)} tab(s) to V2 after full transcript parity. Receipt: {receipt}")
     print("Restart Tabby to resume them in V2. Undo: tabby rollback")
     return 0
+
+
+def _v2_launcher_ready() -> bool:
+    helper = Path(__file__).resolve().parent.parent / "opencode-runtime-profile.py"
+    try:
+        selected = subprocess.run([sys.executable, str(helper), "selected"],
+                                  capture_output=True, text=True, timeout=10, check=True)
+        readiness = subprocess.run([sys.executable, str(helper), "v2-readiness"],
+                                   capture_output=True, timeout=10, check=False)
+        return selected.stdout.strip() == "v2" and readiness.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def _status() -> int:

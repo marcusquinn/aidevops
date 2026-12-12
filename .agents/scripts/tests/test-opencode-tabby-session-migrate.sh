@@ -74,6 +74,13 @@ v1_dir = home / ".local" / "share" / "opencode"
 projects = {n: home / "proj" / n for n in "abcdef"}
 for p in projects.values():
     p.mkdir(parents=True)
+v2_root = Path(os.environ["AIDEVOPS_OPENCODE_V2_ROOT"])
+for path, value in (
+    (v2_root / "config/opencode/opencode.json", {"model": "anthropic/test-model"}),
+    (v2_root / "auth/oauth-pool.json", {"providers": {"anthropic": {"accounts": [{"email": "synthetic@example.com", "enabled": True}]}}}),
+):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value))
 
 SCHEMA = """
 CREATE TABLE session (id TEXT PRIMARY KEY, project_id TEXT, parent_id TEXT, directory TEXT, title TEXT,
@@ -101,6 +108,7 @@ with sqlite3.connect(v1_dir / "opencode.db") as c:
     add_session(c, "ses_exact0000001", projects["a"], "Exact marker session", 1700000001000)
     add_session(c, "ses_suffix00AAAA1234BB", projects["b"], "Suffix session", 1700000002000)
     add_session(c, "ses_title0000003", projects["c"], "Refactor the widget pipeline", 1700000003000)
+    add_session(c, "ses_titleother003", projects["c"], "Refactor the widget pipeline", 1700000003500)
     add_session(c, "ses_defect000006", projects["f"], "Defect session", 1700000006000)
 with sqlite3.connect(v1_dir / "opencode-archive-2026-01.db") as c:
     c.executescript(SCHEMA)
@@ -355,8 +363,8 @@ for binary, version in (("opencode", "1.19.6"), ("opencode2", "2.4.6")):
     p.write_text("#!/bin/sh\nprintf '%s\\n' '" + version + "'\n")
     p.chmod(0o700)
 env = dict(os.environ, PATH=str(stub) + os.pathsep + os.environ["PATH"],
-           OPENCODE_BIN=str(stub / "opencode"), OPENCODE_V2_BIN=str(stub / "opencode2"),
-           AIDEVOPS_OPENCODE_PROFILE="v2")
+           OPENCODE_BIN=str(stub / "opencode"), OPENCODE_V2_BIN=str(stub / "opencode2"))
+env.pop("AIDEVOPS_OPENCODE_PROFILE", None)
 root = Path(os.environ["AIDEVOPS_WORK_DIR"]) / "opencode-tabby-recovery"
 for sid in ("ses_exact0000001", "ses_suffix00AAAA1234BB", "ses_title0000003", "ses_arch0000004"):
     out = subprocess.check_output(["bash", str(scripts / "opencode-launcher-helper.sh"),
@@ -433,9 +441,11 @@ sys.path.insert(0, str(scripts / "lib"))
 import opencode_v2_tabby_redirect as r
 from opencode_v2_tabby_cli import _plan_error
 from opencode_v2_tabby_select import Ctx, resolve_selection
-from tabby_opencode_recovery import SessionRow, _suffix_match
+from tabby_opencode_recovery import SessionRow, _suffix_match, classify_tab
 from tabby_recovery_tabs import TabLeaf
 from tabby_recovery_storage import load_recovery
+from opencode_v2_tabby_parity import verify_transcript_parity
+import sqlite3
 args = argparse.Namespace(select_confident=True, select=[], dry_run=False)
 item = {"ref": "t1-000000", "kind": "exact", "candidates": [{"id": "ses_archive123456", "archived": True}]}
 assert resolve_selection(args, [item]) == ([], [])
@@ -445,6 +455,25 @@ args.select = [item["ref"] + "=ses_archive123456"]
 assert len(resolve_selection(args, [item])[0]) == 1
 tab = TabLeaf("ref", 1, "profile", "/different", "OC | unrelated ABCDEF123", "opencode", "v1", False)
 assert not _suffix_match(tab, [SessionRow("ses_ABCDEF123", "/repo/related", "", False, "db")])
+assert classify_tab(tab, [], r.recovery_root())["kind"] == "unsupported-launch"
+unsupported = {"ref": "direct", "kind": "unsupported-launch", "candidates": []}
+args.select = ["direct"]
+assert resolve_selection(args, [unsupported])[1]
+v1 = Path.home() / ".local/share/opencode/opencode.db"
+sid = "ses_exact0000001"
+assert verify_transcript_parity(v1, db, sid)[0]
+with sqlite3.connect(db) as conn:
+    mid, raw, created = conn.execute("SELECT id, data, time_created FROM session_message WHERE session_id=? AND type='user'", (sid,)).fetchone()
+    data = json.loads(raw)
+    data["time"]["created"] += 1
+    conn.execute("UPDATE session_message SET data=? WHERE id=?", (json.dumps(data), mid))
+assert not verify_transcript_parity(v1, db, sid)[0]
+with sqlite3.connect(db) as conn:
+    conn.execute("UPDATE session_message SET data=?, time_created=? WHERE id=?", (raw, created + 1, mid))
+assert not verify_transcript_parity(v1, db, sid)[0]
+with sqlite3.connect(db) as conn:
+    conn.execute("UPDATE session_message SET time_created=? WHERE id=?", (created, mid))
+assert verify_transcript_parity(v1, db, sid)[0]
 try:
     load_recovery("", str(snapshot.parent))
     raise AssertionError("raw storage must be rejected")
