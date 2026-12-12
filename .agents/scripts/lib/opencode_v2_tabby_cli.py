@@ -131,9 +131,11 @@ def _apply(args: argparse.Namespace, ctx: Ctx) -> int:
 def _v2_launcher_ready() -> bool:
     helper = Path(__file__).resolve().parent.parent / "opencode-runtime-profile.py"
     try:
-        selected = subprocess.run([sys.executable, str(helper), "selected"],
+        # Both argv lists use our interpreter, a fixed sibling helper and literal
+        # subcommands; no tab contents, user arguments or shell enter execution.
+        selected = subprocess.run([sys.executable, str(helper), "selected"],  # nosec B603
                                   capture_output=True, text=True, timeout=10, check=True)
-        readiness = subprocess.run([sys.executable, str(helper), "v2-readiness"],
+        readiness = subprocess.run([sys.executable, str(helper), "v2-readiness"],  # nosec B603
                                    capture_output=True, timeout=10, check=False)
         return selected.stdout.strip() == "v2" and readiness.returncode == 0
     except (OSError, subprocess.SubprocessError):
