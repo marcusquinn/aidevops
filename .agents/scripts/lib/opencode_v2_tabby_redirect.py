@@ -15,12 +15,9 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import sqlite3
 import time
 from typing import Any
 
-from opencode_v2_history_io import open_sqlite_ro, read_v1_session_messages, read_v1_sessions_meta
-from opencode_v2_history_schema import build_import_payload
 
 DEFAULT_CLAIM_TTL_HOURS = 72
 
@@ -55,71 +52,6 @@ def _atomic_write(path: Path, text: str) -> None:
 
 def _sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def _signature(msg: dict[str, Any]) -> tuple[Any, ...]:
-    if msg.get("type") == "user":
-        return ("user", msg.get("text") or "")
-    content = msg.get("content") if isinstance(msg.get("content"), list) else []
-    items = tuple(
-        (str(c.get("type")), c.get("text") if "text" in c else f"{c.get('name')}:{c.get('id')}")
-        for c in content
-        if isinstance(c, dict)
-    )
-    return ("assistant", items)
-
-
-def _v2_messages(v2_db: Path, session_id: str) -> dict[str, dict[str, Any]]:
-    with open_sqlite_ro(v2_db) as conn:
-        rows = conn.execute("SELECT id, data FROM session_message WHERE session_id = ?", (session_id,)).fetchall()
-    out: dict[str, dict[str, Any]] = {}
-    for row in rows:
-        try:
-            data = json.loads(row[1])
-        except (TypeError, ValueError):
-            data = {}
-        out[str(row[0])] = data if isinstance(data, dict) else {}
-    return out
-
-
-def verify_transcript_parity(v1_db: Path, v2_db: Path, session_id: str) -> tuple[bool, str]:
-    """Return (ok, reason) after comparing every projected V1 message against V2."""
-    rows = [r for r in read_v1_sessions_meta(v1_db) if r.get("id") == session_id]
-    if not rows:
-        return False, "v1-session-missing"
-    try:
-        with open_sqlite_ro(v1_db) as conn:
-            payload = build_import_payload(rows[0], read_v1_session_messages(conn, session_id))
-    except sqlite3.Error:
-        return False, "v1-unreadable"
-    if payload is None:
-        return False, "invalid-schema"
-    try:
-        v2 = _v2_messages(v2_db, session_id)
-    except sqlite3.Error:
-        return False, "v2-unreadable"
-    return _compare_messages({m["id"]: m for m in payload["messages"]}, v2)
-
-
-def _message_problem(want: dict[str, Any], got: dict[str, Any]) -> str:
-    if got.get("type") != want["type"] or _signature(got) != _signature(want):
-        return "message-content-mismatch"
-    if want["type"] != "assistant":
-        return ""
-    time_obj = got.get("time")
-    if not isinstance(time_obj, dict):
-        return "assistant-time-missing"
-    return "" if "completed" in time_obj else "assistant-incomplete"
-
-
-def _compare_messages(expected: dict[str, dict[str, Any]], v2: dict[str, dict[str, Any]]) -> tuple[bool, str]:
-    if set(expected) != set(v2):
-        return False, f"message-count-mismatch v1={len(expected)} v2={len(v2)}"
-    for msg_id, want in expected.items():
-        problem = _message_problem(want, v2[msg_id])
-        if problem:
-            return False, problem
-    return True, "ok"
 
 
 def write_v2_marker(session_id: str, directory: str, data_dir: Path) -> Path:
@@ -241,20 +173,21 @@ def _rollback_entry(entry: dict[str, Any]) -> str:
     if claim and Path(claim).is_file():
         Path(claim).unlink()
     marker = recovery_root() / sid / "recovery.json"
-    if not marker.is_file() or _sha(marker) != entry["marker_sha256"]:
-        return f"{sid}: marker changed since migration; left untouched"
     action = entry["marker_action"]
-    if action == "kept":
-        return f"{sid}: existing V2 marker kept"
-    if action == "replaced":
+    if not marker.is_file() or _sha(marker) != entry["marker_sha256"]:
+        action = "changed"
+    elif action == "replaced":
         _atomic_write(marker, Path(entry["marker_backup"]).read_text(encoding="utf-8"))
-        return f"{sid}: V1 marker restored"
-    marker.unlink()
-    try:
+    elif action == "created":
+        marker.unlink()
         marker.parent.rmdir()
-    except OSError:
-        pass
-    return f"{sid}: migration marker removed"
+    notes = {
+        "changed": "marker changed since migration; left untouched",
+        "kept": "existing V2 marker kept",
+        "replaced": "V1 marker restored",
+        "created": "migration marker removed",
+    }
+    return f"{sid}: {notes[action]}"
 
 
 def rollback_receipt(receipt: dict[str, Any]) -> list[str]:
