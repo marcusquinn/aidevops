@@ -16,8 +16,10 @@
 // as `•` rows in the Messages sidebar.
 
 import { createSessionBusHooks } from "./session-bus-plugin.mjs";
+import { addressedRootTitle, isSessionTitleAddressEnabled } from "./session-title-suffix.mjs";
 
 const WAKE_DESCRIPTION = "aidevops session-bus";
+const TITLE_EVENTS = new Set(["session.created", "session.renamed", "session.updated", "session.execution.started"]);
 const IDLE_EVENTS = new Set([
   "session.execution.succeeded",
   "session.execution.failed",
@@ -97,6 +99,30 @@ function sessionInfoEvent(type, data, sessionID) {
   return { type, properties: info ? { sessionID, info } : { sessionID } };
 }
 
+// OpenCode 2.4 exposes update; early V2 hosts exposed rename instead.
+export function updateV2SessionTitle(session, sessionID, title) {
+  if (typeof session.update === "function") return session.update({ sessionID, title });
+  return session.rename({ sessionID, title });
+}
+
+// A V2 rename carries no parentID and may already be stale by the time the
+// event stream reaches it. Check the current host record, never rename from
+// the event text or a cached prompt. Execution start also repairs old sessions.
+async function syncRootTitle(ctx, bus, sessionID, log) {
+  if (!bus.wakeable || !bus.tree.isKnownRoot(sessionID) || !isSessionTitleAddressEnabled()) return;
+  if (typeof ctx.session?.update !== "function" && typeof ctx.session?.rename !== "function") return;
+  const current = bus.sessions.get(sessionID)?.title;
+  if (current && addressedRootTitle(current, sessionID) === current) return;
+  try {
+    const info = await ctx.session.get({ sessionID });
+    if (info?.id !== sessionID || info.parentID || !bus.tree.isKnownRoot(sessionID)) return;
+    const title = addressedRootTitle(info.title, sessionID);
+    if (title && title !== info.title) await updateV2SessionTitle(ctx.session, sessionID, title);
+  } catch {
+    log("WARN", "[session-bus] V2 title sync skipped");
+  }
+}
+
 /**
  * Session-bus hooks for the V2 server plugin. Same process kinds as V1:
  * TUI, serve and ACP processes get the tool and wakes; headless workers
@@ -137,16 +163,17 @@ export function createV2SessionBusHooks({ ctx, directory, headless = false, remo
       else hooks.toolAfter(input, null);
     },
     /** Translate V2 events and update root metadata and turn state before dispatch. */
-    handleEvent(input) {
+    async handleEvent(input) {
       const event = input?.event;
       const normalized = normalizeV2BusEvent(event);
-      if (!normalized) return Promise.resolve();
+      if (!normalized) return;
       const sessionID = normalized.properties?.sessionID;
       if (event.type === "session.renamed" && bus.tree.isKnownRoot(sessionID) && typeof event.data?.title === "string") {
         bus.updateRootInfo({ id: sessionID, title: event.data.title });
       }
       if (event.type === "session.execution.started") bus.turnStarted(sessionID);
-      return hooks.handleEvent({ event: normalized });
+      await hooks.handleEvent({ event: normalized });
+      if (TITLE_EVENTS.has(event.type)) await syncRootTitle(ctx, bus, sessionID, log);
     },
     /** Release bus resources without allowing cleanup errors to escape. */
     dispose() {
