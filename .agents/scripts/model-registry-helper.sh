@@ -1173,16 +1173,16 @@ _route_lookup_models() {
 
 	case "$tier" in
 	simple)
-		primary_model="${primary_model:-anthropic/claude-haiku-5-5}"
-		fallback_model="${fallback_model:-openai/gpt-6-luna}"
+		primary_model="${primary_model:-openai/gpt-6-luna}"
+		fallback_model="${fallback_model:-anthropic/claude-haiku-5-5}"
 		;;
 	standard)
-		primary_model="${primary_model:-anthropic/claude-sonnet-5-5}"
-		fallback_model="${fallback_model:-openai/gpt-6.3-astra}"
+		primary_model="${primary_model:-openai/gpt-6.3-astra}"
+		fallback_model="${fallback_model:-anthropic/claude-sonnet-5-5}"
 		;;
 	thinking)
-		primary_model="${primary_model:-anthropic/claude-opus-5-5}"
-		fallback_model="${fallback_model:-openai/gpt-6.3-astra}"
+		primary_model="${primary_model:-openai/gpt-6.3-astra}"
+		fallback_model="${fallback_model:-anthropic/claude-opus-5-5}"
 		;;
 	esac
 
@@ -1255,10 +1255,11 @@ cmd_route() {
 	local tier reason compute
 	_route_classify_tier "$desc_lower" tier reason compute
 
-	local primary_model fallback_model
-	_route_lookup_models "$tier" primary_model fallback_model
+	# Output names must not collide with the lookup helper's Bash locals.
+	local route_primary route_fallback
+	_route_lookup_models "$tier" route_primary route_fallback
 
-	_route_output "$json_flag" "$description" "$tier" "$primary_model" "$fallback_model" "$compute" "$reason"
+	_route_output "$json_flag" "$description" "$tier" "$route_primary" "$route_fallback" "$compute" "$reason"
 	return 0
 }
 
