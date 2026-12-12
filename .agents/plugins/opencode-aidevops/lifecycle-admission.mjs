@@ -93,6 +93,19 @@ function parseDetail(error) {
   } catch { return { detail: "", hint: "" }; }
 }
 
+/** GH#42769: an unsupported command shape is a rewrite request, not a permission denial. */
+function unsupportedCommandError(error) {
+  const { detail, hint } = parseDetail(error);
+  const fallback = "drop env/wrapper prefixes and safety-sensitive assignments such as GIT_CONFIG_*, or write a script and run it";
+  return new Error(`BLOCKED: command shape is unsupported (${detail || "command could not be parsed"}); this is NOT a permission denial. Rewrite the command and retry: ${hint || fallback}`);
+}
+
+function guidedRefusal(reason, error) {
+  if (reason === "command-unsupported") return unsupportedCommandError(error);
+  if (!REASON_GUIDANCE[reason]) return null;
+  return new Error(`BLOCKED: ${reason}; ${REASON_GUIDANCE[reason]}`);
+}
+
 function failureReason(error) {
   try {
     const reason = safeReason(parsePolicyPayload(error?.stdout?.toString()).reason);
@@ -145,13 +158,8 @@ export function admitToolOwner({ scriptsDir, repositoryDir, input, output, bash,
     // Fail closed (nothing admitted) but report host-load timeouts as transient,
     // matching the other policy gates; the refused call may be read-only.
     if (reason === "helper-timeout") throw transientPolicyTimeoutError("lifecycle owner admission");
-    if (reason === "command-unsupported") {
-      const { detail, hint } = parseDetail(error);
-      throw new Error(`BLOCKED: command shape is unsupported (${detail || "command could not be parsed"}); this is NOT a permission denial. Rewrite the command and retry${hint ? `: ${hint}` : ": drop env/wrapper prefixes and safety-sensitive assignments such as GIT_CONFIG_*, or write a script and run it"}`);
-    }
-    if (REASON_GUIDANCE[reason]) {
-      throw new Error(`BLOCKED: ${reason}; ${REASON_GUIDANCE[reason]}`);
-    }
+    const guided = guidedRefusal(reason, error);
+    if (guided) throw guided;
     throw new Error(`BLOCKED: lifecycle owner admission is unavailable (${reason}); no write authorized`);
   }
   if (result.status === "coverage-gap" && result.reason === "schema-upgrade-required"
