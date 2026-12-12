@@ -154,6 +154,38 @@ def exercise(root, git):
             saved.rename(objects)
     assert not list(store.glob(".capture-*"))
     print("PASS shim: post-check object-directory replacement denied; checkout byte-identical")
+    for change in ("lock", "quarantine objects", "hook"):
+        with subprocess.Popen([SHIM, *prefix, *UPDATE], cwd=work, env=selected,
+                              stdin=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+            for _ in range(500):
+                ready = list(store.glob(".capture-*/index.lock"))
+                if ready or process.poll() is not None:
+                    break
+                time.sleep(0.01)
+            assert ready, "missing Git lock"
+            stage = ready[0].parent
+            if change == "lock":
+                lock.unlink()
+                lock.write_bytes(b"competing writer")
+            elif change == "quarantine objects":
+                (stage / "objects").rename(stage / "originals")
+                (stage / "objects").symlink_to(real_objects)
+            else:
+                (stage / "hooks").mkdir()
+                inserted = stage / "hooks/post-index-change"
+                inserted.write_text("#!/bin/sh\ntouch hook-ran\n")
+                inserted.chmod(0o700)
+            _, err = process.communicate(b"change\0", timeout=10)
+            assert process.returncode == 42, err
+            assert contents(work) == before and not index.exists()
+            if change == "lock":
+                assert lock.read_bytes() == b"competing writer"
+                lock.unlink()
+            else:
+                # The executor must leave unfamiliar files alone, even on error.
+                assert (stage / "objects").is_symlink() if change == "quarantine objects" else inserted.exists()
+                shutil.rmtree(stage)
+    print("PASS shim: concurrent lock, quarantine and hook changes fail closed")
 
 
 if __name__ == "__main__":

@@ -7,13 +7,14 @@ from __future__ import annotations
 
 import configparser
 import fcntl
+import hashlib
 import os
 import re
 import secrets
 import shutil
 import stat
-import subprocess  # nosec B404 -- fixed plumbing argv, no shell
 import sys
+import zlib
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -38,8 +39,14 @@ def require(condition: object, reason: str) -> None:
 
 @contextmanager
 def directory(name: str | Path, parent: int | None = None):
-    fd = os.open(name, DIRECTORY, dir_fd=parent)
+    # O_NOFOLLOW protects only the final component of an openat call.
+    parts = Path(name).parts
+    fd = os.open(parts[0], DIRECTORY, dir_fd=parent)
     try:
+        for component in parts[1:]:
+            child = os.open(component, DIRECTORY, dir_fd=fd)
+            os.close(fd)
+            fd = child
         yield fd
     finally:
         os.close(fd)
@@ -111,15 +118,24 @@ def check_config(fd: int, work: Path) -> None:
     }, "unrecognized OpenCode settings")
 
 
-def check_alternate(objects: int, work: Path, store: Path, git: str, env: dict[str, str]) -> None:
+def check_alternate(objects: int, work: Path, store: Path) -> None:
     with directory("info", objects) as info:
         alternate = read_small(info, "alternates")
-    result = subprocess.run(  # nosec B603 -- read-only metadata with scrubbed environment
-        [git, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-        cwd=work, env=env, input=b"", capture_output=True, check=True, timeout=5,
-    )
-    common = Path(os.fsdecode(result.stdout.rstrip(b"\n"))).resolve(strict=True)
+    # Never start Git with publisher rights, even for a repository probe.
+    gitdir = work / ".git"
+    if gitdir.is_file():
+        with directory(work) as root:
+            marker = read_small(root, ".git").rstrip("\n")
+        require(marker.startswith("gitdir: "), "invalid source marker")
+        gitdir = (work / marker[8:]).resolve(strict=True)
+    with directory(gitdir) as source:
+        common = gitdir
+        if identity(source, "commondir"):
+            common = (gitdir / read_small(source, "commondir").rstrip("\n")).resolve(strict=True)
+        require(identity(source, "HEAD") and gitdir != store and gitdir not in store.parents
+                and store not in gitdir.parents, "invalid source metadata")
     require(common != store and common not in store.parents and store not in common.parents
+            and (common / "objects").resolve(strict=True) == common / "objects"
             and alternate == f"{common}/objects\n", "unexpected source object store")
 
 
@@ -138,23 +154,56 @@ def copy_index(src: int, dst: int, name: str, target: str) -> None:
             os.utime(output.fileno(), ns=(info.st_atime_ns, info.st_mtime_ns))
 
 
+def clean_stage(stage: int) -> None:
+    """Clean only the bounded Git layout, relative to the original open handle."""
+    for name in os.listdir(stage):
+        if name in {"HEAD", "index", "index.lock"} or SPLIT.fullmatch(name):
+            os.unlink(name, dir_fd=stage)
+        elif name == "objects":
+            with directory(name, stage) as objects:
+                for prefix in os.listdir(objects):
+                    require(re.fullmatch("[0-9a-f]{2}", prefix), "foreign output directory")
+                    with directory(prefix, objects) as fanout:
+                        for leaf in os.listdir(fanout):
+                            require(re.fullmatch("[0-9a-f]{38}", leaf), "foreign object")
+                            os.unlink(leaf, dir_fd=fanout)
+                    os.rmdir(prefix, dir_fd=objects)
+            os.rmdir(name, dir_fd=stage)
+        elif name == "refs":
+            os.rmdir(name, dir_fd=stage)
+
+
 @contextmanager
-def quarantine(fd: int):
+def quarantine(fd: int, name: str):
     """Own only a fresh directory. Never recursively clean a caller-selected path."""
-    name = ".capture-" + secrets.token_hex(16)
     os.mkdir(name, 0o700, dir_fd=fd)
     with directory(name, fd) as stage:
         try:
             os.mkdir("objects", 0o700, dir_fd=stage)
             os.mkdir("refs", 0o700, dir_fd=stage)
             new_file(stage, "HEAD", b"ref: refs/heads/snapshot\n")
-            new_file(stage, "config", b"[core]\n\thooksPath = /dev/null\n\tfsmonitor = false\n"
-                     b"\tautocrlf = false\n\tsplitIndex = false\n[index]\n\tversion = 4\n")
-            yield name, stage
+            yield stage
         finally:
+            clean_stage(stage)
             require(os.path.samestat(os.fstat(stage), os.stat(name, dir_fd=fd, follow_symlinks=False)),
                     "capture directory replaced")
-            shutil.rmtree(name, dir_fd=fd)
+            os.rmdir(name, dir_fd=fd)
+
+
+def verify_object(fd: int, prefix: str, name: str) -> os.stat_result:
+    """Validate loose Git object bytes and return the exact inode inspected."""
+    digest = hashlib.sha1(usedforsecurity=False)
+    inflate = zlib.decompressobj()
+    with os.fdopen(os.open(name, READ, dir_fd=fd), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "unsafe object")
+        while chunk := stream.read(65536):
+            while chunk:
+                digest.update(inflate.decompress(chunk, 65536))
+                chunk = inflate.unconsumed_tail
+        require(inflate.eof and not inflate.unused_data and digest.hexdigest() == prefix + name,
+                "invalid loose object")
+        return info
 
 
 def publish_objects(stage: int, objects: int) -> None:
@@ -169,16 +218,112 @@ def publish_objects(stage: int, objects: int) -> None:
             with directory(prefix, source) as src, directory(prefix, objects) as dst:
                 for name in os.listdir(src):
                     require(re.fullmatch("[0-9a-f]{38}", name), "unexpected loose object")
-                    item = os.stat(name, dir_fd=src, follow_symlinks=False)
-                    require(stat.S_ISREG(item.st_mode) and item.st_nlink == 1, "unsafe object")
+                    item = verify_object(src, prefix, name)
                     try:
                         os.link(name, name, src_dir_fd=src, dst_dir_fd=dst, follow_symlinks=False)
                     except FileExistsError:
-                        raise PermissionError("object publication collision") from None
+                        verify_object(dst, prefix, name)
+                    else:
+                        require(os.path.samestat(item, os.stat(name, dir_fd=dst, follow_symlinks=False)),
+                                "loose object replaced")
+
+
+@contextmanager
+def index_lock(fd: int, index: str):
+    """Reserve the target with Git's lock protocol; never follow an existing lock."""
+    name = index + ".lock"
+    with os.fdopen(os.open(name, CREATE, 0o600, dir_fd=fd), "wb") as output:
+        try:
+            yield output
+        finally:
+            if identity(fd, name) and os.path.samestat(
+                os.fstat(output.fileno()), os.stat(name, dir_fd=fd, follow_symlinks=False)
+            ):
+                os.unlink(name, dir_fd=fd)
+
+
+def publish_index(stage, fd, index, original, output):
+    lock = index + ".lock"
+    reserved = os.fstat(output.fileno())
+    require(reserved.st_nlink == 1 and os.path.samestat(
+        reserved, os.stat(lock, dir_fd=fd, follow_symlinks=False)
+    ), "index lock replaced")
+    with os.fdopen(os.open("index", READ, dir_fd=stage), "rb") as source:
+        info = os.fstat(source.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                and source.read(4) == b"DIRC", "invalid Git index")
+        source.seek(0)
+        shutil.copyfileobj(source, output)
+        output.flush()
+        os.utime(output.fileno(), ns=(info.st_atime_ns, info.st_mtime_ns))
+    reserved = os.fstat(output.fileno())
+    require(reserved.st_nlink == 1 and os.path.samestat(
+        reserved, os.stat(lock, dir_fd=fd, follow_symlinks=False)
+    ) and original == identity(fd, index), "concurrent index update")
+    if original:
+        os.replace(lock, index, src_dir_fd=fd, dst_dir_fd=fd)
+    else:
+        os.link(lock, index, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
+    require(os.path.samestat(reserved, os.stat(index, dir_fd=fd, follow_symlinks=False)),
+            "unexpected published index")
+
+
+@contextmanager
+def isolated_git(git, private, work, args, env):
+    """Fork before either one-way sandbox. Git cannot inherit store-wide rights."""
+    gate, signal = os.pipe()
+    result, writer = os.pipe()
+    pid = os.fork()
+    if not pid:
+        try:
+            os.close(signal)
+            os.close(result)
+            expected = os.read(gate, 128)
+            if not expected:
+                os._exit(42)
+            with directory(private) as stage:
+                confine(private, stage)
+                info = os.fstat(stage)
+                require(expected == f"{info.st_dev}:{info.st_ino}".encode(), "stage changed")
+            os.dup2(writer, 1)
+            seal_metadata()
+            os.execve(git, [git, "--git-dir", str(private), "--work-tree", str(work),
+                            "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+                            "-c", "core.autocrlf=false", "-c", "core.splitIndex=false",
+                            "-c", "index.version=4", "-c", "index.threads=1", *args], env)
+        except BaseException:
+            os._exit(42)
+    os.close(gate)
+    os.close(writer)
+    status = None
+
+    def run(stage):
+        nonlocal status
+        info = os.fstat(stage)
+        os.write(signal, f"{info.st_dev}:{info.st_ino}".encode())
+        with os.fdopen(result, "rb", closefd=False) as output:
+            data = output.read(128)
+        require(len(data) < 128, "unexpected Git output")
+        _, status = os.waitpid(pid, 0)
+        require(status == 0, "confined Git operation failed")
+        require(re.fullmatch(rb"[0-9a-f]{40}\n", data) if args == ["write-tree"] else not data,
+                "invalid capture output")
+        return data
+
+    try:
+        yield run
+    finally:
+        os.close(signal)
+        os.close(result)
+        if status is None:
+            os.waitpid(pid, 0)
 
 
 def capture(git: str, argv: list[str]) -> bytes:
     store, work, index = capture_target(argv)
+    require(not any((p / ".git").exists() for p in store.parents),
+            "snapshot storage inside a checkout")
+    require(":" not in str(store), "ambiguous alternate path")
     env = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
            "GIT_ATTR_NOSYSTEM": "1", "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"}
     with directory(store) as fd, directory("objects", fd) as objects:
@@ -187,41 +332,47 @@ def capture(git: str, argv: list[str]) -> bytes:
         check_config(fd, work)
         require(identity(fd, index + ".lock") is None, "index locked")
         original = identity(fd, index)
-        confine(store, fd)
-        check_alternate(objects, work, store, git, env)
-        with quarantine(fd) as (name, stage):
+        check_alternate(objects, work, store)
+        name = ".capture-" + secrets.token_hex(16)
+        private = store / name
+        env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = str(store / "objects")
+        env["TMPDIR"] = str(private)
+        with isolated_git(git, private, work, argv[4:], env) as run:
+            confine(store, fd)
+            return transaction(fd, objects, index, original, private, argv, run)
+
+
+def transaction(fd, objects, index, original, private, argv, run):
+    store = private.parent
+    with index_lock(fd, index) as lock:
+        with quarantine(fd, private.name) as stage:
             if original:
                 copy_index(fd, stage, index, "index")
             if argv[5:] == ["--no-split-index"]:
                 for shared in os.listdir(fd):
                     if SPLIT.fullmatch(shared):
                         copy_index(fd, stage, shared, shared)
-            private = store / name
-            env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = str(store / "objects")
-            env["TMPDIR"] = str(private)
-            seal_metadata()
-            result = subprocess.run(  # nosec B603 -- exact v2 argv only, inherited kernel policy
-                [git, "--git-dir", str(private), "--work-tree", str(work), *argv[4:]],
-                cwd=work, env=env, stdout=subprocess.PIPE, check=True,
-            )
+            result = run(stage)
             require(os.path.samestat(os.fstat(fd), store.lstat())
                     and os.path.samestat(os.fstat(objects), (store / "objects").lstat())
                     and os.path.samestat(os.fstat(stage), private.lstat())
                     and original == identity(fd, index), "capture target changed")
+            require(all(s in {"HEAD", "index", "refs", "objects"} or SPLIT.fullmatch(s)
+                        for s in os.listdir(stage)), "foreign stage files")
+            require(os.path.samestat(os.fstat(lock.fileno()), os.stat(
+                index + ".lock", dir_fd=fd, follow_symlinks=False)), "index lock changed")
             inspect_store(fd)
             publish_objects(stage, objects)
             if identity(stage, "index"):
-                require(original == identity(fd, index) and not identity(fd, index + ".lock"),
-                        "concurrent index update")
-                os.replace("index", index, src_dir_fd=stage, dst_dir_fd=fd)
-            return result.stdout
+                publish_index(stage, fd, index, original, lock)
+            return result
 
 
 def main() -> int:
     try:
         sys.stdout.buffer.write(capture(real_git(sys.argv[1]), sys.argv[2:]))
         return 0
-    except (OSError, ValueError, RuntimeError, configparser.Error, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, RuntimeError, configparser.Error, zlib.error) as error:
         print(f"BLOCKED by canonical Git guard: private capture failed: {error}", file=sys.stderr)
         return 42
 
