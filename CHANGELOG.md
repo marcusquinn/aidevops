@@ -10,6 +10,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.402] - 2026-12-12
+
+### Added
+
+- Add /optimise-cpu for applications, repositories and framework workers (#42692)
+- restrict named data queries to listed Nextcloud groups (GH#42682) (#42683)
+- cover every repository of an organization (--org, repeatable --repo) (GH#42679) (#42680)
+- add opt-in macOS spotlight and backup coverage report (#42676)
+
+### Changed
+
+- Refactor: split assignment normalization out of pulse-issue-reconcile.sh (GH#21376) (#42697)
+- Maintenance: mark t19665 complete (pr:#42689 completed:2026-12-12) (#42690)
+- Tests: isolate authority and release signing fixtures (#42675)
+
+### Fixed
+
+- include late-merged PRs in pulse issue reconciliation lookup (GH#42708) (#42710)
+- recover interrupted command registrations (#42698)
+- protect registered OpenCode v2 shared service (GH#42700) (#42704)
+- isolate macOS hoisted restore locks by destination (#42684)
+- diagnose busy broad-root OpenCode clients (GH#42677) (#42678)
+- repair three scheduled shell suite regressions (#42673)
+- preserve base-specific required checks (GH#42669) (#42670)
+
 ## [3.39.401] - 2026-12-11
 
 ### Added
