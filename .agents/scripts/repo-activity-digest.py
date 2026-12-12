@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
-"""repo-activity-digest.py: read-only daily activity digest of one GitHub repository.
+"""repo-activity-digest.py: read-only daily activity digest of GitHub repositories.
 
 Prints Markdown sized for one chat message: what people asked for, releases, merged work
 (grouped by conventional type and runner), issue flow, chat-filed issues (--marker-label)
 and search links for the window. Items labelled security/security-review are left out.
+Scope: one --repo, several (--repo repeated), or every non-archived repository of an
+organization or user (--org); with more than one, items are shown as repo#N.
 
 Attribution rule: a person's activity is the origin:interactive issues they CREATED in the
 window, because they had to prompt for them. Chat-filed issues count for their requester
@@ -14,7 +16,7 @@ window, because they had to prompt for them. Chat-filed issues count for their r
 a person, whoever the runner account is. The people list shows every such issue, grouped
 per person with counts; --max-items caps the other lists.
 
-  repo-activity-digest.py --repo owner/repo [--hours 24] [--marker-label nextcloud-talk]
+  repo-activity-digest.py (--repo owner/repo ... | --org owner) [--hours 24] [--marker-label nextcloud-talk]
                           [--requester-prefix talk:] [--title "Daily update"] [--max-items 8]
                           [--group "data updates=enrichment data"] [--json]
 
@@ -30,10 +32,11 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote_plus
 
-from _repo_activity_gather import EXCLUDE, GatherError, gather
+from _repo_activity_gather import EXCLUDE, GatherError, gather, owner_repos
 from _repo_activity_text import bare_title, cap_message, capped, clean_title, counts_text, filtered, kind_of, link
 
 REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+OWNER = re.compile(r"^[A-Za-z0-9-]+$")
 TYPE_NAMES = {"feat": "features", "fix": "fixes", "perf": "performance", "refactor": "refactors", "docs": "docs",
               "test": "tests", "ci": "CI", "chore": "chores", "build": "build", "style": "style"}
 HIGHLIGHT_TYPES = ("feat", "fix")
@@ -58,10 +61,22 @@ class Digest:
         self.hidden = self.totals["hidden"]
         self.since = since
         self.since_iso = since.strftime("%Y-%m-%dT%H:%M:%SZ")  # GitHub's timestamp format, so strings compare
+        self.repos = args.repos
+        self.multi = len(self.repos) > 1
 
     def search_url(self, query):
         """GitHub search link for the same population the digest counted (security labels excluded)."""
-        return f"https://github.com/{self.args.repo}/issues?q={quote_plus(f'{query} {EXCLUDE}')}"
+        if not self.multi:
+            return f"https://github.com/{self.repos[0]}/issues?q={quote_plus(f'{query} {EXCLUDE}')}"
+        scope = " ".join(f"repo:{r}" for r in self.repos)
+        kind = "pullrequests" if "is:pr" in query else "issues"
+        return f"https://github.com/search?type={kind}&q={quote_plus(f'{scope} {query} {EXCLUDE}')}"
+
+    def ref(self, item):
+        """Link to an issue or PR: #N for one repository, name#N when several are covered."""
+        if not self.multi:
+            return link(item)
+        return f"[{item['repo'].split('/')[-1]}#{item['number']}]({item['url']})"
 
     def group_of(self, item):
         """A --group name matching the title, else its conventional-commit type."""
@@ -83,8 +98,11 @@ class Digest:
         return ", ".join(parts) + "."
 
     def releases(self):
-        rows = [f"- [{r['name']}]({r['url']})" for r in self.data["releases"]]
-        return capped(rows, self.args.max_items, f"https://github.com/{self.args.repo}/releases")
+        if not self.multi:
+            rows = [f"- [{r['name']}]({r['url']})" for r in self.data["releases"]]
+            return capped(rows, self.args.max_items, f"https://github.com/{self.repos[0]}/releases")
+        rows = [f"- {r['repo'].split('/')[-1]}: [{r['name']}]({r['url']})" for r in self.data["releases"]]
+        return capped(rows, self.args.max_items)
 
     def automated(self):
         """Every merged PR: implementation is automated, whoever's runner account authored it."""
@@ -93,9 +111,12 @@ class Digest:
             return []
         rows = [f"- {counts_text(Counter(self.group_of(p) for p in auto))}",
                 f"- Runners: {counts_text(Counter('@' + p['author'] for p in auto))}"]
+        by_repo = self.totals.get("merged_by_repo") or {}
+        if self.multi and by_repo:
+            rows.append(f"- Repos: {counts_text(Counter({r.split('/')[-1]: n for r, n in by_repo.items()}))}")
         named = {n for n, _ in self.args.group}
         picks = [p for p in auto if kind_of(p["title"]) in HIGHLIGHT_TYPES and self.group_of(p) not in named]
-        rows += [f"- {link(p)} {clean_title(p['title'])}" for p in picks[: self.args.max_items]]
+        rows += [f"- {self.ref(p)} {clean_title(p['title'])}" for p in picks[: self.args.max_items]]
         if not self.merged_complete():
             rows.append(f"- (counts cover the latest {len(auto)} of {self.totals.get('merged', 0)} merged PRs)")
         rows.append(f"- [All merged PRs]({self.search_url(f'is:pr is:merged merged:>={self.since_iso}')})")
@@ -124,7 +145,7 @@ class Digest:
         """origin:interactive issues created in the window, grouped by who asked, busiest first; never capped."""
         groups = {}
         for issue in sorted(self.data["interactive"], key=lambda i: i["createdAt"]):
-            row = f"- {link(issue)} {clean_title(issue['title'])}: {self.state_of(issue)}"
+            row = f"- {self.ref(issue)} {clean_title(issue['title'])}: {self.state_of(issue)}"
             groups.setdefault(self.asked_by(issue), []).append(row)
         rows = []
         for person in sorted(groups, key=lambda p: (-len(groups[p]), p.lower())):
@@ -139,16 +160,16 @@ class Digest:
     def marker_line(self, issue):
         who = self.requesters(issue)
         asked = f" (asked by {', '.join(who)})" if who else ""
-        return f"- {link(issue)} {clean_title(issue['title'])}: {self.state_of(issue)}{asked}"
+        return f"- {self.ref(issue)} {clean_title(issue['title'])}: {self.state_of(issue)}{asked}"
 
     def marker(self):
         """Earlier chat requests updated in the window; ones created in it are already in the people list."""
-        listed = {i["number"] for i in self.data["interactive"]}
-        rows = [self.marker_line(i) for i in self.data["marker"] if i["number"] not in listed]
+        listed = {i["url"] for i in self.data["interactive"]}
+        rows = [self.marker_line(i) for i in self.data["marker"] if i["url"] not in listed]
         return capped(rows, self.args.max_items, self.search_url(f'is:issue label:"{self.args.marker_label}"'))
 
     def render(self):
-        title = self.args.title or f"{self.args.repo} daily update"
+        title = self.args.title or f"{self.args.org or ', '.join(self.repos)} daily update"
         out = [f"## {title}", f"Since {self.since.strftime('%a %d %b %H:%M UTC')}: {self.headline()}"]
         sections = [("People's issues: who asked for what", self.interactive()), ("Releases", self.releases()),
                     ("Automated work (merged PRs)", self.automated())]
@@ -164,7 +185,9 @@ class Digest:
 
 def parse_args(argv):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--repo", required=True, help="owner/repo")
+    scope = ap.add_mutually_exclusive_group(required=True)
+    scope.add_argument("--repo", action="append", default=[], help="owner/repo (repeatable)")
+    scope.add_argument("--org", default="", help="every non-archived repository of this organization or user")
     ap.add_argument("--hours", type=int, default=24, help="window length (default 24)")
     ap.add_argument("--marker-label", default="", help="label of chat-filed issues, e.g. nextcloud-talk")
     ap.add_argument("--requester-prefix", default="", help="requester label prefix on chat-filed issues, e.g. talk:")
@@ -174,8 +197,11 @@ def parse_args(argv):
     ap.add_argument("--max-items", type=int, default=8, help="items per list before '… and N more'")
     ap.add_argument("--json", action="store_true", help="print the gathered data instead of Markdown")
     args = ap.parse_args(argv)
-    if not REPO.match(args.repo):
+    if not all(REPO.match(r) for r in args.repo):
         ap.error("--repo must be owner/repo")
+    if args.org and not OWNER.match(args.org):
+        ap.error("--org must be a GitHub organization or user name")
+    args.repos = list(dict.fromkeys(args.repo))  # --org fills this in main()
     if not 1 <= args.hours <= 24 * 31:
         ap.error("--hours must be between 1 and 744")
     return args
@@ -185,7 +211,9 @@ def main(argv=None):
     args = parse_args(argv)
     since = (datetime.now(timezone.utc) - timedelta(hours=args.hours)).replace(microsecond=0)
     try:
-        data = gather(args.repo, since.strftime("%Y-%m-%dT%H:%M:%SZ"), args.marker_label or None)
+        if args.org:
+            args.repos = owner_repos(args.org)
+        data = gather(args.repos, since.strftime("%Y-%m-%dT%H:%M:%SZ"), args.marker_label or None)
     except GatherError as err:
         print(f"repo-activity-digest: {err}", file=sys.stderr)
         return 1

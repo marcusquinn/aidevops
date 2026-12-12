@@ -28,6 +28,7 @@ EXCLUDE = " ".join(f"-label:{x}" for x in HIDDEN_LABELS)
 
 ITEM_FIELDS = """
 number title url createdAt closedAt
+repository { nameWithOwner }
 author { login __typename }
 labels(first: 100) { nodes { name } }
 """
@@ -80,6 +81,7 @@ def _flatten(node):
     author = node.get("author") or {}
     item["author"] = author.get("login") or "ghost"
     item["bot"] = author.get("__typename") == "Bot"
+    item["repo"] = (node.get("repository") or {}).get("nameWithOwner", "")
     item["labels"] = [x["name"] for x in (node.get("labels") or {}).get("nodes", [])]
     item["assignees"] = [x["login"] for x in (node.get("assignees") or {}).get("nodes", [])]
     return item
@@ -114,7 +116,8 @@ def releases(repo, since_iso):
         data = _gh(["api", f"repos/{repo}/releases?per_page=100&page={page}"]) or []
         recent = [r for r in data if not r.get("draft") and (r.get("published_at") or "") >= since_iso]
         found += [
-            {"tag": r["tag_name"], "name": r.get("name") or r["tag_name"], "url": r["html_url"], "publishedAt": r["published_at"]}
+            {"repo": repo, "tag": r["tag_name"], "name": r.get("name") or r["tag_name"], "url": r["html_url"],
+             "publishedAt": r["published_at"]}
             for r in recent
         ]
         if len(data) < 100 or not recent:
@@ -122,15 +125,38 @@ def releases(repo, since_iso):
     return found
 
 
-def gather(repo, since_iso, marker=None):
-    """Everything the digest needs for one repository and window.
+def _repo_pages(path):
+    found = []
+    for page in range(1, MAX_PAGES + 1):
+        data = _gh(["api", f"{path}?per_page=100&type=all&page={page}"]) or []
+        found += data
+        if len(data) < 100:
+            break
+    return found
 
+
+def owner_repos(owner):
+    """owner/name of every non-archived repository the token can see for an organization or user."""
+    try:
+        data = _repo_pages(f"orgs/{owner}/repos")
+    except GatherError:
+        data = _repo_pages(f"users/{owner}/repos")
+    names = sorted(r["full_name"] for r in data if not r.get("archived") and not r.get("disabled"))
+    if not names:
+        raise GatherError(f"no repositories visible for {owner}")
+    return names
+
+
+def gather(repos, since_iso, marker=None):
+    """Everything the digest needs for one or more repositories and one window.
+
+    Each search ORs one repo: qualifier per repository, so totals cover all of them.
     totals[k] is GitHub's match count for list k, excluding security-labelled items;
     totals["hidden"] counts those excluded items updated in the window.
     "interactive" is the origin:interactive issues CREATED in the window: what people asked
     for. Later updates (worker PRs, closes, comments) are automation, not personal activity.
     """
-    base = f"repo:{repo}"
+    base = " ".join(f"repo:{r}" for r in repos)
     queries = {
         "merged": (f"{base} is:pr is:merged merged:>={since_iso}", "pr"),
         "opened": (f"{base} is:issue created:>={since_iso}", "issue"),
@@ -143,6 +169,10 @@ def gather(repo, since_iso, marker=None):
     for key, (query, kind) in queries.items():
         data[key], totals[key] = search(f"{query} {EXCLUDE}", kind)
     totals["hidden"] = count(f"{base} label:{','.join(HIDDEN_LABELS)} updated:>={since_iso}")
-    data["releases"] = releases(repo, since_iso)
+    if len(repos) > 1:  # exact per-repository merge counts; the fetched sample stops at MAX_PAGES
+        merged = {r: count(f"repo:{r} is:pr is:merged merged:>={since_iso} {EXCLUDE}") for r in repos}
+        totals["merged_by_repo"] = {r: n for r, n in merged.items() if n}
+    found = [r for repo in repos for r in releases(repo, since_iso)]
+    data["releases"] = sorted(found, key=lambda r: r["publishedAt"], reverse=True)
     data["totals"] = totals
     return data
