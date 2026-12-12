@@ -236,6 +236,31 @@ _full_loop_release_preserved_claim_deferred() {
 	return 0
 }
 
+# GH#42742: verify-local-source checks provenance, not local signer trust.
+# Verify the object itself and bind its header and snapshot range to the lane.
+#aidevops:trust-boundary
+_full_loop_release_verify_interrupted_snapshot() {
+	local tag="$1"
+	local source_json="$2"
+	local object="$_VERSION_MANAGER_LOCAL_TAG_OBJECT" commit="$_VERSION_MANAGER_LOCAL_TAG_COMMIT"
+	local header="" base_tag="" base_object=""
+	jq -e --argjson source "$source_json" --arg sha "$_FULL_LOOP_RELEASE_SHA_REGEX" '
+		$source.mode == "snapshot" and $source.source_merge == .snapshot_sha
+		and $source.snapshot_base == .snapshot_base and (.snapshot_base | test($sha))
+		and (.snapshot_base_object | test($sha))
+	' <<<"$_AIDEVOPS_RELEASE_LANE_JSON" >/dev/null || return 1
+	base_tag=$(jq -er '.snapshot_base_tag' <<<"$_AIDEVOPS_RELEASE_LANE_JSON") || return 1
+	[[ "$base_tag" =~ $_FULL_LOOP_RELEASE_VERSION_TAG_REGEX ]] || return 1
+	base_object=$(git -C "$REPO_ROOT" rev-parse --verify "refs/tags/$base_tag") || return 1
+	[[ "$base_object" == "$(jq -er '.snapshot_base_object' <<<"$_AIDEVOPS_RELEASE_LANE_JSON")" ]] || return 1
+	[[ "$(git -C "$REPO_ROOT" rev-parse "${base_object}^{commit}")" == "$(jq -er '.snapshot_base' <<<"$source_json")" ]] || return 1
+	git -C "$REPO_ROOT" verify-tag "$object" >/dev/null 2>&1 || return 1
+	header=$(git -C "$REPO_ROOT" cat-file tag "$object" | sed -n '1,3p') || return 1
+	[[ "$header" == "$(printf 'object %s\ntype commit\ntag %s' "$commit" "$tag")" ]] || return 1
+	[[ "$(git -C "$REPO_ROOT" rev-parse --verify "refs/tags/$tag")" == "$object" ]] || return 1
+	return 0
+}
+
 # GH#42742: the publisher may die after pushing its merge but before staging
 # the signed tag. Parent topology alone does not prove a clean merge tree.
 #aidevops:trust-boundary
@@ -244,17 +269,24 @@ _full_loop_release_interrupted_head() {
 	local tag="$2"
 	local snapshot="$3"
 	local release_commit="$4"
+	local prior_head="${5:-}"
 	local branch="" head="" staging="" empty="" tree="" expected=""
 	[[ "$tag" == "$(_full_loop_release_latest_tag)" ]] || return 1
 	branch=$(_version_manager_protected_release_branch_name "${tag#v}") || return 1
 	staging=$(git -C "$REPO_ROOT" ls-remote origin "refs/aidevops/release-tags/$tag") || return 1
-	[[ -z "$staging" ]] || return 1
+	if [[ -n "$staging" ]]; then
+		# Only a previously claimed retry can already have staged the exact envelope.
+		[[ "$prior_head" =~ $_FULL_LOOP_RELEASE_SHA_REGEX ]] || return 1
+		_version_manager_build_staged_tag_envelope "$_VERSION_MANAGER_LOCAL_TAG_OBJECT" "$release_commit" || return 1
+		[[ "${staging%%[[:space:]]*}" == "$_VERSION_MANAGER_STAGED_TAG_ENVELOPE" ]] || return 1
+	fi
 	empty=$(gh api --method GET "repos/${repo}/pulls" -f state=all -f "head=${repo%%/*}:$branch" \
 		--jq 'type == "array" and length == 0') || return 1
 	[[ "$empty" == "$_FULL_LOOP_RELEASE_TRUE" ]] || return 1
 	_version_manager_remote_branch_head "$branch" || return 1
 	head="$_VERSION_MANAGER_PROTECTED_RELEASE_HEAD"
 	[[ "$head" =~ $_FULL_LOOP_RELEASE_SHA_REGEX ]] || return 1
+	[[ -z "$prior_head" || "$prior_head" == "$head" ]] || return 1
 	_version_manager_fetch_recovery_branch "$branch" || return 1
 	[[ "$head" == "$(git -C "$REPO_ROOT" rev-parse "refs/remotes/origin/$branch")" ]] || return 1
 	_version_manager_verify_recovery_head "$head" "$release_commit" "$snapshot" origin/main || return 1
@@ -371,9 +403,11 @@ _full_loop_release_claim_preserved_tag() {
 	[[ "$snapshot" == "$release_parent" ]] || return 1
 	_full_loop_release_verify_preserved_owner "$repo" "$source_pr" "$tag_name" || return $?
 	_full_loop_recovery_verify_channels_absent "$repo" "$tag_name" || return 1
-	if [[ "$(jq -r '.phase' <<<"$_AIDEVOPS_RELEASE_LANE_JSON")" == "$_FULL_LOOP_RELEASE_PHASE_COMMITTING" ]]; then
+	interrupted_head=$(jq -er '.preserved_tag_recovery.protected_head // ""' <<<"$_AIDEVOPS_RELEASE_LANE_JSON") || return 1
+	if [[ -n "$interrupted_head" || "$(jq -r '.phase' <<<"$_AIDEVOPS_RELEASE_LANE_JSON")" == "$_FULL_LOOP_RELEASE_PHASE_COMMITTING" ]]; then
+		_full_loop_release_verify_interrupted_snapshot "$tag_name" "$source_json" || return 1
 		interrupted_head=$(_full_loop_release_interrupted_head "$repo" "$tag_name" "$snapshot" \
-			"$_VERSION_MANAGER_LOCAL_TAG_COMMIT") || return 1
+			"$_VERSION_MANAGER_LOCAL_TAG_COMMIT" "$interrupted_head") || return 1
 		[[ "$interrupted_head" =~ $_FULL_LOOP_RELEASE_SHA_REGEX ]] || return 1
 	fi
 	token=$(uuidgen) || return 1
@@ -384,12 +418,11 @@ _full_loop_release_claim_preserved_tag() {
 		--arg owner "${_AIDEVOPS_RELEASE_LANE_OWNER_PREFIX}$$" \
 		--arg now "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" --argjson executor "$(_release_lane_executor_capture)" \
 		--argjson reclaim "$reclaim_evidence" '
-		(.preserved_tag_recovery.protected_head // $head) as $pinned
-		| .executor as $previous_executor | .phase=$phase | .tag=$tag
+		.executor as $previous_executor | .phase=$phase | .tag=$tag
 		| .operation_token=$token | .owner=$owner | .executor=$executor | .updated_at=$now
 		| .preserved_tag_recovery={tag_object:$object,release_commit:$commit,
 			previous_executor:$previous_executor,claimed_at:$now}
-		| if $pinned != "" then .preserved_tag_recovery.protected_head=$pinned end
+		| if $head != "" then .preserved_tag_recovery.protected_head=$head end
 		| if $reclaim == null then . else .preserved_tag_recovery.reservation_lineage=$reclaim end
 	' <<<"$_AIDEVOPS_RELEASE_LANE_JSON") || return 1
 	_release_lane_write "$repo" "$state_json" "$lane_head" || return $?
@@ -402,12 +435,13 @@ _full_loop_release_queue_preserved_tag() {
 	local source_pr="$2"
 	local tag_name="$3"
 	local expected_head="${4:-}"
-	local tag_object="" release_commit="" lane_token=""
 	_full_loop_release_verify_protected_source_provenance "$repo" "$tag_name" || return 1
 	_full_loop_release_claim_preserved_tag "$repo" "$source_pr" "$tag_name" "$expected_head" || return $?
-	tag_object="$_VERSION_MANAGER_LOCAL_TAG_OBJECT"
-	release_commit="$_VERSION_MANAGER_LOCAL_TAG_COMMIT"
-	lane_token="$_AIDEVOPS_RELEASE_LANE_TOKEN"
+	# Bash uses dynamic scope: never shadow these with the queue's tag_object
+	# and release_commit locals, which are re-resolved after claiming the lane.
+	local -r claimed_tag_object="$_VERSION_MANAGER_LOCAL_TAG_OBJECT"
+	local -r claimed_release_commit="$_VERSION_MANAGER_LOCAL_TAG_COMMIT"
+	local -r claimed_lane_token="$_AIDEVOPS_RELEASE_LANE_TOKEN"
 	(
 		REPO_ROOT="$_FULL_LOOP_RELEASE_PATH"
 		AIDEVOPS_VERSION_MANAGER_REPO_SLUG="$repo"
@@ -417,10 +451,13 @@ _full_loop_release_queue_preserved_tag() {
 		_version_manager_verify_preserved_lane_fence() {
 			local pinned=""
 			release_lane_read "$repo" || return 1
-			jq -e --argjson pr "$source_pr" --arg token "$lane_token" --arg tag "$tag_name" \
+			jq -e --argjson pr "$source_pr" --arg token "$claimed_lane_token" --arg tag "$tag_name" \
+				--arg object "$claimed_tag_object" --arg commit "$claimed_release_commit" \
 				--arg phase "$_FULL_LOOP_RELEASE_PHASE_REMOTE" '
 				.active == true and .source_pr == $pr and .phase == $phase
 				and .operation_token == $token and .tag == $tag and .terminal_receipt == null
+				and .preserved_tag_recovery.tag_object == $object
+				and .preserved_tag_recovery.release_commit == $commit
 			' <<<"$_AIDEVOPS_RELEASE_LANE_JSON" >/dev/null || return 1
 			pinned=$(jq -r '.preserved_tag_recovery.protected_head // empty' <<<"$_AIDEVOPS_RELEASE_LANE_JSON") || return 1
 			if [[ -n "$pinned" ]]; then
@@ -429,8 +466,8 @@ _full_loop_release_queue_preserved_tag() {
 				[[ "$pinned" == "$_VERSION_MANAGER_PROTECTED_RELEASE_HEAD" ]] || return 1
 			fi
 			_version_manager_local_tag_identity "$tag_name" || return 1
-			[[ "$_VERSION_MANAGER_LOCAL_TAG_OBJECT" == "$tag_object" &&
-				"$_VERSION_MANAGER_LOCAL_TAG_COMMIT" == "$release_commit" ]]
+			[[ "$_VERSION_MANAGER_LOCAL_TAG_OBJECT" == "$claimed_tag_object" &&
+				"$_VERSION_MANAGER_LOCAL_TAG_COMMIT" == "$claimed_release_commit" ]]
 			return $?
 		}
 		_version_manager_queue_protected_main_release "${tag_name#v}"

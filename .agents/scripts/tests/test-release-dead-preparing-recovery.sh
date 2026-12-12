@@ -335,10 +335,31 @@ printf 'PASS missing preparation refuses uncertain ownership, publication, regis
 	# CAS and publication fence. The protected head must survive every re-read.
 	(
 		interrupted_sha=6666666666666666666666666666666666666666
+		original_object=4444444444444444444444444444444444444444
+		original_commit=5555555555555555555555555555555555555555
+		fixture_base_object=3333333333333333333333333333333333333333
+		base_commit=1111111111111111111111111111111111111111
 		_VERSION_MANAGER_PROTECTED_RELEASE_HEAD="$interrupted_sha"
 		_VERSION_MANAGER_PROTECTED_RELEASE_BRANCH=chore/release-v1.2.4-provenance
+		_full_loop_release_source_json_from_tag() {
+			jq -cn --arg sha "$SNAPSHOT" --arg base "$base_commit" \
+				'{mode:"snapshot",snapshot_base:$base,source_pr:101,source_merge:$sha,aggregated_sources:[{pr:101,merge:$sha}]}'
+			return 0
+		}
+		git() {
+			case "$*" in
+			*"rev-parse $original_commit^") printf '%s\n' "$SNAPSHOT" ;;
+			*"rev-parse --verify refs/tags/v1.2.3") printf '%s\n' "$fixture_base_object" ;;
+			*"rev-parse --verify refs/tags/v1.2.4") printf '%s\n' "$original_object" ;;
+			*"rev-parse $fixture_base_object^{commit}") printf '%s\n' "$base_commit" ;;
+			*"verify-tag $original_object") [[ "$scenario" != unsigned ]] || return 1 ;;
+			*"cat-file tag $original_object") printf 'object %s\ntype commit\ntag v1.2.4\n' "$original_commit" ;;
+			*) return 1 ;;
+			esac
+			return 0
+		}
 		_full_loop_release_interrupted_head() {
-			[[ "$*" == "test/repo v1.2.4 $SNAPSHOT $_VERSION_MANAGER_LOCAL_TAG_COMMIT" ]] || return 1
+			[[ "${*:1:4}" == "test/repo v1.2.4 $SNAPSHOT $_VERSION_MANAGER_LOCAL_TAG_COMMIT" ]] || return 1
 			[[ "$scenario" != missing ]] || return 1
 			printf '%s\n' "$interrupted_sha"
 			return 0
@@ -350,9 +371,11 @@ printf 'PASS missing preparation refuses uncertain ownership, publication, regis
 			fi
 			return 0
 		}
-		for scenario in valid missing drift live unknown process channels authorization stale tag contract status; do
+		for scenario in valid missing drift live unknown process channels authorization stale tag contract status unsigned base; do
 			reset_preserved_fixture
-			STATE=$(jq '.phase="publication-committing" | .tag="v1.2.4" | .intended_tag=.tag
+			AUTHORIZATION="101@$SNAPSHOT"
+			STATE=$(jq --arg expected "$AUTHORIZATION" '.expected_sources=$expected
+				| .phase="publication-committing" | .tag="v1.2.4" | .intended_tag=.tag
 				| .preparing_contract="fenced-preparing/v1"' <<<"$STATE")
 			mode=reconcile
 			case "$scenario" in
@@ -363,6 +386,7 @@ printf 'PASS missing preparation refuses uncertain ownership, publication, regis
 			authorization) AUTHORIZATION='' ;;
 			stale) CAS_FAIL=true ;;
 			tag) STATE=$(jq '.intended_tag="v1.2.5"' <<<"$STATE") ;;
+			base) STATE=$(jq '.snapshot_base=.snapshot_sha' <<<"$STATE") ;;
 			contract) STATE=$(jq 'del(.preparing_contract)' <<<"$STATE") ;;
 			status) mode=status ;;
 			esac

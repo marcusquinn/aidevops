@@ -779,7 +779,8 @@ _full_loop_release_reconcile_protected_state() {
 	if [[ "$mode" != "$_FULL_LOOP_RELEASE_MODE_RECONCILE" ]]; then
 		_FULL_LOOP_RELEASE_READ_ONLY=1
 	fi
-	_version_manager_reconcile_protected_release_tag "$repo" "$tag_name" "$mode" || protected_rc=$?
+	_version_manager_reconcile_protected_release_tag "$repo" "$tag_name" "$mode" \
+		"${_AIDEVOPS_RELEASE_LANE_JSON:-}" || protected_rc=$?
 	_FULL_LOOP_RELEASE_READ_ONLY=0
 	[[ "$protected_rc" -eq 0 ]] || return 1
 	case "$_VERSION_MANAGER_PROTECTED_RELEASE_RESULT" in
