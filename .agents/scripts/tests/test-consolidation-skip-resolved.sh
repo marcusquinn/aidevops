@@ -612,6 +612,38 @@ test_dispatch_skip_handoff() {
 	else
 		print_result "in-flight consolidation child defers parent dispatch" 1 "rc=$rc"
 	fi
+
+	# GH#42755: a consolidation-task candidate skips the footprint overlap
+	# check (no deferral, no reservation); an ordinary candidate still defers.
+	_issue_needs_consolidation() {
+		_CONSOLIDATION_CHILD_PENDING=0
+		return 1
+	}
+	local fp_calls="${TEST_ROOT}/footprint-calls.log"
+	: >"$fp_calls"
+	_footprint_check_overlap() {
+		printf '%s\n' "$1" >>"$fp_calls"
+		printf -v "$4" '%s' 'FOOTPRINT_OVERLAP (issue=#1 files=src/components/OrderActions.tsx)'
+		return 0
+	}
+	: >"$LOGFILE"
+	GH_ISSUE_JSON=$(_make_issue_json "OPEN" "" "consolidation-task,auto-dispatch" "Consolidation packet")
+	rc=0
+	_dispatch_dedup_scope_gates 33061 "owner/repo" "$REPO_ROOT" "$GH_ISSUE_JSON" || rc=$?
+	if [[ "$rc" -eq 0 && ! -s "$fp_calls" ]] && grep -q 'footprint skipped for #33061' "$LOGFILE"; then
+		print_result "consolidation-task candidate skips footprint overlap gate" 0
+	else
+		print_result "consolidation-task candidate skips footprint overlap gate" 1 "rc=$rc calls=$(wc -l <"$fp_calls")"
+	fi
+	: >"$LOGFILE"
+	GH_ISSUE_JSON=$(_make_issue_json "OPEN" "" "bug,auto-dispatch" "Ordinary implementation")
+	rc=0
+	_dispatch_dedup_scope_gates 33062 "owner/repo" "$REPO_ROOT" "$GH_ISSUE_JSON" || rc=$?
+	if [[ "$rc" -eq 1 ]] && grep -q '33062' "$fp_calls" && grep -q 'FOOTPRINT_OVERLAP' "$LOGFILE"; then
+		print_result "ordinary candidate still deferred by footprint overlap" 0
+	else
+		print_result "ordinary candidate still deferred by footprint overlap" 1 "rc=$rc"
+	fi
 	unset TEST_MANUAL_HOLD TEST_CHILD_EXISTS
 	teardown_stub
 	return 0

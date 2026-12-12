@@ -306,7 +306,8 @@ _footprint_defer_candidate_body() {
 #######################################
 # Resolve the footprint paths one active issue reserves. Single per-issue rule
 # shared by _footprint_refresh_inflight_cache and the durable defer wake rule
-# (GH#40634): parent-task reserves nothing; a claimed issue needs
+# (GH#40634): parent-task (and GH#42755 consolidation-task, which inlines its
+# parent's Files Scope but edits issues only) reserves nothing; a claimed issue needs
 # implementation evidence (GH#36817); an in-review, non-claimed issue with a
 # linked open PR reserves that PR's files (GH#40406), and one that no open PR
 # references at all, per a complete PR list, reserves nothing (GH#40873).
@@ -450,7 +451,7 @@ _footprint_defer_blocker_wake_reason() {
 	local review_label="${status_prefix}in-review"
 	flags=$(printf '%s' "$blocker_json" | jq -r --arg review_label "$review_label" '
 		[(.labels // [])[]? | if type == "object" then .name else . end] as $names
-		| [((($names | index("parent-task")) != null) | tostring),
+		| [((($names | index("parent-task")) != null or ($names | index("consolidation-task")) != null) | tostring),
 			((($names | index("status:claimed")) != null) | tostring),
 			((($names | index($review_label)) != null) | tostring),
 			((.body // "") | tostring | @base64)] | @tsv' 2>/dev/null) || flags=""
@@ -1327,10 +1328,12 @@ _footprint_refresh_inflight_cache() {
 	local issue_rows=""
 	local status_prefix="status:"
 	local review_label="${status_prefix}in-review"
+	# GH#42755: consolidation-task shares the parent-task "reserves nothing"
+	# flag; its body inlines the parent's Files Scope but it edits issues only.
 	issue_rows=$(printf '%s' "$all_inflight" | jq -r --arg review_label "$review_label" '
 		.[]? | select(.number != null)
 		| [(.number | tostring),
-			(any((.labels // [])[]?; .name == "parent-task") | tostring),
+			(any((.labels // [])[]?; .name == "parent-task" or .name == "consolidation-task") | tostring),
 			(any((.labels // [])[]?; .name == "status:claimed") | tostring),
 			(any((.labels // [])[]?; .name == $review_label) | tostring),
 			((.body // "") | tostring | @base64)]
