@@ -225,6 +225,19 @@ else
 	print_result "check_overlap: detects overlapping files with in-flight issue" 1 "(rc=${overlap_rc}, signal=${signal})"
 fi
 
+# Caller result variables named like the helper's old locals must not be shadowed.
+for shadow_name in signal result_var; do
+	printf -v "$shadow_name" '%s' ""
+	overlap_rc=1
+	_footprint_check_overlap "200" "test/repo" "$candidate_body" "$shadow_name" && overlap_rc=0 || overlap_rc=$?
+	if [[ "$overlap_rc" -eq 0 && "${!shadow_name}" == *FOOTPRINT_OVERLAP* ]]; then
+		print_result "check_overlap: caller result variable '${shadow_name}' receives overlap text" 0
+	else
+		print_result "check_overlap: caller result variable '${shadow_name}' receives overlap text" 1 "(rc=${overlap_rc}, value=${!shadow_name})"
+	fi
+done
+signal=""
+
 # =============================================================================
 # Test 8 — _footprint_check_overlap allows disjoint file sets
 # =============================================================================
