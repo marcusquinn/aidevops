@@ -151,6 +151,27 @@ def _safe_text(value, limit=400):
     return text[:limit]
 
 
+def _refusal_payload(error):
+    """Map an admission failure to safe protocol fields (reason plus extras)."""
+    if isinstance(error, CommandParseError):
+        # GH#42769: an unsupported command shape is a rewrite request, not a
+        # permission denial. Surface the parser's own reason and hint.
+        payload = {"reason": "command-unsupported", "detail": _safe_text(str(error))}
+        if error.hint:
+            payload["hint"] = _safe_text(error.hint)
+        return payload
+    if str(error) in SAFE_REASONS:
+        return {"reason": str(error)}
+    if isinstance(error, sqlite3.Error):
+        # GH#37577: same stable SQLite code and category as cleanup/retire paths.
+        payload = {"reason": _sqlite_code(error)}
+        category = failure_category(error)
+        if category:
+            payload["category"] = category
+        return payload
+    return {"reason": type(error).__name__}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cwd", type=Path, required=True)
@@ -176,25 +197,7 @@ def main():
     except (ValueError, OSError, RuntimeError, sqlite3.Error,
             subprocess.SubprocessError, ObservationUnavailable) as error:
         # Expose safe protocol reasons, never host paths or SQL exception text.
-        payload = {}
-        if isinstance(error, CommandParseError):
-            # GH#42769: an unsupported command shape is a rewrite request, not a
-            # permission denial. Surface the parser's own reason and hint.
-            reason = "command-unsupported"
-            payload["detail"] = _safe_text(str(error))
-            if error.hint:
-                payload["hint"] = _safe_text(error.hint)
-        elif str(error) in SAFE_REASONS:
-            reason = str(error)
-        elif isinstance(error, sqlite3.Error):
-            # GH#37577: same stable SQLite code and category as cleanup/retire paths.
-            reason = _sqlite_code(error)
-            category = failure_category(error)
-            if category:
-                payload["category"] = category
-        else:
-            reason = type(error).__name__
-        print(json.dumps({"status": "unavailable", "reason": reason, **payload}))
+        print(json.dumps({"status": "unavailable", **_refusal_payload(error)}))
         return 75
     result = {"status": status, "cleanup_authorized": False}
     if status == "coverage-gap":
