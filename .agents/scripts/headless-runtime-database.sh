@@ -547,6 +547,31 @@ _initialize_worker_db_from_shared_schema() {
 	return 1
 }
 
+#######################################
+# GH#42711: the schema template includes the one-time V2 auth import marker
+# but no credentials. Let OpenCode import the scoped, post-rotation auth.json
+# itself so ChatGPT uses Codex rather than the Platform API. Never copy seats
+# from the interactive DB or change the shared/template migration ledger.
+#######################################
+_prepare_worker_openai_import() {
+	local isolated_dir="$1"
+	local worker_db="${isolated_dir}/opencode/opencode.db"
+	local auth="${isolated_dir}/opencode/auth.json" changed=""
+
+	# #aidevops:trust-boundary — only re-enable the native import for the
+	# single selected provider, never an unscoped fallback copy.
+	[[ -s "$worker_db" && ! -L "$worker_db" && -f "$auth" && ! -L "$auth" ]] || return 0
+	jq -e 'keys == ["openai"] and .openai.type == "oauth"' "$auth" >/dev/null 2>&1 || return 0
+	_opencode_db_has_table "$worker_db" migration || return 0
+	changed=$(sqlite3_with_timeout "$worker_db" "
+DELETE FROM migration WHERE id = '20260805200742_import_legacy_credentials';
+SELECT changes();" 2>/dev/null) || return 1
+	if [[ "$changed" == "1" ]]; then
+		print_info "[lifecycle] db_auth_import_pending provider=openai pid=$$"
+	fi
+	return 0
+}
+
 # Clear OpenCode V2 in-flight execution claims on a finished/killed worker DB
 # before merging into the shared interactive V2 DB. Otherwise `serve --service`
 # auto-resumes killed worker sessions on restart (GH#35902).
