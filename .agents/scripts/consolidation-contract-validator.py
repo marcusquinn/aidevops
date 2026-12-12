@@ -19,8 +19,8 @@ import sys
 from pathlib import Path
 
 
-def scope_entries(body: str) -> list[tuple[str, str, str]]:
-    """Return (marker, path, original line) from canonical scope sections."""
+def scope_entries(body: str) -> list[tuple[str, str]]:
+    """Return (marker, path) from canonical scope sections."""
     entries = []
     in_scope = False
     for line in body.splitlines():
@@ -29,9 +29,10 @@ def scope_entries(body: str) -> list[tuple[str, str, str]]:
             continue
         if not in_scope:
             continue
-        match = re.fullmatch(r"\s*-\s+`?(?:(EDIT|NEW):\s*)?([^`]+?)`?\s*", line)
+        # Backticks may wrap the whole entry or only the path after the marker.
+        match = re.fullmatch(r"\s*-\s+`?(?:(EDIT|NEW):\s*`?)?([^`]+?)`?\s*", line)
         if match:
-            entries.append((match[1] or "", match[2], line))
+            entries.append((match[1] or "", match[2]))
     return entries
 
 
@@ -55,10 +56,11 @@ def scope_errors(source: str, successor: str) -> list[str]:
     """Reject generated-path narrowing and existing-path reclassification."""
     errors = []
     successor_scope = scope_entries(successor)
-    scope_lines = {line for _, _, line in successor_scope}
-    new_paths = {path for marker, path, _ in successor_scope if marker == "NEW"}
-    for marker, path, line in scope_entries(source):
-        if any(char in path for char in "*?[") and line not in scope_lines:
+    scope_paths = {path for _, path in successor_scope}
+    new_paths = {path for marker, path in successor_scope if marker == "NEW"}
+    for marker, path in scope_entries(source):
+        # Match scope-guard-pre-push: brackets alone are literal route text.
+        if ("*" in path or "?" in path) and path not in scope_paths:
             errors.append("missing verbatim wildcard Files Scope entry")
         if marker == "EDIT" and path in new_paths:
             errors.append("EDIT scope entry changed to NEW")
