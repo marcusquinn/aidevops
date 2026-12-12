@@ -723,9 +723,15 @@ test("an unknown parent fallback requires manual selection before restart (GH#40
   assert.doesNotMatch(toasts[0].body.message, /Restart OpenCode and reopen/);
 });
 
-test("resolved SDK toast errors release the claim for retry (GH#40922)", async () => {
+// @opencode-ai/sdk is a transitive dependency of @opencode-ai/plugin; skip when
+// the plugin's node_modules are not installed (clean checkout without npm ci).
+const sdkClientModule = await import("@opencode-ai/sdk/client").catch(() => null);
+
+test("resolved SDK toast errors release the claim for retry (GH#40922)", {
+  skip: sdkClientModule ? false : "@opencode-ai/sdk not installed (run npm ci in the plugin directory)",
+}, async () => {
   const { noteCompactionModelRejected } = await import("../compaction-route-notice.mjs");
-  const { createOpencodeClient } = await import("@opencode-ai/sdk/client");
+  const { createOpencodeClient } = sdkClientModule;
   const model = "openai/gpt-gh40922-toast-sdk-error";
   const reroute = () => [{ running: true, to: "anthropic/claude-haiku-5-5" }];
   let attempts = 0;
