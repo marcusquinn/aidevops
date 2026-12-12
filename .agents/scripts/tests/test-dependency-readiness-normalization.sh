@@ -1008,7 +1008,7 @@ def issue(number, body, labels=None):
 # Native clear relationships still require every explicit declared edge closed.
 module._native_dependency_state = lambda slug, number: module.NATIVE_CLEAR
 module._run_gh_json = lambda cmd: {"state": "CLOSED"}
-assert module._dependency_inconsistent("owner/repo", issue(102, "Blocked by #101")) is False
+assert module._dependency_inconsistent("owner/repo", issue(102, "Blocked by: #101")) is False
 
 # Native open relationships are always inconsistent with available.
 module._native_dependency_state = lambda slug, number: module.NATIVE_UNRESOLVED
@@ -1017,12 +1017,12 @@ assert module._dependency_inconsistent("owner/repo", issue(102, "")) is True
 # Text fallback holds ordered roadmap children when native links are absent.
 module._native_dependency_state = lambda slug, number: module.NATIVE_ABSENT
 module._run_gh_json = lambda cmd: {"state": "OPEN"} if cmd[1:3] == ["issue", "view"] else None
-roadmap_child = issue(102, "Blocked by #101")
+roadmap_child = issue(102, "Blocked by: #101")
 assert module._dependency_inconsistent("owner/repo", roadmap_child) is True
 
 # Missing textual references fail closed rather than becoming available.
 module._run_gh_json = lambda cmd: None
-assert module._dependency_inconsistent("owner/repo", issue(103, "Blocked by #999999")) is True
+assert module._dependency_inconsistent("owner/repo", issue(103, "Blocked by: #999999")) is True
 
 # Native API uncertainty and pagination truncation fail closed and report an error.
 module._native_dependency_state = lambda slug, number: module.NATIVE_UNKNOWN

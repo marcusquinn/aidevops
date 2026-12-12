@@ -97,7 +97,7 @@ opencode_archive_seal_segment() (
 		((attempt < 1200)) || return 1
 		sleep 0.1
 	done
-	trap '[[ -z "$pending" ]] || rm -f "$pending"; ((retry_writable == 0)) || chmod u+w "$segment"; rmdir "$lock"' EXIT
+	trap '[[ -z "$pending" ]] || rm -f "$pending"; ((retry_writable == 0)) || chmod u+w "$segment"; rmdir "$lock" 2>/dev/null || true' EXIT
 	trap 'exit 1' HUP INT TERM
 	opencode_archive_is_sealed "$segment" "$legacy" && return 0
 	retry_writable=1
