@@ -35,9 +35,9 @@ def merge_generated_profiles(existing, generated, config_path, normalize=None):
         recorded = managed.get(name)
         if normalize and isinstance(recorded, dict):
             recorded = normalize(recorded)
-        legacy_match = (isinstance(previous, dict) and "hidden" not in previous and
-                        previous == {key: value for key, value in candidate.items() if key != "hidden"})
-        if previous is None or previous == candidate or previous == recorded or legacy_match:
+        legacy = candidate.copy()
+        legacy.pop("hidden", None)
+        if previous in (None, candidate, recorded, legacy):
             merged[name] = candidate
             managed[name] = candidate
     atomic_json_write(manifest_path, managed)
@@ -50,8 +50,9 @@ def select_coordinator(config, agents):
     if (coordinator.get("mode") == "primary" and not coordinator.get("hidden")
             and not coordinator.get("disable")):
         config["default_agent"] = "Build+"
-    else:
-        if agents.get("build") == {"disable": True}:
-            agents.pop("build")
-        if config.get("default_agent") == "Build+":
-            config.pop("default_agent")
+        return
+
+    if agents.get("build") == {"disable": True}:
+        agents.pop("build")
+    if config.get("default_agent") == "Build+":
+        config.pop("default_agent")
