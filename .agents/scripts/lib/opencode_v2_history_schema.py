@@ -154,6 +154,18 @@ def _project_assistant_content(parts: list[dict[str, Any]], created: int) -> lis
     return [item for item in items if item is not None]
 
 
+def _completed_time(time_obj: dict[str, Any], msg_row: dict[str, Any], created: int) -> int:
+    """V2 drops assistant messages lacking time.completed (treated as in progress).
+
+    V1 history is closed: use the recorded completion, else the last row update
+    (interrupted turn). Pending tool parts are never projected, so nothing resumes.
+    """
+    completed = _nonneg_int(time_obj.get("completed"), 0)
+    if completed <= 0:
+        completed = _nonneg_int(msg_row.get("time_updated"), 0)
+    return max(created, completed)
+
+
 def project_message(
     msg_row: dict[str, Any], parts: list[dict[str, Any]]
 ) -> dict[str, Any] | None:
@@ -186,6 +198,7 @@ def project_message(
         },
         "content": _project_assistant_content(parts, created),
     }
+    item["time"]["completed"] = _completed_time(time_obj, msg_row, created)
     if mdata.get("finish") in _VALID_FINISH:
         item["finish"] = mdata["finish"]
     return item
