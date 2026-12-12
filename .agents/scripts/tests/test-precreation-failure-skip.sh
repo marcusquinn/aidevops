@@ -1785,6 +1785,57 @@ else
 	fail "retiring container / excluded generation must not block a fresh launch (GH#41374)"
 fi
 
+test_unenrolled_sealed_generation_does_not_refuse() (
+	# GH#42771: a sealed generation whose readable lifecycle record has no task
+	# identity is excluded from reuse (preserved), not an evidence gap.
+	local sandbox="${TMP}/unenrolled-sealed" repo_slug="owner/repo" rc=0
+	local LOGFILE="$sandbox/diagnostic.log" status_rc=0
+	local stored_record='{"creator_run":"","manager":"owner-cgroup","launch":{"reason":"owner-descendant-evidence-unavailable"}}'
+	mkdir -p "$sandbox/repo" || return 1
+	unset -f git
+	unset _PULSE_DISPATCH_WORKER_SYSTEMD_LOADED
+	source "${SCRIPTS_DIR}/pulse-dispatch-worker-systemd.sh"
+	python3() { [[ "${2:-}" == status ]] || return 1; printf '%s\n' "$stored_record"; return "$status_rc"; }
+	# Mirror the reuse-status "sealed" branch without the lifecycle registry.
+	_dlw_classify_reuse_candidate() { _dlw_classify_sealed_candidate "$1" "$2" "$3"; return $?; }
+	git -C "$sandbox/repo" init -q || return 1
+	local -x GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.invalid GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.invalid
+	git -C "$sandbox/repo" commit -q --allow-empty -m initial || return 1
+	git -C "$sandbox/repo" worktree add -q -b chore/gh42771-secondary "$sandbox/secondary" || return 1
+	printf 'preserved\n' >"$sandbox/secondary/untracked-work.txt" || return 1
+	[[ -z "$(_dlw_classify_sealed_candidate "$sandbox/secondary" 42771 "$repo_slug")" ]] || return 1
+	_dlw_select_issue_worktree "$sandbox/repo" 42771 "$repo_slug" || rc=$?
+	[[ "$rc" -eq 1 && -z "$_DLW_REUSE_REFUSAL" && -z "$_DLW_REUSE_PATH" ]] || return 1
+	[[ -f "$sandbox/secondary/untracked-work.txt" ]] || return 1
+	grep -q 'worktree_reuse_evidence_unavailable' "$LOGFILE" && return 1
+	grep -q 'WORKTREE_REUSE_UNENROLLED_SEALED issue=#42771 action=exclude_from_reuse' "$LOGFILE" || return 1
+	grep -q "$sandbox" "$LOGFILE" && return 1
+	# A null task identity is the same positive evidence.
+	stored_record='{"task":{"issue":null,"repo":"owner/repo"}}'
+	rc=0
+	_dlw_select_issue_worktree "$sandbox/repo" 42771 "$repo_slug" || rc=$?
+	[[ "$rc" -eq 1 && -z "$_DLW_REUSE_REFUSAL" ]] || return 1
+	# Malformed records and failed reads remain unavailable evidence.
+	local bad=""
+	for bad in 'not-json' '[]' '{"task":"42771"}'; do
+		stored_record="$bad"
+		rc=0
+		_dlw_select_issue_worktree "$sandbox/repo" 42771 "$repo_slug" || rc=$?
+		[[ "$rc" -eq 2 && "$_DLW_REUSE_REFUSAL" == worktree_reuse_evidence_unavailable ]] || return 1
+	done
+	stored_record='{}'
+	status_rc=1
+	rc=0
+	_dlw_select_issue_worktree "$sandbox/repo" 42771 "$repo_slug" || rc=$?
+	[[ "$rc" -eq 2 && "$_DLW_REUSE_REFUSAL" == worktree_reuse_evidence_unavailable ]] || return 1
+	return 0
+)
+if test_unenrolled_sealed_generation_does_not_refuse; then
+	pass "sealed generation without task identity is excluded and preserved, not refused; malformed/failed records still refuse (GH#42771)"
+else
+	fail "unenrolled sealed generation must not refuse a fresh launch (GH#42771)"
+fi
+
 test_precreate_failure_streak_escalates_once() (
 	# GH#41374: the same pre-creation failure repeating for one issue escalates once.
 	local issue=41374 repo="owner/repo" streak_log="${TMP}/streak.log" file="" count=0

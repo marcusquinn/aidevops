@@ -52,7 +52,7 @@ _dlw_reuse_head_rejected() {
 
 _dlw_classify_sealed_candidate() {
 	local path="$1" issue="$2" repo="$3"
-	local record="" rc=0 branch=""
+	local record="" rc=0 branch="" enrollment=""
 	record=$(python3 "$(_dlw_lifetime_helper)" status "$path" 2>/dev/null) || rc=$?
 	if [[ "$rc" == 3 ]]; then
 		# Lifecycle-only generations have no old managed enrollment. Preserve
@@ -64,7 +64,26 @@ _dlw_classify_sealed_candidate() {
 	[[ "$rc" == 0 ]] || return 1
 	# Branch names only nominate enrolled candidates. Never retire a generation
 	# with a missing/different enrolled task, even if its Git tree is empty.
-	jq -e '.task.issue != null and .task.repo != null' <<<"$record" >/dev/null || return 1
+	# Only an unreadable or malformed record is missing evidence (return 1).
+	enrollment=$(jq -r '
+		if type != "object" then "invalid"
+		elif .task == null then "unenrolled"
+		elif (.task | type) != "object" then "invalid"
+		elif .task.issue == null or .task.repo == null then "unenrolled"
+		else "enrolled" end
+	' <<<"$record" 2>/dev/null) || return 1
+	case "$enrollment" in
+	enrolled) ;;
+	unenrolled)
+		# GH#42771: a readable record without task identity (for example a
+		# worker-created secondary worktree) positively says this generation is
+		# not enrolled for this task. Exclude it like a different enrolled task:
+		# preserved intact, never retired, and no longer refusing every launch.
+		echo "[dispatch_worker_launch] WORKTREE_REUSE_UNENROLLED_SEALED issue=#${issue} action=exclude_from_reuse" >>"${LOGFILE:-/dev/null}"
+		return 0
+		;;
+	*) return 1 ;;
+	esac
 	if jq -e --arg issue "$issue" --arg repo "$repo" \
 		'.task.issue == $issue and .task.repo == $repo' <<<"$record" >/dev/null; then
 		printf 'sealed\n'
