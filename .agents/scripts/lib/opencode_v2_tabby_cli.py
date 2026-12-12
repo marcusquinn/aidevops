@@ -90,6 +90,9 @@ def _plan_error(args: argparse.Namespace, ctx: Ctx, plan: list[dict[str, Any]], 
     no_db = ctx.v2_db is None or ctx.data_dir is None
     if plan and no_db and not args.dry_run:
         return "Isolated V2 database not found."
+    if (plan and ctx.v2_db is not None and ctx.data_dir is not None
+            and ctx.v2_db.resolve() != (ctx.data_dir / "opencode" / "opencode.db").resolve()):
+        return "V2 database does not match the configured runtime data home; nothing applied."
     return ""
 
 
@@ -140,7 +143,7 @@ def _rollback(run_id: str) -> int:
     for receipt in active:
         for line in redirect.rollback_receipt(receipt):
             print(line)
-        print(f"Rolled back {receipt['run_id']}; imported V2 sessions are kept.")
+        print(f"Rollback {receipt['run_id']}: {receipt['state']}; imported V2 sessions are kept.")
     return 0
 
 

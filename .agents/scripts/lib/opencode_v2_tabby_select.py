@@ -87,7 +87,8 @@ def _validate_pick(item: dict[str, Any], sid: str) -> str:
     ref, kind, ids = item["ref"], item["kind"], [c["id"] for c in item["candidates"]]
     if kind in _UNCHANGED_KINDS:
         return f"{ref}: {_KIND_NOTE[kind]}"
-    if kind in _EXPLICIT_KINDS and not sid:
+    archived = any(c.get("archived") for c in item["candidates"])
+    if (kind in _EXPLICIT_KINDS or archived) and not sid:
         return f"{ref}: needs explicit REF=SESSION_ID ({_KIND_NOTE[kind]})"
     if sid and sid not in ids:
         return f"{ref}: {sid} is not a candidate for this tab"
@@ -121,7 +122,8 @@ def resolve_selection(
     errors: list[str] = []
     if args.select_confident:
         chosen.update({c["ref"]: c["candidates"][0]["id"] for c in classified
-                       if c["kind"] in CONFIDENT_KINDS and len(c["candidates"]) == 1})
+                       if c["kind"] in CONFIDENT_KINDS and len(c["candidates"]) == 1
+                       and not c["candidates"][0].get("archived")})
     redirected = redirect.active_sessions()
     for spec in args.select:
         ref, _, sid = spec.partition("=")

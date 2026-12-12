@@ -15,13 +15,25 @@ MARKER_MJS="${SCRIPTS}/../plugins/opencode-aidevops/session-recovery-marker.mjs"
 PASS=0
 FAIL=0
 pass() {
-	printf '  PASS: %s\n' "$1"
+	local message="$1"
+	printf '  PASS: %s\n' "$message"
 	PASS=$((PASS + 1))
 	return 0
 }
 fail() {
-	printf '  FAIL: %s\n' "$1" >&2
+	local message="$1"
+	printf '  FAIL: %s\n' "$message" >&2
 	FAIL=$((FAIL + 1))
+	return 0
+}
+
+if command -v shasum >/dev/null 2>&1; then
+	SHA256=(shasum -a 256)
+else
+	SHA256=(sha256sum)
+fi
+sha256() {
+	"${SHA256[@]}" "$@" || return 1
 	return 0
 }
 
@@ -142,6 +154,10 @@ tokens = [
 ]
 recovery_json.with_name("ambiguous.json").write_text(json.dumps(tokens))
 tokens[-2] = tab("AlreadyV2", projects["e"], "OC | v2", args="exec aidevops opencode2 --tabby-shell")
+tokens.extend([
+    tab("Busy", projects["e"], "OC | no matching busy session", extra={"savedState": {"busy": True, "pid": os.getpid()}}),
+    tab("Suspended", projects["e"], "OC | no matching suspended session", extra={"suspended": True, "lazy": True}),
+])
 recovery_json.write_text(json.dumps(tokens))
 PY
 
@@ -206,12 +222,12 @@ ref_of() { # ref_of <profile-name> from preview output
 }
 
 printf 'Test 1: preview is read-only, classifies kinds and hides tab data\n'
-rec_hash=$(sha256sum "$RECOVERY_JSON" | awk '{print $1}')
-v2_hash=$(sha256sum "$V2_DB" | awk '{print $1}')
+rec_hash=$(sha256 "$RECOVERY_JSON" | awk '{print $1}')
+v2_hash=$(sha256 "$V2_DB" | awk '{print $1}')
 PREVIEW=$(mig tabby preview --recovery-json "$RECOVERY_JSON" 2>&1)
 if grep -q 'already-v2=1' <<<"$PREVIEW" && grep -q 'exact=3' <<<"$PREVIEW" && grep -q 'suffix=1' <<<"$PREVIEW" &&
 	grep -q 'title=1' <<<"$PREVIEW" && grep -q 'archive=1' <<<"$PREVIEW" && grep -q 'stale-marker=1' <<<"$PREVIEW" &&
-	grep -q 'none=1' <<<"$PREVIEW" && grep -q 'unrelated=1' <<<"$PREVIEW"; then
+	grep -q 'none=3' <<<"$PREVIEW" && grep -q 'unrelated=1' <<<"$PREVIEW"; then
 	pass "preview classifies exact/suffix/title/archive/stale/none/unrelated/already-v2"
 else
 	fail "preview classification unexpected: $PREVIEW"
@@ -221,7 +237,7 @@ if ! grep -qE 'do-not-print|widget|whatever' <<<"$PREVIEW"; then
 else
 	fail "preview leaked tab data: $PREVIEW"
 fi
-if grep -q 'duplicate of' <<<"$PREVIEW" && [[ "$rec_hash" == "$(sha256sum "$RECOVERY_JSON" | awk '{print $1}')" && "$v2_hash" == "$(sha256sum "$V2_DB" | awk '{print $1}')" ]]; then
+if grep -q 'duplicate of' <<<"$PREVIEW" && [[ "$rec_hash" == "$(sha256 "$RECOVERY_JSON" | awk '{print $1}')" && "$v2_hash" == "$(sha256 "$V2_DB" | awk '{print $1}')" ]]; then
 	pass "duplicate tabs flagged; recovery data and V2 database unchanged"
 else
 	fail "duplicate flag missing or data modified"
@@ -256,7 +272,7 @@ fi
 [[ ! -e "${RECOVERY_ROOT}/v2-migration" ]] && pass "rejected selections wrote nothing" || fail "rejected selections wrote state"
 
 printf 'Test 3: parity failure blocks redirect (pre-fix incomplete assistant message)\n'
-EXACT_BEFORE=$(sha256sum "${RECOVERY_ROOT}/ses_exact0000001/recovery.json" | awk '{print $1}')
+EXACT_BEFORE=$(sha256 "${RECOVERY_ROOT}/ses_exact0000001/recovery.json" | awk '{print $1}')
 DEFECT_REF=$(ref_of Defect)
 fail_out=$(mig tabby apply --recovery-json "$RECOVERY_JSON" --select "$DEFECT_REF" 2>&1 || true)
 if grep -q 'Parity check failed for ses_defect000006: assistant-incomplete' <<<"$fail_out" &&
@@ -282,7 +298,7 @@ if grep -q 'Redirected 4 tab(s) to V2 after full transcript parity' <<<"$apply_o
 else
 	fail "apply output unexpected: $apply_out"
 fi
-if python3 - "$RECOVERY_ROOT" "$V2_DB" <<'PY'
+if python3 - "$RECOVERY_ROOT" "$V2_DB" <<'PY'; then
 import json, os, sqlite3, stat, sys
 from pathlib import Path
 root, v2 = Path(sys.argv[1]), sys.argv[2]
@@ -303,7 +319,6 @@ with sqlite3.connect(v2) as c:
     rows = c.execute("SELECT data FROM session_message WHERE session_id='ses_title0000003' AND type='assistant'").fetchall()
     assert rows and "completed" in json.loads(rows[0][0])["time"]
 PY
-then
 	pass "V2 markers, 3 one-shot claims, 0600 receipt without tab data, V1 marker backup, assistant completion present"
 else
 	fail "post-apply state assertions failed"
@@ -319,10 +334,45 @@ else
 	pass "node unavailable: resolver dry run skipped"
 fi
 
+if python3 - "$SCRIPTS" "$RECOVERY_JSON" <<'PY'; then
+import json, os, subprocess, sys
+from pathlib import Path
+scripts, snapshot = Path(sys.argv[1]), Path(sys.argv[2])
+sys.path.insert(0, str(scripts / "lib"))
+from tabby_recovery_tabs import extract_tabs
+from tabby_opencode_recovery import classify_tab
+before = snapshot.read_bytes()
+tokens = json.loads(before)
+leaves = extract_tabs(tokens)
+for name in ("Busy", "Suspended"):
+    tab = next(t for t in leaves if t.profile == name)
+    assert classify_tab(tab, [], Path(os.environ["AIDEVOPS_WORK_DIR"]))["kind"] == "none"
+assert tokens[-2]["savedState"]["busy"] and tokens[-1]["suspended"] and tokens[-1]["lazy"]
+stub = snapshot.parent / "bin"
+stub.mkdir()
+for binary, version in (("opencode", "1.19.6"), ("opencode2", "2.4.6")):
+    p = stub / binary
+    p.write_text("#!/bin/sh\nprintf '%s\\n' '" + version + "'\n")
+    p.chmod(0o700)
+env = dict(os.environ, PATH=str(stub) + os.pathsep + os.environ["PATH"],
+           OPENCODE_BIN=str(stub / "opencode"), OPENCODE_V2_BIN=str(stub / "opencode2"),
+           AIDEVOPS_OPENCODE_PROFILE="v2")
+root = Path(os.environ["AIDEVOPS_WORK_DIR"]) / "opencode-tabby-recovery"
+for sid in ("ses_exact0000001", "ses_suffix00AAAA1234BB", "ses_title0000003", "ses_arch0000004"):
+    out = subprocess.check_output(["bash", str(scripts / "opencode-launcher-helper.sh"),
+                                   "--tabby-shell", "--dry-run"], cwd=root / sid, env=env, text=True)
+    assert "opencode2" in out and "--session" in out and sid in out, out
+assert snapshot.read_bytes() == before
+PY
+	pass "busy/suspended tabs remain unmatched and unchanged; actual launcher dry runs use exact V2 resume IDs"
+else
+	fail "busy/suspended or exact launcher dry-run assertions failed"
+fi
+
 printf 'Test 5: idempotence and status\n'
-markers_before=$(sha256sum "${RECOVERY_ROOT}"/ses_*/recovery.json | sha256sum | awk '{print $1}')
+markers_before=$(sha256 "${RECOVERY_ROOT}"/ses_*/recovery.json | sha256 | awk '{print $1}')
 again=$(mig tabby apply --recovery-json "$RECOVERY_JSON" "${SELECTIONS[@]}" 2>&1 || true)
-markers_after=$(sha256sum "${RECOVERY_ROOT}"/ses_*/recovery.json | sha256sum | awk '{print $1}')
+markers_after=$(sha256 "${RECOVERY_ROOT}"/ses_*/recovery.json | sha256 | awk '{print $1}')
 receipt_count=$(find "${RECOVERY_ROOT}/v2-migration/receipts" -name '*.json' | wc -l | tr -d ' ')
 if grep -q 'Idempotent no-op' <<<"$again" && [[ "$markers_before" == "$markers_after" && "$receipt_count" -eq 1 ]]; then
 	pass "second apply is a no-op (no new receipt, markers unchanged)"
@@ -344,6 +394,14 @@ else
 fi
 
 printf 'Test 6: rollback restores V1 markers and removes claims\n'
+python3 - "$RECOVERY_ROOT" <<'PY'
+import json, sys
+from pathlib import Path
+p = Path(sys.argv[1]) / "ses_exact0000001" / "recovery.json"
+data = json.loads(p.read_text())
+data.update(owner_pid=123456, owner_start="normal V2 launch")
+p.write_text(json.dumps(data))
+PY
 touch "${RECOVERY_ROOT}/ses_suffix00AAAA1234BB/.interrupted.tmp"
 rb_out=$(bash "$SWITCH_HELPER" migrate-tabby-sessions rollback 2>&1)
 if [[ -f "${RECOVERY_ROOT}/ses_suffix00AAAA1234BB/.interrupted.tmp" && ! -e "${RECOVERY_ROOT}/ses_suffix00AAAA1234BB/recovery.json" ]]; then
@@ -351,7 +409,7 @@ if [[ -f "${RECOVERY_ROOT}/ses_suffix00AAAA1234BB/.interrupted.tmp" && ! -e "${R
 else
 	fail "nonempty marker directory mishandled"
 fi
-if cmp -s <(sha256sum <"${RECOVERY_ROOT}/ses_exact0000001/recovery.json") <(printf '%s  -\n' "$EXACT_BEFORE") &&
+if [[ "$(sha256 "${RECOVERY_ROOT}/ses_exact0000001/recovery.json" | awk '{print $1}')" == "$EXACT_BEFORE" ]] &&
 	[[ ! -e "${RECOVERY_ROOT}/ses_title0000003" && ! -e "${RECOVERY_ROOT}/ses_arch0000004" ]] &&
 	[[ -z "$(find "${RECOVERY_ROOT}/launch-claims" -name '*.claim' 2>/dev/null)" ]] && grep -q 'V1 marker restored' <<<"$rb_out"; then
 	pass "rollback restores the original V1 marker byte-for-byte and removes created markers and claims"
@@ -363,6 +421,64 @@ if grep -q 'No active receipt' <<<"$rb2"; then
 	pass "second rollback is a no-op"
 else
 	fail "second rollback not a no-op"
+fi
+
+printf 'Test 7: fail-closed selection and recovery edge cases\n'
+if python3 - "$SCRIPTS" "$RECOVERY_JSON" "$V2_DB" <<'PY'; then
+import argparse, json, os, sys, time
+from pathlib import Path
+scripts, snapshot, db = map(Path, sys.argv[1:])
+sys.path.insert(0, str(scripts))
+sys.path.insert(0, str(scripts / "lib"))
+import opencode_v2_tabby_redirect as r
+from opencode_v2_tabby_cli import _plan_error
+from opencode_v2_tabby_select import Ctx, resolve_selection
+from tabby_opencode_recovery import SessionRow, _suffix_match
+from tabby_recovery_tabs import TabLeaf
+from tabby_recovery_storage import load_recovery
+args = argparse.Namespace(select_confident=True, select=[], dry_run=False)
+item = {"ref": "t1-000000", "kind": "exact", "candidates": [{"id": "ses_archive123456", "archived": True}]}
+assert resolve_selection(args, [item]) == ([], [])
+args.select = [item["ref"]]
+assert resolve_selection(args, [item])[1]
+args.select = [item["ref"] + "=ses_archive123456"]
+assert len(resolve_selection(args, [item])[0]) == 1
+tab = TabLeaf("ref", 1, "profile", "/different", "OC | unrelated ABCDEF123", "opencode", "v1", False)
+assert not _suffix_match(tab, [SessionRow("ses_ABCDEF123", "/repo/related", "", False, "db")])
+try:
+    load_recovery("", str(snapshot.parent))
+    raise AssertionError("raw storage must be rejected")
+except ValueError as exc:
+    assert "--recovery-json" in str(exc)
+ctx = Ctx([], [], db.with_name("other.db"), Path("service.json"), db.parent.parent)
+assert "data home" in _plan_error(args, ctx, [{"directory": str(snapshot.parent), "session_id": "ses_test123456"}], False)
+root = r.recovery_root()
+sid = "ses_edgecase123456"
+entry = {"ref": "edge", "kind": "exact", "session_id": sid, "directory": str(snapshot.parent), "claim_directory": ""}
+with r.migration_lock():
+    path = r.apply_plan("edge-test", "backup", [entry], db.parent.parent, 1)
+    receipt = next(x for x in r.load_receipts() if x["run_id"] == "edge-test")
+    marker = root / sid / "recovery.json"
+    original = marker.read_bytes()
+    marker.write_text("{}")
+    r.rollback_receipt(receipt)
+    assert receipt["state"] == "applying" and marker.read_text() == "{}"
+    marker.write_bytes(original)
+    r.rollback_receipt(receipt)
+    assert receipt["state"] == "rolled_back" and not marker.exists()
+claim = root / "launch-claims" / "expired.claim"
+claim.write_text("created=" + str(int(time.time()) - 121))
+assert r.entry_status({"claim_file": str(claim)}) == "expired"
+claim.unlink()
+# A journal prepared before the first mutation must also be reversible.
+receipt = {"run_id": "prepared-test", "state": "applying", "entries": [{
+    **entry, "progress": "prepared", "marker_action": "created", "marker_sha256": "unused", "claim_file": ""}]}
+r.rollback_receipt(receipt)
+assert receipt["state"] == "rolled_back"
+PY
+	pass "archive consent, project identity, raw-storage refusal, runtime path binding, expiry and retryable rollback"
+else
+	fail "fail-closed edge-case assertions failed"
 fi
 
 printf '\nResults: %d passed, %d failed\n' "$PASS" "$FAIL"

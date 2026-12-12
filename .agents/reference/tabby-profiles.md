@@ -165,8 +165,12 @@ opt out. With V2's own tab strip disabled (`"tabs": {"mode": "off"}` in V2
 
 `aidevops opencode-runtime migrate-tabby-sessions <preview|apply|status|rollback>`
 selects V1 conversations from Tabby's saved workspace (`tabsRecovery`), not just
-live TUIs. Input is an exported JSON file (`--recovery-json`) or a copy-then-scan
-of the Chromium Local Storage directory (`--tabby-storage`); Tabby's configuration
+live TUIs. Input is an exported JSON file (`--recovery-json`). Raw Chromium
+LevelDB scanning is unsafe (deleted, fragmented or stale records); without a
+logical storage reader, `--tabby-storage` refuses and requires the JSON export.
+Export only `localStorage.getItem('tabsRecovery')` using Tabby's developer tools
+to a private local UTF-8 JSON file, not the entire local storage or a screenshot.
+Do not post the export in issues or chat. Tabby's configuration
 and Chromium storage are never written, so unrelated tabs, splits, profile names,
 colours, order and lazy start are untouched. Close Tabby before restoring.
 
@@ -175,7 +179,7 @@ never titles, env or arguments:
 
 | Kind | Evidence | Selection |
 |------|----------|-----------|
-| `exact` | tab cwd is a V1 recovery marker with a known session | `--select REF` or `--select-confident` |
+| `exact` | tab cwd is a V1 recovery marker with a known session | `--select REF` or `--select-confident`; archives always require `REF=SESSION_ID` |
 | `suffix` | unique session-ID suffix in the title plus the project | `--select REF` or `--select-confident` |
 | `title` | truncated title only, same directory | `--select REF=SESSION_ID` |
 | `archive` | match lives in a sealed archive | `--select REF=SESSION_ID` |
@@ -190,8 +194,13 @@ by a V2 marker (the V1 marker is backed up). Other kinds arm a one-shot launch
 claim for the tab's project directory, valid until `--claim-ttl-hours` (default
 72); the next V2-aware `--tabby-shell` launch consumes it. A 0600 receipt under
 `opencode-tabby-recovery/v2-migration/receipts/` records the run; re-running is
-a no-op. `status` shows pending or consumed claims; `rollback` restores V1
+a no-op. `status` shows pending, expired or consumed claims; `rollback` restores V1
 markers and removes unconsumed claims (imported V2 sessions are kept).
+Normal V2 process-owner updates do not prevent rollback. Unrelated marker changes
+are left untouched and the receipt remains retryable. Busy/suspended tabs are not
+restarted or awakened; changes take effect only at a subsequent launcher start.
+Directory claims assume the exported workspace is still current: do not open new
+OpenCode tabs in a claimed directory before consuming or rolling back the claim.
 
 For manual one-off profiles that should run OpenCode and then leave a shell open,
 use the same non-interactive login command instead of mixing `-i` and `-c`:

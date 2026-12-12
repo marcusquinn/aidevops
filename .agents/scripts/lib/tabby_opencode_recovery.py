@@ -4,8 +4,8 @@
 
 Scope is deliberately limited to recovery data: it extracts local-tab leaves
 (profile name, cwd, title, launch string), classifies each tab against known V1
-sessions and never writes Tabby configuration or Chromium storage. Storage
-input is always copied to a private temporary snapshot before it is scanned.
+sessions and never writes Tabby configuration or Chromium storage. Input must
+be an exported logical tabsRecovery value, never a scan of raw LevelDB records.
 """
 
 from __future__ import annotations
@@ -76,14 +76,12 @@ def _candidate(row: SessionRow) -> dict[str, Any]:
 
 def _suffix_match(tab: TabLeaf, sessions: list[SessionRow]) -> list[SessionRow]:
     tokens = set(_TOKEN_RE.findall(tab.title))
-    title = tab.title.casefold()
     hits: dict[str, SessionRow] = {}
     for token in tokens:
         for row in sessions:
             if row.id.endswith(token) and token != row.id and len(token) < len(row.id):
                 same_dir = _real(row.directory) == _real(tab.cwd)
-                named = os.path.basename(row.directory).casefold() in title
-                if same_dir or named:
+                if same_dir:
                     hits[row.id] = row
     return list(hits.values())
 
