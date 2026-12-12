@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
-"""Render agy's window title from its JSON stdin, without touching conversations."""
+"""Render Antigravity session labels without modifying stored conversations."""
 
 from __future__ import annotations
 
@@ -21,6 +21,24 @@ def session_address(session_id: str) -> str:
     if not session_id.startswith("agy_") or not re.fullmatch(r"[A-Za-z0-9]{6}", session_id[-6:]):
         return ""
     return "@" + session_id[-6:].lower()
+
+
+def session_start_message(message: str, record: dict[str, Any] | None) -> dict[str, Any]:
+    """Label the App's start message only when there is a registered session."""
+    if not record:
+        return {"systemMessage": message}
+    address = session_address(record["session_id"])
+    identity = f"handle: {record['handle']}, id: {record['session_id']}"
+    result: dict[str, Any] = {}
+    if address:
+        identity += f", address: {address}"
+        result["metadata"] = {"user_markdown": f"Session address: `{address}`"}
+    result["systemMessage"] = (
+        f"{message} Session bus active ({identity}): "
+        "coordinate with other live Antigravity and OpenCode sessions via "
+        "'aidevops sessions list|who|send|ask|reply|inbox'."
+    )
+    return result
 
 
 def window_title(payload: dict[str, Any]) -> str:
