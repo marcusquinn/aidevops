@@ -4,34 +4,11 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
+from opencode_v2_history_values import _nonneg_float, _nonneg_int, _parse_json_obj
+
 _VALID_FINISH = frozenset({"stop", "length", "tool-calls", "content-filter", "error", "unknown"})
-
-
-def _parse_json_obj(raw: Any) -> dict[str, Any]:
-    if isinstance(raw, dict):
-        return raw
-    if not isinstance(raw, str) or not raw.strip():
-        return {}
-    try:
-        parsed = json.loads(raw)
-    except ValueError:
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
-
-
-def _nonneg_int(value: Any, default: int = 0) -> int:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return default
-    return max(0, int(value))
-
-
-def _nonneg_float(value: Any) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return 0.0
-    return max(0.0, float(value))
 
 
 def topological_session_order(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -166,25 +143,26 @@ def _completed_time(time_obj: dict[str, Any], msg_row: dict[str, Any], created: 
     return max(created, completed)
 
 
+def _user_text(parts: list[dict[str, Any]]) -> str:
+    datas = [_parse_json_obj(p.get("data")) for p in parts]
+    texts = [d.get("text", "") for d in datas if d.get("type") == "text"]
+    return "\n".join(t for t in texts if isinstance(t, str))
+
+
 def project_message(
     msg_row: dict[str, Any], parts: list[dict[str, Any]]
 ) -> dict[str, Any] | None:
     """Map one V1 message row + ordered parts to V2 Session.Message.Info."""
     raw_id = str(msg_row.get("id") or "")
-    msg_id = raw_id if raw_id.startswith("msg_") else f"msg_{raw_id}" if raw_id else ""
-    if not msg_id:
+    if not raw_id:
         return None
+    msg_id = raw_id if raw_id.startswith("msg_") else f"msg_{raw_id}"
     mdata = _parse_json_obj(msg_row.get("data"))
-    time_obj = mdata.get("time") if isinstance(mdata.get("time"), dict) else {}
+    time_obj = _parse_json_obj(mdata.get("time"))
     created = _nonneg_int(time_obj.get("created"), _nonneg_int(msg_row.get("time_created")))
     role = mdata.get("role")
     if role == "user":
-        texts = [
-            _parse_json_obj(p.get("data")).get("text", "")
-            for p in parts
-            if _parse_json_obj(p.get("data")).get("type") == "text"
-        ]
-        return {"id": msg_id, "type": "user", "time": {"created": created}, "text": "\n".join(t for t in texts if isinstance(t, str))}
+        return {"id": msg_id, "type": "user", "time": {"created": created}, "text": _user_text(parts)}
     if role != "assistant":
         return None
     item: dict[str, Any] = {
@@ -204,17 +182,29 @@ def project_message(
     return item
 
 
+def _full_content(projected: dict[str, Any] | None, parts: list[dict[str, Any]]) -> bool:
+    if projected is None:
+        return False
+    if projected["type"] != "user":
+        return len(projected["content"]) == len(parts)
+    data = (_parse_json_obj(part.get("data")) for part in parts)
+    return all(d.get("type") == "text" and isinstance(d.get("text"), str) for d in data)
+
+
 def build_import_payload(
     session_row: dict[str, Any],
     messages_with_parts: list[tuple[dict[str, Any], list[dict[str, Any]]]],
+    *, require_full_content: bool = False,
 ) -> dict[str, Any] | None:
     """Build exact V2 POST /api/experimental/session/import request body."""
     info = project_session_info(session_row)
     if info is None:
         return None
-    messages = [
-        projected
-        for msg_row, parts in messages_with_parts
-        if (projected := project_message(msg_row, parts)) is not None
-    ]
+    messages = []
+    for msg_row, parts in messages_with_parts:
+        projected = project_message(msg_row, parts)
+        if require_full_content and not _full_content(projected, parts):
+            return None
+        if projected is not None:
+            messages.append(projected)
     return {"info": info, "messages": messages, "location": info["location"]}
