@@ -130,6 +130,8 @@ Delete those scratch body files (and any additional superseded source body files
 
 **Dispatch handoff:** \`auto-dispatch\` and \`${successor_status}\` are also mandatory. Keep exactly one \`status:*\` label on the successor: \`${successor_status}\` — ${status_rationale} The consolidated successor marker and this explicit handoff must both be present before \`_has_consolidated_label\` permits implementation dispatch; the fill-floor enumerator also needs the available status, and the pre-claim gate holds a \`status:blocked\` successor until its blocker is released.
 
+**Inherited holds (GH#42779):** a \`status:blocked\` successor also keeps the parent's blocked reason label (\`needs-ai-recovery\`, \`needs-dependency\`, \`needs-maintainer-input\`, \`needs-credentials\` or \`needs-source-access\`); a \`status:available\` successor copies none of them. Never copy the parent's stale-recovery or terminal-blocker marker comments: the exact \`_Supersedes\` line is the machine-readable reference that lets blocker recovery surface the inherited hold and \`dispatch-dedup-helper.sh release-stale-recovery\` accept the parent's escalation.
+
    Record the new issue number; it replaces \`<NEW_NUM>\` in the commands below.
 
 4. **Close every superseded parent and verify each handoff.** Run all five commands below for #${parent_num}, then repeat them for every additional issue passed as \`--parent\` in step 3, substituting that issue number in every command (including dependency repointing and the state check). Every command must succeed:

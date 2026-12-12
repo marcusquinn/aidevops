@@ -902,6 +902,60 @@ for initial_state in blocked available; do
 	fi
 done
 
+# GH#42779: a consolidated successor that inherited the t2008 fuse has no
+# escalation marker of its own; its _Supersedes line references the parent's.
+# Args: $1 successor labels JSON fragment, $2 parent comments JSON pages.
+gh42779_release() {
+	local labels="$1" parent_pages="$2"
+	GH_TEST_LABELS="$labels" GH_TEST_PARENT="$parent_pages" bash -c '
+	source "$1" help >/dev/null
+	GH_TEST_STATE=blocked
+	gh() {
+		case "$2" in
+		user) printf "maintainer\n" ;;
+		*/permission) printf "admin\n" ;;
+		*/issues/99990/comments) printf "%s\n" "$GH_TEST_PARENT" ;;
+		*/comments) printf "%s\n" "[[{\"created_at\":\"2026-01-01T00:00:02Z\",\"body\":\"Superseded spec discussion\"}]]" ;;
+		*/issues/99999)
+			jq -nc --arg state "$GH_TEST_STATE" --argjson labels "[${GH_TEST_LABELS}]" \
+				"{state:\"open\",assignees:[],body:\"_Supersedes #99990 — this issue is the consolidated spec._\nmerged\",
+				labels:(if \$state == \"available\" then [{name:\"status:available\"},{name:\"auto-dispatch\"},{name:\"consolidated\"}] else \$labels end)}" ;;
+		esac
+	}
+	gh_issue_comment() { printf "COMMENT %s\n" "$*" >&2; return 0; }
+	set_issue_status() { printf "STATUS\n" >&2; GH_TEST_STATE=available; return 0; }
+	_ddh_release_stale_recovery 99999 owner/repo reviewed
+' bash "${TEST_SCRIPTS_DIR}/dispatch-dedup-helper.sh" 2>&1
+	return 0
+}
+gh42779_labels='{"name":"status:blocked"},{"name":"needs-ai-recovery"},{"name":"consolidated"},{"name":"auto-dispatch"}'
+gh42779_escalated='[[{"created_at":"2026-01-01T00:00:01Z","body":"<!-- stale-recovery-tick:escalated -->"}]]'
+release_result=$(gh42779_release "$gh42779_labels" "$gh42779_escalated")
+if [[ "$release_result" == *COMMENT*"inherited from superseded #99990"* && "$release_result" == *STATUS* &&
+	"$release_result" == *STALE_RECOVERY_RELEASED* ]]; then
+	print_result "Consolidated successor releases the parent's inherited escalation (GH#42779)" 0
+else
+	print_result "Consolidated successor releases the parent's inherited escalation (GH#42779)" 1 "$release_result"
+fi
+release_result=$(gh42779_release "$gh42779_labels" '[[{"created_at":"2026-01-01T00:00:01Z","body":"<!-- stale-recovery-tick:escalated -->"},{"created_at":"2026-01-01T00:00:02Z","user":{"login":"maintainer"},"author_association":"OWNER","body":"<!-- stale-recovery-release:verified -->"}]]')
+if [[ "$release_result" == *"inherited consolidation escalation"* && "$release_result" != *COMMENT* && "$release_result" != *STATUS* ]]; then
+	print_result "Released parent escalation is not inherited" 0
+else
+	print_result "Released parent escalation is not inherited" 1 "$release_result"
+fi
+release_result=$(gh42779_release '{"name":"status:blocked"},{"name":"needs-ai-recovery"},{"name":"needs-dependency"},{"name":"consolidated"}' "$gh42779_escalated")
+if [[ "$release_result" != *COMMENT* && "$release_result" != *STATUS* ]]; then
+	print_result "Inherited dependency hold is not released as a stale-recovery fuse" 0
+else
+	print_result "Inherited dependency hold is not released as a stale-recovery fuse" 1 "$release_result"
+fi
+release_result=$(gh42779_release '{"name":"status:blocked"},{"name":"needs-ai-recovery"}' "$gh42779_escalated")
+if [[ "$release_result" != *COMMENT* && "$release_result" != *STATUS* ]]; then
+	print_result "Unconsolidated issue cannot borrow another issue's escalation" 0
+else
+	print_result "Unconsolidated issue cannot borrow another issue's escalation" 1 "$release_result"
+fi
+
 # =============================================================================
 # Summary
 # =============================================================================

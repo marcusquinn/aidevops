@@ -1666,6 +1666,59 @@ _ddh_main_issue_command() {
 	esac
 }
 
+# Latest stale-recovery marker state of a comment-pages JSON: escalated, retry
+# (same-maintainer OWNER/MEMBER release marker), none, or invalid.
+# shellcheck disable=SC2016 # jq variables are supplied via --arg
+_DDH_STALE_RELEASE_STATE_JQ='
+	[.[][] | select((.body // "")
+		| test("<!-- stale-recovery-tick:escalated|<!-- stale-recovery-release:verified -->"))]
+	| sort_by(.created_at, .id) | last
+	| if . == null then "none"
+	  elif ((.body // "")
+		| contains("<!-- stale-recovery-tick:escalated")) then "escalated"
+	  elif ((.body // "")
+		| contains("<!-- stale-recovery-release:verified -->"))
+		and (.author_association | IN($owner, $member))
+		and .user.login == $login then "retry"
+	  else "invalid" end'
+
+# GH#42779: a consolidated successor created while its parent held the t2008
+# fuse inherits status:blocked + needs-ai-recovery without the escalation
+# comment. Its mandatory `_Supersedes #P — this issue is the consolidated
+# spec._` line is the machine-readable reference: print the first superseded
+# same-repo parent whose current marker is an escalation. Returns 1 when the
+# issue is not such a successor or no parent holds a current escalation.
+#aidevops:trust-boundary
+_ddh_inherited_stale_escalation() {
+	local issue_json="$1" repo_slug="$2"
+	local parent="" parents="" parent_comments="" parent_state=""
+	# Only the bare AI-recovery fuse: a human or dependency companion owns its hold.
+	# shellcheck disable=SC2016 # jq variables are supplied via --arg
+	printf '%s' "$issue_json" | jq -e --arg blocked status:blocked '
+		[.labels[].name] as $l
+		| ($l | index("consolidated") != null) and ($l | index($blocked) != null)
+		and ($l | index("needs-ai-recovery") != null)
+		and ($l | all(. != "needs-dependency" and . != "needs-maintainer-input"
+			and . != "needs-credentials" and . != "needs-source-access"))
+	' >/dev/null 2>&1 || return 1
+	parents=$(printf '%s' "$issue_json" | jq -r '
+		[(.body // "") | split("\n")[] | sub("\r$"; "")
+			| capture("^_Supersedes #(?<n>[1-9][0-9]*) (—|-) this issue is the consolidated spec\\._$")?
+			| .n] | unique | .[:5][]
+	' 2>/dev/null) || return 1
+	while IFS= read -r parent; do
+		[[ "$parent" =~ ^[1-9][0-9]*$ ]] || continue
+		parent_comments=$(gh api "repos/${repo_slug}/issues/${parent}/comments" --paginate --slurp 2>/dev/null) || return 1
+		parent_state=$(printf '%s' "$parent_comments" | jq -r --arg login "" --arg owner OWNER --arg member MEMBER \
+			"$_DDH_STALE_RELEASE_STATE_JQ" 2>/dev/null) || return 1
+		if [[ "$parent_state" == escalated ]]; then
+			printf '%s\n' "$parent"
+			return 0
+		fi
+	done <<<"$parents"
+	return 1
+}
+
 # Release only the stale-recovery hold after a maintainer has reviewed the
 # worker attempts. The marker resets future tick accounting; other safety
 # labels and cryptographic approval requirements remain untouched.
@@ -1674,7 +1727,7 @@ _ddh_release_stale_recovery() {
 	local issue_number="$1" repo_slug="$2" reason="$3"
 	[[ "$issue_number" =~ ^[1-9][0-9]*$ && "$repo_slug" =~ ^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$ ]] || { printf '%s\n' 'release-stale-recovery: invalid issue number or repository slug' >&2; return 1; }
 	[[ ${#reason} -le 160 && "$reason" =~ ^[a-zA-Z0-9\ ,._:-]+$ ]] || { printf '%s\n' 'release-stale-recovery: reason must be <=160 chars of [A-Za-z0-9 ,._:-]' >&2; return 1; }
-	local login="" permission="" issue_json="" comments="" release_state=""
+	local login="" permission="" issue_json="" comments="" release_state="" inherited_from=""
 	login=$(gh api user --jq '.login' 2>/dev/null) || { printf '%s\n' 'release-stale-recovery: unable to retrieve caller login' >&2; return 1; }
 	[[ "$login" =~ ^[a-zA-Z0-9-]+$ ]] || { printf '%s\n' 'release-stale-recovery: invalid caller login' >&2; return 1; }
 	permission=$(gh api "repos/${repo_slug}/collaborators/${login}/permission" --jq '.permission' 2>/dev/null) || { printf '%s\n' 'release-stale-recovery: unable to retrieve caller permission' >&2; return 1; }
@@ -1693,19 +1746,14 @@ _ddh_release_stale_recovery() {
 		and ([.assignees[]] | length == 0) and (.pull_request == null)
 	' >/dev/null || { printf '%s\n' 'release-stale-recovery: issue must be open, unassigned, not a PR, have exactly one blocked or available status, and have no independent hold labels' >&2; return 1; }
 	comments=$(gh api "repos/${repo_slug}/issues/${issue_number}/comments" --paginate --slurp 2>/dev/null) || { printf '%s\n' 'release-stale-recovery: unable to retrieve issue comments' >&2; return 1; }
-	release_state=$(printf '%s' "$comments" | jq -r --arg login "$login" --arg owner OWNER --arg member MEMBER '
-		[.[][] | select((.body // "")
-			| test("<!-- stale-recovery-tick:escalated|<!-- stale-recovery-release:verified -->"))]
-		| sort_by(.created_at, .id) | last
-		| if ((.body // "")
-			| contains("<!-- stale-recovery-tick:escalated")) then "escalated"
-		  elif ((.body // "")
-			| contains("<!-- stale-recovery-release:verified -->"))
-			and (.author_association | IN($owner, $member))
-			and .user.login == $login then "retry"
-		  else "invalid" end
-	' 2>/dev/null) || { printf '%s\n' 'release-stale-recovery: unable to parse release state' >&2; return 1; }
-	[[ "$release_state" == escalated || "$release_state" == retry ]] || { printf '%s\n' 'release-stale-recovery: no current escalation marker or same-maintainer retry found' >&2; return 1; }
+	release_state=$(printf '%s' "$comments" | jq -r --arg login "$login" --arg owner OWNER --arg member MEMBER \
+		"$_DDH_STALE_RELEASE_STATE_JQ" 2>/dev/null) || { printf '%s\n' 'release-stale-recovery: unable to parse release state' >&2; return 1; }
+	# GH#42779: with no marker of its own, a consolidated successor may carry
+	# the superseded parent's escalation; release it as that escalation.
+	if [[ "$release_state" == none ]] && inherited_from=$(_ddh_inherited_stale_escalation "$issue_json" "$repo_slug"); then
+		release_state=escalated
+	fi
+	[[ "$release_state" == escalated || "$release_state" == retry ]] || { printf '%s\n' 'release-stale-recovery: no current escalation marker, inherited consolidation escalation or same-maintainer retry found' >&2; return 1; }
 	# Do not turn a newer independent circuit breaker into a dispatchable issue.
 	printf '%s' "$comments" | jq -e '
 		[.[][] | select((.body // "")
@@ -1715,10 +1763,13 @@ _ddh_release_stale_recovery() {
 	# Commit the reset event first. If the label transition failed, a verified
 	# same-maintainer marker allows an idempotent retry without another comment.
 	if [[ "$release_state" == escalated ]]; then
+		local inherited_line=""
+		[[ -z "$inherited_from" ]] ||
+			inherited_line=$'\n'"Hold inherited from superseded #${inherited_from} (consolidated spec); its escalation is released here."
 		gh_issue_comment "$issue_number" --repo "$repo_slug" \
 			--body "<!-- ops:start — workers: skip this comment, it is audit trail not implementation context -->
 <!-- stale-recovery-release:verified -->
-Stale-recovery dispatch hold reviewed and released by maintainer ${login}.
+Stale-recovery dispatch hold reviewed and released by maintainer ${login}.${inherited_line}
 Reason: ${reason}
 Other independent dispatch and review gates remain in force.
 <!-- ops:end -->" >/dev/null || { printf '%s\n' 'release-stale-recovery: unable to record release marker' >&2; return 1; }
