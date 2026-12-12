@@ -2,7 +2,8 @@
 # SPDX-FileCopyrightText: 2026 Marcus Quinn
 """Bounded installed-metadata and controller-store queries for hoisted cloning."""
 
-from contextlib import suppress
+from contextlib import closing, suppress
+import errno
 import json
 import os
 from pathlib import Path
@@ -69,6 +70,25 @@ def installed_store(modules):
         raise Rejected("hoisted-store-metadata-invalid") from None
 
 
+def _wait_query_exit(pid, deadline):
+    """Observe exit without reaping: the leader pins our group ID until cleanup."""
+    if hasattr(select, "kqueue"):  # macOS system Python lacks os.waitid.
+        event = select.kevent(pid, filter=select.KQ_FILTER_PROC, flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+                              fflags=select.KQ_NOTE_EXIT)
+        with closing(select.kqueue()) as queue:
+            events = queue.control([event], 1, max(0, deadline - time.monotonic()))
+        if not events or not events[0].fflags & select.KQ_NOTE_EXIT:
+            raise TimeoutError("store query exit not observed")
+        # Registration after an already exited child reports ESRCH on Darwin.
+        if events[0].flags & select.KQ_EV_ERROR and events[0].data != errno.ESRCH:
+            raise OSError("store query exit registration failed")
+        return
+    while os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is None:
+        if time.monotonic() >= deadline:
+            raise TimeoutError("store query exit timeout")
+        time.sleep(0.01)
+
+
 def _query_output(proc):
     """Share one timeout across pipe reads and exit, even for a noisy wrapper."""
     deadline = time.monotonic() + 10
@@ -78,8 +98,7 @@ def _query_output(proc):
             raise TimeoutError("store query timeout")
         chunk = os.read(proc.stdout.fileno(), QUERY_LIMIT + 1 - len(output))
         if not chunk:
-            if proc.wait(timeout=max(0, deadline - time.monotonic())) != 0:
-                raise ValueError("store query failed")
+            _wait_query_exit(proc.pid, deadline)
             return output.decode("utf-8").rstrip("\r\n")
         output.extend(chunk)
     raise ValueError("oversized store query")
@@ -94,10 +113,12 @@ def controller_store(pnpm, directory):
             try:
                 value = _query_output(proc)
             finally:
-                if proc.returncode is None:
-                    with suppress(ProcessLookupError):
-                        os.killpg(proc.pid, signal.SIGKILL)
-        if not value.startswith("/") or any(ord(char) < 32 for char in value):
+                # A wrapper can exit with children still running and stdio closed.
+                # Clean up only this private group, before Popen.__exit__ reaps it.
+                # Darwin returns EPERM when only the zombie leader remains.
+                with suppress(ProcessLookupError, PermissionError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+        if proc.returncode != 0 or not value.startswith("/") or any(ord(char) < 32 for char in value):
             raise ValueError("invalid store query")
         return Path(os.path.normpath(value))
     except (ValueError, OSError, subprocess.SubprocessError):
