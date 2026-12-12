@@ -67,6 +67,8 @@
 #                                 unclassified-hold listings per repo (default 21600)
 #   BLOCKER_RECOVERY_UNCLASSIFIED_MIN_AGE seconds an issue must be unchanged
 #                                 before it is queued as unclassified (default 86400)
+#   BLOCKER_RECOVERY_INHERITED_HOLD_MIN_AGE the same age for a consolidated
+#                                 successor's inherited hold (default 3600, GH#42779)
 #   BLOCKER_RECOVERY_UNCLASSIFIED_MAX new unclassified entries per pass (default 10);
 #                                 the stage shares the discovery cap
 #   BLOCKER_RECOVERY_HOLD_INTERVAL seconds between complete hold listings per repo (default 3600)
@@ -99,6 +101,14 @@ TBR_DISCOVERY_OVERLAP="${BLOCKER_RECOVERY_DISCOVERY_OVERLAP:-900}"
 TBR_UNCLASSIFIED_INTERVAL="${BLOCKER_RECOVERY_UNCLASSIFIED_INTERVAL:-21600}"
 TBR_UNCLASSIFIED_MIN_AGE="${BLOCKER_RECOVERY_UNCLASSIFIED_MIN_AGE:-86400}"
 TBR_UNCLASSIFIED_MAX="${BLOCKER_RECOVERY_UNCLASSIFIED_MAX:-10}"
+# GH#42779: a consolidated successor created already blocked inherits its
+# parent's hold with no record of its own, so no normal flow classifies it;
+# it waits only this long (default 3600) instead of the unclassified minimum.
+TBR_INHERITED_HOLD_MIN_AGE="${BLOCKER_RECOVERY_INHERITED_HOLD_MIN_AGE:-3600}"
+# Narrow the shorter age to the inherited AI hold, both at listing time and
+# on the fresh REST read. The latter must also verify the successor body.
+_TBR_AI_HOLD_JQ='def ai_hold: index("needs-ai-recovery") != null;'
+_TBR_INHERITED_LABELS_JQ="${_TBR_AI_HOLD_JQ}"'def inherited_labels: index("consolidated") != null and ai_hold;'
 # Labels that stop dispatch by themselves: their reason belongs to the label,
 # so neither re-arm projection nor unclassified intake touches such an issue.
 # Input: array of label names. #aidevops:trust-boundary
@@ -648,6 +658,7 @@ tbr_discover_unclassified() {
 	local dir="${TBR_ROOT}/unclassified" memo="${TBR_ROOT}/unclassified-evaluated"
 	mkdir -p "$dir" "$memo" || return 1
 	[[ "$TBR_UNCLASSIFIED_INTERVAL" =~ ^[0-9]+$ && "$TBR_UNCLASSIFIED_MIN_AGE" =~ ^[0-9]+$ ]] || return 2
+	[[ "$TBR_INHERITED_HOLD_MIN_AGE" =~ ^[0-9]+$ ]] || return 2
 	[[ "$TBR_UNCLASSIFIED_MAX" =~ ^[1-9][0-9]*$ ]] || return 2
 	local repos="" slug="" rkey="" last=0 now="" incomplete=0 rc=0
 	now=$(date +%s)
@@ -685,7 +696,8 @@ _tbr_unclassified_repo() {
 	list="${dir}/${rkey}.list"
 	if [[ ! -f "$list" ]]; then
 		printf 'blocker-recovery: checking stage=unclassified_list repo=%s\n' "$slug" >&2
-		listing=$(_tbr_unclassified_listing "$slug" "$((now - TBR_UNCLASSIFIED_MIN_AGE))") || return 2
+		listing=$(_tbr_unclassified_listing "$slug" "$((now - TBR_UNCLASSIFIED_MIN_AGE))" \
+			"$((now - TBR_INHERITED_HOLD_MIN_AGE))") || return 2
 		rm -f "${dir}/${rkey}.cursor"
 		_tbr_save_cursor "unclassified/${rkey}.list" "$listing" || return 2
 	fi
@@ -707,20 +719,23 @@ _tbr_unclassified_repo() {
 
 # Paginated listing of open status:blocked issues that pass every listing
 # filter: complete labels with no other hold, a complete native blockedBy set
-# with no open blocker, and updatedAt at or before the cutoff epoch. Prints
-# "number<TAB>updatedAt" sorted by number. Any read or shape failure fails
+# with no open blocker, and updatedAt at or before the cutoff epoch (or, for a
+# consolidated AI hold, the optional inherited cutoff; intake verifies the
+# successor body, GH#42779). Prints "number<TAB>updatedAt" sorted by number.
+# Any read or shape failure fails
 # (return 2) and prints nothing: an unreadable listing is never absence.
 _tbr_unclassified_listing() {
-	local repo="$1" cutoff="$2"
+	local repo="$1" cutoff="$2" inherited_cutoff="${3:-$2}"
 	local owner="${repo%%/*}" name="${repo#*/}" pages="" blocked=status:blocked
-	[[ "$cutoff" =~ ^-?[0-9]+$ ]] || return 2
+	[[ "$cutoff" =~ ^-?[0-9]+$ && "$inherited_cutoff" =~ ^-?[0-9]+$ ]] || return 2
 	# One label in the filter: a GraphQL labels list matches any entry.
 	# shellcheck disable=SC2016 # GraphQL variables are expanded by GitHub.
 	pages=$(gh api graphql --paginate --slurp -f owner="$owner" -f name="$name" -f label="$blocked" \
 		-f query='query($owner:String!,$name:String!,$label:String!,$endCursor:String){repository(owner:$owner,name:$name){issues(states:OPEN,labels:[$label],first:100,after:$endCursor){nodes{number updatedAt labels(first:50){nodes{name} pageInfo{hasNextPage}} blockedBy(first:20){nodes{state} pageInfo{hasNextPage}}} pageInfo{hasNextPage endCursor}}}}' \
 		2>/dev/null) || return 2
 	# shellcheck disable=SC2016 # jq variables are supplied via --arg/--argjson
-	printf '%s' "$pages" | jq -r --argjson cutoff "$cutoff" --arg blocked "$blocked" "${_TBR_SHAPE_JQ}${_TBR_OTHER_HOLDS_JQ}${_TBR_CLASSIFIED_COMPANION_JQ}"'
+	printf '%s' "$pages" | jq -r --argjson cutoff "$cutoff" --argjson inherited_cutoff "$inherited_cutoff" \
+		--arg blocked "$blocked" "${_TBR_SHAPE_JQ}${_TBR_OTHER_HOLDS_JQ}${_TBR_CLASSIFIED_COMPANION_JQ}${_TBR_INHERITED_LABELS_JQ}"'
 		if arr and length > 0
 			and all(.[]; (.errors // [] | length) == 0
 				and (.data.repository.issues.nodes | arr)
@@ -736,7 +751,8 @@ _tbr_unclassified_listing() {
 		| select(.labels.nodes | map(.name) | (index($blocked) != null) and (other_holds($blocked) | length == 0)
 			and (classified_companion | not))
 		| select(.blockedBy.pageInfo.hasNextPage == false and all(.blockedBy.nodes[]; .state == "CLOSED"))
-		| select((.updatedAt | fromdateiso8601) <= $cutoff)
+		| select((.updatedAt | fromdateiso8601) as $u | $u <= $cutoff
+			or ($u <= $inherited_cutoff and (.labels.nodes | map(.name) | inherited_labels)))
 		| "\(.number)\t\(.updatedAt)"
 	' 2>/dev/null || return 2
 	return 0
@@ -788,8 +804,16 @@ _tbr_unclassified_intake() {
 	updated=$(jq -r '.updated_at // ""' <<<"$issue_json")
 	updated_epoch=$(jq -nr --arg t "$updated" '$t | fromdateiso8601' 2>/dev/null) || return 2
 	[[ -z "$seen" || "$seen" != "$updated" ]] || return 0
-	# Changed since the listing: not unchanged for the minimum age yet.
-	[[ "$updated_epoch" -le $((now - TBR_UNCLASSIFIED_MIN_AGE)) ]] || return 0
+	# Changed since the listing: not unchanged for the minimum age yet. A
+	# consolidated successor's inherited hold has no flow that would classify
+	# it, so it waits only the shorter inherited-hold age (GH#42779).
+	if [[ "$updated_epoch" -gt $((now - TBR_UNCLASSIFIED_MIN_AGE)) ]]; then
+		[[ "$updated_epoch" -le $((now - TBR_INHERITED_HOLD_MIN_AGE)) ]] || return 0
+		jq -e "${_TBR_INHERITED_LABELS_JQ}"'
+			([.labels[]?.name] | inherited_labels) and
+			((.body // "") | test("(?m)^_Supersedes #[1-9][0-9]* (—|-) this issue is the consolidated spec\\._\\r?$"))
+		' <<<"$issue_json" >/dev/null 2>&1 || return 0
+	fi
 	_tbr_unclassified_labels_ok "$issue_json" || rc=$?
 	[[ "$rc" -lt 2 ]] || return 2
 	# Another hold label owns it, or a terminal-blocker record hands it to
@@ -865,7 +889,7 @@ _tbr_handle_markerless_hold() {
 	# not a retry. A peer marker excludes unclassified intake, but cannot
 	# authorize release. Retain only public evidence for the supervisor.
 	if [[ "$intake" == remote_observation ]] && _tbr_unclassified_labels_ok "$issue_json" &&
-		jq -e '[.labels[].name] | index("needs-ai-recovery") != null and
+		jq -e "${_TBR_AI_HOLD_JQ}"'[.labels[].name] | ai_hold and
 			(map(select(test("^status:"))) | length == 1)' <<<"$issue_json" >/dev/null; then
 		printf 'rearm_decision issue=%s reason=no_authoritative_evidence action=supervisor_review\n' "$issue" >&2
 		return 4

@@ -717,6 +717,59 @@ test_unclassified_hold_intake() {
 		exit 0
 	); then status=1; fi
 	print_result "unclassified status:blocked holds are queued under the per-pass cap, reported to the supervisor, retired when owned elsewhere, and never written" "$status"
+	test_inherited_consolidation_hold_intake
+	return 0
+}
+
+# GH#42779: a consolidated successor created already holding its parent's
+# status:blocked + needs-ai-recovery fuse has no record of its own; it is
+# reported once after the short inherited-hold age, not the unclassified day.
+test_inherited_consolidation_hold_intake() {
+	local status=0
+	if ! (
+		# shellcheck source=../terminal-blocker-recovery-helper.sh
+		source "${SCRIPT_DIR}/terminal-blocker-recovery-helper.sh"
+		TBR_ROOT="${TEST_ROOT}/inherited"
+		TBR_REPOS_JSON="${TEST_ROOT}/inherited-repos.json"
+		export TB_UNCLASSIFIED_FIXTURE="${TEST_ROOT}/inherited-fixture" TERMINAL_BLOCKER_SELF_LOGIN=runner-one
+		mkdir -p "$TB_UNCLASSIFIED_FIXTURE" || exit 1
+		_tbr_start_budget || exit 1
+		_tbr_init_dirs || exit 1
+		jq -nc '{initialized_repos:[{slug:"owner/repo",pulse:true}]}' >"$TBR_REPOS_JSON"
+		local two_hours="" fresh="" issue="" out="" rc=0 held=status:blocked,needs-ai-recovery,consolidated,auto-dispatch
+		local successor_body=$'_Supersedes #69 — this issue is the consolidated spec._\n\n## What\nmerged'
+		two_hours=$(date -u -d '@'"$(($(date +%s) - 7200))" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) ||
+			two_hours=$(date -u -r "$(($(date +%s) - 7200))" +%Y-%m-%dT%H:%M:%SZ) || exit 1
+		fresh=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+		# 70 is the inherited hold; 71 carries the label without the successor
+		# line; 72 is too fresh; 73 is ordinary; 74 lacks the AI companion.
+		_unclassified_listing_page "70|${two_hours}|${held}|CLOSED" "71|${two_hours}|${held}|" \
+			"72|${fresh}|${held}|" "73|${two_hours}|status:blocked,needs-ai-recovery|" \
+			"74|${two_hours}|status:blocked,consolidated|"
+		for issue in 70 71 72 73; do
+			_unclassified_issue "$issue" open "$two_hours" "$held"
+		done
+		_unclassified_issue 72 open "$fresh" "$held"
+		_unclassified_issue 73 open "$two_hours" status:blocked,needs-ai-recovery
+		jq -c --arg body "$successor_body" '.body = $body' "${TB_UNCLASSIFIED_FIXTURE}/issue-70.json" >"${TB_UNCLASSIFIED_FIXTURE}/issue-70.tmp" &&
+			mv "${TB_UNCLASSIFIED_FIXTURE}/issue-70.tmp" "${TB_UNCLASSIFIED_FIXTURE}/issue-70.json" || exit 1
+		gh() { _unclassified_gh "$@"; return $?; }
+		_tbr_dependency_unresolved() { return 1; }
+		_tbr_run_stage() { shift; "$@"; return $?; }
+		tbr_seed() { return 0; }
+		tbr_discover() { return 0; }
+		tbr_discover_holds() { return 0; }
+		set_issue_status() { exit 1; }
+		tbr_discover_unclassified 2>/dev/null || exit 1
+		[[ "$(find "${TBR_ROOT}/queue" -name '*.json' | wc -l | tr -d ' ')" == 1 ]] || exit 1
+		[[ "$(jq -r '.reason + " " + .intake' "${TBR_ROOT}/queue/owner--repo--70.json")" == "unknown unclassified_hold" ]] || exit 1
+		# Listing filters drop the fresh and ordinary holds without a read.
+		! rg -q 'issues/(72|73|74)' "${TB_UNCLASSIFIED_FIXTURE}/requests" || exit 1
+		out=$(tbr_pending 2>/dev/null) || rc=$?
+		[[ "$rc" -le 2 && "$(jq -sc 'map(.issue)' <<<"$out")" == '[70]' ]] || exit 1
+		exit 0
+	); then status=1; fi
+	print_result "consolidated successor's inherited needs-ai-recovery hold is reported once after the short inherited-hold age (GH#42779)" "$status"
 	return 0
 }
 
