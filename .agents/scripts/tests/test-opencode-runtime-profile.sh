@@ -217,6 +217,42 @@ mkdir -p "$HOME/.aidevops/runtimes/opencode-v2/auth"
 printf '{"providers":{"anthropic":{"accounts":[{"email":"a@example.com","enabled":true}]}}}\n' >"$HOME/.aidevops/runtimes/opencode-v2/auth/oauth-pool.json"
 assert_eq "v2-readiness with pool + model" "ready" "$(env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY python3 "$HELPER" v2-readiness)"
 
+# GH#42798: a per-member pin replaces the shared model and passes the same checks.
+assert_eq "pinned ACP route" '{"agent": "Build+", "model": "anthropic/claude-sonnet-5-5"}' \
+	"$(python3 "$HELPER" v2-readiness --acp --model anthropic/claude-sonnet-5-5)"
+if reason=$(env -u OPENAI_API_KEY python3 "$HELPER" v2-readiness --acp --model openai/gpt-6.3-astra); then
+	printf 'FAIL: pin to an unauthenticated provider accepted\n' >&2
+	exit 1
+fi
+assert_eq "unauthenticated pin refused" "no V2 auth configured for openai" "$reason"
+if reason=$(python3 "$HELPER" v2-readiness --acp --model openrouter/openai/example); then
+	printf 'FAIL: pin to an aggregator accepted without opt-in\n' >&2
+	exit 1
+fi
+assert_eq "aggregator pin refused" "V2 provider/model not allowed: openrouter/openai/example" "$reason"
+if python3 "$HELPER" v2-readiness --headless --model anthropic/claude-sonnet-5-5 >/dev/null 2>&1; then
+	printf 'FAIL: --model accepted outside --acp\n' >&2
+	exit 1
+fi
+# An operator-declared endpoint (local OpenAI-compatible server) is routable,
+# still subject to the provider policy.
+printf '{"model":"anthropic/claude-opus-5-5","default_agent":"Build+","provider":{"lmstudio":{"npm":"@ai-sdk/openai-compatible","options":{"baseURL":"http://127.0.0.1:1234/v1"}}}}\n' >"$v2_config"
+assert_eq "endpoint provider pin" '{"agent": "Build+", "model": "lmstudio/qwen3-8b"}' \
+	"$(python3 "$HELPER" v2-readiness --acp --model lmstudio/qwen3-8b)"
+if reason=$(AIDEVOPS_PROVIDER_ALLOWLIST=anthropic python3 "$HELPER" v2-readiness --acp --model lmstudio/qwen3-8b); then
+	printf 'FAIL: provider allowlist bypassed by a pin\n' >&2
+	exit 1
+fi
+assert_eq "allowlist applies to pins" "V2 provider/model not allowed: lmstudio/qwen3-8b" "$reason"
+# A built-in provider with only a base-URL override still needs credentials.
+printf '{"model":"anthropic/claude-opus-5-5","default_agent":"Build+","provider":{"openai":{"options":{"baseURL":"https://proxy.example.invalid/v1"}}}}\n' >"$v2_config"
+if reason=$(env -u OPENAI_API_KEY python3 "$HELPER" v2-readiness --acp --model openai/gpt-6.3-astra); then
+	printf 'FAIL: base-URL override treated as credentials\n' >&2
+	exit 1
+fi
+assert_eq "base-URL override still needs auth" "no V2 auth configured for openai" "$reason"
+printf '{"model":"anthropic/claude-opus-5-5","default_agent":"Build+"}\n' >"$v2_config"
+
 # GH#42535: v2-readiness accepts non-free V2 state/opencode/model.json entries,
 # rejects free-only state entries, and --headless requires auth only.
 printf '{"plugins":["file://existing"],"default_agent":"Build+"}\n' >"$v2_config"

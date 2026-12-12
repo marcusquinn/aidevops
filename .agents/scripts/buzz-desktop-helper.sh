@@ -898,9 +898,10 @@ cmd_acp() {
 	local worktree_helper="${agents_dir}/scripts/team-interface-buzz-worktree.sh"
 	local launcher="${agents_dir}/scripts/opencode-launcher-helper.sh"
 	local cwd_proxy="${agents_dir}/scripts/team-interface-acp-cwd-proxy.mjs"
+	local pin_helper="${agents_dir}/scripts/team-interface-buzz-model-pin.py"
 	local temp_root="${AIDEVOPS_BUZZ_TEMP_DIR:-${HOME}/.aidevops/.agent-workspace/tmp}"
 	local required_file=""
-	for required_file in "$runtime_helper" "$overlay_helper" "$worktree_helper" "$launcher" "$cwd_proxy"; do
+	for required_file in "$runtime_helper" "$overlay_helper" "$worktree_helper" "$launcher" "$cwd_proxy" "$pin_helper"; do
 		if [[ ! -f "$required_file" || -L "$required_file" ]]; then
 			_buzz_acp_fail "aidevops runtime component is unavailable; run: aidevops update"
 			return 78
@@ -947,6 +948,16 @@ cmd_acp() {
 		--permission-profile remote_interactive_v1 \
 		--output "${runtime_dir}/overlay.json" >&2 || return 78
 
+	# GH#42798: an operator pin selects this member's model; Buzz's own agent
+	# model field stays discarded. A broken pin store fails closed.
+	local model_pin=""
+	model_pin=$(python3 "$pin_helper" get --member "$member") || {
+		_buzz_acp_fail "model pin store is invalid; fix it with: aidevops buzz model-pin list"
+		return 78
+	}
+	local -a pin_args=()
+	[[ -z "$model_pin" ]] || pin_args=(--model-pin "$model_pin")
+
 	unset BUZZ_ACP_CWD BUZZ_ACP_MODEL
 	local rc=0
 	node "$cwd_proxy" --cwd "$worktree_root" --agents-link "$agents_dir" --no-publish -- \
@@ -954,7 +965,8 @@ cmd_acp() {
 		--overlay "${runtime_dir}/overlay.json" \
 		--dir "$worktree_root" \
 		--session-id "${host_slug}-${agent_slug}-plugin" \
-		--reply-channel buzz-tools || rc=$?
+		--reply-channel buzz-tools \
+		${pin_args[@]+"${pin_args[@]}"} || rc=$?
 	return "$rc"
 }
 
@@ -966,6 +978,7 @@ Usage: aidevops buzz <status|apply|rollback|reconcile> [--quiet]
        aidevops buzz handoff <bind|bind-routine|run-routine|list|unbind|prune|record-milestone|record-routine-milestone> [options]
        aidevops buzz worktrees [status|maintain [--migrate]|release WORKTREE_PATH]
        aidevops buzz media-store --source FILE --dest REL_PATH [--root DIR] [--project DIR] [--event-id ID]
+       aidevops buzz model-pin <set --member NAME --model PROVIDER/MODEL|unset --member NAME|get --member NAME|list [--json]>
 
 Manage a reversible, structurally validated Buzz Desktop OpenCode ACP compatibility fix.
 
@@ -985,6 +998,8 @@ Commands:
               retires a sealed or unwanted idle home (exit 1 = attention)
   media-store Copy one verified file from a Buzz media dir or worktree into a
               repos.json-declared buzz_media_roots directory with SHA-256 audit log
+  model-pin   Pin one member's OpenCode V2 sessions and compaction to an exact
+              provider/model; others keep the shared V2 model (restart the agent)
 
 Buzz must be closed for apply, reconcile, or rollback. The helper never prints agent-store
 contents and keeps private rollback state and bounded backups with mode 600.
@@ -1015,6 +1030,10 @@ main() {
 	fi
 	if [[ "$command" == "handoff" ]]; then
 		python3 "${SCRIPT_DIR}/team-interface-buzz-handoff.py" "$@"
+		return $?
+	fi
+	if [[ "$command" == "model-pin" ]]; then
+		python3 "${SCRIPT_DIR}/team-interface-buzz-model-pin.py" "$@"
 		return $?
 	fi
 	while [[ $# -gt 0 ]]; do

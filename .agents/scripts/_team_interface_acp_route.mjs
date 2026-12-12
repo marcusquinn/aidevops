@@ -6,6 +6,10 @@ import {mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs";
 import {join} from "node:path";
 
 const OPEN = new Set(["session/new", "session/load", "session/resume"]);
+// Request IDs this proxy uses to apply the configured model itself (GH#42798).
+const APPLY_PREFIX = "aidevops-route-";
+
+const selected = (options, id) => options?.find((option) => option.id === id)?.currentValue;
 
 // OpenCode can continue serving ACP after a plugin setup error. Never forward a
 // prompt based on configuration alone, or on a different process's probe.
@@ -26,10 +30,39 @@ export function createRouteGuard(env) {
 
 class RouteGuard {
   pending = new Map();
+  applying = new Map();
   verified = new Set();
+  sequence = 0;
 
   constructor(binding) {
     this.binding = binding;
+  }
+
+  checkMode(options) {
+    if (selected(options, "mode") !== this.binding.agent) {
+      throw new Error(`Remote ACP refused: expected agent ${this.binding.agent} and model ${this.binding.model}`);
+    }
+  }
+
+  // GH#42798: the configured model may be a per-member pin, and a resumed
+  // session may carry an earlier model. Only this proxy may change it, never the
+  // client; the result is verified like any other route before release.
+  applyModel(original, session) {
+    const id = `${APPLY_PREFIX}${++this.sequence}`;
+    this.applying.set(id, {original, session});
+    return {send: {jsonrpc: "2.0", id, method: "session/set_config_option",
+      params: {sessionId: session, configId: "model", value: this.binding.model}}};
+  }
+
+  finishApply(message) {
+    const {original, session} = this.applying.get(message.id);
+    this.applying.delete(message.id);
+    if (message.error) throw new Error(`Remote ACP refused: could not apply model ${this.binding.model}`);
+    this.checkPlugin();
+    const options = message.result?.configOptions;
+    this.checkRoute(options);
+    this.verified.add(session);
+    return {replace: {...original, result: {...original.result, configOptions: options}}};
   }
 
   checkPlugin() {
@@ -44,8 +77,7 @@ class RouteGuard {
 
   checkRoute(options) {
     const {agent, model} = this.binding;
-    const selected = (id) => options?.find((option) => option.id === id)?.currentValue;
-    if (selected("mode") !== agent || selected("model") !== model) {
+    if (selected(options, "mode") !== agent || selected(options, "model") !== model) {
       throw new Error(`Remote ACP refused: expected agent ${agent} and model ${model}`);
     }
   }
@@ -53,6 +85,7 @@ class RouteGuard {
   request(message) {
     if (!message || Array.isArray(message)) throw new Error("Invalid ACP request");
     const {method, params, id} = message;
+    if (typeof id === "string" && id.startsWith(APPLY_PREFIX)) throw new Error("Reserved ACP request ID");
     if (this.pending.has(id) && method) throw new Error("Duplicate ACP request ID");
     if (OPEN.has(method)) {
       if (id == null) throw new Error("Missing ACP session request ID");
@@ -67,20 +100,29 @@ class RouteGuard {
     }
   }
 
+  /**
+   * Inspect one child message. Returns null to forward it unchanged,
+   * `{send}` to write a proxy request to the child while holding this response,
+   * or `{replace}` to forward the held open response with verified options.
+   */
   response(message) {
     if (message?.method === "session/update" && this.verified.has(message.params?.sessionId)) {
       const update = message.params.update;
       if (update?.sessionUpdate === "config_option_update") this.checkRoute(update.configOptions);
     }
-    if (message?.method || !this.pending.has(message?.id)) return;
+    if (!message?.method && this.applying.has(message?.id)) return this.finishApply(message);
+    if (message?.method || !this.pending.has(message?.id)) return null;
     const existing = this.pending.get(message.id);
     this.pending.delete(message.id);
-    if (message.error) return;
+    if (message.error) return null;
     this.checkPlugin();
-    this.checkRoute(message.result?.configOptions);
+    const options = message.result?.configOptions;
+    this.checkMode(options);
     const session = existing ?? message.result?.sessionId;
     if (typeof session !== "string" || !session) throw new Error("Missing ACP session ID");
+    if (selected(options, "model") !== this.binding.model) return this.applyModel(message, session);
     this.verified.add(session);
+    return null;
   }
 
   dispose() {

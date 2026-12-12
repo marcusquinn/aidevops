@@ -124,15 +124,23 @@ def selected_command(document, args):
 
 
 def v2_runtime_readiness(_document, args):
-    """Delegate isolated OpenCode V2 readiness checks to _opencode_v2_readiness.py (GH#42406, GH#42535)."""
+    """Delegate isolated OpenCode V2 readiness checks to _opencode_v2_readiness.py (GH#42406, GH#42535).
+
+    `--acp --model PROVIDER/MODEL` verifies one Buzz member's pinned route (GH#42798).
+    """
+    model = None
+    if len(args) == 3 and args[:2] == ['--acp', '--model']:
+        model = args[2]
+        args = ['--acp']
     if args and args not in (['--headless'], ['--acp']):
         raise SystemExit(USAGE)
     return _load_sibling_module('_opencode_v2_readiness').v2_runtime_readiness(
-        headless=args == ['--headless'], acp=args == ['--acp'])
+        headless=args == ['--headless'], acp=args == ['--acp'], model_override=model)
 
 
 USAGE = ('Usage: opencode-runtime-profile.py default | selected [FIELD] | detect VERSION | '
-         'installed [BINARY] | shared | v2-readiness [--headless|--acp] | get PROFILE FIELD')
+         'installed [BINARY] | shared | v2-readiness [--headless|--acp [--model PROVIDER/MODEL]] | '
+         'get PROFILE FIELD')
 
 # command -> (accepted argument counts, or None for any; handler(document, args))
 COMMANDS = {
@@ -141,7 +149,7 @@ COMMANDS = {
     'detect': ((1,), lambda document, args: profile_for_version(document, args[0])),
     'installed': ((0, 1), lambda document, args: installed_profile(document, args[0] if args else None)),
     'shared': ((0,), lambda document, _args: shared_config_profile(document)),
-    'v2-readiness': ((0, 1), v2_runtime_readiness),
+    'v2-readiness': ((0, 1, 3), v2_runtime_readiness),
     'get': ((2,), lambda document, args: profile_field(document, args[0], args[1])),
 }
 

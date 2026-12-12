@@ -52,7 +52,7 @@ Usage: aidevops opencode [options] [--] [opencode args...]
        aidevops opencode service install|status|start|stop|enable|disable [options]
        aidevops opencode managed --dir PATH [--session ses_...]
        aidevops opencode conversation --overlay FILE --dir PATH [--dry-run]
-       aidevops opencode remote-interactive --overlay FILE --dir PATH --session-id ID [--reply-channel envelope|buzz-tools] [--dry-run]
+       aidevops opencode remote-interactive --overlay FILE --dir PATH --session-id ID [--reply-channel envelope|buzz-tools] [--model-pin PROVIDER/MODEL] [--dry-run]
        aidevops opencode server --dir PATH --port PORT [options]
        aidevops opencode attach URL --dir PATH [options]
        aidevops opencode-desktop [launch options]
@@ -95,6 +95,9 @@ Remote interactive options:
   --session-id ID      Stable per-agent isolated OpenCode data shard
   --reply-channel CH   envelope (default; Buzz 0.5 proxy publishes) or
                        buzz-tools (Buzz 0.7+ plugin; session has Buzz tools)
+  --model-pin ID       OpenCode V2 only: this agent's exact provider/model for
+                       turns and compaction, verified like the shared default;
+                       an unroutable pin refuses to start (no fallback)
   --dry-run            Validate inputs and print a redacted fixed command
   Uses normal aidevops tools, MCPs, subagents, model routing, and compaction.
 
@@ -2277,7 +2280,10 @@ _REMOTE_ACP_BINARY=""
 
 resolve_remote_interactive_acp_runtime() {
     local runtime_anchor="$1"
+    local model_pin="${2:-}"
     local v2_bin=""
+    local -a readiness_args=(--acp)
+    [[ -z "${model_pin}" ]] || readiness_args+=(--model "${model_pin}")
     _REMOTE_ACP_PROFILE="v1"
     _REMOTE_ACP_BINARY=""
 
@@ -2291,7 +2297,7 @@ resolve_remote_interactive_acp_runtime() {
         fi
         if [[ -n "${v2_bin}" ]]; then
             # Even an explicit v2 selection cannot bypass remote authorization.
-            if _REMOTE_ACP_ROUTE=$(python3 "${SCRIPT_DIR}/opencode-runtime-profile.py" v2-readiness --acp) && [[ -n "${_REMOTE_ACP_ROUTE}" ]]; then
+            if _REMOTE_ACP_ROUTE=$(python3 "${SCRIPT_DIR}/opencode-runtime-profile.py" v2-readiness "${readiness_args[@]}") && [[ -n "${_REMOTE_ACP_ROUTE}" ]]; then
                 _REMOTE_ACP_PROFILE="v2"
                 _REMOTE_ACP_BINARY="${v2_bin}"
                 return 0
@@ -2302,6 +2308,12 @@ resolve_remote_interactive_acp_runtime() {
             print_error "AIDEVOPS_OPENCODE_PROFILE=v2 requested, but opencode2 shim is unavailable"
             return 1
         fi
+    fi
+
+    # GH#42798: only the V2 proxy can apply and verify a pin; never ignore one.
+    if [[ -n "${model_pin}" ]]; then
+        print_error "Remote ACP refused: model pin ${model_pin} requires the OpenCode V2 remote runtime (unpin with: aidevops buzz model-pin unset --member NAME)" >&2
+        return 1
     fi
 
     require_opencode_cli || return 1
@@ -2359,6 +2371,17 @@ run_remote_interactive_session() {
     return 1
 }
 
+# GH#42798: one member's exact provider/model; verified at launch, never a fallback.
+validate_remote_model_pin() {
+	local pin="$1"
+	if [[ ! "${pin}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._:@+/-]*$ ]]; then
+		print_error "--model-pin must be a full provider/model ID"
+		return 1
+	fi
+	printf '%s\n' "${pin}"
+	return 0
+}
+
 print_remote_interactive_dry_run() {
 	local acp_profile="$1"
 	local canonical_dir="$2"
@@ -2366,8 +2389,10 @@ print_remote_interactive_dry_run() {
 	local overlay_digest="$4"
 	local opencode_binary="$5"
 	local runtime_anchor="$6"
+	local model_pin="${7:-}"
 	local redacted_overlay="<validated-overlay:${overlay_digest}>"
 
+	[[ -z "${model_pin}" ]] || printf 'model-pin: %s (verified route; applied by the ACP route guard)\n' "${model_pin}"
 	if [[ "${acp_profile}" == "v2" ]]; then
 		printf 'cd %q && AIDEVOPS_SESSION_ORIGIN=interactive AIDEVOPS_REMOTE_INTERFACE=1 AIDEVOPS_REMOTE_PROJECT_ROOT=%q AIDEVOPS_REMOTE_REPLY_CHANNEL=%q AIDEVOPS_TEAM_INTERFACE_OVERLAY=%q OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_SHARE=1 %q acp\n' \
 			"${canonical_dir}" "${canonical_dir}" "${reply_channel}" \
@@ -2393,6 +2418,7 @@ cmd_remote_interactive() {
 	local runtime_anchor=""
 	local anchor_status=0
 	local reply_channel="envelope"
+	local model_pin=""
 
     while (($# > 0)); do
         local option="$1"
@@ -2424,6 +2450,11 @@ cmd_remote_interactive() {
                 return 1
                 ;;
             esac
+            shift 2
+            ;;
+        --model-pin)
+            local pin_value="${2:-}"
+            model_pin=$(validate_remote_model_pin "${pin_value}") || return 1
             shift 2
             ;;
         --dry-run)
@@ -2462,13 +2493,13 @@ cmd_remote_interactive() {
 	*) return 1 ;;
 	esac
 
-	resolve_remote_interactive_acp_runtime "$runtime_anchor" || return 1
+	resolve_remote_interactive_acp_runtime "$runtime_anchor" "$model_pin" || return 1
 	opencode_binary="${_REMOTE_ACP_BINARY}"
 	local acp_profile="${_REMOTE_ACP_PROFILE}"
 
 	if ((dry_run == 1)); then
 		print_remote_interactive_dry_run "${acp_profile}" "${canonical_dir}" \
-			"${reply_channel}" "${overlay_digest}" "${opencode_binary}" "${runtime_anchor}"
+			"${reply_channel}" "${overlay_digest}" "${opencode_binary}" "${runtime_anchor}" "${model_pin}"
 		return 0
 	fi
 

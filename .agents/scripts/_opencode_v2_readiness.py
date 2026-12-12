@@ -117,7 +117,23 @@ def _v2_path(key, *default):
     return os.getenv('AIDEVOPS_OPENCODE_V2_' + key) or os.path.join(*default)
 
 
-def _v2_route(headless=False, acp=False):
+def _endpoint_providers(config):
+    """Custom providers the operator declared with their own package and endpoint.
+
+    For example, a local OpenAI-compatible server. Their authentication is the
+    endpoint's concern; the route policy still applies. A built-in provider with
+    only a base-URL override still needs credentials (GH#42798).
+    """
+    providers = config.get('provider')
+    if not isinstance(providers, dict):
+        return set()
+    return {name for name, entry in providers.items()
+            if isinstance(entry, dict) and _non_empty(entry.get('npm'))
+            and isinstance(entry.get('options'), dict)
+            and _non_empty(entry['options'].get('baseURL'))}
+
+
+def _v2_route(headless=False, acp=False, model_override=None):
     root = _v2_path('ROOT', os.path.expanduser('~/.aidevops/runtimes/opencode-v2'))
     home = _v2_path('CONFIG_HOME', root, 'config')
     directory = _v2_path('CONFIG_DIR', home, 'opencode')
@@ -125,12 +141,14 @@ def _v2_route(headless=False, acp=False):
     agent = _non_empty(config.get('default_agent')) or 'Build+'
     agents = config.get('agents')
     profile = agents.get(agent) if isinstance(agents, dict) else None
-    model = _non_empty(config.get('model'))
+    # A per-member pin replaces the shared default and passes the same checks.
+    model = _non_empty(model_override) or _non_empty(config.get('model'))
     if not model and isinstance(profile, dict):
         model = _non_empty(profile.get('model'))
     if not any((model, headless, acp)):
         model = _state_model(_v2_path('STATE_HOME', root, 'state'))
     authenticated = _authenticated_providers(_v2_path('DATA_HOME', root, 'data'), resolve_v2_oauth_pool(root), acp)
+    authenticated |= _endpoint_providers(config)
     return {'agent': agent, 'model': model}, route_errors(config, authenticated, model, headless, acp)
 
 
@@ -145,9 +163,9 @@ def is_v2_tui_ready():
     return os.environ.get('AIDEVOPS_OPENCODE_PROFILE', '').strip() == 'v2' or check_v2_readiness(headless=False)[0]
 
 
-def v2_runtime_readiness(headless=False, acp=False):
+def v2_runtime_readiness(headless=False, acp=False, model_override=None):
     """ACP receives the exact route checked, not a second config snapshot."""
-    route, reasons = _v2_route(headless, acp)
+    route, reasons = _v2_route(headless, acp, model_override)
     if not reasons:
         return json.dumps(route) if acp else 'ready'
     print('; '.join(reasons))

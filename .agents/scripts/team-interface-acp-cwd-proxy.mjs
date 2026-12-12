@@ -85,7 +85,7 @@ async function forwardRequests(input, childInput, output, runtime, child) {
   childInput.end();
 }
 
-async function forwardResponses(childOutput, output, runtime) {
+async function forwardResponses(childOutput, output, runtime, childInput) {
   const responses = createInterface({input: childOutput, crlfDelay: Infinity});
   for await (const line of responses) {
     if (line.length === 0) continue;
@@ -95,13 +95,23 @@ async function forwardResponses(childOutput, output, runtime) {
     } catch {
       throw new Error("ACP child emitted malformed NDJSON");
     }
-    runtime.guard?.response(message);
+    // GH#42798: the guard may hold a session-open response while this proxy
+    // applies the configured model, then release it with verified options.
+    const action = runtime.guard?.response(message);
+    if (action?.send) {
+      if (childInput.writableEnded || childInput.destroyed) {
+        throw new Error("Remote ACP refused: client closed before the route was applied");
+      }
+      await writeLine(childInput, JSON.stringify(action.send));
+      continue;
+    }
+    const forwarded = action?.replace ? JSON.stringify(action.replace) : line;
     if (runtime.turns) {
       if (message?.method === "session/update") runtime.turns.append(message);
       const turn = runtime.turns.finish(message);
       if (turn) await publishReply(runtime.buzzCli, turn);
     }
-    await writeLine(output, line);
+    await writeLine(output, forwarded);
   }
 }
 
@@ -148,7 +158,7 @@ async function main() {
     const [exitResult] = await Promise.all([
       monitorExit,
       forwardRequests(input, child.stdin, process.stdout, runtime, child),
-      forwardResponses(child.stdout, process.stdout, runtime),
+      forwardResponses(child.stdout, process.stdout, runtime, child.stdin),
     ]);
     const [code, signal] = exitResult;
     if (signal && !runtime.restartTriggered) {
