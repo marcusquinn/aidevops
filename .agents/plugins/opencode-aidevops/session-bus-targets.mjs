@@ -52,7 +52,6 @@ function matchesSessionTail(record, query, requireAt) {
 const TARGET_TIERS = [
   (record, query) => record.session_id === query,
   (record, query) => sameText(record.handle, query),
-  (record, query) => matchesSessionTail(record, query, true),
   (record, query) => matchesNumber(/^(?:issue\s*|gh)?#(\d+)$/i, query, record.issue),
   (record, query) => matchesNumber(/^pr\s*#?(\d+)$/i, query, record.pr),
   matchesWorktree,
@@ -107,6 +106,13 @@ export function resolveTarget(records, to, selfID = "", { root = busRoot() } = {
   const query = String(to || "").trim();
   if (!query) return { error: "missing target: pass `to` (session ID, @id, handle, #issue, PR#n, repo, worktree or channel:<app>:<channel>)" };
   if (isChannelTarget(query)) return channelResult(records, query, selfID, root);
+  // A stale address must never deliver to a different session that merely
+  // mentions it in its title. A collision including the sender is ambiguous too.
+  if (/^@[a-z0-9]{6,}$/i.test(query)) {
+    const found = records.filter((record) => matchesSessionTail(record, query, true));
+    if (!found.length) return { error: `no live session matches "${query}"; run list to see sessions` };
+    return tierResult(found, query, found.length === 1 ? selfID : "");
+  }
   for (const matches of TARGET_TIERS) {
     const found = records.filter((record) => matches(record, query));
     if (found.length > 0) return tierResult(found, query, selfID);
