@@ -55,8 +55,11 @@ regenerate to return to the default. Restart the host after configuration change
 No profiles or worker registrations are deleted by this preference.
 
 Both configuration writers refresh exact generated definitions, including older
-definitions without a visibility field, but preserve other same-name operator
-changes. Operator/project profiles take precedence in runtime registration too.
+definitions without a visibility field, but preserve same-name operator changes.
+A local `opencode.json.aidevops-profiles.json` sidecar records the last generated
+definitions, distinguishing preference changes from even visibility-only operator
+edits. Missing or invalid sidecars never establish ownership of a customized
+profile. Operator/project profiles take precedence in runtime registration too.
 Customized profiles retain their own visibility and permissions; change them
 explicitly rather than using the generated-profile preference. A hidden or
 non-primary operator Build+ keeps the native fallback available.

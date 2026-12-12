@@ -77,7 +77,7 @@ else:
     print("  Disabled default 'build' and 'plan' agents")
     print("  Disabled 'Plan+', 'AI-DevOps', 'Browser-Extension-Dev', 'Mobile-App-Dev' (available as @subagents)")
 
-    config['agent'] = merge_generated_profiles(config.get('agent', {}), sorted_agents)
+    config['agent'] = merge_generated_profiles(config.get('agent', {}), sorted_agents, config_path)
     prune_missing_prompt_agents(config['agent'], agents_dir)
 
     # Set Build+ as the default agent (first in Tab cycle, auto-selected on startup)

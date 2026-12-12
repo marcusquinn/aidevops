@@ -271,7 +271,7 @@ def _update_mcp(config):
     }
 
 
-def _update_opencode_agents(config, sorted_agents_local, primary_agents_local):
+def _update_opencode_agents(config, sorted_agents_local, primary_agents_local, config_path):
     """Update agent config in opencode.json, guarding against empty discovery."""
     if not primary_agents_local:
         print("  WARNING: No primary agents discovered — skipping agent config update", file=sys.stderr)
@@ -287,7 +287,7 @@ def _update_opencode_agents(config, sorted_agents_local, primary_agents_local):
             for name, agent in existing.items()
         }
         converted = {name: _agent_to_v2(agent) for name, agent in sorted_agents_local.items()}
-        config['agents'] = merge_generated_profiles(existing, converted)
+        config['agents'] = merge_generated_profiles(existing, converted, config_path, _agent_to_v2)
         prune_missing_prompt_agents(config['agents'], agents_dir)
     else:
         existing = config.pop('agent', config.pop('agents', {}))
@@ -301,7 +301,7 @@ def _update_opencode_agents(config, sorted_agents_local, primary_agents_local):
             name: _agent_to_v1(agent) if 'permissions' in agent else agent
             for name, agent in sorted_agents_local.items()
         }
-        config['agent'] = merge_generated_profiles(existing, converted)
+        config['agent'] = merge_generated_profiles(existing, converted, config_path, _agent_to_v1)
         prune_missing_prompt_agents(config['agent'], agents_dir)
     select_coordinator(config, config['agents'] if OPENCODE_PROFILE_ID == 'v2' else config['agent'])
 
@@ -421,7 +421,7 @@ def output_opencode_json():
     else:
         config.pop('update', None)
         config['autoupdate'] = False
-    _update_opencode_agents(config, sorted_agents, primary_agents)
+    _update_opencode_agents(config, sorted_agents, primary_agents, config_path)
     _merge_instructions(config)
     _ensure_plugin_registered(config)
     _update_providers(config)

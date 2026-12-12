@@ -9,11 +9,12 @@ duplication and reduce file complexity.
 # SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
 
 import glob
+import json
 import os
 import sys
 import tempfile
 
-from discovery_utils import parse_frontmatter
+from discovery_utils import atomic_json_write, parse_frontmatter
 
 
 # Darwin's unistd.h exposes this confstr key, but Python omits its symbolic
@@ -245,21 +246,33 @@ def specialists_visible():
     return os.environ.get("AIDEVOPS_SPECIALIST_VISIBILITY", "hide") == "show"
 
 
-def merge_generated_profiles(existing, generated):
+def merge_generated_profiles(existing, generated, config_path, normalize=None):
     """Refresh exact generated definitions; preserve same-name operator changes.
 
-    Legacy definitions did not have hidden. Ignore only that managed preference
-    when comparing, never infer ownership from a profile name or prompt alone.
+    A sidecar records the last generated definitions so even visibility-only
+    operator changes survive. Adopt legacy definitions only on an exact match
+    apart from the formerly absent hidden field, not by name or prompt alone.
     """
+    manifest_path = config_path + ".aidevops-profiles.json"
+    try:
+        with open(manifest_path, encoding="utf-8") as handle:
+            managed = json.load(handle)
+        if not isinstance(managed, dict):
+            managed = {}
+    except (OSError, ValueError):
+        managed = {}
     merged = dict(existing)
     for name, candidate in generated.items():
         previous = existing.get(name)
-        if previous is None or (
-            isinstance(previous, dict) and
-            {key: value for key, value in previous.items() if key != "hidden"} ==
-            {key: value for key, value in candidate.items() if key != "hidden"}
-        ):
+        recorded = managed.get(name)
+        if normalize and isinstance(recorded, dict):
+            recorded = normalize(recorded)
+        legacy_match = (isinstance(previous, dict) and "hidden" not in previous and
+                        previous == {key: value for key, value in candidate.items() if key != "hidden"})
+        if previous is None or previous == candidate or previous == recorded or legacy_match:
             merged[name] = candidate
+            managed[name] = candidate
+    atomic_json_write(manifest_path, managed)
     return merged
 
 

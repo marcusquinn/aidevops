@@ -545,7 +545,8 @@ PYEOF
 
 test_interactive_profiles_preserve_workers_and_overrides() {
 	local output rc=0
-	output=$(SCRIPTS_DIR="$SCRIPTS_DIR" TEST_DIR="$TEST_DIR" python3 - <<'PYEOF'
+	output=$(
+		SCRIPTS_DIR="$SCRIPTS_DIR" TEST_DIR="$TEST_DIR" python3 - <<'PYEOF'
 import json
 import os
 from pathlib import Path
@@ -588,9 +589,12 @@ for writer, profile in [("agent-discovery.py", "v1"), ("agent-discovery.py", "v2
     env["AIDEVOPS_SPECIALIST_VISIBILITY"] = "hide"
     assert generate()[key]["Research"] == research
     config = json.loads(config_path.read_text())
+    config[key]["Research"]["hidden"] = False
+    config_path.write_text(json.dumps(config))
+    config = generate()
+    assert config[key]["Research"]["hidden"] is False, "visibility-only operator change lost"
     custom = dict(research, description="Operator research", **{prompt: "Operator instructions"})
     config[key]["Research"] = custom
-    config[key]["Build+"]["mode"] = "subagent"
     config[key]["Build+"]["hidden"] = True
     config_path.write_text(json.dumps(config))
     preserved = generate()
