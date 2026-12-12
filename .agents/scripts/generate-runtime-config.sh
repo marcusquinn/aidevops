@@ -82,7 +82,7 @@ source "${SCRIPT_DIR}/generate-runtime-config-mcp.sh"
 # Constants
 # =============================================================================
 
-AGENTS_DIR="${HOME}/.aidevops/agents"
+AGENTS_DIR="${AIDEVOPS_AGENTS_DIR:-${HOME}/.aidevops/agents}"
 # Bypass flag: set to true when --verify-parity is active so the cache is
 # skipped and fresh outputs are generated for regression comparison.
 # --dry-run is handled by main() before any generation call, so it never

@@ -229,7 +229,7 @@ def default_plugin_dir() -> Path:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("plugin", "all", "status"))
+    parser.add_argument("mode", choices=("plugin", "all", "status", "skills"))
     parser.add_argument("--agents", type=Path, default=Path.home() / ".aidevops/agents")
     parser.add_argument("--plugin-dir", type=Path, default=default_plugin_dir())
     parser.add_argument("--version", default="")
@@ -237,6 +237,10 @@ def main() -> int:
 
     if args.mode == "status":
         return show_status(args.plugin_dir)
+    if args.mode == "skills":
+        # Command-only recovery never touches hooks, rules, MCPs or config.json.
+        _sync_skills(args.plugin_dir, args.agents, set())
+        return 0
     install_plugin(args.plugin_dir, args.agents, version=args.version)
     return 0
 

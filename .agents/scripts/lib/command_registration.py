@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2026 Marcus Quinn
+"""Read-only registration parity, sharing the installed adapters' renderers."""
+
+import importlib
+from pathlib import Path
+import sys
+
+from runtime_command_formats import render_for_runtime
+from runtime_command_verify import bare_alias_allowed, is_non_regular_entry
+
+
+def matches(path: Path, expected: bytes) -> bool:
+    """Treat unreadable or partial output as incomplete, never as a cache hit."""
+    try:
+        return path.read_bytes() == expected
+    except OSError:
+        return False
+
+
+def commands_match(agents: Path, runtime: str, destination: Path, hardcoded: set[str]) -> bool:
+    """Verify source-backed aliases without claiming unrelated custom commands."""
+    for folder, prefix in ((agents / "commands", ""), (agents / "scripts/commands", "aidevops-")):
+        for source in sorted(folder.glob("*.md")):
+            if not source.is_file() or source.stem == "SKILL":
+                continue
+            rendered = render_for_runtime(runtime, str(source), str(destination), prefix + source.stem)
+            if rendered is None or not matches(Path(rendered[0]), rendered[1]):
+                return False
+            if prefix and runtime in ("opencode", "claude-code"):
+                alias = destination / (source.stem + ".md")
+                if bare_alias_allowed(source.stem, str(agents / "commands"), hardcoded) and not is_non_regular_entry(str(alias)):
+                    if not matches(alias, rendered[1]):
+                        return False
+    return True
+
+
+def skills_match(agents: Path, runtime: str) -> bool:
+    """Check every enabled skill, preserving the Codex personal-skill override."""
+    if runtime == "antigravity":
+        adapter = importlib.import_module("antigravity-setup")
+        destination = adapter.default_plugin_dir() / "skills"
+        sources = adapter.collect_command_sources(agents)
+        renderer = adapter.render_skill_file
+    else:
+        adapter = importlib.import_module("codex-setup")
+        destination = Path.home() / ".agents/skills"
+        sources = adapter.command_sources(agents)
+        renderer = adapter.skill_text
+    for name, source in sources.items():
+        if not source.is_file():
+            continue
+        target = destination / name / "SKILL.md"
+        if runtime == "codex" and target.is_file() and adapter.START not in target.read_text():
+            continue
+        if not matches(target, renderer(name, source, agents).encode()):
+            return False
+    return True
+
+
+def main() -> int:
+    """Verify one runtime selected by the active registry and its feature flags."""
+    agents, runtime, destination, hardcoded = sys.argv[1:]
+    root = Path(agents)
+    sys.path.insert(0, str(root / "scripts"))
+    if runtime == "antigravity":
+        return 0 if skills_match(root, runtime) else 1
+    if not commands_match(root, runtime, Path(destination), set(hardcoded.split())):
+        return 1
+    return 0 if runtime != "codex" or skills_match(root, runtime) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
