@@ -115,28 +115,35 @@ def _import_and_verify(ids: list[str], where: dict[str, Path], ctx: Ctx) -> tupl
     return True, backup
 
 
-def _apply(args: argparse.Namespace, ctx: Ctx) -> int:
+def _plan_apply(args: argparse.Namespace, ctx: Ctx) -> tuple[list[dict[str, Any]], dict[str, Path], str]:
+    """Return (plan, session->db, error); a non-empty error means nothing may be applied."""
     tabs, classified, where, dirs = classify_saved_tabs(args, ctx)
     picked, errors = resolve_selection(args, classified)
     for message in errors:
         print(f"Rejected selection: {message}", file=sys.stderr)
-    if errors or not (picked or args.select or args.select_confident):
-        print("Nothing applied: fix the selection (see preview).", file=sys.stderr)
-        return 1
     plan = _build_plan(picked, tabs, dirs)
     missing = [e["session_id"] for e in plan if not os.path.isdir(e["directory"])]
-    if missing:
-        print(f"Session directory missing for: {', '.join(missing)}; nothing applied.", file=sys.stderr)
+    error = ""
+    if errors or not (picked or args.select or args.select_confident):
+        error = "Nothing applied: fix the selection (see preview)."
+    elif missing:
+        error = f"Session directory missing for: {', '.join(missing)}; nothing applied."
+    elif plan and (ctx.v2_db is None or ctx.data_dir is None) and not args.dry_run:
+        error = "Isolated V2 database not found."
+    return plan, where, error
+
+
+def _apply(args: argparse.Namespace, ctx: Ctx) -> int:
+    plan, where, error = _plan_apply(args, ctx)
+    if error:
+        print(error, file=sys.stderr)
         return 1
     print(f"Plan: {len(plan)} to redirect.")
     if args.dry_run or not plan:
         print("Dry run: nothing written." if args.dry_run else "Idempotent no-op: receipts already cover every selection.")
         return 0
-    if ctx.v2_db is None or ctx.data_dir is None:
-        print("Isolated V2 database not found.", file=sys.stderr)
-        return 1
     ok, backup = _import_and_verify(sorted({e["session_id"] for e in plan}), where, ctx)
-    if not ok:
+    if not ok or ctx.data_dir is None:
         return 1
     run_id = datetime.now().strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}"
     entries = [redirect.redirect_entry(e, run_id, ctx.data_dir, args.claim_ttl_hours) for e in plan]
