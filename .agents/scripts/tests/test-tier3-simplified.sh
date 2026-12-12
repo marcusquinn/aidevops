@@ -58,6 +58,9 @@ print_result() {
 setup() {
 	TEST_DIR=$(mktemp -d)
 	export HOME="$TEST_DIR"
+	# The sandbox HOME has no framework deployment: read shipped config from this checkout.
+	export JSONC_DEFAULTS="${SCRIPTS_DIR}/../configs/aidevops.defaults.jsonc"
+	export JSONC_SCHEMA="${SCRIPTS_DIR}/../configs/aidevops-config.schema.json"
 	mkdir -p "$TEST_DIR/.aidevops/.agent-workspace"
 	mkdir -p "$TEST_DIR/.config/aidevops"
 	mkdir -p "$TEST_DIR/.claude/projects"
@@ -265,18 +268,18 @@ test_fallback_chain_helper() {
 
 	# Test: resolve standard tier
 	output=$("$helper" resolve standard --quiet 2>&1) || true
-	if grep -q "claude-sonnet-5-5" <<<"$output"; then
-		print_result "fallback: resolve standard -> claude-sonnet-5-5" 0
+	if grep -q "gpt-6.3-astra" <<<"$output"; then
+		print_result "fallback: resolve standard -> gpt-6.3-astra" 0
 	else
-		print_result "fallback: resolve standard -> claude-sonnet-5-5" 1 "Got: $output"
+		print_result "fallback: resolve standard -> gpt-6.3-astra" 1 "Got: $output"
 	fi
 
 	# Test: resolve thinking tier
 	output=$("$helper" resolve thinking --quiet 2>&1) || true
-	if grep -q "claude-opus-5-5" <<<"$output"; then
-		print_result "fallback: resolve thinking -> claude-opus-5-5" 0
+	if grep -q "gpt-6.3-astra" <<<"$output"; then
+		print_result "fallback: resolve thinking -> gpt-6.3-astra" 0
 	else
-		print_result "fallback: resolve thinking -> claude-opus-5-5" 1 "Got: $output"
+		print_result "fallback: resolve thinking -> gpt-6.3-astra" 1 "Got: $output"
 	fi
 
 	# Test: resolve with --json flag

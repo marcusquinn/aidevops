@@ -12,6 +12,9 @@ trap 'rm -rf "$TEST_ROOT"' EXIT
 export HOME="${TEST_ROOT}/home"
 export XDG_CONFIG_HOME="${TEST_ROOT}/config"
 export AIDEVOPS_RUNNERS_DIR="${TEST_ROOT}/runners"
+# The sandbox HOME has no framework deployment: read shipped config from this checkout.
+export JSONC_DEFAULTS="${SCRIPTS_DIR}/../configs/aidevops.defaults.jsonc"
+export JSONC_SCHEMA="${SCRIPTS_DIR}/../configs/aidevops-config.schema.json"
 mkdir -p "$HOME" "$XDG_CONFIG_HOME"
 
 (
@@ -43,7 +46,8 @@ job=$(jq -c '.jobs[0]' "${XDG_CONFIG_HOME}/aidevops/cron-jobs.json")
 	resolve_runner_route thinking anthropic
 	[[ "$RUNNER_ROUTE_TIER" == "thinking" ]]
 	[[ "$RUNNER_ROUTE_MODEL" == "anthropic/claude-opus-5-5" ]]
-	[[ "$RUNNER_ROUTE_CANDIDATE_INDEX" == "0" ]]
+	# Anthropic is the second candidate of the shipped thinking tier (OpenAI is first).
+	[[ "$RUNNER_ROUTE_CANDIDATE_INDEX" == "1" ]]
 	AIDEVOPS_DISPATCH_BACKEND=claude resolve_runner_route standard ""
 	[[ "$RUNNER_ROUTE_MODEL" == "anthropic/claude-sonnet-5-5" ]]
 )
