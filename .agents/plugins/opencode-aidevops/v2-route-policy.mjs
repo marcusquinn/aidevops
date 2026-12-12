@@ -19,21 +19,31 @@ function providerConfig(env) {
   }
 }
 
-// Mirror _opencode_v2_readiness._allowed at request time. Bind the operator's
+function included(list, value) {
+  return list.size === 0 || list.has(value);
+}
+
+function providerAllowed(policy, provider) {
+  const {providers, workers, enabled, disabled, restricted} = policy;
+  if (!included(providers, provider) || !included(workers, provider)) return false;
+  if (!Array.isArray(disabled) || disabled.includes(provider)) return false;
+  if (enabled != null) return Array.isArray(enabled) && enabled.includes(provider);
+  return restricted || !["openrouter", "opencode"].includes(provider);
+}
+
+// Mirror opencode_v2_route_policy._allowed at request time. Bind the operator's
 // policy once, including for child sessions and retry/compaction model changes.
 export function bindV2RoutePolicy(env, headless) {
   const providers = entries(env.AIDEVOPS_PROVIDER_ALLOWLIST);
   const models = entries(env.AIDEVOPS_MODEL_ALLOWLIST);
   const workers = entries(headless ? env.AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST : "");
   const {enabled_providers: enabled, disabled_providers: disabled = []} = providerConfig(env);
-  const restricted = providers.size || models.size || workers.size || enabled != null;
+  const restricted = Boolean(providers.size || models.size || workers.size);
+  const policy = {providers, workers, enabled, disabled, restricted};
   return (model) => {
     const provider = model?.providerID;
     const route = `${provider}/${model?.id || model?.modelID || ""}`;
-    if ((providers.size && !providers.has(provider)) || (workers.size && !workers.has(provider)) ||
-        (models.size && !models.has(route)) || !Array.isArray(disabled) || disabled.includes(provider) ||
-        (enabled != null && (!Array.isArray(enabled) || !enabled.includes(provider))) ||
-        (!restricted && (provider === "openrouter" || provider === "opencode"))) {
+    if (!providerAllowed(policy, provider) || !included(models, route)) {
       throw new Error(`[aidevops] V2 provider/model not allowed: ${route}`);
     }
   };

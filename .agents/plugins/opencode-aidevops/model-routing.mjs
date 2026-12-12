@@ -9,6 +9,7 @@ import { existsSync, readFileSync } from "fs";
 import {
   compactionReasoning,
   floorReasoning,
+  mergeSpecialistAdvisor,
   normalizeInteractiveDefault,
   normalizeSpecialistAdvisor,
   reasoningFloor,
@@ -98,21 +99,13 @@ export function mergeModelRouting(base, override = {}) {
   merged.interactiveDefault = Object.hasOwn(override, "interactive_default")
     ? normalizeInteractiveDefault(override.interactive_default)
     : base?.interactiveDefault || null;
-  merged.specialistAdvisor = Object.hasOwn(override, "specialist_advisor")
-    ? normalizeSpecialistAdvisor(override.specialist_advisor)
-    : base?.specialistAdvisor || null;
   merged.namedModelPins = Object.hasOwn(override, "named_model_pins")
     ? normalizeNamedModelPins(override.named_model_pins)
     : base?.namedModelPins ?? null;
   for (const tier of DEFAULT_ESCALATION_ORDER) {
     merged.tiers[tier] = mergeTier(base?.tiers?.[tier], override?.tiers?.[tier]);
   }
-  // An operator replacing thinking candidates must not retain a framework
-  // advisor outside that list. Explicit advisor pins (including null) win.
-  if (Array.isArray(override?.tiers?.thinking?.models) && !Object.hasOwn(override, "specialist_advisor")) {
-    const { model, variant } = routingProfile(merged, "thinking");
-    merged.specialistAdvisor = normalizeSpecialistAdvisor({ model, variant: variant || merged.minimumReasoning });
-  }
+  merged.specialistAdvisor = mergeSpecialistAdvisor(base, override, routingProfile(merged, "thinking"), merged.minimumReasoning);
   merged.escalationOrder = Array.isArray(override?.escalation_order)
     ? normalizeModelRouting(override).escalationOrder
     : [...(base?.escalationOrder || DEFAULT_ESCALATION_ORDER)];

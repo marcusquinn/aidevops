@@ -21,56 +21,69 @@ export function createRouteGuard(env) {
   writeFileSync(file, JSON.stringify({nonce}), {mode: 0o600, flag: "wx"});
   env.AIDEVOPS_PLUGIN_HEALTH_PROBE_FILE = file;
   env.AIDEVOPS_PLUGIN_HEALTH_PROBE_NONCE = nonce;
-  const pending = new Map();
-  const verified = new Set();
+  return new RouteGuard({agent, model, directory, file, nonce});
+}
 
-  function checkPlugin() {
+class RouteGuard {
+  pending = new Map();
+  verified = new Set();
+
+  constructor(binding) {
+    this.binding = binding;
+  }
+
+  checkPlugin() {
+    const {file, nonce} = this.binding;
     const probe = JSON.parse(readFileSync(file, "utf8"));
     const ready = probe.details?.factory_initialized;
     if (probe.nonce !== nonce || ready?.runtime !== "v2" || ready.remoteInteractive !== true ||
-        probe.details?.remote_disposed) {
+        probe.details?.factory_disposed) {
       throw new Error("Remote ACP refused: aidevops V2 remote plugin did not initialize or was unloaded");
     }
   }
 
-  function checkRoute(options) {
+  checkRoute(options) {
+    const {agent, model} = this.binding;
     const selected = (id) => options?.find((option) => option.id === id)?.currentValue;
     if (selected("mode") !== agent || selected("model") !== model) {
       throw new Error(`Remote ACP refused: expected agent ${agent} and model ${model}`);
     }
   }
 
-  return {
-    request(message) {
-      if (!message || Array.isArray(message)) throw new Error("Invalid ACP request");
-      const {method, params, id} = message;
-      if (pending.has(id) && method) throw new Error("Duplicate ACP request ID");
-      if (OPEN.has(method)) {
-        if (id == null) throw new Error("Missing ACP session request ID");
-        if (method !== "session/new") verified.delete(params.sessionId);
-        pending.set(id, method === "session/new" ? null : params.sessionId);
-      } else if (method === "session/prompt") {
-        checkPlugin();
-        if (!verified.has(params?.sessionId)) throw new Error("Remote ACP session has no verified route");
-      } else if (method?.startsWith("session/set") || method === "session/fork") {
-        throw new Error("Remote ACP route changes are not permitted");
-      }
-    },
-    response(message) {
-      if (message?.method === "session/update" && verified.has(message.params?.sessionId)) {
-        const update = message.params.update;
-        if (update?.sessionUpdate === "config_option_update") checkRoute(update.configOptions);
-      }
-      if (message?.method || !pending.has(message?.id)) return;
-      const existing = pending.get(message.id);
-      pending.delete(message.id);
-      if (message.error) return;
-      checkPlugin();
-      checkRoute(message.result?.configOptions);
-      const session = existing ?? message.result?.sessionId;
-      if (typeof session !== "string" || !session) throw new Error("Missing ACP session ID");
-      verified.add(session);
-    },
-    dispose: () => rmSync(directory, {recursive: true, force: true}),
-  };
+  request(message) {
+    if (!message || Array.isArray(message)) throw new Error("Invalid ACP request");
+    const {method, params, id} = message;
+    if (this.pending.has(id) && method) throw new Error("Duplicate ACP request ID");
+    if (OPEN.has(method)) {
+      if (id == null) throw new Error("Missing ACP session request ID");
+      const existing = method === "session/new" ? null : params.sessionId;
+      this.verified.delete(existing);
+      this.pending.set(id, existing);
+    } else if (method === "session/prompt") {
+      this.checkPlugin();
+      if (!this.verified.has(params?.sessionId)) throw new Error("Remote ACP session has no verified route");
+    } else if (method?.startsWith("session/set") || method === "session/fork") {
+      throw new Error("Remote ACP route changes are not permitted");
+    }
+  }
+
+  response(message) {
+    if (message?.method === "session/update" && this.verified.has(message.params?.sessionId)) {
+      const update = message.params.update;
+      if (update?.sessionUpdate === "config_option_update") this.checkRoute(update.configOptions);
+    }
+    if (message?.method || !this.pending.has(message?.id)) return;
+    const existing = this.pending.get(message.id);
+    this.pending.delete(message.id);
+    if (message.error) return;
+    this.checkPlugin();
+    this.checkRoute(message.result?.configOptions);
+    const session = existing ?? message.result?.sessionId;
+    if (typeof session !== "string" || !session) throw new Error("Missing ACP session ID");
+    this.verified.add(session);
+  }
+
+  dispose() {
+    rmSync(this.binding.directory, {recursive: true, force: true});
+  }
 }

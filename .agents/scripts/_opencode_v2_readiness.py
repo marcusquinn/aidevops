@@ -9,6 +9,9 @@ from pathlib import Path
 import sqlite3
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / 'lib'))
+from opencode_v2_route_policy import route_errors  # noqa: E402
+
 _DIRECT_API_KEY_VARS = {
     'ANTHROPIC_API_KEY': 'anthropic',
     'OPENAI_API_KEY': 'openai',
@@ -21,19 +24,19 @@ _DIRECT_API_KEY_VARS = {
 
 
 def _non_empty(value):
-    return value.strip() if isinstance(value, str) and value.strip() else None
+    return value.strip() if isinstance(value, str) else ''
 
 
 def _read_regular_json(path):
-    """Load a regular non-symlink JSON object, returning None if missing or invalid."""
-    if not path or os.path.islink(path) or not os.path.isfile(path):
-        return None
+    """Load a regular non-symlink JSON object, treating missing inputs as empty."""
+    if os.path.islink(path) or not os.path.isfile(path):
+        return {}
     try:
         with open(path, 'r', encoding='utf-8') as handle:
             data = json.load(handle)
     except (OSError, ValueError):
-        return None
-    return data if isinstance(data, dict) else None
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def _pool_accounts(providers, provider_name):
@@ -43,7 +46,7 @@ def _pool_accounts(providers, provider_name):
 
 
 def _pool_providers(pool_path):
-    data = _read_regular_json(pool_path) or {}
+    data = _read_regular_json(pool_path)
     providers = data.get('providers') if isinstance(data.get('providers'), dict) else data
     return {
         name for name in ('anthropic', 'openai', 'xai')
@@ -70,46 +73,25 @@ def _native_providers(path):
 
 def _authenticated_providers(data_home, pool_path, acp):
     root = Path(data_home) / 'opencode'
-    auth = _read_regular_json(root / 'auth.json') or {}
+    auth = _read_regular_json(root / 'auth.json')
     providers = {name for name, entry in auth.items() if isinstance(entry, dict)
                  and any(_non_empty(entry.get(field)) for field in ('key', 'access', 'refresh', 'token'))}
     # The Buzz proxy deliberately strips direct API keys from the child.
     if not acp:
         providers.update(name for var, name in _DIRECT_API_KEY_VARS.items()
-                         if _non_empty(os.getenv(var)) not in (None, 'aidevops-oauth-pool'))
+                         if _non_empty(os.getenv(var)) not in ('', 'aidevops-oauth-pool'))
     return providers | _pool_providers(pool_path) | _native_providers(root / 'opencode.db')
-
-
-def _allowlist(key):
-    return {item.strip() for item in os.getenv(key, '').split(',') if item.strip()}
-
-
-def _allowed(config, provider, model, headless):
-    enabled = config.get('enabled_providers')
-    disabled = config.get('disabled_providers', [])
-    if not isinstance(disabled, list) or provider in disabled:
-        return False
-    if enabled is not None and (not isinstance(enabled, list) or provider not in enabled):
-        return False
-    providers = _allowlist('AIDEVOPS_PROVIDER_ALLOWLIST')
-    models = _allowlist('AIDEVOPS_MODEL_ALLOWLIST')
-    workers = _allowlist('AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST') if headless else set()
-    if (providers and provider not in providers) or (workers and provider not in workers):
-        return False
-    if models and not any(item == model if model else item.startswith(provider + '/') for item in models):
-        return False
-    return provider not in ('opencode', 'openrouter') or bool(providers or workers or models or enabled)
 
 
 def _is_non_free_model(provider_id, model_id):
     prov = _non_empty(provider_id)
     mod = _non_empty(model_id)
-    return bool(prov and mod and prov != 'opencode' and not mod.endswith('-free'))
+    return all((prov, mod, prov != 'opencode', not mod.endswith('-free')))
 
 
 def _state_model(state_home):
     """State can seed the TUI, but isn't a configured ACP route."""
-    data = _read_regular_json(os.path.join(state_home, 'opencode', 'model.json')) or {}
+    data = _read_regular_json(os.path.join(state_home, 'opencode', 'model.json'))
     recent = data.get('recent') if isinstance(data.get('recent'), list) else []
     for entry in recent:
         if isinstance(entry, dict) and _is_non_free_model(entry.get('providerID'), entry.get('modelID')):
@@ -119,52 +101,37 @@ def _state_model(state_home):
 
 def resolve_v2_oauth_pool(v2_root):
     """Resolve the OAuth pool path for OpenCode V2 (unified ~/.aidevops/oauth-pool.json by default, GH#42570)."""
-    explicit_pool = (os.environ.get('AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE') or '').strip()
+    explicit_pool = _non_empty(os.getenv('AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE'))
     if explicit_pool:
         return explicit_pool
-    if (os.environ.get('AIDEVOPS_OPENCODE_V2_ROOT') or '').strip():
+    if _non_empty(os.getenv('AIDEVOPS_OPENCODE_V2_ROOT')):
         return os.path.join(v2_root, 'auth', 'oauth-pool.json')
-    unified = (os.environ.get('AIDEVOPS_OAUTH_POOL_FILE') or '').strip() or os.path.expanduser('~/.aidevops/oauth-pool.json')
+    unified = _non_empty(os.getenv('AIDEVOPS_OAUTH_POOL_FILE')) or os.path.expanduser('~/.aidevops/oauth-pool.json')
     legacy = os.path.join(v2_root, 'auth', 'oauth-pool.json')
     if os.path.isfile(unified) or not os.path.isfile(legacy):
         return unified
     return legacy
 
 
-def _v2_route(headless=False, acp=False):
-    v2_root = os.environ.get('AIDEVOPS_OPENCODE_V2_ROOT') or os.path.expanduser('~/.aidevops/runtimes/opencode-v2')
-    v2_pool = resolve_v2_oauth_pool(v2_root)
-    v2_config_home = os.environ.get('AIDEVOPS_OPENCODE_V2_CONFIG_HOME') or os.path.join(v2_root, 'config')
-    v2_config_dir = os.environ.get('AIDEVOPS_OPENCODE_V2_CONFIG_DIR') or os.path.join(v2_config_home, 'opencode')
-    v2_config = os.environ.get('AIDEVOPS_OPENCODE_V2_CONFIG') or os.path.join(v2_config_dir, 'opencode.json')
-    v2_data_home = os.environ.get('AIDEVOPS_OPENCODE_V2_DATA_HOME') or os.path.join(v2_root, 'data')
-    v2_state_home = os.environ.get('AIDEVOPS_OPENCODE_V2_STATE_HOME') or os.path.join(v2_root, 'state')
+def _v2_path(key, *default):
+    return os.getenv('AIDEVOPS_OPENCODE_V2_' + key) or os.path.join(*default)
 
-    config = _read_regular_json(v2_config) or {}
+
+def _v2_route(headless=False, acp=False):
+    root = _v2_path('ROOT', os.path.expanduser('~/.aidevops/runtimes/opencode-v2'))
+    home = _v2_path('CONFIG_HOME', root, 'config')
+    directory = _v2_path('CONFIG_DIR', home, 'opencode')
+    config = _read_regular_json(_v2_path('CONFIG', directory, 'opencode.json'))
     agent = _non_empty(config.get('default_agent')) or 'Build+'
     agents = config.get('agents')
     profile = agents.get(agent) if isinstance(agents, dict) else None
     model = _non_empty(config.get('model'))
     if not model and isinstance(profile, dict):
         model = _non_empty(profile.get('model'))
-    if not model and not headless and not acp:
-        model = _state_model(v2_state_home)
-    authenticated = _authenticated_providers(v2_data_home, v2_pool, acp)
-    reasons = []
-    if model:
-        provider, _, name = model.partition('/')
-        if not provider or not name:
-            reasons.append('V2 model must be provider/model')
-        elif not _allowed(config, provider, model, headless):
-            reasons.append(f'V2 provider/model not allowed: {model}')
-        elif provider not in authenticated:
-            reasons.append(f'no V2 auth configured for {provider}')
-    else:
-        if not any(_allowed(config, p, None, headless) for p in authenticated):
-            reasons.append('no V2 auth configured for an allowed provider')
-        if acp or not headless:
-            reasons.append('no model in V2 opencode.json' + ('' if acp else ' or state/opencode/model.json'))
-    return {'agent': agent, 'model': model}, reasons
+    if not any((model, headless, acp)):
+        model = _state_model(_v2_path('STATE_HOME', root, 'state'))
+    authenticated = _authenticated_providers(_v2_path('DATA_HOME', root, 'data'), resolve_v2_oauth_pool(root), acp)
+    return {'agent': agent, 'model': model}, route_errors(config, authenticated, model, headless, acp)
 
 
 def check_v2_readiness(headless=False):

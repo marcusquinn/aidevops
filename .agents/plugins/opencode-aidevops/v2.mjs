@@ -692,7 +692,7 @@ export async function setupAidevopsV2(ctx) {
     });
 
     return async () => {
-      if (remoteInteractive) recordPluginHealthStage("remote_disposed", { runtime: "v2" });
+      recordPluginHealthStage("factory_disposed", { runtime: "v2", remoteInteractive });
       await disposeAidevopsV2({ stopEvents, boundedOperationManager, mcpRuntime, registrations, releaseObservability, dbActivityHeartbeat, sessionBus, providerAuth });
     };
   } catch (error) {
