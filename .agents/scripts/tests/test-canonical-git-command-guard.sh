@@ -7,7 +7,9 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || exit 1
 GUARD="${SCRIPT_DIR}/canonical-git-command-guard.py"
 SHIM="${SCRIPT_DIR}/git"
-TEST_ROOT=$(mktemp -d)
+# Darwin's template-free mktemp can ignore TMPDIR. Use the same temp-root
+# selection as canonical_git_scratch.py, not an extra guard exemption.
+TEST_ROOT=$(python3 -c 'import tempfile; print(tempfile.mkdtemp())') || exit 1
 trap 'rm -rf "$TEST_ROOT" "$NON_TEMP_ROOT"' EXIT
 REPO="${TEST_ROOT}/repo"
 LINKED="${TEST_ROOT}/linked"
