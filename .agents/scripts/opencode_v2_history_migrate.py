@@ -26,6 +26,7 @@ from opencode_db_discovery import (  # noqa: E402
     v2_data_dir,
     v2_db_path,
 )
+import opencode_v2_tabby_cli  # noqa: E402
 from opencode_v2_history_audit import audit_sources, print_audit  # noqa: E402
 from opencode_v2_history_import import ImportContext, import_one_db  # noqa: E402
 from opencode_v2_history_io import (  # noqa: E402
@@ -150,6 +151,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     p_mig = sub.add_parser("migrate", help="Import pending active V1 sessions into V2")
     p_mig.add_argument("--dry-run", action="store_true", help="Preview without modifying V2")
     p_mig.add_argument("--limit", type=int, default=0, help="Maximum sessions to import in this run")
+    opencode_v2_tabby_cli.add_parser(sub)
     return parser.parse_args(argv)
 
 
@@ -163,6 +165,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "audit":
         print_audit(audit_sources(sources, v2_db, state_path, archives), args.format)
         return 0
+    if args.command == "tabby":
+        service_path = Path(args.service_json).expanduser() if args.service_json else _default_service_json()
+        return opencode_v2_tabby_cli.run(args, sources, archives, v2_db, service_path, v2_data_dir())
     return _run_migrate(args, sources, v2_db, state_path, archives)
 
 

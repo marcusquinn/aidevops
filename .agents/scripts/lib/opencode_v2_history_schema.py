@@ -187,10 +187,19 @@ def project_message(
         return {"id": msg_id, "type": "user", "time": {"created": created}, "text": "\n".join(t for t in texts if isinstance(t, str))}
     if role != "assistant":
         return None
+    # Imported history is never in flight: without time.completed V2 treats the
+    # assistant turn as still running and the resumed conversation looks hung.
+    completed = max(
+        created,
+        _nonneg_int(
+            time_obj.get("completed"),
+            _nonneg_int(msg_row.get("time_updated"), created),
+        ),
+    )
     item: dict[str, Any] = {
         "id": msg_id,
         "type": "assistant",
-        "time": {"created": created},
+        "time": {"created": created, "completed": completed},
         "agent": str(mdata.get("agent") or "build"),
         "model": {
             "id": str(mdata.get("modelID") or "unknown"),

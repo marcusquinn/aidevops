@@ -80,6 +80,11 @@ Commands:
   migrate-history [--dry-run] [--source PATH] [--limit N]
                           Audit and import active V1 session history into the
                           isolated OpenCode 2 database via V2's session import API
+  migrate-tabby-sessions <preview|apply|status|rollback> [--recovery-json FILE | --tabby-storage DIR]
+                          [--select REF[=SESSION_ID]] [--select-confident]
+                          Opt-in: preview saved Tabby OpenCode V1 tabs, then import,
+                          verify transcript parity and redirect only selected tabs to
+                          V2 at the next Tabby launch (one-shot, reversible, receipt).
   use-stable [--yes] [--dry-run]
                           Switch a global OpenCode 2 back to stable OpenCode 1.
                           Moves OpenCode 2 data folders to timestamped backups,
@@ -659,6 +664,46 @@ cmd_migrate_history() {
 	return $?
 }
 
+# GH#42718: preview/apply/status/rollback for saved Tabby OpenCode V1 tabs.
+# Never edits Tabby config or Chromium storage; apply needs explicit --select.
+cmd_migrate_tabby_sessions() {
+	[[ -f "$HISTORY_MIGRATE_HELPER" ]] || {
+		printf 'History migration helper not found: %s\n' "$HISTORY_MIGRATE_HELPER" >&2
+		return 1
+	}
+	command -v python3 >/dev/null 2>&1 || {
+		printf 'python3 is required for migrate-tabby-sessions.\n' >&2
+		return 1
+	}
+	local -a global_args=()
+	local -a rest=("$@")
+	local idx=0
+	while [[ $((idx + 1)) -lt ${#rest[@]} ]]; do
+		case "${rest[idx]}" in
+		--v2-db | --state-file | --service-json | --source)
+			global_args+=("${rest[idx]}" "${rest[idx + 1]}")
+			idx=$((idx + 2))
+			;;
+		*) break ;;
+		esac
+	done
+	local sub="${rest[idx]:-}"
+	case "$sub" in
+	preview | apply | status | rollback) idx=$((idx + 1)) ;;
+	*)
+		printf 'Usage: migrate-tabby-sessions <preview|apply|status|rollback> [options]\n' >&2
+		return 1
+		;;
+	esac
+	local -a tail_args=()
+	while [[ "$idx" -lt ${#rest[@]} ]]; do
+		tail_args+=("${rest[idx]}")
+		idx=$((idx + 1))
+	done
+	python3 "$HISTORY_MIGRATE_HELPER" ${global_args[@]+"${global_args[@]}"} tabby "$sub" ${tail_args[@]+"${tail_args[@]}"}
+	return $?
+}
+
 cmd_status() {
 	_load_state
 	local preview="" active_profile="" v2_readiness=""
@@ -1129,6 +1174,7 @@ main() {
 	migrate-mcp) cmd_migrate_mcp "$@" ;;
 	migrate-credentials) cmd_migrate_credentials "$@" ;;
 	migrate-history) cmd_migrate_history "$@" ;;
+	migrate-tabby-sessions) cmd_migrate_tabby_sessions "$@" ;;
 	use-stable) cmd_use_stable "$@" ;;
 	help | -h | --help) _usage ;;
 	*) printf 'Unknown command: %s\n' "$command" >&2; _usage >&2; return 1 ;;
