@@ -15,7 +15,7 @@ from datetime import datetime
 import os
 from pathlib import Path
 import sys
-from typing import Any, NamedTuple
+from typing import Any
 
 from opencode_v2_history_io import (
     backup_v2_db,
@@ -27,38 +27,9 @@ from opencode_v2_history_io import (
     read_v1_sessions_meta,
 )
 from opencode_v2_history_schema import build_import_payload
+from opencode_v2_tabby_parity import verify_transcript_parity
 import opencode_v2_tabby_redirect as redirect
-from tabby_opencode_recovery import (
-    CONFIDENT_KINDS,
-    SessionRow,
-    classify_tab,
-    extract_tabs,
-    load_recovery,
-    mark_duplicates,
-)
-
-_UNCHANGED_KINDS = ("unrelated", "none", "stale-marker", "already-v2")
-_EXPLICIT_KINDS = ("title", "archive")
-_KIND_NOTE = {
-    "exact": "exact recovery marker",
-    "suffix": "unique session-ID suffix + project",
-    "archive": "sealed archive match: explicit selection required",
-    "title": "title only: explicit REF=SESSION_ID required",
-    "none": "no session: unchanged",
-    "stale-marker": "marker without a known V1 session: unchanged",
-    "already-v2": "already V2: unchanged",
-    "unrelated": "not OpenCode: unchanged",
-}
-
-
-class Ctx(NamedTuple):
-    """Resolved runtime paths shared by every ``tabby`` subcommand."""
-
-    sources: list[Path]
-    archives: list[Path]
-    v2_db: Path | None
-    service_json: Path
-    data_dir: Path | None
+from opencode_v2_tabby_select import Ctx, classify_saved_tabs, print_preview, resolve_selection
 
 
 def add_parser(sub: Any) -> None:
@@ -77,76 +48,6 @@ def add_parser(sub: Any) -> None:
     tsub.add_parser("status", help="Show receipts and pending/consumed one-shot claims")
     p_rb = tsub.add_parser("rollback", help="Undo the active receipt(s): remove claims, restore V1 markers")
     p_rb.add_argument("--run-id", default="", help="Only this receipt (default: all active)")
-
-
-def _sessions(ctx: Ctx) -> tuple[list[SessionRow], dict[str, Path]]:
-    rows: dict[str, SessionRow] = {}
-    where: dict[str, Path] = {}
-    for archived, dbs in ((False, ctx.sources), (True, ctx.archives)):
-        for db in dbs:
-            for row in read_v1_sessions_meta(db):
-                sid = row.get("id")
-                if not isinstance(sid, str) or row.get("parent_id") or sid in rows:
-                    continue
-                rows[sid] = SessionRow(sid, str(row.get("directory") or ""), str(row.get("title") or ""), archived, db.name)
-                where[sid] = db
-    return list(rows.values()), where
-
-
-def _classify(args: argparse.Namespace, ctx: Ctx) -> tuple[list[Any], list[dict[str, Any]], dict[str, Path], dict[str, str]]:
-    tabs = extract_tabs(load_recovery(args.recovery_json, args.tabby_storage))
-    sessions, where = _sessions(ctx)
-    classified = [classify_tab(t, sessions, redirect.recovery_root()) for t in tabs]
-    mark_duplicates(classified)
-    return tabs, classified, where, {s.id: s.directory for s in sessions}
-
-
-def _print_preview(classified: list[dict[str, Any]]) -> None:
-    counts: dict[str, int] = {}
-    for item in classified:
-        counts[item["kind"]] = counts.get(item["kind"], 0) + 1
-    print(f"{len(classified)} saved Tabby tab(s): " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
-    for item in classified:
-        if item["kind"] in _UNCHANGED_KINDS:
-            continue
-        cands = ", ".join(c["id"] + (" [archive]" if c.get("archived") else "") for c in item["candidates"])
-        dup = f" (duplicate of {item['duplicate_of']})" if item.get("duplicate_of") else ""
-        print(f"  {item['ref']}  {item['profile'] or '-'}  {_KIND_NOTE[item['kind']]}{dup}: {cands}")
-    print("Preview only: no Tabby, V1 or V2 data modified. Apply with: tabby apply --select REF[=SESSION_ID] ...")
-
-
-def _validate_pick(item: dict[str, Any], sid: str) -> str:
-    """Return an error for selecting *sid* on this tab, or an empty string."""
-    ref, kind, ids = item["ref"], item["kind"], [c["id"] for c in item["candidates"]]
-    if kind in _UNCHANGED_KINDS:
-        return f"{ref}: {_KIND_NOTE[kind]}"
-    if kind in _EXPLICIT_KINDS and not sid:
-        return f"{ref}: needs explicit REF=SESSION_ID ({_KIND_NOTE[kind]})"
-    if sid and sid not in ids:
-        return f"{ref}: {sid} is not a candidate for this tab"
-    return ""
-
-
-def _resolve_selection(args: argparse.Namespace, classified: list[dict[str, Any]]) -> tuple[list[tuple[dict[str, Any], str]], list[str]]:
-    by_ref = {c["ref"]: c for c in classified}
-    chosen: dict[str, str] = {}
-    errors: list[str] = []
-    if args.select_confident:
-        chosen.update({c["ref"]: c["candidates"][0]["id"] for c in classified
-                       if c["kind"] in CONFIDENT_KINDS and len(c["candidates"]) == 1})
-    redirected = redirect.active_sessions()
-    for spec in args.select:
-        ref, _, sid = spec.partition("=")
-        item = by_ref.get(ref)
-        if item is None:
-            errors.append(f"unknown tab reference {ref}")
-        elif item["kind"] == "already-v2" and item["candidates"] and item["candidates"][0]["id"] in redirected:
-            continue  # redirected by an active receipt: re-selecting is an idempotent no-op
-        elif (error := _validate_pick(item, sid)):
-            errors.append(error)
-        else:
-            chosen[ref] = sid or item["candidates"][0]["id"]
-    return [(by_ref[r], s) for r, s in chosen.items()], errors
 
 
 def _import_one(sid: str, db: Path, service: tuple[str, dict[str, str]]) -> str:
@@ -207,7 +108,7 @@ def _import_and_verify(ids: list[str], where: dict[str, Path], ctx: Ctx) -> tupl
     failures = _import_selected(ids, where, ctx)
     assert ctx.v2_db is not None
     for sid in ids:
-        passed, reason = (False, failures[sid]) if sid in failures else redirect.verify_transcript_parity(where[sid], ctx.v2_db, sid)
+        passed, reason = (False, failures[sid]) if sid in failures else verify_transcript_parity(where[sid], ctx.v2_db, sid)
         if not passed:
             print(f"Parity check failed for {sid}: {reason}; no tab redirected.", file=sys.stderr)
             return False, ""
@@ -215,8 +116,8 @@ def _import_and_verify(ids: list[str], where: dict[str, Path], ctx: Ctx) -> tupl
 
 
 def _apply(args: argparse.Namespace, ctx: Ctx) -> int:
-    tabs, classified, where, dirs = _classify(args, ctx)
-    picked, errors = _resolve_selection(args, classified)
+    tabs, classified, where, dirs = classify_saved_tabs(args, ctx)
+    picked, errors = resolve_selection(args, classified)
     for message in errors:
         print(f"Rejected selection: {message}", file=sys.stderr)
     if errors or not (picked or args.select or args.select_confident):
@@ -271,7 +172,7 @@ def run(args: argparse.Namespace, ctx: Ctx) -> int:
     cmd = args.tabby_command
     try:
         if cmd == "preview":
-            _print_preview(_classify(args, ctx)[1])
+            print_preview(classify_saved_tabs(args, ctx)[1])
             return 0
         if cmd == "apply":
             return _apply(args, ctx)
