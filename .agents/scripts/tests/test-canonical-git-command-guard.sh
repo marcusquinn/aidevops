@@ -530,6 +530,126 @@ if (cd "$REPO" && PATH="${SCRIPT_DIR}:${TEST_SYS_PATH}" "$SHIM" --git-dir "$OPEN
 else
 	fail "PATH shim executes snapshot lifecycle without touching canonical index or HEAD"
 fi
+# GH#42714: native v2 lifecycle and security-review reproducer. The guard must
+# remain fail-closed until execution can be bound to the inspected private store.
+if python3 - "$REPO" "$OPENCODE_SNAPSHOT" "$NATIVE_GIT" "$GUARD" <<'PY'; then
+import hashlib
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import sys
+
+repo, store, native, guard = map(Path, sys.argv[1:])
+prefix = ["--git-dir", str(store), "--work-tree", str(repo)]
+update = ["update-index", "--add", "--remove", "--replace", "-z", "--stdin"]
+index = store / "index.opencode-123456789-123-abc"
+env = dict(os.environ, GIT_INDEX_FILE=str(index))
+
+def run(args, *, data=None, environment=env, executable=native):
+    return subprocess.run([str(executable), *prefix, *args], cwd=repo,
+                          env=environment, input=data, capture_output=True, check=True).stdout
+
+def permitted(args, expected, environment=env):
+    command = shlex.join(["git", *prefix, *args])
+    result = subprocess.run([sys.executable, str(guard), "--cwd", str(repo),
+                             "--command", command], env=environment, capture_output=True)
+    assert result.returncode == (0 if expected else 42), (command, result.stderr)
+
+def contents(root):
+    return {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in root.rglob("*") if p.is_file()}
+
+def capture(mode, text):
+    file = repo / "v2-capture.txt"
+    file.write_text(text)
+    before = contents(repo)
+    if mode == "link":
+        os.link(store / "index", index)
+    elif mode == "copy":
+        shutil.copy2(store / "index", index)
+    old_index = (store / "index").read_bytes()
+    permitted(update, False)
+    run(update, data=b"v2-capture.txt\0")
+    assert (store / "index").read_bytes() == old_index
+    assert not Path(str(index) + ".lock").exists()
+    tree = run(["write-tree"]).decode().strip()
+    actual = run(["show", tree + ":v2-capture.txt"], executable=native)
+    assert actual.decode() == text
+    os.replace(index, store / "index")
+    assert contents(repo) == before, "capture changed checkout files, indexes, objects or refs"
+    return tree
+
+first = capture("missing", "initial\n")
+second = capture("copy", "first\n")
+third = capture("link", "second\n")
+assert len({first, second, third}) == 3
+permitted(["update-index", "--no-split-index"], False, dict(os.environ))
+run(["update-index", "--no-split-index"], environment=dict(os.environ))
+permitted(["update-index", "--force-remove", "-z", "--stdin"], False)
+run(["update-index", "--force-remove", "-z", "--stdin"], data=b"v2-capture.txt\0")
+permitted(["write-tree"], False)
+run(["write-tree"])
+index.unlink()
+for args in (["update-index"], ["update-index", "--index-info"],
+             [*update, "--really-refresh"], ["write-tree", "--prefix=escape"]):
+    permitted(args, False)
+permitted(update, False, dict(env, GIT_INDEX_FILE=str(repo / ".git/index")))
+permitted(update, False, dict(env, GIT_INDEX_FILE=str(store / "arbitrary")))
+permitted(update, False, dict(env, GIT_OBJECT_DIRECTORY=str(repo / ".git/objects")))
+permitted(update, False, dict(env, GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.worktree",
+                              GIT_CONFIG_VALUE_0=str(repo)))
+index.symlink_to(repo / ".git/index")
+permitted(update, False)
+index.unlink()
+os.link(repo / ".git/index", index)
+permitted(update, False)
+index.unlink()
+os.link(store / "index", index)
+outside = repo.parent / "external-index-alias"
+os.link(index, outside)
+permitted(update, False)  # Internal pair plus an external alias is still unsafe.
+outside.unlink()
+permitted(update, False)
+index.unlink()
+lock = Path(str(index) + ".lock")
+lock.symlink_to(repo / ".git/index")
+permitted(update, False)
+lock.unlink()
+run(["config", "core.fsmonitor", "unsafe-monitor"], executable=native, environment=dict(os.environ))
+permitted(update, False)
+run(["config", "--unset", "core.fsmonitor"], executable=native, environment=dict(os.environ))
+# Replacing and restoring a store member must not grant v2 eligibility.
+objects = store / "objects"
+saved = store / "saved-objects"
+objects.rename(saved)
+objects.symlink_to(repo / ".git/objects", target_is_directory=True)
+permitted(update, False)
+objects.unlink()
+saved.rename(objects)
+permitted(update, False)
+# Model a private-storage preflight followed by separate execution. No number
+# of unbound inventory checks can prevent this deterministic post-check swap.
+# Native Git is deliberate here: the actual guard still denies this v2 call.
+assert not any(p.is_symlink() for p in store.rglob("*"))
+before_objects = contents(repo / ".git/objects")
+objects.rename(saved)
+objects.symlink_to(repo / ".git/objects", target_is_directory=True)
+(repo / "v2-capture.txt").write_text("post-approval member swap\n")
+run(update, data=b"v2-capture.txt\0", executable=native)
+assert contents(repo / ".git/objects") != before_objects
+objects.unlink()
+saved.rename(objects)
+index.unlink()
+print("SECURITY REPRODUCER: native execution after private preflight can write through a swapped object member; guard remains fail-closed")
+(repo / "v2-capture.txt").unlink()
+print("native v2 lifecycle verified: missing index, copy, internal hardlink, refresh, valid consecutive trees, private locks and unchanged checkout during capture")
+PY
+	pass "native v2 reproducer and fail-closed guard controls"
+else
+	fail "native v2 reproducer and fail-closed guard controls"
+fi
 assert_allowed "allows canonical linked worktree removal" "$REPO" "git worktree remove --force '$LINKED'"
 assert_allowed "allows canonical linked worktree removal with option terminator" "$REPO" "git worktree remove -f -- '$LINKED'"
 assert_allowed "resolves removal target after -C" "$TEST_ROOT" "git -C repo worktree remove ../linked"

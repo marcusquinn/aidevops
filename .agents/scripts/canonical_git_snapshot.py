@@ -114,6 +114,11 @@ def is_isolated_opencode_snapshot(
     real_git_path: str, cwd: str, prefix: list[str], subcommand: str, args: list[str]
 ) -> bool:
     """Permit index/object maintenance, never checkout writes, in private snapshots."""
+    # GH#42714: do not add v2 update-index/GIT_INDEX_FILE eligibility here until
+    # execution is bound to the inspected store. The shim validates in a separate
+    # process before exec; even two inode inventories cannot prevent a member
+    # swap after approval. The guard suite retains a disposable native-Git
+    # reproducer. Keep the existing fail-closed policy pending security review.
     safe_args = {
         "add": ([], ["."], ["--all"], ["--all", "--sparse"]),
         "write-tree": ([],),
