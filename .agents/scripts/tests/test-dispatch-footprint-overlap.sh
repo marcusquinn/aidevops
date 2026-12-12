@@ -806,6 +806,20 @@ else
 	fi
 fi
 
+# GH#42755: a defer recorded before the consolidation-task exemption wakes
+# instead of suppressing the candidate until cooldown expiry.
+_footprint_defer_record_overlap "521" "test/repo" \
+	"$(_footprint_extract_paths "$candidate_body")" "$inflight_data" "401" ".agents/scripts/pulse-wrapper.sh"
+cons_json=$(jq -cn --arg body "$candidate_body" '{body:$body,labels:[{"name":"consolidation-task"}]}')
+if _footprint_defer_should_suppress "521" "test/repo" "$cons_json"; then
+	print_result "durable defer: consolidation-task candidate wakes" 1 "(still suppressed)"
+elif [[ "$(_footprint_defer_status_json "521" "test/repo" | jq -r '.wake_reason')" == "candidate_consolidation_task" ]]; then
+	print_result "durable defer: consolidation-task candidate wakes" 0
+else
+	print_result "durable defer: consolidation-task candidate wakes" 1 \
+		"(state=$(_footprint_defer_status_json "521" "test/repo"))"
+fi
+
 # =============================================================================
 # Test 18 — bounded cooldown expiry wakes the live check
 # =============================================================================
