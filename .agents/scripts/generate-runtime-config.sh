@@ -260,6 +260,10 @@ _opencode_command_output_matches_source() {
 	local expected_file=""
 
 	[[ -d "$command_dir" ]] || return 1
+	for command_name in $_HARDCODED_COMMAND_NAMES; do
+		[[ -s "$command_dir/$command_name.md" ]] || return 1
+	done
+	_opencode_v2_commands verify "$command_dir" || return 1
 	if [[ "${AIDEVOPS_COMMANDS_FORCE_BASH:-0}" != "1" && -f "$helper" ]] && command -v python3 >/dev/null 2>&1; then
 		python3 "$helper" verify-opencode "$AGENTS_DIR" "$command_dir" "${_HARDCODED_COMMAND_NAMES:-}"
 		return $?
@@ -430,7 +434,7 @@ _verify_generated_runtime_output() {
 		;;
 	esac
 	if [[ "$runtime_id" == "opencode" && ( "$subcommand" == "all" || "$subcommand" == "commands" ) ]]; then
-		print_info "Restart OpenCode to load updated runtime commands"
+		print_info "OpenCode 2 reloads commands automatically; use /reload if needed"
 	fi
 	return 0
 }

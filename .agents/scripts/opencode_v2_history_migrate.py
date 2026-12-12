@@ -27,20 +27,13 @@ from opencode_db_discovery import (  # noqa: E402
     v2_db_path,
 )
 from opencode_v2_history_audit import audit_sources, print_audit  # noqa: E402
+from opencode_v2_history_import import ImportContext, import_one_db  # noqa: E402
 from opencode_v2_history_io import (  # noqa: E402
     backup_v2_db,
     existing_v2_session_ids,
     load_json_file,
     load_loopback_service,
-    open_sqlite_ro,
-    post_session_import,
-    read_v1_session_messages,
-    read_v1_sessions_meta,
     save_json_private,
-)
-from opencode_v2_history_schema import (  # noqa: E402
-    build_import_payload,
-    topological_session_order,
 )
 
 
@@ -60,42 +53,6 @@ def _default_state_file() -> Path:
     return data_root / "opencode" / "aidevops-maintenance" / "v1-history-migration-state.json"
 
 
-def _import_one_db(
-    db_path: Path,
-    service: tuple[str, dict[str, str]],
-    known_v2: set[str],
-    state: dict[str, Any],
-    limit_remaining: int | None,
-) -> tuple[int, int, dict[str, int]]:
-    rows = topological_session_order(read_v1_sessions_meta(db_path))
-    pending_rows = [r for r in rows if str(r.get("id") or "") not in known_v2]
-    if limit_remaining is not None:
-        pending_rows = pending_rows[:limit_remaining]
-    imported, already, skipped = 0, 0, {}
-    if not pending_rows:
-        return imported, already, skipped
-
-    base_url, headers = service
-    with open_sqlite_ro(db_path) as conn:
-        for row in pending_rows:
-            sid = str(row["id"])
-            payload = build_import_payload(row, read_v1_session_messages(conn, sid))
-            if payload is None:
-                skipped["invalid-schema"] = skipped.get("invalid-schema", 0) + 1
-                continue
-            status, detail = post_session_import(base_url, headers, payload)
-            if status in ("imported", "already_present"):
-                imported += int(status == "imported")
-                already += int(status == "already_present")
-                known_v2.add(sid)
-                state["imported_ids"].append(sid)
-            else:
-                skipped[detail] = skipped.get(detail, 0) + 1
-                if status == "unreachable":
-                    break
-    return imported, already, skipped
-
-
 def _run_import_loop(
     sources: list[Path],
     service: tuple[str, dict[str, str]],
@@ -111,8 +68,9 @@ def _run_import_loop(
     all_skipped: dict[str, int] = {}
     remaining = limit if limit > 0 else None
 
+    ctx = ImportContext(service, known_v2, state, v2_db)
     for db in sources:
-        imp, alr, skp = _import_one_db(db, service, known_v2, state, remaining)
+        imp, alr, skp = import_one_db(db, ctx, remaining)
         imported_total += imp
         already_total += alr
         for reason, cnt in skp.items():
@@ -139,12 +97,24 @@ def _run_migrate(
     state_path: Path,
     archives: list[Path],
 ) -> int:
-    report = audit_sources(sources, v2_db, state_path, archives)
+    verified_ok: set[str] = set()
+    report = audit_sources(sources, v2_db, state_path, archives, verified_ok)
+    partial = report["partial_sessions"]
     if args.dry_run:
         print_audit(report, "text")
         print("Dry run: no V1 or V2 databases modified.")
         return 0
     if report["pending_sessions"] == 0:
+        state = load_json_file(state_path)
+        old_partial = dict(state.get("partial_sessions", {}))
+        for sid in verified_ok:
+            state.get("partial_sessions", {}).pop(sid, None)
+        if partial:
+            state.setdefault("partial_sessions", {}).update(partial)
+        if state.get("partial_sessions", {}) != old_partial:
+            save_json_private(state_path, state)
+        if partial:
+            print(f"{len(partial)} prior import(s) have transcripts differing from V1: {json.dumps(partial, sort_keys=True)}")
         print("0 active V1 sessions need migration; V2 history unchanged.")
         return 0
     service_path = Path(args.service_json).expanduser() if args.service_json else _default_service_json()
