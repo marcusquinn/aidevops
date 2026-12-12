@@ -513,6 +513,9 @@ ln -s "${SCRIPT_DIR}/permission-history-guard.sh" "${TEST_ROOT}/linked/permissio
 resolved_helper=$(bash -c 'source "$1"; _phg_resolve_approval_helper' _ "${TEST_ROOT}/linked/permission-history-guard.sh")
 [[ "$resolved_helper" == "$(cd "$SCRIPT_DIR" && pwd -P)/approval-helper.sh" ]]
 cp "${SCRIPT_DIR}/permission-history-guard.sh" "${TEST_ROOT}/lonely/permission-history-guard.sh"
+# Isolate the missing approval helper, not the read helper added by GH#42756.
+cp "${SCRIPT_DIR}/dispatch-preflight-read.sh" "${TEST_ROOT}/lonely/dispatch-preflight-read.sh"
+cp "${SCRIPT_DIR}/dispatch-claim-runtime.sh" "${TEST_ROOT}/lonely/dispatch-claim-runtime.sh"
 lonely_result=$(bash -c 'source "$1"; _permission_history_requires_grant 123 owner/repo && printf "%s" "$_DISPATCH_PERMISSION_VERIFY_RESULT"' _ "${TEST_ROOT}/lonely/permission-history-guard.sh")
 [[ "$lonely_result" == "HELPER_MISSING" ]]
 
