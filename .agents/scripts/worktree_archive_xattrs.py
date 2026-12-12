@@ -6,6 +6,7 @@
 import ctypes
 import errno
 import os
+import stat
 import sys
 
 
@@ -52,3 +53,39 @@ def list_xattrs(path):
         raise ValueError("filesystem metadata inspection unavailable") from error
     return [name for name in attributes
             if not (sys.platform == "darwin" and name == "com.apple.provenance")]
+
+
+def process_umask():
+    """Current umask when it keeps owner rwx and denies world writes, else 022.
+
+    GH#36543: user-private-group hosts (umask 002) create 0775 directories and
+    0664 files; restore recreates them under the same umask, so they round-trip.
+    """
+    mask = os.umask(0o022)  # Portable read; restore immediately.
+    os.umask(mask)
+    return mask if (mask & 0o702) == 0o002 else 0o022
+
+
+def allowed_modes(directory, mask, private_root):
+    if not directory:
+        return {0o644, 0o755, 0o666 & ~mask, 0o777 & ~mask}
+    # GH#42310: `mktemp -d` roots are 0700; directory modes are not archived.
+    return {0o755, 0o777 & ~mask} | ({0o700} if private_root else set())
+
+
+def supported_metadata(observed, attributes, tar_metadata=False, private_root=False):
+    if observed.st_uid != os.geteuid() or observed.st_gid != os.getegid() or attributes:
+        raise ValueError("ownership, ACLs or extended attributes require separate preservation")
+    if tar_metadata and stat.S_ISREG(observed.st_mode):
+        return  # PAX retains permissions; external inode relationships are not archived.
+    if stat.S_ISLNK(observed.st_mode):
+        # Git preserves link targets; tar additionally restores and verifies mode.
+        # Ordinary mode bits vary with umask on macOS.
+        if stat.S_IMODE(observed.st_mode) & 0o7000 or observed.st_nlink != 1:
+            raise ValueError("special permissions or hard links require separate preservation")
+        return
+    directory = stat.S_ISDIR(observed.st_mode)
+    mask = process_umask()
+    allowed = allowed_modes(directory, mask, private_root)
+    if stat.S_IMODE(observed.st_mode) not in allowed or (not directory and observed.st_nlink != 1):
+        raise ValueError("special permissions or hard links require separate preservation")

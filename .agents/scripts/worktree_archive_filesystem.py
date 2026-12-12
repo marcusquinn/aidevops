@@ -9,47 +9,11 @@ import os
 from pathlib import Path
 import stat
 
-from worktree_archive_xattrs import list_xattrs
+from worktree_archive_xattrs import list_xattrs, supported_metadata
 
 
 def unreadable_directory(error):
     raise error
-
-
-def process_umask():
-    """Current umask when it keeps owner rwx and denies world writes, else 022.
-
-    GH#36543: user-private-group hosts (umask 002) create 0775 directories and
-    0664 files; restore recreates them under the same umask, so they round-trip.
-    """
-    mask = os.umask(0o022)  # Portable read; restore immediately.
-    os.umask(mask)
-    return mask if (mask & 0o702) == 0o002 else 0o022
-
-
-def allowed_modes(directory, mask, private_root):
-    if not directory:
-        return {0o644, 0o755, 0o666 & ~mask, 0o777 & ~mask}
-    # GH#42310: `mktemp -d` roots are 0700; directory modes are not archived.
-    return {0o755, 0o777 & ~mask} | ({0o700} if private_root else set())
-
-
-def supported_metadata(observed, attributes, tar_metadata=False, private_root=False):
-    if observed.st_uid != os.geteuid() or observed.st_gid != os.getegid() or attributes:
-        raise ValueError("ownership, ACLs or extended attributes require separate preservation")
-    if tar_metadata and stat.S_ISREG(observed.st_mode):
-        return  # PAX retains permissions; external inode relationships are not archived.
-    if stat.S_ISLNK(observed.st_mode):
-        # Git preserves link targets; tar additionally restores and verifies mode.
-        # Ordinary mode bits vary with umask on macOS.
-        if stat.S_IMODE(observed.st_mode) & 0o7000 or observed.st_nlink != 1:
-            raise ValueError("special permissions or hard links require separate preservation")
-        return
-    directory = stat.S_ISDIR(observed.st_mode)
-    mask = process_umask()
-    allowed = allowed_modes(directory, mask, private_root)
-    if stat.S_IMODE(observed.st_mode) not in allowed or (not directory and observed.st_nlink != 1):
-        raise ValueError("special permissions or hard links require separate preservation")
 
 
 def supported_directories(root):
@@ -125,19 +89,53 @@ def fingerprint(root, raw, tar_metadata=False, git_metadata=False):
         os.close(parent)
 
 
+def _descend_directory_stack(root_fd, stack, parent_parts):
+    """Align ``stack`` of ``(part, dir_fd)`` to ``parent_parts``; return ``(fd, missing)``."""
+    common = 0
+    limit = min(len(stack), len(parent_parts))
+    while common < limit and stack[common][0] == parent_parts[common]:
+        common += 1
+    while len(stack) > common:
+        os.close(stack.pop()[1])
+    current_fd = stack[-1][1] if stack else root_fd
+    for index in range(common, len(parent_parts)):
+        name = parent_parts[index]
+        try:
+            child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                            dir_fd=current_fd)
+        except FileNotFoundError:
+            return None, parent_parts[:index + 1]
+        stack.append((name, child))
+        current_fd = child
+    return current_fd, None
+
+
+def _validate_tracked_entry(parent_fd, filename):
+    try:
+        observed = os.stat(filename, dir_fd=parent_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    if not (stat.S_ISREG(observed.st_mode) or stat.S_ISLNK(observed.st_mode)):
+        raise ValueError('unsupported tracked filesystem object')
+
+
 def supported_git_metadata(root, paths):
     """Tracked files follow Git's type/executable model, not full Unix metadata."""
-    for raw in paths:
-        relative = Path(os.fsdecode(raw))
-        try:
-            parent = open_parent(root, relative.parts[:-1])
-        except FileNotFoundError:
-            continue
-        try:
-            observed = os.stat(relative.name, dir_fd=parent, follow_symlinks=False)
-            if not (stat.S_ISREG(observed.st_mode) or stat.S_ISLNK(observed.st_mode)):
-                raise ValueError('unsupported tracked filesystem object')
-        except FileNotFoundError:
-            continue
-        finally:
-            os.close(parent)
+    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    stack = []
+    missing_prefix = None
+    try:
+        for raw in paths:
+            parts = tuple(os.fsdecode(raw).split('/'))
+            if not parts or not parts[-1]:
+                continue
+            parent_parts, filename = parts[:-1], parts[-1]
+            if missing_prefix is not None and parent_parts[:len(missing_prefix)] == missing_prefix:
+                continue
+            current_fd, missing_prefix = _descend_directory_stack(root_fd, stack, parent_parts)
+            if current_fd is not None:
+                _validate_tracked_entry(current_fd, filename)
+    finally:
+        for _, fd in reversed(stack):
+            os.close(fd)
+        os.close(root_fd)

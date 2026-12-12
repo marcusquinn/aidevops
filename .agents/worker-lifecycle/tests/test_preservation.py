@@ -411,6 +411,26 @@ class PreservationContract(unittest.TestCase):
         self.assertFalse((target / ignored.name).exists())
         self.assertEqual(ignored.read_bytes(), b"unique local configuration\n")
 
+    def test_supported_git_metadata_reuses_directory_fds_and_rejects_symlinks(self):
+        scripts = Path(__file__).resolve().parents[2] / "scripts"
+        if str(scripts) not in sys.path:
+            sys.path.insert(0, str(scripts))
+        from worktree_archive_filesystem import supported_git_metadata
+
+        tree = self.root / "meta-tree"
+        (tree / "a/b").mkdir(parents=True)
+        (tree / "a/b/one.txt").write_text("1")
+        (tree / "a/b/two.txt").write_text("2")
+        (tree / "a/link.txt").symlink_to("b/one.txt")
+        supported_git_metadata(
+            tree,
+            [b"a/b/one.txt", b"a/b/two.txt", b"a/link.txt",
+             b"missing/dir/skip1.txt", b"missing/dir/skip2.txt"],
+        )
+        (tree / "symdir").symlink_to("a")
+        with self.assertRaises(OSError):
+            supported_git_metadata(tree, [b"symdir/b/one.txt"])
+
 
 if __name__ == "__main__":
     unittest.main()
