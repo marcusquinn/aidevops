@@ -188,6 +188,14 @@ test("GH#42799: an ACP reply-channel MCP stays enabled and directly callable", a
   configured.set("buzz", { type: "remote", url: "http://127.0.0.1:9/mcp", disabled: true });
   apply();
   assert.equal(runtime.hasSessionMcp("buzz"), false, "a disabled reply server is not callable");
+  // A user MCP overlapping the session namespace must not deny session tools.
+  configured.set("buzz", { type: "remote", url: "http://127.0.0.1:9/mcp" });
+  configured.set("buzz_watch", { type: "remote", url: "https://example.invalid/mcp" });
+  apply();
+  assert.equal(runtime.userMcps.get("buzz_watch").namespaceConflict, true);
+  assert.equal(runtime.toolPolicy()["buzz_watch_*"], undefined, "no deny that matches session tools");
+  assert.equal(transformed.get("buzz_watch").disabled, true);
+  configured.delete("buzz_watch");
   await runtime.dispose();
 
   // Without the reply-channel binding, a same-named server is an ordinary user MCP.

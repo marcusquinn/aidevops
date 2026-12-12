@@ -47,11 +47,13 @@ function statusMap(response) {
   return Object.fromEntries(servers.map((server) => [server.name, server.status]));
 }
 
+const mcpToolPattern = (name) => `${name.replace(/[^a-zA-Z0-9_-]/g, "_")}_*`;
+
 function userMcpProfile(name) {
   return {
     name,
     agentName: name.endsWith("mcp") ? name : `${name}-mcp`,
-    toolPattern: `${name.replace(/[^a-zA-Z0-9_-]/g, "_")}_*`,
+    toolPattern: mcpToolPattern(name),
     modelTier: "standard",
     activationEnabled: false,
     description: `Use the user-configured ${name} MCP on demand`,
@@ -66,9 +68,12 @@ const namespacesOverlap = (a, b) => a && b && (a.startsWith(b.slice(0, -1)) || b
 // Plugin-owned tool namespaces that a user MCP policy must never deny.
 const PLUGIN_TOOL_PATTERNS = new Set(["aidevops_*"]);
 
-function disableNamespaceCollisions(editor, userMcps, registryPatterns, toolPolicy) {
+// Session-owned namespaces (GH#42799) are protected like plugin namespaces: an
+// overlapping user MCP is disabled instead of adding a deny that hides them.
+function disableNamespaceCollisions(editor, userMcps, registryPatterns, toolPolicy, sessionPatterns = new Set()) {
   for (const mcp of userMcps.values()) {
-    mcp.namespaceConflict = [...registryPatterns, ...PLUGIN_TOOL_PATTERNS].some((pattern) => namespacesOverlap(pattern, mcp.toolPattern))
+    mcp.namespaceConflict = [...registryPatterns, ...PLUGIN_TOOL_PATTERNS, ...sessionPatterns]
+      .some((pattern) => namespacesOverlap(pattern, mcp.toolPattern))
       || [...userMcps.values()].some((other) => other !== mcp
         && (namespacesOverlap(other.toolPattern, mcp.toolPattern) || other.agentName === mcp.agentName));
     if (mcp.namespaceConflict) {
@@ -133,6 +138,7 @@ export function createV2McpRuntime(ctx, workspaceDir, options = {}) {
   const registryNames = new Set(registry.map(({ name }) => name));
   const registryPatterns = new Set(registry.map(({ toolPattern }) => toolPattern));
   const sessionMcpNames = new Set(options.sessionMcpNames || []);
+  const sessionPatterns = new Set([...sessionMcpNames].map(mcpToolPattern));
   const presentSessionMcps = new Set();
   let userSignature = "";
   let refresh = Promise.resolve();
@@ -152,7 +158,7 @@ export function createV2McpRuntime(ctx, workspaceDir, options = {}) {
       for (const pattern of Object.keys(toolPolicy)) delete toolPolicy[pattern];
       Object.assign(toolPolicy, managedToolPolicy);
       const resolved = captureUserMcps(editor, { userMcps, registryNames, disabledOverrides, sessionMcpNames, presentSessionMcps });
-      disableNamespaceCollisions(editor, userMcps, registryPatterns, toolPolicy);
+      disableNamespaceCollisions(editor, userMcps, registryPatterns, toolPolicy, sessionPatterns);
       applyManagedMcps(editor, definitions, disabledOverrides, resolved);
       captureLocalOnlyMcpConfig(resolved, options.repositoryDir);
       const signature = JSON.stringify([...userMcps.values()]
