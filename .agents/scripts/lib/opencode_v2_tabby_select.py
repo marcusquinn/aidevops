@@ -52,12 +52,15 @@ def _sessions(ctx: Ctx) -> tuple[list[SessionRow], dict[str, Path]]:
                 sid = row.get("id")
                 if not isinstance(sid, str) or row.get("parent_id") or sid in rows:
                     continue
-                rows[sid] = SessionRow(sid, str(row.get("directory") or ""), str(row.get("title") or ""), archived, db.name)
+                rows[sid] = SessionRow(
+                    sid, str(row.get("directory") or ""), str(row.get("title") or ""), archived, db.name)
                 where[sid] = db
     return list(rows.values()), where
 
 
-def classify_saved_tabs(args: argparse.Namespace, ctx: Ctx) -> tuple[list[Any], list[dict[str, Any]], dict[str, Path], dict[str, str]]:
+def classify_saved_tabs(
+    args: argparse.Namespace, ctx: Ctx
+) -> tuple[list[Any], list[dict[str, Any]], dict[str, Path], dict[str, str]]:
     tabs = extract_tabs(load_recovery(args.recovery_json, args.tabby_storage))
     sessions, where = _sessions(ctx)
     classified = [classify_tab(t, sessions, redirect.recovery_root()) for t in tabs]
@@ -91,7 +94,28 @@ def _validate_pick(item: dict[str, Any], sid: str) -> str:
     return ""
 
 
-def resolve_selection(args: argparse.Namespace, classified: list[dict[str, Any]]) -> tuple[list[tuple[dict[str, Any], str]], list[str]]:
+def _already_redirected(item: dict[str, Any], redirected: Any) -> bool:
+    """True when an active receipt already redirected this tab (re-select is a no-op)."""
+    if item["kind"] != "already-v2" or not item["candidates"]:
+        return False
+    return item["candidates"][0]["id"] in redirected
+
+
+def _pick_one(item: dict[str, Any] | None, ref: str, sid: str, redirected: Any) -> tuple[str, str]:
+    """Return (session id to choose, error); both empty means skip silently."""
+    if item is None:
+        return "", f"unknown tab reference {ref}"
+    if _already_redirected(item, redirected):
+        return "", ""
+    error = _validate_pick(item, sid)
+    if error:
+        return "", error
+    return sid or item["candidates"][0]["id"], ""
+
+
+def resolve_selection(
+    args: argparse.Namespace, classified: list[dict[str, Any]]
+) -> tuple[list[tuple[dict[str, Any], str]], list[str]]:
     by_ref = {c["ref"]: c for c in classified}
     chosen: dict[str, str] = {}
     errors: list[str] = []
@@ -101,13 +125,9 @@ def resolve_selection(args: argparse.Namespace, classified: list[dict[str, Any]]
     redirected = redirect.active_sessions()
     for spec in args.select:
         ref, _, sid = spec.partition("=")
-        item = by_ref.get(ref)
-        if item is None:
-            errors.append(f"unknown tab reference {ref}")
-        elif item["kind"] == "already-v2" and item["candidates"] and item["candidates"][0]["id"] in redirected:
-            continue  # redirected by an active receipt: re-selecting is an idempotent no-op
-        elif (error := _validate_pick(item, sid)):
+        picked, error = _pick_one(by_ref.get(ref), ref, sid, redirected)
+        if error:
             errors.append(error)
-        else:
-            chosen[ref] = sid or item["candidates"][0]["id"]
+        elif picked:
+            chosen[ref] = picked
     return [(by_ref[r], s) for r, s in chosen.items()], errors

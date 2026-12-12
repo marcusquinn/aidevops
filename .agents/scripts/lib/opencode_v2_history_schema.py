@@ -166,40 +166,32 @@ def _completed_time(time_obj: dict[str, Any], msg_row: dict[str, Any], created: 
     return max(created, completed)
 
 
+def _user_text(parts: list[dict[str, Any]]) -> str:
+    datas = [_parse_json_obj(p.get("data")) for p in parts]
+    texts = [d.get("text", "") for d in datas if d.get("type") == "text"]
+    return "\n".join(t for t in texts if isinstance(t, str))
+
+
 def project_message(
     msg_row: dict[str, Any], parts: list[dict[str, Any]]
 ) -> dict[str, Any] | None:
     """Map one V1 message row + ordered parts to V2 Session.Message.Info."""
     raw_id = str(msg_row.get("id") or "")
-    msg_id = raw_id if raw_id.startswith("msg_") else f"msg_{raw_id}" if raw_id else ""
-    if not msg_id:
+    if not raw_id:
         return None
+    msg_id = raw_id if raw_id.startswith("msg_") else f"msg_{raw_id}"
     mdata = _parse_json_obj(msg_row.get("data"))
-    time_obj = mdata.get("time") if isinstance(mdata.get("time"), dict) else {}
+    time_obj = _parse_json_obj(mdata.get("time"))
     created = _nonneg_int(time_obj.get("created"), _nonneg_int(msg_row.get("time_created")))
     role = mdata.get("role")
     if role == "user":
-        texts = [
-            _parse_json_obj(p.get("data")).get("text", "")
-            for p in parts
-            if _parse_json_obj(p.get("data")).get("type") == "text"
-        ]
-        return {"id": msg_id, "type": "user", "time": {"created": created}, "text": "\n".join(t for t in texts if isinstance(t, str))}
+        return {"id": msg_id, "type": "user", "time": {"created": created}, "text": _user_text(parts)}
     if role != "assistant":
         return None
-    # Imported history is never in flight: without time.completed V2 treats the
-    # assistant turn as still running and the resumed conversation looks hung.
-    completed = max(
-        created,
-        _nonneg_int(
-            time_obj.get("completed"),
-            _nonneg_int(msg_row.get("time_updated"), created),
-        ),
-    )
     item: dict[str, Any] = {
         "id": msg_id,
         "type": "assistant",
-        "time": {"created": created, "completed": completed},
+        "time": {"created": created},
         "agent": str(mdata.get("agent") or "build"),
         "model": {
             "id": str(mdata.get("modelID") or "unknown"),
