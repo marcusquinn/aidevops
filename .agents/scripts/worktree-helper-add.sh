@@ -31,9 +31,8 @@ _WORKTREE_ADD_LIB_LOADED=1
 _WORKTREE_ADD_CGROUP_MANAGER="pulse-cgroup-v1"
 
 # GH#22238: node_modules restore is useful for interactive worktrees but can
-# saturate CPU when many pulse precreations run concurrently. Serialize the
-# copy path and fail open quickly; workers can still install/fallback later if
-# dependency restore is skipped during overload.
+# saturate CPU when many pulse precreations run concurrently. Serialize copies
+# globally, but not independent macOS clonefile restores (GH#42681).
 : "${WORKTREE_NODE_MODULES_RESTORE_ENABLED:=1}"
 : "${WORKTREE_NODE_MODULES_RESTORE_LOCK_TIMEOUT_S:=2}"
 : "${WORKTREE_NODE_MODULES_RESTORE_MAX_DIRS:=2}"
@@ -357,34 +356,31 @@ _interactive_session_auto_claim() {
 # If .opencode/tool/*.ts imports from node_modules the runtime crashes on
 # startup. See pulse-dispatch-worker-launch.sh _dlw_restore_worktree_deps.
 _restore_worktree_node_modules_lock_dir() {
+	local wt_path="${1:-}"
 	local workspace_dir="${AIDEVOPS_WORKSPACE_DIR:-${HOME}/.aidevops/.agent-workspace}"
-	printf '%s\n' "${workspace_dir}/tmp/worktree-node-modules-restore.lock.d"
+	local key=""
+	if [[ -n "$wt_path" ]]; then
+		# Follow directory aliases (including case variants on APFS). Never
+		# fall back to a different lock domain if we cannot identify the root.
+		key=$(_stat_batch '%d-%i' "${wt_path}/.") || return 1
+		[[ "$key" =~ ^[0-9]+-[0-9]+$ ]] || return 1
+	fi
+	printf '%s\n' "${workspace_dir}/tmp/worktree-node-modules-restore${key:+-$key}.lock.d"
 	return 0
 }
 
 _restore_worktree_node_modules_acquire_lock() {
 	local lock_dir="$1"
-	local timeout_s="${WORKTREE_NODE_MODULES_RESTORE_LOCK_TIMEOUT_S}"
-	local elapsed=0
+	local timeout_s="${WORKTREE_NODE_MODULES_RESTORE_LOCK_TIMEOUT_S:-2}"
+	local elapsed=0 reaped=0 holder=""
 	[[ "$timeout_s" =~ ^[0-9]+$ ]] || timeout_s=2
 	mkdir -p "${lock_dir%/*}" 2>/dev/null || return 1
 	while ! mkdir "$lock_dir" 2>/dev/null; do
-		if [[ -d "$lock_dir" ]]; then
-			local lock_mtime now_epoch age_s
-			lock_mtime=$(_file_mtime_epoch "$lock_dir")
-			now_epoch=$(date +%s)
-			age_s=$((now_epoch - lock_mtime))
-			# GH#34200: break a stale lock only when its holder is gone. A
-			# policy install can legitimately hold it past 60 s, and the pid
-			# file made the old bare rmdir fail and spin without a timeout.
-			if ((age_s > 60)); then
-				local holder=""
-				holder=$(cat "${lock_dir}/pid" 2>/dev/null || true)
-				if [[ ! "$holder" =~ ^[0-9]+$ ]] || ! kill -0 "$holder" 2>/dev/null; then
-					rm -f "${lock_dir}/pid" 2>/dev/null || true
-					rmdir "$lock_dir" 2>/dev/null && continue
-				fi
-			fi
+		# Avoid spawning stat/date on each poll of a live install. Only one
+		# successful reap earns an immediate retry (including timeout zero).
+		if ((reaped == 0)) && _restore_worktree_reap_lock "$lock_dir"; then
+			reaped=1
+			continue
 		fi
 		if ((elapsed >= timeout_s * 10)); then
 			return 1
@@ -392,7 +388,38 @@ _restore_worktree_node_modules_acquire_lock() {
 		sleep 0.1
 		elapsed=$((elapsed + 1))
 	done
-	printf '%s\n' "$$" >"${lock_dir}/pid" 2>/dev/null || true
+	# On Bash 3.2 $$ can identify a parent that outlives the executor.
+	holder="${BASHPID:-}"
+	[[ -n "$holder" ]] || holder="$(exec sh -c 'printf "%s" "$PPID"')" || holder="$$"
+	if ! printf '%s\n' "$holder" >"${lock_dir}/pid" 2>/dev/null; then
+		rm -f "${lock_dir}/pid" 2>/dev/null || true
+		rmdir "$lock_dir" 2>/dev/null || true
+		return 1
+	fi
+	return 0
+}
+
+# Only one stale observer may remove the marker. Check the owner first,
+# then recheck it and the age under the guard before reclaiming.
+_restore_worktree_reap_lock() {
+	local lock_dir="$1"
+	local holder="" current="" mtime="" removed=1
+	[[ -d "$lock_dir" && ! -L "$lock_dir" ]] || return 1
+	[[ ! -e "$lock_dir/pid" || (-f "$lock_dir/pid" && ! -L "$lock_dir/pid") ]] || return 1
+	IFS= read -r holder 2>/dev/null <"${lock_dir}/pid" || true
+	if [[ "$holder" =~ ^[1-9][0-9]*$ ]] && kill -0 "$holder" 2>/dev/null; then
+		return 1
+	fi
+	mtime=$(_file_mtime_epoch "$lock_dir") || return 1
+	((mtime > 0 && $(date +%s) - mtime > 60)) || return 1
+	mkdir "${lock_dir}.reap" 2>/dev/null || return 1
+	IFS= read -r current 2>/dev/null <"${lock_dir}/pid" || true
+	if [[ ! -L "$lock_dir" && "$current" == "$holder" && "$(_file_mtime_epoch "$lock_dir")" == "$mtime" ]]; then
+		rm -f "${lock_dir}/pid" 2>/dev/null || true
+		rmdir "$lock_dir" 2>/dev/null && removed=0
+	fi
+	rmdir "${lock_dir}.reap" 2>/dev/null || true
+	((removed == 0)) || return 1
 	return 0
 }
 
@@ -696,6 +723,19 @@ _restore_worktree_hoisted_workspace() {
 	return 0
 }
 
+# Decide once, under the destination lock. Only the clone-only path may
+# bypass the global copy guard; refusal must never fall through to copying.
+_restore_worktree_is_hoisted() {
+	local wt_path="$1"
+	local repo_root="$2"
+	local validator="${BASH_SOURCE[0]%/*}/worktree-dependency-provision.py"
+	[[ -f "${repo_root}/pnpm-workspace.yaml" && -f "${repo_root}/pnpm-lock.yaml" ]] || return 1
+	[[ "${WORKTREE_NODE_MODULES_RESTORE_ROOT_ENABLED:-auto}" != "0" ]] || return 1
+	[[ "${WORKTREE_NODE_MODULES_RESTORE_HOISTED:-1}" != "0" ]] || return 1
+	[[ "$(python3 "$validator" "$repo_root" "$wt_path" . --hoisted-check 2>/dev/null)" == "hoisted" ]] || return 1
+	return 0
+}
+
 # Workspace members share one root lock rather than package-local lockfiles.
 # Return 1 on identity rejection so callers retain their existing fallback path.
 _restore_worktree_pnpm_workspace() {
@@ -706,11 +746,6 @@ _restore_worktree_pnpm_workspace() {
 	local members="" relative="" provision_relative="" started=0 elapsed=0 outcome=""
 	[[ -f "${repo_root}/pnpm-workspace.yaml" && -f "${repo_root}/pnpm-lock.yaml" ]] || return 1
 	[[ "${WORKTREE_NODE_MODULES_RESTORE_ROOT_ENABLED:-auto}" != "0" ]] || return 1
-	if [[ "${WORKTREE_NODE_MODULES_RESTORE_HOISTED:-1}" != "0" ]] &&
-		[[ "$(python3 "$validator" "$repo_root" "$wt_path" . --hoisted-check 2>/dev/null)" == "hoisted" ]]; then
-		_restore_worktree_hoisted_workspace "$wt_path" "$repo_root" "$owner_contract"
-		return 0
-	fi
 	started=$SECONDS
 	if ! members=$(python3 "$validator" "$repo_root" "$wt_path" . --workspace-list); then
 		elapsed=$((SECONDS - started))
@@ -733,31 +768,83 @@ _restore_worktree_pnpm_workspace() {
 	return 0
 }
 
+_restore_worktree_take_lock() {
+	local lock_dir="$1"
+	local mode="$2"
+	_restore_worktree_node_modules_acquire_lock "$lock_dir" && return 0
+	# Preserve the interactive retry without extending the dispatch lease.
+	[[ "$mode" == interactive ]] || return 1
+	_restore_worktree_node_modules_acquire_lock "$lock_dir" || return 1
+	return 0
+}
+
+# GH#42681: all three entry points take the destination first, even when
+# their restore settings differ. Only a destination owner may write a receipt.
+_with_worktree_dependency_locks() {
+	local wt_path="$1"
+	local repo_root="$2"
+	local mode="$3"
+	local fallback="$4"
+	local owner_contract="${5:-}"
+	local destination="" global="" hoisted=0
+	if ! declare -F _stat_batch >/dev/null 2>&1; then
+		# shellcheck source=./portable-stat.sh
+		source "${BASH_SOURCE[0]%/*}/portable-stat.sh" || return 0
+	fi
+	destination=$(_restore_worktree_node_modules_lock_dir "$wt_path") || {
+		printf 'Skipping dependency preparation: cannot identify worktree directory\n' >&2
+		return 0
+	}
+	if ! _restore_worktree_take_lock "$destination" "$mode"; then
+		printf 'Skipping dependency preparation for %s: another restore is active (same worktree)\n' "$wt_path" >&2
+		return 0
+	fi
+
+	if [[ "$mode" != prepare ]] && _restore_worktree_is_hoisted "$wt_path" "$repo_root"; then
+		hoisted=1
+	fi
+	if [[ "$hoisted" != 1 || "$OSTYPE" != darwin* ]]; then
+		global=$(_restore_worktree_node_modules_lock_dir)
+		if ! _restore_worktree_take_lock "$global" "$mode"; then
+			printf 'Skipping node_modules restore for %s: another restore is active (global copy)\n' "$wt_path" >&2
+			[[ -d "$wt_path/node_modules" ]] || _restore_worktree_node_modules_record "$wt_path" contention
+			_restore_worktree_node_modules_release_lock "$destination"
+			return 0
+		fi
+	fi
+
+	if ((hoisted)); then
+		# A previous holder may have finished while we waited. Preserve its
+		# receipt; existence alone does not certify the tree as ready.
+		if [[ -d "$wt_path/node_modules" && ! -L "$wt_path/node_modules" ]]; then
+			printf 'Skipping hoisted restore: destination already present\n'
+		else
+			_restore_worktree_hoisted_workspace "$wt_path" "$repo_root" "$owner_contract"
+		fi
+	elif [[ "$mode" == prepare ]] || ! _restore_worktree_pnpm_workspace "$wt_path" "$repo_root" "$owner_contract"; then
+		"$fallback" "$wt_path" "$repo_root" "$owner_contract"
+	fi
+	[[ -z "$global" ]] || _restore_worktree_node_modules_release_lock "$global"
+	_restore_worktree_node_modules_release_lock "$destination"
+	return 0
+}
+
 # Args: $1=worktree path, $2=canonical repo root, $3=optional exact owner
 #       registration contract created by cmd_add (see _provision_*).
 _restore_worktree_node_modules() {
 	local wt_path="$1"
 	local repo_root="$2"
 	local owner_contract="${3:-}"
-
 	[[ -n "$repo_root" && -d "$wt_path" ]] || return 0
 	[[ "$WORKTREE_NODE_MODULES_RESTORE_ENABLED" == "1" ]] || return 0
+	_with_worktree_dependency_locks "$wt_path" "$repo_root" interactive _restore_worktree_packages "$owner_contract"
+	return 0
+}
 
-	local _lock_dir=""
-	_lock_dir=$(_restore_worktree_node_modules_lock_dir)
-	# One bounded re-attempt after the existing wait; contention is then
-	# recorded so readiness reports preparing:lock-contention, not success.
-	if ! _restore_worktree_node_modules_acquire_lock "$_lock_dir" &&
-		! _restore_worktree_node_modules_acquire_lock "$_lock_dir"; then
-		print_warning "Skipping node_modules restore for ${wt_path}: another restore is active"
-		_restore_worktree_node_modules_record "$wt_path" contention
-		return 0
-	fi
-
-	if _restore_worktree_pnpm_workspace "$wt_path" "$repo_root" "$owner_contract"; then
-		_restore_worktree_node_modules_release_lock "$_lock_dir"
-		return 0
-	fi
+_restore_worktree_packages() {
+	local wt_path="$1"
+	local repo_root="$2"
+	local owner_contract="$3"
 	local _pkg_file=""
 	local _restored=0
 	local _max_dirs="$WORKTREE_NODE_MODULES_RESTORE_MAX_DIRS"
@@ -782,7 +869,6 @@ _restore_worktree_node_modules() {
 			_restore_worktree_node_modules_record "$wt_path" rejected unsupported-lockfile
 		fi
 	done < <(find "$wt_path" -maxdepth 3 -name "package.json" -not -path "*/node_modules/*" 2>/dev/null)
-	_restore_worktree_node_modules_release_lock "$_lock_dir"
 	return 0
 }
 
@@ -821,7 +907,7 @@ _worktree_is_aidevops_js_repo() {
 _bootstrap_worktree_js_deps() {
 	local wt_path="$1"
 	local helper="${SCRIPT_DIR}/worktree-js-readiness-helper.sh"
-	local lock_dir="" output="" line="" rc=0
+	local rc=0
 
 	# Defer installs/lifecycle scripts until the worker has entered its cgroup.
 	[[ "${AIDEVOPS_WORKTREE_MANAGER:-}" != "$_WORKTREE_ADD_CGROUP_MANAGER" ]] || return 0
@@ -833,14 +919,15 @@ _bootstrap_worktree_js_deps() {
 	[[ -x "$helper" && -f "${wt_path}/package.json" ]] || return 0
 	"$helper" prepare "$wt_path" >/dev/null 2>&1 || rc=$?
 	[[ "$rc" -eq 3 ]] || return 0
-	lock_dir=$(_restore_worktree_node_modules_lock_dir)
-	if ! _restore_worktree_node_modules_acquire_lock "$lock_dir"; then
-		print_warning "Skipping approved dependency install for ${wt_path}: another restore is active"
-		_restore_worktree_node_modules_record "$wt_path" contention
-		return 0
-	fi
+	_with_worktree_dependency_locks "$wt_path" "" prepare _prepare_worktree_js_deps_locked
+	return 0
+}
+
+_prepare_worktree_js_deps_locked() {
+	local wt_path="$1"
+	local helper="${SCRIPT_DIR}/worktree-js-readiness-helper.sh"
+	local output="" line=""
 	output=$("$helper" prepare "$wt_path" --lock-held) || true
-	_restore_worktree_node_modules_release_lock "$lock_dir"
 	while IFS= read -r line; do
 		[[ -z "$line" ]] || print_info "$line"
 	done <<<"$output"
