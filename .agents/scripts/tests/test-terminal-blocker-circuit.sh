@@ -2,9 +2,8 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
 # Regression coverage for GH#30926 unchanged terminal-blocker suppression.
-# GH#39538: real-timeout bounded-intake cases dominate: 215s idle, 527s on a
-# loaded macOS host, beyond the affected-tests helper's 240s default.
-# aidevops:suite-timeout=900
+# Real stalled-read coverage is retained; bulk queue budgets use a virtual clock.
+# aidevops:suite-timeout=120
 
 set -euo pipefail
 
@@ -1935,74 +1934,118 @@ source "${SCRIPT_DIR}/tests/test-terminal-blocker-circuit-lifecycle.sh"
 # shellcheck source=test-terminal-blocker-circuit-rearm.sh
 source "${SCRIPT_DIR}/tests/test-terminal-blocker-circuit-rearm.sh"
 
+run_test_group() {
+	local group="$1"
+	case "$group" in
+	1)
+		test_lifecycle_refusal_classification
+		test_lifecycle_refusal_backfill
+		test_owner_scoped_discovery
+		test_unclassified_hold_intake
+		test_hold_for_review_intake
+		test_recovery_graphql_fallback
+		test_fleet_capability_hold
+		test_fleet_escalation_upsert
+		test_capability_checkpoint_attention
+		test_bounded_recovery_intake
+		test_target_code_blocker_observation_rearms
+		;;
+	2)
+		test_worker_capability_cooldown
+		test_verification_environment_alias
+		test_unknown_blocker_ready_pr_replay
+		test_terminal_evidence_retention
+		test_affected_host_reproduction_alias
+		test_runner_capability_class
+		test_untried_runner_fleet_exemption
+		test_push_policy_timeout_checkpoint
+		test_normalized_blocker_fingerprint
+		test_worker_contract_reason_protocol
+		test_older_input_circuit_survives_other_reason
+		test_task_revision_inputs
+		test_release_modes_and_retry
+		test_dispatch_hold_revalidates_revision
+		test_brief_only_revision
+		test_external_trigger_pending_revision
+		test_source_access_blocked_revision
+		test_explicit_blocker_survives_missing_scope
+		test_input_required_owner_class
+		test_input_required_public_question
+		test_circuit_comment_repeats_latest_question
+		test_external_trigger_public_line
+		test_external_trigger_revisit
+		test_excluded_scope_revision
+		test_unknown_and_redaction
+		test_final_dossier_and_structural_precedence
+		;;
+	3)
+		test_unrecorded_blocked_exit_stays_dispatchable
+		test_release_integration_bounds_comments
+		test_legacy_blocked_backoff
+		test_blocked_backoff_trust
+		test_permission_blocker_continuation
+		test_permission_blocker_stays_in_generic_lifecycle
+		test_same_second_release_ordering
+		test_self_authored_collaborator_evidence
+		test_collaborator_runner_release_opens_circuit
+		test_circuit_hold_projects_blocked_and_releases
+		test_first_observation_scope_hold_releases_on_revision
+		test_cross_runner_rearm_receipt
+		;;
+	4)
+		test_target_code_receipt_before_release
+		test_reblock_guard_ignores_interrupted_release_heal
+		test_legacy_hold_requires_bound_retry
+		test_unknown_hold_rearms_on_trusted_retry
+		test_retry_only_observation_recovery
+		test_unevidenced_permission_window_rearm
+		test_decided_permission_window_holds
+		test_unevidenced_permission_window_evidence
+		test_permission_window_rearms_once_per_result
+		test_mechanical_rearm_pass
+		test_rearm_waits_for_blocked_by_dependency
+		test_peer_runner_observation_holds_release
+		test_contributor_observation_permission_holds_release
+		test_contributor_renewal_permission_holds
+		test_mechanical_rearm_scheduler
+		test_blocked_backoff_cli
+		;;
+	esac
+	return 0
+}
+
 main() {
-	test_lifecycle_refusal_classification
-	test_lifecycle_refusal_backfill
-	test_owner_scoped_discovery
-	test_unclassified_hold_intake
-	test_hold_for_review_intake
-	test_recovery_graphql_fallback
-	test_fleet_capability_hold
-	test_fleet_escalation_upsert
-	test_capability_checkpoint_attention
-	test_bounded_recovery_intake
-	test_target_code_blocker_observation_rearms
-	test_worker_capability_cooldown
-	test_verification_environment_alias
-	test_unknown_blocker_ready_pr_replay
-	test_terminal_evidence_retention
-	test_affected_host_reproduction_alias
-	test_runner_capability_class
-	test_untried_runner_fleet_exemption
-	test_push_policy_timeout_checkpoint
-	test_normalized_blocker_fingerprint
-	test_worker_contract_reason_protocol
-	test_older_input_circuit_survives_other_reason
-	test_task_revision_inputs
-	test_release_modes_and_retry
-	test_dispatch_hold_revalidates_revision
-	test_brief_only_revision
-	test_external_trigger_pending_revision
-	test_source_access_blocked_revision
-	test_explicit_blocker_survives_missing_scope
-	test_input_required_owner_class
-	test_input_required_public_question
-	test_circuit_comment_repeats_latest_question
-	test_external_trigger_public_line
-	test_external_trigger_revisit
-	test_excluded_scope_revision
-	test_unknown_and_redaction
-	test_final_dossier_and_structural_precedence
-	test_unrecorded_blocked_exit_stays_dispatchable
-	test_release_integration_bounds_comments
-	test_legacy_blocked_backoff
-	test_blocked_backoff_trust
-	test_permission_blocker_continuation
-	test_permission_blocker_stays_in_generic_lifecycle
-	test_same_second_release_ordering
-	test_self_authored_collaborator_evidence
-	test_collaborator_runner_release_opens_circuit
-	test_circuit_hold_projects_blocked_and_releases
-	test_first_observation_scope_hold_releases_on_revision
-	test_cross_runner_rearm_receipt
-	test_target_code_receipt_before_release
-	test_reblock_guard_ignores_interrupted_release_heal
-	test_legacy_hold_requires_bound_retry
-	test_unknown_hold_rearms_on_trusted_retry
-	test_retry_only_observation_recovery
-	test_unevidenced_permission_window_rearm
-	test_decided_permission_window_holds
-	test_unevidenced_permission_window_evidence
-	test_permission_window_rearms_once_per_result
-	test_mechanical_rearm_pass
-	test_rearm_waits_for_blocked_by_dependency
-	test_peer_runner_observation_holds_release
-	test_contributor_observation_permission_holds_release
-	test_contributor_renewal_permission_holds
-	test_mechanical_rearm_scheduler
-	test_blocked_backoff_cli
+	local group="" pid="" status=0 run=0 failed=0
+	local -a pids=()
+	# Four bounded, independent groups share only read-only fixtures. Separate
+	# roots and recovery queues prevent parallel cases from observing peer state.
+	for group in 1 2 3 4; do
+		(
+			TEST_ROOT="${TEST_ROOT}/group-${group}"
+			mkdir -p "$TEST_ROOT"
+			export REPOS_JSON="${TEST_ROOT}/repos.json"
+			printf '{"initialized_repos":[{"slug":"owner/repo"}]}\n' >"$REPOS_JSON"
+			export AIDEVOPS_BLOCKER_RECOVERY_DIR="${TEST_ROOT}/default-recovery-queue"
+			export AIDEVOPS_WORKER_BLOCKER_LOG_FILE="${TEST_ROOT}/captured-blockers.jsonl"
+			TESTS_RUN=0 TESTS_FAILED=0
+			run_test_group "$group"
+			printf '%s %s\n' "$TESTS_RUN" "$TESTS_FAILED" >"${TEST_ROOT}/results"
+		) >"${TEST_ROOT}/group-${group}.log" 2>&1 &
+		pids+=("$!")
+	done
+	for pid in "${pids[@]}"; do wait "$pid" || status=1; done
+	for group in 1 2 3 4; do
+		cat "${TEST_ROOT}/group-${group}.log"
+		if read -r run failed <"${TEST_ROOT}/group-${group}/results"; then
+			TESTS_RUN=$((TESTS_RUN + run))
+			TESTS_FAILED=$((TESTS_FAILED + failed))
+		else
+			status=1
+		fi
+	done
 	printf '\nTests run: %s failed: %s\n' "$TESTS_RUN" "$TESTS_FAILED"
-	[[ "$TESTS_FAILED" -eq 0 ]]
+	[[ "$TESTS_FAILED" -eq 0 && "$status" -eq 0 ]] || return 1
+	return 0
 }
 
 main "$@"
