@@ -92,13 +92,20 @@ def _apply(args: argparse.Namespace, ctx: Ctx) -> int:
         print("Dry run: nothing written." if args.dry_run
               else "Idempotent no-op: receipts already cover every selection.")
         return 0
+    if any(r.get("state") == "applying" for r in redirect.load_receipts()):
+        print("Unfinished redirect: check tabby status and run tabby rollback before retrying.", file=sys.stderr)
+        return 1
     ok, backup = import_and_verify(sorted({e["session_id"] for e in plan}), where, ctx)
     if not ok or ctx.data_dir is None:
         return 1
-    run_id = datetime.now().strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}"
-    entries = [redirect.redirect_entry(e, run_id, ctx.data_dir, args.claim_ttl_hours) for e in plan]
-    receipt = redirect.new_receipt(run_id, backup, entries)
-    print(f"Redirected {len(entries)} tab(s) to V2 after full transcript parity. Receipt: {receipt}")
+    run_id = datetime.now().strftime("%Y%m%d-%H%M%S-%f") + f"-{os.getpid()}"
+    try:
+        receipt = redirect.apply_plan(run_id, backup, plan, ctx.data_dir, args.claim_ttl_hours)
+    except OSError as exc:
+        print(f"Redirect failed: {exc}. Check tabby status; undo with tabby rollback --run-id {run_id}.",
+              file=sys.stderr)
+        return 1
+    print(f"Redirected {len(plan)} tab(s) to V2 after full transcript parity. Receipt: {receipt}")
     print("Restart Tabby to resume them in V2. Undo: tabby rollback")
     return 0
 
@@ -115,7 +122,8 @@ def _status() -> int:
 
 
 def _rollback(run_id: str) -> int:
-    active = [r for r in redirect.load_receipts() if r.get("state") == "active" and run_id in ("", r["run_id"])]
+    active = [r for r in redirect.load_receipts()
+              if r.get("state") in ("active", "applying") and run_id in ("", r["run_id"])]
     if not active:
         print("No active receipt to roll back.")
     for receipt in active:
