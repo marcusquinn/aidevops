@@ -4,6 +4,25 @@
 # Check or repair command registrations only, even after an interrupted update.
 set -euo pipefail
 
+_registration_matches() (
+	local root="$1" runtime="$2" cmd_dir="$3"
+	python3 "$root/scripts/lib/command_registration.py" "$root" "$runtime" "$cmd_dir" "$_HARDCODED_COMMAND_NAMES" || return 1
+	[[ "$runtime" != "antigravity" ]] || return 0
+	# Inline commands have no markdown source; compare their actual renderer too.
+	local expected="" file=""
+	expected=$(mktemp -d) || return 1
+	trap 'rm -rf "$expected"' EXIT
+	_generate_hardcoded_commands "$runtime" "$expected" || return 1
+	for file in "$expected"/*.md; do
+		[[ -f "$file" ]] || continue
+		if ! cmp -s "$file" "$cmd_dir/${file##*/}"; then
+			printf 'Incomplete %s inline command: %s\n' "$runtime" "${file##*/}"
+			return 1
+		fi
+	done
+	return 0
+)
+
 main() {
 	local mode="${1:-verify}"
 	case "$mode" in
@@ -27,7 +46,7 @@ main() {
 		*) continue ;;
 		esac
 		cmd_dir=$(rt_command_dir "$runtime") || return 1
-		if python3 "$scripts/lib/command_registration.py" "$root" "$runtime" "$cmd_dir" "$_HARDCODED_COMMAND_NAMES"; then
+		if _registration_matches "$root" "$runtime" "$cmd_dir"; then
 			continue
 		fi
 		printf 'Command registrations incomplete for %s (active source: %s)\n' "$runtime" "$root"
@@ -40,9 +59,9 @@ main() {
 		antigravity)
 			python3 "$scripts/antigravity-setup.py" skills --agents "$root" || return 1
 			;;
-		*) AIDEVOPS_AGENTS_DIR="$root" bash "$scripts/generate-runtime-config.sh" commands --runtime "$runtime" --verify-parity || return 1 ;;
+		*) AIDEVOPS_AGENTS_DIR="$root" bash "$scripts/generate-runtime-config.sh" commands --runtime "$runtime" --force || return 1 ;;
 		esac
-		python3 "$scripts/lib/command_registration.py" "$root" "$runtime" "$cmd_dir" "$_HARDCODED_COMMAND_NAMES" || return 1
+		_registration_matches "$root" "$runtime" "$cmd_dir" || return 1
 	done < <(rt_detect_installed || true)
 	# A concurrent activation must not receive a false success for the old source.
 	[[ "$(cd "$active" && pwd -P)" == "$root" ]] || {

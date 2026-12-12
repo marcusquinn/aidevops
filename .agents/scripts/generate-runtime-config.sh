@@ -569,6 +569,7 @@ Subcommands:
 
 Options:
   --runtime <id>   Generate for a specific runtime only
+  --force          Bypass the source cache without running other generators
   --verify-parity  Compare output with old generators (regression test)
   --dry-run        Show what would be generated without writing
   --help           Show this help
@@ -667,6 +668,10 @@ main() {
 			;;
 		--verify-parity)
 			verify_parity=true
+			;;
+		--force)
+			# Recovery bypasses caches without running the legacy parity generators.
+			_SKIP_CACHE=true
 			;;
 		--dry-run)
 			dry_run=true

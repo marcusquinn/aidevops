@@ -27,11 +27,13 @@ def commands_match(agents: Path, runtime: str, destination: Path, hardcoded: set
                 continue
             rendered = render_for_runtime(runtime, str(source), str(destination), prefix + source.stem)
             if rendered is None or not matches(Path(rendered[0]), rendered[1]):
+                print(f"Incomplete {runtime} command: {prefix}{source.stem}")
                 return False
             if prefix and runtime in ("opencode", "claude-code"):
                 alias = destination / (source.stem + ".md")
                 if bare_alias_allowed(source.stem, str(agents / "commands"), hardcoded) and not is_non_regular_entry(str(alias)):
                     if not matches(alias, rendered[1]):
+                        print(f"Incomplete {runtime} alias: {source.stem}")
                         return False
     return True
 
@@ -51,10 +53,13 @@ def skills_match(agents: Path, runtime: str) -> bool:
     for name, source in sources.items():
         if not source.is_file():
             continue
+        if runtime == "codex" and not adapter.re.fullmatch(r"[a-z0-9-]+", name):
+            continue
         target = destination / name / "SKILL.md"
         if runtime == "codex" and target.is_file() and adapter.START not in target.read_text():
             continue
         if not matches(target, renderer(name, source, agents).encode()):
+            print(f"Incomplete {runtime} skill: {name}")
             return False
     return True
 

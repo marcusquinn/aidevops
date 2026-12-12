@@ -738,7 +738,11 @@ _update_finish() {
 	local skip_project_sync="$1"
 
 	# Also runs on already-current updates: activation can outlive setup's owner.
-	_update_reconcile_command_registrations || return 1
+	local registration_helper="$HOME/.aidevops/agents/scripts/command-registration-helper.sh"
+	if [[ -f "$registration_helper" ]] && ! bash "$registration_helper" reconcile; then
+		print_error "Command registration is incomplete; retry: bash ~/.aidevops/agents/scripts/command-registration-helper.sh reconcile"
+		return 1
+	fi
 	_run_update_source_access_reconciliation
 	_update_sync_projects "$skip_project_sync" "$(get_version)"
 	if [[ "$skip_project_sync" != "$_AIDEVOPS_UPDATE_TRUE" && "${_AIDEVOPS_UPDATE_RECONCILE_REPO_VERIFY:-false}" == "$_AIDEVOPS_UPDATE_TRUE" ]]; then

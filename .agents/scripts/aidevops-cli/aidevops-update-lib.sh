@@ -33,16 +33,6 @@ fi
 
 _AIDEVOPS_UPDATE_TRUE=true
 
-_update_reconcile_command_registrations() {
-	local helper="$HOME/.aidevops/agents/scripts/command-registration-helper.sh"
-	[[ -f "$helper" ]] || return 0
-	if ! bash "$helper" reconcile; then
-		print_error "Command registration is incomplete; retry: bash ~/.aidevops/agents/scripts/command-registration-helper.sh reconcile"
-		return 1
-	fi
-	return 0
-}
-
 _update_canonical_has_untracked_only() {
 	local real_git="$1"
 	local repo_path="$2"
