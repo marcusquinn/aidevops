@@ -21,7 +21,7 @@ New to aidevops? Type `/onboarding`.
 - Session DBs: OpenCode `$XDG_DATA_HOME/opencode/` (per project); Claude Code `~/.claude/projects/`. All paths, images: `reference/memory-lookup.md`.
 - Write-time hooks: Claude Code `git_safety_guard.py` + `complexity_advisory_pre_edit.py`; OpenCode `opencode-aidevops` tool hooks. If unavailable, enforce rules below explicitly.
 - Prompt-injection scanning is runtime-agnostic: `prompt-guard-helper.sh scan` / `scan-file`.
-- Primary agent: Build+ detects deliberation vs execution; domain triggers route to specialists. Full routing: `reference/agent-routing.md`, `reference/domain-index.md`.
+- Build+ (`build-plus.md`) coordinates discussion vs execution across domains. Routing: `reference/agent-routing.md`, `reference/domain-index.md`.
 - Site operations: run `site-context-helper.sh readiness <hostname>` before browser auth; see `reference/site-operations.md`.
 
 ## Pre-Edit Git Check
@@ -161,7 +161,7 @@ Code changes use `/full-loop`; operational execution (reports, audits, monitorin
 
 ## Agent Routing and Capabilities
 
-Build+ coordinates by default. Read matching specialists first: browser/mobile, SEO, WordPress, public relations, media/design, ads/CRO, legal/privacy, finance, calendar, Cloudflare, Proxmox. Search `reference/domain-index.md` by intent, `subagent-index.toon` by name. Discovery ≠ runtime availability ≠ authorization. Delegation, services and skills: `reference/agent-routing.md`, `reference/orchestration.md`, `reference/services.md`, `reference/skills.md`.
+Build+ coordinates by default. Read matching guides directly: browser/mobile, SEO, WordPress, public relations, media/design, ads/CRO, legal/privacy, finance, calendar, Cloudflare, Proxmox. Search `reference/domain-index.md` by intent, `subagent-index.toon` by name. Discovery ≠ runtime availability ≠ authorization. Delegation, services and skills: `reference/agent-routing.md`, `reference/orchestration.md`, `reference/services.md`, `reference/skills.md`.
 
 ## Worker Diagnostics
 

@@ -183,6 +183,18 @@ with the same name take precedence. Explicit `tools: ... false` source rules
 become V2 deny rules; unrecognised tool syntax fails closed rather than quietly
 granting access. Neither adapter should register every leaf as a primary agent.
 
+Build+ is the sole visible managed coordinator by default. OpenCode still
+registers specialist workers as `mode: primary` with `hidden: true`: `run
+--agent SEO` must not fall back to Build+. V1 retains its subagent-only
+exceptions (notably `aidevops.md`). Personal profiles and host controls are
+separate. Visibility never changes permissions.
+
+For the expanded selector, export `AIDEVOPS_SHOW_SPECIALISTS=1` before
+regenerating config and starting OpenCode. Unset it and regenerate to revert.
+Restart the host, including the V2 service: plugin registration reads its own
+process environment. For direct guidance without switching, use
+`~/.aidevops/agents/scripts/subagent-index-helper.sh profiles TERM`.
+
 When adding, renaming, or modifying a primary agent, update the root source and
 index, confirm V1's generated profile, and run the V2 roster/permission tests
 (`node --test .agents/plugins/opencode-aidevops/tests/test-v2-agent-profiles.mjs`)

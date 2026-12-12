@@ -383,6 +383,13 @@ Use a 4px base with an 8px rhythm:
 - Populate unlocked reference inventory only from the deterministic names-only helper contract. Validate bounds, ordering, names, backend health, helper ownership, and a post-read unlocked state; locked, unknown, malformed, timed-out, and lock-raced responses clear names immediately.
 - Use compact border-led cards, fluid 210px minimum metric/capability grids, a desktop table that becomes labelled cards below 720px, cyan primary setup/unlock actions (the standard primary button), and visible focus rings even when decorative borders are hidden.
 
+## Interactive agent selection
+
+Show Build+ as the default aidevops entry point across hosts. Users describe
+the task without first choosing a domain. Keep specialist names discoverable
+through guidance and optional advanced selection. Never hide personal agents
+to simplify the framework list or use visibility to signal permissions.
+
 ## Logo and icon rules
 
 App-specific rules; construction values live in the Brand core.

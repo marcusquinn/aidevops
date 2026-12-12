@@ -324,7 +324,7 @@ runtime readiness requirements.
 ```text
 User intent
    ↓
-Build+ or a domain primary
+Build+ (interactive) or a directly assigned worker
    ↓
 Focused guidance + capability-readiness check
    ↓
@@ -416,9 +416,10 @@ table; model pins, retries and provider health gates remain unchanged.
 
 ## Primary Agents
 
-Build+ is the default for development, systems, and applications. Domain
-primaries add focused judgement while retaining the same applicable safety,
-authority, and verification boundaries.
+Start with **Build+** and describe the outcome. You don't need to choose a
+domain first. For example, ask for an SEO audit and a browser check in the
+same session. Build+ reads the relevant guides and keeps responsibility for
+the result. Unattended jobs can still start directly with a specialist.
 
 | Agent | Focus |
 |---|---|
@@ -440,9 +441,10 @@ authority, and verification boundaries.
 | **Vault** | Protected-data classification, encrypted stores, fleet trust, secure sync, and lock policy |
 | **Video** | Editing, compositing, grading, animation, source projects, and verified delivery |
 
-Specialists under `.agents/tools/`, `.agents/services/`, `.agents/workflows/`,
-and `.agents/reference/` are loaded on demand. Use `/skills recommend "TASK"` or
-the OpenCode agent picker rather than memorising the catalogue.
+Explore guides with `~/.aidevops/agents/scripts/subagent-index-helper.sh profiles`
+or add a term such as `audio` to see matching routes. Tools, services and
+workflows load on demand. For the optional expanded OpenCode selector, see
+[agent configuration](.agents/tools/opencode/opencode.md#maintaining-agent-parity).
 
 ## Domain Coverage
 
@@ -684,8 +686,8 @@ then check initialized projects for framework and template drift.
 | Capture or recall a lesson | `/remember`, `/recall`, `/patterns` |
 
 Runtime command names may be namespaced, such as `/aidevops-full-loop`, where a
-client reserves or groups slash commands differently. OpenCode exposes main
-agents in its agent picker.
+client reserves or groups slash commands differently. OpenCode shows Build+
+by default alongside any personal agents and host controls.
 
 ## Configuration
 
