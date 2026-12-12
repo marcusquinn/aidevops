@@ -117,7 +117,7 @@ with sqlite3.connect(v1_db) as c:
     )
     c.execute(
         "INSERT INTO message VALUES (?,?,?,?,?)",
-        ("msg_a1", "ses_parent_01", 1700000005200, 1700000005300, json.dumps({"role": "assistant", "agent": "build", "modelID": "claude-opus-4-6", "providerID": "anthropic", "finish": "stop", "time": {"created": 1700000005200}})),
+        ("msg_a1", "ses_parent_01", 1700000005200, 1700000005300, json.dumps({"role": "assistant", "agent": "build", "modelID": "claude-opus-4-6", "providerID": "anthropic", "finish": "stop", "time": {"created": 1700000005200, "completed": 1700000005300}})),
     )
     c.execute(
         "INSERT INTO part VALUES (?,?,?,?,?,?)",
@@ -389,6 +389,44 @@ if grep -q 'V1 history:' <<<"$status_out" && grep -q '4 session(s) in 2 V1 DB(s)
 	pass "opencode-runtime status reports V1 history import counts"
 else
 	fail "opencode-runtime status output unexpected: $status_out"
+fi
+
+# ---------------------------------------------------------------------------
+# Test 6: assistant completion preserved; transcript verification catches drops
+# ---------------------------------------------------------------------------
+printf 'Test 6: Assistant completion projection and transcript verification\n'
+if PYTHONPATH="${AGENTS_SCRIPTS_DIR}/lib" python3 - <<'PY'
+import json
+from opencode_v2_history_schema import build_import_payload, compare_transcript, expected_transcript
+
+sess = {"id": "ses_x1", "time_created": 10, "time_updated": 99}
+u = ({"id": "msg_u", "time_created": 11, "data": json.dumps({"role": "user"})},
+     [{"id": "p1", "data": json.dumps({"type": "text", "text": "hi"})}])
+done = ({"id": "msg_a", "time_created": 12, "time_updated": 20,
+         "data": json.dumps({"role": "assistant", "time": {"created": 12, "completed": 15}})},
+        [{"id": "p2", "data": json.dumps({"type": "text", "text": "yo"})}])
+cut = ({"id": "msg_b", "time_created": 13, "time_updated": 30,
+        "data": json.dumps({"role": "assistant", "time": {"created": 13}})},
+       [{"id": "p3", "data": json.dumps({"type": "tool", "callID": "c", "tool": "bash", "state": {"status": "running", "input": {}}})}])
+payload = build_import_payload(sess, [u, done, cut])
+msgs = {m["id"]: m for m in payload["messages"]}
+assert msgs["msg_a"]["time"]["completed"] == 15, msgs["msg_a"]
+assert msgs["msg_b"]["time"]["completed"] == 30, msgs["msg_b"]
+assert msgs["msg_b"]["content"] == [], "pending tool must not be projected"
+
+exp = expected_transcript(payload)
+full = [{"id": m["id"], "type": m["type"], "data": m} for m in payload["messages"]]
+assert compare_transcript(exp, full) == ""
+users_only = [f for f in full if f["type"] == "user"]
+assert compare_transcript(exp, users_only).startswith("message-mismatch"), "dropped assistants undetected"
+swapped = [dict(f) for f in full]
+swapped[0]["type"] = "assistant"
+assert compare_transcript(exp, swapped).startswith("role-mismatch")
+PY
+then
+	pass "Assistant time.completed preserved; dropped assistant replies detected"
+else
+	fail "Assistant completion / transcript verification assertions failed"
 fi
 
 printf '\nResults: %d passed, %d failed\n' "$PASS" "$FAIL"

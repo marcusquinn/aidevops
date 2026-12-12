@@ -186,9 +186,54 @@ def project_message(
         },
         "content": _project_assistant_content(parts, created),
     }
+    # V2 drops assistant messages lacking time.completed (treated as in-progress).
+    # V1 history is closed: use the recorded completion, else the last row update
+    # (interrupted turn). Pending/running tool parts are never projected, so a
+    # historical turn can never resume a tool call.
+    completed = _nonneg_int(time_obj.get("completed"), 0)
+    if completed <= 0:
+        completed = _nonneg_int(msg_row.get("time_updated"), 0)
+    item["time"]["completed"] = max(created, completed)
     if mdata.get("finish") in _VALID_FINISH:
         item["finish"] = mdata["finish"]
     return item
+
+
+def expected_transcript(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Summarise payload messages (id, type, content size) for post-import verification."""
+    out: list[dict[str, Any]] = []
+    ordered = sorted(payload.get("messages", []), key=lambda m: (m["time"]["created"], m["id"]))
+    for msg in ordered:
+        entry: dict[str, Any] = {"id": msg["id"], "type": msg["type"]}
+        if msg["type"] == "user":
+            entry["text"] = msg.get("text", "")
+        else:
+            entry["parts"] = len(msg.get("content", []))
+        out.append(entry)
+    return out
+
+
+def compare_transcript(
+    expected: list[dict[str, Any]], actual: list[dict[str, Any]]
+) -> str:
+    """Return '' when V2 *actual* matches *expected* in IDs, roles, sequence, content."""
+    exp_ids = [e["id"] for e in expected]
+    act_ids = [a["id"] for a in actual]
+    if exp_ids != act_ids:
+        missing = len(set(exp_ids) - set(act_ids))
+        return f"message-mismatch: expected {len(exp_ids)} got {len(act_ids)} ({missing} missing)"
+    for exp, act in zip(expected, actual):
+        if exp["type"] != act["type"]:
+            return f"role-mismatch: {exp['id']}"
+        data = act.get("data")
+        if not isinstance(data, dict):
+            continue
+        if exp["type"] == "user" and "text" in data and data["text"] != exp["text"]:
+            return f"content-mismatch: {exp['id']}"
+        if exp["type"] == "assistant" and isinstance(data.get("content"), list):
+            if len(data["content"]) != exp["parts"]:
+                return f"content-mismatch: {exp['id']}"
+    return ""
 
 
 def build_import_payload(
