@@ -361,6 +361,10 @@ printf 'PASS missing preparation refuses uncertain ownership, publication, regis
 		_full_loop_release_interrupted_head() {
 			[[ "${*:1:4}" == "test/repo v1.2.4 $SNAPSHOT $_VERSION_MANAGER_LOCAL_TAG_COMMIT" ]] || return 1
 			[[ "$scenario" != missing ]] || return 1
+			if [[ "$scenario" == unpushed ]]; then
+				printf '\n'
+				return 0
+			fi
 			printf '%s\n' "$interrupted_sha"
 			return 0
 		}
@@ -371,7 +375,7 @@ printf 'PASS missing preparation refuses uncertain ownership, publication, regis
 			fi
 			return 0
 		}
-		for scenario in valid missing drift live unknown process channels authorization stale tag contract status unsigned base; do
+		for scenario in valid unpushed missing drift live unknown process channels authorization stale tag contract status unsigned base; do
 			reset_preserved_fixture
 			AUTHORIZATION="101@$SNAPSHOT"
 			STATE=$(jq --arg expected "$AUTHORIZATION" '.expected_sources=$expected
@@ -398,6 +402,12 @@ printf 'PASS missing preparation refuses uncertain ownership, publication, regis
 				[[ "$queue_rc" -eq 8 && "$RECOVERY_CALLS" -eq 1 && -e "${TEST_ROOT}/preserved-queue.log" ]]
 				jq -e --arg head "$interrupted_sha" '.phase == "remote-publication"
 					and .preserved_tag_recovery.protected_head == $head' <<<"$STATE" >/dev/null
+				;;
+			unpushed)
+				# GH#42808: nothing pushed, so the claim pins no head and queues normally.
+				[[ "$queue_rc" -eq 8 && "$RECOVERY_CALLS" -eq 1 && -e "${TEST_ROOT}/preserved-queue.log" ]]
+				jq -e '.phase == "remote-publication"
+					and (.preserved_tag_recovery | has("protected_head") | not)' <<<"$STATE" >/dev/null
 				;;
 			drift) [[ "$queue_rc" -eq 1 && "$RECOVERY_CALLS" -eq 1 && ! -e "${TEST_ROOT}/preserved-queue.log" ]] ;;
 			status) [[ "$queue_rc" -eq 0 && "$RECOVERY_CALLS" -eq 0 ]] ;;
@@ -476,4 +486,41 @@ printf 'PASS missing preparation refuses uncertain ownership, publication, regis
 	_full_loop_release_queue_preserved_tag test/repo 101 v1.2.4 >/dev/null 2>&1 || queue_rc=$?
 	[[ "$queue_rc" -eq 1 && "$RECOVERY_CALLS" -eq 1 && ! -e "${TEST_ROOT}/preserved-queue.log" ]]
 	printf 'PASS preserved-tag recovery fails closed before CAS and at the publication fence\n'
+	# GH#42808: the real resolver reports "nothing pushed" only on proven absence.
+	(
+		_full_loop_release_latest_tag() {
+			printf 'v1.2.4\n'
+			return 0
+		}
+		git() {
+			[[ "$*" == *"ls-remote origin refs/aidevops/release-tags/v1.2.4" ]] || return 1
+			printf '%s' "$STAGING"
+			return 0
+		}
+		gh() {
+			printf '%s\n' "$PR_EMPTY"
+			return 0
+		}
+		_version_manager_remote_branch_head() {
+			_VERSION_MANAGER_PROTECTED_RELEASE_HEAD=""
+			return "$BRANCH_RC"
+		}
+		resolve() {
+			local head="" rc=0
+			head=$(_full_loop_release_interrupted_head test/repo v1.2.4 "$SNAPSHOT" \
+				5555555555555555555555555555555555555555 "${1:-}") || rc=$?
+			printf '%s:%s\n' "$rc" "$head"
+			return 0
+		}
+		STAGING='' PR_EMPTY=true BRANCH_RC=0
+		[[ "$(resolve)" == "0:" ]]
+		[[ "$(resolve 6666666666666666666666666666666666666666)" == 1:* ]]
+		STAGING=$'7777777777777777777777777777777777777777\trefs/aidevops/release-tags/v1.2.4'
+		[[ "$(resolve)" == 1:* ]]
+		STAGING='' PR_EMPTY=false
+		[[ "$(resolve)" == 1:* ]]
+		PR_EMPTY=true BRANCH_RC=1
+		[[ "$(resolve)" == 1:* ]]
+	)
+	printf 'PASS unpushed signed tag resolves to no head only when staging, PR and branch are proven absent\n'
 )

@@ -285,6 +285,13 @@ _full_loop_release_interrupted_head() {
 	[[ "$empty" == "$_FULL_LOOP_RELEASE_TRUE" ]] || return 1
 	_version_manager_remote_branch_head "$branch" || return 1
 	head="$_VERSION_MANAGER_PROTECTED_RELEASE_HEAD"
+	# GH#42808: the publisher can also die after local signing and before any
+	# push. With no prior pin, and staging ref, PR and branch all proven absent,
+	# report "nothing pushed" (empty head) so the normal protected PR path runs.
+	if [[ -z "$head" && -z "$prior_head" && -z "$staging" ]]; then
+		printf '\n'
+		return 0
+	fi
 	[[ "$head" =~ $_FULL_LOOP_RELEASE_SHA_REGEX ]] || return 1
 	[[ -z "$prior_head" || "$prior_head" == "$head" ]] || return 1
 	_version_manager_fetch_recovery_branch "$branch" || return 1
@@ -408,7 +415,8 @@ _full_loop_release_claim_preserved_tag() {
 		_full_loop_release_verify_interrupted_snapshot "$tag_name" "$source_json" || return 1
 		interrupted_head=$(_full_loop_release_interrupted_head "$repo" "$tag_name" "$snapshot" \
 			"$_VERSION_MANAGER_LOCAL_TAG_COMMIT" "$interrupted_head") || return 1
-		[[ "$interrupted_head" =~ $_FULL_LOOP_RELEASE_SHA_REGEX ]] || return 1
+		# Empty only when nothing was pushed and no earlier claim pinned a head (GH#42808).
+		[[ -z "$interrupted_head" || "$interrupted_head" =~ $_FULL_LOOP_RELEASE_SHA_REGEX ]] || return 1
 	fi
 	token=$(uuidgen) || return 1
 	state_json=$(jq -c --arg token "$token" --arg tag "$tag_name" \
