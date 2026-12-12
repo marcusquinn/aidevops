@@ -71,12 +71,16 @@ def parse_args():
     return parser.parse_args()
 
 
-def reconcile_hoisted(worktree, timeout):
+def reconcile_hoisted(worktree, timeout, repo):
     """Bounded frozen pnpm reconciliation; kills the whole process group on timeout."""
+    from _worktree_dependency_hoisted_clone import matching_store
+    repo, worktree = repository_identity(repo, worktree)
+    store = matching_store(repo, worktree)
     pnpm = shutil.which("pnpm")
     if pnpm is None or not 0 < timeout <= 3600:
         raise Rejected("hoisted-reconcile-failed")
-    command = [pnpm, "install", "--frozen-lockfile", "--prefer-offline", "--ignore-scripts"]
+    command = [pnpm, "install", "--frozen-lockfile", "--prefer-offline", "--ignore-scripts",
+               "--store-dir", str(store)]
     proc = subprocess.Popen(  # nosec B603 -- resolved pnpm, fixed arguments, no shell.
         command, cwd=worktree, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL, start_new_session=True)
@@ -85,7 +89,7 @@ def reconcile_hoisted(worktree, timeout):
     except subprocess.TimeoutExpired:
         os.killpg(proc.pid, signal.SIGKILL)
         proc.wait()
-        raise Rejected("hoisted-reconcile-failed") from None
+        raise Rejected("hoisted-reconcile-timeout") from None
     if code != 0:
         raise Rejected("hoisted-reconcile-failed")
 
@@ -96,7 +100,7 @@ def run_hoisted(args):
     if args.hoisted_check:
         return "hoisted" if workspace_is_hoisted(args.repo, args.worktree) else "isolated"
     if args.hoisted_reconcile:
-        reconcile_hoisted(contained_path(args.worktree), args.hoisted_reconcile)
+        reconcile_hoisted(contained_path(args.worktree), args.hoisted_reconcile, args.repo)
         return "reconciled"
     if args.hoisted_publish:
         _, worktree = repository_identity(args.repo, args.worktree)

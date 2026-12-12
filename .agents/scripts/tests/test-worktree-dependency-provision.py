@@ -389,15 +389,81 @@ fi
         for parent in (self.repo, self.wt):
             config = parent / "pnpm-workspace.yaml"
             config.write_text(config.read_text() + "nodeLinker: hoisted\n")
-        (self.modules / ".modules.yaml").write_text("layoutVersion: 5\n")
+        self.store = self.root / "store" / "v10"
+        self.store.mkdir(parents=True)
+        (self.modules / ".modules.yaml").write_text(f"layoutVersion: 5\nstoreDir: {self.store}\n")
         (self.modules / ".cache").mkdir()
         (self.modules / ".cache" / "tool").write_text("cache")
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
         pnpm = bin_dir / "pnpm"
-        pnpm.write_text(f"#!/bin/sh\nexit {pnpm_exit}\n")
+        pnpm.write_text(
+            f"#!{sys.executable}\n"
+            "import json, os, sys\n"
+            "from pathlib import Path\n"
+            "if sys.argv[1:] == ['store', 'path', '--silent']:\n"
+            f"    print(os.environ.get('XDG_DATA_HOME', {str(self.store)!r}))\n"
+            "else:\n"
+            "    assert sys.argv[1:5] == ['install', '--frozen-lockfile', '--prefer-offline', '--ignore-scripts']\n"
+            f"    assert sys.argv[5:] == ['--store-dir', {str(self.store)!r}]\n"
+            "    Path('reconcile.json').write_text(json.dumps(sys.argv[1:]))\n"
+            f"    sys.exit({pnpm_exit})\n")
         pnpm.chmod(0o755)
         return bin_dir
+
+    def test_hoisted_store_mismatch_rejects_before_clone(self):
+        from unittest.mock import patch
+        import _worktree_dependency_hoisted_clone as clone
+        self.pnpm_bin = str(self.make_hoisted())
+        env = {"PATH": self.pnpm_bin + os.pathsep + os.environ["PATH"],
+               "XDG_DATA_HOME": str(self.root / "sandbox-store")}
+        with patch.dict(os.environ, env), patch.object(clone.sys, "platform", "darwin"), \
+                patch.object(clone, "clone_directory") as copying:
+            with self.assertRaisesRegex(provision.Rejected, "hoisted-store-mismatch"):
+                clone.stage_clones(self.repo, self.wt)
+            copying.assert_not_called()
+        self.assertEqual(list(self.wt.glob(".aidevops-deps-*")), [])
+        self.assertFalse((self.wt / "node_modules").exists())
+
+    def test_hoisted_store_metadata_rejects_malformed_and_untrusted(self):
+        from _worktree_dependency_hoisted_clone import installed_store
+        self.make_hoisted()
+        metadata = self.modules / ".modules.yaml"
+        for value in ("", "storeDir: relative\n", "storeDir: []\n", 'storeDir: "broken\n',
+                      f"storeDir: {self.store}\nstoreDir: {self.store}\n"):
+            with self.subTest(value=value):
+                metadata.write_text(value)
+                with self.assertRaisesRegex(provision.Rejected, "hoisted-store-metadata-invalid"):
+                    installed_store(self.modules)
+        metadata.write_text(f"storeDir: {self.store}\n")
+        metadata.chmod(0o666)
+        with self.assertRaisesRegex(provision.Rejected, "hoisted-store-metadata-invalid"):
+            installed_store(self.modules)
+        metadata.unlink()
+        metadata.symlink_to(self.repo / "package.json")
+        with self.assertRaisesRegex(provision.Rejected, "hoisted-store-metadata-invalid"):
+            installed_store(self.modules)
+
+    def test_hoisted_matching_xdg_store_reconciles(self):
+        from unittest.mock import patch
+        bin_dir = self.make_hoisted()
+        original = (self.modules / ".modules.yaml").read_bytes()
+        with patch.dict(os.environ, {"PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
+                                     "XDG_DATA_HOME": str(self.store)}):
+            provision.reconcile_hoisted(self.wt, 10, self.repo)
+        self.assertTrue((self.wt / "reconcile.json").exists())
+        self.assertEqual((self.modules / ".modules.yaml").read_bytes(), original)
+
+    def test_hoisted_controller_store_is_independent_authority(self):
+        from unittest.mock import patch
+        import _worktree_dependency_hoisted_clone as clone
+        self.make_hoisted()
+        with patch.object(clone, "controller_store", side_effect=[self.store]) as query:
+            self.assertEqual(clone.matching_store(self.repo, self.wt), self.store)
+            self.assertEqual(query.call_args.args[1], self.repo)
+        with patch.object(clone, "controller_store", return_value=self.root / "other"):
+            with self.assertRaisesRegex(provision.Rejected, "hoisted-store-mismatch"):
+                clone.matching_store(self.repo, self.wt)
 
     def require_clonefile(self):
         """Skip when the fixture filesystem cannot directory-clone (non-macOS or non-APFS TMPDIR)."""

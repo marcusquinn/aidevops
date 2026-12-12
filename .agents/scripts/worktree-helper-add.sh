@@ -638,7 +638,7 @@ _hoisted_reconcile() {
 	local validator="${BASH_SOURCE[0]%/*}/worktree-dependency-provision.py"
 	[[ "$timeout_s" =~ ^[0-9]+$ ]] || timeout_s=180
 	# The validator bounds pnpm portably (macOS has no timeout(1) by default).
-	python3 "$validator" "$repo_root" "$wt_path" . --hoisted-reconcile "$timeout_s" >/dev/null 2>&1 || return 1
+	python3 "$validator" "$repo_root" "$wt_path" . --hoisted-reconcile "$timeout_s" || return 1
 	return 0
 }
 
@@ -700,8 +700,11 @@ _restore_worktree_hoisted_workspace() {
 			fi
 		done
 	fi
-	if [[ -z "$reason" ]] && ! _hoisted_reconcile "$wt_path" "$repo_root"; then
-		reason="hoisted-reconcile-failed"
+	if [[ -z "$reason" ]]; then
+		out=$(_hoisted_reconcile "$wt_path" "$repo_root" 2>&1) || reason="hoisted-reconcile-failed"
+		if [[ "$out" =~ dependency-provision-rejected\ reason=([a-z0-9-]+) ]]; then
+			reason="${BASH_REMATCH[1]}"
+		fi
 	fi
 	if [[ -z "$reason" && "$(_hoisted_owner_prove "$wt_path" "$owner_contract" 2>/dev/null)" != "$owner_fields" ]]; then
 		reason="$owner_changed"
@@ -720,6 +723,7 @@ _restore_worktree_hoisted_workspace() {
 	_hoisted_discard "$wt_path"
 	_restore_worktree_node_modules_record "$wt_path" provisioned
 	printf 'Dependency workspace restore package=. outcome=provisioned elapsed_seconds=%s\n' "$((SECONDS - started))"
+	printf 'Dependency snapshot reconciled with lifecycle scripts disabled; project lifecycle hooks are not complete.\n'
 	return 0
 }
 

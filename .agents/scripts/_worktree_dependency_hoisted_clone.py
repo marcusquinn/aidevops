@@ -12,10 +12,13 @@ The canonical tree is only ever read.
 
 import ctypes
 import errno
+import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
+import subprocess  # nosec B404 -- fixed read-only pnpm store query, no shell.
 import sys
 import tempfile
 
@@ -78,6 +81,61 @@ def optional_bytes(path):
     return regular_bytes(path) if path.is_file() or path.is_symlink() else None
 
 
+def installed_store(modules):
+    """Read a bounded trusted scalar, never use installed metadata as argv authority."""
+    try:
+        text = regular_bytes(modules / ".modules.yaml", limit=1024 * 1024).decode("utf-8")
+        fields = re.findall(r"^storeDir:(.*)$", text, re.MULTILINE)
+        if len(fields) != 1:
+            raise ValueError("missing or duplicate store")
+        value = fields[0].strip()
+        if value.startswith('"'):
+            value = json.loads(value)
+        elif value.startswith("'") and value.endswith("'"):
+            value = value[1:-1].replace("''", "'")
+        elif any(char in value for char in "#{}[]&*!|>\"'"):
+            raise ValueError("unsupported scalar")
+        if (not isinstance(value, str) or not value.startswith("/")
+                or any(ord(char) < 32 for char in value)):
+            raise ValueError("invalid store")
+        return Path(os.path.normpath(value))
+    except (ValueError, OSError, Rejected):
+        raise Rejected("hoisted-store-metadata-invalid") from None
+
+
+def controller_store(pnpm, directory):
+    """Resolve configuration independently of the installed tree; never log output."""
+    try:
+        result = subprocess.run(  # nosec B603 -- resolved pnpm and fixed read-only argv.
+            [pnpm, "store", "path", "--silent"], cwd=directory,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=10, check=True, text=True)
+        value = result.stdout.strip()
+        if (len(value) > 8192 or not value.startswith("/")
+                or any(ord(char) < 32 for char in value)):
+            raise ValueError("invalid store query")
+        return Path(os.path.normpath(value))
+    except (ValueError, OSError, subprocess.SubprocessError):
+        raise Rejected("hoisted-store-query-failed") from None
+
+
+def matching_store(repo, worktree):
+    """Prefer the independently resolved controller store; otherwise skip cloning."""
+    pnpm = shutil.which("pnpm")
+    if pnpm is None:
+        raise Rejected("hoisted-pnpm-unavailable")
+    expected = installed_store(repo / "node_modules")
+    # .npmrc identity is checked before staging. An explicit trusted controller
+    # setting may differ from the sandbox default; only the query supplies argv.
+    for directory in (repo, worktree):
+        store = controller_store(pnpm, directory)
+        if store == expected:
+            store = contained_path(store)
+            trusted(store.stat())
+            return store
+    raise Rejected("hoisted-store-mismatch")
+
+
 def clone_targets(repo, worktree):
     """Root first, then each member whose canonical node_modules exists."""
     members, _ = workspace_identity(repo, worktree, allow_hoisted=True)
@@ -107,6 +165,7 @@ def stage_clones(repo, worktree):
     repo, worktree = repository_identity(repo, worktree)
     targets = clone_targets(repo, worktree)
     before = installed_stamp(targets[0][0])
+    matching_store(repo, worktree)
     staged = []
     try:
         for source, relative in targets:
