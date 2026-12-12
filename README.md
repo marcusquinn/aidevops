@@ -416,9 +416,15 @@ table; model pins, retries and provider health gates remain unchanged.
 
 ## Primary Agents
 
-Build+ is the default for development, systems, and applications. Domain
-primaries add focused judgement while retaining the same applicable safety,
-authority, and verification boundaries.
+Build+ is the default interactive coordinator across domains: describe the goal
+without selecting a specialist first. It discovers canonical domain guides on
+demand while retaining the same safety, authority and verification boundaries.
+Specialist primaries remain registered for directly dispatched workers. In
+OpenCode they are hidden from the default picker; set
+`AIDEVOPS_SPECIALIST_VISIBILITY=show` during configuration generation and host
+launch to restore them. Unset it and regenerate to return to the default.
+Restart the host after configuration changes. Operator profiles are preserved.
+See [interactive capabilities](.agents/reference/interactive-capabilities.md).
 
 | Agent | Focus |
 |---|---|
@@ -441,8 +447,8 @@ authority, and verification boundaries.
 | **Video** | Editing, compositing, grading, animation, source projects, and verified delivery |
 
 Specialists under `.agents/tools/`, `.agents/services/`, `.agents/workflows/`,
-and `.agents/reference/` are loaded on demand. Use `/skills recommend "TASK"` or
-the OpenCode agent picker rather than memorising the catalogue.
+and `.agents/reference/` are loaded on demand. Describe the task to Build+ or use
+`/skills recommend "TASK"` rather than memorising the catalogue.
 
 ## Domain Coverage
 

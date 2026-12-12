@@ -49,7 +49,7 @@ def _build_fixture_agents(root: Path, agents_body: str = "# AI DevOps\n\nCore ru
         encoding="utf-8",
     )
     (agents / "seo.md").write_text(
-        "---\ndescription: SEO specialist\nmode: subagent\ntools:\n  read: true\n  webfetch: true\n---\n\n# SEO\n",
+        "---\ndescription: SEO specialist\nmode: primary\ntools:\n  read: true\n  webfetch: true\n---\n\n# SEO\n",
         encoding="utf-8",
     )
     (agents / "aidevops/recommendations.md").write_text("# Recommendations\n\nPrefer aidevops tools.\n", encoding="utf-8")

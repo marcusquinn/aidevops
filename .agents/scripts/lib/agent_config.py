@@ -14,6 +14,11 @@ import sys
 import tempfile
 
 from discovery_utils import parse_frontmatter
+from interactive_profiles import (
+    merge_generated_profiles as merge_generated_profiles,
+    select_coordinator as select_coordinator,
+    specialists_visible,
+)
 
 
 # Darwin's unistd.h exposes this confstr key, but Python omits its symbolic
@@ -196,6 +201,9 @@ def get_agent_config(display_name, filename, subagents=None, model_tier=None):
     config = {
         "description": f"Read ~/.aidevops/agents/{filename}",
         "mode": "primary",
+        # Visibility is not execution mode: direct headless workers still need
+        # every domain primary registered. Only the interactive picker changes.
+        "hidden": display_name != "Build+" and not specialists_visible(),
         "temperature": temp,
         "permission": {},
         "tools": tools

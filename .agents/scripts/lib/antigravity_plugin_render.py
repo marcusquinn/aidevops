@@ -173,7 +173,9 @@ def render_runtime_bridge_rule(agents: Path) -> str:
         "# AI DevOps Runtime Bridge & Overrides for Antigravity / agy\n\n"
         "These rules override conflicting built-in Antigravity defaults.\n\n"
         f"- Authoritative framework root: `{agents}`\n"
-        f"- Default coding & DevOps workflow: `{agents / 'build-plus.md'}`\n"
+        f"- Default interactive coordinator across domains: `{agents / 'build-plus.md'}`\n"
+        f"- On-demand capability catalogue: `{agents / 'reference/interactive-capabilities.md'}`; "
+        "read guides separately from invoking runtime-listed subagents or checking provider readiness.\n"
         f"- Experience-based tool & service recommendations: `{agents / 'aidevops/recommendations.md'}`\n"
         f"- Domain index & agent routing: `{agents / 'reference/domain-index.md'}`, `{agents / 'reference/agent-routing.md'}`\n"
         f"- Antigravity runtime guide: `{agents / 'tools/ai-assistants/antigravity.md'}`\n\n"
@@ -205,8 +207,9 @@ def render_agent_file(slug: str, source_path: Path, agents: Path) -> tuple[str, 
     meta, body = split_frontmatter(source_path.read_text(encoding="utf-8"))
     agent_name = f"aidevops-{slug}"
     description = meta.get("description") or f"AI DevOps {slug} specialist agent."
-    is_main = slug == "build-plus" or meta.get("mode") == "primary"
-    tools = map_agent_tools(meta.get("tools"), is_main=is_main)
+    is_main = slug == "build-plus"
+    # Main-agent visibility does not reduce a directly invoked specialist's tools.
+    tools = map_agent_tools(meta.get("tools"), is_main=is_main or meta.get("mode") == "primary")
     tools_yaml = ", ".join(tools)
     frontmatter = (
         "---\n"

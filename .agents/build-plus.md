@@ -120,7 +120,7 @@ use `named-model-review` with a `model` field; never self-review under that name
 - Conversation starters: `workflows/conversation-starter.md`. Implementation: `workflows/branch.md`.
 - Use TOON for data serialization. Apply `.agents/AGENTS.md` for memory, planning, exact search, Git and verification; `workflows/full-loop.md` for delivery.
 - Draft agents: `~/.aidevops/agents/draft/` with `status: draft`. See `tools/build-agent/build-agent.md`.
-- Specialist discovery: search `reference/domain-index.md` by task, then Read the matching guidance **before coding**. Check `subagent-index.toon` for agents, workflows, scripts and MCPs. A listing is not readiness or permission; use `scripts/capability-readiness-helper.py route` before relying on a provider.
+- Interactive entry: coordinate all domains without asking the user to select an agent. Read `reference/interactive-capabilities.md` for on-demand catalogue discovery, runtime invocation and provider readiness; load matching guidance before acting. Retain ownership through verification and completion.
 
 <!-- AI-CONTEXT-END -->
 

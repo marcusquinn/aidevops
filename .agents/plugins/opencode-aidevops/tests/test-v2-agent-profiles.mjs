@@ -45,6 +45,12 @@ test("V2 and V1 derive all main agents from the same index and canonical prompt 
   assert.equal(target.get("build"), undefined);
   assert.equal(target.get("Build+").mode, "primary");
   assert.equal(target.agents.size, 16);
+  assert.deepEqual(target.list().filter((agent) => !agent.hidden).map((agent) => agent.id), ["Build+"]);
+  for (const agent of target.list()) assert.equal(agent.mode, "primary");
+  const explicit = editor();
+  registerV2PrimaryProfiles(explicit, profiles, { AIDEVOPS_SPECIALIST_VISIBILITY: "show" });
+  assert.equal(explicit.list().filter((agent) => !agent.hidden).length, 16);
+  assert.deepEqual(explicit.get("PR").permissions, target.get("PR").permissions);
   assert.equal(target.get("PR").system, readFileSync(join(root, "pr.md"), "utf8").trim());
 });
 
@@ -72,6 +78,11 @@ test("V2 preserves operator agents and restrictive canonical tool rules", () => 
     assert.equal(registerV2PrimaryProfiles(fallback, invalid), false);
     assert.ok(fallback.get("build"));
     assert.equal(fallback.selected, undefined);
+    const operator = editor([{ id: "Build+", mode: "subagent", hidden: true, system: "Custom", permissions: [] },
+      { id: "build", mode: "primary", permissions: [] }]);
+    assert.equal(registerV2PrimaryProfiles(operator, profiles), false);
+    assert.ok(operator.get("build"));
+    assert.equal(operator.get("Build+").system, "Custom");
     writeFileSync(join(root, "review.md"), "---\ntools:\n  shell: maybe\n---\nUnsafe");
     assert.deepEqual(loadV2PrimaryProfiles(root), []);
   } finally {

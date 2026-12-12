@@ -543,6 +543,72 @@ PYEOF
 	return 0
 }
 
+test_interactive_profiles_preserve_workers_and_overrides() {
+	local output rc=0
+	output=$(
+		SCRIPTS_DIR="$SCRIPTS_DIR" TEST_DIR="$TEST_DIR" python3 - <<'PYEOF'
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+scripts = Path(os.environ["SCRIPTS_DIR"])
+root = Path(os.environ["TEST_DIR"])
+for writer, profile in [("agent-discovery.py", "v1"), ("agent-discovery.py", "v2"),
+                        ("opencode-agent-discovery.py", "v1")]:
+    home = root / (writer + profile)
+    agents = home / ".aidevops/agents"
+    shutil.copytree(root / "agents", agents)
+    config_dir = home / ".config/opencode"
+    config_dir.mkdir(parents=True)
+    config_path = config_dir / "opencode.json"
+    config_path.write_text('{}')
+    env = dict(os.environ, HOME=str(home), AIDEVOPS_OPENCODE_PROFILE=profile,
+               AIDEVOPS_OPENCODE_PROFILE_FILE=str(scripts.parent / "configs/opencode-runtime-profiles.json"),
+               TEST_OPENCODE_VERSION="opencode v2.0.3" if profile == "v2" else "1.19.6",
+               OPENCODE_CONFIG=str(config_path), AIDEVOPS_SPECIALIST_VISIBILITY="hide")
+    command = [sys.executable, str(scripts / writer)]
+    if writer == "agent-discovery.py":
+        command += ["dummy", "opencode-json"]
+    key = "agents" if profile == "v2" else "agent"
+    prompt = "system" if profile == "v2" else "prompt"
+    def generate():
+        result = subprocess.run(command, env=env, capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr
+        return json.loads(config_path.read_text())
+    config = generate()
+    assert config["default_agent"] == "Build+"
+    assert config[key]["Build+"]["hidden"] is False
+    research = config[key]["Research"]
+    assert research["mode"] == "primary" and research["hidden"] is True
+    env["AIDEVOPS_SPECIALIST_VISIBILITY"] = "show"
+    shown = generate()
+    assert shown[key]["Research"] == dict(research, hidden=False)
+    env["AIDEVOPS_SPECIALIST_VISIBILITY"] = "hide"
+    assert generate()[key]["Research"] == research
+    config = json.loads(config_path.read_text())
+    config[key]["Research"]["hidden"] = False
+    config_path.write_text(json.dumps(config))
+    config = generate()
+    assert config[key]["Research"]["hidden"] is False, "visibility-only operator change lost"
+    custom = dict(research, description="Operator research", **{prompt: "Operator instructions"})
+    config[key]["Research"] = custom
+    config[key]["Build+"]["hidden"] = True
+    config_path.write_text(json.dumps(config))
+    preserved = generate()
+    assert preserved[key]["Research"] == custom
+    assert preserved[key]["Build+"]["hidden"] is True
+    assert preserved.get("default_agent") != "Build+"
+    assert not preserved[key].get("build", {}).get("disable")
+print("OK")
+PYEOF
+	) || rc=$?
+	print_result "both writers preserve hidden primary workers, visibility rollback and operator profiles" "$rc" "$output"
+	return 0
+}
+
 main() {
 	setup
 	test_agent_discovery_runs
@@ -555,6 +621,7 @@ main() {
 	test_missing_subagent_warning
 	test_validate_subagent_refs_default_arg
 	test_grep_permission_is_explicit
+	test_interactive_profiles_preserve_workers_and_overrides
 
 	echo ""
 	echo "Tests run: $TESTS_RUN, passed: $TESTS_PASSED, failed: $TESTS_FAILED"
