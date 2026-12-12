@@ -5,33 +5,38 @@
 
 import json
 import os
+from pathlib import Path
+import sqlite3
 import sys
 
-_DIRECT_API_KEY_VARS = (
-    'ANTHROPIC_API_KEY',
-    'OPENAI_API_KEY',
-    'OPENROUTER_API_KEY',
-    'GEMINI_API_KEY',
-    'GOOGLE_GENERATIVE_AI_API_KEY',
-    'XAI_API_KEY',
-    'DEEPSEEK_API_KEY',
-)
+sys.path.insert(0, str(Path(__file__).resolve().parent / 'lib'))
+from opencode_v2_route_policy import route_errors  # noqa: E402
+
+_DIRECT_API_KEY_VARS = {
+    'ANTHROPIC_API_KEY': 'anthropic',
+    'OPENAI_API_KEY': 'openai',
+    'OPENROUTER_API_KEY': 'openrouter',
+    'GEMINI_API_KEY': 'google',
+    'GOOGLE_GENERATIVE_AI_API_KEY': 'google',
+    'XAI_API_KEY': 'xai',
+    'DEEPSEEK_API_KEY': 'deepseek',
+}
 
 
 def _non_empty(value):
-    return value.strip() if isinstance(value, str) and value.strip() else None
+    return value.strip() if isinstance(value, str) else ''
 
 
 def _read_regular_json(path):
-    """Load a regular non-symlink JSON object, returning None if missing or invalid."""
-    if not path or os.path.islink(path) or not os.path.isfile(path):
-        return None
+    """Load a regular non-symlink JSON object, treating missing inputs as empty."""
+    if os.path.islink(path) or not os.path.isfile(path):
+        return {}
     try:
         with open(path, 'r', encoding='utf-8') as handle:
             data = json.load(handle)
     except (OSError, ValueError):
-        return None
-    return data if isinstance(data, dict) else None
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def _pool_accounts(providers, provider_name):
@@ -40,98 +45,98 @@ def _pool_accounts(providers, provider_name):
     return accounts if isinstance(accounts, list) else []
 
 
-def _v2_oauth_pool_has_usable_account(pool_path):
-    data = _read_regular_json(pool_path) or {}
+def _pool_providers(pool_path):
+    data = _read_regular_json(pool_path)
     providers = data.get('providers') if isinstance(data.get('providers'), dict) else data
-    return any(
-        isinstance(acct, dict) and acct.get('enabled', True) is not False and acct.get('status') != 'disabled'
-        for name in ('anthropic', 'openai', 'xai')
+    return {
+        name for name in ('anthropic', 'openai', 'xai')
         for acct in _pool_accounts(providers, name)
-    )
+        if isinstance(acct, dict) and acct.get('enabled', True) is not False and acct.get('status') != 'disabled'
+    }
 
 
-def _v2_auth_json_has_credentials(auth_path):
-    data = _read_regular_json(auth_path) or {}
-    return any(isinstance(value, dict) and bool(value) for value in data.values())
+def _native_providers(path):
+    """Read V2 integration IDs only, never credential values."""
+    if path.is_symlink() or not path.is_file():
+        return set()
+    try:
+        db = sqlite3.connect(path.absolute().as_uri() + '?mode=ro', uri=True, timeout=1)
+        try:
+            return {row[0] for row in db.execute(
+                'SELECT DISTINCT integration_id FROM credential WHERE active=1 AND integration_id IS NOT NULL'
+            )}
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return set()
 
 
-def _has_direct_provider_api_key():
-    return any((val := (os.environ.get(var) or '').strip()) and val != 'aidevops-oauth-pool' for var in _DIRECT_API_KEY_VARS)
-
-
-def _v2_config_has_model(config_path):
-    data = _read_regular_json(config_path) or {}
-    if _non_empty(data.get('model')):
-        return True
-    agents = data.get('agents') if isinstance(data.get('agents'), dict) else {}
-    return any(
-        isinstance(agents.get(name), dict) and bool(_non_empty(agents[name].get('model')))
-        for name in (data.get('default_agent'), 'Build+')
-        if isinstance(name, str)
-    )
+def _authenticated_providers(data_home, pool_path, acp):
+    root = Path(data_home) / 'opencode'
+    auth = _read_regular_json(root / 'auth.json')
+    providers = {name for name, entry in auth.items() if isinstance(entry, dict)
+                 and any(_non_empty(entry.get(field)) for field in ('key', 'access', 'refresh', 'token'))}
+    # The Buzz proxy deliberately strips direct API keys from the child.
+    if not acp:
+        providers.update(name for var, name in _DIRECT_API_KEY_VARS.items()
+                         if _non_empty(os.getenv(var)) not in ('', 'aidevops-oauth-pool'))
+    return providers | _pool_providers(pool_path) | _native_providers(root / 'opencode.db')
 
 
 def _is_non_free_model(provider_id, model_id):
     prov = _non_empty(provider_id)
     mod = _non_empty(model_id)
-    return bool(prov and mod and prov != 'opencode' and not mod.endswith('-free'))
+    return all((prov, mod, prov != 'opencode', not mod.endswith('-free')))
 
 
-def _v2_state_has_model(state_home):
-    """Return True when V2 state/opencode/model.json records a non-free recent model."""
-    data = _read_regular_json(os.path.join(state_home, 'opencode', 'model.json')) or {}
+def _state_model(state_home):
+    """State can seed the TUI, but isn't a configured ACP route."""
+    data = _read_regular_json(os.path.join(state_home, 'opencode', 'model.json'))
     recent = data.get('recent') if isinstance(data.get('recent'), list) else []
-    return any(
-        isinstance(entry, dict) and _is_non_free_model(entry.get('providerID'), entry.get('modelID'))
-        for entry in recent
-    )
+    for entry in recent:
+        if isinstance(entry, dict) and _is_non_free_model(entry.get('providerID'), entry.get('modelID')):
+            return entry['providerID'] + '/' + entry['modelID']
+    return None
 
 
 def resolve_v2_oauth_pool(v2_root):
     """Resolve the OAuth pool path for OpenCode V2 (unified ~/.aidevops/oauth-pool.json by default, GH#42570)."""
-    explicit_pool = (os.environ.get('AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE') or '').strip()
+    explicit_pool = _non_empty(os.getenv('AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE'))
     if explicit_pool:
         return explicit_pool
-    if (os.environ.get('AIDEVOPS_OPENCODE_V2_ROOT') or '').strip():
+    if _non_empty(os.getenv('AIDEVOPS_OPENCODE_V2_ROOT')):
         return os.path.join(v2_root, 'auth', 'oauth-pool.json')
-    unified = (os.environ.get('AIDEVOPS_OAUTH_POOL_FILE') or '').strip() or os.path.expanduser('~/.aidevops/oauth-pool.json')
+    unified = _non_empty(os.getenv('AIDEVOPS_OAUTH_POOL_FILE')) or os.path.expanduser('~/.aidevops/oauth-pool.json')
     legacy = os.path.join(v2_root, 'auth', 'oauth-pool.json')
     if os.path.isfile(unified) or not os.path.isfile(legacy):
         return unified
     return legacy
 
 
-def _has_usable_v2_oauth_pool(v2_root, v2_pool):
-    if _v2_oauth_pool_has_usable_account(v2_pool):
-        return True
-    if (os.environ.get('AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE') or '').strip():
-        return False
-    legacy_pool = os.path.join(v2_root, 'auth', 'oauth-pool.json')
-    return v2_pool != legacy_pool and _v2_oauth_pool_has_usable_account(legacy_pool)
+def _v2_path(key, *default):
+    return os.getenv('AIDEVOPS_OPENCODE_V2_' + key) or os.path.join(*default)
+
+
+def _v2_route(headless=False, acp=False):
+    root = _v2_path('ROOT', os.path.expanduser('~/.aidevops/runtimes/opencode-v2'))
+    home = _v2_path('CONFIG_HOME', root, 'config')
+    directory = _v2_path('CONFIG_DIR', home, 'opencode')
+    config = _read_regular_json(_v2_path('CONFIG', directory, 'opencode.json'))
+    agent = _non_empty(config.get('default_agent')) or 'Build+'
+    agents = config.get('agents')
+    profile = agents.get(agent) if isinstance(agents, dict) else None
+    model = _non_empty(config.get('model'))
+    if not model and isinstance(profile, dict):
+        model = _non_empty(profile.get('model'))
+    if not any((model, headless, acp)):
+        model = _state_model(_v2_path('STATE_HOME', root, 'state'))
+    authenticated = _authenticated_providers(_v2_path('DATA_HOME', root, 'data'), resolve_v2_oauth_pool(root), acp)
+    return {'agent': agent, 'model': model}, route_errors(config, authenticated, model, headless, acp)
 
 
 def check_v2_readiness(headless=False):
     """Return (ready_bool, reasons_list) for the isolated OpenCode V2 runtime."""
-    v2_root = os.environ.get('AIDEVOPS_OPENCODE_V2_ROOT') or os.path.expanduser('~/.aidevops/runtimes/opencode-v2')
-    v2_pool = resolve_v2_oauth_pool(v2_root)
-    v2_config_home = os.environ.get('AIDEVOPS_OPENCODE_V2_CONFIG_HOME') or os.path.join(v2_root, 'config')
-    v2_config_dir = os.environ.get('AIDEVOPS_OPENCODE_V2_CONFIG_DIR') or os.path.join(v2_config_home, 'opencode')
-    v2_config = os.environ.get('AIDEVOPS_OPENCODE_V2_CONFIG') or os.path.join(v2_config_dir, 'opencode.json')
-    v2_data_home = os.environ.get('AIDEVOPS_OPENCODE_V2_DATA_HOME') or os.path.join(v2_root, 'data')
-    v2_state_home = os.environ.get('AIDEVOPS_OPENCODE_V2_STATE_HOME') or os.path.join(v2_root, 'state')
-
-    has_auth = (
-        _has_usable_v2_oauth_pool(v2_root, v2_pool)
-        or _v2_auth_json_has_credentials(os.path.join(v2_data_home, 'opencode', 'auth.json'))
-        or _has_direct_provider_api_key()
-    )
-    has_model = headless or _v2_config_has_model(v2_config) or _v2_state_has_model(v2_state_home)
-    reasons = [
-        reason for ok, reason in (
-            (has_auth, 'no V2 auth configured'),
-            (has_model, 'no model in V2 opencode.json or state/opencode/model.json'),
-        ) if not ok
-    ]
+    _, reasons = _v2_route(headless)
     return not reasons, reasons
 
 
@@ -140,11 +145,11 @@ def is_v2_tui_ready():
     return os.environ.get('AIDEVOPS_OPENCODE_PROFILE', '').strip() == 'v2' or check_v2_readiness(headless=False)[0]
 
 
-def v2_runtime_readiness(headless=False):
-    """Return 'ready' when isolated V2 has usable auth (and a model for TUI), else exit 1."""
-    ready, reasons = check_v2_readiness(headless=headless)
-    if ready:
-        return 'ready'
+def v2_runtime_readiness(headless=False, acp=False):
+    """ACP receives the exact route checked, not a second config snapshot."""
+    route, reasons = _v2_route(headless, acp)
+    if not reasons:
+        return json.dumps(route) if acp else 'ready'
     print('; '.join(reasons))
     raise SystemExit(1)
 

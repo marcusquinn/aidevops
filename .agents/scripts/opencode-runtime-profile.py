@@ -125,13 +125,14 @@ def selected_command(document, args):
 
 def v2_runtime_readiness(_document, args):
     """Delegate isolated OpenCode V2 readiness checks to _opencode_v2_readiness.py (GH#42406, GH#42535)."""
-    if args and args != ['--headless']:
+    if args and args not in (['--headless'], ['--acp']):
         raise SystemExit(USAGE)
-    return _load_sibling_module('_opencode_v2_readiness').v2_runtime_readiness(headless=bool(args))
+    return _load_sibling_module('_opencode_v2_readiness').v2_runtime_readiness(
+        headless=args == ['--headless'], acp=args == ['--acp'])
 
 
 USAGE = ('Usage: opencode-runtime-profile.py default | selected [FIELD] | detect VERSION | '
-         'installed [BINARY] | shared | v2-readiness [--headless] | get PROFILE FIELD')
+         'installed [BINARY] | shared | v2-readiness [--headless|--acp] | get PROFILE FIELD')
 
 # command -> (accepted argument counts, or None for any; handler(document, args))
 COMMANDS = {

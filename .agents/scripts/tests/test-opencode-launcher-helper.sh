@@ -9,11 +9,12 @@ set -euo pipefail
 # the parent worker's model/config provenance turn healthy launches into refusals.
 unset AIDEVOPS_TEAM_INTERFACE_OVERLAY AIDEVOPS_CONVERSATION_PROJECT_ROOT \
     AIDEVOPS_CONVERSATION_RUNTIME_ROOT AIDEVOPS_SIG_MODEL BUZZ_ACP_MODEL \
-    OPENCODE_CONFIG OPENCODE_CONFIG_CONTENT OPENCODE_CONFIG_DIR \
+    OPENCODE_CONFIG OPENCODE_CONFIG_CONTENT OPENCODE_CONFIG_DIR OPENCODE_TUI_BIN \
     OPENCODE_DISABLE_DEFAULT_PLUGINS OPENCODE_MODEL OPENCODE_PURE
 # GH#40451: credential sources resolve from the fixture HOME, never the
 # running session's real store.
-unset XDG_DATA_HOME
+unset XDG_DATA_HOME AIDEVOPS_OAUTH_POOL_FILE AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE
+unset AIDEVOPS_PROVIDER_ALLOWLIST AIDEVOPS_MODEL_ALLOWLIST AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST
 # GH#35902: this suite exercises V1 isolated-DB sharding via a fake `opencode`
 # binary; V2 default handoff is covered by test-opencode-v2-launcher-restart-oauth.sh.
 export AIDEVOPS_OPENCODE_PROFILE=v1
@@ -927,7 +928,7 @@ printf '{"anthropic":{"type":"api","key":"fixture"}}\n' \
     >"${v2_remote_home}/.aidevops/runtimes/opencode-v2/data/opencode/auth.json"
 cat >"${v2_remote_home}/.local/bin/opencode2" <<'EOF'
 #!/usr/bin/env bash
-printf 'V2_BIN=1 PWD=%s ARGS=%s REMOTE=%s OVERLAY=%s CHANNEL=%s\n' \
+printf 'V2_BIN=1 PWD=%s ARGS=%s REMOTE=%s OVERLAY=%s CHANNEL=%s\n' >&2 \
     "$(pwd -P)" "$*" "${AIDEVOPS_REMOTE_INTERFACE:-}" \
     "${AIDEVOPS_TEAM_INTERFACE_OVERLAY:-}" "${AIDEVOPS_REMOTE_REPLY_CHANNEL:-}"
 EOF
