@@ -84,7 +84,7 @@ def snapshot(path, limit):
     return data, offset > 0, changed, partial
 
 
-def summarize(data, start, end):
+def select_records(data, start, end):
     records = []
     skipped = 0
     observed = []
@@ -101,89 +101,122 @@ def summarize(data, start, end):
             records.append((at, item))
     # Interleaved flush batches need not be timestamp-ordered in the shared file.
     records.sort(key=lambda record: record[0])
-    counts = Counter()
-    types = {kind: Counter() for kind in TYPES}
-    roots = set()
-    runs = set()
-    clients = set()
-    stalled = set()
-    candidates = set()
-    stops = {}
-    minutes = Counter()
-    disconnect_minutes = Counter()
-    supported = 0
-    for at, item in records:
+    return records, observed, skipped
+
+
+class IncidentCounts:
+    """Private in-memory identities, never serialized into the report."""
+
+    def __init__(self):
+        self.counts = Counter()
+        self.types = {kind: Counter() for kind in TYPES}
+        self.roots = set()
+        self.runs = set()
+        self.clients = set()
+        self.stalled = set()
+        self.candidates = set()
+        self.stops = {}
+        self.minutes = Counter()
+        self.disconnect_minutes = Counter()
+        self.supported = 0
+
+    def watcher(self, at, item):
+        event = {"watcher subscribe": "subscriptions", "watcher started": "native_starts",
+                 "watcher stopped": "native_stops"}[item["message"]]
+        self.counts[event] += 1
+        kind = item.get("type", "unknown")
+        kind = kind if kind in TYPES else "unknown"
+        self.types[kind][event] += 1
+        self.runs.add(item["run"])
+        if event == "native_stops":
+            self.minutes[at.replace(second=0, microsecond=0)] += 1
+        target = item.get("path")
+        if not target or kind == "unknown":
+            self.counts["unpairable_watcher_records"] += 1
+            return
+        # Keep raw targets private and exact; don't join Windows/POSIX aliases.
+        self.roots.add(target)
+        key = (item["run"], target, kind)
+        if event == "native_stops":
+            self.stops[key] = at
+        elif event == "native_starts":
+            previous = self.stops.pop(key, None)
+            if previous is not None and 0 <= (at - previous).total_seconds() <= 1:
+                self.counts["rapid_reopens"] += 1
+                self.types[kind]["rapid_reopens"] += 1
+
+    def cli(self, item):
+        try:
+            args = json.loads(item.get("args", "null"))
+        except (ValueError, RecursionError):
+            args = None
+        if isinstance(args, list) and args and args[0] == "serve" and "--service" in args:
+            self.counts["service_start_attempts"] += 1
+            self.candidates.add(item["run"])
+        elif not isinstance(args, list):
+            self.counts["unclassified_cli_starts"] += 1
+
+    def client(self, at, item):
         run = item["run"]
+        self.clients.add(run)
+        event = {"event stream connecting": "client_connect_attempts",
+                 "event stream connected": "client_connections",
+                 "event stream disconnected": "client_disconnections"}[item["message"]]
+        self.counts[event] += 1
+        if event == "client_disconnections":
+            self.disconnect_minutes[at.replace(second=0, microsecond=0)] += 1
+            if item.get("error") == "Event stream stalled":
+                self.counts["client_stalls"] += 1
+                self.stalled.add(run)
+
+    def consume(self, at, item):
         message = item["message"]
         if message in ("watcher subscribe", "watcher started", "watcher stopped"):
-            supported += 1
-            event = {"watcher subscribe": "subscriptions", "watcher started": "native_starts",
-                     "watcher stopped": "native_stops"}[message]
-            counts[event] += 1
-            kind = item.get("type", "unknown")
-            kind = kind if kind in TYPES else "unknown"
-            types[kind][event] += 1
-            runs.add(run)
-            target = item.get("path")
-            if not target:
-                counts["unpairable_watcher_records"] += 1
-                continue
-            # Keep raw targets private and exact; don't join Windows/POSIX aliases.
-            roots.add(target)
-            key = (run, target, kind)
-            if event == "native_stops":
-                stops[key] = at
-                minutes[at.replace(second=0, microsecond=0)] += 1
-            elif event == "native_starts":
-                previous = stops.pop(key, None)
-                if previous is not None and 0 <= (at - previous).total_seconds() <= 1:
-                    counts["rapid_reopens"] += 1
-                    types[kind]["rapid_reopens"] += 1
+            self.watcher(at, item)
         elif message == "cli starting":
-            supported += 1
-            try:
-                args = json.loads(item.get("args", "null"))
-            except (ValueError, RecursionError):
-                args = None
-            if isinstance(args, list) and args and args[0] == "serve" and "--service" in args:
-                counts["service_start_attempts"] += 1
-                candidates.add(run)
-            elif args is None:
-                counts["unclassified_cli_starts"] += 1
+            self.cli(item)
         elif message in ("event stream connecting", "event stream connected", "event stream disconnected"):
-            supported += 1
-            clients.add(run)
-            event = {"event stream connecting": "client_connect_attempts",
-                     "event stream connected": "client_connections",
-                     "event stream disconnected": "client_disconnections"}[message]
-            counts[event] += 1
-            if event == "client_disconnections":
-                disconnect_minutes[at.replace(second=0, microsecond=0)] += 1
-                if item.get("error") == "Event stream stalled":
-                    counts["client_stalls"] += 1
-                    stalled.add(run)
+            self.client(at, item)
         else:
-            counts["unsupported_messages"] += 1
+            self.counts["unsupported_messages"] += 1
+            return
+        self.supported += 1
+
+
+def summarize(data, start, end):
+    records, observed, skipped = select_records(data, start, end)
+    aggregate = IncidentCounts()
+    for at, item in records:
+        aggregate.consume(at, item)
+    counts = aggregate.counts
+    supported = aggregate.supported
+
+    def observed_count(value):
+        return value if supported else None
+
     keys = ("subscriptions", "native_starts", "native_stops", "rapid_reopens",
             "unpairable_watcher_records", "service_start_attempts", "unclassified_cli_starts",
             "client_connect_attempts", "client_connections", "client_disconnections", "client_stalls")
-    peak = max(minutes.values(), default=0)
+    peak = max(aggregate.minutes.values(), default=0)
     return {
         "observed_record_interval_utc": {"first": stamp(min(observed)) if observed else None,
                                          "last": stamp(max(observed)) if observed else None},
+        "selected_record_interval_utc": {"first": stamp(records[0][0]) if records else None,
+                                         "last": stamp(records[-1][0]) if records else None},
         "selected_records": len(records), "supported_records": supported,
         "skipped_malformed_or_unsupported_format": skipped,
         "unsupported_messages": counts["unsupported_messages"],
-        "observed_counts": {key: counts[key] if supported else None for key in keys},
-        "watcher_types": {kind: {key: types[kind][key] if supported else None
+        "observed_counts": {key: observed_count(counts[key]) for key in keys},
+        "watcher_types": {kind: {key: observed_count(aggregate.types[kind][key])
                                  for key in ("subscriptions", "native_starts", "native_stops", "rapid_reopens")}
                           for kind in TYPES},
-        "unique_watcher_roots": len(roots) if supported else None,
-        "watcher_runs": len(runs), "client_runs": len(clients),
-        "stalled_client_runs": len(stalled), "candidate_service_runs": len(candidates),
-        "peak_stop_minute_utc": stamp(min(at for at, value in minutes.items() if value == peak)) if peak else None,
-        "peak_stops_per_utc_minute": peak if supported else None,
-        "peak_client_disconnections_per_utc_minute": max(disconnect_minutes.values(), default=0) if supported else None,
+        "unique_watcher_roots": observed_count(len(aggregate.roots)),
+        "watcher_runs": observed_count(len(aggregate.runs)), "client_runs": observed_count(len(aggregate.clients)),
+        "stalled_client_runs": observed_count(len(aggregate.stalled)),
+        "candidate_service_runs": observed_count(len(aggregate.candidates)),
+        "peak_stop_minute_utc": stamp(min(at for at, value in aggregate.minutes.items() if value == peak)) if peak else None,
+        "peak_stops_per_utc_minute": observed_count(peak),
+        "peak_client_disconnections_per_utc_minute": observed_count(max(aggregate.disconnect_minutes.values(), default=0)),
         "confirmed_service_replacements": None, "distinct_server_outages": None,
     }
 
