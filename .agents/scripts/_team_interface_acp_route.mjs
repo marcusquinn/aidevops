@@ -28,6 +28,23 @@ export function createRouteGuard(env) {
   return new RouteGuard({agent, model, directory, file, nonce});
 }
 
+/**
+ * GH#42798: act on the guard's decision for one child message. Returns the
+ * line to forward to the client, or null while a session-open response is held
+ * for the proxy's own route request.
+ */
+export async function relayChildMessage(guard, message, line, childInput, write) {
+  const action = guard?.response(message);
+  if (action?.send) {
+    if (childInput.writableEnded || childInput.destroyed) {
+      throw new Error("Remote ACP refused: client closed before the route was applied");
+    }
+    await write(childInput, JSON.stringify(action.send));
+    return null;
+  }
+  return action?.replace ? JSON.stringify(action.replace) : line;
+}
+
 class RouteGuard {
   pending = new Map();
   applying = new Map();

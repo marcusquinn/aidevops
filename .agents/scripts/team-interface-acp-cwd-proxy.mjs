@@ -9,7 +9,7 @@ import {createInterface} from "node:readline";
 import {detectRestartReason, formatRestartError, parseArguments} from "./_team_interface_acp_health.mjs";
 import {childEnvironment, publishReply} from "./_team_interface_acp_publish.mjs";
 import {TurnState} from "./_team_interface_acp_reply.mjs";
-import {createRouteGuard} from "./_team_interface_acp_route.mjs";
+import {createRouteGuard, relayChildMessage} from "./_team_interface_acp_route.mjs";
 
 const CONFIG_EXIT = 78;
 const SESSION_CWD_METHODS = new Set(["session/new", "session/load", "session/resume"]);
@@ -97,22 +97,18 @@ async function forwardResponses(childOutput, output, runtime, childInput) {
     }
     // GH#42798: the guard may hold a session-open response while this proxy
     // applies the configured model, then release it with verified options.
-    const action = runtime.guard?.response(message);
-    if (action?.send) {
-      if (childInput.writableEnded || childInput.destroyed) {
-        throw new Error("Remote ACP refused: client closed before the route was applied");
-      }
-      await writeLine(childInput, JSON.stringify(action.send));
-      continue;
-    }
-    const forwarded = action?.replace ? JSON.stringify(action.replace) : line;
-    if (runtime.turns) {
-      if (message?.method === "session/update") runtime.turns.append(message);
-      const turn = runtime.turns.finish(message);
-      if (turn) await publishReply(runtime.buzzCli, turn);
-    }
+    const forwarded = await relayChildMessage(runtime.guard, message, line, childInput, writeLine);
+    if (forwarded === null) continue;
+    await recordTurn(runtime, message);
     await writeLine(output, forwarded);
   }
+}
+
+async function recordTurn(runtime, message) {
+  if (!runtime.turns) return;
+  if (message?.method === "session/update") runtime.turns.append(message);
+  const turn = runtime.turns.finish(message);
+  if (turn) await publishReply(runtime.buzzCli, turn);
 }
 
 async function main() {
