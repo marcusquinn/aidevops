@@ -103,8 +103,8 @@ def classify_tab(tab: TabLeaf, sessions: list[SessionRow], recovery_root: Path) 
                             "runtime": tab.runtime, "in_split": tab.in_split, "candidates": []}
     if tab.runtime == "other":
         return {**base, "kind": "unrelated"}
-    if tab.runtime == "v1" and (
-        not re.search(r"\baidevops\s+opencode\b", tab.launch)
+    if (
+        not re.search(r"\baidevops\s+opencode2?\b", tab.launch)
         or "--tabby-shell" not in tab.launch
         or "AIDEVOPS_OPENCODE_PROFILE=v1" in tab.launch
         or re.search(r"--(?:shared-db|session(?:-id)?)\b", tab.launch)

@@ -456,6 +456,12 @@ assert len(resolve_selection(args, [item])[0]) == 1
 tab = TabLeaf("ref", 1, "profile", "/different", "OC | unrelated ABCDEF123", "opencode", "v1", False)
 assert not _suffix_match(tab, [SessionRow("ses_ABCDEF123", "/repo/related", "", False, "db")])
 assert classify_tab(tab, [], r.recovery_root())["kind"] == "unsupported-launch"
+for launch in ("opencode2", "opencode AIDEVOPS_OPENCODE_PROFILE=v2"):
+    direct = tab._replace(cwd=str(r.recovery_root() / "ses_exact0000001"), launch=launch, runtime="v2")
+    row = SessionRow("ses_exact0000001", str(snapshot.parent), "Exact", False, "db")
+    classified = classify_tab(direct, [row], r.recovery_root())
+    assert classified["kind"] == "unsupported-launch"
+    assert resolve_selection(argparse.Namespace(select_confident=True, select=[]), [classified]) == ([], [])
 unsupported = {"ref": "direct", "kind": "unsupported-launch", "candidates": []}
 args.select = ["direct"]
 assert resolve_selection(args, [unsupported])[1]
