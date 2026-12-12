@@ -21,6 +21,7 @@ tools:
 - **Helper**: `scripts/optimise-indexing-backups-helper.sh windows scan`.
 - **Support**: limited experimental command only; WSL2 uses `/optimise-linux-indexing-backups`.
 - **Default**: dry-run recommendations only.
+- **Beyond indexing**: see `/optimise-cpu` (`tools/terminal/optimise-cpu.md`) for read-only native Windows diagnostics. Measure WSL workloads separately.
 
 <!-- AI-CONTEXT-END -->
 
