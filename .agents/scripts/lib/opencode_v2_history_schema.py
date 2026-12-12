@@ -4,34 +4,11 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
+from opencode_v2_history_values import _nonneg_float, _nonneg_int, _parse_json_obj
+
 _VALID_FINISH = frozenset({"stop", "length", "tool-calls", "content-filter", "error", "unknown"})
-
-
-def _parse_json_obj(raw: Any) -> dict[str, Any]:
-    if isinstance(raw, dict):
-        return raw
-    if not isinstance(raw, str) or not raw.strip():
-        return {}
-    try:
-        parsed = json.loads(raw)
-    except ValueError:
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
-
-
-def _nonneg_int(value: Any, default: int = 0) -> int:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return default
-    return max(0, int(value))
-
-
-def _nonneg_float(value: Any) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return 0.0
-    return max(0.0, float(value))
 
 
 def topological_session_order(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -205,6 +182,15 @@ def project_message(
     return item
 
 
+def _full_content(projected: dict[str, Any] | None, parts: list[dict[str, Any]]) -> bool:
+    if projected is None:
+        return False
+    if projected["type"] != "user":
+        return len(projected["content"]) == len(parts)
+    data = (_parse_json_obj(part.get("data")) for part in parts)
+    return all(d.get("type") == "text" and isinstance(d.get("text"), str) for d in data)
+
+
 def build_import_payload(
     session_row: dict[str, Any],
     messages_with_parts: list[tuple[dict[str, Any], list[dict[str, Any]]]],
@@ -217,16 +203,8 @@ def build_import_payload(
     messages = []
     for msg_row, parts in messages_with_parts:
         projected = project_message(msg_row, parts)
-        if require_full_content:
-            if projected is None:
-                return None
-            if projected["type"] == "user":
-                for part in parts:
-                    data = _parse_json_obj(part.get("data"))
-                    if data.get("type") != "text" or not isinstance(data.get("text"), str):
-                        return None
-            elif len(projected["content"]) != len(parts):
-                return None
+        if require_full_content and not _full_content(projected, parts):
+            return None
         if projected is not None:
             messages.append(projected)
     return {"info": info, "messages": messages, "location": info["location"]}

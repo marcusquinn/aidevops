@@ -65,18 +65,15 @@ def verify_transcript_parity(v1_db: Path, v2_db: Path, session_id: str) -> tuple
 
 
 def _message_problem(want: dict[str, Any], got: dict[str, Any]) -> str:
-    if (got.get("id") != want["id"] or got.get("_storage_type") != want["type"]
-            or got.get("_storage_created") != want["time"]["created"]
-            or not isinstance(got.get("time"), dict)
-            or got["time"].get("created") != want["time"]["created"]):
+    stored = (got.get("id"), got.get("_storage_type"), got.get("_storage_created"))
+    expected = (want["id"], want["type"], want["time"]["created"])
+    time_obj = got.get("time")
+    if stored != expected or not isinstance(time_obj, dict) or time_obj.get("created") != want["time"]["created"]:
         return "message-identity-or-chronology-mismatch"
     if got.get("type") != want["type"] or _signature(got) != _signature(want):
         return "message-content-mismatch"
     if want["type"] != "assistant":
         return ""
-    time_obj = got.get("time")
-    if not isinstance(time_obj, dict):
-        return "assistant-time-missing"
     completed = time_obj.get("completed")
     if not isinstance(completed, int) or isinstance(completed, bool):
         return "assistant-incomplete"

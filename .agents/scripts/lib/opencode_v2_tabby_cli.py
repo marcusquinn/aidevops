@@ -107,18 +107,20 @@ def _apply(args: argparse.Namespace, ctx: Ctx) -> int:
         print("Dry run: nothing written." if args.dry_run
               else "Idempotent no-op: receipts already cover every selection.")
         return 0
-    if any(r.get("state") == "applying" for r in redirect.load_receipts()):
-        print("Unfinished redirect: check tabby status and run tabby rollback before retrying.", file=sys.stderr)
-        return 1
-    if not _v2_launcher_ready():
-        print("Select and configure the V2 runtime before redirecting saved tabs; nothing applied.", file=sys.stderr)
+    blocker = _redirect_blocker()
+    if blocker:
+        print(blocker, file=sys.stderr)
         return 1
     ok, backup = import_and_verify(sorted({e["session_id"] for e in plan}), where, ctx)
     if not ok or ctx.data_dir is None:
         return 1
+    return _redirect(plan, backup, ctx.data_dir, args.claim_ttl_hours)
+
+
+def _redirect(plan: list[dict[str, Any]], backup: str, data_dir: Path, ttl_hours: int) -> int:
     run_id = datetime.now().strftime("%Y%m%d-%H%M%S-%f") + f"-{os.getpid()}"
     try:
-        receipt = redirect.apply_plan(run_id, backup, plan, ctx.data_dir, args.claim_ttl_hours)
+        receipt = redirect.apply_plan(run_id, backup, plan, data_dir, ttl_hours)
     except OSError as exc:
         print(f"Redirect failed: {exc}. Check tabby status; undo with tabby rollback --run-id {run_id}.",
               file=sys.stderr)
@@ -126,6 +128,14 @@ def _apply(args: argparse.Namespace, ctx: Ctx) -> int:
     print(f"Redirected {len(plan)} tab(s) to V2 after full transcript parity. Receipt: {receipt}")
     print("Restart Tabby to resume them in V2. Undo: tabby rollback")
     return 0
+
+
+def _redirect_blocker() -> str:
+    if any(r.get("state") == "applying" for r in redirect.load_receipts()):
+        return "Unfinished redirect: check tabby status and run tabby rollback before retrying."
+    if not _v2_launcher_ready():
+        return "Select and configure the V2 runtime before redirecting saved tabs; nothing applied."
+    return ""
 
 
 def _v2_launcher_ready() -> bool:
