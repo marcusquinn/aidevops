@@ -66,6 +66,7 @@ class ProvisionTests(unittest.TestCase):
     def run_restore(self, owner="current", exact="true", root="auto", budget="67108864", interactive=False):
         # All ownership and controller inputs are fixtures; never use the live registry.
         script = r'''
+source "$1/portable-stat.sh"
 source "$1/worktree-helper-add.sh"
 source "$1/pulse-dispatch-worker-launch.sh"
 check_worktree_owner_snapshot() {
@@ -73,10 +74,6 @@ check_worktree_owner_snapshot() {
     else printf '999999|foreign-session||31372|fixture-created|fixture-start\n'; fi
 }
 worktree_has_exact_owner_contract() { [[ "$EXACT" == true ]]; }
-_dlw_node_modules_restore_acquire_lock() { return 0; }
-_dlw_node_modules_restore_release_lock() { return 0; }
-_restore_worktree_node_modules_acquire_lock() { return 0; }
-_restore_worktree_node_modules_release_lock() { return 0; }
 if [[ "$RESTORE_MODE" == interactive ]]; then
     _restore_worktree_node_modules "$2" "$3" >>"$LOGFILE" 2>&1
 else
@@ -88,6 +85,7 @@ fi
                "LOGFILE": str(self.root / "restore.log"), "AIDEVOPS_WORKSPACE_DIR": str(self.root),
                "WORKTREE_NODE_MODULES_RESTORE_ROOT_ENABLED": root,
                "WORKTREE_NODE_MODULES_RESTORE_ENABLED": "1",
+               "WORKTREE_NODE_MODULES_RESTORE_LOCK_TIMEOUT_S": "0",
                "WORKTREE_NODE_MODULES_RESTORE_MAX_BYTES": budget,
                "WORKTREE_NODE_MODULES_RESTORE_HOISTED": self.hoisted_mode}
         if self.pnpm_bin:
@@ -114,6 +112,21 @@ fi
 
     def test_root_disabled(self):
         self.run_restore(root="0")
+        self.assertFalse((self.wt / "node_modules").exists())
+
+    def test_same_destination_preserves_winner_receipt_even_with_different_flags(self):
+        self.pnpm_bin = str(self.make_hoisted())
+        info = self.wt.stat()
+        lock = self.root / "tmp" / f"worktree-node-modules-restore-{info.st_dev}-{info.st_ino}.lock.d"
+        lock.mkdir(parents=True)
+        receipt = Path(self.git(self.wt, "rev-parse", "--absolute-git-dir")) / "aidevops/js-restore.json"
+        self.write(receipt, {"outcome": "provisioned"})
+        self.run_restore()
+        self.hoisted_mode = "0"
+        self.run_restore(interactive=True)
+        self.assertEqual((self.root / "restore.log").read_text().count("same worktree"), 2)
+        self.assertEqual(json.loads(receipt.read_text()), {"outcome": "provisioned"})
+        self.assertTrue(lock.is_dir())
         self.assertFalse((self.wt / "node_modules").exists())
 
     def test_foreign_live_or_dead_owner(self):
@@ -409,6 +422,25 @@ fi
         self.assertEqual(list(self.wt.glob(".aidevops-deps-*")), [])
         (self.wt / "node_modules/example/index.js").write_text("changed")
         self.assertEqual((self.modules / "example/index.js").read_text(), "export const fixture = 1;\n")
+
+    def test_only_hoisted_clone_bypasses_busy_copy_lock(self):
+        self.require_clonefile()
+        self.pnpm_bin = str(self.make_hoisted())
+        copy_lock = self.root / "tmp/worktree-node-modules-restore.lock.d"
+        copy_lock.mkdir(parents=True)
+        self.hoisted_mode = "0"
+        self.run_restore()
+        self.assertIn("global copy", (self.root / "restore.log").read_text())
+        self.assertFalse((self.wt / "node_modules").exists())
+        self.hoisted_mode = "1"
+        self.run_restore()
+        self.assertIn("outcome=provisioned", (self.root / "restore.log").read_text())
+        self.assertTrue((self.wt / "node_modules/example/index.js").is_file())
+        self.assertEqual(list(copy_lock.parent.glob("*.lock.d")), [copy_lock])
+        self.run_restore(interactive=True)
+        log = (self.root / "restore.log").read_text()
+        self.assertIn("destination already present", log)
+        self.assertNotIn("outcome=rejected", log)
 
     def test_hoisted_reconcile_failure_removes_clone(self):
         self.require_clonefile()
