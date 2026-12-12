@@ -15,7 +15,11 @@ function runProviderScript(prefix, script) {
   const home = mkdtempSync(join(tmpdir(), prefix));
   execFileSync(process.execPath, ["--input-type=module", "--eval", script], {
     cwd: join(import.meta.dirname, ".."),
-    env: { ...process.env, HOME: home, XDG_DATA_HOME: join(home, ".local", "share") },
+    // The V2 launcher exports an absolute shared pool path that overrides HOME.
+    env: {
+      ...process.env, HOME: home, XDG_DATA_HOME: join(home, ".local", "share"),
+      AIDEVOPS_OAUTH_POOL_FILE: join(home, ".aidevops", "oauth-pool.json"),
+    },
     stdio: "pipe",
   });
 }
