@@ -17,7 +17,12 @@ NATIVE_ABSENT = "absent"
 NATIVE_CLEAR = "clear"
 NATIVE_UNKNOWN = "unknown"
 NATIVE_UNRESOLVED = "unresolved"
-DEPENDENCY_CLAUSE_RE = re.compile(r"blocked[- ]by[^\n\r]*", re.IGNORECASE)
+# Match the structured field boundary used by pulse-dep-graph.sh, not a
+# narrative mention that happens to precede an unrelated issue reference.
+DEPENDENCY_CLAUSE_RE = re.compile(
+    r"^[ \t]*(?:[-*+][ \t]+)?(?:\*\*)?blocked[- ]by(?:\*\*)?[ \t]*:[^\n\r]*",
+    re.IGNORECASE | re.MULTILINE,
+)
 TASK_REF_RE = re.compile(r"\bt([0-9]+(?:\.[0-9a-z]+)*)\b", re.IGNORECASE)
 ISSUE_REF_RE = re.compile(r"#([0-9]+)")
 
