@@ -74,10 +74,8 @@ def snapshot(path, limit):
     partial = 0
     if offset:
         # Always discard the first fragment; it may have begun before the bound.
-        _, separator, data = data.partition(b"\n")
+        _, _, data = data.partition(b"\n")
         partial += 1
-        if not separator:
-            data = b""
     if data and not data.endswith(b"\n"):
         data, _, _ = data.rpartition(b"\n")
         partial += 1
@@ -145,12 +143,12 @@ class IncidentCounts:
                 self.counts["rapid_reopens"] += 1
                 self.types[kind]["rapid_reopens"] += 1
 
-    def cli(self, item):
+    def cli(self, _at, item):
         try:
             args = json.loads(item.get("args", "null"))
         except (ValueError, RecursionError):
             args = None
-        if isinstance(args, list) and args and args[0] == "serve" and "--service" in args:
+        if isinstance(args, list) and args[:1] == ["serve"] and "--service" in args:
             self.counts["service_start_attempts"] += 1
             self.candidates.add(item["run"])
         elif not isinstance(args, list):
@@ -170,17 +168,20 @@ class IncidentCounts:
                 self.stalled.add(run)
 
     def consume(self, at, item):
-        message = item["message"]
-        if message in ("watcher subscribe", "watcher started", "watcher stopped"):
-            self.watcher(at, item)
-        elif message == "cli starting":
-            self.cli(item)
-        elif message in ("event stream connecting", "event stream connected", "event stream disconnected"):
-            self.client(at, item)
-        else:
+        handlers = {"watcher subscribe": self.watcher, "watcher started": self.watcher,
+                    "watcher stopped": self.watcher, "cli starting": self.cli,
+                    "event stream connecting": self.client, "event stream connected": self.client,
+                    "event stream disconnected": self.client}
+        handler = handlers.get(item["message"])
+        if handler is None:
             self.counts["unsupported_messages"] += 1
             return
+        handler(at, item)
         self.supported += 1
+
+
+def record_interval(values):
+    return {"first": stamp(min(values, default=None)), "last": stamp(max(values, default=None))}
 
 
 def summarize(data, start, end):
@@ -199,10 +200,8 @@ def summarize(data, start, end):
             "client_connect_attempts", "client_connections", "client_disconnections", "client_stalls")
     peak = max(aggregate.minutes.values(), default=0)
     return {
-        "observed_record_interval_utc": {"first": stamp(min(observed)) if observed else None,
-                                         "last": stamp(max(observed)) if observed else None},
-        "selected_record_interval_utc": {"first": stamp(records[0][0]) if records else None,
-                                         "last": stamp(records[-1][0]) if records else None},
+        "observed_record_interval_utc": record_interval(observed),
+        "selected_record_interval_utc": record_interval([at for at, _ in records]),
         "selected_records": len(records), "supported_records": supported,
         "skipped_malformed_or_unsupported_format": skipped,
         "unsupported_messages": counts["unsupported_messages"],
@@ -214,7 +213,7 @@ def summarize(data, start, end):
         "watcher_runs": observed_count(len(aggregate.runs)), "client_runs": observed_count(len(aggregate.clients)),
         "stalled_client_runs": observed_count(len(aggregate.stalled)),
         "candidate_service_runs": observed_count(len(aggregate.candidates)),
-        "peak_stop_minute_utc": stamp(min(at for at, value in aggregate.minutes.items() if value == peak)) if peak else None,
+        "peak_stop_minute_utc": stamp(min((at for at, value in aggregate.minutes.items() if value == peak), default=None)),
         "peak_stops_per_utc_minute": observed_count(peak),
         "peak_client_disconnections_per_utc_minute": observed_count(max(aggregate.disconnect_minutes.values(), default=0)),
         "confirmed_service_replacements": None, "distinct_server_outages": None,
