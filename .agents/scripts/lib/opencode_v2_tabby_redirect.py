@@ -54,11 +54,8 @@ def _sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def write_v2_marker(session_id: str, directory: str, data_dir: Path) -> Path:
-    """Write a schema-2 V2 marker whose owner is not live; returns the marker path."""
-    root = _private_dir(recovery_root())
-    marker_dir = _private_dir(root / session_id)
-    marker = marker_dir / "recovery.json"
+def _marker_text(session_id: str, directory: str, data_dir: Path) -> str:
+    """Serialize once so the journal records the exact bytes to be installed."""
     payload = {
         "schema_version": 2,
         "runtime": "v2",
@@ -68,20 +65,21 @@ def write_v2_marker(session_id: str, directory: str, data_dir: Path) -> Path:
         "owner_pid": 0,
         "owner_start": "",
     }
-    _atomic_write(marker, json.dumps(payload) + "\n")
-    return marker
+    return json.dumps(payload) + "\n"
 
 
-def arm_claim(session_id: str, directory: str, ttl_hours: int) -> Path:
-    """Arm a one-shot claim honoured by the launcher for ``ttl_hours`` (GH#42595 format)."""
+def _plan_claim(session_id: str, directory: str, ttl_hours: int) -> tuple[Path, str]:
+    """Choose an unused claim path before journalling the redirect."""
     claims = _private_dir(recovery_root() / "launch-claims")
     # The launcher expires a claim 120s after `created`; a future `created`
     # keeps it valid until the next Tabby launch without changing the launcher.
     created = int(time.time()) + ttl_hours * 3600
     claim = claims / f"{created}-{session_id}.claim"
+    while os.path.lexists(claim):
+        created += 1
+        claim = claims / f"{created}-{session_id}.claim"
     text = f"session_id={session_id}\ndirectory={os.path.realpath(directory)}\ncreated={created}\nruntime=v2\n"
-    _atomic_write(claim, text)
-    return claim
+    return claim, text
 
 
 def _migration_dir() -> Path:
@@ -138,29 +136,43 @@ def _stage_marker(sid: str, run_id: str) -> tuple[str, str]:
     return "replaced", str(backup_path)
 
 
-def redirect_entry(entry: dict[str, Any], run_id: str, data_dir: Path, ttl_hours: int) -> dict[str, Any]:
-    """Redirect one verified tab; returns its receipt entry."""
+def _redirect_entry(entry: dict[str, Any], receipt: dict[str, Any], data_dir: Path, ttl_hours: int) -> None:
+    """Journal the undo information before either redirect can become visible."""
     sid = entry["session_id"]
-    _private_dir(recovery_root())
-    action, backup = _stage_marker(sid, run_id)
-    if action != "kept":
-        write_v2_marker(sid, entry["directory"], data_dir)
-    claim = "" if entry["kind"] == "exact" else str(arm_claim(sid, entry["claim_directory"], ttl_hours))
-    return {
-        "ref": entry["ref"], "kind": entry["kind"], "session_id": sid, "directory": entry["directory"],
-        "claim_directory": entry.get("claim_directory", ""), "marker_action": action,
-        "marker_sha256": _sha(recovery_root() / sid / "recovery.json"), "marker_backup": backup, "claim_file": claim,
+    action, backup = _stage_marker(sid, receipt["run_id"])
+    marker = _private_dir(recovery_root() / sid) / "recovery.json"
+    text = _marker_text(sid, entry["directory"], data_dir)
+    claim = None if entry["kind"] == "exact" else _plan_claim(sid, entry["claim_directory"], ttl_hours)
+    record = {
+        **entry, "marker_action": action, "marker_backup": backup,
+        "marker_sha256": _sha(marker) if action == "kept" else hashlib.sha256(text.encode()).hexdigest(),
+        "claim_file": str(claim[0]) if claim else "", "progress": "prepared",
     }
+    receipt["entries"].append(record)
+    _save_receipt(receipt)
+    if action != "kept":
+        _atomic_write(marker, text)
+    if claim:
+        _atomic_write(*claim)
+    record["progress"] = "applied"
 
 
-def new_receipt(run_id: str, v2_backup: str, entries: list[dict[str, Any]]) -> Path:
-    return _save_receipt({
-        "schema": 1, "run_id": run_id, "state": "active", "v2_backup": v2_backup,
-        "created_at": datetime.now(timezone.utc).isoformat(), "entries": entries,
-    })
+def apply_plan(run_id: str, v2_backup: str, plan: list[dict[str, Any]], data_dir: Path, ttl_hours: int) -> Path:
+    _private_dir(recovery_root())
+    receipt: dict[str, Any] = {
+        "schema": 1, "run_id": run_id, "state": "applying", "v2_backup": v2_backup,
+        "created_at": datetime.now(timezone.utc).isoformat(), "entries": [],
+    }
+    _save_receipt(receipt)
+    for entry in plan:
+        _redirect_entry(entry, receipt, data_dir, ttl_hours)
+    receipt["state"] = "active"
+    return _save_receipt(receipt)
 
 
 def entry_status(entry: dict[str, Any]) -> str:
+    if entry.get("progress") == "prepared":
+        return "redirect incomplete; check rollback"
     claim = entry.get("claim_file") or ""
     if not claim:
         return "marker-redirected"

@@ -18,7 +18,9 @@ def _signature(msg: dict[str, Any]) -> tuple[Any, ...]:
         return ("user", msg.get("text") or "")
     content = msg.get("content") if isinstance(msg.get("content"), list) else []
     items = tuple(
-        (str(c.get("type")), c.get("text") if "text" in c else f"{c.get('name')}:{c.get('id')}")
+        ("tool", c.get("name"), c.get("id"), json.dumps(c.get("state"), sort_keys=True))
+        if c.get("type") == "tool"
+        else (str(c.get("type")), c.get("text"))
         for c in content
         if isinstance(c, dict)
     )
