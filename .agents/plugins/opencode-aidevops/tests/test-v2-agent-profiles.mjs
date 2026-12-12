@@ -34,7 +34,11 @@ test("V2 and V1 derive all main agents from the same index and canonical prompt 
   const profiles = loadV2PrimaryProfiles(root);
   assert.equal(profiles.length, 16);
   const build = profiles.find((profile) => profile.name === "Build+");
-  assert.equal(build.system, readFileSync(join(root, "build-plus.md"), "utf8").trim());
+  const source = readFileSync(join(root, "build-plus.md"), "utf8").trim();
+  assert.ok(build.system.startsWith(source.slice(source.indexOf("<!-- SPDX-License-Identifier:"))));
+  assert.doesNotMatch(build.system, /^subagents:$/m);
+  for (const { name } of profiles) assert.ok(build.system.includes(name));
+  assert.ok(build.system.length < source.length);
   const target = editor([{ id: "build", mode: "primary", permissions: [] }]);
   assert.equal(registerV2PrimaryProfiles(target, profiles), true);
   assert.equal(target.selected, "Build+");
