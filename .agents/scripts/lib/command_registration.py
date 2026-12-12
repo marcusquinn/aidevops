@@ -19,6 +19,17 @@ def matches(path: Path, expected: bytes) -> bool:
         return False
 
 
+def alias_matches(name: str, main_dir: Path, rendered: tuple[str, bytes], hardcoded: set[str]) -> bool:
+    """Respect the generator's ownership exclusions for a bare alias."""
+    alias = Path(rendered[0]).with_name(name + ".md")
+    if not bare_alias_allowed(name, str(main_dir), hardcoded) or is_non_regular_entry(str(alias)):
+        return True
+    if matches(alias, rendered[1]):
+        return True
+    print(f"Incomplete bare alias: {name}")
+    return False
+
+
 def commands_match(agents: Path, runtime: str, destination: Path, hardcoded: set[str]) -> bool:
     """Verify source-backed aliases without claiming unrelated custom commands."""
     for folder, prefix in ((agents / "commands", ""), (agents / "scripts/commands", "aidevops-")):
@@ -29,12 +40,10 @@ def commands_match(agents: Path, runtime: str, destination: Path, hardcoded: set
             if rendered is None or not matches(Path(rendered[0]), rendered[1]):
                 print(f"Incomplete {runtime} command: {prefix}{source.stem}")
                 return False
-            if prefix and runtime in ("opencode", "claude-code"):
-                alias = destination / (source.stem + ".md")
-                if bare_alias_allowed(source.stem, str(agents / "commands"), hardcoded) and not is_non_regular_entry(str(alias)):
-                    if not matches(alias, rendered[1]):
-                        print(f"Incomplete {runtime} alias: {source.stem}")
-                        return False
+            if prefix and runtime in ("opencode", "claude-code") and not alias_matches(
+                source.stem, agents / "commands", rendered, hardcoded
+            ):
+                return False
     return True
 
 
