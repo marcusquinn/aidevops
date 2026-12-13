@@ -10,6 +10,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.409] - 2026-12-13
+
+### Added
+
+- classify OpenCode v2 disconnect bursts in incident report (GH#42835) (#42836)
+
+### Changed
+
+- Tests: stabilize atomic lease verification on macOS (#42840)
+
+### Fixed
+
+- isolate inherited pool env in V2 implicit fallback test (#42839)
+- surface persistent auto-update deploy refusals in pulse-state (GH#42829) (#42830)
+
 ## [3.39.408] - 2026-12-13
 
 ### Added
