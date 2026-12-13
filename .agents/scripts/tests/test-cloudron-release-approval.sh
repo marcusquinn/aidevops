@@ -48,6 +48,17 @@ linked_request_issues() {
 	return 0
 }
 
+# PR #9 snapshot for linked-request scenarios: *_merged merges it, *_error fails.
+linked_pull_json() {
+	[[ "$SCENARIO" != *_error ]] || return 1
+	if [[ "$SCENARIO" == *_merged ]]; then
+		printf '{"merged":true,"state":"closed"}\n'
+	else
+		printf '{"merged":false,"state":"open"}\n'
+	fi
+	return 0
+}
+
 request_issues() {
 	[[ "$SCENARIO" != request_issues_error ]] || return 1
 	if [[ "$SCENARIO" == request_super_* ]]; then
@@ -191,10 +202,7 @@ gh() {
 	'api repos/owner/app/issues/12') request_issue_json ;;
 	'api repos/owner/app/issues/7/comments?'*) pr_comments_json ;;
 	'api repos/owner/app/pulls/7') pull_request_json || return 1 ;;
-	'api repos/owner/app/pulls/9')
-		[[ "$SCENARIO" != *_error ]] || return 1
-		if [[ "$SCENARIO" == *_merged ]]; then printf '{"merged":true,"state":"closed"}\n'; else printf '{"merged":false,"state":"open"}\n'; fi
-		;;
+	'api repos/owner/app/pulls/9') linked_pull_json || return 1 ;;
 	'api repos/owner/app/contents/CloudronManifest.json?'*) printf '{"version":"1.2.3","upstreamVersion":"4.5.6","changelog":"file://CHANGELOG"}\n' ;;
 	'api repos/owner/app/contents/.github/workflows/cloudron-catalog-publish.yml?'*)
 		printf 'jobs:\n  catalog:\n    uses: marcusquinn/aidevops/.github/workflows/cloudron-catalog-publish-reusable.yml@%s\n    with:\n      aidevops_ref: %s\n' "$HEAD_SHA" "$HEAD_SHA"
