@@ -193,6 +193,7 @@ PATH="$SANDBOX/bin:$PATH" AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_plugins
 v2_config="$HOME/.aidevops/runtimes/opencode-v2/config/opencode/opencode.json"
 jq -e '
   (has("plugin") | not)
+  and .compaction.buffer == 32000
   and ([.plugins[] | select(endswith("/v2-plugin"))] | length == 1)
 ' "$v2_config" >/dev/null
 [[ ! -e "$v2_symlink" && ! -L "$v2_symlink" ]]
@@ -209,9 +210,10 @@ PATH="$SANDBOX/bin:$PATH" AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_plugins
 custom_v2_root="$SANDBOX/custom-v2-root"
 mkdir -p "$custom_v2_root/config/opencode"
 printf 'user guide\n' >"$custom_v2_root/config/opencode/AGENTS.md"
+printf '{"compaction":{"buffer":18000,"auto":false}}\n' >"$custom_v2_root/config/opencode/opencode.json"
 PATH="$SANDBOX/bin:$PATH" AIDEVOPS_OPENCODE_PROFILE=v2 \
 	AIDEVOPS_OPENCODE_V2_ROOT="$custom_v2_root" setup_opencode_plugins
-[[ -f "$custom_v2_root/config/opencode/opencode.json" ]]
+jq -e '.compaction == {"buffer":18000,"auto":false}' "$custom_v2_root/config/opencode/opencode.json" >/dev/null
 [[ ! -L "$custom_v2_root/config/opencode/AGENTS.md" ]]
 [[ "$(<"$custom_v2_root/config/opencode/AGENTS.md")" == "user guide" ]] ||
 	{ printf 'user-authored V2 AGENTS.md was replaced\n' >&2; exit 1; }
