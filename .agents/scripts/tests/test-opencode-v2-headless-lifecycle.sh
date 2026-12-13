@@ -259,6 +259,29 @@ else
 	_fail "V2 isolation check mismatch: '$v2_iso_check'"
 fi
 
+# GH#42877: a raw pinned binary consumes XDG/OPENCODE paths, not shim overrides.
+if (
+	export AIDEVOPS_OPENCODE_PROFILE=v2 AIDEVOPS_OPENCODE_V2_ROOT="${SANDBOX}/v2-runtime-default"
+	unset AIDEVOPS_OPENCODE_V2_CONFIG_HOME AIDEVOPS_OPENCODE_V2_CONFIG_DIR AIDEVOPS_OPENCODE_V2_CONFIG AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE
+	export XDG_CONFIG_HOME="${SANDBOX}/v1" OPENCODE_CONFIG_DIR="${SANDBOX}/v1/opencode" OPENCODE_CONFIG="${SANDBOX}/v1/opencode/opencode.json"
+	SCRIPT_DIR="$SCRIPTS_DIR"
+	source "$SCRIPTS_DIR/headless-runtime-lib.sh"
+	source "$SCRIPTS_DIR/headless-runtime-invoke.sh"
+	public_triage=0 private_workload=0 isolated_data_dir="${SANDBOX}/worker"
+	cmd=(/pin/opencode run hello)
+	_invoke_opencode_prepare_child_command || exit 1
+	[[ "$XDG_CONFIG_HOME" == "$AIDEVOPS_OPENCODE_V2_ROOT/config" && "$OPENCODE_CONFIG_DIR" == "$XDG_CONFIG_HOME/opencode" &&
+		"$OPENCODE_CONFIG" == "$OPENCODE_CONFIG_DIR/opencode.json" && "$AIDEVOPS_OPENCODE_V2_DATA_HOME" == "$isolated_data_dir" &&
+		"$AIDEVOPS_OAUTH_POOL_FILE" == "$AIDEVOPS_OPENCODE_V2_ROOT/auth/oauth-pool.json" ]] || exit 1
+	export AIDEVOPS_OPENCODE_V2_CONFIG="${SANDBOX}/override.json" AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE="${SANDBOX}/pool"
+	_invoke_opencode_export_v2_child_isolation
+	[[ "$OPENCODE_CONFIG" == "$SANDBOX/override.json" && "$AIDEVOPS_OAUTH_POOL_FILE" == "$SANDBOX/pool" ]]
+); then
+	_pass "Pinned V2 worker ignores V1 config and honors explicit V2 overrides"
+else
+	_fail "Pinned V2 worker profile isolation"
+fi
+
 # 8. GH#42428: Unconfigured implicit default V2 falls back cleanly to V1 across
 #    binary, profile, shared DB, OAuth pool, and command builder.
 v2_fallback_check=$(env -u AIDEVOPS_OPENCODE_PROFILE -u AIDEVOPS_OAUTH_POOL_FILE \

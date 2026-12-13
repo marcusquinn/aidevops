@@ -359,8 +359,19 @@ test_cross_runner_seed_and_pending() {
 		TBR_EXCERPT_DIR="${TEST_ROOT}/excerpts"
 		export WORKER_GITHUB_LOGIN=runner-one TERMINAL_BLOCKER_SELF_LOGIN=runner-one
 		mkdir -p "$TBR_EXCERPT_DIR"
-		# A same-number excerpt from an unrelated local attempt must not leak.
-		printf 'protected\n' >"${TBR_EXCERPT_DIR}/other-repo-77-20261019.log"
+		# GH#42879: bind paths before limiting to three. A same-number PR,
+		# foreign worker, conflicting binding and symlink are not evidence.
+		export AIDEVOPS_HEADLESS_METRICS_FILE="${TEST_ROOT}/metrics.jsonl"
+		local prefix="${TBR_EXCERPT_DIR}/issue-77-20261019T010101Z" id
+		for id in 1 2 3 4 5 6; do
+			printf 'protected\n' >"${prefix}-${id}.log"
+		done
+		ln -s "${prefix}-1.log" "${prefix}-7.log" || exit 1
+		touch "${TBR_EXCERPT_DIR}/pr-checkpoint-continuation-owner-other-77-20261019T010101Z-8.log"
+		jq -nc --arg p "$prefix" 'range(1;8) as $i |
+			{role:"worker",session_key:"issue-77",issue_number:"77",ts:$i,
+			 repo_slug:"Owner/Repo", output_file:($p+"-"+($i|tostring)+".log")} |
+			if $i == 5 then .repo_slug="owner/other" elif $i == 6 then ., (.repo_slug="owner/other") else . end' >"$AIDEVOPS_HEADLESS_METRICS_FILE"
 		jq -nc '{initialized_repos:[{slug:"owner/repo",pulse:true,path:""}]}' >"$TBR_REPOS_JSON"
 		POLICY_ON=0
 		_tbr_policy_enabled() { [[ "$POLICY_ON" -eq 1 ]] || return 1; return 0; }
@@ -398,10 +409,16 @@ test_cross_runner_seed_and_pending() {
 		out=$(_tbr_check_entry "$queue") || exit 1
 		printf '%s' "$out" | jq -e '.intake == "remote_observation" and .local_excerpts == []' >/dev/null || exit 1
 
-		# Local enqueue (producing runner path) is unchanged and keeps excerpts.
+		# Local intake uses the same per-pass metric index as pending.
 		tbr_enqueue owner/repo 77 source_access_blocked || exit 1
+		TBR_EXCERPT_INDEX="${TEST_ROOT}/excerpt-index"
+		python3 "${_TBR_SCRIPT_DIR}/terminal-blocker-excerpts.py" "$TBR_EXCERPT_DIR" >"$TBR_EXCERPT_INDEX" || exit 1
 		out=$(_tbr_check_entry "$queue") || exit 1
-		printf '%s' "$out" | jq -e '.intake == "local" and (.local_excerpts | length) == 1' >/dev/null || exit 1
+		jq -e --arg p "$prefix" '.intake == "local" and .local_excerpts == [$p+"-2.log",$p+"-3.log",$p+"-4.log"]' <<<"$out" >/dev/null || exit 1
+		unset TBR_EXCERPT_INDEX
+		AIDEVOPS_HEADLESS_METRICS_FILE="${TEST_ROOT}/missing"
+		out=$(_tbr_check_entry "$queue") || exit 1
+		jq -e '.intake == "local" and .local_excerpts == []' <<<"$out" >/dev/null || exit 1
 		exit 0
 	); then
 		status=1
