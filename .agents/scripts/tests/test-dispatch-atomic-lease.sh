@@ -267,8 +267,9 @@ test_launch_crash_ready_terminal_race() {
 		"$CLAIM" claim 44 owner/repo shared-login >"$root/ready.out" 2>&1
 	token=$(claim_token "$root/ready.out")
 	[[ -n "$token" ]] || fail "ready claim token missing"
+	# Keep the lease live through the trust checks: only terminal may retire it.
 	PATH="$root/bin:$PATH" MOCK_GH_STATE="$root/state" AIDEVOPS_DEVICE_ID=device-a \
-		"$CLAIM" transition ready 44 owner/repo "$token" issue-44 30
+		"$CLAIM" transition ready 44 owner/repo "$token" issue-44 7200
 	PATH="$root/bin:$PATH" MOCK_GH_STATE="$root/state" "$CLAIM" check 44 owner/repo >/dev/null || fail "ready lease not protected"
 	forged_expires_at=$(($(date -u '+%s') + 600))
 	forged_claim="DISPATCH_CLAIM nonce=${forged_token} runner=attacker ts=$(date -u +%Y-%m-%dT%H:%M:%SZ) max_age_s=600 version=test phase=prelaunch lease_token=${forged_token} device=attacker-device session=issue-44 expires_at=${forged_expires_at}"
@@ -328,7 +329,7 @@ PY
 		"$CLAIM" transition terminal 44 owner/repo "$token" issue-44 0 >/dev/null 2>&1 &
 	local terminal_pid=$!
 	PATH="$root/bin:$PATH" MOCK_GH_STATE="$root/state" AIDEVOPS_DEVICE_ID=device-a \
-		"$CLAIM" transition ready 44 owner/repo "$token" issue-44 30 >/dev/null 2>&1 &
+		"$CLAIM" transition ready 44 owner/repo "$token" issue-44 7200 >/dev/null 2>&1 &
 	local ready_pid=$!
 	wait "$terminal_pid" || terminal_rc=$?
 	wait "$ready_pid" || ready_rc=$?
