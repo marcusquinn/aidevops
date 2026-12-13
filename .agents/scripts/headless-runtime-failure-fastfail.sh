@@ -180,6 +180,33 @@ _fast_fail_reason_wants_enrichment() {
 	return 1
 }
 
+_fast_fail_should_skip_worker_reason() {
+	local issue_number="$1"
+	local repo_slug="$2"
+	local reason="$3"
+
+	# Launch/preflight aborts happen before a worker reaches the brief.
+	if declare -F _worker_failure_reason_is_launch_preflight >/dev/null 2>&1 &&
+		_worker_failure_reason_is_launch_preflight "$reason"; then
+		print_info "[fast-fail] skipped launch/preflight failure #${issue_number} (${repo_slug}) reason=${reason}"
+		return 0
+	fi
+	if declare -F _worker_failure_reason_is_completion_infrastructure >/dev/null 2>&1 &&
+		_worker_failure_reason_is_completion_infrastructure "$reason"; then
+		print_info "[fast-fail] skipped completion infrastructure failure #${issue_number} (${repo_slug}) reason=${reason}"
+		return 0
+	fi
+	# GH#42911: provider/account-scoped failures and rate limits are governed by
+	# provider_backoff, OAuth pool cooldowns, and dispatch-backoff-helper.sh,
+	# not per-issue fast-fail counters or tier escalation.
+	if { declare -F _fast_fail_reason_is_provider_outage >/dev/null 2>&1 &&
+		_fast_fail_reason_is_provider_outage "$reason"; } || [[ "$reason" == rate_limit* ]]; then
+		print_info "[fast-fail] skipped provider/account failure #${issue_number} (${repo_slug}) reason=${reason}"
+		return 0
+	fi
+	return 1
+}
+
 #######################################
 # Report worker failure to the shared fast-fail counter and trigger
 # tier escalation when threshold is reached.
@@ -222,21 +249,8 @@ _report_failure_to_fast_fail() {
 		print_info "[fast-fail] suppressed reconciled non-failure #${issue_number} (${repo_slug})"
 		return 0
 	fi
-
-	# Launch/preflight aborts happen before a worker reaches the brief. They are
-	# useful launch diagnostics, but they must not accrue as per-issue fast-fail
-	# / no_work circuit-breaker evidence.
-	if declare -F _worker_failure_reason_is_launch_preflight >/dev/null 2>&1; then
-		if _worker_failure_reason_is_launch_preflight "$reason"; then
-			print_info "[fast-fail] skipped launch/preflight failure #${issue_number} (${repo_slug}) reason=${reason}"
-			return 0
-		fi
-	fi
-	if declare -F _worker_failure_reason_is_completion_infrastructure >/dev/null 2>&1; then
-		if _worker_failure_reason_is_completion_infrastructure "$reason"; then
-			print_info "[fast-fail] skipped completion infrastructure failure #${issue_number} (${repo_slug}) reason=${reason}"
-			return 0
-		fi
+	if _fast_fail_should_skip_worker_reason "$issue_number" "$repo_slug" "$reason"; then
+		return 0
 	fi
 
 	local state_file="${HOME}/.aidevops/.agent-workspace/supervisor/fast-fail-counter.json"
