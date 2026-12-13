@@ -133,7 +133,13 @@ class RebootTriggerTests(unittest.TestCase):
 
         with patch.object(
             trigger_module.shutil, "which", return_value="/usr/bin/systemctl"
-        ), patch.object(trigger_module, "command", side_effect=fake_command):
+        ), patch.object(
+            trigger_module.service_state.shutil, "which", return_value="/usr/bin/systemctl"
+        ), patch.object(
+            trigger_module, "command", side_effect=fake_command
+        ), patch.object(
+            trigger_module.service_state, "command", side_effect=fake_command
+        ):
             enabled = trigger.enable()
             self.assertTrue(enabled["enabled"])
             self.assertEqual(enabled["label"], trigger_module.UNIT)
