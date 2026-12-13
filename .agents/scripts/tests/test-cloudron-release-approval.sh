@@ -1807,3 +1807,98 @@ PY
 	done
 	printf 'PASS a non-canonical signed, stale or unverifiable policy body is never rewritten or offered for signing\n'
 )
+
+# GH#42895: verified non-required Qlty bot usage/out-of-minutes commit statuses
+# pass release_checks; required checks, real findings and spoofed creators fail.
+(
+	# shellcheck source=../cloudron-release-approval-helper.sh
+	source "${SOURCE_DIR}/cloudron-release-approval-helper.sh"
+	qlty_status_case() {
+		local label="$1" expected_rc="$2" status_json="$3" rc=0
+		gh() {
+			jq -cn --arg head "$HEAD_SHA" --argjson status "$status_json" '
+				def run($name; $state): {__typename:"CheckRun",name:$name,status:"COMPLETED",conclusion:$state,startedAt:"2026-01-01T00:00:00Z",detailsUrl:"",checkSuite:{workflowRun:{event:"pull_request",workflow:{name:"Cloudron Catalog Publication"}}}};
+				[{data:{repository:{pullRequest:{commits:{nodes:[{commit:{oid:$head,statusCheckRollup:{contexts:{pageInfo:{hasNextPage:false},
+					nodes:[run("preflight"; "SUCCESS"), run("publish"; "SKIPPED"), $status]}}}}]}}}}}]'
+			return 0
+		}
+		release_checks owner/app 7 "$HEAD_SHA" >/dev/null || rc=$?
+		[[ "$rc" -eq "$expected_rc" ]] || {
+			printf 'FAIL qlty status %s rc=%s expected=%s\n' "$label" "$rc" "$expected_rc"
+			return 1
+		}
+		printf 'PASS qlty status %s rc=%s\n' "$label" "$rc"
+		return 0
+	}
+	qlty_status_case "non-required qlty usage pending passes" 0 \
+		'{"__typename":"StatusContext","context":"qlty usage","state":"PENDING","description":"You have used 85% of your analysis minutes this period.","targetUrl":"","createdAt":"2026-01-01T00:00:00Z","isRequired":false,"creator":{"__typename":"Bot","login":"qltysh"}}'
+	qlty_status_case "non-required qlty check out of minutes ERROR passes" 0 \
+		'{"__typename":"StatusContext","context":"qlty check","state":"ERROR","description":"Qlty did not run because you are out of minutes.","targetUrl":"https://qlty.sh","createdAt":"2026-01-01T00:00:00Z","isRequired":false,"creator":{"__typename":"Bot","login":"qltysh"}}'
+	qlty_status_case "non-required qlty check out of analysis minutes FAILURE passes" 0 \
+		'{"__typename":"StatusContext","context":"qlty check","state":"FAILURE","description":"Out of analysis minutes.","targetUrl":"","createdAt":"2026-01-01T00:00:00Z","isRequired":false,"creator":{"__typename":"Bot","login":"qltysh[bot]"}}'
+	qlty_status_case "required qlty usage pending still blocks" 1 \
+		'{"__typename":"StatusContext","context":"qlty usage","state":"PENDING","description":"You have used 85% of your analysis minutes this period.","targetUrl":"","createdAt":"2026-01-01T00:00:00Z","isRequired":true,"creator":{"__typename":"Bot","login":"qltysh"}}'
+	qlty_status_case "required qlty check out of minutes still blocks" 1 \
+		'{"__typename":"StatusContext","context":"qlty check","state":"ERROR","description":"Qlty did not run because you are out of minutes.","targetUrl":"","createdAt":"2026-01-01T00:00:00Z","isRequired":true,"creator":{"__typename":"Bot","login":"qltysh"}}'
+	qlty_status_case "spoofed user creator out of minutes still blocks" 1 \
+		'{"__typename":"StatusContext","context":"qlty check","state":"ERROR","description":"Qlty did not run because you are out of minutes.","targetUrl":"","createdAt":"2026-01-01T00:00:00Z","isRequired":false,"creator":{"__typename":"User","login":"attacker"}}'
+	qlty_status_case "spoofed other-bot creator out of minutes still blocks" 1 \
+		'{"__typename":"StatusContext","context":"qlty check","state":"ERROR","description":"Qlty did not run because you are out of minutes.","targetUrl":"","createdAt":"2026-01-01T00:00:00Z","isRequired":false,"creator":{"__typename":"Bot","login":"other-bot"}}'
+	qlty_status_case "real qlty check finding still blocks" 1 \
+		'{"__typename":"StatusContext","context":"qlty check","state":"FAILURE","description":"3 lint issues found.","targetUrl":"","createdAt":"2026-01-01T00:00:00Z","isRequired":false,"creator":{"__typename":"Bot","login":"qltysh"}}'
+
+	# GH#42895: release_not_routine_reason strips APPROVAL_REASON noise and
+	# surfaces the explicit NOT_ROUTINE diagnostic; check-policy exposes it cleanly.
+	release_authority() { return 0; }
+	release_pr() { jq -cn --arg head "$HEAD_SHA" '{head:{sha:$head}}'; return 0; }
+	release_policy_authorizes() {
+		printf 'APPROVAL_REASON: exact-snapshot\n' >&2
+		printf 'NOT_ROUTINE: PR #7 has no open trusted upstream finding\n' >&2
+		return 1
+	}
+	reason=$(release_not_routine_reason owner/app 7 "$HEAD_SHA")
+	[[ "$reason" == 'NOT_ROUTINE: PR #7 has no open trusted upstream finding' ]] || {
+		printf 'FAIL not-routine reason leaked noise: %s\n' "$reason"
+		exit 1
+	}
+	rc=0
+	cp_out=$(main check-policy owner/app 7) || rc=$?
+	[[ "$rc" -eq 1 && "$cp_out" == 'NOT_ROUTINE: PR #7 has no open trusted upstream finding' ]] || {
+		printf 'FAIL check-policy non-routine rc=%s out=%s\n' "$rc" "$cp_out"
+		exit 1
+	}
+	release_policy_authorizes() {
+		printf '50\n'
+		return 0
+	}
+	cp_out=$(main check-policy owner/app 7) || exit 1
+	[[ "$cp_out" == 'ROUTINE_BUMP (standing policy #50)' ]] || {
+		printf 'FAIL check-policy routine out=%s\n' "$cp_out"
+		exit 1
+	}
+	printf 'PASS check-policy and release_not_routine_reason filter APPROVAL_REASON noise\n'
+
+	# GH#42895: release_retry_interrupted skips worker PRs already evaluated by
+	# release_reconcile_held in the same pass (no duplicate checks/log line).
+	: >"${TEST_ROOT}/calls"
+	release_held_worker_prs() { printf '[{"number":7,"headRefOid":"%s","labels":[{"name":"release-approval-required"},{"name":"origin:worker"}],"closingIssuesReferences":[{"number":30}]}]\n' "$HEAD_SHA"; }
+	release_contents() { printf '{"upstreamVersion":"1.0.0"}\n'; }
+	release_held_findings() { printf '[{"number":7,"head":"%s","finding":"30","fingerprint":"upstream-v2.0.0","finding_state":"open","on_main":false}]\n' "$HEAD_SHA"; }
+	release_issues() { printf '[]\n'; }
+	release_checks() { printf 'checks %s\n' "$2" >>"${TEST_ROOT}/calls"; return 1; }
+	gh() {
+		if [[ "${1:-}" == "pr" && "${2:-}" == "list" ]]; then
+			printf '[{"number":7,"isDraft":false,"isCrossRepository":false}]\n'
+			return 0
+		fi
+		return 1
+	}
+	release_reconcile_held owner/app false '[]' >/dev/null 2>&1 || true
+	release_retry_interrupted owner/app false >/dev/null 2>&1 || true
+	check_calls=$(grep -c '^checks 7$' "${TEST_ROOT}/calls" || true)
+	[[ "$check_calls" -eq 1 ]] || {
+		printf 'FAIL expected 1 checks call across reconcile+retry, got %s\n' "$check_calls"
+		exit 1
+	}
+	printf 'PASS release_retry_interrupted skips worker PRs already evaluated by release_reconcile_held\n'
+)

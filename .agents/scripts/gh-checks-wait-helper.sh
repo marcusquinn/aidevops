@@ -296,18 +296,26 @@ canonicalize_checks() {
 
 # Keep this separate from Actions billing-annotation signatures: qlty reports a
 # commit status description. Exact naming excludes the Qlty Regression Gate job.
+# GH#42895: also treat non-required never-terminal "qlty usage" pending statuses
+# as skipping so --all waits do not stall when monthly minutes reach 80-90%+.
 apply_qlty_billing_policy() {
-	local checks="$1" policy="$2"
-	printf '%s' "$checks" | jq -c --arg policy "$policy" '
-		map(if (.name | test("^qlty check$"; "i")) and .bucket == "fail"
-			and (.description | test("out of minutes|out of credits"; "i"))
+	local checks="$1" policy="$2" required_only="${3:-0}"
+	printf '%s' "$checks" | jq -c --arg policy "$policy" --arg pending "$_GCW_BUCKET_PENDING" \
+		--arg skipping "$_GCW_BUCKET_SKIPPING" --argjson required_only "$required_only" '
+		map(if $required_only == 0 and (.name | test("^qlty usage$"; "i")) and .bucket == $pending and (.workflow // "") == ""
+		then . + {bucket: $skipping, qlty_usage: true}
+		elif (.name | test("^qlty check$"; "i")) and .bucket == "fail"
+			and (.description | test("out of ((analysis )?minutes|credits)"; "i"))
 		then . + {qlty_billing: true}
-			| if $policy == "limited" then .bucket = "skipping" else . end
+			| if $policy == "limited" then .bucket = $skipping else . end
 		else . end)
 	'
 	return $?
 }
 
+# GH#42895: Qlty enforces account-wide monthly analysis minutes on personal
+# accounts (including public repos) as well as private and organisation repos.
+# Keep strict metadata validation so unavailable/malformed reads fail closed.
 read_qlty_credit_policy() {
 	local repo="$1" metadata="" policy=""
 	metadata=$(gh api "repos/${repo}" 2>/dev/null) || {
@@ -317,8 +325,7 @@ read_qlty_credit_policy() {
 	policy=$(printf '%s' "$metadata" | jq -er '
 		if (.private | type) != "boolean" or (.owner.type != "User" and .owner.type != "Organization") then
 			error("invalid repository billing metadata")
-		elif .private or .owner.type == "Organization" then "limited"
-		else "public-personal" end
+		else "limited" end
 	' 2>/dev/null) || policy="unknown"
 	printf '%s\n' "$policy"
 	return 0
@@ -331,7 +338,6 @@ emit_qlty_billing_notes() {
 		| select(any($previous[]; .qlty_billing == true and .name == $check.name
 			and .workflow == $check.workflow and .link == $check.link and .bucket == $check.bucket) | not)
 		| if .bucket == "skipping" then "SKIPPED (qlty out of credits): \(.name)\(if .link == "" then "" else " " + .link end)"
-		elif $policy == "public-personal" then "NOTE: unexpected qlty out-of-credits failure on a public personal-account repository: \(.name)"
 		else "NOTE: repository credit policy unavailable; retaining qlty billing failure: \(.name)" end
 	'
 	return 0
@@ -1101,11 +1107,11 @@ wait_for_checks() {
 			interval="$_GCW_NEXT_INTERVAL"
 			continue
 		fi
-		current=$(apply_qlty_billing_policy "$current" "${qlty_credit_policy:-unknown}")
+		current=$(apply_qlty_billing_policy "$current" "${qlty_credit_policy:-unknown}" "$required_only")
 		if [[ -z "$qlty_credit_policy" ]] && printf '%s' "$current" | jq -e 'any(.[]; .qlty_billing == true)' >/dev/null; then
 			# Read once per wait, including failures; unknown metadata never permits skipping.
 			qlty_credit_policy=$(read_qlty_credit_policy "$repo")
-			current=$(apply_qlty_billing_policy "$current" "$qlty_credit_policy")
+			current=$(apply_qlty_billing_policy "$current" "$qlty_credit_policy" "$required_only")
 		fi
 		emit_qlty_billing_notes "$current" "$previous" "$qlty_credit_policy"
 		apply_codacy_stale_policy "$current" "$pr_number" "$repo"

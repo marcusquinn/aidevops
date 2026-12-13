@@ -32,10 +32,16 @@ _pmrc_is_quota_exhausted_status_failure() {
 	local checks_json="$2"
 	local repo_slug="$3"
 
+	#aidevops:trust-boundary — when creator metadata is present, require Qlty's
+	# bot account so a human or unrelated writer cannot spoof an out-of-minutes
+	# commit status to bypass a failing check (GH#42895).
 	jq -e --arg name "$check_name" --arg re "$PMRC_QUOTA_EXHAUSTED_DESCRIPTION_RE" '
 		($name | ascii_downcase) == "qlty check"
 		and ([.[]? | select(.name == $name and .source == "commit_status"
-			and ((.description // "") | test($re; "i")))] | length > 0)
+			and ((.description // "") | test($re; "i"))
+			and (((.creator_login // "") == "")
+				or ((.creator_type // "") == "Bot"
+					and (((.creator_login // "") | ascii_downcase) | test("^qltysh(\\[bot\\])?$")))))] | length > 0)
 	' <<<"$checks_json" >/dev/null 2>&1 || return 1
 	_pmrc_repo_has_qlty_credit_limit "$repo_slug"
 	return $?

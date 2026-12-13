@@ -60,14 +60,33 @@ release_contents() {
 # GH#39742: every check run and status on the PR head. `gh pr checks` keeps only
 # the newest run per name/workflow/event, so it can hide a pass behind a later
 # cancellation, or a failure behind a cancelled re-run.
+# GH#42895: also query StatusContext description, isRequired and creator so
+# verified non-required qltysh[bot] usage/out-of-minutes statuses do not wedge
+# releases while required checks, real findings and spoofed statuses still block.
 # shellcheck disable=SC2016 # GraphQL variables, not shell expansion.
-RELEASE_CHECKS_QUERY='query($owner:String!,$name:String!,$pr:Int!,$endCursor:String){repository(owner:$owner,name:$name){pullRequest(number:$pr){commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{__typename ... on CheckRun{name status conclusion startedAt detailsUrl checkSuite{workflowRun{event workflow{name}}}} ... on StatusContext{context state targetUrl createdAt}}}}}}}}}}'
+RELEASE_CHECKS_QUERY='query($owner:String!,$name:String!,$pr:Int!,$endCursor:String){repository(owner:$owner,name:$name){pullRequest(number:$pr){commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{__typename ... on CheckRun{name status conclusion startedAt detailsUrl checkSuite{workflowRun{event workflow{name}}}} ... on StatusContext{context state description targetUrl createdAt isRequired(pullRequestNumber:$pr) creator{__typename login}}}}}}}}}}}'
 # Each name/workflow/event key takes its newest non-cancelled verdict (a run not
 # yet started counts as newest). A key with only cancellations, such as a
 # review-event re-run, is dropped only when a same-named key passed; otherwise
 # it refuses. Output keeps the {name,bucket,link} shape of `gh pr checks`.
+#aidevops:trust-boundary — only verified qltysh Bot non-required commit statuses
+# with never-terminal "qlty usage" or exact out-of-minutes/credits descriptions
+# become skipping; required checks, real findings and other creators fail closed.
 # shellcheck disable=SC2016 # jq program, not shell expansion.
-RELEASE_CHECKS_JQ='[.[] | .data.repository.pullRequest.commits.nodes[0].commit // empty] as $pages
+RELEASE_CHECKS_JQ='def is_qlty_bot:
+		((.creator.__typename // "") == "Bot")
+		and ((.creator.login // "") as $login | $login | ascii_downcase | test("^qltysh(\\[bot\\])?$"));
+	def is_qlty_nonblocking_status($state):
+		.__typename == "StatusContext"
+		and (.isRequired // false) == false
+		and is_qlty_bot
+		and (
+			(((.context // "") | ascii_downcase) == "qlty usage" and $state == "PENDING")
+			or (((.context // "") | ascii_downcase) == "qlty check"
+				and ($state == "ERROR" or $state == "FAILURE")
+				and ((.description // "") as $desc | $desc | test("out of ((analysis )?minutes|credits)"; "i")))
+		);
+	[.[] | .data.repository.pullRequest.commits.nodes[0].commit // empty] as $pages
 	| if ($pages | map(.oid) | unique | length) != 1 or ($head != "" and $pages[0].oid != $head)
 		then error("PR head moved or has no commit") else . end
 	| [$pages[] | .statusCheckRollup.contexts.nodes[]?
@@ -76,7 +95,7 @@ RELEASE_CHECKS_JQ='[.[] | .data.repository.pullRequest.commits.nodes[0].commit /
 			key: [.__typename, (.name // .context), (.checkSuite.workflowRun.workflow.name // ""), (.checkSuite.workflowRun.event // "")],
 			started: (.startedAt // .createdAt // "9999"),
 			bucket: (if $state == "SUCCESS" then $pass
-				elif $state == "SKIPPED" or $state == "NEUTRAL" then "skipping"
+				elif $state == "SKIPPED" or $state == "NEUTRAL" or is_qlty_nonblocking_status($state) then "skipping"
 				elif $state == "ERROR" or $state == "FAILURE" or $state == "TIMED_OUT" or $state == "ACTION_REQUIRED" then "fail"
 				elif $state == "CANCELLED" then "cancel" else "pending" end)}]
 	| [group_by(.key)[] | (map(select(.bucket != "cancel")) | sort_by(.started) | last) // (.[0] + {cancel_only: true})]
@@ -683,6 +702,12 @@ release_catalog_baseline_proof() {
 	return 0
 }
 
+release_not_routine_msg() {
+	local repo="$1" pr="$2" detail="$3"
+	printf '%s PR #%s: NOT_ROUTINE: %s\n' "$repo" "$pr" "$detail" >&2
+	return 1
+}
+
 # Print the policy issue number when the signed standing policy authorizes the
 # open PR $2 at exact head $3 as a routine upstream bump. Any error fails closed.
 release_policy_authorizes() {
@@ -691,22 +716,24 @@ release_policy_authorizes() {
 	local files='' contents='{}' path='' base_content='' head_content='' document='' verdict='' rc=0
 	local finding_state='' main_sha='' mode='' finding_number='' upstream_proof='null' finding_version='' release_proof='null' pin_proof='null'
 	local companion_proof='null' catalog_baseline_proof='null'
-	active=$(release_policy_active "$repo") || return 1
+	active=$(release_policy_active "$repo") || release_not_routine_msg "$repo" "$pr" 'no active verified standing release policy' || return 1
 	IFS=$'\t' read -r number policy <<<"$active"
-	snapshot=$(release_pr "$repo" "$pr" 2>/dev/null) || return 1
+	snapshot=$(release_pr "$repo" "$pr" 2>/dev/null) || release_not_routine_msg "$repo" "$pr" 'PR is not an open non-draft same-repository PR against main' || return 1
 	#aidevops:trust-boundary — only the exact open head of a trusted author's PR
 	# that still carries the release hold, with no auto-merge and no human brake.
 	jq -e --arg head "$head" --arg trusted "$RELEASE_TRUSTED_AUTHOR" --arg hold "$RELEASE_APPROVAL_LABEL" \
 		'.closed_at == null and .merged == false and .head.sha == $head and .auto_merge == null
 		and ((.author_association // "") | test($trusted))
-		and any(.labels[]; .name == $hold) and all(.labels[]; .name != "needs-maintainer-review")' <<<"$snapshot" >/dev/null || return 1
-	release_checks "$repo" "$pr" "$head" >/dev/null || return 1
-	view=$(gh pr view "$pr" --repo "$repo" --json closingIssuesReferences,headRefOid) || return 1
-	jq -e --arg head "$head" '.headRefOid == $head' <<<"$view" >/dev/null || return 1
-	finding=$(release_upstream_finding "$repo" "$(jq -c '{issues: [.closingIssuesReferences[].number]}' <<<"$view")") || return 1
+		and any(.labels[]; .name == $hold) and all(.labels[]; .name != "needs-maintainer-review")' <<<"$snapshot" >/dev/null ||
+		release_not_routine_msg "$repo" "$pr" 'PR lacks release hold, has needs-maintainer-review or auto-merge, or is not by a trusted author' || return 1
+	release_checks "$repo" "$pr" "$head" >/dev/null || release_not_routine_msg "$repo" "$pr" 'PR checks are not terminal-green' || return 1
+	view=$(gh pr view "$pr" --repo "$repo" --json closingIssuesReferences,headRefOid) || release_not_routine_msg "$repo" "$pr" 'unable to read PR closing issue references' || return 1
+	jq -e --arg head "$head" '.headRefOid == $head' <<<"$view" >/dev/null || release_not_routine_msg "$repo" "$pr" 'PR head changed during policy check' || return 1
+	finding=$(release_upstream_finding "$repo" "$(jq -c '{issues: [.closingIssuesReferences[].number]}' <<<"$view")") ||
+		release_not_routine_msg "$repo" "$pr" 'PR does not link a single trusted upstream monitor finding' || return 1
 	IFS=$'\t' read -r finding_number fingerprint finding_state <<<"$finding"
 	# A finding the maintainer closed (rejected or superseded) never authorizes.
-	[[ "$finding_state" == open ]] || return 1
+	[[ "$finding_state" == open ]] || release_not_routine_msg "$repo" "$pr" "linked upstream monitor finding #${finding_number} is not open" || return 1
 	mode=$(jq -r '.upstream_mode // "semver"' <<<"$policy") || return 1
 	case "${mode}:${fingerprint}" in
 	semver:upstream-v*) finding_version="${fingerprint#upstream-v}" ;;
@@ -718,35 +745,41 @@ release_policy_authorizes() {
 	esac
 	# Squash merge applies the merge-base diff; main moving does not change it.
 	# Resolve the branch to a SHA so a same-named tag cannot shift the base.
-	main_sha=$(gh api "repos/${repo}/git/ref/heads/main" --jq '.object.sha') || return 1
-	[[ "$main_sha" =~ $RELEASE_SHA_PATTERN ]] || return 1
-	compare=$(gh api "repos/${repo}/compare/${main_sha}...${head}") || return 1
-	merge_base=$(jq -er --arg sha_pattern "$RELEASE_SHA_PATTERN" '.merge_base_commit.sha | select(test($sha_pattern))' <<<"$compare") || return 1
+	main_sha=$(gh api "repos/${repo}/git/ref/heads/main" --jq '.object.sha') || release_not_routine_msg "$repo" "$pr" 'unable to resolve main branch SHA' || return 1
+	[[ "$main_sha" =~ $RELEASE_SHA_PATTERN ]] || release_not_routine_msg "$repo" "$pr" 'invalid main branch SHA' || return 1
+	compare=$(gh api "repos/${repo}/compare/${main_sha}...${head}") || release_not_routine_msg "$repo" "$pr" 'unable to compare main against PR head' || return 1
+	merge_base=$(jq -er --arg sha_pattern "$RELEASE_SHA_PATTERN" '.merge_base_commit.sha | select(test($sha_pattern))' <<<"$compare") || release_not_routine_msg "$repo" "$pr" 'unable to resolve PR merge base' || return 1
 	files=$(jq -ec --argjson max "$RELEASE_POLICY_MAX_FILES" '.files | arrays | select(length > 0 and length <= $max)
-		| map({filename, status, additions, deletions} + (if has("previous_filename") then {previous_filename} else {} end))' <<<"$compare") || return 1
+		| map({filename, status, additions, deletions} + (if has("previous_filename") then {previous_filename} else {} end))' <<<"$compare") ||
+		release_not_routine_msg "$repo" "$pr" 'changed file list is empty or exceeds policy limit' || return 1
 	while IFS= read -r path; do
 		[[ -n "$path" ]] || continue
-		base_content=$(release_raw_contents "$repo" "$path" "$merge_base") || return 1
-		head_content=$(release_raw_contents "$repo" "$path" "$head") || return 1
+		base_content=$(release_raw_contents "$repo" "$path" "$merge_base") || release_not_routine_msg "$repo" "$pr" "unable to read base content for ${path}" || return 1
+		head_content=$(release_raw_contents "$repo" "$path" "$head") || release_not_routine_msg "$repo" "$pr" "unable to read head content for ${path}" || return 1
 		# GH#39648: one line each (base64 has no whitespace), read on stdin.
 		contents=$(printf '%s\n' "$contents" "$base_content" "$head_content" |
 			jq -cnR --arg path "$path" '(input | fromjson) as $c | input as $b | input as $h | $c + {($path): {base: $b, head: $h}}') || return 1
 	done < <(jq -r --argjson policy "$policy" '[.[].filename | select(. == "CloudronManifest.json" or . == $policy.catalog_baseline.file or (. as $name | (($policy.pinned_files // []) + ($policy.check_files // [])) | index($name) != null))]
 		+ (if $policy.companion_image != null then ["Dockerfile", $policy.companion_image.verify_file] else [] end) | unique[]' <<<"$files")
 	if [[ "$mode" == commits ]]; then
-		upstream_proof=$(release_commit_proof "$repo" "$policy" "$finding_version" "$contents" "$finding_number") || return 1
+		upstream_proof=$(release_commit_proof "$repo" "$policy" "$finding_version" "$contents" "$finding_number") ||
+			release_not_routine_msg "$repo" "$pr" 'upstream commit ancestry proof could not be verified' || return 1
 	fi
 	if [[ "$mode" == semver ]] && jq -e 'has("release_identity") or has("companion_image")' <<<"$policy" >/dev/null; then
-		release_proof=$(release_identity_proof "$policy" "$contents") || return 1
+		release_proof=$(release_identity_proof "$policy" "$contents") ||
+			release_not_routine_msg "$repo" "$pr" 'upstream release identity proof could not be verified' || return 1
 	fi
 	if [[ "$mode" == semver ]] && jq -e '.registry_images != null or .release_checksum != null' <<<"$policy" >/dev/null; then
-		pin_proof=$(release_pin_proof "$policy" "$contents") || return 1
+		pin_proof=$(release_pin_proof "$policy" "$contents") ||
+			release_not_routine_msg "$repo" "$pr" 'registry image or checksum pin proof could not be verified' || return 1
 	fi
 	if [[ "$mode" == semver ]] && jq -e 'has("companion_image")' <<<"$policy" >/dev/null; then
-		companion_proof=$(release_companion_proof "$policy" "$contents" "$release_proof") || return 1
+		companion_proof=$(release_companion_proof "$policy" "$contents" "$release_proof") ||
+			release_not_routine_msg "$repo" "$pr" 'companion image proof could not be verified' || return 1
 	fi
 	if jq -e --argjson policy "$policy" 'any(.[]; .filename == $policy.catalog_baseline.file)' <<<"$files" >/dev/null; then
-		catalog_baseline_proof=$(release_catalog_baseline_proof "$repo" "$merge_base" "$contents") || return 1
+		catalog_baseline_proof=$(release_catalog_baseline_proof "$repo" "$merge_base" "$contents") ||
+			release_not_routine_msg "$repo" "$pr" 'catalog baseline proof could not be verified' || return 1
 	fi
 	# GH#39648: stream the proof inputs; exactly eight JSON values fail closed.
 	document=$(printf '%s\n' "$policy" "$files" "$contents" "$upstream_proof" "$release_proof" "$pin_proof" "$companion_proof" "$catalog_baseline_proof" |
@@ -759,7 +792,7 @@ release_policy_authorizes() {
 		return 1
 	fi
 	# Revocation (close, edit or comment) during the proof must still win.
-	[[ "$(release_policy_active "$repo")" == "$active" ]] || return 1
+	[[ "$(release_policy_active "$repo")" == "$active" ]] || release_not_routine_msg "$repo" "$pr" 'standing policy changed during verification' || return 1
 	printf '%s\n' "$number"
 	return 0
 }
@@ -1053,19 +1086,38 @@ release_merge_approved_pr() {
 }
 
 # Why the standing policy does not cover this head: the exact NOT_ROUTINE reason
-# from cloudron_routine_bump.py, else the first diagnostic line. Read-only.
+# from cloudron_routine_bump.py or release_policy_authorizes, else the first
+# diagnostic line (ignoring approval-verifier and gh-CLI stderr noise). Read-only.
 release_not_routine_reason() {
-	local repo="$1" pr="$2" head="$3" output='' reason=''
+	local repo="$1" pr="$2" head="$3" output='' reason='' filtered=''
 	output=$(release_policy_authorizes "$repo" "$pr" "$head" 2>&1 >/dev/null) || true
 	# GH#39837: one -e per label command; BSD sed rejects ';' after a label.
 	reason=$(printf '%s\n' "$output" | sed -n -e 's/.*\(NOT_ROUTINE: [^)]*\).*/\1/' -e 't found' -e 'd' -e ':found' -e 'p' -e 'q')
 	if [[ -z "$reason" ]]; then
-		reason="${output%%$'\n'*}"
+		filtered=$(printf '%s\n' "$output" | grep -Ev '^(APPROVAL_REASON:|hint:|    gh event listen|  - )' || true)
+		reason="${filtered%%$'\n'*}"
 		reason="${reason:0:300}"
 	fi
 	[[ -n "$reason" ]] || reason='NOT_ROUTINE: no active signed standing policy covers this head'
 	printf '%s\n' "$reason"
 	return 0
+}
+
+# Read-only worker/operator self-check: verify whether an open PR qualifies
+# as a routine upstream bump under the repository's active standing policy.
+release_check_policy() {
+	local repo="$1" pr="$2" snapshot='' head='' number='' reason=''
+	[[ "$pr" =~ ^[1-9][0-9]*$ ]] || release_error 'PR number must be a positive integer.' || return 1
+	release_authority "$repo" || return 1
+	snapshot=$(release_pr "$repo" "$pr") || return 1
+	head=$(jq -r '.head.sha' <<<"$snapshot")
+	if number=$(release_policy_authorizes "$repo" "$pr" "$head" 2>/dev/null); then
+		printf 'ROUTINE_BUMP (standing policy #%s)\n' "$number"
+		return 0
+	fi
+	reason=$(release_not_routine_reason "$repo" "$pr" "$head")
+	printf '%s\n' "$reason"
+	return 1
 }
 
 # Newer open upstream findings than the held PR's own finding, as "#N (fingerprint)".
@@ -1566,8 +1618,10 @@ release_reconcile_held() {
 	local repo="$1" apply="$2" issues="$3"
 	local held='' main_upstream='' entries='' target_line='' target='' target_fp='' target_finding='' requested=false
 	local number='' head='' finding='' fingerprint='' state='' on_main='' reason='' failures=0
+	_RELEASE_RECONCILED_PRS=''
 	held=$(release_held_worker_prs "$repo") || return 1
 	[[ "$(jq 'length' <<<"$held")" -gt 0 ]] || return 0
+	_RELEASE_RECONCILED_PRS=$(jq -r '[.[].number | tostring] | " " + join(" ") + " "' <<<"$held") || _RELEASE_RECONCILED_PRS=''
 	main_upstream=$(release_contents "$repo" CloudronManifest.json main |
 		jq -er '.upstreamVersion | select(type == "string" and length > 0) | ltrimstr("v")') || return 1
 	entries=$(release_held_findings "$repo" "$held" "$main_upstream") || return 1
@@ -1608,6 +1662,9 @@ release_retry_interrupted() {
 	issues=$(release_issues "$repo") || return 1
 	while IFS= read -r pr; do
 		[[ -n "$pr" ]] || continue
+		# GH#42895: skip worker PRs already evaluated by release_reconcile_held
+		# in this pass so checks are not queried and logged twice per cycle.
+		[[ "${_RELEASE_RECONCILED_PRS:-}" != *" ${pr} "* ]] || continue
 		requests=$(release_requests_for_pr "$repo" "$issues" "$pr") || return 1
 		#aidevops:trust-boundary — labels allow requesting approval, never releasing
 		# a hold or modifying a signed/stale request for this PR.
@@ -1672,8 +1729,10 @@ release_process() {
 		done < <(jq -r '.[].number' <<<"$issues")
 		# A single-issue run targets one approval; held-PR reconciliation is repo-wide.
 		if [[ -z "$issue_filter" ]]; then
+			_RELEASE_RECONCILED_PRS=''
 			release_reconcile_held "$repo" "$apply" "$issues" || failures=$((failures + 1))
 			release_retry_interrupted "$repo" "$apply" || failures=$((failures + 1))
+			_RELEASE_RECONCILED_PRS=''
 		fi
 	done <<<"$repos"
 	[[ "$failures" -eq 0 ]] || return 1
@@ -1699,6 +1758,10 @@ main() {
 	request)
 		[[ $# -eq 3 ]] || return 1
 		release_request "$arg2" "$arg3" || return $?
+		;;
+	check-policy)
+		[[ $# -eq 3 ]] || return 1
+		release_check_policy "$arg2" "$arg3" || return $?
 		;;
 	policy-request)
 		[[ $# -ge 2 && "$arg2" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 1
@@ -1750,7 +1813,7 @@ main() {
 		release_process "$apply" "$repo_filter" "$issue_filter" || return 1
 		;;
 	help | --help | -h)
-		printf 'Usage: cloudron-release-approval-helper.sh request <repo> <pr> | policy-request <repo> [--zero-minor-routine] [--supersede] [--dry-run] [commits <upstream-owner/repo> | commits-license-url <upstream-owner/repo> | release-identity <upstream-owner/repo:COMMIT_ARG:images-asset> | pins <json: upstream_repository, registry_images, release_checksum, license_version_url, release_identity>] | merge-guard <repo> <pr> <head> | process [--repo owner/repo] [--issue N] [--apply]\n'
+		printf 'Usage: cloudron-release-approval-helper.sh request <repo> <pr> | check-policy <repo> <pr> | policy-request <repo> [--zero-minor-routine] [--supersede] [--dry-run] [commits <upstream-owner/repo> | commits-license-url <upstream-owner/repo> | release-identity <upstream-owner/repo:COMMIT_ARG:images-asset> | pins <json: upstream_repository, registry_images, release_checksum, license_version_url, release_identity>] | merge-guard <repo> <pr> <head> | process [--repo owner/repo] [--issue N] [--apply]\n'
 		;;
 	*) return 1 ;;
 	esac

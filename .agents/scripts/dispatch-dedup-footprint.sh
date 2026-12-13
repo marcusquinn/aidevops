@@ -47,6 +47,12 @@ _FOOTPRINT_CACHE_EPOCH=0
 # comes only from linked open PRs, so a candidate that declares it replaces
 # every one of those PRs is not deferred behind them.
 _FOOTPRINT_CACHE_PR_SCOPES=""
+# GH#42895: "issue|pr1,pr2" rows for cached in-review issues whose linked open
+# PRs are all parked on release-approval-required + hold-for-review past the
+# r924 settle grace window, so newer Cloudron upstream findings are not deadlocked.
+_FOOTPRINT_CACHE_RELEASE_HOLD_SCOPES=""
+_FOOTPRINT_RELEASE_HOLD_GRACE_SECONDS="${AIDEVOPS_FOOTPRINT_RELEASE_HOLD_GRACE_SECONDS:-3600}"
+[[ "$_FOOTPRINT_RELEASE_HOLD_GRACE_SECONDS" =~ ^[0-9]+$ ]] || _FOOTPRINT_RELEASE_HOLD_GRACE_SECONDS=3600
 
 # Cross-cycle defer state. The live overlap check remains authoritative; this
 # state only suppresses unchanged reconsideration until a bounded wake event.
@@ -324,14 +330,16 @@ _footprint_defer_candidate_body() {
 #######################################
 _FOOTPRINT_LIVE_PATHS_RELEASE=""
 _FOOTPRINT_LIVE_PATHS_SCOPE_PRS=""
+_FOOTPRINT_LIVE_PATHS_RELEASE_HOLD_PRS=""
 _footprint_issue_live_paths() {
 	local repo_slug="$1" num="$2" is_parent_task="$3" is_claimed="$4"
 	local is_in_review="$5" body_b64="$6" result_var="$7"
 	# Locals use an _flp_ prefix so they never shadow the caller's result_var.
-	local _flp_body="" _flp_paths="" _flp_scoped="" _flp_prs=""
+	local _flp_body="" _flp_paths="" _flp_scoped="" _flp_prs="" _flp_parked_prs=""
 	printf -v "$result_var" '%s' ""
 	_FOOTPRINT_LIVE_PATHS_RELEASE=""
 	_FOOTPRINT_LIVE_PATHS_SCOPE_PRS=""
+	_FOOTPRINT_LIVE_PATHS_RELEASE_HOLD_PRS=""
 	[[ "$is_parent_task" == "true" ]] && return 0
 	if [[ "$is_claimed" == "true" ]] &&
 		! _footprint_claimed_coordinator_has_evidence "$repo_slug" "$num"; then
@@ -359,6 +367,9 @@ _footprint_issue_live_paths() {
 			_flp_paths=$(printf '%s\n' "$_flp_scoped" | sed '1d')
 			if [[ -n "$_flp_paths" ]]; then
 				_FOOTPRINT_LIVE_PATHS_SCOPE_PRS="$_flp_prs"
+				if _flp_parked_prs=$(_footprint_pr_all_parked_release_hold "$num"); then
+					_FOOTPRINT_LIVE_PATHS_RELEASE_HOLD_PRS="$_flp_parked_prs"
+				fi
 				_footprint_coordinator_log "event=footprint_pr_scoped issue=#${num} repo=${repo_slug} pr=#${_flp_prs//,/,#} files=$(printf '%s\n' "$_flp_paths" | grep -c .)"
 			else
 				_flp_paths=$(_footprint_extract_paths "$_flp_body")
@@ -424,6 +435,34 @@ _footprint_replacement_exempt_blockers() {
 }
 
 #######################################
+# GH#42895: return 0 when a candidate body carries the own-line Cloudron
+# upstream monitor finding marker, so a newer upstream bump is not deadlocked
+# behind a parked release-approval-required PR.
+# Args: $1 = candidate body
+#######################################
+_footprint_candidate_is_cloudron_upstream_finding() {
+	local body="$1"
+	[[ -n "$body" ]] || return 1
+	printf '%s\n' "$body" | tr -d '\r' |
+		grep -Eq '^<!-- aidevops:cloudron-package-monitor upstream-(v[0-9]+\.[0-9]+\.[0-9]+|commit-[a-f0-9]{40}) -->$'
+	return $?
+}
+
+#######################################
+# GH#42895: print cached in-review blockers whose linked open PRs are all
+# parked on release-approval-required + hold-for-review past the settle grace
+# window, when the candidate is a Cloudron upstream monitor finding.
+# Args: $1 = candidate body
+#######################################
+_footprint_release_hold_exempt_blockers() {
+	local body="$1"
+	[[ -n "$_FOOTPRINT_CACHE_RELEASE_HOLD_SCOPES" ]] || return 0
+	_footprint_candidate_is_cloudron_upstream_finding "$body" || return 0
+	printf '%b' "$_FOOTPRINT_CACHE_RELEASE_HOLD_SCOPES"
+	return 0
+}
+
+#######################################
 # Print the wake reason for a refreshed blocker, or nothing while it still
 # holds the recorded footprint. Uses the same per-issue rule as
 # _footprint_refresh_inflight_cache (_footprint_issue_live_paths): a blocker
@@ -474,6 +513,11 @@ _footprint_defer_blocker_wake_reason() {
 	if [[ -n "$_FOOTPRINT_LIVE_PATHS_SCOPE_PRS" && -n "$candidate_body" ]] &&
 		_footprint_prs_all_replaced "$_FOOTPRINT_LIVE_PATHS_SCOPE_PRS" "$(_footprint_candidate_replaced_prs "$candidate_body")"; then
 		printf 'blocker_replaced_by_candidate\n'
+		return 0
+	fi
+	if [[ -n "$_FOOTPRINT_LIVE_PATHS_RELEASE_HOLD_PRS" && -n "$candidate_body" ]] &&
+		_footprint_candidate_is_cloudron_upstream_finding "$candidate_body"; then
+		printf 'blocker_release_hold_parked\n'
 		return 0
 	fi
 	blocker_hash=$(_footprint_hash_text "$(printf '%s\n' "$blocker_paths" | sort -u)") || blocker_hash=""
@@ -1141,7 +1185,7 @@ _footprint_load_open_prs() {
 		complete="${_FOOTPRINT_OPEN_PRS_MEMO_COMPLETE:-0}"
 	else
 		if prs=$(gh pr list --repo "$repo_slug" --state open \
-			--json number,headRefName,body,files --limit "$_FOOTPRINT_OPEN_PRS_LIMIT" 2>/dev/null); then
+			--json number,headRefName,body,files,labels,updatedAt --limit "$_FOOTPRINT_OPEN_PRS_LIMIT" 2>/dev/null); then
 			printf '%s' "$prs" | jq -e --argjson cap "$_FOOTPRINT_OPEN_PRS_LIMIT" \
 				'type == "array" and length < $cap' >/dev/null 2>&1 && complete=1
 		else
@@ -1194,6 +1238,37 @@ _footprint_pr_scoped_paths() {
 		  else ([$linked[] | .number | tostring] | join(",")),
 			([$linked[] | (.files // [])[] | .path // empty] | unique[])
 		  end' 2>/dev/null || true
+	return 0
+}
+
+#######################################
+# GH#42895: print comma-joined PR numbers and exit 0 only when every open PR
+# linked to $1 carries both release-approval-required and hold-for-review and
+# has remained untouched past _FOOTPRINT_RELEASE_HOLD_GRACE_SECONDS (fails
+# closed on missing labels or unparseable updatedAt).
+# Args: $1 = issue_number; reads _FOOTPRINT_OPEN_PRS_RESULT
+#######################################
+_footprint_pr_all_parked_release_hold() {
+	local issue_number="$1" now_epoch="" cutoff="" parked_prs=""
+	[[ "$issue_number" =~ ^[0-9]+$ ]] || return 1
+	now_epoch="${AIDEVOPS_FOOTPRINT_TEST_NOW_EPOCH:-$(date +%s)}"
+	[[ "$now_epoch" =~ ^[0-9]+$ ]] || return 1
+	cutoff=$((now_epoch - _FOOTPRINT_RELEASE_HOLD_GRACE_SECONDS))
+	parked_prs=$(printf '%s' "$_FOOTPRINT_OPEN_PRS_RESULT" | jq -er --arg n "$issue_number" --argjson cutoff "$cutoff" "${_FOOTPRINT_PR_LINK_JQ}"'
+		def is_parked:
+			([(.labels // [])[]? | if type == "object" then .name else . end] as $names
+			 | ($names | index("release-approval-required")) != null
+			   and ($names | index("hold-for-review")) != null)
+			and ((.updatedAt // "") as $u
+			 | ($u | type) == "string" and ($u | length) > 0
+			   and ((try ($u | fromdateiso8601) catch null) as $epoch
+			        | $epoch != null and $epoch <= $cutoff));
+		[.[] | select(pr_links_issue($n))] as $linked
+		| if ($linked | length) > 0 and all($linked[]; is_parked)
+		  then [$linked[] | .number | tostring] | join(",")
+		  else error("not parked release hold") end' 2>/dev/null) || return 1
+	[[ -n "$parked_prs" ]] || return 1
+	printf '%s\n' "$parked_prs"
 	return 0
 }
 
@@ -1351,7 +1426,7 @@ _footprint_refresh_inflight_cache() {
 			((.body // "") | tostring | @base64)]
 		| @tsv' 2>/dev/null) || issue_rows=""
 
-	local cache_data="" scope_data=""
+	local cache_data="" scope_data="" release_hold_data=""
 	local num="" is_parent_task="" is_claimed="" is_in_review="" body_b64="" paths="" p=""
 	_FOOTPRINT_OPEN_PRS_MEMO_ACTIVE=1
 	_FOOTPRINT_OPEN_PRS_REPO=""
@@ -1363,6 +1438,8 @@ _footprint_refresh_inflight_cache() {
 		if [[ -n "$paths" ]]; then
 			[[ -z "$_FOOTPRINT_LIVE_PATHS_SCOPE_PRS" ]] ||
 				scope_data="${scope_data}${num}|${_FOOTPRINT_LIVE_PATHS_SCOPE_PRS}\n"
+			[[ -z "$_FOOTPRINT_LIVE_PATHS_RELEASE_HOLD_PRS" ]] ||
+				release_hold_data="${release_hold_data}${num}|${_FOOTPRINT_LIVE_PATHS_RELEASE_HOLD_PRS}\n"
 			while IFS= read -r p; do
 				[[ -n "$p" ]] || continue
 				cache_data="${cache_data}${p}|${num}\n"
@@ -1378,6 +1455,7 @@ _footprint_refresh_inflight_cache() {
 	_FOOTPRINT_CACHE_REPO="$repo_slug"
 	_FOOTPRINT_CACHE_DATA="$cache_data"
 	_FOOTPRINT_CACHE_PR_SCOPES="$scope_data"
+	_FOOTPRINT_CACHE_RELEASE_HOLD_SCOPES="$release_hold_data"
 	_FOOTPRINT_CACHE_EPOCH="$now_epoch"
 	return 0
 }
@@ -1470,6 +1548,15 @@ _footprint_check_overlap() {
 			inflight_data=$(printf '%s\n' "$inflight_data" | grep -v "|${exempt_issue}$" | grep -v '^$' || true)
 			_footprint_coordinator_log "event=footprint_replacement_exempt issue=#${issue_number} blocker=#${exempt_issue} repo=${repo_slug} pr=#${exempt_row#*|}"
 		done <<<"$(_footprint_replacement_exempt_blockers "$issue_body")"
+		# GH#42895: a Cloudron upstream monitor finding must not deadlock behind
+		# an older in-review issue whose linked PR(s) are parked on release-approval-required.
+		while IFS= read -r exempt_row; do
+			[[ -n "$exempt_row" ]] || continue
+			exempt_issue="${exempt_row%%|*}"
+			[[ "$exempt_issue" =~ ^[0-9]+$ && "$exempt_issue" != "$issue_number" ]] || continue
+			inflight_data=$(printf '%s\n' "$inflight_data" | grep -v "|${exempt_issue}$" | grep -v '^$' || true)
+			_footprint_coordinator_log "event=footprint_release_hold_exempt issue=#${issue_number} blocker=#${exempt_issue} repo=${repo_slug} pr=#${exempt_row#*|}"
+		done <<<"$(_footprint_release_hold_exempt_blockers "$issue_body")"
 	fi
 	if repo_key=$(_footprint_reservation_repo_key "$repo_slug") && _footprint_reservation_prepare_dir; then
 		lock_wait_ms=$(_footprint_now_ms)
@@ -1555,6 +1642,15 @@ invalidate_footprint_cache_for_issue() {
 			_new_cache_data="${_new_cache_data}${_cache_entry}\n"
 		done <<<"$(printf '%b' "$_FOOTPRINT_CACHE_PR_SCOPES")"
 		_FOOTPRINT_CACHE_PR_SCOPES="$_new_cache_data"
+	fi
+	if [[ -n "$_FOOTPRINT_CACHE_RELEASE_HOLD_SCOPES" ]]; then
+		_new_cache_data=""
+		while IFS= read -r _cache_entry; do
+			[[ -n "$_cache_entry" ]] || continue
+			[[ "${_cache_entry%%|*}" == "$issue_num" ]] && continue
+			_new_cache_data="${_new_cache_data}${_cache_entry}\n"
+		done <<<"$(printf '%b' "$_FOOTPRINT_CACHE_RELEASE_HOLD_SCOPES")"
+		_FOOTPRINT_CACHE_RELEASE_HOLD_SCOPES="$_new_cache_data"
 	fi
 
 	# Wake any durable record where this issue is either candidate or blocker.

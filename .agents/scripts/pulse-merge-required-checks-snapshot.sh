@@ -188,6 +188,8 @@ _pmrc_normalize_snapshot_checks_json() {
 				source: "commit_status",
 				name: (.context // ""),
 				app_slug: "",
+				creator_login: (.creator.login // ""),
+				creator_type: (.creator.type // ""),
 				status: (if $state == $pending then $in_progress else $completed end),
 				conclusion: (if $state == $success then $success elif ($state == $failure or $state == $error) then $failure else "" end),
 				link: (.target_url // ""),

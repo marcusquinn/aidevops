@@ -431,9 +431,10 @@ _cloudron_monitor_policy_brief() {
 ## Standing release policy #${number}
 
 - ${manifest_rule}
-- Pinned files and check files may change only by whole-token old→new version substitution. Pinned files and the companion verify file may additionally update commit/digest pins only with the proofs required by the signed policy. Check files may additionally insert only lines fully matching the policy's check_insertion_pattern; do not edit digest or commit assertions there.
+- Pinned files and check files may change only by whole-token old→new version substitution (preserve existing comment text, ruler widths and whitespace verbatim). Pinned files and the companion verify file may additionally update commit/digest pins only with the proofs required by the signed policy. Check files may additionally insert only lines fully matching the policy's check_insertion_pattern; do not edit digest or commit assertions there.
 - Changelogs: additions only. Do not edit README, docs, scripts or any other file outside Files Scope, even to refresh derived values.
 - Keep the PR's closing reference to this upstream finding issue; the routine classifier requires exactly one open, trusted finding.
+- After running \`cloudron-release-approval-helper.sh request <repo> <pr>\` (once checks pass), run \`cloudron-release-approval-helper.sh check-policy <repo> <pr>\` and fix any unintended \`NOT_ROUTINE\` formatting drift before handoff.
 EOF
 	if jq -e '.catalog_baseline.file // empty' <<<"$policy" >/dev/null; then
 		printf "\n- In \`%s\`, append exactly one \`<base version> <sha256>\` line, computed as in the repository test/package-test.sh: \`jq -cS '.versions[\"<base version>\"].manifest' CloudronVersions.json | shasum -a 256\`. Use the base package version and preserve all existing lines. Do not edit CloudronVersions.json.\n" \
