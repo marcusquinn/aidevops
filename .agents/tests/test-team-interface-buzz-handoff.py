@@ -277,6 +277,90 @@ class BuzzHandoffTests(unittest.TestCase):
         self.assertTrue(str(completed["receipt_path"]).endswith("/.aidevops/logs/routines/r-weekly-ads.log"))
         self.assertNotIn("PRIVATE REPORT BODY SECRET", outbox_file.read_text(encoding="utf-8"))
 
+    def test_run_now_defaults_to_pulse_state_file_and_migrates_legacy(self) -> None:
+        env, legacy_state_file = self._setup_routine_env()
+        env = {k: v for k, v in env.items() if k != "ROUTINE_STATE_FILE"}
+        home = Path(env["HOME"])
+        canonical_state_file = home / ".aidevops" / ".agent-workspace" / "routine-state.json"
+        canonical_state_file.write_text(
+            json.dumps(
+                {
+                    "r-existing": {
+                        "last_run": "2026-12-13T12:00:00Z",
+                        "last_attempt": "2026-12-13T12:00:00Z",
+                        "last_status": "success",
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        legacy_state_file.write_text(
+            json.dumps(
+                {
+                    "r-existing": {
+                        "last_run": "2026-12-13T08:00:00Z",
+                        "last_attempt": "2026-12-13T08:00:00Z",
+                        "last_status": "success",
+                    },
+                    "r-legacy": {
+                        "last_run": "2026-12-13T15:00:00Z",
+                        "last_attempt": "2026-12-13T15:00:00Z",
+                        "last_status": "success",
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        runner = REPO_ROOT / ".agents" / "scripts" / "pulse-routine-run-now.sh"
+
+        # Active Pulse runner lock beside canonical routine-state.json refuses run-now.
+        lock_dir = Path(f"{canonical_state_file}.r-weekly-ads.runner")
+        lock_dir.mkdir(parents=True)
+        (lock_dir / f"pid-{os.getpid()}").write_text(f"{os.getpid()}\n", encoding="utf-8")
+        proc_busy = subprocess.run(  # nosec B603 -- fixed in-tree bash runner
+            ["bash", str(runner), "--repo", "owner/ops", "--routine", "r-weekly-ads"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc_busy.returncode, 3, proc_busy.stderr + proc_busy.stdout)
+        self.assertIn("already running since", proc_busy.stderr)
+        (lock_dir / f"pid-{os.getpid()}").unlink()
+        lock_dir.rmdir()
+
+        # Legacy state was migrated once into canonical state and archived.
+        self.assertFalse(legacy_state_file.exists())
+        self.assertTrue(Path(f"{legacy_state_file}.migrated").is_file())
+        migrated = json.loads(canonical_state_file.read_text(encoding="utf-8"))
+        self.assertEqual(migrated["r-existing"]["last_run"], "2026-12-13T12:00:00Z")
+        self.assertEqual(migrated["r-legacy"]["last_run"], "2026-12-13T15:00:00Z")
+
+        # Run-now writes success into canonical routine-state.json, not state/routine-state.json.
+        proc_ok = subprocess.run(  # nosec B603 -- fixed in-tree bash runner
+            ["bash", str(runner), "--repo", "owner/ops", "--routine", "r-weekly-ads"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc_ok.returncode, 0, proc_ok.stderr + proc_ok.stdout)
+        deadline = time.monotonic() + 5.0
+        state: dict[str, object] = {}
+        while time.monotonic() < deadline:
+            if canonical_state_file.is_file():
+                state = json.loads(canonical_state_file.read_text(encoding="utf-8"))
+                entry = state.get("r-weekly-ads")
+                if isinstance(entry, dict) and entry.get("last_status") == "success":
+                    break
+            time.sleep(0.1)
+        entry = state.get("r-weekly-ads")
+        if not isinstance(entry, dict):
+            self.fail(f"expected dict state entry, got {state!r}")
+        self.assertEqual(entry.get("last_status"), "success")
+        self.assertTrue(entry.get("last_run"))
+        self.assertFalse(legacy_state_file.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
