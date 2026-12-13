@@ -70,6 +70,7 @@ test_root=$(mktemp -d) || exit 1
 # Registry state parents must be canonical; macOS TMPDIR sits behind /var -> /private/var.
 test_root=$(cd "$test_root" && pwd -P) || exit 1
 trap 'rm -rf "$test_root"' EXIT
+export AIDEVOPS_LIFECYCLE_STATE_DIR="$test_root/lifecycle"
 mkdir -p "$test_root/.config/aidevops" "$test_root/bin"
 for repo_name in admin maintain upstream local archived read inaccessible; do
 	mkdir -p "$test_root/repos/$repo_name"

@@ -17,8 +17,9 @@ historical rows into `generation_admissions`.
    directories receive explicit inspection results, not silent omission.
 2. Select old linked worktrees within the configured maintenance repositories.
    The default age is one hour since the latest recorded event or worktree/HEAD/index
-    modification. Modern generations may use the guarded reconstructible takeover
-    described below; their configured age threshold still applies.
+   modification. Automatic preview and apply leave modern generations to the
+   registry (`registry-owned`), even when admission is closed. A journaled
+   removal already in progress follows the recovery checks below.
 3. Recheck every recorded process using the native Linux/macOS identity adapter.
    Alive or unknown results retain the directory. A cached `ended` row or a missing
    PID alone is insufficient. There is no global process-cwd scan or descendant census.
@@ -55,14 +56,14 @@ writers are not inferred from cwd, age or Git state.
 Unrecorded/unbound legacy worktrees can retire without writer history only when
 their complete content is remote-recoverable and current liveness is observable.
 For legacy sources this class is independent of the ordinary legacy age threshold.
-Modern takeover still requires the configured age threshold, closed admission and
-complete ended owner evidence (or existing explicit enrolled-only authorization).
+Modern takeover requires an explicit `--confirm-legacy-path` for that source,
+the configured age threshold, closed admission and complete ended owner evidence
+(or existing explicit enrolled-only authorization).
 With `--apply`, takeover first closes a still-open admission only when the shared
 `prepare_cleanup` path re-samples every bound run as admitted and ended; otherwise
 the source stays retained as `managed-admission-not-closed`. Preview never closes.
-Detached modern sources additionally require verified creation evidence. These
-authority checks are not waived for clean or pushed sources, and no
-`--confirm-legacy-path` is needed for a modern source whose guards already hold.
+Detached modern sources additionally require verified creation evidence. Naming
+a path never waives these checks, even for clean or pushed sources.
 An interrupted operator-confirmed archive operation still requires confirmation;
 automatic cleanup cannot inherit that permission.
 It requires a canonical owned linked worktree beneath the managed base, no Git
@@ -115,8 +116,8 @@ preflight kicks continue draining a backlog over bounded passes. Production
 rollout evidence is the count falling below 80% and disappearance of
 `local_capacity_gate`; disposable-repository tests do not claim host deployment.
 
-Pulse calls the temporary pass before admission-based cleanup. Each receives half
-the worktree-cleanup budget; the existing outer watchdog remains responsible for
+Pulse runs registry cleanup first, then reclaim, then this temporary pass.
+The existing outer watchdog remains responsible for
 hard termination. The temporary pass attempts at most 25 worktrees per invocation.
 A private `legacy-cleanup-position` cursor in the existing state directory prevents
 one failing candidate from starving the remaining backlog. It grants no deletion

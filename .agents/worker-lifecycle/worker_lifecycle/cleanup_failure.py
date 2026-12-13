@@ -71,11 +71,12 @@ def abandoned_state(details: dict) -> bool:
 def failure_result(generation: str, details: dict) -> dict:
     """Candidate result row for a failure; `_counter` names the pass tally.
 
-    GH#41931: a named abandoned-tree refusal is a hold with a reported cause,
-    never an unclassified retryable failure; anything else keeps the existing
-    failure outcome.
+    Named abandoned-tree refusals and deterministic preservation limits wait
+    on the hold schedule. Generic dirty-state errors remain failures.
     """
-    if abandoned_state(details):
+    snapshot_limit = (details.get("operation") == "archive-snapshot"
+                      and details.get("reason") == "untracked-payload-limit")
+    if abandoned_state(details) or snapshot_limit:
         return {"generation_id": generation, "status": "held",
                 "_counter": "held", **details}
     return {"generation_id": generation, "status": "unavailable",
@@ -185,6 +186,9 @@ def command_failure(
     text = stderr[-8192:]
     if isinstance(text, bytes):
         text = text.decode("utf-8", errors="replace")
+    if (kind == "snapshot" and details.get("returncode") == 1
+            and text.rstrip("\r\n") == "archive-snapshot: untracked payload exceeds configured limit"):
+        return dict(details, reason="untracked-payload-limit")
     code = _failure_code(text, kind)
     if code:
         details["reason"] = code

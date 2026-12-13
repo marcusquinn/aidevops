@@ -512,6 +512,18 @@ class RetirementContract(unittest.TestCase):
         self.assertEqual(result["reason"], "git_admin:unfinished_operation")
         self.assertTrue(self.target.exists())
 
+    def test_oversized_untracked_snapshot_is_held_without_retirement(self):
+        self.create()
+        config = self.cleanup_config()
+        with patch.dict(os.environ, {"AIDEVOPS_WORKTREE_ARCHIVE_MAX_UNTRACKED_BYTES": "1"}):
+            report = cleanup_pass(self.store, config, self.output)
+            retry = cleanup_pass(self.store, config, self.output)
+        self.assertEqual((report["held"], report["failed"], report["retired"]), (1, 0, 0), report)
+        self.assertEqual(report["results"][0]["reason"], "untracked-payload-limit")
+        self.assertEqual((retry["hold_deferred"], retry["examined"]), (1, 0), retry)
+        self.assertEqual((self.target / "work.txt").read_text(), "unfinished result")
+        self.assertEqual(self.wip_refs(), [])
+
     def test_snapshot_recovery_hold_is_a_held_refusal(self):
         """GH#42613: aidevops-recovery-hold reports a named class, not unknown_entry."""
         command = [sys.executable, "-E", "-s", "-B",
