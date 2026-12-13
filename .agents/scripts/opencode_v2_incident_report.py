@@ -13,6 +13,8 @@ import re
 import stat
 import sys
 
+from opencode_v2_burst_sequences import bursts
+
 
 UTC = timezone.utc
 FIELD = re.compile(r'([A-Za-z][A-Za-z0-9_.-]*)=("(?:[^"\\]|\\.)*"|[^\s"=]+)(?:\s+|$)')
@@ -117,6 +119,8 @@ class IncidentCounts:
         self.minutes = Counter()
         self.disconnect_minutes = Counter()
         self.supported = 0
+        self.disconnects = []
+        self.starts = []
 
     def watcher(self, at, item):
         event = {"watcher subscribe": "subscriptions", "watcher started": "native_starts",
@@ -143,13 +147,14 @@ class IncidentCounts:
                 self.counts["rapid_reopens"] += 1
                 self.types[kind]["rapid_reopens"] += 1
 
-    def cli(self, _at, item):
+    def cli(self, at, item):
         try:
             args = json.loads(item.get("args", "null"))
         except (ValueError, RecursionError):
             args = None
         if isinstance(args, list) and args[:1] == ["serve"] and "--service" in args:
             self.counts["service_start_attempts"] += 1
+            self.starts.append(at)
             self.candidates.add(item["run"])
         elif not isinstance(args, list):
             self.counts["unclassified_cli_starts"] += 1
@@ -163,7 +168,9 @@ class IncidentCounts:
         self.counts[event] += 1
         if event == "client_disconnections":
             self.disconnect_minutes[at.replace(second=0, microsecond=0)] += 1
-            if item.get("error") == "Event stream stalled":
+            stalled = item.get("error") == "Event stream stalled"
+            self.disconnects.append((at, run, stalled))
+            if stalled:
                 self.counts["client_stalls"] += 1
                 self.stalled.add(run)
 
@@ -216,6 +223,7 @@ def summarize(data, start, end):
         "peak_stop_minute_utc": stamp(min((at for at, value in aggregate.minutes.items() if value == peak), default=None)),
         "peak_stops_per_utc_minute": observed_count(peak),
         "peak_client_disconnections_per_utc_minute": observed_count(max(aggregate.disconnect_minutes.values(), default=0)),
+        "disconnect_sequences": bursts(aggregate.disconnects, aggregate.starts) if supported else None,
         "confirmed_service_replacements": None, "distinct_server_outages": None,
     }
 
@@ -253,6 +261,7 @@ def main():
                            "Rapid reopens pair one stop with the next start of the same run, exact target and type within one second.",
                            "Entries watches are non-recursive; subscriptions are not native lifetimes or skill-only evidence.",
                            "Client runs cannot reliably be joined to detached servers; outages and replacements remain unknown.",
+                           "Disconnect bursts group disconnections at most one second apart across two or more runs; first-event order and start attempts after a burst are not causation or replacements. Process generation changes need independent evidence.",
                            "Timing and log volume do not establish CPU use or stall causation.",
                            "Only v2 key=value records are supported; Rust interpolated messages and v1 formats are not counted."],
     })
