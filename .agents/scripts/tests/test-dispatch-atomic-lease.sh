@@ -234,14 +234,28 @@ test_concurrent_same_login_devices() {
 	return 0
 }
 
+# Move the whole mock history together so a renewal still predates the original
+# deadline. Short real sleeps race the time it takes to start the next helper.
+age_lease_comments() {
+	local root="$1" elapsed="$2"
+	jq -c --argjson elapsed "$elapsed" '
+		def aged: fromdateiso8601 - $elapsed | todateiso8601;
+		.created_at |= aged | .updated_at |= aged
+		| .body |= sub("ts=(?<stamp>[^ ]+)"; "ts=\(.stamp | aged)")
+		| .body |= sub("expires_at=(?<expiry>[0-9]+)"; "expires_at=\((.expiry | tonumber) - $elapsed)")
+	' "$root/state/comments.jsonl" >"$root/state/comments.next"
+	mv "$root/state/comments.next" "$root/state/comments.jsonl"
+	return 0
+}
+
 test_launch_crash_ready_terminal_race() {
 	local root="${TMP_DIR}/lifecycle" token="" terminal_rc=0 ready_rc=0
 	local forged_token="forged-token" forged_body="" forged_claim="" forged_expires_at=""
 	create_mock_gh "$root"
 	PATH="$root/bin:$PATH" MOCK_GH_STATE="$root/state" AIDEVOPS_DEVICE_ID=device-a \
-		DISPATCH_CLAIM_WINDOW=0 DISPATCH_CLAIM_ORPHAN_GRACE=1 \
+		DISPATCH_CLAIM_WINDOW=0 DISPATCH_CLAIM_ORPHAN_GRACE=30 \
 		"$CLAIM" claim 43 owner/repo shared-login >"$root/crash.out" 2>&1
-	sleep 2
+	age_lease_comments "$root" 31
 	if PATH="$root/bin:$PATH" MOCK_GH_STATE="$root/state" "$CLAIM" check 43 owner/repo >/dev/null 2>&1; then
 		fail "launch crash lease did not expire"
 	fi
@@ -560,15 +574,7 @@ test_prelaunch_renewal_covers_slow_startup() {
 	PATH="$root/bin:$PATH" MOCK_GH_STATE="$root/state" AIDEVOPS_DEVICE_ID=device-a \
 		DISPATCH_OVERRIDE_SHARED_LOGIN=ignore \
 		"$CLAIM" transition prelaunch 47 owner/repo "$token" issue-47 60
-	# Age both comments past the original lease, not the renewal. Real sleeps
-	# raced the 3s deadline when process startup consumed the remaining second.
-	jq -c --argjson elapsed 31 '
-		def aged: fromdateiso8601 - $elapsed | todateiso8601;
-		.created_at |= aged | .updated_at |= aged
-		| .body |= sub("ts=(?<stamp>[^ ]+)"; "ts=\(.stamp | aged)")
-		| .body |= sub("expires_at=(?<expiry>[0-9]+)"; "expires_at=\((.expiry | tonumber) - $elapsed)")
-	' "$root/state/comments.jsonl" >"$root/state/comments.next"
-	mv "$root/state/comments.next" "$root/state/comments.jsonl"
+	age_lease_comments "$root" 31 # Only the renewal can still authorize ready.
 	PATH="$root/bin:$PATH" MOCK_GH_STATE="$root/state" AIDEVOPS_DEVICE_ID=device-a \
 		DISPATCH_OVERRIDE_SHARED_LOGIN=ignore \
 		"$CLAIM" transition ready 47 owner/repo "$token" issue-47 30 ||
@@ -627,8 +633,9 @@ test_prelaunch_renewal_is_monotonic_and_coalesced() {
 test_slow_consensus_renews_won_lease_before_handoff() {
 	local root="${TMP_DIR}/slow-consensus" token="" initial_expiry="" renewed_expiry=""
 	create_mock_gh "$root"
+	# Consume more than half the grace, leaving time for the real handoff checks.
 	PATH="$root/bin:$PATH" MOCK_GH_STATE="$root/state" AIDEVOPS_DEVICE_ID=device-a \
-		DISPATCH_CLAIM_WINDOW=4 DISPATCH_CLAIM_ORPHAN_GRACE=6 \
+		DISPATCH_CLAIM_WINDOW=9 DISPATCH_CLAIM_ORPHAN_GRACE=16 \
 		"$CLAIM" claim 56 owner/repo shared-login >"$root/claim.out" 2>"$root/claim.err" ||
 		fail "slow-consensus claim did not win: $(tr '\n' ' ' <"$root/claim.err")"
 	token=$(sed -n 's/.*lease_token=\([^ ]*\).*/\1/p' "$root/claim.out")
@@ -640,7 +647,7 @@ test_slow_consensus_renews_won_lease_before_handoff() {
 	renewed_expiry=$(jq -sr '[.[] | select(.body | contains("DISPATCH_LEASE phase=prelaunch"))] | last.body | capture("expires_at=(?<value>[0-9]+)").value | tonumber' \
 		"$root/state/comments.jsonl")
 	[[ "$renewed_expiry" -gt "$initial_expiry" ]] || fail "slow-consensus renewal did not extend expiry"
-	sleep 3
+	age_lease_comments "$root" 8 # 9 + 8 exceeds the initial 16s, not the renewal.
 	PATH="$root/bin:$PATH" MOCK_GH_STATE="$root/state" AIDEVOPS_DEVICE_ID=device-a \
 		"$CLAIM" transition prelaunch 56 owner/repo "$token" issue-56 30 ||
 		fail "dispatcher renewal after slow consensus saw an unmatched lease"
