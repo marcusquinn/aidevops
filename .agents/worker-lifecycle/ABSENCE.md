@@ -38,9 +38,7 @@ were held as `source-absence-unconfirmed/parent-missing` forever. The cleanup
 pass reconciles such an admission with outcome `parent-retired` (and
 `reason=parent-missing`) only when all of these hold:
 
-- the path and its parent are absent, and the nearest existing ancestor is a
-  real directory equal to `<archive-root>/.producer-transactions` or the
-  worktree base (`AIDEVOPS_WORKTREE_BASE_DIR` or its framework default);
+- the path and its parent are absent below a recognized boundary (below);
 - the path is not a registered canonical repository and not a direct child of
   the worktree base;
 - every registered run is admitted and ended after a refresh, and a creation
@@ -49,6 +47,25 @@ pass reconciles such an admission with outcome `parent-retired` (and
 The rule releases the reservation only, inside the same writer transaction, and
 records `preservation=unverified`. Older readers see one more `outcome` value of
 an existing event type. Explicit `release-vacant-path` keeps the original rules.
+
+Ordinary boundaries are the nearest existing ancestor equal to the real
+`<archive-root>/.producer-transactions` directory or worktree base
+(`AIDEVOPS_WORKTREE_BASE_DIR` or its default), and ephemeral `aidevops-sbx-*`
+sandboxes under the user runtime directory.
+
+For **unplanned absence only**, the whole first subtree must have vanished
+below one of these additional private boundaries (GH#42823):
+
+- the native macOS user temp directory, not `$TMPDIR` or shared `/tmp`;
+- the default `~/.aidevops/.agent-workspace/tmp`, not a workspace override;
+- an archive producer transaction with a private regular `journal.json`,
+  only for its exact `.restore-XXXXXXXX/worktree` layout.
+
+The boundary must be a canonical, user-owned mode-0700 directory. Cleanup
+pins it across owner refresh and rechecks its identity, permissions and the
+missing subtree at commit. An existing job directory or dangling link blocks
+this rule. The location does **not** identify a remover: the absence remains
+visible in attribution and does not count as retirement.
 
 New admissions serialize against the writer transaction. A racing owner or changed
 directory produces a retry, not a terminal outcome. Journal and admission release
