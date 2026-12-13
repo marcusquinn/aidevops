@@ -748,11 +748,12 @@ _cmd_run_prepare_retry() {
 		return 0
 	fi
 
-	# GH#36698: model_unavailable was backed off for this model only, so the
-	# exact-tier reselection below picks the next same-tier candidate.
+	# GH#36698 / GH#42875: model_unavailable (model-scoped) and quota_exceeded
+	# (provider-scoped) were backed off, so exact-tier reselection picks the next
+	# healthy same-tier candidate immediately within this dispatch.
 	if [[ "$_run_failure_reason" != "access_denied" && "$_run_failure_reason" != "auth_error" && "$_run_failure_reason" != "rate_limit" && \
-		"$_run_failure_reason" != "provider_error" && "$_run_failure_reason" != "model_unavailable" && \
-		"$_run_failure_reason" != "startup_no_model_activity" ]]; then
+		"$_run_failure_reason" != "quota_exceeded" && "$_run_failure_reason" != "provider_error" && \
+		"$_run_failure_reason" != "model_unavailable" && "$_run_failure_reason" != "startup_no_model_activity" ]]; then
 		_cmd_run_finish "$session_key" "$_HRW_STATUS_FAIL"
 		return "$attempt_exit"
 	fi

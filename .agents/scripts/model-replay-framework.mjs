@@ -40,6 +40,7 @@ function runtimeContractFileNames() {
     "headless-private-output-filter.py",
     "headless-runtime-provider-classifier.py",
     "headless_runtime_provider_events.py",
+    "headless_runtime_retry_after.py",
     "network-tier-helper.sh",
     "resource-metrics-helper.sh",
     "sandbox-exec-env.sh",

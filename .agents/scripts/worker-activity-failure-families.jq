@@ -8,8 +8,9 @@ def _wah_is_premature_exit:
     | not)
   and (.result == "premature_exit" or .launch_failure_cause == "model_stopped_before_completion");
 def _wah_failure_family:
-  if ((.result // "") | test("rate_limit"))
-    or ((.failure_reason // "") | test("rate_limit"))
+  if ((.result // "") | test("rate_limit|quota_exceeded"))
+    or ((.failure_reason // "") | test("rate_limit|quota_exceeded"))
+    or (.provider_error_type == "quota_exceeded")
     or (.provider_status == "429") then "rate-limit"
   elif (.launch_failure_cause == "elapsed_cap_while_active")
     or (.kill_reason == "hard_kill_cap_active") then "elapsed-cap-active"

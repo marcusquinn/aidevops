@@ -624,16 +624,35 @@ _finish_run_attempt_rate_limit_fast() {
 	_run_result_label="rate_limit_fast"
 	local suppress_backoff_details=0
 	_headless_run_is_ephemeral "$role" && suppress_backoff_details=1
+	local quota_reason="quota_exceeded"
+	local fast_backoff_reason="rate_limit" fast_provider_type="rate_limit" fast_provider_status="429"
+	local fast_launch_cause="provider_rate_limited"
+	if [[ -f "$output_file" ]] && declare -F _classify_trusted_provider_failure >/dev/null 2>&1; then
+		local fast_classification="" fast_reason="" fast_type="" fast_status="" _fast_src="" _fast_pat=""
+		fast_classification=$(_classify_trusted_provider_failure "$output_file" 2>/dev/null) || fast_classification=""
+		if [[ -n "$fast_classification" ]]; then
+			IFS=$'\t' read -r fast_reason fast_type fast_status _fast_src _fast_pat <<<"$fast_classification"
+			if [[ "$fast_reason" == "$quota_reason" ]]; then
+				fast_backoff_reason="$quota_reason"
+				fast_provider_type="${fast_type:-$quota_reason}"
+				fast_provider_status="${fast_status:-429}"
+				fast_launch_cause="provider_quota_exceeded"
+			fi
+		fi
+	fi
 	if [[ "$role" != "$HEADLESS_ROLE_MODEL_REPLAY" ]]; then
-		record_provider_backoff "$provider" "rate_limit" "$output_file" "$selected_model" "$suppress_backoff_details" || true
+		if [[ "$fast_backoff_reason" == "$quota_reason" ]] && declare -F attempt_pool_recovery >/dev/null 2>&1; then
+			attempt_pool_recovery "$provider" "$fast_backoff_reason" "$output_file" || true
+		fi
+		record_provider_backoff "$provider" "$fast_backoff_reason" "$output_file" "$selected_model" "$suppress_backoff_details" || true
 	fi
 	_hrw_reconcile_session_permission_blockers "$session_key" "$_run_result_label"
 	rm -f "$_rl_fast_sentinel" "$output_file" "$permission_request_file" 2>/dev/null || true
 	_run_permission_request_file=""
 	unset AIDEVOPS_PERMISSION_REQUEST_FILE
 	_run_failure_reason="$_run_result_label"
-	_run_provider_error_type="rate_limit"
-	_run_provider_status="429"
+	_run_provider_error_type="$fast_provider_type"
+	_run_provider_status="$fast_provider_status"
 	_run_runtime_error_type=""
 	_run_classification_source="rate_limit_fast_monitor"
 	_run_classification_pattern="rate_limit_fast_sentinel"
@@ -648,7 +667,7 @@ _finish_run_attempt_rate_limit_fast() {
 	append_runtime_metric "$role" "$session_key" "$selected_model" "$provider" "$_run_result_label" "0" "$_run_failure_reason" "0" "$rate_limit_duration_ms" \
 		"${WORKER_ISSUE_NUMBER:-}" "${DISPATCH_REPO_SLUG:-}" "$metric_work_dir" "$metric_output_file" "$metric_session_id" \
 		"${_run_provider_error_type:-}" "${_run_provider_status:-}" "${_run_runtime_error_type:-}" "${_run_classification_source:-}" "${_run_classification_pattern:-}" \
-		"provider_rate_limited" "${_metric_kill_reason}" "rotate_provider_or_wait_for_reset"
+		"$fast_launch_cause" "${_metric_kill_reason}" "rotate_provider_or_wait_for_reset"
 	return 80
 }
 
