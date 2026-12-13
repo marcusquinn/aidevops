@@ -36,15 +36,15 @@ do not pretend ingestion alone solves lost admission end to end.
 python3 -B -m worker_lifecycle.registry --state-dir /absolute/state attribution [--since ISO8601] [--path /absolute/worktree] [--json]
 ```
 
-Opens the registry with `mode=ro` and never takes the cleanup lock, so it runs
-while a cleanup pass is active. Reports removals per day per remover
-(`registry` = `worktree-retired`, `reclaim` = `reclaim-removed`, `legacy` =
-`reconstructible-worktree-retired`), every `worktree-absence-reconciled` since
-`--since` (default 7 days) with its earlier removal event for the same path, and
-the **unattributed** rows with none (manual `git worktree remove`, or
-`worktree-helper.sh clean`, which logs to `cleanup_worktrees.log` but writes no
-registry event). `--path` lists the full event history for one path. Compacted
-events are not read; the report states the earliest event still in the journal.
+Uses `mode=ro` without the cleanup lock. Daily counts since `--since` (default 7 days):
+`registry` = `worktree-retired`, `reclaim` = `reclaim-removed`, `legacy` =
+`reconstructible-worktree-retired`. Each `worktree-absence-reconciled` lists its
+earlier same-path removal or is **unattributed** (e.g. manual removal or
+`worktree-helper.sh clean`, logged separately in `cleanup_worktrees.log`).
+`restore-proof` identifies a producer's own verification copy only when its
+post-removal receipt matches the sealed creation, slot and generation. It is not
+a cleanup pass or preservation proof. No backfill. `--path` lists one path's
+history; the report gives the earliest retained event and omits compacted events.
 
 ## Cleanup hold policy (GH#42174)
 
