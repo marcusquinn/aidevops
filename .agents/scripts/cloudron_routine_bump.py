@@ -193,15 +193,7 @@ def secondary_tag_version(tag, entry, label):
     return tag[len(prefix):]
 
 
-def check_secondary(doc, policy, classes):
-    """A signed secondary_images entry authorizes an independent image bump (package patch only)."""
-    from cloudron_pinned_changes import secondary_from_ok
-    finding = doc.get("finding_secondary")
-    require(isinstance(finding, dict) and set(finding) == {"repository", "version"}, "malformed secondary finding")
-    entries = [item for item in secondary_images(policy) if item["repository"] == finding["repository"]]
-    require(len(entries) == 1, "secondary image is not declared in the signed policy")
-    entry = entries[0]
-    changelogs, pinned, checks = (classes[key] for key in POLICY_FILE_CLASSES)
+def secondary_changed_names(doc, changelogs, pinned, checks):
     files = doc.get("files")
     require(isinstance(files, list) and 0 < len(files) <= MAX_FILES, "changed file list is empty or too large")
     names = []
@@ -213,7 +205,10 @@ def check_secondary(doc, policy, classes):
         require(name == MANIFEST or name in changelogs | pinned | checks, name + ": outside the standing policy")
         names.append(name)
     require(len(set(names)) == len(names) and MANIFEST in names, "the manifest must change exactly once")
-    contents = doc.get("contents")
+    return files, names
+
+
+def secondary_manifest_versions(contents):
     base_manifest = decode_json(file_text(contents, MANIFEST, "base"))
     head_manifest = decode_json(file_text(contents, MANIFEST, "head"))
     require(isinstance(base_manifest, dict) and isinstance(head_manifest, dict), "manifest must be an object")
@@ -224,15 +219,20 @@ def check_secondary(doc, policy, classes):
     # aidevops:trust-boundary — a secondary bump changes nothing else in the manifest, upstreamVersion included.
     require({k: v for k, v in base_manifest.items() if k != "version"} == {k: v for k, v in head_manifest.items() if k != "version"},
             "secondary bump may change only the package version in the manifest")
-    new_secondary = finding["version"]
-    version_tuple(new_secondary, PACKAGE_VERSION, "secondary finding version")
+    return old_version, new_version
+
+
+def secondary_registry_proof(doc, entry):
     proof = doc.get("pin_proof")
     secondary = proof.get("secondary") if isinstance(proof, dict) else None
     require(isinstance(secondary, dict) and secondary.get("repository") == entry["repository"]
             and isinstance(secondary.get("registry"), dict), "secondary registry proof is missing")
     registry = secondary["registry"]
     require(all(isinstance(k, str) and matches_digest(v) for k, v in registry.items()), "secondary registry proof is invalid")
-    new_tuple_sec = tuple(int(part) for part in new_secondary.split("."))
+    return registry
+
+
+def secondary_base_version(names, pinned, contents, entry):
     old_secondary = None
     old_tag = None
     for name in names:
@@ -245,11 +245,35 @@ def check_secondary(doc, policy, classes):
                 require(old_secondary in (None, found), "multiple secondary image versions in the base")
                 old_secondary, old_tag = found, tag
     require(old_secondary is not None, "no changed pinned file references the secondary image")
+    return old_secondary, old_tag
+
+
+def check_secondary_increase(old_secondary, new_secondary, entry):
     old_tuple_sec = version_tuple(old_secondary, PACKAGE_VERSION, "base secondary version")
+    new_tuple_sec = tuple(int(part) for part in new_secondary.split("."))
     require(new_tuple_sec > old_tuple_sec, "secondary version must increase")
     require(new_tuple_sec[0] == old_tuple_sec[0], "a major secondary bump needs a per-release signature")
     require(old_tuple_sec[0] > 0 or new_tuple_sec[1] == old_tuple_sec[1] or entry["zero_minor"],
             "a 0.x minor secondary bump needs a per-release signature")
+
+
+def check_secondary(doc, policy, classes):
+    """A signed secondary_images entry authorizes an independent image bump (package patch only)."""
+    from cloudron_pinned_changes import secondary_from_ok
+    finding = doc.get("finding_secondary")
+    require(isinstance(finding, dict) and set(finding) == {"repository", "version"}, "malformed secondary finding")
+    entries = [item for item in secondary_images(policy) if item["repository"] == finding["repository"]]
+    require(len(entries) == 1, "secondary image is not declared in the signed policy")
+    entry = entries[0]
+    changelogs, pinned, checks = (classes[key] for key in POLICY_FILE_CLASSES)
+    files, names = secondary_changed_names(doc, changelogs, pinned, checks)
+    contents = doc.get("contents")
+    old_version, new_version = secondary_manifest_versions(contents)
+    new_secondary = finding["version"]
+    version_tuple(new_secondary, PACKAGE_VERSION, "secondary finding version")
+    registry = secondary_registry_proof(doc, entry)
+    old_secondary, old_tag = secondary_base_version(names, pinned, contents, entry)
+    check_secondary_increase(old_secondary, new_secondary, entry)
     new_tag = entry["tag_prefix"] + new_secondary
     require(old_secondary not in (old_version, new_version) and new_secondary not in (old_version, new_version),
             "package and secondary versions are ambiguous")
