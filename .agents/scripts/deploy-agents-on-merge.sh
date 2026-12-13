@@ -510,6 +510,7 @@ runtime_config_changes_detected() {
 			.agents/scripts/lib/antigravity_apparmor.py | \
 			.agents/scripts/lib/antigravity_plugin_fs.py | \
 			.agents/scripts/lib/antigravity_plugin_render.py | \
+			.agents/scripts/lib/antigravity_skills_manifest.py | \
 			.agents/hooks/antigravity_lifecycle.py | \
 			.agents/scripts/mcp-config-adapter.sh | \
 			.agents/scripts/prompt-injection-adapter.sh | \

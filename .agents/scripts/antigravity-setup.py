@@ -22,9 +22,9 @@ from lib.antigravity_plugin_fs import (  # noqa: E402
     collect_command_sources,
     prune_stale_files,
     read_version,
-    reconcile_codex_skill_excludes,
     write_changed,
 )
+from lib.antigravity_skills_manifest import reconcile_codex_skill_excludes  # noqa: E402
 from lib.antigravity_plugin_render import (  # noqa: E402
     MAX_RULE_BYTES,
     PLUGIN_LOGO_SVG,
