@@ -257,7 +257,7 @@ _stale_recovery_latest_tick_ts_from_pages() {
 		| (if ($numeric | length) > 0 then $numeric else $ticks end)
 		| sort_by(.created_at, .id) | last
 		| if . == null then empty else
-			(.body // "" | capture("<!-- stale-recovery-checked-through:(?<ts>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z) -->")?.ts) // .created_at // empty
+			(.body // "" | capture("<!-- stale-recovery-checked-through:(?<ts>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z) -->")? | .ts) // .created_at // empty
 		end
 	' 2>/dev/null || true
 	return 0
