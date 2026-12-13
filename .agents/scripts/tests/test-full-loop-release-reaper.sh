@@ -308,6 +308,26 @@ if (
 fi
 check "remove_worktree_path_permanently logs lifecycle-refused skip" "$skip_log_ok"
 
+# 12. GH#42833: _full_loop_release_repo_in_cleanup_scope refuses creating
+# registered release worktrees when the lifecycle registry is active and the
+# canonical repository is outside repos.json explicit cleanup scope.
+scope_preflight_ok="false"
+if (
+	export AIDEVOPS_LIFECYCLE_DISABLED=0
+	export AIDEVOPS_PRIVATE_WORKLOAD=0
+	export AIDEVOPS_LIFECYCLE_STATE_DIR="$ROOT/lifecycle-state"
+	mkdir -p "$AIDEVOPS_LIFECYCLE_STATE_DIR" "$HOME/.config/aidevops"
+	printf '{"initialized_repos":[]}\n' >"$HOME/.config/aidevops/repos.json"
+	! _full_loop_release_repo_in_cleanup_scope "$REPO" 2>/dev/null &&
+		jq -cn --arg p "$REPO" '{"initialized_repos":[{"slug":"test/repo","path":$p,"pulse":false,"maintenance":false,"local_only":true}]}' >"$HOME/.config/aidevops/repos.json" &&
+		! _full_loop_release_repo_in_cleanup_scope "$REPO" 2>/dev/null &&
+		jq -cn --arg p "$REPO" '{"initialized_repos":[{"slug":"test/repo","path":$p,"pulse":false,"maintenance":false,"local_only":false}]}' >"$HOME/.config/aidevops/repos.json" &&
+		_full_loop_release_repo_in_cleanup_scope "$REPO" 2>/dev/null
+); then
+	scope_preflight_ok="true"
+fi
+check "release cleanup-scope preflight guards unregistered and local_only repos (GH#42833)" "$scope_preflight_ok"
+
 if [[ "$FAILURES" -ne 0 ]]; then
 	printf '%s failure(s)\n' "$FAILURES"
 	exit 1
