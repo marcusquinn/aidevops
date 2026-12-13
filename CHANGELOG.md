@@ -10,6 +10,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.412] - 2026-12-13
+
+### Added
+
+- support OpenCode Mobile wildcard binds and pairing docs (#42891)
+
+### Changed
+
+- Documentation: refresh static star history (#42884)
+
+### Fixed
+
+- align pulse-routine-run-now.sh ROUTINE_STATE_FILE with Pulse (#42889)
+- add service, managed, and rune to OPENCODE_MODES (#42890)
+
 ## [3.39.411] - 2026-12-13
 
 ### Added
