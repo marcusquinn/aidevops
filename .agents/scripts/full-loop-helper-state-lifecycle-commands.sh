@@ -467,6 +467,50 @@ _full_loop_status_receipt_projection() {
 	return $?
 }
 
+# GH#42818: the service can disappear without running an exit hook. Record
+# observations, never arguments or authority to replay them. Isolate load_state
+# from the submitting shell's options and keep diagnostics off its PR output.
+_full_loop_submission_checkpoint() {
+	local stage="$1" pr="${2:-}" owner="$$"
+	[[ "${HEADLESS:-false}" == false ]] && is_loop_active || return 0
+	(
+		load_state || exit 1
+		[[ "$HEADLESS" == false && "$EXECUTOR_STATUS" == "$_FULL_LOOP_EXECUTOR_INITIALIZED" &&
+			-n "$RUN_ID" && -z "$PR_NUMBER" ]] || exit 0
+		local tmp="" head=""
+		head=$(git rev-parse --verify HEAD) || exit 1
+		tmp=$(mktemp "${STATE_DIR}/.submission.XXXXXX") || exit 1
+		jq -cn --arg run "$RUN_ID" --arg session "${OPENCODE_SESSION_ID:-}" \
+			--argjson pid "$owner" --arg stage "$stage" --arg head "$head" --arg pr "$pr" \
+			'{run_id:$run,session:$session,pid:$pid,stage:$stage,head:$head,pr:$pr}' >"$tmp" &&
+			mv "$tmp" "${STATE_DIR}/full-loop.submission.json"
+	) || print_warning "Could not record interactive submission progress" >&2
+	return 0
+}
+
+# Never infer that the next operation did not happen. A lost acknowledgement
+# can leave a remote branch or PR one step ahead of the last local observation.
+_full_loop_submission_recovery() {
+	local file="${STATE_DIR}/full-loop.submission.json" row="" pid="" stage="" head="" pr=""
+	[[ -f "$file" && ! -L "$file" && -n "$RUN_ID" && -z "$PR_NUMBER" && "$HEADLESS" == false ]] || return 1
+	row=$(jq -er --arg run "$RUN_ID" 'select(.run_id == $run) | [.pid,.stage,.head,.pr] | @tsv' "$file" 2>/dev/null) || return 1
+	IFS=$'\t' read -r pid stage head pr <<<"$row"
+	[[ "$pid" =~ ^[1-9][0-9]*$ && "$head" =~ ^[a-f0-9]{40}$ ]] || return 1
+	kill -0 "$pid" 2>/dev/null && return 1
+	case "$stage" in
+	committed) status_next_action="compare-head-with-remote-and-check-existing-pr" ;;
+	pushed) status_next_action="verify-pushed-head-and-check-existing-pr" ;;
+	pr-observed)
+		[[ "$pr" =~ ^[1-9][0-9]*$ ]] || return 1
+		status_next_action="verify-and-continue-existing-pr"
+		;;
+	*) return 1 ;;
+	esac
+	recovery=$(jq -cn --arg stage "$stage" --arg head "$head" --arg pr "$pr" \
+		'{last_confirmed:$stage,head:$head,observed_pr:$pr}') || return 1
+	return 0
+}
+
 cmd_status() {
 	is_loop_active || {
 		if [[ "${1:-}" == "--json" ]]; then
@@ -528,15 +572,22 @@ cmd_status() {
 			status_next_action="complete"
 		fi
 	fi
+	local recovery=""
+	if [[ "$observed_status" == "$_FULL_LOOP_EXECUTOR_INITIALIZED" && "$executor_completion_state" == "$_FULL_LOOP_EXECUTOR_IN_PROGRESS" ]] &&
+		_full_loop_submission_recovery; then
+		observed_status="stopped"
+	fi
 	if [[ "${1:-}" == "--json" ]]; then
 		jq -cn --arg run_id "$RUN_ID" --arg phase "$CURRENT_PHASE" --arg phase_status "$PHASE_STATUS" \
+			--arg recovery "$recovery" \
 			--arg executor_status "$observed_status" --arg next_action "$status_next_action" --arg pr_number "${PR_NUMBER:-}" \
 			--arg executor_completion_state "$executor_completion_state" --arg resource_cleanup_state "$resource_cleanup_state" \
 			--arg cleanup_worktree "$cleanup_worktree" \
 			--arg heartbeat_at "${heartbeat_timestamp:-${HEARTBEAT_AT:-}}" \
 			--argjson phase_is_historical "$phase_is_historical" \
 			--argjson revision "$STATE_REVISION" --argjson attempts "$PHASE_ATTEMPT" --argjson manual_resumes "$MANUAL_RESUME_COUNT" \
-			'{run_id:$run_id,phase:$phase,phase_status:$phase_status,phase_is_historical:$phase_is_historical,executor_status:$executor_status,executor_completion_state:$executor_completion_state,resource_cleanup_state:$resource_cleanup_state,cleanup_worktree:$cleanup_worktree,heartbeat_at:$heartbeat_at,next_action:$next_action,pr_number:$pr_number,state_revision:$revision,phase_attempts:$attempts,manual_resumes:$manual_resumes}'
+			'{run_id:$run_id,phase:$phase,phase_status:$phase_status,phase_is_historical:$phase_is_historical,executor_status:$executor_status,executor_completion_state:$executor_completion_state,resource_cleanup_state:$resource_cleanup_state,cleanup_worktree:$cleanup_worktree,heartbeat_at:$heartbeat_at,next_action:$next_action,pr_number:$pr_number,state_revision:$revision,phase_attempts:$attempts,manual_resumes:$manual_resumes}
+			+ (if $recovery == "" then {} else {submission_recovery:($recovery|fromjson)} end)'
 		return 0
 	fi
 	local phase_label="Phase"
@@ -546,6 +597,7 @@ cmd_status() {
 		"$CURRENT_PHASE" "$STARTED_AT" "${PR_NUMBER:-none}" "$HEADLESS" "$(printf '%s\n' "$SAVED_PROMPT" | sed -n '1,3p')"
 	printf 'Executor: %s (%s) | Resource cleanup: %s | Phase status: %s | Attempts: %s | Next: %s\n' \
 		"$observed_status" "$executor_completion_state" "$resource_cleanup_state" "$PHASE_STATUS" "$PHASE_ATTEMPT" "$status_next_action"
+	[[ -z "$recovery" ]] || printf 'Submission stopped; verify remote state before retrying: %s\n' "$recovery"
 	return 0
 }
 

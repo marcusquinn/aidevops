@@ -43,6 +43,7 @@ import { releasePreEditSessionOwnership } from "./pre-edit-check-process.mjs";
 import { createSessionContinuationGuard } from "./session-continuation-guard.mjs";
 import { createV2SessionBusHooks, updateV2SessionTitle } from "./session-bus-v2.mjs";
 import { remoteBusContext } from "./session-bus-plugin.mjs";
+import { createSubmissionNotice } from "./v2-submission-notice.mjs";
 import { createSessionModelStore, createShellEnvHook } from "./shell-env.mjs";
 import {
   appendConversationSystemContext,
@@ -551,11 +552,13 @@ export async function setupAidevopsV2(ctx) {
       hostVersion: runtimeVersion,
       qualityLog,
     });
+    const notifySubmission = createSubmissionNotice(directory, isHeadless(), isRestrictedConversation(conversation));
     await register(registrations, ctx.session.hook("prompt", async (event) => {
       compactionReplay.recordPrompt(event);
       // t18888: after the verbatim record, deliver pending session-bus messages
       // with this turn (V2 has no synthetic user-message parts).
       await sessionBus.prompt(event);
+      notifySubmission(event);
     }));
     // Released 2.0.3 dispatches these hooks separately on the base transcript.
     // Keep framework transformations identical before adding compaction's tail.

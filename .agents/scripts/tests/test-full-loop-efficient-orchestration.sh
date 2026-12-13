@@ -51,6 +51,41 @@ load_state
 [[ -s "${STATE_DIR}/full-loop-events.jsonl" ]] || fail "executor event evidence was not recorded"
 pass "background start never implies an unlaunched executor is running"
 
+# GH#42818: leave each submission boundary without a handoff, then query
+# status from a new process. No service restart, forge or external push.
+(
+	git init -q -b main "${TMP_DIR}/base"
+	git -C "${TMP_DIR}/base" -c user.name=Test -c user.email=test@example.invalid -c commit.gpgsign=false commit -qm base --allow-empty
+	git -C "${TMP_DIR}/base" worktree add -qb submission "${TMP_DIR}/submission"
+	cd "${TMP_DIR}/submission"
+	STATE_DIR=".agents/loop-state"
+	STATE_FILE="${STATE_DIR}/full-loop.local.state"
+	save_state task "interactive fixture"
+	git -c user.name=Test -c user.email=test@example.invalid -c commit.gpgsign=false commit -qm product --allow-empty
+	helper="${SCRIPTS_DIR}/full-loop-helper.sh"
+	_full_loop_submission_checkpoint committed
+	"$helper" status --json | jq -e '.executor_status == "initialized-only" and (has("submission_recovery")|not)' >/dev/null
+	for stage in committed pushed pr-observed; do
+		if [[ "$stage" == pushed ]]; then
+			git push -q "${TMP_DIR}/base" HEAD:refs/heads/submitted
+		fi
+		pr=""
+		[[ "$stage" != pr-observed ]] || pr=77
+		bash -c 'source "$1" help >/dev/null; _full_loop_submission_checkpoint "$2" "$3"; exit 143' \
+			_ "$helper" "$stage" "$pr" && fail "submission was not interrupted" || [[ "$?" == 143 ]]
+		"$helper" status --json | jq -e --arg stage "$stage" --arg head "$(git rev-parse HEAD)" --arg pr "$pr" \
+			'.executor_status == "stopped" and .executor_completion_state == "in-progress" and
+			(.next_action | endswith("existing-pr")) and .pr_number == "" and
+			.submission_recovery == {last_confirmed:$stage,head:$head,observed_pr:$pr}' >/dev/null
+	done
+	save_state pr-review "interactive fixture" 77
+	"$helper" status --json | jq -e '.pr_number == "77" and (has("submission_recovery")|not)' >/dev/null
+	RUN_ID="run-replacement"
+	save_state task "replacement"
+	"$helper" status --json | jq -e '.executor_status == "initialized-only" and (has("submission_recovery")|not)' >/dev/null
+)
+pass "stopped submissions expose read-only recovery without overriding live, handed-off or replacement runs"
+
 _full_loop_acquire_transition_lock || fail "first transition lock acquisition failed"
 _full_loop_acquire_transition_lock || fail "re-entrant transition lock acquisition failed"
 _full_loop_release_transition_lock

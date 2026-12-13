@@ -168,6 +168,7 @@ cmd_commit_and_pr() {
 		footer_non_closing=1
 	commit_full_message=$(_commit_message_with_issue_footer "$commit_message" "$issue_number" "$footer_non_closing")
 	_stage_and_commit "$commit_full_message" || return 1
+	_full_loop_submission_checkpoint committed
 	# GH#33253: prove an explicit --replace-pr's ancestry now, before WIP
 	# finalization or rebase rewrite HEAD and defeat the final guard's ancestry
 	# check below. REPLACEMENT_PR_ANCESTRY_VALIDATED is consulted at that call.
@@ -547,6 +548,7 @@ _commit_and_pr_publish() {
 	# GH#33381: a diverged foreign remote branch is preserved and this work is
 	# published under a replacement name; every later step uses that exact head.
 	branch="${FULL_LOOP_PUSHED_BRANCH:-$branch}"
+	_full_loop_submission_checkpoint pushed
 	local continuation_pr=""
 	if [[ "$parent_issue" -eq 0 ]]; then
 		local final_open_pr_guard_rc=0
@@ -589,6 +591,7 @@ _commit_and_pr_publish() {
 			"$branch" "$issue_number" "$commit_message" >&2
 		return 1
 	}
+	_full_loop_submission_checkpoint pr-observed "$pr_number"
 	if [[ -n "$hold_scope" ]]; then
 		_apply_pr_only_hold "$pr_number" "$repo" "$hold_scope" "$hold_tokens" || return 1
 	fi
