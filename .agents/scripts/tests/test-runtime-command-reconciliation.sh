@@ -24,6 +24,10 @@ printf '%s\n' '# build command' >"$TEST_HOME/.aidevops/agents/commands/aidevops-
 printf '%s\n' '# session command' >"$TEST_HOME/.aidevops/agents/scripts/commands/session-analysis.md"
 
 HOME="$TEST_HOME"
+export AIDEVOPS_AGENTS_DIR="$HOME/.aidevops/agents"
+unset OPENCODE_CONFIG OPENCODE_CONFIG_DIR XDG_CONFIG_HOME
+unset AIDEVOPS_OPENCODE_V2_ROOT AIDEVOPS_OPENCODE_V2_CONFIG_HOME AIDEVOPS_OPENCODE_V2_CONFIG_DIR
+unset AIDEVOPS_INSTALL_OPENCODE2_PREVIEW
 # Pin the V1 profile so shared-config generation does not depend on the host's
 # global opencode binary (absent on CI runners).
 export AIDEVOPS_OPENCODE_PROFILE=v1
@@ -116,6 +120,30 @@ if ! _opencode_command_output_matches_source; then
 	printf '%s\n' 'FAIL: normal runtime generation did not repair deleted command output' >&2
 	exit 1
 fi
+
+# Adding isolated V2 must invalidate an otherwise current shared command cache.
+v2_config="$HOME/.aidevops/runtimes/opencode-v2/config/opencode"
+mkdir -p "$v2_config/commands" "$v2_config/command"
+printf 'private\n' >"$OPENCODE_CMD_DIR/v1-only.md"
+printf 'custom\n' >"$v2_config/commands/session-analysis.md"
+printf 'legacy\n' >"$v2_config/command/agent-review.md"
+if _opencode_command_output_matches_source; then
+	printf 'FAIL: missing isolated V2 commands passed parity verification\n' >&2
+	exit 1
+fi
+_generate_for_runtime opencode commands >/dev/null
+for name in review-issue-pr full-loop aidevops-full-loop aidevops-build-plus; do
+	[[ "$v2_config/commands/$name.md" -ef "$OPENCODE_CMD_DIR/$name.md" ]]
+done
+[[ ! -e "$v2_config/commands/v1-only.md" && ! -e "$v2_config/commands/agent-review.md" ]]
+grep -qx custom "$v2_config/commands/session-analysis.md"
+rm "$OPENCODE_CMD_DIR/review-issue-pr.md"
+if _opencode_command_output_matches_source; then
+	printf 'FAIL: missing inline /review-issue-pr passed parity verification\n' >&2
+	exit 1
+fi
+_generate_for_runtime opencode commands >/dev/null
+grep -qx 'agent: Build+' "$v2_config/commands/review-issue-pr.md"
 
 FAIL_GENERATOR="$TEST_ROOT/fail-generator.sh"
 printf '%s\n' '#!/usr/bin/env bash' 'exit 9' >"$FAIL_GENERATOR"

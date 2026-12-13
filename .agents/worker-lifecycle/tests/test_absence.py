@@ -210,6 +210,64 @@ class AbsenceContract(unittest.TestCase):
         self.assertEqual(report["results"][0]["outcome"], "parent-retired")
         self.assertFalse(self.reserved())
 
+    def scratch(self):
+        anchor = self.root / ".aidevops" / ".agent-workspace" / "tmp"
+        anchor.mkdir(mode=0o700, parents=True)
+        return anchor
+
+    def test_private_scratch_requires_ended_runs_and_preserves_history(self):
+        self.retired_parent(self.scratch())
+        explicit = absence.reconcile_absence(self.store, self.target, self.generation)
+        self.assertEqual(explicit["status"], "source-absence-unconfirmed")
+        result = self.cleanup()["results"][0]
+        self.assertEqual(result["outcome"], "parent-retired")
+        self.assertEqual(result["preservation"], "unverified")
+        self.assertFalse(result["cleanup_authorized"])
+        self.assertNotIn("restore_proof", result)
+        self.assertFalse(self.reserved())
+        self.assertEqual(self.cleanup()["examined"], 0)
+
+    def test_scratch_live_owner_stays_reserved(self):
+        self.retired_parent(self.scratch(), live=True)
+        self.assertEqual(self.cleanup()["results"][0]["status"], "waiting-for-runs")
+        self.assertTrue(self.reserved())
+
+    def test_replaced_scratch_root_cannot_confirm_absence(self):
+        anchor = self.scratch()
+        self.retired_parent(anchor)
+        native = absence._commit_absence
+
+        def replace(*args):
+            anchor.rename(anchor.with_name("original"))
+            anchor.mkdir(mode=0o700)
+            return native(*args)
+
+        with patch.object(absence, "_commit_absence", side_effect=replace):
+            self.assertEqual(self.cleanup()["results"][0]["status"], "retry-required")
+        self.assertTrue(self.reserved())
+
+    def test_private_scratch_requires_entire_job_gone(self):
+        anchor = self.scratch()
+        self.retired_parent(anchor)
+        (anchor / "removed tree").mkdir()
+        self.assertEqual(self.cleanup()["results"][0]["status"], "source-absence-unconfirmed")
+        self.assertTrue(self.reserved())
+
+    def test_missing_proof_slot_below_surviving_transaction(self):
+        transaction = self.output / ".producer-transactions" / ("a" * 64)
+        transaction.mkdir(mode=0o700, parents=True)
+        journal = transaction / "journal.json"
+        journal.touch(mode=0o600)
+        self.target = transaction / ".restore-abc12345" / "worktree"
+        self.target.parent.mkdir()
+        self.missing()
+        self.target.parent.rmdir()
+        result = self.cleanup()["results"][0]
+        self.assertEqual(result["outcome"], "parent-retired")
+        self.assertNotIn("restore_proof", result)
+        self.assertTrue(journal.is_file())
+        self.assertFalse(self.reserved())
+
     def test_live_owner_below_retired_parent_is_not_reconciled(self):
         self.retired_parent(self.output / ".producer-transactions", live=True)
         report = self.cleanup()

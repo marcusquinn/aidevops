@@ -102,7 +102,7 @@ export class Turns {
       if (state.turns[token] !== turn) return;
       turn.uptoId = uptoId; // persisted before sending so a crash can reconcile with the session
       ctx.save();
-      await ctx.oc.promptAsync(turn.sessionId, { text, system, agent: ctx.agent, model: ctx.model });
+      await ctx.oc.promptAsync(turn.sessionId, { text, system, agent: ctx.agent, model: ctx.model, variant: ctx.variant });
       if (state.turns[token] !== turn) return;
       Object.assign(turn, { promptedAt: Date.now(), progressAt: Date.now() });
       rs.deliveredId = uptoId;
@@ -126,7 +126,7 @@ export class Turns {
     await sleep(1500);
     if (ctx.state.turns[turn.token] !== turn || turn.cancelRequested) return; // stopped or replaced during the wait
     const text = `[chat-agent turn:${turn.id} resume:${turn.resumes}] Your previous run on this request stopped before finishing (${reason}). Continue from where you left off, then give your final reply for the channel.`;
-    await ctx.oc.promptAsync(turn.sessionId, { text, agent: ctx.agent, model: ctx.model });
+    await ctx.oc.promptAsync(turn.sessionId, { text, agent: ctx.agent, model: ctx.model, variant: ctx.variant });
     Object.assign(turn, { promptedAt: Date.now(), progressAt: Date.now() });
     ctx.save();
   }

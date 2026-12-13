@@ -23,7 +23,7 @@ import { FileScope } from "./chat-agent-broker-files.mjs";
 import { BrokerError, cleanRel, scopeRoots } from "./chat-agent-broker-paths.mjs";
 import { loadKey, send, readBody } from "./chat-agent-broker-http.mjs";
 import { IssueDesk } from "./chat-agent-broker-issues.mjs";
-import { DataDesk } from "./chat-agent-broker-data.mjs";
+import { DataDesk, userGroups } from "./chat-agent-broker-data.mjs";
 import { brokerPromptSection } from "./chat-agent-broker-prompt.mjs";
 
 const AUDIENCE_CACHE_MS = 60000;
@@ -100,7 +100,10 @@ export class Broker {
     return turn;
   }
 
-  /** {users, unknown}: everyone who reads this channel. Unknown participants fail file scope closed. */
+  /**
+   * {users, unknown, groups}: everyone who reads this channel, and each user's Nextcloud groups
+   * from the reconciled roles (missing → []). Unknown participants fail file scope closed.
+   */
   async audience(token) {
     const hit = this.audiences.get(token);
     if (hit && Date.now() - hit.at < AUDIENCE_CACHE_MS) return hit.value;
@@ -113,7 +116,8 @@ export class Broker {
       if (!found) unknown.push(`${p.actorType}:${p.displayName || p.actorId}`);
       for (const u of found || []) if (u !== uid) users.add(u);
     }
-    const value = { users: [...users].sort(), unknown };
+    const sorted = [...users].sort();
+    const value = { users: sorted, unknown, groups: userGroups(sorted, roles) };
     this.audiences.set(token, { at: Date.now(), value });
     return value;
   }
@@ -161,7 +165,7 @@ export class Broker {
       unknownParticipants: aud.unknown,
       fileRoots: this.files ? roots : null,
       issues: this.issues ? { repo: this.issues.repo, filedThisTurn: turn.issuesFiled || [], held: !this.issues.maintainerTurn(turn) } : null,
-      data: this.data ? { teamQueries: aud.unknown.length === 0 } : null,
+      data: this.data ? { teamQueries: aud.unknown.length === 0, queriesHere: await this.data.allowed(aud) } : null,
     };
     if (this.files && reason) body.fileScopeClosed = reason;
     return { body };

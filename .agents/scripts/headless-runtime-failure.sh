@@ -1114,11 +1114,24 @@ _hrff_project_blocked_exit() {
 	printf -v issue_endpoint 'repos/%s/issues/%s' "$repo_slug" "$issue_number"
 	issue_json=$(gh api "$issue_endpoint" 2>/dev/null) || return 1
 	jq -e --arg open "$_HRFF_OPEN_ISSUE_STATE" '.state == $open and .pull_request == null' <<<"$issue_json" >/dev/null 2>&1 || return 1
-	# Origin is authorship, not ownership: preserve another live assignee, not
-	# every task that was originally briefed by an interactive session.
+	# A scope-blocked worker can have published its own review checkpoint
+	# before releasing. That PR still fences duplicate dispatch, but retaining
+	# in-review here hides the terminal observation from blocked intake.
 	if jq -e --arg runner "$runner_name" 'any(.assignees[]?; .login != $runner)
-		or ([.labels[]?.name] | any(. == "status:in-review" or . == "status:done"))' <<<"$issue_json" >/dev/null; then
+		or any(.labels[]?; .name == "status:done")' <<<"$issue_json" >/dev/null; then
 		return 0
+	fi
+	if jq -e 'any(.labels[]?; .name == "status:in-review")' <<<"$issue_json" >/dev/null; then
+		jq -e --arg runner "$runner_name" '
+			$runner != "" and [.assignees[].login] == [$runner] and
+			([.labels[].name] | index("auto-dispatch") != null and
+				(map(select(startswith("status:"))) == ["status:in-review"]) and
+				(all(. != "no-auto-dispatch" and . != "hold-for-review" and . != "needs-maintainer-review")))
+		' <<<"$issue_json" >/dev/null || return 0
+		case "$(_terminal_blocker_reason "${AIDEVOPS_TERMINAL_BLOCKER_FINGERPRINT:-}")" in
+		files_scope_excluded | missing_files_scope) ;;
+		*) return 0 ;;
+		esac
 	fi
 	_hrff_apply_missing_secret_gates "$issue_number" "$repo_slug" || return 1
 	while IFS= read -r status; do

@@ -24,7 +24,7 @@ tools:
 - **Helper**: `accessibility-helper.sh` — Lighthouse, pa11y, Playwright contrast, WAVE API, email, contrast calc
 - **Audit Helper**: `accessibility-audit-helper.sh` — axe-core, WAVE API, WebAIM contrast, Lighthouse
 - **Commands (helper)**: `audit` | `lighthouse` | `pa11y` | `playwright-contrast` | `wave` | `email` | `contrast` | `bulk`
-- **Commands (audit)**: `axe` | `wave` | `contrast` | `compare` | `status`
+- **Commands (audit)**: `axe` | `wave` | `contrast` | `compare` | `css-trial` | `status`
 - **Install**: either helper's `install-deps` command
 - **Standards**: WCAG 2.1 A, AA (default), AAA
 - **Reports**: `~/.aidevops/reports/accessibility/` and `~/.aidevops/reports/accessibility-audit/`
@@ -41,6 +41,7 @@ tools:
 | **Playwright contrast** | helper | Computed style analysis, all visible elements | ~5-15s |
 | **WAVE API** | both | Full analysis incl. CSS/JS-rendered content | ~2-5s |
 | **@axe-core/cli** | audit | Standalone axe scanner | ~10s |
+| **CSS trial (`css-trial`)** | audit | Paired before/after CSS axe + element screenshot diff (`--with-axe`) | ~5-15s |
 | **WebAIM Contrast API** | audit | Colour contrast check (no key required) | Instant |
 | **Email checker** | helper | HTML email a11y (static analysis) | <1s |
 | **Contrast calculator** | helper | WCAG contrast ratio for color pairs | Instant |
@@ -107,7 +108,16 @@ accessibility-audit-helper.sh axe https://example.com wcag2aa,wcag21aa
 accessibility-audit-helper.sh wave https://example.com                   # requires WAVE_API_KEY
 accessibility-audit-helper.sh contrast '#333333' '#ffffff'               # WebAIM, no key
 accessibility-audit-helper.sh compare https://example.com               # multi-engine comparison
+accessibility-audit-helper.sh css-trial --width 390 --rules target-size \
+  --css 'a[rel="bookmark"]{display:inline-block}' \
+  --probe 'a[rel="bookmark"]' --shot 'header' https://example.com        # paired CSS + pixel-diff trial (requires Playwright --with-axe)
 accessibility-audit-helper.sh status                                     # check installed engines
+```
+
+To enable `css-trial`, install `@axe-core/playwright` into the framework-owned Playwright runtime:
+
+```bash
+node ~/.aidevops/agents/scripts/playwright-runtime.mjs install --with-axe
 ```
 
 ## WCAG 2.1 Quick Reference

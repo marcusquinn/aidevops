@@ -1738,9 +1738,23 @@ _dispatch_product_reservation_slots() {
 	local max_workers="$1" active_workers="$2" available_slots="$3"
 	local pct="${PRODUCT_RESERVATION_PCT:-60}" product_active=0 target=0 required=0
 	local repos_file="${REPOS_JSON:-}" ledger="${AIDEVOPS_DISPATCH_LEDGER_DIR:-${HOME}/.aidevops/.agent-workspace/tmp}/dispatch-ledger.jsonl"
-	if [[ ! -f "$repos_file" ]] || ! jq -e --arg product "$_DISPATCH_PRIORITY_PRODUCT" 'any(.initialized_repos[]?;
-		.pulse == true and .maintenance != false and .priority == $product and
-		(.local_only // false) == false and (.slug // "") != "")' "$repos_file" >/dev/null 2>&1; then
+	local repo_flags="" has_product=0 has_ordinary=0
+	if [[ -f "$repos_file" ]]; then
+		repo_flags=$(jq -r --arg product "$_DISPATCH_PRIORITY_PRODUCT" '
+			[(.initialized_repos // [])[]? | select(
+				.pulse == true and .maintenance != false and
+				(.local_only // false) == false and (.slug // "") != ""
+			)] as $eligible |
+			[
+				(if any($eligible[]; .priority == $product) then 1 else 0 end),
+				(if any($eligible[]; (.priority // "") != $product) then 1 else 0 end)
+			] | @tsv
+		' "$repos_file" 2>/dev/null) || repo_flags=""
+		IFS=$'\t' read -r has_product has_ordinary <<<"$repo_flags"
+		has_product="${has_product:-0}"
+		has_ordinary="${has_ordinary:-0}"
+	fi
+	if [[ "$has_product" != "1" ]]; then
 		printf '0\n'
 		return 0
 	fi
@@ -1766,6 +1780,13 @@ _dispatch_product_reservation_slots() {
 	fi
 	((product_active <= active_workers)) || product_active="$active_workers"
 	target=$(((max_workers * pct + 99) / 100))
+	((target <= max_workers)) || target="$max_workers"
+	# GH#42657: mirror pulse-capacity-alloc.sh — when multiple slots exist and
+	# ordinary/tooling repos are active, leave at least 1 slot unreserved so
+	# ceiling rounding (e.g. ceil(2 * 60 / 100) = 2) cannot starve non-product work.
+	if ((max_workers > 1 && target >= max_workers && has_ordinary == 1)); then
+		target=$((max_workers - 1))
+	fi
 	required=$((target - product_active))
 	((required >= 0)) || required=0
 	((required <= available_slots)) || required="$available_slots"

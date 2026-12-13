@@ -227,6 +227,27 @@ PR_BODY='For #42'
 printf 'PASS closing and explicit references use the same metadata body without a second body read\n'
 PR_BODY_ONLY_FAIL=0
 PR_BODY='Resolves #42'
+# GH#42648: origin:worker-takeover honors AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0
+# across both worker_briefed_trust_verdict and _merge_worker_briefed_trust_gate,
+# while preserving flag-on allow behavior.
+PR_LABELS='[{"name":"origin:worker-takeover"},{"name":"status:in-review"}]'
+PR_BODY='For #42'
+AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0
+takeover_verdict=""
+takeover_rc=0
+takeover_verdict=$(worker_briefed_trust_verdict 100 owner/repo) || takeover_rc=$?
+[[ "$takeover_rc" -ne 0 && "$takeover_verdict" == "deny:AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0 (t2449)" ]]
+if _merge_worker_briefed_trust_gate 100 owner/repo 1 >"${TEST_ROOT}/takeover-flag-off.log" 2>&1; then
+	printf 'FAIL origin:worker-takeover allowed in full-loop when AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0\n' >&2
+	exit 1
+fi
+grep -q 'AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0' "${TEST_ROOT}/takeover-flag-off.log"
+AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=1
+[[ "$(worker_briefed_trust_verdict 100 owner/repo)" == allow ]]
+_merge_worker_briefed_trust_gate 100 owner/repo 1
+PR_LABELS='[{"name":"origin:worker"}]'
+PR_BODY='Resolves #42'
+printf 'PASS origin:worker-takeover respects AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0 across Pulse and full-loop (GH#42648)\n'
 ISSUE_ASSOC=COLLABORATOR
 ISSUE_PERMISSION="write"
 expect_parity 0 'live write authority allowed'

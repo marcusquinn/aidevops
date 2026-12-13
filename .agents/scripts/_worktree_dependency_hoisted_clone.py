@@ -22,6 +22,7 @@ import tempfile
 from _worktree_dependency_identity import (Rejected, contained_path, git, regular_bytes,
                                           repository_identity, trusted, workspace_identity)
 from _worktree_dependency_hoisted_seed import clone_source
+from _worktree_dependency_hoisted_store import controller_store, installed_store
 from _worktree_dependency_linker import is_hoisted_linker
 
 CLONE_NOFOLLOW = 0x0001
@@ -78,6 +79,27 @@ def optional_bytes(path):
     return regular_bytes(path) if path.is_file() or path.is_symlink() else None
 
 
+def matching_store(repo, worktree, modules=None):
+    """Return the controller executable and its independently verified store."""
+    pnpm = shutil.which("pnpm")
+    if pnpm is None:
+        raise Rejected("hoisted-pnpm-unavailable")
+    # Relative PATH entries must not be reinterpreted under a subprocess cwd.
+    pnpm = os.path.abspath(pnpm)
+    if optional_bytes(repo / ".npmrc") != optional_bytes(worktree / ".npmrc"):
+        raise Rejected("stale-npmrc-identity")
+    expected = installed_store(modules if modules is not None else repo / "node_modules")
+    # .npmrc identity is checked again for reconciliation. A trusted controller
+    # setting may differ from the sandbox default; only the query supplies argv.
+    for directory in (repo, worktree):
+        store = controller_store(pnpm, directory)
+        if store == expected:
+            store = contained_path(store)
+            trusted(store.stat())
+            return pnpm, store
+    raise Rejected("hoisted-store-mismatch")
+
+
 def clone_targets(repo, worktree):
     """Root first, then each member whose canonical node_modules exists."""
     members, _ = workspace_identity(repo, worktree, allow_hoisted=True)
@@ -107,6 +129,7 @@ def stage_clones(repo, worktree):
     repo, worktree = repository_identity(repo, worktree)
     targets = clone_targets(repo, worktree)
     before = installed_stamp(targets[0][0])
+    matching_store(repo, worktree, targets[0][0])
     staged = []
     try:
         for source, relative in targets:

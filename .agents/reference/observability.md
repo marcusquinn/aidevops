@@ -3,39 +3,33 @@
 
 # Observability
 
-Three complementary layers — cost tracking, execution forensics, and mid-session self-diagnosis. Each is independently useful; together they cover full agent activity.
-
 ## Layers
 
 ### 1. Plugin SQLite (always on)
 
-The opencode-aidevops plugin captures every LLM request and tool call to
-`~/.aidevops/.agent-workspace/observability/llm-requests.db`.
+The plugin creates `~/.aidevops/.agent-workspace/observability/llm-requests.db` automatically.
 
-Tables:
-
-- `llm_requests` — per-message tokens, cost, model, duration, finish reason,
-  routing decision, route attempt, and `aidevops_version`
-- `tool_calls` — per-tool call session_id, tool_name, intent (from the
-  `agent__intent` field), duration_ms, success, metadata JSON
+- `llm_requests` — per-message tokens, estimated cost, model, duration, finish reason, routing decision, attempt and `aidevops_version`
+- `tool_calls` — session_id, tool_name, intent (`agent__intent`), duration_ms, success and metadata JSON
 - `session_summaries` — aggregate totals keyed by session_id
-- `runtime_events` — versioned, append-only runtime evidence with event,
-  correlation, causation, subject, session, worker, root, and parent IDs
+- `runtime_events` — append-only versioned evidence with event, correlation, causation, subject, session, worker, root and parent IDs
 
-Query with `.agents/scripts/observability-helper.sh` (cost dashboards,
-rate-limit telemetry, cache health). No configuration required — the
-plugin auto-creates the DB on first tool call.
+`.agents/scripts/observability-helper.sh efficiency [--days 1..30] [--learning]` is local, read-only and model-free (default: one day).
+It counts one request per session/message pair, separates replayed rows and retains unidentified requests.
+V2 ignores other locations and projects keyed lifecycle, completion and tool evidence instead of empty stream fragments.
+Historical ledgers, summaries and mirrors are not rewritten.
 
-Routing feedback reads the same request rows. `routing_attempt` is stable across
-ordinary turns in one child route and increments only for an actual retry or
-capability escalation. Use `aidevops_version` to segment request, token, cost,
-error, and escalation outcomes before and after routing-policy releases.
+Cache reads count toward input, reasoning toward generation, and linked children are a subset of usage.
+Compare equivalent verified results over the whole family, including integration, repair, retries and elapsed time.
+Active-session outcomes use the latest explicit decision per objective/run/contribution.
+Missing evidence is unknown, not success or zero cost. Memory counts are a current snapshot, not windowed.
 
-Each request also keeps nullable provenance: requested, routing-resolved and
-host-observed effort/model values remain distinct; provider-confirmed effort is
-null unless the host actually supplies it. Costs are local estimates and include
-`pricing_quality` (`exact_model`, `fallback`, or `unknown`), so a configured
-variant or fallback price is never reported as provider-confirmed usage.
+`--learning` checks up to 30 retained miner runs (64 MB total, 8 MB per chunk) for five scoped [review leads](self-improvement.md).
+Evidence IDs are local `source_hash` prefixes. Check skipped records and truncation before comparing runs. No actuation or transcript scan.
+
+Segment routing feedback by `aidevops_version`. `routing_attempt` increments on retries or capability escalation, not ordinary turns.
+Requested, routing-resolved and host-observed model/effort remain distinct. Provider-confirmed effort is null unless supplied.
+`pricing_quality` (`exact_model`, `fallback`, `unknown`) describes local estimates, not confirmed billing.
 
 ### Runtime-event contract
 

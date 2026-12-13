@@ -255,6 +255,28 @@ test_post_pr_handoff_is_bounded_and_safe() {
 	return 0
 }
 
+test_staged_recovery() {
+	local seed="" staged="" directory="" recovery="" exit_rules="" watchdog=""
+	directory=$(mktemp -d) || return 1
+	seed=$(append_worker_headless_contract "/full-loop Implement GH#1")
+	staged=$(_worker_stage_recovery "$seed" "$directory")
+	recovery=$(_worker_headless_contract_blocker_text)
+	exit_rules=$(_worker_headless_contract_exit_text)
+	watchdog=$(_worker_headless_contract_watchdog_text)
+	if [[ "$(<"$directory/worker-recovery.md")" == "$recovery" &&
+	"$staged" == *"$directory/worker-recovery.md"* && "$staged" != *"$recovery"* &&
+	"$staged" == *"$watchdog"* && "$staged" == *"$exit_rules" &&
+	"${#staged}" -lt "${#seed}" ]] &&
+		! _worker_stage_recovery "$seed changed" "$directory" >/dev/null; then
+		_pass "staged_recovery"
+	else
+		_fail "staged_recovery" "Recovery must be exact, suffix guarded and preserve watchdog and exit rules"
+	fi
+	rm -f "$directory/worker-recovery.md"
+	rmdir "$directory"
+	return 0
+}
+
 # ---------------------------------------------------------------------------
 # Run all tests
 # ---------------------------------------------------------------------------
@@ -267,6 +289,7 @@ test_no_double_injection
 test_opt_out_env_var
 test_graphql_rate_limit_fallback_guidance
 test_post_pr_handoff_is_bounded_and_safe
+test_staged_recovery
 
 # ---------------------------------------------------------------------------
 # Summary

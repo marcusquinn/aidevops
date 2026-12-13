@@ -650,7 +650,11 @@ _finish_failed_run_result() {
 		clear_session_id "$provider" "$session_key"
 		print_warning "$selected_model run failed on a provider without credentials in this process — next attempt starts a fresh session"
 	fi
-	if [[ "$role" == "$_RUN_RESULT_ROLE_PULSE" ]]; then
+	# GH#42649: model_unavailable (gateway 404 / entitlement rejection) means the
+	# model ID itself is unroutable rather than an account-scoped pulse rate limit.
+	# Record it under $selected_model so both pulse retries and workers skip it;
+	# keep #15167 pulse/<model> isolation for rate_limit/provider_error.
+	if [[ "$role" == "$_RUN_RESULT_ROLE_PULSE" && "$failure_reason" != "model_unavailable" ]]; then
 		record_provider_backoff "$provider" "$failure_reason" "$output_file" "${_RUN_RESULT_ROLE_PULSE}/${selected_model}" "$suppress_persistent_output"
 	else
 		record_provider_backoff "$provider" "$failure_reason" "$output_file" "$selected_model" "$suppress_persistent_output"

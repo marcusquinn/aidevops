@@ -109,6 +109,7 @@ class NormalizedSession:
     time_created_ms: int
     time_updated_ms: int
     messages: list[NormalizedMessage] = field(default_factory=list)
+    is_child: bool = False
 
     def tool_calls(self) -> list[NormalizedToolCall]:
         """All tool calls in the session ordered by timestamp (stable)."""

@@ -31,11 +31,21 @@ MOCK_EXECUTABLE_PATH=""
 MOCK_COMMAND=""
 MOCK_COMMANDS=""
 MOCK_LAUNCHD_PID=""
+MOCK_SERVICE_UID="$(id -u)"
 # Space-separated "pid:ppid" pairs for the lineage walk.
 MOCK_PARENTS=""
 MOCK_CHILDREN=""
 MOCK_CHILD_STATUS=1
 DESKTOP_CLI="/Users/test/Library/Application Support/ai.opencode.desktop/cli/2.0.24/opencode-cli"
+
+ps() {
+	if [[ "$*" == '-o uid= -p 5101' ]]; then
+		printf '%s\n' "$MOCK_SERVICE_UID"
+		return 0
+	fi
+	command ps "$@"
+	return $?
+}
 
 pgrep() {
 	local option="${1:-}"
@@ -566,6 +576,76 @@ test_command_basename_handles_spaced_paths() {
 	return 0
 }
 
+test_registered_v2_service() {
+	local platform="" output="" binary="" invalid=""
+	local v2_root="${HOME}/.aidevops/runtimes/opencode-v2"
+	local registration="${v2_root}/state/opencode/service.json"
+	MOCK_COMMANDS=""
+	MOCK_PARENTS="5101:1 5102:5101"
+	MOCK_LAUNCHD_PID=""
+	mkdir -p "${registration%/*}" "${AIDEVOPS_PROCESS_GUARD_PROC_ROOT}/5101"
+	for platform in Darwin Linux; do
+		MOCK_PLATFORM="$platform"
+		binary="${v2_root}/runtime/node_modules/@opencode/cli/bin/opencode.exe"
+		MOCK_EXECUTABLE_PATH="$binary"
+		ln -sf "$binary" "${AIDEVOPS_PROCESS_GUARD_PROC_ROOT}/5101/exe"
+		MOCK_COMMAND="$binary serve --service"
+		printf '{"pid":5101}\n' >"$registration"
+		assert_eq "$platform registered detached v2 service is managed" "MANAGED" "$(_classify_runtime_limit 5101 7201 7200)"
+		assert_eq "$platform v2 owner label" "opencode-v2-service" "$(_runtime_management_owner 5101)"
+		assert_eq "$platform boundary remains OK" "OK" "$(_classify_runtime_limit 5101 7200 7200)"
+		assert_eq "$platform child is not registered service" "OVER" "$(_classify_runtime_limit 5102 7201 7200)"
+		MOCK_PROCESS_LINE="5101 1 ? 1024 2:00:01 $MOCK_COMMAND"
+		MOCK_PROCESS_AGE=7201
+		CHILD_RUNTIME_LIMIT=7200
+		CHILD_RSS_LIMIT_KB=2097152
+		: >"$MOCK_KILL_LOG"
+		output=$(cmd_scan)
+		assert_eq "$platform scan reports managed v2 service" "yes" "$(if [[ "$output" == *'runtime delegated to opencode-v2-service'* ]]; then printf yes; fi)"
+		output=$(cmd_status)
+		assert_eq "$platform status excludes service age violation" "0" "$(jq -r '.violations' <<<"$output")"
+		assert_eq "$platform kill path preserves service" "No runaway processes found" "$(cmd_kill_runaways)"
+		assert_eq "$platform service gets no signal" "" "$(<"$MOCK_KILL_LOG")"
+		MOCK_PROCESS_LINE="5101 1 ? 3000000 2:00:01 $MOCK_COMMAND"
+		output=$(cmd_kill_runaways)
+		assert_eq "$platform independent RSS limit remains enforced" "yes" "$(if [[ "$output" == *'RSS '* && -s "$MOCK_KILL_LOG" ]]; then printf yes; fi)"
+		for invalid in 'opencode.exe run' 'node opencode.exe serve --service' "$binary serve" "$binary serve --service-extra" "$binary serve --service run"; do
+			MOCK_COMMAND="$invalid"
+			assert_eq "$platform non-service argv stays governed" "OVER" "$(_classify_runtime_limit 5101 7201 7200)"
+		done
+		MOCK_COMMAND="$binary serve --service"
+		MOCK_EXECUTABLE_PATH="${TEST_ROOT}/lookalike/opencode.exe"
+		ln -sf "$MOCK_EXECUTABLE_PATH" "${AIDEVOPS_PROCESS_GUARD_PROC_ROOT}/5101/exe"
+		assert_eq "$platform untrusted executable stays governed" "OVER" "$(_classify_runtime_limit 5101 7201 7200)"
+		MOCK_EXECUTABLE_PATH="$binary"
+		ln -sf "$binary" "${AIDEVOPS_PROCESS_GUARD_PROC_ROOT}/5101/exe"
+		MOCK_SERVICE_UID="different-user"
+		assert_eq "$platform foreign owner stays governed" "OVER" "$(_classify_runtime_limit 5101 7201 7200)"
+		MOCK_SERVICE_UID=""
+		assert_eq "$platform vanished process stays governed" "OVER" "$(_classify_runtime_limit 5101 7201 7200)"
+		MOCK_SERVICE_UID="$(id -u)"
+		for invalid in '{"pid":5999}' '{"pid":"5101"}' '{"pid":null}' 'not-json'; do
+			printf '%s\n' "$invalid" >"$registration"
+			assert_eq "$platform stale or invalid registration stays governed" "OVER" "$(_classify_runtime_limit 5101 7201 7200)"
+		done
+		rm "$registration"
+		assert_eq "$platform missing registration stays governed" "OVER" "$(_classify_runtime_limit 5101 7201 7200)"
+	done
+	# Profile overrides resolve identically to setup's current service registration.
+	export AIDEVOPS_OPENCODE_V2_ROOT="${TEST_ROOT}/custom-v2"
+	export AIDEVOPS_OPENCODE_V2_STATE_HOME="${TEST_ROOT}/custom-state"
+	mkdir -p "${AIDEVOPS_OPENCODE_V2_STATE_HOME}/opencode"
+	registration="${AIDEVOPS_OPENCODE_V2_STATE_HOME}/opencode/service.json"
+	printf '{"pid":5101}\n' >"$registration"
+	binary="${AIDEVOPS_OPENCODE_V2_ROOT}/runtime/node_modules/@opencode/cli/bin/opencode"
+	ln -sf "$binary" "${AIDEVOPS_PROCESS_GUARD_PROC_ROOT}/5101/exe"
+	MOCK_COMMAND="opencode serve --service"
+	assert_eq "custom profile and native basename are supported" "MANAGED" "$(_classify_runtime_limit 5101 7201 7200)"
+	unset AIDEVOPS_OPENCODE_V2_ROOT AIDEVOPS_OPENCODE_V2_STATE_HOME
+	reset_macos_mocks
+	return 0
+}
+
 main() {
 	test_managed_worker_runtime_is_delegated
 	test_managed_worker_descendant_is_delegated
@@ -595,6 +675,7 @@ main() {
 	test_buzz_acp_runtime_delegated_rss_enforced
 	test_stale_bounded_operation_supervisor_reaping
 	test_command_basename_handles_spaced_paths
+	test_registered_v2_service
 
 	printf '\n%s/%s tests passed.\n' "$((TESTS_RUN - TESTS_FAILED))" "$TESTS_RUN"
 	if [[ "$TESTS_FAILED" -gt 0 ]]; then

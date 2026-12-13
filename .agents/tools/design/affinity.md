@@ -24,6 +24,13 @@ review. Do not delegate, install software, publish, or spend an AI allowance.
 
 ## Connection readiness
 
+From a chat-agent (Talk) session, the parent model and effort must be observable: set
+`opencode.variant` in the chat-agent profile, or the executor refuses to start.
+For synced files, follow [Nextcloud Talk working copies](affinity-setup.md#nextcloud-talk-working-copies).
+The parent stages and returns files; use only the agreed copy and fresh outputs.
+If the staging brief is incomplete, ask the parent rather than reading the sync
+root. Native work can interrupt the desktop even when chat runs headless.
+
 The [official Affinity AI-connector guide](https://www.affinity.studio/help/ai-connector-setup/)
 describes a beta MCP server and names Claude Desktop as its supported client.
 Affinity 3.3.0 on macOS was separately observed serving MCP over

@@ -261,8 +261,8 @@ test_opencode_tier_models() {
 	standard_model=$(resolve_opencode_model_id standard)
 	standard_variant=$(resolve_opencode_variant standard)
 	thinking_model=$(resolve_opencode_model_id thinking)
-	if [[ "$standard_model" == "openai/gpt-6.1-sol" && "$standard_variant" == "medium" && "$thinking_model" == "openai/gpt-6.1-sol" ]] &&
-		[[ "$(resolve_opencode_variant thinking)" == "medium" ]] &&
+	if [[ "$standard_model" == "openai/gpt-6.3-astra" && "$standard_variant" == "medium" && "$thinking_model" == "openai/gpt-6.3-astra" ]] &&
+		[[ "$(resolve_opencode_variant thinking)" == "high" ]] &&
 		[[ -z "$(resolve_opencode_variant thinking openai/unmapped-model)" ]]; then
 		record_result "OpenCode research tiers follow canonical model and effort defaults" 0
 		return 0

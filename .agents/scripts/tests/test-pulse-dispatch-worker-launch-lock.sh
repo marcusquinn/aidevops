@@ -3,7 +3,7 @@
 # SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
 
 # Regression test for t3458: stale non-empty node_modules restore lock dirs
-# must not spin forever in _dlw_node_modules_restore_acquire_lock.
+# must not spin forever in the worker's shared restore lock.
 
 set -uo pipefail
 
@@ -61,25 +61,13 @@ fail() {
 	exit 1
 }
 
-lock_dir="${TEST_TMP}/worktree-node-modules-restore.lock.d"
+# Exercise the actual dispatch path, including lazy loading of the controller.
+lock_dir="${TEST_TMP}/tmp/worktree-node-modules-restore.lock.d"
 mkdir -p "$lock_dir" || fail "failed to create lock dir"
-printf '999999\n' >"${lock_dir}/pid" || fail "failed to create pid marker"
+printf '%s\n' "$$" >"${lock_dir}/pid" || fail "failed to create pid marker"
 
 # Make the directory stale. macOS and GNU touch both support -t.
 touch -t 200001010000 "$lock_dir" || fail "failed to age lock dir"
-
-WORKTREE_NODE_MODULES_RESTORE_LOCK_TIMEOUT_S=1 \
-	_dlw_node_modules_restore_acquire_lock "$lock_dir" || fail "lock acquire returned failure"
-
-if [[ ! -f "${lock_dir}/pid" ]]; then
-	fail "lock acquire did not recreate pid marker"
-fi
-
-_dlw_node_modules_restore_release_lock "$lock_dir"
-
-if [[ -d "$lock_dir" ]]; then
-	fail "lock release left lock dir behind"
-fi
 
 repo_dir="${TEST_TMP}/repo"
 wt_dir="${TEST_TMP}/worktree"
@@ -92,6 +80,13 @@ chmod +x "${repo_dir}/node_modules/prettier/bin/prettier.cjs" || fail "failed to
 ln -s ../prettier/bin/prettier.cjs "${repo_dir}/node_modules/.bin/prettier" || fail "failed to create prettier bin symlink"
 ln -s "${repo_dir}/node_modules/.bin" "${wt_dir}/node_modules/.bin" || fail "failed to create stale dispatcher tooling link"
 
+LOGFILE="${TEST_TMP}/pulse.log" AIDEVOPS_WORKSPACE_DIR="$TEST_TMP" \
+	WORKTREE_NODE_MODULES_RESTORE_ROOT_ENABLED=0 WORKTREE_NODE_MODULES_RESTORE_LOCK_TIMEOUT_S=0 \
+	_dlw_restore_worktree_deps "$wt_dir" "$repo_dir"
+[[ -L "${wt_dir}/node_modules/.bin" && "$(<"${lock_dir}/pid")" == "$$" ]] ||
+	fail "dispatch stole a live restore lock older than 60 seconds"
+grep -q 'another restore is active' "${TEST_TMP}/pulse.log" || fail "missing lock contention diagnostic"
+printf '999999\n' >"${lock_dir}/pid" || fail "failed to mark owner dead"
 LOGFILE="${TEST_TMP}/pulse.log" \
 	AIDEVOPS_WORKSPACE_DIR="$TEST_TMP" \
 	WORKTREE_NODE_MODULES_RESTORE_ENABLED=1 \
@@ -106,6 +101,8 @@ fi
 if [[ -e "${wt_dir}/node_modules/.bin" || -L "${wt_dir}/node_modules/.bin" ]]; then
 	fail "dispatcher-created canonical node_modules .bin link was not removed"
 fi
+[[ ! -d "$lock_dir" && ! -d "${lock_dir}.reap" ]] || fail "dead restore lock not recovered and released"
+printf 'PASS: dispatch respects a live old owner and recovers a dead owner without spinning\n'
 
 # Rejected provisioning must consume the same directory budget as success.
 # Keep the real restore loop and lock; replace only the protected copy boundary.
@@ -134,7 +131,7 @@ fi
 				WORKTREE_NODE_MODULES_RESTORE_MAX_DIRS="$restore_limit" \
 				_dlw_restore_worktree_deps "$restore_wt" "$restore_repo" || fail "restore failed instead of continuing safely"
 			[[ "$restore_calls" -eq "$expected_calls" ]] || fail "${restore_mode} restore attempted ${restore_calls} directories with budget ${restore_limit}; expected ${expected_calls}"
-			[[ ! -d "$(_dlw_node_modules_restore_lock_dir)" ]] || fail "restore left its lock behind"
+			[[ ! -d "$lock_dir" ]] || fail "restore left its lock behind"
 		done
 	done
 

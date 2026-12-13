@@ -1159,6 +1159,14 @@ test("keepalive backoff doubles the threshold after a no-tool turn, resets on pr
   assert.equal(notices.length, 1, "one notice");
 });
 
+test("explicit addresses cannot fall through to title text or silently disambiguate a sender collision", () => {
+  const records = [{ session_id: "ses_firstAbCd12", title: "Discuss @gone01" }];
+  assert.match(store.resolveTarget(records, "@gone01").error, /no live session/);
+  assert.match(store.resolveTarget(records, "@abcd12", records[0].session_id).error, /yourself/);
+  records.push({ session_id: "agy_1234-abcd12" });
+  assert.equal(store.resolveTarget(records, "@abcd12", records[0].session_id).candidates.length, 2);
+});
+
 test("Antigravity sessions appear on the bus, exchange asks/replies with OpenCode and each other, and skip idle waits (t19630)", async () => {
   livePresence("agy_convA01", { handle: "repo-agyA", kind: "antigravity", messageable: true, status: "busy" });
   livePresence("agy_convB02", { handle: "repo-agyB", kind: "antigravity", messageable: true, status: "idle" });
@@ -1168,6 +1176,8 @@ test("Antigravity sessions appear on the bus, exchange asks/replies with OpenCod
   const out = { write: (text) => output.push(text) };
   cliMain(["list"], { env: {}, out, root });
   assert.match(output.join(""), /repo-agyA \[antigravity\]/);
+  assert.match(output.join(""), /repo-agyB .* · @onvb02 · /);
+  assert.match(output.join(""), /repo-oc1 .* · @cpeer1 · /);
 
   // Antigravity shell sends an ask to another Antigravity session using ANTIGRAVITY_CONVERSATION_ID.
   output.length = 0;
@@ -1203,7 +1213,7 @@ test("Antigravity sessions appear on the bus, exchange asks/replies with OpenCod
   const sessionsTool = createSessionBusTool(fakeTool, bus);
   await bus.handleEvent({ event: { type: "session.created", properties: { info: { id: "ses_ocPeer1", title: "Issue #9: oc", directory: root } } } });
   const idleAsk = await sessionsTool.execute(
-    { action: "ask", to: "repo-agyB", text: "ping", wait_seconds: 10 },
+    { action: "ask", to: "@onvb02", text: "ping", wait_seconds: 10 },
     { sessionID: "ses_ocPeer1" },
   );
   assert.match(idleAsk, /idle Antigravity tabs are not externally woken/);

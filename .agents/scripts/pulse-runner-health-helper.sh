@@ -387,13 +387,27 @@ _RH_LOCK_OWNER_PID=""
 
 _rh_lock_acquire() {
 	local lock_dir="${RUNNER_HEALTH_STATE_FILE}.lock.d"
+	local reap_dir="${lock_dir}.reap"
 	if [[ "$_RH_LOCK_DEPTH" -gt 0 && "$_RH_LOCK_OWNER_PID" == "$$" ]]; then
 		_RH_LOCK_DEPTH=$((_RH_LOCK_DEPTH + 1))
 		return 0
 	fi
 	local max_tries="${RUNNER_HEALTH_LOCK_MAX_TRIES:-600}"
 	local tries=0
-	while ! mkdir "$lock_dir" 2>/dev/null; do
+	while true; do
+		# Acquisition and PID publication share the reaper gate. Otherwise a
+		# reaper can observe the old holder, then remove a replacement lock
+		# after that holder releases it (including an ownerless stat race).
+		if mkdir "$reap_dir" 2>/dev/null; then
+			if mkdir "$lock_dir" 2>/dev/null; then
+				printf '%s\n' "$$" >"$lock_dir/pid"
+				rmdir "$reap_dir" 2>/dev/null || true
+				_RH_LOCK_DEPTH=1
+				_RH_LOCK_OWNER_PID="$$"
+				return 0
+			fi
+			rmdir "$reap_dir" 2>/dev/null || true
+		fi
 		tries=$((tries + 1))
 		if [[ "$tries" -ge "$max_tries" ]]; then
 			return 1
@@ -406,10 +420,6 @@ _rh_lock_acquire() {
 		fi
 		sleep 0.05 2>/dev/null || sleep 1
 	done
-	printf '%s\n' "$$" >"$lock_dir/pid" 2>/dev/null || true
-	_RH_LOCK_DEPTH=1
-	_RH_LOCK_OWNER_PID="$$"
-	return 0
 }
 
 _rh_lock_release() {

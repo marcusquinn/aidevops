@@ -45,8 +45,13 @@ function primaryFromRow(root, row, names) {
   const [, name, file, description] = match;
   const path = join(root, file);
   if (realpathSync(path) !== path) return null;
-  const system = readFileSync(path, "utf8").trim();
-  const denied = deniedTools(system);
+  const source = readFileSync(path, "utf8").trim();
+  const denied = deniedTools(source);
+  // Parse permissions from the original. Only the coordinator has a known
+  // metadata-only header; never strip operator or specialist instructions.
+  const system = name === "Build+" && file === "build-plus.md"
+    ? source.replace(/^---\nname: build-plus\n[\s\S]*?\n---\n+(?=<!-- SPDX-License-Identifier: MIT -->)/, "")
+    : source;
   return denied && system && description ? { name, description, system, denied } : null;
 }
 
@@ -65,13 +70,20 @@ export function loadV2PrimaryProfiles(agentsDir) {
       entries.push(profile);
       names.add(profile.name);
     }
-    return names.has("Build+") ? entries : [];
+    const coordinator = entries.find(({ name }) => name === "Build+");
+    if (!coordinator) return [];
+    const specialists = [...names].filter((name) => name !== coordinator.name);
+    if (specialists.length) {
+      coordinator.system += `\n\nSpecialist guides (subagent-index.toon): ${specialists.join(", ")}. ` +
+        "Read the matching guide on demand; only runtime-listed subagents are callable.";
+    }
+    return entries;
   } catch {
     return []; // No canonical source means keep the host Build fallback.
   }
 }
 
-export function registerV2PrimaryProfiles(editor, profiles) {
+export function registerV2PrimaryProfiles(editor, profiles, env = process.env) {
   if (!profiles.some((profile) => profile.name === "Build+")) return false;
   for (const profile of profiles) {
     if (editor.get(profile.name)) continue; // Operator/project profiles take precedence.
@@ -79,8 +91,10 @@ export function registerV2PrimaryProfiles(editor, profiles) {
       agent.name = profile.name;
       agent.description = profile.description;
       agent.system = profile.system;
+      // Selector visibility is not permission or worker eligibility. Direct
+      // --agent runs require primary mode even for a specialist.
       agent.mode = "primary";
-      agent.hidden = false;
+      agent.hidden = profile.name !== "Build+" && env.AIDEVOPS_SPECIALIST_VISIBILITY !== "show";
       agent.permissions.push(...profile.denied);
     });
   }

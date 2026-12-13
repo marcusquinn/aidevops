@@ -19,6 +19,9 @@ import {
   REFRESH_TTL_MS,
   stripGreetingFallback,
 } from "./greeting.mjs";
+import { pinSessionGreeting } from "./root-session-greeting-gate.mjs";
+
+export { pinSessionGreeting };
 
 // ---------------------------------------------------------------------------
 // Token Cost Advisory
@@ -87,29 +90,6 @@ function createTtsrState(ttsrRulesPath, readIfExists) {
     /** @type {Map<string, string>} Maps root sessionID → greeting block pinned at first use. */
     pinnedGreetings: new Map(),
   };
-}
-
-const MAX_PINNED_GREETINGS = 500;
-
-/**
- * Resolve the greeting block once per session and replay the same bytes on
- * every later request (GH#32744). The block sits inside the cached framework
- * prefix, so re-reading VERSION after a mid-session deploy would otherwise
- * rewrite that prefix for every open session. Requests without a session ID
- * are resolved fresh and never cached.
- * @param {Map<string, string>} pinned
- * @param {string | undefined} sessionID
- * @param {() => string} build
- * @returns {string}
- */
-export function pinSessionGreeting(pinned, sessionID, build) {
-  if (!sessionID) return build();
-  const existing = pinned.get(sessionID);
-  if (existing !== undefined) return existing;
-  const greeting = build();
-  pinned.set(sessionID, greeting);
-  if (pinned.size > MAX_PINNED_GREETINGS) pinned.delete(pinned.keys().next().value);
-  return greeting;
 }
 
 // ---------------------------------------------------------------------------
@@ -240,10 +220,9 @@ export function buildSessionStartGreetingInstruction(agentsDir, readIfExists, op
   const initializedAtMs = options.initializedAtMs ?? Number.NEGATIVE_INFINITY;
   const cachePath = join(agentsDir, "..", "cache", greetingCacheBasename(options.env ?? process.env));
   const cached = readCache(cachePath);
-  const cacheLines = isGreetingCacheUsable(cached, now(), refreshTtlMs, initializedAtMs)
-    ? cached.output.split("\n").map((line) => line.trim()).filter(Boolean)
-    : [];
-  const cacheLine = cacheLines[0] || "";
+  const cacheLine = isGreetingCacheUsable(cached, now(), refreshTtlMs, initializedAtMs)
+    ? cached.output.trim().split("\n", 1)[0].trim()
+    : "";
   const cacheMatch = cacheLine.match(/^aidevops v(\S+) running in (.+?) v(\S+)(?:\s|$)/);
   const deployedVersion = (readIfExists(join(agentsDir, "VERSION")) ?? "").trim().split("\n")[0];
   const version = deployedVersion || cacheMatch?.[1] || "X";
@@ -256,6 +235,14 @@ export function buildSessionStartGreetingInstruction(agentsDir, readIfExists, op
   const versionLine = runtimeVersion
     ? `We're running aidevops v${version} in ${runtime} v${runtimeVersion}.`
     : `We're running aidevops v${version}.`;
+
+  if (options.versionOnly) {
+    return [
+      versionLine,
+      "Version metadata only. No startup greeting, status or update check. Execute or fully answer the initial task in the SAME assistant turn; call tools immediately unless blocked. Attempt the configured tool before reporting it unavailable.",
+      "For required runtime refreshes run bounded `aidevops update` yourself, then `aidevops release reconcile <source-PR>` for a deferred release.",
+    ].join("\n");
+  }
 
   // Present on every request of a root session (stable prefix), so it stays
   // compact; the AGENTS.md fallback it replaces is stripped by the caller.
@@ -433,7 +420,8 @@ async function ttsrTextComplete(input, output, state, qualityLog) {
  * @param {number} [deps.refreshTtlMs]
  * @param {number} [deps.initializedAtMs]
  * @param {string} [deps.runtimeName] Runtime label that overrides the greeting cache
- * @param {string} [deps.runtimeVersion] Runtime version that overrides the greeting cache
+  * @param {string} [deps.runtimeVersion] Runtime version that overrides the greeting cache
+ * @param {boolean} [deps.versionOnly] Provide silent version metadata instead of a chat greeting
  * @param {() => boolean} [deps.greetingEnabled] - defaults to isPluginGreetingEnabled()
  * @returns {{ loadTtsrRules: Function, systemTransformHook: Function, messagesTransformHook: Function, textCompleteHook: Function }}
  */
@@ -450,6 +438,7 @@ export function createTtsrHooks(deps) {
     initializedAtMs: deps.initializedAtMs,
     runtimeName: deps.runtimeName,
     runtimeVersion: deps.runtimeVersion,
+    versionOnly: deps.versionOnly,
   };
   const greetingEnabled = deps.greetingEnabled || (() => isPluginGreetingEnabled());
   const systemTransformContext = {

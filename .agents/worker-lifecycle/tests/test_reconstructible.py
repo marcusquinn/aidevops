@@ -52,6 +52,10 @@ class ReconstructibleContract(unittest.TestCase):
         return cleanup.process_item(self.store, self.item, self.repositories,
                                     self.adapter, self.options)
 
+    def confirm_target(self, *, apply=True, min_age=0):
+        self.options = CleanupOptions(self.output, apply=apply, min_age=min_age,
+                                      confirmed_paths=(str(self.target),))
+
     def assert_retained(self, reason):
         result, _, _ = self.retire()
         self.assertEqual(result["status"], "retained", result)
@@ -79,6 +83,7 @@ class ReconstructibleContract(unittest.TestCase):
     def test_managed_retention_does_not_strand_a_safely_retireable_worktree(self):
         # Operator authorization closes the never-owned generation atomically.
         generation = self.reserve_managed()
+        self.confirm_target()
         AdmissionRegistry(self.store).authorize_enrolled_only(
             enrolled_only_event_id(generation), generation)
         result, _, attempted = self.retire()
@@ -98,17 +103,19 @@ class ReconstructibleContract(unittest.TestCase):
         self.reserve_managed()
         for apply in (False, True):
             with self.subTest(apply=apply):
-                self.options = CleanupOptions(self.output, apply=apply, min_age=0)
+                self.confirm_target(apply=apply)
                 self.assert_retained("managed-admission-not-closed")
 
     def test_managed_closed_empty_admission_needs_operator_authorization(self):
         generation = self.reserve_managed()
         AdmissionRegistry(self.store).close_generation(str(uuid4()), generation)
+        self.confirm_target()
         self.assert_retained("managed-operator-authorization-required")
 
     def test_managed_detached_enrollment_does_not_prove_creation(self):
         self.git("-C", str(self.target), "checkout", "--detach", "-q")
         generation = self.reserve_managed()
+        self.confirm_target()
         AdmissionRegistry(self.store).authorize_enrolled_only(
             enrolled_only_event_id(generation), generation)
         self.assert_retained("managed-detached-creation-unverified")
@@ -123,6 +130,7 @@ class ReconstructibleContract(unittest.TestCase):
         self.assertEqual(prepared["admission"], "closed")
         with self.store.connection() as connection:
             self.item = inventory.inventory(connection)[0]
+        self.confirm_target()
         result, _, attempted = self.retire()
         self.assertEqual(result["status"], "retired", result)
         self.assertEqual(attempted, 1)
@@ -136,13 +144,15 @@ class ReconstructibleContract(unittest.TestCase):
             (self.target / name).unlink()
         with self.store.connection() as connection:
             self.item = inventory.inventory(connection)[0]
-        self.options = CleanupOptions(self.output, apply=False, min_age=0)
+        self.assert_retained("registry-owned")
+        self.prs.assert_not_called()
+        self.confirm_target(apply=False)
         self.assert_retained("managed-admission-not-closed")
         with self.store.connection() as connection:
             states = {row[0] for row in connection.execute(
                 "SELECT state FROM generation_admissions")}
         self.assertEqual(states, {"open"})
-        self.options = CleanupOptions(self.output, apply=True, min_age=0)
+        self.confirm_target()
         result, _, attempted = self.retire()
         self.assertEqual(result["status"], "retired", result)
         self.assertEqual(attempted, 1)
@@ -150,6 +160,7 @@ class ReconstructibleContract(unittest.TestCase):
 
     def test_managed_takeover_keeps_every_safety_guard(self):
         self.item.update(modern=True, unbound=False)
+        self.confirm_target()
         (self.target / "keep").write_text("untracked")
         self.assert_retained("nonempty-worktree-state")
         (self.target / "keep").unlink()
@@ -159,7 +170,7 @@ class ReconstructibleContract(unittest.TestCase):
         self.git("update-ref", "-d", "refs/remotes/origin/main")
         self.assert_retained("head-not-on-remote")
 
-    def test_automatic_modern_pass_retires_old_verified_creation_without_confirmation(self):
+    def test_automatic_pass_leaves_even_old_closed_generations_to_registry(self):
         self.git("worktree", "remove", str(self.target))
         fixtures.RetirementContract.create(self)
         for name in ("work.txt", ".gitignore", "cache.ignored"):
@@ -172,18 +183,16 @@ class ReconstructibleContract(unittest.TestCase):
             {"path": str(self.repo), "slug": "fixture/repository"}]}))
         future = time.time() + 7200
         with patch.object(inventory.time, "time", return_value=future):
-            preview = cleanup.run(self.store, config, self.output, min_age=3600)
-            self.assertEqual(preview["eligible"], 1, preview)
-            self.assertTrue(self.target.exists())
-            report = cleanup.run(self.store, config, self.output, apply=True, min_age=3600)
-        self.assertEqual(report["operator_confirmed_paths"], [])
-        self.assertEqual(report["retired"], 1, report)
-        self.assertFalse(self.target.exists())
+            for apply in (False, True):
+                report = cleanup.run(self.store, config, self.output, apply=apply, min_age=3600)
+                self.assertEqual(report["counts"]["registry-owned"], 1, report)
+                self.assertEqual((report["eligible"], report["attempted"], report["retired"]),
+                                 (0, 0, 0), report)
+                self.assertTrue(self.target.exists())
+        self.prs.assert_not_called()
         with self.store.connection() as connection:
             operation = cleanup.operation_id(self.store, str(self.target))
-            receipt = cleanup.receipt(connection, operation, "retired")
-        self.assertEqual(receipt["type"], "reconstructible-worktree-retired")
-        self.assertTrue(receipt["branch_preserved"])
+            self.assertIsNone(cleanup.receipt(connection, operation, "retired"))
 
     def test_modern_age_guard_applies_in_preview_and_apply(self):
         generation = self.reserve_managed()
@@ -191,7 +200,7 @@ class ReconstructibleContract(unittest.TestCase):
             enrolled_only_event_id(generation), generation)
         for apply in (False, True):
             with self.subTest(apply=apply):
-                self.options = CleanupOptions(self.output, apply=apply, min_age=3600)
+                self.confirm_target(apply=apply, min_age=3600)
                 self.assert_retained("too-recent")
 
     def test_modern_preview_reports_concrete_guard_and_ownership(self):
@@ -320,6 +329,7 @@ class ReconstructibleContract(unittest.TestCase):
     def test_takeover_precheck_and_plan_share_one_lookup_removal_refreshes(self):
         """GH#37181: one memoised lookup per slug per pass; removal stays fresh."""
         generation = self.reserve_managed()
+        self.confirm_target()
         AdmissionRegistry(self.store).authorize_enrolled_only(
             enrolled_only_event_id(generation), generation)
         result, _, _ = self.retire()

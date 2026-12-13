@@ -94,6 +94,9 @@ mkdir -p "$FAKE_REPO"
 # The pre-claim gate sources runner-capability-helper.sh from SCRIPT_DIR
 # (GH#33404). Use the real helper so its fresh issue-state read stays covered.
 cp "${SCRIPTS_DIR}/runner-capability-helper.sh" "${TMP}/runner-capability-helper.sh"
+# Keep its bounded-read dependencies in the isolated helper tree (GH#42756).
+cp "${SCRIPTS_DIR}/dispatch-preflight-read.sh" "${TMP}/dispatch-preflight-read.sh"
+cp "${SCRIPTS_DIR}/dispatch-claim-runtime.sh" "${TMP}/dispatch-claim-runtime.sh"
 
 # =============================================================================
 # Stub: worktree-helper.sh that emits configurable output
@@ -1782,6 +1785,57 @@ else
 	fail "retiring container / excluded generation must not block a fresh launch (GH#41374)"
 fi
 
+test_unenrolled_sealed_generation_does_not_refuse() (
+	# GH#42771: a sealed generation whose readable lifecycle record has no task
+	# identity is excluded from reuse (preserved), not an evidence gap.
+	local sandbox="${TMP}/unenrolled-sealed" repo_slug="owner/repo" rc=0
+	local LOGFILE="$sandbox/diagnostic.log" status_rc=0
+	local stored_record='{"creator_run":"","manager":"owner-cgroup","launch":{"reason":"owner-descendant-evidence-unavailable"}}'
+	mkdir -p "$sandbox/repo" || return 1
+	unset -f git
+	unset _PULSE_DISPATCH_WORKER_SYSTEMD_LOADED
+	source "${SCRIPTS_DIR}/pulse-dispatch-worker-systemd.sh"
+	python3() { [[ "${2:-}" == status ]] || return 1; printf '%s\n' "$stored_record"; return "$status_rc"; }
+	# Mirror the reuse-status "sealed" branch without the lifecycle registry.
+	_dlw_classify_reuse_candidate() { _dlw_classify_sealed_candidate "$1" "$2" "$3"; return $?; }
+	git -C "$sandbox/repo" init -q || return 1
+	local -x GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.invalid GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.invalid
+	git -C "$sandbox/repo" commit -q --allow-empty -m initial || return 1
+	git -C "$sandbox/repo" worktree add -q -b chore/gh42771-secondary "$sandbox/secondary" || return 1
+	printf 'preserved\n' >"$sandbox/secondary/untracked-work.txt" || return 1
+	[[ -z "$(_dlw_classify_sealed_candidate "$sandbox/secondary" 42771 "$repo_slug")" ]] || return 1
+	_dlw_select_issue_worktree "$sandbox/repo" 42771 "$repo_slug" || rc=$?
+	[[ "$rc" -eq 1 && -z "$_DLW_REUSE_REFUSAL" && -z "$_DLW_REUSE_PATH" ]] || return 1
+	[[ -f "$sandbox/secondary/untracked-work.txt" ]] || return 1
+	grep -q 'worktree_reuse_evidence_unavailable' "$LOGFILE" && return 1
+	grep -q 'WORKTREE_REUSE_UNENROLLED_SEALED issue=#42771 action=exclude_from_reuse' "$LOGFILE" || return 1
+	grep -q "$sandbox" "$LOGFILE" && return 1
+	# A null task identity is the same positive evidence.
+	stored_record='{"task":{"issue":null,"repo":"owner/repo"}}'
+	rc=0
+	_dlw_select_issue_worktree "$sandbox/repo" 42771 "$repo_slug" || rc=$?
+	[[ "$rc" -eq 1 && -z "$_DLW_REUSE_REFUSAL" ]] || return 1
+	# Malformed records and failed reads remain unavailable evidence.
+	local bad=""
+	for bad in 'not-json' '[]' '{"task":"42771"}'; do
+		stored_record="$bad"
+		rc=0
+		_dlw_select_issue_worktree "$sandbox/repo" 42771 "$repo_slug" || rc=$?
+		[[ "$rc" -eq 2 && "$_DLW_REUSE_REFUSAL" == worktree_reuse_evidence_unavailable ]] || return 1
+	done
+	stored_record='{}'
+	status_rc=1
+	rc=0
+	_dlw_select_issue_worktree "$sandbox/repo" 42771 "$repo_slug" || rc=$?
+	[[ "$rc" -eq 2 && "$_DLW_REUSE_REFUSAL" == worktree_reuse_evidence_unavailable ]] || return 1
+	return 0
+)
+if test_unenrolled_sealed_generation_does_not_refuse; then
+	pass "sealed generation without task identity is excluded and preserved, not refused; malformed/failed records still refuse (GH#42771)"
+else
+	fail "unenrolled sealed generation must not refuse a fresh launch (GH#42771)"
+fi
+
 test_precreate_failure_streak_escalates_once() (
 	# GH#41374: the same pre-creation failure repeating for one issue escalates once.
 	local issue=41374 repo="owner/repo" streak_log="${TMP}/streak.log" file="" count=0
@@ -1923,6 +1977,80 @@ if test_delivered_tree_retired_on_fresh_creation; then
 	pass "delivered previous tree is retired before fresh creation; refusal/timeout never block; dirty or post-merge trees are never recorded"
 else
 	fail "delivered previous-attempt tree retirement (GH#41730)"
+fi
+
+test_sealed_python_uv_ignored_artifacts() (
+	local sandbox="" repo_slug="owner/repo" entry=""
+	sandbox=$(mktemp -d) || return 1
+	trap 'rm -rf "$sandbox"' EXIT
+	mkdir -p "$sandbox/bin" "$sandbox/repo"
+	local SCRIPT_DIR="$sandbox/bin" LOGFILE="$sandbox/pulse.log"
+	local PATH="$SCRIPT_DIR:$PATH"
+	export PATH SEALED_PY_CALLS="$sandbox/calls.log"
+	: >"$LOGFILE"
+	: >"$SEALED_PY_CALLS"
+	git() { command -p git "$@"; return $?; }
+	cat >"$SCRIPT_DIR/gh" <<'PY_SEALED_GH'
+#!/usr/bin/env bash
+case "$*" in
+"api repos/owner/repo") printf '%s\n' '{"fork":false}' ;;
+"api --paginate --slurp repos/owner/repo/pulls?state=open&per_page=100") printf '[[]]\n' ;;
+*) exit 1 ;;
+esac
+PY_SEALED_GH
+	chmod +x "$SCRIPT_DIR/gh"
+	source "${SCRIPTS_DIR}/pulse-dispatch-sealed-worktree.sh"
+	_DLW_SYSTEMD_MODULE_DIR="$SCRIPTS_DIR"
+	cat >"$SCRIPT_DIR/worktree-helper.sh" <<'PY_SEALED_HELPER'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >>"$SEALED_PY_CALLS"
+command -p git -C "$2" worktree remove --force "$2" || exit 1
+printf '{"status":"retired"}\n'
+PY_SEALED_HELPER
+	chmod +x "$SCRIPT_DIR/worktree-helper.sh"
+	# Positive: ignored Python/uv caches and gitignored uv.lock at root or nested.
+	for entry in '!! .venv/' '!! .venv/pyvenv.cfg' '!! services/api/.venv/bin/python' \
+		'!! __pycache__/mod.cpython-312.pyc' '!! pkg/__pycache__/' \
+		'!! .pytest_cache/v/cache/lastfailed' '!! services/api/.mypy_cache/3.12/mod.meta.json' \
+		'!! .ruff_cache/0.8.0/files' '!! app.egg-info/PKG-INFO' '!! src/app.egg-info/PKG-INFO' \
+		'!! uv.lock' '!! services/api/uv.lock'; do
+		_dlw_is_ignored_runtime_artifact "$entry" || return 1
+	done
+	# Negative: untracked/tracked entries, bare files, empty-prefix .egg-info, non-dot venv, secrets.
+	for entry in '?? .venv/' '?? uv.lock' ' M uv.lock' '!! .venv' '!! __pycache__' \
+		'!! .egg-info/PKG-INFO' '!! a/.egg-info/PKG-INFO' '!! src/app.egg-info' \
+		'!! uv.lock.bak' '!! my_uv.lock' '!! venv/bin/python' '!! .env.local' '!! scratch/output.txt'; do
+		_dlw_is_ignored_runtime_artifact "$entry" && return 1
+	done
+	# End-to-end: zero-ahead sealed Python/uv worktree retires cleanly when only ignored artifacts exist.
+	git -C "$sandbox/repo" init -q || return 1
+	local -x GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.invalid GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.invalid
+	printf '.venv/\n__pycache__/\n.pytest_cache/\n.mypy_cache/\n.ruff_cache/\n*.egg-info/\nuv.lock\n.env.local\n' >"$sandbox/repo/.gitignore"
+	git -C "$sandbox/repo" add .gitignore && git -C "$sandbox/repo" commit -q -m initial || return 1
+	local head_sha=""
+	head_sha=$(git -C "$sandbox/repo" rev-parse HEAD) || return 1
+	git -C "$sandbox/repo" update-ref refs/remotes/origin/main "$head_sha" || return 1
+	git -C "$sandbox/repo" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main || return 1
+	git -C "$sandbox/repo" worktree add -q -b feature/auto-gh42650 "$sandbox/pywt" "$head_sha" || return 1
+	mkdir -p "$sandbox/pywt/.venv/bin" "$sandbox/pywt/pkg/__pycache__" "$sandbox/pywt/.pytest_cache" "$sandbox/pywt/src/app.egg-info"
+	printf 'home = /usr/bin\n' >"$sandbox/pywt/.venv/pyvenv.cfg"
+	printf 'pyc\n' >"$sandbox/pywt/pkg/__pycache__/mod.cpython-312.pyc"
+	printf 'cache\n' >"$sandbox/pywt/.pytest_cache/README.md"
+	printf 'Name: app\n' >"$sandbox/pywt/src/app.egg-info/PKG-INFO"
+	printf 'version = 1\n' >"$sandbox/pywt/uv.lock"
+	# Ignored non-cache secret still blocks retirement.
+	printf 'SECRET=1\n' >"$sandbox/pywt/.env.local"
+	_dlw_retire_empty_sealed "$sandbox/pywt" feature/auto-gh42650 "$repo_slug" && return 1
+	[[ "$_DLW_SEALED_REASON" == dirty && -d "$sandbox/pywt" && ! -s "$SEALED_PY_CALLS" ]] || return 1
+	rm "$sandbox/pywt/.env.local"
+	_dlw_retire_empty_sealed "$sandbox/pywt" feature/auto-gh42650 "$repo_slug" || return 1
+	[[ ! -d "$sandbox/pywt" && "$(tr '\n' ' ' <"$SEALED_PY_CALLS")" == 'remove ' ]] || return 1
+	return 0
+)
+if test_sealed_python_uv_ignored_artifacts; then
+	pass "sealed retirement ignores gitignored Python/uv artifacts (.venv, __pycache__, caches, egg-info, uv.lock) while preserving non-cache/untracked files (GH#42650)"
+else
+	fail "sealed retirement ignores gitignored Python/uv artifacts (GH#42650)"
 fi
 
 # =============================================================================

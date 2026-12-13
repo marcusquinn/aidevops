@@ -468,6 +468,7 @@ define_ci_dispatch_helpers() {
 		_ci_filter_qlty_quota_evidence
 		_ci_terminal_failed_check_results
 		_ci_merge_check_sets
+		_ci_repair_resolve_contexts
 		_ci_repair_required_checks_json
 		_ci_repair_checks_for_dispatch
 		_ci_repair_launch_labels_refuse
@@ -634,6 +635,11 @@ test_ci_drift_context_names() {
 	_required_contexts_for_default_branch() {
 		printf 'Unit\nLint\nPending\nMissing\n'
 		return 0
+	}
+	# GH#42763: base-aware resolver wraps the stubbed context lookup.
+	_pmrc_pr_base_required_contexts() {
+		_required_contexts_for_default_branch "$1"
+		return $?
 	}
 	gh_pr_check_runs_rest() {
 		printf '%s\n' '[{"name":"Lint","conclusion":"success"},{"name":"Unit","conclusion":"timed_out"},{"name":"Lint","conclusion":"failure"},{"name":"Pending","status":"in_progress","conclusion":null},{"name":"Advisory","conclusion":"failure"}]'

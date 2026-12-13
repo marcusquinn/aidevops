@@ -66,8 +66,8 @@ class RevisionEnvelopeCases:
         approved = {**self.fixture(), "comments": template["comments"] + [
             self.comment(3, line, "maintainer", "OWNER")]}
         self.assertEqual(self.revision.validate(approved)["approval_id"], 3)
-        # GH#38103: worker_failed is stall-class and now accepted.
-        for reason in ("worker_draft_checkpoint", "crash_during_execution"):
+        # GH#38103: worker_failed and crash_during_execution are stall-class and accepted.
+        for reason in ("worker_draft_checkpoint", "crash_during_startup"):
             refused = copy.deepcopy(template)
             refused["comments"][1]["body"] = f"CLAIM_RELEASED reason={reason} runner=worker"
             with self.subTest(reason=reason), self.assertRaises(ValueError):

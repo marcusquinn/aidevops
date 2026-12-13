@@ -747,6 +747,21 @@ fi
 		printf 'FAIL blocked projection changed concurrent ownership\n'; exit 1
 	fi
 	printf 'PASS blocked projection preserves concurrent owner without publishing secret gates\n'
+	(
+		unset AIDEVOPS_TERMINAL_BLOCKER_MISSING_SECRETS
+		_terminal_blocker_reason() { printf '%s\n' "$scope_reason"; return 0; }
+		_hrff_blocked_companion_label() { printf '%s\n' needs-ai-recovery; return 0; }
+		_hrff_has_open_native_blocker() { return 1; }
+		scope_reason=unknown
+		GH_LIVE_ISSUE=$(ownership_issue_json open '["assigned-bot"]' '["status:in-review","auto-dispatch"]')
+		_hrff_project_blocked_exit 12345 owner/repo assigned-bot
+		scope_reason=files_scope_excluded
+		_hrff_project_blocked_exit 12345 owner/repo other-owner
+		! grep -q '^EDIT ' "$CALL_LOG" || exit 1
+		_hrff_project_blocked_exit 12345 owner/repo assigned-bot
+		grep -q -- '--add-label status:blocked.*--remove-label status:in-review.*--remove-assignee assigned-bot.*--add-label needs-ai-recovery' "$CALL_LOG"
+	)
+	printf 'PASS only the sole releasing scope-blocked worker hands review to recovery\n'
 	# A mixed-version dispatch may reach a circuit opened by an older attempt.
 	_hrff_prepare_terminal_blocker_release() { _HRFF_TERMINAL_BLOCKER_MODE=open; return 0; }
 	GH_LIVE_ISSUE='{"state":"open","labels":[{"name":"status:in-progress"}]}'

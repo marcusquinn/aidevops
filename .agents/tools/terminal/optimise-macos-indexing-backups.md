@@ -20,8 +20,20 @@ tools:
 - **Command**: `/optimise-macos-indexing-backups`.
 - **Helper**: `scripts/optimise-indexing-backups-helper.sh macos scan`.
 - **Default**: dry-run recommendations only.
+- **Beyond indexing**: for applications, file watchers, workers and builds, see `/optimise-cpu` (`tools/terminal/optimise-cpu.md`). Do not carry approval between workflows.
 
 <!-- AI-CONTEXT-END -->
+
+## Distinguish Apple background work
+
+Use repeated CPU-time deltas and Activity Monitor's disk counters during the same workload. Process names vary by macOS version. Check these separately; neither a large index nor a feature being enabled proves current CPU use.
+
+- **Volume search:** `mdutil -s /` reports indexing policy for that volume, not activity. Check `mds`, `mds_stores` and `mdworker*` against recent writes and the `macos spotlight` report.
+- **App search and suggestions:** `corespotlightd`, `spotlightknowledged*` and `suggestd` can be busy independently of volume search. Do not infer Apple Intelligence activity or a specific requesting app from their names alone.
+- **iCloud and File Provider:** compare `bird`, `cloudd` and `fileproviderd` activity with Finder's iCloud status and the relevant provider's progress or errors. Shared services can handle other apps. Check whether the writer targets a synced folder, including Desktop or Documents if enabled. A deletion backlog can outlast a build; compare progress before assuming a stall.
+- **Photos and media:** distinguish library sync (`photolibraryd`, `cloudphotod`) from analysis or conversion (`photoanalysisd`, `mediaanalysisd`, `VideoConversionService`). Check Photos' sync status if available. Recent imports or OS upgrades can trigger finite work.
+
+Use aggregate status only. Do not enumerate filenames, download placeholders, inspect private CloudDocs or Accounts databases, wipe indexes or history, disable Apple services or sign out. Missing status is unknown, not an empty queue. An indexing or backup approval does not cover cloud sync or feature changes.
 
 ## Safe exclusions
 
@@ -34,6 +46,8 @@ Do not exclude the whole home directory, project source trees, `Documents`, `Des
 `scan` lists each existing candidate with its Time Machine (`tmutil isexcluded`) and Backblaze (longest `bzdirfilter` prefix match in `bzinfo.xml`) status, and `--json` emits it as `coverage`. Backblaze `excluded-via-apple` means the path is Time Machine-excluded and no uploads under it appear in the two newest daily upload logs; `included-uploading:N` means Backblaze uploaded N files there anyway, so add a Backblaze folder exclusion. Override the Backblaze data paths with `AIDEVOPS_BACKBLAZE_BZINFO` and `AIDEVOPS_BACKBLAZE_BZDATA`. Scan is read-only; `apply` writes Spotlight markers and sticky `tmutil addexclusion` entries only.
 
 Backblaze's "Also exclude Apple-specified exclusions" setting (`use_time_machine_excludes` in `bzinfo.xml`, reported as `backblaze.apple_exclusions`) honours some Time Machine exclusions, which helps with project `node_modules` that Backblaze folder rules cannot match by pattern. It is not reliable for directories whose children rotate: with it enabled, Backblaze still uploaded about 227,000 files in two days from tmutil-excluded `~/.aidevops/agents-backups/<timestamp>/`. Trust upload evidence over the setting. Recommend enabling it when it is `false`.
+
+`macos spotlight` is an opt-in, read-only report that shows Spotlight visibility and Time Machine/Backblaze coverage side by side for repo/worktree roots, the isolated OpenCode v2 runtime root and its generated leaves (`data/pnpm/store`, `cache/uv`, `tmp/node-compile-cache`), and separate Antigravity app, IDE, agy and browser-cache locations. Counts use `kMDItemContentTypeTree == "public.item"` with a `/Applications` positive control. A missing `mdfind`/`timeout`, timeout, malformed count or failed control gives `unknown`, never 0; 0 only means no matches, not proof of exclusion or inactivity. Spotlight and backup decisions are independent: Spotlight evidence never justifies stopping backups. Only after backup churn evidence, consider Search Privacy for generated cache leaves (never databases, brain, history, sources or whole application support trees), then rerun the same query to verify before/after. It never writes markers, exclusions or settings, and prints no filenames.
 
 `macos churn [--days N] [--min-files N] [--top N] [--json]` ranks directories by recent Backblaze uploads from `bzdata/bzlogs/bzreports_lastfilestransmitted/*.log` (read-only, via `scripts/backup-churn-report.py`). Rotating names such as timestamps, PIDs and hashes collapse to `*`. Each row shows Backblaze and Time Machine status. Exclude generated, cache and rotating-state rows from both tools; keep source files and `.git/objects`.
 

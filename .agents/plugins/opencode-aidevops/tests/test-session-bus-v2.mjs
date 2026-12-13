@@ -19,6 +19,7 @@ import { setupPromptsSlot } from "../tui-prompts.mjs";
 // The process kind reads these, so a worker or CI runner would make every
 // test bus headless (process-start-identity.mjs isWorkerContext).
 const ENV_KEYS = [
+  "AIDEVOPS_SESSION_TITLE_ID",
   "AIDEVOPS_SESSION_BUS_DIR", "AIDEVOPS_WORKER_ID", "FULL_LOOP_HEADLESS", "AIDEVOPS_HEADLESS",
   "OPENCODE_HEADLESS", "CLAUDE_HEADLESS", "Claude_HEADLESS", "HEADLESS", "GITHUB_ACTIONS",
   "WORKER_ISSUE_NUMBER", "WORKER_REPO_SLUG", "AIDEVOPS_DISPATCH_TIER", "AIDEVOPS_ATTEMPT_ID", "AIDEVOPS_ATTEMPT_STARTED_AT",
@@ -65,6 +66,50 @@ function v2Hooks(ctx, options = {}) {
 }
 
 const v2Event = (type, data) => ({ event: { type, data } });
+
+test("V2 addresses named roots on rename and resume without pre-empting the native title or echoing writes", async () => {
+  const sessionID = "ses_busRootA1";
+  const info = { id: sessionID, title: "New session - 2026-12-12" };
+  const ctx = fakeCtx({ [sessionID]: info });
+  const writes = [];
+  ctx.session.update = async (input) => {
+    writes.push(input);
+    info.title = input.title;
+  };
+  const hooks = v2Hooks(ctx);
+  await hooks.handleEvent(v2Event("session.created", { sessionID, title: info.title }));
+  assert.equal(writes.length, 0);
+  info.title = "PR #42: ask · @abcdef about tabs · @old123";
+  await hooks.handleEvent(v2Event("session.renamed", { sessionID, title: "Older notification" }));
+  assert.deepEqual(writes, [{ sessionID, title: "PR #42: ask · @abcdef about tabs · @roota1" }]);
+  await hooks.handleEvent(v2Event("session.renamed", { sessionID, title: info.title }));
+  assert.equal(writes.length, 1);
+  assert.equal(store.readPresence(root)[0].title, "PR #42: ask · @abcdef about tabs");
+  info.title = "Restored";
+  const resumed = v2Hooks(ctx);
+  await resumed.handleEvent(v2Event("session.execution.started", { sessionID }));
+  assert.equal(info.title, "Restored · @roota1");
+  assert.equal(writes.length, 2);
+});
+
+test("V2 legacy rename capability respects root, worker and address settings", async () => {
+  const sessionID = "ses_named123";
+  const ctx = fakeCtx({
+    [sessionID]: { id: sessionID, title: "Named" },
+    ses_child123: { id: "ses_child123", parentID: sessionID, title: "Child" },
+  });
+  const writes = [];
+  ctx.session.rename = async (input) => writes.push(input);
+  const hooks = v2Hooks(ctx);
+  await hooks.handleEvent(v2Event("session.renamed", { sessionID: "ses_child123", title: "Child" }));
+  await v2Hooks(ctx, { headless: true }).handleEvent(v2Event("session.created", { sessionID }));
+  process.env.AIDEVOPS_SESSION_TITLE_ID = "false";
+  await hooks.handleEvent(v2Event("session.created", { sessionID }));
+  assert.equal(writes.length, 0);
+  delete process.env.AIDEVOPS_SESSION_TITLE_ID;
+  await hooks.handleEvent(v2Event("session.created", { sessionID }));
+  assert.deepEqual(writes, [{ sessionID, title: "Named · @med123" }]);
+});
 
 test("V2 events map onto the bus vocabulary", () => {
   assert.deepEqual(normalizeV2BusEvent({ type: "session.execution.started", data: { sessionID: "ses_a" } }),

@@ -320,6 +320,11 @@ _dch_gh_read_with_deferral() {
 		fi
 		break
 	done
+	# Preflight callers need the original final diagnostic to distinguish a
+	# deferred read from an API failure. Default claim behavior stays sanitized.
+	if [[ "${DISPATCH_CLAIM_READ_PRESERVE_ERROR:-0}" == 1 ]]; then
+		printf '%s\n' "$err_text" >&2
+	fi
 	if facts=$(_dch_read_deferral_facts "$err_text"); then
 		printf 'DISPATCH_CLAIM_READ_DEFERRED op=%s outcome=unrecovered deferred_by=%s retry_at=%s\n' \
 			"$metric_label" "${facts%% *}" "${facts#* }" >&2

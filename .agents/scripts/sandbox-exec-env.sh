@@ -120,7 +120,8 @@ _sandbox_build_env_args() {
 # baseline every worker relies on is used. Names the caller's own PATH cannot
 # resolve are skipped: this compares the two environments, it does not
 # require tools. Stdout: the first name the worker shell cannot resolve.
-# Returns 0 parity, 1 a name is missing, 2 invalid name or probe failure.
+# Returns 0 parity, 1 a name is missing, 2 invalid name or probe failure,
+# 3 no requested name resolves in the caller (nothing compared; not parity).
 sandbox_worker_shell_which() {
 	local -a names=("$@") visible=() env_args=()
 	local name="" shell_bin="${SHELL:-}" output="" rc=0
@@ -129,7 +130,9 @@ sandbox_worker_shell_which() {
 		[[ "$name" =~ ^[a-z][a-z0-9._-]{0,63}$ ]] || return 2
 		command -v "$name" >/dev/null 2>&1 && visible+=("$name")
 	done
-	[[ ${#visible[@]} -gt 0 ]] || return 0
+	# Nothing to compare: not verified parity (GH#42848); callers must not
+	# record this as a recovery.
+	[[ ${#visible[@]} -gt 0 ]] || return 3
 	# OpenCode's shell tool falls back to bash for fish and nu.
 	case "${shell_bin##*/}" in
 	'' | fish | nu) shell_bin=$(command -v bash 2>/dev/null) || return 2 ;;

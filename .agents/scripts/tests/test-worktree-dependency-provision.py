@@ -66,6 +66,7 @@ class ProvisionTests(unittest.TestCase):
     def run_restore(self, owner="current", exact="true", root="auto", budget="67108864", interactive=False):
         # All ownership and controller inputs are fixtures; never use the live registry.
         script = r'''
+source "$1/portable-stat.sh"
 source "$1/worktree-helper-add.sh"
 source "$1/pulse-dispatch-worker-launch.sh"
 check_worktree_owner_snapshot() {
@@ -73,10 +74,6 @@ check_worktree_owner_snapshot() {
     else printf '999999|foreign-session||31372|fixture-created|fixture-start\n'; fi
 }
 worktree_has_exact_owner_contract() { [[ "$EXACT" == true ]]; }
-_dlw_node_modules_restore_acquire_lock() { return 0; }
-_dlw_node_modules_restore_release_lock() { return 0; }
-_restore_worktree_node_modules_acquire_lock() { return 0; }
-_restore_worktree_node_modules_release_lock() { return 0; }
 if [[ "$RESTORE_MODE" == interactive ]]; then
     _restore_worktree_node_modules "$2" "$3" >>"$LOGFILE" 2>&1
 else
@@ -88,10 +85,12 @@ fi
                "LOGFILE": str(self.root / "restore.log"), "AIDEVOPS_WORKSPACE_DIR": str(self.root),
                "WORKTREE_NODE_MODULES_RESTORE_ROOT_ENABLED": root,
                "WORKTREE_NODE_MODULES_RESTORE_ENABLED": "1",
+               "WORKTREE_NODE_MODULES_RESTORE_LOCK_TIMEOUT_S": "0",
                "WORKTREE_NODE_MODULES_RESTORE_MAX_BYTES": budget,
                "WORKTREE_NODE_MODULES_RESTORE_HOISTED": self.hoisted_mode}
         if self.pnpm_bin:
             env["PATH"] = f"{self.pnpm_bin}{os.pathsep}{env['PATH']}"
+            env["XDG_DATA_HOME"] = str(self.store)
         # Fixed shell program above; all parameters are isolated fixture paths.
         # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
         subprocess.run(  # nosec B603 -- resolved Bash, fixed fixture program and fixture-only argv.
@@ -114,6 +113,21 @@ fi
 
     def test_root_disabled(self):
         self.run_restore(root="0")
+        self.assertFalse((self.wt / "node_modules").exists())
+
+    def test_same_destination_preserves_winner_receipt_even_with_different_flags(self):
+        self.pnpm_bin = str(self.make_hoisted())
+        info = self.wt.stat()
+        lock = self.root / "tmp" / f"worktree-node-modules-restore-{info.st_dev}-{info.st_ino}.lock.d"
+        lock.mkdir(parents=True)
+        receipt = Path(self.git(self.wt, "rev-parse", "--absolute-git-dir")) / "aidevops/js-restore.json"
+        self.write(receipt, {"outcome": "provisioned"})
+        self.run_restore()
+        self.hoisted_mode = "0"
+        self.run_restore(interactive=True)
+        self.assertEqual((self.root / "restore.log").read_text().count("same worktree"), 2)
+        self.assertEqual(json.loads(receipt.read_text()), {"outcome": "provisioned"})
+        self.assertTrue(lock.is_dir())
         self.assertFalse((self.wt / "node_modules").exists())
 
     def test_foreign_live_or_dead_owner(self):
@@ -376,15 +390,142 @@ fi
         for parent in (self.repo, self.wt):
             config = parent / "pnpm-workspace.yaml"
             config.write_text(config.read_text() + "nodeLinker: hoisted\n")
-        (self.modules / ".modules.yaml").write_text("layoutVersion: 5\n")
+        self.store = self.root / "store" / "v10"
+        self.store.mkdir(parents=True)
+        (self.modules / ".modules.yaml").write_text(f"layoutVersion: 5\nstoreDir: {self.store}\n")
         (self.modules / ".cache").mkdir()
         (self.modules / ".cache" / "tool").write_text("cache")
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
         pnpm = bin_dir / "pnpm"
-        pnpm.write_text(f"#!/bin/sh\nexit {pnpm_exit}\n")
+        pnpm.write_text(
+            f"#!{sys.executable}\n"
+            "import json, os, sys\n"
+            "from pathlib import Path\n"
+            "if sys.argv[1:] == ['store', 'path', '--silent']:\n"
+            f"    print(os.environ.get('FIXTURE_CONTROLLER_STORE', os.environ.get('XDG_DATA_HOME', {str(self.store)!r})) if Path.cwd().name == 'repo' else os.environ.get('XDG_DATA_HOME', {str(self.store)!r}))\n"
+            "else:\n"
+            "    assert sys.argv[1:5] == ['install', '--frozen-lockfile', '--prefer-offline', '--ignore-scripts']\n"
+            f"    assert sys.argv[5:] == ['--store-dir', {str(self.store)!r}]\n"
+            "    Path('reconcile.json').write_text(json.dumps(sys.argv[1:]))\n"
+            f"    sys.exit({pnpm_exit})\n")
         pnpm.chmod(0o755)
         return bin_dir
+
+    def test_hoisted_store_mismatch_rejects_before_clone(self):
+        from unittest.mock import patch
+        import _worktree_dependency_hoisted_clone as clone
+        self.pnpm_bin = str(self.make_hoisted())
+        env = {"PATH": self.pnpm_bin + os.pathsep + os.environ["PATH"],
+               "XDG_DATA_HOME": str(self.root / "sandbox-store")}
+        with patch.dict(os.environ, env), patch.object(clone.sys, "platform", "darwin"), \
+                patch.object(clone, "clone_directory") as copying:
+            with self.assertRaisesRegex(provision.Rejected, "hoisted-store-mismatch"):
+                clone.stage_clones(self.repo, self.wt)
+            copying.assert_not_called()
+        self.assertEqual(list(self.wt.glob(".aidevops-deps-*")), [])
+        self.assertFalse((self.wt / "node_modules").exists())
+
+    def test_hoisted_store_metadata_rejects_malformed_and_untrusted(self):
+        from _worktree_dependency_hoisted_clone import installed_store
+        self.make_hoisted()
+        metadata = self.modules / ".modules.yaml"
+        for value in ("", "storeDir: relative\n", "storeDir: []\n", 'storeDir: "broken\n',
+                      '{"storeDir": "/wrong", "storeDir": "/other"}', '{"storeDir": null}',
+                      '{"nested": {"storeDir": "/wrong"}}', '{"storeDir": "relative"}',
+                      'storeDir: /v10\n"storeDir": /other\n', "storeDir: /v10\n  continuation\n",
+                      f"storeDir: {self.store}\nstoreDir: {self.store}\n"):
+            with self.subTest(value=value):
+                metadata.write_text(value)
+                with self.assertRaisesRegex(provision.Rejected, "hoisted-store-metadata-invalid"):
+                    installed_store(self.modules)
+        metadata.write_text(f"storeDir: {self.store}\n")
+        metadata.chmod(0o666)
+        with self.assertRaisesRegex(provision.Rejected, "hoisted-store-metadata-invalid"):
+            installed_store(self.modules)
+        metadata.unlink()
+        metadata.symlink_to(self.repo / "package.json")
+        with self.assertRaisesRegex(provision.Rejected, "hoisted-store-metadata-invalid"):
+            installed_store(self.modules)
+
+    def test_hoisted_matching_xdg_store_reconciles(self):
+        from unittest.mock import patch
+        bin_dir = self.make_hoisted()
+        self.write(self.modules / ".modules.yaml", {"layoutVersion": 5, "storeDir": str(self.store)})
+        original = (self.modules / ".modules.yaml").read_bytes()
+        (self.wt / "node_modules").mkdir()
+        (self.wt / "node_modules/.modules.yaml").write_bytes(original)
+        with patch.dict(os.environ, {"PATH": os.path.relpath(bin_dir) + os.pathsep + os.environ["PATH"],
+                                     "XDG_DATA_HOME": str(self.store)}):
+            provision.reconcile_hoisted(self.wt, 10, self.repo)
+        self.assertTrue((self.wt / "reconcile.json").exists())
+        self.assertEqual((self.modules / ".modules.yaml").read_bytes(), original)
+
+    def test_hoisted_controller_store_is_independent_authority(self):
+        from unittest.mock import patch
+        import _worktree_dependency_hoisted_clone as clone
+        bin_dir = self.make_hoisted()
+        with patch.dict(os.environ, {"PATH": str(bin_dir) + os.pathsep + os.environ["PATH"]}), \
+                patch.object(clone, "controller_store", return_value=self.store) as query:
+            executable = str(bin_dir / "pnpm")
+            self.assertEqual(clone.matching_store(self.repo, self.wt), (executable, self.store))
+            query.assert_called_once_with(executable, self.repo)
+            query.return_value = self.root / "other"
+            with self.assertRaisesRegex(provision.Rejected, "hoisted-store-mismatch"):
+                clone.matching_store(self.repo, self.wt)
+
+    def test_hoisted_concurrent_matching_stores_reconcile_isolated_snapshots(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from unittest.mock import patch
+        import _worktree_dependency_hoisted_clone as clone
+        bin_dir = self.make_hoisted()
+        second = self.root / "worktree-two"
+        self.git(self.repo, "worktree", "add", "-qb", "fixture-two", str(second))
+        (second / "package-lock.json").unlink()
+        for path in self.wt.rglob("*"):
+            if path.is_file() and path.name != ".git":
+                target = second / path.relative_to(self.wt)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(path, target)
+        source = self.modules / "example/index.js"
+        before = (source.read_bytes(), source.stat().st_ino, source.stat().st_mtime_ns,
+                  (self.modules / ".modules.yaml").read_bytes())
+        destinations = (self.wt, second)
+        # Exercise staging/publication/reconciliation on Linux too, without
+        # claiming the copy fixture proves native APFS performance or isolation.
+        with patch.dict(os.environ, {"PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
+                                     "XDG_DATA_HOME": str(self.root / "sandbox-store"),
+                                     "FIXTURE_CONTROLLER_STORE": str(self.store)}):
+            with patch.object(clone.sys, "platform", "darwin"), \
+                    patch.object(clone, "clone_directory", side_effect=lambda src, dst: shutil.copytree(src, dst, symlinks=True)):
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    stages = list(pool.map(lambda wt: clone.stage_clones(self.repo, wt), destinations))
+            for wt, staged in zip(destinations, stages):
+                for stage, relative in staged:
+                    provision.publish(stage, wt, relative)
+                clone.discard(staged, wt)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                list(pool.map(lambda wt: provision.reconcile_hoisted(wt, 10, self.repo), destinations))
+        for wt in destinations:
+            self.assertTrue((wt / "reconcile.json").exists())
+            self.assertEqual(list(wt.glob(".aidevops-deps-*")), [])
+            (wt / "node_modules/example/index.js").write_text("private destination")
+        self.assertEqual(before, (source.read_bytes(), source.stat().st_ino, source.stat().st_mtime_ns,
+                                  (self.modules / ".modules.yaml").read_bytes()))
+
+    def test_hoisted_timeout_has_fixed_reason_and_kills_process_group(self):
+        from unittest.mock import patch
+        bin_dir = self.make_hoisted()
+        resolved = (str(bin_dir / "pnpm"), self.store)
+        with patch("_worktree_dependency_hoisted_clone.matching_store", return_value=resolved), \
+                patch.object(provision, "repository_identity", return_value=(self.repo, self.wt)), \
+                patch.object(provision.subprocess, "Popen") as launch, \
+                patch.object(provision.os, "killpg") as kill:
+            launch.return_value.pid = 123
+            launch.return_value.wait.side_effect = [subprocess.TimeoutExpired("pnpm", 1), 0]
+            with self.assertRaisesRegex(provision.Rejected, "hoisted-reconcile-timeout"):
+                provision.reconcile_hoisted(self.wt, 1, self.repo)
+            kill.assert_called_once_with(123, provision.signal.SIGKILL)
 
     def require_clonefile(self):
         """Skip when the fixture filesystem cannot directory-clone (non-macOS or non-APFS TMPDIR)."""
@@ -409,6 +550,25 @@ fi
         self.assertEqual(list(self.wt.glob(".aidevops-deps-*")), [])
         (self.wt / "node_modules/example/index.js").write_text("changed")
         self.assertEqual((self.modules / "example/index.js").read_text(), "export const fixture = 1;\n")
+
+    def test_only_hoisted_clone_bypasses_busy_copy_lock(self):
+        self.require_clonefile()
+        self.pnpm_bin = str(self.make_hoisted())
+        copy_lock = self.root / "tmp/worktree-node-modules-restore.lock.d"
+        copy_lock.mkdir(parents=True)
+        self.hoisted_mode = "0"
+        self.run_restore()
+        self.assertIn("global copy", (self.root / "restore.log").read_text())
+        self.assertFalse((self.wt / "node_modules").exists())
+        self.hoisted_mode = "1"
+        self.run_restore()
+        self.assertIn("outcome=provisioned", (self.root / "restore.log").read_text())
+        self.assertTrue((self.wt / "node_modules/example/index.js").is_file())
+        self.assertEqual(list(copy_lock.parent.glob("*.lock.d")), [copy_lock])
+        self.run_restore(interactive=True)
+        log = (self.root / "restore.log").read_text()
+        self.assertIn("destination already present", log)
+        self.assertNotIn("outcome=rejected", log)
 
     def test_hoisted_reconcile_failure_removes_clone(self):
         self.require_clonefile()

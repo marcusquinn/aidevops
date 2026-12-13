@@ -150,6 +150,22 @@ trade-offs. Use the cheapest capable workload tier.
 - Use session-miner pulse (`scripts/session-miner-pulse.sh`) as an optional batch
   aid; never defer an obvious current-session capture merely because it was not run.
 
+`observability-helper.sh efficiency --days 7 --learning` reviews already-retained
+windows across stores, including native external readers when enabled. It skips
+old windows without scoped provenance rather than trusting previously mined
+automated seeds. Re-extract from the original history for a retrospective;
+do not copy databases, raw prompts or preferences into a repository. A session
+repeated across runs counts once. Directory scope is conservative: different
+worktrees are not proof of the same preference.
+
+Examine the strongest repeated correction in its local context. Check for a
+later reversal, a conflicting polarity, attribution, sensitivity and existing
+coverage first. Repetition suggests review, not consent. A personal preference
+stays scoped; a reproducible shared defect belongs in a check or the narrowest
+owner reference. Verify the next real outcome before expanding guidance. Ask
+only for an unresolved human-only input such as taste or offline constraints,
+not routine ranking or approval of machine-generated suggestions.
+
 ## Session Learning Capture
 
 Treat valuable session learning as system input, not disposable transcript context. Outliers are expensive to find intentionally; when one appears during normal work, convert it into reusable system knowledge before it evaporates.

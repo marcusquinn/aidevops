@@ -111,7 +111,7 @@ ALL criteria must hold:
 8. PR passes `review-bot-gate`; under the default this may be `PASS_ADVISORY`, while explicit `completion_behavior: strict` requires bots to settle beyond `min_edit_lag_seconds`.
 9. PR does **not** carry `origin:worker-takeover` (takeover PRs follow normal review flow).
 
-Feature flag: `AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE` (default `1`=on). Set to `0` to fall back to manual-merge-only for `origin:worker` PRs.
+Feature flag: `AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE` (default `1`=on). Set to `0` to fall back to manual-merge-only for both `origin:worker` and `origin:worker-takeover` PRs (GH#42648).
 
 Audit log: `[pulse-merge] auto-merged origin:worker (worker-briefed) PR #N (author=<login>, linked_issue=#M)`.
 

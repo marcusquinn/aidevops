@@ -13,6 +13,7 @@ import sys
 from typing import Any
 
 import _antigravity_session_bus as session_bus
+from antigravity_title import session_start_message
 import git_safety_guard as guard
 import secret_file_read_guard as secret_guard
 
@@ -38,21 +39,14 @@ def _session_start_output(event: dict[str, Any]) -> dict[str, Any]:
     except Exception:  # noqa: BLE001 -- session-bus registration must fail open.
         record, framed_inbox = None, []
 
-    bus_note = (
-        f" Session bus active (handle: {record['handle']}, id: {record['session_id']}): "
-        "coordinate with other live Antigravity and OpenCode sessions via "
-        "'aidevops sessions list|who|send|ask|reply|inbox'."
-        if record is not None
-        else ""
-    )
     message = (
         f"aidevops plugin active. Framework rules: {agents / 'AGENTS.md'}. "
         f"Default workflow: {agents / 'build-plus.md'}. "
         f"Experience-based tool/service recommendations: {agents / 'aidevops/recommendations.md'}. "
         f"Antigravity guide: {agents / 'tools/ai-assistants/antigravity.md'}. "
-        f"Keep canonical repositories read-only; make edits in a linked worktree.{bus_note}"
+        "Keep canonical repositories read-only; make edits in a linked worktree."
     )
-    steps: list[dict[str, Any]] = [{"systemMessage": {"systemMessage": message}}]
+    steps = [{"systemMessage": session_start_message(message, record)}]
     if framed_inbox:
         steps.append({"systemMessage": {"systemMessage": "\n\n".join(framed_inbox)}})
     return {"injectSteps": steps}

@@ -5,8 +5,18 @@
 
 from __future__ import annotations
 
+import hashlib
+import re
 from collections import defaultdict
 from typing import Callable, Iterable
+
+
+def _scope_digest(record: dict) -> str:
+    digest = record.get("scope_digest")
+    if isinstance(digest, str) and re.fullmatch(r"[a-f0-9]{64}", digest):
+        return digest
+    directory = record.get("session_dir")
+    return hashlib.sha256(directory.encode()).hexdigest() if isinstance(directory, str) and directory else ""
 
 
 def _extract_candidate(
@@ -26,6 +36,7 @@ def _extract_candidate(
         "category": record.get("category", "general"),
         "session_title": record.get("session_title", "")[:80],
         "session_id": record.get("session_id", ""),
+        "scope_digest": _scope_digest(record),
         "timestamp": record.get("timestamp"),
         "source_hash": record.get("source_hash", ""),
         "fingerprint": record.get("fingerprint") or normalizer(raw_text),
@@ -50,7 +61,11 @@ def _summarize_cluster(observations: list[dict]) -> dict | None:
         "first_seen": min(timestamps) if timestamps else None,
         "last_seen": max(timestamps) if timestamps else None,
         "qualification_basis": basis,
-        "requires_judgment": len(polarities) > 1,
+        # Exact repeats used to be dropped before clustering. Keep their
+        # evidence local for review, not newly eligible for issue publication.
+        "requires_judgment": len(polarities) > 1 or (
+            not explicit and len({item["text"] for item in observations}) == 1
+        ),
         "contradictions": sorted(polarities) if len(polarities) > 1 else [],
     }
 
@@ -59,17 +74,25 @@ def compress_instruction_candidates(
     records: Iterable[dict], redactor: Callable[[str], str], normalizer: Callable[[str], str],
 ) -> dict[str, list[dict]]:
     """Cluster observations by target and fingerprint, retaining qualification evidence."""
-    clusters: dict[tuple[str, str], list[dict]] = defaultdict(list)
+    clusters: dict[tuple[str, str, str], list[dict]] = defaultdict(list)
+    scopes: dict[tuple[str, str], set[str]] = defaultdict(set)
     for record in records:
         extracted = _extract_candidate(record, redactor, normalizer)
         if extracted is not None:
             target_file, candidate = extracted
-            clusters[(target_file, candidate["fingerprint"])].append(candidate)
+            scope = candidate["scope_digest"]
+            identity = (target_file, candidate["fingerprint"])
+            scopes[identity].add(scope)
+            clusters[(scope, *identity)].append(candidate)
 
     result: dict[str, list[dict]] = {}
-    for (target_file, _fingerprint), observations in sorted(clusters.items()):
+    for (scope, target_file, fingerprint), observations in sorted(clusters.items()):
         candidate = _summarize_cluster(observations)
         if candidate is not None:
+            # Public proposals have only a target/fingerprint identity. Never
+            # discard scope ambiguity, even if a sibling cluster is too small.
+            if not scope or len(scopes[target_file, fingerprint]) != 1:
+                candidate["requires_judgment"] = True
             result.setdefault(target_file, []).append(candidate)
 
     for candidates in result.values():

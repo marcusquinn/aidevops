@@ -16,7 +16,8 @@ export TEST_NATIVE_GIT
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || exit 1
 HELPER="${SCRIPT_DIR}/command-policy-helper.py"
 POLICY="${SCRIPT_DIR}/../configs/command-policy.json"
-TEST_ROOT="$(mktemp -d)"
+# Match the guard's temp root even when Darwin mktemp ignores TMPDIR.
+TEST_ROOT=$(python3 -c 'import tempfile; print(tempfile.mkdtemp())') || exit 1
 TESTS=0
 FAILURES=0
 trap 'rm -rf "$TEST_ROOT"' EXIT
@@ -1239,9 +1240,11 @@ def preflight(command, class_map=False):
         issue = {'labels': ['dispatch-class:operations'], 'body': ''}
     else:
         config.unlink(missing_ok=True)
+    # This offline case needs the SSH verdict, not the host's live gh auth
+    # status under a temporary HOME. test-runner-capability.sh covers host IPC.
     return subprocess.run(['bash', '-c', 'source "$1/runner-capability-helper.sh"; runner_capability_check "$2" "$3"',
                            'fixture', str(scripts), str(repo), json.dumps(issue)],
-                           env=env, capture_output=True, text=True)
+                           env=dict(env, AIDEVOPS_RUNNER_CAPABILITY_HOST_IPC='0'), capture_output=True, text=True)
 PY
 	return 0
 }

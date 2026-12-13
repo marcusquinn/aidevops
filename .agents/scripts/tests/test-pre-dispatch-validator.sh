@@ -854,6 +854,9 @@ test_safe_glob_files_scope() {
 		'- EDIT: todo/x/*.json'
 		'- todo/*/x.json'
 		'- EDIT: `src/repair.sh`'
+		'- EDIT: src/app/orders/[id]/page.tsx'
+		'- NEW: `src/app/[...all]/page.tsx`'
+		'- `pages/[locale]/[slug].astro`'
 	)
 	# shellcheck disable=SC2016 # literal Markdown fixtures
 	local -a unsafe_entries=(
@@ -863,6 +866,10 @@ test_safe_glob_files_scope() {
 		'- NEW: `todo/../x/*.json`'
 		'- NEW: `/todo/x/*.json`'
 		'- NEW: `to*do/x.json`'
+		'- EDIT: app/[id/page.tsx'
+		'- EDIT: app/[]/page.tsx'
+		'- EDIT: app/[id]/../page.tsx'
+		'- EDIT: app/[id]/*.tsx'
 	)
 	for entry in "${safe_entries[@]}"; do
 		body=$'### Files Scope\n'"$entry"

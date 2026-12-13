@@ -65,6 +65,7 @@ export function createContext(configPath) {
     stateDir: cfg.stateDir,
     model: parseModel(cfg.opencode.model),
     agent: cfg.opencode.agent || undefined,
+    variant: cfg.opencode.variant || undefined,
     basePrompt: readText(cfg.systemPromptFile),
     permissionRuleset: cfg.opencode.permission || DEFAULT_PERMISSIONS,
     fileLabel: fileLabeller(cfg.pathMap),

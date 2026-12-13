@@ -80,6 +80,9 @@ _pmcr_labels_block_repair() {
 	local label_list="$1"
 	local label=""
 	for label in $_PMCR_BLOCKING_LABELS; do
+		# Interactive provenance survives handover. Require the takeover on
+		# the live PR too (snapshot and launch fence), not just on the issue.
+		[[ "$label" == origin:interactive && "$label_list" == *,origin:worker-takeover,* ]] && continue
 		[[ "$label_list" == *",${label},"* ]] && return 0
 	done
 	return 1

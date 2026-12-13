@@ -401,25 +401,73 @@ _ddpr_fetch_open_snapshot() {
 	return $?
 }
 
+# Atomically replace the per-repository private derivative. Best effort:
+# failure only loses reuse for later candidates.
+# Args: cache directory, cache file, JSON entry
+_ddpr_publish_open_snapshot_entry() {
+	local cache_dir="$1" cache_file="$2" entry="$3" temporary=""
+	mkdir -p "$cache_dir" 2>/dev/null || return 1
+	temporary=$(
+		umask 077
+		mktemp "${cache_dir}/.snapshot.XXXXXX"
+	) || return 1
+	if ! printf '%s' "$entry" >"$temporary" || ! mv -f "$temporary" "$cache_file"; then
+		rm -f "$temporary"
+		return 1
+	fi
+	return 0
+}
+
+# Bounded, path-free snapshot handoff diagnostic (GH#42832). Only emitted under
+# the Pulse layer-4 handoff (variable set, possibly empty), whose stderr goes to
+# the pulse log; other callers' combined output is unchanged.
+# Args: repository
+_ddpr_report_open_snapshot_route() {
+	local repo_slug="$1" route="live" class=""
+	[[ -n "${AIDEVOPS_DDPR_OPEN_SNAPSHOT_FILE+x}" ]] || return 0
+	[[ "$repo_slug" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || return 0
+	[[ -n "${_DDPR_OPEN_SNAPSHOT_JSON:-}" ]] && route="snapshot"
+	case "${_DDPR_OPEN_SNAPSHOT_REASON:-}" in
+	cache_hit) class="reuse" ;;
+	fetched) class="required" ;;
+	no_snapshot | snapshot_ineligible | partial | changed | rejected_cached) class="legitimate_fallback" ;;
+	fetch_failed | response_invalid) class="transient_fallback" ;;
+	concurrent_miss | publish_failed | local_failure | cache_invalid) class="avoidable" ;;
+	*) return 0 ;;
+	esac
+	printf 'DDPR_OPEN_SNAPSHOT route=%s reason=%s class=%s repo=%s\n' \
+		"$route" "${_DDPR_OPEN_SNAPSHOT_REASON:-local_failure}" "$class" "$repo_slug" >&2
+	return 0
+}
+
 # Enrich the canonical cycle snapshot once, not once per candidate.
 # The canonical reader has already checked repository, projection, auth scope
 # and invalidation generation. Never use partial/old snapshots as negative
 # evidence. The private derivative is keyed by the entire envelope, so a new
 # generation, invalidation, auth scope or PR fingerprint cannot reuse it.
+# Sets _DDPR_OPEN_SNAPSHOT_REASON to a bounded route reason (GH#42832).
 # Args: repository, private output directory
 _ddpr_prepare_open_snapshot() {
 	local repo_slug="$1" output_dir="$2"
 	local snapshot="${AIDEVOPS_DDPR_OPEN_SNAPSHOT_FILE:-}"
-	local key="" cache_dir="" cache_file="" response="" rich="" temporary="" cache_hit=0
+	local key="" cache_dir="" cache_file="" response="" rich="" cache_hit=0
 	_DDPR_OPEN_SNAPSHOT_JSON=""
+	_DDPR_OPEN_SNAPSHOT_REASON="no_snapshot"
 	[[ "$repo_slug" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || return 1
 	[[ -f "$snapshot" && ! -L "$snapshot" ]] || return 1
-	jq -e --arg repo "$repo_slug" '
+	_DDPR_OPEN_SNAPSHOT_REASON="snapshot_ineligible"
+	jq -se --arg repo "$repo_slug" --arg st "$_DDPR_JSON_STRING_TYPE" \
+		--arg nt "$_DDPR_JSON_NUMBER_TYPE" --arg at "$_DDPR_JSON_ARRAY_TYPE" '
+		select(length == 1) | .[0] |
 		.repository == $repo and .collection == "prs" and .complete == true and
-		(.items | type) == "array" and (.items | length) <= 20 and
+		all(.generation, .auth_scope, .projection; type == $st and length > 0) and
+		(.items | type) == $at and (.items | length) <= 20 and
+		all(.items[]; (.number | type) == $nt and
+			all(.headRefOid, .updatedAt; type == $st and length > 0)) and
 		((now - (.timestamp | fromdateiso8601)) >= 0) and
 		((now - (.timestamp | fromdateiso8601)) < 900)
 	' "$snapshot" >/dev/null 2>&1 || return 1
+	_DDPR_OPEN_SNAPSHOT_REASON="local_failure"
 	key=$(shasum -a 256 "$snapshot") || return 1
 	key="${key%% *}"
 	[[ "$key" =~ ^[a-f0-9]{64}$ ]] || return 1
@@ -428,61 +476,123 @@ _ddpr_prepare_open_snapshot() {
 	# artifact per pulse cycle. The embedded key fences concurrent generations.
 	cache_file="${cache_dir}/${repo_slug//\//--}.json"
 	if [[ -f "$cache_file" && ! -L "$cache_file" ]]; then
-		response=$(jq -ce --arg key "$key" 'select(._ddpr_snapshot_key == $key)' "$cache_file" 2>/dev/null) && cache_hit=1
+		response=$(jq -scer --arg key "$key" '
+			select(length == 1) | .[0] | select(._ddpr_snapshot_key == $key) |
+			if ._ddpr_rejected == true then "rejected" else . end
+		' "$cache_file" 2>/dev/null) || response=""
+		if [[ "$response" == "rejected" ]]; then
+			_DDPR_OPEN_SNAPSHOT_REASON="rejected_cached"
+			return 1
+		fi
 	fi
-	if [[ "$cache_hit" == 0 ]]; then
+	if [[ -n "$response" ]]; then
+		cache_hit=1
+	else
 		# The lightweight prefetch projection lacks body, commits and merge/draft
 		# classification. Fetch these together once for this exact snapshot. If
 		# any nested page is incomplete, the original paginated live readers win.
+		_DDPR_OPEN_SNAPSHOT_REASON="fetch_failed"
 		response=$(_ddpr_fetch_open_snapshot "$repo_slug") || return 1
 	fi
-	# Revalidate cached responses as strictly as fresh responses. Valid JSON
-	# alone is not proof of complete evidence (including a damaged empty array).
-	rich=$(printf '%s' "$response" | jq -ce --slurpfile snapshot "$snapshot" \
-			--arg bt "$_DDPR_JSON_BOOLEAN_TYPE" --arg st "$_DDPR_JSON_STRING_TYPE" \
-			--arg nt "$_DDPR_JSON_NUMBER_TYPE" --arg at "$_DDPR_JSON_ARRAY_TYPE" '
-			select((now - ($snapshot[0].timestamp | fromdateiso8601)) < 900) |
-			select(((.errors // []) | length) == 0) |
-			select((.data.rateLimit.cost | type) == $nt and .data.rateLimit.cost > 0) |
+	# Only explicit pagination or a fingerprint mismatch in a successful
+	# response warrants skipping enrichment. Never memoize validator errors.
+	_DDPR_OPEN_SNAPSHOT_REASON="response_invalid"
+	[[ "$cache_hit" == 0 ]] || _DDPR_OPEN_SNAPSHOT_REASON="cache_invalid"
+	rich=$(_ddpr_validate_open_snapshot_response "$response" "$snapshot") || return 1
+	case "$rich" in
+	partial | changed)
+		[[ "$cache_hit" == 0 ]] || return 1
+		_DDPR_OPEN_SNAPSHOT_REASON="$rich"
+		# This private marker can only route to live checks. Its only
+		# variable field is the verified hex digest of the entire handoff.
+		_ddpr_publish_open_snapshot_entry "$cache_dir" "$cache_file" \
+			"{\"_ddpr_snapshot_key\":\"$key\",\"_ddpr_rejected\":true}" ||
+			_DDPR_OPEN_SNAPSHOT_REASON="publish_failed"
+		return 1
+		;;
+	\[*\]) ;;
+	*) return 1 ;;
+	esac
+	_DDPR_OPEN_SNAPSHOT_REASON="cache_hit"
+	[[ "$cache_hit" == 1 ]] || _ddpr_publish_open_snapshot_response "$key" "$cache_dir" "$cache_file" "$response"
+	# Keep large evidence off argv/environment; six forked checks share this
+	# attempt-local file. Existing per-check instrumentation remains unchanged.
+	if ! printf '%s' "$rich" >"${output_dir}/open-snapshot.json"; then
+		_DDPR_OPEN_SNAPSHOT_REASON="local_failure"
+		return 1
+	fi
+	_DDPR_OPEN_SNAPSHOT_JSON="${output_dir}/open-snapshot.json"
+	return 0
+}
+
+# Publish a validated rich response for sibling candidates (fetch path only).
+# Sets _DDPR_OPEN_SNAPSHOT_REASON to fetched, concurrent_miss or publish_failed.
+# Args: snapshot key, cache directory, cache file, response
+_ddpr_publish_open_snapshot_response() {
+	local key="$1" cache_dir="$2" cache_file="$3" response="$4" entry=""
+	_DDPR_OPEN_SNAPSHOT_REASON="fetched"
+	# A concurrent candidate published this generation while we fetched.
+	if [[ -f "$cache_file" && ! -L "$cache_file" ]] &&
+		jq -e --arg key "$key" '._ddpr_snapshot_key == $key and (has("_ddpr_rejected") | not)' \
+			"$cache_file" >/dev/null 2>&1; then
+		_DDPR_OPEN_SNAPSHOT_REASON="concurrent_miss"
+		return 0
+	fi
+	# Atomic, private, best-effort publication. Failure only loses reuse;
+	# the current invocation still has complete validated evidence.
+	if ! entry=$(printf '%s' "$response" | jq -c --arg key "$key" '._ddpr_snapshot_key = $key' 2>/dev/null) ||
+		! _ddpr_publish_open_snapshot_entry "$cache_dir" "$cache_file" "$entry"; then
+		_DDPR_OPEN_SNAPSHOT_REASON="publish_failed"
+	fi
+	return 0
+}
+
+# Validate a rich response against the canonical envelope. Valid JSON alone
+# is not proof of complete evidence (including a damaged empty array).
+# Args: response, canonical snapshot file
+# Outputs: gh-pr-list-compatible rich array, or partial/changed on a
+# well-formed but unusable result. Invalid responses produce no evidence.
+_ddpr_validate_open_snapshot_response() {
+	local response="$1" snapshot="$2"
+	printf '%s' "$response" | jq -scer --slurpfile snapshot "$snapshot" \
+		--arg bt "$_DDPR_JSON_BOOLEAN_TYPE" --arg st "$_DDPR_JSON_STRING_TYPE" \
+		--arg nt "$_DDPR_JSON_NUMBER_TYPE" --arg at "$_DDPR_JSON_ARRAY_TYPE" '
+			select(length == 1 and ($snapshot | length) == 1) | .[0] |
+			(now - ($snapshot[0].timestamp | fromdateiso8601)) as $age |
+			select($age >= 0 and $age < 900) |
+			select(.errors == null or .errors == []) |
+			select(.data.rateLimit.cost | type == $nt and . > 0 and floor == .) |
 			.data.repository.pullRequests |
-			select(.pageInfo.hasNextPage == false and (.nodes | type) == $at) |
+			select((.pageInfo.hasNextPage | type) == $bt and (.nodes | type) == $at) |
+			.pageInfo.hasNextPage as $more |
 			.nodes |
 			select(all(.[];
 				(.number | type) == $nt and (.title | type) == $st and
+				all(.headRefOid, .updatedAt; type == $st and length > 0) and
 				(.body | type) == $st and (.isDraft | type) == $bt and
 				(.isCrossRepository | type) == $bt and (.headRefName | type) == $st and
 				(.changedFiles | type) == $nt and (.createdAt | type) == $st and
 				(.files.nodes | type) == $at and (.files.pageInfo.hasNextPage | type) == $bt and
-				(.labels.nodes | type) == $at and .labels.pageInfo.hasNextPage == false and
+				(.labels.nodes | type) == $at and (.labels.pageInfo.hasNextPage | type) == $bt and
 				(.closingIssuesReferences.nodes | type) == $at and
-				.closingIssuesReferences.pageInfo.hasNextPage == false and
-				(.commits.nodes | type) == $at and .commits.pageInfo.hasNextPage == false and
+				(.closingIssuesReferences.pageInfo.hasNextPage | type) == $bt and
+				(.commits.nodes | type) == $at and (.commits.pageInfo.hasNextPage | type) == $bt and
 				all(.commits.nodes[]; (.commit.messageHeadline | type) == $st))) |
+			if $more or any(.[]; .labels.pageInfo.hasNextPage or
+				.closingIssuesReferences.pageInfo.hasNextPage or .commits.pageInfo.hasNextPage)
+			then "partial"
 			# Reject membership/head changes since prefetch rather than combining
 			# two generations. updatedAt also fences body/label/draft changes.
-			select((map({number, headRefOid, updatedAt}) | sort_by(.number)) ==
-				($snapshot[0].items | map({number, headRefOid, updatedAt}) | sort_by(.number))) |
-			map(.filesTruncated = .files.pageInfo.hasNextPage |
+			elif (map({number, headRefOid, updatedAt}) | sort_by(.number)) !=
+				($snapshot[0].items | map({number, headRefOid, updatedAt}) | sort_by(.number))
+			then "changed"
+			else map(.filesTruncated = .files.pageInfo.hasNextPage |
 				.files = .files.nodes | .labels = .labels.nodes |
 				.closingIssuesReferences = .closingIssuesReferences.nodes |
 				.commits = [.commits.nodes[].commit | {messageHeadline}])
-		' 2>/dev/null) || return 1
-	if [[ "$cache_hit" == 0 ]]; then
-		# Atomic, private, best-effort publication. Failure only loses reuse;
-		# the current invocation still has complete validated evidence.
-		mkdir -p "$cache_dir" 2>/dev/null || return 1
-		temporary=$(umask 077; mktemp "${cache_dir}/.snapshot.XXXXXX") || return 1
-		if ! printf '%s' "$response" | jq -c --arg key "$key" '._ddpr_snapshot_key = $key' >"$temporary" ||
-			! mv -f "$temporary" "$cache_file"; then
-			rm -f "$temporary"
-			return 1
-		fi
-	fi
-	# Keep large evidence off argv/environment; six forked checks share this
-	# attempt-local file. Existing per-check instrumentation remains unchanged.
-	printf '%s' "$rich" >"${output_dir}/open-snapshot.json" || return 1
-	_DDPR_OPEN_SNAPSHOT_JSON="${output_dir}/open-snapshot.json"
-	return 0
+			end
+		' 2>/dev/null
+	return $?
 }
 
 #######################################
@@ -1604,8 +1714,9 @@ has_open_pr() {
 	local _pr_tmpdir
 	_pr_tmpdir=$(mktemp -d 2>/dev/null) || _pr_tmpdir="/tmp/pr-dedup-$$"
 	mkdir -p "$_pr_tmpdir" 2>/dev/null || true
-	local _DDPR_OPEN_SNAPSHOT_JSON=""
+	local _DDPR_OPEN_SNAPSHOT_JSON="" _DDPR_OPEN_SNAPSHOT_REASON=""
 	_ddpr_prepare_open_snapshot "$repo_slug" "$_pr_tmpdir" || true
+	_ddpr_report_open_snapshot_route "$repo_slug"
 	_has_open_pr_run_checks "$_pr_tmpdir" "$issue_number" "$repo_slug" "$issue_title"
 	_ddpr_replay_diagnostics "$_pr_tmpdir"
 

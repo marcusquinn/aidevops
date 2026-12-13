@@ -210,7 +210,9 @@ gh_request_state_invalidate() {
 		rm -f "$marker_tmp"
 		return 1
 	fi
-	mv "$marker_tmp" "${request_dir}/invalidation.json" 2>/dev/null || {
+	# BSD mv can read overwrite confirmations from a TTY; detach stdin deliberately.
+	# shellcheck disable=SC2217
+	mv -f -- "$marker_tmp" "${request_dir}/invalidation.json" </dev/null 2>/dev/null || {
 		rm -f "$marker_tmp"
 		return 1
 	}
@@ -419,7 +421,9 @@ _ghrs_try_acquire() {
 		rmdir "$lease_dir" 2>/dev/null || true
 		return 1
 	fi
-	if ! mv "$owner_tmp" "${lease_dir}/owner.json" 2>/dev/null; then
+	# BSD mv can read overwrite confirmations from a TTY; detach stdin deliberately.
+	# shellcheck disable=SC2217
+	if ! mv -f -- "$owner_tmp" "${lease_dir}/owner.json" </dev/null 2>/dev/null; then
 		rm -f "$owner_tmp"
 		rmdir "$lease_dir" 2>/dev/null || true
 		return 1
@@ -571,7 +575,9 @@ _ghrs_write_outcome() {
 		rm -f "$outcome_tmp"
 		return 1
 	fi
-	mv "$outcome_tmp" "${request_dir}/outcome.json" 2>/dev/null || {
+	# BSD mv can read overwrite confirmations from a TTY; detach stdin deliberately.
+	# shellcheck disable=SC2217
+	mv -f -- "$outcome_tmp" "${request_dir}/outcome.json" </dev/null 2>/dev/null || {
 		rm -f "$outcome_tmp"
 		return 1
 	}
@@ -929,7 +935,9 @@ gh_request_state_rate_put() {
 		rm -f "$rate_tmp"
 		return 1
 	fi
-	mv "$rate_tmp" "$rate_file" 2>/dev/null || {
+	# BSD mv can read overwrite confirmations from a TTY; detach stdin deliberately.
+	# shellcheck disable=SC2217
+	mv -f -- "$rate_tmp" "$rate_file" </dev/null 2>/dev/null || {
 		rm -f "$rate_tmp"
 		return 1
 	}

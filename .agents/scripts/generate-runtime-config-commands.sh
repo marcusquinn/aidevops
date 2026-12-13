@@ -666,6 +666,45 @@ _deploy_source_commands_bash_fallback() {
 	return 0
 }
 
+# opencode2 has a private XDG config root. Expose only generator-owned Markdown
+# there, not the shared directory (which can contain V1-only user commands).
+# Use the same selection for cache verification and repair, including inline
+# commands such as /review-issue-pr that have no source Markdown file.
+_opencode_v2_commands() {
+	local action="$1" shared="$2"
+	local root="${AIDEVOPS_OPENCODE_V2_ROOT:-$HOME/.aidevops/runtimes/opencode-v2}"
+	local config_home="${AIDEVOPS_OPENCODE_V2_CONFIG_HOME:-$root/config}"
+	local config="${AIDEVOPS_OPENCODE_V2_CONFIG_DIR:-$config_home/opencode}"
+	local agents="${AGENTS_DIR:-$HOME/.aidevops/agents}"
+	local name="" file=""
+	local -a missing=()
+
+	[[ -d "$config" && ! "$config" -ef "$shared/.." ]] || return 0
+	case "${AIDEVOPS_INSTALL_OPENCODE2_PREVIEW:-1}" in
+	0 | false | FALSE | no | NO) [[ "${AIDEVOPS_OPENCODE_PROFILE:-}" == v2 ]] || return 0 ;;
+	esac
+	# Never write through a user-managed command directory link.
+	[[ ! -L "$config/commands" ]] || return 0
+	for file in "$shared"/*.md; do
+		[[ -f "$file" && ! -L "$file" ]] || continue
+		name="${file##*/}"
+		name="${name%.md}"
+		[[ "$name" != AGENTS && "${name#aidevops-}" != SKILL ]] || continue
+		if [[ " $_HARDCODED_COMMAND_NAMES " != *" $name "* ]]; then
+			[[ -f "$agents/commands/$name.md" || -f "$agents/scripts/commands/${name#aidevops-}.md" ]] || continue
+		fi
+		# Preserve overrides in either directory supported by V2.
+		[[ ! -e "$config/command/$name.md" && ! -L "$config/command/$name.md" ]] || continue
+		[[ ! -e "$config/commands/$name.md" && ! -L "$config/commands/$name.md" ]] || continue
+		[[ "$action" == deploy ]] || return 1
+		missing+=("$file")
+	done
+	[[ ${#missing[@]} -gt 0 ]] || return 0
+	(umask 077 && mkdir -p "$config/commands") || return 1
+	ln -s "${missing[@]}" "$config/commands/" || return 1
+	return 0
+}
+
 _generate_commands_for_runtime() {
 	local runtime_id="$1"
 	local display_name
@@ -692,8 +731,8 @@ _generate_commands_for_runtime() {
 
 	local command_count=0
 	local skipped_count=0
-	local main_src_dir="$HOME/.aidevops/agents/commands"
-	local skills_src_dir="$HOME/.aidevops/agents/scripts/commands"
+	local main_src_dir="${AGENTS_DIR:-$HOME/.aidevops/agents}/commands"
+	local skills_src_dir="${AGENTS_DIR:-$HOME/.aidevops/agents}/scripts/commands"
 
 	print_info "Generating $display_name commands..."
 
@@ -719,11 +758,14 @@ _generate_commands_for_runtime() {
 	# Only prune after replacements have been deployed successfully.
 	_prune_legacy_commands "$runtime_id" "$cmd_dir" || return 1
 
+	if [[ "$runtime_id" == opencode ]]; then
+		_opencode_v2_commands deploy "$cmd_dir" || return 1
+	fi
 	if [[ "$skipped_count" -gt 0 ]]; then
 		print_warning "$display_name: skipped $skipped_count command file(s) that disappeared during generation"
 	fi
 	if [[ "$runtime_id" == "codex" ]]; then
-		python3 "${SCRIPT_DIR}/codex-setup.py" skills || return 1
+		python3 "${SCRIPT_DIR}/codex-setup.py" skills --agents "${AGENTS_DIR:-$HOME/.aidevops/agents}" || return 1
 	fi
 	print_success "$display_name: $command_count commands in $cmd_dir"
 	return 0
@@ -884,7 +926,7 @@ Release type: $ARGUMENTS (valid: major, minor, patch)
 **Steps:**
 1. Pick the baseline: if `VERSION` exists use `v$(cat VERSION)`, else the latest tag (`git describe --tags --abbrev=0`), else the root commit. Run `git log <baseline>..HEAD --oneline`
 2. If no release type provided, determine it from commits
-3. Read `~/.aidevops/agents/workflows/release.md`. For the aidevops repository on OpenCode, run this inline in this session (do not launch a Task child) through `aidevops_bounded_operation` with `cwd` set to the session-owned linked worktree:
+3. Read `~/.aidevops/agents/workflows/release.md`. For the aidevops repository on OpenCode, run this inline in this session (do not launch a Task child) through `aidevops_bounded_operation` with `cwd` set to the session-owned linked worktree and `kill_grace_seconds: 300` (GH#42820: the publisher finishes its critical section within that grace):
    ```bash
    aidevops release [patch|minor|major] <merged-pr-number> [incremental|full]
    ```

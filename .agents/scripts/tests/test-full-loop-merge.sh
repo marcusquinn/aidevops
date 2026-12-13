@@ -435,6 +435,7 @@ _merge_case_specs() {
 		test_bounded_local_admission_recovery \
 		test_shared_merge_read_admission_recovery \
 		test_final_head_sha_read_admission_recovery \
+		test_required_checks_use_actual_base \
 		test_local_deferral_survives_context_resolution \
 		test_exact_check_deferral_preserves_retry_deadline \
 		test_nonrequired_check_failure_parity \

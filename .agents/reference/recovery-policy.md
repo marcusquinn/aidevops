@@ -118,8 +118,17 @@ denials, trust or approval gates. Labels never authorize an action themselves.
        rechecks the revision, creates the split, adds the `blocked_by` edge, posts the
        receipt and records `wake=dependency_change`; reruns repair missing steps. Only
        the "Remaining ledger rows" file needs model judgment.
-      Do not copy the parent's `consolidated` (or other management) labels onto the
+       Do not copy the parent's `consolidated` (or other management) labels onto the
       split task; apply only the declared labels plus tier/origin.
+      **Completed split (GH#42652):** when the parent has a split receipt and every
+      `blocked_by` edge is closed, intake emits `next_action: reconcile_split_parent`
+      with `closed_split` (`split=<n> continuations=<n,n>`), never `session_cap_split`.
+      Read the continuations' final comments and merged PRs, then either
+      **close the parent as completed** when only holds with source-given reasons
+      remain, or **file a round-N split** when workable rows remain. `apply-split`
+      ignores closed splits and marks round N>1 with
+      `<!-- aidevops:recovery-policy:session_cap_split:<parent>:rN -->`
+      (round 1 keeps the unsuffixed marker); the receipt carries the same marker.
    - **`brief_authority`**: only for `files_scope_excluded`/`input_required` whose
      exact missing boundary is covered by a declared condition. Persist the
      minimal corrected canonical brief with policy revision and evidence, then

@@ -15,6 +15,17 @@ from report_token_efficiency import collect_efficiency, lineage_roots  # noqa: E
 
 
 class EfficiencyTests(unittest.TestCase):
+    def test_replayed_messages_and_unidentified_legacy_requests(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db = Path(directory) / "requests.db"
+            with sqlite3.connect(db) as conn:
+                conn.execute("CREATE TABLE llm_requests (timestamp, session_id, message_id, model_id, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_cache_write, cost)")
+                conn.executemany("INSERT INTO llm_requests VALUES ('2026-01-02', ?, ?, 'model', 6, 2, 0, 0, 0, 1)",
+                                 [("one", "m"), ("one", "m"), ("two", "m"), ("one", None), ("one", None)])
+            result = collect_efficiency(db, {}, "2026-01-01")
+            self.assertEqual(result["summary"]["requests"], 4)
+            self.assertEqual(result["summary"]["recorded_cost_usd"], 4)
+
     def test_repricing_reasoning_lineage_and_unknowns(self):
         pricing = {"version": "test", "models": {"known": {"input": 2, "output": 10, "cache_read": 0.2, "cache_write": 2.5}}}
         with tempfile.TemporaryDirectory() as directory:
@@ -93,6 +104,7 @@ class EfficiencyTests(unittest.TestCase):
                 conn.executemany("INSERT INTO llm_requests VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
                     (1, "message-1", "2026-02-01", "root", "model", 10, 2, 0, 0, 0, 1.5),
                     (2, "message-2", "2026-02-01", "child", "model", 20, 3, 0, 0, 0, None),
+                    (3, "message-1", "2026-02-01", "root", "model", 10, 2, 0, 0, 0, 1.5),
                 ])
                 message_ref = "opencode-message:" + hashlib.sha256(b"message-1").hexdigest()[:24]
                 events = [

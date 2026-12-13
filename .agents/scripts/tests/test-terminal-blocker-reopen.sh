@@ -102,6 +102,10 @@ TEST_API_FAILURE=none TEST_PR_JSON=""
 gh() {
 	local command="$1" path="${2:-}"
 	[[ "$command" == api ]] || return 1
+	if [[ "$path" == "repos/owner/repo/issues/42/dependencies/blocked_by" ]]; then
+		printf '%s\n' "${TEST_EDGES:-[]}"
+		return 0
+	fi
 	if [[ "$path" == --paginate ]]; then
 		[[ "$TEST_API_FAILURE" != timeline ]] || return 1
 		printf '%s\n' "$TEST_TIMELINE"
@@ -176,6 +180,15 @@ fixture_issue=$(jq -c --arg body 'two-session cap; unfinished ledger' '.body=$bo
 TEST_TIMELINE=$(jq -nc '[101,102] | map({event:"cross-referenced",source:{issue:{number:.,repository_url:"https://api.github.com/repos/owner/repo",pull_request:{}}}})')
 _tbr_check_entry "$ROOT/entry.json" >"$ROOT/pending"
 jq -e '.scheduling.next_action == "session_cap_split" and (.scheduling.evidence | contains("merged_prs=101,102"))' "$ROOT/pending"
+# GH#42652: receipt plus all-closed blocked_by edges reconcile instead of re-splitting.
+TEST_COMMENTS='[{"body":"<!-- aidevops:recovery-policy:session_cap_split:42 -->\nSplit task: #50\n"}]'
+TEST_EDGES='[{"number":50,"state":"closed"},{"number":61,"state":"closed"}]'
+_tbr_check_entry "$ROOT/entry.json" >"$ROOT/pending"
+jq -e '.scheduling.next_action == "reconcile_split_parent" and .scheduling.closed_split == "split=50 continuations=61"' "$ROOT/pending"
+TEST_EDGES='[{"number":50,"state":"closed"},{"number":61,"state":"open"}]'
+_tbr_check_entry "$ROOT/entry.json" >"$ROOT/pending"
+jq -e '.scheduling.next_action == "session_cap_split"' "$ROOT/pending"
+TEST_COMMENTS="$comments"
 for TEST_API_FAILURE in timeline pr; do
 	_tbr_check_entry "$ROOT/entry.json" >"$ROOT/pending"
 	jq -e '.scheduling.next_action == "verify_session_cap" and .scheduling.evidence == ""' "$ROOT/pending"

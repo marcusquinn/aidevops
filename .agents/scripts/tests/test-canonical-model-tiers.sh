@@ -9,6 +9,14 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 cd "$REPO_ROOT"
 
+# Report missing runner dependencies before emitting misleading assertion failures.
+for dependency in rg jq; do
+	if ! command -v "$dependency" >/dev/null 2>&1; then
+		printf 'FAIL: required test dependency is missing: %s\n' "$dependency" >&2
+		exit 1
+	fi
+done
+
 failures=0
 
 check_absent() {

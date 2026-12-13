@@ -96,6 +96,11 @@ _phg_resolve_approval_helper() {
 _phg_fetch_events() {
 	local issue_number="$1"
 	local repo_slug="$2"
+	# Resolve symlinked deployments just like the approval helper lookup.
+	local read_helper=""
+	read_helper=$(_phg_resolve_sibling "dispatch-preflight-read.sh") || return 1
+	# shellcheck source=./dispatch-preflight-read.sh
+	source "$read_helper"
 	local attempts="${AIDEVOPS_PERMISSION_HISTORY_ATTEMPTS:-2}"
 	local retry_delay="${AIDEVOPS_PERMISSION_HISTORY_RETRY_DELAY:-1}"
 	local attempt=1 events_json=""
@@ -104,7 +109,7 @@ _phg_fetch_events() {
 	[[ "$retry_delay" =~ $_PHG_UNSIGNED_PATTERN ]] || retry_delay=1
 	[[ "$retry_delay" -le 5 ]] || retry_delay=1
 	while [[ "$attempt" -le "$attempts" ]]; do
-		if events_json=$(gh api "repos/${repo_slug}/issues/${issue_number}/events?per_page=100" --paginate --slurp 2>/dev/null) &&
+		if events_json=$(_dispatch_preflight_read gh api "repos/${repo_slug}/issues/${issue_number}/events?per_page=100" --paginate --slurp 2>/dev/null) &&
 			[[ -n "$events_json" ]]; then
 			printf '%s' "$events_json"
 			return 0

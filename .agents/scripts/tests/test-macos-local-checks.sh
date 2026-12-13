@@ -125,3 +125,38 @@ command grep -q -- '--add-label needs-macos-verification' "$WORK/calls"
 [[ "$(<"$WORK/head")" == new-head ]]
 command grep -Fq -- 'PR head changed from test-head to new-head during label removal' "$WORK/diagnostic"
 printf '%s\n' 'PASS: sensitive/no-op detection, native failure, host override, maintainer override/fallback, review/assignment, fail-closed diff, head-change diagnostic/label retention and removal-race restoration'
+
+# GH#42775: an app-bound legacy status can be on the last page.
+# shellcheck source=../pulse-macos-verification.sh
+source "$SCRIPT_DIR/pulse-macos-verification.sh"
+rollup=$(jq -nc '
+	def page($more; $node): {data:{repository:{
+		pullRequest:{headRefOid:"head",baseRefName:"main",baseRef:{branchProtectionRule:{
+			requiredStatusChecks:[{context:"gate",app:{databaseId:15368}}]}}},
+		object:{oid:"head",statusCheckRollup:{contexts:{
+			totalCount:2,pageInfo:{hasNextPage:$more},nodes:[$node]}}}}}};
+	[page(true;{id:"one",isRequired:false}),
+	 page(false;{id:"two",__typename:"StatusContext",context:"gate",state:"SUCCESS",isRequired:true,
+		creator:{__typename:"Bot",databaseId:41898282,login:"github-actions"}})]')
+gh() {
+	local args="$*"
+	case "$args" in
+	"api graphql --paginate --slurp "*) printf '%s\n' "$response" ;;
+	"api --paginate --slurp repos/owner/repo/rules/branches/main") printf '%s\n' '[[]]' ;;
+	*) return 1 ;;
+	esac
+	return 0
+}
+response="$rollup"
+_pulse_macos_checks_pass owner/repo 123 head
+for mutation in '.[0:1]' '.[1].data.repository.object.oid="other"' \
+	'.[1].data.repository.object.statusCheckRollup.contexts.nodes[0].state="FAILURE"' \
+	'.[1].data.repository.object.statusCheckRollup.contexts.nodes[0].id="one"' \
+	'.[1].data.repository.object.statusCheckRollup.contexts.nodes[0].creator.databaseId=1'; do
+	response=$(jq -c "$mutation" <<<"$rollup")
+	if _pulse_macos_checks_pass owner/repo 123 head; then
+		printf 'FAIL: accepted invalid rollup: %s\n' "$mutation" >&2
+		exit 1
+	fi
+done
+printf '%s\n' 'PASS: complete rollup, truncation, drift, late failure, duplicate context and wrong bot'

@@ -1812,6 +1812,28 @@ test_priority_verified_occupancy() {
 	slots=$(_dispatch_product_reservation_slots 10 3 7)
 	[[ "$slots" == 0 ]] && print_result "priority_capacity: honours disabled reservation" 0 ||
 		print_result "priority_capacity: zero percent" 1 "slots=${slots}"
+
+	# GH#42657: low-capacity mixed fleets clamp product target to max_workers - 1
+	# so ceiling rounding (e.g. ceil(2 * 60 / 100) = 2) leaves 1 slot for tooling.
+	PRODUCT_RESERVATION_PCT=60
+	printf '%s\n' '{"initialized_repos":[{"slug":"o/product","pulse":true,"priority":"product"},{"slug":"o/tooling","pulse":true,"priority":"tooling"}]}' >"$REPOS_JSON"
+	slots=$(_dispatch_product_reservation_slots 2 0 2)
+	[[ "$slots" == 1 ]] && print_result "priority_capacity: mixed max_workers=2 idle clamps target to 1" 0 ||
+		print_result "priority_capacity: mixed max_workers=2 idle" 1 "slots=${slots} expected=1"
+	slots=$(_dispatch_product_reservation_slots 2 1 1)
+	[[ "$slots" == 0 ]] && print_result "priority_capacity: mixed max_workers=2 with 1 verified product leaves remaining slot unreserved" 0 ||
+		print_result "priority_capacity: mixed max_workers=2 product active" 1 "slots=${slots} expected=0"
+	: >"$AIDEVOPS_DISPATCH_LEDGER_DIR/dispatch-ledger.jsonl"
+	slots=$(_dispatch_product_reservation_slots 2 1 1)
+	[[ "$slots" == 1 ]] && print_result "priority_capacity: mixed max_workers=2 with 0 verified product still reserves 1 slot" 0 ||
+		print_result "priority_capacity: mixed max_workers=2 no verified product" 1 "slots=${slots} expected=1"
+	slots=$(_dispatch_product_reservation_slots 1 0 1)
+	[[ "$slots" == 1 ]] && print_result "priority_capacity: mixed max_workers=1 preserves single-slot product guarantee" 0 ||
+		print_result "priority_capacity: mixed max_workers=1" 1 "slots=${slots} expected=1"
+	printf '%s\n' '{"initialized_repos":[{"slug":"o/product","pulse":true,"priority":"product"},{"slug":"o/paused-tooling","pulse":false,"priority":"tooling"}]}' >"$REPOS_JSON"
+	slots=$(_dispatch_product_reservation_slots 2 0 2)
+	[[ "$slots" == 2 ]] && print_result "priority_capacity: product-only max_workers=2 keeps full capacity" 0 ||
+		print_result "priority_capacity: product-only max_workers=2" 1 "slots=${slots} expected=2"
 	return 0
 }
 

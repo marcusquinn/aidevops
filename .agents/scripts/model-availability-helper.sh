@@ -538,6 +538,11 @@ invalidate_cache() {
 		db_query "DELETE FROM model_availability;"
 		db_query "DELETE FROM rate_limits;"
 		print_info "All availability caches cleared"
+	elif [[ "$provider" == */* ]]; then
+		local model_provider="${provider%%/*}"
+		local model_id="${provider#*/}"
+		db_query "DELETE FROM model_availability WHERE provider = '$(sql_escape "$model_provider")' AND model_id = '$(sql_escape "$model_id")';"
+		print_info "Cache cleared for model: $provider"
 	else
 		local escaped
 		escaped=$(sql_escape "$provider")

@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess  # nosec B404 -- exception types only; Git runs through worktree_archive_git.git
 
 from worktree_archive_git import git
 from worktree_archive_scratch import LOCAL_PREFIX, verification_scratch
@@ -92,15 +93,43 @@ def base_objects(common):
     return objects
 
 
-def require_published_head(common, head):
+def _is_ancestor(common, ancestor, descendant):
+    """Return True when ancestor is reachable from descendant."""
+    try:
+        git(common, 'merge-base', '--is-ancestor', ancestor, descendant)
+    except subprocess.CalledProcessError as error:
+        if error.returncode == 1:
+            return False
+        raise
+    return True
+
+
+def _graph_has_missing(common, *rev_args):
+    """Return True when any object in the selected revision graph is missing."""
+    graph = git(common, 'rev-list', '--objects', '--no-object-names',
+                '--missing=print', *rev_args)
+    return any(line.startswith(b'?') for line in graph.splitlines())
+
+
+def require_published_head(common, head, base=None):
     """A bundle-less published archive is only as durable as its remote ref.
 
     GH#36607: local verification gates source removal, so the omitted commits
-    must still be complete in the retained store and reachable from a
+    must still be complete in the retained store and reachable from an
     origin remote-tracking ref; a dangling or partially pruned graph is refused.
+
+    When ``base`` is an ancestor of ``head`` in a non-promisor local store,
+    verify the omitted delta ``base..head`` plus the full ``head^{tree}``
+    checkout closure instead of re-walking the entire repository history
+    already trusted under the retained ``base`` dependency.
     """
-    graph = git(common, 'rev-list', '--objects', '--no-object-names', '--missing=print', head)
-    if any(line.startswith(b'?') for line in graph.splitlines()):
+    has_promisor = any((common / 'objects/pack').glob('*.promisor'))
+    if base and not has_promisor and _is_ancestor(common, base, head):
+        incomplete = (_graph_has_missing(common, head, '^' + base)
+                      or _graph_has_missing(common, '--no-walk', head))
+    else:
+        incomplete = _graph_has_missing(common, head)
+    if incomplete:
         raise ValueError('archive-local:published-head-incomplete; source retained')
     if not git(common, 'for-each-ref', '--count=1', '--contains', head,
                '--format=%(refname)', 'refs/remotes/origin/').strip():
@@ -123,7 +152,7 @@ def verify_local(archive, manifest):
     git(common, 'cat-file', '-e', base + '^{commit}')
     dependency = dependency_commit(manifest)
     if dependency != base:
-        require_published_head(common, dependency)
+        require_published_head(common, dependency, base)
     # Same liveness-fenced scratch as full verification (GH#36468): a killed
     # caller cannot leave an unreclaimable copy beside the archive.
     with verification_scratch(archive, LOCAL_PREFIX) as scratch:
@@ -134,12 +163,15 @@ def verify_local(archive, manifest):
         archived = imported_objects(scratch, archive)
         roots = payload_roots(scratch, archive, manifest)
         if not manifest.get('self_contained'):
-            roots.append('^' + dependency)
+            # Also exclude dependency^{tree}: when head and ^dependency cancel
+            # at the commit layer (published + AUTO_MERGE), Git does not mark
+            # dependency^{tree} uninteresting and would traverse every tree/blob.
+            roots.extend(('^' + dependency, '^' + dependency + '^{tree}'))
         closure = git(scratch, 'rev-list', '--objects', '--no-object-names',
                       '--stdin', data=('\n'.join(roots) + '\n').encode())
         required = set(closure.splitlines())
-        # Explicit tree roots can traverse dependency-covered objects even with
-        # ^dependency. Only that exact retained graph may replace bundle payload.
+        # Explicit tree roots can still reuse historical objects from commits
+        # older than dependency^{tree}; keep the full dependency walk as fallback.
         if not required.issubset(archived) and not manifest.get('self_contained'):
             covered = git(scratch, 'rev-list', '--objects', '--no-object-names', dependency)
             required.difference_update(covered.splitlines())

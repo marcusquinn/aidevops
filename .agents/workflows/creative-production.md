@@ -50,7 +50,9 @@ render quality is independent of dimensional accuracy.
    Tool-free domain/specialist advisers remain advisory and cannot operate apps.
 4. Preserve explicit user model/effort pins. Managed creative MCP executors inherit
    an observed parent route; unknown parent identity fails closed rather than
-   silently substituting a cheaper provider/model. Non-OpenCode adapters must
+   silently substituting a cheaper provider/model. Chat-agent (Talk) sessions must set
+   `opencode.variant` so the parent effort is observable (`services/communications/chat-agent.md`);
+   otherwise run the app operation from an interactive session. Non-OpenCode adapters must
    configure and verify their own history/instruction/model inheritance.
 5. One writer owns each native document/timeline/Live Set. Use small, attributable
    operations and state readback. A timeout after mutation is an unknown outcome:

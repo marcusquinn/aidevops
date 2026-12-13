@@ -51,11 +51,13 @@ def session_scope_clause(since_ms: Optional[int], column: str = "s.id") -> str:
     if column not in ("s.id", "p.session_id", "m.session_id"):
         raise ValueError("Unsupported session-scope column")
     # Only the allowlisted SQL identifier is interpolated; the watermark is bound.
+    # IN already tests membership. A second deduplication with UNION can
+    # force a session-ordered index walk over every part in older V1 stores.
     return (
         f" AND {column} IN (SELECT id FROM session"  # nosec B608
         " WHERE time_updated >= :since_ms"
-        " UNION SELECT session_id FROM message WHERE time_created > :since_ms"
-        " UNION SELECT session_id FROM part WHERE time_created > :since_ms)"
+        " UNION ALL SELECT session_id FROM message WHERE time_created > :since_ms"
+        " UNION ALL SELECT session_id FROM part WHERE time_created > :since_ms)"
     )
 
 

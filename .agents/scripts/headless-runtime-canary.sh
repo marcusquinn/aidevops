@@ -25,6 +25,27 @@ if [[ -z "${SCRIPT_DIR:-}" ]]; then
 	unset _lib_path
 fi
 
+# Provide _model_routing_tables fallback before sourcing model-availability-custom-lib.sh
+# so canary isolation shares the exact custom-provider schema and validation from GH#42627.
+if ! declare -F _model_routing_tables >/dev/null 2>&1; then
+	_model_routing_tables() {
+		local active="" framework="${SCRIPT_DIR}/../configs/model-routing-table.json"
+		if declare -F model_routing_table_path >/dev/null 2>&1; then
+			active=$(model_routing_table_path 2>/dev/null) || active=""
+		fi
+		if [[ -n "$active" && -r "$active" ]]; then
+			printf '%s\n' "$active"
+		fi
+		[[ "$framework" == "$active" || ! -r "$framework" ]] || printf '%s\n' "$framework"
+		return 0
+	}
+fi
+if [[ -f "${SCRIPT_DIR}/model-availability-custom-lib.sh" ]]; then
+	# shellcheck source=./model-availability-custom-lib.sh
+	# shellcheck disable=SC1091
+	source "${SCRIPT_DIR}/model-availability-custom-lib.sh"
+fi
+
 # t3549/t3558: CPU/load/saturation must never gate dispatch. Load average
 # inflates under uninterruptible IO waits, and CPU spikes are often caused by
 # the pulse/runners themselves. The canary now always runs (modulo the
@@ -191,6 +212,91 @@ _select_canary_model() {
 	return 0
 }
 
+# Confirm a keyed custom provider has a credential available in either the
+# scoped auth.json or one of the declared routing-table key_env variables.
+# #aidevops:trust-boundary — missing keyed credentials fail closed (GH#42647).
+_canary_custom_provider_has_keyed_credential() {
+	local provider="$1"
+	local scoped_auth_file="$2"
+	local key_vars="" var_name=""
+	key_vars=$(_custom_provider_key_vars "$provider") || return 1
+	[[ -n "$key_vars" ]] || return 1
+	if [[ -f "$scoped_auth_file" ]] && command -v jq >/dev/null 2>&1 &&
+		jq -e --arg p "$provider" 'has($p)' "$scoped_auth_file" >/dev/null 2>&1; then
+		return 0
+	fi
+	local old_ifs="$IFS"
+	IFS=','
+	for var_name in $key_vars; do
+		IFS="$old_ifs"
+		if [[ -n "$var_name" && -n "${!var_name:-}" ]]; then
+			return 0
+		fi
+	done
+	IFS="$old_ifs"
+	return 1
+}
+
+# Project only the selected declared custom provider's non-secret definition
+# into the isolated canary opencode.json (GH#42647).
+# Built-in providers and undeclared providers leave opencode.json untouched.
+# Declared custom providers with malformed endpoints or missing keyed
+# credentials fail closed (return 1).
+_canary_merge_custom_provider_config() {
+	local canary_model="$1"
+	local provider="$2"
+	local config_dir="$3"
+	local data_dir="$4"
+
+	declare -F _is_builtin_provider >/dev/null 2>&1 || return 0
+	_is_builtin_provider "$provider" && return 0
+	declare -F _custom_provider_config_json >/dev/null 2>&1 || return 0
+
+	local entry=""
+	if ! entry=$(_custom_provider_config_json "$provider"); then
+		# Undeclared provider: never copy operator opencode.json entries.
+		return 0
+	fi
+
+	local raw_endpoint="" validated_endpoint=""
+	raw_endpoint=$(jq -r '(.endpoint | strings) // ""' <<<"$entry" 2>/dev/null || true)
+	if ! validated_endpoint=$(_custom_provider_resolve_probe_url "$raw_endpoint"); then
+		print_warning "Canary: declared custom provider '${provider}' has missing or invalid endpoint — failing closed (GH#42647)"
+		return 1
+	fi
+
+	if ! _custom_provider_is_no_key "$provider"; then
+		if ! _canary_custom_provider_has_keyed_credential "$provider" "${data_dir}/opencode/auth.json"; then
+			print_warning "Canary: declared keyed custom provider '${provider}' has no available credential — failing closed (GH#42647)"
+			return 1
+		fi
+	fi
+
+	local model_id="${canary_model#*/}"
+	if [[ -z "$model_id" || "$model_id" == "$canary_model" ]]; then
+		print_warning "Canary: custom provider model '${canary_model}' lacks provider/model format — failing closed (GH#42647)"
+		return 1
+	fi
+
+	local profile="v1"
+	_headless_opencode_profile_is_v2 && profile="v2"
+	local helper_py="${SCRIPT_DIR}/lib/canary_custom_provider_config.py"
+	if [[ ! -f "$helper_py" ]]; then
+		print_warning "Canary: custom provider config helper missing (${helper_py}) — failing closed (GH#42647)"
+		return 1
+	fi
+	if ! python3 "$helper_py" \
+		--profile "$profile" \
+		--provider "$provider" \
+		--model "$model_id" \
+		--endpoint "$validated_endpoint" \
+		--target "${config_dir}/opencode/opencode.json" 2>/dev/null; then
+		print_warning "Canary: failed to project custom provider '${provider}' into isolated config — failing closed (GH#42647)"
+		return 1
+	fi
+	return 0
+}
+
 _prepare_canary_isolation() {
 	local canary_model="$1"
 	# A fresh DB avoids opening a large shared opencode.db during the probe.
@@ -217,6 +323,7 @@ _prepare_canary_isolation() {
 	jq -n --arg plugin_url "$_canary_plugin_url" --arg plugin_key "$_canary_plugin_key" \
 		'{"$schema":"https://opencode.ai/config.json"} + (if $plugin_url == "" then {} else {($plugin_key): [$plugin_url]} end)' \
 		>"${_canary_config_dir}/opencode/opencode.json"
+	chmod 600 "${_canary_config_dir}/opencode/opencode.json" 2>/dev/null || true
 
 	local _canary_default_provider="anthropic"
 	local _canary_provider
@@ -239,6 +346,12 @@ _prepare_canary_isolation() {
 
 	_CANARY_DATA_DIR="$_canary_data_dir"
 	_CANARY_CONFIG_DIR="$_canary_config_dir"
+	# GH#42647: merge only the selected declared custom provider's non-secret
+	# config after scoped auth is ready; fail closed on invalid/missing config.
+	if ! _canary_merge_custom_provider_config "$canary_model" "$_canary_provider" \
+		"$_canary_config_dir" "$_canary_data_dir"; then
+		return 1
+	fi
 	return 0
 }
 
@@ -370,7 +483,12 @@ _run_canary_test() {
 	canary_output=$(mktemp "${TMPDIR:-/tmp}/aidevops-canary.XXXXXX")
 	local canary_model
 	canary_model=$(_select_canary_model "$requested_model")
-	_prepare_canary_isolation "$canary_model"
+	if ! _prepare_canary_isolation "$canary_model"; then
+		_cleanup_canary_isolation "${_CANARY_DATA_DIR:-}" "${_CANARY_CONFIG_DIR:-}"
+		unset _CANARY_DATA_DIR _CANARY_CONFIG_DIR
+		rm -f "$canary_output"
+		return 1
+	fi
 	local _canary_data_dir="$_CANARY_DATA_DIR"
 	local _canary_config_dir="$_CANARY_CONFIG_DIR"
 	unset _CANARY_DATA_DIR _CANARY_CONFIG_DIR

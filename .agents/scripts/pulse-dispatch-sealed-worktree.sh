@@ -52,7 +52,7 @@ _dlw_reuse_head_rejected() {
 
 _dlw_classify_sealed_candidate() {
 	local path="$1" issue="$2" repo="$3"
-	local record="" rc=0 branch=""
+	local record="" rc=0 branch="" enrollment=""
 	record=$(python3 "$(_dlw_lifetime_helper)" status "$path" 2>/dev/null) || rc=$?
 	if [[ "$rc" == 3 ]]; then
 		# Lifecycle-only generations have no old managed enrollment. Preserve
@@ -64,7 +64,26 @@ _dlw_classify_sealed_candidate() {
 	[[ "$rc" == 0 ]] || return 1
 	# Branch names only nominate enrolled candidates. Never retire a generation
 	# with a missing/different enrolled task, even if its Git tree is empty.
-	jq -e '.task.issue != null and .task.repo != null' <<<"$record" >/dev/null || return 1
+	# Only an unreadable or malformed record is missing evidence (return 1).
+	enrollment=$(jq -r '
+		if type != "object" then "invalid"
+		elif .task == null then "unenrolled"
+		elif (.task | type) != "object" then "invalid"
+		elif .task.issue == null or .task.repo == null then "unenrolled"
+		else "enrolled" end
+	' <<<"$record" 2>/dev/null) || return 1
+	case "$enrollment" in
+	enrolled) ;;
+	unenrolled)
+		# GH#42771: a readable record without task identity (for example a
+		# worker-created secondary worktree) positively says this generation is
+		# not enrolled for this task. Exclude it like a different enrolled task:
+		# preserved intact, never retired, and no longer refusing every launch.
+		echo "[dispatch_worker_launch] WORKTREE_REUSE_UNENROLLED_SEALED issue=#${issue} action=exclude_from_reuse" >>"${LOGFILE:-/dev/null}"
+		return 0
+		;;
+	*) return 1 ;;
+	esac
 	if jq -e --arg issue "$issue" --arg repo "$repo" \
 		'.task.issue == $issue and .task.repo == $repo' <<<"$record" >/dev/null; then
 		printf 'sealed\n'
@@ -152,15 +171,18 @@ _dlw_sealed_hold_record() {
 	return 0
 }
 
-# Ignored runtime artifacts that never represent task work (GH#41335, GH#41350).
-# OpenCode installs plugin dependencies under .opencode/ in every worktree it
-# runs in (generated .gitignore, package files, node_modules). Workers also run
-# the project's dependency install, leaving regenerable dependency/build caches
-# (node_modules/, .turbo/, .next/, .wxt/, .source/, playwright-report/,
-# test-results/, generated .husky/_/) at the root or under any package. Only
-# ignored (`!! `) entries qualify, and the cache must be a directory component
-# (a bare file named node_modules is not one). Untracked entries and every other
-# ignored path (.env*, scratch output) stay dirty.
+# Ignored runtime artifacts that never represent task work (GH#41335, GH#41350,
+# GH#42650). OpenCode installs plugin dependencies under .opencode/ in every
+# worktree it runs in (generated .gitignore, package files, node_modules).
+# Workers also run the project's dependency install or test/lint tools, leaving
+# regenerable dependency/build caches (JS/Node: node_modules/, .turbo/, .next/,
+# .wxt/, .source/, playwright-report/, test-results/, generated .husky/_/;
+# Python/uv: .venv/, __pycache__/, .pytest_cache/, .mypy_cache/, .ruff_cache/,
+# <pkg>.egg-info/, and gitignored-only uv.lock) at the root or under any
+# package. Only ignored (`!! `) entries qualify, and directory caches must be a
+# directory component (a bare file named node_modules or .venv is not one).
+# Untracked entries and every other ignored path (.env*, scratch output) stay
+# dirty.
 # The .opencode list mirrors `_pcr_is_metadata_noise` in
 # pulse-canonical-recovery.sh (untracked canonical-checkout noise); the cache
 # list is specific to ignored entries in worker worktrees and is not shared.
@@ -176,8 +198,12 @@ _dlw_is_ignored_runtime_artifact() {
 	# The leading slash lets root-level and nested directories share one pattern.
 	case "/${entry:3}" in
 	*/node_modules/* | */.turbo/* | */.next/* | */.wxt/* | */.source/* | \
-		*/playwright-report/* | */test-results/* | */.husky/_/*) return 0 ;;
+		*/playwright-report/* | */test-results/* | */.husky/_/* | \
+		*/.venv/* | */__pycache__/* | */.pytest_cache/* | */.mypy_cache/* | \
+		*/.ruff_cache/* | */uv.lock) return 0 ;;
 	esac
+	# Match <pkg>.egg-info/ directories without crossing slashes or accepting bare `.egg-info/`.
+	[[ "/${entry:3}" =~ /[^/]+\.egg-info/ ]] && return 0
 	return 1
 }
 

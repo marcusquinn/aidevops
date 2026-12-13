@@ -307,12 +307,24 @@ is stamped with the issue `updated_at` and dependency signature
 skip the comment/revision reads until the blocker set or `updated_at` changes.
 
 Unclassified holds (GH#37978): a blocked label is not an instruction. Entries
-with `intake: unclassified_hold` are open issues whose only dispatch stop is
-`status:blocked`, unchanged for a day (`BLOCKER_RECOVERY_UNCLASSIFIED_MIN_AGE`),
-with no open dependency and no terminal-blocker record. The helper only queues
-them; missing evidence is never its reason to release. Read the body, the
-`status:blocked` label timeline and trusted OWNER/MEMBER comments, then take
-exactly one outcome and record it with `record`:
+with `intake: unclassified_hold` have no open dependency or terminal-blocker
+record. The normal minimum age is one day (`BLOCKER_RECOVERY_UNCLASSIFIED_MIN_AGE`).
+A `consolidated` successor with `needs-ai-recovery` and an exact `_Supersedes`
+line is eligible at the next listing after one hour (`BLOCKER_RECOVERY_INHERITED_HOLD_MIN_AGE`,
+GH#42779). Intake is read-only. Read the body, the `status:blocked` label
+timeline and trusted OWNER/MEMBER comments before deciding.
+
+For a consolidated AI hold, inspect **each** referenced parent's current
+escalation, release and circuit evidence. A missing local marker does not
+clear an inherited hold. For a t2008 escalation, once reviewed and safe to
+retry, an authorized admin/maintainer uses `dispatch-dedup-helper.sh
+release-stale-recovery <successor> <owner/repo> '<reason>'` instead of the
+generic status edit below. The helper audits the source on the successor.
+If evidence is unreadable, a circuit remains or the helper refuses, keep the
+hold and record the blocker and wake condition. Never fall back to a label
+edit to bypass a refusal.
+
+Take exactly one outcome and record it with `record`:
 
 - **A reason exists and still holds**: record the decision. If no public
   comment states it, post one naming the reason, who or what must act, and the

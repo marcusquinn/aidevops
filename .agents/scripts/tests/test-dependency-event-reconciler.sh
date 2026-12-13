@@ -205,6 +205,17 @@ supersession_fixture() {
 	for arg in "$@"; do
 		[[ "$arg" == number=* ]] && number="${arg#number=}"
 	done
+	if [[ "$number" == 10 && -n "${MARKER_PERMISSION:-}" ]]; then
+		[[ "$*" == *'author { login }'* ]] || return 1
+		jq -cn '{data:{repository:{issueOrPullRequest:{state:"CLOSED",stateReason:"DUPLICATE",
+			comments:{nodes:[
+				{authorAssociation:"CONTRIBUTOR",author:{login:"Writer"},body:"Superseded by #12"},
+				{authorAssociation:"CONTRIBUTOR",author:{login:"writer"},body:"Dependants: proceed"},
+				{authorAssociation:"NONE",author:{login:"writer"},body:"Superseded by #99"},
+				{authorAssociation:"CONTRIBUTOR",author:null,body:"Superseded by #98"}
+			]}}},rateLimit:{cost:1}}}'
+		return 0
+	fi
 	if [[ "$number" == 10 && "${NO_SUCCESSOR:-false}" == "true" ]]; then
 		jq -cn '{data:{repository:{issueOrPullRequest:{__typename:"Issue",state:"CLOSED",stateReason:"NOT_PLANNED",
 			comments:{nodes:[{authorAssociation:"OWNER",body:"Publish nothing to this record."}]}}},rateLimit:{cost:1}}}'
@@ -226,6 +237,12 @@ gh() {
 	local nodes="" live_state="" arg="" issue_arg="" extra_state="$NATIVE_EXTRA_STATE"
 	shift
 	case "$command $1" in
+	"api repos/owner/repo/collaborators/writer/permission")
+		printf '%s\n' "$MARKER_PERMISSION" >>"$MARKER_CALLS"
+		[[ "$MARKER_PERMISSION" != "error" ]] || return 1
+		printf '%s\n' "$MARKER_PERMISSION"
+		return 0
+		;;
 	"issue view")
 		if [[ "$*" == *"--json state"* ]]; then
 			live_state="$CLOSED_LIVE_STATE"
@@ -676,6 +693,18 @@ NATIVE_EMPTY=false
 # GH#34341: a blocker closed as superseded keeps dependants blocked while its
 # successor is open; completion checks keep closed-is-done.
 NATIVE_REASON="NOT_PLANNED" SUCCESSOR_STATE="OPEN" SUCCESSOR_REASON=""
+# GH#42773: private org writers may appear as contributors. Both markers
+# share one permission lookup; an unrelated association cannot reuse it.
+MARKER_CALLS=$(mktemp)
+for MARKER_PERMISSION in admin maintain write; do
+	assert_eq 'CLOSED|DUPLICATE|12|1' "$(_dep_supersession_fetch owner/repo 10)" "contributor with $MARKER_PERMISSION can redirect and release"
+done
+for MARKER_PERMISSION in read triage error; do
+	assert_eq 'CLOSED|DUPLICATE||0' "$(_dep_supersession_fetch owner/repo 10)" "contributor with $MARKER_PERMISSION cannot redirect or release"
+done
+assert_eq 6 "$(grep -c . "$MARKER_CALLS")" "one permission request per login per pass, including failures"
+rm -f "$MARKER_CALLS"
+unset MARKER_PERMISSION MARKER_CALLS
 EDIT_COUNT=0 REREAD_LABELS="status:blocked" BODY20="Blocked by #10"
 LOGFILE=$(mktemp)
 assert_eq 0 "$(run_reconcile)" "superseded native blocker with an open successor keeps the dependant blocked"

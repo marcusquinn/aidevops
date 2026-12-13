@@ -103,15 +103,32 @@ def capture(pid):
     return {"host_id": host_id(), "pid": pid, "started_at": process_start(pid)}
 
 
+def _valid_identity(identity, hosts):
+    if not isinstance(identity, dict) or identity.get("host_id") not in hosts:
+        return False
+    pid = identity.get("pid")
+    started = identity.get("started_at")
+    return type(pid) is int and pid > 1 and isinstance(started, str) and bool(started)
+
+
 def observe(executor):
     unknown = {"state": "unknown", "reason": "missing-or-foreign-identity"}
-    if not isinstance(executor, dict) or executor.get("host_id") not in known_host_ids():
+    hosts = known_host_ids()
+    if not _valid_identity(executor, hosts):
         return unknown
-    pid = executor.get("pid")
-    started = executor.get("started_at")
-    if type(pid) is not int or pid <= 1 or not isinstance(started, str) or not started:
+    result = observe_local_process(executor["pid"], executor["started_at"])
+    # GH#42820: the optional detached publisher outlives its launcher. Older
+    # lanes have no publisher, and older readers ignore the field; either way
+    # a launcher that is not dead is reported exactly as before.
+    publisher = executor.get("publisher")
+    if result["state"] != "dead" or publisher is None:
+        return result
+    if not _valid_identity(publisher, hosts):
         return unknown
-    return observe_local_process(pid, started)
+    published = observe_local_process(publisher["pid"], publisher["started_at"])
+    if published["state"] == "live":
+        return {"state": "live", "reason": "detached-publisher-alive"}
+    return result if published["state"] == "dead" else published
 
 
 def observe_local_process(pid, started):

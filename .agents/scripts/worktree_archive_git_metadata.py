@@ -28,6 +28,9 @@ def _descend_directory_stack(root_fd, stack, parent_parts):
     return current_fd, None
 
 
+_MAX_CACHED_DIRS = 16
+
+
 def _validate_tracked_entry(parent_fd, filename):
     try:
         observed = os.stat(filename, dir_fd=parent_fd, follow_symlinks=False)
@@ -35,6 +38,25 @@ def _validate_tracked_entry(parent_fd, filename):
         return
     if not (stat.S_ISREG(observed.st_mode) or stat.S_ISLNK(observed.st_mode)):
         raise ValueError('unsupported tracked filesystem object')
+
+
+def _validate_deep_entry(root_fd, parent_parts, filename):
+    descriptor = None
+    current = root_fd
+    try:
+        for name in parent_parts:
+            child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                            dir_fd=current)
+            if descriptor is not None:
+                os.close(descriptor)
+            descriptor = child
+            current = child
+        _validate_tracked_entry(current, filename)
+    except FileNotFoundError:
+        return
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
 
 
 def supported_git_metadata(root, paths):
@@ -49,6 +71,9 @@ def supported_git_metadata(root, paths):
                 continue
             parent_parts, filename = parts[:-1], parts[-1]
             if missing_prefix is not None and parent_parts[:len(missing_prefix)] == missing_prefix:
+                continue
+            if len(parent_parts) > _MAX_CACHED_DIRS:
+                _validate_deep_entry(root_fd, parent_parts, filename)
                 continue
             current_fd, missing_prefix = _descend_directory_stack(root_fd, stack, parent_parts)
             if current_fd is not None:

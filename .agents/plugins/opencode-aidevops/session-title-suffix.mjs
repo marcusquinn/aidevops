@@ -66,8 +66,9 @@ export function withAidevopsTitleSuffix(title, version) {
 // and the terminal tab. `@xxxxxx` resolves as a session-bus target. Order:
 // `<title> · @xxxxxx[ · AIDevOps <version>]`.
 // AIDEVOPS_SESSION_TITLE_ID=false disables it.
-const SESSION_ADDRESS_TOKEN_RE = /\s+· @[a-z0-9]{6}(?![a-z0-9])/g;
-const SESSION_ID_RE = /^ses_[A-Za-z0-9]{6,}$/;
+// Only remove trailing decorations, never a mention in the subject itself.
+const SESSION_ADDRESS_TOKEN_RE = /(?: · @[a-z0-9]{6})+(?=(?: · AIDevOps \d+\.\d+\.\d+)?$)/i;
+const SESSION_ID_RE = /^(?:ses_[A-Za-z0-9]*|agy_[A-Za-z0-9_-]*)[A-Za-z0-9]{6}$/;
 
 export function sessionAddressToken(sessionID) {
   const id = String(sessionID || "");
@@ -80,7 +81,7 @@ export function isSessionTitleAddressEnabled(env = process.env) {
 }
 
 export function stripSessionAddressToken(title) {
-  return String(title || "").replace(SESSION_ADDRESS_TOKEN_RE, "").trim();
+  return String(title || "").trim().replace(SESSION_ADDRESS_TOKEN_RE, "").trim();
 }
 
 export function stripSessionTitleDecorations(title) {
@@ -96,7 +97,16 @@ export function withSessionTitleDecorations(title, { version = "", sessionID = "
 
 function isDefaultSessionTitle(title) {
   const baseTitle = String(title || "").replace(AIDEVOPS_TITLE_SUFFIX_RE, "").trim();
-  return DEFAULT_SESSION_TITLE_RE.test(baseTitle) || baseTitle === "New Session";
+  return DEFAULT_SESSION_TITLE_RE.test(baseTitle) || /^new session$/i.test(baseTitle);
+}
+
+// V2 persists only the address. Leave native title generation, user text and
+// the TUI's separate version/status decorations alone.
+export function addressedRootTitle(title, sessionID) {
+  const token = sessionAddressToken(sessionID);
+  const subject = stripSessionAddressToken(title).replace(AIDEVOPS_TITLE_SUFFIX_RE, "");
+  if (!token || !subject || isDefaultSessionTitle(subject)) return "";
+  return `${subject} · ${token}`;
 }
 
 function shouldSynchronizeSessionTitle(update) {

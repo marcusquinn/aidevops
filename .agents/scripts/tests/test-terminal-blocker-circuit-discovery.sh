@@ -28,6 +28,13 @@ _intake_budget_checks() {
 			printf '%s\n' "$cap" >"${TEST_ROOT}/intake-cap"
 			return 0
 		}
+		# Entries can exceed the eight-second stage cap, but not the queue share.
+		TBR_DEADLINE=$((SECONDS + 45))
+		TBR_QUEUE_DEADLINE=$((SECONDS + 23))
+		_tbr_run_stage entry unused || exit 1
+		[[ "$(<"${TEST_ROOT}/intake-cap")" -eq 23 ]] || exit 1
+		TBR_DEADLINE=$((SECONDS + 22))
+		TBR_QUEUE_DEADLINE="$SECONDS"
 		for stage in seed holds unclassified; do
 			TBR_INTAKE_DEADLINE=$((SECONDS + 7))
 			_tbr_run_stage "$stage" unused || exit 1
@@ -78,13 +85,13 @@ _supervisor_budget_progress_checks() {
 	for issue in {100..154}; do
 		tbr_enqueue owner/repo "$issue" files_scope_excluded || return 1
 	done
-	# Reuse the production CLI/API fixtures above, including a nine-second read.
-	# Each pass must emit actionable evidence (not just any JSON line), and the
-	# reserved intakes must finish even with more than fifty queued entries.
+	# Reuse the virtual entry costs below with the real production queue loop.
+	# Each pass must emit actionable evidence, and all reserved intakes finish
+	# even with more than fifty queued entries, without repeating real sleeps.
 	for pass in 1 2; do
 		rc=0
-		out=$(env BLOCKER_RECOVERY_BUDGET_SECONDS=300 BLOCKER_RECOVERY_STAGE_SECONDS=40 BLOCKER_RECOVERY_DISCOVERY_SECONDS=60 \
-			bash "${SCRIPT_DIR}/terminal-blocker-recovery-helper.sh" pending 2>"${TBR_ROOT}/err") || rc=$?
+		out=$(TBR_BUDGET_SECONDS=300 TBR_STAGE_SECONDS=40 TBR_DISCOVERY_SECONDS=60 \
+			tbr_pending 2>"${TBR_ROOT}/err") || rc=$?
 		[[ "$rc" -eq 0 ]] || { _budget_progress_fail "supervisor pass=${pass} rc=${rc}"; return 1; }
 		jq -es 'any(.[]; .issue > 109 and .repo == "owner/repo")' <<<"$out" >/dev/null ||
 			{ _budget_progress_fail "supervisor pass=${pass} emitted no actionable entry"; return 1; }
@@ -106,43 +113,48 @@ _budget_progress_fail() {
 _default_budget_progress_checks() {
 	local issue=0 rc=0 stage=""
 	_intake_budget_checks || return 1
+	# Reload defaults after removing the small budgets used by the real timeout
+	# cases: these in-process passes must use the same values as a fresh CLI.
+	unset BLOCKER_RECOVERY_BUDGET_SECONDS BLOCKER_RECOVERY_STAGE_SECONDS BLOCKER_RECOVERY_DISCOVERY_SECONDS
+	# shellcheck source=../terminal-blocker-recovery-helper.sh
+	source "${SCRIPT_DIR}/terminal-blocker-recovery-helper.sh"
+	# Virtualise only stage I/O and elapsed entry costs; keep the real pending
+	# queue, cursor, registration, reservation and intake scheduler. The bounded
+	# intake cases still exercise real CLI timeouts against stalled gh fixtures.
+	unset SECONDS
+	SECONDS=0
+	_tbr_pending_prefetch() { return 0; }
+	_tbr_run_stage() {
+		local stage="$1" action="$2" file="${3:-}" number=""
+		[[ -n "$action" ]] || return 1
+		case "$stage" in
+		entry)
+			number="${file##*--}"
+			number="${number%.json}"
+			if [[ "$number" -le 109 ]]; then
+				if [[ "$number" -eq 100 ]]; then SECONDS=$((SECONDS + 9)); else SECONDS=$((SECONDS + 2)); fi
+				rm -f "$file"
+				return 1
+			fi
+			printf '{"repo":"owner/repo","issue":%s}\n' "$number"
+			;;
+		seed | holds | unclassified) printf 'blocker-recovery: completed stage=%s\n' "$stage" >&2 ;;
+		*) return 1 ;;
+		esac
+		return 0
+	}
 	TBR_ROOT="${TEST_ROOT}/default-budget"
 	export AIDEVOPS_BLOCKER_RECOVERY_DIR="$TBR_ROOT"
-	unset BLOCKER_RECOVERY_BUDGET_SECONDS BLOCKER_RECOVERY_STAGE_SECONDS
 	_tbr_init_dirs || return 1
 	date +%s >"${TBR_ROOT}/last_seed_epoch"
 	for issue in {100..154}; do
 		tbr_enqueue owner/repo "$issue" files_scope_excluded || return 1
 	done
-	gh() {
-		local args="$*" issue=""
-		case "$args" in
-		"api graphql --paginate --slurp"*)
-			printf '[{"data":{"repository":{"issues":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}}]\n' ;;
-		"api repos/owner/repo/issues/"*"/comments?per_page=100 --paginate --slurp")
-			jq -c . "${TB_INTAKE_FIXTURE}/comments.json" ;;
-		"api repos/owner/repo/issues/"*)
-			issue="${args##*/}"
-			if [[ "$issue" -le 109 ]]; then
-				# GH#40745: the default queue share is 23s (45s budget minus the 22s
-				# intake reserve). Slow reads total 27s, so one pass cannot finish
-				# them (rc=2 + cursor) but two passes always reach entries >109.
-				if [[ "$issue" -eq 100 ]]; then sleep 9; else sleep 2; fi
-				printf '{"state":"closed"}\n'
-			else
-				jq -c . "${TB_INTAKE_FIXTURE}/issue.json"
-			fi ;;
-		"api -X GET repos/owner/repo/commits"*) printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n' ;;
-		*) return 1 ;;
-		esac
-		return 0
-	}
-	export -f gh
 	# A legacy fixture must be retired even when it sorts beyond the budget.
 	printf '{"repo":"zz-fixture/repo","issue":42}\n' >"${TBR_ROOT}/queue/zz-fixture--repo--42.json"
 	printf '{}\n' >"${TBR_ROOT}/decisions/zz-fixture--repo--42.json"
 	tbr_enqueue zz-fixture/repo 42 && return 1
-	bash "${SCRIPT_DIR}/terminal-blocker-recovery-helper.sh" pending >"${TBR_ROOT}/first" 2>"${TBR_ROOT}/err" || rc=$?
+	tbr_pending >"${TBR_ROOT}/first" 2>"${TBR_ROOT}/err" || rc=$?
 	[[ "$rc" -eq 2 && -s "${TBR_ROOT}/pending_cursor" ]] || {
 		printf 'FAIL default pending rc=%s diagnostics=%s\n' "$rc" "$(<"${TBR_ROOT}/err")" >&2
 		return 1
@@ -153,13 +165,13 @@ _default_budget_progress_checks() {
 			return 1
 		}
 	done
-	# A legitimate nine-second entry must finish rather than time out at eight.
+	# A simulated nine-second entry must advance the real queue cursor.
 	[[ ! -f "${TBR_ROOT}/queue/owner--repo--100.json" ]] ||
 		{ _budget_progress_fail "nine-second entry 100 still queued"; return 1; }
 	[[ ! -f "${TBR_ROOT}/queue/zz-fixture--repo--42.json" && ! -f "${TBR_ROOT}/decisions/zz-fixture--repo--42.json" ]] ||
 		{ _budget_progress_fail "legacy fixture not retired"; return 1; }
 	rc=0
-	bash "${SCRIPT_DIR}/terminal-blocker-recovery-helper.sh" pending >"${TBR_ROOT}/second" 2>"${TBR_ROOT}/err" || rc=$?
+	tbr_pending >"${TBR_ROOT}/second" 2>"${TBR_ROOT}/err" || rc=$?
 	[[ "$rc" -eq 0 || "$rc" -eq 2 ]] || { _budget_progress_fail "second default pass rc=${rc}"; return 1; }
 	jq -es 'any(.[]; .issue > 109 and .repo == "owner/repo")' "${TBR_ROOT}/first" "${TBR_ROOT}/second" >/dev/null ||
 		{ _budget_progress_fail "default passes emitted no actionable entry"; return 1; }
@@ -705,6 +717,59 @@ test_unclassified_hold_intake() {
 		exit 0
 	); then status=1; fi
 	print_result "unclassified status:blocked holds are queued under the per-pass cap, reported to the supervisor, retired when owned elsewhere, and never written" "$status"
+	test_inherited_consolidation_hold_intake
+	return 0
+}
+
+# GH#42779: a consolidated successor created already holding its parent's
+# status:blocked + needs-ai-recovery fuse has no record of its own; it is
+# reported once after the short inherited-hold age, not the unclassified day.
+test_inherited_consolidation_hold_intake() {
+	local status=0
+	if ! (
+		# shellcheck source=../terminal-blocker-recovery-helper.sh
+		source "${SCRIPT_DIR}/terminal-blocker-recovery-helper.sh"
+		TBR_ROOT="${TEST_ROOT}/inherited"
+		TBR_REPOS_JSON="${TEST_ROOT}/inherited-repos.json"
+		export TB_UNCLASSIFIED_FIXTURE="${TEST_ROOT}/inherited-fixture" TERMINAL_BLOCKER_SELF_LOGIN=runner-one
+		mkdir -p "$TB_UNCLASSIFIED_FIXTURE" || exit 1
+		_tbr_start_budget || exit 1
+		_tbr_init_dirs || exit 1
+		jq -nc '{initialized_repos:[{slug:"owner/repo",pulse:true}]}' >"$TBR_REPOS_JSON"
+		local two_hours="" fresh="" issue="" out="" rc=0 held=status:blocked,needs-ai-recovery,consolidated,auto-dispatch
+		local successor_body=$'_Supersedes #69 — this issue is the consolidated spec._\n\n## What\nmerged'
+		two_hours=$(date -u -d '@'"$(($(date +%s) - 7200))" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) ||
+			two_hours=$(date -u -r "$(($(date +%s) - 7200))" +%Y-%m-%dT%H:%M:%SZ) || exit 1
+		fresh=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+		# 70 is the inherited hold; 71 carries the label without the successor
+		# line; 72 is too fresh; 73 is ordinary; 74 lacks the AI companion.
+		_unclassified_listing_page "70|${two_hours}|${held}|CLOSED" "71|${two_hours}|${held}|" \
+			"72|${fresh}|${held}|" "73|${two_hours}|status:blocked,needs-ai-recovery|" \
+			"74|${two_hours}|status:blocked,consolidated|"
+		for issue in 70 71 72 73; do
+			_unclassified_issue "$issue" open "$two_hours" "$held"
+		done
+		_unclassified_issue 72 open "$fresh" "$held"
+		_unclassified_issue 73 open "$two_hours" status:blocked,needs-ai-recovery
+		jq -c --arg body "$successor_body" '.body = $body' "${TB_UNCLASSIFIED_FIXTURE}/issue-70.json" >"${TB_UNCLASSIFIED_FIXTURE}/issue-70.tmp" &&
+			mv "${TB_UNCLASSIFIED_FIXTURE}/issue-70.tmp" "${TB_UNCLASSIFIED_FIXTURE}/issue-70.json" || exit 1
+		gh() { _unclassified_gh "$@"; return $?; }
+		_tbr_dependency_unresolved() { return 1; }
+		_tbr_run_stage() { shift; "$@"; return $?; }
+		tbr_seed() { return 0; }
+		tbr_discover() { return 0; }
+		tbr_discover_holds() { return 0; }
+		set_issue_status() { exit 1; }
+		tbr_discover_unclassified 2>/dev/null || exit 1
+		[[ "$(find "${TBR_ROOT}/queue" -name '*.json' | wc -l | tr -d ' ')" == 1 ]] || exit 1
+		[[ "$(jq -r '.reason + " " + .intake' "${TBR_ROOT}/queue/owner--repo--70.json")" == "unknown unclassified_hold" ]] || exit 1
+		# Listing filters drop the fresh and ordinary holds without a read.
+		! rg -q 'issues/(72|73|74)' "${TB_UNCLASSIFIED_FIXTURE}/requests" || exit 1
+		out=$(tbr_pending 2>/dev/null) || rc=$?
+		[[ "$rc" -le 2 && "$(jq -sc 'map(.issue)' <<<"$out")" == '[70]' ]] || exit 1
+		exit 0
+	); then status=1; fi
+	print_result "consolidated successor's inherited needs-ai-recovery hold is reported once after the short inherited-hold age (GH#42779)" "$status"
 	return 0
 }
 

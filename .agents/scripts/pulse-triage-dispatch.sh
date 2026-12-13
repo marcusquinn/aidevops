@@ -74,10 +74,10 @@ _compose_consolidation_worker_instructions() {
 	local parent_labels="${4:-}"
 
 	local successor_status="status:available"
-	local status_rationale="never the parent's ownership status (\`status:queued\`, \`status:claimed\`, \`status:in-progress\`, \`status:in-review\`). Immediately before creating the successor, re-read the parent's labels; if it now carries \`status:blocked\`, use \`status:blocked\` instead, because that label records an unresolved dependency or hold rather than ownership."
+	local status_rationale="Never copy ownership status (\`status:queued\`, \`status:claimed\`, \`status:in-progress\`, \`status:in-review\`)."
 	if [[ ",${parent_labels}," == *",status:blocked,"* ]]; then
 		successor_status="status:blocked"
-		status_rationale="the parent carries \`status:blocked\`, which records an unresolved dependency or hold rather than ownership, so the successor keeps it and stays held until that blocker is resolved. Keep the blocker text in the merged body. Never copy the parent's ownership status (\`status:queued\`, \`status:claimed\`, \`status:in-progress\`, \`status:in-review\`)."
+		status_rationale="Keep the blocker text in the merged body. ${status_rationale}"
 	fi
 
 	cat <<EOF
@@ -95,7 +95,7 @@ _compose_consolidation_worker_instructions() {
    - \`## How\` — approach with explicit file paths and line references
    - \`## Acceptance Criteria\` — testable checkboxes
    - \`### Files Scope\` — the successor's write surface, one repo-relative path per line and nothing else on the line (\`- EDIT: path/to/file\` or \`- NEW: path/to/file\`). Carry over the parent's scope when present. Read-only references belong in \`## How\`, not here. The pulse holds \`auto-dispatch\` briefs whose scope fails \`pre-dispatch-validator-helper.sh scope-check\`, so prose after a path makes the successor undispatchable.
-     Preserve every wildcard scope entry verbatim from every superseded issue, including tool-generated paths such as \`- NEW: todo/<area>/log/*/*/<slug>-*.jsonl\`. Never invent a concrete machine, date, timestamp or filename in place of a pattern. Never change an existing \`EDIT:\` entry to \`NEW:\`.
+     Preserve every wildcard path verbatim from every superseded issue, including tool-generated paths such as \`- NEW: todo/<area>/log/*/*/<slug>-*.jsonl\`. You may add a missing marker or adjust Markdown quoting, not change the pattern. Brackets alone (e.g. \`[id]\`) are literal. Never invent a concrete machine, date, timestamp or filename in place of a pattern. Never change an existing \`EDIT:\` entry to \`NEW:\`.
      Check each path against the current default branch before copying its scope marker: use \`git ls-files\` in an up-to-date default-branch checkout or \`gh api\` for that branch's contents. Use \`EDIT:\` when the path already exists on the default branch; use \`NEW:\` only after confirming it is absent. A stale checkout or failed API lookup is not proof of absence.
    - **Runner prerequisites** — copy verbatim every line matching \`^requires-secrets:\` and its runner-prerequisite paragraph from every superseded issue. Keep all source lines (do not replace them with a summary): the runner capability gate unions comma/space-separated names across these lines. Never drop a prerequisite because this consolidation runner lacks the named secret; consolidation itself does not need those credentials.
        - **Quoted directives (GH#38827):** in the inlined sources below, every line-start \`requires-secrets:\`, \`requires-ssh:\`, \`requires-tools:\`, \`requires-loopback-health:\` and \`requires-device:\` line is quoted with a \`> \` prefix, and every \`<!-- aidevops:needs-secrets ... -->\` marker is renamed \`<!-- quoted-parent-directive aidevops:needs-secrets ... -->\`, so this GitHub-only task is not gated on them. Restore each one in the merged spec unquoted (no \`> \` prefix, original marker name) at the start of a line, so the successor keeps its runner gate.
@@ -128,7 +128,9 @@ Delete those scratch body files (and any additional superseded source body files
 
 **Note (GH#18670):** \`origin:worker\` is mandatory on this label list — consolidated issues are pulse-generated artifacts, not interactive maintainer work. Use the signed wrapper above rather than the raw GitHub CLI so the successor retains the managed signature and origin metadata.
 
-**Dispatch handoff:** \`auto-dispatch\` and \`${successor_status}\` are also mandatory. Keep exactly one \`status:*\` label on the successor: \`${successor_status}\` — ${status_rationale} The consolidated successor marker and this explicit handoff must both be present before \`_has_consolidated_label\` permits implementation dispatch; the fill-floor enumerator also needs the available status, and the pre-claim gate holds a \`status:blocked\` successor until its blocker is released.
+**Dispatch handoff:** keep \`auto-dispatch\` and exactly one \`status:*\` label. Immediately before creation, re-read the labels of every superseded issue. Override the example's \`${successor_status}\` if needed: use \`status:blocked\` if any source is still blocked, otherwise \`status:available\`. Stop on an unreadable source. ${status_rationale} The successor marker and explicit handoff are both required for dispatch.
+
+**Inherited holds (GH#42779):** keep all blocked sources' reason labels (\`needs-ai-recovery\`, \`needs-dependency\`, \`needs-maintainer-input\`, \`needs-credentials\` or \`needs-source-access\`); copy none onto an available successor. Never copy stale-recovery or terminal-blocker comments. The exact \`_Supersedes\` lines link the successor to the original evidence.
 
    Record the new issue number; it replaces \`<NEW_NUM>\` in the commands below.
 
@@ -155,7 +157,7 @@ gh issue close <THIS_ISSUE> --repo "${repo_slug}" --reason "completed"
 
 ## Constraints
 
-- Read only explicitly omitted source references when the packet size limit prevents inlining them; otherwise do NOT re-read #${parent_num}.
+- Apart from the required label and state checks, fetch only explicitly omitted sources; do not re-read the inlined body or comments.
 - **Preserve all substantive content.** Merging is not summarising. If a comment adds a constraint, that constraint must appear in the merged body.
 - **Checkpoint recovery is never an unconditional requirement** (GH#35871). Name a checkpoint commit or branch as binding only after verifying it is reachable from a remote ref (\`gh api repos/${repo_slug}/commits/<sha>\`), recording the full SHA and ref. Otherwise write: "Best-effort recovery: reuse if reachable; the functional spec is the source of truth; re-implement if unrecoverable." Never forbid re-implementing work that exists only as local commits on one runner.
 - **Preserve author attribution** for specific contributions: "per @user1: …".

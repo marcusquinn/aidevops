@@ -93,6 +93,8 @@ pm-retarget-stacked|pulse-merge.sh|1220|retargeting stacked PR #|Retargeted stac
 pm-wb-disabled|pulse-merge.sh|1514|worker-briefed auto-merge: disabled by|Worker-briefed auto-merge disabled via AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0
 pm-wb-draft|pulse-merge.sh|1520|worker-briefed auto-merge: skipping.*draft PR|Worker-briefed auto-merge skipped — PR is a draft
 pm-wb-hold|pulse-merge.sh|1526|worker-briefed auto-merge: skipping.*hold-for-review|Worker-briefed auto-merge skipped — hold-for-review label present
+pm-runtime-held|pulse-merge-runtime-pending-notice.sh|119-205|\[pulse-merge\] ATTENTION: PR #[0-9]+ in .* is held as runtime-pending|Runtime verification pending — check required CI and verify the exact PR head with full-loop-helper.sh verify-runtime
+pm-runtime-notified|pulse-merge-runtime-pending-notice.sh|353|runtime-pending notice for .*#[0-9]+@[0-9a-f]+ sent to|Runtime verification pending — Pulse notified an interactive session; the notice does not lift the hold
 pm-wb-no-issue|pulse-merge.sh|1532|worker-briefed auto-merge: skipping.*no linked issue|Worker-briefed auto-merge skipped — no linked issue found
 pm-wb-not-owner|pulse-merge.sh|1544|worker-briefed auto-merge: skipping.*not OWNER/MEMBER|Worker-briefed auto-merge skipped — linked issue author is not OWNER/MEMBER
 pm-wb-no-crypto|pulse-merge.sh|1571|worker-briefed auto-merge: skipping.*no crypto clearance|Worker-briefed auto-merge skipped — NMR was auto-approved only (no crypto clearance)

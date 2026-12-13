@@ -505,8 +505,46 @@ mark_provider_unavailable() {
 	return 0
 }
 
+# GH#42649: record model-scoped negative availability feedback without poisoning
+# sibling models on the same provider or mutating OpenCode-owned models.json.
+mark_model_unavailable() {
+	local provider="$1"
+	local model_id="$2"
+	local reason="${3:-model_unavailable}"
+	local ttl_seconds="${4:-3600}"
+
+	[[ "$ttl_seconds" =~ ^[0-9]+$ ]] || ttl_seconds=3600
+	[[ "$ttl_seconds" -gt 0 ]] || ttl_seconds=3600
+
+	db_query "
+        INSERT INTO model_availability (model_id, provider, available, checked_at, ttl_seconds)
+        VALUES (
+            '$(sql_escape "$model_id")',
+            '$(sql_escape "$provider")',
+            0,
+            strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
+            $ttl_seconds
+        )
+        ON CONFLICT(model_id, provider) DO UPDATE SET
+            available = excluded.available,
+            checked_at = excluded.checked_at,
+            ttl_seconds = excluded.ttl_seconds;
+    " || return 1
+	db_query "
+        INSERT INTO probe_log (provider, action, result, duration_ms, details)
+        VALUES (
+            '$(sql_escape "$provider")',
+            'model_runtime_feedback',
+            'unavailable',
+            0,
+            '$(sql_escape "${model_id}: ${reason}")'
+        );
+    " || true
+	return 0
+}
+
 cmd_mark_unavailable() {
-	local provider="${1:-}"
+	local target="${1:-}"
 	local reason="${2:-runtime_negative_feedback}"
 	local ttl_seconds="${3:-300}"
 	local quiet=false
@@ -522,17 +560,28 @@ cmd_mark_unavailable() {
 		esac
 	done
 
-	if [[ -z "$provider" ]]; then
-		print_error "Usage: model-availability-helper.sh mark-unavailable <provider> [reason] [seconds]"
+	if [[ -z "$target" ]]; then
+		print_error "Usage: model-availability-helper.sh mark-unavailable <provider|provider/model> [reason] [seconds]"
 		return 1
 	fi
-	if ! is_known_provider "$provider"; then
-		print_error "Unknown provider: $provider"
+	if [[ "$target" == */* ]]; then
+		local model_provider="${target%%/*}"
+		local model_id="${target#*/}"
+		if [[ -z "$model_provider" || -z "$model_id" ]] || ! is_known_provider "$model_provider"; then
+			print_error "Unknown provider: ${model_provider:-$target}"
+			return 1
+		fi
+		mark_model_unavailable "$model_provider" "$model_id" "$reason" "$ttl_seconds" || return 1
+		[[ "$quiet" == "true" ]] || print_warning "Marked model unavailable: $target ($reason, ${ttl_seconds}s)"
+		return 0
+	fi
+	if ! is_known_provider "$target"; then
+		print_error "Unknown provider: $target"
 		return 1
 	fi
 
-	mark_provider_unavailable "$provider" "$reason" "$ttl_seconds" || return 1
-	[[ "$quiet" == "true" ]] || print_warning "Marked provider unavailable: $provider ($reason, ${ttl_seconds}s)"
+	mark_provider_unavailable "$target" "$reason" "$ttl_seconds" || return 1
+	[[ "$quiet" == "true" ]] || print_warning "Marked provider unavailable: $target ($reason, ${ttl_seconds}s)"
 	return 0
 }
 

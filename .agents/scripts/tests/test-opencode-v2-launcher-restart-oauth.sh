@@ -225,7 +225,10 @@ fi
 
 printf '{"providers":{"anthropic":{"accounts":[{"email":"a@example.com","enabled":true}]},"openai":{"accounts":[{"email":"o@example.com","enabled":true}]}}}\n' >"${V2_ROOT}/auth/oauth-pool.json"
 printf '{"model":"anthropic/claude-opus-5-5"}\n' >"${V2_ROOT}/config/opencode/opencode.json"
+# Select the legacy pool explicitly: the shim does not combine it with the
+# unrelated unified pool above, and readiness must check the same file.
 out_ready_pool=$(env -u AIDEVOPS_OPENCODE_PROFILE HOME="$FAKE_HOME" PATH="${FAKE_HOME}/.local/bin:${FAKE_BIN}:${PATH}" \
+	AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE="${V2_ROOT}/auth/oauth-pool.json" \
 	bash "${SCRIPTS_DIR}/opencode-runtime-switch-helper.sh" status 2>&1)
 if [[ "$out_ready_pool" == *"V2 OAuth pool:   ready (anthropic=1, openai=1)"* && "$out_ready_pool" == *"Active profile:  v2"* && "$out_ready_pool" != *"Effective TUI:   v1 fallback"* ]]; then
 	_pass "opencode-runtime status reports ready V2 OAuth pool counts and active v2 profile without fallback"

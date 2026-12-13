@@ -1508,6 +1508,16 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19657 dispatch: a worker that aborts at prelaunch should release its own never-bound worktree generation instead of leaving it for the 6 h never-bound closure #auto-dispatch #bug tier:thinking ref:GH#42465 pr:#42470 logged:2026-12-10 completed:2026-12-10
 
+- [x] t19665 Chat-agent broker prompt: describe group-restricted data query refusals #bug ref:GH#42686 pr:#42689 completed:2026-12-12
+
+- [x] t19667 Chat-agent docs: new deployment checklist, secret scope, restarts, prompt checklist and provider-API data adapters #documentation ref:GH#42724 pr:#42726 completed:2026-12-12
+
+- [x] t19668 red-main: test-canonical-model-tiers.sh #bug ref:GH#42728 pr:#42732 completed:2026-12-12
+
+- [x] t19669 red-main: test-terminal-blocker-circuit.sh #bug ref:GH#42729 pr:#42733 completed:2026-12-12
+
+- [x] t19670 Fix OpenCode 2 harness efficiency, trustworthy usage and learning feedback #auto-dispatch #bug ref:GH#42792 pr:#42797 completed:2026-12-12
+
 ## In Progress
 
 

@@ -277,7 +277,7 @@ tier_candidate_exclusion_reasons() {
 			if _headless_public_triage_oauth_unsupported "$selection_role" "$provider"; then
 				reason="public_triage_oauth_unsupported"
 			fi
-			if [[ "$reason" == "selectable" ]] && model_backoff_active "$model"; then
+			if [[ "$reason" == "selectable" ]] && model_backoff_active "$model" "$selection_role"; then
 				reason="backed_off"
 			fi
 		fi
@@ -438,7 +438,7 @@ _choose_model_explicit() {
 		print_error "Model must use provider/model format: $explicit_model"
 		return 1
 	fi
-	if [[ "$role" != "${HEADLESS_ROLE_MODEL_REPLAY:-model-replay}" ]] && model_backoff_active "$explicit_model"; then
+	if [[ "$role" != "${HEADLESS_ROLE_MODEL_REPLAY:-model-replay}" ]] && model_backoff_active "$explicit_model" "$role"; then
 		print_warning "$explicit_model is currently backed off"
 		return 75
 	fi
@@ -475,7 +475,7 @@ _first_healthy_configured_model() {
 		[[ -n "$current_provider" ]] || continue
 		provider_auth_available "$current_provider" || continue
 		provider_oauth_pool_available "$current_provider" || continue
-		model_backoff_active "$current_model" && continue
+		model_backoff_active "$current_model" "$selection_role" && continue
 		if [[ -z "$preferred_model" || "$current_model" == "$preferred_model" ]]; then
 			printf '%s' "$current_model"
 			return 0

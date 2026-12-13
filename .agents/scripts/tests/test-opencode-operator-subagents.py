@@ -80,13 +80,35 @@ with tempfile.TemporaryDirectory() as root:
     local_allowlist.parent.mkdir()
     local_allowlist.write_text("operator-worker\n", encoding="utf-8")
     script_dir = Path(__file__).resolve().parents[1]
+    # Exercise both shared schemas, independent of the real global OpenCode
+    # binary and isolated-session overrides (GH#42542).
+    (source_dir / "seo.md").write_text("---\nmode: subagent\n---\nSEO\n", encoding="utf-8")
+    (source_dir / "legal.md").write_text("---\nmode: subagent\n---\nLegal\n", encoding="utf-8")
+    (source_dir / "subagent-index.toon").write_text(
+        "<!--TOON:agents[3]{name,file,purpose,model_tier,triggers}:\n"
+        "Build+,build-plus.md,Build,thinking,code\nSEO,seo.md,Search,thinking,seo\n"
+        "Legal,legal.md,Legal,thinking,legal\n-->\n",
+        encoding="utf-8",
+    )
+    config_path = home / ".config" / "opencode" / "opencode.json"
+    config_path.write_text(json.dumps({"agent": {
+        "SEO": {"model": "example-provider/pinned-model"},
+        "Legal": {"mode": "primary", "prompt": "Personal instructions"},
+    }}))
     for profile in ("v1", "v2"):
-        env = {**os.environ, "HOME": str(home), "AIDEVOPS_OPENCODE_PROFILE": profile}
+        env = {"HOME": str(home), "PATH": os.defpath, "AIDEVOPS_OPENCODE_PROFILE": profile,
+               "AIDEVOPS_OPENCODE_GLOBAL_V2": "1"}
         subprocess.run(
             [sys.executable, str(script_dir / "agent-discovery.py"), "opencode", "opencode-json"],
             env=env, check=True, capture_output=True, text=True,
         )
         written = json.loads((home / ".config" / "opencode" / "opencode.json").read_text())
+        roles = written["agent" if profile == "v1" else "agents"]
+        assert not roles["Build+"].get("hidden")
+        assert roles["SEO"]["hidden"] and roles["SEO"]["mode"] == "primary"
+        assert roles["SEO"]["model"] == "example-provider/pinned-model"
+        assert not roles["Legal"].get("hidden")
+        assert roles["Legal"]["prompt" if profile == "v1" else "system"] == "Personal instructions"
         if profile == "v1":
             permissions = written["agent"]["Build+"]["permission"]["task"]
             assert permissions == {"*": "deny", "general": "allow", "operator-worker": "allow"}

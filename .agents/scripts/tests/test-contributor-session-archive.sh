@@ -805,8 +805,11 @@ check(rows, entry["skipped"])
 assert rows[0]["human"] == [(base + 90000, base + 95000)]
 
 # Pre-fix aggregates must be rebuilt, not trusted without ordering metadata.
-state_path.write_text(json.dumps({"version": 1, "sessions": {"old": entry}, "obs": {}}))
-assert load_state(state_path) == empty_state()
+# Use a separate legacy file: state_path already has a valid SQLite checkpoint,
+# which correctly takes precedence over a subsequently created JSON sidecar.
+legacy_path = state_path.with_name("obsolete-state.json")
+legacy_path.write_text(json.dumps({"version": 1, "sessions": {"old": entry}, "obs": {}}))
+assert load_state(legacy_path) == empty_state()
 PY
 	print_result "$test_name" "$result"
 	teardown

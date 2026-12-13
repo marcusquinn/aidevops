@@ -427,7 +427,8 @@ _check_required_checks_passing() {
 	# protection API + 404 distinction to the helper). Empty stdout + exit 0
 	# means "no enforcement required, treat as PASS"; exit 1 means real error.
 	local required_contexts=""
-	required_contexts=$(_required_contexts_for_default_branch "$repo_slug") || return 1
+	# GH#42763: resolve against the PR's verified base, not the default branch.
+	required_contexts=$(_pmrc_pr_base_required_contexts "$repo_slug" "$pr_number") || return 1
 
 	# No required contexts → nothing required, treat as passing.
 	if [[ -z "$required_contexts" ]]; then

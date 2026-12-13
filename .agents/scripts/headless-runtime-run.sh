@@ -194,6 +194,47 @@ _select_cmd_run_model() {
 	return 0
 }
 
+# GH#42649: true when the canary probe just failed with a fresh model_unavailable
+# recorded at or after started_at, matching _dlw_canary_model_unavailable_since.
+_run_canary_failed_model_unavailable_since() {
+	local started_at="$1"
+	local state_dir="${STATE_DIR:-${AIDEVOPS_HEADLESS_RUNTIME_DIR:-${HOME}/.aidevops/.agent-workspace/headless-runtime}}"
+	local fail_file="${state_dir}/canary-last-fail"
+	local reason_file="${fail_file}.reason"
+	local fail_epoch="" fail_reason=""
+	[[ "$started_at" =~ ^[0-9]+$ && -f "$fail_file" && -f "$reason_file" ]] || return 1
+	fail_reason=$(cat "$reason_file" 2>/dev/null || printf '%s' "")
+	[[ "$fail_reason" == "model_unavailable" ]] || return 1
+	fail_epoch=$(cat "$fail_file" 2>/dev/null || printf '%s' "0")
+	[[ "$fail_epoch" =~ ^[0-9]+$ && "$fail_epoch" -ge "$started_at" ]] || return 1
+	return 0
+}
+
+# GH#42649: retry pre-launch canary on same-tier fallback models when the probed
+# model is rejected as model_unavailable (mirrors GH#40765 worker pre-claim gate
+# for role=pulse, routines, and direct headless-runtime-helper.sh run callers).
+_run_role_safe_canary_with_fallback() {
+	local fallback_max="${PULSE_CANARY_MODEL_FALLBACK_ATTEMPTS:-3}"
+	local fallbacks=0 canary_started=0 next_model=""
+	[[ "$fallback_max" =~ ^[0-9]+$ ]] || fallback_max=3
+	while :; do
+		canary_started=$(date +%s)
+		if _run_role_safe_canary "$role" "$selected_model"; then
+			return 0
+		fi
+		[[ -z "$model_override" && "$fallbacks" -lt "$fallback_max" ]] || return 1
+		_run_canary_failed_model_unavailable_since "$canary_started" || return 1
+		next_model=$(choose_model "$role" "" "$tier_override" "exact-tier" 2>/dev/null) || return 1
+		[[ -n "$next_model" && "$next_model" != "$selected_model" ]] || return 1
+		if ! vault_data_policy_check "$next_model" "$title" "$prompt"; then
+			return 1
+		fi
+		fallbacks=$((fallbacks + 1))
+		print_warning "Canary rejected ${selected_model} as model_unavailable in tier ${tier_override}; retrying same-tier fallback ${fallbacks}/${fallback_max}: ${next_model} (GH#42649)"
+		selected_model="$next_model"
+	done
+}
+
 # Run version/canary gates, prepare lifecycle ownership, and resolve variant.
 _prepare_cmd_run_dispatch() {
 	if ! _enforce_opencode_version_pin; then
@@ -218,7 +259,7 @@ _prepare_cmd_run_dispatch() {
 		fi
 	fi
 	print_info "[lifecycle] pre_canary session=$session_key model=$selected_model pid=$$"
-	if ! _run_role_safe_canary "$role" "$selected_model"; then
+	if ! _run_role_safe_canary_with_fallback; then
 		print_warning "Canary failed — aborting dispatch for session $session_key (no claim posted)"
 		_hrw_record_terminal_outcome "$session_key" "deferred" "canary_failed"
 		_hrff_write_external_outcome "$session_key" "canary_failed" "0" "$_HRFF_RETRY_CLASS_INFRASTRUCTURE" || true

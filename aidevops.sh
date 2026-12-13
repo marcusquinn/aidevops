@@ -5,7 +5,7 @@
 # AI DevOps Framework CLI
 # Usage: aidevops <command> [options]
 #
-# Version: 3.39.399
+# Version: 3.39.409
 
 set -euo pipefail
 
@@ -616,7 +616,7 @@ cmd_update() {
 	print_info "Fetching latest version..."
 	_AIDEVOPS_UPDATE_RECONCILE_REPO_VERIFY=false
 	_update_install_framework "$current_version" "$update_output_mode" || return 1
-	_update_finish "$skip_project_sync"
+	_update_finish "$skip_project_sync" || return 1
 	return 0
 }
 
@@ -737,6 +737,12 @@ _update_start_pulse() {
 _update_finish() {
 	local skip_project_sync="$1"
 
+	# Also runs on already-current updates: activation can outlive setup's owner.
+	local registration_helper="$HOME/.aidevops/agents/scripts/command-registration-helper.sh"
+	if [[ -f "$registration_helper" ]] && ! bash "$registration_helper" reconcile; then
+		print_error "Command registration is incomplete; retry: bash ~/.aidevops/agents/scripts/command-registration-helper.sh reconcile"
+		return 1
+	fi
 	_run_update_source_access_reconciliation
 	_update_sync_projects "$skip_project_sync" "$(get_version)"
 	if [[ "$skip_project_sync" != "$_AIDEVOPS_UPDATE_TRUE" && "${_AIDEVOPS_UPDATE_RECONCILE_REPO_VERIFY:-false}" == "$_AIDEVOPS_UPDATE_TRUE" ]]; then
@@ -1553,6 +1559,21 @@ _dispatch_helper() {
 	return 1
 }
 
+# GH#42820: the release launcher replaces this CLI process, so a bounded
+# operation's TERM reaches the launcher that waits out its signal-immune
+# publisher, and the operation's kill grace lasts while the launcher lives.
+_exec_helper() {
+	local script_name="$1"
+	shift
+	local hp="${AIDEVOPS_CLI_MODULES_DIR%/aidevops-cli}/$script_name"
+	[[ -f "$hp" ]] || hp="$AGENTS_DIR/scripts/$script_name"
+	if [[ -f "$hp" ]]; then
+		exec bash "$hp" "$@"
+	fi
+	print_error "$script_name not found. Run: aidevops update"
+	return 1
+}
+
 _dispatch_config() {
 	local ch="$AGENTS_DIR/scripts/config-helper.sh"
 	[[ ! -f "$ch" ]] && ch="$INSTALL_DIR/.agents/scripts/config-helper.sh"
@@ -1910,6 +1931,7 @@ _main_dispatch_opencode_tools() {
 	opencode-db | oc-db) _dispatch_helper "opencode-db-maintenance-helper.sh" "opencode-db-maintenance-helper.sh" "$@" ;;
 	opencode-runtime | oc-runtime) _dispatch_helper "opencode-runtime-switch-helper.sh" "opencode-runtime-switch-helper.sh" "$@" ;;
 	opencode-desktop | oc-desktop) _dispatch_helper "opencode-launcher-helper.sh" "opencode-launcher-helper.sh" desktop "$@" ;;
+	opencode-rune | oc-rune) _dispatch_helper "opencode-rune-launcher.sh" "opencode-rune-launcher.sh" "$@" ;;
 	opencode-sandbox | oc-sandbox) _dispatch_helper "opencode-sandbox-helper.sh" "opencode-sandbox-helper.sh" "$@" ;;
 	sessions | session-bus) _dispatch_helper "session-bus-helper.sh" "session-bus-helper.sh" "$@" ;;
 	agy-serve) _dispatch_helper "agy-serve-helper.sh" "agy-serve-helper.sh" "$@" ;;
@@ -1930,7 +1952,7 @@ _main_dispatch() {
 	installs) _dispatch_helper "install-record-helper.sh" "install-record-helper.sh" "$@" ;;
 	update | upgrade | u) cmd_update "$@" ;;
 	runtime-bundle | runtime_bundle) AIDEVOPS_INSTALL_DIR="$INSTALL_DIR" _dispatch_helper "runtime-bundle-rollback-helper.sh" "runtime-bundle-rollback-helper.sh" "$@" ;;
-	release) _dispatch_helper "full-loop-release-helper.sh" "full-loop-release-helper.sh" "$@" ;;
+	release) _exec_helper "full-loop-release-helper.sh" "$@" ;;
 	auto-update | autoupdate) _dispatch_helper "auto-update-helper.sh" "auto-update-helper.sh" "$@" ;;
 	repo-sync | reposync) _dispatch_helper "repo-sync-helper.sh" "repo-sync-helper.sh" "$@" ;;
 	update-tools | tools) cmd_update_tools "$@" ;;
@@ -1962,7 +1984,7 @@ _main_dispatch() {
 	cleanup) _main_dispatch_cleanup "$@" ;;
 	client-format) _cmd_client_format "$@" ;;
 	github-app-auth | github-app | gh-auth) _dispatch_helper "github-app-auth-helper.sh" "github-app-auth-helper.sh" "$@" ;;
-	opencode-db | oc-db | opencode-runtime | oc-runtime | opencode-desktop | oc-desktop | opencode-sandbox | oc-sandbox | sessions | session-bus | agy-serve) _main_dispatch_opencode_tools "$command" "$@" ;;
+	opencode-db | oc-db | opencode-runtime | oc-runtime | opencode-desktop | oc-desktop | opencode-rune | oc-rune | opencode-sandbox | oc-sandbox | sessions | session-bus | agy-serve) _main_dispatch_opencode_tools "$command" "$@" ;;
 	opencode | oc | codex | claude | claude-code | cursor | cursor-agent | droid | gemini | gemini-cli | continue | cn | kilo | kiro | kiro-cli | aider | amp | kimi | qwen | antigravity | agy | windsurf)
 		_dispatch_helper "runtime-launcher-helper.sh" "runtime-launcher-helper.sh" "$command" "$@" ;;
 	review-gate | review_gate) _dispatch_helper "review-gate-config-helper.sh" "review-gate-config-helper.sh" "$@" ;;

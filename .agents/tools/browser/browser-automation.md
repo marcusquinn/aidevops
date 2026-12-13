@@ -126,11 +126,11 @@ see `browser-benchmark.md` for samples and caveats.
 
 ## Inspect First, Then Formalize
 
-Use `chromium-debug-use` when the fastest path is to inspect a browser session that is already open, confirm what the user is doing now, or learn a flow before deciding how to automate it long-term.
+Use `chromium-debug-use` for a dedicated debug-enabled profile, not an everyday browser. For explicitly requested everyday browser access, check `aidevops opencode-browse status` (`opencode-browse.md`, interactive only). Work in new tabs unless the user lends one.
 
 | If you learned... | Stay or hand off to... | Why |
 |-------------------|------------------------|-----|
-| You just need to inspect the live session, read DOM state, click lightly, or capture the current flow | `chromium-debug-use` | Fastest path to what is already open |
+| Inspect an existing dedicated CDP session, read DOM state, click lightly, or capture the current flow | `chromium-debug-use` | Reuse the authorized debug profile |
 | The flow should become reproducible, isolated, parallel, or CI-friendly | `tools/browser/playwright.md` | Fresh contexts are better for repeatable automation |
 | The flow needs a managed persistent profile that aidevops can keep reusing | `tools/browser/dev-browser.md` | Better long-lived state than a user-owned live browser |
 | An available user explicitly wants selected-tab consent in their everyday browser instead of a separate profile | `tools/browser/playwright.md` extension mode | Official extension limits each interactive client to its selected tab group |

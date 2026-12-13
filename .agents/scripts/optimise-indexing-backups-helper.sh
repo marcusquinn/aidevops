@@ -25,11 +25,15 @@ EXCLUSION_INCLUDED="included"
 
 usage() {
 cat <<'USAGE'
-Usage: optimise-indexing-backups-helper.sh <macos|linux|windows> <scan|apply|status|reminder|health|churn> [flags]
+Usage: optimise-indexing-backups-helper.sh <macos|linux|windows> <scan|apply|status|reminder|health|churn|spotlight> [flags]
 
 churn (macOS + Backblaze): rank directories by recent Backblaze uploads, with
 Backblaze/Time Machine exclusion status. Flags: --days N (daily logs, default 2),
 --min-files N (default 1000), --top N (default 25), --json.
+
+spotlight (macOS, opt-in, read-only): bounded Spotlight counts (validated by a
+/Applications positive control; failures report unknown, never 0) beside
+Time Machine/Backblaze coverage for repo roots, runtime caches and Antigravity paths.
 
 Flags:
   --dry-run                 Recommend only (default for scan)
@@ -525,6 +529,7 @@ _backblaze_surface() {
 # Read-only, macOS only. RSS is KiB; use the largest daemon if pgrep finds
 # multiple processes. Invalid/missing telemetry must never look healthy.
 FSEVENTSD_UNKNOWN="unknown"
+BZ_NOT_INSTALLED="not-installed"
 _fseventsd_health() {
     local pids sample
     [[ "$(uname -s)" == "Darwin" ]] || { printf '%s\n' "$FSEVENTSD_UNKNOWN"; return 0; }
@@ -673,7 +678,7 @@ _macos_coverage_tsv() {
         [[ -n "$path" && -d "$path" ]] && paths+=("$path")
     done < <(_candidate_paths macos)
     [[ "${#paths[@]}" -gt 0 ]] || return 0
-    if [[ "$apple" == "not-installed" ]]; then
+    if [[ "$apple" == "$BZ_NOT_INSTALLED" ]]; then
         for path in "${paths[@]}"; do
             bz_statuses+=("n/a")
         done
@@ -711,7 +716,7 @@ _emit_macos_coverage_human() {
         [[ "$bz_status" == included-uploading:* ]] && bz_missing+=("$path")
     done < <(_macos_coverage_tsv)
     apple="$(_backblaze_apple_exclusions)"
-    [[ "$apple" == "not-installed" ]] && return 0
+    [[ "$apple" == "$BZ_NOT_INSTALLED" ]] && return 0
     if [[ "${#bz_missing[@]}" -gt 0 ]]; then
         printf '\nBackblaze is uploading these generated paths; add each in Backblaze Settings > Exclusions:\n'
         printf -- '- %s\n' "${bz_missing[@]}"
@@ -919,6 +924,126 @@ _cmd_status() {
     return 0
 }
 
+# ---- Opt-in read-only Spotlight visibility + backup coverage report ----------
+# Spotlight visibility and backup coverage are independent decisions. Counts
+# are "unknown" (never 0) when mdfind/timeout is missing, a probe times out,
+# the output is malformed, or the positive control on /Applications fails.
+SPOTLIGHT_TIMEOUT="${AIDEVOPS_SPOTLIGHT_TIMEOUT:-20}"
+SPOTLIGHT_QUERY='kMDItemContentTypeTree == "public.item"'
+SPOTLIGHT_UNKNOWN="$FSEVENTSD_UNKNOWN"
+
+# Prints a non-negative integer match count for DIR, or "unknown".
+_spotlight_count() {
+    local dir="$1"
+    local timeout_bin="" out
+    command -v mdfind >/dev/null 2>&1 || { printf '%s\n' "$SPOTLIGHT_UNKNOWN"; return 0; }
+    if command -v timeout >/dev/null 2>&1; then
+        timeout_bin="timeout"
+    elif command -v gtimeout >/dev/null 2>&1; then
+        timeout_bin="gtimeout"
+    else
+        printf '%s\n' "$SPOTLIGHT_UNKNOWN"
+        return 0
+    fi
+    out="$("$timeout_bin" "$SPOTLIGHT_TIMEOUT" mdfind -onlyin "$dir" "$SPOTLIGHT_QUERY" 2>/dev/null | wc -l | tr -d ' ')" || out=""
+    if [[ "$out" =~ ^[0-9]+$ ]]; then
+        printf '%s\n' "$out"
+    else
+        printf '%s\n' "$SPOTLIGHT_UNKNOWN"
+    fi
+    return 0
+}
+
+# Succeeds when PATH is an existing directory whose physical path stays under
+# the physical HOME (rejects symlink escapes).
+_spotlight_path_safe() {
+    local path="$1" real home_real
+    [[ -d "$path" ]] || return 1
+    real="$(cd -P "$path" 2>/dev/null && pwd -P)" || return 1
+    home_real="$(cd -P "$HOME" 2>/dev/null && pwd -P)" || return 1
+    [[ "$real" == "$home_real" || "$real" == "$home_real"/* ]] || return 1
+    return 0
+}
+
+_spotlight_runtime_root() {
+    printf '%s\n' "${AIDEVOPS_OPENCODE_V2_RUNTIME_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}"
+    return 0
+}
+
+# Emits "label<TAB>path" probe targets. Labels are generic; no filenames.
+_spotlight_targets() {
+    local rt app
+    rt="$(_spotlight_runtime_root)"
+    app="${HOME}/Library/Application Support"
+    printf 'repo-root\t%s\n' "${HOME}/Git" "${HOME}/Git/_worktrees"
+    printf 'runtime-root\t%s\n' "$rt"
+    printf 'runtime-cache\t%s\n' "${rt}/data/pnpm/store" "${rt}/cache/uv" "${rt}/tmp/node-compile-cache"
+    printf 'antigravity-app\t%s\n' "${app}/Antigravity" "${HOME}/.antigravity" "${HOME}/.agy"
+    printf 'antigravity-browser-cache\t%s\n' "${app}/Antigravity/Cache" "${app}/Antigravity/Code Cache" "${app}/Antigravity/GPUCache"
+    return 0
+}
+
+_cmd_spotlight() {
+    local platform="$1"
+    if [[ "$platform" != "macos" ]]; then
+        print_error "spotlight report is macOS only; use: macos spotlight"
+        return 2
+    fi
+    local control
+    control="$(_spotlight_count /Applications)"
+    printf 'Spotlight + backup coverage report (read-only; counts use %s)\n' "$SPOTLIGHT_QUERY"
+    local control_ok=0
+    if [[ "$control" =~ ^[0-9]+$ && "$control" -gt 0 ]]; then
+        control_ok=1
+        printf 'Positive control /Applications: %s (ok)\n' "$control"
+    else
+        printf 'Positive control /Applications: %s (FAILED: all Spotlight counts reported as unknown)\n' "$control"
+    fi
+    printf '0 means no matches only; it is not proof of exclusion or inactivity. Spotlight evidence never justifies stopping backups.\n\n'
+    local label path count tm bz uploads apple
+    local -a paths=() labels=()
+    while IFS="$(printf '\t')" read -r label path; do
+        [[ -n "$path" ]] || continue
+        if _spotlight_path_safe "$path"; then
+            labels+=("$label")
+            paths+=("$path")
+        fi
+    done < <(_spotlight_targets)
+    if [[ "${#paths[@]}" -eq 0 ]]; then
+        printf 'No existing probe paths found under HOME.\n'
+        return 0
+    fi
+    apple="$(_backblaze_apple_exclusions)"
+    local -a bz_statuses=() upload_counts=()
+    if [[ "$apple" != "$BZ_NOT_INSTALLED" ]]; then
+        while IFS= read -r count; do bz_statuses+=("$count"); done < <(_backblaze_path_statuses "${paths[@]}")
+        while IFS= read -r count; do upload_counts+=("$count"); done < <(_backblaze_upload_counts "${paths[@]}")
+    fi
+    local i
+    for i in "${!paths[@]}"; do
+        path="${paths[$i]}"
+        if [[ "$control_ok" -eq 1 ]]; then
+            count="$(_spotlight_count "$path")"
+        else
+            count="$SPOTLIGHT_UNKNOWN"
+        fi
+        tm="$(_time_machine_status "$path")"
+        if [[ "$apple" == "$BZ_NOT_INSTALLED" ]]; then
+            bz="n/a"
+        else
+            bz="${bz_statuses[$i]:-$SPOTLIGHT_UNKNOWN}"
+            uploads="${upload_counts[$i]:--}"
+            if [[ "$bz" == "$EXCLUSION_INCLUDED" && "$uploads" =~ ^[0-9]+$ && "$uploads" -gt 0 ]]; then
+                bz="${EXCLUSION_INCLUDED}-uploading:${uploads}"
+            fi
+        fi
+        printf -- '- [%s] %s: spotlight=%s tm=%s bz=%s\n' "${labels[$i]}" "$path" "$count" "$tm" "$bz"
+    done
+    printf '\nThis report changes nothing. Preserve databases, brain, history, project sources and whole application support trees.\n'
+    printf 'Only after backup churn evidence, consider Search Privacy for generated cache leaves, then rerun this report to compare the same query before and after.\n'
+    return 0
+}
+
 # Read-only ranking of recent Backblaze uploads by directory (macOS only).
 _cmd_churn() {
     local platform="$1"
@@ -1059,6 +1184,7 @@ main() {
         reminder) _cmd_reminder "$platform" "$@" ;;
         health) _cmd_health "$platform" "$@" ;;
         churn) _cmd_churn "$platform" "$@" ;;
+        spotlight) _cmd_spotlight "$platform" "$@" ;;
         help|--help) usage ;;
         *) print_error "unknown command: $command_name"; return 2 ;;
     esac

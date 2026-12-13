@@ -203,6 +203,52 @@ cancel the complete import in Buzz Desktop.
 
 ## Register the full interactive runtime
 
+For unpinned OpenCode 2 launches, set `model` (the full `provider/model` ID)
+and `default_agent` (defaults to `Build+`) in the managed V2 `opencode.json`.
+`opencode-runtime-profile.py v2-readiness --acp` checks the named provider
+against the same OAuth pool as the shim, native credentials or `auth.json`.
+Buzz strips direct API key variables. A recent TUI selection alone is not a
+remote default. The launcher refuses a missing remote plugin or a different
+agent/model before forwarding prompts. Use `AIDEVOPS_OPENCODE_PROFILE=v1`
+for explicit rollback; pinned V1 anchors are unchanged.
+
+Set `AIDEVOPS_PROVIDER_ALLOWLIST` and/or `AIDEVOPS_MODEL_ALLOWLIST` in the
+operator environment before starting V2. These comma-separated exact IDs
+intersect with each other and, for workers, `AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST`.
+The V2 plugin checks interactive, ACP, child and headless requests. `opencode`
+(Zen) and `openrouter` require explicit inclusion by provider, full model ID,
+or the managed config's `enabled_providers`. For example, `openai/example`
+does not permit `openrouter/openai/example`. `disabled_providers` still wins.
+Replacing `tiers.thinking.models` in a custom routing table also changes the
+advisor default unless that table sets `specialist_advisor` explicitly.
+
+### Pin one member's model
+
+Members share the V2 `model` by default. To run one Buzz 0.7+ member on
+another route, such as a low-stakes notification agent on a local
+OpenAI-compatible server, pin it by its aidevops agent name (case-insensitive):
+
+```bash
+aidevops buzz model-pin set --member ops-marcus-macbook-pro --model lmstudio/qwen3-8b
+aidevops buzz model-pin list
+aidevops buzz model-pin unset --member ops-marcus-macbook-pro
+```
+
+Restart that Buzz agent to apply a change. Pins live in the operator-local
+`~/.config/aidevops/buzz-model-pins.json` (mode 600, names only). At launch the
+pinned route passes the same `v2-readiness --acp` checks as the shared default:
+provider auth, `enabled_providers`/`disabled_providers`, the allowlists and the
+Zen/OpenRouter opt-in. A custom provider declared in the managed
+`opencode.json` with its own `npm` package and `options.baseURL` counts as
+configured; a built-in provider with only a base-URL override still needs
+credentials. An unroutable pin refuses to
+start; there is no fallback to the shared model. The ACP proxy then sets each
+opened, loaded or resumed session to the pinned model itself and verifies it
+before releasing the session, so the member's turns and native compaction use
+the pin. Clients still cannot change the route. Title generation keeps the
+shared `small_model`. Pins require the V2 remote runtime; a V1 rollback or
+pinned V1 anchor refuses a pinned member until it is unpinned.
+
 The canonical custom-harness manifest is machine-neutral. Materialization binds
 the stable absolute aidevops launcher and the absolute, registered project root
 used as the trust anchor. It sets both the aidevops trust binding and Buzz's

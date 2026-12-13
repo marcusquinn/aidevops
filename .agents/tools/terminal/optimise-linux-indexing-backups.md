@@ -20,6 +20,7 @@ tools:
 - **Command**: `/optimise-linux-indexing-backups`.
 - **Helper**: `scripts/optimise-indexing-backups-helper.sh linux scan`.
 - **Default**: dry-run recommendations only.
+- **Beyond indexing**: for application, watcher, worker and build costs within Linux or WSL, see `/optimise-cpu` (`tools/terminal/optimise-cpu.md`). Do not carry approval between workflows.
 
 <!-- AI-CONTEXT-END -->
 

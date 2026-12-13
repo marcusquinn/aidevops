@@ -21,3 +21,5 @@ mode: subagent
 | `/optimise-macos-indexing-backups status` | Show last successful run and reminder state |
 
 Default mode never requires sudo and never edits backup configs. Use `--apply` only after reviewing the dry-run output.
+
+For CPU use beyond indexing and backups, start a separate read-only `/optimise-cpu` audit.

@@ -10,6 +10,172 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.409] - 2026-12-13
+
+### Added
+
+- classify OpenCode v2 disconnect bursts in incident report (GH#42835) (#42836)
+
+### Changed
+
+- Tests: stabilize atomic lease verification on macOS (#42840)
+
+### Fixed
+
+- isolate inherited pool env in V2 implicit fallback test (#42839)
+- surface persistent auto-update deploy refusals in pulse-state (GH#42829) (#42830)
+
+## [3.39.408] - 2026-12-13
+
+### Added
+
+- affected-tests-helper selects and runs Node .mjs suites (#42825)
+
+### Fixed
+
+- surface interrupted interactive submissions on return (#42828)
+- keep the release publisher alive when its invoking process dies (#42827)
+- Reconcile vanished private scratch parents without authorizing removal (#42826)
+- Preserve registry ownership during the cleanup soak (#42814)
+- reconcile a publication-committing lane whose publisher stopped before any push (#42810)
+- isolate V2 lifecycle and model-routing tests from host state (GH#42806) (#42807)
+
+## [3.39.407] - 2026-12-12
+
+### Added
+
+- per-member OpenCode V2 model pin for remote-interactive agents, including compaction (#42805)
+
+### Fixed
+
+- keep the ACP Buzz reply MCP callable and stop fast when it is missing (#42804)
+
+## [3.39.406] - 2026-12-12
+
+### Fixed
+
+- t19670 reduce repeated context and account for research and learning (#42797)
+- repair four red shell suites on main (GH#42795) (#42796)
+- surface and release consolidated successors that inherit a stale-recovery hold (#42784)
+
+## [3.39.405] - 2026-12-12
+
+### Added
+
+- migrate saved V1 conversations with verified V2 recovery (#42747)
+
+### Changed
+
+- Maintenance: sync GitHub issue state to TODO.md [skip ci] (#42777)
+
+### Fixed
+
+- accept bracketed routes and preserve patterns across marker changes (#42790)
+- confine OpenCode v2 undo snapshot capture (#42716)
+- prefix footprint helper locals to avoid result-var shadowing (#42787)
+- isolate native guard, offline preclaim and installer fixtures on macOS (#42785)
+- retain remote AI review holds without granting retry authority (#42782)
+- exempt consolidation-task from footprint overlap gate (#42781)
+- recover blocked scope checkpoints and published dead-session conflicts (#42776)
+- verify contributor permissions for supersession markers (GH#42773) (#42774)
+- exclude unenrolled sealed worktrees from reuse instead of refusing dispatch (GH#42771) (#42772)
+- surface CommandParseError reason in lifecycle admission (GH#42769) (#42770)
+- separate missing deliverables from zero runtime activity (#42768)
+- resolve required checks against each verified PR base (GH#42763) (#42765)
+- surface blocked entries without re-arm evidence (#42766)
+- recover short local-admission preflight deferrals (GH#42756) (#42757)
+- ignore narrative dependency mentions (#42753)
+
+## [3.39.404] - 2026-12-12
+
+### Added
+
+- complete portable discovery and preserve personal profiles on upgrade (#42746)
+
+### Fixed
+
+- Recover the exact signed snapshot after protected branch interruption (#42748)
+- Prefer OpenAI for Pulse, workers and unpinned primary sessions (#42740)
+
+## [3.39.403] - 2026-12-12
+
+### Added
+
+- add bounded OpenCode v2 incident reporting (#42717)
+
+### Changed
+
+- Maintenance: mark t19669 complete (pr:#42733 completed:2026-12-12) (#42734)
+- GH#42711 fix(headless): restore V2 OpenAI OAuth and route standard and thinking to GPT-6.3 Astra (#42713)
+- Maintenance: track inherited CI failures t19668 and t19669 (#42730)
+
+### Fixed
+
+- preserve assistant completions and verify V1 transcript imports (#42722)
+- Restore generated slash commands in isolated OpenCode 2 profiles (#42737)
+- bound terminal blocker circuit fixtures (t19669, GH#42729) (#42733)
+- install ripgrep for affected script suites (#42732)
+- Clarify when it is safe to close a session (#42725)
+
+## [3.39.402] - 2026-12-12
+
+### Added
+
+- Add /optimise-cpu for applications, repositories and framework workers (#42692)
+- restrict named data queries to listed Nextcloud groups (GH#42682) (#42683)
+- cover every repository of an organization (--org, repeatable --repo) (GH#42679) (#42680)
+- add opt-in macOS spotlight and backup coverage report (#42676)
+
+### Changed
+
+- Refactor: split assignment normalization out of pulse-issue-reconcile.sh (GH#21376) (#42697)
+- Maintenance: mark t19665 complete (pr:#42689 completed:2026-12-12) (#42690)
+- Tests: isolate authority and release signing fixtures (#42675)
+
+### Fixed
+
+- include late-merged PRs in pulse issue reconciliation lookup (GH#42708) (#42710)
+- recover interrupted command registrations (#42698)
+- protect registered OpenCode v2 shared service (GH#42700) (#42704)
+- isolate macOS hoisted restore locks by destination (#42684)
+- diagnose busy broad-root OpenCode clients (GH#42677) (#42678)
+- repair three scheduled shell suite regressions (#42673)
+- preserve base-specific required checks (GH#42669) (#42670)
+
+## [3.39.401] - 2026-12-11
+
+### Added
+
+- add OpenCode (Rune) launcher attaching to isolated opencode2 service (#42630)
+
+### Fixed
+
+- send opencode.variant so creative executors observe parent effort (#42667)
+
+## [3.39.400] - 2026-12-11
+
+### Added
+
+- add css-trial subcommand to accessibility-audit-helper.sh (#42659)
+- auto-relink data-only For #N PRs whose issue closed completed (GH#42651) (#42653)
+
+### Changed
+
+- Refactor: move provider event mapping to sibling module (GH#42641) (#42642)
+- Refactor: split checkpoint continuation ownership and attention modules (#42637)
+
+### Fixed
+
+- prevent TTY prompts during atomic GitHub cache writes (#42664)
+- trigger same-tier fallback on inference-time HTTP 404 Model unavailable (#42661)
+- clamp product reservation target to max_workers - 1 when ordinary repos are active (#42663)
+- preserve declared custom local provider definitions in isolated config (#42658)
+- ignore gitignored Python/uv artifacts in sealed-worktree retirement (#42660)
+- honor AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0 for origin:worker-takeover PRs (#42656)
+- reconcile session-cap parents after split closes (GH#42652) (#42654)
+- use bounded-age transport evidence when REST-core gate probe is deferred (#42646)
+- bound terminal action for exhausted checkpoint continuation attention (GH#42639) (#42640)
+
 ## [3.39.399] - 2026-12-11
 
 ### Added

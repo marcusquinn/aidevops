@@ -15,6 +15,11 @@ to reduce, or might grow, always-loaded context.
   prove a saving. Char/4 estimates overstated one saving by 2-3x (GH#32592).
 - **Compare like with like.** Same runtime, model, agent, turn count, headless
   mode and project directory for control and candidate.
+- **Count completions, not listeners.** `tokens` groups repeated observations
+  with the same session, nonempty message ID, provider, model, agent, variant,
+  routing population/attempt and usage. `observations` shows multiplicity;
+  `--raw` preserves individual rows. This diagnostic view does not change the
+  database or establish billed cost. Compare providers separately.
 - **Isolate.** The helper copies the runtime config into a temporary 0700 home
   and swaps only the aidevops plugin entry. Never use `OPENCODE_CONFIG_CONTENT`
   for this: it merges plugin lists and loads both plugins.
