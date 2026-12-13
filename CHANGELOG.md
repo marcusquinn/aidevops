@@ -10,6 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.413] - 2026-12-13
+
+### Added
+
+- lazy extras rule, Build+ interactive tools, dual-pool agy routing, and Nano Banana image mode (#42894)
+
+### Fixed
+
+- repair two red suites on main (GH#42896) (#42899)
+- unblock Qlty quota checks and parked release-hold deadlocks (#42897)
+
 ## [3.39.412] - 2026-12-13
 
 ### Added
