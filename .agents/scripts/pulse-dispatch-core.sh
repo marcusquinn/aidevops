@@ -1086,8 +1086,13 @@ _dispatch_load_and_validate_metadata() {
 		return 3
 	fi
 	if [[ "$_target_pr_rc" -ne 1 ]]; then
-		echo "[dispatch_with_dedup] Dispatch blocked for #${issue_number} in ${repo_slug}: unable to verify target is not a pull request (GH#22948, rc=${_target_pr_rc})" >>"$LOGFILE"
-		return 1
+		# GH#42859: an unverifiable lookup (API error, local pacing deferral)
+		# still fails closed this cycle, but it is transient lookup pressure,
+		# not a PR target. Return 2 like _dispatch_fetch_issue_metadata so the
+		# candidate retries next cycle instead of a benign PR-target block.
+		echo "[dispatch_with_dedup] Dispatch deferred for #${issue_number} in ${repo_slug}: unable to verify target is not a pull request (GH#22948, rc=${_target_pr_rc}, transient); retry next cycle" >>"$LOGFILE"
+		echo "[dispatch_with_dedup] DISPATCH_BLOCK_REASON reason=pr_lookup_uncertain signal=transient issue=#${issue_number} repo=${repo_slug}" >>"$LOGFILE"
+		return 2
 	fi
 	if _is_renovate_dependency_dashboard_issue "$issue_meta_json"; then
 		echo "[dispatch_with_dedup] Dispatch blocked for #${issue_number} in ${repo_slug}: Renovate Dependency Dashboard issues are metadata only" >>"$LOGFILE"
