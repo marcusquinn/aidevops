@@ -485,3 +485,24 @@ _required_contexts_for_default_branch() {
 	fi
 	return "$rc"
 }
+
+#######################################
+# Resolve required contexts for a PR's actual base branch (GH#42841). A PR to a
+# non-default base is gated by that base's rules; default-branch contexts never
+# report there. A failed or malformed base lookup keeps the default-branch
+# behaviour so callers never become less strict than before.
+# Args: $1=repo_slug, $2=PR number
+# Stdout: newline-delimited contexts; empty means none required
+# Returns: 0=resolved, 1=API/parse error
+#######################################
+_required_contexts_for_pr_base() {
+	local repo_slug="$1"
+	local pr_number="$2"
+	local base_ref=""
+	if [[ "$pr_number" =~ ^[0-9]+$ ]]; then
+		base_ref=$(_pmrc_gh_read gh api "repos/${repo_slug}/pulls/${pr_number}" --jq '.base.ref // ""' 2>/dev/null) || base_ref=""
+	fi
+	[[ "$base_ref" =~ ^[A-Za-z0-9._/-]+$ ]] || base_ref=""
+	_required_contexts_for_default_branch "$repo_slug" "$base_ref"
+	return $?
+}
