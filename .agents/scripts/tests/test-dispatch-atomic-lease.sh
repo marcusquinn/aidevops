@@ -16,6 +16,8 @@ TMP_DIR=$(mktemp -d)
 trap 'rm -rf "$TMP_DIR"' EXIT
 export AIDEVOPS_TEST_MODE=1
 export AIDEVOPS_REPO_STATE_GUARD_TEST_BYPASS=1
+# Pulse passes issue metadata separately from comments. These fixtures have no session cap.
+export ISSUE_META_JSON='{"body":""}'
 
 fail() { printf 'FAIL %s\n' "$1" >&2; return 1; }
 pass() { printf 'PASS %s\n' "$1"; return 0; }
