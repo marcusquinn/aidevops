@@ -182,7 +182,12 @@ _validate_stack_base() {
 		return 1
 	fi
 	local parent_rc=0 headless=0
-	[[ "${HEADLESS:-false}" == "true" || "${FULL_LOOP_HEADLESS:-}" == "true" ]] && headless=1
+	# The worker runtime exports HEADLESS=1/AIDEVOPS_HEADLESS/WORKER_ISSUE_NUMBER
+	# without FULL_LOOP_HEADLESS=true; any of them must fail closed (GH#42857).
+	case "${HEADLESS:-}:${FULL_LOOP_HEADLESS:-}:${AIDEVOPS_HEADLESS:-}" in
+	*true* | *1*) headless=1 ;;
+	esac
+	[[ -z "${WORKER_ISSUE_NUMBER:-}" ]] || headless=1
 	if declare -F aidevops_pr_base_is_stacked_parent >/dev/null 2>&1 && [[ -n "$repo_slug" ]]; then
 		aidevops_pr_base_is_stacked_parent "$repo_slug" "$stack_base" || parent_rc=$?
 	fi
