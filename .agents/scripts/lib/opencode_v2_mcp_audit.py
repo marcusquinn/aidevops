@@ -18,10 +18,23 @@ from urllib.request import Request, urlopen
 
 from opencode_v2_jsonc import read_regular_jsonc
 from opencode_v2_service_io import (
-    describe_loopback_service_error as describe_loopback_service_error,
-    load_loopback_service as load_loopback_service,
-    read_regular_json as read_regular_json,
+    describe_loopback_service_error,
+    load_loopback_service,
+    read_regular_json,
 )
+
+__all__ = [
+    "atomic_write_json_private",
+    "create_backup",
+    "describe_loopback_service_error",
+    "diff_v1_user_mcps",
+    "load_loopback_service",
+    "load_registry_mcp_names",
+    "probe_local_mcp_connect",
+    "read_regular_json",
+    "server_kind",
+    "uses_aidevops_secret",
+]
 
 _REGISTRY_NAME_RE = re.compile(r"""\bname:\s*["']([^"']+)["']""")
 

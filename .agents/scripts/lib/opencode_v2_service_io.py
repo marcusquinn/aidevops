@@ -102,6 +102,6 @@ def describe_loopback_service_error(service_path: Path, action: str) -> str:
     if host is not None:
         return (
             f"V2 service is bound to non-loopback host ({host}); refusing to send credentials off loopback. "
-            f"Run this step before setting a mesh/interface hostname, or run `opencode2 service unset hostname` temporarily before {action}."
+            f"Run this step before setting a mesh/interface hostname, or run `opencode2 service unset hostname && opencode2 service start` temporarily before {action}."
         )
     return f"V2 service is offline or not on loopback; start opencode2 before {action}."

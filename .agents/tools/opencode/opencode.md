@@ -284,12 +284,14 @@ running service and interrupts live sessions.
 - **Remote tunnel (`opencode2 pair --remote`)**: exposes the service to the
   internet behind an OpenTunnel HTTPS URL (prompts for confirmation; `--yes`
   for non-interactive use).
-- **Private mesh (Tailscale/NetBird)**: WireGuard-encrypted. Bind `0.0.0.0` (so
-  local clients and aidevops helpers stay reachable on loopback) and pair over
-  your mesh IP (`opencode2 pair --url http://<mesh-ip>:<port>`), or bind the
-  mesh IP directly (local clients then require the mesh up, and loopback-only
-  `migrate-*` / `opencode-rune` helpers refuse credentials until you temporarily
-  run `opencode2 service unset hostname`).
+- **Private mesh (Tailscale/NetBird)**: WireGuard encrypts only mesh traffic.
+  Either bind the mesh IP directly (local clients then require the mesh up; to
+  run loopback-only `migrate-*` or `opencode-rune` helpers, temporarily run
+  `opencode2 service unset hostname && opencode2 service start`, then restore
+  the mesh hostname and run `opencode2 service start` again), or bind `0.0.0.0`
+  with host firewall rules restricting the port to the mesh interface (without
+  a firewall, `0.0.0.0` exposes plain HTTP + Basic auth on all interfaces) and
+  pair with `opencode2 pair --url http://<mesh-ip>:<port>`.
 - **LAN wildcard (`opencode2 service set hostname 0.0.0.0`, then `opencode2 pair`)**:
   plain HTTP with Basic auth exposed on every network interface. Local aidevops
   helpers (`migrate-*`, `opencode-rune`) rewrite `0.0.0.0`/`[::]` registrations
