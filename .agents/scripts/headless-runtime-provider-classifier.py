@@ -131,6 +131,22 @@ CREDENTIAL_MISSING_RESULT = (
 )
 
 
+INVALID_REQUEST_CONTENT_RESULT = (
+    "local_error", "invalid_request_content", "none",
+    "structured_api_error|invalid_request_content", "local_runtime",
+)
+INVALID_REQUEST_STATUSES = (400, 413, 422)
+INVALID_REQUEST_TOKENS = (
+    "invalid_request_error", "media_processing_failed", "invalid_request",
+)
+
+
+def invalid_request_content(status, details):
+    # GH#42842: a non-retryable 4xx rejecting the session's own content (for
+    # example a corrupt attachment) fails identically on resume or fallback.
+    return status in INVALID_REQUEST_STATUSES and any(t in details for t in INVALID_REQUEST_TOKENS)
+
+
 def classify_structured(record):
     if record.get("credential_missing"):
         return CREDENTIAL_MISSING_RESULT
@@ -140,6 +156,8 @@ def classify_structured(record):
     details = f"{record['message']}\n{record['body']}".lower()
     if structured_model_unavailable(record, details):
         return "model_unavailable", "model_unavailable", str(status), "structured_api_error|model_unavailable"
+    if invalid_request_content(status, details):
+        return INVALID_REQUEST_CONTENT_RESULT
     gateway_denied = status == 403 and (
         record["body_kind"] == "html" or any(token in details for token in ("gateway", "proxy"))
     )

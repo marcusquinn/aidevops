@@ -644,6 +644,12 @@ _finish_failed_run_result() {
 		_run_failure_reason="$failure_reason"
 		return 76
 	fi
+	if [[ "${_failure_runtime_error_type:-}" == "invalid_request_content" ]]; then
+		# GH#42842: the persisted history itself is rejected (e.g. corrupt
+		# attachment); resuming it fails identically, so start fresh.
+		clear_session_id "$provider" "$session_key"
+		print_warning "$selected_model rejected session content (invalid request) — next attempt starts a fresh session"
+	fi
 	if [[ "${_failure_runtime_error_type:-}" == "provider_credential_missing" ]]; then
 		# GH#40693: resuming the same (oversized) session re-runs the compaction
 		# that lacked credentials; the next attempt starts fresh instead.
