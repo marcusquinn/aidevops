@@ -282,6 +282,46 @@ else
 	_fail "Pinned V2 worker profile isolation"
 fi
 
+# GH#42902: the pinned V2 path must keep gh on the caller's auth location, as
+# the opencode2 shim does, while XDG_CONFIG_HOME moves to the V2 root.
+v2_gh_config_check=$(
+	export AIDEVOPS_OPENCODE_PROFILE=v2 AIDEVOPS_OPENCODE_V2_ROOT="${SANDBOX}/v2-runtime-default"
+	unset AIDEVOPS_OPENCODE_V2_CONFIG_HOME AIDEVOPS_OPENCODE_V2_CONFIG_DIR AIDEVOPS_OPENCODE_V2_CONFIG
+	SCRIPT_DIR="$SCRIPTS_DIR"
+	source "$SCRIPTS_DIR/headless-runtime-lib.sh"
+	source "$SCRIPTS_DIR/headless-runtime-invoke.sh"
+	public_triage=0 private_workload=0 isolated_data_dir="${SANDBOX}/worker"
+	derived=$(
+		unset GH_CONFIG_DIR AIDEVOPS_CALLER_XDG_CONFIG_HOME
+		export XDG_CONFIG_HOME="${SANDBOX}/caller"
+		_invoke_opencode_export_v2_child_isolation
+		printf '%s' "$GH_CONFIG_DIR"
+	)
+	from_caller=$(
+		unset GH_CONFIG_DIR
+		export AIDEVOPS_CALLER_XDG_CONFIG_HOME="${SANDBOX}/recorded" XDG_CONFIG_HOME="${SANDBOX}/v2-runtime-default/config"
+		_invoke_opencode_export_v2_child_isolation
+		printf '%s' "$GH_CONFIG_DIR"
+	)
+	explicit=$(
+		export GH_CONFIG_DIR="${SANDBOX}/custom-gh" XDG_CONFIG_HOME="${SANDBOX}/caller"
+		_invoke_opencode_export_v2_child_isolation
+		printf '%s' "$GH_CONFIG_DIR"
+	)
+	triage=$(
+		unset GH_CONFIG_DIR AIDEVOPS_CALLER_XDG_CONFIG_HOME
+		public_triage=1
+		_invoke_opencode_export_v2_child_isolation
+		printf '%s' "${GH_CONFIG_DIR:-unset}"
+	)
+	printf '%s|%s|%s|%s' "$derived" "$from_caller" "$explicit" "$triage"
+)
+if [[ "$v2_gh_config_check" == "${SANDBOX}/caller/gh|${SANDBOX}/recorded/gh|${SANDBOX}/custom-gh|unset" ]]; then
+	_pass "Pinned V2 worker keeps gh on the caller config, honors explicit GH_CONFIG_DIR, and leaves triage isolated"
+else
+	_fail "Pinned V2 GH_CONFIG_DIR mismatch: '$v2_gh_config_check'"
+fi
+
 # 8. GH#42428: Unconfigured implicit default V2 falls back cleanly to V1 across
 #    binary, profile, shared DB, OAuth pool, and command builder.
 v2_fallback_check=$(env -u AIDEVOPS_OPENCODE_PROFILE -u AIDEVOPS_OAUTH_POOL_FILE \

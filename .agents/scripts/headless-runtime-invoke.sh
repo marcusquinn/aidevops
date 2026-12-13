@@ -365,9 +365,14 @@ _invoke_opencode_disable_fff() {
 
 # Linux pins execute the package binary directly, bypassing the opencode2 shim.
 # Mirror its config and pool selection here, never the interactive data root.
+# GH#42902: like the shim (tool-install.sh GH_CONFIG_DIR pin), keep native gh
+# on the caller's auth location before XDG_CONFIG_HOME moves to the V2 root.
+# Only worker/supervisor launches reach this; triage and private stay isolated.
 _invoke_opencode_export_v2_profile() {
 	local root="${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}"
 	local pool="${AIDEVOPS_OAUTH_POOL_FILE:-${HOME}/.aidevops/oauth-pool.json}"
+	local caller_config_home="${AIDEVOPS_CALLER_XDG_CONFIG_HOME:-${XDG_CONFIG_HOME:-${HOME}/.config}}"
+	export GH_CONFIG_DIR="${GH_CONFIG_DIR:-${caller_config_home%/}/gh}"
 	export XDG_CONFIG_HOME="${AIDEVOPS_OPENCODE_V2_CONFIG_HOME:-${root}/config}"
 	export OPENCODE_CONFIG_DIR="${AIDEVOPS_OPENCODE_V2_CONFIG_DIR:-${XDG_CONFIG_HOME}/opencode}"
 	export OPENCODE_CONFIG="${AIDEVOPS_OPENCODE_V2_CONFIG:-${OPENCODE_CONFIG_DIR}/opencode.json}"
