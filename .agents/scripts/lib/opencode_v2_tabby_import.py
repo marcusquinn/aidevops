@@ -9,6 +9,7 @@ import sys
 
 from opencode_v2_history_io import (
     backup_v2_db,
+    describe_loopback_service_error,
     existing_v2_session_ids,
     load_loopback_service,
     open_sqlite_ro,
@@ -49,7 +50,7 @@ def _prepare_v2(ids: list[str], ctx: Ctx) -> tuple[bool, str]:
     if all(sid in existing_v2_session_ids(ctx.v2_db) for sid in ids):
         return True, ""
     if load_loopback_service(ctx.service_json) is None:
-        print("V2 service is offline or not on loopback; start opencode2 before applying.", file=sys.stderr)
+        print(describe_loopback_service_error(ctx.service_json, "applying"), file=sys.stderr)
         return False, ""
     if ctx.v2_db is None:
         raise ValueError("V2 database path is required before backup")

@@ -277,7 +277,7 @@ done
 PORT="$(cat "$PORT_FILE")"
 cat >"$V2_SVC" <<JSON
 {
-  "url": "http://127.0.0.1:${PORT}",
+  "url": "http://0.0.0.0:${PORT}",
   "password": "test-pw-42530",
   "pid": ${SERVER_PID},
   "version": "2.4.6"

@@ -11,17 +11,20 @@ Security invariants (#aidevops:trust-boundary):
 
 from __future__ import annotations
 
-import base64
 import json
 from pathlib import Path
 from typing import Any, NamedTuple
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlparse
+from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 from opencode_v2_jsonc import read_regular_jsonc
+from opencode_v2_service_io import (
+    describe_loopback_service_error as describe_loopback_service_error,
+    load_loopback_service as load_loopback_service,
+    read_regular_json as read_regular_json,
+)
 
-_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 BRIDGED_OAUTH_PROVIDERS = frozenset({"anthropic", "openai", "xai"})
 
 
@@ -33,34 +36,6 @@ class CredentialPaths(NamedTuple):
     v2_config: Path
     v2_pool: Path
     service_json: Path
-
-
-def read_regular_json(path: Path) -> dict[str, Any] | None:
-    """Read a non-symlink regular JSON object file; return None if missing/invalid."""
-    # #aidevops:trust-boundary: refuse symlinks on credential, config, and service files.
-    if path.is_symlink() or not path.is_file():
-        return None
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return data if isinstance(data, dict) else None
-
-
-def load_loopback_service(service_path: Path) -> tuple[str, dict[str, str]] | None:
-    """Return (base_url, headers) for a verified loopback V2 service, else None."""
-    data = read_regular_json(service_path) or {}
-    raw_url = data.get("url") if isinstance(data.get("url"), str) else ""
-    parsed = urlparse(raw_url.strip())
-    # #aidevops:trust-boundary: never send Basic auth or API keys off loopback.
-    if parsed.scheme not in ("http", "https") or parsed.hostname not in _LOOPBACK_HOSTS:
-        return None
-    headers = {"Accept": "application/json"}
-    password = data.get("password")
-    if isinstance(password, str) and password:
-        token = base64.b64encode(f"opencode:{password}".encode("utf-8")).decode("ascii")
-        headers["Authorization"] = f"Basic {token}"
-    return raw_url.strip().rstrip("/"), headers
 
 
 def fetch_v2_integrations(

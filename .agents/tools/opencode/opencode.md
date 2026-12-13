@@ -273,6 +273,35 @@ importing, preserves parent-before-child session ordering, and persists a
 resumable state file so reruns only import new V1 sessions. Sealed monthly
 archive segments remain read-only and searchable via `session_text_search.py`.
 
+### OpenCode Mobile pairing (V2 only)
+
+OpenCode Mobile (Android/iOS) pairs only with the shared V2 background service
+(`opencode2`), not the V1 managed service (`aidevops opencode service`). Complete
+`aidevops opencode-runtime migrate-credentials` and `migrate-history` before
+binding off loopback; `opencode2 service set hostname|port|password` stops the
+running service and interrupts live sessions.
+
+- **Remote tunnel (`opencode2 pair --remote`)**: exposes the service to the
+  internet behind an OpenTunnel HTTPS URL (prompts for confirmation; `--yes`
+  for non-interactive use).
+- **Private mesh (Tailscale/NetBird)**: WireGuard encrypts only mesh traffic.
+  Either bind the mesh IP directly (local clients then require the mesh up; to
+  run loopback-only `migrate-*` or `opencode-rune` helpers, temporarily run
+  `opencode2 service unset hostname && opencode2 service start`, then restore
+  the mesh hostname and run `opencode2 service start` again), or bind `0.0.0.0`
+  with host firewall rules restricting the port to the mesh interface (without
+  a firewall, `0.0.0.0` exposes plain HTTP + Basic auth on all interfaces) and
+  pair with `opencode2 pair --url http://<mesh-ip>:<port>`.
+- **LAN wildcard (`opencode2 service set hostname 0.0.0.0`, then `opencode2 pair`)**:
+  plain HTTP with Basic auth exposed on every network interface. Local aidevops
+  helpers (`migrate-*`, `opencode-rune`) rewrite `0.0.0.0`/`[::]` registrations
+  to `127.0.0.1`/`[::1]` so credentials never leave loopback. Roll back anytime
+  with `opencode2 service unset hostname`.
+
+`opencode2` starts on demand when a local client connects (`Service.ensure`);
+after a reboot, run `opencode2 service start` locally before connecting from a
+phone.
+
 For pooled Anthropic and OpenAI OAuth auth, enroll into the shared aidevops pool
 (set `AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE` only when intentionally isolating a
 separate sandbox pool; never copy one pool file into a second live pool):

@@ -22,12 +22,14 @@ from opencode_db_discovery import (
 )
 from opencode_v2_mcp_audit import (
     atomic_write_json_private as save_json_private,
+    describe_loopback_service_error,
     load_loopback_service,
     read_regular_json,
 )
 
 __all__ = [
     "backup_v2_db",
+    "describe_loopback_service_error",
     "existing_v2_session_ids",
     "load_json_file",
     "load_loopback_service",
