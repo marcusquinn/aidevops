@@ -100,18 +100,25 @@ def discover(items, repositories, deadline, store):
     if store is not None:
         sources = queue(store, sources, cursor)
     last = None
-    for entry in sources:
+    for index, entry in enumerate(sources):
         source = entry["path"]
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             errors.append({"path": source, "reason": "discovery-budget-exhausted"})
             break
-        last = source  # Rotate past failed and timed-out probes too.
         try:
             found = _directories(root) if entry["kind"] == "local" else _registered(source, remaining)
+        except subprocess.TimeoutExpired as error:
+            errors.append({"path": source, "reason": type(error).__name__})
+            # Rotate past probes that got a full slice; retry tail-slice timeouts next pass.
+            if index == 0 or remaining >= helper_timeout(None):
+                last = source
+            continue
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             errors.append({"path": source, "reason": type(error).__name__})
+            last = source  # Rotate past non-budget failures too.
             continue
+        last = source
         for path in filter(lambda found_path: not _retirement_container(found_path), found):
             paths.setdefault(path, {
                 "path": path, "generations": set(), "runs": {}, "last_event": 0,

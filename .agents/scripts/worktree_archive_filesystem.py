@@ -9,10 +9,17 @@ import os
 from pathlib import Path
 import stat
 
-from worktree_archive_git_metadata import (
-    supported_git_metadata as supported_git_metadata,
-)
+from worktree_archive_git_metadata import supported_git_metadata
 from worktree_archive_xattrs import list_xattrs, supported_metadata
+
+__all__ = [
+    "fingerprint",
+    "open_parent",
+    "regular_fingerprint",
+    "supported_directories",
+    "supported_git_metadata",
+    "unreadable_directory",
+]
 
 
 def unreadable_directory(error):

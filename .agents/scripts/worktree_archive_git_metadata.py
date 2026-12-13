@@ -3,8 +3,14 @@
 # SPDX-FileCopyrightText: 2026 Marcus Quinn
 """Validate tracked filesystem entry types using a prefix directory-FD stack."""
 
+import errno
 import os
 import stat
+
+
+def _close_stack(stack):
+    while stack:
+        os.close(stack.pop()[1])
 
 
 def _descend_directory_stack(root_fd, stack, parent_parts):
@@ -59,6 +65,24 @@ def _validate_deep_entry(root_fd, parent_parts, filename):
             os.close(descriptor)
 
 
+def _validate_path(root_fd, stack, parent_parts, filename):
+    if len(parent_parts) > _MAX_CACHED_DIRS:
+        _close_stack(stack)
+        _validate_deep_entry(root_fd, parent_parts, filename)
+        return None
+    try:
+        current_fd, missing_prefix = _descend_directory_stack(root_fd, stack, parent_parts)
+    except OSError as error:
+        if error.errno not in (errno.EMFILE, errno.ENFILE):
+            raise
+        _close_stack(stack)
+        _validate_deep_entry(root_fd, parent_parts, filename)
+        return None
+    if current_fd is not None:
+        _validate_tracked_entry(current_fd, filename)
+    return missing_prefix
+
+
 def supported_git_metadata(root, paths):
     """Tracked files follow Git's type/executable model, not full Unix metadata."""
     root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -72,13 +96,7 @@ def supported_git_metadata(root, paths):
             parent_parts, filename = parts[:-1], parts[-1]
             if missing_prefix is not None and parent_parts[:len(missing_prefix)] == missing_prefix:
                 continue
-            if len(parent_parts) > _MAX_CACHED_DIRS:
-                _validate_deep_entry(root_fd, parent_parts, filename)
-                continue
-            current_fd, missing_prefix = _descend_directory_stack(root_fd, stack, parent_parts)
-            if current_fd is not None:
-                _validate_tracked_entry(current_fd, filename)
+            missing_prefix = _validate_path(root_fd, stack, parent_parts, filename)
     finally:
-        for _, fd in reversed(stack):
-            os.close(fd)
+        _close_stack(stack)
         os.close(root_fd)
