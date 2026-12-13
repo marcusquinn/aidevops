@@ -220,6 +220,11 @@ check_classification \
 	"provider_error" "server_error" "502" "" "trusted_provider"
 
 check_classification \
+	"opencode_400_invalid_request_is_local_error" \
+	'{"type":"error","error":{"name":"APIError","data":{"message":"messages.90.content.0.pdf.source.base64.data: The PDF specified was not valid.","statusCode":400,"isRetryable":false,"responseBody":"{\"type\":\"invalid_request_error\",\"error_code\":\"media_processing_failed\"}"}}}' \
+	"local_error" "" "" "invalid_request_content" "local_runtime"
+
+check_classification \
 	"opencode_403_rate_text_remains_access_denied" \
 	'{"type":"error","error":{"name":"APIError","data":{"message":"Rate limit policy forbids this model","statusCode":403,"isRetryable":false,"responseBody":"denied"}}}' \
 	"access_denied" "access_denied" "403" "" "trusted_provider"
