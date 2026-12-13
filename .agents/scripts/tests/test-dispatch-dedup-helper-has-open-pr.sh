@@ -50,9 +50,6 @@ set -euo pipefail
 
 	# Response-metered GraphQL replacements for the two rich native PR-list shapes.
 if [[ "${1:-}" == "api" && "${2:-}" == "graphql" ]]; then
-	if [[ "${GH_PR_LIST_FAIL:-0}" == "1" ]]; then
-		exit "${GH_PR_LIST_FAIL_RC:-1}"
-	fi
 	query_text=""
 	query_string=""
 	query_owner=""
@@ -77,10 +74,27 @@ if [[ "${1:-}" == "api" && "${2:-}" == "graphql" ]]; then
 			"$query_text" >>"$GH_GRAPHQL_CALL_LOG"
 	fi
 	graphql_cost="2"
-	if [[ "${GH_GRAPHQL_MISSING_COST:-0}" == "1" ]]; then
+	if [[ "${GH_GRAPHQL_MISSING_COST:-0}" == "1" || "${GH_PR_LIST_FAIL:-0}" == "1" ]]; then
 		graphql_cost="null"
 	fi
+	if [[ -n "${GH_CALL_LOG:-}" ]]; then
+		printf 'graphql|%s|%s\n' "${AIDEVOPS_GH_ROUTE_DECISION:-}" "$graphql_cost" >>"$GH_CALL_LOG"
+	fi
+	if [[ "${GH_PR_LIST_FAIL:-0}" == "1" ]]; then
+		exit "${GH_PR_LIST_FAIL_RC:-1}"
+	fi
+EOF
+	_append_gh_stub_search "$stub_path"
+	_append_gh_stub_graphql_tail "$stub_path"
+	_append_gh_stub_native_reads "$stub_path"
+	_append_gh_stub_view "$stub_path"
+	chmod +x "$stub_path"
+	return 0
+}
 
+_append_gh_stub_search() {
+	local stub_path="$1"
+	cat >>"$stub_path" <<'EOF'
 	if [[ "$query_text" == *"search(type: ISSUE"* ]]; then
 		local_repo="${query_string#repo:}"
 		local_repo="${local_repo%% *}"
@@ -137,20 +151,6 @@ if [[ "${1:-}" == "api" && "${2:-}" == "graphql" ]]; then
 			}'
 		exit 0
 	fi
-EOF
-	_append_gh_stub_graphql_tail "$stub_path"
-	_append_gh_stub_native_reads "$stub_path"
-	chmod +x "$stub_path"
-	return 0
-}
-
-# GH#42832: per-route log of native PR searches (unknown quota cost).
-_append_gh_stub_call_log() {
-	local stub_path="$1"
-	cat >>"$stub_path" <<'EOF'
-if [[ -n "${GH_CALL_LOG:-}" && "${1:-}" == "pr" && "${2:-}" == "list" ]]; then
-	printf 'pr-list|%s\n' "$*" >>"$GH_CALL_LOG"
-fi
 EOF
 	return 0
 }
@@ -214,7 +214,6 @@ _append_gh_stub_graphql_tail() {
 	exit 1
 fi
 EOF
-	_append_gh_stub_call_log "$stub_path"
 	return 0
 }
 
@@ -248,9 +247,6 @@ fi
 
 # gh pr list — returns fixture JSON for (repo, state, search) lookup.
 if [[ "${1:-}" == "pr" && "${2:-}" == "list" ]]; then
-	if [[ "${GH_PR_LIST_FAIL:-0}" == "1" ]]; then
-		exit "${GH_PR_LIST_FAIL_RC:-1}"
-	fi
 	local_repo=""
 	local_state=""
 	local_search=""
@@ -263,6 +259,12 @@ if [[ "${1:-}" == "pr" && "${2:-}" == "list" ]]; then
 		*) shift ;;
 		esac
 	done
+	if [[ -n "${GH_CALL_LOG:-}" ]]; then
+		printf 'pr-list|%s|unknown\n' "$local_state" >>"$GH_CALL_LOG"
+	fi
+	if [[ "${GH_PR_LIST_FAIL:-0}" == "1" ]]; then
+		exit "${GH_PR_LIST_FAIL_RC:-1}"
+	fi
 	if [[ -z "$local_repo" || -z "$local_state" || -z "$local_search" ]]; then
 		printf '[]\n'
 		exit 0
@@ -280,7 +282,13 @@ if [[ "${1:-}" == "pr" && "${2:-}" == "list" ]]; then
 	printf '[]\n'
 	exit 0
 fi
+EOF
+	return 0
+}
 
+_append_gh_stub_view() {
+	local stub_path="$1"
+	cat >>"$stub_path" <<'EOF'
 # gh pr view <number> --repo R --json body|title --jq '.body|.title'
 # Fixture line format: "<pr_number>|<field>|<payload>". Payload may
 # contain '|' — we split on the first two delimiters only.
@@ -1688,6 +1696,8 @@ _snapshot_write_envelope() {
 	local path="$1" updated="$2" generation="$3"
 	jq -n --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg updated "$updated" --arg generation "$generation" '
 		{repository: "example/snap", collection: "prs", complete: true,
+			schema: "aidevops-pulse-snapshot/v1", auth_scope: "test", invalidation_generation: "initial",
+			projection: "number,title,labels,updatedAt,assignees,createdAt,author,headRefOid,headRefName",
 			generation: $generation, timestamp: $ts,
 			items: [{number: 501, headRefOid: "abc501", updatedAt: $updated}]}' >"$path"
 	return 0
@@ -1727,18 +1737,19 @@ _snapshot_run_cycle() {
 	return 0
 }
 
-# Outputs "snapshot=N siblings=N commits=N open_body=N merged=N points=N".
-# GraphQL repository/search reads are response-metered (stub cost 2 each);
-# native `gh pr list` searches have unknown quota cost and are counted apart.
+# Count each page on its own route. Sum only response-owned points, never
+# assign a cost to opaque native searches or an unmetered GraphQL response.
 _snapshot_counts() {
-	local snapshot siblings commits open_body merged
-	snapshot=$(grep -cF '|dispatch-dedup-snapshot-exact-cost|' "$GH_GRAPHQL_CALL_LOG" || true)
-	siblings=$(grep -cF '|dispatch-dedup-open-siblings-exact-cost|' "$GH_GRAPHQL_CALL_LOG" || true)
-	commits=$(grep -cF '|dispatch-dedup-open-commits-exact-cost|' "$GH_GRAPHQL_CALL_LOG" || true)
-	open_body=$(grep -c '^pr-list|.*--state open' "$GH_CALL_LOG" || true)
-	merged=$(grep -c '^pr-list|.*--state merged' "$GH_CALL_LOG" || true)
-	printf 'snapshot=%s siblings=%s commits=%s open_body=%s merged=%s points=%s' \
-		"$snapshot" "$siblings" "$commits" "$open_body" "$merged" $(((snapshot + siblings + commits) * 2))
+	awk -F '|' '
+		{ count[$2]++ }
+		$3 ~ /^[0-9]+$/ { points += $3; next }
+		{ unknown++ }
+		END {
+			printf "snapshot=%d siblings=%d commits=%d pages=%d open_body=%d merged=%d points=%d unknown=%d",
+				count["dispatch-dedup-snapshot-exact-cost"], count["dispatch-dedup-open-siblings-exact-cost"],
+				count["dispatch-dedup-open-commits-exact-cost"], count["dispatch-dedup-open-commit-page-exact-cost"],
+				count["open"], count["merged"], points, unknown
+		}' "$GH_CALL_LOG"
 	return 0
 }
 
@@ -1788,10 +1799,10 @@ example/snap|open|#602 in:body|[{"number":501,"body":"Resolves #602","isDraft":f
 	# Live path: the authoritative reference decisions.
 	_snapshot_reset_logs
 	result=$(_snapshot_run_cycle "")
-	_snapshot_assert_mode "live path" "$result" "snapshot=0 siblings=2 commits=2 open_body=2 merged=2 points=8"
+	_snapshot_assert_mode "live path" "$result" "snapshot=0 siblings=2 commits=2 pages=0 open_body=2 merged=2 points=8 unknown=4"
 	_snapshot_reset_logs
 	result=$(_snapshot_run_cycle "-")
-	_snapshot_assert_mode "no canonical snapshot stays live" "$result" "snapshot=0 siblings=2 commits=2 open_body=2 merged=2 points=8"
+	_snapshot_assert_mode "no canonical snapshot stays live" "$result" "snapshot=0 siblings=2 commits=2 pages=0 open_body=2 merged=2 points=8 unknown=4"
 	_snapshot_assert_reasons "missing snapshot is a legitimate fallback" \
 		"live:no_snapshot:legitimate_fallback,live:no_snapshot:legitimate_fallback"
 
@@ -1801,32 +1812,54 @@ example/snap|open|#602 in:body|[{"number":501,"body":"Resolves #602","isDraft":f
 	GH_OPEN_SNAPSHOT_NODES=$(_snapshot_rich_nodes "2026-12-13T01:00:00Z")
 	_snapshot_reset_logs
 	result=$(_snapshot_run_cycle "$envelope")
-	_snapshot_assert_mode "valid snapshot reused" "$result" "snapshot=1 siblings=0 commits=0 open_body=0 merged=2 points=2"
+	_snapshot_assert_mode "valid snapshot reused" "$result" "snapshot=1 siblings=0 commits=0 pages=0 open_body=0 merged=2 points=2 unknown=2"
 	_snapshot_assert_reasons "fetch then reuse" "snapshot:fetched:required,snapshot:cache_hit:reuse"
 
 	# Changed since prefetch: rejected once, then every sibling candidate goes
 	# straight to the live readers instead of repeating the rejected rich read.
 	_snapshot_write_envelope "$envelope" "2026-12-13T02:00:00Z" g2
+	GH_OPEN_SNAPSHOT_NODES=$(_snapshot_rich_nodes "2026-12-13T03:00:00Z")
 	_snapshot_reset_logs
 	result=$(_snapshot_run_cycle "$envelope")
-	_snapshot_assert_mode "changed snapshot rejected once" "$result" "snapshot=1 siblings=2 commits=2 open_body=2 merged=2 points=10"
+	_snapshot_assert_mode "changed snapshot rejected once" "$result" "snapshot=1 siblings=2 commits=2 pages=0 open_body=2 merged=2 points=10 unknown=4"
 	_snapshot_assert_reasons "rejection is remembered for this generation" \
-		"live:rich_rejected:legitimate_fallback,live:rejected_cached:legitimate_fallback"
+		"live:changed:legitimate_fallback,live:rejected_cached:legitimate_fallback"
 
 	# A new generation is never covered by an older rejection; partial nested
 	# pages still reject and fall back without an inferred empty result.
 	GH_OPEN_SNAPSHOT_NODES=$(_snapshot_rich_nodes "2026-12-13T03:00:00Z" true)
 	_snapshot_write_envelope "$envelope" "2026-12-13T03:00:00Z" g3
+	local commits="$GH_OPEN_COMMITS_JSON"
+	GH_OPEN_COMMITS_JSON=$(jq -c '.[0] += {hasNextPage:true,endCursor:"next"}' <<<"$commits")
+	export GH_OPEN_COMMIT_PAGE_JSON='{"commits":[{"messageHeadline":"later change"}],"hasNextPage":false}'
+	_snapshot_reset_logs
+	result=$(_snapshot_run_cycle "")
+	_snapshot_assert_mode "paginated live reference" "$result" "snapshot=0 siblings=2 commits=2 pages=2 open_body=2 merged=2 points=12 unknown=4"
 	_snapshot_reset_logs
 	result=$(_snapshot_run_cycle "$envelope")
-	_snapshot_assert_mode "partial snapshot of new generation" "$result" "snapshot=1 siblings=2 commits=2 open_body=2 merged=2 points=10"
+	_snapshot_assert_mode "partial snapshot of new generation" "$result" "snapshot=1 siblings=2 commits=2 pages=2 open_body=2 merged=2 points=14 unknown=4"
+	_snapshot_assert_reasons "partial still paginates" \
+		"live:partial:legitimate_fallback,live:rejected_cached:legitimate_fallback"
+	GH_OPEN_COMMITS_JSON="$commits"
+	unset GH_OPEN_COMMIT_PAGE_JSON
+
+	# Change only the auth scope. A malformed rich read must not become a
+	# remembered rejection, even though the outer connection is intact.
+	local scoped="${TEST_ROOT}/other-scope.json"
+	jq '.auth_scope = "other"' "$envelope" >"$scoped"
+	GH_OPEN_SNAPSHOT_NODES=$(jq -c 'del(.[0].commits.pageInfo)' <<<"$GH_OPEN_SNAPSHOT_NODES")
+	_snapshot_reset_logs
+	result=$(_snapshot_run_cycle "$scoped")
+	_snapshot_assert_mode "malformed reads stay retryable across scopes" "$result" "snapshot=2 siblings=2 commits=2 pages=0 open_body=2 merged=2 points=12 unknown=4"
+	_snapshot_assert_reasons "invalid is not partial" \
+		"live:response_invalid:transient_fallback,live:response_invalid:transient_fallback"
 
 	# A damaged derivative is a miss, never evidence.
 	GH_OPEN_SNAPSHOT_NODES=$(_snapshot_rich_nodes "2026-12-13T03:00:00Z")
 	printf '{"_ddpr_snapshot_key":"damaged","data":' >"$cache_file"
 	_snapshot_reset_logs
 	result=$(_snapshot_run_cycle "$envelope")
-	_snapshot_assert_mode "damaged derivative refetches" "$result" "snapshot=1 siblings=0 commits=0 open_body=0 merged=2 points=2"
+	_snapshot_assert_mode "damaged derivative refetches" "$result" "snapshot=1 siblings=0 commits=0 pages=0 open_body=0 merged=2 points=2 unknown=2"
 
 	_snapshot_assert_transient_and_concurrent "$envelope" "$cache_file"
 	unset GH_OPEN_COMMITS_JSON GH_OPEN_SNAPSHOT_NODES GH_CALL_LOG AIDEVOPS_TEMP_DIR
