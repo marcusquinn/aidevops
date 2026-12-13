@@ -25,10 +25,11 @@ def _sealed_copy(path: Path, generation: str, digest: str) -> bool:
     if hashlib.sha256(raw).hexdigest() != digest:
         return False
     created = json.loads(raw)
-    return (created["schema"] == "canonical-creation/v1"
-            and created["lifecycle_generation"] == generation
-            and created["slot_inode"] == f"{info.st_dev}:{info.st_ino}"
-            and isinstance(created["owner"], list)
+    if (created["schema"] != "canonical-creation/v1"
+            or created["lifecycle_generation"] != generation
+            or created["slot_inode"] != f"{info.st_dev}:{info.st_ino}"):
+        return False
+    return (isinstance(created["owner"], list)
             and "archive-verification:" + slot.name in created["owner"]
             and created["registration"]["identity"]["path"] == str(path))
 

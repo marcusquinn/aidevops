@@ -37,11 +37,23 @@ def failure_message(final, default):
     return default
 
 
+def proof_generation(target):
+    """Resolve the still-present verification copy, never enroll or authorize it."""
+    from worktree_recovery_restore_slots import registry_status, reserved_state_dir
+    try:
+        state = reserved_state_dir(target)
+    except ValueError:
+        return None  # No attribution. release_admission still enforces the fence.
+    if state is None:
+        return None
+    result = registry_status(state, "resolve-generation", "--path", str(target))
+    return result.get("generation_id") if result.get("cleanup_authorized") is False else None
+
+
 def creation_receipt(target, owner_pid):
     """Seal the creating actor/generation before any archive payload is applied."""
     from worktree_lifetime_archive import inode, require, transaction
     from worktree_recovery_migration_state import sync_directory
-    from worktree_recovery_restore_slots import proof_generation
     generation = proof_generation(target)
     with transaction() as connection:
         registered = creation_registration(connection, target)

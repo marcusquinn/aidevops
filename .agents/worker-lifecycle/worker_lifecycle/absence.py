@@ -89,11 +89,19 @@ def _parent_confirmed(parent: DirectoryHandle | RetiredParents, path: Path) -> b
     return parent.matches_path()
 
 
+@dataclass(frozen=True)
+class _AbsenceSnapshot:
+    """Observations collected before taking the registry writer lock."""
+
+    rows: list[dict]
+    parent: DirectoryHandle | RetiredParents
+    proof: dict | None = None
+
+
 def _commit_absence(
-    connection: sqlite3.Connection, path: Path,
-    generation: str, rows: list[dict], parent: DirectoryHandle | RetiredParents,
-    proof: dict | None = None,
+    connection: sqlite3.Connection, path: Path, generation: str, snapshot: _AbsenceSnapshot,
 ) -> dict:
+    rows, parent = snapshot.rows, snapshot.parent
     result = {"generation_id": generation, "cleanup_authorized": False}
     admission = connection.execute(
         "SELECT path FROM generation_admissions WHERE generation_id=?", (generation,),
@@ -130,8 +138,8 @@ def _commit_absence(
     if retired:
         # Additive outcome: older readers treat it as another absence reason.
         evidence.update(reason="parent-missing", outcome="parent-retired")
-    elif proof is not None:
-        evidence.update(restore_proof=proof)
+    elif snapshot.proof is not None:
+        evidence.update(restore_proof=snapshot.proof)
     LifecycleRegistry._event(connection, _event_id(generation, "absence-reconciled"), evidence)
     released = connection.execute(
         "DELETE FROM generation_admissions WHERE generation_id=? AND path=?",
@@ -158,7 +166,7 @@ def _previous_absence(store: LifecycleRegistry, generation: str) -> dict | None:
 
 def reconcile_absence(
     store: LifecycleRegistry, path: Path, generation: str,
-    retired: RetiredParents | None = None, *, restore_proof: str | None = None,
+    retired: RetiredParents | None = None, restore_proof: str | None = None,
 ) -> dict:
     """Fence retirement and admission; retain immutable history and all Git data.
 
@@ -210,10 +218,10 @@ def _reconcile_source(
         rows, hold = _ended_runs(store, generation)
         if hold is not None:
             return dict(result, status=hold)
-        proof = proof_removal(path, generation, restore_proof)
+        snapshot = _AbsenceSnapshot(rows, parent, proof_removal(path, generation, restore_proof))
         # Serialize the snapshot validation, journal and admission release together.
         with store.connection(write=True) as connection:
-            return _commit_absence(connection, path, generation, rows, parent, proof)
+            return _commit_absence(connection, path, generation, snapshot)
 
 
 def _reconcile_retired_parent(
@@ -230,7 +238,7 @@ def _reconcile_retired_parent(
     if hold is not None:
         return dict(result, status=hold)
     with store.connection(write=True) as connection:
-        return _commit_absence(connection, path, generation, rows, retired)
+        return _commit_absence(connection, path, generation, _AbsenceSnapshot(rows, retired))
 
 
 def _reconcile_missing_parent(

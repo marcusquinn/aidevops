@@ -102,18 +102,6 @@ def registry_status(state, *arguments):
     return value if isinstance(value, dict) else {}
 
 
-def proof_generation(target):
-    """Resolve the still-present verification copy, never enroll or authorize it."""
-    try:
-        state = reserved_state_dir(target)
-    except ValueError:
-        return None  # No attribution. release_admission still enforces the fence.
-    if state is None:
-        return None
-    result = registry_status(state, "resolve-generation", "--path", str(target))
-    return result.get("generation_id") if result.get("cleanup_authorized") is False else None
-
-
 def relinquish_creator(target):
     """Best effort: end this session's own run on a verification copy.
 
