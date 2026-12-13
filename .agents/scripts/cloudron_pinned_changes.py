@@ -27,7 +27,7 @@ def registry_digests_ok(base_text, head_text, pins, published, mappings):
     base_refs, head_refs = from_refs(base_text), from_refs(head_text)
     if len(base_refs) != len(head_refs):
         return False
-    for (old_ref, old_digest), (new_ref, new_digest) in zip(base_refs, head_refs):
+    for (old_ref, old_digest), (new_ref, new_digest) in zip(base_refs, head_refs, strict=True):
         if old_digest != new_digest and new_digest not in published:
             require(registry_pin_ok(old_ref, new_ref, new_digest, pins, mappings),
                     "registry_images: FROM digest is not the registry digest of the new version tag")
@@ -71,7 +71,7 @@ def pinned_changes_ok(texts, identity, pins, mapping_sets):
     # signed upstream release itself published or the signed registry resolves
     # for the version-substituted tag; any other change fails closed.
     published = identity["digests"] if identity else set()
-    changed = any(old != new and new not in published for old, new in zip(base_digests, head_digests))
+    changed = any(old != new and new not in published for old, new in zip(base_digests, head_digests, strict=False))
     digests_ok = len(base_digests) == len(head_digests) and (
         not changed or (pins["registry"] is not None and registry_digests_ok(base_text, head_text, pins, published, version_mappings)))
     base_body, head_body = mask_checksum(base_body, head_body, pins)

@@ -18,6 +18,9 @@ stdin JSON:
   pin_proof         registry_images: {"<image>:<tag>": digest} resolved from the
                      registry; release_checksum: upstream repository, asset, file,
                      version and the sha256 listed for that file
+  finding_secondary {repository, version} from a trusted secondary-upstream finding
+                    (policy secondary_images, GH#42909); pin_proof.secondary carries
+                    the registry digests of the new image tag
   files             GitHub compare entries for main...<exact head>
   contents          {path: {base: base64, head: base64}} for the manifest and
                     every changed pinned or check file (merge-base and exact head)
@@ -39,7 +42,7 @@ import re
 import sys
 
 from cloudron_release_identity import (
-    COMMIT_VERSION, FULL_COMMIT, UPSTREAM_REPO, NotRoutine,
+    COMMIT_VERSION, FULL_COMMIT, UPSTREAM_REPO, NotRoutine, validate_pin_fields,
     pin_policy, validate_pins_request, catalog_baseline_file, check_catalog_baseline,
     release_identity, require, substitute_versions,
 )
@@ -183,6 +186,12 @@ def check_file_changes(name, base_text, head_text, mapping, pattern):
                     name + ": inserted line does not match the signed insertion pattern")
 
 
+def check_secondary(doc, policy, classes):
+    """Delegate a secondary-image bump to its module (GH#42909), sharing this module's helpers."""
+    from cloudron_secondary_image import check_secondary_bump
+    return check_secondary_bump(doc, policy, classes, sys.modules[__name__])
+
+
 def check(doc, repository):
     require(isinstance(doc, dict), "input must be an object")
     policy = doc.get("policy")
@@ -191,6 +200,13 @@ def check(doc, repository):
     classes = {key: policy_paths(policy, key) for key in POLICY_FILE_CLASSES}
     changelogs, pinned, checks = (classes[key] for key in POLICY_FILE_CLASSES)
     require(not (changelogs & pinned or changelogs & checks or pinned & checks), "policy file classes overlap")
+    if doc.get("finding_secondary") is not None:
+        validate_pin_fields(policy)
+        # aidevops:trust-boundary — the companion verifier is never a generic
+        # secondary substitution target; any change to it leaves the policy.
+        secondary_classes = dict(classes)
+        secondary_classes["check_files"] = checks - {companion_verify_file(policy, changelogs | pinned)}
+        return check_secondary(doc, policy, secondary_classes)
     verify_file = companion_verify_file(policy, changelogs | pinned)
     baseline_file = catalog_baseline_file(policy)
     # Companion verification is byte-exact, never generic version substitution.

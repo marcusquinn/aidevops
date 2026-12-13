@@ -463,6 +463,10 @@ release_policy_body() {
 			# shellcheck disable=SC2016 # Markdown backticks are literal.
 			printf 'Companion image policy: stable v-prefixed upstream tags must prove strict forward ancestry. The signed image commit tag must be on the signed source branch and contain the release pin, every floor revision and the old image revision. The registry must prove the index, unique platform digest and full revision label, with cryptographically verified source-repository branch-workflow provenance. Only the proven FROM reference and listed readonly verifier constants may change; `image_ref` is the tagged image without its separately proven digest. All other verifier bytes, including floor constants, remain fixed. Catalog checksum changes remain non-routine.\n\n'
 		fi
+		if jq -e '.secondary_images != null' <<<"$upstream" >/dev/null; then
+			# shellcheck disable=SC2016 # Markdown backticks are literal.
+			printf 'Secondary image policy: for each signed `secondary_images` entry (`repository`, `image`, optional `tag_prefix` default `v`, optional `zero_minor` opt-in), one open trusted `secondary-upstream-<repository>-<version>` monitor finding authorizes a bump where `CloudronManifest.json` changes only the package patch `version` (`upstreamVersion` stays identical), and the listed pinned files change only the matching `FROM <image>:<old-tag>@<old-digest>` to `FROM <image>:<new-tag>@<new-digest>`. The new tag must equal the finding version, be strictly higher within the same major version, and resolve in the registry to exactly that digest. Check files change only by whole-token old to new package and secondary version substitution plus inserted lines matching `check_insertion_pattern`; changelog files are additions only. Undeclared images, other file edits or unresolvable proofs are not routine. A new signature is required for this mode.\n\n'
+		fi
 		if jq -e '.catalog_baseline != null' <<<"$upstream" >/dev/null; then
 			# shellcheck disable=SC2016 # Markdown backticks are literal.
 			printf 'Catalog baseline policy: as the sole exception to the default catalog checksum exclusion, the signed `catalog_baseline.file` may append exactly one `<base package version> <sha256>` line and newline, preserving all existing bytes. The digest must be independently computed from the published base-version manifest in the catalog at the PR merge base using `jq -cS` plus its terminating newline. No PR-provided checksum is trusted. An unchanged baseline requires no proof.\n\n'
@@ -681,6 +685,28 @@ release_checksum_proof() {
 	return 0
 }
 
+# Print {repository, version} for a secondary-upstream fingerprint. aidevops:trust-boundary —
+# it applies only when the signed policy declares exactly that repository.
+release_secondary_finding() {
+	local policy="$1" fingerprint="$2"
+	jq -ce --arg fp "${fingerprint#secondary-upstream-}" --argjson policy "$policy" \
+		'($fp | capture("^(?<repository>.+)-(?<version>[0-9]+\\.[0-9]+\\.[0-9]+)$")) as $s
+		| select([$policy.secondary_images[]? | select(.repository == $s.repository)] | length == 1) | $s' <<<'null' || return 1
+	return 0
+}
+
+# Registry proof for an independently versioned secondary image: the signed
+# policy entry for the finding's repository names the only image resolved.
+release_secondary_proof() {
+	local policy="$1" contents="$2" finding="$3" repository='' image='' registry='' scoped=''
+	repository=$(jq -er '.repository | strings' <<<"$finding") || return 1
+	image=$(jq -er --arg repo "$repository" '[.secondary_images[]? | select(.repository == $repo) | .image] | select(length == 1) | .[0]' <<<"$policy") || return 1
+	scoped=$(jq -c --arg image "$image" '. + {registry_images:[$image]}' <<<"$policy") || return 1
+	registry=$(release_registry_proof "$scoped" "$contents") || return 1
+	jq -cn --arg repo "$repository" --argjson registry "$registry" '{secondary:{repository:$repo,registry:$registry}}' || return 1
+	return 0
+}
+
 # Pin proofs for the opt-in registry_images / release_checksum policy fields.
 release_pin_proof() {
 	local policy="$1" contents="$2" registry='null' checksum='null'
@@ -738,7 +764,7 @@ release_policy_authorizes() {
 	local active='' number='' policy='' snapshot='' view='' finding='' fingerprint='' compare='' merge_base=''
 	local files='' contents='{}' path='' base_content='' head_content='' document='' verdict='' rc=0
 	local finding_state='' main_sha='' mode='' finding_number='' upstream_proof='null' finding_version='' release_proof='null' pin_proof='null'
-	local companion_proof='null' catalog_baseline_proof='null'
+	local companion_proof='null' catalog_baseline_proof='null' secondary_finding='null'
 	active=$(release_policy_active "$repo") || release_not_routine_msg "$repo" "$pr" 'no active verified standing release policy' || return 1
 	IFS=$'\t' read -r number policy <<<"$active"
 	snapshot=$(release_pr "$repo" "$pr" 2>/dev/null) || release_not_routine_msg "$repo" "$pr" 'PR is not an open non-draft same-repository PR against main' || return 1
@@ -760,6 +786,15 @@ release_policy_authorizes() {
 	mode=$(jq -r '.upstream_mode // "semver"' <<<"$policy") || return 1
 	case "${mode}:${fingerprint}" in
 	semver:upstream-v*) finding_version="${fingerprint#upstream-v}" ;;
+	commits:secondary-upstream-*)
+		printf '%s PR #%s: standing policy #%s tracks commits; secondary findings do not apply\n' "$repo" "$pr" "$number" >&2
+		return 1
+		;;
+	*:secondary-upstream-*)
+		secondary_finding=$(release_secondary_finding "$policy" "$fingerprint") ||
+			release_not_routine_msg "$repo" "$pr" "secondary finding ${fingerprint} is not declared by policy #${number}" || return 1
+		finding_version=$(jq -r '.version' <<<"$secondary_finding") || return 1
+		;;
 	commits:upstream-commit-*) finding_version="${fingerprint#upstream-commit-}" ;;
 	*)
 		printf '%s PR #%s: standing policy #%s does not apply (policy mode %s vs finding %s)\n' "$repo" "$pr" "$number" "$mode" "$fingerprint" >&2
@@ -784,30 +819,36 @@ release_policy_authorizes() {
 			jq -cnR --arg path "$path" '(input | fromjson) as $c | input as $b | input as $h | $c + {($path): {base: $b, head: $h}}') || return 1
 	done < <(jq -r --argjson policy "$policy" '[.[].filename | select(. == "CloudronManifest.json" or . == $policy.catalog_baseline.file or (. as $name | (($policy.pinned_files // []) + ($policy.check_files // [])) | index($name) != null))]
 		+ (if $policy.companion_image != null then ["Dockerfile", $policy.companion_image.verify_file] else [] end) | unique[]' <<<"$files")
-	if [[ "$mode" == commits ]]; then
-		upstream_proof=$(release_commit_proof "$repo" "$policy" "$finding_version" "$contents" "$finding_number") ||
-			release_not_routine_msg "$repo" "$pr" 'upstream commit ancestry proof could not be verified' || return 1
+	if [[ "$secondary_finding" != null ]]; then
+		# A secondary finding proves only its signed image; primary-upstream proofs do not apply.
+		pin_proof=$(release_secondary_proof "$policy" "$contents" "$secondary_finding") ||
+			release_not_routine_msg "$repo" "$pr" 'secondary image registry proof could not be verified' || return 1
+	else
+		if [[ "$mode" == commits ]]; then
+			upstream_proof=$(release_commit_proof "$repo" "$policy" "$finding_version" "$contents" "$finding_number") ||
+				release_not_routine_msg "$repo" "$pr" 'upstream commit ancestry proof could not be verified' || return 1
+		fi
+		if [[ "$mode" == semver ]] && jq -e 'has("release_identity") or has("companion_image")' <<<"$policy" >/dev/null; then
+			release_proof=$(release_identity_proof "$policy" "$contents") ||
+				release_not_routine_msg "$repo" "$pr" 'upstream release identity proof could not be verified' || return 1
+		fi
+		if [[ "$mode" == semver ]] && jq -e '.registry_images != null or .release_checksum != null' <<<"$policy" >/dev/null; then
+			pin_proof=$(release_pin_proof "$policy" "$contents") ||
+				release_not_routine_msg "$repo" "$pr" 'registry image or checksum pin proof could not be verified' || return 1
+		fi
+		if [[ "$mode" == semver ]] && jq -e 'has("companion_image")' <<<"$policy" >/dev/null; then
+			companion_proof=$(release_companion_proof "$policy" "$contents" "$release_proof") ||
+				release_not_routine_msg "$repo" "$pr" 'companion image proof could not be verified' || return 1
+		fi
+		if jq -e --argjson policy "$policy" 'any(.[]; .filename == $policy.catalog_baseline.file)' <<<"$files" >/dev/null; then
+			catalog_baseline_proof=$(release_catalog_baseline_proof "$repo" "$merge_base" "$contents") ||
+				release_not_routine_msg "$repo" "$pr" 'catalog baseline proof could not be verified' || return 1
+		fi
 	fi
-	if [[ "$mode" == semver ]] && jq -e 'has("release_identity") or has("companion_image")' <<<"$policy" >/dev/null; then
-		release_proof=$(release_identity_proof "$policy" "$contents") ||
-			release_not_routine_msg "$repo" "$pr" 'upstream release identity proof could not be verified' || return 1
-	fi
-	if [[ "$mode" == semver ]] && jq -e '.registry_images != null or .release_checksum != null' <<<"$policy" >/dev/null; then
-		pin_proof=$(release_pin_proof "$policy" "$contents") ||
-			release_not_routine_msg "$repo" "$pr" 'registry image or checksum pin proof could not be verified' || return 1
-	fi
-	if [[ "$mode" == semver ]] && jq -e 'has("companion_image")' <<<"$policy" >/dev/null; then
-		companion_proof=$(release_companion_proof "$policy" "$contents" "$release_proof") ||
-			release_not_routine_msg "$repo" "$pr" 'companion image proof could not be verified' || return 1
-	fi
-	if jq -e --argjson policy "$policy" 'any(.[]; .filename == $policy.catalog_baseline.file)' <<<"$files" >/dev/null; then
-		catalog_baseline_proof=$(release_catalog_baseline_proof "$repo" "$merge_base" "$contents") ||
-			release_not_routine_msg "$repo" "$pr" 'catalog baseline proof could not be verified' || return 1
-	fi
-	# GH#39648: stream the proof inputs; exactly eight JSON values fail closed.
-	document=$(printf '%s\n' "$policy" "$files" "$contents" "$upstream_proof" "$release_proof" "$pin_proof" "$companion_proof" "$catalog_baseline_proof" |
-		jq -cs --arg finding "$finding_version" 'if length == 8 then
-			{policy: .[0], finding_upstream: $finding, upstream_proof: .[3], release_proof: .[4], pin_proof: .[5], companion_proof: .[6], catalog_baseline_proof: .[7], files: .[1], contents: .[2]}
+	# GH#39648: stream the proof inputs; exactly nine JSON values fail closed.
+	document=$(printf '%s\n' "$policy" "$files" "$contents" "$upstream_proof" "$release_proof" "$pin_proof" "$companion_proof" "$catalog_baseline_proof" "$secondary_finding" |
+		jq -cs --arg finding "$finding_version" 'if length == 9 then
+			{policy: .[0], finding_upstream: $finding, finding_secondary: .[8], upstream_proof: .[3], release_proof: .[4], pin_proof: .[5], companion_proof: .[6], catalog_baseline_proof: .[7], files: .[1], contents: .[2]}
 			else error("policy document input") end') || return 1
 	verdict=$(printf '%s\n' "$document" | python3 "${SCRIPT_DIR}/cloudron_routine_bump.py" --repository "$repo") || rc=$?
 	if [[ "$rc" -ne 0 || "$verdict" != ROUTINE_BUMP ]]; then
@@ -1156,7 +1197,7 @@ release_queued_findings() {
 		out="${out}#${number} (${fp#upstream-}) "
 	done < <(jq -rs --arg trusted "$RELEASE_TRUSTED_AUTHOR" 'add // [] | .[]
 		| select(.pull_request == null and ((.author_association // "") | test($trusted)))
-		| ((.body // "") | match("(?m)^<!-- aidevops:cloudron-package-monitor (upstream-(v[0-9]+\\.[0-9]+\\.[0-9]+|commit-[a-f0-9]{40})) -->$")? | .captures[0].string) as $fp
+		| ((.body // "") | match("(?m)^<!-- aidevops:cloudron-package-monitor (upstream-(v[0-9]+\\.[0-9]+\\.[0-9]+|commit-[a-f0-9]{40})|secondary-upstream-[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*-[0-9]+\\.[0-9]+\\.[0-9]+) -->$")? | .captures[0].string) as $fp
 		| select($fp != null) | [(.number | tostring), $fp] | @tsv' <<<"$pages")
 	printf '%s' "$out"
 	return 0
@@ -1449,7 +1490,7 @@ release_upstream_finding() {
 		# an array literal would silently shift .state into the fingerprint slot.
 		finding=$(jq -r --arg number "$number" '
 			select(.pull_request == null and ((.author_association // "") | test("^(OWNER|MEMBER)$")))
-			| ((.body // "") | capture("(?m)^<!-- aidevops:cloudron-package-monitor (?<fp>upstream-(v[0-9]+\\.[0-9]+\\.[0-9]+|commit-[a-f0-9]{40})) -->$").fp) as $fp
+			| ((.body // "") | capture("(?m)^<!-- aidevops:cloudron-package-monitor (?<fp>upstream-(v[0-9]+\\.[0-9]+\\.[0-9]+|commit-[a-f0-9]{40})|secondary-upstream-[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*-[0-9]+\\.[0-9]+\\.[0-9]+) -->$").fp) as $fp
 			| [$number, $fp, .state] | @tsv' <<<"$issue") || return 1
 		[[ -n "$finding" ]] || continue
 		[[ -z "$found" ]] || return 2

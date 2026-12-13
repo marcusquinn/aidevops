@@ -19,7 +19,7 @@ FROM_REF = re.compile(r"(?m)^FROM[ \t]+(?:--[^ \t]+[ \t]+)*([^ \t@]+)@(sha256:[a
 REGISTRY_IMAGE = re.compile(r"(ghcr\.io|docker\.io)(/[a-z0-9][a-z0-9._-]*){2,4}")
 CHECKSUM_FILE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.{}-]*")
 SHA256_HEX = re.compile(r"[a-f0-9]{64}")
-PIN_KEYS = {"upstream_repository", "release_identity", "registry_images", "release_checksum", "license_version_url", "companion_image", "catalog_baseline"}
+PIN_KEYS = {"upstream_repository", "release_identity", "registry_images", "release_checksum", "license_version_url", "companion_image", "catalog_baseline", "secondary_images"}
 # Full signed policies contain every pin opt-in plus identity and upstream rules.
 POLICY_KEYS = PIN_KEYS | {
     "schema", "kind", "repository", "changelog_files", "pinned_files", "check_files", "check_insertion_pattern",
@@ -95,6 +95,30 @@ def check_release_checksum(policy):
     require(policy.get("upstream_repository") is not None, "release_checksum needs a semver upstream repository")
 
 
+SECONDARY_KEYS = {"repository", "image", "tag_prefix", "zero_minor"}
+TAG_PREFIX = re.compile(r"[A-Za-z0-9._-]{0,16}")
+
+
+def secondary_images(policy):
+    """Validate the signed opt-in list of independently versioned secondary upstream images."""
+    if "secondary_images" not in policy:
+        return []
+    items = policy["secondary_images"]
+    require(isinstance(items, list) and 0 < len(items) <= 10, "policy secondary_images is invalid")
+    result = []
+    for item in items:
+        require(isinstance(item, dict) and {"repository", "image"} <= set(item) <= SECONDARY_KEYS,
+                "policy secondary_images is invalid")
+        require(matches(UPSTREAM_REPO, item["repository"]) and matches(REGISTRY_IMAGE, item["image"])
+                and matches(TAG_PREFIX, item.get("tag_prefix", "v"))
+                and item.get("zero_minor", "routine") == "routine", "policy secondary_images is invalid")
+        result.append({"repository": item["repository"], "image": item["image"],
+                       "tag_prefix": item.get("tag_prefix", "v"), "zero_minor": "zero_minor" in item})
+    require(len({item["repository"] for item in result}) == len(result)
+            and len({item["image"] for item in result}) == len(result), "policy secondary_images is invalid")
+    return result
+
+
 def catalog_baseline_file(policy):
     """Validate the signed, disjoint repository-relative baseline path."""
     if "catalog_baseline" not in policy:
@@ -125,6 +149,7 @@ def validate_pin_fields(policy):
             "policy upstream_repository is invalid")
     check_registry_images(policy)
     check_release_checksum(policy)
+    secondary_images(policy)
     catalog_baseline_file(policy)
     if "companion_image" in policy:
         from cloudron_companion_image import validate_companion
