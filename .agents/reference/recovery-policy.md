@@ -120,7 +120,12 @@ denials, trust or approval gates. Labels never authorize an action themselves.
        the "Remaining ledger rows" file needs model judgment.
        Do not copy the parent's `consolidated` (or other management) labels onto the
       split task; apply only the declared labels plus tier/origin.
-      **Completed split (GH#42652):** when the parent has a split receipt and every
+             **Legacy split (GH#42846):** a split made before public markers (brief-owner
+       section `session-cap-split-<parent>` naming an open `blocked_by` edge, no
+       marker) is reused: `apply-split` creates no issue and only repairs the
+       receipt and record; intake emits `next_action: await_split` (with
+       `open_split=<n>`), never `session_cap_split`, while an open split exists.
+       **Completed split (GH#42652):** when the parent has a split receipt and every
       `blocked_by` edge is closed, intake emits `next_action: reconcile_split_parent`
       with `closed_split` (`split=<n> continuations=<n,n>`), never `session_cap_split`.
       Read the continuations' final comments and merged PRs, then either

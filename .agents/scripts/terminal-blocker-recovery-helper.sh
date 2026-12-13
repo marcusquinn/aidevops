@@ -1049,6 +1049,44 @@ _tbr_closed_split_state() {
 	return 0
 }
 
+# GH#42846: print "open_split=<N>" when the parent has an open native blocked_by
+# edge that matches the latest session_cap_split receipt, carries the parent's
+# recovery-policy split marker, or is named inside the legacy brief-owner
+# section session-cap-split-<issue>; else print nothing, return 1.
+_tbr_open_split_state() {
+	local repo="$1" issue="$2" comments="$3" brief="$4"
+	local edges="" open="" split="" marked="" section="" n=""
+	local split_marker="<!-- aidevops:recovery-policy:session_cap_split:${issue}"
+	local state_open="open"
+	edges=$(gh api "repos/${repo}/issues/${issue}/dependencies/blocked_by" 2>/dev/null) || return 1
+	open=$(printf '%s' "$edges" | jq -r --arg st "$state_open" '[.[] | select(.state == $st) | .number] | sort | .[]' 2>/dev/null) || return 1
+	[[ -n "$open" ]] || return 1
+	split=$(printf '%s' "$comments" | jq -r --arg m "$split_marker" '
+		[.[] | select((.body // "") | startswith($m))
+			| (.body | capture("Split task: #(?<n>[0-9]+)").n // empty)] | last // empty' 2>/dev/null) || split=""
+	if [[ "$split" =~ ^[1-9][0-9]*$ ]] &&
+		printf '%s' "$edges" | jq -e --arg st "$state_open" --argjson s "$split" 'any(.[]; .state == $st and .number == $s)' >/dev/null 2>&1; then
+		printf 'open_split=%s\n' "$split"
+		return 0
+	fi
+	marked=$(printf '%s' "$edges" | jq -r --arg st "$state_open" --arg m "$split_marker" '
+		[.[] | select(.state == $st and ((.body // "") | gsub("^\\s+"; "") | startswith($m))) | .number] | sort | first // empty' 2>/dev/null) || marked=""
+	if [[ "$marked" =~ ^[1-9][0-9]*$ ]]; then
+		printf 'open_split=%s\n' "$marked"
+		return 0
+	fi
+	section=$(printf '%s' "$brief" | jq -r --arg m "<!-- aidevops:brief-owner-section id=session-cap-split-${issue} -->" '
+		(.body // "") | if contains($m) then (split($m) | .[1] | split("<!-- /aidevops:brief-owner-section -->") | .[0] | split("<!-- aidevops:brief-owner-section") | .[0]) else "" end' 2>/dev/null) || section=""
+	[[ -n "$section" ]] || return 1
+	while IFS= read -r n; do
+		if grep -Eq "#${n}([^0-9]|$)" <<<"$section"; then
+			printf 'open_split=%s\n' "$n"
+			return 0
+		fi
+	done <<<"$open"
+	return 1
+}
+
 # Returns 0 (skip) when the stamped snapshot still holds: issue not updated
 # since, and the live dependency signature equals the stamped one.
 _tbr_skip_dependency_held() {
@@ -1198,6 +1236,14 @@ _tbr_check_entry() {
 		cap_action=session_cap_split
 		[[ -n "$cap_hold" ]] || cap_action=verify_session_cap
 		[[ -z "$closed_split" ]] || cap_action=reconcile_split_parent
+		# GH#42846: an open split (receipt, or legacy brief-owner section plus
+		# open blocked_by edge) is awaited, never re-split.
+		if [[ -z "$closed_split" && "$cap_action" == session_cap_split ]]; then
+			local open_split=""
+			open_split=$(_tbr_open_split_state "$repo" "$issue" "$comments" "$brief") || open_split=""
+			[[ -z "$open_split" ]] || cap_action=await_split
+			cap_hold="${cap_hold}${open_split:+ ${open_split}}"
+		fi
 		_tbr_print_entry "$repo" "$issue" "$reason" "$opened_at" "$intake" "$issue_json" |
 			jq -c --arg evidence "$cap_hold" --arg action "$cap_action" --arg closed "$closed_split" \
 				'. + {scheduling: ({next_action: $action, evidence: $evidence}

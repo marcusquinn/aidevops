@@ -188,6 +188,24 @@ jq -e '.scheduling.next_action == "reconcile_split_parent" and .scheduling.close
 TEST_EDGES='[{"number":50,"state":"closed"},{"number":61,"state":"open"}]'
 _tbr_check_entry "$ROOT/entry.json" >"$ROOT/pending"
 jq -e '.scheduling.next_action == "session_cap_split"' "$ROOT/pending"
+# GH#42846: open receipt split, marked open edge without receipt, and legacy section open split emit await_split.
+TEST_EDGES='[{"number":50,"state":"open"},{"number":61,"state":"open"}]'
+_tbr_check_entry "$ROOT/entry.json" >"$ROOT/pending"
+jq -e '.scheduling.next_action == "await_split" and (.scheduling.evidence | contains("open_split=50"))' "$ROOT/pending"
+TEST_COMMENTS='[]'
+TEST_EDGES='[{"number":55,"state":"open","body":"<!-- aidevops:recovery-policy:session_cap_split:42 -->\nSplit"}]'
+_tbr_check_entry "$ROOT/entry.json" >"$ROOT/pending"
+jq -e '.scheduling.next_action == "await_split" and (.scheduling.evidence | contains("open_split=55"))' "$ROOT/pending"
+saved_fixture_issue="$fixture_issue"
+fixture_issue=$(jq -c --arg body $'two-session cap; unfinished ledger\n<!-- aidevops:brief-owner-section id=session-cap-split-42 -->\nSplit: #50\n<!-- /aidevops:brief-owner-section -->\nUnrelated #40' '.body=$body' <<<"$fixture_issue")
+TEST_EDGES='[{"number":50,"state":"open","body":"legacy"}]'
+_tbr_check_entry "$ROOT/entry.json" >"$ROOT/pending"
+jq -e '.scheduling.next_action == "await_split" and (.scheduling.evidence | contains("open_split=50"))' "$ROOT/pending"
+TEST_EDGES='[{"number":50,"state":"closed","body":"legacy"},{"number":40,"state":"open","body":"unrelated"}]'
+_tbr_check_entry "$ROOT/entry.json" >"$ROOT/pending"
+jq -e '.scheduling.next_action == "session_cap_split"' "$ROOT/pending"
+fixture_issue="$saved_fixture_issue"
+TEST_EDGES='[]'
 TEST_COMMENTS="$comments"
 for TEST_API_FAILURE in timeline pr; do
 	_tbr_check_entry "$ROOT/entry.json" >"$ROOT/pending"
