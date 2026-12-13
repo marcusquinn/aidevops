@@ -318,7 +318,7 @@ class BuzzHandoffTests(unittest.TestCase):
         lock_dir.mkdir(parents=True)
         (lock_dir / f"pid-{os.getpid()}").write_text(f"{os.getpid()}\n", encoding="utf-8")
         proc_busy = subprocess.run(  # nosec B603 -- fixed in-tree bash runner
-            ["bash", str(runner), "--repo", "owner/ops", "--routine", "r-weekly-ads"],
+            ["/bin/bash", str(runner), "--repo", "owner/ops", "--routine", "r-weekly-ads"],
             env=env,
             capture_output=True,
             text=True,
@@ -338,7 +338,7 @@ class BuzzHandoffTests(unittest.TestCase):
 
         # Run-now writes success into canonical routine-state.json, not state/routine-state.json.
         proc_ok = subprocess.run(  # nosec B603 -- fixed in-tree bash runner
-            ["bash", str(runner), "--repo", "owner/ops", "--routine", "r-weekly-ads"],
+            ["/bin/bash", str(runner), "--repo", "owner/ops", "--routine", "r-weekly-ads"],
             env=env,
             capture_output=True,
             text=True,
