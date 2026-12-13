@@ -12,11 +12,11 @@ test("V2 240K policy is on by default and any other explicit target opts out (GH
   const root = mkdtempSync(join(process.env.AIDEVOPS_TEMP_DIR || tmpdir(), "v2-budget-"));
   try {
     const file = join(root, "settings.json");
-    assert.deepEqual(readV2ContextBudget(file), { target: 240000, buffer: 20000 });
+    assert.deepEqual(readV2ContextBudget(file), { target: 240000, buffer: 32000 });
     writeFileSync(file, JSON.stringify({ runtime: { opencode: { astra_context_cap: true } } }));
-    assert.deepEqual(readV2ContextBudget(file), { target: 240000, buffer: 20000 });
+    assert.deepEqual(readV2ContextBudget(file), { target: 240000, buffer: 32000 });
     writeFileSync(file, "{not json");
-    assert.deepEqual(readV2ContextBudget(file), { target: 240000, buffer: 20000 });
+    assert.deepEqual(readV2ContextBudget(file), { target: 240000, buffer: 32000 });
     for (const value of ["240000", 0, false, 500000]) {
       writeFileSync(file, JSON.stringify({ runtime: { opencode: { v2_compaction_target: value } } }));
       assert.equal(readV2ContextBudget(file), null);
@@ -26,7 +26,8 @@ test("V2 240K policy is on by default and any other explicit target opts out (GH
     } } }));
     assert.equal(readV2ContextBudget(file), null);
     writeFileSync(file, JSON.stringify({ runtime: { opencode: { v2_compaction_target: 240000 } } }));
-    assert.deepEqual(readV2ContextBudget(file), { target: 240000, buffer: 20000 });
+    assert.deepEqual(readV2ContextBudget(file), { target: 240000, buffer: 32000 });
+    assert.deepEqual(readV2ContextBudget(file, 20000), { target: 240000, buffer: 20000 });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

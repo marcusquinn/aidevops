@@ -69,7 +69,7 @@ import {
   registerV2ManagedDirectoryPermissions,
   registerV2PrimaryProfiles,
 } from "./v2-agent-profiles.mjs";
-import { applyV2ContextBudget, readV2ContextBudget } from "./v2-context-budget.mjs";
+import { registerV2ModelBudget } from "./v2-context-budget.mjs";
 import { applyV2PermissionEvaluation } from "./v2-permission-evaluation.mjs";
 import { registerV2SubagentProfiles } from "./v2-subagent-profiles.mjs";
 import { annotateResearchLaunch, createChildLineage, routeV2Research } from "./v2-subagent-routing.mjs";
@@ -499,13 +499,10 @@ export async function setupAidevopsV2(ctx) {
         agentsDir: AGENTS_DIR, toolPolicy: mcpRuntime.toolPolicy(), userMcps: mcpRuntime.userMcps,
       });
     }));
-    const budget = readV2ContextBudget();
     const catalogSnapshot = createV2CatalogSnapshot();
     const reasoningOutputBudget = createReasoningOutputBudget({ log: qualityLog });
-    if (typeof ctx.catalog?.transform === "function") await register(registrations, ctx.catalog.transform((editor) => {
-      if (budget) applyV2ContextBudget(editor, budget);
-      catalogSnapshot.capture(editor);
-    }));
+    const modelRegistration = registerV2ModelBudget(ctx, catalogSnapshot);
+    if (modelRegistration) await register(registrations, modelRegistration);
 
     await register(registrations, ctx.tool.transform((editor) => {
       // Schema-gated baseTools is empty when schemas are unavailable.

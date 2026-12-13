@@ -146,15 +146,11 @@ injections, not a separate OAuth transport; its native Anthropic models still
 use the pool auth hook. OpenCode 2 uses its own provider-request auth adapter,
 and does not call the OpenCode 1 picker config hook. The OpenCode 1 request-time
 budget (240K for all models, 180K target for Haiku 4.5, ~200K for Opus 4.7)
-is independent of the V2 policy below. OpenCode
-2.0.3's
-`session.context` exposes only a model reference; its automatic compaction
-uses `min(input - buffer, context - max(min(output, 32K), buffer))` when input
-is set; without input, only the second term applies. The SDK
-allows `catalog.transform` to edit model limits, but this mutates picker
-metadata and cannot distinguish native from explicit user limits. Its optional
-compaction threshold only works in provider-compaction mode; enabling that
-mode changes compaction behavior. The V2 policy deliberately caps larger
+is independent of the V2 policy below. OpenCode 2.4.6 uses the smaller of
+input and context (or the only available limit), minus `compaction.buffer`.
+The plugin uses `model.transform` (`catalog.transform` on older hosts) to
+edit picker metadata. It cannot distinguish native from explicit user limits.
+The V2 policy deliberately caps larger
 input limits instead, without changing the compaction mechanism. Do not claim
 the V1 per-family targets apply to V2. If the launcher is not on `PATH`, use the
 managed
@@ -216,10 +212,13 @@ default (GH#32807; it was opt-in before). To keep native limits, merge this into
 }
 ```
 
-Restart the **V2 background service and client** to apply the change. OpenCode
-2.0.3 uses a 20K local-compaction buffer by default, so the catalogue
-transform caps a large model's `limit.input` at 260K; the local threshold then
-becomes 240K. xAI Grok models are capped at 210K instead, giving a 190K
+Managed isolated V2 setup seeds `compaction.buffer: 32000` when no buffer
+or legacy reserve exists (GH#42812). OpenCode 2.4.6 otherwise reserves 15%
+(at least 16K on large windows). GPT-6.3 Astra's 272K input then gives
+240K rather than 231.2K. Larger models such as GPT-6.2 Sol are capped at
+272K input, the upper edge of OpenAI's short-context tier. This is a
+compaction trigger, not a per-request billing guarantee. The buffer applies
+profile-wide, including on shorter models. xAI Grok uses 222K input for a 190K
 threshold below xAI's 200K long-context price band (GH#34538). Catalogue
 entries that advertise output equal to the whole window (Grok 4.5+, Kimi K3)
 are measured against a 32K request output rather than skipped. The model's
@@ -229,9 +228,12 @@ expanded. This is an explicit policy override: it also caps any larger
 user-supplied model input limit, because V2's catalogue transform does not expose
 the limit's provenance. Set `v2_compaction_target` to `false` to restore native
 limits; any value other than `240000` opts out.
-If the host's `compaction.buffer` differs from 20K, set
-`runtime.opencode.v2_compaction_buffer` to the same integer; a mismatch changes
-the effective trigger. The option does not take effect when the host has disabled
+Opting out stops the model caps but does not delete an existing host buffer.
+Remove that setting separately to return to the host default. The plugin reads
+fixed buffers from `OPENCODE_CONFIG` (JSON); for other profiles or project
+overrides, match `runtime.opencode.v2_compaction_buffer` to the host's fixed
+integer buffer. Percentage buffers do not give a uniform trigger. The option
+does not take effect when the host has disabled
 automatic compaction. Test the resolved model and threshold before relying on
 it for expensive long-context work.
 
