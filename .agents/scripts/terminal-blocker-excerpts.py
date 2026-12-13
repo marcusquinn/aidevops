@@ -23,11 +23,9 @@ def record_owner(owners, directory, row):
         return
     number = match[1]
     repo, stamp = row.get("repo_slug"), row.get("ts")
-    if not (
-        isinstance(repo, str) and repo and type(stamp) is int
-        and row.get("role") == "worker" and str(row.get("issue_number")) == number
-        and row.get("session_key") == f"issue-{number}"
-    ):
+    identity = row.get("role"), str(row.get("issue_number")), row.get("session_key")
+    valid_metadata = isinstance(repo, str) and bool(repo) and type(stamp) is int
+    if not valid_metadata or identity != ("worker", number, f"issue-{number}"):
         owners[file.name] = None
         return
     key = f"{repo.lower()}#{number}"
