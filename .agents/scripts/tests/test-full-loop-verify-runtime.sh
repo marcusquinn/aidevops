@@ -101,6 +101,9 @@ reset_fixture() {
 	FAKE_COMMENTS=$(marker trusted runtime-pending)
 	FAKE_EVENTS=$(label_event "$LABELED_AT")
 	FAKE_CLOSING="$DEFAULT_CLOSING"
+	ISSUE_HISTORY='[]'
+	ISSUE_STATE=open
+	DRIFT_AFTER_PROBE=0
 	WRITE_OK=1
 	PR_ONLY_RC=1
 	PR_ONLY_SLUG=""
@@ -131,6 +134,9 @@ fake_pr_read() {
 	local reads=0
 	reads=$(($(<"$PR_READS") + 1))
 	printf '%s' "$reads" >"$PR_READS"
+	if [[ "$DRIFT_AFTER_PROBE" == 1 && "$reads" -gt 1 ]]; then
+		FAKE_HEAD="$OTHER_HEAD"
+	fi
 	if [[ -n "$EDIT_AT_READ" && "$reads" -ge "$EDIT_AT_READ" ]]; then
 		FAKE_BODY="${FAKE_BODY}"$'\n\nEdited by a maintainer after the read.'
 	fi
@@ -157,6 +163,8 @@ _flm_gh_read() {
 	case "${args[1]}" in
 	api)
 		case "${args[2]}" in
+		repos/owner/repo/issues/42) jq -nc --arg state "$ISSUE_STATE" '{number:42,state:$state}' ;;
+		repos/owner/repo/issues/42/comments) printf '%s\n' "$ISSUE_HISTORY" ;;
 		*/events) printf '%s' "$FAKE_EVENTS" ;;
 		*/comments) printf '%s' "$FAKE_COMMENTS" ;;
 		*/compare/*)
@@ -244,6 +252,54 @@ run_verify() {
 no_writes() { [[ ! -s "$WRITES" ]]; }
 body_level() { printf '%s' "$FAKE_BODY" | _runtime_testing_metadata_from_body | jq -r .level; }
 body_evidence() { printf '%s' "$FAKE_BODY" | _runtime_testing_metadata_from_body | jq -r .evidence; }
+
+gh_issue_comment() {
+	[[ "$*" == "42 --repo owner/repo --body-file "* ]] || return 1
+	printf 'issue\n' >>"$WRITES"
+	[[ "$WRITE_OK" == 1 ]] || return 1
+	ISSUE_HISTORY=$(jq -nc --rawfile body "$5" '[{user:{login:"trusted"},body:$body}]')
+	return 0
+}
+handoff() {
+	local WORKER_ISSUE_NUMBER=42 WORKER_REPO_SLUG=owner/repo
+	_worker_runtime_handoff 7 owner/repo 42 "${1:-runtime-pending}"
+	return $?
+}
+
+reset_fixture
+handoff && handoff && [[ "$(<"$WRITES")" == issue && "$ISSUE_HISTORY" == *"PR #7"* &&
+	"$ISSUE_HISTORY" == *"${LOCAL_HEAD:0:12}"* && "$ISSUE_HISTORY" == *"Runtime Testing"* &&
+	"$ISSUE_HISTORY" != *Stripe* && "$ISSUE_HISTORY" != *verify-runtime* ]]
+check "Critical handoff posts once across continuations without leaking the reason or command" $?
+ISSUE_HISTORY=${ISSUE_HISTORY/trusted/outsider}
+handoff && [[ "$(<"$WRITES")" == $'issue\nissue' ]]
+check "outsider marker cannot suppress a handoff" $?
+reset_fixture
+_worker_runtime_handoff 7 owner/repo 42 runtime-pending && handoff pr-only,runtime-pending && no_writes
+check "no worker assignment or mixed publication scope skips the notice" $?
+for scenario in drift closed fork unlinked cross unknown mixed contract verified high unreadable; do
+	reset_fixture
+	case "$scenario" in
+	drift) DRIFT_AFTER_PROBE=1 ;;
+	closed) ISSUE_STATE=closed ;;
+	fork) FAKE_CROSS=true ;;
+	unlinked) FAKE_CLOSING='[]' ;;
+	cross) FAKE_CLOSING=${DEFAULT_CLOSING/\"repo\"/\"other\"} ;;
+	unknown) FAKE_COMMENTS='[]' ;;
+	mixed) FAKE_COMMENTS=$(marker trusted pr-only,runtime-pending) ;;
+	contract) PR_ONLY_RC=0 ;;
+	verified) FAKE_BODY=${PENDING_BODY/runtime-pending/runtime-verified} ;;
+	high) FAKE_BODY=${PENDING_BODY/Critical/High} ;;
+	unreadable) ISSUE_HISTORY='' ;;
+	esac
+	handoff >"$OUT" 2>&1 || true
+	no_writes
+	check "handoff skips $scenario" $?
+done
+reset_fixture
+WRITE_OK=0
+! handoff && [[ "$(<"$WRITES")" == issue && "$FAKE_LABELS" == hold-for-review ]]
+check "failed advisory write reports once without touching the hold" $?
 
 # --- Success: non-author verifier, runtime-only scope ---
 reset_fixture

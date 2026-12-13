@@ -884,6 +884,8 @@ refusal_guidance=$(_build_pr_body "2" "Credential rotation" "self-assessed" "src
 	"Resolves" "Critical" "self-assessed" 2>&1 >/dev/null)
 assert_contains "Critical refusal names the runtime-pending route" "$refusal_guidance" \
 	"--testing-level runtime-pending"
+assert_contains "try isolation before deferring" "${refusal_guidance%%--testing-level*}" "isolated runtime"
+assert_contains "isolation does not waive live requirements" "$refusal_guidance" "Keep the hold for any unverified requirement"
 
 # GH#39831: below Critical/High the hold protects nothing, so runtime-pending
 # is refused with the push-and-continue route instead of parking the work.
