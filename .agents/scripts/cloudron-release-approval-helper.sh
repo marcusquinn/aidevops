@@ -293,6 +293,24 @@ release_request_pr_unmerged() {
 	return 0
 }
 
+# Supersede older-version open requests, only when unsigned and bound to a PR
+# that is verifiably unmerged. Verification errors never close one.
+release_supersede_older() {
+	local repo="$1" version="$2" url="$3" issues="$4"
+	local older="" rc=0 verdict=""
+	while IFS= read -r older; do
+		[[ -n "$older" ]] || continue
+		rc=0
+		verdict=$(release_verify "$repo" "$older") || rc=$?
+		if [[ "$rc" -ne 0 && "$verdict" == NO_APPROVAL ]] &&
+			release_request_pr_unmerged "$repo" "$(jq -r --argjson n "$older" '.[] | select(.number == $n) | .body' <<<"$issues")"; then
+			release_comment "$repo" "$older" "Superseded by ${url}. No release was authorized by this unsigned request." || return 1
+			gh issue close "$older" --repo "$repo" --reason 'not planned' || return 1
+		fi
+	done < <(jq -r --arg version "$version" '.[] | . as $issue | (.body | split("\n") | map(fromjson? | select(type == "object" and .schema == 1)) | .[0].version // "") as $old | select(($old | test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) and (($old | split(".") | map(tonumber)) < ($version | split(".") | map(tonumber)))) | $issue.number' <<<"$issues")
+	return 0
+}
+
 release_request() {
 	local repo="$1" pr="$2"
 	local snapshot="" sha="" manifest="" version="" upstream="" notes="" checks="" issues="" existing="" url="" older="" rc=0
@@ -379,17 +397,7 @@ release_request() {
 	# Finalize the digest-bound body before exposing a signable command.
 	release_request_body "$repo" "$pr" "$sha" "$version" "$upstream" "$notes" "$checks" "$metadata" "${maintainer_prefix} \`${command}\`" |
 		gh_issue_edit_safe "$issue" --repo "$repo" --body-file - >/dev/null || return 1
-	# Supersede only unsigned requests. Verification errors never close one.
-	while IFS= read -r older; do
-		[[ -n "$older" ]] || continue
-		rc=0
-		verdict=$(release_verify "$repo" "$older") || rc=$?
-		if [[ "$rc" -ne 0 && "$verdict" == NO_APPROVAL ]] &&
-			release_request_pr_unmerged "$repo" "$(jq -r --argjson n "$older" '.[] | select(.number == $n) | .body' <<<"$issues")"; then
-			release_comment "$repo" "$older" "Superseded by ${url}. No release was authorized by this unsigned request." || return 1
-			gh issue close "$older" --repo "$repo" --reason 'not planned' || return 1
-		fi
-	done < <(jq -r --arg version "$version" '.[] | . as $issue | (.body | split("\n") | map(fromjson? | select(type == "object" and .schema == 1)) | .[0].version // "") as $old | select(($old | test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) and (($old | split(".") | map(tonumber)) < ($version | split(".") | map(tonumber)))) | $issue.number' <<<"$issues")
+	release_supersede_older "$repo" "$version" "$url" "$issues" || return 1
 	printf '%s\nAPPROVAL_COMMAND=%s\n' "$url" "$command"
 	return 0
 }
