@@ -32,6 +32,8 @@ print_result() {
 
 # shellcheck source=../pulse-issue-reconcile-stale.sh
 source "${SCRIPT_DIR}/pulse-issue-reconcile-stale.sh"
+# shellcheck source=../dispatch-dedup-stale.sh
+source "${SCRIPT_DIR}/dispatch-dedup-stale.sh"
 
 pgrep() {
 	return 1
@@ -310,6 +312,56 @@ test_protected_draft_still_blocks() {
 	return 0
 }
 
+test_abandoned_draft_set_resets() {
+	: >"$LOGFILE"
+	stub_abandoned_draft_evidence
+	_normalize_stale_find_open_pr() {
+		printf '%s' '777|draft_checkpoint_set|777,778'
+		return 0
+	}
+	STUB_COMMENTS='[]'
+	STUB_PR_ACTIVITY=1000
+	_NORMALIZE_STALE_RELEASE_DETAIL=""
+	if ! _normalize_stale_should_skip_reset 48 owner/repo "$NOW_EPOCH" "$MAX_RUNTIME" runner-bot &&
+		[[ "$_NORMALIZE_STALE_RELEASE_DETAIL" == "abandoned_draft_prs=777,778" ]]; then
+		print_result "abandoned two-draft set resets stale assignment" 0
+	else
+		print_result "abandoned two-draft set resets stale assignment" 1 "$(<"$LOGFILE")"
+	fi
+	return 0
+}
+
+test_active_draft_in_set_blocks() {
+	: >"$LOGFILE"
+	stub_abandoned_draft_evidence
+	_normalize_stale_find_open_pr() {
+		printf '%s' '777|draft_checkpoint_set|777,778'
+		return 0
+	}
+	STUB_PR_ACTIVITY=99999
+	if _normalize_stale_should_skip_reset 49 owner/repo "$NOW_EPOCH" "$MAX_RUNTIME" runner-bot &&
+		grep -q 'open PR #777' "$LOGFILE"; then
+		print_result "active draft in set still blocks stale reset" 0
+	else
+		print_result "active draft in set still blocks stale reset" 1 "$(<"$LOGFILE")"
+	fi
+	return 0
+}
+
+test_draft_set_classifier() {
+	local json='[{"number":5,"isDraft":true,"baseRefName":"data","labels":[{"name":"origin:worker"}]},{"number":9,"isDraft":true,"baseRefName":"develop","labels":[{"name":"origin:worker"}]}]'
+	local out bad
+	out=$(_stale_recovery_draft_set "$json" $'5\n9' develop)
+	bad='[{"number":5,"isDraft":false,"baseRefName":"data","labels":[{"name":"origin:worker"}]},{"number":9,"isDraft":true,"baseRefName":"develop","labels":[{"name":"origin:worker"}]}]'
+	if [[ "$out" == "9|draft_checkpoint_set|5,9" ]] &&
+		[[ -z "$(_stale_recovery_draft_set "$bad" $'5\n9' develop)" ]]; then
+		print_result "draft-set classifier prefers default base; ready PR blocks" 0
+	else
+		print_result "draft-set classifier prefers default base; ready PR blocks" 1 "$out"
+	fi
+	return 0
+}
+
 # GH#42288: when gh pr view commits is capped at 100 and omits headRefOid,
 # _normalize_stale_pr_activity_epoch falls back to the direct commit endpoint.
 test_pr_activity_epoch_falls_back_to_head_commit() {
@@ -353,6 +405,9 @@ test_local_continuation_process_keeps_draft_claim
 test_recent_pr_activity_keeps_draft_claim
 test_unreadable_draft_evidence_fails_closed
 test_protected_draft_still_blocks
+test_abandoned_draft_set_resets
+test_active_draft_in_set_blocks
+test_draft_set_classifier
 
 printf '\nTests run: %d\nTests failed: %d\n' "$TESTS_RUN" "$TESTS_FAILED"
 [[ "$TESTS_FAILED" -eq 0 ]]
