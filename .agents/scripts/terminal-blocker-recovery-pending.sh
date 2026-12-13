@@ -383,7 +383,19 @@ _tbr_pending_scan_queue() {
 	local issue_batch_file="" issue_batch_failed=0 result=0
 	# Per-pass scratch only; no persisted freshness assumption or live decisions.
 	issue_batch_file=$(mktemp "${TBR_ROOT}/.issue-batch.XXXXXX") || return 1
+	# Count/rearm probes need no paths. A failed or slow read must not cost
+	# the queue its budget or trigger another full scan in every entry stage.
+	local TBR_EXCERPT_INDEX=/dev/null snapshot=""
+	export TBR_EXCERPT_INDEX
+	# Reserve at least half the remaining queue time for actual entries.
+	if [[ -z "$mode" && -d "$TBR_EXCERPT_DIR" && $((TBR_QUEUE_DEADLINE - SECONDS)) -ge 4 ]]; then
+		snapshot=$(mktemp "${TBR_ROOT}/.excerpt-index.XXXXXX") || snapshot=""
+		if [[ -n "$snapshot" ]] && timeout_sec 2 python3 "${_TBR_SCRIPT_DIR}/terminal-blocker-excerpts.py" "$TBR_EXCERPT_DIR" >"$snapshot"; then
+			TBR_EXCERPT_INDEX="$snapshot"
+		fi
+	fi
 	_tbr_pending_scan_queue_inner || result=$?
+	[[ -z "$snapshot" ]] || rm -f "$snapshot"
 	rm -f "$issue_batch_file" || return 1
 	return "$result"
 }

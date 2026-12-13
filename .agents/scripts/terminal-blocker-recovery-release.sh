@@ -711,9 +711,9 @@ _tbr_print_entry() {
 	local repo="$1" issue="$2" reason="$3" opened_at="$4" intake="$5" issue_json="$6" extra="${7:-}"
 	local excerpts="[]"
 	[[ -n "$extra" ]] || extra='{}'
-	if [[ "$intake" == local ]]; then
-		excerpts=$(find "$TBR_EXCERPT_DIR" -maxdepth 1 -type f -name "*-${issue}-*.log" 2>/dev/null | sort | tail -3 |
-			jq -R . | jq -sc .) || excerpts="[]"
+	if [[ "$intake" == local && -d "$TBR_EXCERPT_DIR" && "${TBR_EXCERPT_INDEX:-}" != /dev/null ]]; then
+		excerpts=$(python3 "${_TBR_SCRIPT_DIR}/terminal-blocker-excerpts.py" \
+			"$TBR_EXCERPT_DIR" "$repo" "$issue" "${TBR_EXCERPT_INDEX:-}") || excerpts="[]"
 	fi
 	jq -nc --arg repo "$repo" --argjson issue "$issue" --arg reason "$reason" \
 		--arg opened_at "$opened_at" --arg title "$(printf '%s' "$issue_json" | jq -r '.title // ""')" \

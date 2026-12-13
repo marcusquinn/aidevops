@@ -241,7 +241,8 @@ run_canary_case() {
 	local fake_ver="1.19.6"
 	[[ "$extra_env_profile" == "v2" ]] && fake_ver="2.0.12"
 	mkdir -p "${case_dir}/runtime" "${case_dir}/home/.local/share/opencode" "${case_dir}/home/.config/opencode"
-	if env \
+	# The invoking V2 session can export explicit paths that override fixture XDG.
+	if env -u OPENCODE_CONFIG -u OPENCODE_CONFIG_DIR \
 		HOME="${case_dir}/home" \
 		XDG_CONFIG_HOME="${case_dir}/home/.config" \
 		XDG_DATA_HOME="${case_dir}/home/.local/share" \
