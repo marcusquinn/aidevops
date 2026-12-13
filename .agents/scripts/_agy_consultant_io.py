@@ -17,6 +17,8 @@ from typing import Any
 
 CANONICAL_TIERS = ("simple", "standard", "thinking")
 VALID_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+VALID_MODES = ("consult", "image")
+VALID_PROVIDER_GROUPS = ("gemini", "third_party", "auto")
 SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 

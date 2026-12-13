@@ -394,6 +394,13 @@ Use `agent:Reports` and `reports/general.md` when the task asks for a report, cl
 
 For new report agents, read `reports/routine-handoff.md` and `tools/build-agent/build-agent.md`: deterministic collection goes in `run:` steps; `agent:Reports` handles interpretation and narrative; `/report-render` or `scripts/commands/report-render.md` creates derived HTML/PDF previews from canonical `report.md` or `report.json`.
 
+## Cross-runtime consultation & model council (Antigravity `agy`)
+
+When an active Antigravity subscription and `agy` CLI are installed, OpenCode interactive and headless sessions can route bounded advisory, council, and Nano Banana image tasks through `aidevops_agy_consult` (OpenCode V1: behind `aidevops_on_demand`; V2: Code Mode deferred; CLI: `scripts/agy-consultant-helper.sh`):
+
+- **Trigger when:** (1) explicitly requested by the user (Gemini / Antigravity / Nano Banana), (2) a task benefits from Antigravity-native Nano Banana (`mode: "image"`) or Gemini 4 flagship reasoning, (3) a **model council** debate is warranted on high-stakes design/architecture decisions (parallel critique + `--resume` rebuttal across OpenCode's model and `agy` `gemini`/`third_party` pools), or (4) rotating quota when primary provider allowance is tight and `agy-consultant-helper.sh status` shows healthier headroom (`provider_group: "auto"`).
+- **Guards:** never invoke under `local-only` runtime policy; pass `default_agent: true` (or `mode: "image"`) when Antigravity's built-in `research` or `image-generator` subagents are needed. Full contract: `reference/agy-consultant.md`.
+
 ## Dispatch example
 
 ```bash

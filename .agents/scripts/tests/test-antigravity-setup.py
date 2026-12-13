@@ -118,7 +118,11 @@ class AntigravitySetupTests(unittest.TestCase):
             manifest = json.loads(first_manifest)
             self.assertEqual(manifest["name"], "aidevops")
             self.assertEqual(manifest["version"], "3.99.0")
-            self.assertIn("mainAgent: true", (plugin_dir / "agents/aidevops-build-plus.md").read_text(encoding="utf-8"))
+            bp_text = (plugin_dir / "agents/aidevops-build-plus.md").read_text(encoding="utf-8")
+            self.assertIn("mainAgent: true", bp_text)
+            for interactive_tool in ("update_steps", "manage_subagents", "ask_question", "schedule"):
+                self.assertIn(interactive_tool, bp_text)
+            self.assertNotIn("update_focus", bp_text)
             self.assertIn("mainAgent: false", (plugin_dir / "agents/aidevops-seo.md").read_text(encoding="utf-8"))
             skill_text = (plugin_dir / "skills/aidevops-full-loop/SKILL.md").read_text(encoding="utf-8")
             self.assertIn("disable-model-invocation: true", skill_text)
@@ -135,6 +139,10 @@ class AntigravitySetupTests(unittest.TestCase):
             bridge_text = (plugin_dir / "rules/aidevops-antigravity.md").read_text(encoding="utf-8")
             self.assertIn("aidevops sessions list", bridge_text)
             self.assertIn("watch-inbox --once", bridge_text)
+            extras_text = (plugin_dir / "rules/aidevops-antigravity-extras.md").read_text(encoding="utf-8")
+            self.assertIn("trigger: model_decision", extras_text)
+            self.assertIn("image-generator", extras_text)
+            self.assertIn("--mode image", extras_text)
             sidecar_json = plugin_dir / "sidecars/session-bus-relay/sidecar.json"
             self.assertTrue(sidecar_json.is_file())
             sidecar_data = json.loads(sidecar_json.read_text(encoding="utf-8"))

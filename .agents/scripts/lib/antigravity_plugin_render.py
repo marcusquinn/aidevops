@@ -27,7 +27,15 @@ _DEFAULT_AGENT_TOOLS = (
     "manage_task",
     "search_web",
 )
-_PRIMARY_AGENT_TOOLS = _DEFAULT_AGENT_TOOLS + ("invoke_subagent",)
+# Cross-surface interactive tools present in both Antigravity App and agy CLI.
+_PRIMARY_EXTRA_TOOLS = (
+    "invoke_subagent",
+    "manage_subagents",
+    "update_steps",
+    "ask_question",
+    "schedule",
+)
+_PRIMARY_AGENT_TOOLS = _DEFAULT_AGENT_TOOLS + _PRIMARY_EXTRA_TOOLS
 _TOOL_GRANT_MAP = {
     "read": ("read_file",),
     "glob": ("read_file",),
@@ -88,16 +96,15 @@ def map_agent_tools(tool_grants: Any, is_main: bool) -> list[str]:
     """Map aidevops frontmatter tool grants to Antigravity native tool names."""
     if not isinstance(tool_grants, dict) or not tool_grants:
         return list(_PRIMARY_AGENT_TOOLS if is_main else _DEFAULT_AGENT_TOOLS)
-    mapped: list[str] = []
-    for grant, enabled in tool_grants.items():
-        if not enabled:
-            continue
-        for native in _TOOL_GRANT_MAP.get(str(grant).lower(), ()):
-            if native not in mapped:
-                mapped.append(native)
-    if is_main and "invoke_subagent" not in mapped:
-        mapped.append("invoke_subagent")
-    return mapped or ["read_file"]
+    mapped = [
+        native
+        for grant, enabled in tool_grants.items()
+        if enabled
+        for native in _TOOL_GRANT_MAP.get(str(grant).lower(), ())
+    ]
+    if is_main:
+        mapped.extend(_PRIMARY_EXTRA_TOOLS)
+    return list(dict.fromkeys(mapped)) or ["read_file"]
 
 
 def render_manifest(version: str) -> str:
@@ -200,6 +207,32 @@ def render_runtime_bridge_rule(agents: Path) -> str:
         "- `Bash` -> `run_command`, `Read`/`Glob`/`Grep` -> `read_file`, `Edit` -> `edit_file`, "
         "`Write` -> `write_file`, `Task` -> `invoke_subagent`, `TodoWrite` -> `update_steps`, "
         "`aidevops_memory` -> CLI `memory-helper.sh`.\n"
+    )
+
+
+def render_antigravity_extras_rule(agents: Path) -> str:
+    """Render an Antigravity-only model_decision rule for native features & lazy bridging."""
+    desc = (
+        "When using Antigravity-native capabilities (Nano Banana image-generator, built-in browser "
+        "subagent, /btw, /boost, /swarm, generative_ui) or invoking them lazily from lean aidevops-build-plus sessions."
+    )
+    return (
+        "---\n"
+        "trigger: model_decision\n"
+        f"description: {json.dumps(desc)}\n"
+        "---\n\n"
+        "# Antigravity-Native Capabilities & Lean Agent Bridging\n\n"
+        "Applies only in Antigravity App / `agy` CLI (never loaded by OpenCode, Claude Code, or Codex).\n\n"
+        "- **Default Antigravity agent (`~16.7K` CLI / `~20.8K` App):** natively exposes built-in `image-generator` "
+        "(Nano Banana), `research`, `self`, and in the App `browser` and `generative_ui`. Always run "
+        "`site-context-helper.sh readiness <hostname>` before browser auth and `browser-qa-helper.sh screenshot` for AI review captures.\n"
+        "- **Lean `aidevops-build-plus` agent (`~13.8K`):** strips host built-in subagents, Marketplace shelves, and `/swarm` "
+        "schemas for lower coding context. Because custom `mainAgent` sessions cannot call built-in subagents directly, "
+        "lazy-load Nano Banana or default-agent `research` on demand via "
+        f"`{agents / 'scripts/agy-consultant-helper.sh'} consult --mode image` or `--default-agent`.\n"
+        "- **Cross-model & quota balancing:** run `agy-consultant-helper.sh status` to check both `gemini` and `third_party` "
+        "(Claude/GPT) Antigravity quota pools and consult another model (`--provider-group auto|gemini|third_party`, `--resume <id>`) "
+        "when a council review or quota shift is useful.\n"
     )
 
 
