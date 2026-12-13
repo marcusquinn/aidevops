@@ -37,7 +37,16 @@ RUNTIMES = {
     "antigravity": ("agy", ["--dangerously-skip-permissions"]),
     "windsurf": (None, []),
 }
-OPENCODE_MODES = {"conversation", "remote-interactive", "desktop", "server", "attach"}
+OPENCODE_MODES = {
+    "conversation",
+    "remote-interactive",
+    "desktop",
+    "server",
+    "attach",
+    "service",
+    "managed",
+    "rune",
+}
 
 
 def main_agents():
