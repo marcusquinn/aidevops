@@ -1559,6 +1559,21 @@ _dispatch_helper() {
 	return 1
 }
 
+# GH#42820: the release launcher replaces this CLI process, so a bounded
+# operation's TERM reaches the launcher that waits out its signal-immune
+# publisher, and the operation's kill grace lasts while the launcher lives.
+_exec_helper() {
+	local script_name="$1"
+	shift
+	local hp="${AIDEVOPS_CLI_MODULES_DIR%/aidevops-cli}/$script_name"
+	[[ -f "$hp" ]] || hp="$AGENTS_DIR/scripts/$script_name"
+	if [[ -f "$hp" ]]; then
+		exec bash "$hp" "$@"
+	fi
+	print_error "$script_name not found. Run: aidevops update"
+	return 1
+}
+
 _dispatch_config() {
 	local ch="$AGENTS_DIR/scripts/config-helper.sh"
 	[[ ! -f "$ch" ]] && ch="$INSTALL_DIR/.agents/scripts/config-helper.sh"
@@ -1937,7 +1952,7 @@ _main_dispatch() {
 	installs) _dispatch_helper "install-record-helper.sh" "install-record-helper.sh" "$@" ;;
 	update | upgrade | u) cmd_update "$@" ;;
 	runtime-bundle | runtime_bundle) AIDEVOPS_INSTALL_DIR="$INSTALL_DIR" _dispatch_helper "runtime-bundle-rollback-helper.sh" "runtime-bundle-rollback-helper.sh" "$@" ;;
-	release) _dispatch_helper "full-loop-release-helper.sh" "full-loop-release-helper.sh" "$@" ;;
+	release) _exec_helper "full-loop-release-helper.sh" "$@" ;;
 	auto-update | autoupdate) _dispatch_helper "auto-update-helper.sh" "auto-update-helper.sh" "$@" ;;
 	repo-sync | reposync) _dispatch_helper "repo-sync-helper.sh" "repo-sync-helper.sh" "$@" ;;
 	update-tools | tools) cmd_update_tools "$@" ;;

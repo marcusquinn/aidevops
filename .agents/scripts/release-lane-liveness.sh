@@ -9,7 +9,45 @@ _AIDEVOPS_RELEASE_ABANDONED_RECEIPT="abandoned-prepublication"
 _AIDEVOPS_RELEASE_NOTICE_TIMEOUT_SECONDS=5
 
 _release_lane_executor_capture() {
-	python3 -I "${_AIDEVOPS_RELEASE_LANE_LIB_DIR}/release-lane-owner.py" capture "$$"
+	_release_lane_process_capture "$$"
+	return $?
+}
+
+# GH#42820: identity of an explicit process, such as the detached publisher.
+_release_lane_process_capture() {
+	local pid="$1"
+	[[ "$pid" =~ ^[0-9]+$ ]] || return 1
+	python3 -I "${_AIDEVOPS_RELEASE_LANE_LIB_DIR}/release-lane-owner.py" capture "$pid"
+	return $?
+}
+
+#aidevops:trust-boundary
+# GH#42820: record the signal-immune publisher that outlives this launcher as
+# the optional `.executor.publisher`, by CAS on the exact fenced
+# publication-committing lane, before it may run. Observation then reports the
+# lane live while either process lives; older readers ignore the field.
+release_lane_bind_publisher() {
+	local repo="$1"
+	local source_pr="$2"
+	local publisher="$3"
+	local state_json=""
+	[[ "$source_pr" =~ ^[0-9]+$ && -n "$_AIDEVOPS_RELEASE_LANE_TOKEN" ]] || return 1
+	jq -e '([.host_id, .started_at] | all(type == "string" and length > 0))
+		and (.pid | type) == "number" and .pid > 1' <<<"$publisher" >/dev/null 2>&1 || return 1
+	release_lane_read "$repo" || return 1
+	jq -e --argjson pr "$source_pr" --arg token "$_AIDEVOPS_RELEASE_LANE_TOKEN" \
+		--arg committing "$_AIDEVOPS_RELEASE_LANE_PHASE_PUBLICATION_COMMIT" '
+		.active == true and .source_pr == $pr and .operation_token == $token
+		and .phase == $committing and (.terminal_receipt // null) == null
+	' <<<"$_AIDEVOPS_RELEASE_LANE_JSON" >/dev/null || return 1
+	# A lane without a captured executor already observes as unknown, which no
+	# recovery path treats as dead: there is no launcher identity to extend.
+	jq -e '.executor == null' <<<"$_AIDEVOPS_RELEASE_LANE_JSON" >/dev/null && return 0
+	state_json=$(jq -ce --argjson publisher "$publisher" --arg now "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" '
+		select((.executor | type) == "object" and .executor.host_id == $publisher.host_id)
+		| .executor.publisher=$publisher | .updated_at=$now
+	' <<<"$_AIDEVOPS_RELEASE_LANE_JSON") || return 1
+	_release_lane_write "$repo" "$state_json" "$_AIDEVOPS_RELEASE_LANE_HEAD"
 	return $?
 }
 

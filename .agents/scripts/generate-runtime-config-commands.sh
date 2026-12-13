@@ -926,7 +926,7 @@ Release type: $ARGUMENTS (valid: major, minor, patch)
 **Steps:**
 1. Pick the baseline: if `VERSION` exists use `v$(cat VERSION)`, else the latest tag (`git describe --tags --abbrev=0`), else the root commit. Run `git log <baseline>..HEAD --oneline`
 2. If no release type provided, determine it from commits
-3. Read `~/.aidevops/agents/workflows/release.md`. For the aidevops repository on OpenCode, run this inline in this session (do not launch a Task child) through `aidevops_bounded_operation` with `cwd` set to the session-owned linked worktree:
+3. Read `~/.aidevops/agents/workflows/release.md`. For the aidevops repository on OpenCode, run this inline in this session (do not launch a Task child) through `aidevops_bounded_operation` with `cwd` set to the session-owned linked worktree and `kill_grace_seconds: 300` (GH#42820: the publisher finishes its critical section within that grace):
    ```bash
    aidevops release [patch|minor|major] <merged-pr-number> [incremental|full]
    ```
