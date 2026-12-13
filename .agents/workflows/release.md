@@ -46,7 +46,13 @@ child cannot start an operation in its live parent's worktree. The standard-tier
 effort-routing hook does not transfer that ownership. Run the canonical
 `aidevops release [patch|minor|major] <merged-pr-number> [incremental|full]` command
 directly through the primary's `aidevops_bounded_operation`, with `cwd` set to its
-session-owned linked worktree. The primary owns status/reconciliation and verifies
+session-owned linked worktree and `kill_grace_seconds: 300`. The publication
+critical section (sign, stage the tag ref, push, open the release PR) runs in a
+publisher that ignores HUP/INT/TERM and finishes the lane transition itself
+(GH#42820): a plugin disposal after a merge gives it that grace before SIGKILL,
+and the lane reports its executor live meanwhile. If the operation ends early,
+observe with `aidevops release status <PR>` and resume with
+`aidevops release reconcile <PR>`. The primary owns status/reconciliation and verifies
 the terminal evidence under the same bounds below. Never adopt a live parent's
 worktree, impersonate its session, or launch a headless worker to bypass ownership.
 Retain this fallback until the plugin supports and verifies parent-owned worktree

@@ -47,6 +47,9 @@ _FULL_LOOP_RELEASE_PREPARATION_PATH=""
 # full-loop-release-worktree-lib.sh, GH#35024).
 cleanup_release_worktree() {
 	local exit_status="$?"
+	# GH#42820: an outliving release publisher passes its own outcome.
+	local publisher_status="${1:-}"
+	[[ -z "$publisher_status" ]] || exit_status="$publisher_status"
 	local release_path="${_FULL_LOOP_RELEASE_PATH:-}"
 	local control_path="${_FULL_LOOP_RELEASE_CONTROL_PATH:-}"
 	if [[ -n "$release_path" && "$release_path" != "$control_path" && -d "$release_path" ]]; then
@@ -575,8 +578,6 @@ _full_loop_release_run_new() {
 	local resolver=""
 	local version_manager=""
 	local release_rc=0
-	local attempted_tag=""
-	local evidence_release_type=""
 	local run_started=""
 	local phase_started=""
 	local preparation_rc=0
@@ -597,8 +598,149 @@ _full_loop_release_run_new() {
 	_full_loop_release_prepare_version_manager "$repo" "$source_pr" "$release_path" "$release_type" || return 1
 	version_manager="$_FULL_LOOP_RELEASE_VERSION_MANAGER"
 	phase_started=$(_full_loop_release_timing_start release-run-version-manager)
+	_full_loop_release_publish_detached "$repo" "$source_pr" "$release_type" "$deployment_scope" \
+		"$release_path" "$version_manager" "$run_started" "$phase_started" || release_rc=$?
+	return "$release_rc"
+}
+
+# GH#42820: the version manager is the fenced publication critical section
+# (sign the tag, stage the tag ref, push the protected branch, open the release
+# PR). It runs in a publisher subshell that ignores HUP, INT and TERM (inherited
+# by every child), so the death of this launcher, a terminal hangup, Ctrl-C or a
+# bounded operation's SIGTERM cannot strand the lane in publication-committing.
+# Only SIGKILL stops it; an OpenCode bounded operation sends that after its
+# kill_grace_seconds. Publisher exit: 0 published, 8 queued, other values failed.
+_full_loop_release_publish_detached() {
+	local repo="$1"
+	local source_pr="$2"
+	local release_type="$3"
+	local deployment_scope="$4"
+	local release_path="$5"
+	local version_manager="$6"
+	local run_started="$7"
+	local phase_started="$8"
+	local state_dir="" publisher_pid="" publisher_rc=0 git_dir=""
+	local saved_release="$_FULL_LOOP_RELEASE_PATH"
+	local saved_control="$_FULL_LOOP_RELEASE_CONTROL_PATH"
+	local saved_preparation="$_FULL_LOOP_RELEASE_PREPARATION_PATH"
+	# Private logs live in the worktree's Git metadata: the version manager
+	# never sees them, and retiring the worktree removes them.
+	git_dir=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR \
+		git -C "$release_path" rev-parse --absolute-git-dir 2>/dev/null) || git_dir=""
+	if [[ "$git_dir" == /* && -d "$git_dir" ]]; then
+		state_dir=$(mktemp -d "$git_dir/aidevops-publisher.XXXXXX") || state_dir=""
+	fi
+	if [[ -z "$state_dir" ]]; then
+		printf 'RELEASE_PUBLISHER=unavailable (no private publisher log); the version manager was not started\n' >&2
+		_full_loop_release_finish_publication "$repo" "$source_pr" "$release_type" "$release_path" 1 \
+			"$run_started" "$phase_started"
+		return $?
+	fi
 	(
 		trap - EXIT
+		trap '' HUP INT TERM
+		exec </dev/null >>"$state_dir/stdout.log" 2>>"$state_dir/stderr.log"
+		publisher_exit=0
+		_full_loop_release_publisher_run "$repo" "$source_pr" "$release_type" "$deployment_scope" \
+			"$release_path" "$version_manager" "$run_started" "$phase_started" "$state_dir" "$$" ||
+			publisher_exit=$?
+		exit "$publisher_exit"
+	) &
+	publisher_pid=$!
+	# Whichever process outlives the other cleans up: this launcher's EXIT trap
+	# must never retire worktrees that a running publisher still uses.
+	_FULL_LOOP_RELEASE_PATH=""
+	_FULL_LOOP_RELEASE_CONTROL_PATH=""
+	_FULL_LOOP_RELEASE_PREPARATION_PATH=""
+	# A bounded operation grants kill_grace_seconds only while its command (this
+	# launcher, exec'd by `aidevops release`) lives: defer HUP/INT/TERM here too.
+	_FULL_LOOP_RELEASE_DEFERRED_SIGNAL=""
+	trap '_FULL_LOOP_RELEASE_DEFERRED_SIGNAL=HUP' HUP
+	trap '_FULL_LOOP_RELEASE_DEFERRED_SIGNAL=INT' INT
+	trap '_FULL_LOOP_RELEASE_DEFERRED_SIGNAL=TERM' TERM
+	_full_loop_release_open_publisher_gate "$repo" "$source_pr" "$state_dir" "$publisher_pid" ||
+		: >"$state_dir/abort"
+	_full_loop_release_relay_publisher "$state_dir" "$publisher_pid" || true
+	while :; do
+		publisher_rc=0
+		wait "$publisher_pid" || publisher_rc=$?
+		# A deferred signal interrupts wait with a status above 128.
+		[[ "$publisher_rc" -gt 128 ]] && kill -0 "$publisher_pid" 2>/dev/null && continue
+		break
+	done
+	trap - HUP INT TERM
+	[[ -z "$_FULL_LOOP_RELEASE_DEFERRED_SIGNAL" ]] ||
+		printf 'RELEASE_PUBLISHER deferred SIG%s until the publication critical section finished\n' \
+			"$_FULL_LOOP_RELEASE_DEFERRED_SIGNAL" >&2 || true
+	_FULL_LOOP_RELEASE_PATH="$saved_release"
+	_FULL_LOOP_RELEASE_CONTROL_PATH="$saved_control"
+	_FULL_LOOP_RELEASE_PREPARATION_PATH="$saved_preparation"
+	if [[ ! -e "$state_dir/vm-exit" ]]; then
+		# The version manager never returned: it was refused, never started, or
+		# was killed. Record the failure exactly as a failed version manager.
+		_full_loop_release_finish_publication "$repo" "$source_pr" "$release_type" "$release_path" 1 \
+			"$run_started" "$phase_started"
+		return $?
+	fi
+	case "$publisher_rc" in
+	0 | 8) return "$publisher_rc" ;;
+	esac
+	return 1
+}
+
+# Wait until the publisher ignores signals, bind its identity to the fenced
+# lane, then let it run. Returns 1 (and the caller aborts it) on any refusal.
+#aidevops:trust-boundary
+_full_loop_release_open_publisher_gate() {
+	local repo="$1"
+	local source_pr="$2"
+	local state_dir="$3"
+	local publisher_pid="$4"
+	local waited=0 publisher=""
+	until [[ -e "$state_dir/ready" ]]; do
+		kill -0 "$publisher_pid" 2>/dev/null || return 1
+		[[ "$waited" -lt 300 ]] || return 1
+		sleep 0.1
+		waited=$((waited + 1))
+	done
+	if publisher=$(_release_lane_process_capture "$publisher_pid"); then
+		if ! release_lane_bind_publisher "$repo" "$source_pr" "$publisher"; then
+			printf 'RELEASE_PUBLISHER=refused (the fenced lane changed before the publisher identity was recorded)\n' >&2
+			return 1
+		fi
+		printf 'RELEASE_PUBLISHER pid=%s state=signal-immune\n' "$publisher_pid"
+	else
+		printf 'RELEASE_PUBLISHER pid=%s identity=unrecorded; liveness reports only this launcher\n' "$publisher_pid" >&2
+	fi
+	: >"$state_dir/go"
+	return 0
+}
+
+# Runs inside the signal-immune publisher subshell.
+_full_loop_release_publisher_run() {
+	local repo="$1"
+	local source_pr="$2"
+	local release_type="$3"
+	local deployment_scope="$4"
+	local release_path="$5"
+	local version_manager="$6"
+	local run_started="$7"
+	local phase_started="$8"
+	local state_dir="$9"
+	local launcher_pid="${10}"
+	local release_rc=0 finish_rc=0
+	: >"$state_dir/ready" || return 1
+	while [[ ! -e "$state_dir/go" ]]; do
+		[[ ! -e "$state_dir/abort" ]] || return 1
+		if ! kill -0 "$launcher_pid" 2>/dev/null && [[ ! -e "$state_dir/go" ]]; then
+			# The launcher died before binding this publisher to the lane:
+			# nothing was published, and the dead executor stays recoverable.
+			cleanup_release_worktree 1
+			return 1
+		fi
+		sleep 0.1
+	done
+	(
 		cd "$release_path" || exit 1
 		AIDEVOPS_RELEASE_INTENT_TRUSTED=1 \
 			AIDEVOPS_RELEASE_SNAPSHOT_SHA="$_FULL_LOOP_RESOLVED_SOURCE_MERGE" \
@@ -607,6 +749,57 @@ _full_loop_release_run_new() {
 			bash "$version_manager" release "$release_type" --source-pr "$source_pr" \
 			--expected-sources "$_FULL_LOOP_RESOLVED_EXPECTED_SOURCES"
 	) || release_rc=$?
+	printf '%s\n' "$release_rc" >"$state_dir/vm-exit" || true
+	_full_loop_release_finish_publication "$repo" "$source_pr" "$release_type" "$release_path" \
+		"$release_rc" "$run_started" "$phase_started" || finish_rc=$?
+	# A live launcher relays the last output, then cleans up as before.
+	kill -0 "$launcher_pid" 2>/dev/null || cleanup_release_worktree "$finish_rc"
+	return "$finish_rc"
+}
+
+# Relay the publisher's private logs until it exits; the last pass follows exit.
+_full_loop_release_relay_publisher() {
+	local state_dir="$1"
+	local publisher_pid="$2"
+	local out_offset=0 err_offset=0 running=true
+	while [[ "$running" == true ]]; do
+		kill -0 "$publisher_pid" 2>/dev/null || running=false
+		_full_loop_release_relay_log "$state_dir/stdout.log" "$out_offset"
+		out_offset="$_FULL_LOOP_RELEASE_RELAY_OFFSET"
+		_full_loop_release_relay_log "$state_dir/stderr.log" "$err_offset" >&2
+		err_offset="$_FULL_LOOP_RELEASE_RELAY_OFFSET"
+		[[ "$running" == false ]] || sleep 1
+	done
+	return 0
+}
+
+_FULL_LOOP_RELEASE_RELAY_OFFSET=0
+_full_loop_release_relay_log() {
+	local log_file="$1"
+	local offset="$2"
+	local size=""
+	_FULL_LOOP_RELEASE_RELAY_OFFSET="$offset"
+	[[ -f "$log_file" ]] || return 0
+	size=$(wc -c <"$log_file" | tr -d '[:space:]') || return 0
+	[[ "$size" =~ ^[0-9]+$ && "$size" -gt "$offset" ]] || return 0
+	# head bounds the read to the measured size; tail consumes all of it.
+	head -c "$size" "$log_file" | tail -c "+$((offset + 1))" || true
+	_FULL_LOOP_RELEASE_RELAY_OFFSET="$size"
+	return 0
+}
+
+# Lane transition and evidence for one version-manager outcome. The publisher
+# runs this itself, so it completes even after the launcher has died.
+_full_loop_release_finish_publication() {
+	local repo="$1"
+	local source_pr="$2"
+	local release_type="$3"
+	local release_path="$4"
+	local release_rc="$5"
+	local run_started="$6"
+	local phase_started="$7"
+	local attempted_tag=""
+	local evidence_release_type=""
 	if [[ "$release_rc" -eq 8 ]]; then
 		_full_loop_release_timing_finish release-run-version-manager "$phase_started" queued
 		local queued_tag=""
