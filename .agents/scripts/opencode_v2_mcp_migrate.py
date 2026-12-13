@@ -20,6 +20,7 @@ from opencode_v2_jsonc import resolve_v1_opencode_config  # noqa: E402
 from opencode_v2_mcp_audit import (  # noqa: E402
     atomic_write_json_private,
     create_backup,
+    describe_loopback_service_error,
     diff_v1_user_mcps,
     load_loopback_service,
     load_registry_mcp_names,
@@ -108,7 +109,8 @@ def _print_audit(
 def _probe_migrated_locals(local_servers: list[str], service_path: Path) -> None:
     service = load_loopback_service(service_path)
     if service is None:
-        print("V2 service offline — start/restart opencode2 to verify local MCP connections.")
+        msg = describe_loopback_service_error(service_path, "probing local MCP connections")
+        print(msg if "non-loopback host" in msg else "V2 service offline — start/restart opencode2 to verify local MCP connections.")
         return
     base_url, headers = service
     print("Local MCP connection probe (connect -> disconnect):")

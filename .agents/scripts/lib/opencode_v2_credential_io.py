@@ -22,6 +22,7 @@ from urllib.request import Request, urlopen
 from opencode_v2_jsonc import read_regular_jsonc
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_WILDCARD_TO_LOOPBACK = {"0.0.0.0": "127.0.0.1", "::": "[::1]"}
 BRIDGED_OAUTH_PROVIDERS = frozenset({"anthropic", "openai", "xai"})
 
 
@@ -47,20 +48,68 @@ def read_regular_json(path: Path) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
+def _normalize_loopback_url(raw_url: str) -> str | None:
+    """Normalize a loopback or wildcard V2 service URL to an explicit loopback base URL."""
+    cleaned = raw_url.strip()
+    parsed = urlparse(cleaned)
+    # #aidevops:trust-boundary: never send Basic auth or API keys off loopback,
+    # and reject embedded userinfo, query/fragment components, or invalid ports.
+    if (
+        parsed.scheme not in ("http", "https")
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+    ):
+        return None
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    host = parsed.hostname
+    if host in _LOOPBACK_HOSTS:
+        return cleaned.rstrip("/")
+    mapped = _WILDCARD_TO_LOOPBACK.get(host or "")
+    if mapped is None or port is None:
+        return None
+    path = parsed.path.rstrip("/")
+    return f"{parsed.scheme}://{mapped}:{port}{path}"
+
+
 def load_loopback_service(service_path: Path) -> tuple[str, dict[str, str]] | None:
     """Return (base_url, headers) for a verified loopback V2 service, else None."""
     data = read_regular_json(service_path) or {}
     raw_url = data.get("url") if isinstance(data.get("url"), str) else ""
-    parsed = urlparse(raw_url.strip())
-    # #aidevops:trust-boundary: never send Basic auth or API keys off loopback.
-    if parsed.scheme not in ("http", "https") or parsed.hostname not in _LOOPBACK_HOSTS:
+    base_url = _normalize_loopback_url(raw_url)
+    if base_url is None:
         return None
     headers = {"Accept": "application/json"}
     password = data.get("password")
     if isinstance(password, str) and password:
         token = base64.b64encode(f"opencode:{password}".encode("utf-8")).decode("ascii")
         headers["Authorization"] = f"Basic {token}"
-    return raw_url.strip().rstrip("/"), headers
+    return base_url, headers
+
+
+def describe_loopback_service_error(service_path: Path, action: str) -> str:
+    """Return an actionable message distinguishing offline vs non-loopback V2 service binds."""
+    data = read_regular_json(service_path) or {}
+    raw_url = data.get("url") if isinstance(data.get("url"), str) else ""
+    cleaned = raw_url.strip()
+    parsed = urlparse(cleaned)
+    host = parsed.hostname
+    if (
+        cleaned
+        and parsed.scheme in ("http", "https")
+        and host
+        and host not in _LOOPBACK_HOSTS
+        and host not in _WILDCARD_TO_LOOPBACK
+    ):
+        return (
+            f"V2 service is bound to non-loopback host ({host}); refusing to send credentials off loopback. "
+            f"Run this step before setting a mesh/interface hostname, or run `opencode2 service unset hostname` temporarily before {action}."
+        )
+    return f"V2 service is offline or not on loopback; start opencode2 before {action}."
 
 
 def fetch_v2_integrations(

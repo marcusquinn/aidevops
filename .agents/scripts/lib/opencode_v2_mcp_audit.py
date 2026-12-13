@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import base64
 from datetime import datetime
 import json
 import os
@@ -14,12 +13,15 @@ import shutil
 import tempfile
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlparse
+from urllib.parse import quote
 from urllib.request import Request, urlopen
 
+from opencode_v2_credential_io import (
+    describe_loopback_service_error as describe_loopback_service_error,
+    load_loopback_service as load_loopback_service,
+)
 from opencode_v2_jsonc import read_regular_jsonc
 
-_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _REGISTRY_NAME_RE = re.compile(r"""\bname:\s*["']([^"']+)["']""")
 
 
@@ -129,22 +131,6 @@ def uses_aidevops_secret(entry: dict[str, Any]) -> bool:
         return False
     joined = " ".join(str(part) for part in cmd)
     return "aidevops secret" in joined or "secret-helper.sh" in joined
-
-
-def load_loopback_service(service_path: Path) -> tuple[str, dict[str, str]] | None:
-    """Return (base_url, headers) for a verified loopback V2 service, else None."""
-    data = read_regular_json(service_path) or {}
-    raw_url = data.get("url") if isinstance(data.get("url"), str) else ""
-    parsed = urlparse(raw_url.strip())
-    # #aidevops:trust-boundary: only talk to loopback V2 service endpoints.
-    if parsed.scheme not in ("http", "https") or parsed.hostname not in _LOOPBACK_HOSTS:
-        return None
-    headers = {"Accept": "application/json"}
-    password = data.get("password")
-    if isinstance(password, str) and password:
-        token = base64.b64encode(f"opencode:{password}".encode("utf-8")).decode("ascii")
-        headers["Authorization"] = f"Basic {token}"
-    return raw_url.strip().rstrip("/"), headers
 
 
 def probe_local_mcp_connect(name: str, base_url: str, headers: dict[str, str]) -> str:

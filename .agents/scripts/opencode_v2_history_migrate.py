@@ -31,6 +31,7 @@ from opencode_v2_history_audit import audit_sources, print_audit  # noqa: E402
 from opencode_v2_history_import import ImportContext, import_one_db  # noqa: E402
 from opencode_v2_history_io import (  # noqa: E402
     backup_v2_db,
+    describe_loopback_service_error,
     existing_v2_session_ids,
     load_json_file,
     load_loopback_service,
@@ -121,7 +122,7 @@ def _run_migrate(
     service_path = Path(args.service_json).expanduser() if args.service_json else _default_service_json()
     service = load_loopback_service(service_path)
     if service is None:
-        print("V2 service is offline or not on loopback; start opencode2 before migrating history.", file=sys.stderr)
+        print(describe_loopback_service_error(service_path, "migrating history"), file=sys.stderr)
         return 1
     if v2_db is not None and v2_db.is_file():
         print(f"V2 SQLite backup written: {backup_v2_db(v2_db)}")

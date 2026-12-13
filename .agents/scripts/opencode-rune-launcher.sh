@@ -189,6 +189,22 @@ PY
 	return $?
 }
 
+# #aidevops:trust-boundary — normalize wildcard bind addresses (0.0.0.0 / [::])
+# to explicit loopback endpoints so OPENCODE_SERVER_PASSWORD never leaves loopback.
+rune_normalize_loopback_url() {
+	local url="$1"
+	if [[ "$url" =~ ^http://0\.0\.0\.0:([0-9]+)(/.*)?$ ]]; then
+		printf 'http://127.0.0.1:%s%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+		return 0
+	fi
+	if [[ "$url" =~ ^http://\[::\]:([0-9]+)(/.*)?$ ]]; then
+		printf 'http://[::1]:%s%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+		return 0
+	fi
+	printf '%s\n' "$url"
+	return 0
+}
+
 # #aidevops:trust-boundary — the password is only ever handed to loopback URLs.
 rune_url_is_loopback() {
 	local url="$1"
@@ -201,12 +217,14 @@ read_v2_service_endpoint() {
 	local file="$1"
 	local url="" password="" pid="" version=""
 	RUNE_URL="" RUNE_PASSWORD="" RUNE_PID="" RUNE_VERSION=""
-	[[ -f "$file" ]] || return 1
+	# #aidevops:trust-boundary: refuse symlinked service.json files.
+	[[ -f "$file" && ! -L "$file" ]] || return 1
 	url=$(_service_json_field "$file" url || true)
 	password=$(_service_json_field "$file" password || true)
 	pid=$(_service_json_field "$file" pid || true)
 	version=$(_service_json_field "$file" version || true)
 	[[ -n "$url" && -n "$password" ]] || return 1
+	url=$(rune_normalize_loopback_url "$url")
 	if ! rune_url_is_loopback "$url"; then
 		return 2
 	fi
@@ -225,7 +243,7 @@ ensure_v2_service_ready() {
 	file=$(v2_service_json_path)
 	read_v2_service_endpoint "$file" && return 0 || rc=$?
 	if ((rc == 2)); then
-		print_error "Refusing non-loopback url in ${file}; the service password is only sent to loopback servers"
+		print_error "Refusing non-loopback url in ${file}; the service password is only sent to loopback servers (use 'opencode2 service set hostname 0.0.0.0' or 'opencode2 service unset hostname')"
 		return 1
 	fi
 	if [[ "$dry_run" == "1" ]]; then
@@ -380,7 +398,7 @@ cmd_rune_status() {
 	read_v2_service_endpoint "$file" || rc=$?
 	case "$rc" in
 	0) printf 'service: live url=%s pid=%s version=%s\n' "$RUNE_URL" "$RUNE_PID" "${RUNE_VERSION:-unknown}" ;;
-	2) printf 'service: unsafe (non-loopback url refused)\n' ;;
+	2) printf 'service: unsafe (non-loopback url refused; run '\''opencode2 service unset hostname'\'' or bind 0.0.0.0)\n' ;;
 	*) printf 'service: not running (start with: aidevops opencode-rune)\n' ;;
 	esac
 	if rune_is_macos; then

@@ -321,10 +321,51 @@ NON_LOOPBACK_SVC="${TMP_DIR}/non-loopback-service.json"
 cat >"$NON_LOOPBACK_SVC" <<'JSON'
 {"url": "http://192.0.2.10:4096", "password": "remote-password"}
 JSON
-if python3 "$MIGRATE_PY" --v1-auth "$V1_AUTH" --service-json "$NON_LOOPBACK_SVC" migrate --yes >/dev/null 2>&1; then
-	fail "Non-loopback service.json was not rejected"
+non_loopback_out=$(python3 "$MIGRATE_PY" --v1-auth "$V1_AUTH" --service-json "$NON_LOOPBACK_SVC" migrate --yes 2>&1) && fail "Non-loopback service.json was not rejected" || {
+	if grep -q 'opencode2 service unset hostname' <<<"$non_loopback_out"; then
+		pass "Non-loopback service.json rejected with actionable guidance"
+	else
+		fail "Non-loopback rejection lacked actionable guidance: $non_loopback_out"
+	fi
+}
+
+# Wildcard binds (0.0.0.0 / [::]) normalize to loopback; mesh IP & userinfo stay refused.
+if python3 - "${AGENTS_SCRIPTS_DIR}/lib" "$TMP_DIR" <<'PY'
+import json, sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+from opencode_v2_credential_io import describe_loopback_service_error, load_loopback_service
+from opencode_v2_mcp_audit import load_loopback_service as mcp_load_loopback_service
+
+assert load_loopback_service is mcp_load_loopback_service, "load_loopback_service should be shared"
+tmp = Path(sys.argv[2])
+
+svc_v4 = tmp / "wildcard-v4.json"
+svc_v4.write_text(json.dumps({"url": "http://0.0.0.0:4096/", "password": "pw"}), encoding="utf-8")
+res_v4 = load_loopback_service(svc_v4)
+assert res_v4 is not None and res_v4[0] == "http://127.0.0.1:4096", res_v4
+
+svc_v6 = tmp / "wildcard-v6.json"
+svc_v6.write_text(json.dumps({"url": "http://[::]:4096", "password": "pw"}), encoding="utf-8")
+res_v6 = load_loopback_service(svc_v6)
+assert res_v6 is not None and res_v6[0] == "http://[::1]:4096", res_v6
+
+svc_mesh = tmp / "mesh.json"
+svc_mesh.write_text(json.dumps({"url": "http://100.64.0.5:4096", "password": "pw"}), encoding="utf-8")
+assert load_loopback_service(svc_mesh) is None
+err = describe_loopback_service_error(svc_mesh, "migrating history")
+assert "100.64.0.5" in err and "opencode2 service unset hostname" in err, err
+
+svc_userinfo = tmp / "userinfo.json"
+userinfo_url = "http://" + "alice" + "@0.0.0.0:4096"
+svc_userinfo.write_text(json.dumps({"url": userinfo_url, "password": "pw"}), encoding="utf-8")
+assert load_loopback_service(svc_userinfo) is None
+PY
+then
+	pass "Shared load_loopback_service normalizes 0.0.0.0/[::] and refuses mesh IP and userinfo"
 else
-	pass "Non-loopback service.json rejected"
+	fail "Wildcard normalization / mesh refusal unit assertions failed"
 fi
 
 # ---------------------------------------------------------------------------
