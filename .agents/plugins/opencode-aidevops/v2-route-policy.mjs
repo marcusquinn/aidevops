@@ -51,41 +51,42 @@ export function isV2PrimaryTurn(event, {compaction = false} = {}) {
   return !NON_PRIMARY_AGENTS.has(event?.agent || "");
 }
 
+function rememberRootSession(roots, sessionID, isRoot) {
+  if (!sessionID) return;
+  roots.delete(sessionID);
+  roots.set(sessionID, isRoot);
+  if (roots.size > 512) roots.delete(roots.keys().next().value);
+}
+
+async function resolveRootSession(ctx, roots, sessionID) {
+  if (!sessionID) return true;
+  if (roots.has(sessionID)) return roots.get(sessionID);
+  try {
+    const result = await ctx?.session?.get?.({sessionID});
+    const session = result && typeof result === "object" && "data" in result ? result.data : result;
+    if (session && typeof session === "object" && !session.error) {
+      const isRoot = !session.parentID;
+      rememberRootSession(roots, sessionID, isRoot);
+      return isRoot;
+    }
+  } catch {
+    // Fail closed on lookup error so a root session cannot bypass the bound route.
+  }
+  return true;
+}
+
 export function createV2RemoteRouteGuard({assertRoute, ctx, remoteInteractive}) {
   const roots = new Map();
-  const remember = (sessionID, isRoot) => {
-    if (!sessionID) return;
-    roots.delete(sessionID);
-    roots.set(sessionID, isRoot);
-    if (roots.size > 512) roots.delete(roots.keys().next().value);
-  };
-  const isRootSession = async (sessionID) => {
-    if (!sessionID) return true;
-    if (roots.has(sessionID)) return roots.get(sessionID);
-    try {
-      const result = await ctx?.session?.get?.({sessionID});
-      const session = result && typeof result === "object" && "data" in result ? result.data : result;
-      if (session && typeof session === "object" && !session.error) {
-        const isRoot = !session.parentID;
-        remember(sessionID, isRoot);
-        return isRoot;
-      }
-    } catch {
-      // Fail closed on lookup error so a root session cannot bypass the bound route.
-    }
-    return true;
-  };
   return {
     handleEvent(event) {
       const id = event?.data?.sessionID;
-      if (!id) return;
-      if (event.type === "session.created") remember(id, !event.data.parentID);
-      else if (event.type === "session.deleted") roots.delete(id);
+      if (id && event.type === "session.created") rememberRootSession(roots, id, !event.data.parentID);
+      else if (id && event.type === "session.deleted") roots.delete(id);
     },
     async assertEvent(event, options = {}) {
       const enforceRemoteRoot = Boolean(
         assertRoute.remoteRoute && remoteInteractive && isV2PrimaryTurn(event, options)
-        && await isRootSession(event?.sessionID),
+        && await resolveRootSession(ctx, roots, event?.sessionID),
       );
       assertRoute(event?.model, {enforceRemoteRoot, agent: event?.agent});
     },
