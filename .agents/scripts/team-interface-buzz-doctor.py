@@ -28,6 +28,7 @@ from buzz_doctor_telemetry import (  # noqa: E402
 from buzz_doctor_worktrees import (  # noqa: E402
     check_registry_reuse,
     expand_path,
+    parse_worktree_members,
     parse_worktree_status,
     run_worktree_helper,
 )
@@ -35,9 +36,12 @@ from buzz_doctor_worktrees import (  # noqa: E402
 DEFAULT_WINDOW_HOURS = 24
 
 
-def _collect_worktree_findings(summary_only: bool) -> tuple[list[dict[str, Any]], list[str], bool]:
+def _collect_worktree_findings(
+    summary_only: bool,
+) -> tuple[list[dict[str, Any]], list[str], dict[str, str], bool]:
     wt_rc, wt_out, wt_err = run_worktree_helper(["status"], timeout=3.0 if summary_only else 5.0)
     wt_findings, worktrees, has_unlocked = parse_worktree_status(wt_out)
+    member_by_worktree = parse_worktree_members(wt_out)
     if wt_rc not in {0, 1} and wt_err:
         wt_findings.append(
             {
@@ -49,7 +53,7 @@ def _collect_worktree_findings(summary_only: bool) -> tuple[list[dict[str, Any]]
                 "action": "Run `aidevops buzz worktrees status`",
             }
         )
-    return wt_findings, worktrees, has_unlocked
+    return wt_findings, worktrees, member_by_worktree, has_unlocked
 
 
 def run_doctor(fix: bool, summary_only: bool, window_hours: int) -> dict[str, Any]:
@@ -57,7 +61,7 @@ def run_doctor(fix: bool, summary_only: bool, window_hours: int) -> dict[str, An
     agents_dir = expand_path(
         os.environ.get("AIDEVOPS_BUZZ_AGENTS_DIR", str(home / ".aidevops" / "agents"))
     )
-    wt_findings, worktrees, has_unlocked = _collect_worktree_findings(summary_only)
+    wt_findings, worktrees, member_by_worktree, has_unlocked = _collect_worktree_findings(summary_only)
     proc_findings, repair_targets = check_acp_processes(agents_dir)
     plugin_findings = check_plugin_version(home, agents_dir)
 
@@ -67,12 +71,20 @@ def run_doctor(fix: bool, summary_only: bool, window_hours: int) -> dict[str, An
         if has_unlocked:
             _, wt_out, _ = run_worktree_helper(["status"], timeout=5.0)
             wt_findings, worktrees, _ = parse_worktree_status(wt_out)
+            member_by_worktree = parse_worktree_members(wt_out)
         if repair_targets and not os.environ.get("AIDEVOPS_BUZZ_DOCTOR_PROCESS_FIXTURE", "").strip():
             proc_findings, _ = check_acp_processes(agents_dir)
 
     registry_findings = [] if summary_only else check_registry_reuse(worktrees, home)
     telemetry_findings, telemetry_stats = (
-        ([], {}) if summary_only else check_shard_telemetry(home, window_hours)
+        ([], {})
+        if summary_only
+        else check_shard_telemetry(
+            home,
+            window_hours,
+            worktrees=worktrees,
+            member_by_worktree=member_by_worktree,
+        )
     )
     findings = [*wt_findings, *registry_findings, *proc_findings, *plugin_findings, *telemetry_findings]
     deduplicated = False if summary_only else deduplicate_alert_state(home, findings)

@@ -274,6 +274,183 @@ exit 1
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         self.assertNotIn("minBuzzVersion", manifest)
 
+    def _setup_v2_runtime(
+        self, default_model: str, pins: dict[str, str] | None = None
+    ) -> Path:
+        v2_root = self.home / ".aidevops" / "runtimes" / "opencode-v2"
+        v2_cfg_dir = v2_root / "config" / "opencode"
+        v2_db = v2_root / "data" / "opencode" / "opencode.db"
+        v2_cfg_dir.mkdir(parents=True, exist_ok=True)
+        v2_db.parent.mkdir(parents=True, exist_ok=True)
+        (v2_cfg_dir / "opencode.json").write_text(
+            json.dumps({"default_agent": "Build+", "model": default_model}),
+            encoding="utf-8",
+        )
+        if pins is not None:
+            pins_file = self.home / ".config" / "aidevops" / "buzz-model-pins.json"
+            pins_file.parent.mkdir(parents=True, exist_ok=True)
+            pins_file.write_text(
+                json.dumps({"version": 1, "pins": pins}),
+                encoding="utf-8",
+            )
+        return v2_db
+
+    def _seed_v2_drift_db(self, v2_db: Path, sentinel: str) -> None:
+        live_wt = self.root / "wt-live"
+        unrelated_dir = self.root / "other-project"
+        unrelated_dir.mkdir(exist_ok=True)
+        now_ms = int(time.time() * 1000)
+        conn = sqlite3.connect(str(v2_db))
+        conn.execute("CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, tokens_input INTEGER)")
+        conn.execute("CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, time_created INTEGER, data TEXT)")
+        conn.executemany(
+            "INSERT INTO session_v2 (id, parent_id, directory, tokens_input) VALUES (?, ?, ?, ?)",
+            [
+                ("ses_buzz_root", None, str(live_wt), 1000),
+                ("ses_buzz_child", "ses_buzz_root", str(live_wt), 200),
+                ("ses_tui_other", None, str(unrelated_dir), 99999),
+            ],
+        )
+        root_tools = [
+            {"type": "text", "text": sentinel},
+            {"type": "tool", "name": "bash", "state": {"status": "error", "error": "BLOCKED by policy: bad"}},
+            {"type": "tool", "name": "bash", "state": {"status": "error", "error": "BLOCKED by policy: bad2"}},
+            {"type": "tool", "name": "bash", "state": {"status": "error", "error": "BLOCKED by policy: bad3"}},
+            {"type": "tool", "name": "read", "state": {"status": "completed", "output": sentinel}},
+        ]
+        rows = [
+            (
+                "msg_root_1",
+                "ses_buzz_root",
+                "assistant",
+                now_ms,
+                json.dumps(
+                    {
+                        "agent": "Build+",
+                        "model": {"providerID": "anthropic", "id": "claude-opus-4-7", "variant": "high"},
+                        "tokens": {"input": 4200, "cache": {"read": 800, "write": 100}},
+                        "content": root_tools,
+                    }
+                ),
+            ),
+            (
+                "msg_child_1",
+                "ses_buzz_child",
+                "assistant",
+                now_ms,
+                json.dumps(
+                    {
+                        "agent": "research-only",
+                        "model": {"providerID": "anthropic", "id": "claude-haiku-4-5"},
+                        "tokens": {"input": 500},
+                        "content": [{"type": "tool", "name": "read", "state": {"status": "completed"}}],
+                    }
+                ),
+            ),
+            (
+                "msg_other_1",
+                "ses_tui_other",
+                "assistant",
+                now_ms,
+                json.dumps(
+                    {
+                        "agent": "Build+",
+                        "model": {"providerID": "xai", "id": "grok"},
+                        "content": [{"type": "tool", "name": "bash", "state": {"status": "error", "error": "BLOCKED: ignore"}}],
+                    }
+                ),
+            ),
+        ]
+        for idx in range(3):
+            rows.append(
+                (
+                    f"msg_sys_{idx}",
+                    "ses_buzz_root",
+                    "system",
+                    now_ms,
+                    json.dumps(
+                        {
+                            "description": "Instructions updated: core/instructions",
+                            "metadata": {"notice": "instructions"},
+                            "text": f"Instructions updated {sentinel}",
+                        }
+                    ),
+                )
+            )
+        conn.executemany(
+            "INSERT INTO session_message (id, session_id, type, time_created, data) VALUES (?, ?, ?, ?, ?)",
+            rows,
+        )
+        conn.commit()
+        conn.close()
+
+    def test_scans_shared_v2_db_telemetry_route_drift_and_instruction_reloads(self) -> None:
+        v2_db = self._setup_v2_runtime("openai/gpt-5.4", {"build-plus-test": "openai/gpt-5.4"})
+        sentinel = "PRIVATE_CONVERSATION_BODY_MUST_NOT_APPEAR"
+        self._seed_v2_drift_db(v2_db, sentinel)
+
+        rc, out, err = self._run("--json")
+        self.assertEqual(rc, 1, err)
+        self.assertNotIn(sentinel, out)
+        data = json.loads(out)
+        telemetry = data["telemetry"]
+        self.assertTrue(telemetry["v2_db_scanned"])
+        self.assertEqual(telemetry["v2_sessions_scanned"], 2)
+        self.assertEqual(telemetry["v2_assistant_turns"], 2)
+        self.assertEqual(telemetry["v2_instruction_reloads"], 3)
+        self.assertEqual(telemetry["v2_input_tokens"], 5600)
+        self.assertEqual(telemetry["tool_calls"], 5)
+        self.assertEqual(telemetry["tool_errors"], 3)
+        self.assertEqual(telemetry["policy_blocks"], 3)
+        member = telemetry["v2_members"]["build-plus-test"]
+        self.assertEqual(member["observed_models"], ["anthropic/claude-opus-4-7"])
+        self.assertEqual(member["expected_model"], "openai/gpt-5.4")
+        summaries = [item["summary"] for item in data["findings"] if item["category"] == "telemetry"]
+        self.assertTrue(any("policy-blocked" in s for s in summaries), summaries)
+        self.assertTrue(any("unexpected route" in s and "anthropic/claude-opus-4-7" in s for s in summaries), summaries)
+        self.assertTrue(any("3 instruction reloads" in s for s in summaries), summaries)
+
+    def test_v2_db_healthy_when_root_matches_member_pin(self) -> None:
+        v2_db = self._setup_v2_runtime("anthropic/claude-opus-4-7", {"build-plus-test": "openai/gpt-5.4"})
+        now_ms = int(time.time() * 1000)
+        conn = sqlite3.connect(str(v2_db))
+        conn.execute("CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT)")
+        conn.execute("CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, time_created INTEGER, data TEXT)")
+        conn.execute("INSERT INTO session_v2 VALUES (?, ?, ?)", ("ses_pin_ok", "", str(self.root / "wt-live")))
+        conn.executemany(
+            "INSERT INTO session_message VALUES (?, ?, ?, ?, ?)",
+            [
+                (
+                    "msg_ok_1",
+                    "ses_pin_ok",
+                    "assistant",
+                    now_ms,
+                    json.dumps(
+                        {
+                            "agent": "Build+",
+                            "model": {"providerID": "openai", "id": "gpt-5.4"},
+                            "content": [{"type": "tool", "name": "read", "state": {"status": "completed"}}],
+                        }
+                    ),
+                ),
+                (
+                    "msg_comp_1",
+                    "ses_pin_ok",
+                    "assistant",
+                    now_ms,
+                    json.dumps({"agent": "compaction", "model": {"providerID": "openai", "id": "gpt-6-luna"}, "content": []}),
+                ),
+            ],
+        )
+        conn.commit()
+        conn.close()
+
+        rc, out, err = self._run("--json")
+        self.assertEqual(rc, 0, f"expected healthy ok=True, got: {out} err={err}")
+        data = json.loads(out)
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["telemetry"]["v2_members"]["build-plus-test"]["expected_model"], "openai/gpt-5.4")
+
 
 if __name__ == "__main__":
     unittest.main()
