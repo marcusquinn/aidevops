@@ -206,7 +206,7 @@ _parse_run_args() {
 			shift 2
 			;;
 		--runtime)
-			# Explicit runtime override: "opencode" (default), "claude", etc.
+			# Explicit runtime override: "opencode" (default), "claude", "agy" (alias "antigravity").
 			headless_runtime="${2:-}"
 			shift 2
 			;;

@@ -107,6 +107,7 @@ sudo apparmor_parser -R /etc/apparmor.d/agy && sudo rm /etc/apparmor.d/agy
 **Antigravity desktop App (snap / tarball):** The desktop App hits the same Ubuntu `userns`
 restriction and needs a separate AppArmor profile pointing at its own resolved binary path.
 
-## OpenCode consultant subagent
+## OpenCode consultant subagent and headless runtime
 
-OpenCode sessions can invoke `agy` as a quota-aware, read-only consultant subagent (`aidevops_agy_consult`, behind `aidevops_on_demand` in V1 and Code Mode deferred in V2) with canonical tier routing and main-agent domain seed alignment. See `reference/agy-consultant.md`.
+- **Interactive OpenCode subagent:** OpenCode sessions can invoke `agy` as a quota-aware consultant or Nano Banana image subagent (`aidevops_agy_consult`, behind `aidevops_on_demand` in V1 and Code Mode deferred in V2) with dual-pool (`gemini` / `third_party` / `auto`) routing and main-agent domain seed alignment.
+- **Headless runtime (`--runtime agy`):** `headless-runtime-helper.sh run --runtime agy` (alias `antigravity`) runs quota-checked headless `agy` workers (`--output-format stream-json`), and `AIDEVOPS_HEADLESS_AGY_FALLBACK=1` enables opt-in fallback when all OpenCode providers are exhausted (exit `75`). OpenCode stays the default runtime, and `local-only`, `--private-workload`, `triage`, and `model-replay` remain blocked from `agy`. See `reference/agy-consultant.md`.

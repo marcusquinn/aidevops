@@ -61,3 +61,11 @@ When invoked from OpenCode, `aidevops_agy_consult` forwards the active session's
   --resume <conversation_id> \
   --prompt "Challenge option 2 against our rollback constraints"
 ```
+
+## Headless worker dispatch (`headless-runtime-helper.sh`)
+
+OpenCode remains the default headless runtime. For explicit Antigravity worker runs or opt-in exhaustion fallback:
+
+- **Explicit runtime:** pass `--runtime agy` (alias `antigravity`) to `headless-runtime-helper.sh run`. Runs a zero-token preflight via `agy_consultant.py`, resolves the live tier model across `AIDEVOPS_AGY_PROVIDER_GROUP` (default `auto` — rotates across `gemini` and `third_party` pools), streams NDJSON (`--output-format stream-json`), stages large prompts via `--add-dir`, and isolates `AIDEVOPS_SESSION_BUS_DISABLE=1` and OpenCode session env.
+- **Opt-in OpenCode exhaustion fallback:** set `AIDEVOPS_HEADLESS_AGY_FALLBACK=1` so `worker`/`pulse` runs whose OpenCode providers are all backed off or exhausted (exit `75`) automatically fall back to quota-checked `--runtime agy`.
+- **Trust boundaries:** both paths fail closed (exit `64`) under `AIDEVOPS_RUNTIME_POLICY=local-only`, `--private-workload`, or restricted vault prompt metadata; public `triage` and `model-replay` remain OpenCode-only.
