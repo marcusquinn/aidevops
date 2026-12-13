@@ -101,13 +101,13 @@ def provider_signals(item, result):
     failure_reason = str(item.get('failure_reason') or '')
     provider_type = str(item.get('provider_error_type') or '')
     provider_status = str(item.get('provider_status') or '')
-    rate_limited = (
-        result in RATE_LIMIT_RESULTS
-        or provider_type in {'rate_limit', 'quota_exceeded'}
-        or provider_status == '429'
-        or 'rate_limit' in failure_reason
-        or 'quota_exceeded' in failure_reason
-    )
+    rate_limited = any((
+        result in RATE_LIMIT_RESULTS,
+        provider_type in {'rate_limit', 'quota_exceeded'},
+        provider_status == '429',
+        'rate_limit' in failure_reason,
+        'quota_exceeded' in failure_reason,
+    ))
     progressing = (
         result in {'watchdog_stall_continue', 'service_interruption_continue'}
         or str(item.get('activity_detected') or '0') == '1'

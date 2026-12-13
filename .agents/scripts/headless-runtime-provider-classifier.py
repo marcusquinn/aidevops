@@ -31,25 +31,20 @@ def structured_api_error(obj):
     if obj.get("type") != "error" or not isinstance(error, dict):
         return None
     error_name = error.get("name") or error.get("type")
-    if error_name == "ProviderAuthError":
-        # GH#40693: no credential for that provider in this process (for example
-        # a compaction pin outside the worker's scoped auth). Not a provider fault.
-        return {"credential_missing": True}
-    provider_event = provider_event_record(error_name, error)
-    if provider_event:
-        return provider_event
-    quota_event = structured_quota_error(error_name, error)
-    if quota_event:
-        return quota_event
+    direct = (
+        {"credential_missing": True}
+        if error_name == "ProviderAuthError"
+        else provider_event_record(error_name, error) or structured_quota_error(error_name, error)
+    )
+    if direct:
+        return direct
     data = error.get("data") if isinstance(error.get("data"), dict) else {}
     status = data.get("statusCode")
     if error_name != "APIError" or not isinstance(status, int) or isinstance(status, bool):
         return None
     body = data.get("responseBody")
-    body_kind = "unavailable"
-    if isinstance(body, str):
-        stripped = body.lstrip().lower()
-        body_kind = "html" if stripped.startswith(("<!doctype", "<html")) else "other"
+    stripped = body.lstrip().lower() if isinstance(body, str) else ""
+    body_kind = "unavailable" if not isinstance(body, str) else ("html" if stripped.startswith(("<!doctype", "<html")) else "other")
     return {
         "status": status,
         "message": data.get("message", "") if isinstance(data.get("message"), str) else "",
@@ -78,14 +73,9 @@ def collect(path):
     structured_errors = []
     for raw_line in path.read_text(errors="ignore").splitlines():
         line = raw_line.strip()
-        if not line:
-            continue
-        classified = classify_line(line)
-        if not classified:
-            continue
-        kind, value = classified
-        target = structured_errors if kind == "structured" else trusted_chunks
-        target.append(value)
+        classified = classify_line(line) if line else None
+        if classified:
+            (structured_errors if classified[0] == "structured" else trusted_chunks).append(classified[1])
     return trusted_chunks, structured_errors
 
 
@@ -117,31 +107,30 @@ def invalid_request_content(status, details):
     return status in INVALID_REQUEST_STATUSES and any(t in details for t in INVALID_REQUEST_TOKENS)
 
 
-def classify_structured(record):
-    if record.get("credential_missing"):
-        return CREDENTIAL_MISSING_RESULT
-    if "event_result" in record:
-        return record["event_result"]
-    status = record["status"]
-    details = f"{record['message']}\n{record['body']}".lower()
+def _classify_http_record(record, status, details):
     if structured_model_unavailable(record, details):
         return "model_unavailable", "model_unavailable", str(status), "structured_api_error|model_unavailable"
     if invalid_request_content(status, details):
         return INVALID_REQUEST_CONTENT_RESULT
     if status in (403, 429) and any(token in details for token in QUOTA_EVENT_MARKERS):
         return "quota_exceeded", "quota_exceeded", str(status), "structured_api_error|quota"
-    gateway_denied = status == 403 and (
-        record["body_kind"] == "html" or any(token in details for token in ("gateway", "proxy"))
-    )
-    if gateway_denied:
+    if status == 403 and (record["body_kind"] == "html" or any(t in details for t in ("gateway", "proxy"))):
         return "provider_error", "gateway_denied", "403", "structured_api_error|html_403"
-    result = STRUCTURED_STANDARD_RESULTS.get(status)
-    result = result or (
+    fallback = (
         ("provider_error", "server_error", str(status), "structured_api_error|5xx")
         if 500 <= status <= 599
         else ("provider_error", "api_error", str(status), "structured_api_error|http_status")
     )
-    return result
+    return STRUCTURED_STANDARD_RESULTS.get(status, fallback)
+
+
+def classify_structured(record):
+    if record.get("credential_missing"):
+        return CREDENTIAL_MISSING_RESULT
+    if "event_result" in record:
+        return record["event_result"]
+    details = f"{record['message']}\n{record['body']}".lower()
+    return _classify_http_record(record, record["status"], details)
 
 
 # Ordered: the first matching status wins, else 500.
