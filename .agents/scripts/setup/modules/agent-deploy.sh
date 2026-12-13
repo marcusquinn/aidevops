@@ -1564,6 +1564,63 @@ _deploy_stable_opencode_v2_plugin() {
 	return 0
 }
 
+# GH#42862: keep <v2-config>/opencode/AGENTS.md as a regular non-symlink file
+# updated only when AGENTS.md content changes, matching _deploy_stable_opencode_v2_plugin
+# so bundle swaps never change its resolved path in live OpenCode V2 sessions.
+_deploy_stable_opencode_v2_framework_guide() {
+	local agents_dir="$1"
+	local v2_root="${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}"
+	local v2_cfg_home="${AIDEVOPS_OPENCODE_V2_CONFIG_HOME:-${v2_root}/config}"
+	local v2_cfg_dir="${2:-${AIDEVOPS_OPENCODE_V2_CONFIG_DIR:-${v2_cfg_home}/opencode}}"
+	local guide_src="$agents_dir/AGENTS.md"
+	local guide_dst="$v2_cfg_dir/AGENTS.md"
+	local hash_file="$v2_cfg_dir/.AGENTS.md.aidevops-sha256"
+	local current_target="" src_sha="" dst_sha="" recorded_sha="" tmp_file="" tmp_hash=""
+
+	[[ -f "$guide_src" && -d "$v2_cfg_dir" ]] || return 0
+	if declare -F _setup_opencode_v2_link_framework_guide >/dev/null 2>&1; then
+		_setup_opencode_v2_link_framework_guide "$v2_cfg_dir" "$guide_src"
+		return $?
+	fi
+	if command -v shasum >/dev/null 2>&1; then
+		src_sha=$(shasum -a 256 "$guide_src" 2>/dev/null | awk '{print $1}') || src_sha=""
+	elif command -v sha256sum >/dev/null 2>&1; then
+		src_sha=$(sha256sum "$guide_src" 2>/dev/null | awk '{print $1}') || src_sha=""
+	fi
+	if [[ -L "$guide_dst" ]]; then
+		current_target=$(readlink "$guide_dst" 2>/dev/null || true)
+		[[ "$current_target" == "$HOME/.aidevops/"* ]] || return 0
+	elif [[ -e "$guide_dst" ]]; then
+		[[ -f "$guide_dst" ]] || return 0
+		if cmp -s "$guide_src" "$guide_dst"; then
+			return 0
+		fi
+		if [[ -f "$hash_file" && ! -L "$hash_file" ]]; then
+			IFS= read -r recorded_sha <"$hash_file" || recorded_sha=""
+		fi
+		if command -v shasum >/dev/null 2>&1; then
+			dst_sha=$(shasum -a 256 "$guide_dst" 2>/dev/null | awk '{print $1}') || dst_sha=""
+		elif command -v sha256sum >/dev/null 2>&1; then
+			dst_sha=$(sha256sum "$guide_dst" 2>/dev/null | awk '{print $1}') || dst_sha=""
+		fi
+		[[ -n "$recorded_sha" && -n "$dst_sha" && "$dst_sha" == "$recorded_sha" ]] || return 0
+	fi
+	tmp_file=$(mktemp "$v2_cfg_dir/.AGENTS.md.XXXXXX") || return 1
+	if ! cp "$guide_src" "$tmp_file" || ! chmod 644 "$tmp_file" || ! mv -f "$tmp_file" "$guide_dst"; then
+		rm -f "$tmp_file"
+		return 1
+	fi
+	if [[ -n "$src_sha" ]]; then
+		tmp_hash=$(mktemp "$v2_cfg_dir/.AGENTS.md.sha256.XXXXXX") || return 0
+		if printf '%s\n' "$src_sha" >"$tmp_hash" && chmod 644 "$tmp_hash" && mv -f "$tmp_hash" "$hash_file"; then
+			:
+		else
+			rm -f "$tmp_hash"
+		fi
+	fi
+	return 0
+}
+
 # GH#41057: carry private primary-agent root links (<name>.md -> custom/... or
 # draft/...) from the active tree into the staged bundle so activation is atomic
 # for existing agents. New/renamed agents are still added by the post-activation
@@ -1642,6 +1699,8 @@ deploy_aidevops_agents() {
 		print_warning "Failed to update stable Buzz plugin folder (~/.aidevops/plugins/buzz-aidevops)"
 	_time_agent_deploy_step _deploy_stable_opencode_v2_plugin "$target_dir" ||
 		print_warning "Failed to update stable OpenCode V2 plugin wrapper (~/.aidevops/plugins/opencode-aidevops/v2-plugin)"
+	_time_agent_deploy_step _deploy_stable_opencode_v2_framework_guide "$target_dir" ||
+		print_warning "Failed to update stable OpenCode V2 framework guide (AGENTS.md)"
 	_time_agent_deploy_step _install_canonical_git_guard_shim "$target_dir" || return 1
 	_time_agent_deploy_step _sync_agent_bin_shims "$target_dir" || return 1
 

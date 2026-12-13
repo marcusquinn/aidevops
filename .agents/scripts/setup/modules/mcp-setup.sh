@@ -764,31 +764,77 @@ _setup_opencode_plugins_auth_guidance() {
 	return 0
 }
 
+_setup_opencode_v2_file_sha256() {
+	local file="$1"
+	if command -v shasum >/dev/null 2>&1; then
+		shasum -a 256 "$file" 2>/dev/null | awk '{print $1}'
+	elif command -v sha256sum >/dev/null 2>&1; then
+		sha256sum "$file" 2>/dev/null | awk '{print $1}'
+	else
+		return 1
+	fi
+	return 0
+}
+
+_setup_opencode_v2_write_guide_atomic() {
+	local src="$1" dst="$2" hash_file="$3" src_sha="$4"
+	local dst_dir="${dst%/*}" tmp_file="" tmp_hash=""
+	tmp_file=$(mktemp "$dst_dir/.AGENTS.md.XXXXXX") || return 1
+	if ! cp "$src" "$tmp_file" || ! chmod 644 "$tmp_file" || ! mv -f "$tmp_file" "$dst"; then
+		rm -f "$tmp_file"
+		return 1
+	fi
+	if [[ -n "$src_sha" ]]; then
+		tmp_hash=$(mktemp "$dst_dir/.AGENTS.md.sha256.XXXXXX") || return 0
+		if printf '%s\n' "$src_sha" >"$tmp_hash" && chmod 644 "$tmp_hash" && mv -f "$tmp_hash" "$hash_file"; then
+			:
+		else
+			rm -f "$tmp_hash"
+		fi
+	fi
+	return 0
+}
+
 # OpenCode V1 loads the framework guide through the "instructions" entry that
 # prompt-injection-adapter.sh writes to ~/.config/opencode/opencode.json. The
 # isolated V2 config has no such entry, but V2 loads <config>/opencode/AGENTS.md,
-# so link the guide there for V1/V2 parity (GH#32498). A user-authored file, or
-# a symlink the user pointed elsewhere, is never replaced.
+# so sync the guide there for V1/V2 parity (GH#32498).
+# GH#42862: keep <config>/opencode/AGENTS.md as a regular non-symlink file and
+# rewrite it only when its content changes, so runtime-bundle swaps with
+# identical AGENTS.md keep a stable realpath/inode and never re-inject the full
+# guide into live V2 sessions. A user-authored or user-edited file, or a symlink
+# the user pointed elsewhere, is never replaced.
 _setup_opencode_v2_link_framework_guide() {
 	local opencode_config_dir="$1"
-	local guide_src="$HOME/.aidevops/agents/AGENTS.md"
+	local guide_src="${2:-$HOME/.aidevops/agents/AGENTS.md}"
 	local guide_dst="$opencode_config_dir/AGENTS.md"
-	local current_target=""
+	local hash_file="$opencode_config_dir/.AGENTS.md.aidevops-sha256"
+	local current_target="" src_sha="" dst_sha="" recorded_sha=""
 
-	[[ -f "$guide_src" ]] || return 0
+	[[ -f "$guide_src" && -d "$opencode_config_dir" ]] || return 0
+	src_sha=$(_setup_opencode_v2_file_sha256 "$guide_src" || true)
 	if [[ -L "$guide_dst" ]]; then
 		current_target=$(readlink "$guide_dst" 2>/dev/null || true)
-		[[ "$current_target" == "$guide_src" ]] && return 0
 		if [[ "$current_target" != "$HOME/.aidevops/"* ]]; then
 			print_info "Keeping user-managed OpenCode V2 AGENTS.md link: $guide_dst"
 			return 0
 		fi
 	elif [[ -e "$guide_dst" ]]; then
-		print_info "Keeping user-authored OpenCode V2 AGENTS.md: $guide_dst"
-		return 0
+		[[ -f "$guide_dst" ]] || return 0
+		if cmp -s "$guide_src" "$guide_dst"; then
+			return 0
+		fi
+		if [[ -f "$hash_file" && ! -L "$hash_file" ]]; then
+			IFS= read -r recorded_sha <"$hash_file" || recorded_sha=""
+		fi
+		dst_sha=$(_setup_opencode_v2_file_sha256 "$guide_dst" || true)
+		if [[ -z "$recorded_sha" || -z "$dst_sha" || "$dst_sha" != "$recorded_sha" ]]; then
+			print_info "Keeping user-authored OpenCode V2 AGENTS.md: $guide_dst"
+			return 0
+		fi
 	fi
-	if ! ln -sfn "$guide_src" "$guide_dst"; then
-		print_warning "Could not link the aidevops framework guide into OpenCode V2: $guide_dst"
+	if ! _setup_opencode_v2_write_guide_atomic "$guide_src" "$guide_dst" "$hash_file" "$src_sha"; then
+		print_warning "Could not sync the aidevops framework guide into OpenCode V2: $guide_dst"
 	fi
 	return 0
 }
