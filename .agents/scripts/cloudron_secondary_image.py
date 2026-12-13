@@ -54,7 +54,7 @@ def declared_entry(doc, policy):
     return entries[0], finding["version"]
 
 
-def changed_names(doc, classes, host):
+def changed_names(doc, classes, host, verify_file=None):
     changelogs, pinned, checks = (classes[key] for key in host.POLICY_FILE_CLASSES)
     files = doc.get("files")
     require(isinstance(files, list) and 0 < len(files) <= host.MAX_FILES, "changed file list is empty or too large")
@@ -65,6 +65,8 @@ def changed_names(doc, classes, host):
         # aidevops:trust-boundary — only in-place edits of declared files qualify.
         require(item.get("status") == "modified" and "previous_filename" not in item,
                 name + ": only in-place modifications qualify")
+        # aidevops:trust-boundary — the companion verifier needs companion proof, never generic substitution.
+        require(name != verify_file, name + ": companion verify file must stay unchanged on a secondary bump")
         require(name == host.MANIFEST or name in changelogs | pinned | checks, name + ": outside the standing policy")
         names.append(name)
     require(len(set(names)) == len(names) and host.MANIFEST in names, "the manifest must change exactly once")
@@ -145,7 +147,8 @@ def check_secondary_bump(doc, policy, classes, host):
     """A signed secondary_images entry authorizes an independent image bump (package patch only)."""
     entry, new_secondary = declared_entry(doc, policy)
     classes = dict(zip(host.POLICY_FILE_CLASSES, (classes[key] for key in host.POLICY_FILE_CLASSES), strict=True))
-    files, names = changed_names(doc, classes, host)
+    verify_file = host.companion_verify_file(policy, classes["changelog_files"] | classes["pinned_files"])
+    files, names = changed_names(doc, classes, host, verify_file)
     contents = doc.get("contents")
     old_version, new_version = package_versions(contents, host)
     registry = registry_proof(doc, entry)
