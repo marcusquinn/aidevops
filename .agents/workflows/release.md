@@ -39,26 +39,20 @@ after verified merge, the primary's [Release-Scope Sweep](../reference/release-s
 and explicit trusted publication intent. The primary remains responsible for the
 full-loop outcome. No release intent means no release child.
 
-**OpenCode fallback (GH#33488):** Keep release execution in the primary session
-that owns the linked worktree. Do not launch a Task child to attempt publication
-first: `aidevops_bounded_operation` verifies the caller's session ownership, and a
-child cannot start an operation in its live parent's worktree. The standard-tier
-effort-routing hook does not transfer that ownership. Run the canonical
-`aidevops release [patch|minor|major] <merged-pr-number> [incremental|full]` command
-directly through the primary's `aidevops_bounded_operation`, with `cwd` set to its
-session-owned linked worktree and `kill_grace_seconds: 300`. The publication
-critical section (sign, stage the tag ref, push, open the release PR) runs in a
-publisher that ignores HUP/INT/TERM and finishes the lane transition itself
-(GH#42820): a plugin disposal after a merge gives it that grace before SIGKILL,
-and the lane reports its executor live meanwhile. If the operation ends early,
-observe with `aidevops release status <PR>` and resume with
-`aidevops release reconcile <PR>`. The primary owns status/reconciliation and verifies
-the terminal evidence under the same bounds below. Never adopt a live parent's
-worktree, impersonate its session, or launch a headless worker to bypass ownership.
-Retain this fallback until the plugin supports and verifies parent-owned worktree
-access for release children; do not claim standard-tier handoff savings for this
-primary-session path. This changes only the executor, not publication authority,
-release guards, or receipt requirements.
+**OpenCode fallback (GH#33488):** Keep release execution in the primary session owning
+the linked worktree; never launch a Task child to try publication first: session
+ownership is verified, a child cannot start an operation in its live parent's
+worktree, and the effort-routing hook does not transfer it. Run the canonical
+`aidevops release [patch|minor|major] <merged-pr-number> [incremental|full]` via the
+primary's `aidevops_bounded_operation` (`cwd` = its linked worktree,
+`kill_grace_seconds: 300`). Its publisher ignores HUP/INT/TERM and records its own lane
+transition (GH#42820), so a post-merge plugin disposal grants signing, push and PR that
+grace before SIGKILL while the lane reports the executor live; if the operation ends
+early, run `aidevops release status <PR>`, then `aidevops release reconcile <PR>`. The
+primary verifies terminal evidence under the bounds below. Never adopt a live parent's
+worktree, impersonate its session, or bypass ownership with a headless worker. Retain
+this until the plugin verifies parent-owned worktree access for release children;
+claim no handoff savings. Only the executor changes, not authority, guards or receipts.
 
 **Other hosts:** Use the host's trusted local Task/subagent route with a prompt
 beginning `[effort:standard]` and load this workflow; select the configured
