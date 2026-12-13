@@ -40,8 +40,10 @@ TEST_NATIVE_GIT=$(command -p -v git) || {
 export TEST_NATIVE_GIT
 # `env git` in scratch-worktree-helper bypasses exported shell functions. Keep
 # those calls on the same native fixture boundary, not the host Git wrapper.
-NATIVE_GIT_BIN=$(mktemp -d)
+NATIVE_GIT_BIN=$(mktemp -d) || exit 1
 trap 'rm -rf "$NATIVE_GIT_BIN"' EXIT
+# The suite changes HOME per case, but the runtime may export a shared workspace.
+export AIDEVOPS_LIFECYCLE_STATE_DIR="$NATIVE_GIT_BIN/lifecycle"
 ln -s "$TEST_NATIVE_GIT" "$NATIVE_GIT_BIN/git"
 export PATH="$NATIVE_GIT_BIN:$PATH"
 export OPENCODE_PID="$$" AIDEVOPS_WORKTREE_CREATE_OWNER_PID="$$"

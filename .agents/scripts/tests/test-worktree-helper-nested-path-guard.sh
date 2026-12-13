@@ -86,8 +86,10 @@ print_result() {
 # =============================================================================
 # Sandbox setup
 # =============================================================================
-TEST_ROOT=$(mktemp -d)
+TEST_ROOT=$(mktemp -d) || exit 1
+TEST_ROOT=$(cd "$TEST_ROOT" && pwd -P) || exit 1
 trap 'rm -rf "$TEST_ROOT"' EXIT
+export AIDEVOPS_LIFECYCLE_STATE_DIR="$TEST_ROOT/lifecycle"
 
 # Fake repo with one commit so HEAD exists.
 FAKE_REPO="${TEST_ROOT}/Git/repo"

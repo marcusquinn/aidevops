@@ -577,7 +577,7 @@ class LegacyCleanupContract(unittest.TestCase):
             str(uuid4()), str(uuid4()), self.target,
         )
         result = self.cleanup()
-        self.assertEqual(result["results"][0]["reason"], "outside-managed-worktree-base")
+        self.assertEqual(result["results"][0]["reason"], "registry-owned")
         self.assertTrue(self.target.exists())
 
     def test_interrupt_after_move_preserves_replacement(self):
