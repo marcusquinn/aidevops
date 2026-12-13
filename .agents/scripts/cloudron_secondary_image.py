@@ -10,6 +10,7 @@ registry-proven digest, check-file version tokens and changelog additions may
 change. `host` is cloudron_routine_bump, which supplies its shared helpers.
 """
 
+from cloudron_manifest_fields import canonical
 from cloudron_release_identity import (
     FROM_REF, IMAGE_DIGEST, from_refs, normalize_image, require, secondary_images,
 )
@@ -78,7 +79,9 @@ def package_versions(contents, host):
     new = host.version_tuple(head.get("version"), host.PACKAGE_VERSION, "head package version")
     require(new == (old[0], old[1], old[2] + 1), "package version must be a patch increment")
     # aidevops:trust-boundary — nothing else in the manifest changes, upstreamVersion included.
-    require({k: v for k, v in base.items() if k != "version"} == {k: v for k, v in head.items() if k != "version"},
+    # Type-exact: Python treats True == 1, canonical JSON does not.
+    require(canonical({k: v for k, v in base.items() if k != "version"})
+            == canonical({k: v for k, v in head.items() if k != "version"}),
             "secondary bump may change only the package version in the manifest")
     return base["version"], head["version"]
 
@@ -149,8 +152,8 @@ def check_secondary_bump(doc, policy, classes, host):
     old_tag = base_secondary_tag(contents, names, classes, entry, host)
     old_secondary = old_tag[len(entry["tag_prefix"]):]
     check_versions(old_secondary, new_secondary, entry, host)
-    require(len({old_version, new_version, old_secondary, new_secondary}) == 4,
-            "package and secondary versions are ambiguous")
+    # Substitution is single-pass, so only a shared source token is ambiguous.
+    require(old_version != old_secondary, "package and secondary versions are ambiguous")
     ctx = (classes, contents, entry, (old_tag, entry["tag_prefix"] + new_secondary), registry,
            {old_version: new_version, old_secondary: new_secondary}, host.insertion_pattern(policy))
     check_changed_files(files, ctx, host)

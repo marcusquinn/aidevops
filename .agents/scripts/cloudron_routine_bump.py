@@ -202,7 +202,11 @@ def check(doc, repository):
     require(not (changelogs & pinned or changelogs & checks or pinned & checks), "policy file classes overlap")
     if doc.get("finding_secondary") is not None:
         validate_pin_fields(policy)
-        return check_secondary(doc, policy, classes)
+        # aidevops:trust-boundary — the companion verifier is never a generic
+        # secondary substitution target; any change to it leaves the policy.
+        secondary_classes = dict(classes)
+        secondary_classes["check_files"] = checks - {companion_verify_file(policy, changelogs | pinned)}
+        return check_secondary(doc, policy, secondary_classes)
     verify_file = companion_verify_file(policy, changelogs | pinned)
     baseline_file = catalog_baseline_file(policy)
     # Companion verification is byte-exact, never generic version substitution.
