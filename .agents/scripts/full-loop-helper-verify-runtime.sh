@@ -1015,6 +1015,87 @@ cmd_runtime_pending_notice() {
 	return 0
 }
 
+# GH#42878: only a repository writer's prior delivery suppresses a retry.
+# Return 1 for confirmed absence, 2 for unreadable history or authority.
+_worker_handoff_delivered() {
+	local repo="$1" issue="$2" marker="$3"
+	local comments="" authors="" rc=0 login
+	comments=$(_flm_gh_read gh api "repos/${repo}/issues/${issue}/comments" --paginate) || return 2
+	authors=$(jq -rs --arg marker "$marker" '
+		if length == 0 or any(.[]; type != "array") then error("missing history") end |
+		.[][] | select(.body | startswith($marker)) | .user.login // error("missing author")
+	' <<<"$comments") || return 2
+	[[ -n "$authors" ]] || return 1
+	#aidevops:trust-boundary Force effective permission lookup even for MEMBER.
+	while IFS= read -r login; do
+		rc=0
+		_gh_actor_has_repo_write_authority "$repo" "$login" CONTRIBUTOR || rc=$?
+		case "$rc" in
+		0) return 0 ;;
+		1) ;;
+		*) return 2 ;;
+		esac
+	done <<<"$authors"
+	return 1
+}
+
+_worker_handoff_metadata() {
+	local head="${1:-}"
+	jq -e --arg head "$head" --arg pending "$_FULL_LOOP_RUNTIME_PENDING_SCOPE" '
+		.risk == "Critical" and .level == $pending and .verifier == "interactive"
+		and (if $head == "" then .sections == 1 else .head == $head end)
+	' >/dev/null
+	return $?
+}
+
+# Read again after the scope probe and history lookup. Never repair linkage
+# here: this advisory path may only comment on the single assigned issue.
+_worker_handoff_current() {
+	local pr="$1" repo="$2" issue="$3" head="$4"
+	local current="" refs="" target=""
+	target=$(_flm_gh_read gh api "repos/${repo}/issues/${issue}") || return 1
+	jq -e --arg n "$issue" '.state == "open" and (.number|tostring) == $n and (has("pull_request")|not)' \
+		<<<"$target" >/dev/null || return 1
+	current=$(_flm_gh_read gh pr view "$pr" --repo "$repo" \
+		--json state,isCrossRepository,headRefOid,body,labels,closingIssuesReferences) || return 1
+	jq -e --arg head "$head" --arg label "$_FULL_LOOP_HOLD_LABEL" '
+		.state == "OPEN" and .isCrossRepository == false and .headRefOid == $head
+		and any(.labels[]; .name == $label) and (.closingIssuesReferences | length) == 1
+		and ([.body | scan("(?m)^- \\*\\*(Risk level|Verification):\\*\\*")] | length) == 2
+	' <<<"$current" >/dev/null || return 1
+	refs=$(_verify_runtime_linked_issue_refs "$pr" "$repo" "$current") || return 1
+	[[ "$refs" == "${repo}#${issue}" ]] || return 1
+	jq -r '.body' <<<"$current" | _runtime_testing_metadata_from_body | _worker_handoff_metadata
+	return $?
+}
+
+# Called once at worker publication, never from Pulse or a verification route.
+_worker_runtime_handoff() {
+	local pr="$1" repo="$2" issue="$3" scopes="$4"
+	local -x AIDEVOPS_GH_PR_VIEW_CACHE_DISABLE=1
+	local head="" notice="" marker="" file="" rc=0
+	[[ "$scopes" == "$_FULL_LOOP_RUNTIME_PENDING_SCOPE" && "$repo" == "${WORKER_REPO_SLUG:-}" &&
+		"$issue" == "${WORKER_ISSUE_NUMBER:-}" && "$issue" =~ ^[1-9][0-9]*$ ]] || return 0
+	head=$(git rev-parse HEAD) || return 1
+	notice=$(cmd_runtime_pending_notice "$pr" "$repo") || return 1
+	_worker_handoff_metadata "$head" <<<"$notice" || return 0
+	marker="<!-- aidevops:critical-runtime pr=${pr} head=${head} -->"
+	_worker_handoff_delivered "$repo" "$issue" "$marker" || rc=$?
+	case "$rc" in
+	0) return 0 ;;
+	1) ;;
+	*) return 1 ;;
+	esac
+	_worker_handoff_current "$pr" "$repo" "$issue" "$head" || return 1
+	file=$(mktemp) || return 1
+	rc=0
+	printf '%s\n' "$marker" \
+		"PR #${pr} at \`${head:0:12}\` is on hold-for-review. Critical runtime verification is pending. See the PR’s **Runtime Testing** section: an interactive maintainer session must exercise this head and record the evidence." \
+		>"$file" && gh_issue_comment "$issue" --repo "$repo" --body-file "$file" >/dev/null 2>&1 || rc=1
+	rm -f "$file"
+	return "$rc"
+}
+
 # Rewrite the single generated worker-eligible Verifier line as interactive.
 # Body on stdin, replacement text in VR_DECLINE_LINE. Exits 3 unless exactly
 # one Runtime Testing section holds exactly one worker-eligible Verifier line.
