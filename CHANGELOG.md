@@ -10,6 +10,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.410] - 2026-12-13
+
+### Added
+
+- scan shared OpenCode V2 DB telemetry and route drift (#42873)
+
+### Fixed
+
+- enforce configured model on resumed V2 ACP sessions (#42874)
+- keep stable non-symlink V2 AGENTS.md across runtime-bundle swaps (#42872)
+- gate release lane reconcile and worktree creation on repos.json scope (#42871)
+- reuse legacy unmarked session-cap splits (GH#42846) (#42847)
+- classify structured 400 invalid_request_error as local_error (GH#42842) (#42844)
+- treat abandoned worker draft sets as releasable (GH#42868) (#42870)
+- recover worker tool visibility when NixOS marker absent (GH#42867) (#42869)
+- treat unverifiable PR-target lookup as transient pr_lookup_uncertain (GH#42859) (#42860)
+- detect worker headless env in commit-and-pr base validation (GH#42857) (#42858)
+- treat crash_during_execution as stall-class checkpoint release (GH#42854) (#42855)
+- review-handoff accepts body closing reference for non-default PR base (GH#42852) (#42853)
+- worker-shell parity probe reports skipped parent tool and marker presence (#42849)
+- resolve required contexts against PR base in pending-notice and CI repair (GH#42841) (#42843)
+
 ## [3.39.409] - 2026-12-13
 
 ### Added
