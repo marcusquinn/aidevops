@@ -353,6 +353,12 @@ _append_prefetch_sub_helpers() {
 	# include every cycle. Nonzero triggers investigation.
 	prefetch_hygiene_anomalies >>"$STATE_FILE"
 
+	# GH#42829: persistent auto-update deploy refusal (exit 78) keeps the runner
+	# on an old runtime; surface the required human action.
+	if declare -F prefetch_runtime_deploy_blocked >/dev/null 2>&1; then
+		prefetch_runtime_deploy_blocked >>"$STATE_FILE" || true
+	fi
+
 	# GH#34552: Repo Auth Faults — one local pulse_repo_auth.py status check per
 	# pulse_auth repository, so a fail-closed App configuration explains idle
 	# slots instead of looking like an empty queue.
