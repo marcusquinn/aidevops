@@ -115,6 +115,34 @@ to 64 MiB), without polling. If Python, the format or coverage is unavailable,
 report partial evidence and fall back to process CPU samples/native monitors.
 Never stop live sessions, disable skills or change flags based on this report.
 
+### Simultaneous stall bursts and service replacement (GH#42835)
+
+`disconnect_sequences` groups client disconnections at most one second apart
+across two or more runs into bursts. It reports isolated (normal reconnect)
+disconnections, bursts, whether each burst began with an `Event stream stalled`
+record (`stall_first_bursts`) or another transport error (`reset_first_bursts`),
+peak runs per burst and service start attempts within 30 seconds after a burst.
+These are log-order observations: the log has no process identity, so a start
+attempt is not a replacement and order is not cause. Confirm a replacement only
+from independent evidence (registered PID/start time before and after, OS
+exit-handler records) and compare host load for the same UTC window.
+
+Boundary: the client stall detector and the service's own exit are upstream
+OpenCode behaviour. The only local automation that restarts the shared service is
+`_restart_opencode_v2_service_after_deploy` in
+`.agents/scripts/setup/modules/agent-deploy.sh`, which defers on busy-session
+heartbeats or established client connections; it never signals the service that
+hosts the running setup. Its evidence is fail-open: with no heartbeat directory, no
+`lsof`/`ss` or no port in `service.json` the counts read as zero. Rule it out for an
+incident by checking that the updater logged a deferral or did not run in the window;
+`opencode-launcher-helper.sh` only starts clients and loopback server shards. When a
+stall burst precedes a PID change with no updater restart, no process-guard kill and
+high host load, treat it as upstream and report it with the aggregate JSON (no raw
+logs) and the burst timing. Mitigation: avoid running setup/update during active
+sessions, set `AIDEVOPS_SKIP_OPENCODE_V2_SERVICE_RESTART=1` to stop automatic
+restarts, and reduce host load. Unknowns remain: the sender of any signal and whether
+load caused the stall or followed it.
+
 ## Compare like with like
 
 Use at least three short windows before calling a problem sustained. For matched processes, `100 × ΔCPU seconds / elapsed seconds` is percent of **one logical core** and can exceed 100. Task Manager may instead normalise across the whole host. Record units, logical CPUs and effective limits. A snapshot misses short-lived children and may miss restricted processes or PID reuse; use job-level counters or existing stage timings to corroborate. Do not sum overlapping group and child totals. Use the subagent's reporting format and approval rules; do not chain indexing commands or their apply flags automatically.
