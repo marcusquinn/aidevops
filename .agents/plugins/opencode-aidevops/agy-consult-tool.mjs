@@ -57,23 +57,15 @@ function resolveWorkdir(args, context, options) {
   return String(candidates.find((value) => typeof value === "string" && value.trim()) || process.cwd());
 }
 
-function validateConsultParams(args, context, options) {
-  const prompt = String(args.prompt || "").trim();
-  if (!prompt) {
-    throw new Error("aidevops_agy_consult requires a non-empty prompt when action is 'consult'.");
+function assertAllowedValue(label, raw, fallback, allowed) {
+  const value = String(raw || fallback);
+  if (!allowed.includes(value)) {
+    throw new Error(`Invalid ${label} '${value}'; expected one of ${allowed.join(", ")}.`);
   }
-  const tier = String(args.tier || "standard");
-  if (!VALID_TIERS.includes(tier)) {
-    throw new Error(`Invalid tier '${tier}'; expected one of ${VALID_TIERS.join(", ")}.`);
-  }
-  const mode = String(args.mode || "consult");
-  if (!VALID_MODES.includes(mode)) {
-    throw new Error(`Invalid mode '${mode}'; expected one of ${VALID_MODES.join(", ")}.`);
-  }
-  const providerGroup = String(args.provider_group || "gemini");
-  if (!VALID_PROVIDER_GROUPS.includes(providerGroup)) {
-    throw new Error(`Invalid provider_group '${providerGroup}'; expected one of ${VALID_PROVIDER_GROUPS.join(", ")}.`);
-  }
+  return value;
+}
+
+function validateOptionalStrings(args) {
   const effort = args.effort ? String(args.effort) : "";
   if (effort && !VALID_EFFORTS.includes(effort)) {
     throw new Error(`Invalid effort '${effort}'; expected one of ${VALID_EFFORTS.join(", ")}.`);
@@ -86,6 +78,23 @@ function validateConsultParams(args, context, options) {
   if (outputDir.includes("\0")) {
     throw new Error("Invalid output_dir.");
   }
+  return { effort, resume, outputDir };
+}
+
+function validateConsultParams(args, context, options) {
+  const prompt = String(args.prompt || "").trim();
+  if (!prompt) {
+    throw new Error("aidevops_agy_consult requires a non-empty prompt when action is 'consult'.");
+  }
+  const tier = assertAllowedValue("tier", args.tier, "standard", VALID_TIERS);
+  const mode = assertAllowedValue("mode", args.mode, "consult", VALID_MODES);
+  const providerGroup = assertAllowedValue(
+    "provider_group",
+    args.provider_group,
+    "gemini",
+    VALID_PROVIDER_GROUPS,
+  );
+  const { effort, resume, outputDir } = validateOptionalStrings(args);
   const defaultAgent = isTruthyFlag(args.default_agent);
   const agent = String(args.agent || context?.agent || "Build+").trim() || "Build+";
   const workdir = resolveWorkdir(args, context, options);
