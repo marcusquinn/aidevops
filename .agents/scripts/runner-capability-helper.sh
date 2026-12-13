@@ -236,9 +236,14 @@ _runner_capability_worker_shell_verdict() {
 	missing=$(bash "$helper" worker-shell-which 2>/dev/null) || rc=$?
 	if [[ "$rc" -eq 1 && "$missing" =~ ^[a-z][a-z0-9._-]{0,63}$ ]]; then
 		detail="runner_capability_unmet reason=worker_shell_tool_missing name=${missing}"
-		printf 'runner_health: %s resolves on the pulse PATH but not in a sandboxed worker shell (%s -c); a shell startup file likely replaces PATH. All candidates defer without claiming, rechecked every %ss\n' \
-			"$missing" "${SHELL##*/}" "$ttl" >&2
+		# GH#42848: presence flag only, never the value. An absent marker lets
+		# NixOS /etc/zshenv re-source set-environment and replace PATH.
+		local marker="absent"
+		[[ -z "${__NIXOS_SET_ENVIRONMENT_DONE:-}" ]] || marker="present"
+		printf 'runner_health: %s resolves on the pulse PATH but not in a sandboxed worker shell (%s -c, nixos_marker=%s); a shell startup file likely replaces PATH. All candidates defer without claiming, rechecked every %ss\n' \
+			"$missing" "${SHELL##*/}" "$marker" "$ttl" >&2
 	elif [[ "$rc" -ne 0 ]]; then
+		# rc 3: no parent tool to compare; not a verified recovery, so no "ok" cached.
 		return 0
 	fi
 	_runner_capability_cache_store "$cache" "$detail"
