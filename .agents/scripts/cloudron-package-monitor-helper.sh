@@ -1001,7 +1001,7 @@ _cloudron_monitor_secondary_entries() {
 		_cloudron_monitor_error "cloudron_package.secondary_upstreams must be an array." || return 1
 	jq -e '(.cloudron_package.secondary_upstreams // []) | length > 0' <<<"$entry" >/dev/null || return 0
 	slug=$(jq -r '.slug // empty' <<<"$entry") || return 1
-	jq -e '[.cloudron_package.secondary_upstreams[].upstream_slug] | length == (unique | length)' <<<"$entry" >/dev/null ||
+	jq -e '[.cloudron_package.secondary_upstreams[].upstream_slug | ascii_downcase?] | length == (unique | length)' <<<"$entry" >/dev/null ||
 		_cloudron_monitor_error "cloudron_package.secondary_upstreams for $slug must not repeat an upstream_slug (findings are deduplicated per upstream release)." || return 1
 	manifest_rel=$(jq -r --arg manifest "$_CLOUDRON_MONITOR_DEFAULT_MANIFEST" '.cloudron_package.manifest // $manifest' <<<"$entry") || return 1
 	repo_path=$(jq -r '.path // empty' <<<"$entry") || return 1
@@ -1012,8 +1012,6 @@ _cloudron_monitor_secondary_entries() {
 	manifest=$(printf '%s\n' "$result" | awk 'NR > 1 { print }')
 	title=$(jq -er --arg string_type "$_CLOUDRON_MONITOR_JSON_TYPE_STRING" '.title | select(type == $string_type and test("\\S"))' <<<"$manifest") ||
 		_cloudron_monitor_error "Manifest title is missing or blank for registered Cloudron package $slug." || return 1
-	jq -e '[.cloudron_package.secondary_upstreams[] | .upstream_slug // empty | ascii_downcase] | length == (unique | length)' <<<"$entry" >/dev/null ||
-		_cloudron_monitor_error "cloudron_package.secondary_upstreams for $slug must not repeat an upstream_slug." || return 1
 	while IFS= read -r secondary; do
 		rc=0
 		_cloudron_monitor_secondary_one "$entry" "$secondary" "$apply" "$title" "$commit" "$manifest_rel" "$repo_path" || rc=$?
