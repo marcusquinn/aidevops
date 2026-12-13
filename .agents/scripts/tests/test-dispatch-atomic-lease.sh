@@ -710,7 +710,7 @@ _ready_release_fixture() {
 		"$DEDUP" has-dispatch-comment "$issue" owner/repo shared-login >/dev/null ||
 		fail "ready-release fixture dispatch was not active for #${issue}"
 	PATH="$root/bin:$PATH" MOCK_GH_STATE="$root/state" HOME="$root/home" \
-		AIDEVOPS_DEVICE_ID=device-a AIDEVOPS_ATTEMPT_ID="attempt-${issue}" \
+		AIDEVOPS_DEVICE_ID=device-a AIDEVOPS_DISPATCH_LEASE_DEVICE=device-a AIDEVOPS_ATTEMPT_ID="attempt-${issue}" \
 		AIDEVOPS_DISPATCH_LEASE_TOKEN="$token" DISPATCH_CLAIM_HELPER="$claim_helper" \
 		DISPATCH_REPO_SLUG=owner/repo WORKER_ISSUE_NUMBER="$issue" WORKER_GITHUB_LOGIN=shared-login \
 		AIDEVOPS_CLAIM_RELEASE_POST_RETRY_DELAY=0 bash -c '
