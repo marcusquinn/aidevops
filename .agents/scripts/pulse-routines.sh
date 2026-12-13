@@ -60,6 +60,68 @@ _ROUTINE_STATUS_FAILURE="failure"
 _ROUTINE_STATUS_DEFERRED="deferred"
 _ROUTINE_STATUS_RUNNING="running"
 _ROUTINE_TEMPFAIL_EXIT=75
+# Canonical Pulse routine state path shared by pulse-wrapper-defaults.sh and
+# pulse-routine-run-now.sh (GH#42883). Explicit caller overrides are preserved.
+ROUTINE_STATE_FILE="${ROUTINE_STATE_FILE:-${HOME}/.aidevops/.agent-workspace/routine-state.json}"
+_ROUTINE_LEGACY_STATE_MIGRATED=0
+
+_routine_migrate_legacy_state_if_needed() {
+	[[ "${_ROUTINE_LEGACY_STATE_MIGRATED:-0}" == "0" ]] || return 0
+	_ROUTINE_LEGACY_STATE_MIGRATED=1
+	local default_state="${HOME}/.aidevops/.agent-workspace/routine-state.json"
+	local legacy_file="${HOME}/.aidevops/.agent-workspace/state/routine-state.json"
+	[[ "${ROUTINE_STATE_FILE:-}" == "$default_state" ]] || return 0
+	[[ -f "$legacy_file" && ! -L "$legacy_file" && ! -L "$ROUTINE_STATE_FILE" ]] || return 0
+	command -v jq >/dev/null 2>&1 || return 0
+
+	mkdir -p "$(dirname "$ROUTINE_STATE_FILE")" 2>/dev/null || return 0
+	local write_lock="${ROUTINE_STATE_FILE}.write.lock"
+	local lock_held=0 attempts=0 lock_mtime=0 lock_now=0
+	while [[ "$attempts" -lt 50 ]]; do
+		if mkdir "$write_lock" 2>/dev/null; then
+			lock_held=1
+			break
+		fi
+		lock_mtime=$(_file_mtime_epoch "$write_lock") || lock_mtime=0
+		lock_now=$(date +%s)
+		if [[ "$lock_mtime" =~ ^[0-9]+$ && "$lock_mtime" -gt 0 && $((lock_now - lock_mtime)) -gt 30 ]]; then
+			rmdir "$write_lock" 2>/dev/null || true
+		fi
+		attempts=$((attempts + 1))
+		sleep 0.1
+	done
+	if [[ "$lock_held" -eq 0 ]]; then
+		_ROUTINE_LEGACY_STATE_MIGRATED=0
+		return 0
+	fi
+	if [[ -f "$legacy_file" && ! -L "$legacy_file" ]]; then
+		local canonical="{}" legacy="{}" tmp_file="" json_obj="object"
+		if [[ -f "$ROUTINE_STATE_FILE" ]]; then
+			canonical=$(cat "$ROUTINE_STATE_FILE" 2>/dev/null) || canonical="{}"
+			jq -e --arg obj "$json_obj" 'type == $obj' <<<"$canonical" >/dev/null 2>&1 || canonical="{}"
+		fi
+		legacy=$(cat "$legacy_file" 2>/dev/null) || legacy="{}"
+		if jq -e --arg obj "$json_obj" 'type == $obj' <<<"$legacy" >/dev/null 2>&1; then
+			tmp_file=$(mktemp "$(dirname "$ROUTINE_STATE_FILE")/.routine-state.XXXXXX" 2>/dev/null) || tmp_file=""
+			if [[ -n "$tmp_file" ]] && jq -n --arg obj "$json_obj" --argjson canon "$canonical" --argjson leg "$legacy" '
+				reduce ($leg | keys_unsorted[]) as $k (
+					$canon;
+					if (($leg[$k] | type) != $obj) then .
+					elif (has($k) | not) or ((.[$k] | type) != $obj) then .[$k] = $leg[$k]
+					elif (($leg[$k].last_run // "") > (.[$k].last_run // "")) then
+						.[$k] = (.[$k] + {last_run: $leg[$k].last_run} + (if ($leg[$k].last_attempt // "") > (.[$k].last_attempt // "") then {last_attempt: $leg[$k].last_attempt, last_status: ($leg[$k].last_status // .[$k].last_status)} else {} end))
+					else . end
+				)
+			' >"$tmp_file" 2>/dev/null && mv "$tmp_file" "$ROUTINE_STATE_FILE"; then
+				mv "$legacy_file" "${legacy_file}.migrated" 2>/dev/null || true
+			else
+				rm -f "$tmp_file" 2>/dev/null || true
+			fi
+		fi
+	fi
+	rmdir "$write_lock" 2>/dev/null || true
+	return 0
+}
 
 _routine_now_epoch() {
 	local configured="${AIDEVOPS_ROUTINE_NOW_EPOCH:-}"
@@ -1667,6 +1729,7 @@ _evaluate_event_policy_routine() {
 #######################################
 evaluate_routines() {
 	_preflight_macos_user_lookup_gate || return 0
+	_routine_migrate_legacy_state_if_needed
 	local publication_worker="${SCRIPT_DIR}/task-publication-worker-helper.sh"
 	local run_publication=1
 	# Busy-lock passes (GH#35349) run every scheduler tick; they evaluate

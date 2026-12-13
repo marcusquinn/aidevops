@@ -281,6 +281,6 @@ PULSE_LLM_DAILY_INTERVAL="${PULSE_LLM_DAILY_INTERVAL:-86400}"                   
 # State file: ~/.aidevops/.agent-workspace/routine-state.json
 # Schedule parser: routine-schedule-helper.sh
 #######################################
-ROUTINE_STATE_FILE="${HOME}/.aidevops/.agent-workspace/routine-state.json"
+ROUTINE_STATE_FILE="${ROUTINE_STATE_FILE:-${HOME}/.aidevops/.agent-workspace/routine-state.json}"
 ROUTINE_SCHEDULE_HELPER="${SCRIPT_DIR}/routine-schedule-helper.sh"
 ROUTINE_LOG_HELPER="${SCRIPT_DIR}/routine-log-helper.sh"
