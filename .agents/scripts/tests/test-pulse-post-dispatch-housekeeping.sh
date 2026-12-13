@@ -115,6 +115,7 @@ install_stage_stubs() {
 setup_test_env() {
 	TEST_ROOT="$(mktemp -d -t t3055-housekeeping.XXXXXX)"
 	export HOME="${TEST_ROOT}/home"
+	export REPOS_JSON="${HOME}/.config/aidevops/repos.json"
 	mkdir -p "${HOME}/.aidevops/logs" "${HOME}/.aidevops/cache"
 	LOGFILE="${TEST_ROOT}/pulse.log"
 	STAGE_LOG="${TEST_ROOT}/stages.log"
@@ -915,6 +916,14 @@ EOF
 	return 0
 }
 
+_register_test_release_repo() {
+	mkdir -p "${TEST_ROOT}/canonical-repo/.git" "${HOME}/.config/aidevops"
+	jq -cn --arg p "${TEST_ROOT}/canonical-repo" \
+		'{"initialized_repos":[{"slug":"test/repo","path":$p,"pulse":true,"local_only":false}]}' \
+		>"${HOME}/.config/aidevops/repos.json"
+	return 0
+}
+
 # GH#42046: post-dispatch housekeeping reconciles dead post-preparation release
 # lanes without touching inactive, preparing, live-executor, or fresh foreign
 # lanes, handles exit 0/8/76 cleanly, and enforces cadence + no trusted intent.
@@ -927,12 +936,10 @@ test_housekeeping_reconciles_dead_release_lanes() {
 		export AIDEVOPS_PULSE_RELEASE_RECONCILE_FOREIGN_GRACE_SECONDS=600
 		export AIDEVOPS_RELEASE_LANE_COORDINATED_REPO="test/repo"
 		export AIDEVOPS_RELEASE_INTENT_TRUSTED="should-be-stripped"
+		_register_test_release_repo
 		reconcile_log="${TEST_ROOT}/release-reconcile.log"
 		: >"$reconcile_log"
-		lane_rc=0
-		lane_json=""
-		stub_exec_state="dead"
-		invoke_rc=0
+		lane_rc=0 lane_json="" stub_exec_state="dead" invoke_rc=0
 		release_lane_read() {
 			[[ "$1" == "test/repo" ]] || return 1
 			_AIDEVOPS_RELEASE_LANE_JSON="$lane_json"
@@ -1026,6 +1033,7 @@ test_housekeeping_release_reconcile_backoff() {
 		export AIDEVOPS_RELEASE_LANE_COORDINATED_REPO="test/repo"
 		export AIDEVOPS_PULSE_RELEASE_RECONCILE_INTERVAL_SECONDS=0
 		export AIDEVOPS_PULSE_RELEASE_RECONCILE_BACKOFF_BASE_SECONDS=600
+		_register_test_release_repo
 		local reconcile_log="${TEST_ROOT}/reconcile-backoff.log"
 		local lane_json="" invoke_rc=1
 		release_lane_read() {
@@ -1057,6 +1065,59 @@ test_housekeeping_release_reconcile_backoff() {
 		failmsg="dead release-lane reconcile failure backoff assertions failed"
 	fi
 	print_result "post-dispatch housekeeping backs off repeated release_lane_reconcile failures (GH#42233)" "$failures" "$failmsg"
+	teardown_test_env
+	return 0
+}
+
+test_housekeeping_skips_unregistered_release_repo() {
+	setup_test_env
+	local failures=0 failmsg=""
+	if ! (
+		export AIDEVOPS_PULSE_RELEASE_RECONCILE_ENABLED=1
+		export AIDEVOPS_RELEASE_LANE_COORDINATED_REPO="test/repo"
+		export AIDEVOPS_PULSE_RELEASE_RECONCILE_INTERVAL_SECONDS=0
+		local calls_log="${TEST_ROOT}/unregistered-reconcile.log"
+		: >"$calls_log"
+		release_lane_read() {
+			printf 'read:%s\n' "$1" >>"$calls_log"
+			return 0
+		}
+		_release_lane_executor_observe() {
+			printf '{"state":"dead"}\n'
+			return 0
+		}
+		_pulse_invoke_release_reconcile() {
+			printf 'invoke:%s\n' "$1" >>"$calls_log"
+			return 0
+		}
+		mkdir -p "${TEST_ROOT}/canonical-repo/.git" "${HOME}/.config/aidevops"
+
+		# 1. Missing repos.json skips without reading the remote lane.
+		rm -f "${HOME}/.config/aidevops/repos.json"
+		_pulse_reconcile_dead_release_lane 45 || exit 1
+
+		# 2. Empty initialized_repos skips.
+		printf '{"initialized_repos":[]}\n' >"${HOME}/.config/aidevops/repos.json"
+		_pulse_reconcile_dead_release_lane 45 || exit 1
+
+		# 3. Registered with pulse:false skips.
+		jq -cn --arg p "${TEST_ROOT}/canonical-repo" \
+			'{"initialized_repos":[{"slug":"test/repo","path":$p,"pulse":false,"local_only":false}]}' \
+			>"${HOME}/.config/aidevops/repos.json"
+		_pulse_reconcile_dead_release_lane 45 || exit 1
+
+		# 4. Registered with local_only:true skips.
+		jq -cn --arg p "${TEST_ROOT}/canonical-repo" \
+			'{"initialized_repos":[{"slug":"test/repo","path":$p,"pulse":true,"local_only":true}]}' \
+			>"${HOME}/.config/aidevops/repos.json"
+		_pulse_reconcile_dead_release_lane 45 || exit 1
+
+		[[ ! -s "$calls_log" ]] || { printf 'unregistered repo triggered reconcile: %s\n' "$(cat "$calls_log")" >&2; exit 1; }
+	); then
+		failures=1
+		failmsg="unregistered release repo was not skipped"
+	fi
+	print_result "post-dispatch housekeeping skips release_lane_reconcile when repo is outside repos.json (GH#42833)" "$failures" "$failmsg"
 	teardown_test_env
 	return 0
 }
@@ -1132,6 +1193,7 @@ main() {
 	test_trigger_revisit_budget_below_stage_timeout
 	test_housekeeping_reconciles_dead_release_lanes
 	test_housekeeping_release_reconcile_backoff
+	test_housekeeping_skips_unregistered_release_repo
 	test_housekeeping_release_reconcile_invocation_and_stage
 	test_async_housekeeping_logs_termination
 

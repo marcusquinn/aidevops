@@ -54,6 +54,47 @@ _full_loop_release_declare_lifecycle_owner() {
 	return 0
 }
 
+# GH#42833: Refuse creating registered release worktrees when the lifecycle
+# registry is active on this host but the repository is outside repos.json
+# explicit cleanup scope (registered, non-local_only, valid canonical branch).
+# Preserves GH#36567's repos.json trust boundary while preventing producer/consumer
+# leaks where worktree_create_registered mints trees that cleanup-worktree refuses
+# forever as outside-maintenance-scope.
+# Args: $1=canonical repository root
+# Returns: 0 when creation is allowed, 1 when outside cleanup scope
+_full_loop_release_repo_in_cleanup_scope() {
+	local repository_root="$1"
+	local state_dir="" python_bin="" lifecycle_root="" repos_file="" repo_common=""
+	if [[ "${AIDEVOPS_LIFECYCLE_DISABLED:-0}" == 1 || "${AIDEVOPS_PRIVATE_WORKLOAD:-0}" == 1 ]]; then
+		return 0
+	fi
+	python_bin=$(type -P python3) || return 0
+	# shellcheck source=./worker-lifecycle-state.sh
+	source "${BASH_SOURCE[0]%/*}/worker-lifecycle-state.sh" 2>/dev/null || return 0
+	state_dir=$(worker_lifecycle_state_dir 2>/dev/null) || state_dir=""
+	[[ -n "$state_dir" && -d "$state_dir" ]] || return 0
+	lifecycle_root="${BASH_SOURCE[0]%/*}/../worker-lifecycle"
+	[[ -f "${lifecycle_root}/worker_lifecycle/cleanup_scope.py" ]] || return 0
+	repos_file="${HOME}/.config/aidevops/repos.json"
+	repo_common=$(cd -- "$repository_root" && cd -- "$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR git rev-parse --git-common-dir)" && pwd -P) || return 1
+	if "$python_bin" -E -s -B -c '
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from worker_lifecycle.cleanup_scope import repositories
+try:
+    scope = repositories(Path(sys.argv[2]), explicit=True)
+except Exception:
+    sys.exit(1)
+sys.exit(0 if sys.argv[3] in scope else 1)
+' "$lifecycle_root" "$repos_file" "$repo_common" 2>/dev/null; then
+		return 0
+	fi
+	printf 'full-loop-release: refusing to create registered release worktrees for %s (outside %s cleanup scope; register with: aidevops repos add %s)\n' \
+		"$repository_root" "$repos_file" "$repository_root" >&2
+	return 1
+}
+
 # GH#39373: the EXIT trap and verifier cleanup run while this executor is still
 # alive, so the registry answers waiting-for-caller for the executor's own run
 # (declared above) and every release command leaked its trees to the next
