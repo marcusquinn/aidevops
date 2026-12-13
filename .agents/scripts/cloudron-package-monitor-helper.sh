@@ -1012,6 +1012,8 @@ _cloudron_monitor_secondary_entries() {
 	manifest=$(printf '%s\n' "$result" | awk 'NR > 1 { print }')
 	title=$(jq -er --arg string_type "$_CLOUDRON_MONITOR_JSON_TYPE_STRING" '.title | select(type == $string_type and test("\\S"))' <<<"$manifest") ||
 		_cloudron_monitor_error "Manifest title is missing or blank for registered Cloudron package $slug." || return 1
+	jq -e '[.cloudron_package.secondary_upstreams[] | .upstream_slug // empty | ascii_downcase] | length == (unique | length)' <<<"$entry" >/dev/null ||
+		_cloudron_monitor_error "cloudron_package.secondary_upstreams for $slug must not repeat an upstream_slug." || return 1
 	while IFS= read -r secondary; do
 		rc=0
 		_cloudron_monitor_secondary_one "$entry" "$secondary" "$apply" "$title" "$commit" "$manifest_rel" "$repo_path" || rc=$?
