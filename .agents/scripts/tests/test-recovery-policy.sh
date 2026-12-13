@@ -648,7 +648,7 @@ test_apply_split() {
 	# GH#42846: legacy split (brief-owner section + open edge, no marker) is reused.
 	status=1
 	_split_reset
-	printf 'Intro\n<!-- aidevops:brief-owner-section id=session-cap-split-7 -->\nContinuation parts: #50\n' >"${SPLIT_DIR}/parent-body"
+	printf 'Intro\n<!-- aidevops:brief-owner-section id=session-cap-split-7 -->\nContinuation parts: #50\n<!-- /aidevops:brief-owner-section -->\nTrailing unrelated ref #40\n' >"${SPLIT_DIR}/parent-body"
 	jq -nc '{id:9050,number:50,state:"open",body:"continuation"}' >"${SPLIT_DIR}/edges.jsonl"
 	if _apply_split &&
 		[[ "$(_count '^issue create' "${SPLIT_DIR}/calls.log")" -eq 0 ]] &&
@@ -658,6 +658,21 @@ test_apply_split() {
 		status=0
 	fi
 	print_result "apply-split reuses a legacy unmarked split and posts only the receipt" "$status"
+
+	# GH#42846: legacy lookup stops at closing brief-owner-section marker (ignores trailing #40).
+	status=1
+	_split_reset
+	printf 'Intro\n<!-- aidevops:brief-owner-section id=session-cap-split-7 -->\nContinuation parts: #50\n<!-- /aidevops:brief-owner-section -->\nUnrelated open blocker #40\n' >"${SPLIT_DIR}/parent-body"
+	printf '%s\n%s\n' \
+		'{"id":9050,"number":50,"state":"closed","body":"continuation"}' \
+		'{"id":9040,"number":40,"state":"open","body":"unrelated"}' >"${SPLIT_DIR}/edges.jsonl"
+	printf '51\n' >"${SPLIT_DIR}/next-issue"
+	if _apply_split &&
+		[[ "$(_count '^issue create' "${SPLIT_DIR}/calls.log")" -eq 1 ]] &&
+		jq -e '.body | startswith("<!-- aidevops:recovery-policy:session_cap_split:7 -->\nSplit task: #51")' "${SPLIT_DIR}/comments.jsonl" >/dev/null; then
+		status=0
+	fi
+	print_result "apply-split ignores trailing open blockers outside closed legacy section" "$status"
 
 	status=1
 	_split_reset

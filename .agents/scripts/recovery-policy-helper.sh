@@ -249,6 +249,7 @@ _rp_find_legacy_split() {
 	body=$(gh api "repos/${repo}/issues/${parent}" --jq '.body // ""' 2>/dev/null) || return 0
 	[[ "$body" == *"$mark"* ]] || return 0
 	section="${body#*"$mark"}"
+	section="${section%%<!-- /aidevops:brief-owner-section -->*}"
 	section="${section%%<!-- aidevops:brief-owner-section*}"
 	edges=$(gh api "repos/${repo}/issues/${parent}/dependencies/blocked_by" 2>/dev/null) || return 0
 	local open_edge=""
