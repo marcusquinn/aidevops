@@ -247,11 +247,17 @@ parity_missing_rc=0
 parity_invalid_rc=0
 run_with_env PATH="${parity_dir}/bin:${PATH}" SHELL="${parity_dir}/resetting-shell" __NIXOS_SET_ENVIRONMENT_DONE=1 \
 	bash "$SANDBOX_HELPER" worker-shell-which parityprobe-tool >/dev/null 2>&1 || parity_ok_rc=$?
-parity_missing=$(run_with_env PATH="${parity_dir}/bin:${PATH}" SHELL="${parity_dir}/resetting-shell" \
+# GH#42867: marker absent, but a demonstrated recovery restores parity.
+parity_recover_rc=0
+run_with_env PATH="${parity_dir}/bin:${PATH}" SHELL="${parity_dir}/resetting-shell" \
+	bash "$SANDBOX_HELPER" worker-shell-which parityprobe-tool >/dev/null 2>&1 || parity_recover_rc=$?
+printf '#!%s\nPATH=/usr/bin:/bin\nexec %s "$@"\n' "$bash_bin" "$bash_bin" >"${parity_dir}/always-resetting-shell"
+chmod +x "${parity_dir}/always-resetting-shell"
+parity_missing=$(run_with_env PATH="${parity_dir}/bin:${PATH}" SHELL="${parity_dir}/always-resetting-shell" \
 	bash "$SANDBOX_HELPER" worker-shell-which parityprobe-tool 2>/dev/null) || parity_missing_rc=$?
 run_with_env bash "$SANDBOX_HELPER" worker-shell-which 'bad name;' >/dev/null 2>&1 || parity_invalid_rc=$?
 
-if [[ "$parity_ok_rc" -eq 0 && "$parity_missing_rc" -eq 1 && "$parity_missing" == "parityprobe-tool" && "$parity_invalid_rc" -eq 2 ]]; then
+if [[ "$parity_ok_rc" -eq 0 && "$parity_recover_rc" -eq 0 && "$parity_missing_rc" -eq 1 && "$parity_missing" == "parityprobe-tool" && "$parity_invalid_rc" -eq 2 ]]; then
 	pass "worker-shell-which reports a tool the worker shell loses and rejects unsafe names"
 else
 	fail "worker-shell-which reports a tool the worker shell loses and rejects unsafe names" \

@@ -68,6 +68,32 @@ _sandbox_cleanup_short_tmpdir() {
 	return 0
 }
 
+# GH#42867: when the parent lacks __NIXOS_SET_ENVIRONMENT_DONE and the cleared
+# worker shell then cannot resolve a tool the parent resolves, retry once with
+# the marker set. Only a demonstrated recovery appends it (never blind), so
+# hosts without the problem see no change. Shared by probe and launch via
+# _sandbox_build_env_args; appends to the caller's env_args.
+_sandbox_nixos_marker_fallback() {
+	[[ -z "${__NIXOS_SET_ENVIRONMENT_DONE:-}" ]] || return 0
+	[[ "${_SANDBOX_NIXOS_FALLBACK_ACTIVE:-}" != "1" ]] || return 0
+	local shell_bin="${SHELL:-}" name="" rc=0
+	[[ -n "$shell_bin" && -x "$shell_bin" ]] || return 0
+	local -a visible=()
+	for name in ${_SANDBOX_FALLBACK_NAMES:-node git gh aidevops}; do
+		command -v "$name" >/dev/null 2>&1 && visible+=("$name")
+	done
+	[[ ${#visible[@]} -gt 0 ]] || return 0
+	# shellcheck disable=SC2016 # $n is expanded by the probed shell.
+	local probe='for n in "$@"; do command -v "$n" >/dev/null 2>&1 || exit 1; done; exit 0'
+	local -a base=("${env_args[@]}" "TMPDIR=${TMPDIR:-/tmp}")
+	local -a runner=()
+	command -v timeout >/dev/null 2>&1 && runner=(timeout 15)
+	"${runner[@]}" "${base[@]}" "$shell_bin" -c "$probe" sh "${visible[@]}" </dev/null >/dev/null 2>&1 && return 0
+	"${runner[@]}" "${base[@]}" "__NIXOS_SET_ENVIRONMENT_DONE=1" "$shell_bin" -c "$probe" sh "${visible[@]}" </dev/null >/dev/null 2>&1 || rc=$?
+	[[ "$rc" -eq 0 ]] && env_args+=("__NIXOS_SET_ENVIRONMENT_DONE=1")
+	return 0
+}
+
 # Build the env -i argument list for sandboxed execution.
 # Appends to the caller's env_args array (visible via bash dynamic scoping).
 # Arguments:
@@ -92,6 +118,9 @@ _sandbox_build_env_args() {
 			env_args+=("${var}=${!var}")
 		fi
 	done
+
+	# GH#42867: absent marker + zsh startup replacing PATH hides parent tools.
+	_sandbox_nixos_marker_fallback
 
 	# Override TMPDIR to isolated directory
 	env_args+=("TMPDIR=${exec_tmpdir}")
@@ -138,6 +167,7 @@ sandbox_worker_shell_which() {
 	'' | fish | nu) shell_bin=$(command -v bash 2>/dev/null) || return 2 ;;
 	esac
 	[[ -x "$shell_bin" ]] || return 2
+	local _SANDBOX_FALLBACK_NAMES="${visible[*]}"
 	_sandbox_build_env_args "${TMPDIR:-/tmp}" ""
 	# shellcheck disable=SC2016 # $n is expanded by the probed shell.
 	local probe='for n in "$@"; do command -v "$n" >/dev/null 2>&1 || { printf "%s\n" "$n"; exit 1; }; done; exit 0'
