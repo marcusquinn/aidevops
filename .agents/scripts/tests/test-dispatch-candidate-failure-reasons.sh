@@ -35,6 +35,10 @@ assert_reason 'review-followup exemption: skipping historical ever-NMR check (GH
 assert_reason 'skipping historical ever-NMR check for bot-generated cleanup issue (GH#18648)' 'unclassified_signal'
 assert_reason 'DISPATCH_BLOCK_REASON reason=blocked_by_native_lookup_unavailable signal=native blockedBy lookup unavailable and no body blocked-by markers found' 'blocked_by_native_lookup_unavailable'
 assert_reason 'PR_LOOKUP_RESULT=uncertain reason=timeout scope=open_siblings' 'pr_lookup_uncertain'
+# GH#42859: an unverifiable PR-target lookup is transient, never a PR target.
+assert_reason 'Dispatch blocked for #42859 in marcusquinn/aidevops: unable to verify target is not a pull request (GH#22948, rc=2)' 'pr_lookup_uncertain'
+assert_reason 'DISPATCH_BLOCK_REASON reason=pr_lookup_uncertain signal=transient issue=#42859 repo=marcusquinn/aidevops' 'pr_lookup_uncertain'
+assert_reason 'DISPATCH_BLOCK_REASON reason=pr_target_not_dispatchable signal=pr_target_not_dispatchable issue=#4849 repo=exampleorg/examplerepo' 'pr_target_not_dispatchable'
 # GH#33524: metadata fetch failures are classified, not unclassified_signal.
 assert_reason 'DISPATCH_BLOCK_REASON reason=issue_metadata_unavailable signal=transient issue=#33524 repo=marcusquinn/aidevops' 'issue_metadata_unavailable'
 assert_reason 'Dispatch blocked for #33524 in marcusquinn/aidevops: unable to load issue metadata' 'issue_metadata_unavailable'

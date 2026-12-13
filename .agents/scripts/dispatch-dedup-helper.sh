@@ -1224,7 +1224,9 @@ _classify_runtime_dispatch_blocker_reason() {
 			printf 'interactive_review_hold\n'
 			return 0
 			;;
-		*pr_target_not_dispatchable* | *pull*request*not*a*dispatchable*issue* | *target*is*a*pull*request*)
+		# GH#42859: match the exact phrase; a loose *target*is*a*pull*request*
+		# glob also matched "unable to verify target is not a pull request".
+		*pr_target_not_dispatchable* | *pull*request*not*a*dispatchable*issue* | *"target is a pull request"*)
 			printf 'pr_target_not_dispatchable\n'
 			return 0
 			;;
@@ -1294,7 +1296,7 @@ _classify_runtime_dispatch_blocker_reason() {
 			printf 'issue_metadata_unavailable\n'
 			return 0
 			;;
-		*pr_lookup_uncertain* | *pr_lookup_result=uncertain*)
+		*pr_lookup_uncertain* | *pr_lookup_result=uncertain* | *unable*to*verify*target*is*not*a*pull*request*)
 			printf 'pr_lookup_uncertain\n'
 			return 0
 			;;
