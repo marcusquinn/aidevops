@@ -258,12 +258,14 @@ _pmrc_snapshot_review_threads_clear() {
 	return 0
 }
 
+# GH#42895: Qlty enforces account-wide monthly analysis minutes on personal
+# accounts (including public repos) as well as private and organisation repos.
+# Retain strict repo metadata validation so unavailable/malformed reads fail closed.
 _pmrc_repo_has_qlty_credit_limit() {
 	local repo_slug="$1" metadata=""
 	metadata=$(gh api "repos/${repo_slug}" 2>/dev/null) || return 1
 	jq -e '(.private | type) == "boolean"
-		and (.owner.type == "User" or .owner.type == "Organization")
-		and (.private or .owner.type == "Organization")' <<<"$metadata" >/dev/null 2>&1
+		and (.owner.type == "User" or .owner.type == "Organization")' <<<"$metadata" >/dev/null 2>&1
 	return $?
 }
 

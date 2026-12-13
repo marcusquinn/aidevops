@@ -1475,7 +1475,7 @@ test_ci_feedback_filters_qlty_billing_only() {
 		case) checks=$(jq -c '.[0].name = "QLTY CHECK" | .[0].description = "OUT OF CREDITS"' <<<"$checks") ;;
 		minutes) checks=$(jq -c '.[0].description = "Out of minutes"' <<<"$checks") ;;
 		analysis_minutes) checks=$(jq -c '.[0].description = "out of analysis minutes"' <<<"$checks") ;;
-		public) TEST_QLTY_METADATA='{"private":false,"owner":{"type":"User"}}'; expected="dispatch" ;;
+		public) TEST_QLTY_METADATA='{"private":false,"owner":{"type":"User"}}' ;;
 		unknown) TEST_QLTY_METADATA="unavailable"; expected="dispatch" ;;
 		malformed) TEST_QLTY_METADATA='{"private":"true","owner":{"type":"User"}}'; expected="dispatch" ;;
 		real) checks=$(jq -c '.[0].description = "Code findings exceed threshold"' <<<"$checks"); expected="dispatch" ;;
@@ -1483,7 +1483,7 @@ test_ci_feedback_filters_qlty_billing_only() {
 		check_run) checks=$(jq -c '.[0].source = "check_run"' <<<"$checks"); expected="dispatch" ;;
 		mixed) checks=$(jq -c '. + [{name:"Lint",bucket:"fail",state:"FAILURE",link:"https://example.invalid/lint"}]' <<<"$checks"); expected="dispatch" ;;
 		error_private) checks=$(jq -c '.[0].state = "ERROR"' <<<"$checks") ;;
-		error_public) checks=$(jq -c '.[0].state = "ERROR"' <<<"$checks"); TEST_QLTY_METADATA='{"private":false,"owner":{"type":"User"}}'; expected="dispatch" ;;
+		error_public) checks=$(jq -c '.[0].state = "ERROR"' <<<"$checks"); TEST_QLTY_METADATA='{"private":false,"owner":{"type":"User"}}' ;;
 		error_real) checks=$(jq -c '.[0].state = "ERROR" | .[0].description = "Analysis failed on source code"' <<<"$checks"); expected="dispatch" ;;
 		esac
 		export TEST_QLTY_CHECKS="$checks"

@@ -1389,6 +1389,93 @@ consolidation_test_rc=0
 ) || consolidation_test_rc=1
 print_result "inflight: consolidation-task reserves nothing; unlabeled control still blocks" "$consolidation_test_rc"
 
+# GH#42895 — Cloudron upstream monitor findings are not deadlocked behind an
+# in-review blocker whose linked PR(s) are parked on release-approval-required
+# + hold-for-review past the r924 settle grace window. Fresh holds, missing
+# labels, mixed linked PRs, and non-monitor candidates still block.
+release_hold_test_rc=0
+(
+	HOLD_BIN="${TEST_ROOT}/release-hold-bin"
+	mkdir -p "$HOLD_BIN"
+	cat >"${HOLD_BIN}/gh" <<'MOCK_GH'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "pr" && "${2:-}" == "list" ]]; then
+	printf '%s\n' "${MOCK_HOLD_PRS:-[]}"
+	exit 0
+fi
+if [[ "${1:-}" == "issue" && "${2:-}" == "view" && "${3:-}" == "71" ]]; then
+	printf '%s\n' '{"number":71,"state":"OPEN","body":"## Files Scope\n- `Dockerfile`\n- `CloudronManifest.json`","labels":[{"name":"status:in-review"}]}'
+	exit 0
+fi
+if [[ "$*" == *"--label status:in-review"* ]]; then
+	printf '%s\n' '[{"number":71,"body":"## Files Scope\n- `Dockerfile`\n- `CloudronManifest.json`","labels":[{"name":"status:in-review"}]}]'
+	exit 0
+fi
+printf '[]\n'
+MOCK_GH
+	chmod +x "${HOLD_BIN}/gh"
+	PATH="${HOLD_BIN}:$OLD_PATH"
+	_FOOTPRINT_RESERVATION_DIR="${TEST_ROOT}/hold-reservations"
+	_FOOTPRINT_DEFER_STATE_DIR="${TEST_ROOT}/hold-defers"
+	_FOOTPRINT_RELEASE_HOLD_GRACE_SECONDS=3600
+	LOGFILE="${TEST_ROOT}/hold-footprint.log"
+	: >"$LOGFILE"
+
+	# shellcheck disable=SC2016 # Literal Markdown declaration.
+	monitor_body=$'<!-- aidevops:cloudron-package-monitor upstream-v0.9.23 -->\n\n### Files Scope\n- `Dockerfile`\n- `CloudronManifest.json`'
+	# shellcheck disable=SC2016 # Literal Markdown declaration.
+	plain_body=$'### Files Scope\n- `Dockerfile`\n- `CloudronManifest.json`'
+	fresh_ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+	old_ts="2020-01-01T00:00:00Z"
+
+	hold_case() {
+		local label="$1" prs="$2" candidate="$3" body="$4" want_rc="$5"
+		local sig="" rc=0
+		export MOCK_HOLD_PRS="$prs"
+		_FOOTPRINT_CACHE_REPO=""
+		_FOOTPRINT_CACHE_DATA=""
+		_FOOTPRINT_CACHE_PR_SCOPES=""
+		_FOOTPRINT_CACHE_RELEASE_HOLD_SCOPES=""
+		_FOOTPRINT_CACHE_EPOCH=0
+		_footprint_check_overlap "$candidate" "owner/cloudron-app" "$body" sig || rc=$?
+		footprint_release_reservation "owner/cloudron-app" "$candidate" 0
+		if [[ "$rc" -ne "$want_rc" ]]; then
+			printf 'FAIL release-hold %s (rc=%s want=%s sig=%s)\n' "$label" "$rc" "$want_rc" "$sig" >&2
+			return 1
+		fi
+		return 0
+	}
+
+	parked_pr=$(jq -cn --arg ts "$old_ts" '[{"number":72,"headRefName":"feature/auto-gh71","body":"Resolves #71","updatedAt":$ts,"labels":[{"name":"release-approval-required"},{"name":"hold-for-review"}],"files":[{"path":"Dockerfile"},{"path":"CloudronManifest.json"}]}]')
+	fresh_pr=$(jq -cn --arg ts "$fresh_ts" '[{"number":72,"headRefName":"feature/auto-gh71","body":"Resolves #71","updatedAt":$ts,"labels":[{"name":"release-approval-required"},{"name":"hold-for-review"}],"files":[{"path":"Dockerfile"},{"path":"CloudronManifest.json"}]}]')
+	missing_hold_pr=$(jq -cn --arg ts "$old_ts" '[{"number":72,"headRefName":"feature/auto-gh71","body":"Resolves #71","updatedAt":$ts,"labels":[{"name":"release-approval-required"}],"files":[{"path":"Dockerfile"},{"path":"CloudronManifest.json"}]}]')
+	mixed_prs=$(jq -cn --arg old "$old_ts" --arg fresh "$fresh_ts" '[{"number":72,"headRefName":"feature/auto-gh71","body":"Resolves #71","updatedAt":$old,"labels":[{"name":"release-approval-required"},{"name":"hold-for-review"}],"files":[{"path":"Dockerfile"}]},{"number":74,"headRefName":"feature/auto-gh71-r2","body":"Resolves #71","updatedAt":$fresh,"labels":[{"name":"release-approval-required"},{"name":"hold-for-review"}],"files":[{"path":"Dockerfile"}]}]')
+
+	hold_case "monitor finding exempts parked release hold" "$parked_pr" 80 "$monitor_body" 1 || exit 1
+	grep -q 'event=footprint_release_hold_exempt issue=#80 blocker=#71 repo=owner/cloudron-app pr=#72' "$LOGFILE" || exit 1
+	hold_case "non-monitor candidate still blocks on parked release hold" "$parked_pr" 81 "$plain_body" 0 || exit 1
+	hold_case "fresh release hold still blocks monitor finding" "$fresh_pr" 82 "$monitor_body" 0 || exit 1
+	hold_case "missing hold-for-review label still blocks monitor finding" "$missing_hold_pr" 83 "$monitor_body" 0 || exit 1
+	hold_case "mixed parked and fresh linked PRs still block monitor finding" "$mixed_prs" 84 "$monitor_body" 0 || exit 1
+
+	# Durable defer wake path: deferred monitor finding wakes once blocker's PR is parked.
+	export MOCK_HOLD_PRS="$parked_pr"
+	_footprint_defer_record_overlap 85 "owner/cloudron-app" "$(_footprint_extract_paths "$monitor_body")" \
+		$'Dockerfile|71\nCloudronManifest.json|71' "71" "Dockerfile"
+	monitor_json=$(jq -cn --arg body "$monitor_body" '{body:$body,labels:[{"name":"auto-dispatch"}]}')
+	if _footprint_defer_should_suppress 85 "owner/cloudron-app" "$monitor_json"; then
+		printf 'FAIL durable defer did not wake parked release hold\n' >&2
+		exit 1
+	fi
+	[[ "$(_footprint_defer_status_json 85 "owner/cloudron-app" | jq -r '.wake_reason')" == "blocker_release_hold_parked" ]] || exit 1
+
+	# Cache invalidation drops the release-hold scope alongside PR scopes.
+	_FOOTPRINT_CACHE_RELEASE_HOLD_SCOPES='71|72\n75|76\n'
+	invalidate_footprint_cache_for_issue 71
+	[[ "$(printf '%b' "$_FOOTPRINT_CACHE_RELEASE_HOLD_SCOPES")" == "75|76" ]] || exit 1
+) || release_hold_test_rc=1
+print_result "release-hold: Cloudron monitor finding exempts parked release-approval-required PRs; controls still block" "$release_hold_test_rc"
+
 echo ""
 echo "Tests: ${TESTS_RUN} run, ${TESTS_FAILED} failed"
 if [[ "$TESTS_FAILED" -gt 0 ]]; then

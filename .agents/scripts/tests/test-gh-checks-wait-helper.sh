@@ -304,7 +304,7 @@ for repo_kind in private organisation personal unavailable malformed; do
 	billing_rc=$?
 	set -e
 	case "$repo_kind" in
-	private | organisation)
+	private | organisation | personal)
 		assert_eq "$repo_kind billing exits successfully" 0 "$billing_rc"
 		assert_contains "$repo_kind reports skipped status and link" 'SKIPPED (qlty out of credits): qlty check https://example.invalid/qlty' "$billing_output"
 		assert_contains "$repo_kind uses normalized counts" 'pass=1 skipping=1' "$billing_output"
@@ -314,10 +314,23 @@ for repo_kind in private organisation personal unavailable malformed; do
 		[[ "$billing_output" != *'SKIPPED ('* ]] && pass "$repo_kind does not skip" || fail "$repo_kind does not skip"
 		;;
 	esac
-	if [[ "$repo_kind" == personal ]]; then
-		assert_contains "public personal billing is unexpected" 'NOTE: unexpected qlty out-of-credits failure on a public personal-account repository' "$billing_output"
-	fi
 done
+
+# GH#42895: non-required never-terminal "qlty usage" pending status skips in --all mode,
+# while required-only mode retains a pending status if configured as required.
+qlty_usage_dir="${TMPDIR_TEST}/qlty-usage"
+write_fixture "$qlty_usage_dir" 1 '[{"name":"qlty usage","workflow":"","state":"PENDING","bucket":"pending","description":"You have used 85% of your analysis minutes this period.","link":"https://example.invalid/usage"},{"name":"Lint","workflow":"CI","state":"SUCCESS","bucket":"pass"}]'
+usage_all_output=$(run_fixture_wait "$qlty_usage_dir" --all)
+assert_contains "qlty usage pending skips in --all mode" 'PASS: all checks completed' "$usage_all_output"
+assert_contains "qlty usage counts as skipping in --all mode" 'pass=1 skipping=1' "$usage_all_output"
+set +e
+usage_req_output=$(AIDEVOPS_GH_CHECKS_FIXTURE_DIR="$qlty_usage_dir" \
+	AIDEVOPS_GH_CHECKS_TEST_NO_SLEEP=1 AIDEVOPS_GH_CHECKS_TEST_HEAD=fixture-head \
+	AIDEVOPS_GH_CHECKS_TEST_PR_STATE=OPEN AIDEVOPS_GH_CHECKS_TEST_DRAFT=false \
+	"$HELPER" wait 123 --repo example/repo --timeout 0 2>&1)
+usage_req_rc=$?
+set -e
+assert_eq "qlty usage pending remains pending in required-only mode" 8 "$usage_req_rc"
 
 for check_name in 'QLTY CHECK' 'Qlty Regression Gate'; do
 	set +e
@@ -351,18 +364,18 @@ billing_note_count=$(printf '%s\n' "$billing_transition_output" | grep -c '^SKIP
 assert_eq "billing skip is printed once across polls" 1 "$billing_note_count"
 assert_contains "other pending checks must finish" '+ Lint: pending -> pass' "$billing_transition_output"
 
-# GH#34790: qlty-skips names only policy-classified skips, for the merge note.
-for repo_kind in organisation personal; do
+# GH#34790 / GH#42895: qlty-skips names only policy-classified skips, for the merge note.
+for repo_kind in organisation personal unavailable; do
 	set +e
 	skips_output=$(PATH="${live_bin}:$PATH" GH_TEST_MODE=qlty-billing GH_TEST_REPO_KIND="$repo_kind" \
 		AIDEVOPS_GH_SINGLEFLIGHT_DISABLE=1 "$HELPER" qlty-skips 123 --repo example/repo 2>/dev/null)
 	skips_rc=$?
 	set -e
 	assert_eq "$repo_kind qlty-skips exits successfully" 0 "$skips_rc"
-	if [[ "$repo_kind" == organisation ]]; then
-		assert_eq "organisation qlty-skips names check and link" $'qlty check\thttps://example.invalid/qlty' "$skips_output"
+	if [[ "$repo_kind" == organisation || "$repo_kind" == personal ]]; then
+		assert_eq "$repo_kind qlty-skips names check and link" $'qlty check\thttps://example.invalid/qlty' "$skips_output"
 	else
-		assert_eq "personal qlty-skips reports no skip" "" "$skips_output"
+		assert_eq "$repo_kind qlty-skips reports no skip" "" "$skips_output"
 	fi
 done
 set +e
