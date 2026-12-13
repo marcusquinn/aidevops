@@ -12,7 +12,7 @@ from uuid import UUID, uuid5
 
 from .cleanup_plan import _refresh_runs, _runs
 from .directory_handle import DirectoryHandle
-from .ephemeral_sandbox import in_sandbox, runtime_directory
+from .ephemeral_sandbox import ScratchParent, in_sandbox, runtime_directory, scratch_parent
 from .journal_archive_lookup import archived_event_payload
 from .restore_proof_evidence import proof_removal
 from .retirement import _event, _event_id, _lock
@@ -45,15 +45,17 @@ class RetiredParents:
     # Per-user runtime directory holding ephemeral ``aidevops-sbx-*`` sandboxes.
     runtime: Path | None = None
 
+    def eligible(self, path: Path) -> bool:
+        """Neither a canonical repository nor a top-level worktree is scratch."""
+        return path.is_absolute() and path not in self.canonical and path.parent != self.base
+
     def covers(self, path: Path) -> bool:
         """True when ``path`` and its parent are gone below an existing anchor.
 
         An ephemeral sandbox path vanishes with its session; callers still
         require every bound run to have ended before releasing it.
         """
-        if not path.is_absolute() or path in self.canonical:
-            return False
-        if self.base is not None and path.parent == self.base:
+        if not self.eligible(path):
             return False
         if not _absent(path) or not _absent(path.parent):
             return False
@@ -82,11 +84,11 @@ def retired_parents(
     return RetiredParents(anchors, base, canonical, runtime_directory())
 
 
-def _parent_confirmed(parent: DirectoryHandle | RetiredParents, path: Path) -> bool:
+def _parent_confirmed(parent: DirectoryHandle | RetiredParents | ScratchParent, path: Path) -> bool:
     """Re-check the parent evidence inside the registry write transaction."""
-    if isinstance(parent, RetiredParents):
-        return parent.covers(path)
-    return parent.matches_path()
+    if isinstance(parent, DirectoryHandle):
+        return parent.matches_path()
+    return parent.covers(path)
 
 
 @dataclass(frozen=True)
@@ -94,7 +96,7 @@ class _AbsenceSnapshot:
     """Observations collected before taking the registry writer lock."""
 
     rows: list[dict]
-    parent: DirectoryHandle | RetiredParents
+    parent: DirectoryHandle | RetiredParents | ScratchParent
     proof: dict | None = None
 
 
@@ -126,8 +128,8 @@ def _commit_absence(
             "creator_run_id": row["run_id"], "path": str(path),
         } for row in rows):
             return dict(result, status="coverage-gap")
-    retired = isinstance(parent, RetiredParents)
-    if not _absent(path) or not _parent_confirmed(parent, path):
+    retired = isinstance(parent, (RetiredParents, ScratchParent))
+    if not _parent_confirmed(parent, path) or not _absent(path):
         return dict(result, status="retry-required")
     outcome = "source-disappeared" if creation else "creation-unconfirmed"
     evidence = dict(
@@ -225,7 +227,7 @@ def _reconcile_source(
 
 
 def _reconcile_retired_parent(
-    store: LifecycleRegistry, path: Path, generation: str, retired: RetiredParents,
+    store: LifecycleRegistry, path: Path, generation: str, retired: RetiredParents | ScratchParent,
 ) -> dict:
     """Release a junk admission whose parent tree was removed as a whole (GH#42174).
 
@@ -252,9 +254,15 @@ def _reconcile_missing_parent(
     held = _release_unowned(store, path, generation)
     if held.get("status") != "source-absence-unconfirmed":
         return held
-    if retired is None or not retired.covers(path):
+    if retired is None or not retired.eligible(path):
         return held
-    return _reconcile_retired_parent(store, path, generation, retired)
+    if retired.covers(path):
+        return _reconcile_retired_parent(store, path, generation, retired)
+    # Only unplanned absence uses scratch evidence, never a planned relocation.
+    with scratch_parent(path, retired.anchors) as witness:
+        if witness is None:
+            return held
+        return _reconcile_retired_parent(store, path, generation, witness)
 
 
 def _release_unowned(store: LifecycleRegistry, path: Path, generation: str) -> dict:
