@@ -10,6 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.411] - 2026-12-13
+
+### Added
+
+- eliminate duplicate skills context bloat and turn-1 session.md read (#42881)
+
+### Fixed
+
+- explain Critical runtime handoffs on assigned issues (GH#42878) (#42880)
+
 ## [3.39.410] - 2026-12-13
 
 ### Added
