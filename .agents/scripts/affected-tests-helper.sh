@@ -96,6 +96,10 @@ def report_inherited_red(suite):
     print("  inherited red %s: %s" % (suite, link), file=sys.stderr)
 
 
+SCRIPTS_DIR = ".agents/scripts"
+PLUGIN_DIR = ".agents/plugins/opencode-aidevops"
+MJS = ".mjs"
+DECODE_ERRORS = "replace"
 root = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip())
 os.chdir(root)
 if args.command == "all":
@@ -103,8 +107,8 @@ if args.command == "all":
 merge_base = subprocess.run(["git", "merge-base", args.base, "HEAD"], text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 diff_base = merge_base.stdout.strip() if merge_base.returncode == 0 and merge_base.stdout.strip() else args.base
 # Working tree vs merge-base: committed, staged and unstaged edits, plus untracked scripts.
-changed = subprocess.check_output(["git", "diff", "--name-only", diff_base, "--", ".agents/scripts", "aidevops.sh"], text=True).splitlines()
-changed += subprocess.check_output(["git", "ls-files", "--others", "--exclude-standard", "--", ".agents/scripts", "aidevops.sh"], text=True).splitlines()
+changed = subprocess.check_output(["git", "diff", "--name-only", diff_base, "--", SCRIPTS_DIR, PLUGIN_DIR, "aidevops.sh"], text=True).splitlines()
+changed += subprocess.check_output(["git", "ls-files", "--others", "--exclude-standard", "--", SCRIPTS_DIR, PLUGIN_DIR, "aidevops.sh"], text=True).splitlines()
 if args.command == "all":
     changed = []
 tests = sorted(root.glob(".agents/scripts/tests/test-*.sh"))
@@ -121,7 +125,7 @@ graph_names = script_names | {Path(c).name for c in changed
                               if Path(c).parent == scripts_dir and c.endswith(".sh")}
 consumers = {}
 for script in scripts:
-    for line in script.read_text(errors="replace").splitlines():
+    for line in script.read_text(errors=DECODE_ERRORS).splitlines():
         match = source_line.match(line)
         if match:
             for token in set(script_token.findall(match.group(1))):
@@ -156,7 +160,7 @@ for name in changed:
             select(str(path), (False, 0, 0))
     # GH#39235: JS/TS runtimes (e.g. playwright-runtime.mjs) are exercised by
     # shell suites that name them; select those suites like .py (name match, hop 0).
-    elif path.suffix in (".sh", ".py", ".mjs", ".cjs", ".js", ".ts") and "tests" not in path.parts:
+    elif path.suffix in (".sh", ".py", MJS, ".cjs", ".js", ".ts") and "tests" not in path.parts:
         if path.parent.name == "scripts" and path.suffix == ".sh" and path.name in graph_names:
             related = sourcer_distances(path.name)
         else:
@@ -167,13 +171,64 @@ for name in changed:
             for related_name, hops in related.items():
                 if related_name.encode() in blob:
                     select(rel, (hops > 0, specificity[related_name], hops))
+# GH#42821: Node suites, selected by changed module name or static relative-import
+# edges (bounded by --max-hops). Package = (module dir, suite dir).
+node_packages = ((PLUGIN_DIR, PLUGIN_DIR + "/tests"), (SCRIPTS_DIR, SCRIPTS_DIR + "/tests"))
+node_suites = {}
+for _, suite_dir in node_packages:
+    for t in sorted(root.glob(suite_dir + "/test-*.mjs")):
+        node_suites[str(t.relative_to(root))] = t.read_bytes()
+node_import = re.compile(r"""(?:\bfrom\s*|\bimport\s*\(?\s*)["'](\.{1,2}/[^"']+)["']""")
+node_importers = {}
+node_exts = (MJS, ".js", ".cjs")
+for pkg_dir, _ in node_packages:
+    for pattern in ("*.mjs", "tests/*.mjs"):
+        for f in sorted(root.glob(pkg_dir + "/" + pattern)):
+            rel_f = str(f.relative_to(root))
+            for target in set(node_import.findall(f.read_text(errors=DECODE_ERRORS))):
+                resolved_target = os.path.normpath(os.path.join(os.path.dirname(rel_f), target))
+                node_importers.setdefault(resolved_target, set()).add(rel_f)
+
+def node_package(path):
+    for pkg_dir, suite_dir in node_packages:
+        if path.startswith(pkg_dir + "/"):
+            return pkg_dir, suite_dir
+    return None
+
+for name in changed:
+    package = node_package(name)
+    if not package or not name.endswith(node_exts):
+        continue
+    pkg_dir, suite_dir = package
+    if name.startswith(suite_dir + "/") and Path(name).name.startswith("test-") and name.endswith(MJS):
+        if (root / name).is_file():
+            select(name, (False, 0, 0))
+        continue
+    reached, frontier, hop = {name: 0}, [name], 0
+    while frontier and hop < args.max_hops:
+        hop += 1
+        nxt = []
+        for current in frontier:
+            for parent in sorted(node_importers.get(current, ())):
+                if parent not in reached:
+                    reached[parent] = hop
+                    nxt.append(parent)
+        frontier = nxt
+    base_name = Path(name).name.encode()
+    for rel, blob in node_suites.items():
+        if not rel.startswith(suite_dir + "/"):
+            continue
+        if rel in reached:
+            select(rel, (reached[rel] > 0, 0, reached[rel]))
+        elif base_name in blob:
+            select(rel, (False, 0, 0))
 selected = set(distance)
 # Sourced-only modules define functions and exit 0 when run alone (a vacuous pass).
 # Replace each selected module with the root suite(s) that transitively source it.
 sourcers = {}
 for test in tests:
     rel = str(test.relative_to(root))
-    for line in test.read_text(errors="replace").splitlines():
+    for line in test.read_text(errors=DECODE_ERRORS).splitlines():
         match = source_line.match(line)
         if not match:
             continue
@@ -320,10 +375,20 @@ def execute(item):
                             sink.write(b"\n")
                 sink.write(b"--- rerun attempt ---\n")
                 sink.flush()
+        argv, cwd = ["bash", suite], directory
+        if suite.endswith(MJS):
+            # GH#42821: Node suites run from their package directory.
+            if suite.startswith(PLUGIN_DIR + "/"):
+                cwd = directory / PLUGIN_DIR
+                argv = ["node", "--test", os.path.relpath(suite, PLUGIN_DIR)]
+            else:
+                argv = ["node", "--test", suite]
         try:
-            proc = subprocess.Popen(["bash", suite], cwd=directory, stdout=sink,
+            proc = subprocess.Popen(argv, cwd=cwd, stdout=sink,
                                     stderr=subprocess.STDOUT if capture else subprocess.DEVNULL,
                                     start_new_session=True)
+        except OSError:
+            return 127  # runner failed to start: a failure, never a pass
         finally:
             if capture:
                 sink.close()
