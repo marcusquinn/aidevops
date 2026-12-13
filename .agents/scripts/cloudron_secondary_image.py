@@ -141,7 +141,7 @@ def check_changed_files(files, ctx, host):
 def check_secondary_bump(doc, policy, classes, host):
     """A signed secondary_images entry authorizes an independent image bump (package patch only)."""
     entry, new_secondary = declared_entry(doc, policy)
-    classes = dict(zip(host.POLICY_FILE_CLASSES, (classes[key] for key in host.POLICY_FILE_CLASSES)))
+    classes = dict(zip(host.POLICY_FILE_CLASSES, (classes[key] for key in host.POLICY_FILE_CLASSES), strict=True))
     files, names = changed_names(doc, classes, host)
     contents = doc.get("contents")
     old_version, new_version = package_versions(contents, host)
