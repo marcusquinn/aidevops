@@ -553,15 +553,22 @@ test_prelaunch_renewal_covers_slow_startup() {
 	local root="${TMP_DIR}/renewal" token="" renewal_call=""
 	create_mock_gh "$root"
 	PATH="$root/bin:$PATH" MOCK_GH_STATE="$root/state" AIDEVOPS_DEVICE_ID=device-a \
-		DISPATCH_CLAIM_WINDOW=0 DISPATCH_CLAIM_ORPHAN_GRACE=3 \
+		DISPATCH_CLAIM_WINDOW=0 DISPATCH_CLAIM_ORPHAN_GRACE=30 \
 		"$CLAIM" claim 47 owner/repo shared-login >"$root/renew.out" 2>&1
 	token=$(claim_token "$root/renew.out")
 	[[ -n "$token" ]] || fail "renewal claim token missing"
-	sleep 2
 	PATH="$root/bin:$PATH" MOCK_GH_STATE="$root/state" AIDEVOPS_DEVICE_ID=device-a \
 		DISPATCH_OVERRIDE_SHARED_LOGIN=ignore \
-		"$CLAIM" transition prelaunch 47 owner/repo "$token" issue-47 3
-	sleep 2
+		"$CLAIM" transition prelaunch 47 owner/repo "$token" issue-47 60
+	# Age both comments past the original lease, not the renewal. Real sleeps
+	# raced the 3s deadline when process startup consumed the remaining second.
+	jq -c --argjson elapsed 31 '
+		def aged: fromdateiso8601 - $elapsed | todateiso8601;
+		.created_at |= aged | .updated_at |= aged
+		| .body |= sub("ts=(?<stamp>[^ ]+)"; "ts=\(.stamp | aged)")
+		| .body |= sub("expires_at=(?<expiry>[0-9]+)"; "expires_at=\((.expiry | tonumber) - $elapsed)")
+	' "$root/state/comments.jsonl" >"$root/state/comments.next"
+	mv "$root/state/comments.next" "$root/state/comments.jsonl"
 	PATH="$root/bin:$PATH" MOCK_GH_STATE="$root/state" AIDEVOPS_DEVICE_ID=device-a \
 		DISPATCH_OVERRIDE_SHARED_LOGIN=ignore \
 		"$CLAIM" transition ready 47 owner/repo "$token" issue-47 30 ||
