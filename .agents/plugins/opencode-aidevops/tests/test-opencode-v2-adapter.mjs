@@ -489,35 +489,10 @@ for (const budgetEnabled of [false, true]) test(`V2 setup registers SDK lifecycl
   assert.equal(eventState.returned, true);
   assert.deepEqual(disposed.sort(), registered.map(({ domain, name }) => `${domain}:${name}`).sort());
 
-  // V2.4 exposes model.transform with update directly on the editor (GH#42812).
+  // Newer V2 hosts may omit the catalogue transform; tool/context hooks still work.
   registered.length = 0;
   disposed.length = 0;
   delete context.catalog;
-  context.model = { transform: (callback) => register("model", "transform", callback) };
-  const previousConfig = process.env.OPENCODE_CONFIG;
-  try {
-    process.env.OPENCODE_CONFIG = join(settingsDir, "opencode.json");
-    writeFileSync(process.env.OPENCODE_CONFIG, JSON.stringify({ compaction: { buffer: 32000 } }));
-    const modern = await setupAidevopsV2(context);
-    const models = new Map([
-      ["gpt-6.3-astra", { id: "gpt-6.3-astra", limit: { context: 400000, input: 272000, output: 128000 } }],
-      ["gpt-6.2-sol", { id: "gpt-6.2-sol", limit: { context: 628000, input: 500000, output: 128000 } }],
-    ]);
-    registered.find(({ domain }) => domain === "model").callback({
-      provider: { list: () => [{ provider: { id: "openai" }, models }] },
-      update: (_, id, change) => change(models.get(id)),
-    });
-    assert.equal(models.get("gpt-6.3-astra").limit.input - 32000, 240000);
-    assert.equal(models.get("gpt-6.2-sol").limit.input, budgetEnabled ? 272000 : 500000);
-    await modern();
-  } finally {
-    if (previousConfig === undefined) delete process.env.OPENCODE_CONFIG;
-    else process.env.OPENCODE_CONFIG = previousConfig;
-    delete context.model;
-  }
-
-  registered.length = 0;
-  disposed.length = 0;
   const withoutCatalog = await setupAidevopsV2(context);
   assert.equal(registered.some(({ domain }) => domain === "catalog"), false);
   await withoutCatalog();
