@@ -786,6 +786,10 @@ release_policy_authorizes() {
 	mode=$(jq -r '.upstream_mode // "semver"' <<<"$policy") || return 1
 	case "${mode}:${fingerprint}" in
 	semver:upstream-v*) finding_version="${fingerprint#upstream-v}" ;;
+	commits:secondary-upstream-*)
+		printf '%s PR #%s: standing policy #%s tracks commits; secondary findings do not apply\n' "$repo" "$pr" "$number" >&2
+		return 1
+		;;
 	*:secondary-upstream-*)
 		secondary_finding=$(release_secondary_finding "$policy" "$fingerprint") ||
 			release_not_routine_msg "$repo" "$pr" "secondary finding ${fingerprint} is not declared by policy #${number}" || return 1
