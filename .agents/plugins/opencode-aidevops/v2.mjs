@@ -76,7 +76,7 @@ import { registerV2SubagentProfiles } from "./v2-subagent-profiles.mjs";
 import { annotateResearchLaunch, createChildLineage, routeV2Research } from "./v2-subagent-routing.mjs";
 import { registerV2OnDemandMcpAgents } from "./v2-on-demand-mcp-agents.mjs";
 import { createV2ProviderAuthRuntime } from "./v2-provider-auth.mjs";
-import { bindV2RoutePolicy } from "./v2-route-policy.mjs";
+import { bindV2RoutePolicy, createV2RemoteRouteGuard } from "./v2-route-policy.mjs";
 import {
   applyV2CompactionEffort,
   applyV2OverloadRetry,
@@ -468,6 +468,7 @@ export async function setupAidevopsV2(ctx) {
       qualityLog,
     });
     const remoteInteractive = isRemoteInteractiveConversation(conversation);
+    const remoteRouteGuard = createV2RemoteRouteGuard({ assertRoute, ctx, remoteInteractive });
     const permissionBroker = createPermissionBroker({
       isHeadless,
       isRemoteInteractive: () => remoteInteractive,
@@ -562,8 +563,8 @@ export async function setupAidevopsV2(ctx) {
     }));
     // Released 2.0.3 dispatches these hooks separately on the base transcript.
     // Keep framework transformations identical before adding compaction's tail.
-    const transformContext = async (event, { includeSteering = false } = {}) => {
-      assertRoute(event.model);
+    const transformContext = async (event, { includeSteering = false, compaction = false } = {}) => {
+      await remoteRouteGuard.assertEvent(event, { compaction });
       assertLocalOnlyEgress(localOnlyPolicy, event, "context", logLocalOnly);
       compactionLoopGuard.repairContext(event);
       compactionReplay.inject(event);
@@ -602,7 +603,7 @@ export async function setupAidevopsV2(ctx) {
       applyV2ReasoningOutputBudget(event, reasoningOutputBudget, catalogSnapshot);
     }));
     await register(registrations, ctx.session.hook("compaction", async (event) => {
-      await transformContext(event, { includeSteering: false });
+      await transformContext(event, { includeSteering: false, compaction: true });
       applyV2CompactionEffort(event, modelRouting, catalogSnapshot, { log: qualityLog });
       const output = { context: [] };
       await compactingHook({ workspaceDir: WORKSPACE_DIR, scriptsDir: SCRIPTS_DIR }, event, output, directory, { host: "opencode2" });
@@ -618,7 +619,7 @@ export async function setupAidevopsV2(ctx) {
       // GH#34125: check the outgoing Request, and again after our own
       // provider-auth rewrite so no aidevops mutation can change the endpoint.
       // Other installed plugins are trusted in-process code (reference/vault.md).
-      assertRoute(event.model);
+      await remoteRouteGuard.assertEvent(event);
       assertLocalOnlyEgress(localOnlyPolicy, event, "http", logLocalOnly);
       await providerAuth.httpRequest(event);
       assertLocalOnlyEgress(localOnlyPolicy, event, "http", logLocalOnly);
@@ -650,6 +651,7 @@ export async function setupAidevopsV2(ctx) {
     stopEvents = await startEventLoop(ctx, async (input) => {
       await Promise.all([
         observe(input.event),
+        Promise.resolve(remoteRouteGuard.handleEvent(input.event)),
         Promise.resolve(compactionContinuation.handleEvent(input)),
         compactionLoopGuard.handleEvent(input),
         handleV2TextCompletion(input),

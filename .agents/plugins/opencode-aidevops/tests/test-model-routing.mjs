@@ -34,7 +34,7 @@ import {
 import { isHeadlessWorkerSandbox } from "../compaction-worker-pin.mjs";
 import { authSignatureFromHeaders, clearModelUnavailable, isModelUnavailable, markModelUnavailable } from "../model-unavailability.mjs";
 import { poolRateLimitedUntil, rateLimitedProviders } from "../provider-rate-limits.mjs";
-import { bindV2RoutePolicy } from "../v2-route-policy.mjs";
+import { bindV2RoutePolicy, createV2RemoteRouteGuard } from "../v2-route-policy.mjs";
 
 test("V2 route restrictions match whole provider and model identities, including children", () => {
   const direct = {providerID: "openai", id: "example"};
@@ -47,6 +47,63 @@ test("V2 route restrictions match whole provider and model identities, including
   bindV2RoutePolicy(env, false)(proxy);
   assert.throws(() => bindV2RoutePolicy(env, true)(proxy), /not allowed/);
   assert.throws(() => bindV2RoutePolicy(env, false)(direct), /not allowed/);
+});
+
+test("V2 remote ACP route guard blocks root drift while allowing compaction and children (GH#42863)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "aidevops-v2-remote-route-"));
+  try {
+    const healthFile = join(dir, "health.json");
+    const routeFile = join(dir, "route.json");
+    const nonce = "nonce-gh42863-remote-route-0123456789";
+    writeFileSync(healthFile, JSON.stringify({ nonce }), { mode: 0o600 });
+    writeFileSync(routeFile, JSON.stringify({ nonce, agent: "Build+", model: "openai/gpt-5.4" }), { mode: 0o600 });
+    const env = {
+      AIDEVOPS_TEMP_DIR: dir,
+      AIDEVOPS_REMOTE_INTERFACE: "1",
+      AIDEVOPS_PLUGIN_HEALTH_PROBE_FILE: healthFile,
+      AIDEVOPS_PLUGIN_HEALTH_PROBE_NONCE: nonce,
+    };
+    const assertRoute = bindV2RoutePolicy(env, false);
+    assert.deepEqual(assertRoute.remoteRoute, { agent: "Build+", model: "openai/gpt-5.4" });
+    const sessions = {
+      ses_root: { id: "ses_root", parentID: "" },
+      ses_child_cold: { id: "ses_child_cold", parentID: "ses_root" },
+    };
+    const guard = createV2RemoteRouteGuard({
+      assertRoute,
+      remoteInteractive: true,
+      ctx: { session: { async get({ sessionID }) { return sessions[sessionID]; } } },
+    });
+    const configured = { providerID: "openai", id: "gpt-5.4" };
+    const stale = { providerID: "anthropic", id: "claude-opus-4-7" };
+    await guard.assertEvent({ sessionID: "ses_root", agent: "Build+", model: configured });
+    await assert.rejects(
+      () => guard.assertEvent({ sessionID: "ses_root", agent: "Build+", model: stale }),
+      /V2 remote ACP route mismatch/,
+    );
+    await assert.rejects(
+      () => guard.assertEvent({ sessionID: "ses_root", agent: "SEO", model: configured }),
+      /V2 remote ACP agent mismatch/,
+    );
+    // Compaction and non-primary helper turns are not forced onto the primary model.
+    await guard.assertEvent({ sessionID: "ses_root", agent: "compaction", model: stale }, { compaction: true });
+    await guard.assertEvent({ sessionID: "ses_root", kind: "compaction", agent: "Build+", model: stale });
+    await guard.assertEvent({ sessionID: "ses_root", kind: "title", agent: "Build+", model: stale });
+    // Child subagents (both cold-lookup and event-tracked) keep their tier route.
+    await guard.assertEvent({ sessionID: "ses_child_cold", agent: "research-only", model: stale });
+    guard.handleEvent({ type: "session.created", data: { sessionID: "ses_child_evt", parentID: "ses_root" } });
+    await guard.assertEvent({ sessionID: "ses_child_evt", agent: "explore", model: stale });
+    // Standard provider allowlist still applies to children and compaction.
+    await assert.rejects(
+      () => guard.assertEvent({ sessionID: "ses_child_evt", agent: "explore", model: { providerID: "openrouter", id: "x" } }),
+      /not allowed/,
+    );
+    // Wrong nonce or non-remote process does not bind a remote route.
+    assert.equal(bindV2RoutePolicy({ ...env, AIDEVOPS_PLUGIN_HEALTH_PROBE_NONCE: "wrong-nonce-0123456789" }, false).remoteRoute, null);
+    assert.equal(bindV2RoutePolicy({ ...env, AIDEVOPS_REMOTE_INTERFACE: "0" }, false).remoteRoute, null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("custom thinking models replace the default advisor unless explicitly pinned", () => {

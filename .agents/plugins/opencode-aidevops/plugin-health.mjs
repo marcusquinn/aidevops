@@ -43,6 +43,21 @@ export function pluginHealthProbeRequested(env = process.env) {
   return env.AIDEVOPS_PLUGIN_HEALTH_PROBE_ONLY === "1" && Boolean(probeTarget(env));
 }
 
+export function readPluginHealthSibling(name, env = process.env) {
+  if (!/^[a-z0-9._-]{1,64}\.json$/.test(name)) return null;
+  const target = probeTarget(env);
+  if (!target) return null;
+  const siblingPath = join(dirname(target.filePath), name);
+  try {
+    const metadata = lstatSync(siblingPath);
+    if (!metadata.isFile() || metadata.isSymbolicLink() || (metadata.mode & 0o077) !== 0) return null;
+    const parsed = JSON.parse(readFileSync(realpathSync(siblingPath), "utf8"));
+    return parsed?.nonce === target.nonce ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 export function recordPluginHealthStage(stage, details = {}, env = process.env) {
   const target = probeTarget(env);
   if (!target || !/^[a-z_]{3,32}$/.test(stage)) return false;
