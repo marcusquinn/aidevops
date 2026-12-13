@@ -21,8 +21,10 @@ export function createRouteGuard(env) {
   delete env.AIDEVOPS_PLUGIN_HEALTH_PROBE_ONLY;
   const directory = mkdtempSync(join(env.AIDEVOPS_TEMP_DIR, "acp-health-"));
   const file = join(directory, "health.json");
+  const routeFile = join(directory, "route.json");
   const nonce = randomUUID();
   writeFileSync(file, JSON.stringify({nonce}), {mode: 0o600, flag: "wx"});
+  writeFileSync(routeFile, JSON.stringify({nonce, agent, model}), {mode: 0o600, flag: "wx"});
   env.AIDEVOPS_PLUGIN_HEALTH_PROBE_FILE = file;
   env.AIDEVOPS_PLUGIN_HEALTH_PROBE_NONCE = nonce;
   return new RouteGuard({agent, model, directory, file, nonce});
@@ -137,7 +139,12 @@ class RouteGuard {
     this.checkMode(options);
     const session = existing ?? message.result?.sessionId;
     if (typeof session !== "string" || !session) throw new Error("Missing ACP session ID");
-    if (selected(options, "model") !== this.binding.model) return this.applyModel(message, session);
+    // GH#42863: V2 session/load and session/resume report the config default in
+    // configOptions while executing the session's persisted prior model until
+    // session/set_config_option binds the configured model explicitly.
+    if (existing !== null || selected(options, "model") !== this.binding.model) {
+      return this.applyModel(message, session);
+    }
     this.verified.add(session);
     return null;
   }

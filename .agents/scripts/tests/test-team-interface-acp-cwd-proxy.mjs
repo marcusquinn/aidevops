@@ -12,7 +12,7 @@ import {fileURLToPath} from "node:url";
 
 import {TurnState} from "../_team_interface_acp_reply.mjs";
 import {createRouteGuard} from "../_team_interface_acp_route.mjs";
-import {recordPluginHealthStage} from "../../plugins/opencode-aidevops/plugin-health.mjs";
+import {readPluginHealthSibling, recordPluginHealthStage} from "../../plugins/opencode-aidevops/plugin-health.mjs";
 
 const testDirectory = path.dirname(fileURLToPath(import.meta.url));
 const proxy = path.resolve(testDirectory, "../team-interface-acp-cwd-proxy.mjs");
@@ -91,6 +91,11 @@ fs.writeFileSync(${JSON.stringify(publication)}, JSON.stringify({
   const route = {agent: "Build+", model: "anthropic/claude-opus-5-5"};
   const env = {AIDEVOPS_TEMP_DIR: fixtureRoot, AIDEVOPS_REMOTE_INTERFACE: "1", AIDEVOPS_REMOTE_ACP_ROUTE: JSON.stringify(route)};
   const guard = createRouteGuard(env);
+  assert.deepEqual(readPluginHealthSibling("route.json", env), {
+    nonce: env.AIDEVOPS_PLUGIN_HEALTH_PROBE_NONCE,
+    agent: route.agent,
+    model: route.model,
+  });
   const selected = {sessionId: "ses-1", configOptions: [
     {id: "mode", currentValue: route.agent}, {id: "model", currentValue: route.model},
   ]};
@@ -116,6 +121,18 @@ fs.writeFileSync(${JSON.stringify(publication)}, JSON.stringify({
   assert.equal(released.replace.id, 3);
   assert.deepEqual(released.replace.result.configOptions, selected.configOptions);
   guard.request(prompt);
+  // GH#42863: OpenCode V2 session/load and session/resume report the config
+  // default in configOptions even while the session executes a persisted prior
+  // model; the proxy must still send session/set_config_option before release.
+  for (const reopen of [sessionLoad, sessionResume]) {
+    guard.request(reopen);
+    const enforced = guard.response({id: reopen.id, result: selected});
+    assert.deepEqual(enforced?.send?.params, {sessionId: "ses-1", configId: "model", value: route.model});
+    assert.throws(() => guard.request(prompt), /no verified route/, `${reopen.method} must hold prompt until model applied`);
+    const verified = guard.response({id: enforced.send.id, result: selected});
+    assert.equal(verified.replace.id, reopen.id);
+    guard.request(prompt);
+  }
   guard.request(sessionLoad);
   const failed = guard.response({id: 3, result: otherModel});
   assert.throws(() => guard.response({id: failed.send.id, error: {code: -32603}}), /could not apply model/);
