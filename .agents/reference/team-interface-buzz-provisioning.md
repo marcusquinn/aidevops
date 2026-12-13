@@ -455,8 +455,20 @@ Run `aidevops buzz doctor` (or `--json`) to inspect Buzz agent health across:
 worktree locks and missing/prunable directories (`team-interface-buzz-worktree.sh status`),
 read-only `worker-registry.py reuse-status`, live Buzz ACP processes with dead cwds
 or stale runtime bundles, deployed vs active `buzz-aidevops` `PLUGIN_VERSION`, and
-read-only 24h tool error / `BLOCKED:` rates in isolated Buzz OpenCode SQLite shards.
+read-only 24h telemetry across both legacy V1 `opencode-interactive/buzz-*` SQLite
+shards and the shared isolated OpenCode V2 database.
 
+- **Shared OpenCode V2 telemetry contract (GH#42864):** Buzz V2 ACP agents share the
+  isolated OpenCode V2 SQLite database (`~/.aidevops/runtimes/opencode-v2/data/opencode/opencode.db`)
+  rather than creating per-member V1 `opencode-interactive/buzz-*` shards (per-member V2
+  `XDG_DATA_HOME` isolation is intentionally out of scope). `aidevops buzz doctor` opens
+  the shared V2 DB strictly read-only (`mode=ro`, `PRAGMA query_only = ON`, non-symlink),
+  attributes `session_v2` rows to Buzz members by matching `session_v2.directory` against
+  registered Buzz worktrees, and reports metadata-only metrics (tool calls/errors/policy
+  blocks, assistant turns, input token totals, `Instructions updated` reload counts, and
+  root-session `(agent, model)` drift against isolated V2 config plus
+  `~/.config/aidevops/buzz-model-pins.json`). No user prompt, assistant response, or
+  tool payload text is read or emitted.
 - `aidevops buzz doctor --fix` performs only safe repairs: relocking unlocked agent
   homes (`team-interface-buzz-worktree.sh maintain`) and sending `SIGTERM` to
   verified current-user Buzz ACP processes whose cwd disappeared or whose bundle is
