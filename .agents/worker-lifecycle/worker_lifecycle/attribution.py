@@ -111,6 +111,10 @@ def _removals(connection: sqlite3.Connection) -> list[dict]:
 def _absences(connection: sqlite3.Connection, since: str) -> list[dict]:
     rows = connection.execute(
         "SELECT sequence, recorded_at, json_extract(payload,'$.path') AS path, "
+        "json_extract(payload,'$.generation_id') AS generation_id, "
+        "json_extract(payload,'$.restore_proof.generation_id') AS proof_generation, "
+        "json_extract(payload,'$.restore_proof.operation') AS proof_operation, "
+        "json_extract(payload,'$.restore_proof.removed_at') AS proof_time, "
         "json_extract(payload,'$.outcome') AS outcome FROM events "
         "WHERE json_extract(payload,'$.type')=? AND recorded_at>=? ORDER BY sequence",
         (ABSENCE_TYPE, since),
@@ -168,6 +172,12 @@ def attribution_report(state_dir: Path, since: str | None = None, path: str | No
         for absence in absences:
             prior = [r for r in earlier.get(absence["path"], []) if r["sequence"] < absence["sequence"]]
             removal = prior[-1] if prior else None
+            # Producer evidence belongs only to this reconciliation, never to
+            # later occupants of this path or the daily cleanup-pass counts.
+            if (absence["proof_operation"] and absence["proof_time"] and absence["generation_id"]
+                    and absence["proof_generation"] == absence["generation_id"]):
+                removal = {"remover": "restore-proof", "type": ABSENCE_TYPE,
+                           "recorded_at": absence["proof_time"]}
             reconciled.append({
                 "path": absence["path"], "recorded_at": absence["recorded_at"],
                 "outcome": absence["outcome"],

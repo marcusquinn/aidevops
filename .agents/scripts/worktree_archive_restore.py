@@ -41,6 +41,8 @@ def creation_receipt(target, owner_pid):
     """Seal the creating actor/generation before any archive payload is applied."""
     from worktree_lifetime_archive import inode, require, transaction
     from worktree_recovery_migration_state import sync_directory
+    from worktree_recovery_restore_slots import proof_generation
+    generation = proof_generation(target)
     with transaction() as connection:
         registered = creation_registration(connection, target)
         owner = connection.execute("SELECT * FROM worktree_owners WHERE worktree_path = ?",
@@ -51,6 +53,8 @@ def creation_receipt(target, owner_pid):
                 "restore-proof:creation-owner-changed")
         value = {"schema": "canonical-creation/v1", "registration": registered, "owner": list(owner),
                  "slot_inode": inode(target.parent), "target_inode": inode(target)}
+        if generation:
+            value["lifecycle_generation"] = generation
         descriptor = os.open(target.parent / ".creation.json",
                              os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         with os.fdopen(descriptor, "w", encoding="ascii") as handle:
@@ -289,6 +293,7 @@ class RestorationProof(UnsealedRecovery):
 
     @staticmethod
     def cleanup(directory, receipt, save, record):
+        from datetime import datetime, timezone
         from worktree_lifetime_archive import inode, require, transaction
         from worktree_recovery_restore_slots import relinquish_creator, release_admission
         name = receipt["slot"]
@@ -308,6 +313,7 @@ class RestorationProof(UnsealedRecovery):
         receipt["state"] = "cleanup-pending"
         save(record)
         registered = receipt["registration"]
+        removed_at = None
         # The same SQLite transaction excludes cooperative ownership replacement
         # across Git removal and registry cleanup. No manifest-supplied deletion path.
         select_registration, delete_registration = REGISTRATION_SQL[registration_table(registered)]
@@ -336,14 +342,20 @@ class RestorationProof(UnsealedRecovery):
                 # GH#42173: end the creating session's run while Git still resolves the tree.
                 relinquish_creator(target)
                 git(repository, "worktree", "remove", "--force", str(target))
+                removed_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
             require(not os.path.lexists(Path(registered["identity"]["admin"])),
                     "restore-proof:administration-remains")
             connection.execute("DELETE FROM worktree_owners WHERE worktree_path = ?", (str(target),))
             connection.execute(delete_registration, (str(target),))
+        if removed_at and not os.path.lexists(target):
+            # Persist completion before releasing; a refused release can resume
+            # from this same journal. Never infer completion from absence alone.
+            receipt["removed_at"] = removed_at
+            save(record)
         if os.path.lexists(slot):
             # GH#42173: the slot is the registry admission's parent; release the
             # admission first and keep the slot (cleanup-pending) if that is refused.
-            release_admission(target)
+            release_admission(target, receipt)
             import hashlib
             creation = slot / ".creation.json"
             if os.path.lexists(creation):

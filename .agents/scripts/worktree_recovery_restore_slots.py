@@ -102,6 +102,18 @@ def registry_status(state, *arguments):
     return value if isinstance(value, dict) else {}
 
 
+def proof_generation(target):
+    """Resolve the still-present verification copy, never enroll or authorize it."""
+    try:
+        state = reserved_state_dir(target)
+    except ValueError:
+        return None  # No attribution. release_admission still enforces the fence.
+    if state is None:
+        return None
+    result = registry_status(state, "resolve-generation", "--path", str(target))
+    return result.get("generation_id") if result.get("cleanup_authorized") is False else None
+
+
 def relinquish_creator(target):
     """Best effort: end this session's own run on a verification copy.
 
@@ -123,7 +135,7 @@ def relinquish_creator(target):
                         "--pid", pid, "--session-id", session)
 
 
-def release_admission(target):
+def release_admission(target, receipt=None):
     """Release the lifecycle admission of an already-removed verification copy.
 
     Call while the slot directory still exists, then remove the slot only when
@@ -134,7 +146,14 @@ def release_admission(target):
     state = reserved_state_dir(target)
     if state is None:
         return
-    status = registry_status(state, "release-vacant-path", "--path", str(target)).get("status")
+    arguments = ["release-vacant-path", "--path", str(target)]
+    # Canonical proof journals can live in files or SQLite. Forward only a
+    # bounded completion record; the registry verifies the private seal itself.
+    if receipt and receipt.get("removed_at"):
+        proof = json.dumps({key: receipt.get(key) for key in ("creation_sha256", "operation", "removed_at")})
+        if len(proof) <= 512:
+            arguments.extend(["--restore-proof", proof])
+    status = registry_status(state, *arguments).get("status")
     require(status in ADMISSION_RELEASED, ADMISSION_PENDING)
 
 

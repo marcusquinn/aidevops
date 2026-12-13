@@ -48,7 +48,7 @@ def _canonical(path: Path) -> Path:
     return path
 
 
-def release_vacant_path(store: LifecycleRegistry, path: Path) -> dict:
+def release_vacant_path(store: LifecycleRegistry, path: Path, *, restore_proof: str | None = None) -> dict:
     """Release the reservation of an absent path through absence reconciliation.
 
     Never touches a present path. Live, unknown or unadmitted owners and planned
@@ -62,7 +62,7 @@ def release_vacant_path(store: LifecycleRegistry, path: Path) -> dict:
     if _present(path):
         return dict(result, status="path-present",
                     generation_id=reservation["generation_id"])
-    return dict(reconcile_absence(store, path, reservation["generation_id"]),
+    return dict(reconcile_absence(store, path, reservation["generation_id"], restore_proof=restore_proof),
                 path=str(path))
 
 

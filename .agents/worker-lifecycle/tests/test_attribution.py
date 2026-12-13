@@ -46,6 +46,21 @@ class AttributionContract(unittest.TestCase):
         report = attribution_report(self.state, "2000-01-01T00:00:00Z")
         self.assertEqual(len(report["unattributed"]), 1)
 
+    def test_restore_proof_only_explains_its_own_absence(self):
+        generation = str(uuid4())
+        proof = {"generation_id": generation, "operation": uuid4().hex,
+                 "removed_at": "2026-12-11T02:00:00.000+00:00"}
+        event = {"type": "worktree-absence-reconciled", "path": "/w/.restore-test/worktree",
+                 "outcome": "creation-unconfirmed", "generation_id": generation}
+        self.add(dict(event, restore_proof=proof))
+        self.add(dict(event, generation_id=str(uuid4()), restore_proof=proof))
+        self.add(dict(event, generation_id=str(uuid4())))
+        report = attribution_report(self.state, "2000-01-01T00:00:00Z")
+        self.assertEqual([r["removed_by"] for r in report["absences"]], ["restore-proof", None, None])
+        self.assertEqual(report["absences"][0]["removed_at"], proof["removed_at"])
+        self.assertEqual(len(report["unattributed"]), 2)
+        self.assertEqual(report["daily"], [])
+
     def test_path_history_and_read_only_while_writer_holds_lock(self):
         self.add({"type": "reclaim-removed", "path": "/w/one"})
         self.add({"type": "reclaim-removed", "path": "/w/two"})

@@ -37,7 +37,9 @@ def cleanup_operation(store: LifecycleRegistry, args: argparse.Namespace) -> Map
         "reclaim-unowned": lambda: never_owned.reclaim_unowned(
             store, args.repos_config, args.output_root, args.path,
         ),
-        "release-vacant-path": lambda: path_release.release_vacant_path(store, args.path),
+        "release-vacant-path": lambda: path_release.release_vacant_path(
+            store, args.path, restore_proof=args.restore_proof,
+        ),
         "release-replaced-path": lambda: path_release.release_replaced_path(
             store, args.path, args.confirm,
         ),

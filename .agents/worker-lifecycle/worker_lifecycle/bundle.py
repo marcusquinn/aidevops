@@ -23,7 +23,7 @@ REGISTRY_SOURCES = ("__init__.py", "process.py", "runtime.py", "linux.py", "maco
                     # Review-then-retire queue gate retirement.py imports (GH#42463).
                     "retirement_queue.py",
                     "retirement_proof.py", "retirement_proof_paths.py", "retirement_proof_batch.py",
-                    "recovery.py", "absence.py",
+                    "recovery.py", "absence.py", "restore_proof_evidence.py",
                     # Ephemeral sandbox location absence.py imports (GH#42538).
                     "ephemeral_sandbox.py",
                     # Terminal planned-retirement absence cleanup.py imports (GH#42299).

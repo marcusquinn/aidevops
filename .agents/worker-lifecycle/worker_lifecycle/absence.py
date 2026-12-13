@@ -14,6 +14,7 @@ from .cleanup_plan import _refresh_runs, _runs
 from .directory_handle import DirectoryHandle
 from .ephemeral_sandbox import in_sandbox, runtime_directory
 from .journal_archive_lookup import archived_event_payload
+from .restore_proof_evidence import proof_removal
 from .retirement import _event, _event_id, _lock
 from .runtime import adapter_for, require_ready
 from .storage import LifecycleRegistry, StoreConflict
@@ -91,6 +92,7 @@ def _parent_confirmed(parent: DirectoryHandle | RetiredParents, path: Path) -> b
 def _commit_absence(
     connection: sqlite3.Connection, path: Path,
     generation: str, rows: list[dict], parent: DirectoryHandle | RetiredParents,
+    proof: dict | None = None,
 ) -> dict:
     result = {"generation_id": generation, "cleanup_authorized": False}
     admission = connection.execute(
@@ -128,6 +130,8 @@ def _commit_absence(
     if retired:
         # Additive outcome: older readers treat it as another absence reason.
         evidence.update(reason="parent-missing", outcome="parent-retired")
+    elif proof is not None:
+        evidence.update(restore_proof=proof)
     LifecycleRegistry._event(connection, _event_id(generation, "absence-reconciled"), evidence)
     released = connection.execute(
         "DELETE FROM generation_admissions WHERE generation_id=? AND path=?",
@@ -154,7 +158,7 @@ def _previous_absence(store: LifecycleRegistry, generation: str) -> dict | None:
 
 def reconcile_absence(
     store: LifecycleRegistry, path: Path, generation: str,
-    retired: RetiredParents | None = None,
+    retired: RetiredParents | None = None, *, restore_proof: str | None = None,
 ) -> dict:
     """Fence retirement and admission; retain immutable history and all Git data.
 
@@ -173,7 +177,7 @@ def reconcile_absence(
             return previous  # Replays never inspect a replacement generation.
         if _event(store, _event_id(generation, "planned")) is not None:
             return dict(result, status="retry-required")
-        return _reconcile_source(store, path, generation, retired)
+        return _reconcile_source(store, path, generation, retired, restore_proof)
 
 
 def _ended_runs(store: LifecycleRegistry, generation: str) -> tuple[list[dict], str | None]:
@@ -193,7 +197,7 @@ def _ended_runs(store: LifecycleRegistry, generation: str) -> tuple[list[dict], 
 
 def _reconcile_source(
     store: LifecycleRegistry, path: Path, generation: str,
-    retired: RetiredParents | None = None,
+    retired: RetiredParents | None, restore_proof: str | None,
 ) -> dict:
     result = {"generation_id": generation, "cleanup_authorized": False}
     try:
@@ -206,9 +210,10 @@ def _reconcile_source(
         rows, hold = _ended_runs(store, generation)
         if hold is not None:
             return dict(result, status=hold)
+        proof = proof_removal(path, generation, restore_proof)
         # Serialize the snapshot validation, journal and admission release together.
         with store.connection(write=True) as connection:
-            return _commit_absence(connection, path, generation, rows, parent)
+            return _commit_absence(connection, path, generation, rows, parent, proof)
 
 
 def _reconcile_retired_parent(
