@@ -16,6 +16,8 @@ const BUNDLED_HELPER = fileURLToPath(new URL("../../scripts/agy_consultant.py", 
 const VALID_ACTIONS = ["status", "consult"];
 const VALID_TIERS = ["simple", "standard", "thinking"];
 const VALID_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+const VALID_MODES = ["consult", "image"];
+const VALID_PROVIDER_GROUPS = ["gemini", "third_party", "auto"];
 const SAFE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const DEFAULT_TIMEOUT_SECONDS = 180;
 const MAX_OUTPUT_CHARS = 16_000;
@@ -64,6 +66,14 @@ function validateConsultParams(args, context, options) {
   if (!VALID_TIERS.includes(tier)) {
     throw new Error(`Invalid tier '${tier}'; expected one of ${VALID_TIERS.join(", ")}.`);
   }
+  const mode = String(args.mode || "consult");
+  if (!VALID_MODES.includes(mode)) {
+    throw new Error(`Invalid mode '${mode}'; expected one of ${VALID_MODES.join(", ")}.`);
+  }
+  const providerGroup = String(args.provider_group || "gemini");
+  if (!VALID_PROVIDER_GROUPS.includes(providerGroup)) {
+    throw new Error(`Invalid provider_group '${providerGroup}'; expected one of ${VALID_PROVIDER_GROUPS.join(", ")}.`);
+  }
   const effort = args.effort ? String(args.effort) : "";
   if (effort && !VALID_EFFORTS.includes(effort)) {
     throw new Error(`Invalid effort '${effort}'; expected one of ${VALID_EFFORTS.join(", ")}.`);
@@ -72,15 +82,25 @@ function validateConsultParams(args, context, options) {
   if (resume && !SAFE_ID_RE.test(resume)) {
     throw new Error("Invalid resume conversation_id.");
   }
+  const outputDir = args.output_dir ? String(args.output_dir).trim() : "";
+  if (outputDir.includes("\0")) {
+    throw new Error("Invalid output_dir.");
+  }
+  const defaultAgent = isTruthyFlag(args.default_agent);
   const agent = String(args.agent || context?.agent || "Build+").trim() || "Build+";
   const workdir = resolveWorkdir(args, context, options);
   const timeoutSeconds = Number.isInteger(args.timeout_seconds)
     ? Math.max(10, Math.min(600, args.timeout_seconds))
     : DEFAULT_TIMEOUT_SECONDS;
-  return { prompt, tier, effort, resume, agent, workdir, timeoutSeconds };
+  return { prompt, tier, mode, providerGroup, defaultAgent, outputDir, effort, resume, agent, workdir, timeoutSeconds };
 }
 
-function appendOptionalConsultFlags(argv, args, effort, resume) {
+function appendOptionalConsultFlags(argv, args, extras) {
+  const { mode, providerGroup, defaultAgent, outputDir, effort, resume } = extras;
+  if (mode !== "consult") argv.push("--mode", mode);
+  if (providerGroup !== "gemini") argv.push("--provider-group", providerGroup);
+  if (defaultAgent) argv.push("--default-agent");
+  if (outputDir) argv.push("--output-dir", outputDir);
   if (args.model) argv.push("--model", String(args.model).trim());
   if (effort) argv.push("--effort", effort);
   if (resume) argv.push("--resume", resume);
@@ -91,23 +111,23 @@ function appendOptionalConsultFlags(argv, args, effort, resume) {
 }
 
 function buildConsultArgv(entry, args, context, options) {
-  const { prompt, tier, effort, resume, agent, workdir, timeoutSeconds } = validateConsultParams(args, context, options);
+  const params = validateConsultParams(args, context, options);
   const argv = [
     entry,
     "consult",
     "--prompt",
     "-",
     "--tier",
-    tier,
+    params.tier,
     "--agent",
-    agent,
+    params.agent,
     "--cwd",
-    workdir,
+    params.workdir,
     "--timeout",
-    String(timeoutSeconds),
+    String(params.timeoutSeconds),
   ];
-  appendOptionalConsultFlags(argv, args, effort, resume);
-  return { argv, prompt, timeoutMs: (timeoutSeconds + 20) * 1000 };
+  appendOptionalConsultFlags(argv, args, params);
+  return { argv, prompt: params.prompt, timeoutMs: (params.timeoutSeconds + 20) * 1000 };
 }
 
 function runPythonHelper(execFileImpl, argv, { input = "", timeoutMs = 30_000, env }) {
@@ -195,14 +215,18 @@ export function createAgyConsultTool(tool, z, options = {}) {
   };
   return tool({
     description:
-      "Consult Antigravity (agy) read-only subagent with live quota/tier routing and main-agent domain seed alignment. " +
-      'Use action:"status" to check availability, 5h/weekly remaining quota, and live tier models, or action:"consult" ' +
-      "with prompt and tier (simple|standard|thinking) for second opinions, DevOps strategy, or multi-turn --resume threads.",
+      "Consult Antigravity (agy) subagent with live dual-pool quota routing (Gemini + 3P Claude/GPT), model council debates (--resume), " +
+      'and Nano Banana image generation (mode:"image"). Use action:"status" to inspect 5h/weekly remaining quotas and live tier models, ' +
+      'or action:"consult" with prompt, tier (simple|standard|thinking), and optional provider_group (gemini|third_party|auto).',
     args: {
       action: z.enum(VALID_ACTIONS).optional().describe('Operation: "status" or "consult" (defaults to consult when prompt is set).'),
-      prompt: z.string().optional().describe("Read-only advisory question or task for the agy consultant."),
+      prompt: z.string().optional().describe("Advisory prompt or Nano Banana image brief for the agy subagent."),
       tier: z.enum(VALID_TIERS).optional().describe("Canonical workload tier: simple, standard (default), or thinking."),
+      mode: z.enum(VALID_MODES).optional().describe('Capability mode: "consult" (read-only, default) or "image" (Nano Banana image-generator).'),
+      provider_group: z.enum(VALID_PROVIDER_GROUPS).optional().describe('Quota pool: "gemini" (default), "third_party" (Claude/GPT), or "auto" (healthier pool).'),
       agent: z.string().optional().describe("OpenCode main agent name/domain slug; defaults to active session agent."),
+      default_agent: boolSchema(z).optional().describe("Use Antigravity default agent so built-in research/image-generator subagents are accessible."),
+      output_dir: z.string().optional().describe('Optional output directory when mode is "image".'),
       model: z.string().optional().describe("Optional explicit agy model slug override from status output."),
       effort: z.enum(VALID_EFFORTS).optional().describe("Optional explicit reasoning effort override."),
       resume: z.string().optional().describe("Existing agy conversation_id for a follow-up turn without re-sending seed context."),

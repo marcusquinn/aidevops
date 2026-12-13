@@ -22,6 +22,7 @@ tools:
 ## Quick Reference
 
 - **OpenCode tool**: `gpt_image_generate` (OpenCode 1: via `aidevops_on_demand` with `{"tool": "gpt_image_generate", "args": {...}}`)
+- **Antigravity Nano Banana route**: when `agy` CLI is authenticated with healthy Gemini quota, `aidevops_agy_consult` (`mode: "image"`, optional `output_dir`, `reference/agy-consultant.md`) invokes Antigravity's built-in `image-generator` (Nano Banana) using subscription allowance
 - **Default billing route**: ChatGPT subscription OAuth from the aidevops OpenAI account pool
 - **Platform billing route**: explicit `auth: "api"` plus a named account alias
 - **Image models**: OAuth is provider-managed; explicit API selection supports `gpt-image-2`, `gpt-image-2.5-flare`, `gpt-image-2.5-sunburst`, `gpt-image-2.6-flare`, and `gpt-image-2.6-sunburst` (2.6 adds optional `complexity` and `background`)

@@ -261,6 +261,76 @@ class AgyConsultantTests(unittest.TestCase):
             self.assertFalse(failed["ok"])
             self.assertFalse(cache.exists())
 
+    def test_provider_group_auto_rotation_and_image_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / "status.json"
+            plugin_dir = root / "plugin"
+            (plugin_dir / "agents").mkdir(parents=True)
+            (plugin_dir / "agents/aidevops-build-plus.md").write_text(
+                "---\nname: aidevops-build-plus\nmainAgent: true\n---\n",
+                encoding="utf-8",
+            )
+            models_text = SAMPLE_MODELS_TEXT + "\nclaude-opus-5-5-high           Claude Opus 5.5 (High)\n"
+            seen_argv: list[list[str]] = []
+
+            def fake_run(argv: list[str], **_: object) -> _FakeProc:
+                seen_argv.append(argv)
+                if argv[1] == "usage":
+                    return _FakeProc(0, SAMPLE_USAGE_JSON)
+                if argv[1] == "models":
+                    return _FakeProc(0, models_text)
+                return _FakeProc(0, json.dumps({
+                    "conversation_id": "conv-rot",
+                    "status": "SUCCESS",
+                    "response": "Generated /tmp/out.png",
+                    "duration_seconds": 1.2,
+                    "num_turns": 1,
+                    "usage": {"total_tokens": 300},
+                }))
+
+            with mock.patch.object(probe_mod, "find_agy_bin", return_value="/usr/local/bin/agy"), \
+                 mock.patch.object(probe_mod, "run_agy", side_effect=fake_run):
+                # auto picks healthier third_party (1.0 > gemini 0.77)
+                rot = mod.consult(
+                    mod.ConsultRequest(
+                        prompt="Debate architecture",
+                        tier="thinking",
+                        provider_group="auto",
+                        default_agent=True,
+                        cwd=str(root),
+                    ),
+                    mod.ConsultEnv(cache_path=cache, agents_dir=root, plugin_dir=plugin_dir),
+                )
+                # image mode always uses default agent, accept-edits, and gemini quota pool
+                img = mod.consult(
+                    mod.ConsultRequest(
+                        prompt="Minimalist dark architecture diagram",
+                        mode="image",
+                        provider_group="auto",
+                        output_dir=str(root / "assets"),
+                        cwd=str(root),
+                    ),
+                    mod.ConsultEnv(cache_path=cache, agents_dir=root, plugin_dir=plugin_dir),
+                )
+
+            self.assertTrue(rot["ok"])
+            self.assertEqual(rot["model"], "claude-opus-5-5-high")
+            self.assertEqual(rot["quota_group"], "third_party")
+            self.assertEqual(rot["agy_agent"], "")
+            rot_argv = seen_argv[-2]
+            self.assertNotIn("--agent", rot_argv)
+            self.assertIn("plan", rot_argv)
+
+            self.assertTrue(img["ok"])
+            self.assertEqual(img["mode"], "image")
+            self.assertEqual(img["quota_group"], "gemini")
+            self.assertEqual(img["agy_agent"], "")
+            img_argv = seen_argv[-1]
+            self.assertNotIn("--agent", img_argv)
+            self.assertIn("accept-edits", img_argv)
+            self.assertTrue(any("image-generator" in arg and "assets" in arg for arg in img_argv))
+
 
 if __name__ == "__main__":
     unittest.main()

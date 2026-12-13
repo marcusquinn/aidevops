@@ -30,6 +30,7 @@ Core pointers: `AGENTS.md`. Full docs: `tools/ai-assistants/headless-dispatch.md
 
 - **Token-billed APIs**: track daily spend; degrade from `thinking` to `standard` near budget caps unless the task is critical.
 - **Subscription APIs** (OAuth with periodic allowances): maximise use within the allowance window; alert near period limits.
+- **Antigravity (`agy`) dual-pool rotation**: when `agy` is authenticated with healthy 5h/weekly quota (`agy-consultant-helper.sh status --json`), route advisory/council/Nano Banana calls via `aidevops_agy_consult` (`provider_group: "auto"|"gemini"|"third_party"`, `reference/agy-consultant.md`).
 - **CLI**: `budget-tracker-helper.sh [record|check|recommend|status|configure|burn-rate]`. Configure: `budget-tracker-helper.sh configure anthropic --billing-type token --daily-budget 50` or `configure-period opencode --start YYYY-MM-DD --end YYYY-MM-DD --allowance 200`.
 - **Integration**: `dispatch.sh` checks budget state before model selection. Spend recorded automatically after each worker evaluation.
 

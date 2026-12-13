@@ -29,6 +29,7 @@ from lib.antigravity_plugin_render import (  # noqa: E402
     MAX_RULE_BYTES,
     PLUGIN_LOGO_SVG,
     render_agent_file,
+    render_antigravity_extras_rule,
     render_manifest,
     render_mcp_config,
     render_runtime_bridge_rule,
@@ -73,6 +74,10 @@ def _sync_rules(plugin_dir: Path, agents: Path, expected: set[Path]) -> None:
     bridge = rules_dir / "aidevops-antigravity.md"
     write_changed(bridge, render_runtime_bridge_rule(agents))
     expected.add(bridge)
+
+    extras = rules_dir / "aidevops-antigravity-extras.md"
+    write_changed(extras, render_antigravity_extras_rule(agents))
+    expected.add(extras)
 
     optional_rules = (
         (

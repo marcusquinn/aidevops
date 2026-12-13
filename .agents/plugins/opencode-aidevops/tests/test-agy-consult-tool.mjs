@@ -117,6 +117,53 @@ test("aidevops_agy_consult is blocked under local-only policy (tool policy and d
   assert.equal(probe.status, 0, `expected local-only denial, got status=${probe.status} stderr=${probe.stderr}`);
 });
 
+test("aidevops_agy_consult forwards mode, provider_group, default_agent, and output_dir flags", async () => {
+  const calls = [];
+  const consultTool = createAgyConsultTool(tool, z, {
+    scriptsDir: "/fake/scripts",
+    projectRoot: "/fake/repo",
+    execFileAsync: async (bin, argv, opts) => {
+      calls.push({ bin, argv, opts });
+      return { ok: true, stdout: "[agy consultant: model=gemini-4-carbon-high | mode=image]\n\nSaved /fake/assets/out.png", stderr: "" };
+    },
+  });
+
+  const out = await consultTool.execute(
+    {
+      action: "consult",
+      prompt: "Create diagram",
+      mode: "image",
+      provider_group: "auto",
+      default_agent: true,
+      output_dir: "/fake/assets",
+    },
+    { agent: "Content", directory: "/fake/worktree" },
+  );
+
+  assert.match(out, /mode=image/);
+  assert.deepEqual(calls[0].argv, [
+    "/fake/scripts/agy_consultant.py",
+    "consult",
+    "--prompt",
+    "-",
+    "--tier",
+    "standard",
+    "--agent",
+    "Content",
+    "--cwd",
+    "/fake/worktree",
+    "--timeout",
+    "180",
+    "--mode",
+    "image",
+    "--provider-group",
+    "auto",
+    "--default-agent",
+    "--output-dir",
+    "/fake/assets",
+  ]);
+});
+
 test("aidevops_agy_consult is registered in createTools and moved behind aidevops_on_demand in V1", () => {
   const tools = createTools("/fake/scripts", () => "");
   assert.ok(tools.aidevops_agy_consult, "aidevops_agy_consult must be registered for V2 Code Mode");

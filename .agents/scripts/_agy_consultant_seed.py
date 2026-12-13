@@ -122,6 +122,28 @@ def resolve_agent_seed(
     }
 
 
+def build_image_prompt(prompt: str, cwd: str, output_dir: str = "", resume: str = "") -> str:
+    """Wrap Turn-1 Nano Banana image-generation requests with strict output scoping."""
+    clean_prompt = str(prompt or "").strip()
+    if resume:
+        return clean_prompt
+    target_line = (
+        f"- Output directory: {output_dir} (copy or save generated image files here without overwriting existing files)"
+        if output_dir
+        else "- Output directory: return the saved absolute image path(s) produced by image-generator"
+    )
+    return "\n".join([
+        "[OpenCode Image Generation Subagent — Antigravity Nano Banana]",
+        f"- Workspace: {cwd}",
+        target_line,
+        "- Contract: Use Antigravity's built-in `image-generator` (Nano Banana) subagent for this brief. "
+        "Do NOT modify repository source code, git state, or unrelated files. Return the exact saved "
+        "absolute file path(s) and a short summary of what was generated.",
+        "",
+        clean_prompt,
+    ])
+
+
 def build_consult_prompt(
     prompt: str,
     seed: dict[str, str],
