@@ -28,15 +28,6 @@ class OwnerTests(unittest.TestCase):
         with patch.dict(os.environ, {"PATH": "/nonexistent"}):
             self.assertEqual(OWNER.process_start(os.getpid()), expected)
 
-    def test_exited_real_process_is_dead(self):
-        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
-        try:
-            identity = OWNER.capture(child.pid)
-        finally:
-            child.terminate()
-            child.wait(timeout=5)
-        self.assertEqual(OWNER.observe(identity)["reason"], "process-absent")
-
     def _dead_identity(self):
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
         try:
@@ -45,6 +36,10 @@ class OwnerTests(unittest.TestCase):
             child.terminate()
             child.wait(timeout=5)
         return identity
+
+    def test_exited_real_process_is_dead(self):
+        identity = self._dead_identity()
+        self.assertEqual(OWNER.observe(identity)["reason"], "process-absent")
 
     def test_live_detached_publisher_keeps_dead_launcher_live(self):
         # GH#42820: the launcher died; the signal-immune publisher still runs.
