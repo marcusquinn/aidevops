@@ -6,8 +6,36 @@
 import re
 
 from cloudron_release_identity import (
-    from_refs, normalize_image, require, split_digests, substitute_versions,
+    FROM_REF, from_refs, normalize_image, require, split_digests, substitute_versions,
 )
+
+
+def secondary_from_ok(base_text, head_text, entry, old_tag, new_tag, proven):
+    """Only the matching secondary FROM tag and digest may change; every other byte is identical.
+
+    The new digest must equal the registry digest resolved for the new tag, never PR content.
+    """
+    old_refs, new_refs = from_refs(base_text), from_refs(head_text)
+    if len(old_refs) != len(new_refs):
+        return False
+    state = {"index": 0, "changed": 0}
+
+    def swap(match):
+        old_ref, old_digest = old_refs[state["index"]]
+        new_ref, new_digest = new_refs[state["index"]]
+        state["index"] += 1
+        if (old_ref, old_digest) == (new_ref, new_digest):
+            return match.group(0)
+        image, _, tag = old_ref.rpartition(":")
+        # aidevops:trust-boundary — only the signed image's tag and the registry-proven digest may move.
+        if (normalize_image(old_ref) != entry["image"] or tag != old_tag or new_ref != image + ":" + new_tag
+                or proven.get(new_ref) != new_digest):
+            return match.group(0)
+        state["changed"] += 1
+        return match.group(0).replace(old_ref + "@" + old_digest, new_ref + "@" + new_digest)
+
+    expected = FROM_REF.sub(swap, base_text)
+    return state["changed"] > 0 and expected == head_text
 
 
 def registry_pin_ok(old_ref, new_ref, digest, pins, mappings):

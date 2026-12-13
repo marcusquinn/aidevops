@@ -422,17 +422,22 @@ _cloudron_monitor_policy_allows_license_url() {
 
 # Print guidance only for the verified policy's file classes.
 _cloudron_monitor_policy_brief() {
-	local number="$1" policy="$2"
+	local number="$1" policy="$2" fingerprint="${3:-}"
 	local manifest_rule="Increment only the package patch version and update upstreamVersion; change no other manifest fields."
+	local pinned_rule="Pinned files and check files may change only by whole-token old→new version substitution (preserve existing comment text, ruler widths and whitespace verbatim). Pinned files and the companion verify file may additionally update commit/digest pins only with the proofs required by the signed policy. Check files may additionally insert only lines fully matching the policy's check_insertion_pattern; do not edit digest or commit assertions there."
 	if _cloudron_monitor_policy_allows_license_url "$policy"; then
 		manifest_rule="Increment the package patch version and update upstreamVersion; additionally update upstreamLicense.url only to the new version or commit the policy permits; change no other manifest fields."
+	fi
+	if [[ "$fingerprint" == secondary-upstream-* ]]; then
+		manifest_rule="Secondary image bump: increment only the package patch version; leave upstreamVersion and every other manifest field identical."
+		pinned_rule="Pinned files may change only the matching \`FROM <image>:<old-tag>@<old-digest>\` line to \`FROM <image>:<new-tag>@<new-digest>\` (the digest the registry resolves for the new tag). Check files may change only by whole-token old→new package and secondary-image version substitution plus inserted lines fully matching the policy's check_insertion_pattern."
 	fi
 	cat <<EOF
 ## Standing release policy #${number}
 
 - ${manifest_rule}
-- Pinned files and check files may change only by whole-token old→new version substitution (preserve existing comment text, ruler widths and whitespace verbatim). Pinned files and the companion verify file may additionally update commit/digest pins only with the proofs required by the signed policy. Check files may additionally insert only lines fully matching the policy's check_insertion_pattern; do not edit digest or commit assertions there.
-- Changelogs: additions only. Do not edit README, docs, scripts or any other file outside Files Scope, even to refresh derived values.
+- ${pinned_rule}
+- Changelogs: additions only. Do not edit README, docs, scripts or any other file outside Files Scope, even to refresh derived values. Optional runtime script improvements (for example helper scripts shipped in the package) belong in a separate follow-up issue/PR, not in a routine upstream bump; bundle them only when required for compatibility or safety, and expect that doing so intentionally requires a per-release \`sudo aidevops approve\`.
 - Keep the PR's closing reference to this upstream finding issue; the routine classifier requires exactly one open, trusted finding.
 - After running \`cloudron-release-approval-helper.sh request <repo> <pr>\` (once checks pass), run \`cloudron-release-approval-helper.sh check-policy <repo> <pr>\` and fix any unintended \`NOT_ROUTINE\` formatting drift before handoff.
 EOF
@@ -513,13 +518,13 @@ _cloudron_monitor_create_issue() {
 - \`CHANGELOG\` (Cloudron format) and/or \`CHANGELOG.md\`: package release notes before any version bump.
 ${package_test_note}"
 	release_note="- Prepare and verify the release PR, then run \`cloudron-release-approval-helper.sh request <repo> <pr>\`; do not merge. Merge and publication happen only after signed maintainer approval of the release issue."
-	if [[ "$fingerprint" == upstream-v* || "$fingerprint" == upstream-commit-* ]]; then
+	if [[ "$fingerprint" == upstream-v* || "$fingerprint" == upstream-commit-* || "$fingerprint" == secondary-upstream-* ]]; then
 		active_policy=$(_cloudron_monitor_active_policy "$slug") || active_policy=""
 	fi
 	if [[ -n "$active_policy" ]]; then
 		IFS=$'\t' read -r policy_number policy <<<"$active_policy"
 		files_scope=$(jq -r '["CloudronManifest.json"] + (.changelog_files // []) + (.pinned_files // []) + (.check_files // []) + [.companion_image.verify_file, .catalog_baseline.file] | map(select(. != null)) | unique[] | "- `\(.)`"' <<<"$policy") || return 1
-		policy_section=$(_cloudron_monitor_policy_brief "$policy_number" "$policy") || return 1
+		policy_section=$(_cloudron_monitor_policy_brief "$policy_number" "$policy" "$fingerprint") || return 1
 		file_notes='- Manifest: package patch version and upstreamVersion only, unless the policy section below permits more.
 - Changelogs: additions only; pinned files: version tokens and policy-proven pins only.
 - Check files (including test/package-test.sh when listed): version tokens only, plus check_insertion_pattern lines; never refresh digest/commit assertions.
@@ -817,7 +822,7 @@ _cloudron_monitor_image_wait() {
 	return 3
 }
 
-_cloudron_monitor_upstream_entry() {
+_cloudron_monitor_primary_entry() {
 	local entry="$1"
 	local apply="$2"
 	local slug=""
@@ -899,6 +904,117 @@ Qualified source image: \`${source_proof}\`. Use this exact source (the configur
 	printf -v verification "Run \`cloudron-package-helper.sh preflight-release v<package-version>\` after updating and testing the package."
 	_cloudron_monitor_apply_finding "$apply" "$slug" "$title" "$fingerprint" "$summary" "$verification" "$manifest_rel" "$repo_path" "$source_proof"
 	return $?
+}
+
+# Resolve "<image>:<tag>" through the approval helper's anonymous registry
+# resolver, in isolation (sourcing it here would replace main and globals).
+_cloudron_monitor_registry_digest() {
+	local image="$1" tag="$2"
+	(
+		# shellcheck source=cloudron-release-approval-helper.sh
+		source "${SCRIPT_DIR}/cloudron-release-approval-helper.sh"
+		release_registry_digest "$image" "$tag"
+	) || return 1
+	return 0
+}
+
+# Print the tag of the first digest-pinned FROM reference in $1 (Dockerfile
+# text) whose canonical image equals $2; empty when absent.
+_cloudron_monitor_dockerfile_image_tag() {
+	local dockerfile="$1" image="$2" ref="" name="" tag="" first=""
+	while IFS= read -r ref; do
+		[[ "$ref" == *:* ]] || continue
+		name="${ref%:*}"
+		tag="${ref##*:}"
+		[[ "$tag" != */* ]] || continue
+		first="${name%%/*}"
+		case "$first" in
+		*.* | *:*) ;;
+		*) if [[ "$name" == */* ]]; then name="docker.io/${name}"; else name="docker.io/library/${name}"; fi ;;
+		esac
+		if [[ "$name" == "$image" ]]; then
+			printf '%s\n' "$tag"
+			return 0
+		fi
+	done < <(sed -nE 's/^FROM[[:space:]]+(--[^[:space:]]+[[:space:]]+)*([^[:space:]@]+)@sha256:[a-f0-9]{64}.*/\2/p' <<<"$dockerfile")
+	return 0
+}
+
+# One independently versioned secondary upstream image (cloudron_package.secondary_upstreams[]).
+# Emits a finding only when a newer stable release exists and the registry
+# resolves its image tag to a digest.
+_cloudron_monitor_secondary_one() {
+	local entry="$1" secondary="$2" apply="$3" package_title="$4" remote_commit_sha="$5" manifest_rel="$6" repo_path="$7"
+	local slug="" upstream_slug="" image="" source="" prefixes="" dockerfile_rel="" encoded="" dockerfile=""
+	local current_tag="" current_version="" old_prefix="" releases_json="" latest_version="" digest=""
+	slug=$(jq -r '.slug // empty' <<<"$entry") || return 1
+	upstream_slug=$(jq -r '.upstream_slug // empty' <<<"$secondary") || return 1
+	image=$(jq -r '.image // empty' <<<"$secondary") || return 1
+	source=$(jq -r '.upstream_source // "releases"' <<<"$secondary") || return 1
+	[[ "$upstream_slug" =~ ^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] &&
+		[[ "$image" =~ ^(ghcr\.io|docker\.io)(/[a-z0-9][a-z0-9._-]*){2,4}$ ]] &&
+		[[ "$source" == releases || "$source" == "$_CLOUDRON_MONITOR_SOURCE_TAGS" ]] ||
+		_cloudron_monitor_error "cloudron_package.secondary_upstreams for $slug needs upstream_slug owner/repo, a docker.io or ghcr.io image, and upstream_source releases or tags." || return 1
+	prefixes=$(jq -c '.upstream_tag_prefixes as $p | if $p == null then ["v", ""] else $p end' <<<"$secondary") || return 1
+	jq -e --arg string_type "$_CLOUDRON_MONITOR_JSON_TYPE_STRING" \
+		'type == "array" and length > 0 and all(.[]; type == $string_type and all(explode[]; . >= 32 and . != 127))' <<<"$prefixes" >/dev/null 2>&1 ||
+		_cloudron_monitor_error "secondary upstream_tag_prefixes for $slug must be a non-empty array of strings." || return 1
+	dockerfile_rel=$(jq -r '.dockerfile // "Dockerfile"' <<<"$secondary") || return 1
+	[[ "$dockerfile_rel" != /* && "$dockerfile_rel" != *..* ]] || _cloudron_monitor_error "Unsafe secondary Dockerfile path configured for $slug." || return 1
+	encoded=$(gh api "/repos/${slug}/contents/${dockerfile_rel}?ref=${remote_commit_sha}" --jq '.content') ||
+		_cloudron_monitor_error "Could not fetch ${dockerfile_rel} for $slug at ${remote_commit_sha}." || return 1
+	dockerfile=$(printf '%s' "$encoded" | tr -d '\n' | base64 --decode 2>/dev/null) ||
+		_cloudron_monitor_error "Remote ${dockerfile_rel} could not be decoded for $slug." || return 1
+	current_tag=$(_cloudron_monitor_dockerfile_image_tag "$dockerfile" "$image")
+	[[ -n "$current_tag" ]] || _cloudron_monitor_error "No digest-pinned FROM ${image} found in ${dockerfile_rel} for $slug." || return 1
+	current_version=$(_cloudron_monitor_tag_version "$current_tag" "$prefixes") ||
+		_cloudron_monitor_error "Secondary image tag ${current_tag} for $slug does not match upstream_tag_prefixes." || return 1
+	old_prefix="${current_tag%"$current_version"}"
+	releases_json=$(_cloudron_monitor_fetch_releases "$upstream_slug" "$source") || return $?
+	latest_version=$(_cloudron_monitor_latest_release_version "$releases_json" "$prefixes" "$upstream_slug" "$source") || return 1
+	_cloudron_monitor_version_newer "$latest_version" "$current_version" || return 0
+	digest=$(_cloudron_monitor_registry_digest "$image" "${old_prefix}${latest_version}") || {
+		printf 'WAITING %s: %s:%s has no registry digest yet.\n' "$upstream_slug" "$image" "${old_prefix}${latest_version}" >&2
+		return 0
+	}
+	local fingerprint="secondary-upstream-${upstream_slug}-${latest_version}"
+	local title="${package_title} secondary upstream ${upstream_slug} v${latest_version} is available"
+	local summary="" verification=""
+	# shellcheck disable=SC2016 # literal Markdown backticks
+	printf -v summary 'Secondary upstream `%s` released `v%s`; image `%s:%s` resolves to `%s`. The package pins `%s:%s`. This is an independently versioned image: leave `upstreamVersion` unchanged and bump only the package patch version.' \
+		"$upstream_slug" "$latest_version" "$image" "${old_prefix}${latest_version}" "$digest" "$image" "$current_tag"
+	printf -v verification "Run \`cloudron-package-helper.sh preflight-release v<package-version>\` after updating and testing the secondary image bump."
+	_cloudron_monitor_apply_finding "$apply" "$slug" "$title" "$fingerprint" "$summary" "$verification" "$manifest_rel" "$repo_path"
+	return $?
+}
+
+_cloudron_monitor_secondary_entries() {
+	local entry="$1" apply="$2" slug="" manifest_rel="" repo_path="" result="" commit="" manifest="" title="" secondary="" rc=0 worst=0
+	jq -e '(.cloudron_package.secondary_upstreams // []) | length > 0' <<<"$entry" >/dev/null || return 0
+	slug=$(jq -r '.slug // empty' <<<"$entry") || return 1
+	manifest_rel=$(jq -r --arg manifest "$_CLOUDRON_MONITOR_DEFAULT_MANIFEST" '.cloudron_package.manifest // $manifest' <<<"$entry") || return 1
+	repo_path=$(jq -r '.path // empty' <<<"$entry") || return 1
+	repo_path="${repo_path/#\~/$HOME}"
+	[[ "$slug" == */* && "$manifest_rel" != /* && "$manifest_rel" != *..* ]] || _cloudron_monitor_error "Invalid secondary monitor configuration for $slug." || return 1
+	result=$(_cloudron_monitor_fetch_remote_manifest "$slug" "$manifest_rel") || return $?
+	commit=$(printf '%s\n' "$result" | sed -n 1p)
+	manifest=$(printf '%s\n' "$result" | awk 'NR > 1 { print }')
+	title=$(jq -er --arg string_type "$_CLOUDRON_MONITOR_JSON_TYPE_STRING" '.title | select(type == $string_type and test("\\S"))' <<<"$manifest") ||
+		_cloudron_monitor_error "Manifest title is missing or blank for registered Cloudron package $slug." || return 1
+	while IFS= read -r secondary; do
+		rc=0
+		_cloudron_monitor_secondary_one "$entry" "$secondary" "$apply" "$title" "$commit" "$manifest_rel" "$repo_path" || rc=$?
+		[[ "$rc" -eq 0 ]] || worst="$rc"
+	done < <(jq -c '.cloudron_package.secondary_upstreams[]' <<<"$entry")
+	return "$worst"
+}
+
+_cloudron_monitor_upstream_entry() {
+	local entry="$1" apply="$2" rc=0
+	_cloudron_monitor_primary_entry "$entry" "$apply" || rc=$?
+	[[ "$rc" -ne 75 ]] || return 75
+	_cloudron_monitor_secondary_entries "$entry" "$apply" || rc=$?
+	return "$rc"
 }
 
 _cloudron_monitor_compatibility_entry() {
