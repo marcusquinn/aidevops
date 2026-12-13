@@ -188,30 +188,27 @@ class IncidentCounts:
 
 
 def bursts(disconnects, starts):
-    """Cluster disconnects (gap <= BURST_GAP s, >= 2 distinct runs); classify first event.
+    """Group disconnects <= BURST_GAP s apart; a burst spans >= 2 runs.
 
-    Sequence order is a log observation only, not causation; start attempts
-    after a burst are not confirmed service replacements.
+    Order and later start attempts are log observations, not causation or
+    confirmed service replacements.
     """
-    clusters, current = [], []
+    groups = []
     for event in disconnects:
-        if current and (event[0] - current[-1][0]).total_seconds() > BURST_GAP:
-            clusters.append(current)
-            current = []
-        current.append(event)
-    if current:
-        clusters.append(current)
-    burst = [c for c in clusters if len({run for _, run, _ in c}) >= 2]
+        if groups and (event[0] - groups[-1][-1][0]).total_seconds() <= BURST_GAP:
+            groups[-1].append(event)
+        else:
+            groups.append([event])
+    burst = [g for g in groups if len({run for _, run, _ in g}) > 1]
+    ends = [g[-1][0] for g in burst]
     return {
-        "isolated_disconnections": sum(len(c) for c in clusters if len({run for _, run, _ in c}) < 2),
+        "isolated_disconnections": sum(map(len, groups)) - sum(map(len, burst)),
         "simultaneous_disconnect_bursts": len(burst),
-        "stall_first_bursts": sum(1 for c in burst if c[0][2]),
-        "reset_first_bursts": sum(1 for c in burst if not c[0][2]),
-        "peak_runs_per_burst": max((len({run for _, run, _ in c}) for c in burst), default=0),
-        "peak_stalled_runs_per_burst": max((len({run for _, run, s in c if s}) for c in burst), default=0),
+        "stall_first_bursts": sum(g[0][2] for g in burst),
+        "reset_first_bursts": sum(not g[0][2] for g in burst),
+        "peak_runs_per_burst": max((len({run for _, run, _ in g}) for g in burst), default=0),
         "start_attempts_within_window_after_burst": sum(
-            1 for at in starts
-            if any(0 <= (at - c[-1][0]).total_seconds() <= AFTER_BURST for c in burst)),
+            any(0 <= (at - end).total_seconds() <= AFTER_BURST for end in ends) for at in starts),
         "burst_gap_seconds": BURST_GAP, "after_burst_window_seconds": AFTER_BURST,
     }
 
