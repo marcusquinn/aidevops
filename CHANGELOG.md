@@ -10,6 +10,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.414] - 2026-12-13
+
+### Added
+
+- secondary upstream image monitoring and standing-policy support (GH#42909) (#42910)
+- add opt-in one-shot login trigger for reboot recovery (#42912)
+- add quota-aware --runtime agy and opt-in OpenCode exhaustion fallback (#42898)
+
+### Changed
+
+- Maintenance: adopt cloudron/base:6.0.2 pinned base image (#42906)
+
+### Fixed
+
+- prevent provider auth/quota failures from HARD STOPping issues (#42914)
+- keep unsigned requests whose linked PR is merged (#42908)
+- keep caller GH_CONFIG_DIR on Linux V2 direct-binary launch (GH#42902) (#42905)
+
 ## [3.39.413] - 2026-12-13
 
 ### Added
