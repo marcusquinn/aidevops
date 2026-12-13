@@ -280,6 +280,37 @@ release_runtime_testing_precheck() {
 	return 0
 }
 
+# Succeeds (0) only when the request's linked PR is verifiably not merged.
+# A merged PR (e.g. released under a standing policy and awaiting publication
+# verification) or an unreadable PR fails closed: its request must stay open.
+release_request_pr_unmerged() {
+	local repo="$1" body="$2" metadata="" linked="" snapshot=""
+	metadata=$(release_metadata "$body" "$repo") || return 1
+	linked=$(jq -r '.pr' <<<"$metadata") || return 1
+	[[ "$linked" =~ ^[1-9][0-9]*$ ]] || return 1
+	snapshot=$(release_pr_raw "$repo" "$linked") || return 1
+	jq -e '.merged == false' <<<"$snapshot" >/dev/null || return 1
+	return 0
+}
+
+# Supersede older-version open requests, only when unsigned and bound to a PR
+# that is verifiably unmerged. Verification errors never close one.
+release_supersede_older() {
+	local repo="$1" version="$2" url="$3" issues="$4"
+	local older="" rc=0 verdict=""
+	while IFS= read -r older; do
+		[[ -n "$older" ]] || continue
+		rc=0
+		verdict=$(release_verify "$repo" "$older") || rc=$?
+		if [[ "$rc" -ne 0 && "$verdict" == NO_APPROVAL ]] &&
+			release_request_pr_unmerged "$repo" "$(jq -r --argjson n "$older" '.[] | select(.number == $n) | .body' <<<"$issues")"; then
+			release_comment "$repo" "$older" "Superseded by ${url}. No release was authorized by this unsigned request." || return 1
+			gh issue close "$older" --repo "$repo" --reason 'not planned' || return 1
+		fi
+	done < <(jq -r --arg version "$version" '.[] | . as $issue | (.body | split("\n") | map(fromjson? | select(type == "object" and .schema == 1)) | .[0].version // "") as $old | select(($old | test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) and (($old | split(".") | map(tonumber)) < ($version | split(".") | map(tonumber)))) | $issue.number' <<<"$issues")
+	return 0
+}
+
 release_request() {
 	local repo="$1" pr="$2"
 	local snapshot="" sha="" manifest="" version="" upstream="" notes="" checks="" issues="" existing="" url="" older="" rc=0
@@ -321,6 +352,7 @@ release_request() {
 			rc=0
 			verdict=$(release_verify "$repo" "$issue") || rc=$?
 			[[ "$rc" -ne 0 && "$verdict" == NO_APPROVAL ]] || release_error 'Existing version request has a different PR/head and is signed or unverifiable: refresh its signed body and obtain re-approval.' || return 1
+			release_request_pr_unmerged "$repo" "$(jq -r '.body' <<<"$existing")" || release_error 'Existing version request is bound to an already-merged PR (or its PR state is unverifiable) awaiting publication verification; it was not superseded.' || return 1
 			release_comment "$repo" "$issue" "Superseded by a new request for PR #${pr} (head ${sha}) at version ${version}. No release was authorized by this unsigned request." || return 1
 			gh issue close "$issue" --repo "$repo" --reason 'not planned' || return 1
 			existing=""
@@ -365,16 +397,7 @@ release_request() {
 	# Finalize the digest-bound body before exposing a signable command.
 	release_request_body "$repo" "$pr" "$sha" "$version" "$upstream" "$notes" "$checks" "$metadata" "${maintainer_prefix} \`${command}\`" |
 		gh_issue_edit_safe "$issue" --repo "$repo" --body-file - >/dev/null || return 1
-	# Supersede only unsigned requests. Verification errors never close one.
-	while IFS= read -r older; do
-		[[ -n "$older" ]] || continue
-		rc=0
-		verdict=$(release_verify "$repo" "$older") || rc=$?
-		if [[ "$rc" -ne 0 && "$verdict" == NO_APPROVAL ]]; then
-			release_comment "$repo" "$older" "Superseded by ${url}. No release was authorized by this unsigned request." || return 1
-			gh issue close "$older" --repo "$repo" --reason 'not planned' || return 1
-		fi
-	done < <(jq -r --arg version "$version" '.[] | . as $issue | (.body | split("\n") | map(fromjson? | select(type == "object" and .schema == 1)) | .[0].version // "") as $old | select(($old | test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) and (($old | split(".") | map(tonumber)) < ($version | split(".") | map(tonumber)))) | $issue.number' <<<"$issues")
+	release_supersede_older "$repo" "$version" "$url" "$issues" || return 1
 	printf '%s\nAPPROVAL_COMMAND=%s\n' "$url" "$command"
 	return 0
 }

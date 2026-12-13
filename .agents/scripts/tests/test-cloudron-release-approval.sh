@@ -20,10 +20,10 @@ OTHER_SHA=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 export HEAD_SHA OTHER_SHA
 cat >"${TEST_ROOT}/approval-helper.sh" <<'STUB'
 #!/usr/bin/env bash
-[[ "$*" == 'verify issue 12 owner/app --require-authority' ]] || exit 9
+[[ "$*" == 'verify issue 12 owner/app --require-authority' || "$*" == 'verify issue 11 owner/app --require-authority' ]] || exit 9
 printf 'verify\n' >>"${TEST_ROOT}/calls"
 case "$SCENARIO" in
-unsigned | request_unsigned | request_retry | policy_* | notice_*) printf 'NO_APPROVAL\n'; exit 1 ;;
+unsigned | request_unsigned | request_retry | request_super_* | request_older_* | policy_* | notice_*) printf 'NO_APPROVAL\n'; exit 1 ;;
 api_error) printf 'API_ERROR\n'; exit 6 ;;
 bad_exit) printf 'VERIFIED\n'; exit 6 ;;
 stale) printf 'STALE_APPROVAL\n'; exit 2 ;;
@@ -39,9 +39,33 @@ touch "${TEST_ROOT}/merged"
 STUB
 chmod +x "${TEST_ROOT}/approval-helper.sh" "${TEST_ROOT}/full-loop-helper.sh"
 
+# An open unsigned request bound to PR #9 (another PR/head) at the given version.
+linked_request_issues() {
+	local number="$1" version="$2" body="" metadata=""
+	metadata=$(jq -cn --arg head "$OTHER_SHA" --arg version "$version" '{schema:1,repository:"owner/app",pr:9,head:$head,version:$version,upstream:"4.5.6",owns_hold:true}')
+	body=$(printf '<!-- aidevops:cloudron-release-approval %s -->\n%s\n' "$version" "$metadata")
+	jq -cn --arg body "$body" --argjson number "$number" '[{number:$number,html_url:("https://example.invalid/issue/" + ($number | tostring)),body:$body}]'
+	return 0
+}
+
+# PR #9 snapshot for linked-request scenarios: *_merged merges it, *_error fails.
+linked_pull_json() {
+	[[ "$SCENARIO" != *_error ]] || return 1
+	if [[ "$SCENARIO" == *_merged ]]; then
+		printf '{"merged":true,"state":"closed"}\n'
+	else
+		printf '{"merged":false,"state":"open"}\n'
+	fi
+	return 0
+}
+
 request_issues() {
 	[[ "$SCENARIO" != request_issues_error ]] || return 1
-	if [[ "$SCENARIO" == request_existing || "$SCENARIO" == request_unsigned || "$SCENARIO" == request_signed || ("$SCENARIO" == request_retry && -f "${TEST_ROOT}/request") ]]; then
+	if [[ "$SCENARIO" == request_super_* ]]; then
+		linked_request_issues 12 1.2.3
+	elif [[ "$SCENARIO" == request_older_* ]]; then
+		linked_request_issues 11 1.2.2
+	elif [[ "$SCENARIO" == request_existing || "$SCENARIO" == request_unsigned || "$SCENARIO" == request_signed || ("$SCENARIO" == request_retry && -f "${TEST_ROOT}/request") ]]; then
 		jq -cn --rawfile body "${TEST_ROOT}/request" '[{number:12,html_url:"https://example.invalid/issue/12",body:$body}]'
 	elif [[ "$SCENARIO" == request* ]]; then
 		printf '[]\n'
@@ -178,6 +202,7 @@ gh() {
 	'api repos/owner/app/issues/12') request_issue_json ;;
 	'api repos/owner/app/issues/7/comments?'*) pr_comments_json ;;
 	'api repos/owner/app/pulls/7') pull_request_json || return 1 ;;
+	'api repos/owner/app/pulls/9') linked_pull_json || return 1 ;;
 	'api repos/owner/app/contents/CloudronManifest.json?'*) printf '{"version":"1.2.3","upstreamVersion":"4.5.6","changelog":"file://CHANGELOG"}\n' ;;
 	'api repos/owner/app/contents/.github/workflows/cloudron-catalog-publish.yml?'*)
 		printf 'jobs:\n  catalog:\n    uses: marcusquinn/aidevops/.github/workflows/cloudron-catalog-publish-reusable.yml@%s\n    with:\n      aidevops_ref: %s\n' "$HEAD_SHA" "$HEAD_SHA"
@@ -538,6 +563,37 @@ export SCENARIO=request_bare_hold
 if release_request owner/app 7; then exit 1; fi
 if grep -Eq '^pr-edit |^create ' "${TEST_ROOT}/calls"; then exit 1; fi
 printf 'PASS bare unrelated hold still refuses request\n'
+
+# GH#42907: unsigned requests whose linked PR is merged (or unverifiable) are
+# never superseded; unmerged ones still are.
+for scenario in request_super_merged request_super_error; do
+	export SCENARIO="$scenario"
+	: >"${TEST_ROOT}/calls"
+	rc=0
+	output=$(release_request owner/app 7 2>&1) || rc=$?
+	[[ "$rc" -eq 1 && "$output" == *'already-merged PR'* ]]
+	if grep -Eq '^comment |^issue close |^create ' "${TEST_ROOT}/calls"; then exit 1; fi
+done
+printf 'PASS same-version request bound to a merged or unverifiable PR is not superseded\n'
+export SCENARIO=request_super_unmerged
+: >"${TEST_ROOT}/calls"
+release_request owner/app 7 >/dev/null
+grep -q '^comment Superseded by a new request for PR #7' "${TEST_ROOT}/calls"
+grep -q '^issue close 12 ' "${TEST_ROOT}/calls"
+printf 'PASS same-version unmerged unsigned request is superseded\n'
+for scenario in request_older_merged request_older_error; do
+	export SCENARIO="$scenario"
+	: >"${TEST_ROOT}/calls"
+	release_request owner/app 7 >/dev/null
+	grep -q '^create ' "${TEST_ROOT}/calls"
+	if grep -Eq '^comment |^issue close ' "${TEST_ROOT}/calls"; then exit 1; fi
+done
+printf 'PASS older request bound to a merged or unverifiable PR is kept open\n'
+export SCENARIO=request_older_unmerged
+: >"${TEST_ROOT}/calls"
+release_request owner/app 7 >/dev/null
+grep -q '^issue close 11 ' "${TEST_ROOT}/calls"
+printf 'PASS older unmerged unsigned request is superseded\n'
 
 export SCENARIO=unsigned
 if release_authorize owner/app 7 "$HEAD_SHA"; then exit 1; fi
