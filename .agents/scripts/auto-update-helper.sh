@@ -361,6 +361,15 @@ update_state() {
                    last_timestamp: $ts
                } | if $action == "update" and $status == "success" then
                    . + {last_update: $ts, last_update_version: $version}
+                   | del(.deploy_refusal)
+               elif $status == "deploy_refused" then
+                   . + {deploy_refusal: {
+                       first_timestamp: (.deploy_refusal.first_timestamp // $ts),
+                       count: ((.deploy_refusal.count // 0) + 1),
+                       target_version: $version,
+                       reason: $reason,
+                       remediation: "aidevops setup --scope source-access"
+                   }}
                else . end' "$STATE_FILE" >"$tmp_state" 2>/dev/null && mv "$tmp_state" "$STATE_FILE"
 		else
 			jq -n --arg action "$action" \
