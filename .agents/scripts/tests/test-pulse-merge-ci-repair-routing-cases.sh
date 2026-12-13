@@ -468,6 +468,7 @@ define_ci_dispatch_helpers() {
 		_ci_filter_qlty_quota_evidence
 		_ci_terminal_failed_check_results
 		_ci_merge_check_sets
+		_ci_repair_resolve_contexts
 		_ci_repair_required_checks_json
 		_ci_repair_checks_for_dispatch
 		_ci_repair_launch_labels_refuse
