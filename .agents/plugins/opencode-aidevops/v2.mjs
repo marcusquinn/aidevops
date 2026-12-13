@@ -43,7 +43,7 @@ import { releasePreEditSessionOwnership } from "./pre-edit-check-process.mjs";
 import { createSessionContinuationGuard } from "./session-continuation-guard.mjs";
 import { createV2SessionBusHooks, updateV2SessionTitle } from "./session-bus-v2.mjs";
 import { remoteBusContext } from "./session-bus-plugin.mjs";
-import { readBoundedRegularFile } from "./team-interface-roster-binding.mjs";
+import { createSubmissionNotice } from "./v2-submission-notice.mjs";
 import { createSessionModelStore, createShellEnvHook } from "./shell-env.mjs";
 import {
   appendConversationSystemContext,
@@ -319,37 +319,6 @@ function observabilityRelease(owned) {
   };
 }
 
-// GH#42818: a shutdown can also interrupt delivery of session.shell.ended.
-// Inspect only local evidence on the owner's next prompt, never on a timer.
-// No checkout text, shell arguments or authority enter the prompt.
-export function stoppedSubmissionNotice(directory, sessionID, seen) {
-  if (!sessionID) return "";
-  const root = join(directory, ".agents", "loop-state");
-  try {
-    const marker = JSON.parse(readBoundedRegularFile(join(root, "full-loop.submission.json"), 2048, "submission").contents);
-    if (marker.session !== sessionID || !Number.isSafeInteger(marker.pid) || marker.pid < 1 ||
-        !["committed", "pushed", "pr-observed"].includes(marker.stage) || !/^run-[\w-]+$/.test(marker.run_id) ||
-        !/^[0-9a-f]{40}$/.test(marker.head) || (marker.stage === "pr-observed" && !/^[1-9]\d*$/.test(marker.pr))) return "";
-    const key = `${marker.run_id}:${marker.pid}`;
-    if (seen.has(key)) return "";
-    const state = readBoundedRegularFile(join(root, "full-loop.local.state"), 1024 * 1024, "loop").contents;
-    const fields = new Set(state.split(/^---$/m, 2)[1]?.split("\n"));
-    const required = [`run_id: "${marker.run_id}"`, "active: true", "headless: false", 'pr_number: ""', "executor_status: initialized-only"];
-    if (!required.every((line) => fields.has(line))) return "";
-    try {
-      process.kill(marker.pid, 0);
-    } catch (error) {
-      if (error.code === "ESRCH") {
-        seen.add(key);
-        return "Interactive full-loop submission stopped before handoff. Check full-loop-helper.sh status --json, local HEAD, remote branch and existing PRs before continuing. Do not replay a shell command or dispatch a worker.";
-      }
-    }
-  } catch {
-    // Missing, obsolete or malformed local evidence is not a restart signal.
-  }
-  return "";
-}
-
 export async function setupAidevopsV2(ctx) {
   const initializedAtMs = Date.now();
   const directory = String(ctx.location?.directory || process.cwd());
@@ -583,16 +552,13 @@ export async function setupAidevopsV2(ctx) {
       hostVersion: runtimeVersion,
       qualityLog,
     });
-    const submissionNotices = new Set();
+    const notifySubmission = createSubmissionNotice(directory, isHeadless(), isRestrictedConversation(conversation));
     await register(registrations, ctx.session.hook("prompt", async (event) => {
       compactionReplay.recordPrompt(event);
       // t18888: after the verbatim record, deliver pending session-bus messages
       // with this turn (V2 has no synthetic user-message parts).
       await sessionBus.prompt(event);
-      if (!isHeadless() && !isRestrictedConversation(conversation) && typeof event.prompt?.text === "string") {
-        const notice = stoppedSubmissionNotice(directory, event.sessionID, submissionNotices);
-        if (notice) event.prompt.text += `\n\n[${notice}]`;
-      }
+      notifySubmission(event);
     }));
     // Released 2.0.3 dispatches these hooks separately on the base transcript.
     // Keep framework transformations identical before adding compaction's tail.

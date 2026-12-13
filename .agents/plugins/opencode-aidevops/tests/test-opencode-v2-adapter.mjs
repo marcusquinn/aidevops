@@ -21,8 +21,8 @@ import v2Plugin, {
   OPENCODE_V2_CAPABILITIES,
   setupAidevopsV2,
   startEventLoop,
-  stoppedSubmissionNotice,
 } from "../v2.mjs";
+import { createSubmissionNotice } from "../v2-submission-notice.mjs";
 import { createV2McpRuntime, toV2McpConfig } from "../v2-mcp-adapter.mjs";
 import { createV2ProviderAuthRuntime } from "../v2-provider-auth.mjs";
 import { createV2SubagentFailover, createV2SubagentRateLimitFailover } from "../v2-subagent-failover.mjs";
@@ -42,8 +42,12 @@ test("interrupted submission notice is local to the returning owner and silent a
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const root = join(dir, ".agents", "loop-state");
   mkdirSync(root, { recursive: true });
-  const seen = new Set();
-  const notice = (session = "ses_owner") => stoppedSubmissionNotice(dir, session, seen);
+  const notify = createSubmissionNotice(dir, false, false);
+  const notice = (sessionID = "ses_owner", hook = notify) => {
+    const prompt = { text: "" };
+    hook({ sessionID, prompt });
+    return prompt.text;
+  };
   const state = (pr) => writeFileSync(join(root, "full-loop.local.state"),
     `---\nactive: true\nheadless: false\nrun_id: "run-test"\nexecutor_status: initialized-only\npr_number: "${pr}"\n---\nprivate task`);
   const marker = (pid, run = "run-test") => writeFileSync(join(root, "full-loop.submission.json"),
@@ -56,6 +60,8 @@ test("interrupted submission notice is local to the returning owner and silent a
   assert.equal(notice(), "");
   marker(exited);
   assert.equal(notice("ses_other"), "");
+  assert.equal(notice("ses_owner", createSubmissionNotice(dir, true, false)), "");
+  assert.equal(notice("ses_owner", createSubmissionNotice(dir, false, true)), "");
   state("77");
   assert.equal(notice(), "");
   state("");

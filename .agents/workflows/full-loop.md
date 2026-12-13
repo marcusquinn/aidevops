@@ -21,7 +21,7 @@ Fatal modes: **GH#5317** (exits without PR), **GH#5096** (exits after PR). Do NO
 
 **Truthful execution state (MANDATORY):** Before pausing, distinguish only `delivered` (verified evidence for every criterion), `externally blocked` (named dependency with one durable human action, owner, unblock result and verification), or `active` (named live executor or verified checkpoint with next executable action and resume condition). A plan, draft, suggested step or expired command is not an active executor.
 
-Continue authorized safe work without seeking repeated approval or bypassing gates. A safety or permission gate pauses only its unsafe path. Before an unavoidable pause, persist and verify the goal, directions, identity, evidence, unmet criteria, blockers, next action and resume condition. A checkpoint preserves continuation, never completes unfinished delivery.
+Continue authorized safe work without seeking repeated approval or bypassing gates. A safety or permission gate pauses only its unsafe path. Before an unavoidable pause, persist and verify the goal, directions, identity, evidence, unmet criteria, blockers, next action and resume condition. Checkpointing preserves continuation; it never completes unfinished delivery.
 
 **Release-only exception:** After verified merge and explicit trusted publication intent, default to the local standard-tier handoff in `workflows/release.md` "Standard-tier release handoff" for release/postflight/deploy. The primary retains lifecycle ownership, validates terminal evidence once, and resumes exception handling or finalization. This does not delegate implementation, PR verification/review, merge, or cleanup and does not authorize remote/headless workers.
 
