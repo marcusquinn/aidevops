@@ -37,8 +37,9 @@ _HRP_OAUTH_POOL_KEY_SOURCE="oauth-pool"
 
 # GH#39475: shared OAuth pool resolver and usability rule (also used by
 # model-availability-helper.sh). SCRIPT_DIR is set by every sourcing caller.
+_HRP_SCRIPT_DIR="${SCRIPT_DIR:-${BASH_SOURCE[0]%/*}}"
 # shellcheck source=oauth-pool-usable-lib.sh
-source "${SCRIPT_DIR:-${BASH_SOURCE[0]%/*}}/oauth-pool-usable-lib.sh"
+source "${_HRP_SCRIPT_DIR}/oauth-pool-usable-lib.sh"
 
 # --- Provider Auth ---
 
@@ -379,19 +380,26 @@ clear_provider_backoff() {
 parse_retry_after_seconds() {
 	local file_path="$1"
 	local provider="${2:-anthropic}"
+	local now_epoch="${3:-}"
+	local pool_remaining=0
+	local log_seconds=0
 
 	# t1835: Check if provider-auth.mjs already set a server-sourced cooldown
 	# in oauth-pool.json. Only return a cooldown if ALL accounts for this
 	# provider are rate-limited. A single exhausted account must NOT block
 	# workers that can use another available account (GH#15489).
-	local pool_file="${HOME}/.aidevops/oauth-pool.json"
+	local pool_file=""
+	if declare -F oauth_pool_runtime_file >/dev/null 2>&1; then
+		pool_file=$(oauth_pool_runtime_file 2>/dev/null) || pool_file=""
+	fi
+	[[ -n "$pool_file" ]] || pool_file="${AIDEVOPS_OAUTH_POOL_FILE:-${HOME}/.aidevops/oauth-pool.json}"
 	if [[ -f "$pool_file" ]]; then
-		local remaining
-		remaining=$(POOL_FILE="$pool_file" PROVIDER="$provider" python3 -c "
+		pool_remaining=$(POOL_FILE="$pool_file" PROVIDER="$provider" NOW_EPOCH="$now_epoch" python3 -c "
 import json, os, time, sys
 try:
     pool = json.load(open(os.environ['POOL_FILE']))
-    now_ms = int(time.time() * 1000)
+    raw_now = os.environ.get('NOW_EPOCH', '')
+    now_ms = int(raw_now) * 1000 if raw_now.isdigit() else int(time.time() * 1000)
     accounts = pool.get(os.environ['PROVIDER'], [])
     if not accounts:
         print(0); sys.exit(0)
@@ -408,45 +416,24 @@ try:
     print(min_remaining or 0)
 except Exception:
     print(0)
-" 2>/dev/null)
-		if [[ "$remaining" -gt 0 ]]; then
-			echo "$remaining"
-			return 0
-		fi
+" 2>/dev/null) || pool_remaining=0
+		[[ "$pool_remaining" =~ ^[0-9]+$ ]] || pool_remaining=0
 	fi
 
-	# Fallback: parse worker log text for retry hints
-	python3 - "$file_path" <<'PY'
-import re
-import sys
-from pathlib import Path
+	# GH#42875: parse trusted Codex/provider reset hints from the worker log and
+	# take the longer of pool cooldown vs fresh log reset time so a stale 5m pool
+	# floor cannot truncate a fresh resets_at payload.
+	local parser="${_HRP_SCRIPT_DIR:-${SCRIPT_DIR:-${BASH_SOURCE[0]%/*}}}/headless_runtime_retry_after.py"
+	if [[ -n "$file_path" && -f "$file_path" && -f "$parser" ]]; then
+		log_seconds=$(python3 "$parser" "$file_path" "$now_epoch" 2>/dev/null) || log_seconds=0
+		[[ "$log_seconds" =~ ^[0-9]+$ ]] || log_seconds=0
+	fi
 
-text = Path(sys.argv[1]).read_text(errors="ignore").lower()
-patterns = [
-    (r"retry after\s+(\d+)\s*(second|seconds|sec|secs|s)\b", 1),
-    (r"retry after\s+(\d+)\s*(minute|minutes|min|mins|m)\b", 60),
-    (r"retry after\s+(\d+)\s*(hour|hours|hr|hrs|h)\b", 3600),
-    (r"retry after\s+(\d+)\s*(day|days|d)\b", 86400),
-    (r"try again in\s+(\d+)\s*(second|seconds|sec|secs|s)\b", 1),
-    (r"try again in\s+(\d+)\s*(minute|minutes|min|mins|m)\b", 60),
-    (r"try again in\s+(\d+)\s*(hour|hours|hr|hrs|h)\b", 3600),
-    (r"try again in\s+(\d+)\s*(day|days|d)\b", 86400),
-]
-for pattern, multiplier in patterns:
-    match = re.search(pattern, text)
-    if match:
-        print(int(match.group(1)) * multiplier)
-        sys.exit(0)
-
-# t1835: Reduced from 900s -- Anthropic API rate limits clear in 10-60s.
-# 900s was blocking interactive sessions for 15 minutes unnecessarily.
-numeric = re.search(r"\b429\b", text)
-if numeric:
-    print(60)
-    sys.exit(0)
-
-print(0)
-PY
+	if [[ "$log_seconds" -gt "$pool_remaining" ]]; then
+		echo "$log_seconds"
+	else
+		echo "$pool_remaining"
+	fi
 	return 0
 }
 
@@ -504,7 +491,7 @@ attempt_pool_recovery() {
 	esac
 
 	case "$reason" in
-	rate_limit | auth_error) ;;
+	rate_limit | auth_error | quota_exceeded) ;;
 	*)
 		return 1
 		;;
@@ -512,15 +499,16 @@ attempt_pool_recovery() {
 
 	[[ -x "$OAUTH_POOL_HELPER" ]] || return 1
 
-	local retry_seconds
-	retry_seconds=$(parse_retry_after_seconds "$details_file" "$provider")
+	local retry_seconds now_epoch
+	now_epoch=$(date -u '+%s')
+	retry_seconds=$(parse_retry_after_seconds "$details_file" "$provider" "$now_epoch")
 	if [[ "$retry_seconds" -le 0 ]]; then
 		# t1835: Reduced rate_limit fallback from 900s to 60s.
 		# Anthropic API rate limits clear in 10-60s; 900s was blocking
 		# interactive sessions for 15 minutes unnecessarily.
 		case "$reason" in
 		rate_limit) retry_seconds=60 ;;
-		auth_error) retry_seconds=3600 ;;
+		auth_error | quota_exceeded) retry_seconds=3600 ;;
 		*) retry_seconds=300 ;;
 		esac
 	fi
@@ -661,7 +649,9 @@ PY
 		)
 	fi
 	auth_signature=$(get_auth_signature "$provider")
-	retry_seconds=$(parse_retry_after_seconds "$details_file" "$provider")
+	local now_epoch="" target_epoch=0
+	now_epoch=$(date -u '+%s')
+	retry_seconds=$(parse_retry_after_seconds "$details_file" "$provider" "$now_epoch")
 	if [[ "$reason" == "${_HRP_REASON_MODEL_UNAVAILABLE:-model_unavailable}" ]]; then
 		# GH#38713: entitlement history governs even when the rejection text
 		# carries a retry hint; a hint may only lengthen the escalated backoff.
@@ -673,11 +663,16 @@ PY
 		# t1835: Reduced rate_limit fallback from 900s to 60s
 		case "$reason" in
 		rate_limit) retry_seconds=60 ;;
-		auth_error) retry_seconds=3600 ;;
+		auth_error | quota_exceeded) retry_seconds=3600 ;;
 		*) retry_seconds=300 ;;
 		esac
 	fi
-	retry_after=$(date -u -v+"${retry_seconds}"S '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || date -u -d "+${retry_seconds} seconds" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || printf '%s' "")
+	if [[ "$now_epoch" =~ ^[0-9]+$ && "$retry_seconds" =~ ^[0-9]+$ ]]; then
+		target_epoch=$((now_epoch + retry_seconds))
+		retry_after=$(date -u -d "@${target_epoch}" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || date -u -r "$target_epoch" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || printf '%s' "")
+	else
+		retry_after=$(date -u -v+"${retry_seconds}"S '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || date -u -d "+${retry_seconds} seconds" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || printf '%s' "")
+	fi
 	db_query "
 INSERT INTO provider_backoff (provider, reason, retry_after, auth_signature, details, updated_at)
 VALUES (

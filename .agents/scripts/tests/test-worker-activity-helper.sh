@@ -885,6 +885,36 @@ assert_eq "10f: objective evidence temporary files are cleaned" "" \
 	"$(compgen -G "$FIXTURE_DIR/wah-objective-outcomes.*" || true)"
 
 # ---------------------------------------------------------------------------
+# Section 11 (GH#42875): quota_exceeded and rate_limit_fast count as Rate-limited.
+# ---------------------------------------------------------------------------
+echo
+echo "--- Section 11: quota_exceeded and rate_limit_fast rate-limited accounting ---"
+
+QUOTA_METRICS="$FIXTURE_DIR/quota-metrics.jsonl"
+{
+	printf '{"ts":%d,"role":"worker","session_key":"issue-1101","repo_slug":"o/r","model":"openai/gpt-5.4","provider":"openai","result":"quota_exceeded","exit_code":1,"failure_reason":"quota_exceeded","provider_error_type":"quota_exceeded","provider_status":"429"}\n' "$T_5MIN_AGO"
+	printf '{"ts":%d,"role":"worker","session_key":"issue-1102","repo_slug":"o/r","model":"openai/gpt-5.4","provider":"openai","result":"rate_limit_fast","exit_code":0,"failure_reason":"rate_limit_fast","provider_error_type":"quota_exceeded","provider_status":"429"}\n' "$((T_5MIN_AGO + 1))"
+	printf '{"ts":%d,"role":"worker","session_key":"issue-1103","repo_slug":"o/r","model":"openai/gpt-5.4","provider":"openai","result":"local_error","exit_code":1,"failure_reason":"local_error"}\n' "$((T_5MIN_AGO + 2))"
+	printf '{"ts":%d,"role":"worker","session_key":"issue-1104","repo_slug":"o/r","model":"openai/gpt-5.4","provider":"openai","result":"watchdog_stall_killed","exit_code":143,"failure_reason":"watchdog_stall_killed","provider_status":"429"}\n' "$((T_5MIN_AGO + 3))"
+} >"$QUOTA_METRICS"
+QUOTA_ENV=("WAH_METRICS_FILE=$QUOTA_METRICS" "WAH_PULSE_STATS_FILE=$STATS" "WAH_PR_CACHE_FILE=$PR_CACHE"
+	"WAH_OAUTH_POOL_FILE=$FIXTURE_DIR/missing-pool.json" "WAH_BLOCKER_LOG_FILE=$BLOCKERS"
+	"WAH_DISPATCH_LEDGER_FILE=$LEDGER" "WAH_OBJECTIVE_EVIDENCE_FILE=$OBJECTIVE_EVIDENCE"
+	"PULSE_PROVIDER_ACCOUNT_SLOT_MULTIPLIER=24")
+JSON=$(env "${QUOTA_ENV[@]}" "$HELPER" summary --since 24h --json --no-pr-check 2>&1)
+assert_eq "11a: quota_exceeded and rate_limit_fast count under rate_limited without double-counting watchdog kills" "1 2 1" \
+	"$(printf '%s' "$JSON" | jq -r '.metrics | "\(.watchdog_killed) \(.rate_limited) \(.other_failure)"')"
+assert_eq "11b: quota_exceeded and rate_limit_fast group under rate-limit failure family" "3" \
+	"$(printf '%s' "$JSON" | jq -r '.metrics.failure_families[] | select(.family == "rate-limit") | .count')"
+JSON=$(env "${QUOTA_ENV[@]}" "$HELPER" providers --since 24h --json 2>&1)
+assert_eq "11c: provider diagnostics count quota_exceeded and rate_limit_fast under rate_limited" "3 1" \
+	"$(printf '%s' "$JSON" | jq -r '.provider_diagnostics.provider_model_usage[0] | "\(.rate_limited) \(.other_failure)"')"
+assert_eq "11d: worker-terminal-health counts quota_exceeded and rate_limit_fast as rate-limited" "0 4 3 0 0 0" \
+	"$(python3 "$SCRIPT_DIR/worker-terminal-health.py" "$QUOTA_METRICS" "$OBJECTIVE_EVIDENCE" 3600 2000)"
+assert_eq "11e: pulse-current-state classifies quota_exceeded as rate_limit" "rate_limit" \
+	"$(python3 -c 'import ast, sys; src = open(sys.argv[1]).read(); tree = ast.parse(src); fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "classify_metric"); ns = {}; exec(compile(ast.Module(body=[fn], type_ignores=[]), sys.argv[1], "exec"), ns); print(ns["classify_metric"]({"result":"quota_exceeded","exit_code":1,"failure_reason":"quota_exceeded"}))' "$SCRIPT_DIR/pulse-current-state.py")"
+
+# ---------------------------------------------------------------------------
 # Summary.
 # ---------------------------------------------------------------------------
 echo

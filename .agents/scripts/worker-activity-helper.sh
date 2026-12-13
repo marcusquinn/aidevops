@@ -96,6 +96,13 @@ WAH_SESSION_OUTCOME_JQ='
 		(.effective_outcome // "") as $effective
 		| if ($effective | _wah_known_effective_outcome) then $effective == $outcome_failed
 		else ((_wah_runtime_handoff or _wah_verification_deferred) | not) end;
+	def _wah_rate_or_quota_limit($rl):
+		(.result == $rl
+			or .result == "rate_limit_fast"
+			or .result == "quota_exceeded"
+			or .provider_error_type == $rl
+			or .provider_error_type == "quota_exceeded"
+			or .provider_status == "429");
 	def _wah_session_outcomes:
 		map(_wah_reconcile_outcome) as $all
 		| $all
@@ -144,8 +151,8 @@ WAH_PROVIDER_MODEL_USAGE_JQ='
 			model: (.[0].model // "unknown"),
 			count: length,
 			runtime_handoffs: (map(select(_wah_runtime_handoff)) | length),
-			rate_limited: (map(select(_wah_effective_failure and (.result == $rate_limit_result or .provider_error_type == $rate_limit_result or .provider_status == "429"))) | length),
-			other_failure: (map(select(_wah_effective_failure and .result != $rate_limit_result and .provider_error_type != $rate_limit_result and .provider_status != "429")) | length),
+			rate_limited: (map(select(_wah_effective_failure and _wah_rate_or_quota_limit($rate_limit_result))) | length),
+			other_failure: (map(select(_wah_effective_failure and (_wah_rate_or_quota_limit($rate_limit_result) | not))) | length),
 			premature_exit: (map(select((_wah_verification_deferred | not) and (.result == "premature_exit" or .launch_failure_cause == "model_stopped_before_completion"))) | length),
 			continuation_rescued: (map(select(_wah_runtime_handoff and .routing_reason == "continuation_retry")) | length),
 			latest_ts: (map(.ts // 0) | max)
@@ -358,13 +365,13 @@ _wah_aggregate_metrics() {
 			wk:     ([$w[] | select(.result == $watchdog_killed_result and _wah_effective_failure)] | length),
 			wc:     ([$events[] | select(.result == "watchdog_stall_continue")] | length),
 			sic:    ([$events[] | select(.result == $service_result)] | length),
-			rl:     ([$w[] | select(.result == $rate_limit_result and _wah_effective_failure)] | length),
+			rl:     ([$w[] | select(_wah_effective_failure and .result != $watchdog_killed_result and _wah_rate_or_quota_limit($rate_limit_result))] | length),
 			of:     ([$w[] | select(
 				_wah_effective_failure
 				and .result != $watchdog_killed_result
 				and .result != "watchdog_stall_continue"
 				and .result != $service_result
-				and .result != $rate_limit_result
+				and (_wah_rate_or_quota_limit($rate_limit_result) | not)
 			)] | length)
 		} | "\(.total) \(.terminal) \(.succ) \(.wk) \(.wc) \(.sic) \(.rl) \(.of)"
 	'

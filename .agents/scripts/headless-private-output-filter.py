@@ -24,7 +24,19 @@ SAFE_EVENT_TYPES = {
 }
 SAFE_TOOL_STATUSES = {"completed", "error", "pending", "running"}
 ERROR_PATTERN_GROUPS = (
-    ("quota_exceeded", ("insufficient_quota", "credit exhausted", "quota exceeded")),
+    (
+        "quota_exceeded",
+        (
+            "insufficient_quota",
+            "credit exhausted",
+            "quota exceeded",
+            "quotaexceeded",
+            "provider.quota",
+            "usage_limit_reached",
+            "usage limit has been reached",
+            "usage_not_included",
+        ),
+    ),
     ("rate_limit", ("429", "rate limit", "too many requests", "overloaded")),
     ("auth_error", ("401", "403", "authentication", "unauthorized", "token refresh")),
     ("service_unavailable", ("502", "503", "504", "service unavailable", "connection reset")),

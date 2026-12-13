@@ -538,6 +538,43 @@ else
 	print_result "openai-auth-403: parser preserves key_invalid fallback exit" 1 \
 		"(got status='$status', exit=$exit_code — expected key_invalid / exit 3)"
 fi
+
+# Assertion 4f — GH#42875: Codex HTTP 429 usage_limit_reached classifies as quota_exceeded.
+codex_429_quota='{"error":{"type":"usage_limit_reached","message":"The usage limit has been reached","plan_type":"plus","resets_in_seconds":604800}}'
+parsed=$(_probe_parse_http_response openai 429 "$codex_429_quota" true)
+status=$(printf '%s\n' "$parsed" | sed -n '1p')
+error_msg=$(printf '%s\n' "$parsed" | sed -n '2p')
+exit_code=$(printf '%s\n' "$parsed" | sed -n '4p')
+if [[ "$status" == "quota_exceeded" && "$error_msg" == "Quota exceeded (HTTP 429)" && "$exit_code" == "1" ]]; then
+	print_result "openai-codex-quota-429: parser returns quota_exceeded for usage_limit_reached" 0
+else
+	print_result "openai-codex-quota-429: parser returns quota_exceeded for usage_limit_reached" 1 \
+		"(got status='$status', error='$error_msg', exit=$exit_code — expected quota_exceeded / Quota exceeded (HTTP 429) / exit 1)"
+fi
+
+# Assertion 4g — GH#42875: HTTP 403 usage_not_included classifies as quota_exceeded.
+codex_403_quota='{"error":{"type":"usage_not_included","message":"Usage not included"}}'
+parsed=$(_probe_parse_http_response openai 403 "$codex_403_quota" true)
+status=$(printf '%s\n' "$parsed" | sed -n '1p')
+exit_code=$(printf '%s\n' "$parsed" | sed -n '4p')
+if [[ "$status" == "quota_exceeded" && "$exit_code" == "1" ]]; then
+	print_result "openai-codex-quota-403: parser returns quota_exceeded for usage_not_included" 0
+else
+	print_result "openai-codex-quota-403: parser returns quota_exceeded for usage_not_included" 1 \
+		"(got status='$status', exit=$exit_code — expected quota_exceeded / exit 1)"
+fi
+
+# Assertion 4h — generic HTTP 429 remains rate_limited (exit 2).
+generic_429='{"error":{"type":"rate_limit_exceeded","message":"Rate limit reached"}}'
+parsed=$(_probe_parse_http_response openai 429 "$generic_429" true)
+status=$(printf '%s\n' "$parsed" | sed -n '1p')
+exit_code=$(printf '%s\n' "$parsed" | sed -n '4p')
+if [[ "$status" == "rate_limited" && "$exit_code" == "2" ]]; then
+	print_result "openai-generic-429: parser preserves rate_limited exit" 0
+else
+	print_result "openai-generic-429: parser preserves rate_limited exit" 1 \
+		"(got status='$status', exit=$exit_code — expected rate_limited / exit 2)"
+fi
 # =============================================================================
 # Assertion 5 — ChatGPT OAuth denylist blocks known-unsupported pro models
 # (GH#21990)

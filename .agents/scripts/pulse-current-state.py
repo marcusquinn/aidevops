@@ -277,7 +277,11 @@ def classify_metric(item):
         return 'success'
     if result in {'watchdog_stall_killed', 'watchdog_stall_continue'}:
         return result
-    if result in {'rate_limit', 'rate_limit_fast'} or 'rate_limit' in failure_reason:
+    if (
+        result in {'rate_limit', 'rate_limit_fast', 'quota_exceeded'}
+        or 'rate_limit' in failure_reason
+        or 'quota_exceeded' in failure_reason
+    ):
         return 'rate_limit'
     if result in {'worker_noop', 'no_work', 'noop'}:
         return 'worker_noop'

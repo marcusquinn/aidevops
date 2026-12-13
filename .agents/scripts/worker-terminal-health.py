@@ -20,7 +20,7 @@ EFFECTIVE_COUNTS = {
 }
 NOOP_RESULTS = {'worker_noop', 'no_work', 'noop', 'verification_deferred'}
 DEFERRED_OUTCOME_CLASSES = {'deferred'}
-RATE_LIMIT_RESULTS = {'rate_limit', 'rate_limit_fast'}
+RATE_LIMIT_RESULTS = {'rate_limit', 'rate_limit_fast', 'quota_exceeded'}
 PROVIDER_5XX = {'500', '502', '503', '504'}
 # t19351: task outcomes that fewer concurrent workers cannot prevent. The
 # capacity cap (--capacity-pressure) ignores them; guardrails and pacing do not.
@@ -101,12 +101,13 @@ def provider_signals(item, result):
     failure_reason = str(item.get('failure_reason') or '')
     provider_type = str(item.get('provider_error_type') or '')
     provider_status = str(item.get('provider_status') or '')
-    rate_limited = (
-        result in RATE_LIMIT_RESULTS
-        or provider_type == 'rate_limit'
-        or provider_status == '429'
-        or 'rate_limit' in failure_reason
-    )
+    rate_limited = any((
+        result in RATE_LIMIT_RESULTS,
+        provider_type in {'rate_limit', 'quota_exceeded'},
+        provider_status == '429',
+        'rate_limit' in failure_reason,
+        'quota_exceeded' in failure_reason,
+    ))
     progressing = (
         result in {'watchdog_stall_continue', 'service_interruption_continue'}
         or str(item.get('activity_detected') or '0') == '1'

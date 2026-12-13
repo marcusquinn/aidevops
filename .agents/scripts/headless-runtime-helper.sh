@@ -635,6 +635,10 @@ _derive_worker_failure_evidence() {
 		launch_failure_cause="provider_rate_limited"
 		next_action="rotate_provider_or_wait_for_reset"
 		;;
+	quota_exceeded)
+		launch_failure_cause="provider_quota_exceeded"
+		next_action="rotate_provider_or_wait_for_reset"
+		;;
 	access_denied)
 		launch_failure_cause="provider_access_denied"
 		next_action="switch_provider_or_check_access"

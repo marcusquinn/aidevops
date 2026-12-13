@@ -524,6 +524,7 @@ run_failure_evidence_tests() {
 	test_terminal_attempt_evidence_preserves_classification
 	test_failure_classifier_distinguishes_quota_exhaustion
 	test_failure_classifier_distinguishes_anthropic_credit_exhaustion
+	test_codex_quota_exhaustion_backoff_and_watchdog
 	return 0
 }
 

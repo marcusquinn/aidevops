@@ -401,7 +401,12 @@ _probe_body_has_quota_error() {
 	local body_lc
 
 	body_lc=$(printf '%s\n' "$body" | tr '[:upper:]' '[:lower:]')
-	if [[ "$body_lc" == *"insufficient_quota"* ]] || [[ "$body_lc" == *"quota exceeded"* ]] || [[ "$body_lc" == *"exceeded your current quota"* ]]; then
+	if [[ "$body_lc" == *"insufficient_quota"* ]] ||
+		[[ "$body_lc" == *"quota exceeded"* ]] ||
+		[[ "$body_lc" == *"exceeded your current quota"* ]] ||
+		[[ "$body_lc" == *"usage_limit_reached"* ]] ||
+		[[ "$body_lc" == *"usage limit has been reached"* ]] ||
+		[[ "$body_lc" == *"usage_not_included"* ]]; then
 		return 0
 	fi
 
@@ -445,10 +450,17 @@ _probe_parse_http_response() {
 		fi
 		;;
 	429)
-		status="rate_limited"
-		error_msg="Rate limited (HTTP 429)"
-		exit_code=2
-		[[ "$quiet" != "true" ]] && print_warning "$provider: rate limited"
+		if _probe_body_has_quota_error "$body"; then
+			status="quota_exceeded"
+			error_msg="Quota exceeded (HTTP 429)"
+			exit_code=1
+			[[ "$quiet" != "true" ]] && print_error "$provider: quota exceeded (HTTP 429)"
+		else
+			status="rate_limited"
+			error_msg="Rate limited (HTTP 429)"
+			exit_code=2
+			[[ "$quiet" != "true" ]] && print_warning "$provider: rate limited"
+		fi
 		;;
 	500 | 502 | 503 | 504)
 		status="unhealthy"

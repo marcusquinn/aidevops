@@ -762,4 +762,61 @@ fi
 	[[ "$(_choose_model_auto worker standard)" == "openai/gpt-6.1-sol" ]]
 )
 
+# GH#42875: Codex quota_exceeded backs off openai at provider level and
+# _cmd_run_prepare_retry immediately falls through to the next healthy
+# same-tier provider candidate in the same dispatch (skipping all openai/*).
+(
+	# shellcheck source=../shared-constants.sh
+	source "${SCRIPTS_DIR}/shared-constants.sh"
+	# shellcheck source=../headless-runtime-lib.sh
+	source "${SCRIPTS_DIR}/headless-runtime-lib.sh"
+	# shellcheck source=../headless-runtime-result.sh
+	source "${SCRIPTS_DIR}/headless-runtime-result.sh"
+	# shellcheck source=../headless-runtime-worker-prepare.sh
+	source "${SCRIPTS_DIR}/headless-runtime-worker-prepare.sh"
+	eval "$real_get_configured_models_def"
+	quota_home="${fixture_dir}/quota-failover-home"
+	mkdir -p "${quota_home}/.local/share/opencode" "${quota_home}/.aidevops/.agent-workspace/headless-runtime"
+	export HOME="$quota_home"
+	export OPENCODE_AUTH_FILE="${quota_home}/.local/share/opencode/auth.json"
+	export STATE_DIR="${quota_home}/.aidevops/.agent-workspace/headless-runtime"
+	export STATE_DB="${STATE_DIR}/state.db"
+	export MODEL_AVAILABILITY_HELPER="/nonexistent/model-availability-helper.sh"
+	export _HEADLESS_PRIVATE_WORKLOAD=0
+	_headless_private_workload_enabled() { return 1; }
+	printf '%s\n' '{"openai":{"type":"oauth","access":"test-openai"},"anthropic":{"type":"oauth","access":"test-anthropic"}}' >"$OPENCODE_AUTH_FILE"
+	init_state_db
+	_allowlisted_tier_candidates() {
+		printf '%s\n' "openai/gpt-5.4" "openai/gpt-5.5" "anthropic/claude-opus-5-5"
+		return 0
+	}
+	model_tier_candidates() {
+		_allowlisted_tier_candidates "$1"
+		return 0
+	}
+	get_auth_signature() {
+		printf 'sig-%s' "$1"
+		return 0
+	}
+	set_last_provider() { return 0; }
+	print_warning() { return 0; }
+	attempt_pool_recovery() { return 1; }
+	_cmd_run_finish() { return 0; }
+
+	details_file="${fixture_dir}/codex-quota-failover.jsonl"
+	printf '%s\n' '{"type":"error","error":{"type":"usage_limit_reached","message":"The usage limit has been reached","resets_in_seconds":604800}}' >"$details_file"
+	role="worker" provider="openai" failure_reason="quota_exceeded" output_file="$details_file" \
+		selected_model="openai/gpt-5.4" suppress_persistent_output=0 exit_code=1 \
+		_finish_failed_run_result || true
+
+	[[ "$(db_query "SELECT provider || '|' || reason FROM provider_backoff WHERE provider = 'openai';")" == "openai|quota_exceeded" ]]
+	_run_should_retry=0
+	_run_failure_reason="quota_exceeded"
+	cmd_run_action=""
+	cmd_run_next_model=""
+	_cmd_run_prepare_retry "worker" "issue-42875" "" 1 3 "openai/gpt-5.4" 1 "thinking"
+	[[ "$cmd_run_action" == "switch" ]]
+	[[ "$cmd_run_next_model" == "anthropic/claude-opus-5-5" ]]
+)
+
 printf 'PASS: headless routing exhausts bounded same-tier provider candidates\n'

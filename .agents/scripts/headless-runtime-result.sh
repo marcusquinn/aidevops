@@ -505,8 +505,8 @@ _handle_run_result_success_output() {
 _classify_watchdog_run_result() {
 	classify_failure_reason "$output_file" >/dev/null
 	failure_reason="$_failure_reason"
-	if [[ "$failure_reason" == "$_RUN_RESULT_RATE_LIMIT" ]]; then
-		print_warning "$selected_model watchdog saw provider/rate-limit marker — classifying as rate_limit for rotation"
+	if [[ "$failure_reason" == "$_RUN_RESULT_RATE_LIMIT" || "$failure_reason" == "quota_exceeded" ]]; then
+		print_warning "$selected_model watchdog saw provider/${failure_reason} marker — classifying as ${failure_reason} for rotation"
 		return 0
 	fi
 	if [[ "$activity_detected" == "1" ]]; then

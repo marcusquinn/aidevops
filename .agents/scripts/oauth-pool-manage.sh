@@ -732,9 +732,9 @@ cmd_mark_failure() {
 	esac
 
 	case "$reason" in
-	rate_limit | auth_error | provider_error) ;;
+	rate_limit | quota_exceeded | auth_error | provider_error) ;;
 	*)
-		print_error "Invalid reason: $reason (valid: rate_limit, auth_error, provider_error)"
+		print_error "Invalid reason: $reason (valid: rate_limit, quota_exceeded, auth_error, provider_error)"
 		return 1
 		;;
 	esac
