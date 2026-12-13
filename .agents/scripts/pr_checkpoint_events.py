@@ -110,7 +110,7 @@ CHECKPOINT_RELEASE_REASONS = {"blocked", "clean", "worker_complete", "worker_dra
 # decision, so a maintainer may approve resuming their exact head.
 STALL_RELEASE_REASONS = frozenset({
     "no_activity", "wall_clock_stale", "stale_assignment_reset", "worker_ownership_lost",
-    "worker_noop_zero_output", "worker_incomplete_exit", "worker_failed",
+    "worker_noop_zero_output", "worker_incomplete_exit", "worker_failed", "crash_during_execution",
     "worker_claim_ready_transition_failed", "worker_claim_ready_deferred", "temp_dir_recovery"})
 STALL_RELEASE_PATTERN = re.compile(
     r"(?!(?:push|network)_policy_timeout$)"
