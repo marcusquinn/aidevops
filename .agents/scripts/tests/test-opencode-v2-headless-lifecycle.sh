@@ -261,7 +261,8 @@ fi
 
 # 8. GH#42428: Unconfigured implicit default V2 falls back cleanly to V1 across
 #    binary, profile, shared DB, OAuth pool, and command builder.
-v2_fallback_check=$(env -u AIDEVOPS_OPENCODE_PROFILE -u ANTHROPIC_API_KEY -u OPENAI_API_KEY \
+v2_fallback_check=$(env -u AIDEVOPS_OPENCODE_PROFILE -u AIDEVOPS_OAUTH_POOL_FILE \
+	-u AIDEVOPS_OPENCODE_V2_CONFIG_HOME -u ANTHROPIC_API_KEY -u OPENAI_API_KEY \
 	-u OPENROUTER_API_KEY -u GEMINI_API_KEY -u GOOGLE_GENERATIVE_AI_API_KEY -u XAI_API_KEY -u DEEPSEEK_API_KEY \
 	HOME="${SANDBOX}/fake-home" AIDEVOPS_AGENTS_DIR="${SCRIPTS_DIR}/.." \
 	AIDEVOPS_OPENCODE_V2_ROOT="${SANDBOX}/v2-unconfigured" \
