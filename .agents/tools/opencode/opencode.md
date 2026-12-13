@@ -298,9 +298,7 @@ running service and interrupts live sessions.
   to `127.0.0.1`/`[::1]` so credentials never leave loopback. Roll back anytime
   with `opencode2 service unset hostname`.
 
-`opencode2` starts on demand when a local client connects (`Service.ensure`);
-after a reboot, run `opencode2 service start` locally before connecting from a
-phone.
+`opencode2` starts on demand (`Service.ensure`). After a reboot, run `opencode2 service start` locally or enable the opt-in one-shot login trigger (`aidevops opencode-runtime reboot-trigger enable|status|disable`, `--dry-run`, `--now`): installs `sh.aidevops.opencode2-boot-trigger.plist` (`RunAtLoad: true, KeepAlive: false`) on macOS or `aidevops-opencode2-boot-trigger.service` (`Type=oneshot, KillMode=process`) on Linux so it never fights `Service.ensure` or `opencode2 service restart` (`anomalyco/opencode#65544`).
 
 For pooled Anthropic and OpenAI OAuth auth, enroll into the shared aidevops pool
 (set `AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE` only when intentionally isolating a
