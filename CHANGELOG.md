@@ -10,6 +10,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.408] - 2026-12-13
+
+### Added
+
+- affected-tests-helper selects and runs Node .mjs suites (#42825)
+
+### Fixed
+
+- surface interrupted interactive submissions on return (#42828)
+- keep the release publisher alive when its invoking process dies (#42827)
+- Reconcile vanished private scratch parents without authorizing removal (#42826)
+- Preserve registry ownership during the cleanup soak (#42814)
+- reconcile a publication-committing lane whose publisher stopped before any push (#42810)
+- isolate V2 lifecycle and model-routing tests from host state (GH#42806) (#42807)
+
 ## [3.39.407] - 2026-12-12
 
 ### Added
