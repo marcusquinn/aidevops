@@ -24,6 +24,7 @@ SERVICE_HELPER="${SCRIPT_DIR}/opencode-service-helper.py"
 MCP_MIGRATE_HELPER="${SCRIPT_DIR}/opencode_v2_mcp_migrate.py"
 CREDENTIAL_MIGRATE_HELPER="${SCRIPT_DIR}/opencode_v2_credential_migrate.py"
 HISTORY_MIGRATE_HELPER="${SCRIPT_DIR}/opencode_v2_history_migrate.py"
+REBOOT_TRIGGER_HELPER="${SCRIPT_DIR}/opencode_v2_reboot_trigger.py"
 SERVICE_CONFIG="${HOME}/.config/aidevops/opencode-service.json"
 WORK_DIR="${AIDEVOPS_WORK_DIR:-${HOME}/.aidevops/.agent-workspace/work}"
 CONFIG_DIR="${HOME}/.config/opencode"
@@ -85,6 +86,10 @@ Commands:
                           Opt-in: preview saved Tabby OpenCode V1 tabs, then import,
                           verify transcript parity and redirect only selected tabs to
                           V2 at the next Tabby launch (one-shot, reversible, receipt).
+  reboot-trigger <status|enable|disable> [--now] [--dry-run] [--json]
+                          Opt-in one-shot login trigger (LaunchAgent / systemd
+                          Type=oneshot) that runs \`opencode2 service start\` once
+                          after login without supervising the daemon (GH#42892).
   use-stable [--yes] [--dry-run]
                           Switch a global OpenCode 2 back to stable OpenCode 1.
                           Moves OpenCode 2 data folders to timestamped backups,
@@ -704,6 +709,43 @@ cmd_migrate_tabby_sessions() {
 	return $?
 }
 
+# GH#42892: opt-in one-shot login trigger calling `opencode2 service start`.
+cmd_reboot_trigger() {
+	[[ -f "$REBOOT_TRIGGER_HELPER" ]] || {
+		printf 'Reboot trigger helper not found: %s\n' "$REBOOT_TRIGGER_HELPER" >&2
+		return 1
+	}
+	command -v python3 >/dev/null 2>&1 || {
+		printf 'python3 is required for reboot-trigger.\n' >&2
+		return 1
+	}
+	local sub="${1:-status}"
+	[[ $# -gt 0 ]] && shift
+	case "$sub" in
+	status | enable | disable)
+		python3 "$REBOOT_TRIGGER_HELPER" "$sub" "$@"
+		return $?
+		;;
+	-h | --help | help)
+		python3 "$REBOOT_TRIGGER_HELPER" --help
+		return $?
+		;;
+	*)
+		printf 'Usage: aidevops opencode-runtime reboot-trigger <status|enable|disable> [--now] [--dry-run] [--json]\n' >&2
+		return 1
+		;;
+	esac
+}
+
+_v2_reboot_trigger_status() {
+	[[ -f "$REBOOT_TRIGGER_HELPER" ]] || return 0
+	command -v python3 >/dev/null 2>&1 || return 0
+	local summary=""
+	summary=$(python3 "$REBOOT_TRIGGER_HELPER" status --json 2>/dev/null | python3 -c 'import json,sys; on=bool(json.load(sys.stdin).get("enabled")); print(("enabled (aidevops opencode-runtime reboot-trigger disable)" if on else "disabled (aidevops opencode-runtime reboot-trigger enable)"))' 2>/dev/null || true)
+	[[ -n "$summary" ]] && printf '  Reboot trigger:  %s\n' "$summary"
+	return 0
+}
+
 cmd_status() {
 	_load_state
 	local preview="" active_profile="" v2_readiness=""
@@ -731,6 +773,7 @@ cmd_status() {
 		_v2_provider_parity_status
 		_v2_mcp_parity_status
 		_v2_history_parity_status
+		_v2_reboot_trigger_status
 	fi
 	if [[ "$active_profile" == "v2" ]]; then
 		_v2_tabby_v1_launch_status
@@ -1175,6 +1218,7 @@ main() {
 	migrate-credentials) cmd_migrate_credentials "$@" ;;
 	migrate-history) cmd_migrate_history "$@" ;;
 	migrate-tabby-sessions) cmd_migrate_tabby_sessions "$@" ;;
+	reboot-trigger) cmd_reboot_trigger "$@" ;;
 	use-stable) cmd_use_stable "$@" ;;
 	help | -h | --help) _usage ;;
 	*) printf 'Unknown command: %s\n' "$command" >&2; _usage >&2; return 1 ;;
