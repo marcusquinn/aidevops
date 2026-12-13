@@ -11,7 +11,7 @@ GH_COOLDOWN="${SCRIPT_DIR}/../shared-gh-secondary-cooldown.sh"
 TEST_ROOT=""
 PASSED=0
 FAILED=0
-PINNED_BASE='cloudron/base:6.0.1@sha256:7b1e729960c3ca312d26e886917ba89483241bba0219ff292858e10d9d5768ee'
+PINNED_BASE='cloudron/base:6.0.2@sha256:3b2c72e405f6e04abd52d22fc285e08710df9e6bdaef3c1850b0c27f00d5bc7b'
 
 cleanup() {
 	[[ -n "$TEST_ROOT" && -d "$TEST_ROOT" ]] && rm -rf "$TEST_ROOT"
@@ -726,7 +726,7 @@ test_monitor_policy_briefs() {
 				return 0
 			}
 			fingerprint="upstream-v1.10.0"
-			[[ "$scenario" != compatibility ]] || fingerprint="compatibility-base-6.0.1"
+			[[ "$scenario" != compatibility ]] || fingerprint="compatibility-base-6.0.2"
 			_cloudron_monitor_create_issue exampleorg/example-package 'Update upstream' "$fingerprint" 'New upstream' 'Run preflight' CloudronManifest.json "$repo_dir"
 		) >/dev/null
 		if [[ "$scenario" == verified ]]; then
