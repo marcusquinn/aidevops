@@ -87,10 +87,7 @@ def provider_event_record(error_name, error):
         result = ("model_unavailable", "model_unavailable", "404", "structured_provider_event|no_route")
     elif kind == "quota" or any(marker in message for marker in QUOTA_EVENT_MARKERS):
         result = _QUOTA_EVENT_RESULT
-    elif kind == "auth" and any(
-        marker in message
-        for marker in ("missing scope", "insufficient permission", "permission denied", "permission_denied")
-    ):
+    elif kind == "auth":
         result = ("auth_error", "auth_error", "401", "structured_provider_event|auth")
     return {"event_result": result}
 

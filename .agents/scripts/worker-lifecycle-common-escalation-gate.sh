@@ -19,6 +19,14 @@
 [[ -n "${_WORKER_LIFECYCLE_COMMON_ESCALATION_GATE_LOADED:-}" ]] && return 0
 _WORKER_LIFECYCLE_COMMON_ESCALATION_GATE_LOADED=1
 
+_WLC_EG_SCRIPT_DIR="${BASH_SOURCE[0]%/*}"
+[[ "$_WLC_EG_SCRIPT_DIR" == "${BASH_SOURCE[0]}" ]] && _WLC_EG_SCRIPT_DIR="."
+if [[ -f "${_WLC_EG_SCRIPT_DIR}/fast-fail-release-policy.sh" ]]; then
+	# shellcheck source=fast-fail-release-policy.sh
+	source "${_WLC_EG_SCRIPT_DIR}/fast-fail-release-policy.sh"
+fi
+unset _WLC_EG_SCRIPT_DIR
+
 #######################################
 # Detect auto-generated review-feedback issues that already carry bounded
 # implementation context even when they do not name a concrete file path.
@@ -466,7 +474,9 @@ _no_work_reason_is_prelaunch_skip() {
 	# skips them; the breaker must too, or escalate_issue_tier(crash_type=no_work)
 	# can trip t2769 on work that was actually done (GH#38752).
 	if _worker_failure_reason_is_launch_preflight "$reason" ||
-		_worker_failure_reason_is_completion_infrastructure "$reason"; then
+		_worker_failure_reason_is_completion_infrastructure "$reason" ||
+		{ declare -F _fast_fail_reason_is_provider_outage >/dev/null 2>&1 &&
+			_fast_fail_reason_is_provider_outage "$reason"; }; then
 		return 0
 	fi
 	return 1

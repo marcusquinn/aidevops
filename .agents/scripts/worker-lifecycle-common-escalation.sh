@@ -24,6 +24,10 @@ if [[ -f "${_ESC_SCRIPT_DIR}/external-outcome-classifier.sh" ]]; then
 	# shellcheck source=external-outcome-classifier.sh
 	source "${_ESC_SCRIPT_DIR}/external-outcome-classifier.sh"
 fi
+if [[ -f "${_ESC_SCRIPT_DIR}/fast-fail-release-policy.sh" ]]; then
+	# shellcheck source=fast-fail-release-policy.sh
+	source "${_ESC_SCRIPT_DIR}/fast-fail-release-policy.sh"
+fi
 unset _ESC_SCRIPT_DIR
 
 #######################################
@@ -354,6 +358,20 @@ _Automated by \`escalate_issue_tier()\` cascade dispatch in worker-lifecycle-com
 	return 0
 }
 
+_escalation_reason_is_non_capability() {
+	local reason="${1:-}"
+	if declare -F eoc_is_deferred_reason >/dev/null 2>&1 && eoc_is_deferred_reason "$reason"; then
+		return 0
+	fi
+	if declare -F _fast_fail_reason_is_provider_outage >/dev/null 2>&1 && _fast_fail_reason_is_provider_outage "$reason"; then
+		return 0
+	fi
+	case "$reason" in
+	rate_limit* | backoff) return 0 ;;
+	esac
+	return 1
+}
+
 escalate_issue_tier() {
 	local issue_number="$1"
 	local repo_slug="$2"
@@ -365,10 +383,9 @@ escalate_issue_tier() {
 	[[ -n "$repo_slug" ]] || return 0
 	[[ "$failure_count" =~ ^[0-9]+$ ]] || return 0
 
-	# t19517: external deferrals (verification_deferred, rate-budget rc=75,
-	# source cooldown) are never model-capability failures and must not
-	# trigger tier escalation or no_work strikes.
-	if declare -F eoc_is_deferred_reason >/dev/null 2>&1 && eoc_is_deferred_reason "$reason"; then
+	# t19517 / GH#42911: external deferrals and provider/account outages are
+	# never model-capability failures and must not trigger tier escalation.
+	if _escalation_reason_is_non_capability "$reason"; then
 		return 0
 	fi
 

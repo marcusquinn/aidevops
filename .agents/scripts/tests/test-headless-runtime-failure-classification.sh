@@ -251,6 +251,18 @@ check_classification \
 	'{"type":"error","error":{"type":"provider.auth","message":"Permission denied"}}' \
 	"auth_error" "auth_error" "401" "" "trusted_provider"
 
+# GH#42911: any top-level OpenCode v2 provider.auth event (including Anthropic
+# 401 x-api-key failures) classifies as auth_error, while quoted tool output stays local_error.
+check_classification \
+	"opencode_v2_provider_auth_x_api_key" \
+	'{"type":"error","error":{"type":"provider.auth","message":"Anthropic error: x-api-key header is required"}}' \
+	"auth_error" "auth_error" "401" "" "trusted_provider"
+
+check_classification \
+	"opencode_v2_provider_auth_in_tool_output_ignored" \
+	'{"type":"tool_use","part":{"state":{"output":"{\"type\":\"error\",\"error\":{\"type\":\"provider.auth\",\"message\":\"x-api-key header is required\"}}"}}}' \
+	"local_error" "" "" "" "default_local"
+
 check_classification \
 	"opencode_v2_provider_other_kind" \
 	'{"type":"error","error":{"type":"provider.timeout","message":"upstream timed out"}}' \
@@ -765,6 +777,17 @@ assert_eq "profile helper incompatibility is not counted as a fast-fail" "absent
 _report_failure_to_fast_fail "issue-owner-repo-909" "runtime_config_invalid" "" >/dev/null 2>&1
 assert_eq "runtime config invalid is not counted as a fast-fail" "absent" \
 	"$(jq -r 'if has("owner/repo/909") then "present" else "absent" end' "$FF_STATE")"
+# GH#42911: provider/account-scoped failures and rate limits never accrue per-issue
+# fast-fail counters or trigger tier escalation.
+ESCALATE_CALLS=0
+escalate_issue_tier() { ESCALATE_CALLS=$((ESCALATE_CALLS + 1)); return 0; }
+for provider_reason in auth_error quota_exceeded access_denied model_unavailable rate_limit rate_limit_fast; do
+	_report_failure_to_fast_fail "issue-owner-repo-910" "$provider_reason" "" >/dev/null 2>&1
+done
+assert_eq "provider/account outages are not counted in worker fast-fail" "absent" \
+	"$(jq -r 'if has("owner/repo/910") then "present" else "absent" end' "$FF_STATE")"
+assert_eq "provider/account outages do not trigger tier escalation" "0" "$ESCALATE_CALLS"
+escalate_issue_tier() { return 0; }
 _report_failure_to_fast_fail "issue-owner-repo-904" "local_error" "" >/dev/null 2>&1
 assert_eq "local_error control is still counted as a fast-fail" "present" \
 	"$(jq -r 'if has("owner/repo/904") then "present" else "absent" end' "$FF_STATE")"
