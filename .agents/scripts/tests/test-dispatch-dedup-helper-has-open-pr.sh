@@ -18,6 +18,7 @@ TEST_ROOT=""
 GH_FIXTURE_FILE=""
 GH_PR_VIEW_FIXTURE_FILE=""
 GH_GRAPHQL_CALL_LOG=""
+SNAPSHOT_DIAG_LOG=""
 
 print_result() {
 	local test_name="$1"
@@ -143,9 +144,26 @@ EOF
 	return 0
 }
 
+# GH#42832: per-route log of native PR searches (unknown quota cost).
+_append_gh_stub_call_log() {
+	local stub_path="$1"
+	cat >>"$stub_path" <<'EOF'
+if [[ -n "${GH_CALL_LOG:-}" && "${1:-}" == "pr" && "${2:-}" == "list" ]]; then
+	printf 'pr-list|%s\n' "$*" >>"$GH_CALL_LOG"
+fi
+EOF
+	return 0
+}
+
 _append_gh_stub_graphql_tail() {
 	local stub_path="$1"
 	cat >>"$stub_path" <<'EOF'
+	# GH#42832: rich open-PR snapshot read (one per canonical generation).
+	if [[ "$query_text" == *"pullRequests(first: 20"* ]]; then
+		jq -cn --argjson nodes "${GH_OPEN_SNAPSHOT_NODES:-[]}" --argjson cost "$graphql_cost" \
+			'{data:{repository:{pullRequests:{pageInfo:{hasNextPage:false},nodes:$nodes}},rateLimit:{cost:$cost}}}'
+		exit 0
+	fi
 	if [[ "$query_text" == *"commits(first: 100, after:"* ]]; then
 		if [[ "${GH_COMMIT_DENIAL_PAGE:-0}" == 1 ]]; then
 			printf '%s\n' '{"errors":[{"type":"FORBIDDEN","message":"private diagnostic must not escape","path":["repository","pullRequest","commits","nodes",0]}]}'
@@ -196,6 +214,7 @@ _append_gh_stub_graphql_tail() {
 	exit 1
 fi
 EOF
+	_append_gh_stub_call_log "$stub_path"
 	return 0
 }
 
@@ -1663,6 +1682,199 @@ test_commit_permission_cooldown() {
 	return 0
 }
 
+# GH#42832: same-cycle open-PR evidence budget. Two different candidates in one
+# unchanged repository cycle, measured per route and pool against the live path.
+_snapshot_write_envelope() {
+	local path="$1" updated="$2" generation="$3"
+	jq -n --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg updated "$updated" --arg generation "$generation" '
+		{repository: "example/snap", collection: "prs", complete: true,
+			generation: $generation, timestamp: $ts,
+			items: [{number: 501, headRefOid: "abc501", updatedAt: $updated}]}' >"$path"
+	return 0
+}
+
+_snapshot_rich_nodes() {
+	local updated="$1" commits_truncated="${2:-false}"
+	jq -cn --arg updated "$updated" --argjson truncated "$commits_truncated" '[{
+		number: 501, title: "Implement feature", body: "Resolves #602", isDraft: false,
+		createdAt: "2026-12-12T00:00:00Z", headRefOid: "abc501", updatedAt: $updated,
+		reviewDecision: null, mergeStateStatus: "BLOCKED", mergeable: "UNKNOWN", changedFiles: 1,
+		isCrossRepository: false, headRefName: "feature/x", author: {login: "worker"},
+		closingIssuesReferences: {nodes: [], pageInfo: {hasNextPage: false}},
+		files: {nodes: [{path: "src/a.sh"}], pageInfo: {hasNextPage: false}},
+		labels: {nodes: [], pageInfo: {hasNextPage: false}},
+		commits: {nodes: [{commit: {messageHeadline: "ordinary change"}}], pageInfo: {hasNextPage: $truncated}}
+	}]'
+	return 0
+}
+
+# Runs candidates 601 (no evidence) and 602 (open body evidence) sequentially.
+# Args: snapshot file ("" = live path, "-" = handoff with no snapshot)
+# Outputs: "<rc601>|<rc602>|<602 output>"; diagnostics go to SNAPSHOT_DIAG_LOG.
+_snapshot_run_cycle() {
+	local snapshot_file="$1" rc601=0 rc602=0 out602=""
+	if [[ -z "$snapshot_file" ]]; then
+		unset AIDEVOPS_DDPR_OPEN_SNAPSHOT_FILE
+	elif [[ "$snapshot_file" == "-" ]]; then
+		export AIDEVOPS_DDPR_OPEN_SNAPSHOT_FILE=""
+	else
+		export AIDEVOPS_DDPR_OPEN_SNAPSHOT_FILE="$snapshot_file"
+	fi
+	"$HELPER_SCRIPT" has-open-pr 601 example/snap 'snapshot candidate one' >/dev/null 2>>"$SNAPSHOT_DIAG_LOG" || rc601=$?
+	out602=$("$HELPER_SCRIPT" has-open-pr 602 example/snap 'snapshot candidate two' 2>>"$SNAPSHOT_DIAG_LOG") || rc602=$?
+	unset AIDEVOPS_DDPR_OPEN_SNAPSHOT_FILE
+	printf '%s|%s|%s' "$rc601" "$rc602" "$out602"
+	return 0
+}
+
+# Outputs "snapshot=N siblings=N commits=N open_body=N merged=N points=N".
+# GraphQL repository/search reads are response-metered (stub cost 2 each);
+# native `gh pr list` searches have unknown quota cost and are counted apart.
+_snapshot_counts() {
+	local snapshot siblings commits open_body merged
+	snapshot=$(grep -cF '|dispatch-dedup-snapshot-exact-cost|' "$GH_GRAPHQL_CALL_LOG" || true)
+	siblings=$(grep -cF '|dispatch-dedup-open-siblings-exact-cost|' "$GH_GRAPHQL_CALL_LOG" || true)
+	commits=$(grep -cF '|dispatch-dedup-open-commits-exact-cost|' "$GH_GRAPHQL_CALL_LOG" || true)
+	open_body=$(grep -c '^pr-list|.*--state open' "$GH_CALL_LOG" || true)
+	merged=$(grep -c '^pr-list|.*--state merged' "$GH_CALL_LOG" || true)
+	printf 'snapshot=%s siblings=%s commits=%s open_body=%s merged=%s points=%s' \
+		"$snapshot" "$siblings" "$commits" "$open_body" "$merged" $(((snapshot + siblings + commits) * 2))
+	return 0
+}
+
+_snapshot_reset_logs() {
+	printf '' >"$GH_GRAPHQL_CALL_LOG"
+	printf '' >"$GH_CALL_LOG"
+	printf '' >"$SNAPSHOT_DIAG_LOG"
+	return 0
+}
+
+# Asserts one mode: identical decisions and exact per-route counts.
+_snapshot_assert_mode() {
+	local label="$1" result="$2" expected_counts="$3" counts=""
+	counts=$(_snapshot_counts)
+	printf '       %s: %s\n' "$label" "$counts"
+	if [[ "$result" == "1|0|open PR #501 closes issue #602 via keyword in body" && "$counts" == "$expected_counts" ]]; then
+		print_result "open snapshot budget: ${label}" 0
+	else
+		print_result "open snapshot budget: ${label}" 1 "result=${result} counts=${counts} expected=${expected_counts}"
+	fi
+	return 0
+}
+
+_snapshot_assert_reasons() {
+	local label="$1" expected="$2" actual=""
+	actual=$(sed -n 's/^DDPR_OPEN_SNAPSHOT route=\([a-z]*\) reason=\([a-z_]*\) class=\([a-z_]*\) repo=example\/snap$/\1:\2:\3/p' \
+		"$SNAPSHOT_DIAG_LOG" | paste -sd, -)
+	if [[ "$actual" == "$expected" ]]; then
+		print_result "open snapshot diagnostics: ${label}" 0
+	else
+		print_result "open snapshot diagnostics: ${label}" 1 "actual=${actual} expected=${expected}"
+	fi
+	return 0
+}
+
+test_open_snapshot_same_cycle_request_budget() {
+	local envelope="${TEST_ROOT}/prs-envelope.json" result="" cache_file=""
+	export AIDEVOPS_TEMP_DIR="${TEST_ROOT}/tmp"
+	export GH_CALL_LOG="${TEST_ROOT}/gh-calls.log"
+	SNAPSHOT_DIAG_LOG="${TEST_ROOT}/snapshot-diag.log"
+	cache_file="${AIDEVOPS_TEMP_DIR}/dispatch-pr-snapshots/example--snap.json"
+	mkdir -p "$AIDEVOPS_TEMP_DIR"
+	set_gh_fixtures 'example/snap|open|#602|[{"number":501,"title":"Implement feature","body":"Resolves #602","isDraft":false,"mergeStateStatus":"BLOCKED","changedFiles":1,"files":[{"path":"src/a.sh"}],"headRefName":"feature/x"}]
+example/snap|open|#602 in:body|[{"number":501,"body":"Resolves #602","isDraft":false}]'
+	export GH_OPEN_COMMITS_JSON='[{"number":501,"title":"Implement feature","isDraft":false,"changedFiles":1,"files":[{"path":"src/a.sh"}],"commits":[{"messageHeadline":"ordinary change"}]}]'
+
+	# Live path: the authoritative reference decisions.
+	_snapshot_reset_logs
+	result=$(_snapshot_run_cycle "")
+	_snapshot_assert_mode "live path" "$result" "snapshot=0 siblings=2 commits=2 open_body=2 merged=2 points=8"
+	_snapshot_reset_logs
+	result=$(_snapshot_run_cycle "-")
+	_snapshot_assert_mode "no canonical snapshot stays live" "$result" "snapshot=0 siblings=2 commits=2 open_body=2 merged=2 points=8"
+	_snapshot_assert_reasons "missing snapshot is a legitimate fallback" \
+		"live:no_snapshot:legitimate_fallback,live:no_snapshot:legitimate_fallback"
+
+	# Matching rich read: fetched once, reused by the second candidate.
+	_snapshot_write_envelope "$envelope" "2026-12-13T01:00:00Z" g1
+	export GH_OPEN_SNAPSHOT_NODES
+	GH_OPEN_SNAPSHOT_NODES=$(_snapshot_rich_nodes "2026-12-13T01:00:00Z")
+	_snapshot_reset_logs
+	result=$(_snapshot_run_cycle "$envelope")
+	_snapshot_assert_mode "valid snapshot reused" "$result" "snapshot=1 siblings=0 commits=0 open_body=0 merged=2 points=2"
+	_snapshot_assert_reasons "fetch then reuse" "snapshot:fetched:required,snapshot:cache_hit:reuse"
+
+	# Changed since prefetch: rejected once, then every sibling candidate goes
+	# straight to the live readers instead of repeating the rejected rich read.
+	_snapshot_write_envelope "$envelope" "2026-12-13T02:00:00Z" g2
+	_snapshot_reset_logs
+	result=$(_snapshot_run_cycle "$envelope")
+	_snapshot_assert_mode "changed snapshot rejected once" "$result" "snapshot=1 siblings=2 commits=2 open_body=2 merged=2 points=10"
+	_snapshot_assert_reasons "rejection is remembered for this generation" \
+		"live:rich_rejected:legitimate_fallback,live:rejected_cached:legitimate_fallback"
+
+	# A new generation is never covered by an older rejection; partial nested
+	# pages still reject and fall back without an inferred empty result.
+	GH_OPEN_SNAPSHOT_NODES=$(_snapshot_rich_nodes "2026-12-13T03:00:00Z" true)
+	_snapshot_write_envelope "$envelope" "2026-12-13T03:00:00Z" g3
+	_snapshot_reset_logs
+	result=$(_snapshot_run_cycle "$envelope")
+	_snapshot_assert_mode "partial snapshot of new generation" "$result" "snapshot=1 siblings=2 commits=2 open_body=2 merged=2 points=10"
+
+	# A damaged derivative is a miss, never evidence.
+	GH_OPEN_SNAPSHOT_NODES=$(_snapshot_rich_nodes "2026-12-13T03:00:00Z")
+	printf '{"_ddpr_snapshot_key":"damaged","data":' >"$cache_file"
+	_snapshot_reset_logs
+	result=$(_snapshot_run_cycle "$envelope")
+	_snapshot_assert_mode "damaged derivative refetches" "$result" "snapshot=1 siblings=0 commits=0 open_body=0 merged=2 points=2"
+
+	_snapshot_assert_transient_and_concurrent "$envelope" "$cache_file"
+	unset GH_OPEN_COMMITS_JSON GH_OPEN_SNAPSHOT_NODES GH_CALL_LOG AIDEVOPS_TEMP_DIR
+	return 0
+}
+
+# Args: canonical envelope path, private derivative path
+_snapshot_assert_transient_and_concurrent() {
+	local envelope="$1" cache_file="$2"
+	# A transient failure is never remembered and never permits dispatch.
+	_snapshot_write_envelope "$envelope" "2026-12-13T03:00:00Z" g-transient
+	_snapshot_reset_logs
+	local transient_out="" transient_rc=0 cache_before=""
+	cache_before=$(<"$cache_file")
+	export AIDEVOPS_DDPR_OPEN_SNAPSHOT_FILE="$envelope" GH_PR_LIST_FAIL=1
+	transient_out=$("$HELPER_SCRIPT" has-open-pr 601 example/snap 'transient one' 2>>"$SNAPSHOT_DIAG_LOG") || transient_rc=$?
+	unset AIDEVOPS_DDPR_OPEN_SNAPSHOT_FILE GH_PR_LIST_FAIL
+	if [[ "$transient_rc" == 0 && "$transient_out" == *"PR_LOOKUP_RESULT=uncertain"* &&
+		"$(<"$cache_file")" == "$cache_before" ]] &&
+		grep -qx 'DDPR_OPEN_SNAPSHOT route=live reason=fetch_failed class=transient_fallback repo=example/snap' "$SNAPSHOT_DIAG_LOG"; then
+		print_result "open snapshot budget: transient failure stays uncached and blocks" 0
+	else
+		print_result "open snapshot budget: transient failure stays uncached and blocks" 1 \
+			"rc=${transient_rc} out=${transient_out}"
+	fi
+
+	# Concurrent candidates: identical decisions, at most one read each.
+	_snapshot_write_envelope "$envelope" "2026-12-13T03:00:00Z" g4
+	_snapshot_reset_logs
+	export AIDEVOPS_DDPR_OPEN_SNAPSHOT_FILE="$envelope"
+	local rc_a=0 rc_b=0 out_b=""
+	"$HELPER_SCRIPT" has-open-pr 601 example/snap 'concurrent one' >"${TEST_ROOT}/concurrent-a.out" 2>>"$SNAPSHOT_DIAG_LOG" &
+	local pid_a=$!
+	out_b=$("$HELPER_SCRIPT" has-open-pr 602 example/snap 'concurrent two' 2>>"$SNAPSHOT_DIAG_LOG") || rc_b=$?
+	wait "$pid_a" || rc_a=$?
+	unset AIDEVOPS_DDPR_OPEN_SNAPSHOT_FILE
+	local concurrent_reads=""
+	concurrent_reads=$(grep -cF '|dispatch-dedup-snapshot-exact-cost|' "$GH_GRAPHQL_CALL_LOG" || true)
+	if [[ "$rc_a" == 1 && "$rc_b" == 0 && "$out_b" == "open PR #501 closes issue #602 via keyword in body" &&
+		"$concurrent_reads" -ge 1 && "$concurrent_reads" -le 2 ]] && jq -e '._ddpr_snapshot_key | length == 64' "$cache_file" >/dev/null; then
+		print_result "open snapshot budget: concurrent candidates keep decisions" 0
+	else
+		print_result "open snapshot budget: concurrent candidates keep decisions" 1 \
+			"rc_a=${rc_a} rc_b=${rc_b} out_b=${out_b} reads=${concurrent_reads}"
+	fi
+	return 0
+}
+
 main() {
 	trap teardown_test_env EXIT
 	setup_test_env
@@ -1726,6 +1938,7 @@ main() {
 	test_has_open_pr_ignores_consolidation_task_historical_reference
 	test_has_open_pr_requires_canonical_supersedes_marker
 	test_commit_permission_cooldown
+	test_open_snapshot_same_cycle_request_budget
 
 	printf '\nRan %s tests, %s failed.\n' "$TESTS_RUN" "$TESTS_FAILED"
 	if [[ "$TESTS_FAILED" -gt 0 ]]; then
