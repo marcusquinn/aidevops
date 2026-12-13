@@ -52,6 +52,8 @@ setup_test_repo() {
 	TEST_WORKTREE_BASE="$(dirname "$TEST_ROOT")/$(basename "$TEST_ROOT")-worktrees"
 	TEST_REGISTRY_DIR="${TEST_ROOT}/.registry"
 	TEST_REGISTRY_DB="${TEST_REGISTRY_DIR}/worktree-registry.db"
+	# The SQLite owner registry and lifecycle admissions are separate stores.
+	export AIDEVOPS_LIFECYCLE_STATE_DIR="${TEST_ROOT}/.git/lifecycle"
 	"$GIT_BIN" -C "$TEST_ROOT" init -b main >/dev/null 2>&1 || {
 		"$GIT_BIN" -C "$TEST_ROOT" init >/dev/null 2>&1
 		"$GIT_BIN" -C "$TEST_ROOT" checkout -b main >/dev/null 2>&1

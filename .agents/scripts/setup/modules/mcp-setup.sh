@@ -854,10 +854,8 @@ _setup_opencode_v2_seed_from_v1() {
 	local v1_state_model="${v1_state_home}/opencode/model.json"
 	local v2_state_home="${AIDEVOPS_OPENCODE_V2_STATE_HOME:-${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}/state}"
 	local v2_state_model="${v2_state_home}/opencode/model.json"
-	if [[ -z "$v1_config" && (! -f "$v1_state_model" || -L "$v1_state_model") ]]; then
-		return 0
-	fi
 
+	# Fresh V2-only installs also need the compaction buffer (GH#42812).
 	python3 "$_SETUP_MCP_OPENCODE_V2_SEED_HELPER" \
 		"$v1_config" "$v2_config" "$v1_state_model" "$v2_state_model" 2>/dev/null || true
 	return 0

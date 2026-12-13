@@ -184,15 +184,12 @@ def retire(store, item, repositories, adapter, options):
 
 
 def take_over_managed(store, item, repositories, adapter, options):
-    """Retire a modern-generation worktree only when every safe-retirement guard holds.
-
-    Admission cleanup owns modern generations, but a clean, pushed, idle worktree it
-    never retires would otherwise stay `managed-by-current-cleanup` forever. The
-    remote-recoverable guards (clean including untracked, unlocked,
-    HEAD on a remote ref, no open PR, non-forced removal, branch kept) decide; any
-    unmet guard reports its concrete reason. Admission later reconciles the
-    absent source through its existing source-absent path.
-    """
+    """Only an explicitly selected source may enter the guarded takeover path."""
+    # A registry hold or exhausted budget is not a hand-off. In particular,
+    # never close admission here during a sweep. Journaled removals resume
+    # separately in process_item before this new-operation check.
+    if item["path"] not in options.confirmed_paths:
+        raise ValueError("registry-owned")
     require_managed_takeover(reconstructible, item, repositories, adapter,
                              pass_pull_requests(options), managed_min_age=options.min_age)
     if options.apply:

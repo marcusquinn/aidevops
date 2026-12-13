@@ -1008,6 +1008,39 @@ FOREIGN_REPO_OUT=$(env "${COMMON_ENV[@]}" "$HELPER" apply --repo owner/product 2
 assert_contains "foreign repo is rejected before issue creation" "repository does not own .agents/scripts/pulse-check-queue-scan.py" "$FOREIGN_REPO_OUT"
 assert_not_contains "foreign repo receives no remediation issue" "pulse-check: filed" "$FOREIGN_REPO_OUT"
 
+# GH#42751: ordinary narrative mentions are not dependency declarations.
+parser_rc=0
+python3 - "$SCRIPT_DIR" <<'PY' || parser_rc=$?
+import sys
+sys.path.insert(0, sys.argv[1])
+import pulse_check_dependencies as dependencies
+
+for body in (
+    "A task blocked by it can close, unblocking the completion phase #901.",
+    "The limit is fixed (blocked by #902); do not raise it ad hoc.",
+    "Publication is blocked by the consent guard (#903); PR #904 is held.",
+    "Example: `blocked-by:#905` in text.",
+    "> blocked-by:#906",
+):
+    issue = {"number": 1, "body": body}
+    assert dependencies._declared_dependency_refs(issue, set()) == (set(), set()), body
+
+for body in (
+    "blocked-by:t123,#901",
+    "**Blocked by:** `t123`, #901",
+    "- **Blocked by:** `t123`, #901",
+    "Intro\n + **BLOCKED BY**: `t123`, #901\r\nEnd",
+):
+    issue = {"number": 1, "body": body}
+    assert dependencies._declared_dependency_refs(issue, set()) == ({"123"}, {901}), body
+
+issue = {"number": 1, "body": "Narrative blocked by #999"}
+assert dependencies._declared_dependency_refs(
+    issue, {"blocked-by:t123", "blocked-by:#901"}
+) == ({"123"}, {901})
+PY
+assert_eq "dependency parser ignores prose but retains structured fields and labels" "0" "$parser_rc"
+
 # shellcheck source=../routines/core-routines.sh
 CORE_OUTPUT=$(source "$CORE_ROUTINES" && get_core_routine_entries)
 assert_contains "r915 registered as core routine" "r915|x|Pulse check" "$CORE_OUTPUT"

@@ -1015,6 +1015,9 @@ test_bounded_local_admission_recovery() {
 			source "$1/full-loop-helper-merge.sh"
 			unset AIDEVOPS_MERGE_ADMISSION_BUDGET_SECONDS
 			scenario="$2" calls=0 waits=0 elapsed=0
+			# Disable Bash automatic ticking so only mock sleep advances the deadline clock.
+			unset SECONDS
+			SECONDS=0
 			date() { printf "%s\n" "$((1000 + elapsed))"; return 0; }
 			sleep() {
 				local duration="$1"

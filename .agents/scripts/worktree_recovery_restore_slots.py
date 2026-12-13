@@ -123,7 +123,7 @@ def relinquish_creator(target):
                         "--pid", pid, "--session-id", session)
 
 
-def release_admission(target):
+def release_admission(target, receipt=None):
     """Release the lifecycle admission of an already-removed verification copy.
 
     Call while the slot directory still exists, then remove the slot only when
@@ -134,7 +134,14 @@ def release_admission(target):
     state = reserved_state_dir(target)
     if state is None:
         return
-    status = registry_status(state, "release-vacant-path", "--path", str(target)).get("status")
+    arguments = ["release-vacant-path", "--path", str(target)]
+    # Canonical proof journals can live in files or SQLite. Forward only a
+    # bounded completion record; the registry verifies the private seal itself.
+    if receipt and receipt.get("removed_at"):
+        proof = json.dumps({key: receipt.get(key) for key in ("creation_sha256", "operation", "removed_at")})
+        if len(proof) <= 512:
+            arguments.extend(["--restore-proof", proof])
+    status = registry_status(state, *arguments).get("status")
     require(status in ADMISSION_RELEASED, ADMISSION_PENDING)
 
 

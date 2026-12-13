@@ -202,3 +202,46 @@ hint=$(release_lane_owner_session_hint "$(jq -c '.owner_session.session_id="ses_
 [[ "$(AIDEVOPS_OPENCODE_SESSION_ID='' OPENCODE_SESSION_ID=ses_fallback _release_lane_owner_session_capture | jq -r .session_id)" == ses_fallback ]] || exit 1
 [[ "$(AIDEVOPS_OPENCODE_SESSION_ID='bad id;' _release_lane_owner_session_capture)" == null ]] || exit 1
 printf 'PASS owner-session hint shows a live handle and ask, says not-live, and prints nothing on failure\n'
+
+# GH#42820: the detached publisher is bound only to the exact fenced
+# publication-committing lane of this operation, before it may publish.
+PUBLISHER='{"host_id":"fixture","pid":456,"started_at":"publisher"}'
+COMMITTING=$(jq -c '.phase="publication-committing" | .tag="v1.2.3" | .operation_token="fixture"' <<<"$BASE")
+_AIDEVOPS_RELEASE_LANE_TOKEN="fixture"
+for transform in '.phase="preparing"' '.phase="remote-publication"' '.active=false' '.terminal_receipt="failed"' \
+	'.source_pr=202' '.operation_token="other"' '.executor.host_id="foreign"'; do
+	STATE=$(jq -c "$transform" <<<"$COMMITTING")
+	before="$STATE"
+	WRITES=0
+	if release_lane_bind_publisher test/repo 101 "$PUBLISHER"; then exit 1; fi
+	[[ "$STATE" == "$before" && "$WRITES" == 0 ]] || exit 1
+done
+STATE="$COMMITTING"
+for bad in '{}' '{"host_id":"fixture","pid":1,"started_at":"x"}' '{"host_id":"fixture","pid":456,"started_at":""}' 'not-json'; do
+	if release_lane_bind_publisher test/repo 101 "$bad"; then exit 1; fi
+done
+WRITE_FAIL=1
+if release_lane_bind_publisher test/repo 101 "$PUBLISHER"; then exit 1; fi
+[[ "$STATE" == "$COMMITTING" && "$WRITES" == 0 ]] || exit 1
+WRITE_FAIL=0
+release_lane_bind_publisher test/repo 101 "$PUBLISHER"
+[[ "$WRITES" == 1 ]] || exit 1
+jq -e --argjson publisher "$PUBLISHER" '.executor.publisher == $publisher and .executor.pid == 123
+	and .phase == "publication-committing" and .operation_token == "fixture"' <<<"$STATE" >/dev/null
+printf 'PASS the detached publisher binds only to its own fenced publication-committing lane, by CAS\n'
+
+# Observation through the real owner helper: a live publisher keeps a lane
+# whose launcher died live, so no recovery path can claim it.
+unset -f _release_lane_executor_observe
+source "$SCRIPT_DIR/release-lane-liveness.sh"
+sleep 30 &
+LAUNCHER_PID=$!
+LAUNCHER=$(_release_lane_process_capture "$LAUNCHER_PID")
+kill "$LAUNCHER_PID"
+wait "$LAUNCHER_PID" || true
+LIVE_PUBLISHER=$(_release_lane_process_capture "$$")
+STATE=$(jq -c --argjson executor "$LAUNCHER" '.executor=$executor' <<<"$COMMITTING")
+[[ "$(_release_lane_executor_observe "$STATE" | jq -r .state)" == dead ]] || exit 1
+STATE=$(jq -c --argjson publisher "$LIVE_PUBLISHER" '.executor.publisher=$publisher' <<<"$STATE")
+[[ "$(_release_lane_executor_observe "$STATE" | jq -r .state)" == live ]] || exit 1
+printf 'PASS a live detached publisher keeps its dead launcher lane live for status and recovery\n'

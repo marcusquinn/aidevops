@@ -71,8 +71,9 @@ Usage:
       --out <dir>                   capture directory (default: $AIDEVOPS_TEMP_DIR/context-budget)
   context-budget-helper.sh analyze <capture.json> [--json]
   context-budget-helper.sh compare <control.json> <candidate.json> [--json]
-  context-budget-helper.sh tokens --since <UTC ISO time> [--until <UTC ISO time>] [--model <substring>] [--new-sessions]
+  context-budget-helper.sh tokens --since <UTC ISO time> [--until <UTC ISO time>] [--model <substring>] [--new-sessions] [--raw]
       --new-sessions keeps only sessions whose first request is inside the window (probes)
+      --raw includes repeated observations of the same message and usage
 
 API-reported prompt tokens = input + cache_read + cache_write. Characters are not
 tokens; compare token rows, not character estimates, before claiming a saving.
@@ -189,7 +190,7 @@ report_captures() {
 	if [[ "$CB_RUNTIME" == "oc1" ]]; then
 		cmd_tokens --since "$since" --model "${CB_MODEL#*/}" --new-sessions
 	else
-		print_info "OpenCode 2 does not record llm_requests rows yet; compare OC2 captures in characters."
+		print_info "Compare OC2 captures in characters. For API usage run context-budget-helper.sh tokens --since $since --new-sessions and match the probe session."
 	fi
 	return 0
 }
@@ -237,13 +238,14 @@ cmd_capture() {
 }
 
 cmd_tokens() {
-	local since="" until="" model="" new_sessions=0
+	local since="" until="" model="" new_sessions=0 raw=0
 	while [[ $# -gt 0 ]]; do
 		case "$1" in
 		--since) since="${2:-}" ;;
 		--until) until="${2:-}" ;;
 		--model) model="${2:-}" ;;
 		--new-sessions) new_sessions=1 && shift && continue ;;
+		--raw) raw=1 && shift && continue ;;
 		*) print_error "Unknown tokens option: $1" && return 2 ;;
 		esac
 		shift 2 || break
@@ -262,7 +264,22 @@ cmd_tokens() {
 	[[ -z "$model" ]] || where="$where AND model_id LIKE '%$model%'"
 	# Probe sessions start inside the window; this excludes concurrent long-lived sessions.
 	[[ "$new_sessions" -eq 0 ]] || where="$where AND session_id IN (SELECT session_id FROM llm_requests GROUP BY session_id HAVING min(timestamp) >= '$since')"
-	sqlite3 -readonly -header -column "$CB_DB" "SELECT substr(timestamp, 1, 19) AS utc, substr(session_id, 1, 16) AS session, model_id AS model, routing_population AS population, tokens_input AS input, tokens_cache_read AS cache_read, tokens_cache_write AS cache_write, tokens_input + tokens_cache_read + tokens_cache_write AS prompt_tokens, tokens_output AS output FROM llm_requests WHERE $where ORDER BY timestamp LIMIT 50;"
+	# Multiple listeners can observe the same completion. Don't coalesce missing
+	# IDs, changed usage, provider retries or independent sessions.
+	local group_by="id"
+	if [[ "$raw" -eq 0 ]]; then
+		group_by="session_id, message_id, CASE WHEN coalesce(message_id, '') = '' THEN id END,
+			provider_id, model_id, agent, variant, routing_population, routing_attempt,
+			tokens_input, tokens_cache_read, tokens_cache_write, tokens_output, tokens_reasoning"
+	fi
+	sqlite3 -readonly -header -column "$CB_DB" "
+		SELECT substr(min(timestamp), 1, 19) AS utc, substr(session_id, 1, 16) AS session,
+			model_id AS model, routing_population AS population, tokens_input AS input,
+			tokens_cache_read AS cache_read, tokens_cache_write AS cache_write,
+			tokens_input + tokens_cache_read + tokens_cache_write AS prompt_tokens,
+			tokens_output AS output, count(*) AS observations
+		FROM llm_requests WHERE $where GROUP BY $group_by
+		ORDER BY min(timestamp), min(id) LIMIT 50;" || return 1
 	return 0
 }
 

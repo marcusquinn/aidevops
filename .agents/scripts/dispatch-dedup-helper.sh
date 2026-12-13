@@ -1666,6 +1666,69 @@ _ddh_main_issue_command() {
 	esac
 }
 
+# An empty login means a parent lookup: only a trusted, standalone escalation
+# can supply evidence. A release marker is never borrowed for a retry. The
+# caller of a local retry already passed the live admin/maintain check.
+#aidevops:trust-boundary
+_ddh_stale_release_state() {
+	local pages="$1" login="${2:-}"
+	# shellcheck disable=SC2016 # jq variables are supplied via --arg
+	jq -er --arg login "$login" '
+		def trusted: any(.author_association | strings; test("^(OWNER|MEMBER|COLLABORATOR)$"));
+		def arr: type == ([] | type);
+		def body: .body // "";
+		if (arr | not) or length == 0 or any(.[]; arr | not)
+			or any(.[][]; (.body | type) != "string") then error("invalid comments")
+		elif any(.[][]; body | test("cost-circuit-breaker:fired|worker-recovery-loop:blocked|dispatch-circuit-breaker:worker_recovery_loop"))
+			then "circuit"
+		else
+			[.[][] | select(body | test("<!-- stale-recovery-tick:escalated|<!-- stale-recovery-release:verified -->"))]
+			| sort_by(.created_at, .id) | last
+			| if . == null then "none"
+			  elif (body | contains("<!-- stale-recovery-release:verified -->")) then
+				if $login != "" and trusted and .user.login == $login then "retry" else "released" end
+			  elif ($login != "" or trusted) and
+				(body | test("(?m)^<!-- stale-recovery-tick:escalated( \\(threshold=[0-9]+\\))? -->\\r?$"))
+				then "escalated"
+			  else "invalid" end
+		end
+	' <<<"$pages" 2>/dev/null || return 1
+	return 0
+}
+
+# GH#42779: a consolidated successor created while its parent held the t2008
+# fuse inherits status:blocked + needs-ai-recovery without the escalation
+# comment. Its mandatory `_Supersedes #P — this issue is the consolidated
+# spec._` line is the machine-readable reference: print the first superseded
+# same-repo parent whose current marker is an escalation. Check every source
+# before releasing: a different parent may carry an independent circuit.
+#aidevops:trust-boundary
+_ddh_inherited_stale_escalation() {
+	local issue_json="$1" repo_slug="$2"
+	local parent="" parents="" parent_comments="" parent_state="" source_issue=""
+	# shellcheck disable=SC2016 # jq variables are supplied via --arg
+	parents=$(jq -er --arg blocked status:blocked '
+		select([.labels[].name] | index("consolidated") != null
+			and index($blocked) != null and index("needs-ai-recovery") != null) |
+		[(.body // "") | split("\n")[] | sub("\r$"; "")
+			| capture("^_Supersedes #(?<n>[1-9][0-9]*) (—|-) this issue is the consolidated spec\\._$")?
+			| .n] | unique[]
+	' <<<"$issue_json" 2>/dev/null) || return 1
+	while IFS= read -r parent; do
+		[[ "$parent" =~ ^[1-9][0-9]*$ ]] || return 1
+		parent_comments=$(gh api "repos/${repo_slug}/issues/${parent}/comments" --paginate --slurp 2>/dev/null) || return 1
+		parent_state=$(_ddh_stale_release_state "$parent_comments") || return 1
+		case "$parent_state" in
+		escalated) source_issue="${source_issue:-$parent}" ;;
+		none | released) ;;
+		*) return 1 ;;
+		esac
+	done <<<"$parents"
+	[[ -n "$source_issue" ]] || return 1
+	printf '%s\n' "$source_issue"
+	return 0
+}
+
 # Release only the stale-recovery hold after a maintainer has reviewed the
 # worker attempts. The marker resets future tick accounting; other safety
 # labels and cryptographic approval requirements remain untouched.
@@ -1674,7 +1737,7 @@ _ddh_release_stale_recovery() {
 	local issue_number="$1" repo_slug="$2" reason="$3"
 	[[ "$issue_number" =~ ^[1-9][0-9]*$ && "$repo_slug" =~ ^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$ ]] || { printf '%s\n' 'release-stale-recovery: invalid issue number or repository slug' >&2; return 1; }
 	[[ ${#reason} -le 160 && "$reason" =~ ^[a-zA-Z0-9\ ,._:-]+$ ]] || { printf '%s\n' 'release-stale-recovery: reason must be <=160 chars of [A-Za-z0-9 ,._:-]' >&2; return 1; }
-	local login="" permission="" issue_json="" comments="" release_state=""
+	local login="" permission="" issue_json="" comments="" release_state="" inherited_from=""
 	login=$(gh api user --jq '.login' 2>/dev/null) || { printf '%s\n' 'release-stale-recovery: unable to retrieve caller login' >&2; return 1; }
 	[[ "$login" =~ ^[a-zA-Z0-9-]+$ ]] || { printf '%s\n' 'release-stale-recovery: invalid caller login' >&2; return 1; }
 	permission=$(gh api "repos/${repo_slug}/collaborators/${login}/permission" --jq '.permission' 2>/dev/null) || { printf '%s\n' 'release-stale-recovery: unable to retrieve caller permission' >&2; return 1; }
@@ -1689,36 +1752,32 @@ _ddh_release_stale_recovery() {
 			and . != "hold-for-review"
 			and . != "lockdown"
 			and . != "parent-task"
+			and . != "needs-dependency" and . != "needs-maintainer-input"
+			and . != "needs-credentials" and . != "needs-source-access"
+			and . != "needs-maintainer-permissions" and . != "needs-maintainer-review"
+			and (test("^review:[0-9]{4}-[0-9]{2}-[0-9]{2}$") | not)
 		))
 		and ([.assignees[]] | length == 0) and (.pull_request == null)
 	' >/dev/null || { printf '%s\n' 'release-stale-recovery: issue must be open, unassigned, not a PR, have exactly one blocked or available status, and have no independent hold labels' >&2; return 1; }
 	comments=$(gh api "repos/${repo_slug}/issues/${issue_number}/comments" --paginate --slurp 2>/dev/null) || { printf '%s\n' 'release-stale-recovery: unable to retrieve issue comments' >&2; return 1; }
-	release_state=$(printf '%s' "$comments" | jq -r --arg login "$login" --arg owner OWNER --arg member MEMBER '
-		[.[][] | select((.body // "")
-			| test("<!-- stale-recovery-tick:escalated|<!-- stale-recovery-release:verified -->"))]
-		| sort_by(.created_at, .id) | last
-		| if ((.body // "")
-			| contains("<!-- stale-recovery-tick:escalated")) then "escalated"
-		  elif ((.body // "")
-			| contains("<!-- stale-recovery-release:verified -->"))
-			and (.author_association | IN($owner, $member))
-			and .user.login == $login then "retry"
-		  else "invalid" end
-	' 2>/dev/null) || { printf '%s\n' 'release-stale-recovery: unable to parse release state' >&2; return 1; }
-	[[ "$release_state" == escalated || "$release_state" == retry ]] || { printf '%s\n' 'release-stale-recovery: no current escalation marker or same-maintainer retry found' >&2; return 1; }
-	# Do not turn a newer independent circuit breaker into a dispatchable issue.
-	printf '%s' "$comments" | jq -e '
-		[.[][] | select((.body // "")
-			| test("cost-circuit-breaker:fired|worker-recovery-loop:blocked|dispatch-circuit-breaker:worker_recovery_loop"))]
-		| length == 0
-	' >/dev/null || { printf '%s\n' 'release-stale-recovery: independent circuit breaker found or comments invalid' >&2; return 1; }
+	release_state=$(_ddh_stale_release_state "$comments" "$login") || { printf '%s\n' 'release-stale-recovery: unable to parse release state' >&2; return 1; }
+	[[ "$release_state" != circuit ]] || { printf '%s\n' 'release-stale-recovery: independent circuit breaker found' >&2; return 1; }
+	# GH#42779: with no marker of its own, a consolidated successor may carry
+	# the superseded parent's escalation; release it as that escalation.
+	if [[ "$release_state" == none ]] && inherited_from=$(_ddh_inherited_stale_escalation "$issue_json" "$repo_slug"); then
+		release_state=escalated
+	fi
+	[[ "$release_state" == escalated || "$release_state" == retry ]] || { printf '%s\n' 'release-stale-recovery: no current escalation marker, inherited consolidation escalation or same-maintainer retry found' >&2; return 1; }
 	# Commit the reset event first. If the label transition failed, a verified
 	# same-maintainer marker allows an idempotent retry without another comment.
 	if [[ "$release_state" == escalated ]]; then
+		local inherited_line=""
+		[[ -z "$inherited_from" ]] ||
+			inherited_line=$'\n'"Hold inherited from superseded #${inherited_from} (consolidated spec); its escalation is released here."
 		gh_issue_comment "$issue_number" --repo "$repo_slug" \
 			--body "<!-- ops:start — workers: skip this comment, it is audit trail not implementation context -->
 <!-- stale-recovery-release:verified -->
-Stale-recovery dispatch hold reviewed and released by maintainer ${login}.
+Stale-recovery dispatch hold reviewed and released by maintainer ${login}.${inherited_line}
 Reason: ${reason}
 Other independent dispatch and review gates remain in force.
 <!-- ops:end -->" >/dev/null || { printf '%s\n' 'release-stale-recovery: unable to record release marker' >&2; return 1; }
@@ -1729,6 +1788,7 @@ Other independent dispatch and review gates remain in force.
 		.state == "open"
 		and ([.labels[].name] | index("status:available") != null)
 		and ([.labels[].name] | index("status:blocked") == null)
+		and ([.labels[].name] | index("needs-ai-recovery") == null)
 		and ([.labels[].name] | index("auto-dispatch") != null)
 	' >/dev/null || { printf '%s\n' 'release-stale-recovery: updated issue is not open and available with auto-dispatch' >&2; return 1; }
 	printf 'STALE_RECOVERY_RELEASED: issue #%s in %s\n' "$issue_number" "$repo_slug"

@@ -18,7 +18,7 @@ here or imply that every derivative, architecture, or provider image was tested.
 | Fedora 38+ | Full | systemd / cron | |
 | Arch Linux | Full | systemd / cron | |
 | WSL2 (Ubuntu) | Full | systemd / cron | Recommended Windows path |
-| Windows (native) | Limited | — | Experimental `/optimise-windows-indexing-backups` only; use WSL2 for full support |
+| Windows (native) | Limited | — | Experimental `/optimise-windows-indexing-backups` and read-only `/optimise-cpu` guidance; use WSL2 for full support |
 
 ## JavaScript runtime policy
 
@@ -148,7 +148,9 @@ security boundary; that reference records AppArmor prerequisites and open gates.
 
 ## Native Windows Support Posture
 
-Native Windows remains outside full aidevops platform support. The only native Windows path currently documented is `/optimise-windows-indexing-backups`, a limited experimental local-ops command that audits Windows Search, File History/Windows Backup, OneDrive, and backup-client churn with dry-run recommendations by default.
+Native Windows remains outside full aidevops platform support. `/optimise-cpu` includes [read-only PowerShell and native monitor guidance](../workflows/optimise-cpu.md#native-windows) for agents with Windows host access. A WSL report observes the Linux guest, not the whole host.
+
+`/optimise-windows-indexing-backups` is a limited experimental local-ops command that audits Windows Search, File History/Windows Backup, OneDrive, and backup-client churn with dry-run recommendations by default.
 
 `/optimise-windows-indexing-backups --apply` writes a user-owned recommendation file only; it does not mutate Windows Search, File History, Windows Backup, OneDrive, Windows Defender, or third-party backup-client settings. WSL2 users should continue to use `/optimise-linux-indexing-backups`.
 

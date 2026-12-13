@@ -24,6 +24,8 @@ runner_capability_check_fresh() {
 
 _runner_capability_check_fresh_logged() {
 	local repo_path="$1" issue_number="$2" repo_slug="$3"
+	# shellcheck source=./dispatch-preflight-read.sh
+	source "${BASH_SOURCE[0]%/*}/dispatch-preflight-read.sh"
 	local capability_meta_json=""
 	local reason=""
 	# GH#40669: source refusals expire independently of capability fingerprints.
@@ -50,7 +52,7 @@ _runner_capability_check_fresh_logged() {
 		_runner_capability_log_deferral "$issue_number" "$repo_slug" "$reason" ""
 		return 1
 	fi
-	capability_meta_json=$(gh api "repos/${repo_slug}/issues/${issue_number}" \
+	capability_meta_json=$(_dispatch_preflight_read gh api "repos/${repo_slug}/issues/${issue_number}" \
 		--jq '{number, state, body, labels}' 2>/dev/null) || capability_meta_json=""
 	if ! printf '%s' "$capability_meta_json" | jq -e --argjson number "$issue_number" \
 		'.number == $number and .state == "open" and (.body | type == "string") and (.labels | type == "array")' >/dev/null 2>&1; then
@@ -234,9 +236,14 @@ _runner_capability_worker_shell_verdict() {
 	missing=$(bash "$helper" worker-shell-which 2>/dev/null) || rc=$?
 	if [[ "$rc" -eq 1 && "$missing" =~ ^[a-z][a-z0-9._-]{0,63}$ ]]; then
 		detail="runner_capability_unmet reason=worker_shell_tool_missing name=${missing}"
-		printf 'runner_health: %s resolves on the pulse PATH but not in a sandboxed worker shell (%s -c); a shell startup file likely replaces PATH. All candidates defer without claiming, rechecked every %ss\n' \
-			"$missing" "${SHELL##*/}" "$ttl" >&2
+		# GH#42848: presence flag only, never the value. An absent marker lets
+		# NixOS /etc/zshenv re-source set-environment and replace PATH.
+		local marker="absent"
+		[[ -z "${__NIXOS_SET_ENVIRONMENT_DONE:-}" ]] || marker="present"
+		printf 'runner_health: %s resolves on the pulse PATH but not in a sandboxed worker shell (%s -c, nixos_marker=%s); a shell startup file likely replaces PATH. All candidates defer without claiming, rechecked every %ss\n' \
+			"$missing" "${SHELL##*/}" "$marker" "$ttl" >&2
 	elif [[ "$rc" -ne 0 ]]; then
+		# rc 3: no parent tool to compare; not a verified recovery, so no "ok" cached.
 		return 0
 	fi
 	_runner_capability_cache_store "$cache" "$detail"

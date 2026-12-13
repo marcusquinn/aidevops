@@ -107,7 +107,7 @@ _linux_pss_mb() {
 	return 0
 }
 
-_pid_cwd_base() {
+_pid_cwd() {
 	local pid="$1"
 	local cwd=""
 	if [[ -d /proc/self ]]; then
@@ -116,8 +116,17 @@ _pid_cwd_base() {
 		cwd="$(lsof -a -d cwd -p "$pid" -Fn 2>/dev/null | awk '/^n/ { sub(/^n/, ""); print; exit }' || true)"
 	fi
 	if [[ -n "$cwd" ]]; then
-		basename "$cwd"
+		printf '%s\n' "$cwd"
 	fi
+	return 0
+}
+
+# Resolve only the named directory, never enumerate its contents. Missing or
+# inaccessible paths (including a process exiting) leave the scope unknown.
+_canonical_dir() {
+	local path="$1"
+	[[ "$path" == /* && -d "$path" ]] || return 0
+	(cd -P -- "$path" && pwd -P) 2>/dev/null || true
 	return 0
 }
 
@@ -190,9 +199,16 @@ _registry_json() {
 
 # Build agents.json: OpenCode/Claude PIDs mapped to sessions
 _collect_agents() {
-	local registry pid cpu mem src tty exe cwd_base interactive
+	local registry pid cpu mem src tty exe cwd cwd_base interactive canonical_cwd
+	local worktree_base repo_parent
+	worktree_base="$(_canonical_dir "${AIDEVOPS_WORKTREE_BASE_DIR:-${HOME}/Git/_worktrees}")"
+	repo_parent=""
+	if [[ -n "$worktree_base" && "$worktree_base" != / ]]; then
+		repo_parent="$(_canonical_dir "${worktree_base%/*}/")"
+	fi
 	registry="$(_registry_json)"
 	: >"${WORK_DIR}/agents.ndjson"
+	: >"${WORK_DIR}/broad-root-pids.ndjson"
 	while IFS=$'\t' read -r pid cpu mem src tty exe; do
 		case "$exe" in
 		*opencode* | claude*) ;;
@@ -203,7 +219,17 @@ _collect_agents() {
 		"?" | "??" | "-" | "") ;;
 		*) interactive=true ;;
 		esac
-		cwd_base="$(_pid_cwd_base "$pid")"
+		cwd="$(_pid_cwd "$pid")"
+		cwd_base=""
+		if [[ -n "$cwd" ]]; then cwd_base="$(basename "$cwd")"; fi
+		# Keep full paths local to classification; only PIDs enter the report join.
+		if [[ "$exe" == *opencode* && "$interactive" == true ]]; then
+			canonical_cwd="$(_canonical_dir "$cwd")"
+			if [[ -n "$canonical_cwd" && "$canonical_cwd" != / &&
+				("$canonical_cwd" == "$worktree_base" || "$canonical_cwd" == "$repo_parent") ]]; then
+				printf '%s\n' "$pid" >>"${WORK_DIR}/broad-root-pids.ndjson"
+			fi
+		fi
 		jq -nc --argjson reg "$registry" --arg pid "$pid" --arg exe "$exe" \
 			--arg cwd "${cwd_base:-$UNKNOWN}" --argjson tui "$interactive" \
 			--argjson cpu "$cpu" --argjson mem "$mem" '
@@ -262,8 +288,9 @@ _host_signals() {
 }
 
 _build_report() {
-	local host agents procs_json
+	local host agents procs_json broad_root_pids
 	host="$(_host_signals)"
+	broad_root_pids="$(jq -sc '.' "${WORK_DIR}/broad-root-pids.ndjson")"
 	agents="$(jq -sc '.' "${WORK_DIR}/agents.ndjson" 2>/dev/null || printf '[]')"
 	[[ -n "$agents" ]] || agents="[]"
 	procs_json="$(jq -R -s -c '
@@ -272,26 +299,30 @@ _build_report() {
 		     mem_source: .[3], tty: .[4], exe: .[5]})' "${WORK_DIR}/procs.tsv")"
 
 	jq -nc --argjson procs "$procs_json" --argjson agents "$agents" --argjson host "$host" \
+		--argjson broad "$broad_root_pids" \
 		--argjson top "$TOP_N" --argjson win "$SECONDS_WINDOW" \
 		--argjson rcpu "$RUNAWAY_CPU" --argjson rmem "$RUNAWAY_MEM_MB" \
 		--argjson hcpu "$HEAVY_CPU" --argjson hmem "$HEAVY_MEM_MB" --arg os "$OS_NAME" '
-		"WindowServer" as $ws | "info" as $info | "cpu " as $c | "mem " as $m |
+		"WindowServer" as $ws | "OpenCode" as $oc | "info" as $info | "cpu " as $c | "mem " as $m |
+		($agents | map(select(.kind == "tui" and (.exe | test("opencode")) and .cpu_pct >= $rcpu)
+			| select(.pid as $pid | $broad | index($pid))) | map(.pid)) as $busy_broad |
 		def app($e):
 			if ($e | test("Brave|brave")) then "Brave"
 			elif ($e | test("^(mds|mdworker|mds_stores|mdworker_shared)$")) then "Spotlight"
 			elif ($e | test("^(bztransmit|bzserv|bzfilelist|bzbmenu)")) then "Backblaze"
-			elif ($e | test("opencode")) then "OpenCode"
+			elif ($e | test("opencode")) then $oc
 			elif ($e | test("^claude")) then "Claude"
 			elif ($e == $ws) then $ws
 			elif ($e | test("^(fseventsd|kernel_task)$")) then $e
 			else $e end;
-		def expected($a): ($a | IN("Brave", "Spotlight", "Backblaze", "OpenCode", "Claude", $ws));
+		def expected($a): ($a | IN("Brave", "Spotlight", "Backblaze", $oc, "Claude", $ws));
 		def lbl($cpu; $mem; $a):
 			if $cpu >= $rcpu or $mem >= $rmem then "runaway"
 			elif ($cpu >= $hcpu or $mem >= $hmem) and expected($a) then "heavy-but-expected"
 			else $info end;
 		def action($l; $a):
-			if $l == "runaway" then "Inspect " + $a + "; quit or restart it if the load is not intended"
+			if $a == $oc and ($busy_broad | length) > 0 then "Inspect individual OpenCode sessions; see broad-root session guidance before taking action"
+			elif $l == "runaway" then "Inspect " + $a + "; quit or restart it if the load is not intended"
 			elif $l == "heavy-but-expected" then "No action unless sustained; " + $a + " is a long-running app"
 			else "None" end;
 		($procs | map(. + {app: app(.exe)})) as $p
@@ -310,7 +341,12 @@ _build_report() {
 		| .findings = (
 			((.app_groups + .app_groups_by_memory) | unique_by(.app) | map(select(.label != $info)
 				| {scope: "app", name: .app, label: .label, cpu_pct, mem_mb, action: action(.label; .app)}))
+			+ (.agent_sessions | map(select(.pid as $pid | $busy_broad | index($pid))
+				| {scope: "session", name: (.exe + " pid " + (.pid | tostring) + " at a multi-project root"),
+				   label: lbl(.cpu_pct; .mem_mb; $oc), cpu_pct, mem_mb,
+				   action: "Sustained high CPU at a broad root: check possible file-watcher churn and concurrent worktree dependency materialisation; this does not prove wasted work or a specific watcher backend. Start in a single project on the next natural launch. See .agents/scripts/headless-runtime-invoke.sh for the legacy watcher tradeoff and .agents/scripts/worktree-helper-add.sh for dependency clone/reconcile; do not bypass reconciliation, set flags, restart sessions or throttle workers."}))
 			+ (.agent_sessions | map(select(.kind == "tui" and (.registered | not))
+				| select(.pid as $pid | ($busy_broad | index($pid)) == null)
 				| {scope: "session", name: (.exe + " pid " + (.pid | tostring) + " in " + .cwd),
 				   label: $info, cpu_pct, mem_mb,
 				   action: "Interactive TUI not in the session registry (restored tab?); close it if unused"}))

@@ -21,8 +21,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.error
-import urllib.request
 
 
 class AuthError(Exception):
@@ -54,14 +52,29 @@ def atomic_json(path, value):
             os.unlink(temporary)
 
 
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *_args, **_kwargs):
-        return None
+def __getattr__(name):
+    # Preserve the manifest caller's class import without loading HTTP on reads
+    # that keep existing auth or use an already-cached installation token.
+    if name != "NoRedirect":
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    import urllib.request
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *_args, **_kwargs):
+            return None
+
+    NoRedirect.__qualname__ = "NoRedirect"
+    globals()[name] = NoRedirect
+    return NoRedirect
 
 
 def api(method, endpoint, credential, body=None):
     if not endpoint.startswith("/") or endpoint.startswith("//"):
         raise AuthError("Invalid GitHub API endpoint")
+    import urllib.error
+    import urllib.request
+
+    redirect_handler = getattr(sys.modules[__name__], "NoRedirect")
     request = urllib.request.Request(
         "https://api.github.com" + endpoint,
         data=json.dumps(body).encode() if body is not None else None,
@@ -70,7 +83,7 @@ def api(method, endpoint, credential, body=None):
                  "Content-Type": "application/json",
                  "User-Agent": "aidevops-github-app"}, method=method)
     try:
-        with urllib.request.build_opener(NoRedirect()).open(request, timeout=30) as response:
+        with urllib.request.build_opener(redirect_handler()).open(request, timeout=30) as response:
             data = response.read()
             return json.loads(data) if data else {}
     except urllib.error.HTTPError as error:

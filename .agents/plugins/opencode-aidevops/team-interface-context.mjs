@@ -100,11 +100,26 @@ const ENVELOPE_GUIDANCE = "Buzz credentials and direct publication authority are
 // so the envelope-only rule would stop the agent from posting progress.
 const BUZZ_TOOLS_GUIDANCE = "Buzz credentials are not available inside OpenCode, but this session has Buzz's own tools (send, react, reply_in_subthread, edit) for the conversation that started the turn; Buzz already shows typing while the turn runs. Reply with the Buzz send tool. Before work likely to take more than about a minute, send one short progress note saying what you are doing, and add more only at real milestones. An intentional silent completion applies only to a successful no-op turn; when a tool is denied, policy-blocked, or fails, treat it as a blocker and send a reply naming the blocked action instead of ending the turn silently. Text you write without a Buzz tool is posted as the fallback reply, so never write reasoning or internal notes as plain text.";
 
-function publicationGuidance(conversation) {
-  return conversation?.replyChannel === "buzz-tools" ? BUZZ_TOOLS_GUIDANCE : ENVELOPE_GUIDANCE;
+// GH#42799: if the ACP client did not register its tool server, searching for the
+// tools only burns the turn and invites substitutes. Stop and report once instead.
+const BUZZ_TOOLS_MISSING_GUIDANCE = "This session's Buzz reply tools (the buzz namespace) are not registered, so Buzz actions such as send, watch updates, reactions and edits cannot run. Do not search for them, and do not substitute other tools such as automation or scheduling tools. Make no tool calls: reply once in plain text, which is posted as the fallback reply, saying the Buzz tools are unavailable in this session and naming the requested action that was not performed.";
+
+// Name of the MCP server the Buzz 0.7+ plugin passes in ACP session requests.
+export const BUZZ_REPLY_MCP_SERVER = "buzz";
+
+/** ACP-client MCP servers this conversation's reply channel depends on (GH#42799). */
+export function replyChannelSessionMcps(conversation) {
+  return isRemoteInteractiveConversation(conversation) && conversation.replyChannel === "buzz-tools"
+    ? [BUZZ_REPLY_MCP_SERVER]
+    : [];
 }
 
-export function conversationSystemBlock(conversation) {
+function publicationGuidance(conversation, {buzzToolsAvailable = true} = {}) {
+  if (conversation?.replyChannel !== "buzz-tools") return ENVELOPE_GUIDANCE;
+  return buzzToolsAvailable ? BUZZ_TOOLS_GUIDANCE : BUZZ_TOOLS_MISSING_GUIDANCE;
+}
+
+export function conversationSystemBlock(conversation, options = {}) {
   if (!conversation) return "";
   const {overlay} = conversation;
   const lines = [
@@ -126,19 +141,19 @@ export function conversationSystemBlock(conversation) {
           "Bash commands enforce the shared command policy: keep calls single-line without newlines, $VAR/$(...) expansion, file redirects, unquoted globs/braces, loops, cd, or trailing &; use workdir/cwd, file tools, or run a script file via python3/bash.",
         ]
       : []),
-    publicationGuidance(conversation),
+    publicationGuidance(conversation, options),
     "The runtime handles direct one-line human greetings in DMs before a model turn. For other simple conversational turns, answer directly and briefly without repository inspection or capability enumeration. Use tools only when the request itself requires evidence.",
     "</aidevops-team-interface-context-v1>",
   ];
   return lines.join("\n");
 }
 
-export function appendConversationSystemContext(output, conversation) {
+export function appendConversationSystemContext(output, conversation, options = {}) {
   if (!conversation) return 0;
   if (!Array.isArray(output?.system)) {
     throw new ConversationOverlayError("runtime_incompatible", "OpenCode system transform output is unavailable");
   }
-  output.system.push(conversationSystemBlock(conversation));
+  output.system.push(conversationSystemBlock(conversation, options));
   return 1;
 }
 

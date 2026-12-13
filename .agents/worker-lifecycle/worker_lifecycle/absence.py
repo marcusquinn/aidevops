@@ -12,8 +12,9 @@ from uuid import UUID, uuid5
 
 from .cleanup_plan import _refresh_runs, _runs
 from .directory_handle import DirectoryHandle
-from .ephemeral_sandbox import in_sandbox, runtime_directory
+from .ephemeral_sandbox import ScratchParent, in_sandbox, runtime_directory, scratch_parent
 from .journal_archive_lookup import archived_event_payload
+from .restore_proof_evidence import proof_removal
 from .retirement import _event, _event_id, _lock
 from .runtime import adapter_for, require_ready
 from .storage import LifecycleRegistry, StoreConflict
@@ -44,15 +45,17 @@ class RetiredParents:
     # Per-user runtime directory holding ephemeral ``aidevops-sbx-*`` sandboxes.
     runtime: Path | None = None
 
+    def eligible(self, path: Path) -> bool:
+        """Neither a canonical repository nor a top-level worktree is scratch."""
+        return path.is_absolute() and path not in self.canonical and path.parent != self.base
+
     def covers(self, path: Path) -> bool:
         """True when ``path`` and its parent are gone below an existing anchor.
 
         An ephemeral sandbox path vanishes with its session; callers still
         require every bound run to have ended before releasing it.
         """
-        if not path.is_absolute() or path in self.canonical:
-            return False
-        if self.base is not None and path.parent == self.base:
+        if not self.eligible(path):
             return False
         if not _absent(path) or not _absent(path.parent):
             return False
@@ -81,17 +84,26 @@ def retired_parents(
     return RetiredParents(anchors, base, canonical, runtime_directory())
 
 
-def _parent_confirmed(parent: DirectoryHandle | RetiredParents, path: Path) -> bool:
+def _parent_confirmed(parent: DirectoryHandle | RetiredParents | ScratchParent, path: Path) -> bool:
     """Re-check the parent evidence inside the registry write transaction."""
-    if isinstance(parent, RetiredParents):
-        return parent.covers(path)
-    return parent.matches_path()
+    if isinstance(parent, DirectoryHandle):
+        return parent.matches_path()
+    return parent.covers(path)
+
+
+@dataclass(frozen=True)
+class _AbsenceSnapshot:
+    """Observations collected before taking the registry writer lock."""
+
+    rows: list[dict]
+    parent: DirectoryHandle | RetiredParents | ScratchParent
+    proof: dict | None = None
 
 
 def _commit_absence(
-    connection: sqlite3.Connection, path: Path,
-    generation: str, rows: list[dict], parent: DirectoryHandle | RetiredParents,
+    connection: sqlite3.Connection, path: Path, generation: str, snapshot: _AbsenceSnapshot,
 ) -> dict:
+    rows, parent = snapshot.rows, snapshot.parent
     result = {"generation_id": generation, "cleanup_authorized": False}
     admission = connection.execute(
         "SELECT path FROM generation_admissions WHERE generation_id=?", (generation,),
@@ -116,8 +128,8 @@ def _commit_absence(
             "creator_run_id": row["run_id"], "path": str(path),
         } for row in rows):
             return dict(result, status="coverage-gap")
-    retired = isinstance(parent, RetiredParents)
-    if not _absent(path) or not _parent_confirmed(parent, path):
+    retired = isinstance(parent, (RetiredParents, ScratchParent))
+    if not _parent_confirmed(parent, path) or not _absent(path):
         return dict(result, status="retry-required")
     outcome = "source-disappeared" if creation else "creation-unconfirmed"
     evidence = dict(
@@ -128,6 +140,8 @@ def _commit_absence(
     if retired:
         # Additive outcome: older readers treat it as another absence reason.
         evidence.update(reason="parent-missing", outcome="parent-retired")
+    elif snapshot.proof is not None:
+        evidence.update(restore_proof=snapshot.proof)
     LifecycleRegistry._event(connection, _event_id(generation, "absence-reconciled"), evidence)
     released = connection.execute(
         "DELETE FROM generation_admissions WHERE generation_id=? AND path=?",
@@ -154,7 +168,7 @@ def _previous_absence(store: LifecycleRegistry, generation: str) -> dict | None:
 
 def reconcile_absence(
     store: LifecycleRegistry, path: Path, generation: str,
-    retired: RetiredParents | None = None,
+    retired: RetiredParents | None = None, restore_proof: str | None = None,
 ) -> dict:
     """Fence retirement and admission; retain immutable history and all Git data.
 
@@ -173,7 +187,7 @@ def reconcile_absence(
             return previous  # Replays never inspect a replacement generation.
         if _event(store, _event_id(generation, "planned")) is not None:
             return dict(result, status="retry-required")
-        return _reconcile_source(store, path, generation, retired)
+        return _reconcile_source(store, path, generation, retired, restore_proof)
 
 
 def _ended_runs(store: LifecycleRegistry, generation: str) -> tuple[list[dict], str | None]:
@@ -193,7 +207,7 @@ def _ended_runs(store: LifecycleRegistry, generation: str) -> tuple[list[dict], 
 
 def _reconcile_source(
     store: LifecycleRegistry, path: Path, generation: str,
-    retired: RetiredParents | None = None,
+    retired: RetiredParents | None, restore_proof: str | None,
 ) -> dict:
     result = {"generation_id": generation, "cleanup_authorized": False}
     try:
@@ -206,13 +220,14 @@ def _reconcile_source(
         rows, hold = _ended_runs(store, generation)
         if hold is not None:
             return dict(result, status=hold)
+        snapshot = _AbsenceSnapshot(rows, parent, proof_removal(path, generation, restore_proof))
         # Serialize the snapshot validation, journal and admission release together.
         with store.connection(write=True) as connection:
-            return _commit_absence(connection, path, generation, rows, parent)
+            return _commit_absence(connection, path, generation, snapshot)
 
 
 def _reconcile_retired_parent(
-    store: LifecycleRegistry, path: Path, generation: str, retired: RetiredParents,
+    store: LifecycleRegistry, path: Path, generation: str, retired: RetiredParents | ScratchParent,
 ) -> dict:
     """Release a junk admission whose parent tree was removed as a whole (GH#42174).
 
@@ -225,7 +240,7 @@ def _reconcile_retired_parent(
     if hold is not None:
         return dict(result, status=hold)
     with store.connection(write=True) as connection:
-        return _commit_absence(connection, path, generation, rows, retired)
+        return _commit_absence(connection, path, generation, _AbsenceSnapshot(rows, retired))
 
 
 def _reconcile_missing_parent(
@@ -239,9 +254,15 @@ def _reconcile_missing_parent(
     held = _release_unowned(store, path, generation)
     if held.get("status") != "source-absence-unconfirmed":
         return held
-    if retired is None or not retired.covers(path):
+    if retired is None or not retired.eligible(path):
         return held
-    return _reconcile_retired_parent(store, path, generation, retired)
+    if retired.covers(path):
+        return _reconcile_retired_parent(store, path, generation, retired)
+    # Only unplanned absence uses scratch evidence, never a planned relocation.
+    with scratch_parent(path, retired.anchors) as witness:
+        if witness is None:
+            return held
+        return _reconcile_retired_parent(store, path, generation, witness)
 
 
 def _release_unowned(store: LifecycleRegistry, path: Path, generation: str) -> dict:

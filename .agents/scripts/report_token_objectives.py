@@ -16,15 +16,20 @@ def unavailable(reason: str) -> dict[str, Any]:
     return {"available": False, "reason": reason, "objective_count": 0, "verified_objective_count": 0, "outcome_counts": {}, "contribution_outcome_counts": {}, "repair_link_count": 0, "attributable_request_count": 0, "attributable_cost_usd": None, "attributable_tokens": 0, "cost_per_verified_objective_usd": None, "coverage": {"objective_mapping": 0, "verification": 0, "acceptance": 0, "unallocated_attachments": 0, "conflicting_attachments": 0, "missing_attachments": 0}}
 
 
+def event_payload(raw: str) -> dict[str, Any]:
+    try:
+        value = json.loads(raw)
+    except (TypeError, json.JSONDecodeError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
 def objective_events(conn: sqlite3.Connection, since: str) -> tuple[dict[str, str], dict[str, set[str]], int]:
     outcomes: dict[str, str] = {}
     attachments: dict[str, set[str]] = {}
     shared = 0
     for event_type, payload_json in conn.execute("SELECT event_type, payload_json FROM runtime_events WHERE occurred_at >= ? AND event_type IN ('objective.outcome', 'objective.session.attached') ORDER BY id", (since,)):
-        try:
-            payload = json.loads(payload_json)
-        except (TypeError, json.JSONDecodeError):
-            continue
+        payload = event_payload(payload_json)
         objective = payload.get("objective_id")
         if not isinstance(objective, str) or not objective:
             continue
@@ -44,47 +49,60 @@ def closed_request_owners(outcomes: dict[str, str], attachments: dict[str, set[s
     conflicted: set[str] = set()
     for objective in closed:
         for request_id in attachments.get(objective, set()):
-            if request_id in owner and owner[request_id] != objective:
+            if owner.setdefault(request_id, objective) != objective:
                 conflicted.add(request_id)
-            else:
-                owner[request_id] = objective
     for request_id in conflicted:
         owner.pop(request_id, None)
     return owner, len(conflicted)
 
 
+def request_aliases(request_id: Any, message_id: Any) -> set[str]:
+    aliases = {str(request_id), f"request:{request_id}"}
+    if message_id:
+        aliases.add(str(message_id))
+        aliases.add(f"opencode-message:{hashlib.sha256(str(message_id).encode()).hexdigest()[:24]}")
+    return aliases
+
+
+def request_rows(conn: sqlite3.Connection):
+    """Project only the needed columns on current ledgers; pad legacy rows."""
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(llm_requests)")}
+    fields = ("id", "cost", "tokens_input", "tokens_output", "tokens_reasoning",
+              "tokens_cache_read", "tokens_cache_write", "message_id", "session_id")
+    if columns.issuperset(fields):
+        return conn.execute("""SELECT id, cost, tokens_input, tokens_output, tokens_reasoning,
+                               tokens_cache_read, tokens_cache_write, message_id, session_id FROM llm_requests""")
+    cursor = conn.execute("SELECT * FROM llm_requests")
+    cursor.row_factory = sqlite3.Row
+    return (tuple(row[k] if k in columns else None for k in fields) for row in cursor)
+
+
 def attached_request_rows(conn: sqlite3.Connection, owner: dict[str, str]) -> tuple[list[tuple[Any, ...]], int]:
     if not owner:
         return [], 0
-    columns = {row[1] for row in conn.execute("PRAGMA table_info(llm_requests)")}
-    message_column = ", message_id" if "message_id" in columns else ""
-    request_query = (
-        "SELECT id, cost, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_cache_write, message_id FROM llm_requests"
-        if message_column
-        else "SELECT id, cost, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_cache_write FROM llm_requests"
-    )
-    rows = conn.execute(request_query).fetchall()
+    seen = set()
     matched: list[tuple[Any, ...]] = []
     matched_refs: set[str] = set()
-    for row in rows:
-        aliases = {str(row[0]), f"request:{row[0]}"}
-        if message_column and row[7]:
-            aliases.add(str(row[7]))
-            aliases.add(f"opencode-message:{hashlib.sha256(str(row[7]).encode()).hexdigest()[:24]}")
-        refs = aliases.intersection(owner)
-        if refs:
-            matched.append(row[:7])
-            matched_refs.update(refs)
+    for row in request_rows(conn):
+        message_id, session_id = row[7:]
+        refs = request_aliases(row[0], message_id).intersection(owner)
+        if not refs:
+            continue
+        # Count every matching alias, but charge an identified request once.
+        matched_refs.update(refs)
+        key = (session_id, message_id)
+        if all(key):
+            if key in seen:
+                continue
+            seen.add(key)
+        matched.append(row[:7])
     return matched, len(set(owner).difference(matched_refs))
 
 
 def contribution_evidence(conn: sqlite3.Connection, since: str) -> tuple[Counter, int]:
     latest: dict[tuple[str, str, str], dict[str, Any]] = {}
-    for payload_json, in conn.execute("SELECT payload_json FROM runtime_events WHERE occurred_at >= ? AND event_type = 'subagent.acceptance' ORDER BY id", (since,)):
-        try:
-            payload = json.loads(payload_json)
-        except (TypeError, json.JSONDecodeError):
-            continue
+    for payload_json, in conn.execute("SELECT payload_json FROM runtime_events WHERE occurred_at >= ? AND event_type = 'subagent.acceptance' ORDER BY occurred_at, id", (since,)):
+        payload = event_payload(payload_json)
         identity = (str(payload.get("objective_id") or ""), str(payload.get("run_id") or ""), str(payload.get("contribution_id") or ""))
         if all(identity):
             latest[identity] = payload

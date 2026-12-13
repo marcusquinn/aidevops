@@ -316,6 +316,9 @@ main() {
 	load_helper_functions
 	stub_gates
 
+	# The real merge finalizer records postflight relative to cwd. Never
+	# replace the invoking session's interrupted submission with fixture PR 999.
+	cd "$TEST_ROOT" || return 1
 	echo "=== Flag-conflict resolution ==="
 	test_admin_and_auto_together_drops_auto
 	test_auto_alone_still_passes_through

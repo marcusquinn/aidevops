@@ -59,7 +59,7 @@ def approved(data):
 class StallApprovalTests(unittest.TestCase):
     def test_stall_class_releases_generate_valid_approvals(self):
         reasons = ("stale_assignment_reset", "no_activity", "wall_clock_stale", "worker_ownership_lost",
-                   "worker_noop_zero_output", "worker_incomplete_exit", "watchdog_kill:no_activity",
+                   "worker_noop_zero_output", "worker_incomplete_exit", "crash_during_execution", "watchdog_kill:no_activity",
                    "provider_timeout", "session_stall")
         for reason in reasons:
             for releaser in ("pulse-runner", "other-worker"):

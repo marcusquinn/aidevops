@@ -576,16 +576,26 @@ _dispatch_dedup_scope_gates() {
 	# cycle) and decays naturally when the blocking issue's status labels clear.
 	_dss_t0=$(_ds_now_ns)
 	_ds_stage_start "$issue_number" "$repo_slug" "footprint" "$_dss_t0" _ds_stage_attempt_id
+	# GH#42755: a consolidation-task child inlines its parent's body verbatim,
+	# including the parent's Files Scope, but only edits GitHub issues. Its
+	# inlined paths are evidence, not write intent: skip the overlap check so
+	# it neither waits on in-flight PRs nor writes a reservation (same label
+	# key as GH#32979 and GH#35623; the in-flight side lives in the footprint
+	# module's per-issue rule).
 	local _footprint_signal=""
-	# Retain the bounded repo cache in this shell; a command substitution loses
-	# both the outer check's and the inner inflight reader's cache updates.
-	_footprint_check_overlap "$issue_number" "$repo_slug" "$_dispatch_issue_body" _footprint_signal 2>/dev/null || true
-	if [[ -n "$_footprint_signal" ]]; then
-		echo "[dispatch_with_dedup] (t2117) Dispatch deferred for #${issue_number} in ${repo_slug}: ${_footprint_signal}" >>"$LOGFILE"
-		_ds_record "$issue_number" "$repo_slug" "dedup.footprint" "$_dss_t0"
-		return 1
+	if [[ -n "$issue_meta_json" ]] && printf '%s' "$issue_meta_json" |
+		jq -e '[.labels[]? | if type == "object" then (.name // "") else . end] | index("consolidation-task") != null' >/dev/null 2>&1; then
+		echo "[dispatch_with_dedup] (t2117) footprint skipped for #${issue_number} in ${repo_slug}: consolidation-task edits issues only (GH#42755)" >>"$LOGFILE"
+	else
+		# Retain the bounded repo cache in this shell; a command substitution
+		# loses both the outer check's and the inner inflight reader's cache updates.
+		_footprint_check_overlap "$issue_number" "$repo_slug" "$_dispatch_issue_body" _footprint_signal 2>/dev/null || true
 	fi
 	_ds_record "$issue_number" "$repo_slug" "dedup.footprint" "$_dss_t0"
+	if [[ -n "$_footprint_signal" ]]; then
+		echo "[dispatch_with_dedup] (t2117) Dispatch deferred for #${issue_number} in ${repo_slug}: ${_footprint_signal}" >>"$LOGFILE"
+		return 1
+	fi
 	return 0
 }
 
@@ -984,6 +994,8 @@ _dispatch_metadata_error_is_config() {
 #######################################
 _dispatch_fetch_issue_metadata() {
 	local issue_number="$1" repo_slug="$2"
+	# shellcheck source=./dispatch-preflight-read.sh
+	source "${BASH_SOURCE[0]%/*}/dispatch-preflight-read.sh"
 	local max_attempts="${AIDEVOPS_DISPATCH_METADATA_ATTEMPTS:-2}"
 	local retry_delay="${AIDEVOPS_DISPATCH_METADATA_RETRY_DELAY:-3}"
 	[[ "$max_attempts" =~ ^[1-9]$ ]] || max_attempts=2
@@ -993,7 +1005,7 @@ _dispatch_fetch_issue_metadata() {
 	while :; do
 		fetch_rc=0
 		[[ -z "$err_file" ]] || : >"$err_file"
-		issue_meta_json=$(gh_issue_view "$issue_number" --repo "$repo_slug" \
+		issue_meta_json=$(_dispatch_preflight_read gh_issue_view "$issue_number" --repo "$repo_slug" \
 			--json number,title,state,labels,assignees,body,author,createdAt 2>"${err_file:-/dev/null}") || fetch_rc=$?
 		if [[ "$fetch_rc" -eq 0 && -n "$issue_meta_json" ]]; then
 			[[ -z "$err_file" ]] || rm -f "$err_file"

@@ -155,6 +155,9 @@ fi
 
 # 5. headless-runtime-database.sh V2 merge + seed + shared DB routing
 export HOME="${SANDBOX}/fake-home"
+# Dispatch-context variables set by a worker/dispatcher session leak into the
+# fixtures (e.g. runner-health keys); tests derive them from their own inputs.
+unset WORKER_ISSUE_NUMBER WORKER_REPO_SLUG WORKER_WORKTREE_PATH
 export AIDEVOPS_HEADLESS_RUNTIME_DIR="${SANDBOX}/headless-state"
 export AIDEVOPS_OPENCODE_V2_ROOT="${SANDBOX}/v2-runtime"
 export AIDEVOPS_OPENCODE_PROFILE="v2"
@@ -258,7 +261,8 @@ fi
 
 # 8. GH#42428: Unconfigured implicit default V2 falls back cleanly to V1 across
 #    binary, profile, shared DB, OAuth pool, and command builder.
-v2_fallback_check=$(env -u AIDEVOPS_OPENCODE_PROFILE -u ANTHROPIC_API_KEY -u OPENAI_API_KEY \
+v2_fallback_check=$(env -u AIDEVOPS_OPENCODE_PROFILE -u AIDEVOPS_OAUTH_POOL_FILE \
+	-u AIDEVOPS_OPENCODE_V2_CONFIG_HOME -u ANTHROPIC_API_KEY -u OPENAI_API_KEY \
 	-u OPENROUTER_API_KEY -u GEMINI_API_KEY -u GOOGLE_GENERATIVE_AI_API_KEY -u XAI_API_KEY -u DEEPSEEK_API_KEY \
 	HOME="${SANDBOX}/fake-home" AIDEVOPS_AGENTS_DIR="${SCRIPTS_DIR}/.." \
 	AIDEVOPS_OPENCODE_V2_ROOT="${SANDBOX}/v2-unconfigured" \
@@ -568,7 +572,8 @@ bad_hr_check=$(
 	hr_exported="no"
 	[[ "$(env | grep -c '^OPENCODE_BIN=' || true)" -eq 0 ]] || hr_exported="yes"
 	aidevops_opencode_profile_value() { printf 'opencode\n'; return 0; }
-	PATH="${TEST_EMPTY_DIR}:/usr/bin:/bin" _headless_resolve_profile_opencode_bin "v1" "" "path"
+	# The missing-binary path uses only Bash builtins and the profile stub.
+	PATH="${TEST_EMPTY_DIR}" _headless_resolve_profile_opencode_bin "v1" "" "path"
 	printf '%s|%s|%s|%s\n' "$OPENCODE_BIN_DEFAULT" "$HEADLESS_OPENCODE_BIN" "$hr_exported" "$_HEADLESS_RESOLVED_OPENCODE_BIN"
 EOF
 )

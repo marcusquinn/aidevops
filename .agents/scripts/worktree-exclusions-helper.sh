@@ -194,6 +194,8 @@ _we_apply_timemachine() {
 	[[ -d "$wt_path" ]] || return 0
 	_we_has_tmutil || return 0
 	# tmutil isexcluded prints "[Excluded]" or "[Included]" prefix.
+	# Backfill may have verified this exact path as excluded in a batch probe.
+	[[ -n "${_WE_TM_VERIFIED_PATH:-}" && "${_WE_TM_VERIFIED_PATH}" == "$wt_path" ]] && return 0
 	local already=""
 	already=$(tmutil isexcluded "$wt_path" 2>/dev/null || true)
 	if [[ "$already" == *"[Excluded]"* ]]; then
@@ -434,6 +436,98 @@ _we_enumerate_git_worktree_metadata() {
 }
 
 ###############################################################################
+# Batch Time Machine status probe. Args: paths (one chunk). Prints, one per
+# line, the paths verified "[Excluded]" by a single `tmutil isexcluded` call.
+# Prints nothing unless the output is complete and unambiguous: exactly one
+# line per path, in order, each "[Excluded]" followed by that exact path.
+# Any failure, mismatch or non-excluded entry yields no verified paths for the
+# chunk (callers then fall back to individual checks). Read-only.
+###############################################################################
+_we_tm_batch_verified() {
+	local out="" line="" rest="" i=0
+	[[ $# -gt 0 ]] || return 0
+	out=$(tmutil isexcluded "$@" 2>/dev/null) || return 0
+	local -a paths=("$@")
+	while IFS= read -r line; do
+		[[ "$line" == "[Excluded]"* ]] || return 0
+		rest="${line#\[Excluded\]}"
+		rest="${rest#"${rest%%[![:space:]]*}"}"
+		[[ "$i" -lt "${#paths[@]}" && "$rest" == "${paths[$i]}" ]] || return 0
+		i=$((i + 1))
+	done <<<"$out"
+	[[ "$i" -eq "${#paths[@]}" ]] || return 0
+	printf '%s\n' "${paths[@]}"
+	return 0
+}
+
+# Apply (or dry-run list) every path read from stdin; sets _WE_BACKFILL_COUNT.
+# On macOS with tmutil, probes Time Machine status in bounded batches and skips
+# only the redundant per-path probe for paths verified excluded in a batch.
+_WE_BACKFILL_COUNT=0
+_we_backfill_paths() {
+	local dry_run="$1"
+	local max_items=64 max_bytes=60000
+	local -a all=() chunk=()
+	local p="" verified="" bytes=0 batch=0
+	_WE_BACKFILL_COUNT=0
+	while IFS= read -r p; do
+		[[ -n "$p" ]] && all+=("$p")
+	done
+	_WE_BACKFILL_COUNT="${#all[@]}"
+	[[ "${#all[@]}" -gt 0 ]] || return 0
+	if (( dry_run )); then
+		for p in "${all[@]}"; do printf '  [dry-run] %s\n' "$p"; done
+		return 0
+	fi
+	if _we_is_macos && _we_has_tmutil; then
+		batch=1
+	fi
+	local n="${#all[@]}" idx=0
+	while (( idx < n )); do
+		chunk=()
+		verified=""
+		bytes=0
+		if (( batch )); then
+			while (( idx < n && ${#chunk[@]} < max_items )); do
+				p="${all[$idx]}"
+				if [[ ${#chunk[@]} -gt 0 ]] && (( bytes + ${#p} + 1 > max_bytes )); then
+					break
+				fi
+				# Only existing, non-scratch trees are probed; others take the normal path.
+				if [[ -d "$p" ]] && ! _we_is_archive_scratch "$p"; then
+					chunk+=("$p")
+					bytes=$((bytes + ${#p} + 1))
+				else
+					# Flush ordering: apply this one without a probe after the chunk.
+					break
+				fi
+				idx=$((idx + 1))
+			done
+			if [[ ${#chunk[@]} -gt 0 ]]; then
+				verified=$(_we_tm_batch_verified "${chunk[@]}")
+			fi
+		fi
+		if [[ ${#chunk[@]} -eq 0 ]]; then
+			# Unprobed path (missing/scratch/no tmutil): individual handling.
+			p="${all[$idx]}"
+			idx=$((idx + 1))
+			cmd_apply "$p"
+			printf '  [applied] %s\n' "$p"
+			continue
+		fi
+		for p in "${chunk[@]}"; do
+			if [[ -n "$verified" ]] && [[ $'\n'"$verified"$'\n' == *$'\n'"$p"$'\n'* ]]; then
+				_WE_TM_VERIFIED_PATH="$p" cmd_apply "$p"
+			else
+				cmd_apply "$p"
+			fi
+			printf '  [applied] %s\n' "$p"
+		done
+	done
+	return 0
+}
+
+###############################################################################
 # cmd_backfill [--dry-run]
 ###############################################################################
 cmd_backfill() {
@@ -447,17 +541,8 @@ cmd_backfill() {
 	done
 
 	local count=0
-	local wt=""
-	while IFS= read -r wt; do
-		[[ -n "$wt" ]] || continue
-		count=$((count + 1))
-		if (( dry_run )); then
-			printf '  [dry-run] %s\n' "$wt"
-		else
-			cmd_apply "$wt"
-			printf '  [applied] %s\n' "$wt"
-		fi
-	done < <(_we_enumerate_worktrees)
+	_we_backfill_paths "$dry_run" < <(_we_enumerate_worktrees)
+	count="$_WE_BACKFILL_COUNT"
 
 	if (( dry_run )); then
 		_we_info "backfill: would apply to $count worktree(s)"
@@ -466,17 +551,8 @@ cmd_backfill() {
 	fi
 
 	local meta_count=0
-	local meta=""
-	while IFS= read -r meta; do
-		[[ -n "$meta" ]] || continue
-		meta_count=$((meta_count + 1))
-		if (( dry_run )); then
-			printf '  [dry-run] %s\n' "$meta"
-		else
-			cmd_apply "$meta"
-			printf '  [applied] %s\n' "$meta"
-		fi
-	done < <(_we_enumerate_git_worktree_metadata)
+	_we_backfill_paths "$dry_run" < <(_we_enumerate_git_worktree_metadata)
+	meta_count="$_WE_BACKFILL_COUNT"
 
 	if (( dry_run )); then
 		_we_info "backfill: would apply to $meta_count git worktree metadata dir(s)"

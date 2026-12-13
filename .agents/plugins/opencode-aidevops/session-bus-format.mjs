@@ -8,6 +8,7 @@ import { basename } from "node:path";
 
 import { FRAME_PREFIX, parseChatOrigin } from "./session-bus-files.mjs";
 import { isMessageable, isWorker } from "./session-bus-presence-store.mjs";
+import { isSessionTitleAddressEnabled, sessionAddressToken } from "./session-title-suffix.mjs";
 
 function truncate(text, width) {
   const chars = Array.from(String(text || ""));
@@ -42,6 +43,12 @@ function kindLabel(record) {
   return isMessageable(record) ? "" : ` [${record.kind || "headless"}, read-only]`;
 }
 
+// Keep the copyable target visible even for long titles and task-only rows.
+function displayAddress(record) {
+  if (!isMessageable(record) || isWorker(record) || !isSessionTitleAddressEnabled()) return "";
+  return sessionAddressToken(record.session_id);
+}
+
 // t18905: only a tool running for over a minute is worth a reader's attention.
 const LONG_TOOL_SECONDS = 60;
 
@@ -59,6 +66,7 @@ export function formatPresenceRow(record, now = Date.now()) {
     record.status || "unknown",
     where,
     truncate(record.title, 60),
+    displayAddress(record),
     record.current_task ? `task: ${truncate(record.current_task, 60)}` : "",
     toolLabel(record, now),
     ago(record.last_activity_epoch, now),
@@ -77,6 +85,7 @@ export function formatWhoRow(record, now = Date.now()) {
     [record.repo, record.branch].filter(Boolean).join("@"),
     `worktree ${basename(String(record.worktree || record.directory || "")) || "?"}`,
     record.current_task ? `task: ${truncate(record.current_task, 60)}` : truncate(record.title, 60),
+    displayAddress(record),
     toolLabel(record, now),
     ago(record.last_activity_epoch, now),
   ];

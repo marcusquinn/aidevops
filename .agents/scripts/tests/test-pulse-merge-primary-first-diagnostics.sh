@@ -241,6 +241,11 @@ gh_pr_check_runs_rest() {
 	return 0
 }
 gh_pr_view() {
+	# GH#42763: the PR base is resolved per PR; only a head read is redundant.
+	if [[ "$*" == *baseRefName* ]]; then
+		printf 'main\n'
+		return 0
+	fi
 	printf 'redundant-head-read\n' >>"$NETWORK_FILE"
 	return 1
 }

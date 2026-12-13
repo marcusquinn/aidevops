@@ -396,6 +396,51 @@ _compute_repo_state_fingerprint() {
 }
 
 #######################################
+# GH#42829: Emit a "Runtime Deploy Blocked" section when auto-update has
+# persistently refused to deploy (exit 78). Emits nothing when no refusal
+# record exists or it is younger than one auto-update cycle
+# (AIDEVOPS_DEPLOY_BLOCKED_MIN_AGE_SECONDS, default 600). Never runs the
+# remediation: broker reconciliation needs an attached terminal.
+#######################################
+prefetch_runtime_deploy_blocked() {
+	local state_file="${AIDEVOPS_AUTO_UPDATE_STATE_FILE:-${HOME}/.aidevops/cache/auto-update-state.json}"
+	[[ -f "$state_file" && ! -L "$state_file" ]] || return 0
+	command -v jq >/dev/null 2>&1 || return 0
+
+	local first="" count="" target="" reason="" remediation="" status=""
+	status=$(jq -r '.last_status // ""' "$state_file" 2>/dev/null) || status=""
+	[[ "$status" == "deploy_refused" ]] || return 0
+	first=$(jq -r '.deploy_refusal.first_timestamp // ""' "$state_file" 2>/dev/null) || first=""
+	[[ -n "$first" ]] || return 0
+	count=$(jq -r '.deploy_refusal.count // 0' "$state_file" 2>/dev/null) || count=0
+	target=$(jq -r '.deploy_refusal.target_version // ""' "$state_file" 2>/dev/null) || target=""
+	reason=$(jq -r '.deploy_refusal.reason // ""' "$state_file" 2>/dev/null) || reason=""
+	remediation=$(jq -r '.deploy_refusal.remediation // "aidevops setup --scope source-access"' "$state_file" 2>/dev/null) || remediation="aidevops setup --scope source-access"
+
+	local min_age="${AIDEVOPS_DEPLOY_BLOCKED_MIN_AGE_SECONDS:-600}"
+	[[ "$min_age" =~ ^[0-9]+$ ]] || min_age=600
+	local first_epoch="" now_epoch=0
+	first_epoch=$(date -u -d "$first" +%s 2>/dev/null || date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "$first" +%s 2>/dev/null) || first_epoch=""
+	[[ "$first_epoch" =~ ^[0-9]+$ ]] || return 0
+	now_epoch=$(date +%s)
+	[[ $((now_epoch - first_epoch)) -ge "$min_age" ]] || return 0
+
+	local active=""
+	active=$(tr -d '[:space:]' <"${HOME}/.aidevops/agents/VERSION" 2>/dev/null) || active=""
+
+	echo "## Runtime Deploy Blocked"
+	echo ""
+	echo "Auto-update has refused to deploy since ${first} (${count} refusals). Released fixes are NOT reaching this runner."
+	echo ""
+	echo "- Active version: ${active:-unknown}"
+	echo "- Target version: ${target:-unknown}"
+	[[ -z "$reason" ]] || echo "- Reason: ${reason}"
+	echo "- Required human action (attached terminal; never run automatically): \`${remediation}\`"
+	echo ""
+	return 0
+}
+
+#######################################
 # t2041: Emit the Hygiene Anomalies section to stdout.
 #
 # Reads the counter file written by _normalize_label_invariants (t2040)

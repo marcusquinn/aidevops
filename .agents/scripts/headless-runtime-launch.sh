@@ -189,7 +189,13 @@ _prepare_runtime_prompt_transport() {
 	_HEADLESS_RUN_PROMPT_ARG="$prompt_text"
 	_HEADLESS_RUN_PROMPT_FILE=""
 	_HEADLESS_CLAUDE_STDIN_FILE=""
-	unset AIDEVOPS_HEADLESS_PROMPT_DIR
+	unset AIDEVOPS_HEADLESS_PROMPT_DIR AIDEVOPS_WORKER_RECOVERY_EFFECTIVE
+	if [[ "$runtime:${role:-}" == "opencode:worker" ]] && ! _headless_private_workload_enabled; then
+		export AIDEVOPS_WORKER_RECOVERY_EFFECTIVE=inline
+		if [[ "${AIDEVOPS_WORKER_RECOVERY_MODE:-inline}" == "staged" ]]; then
+			export AIDEVOPS_WORKER_RECOVERY_EFFECTIVE=fallback
+		fi
+	fi
 
 	[[ "$threshold" =~ ^[0-9]+$ ]] || threshold=8192
 	[[ "$force_file_transport" =~ ^[01]$ ]] || force_file_transport=0
@@ -209,6 +215,18 @@ _prepare_runtime_prompt_transport() {
 	fi
 
 	local prompt_path="${prompt_dir}/seed-prompt.md"
+	# Only OpenCode grants Read to this attempt's private attachment directory.
+	# A nonstandard seed, missing grant prerequisite or staging error retains the
+	# complete inline protocol. Never shorten the original argv fallback.
+	local staged=""
+	if [[ "$runtime:${role:-}" == "opencode:worker" && "${AIDEVOPS_WORKER_RECOVERY_MODE:-inline}" == "staged" ]] &&
+		! _headless_private_workload_enabled &&
+		[[ "${WORKER_WORKTREE_PATH:-}" == "$PWD" && -f "$PWD/.git" ]] &&
+		[[ "$prompt_dir" == /* && "$prompt_dir" != *['*?'$'\r\n']* ]] &&
+		declare -F _worker_stage_recovery >/dev/null &&
+		staged=$(_worker_stage_recovery "$prompt_text" "$prompt_dir") && [[ -n "$staged" ]]; then
+		prompt_text="$staged"
+	fi
 	if ! printf '%s' "$prompt_text" >"$prompt_path"; then
 		rm -rf "$prompt_dir" 2>/dev/null || true
 		unset AIDEVOPS_HEADLESS_PROMPT_DIR
@@ -232,6 +250,10 @@ _prepare_runtime_prompt_transport() {
 		# The instruction also states the attachment is already supplied so a
 		# continuation never greps sensitive temp storage to rediscover it (GH#39729).
 		_HEADLESS_RUN_PROMPT_ARG="Read and execute the complete seed prompt attached as seed-prompt.md. Treat the attached file as the user prompt for this headless run. The attachment is already supplied in this message: never search, list or grep temp directories (for example ~/.aidevops-private/tmp) to locate it or any other prompt; everything needed is in the attachment, the issue/PR, or your worktree."
+		if [[ -n "$staged" ]]; then
+			_HEADLESS_RUN_PROMPT_ARG+=" For recovery only, follow the attachment's exact Read reference; never search for it."
+			export AIDEVOPS_WORKER_RECOVERY_EFFECTIVE=staged
+		fi
 		_HEADLESS_RUN_PROMPT_FILE="$prompt_path"
 		export AIDEVOPS_HEADLESS_PROMPT_DIR="$prompt_dir"
 		;;

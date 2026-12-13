@@ -118,6 +118,8 @@ assert_eq "V2 canary metadata" "$(python3 "$HELPER" get v2 lastCanaryResult)" "$
 export HOME="$SANDBOX/home" AIDEVOPS_AGENTS_DIR="$REPO_ROOT/.agents"
 unset AIDEVOPS_OPENCODE_PROFILE OPENCODE_CONFIG OPENCODE_CONFIG_DIR XDG_CONFIG_HOME
 unset AIDEVOPS_OPENCODE_V2_ROOT AIDEVOPS_OPENCODE_V2_CONFIG_HOME AIDEVOPS_OPENCODE_V2_CONFIG_DIR AIDEVOPS_OPENCODE_V2_CONFIG
+unset AIDEVOPS_OAUTH_POOL_FILE AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE AIDEVOPS_OPENCODE_V2_DATA_HOME AIDEVOPS_OPENCODE_V2_STATE_HOME
+unset AIDEVOPS_PROVIDER_ALLOWLIST AIDEVOPS_MODEL_ALLOWLIST AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST
 export PATH="$SANDBOX/bin:$PATH"
 mkdir -p "$HOME/.config/opencode/plugins" "$HOME/.aidevops/agents/plugins/opencode-aidevops/v2-plugin"
 touch "$HOME/.aidevops/agents/plugins/opencode-aidevops/index.mjs"
@@ -198,9 +200,58 @@ if env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY -u OPENROUTER_API_KEY -u GEMINI_AP
 	printf 'FAIL: v2-readiness --headless should still fail without V2 auth\n' >&2
 	exit 1
 fi
+# GH#42786: even an authenticated aggregator cannot authorize a direct route.
+printf '{"model":"anthropic/claude-opus-5-5","default_agent":"Build+"}\n' >"$v2_config"
+mkdir -p "$HOME/.aidevops/runtimes/opencode-v2/data/opencode"
+auth_file="$HOME/.aidevops/runtimes/opencode-v2/data/opencode/auth.json"
+printf '{"openrouter":{"type":"api","key":"fixture"}}\n' >"$auth_file"
+for mode in '' --headless --acp; do
+	if reason=$(env -u ANTHROPIC_API_KEY python3 "$HELPER" v2-readiness ${mode:+"$mode"}); then
+		printf 'FAIL: unrelated credential accepted for Anthropic (%s)\n' "$mode" >&2
+		exit 1
+	fi
+	assert_eq "V2 missing provider $mode" "no V2 auth configured for anthropic" "$reason"
+done
+rm -f "$auth_file"
 mkdir -p "$HOME/.aidevops/runtimes/opencode-v2/auth"
 printf '{"providers":{"anthropic":{"accounts":[{"email":"a@example.com","enabled":true}]}}}\n' >"$HOME/.aidevops/runtimes/opencode-v2/auth/oauth-pool.json"
 assert_eq "v2-readiness with pool + model" "ready" "$(env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY python3 "$HELPER" v2-readiness)"
+
+# GH#42798: a per-member pin replaces the shared model and passes the same checks.
+assert_eq "pinned ACP route" '{"agent": "Build+", "model": "anthropic/claude-sonnet-5-5"}' \
+	"$(python3 "$HELPER" v2-readiness --acp --model anthropic/claude-sonnet-5-5)"
+if reason=$(env -u OPENAI_API_KEY python3 "$HELPER" v2-readiness --acp --model openai/gpt-6.3-astra); then
+	printf 'FAIL: pin to an unauthenticated provider accepted\n' >&2
+	exit 1
+fi
+assert_eq "unauthenticated pin refused" "no V2 auth configured for openai" "$reason"
+if reason=$(python3 "$HELPER" v2-readiness --acp --model openrouter/openai/example); then
+	printf 'FAIL: pin to an aggregator accepted without opt-in\n' >&2
+	exit 1
+fi
+assert_eq "aggregator pin refused" "V2 provider/model not allowed: openrouter/openai/example" "$reason"
+if python3 "$HELPER" v2-readiness --headless --model anthropic/claude-sonnet-5-5 >/dev/null 2>&1; then
+	printf 'FAIL: --model accepted outside --acp\n' >&2
+	exit 1
+fi
+# An operator-declared endpoint (local OpenAI-compatible server) is routable,
+# still subject to the provider policy.
+printf '{"model":"anthropic/claude-opus-5-5","default_agent":"Build+","provider":{"lmstudio":{"npm":"@ai-sdk/openai-compatible","options":{"baseURL":"http://127.0.0.1:1234/v1"}}}}\n' >"$v2_config"
+assert_eq "endpoint provider pin" '{"agent": "Build+", "model": "lmstudio/qwen3-8b"}' \
+	"$(python3 "$HELPER" v2-readiness --acp --model lmstudio/qwen3-8b)"
+if reason=$(AIDEVOPS_PROVIDER_ALLOWLIST=anthropic python3 "$HELPER" v2-readiness --acp --model lmstudio/qwen3-8b); then
+	printf 'FAIL: provider allowlist bypassed by a pin\n' >&2
+	exit 1
+fi
+assert_eq "allowlist applies to pins" "V2 provider/model not allowed: lmstudio/qwen3-8b" "$reason"
+# A built-in provider with only a base-URL override still needs credentials.
+printf '{"model":"anthropic/claude-opus-5-5","default_agent":"Build+","provider":{"openai":{"options":{"baseURL":"https://proxy.example.invalid/v1"}}}}\n' >"$v2_config"
+if reason=$(env -u OPENAI_API_KEY python3 "$HELPER" v2-readiness --acp --model openai/gpt-6.3-astra); then
+	printf 'FAIL: base-URL override treated as credentials\n' >&2
+	exit 1
+fi
+assert_eq "base-URL override still needs auth" "no V2 auth configured for openai" "$reason"
+printf '{"model":"anthropic/claude-opus-5-5","default_agent":"Build+"}\n' >"$v2_config"
 
 # GH#42535: v2-readiness accepts non-free V2 state/opencode/model.json entries,
 # rejects free-only state entries, and --headless requires auth only.

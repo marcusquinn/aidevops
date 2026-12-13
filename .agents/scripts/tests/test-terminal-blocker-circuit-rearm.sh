@@ -620,6 +620,19 @@ test_peer_runner_observation_holds_release() {
 		rc=0
 		TERMINAL_BLOCKER_SELF_LOGIN=runner-a terminal_blocker_observation_hold_active "$comments" "$issue" owner/repo 42 '' >/dev/null || rc=$?
 		[[ "$rc" -eq 1 ]] || exit 1
+		# GH#42780: a live AI review request survives mechanical rearm only
+		# as public remote intake. The peer cannot release or create a hold.
+		local review=""
+		review=$(jq -c '.labels += [{name:"needs-ai-recovery"}]' <<<"$issue") || exit 1
+		rc=0
+		TERMINAL_BLOCKER_SELF_LOGIN=runner-a _tbr_release_circuit_hold owner/repo 42 "$review" "$comments" remote_observation || rc=$?
+		[[ "$rc" -eq 4 ]] || exit 1
+		rc=0
+		TERMINAL_BLOCKER_SELF_LOGIN=runner-a _tbr_release_circuit_hold owner/repo 42 "$issue" "$comments" remote_observation || rc=$?
+		[[ "$rc" -eq 1 ]] || exit 1
+		rc=0
+		TERMINAL_BLOCKER_SELF_LOGIN=runner-a _tbr_release_circuit_hold owner/repo 42 "$review" "$comments" local || rc=$?
+		[[ "$rc" -eq 1 ]] || exit 1
 		# Release-side view keeps the hold and names the class.
 		out=$(TERMINAL_BLOCKER_HOLD_TRUSTED=true TERMINAL_BLOCKER_SELF_LOGIN=runner-a terminal_blocker_observation_hold_active "$comments" "$issue" owner/repo 42 '') || exit 1
 		[[ "$out" == *'reason=external_trigger_pending'* ]] || exit 1

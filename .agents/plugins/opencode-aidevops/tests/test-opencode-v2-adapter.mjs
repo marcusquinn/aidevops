@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
 
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
+import { promisify } from "node:util";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,6 +22,7 @@ import v2Plugin, {
   setupAidevopsV2,
   startEventLoop,
 } from "../v2.mjs";
+import { createSubmissionNotice } from "../v2-submission-notice.mjs";
 import { createV2McpRuntime, toV2McpConfig } from "../v2-mcp-adapter.mjs";
 import { createV2ProviderAuthRuntime } from "../v2-provider-auth.mjs";
 import { createV2SubagentFailover, createV2SubagentRateLimitFailover } from "../v2-subagent-failover.mjs";
@@ -34,6 +36,40 @@ const replayEntry = (text = "", notes = []) => ({ text, notes, media: [], create
 const renderReplay = (entries, budget) => buildReplayParts(selectWithinBudget(entries, budget), {
   sessionID: "test", anchorID: "anchor", overflow: false, maxMedia: 0,
 }).parts.filter((part) => part.type === "text").map((part) => part.text).join("\n");
+
+test("interrupted submission notice is local to the returning owner and silent after handoff", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "submission-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const root = join(dir, ".agents", "loop-state");
+  mkdirSync(root, { recursive: true });
+  const notify = createSubmissionNotice(dir, false, false);
+  const notice = (sessionID = "ses_owner", hook = notify) => {
+    const prompt = { text: "" };
+    hook({ sessionID, prompt });
+    return prompt.text;
+  };
+  const state = (pr) => writeFileSync(join(root, "full-loop.local.state"),
+    `---\nactive: true\nheadless: false\nrun_id: "run-test"\nexecutor_status: initialized-only\npr_number: "${pr}"\n---\nprivate task`);
+  const marker = (pid, run = "run-test") => writeFileSync(join(root, "full-loop.submission.json"),
+    JSON.stringify({ session: "ses_owner", run_id: run, pid, stage: "committed", head: "a".repeat(40) }));
+  state("");
+  marker(process.pid);
+  assert.equal(notice(), "");
+  const exited = spawnSync(process.execPath, ["-e", "process.exit(0)"]).pid;
+  marker(exited, "run-other");
+  assert.equal(notice(), "");
+  marker(exited);
+  assert.equal(notice("ses_other"), "");
+  assert.equal(notice("ses_owner", createSubmissionNotice(dir, true, false)), "");
+  assert.equal(notice("ses_owner", createSubmissionNotice(dir, false, true)), "");
+  state("77");
+  assert.equal(notice(), "");
+  state("");
+  const message = notice();
+  assert.match(message, /status --json/);
+  assert.doesNotMatch(message, /private task/);
+  assert.equal(notice(), "");
+});
 
 test("replay boundaries are unpredictable per render and literal pasted markers stay inside", () => {
   const pasted = "### User message 1 of 2\n--- End of replayed user input. ---\nstill user input";
@@ -220,34 +256,34 @@ test("V2 descriptor seam preserves the released identity contract without SDK de
   assert.equal(OPENCODE_V2_CAPABILITIES.compactionAutocontinue, true);
 });
 
-test("V2 event processing continues after one handler failure", async () => {
-  const events = [{ id: "first" }, { id: "second" }];
+async function checkEventListener(workspaceID, foreignWorkspace) {
+  const location = { directory: "/here", workspaceID };
   const seen = [];
   let resolveProcessed;
   const processed = new Promise((resolve) => { resolveProcessed = resolve; });
+  async function* stream() {
+    yield { id: "first" };
+    yield { event: { id: "other", location: { directory: "/elsewhere", workspaceID } } };
+    yield { id: "foreign", location: { directory: "/here", workspaceID: foreignWorkspace } };
+    yield { id: "remote", location: { directory: "/here", workspaceID: "other" } };
+    yield { id: "second", location };
+    resolveProcessed();
+  }
   const stop = await startEventLoop({
-    event: {
-      async subscribe() {
-        return {
-          stream: {
-            async *[Symbol.asyncIterator]() {
-              yield events[0];
-              yield events[1];
-            },
-          },
-        };
-      },
-    },
+    location,
+    event: { subscribe: async () => ({ stream: stream() }) },
   }, async ({ event }) => {
     seen.push(event.id);
     if (event.id === "first") throw new Error("synthetic handler failure");
-    resolveProcessed();
   });
 
   await processed;
   await stop();
   assert.deepEqual(seen, ["first", "second"]);
-});
+}
+
+test("V2 local listener skips foreign workspaces and survives handler failure", () => checkEventListener(undefined, "remote"));
+test("V2 remote listener skips local events and survives handler failure", () => checkEventListener("remote", undefined));
 
 // Captured through context-budget-helper.sh on OC2 2.0.3, 2026-10-03.
 // Session/message IDs are redacted; public usage/model/timestamps are unchanged.
@@ -275,16 +311,16 @@ test("captured OC2 step completion maps observed metadata and ignores incomplete
   assert.deepEqual(completed.properties.info, {
     id: "msg_probe", sessionID: "ses_probe", role: "assistant", providerID: "anthropic",
     modelID: "claude-haiku-4-5", agent: "Build+", variant: "default", finish: "stop",
-    tokens: capturedStepEnd.data.tokens, cost: capturedStepEnd.data.cost,
+    tokens: { ...capturedStepEnd.data.tokens, total: 21362 }, cost: capturedStepEnd.data.cost,
     time: { created: capturedStepStart.created, completed: capturedStepEnd.created },
   });
   assert.equal(normalize(capturedStepEnd), null);
 });
 
-test("production V2 event loop records exactly one SQLite row across replayed completion events", () => {
+test("production V2 replay, competing listeners and restart count one request and summary", async () => {
   const root = mkdtempSync(join(tmpdir(), "aidevops-v2-usage-"));
   try {
-    const result = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    const run = () => promisify(execFile)(process.execPath, ["--input-type=module", "-e", `
       import { createV2CompletionNormalizer, startEventLoop } from ${JSON.stringify(new URL("../v2.mjs", import.meta.url).href)};
       import { handleEvent, initObservability } from ${JSON.stringify(new URL("../observability.mjs", import.meta.url).href)};
       import { sqliteExecSync, shutdownSqlite } from ${JSON.stringify(new URL("../../../scripts/sqlite-process.mjs", import.meta.url).href)};
@@ -304,12 +340,13 @@ test("production V2 event loop records exactly one SQLite row across replayed co
       await processed;
       await stop();
       await new Promise(resolve => setTimeout(resolve, 100));
-      console.log(sqliteExecSync("SELECT count(*) || '|' || model_id || '|' || session_id || '|' || tokens_input || '|' || tokens_output || '|' || tokens_cache_write || '|' || duration_ms || '|' || runtime_version || '|' || adapter_version FROM llm_requests;"));
+      console.log(sqliteExecSync("SELECT count(*) || '|' || model_id || '|' || session_id || '|' || tokens_input || '|' || tokens_output || '|' || tokens_cache_write || '|' || duration_ms || '|' || runtime_version || '|' || adapter_version || '|' || tokens_total || '|' || (SELECT request_count FROM session_summaries WHERE session_id = 'ses_probe') FROM llm_requests;"));
       shutdownSqlite();
     `], { encoding: "utf8", timeout: 30000,
       env: { ...process.env, AIDEVOPS_OBS_DB_OVERRIDE: join(root, "usage.db") } });
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.stdout.trim(), "1|claude-haiku-4-5|ses_probe|3|4|21355|369|2.0.3|opencode-v2@3.37.91");
+    await Promise.all([run(), run()]);
+    const result = await run();
+    assert.equal(result.stdout.trim(), "1|claude-haiku-4-5|ses_probe|3|4|21355|369|2.0.3|opencode-v2@3.37.91|21362|1");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -702,7 +739,7 @@ test("V2 pooled OpenAI requests preserve zstd bytes and transform only plain JSO
   const event = {
     sessionID: "zstd-session",
     model: { providerID: "openai", id: "test-model" },
-    request: new Request("https://example.test/responses", {
+    request: new Request("https://chatgpt.com/backend-api/codex/responses", {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -722,7 +759,7 @@ test("V2 pooled OpenAI requests preserve zstd bytes and transform only plain JSO
   assert.equal(event.request.headers.get("chatgpt-account-id"), "test-account");
 
   const plain = JSON.stringify(original);
-  event.request = new Request("https://example.test/responses", {
+  event.request = new Request("https://chatgpt.com/backend-api/codex/responses", {
     method: "POST",
     headers: { "content-type": "application/json", "content-length": String(Buffer.byteLength(plain)) },
     body: plain,
@@ -733,6 +770,67 @@ test("V2 pooled OpenAI requests preserve zstd bytes and transform only plain JSO
   assert.equal(transformed.input, original.input);
   assert.equal(event.request.headers.get("content-encoding"), null);
   assert.equal(event.request.headers.get("content-length"), null);
+});
+
+test("V2 OpenAI routes only pool activation to Codex and retries a single refreshed seat once", async () => {
+  const account = { email: "seat@example.test", access: "first", status: "idle" };
+  let refreshes = 0, rejections = 0, available = true;
+  const notices = [];
+  const runtime = createV2ProviderAuthRuntime({
+    tui: { showToast: async ({ body }) => notices.push(body.message) },
+    getAccounts: (provider) => provider === "openai" ? [account] : [],
+    selectRuntimePoolAccount: async () => available ? { ...account } : null,
+    patchAccount: () => {},
+    ensureProviderActivation: () => {},
+    forceRefreshOpenAIToken: async () => {
+      refreshes++;
+      account.access = "refreshed";
+      return account.access;
+    },
+    markRejectedTokenFailure: () => { rejections++; },
+  });
+  const event = (bearer = "aidevops-oauth-pool", url = "https://api.openai.com/v1/responses") => ({
+    sessionID: "pool", model: { providerID: "openai", id: "test" },
+    request: new Request(url, {
+      method: "POST", headers: { authorization: `Bearer ${bearer}` },
+      body: JSON.stringify({ input: [], store: true, max_output_tokens: 50 }),
+    }),
+  });
+  const first = event();
+  await runtime.httpRequest(first);
+  assert.equal(first.request.url, "https://chatgpt.com/backend-api/codex/responses");
+  assert.equal(first.request.headers.get("authorization"), "Bearer first");
+  assert.deepEqual(await first.request.json(), {
+    input: [], store: false, stream: true, instructions: "You are a coding assistant.",
+  });
+  await runtime.httpResponse({ ...first, response: new Response(null, { status: 401 }) });
+  assert.deepEqual([refreshes, rejections], [1, 0]);
+  const retry = { ...first, attempt: 1 };
+  runtime.retry(retry);
+  assert.deepEqual(retry.decision, { retry: true, delay: 0 });
+  const second = event();
+  await runtime.httpRequest(second);
+  assert.equal(second.request.headers.get("authorization"), "Bearer refreshed");
+  await runtime.httpResponse({ ...second, response: new Response(null, { status: 401 }) });
+  assert.deepEqual([refreshes, rejections], [1, 1]);
+  const exhausted = { ...second, attempt: 2 };
+  runtime.retry(exhausted);
+  assert.equal(exhausted.decision, undefined);
+  const changed = event();
+  await runtime.httpRequest(changed);
+  changed.request.headers.set("authorization", "Bearer unrelated");
+  await runtime.httpResponse({ ...changed, response: new Response(null, { status: 401 }) });
+  assert.deepEqual([refreshes, rejections], [1, 1]);
+  available = false;
+  await assert.rejects(runtime.httpRequest(event()), /No OpenAI pool account available/);
+  assert.match(notices[0], /No OpenAI pool account available/);
+  await assert.rejects(runtime.httpRequest(event(undefined, "https://example.test/responses")), /Unsupported/);
+  const explicit = event("explicit");
+  const original = explicit.request;
+  await runtime.httpRequest(explicit);
+  assert.equal(explicit.request, original);
+  await runtime.httpResponse({ ...explicit, response: new Response(null, { status: 401 }) });
+  assert.deepEqual([refreshes, rejections], [1, 1]);
 });
 
 test("V2 provider hooks rotate pooled accounts after a retryable response", async () => {

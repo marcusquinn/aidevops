@@ -956,10 +956,27 @@ _version_manager_recover_protected_pr_startup_failures() {
 	return 0
 }
 
+#aidevops:trust-boundary — retries must not accept a replacement merge
+# with the same parents after an interrupted branch was pinned (GH#42742).
+_version_manager_verify_interrupted_pin() {
+	local lane="$1"
+	local tag_name="$2"
+	local pr_head="$3"
+	[[ -n "$lane" ]] || return 0
+	jq -e --arg tag "$tag_name" --arg head "$pr_head" \
+		--arg object "$_VERSION_MANAGER_LOCAL_TAG_OBJECT" --arg commit "$_VERSION_MANAGER_LOCAL_TAG_COMMIT" '
+		.preserved_tag_recovery.protected_head == null or
+		(.tag == $tag and (.preserved_tag_recovery |
+			.protected_head == $head and .tag_object == $object and .release_commit == $commit))
+	' <<<"$lane" >/dev/null || return 1
+	return 0
+}
+
 _version_manager_reconcile_protected_release_tag() {
 	local repo="$1"
 	local tag_name="$2"
 	local mode="$3"
+	local lane="${4:-}"
 	local version="${tag_name#v}"
 	local branch_name=""
 	local pr_state=""
@@ -991,6 +1008,7 @@ _version_manager_reconcile_protected_release_tag() {
 	fi
 	pr_head=$(jq -r '.head.sha // ""' <<<"$_VERSION_MANAGER_PROTECTED_PR_JSON") || return 1
 	_version_manager_verify_protected_pr_head "$pr_head" || return 1
+	_version_manager_verify_interrupted_pin "$lane" "$tag_name" "$pr_head" || return 1
 	_version_manager_verify_protected_pr_identity "$repo" "$branch_name" "$version" \
 		"$_VERSION_MANAGER_LOCAL_TAG_OBJECT" "$_VERSION_MANAGER_LOCAL_TAG_COMMIT" || return 1
 	pr_state=$(jq -r '.state // ""' <<<"$_VERSION_MANAGER_PROTECTED_PR_JSON") || return 1

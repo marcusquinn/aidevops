@@ -480,7 +480,7 @@ _gh_review_handoff_failure() {
 
 _gh_verify_owned_review_handoff_pr() {
 	local repo="$1" number="$2" pr="$3"
-	local actor="" issue_json="" pr_json="" reason=""
+	local actor="" issue_json="" pr_json="" reason="" default_branch=""
 	local unavailable="api-unavailable"
 	[[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ &&
 		"$number" =~ ^[1-9][0-9]*$ && "$pr" =~ ^[1-9][0-9]*$ ]] || {
@@ -504,11 +504,18 @@ _gh_verify_owned_review_handoff_pr() {
 	' <<<"$issue_json" 2>/dev/null) || reason="$unavailable"
 	[[ "$reason" == ok ]] || { _gh_review_handoff_failure "$reason"; return 3; }
 	pr_json=$(gh pr view "$pr" --repo "$repo" \
-		--json state,isDraft,author,closingIssuesReferences 2>/dev/null) || {
+		--json state,isDraft,author,closingIssuesReferences,baseRefName,body 2>/dev/null) || {
 		_gh_review_handoff_failure api-unavailable; return 3
 	}
+	# GitHub leaves closingIssuesReferences empty for PRs whose base is not the
+	# default branch; resolve the default branch so the body can be used instead.
+	if jq -e '(.closingIssuesReferences | arrays | length) == 0' <<<"$pr_json" >/dev/null 2>&1; then
+		default_branch=$(gh api "repos/${repo}" --jq '.default_branch // ""' 2>/dev/null) || {
+			_gh_review_handoff_failure api-unavailable; return 3
+		}
+	fi
 	reason=$(jq -er --arg actor "$actor" --arg repo "$repo" --argjson number "$number" \
-		--arg unavailable "$unavailable" --arg text_type string '
+		--arg default_branch "$default_branch" --arg unavailable "$unavailable" --arg text_type string '
 		if (.state | type) != $text_type or (.isDraft | type) != "boolean"
 			or (.author.login | type) != $text_type or (.closingIssuesReferences | type) != "array"
 		then $unavailable
@@ -518,7 +525,12 @@ _gh_verify_owned_review_handoff_pr() {
 		elif any(.closingIssuesReferences[]?;
 			.number == $number
 			and ((.repository.owner.login + "/" + .repository.name) | ascii_downcase) == ($repo | ascii_downcase))
-		then "ok" else "pr-missing-closing-reference" end
+		then "ok"
+		elif $default_branch != "" and (.baseRefName | type) == $text_type
+			and .baseRefName != $default_branch
+			and ((.body // "") | test("(?im)^[ \\t]*(resolves|closes|fixes)[ \\t]+(" + ($repo | gsub("[.]"; "[.]")) + ")?#" + ($number | tostring) + "([^0-9]|$)"))
+		then "ok"
+		else "pr-missing-closing-reference" end
 	' <<<"$pr_json" 2>/dev/null) || reason="$unavailable"
 	[[ "$reason" == ok ]] || { _gh_review_handoff_failure "$reason"; return 3; }
 	return 0

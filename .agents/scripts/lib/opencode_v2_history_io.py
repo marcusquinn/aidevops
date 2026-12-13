@@ -35,6 +35,7 @@ __all__ = [
     "post_session_import",
     "read_v1_session_messages",
     "read_v1_sessions_meta",
+    "read_v2_session_messages",
     "save_json_private",
 ]
 
@@ -109,6 +110,35 @@ def existing_v2_session_ids(v2_db: Path | None) -> set[str]:
         if not table_columns(conn, V2_SESSION_TABLE):
             return set()
         return {str(row[0]) for row in conn.execute("SELECT id FROM session_v2")}
+
+
+def read_v2_session_messages(v2_db: Path | None, session_id: str) -> list[dict[str, Any]] | None:
+    """Read ordered V2 messages (id, type, parsed data) for one session; None if unreadable."""
+    if v2_db is None or v2_db.is_symlink() or not v2_db.is_file():
+        return None
+    try:
+        conn = open_sqlite_ro(v2_db)
+    except sqlite3.Error:
+        return None
+    with conn:
+        try:
+            if not table_columns(conn, "session_message"):
+                return None
+            rows = conn.execute(
+                "SELECT id, type, data FROM session_message WHERE session_id = ? "
+                "ORDER BY time_created ASC, id ASC",
+                (session_id,),
+            ).fetchall()
+        except sqlite3.Error:
+            return None
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        try:
+            data = json.loads(row["data"]) if row["data"] else None
+        except (TypeError, ValueError):
+            data = None
+        out.append({"id": str(row["id"]), "type": str(row["type"]), "data": data})
+    return out
 
 
 def backup_v2_db(v2_db: Path) -> Path:

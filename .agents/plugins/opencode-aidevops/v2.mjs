@@ -13,6 +13,7 @@ import { createOutputSandboxReader, createOutputSandboxRecorder } from "./bounde
 import { compactingHook } from "./compaction.mjs";
 import { createCompactionAutoContinueGuard } from "./compaction-lifecycle.mjs";
 import { createV2CompactionReplay } from "./compaction-replay-v2.mjs";
+import { compactV2Reminders } from "./v2-instruction-reminders.mjs";
 import { INTENT_FIELD } from "./intent-tracing.mjs";
 import { loadModelRouting } from "./model-routing.mjs";
 import { getOnDemandMcpAgents } from "./mcp-registry.mjs";
@@ -21,11 +22,13 @@ import {
   selectOpenAIRequestAccount,
   selectRuntimePoolAccount,
 } from "./oauth-pool.mjs";
+import { createV2Observer, isWorkerRecoveryRead, startEventLoop } from "./v2-events.mjs";
+export { createV2CompletionNormalizer, startEventLoop } from "./v2-events.mjs";
 import {
-  consumeV2Completion,
   disposeObservability,
   handleEvent,
   initObservability,
+  objectiveForLaunch,
   recordObjectiveDecision,
 } from "./observability.mjs";
 import { createObjectiveReceiptTool } from "./objective-receipt-tool.mjs";
@@ -38,8 +41,9 @@ import { applyImageSizeGuard } from "./quality-hooks-image.mjs";
 import { createQualityHooks } from "./quality-hooks.mjs";
 import { releasePreEditSessionOwnership } from "./pre-edit-check-process.mjs";
 import { createSessionContinuationGuard } from "./session-continuation-guard.mjs";
-import { createV2SessionBusHooks } from "./session-bus-v2.mjs";
+import { createV2SessionBusHooks, updateV2SessionTitle } from "./session-bus-v2.mjs";
 import { remoteBusContext } from "./session-bus-plugin.mjs";
+import { createSubmissionNotice } from "./v2-submission-notice.mjs";
 import { createSessionModelStore, createShellEnvHook } from "./shell-env.mjs";
 import {
   appendConversationSystemContext,
@@ -48,6 +52,7 @@ import {
   isRemoteInteractiveConversation,
   isRestrictedConversation,
   loadTeamInterfaceConversation,
+  replyChannelSessionMcps,
 } from "./team-interface-context.mjs";
 import { enforceConversationPathAccess } from "./team-interface-path-guard.mjs";
 import { assertLocalOnlyEgress, formatLocalOnlyBinding, initLocalOnlyPolicy } from "./local-only-policy.mjs";
@@ -57,7 +62,7 @@ import { adaptToolDefinition } from "./tool-definition.mjs";
 import { createTools, tool } from "./tools.mjs";
 import { createSchemaGatedTools } from "./tool-schema.mjs";
 import { createTtsrHooks, isPluginGreetingEnabled } from "./ttsr.mjs";
-import { createRootSessionGreetingGate } from "./root-session-greeting-gate.mjs";
+import { createRootSessionGreetingGate, useV2VersionMetadata } from "./root-session-greeting-gate.mjs";
 import { isAcpServer, isHeadless } from "./proxy-lifecycle.mjs";
 import { createV2McpActivationTool, createV2McpRuntime } from "./v2-mcp-adapter.mjs";
 import {
@@ -65,11 +70,13 @@ import {
   registerV2ManagedDirectoryPermissions,
   registerV2PrimaryProfiles,
 } from "./v2-agent-profiles.mjs";
-import { applyV2ContextBudget, readV2ContextBudget } from "./v2-context-budget.mjs";
+import { registerV2ModelBudget } from "./v2-context-budget.mjs";
 import { applyV2PermissionEvaluation } from "./v2-permission-evaluation.mjs";
 import { registerV2SubagentProfiles } from "./v2-subagent-profiles.mjs";
+import { annotateResearchLaunch, createChildLineage, routeV2Research } from "./v2-subagent-routing.mjs";
 import { registerV2OnDemandMcpAgents } from "./v2-on-demand-mcp-agents.mjs";
 import { createV2ProviderAuthRuntime } from "./v2-provider-auth.mjs";
+import { bindV2RoutePolicy } from "./v2-route-policy.mjs";
 import {
   applyV2CompactionEffort,
   applyV2OverloadRetry,
@@ -253,7 +260,7 @@ export function createCompatibilityClient(ctx, mcpClient, { isHeadless: headless
       return { data: await ctx.session.get({ sessionID: input.path.id }) };
     },
     async update(input) {
-      await ctx.session.rename({ sessionID: input.path.id, title: input.body.title });
+      await updateV2SessionTitle(ctx.session, input.path.id, input.body.title);
       return {};
     },
   }, ctx);
@@ -269,53 +276,6 @@ async function register(registrations, promise) {
   const registration = await promise;
   registrations.push(registration);
   return registration;
-}
-
-// OpenCode 2.0.3 public SessionEvent.Step uses data + envelope.created, not
-// message.updated (or the unreleased session.next.* shape in PR #33024).
-export function createV2CompletionNormalizer() {
-  const started = new Map();
-  return (event) => {
-    const data = event?.data;
-    const key = `${data?.sessionID}/${data?.assistantMessageID}`;
-    if (started.size > 1000) started.delete(started.keys().next().value);
-    if (event?.type === "session.step.started") {
-      started.set(key, event);
-      return null;
-    }
-    return consumeV2Completion(event, started, key);
-  };
-}
-
-export async function startEventLoop(ctx, handler) {
-  let iterator;
-  let stopped = false;
-  const subscription = await ctx.event.subscribe();
-  const iterable = subscription?.stream || subscription;
-  if (!iterable?.[Symbol.asyncIterator]) return async () => {};
-  iterator = iterable[Symbol.asyncIterator]();
-  const loop = (async () => {
-    while (!stopped) {
-      const next = await iterator.next();
-      if (next.done) break;
-      try {
-        await handler({ event: next.value?.event || next.value });
-      } catch (error) {
-        if (process.env.AIDEVOPS_PLUGIN_DEBUG === "1") {
-          console.error(`[aidevops] V2 event handler failed: ${error.message}`);
-        }
-      }
-    }
-  })().catch((error) => {
-    if (!stopped && process.env.AIDEVOPS_PLUGIN_DEBUG === "1") {
-      console.error(`[aidevops] V2 event subscription failed: ${error.message}`);
-    }
-  });
-  return async () => {
-    stopped = true;
-    await iterator?.return?.().catch(() => {});
-    await loop;
-  };
 }
 
 /**
@@ -380,6 +340,7 @@ export async function setupAidevopsV2(ctx) {
 
   // GH#34125 #aidevops:trust-boundary: bind before any hook registers.
   const localOnlyPolicy = initLocalOnlyPolicy(process.env);
+  const assertRoute = bindV2RoutePolicy(process.env, isHeadless());
   const logLocalOnly = (line) => console.error(line);
   // GH#38424: content-free binding state, so operators can confirm this process is bound.
   logLocalOnly(formatLocalOnlyBinding(localOnlyPolicy));
@@ -387,9 +348,12 @@ export async function setupAidevopsV2(ctx) {
     pluginEntryPath: PLUGIN_ENTRY_PATH,
     repositoryDir: directory,
   });
+  const sessionMcpNames = replyChannelSessionMcps(conversation);
   const mcpRuntime = createV2McpRuntime(ctx, WORKSPACE_DIR, {
     repositoryDir: directory,
     onUserMcpsChanged: () => ctx.agent.reload?.(),
+    // GH#42799: the Buzz reply-channel server is session-owned, never on demand.
+    sessionMcpNames,
   });
   let boundedOperationManager;
   let stopEvents;
@@ -487,8 +451,7 @@ export async function setupAidevopsV2(ctx) {
       initializedAtMs,
       runtimeName: "OpenCode",
       runtimeVersion,
-      // The V2 config AGENTS.md is the framework guide, not the V1 greeting
-      // fallback, so the plugin block stays the greeting source (GH#32444, GH#32498).
+      versionOnly: useV2VersionMetadata(),
       greetingEnabled,
     });
     const compactionContinuation = createCompactionAutoContinueGuard(client, { qualityLog });
@@ -510,7 +473,7 @@ export async function setupAidevopsV2(ctx) {
       isRemoteInteractive: () => remoteInteractive,
       projectRoot: directory,
     });
-    providerAuth = createV2ProviderAuthRuntime();
+    providerAuth = createV2ProviderAuthRuntime({ tui: client.tui });
     // Terminal title status is owned by the V2 TUI entrypoint (v2-plugin/tui.mjs):
     // this service process has no reliable terminal and must not write titles.
 
@@ -520,9 +483,13 @@ export async function setupAidevopsV2(ctx) {
       join(AGENTS_DIR, "custom", "configs", "model-routing-table.json"),
       join(AGENTS_DIR, "configs", "model-routing-table.json"),
     ]);
+    const canOfferReceipt = Boolean(baseTools.aidevops_objective_receipt) && !isHeadless();
+    let managedResearch = false;
     await register(registrations, ctx.agent.transform((editor) => {
       registerV2PrimaryProfiles(editor, primaryProfiles);
+      const existing = editor.get("research-only");
       registerV2SubagentProfiles(editor, { agentsDir: AGENTS_DIR, routing: modelRouting });
+      managedResearch = !existing && Boolean(editor.get("research-only")) && !isRestrictedConversation(conversation);
       // V1 managed-directory parity, including its read-only conversation exclusion;
       // before MCP agents so they inherit it from `general` (GH#35170).
       if (!isRestrictedConversation(conversation)) {
@@ -533,13 +500,10 @@ export async function setupAidevopsV2(ctx) {
         agentsDir: AGENTS_DIR, toolPolicy: mcpRuntime.toolPolicy(), userMcps: mcpRuntime.userMcps,
       });
     }));
-    const budget = readV2ContextBudget();
     const catalogSnapshot = createV2CatalogSnapshot();
     const reasoningOutputBudget = createReasoningOutputBudget({ log: qualityLog });
-    if (typeof ctx.catalog?.transform === "function") await register(registrations, ctx.catalog.transform((editor) => {
-      if (budget) applyV2ContextBudget(editor, budget);
-      catalogSnapshot.capture(editor);
-    }));
+    const modelRegistration = registerV2ModelBudget(ctx, catalogSnapshot);
+    if (modelRegistration) await register(registrations, modelRegistration);
 
     await register(registrations, ctx.tool.transform((editor) => {
       // Schema-gated baseTools is empty when schemas are unavailable.
@@ -557,6 +521,10 @@ export async function setupAidevopsV2(ctx) {
       permissionBroker.recordToolCall(input, output);
       await toolExecuteBefore(input, output);
       event.input = output.args;
+      if (event.tool === "subagent") {
+        await routeV2Research(event, { ctx, routing: modelRouting, policy: localOnlyPolicy,
+          assertRoute, managed: managedResearch, log: qualityLog });
+      }
       // t18905: after the gates, so only tools that will run are published.
       sessionBus.toolBefore(event);
       providerAuth.cacheKeepalive.toolStarted(event.sessionID, event.id);
@@ -566,7 +534,12 @@ export async function setupAidevopsV2(ctx) {
       const output = legacyToolOutput(event.result || {});
       // t18888: before quality hooks, so output scrubbing also covers peer messages.
       sessionBus.toolAfter(event, output);
-      await toolExecuteAfter(v1HookInput(event), output);
+      if (canOfferReceipt && managedResearch) {
+        annotateResearchLaunch(event, output, objectiveForLaunch);
+      }
+      const input = v1HookInput(event);
+      if (isWorkerRecoveryRead(event)) input.workerRecoveryRead = true;
+      await toolExecuteAfter(input, output);
       if (event.status === "completed") applyLegacyToolOutput(event.result, output);
     }));
     await register(registrations, ctx.shell.hook("create.before", async (event) => {
@@ -579,21 +552,28 @@ export async function setupAidevopsV2(ctx) {
       hostVersion: runtimeVersion,
       qualityLog,
     });
+    const notifySubmission = createSubmissionNotice(directory, isHeadless(), isRestrictedConversation(conversation));
     await register(registrations, ctx.session.hook("prompt", async (event) => {
       compactionReplay.recordPrompt(event);
       // t18888: after the verbatim record, deliver pending session-bus messages
       // with this turn (V2 has no synthetic user-message parts).
       await sessionBus.prompt(event);
+      notifySubmission(event);
     }));
     // Released 2.0.3 dispatches these hooks separately on the base transcript.
     // Keep framework transformations identical before adding compaction's tail.
     const transformContext = async (event, { includeSteering = false } = {}) => {
+      assertRoute(event.model);
       assertLocalOnlyEgress(localOnlyPolicy, event, "context", logLocalOnly);
       compactionLoopGuard.repairContext(event);
       compactionReplay.inject(event);
       const input = v1HookInput(event);
       sessionModels.remember(event.sessionID, input.model.modelID);
-      const legacy = { system: systemStrings(event.system), messages: event.messages, messageFormat: "v2" };
+      const legacy = {
+        system: systemStrings(event.system),
+        messages: compactV2Reminders(event.system, event.messages),
+        messageFormat: "v2",
+      };
       await systemTransformHook(input, legacy);
       await applyV2ContextSteering({
         includeSteering,
@@ -609,7 +589,11 @@ export async function setupAidevopsV2(ctx) {
       } catch (error) {
         qualityLog("WARN", `V2 image guard skipped: ${error.message}`);
       }
-      if (isRemoteInteractiveConversation(conversation)) appendConversationSystemContext(legacy, conversation);
+      if (isRemoteInteractiveConversation(conversation)) {
+        appendConversationSystemContext(legacy, conversation, {
+          buzzToolsAvailable: sessionMcpNames.every((name) => mcpRuntime.hasSessionMcp(name)),
+        });
+      }
       replaceSystemParts(event, legacy.system);
       event.messages = legacy.messages;
     };
@@ -634,6 +618,7 @@ export async function setupAidevopsV2(ctx) {
       // GH#34125: check the outgoing Request, and again after our own
       // provider-auth rewrite so no aidevops mutation can change the endpoint.
       // Other installed plugins are trusted in-process code (reference/vault.md).
+      assertRoute(event.model);
       assertLocalOnlyEgress(localOnlyPolicy, event, "http", logLocalOnly);
       await providerAuth.httpRequest(event);
       assertLocalOnlyEgress(localOnlyPolicy, event, "http", logLocalOnly);
@@ -652,7 +637,10 @@ export async function setupAidevopsV2(ctx) {
       applyV2PermissionEvaluation(permissionBroker, event);
     }));
 
-    const normalizeCompletion = createV2CompletionNormalizer();
+    const observe = createV2Observer({
+      childLineage: createChildLineage(modelRouting), handleEvent,
+      resolveSessionModel: (sessionID) => sessionModels.resolve(sessionID),
+    });
     const providerErrorHandler = createProviderErrorHandler({ client, isHeadless,
       policy: localOnlyPolicy, resolveSessionModel: (sessionID) => sessionModels.resolve(sessionID) });
     // GH#35898: busy/idle heartbeat for the OpenCode DB archive idle gate
@@ -660,11 +648,8 @@ export async function setupAidevopsV2(ctx) {
     const heartbeat = installDbActivityHeartbeat();
     dbActivityHeartbeat = heartbeat;
     stopEvents = await startEventLoop(ctx, async (input) => {
-      const completed = normalizeCompletion(input.event);
-      const observeContext = { resolveSessionModel: (sessionID) => sessionModels.resolve(sessionID) };
       await Promise.all([
-        handleEvent(input, observeContext),
-        completed ? handleEvent({ event: completed }, observeContext) : undefined,
+        observe(input.event),
         Promise.resolve(compactionContinuation.handleEvent(input)),
         compactionLoopGuard.handleEvent(input),
         handleV2TextCompletion(input),
@@ -678,11 +663,13 @@ export async function setupAidevopsV2(ctx) {
     });
     recordPluginHealthStage("factory_initialized", {
       runtime: "v2",
+      remoteInteractive,
       tools: Object.keys(baseTools).length,
       capabilities: OPENCODE_V2_CAPABILITIES,
     });
 
     return async () => {
+      recordPluginHealthStage("factory_disposed", { runtime: "v2", remoteInteractive });
       await disposeAidevopsV2({ stopEvents, boundedOperationManager, mcpRuntime, registrations, releaseObservability, dbActivityHeartbeat, sessionBus, providerAuth });
     };
   } catch (error) {

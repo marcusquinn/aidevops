@@ -110,6 +110,20 @@ class CanonicalCases:
                 "SELECT path FROM generation_admissions WHERE path LIKE ? ORDER BY path",
                 (str(self.root / "proof") + "/%",))]
 
+    def assert_proof_removal(self, target, receipt):
+        with closing(sqlite3.connect(self.root / "lifecycle" / "registry.sqlite3")) as connection:
+            rows = connection.execute(
+                "SELECT payload FROM events WHERE json_extract(payload,'$.path')=? "
+                "AND json_extract(payload,'$.type')='worktree-absence-reconciled'", (str(target),)
+            ).fetchall()
+        self.assertEqual(len(rows), 1)
+        event = json.loads(rows[0][0])
+        self.assertEqual(event["restore_proof"], {"operation": receipt["operation"],
+                                                 "removed_at": receipt["removed_at"],
+                                                 "generation_id": event["generation_id"]})
+        self.assertFalse(event["cleanup_authorized"])
+        self.assertEqual(event["preservation"], "unverified")
+
     def test_canonical_proof_retains_slot_and_admission_when_cleanup_is_refused(self):
         def intruder(*args):
             self.helper(*args)
@@ -150,6 +164,7 @@ class CanonicalCases:
             RestorationProof(directory, record, self.helper, lambda value: publish(directory / "journal.json", value))
         self.assertFalse(slot.exists())
         self.assertEqual(self.open_admissions(), [])
+        self.assert_proof_removal(slot / "worktree", receipt)
 
     def test_canonical_proof_reuses_restore_and_cleans_registration(self):
         (self.work / "mixed.txt").write_bytes(b"staged\n")
@@ -179,6 +194,7 @@ class CanonicalCases:
         target = str(self.root / "proof" / receipt["slot"] / "worktree")
         self.assertEqual(admitted, [[target]])
         self.assertEqual(self.open_admissions(), [])
+        self.assert_proof_removal(target, receipt)
         with closing(sqlite3.connect(self.env["WORKTREE_REGISTRY_DB"])) as connection:
             self.assertIsNone(connection.execute("SELECT 1 FROM worktree_owners WHERE worktree_path = ?",
                                                 (target,)).fetchone())

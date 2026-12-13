@@ -195,6 +195,7 @@ def argument_parser() -> argparse.ArgumentParser:
         help="release the stale reservation of an absent path before re-creating it; never deletes",
     )
     vacant.add_argument("--path", required=True, type=Path)
+    vacant.add_argument("--restore-proof", help=argparse.SUPPRESS)  # Producer telemetry, never authority.
     replaced = commands.add_parser(
         "release-replaced-path",
         help="preview or confirm releasing a reservation whose tree was replaced; never deletes",

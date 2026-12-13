@@ -147,7 +147,12 @@ _pmrp_head_ci_ready() {
 	local contexts="" rollup="" state="" failed=""
 	declare -F _required_contexts_for_default_branch >/dev/null 2>&1 || return 0
 	declare -F gh_pr_check_runs_rest >/dev/null 2>&1 || return 0
-	contexts=$(_required_contexts_for_default_branch "$repo_slug") || return 1
+	# Resolve against the PR's actual base (GH#42841); fall back to default.
+	if declare -F _required_contexts_for_pr_base >/dev/null 2>&1; then
+		contexts=$(_required_contexts_for_pr_base "$repo_slug" "$pr_number") || return 1
+	else
+		contexts=$(_required_contexts_for_default_branch "$repo_slug") || return 1
+	fi
 	[[ -n "$contexts" ]] || return 0
 	rollup=$(gh_pr_check_runs_rest "$repo_slug" "$head" 2>/dev/null) || return 1
 	# The rollup goes through stdin: a large one overflows argv (GH#39650).

@@ -311,6 +311,46 @@ _interactive_pr_idle_session_evidence() {
 	return 0
 }
 
+# A dead session's reaper preserves ahead commits even when they are already
+# on the PR. Only conflict repair may use this proof, after the full idle
+# window. Do not release the issue, remove the stamp or touch that worktree.
+_interactive_pr_published_dead_claim() {
+	local stamp="$1" repo="$2" issue="$3" meta="$4" head="$5" updated="$6"
+	local host="" snapshot="" worktree="" pid="" changes="" current=""
+	[[ -f "$stamp" && ! -L "$stamp" && "$head" =~ ^[0-9a-f]{40}$ ]] || return 1
+	host=$(hostname) || return 1
+	[[ -n "$host" && "$host" != unknown ]] || return 1
+	snapshot=$(jq -ce '.' "$stamp") || return 1
+	# A later claim, adoption or ownership change invalidates the old proof.
+	jq -e --argjson claim "$snapshot" --arg host "$host" --arg repo "$repo" \
+		--arg issue "$issue" --arg updated "$updated" --arg opt_out no-takeover '
+		($claim.lease_until | fromdateiso8601) as $expiry |
+		$claim.hostname == $host and $claim.slug == $repo and ($claim.issue|tostring) == $issue and
+		($claim.user | strings | length > 0) and .assignees == [$claim.user] and
+		($claim.session_id | strings | length > 0) and
+		($claim.claimed_at | fromdateiso8601) < $expiry and $expiry < now and
+		(.updated_at | fromdateiso8601) <= $expiry and ($updated | fromdateiso8601) <= $expiry and
+		(.labels | map(select(startswith("status:"))) == ["status:in-review"] and
+			all(. != "no-auto-dispatch" and . != $opt_out and . != "hold-for-review" and . != "needs-maintainer-review"))
+	' <<<"$meta" >/dev/null 2>&1 || return 1
+	pid=$(jq -er '.pid' <<<"$snapshot") || return 1
+	[[ "$pid" =~ ^[1-9][0-9]{0,8}$ ]] || return 1
+	# Only ESRCH proves absence. Permission errors and recycled PIDs hold.
+	python3 -c 'import os, sys
+try:
+    os.kill(int(sys.argv[1]), 0)
+except ProcessLookupError:
+    sys.exit(0)
+sys.exit(1)' "$pid" 2>/dev/null || return 1
+	worktree=$(jq -er '.worktree_path | strings | select(startswith("/"))' <<<"$snapshot") || return 1
+	[[ -f "$worktree/.git" ]] || return 1
+	current=$(git -C "$worktree" rev-parse --verify HEAD) || return 1
+	[[ "$current" == "$head" ]] || return 1
+	changes=$(git --no-optional-locks -C "$worktree" status --porcelain --untracked-files=normal) || return 1
+	[[ -z "$changes" && "$(jq -ce '.' "$stamp")" == "$snapshot" ]] || return 1
+	return 0
+}
+
 #######################################
 # Gates 2, 3 and 5 of _interactive_pr_is_stale for a resolved linked issue.
 # GH#38291: a status label or claim stamp yields only to idle-session
@@ -334,11 +374,12 @@ _interactive_pr_session_gates() {
 	local threshold_secs="$5"
 	local session_threshold_secs="$6"
 	local activity_source="$7"
+	local conflict_head="${8:-}" conflict_updated="${9:-}"
 	local issue_meta="" session_gate="" stamp_path="" evidence="" evidence_session="" evidence_idle_secs=""
 	local orphan_label=0
 
 	issue_meta=$(gh api "repos/${repo_slug}/issues/${linked_issue}" \
-		--jq '{state, labels: [.labels[].name], assignees: (if (.assignees | type) == "array" then [.assignees[].login] else null end)}' \
+		--jq '{state, updated_at, labels: [.labels[].name], assignees: (if (.assignees | type) == "array" then [.assignees[].login] else null end)}' \
 		2>/dev/null) || return 1
 	printf '%s' "$issue_meta" | jq -e '.state == "open"' >/dev/null 2>&1 || return 1
 	if printf '%s' "$issue_meta" | jq -e \
@@ -361,6 +402,11 @@ _interactive_pr_session_gates() {
 		[[ "$pr_age_secs" -ge "$threshold_secs" ]] || return 1
 		[[ "$orphan_label" -eq 1 ]] &&
 			echo "[pulse-wrapper] _interactive_pr_is_stale: PR #${pr_number} in ${repo_slug} — active status label on #${linked_issue} has no assignee and no local claim stamp; orphaned claim, PR idle $((pr_age_secs / 3600))h via ${activity_source} >= $((threshold_secs / 3600))h — handover eligible (GH#38724)" >>"$LOGFILE"
+		return 0
+	fi
+	if [[ -n "$conflict_head" && "$pr_age_secs" -ge "$threshold_secs" ]] &&
+		_interactive_pr_published_dead_claim "$stamp_path" "$repo_slug" "$linked_issue" "$issue_meta" "$conflict_head" "$conflict_updated"; then
+		echo "[pulse-wrapper] PR #${pr_number} in ${repo_slug}: expired local claim on #${linked_issue}, owner gone and clean HEAD published; conflict handover eligible" >>"$LOGFILE"
 		return 0
 	fi
 	[[ "$session_threshold_secs" -gt 0 && "$pr_age_secs" -ge "$session_threshold_secs" ]] || return 1
@@ -475,6 +521,7 @@ _interactive_pr_is_stale() {
 	local precomputed_head_ref_oid="${4:-}"
 	local precomputed_head_commit_at="${5:-}"
 	local allow_orphan="${6:-0}"
+	local repair_kind="${7:-}" conflict_head="" conflict_updated=""
 	local mode="${AIDEVOPS_INTERACTIVE_PR_HANDOVER_MODE:-enforce}"
 	_INTERACTIVE_PR_IDLE_SESSION_EVIDENCE=""
 	# Diagnostic only: callers may name the precise failed stage without
@@ -540,8 +587,13 @@ _interactive_pr_is_stale() {
 	fi
 	local evidence="" evidence_session="" evidence_idle_secs="" applied_threshold_secs="$threshold_secs"
 	_INTERACTIVE_PR_STALE_REFUSAL="linked-issue-session-gates"
+	if [[ "$repair_kind" == conflict && -n "$precomputed_head_ref_oid" ]]; then
+		conflict_head=$(jq -r '.headRefOid // empty' <<<"$pr_meta") || return 1
+		[[ "$conflict_head" == "$precomputed_head_ref_oid" ]] || return 1
+		conflict_updated=$(jq -r '.updatedAt // empty' <<<"$pr_meta") || return 1
+	fi
 	evidence=$(_interactive_pr_session_gates "$pr_number" "$repo_slug" "$linked_issue" "$pr_age_secs" \
-		"$threshold_secs" "$session_threshold_secs" "$activity_source") || return 1
+		"$threshold_secs" "$session_threshold_secs" "$activity_source" "$conflict_head" "$conflict_updated") || return 1
 	if [[ -n "$evidence" ]]; then
 		IFS='|' read -r evidence_session evidence_idle_secs <<<"$evidence"
 		applied_threshold_secs="$session_threshold_secs"

@@ -6,7 +6,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { isXaiGrokModel, physicalInputLimit, XAI_GROK_COMPACTION_TARGET } from "./model-limits.mjs";
 
-const V2_DEFAULT_BUFFER = 20_000; // OpenCode 2.0.3 local compaction default.
+// Managed V2 setup seeds this fixed buffer instead of the host's default 15%.
+const V2_DEFAULT_BUFFER = 32_000;
 const V2_TARGET = 240000;
 
 function readOpenCodeSettings(file) {
@@ -24,13 +25,40 @@ function readOpenCodeSettings(file) {
  * `v2_compaction_target` other than 240000 (for example `false`) opts out.
  */
 export function readV2ContextBudget(file = process.env.AIDEVOPS_SETTINGS_FILE ||
-  join(homedir(), ".config", "aidevops", "settings.json")) {
+  join(homedir(), ".config", "aidevops", "settings.json"), defaultBuffer = V2_DEFAULT_BUFFER) {
   const options = readOpenCodeSettings(file);
-  if (options === null || typeof options !== "object") return { target: V2_TARGET, buffer: V2_DEFAULT_BUFFER };
+  if (typeof options !== "object") return { target: V2_TARGET, buffer: defaultBuffer };
   if (options.v2_compaction_target !== undefined && options.v2_compaction_target !== V2_TARGET) return null;
-  const buffer = options.v2_compaction_buffer ?? V2_DEFAULT_BUFFER;
+  const buffer = options.v2_compaction_buffer ?? defaultBuffer;
   if (!Number.isSafeInteger(buffer) || buffer < 0 || buffer > 100000) return null;
   return { target: V2_TARGET, buffer };
+}
+
+// Honor an existing fixed reserve in the isolated profile. Project-specific
+// or JSONC overrides can still be mirrored with v2_compaction_buffer.
+function hostBuffer(fallback) {
+  if (!process.env.OPENCODE_CONFIG) return fallback;
+  try {
+    const { compaction } = JSON.parse(readFileSync(process.env.OPENCODE_CONFIG, "utf8"));
+    const buffer = compaction?.buffer ?? compaction?.reserved;
+    if (Number.isSafeInteger(buffer) && buffer >= 0 && buffer <= 100000) return buffer;
+  } catch {
+    // Not a readable JSON profile.
+  }
+  return fallback;
+}
+
+// V2.4 moved catalog.model.update to the model editor itself. Both editors
+// expose provider.list(), also used by the resilience snapshot.
+export function registerV2ModelBudget(ctx, snapshot) {
+  const modern = typeof ctx.model?.transform === "function";
+  const domain = modern ? ctx.model : ctx.catalog;
+  if (typeof domain?.transform !== "function") return null;
+  const budget = readV2ContextBudget(undefined, hostBuffer(modern ? V2_DEFAULT_BUFFER : 20_000));
+  return domain.transform((editor) => {
+    if (budget) applyV2ContextBudget(modern ? { provider: editor.provider, model: editor } : editor, budget);
+    snapshot.capture(editor);
+  });
 }
 
 function hasUsableWindow(limit) {

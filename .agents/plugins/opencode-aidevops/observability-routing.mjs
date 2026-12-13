@@ -91,7 +91,13 @@ export function rememberRoutingFeedback(
   }
 }
 
-export function consumeRoutingDecision(msg) {
+export function consumeRoutingDecision(msg, observed) {
+  // A matched V2 step already owns its observation. It must neither enqueue
+  // nor displace a pending, unkeyed V1 choice, including on replay.
+  if (observed) {
+    const decision = normalizeRoutingDecision(observed);
+    return { ...decision, population: routingPopulation(msg, decision) };
+  }
   const queue = routingDecisions.get(msg.sessionID) || [];
   const decision = queue.shift();
   if (queue.length === 0) routingDecisions.delete(msg.sessionID);

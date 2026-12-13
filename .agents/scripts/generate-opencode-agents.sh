@@ -40,6 +40,12 @@ Usage: generate-opencode-agents.sh [help|--help|-h]
 Generate the legacy OpenCode agent configuration. With no arguments, the
 generator updates the configured OpenCode files. Help and argument validation
 are observational and complete before any files are changed.
+
+Build+ is the default interactive coordinator. Specialist worker profiles stay
+registered as primary but are hidden from the picker. Set
+AIDEVOPS_SPECIALIST_VISIBILITY=show during generation and host launch to restore
+the specialist picker; unset it and regenerate to hide them again. Restart the
+host after configuration changes. Same-name operator profiles are preserved.
 EOF
 	return 0
 }
@@ -408,13 +414,13 @@ fi
 
 echo ""
 echo -e "${GREEN}Done!${NC}"
-echo "  Primary agents: Auto-discovered from ~/.aidevops/agents/*.md (Tab-switchable)"
+echo "  Coordinator: Build+ (specialist worker profiles remain directly addressable)"
 echo "  Subagents: $subagent_count auto-discovered from subfolders (@mentionable)"
 echo "  Instructions: ~/.aidevops/agents/AGENTS.md (auto-loaded every session)"
 echo "  Global rules: ~/.config/opencode/AGENTS.md (version check + pre-edit)"
 echo ""
-echo "Tab order: Build+ → (alphabetical)"
-echo "  Note: Plan+ and AI-DevOps consolidated into Build+ (available as @plan-plus, @aidevops)"
+echo "Explore specialist guides: ~/.aidevops/agents/scripts/subagent-index-helper.sh profiles"
+echo "  Optional: regenerate and launch with AIDEVOPS_SPECIALIST_VISIBILITY=show for the expanded selector."
 echo ""
 echo "MCP Loading Strategy:"
 echo "  - Eager MCPs: Start at launch when explicitly categorized"
@@ -422,7 +428,7 @@ echo "  - Lazy MCPs: Start on-demand via subagents (default policy)"
 echo "  - Use 'mcp-index-helper.sh search <query>' to discover tools on-demand"
 echo "  - Subagents enable specific MCPs via frontmatter tools: section"
 echo ""
-echo "To add a new primary agent: Create ~/.aidevops/agents/{name}.md"
+echo "To add a personal agent, use your OpenCode agent configuration."
 echo "To add a new subagent: Create ~/.aidevops/agents/{folder}/{name}.md"
 echo ""
 echo "Restart OpenCode to load new configuration."

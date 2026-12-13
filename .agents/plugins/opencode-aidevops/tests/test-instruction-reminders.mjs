@@ -3,11 +3,51 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createInstructionReminderCompactor, extractInstructionSources } from "../instruction-reminders.mjs";
+import { compactV2Reminders } from "../v2-instruction-reminders.mjs";
 
 const GUIDE = "# Guide\nRule one.\nRule two.\n";
 const LOADED = "/home/user/.aidevops/agents/AGENTS.md";
 const REPO_COPY = "/repo/.agents/AGENTS.md";
 const OTHER = "/repo/.agents/tools/AGENTS.md";
+
+test("V2 factors only native single-document copies still present in this request", () => {
+  const body = GUIDE.repeat(20);
+  const text = `Instructions from: ${REPO_COPY}\n${body}`;
+  const loaded = `Instructions from: ${LOADED}\n${body}`;
+  const metadata = { instruction: { paths: [REPO_COPY] } };
+  const reminder = { role: "user", metadata, content: [{ type: "text", text }] };
+  const joined = { text: `prefix\n${loaded}`, metadata: { experimental: { instructions: [{ text: loaded }] } } };
+  const [result] = compactV2Reminders([joined], [reminder]);
+  assert.ok(result.content[0].text.includes(LOADED));
+  assert.ok(result.content[0].text.includes(REPO_COPY));
+  assert.equal(reminder.content[0].text, text);
+  assert.equal(compactV2Reminders([], [reminder])[0], reminder);
+  for (const other of [
+    { ...reminder, metadata: undefined },
+    { ...reminder, role: "assistant" },
+    { ...reminder, metadata: { instruction: { paths: [OTHER] } } },
+    { ...reminder, content: text.trimEnd() },
+    { ...reminder, content: [...reminder.content, { type: "text", text: "extra" }] },
+  ]) assert.equal(compactV2Reminders([loaded], [other])[0], other);
+  assert.equal(compactV2Reminders([{ ...joined, text: "removed" }], [reminder])[0], reminder);
+});
+
+test("2.4.6 joins two guides inside a single delivered core instruction entry", () => {
+  const body = GUIDE.repeat(20);
+  const document = `Instructions from: ${LOADED}\n${body}`;
+  const entry = `${document}\n\nInstructions from: /repo/AGENTS.md\nDifferent local rules.\n`;
+  const message = { role: "user", metadata: { instruction: { paths: [REPO_COPY] } },
+    content: `Instructions from: ${REPO_COPY}\n${body}` };
+  function project(source, key = "core/instructions", text = source) {
+    const metadata = { experimental: { instructions: [{ key, text: source }] } };
+    return compactV2Reminders([{ text: `prefix\n${text}\nsuffix`, metadata }], [message])[0];
+  }
+  assert.ok(project(entry).content.includes(LOADED));
+  assert.equal(project(entry, "another-plugin"), message);
+  assert.equal(project(entry, "core/instructions", document), message);
+  assert.equal(project(entry.replace("Rule one.", "Rule one. ")), message);
+  assert.equal(project(entry.replace("\n\nInstructions", "\nInstructions")), message);
+});
 
 function files(map) {
   return (path) => {

@@ -370,6 +370,7 @@ Use a 4px base with an 8px rhythm:
 - **Command pills:** Menlo in cyan on the code surface, copy affordance on the right, extra right padding.
 - **Provider and integration cards:** group by auth or service family, show provider/account counts, render recommendations with an explicit thumbs-up badge plus text, and keep connection controls metadata-only until audited write routes exist.
 - **Terminal session status glyphs:** show ⚪ from the first submitted root-session message and preserve it through descriptive title generation, 🔴 while retrying after errors, 🟡 when a permission decision is required, and 🟢 when the root session is awaiting input. Retain the descriptive title and opt-out so colour is never the only status affordance; keep glyphs out of stored session titles so issue/PR prefixes remain first in search results.
+- **Session addresses:** place one copyable `· @abc123` after the subject, outside any display truncation. Use the root session ID's last six characters in lowercase. Where the host cannot rename a conversation, show the address in the session-start label and session list instead.
 
 ### Secrets and Vault access
 
@@ -472,6 +473,16 @@ Don't:
   distinguish view-only changes from authoritative geometry configuration.
 - Exports and verification state remain explicit. Missing outputs are unavailable,
   not fabricated download links or an implication of production certification.
+
+## Interactive agent selection
+
+Build+ is the single default interactive coordinator across domains. Generated
+specialist profiles stay available to direct workers but are hidden from the
+OpenCode picker unless `AIDEVOPS_SPECIALIST_VISIBILITY=show` is set during
+generation and launch. Preserve operator profiles and native fallback; do not
+turn catalogue discovery into a mandatory domain-selection screen. See
+`.agents/reference/interactive-capabilities.md` for the portable catalogue and
+unchanged browser, MCP and completion boundaries.
 
 ## Agent Prompt Guide
 

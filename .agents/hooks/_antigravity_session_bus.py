@@ -105,7 +105,10 @@ def publish_presence(event: dict[str, Any], status: str) -> dict[str, Any] | Non
     repo, branch, worktree, token = _resolve_metadata(existing, cwd, pid, now_epoch)
     last_input = _first_line(event.get("lastUserInput"), 120)
     prev_title = str((existing or {}).get("title") or "")
-    title = (prev_title or last_input or f"Antigravity {session_id[-6:]}")[:200]
+    # SessionStart often precedes the first input. Do not pin the placeholder
+    # forever, or replace a meaningful first title on every subsequent turn.
+    placeholder = f"Antigravity {session_id[-6:]}"
+    title = (prev_title if prev_title and prev_title != placeholder else last_input or placeholder)[:200]
     issue, pr = parse_refs(f"{title} {branch}")
     handle = derive_handle(repo, worktree or cwd, session_id, issue, pr)
 

@@ -397,7 +397,9 @@ _recall_search_db() {
 
 	# Retrieval feedback loop: blend BM25 relevance with usefulness_score.
 	# bm25() returns negative values (more negative = more relevant).
-	# usefulness_score is 0.0+ (higher = more useful in practice).
+	# Deflate automatic supervisor bookkeeping, not personal observations.
+	# Keep it searchable (including auto-only searches), and do not penalise
+	# a record once explicit positive usefulness evidence exists.
 	# Blended score: bm25 - (usefulness_score * 0.3)
 	#   The 0.3 lambda weight means a memory with usefulness_score=3.0 gets
 	#   a 0.9-point boost — enough to promote proven-useful results by ~1-2
@@ -422,7 +424,13 @@ SELECT
     COALESCE(latest_truth.replacement_id, '') as replacement_id,
     COALESCE(superseded_by.id, '') as superseded_by,
     bm25(learnings) as bm25_score,
-    (bm25(learnings) - (COALESCE(learning_access.usefulness_score, 0.0) * 0.3)) as score
+    (bm25(learnings) * CASE
+        WHEN learning_access.auto_captured = 1 AND COALESCE(learning_access.usefulness_score, 0.0) <= 0
+             AND ((learnings.type = 'CONTEXT' AND learnings.content LIKE 'Session review for batch %')
+                  OR (learnings.type = 'WORKING_SOLUTION' AND learnings.content LIKE 'Batch release succeeded:%'
+                      AND learnings.tags LIKE '%supervisor%'))
+        THEN 0.25 ELSE 1.0 END
+      - (COALESCE(learning_access.usefulness_score, 0.0) * 0.3)) as score
 FROM learnings
 INNER JOIN observations observation ON observation.observation_id = 'obs_learning_' || learnings.id
 LEFT JOIN learning_access ON learnings.id = learning_access.id
@@ -438,7 +446,7 @@ $entity_fts_join
 WHERE learnings MATCH :query $extra_filters $auto_join_filter $entity_fts_where
 AND observation.status = 'active'
 AND (observation.expires_at IS NULL OR observation.expires_at > datetime('now'))
-ORDER BY score
+ORDER BY score, learnings.created_at DESC, learnings.id
 LIMIT $limit;
 EOF
 }
@@ -1104,29 +1112,39 @@ _feedback_store_outcome() {
 	local reward="$2"
 	local signal="$3"
 
-	db "$MEMORY_DB" <<EOF
+	db -bail "$MEMORY_DB" <<EOF || return 1
+BEGIN IMMEDIATE;
 INSERT INTO learning_access (id, last_accessed_at, access_count, usefulness_score)
 VALUES ('$escaped_id', datetime('now'), 0, MAX(-5.0, $reward))
 ON CONFLICT(id) DO UPDATE SET
     usefulness_score = MAX(-5.0, COALESCE(usefulness_score, 0.0) + $reward);
-INSERT OR IGNORE INTO observation_outcomes (
-    outcome_id, observation_id, outcome_kind, outcome_value, details, recorded_at
-)
-VALUES (
-    'out_feedback_${escaped_id}_' || strftime('%Y%m%d%H%M%f', 'now'),
-    'obs_learning_$escaped_id',
-    CASE '$signal'
+-- The natural key also includes recorded_at. Reserve the next millisecond
+-- under the same writer lock if concurrent feedback shares a clock tick.
+WITH feedback(kind) AS (
+    SELECT CASE '$signal'
         WHEN 'cited' THEN 'helpful_recall'
         WHEN 'reused' THEN 'verified_reuse'
         WHEN 'dead_end' THEN 'rejected'
         WHEN 'false' THEN 'correction'
         WHEN 'debunked' THEN 'correction'
         ELSE 'retrieval_feedback'
-    END,
-    $reward, 'signal=${signal:-custom}', strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-);
+    END
+)
+INSERT INTO observation_outcomes (
+    outcome_id, observation_id, outcome_kind, outcome_value, details, recorded_at
+)
+SELECT 'out_feedback_${escaped_id}_' || lower(hex(randomblob(12))),
+       'obs_learning_$escaped_id', kind, $reward, 'signal=${signal:-custom}',
+       MAX(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), COALESCE((
+           SELECT strftime('%Y-%m-%dT%H:%M:%fZ', recorded_at, '+0.001 seconds')
+           FROM observation_outcomes
+           WHERE observation_id = 'obs_learning_$escaped_id' AND outcome_kind = feedback.kind
+           ORDER BY recorded_at DESC LIMIT 1
+       ), ''))
+FROM feedback;
+SELECT usefulness_score FROM learning_access WHERE id = '$escaped_id';
+COMMIT;
 EOF
-	db "$MEMORY_DB" "SELECT COALESCE(usefulness_score, 0.0) FROM learning_access WHERE id = '$escaped_id';" 2>/dev/null || printf '0.0'
 	return 0
 }
 
@@ -1148,7 +1166,7 @@ cmd_feedback() {
 	local reward=""
 	reward=$(_feedback_resolve_reward "$custom_value" "$signal") || return 1
 	local new_score=""
-	new_score=$(_feedback_store_outcome "$escaped_id" "$reward" "$signal")
+	new_score=$(_feedback_store_outcome "$escaped_id" "$reward" "$signal") || return 1
 
 	if [[ -n "$signal" ]]; then
 		log_success "Feedback recorded: $memory_id signal=$signal reward=$reward (score now: $new_score)"

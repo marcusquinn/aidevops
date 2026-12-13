@@ -41,10 +41,18 @@ const repoName = (record) => String(record.repo || "").split("/").pop();
 
 // GH#37630: `@xxxxxx` is the session-ID tail shown in session titles; a bare
 // tail of 6+ characters also matches, after the repo and worktree tiers.
-function matchesSessionTail(record, query, requireAt) {
-  const match = /^(@?)([a-z0-9]{6,})$/i.exec(query);
-  if (!match || (requireAt && !match[1])) return false;
-  return String(record.session_id || "").toLowerCase().endsWith(match[2].toLowerCase());
+const EXPLICIT_ADDRESS = /^@[a-z0-9]{6,}$/i;
+function matchesSessionTail(record, tail) {
+  return String(record.session_id || "").toLowerCase().endsWith(tail.toLowerCase());
+}
+
+// Do not fall back to a title mention, or silently pick the other session
+// when an explicit address collides with the sender's own ID.
+function addressResult(records, query, selfID) {
+  const tail = query.slice(1);
+  const found = records.filter((record) => matchesSessionTail(record, tail));
+  if (!found.length) return { error: `no live session matches "${query}"; run list to see sessions` };
+  return tierResult(found, query, found.length === 1 ? selfID : "");
 }
 
 // Exact tiers first; the first tier with any match wins. Several matches in
@@ -52,12 +60,11 @@ function matchesSessionTail(record, query, requireAt) {
 const TARGET_TIERS = [
   (record, query) => record.session_id === query,
   (record, query) => sameText(record.handle, query),
-  (record, query) => matchesSessionTail(record, query, true),
   (record, query) => matchesNumber(/^(?:issue\s*|gh)?#(\d+)$/i, query, record.issue),
   (record, query) => matchesNumber(/^pr\s*#?(\d+)$/i, query, record.pr),
   matchesWorktree,
   (record, query) => sameText(record.repo, query) || sameText(repoName(record), query),
-  (record, query) => matchesSessionTail(record, query, false),
+  (record, query) => /^[a-z0-9]{6,}$/i.test(query) && matchesSessionTail(record, query),
   (record, query) => query.length >= 4 && String(record.title || "").toLowerCase().includes(query.toLowerCase()),
 ];
 
@@ -107,6 +114,7 @@ export function resolveTarget(records, to, selfID = "", { root = busRoot() } = {
   const query = String(to || "").trim();
   if (!query) return { error: "missing target: pass `to` (session ID, @id, handle, #issue, PR#n, repo, worktree or channel:<app>:<channel>)" };
   if (isChannelTarget(query)) return channelResult(records, query, selfID, root);
+  if (EXPLICIT_ADDRESS.test(query)) return addressResult(records, query, selfID);
   for (const matches of TARGET_TIERS) {
     const found = records.filter((record) => matches(record, query));
     if (found.length > 0) return tierResult(found, query, selfID);
@@ -131,9 +139,9 @@ function worktreeContains(record, path) {
 }
 
 function whoPredicate(query, cwd) {
+  if (EXPLICIT_ADDRESS.test(query)) return (record) => matchesSessionTail(record, query.slice(1));
   const checks = [
     (record) => record.session_id === query || sameText(record.handle, query),
-    (record) => matchesSessionTail(record, query, true),
     (record) => sameText(record.repo, query) || sameText(repoName(record), query),
   ];
   const issue = /^(?:issue\s*|gh)?#(\d+)$/i.exec(query);

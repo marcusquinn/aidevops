@@ -28,14 +28,42 @@ class OwnerTests(unittest.TestCase):
         with patch.dict(os.environ, {"PATH": "/nonexistent"}):
             self.assertEqual(OWNER.process_start(os.getpid()), expected)
 
-    def test_exited_real_process_is_dead(self):
+    def _dead_identity(self):
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
         try:
             identity = OWNER.capture(child.pid)
         finally:
             child.terminate()
             child.wait(timeout=5)
+        return identity
+
+    def test_exited_real_process_is_dead(self):
+        identity = self._dead_identity()
         self.assertEqual(OWNER.observe(identity)["reason"], "process-absent")
+
+    def test_live_detached_publisher_keeps_dead_launcher_live(self):
+        # GH#42820: the launcher died; the signal-immune publisher still runs.
+        executor = self._dead_identity()
+        executor["publisher"] = OWNER.capture(os.getpid())
+        self.assertEqual(OWNER.observe(executor),
+                         {"state": "live", "reason": "detached-publisher-alive"})
+
+    def test_dead_publisher_and_launcher_are_dead(self):
+        executor = self._dead_identity()
+        executor["publisher"] = self._dead_identity()
+        self.assertEqual(OWNER.observe(executor)["state"], "dead")
+
+    def test_publisher_never_changes_live_launcher_or_proves_death(self):
+        live = OWNER.capture(os.getpid())
+        live["publisher"] = self._dead_identity()
+        self.assertEqual(OWNER.observe(live)["state"], "live")
+        executor = self._dead_identity()
+        for publisher in ({}, {"host_id": "foreign", "pid": os.getpid(), "started_at": "x"}, "bad"):
+            executor["publisher"] = publisher
+            self.assertEqual(OWNER.observe(executor)["state"], "unknown")
+        executor["publisher"] = OWNER.capture(os.getpid())
+        with patch.object(OWNER.os, "kill", side_effect=PermissionError):
+            self.assertEqual(OWNER.observe(executor)["state"], "unknown")
 
     def test_pid_reuse_is_not_live(self):
         identity = OWNER.capture(os.getpid())
