@@ -24,6 +24,7 @@ from lib.antigravity_plugin_fs import (  # noqa: E402
     read_version,
     write_changed,
 )
+from lib.antigravity_skills_manifest import reconcile_codex_skill_excludes  # noqa: E402
 from lib.antigravity_plugin_render import (  # noqa: E402
     MAX_RULE_BYTES,
     PLUGIN_LOGO_SVG,
@@ -165,7 +166,13 @@ def _sync_sidecars(plugin_dir: Path, agents: Path, expected: set[Path]) -> int:
     return 1
 
 
-def install_plugin(plugin_dir: Path, agents: Path, version: str = "") -> dict[str, int]:
+def install_plugin(
+    plugin_dir: Path,
+    agents: Path,
+    version: str = "",
+    *,
+    codex_skills_dir: Path | None = None,
+) -> dict[str, int]:
     """Install or reconcile the Antigravity aidevops plugin without touching config.json."""
     agents = agents.expanduser().absolute()
     if not agents.is_dir() or not (agents / "AGENTS.md").is_file():
@@ -191,6 +198,9 @@ def install_plugin(plugin_dir: Path, agents: Path, version: str = "") -> dict[st
     sidecar_count = _sync_sidecars(plugin_dir, agents, expected)
 
     prune_stale_files(plugin_dir, expected)
+    if plugin_dir.parent.name == "plugins":
+        skills_home = codex_skills_dir if codex_skills_dir is not None else (Path.home() / ".agents/skills")
+        reconcile_codex_skill_excludes(plugin_dir.parent.parent, skills_home, enabled=skill_count > 0)
     print(
         f"Antigravity: reconciled aidevops plugin in {plugin_dir} "
         f"({agent_count} agents, {skill_count} skills, {sidecar_count} sidecars)"

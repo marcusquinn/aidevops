@@ -239,6 +239,7 @@ def render_skill_file(name: str, source_path: Path, agents: Path) -> str:
         "---\n"
         f"name: {name}\n"
         f"description: {json.dumps(description)}\n"
+        "disable-model-invocation: true\n"
         "---\n\n"
         f"Read `{source_path}` and execute that workflow for the user's request.\n"
         f"Follow `{agents / 'AGENTS.md'}` and `{agents / 'aidevops/recommendations.md'}`.\n"
