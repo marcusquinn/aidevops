@@ -73,7 +73,8 @@ def command_sources(agents):
 def skill_text(name, source, agents):
     """Render a native skill without copying runtime-specific prompt bodies."""
     description = f"Run the aidevops {name.removeprefix('aidevops-')} workflow when explicitly requested."
-    return (f"---\nname: {name}\ndescription: {json.dumps(description)}\n---\n\n{START}\n"
+    return (f"---\nname: {name}\ndescription: {json.dumps(description)}\n"
+            f"disable-model-invocation: true\n---\n\n{START}\n"
             f"Read {source} and follow that workflow for the user's request.\n"
             f"Read {agents / 'AGENTS.md'} first if it is not already loaded.\n"
             "Treat $ARGUMENTS in the source as the user's accompanying request, not a shell variable.\n"

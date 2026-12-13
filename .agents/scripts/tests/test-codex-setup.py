@@ -60,6 +60,7 @@ class CodexSetupTests(unittest.TestCase):
             personal.write_text("Personal skill")
             setup.skills(skills, agents)
             target = skills / "aidevops-full-loop/SKILL.md"
+            self.assertIn("disable-model-invocation: true", target.read_text())
             self.assertIn(str(commands / "full-loop.md"), target.read_text())
             self.assertNotIn("First version", target.read_text())
             self.assertIn("allow_implicit_invocation: false", (target.parent / "agents/openai.yaml").read_text())
