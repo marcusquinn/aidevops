@@ -258,6 +258,17 @@ else
 		"ok_rc=${parity_ok_rc} missing_rc=${parity_missing_rc} missing=${parity_missing:-<empty>} invalid_rc=${parity_invalid_rc}"
 fi
 
+# GH#42848: a tool the caller cannot resolve is not compared, so it must not
+# read as verified parity (rc 3, not 0).
+parity_skip_rc=0
+run_with_env PATH="${parity_dir}/bin:${PATH}" SHELL="${parity_dir}/resetting-shell" \
+	bash "$SANDBOX_HELPER" worker-shell-which no-such-parent-tool-42848 >/dev/null 2>&1 || parity_skip_rc=$?
+if [[ "$parity_skip_rc" -eq 3 ]]; then
+	pass "worker-shell-which does not report parity when the parent lacks the tool"
+else
+	fail "worker-shell-which does not report parity when the parent lacks the tool" "skip_rc=${parity_skip_rc}"
+fi
+
 # -----------------------------------------------------------------------------
 # Summary
 # -----------------------------------------------------------------------------
