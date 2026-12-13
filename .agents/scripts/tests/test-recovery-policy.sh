@@ -508,6 +508,10 @@ gh() {
 			jq -nc '{state:"open",assignees:[],number:7}'
 			return 0
 			;;
+		"api repos/owner/repo/issues/7 --jq .body // \"\"")
+			cat "${SPLIT_DIR}/parent-body" 2>/dev/null || true
+			return 0
+			;;
 		"api --paginate repos/owner/repo/issues/7/comments?per_page=100")
 			jq -s '.' "${SPLIT_DIR}/comments.jsonl"
 			return 0
@@ -640,6 +644,20 @@ test_apply_split() {
 		status=0
 	fi
 	print_result "apply-split ignores a closed split and files a round-2 split" "$status"
+
+	# GH#42846: legacy split (brief-owner section + open edge, no marker) is reused.
+	status=1
+	_split_reset
+	printf 'Intro\n<!-- aidevops:brief-owner-section id=session-cap-split-7 -->\nContinuation parts: #50\n' >"${SPLIT_DIR}/parent-body"
+	jq -nc '{id:9050,number:50,state:"open",body:"continuation"}' >"${SPLIT_DIR}/edges.jsonl"
+	if _apply_split &&
+		[[ "$(_count '^issue create' "${SPLIT_DIR}/calls.log")" -eq 0 ]] &&
+		[[ "$(wc -l <"${SPLIT_DIR}/edges.jsonl")" -eq 1 ]] &&
+		[[ "$(wc -l <"${SPLIT_DIR}/comments.jsonl")" -eq 1 ]] &&
+		jq -e '.body | startswith("<!-- aidevops:recovery-policy:session_cap_split:7 -->\nSplit task: #50")' "${SPLIT_DIR}/comments.jsonl" >/dev/null; then
+		status=0
+	fi
+	print_result "apply-split reuses a legacy unmarked split and posts only the receipt" "$status"
 
 	status=1
 	_split_reset

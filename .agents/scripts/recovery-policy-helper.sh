@@ -228,7 +228,37 @@ _rp_find_split() {
 	fi
 	found=$(gh api -X GET search/issues -f q="repo:${repo} is:issue in:body \"session_cap_split:${parent}\"" 2>/dev/null |
 		jq -r --arg m "$marker" '[.items[] | select((.body // "") | gsub("^\\s+"; "") | startswith($m)) | .number] | sort | first // empty') || found=""
+	if [[ "$found" =~ ^[1-9][0-9]*$ ]]; then
+		printf '%s\n' "$found"
+		return 0
+	fi
+	# GH#42846: legacy split written before public markers existed: a brief-owner
+	# section session-cap-split-<parent> naming an open native blocked_by edge.
+	found=$(_rp_find_legacy_split "$repo" "$parent")
 	[[ "$found" =~ ^[1-9][0-9]*$ ]] && printf '%s\n' "$found"
+	return 0
+}
+
+# Print the lowest open blocked_by edge named in the parent's legacy
+# session-cap-split brief-owner section, or nothing.
+_rp_find_legacy_split() {
+	local repo="$1"
+	local parent="$2"
+	local body="" edges="" section="" mark=""
+	mark="<!-- aidevops:brief-owner-section id=session-cap-split-${parent} -->"
+	body=$(gh api "repos/${repo}/issues/${parent}" --jq '.body // ""' 2>/dev/null) || return 0
+	[[ "$body" == *"$mark"* ]] || return 0
+	section="${body#*"$mark"}"
+	section="${section%%<!-- aidevops:brief-owner-section*}"
+	edges=$(gh api "repos/${repo}/issues/${parent}/dependencies/blocked_by" 2>/dev/null) || return 0
+	local open_edge=""
+	while IFS= read -r open_edge; do
+		[[ "$open_edge" =~ ^[1-9][0-9]*$ ]] || continue
+		if grep -Eq "#${open_edge}([^0-9]|$)" <<<"$section"; then
+			printf '%s\n' "$open_edge"
+			return 0
+		fi
+	done < <(printf '%s' "$edges" | jq -r '[.[] | select(.state == "open") | .number] | sort | .[]' 2>/dev/null)
 	return 0
 }
 
