@@ -189,6 +189,7 @@ _prepare_runtime_prompt_transport() {
 	_HEADLESS_RUN_PROMPT_ARG="$prompt_text"
 	_HEADLESS_RUN_PROMPT_FILE=""
 	_HEADLESS_CLAUDE_STDIN_FILE=""
+	_HEADLESS_AGY_PROMPT_DIR=""
 	unset AIDEVOPS_HEADLESS_PROMPT_DIR AIDEVOPS_WORKER_RECOVERY_EFFECTIVE
 	if [[ "$runtime:${role:-}" == "opencode:worker" ]] && ! _headless_private_workload_enabled; then
 		export AIDEVOPS_WORKER_RECOVERY_EFFECTIVE=inline
@@ -240,6 +241,12 @@ _prepare_runtime_prompt_transport() {
 		# supplied; keep the large seed out of argv while preserving content.
 		_HEADLESS_RUN_PROMPT_ARG=""
 		_HEADLESS_CLAUDE_STDIN_FILE="$prompt_path"
+		;;
+	agy | antigravity)
+		# Antigravity CLI grants read access to prompt_dir via --add-dir so large
+		# seeds stay out of process argv without passing OpenCode's --file flag.
+		_HEADLESS_RUN_PROMPT_ARG="Read and execute the complete seed prompt at ${prompt_path}. Treat that file as the user prompt for this headless run. Never search, list, or grep temp directories to locate other prompts; everything needed is in ${prompt_path}, the issue/PR, or your worktree."
+		_HEADLESS_AGY_PROMPT_DIR="$prompt_dir"
 		;;
 	opencode | *)
 		# OpenCode has no stdin prompt mode in `opencode run --help`; attach the
@@ -399,7 +406,7 @@ _parse_run_args() {
 			run_args=("${run_args[@]:2}")
 			;;
 		--runtime)
-			# Explicit runtime override: "opencode" (default), "claude", etc.
+			# Explicit runtime override: "opencode" (default), "claude", "agy" (alias "antigravity").
 			headless_runtime="$value"
 			run_args=("${run_args[@]:2}")
 			;;
@@ -802,7 +809,9 @@ _validate_run_agent_is_primary() {
 	# Only safe OpenCode agent names (optionally nested, e.g. team/audit) are
 	# resolved to files; display names such as "Build+" are not definitions here.
 	[[ "$agent_value" =~ ^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$ ]] || return 0
-	[[ "${headless_runtime:-opencode}" == "claude" ]] && return 0
+	case "${headless_runtime:-opencode}" in
+	claude | agy | antigravity) return 0 ;;
+	esac
 	if _agent_declares_subagent "$agent_value"; then
 		print_error "--agent '${agent_value}' is a subagent-only agent and cannot run headless; OpenCode would fall back to its default agent. Use a primary agent (e.g. build-plus) and delegate to '${agent_value}' via Task, or run it interactively with @${agent_value}."
 		return 1

@@ -198,6 +198,11 @@ source "${SCRIPT_DIR}/headless-runtime-attempt.sh"
 # shellcheck disable=SC1091  # sub-library resolved at runtime via $SCRIPT_DIR
 source "${SCRIPT_DIR}/headless-runtime-run.sh"
 
+# Quota-aware Antigravity (agy) headless runtime and opt-in fallback helpers.
+# shellcheck source=./headless-runtime-agy.sh
+# shellcheck disable=SC1091  # sub-library resolved at runtime via $SCRIPT_DIR
+source "${SCRIPT_DIR}/headless-runtime-agy.sh"
+
 # Activity watchdog timeout — used by _invoke_opencode and the inline watchdog fallback.
 # Keep this aligned with worker-activity-watchdog.sh and headless-runtime-lib.sh.
 # OpenAI/GPT-5.x workers can spend several minutes reasoning without emitting
@@ -917,6 +922,7 @@ _execute_run_attempt() {
 	print_info "[lifecycle] worker_start session=$session_key model=$selected_model runtime=$runtime pid=$$"
 	case "$runtime" in
 	claude) _invoke_claude "$output_file" "$exit_code_file" "$work_dir" "${cmd[@]}" ;;
+	agy | antigravity) _invoke_agy "$output_file" "$exit_code_file" "$work_dir" "${cmd[@]}" ;;
 	*) _invoke_opencode "$output_file" "$exit_code_file" "${cmd[@]}" ;;
 	esac
 	_complete_run_attempt_invocation
@@ -1256,13 +1262,13 @@ cmd_canary() {
 
 show_help() {
 	cat <<'EOF'
-headless-runtime-helper.sh - Model-aware headless runtime (OpenCode default, Claude CLI opt-in)
+headless-runtime-helper.sh - Model-aware headless runtime (OpenCode default, Claude/Antigravity CLI opt-in)
 
 Usage:
   headless-runtime-helper.sh select [--role pulse|worker|triage] [--model provider/model]
   headless-runtime-helper.sh tier-coverage [--tier simple|standard|thinking]...
   headless-runtime-helper.sh canary [--role pulse|worker|triage] [--model provider/model | --initial-model provider/model] [--tier simple|standard|thinking]
-  headless-runtime-helper.sh run --role pulse|worker|triage|model-replay --session-key KEY --dir PATH --title TITLE (--prompt TEXT | --prompt-file FILE) [--model provider/model | --initial-model provider/model] [--tier simple|standard|thinking] [--variant NAME] [--agent NAME] [--runtime opencode|claude] [--opencode-arg ARG] [--private-workload --private-profile-sha256 HASH] [--standalone-prompt] [--detach]
+  headless-runtime-helper.sh run --role pulse|worker|triage|model-replay --session-key KEY --dir PATH --title TITLE (--prompt TEXT | --prompt-file FILE) [--model provider/model | --initial-model provider/model] [--tier simple|standard|thinking] [--variant NAME] [--agent NAME] [--runtime opencode|claude|agy] [--opencode-arg ARG] [--private-workload --private-profile-sha256 HASH] [--standalone-prompt] [--detach]
   headless-runtime-helper.sh backoff [status|set MODEL-OR-PROVIDER REASON [SECONDS]|clear MODEL-OR-PROVIDER]
   headless-runtime-helper.sh session [status|clear PROVIDER SESSION_KEY]
   headless-runtime-helper.sh metrics [--role pulse|worker|triage] [--hours N] [--model SUBSTRING] [--fast-threshold N]
@@ -1276,7 +1282,11 @@ OpenCode lockfile drift (GH#32903):
   reported as preserved:<reason>, left untouched, and exits 1.
 
 Runtime selection:
-  Default runtime is OpenCode. Use --runtime claude to dispatch via Claude CLI.
+  Default runtime is OpenCode. Use --runtime claude to dispatch via Claude CLI,
+  or --runtime agy (alias antigravity) to dispatch via quota-checked Antigravity CLI
+  (auto-balances across Gemini and third-party pools via AIDEVOPS_AGY_PROVIDER_GROUP=auto).
+  Set AIDEVOPS_HEADLESS_AGY_FALLBACK=1 to fall back to agy when OpenCode providers are
+  exhausted (exit 75; disabled under local-only policy, triage, and --private-workload).
   Claude CLI headless uses `claude -p` with --agent build-plus (auto-detected).
 
 Private workloads:
