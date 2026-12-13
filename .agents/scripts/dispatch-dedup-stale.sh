@@ -28,6 +28,7 @@ _DDS_KIND_DRAFT="draft_checkpoint"
 _DDS_KIND_READY="ready"
 _DDS_KIND_READY_FAILED="ready_failed"
 _DDS_KIND_LINKED_AMBIGUOUS="linked_ambiguous"
+_DDS_KIND_DRAFT_SET="draft_checkpoint_set"
 _DDS_CLOSING_REFERENCE_PAGE_SIZE=100
 STALE_RECOVERY_OPEN_PR_SCAN_LIMIT="${STALE_RECOVERY_OPEN_PR_SCAN_LIMIT:-1000}"
 
@@ -618,8 +619,36 @@ _stale_recovery_linked_pr_rows() {
 }
 
 #######################################
+# GH#42868: classify a multi-PR link set. Prints
+# "primary|draft_checkpoint_set|A,B" when every linked PR is an open,
+# unprotected worker draft (primary prefers the default-branch base, then the
+# lowest number); prints nothing otherwise (caller keeps linked_ambiguous).
+# Args: $1 open PR json, $2 newline PR numbers, $3 default base branch
+#######################################
+_stale_recovery_draft_set() {
+	local open_pr_json="$1"
+	local pr_numbers="$2"
+	local default_base="${3:-}"
+	printf '%s' "$open_pr_json" | jq -r --arg numbers "$pr_numbers" \
+		--argjson held '["hold-for-review","no-auto-dispatch","needs-maintainer-review"]' \
+		--arg base "$default_base" --arg kind "$_DDS_KIND_DRAFT_SET" '
+		def names: [.labels[]?.name];
+		def protected: names | any(. as $n | ($held | index($n)) != null or $n == "origin:" + "interactive");
+		def worker_owned: names | any(. == "origin:worker" or . == "origin:worker-takeover");
+		($numbers | split("\n") | map(select(length > 0) | tonumber)) as $set |
+		[.[] | select(.number as $n | ($set | index($n)) != null)] as $rows |
+		if ($rows | length) > 1 and ($rows | length) == ($set | length) and
+			($rows | all(.isDraft == true and worker_owned and (protected | not))) then
+			($rows | sort_by([(if ($base != "" and .baseRefName == $base) then 0 else 1 end), .number])) as $sorted |
+			"\($sorted[0].number)|\($kind)|\($sorted | map(.number) | sort | map(tostring) | join(","))"
+		else "" end' 2>/dev/null
+	return $?
+}
+
+#######################################
 # Classify an open PR referencing this issue for stale recovery.
-# Output: "number|ready|ready_failed|draft_checkpoint|protected_draft|linked_ambiguous".
+# Output: "number|ready|ready_failed|draft_checkpoint|protected_draft|linked_ambiguous|draft_checkpoint_set"
+# (draft_checkpoint_set carries a third field: comma-separated PR numbers).
 # Args: $1 = issue number, $2 = repo slug
 # Output: PR number (or empty) on stdout
 #######################################
@@ -627,11 +656,12 @@ _stale_recovery_find_open_pr() {
 	local issue_number="$1"
 	local repo_slug="$2"
 	local _open_pr="" _open_pr_json="" _linked_rows="" _exact_pr_numbers=""
+	local _default_base="" _set_result=""
 	local _linked_count=0 _open_pr_count=0 _scan_limit="$STALE_RECOVERY_OPEN_PR_SCAN_LIMIT"
 	[[ "$_scan_limit" =~ ^[1-9][0-9]*$ ]] || _scan_limit=1000
 	_open_pr_json=$(gh pr list --repo "$repo_slug" --state open \
 		--limit "$_scan_limit" \
-		--json number,closingIssuesReferences,isDraft,isCrossRepository,headRefName,labels,body,statusCheckRollup 2>/dev/null) || return 1
+		--json number,closingIssuesReferences,isDraft,isCrossRepository,headRefName,baseRefName,labels,body,statusCheckRollup 2>/dev/null) || return 1
 	_open_pr_count=$(printf '%s' "$_open_pr_json" | jq -er 'length' 2>/dev/null) || return 1
 	# Reaching the bound means authoritative linkage may exist outside this page.
 	[[ "$_open_pr_count" -lt "$_scan_limit" ]] || return 1
@@ -641,8 +671,21 @@ _stale_recovery_find_open_pr() {
 		return 0
 	}
 	_linked_count=$(printf '%s\n' "$_linked_rows" | grep -c . 2>/dev/null || true)
-	if [[ "$_linked_count" -ne 1 || "$_linked_rows" == *"|ambiguous"* ]]; then
+	if [[ "$_linked_rows" == *"|ambiguous"* ]]; then
 		printf '%s|%s' "${_linked_rows%%|*}" "$_DDS_KIND_LINKED_AMBIGUOUS"
+		return 0
+	fi
+	if [[ "$_linked_count" -ne 1 ]]; then
+		# GH#42868: several exact links are safe only when every one is an
+		# unprotected worker draft; otherwise keep the ambiguous block.
+		_default_base=$(gh repo view "$repo_slug" --json defaultBranchRef --jq '.defaultBranchRef.name // ""' 2>/dev/null || true)
+		_exact_pr_numbers=$(printf '%s\n' "$_linked_rows" | cut -d'|' -f1)
+		_set_result=$(_stale_recovery_draft_set "$_open_pr_json" "$_exact_pr_numbers" "$_default_base") || return 1
+		if [[ -n "$_set_result" ]]; then
+			printf '%s' "$_set_result"
+		else
+			printf '%s|%s' "${_linked_rows%%|*}" "$_DDS_KIND_LINKED_AMBIGUOUS"
+		fi
 		return 0
 	fi
 	_exact_pr_numbers="${_linked_rows%%|*}"
