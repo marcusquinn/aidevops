@@ -323,20 +323,6 @@ _ci_merge_check_sets() {
 	return 0
 }
 
-# Required contexts for the PR's actual base, falling back to the default
-# branch resolver when the base-aware variant is not loaded (GH#42841).
-# Args: $1=repo slug, $2=PR number
-_ci_repair_resolve_contexts() {
-	local repo_slug="$1"
-	local pr_number="$2"
-	if declare -F _required_contexts_for_pr_base >/dev/null 2>&1; then
-		_required_contexts_for_pr_base "$repo_slug" "$pr_number"
-	else
-		_required_contexts_for_default_branch "$repo_slug"
-	fi
-	return $?
-}
-
 #######################################
 # Normalize exact required-check output for CI repair evidence collection.
 # Args: $1=repo slug, $2=PR number, $3=optional supplied checks JSON
@@ -365,10 +351,17 @@ _ci_repair_required_checks_json() {
 		# promote arbitrary advisory failures when that lookup is unavailable.
 		if declare -F _required_contexts_for_default_branch >/dev/null 2>&1; then
 			# Resolve against the PR's actual base (GH#42841).
-			required_contexts=$(_ci_repair_resolve_contexts "$repo_slug" "$pr_number") || {
-				required_contexts=""
-				evidence_exit=2
-			}
+			if declare -F _required_contexts_for_pr_base >/dev/null 2>&1; then
+				required_contexts=$(_required_contexts_for_pr_base "$repo_slug" "$pr_number") || {
+					required_contexts=""
+					evidence_exit=2
+				}
+			else
+				required_contexts=$(_required_contexts_for_default_branch "$repo_slug") || {
+					required_contexts=""
+					evidence_exit=2
+				}
+			fi
 		fi
 		if [[ -n "$required_contexts" ]]; then
 			all_checks_json=$(gh_pr_checks_exact_json "$repo_slug" "$pr_number" all 2>/dev/null) || all_checks_exit=$?
