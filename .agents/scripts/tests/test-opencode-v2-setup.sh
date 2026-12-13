@@ -199,14 +199,33 @@ jq -e '
 [[ ! -e "$v2_symlink" && ! -L "$v2_symlink" ]]
 [[ -L "$v2_plugins_dir/user-owned" ]]
 jq -e '(.plugins | index("file:///custom/plugin.mjs")) != null' "$config" >/dev/null
-# V2 loads <config>/opencode/AGENTS.md; setup links the framework guide there.
+# V2 loads <config>/opencode/AGENTS.md; setup syncs a stable non-symlink copy
+# of the framework guide there (GH#32498, GH#42862) so bundle swaps with
+# identical content keep a stable realpath/inode and do not re-inject it.
 v2_guide="$HOME/.aidevops/runtimes/opencode-v2/config/opencode/AGENTS.md"
-[[ -L "$v2_guide" && "$(readlink "$v2_guide")" == "$framework_guide" ]] ||
-	{ printf 'V2 config does not link the framework AGENTS.md\n' >&2; exit 1; }
+[[ -f "$v2_guide" && ! -L "$v2_guide" ]] && cmp -s "$framework_guide" "$v2_guide" ||
+	{ printf 'V2 config did not sync a stable regular-file copy of framework AGENTS.md\n' >&2; exit 1; }
+v2_guide_ino_before=$(python3 -c 'import os, sys; print(os.stat(sys.argv[1]).st_ino)' "$v2_guide")
+PATH="$SANDBOX/bin:$PATH" AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_plugins
+v2_guide_ino_after=$(python3 -c 'import os, sys; print(os.stat(sys.argv[1]).st_ino)' "$v2_guide")
+[[ "$v2_guide_ino_before" == "$v2_guide_ino_after" ]] ||
+	{ printf 'identical V2 AGENTS.md was rewritten unnecessarily across setup\n' >&2; exit 1; }
+# Changing framework AGENTS.md updates the unmodified managed copy once.
+printf '# framework guide v2\n' >"$framework_guide"
+PATH="$SANDBOX/bin:$PATH" AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_plugins
+cmp -s "$framework_guide" "$v2_guide" ||
+	{ printf 'managed V2 AGENTS.md did not update when framework guide changed\n' >&2; exit 1; }
+# Editing the managed file turns it into user-owned content that survives updates.
+printf '# user edited guide\n' >"$v2_guide"
+printf '# framework guide v3\n' >"$framework_guide"
+PATH="$SANDBOX/bin:$PATH" AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_plugins
+[[ "$(<"$v2_guide")" == "# user edited guide" ]] ||
+	{ printf 'user-edited V2 AGENTS.md was overwritten\n' >&2; exit 1; }
+# Legacy managed symlinks under ~/.aidevops/ migrate to the stable regular file.
 ln -sfn "$HOME/.aidevops/agents/stale-guide.md" "$v2_guide"
 PATH="$SANDBOX/bin:$PATH" AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_plugins
-[[ "$(readlink "$v2_guide")" == "$framework_guide" ]] ||
-	{ printf 'stale managed V2 AGENTS.md link was not repaired\n' >&2; exit 1; }
+[[ -f "$v2_guide" && ! -L "$v2_guide" ]] && cmp -s "$framework_guide" "$v2_guide" ||
+	{ printf 'stale managed V2 AGENTS.md link was not migrated to regular file\n' >&2; exit 1; }
 custom_v2_root="$SANDBOX/custom-v2-root"
 mkdir -p "$custom_v2_root/config/opencode"
 printf 'user guide\n' >"$custom_v2_root/config/opencode/AGENTS.md"

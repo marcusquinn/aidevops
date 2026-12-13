@@ -382,6 +382,54 @@ else
 	_fail "launcher state/opencode/model.json routing mismatch: $out_state_model"
 fi
 
+# 12. GH#42862: _deploy_stable_opencode_v2_framework_guide + rollback keep
+#     <v2-config>/opencode/AGENTS.md as a regular non-symlink file that skips
+#     rewrites when bundle swaps keep identical AGENTS.md content.
+printf '# Framework Guide v1\n' >"${B1}/AGENTS.md"
+printf '# Framework Guide v1\n' >"${B2}/AGENTS.md"
+V2_GUIDE_STABLE="${STABLE_HOME}/.aidevops/runtimes/opencode-v2/config/opencode/AGENTS.md"
+ln -sfn "${STABLE_HOME}/.aidevops/agents/AGENTS.md" "$V2_GUIDE_STABLE"
+ln -sfn "$B1" "${STABLE_HOME}/.aidevops/agents"
+HOME="$STABLE_HOME" bash -c '
+	set -euo pipefail
+	source "'"${SCRIPTS_DIR}"'/setup/modules/agent-deploy.sh"
+	_deploy_stable_opencode_v2_framework_guide "$HOME/.aidevops/agents"
+'
+V2_GUIDE_INO_1=$(python3 -c 'import os, sys; print(os.stat(sys.argv[1]).st_ino)' "$V2_GUIDE_STABLE")
+# Swap to bundle-2 with identical AGENTS.md -> inode must stay unchanged.
+ln -sfn "$B2" "${STABLE_HOME}/.aidevops/agents"
+HOME="$STABLE_HOME" bash -c '
+	set -euo pipefail
+	source "'"${SCRIPTS_DIR}"'/setup/modules/agent-deploy.sh"
+	_deploy_stable_opencode_v2_framework_guide "$HOME/.aidevops/agents"
+'
+V2_GUIDE_INO_2=$(python3 -c 'import os, sys; print(os.stat(sys.argv[1]).st_ino)' "$V2_GUIDE_STABLE")
+if [[ -f "$V2_GUIDE_STABLE" && ! -L "$V2_GUIDE_STABLE" && "$V2_GUIDE_INO_1" == "$V2_GUIDE_INO_2" ]] &&
+	cmp -s "${B2}/AGENTS.md" "$V2_GUIDE_STABLE"; then
+	_pass "stable V2 AGENTS.md migrates legacy symlink and keeps inode across identical bundle swap (GH#42862)"
+else
+	_fail "stable V2 AGENTS.md identical bundle swap check failed"
+fi
+# Changing AGENTS.md in bundle-2 updates the managed file; rollback restores bundle-1.
+printf '# Framework Guide v2\n' >"${B2}/AGENTS.md"
+HOME="$STABLE_HOME" bash -c '
+	set -euo pipefail
+	source "'"${SCRIPTS_DIR}"'/setup/modules/agent-deploy.sh"
+	_deploy_stable_opencode_v2_framework_guide "$HOME/.aidevops/agents"
+'
+if cmp -s "${B2}/AGENTS.md" "$V2_GUIDE_STABLE"; then
+	HOME="$STABLE_HOME" bash -c '
+		set -euo pipefail
+		source "'"${SCRIPTS_DIR}"'/runtime-bundle-rollback-helper.sh"
+		_runtime_bundle_refresh_stable_opencode_v2_framework_guide "'"${B1}"'"
+	'
+fi
+if [[ -f "$V2_GUIDE_STABLE" && ! -L "$V2_GUIDE_STABLE" ]] && cmp -s "${B1}/AGENTS.md" "$V2_GUIDE_STABLE"; then
+	_pass "stable V2 AGENTS.md updates on content change and restores on bundle rollback (GH#42862)"
+else
+	_fail "stable V2 AGENTS.md update or rollback failed"
+fi
+
 printf '\nV2 launcher/restart/OAuth tests: %d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]] || exit 1
 exit 0
