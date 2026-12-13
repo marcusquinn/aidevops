@@ -16,25 +16,14 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
-from opencode_v2_credential_io import (
+from opencode_v2_jsonc import read_regular_jsonc
+from opencode_v2_service_io import (
     describe_loopback_service_error as describe_loopback_service_error,
     load_loopback_service as load_loopback_service,
+    read_regular_json as read_regular_json,
 )
-from opencode_v2_jsonc import read_regular_jsonc
 
 _REGISTRY_NAME_RE = re.compile(r"""\bname:\s*["']([^"']+)["']""")
-
-
-def read_regular_json(path: Path) -> dict[str, Any] | None:
-    """Read a non-symlink regular JSON object file; return None if missing/invalid."""
-    # #aidevops:trust-boundary: refuse symlinks on OpenCode configs and service metadata.
-    if path.is_symlink() or not path.is_file():
-        return None
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return data if isinstance(data, dict) else None
 
 
 def atomic_write_json_private(path: Path, data: dict[str, Any]) -> None:
