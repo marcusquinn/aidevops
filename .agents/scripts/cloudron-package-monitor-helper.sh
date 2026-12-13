@@ -526,8 +526,10 @@ ${package_test_note}"
 	fi
 	if [[ -n "$active_policy" ]]; then
 		IFS=$'\t' read -r policy_number policy <<<"$active_policy"
-		files_scope=$(jq -r --arg secondary "$([[ "$fingerprint" == secondary-upstream-* ]] && echo true || echo false)" \
-			'["CloudronManifest.json"] + (.changelog_files // []) + (.pinned_files // []) + (.check_files // []) + (if $secondary == "true" then [] else [.companion_image.verify_file, .catalog_baseline.file] end) | map(select(. != null)) | unique[] | "- `\(.)`"' <<<"$policy") || return 1
+		local is_secondary=0
+		[[ "$fingerprint" == secondary-upstream-* ]] && is_secondary=1
+		files_scope=$(jq -r --argjson secondary "$is_secondary" \
+			'(.companion_image.verify_file // null) as $verifier | ["CloudronManifest.json"] + (.changelog_files // []) + (.pinned_files // []) + (.check_files // []) + (if $secondary == 1 then [] else [$verifier, .catalog_baseline.file] end) | map(select(. != null and ($secondary != 1 or . != $verifier))) | unique[] | "- `\(.)`"' <<<"$policy") || return 1
 		policy_section=$(_cloudron_monitor_policy_brief "$policy_number" "$policy" "$fingerprint") || return 1
 		file_notes='- Manifest: package patch version and upstreamVersion only, unless the policy section below permits more.
 - Changelogs: additions only; pinned files: version tokens and policy-proven pins only.
@@ -999,6 +1001,8 @@ _cloudron_monitor_secondary_entries() {
 		_cloudron_monitor_error "cloudron_package.secondary_upstreams must be an array." || return 1
 	jq -e '(.cloudron_package.secondary_upstreams // []) | length > 0' <<<"$entry" >/dev/null || return 0
 	slug=$(jq -r '.slug // empty' <<<"$entry") || return 1
+	jq -e '[.cloudron_package.secondary_upstreams[].upstream_slug] | length == (unique | length)' <<<"$entry" >/dev/null ||
+		_cloudron_monitor_error "cloudron_package.secondary_upstreams for $slug must not repeat an upstream_slug (findings are deduplicated per upstream release)." || return 1
 	manifest_rel=$(jq -r --arg manifest "$_CLOUDRON_MONITOR_DEFAULT_MANIFEST" '.cloudron_package.manifest // $manifest' <<<"$entry") || return 1
 	repo_path=$(jq -r '.path // empty' <<<"$entry") || return 1
 	repo_path="${repo_path/#\~/$HOME}"
