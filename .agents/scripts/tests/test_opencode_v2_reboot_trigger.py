@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 import plistlib
 import shutil
-import subprocess
+import subprocess  # nosec B404 -- executes local helper script under test
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -211,7 +211,7 @@ class RebootTriggerTests(unittest.TestCase):
             "HOME": str(self.home),
             "PATH": f"{self.opencode2.parent}:{os.environ.get('PATH', '/usr/bin:/bin')}",
         }
-        status_proc = subprocess.run(
+        status_proc = subprocess.run(  # nosec B603 -- fixed local helper script and synthetic HOME/PATH
             [BASH, str(helper), "reboot-trigger", "status", "--json"],
             env=env,
             capture_output=True,
@@ -223,7 +223,7 @@ class RebootTriggerTests(unittest.TestCase):
         self.assertFalse(status_data["enabled"])
         self.assertEqual(status_data["mode"], "one-shot-login-trigger")
 
-        dry_proc = subprocess.run(
+        dry_proc = subprocess.run(  # nosec B603 -- fixed local helper script and synthetic HOME/PATH
             [BASH, str(helper), "reboot-trigger", "enable", "--dry-run", "--json"],
             env=env,
             capture_output=True,

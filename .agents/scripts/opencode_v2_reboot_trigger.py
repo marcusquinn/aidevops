@@ -17,14 +17,13 @@ from pathlib import Path
 import plistlib
 import re
 import shutil
-import subprocess
+import subprocess  # nosec B404 -- TimeoutExpired exception type only
 import sys
 
 # Keep sibling imports rooted at the invoked deployment alias.
 sys.path.insert(0, str(Path(__file__).absolute().parent))
 import opencode_service_state as service_state
 from opencode_service_state import (
-    ServiceState,
     atomic_write,
     check_write_path,
     command,
@@ -90,8 +89,13 @@ class RebootTrigger:
             False: self.home / ".config/systemd/user" / UNIT,
         }[is_darwin]
 
-    def supported(self):
-        ServiceState.supported(self)
+    def supported(self, probe_manager=True):
+        require(
+            self.platform in ("darwin", "linux"),
+            "Native Windows is unsupported; use WSL2 with systemd --user",
+        )
+        if probe_manager:
+            service_state.ServiceState.supported(self)
 
     def resolve_opencode2(self, explicit=None):
         shim = self.home / ".local/bin/opencode2"
@@ -100,8 +104,11 @@ class RebootTrigger:
         path = Path(candidate)
         require(path.is_absolute(), "opencode2 path must be absolute")
         require(_CTRL_RE.search(candidate) is None, "Control character in opencode2 path")
-        require(_BAD_SEG_RE.search(candidate) is None, "Persistent reboot trigger must not reference a worktree or runtime bundle")
         require(path.is_file() and os.access(path, os.X_OK), f"opencode2 executable is missing or not executable: {candidate}")
+        require(
+            _BAD_SEG_RE.search(candidate) is None and _BAD_SEG_RE.search(str(path.resolve())) is None,
+            "Persistent reboot trigger must not reference a worktree or runtime bundle",
+        )
         return candidate
 
     def build_path(self, opencode2_bin):
@@ -121,7 +128,7 @@ class RebootTrigger:
     @staticmethod
     def validate(data):
         require(isinstance(data, dict) and data.get("schema") == SCHEMA, "Unknown reboot-trigger configuration; leaving it untouched")
-        require(type(data.get("enabled")) is bool, "Invalid enabled setting")
+        require(isinstance(data.get("enabled"), bool), "Invalid enabled setting")
         for key in ("opencode2", "path"):
             value = data.get(key)
             require(isinstance(value, str) and bool(value) and _CTRL_RE.search(value) is None, f"Invalid reboot-trigger {key}")
@@ -200,7 +207,7 @@ class RebootTrigger:
 
     def _apply_enable(self, start_now):
         if self.platform == "darwin":
-            command("launchctl", "enable", self.target, check=False)
+            command("launchctl", "enable", self.target)
             if start_now:
                 if command("launchctl", "print", self.target, check=False).returncode == 0:
                     command("launchctl", "bootout", self.target, check=False)
@@ -210,7 +217,7 @@ class RebootTrigger:
         command("systemctl", "--user", "enable", *(("--now", UNIT) if start_now else (UNIT,)))
 
     def enable(self, opencode2_bin=None, start_now=False, dry_run=False):
-        self.supported()
+        self.supported(probe_manager=not dry_run)
         resolved = self.resolve_opencode2(opencode2_bin)
         data = {"schema": SCHEMA, "enabled": True, "opencode2": resolved, "path": self.build_path(resolved)}
         self.validate(data)
@@ -224,10 +231,11 @@ class RebootTrigger:
                 "preview": content.decode("utf-8", errors="replace"),
             }
         check_write_path(self.logs)
+        check_write_path(self.config)
         self.logs.mkdir(parents=True, exist_ok=True)
         atomic_write(self.definition, content)
-        self.save(data)
         self._apply_enable(start_now)
+        self.save(data)
         return dict(self.status(), start_now=start_now)
 
     def _apply_disable(self, existed):
@@ -243,7 +251,7 @@ class RebootTrigger:
             command("systemctl", "--user", "daemon-reload")
 
     def disable(self, dry_run=False):
-        self.supported()
+        self.supported(probe_manager=not dry_run)
         self.verify_definition()
         existed = self.definition.exists()
         existing_config = self.load() if self.config.exists() else None
