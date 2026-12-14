@@ -875,7 +875,7 @@ _setup_opencode_v1_find_config() {
 # into isolated V2 opencode.json when absent. Never copies credentials/provider
 # keys or overwrites existing V2 settings.
 _setup_opencode_v2_seed_from_v1() {
-	local v2_config="$1"
+	local v2_config="$1" v2_config_dir="${2:-}"
 	[[ "${AIDEVOPS_OPENCODE_GLOBAL_V2:-0}" != "1" ]] || return 0
 	[[ -f "$v2_config" && ! -L "$v2_config" ]] || return 0
 	[[ -f "$_SETUP_MCP_OPENCODE_V2_SEED_HELPER" ]] || return 0
@@ -903,7 +903,8 @@ _setup_opencode_v2_seed_from_v1() {
 
 	# Fresh V2-only installs also need the compaction buffer (GH#42812).
 	python3 "$_SETUP_MCP_OPENCODE_V2_SEED_HELPER" \
-		"$v1_config" "$v2_config" "$v1_state_model" "$v2_state_model" 2>/dev/null || true
+		"$v1_config" "$v2_config" "$v1_state_model" "$v2_state_model" "${v2_config_dir:+$v2_config_dir/service.json}" 2>/dev/null ||
+		print_warning "OpenCode V2 seeding failed to write one or more config files (best-effort; continuing)"
 	return 0
 }
 
@@ -1009,7 +1010,7 @@ _setup_opencode_v2_prepare_config() {
 		(umask 077 && printf '{}\n' >"$opencode_config") || return 1
 	fi
 	_setup_opencode_v2_migrate_oauth_pool
-	_setup_opencode_v2_seed_from_v1 "$opencode_config"
+	_setup_opencode_v2_seed_from_v1 "$opencode_config" "$opencode_config_dir"
 	_setup_opencode_v2_migrate_api_keys "$opencode_config"
 	_setup_opencode_v2_report_missing_user_mcps "$opencode_config"
 	_setup_opencode_v2_link_framework_guide "$opencode_config_dir"
