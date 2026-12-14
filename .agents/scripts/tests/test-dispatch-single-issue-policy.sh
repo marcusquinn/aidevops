@@ -154,7 +154,7 @@ test_maintainer_review_guard_blocks_manual_dispatch() {
 	out=$(_dsi_guard_no_maintainer_review_required "bug,needs-maintainer-review" 24354 owner/repo 2>&1) || rc=$?
 
 	local check=1
-	[[ "$rc" -eq 1 && "$out" == *"requires maintainer review"* && "$out" == *"sudo aidevops approve issue 24354 owner/repo"* ]] && check=0
+	[[ "$rc" -eq 1 && "$out" == *"requires maintainer review"* && "$out" == *"aidevops approve issue 24354 owner/repo"* ]] && check=0
 	print_result "maintainer-review guard blocks manual dispatch" "$check" "rc=$rc output=$out"
 	return 0
 }
