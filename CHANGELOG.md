@@ -10,6 +10,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.417] - 2026-12-14
+
+### Changed
+
+- Documentation: verify photo privacy in exported documents (#42945)
+- Documentation: catch repetitive contrast endings in factual prose (#42942)
+
+### Fixed
+
+- seed non-ephemeral default service port 4097 in isolated V2 service.json (#42960)
+- reconcile exited owner processes in worktree cleanup and dispatch reuse (GH#42955) (#42956)
+- post-terminal recovery PR targets the merged PR's base branch (#42951)
+- honor unexpired terminal blocker renewals across runners (GH#42943) (#42944)
+
 ## [3.39.416] - 2026-12-14
 
 ### Added
