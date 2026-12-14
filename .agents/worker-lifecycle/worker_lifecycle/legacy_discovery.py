@@ -85,6 +85,41 @@ def _retirement_container(path: str) -> bool:
                for name in (candidate.name, candidate.parent.name))
 
 
+_DISCOVERY_CURSOR = "legacy-discovery-position"
+
+
+def _discovery_sources(root, repositories, store):
+    sources = [{"path": str(root), "kind": "local"}]
+    sources.extend({"path": common, "kind": "registered"} for common in sorted(repositories))
+    if store is not None:
+        return queue(store, sources, _DISCOVERY_CURSOR)
+    return sources
+
+
+def _probe_source(entry, root, remaining, index):
+    source = entry["path"]
+    try:
+        found = _directories(root) if entry["kind"] == "local" else _registered(source, remaining)
+    except subprocess.TimeoutExpired as error:
+        # Rotate past probes that got a full slice; retry tail-slice timeouts next pass.
+        should_advance = index == 0 or remaining >= helper_timeout(None)
+        return None, should_advance, {"path": source, "reason": type(error).__name__}
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        # Rotate past non-budget failures too.
+        return None, True, {"path": source, "reason": type(error).__name__}
+    return found, True, None
+
+
+def _record_discovered(paths, found):
+    for path in found:
+        if _retirement_container(path):
+            continue
+        paths.setdefault(path, {
+            "path": path, "generations": set(), "runs": {}, "last_event": 0,
+            "modern": False, "unbound": True,
+        })
+
+
 def discover(items, repositories, deadline, store):
     """Union Git registrations, central directories and historical registry paths.
 
@@ -94,11 +129,7 @@ def discover(items, repositories, deadline, store):
     paths = {item["path"]: item for item in items}
     errors = []
     root = managed_root()
-    sources = [{"path": str(root), "kind": "local"}]
-    sources.extend({"path": common, "kind": "registered"} for common in sorted(repositories))
-    cursor = "legacy-discovery-position"
-    if store is not None:
-        sources = queue(store, sources, cursor)
+    sources = _discovery_sources(root, repositories, store)
     last = None
     for index, entry in enumerate(sources):
         source = entry["path"]
@@ -106,24 +137,13 @@ def discover(items, repositories, deadline, store):
         if remaining <= 0:
             errors.append({"path": source, "reason": "discovery-budget-exhausted"})
             break
-        try:
-            found = _directories(root) if entry["kind"] == "local" else _registered(source, remaining)
-        except subprocess.TimeoutExpired as error:
-            errors.append({"path": source, "reason": type(error).__name__})
-            # Rotate past probes that got a full slice; retry tail-slice timeouts next pass.
-            if index == 0 or remaining >= helper_timeout(None):
-                last = source
+        found, should_advance, error = _probe_source(entry, root, remaining, index)
+        if should_advance:
+            last = source
+        if error is not None:
+            errors.append(error)
             continue
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
-            errors.append({"path": source, "reason": type(error).__name__})
-            last = source  # Rotate past non-budget failures too.
-            continue
-        last = source
-        for path in filter(lambda found_path: not _retirement_container(found_path), found):
-            paths.setdefault(path, {
-                "path": path, "generations": set(), "runs": {}, "last_event": 0,
-                "modern": False, "unbound": True,
-            })
+        _record_discovered(paths, found)
     if store is not None and last is not None:
-        advance(store, last, cursor)
+        advance(store, last, _DISCOVERY_CURSOR)
     return sorted(paths.values(), key=lambda item: (item["last_event"], item["path"])), errors
