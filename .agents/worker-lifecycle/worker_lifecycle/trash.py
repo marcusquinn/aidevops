@@ -23,6 +23,7 @@ administration is re-created with ``git worktree add``.
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 import fcntl
 import json
 import os
@@ -211,7 +212,7 @@ _PROBE_SCRIPT = (
     '[[ "$AIDEVOPS_DISK_RECLAIM_IDLE_MODE" == normal ]] && exit 0; exit 2')
 
 
-def capacity_probe(library: Path, base: Path):
+def capacity_probe(library: Path, base: Path) -> Callable[[], tuple[bool | None, str]]:
     """Probe for ``reap``: (True, detail) while pressure holds, (False, detail)
     once cleared, (None, detail) when capacity is unmeasurable (never pressure)."""
     bash = shutil.which("bash") or "/bin/bash"
@@ -239,7 +240,8 @@ def _age_key(entry: Path) -> float:
     return max(info.st_mtime, info.st_ctime)
 
 
-def _reap_under_pressure(held: list[Path], floor_seconds: int, probe,
+def _reap_under_pressure(held: list[Path], floor_seconds: int,
+                         probe: Callable[[], tuple[bool | None, str]],
                          counts: dict[str, int], deadline: float | None) -> None:
     """Reap grace-held entries oldest first while ``probe`` reports pressure.
 
@@ -295,7 +297,7 @@ def _reap_entries(entries: list[Path], deadline: float | None, grace_seconds: in
 def reap(base: Path, *, budget_seconds: int = 0,
          grace_seconds: int = DEFAULT_GRACE_SECONDS,
          pressure_grace_seconds: int = DEFAULT_PRESSURE_GRACE_SECONDS,
-         pressure_probe=None) -> dict:
+         pressure_probe: Callable[[], tuple[bool | None, str]] | None = None) -> dict:
     """Delete trash entries under ``base`` past the grace period; one reaper at a time.
 
     ``budget_seconds`` of 0 means no limit; otherwise no new entry starts after
