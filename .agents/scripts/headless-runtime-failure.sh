@@ -1011,6 +1011,31 @@ _hrff_not_launched_cause_field() {
 	return 0
 }
 
+# GH#42947: an unrecovered worker_failed release names the run's failure class
+# so checkpoint continuation can tell a provider/account outage (auth_error,
+# quota_exceeded, access_denied, model_unavailable, rate_limit*) from a task
+# failure. A release-retry replay supplies the recorded class through
+# _HRFF_RELEASE_FAILURE_CLASS; a live worker uses _run_failure_reason. Only a
+# bounded lowercase token is published; anything else publishes nothing.
+# Args: $1=release reason. Prints the class or nothing.
+_hrff_release_failure_class() {
+	local reason="$1"
+	local class="${_HRFF_RELEASE_FAILURE_CLASS:-${_run_failure_reason:-}}"
+	[[ "$reason" == worker_failed ]] || return 0
+	[[ "$class" =~ ^[a-z][a-z0-9_]{0,63}$ ]] || return 0
+	printf '%s\n' "$class"
+	return 0
+}
+
+# Args: $1=release reason. Prints " failure_class=<class>" or nothing.
+_hrff_failure_class_field() {
+	local reason="$1" class=""
+	class=$(_hrff_release_failure_class "$reason")
+	[[ -n "$class" ]] || return 0
+	printf ' failure_class=%s' "$class"
+	return 0
+}
+
 _hrff_release_dispatch_claim_attempt() {
 	local session_key="$1"
 	local reason="${2:-worker_failed}"
@@ -1084,6 +1109,7 @@ _hrff_release_dispatch_claim_attempt() {
 	machine_readable_part+=" device=${AIDEVOPS_DISPATCH_LEASE_DEVICE:-${AIDEVOPS_DEVICE_ID:-}} session=${AIDEVOPS_DISPATCH_LEASE_SESSION:-$session_key}"
 	machine_readable_part+="$(_hrff_attempt_log_field)"
 	machine_readable_part+="$(_hrff_not_launched_cause_field "$reason")"
+	machine_readable_part+="$(_hrff_failure_class_field "$reason")"
 	local terminal_blocker_fragment=""
 	case "$reason" in
 	blocked | push_policy_timeout | network_policy_timeout)

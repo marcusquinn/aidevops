@@ -37,12 +37,13 @@ _hrrr_path() {
 # Digest immutable claim and observation fields, excluding retry bookkeeping.
 # The private sidecar detects row replacement, not a hostile same-user writer.
 # spec_dispatch joins the digest only when set, so rows written before GH#38021
-# keep their binding.
+# keep their binding; failure_class (GH#42947) follows the same rule.
 _hrrr_binding() {
 	local path="$1" value=""
 	value=$(jq -cer '[.repo, .issue, .session_key, .reason, .exit, .session_count,
 		.lease_token, .lease_device, .lease_session, .attempt_id, .blocker]
-		+ (if .spec_dispatch == true then ["spec_dispatch"] else [] end)' "$path") || return 1
+		+ (if .spec_dispatch == true then ["spec_dispatch"] else [] end)
+		+ (if has("failure_class") then ["failure_class", .failure_class] else [] end)' "$path") || return 1
 	_terminal_blocker_hash "$value" || return 1
 	return 0
 }
@@ -74,7 +75,7 @@ _hrrr_record() {
 	local blocker_path="${AIDEVOPS_TERMINAL_BLOCKER_REPO_PATH:-}"
 	local blocker_fingerprint="${AIDEVOPS_TERMINAL_BLOCKER_FINGERPRINT:-}"
 	local missing_secrets="${AIDEVOPS_TERMINAL_BLOCKER_MISSING_SECRETS:-}"
-	local dir="" path="" tmp="" now="" spec_dispatch=""
+	local dir="" path="" tmp="" now="" spec_dispatch="" failure_class=""
 
 	[[ "${_HRRR_REPLAY:-0}" != 1 ]] || return 0
 	# Without a bound claim there is nothing a later pass could safely release.
@@ -87,6 +88,11 @@ _hrrr_record() {
 		return 0
 	fi
 	spec_dispatch=$(_hrrr_spec_dispatch_receipt "$reason" "$repo_slug" "$issue_number")
+	# GH#42947: the replay runs in Pulse without the worker's run state, so the
+	# row carries the published failure class (bounded token, or nothing).
+	if declare -F _hrff_release_failure_class >/dev/null 2>&1; then
+		failure_class=$(_hrff_release_failure_class "$reason") || failure_class=""
+	fi
 	(
 		umask 077
 		mkdir -p "$dir" && chmod 700 "$dir" 2>/dev/null || true
@@ -97,13 +103,14 @@ _hrrr_record() {
 			--arg token "$token" --arg device "$device" --arg lease_session "$lease_session" \
 			--arg blocker_path "$blocker_path" --arg fingerprint "$blocker_fingerprint" --arg missing_secrets "$missing_secrets" \
 			--arg attempt "${AIDEVOPS_ATTEMPT_ID:-}" --argjson pid "$$" --argjson now "$now" \
-			--arg spec_dispatch "$spec_dispatch" \
+			--arg spec_dispatch "$spec_dispatch" --arg failure_class "$failure_class" \
 			'{schema: 1, repo: $repo, issue: $issue, session_key: $session_key, reason: $reason,
 			  exit: $exit_code, session_count: $session_count, lease_token: $token,
 			  lease_device: $device, lease_session: $lease_session, attempt_id: $attempt,
 			  blocker: {path: $blocker_path, fingerprint: $fingerprint, missing_secrets: $missing_secrets},
 			  pid: $pid, created: $now, next_after: ($now + 60), attempts: 0}
-			 + (if $spec_dispatch == "true" then {spec_dispatch: true} else {} end)' >"$tmp" &&
+			 + (if $spec_dispatch == "true" then {spec_dispatch: true} else {} end)
+			 + (if $failure_class != "" then {failure_class: $failure_class} else {} end)' >"$tmp" &&
 			_hrrr_binding "$tmp" >"${path}.binding" && chmod 600 "${path}.binding" &&
 			mv -f "$tmp" "$path"; then
 			exit 0
@@ -227,8 +234,14 @@ _hrrr_process_row() {
 	if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
 		return 2
 	fi
-	local rc=0
+	local rc=0 failure_class=""
+	# GH#42947: restore only a bounded token from the binding-verified row.
+	failure_class=$(jq -r '.failure_class // "" | strings' "$path" 2>/dev/null) || failure_class=""
+	[[ "$failure_class" =~ ^[a-z][a-z0-9_]{0,63}$ ]] || failure_class=""
 	(
+		# Never inherit the Pulse process's own run state as the row's class.
+		_run_failure_reason=""
+		_HRFF_RELEASE_FAILURE_CLASS="$failure_class"
 		export _HRRR_REPLAY=1 WORKER_ISSUE_NUMBER="$issue" DISPATCH_REPO_SLUG="$repo"
 		export AIDEVOPS_DISPATCH_LEASE_TOKEN="$token" AIDEVOPS_DISPATCH_LEASE_DEVICE="$device"
 		export AIDEVOPS_DISPATCH_LEASE_SESSION="$lease_session" AIDEVOPS_ATTEMPT_ID="$attempt_id"

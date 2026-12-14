@@ -37,6 +37,9 @@ source "${SCRIPT_DIR}/pr-checkpoint-continuation-ownership.sh"
 source "${SCRIPT_DIR}/pr-checkpoint-continuation-attention.sh"
 # shellcheck source=permission-history-guard.sh
 source "${SCRIPT_DIR}/permission-history-guard.sh"
+# GH#42947: provider/account outage release classes (_PCC_JQ_STALL_DEFS).
+# shellcheck source=fast-fail-release-policy.sh
+source "${SCRIPT_DIR}/fast-fail-release-policy.sh"
 
 PCC_LINKED_ISSUE=""
 PCC_HEAD_REF=""
@@ -1001,15 +1004,29 @@ _PCC_JQ_LAUNCH_DEFS='
 		(launched_after($c) | not) and
 		((any(launch_lines[]; not_launched_release) | not) or release_episode_unlaunched($c));
 '
+# GH#42947: a worker_failed release whose single failure_class names a
+# provider/account outage or rate limit (fast-fail-release-policy.sh) says
+# nothing about the head. It stays continuable but is not a stall: it adds
+# nothing to the per-head stall count, the non-progress fuse or tier
+# escalation, only to the total-release ceiling. Edited or ambiguous release
+# lines fail closed and still count. Requires _PCC_JQ_RELEASE_DEFS.
+# shellcheck disable=SC2016 # jq program text, not shell expansion.
+_PCC_JQ_OUTAGE_DEFS='
+	def provider_outage_class: test("'"${_FAST_FAIL_PROVIDER_RELEASE_CLASS_PATTERN}"'");
+	def provider_outage_release: unedited and release_reason == "worker_failed" and
+		(([body_lines | select(is_release)] | first // "") as $line
+		| ([$line | scan("(?:^| )failure_class=([^ ]+)")] | length) == 1 and
+			($line | field("failure_class") | provider_outage_class));
+'
 # Stall classification for _pcc_stall_release_evidence; requires both defs
 # above and the $pattern/$capability arguments.
 # shellcheck disable=SC2016 # jq program text, not shell expansion.
-_PCC_JQ_STALL_DEFS='
+_PCC_JQ_STALL_DEFS="${_PCC_JQ_OUTAGE_DEFS}"'
 	def capability_release: blocked_release and any(body_lines; startswith($capability));
 	def stall_release: (release_reason | (length > 0 and test($pattern))) or capability_release or contention_release;
 	# GH#38358: a release inside a transparent never-launched episode is
 	# counted once, by $failed_launches, not again as a stall.
-	def counted_stall($c): stall_release and (unlaunched_episode($c) | not);
+	def counted_stall($c): stall_release and (unlaunched_episode($c) | not) and (provider_outage_release | not);
 '
 
 #######################################
@@ -1152,6 +1169,47 @@ _pcc_stall_release_evidence() {
 }
 
 #######################################
+# GH#42947: provider/account outage releases are excluded from the stall and
+# non-progress counts (_PCC_JQ_OUTAGE_DEFS) but still bound by the per-PR
+# total-release ceiling, so a provider loop cannot continue forever.
+# Args: $1=comments JSON, $2=PR creation ISO date (empty disables the count),
+#       $3=trusted logins JSON, $4=admitted release id
+# Output: outage releases since PR creation<TAB>admitted release is an outage
+#######################################
+_pcc_provider_outage_evidence() {
+	local comments="$1" pr_created="$2" trusted_logins="${3:-[]}" release_id="$4"
+	[[ "$release_id" =~ ^[1-9][0-9]*$ ]] || return 1
+	jq -er --arg pr_created "$pr_created" --argjson trusted_logins "$trusted_logins" \
+		--argjson release "$release_id" "${_PCC_JQ_RELEASE_DEFS}${_PCC_JQ_OUTAGE_DEFS}"'
+		(if $pr_created == "" then null else ($pr_created | try epoch catch null) end) as $pr_epoch
+		| [flatten[] | select(trusted_event and provider_outage_release)] as $outages
+		| [(if $pr_epoch == null then 0 else
+				[$outages[] | select(((.created_at // "") | (try epoch catch 0)) > $pr_epoch)] | length
+			end | tostring),
+			(any($outages[]; .id == $release) | tostring)]
+		| @tsv
+	' <<<"$comments"
+	return $?
+}
+
+# GH#42947: total releases since PR creation, including provider outages that
+# are not stalls, and whether the admitted release is such an outage.
+# Unreadable outage evidence counts no outages and fails closed to a stall.
+# Args: comments, PR creation date, trusted logins, release id, progress, nonprogress
+# Output: total releases<TAB>admitted release is an outage (true/false)
+_pcc_release_totals() {
+	local comments="$1" pr_created="$2" trusted_logins="$3" release_id="$4"
+	local progress="$5" nonprogress="$6" evidence="" outages=0 outage_release=false
+	if evidence=$(_pcc_provider_outage_evidence "$comments" "$pr_created" "$trusted_logins" "$release_id"); then
+		IFS=$'\t' read -r outages outage_release <<<"$evidence"
+	fi
+	[[ "$outages" =~ ^[0-9]+$ ]] || outages=0
+	[[ "$outage_release" == true ]] || outage_release=false
+	printf '%s\t%s\n' "$((progress + nonprogress + outages))" "$outage_release"
+	return 0
+}
+
+#######################################
 # Continue an unassigned worker draft left by a stall/timeout release
 # (GH#33654). Stall releases unassign the issue, so neither stale-assignment
 # recovery nor the blocked-release attention path sees it, and the draft held
@@ -1176,7 +1234,7 @@ _pcc_dispatch_stalled() {
 	local pr_json="" head="" head_date="" pr_created="" assignees="" comments="" evidence="" key=""
 	local trusted_logins=""
 	local release_id="" reason="" stalls="" posted="" pr_releases="" fuse_posted="" attention_epoch=""
-	local release_epoch="" attempt="" approval_release="" commits="[]" progress=0 nonprogress=0
+	local release_epoch="" attempt="" approval_release="" commits="[]" progress=0 nonprogress=0 outage_release=false
 	# Dynamic scope confines routing to this dispatch; other PR/review workers
 	# cannot inherit a previous checkpoint's escalation in a long-lived scanner.
 	local PCC_ESCALATION_TIER="" PCC_ESCALATION_MODEL="" PCC_ESCALATION_VARIANT="" PCC_ESCALATION_RELEASE="" PCC_ESCALATION_HEAD=""
@@ -1218,11 +1276,11 @@ _pcc_dispatch_stalled() {
 	[[ -z "$assigned_owner" ]] || _pcc_is_contention_release "$comments" "$release_id" "$trusted_logins" || return 1
 	[[ "$pr_releases" =~ ^[0-9]+$ ]] || pr_releases=0
 	[[ "$progress" =~ ^[0-9]+$ && "$nonprogress" =~ ^[0-9]+$ ]] || return 1
-	pr_releases=$((progress + nonprogress))
+	IFS=$'\t' read -r pr_releases outage_release <<<"$(_pcc_release_totals "$comments" "$pr_created" "$trusted_logins" "$release_id" "$progress" "$nonprogress")"
 	[[ "$release_epoch" =~ ^[0-9]+$ ]] || release_epoch=0
 	[[ "$attempt" =~ ^attempt:[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$ ]] || attempt=""
 	_pcc_prepare_stall_escalation "$repo" "$pr" "$head" "$release_id" "$stalls" \
-		"$nonprogress" "$pr_releases" "$comments" "$trusted_logins" || true
+		"$nonprogress" "$pr_releases" "$comments" "$trusted_logins" "$outage_release" || true
 	if [[ ( "$stalls" -ge 2 && -z "$PCC_ESCALATION_TIER" ) || "$nonprogress" -ge "$_PCC_MAX_PR_RELEASES" || "$pr_releases" -ge "$_PCC_MAX_PR_PROGRESS_RELEASES" ]]; then
 		# GH#38651: land verified partial work instead of pausing the issue.
 		_pcc_land_paused_checkpoint "$repo" "$issue" "$pr" "$head" "$release_id" \

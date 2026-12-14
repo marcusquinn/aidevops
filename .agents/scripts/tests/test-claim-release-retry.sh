@@ -107,6 +107,8 @@ if [[ "${1:-}" == real-* ]]; then
 		export AIDEVOPS_TERMINAL_BLOCKER_FINGERPRINT
 		_release_dispatch_claim issue-42 blocked 1 1 || true
 	elif [[ "$1" == real-record-failed ]]; then
+		# GH#42947: the run's failure class travels with the deferred release.
+		_run_failure_reason="${TEST_FAILURE_CLASS:-}"
 		_release_dispatch_claim issue-42 worker_failed 1 1 || true
 	elif [[ "$1" == real-attempt ]]; then
 		_hrff_release_dispatch_claim_attempt issue-42 worker_failed 1 1 || printf 'attempt_failed\n' >>"${ROOT}/projection"
@@ -357,6 +359,37 @@ jq '.spec_dispatch = true' "$f" >"${f}.t" && mv "${f}.t" "$f"
 RETRY_TEST_ROOT="$ROOT" ADMISSION=1 bash "$0" real-spec-drain >/dev/null
 check "edited spec receipt retained" "$(rows)" "1"
 check "edited spec receipt not replayed" "$(wc -c <"${ROOT}/projection" | tr -d ' ')" "0"
+rm -f "$f" "${f}.binding"
+
+# GH#42947: worker_failed releases publish a bounded failure_class token only.
+check "failure_class outage field" "$(_run_failure_reason=auth_error _hrff_failure_class_field worker_failed)" " failure_class=auth_error"
+check "failure_class task field" "$(_run_failure_reason=premature_exit _hrff_failure_class_field worker_failed)" " failure_class=premature_exit"
+check "failure_class only on worker_failed" "$(_run_failure_reason=auth_error _hrff_failure_class_field blocked)" ""
+check "failure_class rejects unsafe token" "$(_run_failure_reason='auth error=x' _hrff_failure_class_field worker_failed)" ""
+check "failure_class replay override" "$(_run_failure_reason=premature_exit _HRFF_RELEASE_FAILURE_CLASS=quota_exceeded _hrff_failure_class_field worker_failed)" " failure_class=quota_exceeded"
+# The class survives a deferred release into the separate drain process.
+for failure_class in auth_error ""; do
+	: >"${ROOT}/projection"
+	: >"${ROOT}/published"
+	RETRY_TEST_ROOT="$ROOT" TEST_FAILURE_CLASS="$failure_class" bash "$0" real-record-failed
+	check "failure_class '${failure_class}' row field" "$(jq -r '.failure_class // ""' "$f" 2>/dev/null)" "$failure_class"
+	age_rows
+	RETRY_TEST_ROOT="$ROOT" ADMISSION=1 bash "$0" real-drain >/dev/null
+	check "failure_class '${failure_class}' replay removed" "$(rows)" "0"
+	if [[ -n "$failure_class" ]]; then
+		check "failure_class replay published" "$(rg -c "reason=worker_failed .*failure_class=${failure_class}( |$)" "${ROOT}/published")" "1"
+	else
+		check "no failure_class replay publishes none" "$(rg -c "failure_class=" "${ROOT}/published")" ""
+	fi
+done
+# A class added or changed after recording does not match the binding.
+RETRY_TEST_ROOT="$ROOT" TEST_FAILURE_CLASS=premature_exit bash "$0" real-record-failed
+jq '.failure_class = "auth_error"' "$f" >"${f}.t" && mv "${f}.t" "$f"
+age_rows
+: >"${ROOT}/published"
+RETRY_TEST_ROOT="$ROOT" ADMISSION=1 bash "$0" real-drain >/dev/null
+check "edited failure_class retained" "$(rows)" "1"
+check "edited failure_class not replayed" "$(wc -c <"${ROOT}/published" | tr -d ' ')" "0"
 
 printf 'pass=%s fail=%s\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]

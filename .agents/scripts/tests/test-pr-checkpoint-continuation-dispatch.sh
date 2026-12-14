@@ -1123,3 +1123,91 @@ else
 		"calls=${STATUS_CALLS:-missing} assignee=${PCC_ISSUE_ASSIGNEE:-missing}"
 fi
 DISPATCH_RESULT=0
+
+# GH#42947: worker_failed releases at one head whose failure_class names a
+# provider/account outage are not stalls: no attention, no re-arm block, no
+# tier escalation. Unclassed or task-caused releases keep the stall pause, and
+# the total-release ceiling still bounds an outage loop. Production dispatch.
+test_provider_outage_releases() (
+	local class="$1" count="$2" expected="$3" ceiling="${4:-}"
+	local output_file="${TEST_ROOT}/outage-${class:-none}-${count}.out" output="" field=""
+	local STUB_POST_DIR="${TEST_ROOT}/posts-outage-${class:-none}-${count}"
+	export STUB_POST_DIR
+	mkdir -p "$STUB_POST_DIR"
+	[[ -z "$class" ]] || field=" failure_class=${class}"
+	STUB_COMMENTS_JSON=$(jq -nc --argjson n "$count" --arg field "$field" '
+		def at($i; $s): "2026-09-30T" + ($i + 1 | tostring | if length == 1 then "0" + . else . end) + ":" + $s + ":00Z";
+		[[range(0; $n) as $i |
+			{id:($i*2+1),created_at:at($i; "00"),updated_at:at($i; "00"),author_association:"OWNER",user:{login:"pulse-runner"},
+			 body:("DISPATCH_LEASE phase=ready lease_token=outage-" + ($i|tostring))},
+			{id:($i*2+2),created_at:at($i; "30"),updated_at:at($i; "30"),author_association:"OWNER",user:{login:"pulse-runner"},
+			 body:("CLAIM_RELEASED reason=worker_failed runner=pulse-runner" + $field)}]]')
+	STUB_COMMITS_JSON='[]'
+	STUB_ISSUE_JSON=$(jq -nc '{number:123,body:"Preserve checkpoint scope",state:"open",labels:[{name:"status:available"}],assignees:[]}')
+	STUB_PR_JSON=$(valid_pr_json 'Resolves #123' '' '' | jq -c '. + {createdAt:"2026-09-29T23:00:00Z",
+		commits:[{oid:.headRefOid,committedDate:"2026-09-30T00:00:10Z"}]}')
+	export STUB_COMMITS_JSON STUB_COMMENTS_JSON STUB_ISSUE_JSON STUB_PR_JSON
+	[[ -z "$ceiling" ]] || _PCC_MAX_PR_PROGRESS_RELEASES="$ceiling"
+	_PCC_TERMINAL_ACTION_SECONDS=0
+	DISPATCH_ARGS=""
+	PCC_ALLOW_RELEASED=false
+	printf '[]' >"$STUB_CLAIM_FILE"
+	_pcc_dispatch_stalled owner/repo "${TEST_ROOT}/repo" 123 42 current-runner >"$output_file" || true
+	output="$(<"$output_file")"
+	if [[ "$expected" == dispatch ]]; then
+		[[ "$output" == *"STALE_PR_CONTINUATION:"*"reason=worker_failed"* &&
+			"$output" == *PR_CHECKPOINT_CONTINUATION_DISPATCHED* && -n "$DISPATCH_ARGS" &&
+			"$output" != *STALLED_CHECKPOINT_ATTENTION* && "$output" != *STALLED_CHECKPOINT_REARM_BLOCKED* &&
+			"$output" != *STALLED_CHECKPOINT_TIER_* ]] || { printf '%s\n' "$output" >&2; return 1; }
+	else
+		[[ "$output" == *STALLED_CHECKPOINT_ATTENTION_POSTED* && -z "$DISPATCH_ARGS" ]] || { printf '%s\n' "$output" >&2; return 1; }
+	fi
+	return 0
+)
+for outage_case in auth_error:3:dispatch model_unavailable:3:dispatch rate_limit:3:dispatch \
+	:3:attention premature_exit:3:attention auth_error:4:attention:4; do
+	IFS=: read -r outage_class outage_count outage_expected outage_ceiling <<<"$outage_case"
+	outage_label="${outage_count} worker_failed releases failure_class=${outage_class:-none}${outage_ceiling:+ ceiling=${outage_ceiling}}"
+	if test_provider_outage_releases "$outage_class" "$outage_count" "$outage_expected" "$outage_ceiling" 2>"${TEST_ROOT}/outage.err"; then
+		print_result "${outage_label} -> ${outage_expected}" 0
+	else
+		print_result "${outage_label} -> ${outage_expected}" 1 "$(<"${TEST_ROOT}/outage.err")"
+	fi
+done
+
+# Edited or ambiguous outage release lines fail closed and count as stalls.
+outage_comments=$(jq -nc '[[
+	{id:1,created_at:"2026-09-30T01:00:00Z",author_association:"OWNER",user:{login:"a"},body:"CLAIM_RELEASED reason=worker_failed runner=a failure_class=auth_error"},
+	{id:2,created_at:"2026-09-30T02:00:00Z",updated_at:"2026-09-30T03:00:00Z",author_association:"OWNER",user:{login:"a"},body:"CLAIM_RELEASED reason=worker_failed runner=a failure_class=auth_error"},
+	{id:3,created_at:"2026-09-30T04:00:00Z",author_association:"OWNER",user:{login:"a"},body:"CLAIM_RELEASED reason=worker_failed runner=a failure_class=auth_error failure_class=premature_exit"},
+	{id:4,created_at:"2026-09-30T05:00:00Z",author_association:"NONE",user:{login:"x"},body:"CLAIM_RELEASED reason=worker_failed runner=x failure_class=auth_error"},
+	{id:5,created_at:"2026-09-30T06:00:00Z",author_association:"OWNER",user:{login:"a"},body:"CLAIM_RELEASED reason=worker_failed runner=a failure_class=quota_exceeded"}]]')
+if [[ "$(_pcc_provider_outage_evidence "$outage_comments" "2026-09-30T00:00:00Z" '[]' 5)" == $'2\ttrue' &&
+	"$(_pcc_provider_outage_evidence "$outage_comments" "2026-09-30T00:00:00Z" '[]' 3)" == $'2\tfalse' &&
+	"$(_pcc_release_totals "$outage_comments" "2026-09-30T00:00:00Z" '[]' 2 1 3)" == $'6\tfalse' ]]; then
+	print_result "only trusted, unedited, single-class outage releases are transparent but stay in the total" 0
+else
+	print_result "only trusted, unedited, single-class outage releases are transparent but stay in the total" 1
+fi
+
+# An outage release never escalates the tier; it keeps the release's own tier.
+outage_tier_out=$(
+	_pcc_next_stalled_tier() {
+		[[ "${5:-next}" == same ]] && printf 'standard\tfixture/same\tdefault\n' && return 0
+		printf 'thinking\tfixture/higher\thigh\n'
+		return 0
+	}
+	_pcc_prepare_stall_escalation owner/repo 42 head 34 2 2 3 '[]' '[]' true
+	printf 'tier=%s model=%s\n' "$PCC_ESCALATION_TIER" "$PCC_ESCALATION_MODEL"
+	_pcc_next_stalled_tier() { [[ "${5:-next}" != same ]] && printf 'thinking\tfixture/higher\thigh\n'; return 1; }
+	PCC_ESCALATION_TIER=""
+	_pcc_prepare_stall_escalation owner/repo 42 head 34 2 2 3 '[]' '[]' true || printf 'paused tier=%s\n' "${PCC_ESCALATION_TIER:-none}"
+)
+if [[ "$outage_tier_out" == *"STALLED_CHECKPOINT_TIER_RETAINED"*"tier=standard reason=provider_outage"* &&
+	"$outage_tier_out" == *"tier=standard model=fixture/same"* &&
+	"$outage_tier_out" == *"STALLED_CHECKPOINT_TIER_UNCHANGED"*"paused tier=none"* &&
+	"$outage_tier_out" != *ESCALATED* ]]; then
+	print_result "provider outage release retains the tier instead of escalating" 0
+else
+	print_result "provider outage release retains the tier instead of escalating" 1 "output=${outage_tier_out:-missing}"
+fi

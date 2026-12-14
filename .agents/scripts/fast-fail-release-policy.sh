@@ -19,6 +19,21 @@ _fast_fail_reason_is_provider_outage() {
 	esac
 }
 
+# GH#42947: the provider/account release classes, shared by bash and jq
+# consumers (checkpoint stall accounting) so they cannot drift from the
+# predicate above. Rate limits are provider-scoped too (see
+# headless-runtime-failure-fastfail.sh _fast_fail_should_skip_worker_reason).
+# shellcheck disable=SC2034 # consumed by sourcing scripts.
+_FAST_FAIL_PROVIDER_RELEASE_CLASS_PATTERN='^(auth_error|quota_exceeded|access_denied|model_unavailable|rate_limit[a-z0-9_]*)$'
+
+# Args: $1=failure class. Returns 0 for a provider/account outage or rate limit.
+_fast_fail_reason_is_provider_release_class() {
+	local reason="${1:-}"
+	_fast_fail_reason_is_provider_outage "$reason" && return 0
+	[[ "$reason" =~ ^rate_limit[a-z0-9_]*$ ]] && return 0
+	return 1
+}
+
 # Classify whether installing newer aidevops code can plausibly repair a failure.
 # Unknown and source-state failures fail closed so new reason strings cannot
 # silently acquire release-reset eligibility.
