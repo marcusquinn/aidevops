@@ -897,6 +897,17 @@ _push_branch() {
 	local repo="${3:-}" replacement_pr="${4:-}"
 	FULL_LOOP_PUSHED_BRANCH=""
 
+	# GH#42966: a CI-skip directive quoted in the head commit body makes GitHub
+	# start no workflows, so required checks never report. Refuse before push.
+	# A directive in the subject line is a deliberate bookkeeping flow.
+	# shellcheck source=./ci-skip-directive-lib.sh
+	source "${SCRIPT_DIR}/ci-skip-directive-lib.sh"
+	if ci_skip_directive_in_head_body HEAD; then
+		print_error "Head commit message contains a CI-skip directive ([skip ci], [ci skip], [no ci], [skip actions], [actions skip] or 'skip-checks: true'); GitHub would start no workflows and required checks would never report."
+		print_error "Reword it (git commit --amend, removing or paraphrasing the directive) and rerun; nothing was pushed."
+		return 1
+	fi
+
 	local classification="" remote_state="" remote_sha=""
 	classification=$(_classify_remote_branch "$branch")
 	remote_state="${classification%% *}"
