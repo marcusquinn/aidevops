@@ -135,6 +135,30 @@ def _seed_compaction_buffer(v2):
     return True
 
 
+def _resolve_default_service_port():
+    """Non-ephemeral default; OpenCode V2 itself defaults to 49374 (macOS ephemeral range)."""
+    raw = os.environ.get('AIDEVOPS_OPENCODE_V2_PORT', '').strip()
+    if raw.isascii() and raw.isdigit() and 1 <= int(raw) <= 65535:
+        return int(raw)
+    return 4097
+
+
+def _seed_service_port(service_path):
+    """Seed service.json "port" when unset; never overwrite explicit config."""
+    if not service_path or os.path.islink(service_path):
+        return False
+    if os.path.lexists(service_path):
+        data = _load_dict(service_path)
+        if data is None or 'port' in data:
+            return False
+    else:
+        data = {}
+        os.makedirs(os.path.dirname(service_path) or '.', mode=0o700, exist_ok=True)
+    data['port'] = _resolve_default_service_port()
+    _write_json_atomic(service_path, data)
+    return True
+
+
 def main(argv):
     v2 = _load_dict(argv[2]) if len(argv) >= 5 else None
     if v2 is None:
@@ -143,6 +167,8 @@ def main(argv):
     changed = _seed_from_v1_config(v1, v2) | _seed_from_v1_state(v2, argv[3], argv[4])
     if _seed_compaction_buffer(v2) or changed:
         _write_json_atomic(argv[2], v2)
+    if len(argv) >= 6 and argv[5]:
+        _seed_service_port(argv[5])
     return 0
 
 
