@@ -54,17 +54,17 @@ _full_loop_release_declare_lifecycle_owner() {
 	return 0
 }
 
-# GH#42833: Refuse creating registered release worktrees when the lifecycle
-# registry is active on this host but the repository is outside repos.json
-# explicit cleanup scope (registered, non-local_only, valid canonical branch).
-# Preserves GH#36567's repos.json trust boundary while preventing producer/consumer
-# leaks where worktree_create_registered mints trees that cleanup-worktree refuses
-# forever as outside-maintenance-scope.
-# Args: $1=canonical repository root
-# Returns: 0 when creation is allowed, 1 when outside cleanup scope
+# GH#42833, GH#42961: Verify the repository is within repos.json explicit
+# cleanup scope (registered, non-local_only, valid canonical branch) when the
+# lifecycle registry is active on this host. Preserves GH#36567's repos.json
+# trust boundary while preventing producer/consumer leaks on creation and
+# failing fast with actionable --sync-only guidance on reap-stale.
+# Args: $1=canonical repository root, $2=optional action description
+# Returns: 0 when operation is allowed, 1 when outside cleanup scope
 _full_loop_release_repo_in_cleanup_scope() {
 	local repository_root="$1"
-	local state_dir="" python_bin="" lifecycle_root="" repos_file="" repo_common=""
+	local action="${2:-create registered release worktrees}"
+	local state_dir="" python_bin="" lifecycle_root="" repos_file="" repo_common="" register_path=""
 	if [[ "${AIDEVOPS_LIFECYCLE_DISABLED:-0}" == 1 || "${AIDEVOPS_PRIVATE_WORKLOAD:-0}" == 1 ]]; then
 		return 0
 	fi
@@ -90,8 +90,10 @@ sys.exit(0 if sys.argv[3] in scope else 1)
 ' "$lifecycle_root" "$repos_file" "$repo_common" 2>/dev/null; then
 		return 0
 	fi
-	printf 'full-loop-release: refusing to create registered release worktrees for %s (outside %s cleanup scope; register with: aidevops repos add %s)\n' \
-		"$repository_root" "$repos_file" "$repository_root" >&2
+	register_path="$repository_root"
+	[[ "$repo_common" == */.git ]] && register_path="${repo_common%/.git}"
+	printf 'full-loop-release: refusing to %s for %s (outside %s cleanup scope; register with: aidevops repos add %s --sync-only)\n' \
+		"$action" "$register_path" "$repos_file" "$register_path" >&2
 	return 1
 }
 
@@ -161,19 +163,20 @@ _full_loop_release_repoint_tag_worktree() {
 	return 0
 }
 
-# GH#37339: reconcile tag checkouts and preparation checkouts leak when the
-# creating process is SIGKILLed (the EXIT trap never runs), and detached trees
-# are invisible to capacity cleanup. Reap those whose owner PID is dead and that
-# have been idle 30+ minutes, except the active release lane's own trees.
+# GH#37339, GH#42961: reconcile tag, control, control-verifier, and preparation
+# checkouts leak when the creating process is SIGKILLed (the EXIT trap never
+# runs), and detached trees are invisible to capacity cleanup. Reap those whose
+# owner PID is dead and that have been idle 30+ minutes, except the active
+# release lane's own trees.
 # Args: $1=worktree base, $2=protected PID, $3=protected source PR,
 #       $4=protected tag version (no leading v), $5=max removal attempts,
 #       $6=repo root: only linked trees of that repository are candidates
 #       (empty = every repository, for callers with no repository context)
 # Every removal is non-force through _full_loop_release_remove_worktree.
 # GH#37424: candidates are visited newest-first (reverse name order: reconcile
-# tag trees, then higher preparation PR numbers). Ascending order let legacy
-# low-numbered trees that lifecycle refuses on every pass spend the whole
-# attempt limit, so newer reapable trees were never reached.
+# tag trees, control/verifier trees, then higher preparation PR numbers).
+# Ascending order let legacy low-numbered trees that lifecycle refuses on every
+# pass spend the whole attempt limit, so newer reapable trees were never reached.
 _full_loop_release_reap_stale_release_worktrees() {
 	local worktree_base="$1"
 	local protected_pid="${2:-}"
@@ -208,6 +211,9 @@ _full_loop_release_reap_stale_release_worktrees() {
 			version="${BASH_REMATCH[1]}"
 			owner_pid="${BASH_REMATCH[2]}"
 			reason="release-reconcile-stale"
+		elif [[ "$name" =~ ^aidevops-release-control-(verifier-)?([0-9]+)$ ]]; then
+			owner_pid="${BASH_REMATCH[2]}"
+			reason="release-control-stale"
 		elif [[ "$name" =~ ^aidevops-release-([0-9]+)-([0-9]+)$ ]]; then
 			pr="${BASH_REMATCH[1]}"
 			owner_pid="${BASH_REMATCH[2]}"
