@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.420] - 2026-12-14
+
+### Fixed
+
+- exempt parked hold-for-review README overlap and refine workflow-strategy liveness rule (#42973)
+
 ## [3.39.419] - 2026-12-14
 
 ### Fixed
