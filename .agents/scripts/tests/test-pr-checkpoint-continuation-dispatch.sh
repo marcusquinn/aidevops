@@ -511,6 +511,7 @@ test_rearmed_checkpoint_dispatch_alignment_and_refusals() (
 	local hold_labels=''
 	for hold_labels in \
 		'[{"name":"status:blocked"}]' '[{"name":"status:in-review"}]' '[{"name":"status:needs-info"}]' \
+		'[{"name":"status:resolved"}]' '[{"name":"publication:pending"}]' '[{"name":"meta"}]' \
 		'[{"name":"needs-dependency"}]' '[{"name":"supervisor"}]' '[{"name":"review:2026-12-20"}]' \
 		'[{"name":"infrastructure"},{"name":"source:ci-failure-miner"}]'; do
 		set_meta "$hold_labels"; expect_refuse "issue_hold_label"

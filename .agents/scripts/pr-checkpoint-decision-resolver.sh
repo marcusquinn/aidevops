@@ -211,7 +211,7 @@ _pcc_rearm_issue_eligible() {
 				)
 			) as $dispatchable_consolidated |
 			if ($labels | aidevops_has_non_dispatchable_label) or
-				any($labels[]; test("^(no-takeover|blocked|on hold|research|research-task|status:(claimed|in-progress|in-review|queued)|review:[0-9]{4}-[0-9]{2}-[0-9]{2})$"))
+				any($labels[]; test("^(no-takeover|blocked|on hold|research|research-task|publication:pending|meta|status:(claimed|in-progress|in-review|queued|resolved)|review:[0-9]{4}-[0-9]{2}-[0-9]{2})$"))
 			then "issue_hold_label"
 			elif (($labels | index("origin:interactive")) != null) and ($has_auto_dispatch | not)
 			then "issue_interactive_hold"
