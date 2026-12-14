@@ -219,13 +219,27 @@ _dispatch_negative_pr_rest_fingerprint() {
 _dispatch_pr_evidence_fingerprint() {
 	local repo="$1" pr="$2" pr_json=""
 	pr_json=$(_dispatch_exact_pr_rest_json "$repo" "$pr") || return 1
-	jq -er '
+	jq -er --arg open_state open '
 		select((.state | type) == "string" and (.updated_at | type) == "string" and (.head.sha | type) == "string") |
 		select(.state != "closed" or ((.merged_at | type) == "string" and (.merged_at | length) > 0)) |
 		select((.updated_at | length) > 0 and (.head.sha | length) > 0) |
-		[.state, (.merged_at // "unmerged"), ((.draft // false) | tostring), .updated_at, .head.sha] |
+		(if .state == $open_state and ((.labels // []) | map(.name // empty) | any(. == "hold-for-review" or test("^review:[0-9]{4}-[0-9]{2}-[0-9]{2}$")))
+			then "held" else "unheld" end) as $hold_state |
+		[.state, (.merged_at // "unmerged"), ((.draft // false) | tostring), .updated_at, .head.sha, $hold_state] |
 		map(gsub("[^A-Za-z0-9_.:-]"; "-")) | join("_")
 	' <<<"$pr_json" 2>/dev/null
+	return $?
+}
+
+# Return 0 when the cached dedup_pr_evidence hint names an open PR carrying a
+# maintainer hold label (already surfaced in /decisions; GH#42920).
+_dispatch_pr_evidence_cache_is_held() {
+	local issue="$1" repo="$2" cache_file="" record="" cached_fp=""
+	cache_file=$(_dispatch_negative_cache_path "$issue" "$repo" 2>/dev/null) || return 1
+	[[ -f "$cache_file" && ! -L "$cache_file" ]] || return 1
+	IFS= read -r record <"$cache_file" || return 1
+	IFS=$'\034' read -r _ _ _ _ cached_fp _ <<<"${record//$'\t'/$'\034'}" || return 1
+	[[ "$cached_fp" == open_*_held ]]
 	return $?
 }
 
@@ -1237,7 +1251,11 @@ _dispatch_max_prefilter_cached_block() {
 	IFS=$'\t' read -r issue repo <<<"$fields"
 	echo "[pulse-wrapper] Dispatch_max: skipping #${issue} (${repo}) — cross-cycle block:${reason} (no wave slot spent)" >>"$LOGFILE"
 	# t19178: age the exclusion (maintainer-gate reasons are ignored by the helper).
-	bash "${_PULSE_DISPATCH_LIB_DIR}/dispatch-exclusion-age-helper.sh" note "$repo" "$issue" "cross_cycle_${reason//[^a-z_]/_}" >/dev/null 2>&1 || true
+	local exclusion_reason="cross_cycle_${reason//[^a-z_]/_}"
+	if [[ "$reason" == dedup_pr_evidence ]] && _dispatch_pr_evidence_cache_is_held "$issue" "$repo"; then
+		exclusion_reason="cross_cycle_dedup_pr_evidence_held"
+	fi
+	bash "${_PULSE_DISPATCH_LIB_DIR}/dispatch-exclusion-age-helper.sh" note "$repo" "$issue" "$exclusion_reason" >/dev/null 2>&1 || true
 	_dispatch_stats_increment "dispatch_candidate_negative_cache_hit"
 	_DISPATCH_CANDIDATE_ELIGIBILITY="$_DISPATCH_ELIGIBILITY_INELIGIBLE"
 	_dispatch_record_candidate_outcome "$candidate_json" 1 "$outcomes_file" || true
