@@ -92,6 +92,8 @@ Format: **#. Name** — *trigger words* — problem — fix.
 
 **9. Negative Parallelisms** — *Not only...but..., It's not just about..., it's..., It's not merely..., X rather than Y; This does not mean X. It means Y.; a clipped negative tail (", no guessing")* — the negative half names something no one claimed so the positive half sounds larger. Collapse into a direct statement; turn a clipped tail into a real clause. Keep a contrast that corrects a belief the reader holds or names a real alternative the reader is weighing.
 
+**Check the ends of factual sentences.** Search the finished text, including captions and notes, for `, not`, `rather than` and follow-up sentences starting “This is not…” or “It is not…”. Read the hits together. Even individually accurate contrasts can give a report a repetitive rhythm. Try deleting each tail. If the reader needs a limit, state the actual limit: “Each booking includes one parking space.” If scope matters, give the evidence and its date: “The May survey shows the openings. The November decision concerned the main house.” Preserve legal prohibitions, material uncertainty and distinctions that affect a decision. Never turn a qualified finding into an assertion.
+
 **10. Forced Rule of Three** — ideas padded, split, or merged to make a group of three, whether in one sentence, three parallel examples, or three short facts followed by a lesson. Three is a useful default when three real points fit; use fewer or more when the substance requires it.
 
 **11. Elegant Variation** — repetition-penalty causes excessive synonym substitution (protagonist → main character → central figure → hero). Pick one term; use it consistently.
