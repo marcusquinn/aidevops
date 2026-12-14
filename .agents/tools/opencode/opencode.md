@@ -291,7 +291,16 @@ running service and interrupts live sessions.
   the mesh hostname and run `opencode2 service start` again), or bind `0.0.0.0`
   with host firewall rules restricting the port to the mesh interface (without
   a firewall, `0.0.0.0` exposes plain HTTP + Basic auth on all interfaces) and
-  pair with `opencode2 pair --url http://<mesh-ip>:<port>`.
+  pair with `opencode2 pair --url http://<mesh-ip>:<port>`. Use the literal
+  `<mesh-ip>` (not a mesh DNS name) when mesh DNS management is disabled for
+  the phone. Mesh ACLs must also allow the phone peer/group to reach the host
+  peer/group on TCP `<port>` (default `4097`; in NetBird, when the default
+  All-to-All policy is disabled, add a phone-group to host-group rule for
+  TCP `<port>`). Before scanning the QR code, open `http://<mesh-ip>:<port>`
+  in the phone's browser to confirm the phone can reach the host over the mesh.
+  On Android with NetBird, Private DNS set to a provider hostname can report
+  `"Couldn't connect"` and stall mesh DNS and traffic; set Android Private DNS
+  to **Off** and reconnect the VPN before pairing.
 - **LAN wildcard (`opencode2 service set hostname 0.0.0.0`, then `opencode2 pair`)**:
   plain HTTP with Basic auth exposed on every network interface. Local aidevops
   helpers (`migrate-*`, `opencode-rune`) rewrite `0.0.0.0`/`[::]` registrations
