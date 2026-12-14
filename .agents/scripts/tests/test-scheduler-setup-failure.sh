@@ -346,3 +346,19 @@ if [[ "${1:-}" == --systemd-runtime ]]; then
 		printf 'PASS: both real systemd-run user submissions created transient units (inert payloads)\n'
 	)
 fi
+
+# GH#42982: crontab probes must not fire the ERR trap (exit 127) when crontab is absent.
+(
+	nocron_bin="$HOME/nocron-bin"
+	mkdir -p "$nocron_bin"
+	for _tool in grep cat; do
+		ln -sf "$(type -P "$_tool")" "$nocron_bin/$_tool"
+	done
+	unset -f crontab
+	PATH="$nocron_bin"
+	trap 'printf "FAIL: ERR trap fired at line %s\n" "$LINENO" >&2; exit 1' ERR
+	# shellcheck source=../setup/_scheduler_runtime.sh
+	source "$TEST_SCRIPTS_DIR/setup/_scheduler_runtime.sh"
+	_ensure_cron_path
+	printf 'PASS: crontab-less PATH does not trigger ERR trap in _ensure_cron_path\n'
+)

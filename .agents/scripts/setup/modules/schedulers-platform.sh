@@ -426,7 +426,7 @@ _install_pulse_merge_routine_linux() {
 		rm -f "$HOME/.config/systemd/user/aidevops-pulse-merge-routine.timer" 2>/dev/null || true
 		systemctl --user daemon-reload 2>/dev/null || true
 	fi
-	if grep -qF "pulse-merge-routine" <<<"$(crontab -l 2>/dev/null)"; then
+	if command -v crontab >/dev/null 2>&1 && grep -qF "pulse-merge-routine" <<<"$(crontab -l 2>/dev/null)"; then
 		crontab -l 2>/dev/null | grep -v 'aidevops: pulse-merge-routine' | crontab - 2>/dev/null || true
 	fi
 
@@ -1196,7 +1196,7 @@ setup_repo_sync() {
 		_repo_sync_installed=true
 	elif _launchd_has_agent "sh.aidevops.repo-sync"; then
 		_repo_sync_installed=true
-	elif grep -qF "aidevops-repo-sync" <<<"$(crontab -l 2>/dev/null)"; then
+	elif command -v crontab >/dev/null 2>&1 && grep -qF "aidevops-repo-sync" <<<"$(crontab -l 2>/dev/null)"; then
 		_repo_sync_installed=true
 	elif command -v systemctl >/dev/null 2>&1 &&
 		systemctl --user is-enabled "aidevops-repo-sync.timer" >/dev/null 2>&1; then
@@ -1297,7 +1297,7 @@ setup_repo_aidevops_health() {
 	local _repo_health_installed=false
 	if _launchd_has_agent "sh.aidevops.repo-aidevops-health"; then
 		_repo_health_installed=true
-	elif grep -qF "aidevops-repo-aidevops-health" <<<"$(crontab -l 2>/dev/null)"; then
+	elif command -v crontab >/dev/null 2>&1 && grep -qF "aidevops-repo-aidevops-health" <<<"$(crontab -l 2>/dev/null)"; then
 		_repo_health_installed=true
 	elif command -v systemctl >/dev/null 2>&1 &&
 		systemctl --user is-enabled "aidevops-repo-aidevops-health.timer" >/dev/null 2>&1; then
