@@ -1226,6 +1226,9 @@ _tbr_check_entry() {
 	# Park future dated observations on every runner, including supervisor
 	# intake. On expiry expose the public deadline for reassessment, not an
 	# automatic worker launch that might bypass a second ledger hold.
+	# GH#42992 #aidevops:trust-boundary — reuse the single trusted snapshot.
+	# GH#42943 already promotes verified writers' renewal markers to COLLABORATOR
+	# without granting OWNER/MEMBER retry authority.
 	terminal_blocker_dated_hold_active "$comments" "$brief" "$repo" "$issue" >/dev/null && return 1
 	local cap_hold="" cap_action="" closed_split=""
 	if cap_hold=$(terminal_blocker_session_cap_hold_active "$brief" "$repo" "$issue"); then
