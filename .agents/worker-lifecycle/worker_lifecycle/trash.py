@@ -46,6 +46,12 @@ REAPER_NICENESS = 19
 GRACE_ENVIRONMENT = "AIDEVOPS_WORKTREE_TRASH_GRACE_SECONDS"
 DEFAULT_GRACE_SECONDS = 172800
 PENDING_PREFIX = ".retirement-pending-"
+# Under capacity pressure the grace shrinks to this restorability floor and
+# grace-held entries are reaped oldest first until headroom returns (GH#42975).
+PRESSURE_GRACE_ENVIRONMENT = "AIDEVOPS_WORKTREE_TRASH_PRESSURE_GRACE_SECONDS"
+DEFAULT_PRESSURE_GRACE_SECONDS = 10800
+# Exit code of the fixed probe while pressure holds; 0 means headroom restored.
+PROBE_PRESSURE_EXIT = 10
 
 
 def pending_retirement(entry: Path) -> Path:
@@ -188,6 +194,74 @@ def grace_from_environment() -> int:
     return value if value >= 0 else DEFAULT_GRACE_SECONDS
 
 
+def pressure_grace_from_environment() -> int:
+    """The pressure floor; an invalid value keeps the default (a few hours)."""
+    try:
+        value = int(os.environ.get(PRESSURE_GRACE_ENVIRONMENT, ""))
+    except ValueError:
+        return DEFAULT_PRESSURE_GRACE_SECONDS
+    return value if value >= 0 else DEFAULT_PRESSURE_GRACE_SECONDS
+
+
+_PROBE_SCRIPT = (
+    'source "$1" || exit 2; aidevops_worktree_reclaim_idle_mode "$2"; '
+    'printf "%s available_kb=%s\\n" "$AIDEVOPS_DISK_RECLAIM_PRESSURE_REASON" '
+    '"${AIDEVOPS_DISK_CAPACITY_AVAILABLE_KB:-unknown}"; '
+    '[[ "$AIDEVOPS_DISK_RECLAIM_IDLE_MODE" == pressure ]] && exit 10; '
+    '[[ "$AIDEVOPS_DISK_RECLAIM_IDLE_MODE" == normal ]] && exit 0; exit 2')
+
+
+def capacity_probe(library: Path, base: Path):
+    """Probe for ``reap``: (True, detail) while pressure holds, (False, detail)
+    once cleared, (None, detail) when capacity is unmeasurable (never pressure)."""
+    bash = shutil.which("bash") or "/bin/bash"
+
+    def probe() -> tuple[bool | None, str]:
+        argv = [bash, "-c", _PROBE_SCRIPT, "probe", str(library), str(base)]
+        try:
+            done = subprocess.run(argv, check=False, capture_output=True,  # nosec B603
+                                  text=True, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            return None, "probe-failed"
+        detail = done.stdout.strip() or "no-output"
+        if done.returncode == PROBE_PRESSURE_EXIT:
+            return True, detail
+        return (False if done.returncode == 0 else None), detail
+
+    return probe
+
+
+def _age_key(entry: Path) -> float:
+    try:
+        info = entry.lstat()
+    except OSError:
+        return float("inf")
+    return max(info.st_mtime, info.st_ctime)
+
+
+def _reap_under_pressure(held: list[Path], floor_seconds: int, probe,
+                         counts: dict[str, int], deadline: float | None) -> None:
+    """Reap grace-held entries oldest first while ``probe`` reports pressure.
+
+    Entries younger than ``floor_seconds`` and pending-retirement entries stay.
+    """
+    for entry in sorted(held, key=_age_key):
+        if deadline is not None and time.monotonic() >= deadline:
+            return
+        pressured, detail = probe()
+        if pressured is not True:
+            return
+        if (os.path.lexists(pending_retirement(entry))
+                or _within_grace(entry, floor_seconds, time.time())):
+            continue
+        counts["deferred_grace"] -= 1
+        if _delete(entry):
+            counts["reaped"] += 1
+            print(f"[trash-reaper] pressure reap {entry.name}: {detail}", file=sys.stderr)
+        else:
+            counts["failed"] += 1
+
+
 _OUTCOMES = ("reaped", "failed", "deferred_retirement", "deferred_grace")
 
 
@@ -200,20 +274,28 @@ def _reap_entry(entry: Path, grace_seconds: int, now: float) -> str:
     return "reaped" if _delete(entry) else "failed"
 
 
-def _reap_entries(entries: list[Path], deadline: float | None,
-                  grace_seconds: int) -> tuple[dict[str, int], int]:
-    """Outcome counts and the number of entries the budget left unreached."""
+def _reap_entries(entries: list[Path], deadline: float | None, grace_seconds: int,
+                  held: list[Path] | None = None) -> tuple[dict[str, int], int]:
+    """Outcome counts and the number of entries the budget left unreached.
+
+    Entries kept by the grace period are appended to ``held`` when given.
+    """
     counts = dict.fromkeys(_OUTCOMES, 0)
     now = time.time()
     for index, entry in enumerate(entries):
         if deadline is not None and time.monotonic() >= deadline:
             return counts, len(entries) - index
-        counts[_reap_entry(entry, grace_seconds, now)] += 1
+        outcome = _reap_entry(entry, grace_seconds, now)
+        counts[outcome] += 1
+        if outcome == "deferred_grace" and held is not None:
+            held.append(entry)
     return counts, 0
 
 
 def reap(base: Path, *, budget_seconds: int = 0,
-         grace_seconds: int = DEFAULT_GRACE_SECONDS) -> dict:
+         grace_seconds: int = DEFAULT_GRACE_SECONDS,
+         pressure_grace_seconds: int = DEFAULT_PRESSURE_GRACE_SECONDS,
+         pressure_probe=None) -> dict:
     """Delete trash entries under ``base`` past the grace period; one reaper at a time.
 
     ``budget_seconds`` of 0 means no limit; otherwise no new entry starts after
@@ -224,6 +306,12 @@ def reap(base: Path, *, budget_seconds: int = 0,
     concurrent launches collapse and a killed reaper releases it automatically.
     ``freed_bytes`` is the filesystem free-space gain over the run: cheap and
     approximate, because other writers share the volume.
+
+    ``pressure_probe`` (GH#42975) returns ``(pressured, detail)``. While it
+    reports pressure, entries kept by the grace period are reaped oldest first,
+    re-probing after each, until headroom returns or only entries younger than
+    ``pressure_grace_seconds`` remain. Guards stay honoured and an unmeasurable
+    probe never reaps. Without a probe the grace is unchanged.
     """
     root = trash_root(base)
     counts = dict.fromkeys(_OUTCOMES, 0)
@@ -236,6 +324,7 @@ def reap(base: Path, *, budget_seconds: int = 0,
                 "remaining": kept + unreached,
                 "deferred_retirement": counts["deferred_retirement"],
                 "deferred_grace": counts["deferred_grace"], "grace_seconds": grace_seconds,
+                "pressure_grace_seconds": pressure_grace_seconds,
                 "freed_bytes": freed, "budget_exhausted": unreached > 0}
 
     if not base.is_absolute() or not _real_directory(root):
@@ -256,8 +345,12 @@ def reap(base: Path, *, budget_seconds: int = 0,
         entries = sorted((entry for entry in root.iterdir()
                           if not entry.name.startswith(PENDING_PREFIX)),
                          key=lambda entry: entry.name)
-        reached, unreached = _reap_entries(entries, deadline, grace_seconds)
+        held: list[Path] = []
+        reached, unreached = _reap_entries(entries, deadline, grace_seconds, held)
         counts.update(reached)
+        if pressure_probe is not None and held and unreached == 0:
+            _reap_under_pressure(held, pressure_grace_seconds, pressure_probe,
+                                 counts, deadline)
         after = _free_bytes(root)
         if before is not None and after is not None:
             freed = max(after - before, 0)
@@ -277,6 +370,13 @@ def main(argv: list[str] | None = None) -> int:
                         help=f"keep entries moved in more recently than this "
                              f"(default ${GRACE_ENVIRONMENT} or "
                              f"{DEFAULT_GRACE_SECONDS}; 0 reaps everything)")
+    parser.add_argument("--pressure-probe-lib", type=Path, default=None,
+                        help="disk-capacity-lib.sh path; enables pressure-aware "
+                             "oldest-first reaping of grace-held entries")
+    parser.add_argument("--pressure-grace-seconds", type=int, default=None,
+                        help=f"minimum entry age under pressure (default "
+                             f"${PRESSURE_GRACE_ENVIRONMENT} or "
+                             f"{DEFAULT_PRESSURE_GRACE_SECONDS})")
     parser.add_argument("--retire", type=Path, default=None,
                         help="rename one verified worktree into the trash and "
                              "drop its Git registration (a failed drop is "
@@ -297,9 +397,19 @@ def main(argv: list[str] | None = None) -> int:
         os.nice(REAPER_NICENESS)
     except OSError:
         pass
-    receipt = reap(arguments.base_dir.absolute(),
-                   budget_seconds=max(arguments.budget_seconds, 0),
-                   grace_seconds=grace)
+    pressure_grace = arguments.pressure_grace_seconds
+    if pressure_grace is None:
+        pressure_grace = pressure_grace_from_environment()
+    if pressure_grace < 0:
+        parser.error("--pressure-grace-seconds must be 0 or more")
+    base = arguments.base_dir.absolute()
+    library = arguments.pressure_probe_lib
+    probe = None
+    if library is not None and library.is_file():
+        probe = capacity_probe(library.absolute(), base)
+    receipt = reap(base, budget_seconds=max(arguments.budget_seconds, 0),
+                   grace_seconds=grace, pressure_grace_seconds=min(pressure_grace, grace),
+                   pressure_probe=probe)
     print(json.dumps(receipt))
     return 0
 
