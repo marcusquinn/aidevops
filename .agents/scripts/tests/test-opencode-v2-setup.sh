@@ -16,7 +16,7 @@ mkdir -p "$HOME"
 unset OPENCODE_CONFIG OPENCODE_CONFIG_DIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME \
 	AIDEVOPS_OPENCODE_PROFILE AIDEVOPS_OPENCODE_V2_ROOT AIDEVOPS_OPENCODE_V2_CONFIG_HOME \
 	AIDEVOPS_OPENCODE_V2_CONFIG_DIR AIDEVOPS_OPENCODE_V2_CONFIG AIDEVOPS_OPENCODE_V2_STATE_HOME \
-	AIDEVOPS_OAUTH_POOL_FILE AIDEVOPS_SKIP_OPENCODE_V2_SERVICE_RESTART
+	AIDEVOPS_OAUTH_POOL_FILE AIDEVOPS_SKIP_OPENCODE_V2_SERVICE_RESTART AIDEVOPS_OPENCODE_V2_PORT
 
 print_info() { :; }
 print_success() { :; }
@@ -197,6 +197,11 @@ jq -e '
   and ([.plugins[] | select(endswith("/v2-plugin"))] | length == 1)
 ' "$v2_config" >/dev/null
 [[ ! -e "$v2_symlink" && ! -L "$v2_symlink" ]]
+# GH#42959: fresh isolated V2 setup seeds a non-ephemeral managed service port.
+v2_service_json="$HOME/.aidevops/runtimes/opencode-v2/config/opencode/service.json"
+jq -e '. == {"port":4097}' "$v2_service_json" >/dev/null
+[[ "$(python3 -c 'import os,stat,sys; print(format(stat.S_IMODE(os.stat(sys.argv[1]).st_mode), "o"))' "$v2_service_json")" == "600" ]] ||
+	{ printf 'seeded service.json is not mode 0600\n' >&2; exit 1; }
 [[ -L "$v2_plugins_dir/user-owned" ]]
 jq -e '(.plugins | index("file:///custom/plugin.mjs")) != null' "$config" >/dev/null
 # V2 loads <config>/opencode/AGENTS.md; setup syncs a stable non-symlink copy
@@ -237,6 +242,32 @@ jq -e '.compaction == {"buffer":18000,"auto":false}' "$custom_v2_root/config/ope
 [[ "$(<"$custom_v2_root/config/opencode/AGENTS.md")" == "user guide" ]] ||
 	{ printf 'user-authored V2 AGENTS.md was replaced\n' >&2; exit 1; }
 [[ ! -L "$custom_v2_root/config/opencode/plugins/aidevops-v2" ]]
+# GH#42959: port seeding merges, preserves, and fails closed.
+svc_dir="$custom_v2_root/config/opencode"
+run_v2_setup() { (export PATH="$SANDBOX/bin:$PATH" AIDEVOPS_OPENCODE_PROFILE=v2 AIDEVOPS_OPENCODE_V2_ROOT="$custom_v2_root"; [[ $# -eq 0 ]] || export "${1%%=*}=${1#*=}"; setup_opencode_plugins); return 0; }
+printf '{"password":"keep-me"}\n' >"$svc_dir/service.json"
+run_v2_setup
+jq -e '. == {"password":"keep-me","port":4097}' "$svc_dir/service.json" >/dev/null
+printf '{"port":4555,"password":"keep-me"}\n' >"$svc_dir/service.json"
+run_v2_setup
+jq -e '. == {"port":4555,"password":"keep-me"}' "$svc_dir/service.json" >/dev/null
+printf 'not json\n' >"$svc_dir/service.json"
+run_v2_setup
+[[ "$(<"$svc_dir/service.json")" == "not json" ]] || { printf 'invalid service.json was modified\n' >&2; exit 1; }
+printf '{}\n' >"$SANDBOX/service-target.json"
+rm -f "$svc_dir/service.json"
+ln -s "$SANDBOX/service-target.json" "$svc_dir/service.json"
+run_v2_setup
+jq -e '. == {}' "$SANDBOX/service-target.json" >/dev/null
+rm -f "$svc_dir/service.json"
+run_v2_setup AIDEVOPS_OPENCODE_V2_PORT=4555
+jq -e '.port == 4555' "$svc_dir/service.json" >/dev/null
+rm -f "$svc_dir/service.json"
+run_v2_setup AIDEVOPS_OPENCODE_V2_PORT=notaport
+jq -e '.port == 4097' "$svc_dir/service.json" >/dev/null
+rm -f "$svc_dir/service.json"
+run_v2_setup AIDEVOPS_OPENCODE_GLOBAL_V2=1
+[[ ! -e "$svc_dir/service.json" ]] || { printf 'global V2 service.json was seeded\n' >&2; exit 1; }
 jq -e '([.plugins[] | select(endswith("/v2-plugin"))] | length == 1)' \
 	"$custom_v2_root/config/opencode/opencode.json" >/dev/null
 # When the config entry cannot be written, the symlink remains the sole fallback.

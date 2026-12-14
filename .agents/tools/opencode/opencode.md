@@ -73,6 +73,8 @@ and data paths; the `opencode2` shim uses private config, data, cache, state, an
 temporary roots under `~/.aidevops/runtimes/opencode-v2/`. Its default server
 port is `4097`, while an explicit `--port` always wins. This allows V1 and V2
 sessions to run concurrently without sharing configuration or session databases.
+Setup seeds `"port": 4097` into the isolated `service.json` when unset (upstream's
+`49374` is in the macOS ephemeral range); explicit `service set port` is kept.
 Upstream's V2 curl installer replaces a V1 installation; the managed side-by-side
 setup above uses separately installed npm packages and the isolated shim, not
 that installer.

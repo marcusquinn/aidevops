@@ -13,6 +13,8 @@ _LIB_DIR = str(Path(__file__).resolve().parent.parent / 'lib')
 if _LIB_DIR not in sys.path:
     sys.path.insert(0, _LIB_DIR)
 
+from _opencode_v2_service_port import seed_service_port  # noqa: E402 (script dir is sys.path[0])
+
 try:
     from opencode_v2_jsonc import read_regular_jsonc as _read_jsonc
 except ImportError:
@@ -105,9 +107,11 @@ def _write_json_atomic(path, payload):
             json.dump(payload, out, indent=2)
             out.write('\n')
         os.replace(tmp_path, path)
+        return True
     except OSError:
         if os.path.exists(tmp_path):
             os.unlink(tmp_path)
+        return False
 
 
 def _load_v1_config(path):
@@ -136,14 +140,18 @@ def _seed_compaction_buffer(v2):
 
 
 def main(argv):
-    v2 = _load_dict(argv[2]) if len(argv) >= 5 else None
-    if v2 is None:
-        return 0
-    v1 = _load_v1_config(argv[1]) or {}
-    changed = _seed_from_v1_config(v1, v2) | _seed_from_v1_state(v2, argv[3], argv[4])
-    if _seed_compaction_buffer(v2) or changed:
-        _write_json_atomic(argv[2], v2)
-    return 0
+    service_path = argv[5] if len(argv) > 5 else ''
+    rc = 0
+    v2 = _load_dict(argv[2]) if len(argv) >= 5 else None  # strict JSON only
+    if v2 is not None:
+        v1 = _load_v1_config(argv[1]) or {}
+        changed = _seed_from_v1_config(v1, v2) | _seed_from_v1_state(v2, argv[3], argv[4])
+        if (_seed_compaction_buffer(v2) or changed) and not _write_json_atomic(argv[2], v2):
+            rc = 1
+    # Independent of opencode.json parsing (V2 accepts JSONC comments).
+    if seed_service_port(service_path, _load_dict, _write_json_atomic) is False:
+        rc = 1
+    return rc
 
 
 if __name__ == '__main__':
