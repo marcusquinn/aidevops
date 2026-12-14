@@ -33,7 +33,8 @@ import subprocess  # nosec B404 -- fixed rm invocation only.
 import sys
 import time
 
-from worker_lifecycle.trash_pressure import PressurePolicy, build_policy, pressure_candidates
+from worker_lifecycle.trash_pressure import (
+    PressurePolicy, add_arguments, build_policy, reap_oldest_first)
 
 TRASH_NAME = ".reclaim-trash"
 # The orphan quarantine (pulse-cleanup-worktree-state.sh, GH#41708) parks
@@ -190,21 +191,6 @@ def grace_from_environment() -> int:
     return value if value >= 0 else DEFAULT_GRACE_SECONDS
 
 
-def _reap_under_pressure(held: list[Path], policy: PressurePolicy,
-                         counts: dict[str, int], deadline: float | None) -> None:
-    """Reap grace-held entries oldest first while the probe reports pressure.
-
-    Entries younger than the policy floor and pending-retirement entries stay.
-    """
-    for entry, detail in pressure_candidates(held, policy, deadline):
-        outcome = _reap_entry(entry, policy.floor_seconds, time.time())
-        if outcome in ("reaped", "failed"):
-            counts["deferred_grace"] -= 1
-            counts[outcome] += 1
-            print(f"[trash-reaper] pressure reap {entry.name} {outcome}: {detail}",
-                  file=sys.stderr)
-
-
 _OUTCOMES = ("reaped", "failed", "deferred_retirement", "deferred_grace")
 
 
@@ -217,21 +203,15 @@ def _reap_entry(entry: Path, grace_seconds: int, now: float) -> str:
     return "reaped" if _delete(entry) else "failed"
 
 
-def _reap_entries(entries: list[Path], deadline: float | None, grace_seconds: int,
-                  held: list[Path] | None = None) -> tuple[dict[str, int], int]:
-    """Outcome counts and the number of entries the budget left unreached.
-
-    Entries kept by the grace period are appended to ``held`` when given.
-    """
+def _reap_entries(entries: list[Path], deadline: float | None,
+                  grace_seconds: int) -> tuple[dict[str, int], int]:
+    """Outcome counts and the number of entries the budget left unreached."""
     counts = dict.fromkeys(_OUTCOMES, 0)
     now = time.time()
     for index, entry in enumerate(entries):
         if deadline is not None and time.monotonic() >= deadline:
             return counts, len(entries) - index
-        outcome = _reap_entry(entry, grace_seconds, now)
-        counts[outcome] += 1
-        if outcome == "deferred_grace" and held is not None:
-            held.append(entry)
+        counts[_reap_entry(entry, grace_seconds, now)] += 1
     return counts, 0
 
 
@@ -266,7 +246,6 @@ def reap(base: Path, *, budget_seconds: int = 0,
                 "remaining": kept + unreached,
                 "deferred_retirement": counts["deferred_retirement"],
                 "deferred_grace": counts["deferred_grace"], "grace_seconds": grace_seconds,
-                "pressure_floor_seconds": pressure.floor_seconds if pressure else None,
                 "freed_bytes": freed, "budget_exhausted": unreached > 0}
 
     if not base.is_absolute() or not _real_directory(root):
@@ -287,11 +266,15 @@ def reap(base: Path, *, budget_seconds: int = 0,
         entries = sorted((entry for entry in root.iterdir()
                           if not entry.name.startswith(PENDING_PREFIX)),
                          key=lambda entry: entry.name)
-        held: list[Path] = []
-        reached, unreached = _reap_entries(entries, deadline, grace_seconds, held)
+        reached, unreached = _reap_entries(entries, deadline, grace_seconds)
         counts.update(reached)
-        if pressure is not None and held and unreached == 0:
-            _reap_under_pressure(held, pressure, counts, deadline)
+        if pressure is not None and unreached == 0:
+            held = [entry for entry in entries
+                    if _within_grace(entry, grace_seconds, time.time())]
+            for outcome, number in reap_oldest_first(held, pressure, deadline,
+                                                     _reap_entry).items():
+                counts[outcome] += number
+                counts["deferred_grace"] -= number
         after = _free_bytes(root)
         if before is not None and after is not None:
             freed = max(after - before, 0)
@@ -311,12 +294,7 @@ def main(argv: list[str] | None = None) -> int:
                         help=f"keep entries moved in more recently than this "
                              f"(default ${GRACE_ENVIRONMENT} or "
                              f"{DEFAULT_GRACE_SECONDS}; 0 reaps everything)")
-    parser.add_argument("--pressure-probe-lib", type=Path, default=None,
-                        help="disk-capacity-lib.sh path; enables pressure-aware "
-                             "oldest-first reaping of grace-held entries")
-    parser.add_argument("--pressure-grace-seconds", type=int, default=None,
-                         help="minimum entry age under pressure (default "
-                              "$AIDEVOPS_WORKTREE_TRASH_PRESSURE_GRACE_SECONDS or 10800)")
+    add_arguments(parser)
     parser.add_argument("--retire", type=Path, default=None,
                         help="rename one verified worktree into the trash and "
                              "drop its Git registration (a failed drop is "

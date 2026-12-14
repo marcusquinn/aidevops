@@ -9,13 +9,15 @@ re-probing after each, but never below a short restorability floor.
 
 from __future__ import annotations
 
+import argparse
 from dataclasses import dataclass
 import os
 from pathlib import Path
 import shutil
 import subprocess  # nosec B404 -- fixed bash probe invocation only.
+import sys
 import time
-from typing import Callable, Iterator
+from typing import Callable
 
 PRESSURE_GRACE_ENVIRONMENT = "AIDEVOPS_WORKTREE_TRASH_PRESSURE_GRACE_SECONDS"
 DEFAULT_PRESSURE_GRACE_SECONDS = 10800
@@ -87,17 +89,36 @@ def age_key(entry: Path) -> float:
     return max(info.st_mtime, info.st_ctime)
 
 
-def pressure_candidates(held: list[Path], policy: PressurePolicy,
-                        deadline: float | None) -> Iterator[tuple[Path, str]]:
-    """Yield grace-held entries oldest first, each with the probe detail.
+def add_arguments(parser: argparse.ArgumentParser) -> None:
+    """Register the reaper's pressure flags."""
+    parser.add_argument("--pressure-probe-lib", type=Path, default=None,
+                        help="disk-capacity-lib.sh path; enables pressure-aware "
+                             "oldest-first reaping of grace-held entries")
+    parser.add_argument("--pressure-grace-seconds", type=int, default=None,
+                        help="minimum entry age under pressure (default "
+                             f"${PRESSURE_GRACE_ENVIRONMENT} or "
+                             f"{DEFAULT_PRESSURE_GRACE_SECONDS})")
 
-    The probe runs before every yield (so after the caller's previous removal)
-    and iteration stops once pressure clears, is unmeasurable or time is up.
+
+def reap_oldest_first(held: list[Path], policy: PressurePolicy, deadline: float | None,
+                      reap_entry: Callable[[Path, int, float], str]) -> dict[str, int]:
+    """Reap grace-held entries oldest first while the probe reports pressure.
+
+    ``reap_entry(entry, floor, now)`` keeps guarded entries and those younger
+    than the floor. The probe runs before every entry (so after the previous
+    removal); the loop stops once pressure clears, is unmeasurable or time is
+    up. Returns the ``reaped`` and ``failed`` counts.
     """
+    done = {"reaped": 0, "failed": 0}
     for entry in sorted(held, key=age_key):
         if deadline is not None and time.monotonic() >= deadline:
-            return
+            break
         pressured, detail = policy.probe()
         if pressured is not True:
-            return
-        yield entry, detail
+            break
+        outcome = reap_entry(entry, policy.floor_seconds, time.time())
+        if outcome in done:
+            done[outcome] += 1
+            print(f"[trash-reaper] pressure reap {entry.name} {outcome}: {detail}",
+                  file=sys.stderr)
+    return done
