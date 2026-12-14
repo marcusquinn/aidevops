@@ -903,7 +903,8 @@ _setup_opencode_v2_seed_from_v1() {
 
 	# Fresh V2-only installs also need the compaction buffer (GH#42812).
 	python3 "$_SETUP_MCP_OPENCODE_V2_SEED_HELPER" \
-		"$v1_config" "$v2_config" "$v1_state_model" "$v2_state_model" "${v2_config_dir:+$v2_config_dir/service.json}" 2>/dev/null || true
+		"$v1_config" "$v2_config" "$v1_state_model" "$v2_state_model" "${v2_config_dir:+$v2_config_dir/service.json}" 2>/dev/null ||
+		print_warning "OpenCode V2 seeding failed to write one or more config files (best-effort; continuing)"
 	return 0
 }
 

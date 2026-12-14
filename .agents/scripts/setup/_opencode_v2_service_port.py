@@ -15,12 +15,19 @@ def resolve_default_port():
 
 
 def seed_service_port(service_path, load_dict, write_json):
-    """Seed service.json "port" when unset; never overwrite explicit config."""
+    """Seed service.json "port" when unset; never overwrite explicit config.
+
+    Returns None when skipped, True when written, False when the write failed.
+    """
     if not service_path or os.path.islink(service_path):
-        return False
+        return None
+    # Reject a symlinked config dir (would redirect writes to e.g. the global
+    # config). Ancestors above it may legitimately be links (/var, /tmp).
+    parent = os.path.dirname(service_path)
+    if parent and os.path.islink(parent):
+        return None
     data = load_dict(service_path) if os.path.lexists(service_path) else {}
     if data is None or 'port' in data:
-        return False
-    os.makedirs(os.path.dirname(service_path), mode=0o700, exist_ok=True)
-    write_json(service_path, {**data, 'port': resolve_default_port()})
-    return True
+        return None
+    os.makedirs(parent, mode=0o700, exist_ok=True)
+    return bool(write_json(service_path, {**data, 'port': resolve_default_port()}))

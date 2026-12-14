@@ -16,7 +16,7 @@ mkdir -p "$HOME"
 unset OPENCODE_CONFIG OPENCODE_CONFIG_DIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME \
 	AIDEVOPS_OPENCODE_PROFILE AIDEVOPS_OPENCODE_V2_ROOT AIDEVOPS_OPENCODE_V2_CONFIG_HOME \
 	AIDEVOPS_OPENCODE_V2_CONFIG_DIR AIDEVOPS_OPENCODE_V2_CONFIG AIDEVOPS_OPENCODE_V2_STATE_HOME \
-	AIDEVOPS_OAUTH_POOL_FILE AIDEVOPS_SKIP_OPENCODE_V2_SERVICE_RESTART
+	AIDEVOPS_OAUTH_POOL_FILE AIDEVOPS_SKIP_OPENCODE_V2_SERVICE_RESTART AIDEVOPS_OPENCODE_V2_PORT
 
 print_info() { :; }
 print_success() { :; }
@@ -200,7 +200,7 @@ jq -e '
 # GH#42959: fresh isolated V2 setup seeds a non-ephemeral managed service port.
 v2_service_json="$HOME/.aidevops/runtimes/opencode-v2/config/opencode/service.json"
 jq -e '. == {"port":4097}' "$v2_service_json" >/dev/null
-[[ "$(stat -c %a "$v2_service_json" 2>/dev/null || stat -f %Lp "$v2_service_json")" == "600" ]] ||
+[[ "$(python3 -c 'import os,stat,sys; print(format(stat.S_IMODE(os.stat(sys.argv[1]).st_mode), "o"))' "$v2_service_json")" == "600" ]] ||
 	{ printf 'seeded service.json is not mode 0600\n' >&2; exit 1; }
 [[ -L "$v2_plugins_dir/user-owned" ]]
 jq -e '(.plugins | index("file:///custom/plugin.mjs")) != null' "$config" >/dev/null
