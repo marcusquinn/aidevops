@@ -414,19 +414,25 @@ test_rearmed_checkpoint_route() (
 	if route "$(rearm_fixture_comments trusted_retry 41 fleet-runner)" >/dev/null; then status=1; fi
 	metadata=$(jq '.assignees=[] | .labels += [{name:"hold-for-review"}]' <<<"$metadata")
 	if route "$(rearm_fixture_comments trusted_retry 42 fleet-runner)" >/dev/null; then status=1; fi
+	# GH#42946: a refusal logs a named reason line.
+	[[ "$(route "$(rearm_fixture_comments trusted_retry 46 fleet-runner)")" == *"REARMED_CHECKPOINT_REFUSED"*"reason=issue_hold_label"* ]] || status=1
+	# GH#42946: no auto-dispatch label is not a refusal; the approval publishes.
+	metadata=$(jq '.labels=[{name:"status:available"}]' <<<"$metadata")
+	[[ "$(route "$(rearm_fixture_comments trusted_retry 47 fleet-runner)")" == "REARMED_CHECKPOINT_APPROVED pr=42 head=${head} release=20 reason=trusted_retry receipt=47" ]] || status=1
+	[[ "$(approvals)" -eq 3 ]] || status=1
 	metadata=$(jq '.labels=[{name:"auto-dispatch"},{name:"status:available"}]' <<<"$metadata")
 	printf '%s\n' '{"initialized_repos":[{"slug":"owner/repo","checkpoint_policy":{"auto_continue_rearmed":false}}]}' >"$AIDEVOPS_REPOS_JSON"
 	if route "$(rearm_fixture_comments trusted_retry 43 fleet-runner)" >/dev/null; then status=1; fi
 	printf '{"initialized_repos":[]}\n' >"$AIDEVOPS_REPOS_JSON"
-	[[ "$(approvals)" -eq 2 ]] || status=1
+	[[ "$(approvals)" -eq 3 ]] || status=1
 
 	# The policy route prefers the re-arm over release-time unknown triage.
 	_pcc_resolve_decision() { return 1; }
 	_pcc_unknown_pending_work() { : >"${root}/unknown-called"; return 0; }
 	_pcc_policy_route owner/repo 123 42 "$head" worker-bot 20 attempt:old "$(rearm_fixture_comments trusted_retry 44 fleet-runner)" >/dev/null || status=1
-	[[ "$(approvals)" -eq 3 && ! -e "${root}/unknown-called" ]] || status=1
+	[[ "$(approvals)" -eq 4 && ! -e "${root}/unknown-called" ]] || status=1
 	_pcc_policy_route owner/repo 123 42 "$head" worker-bot 20 attempt:old "$(rearm_fixture_comments lifecycle_recovered 45 fleet-runner)" >/dev/null || status=1
-	[[ -e "${root}/unknown-called" && "$(approvals)" -eq 3 ]] || status=1
+	[[ -e "${root}/unknown-called" && "$(approvals)" -eq 4 ]] || status=1
 	return "$status"
 )
 if test_rearmed_checkpoint_route; then

@@ -70,7 +70,7 @@ _pcc_rearmed_checkpoint_route() {
 	*) return 1 ;;
 	esac
 	issue_json=$(gh api "repos/${repo}/issues/${issue}") || return 1
-	_pcc_decision_issue_eligible "$issue_json" || return 1
+	_pcc_rearm_issue_eligible "$issue_json" "$issue" "$pr" "$release" "$reason" "$receipt_id" || return 1
 	if [[ "$reason" == revision_changed ]]; then
 		# #aidevops:trust-boundary — only the author or a write collaborator can
 		# edit an issue body, so a write-authorised author makes every revision
@@ -154,6 +154,25 @@ _pcc_rearm_held() {
 	[[ "$release_id" =~ ^[1-9][0-9]*$ && "$attempt" == attempt:* && "$successor" == "-" ]] || return 1
 	_pcc_rearmed_checkpoint_route "$repo" "$issue" "$pr" "$head" "$runner" "$release_id" "$attempt" "$comments"
 	return $?
+}
+
+# GH#42946: re-arm eligibility follows the repository's normal dispatch rule, which
+# does not require the auto-dispatch label (a downstream gate still holds
+# interactive-origin issues without it). Every other hold is unchanged. A refusal
+# logs one named reason line. Args: $1=issue JSON, $2=issue, $3=PR, $4=release,
+# $5=re-arm reason, $6=receipt id
+_pcc_rearm_issue_eligible() {
+	local issue_json="$1" issue="$2" pr="$3" release="$4" reason="$5" receipt_id="$6"
+	local why=''
+	# #aidevops:trust-boundary — same hold labels and live-ownership checks as above.
+	why=$(jq -r 'if .state != "open" then "issue_not_open"
+		elif (.assignees | length) != 0 then "issue_assigned"
+		elif ([.labels[].name | select(test("^(no-auto-dispatch|no-takeover|hold-for-review|needs-maintainer-.*|parent-task|persistent|status:(claimed|in-progress|queued|done))$"))] | length) != 0 then "issue_hold_label"
+		else "" end' <<<"$issue_json") || why="issue_metadata_unreadable"
+	[[ -z "$why" ]] && return 0
+	printf 'REARMED_CHECKPOINT_REFUSED pr=%s issue=%s release=%s reason=%s rearm_reason=%s receipt=%s\n' \
+		"$pr" "$issue" "$release" "$why" "$reason" "$receipt_id"
+	return 1
 }
 
 _pcc_decision_issue_eligible() {
