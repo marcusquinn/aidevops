@@ -674,20 +674,22 @@ terminal_blocker_task_revision() {
 _terminal_blocker_promote_permitted_holds() {
 	local input="$1"
 	local repo="$2"
+	local pattern="${3:-aidevops:terminal-blocker-(observation|circuit|renewal) }"
 	local raw="" login="" permission=""
 	raw=$(printf '%s' "$input" | jq -c 'flatten') || return 1
 	while IFS= read -r login; do
 		permission=$(_terminal_blocker_collaborator_permission "$login" "$repo") || continue
 		case "$permission" in
 		admin | maintain | write)
-			raw=$(printf '%s' "$raw" | jq -c --arg login "$login" --argjson trusted_set "$_TBC_TRUSTED_ASSOCIATIONS" '
-				map(if (.user.login // "") == $login and (.author_association as $a | $trusted_set | index($a) | not)
+			raw=$(printf '%s' "$raw" | jq -c --arg login "$login" --arg pattern "$pattern" --argjson trusted_set "$_TBC_TRUSTED_ASSOCIATIONS" '
+				map(if (.user.login // "") == $login and ((.body // "") | test($pattern))
+					and (.author_association as $a | $trusted_set | index($a) | not)
 					then .author_association = $trusted_set[2] else . end)') || return 1
 			;;
 		esac
-	done < <(printf '%s' "$raw" | jq -r --argjson trusted_set "$_TBC_TRUSTED_ASSOCIATIONS" '
+	done < <(printf '%s' "$raw" | jq -r --arg pattern "$pattern" --argjson trusted_set "$_TBC_TRUSTED_ASSOCIATIONS" '
 		[.[] | select(.author_association as $a | $trusted_set | index($a) | not)
-		| select((.body // "") | test("aidevops:terminal-blocker-(observation|circuit|renewal) "))
+		| select((.body // "") | test($pattern))
 		| (.user.login // "")] | unique[]')
 	printf '%s' "$raw"
 	return 0
@@ -719,6 +721,8 @@ terminal_blocker_fetch_trusted_comments() {
 	# this can only keep a hold, never clear one.
 	if [[ "${TERMINAL_BLOCKER_HOLD_TRUSTED:-}" == true ]]; then
 		raw=$(_terminal_blocker_promote_permitted_holds "$raw" "$repo_slug") || return 1
+	elif [[ "$raw" == *"$_TBC_RENEWAL_MARKER"* ]]; then
+		raw=$(_terminal_blocker_promote_permitted_holds "$raw" "$repo_slug" "^<!-- $_TBC_RENEWAL_MARKER -->") || return 1
 	fi
 	printf '%s' "$raw" | jq -c --arg self "$self_login" --argjson trusted_set "$_TBC_TRUSTED_ASSOCIATIONS" '
 		def trusted: . as $a | $trusted_set | index($a) != null;
