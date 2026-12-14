@@ -23,7 +23,10 @@ def run(store, config, root, **arguments):
     deadline = time.monotonic() + options.budget
     with store.connection() as connection:
         items = inventory(connection)
-    items, discovery_errors = discover(items, repositories)
+    # Reserve half the remaining pass for staging and candidate processing.
+    discovery_deadline = (time.monotonic() + deadline) / 2
+    items, discovery_errors = discover(
+        items, repositories, discovery_deadline, store if options.apply else None)
     items = options.select(items)
     staging = []
     if options.apply:

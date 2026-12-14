@@ -105,7 +105,7 @@ class MetadataCases:
             (0o077, stat.S_IFREG, (0o600, 0o644), (0o664,)),
         )
         for mask, kind, accepted, refused in cases:
-            with patch.object(filesystem, "process_umask", return_value=mask
+            with patch.object(xattrs, "process_umask", return_value=mask
                               if mask & 0o002 and not mask & 0o700 else 0o022):
                 for mode in accepted:
                     observed.st_mode = kind | mode
@@ -114,9 +114,9 @@ class MetadataCases:
                     observed.st_mode = kind | mode
                     with self.assertRaises(ValueError):
                         filesystem.supported_metadata(observed, [])
-        with patch.object(filesystem.os, "umask", side_effect=[0o000, 0o022]), \
+        with patch.object(xattrs.os, "umask", side_effect=[0o000, 0o022]), \
                 patch("builtins.open", side_effect=OSError):
-            self.assertEqual(filesystem.process_umask(), 0o022)
+            self.assertEqual(xattrs.process_umask(), 0o022)
 
     def test_darwin_missing_os_xattr_uses_nofollow_and_descriptor_abi(self):
         payload = b"com.apple.provenance\0com.apple.quarantine\0"

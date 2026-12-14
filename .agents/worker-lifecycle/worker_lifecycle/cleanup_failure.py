@@ -56,7 +56,10 @@ _SNAPSHOT_CODE = re.compile(
 # archive producer's `git_admin:<class>` codes and the lifecycle recovery's own
 # lock refusal are named; anything else keeps the existing failure outcome.
 _ABANDONED_STATE_PREFIX = "git_admin:"
-_ABANDONED_STATE_CODES = frozenset({"git-worktree-locked"})
+_ABANDONED_STATE_CODES = frozenset({
+    "git-worktree-locked",
+    "git_admin_unknown_entry",
+})
 
 
 def abandoned_state(details: dict) -> bool:

@@ -1,14 +1,18 @@
 """Read-only discovery for the temporary cleanup; paths grant no authority."""
 
-from functools import partial
 import os
 from pathlib import Path
 import subprocess  # nosec B404 # exception classification only
+import time
 
 from .enrollment import _git_directory
+from .helper_budget import helper_timeout
+from .legacy_options import advance, queue
+from .preservation import _run
 from .reclaim.trash import RESERVED_NAMES
-from .retirement import _git, _id
+from .retirement import _id
 from .retirement_containers import CONTAINER_PREFIXES
+from .wip_ref import native_git
 
 
 def same_tree(path, plan):
@@ -18,8 +22,9 @@ def same_tree(path, plan):
         raise ValueError("worktree-replaced")
 
 
-def _registered(common: str) -> list[str]:
-    output = _git("--git-dir", common, "worktree", "list", "--porcelain", "-z")
+def _registered(common: str, remaining: float) -> list[str]:
+    output = _run([native_git(), "--git-dir", common, "worktree", "list", "--porcelain", "-z"],
+                  timeout=min(remaining, helper_timeout(None)))
     paths = [field.removeprefix("worktree ") for field in output.split("\0")
              if field.startswith("worktree ")]
     if not paths:
@@ -80,7 +85,42 @@ def _retirement_container(path: str) -> bool:
                for name in (candidate.name, candidate.parent.name))
 
 
-def discover(items, repositories):
+_DISCOVERY_CURSOR = "legacy-discovery-position"
+
+
+def _discovery_sources(root, repositories, store):
+    sources = [{"path": str(root), "kind": "local"}]
+    sources.extend({"path": common, "kind": "registered"} for common in sorted(repositories))
+    if store is not None:
+        return queue(store, sources, _DISCOVERY_CURSOR)
+    return sources
+
+
+def _probe_source(entry, root, remaining, index):
+    source = entry["path"]
+    try:
+        found = _directories(root) if entry["kind"] == "local" else _registered(source, remaining)
+    except subprocess.TimeoutExpired as error:
+        # Rotate past probes that got a full slice; retry tail-slice timeouts next pass.
+        should_advance = index == 0 or remaining >= helper_timeout(None)
+        return None, should_advance, {"path": source, "reason": type(error).__name__}
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        # Rotate past non-budget failures too.
+        return None, True, {"path": source, "reason": type(error).__name__}
+    return found, True, None
+
+
+def _record_discovered(paths, found):
+    for path in found:
+        if _retirement_container(path):
+            continue
+        paths.setdefault(path, {
+            "path": path, "generations": set(), "runs": {}, "last_event": 0,
+            "modern": False, "unbound": True,
+        })
+
+
+def discover(items, repositories, deadline, store):
     """Union Git registrations, central directories and historical registry paths.
 
     Missing process records remain missing. Never manufacture generations, owners
@@ -89,18 +129,21 @@ def discover(items, repositories):
     paths = {item["path"]: item for item in items}
     errors = []
     root = managed_root()
-    sources = [(str(root), partial(_directories, root))]
-    sources.extend((common, partial(_registered, common))
-                   for common in sorted(repositories))
-    for source, collect in sources:
-        try:
-            found = collect()
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
-            errors.append({"path": source, "reason": type(error).__name__})
+    sources = _discovery_sources(root, repositories, store)
+    last = None
+    for index, entry in enumerate(sources):
+        source = entry["path"]
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            errors.append({"path": source, "reason": "discovery-budget-exhausted"})
+            break
+        found, should_advance, error = _probe_source(entry, root, remaining, index)
+        if should_advance:
+            last = source
+        if error is not None:
+            errors.append(error)
             continue
-        for path in filter(lambda found_path: not _retirement_container(found_path), found):
-            paths.setdefault(path, {
-                "path": path, "generations": set(), "runs": {}, "last_event": 0,
-                "modern": False, "unbound": True,
-            })
+        _record_discovered(paths, found)
+    if store is not None and last is not None:
+        advance(store, last, _DISCOVERY_CURSOR)
     return sorted(paths.values(), key=lambda item: (item["last_event"], item["path"])), errors

@@ -9,47 +9,21 @@ import os
 from pathlib import Path
 import stat
 
-from worktree_archive_xattrs import list_xattrs
+from worktree_archive_git_metadata import supported_git_metadata
+from worktree_archive_xattrs import list_xattrs, supported_metadata
+
+__all__ = [
+    "fingerprint",
+    "open_parent",
+    "regular_fingerprint",
+    "supported_directories",
+    "supported_git_metadata",
+    "unreadable_directory",
+]
 
 
 def unreadable_directory(error):
     raise error
-
-
-def process_umask():
-    """Current umask when it keeps owner rwx and denies world writes, else 022.
-
-    GH#36543: user-private-group hosts (umask 002) create 0775 directories and
-    0664 files; restore recreates them under the same umask, so they round-trip.
-    """
-    mask = os.umask(0o022)  # Portable read; restore immediately.
-    os.umask(mask)
-    return mask if (mask & 0o702) == 0o002 else 0o022
-
-
-def allowed_modes(directory, mask, private_root):
-    if not directory:
-        return {0o644, 0o755, 0o666 & ~mask, 0o777 & ~mask}
-    # GH#42310: `mktemp -d` roots are 0700; directory modes are not archived.
-    return {0o755, 0o777 & ~mask} | ({0o700} if private_root else set())
-
-
-def supported_metadata(observed, attributes, tar_metadata=False, private_root=False):
-    if observed.st_uid != os.geteuid() or observed.st_gid != os.getegid() or attributes:
-        raise ValueError("ownership, ACLs or extended attributes require separate preservation")
-    if tar_metadata and stat.S_ISREG(observed.st_mode):
-        return  # PAX retains permissions; external inode relationships are not archived.
-    if stat.S_ISLNK(observed.st_mode):
-        # Git preserves link targets; tar additionally restores and verifies mode.
-        # Ordinary mode bits vary with umask on macOS.
-        if stat.S_IMODE(observed.st_mode) & 0o7000 or observed.st_nlink != 1:
-            raise ValueError("special permissions or hard links require separate preservation")
-        return
-    directory = stat.S_ISDIR(observed.st_mode)
-    mask = process_umask()
-    allowed = allowed_modes(directory, mask, private_root)
-    if stat.S_IMODE(observed.st_mode) not in allowed or (not directory and observed.st_nlink != 1):
-        raise ValueError("special permissions or hard links require separate preservation")
 
 
 def supported_directories(root):
@@ -123,21 +97,3 @@ def fingerprint(root, raw, tar_metadata=False, git_metadata=False):
         return regular_fingerprint(relative.name, parent, tar_metadata, git_metadata)
     finally:
         os.close(parent)
-
-
-def supported_git_metadata(root, paths):
-    """Tracked files follow Git's type/executable model, not full Unix metadata."""
-    for raw in paths:
-        relative = Path(os.fsdecode(raw))
-        try:
-            parent = open_parent(root, relative.parts[:-1])
-        except FileNotFoundError:
-            continue
-        try:
-            observed = os.stat(relative.name, dir_fd=parent, follow_symlinks=False)
-            if not (stat.S_ISREG(observed.st_mode) or stat.S_ISLNK(observed.st_mode)):
-                raise ValueError('unsupported tracked filesystem object')
-        except FileNotFoundError:
-            continue
-        finally:
-            os.close(parent)

@@ -25,6 +25,67 @@ from worker_lifecycle.retirement_containers import REMOVED
 from worker_lifecycle.runtime import adapter_for
 
 
+class DiscoveryBudgetContract(unittest.TestCase):
+    def test_timeout_preserves_processing_time_and_rotates_sources(self):
+        from types import SimpleNamespace
+        from worker_lifecycle import legacy_discovery as discovery
+
+        clock = [0.0]
+        probes = []
+
+        def probe(command, timeout):
+            probes.append(command[2])
+            if command[2] == "/a":
+                self.assertEqual(timeout, 15)
+                clock[0] += timeout
+                raise subprocess.TimeoutExpired(command, timeout)
+            return "worktree /main\0worktree /healthy\0"
+
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(discovery, "managed_root", return_value=Path("/z")), \
+                patch.object(discovery, "_directories", return_value=[]), \
+                patch.object(discovery, "native_git", return_value="/git"), \
+                patch.object(discovery, "time", SimpleNamespace(monotonic=lambda: clock[0])), \
+                patch.object(discovery, "_run", side_effect=probe):
+            store = SimpleNamespace(directory=Path(directory).resolve())
+            existing = [{"path": "/known", "last_event": 1}]
+            items, errors = discovery.discover(existing, ["/a", "/b"], 15, store)
+            self.assertEqual(items, existing)
+            self.assertEqual(errors[0]["reason"], "TimeoutExpired")
+            self.assertLess(clock[0], 30)
+            items, _ = discovery.discover([], ["/a", "/b"], 30, store)
+            self.assertEqual(probes, ["/a", "/b", "/a"])
+            self.assertEqual([item["path"] for item in items], ["/healthy"])
+
+    def test_tail_budget_timeout_retries_with_full_slice_next_pass(self):
+        from types import SimpleNamespace
+        from worker_lifecycle import legacy_discovery as discovery
+
+        clock = [0.0]
+        timeouts = []
+
+        def probe(command, timeout):
+            timeouts.append((command[2], timeout))
+            if timeout < 6:
+                clock[0] += timeout
+                raise subprocess.TimeoutExpired(command, timeout)
+            clock[0] += 6
+            return f"worktree /main\0worktree {command[2]}-tree\0"
+
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(discovery, "managed_root", return_value=Path("/z")), \
+                patch.object(discovery, "_directories", return_value=[]), \
+                patch.object(discovery, "native_git", return_value="/git"), \
+                patch.object(discovery, "time", SimpleNamespace(monotonic=lambda: clock[0])), \
+                patch.object(discovery, "_run", side_effect=probe):
+            store = SimpleNamespace(directory=Path(directory).resolve())
+            items, errors = discovery.discover([], ["/a", "/b"], 10, store)
+            self.assertEqual([item["path"] for item in items], ["/a-tree"])
+            self.assertEqual(errors[0]["reason"], "TimeoutExpired")
+            items, _ = discovery.discover([], ["/a", "/b"], clock[0] + 10, store)
+            self.assertEqual([item["path"] for item in items], ["/b-tree"])
+            self.assertEqual(timeouts[:3], [("/a", 10.0), ("/b", 4.0), ("/b", 10.0)])
+
 
 class ArchiveRootContract(unittest.TestCase):
     def setUp(self):
