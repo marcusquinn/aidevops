@@ -26,37 +26,50 @@ if dates and max(dates) > now:
 	return $?
 }
 
-# Read only authenticated marker comments, not arbitrary issue prose.
+# GH#42943: keep the recorded deadline effective locally even if publishing
+# failed. Only expose scheduling fields, never the private decision evidence.
+_terminal_blocker_local_renewal() {
+	local repo="$1" issue="$2" file=""
+	[[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && "$issue" =~ ^[0-9]+$ ]] || return 1
+	file="${AIDEVOPS_BLOCKER_RECOVERY_DIR:-${HOME}/.aidevops/.agent-workspace/terminal-blocker-recovery}/decisions/${repo//\//--}--${issue}.json"
+	[[ -f "$file" ]] || return 1
+	jq -ce --arg repo "$repo" --arg issue "$issue" '
+		select(.wake == "external_trigger" and .repo == $repo and (.issue | tostring) == $issue)
+		| {created_at:(.recorded_epoch | todateiso8601), at:.recheck_after, brief:.brief_revision}
+	' "$file" 2>/dev/null || return 1
+	return 0
+}
+
+# Read only authenticated marker comments, not arbitrary issue prose. A
+# supervisor renewal and the latest worker marker are independent clocks:
+# neither a later runner-local failure nor a shorter renewal clears the other.
 _terminal_blocker_observed_recheck_after() {
-	local comments="$1" observation="" observation_marker="" circuit="" renewal="" retry=""
+	local comments="$1" issue_json="${2:-}" repo="${3:-}" issue="${4:-}"
+	local observation="" circuit="" renewal="" retry="" decision="" brief=""
 	observation=$(_terminal_blocker_latest_marker "$comments" "$_TBC_OBSERVATION_MARKER revision=") || return 1
-	observation_marker="$observation"
 	circuit=$(_terminal_blocker_latest_marker "$comments" "$_TBC_CIRCUIT_MARKER revision=") || return 1
-	# GH#41836: a trusted supervisor renewal is the newest dated evidence when it
-	# postdates the observation; same authority as observations, so it only holds.
-	renewal=$(_terminal_blocker_latest_marker "$comments" "<!-- $_TBC_RENEWAL_MARKER -->") || return 1
-	observation=$(jq -nc --argjson observation "${observation:-null}" --argjson circuit "${circuit:-null}" \
-		--argjson renewal "${renewal:-null}" \
-		"${_TBC_ORDER_JQ}"'[$observation, $circuit, $renewal] | map(select(. != null))
-		| sort_by(.created_at, (comment_id // 9007199254740992), .body) | last // empty') || return 1
-	[[ -n "$observation" ]] || return 1
+	# aidevops:trust-boundary — peers can impose a scheduling hold, not
+	# authorize a retry or supersede an authoritative worker marker.
+	renewal=$(TERMINAL_BLOCKER_HOLD_TRUSTED=true _terminal_blocker_latest_marker "$comments" "<!-- $_TBC_RENEWAL_MARKER -->") || return 1
+	decision=$(_terminal_blocker_local_renewal "$repo" "$issue") || decision=""
+	[[ -n "$observation$circuit$renewal$decision" ]] || return 1
+	if [[ -n "$renewal$decision" && -n "$issue_json" ]] && jq -e 'has("title") and has("body")' <<<"$issue_json" >/dev/null; then
+		brief=$(terminal_blocker_permission_brief_revision "$issue_json") || brief=""
+	fi
 	retry=$(_terminal_blocker_latest_retry_comment "$comments") || retry=""
-	_terminal_blocker_retry_after "$retry" "$observation" && return 1
-	# A renewal may only extend the marker it follows: bound it against the most
-	# recent non-renewal marker created before it. A superseded observation date
-	# must not outlive the newer circuit, and a renewal may not shorten the
-	# followed marker's own deadline.
-	jq -er --argjson selected "$observation" --argjson observation "${observation_marker:-null}" \
-		--argjson circuit "${circuit:-null}" --arg renewal_marker "$_TBC_RENEWAL_MARKER" '
-		def due: (.body // "") | (try capture("(?m)^Recheck after: (?<at>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)$").at catch null)
-			| select(. != null) | select((try fromdateiso8601 catch 0) > 0);
-		if ($selected.body | contains($renewal_marker)) then
-			([$observation, $circuit] | map(select(. != null))
-				| sort_by(.created_at, (.body // "")) | last) as $followed
-			| [($selected | due), ($followed | due)] | map(select(. != null)) | sort | last // empty
-		else
-			$selected | due
-		end' <<<"null" 2>/dev/null
+	jq -ner --argjson observation "${observation:-null}" --argjson circuit "${circuit:-null}" \
+		--argjson renewal "${renewal:-null}" --argjson decision "${decision:-null}" \
+		--argjson retry "${retry:-null}" --arg brief "$brief" "${_TBC_ORDER_JQ}"'
+		def latest: map(select(. != null)) | sort_by(.created_at, (comment_id // 9007199254740992), .body) | last;
+		def pending: select(. != null) | . as $event | select($retry | retry_after($event) | not);
+		def due: (.body // "") | capture("(?m)^Recheck after: (?<at>[^\\r\\n]+)\\r?$").at;
+		def unchanged: select($brief == "" or .brief == null or .brief == $brief);
+		[([$observation, $circuit] | latest | pending | due),
+		 ($renewal | pending | .brief = ([.body | capture("(?m)^<!-- aidevops:renewal-brief revision=(?<rev>[a-f0-9]{24}) -->$").rev] | first)
+			| unchanged | due),
+		 ($decision | pending | unchanged | .at)]
+		| map(strings | select((try (fromdateiso8601 | todateiso8601) catch null) == .))
+		| max // empty'
 	return $?
 }
 
@@ -65,7 +78,7 @@ _terminal_blocker_observed_recheck_after() {
 # ledger holds (consent, scope, session budget) still need their own decisions.
 terminal_blocker_dated_hold_active() {
 	local comments="$1" due="" now="${TERMINAL_BLOCKER_NOW_EPOCH:-}"
-	due=$(_terminal_blocker_observed_recheck_after "$comments") || return 1
+	due=$(_terminal_blocker_observed_recheck_after "$comments" "${2:-}" "${3:-}" "${4:-}") || return 1
 	due=$(jq -nr --arg at "$due" '$at | fromdateiso8601') || return 1
 	[[ "$now" =~ ^[0-9]+$ ]] || now=$(date -u +%s)
 	[[ "$now" -lt "$due" ]] || return 1

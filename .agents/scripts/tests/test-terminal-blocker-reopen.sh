@@ -73,6 +73,25 @@ if terminal_blocker_dated_hold_active "$renewed"; then exit 1; fi
 TERMINAL_BLOCKER_NOW_EPOCH=1795608000
 printf 'PASS trusted renewal extends an expired dated hold\n'
 
+# GH#42943: a runner-local failure cannot cancel a peer's future renewal,
+# even if the worker has already projected status:available.
+capability=$(terminal_blocker_observation_fragment aaaaaaaaaaaaaaaaaaaaaaaa \
+	"$(_terminal_blocker_hash v2:runner_capability_unmet)" first status:available)
+peer_history=$(jq -c --arg body "$capability" '.[-1].author_association = "COLLABORATOR"
+	| . + [{id:4,author_association:"MEMBER",created_at:"2026-11-25T13:10:00Z",body:$body}]' <<<"$renewed")
+available='{"title":"phase","body":"original","labels":[{"name":"status:available"}]}'
+TERMINAL_BLOCKER_NOW_EPOCH=1795996799
+terminal_blocker_circuit_active "$peer_history" "$available" owner/repo 42 ''
+rc=0
+_tbr_release_circuit_hold owner/repo 42 "$available" "$peer_history" || rc=$?
+[[ "$rc" == 2 ]]
+retry_history=$(jq -c '. + [{id:5,author_association:"OWNER",created_at:"2026-11-25T13:20:00Z",body:"terminal-blocker-circuit:retry"}]' <<<"$peer_history")
+if terminal_blocker_dated_hold_active "$retry_history"; then exit 1; fi
+TERMINAL_BLOCKER_NOW_EPOCH=1795996800
+if terminal_blocker_circuit_active "$peer_history" "$available" owner/repo 42 ''; then exit 1; fi
+TERMINAL_BLOCKER_NOW_EPOCH=1795608000
+printf 'PASS later capability release cannot override a trusted renewal before retry or expiry\n'
+
 # GH#41836: a renewal bounds only the marker it follows. A superseded
 # observation date must not outlive the newer circuit, and the renewal must
 # not shorten the followed marker's date.

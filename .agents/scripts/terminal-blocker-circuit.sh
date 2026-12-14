@@ -1235,7 +1235,7 @@ terminal_blocker_observation_hold_active() {
 	local fingerprint=""
 	local observation="" marker="" observed_revision="" reason="" retry="" current_revision=""
 	local authoritative_status=0
-	terminal_blocker_dated_hold_active "$comments_json" && return 0
+	terminal_blocker_dated_hold_active "$comments_json" "$issue_json" "$repo_slug" "$issue_number" && return 0
 	terminal_blocker_session_cap_hold_active "$issue_json" "$repo_slug" "$issue_number" && return 0
 	# Release-side peer evidence may add a hold, never suppress an existing
 	# authoritative one with a newer observation of an obsolete revision.
@@ -1802,7 +1802,7 @@ terminal_blocker_circuit_active() {
 	local circuit="" retry="" current_revision="" fingerprint="" reason=""
 	local input_rc=0
 	_TBC_UNTRIED_STAMP=""
-	terminal_blocker_dated_hold_active "$comments_json" && return 0
+	terminal_blocker_dated_hold_active "$comments_json" "$issue_json" "$repo_slug" "$issue_number" && return 0
 	terminal_blocker_session_cap_hold_active "$issue_json" "$repo_slug" "$issue_number" && return 0
 	terminal_blocker_input_circuit_active "$comments_json" "$issue_json" "$repo_slug" "$issue_number" "$repo_path" || input_rc=$?
 	[[ "$input_rc" -eq 1 ]] || return 0
