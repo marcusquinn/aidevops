@@ -415,6 +415,45 @@ test_correlated_terminal_before_dispatch_releases_exact_attempt() {
 	return 0
 }
 
+# GH#42979: a release delivered after the prelaunch lease expired (e.g. via the
+# claim-release-retry queue) must still retire its exact claim; mismatched or
+# untrusted releases must not. Run without ISSUE_META_JSON, as the CLI does.
+test_late_release_after_prelaunch_expiry_retires_claim() {
+	local root="${TMP_DIR}/late-release-expired" expired_at="" claim="" claim_id="" now=""
+	local lease_field="lease_""token"
+	create_mock_gh "$root"
+	now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+	expired_at=$(($(date -u '+%s') - 180))
+	claim="DISPATCH_CLAIM nonce=late-n runner=shared-login ts=${now} max_age_s=600 version=test ${lease_field}=late-n device=device-a session=issue-58 phase=prelaunch expires_at=${expired_at}"
+	PATH="$root/bin:$PATH" MOCK_GH_STATE="$root/state" \
+		gh api repos/owner/repo/issues/58/comments --method POST --field body="$claim" >/dev/null
+	claim_id=$(jq -sr 'last.id' "$root/state/comments.jsonl")
+	PATH="$root/bin:$PATH" MOCK_GH_STATE="$root/state" \
+		gh api repos/owner/repo/issues/58/comments --method POST \
+		--field body="Dispatching worker (deterministic).
+<!-- aidevops:dispatch ${lease_field}=late-n device=device-a session=issue-58 attempt_id=attempt-late claim_id=${claim_id} -->" >/dev/null
+	PATH="$root/bin:$PATH" MOCK_GH_STATE="$root/state" \
+		gh api repos/owner/repo/issues/58/comments --method POST \
+		--field body="CLAIM_RELEASED reason=worker_claim_ready_deferred runner=shared-login ts=${now} claim_id=${claim_id} nonce=wrong-n" >/dev/null
+	PATH="$root/bin:$PATH" MOCK_GH_STATE="$root/state" MOCK_GH_LOGIN=attacker MOCK_GH_ASSOCIATION=NONE \
+		gh api repos/owner/repo/issues/58/comments --method POST \
+		--field body="CLAIM_RELEASED reason=forged runner=shared-login ts=${now} claim_id=${claim_id} nonce=late-n" >/dev/null
+	env -u ISSUE_META_JSON PATH="$root/bin:$PATH" MOCK_GH_STATE="$root/state" DISPATCH_COMMENT_MAX_AGE=600 \
+		"$DEDUP" has-dispatch-comment 58 owner/repo shared-login >/dev/null 2>"$root/neg.err" ||
+		fail "mismatched or untrusted late release retired an expired claim"
+	PATH="$root/bin:$PATH" MOCK_GH_STATE="$root/state" \
+		gh api repos/owner/repo/issues/58/comments --method POST \
+		--field body="CLAIM_RELEASED reason=worker_claim_ready_deferred runner=shared-login ts=${now} claim_id=${claim_id} nonce=late-n" >/dev/null
+	if env -u ISSUE_META_JSON PATH="$root/bin:$PATH" MOCK_GH_STATE="$root/state" DISPATCH_COMMENT_MAX_AGE=600 \
+		"$DEDUP" has-dispatch-comment 58 owner/repo shared-login >/dev/null 2>"$root/pos.err"; then
+		fail "exact release after prelaunch expiry did not retire the dispatch claim"
+	fi
+	! grep -q 'Traceback' "$root/neg.err" "$root/pos.err" ||
+		fail "has-dispatch-comment emitted a Python traceback without issue metadata"
+	pass "exact release after prelaunch expiry retires its claim; mismatched releases do not"
+	return 0
+}
+
 test_generation_bound_releases_and_exact_tokens() {
 	local root="${TMP_DIR}/generation-bound" now expires_at="" claim_a="" claim_b=""
 	local claim_a_id="" claim_b_id="" lease_field=""
@@ -979,6 +1018,7 @@ test_concurrent_same_login_devices
 test_launch_crash_ready_terminal_race
 test_untrusted_dispatch_identity_cannot_replace_active_lock
 test_correlated_terminal_before_dispatch_releases_exact_attempt
+test_late_release_after_prelaunch_expiry_retires_claim
 test_generation_bound_releases_and_exact_tokens
 test_late_terminal_preserves_new_dispatch
 test_large_comment_history_avoids_argv_limits
