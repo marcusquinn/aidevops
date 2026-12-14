@@ -11,6 +11,7 @@ import time
 import unittest
 
 from worker_lifecycle import trash
+from worker_lifecycle.trash_pressure import PressurePolicy
 
 
 def _entry(root: Path, name: str, age_seconds: int) -> Path:
@@ -42,8 +43,8 @@ class PressureReapTest(unittest.TestCase):
         old = _entry(self.root, "old", 3000)
         mid = _entry(self.root, "mid", 2000)
         new = _entry(self.root, "new", 1000)
-        receipt = trash.reap(self.base, grace_seconds=172800, pressure_grace_seconds=0,
-                             pressure_probe=self._probe(2))
+        receipt = trash.reap(self.base, grace_seconds=172800,
+                             pressure=PressurePolicy(self._probe(2), 0))
         self.assertEqual(receipt["reaped"], 1)
         self.assertFalse(old.exists())
         self.assertTrue(mid.exists() and new.exists())
@@ -53,16 +54,16 @@ class PressureReapTest(unittest.TestCase):
         young = _entry(self.root, "young", 10)
         guarded = _entry(self.root, "guarded", 10)
         trash.pending_retirement(guarded).write_text("")
-        receipt = trash.reap(self.base, grace_seconds=172800, pressure_grace_seconds=3600,
-                             pressure_probe=self._probe(0))
+        receipt = trash.reap(self.base, grace_seconds=172800,
+                             pressure=PressurePolicy(self._probe(0), 3600))
         self.assertEqual(receipt["reaped"], 0)
         self.assertTrue(young.exists() and guarded.exists())
 
     def test_no_probe_or_unmeasured_keeps_grace(self) -> None:
         kept = _entry(self.root, "kept", 10)
-        trash.reap(self.base, grace_seconds=172800, pressure_grace_seconds=0)
-        trash.reap(self.base, grace_seconds=172800, pressure_grace_seconds=0,
-                   pressure_probe=lambda: (None, "unmeasured"))
+        trash.reap(self.base, grace_seconds=172800)
+        trash.reap(self.base, grace_seconds=172800,
+                   pressure=PressurePolicy(lambda: (None, "unmeasured"), 0))
         self.assertTrue(kept.exists())
 
 
