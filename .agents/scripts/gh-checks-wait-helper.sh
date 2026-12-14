@@ -994,12 +994,18 @@ classify_conflict_stall() {
 # waiter's dynamically scoped state. Returns 0 (keep waiting), 11 (directive).
 classify_skip_directive_stall() {
 	[[ "$required_only" -eq 1 && -n "$missing_contexts" && "$classification" == pending ]] || return 0
-	[[ "$elapsed" -ge "$_GCW_EMPTY_REQUIRED_SETTLE_SECONDS" ]] || return 0
+	[[ $((now_epoch - head_epoch)) -ge "$_GCW_EMPTY_REQUIRED_SETTLE_SECONDS" ]] || return 0
 	[[ -n "$initial_head" ]] || return 0
 	# shellcheck source=./ci-skip-directive-lib.sh
 	source "${SCRIPT_DIR}/ci-skip-directive-lib.sh"
 	ci_skip_directive_in_sha "$repo" "$initial_head" || return 0
-	printf 'WAIT_CHECKS=skip-directive-required-missing: head %s of PR %s has a CI-skip directive in its commit message; reword the head commit (remove [skip ci]-style text), push, then wait again\n' \
+	final_head=$(verified_head_sha "$pr_number" "$repo" 'before skip-directive check result') || return 2
+	if [[ "$final_head" != "$initial_head" ]]; then
+		restart_head_observation "$final_head"
+		previous="" conflict_checked_at=""
+		return 3
+	fi
+	printf 'WAIT_CHECKS=skip-directive-required-missing: head %s of PR %s has a CI-skip directive in its commit message; add a new commit with a clean message and push normally (do not rewrite the published head; amend only an unpublished head), then wait again\n' \
 		"${initial_head:0:12}" "$pr_number"
 	return 11
 }

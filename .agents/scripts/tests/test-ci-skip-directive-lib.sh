@@ -19,9 +19,10 @@ check() {
 	return 0
 }
 
-d=$(mktemp -d)
+d=$(mktemp -d) || exit 1
+[[ -n "$d" && -d "$d" ]] || exit 1
 trap 'rm -rf "$d"' EXIT
-git -C "$d" init -q
+git -C "$d" init -q || exit 1
 commit() {
 	git -C "$d" -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -q --allow-empty "$@" || return 1
 	return 0

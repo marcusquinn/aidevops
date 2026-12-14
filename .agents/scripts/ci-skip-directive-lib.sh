@@ -23,10 +23,11 @@ _CI_SKIP_TRAILER_RE='^[[:space:]]*skip-checks:[[:space:]]*true[[:space:]]*$'
 ci_skip_directive_in_text() {
 	local text="$1"
 	[[ -n "$text" ]] || return 1
-	if printf '%s\n' "$text" | grep -Eiq -- "$_CI_SKIP_BRACKET_RE"; then
+	# No -q: grep must consume all input so pipefail/SIGPIPE cannot flip a match.
+	if printf '%s\n' "$text" | grep -Ei -- "$_CI_SKIP_BRACKET_RE" >/dev/null; then
 		return 0
 	fi
-	if printf '%s\n' "$text" | grep -Eiq -- "$_CI_SKIP_TRAILER_RE"; then
+	if printf '%s\n' "$text" | grep -Ei -- "$_CI_SKIP_TRAILER_RE" >/dev/null; then
 		return 0
 	fi
 	return 1
