@@ -1192,6 +1192,23 @@ _pcc_provider_outage_evidence() {
 	return $?
 }
 
+# GH#42947: total releases since PR creation, including provider outages that
+# are not stalls, and whether the admitted release is such an outage.
+# Unreadable outage evidence counts no outages and fails closed to a stall.
+# Args: comments, PR creation date, trusted logins, release id, progress, nonprogress
+# Output: total releases<TAB>admitted release is an outage (true/false)
+_pcc_release_totals() {
+	local comments="$1" pr_created="$2" trusted_logins="$3" release_id="$4"
+	local progress="$5" nonprogress="$6" evidence="" outages=0 outage_release=false
+	if evidence=$(_pcc_provider_outage_evidence "$comments" "$pr_created" "$trusted_logins" "$release_id"); then
+		IFS=$'\t' read -r outages outage_release <<<"$evidence"
+	fi
+	[[ "$outages" =~ ^[0-9]+$ ]] || outages=0
+	[[ "$outage_release" == true ]] || outage_release=false
+	printf '%s\t%s\n' "$((progress + nonprogress + outages))" "$outage_release"
+	return 0
+}
+
 #######################################
 # Continue an unassigned worker draft left by a stall/timeout release
 # (GH#33654). Stall releases unassign the issue, so neither stale-assignment
@@ -1217,7 +1234,7 @@ _pcc_dispatch_stalled() {
 	local pr_json="" head="" head_date="" pr_created="" assignees="" comments="" evidence="" key=""
 	local trusted_logins=""
 	local release_id="" reason="" stalls="" posted="" pr_releases="" fuse_posted="" attention_epoch=""
-	local release_epoch="" attempt="" approval_release="" commits="[]" progress=0 nonprogress=0
+	local release_epoch="" attempt="" approval_release="" commits="[]" progress=0 nonprogress=0 outage_release=false
 	# Dynamic scope confines routing to this dispatch; other PR/review workers
 	# cannot inherit a previous checkpoint's escalation in a long-lived scanner.
 	local PCC_ESCALATION_TIER="" PCC_ESCALATION_MODEL="" PCC_ESCALATION_VARIANT="" PCC_ESCALATION_RELEASE="" PCC_ESCALATION_HEAD=""
@@ -1259,14 +1276,7 @@ _pcc_dispatch_stalled() {
 	[[ -z "$assigned_owner" ]] || _pcc_is_contention_release "$comments" "$release_id" "$trusted_logins" || return 1
 	[[ "$pr_releases" =~ ^[0-9]+$ ]] || pr_releases=0
 	[[ "$progress" =~ ^[0-9]+$ && "$nonprogress" =~ ^[0-9]+$ ]] || return 1
-	# GH#42947: outage releases are not stalls but stay in the total ceiling.
-	local outage_evidence="" outages=0 outage_release=false
-	if outage_evidence=$(_pcc_provider_outage_evidence "$comments" "$pr_created" "$trusted_logins" "$release_id"); then
-		IFS=$'\t' read -r outages outage_release <<<"$outage_evidence"
-	fi
-	[[ "$outages" =~ ^[0-9]+$ ]] || outages=0
-	[[ "$outage_release" == true ]] || outage_release=false
-	pr_releases=$((progress + nonprogress + outages))
+	IFS=$'\t' read -r pr_releases outage_release <<<"$(_pcc_release_totals "$comments" "$pr_created" "$trusted_logins" "$release_id" "$progress" "$nonprogress")"
 	[[ "$release_epoch" =~ ^[0-9]+$ ]] || release_epoch=0
 	[[ "$attempt" =~ ^attempt:[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$ ]] || attempt=""
 	_pcc_prepare_stall_escalation "$repo" "$pr" "$head" "$release_id" "$stalls" \
