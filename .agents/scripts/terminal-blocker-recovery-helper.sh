@@ -1226,7 +1226,14 @@ _tbr_check_entry() {
 	# Park future dated observations on every runner, including supervisor
 	# intake. On expiry expose the public deadline for reassessment, not an
 	# automatic worker launch that might bypass a second ledger hold.
-	terminal_blocker_dated_hold_active "$comments" "$brief" "$repo" "$issue" >/dev/null && return 1
+	# GH#42992 #aidevops:trust-boundary — a dated renewal is keep-only (it can
+	# only extend parking), so evaluate it against comments where verified
+	# writers reporting CONTRIBUTOR are promoted. Retry/release directives keep
+	# using the OWNER/MEMBER-only $comments above.
+	local hold_comments=""
+	hold_comments=$(TERMINAL_BLOCKER_HOLD_TRUSTED=true terminal_blocker_fetch_trusted_comments \
+		"$issue" "$repo" "${TERMINAL_BLOCKER_SELF_LOGIN:-}") || hold_comments="$comments"
+	terminal_blocker_dated_hold_active "$hold_comments" "$brief" "$repo" "$issue" >/dev/null && return 1
 	local cap_hold="" cap_action="" closed_split=""
 	if cap_hold=$(terminal_blocker_session_cap_hold_active "$brief" "$repo" "$issue"); then
 		[[ "$mode" != rearm ]] || return 1
