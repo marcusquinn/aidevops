@@ -8,6 +8,8 @@ TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SOURCE_DIR="${TEST_DIR}/.."
 # shellcheck source=../cloudron-release-approval-helper.sh
 source "${SOURCE_DIR}/cloudron-release-approval-helper.sh"
+# Hermetic: expectations follow this runner's real approval launcher resolution.
+APPROVAL_PREFIX=$(approval_cli_prefix)
 TEST_ROOT=$(mktemp -d)
 trap 'rm -rf "$TEST_ROOT"' EXIT
 export TEST_ROOT
@@ -477,10 +479,9 @@ printf 'PASS request refuses a PR body without Runtime Testing verification befo
 export SCENARIO=request
 rm -f "${TEST_ROOT}/merged"
 request_output=$(release_request owner/app 7)
-[[ "$request_output" == $'https://example.invalid/issue/12\nAPPROVAL_COMMAND=sudo aidevops approve issue 12 owner/app' ]]
+[[ "$request_output" == "https://example.invalid/issue/12"$'\n'"APPROVAL_COMMAND=${APPROVAL_PREFIX} approve issue 12 owner/app" ]]
 grep -q 'issue-edit 12 --repo owner/app --body-file -' "${TEST_ROOT}/calls"
-# shellcheck disable=SC2016 # Markdown command backticks are literal.
-grep -q 'Maintainer command: `sudo aidevops approve issue 12 owner/app`' "${TEST_ROOT}/request"
+grep -qF "Maintainer command: \`${APPROVAL_PREFIX} approve issue 12 owner/app\`" "${TEST_ROOT}/request"
 grep -q -- '--label no-auto-dispatch' "${TEST_ROOT}/calls"
 if grep -q -- '--label auto-dispatch' "${TEST_ROOT}/calls"; then exit 1; fi
 # GH#36292: only absent labels are created, before the first PR label write.
@@ -530,8 +531,7 @@ if release_request owner/app 7; then exit 1; fi
 if grep -q 'issue-edit ' "${TEST_ROOT}/calls"; then exit 1; fi
 export SCENARIO=request_unsigned
 [[ "$(release_request owner/app 7)" == "$request_output" ]]
-# shellcheck disable=SC2016 # Markdown command backticks are literal.
-grep -q 'Maintainer command: `sudo aidevops approve issue 12 owner/app`' "${TEST_ROOT}/request"
+grep -qF "Maintainer command: \`${APPROVAL_PREFIX} approve issue 12 owner/app\`" "${TEST_ROOT}/request"
 if grep -q 'Request finalization pending\.' "${TEST_ROOT}/request"; then exit 1; fi
 grep -q 'issue-edit 12 --repo owner/app --body-file -' "${TEST_ROOT}/calls"
 printf 'PASS interrupted unsigned request recovers; signed body is not rewritten\n'
@@ -1858,7 +1858,7 @@ PY
 	release_authority() {
 		return 0
 	}
-	expected_policy_output=$'https://example.invalid/issue/50\nAPPROVAL_COMMAND=sudo aidevops approve issue 50 owner/app'
+	expected_policy_output="https://example.invalid/issue/50"$'\n'"APPROVAL_COMMAND=${APPROVAL_PREFIX} approve issue 50 owner/app"
 	export POLICY_CASE=create
 	: >"${TEST_ROOT}/calls"
 	[[ "$(release_policy_request owner/app)" == "$expected_policy_output" ]]
@@ -1866,8 +1866,7 @@ PY
 	grep -q '^gh label create release-standing-policy --repo owner/app ' "${TEST_ROOT}/calls"
 	grep -q '^gh label create persistent --repo owner/app ' "${TEST_ROOT}/calls"
 	[[ "$(release_policy_metadata "$(<"${TEST_ROOT}/policy-body")" owner/app)" == "$POLICY_JSON" ]]
-	# shellcheck disable=SC2016 # Markdown command backticks are literal.
-	grep -q 'Maintainer command: `sudo aidevops approve issue 50 owner/app`' "${TEST_ROOT}/policy-body"
+	grep -qF "Maintainer command: \`${APPROVAL_PREFIX} approve issue 50 owner/app\`" "${TEST_ROOT}/policy-body"
 	grep -qx -- '<!-- aidevops:cloudron-release-policy v1 -->' "${TEST_ROOT}/policy-body"
 	printf 'PASS policy request creates a finalized, parseable approval-only policy issue\n'
 	export POLICY_CASE=verified

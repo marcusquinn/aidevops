@@ -295,7 +295,7 @@ ISSUE_LOGIN='github-actions[bot]'
 expect_parity 1 'workflow bot remains denied and gets a decision'
 expect_parity 1 'repeated workflow-bot denial does not duplicate comment'
 [[ "$(jq -s 'length' "${TEST_ROOT}/comments.jsonl")" == 1 ]]
-jq -es '.[0].body | contains("sudo aidevops approve issue 42")' "${TEST_ROOT}/comments.jsonl" >/dev/null
+jq -es '.[0].body | contains("aidevops approve issue 42")' "${TEST_ROOT}/comments.jsonl" >/dev/null
 printf 'PASS exactly one workflow-bot decision with the approval command\n'
 
 # GH#40239: the scoped services-sync brief is admitted identically by Pulse and
