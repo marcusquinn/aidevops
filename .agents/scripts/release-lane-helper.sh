@@ -224,6 +224,16 @@ _release_lane_remote_head() {
 	[[ "$status_code" =~ ^[0-9]{3}$ ]] || status_code="$_AIDEVOPS_RELEASE_LANE_UNKNOWN"
 	_release_lane_rate_limited lane-head "$status_code" "$response" && return 76
 	[[ "$status_code" == "404" ]] && return 2
+	if [[ "$status_code" == 2[0-9][0-9] ]]; then
+		# The first read failed transiently but the fallback succeeded. The
+		# fallback suppresses the body, so reread the SHA once.
+		if head=$(gh api "$endpoint" --jq '.object.sha // empty' 2>&1) && [[ -n "$head" ]]; then
+			printf '%s\n' "$head"
+			return 0
+		fi
+		printf 'RELEASE_LANE_WRITE step=lane-head status=%s retryable=true\n' "$status_code" >&2
+		return 75
+	fi
 	if [[ "$status_code" == 5[0-9][0-9] ]]; then
 		printf 'RELEASE_LANE_WRITE step=lane-head status=%s retryable=true\n' "$status_code" >&2
 		return 75
