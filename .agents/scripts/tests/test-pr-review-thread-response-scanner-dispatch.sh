@@ -661,15 +661,25 @@ test_dispatch_pr_launches_targeted_worker_with_human_opt_in() {
 }
 
 test_dispatch_pr_defers_session_owned_interactive_pr() {
+	assert_session_owned_pr_deferred "maintainer" "origin:interactive,status:in-review" \
+		"dispatch-pr defers an interactive PR still owned by its session (GH#38291)"
+	assert_session_owned_pr_deferred "worker-bot" "origin:worker,origin:interactive" \
+		"dispatch-pr defers a worker PR adopted by an interactive session (GH#42990)"
+	return 0
+}
+
+assert_session_owned_pr_deferred() {
+	local author="$1" labels="$2" description="$3"
 	setup_test_env
-	export STUB_PR_VIEW=$'Interactive PR\tfeature/review\t'"${TEST_HEAD_OID_1}"$'\tmaintainer\torigin:interactive,status:in-review'
+	export STUB_PR_VIEW=$'Interactive PR\tfeature/review\t'"${TEST_HEAD_OID_1}"$'\t'"${author}"$'\t'"${labels}"
 	local dispatch_rc=0
 	$SCANNER dispatch-pr owner/repo "${TEST_ROOT}/repo" 1 || dispatch_rc=$?
+	# PRRTS_RC_DISPATCH_DEFERRED (10) must be due to ownership, not capacity.
 	if [[ "$dispatch_rc" -eq 10 && ! -s "$HEADLESS_LOG" ]] &&
 		grep -Fq 'dispatch-pr: owner/repo#1 skipped — interactive PR owned by its session (no worker-takeover)' "$LOGFILE" 2>/dev/null; then
-		print_result "dispatch-pr defers an interactive PR still owned by its session (GH#38291)" 0
+		print_result "$description" 0
 	else
-		print_result "dispatch-pr defers an interactive PR still owned by its session (GH#38291)" 1 \
+		print_result "$description" 1 \
 			"rc=${dispatch_rc}, headless=$(wc -c <"$HEADLESS_LOG" 2>/dev/null || printf 0), log=$(tr '\n' ';' <"$LOGFILE" 2>/dev/null || printf '')"
 	fi
 	teardown_test_env
