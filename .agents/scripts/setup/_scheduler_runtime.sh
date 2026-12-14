@@ -47,7 +47,8 @@ _LAUNCHD_DOMAIN_ADVISORY_SHOWN=""
 # NOT support inline comments on environment variable lines — anything after
 # PATH= is treated as part of the value.
 _ensure_cron_path() {
-	local current_crontab marker="# aidevops-path"
+	local current_crontab="" marker="# aidevops-path"
+	command -v crontab >/dev/null 2>&1 || return 0
 	current_crontab=$(crontab -l 2>/dev/null) || current_crontab=""
 
 	# Deduplicate PATH entries (preserving order)
@@ -418,7 +419,7 @@ _scheduler_detect_installed() {
 			fi
 		fi
 		installed=true
-	elif grep -qF -- "$cron_marker" <<<"$(crontab -l 2>/dev/null)"; then
+	elif command -v crontab >/dev/null 2>&1 && grep -qF -- "$cron_marker" <<<"$(crontab -l 2>/dev/null)"; then
 		if [[ "$PLATFORM_MACOS" == "true" ]] && [[ -n "$migrate_script" ]] && [[ -x "$migrate_script" ]]; then
 			if bash "$migrate_script" "$migrate_arg" >/dev/null 2>&1; then
 				print_info "$scheduler_name migrated from cron to launchd"
