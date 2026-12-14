@@ -150,13 +150,17 @@ disables) queues it once as intake `persistent_exclusion`; the reason names the
 filter. `dispatch-exclusion-age-helper.sh` keeps a runner-local stamp (a gap over
 `AIDEVOPS_DISPATCH_EXCLUSION_GAP_SECONDS`, default 21600, restarts the streak).
 Maintainer gates (`permission_grant_unverified`, `needs_maintainer_permissions`,
-`cost_budget_exceeded`) never escalate. The entry retires without a GitHub write
+`cost_budget_exceeded`, `dedup_pr_evidence_held` for an open PR carrying
+`hold-for-review` or `review:YYYY-MM-DD` — already surfaced in `/decisions`)
+never escalate. The entry retires without a GitHub write
 once the filter stops skipping the issue or the issue loses `auto-dispatch`; the
 mechanical `rearm` pass never reads it. Verify the cause on current evidence and
 repair a mechanical defect within existing authority: a stale lifecycle label, a
 superseded hold, a stale claim with no live owner, or a blocking dependency that
-is itself stuck. Otherwise record one decision naming the exact human input. Never
-grant permissions or approvals.
+is itself stuck. Otherwise record one decision naming the exact human input
+(for a legacy `cross_cycle_dedup_pr_evidence` entry whose open PR carries
+`hold-for-review`, record one maintainer decision rather than filing a Pulse bug;
+see GH#39653). Never grant permissions or approvals.
 
 `input_required` (GH#33332) needs a standalone
 `TERMINAL_BLOCKER_INPUT_OWNER=user|contributor|maintainer|admin` line; without

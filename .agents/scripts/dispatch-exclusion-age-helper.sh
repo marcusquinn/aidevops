@@ -47,7 +47,7 @@ _dea_reason_escalatable() {
 	local reason="$1"
 	[[ "$reason" =~ ^[a-z_]+$ ]] || return 1
 	case "${reason#cross_cycle_}" in
-	permission_grant_unverified | needs_maintainer_permissions | cost_budget_exceeded) return 1 ;;
+	permission_grant_unverified | needs_maintainer_permissions | cost_budget_exceeded | dedup_pr_evidence_held) return 1 ;;
 	esac
 	return 0
 }
