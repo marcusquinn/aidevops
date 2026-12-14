@@ -188,6 +188,10 @@ _clean_acquire_removal_lease() {
 	local seal_error=""
 	WORKTREE_REGISTRY_DB="${WORKTREE_REGISTRY_DB:-}" python3 "$lifetime_helper" status "$wt_path" >/dev/null 2>&1 || managed_status=$?
 	if [[ "$managed_status" -eq 0 ]]; then
+		# GH#42955: persist recorded-identity process evidence first so an
+		# exited owner no longer shows stale active state. Grants no authority;
+		# the seal below still enforces its own census. Failure is non-fatal.
+		WORKTREE_REGISTRY_DB="${WORKTREE_REGISTRY_DB:-}" python3 "$lifetime_helper" reconcile-processes "$wt_path" >/dev/null 2>&1 || true
 		# Capture only stderr: the seal refusal names the census class.
 		if ! seal_error=$(WORKTREE_REGISTRY_DB="${WORKTREE_REGISTRY_DB:-}" python3 "$lifetime_helper" seal "$wt_path" 2>&1 >/dev/null); then
 			_WT_CLEAN_LAST_LEASE_REFUSAL=$(_clean_lease_refusal_text "$seal_error")
