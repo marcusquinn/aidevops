@@ -33,6 +33,9 @@ import subprocess  # nosec B404 -- fixed rm invocation only.
 import sys
 import time
 
+from worker_lifecycle.trash_pressure import (
+    PressurePolicy, add_arguments, build_policy, reap_oldest_first)
+
 TRASH_NAME = ".reclaim-trash"
 # The orphan quarantine (pulse-cleanup-worktree-state.sh, GH#41708) parks
 # unregistered leftovers under the same base; its expiry feeds this trash.
@@ -213,7 +216,8 @@ def _reap_entries(entries: list[Path], deadline: float | None,
 
 
 def reap(base: Path, *, budget_seconds: int = 0,
-         grace_seconds: int = DEFAULT_GRACE_SECONDS) -> dict:
+         grace_seconds: int = DEFAULT_GRACE_SECONDS,
+         pressure: PressurePolicy | None = None) -> dict:
     """Delete trash entries under ``base`` past the grace period; one reaper at a time.
 
     ``budget_seconds`` of 0 means no limit; otherwise no new entry starts after
@@ -224,6 +228,12 @@ def reap(base: Path, *, budget_seconds: int = 0,
     concurrent launches collapse and a killed reaper releases it automatically.
     ``freed_bytes`` is the filesystem free-space gain over the run: cheap and
     approximate, because other writers share the volume.
+
+    ``pressure`` (GH#42975): while its probe reports pressure, entries kept by
+    the grace period are reaped oldest first, re-probing after each, until
+    headroom returns or only entries younger than its floor remain. Guards stay
+    honoured and an unmeasurable probe never reaps. Without it the grace is
+    unchanged.
     """
     root = trash_root(base)
     counts = dict.fromkeys(_OUTCOMES, 0)
@@ -258,6 +268,13 @@ def reap(base: Path, *, budget_seconds: int = 0,
                          key=lambda entry: entry.name)
         reached, unreached = _reap_entries(entries, deadline, grace_seconds)
         counts.update(reached)
+        if pressure is not None and unreached == 0:
+            held = [entry for entry in entries
+                    if _within_grace(entry, grace_seconds, time.time())]
+            for outcome, number in reap_oldest_first(held, pressure, deadline,
+                                                     _reap_entry).items():
+                counts[outcome] += number
+                counts["deferred_grace"] -= number
         after = _free_bytes(root)
         if before is not None and after is not None:
             freed = max(after - before, 0)
@@ -277,6 +294,7 @@ def main(argv: list[str] | None = None) -> int:
                         help=f"keep entries moved in more recently than this "
                              f"(default ${GRACE_ENVIRONMENT} or "
                              f"{DEFAULT_GRACE_SECONDS}; 0 reaps everything)")
+    add_arguments(parser)
     parser.add_argument("--retire", type=Path, default=None,
                         help="rename one verified worktree into the trash and "
                              "drop its Git registration (a failed drop is "
@@ -297,9 +315,11 @@ def main(argv: list[str] | None = None) -> int:
         os.nice(REAPER_NICENESS)
     except OSError:
         pass
-    receipt = reap(arguments.base_dir.absolute(),
-                   budget_seconds=max(arguments.budget_seconds, 0),
-                   grace_seconds=grace)
+    base = arguments.base_dir.absolute()
+    policy = build_policy(arguments.pressure_probe_lib, base,
+                          arguments.pressure_grace_seconds, grace)
+    receipt = reap(base, budget_seconds=max(arguments.budget_seconds, 0),
+                   grace_seconds=grace, pressure=policy)
     print(json.dumps(receipt))
     return 0
 

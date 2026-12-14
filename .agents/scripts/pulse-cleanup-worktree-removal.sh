@@ -123,6 +123,7 @@ _cleanup_launch_trash_reaper_unit() {
 		--property "StandardError=append:${LOGFILE}" \
 		--setenv "HOME=${HOME}" --setenv "PATH=${PATH:-/usr/bin:/bin}" \
 		-- "$python" -E -s -B "$reaper" --base-dir "$base" --grace-seconds "$grace" \
+		${_CLEANUP_TRASH_PROBE_ARGS[@]+"${_CLEANUP_TRASH_PROBE_ARGS[@]}"} \
 		</dev/null >/dev/null 2>&1 || return 1
 	printf '[pulse-wrapper] Worktree trash reaper launched unit=%s\n' "$unit" >>"$LOGFILE"
 	return 0
@@ -145,21 +146,34 @@ _cleanup_launch_trash_reaper() {
 	local trash="${base}/.reclaim-trash"
 	local grace="${AIDEVOPS_WORKTREE_TRASH_GRACE_SECONDS:-172800}"
 	local first="" reaper_pid=""
+	local pressure_grace="${AIDEVOPS_WORKTREE_TRASH_PRESSURE_GRACE_SECONDS:-10800}"
+	local capacity_lib="${_PULSE_CLEANUP_SCRIPT_DIR}/disk-capacity-lib.sh"
 	[[ "$grace" =~ ^[0-9]{1,9}$ ]] || grace=172800
+	[[ "$pressure_grace" =~ ^[0-9]{1,9}$ ]] || pressure_grace=10800
+	# GH#42975: under capacity pressure the reaper reclaims grace-held entries
+	# oldest first (down to the pressure floor) until headroom returns. Passed as
+	# flags because the systemd unit does not inherit the environment.
+	_CLEANUP_TRASH_PROBE_ARGS=()
+	if [[ "${AIDEVOPS_RECLAIM_IDLE_MODE:-auto}" != normal && -f "$capacity_lib" ]]; then
+		_CLEANUP_TRASH_PROBE_ARGS=(--pressure-probe-lib "$capacity_lib" --pressure-grace-seconds "$pressure_grace")
+	fi
 	[[ -n "$base" && -d "$trash" && ! -L "$trash" && -f "$reaper" ]] || return 0
 	first=$(find "$trash" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null) || return 0
 	[[ -n "$first" ]] || return 0
 	_cleanup_launch_trash_reaper_unit "$python" "$reaper" "$base" "$grace" && return 0
 	if command -v setsid >/dev/null 2>&1; then
 		setsid nohup "$python" -E -s -B "$reaper" --base-dir "$base" --grace-seconds "$grace" \
+			${_CLEANUP_TRASH_PROBE_ARGS[@]+"${_CLEANUP_TRASH_PROBE_ARGS[@]}"} \
 			</dev/null >>"$LOGFILE" 2>&1 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- &
 	elif command -v perl >/dev/null 2>&1; then
 		# Stock macOS lacks setsid(1); perl's POSIX::setsid is always present.
 		perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or exit 127' \
 			nohup "$python" -E -s -B "$reaper" --base-dir "$base" --grace-seconds "$grace" \
+			${_CLEANUP_TRASH_PROBE_ARGS[@]+"${_CLEANUP_TRASH_PROBE_ARGS[@]}"} \
 			</dev/null >>"$LOGFILE" 2>&1 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- &
 	else
 		nohup "$python" -E -s -B "$reaper" --base-dir "$base" --grace-seconds "$grace" \
+			${_CLEANUP_TRASH_PROBE_ARGS[@]+"${_CLEANUP_TRASH_PROBE_ARGS[@]}"} \
 			</dev/null >>"$LOGFILE" 2>&1 &
 	fi
 	reaper_pid=$!
