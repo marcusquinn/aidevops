@@ -10,6 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.416] - 2026-12-14
+
+### Added
+
+- Detect Backblaze memory growth and guard macOS service recovery (#42937)
+
+### Changed
+
+- Documentation: proof public document privacy and exported page breaks (#42939)
+
 ## [3.39.415] - 2026-12-14
 
 ### Added
