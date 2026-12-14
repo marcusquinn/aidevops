@@ -300,7 +300,7 @@ Passing checks on a draft PR are not review evidence: review bots may skip draft
 full-loop-helper.sh merge "$PR_NUMBER" "$REPO"
 ```
 
-When the exact squash commit body is itself audited evidence, such as a release-aggregation signature and terminal trailer block, write that complete body to a regular file and pass `--body-file "$MERGE_BODY_FILE"`. The wrapper validates the file before remote mutation and preserves it across normal, admin-fallback, and REST-fallback merge transports; do not recreate the body inline or call `gh pr merge` directly.
+When the exact squash commit body is itself audited evidence, such as a release-aggregation signature and terminal trailer block, write that complete body to a regular file and pass `--body-file "$MERGE_BODY_FILE"`. The wrapper validates the file before remote mutation and preserves it across normal, admin-fallback, and REST-fallback merge transports; do not recreate the body inline or call `gh pr merge` directly. Squash merges refuse a GitHub Actions skip directive (`[skip ci]`, `[ci skip]`, `[no ci]`, `[skip actions]`, `[actions skip]`, `skip-checks: true`) in the subject or caller body because it suppresses push-triggered delivery; the default generated body drops inherited commit text and reports any dropped directive (GH#42957). Retitle the PR or supply a clean `--body-file`; pass `--allow-ci-skip="<reason, 20+ characters>"` only for an intentional skip, never a manual dispatch.
 
 If the merge command reports that required checks are pending, do not run raw `gh pr checks --watch` or replay unchanged snapshots. Wait through the delta-aware exact-head path, then rerun `merge` only after terminal success:
 
