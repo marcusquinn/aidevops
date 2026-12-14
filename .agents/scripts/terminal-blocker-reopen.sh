@@ -106,6 +106,9 @@ terminal_blocker_dated_hold_active() {
 # attempt counters. Unavailable/incomplete evidence keeps a declared cap held.
 terminal_blocker_session_cap_hold_active() {
 	local issue_json="$1" repo="$2" issue="$3" cap="" timeline="" numbers="" number="" pr="" count=0 merged=""
+	# No issue metadata (e.g. CLI has-dispatch-comment without ISSUE_META_JSON)
+	# declares no cap; skip the parser instead of feeding json.load empty input.
+	[[ -n "${issue_json//[[:space:]]/}" ]] || return 1
 	cap=$(python3 -c '
 import json, re, sys
 body = json.load(sys.stdin).get("body", "")

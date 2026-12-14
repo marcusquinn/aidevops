@@ -88,9 +88,14 @@ input as $comments |
            attempt_id:"release"}
       ]
     | sort_by([.epoch, .id])) as $events
+  # GH#42979: an exact-match terminal event (CLAIM_RELEASED or DISPATCH_LEASE
+  # phase=terminal, already trust-filtered above) retires the claim even after
+  # its lease expired, e.g. a release delivered by the retry queue. Terminal
+  # only retires a lock; late prelaunch/ready renewals stay ignored.
   | (reduce $events[] as $event
        ({phase:"prelaunch", expires:$claim.lease_expires_at, terminal_at:"", terminal_id:0, terminal_attempt_id:""};
-        if .phase == "terminal" or (.expires > 0 and .expires < $event.epoch) then .
+        if .phase == "terminal" then .
+        elif $event.phase != "terminal" and .expires > 0 and .expires < $event.epoch then .
        elif $event.phase == "prelaunch" and .phase == "prelaunch" and $event.expires >= $event.epoch
          then .phase="prelaunch" | .expires=$event.expires
        elif $event.phase == "ready" and .phase == "prelaunch" and $event.expires >= $event.epoch
