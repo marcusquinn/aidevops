@@ -380,6 +380,39 @@ assert_gate() {
 	return 0
 }
 
+# GH#42131 supersession cases. Args: $1=run url
+assert_cancelled_run_supersession() {
+	local url="$1" before="" rc=0
+	# GH#42131: a later same-workflow run on the same head supersedes the cancellation.
+	CANCELLED_RUN_CONCLUSION=cancelled
+	CANCELLED_RUN_SHA=sha-superseded
+	# Cancelled run is run_number 5; only run 6 is newer (4 and 5 must not suppress recovery).
+	NEWER_RUN_NUMBERS="4 5 6"
+	before="$RERUN_CALLS"
+	_pmrc_rerun_cancelled_check owner/repo 7 sha-superseded "$url" || rc=$?
+	NEWER_RUN_NUMBERS=""
+	TESTS_RUN=$((TESTS_RUN + 1))
+	if [[ "$rc" -eq 1 && "$RERUN_CALLS" -eq "$before" ]]; then
+		printf 'PASS superseded cancelled run is not rerun\n'
+	else
+		printf 'FAIL superseded cancelled run was rerun (rc=%s)\n' "$rc"
+		TESTS_FAILED=$((TESTS_FAILED + 1))
+	fi
+	# Only older/equal run numbers exist: not superseded, so recovery proceeds (rerun).
+	NEWER_RUN_NUMBERS="4 5"
+	before="$RERUN_CALLS"
+	_pmrc_rerun_cancelled_check owner/repo 7 sha-superseded "$url" || true
+	NEWER_RUN_NUMBERS=""
+	TESTS_RUN=$((TESTS_RUN + 1))
+	if [[ "$RERUN_CALLS" -gt "$before" ]]; then
+		printf 'PASS older/equal run numbers do not suppress recovery\n'
+	else
+		printf 'FAIL older/equal run numbers suppressed recovery\n'
+		TESTS_FAILED=$((TESTS_FAILED + 1))
+	fi
+	return 0
+}
+
 assert_cancelled_workflow_recovery() {
 	local before="$RERUN_CALLS" rc=0
 	local url="https://github.com/owner/repo/actions/runs/707/job/808"
@@ -448,34 +481,7 @@ assert_cancelled_workflow_recovery() {
 		printf 'FAIL interrupted recovery was replayed or not escalated once\n'
 		TESTS_FAILED=$((TESTS_FAILED + 1))
 	fi
-	# GH#42131: a later same-workflow run on the same head supersedes the cancellation.
-	CANCELLED_RUN_CONCLUSION=cancelled
-	CANCELLED_RUN_SHA=sha-superseded
-	# Cancelled run is run_number 5; only run 6 is newer (4 and 5 must not suppress recovery).
-	NEWER_RUN_NUMBERS="4 5 6"
-	before="$RERUN_CALLS"
-	rc=0
-	_pmrc_rerun_cancelled_check owner/repo 7 sha-superseded "$url" || rc=$?
-	NEWER_RUN_NUMBERS=""
-	TESTS_RUN=$((TESTS_RUN + 1))
-	if [[ "$rc" -eq 1 && "$RERUN_CALLS" -eq "$before" ]]; then
-		printf 'PASS superseded cancelled run is not rerun\n'
-	else
-		printf 'FAIL superseded cancelled run was rerun (rc=%s)\n' "$rc"
-		TESTS_FAILED=$((TESTS_FAILED + 1))
-	fi
-	# Only older/equal run numbers exist: not superseded, so recovery proceeds (rerun).
-	NEWER_RUN_NUMBERS="4 5"
-	before="$RERUN_CALLS"
-	_pmrc_rerun_cancelled_check owner/repo 7 sha-superseded "$url" || true
-	NEWER_RUN_NUMBERS=""
-	TESTS_RUN=$((TESTS_RUN + 1))
-	if [[ "$RERUN_CALLS" -gt "$before" ]]; then
-		printf 'PASS older/equal run numbers do not suppress recovery\n'
-	else
-		printf 'FAIL older/equal run numbers suppressed recovery\n'
-		TESTS_FAILED=$((TESTS_FAILED + 1))
-	fi
+	assert_cancelled_run_supersession "$url"
 	assert_gate "fresh successful snapshot clears cancelled blockers" happy_advisory 0
 	return 0
 }
