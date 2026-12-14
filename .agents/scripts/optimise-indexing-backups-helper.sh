@@ -556,7 +556,7 @@ _fseventsd_action_line() {
         runaway:*)
             swap="$(LC_ALL=C sysctl -n vm.swapusage 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i == "used" && $(i+1) == "=") {print $(i+2); exit}}' || true)"
             [[ "$swap" =~ ^[0-9]+([.][0-9]+)?[MGTP]$ ]] || swap="$FSEVENTSD_UNKNOWN"
-            printf 'fseventsd is using %s GiB RSS (swap used: %s); please run sudo killall fseventsd in a terminal or reboot.\n' "${health#runaway:}" "$swap"
+            printf 'fseventsd is using %s GiB RSS (swap used: %s); compare macos health footprints and macos churn before changing backup coverage.\n' "${health#runaway:}" "$swap"
             ;;
     esac
     return 0
@@ -576,7 +576,7 @@ _fseventsd_report() {
     if "${SCRIPT_DIR}/throttle-report-helper.sh" report \
         --request "Restore macOS runner capacity after fseventsd memory runaway" \
         --root-cause "fseventsd memory runaway under filesystem churn" \
-        --systemic-fix "Ask the operator to restart fseventsd or reboot; never run sudo automatically" \
+        --systemic-fix "Compare compressed footprints and identify high-churn writers and backup consumers; never restart fseventsd automatically" \
         --throttle "None applied by this check" \
         --evidence "fseventsd_health=${health}; load-sensitive workers may be affected" >/dev/null 2>&1; then
         _ensure_dirs
@@ -617,14 +617,17 @@ _fseventsd_surface() {
 _cmd_health() {
     local platform="$1"
     local format="${2:-}"
-    local health fseventsd="$FSEVENTSD_UNKNOWN"
+    local health fseventsd="$FSEVENTSD_UNKNOWN" footprint="$FSEVENTSD_UNKNOWN"
     health="$(_backblaze_health)"
-    [[ "$platform" == "macos" ]] && fseventsd="$(_fseventsd_health)"
+    if [[ "$platform" == "macos" ]]; then
+        fseventsd="$(_fseventsd_health)"
+        footprint="$(/bin/bash "${SCRIPT_DIR}/bzserv-guard.sh" report 2>/dev/null)" || footprint="$FSEVENTSD_UNKNOWN"
+    fi
     if [[ "$format" == "--json" ]]; then
-        printf '{"backblaze_health":%s,"fseventsd_health":%s}\n' "$(_json_escape "$health")" "$(_json_escape "$fseventsd")"
+        printf '{"backblaze_health":%s,"fseventsd_health":%s,"backup_memory":%s}\n' "$(_json_escape "$health")" "$(_json_escape "$fseventsd")" "$(_json_escape "$footprint")"
     else
         printf 'backblaze_health=%s\n' "$health"
-        [[ "$platform" == "macos" ]] && printf 'fseventsd_health=%s\n' "$fseventsd"
+        [[ "$platform" == "macos" ]] && printf 'fseventsd_health=%s\nbackup_memory=%s\n' "$fseventsd" "$footprint"
     fi
     return 0
 }
@@ -978,6 +981,7 @@ _spotlight_targets() {
     printf 'repo-root\t%s\n' "${HOME}/Git" "${HOME}/Git/_worktrees"
     printf 'runtime-root\t%s\n' "$rt"
     printf 'runtime-cache\t%s\n' "${rt}/data/pnpm/store" "${rt}/cache/uv" "${rt}/tmp/node-compile-cache"
+    printf 'runtime-cache\t%s\n' "${rt}/tmp/playwright-transform-cache-${UID}" "${rt}/tmp/tsx-${UID}"
     printf 'antigravity-app\t%s\n' "${app}/Antigravity" "${HOME}/.antigravity" "${HOME}/.agy"
     printf 'antigravity-browser-cache\t%s\n' "${app}/Antigravity/Cache" "${app}/Antigravity/Code Cache" "${app}/Antigravity/GPUCache"
     return 0
