@@ -347,7 +347,9 @@ _rh_reap_stale_lock() {
 		rmtime=$(_rh_file_mtime_epoch "$reap_dir")
 		rnow=$(date +%s)
 		rage=$((rnow - rmtime))
-		if [[ -d "$reap_dir" && "$rage" -ge "$reap_stale" ]]; then
+		# An unreadable mtime (0) means the reap dir vanished mid-check; never
+		# treat that as ancient, or a live replacement gate would be removed.
+		if [[ "$rmtime" -gt 0 && -d "$reap_dir" && "$rage" -ge "$reap_stale" ]]; then
 			rmdir "$reap_dir" 2>/dev/null || true
 		fi
 		return 1
