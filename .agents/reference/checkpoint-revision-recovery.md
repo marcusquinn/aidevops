@@ -130,6 +130,14 @@ terminal lease is ignored, GH#33839), Pulse routes the draft by release reason:
   REST PR commit metadata supplies parent counts absent from `gh pr view`; missing evidence counts as non-progress.
   Capability releases retain single-stall grouping. `STALLED_CHECKPOINT_REARM_BLOCKED` reports
   `progress_releases`, `nonprogress_releases` and `pr_releases`.
+  Provider/account outages are transparent (GH#42947): a trusted, unedited `worker_failed`
+  release whose single `failure_class=` names `auth_error`, `quota_exceeded`, `access_denied`,
+  `model_unavailable` or `rate_limit*` (`fast-fail-release-policy.sh`) stays continuable but
+  adds nothing to the head's stall count or the non-progress fuse, and never escalates the tier:
+  after earlier real stalls it keeps the tier that release ran at
+  (`STALLED_CHECKPOINT_TIER_RETAINED`). It still counts toward the hard total-release ceiling,
+  so a provider loop stays bounded. Releases without the field, with another class, or edited
+  keep the stall behaviour. Release-retry rows carry the class to the replayed release.
 - **Runner capability** (`blocked` with `runner_capability_unmet`, GH#34758): a capable runner continues the head.
 - **Shared resource contention** (`blocked` with the structured terminal reason
   `resource_contended`, GH#41043): use `dispatch-stalled`, not blocked approval or
