@@ -137,6 +137,18 @@ _dlw_classify_reuse_candidate() {
 	helper=$(_dlw_lifetime_helper)
 	output=$(WORKTREE_REGISTRY_DB="${WORKTREE_REGISTRY_DB:-}" python3 "$helper" match "$wt_path" "$issue_number" ${repo_slug:+"$repo_slug"} 2>/dev/null) || rc=$?
 	case "$rc" in
+	0 | 3 | 4 | 5) ;;
+	*)
+		# GH#42955: refresh recorded-identity process evidence once (an exited
+		# owner stays "running" until reconciled), then re-match. Candidates
+		# still unavailable afterwards remain refused.
+		if WORKTREE_REGISTRY_DB="${WORKTREE_REGISTRY_DB:-}" python3 "$helper" reconcile-processes "$wt_path" >/dev/null 2>&1; then
+			rc=0
+			output=$(WORKTREE_REGISTRY_DB="${WORKTREE_REGISTRY_DB:-}" python3 "$helper" match "$wt_path" "$issue_number" ${repo_slug:+"$repo_slug"} 2>/dev/null) || rc=$?
+		fi
+		;;
+	esac
+	case "$rc" in
 	0) printf 'managed %s\n' "${output%% *}" ;;
 	3) printf 'legacy\n' ;;
 	4) ;;
