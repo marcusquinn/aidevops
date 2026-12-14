@@ -1476,6 +1476,106 @@ MOCK_GH
 ) || release_hold_test_rc=1
 print_result "release-hold: Cloudron monitor finding exempts parked release-approval-required PRs; controls still block" "$release_hold_test_rc"
 
+# GH#42971 — when every linked open PR of an in-review blocker is parked on
+# hold-for-review past the 7-day grace window, low-conflict doc basenames
+# (README.md) are ignored for overlap while source-file overlap still defers.
+# Fresh holds, unheld PRs, mixed PRs, and source-file overlap keep blocking.
+parked_hold_doc_test_rc=0
+(
+	DOC_HOLD_BIN="${TEST_ROOT}/parked-hold-doc-bin"
+	mkdir -p "$DOC_HOLD_BIN"
+	cat >"${DOC_HOLD_BIN}/gh" <<'MOCK_GH'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "pr" && "${2:-}" == "list" ]]; then
+	printf '%s\n' "${MOCK_DOC_HOLD_PRS:-[]}"
+	exit 0
+fi
+if [[ "${1:-}" == "issue" && "${2:-}" == "view" && "${3:-}" == "91" ]]; then
+	printf '%s\n' '{"number":91,"state":"OPEN","body":"## Files Scope\n- `README.md`\n- `src/plugin.php`","labels":[{"name":"status:in-review"}]}'
+	exit 0
+fi
+if [[ "$*" == *"--label status:in-review"* ]]; then
+	printf '%s\n' '[{"number":91,"body":"## Files Scope\n- `README.md`\n- `src/plugin.php`","labels":[{"name":"status:in-review"}]}]'
+	exit 0
+fi
+printf '[]\n'
+MOCK_GH
+	chmod +x "${DOC_HOLD_BIN}/gh"
+	PATH="${DOC_HOLD_BIN}:$OLD_PATH"
+	_FOOTPRINT_RESERVATION_DIR="${TEST_ROOT}/doc-hold-reservations"
+	_FOOTPRINT_DEFER_STATE_DIR="${TEST_ROOT}/doc-hold-defers"
+	_FOOTPRINT_PARKED_HOLD_GRACE_SECONDS=604800
+	_FOOTPRINT_PARKED_HOLD_LOW_INFO_BASENAMES="README.md"
+	LOGFILE="${TEST_ROOT}/doc-hold-footprint.log"
+	: >"$LOGFILE"
+
+	# shellcheck disable=SC2016 # Literal Markdown declaration.
+	readme_only_candidate=$'### Files Scope\n- `README.md`\n- `src/other.php`'
+	# shellcheck disable=SC2016 # Literal Markdown declaration.
+	nested_readme_candidate=$'### Files Scope\n- `docs/readme.md`\n- `src/other.php`'
+	# shellcheck disable=SC2016 # Literal Markdown declaration.
+	source_overlap_candidate=$'### Files Scope\n- `README.md`\n- `src/plugin.php`'
+	fresh_ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+	old_ts="2020-01-01T00:00:00Z"
+
+	doc_hold_case() {
+		local label="$1" prs="$2" candidate="$3" body="$4" want_rc="$5"
+		local sig="" rc=0
+		export MOCK_DOC_HOLD_PRS="$prs"
+		_FOOTPRINT_CACHE_REPO=""
+		_FOOTPRINT_CACHE_DATA=""
+		_FOOTPRINT_CACHE_PR_SCOPES=""
+		_FOOTPRINT_CACHE_RELEASE_HOLD_SCOPES=""
+		_FOOTPRINT_CACHE_EPOCH=0
+		_footprint_check_overlap "$candidate" "owner/wp-plugin" "$body" sig || rc=$?
+		footprint_release_reservation "owner/wp-plugin" "$candidate" 0
+		if [[ "$rc" -ne "$want_rc" ]]; then
+			printf 'FAIL parked-hold-doc %s (rc=%s want=%s sig=%s)\n' "$label" "$rc" "$want_rc" "$sig" >&2
+			return 1
+		fi
+		return 0
+	}
+
+	parked_pr_mixed=$(jq -cn --arg ts "$old_ts" '[{"number":92,"headRefName":"feature/auto-gh91","body":"Resolves #91","updatedAt":$ts,"labels":[{"name":"hold-for-review"}],"files":[{"path":"README.md"},{"path":"src/plugin.php"}]}]')
+	parked_pr_readme_only=$(jq -cn --arg ts "$old_ts" '[{"number":92,"headRefName":"feature/auto-gh91","body":"Resolves #91","updatedAt":$ts,"labels":[{"name":"hold-for-review"}],"files":[{"path":"README.md"}]}]')
+	parked_pr_nested_readme=$(jq -cn --arg ts "$old_ts" '[{"number":92,"headRefName":"feature/auto-gh91","body":"Resolves #91","updatedAt":$ts,"labels":[{"name":"hold-for-review"}],"files":[{"path":"docs/readme.md"},{"path":"src/plugin.php"}]}]')
+	fresh_pr=$(jq -cn --arg ts "$fresh_ts" '[{"number":92,"headRefName":"feature/auto-gh91","body":"Resolves #91","updatedAt":$ts,"labels":[{"name":"hold-for-review"}],"files":[{"path":"README.md"},{"path":"src/plugin.php"}]}]')
+	unheld_old_pr=$(jq -cn --arg ts "$old_ts" '[{"number":92,"headRefName":"feature/auto-gh91","body":"Resolves #91","updatedAt":$ts,"labels":[],"files":[{"path":"README.md"},{"path":"src/plugin.php"}]}]')
+	mixed_linked_prs=$(jq -cn --arg old "$old_ts" --arg fresh "$fresh_ts" '[{"number":92,"headRefName":"feature/auto-gh91","body":"Resolves #91","updatedAt":$old,"labels":[{"name":"hold-for-review"}],"files":[{"path":"README.md"}]},{"number":93,"headRefName":"feature/auto-gh91-r2","body":"Resolves #91","updatedAt":$fresh,"labels":[{"name":"hold-for-review"}],"files":[{"path":"README.md"}]}]')
+
+	doc_hold_case "README-only overlap with parked hold+source PR dispatches" "$parked_pr_mixed" 100 "$readme_only_candidate" 1 || exit 1
+	grep -q 'event=footprint_parked_hold_doc_exempt issue=#91 repo=owner/wp-plugin pr=#92 remaining_files=1' "$LOGFILE" || exit 1
+	doc_hold_case "README-only overlap with parked README-only PR dispatches" "$parked_pr_readme_only" 101 "$readme_only_candidate" 1 || exit 1
+	grep -q 'event=footprint_parked_hold_doc_exempt issue=#91 repo=owner/wp-plugin pr=#92 remaining_files=0' "$LOGFILE" || exit 1
+	doc_hold_case "nested case-insensitive readme overlap with parked PR dispatches" "$parked_pr_nested_readme" 102 "$nested_readme_candidate" 1 || exit 1
+	doc_hold_case "source-file overlap with parked hold PR still blocks" "$parked_pr_mixed" 103 "$source_overlap_candidate" 0 || exit 1
+	doc_hold_case "fresh hold-for-review PR still blocks README overlap" "$fresh_pr" 104 "$readme_only_candidate" 0 || exit 1
+	doc_hold_case "unheld stale PR still blocks README overlap" "$unheld_old_pr" 105 "$readme_only_candidate" 0 || exit 1
+	doc_hold_case "mixed parked and fresh linked PRs still block README overlap" "$mixed_linked_prs" 106 "$readme_only_candidate" 0 || exit 1
+
+	# Durable defer wake path (README-only PR becomes parked -> wakes with blocker_parked_hold_doc_exempt).
+	export MOCK_DOC_HOLD_PRS="$parked_pr_readme_only"
+	_footprint_defer_record_overlap 107 "owner/wp-plugin" "$(_footprint_extract_paths "$readme_only_candidate")" \
+		$'README.md|91' "91" "README.md"
+	cand_json=$(jq -cn --arg body "$readme_only_candidate" '{body:$body,labels:[{"name":"auto-dispatch"}]}')
+	if _footprint_defer_should_suppress 107 "owner/wp-plugin" "$cand_json"; then
+		printf 'FAIL durable defer did not wake README-only parked hold\n' >&2
+		exit 1
+	fi
+	[[ "$(_footprint_defer_status_json 107 "owner/wp-plugin" | jq -r '.wake_reason')" == "blocker_parked_hold_doc_exempt" ]] || exit 1
+
+	# Durable defer wake path (README + source PR becomes parked -> footprint hash changes and wakes candidate).
+	export MOCK_DOC_HOLD_PRS="$parked_pr_mixed"
+	_footprint_defer_record_overlap 108 "owner/wp-plugin" "$(_footprint_extract_paths "$readme_only_candidate")" \
+		$'README.md|91\nsrc/plugin.php|91' "91" "README.md"
+	if _footprint_defer_should_suppress 108 "owner/wp-plugin" "$cand_json"; then
+		printf 'FAIL durable defer did not wake mixed parked hold after README stripped\n' >&2
+		exit 1
+	fi
+	[[ "$(_footprint_defer_status_json 108 "owner/wp-plugin" | jq -r '.wake_reason')" == "blocker_footprint_changed" ]] || exit 1
+) || parked_hold_doc_test_rc=1
+print_result "parked-hold-doc: parked hold-for-review PRs exempt README.md overlap while source and fresh/unheld controls still block" "$parked_hold_doc_test_rc"
+
 echo ""
 echo "Tests: ${TESTS_RUN} run, ${TESTS_FAILED} failed"
 if [[ "$TESTS_FAILED" -gt 0 ]]; then

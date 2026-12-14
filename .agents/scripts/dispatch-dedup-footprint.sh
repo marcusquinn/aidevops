@@ -54,6 +54,14 @@ _FOOTPRINT_CACHE_RELEASE_HOLD_SCOPES=""
 _FOOTPRINT_RELEASE_HOLD_GRACE_SECONDS="${AIDEVOPS_FOOTPRINT_RELEASE_HOLD_GRACE_SECONDS:-3600}"
 [[ "$_FOOTPRINT_RELEASE_HOLD_GRACE_SECONDS" =~ ^[0-9]+$ ]] || _FOOTPRINT_RELEASE_HOLD_GRACE_SECONDS=3600
 
+# GH#42971: when every linked open PR of an in-review blocker carries
+# hold-for-review and has remained untouched past this grace window (7 days),
+# ignore low-conflict documentation basenames (README.md) so unrelated issues
+# do not stall behind stale holds; source-file overlap still defers.
+_FOOTPRINT_PARKED_HOLD_GRACE_SECONDS="${AIDEVOPS_FOOTPRINT_PARKED_HOLD_GRACE_SECONDS:-604800}"
+[[ "$_FOOTPRINT_PARKED_HOLD_GRACE_SECONDS" =~ ^[0-9]+$ ]] || _FOOTPRINT_PARKED_HOLD_GRACE_SECONDS=604800
+_FOOTPRINT_PARKED_HOLD_LOW_INFO_BASENAMES="${AIDEVOPS_FOOTPRINT_PARKED_HOLD_LOW_INFO_BASENAMES-README.md}"
+
 # Cross-cycle defer state. The live overlap check remains authoritative; this
 # state only suppresses unchanged reconsideration until a bounded wake event.
 # Every suppression re-reads the candidate and blocker, so the TTL is only a
@@ -322,9 +330,11 @@ _footprint_defer_candidate_body() {
 # references at all, per a complete PR list, reserves nothing (GH#40873).
 # Call in the current shell (never command substitution) so the GH#38055
 # open-PR memo survives. Sets _FOOTPRINT_LIVE_PATHS_RELEASE to "review" when
-# the GH#40873 rule released the reservation, otherwise "". Sets
-# _FOOTPRINT_LIVE_PATHS_SCOPE_PRS to the comma-joined linked PR numbers when
-# the reservation is exactly those PRs' changed files (GH#41177), otherwise "".
+# the GH#40873 rule released the reservation, "parked_hold_doc" when GH#42971
+# stripped all remaining doc-only paths on a parked hold-for-review blocker,
+# otherwise "". Sets _FOOTPRINT_LIVE_PATHS_SCOPE_PRS to the comma-joined linked
+# PR numbers when the reservation is exactly those PRs' changed files (GH#41177),
+# otherwise "".
 # Args: $1 repo, $2 number, $3 is_parent, $4 is_claimed, $5 is_in_review,
 #       $6 body (base64), $7 result var name (paths, empty when none)
 #######################################
@@ -335,7 +345,7 @@ _footprint_issue_live_paths() {
 	local repo_slug="$1" num="$2" is_parent_task="$3" is_claimed="$4"
 	local is_in_review="$5" body_b64="$6" result_var="$7"
 	# Locals use an _flp_ prefix so they never shadow the caller's result_var.
-	local _flp_body="" _flp_paths="" _flp_scoped="" _flp_prs="" _flp_parked_prs=""
+	local _flp_body="" _flp_paths="" _flp_scoped="" _flp_prs="" _flp_parked_prs="" _flp_filtered=""
 	printf -v "$result_var" '%s' ""
 	_FOOTPRINT_LIVE_PATHS_RELEASE=""
 	_FOOTPRINT_LIVE_PATHS_SCOPE_PRS=""
@@ -369,6 +379,15 @@ _footprint_issue_live_paths() {
 				_FOOTPRINT_LIVE_PATHS_SCOPE_PRS="$_flp_prs"
 				if _flp_parked_prs=$(_footprint_pr_all_parked_release_hold "$num"); then
 					_FOOTPRINT_LIVE_PATHS_RELEASE_HOLD_PRS="$_flp_parked_prs"
+				fi
+				if _flp_filtered=$(_footprint_apply_parked_hold_doc_exemption "$repo_slug" "$num" "$_flp_paths"); then
+					_flp_paths="$_flp_filtered"
+				fi
+				if [[ -z "$_flp_paths" ]]; then
+					_FOOTPRINT_LIVE_PATHS_RELEASE="parked_hold_doc"
+					_FOOTPRINT_LIVE_PATHS_SCOPE_PRS=""
+					_FOOTPRINT_LIVE_PATHS_RELEASE_HOLD_PRS=""
+					return 0
 				fi
 				_footprint_coordinator_log "event=footprint_pr_scoped issue=#${num} repo=${repo_slug} pr=#${_flp_prs//,/,#} files=$(printf '%s\n' "$_flp_paths" | grep -c .)"
 			else
@@ -505,6 +524,8 @@ _footprint_defer_blocker_wake_reason() {
 	if [[ -z "$blocker_paths" ]]; then
 		if [[ "$_FOOTPRINT_LIVE_PATHS_RELEASE" == "review" ]]; then
 			printf 'blocker_review_released\n'
+		elif [[ "$_FOOTPRINT_LIVE_PATHS_RELEASE" == "parked_hold_doc" ]]; then
+			printf 'blocker_parked_hold_doc_exempt\n'
 		else
 			printf 'blocker_coordinator_released\n'
 		fi
@@ -1242,33 +1263,111 @@ _footprint_pr_scoped_paths() {
 }
 
 #######################################
-# GH#42895: print comma-joined PR numbers and exit 0 only when every open PR
-# linked to $1 carries both release-approval-required and hold-for-review and
-# has remained untouched past _FOOTPRINT_RELEASE_HOLD_GRACE_SECONDS (fails
-# closed on missing labels or unparseable updatedAt).
-# Args: $1 = issue_number; reads _FOOTPRINT_OPEN_PRS_RESULT
+# GH#42895 / GH#42971: print comma-joined PR numbers and exit 0 only when
+# every open PR linked to $1 carries every required label in $3 (comma-joined)
+# and has remained untouched for at least $2 seconds (fails closed on missing
+# labels or unparseable updatedAt).
+# Args: $1 = issue_number, $2 = grace_seconds, $3 = required_labels_csv
+# Reads: _FOOTPRINT_OPEN_PRS_RESULT
 #######################################
-_footprint_pr_all_parked_release_hold() {
-	local issue_number="$1" now_epoch="" cutoff="" parked_prs=""
-	[[ "$issue_number" =~ ^[0-9]+$ ]] || return 1
+_footprint_pr_all_parked_with_labels() {
+	local issue_number="$1" grace_seconds="$2" required_labels_csv="$3"
+	local now_epoch="" cutoff="" parked_prs=""
+	[[ "$issue_number" =~ ^[0-9]+$ && "$grace_seconds" =~ ^[0-9]+$ && -n "$required_labels_csv" ]] || return 1
 	now_epoch="${AIDEVOPS_FOOTPRINT_TEST_NOW_EPOCH:-$(date +%s)}"
 	[[ "$now_epoch" =~ ^[0-9]+$ ]] || return 1
-	cutoff=$((now_epoch - _FOOTPRINT_RELEASE_HOLD_GRACE_SECONDS))
-	parked_prs=$(printf '%s' "$_FOOTPRINT_OPEN_PRS_RESULT" | jq -er --arg n "$issue_number" --argjson cutoff "$cutoff" "${_FOOTPRINT_PR_LINK_JQ}"'
-		def is_parked:
+	cutoff=$((now_epoch - grace_seconds))
+	parked_prs=$(printf '%s' "$_FOOTPRINT_OPEN_PRS_RESULT" | jq -er \
+		--arg n "$issue_number" \
+		--argjson cutoff "$cutoff" \
+		--arg req_csv "$required_labels_csv" \
+		"${_FOOTPRINT_PR_LINK_JQ}"'
+		def is_parked($required):
 			([(.labels // [])[]? | if type == "object" then .name else . end] as $names
-			 | ($names | index("release-approval-required")) != null
-			   and ($names | index("hold-for-review")) != null)
+			 | ($required | length) > 0
+			   and all($required[]; . as $req | ($names | index($req)) != null))
 			and ((.updatedAt // "") as $u
 			 | ($u | type) == "string" and ($u | length) > 0
 			   and ((try ($u | fromdateiso8601) catch null) as $epoch
 			        | $epoch != null and $epoch <= $cutoff));
-		[.[] | select(pr_links_issue($n))] as $linked
-		| if ($linked | length) > 0 and all($linked[]; is_parked)
+		($req_csv | split(",") | map(select(length > 0))) as $required
+		| [.[] | select(pr_links_issue($n))] as $linked
+		| if ($linked | length) > 0 and all($linked[]; is_parked($required))
 		  then [$linked[] | .number | tostring] | join(",")
-		  else error("not parked release hold") end' 2>/dev/null) || return 1
+		  else error("not parked hold") end' 2>/dev/null) || return 1
 	[[ -n "$parked_prs" ]] || return 1
 	printf '%s\n' "$parked_prs"
+	return 0
+}
+
+#######################################
+# GH#42895: print comma-joined PR numbers and exit 0 only when every open PR
+# linked to $1 carries both release-approval-required and hold-for-review and
+# has remained untouched past _FOOTPRINT_RELEASE_HOLD_GRACE_SECONDS.
+# Args: $1 = issue_number; reads _FOOTPRINT_OPEN_PRS_RESULT
+#######################################
+_footprint_pr_all_parked_release_hold() {
+	local issue_number="$1"
+	_footprint_pr_all_parked_with_labels "$issue_number" "$_FOOTPRINT_RELEASE_HOLD_GRACE_SECONDS" "release-approval-required,hold-for-review"
+	return $?
+}
+
+#######################################
+# GH#42971: print comma-joined PR numbers and exit 0 only when every open PR
+# linked to $1 carries hold-for-review and has remained untouched past
+# _FOOTPRINT_PARKED_HOLD_GRACE_SECONDS.
+# Args: $1 = issue_number; reads _FOOTPRINT_OPEN_PRS_RESULT
+#######################################
+_footprint_pr_all_parked_hold() {
+	local issue_number="$1"
+	_footprint_pr_all_parked_with_labels "$issue_number" "$_FOOTPRINT_PARKED_HOLD_GRACE_SECONDS" "hold-for-review"
+	return $?
+}
+
+#######################################
+# GH#42971: remove paths whose case-insensitive basename is in
+# _FOOTPRINT_PARKED_HOLD_LOW_INFO_BASENAMES (default: README.md).
+# Source files and all other paths are preserved unchanged.
+# Args: $1 = newline-separated paths
+#######################################
+_footprint_filter_parked_hold_doc_paths() {
+	local paths="$1"
+	[[ -n "$paths" ]] || return 0
+	if [[ -z "$_FOOTPRINT_PARKED_HOLD_LOW_INFO_BASENAMES" ]]; then
+		printf '%s\n' "$paths" | grep -v '^$' || true
+		return 0
+	fi
+	printf '%s\n' "$paths" | awk -v low_names="$_FOOTPRINT_PARKED_HOLD_LOW_INFO_BASENAMES" '
+		BEGIN {
+			n = split(tolower(low_names), names, /[[:space:]]+/)
+			for (i = 1; i <= n; i++) if (names[i] != "") low[names[i]] = 1
+		}
+		length($0) == 0 { next }
+		{
+			base = $0
+			sub(/.*\//, "", base)
+			if (!(tolower(base) in low)) print $0
+		}
+	'
+	return 0
+}
+
+#######################################
+# GH#42971: when every linked open PR of $2 is parked on hold-for-review past
+# the grace window, strip low-conflict doc basenames (README.md) from $3.
+# Prints the remaining paths (possibly empty) and returns 0 when stripped,
+# 1 when unchanged.
+# Args: $1 = repo_slug, $2 = issue_number, $3 = paths
+#######################################
+_footprint_apply_parked_hold_doc_exemption() {
+	local repo_slug="$1" num="$2" paths="$3"
+	local parked_prs="" filtered="" remaining=0
+	parked_prs=$(_footprint_pr_all_parked_hold "$num") || return 1
+	filtered=$(_footprint_filter_parked_hold_doc_paths "$paths")
+	[[ "$filtered" != "$paths" ]] || return 1
+	[[ -z "$filtered" ]] || remaining=$(printf '%s\n' "$filtered" | grep -c .)
+	_footprint_coordinator_log "event=footprint_parked_hold_doc_exempt issue=#${num} repo=${repo_slug} pr=#${parked_prs//,/,#} remaining_files=${remaining}"
+	printf '%s' "$filtered"
 	return 0
 }
 
