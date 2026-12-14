@@ -16,11 +16,18 @@ A change is a workflow-strategy change when it alters any of these:
 
 Fixing code so that existing gates and labels behave as documented is not a strategy change; file it as a bug (for example GH#40590, a labeler applying the wrong label, or GH#40580, enforcing an existing rule).
 
+Safe liveness and deadlock fixes in mechanical scheduling or deduplication are also not strategy changes when **all** of these hold (for example GH#42971, ignoring `README.md`-only footprint overlap behind long-parked `hold-for-review` PRs):
+
+- Observed stall or idle capacity with evidence.
+- No new hold, gate, wait, label meaning or human friction is introduced.
+- Every existing hold, trust, approval, merge, release and source-file safety boundary stays intact (the held PR stays held; source-file overlap still serializes).
+- Any residual overlap risk is already handled by existing automatic recovery (such as conflict-resolution rerouting).
+
 **Maintainer direction** means an OWNER or MEMBER asked for the change, in the current session or on the issue, or signed an approval of a review that recommends it.
 
 ## The test
 
-Does the reported behaviour match a documented or deliberate decision? Check `reference/` and `workflows/`, then the change that introduced the behaviour (`git log -S '<symbol>'` and its linked issue). If it does, the request is a strategy change, even when it comes with a reproducer.
+Does the reported behaviour match a documented or deliberate decision? Check `reference/` and `workflows/`, then the change that introduced the behaviour (`git log -S '<symbol>'` and its linked issue). If it does, the request is a strategy change, even when it comes with a reproducer — unless it meets all four safe liveness-fix conditions above.
 
 Before proposing a new control, point to an existing one:
 
