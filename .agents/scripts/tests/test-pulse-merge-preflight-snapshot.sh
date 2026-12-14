@@ -231,6 +231,19 @@ stub_forge_run() {
 	return 0
 }
 
+# Args: $1=endpoint, remaining=original gh argv (scanned for --jq)
+stub_forge_run_with_jq() {
+	local endpoint="$1"
+	shift
+	local arg="" jq_filter="" prev=""
+	for arg in "$@"; do
+		[[ "$prev" == "--jq" ]] && jq_filter="$arg"
+		prev="$arg"
+	done
+	stub_forge_run "$endpoint" "$jq_filter"
+	return $?
+}
+
 stub_qlty_credit_metadata() {
 	case "$SNAPSHOT_MODE" in
 	qlty_credits_public) printf '%s\n' '{"private":false,"owner":{"type":"User"}}' ;;
@@ -261,12 +274,7 @@ gh() {
 		printf '{"head_sha":"%s","status":"completed","conclusion":"%s","run_attempt":%s,"workflow_id":9,"run_number":5,"created_at":"2026-01-01T00:00:00Z"}\n' "$CANCELLED_RUN_SHA" "${CANCELLED_RUN_CONCLUSION:-cancelled}" "$CANCELLED_RUN_ATTEMPT"
 		;;
 	repos/owner/repo/actions/runs/101 | repos/owner/repo/actions/workflows/9/runs*)
-		local arg="" jq_filter="" prev=""
-		for arg in "$@"; do
-			[[ "$prev" == "--jq" ]] && jq_filter="$arg"
-			prev="$arg"
-		done
-		stub_forge_run "$endpoint" "$jq_filter"
+		stub_forge_run_with_jq "$endpoint" "$@"
 		return $?
 		;;
 	repos/owner/repo/pulls/7)
