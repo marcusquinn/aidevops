@@ -99,19 +99,26 @@ reset_case() {
 	return 0
 }
 
-# 1. Dead-owner idle trees are removed with the matching reason.
+# 1. Dead-owner idle trees are removed with the matching reason (GH#37339, GH#42961).
 reset_case
 make_tree "aidevops-release-reconcile-3.39.1-${DEAD_PID}"
+make_tree "aidevops-release-control-${DEAD_PID}"
+make_tree "aidevops-release-control-verifier-${DEAD_PID}"
 make_tree "aidevops-release-500-${DEAD_PID}"
 _full_loop_release_reap_stale_release_worktrees "$BASE" "" "" "" 10
 check "reconcile removed" "$(removed "aidevops-release-reconcile-3.39.1-${DEAD_PID}" release-reconcile-stale)"
+check "control removed" "$(removed "aidevops-release-control-${DEAD_PID}" release-control-stale)"
+check "control verifier removed" "$(removed "aidevops-release-control-verifier-${DEAD_PID}" release-control-stale)"
 check "preparation removed" "$(removed "aidevops-release-500-${DEAD_PID}" release-preparation-stale)"
 
 # 2. Keep rules.
 reset_case
 make_tree "aidevops-release-501-${LIVE_PID}"
 make_tree "aidevops-release-502-${DEAD_PID}" young
-make_tree "aidevops-release-control-${DEAD_PID}"
+make_tree "aidevops-release-control-${LIVE_PID}"
+make_tree "aidevops-release-control-verifier-${DEAD_PID}" young
+make_tree "aidevops-release-control-other-${DEAD_PID}"
+make_tree "aidevops-release-control-verifier-${DEAD_PID}x"
 make_tree "aidevops-release-aggregate-recovery-503-${DEAD_PID}"
 make_tree "aidevops-release-504-${DEAD_PID}x"
 mkdir -p "$BASE/aidevops-release-505-${DEAD_PID}"
@@ -135,6 +142,8 @@ check "other PR reaped" "$(removed "aidevops-release-601-${DEAD_PID}" release-pr
 check "other version reaped" "$(removed "aidevops-release-reconcile-3.40.1-${DEAD_PID}" release-reconcile-stale)"
 reset_case
 make_tree "aidevops-release-602-${DEAD_PID}"
+make_tree "aidevops-release-control-${DEAD_PID}"
+make_tree "aidevops-release-control-verifier-${DEAD_PID}"
 _full_loop_release_reap_stale_release_worktrees "$BASE" "$DEAD_PID" "" "" 10
 check "lane executor PID kept" "$([[ "$(count_removed)" == 0 ]] && echo true || echo false)"
 
@@ -187,11 +196,17 @@ git -C "$OTHER" -c user.name=reaper-test -c user.email=reaper-test@example.inval
 git -C "$OTHER" worktree add -q --detach "$BASE/aidevops-release-950-${DEAD_PID}" HEAD
 age_path "$BASE/aidevops-release-950-${DEAD_PID}/.git"
 age_path "$BASE/aidevops-release-950-${DEAD_PID}"
+git -C "$OTHER" worktree add -q --detach "$BASE/aidevops-release-control-${DEAD_PID}" HEAD
+age_path "$BASE/aidevops-release-control-${DEAD_PID}/.git"
+age_path "$BASE/aidevops-release-control-${DEAD_PID}"
 make_tree "aidevops-release-951-${DEAD_PID}"
+make_tree "aidevops-release-control-verifier-${DEAD_PID}"
 STUB_LANE_RC=2
 _full_loop_release_reap_with_lane owner/repo 10
 check "other repository tree kept" "$(not_removed "aidevops-release-950-${DEAD_PID}" release-preparation-stale)"
+check "other repository control tree kept" "$(not_removed "aidevops-release-control-${DEAD_PID}" release-control-stale)"
 check "own repository tree reaped" "$(removed "aidevops-release-951-${DEAD_PID}" release-preparation-stale)"
+check "own repository control verifier tree reaped" "$(removed "aidevops-release-control-verifier-${DEAD_PID}" release-control-stale)"
 
 # 5c. Inherited repository-location variables must not redirect identity probes.
 reset_case
@@ -308,9 +323,9 @@ if (
 fi
 check "remove_worktree_path_permanently logs lifecycle-refused skip" "$skip_log_ok"
 
-# 12. GH#42833: _full_loop_release_repo_in_cleanup_scope refuses creating
-# registered release worktrees when the lifecycle registry is active and the
-# canonical repository is outside repos.json explicit cleanup scope.
+# 12. GH#42833, GH#42961: _full_loop_release_repo_in_cleanup_scope refuses
+# operations when the lifecycle registry is active and the canonical repository
+# is outside repos.json explicit cleanup scope, naming --sync-only registration.
 scope_preflight_ok="false"
 if (
 	export AIDEVOPS_LIFECYCLE_DISABLED=0
@@ -318,7 +333,11 @@ if (
 	export AIDEVOPS_LIFECYCLE_STATE_DIR="$ROOT/lifecycle-state"
 	mkdir -p "$AIDEVOPS_LIFECYCLE_STATE_DIR" "$HOME/.config/aidevops"
 	printf '{"initialized_repos":[]}\n' >"$HOME/.config/aidevops/repos.json"
-	! _full_loop_release_repo_in_cleanup_scope "$REPO" 2>/dev/null &&
+	err_unreg=$(_full_loop_release_repo_in_cleanup_scope "$REPO" "reap stale release worktrees" 2>&1 || true)
+	! _full_loop_release_repo_in_cleanup_scope "$REPO" "reap stale release worktrees" 2>/dev/null &&
+		[[ "$err_unreg" == *"refusing to reap stale release worktrees"* ]] &&
+		[[ "$err_unreg" == *"aidevops repos add"* ]] &&
+		[[ "$err_unreg" == *"--sync-only"* ]] &&
 		jq -cn --arg p "$REPO" '{"initialized_repos":[{"slug":"test/repo","path":$p,"pulse":false,"maintenance":false,"local_only":true}]}' >"$HOME/.config/aidevops/repos.json" &&
 		! _full_loop_release_repo_in_cleanup_scope "$REPO" 2>/dev/null &&
 		jq -cn --arg p "$REPO" '{"initialized_repos":[{"slug":"test/repo","path":$p,"pulse":false,"maintenance":false,"local_only":false}]}' >"$HOME/.config/aidevops/repos.json" &&
@@ -326,7 +345,125 @@ if (
 ); then
 	scope_preflight_ok="true"
 fi
-check "release cleanup-scope preflight guards unregistered and local_only repos (GH#42833)" "$scope_preflight_ok"
+check "release cleanup-scope preflight guards unregistered/local_only repos with --sync-only guidance (GH#42833, GH#42961)" "$scope_preflight_ok"
+
+# 13. GH#42961: end-to-end full-loop-release-helper.sh reap-stale against a real
+# lifecycle registry fails fast with --sync-only guidance when out of scope, and
+# retires dead-owner clean idle control, control-verifier, and reconcile trees
+# once registered --sync-only (pulse:false, maintenance:false) while keeping
+# dirty and recently active trees.
+e2e_reap_ok="false"
+if (
+	RT_ROOT=$(cd -- "$ROOT" && pwd -P)/e2e
+	RT_HOME="$RT_ROOT/home"
+	RT_REPO="$RT_ROOT/aidevops"
+	RT_BASE="$RT_ROOT/worktrees"
+	RT_STATE="$RT_ROOT/lifecycle-state"
+	RT_ARCHIVE="$RT_ROOT/archives"
+	RT_BIN="$RT_ROOT/bin"
+	mkdir -p "$RT_HOME/.config/aidevops" "$RT_BASE" "$RT_ARCHIVE" "$RT_BIN"
+	chmod 0700 "$RT_ARCHIVE"
+	git -c init.defaultBranch=main init -q "$RT_REPO"
+	mkdir -p "$RT_REPO/.agents/scripts"
+	: >"$RT_REPO/aidevops.sh"
+	: >"$RT_REPO/.agents/scripts/version-manager.sh"
+	git -C "$RT_REPO" add aidevops.sh .agents/scripts/version-manager.sh
+	git -C "$RT_REPO" -c user.name=reaper-test -c user.email=reaper-test@example.invalid \
+		commit -q -m init
+
+	cat >"$RT_BIN/gh" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "repo" && "${2:-}" == "view" ]]; then
+	printf 'test/repo\n'
+	exit 0
+fi
+if [[ "${1:-}" == "api" && "${2:-}" == "--include" ]]; then
+	printf 'HTTP/2.0 404\n'
+	exit 1
+fi
+printf 'gh: Not Found (HTTP 404)\n' >&2
+exit 1
+EOF
+	chmod +x "$RT_BIN/gh"
+
+	export HOME="$RT_HOME"
+	export PATH="$RT_BIN:$PATH"
+	export AIDEVOPS_LIFECYCLE_DISABLED=0
+	export AIDEVOPS_PRIVATE_WORKLOAD=0
+	export AIDEVOPS_LIFECYCLE_STATE_DIR="$RT_STATE"
+	export AIDEVOPS_WORKTREE_BASE_DIR="$RT_BASE"
+	export AIDEVOPS_WORKTREE_ARCHIVE_ROOT="$RT_ARCHIVE"
+	export AIDEVOPS_REPO_PATH="$RT_REPO"
+	export AIDEVOPS_FULL_LOOP_REPO="test/repo"
+	export AIDEVOPS_CLEANUP_LOG="$RT_ROOT/cleanup.log"
+
+	python3 -E -s -B "$SCRIPT_DIR/../worker-lifecycle/worker-registry.py" \
+		--state-dir "$RT_STATE" init >/dev/null
+
+	# Create registered release trees from a short-lived subshell so their owner
+	# PID exits cleanly and is dead when reap-stale runs.
+	DEAD_CREATOR_PID=$(
+		bash -c '
+			source "$1/full-loop-release-worktree-lib.sh"
+			_full_loop_release_declare_lifecycle_owner
+			worktree_create_registered "$2" "$3/aidevops-release-control-$$" HEAD --detach >/dev/null
+			worktree_create_registered "$2" "$3/aidevops-release-control-verifier-$$" HEAD --detach >/dev/null
+			worktree_create_registered "$2" "$3/aidevops-release-reconcile-3.39.416-$$" HEAD --detach >/dev/null
+			printf "%s\n" "$$"
+		' _ "$SCRIPT_DIR" "$RT_REPO" "$RT_BASE"
+	)
+	DIRTY_CREATOR_PID=$(
+		bash -c '
+			source "$1/full-loop-release-worktree-lib.sh"
+			_full_loop_release_declare_lifecycle_owner
+			worktree_create_registered "$2" "$3/aidevops-release-control-$$" HEAD --detach >/dev/null
+			printf "%s\n" "$$"
+		' _ "$SCRIPT_DIR" "$RT_REPO" "$RT_BASE"
+	)
+	YOUNG_CREATOR_PID=$(
+		bash -c '
+			source "$1/full-loop-release-worktree-lib.sh"
+			_full_loop_release_declare_lifecycle_owner
+			worktree_create_registered "$2" "$3/aidevops-release-control-verifier-$$" HEAD --detach >/dev/null
+			printf "%s\n" "$$"
+		' _ "$SCRIPT_DIR" "$RT_REPO" "$RT_BASE"
+	)
+
+	printf 'uncommitted\n' >"$RT_BASE/aidevops-release-control-${DIRTY_CREATOR_PID}/dirty.txt"
+	for tree in \
+		"$RT_BASE/aidevops-release-control-${DEAD_CREATOR_PID}" \
+		"$RT_BASE/aidevops-release-control-verifier-${DEAD_CREATOR_PID}" \
+		"$RT_BASE/aidevops-release-reconcile-3.39.416-${DEAD_CREATOR_PID}" \
+		"$RT_BASE/aidevops-release-control-${DIRTY_CREATOR_PID}"; do
+		find "$tree" -exec touch -t "$(date -v-2H +%Y%m%d%H%M 2>/dev/null || date -d '2 hours ago' +%Y%m%d%H%M)" {} +
+	done
+
+	# Run from RT_REPO so _full_loop_release_resolve_repo_root binds the fixture
+	# repository instead of any enclosing aidevops checkout.
+	cd "$RT_REPO"
+	# Unregistered repos.json: fails fast non-zero with --sync-only guidance and removes nothing.
+	printf '{"initialized_repos":[]}\n' >"$RT_HOME/.config/aidevops/repos.json"
+	unreg_rc=0
+	unreg_out=$(bash "$SCRIPT_DIR/full-loop-release-helper.sh" reap-stale --limit 50 2>&1) || unreg_rc=$?
+	[[ "$unreg_rc" -ne 0 ]] &&
+		[[ "$unreg_out" == *"aidevops repos add"* ]] &&
+		[[ "$unreg_out" == *"--sync-only"* ]] &&
+		[[ -d "$RT_BASE/aidevops-release-control-${DEAD_CREATOR_PID}" ]] &&
+		[[ -d "$RT_BASE/aidevops-release-control-verifier-${DEAD_CREATOR_PID}" ]] &&
+		[[ -d "$RT_BASE/aidevops-release-reconcile-3.39.416-${DEAD_CREATOR_PID}" ]] &&
+		# Sync-only registration (pulse:false, maintenance:false): reap-stale retires all three
+		# clean idle dead-PID trees and preserves dirty + recently active trees.
+		jq -cn --arg p "$RT_REPO" '{"initialized_repos":[{"slug":"test/repo","path":$p,"pulse":false,"maintenance":false,"local_only":false}]}' >"$RT_HOME/.config/aidevops/repos.json" &&
+		bash "$SCRIPT_DIR/full-loop-release-helper.sh" reap-stale --limit 50 >/dev/null 2>&1 &&
+		[[ ! -e "$RT_BASE/aidevops-release-control-${DEAD_CREATOR_PID}" ]] &&
+		[[ ! -e "$RT_BASE/aidevops-release-control-verifier-${DEAD_CREATOR_PID}" ]] &&
+		[[ ! -e "$RT_BASE/aidevops-release-reconcile-3.39.416-${DEAD_CREATOR_PID}" ]] &&
+		[[ -d "$RT_BASE/aidevops-release-control-${DIRTY_CREATOR_PID}" ]] &&
+		[[ -d "$RT_BASE/aidevops-release-control-verifier-${YOUNG_CREATOR_PID}" ]]
+); then
+	e2e_reap_ok="true"
+fi
+check "reap-stale end-to-end fails fast unregistered and retires control/verifier/reconcile under --sync-only (GH#42961)" "$e2e_reap_ok"
 
 if [[ "$FAILURES" -ne 0 ]]; then
 	printf '%s failure(s)\n' "$FAILURES"
