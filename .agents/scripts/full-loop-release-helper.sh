@@ -1223,6 +1223,7 @@ _full_loop_release_cmd_reap_stale() {
 		_full_loop_release_usage >&2
 		return 1
 	}
+	_full_loop_release_repo_in_cleanup_scope "$REPO_ROOT" "reap stale release worktrees" || return 1
 	_full_loop_release_bind_repo_context || return 1
 	reap_repo=$(_full_loop_resolve_repo "${AIDEVOPS_FULL_LOOP_REPO:-}") || return 1
 	_full_loop_release_reap_with_lane "$reap_repo" "$limit"

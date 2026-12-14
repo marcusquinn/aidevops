@@ -650,6 +650,7 @@ _merge_execute() {
 	_merge_verify_rbg_override_approval "$pr_number" "$repo" || return 1
 	[[ -z "${_FULL_LOOP_RUNTIME_WAIVER_REASON:-}" ]] || _merge_verify_runtime_waiver_approval "$pr_number" "$repo" || return 1
 	squash_subject=$(_merge_resolve_subject_for_method "$pr_number" "$repo" "$merge_method") || return 1
+	_merge_guard_ci_skip_directives "$pr_number" "$repo" "$merge_method" "$squash_subject" "$merge_body_file" || return 1
 	local merge_flags=()
 	[[ "$has_admin" -eq 1 ]] && merge_flags+=("--admin")
 	[[ "$has_auto" -eq 1 ]] && merge_flags+=("--auto")
@@ -989,6 +990,7 @@ _merge_parse_command_args() {
 	FULL_LOOP_MERGE_PARSED_BODY_FILE=""
 	FULL_LOOP_MERGE_PARSED_RBG_OVERRIDE_REASON=""
 	FULL_LOOP_MERGE_PARSED_RUNTIME_WAIVER_REASON=""
+	FULL_LOOP_MERGE_CI_SKIP_REASON=""
 	local arg=""
 	while [[ $# -gt 0 ]]; do
 		arg="$1"
@@ -1018,6 +1020,14 @@ _merge_parse_command_args() {
 		--waive-runtime-verification)
 			print_error "Use --waive-runtime-verification=\"<reason, 20+ characters>\""
 			return 1
+			;;
+		--allow-ci-skip=*)
+			local ci_skip_reason="${arg#--allow-ci-skip=}"
+			if [[ -n "$FULL_LOOP_MERGE_CI_SKIP_REASON" || "${#ci_skip_reason}" -lt 20 ]]; then
+				print_error "--allow-ci-skip=REASON requires exactly one reason of 20+ characters"
+				return 1
+			fi
+			FULL_LOOP_MERGE_CI_SKIP_REASON="$ci_skip_reason"
 			;;
 		--admin)
 			FULL_LOOP_MERGE_PARSED_ADMIN=1
@@ -1068,7 +1078,7 @@ _merge_parse_command_args() {
 cmd_merge() {
 	local pr_number="${1:-}"
 	if [[ -z "$pr_number" ]]; then
-		print_error "Usage: full-loop-helper.sh merge <PR_NUMBER> [REPO] [--squash|--merge|--rebase] [--admin] [--auto] [--allow-parent-close] [--body-file PATH] [--override-review-bot-gate=REASON] [--waive-runtime-verification=REASON]"
+		print_error "Usage: full-loop-helper.sh merge <PR_NUMBER> [REPO] [--squash|--merge|--rebase] [--admin] [--auto] [--allow-parent-close] [--body-file PATH] [--allow-ci-skip=REASON] [--override-review-bot-gate=REASON] [--waive-runtime-verification=REASON]"
 		return 1
 	fi
 	shift

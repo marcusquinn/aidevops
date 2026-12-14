@@ -174,6 +174,86 @@ _merge_resolve_subject_for_method() {
 	return $?
 }
 
+FULL_LOOP_CI_SKIP_GUARDED_METHOD="squash"
+FULL_LOOP_CI_SKIP_PAGE_QUERY="?per_page=100"
+
+# Detect GitHub Actions skip directives ([skip ci], [ci skip], [no ci],
+# [skip actions], [actions skip], skip-checks: true) in text on stdin.
+_merge_text_has_ci_skip_directive() {
+	grep -Eiq '\[(skip ci|ci skip|no ci|skip actions|actions skip)\]|^[[:space:]]*skip-checks:[[:space:]]*true' && return 0
+	return 1
+}
+
+# Print the PR commit messages GitHub's default squash body would inherit.
+# Malformed or incomplete pages are a read failure, never an empty history.
+_merge_read_pr_commit_messages() {
+	local pr_number="$1" repo="$2" pages=""
+	pages=$(_flm_gh_read gh api "repos/${repo}/pulls/${pr_number}/commits${FULL_LOOP_CI_SKIP_PAGE_QUERY}" --paginate --slurp) || return 1
+	jq -er '((arrays | select(length > 0 and ([.[] | arrays] | length) == length) | [.[][]]
+		| select(length > 0 and ([.[] | (.commit.message)? | strings] | length) == length))
+		// error("malformed PR commit list"))
+		| map(.commit.message) | join("\n")' <<<"$pages" || return 1
+	return 0
+}
+
+# Inherited commit text reaches the squash commit only when no body is sent.
+# The generated closing-intent body (GH#42536) drops it, so report dropped
+# directives visibly instead of refusing. Args: pr_number repo body_file
+# Prints "inherited PR commit messages" when the merge must be refused.
+_merge_check_inherited_ci_skip() {
+	local pr_number="$1" repo="$2" merge_body_file="${3:-}"
+	local commit_messages=""
+	if [[ -n "$merge_body_file" && "${FULL_LOOP_MERGE_BODY_GENERATED:-0}" != "1" ]]; then
+		return 0
+	fi
+	if ! commit_messages=$(_merge_read_pr_commit_messages "$pr_number" "$repo"); then
+		[[ -n "$merge_body_file" ]] || {
+			print_error "Could not read PR #${pr_number} commit messages to check for CI-skip directives; refusing merge"
+			return 1
+		}
+		print_warning "Could not read PR #${pr_number} commit messages for CI-skip directives; the generated squash body carries closing intent only"
+		return 0
+	fi
+	_merge_text_has_ci_skip_directive <<<"$commit_messages" || return 0
+	if [[ -n "$merge_body_file" ]]; then
+		print_warning "PR #${pr_number} commit messages contain a GitHub Actions skip directive; the generated squash body carries closing intent only, so it is not inherited and push-triggered workflows will run"
+		return 0
+	fi
+	printf '%s\n' "inherited PR commit messages"
+	return 0
+}
+
+# Fail closed when the squash commit that GitHub will create would carry a
+# CI-skip directive (subject, caller body file, or inherited PR commit
+# messages when no body is sent) without explicit authorization. Intentional
+# skips need --allow-ci-skip=REASON.
+# Args: pr_number repo merge_method squash_subject merge_body_file
+_merge_guard_ci_skip_directives() {
+	local pr_number="$1" repo="$2" merge_method="$3"
+	local squash_subject="${4:-}" merge_body_file="${5:-}"
+	local source=""
+	[[ "${merge_method#--}" == "$FULL_LOOP_CI_SKIP_GUARDED_METHOD" ]] || return 0
+	[[ -z "${FULL_LOOP_MERGE_CI_SKIP_REASON:-}" ]] || {
+		print_warning "CI-skip directives explicitly allowed for PR #${pr_number}: ${FULL_LOOP_MERGE_CI_SKIP_REASON}"
+		return 0
+	}
+	if [[ -n "$squash_subject" ]] && _merge_text_has_ci_skip_directive <<<"$squash_subject"; then
+		source="subject"
+	elif [[ -n "$merge_body_file" ]] && _merge_text_has_ci_skip_directive <"$merge_body_file"; then
+		source="squash body"
+	else
+		source=$(_merge_check_inherited_ci_skip "$pr_number" "$repo" "$merge_body_file") || return 1
+	fi
+	[[ -n "$source" ]] || return 0
+	print_error "PR #${pr_number} squash merge would carry a GitHub Actions skip directive (${source}); push-triggered delivery would not run"
+	if [[ "$source" == "subject" ]]; then
+		print_error "Retitle the PR without [skip ci]/[ci skip]/[no ci]/[skip actions]/[actions skip], or pass --allow-ci-skip=\"<reason, 20+ characters>\" if the skip is intentional"
+	else
+		print_error "Supply a reviewed clean body: --body-file PATH (without skip directives or skip-checks: true), or pass --allow-ci-skip=\"<reason, 20+ characters>\" if the skip is intentional"
+	fi
+	return 1
+}
+
 _merge_describe_flags() {
 	local merge_method="$1"
 	local has_admin="$2"
@@ -363,6 +443,9 @@ _merge_prepare_aggregation_body_inner() {
 _merge_prepare_verified_head_aggregation_body() {
 	local pr_number="$1" repo="$2" source_body_file="${3:-}" merge_method="${4:-}"
 	local pr_body=""
+	# GH#42957: the CI-skip guard distinguishes this generated body from a
+	# caller-reviewed --body-file.
+	FULL_LOOP_MERGE_BODY_GENERATED=0
 	_merge_prepare_aggregation_body_inner "$pr_number" "$repo" "$source_body_file" || return 1
 	[[ "$merge_method" == "--squash" && -z "$FULL_LOOP_MERGE_PREPARED_BODY_FILE" ]] || return 0
 	pr_body=$(_flm_gh_read gh pr view "$pr_number" --repo "$repo" --json body --jq '.body // ""') || {
@@ -373,5 +456,6 @@ _merge_prepare_verified_head_aggregation_body() {
 	source "${SCRIPT_DIR}/gh-closing-reference-lib.sh" || return 1
 	FULL_LOOP_MERGE_BODY_SNAPSHOT=$(_gh_build_squash_body_file "$pr_number" "$pr_body") || return 1
 	FULL_LOOP_MERGE_PREPARED_BODY_FILE="$FULL_LOOP_MERGE_BODY_SNAPSHOT"
+	FULL_LOOP_MERGE_BODY_GENERATED=1
 	return 0
 }
