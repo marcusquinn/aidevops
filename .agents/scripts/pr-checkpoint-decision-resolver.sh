@@ -3,6 +3,12 @@
 # SPDX-FileCopyrightText: 2026 Marcus Quinn
 # Sourced by pr-checkpoint-continuation-helper.sh; never dispatches a worker.
 
+_pcc_decision_dir="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+if [[ -f "${_pcc_decision_dir}/infrastructure-advisory-lib.sh" ]]; then
+	# shellcheck source=infrastructure-advisory-lib.sh
+	source "${_pcc_decision_dir}/infrastructure-advisory-lib.sh"
+fi
+
 _pcc_policy_route() {
 	local repo="$1" issue="$2" pr="$3" head="$4" runner="$5" release="$6" attempt="$7" comments="$8"
 	_pcc_resolve_decision "$repo" "$issue" "$pr" "$head" "$runner" "$release" "$attempt" "$comments" && return 0
@@ -40,6 +46,15 @@ _pcc_rearmed_retry_author() {
 	return $?
 }
 
+# GH#42946: emit one structured refusal line for every post-receipt refusal in
+# _pcc_rearmed_checkpoint_route so blocked attention records can be explained.
+_pcc_rearm_refuse() {
+	local pr="$1" issue="$2" head="$3" release="$4" why="$5" rearm_reason="${6:--}" receipt_id="${7:--}"
+	printf 'REARMED_CHECKPOINT_REFUSED pr=%s issue=%s head=%s release=%s reason=%s rearm_reason=%s receipt=%s\n' \
+		"$pr" "$issue" "$head" "$release" "$why" "$rearm_reason" "$receipt_id"
+	return 0
+}
+
 # t19115 (GH#39077): terminal-blocker recovery re-arms a held issue for a
 # maintainer retry (trusted_retry) or a revision after the blocker
 # (revision_changed), but a worker draft still held the issue until someone
@@ -53,50 +68,52 @@ _pcc_rearmed_checkpoint_route() {
 	local registry="${AIDEVOPS_REPOS_JSON:-${HOME}/.config/aidevops/repos.json}"
 	local receipt='' receipt_id='' poster='' reason='' retry_author='' issue_json='' author=''
 	local login='' pr_json='' pr_view='' brief='' approval=''
-	if jq -e --arg repo "$repo" 'any(.initialized_repos[]?; .slug == $repo and
-		.checkpoint_policy.auto_continue_rearmed == false)' "$registry" >/dev/null 2>&1; then
-		return 1
-	fi
+	# Stay silent when no post-release re-arm receipt exists (ordinary blocked checkpoint).
 	receipt=$(_pcc_rearmed_receipt "$comments" "$release") || return 1
 	IFS=$'\t' read -r receipt_id poster reason <<<"$(jq -r '[.id, .login, .reason] | @tsv' <<<"$receipt")"
-	[[ "$receipt_id" =~ ^[1-9][0-9]*$ ]] || return 1
+	if jq -e --arg repo "$repo" 'any(.initialized_repos[]?; .slug == $repo and
+		.checkpoint_policy.auto_continue_rearmed == false)' "$registry" >/dev/null 2>&1; then
+		_pcc_rearm_refuse "$pr" "$issue" "$head" "$release" "policy_opted_out" "${reason:--}" "${receipt_id:--}"
+		return 1
+	fi
+	[[ "$receipt_id" =~ ^[1-9][0-9]*$ ]] || { _pcc_rearm_refuse "$pr" "$issue" "$head" "$release" "invalid_receipt_id" "${reason:--}" "${receipt_id:--}"; return 1; }
 	local -a actors=("$poster")
 	case "$reason" in
 	trusted_retry)
-		retry_author=$(_pcc_rearmed_retry_author "$comments" "$release" "$receipt_id") || return 1
+		retry_author=$(_pcc_rearmed_retry_author "$comments" "$release" "$receipt_id") || { _pcc_rearm_refuse "$pr" "$issue" "$head" "$release" "retry_author_missing" "$reason" "$receipt_id"; return 1; }
 		actors+=("$retry_author")
 		;;
 	revision_changed) ;;
-	*) return 1 ;;
+	*) _pcc_rearm_refuse "$pr" "$issue" "$head" "$release" "unsupported_rearm_reason" "${reason:--}" "$receipt_id"; return 1 ;;
 	esac
-	issue_json=$(gh api "repos/${repo}/issues/${issue}") || return 1
-	_pcc_decision_issue_eligible "$issue_json" || return 1
+	issue_json=$(gh api "repos/${repo}/issues/${issue}") || { _pcc_rearm_refuse "$pr" "$issue" "$head" "$release" "issue_fetch_failed" "$reason" "$receipt_id"; return 1; }
+	_pcc_rearm_issue_eligible "$issue_json" "$issue" "$pr" "$head" "$release" "$reason" "$receipt_id" || return 1
 	if [[ "$reason" == revision_changed ]]; then
 		# #aidevops:trust-boundary — only the author or a write collaborator can
 		# edit an issue body, so a write-authorised author makes every revision
 		# trusted. An outside author's brief edit never publishes approval.
-		author=$(jq -er '.user.login' <<<"$issue_json") || return 1
+		author=$(jq -er '.user.login' <<<"$issue_json") || { _pcc_rearm_refuse "$pr" "$issue" "$head" "$release" "issue_author_missing" "$reason" "$receipt_id"; return 1; }
 		actors+=("$author")
 	fi
-	login=$(gh api user --jq '.login') || return 1
+	login=$(gh api user --jq '.login') || { _pcc_rearm_refuse "$pr" "$issue" "$head" "$release" "publisher_login_unavailable" "$reason" "$receipt_id"; return 1; }
 	# #aidevops:trust-boundary — publisher, checkpoint runner, receipt poster and
 	# the retry author or brief author all need current write permission.
-	_pcc_logins_have_write "$repo" "$login" "$runner" "${actors[@]}" || return 1
-	pr_json=$(gh pr view "$pr" --repo "$repo" --json number,state,isDraft,isCrossRepository,labels,headRefName,headRefOid,author,body,closingIssuesReferences) || return 1
-	pr_view=$(_pcc_rearmed_pr_view "$repo" "$pr" "$runner" "$pr_json" "$issue_json" "$comments" "$receipt_id") || return 1
-	_pr_checkpoint_pr_metadata_is_eligible "$pr_view" "$repo" "$pr" "$issue" "$head" "" "$runner" || return 1
-	brief=$(python3 -c 'import hashlib,json,sys; print(hashlib.sha256(json.load(sys.stdin)["body"].encode()).hexdigest())' <<<"$issue_json") || return 1
-	approval=$(_pcc_approval_template "$repo" "$pr" "$issue" "$release" "$attempt") || return 1
+	_pcc_logins_have_write "$repo" "$login" "$runner" "${actors[@]}" || { _pcc_rearm_refuse "$pr" "$issue" "$head" "$release" "actor_write_denied" "$reason" "$receipt_id"; return 1; }
+	pr_json=$(gh pr view "$pr" --repo "$repo" --json number,state,isDraft,isCrossRepository,labels,headRefName,headRefOid,author,body,closingIssuesReferences) || { _pcc_rearm_refuse "$pr" "$issue" "$head" "$release" "pr_fetch_failed" "$reason" "$receipt_id"; return 1; }
+	pr_view=$(_pcc_rearmed_pr_view "$repo" "$pr" "$runner" "$pr_json" "$issue_json" "$comments" "$receipt_id") || { _pcc_rearm_refuse "$pr" "$issue" "$head" "$release" "pr_hold_ineligible" "$reason" "$receipt_id"; return 1; }
+	_pr_checkpoint_pr_metadata_is_eligible "$pr_view" "$repo" "$pr" "$issue" "$head" "" "$runner" || { _pcc_rearm_refuse "$pr" "$issue" "$head" "$release" "pr_metadata_ineligible" "$reason" "$receipt_id"; return 1; }
+	brief=$(python3 -c 'import hashlib,json,sys; print(hashlib.sha256(json.load(sys.stdin)["body"].encode()).hexdigest())' <<<"$issue_json") || { _pcc_rearm_refuse "$pr" "$issue" "$head" "$release" "brief_hash_failed" "$reason" "$receipt_id"; return 1; }
+	approval=$(_pcc_approval_template "$repo" "$pr" "$issue" "$release" "$attempt") || { _pcc_rearm_refuse "$pr" "$issue" "$head" "$release" "approval_template_failed" "$reason" "$receipt_id"; return 1; }
 	jq -e --arg head "$head" --arg brief "$brief" '.head == $head and .brief_sha256 == $brief' \
-		<<<"${approval#CHECKPOINT_CONTINUATION_APPROVED }" >/dev/null || return 1
+		<<<"${approval#CHECKPOINT_CONTINUATION_APPROVED }" >/dev/null || { _pcc_rearm_refuse "$pr" "$issue" "$head" "$release" "approval_binding_mismatch" "$reason" "$receipt_id"; return 1; }
 	if _pr_checkpoint_revised_target "$repo" "$pr_json" "$issue_json" "$comments" "" >/dev/null 2>&1; then
 		return 0
 	fi
 	# Two runners publishing would make the approval ambiguous and unusable.
 	# Native ref creation is atomic: only its creator publishes for this receipt.
 	# A failed publication after the reservation leaves the attention path.
-	_pcc_create_audit_ref "$repo" "refs/aidevops/checkpoint-rearm/${issue}/${receipt_id}" "$head" || return 1
-	_pcc_publish_policy_approval "$repo" "$issue" "$pr_json" "$issue_json" "$comments" "$approval" || return 1
+	_pcc_create_audit_ref "$repo" "refs/aidevops/checkpoint-rearm/${issue}/${receipt_id}" "$head" || { _pcc_rearm_refuse "$pr" "$issue" "$head" "$release" "audit_ref_reserved" "$reason" "$receipt_id"; return 1; }
+	_pcc_publish_policy_approval "$repo" "$issue" "$pr_json" "$issue_json" "$comments" "$approval" || { _pcc_rearm_refuse "$pr" "$issue" "$head" "$release" "approval_publish_failed" "$reason" "$receipt_id"; return 1; }
 	printf 'REARMED_CHECKPOINT_APPROVED pr=%s head=%s release=%s reason=%s receipt=%s\n' \
 		"$pr" "$head" "$release" "$reason" "$receipt_id"
 	return 0
@@ -154,6 +171,61 @@ _pcc_rearm_held() {
 	[[ "$release_id" =~ ^[1-9][0-9]*$ && "$attempt" == attempt:* && "$successor" == "-" ]] || return 1
 	_pcc_rearmed_checkpoint_route "$repo" "$issue" "$pr" "$head" "$runner" "$release_id" "$attempt" "$comments"
 	return $?
+}
+
+# GH#42946: re-arm eligibility follows Pulse's normal dispatchability rules
+# (open, unassigned, issue-only, without canonical non-dispatchable/hold labels
+# or non-dispatchable consolidated holds) without requiring the auto-dispatch
+# label on ordinary issues. Because revised-target approval strips
+# origin:interactive downstream (pr-checkpoint-target-lib.sh), enforce the
+# interactive-origin handoff guard here: origin:interactive requires
+# auto-dispatch. Every refusal logs one named reason line.
+# Args: $1=issue JSON, $2=issue, $3=PR, $4=head, $5=release, $6=re-arm reason,
+#       $7=receipt id
+_pcc_rearm_issue_eligible() {
+	local issue_json="$1" issue="$2" pr="$3" head="$4" release="$5" reason="$6" receipt_id="$7"
+	local exclusion_jq='' why=''
+	if declare -F pulse_non_dispatchable_labels_jq_definition >/dev/null 2>&1; then
+		exclusion_jq=$(pulse_non_dispatchable_labels_jq_definition) || exclusion_jq=''
+	fi
+	if [[ -z "$exclusion_jq" ]]; then
+		_pcc_rearm_refuse "$pr" "$issue" "$head" "$release" "dispatch_policy_unavailable" "$reason" "$receipt_id"
+		return 1
+	fi
+	# #aidevops:trust-boundary — share canonical non-dispatchable label exclusions
+	# (infrastructure-advisory-lib.sh) and consolidated spec guard
+	# (pulse-dispatch-commit-gates.sh), plus live ownership/checkpoint holds.
+	# shellcheck disable=SC2016  # jq variables are literal program syntax
+	why=$(jq -r --arg auto_dispatch_label 'auto-dispatch' "${exclusion_jq}"'
+		if type != "object" then "issue_metadata_unreadable"
+		elif (.pullRequest // .pull_request // null) != null or (((.url // "") | tostring | contains("/pull/"))) then "issue_is_pull_request"
+		elif ((.state // "") | ascii_downcase) != "open" then "issue_not_open"
+		elif ((.assignees // []) | length) != 0 then "issue_assigned"
+		else
+			([.labels[]? | .name? // . | strings]) as $labels |
+			(($labels | index($auto_dispatch_label)) != null) as $has_auto_dispatch |
+			(
+				$has_auto_dispatch and (
+					((.body // "") | test("(^|\\n)_Supersedes #[0-9]+ (—|-) this issue is the consolidated spec\\._(\\n|$)")) or
+					((.body // "") | test("^\\s*<!-- aidevops:recovery-policy:session_cap_split:[0-9]+ -->"))
+				)
+			) as $dispatchable_consolidated |
+			if ($labels | aidevops_has_non_dispatchable_label) or
+				any($labels[]; test("^(no-takeover|blocked|on hold|research|research-task|publication:pending|meta|status:(claimed|in-progress|in-review|queued|resolved)|review:[0-9]{4}-[0-9]{2}-[0-9]{2})$"))
+			then "issue_hold_label"
+			elif (($labels | index("origin:interactive")) != null) and ($has_auto_dispatch | not)
+			then "issue_interactive_hold"
+			elif (($labels | index("consolidated")) != null) and
+				(($labels | index("quality-debt")) == null) and
+				(($labels | index("source:review-feedback")) == null) and
+				(($labels | index("source:ci-feedback")) == null) and
+				($dispatchable_consolidated | not)
+			then "issue_consolidated_non_dispatchable"
+			else "" end
+		end' <<<"$issue_json" 2>/dev/null) || why="issue_metadata_unreadable"
+	[[ -z "$why" ]] && return 0
+	_pcc_rearm_refuse "$pr" "$issue" "$head" "$release" "$why" "$reason" "$receipt_id"
+	return 1
 }
 
 _pcc_decision_issue_eligible() {
