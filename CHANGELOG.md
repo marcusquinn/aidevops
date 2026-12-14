@@ -10,6 +10,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.418] - 2026-12-14
+
+### Changed
+
+- Tests: make approval-prefix assertions hermetic (GH#42965) (#42969)
+
+### Fixed
+
+- reap stale control and verifier worktrees and guide --sync-only scope (#42967)
+- guard squash merges against inherited CI-skip directives (GH#42957) (#42958)
+- provider outage releases no longer count as checkpoint stalls (#42962)
+
 ## [3.39.417] - 2026-12-14
 
 ### Changed
