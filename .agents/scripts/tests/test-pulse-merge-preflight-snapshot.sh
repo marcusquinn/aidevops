@@ -218,11 +218,35 @@ stub_forge_run() {
 	if [[ "$1" == repos/owner/repo/actions/runs/101 ]]; then
 		printf '{"workflow_id":9,"created_at":"2026-01-01T00:00:00Z"}\n'
 	elif [[ "$1" == *head_sha=* ]]; then
-		printf '%s\n' "${NEWER_RUN_COUNT:-0}"
+		# Serve workflow-run objects (equal timestamps) and evaluate the caller's jq filter,
+		# so the run_number comparison is genuinely exercised.
+		local filter="${2:-length}" number="" runs=""
+		for number in ${NEWER_RUN_NUMBERS:-}; do
+			runs="${runs:+$runs,}{\"run_number\":${number},\"created_at\":\"2026-01-01T00:00:00Z\"}"
+		done
+		printf '{"workflow_runs":[%s]}\n' "$runs" | jq -r "$filter"
 	else
 		printf '%s\n' "${FORGE_SUPERSEDED:-1}"
 	fi
 	return 0
+}
+
+stub_cancelled_run() {
+	printf '{"head_sha":"%s","status":"completed","conclusion":"%s","run_attempt":%s,"workflow_id":9,"run_number":5,"created_at":"2026-01-01T00:00:00Z"}\n' "$CANCELLED_RUN_SHA" "${CANCELLED_RUN_CONCLUSION:-cancelled}" "$CANCELLED_RUN_ATTEMPT"
+	return 0
+}
+
+# Args: $1=endpoint, remaining=original gh argv (scanned for --jq)
+stub_forge_run_with_jq() {
+	local endpoint="$1"
+	shift
+	local arg="" jq_filter="" prev=""
+	for arg in "$@"; do
+		[[ "$prev" == "--jq" ]] && jq_filter="$arg"
+		prev="$arg"
+	done
+	stub_forge_run "$endpoint" "$jq_filter"
+	return $?
 }
 
 stub_qlty_credit_metadata() {
@@ -251,14 +275,9 @@ gh() {
 
 	case "$endpoint" in
 	repos/owner/repo) stub_qlty_credit_metadata; return $? ;;
-	repos/owner/repo/actions/runs/707)
-		printf '{"head_sha":"%s","status":"completed","conclusion":"%s","run_attempt":%s,"workflow_id":9,"run_number":5,"created_at":"2026-01-01T00:00:00Z"}\n' "$CANCELLED_RUN_SHA" "${CANCELLED_RUN_CONCLUSION:-cancelled}" "$CANCELLED_RUN_ATTEMPT"
-		;;
-	repos/owner/repo/actions/runs/101 | repos/owner/repo/actions/workflows/9/runs*) stub_forge_run "$endpoint"; return $? ;;
-	repos/owner/repo/pulls/7)
-		stub_pull_head
-		return $?
-		;;
+	repos/owner/repo/actions/runs/707) stub_cancelled_run; return $? ;;
+	repos/owner/repo/actions/runs/101 | repos/owner/repo/actions/workflows/9/runs*) stub_forge_run_with_jq "$endpoint" "$@"; return $? ;;
+	repos/owner/repo/pulls/7) stub_pull_head; return $? ;;
 	repos/owner/repo/rules/branches/*)
 		printf '%s|%s|%s\n' "${AIDEVOPS_GH_QUOTA_COST:-}" \
 			"${AIDEVOPS_GH_ROUTE_DECISION:-}" "$endpoint" >>"$RULES_ATTRIBUTION_LOG"
@@ -316,20 +335,14 @@ gh() {
 		printf '[{"check_runs":[{"name":"required-a","status":"completed","conclusion":"%s"%s,"completed_at":"2026-01-01T00:01:00Z"},{"name":"Framework Validation","status":"%s","conclusion":%s,"completed_at":"%s"},{"name":"Qlty Smell Regression","status":"completed","conclusion":"success","completed_at":"2026-01-01T00:01:00Z"},{"name":"Qlty Smell Threshold","status":"completed","conclusion":"failure","completed_at":"2026-01-01T00:01:00Z"}%s]}]\n' \
 			"$required_conclusion" "$required_url" "$broad_status" "$([[ "$broad_conclusion" == "null" ]] && printf 'null' || printf '"%s"' "$broad_conclusion")" "$broad_completed_at" "$extra_check"
 		;;
-	*commits/sha-reviewed/status*)
-		stub_commit_status
-		return $?
-		;;
+	*commits/sha-reviewed/status*) stub_commit_status; return $? ;;
 	*pulls/7/reviews*)
 		printf '%s\n' '[[{"user":{"login":"gemini-code-assist[bot]"},"submitted_at":"2026-01-01T00:00:30Z"}]]'
 		;;
 	*issues/7/comments*)
 		printf '%s\n' '[[]]'
 		;;
-	*pulls/7/comments*)
-		stub_inline_comments
-		return $?
-		;;
+	*pulls/7/comments*) stub_inline_comments; return $? ;;
 	*)
 		printf 'Unhandled gh endpoint: %s\n' "$endpoint" >&2
 		return 1
@@ -355,6 +368,39 @@ assert_gate() {
 	fi
 	printf 'FAIL %s (expected rc=%s, actual rc=%s)\n' "$description" "$expected_rc" "$rc"
 	TESTS_FAILED=$((TESTS_FAILED + 1))
+	return 0
+}
+
+# GH#42131 supersession cases. Args: $1=run url
+assert_cancelled_run_supersession() {
+	local url="$1" before="" rc=0
+	# GH#42131: a later same-workflow run on the same head supersedes the cancellation.
+	CANCELLED_RUN_CONCLUSION=cancelled
+	CANCELLED_RUN_SHA=sha-superseded
+	# Cancelled run is run_number 5; only run 6 is newer (4 and 5 must not suppress recovery).
+	NEWER_RUN_NUMBERS="4 5 6"
+	before="$RERUN_CALLS"
+	_pmrc_rerun_cancelled_check owner/repo 7 sha-superseded "$url" || rc=$?
+	NEWER_RUN_NUMBERS=""
+	TESTS_RUN=$((TESTS_RUN + 1))
+	if [[ "$rc" -eq 1 && "$RERUN_CALLS" -eq "$before" ]]; then
+		printf 'PASS superseded cancelled run is not rerun\n'
+	else
+		printf 'FAIL superseded cancelled run was rerun (rc=%s)\n' "$rc"
+		TESTS_FAILED=$((TESTS_FAILED + 1))
+	fi
+	# Only older/equal run numbers exist: not superseded, so recovery proceeds (rerun).
+	NEWER_RUN_NUMBERS="4 5"
+	before="$RERUN_CALLS"
+	_pmrc_rerun_cancelled_check owner/repo 7 sha-superseded "$url" || true
+	NEWER_RUN_NUMBERS=""
+	TESTS_RUN=$((TESTS_RUN + 1))
+	if [[ "$RERUN_CALLS" -gt "$before" ]]; then
+		printf 'PASS older/equal run numbers do not suppress recovery\n'
+	else
+		printf 'FAIL older/equal run numbers suppressed recovery\n'
+		TESTS_FAILED=$((TESTS_FAILED + 1))
+	fi
 	return 0
 }
 
@@ -426,21 +472,7 @@ assert_cancelled_workflow_recovery() {
 		printf 'FAIL interrupted recovery was replayed or not escalated once\n'
 		TESTS_FAILED=$((TESTS_FAILED + 1))
 	fi
-	# GH#42131: a later same-workflow run on the same head supersedes the cancellation.
-	CANCELLED_RUN_CONCLUSION=cancelled
-	CANCELLED_RUN_SHA=sha-superseded
-	NEWER_RUN_COUNT=1
-	before="$RERUN_CALLS"
-	rc=0
-	_pmrc_rerun_cancelled_check owner/repo 7 sha-superseded "$url" || rc=$?
-	NEWER_RUN_COUNT=0
-	TESTS_RUN=$((TESTS_RUN + 1))
-	if [[ "$rc" -eq 1 && "$RERUN_CALLS" -eq "$before" ]]; then
-		printf 'PASS superseded cancelled run is not rerun\n'
-	else
-		printf 'FAIL superseded cancelled run was rerun (rc=%s)\n' "$rc"
-		TESTS_FAILED=$((TESTS_FAILED + 1))
-	fi
+	assert_cancelled_run_supersession "$url"
 	assert_gate "fresh successful snapshot clears cancelled blockers" happy_advisory 0
 	return 0
 }
