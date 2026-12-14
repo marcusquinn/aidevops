@@ -359,8 +359,19 @@ test_cross_runner_seed_and_pending() {
 		TBR_EXCERPT_DIR="${TEST_ROOT}/excerpts"
 		export WORKER_GITHUB_LOGIN=runner-one TERMINAL_BLOCKER_SELF_LOGIN=runner-one
 		mkdir -p "$TBR_EXCERPT_DIR"
-		# A same-number excerpt from an unrelated local attempt must not leak.
-		printf 'protected\n' >"${TBR_EXCERPT_DIR}/other-repo-77-20261019.log"
+		# GH#42879: bind paths before limiting to three. A same-number PR,
+		# foreign worker, conflicting binding and symlink are not evidence.
+		export AIDEVOPS_HEADLESS_METRICS_FILE="${TEST_ROOT}/metrics.jsonl"
+		local prefix="${TBR_EXCERPT_DIR}/issue-77-20261019T010101Z" id
+		for id in 1 2 3 4 5 6; do
+			printf 'protected\n' >"${prefix}-${id}.log"
+		done
+		ln -s "${prefix}-1.log" "${prefix}-7.log" || exit 1
+		touch "${TBR_EXCERPT_DIR}/pr-checkpoint-continuation-owner-other-77-20261019T010101Z-8.log"
+		jq -nc --arg p "$prefix" 'range(1;8) as $i |
+			{role:"worker",session_key:"issue-77",issue_number:"77",ts:$i,
+			 repo_slug:"Owner/Repo", output_file:($p+"-"+($i|tostring)+".log")} |
+			if $i == 5 then .repo_slug="owner/other" elif $i == 6 then ., (.repo_slug="owner/other") else . end' >"$AIDEVOPS_HEADLESS_METRICS_FILE"
 		jq -nc '{initialized_repos:[{slug:"owner/repo",pulse:true,path:""}]}' >"$TBR_REPOS_JSON"
 		POLICY_ON=0
 		_tbr_policy_enabled() { [[ "$POLICY_ON" -eq 1 ]] || return 1; return 0; }
@@ -398,10 +409,16 @@ test_cross_runner_seed_and_pending() {
 		out=$(_tbr_check_entry "$queue") || exit 1
 		printf '%s' "$out" | jq -e '.intake == "remote_observation" and .local_excerpts == []' >/dev/null || exit 1
 
-		# Local enqueue (producing runner path) is unchanged and keeps excerpts.
+		# Local intake uses the same per-pass metric index as pending.
 		tbr_enqueue owner/repo 77 source_access_blocked || exit 1
+		TBR_EXCERPT_INDEX="${TEST_ROOT}/excerpt-index"
+		python3 "${_TBR_SCRIPT_DIR}/terminal-blocker-excerpts.py" "$TBR_EXCERPT_DIR" >"$TBR_EXCERPT_INDEX" || exit 1
 		out=$(_tbr_check_entry "$queue") || exit 1
-		printf '%s' "$out" | jq -e '.intake == "local" and (.local_excerpts | length) == 1' >/dev/null || exit 1
+		jq -e --arg p "$prefix" '.intake == "local" and .local_excerpts == [$p+"-2.log",$p+"-3.log",$p+"-4.log"]' <<<"$out" >/dev/null || exit 1
+		unset TBR_EXCERPT_INDEX
+		AIDEVOPS_HEADLESS_METRICS_FILE="${TEST_ROOT}/missing"
+		out=$(_tbr_check_entry "$queue") || exit 1
+		jq -e '.intake == "local" and .local_excerpts == []' <<<"$out" >/dev/null || exit 1
 		exit 0
 	); then
 		status=1
@@ -506,6 +523,10 @@ gh() {
 		case "$*" in
 		"api repos/owner/repo/issues/7")
 			jq -nc '{state:"open",assignees:[],number:7}'
+			return 0
+			;;
+		"api repos/owner/repo/issues/7 --jq .body // \"\"")
+			cat "${SPLIT_DIR}/parent-body" 2>/dev/null || true
 			return 0
 			;;
 		"api --paginate repos/owner/repo/issues/7/comments?per_page=100")
@@ -640,6 +661,35 @@ test_apply_split() {
 		status=0
 	fi
 	print_result "apply-split ignores a closed split and files a round-2 split" "$status"
+
+	# GH#42846: legacy split (brief-owner section + open edge, no marker) is reused.
+	status=1
+	_split_reset
+	printf 'Intro\n<!-- aidevops:brief-owner-section id=session-cap-split-7 -->\nContinuation parts: #50\n<!-- /aidevops:brief-owner-section -->\nTrailing unrelated ref #40\n' >"${SPLIT_DIR}/parent-body"
+	jq -nc '{id:9050,number:50,state:"open",body:"continuation"}' >"${SPLIT_DIR}/edges.jsonl"
+	if _apply_split &&
+		[[ "$(_count '^issue create' "${SPLIT_DIR}/calls.log")" -eq 0 ]] &&
+		[[ "$(wc -l <"${SPLIT_DIR}/edges.jsonl")" -eq 1 ]] &&
+		[[ "$(wc -l <"${SPLIT_DIR}/comments.jsonl")" -eq 1 ]] &&
+		jq -e '.body | startswith("<!-- aidevops:recovery-policy:session_cap_split:7 -->\nSplit task: #50")' "${SPLIT_DIR}/comments.jsonl" >/dev/null; then
+		status=0
+	fi
+	print_result "apply-split reuses a legacy unmarked split and posts only the receipt" "$status"
+
+	# GH#42846: legacy lookup stops at closing brief-owner-section marker (ignores trailing #40).
+	status=1
+	_split_reset
+	printf 'Intro\n<!-- aidevops:brief-owner-section id=session-cap-split-7 -->\nContinuation parts: #50\n<!-- /aidevops:brief-owner-section -->\nUnrelated open blocker #40\n' >"${SPLIT_DIR}/parent-body"
+	printf '%s\n%s\n' \
+		'{"id":9050,"number":50,"state":"closed","body":"continuation"}' \
+		'{"id":9040,"number":40,"state":"open","body":"unrelated"}' >"${SPLIT_DIR}/edges.jsonl"
+	printf '51\n' >"${SPLIT_DIR}/next-issue"
+	if _apply_split &&
+		[[ "$(_count '^issue create' "${SPLIT_DIR}/calls.log")" -eq 1 ]] &&
+		jq -e '.body | startswith("<!-- aidevops:recovery-policy:session_cap_split:7 -->\nSplit task: #51")' "${SPLIT_DIR}/comments.jsonl" >/dev/null; then
+		status=0
+	fi
+	print_result "apply-split ignores trailing open blockers outside closed legacy section" "$status"
 
 	status=1
 	_split_reset

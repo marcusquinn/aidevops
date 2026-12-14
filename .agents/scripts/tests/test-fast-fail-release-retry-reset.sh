@@ -211,6 +211,80 @@ else
 		"entry=$(jq -c '.\"owner/repo/128\"' "$watchdog_state")"
 fi
 
+# GH#42911: provider_error (non-no_work) is release-sensitive and clears once on
+# upgrade, while no_work remains source-state-required; provider/account outages
+# do not accrue per-issue fast-fail counters or escalate tiers.
+if [[ "$(_fast_fail_release_reset_policy provider_error "")" == "release-sensitive" && \
+	"$(_fast_fail_release_reset_policy provider_error no_work)" == "source-state-required" ]]; then
+	pass "provider_error release reset policy honours no_work boundary"
+else
+	fail "provider_error release reset policy honours no_work boundary" \
+		"default=$(_fast_fail_release_reset_policy provider_error ""); no_work=$(_fast_fail_release_reset_policy provider_error no_work)"
+fi
+
+printf '{}\n' >"$FAST_FAIL_STATE_FILE"
+fast_fail_record 131 owner/repo provider_error anthropic ""
+if jq -e '."owner/repo/131" | .count == 1 and .release_reset_policy == "release-sensitive"' "$FAST_FAIL_STATE_FILE" >/dev/null 2>&1; then
+	pass "fast_fail_record marks provider_error as release-sensitive"
+else
+	fail "fast_fail_record marks provider_error as release-sensitive" \
+		"entry=$(jq -c '.\"owner/repo/131\"' "$FAST_FAIL_STATE_FILE")"
+fi
+
+printf '3.14.65\n' >"${AGENTS_DIR}/VERSION"
+provider_reset_rc=0
+fast_fail_is_skipped 131 owner/repo || provider_reset_rc=$?
+if [[ "$provider_reset_rc" -eq 1 && "$(jq -r '."owner/repo/131".count' "$FAST_FAIL_STATE_FILE")" == "0" ]]; then
+	pass "new aidevops version clears provider_error fast-fail entry"
+else
+	fail "new aidevops version clears provider_error fast-fail entry" \
+		"rc=${provider_reset_rc}; entry=$(jq -c '.\"owner/repo/131\"' "$FAST_FAIL_STATE_FILE")"
+fi
+printf '3.14.64\n' >"${AGENTS_DIR}/VERSION"
+
+printf '{}\n' >"$FAST_FAIL_STATE_FILE"
+for outage_reason in auth_error quota_exceeded access_denied model_unavailable; do
+	fast_fail_record 132 owner/repo "$outage_reason" anthropic ""
+done
+if jq -e 'has("owner/repo/132") | not' "$FAST_FAIL_STATE_FILE" >/dev/null 2>&1; then
+	pass "pulse fast_fail_record skips provider/account outages"
+else
+	fail "pulse fast_fail_record skips provider/account outages" \
+		"entry=$(jq -c '.\"owner/repo/132\"' "$FAST_FAIL_STATE_FILE")"
+fi
+
+watchdog_home="${TMP}/watchdog-home"
+mkdir -p "${watchdog_home}/.aidevops/.agent-workspace/supervisor"
+watchdog_ff_file="${watchdog_home}/.aidevops/.agent-workspace/supervisor/fast-fail-counter.json"
+log_msg() { :; return 0; }
+HOME="$watchdog_home" _watchdog_record_failure_and_escalate 133 owner/repo auth_error anthropic ""
+HOME="$watchdog_home" _watchdog_record_failure_and_escalate 133 owner/repo quota_exceeded openai ""
+if [[ ! -f "$watchdog_ff_file" ]]; then
+	pass "watchdog fast-fail skips provider/account outages"
+else
+	fail "watchdog fast-fail skips provider/account outages" \
+		"state=$(cat "$watchdog_ff_file")"
+fi
+
+if (
+	unset -f escalate_issue_tier
+	_WLC_STATUS_BLOCKED="blocked"
+	# shellcheck source=../worker-lifecycle-common-escalation-gate.sh
+	source "${SCRIPTS_DIR}/worker-lifecycle-common-escalation-gate.sh"
+	# shellcheck source=../worker-lifecycle-common-escalation.sh
+	source "${SCRIPTS_DIR}/worker-lifecycle-common-escalation.sh"
+	gh_calls=0
+	gh() { gh_calls=$((gh_calls + 1)); return 0; }
+	for non_cap_reason in auth_error quota_exceeded access_denied model_unavailable rate_limit; do
+		escalate_issue_tier 134 owner/repo 5 "$non_cap_reason" ""
+	done
+	[[ "$gh_calls" -eq 0 ]] && _no_work_reason_is_prelaunch_skip "auth_error" && _no_work_reason_is_prelaunch_skip "quota_exceeded"
+); then
+	pass "escalate_issue_tier and no_work breaker skip provider/account outages"
+else
+	fail "escalate_issue_tier and no_work breaker skip provider/account outages"
+fi
+
 printf '\n'
 if [[ "$TESTS_FAILED" -eq 0 ]]; then
 	printf 'All %d tests passed\n' "$TESTS_RUN"

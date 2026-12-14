@@ -579,6 +579,34 @@ _pulse_release_reconcile_handle_result() {
 }
 
 #######################################
+# GH#42833: Only reconcile a coordinated release lane when this host manages
+# that repository in repos.json (pulse-enabled, non-local_only, with a valid
+# canonical checkout). Otherwise non-aidevops Pulse hosts try to reconcile
+# upstream releases, fail, and leak worktrees refused as outside-maintenance-scope.
+#######################################
+_pulse_release_reconcile_repo_registered() {
+	local repo="$1"
+	local repos_file="${REPOS_JSON:-${HOME}/.config/aidevops/repos.json}"
+	local repo_path=""
+	[[ -f "$repos_file" && ! -L "$repos_file" ]] || return 1
+	command -v jq >/dev/null 2>&1 || return 1
+	repo_path=$(jq -r --arg slug "$repo" '
+		[(.initialized_repos // [])[]
+		| select(
+			(.slug // "") == $slug
+			and (.pulse // false) == true
+			and (.local_only // false) != true
+			and ((.path // "") | length > 0)
+		)
+		| .path] | first // empty
+	' "$repos_file" 2>/dev/null) || repo_path=""
+	[[ -n "$repo_path" ]] || return 1
+	repo_path="${repo_path/#\~/$HOME}"
+	[[ -d "$repo_path/.git" && ! -L "$repo_path/.git" ]] || return 1
+	return 0
+}
+
+#######################################
 # GH#42046: Bounded unattended progression for dead-executor post-preparation
 # release lanes. Fail-open so release reconciliation never blocks housekeeping
 # or worker dispatch.
@@ -588,6 +616,7 @@ _pulse_reconcile_dead_release_lane() {
 	[[ "$reconcile_timeout" =~ ^[1-9][0-9]{0,3}$ ]] || reconcile_timeout=120
 	[[ "${AIDEVOPS_PULSE_RELEASE_RECONCILE_ENABLED:-1}" == "1" ]] || return 0
 	local repo="${AIDEVOPS_RELEASE_LANE_COORDINATED_REPO:-marcusquinn/aidevops}"
+	_pulse_release_reconcile_repo_registered "$repo" || return 0
 	local interval="${AIDEVOPS_PULSE_RELEASE_RECONCILE_INTERVAL_SECONDS:-180}"
 	[[ "$interval" =~ ^[0-9]+$ ]] || interval=180
 	local foreign_grace="${AIDEVOPS_PULSE_RELEASE_RECONCILE_FOREIGN_GRACE_SECONDS:-600}"

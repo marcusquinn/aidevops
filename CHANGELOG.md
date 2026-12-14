@@ -10,6 +10,95 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.415] - 2026-12-14
+
+### Added
+
+- add --proposal strategy route and underlying-friction checks (#42930)
+
+### Fixed
+
+- preserve user routing overrides in registerResearchOnlyAgent (#42927)
+- don't reuse Ref'd parent-task as interactive PR work issue (GH#42928) (#42931)
+- exempt hold-for-review PR evidence from persistent_exclusion escalation (#42929)
+- wait for required CI and repair PR-caused failures before POST_PR_HANDOFF on PR-only tasks (#42925)
+
+## [3.39.414] - 2026-12-13
+
+### Added
+
+- secondary upstream image monitoring and standing-policy support (GH#42909) (#42910)
+- add opt-in one-shot login trigger for reboot recovery (#42912)
+- add quota-aware --runtime agy and opt-in OpenCode exhaustion fallback (#42898)
+
+### Changed
+
+- Maintenance: adopt cloudron/base:6.0.2 pinned base image (#42906)
+
+### Fixed
+
+- prevent provider auth/quota failures from HARD STOPping issues (#42914)
+- keep unsigned requests whose linked PR is merged (#42908)
+- keep caller GH_CONFIG_DIR on Linux V2 direct-binary launch (GH#42902) (#42905)
+
+## [3.39.413] - 2026-12-13
+
+### Added
+
+- lazy extras rule, Build+ interactive tools, dual-pool agy routing, and Nano Banana image mode (#42894)
+
+### Fixed
+
+- repair two red suites on main (GH#42896) (#42899)
+- unblock Qlty quota checks and parked release-hold deadlocks (#42897)
+
+## [3.39.412] - 2026-12-13
+
+### Added
+
+- support OpenCode Mobile wildcard binds and pairing docs (#42891)
+
+### Changed
+
+- Documentation: refresh static star history (#42884)
+
+### Fixed
+
+- align pulse-routine-run-now.sh ROUTINE_STATE_FILE with Pulse (#42889)
+- add service, managed, and rune to OPENCODE_MODES (#42890)
+
+## [3.39.411] - 2026-12-13
+
+### Added
+
+- eliminate duplicate skills context bloat and turn-1 session.md read (#42881)
+
+### Fixed
+
+- explain Critical runtime handoffs on assigned issues (GH#42878) (#42880)
+
+## [3.39.410] - 2026-12-13
+
+### Added
+
+- scan shared OpenCode V2 DB telemetry and route drift (#42873)
+
+### Fixed
+
+- enforce configured model on resumed V2 ACP sessions (#42874)
+- keep stable non-symlink V2 AGENTS.md across runtime-bundle swaps (#42872)
+- gate release lane reconcile and worktree creation on repos.json scope (#42871)
+- reuse legacy unmarked session-cap splits (GH#42846) (#42847)
+- classify structured 400 invalid_request_error as local_error (GH#42842) (#42844)
+- treat abandoned worker draft sets as releasable (GH#42868) (#42870)
+- recover worker tool visibility when NixOS marker absent (GH#42867) (#42869)
+- treat unverifiable PR-target lookup as transient pr_lookup_uncertain (GH#42859) (#42860)
+- detect worker headless env in commit-and-pr base validation (GH#42857) (#42858)
+- treat crash_during_execution as stall-class checkpoint release (GH#42854) (#42855)
+- review-handoff accepts body closing reference for non-default PR base (GH#42852) (#42853)
+- worker-shell parity probe reports skipped parent tool and marker presence (#42849)
+- resolve required contexts against PR base in pending-notice and CI repair (GH#42841) (#42843)
+
 ## [3.39.409] - 2026-12-13
 
 ### Added

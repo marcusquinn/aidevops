@@ -164,9 +164,18 @@ _prepare_cmd_run_worker_identity() {
 _select_cmd_run_model() {
 	tier_override=$(_normalize_headless_tier "${tier_override:-standard}")
 	print_info "[lifecycle] pre_model_select session=$session_key role=$role tier=${tier_override:-auto} pid=$$"
+	if declare -F _headless_runtime_is_agy >/dev/null 2>&1 && _headless_runtime_is_agy "${headless_runtime:-}"; then
+		_select_cmd_run_agy_model
+		return $?
+	fi
 	local choose_exit=0
 	selected_model=$(choose_model "$role" "$model_override" "$tier_override" "adaptive" "$initial_model") || {
 		choose_exit=$?
+		if [[ "$choose_exit" -eq 75 ]] && declare -F _headless_agy_try_fallback_on_exhaustion >/dev/null 2>&1 &&
+			_headless_agy_try_fallback_on_exhaustion "$role" "$tier_override" "$title" "$prompt"; then
+			print_info "[lifecycle] post_model_select session=$session_key model=$selected_model runtime=$headless_runtime pid=$$"
+			return 0
+		fi
 		# GH#39936: name the never-launched cause; 75 = every candidate backed
 		# off or its OAuth pool exhausted (recovers on reset or account add).
 		_WORKER_PRELAUNCH_FAILURE_REASON="model_selection_failed"
@@ -235,8 +244,8 @@ _run_role_safe_canary_with_fallback() {
 	done
 }
 
-# Run version/canary gates, prepare lifecycle ownership, and resolve variant.
-_prepare_cmd_run_dispatch() {
+# Run OpenCode version pin, binary heal, and pre-launch canary gates.
+_prepare_cmd_run_opencode_gates() {
 	if ! _enforce_opencode_version_pin; then
 		print_error "OpenCode version pin enforcement failed — aborting dispatch for session $session_key"
 		_hrw_record_terminal_outcome "$session_key" "$_HRW_TELEMETRY_DEFERRED" "opencode_version_pin_failed"
@@ -266,6 +275,14 @@ _prepare_cmd_run_dispatch() {
 		return 1
 	fi
 	print_info "[lifecycle] post_canary session=$session_key model=$selected_model pid=$$"
+	return 0
+}
+
+# Run version/canary gates, prepare lifecycle ownership, and resolve variant.
+_prepare_cmd_run_dispatch() {
+	if ! declare -F _headless_runtime_is_agy >/dev/null 2>&1 || ! _headless_runtime_is_agy "${headless_runtime:-}"; then
+		_prepare_cmd_run_opencode_gates || return 1
+	fi
 	if [[ "$role" == "$HEADLESS_ROLE_TRIAGE" ]] && ! _headless_private_workload_enabled; then
 		local triage_runtime_dir=""
 		if ! _prepare_triage_runtime_directory "triage_runtime_dir"; then
@@ -294,7 +311,8 @@ _prepare_cmd_run_dispatch() {
 		return "$prepare_exit"
 	fi
 	print_info "[lifecycle] post_worker_prepare session=$session_key work_dir=$lifecycle_work_dir pid=$$"
-	if [[ -z "$variant_override" ]] && ! _headless_private_workload_enabled; then
+	if [[ -z "$variant_override" ]] && ! _headless_private_workload_enabled &&
+		{ ! declare -F _headless_runtime_is_agy >/dev/null 2>&1 || ! _headless_runtime_is_agy "${headless_runtime:-}"; }; then
 		variant_override=$(resolve_headless_variant "$role" "$tier_override" "$selected_model")
 	fi
 	return 0

@@ -391,7 +391,25 @@ _normalize_stale_open_pr_blocks_reset() {
 		open_pr_number="${open_pr%%|*}"
 		open_pr_kind=""
 		[[ "$open_pr" == *"|"* ]] && open_pr_kind="${open_pr#*|}"
-		if [[ "$open_pr_kind" == "draft_checkpoint" && -n "$now_epoch" && -n "$max_runtime" ]] &&
+		if [[ "$open_pr_kind" == "draft_checkpoint_set|"* && -n "$now_epoch" && -n "$max_runtime" ]]; then
+			# GH#42868: every draft in the set must be abandoned.
+			local set_list="${open_pr_kind#*|}" set_pr="" set_ok=1
+			local IFS_SAVE="$IFS"
+			IFS=','
+			for set_pr in $set_list; do
+				if ! _normalize_stale_draft_is_abandoned "$stale_num" "$slug" "$set_pr" \
+					"$now_epoch" "$max_runtime" "$self_login"; then
+					set_ok=0
+					break
+				fi
+			done
+			IFS="$IFS_SAVE"
+			if [[ "$set_ok" -eq 1 && -n "$set_list" ]]; then
+				echo "[pulse-wrapper] Stale assignment candidate (abandoned worker draft PRs #${set_list}): #${stale_num} in ${slug} — no live process, lease or PR activity within ${max_runtime}s" >>"$LOGFILE"
+				_NORMALIZE_STALE_RELEASE_DETAIL="abandoned_draft_prs=${set_list}"
+				return 1
+			fi
+		elif [[ "$open_pr_kind" == "draft_checkpoint" && -n "$now_epoch" && -n "$max_runtime" ]] &&
 			_normalize_stale_draft_is_abandoned "$stale_num" "$slug" "$open_pr_number" \
 				"$now_epoch" "$max_runtime" "$self_login"; then
 			echo "[pulse-wrapper] Stale assignment candidate (abandoned worker draft PR #${open_pr_number}): #${stale_num} in ${slug} — no live process, lease or PR activity within ${max_runtime}s" >>"$LOGFILE"

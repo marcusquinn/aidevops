@@ -18,6 +18,7 @@
 [[ -n "${_HEADLESS_RUNTIME_ATTEMPT_LOADED:-}" ]] && return 0
 _HEADLESS_RUNTIME_ATTEMPT_LOADED=1
 _HEADLESS_SIGNING_TRUE="true"
+_HEADLESS_RUNTIME_OPENCODE="opencode"
 
 if [[ -z "${SCRIPT_DIR:-}" ]]; then
 	_attempt_lib_path="${BASH_SOURCE[0]%/*}"
@@ -275,6 +276,42 @@ _v2_resumed_session_failed_without_activity() {
 	return 0
 }
 
+# Assemble the runtime-specific command tokens for _prepare_run_attempt_command.
+_build_attempt_runtime_command() {
+	case "$runtime" in
+	claude)
+		if ! type -P claude >/dev/null 2>&1; then
+			_report_run_attempt_prelaunch_failure \
+				"_prepare_run_attempt_command.resolve_claude_cli" 1 \
+				"worker_runtime_cli_missing"
+			return 1
+		fi
+		while IFS= read -r -d '' arg; do cmd+=("$arg"); done < <(
+			_build_claude_cmd "$selected_model" "$work_dir" "$prompt_arg" "$title" \
+				"$agent_name" "${extra_args[@]+"${extra_args[@]}"}"
+		)
+		;;
+	agy | antigravity)
+		_prepare_agy_attempt_command || return $?
+		;;
+	opencode | *)
+		local resume_skip_reason=""
+		if [[ -n "$persisted_session" ]] &&
+			resume_skip_reason=$(_v2_persisted_session_unresumable_reason "$persisted_session"); then
+			# GH#42455: start fresh instead of exiting 1 on an unresumable V2 session.
+			print_info "[lifecycle] session_resume_skipped session=${session_key} reason=${resume_skip_reason}"
+			clear_session_id "$provider" "$session_key"
+			persisted_session=""
+		fi
+		while IFS= read -r -d '' arg; do cmd+=("$arg"); done < <(
+			_build_run_cmd "$selected_model" "$work_dir" "$prompt_arg" "$title" \
+				"$variant_override" "$agent_name" "$persisted_session" "${extra_args[@]+"${extra_args[@]}"}"
+		)
+		;;
+	esac
+	return 0
+}
+
 # Resolve prompt transport, provider/session state, and the runtime command.
 _prepare_run_attempt_command() {
 	local prepare_status=0
@@ -296,7 +333,7 @@ _prepare_run_attempt_command() {
 		_MODEL_REPLAY_COST_USD=""
 	fi
 	if [[ "$role" == "$HEADLESS_ROLE_TRIAGE" || "$role" == "$HEADLESS_ROLE_MODEL_REPLAY" ]] &&
-		[[ "$runtime" != "opencode" ]] && ! _headless_private_workload_enabled; then
+		[[ "$runtime" != "$_HEADLESS_RUNTIME_OPENCODE" ]] && ! _headless_private_workload_enabled; then
 		_report_run_attempt_prelaunch_failure \
 			"_prepare_run_attempt_command.validate_runtime" 126 \
 			"worker_runtime_unsupported"
@@ -346,34 +383,7 @@ _prepare_run_attempt_command() {
 			persisted_session=""
 		fi
 	fi
-	case "$runtime" in
-	claude)
-		if ! type -P claude >/dev/null 2>&1; then
-			_report_run_attempt_prelaunch_failure \
-				"_prepare_run_attempt_command.resolve_claude_cli" 1 \
-				"worker_runtime_cli_missing"
-			return 1
-		fi
-		while IFS= read -r -d '' arg; do cmd+=("$arg"); done < <(
-			_build_claude_cmd "$selected_model" "$work_dir" "$prompt_arg" "$title" \
-				"$agent_name" "${extra_args[@]+"${extra_args[@]}"}"
-		)
-		;;
-	opencode | *)
-		local resume_skip_reason=""
-		if [[ -n "$persisted_session" ]] &&
-			resume_skip_reason=$(_v2_persisted_session_unresumable_reason "$persisted_session"); then
-			# GH#42455: start fresh instead of exiting 1 on an unresumable V2 session.
-			print_info "[lifecycle] session_resume_skipped session=${session_key} reason=${resume_skip_reason}"
-			clear_session_id "$provider" "$session_key"
-			persisted_session=""
-		fi
-		while IFS= read -r -d '' arg; do cmd+=("$arg"); done < <(
-			_build_run_cmd "$selected_model" "$work_dir" "$prompt_arg" "$title" \
-				"$variant_override" "$agent_name" "$persisted_session" "${extra_args[@]+"${extra_args[@]}"}"
-		)
-		;;
-	esac
+	_build_attempt_runtime_command || return $?
 	return 0
 }
 
@@ -529,7 +539,7 @@ _complete_run_attempt_invocation() {
 
 # Retry a corrupt prewarmed OpenCode database once with fresh scratch state.
 _retry_run_attempt_fresh_database() {
-	if [[ "$runtime" == "claude" ]] || ! _opencode_project_table_migration_replay_detected "$exit_code" "$output_file"; then
+	if [[ "$runtime" != "$_HEADLESS_RUNTIME_OPENCODE" ]] || ! _opencode_project_table_migration_replay_detected "$exit_code" "$output_file"; then
 		return 0
 	fi
 	print_warning "OpenCode worker DB migration replay detected for ${session_key}; retrying once with fresh isolated DB (GH#25541)"
@@ -561,7 +571,7 @@ _retry_run_attempt_fresh_database() {
 # Retry once without a stale persisted OpenCode session ID. Clearing
 # persisted_session below bounds this to one fresh retry per attempt.
 _retry_run_attempt_without_stale_session() {
-	[[ "$exit_code" != "0" && "$runtime" != "claude" && -n "$persisted_session" ]] || return 0
+	[[ "$exit_code" != "0" && "$runtime" == "$_HEADLESS_RUNTIME_OPENCODE" && -n "$persisted_session" ]] || return 0
 	local output_text=""
 	output_text=$(cat "$output_file" 2>/dev/null || true)
 	if [[ "$output_text" == *"Session not found"* ]]; then
@@ -624,16 +634,35 @@ _finish_run_attempt_rate_limit_fast() {
 	_run_result_label="rate_limit_fast"
 	local suppress_backoff_details=0
 	_headless_run_is_ephemeral "$role" && suppress_backoff_details=1
+	local quota_reason="quota_exceeded"
+	local fast_backoff_reason="rate_limit" fast_provider_type="rate_limit" fast_provider_status="429"
+	local fast_launch_cause="provider_rate_limited"
+	if [[ -f "$output_file" ]] && declare -F _classify_trusted_provider_failure >/dev/null 2>&1; then
+		local fast_classification="" fast_reason="" fast_type="" fast_status="" _fast_src="" _fast_pat=""
+		fast_classification=$(_classify_trusted_provider_failure "$output_file" 2>/dev/null) || fast_classification=""
+		if [[ -n "$fast_classification" ]]; then
+			IFS=$'\t' read -r fast_reason fast_type fast_status _fast_src _fast_pat <<<"$fast_classification"
+			if [[ "$fast_reason" == "$quota_reason" ]]; then
+				fast_backoff_reason="$quota_reason"
+				fast_provider_type="${fast_type:-$quota_reason}"
+				fast_provider_status="${fast_status:-429}"
+				fast_launch_cause="provider_quota_exceeded"
+			fi
+		fi
+	fi
 	if [[ "$role" != "$HEADLESS_ROLE_MODEL_REPLAY" ]]; then
-		record_provider_backoff "$provider" "rate_limit" "$output_file" "$selected_model" "$suppress_backoff_details" || true
+		if [[ "$fast_backoff_reason" == "$quota_reason" ]] && declare -F attempt_pool_recovery >/dev/null 2>&1; then
+			attempt_pool_recovery "$provider" "$fast_backoff_reason" "$output_file" || true
+		fi
+		record_provider_backoff "$provider" "$fast_backoff_reason" "$output_file" "$selected_model" "$suppress_backoff_details" || true
 	fi
 	_hrw_reconcile_session_permission_blockers "$session_key" "$_run_result_label"
 	rm -f "$_rl_fast_sentinel" "$output_file" "$permission_request_file" 2>/dev/null || true
 	_run_permission_request_file=""
 	unset AIDEVOPS_PERMISSION_REQUEST_FILE
 	_run_failure_reason="$_run_result_label"
-	_run_provider_error_type="rate_limit"
-	_run_provider_status="429"
+	_run_provider_error_type="$fast_provider_type"
+	_run_provider_status="$fast_provider_status"
 	_run_runtime_error_type=""
 	_run_classification_source="rate_limit_fast_monitor"
 	_run_classification_pattern="rate_limit_fast_sentinel"
@@ -648,7 +677,7 @@ _finish_run_attempt_rate_limit_fast() {
 	append_runtime_metric "$role" "$session_key" "$selected_model" "$provider" "$_run_result_label" "0" "$_run_failure_reason" "0" "$rate_limit_duration_ms" \
 		"${WORKER_ISSUE_NUMBER:-}" "${DISPATCH_REPO_SLUG:-}" "$metric_work_dir" "$metric_output_file" "$metric_session_id" \
 		"${_run_provider_error_type:-}" "${_run_provider_status:-}" "${_run_runtime_error_type:-}" "${_run_classification_source:-}" "${_run_classification_pattern:-}" \
-		"provider_rate_limited" "${_metric_kill_reason}" "rotate_provider_or_wait_for_reset"
+		"$fast_launch_cause" "${_metric_kill_reason}" "rotate_provider_or_wait_for_reset"
 	return 80
 }
 

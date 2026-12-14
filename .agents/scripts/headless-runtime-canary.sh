@@ -405,6 +405,8 @@ _execute_canary_probe() {
 			export AIDEVOPS_OPENCODE_V2_CACHE_HOME="${_canary_data_dir}/cache"
 			export AIDEVOPS_OPENCODE_V2_STATE_HOME="${_canary_data_dir}/state"
 			unset AIDEVOPS_OPENCODE_V2_CONFIG_DIR AIDEVOPS_OPENCODE_V2_CONFIG
+			# The pinned binary has no shim to replace inherited V1 paths.
+			unset OPENCODE_CONFIG_DIR OPENCODE_CONFIG
 		fi
 		XDG_CONFIG_HOME="$_canary_config_dir" XDG_DATA_HOME="$_canary_data_dir" \
 			AIDEVOPS_HEADLESS=1 \

@@ -102,12 +102,14 @@ class AntigravitySetupTests(unittest.TestCase):
             stale_agent.write_text("stale", encoding="utf-8")
             active_tmp.write_text("inflight", encoding="utf-8")
 
-            setup.install_plugin(plugin_dir, agents)
+            codex_skills = root / "no-codex-skills"
+            setup.install_plugin(plugin_dir, agents, codex_skills_dir=codex_skills)
             first_manifest = (plugin_dir / "plugin.json").read_bytes()
             first_hooks = (plugin_dir / _HOOKS_JSON_REL).read_bytes()
 
-            setup.install_plugin(plugin_dir, agents)
+            setup.install_plugin(plugin_dir, agents, codex_skills_dir=codex_skills)
             self.assertEqual(config_json.read_text(encoding="utf-8"), original_cfg)
+            self.assertFalse((config_dir / "skills.json").exists())
             self.assertEqual((plugin_dir / "plugin.json").read_bytes(), first_manifest)
             self.assertEqual((plugin_dir / _HOOKS_JSON_REL).read_bytes(), first_hooks)
             self.assertFalse(stale_agent.exists())
@@ -116,9 +118,14 @@ class AntigravitySetupTests(unittest.TestCase):
             manifest = json.loads(first_manifest)
             self.assertEqual(manifest["name"], "aidevops")
             self.assertEqual(manifest["version"], "3.99.0")
-            self.assertIn("mainAgent: true", (plugin_dir / "agents/aidevops-build-plus.md").read_text(encoding="utf-8"))
+            bp_text = (plugin_dir / "agents/aidevops-build-plus.md").read_text(encoding="utf-8")
+            self.assertIn("mainAgent: true", bp_text)
+            for interactive_tool in ("update_steps", "manage_subagents", "ask_question", "schedule"):
+                self.assertIn(interactive_tool, bp_text)
+            self.assertNotIn("update_focus", bp_text)
             self.assertIn("mainAgent: false", (plugin_dir / "agents/aidevops-seo.md").read_text(encoding="utf-8"))
-            self.assertTrue((plugin_dir / "skills/aidevops-full-loop/SKILL.md").is_file())
+            skill_text = (plugin_dir / "skills/aidevops-full-loop/SKILL.md").read_text(encoding="utf-8")
+            self.assertIn("disable-model-invocation: true", skill_text)
 
             hooks_data = json.loads(first_hooks)
             session_cmd = hooks_data["aidevops-lifecycle"]["SessionStart"][0]["command"]
@@ -132,6 +139,10 @@ class AntigravitySetupTests(unittest.TestCase):
             bridge_text = (plugin_dir / "rules/aidevops-antigravity.md").read_text(encoding="utf-8")
             self.assertIn("aidevops sessions list", bridge_text)
             self.assertIn("watch-inbox --once", bridge_text)
+            extras_text = (plugin_dir / "rules/aidevops-antigravity-extras.md").read_text(encoding="utf-8")
+            self.assertIn("trigger: model_decision", extras_text)
+            self.assertIn("image-generator", extras_text)
+            self.assertIn("--mode image", extras_text)
             sidecar_json = plugin_dir / "sidecars/session-bus-relay/sidecar.json"
             self.assertTrue(sidecar_json.is_file())
             sidecar_data = json.loads(sidecar_json.read_text(encoding="utf-8"))
@@ -600,6 +611,77 @@ class AntigravitySetupTests(unittest.TestCase):
                     rc = setup.show_status(plugin_dir)
             self.assertEqual(rc, 0)
             self.assertIn("Advisory: test userns", buf.getvalue())
+
+    def test_codex_skill_deduplication_preserves_user_manifest_and_personal_skills(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            agents = _build_fixture_agents(root)
+            config_dir = root / "config"
+            plugin_dir = config_dir / "plugins/aidevops"
+            codex_skills = root / ".agents/skills"
+            skills_json = config_dir / "skills.json"
+
+            # Without Codex skills installed, skills.json is not created.
+            setup.install_plugin(plugin_dir, agents, codex_skills_dir=codex_skills)
+            self.assertFalse(skills_json.exists())
+
+            # With Codex-managed skills and an unmarked personal skill, only Codex-managed skills are excluded.
+            (codex_skills / "aidevops-full-loop").mkdir(parents=True)
+            (codex_skills / "aidevops-full-loop/SKILL.md").write_text(
+                "---\nname: aidevops-full-loop\ndescription: \"test\"\n---\n\n<!-- aidevops:codex:start -->\nBody\n<!-- aidevops:codex:end -->\n",
+                encoding="utf-8",
+            )
+            (codex_skills / "aidevops-personal").mkdir(parents=True)
+            (codex_skills / "aidevops-personal/SKILL.md").write_text(
+                "---\nname: aidevops-personal\ndescription: \"personal\"\n---\n\nPersonal workflow.\n",
+                encoding="utf-8",
+            )
+
+            # Create from scratch when no skills.json exists yet, then clean up when disabled.
+            setup.install_plugin(plugin_dir, agents, codex_skills_dir=codex_skills)
+            self.assertEqual(
+                json.loads(skills_json.read_text(encoding="utf-8")),
+                {"exclude": ["/.agents/skills/aidevops-full-loop"]},
+            )
+            with patch.dict(os.environ, {"AIDEVOPS_FEATURE_COMMANDS_ANTIGRAVITY": "no"}):
+                setup.install_plugin(plugin_dir, agents, codex_skills_dir=codex_skills)
+            self.assertFalse(skills_json.exists())
+
+            # Preserve existing user entries, inherits, custom excludes, and personal skill excludes.
+            user_manifest = {
+                "entries": [{"path": "/team/skills"}],
+                "exclude": ["noisy-skill", "/.agents/skills/aidevops-personal", "/.agents/skills/aidevops-stale"],
+            }
+            skills_json.write_text(json.dumps(user_manifest, indent=2) + "\n", encoding="utf-8")
+            setup.install_plugin(plugin_dir, agents, codex_skills_dir=codex_skills)
+            first_bytes = skills_json.read_bytes()
+            setup.install_plugin(plugin_dir, agents, codex_skills_dir=codex_skills)
+            self.assertEqual(skills_json.read_bytes(), first_bytes)
+
+            merged = json.loads(first_bytes)
+            self.assertEqual(merged["entries"], [{"path": "/team/skills"}])
+            self.assertEqual(
+                merged["exclude"],
+                ["noisy-skill", "/.agents/skills/aidevops-personal", "/.agents/skills/aidevops-full-loop"],
+            )
+
+            # Removing Codex skill prunes only the managed exclude and keeps user data intact.
+            shutil.rmtree(codex_skills / "aidevops-full-loop")
+            setup.install_plugin(plugin_dir, agents, codex_skills_dir=codex_skills)
+            pruned = json.loads(skills_json.read_text(encoding="utf-8"))
+            self.assertEqual(pruned["exclude"], ["noisy-skill", "/.agents/skills/aidevops-personal"])
+
+            # Malformed or symlinked skills.json is preserved without raising.
+            skills_json.write_text("{invalid json", encoding="utf-8")
+            setup.install_plugin(plugin_dir, agents, codex_skills_dir=codex_skills)
+            self.assertEqual(skills_json.read_text(encoding="utf-8"), "{invalid json")
+
+            target_file = root / "external-skills.json"
+            target_file.write_text('{"exclude":["keep"]}\n', encoding="utf-8")
+            skills_json.unlink()
+            skills_json.symlink_to(target_file)
+            setup.install_plugin(plugin_dir, agents, codex_skills_dir=codex_skills)
+            self.assertEqual(target_file.read_text(encoding="utf-8"), '{"exclude":["keep"]}\n')
 
 
 if __name__ == "__main__":

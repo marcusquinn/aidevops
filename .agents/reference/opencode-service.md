@@ -8,6 +8,10 @@ TUIs share conversations through its loopback API; they never share SQLite file
 handles. Project directories remain explicit on attached clients. Normal plugins,
 Build+, provider integrations and aidevops tools remain enabled.
 
+> **OpenCode Mobile (V2 only):** Mobile pairing targets the isolated V2
+> background service (`opencode2`), not this V1 managed service. See
+> `tools/opencode/opencode.md` ("OpenCode Mobile pairing (V2 only)").
+
 ## Install and everyday use
 
 Setup/update reconciles the service after deploying runtime plugins. macOS uses a

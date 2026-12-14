@@ -114,6 +114,9 @@ specialist difficulty or explicit escalation requests, use `specialist-advisor`
 with supplied evidence; selection, exclusions and envelope: `reference/agent-routing.md`.
 When the user names a catalogued model for a bounded check ("get Fable to review it"),
 use `named-model-review` with a `model` field; never self-review under that name.
+For Antigravity (`agy`) second opinions, model-council debates, Nano Banana image generation
+(`mode: "image"`), or dual-pool quota rotation (`provider_group: "auto"`), use
+`aidevops_agy_consult` (`reference/agy-consultant.md`) when `agy` is authenticated and allowed.
 
 ## Quick Reference
 

@@ -31,6 +31,8 @@ from _agy_consultant_io import (
     DEFAULT_MIN_QUOTA,
     SAFE_ID_RE,
     VALID_EFFORTS,
+    VALID_MODES,
+    VALID_PROVIDER_GROUPS,
     default_cache_path,
     default_cli_data_dir,
     env_int,
@@ -42,10 +44,13 @@ from _agy_consultant_probe import (
     parse_models_output,
     parse_usage_payload,
     probe_status,
+    resolve_group_tier_models,
     resolve_tier_models,
 )
+from _agy_consultant_routing import select_model
 from _agy_consultant_seed import (
     build_consult_prompt,
+    build_image_prompt,
     normalize_agent_slug,
     resolve_agent_seed,
 )
@@ -68,6 +73,7 @@ __all__ = [
     "parse_usage_payload",
     "probe_status",
     "resolve_agent_seed",
+    "resolve_group_tier_models",
     "resolve_tier_models",
 ]
 
@@ -84,6 +90,10 @@ class ConsultRequest:
     timeout_seconds: int | None = None
     max_output_chars: int | None = None
     force: bool = False
+    mode: str = "consult"
+    provider_group: str = "gemini"
+    default_agent: bool = False
+    output_dir: str = ""
 
 
 @dataclass(frozen=True)
@@ -98,16 +108,6 @@ class ConsultEnv:
 def _quota_group_for_model(model: str) -> str:
     lower = (model or "").lower()
     return "third_party" if lower.startswith(("claude-", "gpt-")) else "gemini"
-
-
-def _select_model(status: dict[str, Any], tier: str, explicit_model: str) -> tuple[str, str]:
-    if explicit_model:
-        return explicit_model, tier
-    tier_models = status.get("tier_models") or {}
-    max_tier = str(status.get("recommended_max_tier") or "thinking")
-    effective_tier = "standard" if (tier == "thinking" and max_tier == "standard") else tier
-    model = str(tier_models.get(effective_tier) or "") or next((str(v) for v in tier_models.values() if v), "")
-    return model, effective_tier
 
 
 def _transcript_path_for(conversation_id: str, cli_data_dir: Path | None = None) -> str:
@@ -133,8 +133,11 @@ def _validate_request(req: ConsultRequest) -> tuple[str, str | None]:
         (not clean_prompt, "prompt is required"),
         (len(clean_prompt) > MAX_PROMPT_CHARS, f"prompt exceeds {MAX_PROMPT_CHARS} chars; pass file paths instead"),
         (req.tier not in CANONICAL_TIERS, f"invalid tier '{req.tier}'; expected one of {', '.join(CANONICAL_TIERS)}"),
+        (req.mode not in VALID_MODES, f"invalid mode '{req.mode}'; expected one of {', '.join(VALID_MODES)}"),
+        (req.provider_group not in VALID_PROVIDER_GROUPS, f"invalid provider_group '{req.provider_group}'; expected one of {', '.join(VALID_PROVIDER_GROUPS)}"),
         (bool(req.effort) and req.effort not in VALID_EFFORTS, f"invalid effort '{req.effort}'; expected one of {', '.join(VALID_EFFORTS)}"),
         (bool(req.resume) and not SAFE_ID_RE.fullmatch(req.resume), "invalid resume conversation_id"),
+        ("\x00" in str(req.output_dir or ""), "invalid output_dir"),
     )
     error = next((msg for failed, msg in checks if failed), None)
     return ("" if error else clean_prompt), error
@@ -181,7 +184,8 @@ def _build_consult_argv(
     timeout: int,
     flags: dict[str, str],
 ) -> list[str]:
-    argv = [agy_bin, "--mode", "plan", "--output-format", "json", "--print-timeout", f"{timeout}s"]
+    agy_mode = flags.get("agy_mode") or "plan"
+    argv = [agy_bin, "--mode", agy_mode, "--output-format", "json", "--print-timeout", f"{timeout}s"]
     for opt, key in (("--model", "model"), ("--effort", "effort"), ("--agent", "agy_agent"), ("--resume", "resume")):
         val = flags.get(key) or ""
         if val:
@@ -215,7 +219,9 @@ def _prepare_consult(
     status = probe_status(agy_bin=env.agy_bin, cache_path=resolved_cache)
     if not status.get("installed") or not status.get("authenticated"):
         return None, {"ok": False, "error": status.get("reason") or "agy is unavailable", "status": status}
-    selected_model, effective_tier = _select_model(status, req.tier, req.model.strip())
+    selected_model, effective_tier = select_model(
+        status, req.tier, req.model.strip(), provider_group=req.provider_group, mode=req.mode,
+    )
     group_key, min_remaining, quota_error = _check_consult_quota(status, selected_model, req.force)
     if quota_error:
         return None, quota_error
@@ -242,18 +248,24 @@ def consult(request: ConsultRequest, env: ConsultEnv | None = None) -> dict[str,
         return err or {"ok": False, "error": "consultation preparation failed"}
 
     seed = resolve_agent_seed(request.agent, agents_dir=runtime.agents_dir, plugin_dir=runtime.plugin_dir)
-    final_prompt = build_consult_prompt(
-        plan["clean_prompt"], seed, plan["workdir"], plan["effective_tier"], request.resume,
+    resolved_output_dir = str(Path(request.output_dir).expanduser().resolve()) if request.output_dir.strip() else ""
+    final_prompt = (
+        build_image_prompt(plan["clean_prompt"], plan["workdir"], resolved_output_dir, request.resume)
+        if request.mode == "image"
+        else build_consult_prompt(plan["clean_prompt"], seed, plan["workdir"], plan["effective_tier"], request.resume)
     )
     timeout, max_chars = _resolve_consult_limits(request)
+    use_default = bool(request.resume or request.default_agent or request.mode == "image")
+    effective_agy_agent = "" if use_default else seed["agy_agent"]
     argv = _build_consult_argv(
         plan["agy_bin"],
         final_prompt,
         timeout,
         {
+            "agy_mode": "accept-edits" if request.mode == "image" else "plan",
             "model": plan["selected_model"],
             "effort": request.effort,
-            "agy_agent": "" if request.resume else seed["agy_agent"],
+            "agy_agent": effective_agy_agent,
             "resume": request.resume,
         },
     )
@@ -281,7 +293,8 @@ def consult(request: ConsultRequest, env: ConsultEnv | None = None) -> dict[str,
         "effort": request.effort,
         "agent": seed["requested_agent"],
         "domain_slug": seed["slug"],
-        "agy_agent": seed["agy_agent"],
+        "agy_agent": effective_agy_agent,
+        "mode": request.mode,
         "seed_file": seed["seed_file"],
         "resumed": bool(request.resume),
         "duration_seconds": parsed.get("duration_seconds"),
@@ -313,6 +326,10 @@ def main(argv: list[str] | None = None) -> int:
         timeout_seconds=args.timeout,
         max_output_chars=args.max_output_chars,
         force=args.force,
+        mode=args.mode,
+        provider_group=args.provider_group,
+        default_agent=args.default_agent,
+        output_dir=args.output_dir,
     )
     result = consult(request)
     print(json.dumps(result, indent=2) if args.json else format_consult_text(result))

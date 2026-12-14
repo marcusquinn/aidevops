@@ -20,15 +20,15 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 LOGFILE="${LOGFILE:-${HOME}/.aidevops/logs/pulse.log}"
 REPOS_JSON="${REPOS_JSON:-${HOME}/.config/aidevops/repos.json}"
-ROUTINE_STATE_FILE="${ROUTINE_STATE_FILE:-${HOME}/.aidevops/.agent-workspace/state/routine-state.json}"
 ROUTINE_LOG_HELPER="${ROUTINE_LOG_HELPER:-${SCRIPT_DIR}/routine-log-helper.sh}"
 HEADLESS_RUNTIME_HELPER="${HEADLESS_RUNTIME_HELPER:-${SCRIPT_DIR}/headless-runtime-helper.sh}"
 PULSE_DIR="${PULSE_DIR:-${HOME}/.aidevops/.agent-workspace/work}"
 
-mkdir -p "$(dirname "$LOGFILE")" "$(dirname "$ROUTINE_STATE_FILE")" 2>/dev/null || true
-
 # shellcheck source=./pulse-routines.sh
 source "${SCRIPT_DIR}/pulse-routines.sh"
+
+mkdir -p "$(dirname "$LOGFILE")" "$(dirname "$ROUTINE_STATE_FILE")" 2>/dev/null || true
+_routine_migrate_legacy_state_if_needed
 
 _run_now_fail() {
 	local code="$1" message="$2"

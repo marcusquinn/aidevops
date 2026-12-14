@@ -917,33 +917,24 @@ _HEADLESS_POST_PR_HANDOFF_LINE_PATTERN='^[ \t]*(?:>[ \t]*)?(?:(?:\*\*|__)?(?:Out
 # prematurely -- typically after investigation/setup but before implementation.
 #
 # Args: $1 = output file path
-# Returns: 0 if completion signal found, 1 if premature exit
-output_has_completion_signal() {
+# Extract model-authored text from OpenCode or Antigravity (agy) JSON output.
+# Prints "1" or "0" on line 1 indicating whether any JSON event object was seen,
+# followed by the extracted model text lines.
+# Args: $1=file_path $2=include_tools(0|1) $3=skip_synthetic(0|1)
+_headless_extract_json_model_text() {
 	local file_path="$1"
-	[[ -f "$file_path" ]] || return 1
-	python3 - "$file_path" "$_HEADLESS_BLOCKED_LINE_PATTERN" "$_HEADLESS_POST_PR_HANDOFF_LINE_PATTERN" <<'PY'
-import sys, json, re
+	local include_tools="${2:-0}"
+	local skip_synthetic="${3:-1}"
+	python3 - "$file_path" "$include_tools" "$skip_synthetic" <<'PY'
+import json, sys
 from pathlib import Path
 
-# GH#17549: Only check the MODEL'S OWN text output, not tool call results.
-# The tee output includes file contents the model read (tool_use events).
-# full-loop.md contains "FULL_LOOP_COMPLETE" as documentation -- grepping
-# the raw output matches that and falsely classifies the run as complete,
-# preventing the continuation retry from ever firing.
-#
-# Strategy: parse JSON lines for "type":"text" events (model output) and
-# check only those. Fall back to raw grep for non-JSON output (claude CLI).
-
-raw = Path(sys.argv[1]).read_text(errors='ignore')
-# GH#33274: completion markers count bare or as <promise>MARKER</promise>,
-# not when quoted or backticked as a mention. An empty handoff pattern would
-# match everything, so it falls back to the exact line (GH#38596).
-blocked_line = re.compile(sys.argv[2], re.MULTILINE)
-handoff_line = re.compile(sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else r"^[ \t]*POST_PR_HANDOFF[ \t]*$", re.MULTILINE)
-completion_marker = re.compile(r"(?<![`'\"\w])(?:FULL_LOOP_COMPLETE|TASK_COMPLETE)(?![`'\"\w])")
-
-# Extract model text from JSON stream (OpenCode format)
-model_text_parts = []
+raw = Path(sys.argv[1]).read_text(errors="ignore")
+include_tools = sys.argv[2] == "1"
+skip_synthetic = sys.argv[3] == "1"
+parts, agy_deltas = [], []
+json_seen = False
+agy_has_result = False
 for line in raw.splitlines():
     line = line.strip()
     if not line.startswith("{"):
@@ -952,48 +943,69 @@ for line in raw.splitlines():
         obj = json.loads(line)
     except (json.JSONDecodeError, ValueError):
         continue
-    # OpenCode text events contain the model's own output.
-    # GH#17596 (MEDIUM): consolidate extraction into a single pass checking
-    # multiple common paths for text and tool input fields.
+    if not isinstance(obj, dict):
+        continue
+    json_seen = True
     event_type = obj.get("type", "")
     if event_type == "text":
         part = obj.get("part", {})
-        # GH#33274: runtime-injected parts are not model output.
-        if part.get("synthetic") is True:
+        if skip_synthetic and isinstance(part, dict) and part.get("synthetic") is True:
             continue
-        text = obj.get("text") or part.get("text") or ""
+        text = obj.get("text") or (part.get("text") if isinstance(part, dict) else "") or ""
         if text:
-            model_text_parts.append(text)
-    # Also check tool calls where the MODEL invoked gh pr create/merge
-    # (the input field shows what the model requested, not file contents)
-    elif event_type == "tool_use":
+            parts.append(text)
+    elif include_tools and event_type == "tool_use":
         part = obj.get("part", {})
-        state = part.get("state", {})
-        # GH#17596 (MEDIUM): check multiple common input paths
-        inp = (
-            obj.get('input')
-            or part.get("input")
-            or state.get("input")
-            or {}
-        )
+        state = part.get("state", {}) if isinstance(part, dict) else {}
+        inp = obj.get("input") or (part.get("input") if isinstance(part, dict) else None) or (state.get("input") if isinstance(state, dict) else None) or {}
         cmd = inp.get("command", "") if isinstance(inp, dict) else ""
-        if isinstance(cmd, (list, tuple)):  # argv tools: a list crashed join() -> false premature_exit
+        if isinstance(cmd, (list, tuple)):
             cmd = " ".join(map(str, cmd))
         if isinstance(cmd, str) and cmd:
-            model_text_parts.append(cmd)
+            parts.append(cmd)
+    elif obj.get("event") == "result":
+        res = obj.get("result") or {}
+        if isinstance(res, dict) and isinstance(res.get("response"), str) and res["response"]:
+            parts.append(res["response"])
+            agy_has_result = True
+    elif obj.get("event") == "step_update":
+        step = obj.get("step_update") or {}
+        if isinstance(step, dict) and step.get("step_type") == "agent_response" and isinstance(step.get("text_delta"), str):
+            agy_deltas.append(step["text_delta"])
+    elif isinstance(obj.get("response"), str) and obj["response"] and ("conversation_id" in obj or "status" in obj):
+        parts.append(obj["response"])
+        agy_has_result = True
 
-model_text = "\n".join(model_text_parts)
+if not agy_has_result and agy_deltas:
+    parts.append("".join(agy_deltas))
+print("1" if json_seen else "0")
+if parts:
+    print("\n".join(parts))
+PY
+	return 0
+}
 
-# If we extracted model text, use it exclusively
+# Returns: 0 if completion signal found, 1 if premature exit
+output_has_completion_signal() {
+	local file_path="$1"
+	[[ -f "$file_path" ]] || return 1
+	local extracted=""
+	extracted=$(_headless_extract_json_model_text "$file_path" 1 1)
+	local model_text="${extracted#*$'\n'}"
+	[[ "$extracted" == *$'\n'* ]] || model_text=""
+	python3 - "$file_path" "$model_text" "$_HEADLESS_BLOCKED_LINE_PATTERN" "$_HEADLESS_POST_PR_HANDOFF_LINE_PATTERN" <<'PY'
+import re, sys
+from pathlib import Path
+
+raw = Path(sys.argv[1]).read_text(errors="ignore")
+model_text = sys.argv[2]
+blocked_line = re.compile(sys.argv[3], re.MULTILINE)
+handoff_line = re.compile(sys.argv[4] if len(sys.argv) > 4 and sys.argv[4] else r"^[ \t]*POST_PR_HANDOFF[ \t]*$", re.MULTILINE)
+completion_marker = re.compile(r"(?<![`'\"\w])(?:FULL_LOOP_COMPLETE|TASK_COMPLETE)(?![`'\"\w])")
+
 if model_text.strip():
-    if handoff_line.search(model_text) or blocked_line.search(model_text):
+    if handoff_line.search(model_text) or blocked_line.search(model_text) or completion_marker.search(model_text):
         sys.exit(0)
-    if completion_marker.search(model_text):
-        sys.exit(0)
-    # GH#17596 (HIGH): verify both model intent AND actual success signal in raw.
-    # Checking model_text alone may match commands the model merely mentioned
-    # or invoked but that failed. Requiring a success signal in raw (same as
-    # the fallback block) prevents false-positive completion classification.
     if "gh pr create" in model_text and ("pull/" in raw or "created pull request" in raw.lower()):
         sys.exit(0)
     if "gh pr merge" in model_text and "merged" in raw.lower():
@@ -1002,8 +1014,6 @@ if model_text.strip():
         sys.exit(0)
     sys.exit(1)
 
-# Fallback for non-JSON output (claude CLI, plain text). Escaped newlines and
-# JSON text/result value starts count as line starts for anchored markers.
 raw_lines = re.sub(r'\\n|"(?:text|result)":\s*"', "\n", raw)
 if handoff_line.search(raw_lines) or blocked_line.search(raw_lines) or completion_marker.search(raw):
     sys.exit(0)
@@ -1013,7 +1023,6 @@ if "gh pr merge" in raw and ("Merged" in raw or "merged" in raw):
     sys.exit(0)
 if "git push" in raw and ("-> " in raw or "branch " in raw):
     sys.exit(0)
-
 sys.exit(1)
 PY
 	return $?
@@ -1026,35 +1035,19 @@ _output_has_exact_model_text_line() {
 	local marker="$2"
 	local line_pattern="${3:-}"
 	[[ -f "$file_path" ]] || return 1
-	python3 - "$file_path" "$marker" "$line_pattern" <<'PY'
-import json
-import re
-import sys
+	local extracted=""
+	extracted=$(_headless_extract_json_model_text "$file_path" 0 0)
+	local json_seen="${extracted%%$'\n'*}"
+	local model_text="${extracted#*$'\n'}"
+	[[ "$extracted" == *$'\n'* ]] || model_text=""
+	python3 - "$file_path" "$json_seen" "$model_text" "$marker" "$line_pattern" <<'PY'
+import re, sys
 from pathlib import Path
 
-raw = Path(sys.argv[1]).read_text(errors='ignore')
-marker = sys.argv[2]
-line_pattern = re.compile(sys.argv[3], re.MULTILINE) if sys.argv[3] else None
-model_text_parts = []
-json_stream_seen = False
-for line in raw.splitlines():
-    line = line.strip()
-    if not line.startswith('{'):
-        continue
-    try:
-        obj = json.loads(line)
-    except (json.JSONDecodeError, ValueError):
-        continue
-    json_stream_seen = True
-    if obj.get('type', '') != 'text':
-        continue
-    part = obj.get('part', {})
-    text = obj.get('text') or part.get('text') or ''
-    if text:
-        model_text_parts.append(text)
-
-model_text = '\n'.join(model_text_parts)
-candidate = model_text if json_stream_seen else raw
+raw = Path(sys.argv[1]).read_text(errors="ignore")
+candidate = sys.argv[3] if sys.argv[2] == "1" else raw
+marker = sys.argv[4]
+line_pattern = re.compile(sys.argv[5], re.MULTILINE) if sys.argv[5] else None
 if line_pattern is not None:
     sys.exit(0 if line_pattern.search(candidate) else 1)
 sys.exit(0 if any(line.strip() == marker for line in candidate.splitlines()) else 1)
@@ -1077,34 +1070,17 @@ output_has_post_pr_handoff_signal() {
 output_has_blocked_signal() {
 	local file_path="$1"
 	[[ -f "$file_path" ]] || return 1
-	python3 - "$file_path" "$_HEADLESS_BLOCKED_LINE_PATTERN" <<'PY'
-import sys, json, re
+	local extracted=""
+	extracted=$(_headless_extract_json_model_text "$file_path" 0 1)
+	local model_text="${extracted#*$'\n'}"
+	[[ "$extracted" == *$'\n'* ]] || model_text=""
+	python3 - "$file_path" "$model_text" "$_HEADLESS_BLOCKED_LINE_PATTERN" <<'PY'
+import re, sys
 from pathlib import Path
 
 raw = Path(sys.argv[1]).read_text(errors="ignore")
-blocked_line = re.compile(sys.argv[2], re.MULTILINE)
-model_text_parts = []
-for line in raw.splitlines():
-    line = line.strip()
-    if not line.startswith("{"):
-        continue
-    try:
-        obj = json.loads(line)
-    except (json.JSONDecodeError, ValueError):
-        continue
-    if not isinstance(obj, dict) or obj.get("type", "") != "text":
-        continue
-    part = obj.get("part", {})
-    # GH#33274: runtime-injected parts are not model output.
-    if isinstance(part, dict) and part.get("synthetic") is True:
-        continue
-    text = obj.get("text") or part.get("text") or ""
-    if text:
-        model_text_parts.append(text)
-
-model_text = "\n".join(model_text_parts)
-# Fallback (claude CLI stream-json, plain text): treat escaped newlines and
-# JSON text/result value starts as line starts for the anchored match.
+model_text = sys.argv[2]
+blocked_line = re.compile(sys.argv[3], re.MULTILINE)
 candidate = model_text if model_text.strip() else re.sub(r'\\n|"(?:text|result)":\s*"', "\n", raw)
 sys.exit(0 if blocked_line.search(candidate) else 1)
 PY
@@ -1121,35 +1097,20 @@ PY
 output_has_capability_blocked_signal() {
 	local file_path="$1"
 	[[ -f "$file_path" ]] || return 1
-	python3 - "$file_path" <<'PY'
-import sys, json, re
+	local extracted=""
+	extracted=$(_headless_extract_json_model_text "$file_path" 0 0)
+	local json_seen="${extracted%%$'\n'*}"
+	local model_text="${extracted#*$'\n'}"
+	[[ "$extracted" == *$'\n'* ]] || model_text=""
+	python3 - "$file_path" "$json_seen" "$model_text" <<'PY'
+import re, sys
 from pathlib import Path
 
 raw = Path(sys.argv[1]).read_text(errors="ignore")
-model_text_parts = []
-saw_json_event = False
-for line in raw.splitlines():
-    line = line.strip()
-    if not line.startswith("{"):
-        continue
-    try:
-        obj = json.loads(line)
-    except (json.JSONDecodeError, ValueError):
-        continue
-    if not isinstance(obj, dict):
-        continue
-    saw_json_event = True
-    if obj.get("type", "") != "text":
-        continue
-    part = obj.get("part", {})
-    text = obj.get("text") or part.get("text") or ""
-    if text:
-        model_text_parts.append(text)
-
-model_text = "\n".join(model_text_parts)
+json_seen, model_text = sys.argv[2], sys.argv[3]
 if model_text.strip():
     candidate = model_text
-elif not saw_json_event:
+elif json_seen != "1":
     candidate = raw
 else:
     sys.exit(1)
@@ -1170,33 +1131,17 @@ PY
 output_has_missing_context_blocked_signal() {
 	local file_path="$1"
 	[[ -f "$file_path" ]] || return 1
-	python3 - "$file_path" "$_HEADLESS_BLOCKED_LINE_PATTERN" <<'PY'
-import sys, json, re
+	local extracted=""
+	extracted=$(_headless_extract_json_model_text "$file_path" 0 1)
+	local model_text="${extracted#*$'\n'}"
+	[[ "$extracted" == *$'\n'* ]] || model_text=""
+	python3 - "$file_path" "$model_text" "$_HEADLESS_BLOCKED_LINE_PATTERN" <<'PY'
+import re, sys
 from pathlib import Path
 
-error_mode = "ign" "ore"
-blocked_line = re.compile(sys.argv[2], re.MULTILINE)
-raw = Path(sys.argv[1]).read_text(errors=error_mode)
-model_text_parts = []
-for line in raw.splitlines():
-    line = line.strip()
-    if not line.startswith("{"):
-        continue
-    try:
-        obj = json.loads(line)
-    except (json.JSONDecodeError, ValueError):
-        continue
-    if not isinstance(obj, dict) or obj.get("type", "") != "text":
-        continue
-    part = obj.get("part", {})
-    # GH#33274: runtime-injected parts are not model output.
-    if isinstance(part, dict) and part.get("synthetic") is True:
-        continue
-    text = obj.get("text") or part.get("text") or ""
-    if text:
-        model_text_parts.append(text)
-
-model_text = "\n".join(model_text_parts)
+raw = Path(sys.argv[1]).read_text(errors="ignore")
+model_text = sys.argv[2]
+blocked_line = re.compile(sys.argv[3], re.MULTILINE)
 text = model_text if model_text.strip() else raw
 has_blocked = blocked_line.search(text) is not None
 has_missing_context = re.search(r"missing[ -]implementation[ -]context", text, re.IGNORECASE) is not None

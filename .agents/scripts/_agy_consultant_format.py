@@ -10,7 +10,7 @@ from pathlib import Path
 import sys
 from typing import Any
 
-from _agy_consultant_io import CANONICAL_TIERS, VALID_EFFORTS
+from _agy_consultant_io import CANONICAL_TIERS, VALID_EFFORTS, VALID_MODES, VALID_PROVIDER_GROUPS
 
 
 def format_status_text(status: dict[str, Any]) -> str:
@@ -35,8 +35,12 @@ def format_status_text(status: dict[str, Any]) -> str:
         f"agy consultant: {'available' if status.get('available') else 'quota-limited'} "
         f"(max_tier={status.get('recommended_max_tier')}, cached={status.get('cached')})",
         f"quota: {'; '.join(quota_parts) or 'unknown'}",
-        f"tiers: {tier_str}",
+        f"tiers(gemini): {tier_str}",
     ]
+    tp_tiers = (status.get("tier_models_by_group") or {}).get("third_party") or {}
+    if any(tp_tiers.values()):
+        tp_str = ", ".join(f"{t}={tp_tiers.get(t) or 'none'}" for t in CANONICAL_TIERS)
+        lines.append(f"tiers(3P): {tp_str}")
     if status.get("reason") and status["reason"] != "healthy quota":
         lines.append(f"note: {status['reason']}")
     return "\n".join(lines)
@@ -52,6 +56,10 @@ def format_consult_text(result: dict[str, Any]) -> str:
         f"agent={result.get('agent')}",
         f"conv={result.get('conversation_id')}",
     ]
+    if result.get("mode") and result.get("mode") != "consult":
+        meta.append(f"mode={result['mode']}")
+    if result.get("quota_group"):
+        meta.append(f"group={result['quota_group']}")
     if result.get("num_turns"):
         meta.append(f"turns={result['num_turns']}")
     if usage.get("total_tokens"):
@@ -87,7 +95,11 @@ def build_parser(description: str | None = None) -> argparse.ArgumentParser:
     p_consult.add_argument("--prompt", default="", help="Prompt text, or '-' to read from stdin")
     p_consult.add_argument("--prompt-file", default="", help="File containing prompt text")
     p_consult.add_argument("--tier", choices=CANONICAL_TIERS, default="standard", help="Canonical workload tier")
+    p_consult.add_argument("--mode", choices=VALID_MODES, default="consult", help="Capability mode: consult (read-only) or image (Nano Banana)")
+    p_consult.add_argument("--provider-group", choices=VALID_PROVIDER_GROUPS, default="gemini", help="Quota pool: gemini, third_party, or auto")
     p_consult.add_argument("--agent", default="Build+", help="Active OpenCode main agent name or domain slug")
+    p_consult.add_argument("--default-agent", action="store_true", help="Use Antigravity default agent so built-in research/image-generator are available")
+    p_consult.add_argument("--output-dir", default="", help="Optional target output directory for --mode image")
     p_consult.add_argument("--model", default="", help="Explicit agy model slug override")
     p_consult.add_argument("--effort", choices=("",) + VALID_EFFORTS, default="", help="Explicit reasoning effort override")
     p_consult.add_argument("--resume", default="", help="Existing agy conversation_id for follow-up turn")

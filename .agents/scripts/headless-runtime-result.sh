@@ -505,8 +505,8 @@ _handle_run_result_success_output() {
 _classify_watchdog_run_result() {
 	classify_failure_reason "$output_file" >/dev/null
 	failure_reason="$_failure_reason"
-	if [[ "$failure_reason" == "$_RUN_RESULT_RATE_LIMIT" ]]; then
-		print_warning "$selected_model watchdog saw provider/rate-limit marker — classifying as rate_limit for rotation"
+	if [[ "$failure_reason" == "$_RUN_RESULT_RATE_LIMIT" || "$failure_reason" == "quota_exceeded" ]]; then
+		print_warning "$selected_model watchdog saw provider/${failure_reason} marker — classifying as ${failure_reason} for rotation"
 		return 0
 	fi
 	if [[ "$activity_detected" == "1" ]]; then
@@ -643,6 +643,12 @@ _finish_failed_run_result() {
 		rm -f "$output_file"
 		_run_failure_reason="$failure_reason"
 		return 76
+	fi
+	if [[ "${_failure_runtime_error_type:-}" == "invalid_request_content" ]]; then
+		# GH#42842: the persisted history itself is rejected (e.g. corrupt
+		# attachment); resuming it fails identically, so start fresh.
+		clear_session_id "$provider" "$session_key"
+		print_warning "$selected_model rejected session content (invalid request) — next attempt starts a fresh session"
 	fi
 	if [[ "${_failure_runtime_error_type:-}" == "provider_credential_missing" ]]; then
 		# GH#40693: resuming the same (oversized) session re-runs the compaction

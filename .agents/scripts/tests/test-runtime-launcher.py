@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -107,6 +108,7 @@ class RuntimeLauncherTest(unittest.TestCase):
         self.assertEqual(self.record("codex", "--native", "login", "--help")["argv"], ["login", "--help"])
 
     def test_opencode_protected_modes_are_unchanged(self):
+        self.assertTrue({"service", "managed", "rune"}.issubset(LAUNCHER.OPENCODE_MODES))
         for mode in LAUNCHER.OPENCODE_MODES:
             with patch.object(LAUNCHER, "execute", side_effect=SystemExit) as execute:
                 with self.assertRaises(SystemExit):
@@ -115,6 +117,14 @@ class RuntimeLauncherTest(unittest.TestCase):
                 self.assertNotIn("--auto", execute.call_args.args[0])
         data = self.record("opencode", "seo", "--shared-db")
         self.assertEqual(data["argv"], ["--auto", "--agent", "SEO"])
+
+    def test_opencode_modes_match_launcher_helper_main(self):
+        helper = (SCRIPTS / "opencode-launcher-helper.sh").read_text(encoding="utf-8")
+        main_body = helper.split("\nmain() {", 1)[1]
+        case_body = main_body.split('case "${1:-}" in', 1)[1].split("    esac", 1)[0]
+        helper_modes = set(re.findall(r"^\s*([a-z0-9-]+)\)\s*$", case_body, re.MULTILINE))
+        self.assertEqual(LAUNCHER.OPENCODE_MODES, helper_modes)
+        self.assertTrue(LAUNCHER.OPENCODE_MODES.isdisjoint(LAUNCHER.main_agents()))
 
     def test_opencode_agent_flag_depends_on_major_version(self):
         agents = {"seo": Path("seo.md")}

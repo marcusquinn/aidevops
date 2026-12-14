@@ -11,7 +11,7 @@ GH_COOLDOWN="${SCRIPT_DIR}/../shared-gh-secondary-cooldown.sh"
 TEST_ROOT=""
 PASSED=0
 FAILED=0
-PINNED_BASE='cloudron/base:6.0.1@sha256:7b1e729960c3ca312d26e886917ba89483241bba0219ff292858e10d9d5768ee'
+PINNED_BASE='cloudron/base:6.0.2@sha256:3b2c72e405f6e04abd52d22fc285e08710df9e6bdaef3c1850b0c27f00d5bc7b'
 
 cleanup() {
 	[[ -n "$TEST_ROOT" && -d "$TEST_ROOT" ]] && rm -rf "$TEST_ROOT"
@@ -726,7 +726,7 @@ test_monitor_policy_briefs() {
 				return 0
 			}
 			fingerprint="upstream-v1.10.0"
-			[[ "$scenario" != compatibility ]] || fingerprint="compatibility-base-6.0.1"
+			[[ "$scenario" != compatibility ]] || fingerprint="compatibility-base-6.0.2"
 			_cloudron_monitor_create_issue exampleorg/example-package 'Update upstream' "$fingerprint" 'New upstream' 'Run preflight' CloudronManifest.json "$repo_dir"
 		) >/dev/null
 		if [[ "$scenario" == verified ]]; then
@@ -750,6 +750,42 @@ test_monitor_policy_briefs() {
 			assert_equal 1 "$(grep -c 'only after signed maintainer approval' "$log_file" || true)" "${scenario}: legacy release boundary retained"
 		fi
 	done
+	return 0
+}
+
+# GH#42909: independently versioned secondary upstream images.
+test_monitor_secondary_upstream_images() {
+	local out="" scope=""
+	local dockerfile_b64=""
+	local fake_digest="sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	dockerfile_b64=$(printf 'FROM docker.io/up/dashboard:v2.99.0@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nFROM cloudron/base:5.0.0@sha256:abc\n' | base64 | tr -d '\n')
+	out=$(
+		# shellcheck source=../cloudron-package-monitor-helper.sh
+		source "$HELPER"
+		gh() { printf '%s\n' "$dockerfile_b64"; return 0; }
+		_cloudron_monitor_fetch_releases() { printf '%s\n' '[{"tag_name":"v2.101.0","draft":false,"prerelease":false},{"tag_name":"v2.99.0","draft":false,"prerelease":false},{"tag_name":"v3.0.0-rc1","draft":false,"prerelease":true}]'; return 0; }
+		_cloudron_monitor_registry_digest() { [[ "${DIGEST_STATE:-ready}" == ready ]] || return 1; [[ "$2" == v2.101.0 ]] || return 1; printf "%s\n" "$fake_digest"; return 0; }
+		_cloudron_monitor_apply_finding() { printf 'APPLY fp=%s title=%s summary=%s\n' "$4" "$3" "$5"; return 0; }
+		entry='{"slug":"exampleorg/example-package"}'
+		secondary='{"upstream_slug":"up/dashboard","image":"docker.io/up/dashboard"}'
+		_cloudron_monitor_secondary_one "$entry" "$secondary" true "Example Package" 0123456789012345678901234567890123456789 CloudronManifest.json ""
+		DIGEST_STATE=missing _cloudron_monitor_secondary_one "$entry" "$secondary" true "Example Package" 0123456789012345678901234567890123456789 CloudronManifest.json "" 2>&1
+		_cloudron_monitor_secondary_one "$entry" '{"upstream_slug":"up/dashboard","image":"evil.example/up/dashboard"}' true "Example Package" 0123456789012345678901234567890123456789 CloudronManifest.json "" 2>&1 || printf 'REJECTED invalid image\n'
+	)
+	assert_equal 1 "$(grep -c '^APPLY fp=secondary-upstream-up/dashboard-2.101.0 title=Example Package secondary upstream up/dashboard v2.101.0 is available' <<<"$out" || true)" 'secondary finding uses a repository and version fingerprint'
+	assert_equal 1 "$(grep -c 'resolves to `sha256:bbbb' <<<"$out" || true)" 'secondary finding records the registry digest'
+	assert_equal 1 "$(grep -c '^APPLY ' <<<"$out" || true)" 'no secondary finding without a registry digest or for an invalid image'
+	assert_equal 1 "$(grep -c '^WAITING up/dashboard' <<<"$out" || true)" 'missing registry digest waits'
+	assert_equal 1 "$(grep -c '^REJECTED invalid image' <<<"$out" || true)" 'invalid secondary image is rejected'
+	scope=$(
+		# shellcheck source=../cloudron-package-monitor-helper.sh
+		source "$HELPER"
+		_cloudron_monitor_policy_brief 7 '{"pinned_files":["Dockerfile"]}' secondary-upstream-up/dashboard-2.101.0
+		_cloudron_monitor_policy_brief 7 '{"pinned_files":["Dockerfile"]}' upstream-v1.2.3 | sed 's/^/PRIMARY /'
+	)
+	assert_equal 1 "$(grep -c '^- Secondary image bump: increment only the package patch version; leave upstreamVersion' <<<"$scope" || true)" 'secondary brief keeps upstreamVersion unchanged'
+	assert_equal 1 "$(grep -c '^PRIMARY - Increment only the package patch version and update upstreamVersion' <<<"$scope" || true)" 'primary brief is unchanged'
+	assert_equal 2 "$(grep -c 'separate follow-up issue/PR' <<<"$scope" || true)" 'briefs keep optional runtime script changes out of routine bumps'
 	return 0
 }
 
@@ -1532,6 +1568,7 @@ main() {
 	test_monitor_supersedes_only_idle_upstream_findings
 	test_monitor_scopes_package_tests_when_present
 	test_monitor_policy_briefs
+	test_monitor_secondary_upstream_images
 	test_monitor_uses_remote_manifest_and_fails_closed
 	test_monitor_rejects_invalid_release_timeout
 	test_monitor_selects_configured_stream

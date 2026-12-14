@@ -99,6 +99,7 @@ _full_loop_release_prepare_control_worktree() {
 	local checkout_commit=""
 
 	[[ -d "$repository_root/.git" && -d "$worktree_base" ]] || return 1
+	_full_loop_release_repo_in_cleanup_scope "$repository_root" || return 1
 	_full_loop_release_reap_stale_control_worktrees "$repository_root" "$worktree_base"
 	source_commit=$(git -C "$repository_root" rev-parse HEAD 2>/dev/null) || return 1
 	[[ "$source_commit" =~ ^[0-9a-f]{40}$ ]] || return 1

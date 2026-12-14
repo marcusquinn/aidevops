@@ -305,6 +305,28 @@ class MarkFailureTests(PoolOpsTestCase):
         self.assertGreaterEqual(cooldown_delta, (60 * 60 - 5) * 1000)
         self.assertLess(cooldown_delta, (60 * 60 + 10) * 1000)
 
+    def test_quota_exceeded_cooldown_is_rate_limited_and_not_6h_clamped(self) -> None:
+        write_json(self.pool_path, {"openai": [{"email": "a@example.com", "access": "tok"}]})
+        write_json(self.auth_path, {"openai": {"access": "tok"}})
+        before = int(time.time() * 1000)
+        seven_days = 7 * 24 * 60 * 60
+        result = run_pool_ops(
+            "mark-failure",
+            {
+                "POOL_FILE_PATH": str(self.pool_path),
+                "AUTH_FILE_PATH": str(self.auth_path),
+                "PROVIDER": "openai",
+                "REASON": "quota_exceeded",
+                "RETRY_SECONDS": str(seven_days),
+            },
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        acct = read_json(self.pool_path)["openai"][0]
+        self.assertEqual(acct["status"], "rate-limited")
+        cooldown_delta = acct["cooldownUntil"] - before
+        self.assertGreaterEqual(cooldown_delta, (seven_days - 5) * 1000)
+        self.assertLess(cooldown_delta, (seven_days + 10) * 1000)
+
     def test_falls_back_to_openai_account_id(self) -> None:
         write_json(
             self.pool_path,

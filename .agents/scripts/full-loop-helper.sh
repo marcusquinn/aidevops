@@ -601,6 +601,7 @@ _commit_and_pr_publish() {
 	# Recover from partial GraphQL writes before marking either side in review.
 	if [[ "$origin_label" == "origin:worker" ]]; then
 		_ensure_worker_pr_linkage "$pr_number" "$repo" "$issue_number" "$pr_body" || return 1
+		_worker_runtime_handoff "$pr_number" "$repo" "$issue_number" "$hold_tokens" || print_warning "Skipped Critical runtime issue notice; handoff unchanged." >&2
 	fi
 	_post_merge_summary "$pr_number" "$repo" "$issue_number" "$summary_what" "$files_changed" "$summary_testing" "$summary_decisions" || return 1
 	if [[ "$planning_only" -eq 0 && "$keep_issue_open" -eq 0 ]]; then

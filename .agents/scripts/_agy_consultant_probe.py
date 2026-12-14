@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-import os
 from pathlib import Path
 import re
 import subprocess  # nosec B404 -- TimeoutExpired exception class only; execution is via _agy_consultant_io.run_agy
@@ -27,38 +26,10 @@ from _agy_consultant_io import (
     extract_json_object,
     read_cache,
 )
+from _agy_consultant_routing import resolve_group_tier_models
 
 MODEL_LINE_RE = re.compile(r"^([a-z0-9][a-z0-9._-]{2,80})\s+(.+?)\s*$")
 SPINNER_RE = re.compile(r"^[\r\s⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]+")
-
-_TIER_PREFERENCES: dict[str, tuple[str, ...]] = {
-    "simple": (
-        "gemini-4-hydrogen-medium",
-        "gemini-4-hydrogen-low",
-        "gemini-4-carbon-low",
-        "gemini-3.8-flash-low",
-        "gemini-3-flash-low",
-    ),
-    "standard": (
-        "gemini-4-carbon-high",
-        "gemini-4-carbon-medium",
-        "gemini-4-neon-medium",
-        "gemini-4-hydrogen-high",
-        "gemini-pro-orchestrator",
-    ),
-    "thinking": (
-        "gemini-4-neon-xhigh",
-        "gemini-4-neon-high",
-        "gemini-pro-orchestrator-neon",
-        "gemini-4-carbon-high",
-    ),
-}
-
-_TIER_HEURISTICS: dict[str, tuple[str, ...]] = {
-    "simple": ("hydrogen", "flash", "-low"),
-    "standard": ("carbon", "-medium", "orchestrator"),
-    "thinking": ("neon-xhigh", "neon-high", "neon", "-xhigh", "-high"),
-}
 
 
 def _parse_group_buckets(raw_buckets: Any) -> tuple[dict[str, dict[str, Any]], float | None]:
@@ -120,30 +91,9 @@ def parse_models_output(raw: str) -> list[dict[str, str]]:
     return models
 
 
-def _heuristic_tier_model(tier: str, ids: list[str]) -> str:
-    pool = [item for item in ids if item.startswith("gemini-")] or ids
-    if not pool:
-        return ""
-    for token in _TIER_HEURISTICS.get(tier, _TIER_HEURISTICS["thinking"]):
-        found = next((model_id for model_id in pool if token in model_id), "")
-        if found:
-            return found
-    return pool[0]
-
-
 def resolve_tier_models(models: list[dict[str, str]]) -> dict[str, str]:
-    """Map canonical aidevops tiers (simple/standard/thinking) to live `agy` model slugs."""
-    ids = [entry["id"] for entry in models if entry.get("id")]
-    id_set = set(ids)
-    resolved: dict[str, str] = {}
-    for tier in CANONICAL_TIERS:
-        env_override = os.environ.get(f"AIDEVOPS_AGY_MODEL_{tier.upper()}", "").strip()
-        if env_override and (not id_set or env_override in id_set):
-            resolved[tier] = env_override
-            continue
-        picked = next((cand for cand in _TIER_PREFERENCES[tier] if cand in id_set), "")
-        resolved[tier] = picked or _heuristic_tier_model(tier, ids)
-    return resolved
+    """Map canonical aidevops tiers (simple/standard/thinking) to live Gemini `agy` model slugs."""
+    return resolve_group_tier_models(models, group="gemini")
 
 
 def _unavailable_status(reason: str, installed: bool, binary: str, checked: tuple[str, int]) -> dict[str, Any]:
@@ -207,11 +157,18 @@ def probe_status(
     standard_quota = max(min_quota, env_float("AIDEVOPS_AGY_STANDARD_QUOTA", DEFAULT_STANDARD_QUOTA))
     groups = parse_usage_payload(usage_json)
     models = _probe_models(binary)
+    for grp in groups.values():
+        _, grp_max_tier, _ = compute_recommended_max_tier(
+            grp.get("min_remaining_fraction"), min_quota, standard_quota
+        )
+        grp["recommended_max_tier"] = grp_max_tier
     budget_ok, max_tier, budget_reason = compute_recommended_max_tier(
         (groups.get("gemini") or {}).get("min_remaining_fraction"),
         min_quota,
         standard_quota,
     )
+    gemini_tiers = resolve_group_tier_models(models, group="gemini")
+    third_party_tiers = resolve_group_tier_models(models, group="third_party")
     status: dict[str, Any] = {
         "available": budget_ok,
         "installed": True,
@@ -222,7 +179,8 @@ def probe_status(
         "min_quota_floor": min_quota,
         "standard_quota_threshold": standard_quota,
         "groups": groups,
-        "tier_models": resolve_tier_models(models),
+        "tier_models": gemini_tiers,
+        "tier_models_by_group": {"gemini": gemini_tiers, "third_party": third_party_tiers},
         "models": models,
         "checked_at": checked[0],
         "checked_at_epoch": checked[1],

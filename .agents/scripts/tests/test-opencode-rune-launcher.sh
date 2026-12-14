@@ -108,6 +108,62 @@ test_non_loopback_rejected() {
 	printf '{"url":"http://evil.example.com:4567","password":"%s","pid":%s,"version":"1"}' "$CANARY" "$$" >"${fx}/v2/state/opencode/service.json"
 	out=$(run_launcher "$fx" launch --dir "$fx" 2>&1) || rc=$?
 	if ((rc != 0)) && [[ ! -f "${fx}/rune.out" && "$out" != *"$CANARY"* ]]; then _pass "non-loopback url rejected"; else _fail "non-loopback rc=${rc}"; fi
+
+	# Specific mesh IP (CGNAT) is still refused with actionable guidance.
+	fx=$(setup_fixture mesh "http://100.64.0.5:4567")
+	rc=0
+	printf '{"url":"http://100.64.0.5:4567","password":"%s","pid":%s,"version":"1"}' "$CANARY" "$$" >"${fx}/v2/state/opencode/service.json"
+	out=$(run_launcher "$fx" launch --dir "$fx" 2>&1) || rc=$?
+	if ((rc != 0)) && [[ ! -f "${fx}/rune.out" && "$out" != *"$CANARY"* && "$out" == *"opencode2 service unset hostname"* ]]; then
+		_pass "mesh IP url rejected with actionable guidance"
+	else
+		_fail "mesh IP rc=${rc} out=${out}"
+	fi
+	out=$(run_launcher "$fx" status 2>&1) || true
+	if [[ "$out" == *"service: unsafe (non-loopback url refused"* && "$out" != *"$CANARY"* ]]; then
+		_pass "status reports mesh IP bind as unsafe without password"
+	else
+		_fail "mesh status: ${out}"
+	fi
+	return 0
+}
+
+test_wildcard_normalized_to_loopback() {
+	local fx out
+	fx=$(setup_fixture wildcard4)
+	printf '{"url":"http://0.0.0.0:4567","password":"%s","pid":%s,"version":"2.4.6"}' "$CANARY" "$$" >"${fx}/v2/state/opencode/service.json"
+	run_launcher "$fx" launch --dir "$fx" >/dev/null 2>&1 || true
+	if [[ ! -f "${fx}/start.log" ]] && grep -q 'URL=http://127.0.0.1:4567' "${fx}/rune.out" && grep -q "PW=${CANARY}" "${fx}/rune.out"; then
+		_pass "0.0.0.0 wildcard url normalized to 127.0.0.1"
+	else
+		_fail "0.0.0.0 wildcard handling: $(cat "${fx}/rune.out" 2>/dev/null || true)"
+	fi
+	out=$(run_launcher "$fx" status 2>&1) || true
+	if [[ "$out" == *"url=http://127.0.0.1:4567"* && "$out" != *"$CANARY"* ]]; then
+		_pass "status reports normalized 127.0.0.1 for 0.0.0.0 bind"
+	else
+		_fail "wildcard4 status: ${out}"
+	fi
+
+	fx=$(setup_fixture wildcard6)
+	printf '{"url":"http://[::]:4567","password":"%s","pid":%s,"version":"2.4.6"}' "$CANARY" "$$" >"${fx}/v2/state/opencode/service.json"
+	run_launcher "$fx" launch --dir "$fx" >/dev/null 2>&1 || true
+	if [[ ! -f "${fx}/start.log" ]] && grep -q 'URL=http://\[::1\]:4567' "${fx}/rune.out"; then
+		_pass "[::] wildcard url normalized to [::1]"
+	else
+		_fail "[::] wildcard handling: $(cat "${fx}/rune.out" 2>/dev/null || true)"
+	fi
+
+	# Symlinked service.json is refused (#aidevops:trust-boundary).
+	fx=$(setup_fixture symlink)
+	printf '{"url":"http://127.0.0.1:4567","password":"%s","pid":%s,"version":"2.4.6"}' "$CANARY" "$$" >"${fx}/real-service.json"
+	ln -s "${fx}/real-service.json" "${fx}/v2/state/opencode/service.json"
+	out=$(run_launcher "$fx" status 2>&1) || true
+	if [[ "$out" == *"service: not running"* && "$out" != *"$CANARY"* ]]; then
+		_pass "symlinked service.json refused"
+	else
+		_fail "symlink status: ${out}"
+	fi
 	return 0
 }
 
@@ -251,6 +307,7 @@ main() {
 	test_stale_pid_restarts
 	test_no_start
 	test_non_loopback_rejected
+	test_wildcard_normalized_to_loopback
 	test_dry_run_redacts
 	test_status
 	test_shortcut

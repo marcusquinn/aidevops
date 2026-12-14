@@ -24,6 +24,7 @@ from ._common import acquire_lock, atomic_write_json, release_lock
 
 _REASON_TO_STATUS = {
     "rate_limit": "rate-limited",
+    "quota_exceeded": "rate-limited",
     "auth_error": "auth-error",
     "provider_error": "rate-limited",
 }

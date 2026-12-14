@@ -220,6 +220,11 @@ check_classification \
 	"provider_error" "server_error" "502" "" "trusted_provider"
 
 check_classification \
+	"opencode_400_invalid_request_is_local_error" \
+	'{"type":"error","error":{"name":"APIError","data":{"message":"messages.90.content.0.pdf.source.base64.data: The PDF specified was not valid.","statusCode":400,"isRetryable":false,"responseBody":"{\"type\":\"invalid_request_error\",\"error_code\":\"media_processing_failed\"}"}}}' \
+	"local_error" "" "" "invalid_request_content" "local_runtime"
+
+check_classification \
 	"opencode_403_rate_text_remains_access_denied" \
 	'{"type":"error","error":{"name":"APIError","data":{"message":"Rate limit policy forbids this model","statusCode":403,"isRetryable":false,"responseBody":"denied"}}}' \
 	"access_denied" "access_denied" "403" "" "trusted_provider"
@@ -245,6 +250,18 @@ check_classification \
 	"opencode_v2_provider_auth_permission_denied" \
 	'{"type":"error","error":{"type":"provider.auth","message":"Permission denied"}}' \
 	"auth_error" "auth_error" "401" "" "trusted_provider"
+
+# GH#42911: any top-level OpenCode v2 provider.auth event (including Anthropic
+# 401 x-api-key failures) classifies as auth_error, while quoted tool output stays local_error.
+check_classification \
+	"opencode_v2_provider_auth_x_api_key" \
+	'{"type":"error","error":{"type":"provider.auth","message":"Anthropic error: x-api-key header is required"}}' \
+	"auth_error" "auth_error" "401" "" "trusted_provider"
+
+check_classification \
+	"opencode_v2_provider_auth_in_tool_output_ignored" \
+	'{"type":"tool_use","part":{"state":{"output":"{\"type\":\"error\",\"error\":{\"type\":\"provider.auth\",\"message\":\"x-api-key header is required\"}}"}}}' \
+	"local_error" "" "" "" "default_local"
 
 check_classification \
 	"opencode_v2_provider_other_kind" \
@@ -283,6 +300,47 @@ check_classification \
 	"trusted_opencode_error_log_provider_no_route" \
 	'timestamp=2026-12-11T16:00:00Z level=error providerID=opencode-go message="provider.no-route: Model unavailable: opencode-go/deepseek-v4.1-flash"' \
 	"model_unavailable" "model_unavailable" "404" "" "trusted_provider"
+
+# GH#42875: Codex / ChatGPT usage_limit_reached, provider.quota, usage_not_included,
+# and AI.Error.QuotaExceeded classify as quota_exceeded (429), while untrusted
+# tool output carrying the same strings stays local_error.
+check_classification \
+	"opencode_v2_provider_quota" \
+	'{"type":"error","error":{"type":"provider.quota","message":"The usage limit has been reached","provider":"openai","resets_at":1776042718,"resets_in_seconds":604800}}' \
+	"quota_exceeded" "quota_exceeded" "429" "" "trusted_provider"
+
+check_classification \
+	"opencode_v1_codex_429_usage_limit_reached" \
+	'{"type":"error","error":{"name":"APIError","data":{"message":"The usage limit has been reached","statusCode":429,"isRetryable":false,"responseBody":"{\"error\":{\"type\":\"usage_limit_reached\",\"message\":\"The usage limit has been reached\",\"plan_type\":\"plus\",\"resets_at\":1776042718,\"resets_in_seconds\":604800}}"}}}' \
+	"quota_exceeded" "quota_exceeded" "429" "" "trusted_provider"
+
+check_classification \
+	"opencode_codex_direct_usage_limit_reached" \
+	'{"type":"error","error":{"type":"usage_limit_reached","message":"The usage limit has been reached","plan_type":"plus","resets_at":1776042718,"resets_in_seconds":604800}}' \
+	"quota_exceeded" "quota_exceeded" "429" "" "trusted_provider"
+
+check_classification \
+	"opencode_error_log_ai_error_quota_exceeded" \
+	'timestamp=2026-04-12T01:05:18Z level=error providerID=openai message="AI.Error.QuotaExceeded: The usage limit has been reached"' \
+	"quota_exceeded" "quota_exceeded" "429" "" "trusted_provider"
+
+check_classification \
+	"opencode_codex_usage_not_included_429" \
+	'{"type":"error","error":{"name":"APIError","data":{"message":"Usage not included","statusCode":429,"responseBody":"{\"error\":{\"type\":\"usage_not_included\",\"message\":\"Usage not included in plan\"}}"}}}' \
+	"quota_exceeded" "quota_exceeded" "429" "" "trusted_provider"
+
+check_classification \
+	"opencode_codex_quota_in_tool_output_ignored" \
+	'{"type":"tool_use","part":{"state":{"output":"{\"type\":\"error\",\"error\":{\"type\":\"usage_limit_reached\",\"message\":\"The usage limit has been reached\",\"resets_in_seconds\":604800}}"}}}' \
+	"local_error" "" "" "" "default_local"
+
+check_classification \
+	"opencode_wrapper_name_with_provider_quota_type" \
+	'{"type":"error","error":{"name":"WrapperError","type":"provider.quota","message":"Plan quota reached"}}' \
+	"quota_exceeded" "quota_exceeded" "429" "" "trusted_provider"
+
+assert_eq "quota_exceeded retry class is retryable_infrastructure" "retryable_infrastructure" \
+	"$(_hrff_retry_class_for_reason "quota_exceeded" "0")"
 
 check_classification \
 	"trusted_plaintext_403_model_unavailable_stays_access_denied" \
@@ -563,6 +621,96 @@ check_pool_retry_seconds "short_retry_after" "retry after 120 seconds" "rate_lim
 check_pool_retry_seconds "over_max_retry_after" "retry after 2 days" "rate_limit" "21600"
 check_pool_retry_seconds "auth_error_fallback" "authentication failed" "auth_error" "3600"
 
+# GH#42875: trusted Codex reset-time parsing and uncapped (up to 8d) quota_exceeded pool cooldowns.
+CODEX_RESETS_AT_FILE=$(write_retry_fixture "codex_resets_at" \
+	'{"type":"error","error":{"name":"APIError","data":{"statusCode":429,"responseBody":"{\"error\":{\"type\":\"usage_limit_reached\",\"resets_at\":1776042718,\"resets_in_seconds\":18000}}"}}}')
+assert_eq "parse_retry_after_seconds computes exact resets_at delta" "604800" \
+	"$(parse_retry_after_seconds "$CODEX_RESETS_AT_FILE" "openai" "1775437918")"
+
+CODEX_RESETS_IN_FILE=$(write_retry_fixture "codex_resets_in" \
+	'{"type":"error","error":{"type":"provider.quota","message":"The usage limit has been reached","resets_at":1700000000,"resets_in_seconds":432000}}')
+assert_eq "parse_retry_after_seconds falls back to resets_in_seconds when resets_at is past" "432000" \
+	"$(parse_retry_after_seconds "$CODEX_RESETS_IN_FILE" "openai" "1775437918")"
+
+CODEX_HDR_SECONDARY_FILE=$(write_retry_fixture "codex_hdr_secondary" \
+	'{"type":"error","error":{"name":"APIError","data":{"statusCode":429,"responseHeaders":{"X-Codex-Primary-Used-Percent":"40","X-Codex-Primary-Reset-After-Seconds":"18000","X-Codex-Secondary-Used-Percent":"100","X-Codex-Secondary-Reset-After-Seconds":"432000"},"responseBody":"{\"error\":{\"type\":\"usage_limit_reached\"}}"}}}')
+assert_eq "parse_retry_after_seconds selects exhausted secondary Codex window" "432000" \
+	"$(parse_retry_after_seconds "$CODEX_HDR_SECONDARY_FILE" "openai" "1775437918")"
+
+CODEX_HDR_PRIMARY_FILE=$(write_retry_fixture "codex_hdr_primary" \
+	'{"type":"error","error":{"name":"APIError","data":{"statusCode":429,"responseHeaders":{"X-Codex-Primary-Used-Percent":"100","X-Codex-Primary-Reset-After-Seconds":"18000","X-Codex-Secondary-Used-Percent":"60","X-Codex-Secondary-Reset-After-Seconds":"432000"},"responseBody":"{\"error\":{\"type\":\"usage_limit_reached\"}}"}}}')
+assert_eq "parse_retry_after_seconds selects exhausted primary Codex window" "18000" \
+	"$(parse_retry_after_seconds "$CODEX_HDR_PRIMARY_FILE" "openai" "1775437918")"
+
+CODEX_WINDOW_FILE=$(write_retry_fixture "codex_limit_window" \
+	'{"type":"error","error":{"type":"usage_limit_reached","limit_window_minutes":10080}}')
+assert_eq "parse_retry_after_seconds falls back to limit_window_minutes" "604800" \
+	"$(parse_retry_after_seconds "$CODEX_WINDOW_FILE" "openai" "1775437918")"
+
+CODEX_CAP_FILE=$(write_retry_fixture "codex_cap_8d" \
+	'{"type":"error","error":{"type":"provider.quota","resets_in_seconds":9999999}}')
+assert_eq "parse_retry_after_seconds caps reset duration at 8 days" "691200" \
+	"$(parse_retry_after_seconds "$CODEX_CAP_FILE" "openai" "1775437918")"
+
+CODEX_UNTRUSTED_FILE=$(write_retry_fixture "codex_untrusted_tool" \
+	'{"type":"tool_use","part":{"state":{"output":"{\"resets_in_seconds\":604800,\"retry-after\":99999}"}}}')
+assert_eq "parse_retry_after_seconds ignores untrusted JSONL tool output" "0" \
+	"$(parse_retry_after_seconds "$CODEX_UNTRUSTED_FILE" "openai" "1775437918")"
+
+CODEX_NO_HINT_FILE=$(write_retry_fixture "codex_quota_no_hint" \
+	'{"type":"error","error":{"name":"APIError","data":{"statusCode":429,"responseBody":"{\"error\":{\"type\":\"usage_limit_reached\",\"message\":\"The usage limit has been reached\"}}"}}}')
+assert_eq "parse_retry_after_seconds returns 0 for quota 429 without reset hint" "0" \
+	"$(parse_retry_after_seconds "$CODEX_NO_HINT_FILE" "openai" "1775437918")"
+
+check_pool_retry_seconds "quota_resets_in_7d" \
+	'{"type":"error","error":{"type":"provider.quota","resets_in_seconds":604800}}' \
+	"quota_exceeded" "604800"
+check_pool_retry_seconds "quota_no_hint_fallback" \
+	'{"type":"error","error":{"name":"APIError","data":{"statusCode":429,"responseBody":"{\"error\":{\"type\":\"usage_limit_reached\"}}"}}}' \
+	"quota_exceeded" "3600"
+
+# GH#42875 review-hardening tests: HTTP-date Retry-After, non-finite values,
+# allowlist stream isolation, and end-to-end oauth-pool-helper.sh mark-failure.
+CODEX_HTTP_DATE_FILE=$(write_retry_fixture "codex_retry_after_http_date" \
+	'Retry-After: Mon, 13 Apr 2026 01:11:58 GMT')
+assert_eq "parse_retry_after_seconds parses RFC 9110 HTTP-date Retry-After" "600" \
+	"$(parse_retry_after_seconds "$CODEX_HTTP_DATE_FILE" "openai" "1776042118")"
+
+CODEX_NUM_RETRY_AFTER_FILE=$(write_retry_fixture "codex_retry_after_numeric" \
+	'{"type":"error","error":{"name":"APIError","data":{"statusCode":429,"responseHeaders":{"Retry-After":"240"},"responseBody":"{\"error\":{\"type\":\"usage_limit_reached\"}}"}}}')
+assert_eq "parse_retry_after_seconds parses numeric Retry-After header" "240" \
+	"$(parse_retry_after_seconds "$CODEX_NUM_RETRY_AFTER_FILE" "openai" "1776042118")"
+
+CODEX_INF_FILE=$(write_retry_fixture "codex_inf_value" \
+	'{"type":"error","error":{"type":"provider.quota","resets_in_seconds":"inf"}}')
+assert_eq "parse_retry_after_seconds rejects non-finite inf without crashing" "0" \
+	"$(parse_retry_after_seconds "$CODEX_INF_FILE" "openai" "1776042118")"
+
+CODEX_STREAM_POISON_FILE="$FIXTURE_DIR/codex_stream_poison.jsonl"
+printf '%s\n' \
+	'{"type":"tool_result","content":"{\"resets_in_seconds\":604800}"}' \
+	'{"type":"assistant","error":{"resets_in_seconds":604800}}' \
+	'{"resets_in_seconds":604800}' \
+	'retry after 86400 seconds' \
+	>"$CODEX_STREAM_POISON_FILE"
+assert_eq "parse_retry_after_seconds ignores non-error stream events and raw stdout JSON" "0" \
+	"$(parse_retry_after_seconds "$CODEX_STREAM_POISON_FILE" "openai" "1776042118")"
+
+E2E_POOL_HOME="$FIXTURE_DIR/e2e-pool-home"
+mkdir -p "$E2E_POOL_HOME/.aidevops" "$E2E_POOL_HOME/.local/share/opencode"
+printf '%s\n' '{"openai":[{"email":"codex@example.com","access":"tok-codex","status":"active"}]}' >"$E2E_POOL_HOME/.aidevops/oauth-pool.json"
+printf '%s\n' '{"openai":{"type":"oauth","access":"tok-codex"}}' >"$E2E_POOL_HOME/.local/share/opencode/auth.json"
+E2E_BEFORE_MS=$(python3 -c 'import time; print(int(time.time() * 1000))')
+E2E_MARK_RC=0
+HOME="$E2E_POOL_HOME" XDG_DATA_HOME="$E2E_POOL_HOME/.local/share" \
+	AIDEVOPS_OAUTH_POOL_FILE="$E2E_POOL_HOME/.aidevops/oauth-pool.json" \
+	bash "$SCRIPT_DIR/oauth-pool-helper.sh" mark-failure openai quota_exceeded 604800 >/dev/null 2>&1 || E2E_MARK_RC=$?
+assert_eq "oauth-pool-helper.sh mark-failure accepts quota_exceeded end-to-end" "0" "$E2E_MARK_RC"
+assert_eq "oauth-pool-helper.sh mark-failure sets rate-limited status for quota_exceeded" "rate-limited" \
+	"$(jq -r '.openai[0].status' "$E2E_POOL_HOME/.aidevops/oauth-pool.json")"
+assert_eq "oauth-pool-helper.sh mark-failure preserves 7-day quota_exceeded cooldown" "true" \
+	"$(jq -r --argjson before "$E2E_BEFORE_MS" '(.openai[0].cooldownUntil - $before) >= 604790000' "$E2E_POOL_HOME/.aidevops/oauth-pool.json")"
+
 OUTCOME_FILE="$FIXTURE_DIR/prrts.outcome"
 _WORKER_EXTERNAL_OUTCOME_FILE="$OUTCOME_FILE"
 _WORKER_EXTERNAL_OUTCOME_ID="dispatch-29376"
@@ -629,6 +777,17 @@ assert_eq "profile helper incompatibility is not counted as a fast-fail" "absent
 _report_failure_to_fast_fail "issue-owner-repo-909" "runtime_config_invalid" "" >/dev/null 2>&1
 assert_eq "runtime config invalid is not counted as a fast-fail" "absent" \
 	"$(jq -r 'if has("owner/repo/909") then "present" else "absent" end' "$FF_STATE")"
+# GH#42911: provider/account-scoped failures and rate limits never accrue per-issue
+# fast-fail counters or trigger tier escalation.
+ESCALATE_CALLS=0
+escalate_issue_tier() { ESCALATE_CALLS=$((ESCALATE_CALLS + 1)); return 0; }
+for provider_reason in auth_error quota_exceeded access_denied model_unavailable rate_limit rate_limit_fast; do
+	_report_failure_to_fast_fail "issue-owner-repo-910" "$provider_reason" "" >/dev/null 2>&1
+done
+assert_eq "provider/account outages are not counted in worker fast-fail" "absent" \
+	"$(jq -r 'if has("owner/repo/910") then "present" else "absent" end' "$FF_STATE")"
+assert_eq "provider/account outages do not trigger tier escalation" "0" "$ESCALATE_CALLS"
+escalate_issue_tier() { return 0; }
 _report_failure_to_fast_fail "issue-owner-repo-904" "local_error" "" >/dev/null 2>&1
 assert_eq "local_error control is still counted as a fast-fail" "present" \
 	"$(jq -r 'if has("owner/repo/904") then "present" else "absent" end' "$FF_STATE")"

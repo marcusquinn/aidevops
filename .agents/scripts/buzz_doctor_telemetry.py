@@ -8,19 +8,23 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import sqlite3
 import stat
 import time
 from typing import Any
 
+from buzz_doctor_v2_telemetry import (
+    HIGH_ERROR_MIN_CALLS,  # noqa: F401
+    HIGH_ERROR_RATE_THRESHOLD,  # noqa: F401
+    HIGH_POLICY_BLOCK_THRESHOLD,  # noqa: F401
+    POLICY_BLOCK_RE,  # noqa: F401
+    classify_tool_status as _classify_status,
+    empty_v2_summary,
+    is_anomalous_tool_counts as _is_anomalous_shard,
+    scan_v2_shared_db,
+)
 from buzz_doctor_worktrees import expand_path
-from opencode_db_compat import extract_v2_tool_calls, parse_json_dict, table_columns
-
-POLICY_BLOCK_RE = re.compile(r"(?:^|\n|\b)BLOCKED(?:\s+by\b|\s*:)", re.IGNORECASE)
-HIGH_ERROR_RATE_THRESHOLD = 0.30
-HIGH_ERROR_MIN_CALLS = 5
-HIGH_POLICY_BLOCK_THRESHOLD = 3
+from opencode_db_compat import extract_v2_tool_calls, parse_json_dict, table_columns, v2_db_path
 
 
 def _parse_tool_state(raw_data: Any) -> dict[str, Any] | None:
@@ -32,15 +36,6 @@ def _parse_tool_state(raw_data: Any) -> dict[str, Any] | None:
         return None
     state = part.get("state") if isinstance(part, dict) else None
     return state if isinstance(state, dict) else None
-
-
-def _classify_status(status: Any, error_text: str) -> tuple[int, int, int]:
-    if status == "completed":
-        return 1, 0, 0
-    if status == "error":
-        blocked = 1 if POLICY_BLOCK_RE.search(error_text) else 0
-        return 1, 1, blocked
-    return 0, 0, 0
 
 
 def _classify_tool_part(raw_data: Any) -> tuple[int, int, int]:
@@ -102,28 +97,12 @@ def _scan_shard_db(db_path: Path, cutoff_ms: int) -> tuple[int, int, int]:
             conn.close()
 
 
-def _is_anomalous_shard(total: int, failed: int, blocked: int) -> bool:
-    if blocked >= HIGH_POLICY_BLOCK_THRESHOLD:
-        return True
-    return total >= HIGH_ERROR_MIN_CALLS and (failed / total) >= HIGH_ERROR_RATE_THRESHOLD
-
-
-def check_shard_telemetry(home: Path, window_hours: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    work_dir = expand_path(
-        os.environ.get("AIDEVOPS_WORK_DIR", str(home / ".aidevops" / ".agent-workspace" / "work"))
-    )
-    interactive_root = work_dir / "opencode-interactive"
-    stats: dict[str, Any] = {
-        "shards_scanned": 0,
-        "window_hours": window_hours,
-        "tool_calls": 0,
-        "tool_errors": 0,
-        "policy_blocks": 0,
-    }
-    if not interactive_root.is_dir():
-        return [], stats
-    cutoff_ms = int((time.time() - window_hours * 3600) * 1000)
+def _scan_v1_shards(
+    interactive_root: Path, cutoff_ms: int, window_hours: int, stats: dict[str, Any]
+) -> list[dict[str, Any]]:
     findings: list[dict[str, Any]] = []
+    if not interactive_root.is_dir():
+        return findings
     for shard_dir in sorted(interactive_root.glob("buzz-*")):
         db_path = shard_dir / "opencode" / "opencode.db"
         if not db_path.is_file() or db_path.is_symlink():
@@ -147,6 +126,48 @@ def check_shard_telemetry(home: Path, window_hours: int) -> tuple[list[dict[str,
                     "action": "Review recent tool refusals in this Buzz agent shard",
                 }
             )
+    return findings
+
+
+def _merge_v2_summary(stats: dict[str, Any], v2_summary: dict[str, Any]) -> None:
+    for key in (
+        "v2_db_scanned",
+        "v2_sessions_scanned",
+        "v2_assistant_turns",
+        "v2_instruction_reloads",
+        "v2_input_tokens",
+        "v2_members",
+    ):
+        stats[key] = v2_summary[key]
+    stats["tool_calls"] += v2_summary["tool_calls"]
+    stats["tool_errors"] += v2_summary["tool_errors"]
+    stats["policy_blocks"] += v2_summary["policy_blocks"]
+
+
+def check_shard_telemetry(
+    home: Path,
+    window_hours: int,
+    worktrees: list[str] | None = None,
+    member_by_worktree: dict[str, str] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    work_dir = expand_path(
+        os.environ.get("AIDEVOPS_WORK_DIR", str(home / ".aidevops" / ".agent-workspace" / "work"))
+    )
+    stats: dict[str, Any] = {
+        "shards_scanned": 0,
+        "window_hours": window_hours,
+        "tool_calls": 0,
+        "tool_errors": 0,
+        "policy_blocks": 0,
+        **empty_v2_summary(),
+    }
+    cutoff_ms = int((time.time() - window_hours * 3600) * 1000)
+    findings = _scan_v1_shards(work_dir / "opencode-interactive", cutoff_ms, window_hours, stats)
+    v2_db = v2_db_path(home)
+    if v2_db is not None and worktrees:
+        v2_findings, v2_summary = scan_v2_shared_db(home, v2_db, window_hours, worktrees, member_by_worktree)
+        findings.extend(v2_findings)
+        _merge_v2_summary(stats, v2_summary)
     return findings, stats
 
 

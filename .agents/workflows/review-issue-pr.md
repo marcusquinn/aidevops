@@ -136,6 +136,7 @@ The reviewer owns the technical decision. Trace the root cause far enough to sel
 - **Wrong-direction or high-churn PR**: recommend a replacement implementation against the root cause and close the old PR as superseded after the replacement lands. Do not keep both paths open.
 - **External repo or unwritable branch**: provide a complete patch plan in one review. Request changes only when repository authority prevents direct repair, and never end with “would you” or an open design question.
 - **Questions are exceptional**: ask only for decision-critical facts unavailable from code, tests, history, logs, or documented behaviour. Taste, scope preference, and implementation choice belong to the reviewer/maintainer.
+- **Decline trigger & underlying-friction check (GH#42922)**: after confirming a `Decline` (works as designed, workflow-strategy change, or wrong-direction patch), spend one bounded check asking *why* the reporter's aidevops hit the friction or filed the issue. Keep the `Decline` verdict intact and never turn a workflow-strategy change into a narrower hold, flag, or guidance route (`reference/workflow-strategy.md`), but surface or file any separate valid framework defect that triggered the report (for example: stale docs contradicting live config, a config hook clobbering a local override, a missing pre-handoff verification check, or a missing filing guard).
 
 `Request Changes` is a PR state, not an issue-triage holding pattern. Never leave a valid issue in `needs-maintainer-review` merely because its current PR needs corrections.
 

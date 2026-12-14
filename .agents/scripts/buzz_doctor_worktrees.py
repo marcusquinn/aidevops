@@ -7,11 +7,13 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 from typing import Any
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+BUZZ_BRANCH_RE = re.compile(r"^\[buzz/([^/\]]+)/([^/\]]+)\]$")
 
 
 def expand_path(raw: str) -> Path:
@@ -104,6 +106,29 @@ def parse_worktree_status(stdout: str) -> tuple[list[dict[str, Any]], list[str],
             findings.append(finding)
         has_unlocked = has_unlocked or is_unlocked
     return findings, worktrees, has_unlocked
+
+
+def parse_worktree_members(stdout: str) -> dict[str, str]:
+    """Map canonical Buzz worktree paths to normalized member labels (<role>-<host>)."""
+    members: dict[str, str] = {}
+    for raw_line in stdout.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith(("Buzz agent worktree base:", "Summary:")):
+            continue
+        parts = line.split(None, 3)
+        if len(parts) < 4:
+            continue
+        _, wt_path, branch, _ = parts
+        if not wt_path.startswith("/") or branch == "[unregistered]":
+            continue
+        match = BUZZ_BRANCH_RE.match(branch)
+        member = f"{match.group(2)}-{match.group(1)}".lower() if match else Path(wt_path).name
+        try:
+            canonical = os.path.realpath(wt_path)
+        except OSError:
+            canonical = wt_path
+        members[canonical] = member
+    return members
 
 
 def _query_reuse_status(registry: Path, state_dir: Path, worktree: str) -> dict[str, Any] | None:

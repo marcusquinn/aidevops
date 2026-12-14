@@ -18,6 +18,7 @@ if _LIB_DIR not in sys.path:
 from opencode_v2_credential_io import (  # noqa: E402
     CredentialPaths,
     connect_api_key,
+    describe_loopback_service_error,
     fetch_v2_integrations,
     load_loopback_service,
     load_v1_api_key,
@@ -155,7 +156,7 @@ def _run_live_migrate(
         return _print_dry_run(api_targets, missing_by_id, report)
     service = load_loopback_service(paths.service_json)
     if service is None or not report["service_online"]:
-        print("V2 service is offline or not on loopback; start opencode2 before migrating API keys.", file=sys.stderr)
+        print(describe_loopback_service_error(paths.service_json, "migrating API keys"), file=sys.stderr)
         return 1
     migratable = [pid for pid in api_targets if missing_by_id[pid]["supports_key"] is not False]
     if not migratable or (not args.yes and not _confirm_migration(migratable)):

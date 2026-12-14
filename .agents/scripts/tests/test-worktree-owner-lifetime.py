@@ -105,6 +105,14 @@ class CreationProducerTests(unittest.TestCase):
             (source / ".agents/scripts").mkdir(parents=True)
             (source / ".agents/scripts/version-manager.sh").touch()
             command(git, "-C", repo, "tag", "v1.0.0")
+            # GH#42833: release worktree preparation requires repo in repos.json cleanup scope.
+            (home / ".config/aidevops").mkdir(parents=True, exist_ok=True)
+            (home / ".config/aidevops/repos.json").write_text(json.dumps({
+                "initialized_repos": [{
+                    "slug": "fixture/repo", "path": str(repo),
+                    "pulse": False, "maintenance": False, "local_only": False,
+                }],
+            }), encoding="utf-8")
             script = ('source "$1/full-loop-release-helper.sh" help >/dev/null; '
                       '_full_loop_release_prepare_control_worktree "$2/repo" || exit 1; '
                       '_full_loop_release_prepare_tag_worktree v1.0.0 || exit 1; '

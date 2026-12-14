@@ -800,6 +800,8 @@ _resolve_runtime_testing_level() {
 	if [[ "$requires_runtime" -eq 1 ]] &&
 		[[ "$testing_level" != "$_full_loop_runtime_verified_marker" && "$testing_level" != "$_full_loop_runtime_pending_marker" ]]; then
 		print_error "${runtime_risk} runtime risk requires ${_full_loop_runtime_verified_marker} evidence; PR body generation blocked."
+		print_error "Try an existing isolated runtime first: exercise the real command on success and rejection. Record what ran and what was isolated. Syntax, mocks of changed logic or a dry run alone are insufficient."
+		print_error "No production access is granted. Keep the hold for any unverified requirement, including authentication, permissions or live integration."
 		print_error "If this runner cannot exercise the change, rerun with --testing-level ${_full_loop_runtime_pending_marker} --testing \"<why, and what was verified>\": the PR opens under hold-for-review for a verifier. Never bypass commit-and-pr."
 		return 1
 	fi

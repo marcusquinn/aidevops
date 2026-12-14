@@ -633,6 +633,34 @@ fast_fail_record() {
 	return 0
 }
 
+_ff_record_skip_reason() {
+	local issue_number="$1"
+	local repo_slug="$2"
+	local reason="$3"
+
+	# Pre-launch/preflight failures do not prove a worker reached the brief.
+	if declare -F _worker_failure_reason_is_launch_preflight >/dev/null 2>&1 &&
+		_worker_failure_reason_is_launch_preflight "$reason"; then
+		echo "[pulse-wrapper] fast_fail_record: #${issue_number} (${repo_slug}) skipped launch/preflight reason=${reason}" >>"$LOGFILE"
+		return 0
+	fi
+	if declare -F _worker_failure_reason_is_completion_infrastructure >/dev/null 2>&1 &&
+		_worker_failure_reason_is_completion_infrastructure "$reason"; then
+		printf '[pulse-wrapper] fast_fail_record: #%s (%s) skipped completion infrastructure reason=%s\n' \
+			"$issue_number" "$repo_slug" "$reason" >>"$LOGFILE"
+		return 0
+	fi
+	# GH#42911: provider/account-scoped failures rely on provider backoff rather
+	# than accruing per-issue HARD STOP counters or tier escalation.
+	if declare -F _fast_fail_reason_is_provider_outage >/dev/null 2>&1 &&
+		_fast_fail_reason_is_provider_outage "$reason"; then
+		printf '[pulse-wrapper] fast_fail_record: #%s (%s) skipped provider/account outage reason=%s\n' \
+			"$issue_number" "$repo_slug" "$reason" >>"$LOGFILE"
+		return 0
+	fi
+	return 1
+}
+
 _fast_fail_record_locked() {
 	local issue_number="$1"
 	local repo_slug="$2"
@@ -643,22 +671,8 @@ _fast_fail_record_locked() {
 	[[ "$issue_number" =~ ^[0-9]+$ ]] || return 0
 	[[ -n "$repo_slug" ]] || return 0
 
-	# Pre-launch/preflight failures (for example worker_launch_rc_2 and canary
-	# preflight aborts) do not prove a worker reached the issue brief. Keep them
-	# out of the per-issue fast-fail state so they cannot cascade into no_work or
-	# stale_timeout circuit-breaker trips.
-	if declare -F _worker_failure_reason_is_launch_preflight >/dev/null 2>&1; then
-		if _worker_failure_reason_is_launch_preflight "$reason"; then
-			echo "[pulse-wrapper] fast_fail_record: #${issue_number} (${repo_slug}) skipped launch/preflight reason=${reason}" >>"$LOGFILE"
-			return 0
-		fi
-	fi
-	if declare -F _worker_failure_reason_is_completion_infrastructure >/dev/null 2>&1; then
-		if _worker_failure_reason_is_completion_infrastructure "$reason"; then
-			printf '[pulse-wrapper] fast_fail_record: #%s (%s) skipped completion infrastructure reason=%s\n' \
-				"$issue_number" "$repo_slug" "$reason" >>"$LOGFILE"
-			return 0
-		fi
+	if _ff_record_skip_reason "$issue_number" "$repo_slug" "$reason"; then
+		return 0
 	fi
 
 	local key="" now="" state=""
@@ -841,7 +855,7 @@ _fast_fail_age_out_locked() {
 	# stranded behind stale runtime failures for a full operator cycle.
 	local age_out_secs="${FAST_FAIL_AGE_OUT_SECONDS:-3600}"
 	case "${existing_reason}:${existing_crash_type}" in
-	no_worker_process:* | worker_noop_zero_output:* | rate_limit*:* | backoff:* | stale_timeout:no_work)
+	no_worker_process:* | worker_noop_zero_output:* | rate_limit*:* | backoff:* | provider_error:* | auth_error:* | quota_exceeded:* | access_denied:* | model_unavailable:* | stale_timeout:no_work)
 		age_out_secs="${FAST_FAIL_INFRA_AGE_OUT_SECONDS:-900}"
 		;;
 	esac
@@ -861,7 +875,7 @@ _fast_fail_age_out_locked() {
 	# other repeated failures become structurally blocked and consolidated.
 	if [[ "$new_reset_count" -gt "$max_resets" ]]; then
 		case "$existing_reason" in
-		rate_limit* | backoff)
+		rate_limit* | backoff | auth_error | quota_exceeded | access_denied | model_unavailable)
 			new_reset_count="$max_resets"
 			echo "[pulse-wrapper] fast_fail_age_out: #${issue_number} (${repo_slug}) reached ${max_resets} capacity resets — retaining bounded automatic recovery" >>"$LOGFILE"
 			;;
@@ -970,7 +984,7 @@ fast_fail_is_skipped() {
 	if [[ "$existing_count" -ge "$FAST_FAIL_SKIP_THRESHOLD" ]]; then
 		echo "[pulse-wrapper] fast_fail_is_skipped: #${issue_number} (${repo_slug}) HARD STOP count=${existing_count}>=${FAST_FAIL_SKIP_THRESHOLD}" >>"$LOGFILE"
 		case "$existing_reason" in
-		rate_limit* | backoff) ;;
+		rate_limit* | backoff | auth_error | quota_exceeded | access_denied | model_unavailable) ;;
 		*)
 			if [[ "$consolidation_routed" != "true" ]]; then
 				_ff_route_terminal_consolidation "$issue_number" "$repo_slug" \

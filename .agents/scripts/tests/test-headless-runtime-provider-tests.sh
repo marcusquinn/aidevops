@@ -252,6 +252,101 @@ test_failure_classifier_distinguishes_anthropic_credit_exhaustion() {
 	return 0
 }
 
+test_codex_quota_exhaustion_backoff_and_watchdog() {
+	local future_epoch="" expected_iso=""
+	future_epoch=$(($(date -u '+%s') + 604800))
+	expected_iso=$(date -u -d "@${future_epoch}" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || date -u -r "$future_epoch" '+%Y-%m-%dT%H:%M:%SZ')
+
+	clear_provider_backoff "openai"
+	clear_provider_backoff "openai/gpt-5.4"
+
+	# 1) Normal failure after activity must NOT enter exit-81 continuation and
+	#    must record provider-level backoff for openai matching resets_at.
+	local output_file="${TEST_ROOT}/codex-quota-normal.out"
+	printf '%s\n' \
+		'{"type":"text","sessionID":"ses_42875","text":"working on task"}' \
+		"{\"type\":\"error\",\"error\":{\"name\":\"APIError\",\"data\":{\"statusCode\":429,\"responseBody\":\"{\\\"error\\\":{\\\"type\\\":\\\"usage_limit_reached\\\",\\\"message\\\":\\\"The usage limit has been reached\\\",\\\"resets_at\\\":${future_epoch}}}\"}}}" \
+		>"$output_file"
+	_run_result_label=""
+	_run_failure_reason=""
+	_run_should_retry=0
+	local status=0
+	_handle_run_result 1 "$output_file" "worker" "openai" "issue-42875" "openai/gpt-5.4" || status=$?
+	local row="" model_row=""
+	row=$(db_query "SELECT provider || '|' || reason || '|' || retry_after FROM provider_backoff WHERE provider = 'openai';")
+	model_row=$(db_query "SELECT provider FROM provider_backoff WHERE provider = 'openai/gpt-5.4';")
+	if [[ "$status" -eq 1 && "$_run_failure_reason" == "quota_exceeded" && "$row" == "openai|quota_exceeded|${expected_iso}" && -z "$model_row" ]]; then
+		print_result "Codex usage_limit_reached skips exit-81 and records exact provider-level resets_at backoff" 0
+	else
+		print_result "Codex usage_limit_reached skips exit-81 and records exact provider-level resets_at backoff" 1 \
+			"status=$status reason=${_run_failure_reason:-<empty>} row=${row:-<empty>} expected=openai|quota_exceeded|${expected_iso} model_row=${model_row:-<empty>}"
+	fi
+
+	# 2) Watchdog timeout (exit 124) after activity must NOT enter exit-78
+	#    continuation when output shows provider.quota; must record provider backoff.
+	clear_provider_backoff "openai"
+	local wd_output_file="${TEST_ROOT}/codex-quota-watchdog.out"
+	printf '%s\n' \
+		'{"type":"text","sessionID":"ses_42875_wd","text":"working before stall"}' \
+		"{\"type\":\"error\",\"error\":{\"type\":\"provider.quota\",\"message\":\"The usage limit has been reached\",\"resets_at\":${future_epoch}}}" \
+		>"$wd_output_file"
+	_run_result_label=""
+	_run_failure_reason=""
+	status=0
+	_handle_run_result 124 "$wd_output_file" "worker" "openai" "issue-42875-wd" "openai/gpt-5.4" || status=$?
+	row=$(db_query "SELECT provider || '|' || reason || '|' || retry_after FROM provider_backoff WHERE provider = 'openai';")
+	if [[ "$status" -eq 124 && "$_run_failure_reason" == "quota_exceeded" && "$row" == "openai|quota_exceeded|${expected_iso}" ]]; then
+		print_result "watchdog exit-124 on provider.quota skips exit-78 and records provider-level backoff" 0
+	else
+		print_result "watchdog exit-124 on provider.quota skips exit-78 and records provider-level backoff" 1 \
+			"status=$status reason=${_run_failure_reason:-<empty>} row=${row:-<empty>}"
+	fi
+
+	# 3) Fast rate-limit monitor (exit 80) on usage_limit_reached must record
+	#    provider-level quota_exceeded backoff (not model-level rate_limit).
+	clear_provider_backoff "openai"
+	clear_provider_backoff "openai/gpt-5.4"
+	local fast_output="${TEST_ROOT}/codex-quota-fast.out"
+	local fast_sentinel="${TEST_ROOT}/codex-quota-fast.rate_limit_fast"
+	printf '%s\n' "{\"type\":\"error\",\"error\":{\"type\":\"usage_limit_reached\",\"message\":\"The usage limit has been reached\",\"resets_at\":${future_epoch}}}" >"$fast_output"
+	: >"$fast_sentinel"
+	local fast_status=0
+	(
+		role="worker"
+		session_key="issue-42875-fast"
+		provider="openai"
+		selected_model="openai/gpt-5.4"
+		output_file="$fast_output"
+		_rl_fast_sentinel="$fast_sentinel"
+		permission_request_file=""
+		resource_sampler_pid=""
+		start_ms="0"
+		metric_work_dir="$TEST_ROOT"
+		_metric_kill_reason="natural"
+		_hrw_reconcile_session_permission_blockers() { return 0; }
+		append_runtime_metric() { return 0; }
+		_finish_run_attempt_rate_limit_fast
+	) || fast_status=$?
+	row=$(db_query "SELECT provider || '|' || reason || '|' || retry_after FROM provider_backoff WHERE provider = 'openai';")
+	model_row=$(db_query "SELECT provider FROM provider_backoff WHERE provider = 'openai/gpt-5.4';")
+	if [[ "$fast_status" -eq 80 && "$row" == "openai|quota_exceeded|${expected_iso}" && -z "$model_row" ]]; then
+		print_result "fast rate-limit monitor records provider-level quota_exceeded backoff for Codex usage limit" 0
+	else
+		print_result "fast rate-limit monitor records provider-level quota_exceeded backoff for Codex usage limit" 1 \
+			"status=$fast_status row=${row:-<empty>} model_row=${model_row:-<empty>}"
+	fi
+	local derived_evidence=""
+	derived_evidence=$(_derive_worker_failure_evidence "quota_exceeded" "1" "0" "natural" "quota_exceeded")
+	if [[ "$derived_evidence" == "$(printf 'provider_quota_exceeded\trotate_provider_or_wait_for_reset')" ]]; then
+		print_result "_derive_worker_failure_evidence maps quota_exceeded to provider_quota_exceeded" 0
+	else
+		print_result "_derive_worker_failure_evidence maps quota_exceeded to provider_quota_exceeded" 1 \
+			"got=${derived_evidence:-<empty>}"
+	fi
+	clear_provider_backoff "openai"
+	return 0
+}
+
 test_service_interruption_candidate_uses_separate_path() {
 	local output_file="${TEST_ROOT}/service-interruption.out"
 	printf '%s\n' '{"type":"text","sessionID":"ses_23037","text":"editing files"}' 'OpenAI 503 service unavailable after tool activity' >"$output_file"

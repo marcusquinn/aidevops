@@ -756,6 +756,13 @@ _dispatch_record_nonzero_dispatch_result() {
 			_dispatch_stats_increment_candidate_failed "issue_metadata_unavailable"
 			return 0
 		fi
+		# GH#42859: an unverifiable PR-target lookup is transient lookup
+		# pressure, not a PR target; the candidate retries next cycle.
+		if [[ "$recent_lines" == *"reason=pr_lookup_uncertain signal=transient"* ]]; then
+			echo "[pulse-wrapper] Dispatch_max: #${issue_number} (${repo_slug}) pre-launch failure reason=pr_lookup_uncertain transient=true" >>"$LOGFILE"
+			_dispatch_stats_increment_candidate_failed "pr_lookup_uncertain"
+			return 0
+		fi
 		_dispatch_stats_increment "dispatch_candidate_noop"
 		return 0
 	fi

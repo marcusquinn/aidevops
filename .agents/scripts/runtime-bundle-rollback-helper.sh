@@ -723,6 +723,7 @@ _runtime_bundle_rollback_execute() {
 
 	_RUNTIME_BUNDLE_TRANSACTION_MUTATED=false
 	_runtime_bundle_refresh_stable_opencode_v2_plugin "$target_root"
+	_runtime_bundle_refresh_stable_opencode_v2_framework_guide "$target_root"
 	aidevops_runtime_transition_lock_release
 	trap - EXIT
 	_runtime_bundle_rollback_info "Rolled back the active runtime bundle from $source_id ($source_version) to $target_id ($target_version)."
@@ -763,6 +764,62 @@ _runtime_bundle_refresh_stable_opencode_v2_plugin() {
 		else
 			rm -f "$tmp_file"
 		fi
+	fi
+	return 0
+}
+
+_runtime_bundle_guide_sha256() {
+	local file="$1"
+	if command -v shasum >/dev/null 2>&1; then
+		shasum -a 256 "$file" 2>/dev/null | awk '{print $1}'
+	elif command -v sha256sum >/dev/null 2>&1; then
+		sha256sum "$file" 2>/dev/null | awk '{print $1}'
+	else
+		return 1
+	fi
+	return 0
+}
+
+# GH#42862: keep <v2-config>/opencode/AGENTS.md in sync across rollbacks without
+# symlinking into versioned bundle paths or overwriting user-authored files.
+_runtime_bundle_refresh_stable_opencode_v2_framework_guide() {
+	local target_agents_root="$1"
+	local v2_root="${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}"
+	local v2_cfg_home="${AIDEVOPS_OPENCODE_V2_CONFIG_HOME:-${v2_root}/config}"
+	local v2_cfg_dir="${AIDEVOPS_OPENCODE_V2_CONFIG_DIR:-${v2_cfg_home}/opencode}"
+	local guide_src="${target_agents_root}/AGENTS.md"
+	local guide_dst="${v2_cfg_dir}/AGENTS.md"
+	local hash_file="${v2_cfg_dir}/.AGENTS.md.aidevops-sha256"
+	local current_target="" src_sha="" dst_sha="" recorded_sha="" tmp_file="" tmp_hash=""
+
+	[[ -f "$guide_src" && -d "$v2_cfg_dir" ]] || return 0
+	src_sha=$(_runtime_bundle_guide_sha256 "$guide_src" 2>/dev/null || true)
+	if [[ -L "$guide_dst" ]]; then
+		current_target=$(readlink "$guide_dst" 2>/dev/null || true)
+		[[ "$current_target" == "${HOME}/.aidevops/"* ]] || return 0
+	elif [[ -e "$guide_dst" ]]; then
+		[[ -f "$guide_dst" ]] || return 0
+		if cmp -s "$guide_src" "$guide_dst"; then
+			return 0
+		fi
+		if [[ -f "$hash_file" && ! -L "$hash_file" ]]; then
+			IFS= read -r recorded_sha <"$hash_file" || recorded_sha=""
+		fi
+		dst_sha=$(_runtime_bundle_guide_sha256 "$guide_dst" 2>/dev/null || true)
+		[[ -n "$recorded_sha" && -n "$dst_sha" && "$dst_sha" == "$recorded_sha" ]] || return 0
+	fi
+	tmp_file=$(mktemp "${v2_cfg_dir}/.AGENTS.md.XXXXXX") || return 0
+	if cp "$guide_src" "$tmp_file" && chmod 644 "$tmp_file" && mv -f "$tmp_file" "$guide_dst"; then
+		if [[ -n "$src_sha" ]]; then
+			tmp_hash=$(mktemp "${v2_cfg_dir}/.AGENTS.md.sha256.XXXXXX") || return 0
+			if printf '%s\n' "$src_sha" >"$tmp_hash" && chmod 644 "$tmp_hash" && mv -f "$tmp_hash" "$hash_file"; then
+				:
+			else
+				rm -f "$tmp_hash"
+			fi
+		fi
+	else
+		rm -f "$tmp_file"
 	fi
 	return 0
 }

@@ -329,6 +329,29 @@ else
 		"expected count=0, got count=${result_count}"
 fi
 
+# GH#42911: provider_error hard stops use the shorter infra age-out threshold,
+# and legacy auth_error/quota_exceeded entries retain bounded recovery past ceiling.
+_write_ff_entry "110" "6" "20" "0" "provider_error" ""
+fast_fail_age_out "110" "test/repo" 2>/dev/null || true
+result_count=$(jq -r '."test/repo/110".count // -1' "$FAST_FAIL_STATE_FILE" 2>/dev/null) || result_count="-1"
+if [[ "$result_count" == "0" ]]; then
+	pass "provider_error HARD STOP uses shorter infra age-out threshold"
+else
+	fail "provider_error HARD STOP uses shorter infra age-out threshold" \
+		"expected count=0, got count=${result_count}"
+fi
+
+: >"$GH_CALLS"
+_write_ff_entry "111" "6" "20" "3" "auth_error" ""
+fast_fail_age_out "111" "test/repo" 2>/dev/null || true
+result_count=$(jq -r '."test/repo/111".count // -1' "$FAST_FAIL_STATE_FILE" 2>/dev/null) || result_count="-1"
+if [[ "$result_count" == "0" ]] && ! grep -q 'status:blocked\|set_issue_status 111 test/repo blocked' "$GH_CALLS"; then
+	pass "legacy auth_error HARD STOP retains bounded recovery instead of status:blocked"
+else
+	fail "legacy auth_error HARD STOP retains bounded recovery instead of status:blocked" \
+		"count=${result_count} gh_calls=$(cat "$GH_CALLS")"
+fi
+
 # =============================================================================
 # Assertions 11-13 — terminal fast-fail consolidation routing and dedup
 # =============================================================================
@@ -375,6 +398,22 @@ if [[ "$CONSOLIDATION_CALLS" -eq 0 ]]; then
 else
 	fail "rate-limit hard stop does not consolidate issue scope" \
 		"calls=${CONSOLIDATION_CALLS} payload=${LAST_CONSOLIDATION}"
+fi
+
+# GH#42911: repeated auth_error and quota_exceeded calls never HARD STOP or consolidate.
+CONSOLIDATION_CALLS=0
+printf '{}\n' >"$FAST_FAIL_STATE_FILE"
+for _ in 1 2 3 4 5; do
+	fast_fail_record "112" "test/repo" "auth_error" "anthropic" "" 2>/dev/null || true
+	fast_fail_record "112" "test/repo" "quota_exceeded" "openai" "" 2>/dev/null || true
+done
+skip_outage_rc=0
+fast_fail_is_skipped "112" "test/repo" 2>/dev/null || skip_outage_rc=$?
+if [[ "$skip_outage_rc" -eq 1 && "$CONSOLIDATION_CALLS" -eq 0 ]] && jq -e 'has("test/repo/112") | not' "$FAST_FAIL_STATE_FILE" >/dev/null 2>&1; then
+	pass "provider auth/quota failures never accrue HARD STOP or consolidation"
+else
+	fail "provider auth/quota failures never accrue HARD STOP or consolidation" \
+		"skip_rc=${skip_outage_rc} calls=${CONSOLIDATION_CALLS} state=$(cat "$FAST_FAIL_STATE_FILE")"
 fi
 
 # =============================================================================

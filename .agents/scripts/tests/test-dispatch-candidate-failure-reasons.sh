@@ -35,6 +35,10 @@ assert_reason 'review-followup exemption: skipping historical ever-NMR check (GH
 assert_reason 'skipping historical ever-NMR check for bot-generated cleanup issue (GH#18648)' 'unclassified_signal'
 assert_reason 'DISPATCH_BLOCK_REASON reason=blocked_by_native_lookup_unavailable signal=native blockedBy lookup unavailable and no body blocked-by markers found' 'blocked_by_native_lookup_unavailable'
 assert_reason 'PR_LOOKUP_RESULT=uncertain reason=timeout scope=open_siblings' 'pr_lookup_uncertain'
+# GH#42859: an unverifiable PR-target lookup is transient, never a PR target.
+assert_reason 'Dispatch blocked for #42859 in marcusquinn/aidevops: unable to verify target is not a pull request (GH#22948, rc=2)' 'pr_lookup_uncertain'
+assert_reason 'DISPATCH_BLOCK_REASON reason=pr_lookup_uncertain signal=transient issue=#42859 repo=marcusquinn/aidevops' 'pr_lookup_uncertain'
+assert_reason 'DISPATCH_BLOCK_REASON reason=pr_target_not_dispatchable signal=pr_target_not_dispatchable issue=#4849 repo=exampleorg/examplerepo' 'pr_target_not_dispatchable'
 # GH#33524: metadata fetch failures are classified, not unclassified_signal.
 assert_reason 'DISPATCH_BLOCK_REASON reason=issue_metadata_unavailable signal=transient issue=#33524 repo=marcusquinn/aidevops' 'issue_metadata_unavailable'
 assert_reason 'Dispatch blocked for #33524 in marcusquinn/aidevops: unable to load issue metadata' 'issue_metadata_unavailable'
@@ -559,6 +563,35 @@ printf 'PASS empty-pool active-claim hints: foreign owners cached, own/mixed/unk
 	_dispatch_cache_confirmed_block "$held" 34526 example/repo
 	[[ "$(_dispatch_negative_cache_reason "$held")" == dedup_pr_evidence ]] || exit 1
 	rm -f "$cache"
+	# GH#42920: open PRs carrying hold-for-review or review:YYYY-MM-DD fingerprint
+	# distinctly, invalidate when the hold label is removed, note
+	# cross_cycle_dedup_pr_evidence_held, and do not escalate persistent_exclusion.
+	for hold_label in hold-for-review review:2026-12-20; do
+		REST_JSON=$(jq -cn --arg l "$hold_label" '{"state":"open","draft":false,"merged_at":null,"updated_at":"2026-10-13T00:00:00Z","head":{"sha":"held-head"},"labels":[{"name":$l}]}')
+		ATTEMPT_LINES='[dispatch_with_dedup] DISPATCH_BLOCK_REASON reason=dedup_pr_evidence signal=pr_evidence_block: open PR #241 is approved or mergeable for issue #34526 issue=#34526 repo=example/repo'
+		_dispatch_cache_confirmed_block "$held" 34526 example/repo
+		_dispatch_pr_evidence_cache_is_held 34526 example/repo || exit 1
+		# Removing the hold label invalidates the cached hint immediately.
+		REST_JSON='{"state":"open","draft":false,"merged_at":null,"updated_at":"2026-10-13T00:00:00Z","head":{"sha":"held-head"},"labels":[]}'
+		if _dispatch_negative_cache_reason "$held"; then exit 1; fi
+		# Restore held label and confirm exclusion helper receives the held reason.
+		REST_JSON=$(jq -cn --arg l "$hold_label" '{"state":"open","draft":false,"merged_at":null,"updated_at":"2026-10-13T00:00:00Z","head":{"sha":"held-head"},"labels":[{"name":$l}]}')
+		dea_stub_dir=$(mktemp -d "${TEST_ROOT}/dea-stub.XXXXXX")
+		printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"%s/dea.log"\n' "$dea_stub_dir" >"${dea_stub_dir}/dispatch-exclusion-age-helper.sh"
+		chmod +x "${dea_stub_dir}/dispatch-exclusion-age-helper.sh"
+		_PULSE_DISPATCH_LIB_DIR="$dea_stub_dir" _dispatch_max_prefilter_cached_block "$held" "$TEST_ROOT/outcomes"
+		grep -q '^note example/repo 34526 cross_cycle_dedup_pr_evidence_held$' "${dea_stub_dir}/dea.log" || exit 1
+		rm -f "$cache"
+	done
+	# dispatch-exclusion-age-helper.sh exempts cross_cycle_dedup_pr_evidence_held
+	# while still escalating unheld cross_cycle_dedup_pr_evidence.
+	dea_home=$(mktemp -d "${TEST_ROOT}/dea-home.XXXXXX")
+	HOME="$dea_home" AIDEVOPS_DISPATCH_EXCLUSION_ESCALATE_SECONDS=1 \
+		bash "$SCRIPT_DIR/../dispatch-exclusion-age-helper.sh" note example/repo 34526 cross_cycle_dedup_pr_evidence_held
+	[[ ! -f "${dea_home}/.aidevops/logs/dispatch-exclusion-age/example--repo--34526" ]] || exit 1
+	HOME="$dea_home" AIDEVOPS_DISPATCH_EXCLUSION_ESCALATE_SECONDS=86400 \
+		bash "$SCRIPT_DIR/../dispatch-exclusion-age-helper.sh" note example/repo 34526 cross_cycle_dedup_pr_evidence
+	[[ -f "${dea_home}/.aidevops/logs/dispatch-exclusion-age/example--repo--34526" ]] || exit 1
 ) || exit 1
 printf 'PASS PR-evidence hints: owner-independent, issue/PR/read/TTL wake, exact single open/merged PR only\n'
 

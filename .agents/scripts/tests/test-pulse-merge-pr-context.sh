@@ -593,6 +593,7 @@ orphan_tracking_gh() {
 		open-pr) printf '{"state":"open","pull_request":{}}' ;;
 		closed-issue) printf '{"state":"closed"}' ;;
 		open-issue) printf '{"state":"open"}' ;;
+		parent-task) printf '{"state":"open","labels":[{"name":"parent-task"}]}' ;;
 		esac
 		;;
 	*pulls/123/files*) printf 'src/existing.sh\n' ;;
@@ -603,7 +604,7 @@ orphan_tracking_gh() {
 
 test_orphan_tracking_recovery() {
 	local scenario="" rc=0
-	for scenario in create reuse merged-pr open-pr closed-issue open-issue target-unavailable edit-failure create-failure verify-failure untrusted fresh no-takeover hold-for-review needs-maintainer-review external-contributor off detect dry-run search-failure closed concurrent-edit; do
+	for scenario in create reuse merged-pr open-pr closed-issue open-issue parent-task target-unavailable edit-failure create-failure verify-failure untrusted fresh no-takeover hold-for-review needs-maintainer-review external-contributor off detect dry-run search-failure closed concurrent-edit; do
 		rc=0
 		(
 			install_stubs
@@ -617,7 +618,7 @@ test_orphan_tracking_recovery() {
 			[[ "$scenario" != dry-run ]] || export DRY_RUN=1
 			[[ "$scenario" != off && "$scenario" != detect ]] || export AIDEVOPS_INTERACTIVE_PR_HANDOVER_MODE="$scenario"
 			_extract_pr_work_issue() {
-				case "$scenario" in merged-pr | open-pr | closed-issue | open-issue | target-unavailable) printf '987' ;; esac
+				case "$scenario" in merged-pr | open-pr | closed-issue | open-issue | parent-task | target-unavailable) printf '987' ;; esac
 				return 0
 			}
 			_extract_linked_issue() {
@@ -656,7 +657,7 @@ test_orphan_tracking_recovery() {
 			local result="" result_rc=0
 			result=$(_recover_interactive_pr_work_issue 123 owner/repo) || result_rc=$?
 			case "$scenario" in
-			create | reuse | merged-pr | open-pr | closed-issue)
+			create | reuse | merged-pr | open-pr | closed-issue | parent-task)
 				[[ "$result_rc" -eq 0 && "$result" == 456 ]] || exit 1
 				grep -q 'Original body' "${TEST_ROOT}/linked-body" || exit 1
 				grep -q 'Resolves #456' "${TEST_ROOT}/linked-body" || exit 1

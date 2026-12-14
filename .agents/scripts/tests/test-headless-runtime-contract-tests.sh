@@ -116,6 +116,8 @@ test_appends_escalation_contract() {
 		[[ "$output" == *'Never ask for user confirmation, approval, or next steps. No user will respond.'* ]] &&
 		[[ "$output" == *'BLOCKED: capability limit - <evidence>'* ]] &&
 		[[ "$output" == *'Never use that marker for permission, authentication, provider, rate-limit, secret, policy, trust-boundary, or locality failures.'* ]] &&
+		[[ "$output" == *'do NOT run full-loop-helper.sh merge or any other merge'* ]] &&
+		[[ "$output" == *'still run the bounded'*'full-loop-helper.sh wait-checks'*'loop from rule 8 and fix any PR-caused required CI failures on the branch before handing off'* ]] &&
 		[[ "$output" == *'emit POST_PR_HANDOFF on its own line'* ]] &&
 		[[ "$output" == *'Valid exit states are FULL_LOOP_COMPLETE, POST_PR_HANDOFF'* ]]; then
 		print_result "appends escalation-before-blocked contract to full-loop prompts" 0

@@ -166,19 +166,19 @@ run those directly too, without `-k` (they do not provide unittest filtering).
     follow-up issues. Repositories with exceptional sensitivity may explicitly
     opt into `review_gate.completion_behavior: strict`; never make that the
     framework default.
-14. Qlty has credit limits on private repositories and on every
-    organisation-owned repository, public or private; only public repositories
-    on personal accounts are unlimited. On a limited repository, skip a qlty
-    check that fails because the credits ran out (for example "Qlty did not
-    run because you are out of minutes"). It is billing, not a code result: do
-    not rerun it, change code, file an issue or wait for it. Merge when the
-    other checks pass, and note the skipped check in the PR body
-    (`full-loop-helper.sh merge` records it automatically). A qlty
-    failure with real findings still counts, and an out-of-credits failure on
-    a public personal-account repository is unexpected: report it. The free
-    minutes return monthly, so keep the app installed (it is not a reason to
-    remove Qlty) and never make "qlty check" a required check on a limited
-    repository. Setup guidance: `tools/code-review/qlty.md`.
+14. Qlty enforces monthly analysis-minute caps across accounts (private,
+    organisation-owned, and personal public repositories). Skip a non-required
+    `qlty check` commit status from `qltysh[bot]` that fails because credits or
+    minutes ran out (for example "Qlty did not run because you are out of
+    minutes"), and ignore non-required never-terminal `qlty usage` pending
+    notices. Both are billing telemetry, not code results: do not rerun them,
+    change code, file an issue or wait for them. Merge (and let `r924` process
+    Cloudron releases) when the other checks pass, and note the skipped check in
+    the PR body (`full-loop-helper.sh merge` records it automatically). A qlty
+    failure with real findings, a required qlty check, or a spoofed non-bot
+    status still blocks. The free minutes return monthly, so keep the app
+    installed (it is not a reason to remove Qlty) and never make `qlty check` or
+    `qlty usage` a required check. Setup guidance: `tools/code-review/qlty.md`.
 15. Codacy's PR aggregation can stay `ACTION_REQUIRED` after a later commit
     removed the flagged code. `gh-checks-wait-helper.sh` runs
     `codacy-stale-check-helper.sh classify` on a failing Codacy check: when the

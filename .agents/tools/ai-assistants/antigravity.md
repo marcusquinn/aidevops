@@ -19,9 +19,10 @@ Plugin path: `~/.gemini/config/plugins/aidevops/` (override with `ANTIGRAVITY_CO
 |---|---|---|
 | Manifest & logo | `plugin.json`, `assets/logo.svg` | Registers `aidevops` (enabled by default; user toggle in `config.json` is never overwritten) |
 | Framework rules | `rules/AGENTS.md`, `rules/aidevops-antigravity.md` | Always-on framework rules (auto-split on H2 `##` headings if >23.5 KB to prevent 24 KB truncation) and Antigravity tool bridge |
-| Contextual rules | `rules/aidevops-build-plus.md`, `rules/aidevops-recommendations.md` | `model_decision` rules for Build+ execution and experience-based tool/service recommendations |
-| Main & subagents | `agents/aidevops-*.md` | `aidevops-build-plus` coordinates; indexed specialists are subagents without `invoke_subagent`. Generate with `AIDEVOPS_SPECIALIST_VISIBILITY=show` to restore only the previous main-capable profiles. |
-| Workflow skills | `skills/aidevops-*/SKILL.md` | Workflow pointer skills generated from shared `aidevops` command definitions |
+| Contextual rules | `rules/aidevops-build-plus.md`, `rules/aidevops-recommendations.md`, `rules/aidevops-antigravity-extras.md` | `model_decision` rules for Build+ execution, tool/service recommendations, and Antigravity-native capabilities (Nano Banana, built-in browser, lean `aidevops-build-plus` bridging) |
+| Main & subagents | `agents/aidevops-*.md` | `aidevops-build-plus` coordinates (`mainAgent: true`, includes `update_steps`, `manage_subagents`, `ask_question`, `schedule`); indexed specialists are subagents without `invoke_subagent`. Generate with `AIDEVOPS_SPECIALIST_VISIBILITY=show` to restore only the previous main-capable profiles. |
+| Workflow skills | `skills/aidevops-*/SKILL.md` | Explicit-only (`disable-model-invocation: true`) slash-command skills generated from shared `aidevops` command definitions so `/aidevops:aidevops-*` works without consuming `<skills>` model context budget |
+| Codex skill dedupe | `~/.gemini/config/skills.json` | When Codex-managed `~/.agents/skills/aidevops-*` skills exist, excludes those duplicates from Antigravity while preserving user manifest entries and personal skills (not created when Codex skills are absent) |
 | Safety & lifecycle hooks | `hooks.json` -> `~/.aidevops/agents/hooks/antigravity_lifecycle.py` | `SessionStart`, `PreInvocation`, `PreToolUse`, and `Stop` enforcement via shared safety guards plus cross-session `aidevops sessions` presence and inbox delivery |
 | Wake relay sidecar | `sidecars/session-bus-relay/sidecar.json` -> `~/.aidevops/agents/hooks/antigravity_session_bus_relay.py` | Optional Antigravity App sidecar (user-enabled) that wakes idle App tabs via `agentapi send-message` when peer asks or replies arrive |
 | Optional MCP defaults | `mcp_config.json` | Standard aidevops MCP entries shipped `disabled: true` so users enable only what they need |
@@ -106,6 +107,7 @@ sudo apparmor_parser -R /etc/apparmor.d/agy && sudo rm /etc/apparmor.d/agy
 **Antigravity desktop App (snap / tarball):** The desktop App hits the same Ubuntu `userns`
 restriction and needs a separate AppArmor profile pointing at its own resolved binary path.
 
-## OpenCode consultant subagent
+## OpenCode consultant subagent and headless runtime
 
-OpenCode sessions can invoke `agy` as a quota-aware, read-only consultant subagent (`aidevops_agy_consult`, behind `aidevops_on_demand` in V1 and Code Mode deferred in V2) with canonical tier routing and main-agent domain seed alignment. See `reference/agy-consultant.md`.
+- **Interactive OpenCode subagent:** OpenCode sessions can invoke `agy` as a quota-aware consultant or Nano Banana image subagent (`aidevops_agy_consult`, behind `aidevops_on_demand` in V1 and Code Mode deferred in V2) with dual-pool (`gemini` / `third_party` / `auto`) routing and main-agent domain seed alignment.
+- **Headless runtime (`--runtime agy`):** `headless-runtime-helper.sh run --runtime agy` (alias `antigravity`) runs quota-checked headless `agy` workers (`--output-format stream-json`), and `AIDEVOPS_HEADLESS_AGY_FALLBACK=1` enables opt-in fallback when all OpenCode providers are exhausted (exit `75`). OpenCode stays the default runtime, and `local-only`, `--private-workload`, `triage`, and `model-replay` remain blocked from `agy`. See `reference/agy-consultant.md`.

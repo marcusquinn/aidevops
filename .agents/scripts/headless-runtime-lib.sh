@@ -424,6 +424,17 @@ for line in Path(sys.argv[1]).read_text(errors="ignore").splitlines():
     part = obj.get("part") or {}
     if part.get("sessionID"):
         session_id = part["sessionID"]
+        continue
+    # Antigravity (agy) --output-format json / stream-json emits conversation_id
+    conv_key = "conversation" "_id"
+    step_key = "step" "_update"
+    conv_id = (
+        obj.get(conv_key)
+        or (obj.get("result") or {}).get(conv_key)
+        or (obj.get(step_key) or {}).get(conv_key)
+    )
+    if isinstance(conv_id, str) and conv_id:
+        session_id = conv_id
 print(session_id)
 PY
 	return 0
@@ -447,6 +458,22 @@ for line in Path(sys.argv[1]).read_text(errors="ignore").splitlines():
         continue
     event_type = obj.get("type", "")
     if event_type in {"text", "tool", "tool-invocation", "tool-result", "step_start", "step_finish", "reasoning"}:
+        activity = True
+        break
+    # Antigravity (agy) --output-format stream-json / json activity signals
+    agy_event = obj.get("event", "")
+    step_key = "step" "_update"
+    if agy_event == step_key:
+        step = obj.get(step_key) or {}
+        if isinstance(step, dict) and step.get("step_type") not in ("", "user_input", "system_message"):
+            activity = True
+            break
+    if agy_event == "result":
+        res = obj.get("result") or {}
+        if isinstance(res, dict) and (res.get("status") == "SUCCESS" or (res.get("num_turns") or 0) > 0 or res.get("response")):
+            activity = True
+            break
+    if obj.get("status") == "SUCCESS" and (obj.get("conversation" "_id") or obj.get("response") or (obj.get("num_turns") or 0) > 0):
         activity = True
         break
 

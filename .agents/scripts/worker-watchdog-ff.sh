@@ -272,6 +272,11 @@ _watchdog_record_failure_and_escalate() {
 
 	[[ "$issue_number" =~ ^[0-9]+$ ]] || return 0
 	[[ -n "$repo_slug" ]] || return 0
+	if declare -F _fast_fail_reason_is_provider_outage >/dev/null 2>&1 &&
+		_fast_fail_reason_is_provider_outage "$reason"; then
+		log_msg "Fast-fail skipped provider/account outage for #${issue_number} (${repo_slug}) reason=${reason}"
+		return 0
+	fi
 	if declare -F _worker_attempt_id_for_issue >/dev/null 2>&1; then
 		attempt_id=$(_worker_attempt_id_for_issue "$issue_number" "$repo_slug" "$attempt_id") || attempt_id=""
 	fi

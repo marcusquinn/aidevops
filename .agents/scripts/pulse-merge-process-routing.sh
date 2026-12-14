@@ -196,7 +196,12 @@ _recover_interactive_pr_work_issue() {
 	existing=$(_extract_pr_work_issue "$pr_number" "$repo_slug") || { _interactive_draft_handover_refused "$pr_number" "$repo_slug" work-link-unavailable-or-ambiguous; return 1; }
 	if [[ -n "$existing" ]]; then
 		issue_meta=$(gh api "repos/${repo_slug}/issues/${existing}") || { _interactive_draft_handover_refused "$pr_number" "$repo_slug" work-issue-metadata-unavailable; return 1; }
-		if printf '%s' "$issue_meta" | jq -e 'type == ({} | type) and .pull_request == null and .state == "open"' >/dev/null; then
+		# GH#42928: a For/Ref parent/research/held issue is never a work issue;
+		# fall through to the deterministic tracking issue so Ref stays valid.
+		if printf '%s' "$issue_meta" | jq -e 'type == ({} | type) and .pull_request == null and .state == "open"
+			and (([.labels[]? | (if type == "object" then .name else . end)]
+			| map(select(. == "parent-task" or . == "no-auto-dispatch" or . == "persistent" or . == "research"))
+			| length) == 0)' >/dev/null; then
 			issue="$existing"
 		fi
 	fi

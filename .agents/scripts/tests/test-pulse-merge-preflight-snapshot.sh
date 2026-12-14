@@ -176,8 +176,11 @@ stub_commit_status() {
 		printf '{"statuses":[{"context":"review-bot-gate","state":"success","updated_at":"%s"},{"context":"qlty check","state":"error","description":"Qlty did not run because you are out of minutes.","updated_at":"2026-01-01T00:01:05Z"}]}\n' "$gate_at"
 	elif [[ "$SNAPSHOT_MODE" == qlty_credits* ]]; then
 		local context="qlty check" description="Qlty did not run because you are out of credits."
+		local creator='{"login":"qltysh[bot]","type":"Bot"}'
 		[[ "$SNAPSHOT_MODE" == "qlty_credits_case" ]] && context="QLTY CHECK" && description="QLTY DID NOT RUN BECAUSE YOU ARE OUT OF CREDITS."
-		printf '{"statuses":[{"context":"review-bot-gate","state":"success","updated_at":"%s"},{"context":"%s","state":"failure","description":"%s","updated_at":"2026-01-01T00:01:05Z"}]}\n' "$gate_at" "$context" "$description"
+		[[ "$SNAPSHOT_MODE" == "qlty_credits_spoofed_user" ]] && creator='{"login":"attacker","type":"User"}'
+		[[ "$SNAPSHOT_MODE" == "qlty_credits_spoofed_bot" ]] && creator='{"login":"other-bot[bot]","type":"Bot"}'
+		printf '{"statuses":[{"context":"review-bot-gate","state":"success","updated_at":"%s"},{"context":"%s","state":"failure","description":"%s","creator":%s,"updated_at":"2026-01-01T00:01:05Z"}]}\n' "$gate_at" "$context" "$description" "$creator"
 	elif [[ "$SNAPSHOT_MODE" == qlty_usage_pending* ]]; then
 		printf '{"statuses":[{"context":"review-bot-gate","state":"success","updated_at":"%s"},{"context":"qlty usage","state":"pending","updated_at":"2026-01-01T00:01:05Z"}]}\n' "$gate_at"
 	elif [[ "$SNAPSHOT_MODE" == "same_name_source_conflict" ]]; then
@@ -854,7 +857,9 @@ test_qlty_credit_snapshot() {
 	assert_gate "private qlty credits failure is advisory" qlty_credits_private 0
 	assert_gate "organisation qlty credits failure is advisory" qlty_credits_org 0
 	assert_gate "case variants of qlty credits failure are advisory" qlty_credits_case 0
-	assert_gate "public personal qlty credits failure remains blocking" qlty_credits_public 1
+	assert_gate "public personal qlty credits failure is advisory" qlty_credits_public 0
+	assert_gate "spoofed user creator qlty credits status remains blocking" qlty_credits_spoofed_user 1
+	assert_gate "spoofed other-bot creator qlty credits status remains blocking" qlty_credits_spoofed_bot 1
 	assert_gate "unknown qlty credit metadata remains blocking" qlty_credits_unknown 1
 	assert_gate "malformed qlty credit metadata remains blocking" qlty_credits_malformed 1
 	assert_gate "required qlty credits failure still blocks native merge" qlty_credits_required 1
