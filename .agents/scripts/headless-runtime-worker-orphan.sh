@@ -168,7 +168,8 @@ _HRW_POST_TERMINAL_STRANDED_DIR=""
 #######################################
 # Print terminal-state facts for a worker branch: issue state plus the PRs
 # whose head is the branch. Output lines: issue=<open|closed>, open=<count>,
-# and one merged=<head oid> line per merged PR.
+# one merged=<head oid> line per merged PR, plus a mergedbase=<base branch>
+# line per merged PR (its baseRefName, empty when unknown).
 # Returns 1 when GitHub state is unreadable or malformed (ambiguous).
 # Args: $1=repo_slug, $2=branch_name, $3=issue_number
 #######################################
@@ -184,12 +185,12 @@ _hrw_post_terminal_branch_facts() {
 	[[ "$issue_state" == "open" || "$issue_state" == "closed" ]] || return 1
 	pr_json=$(AIDEVOPS_GH_REST_FIRST_READS=1 gh_pr_list --repo "$repo_slug" \
 		--head "$branch_name" --state all --limit 30 \
-		--json number,state,mergedAt,headRefOid 2>/dev/null) || return 1
+		--json number,state,mergedAt,headRefOid,baseRefName 2>/dev/null) || return 1
 	pr_facts=$(printf '%s' "$pr_json" | jq -r '
 		if type != "array" then error("not-array") else . end
 		| "open=\([.[] | select(.state == "OPEN")] | length)",
 		  (.[] | select(.state == "MERGED" or ((.mergedAt // "") | length > 0))
-		   | "merged=\(.headRefOid // "")")' 2>/dev/null) || return 1
+		   | "merged=\(.headRefOid // "")", "mergedbase=\(.baseRefName // "")")' 2>/dev/null) || return 1
 	printf 'issue=%s\n%s\n' "$issue_state" "$pr_facts"
 	return 0
 }
@@ -487,6 +488,18 @@ _hrw_recover_post_terminal_commits() {
 	# Not terminal: an open issue with no merged PR belongs to the existing paths.
 	if [[ "$facts" != *"issue=closed"* && "$facts" != *"merged="* ]]; then
 		return 0
+	fi
+	# Prefer the base the delivering PR merged into (e.g. an orphan data branch)
+	# when exactly one distinct merged-PR base exists; otherwise keep the repo base.
+	local merged_bases=""
+	merged_bases=$(printf '%s\n' "$facts" | sed -n 's/^mergedbase=//p' | sort -u)
+	if [[ -n "$merged_bases" && "$merged_bases" != *$'\n'* && "$merged_bases" != "$base_branch" &&
+		"$merged_bases" =~ ^[A-Za-z0-9._/-]+$ && "$branch_name" != "$merged_bases" ]]; then
+		git -C "$work_dir" fetch --quiet origin "$merged_bases" >/dev/null 2>&1 || true
+		if git -C "$work_dir" rev-parse --verify --quiet "refs/remotes/origin/${merged_bases}^{commit}" >/dev/null 2>&1; then
+			base_branch="$merged_bases"
+			base_ref="refs/remotes/origin/${base_branch}"
+		fi
 	fi
 	local candidates_rc=0
 	candidates=$(_hrw_post_terminal_candidates "$work_dir" "$branch_name" "$base_ref" "$facts") || candidates_rc=$?
