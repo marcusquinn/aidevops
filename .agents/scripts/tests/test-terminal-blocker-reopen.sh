@@ -73,6 +73,85 @@ if terminal_blocker_dated_hold_active "$renewed"; then exit 1; fi
 TERMINAL_BLOCKER_NOW_EPOCH=1795608000
 printf 'PASS trusted renewal extends an expired dated hold\n'
 
+# GH#42943: a runner-local failure cannot cancel a peer's future renewal,
+# even if the worker has already projected status:available.
+capability=$(terminal_blocker_observation_fragment aaaaaaaaaaaaaaaaaaaaaaaa \
+	"$(_terminal_blocker_hash v2:runner_capability_unmet)" first status:available)
+peer_history=$(jq -c --arg body "$capability" '.[-1].author_association = "COLLABORATOR"
+	| . + [{id:4,author_association:"MEMBER",created_at:"2026-11-25T13:10:00Z",body:$body}]' <<<"$renewed")
+available='{"title":"phase","body":"original","labels":[{"name":"status:available"}]}'
+TERMINAL_BLOCKER_NOW_EPOCH=1795996799
+terminal_blocker_circuit_active "$peer_history" "$available" owner/repo 42 ''
+rc=0
+_tbr_release_circuit_hold owner/repo 42 "$available" "$peer_history" || rc=$?
+[[ "$rc" == 2 ]]
+malformed=$(jq -c '. + [(.[] | select(.id==3) | .id=5 | .created_at="2026-11-25T13:15:00Z"
+	| .body |= sub("11-30";"11-31"))]' <<<"$peer_history")
+terminal_blocker_dated_hold_active "$malformed"
+retry_history=$(jq -c '. + [{id:5,author_association:"OWNER",created_at:"2026-11-25T13:20:00Z",body:"terminal-blocker-circuit:retry"}]' <<<"$peer_history")
+if terminal_blocker_dated_hold_active "$retry_history"; then exit 1; fi
+terminal_blocker_dated_hold_active "$(jq -c '.[-1].author_association="COLLABORATOR"' <<<"$retry_history")"
+TERMINAL_BLOCKER_NOW_EPOCH=1795996800
+if terminal_blocker_circuit_active "$peer_history" "$available" owner/repo 42 ''; then exit 1; fi
+TERMINAL_BLOCKER_NOW_EPOCH=1795608000
+printf 'PASS later capability release cannot override a trusted renewal before retry or expiry\n'
+
+(
+	# Replay projection after the receipt, including a renewal published
+	# between the worker's first read and claim cleanup.
+	# shellcheck source=../headless-runtime-failure.sh
+	source "$SCRIPT_DIR/headless-runtime-failure.sh"
+	AIDEVOPS_TERMINAL_BLOCKER_FINGERPRINT=$(_terminal_blocker_hash v2:runner_capability_unmet)
+	AIDEVOPS_TERMINAL_BLOCKER_MISSING_SECRETS=""
+	gh_issue_edit_safe() { return 0; }
+	terminal_blocker_fetch_trusted_comments() { printf '%s\n' "$peer_history"; return 0; }
+	terminal_blocker_fetch_issue() { printf '%s\n' "$available"; return 0; }
+	_hrff_project_blocked_exit() { projected=blocked; return 0; }
+	_unlock_issue_after_dispatch_release() { return 0; }
+	clear_active_status_on_release() { projected="${4:-}"; return 0; }
+	projected=""
+	_hrff_project_post_release_state 42 owner/repo runner-b blocked
+	[[ "$projected" == blocked ]]
+	TERMINAL_BLOCKER_NOW_EPOCH=1795996800
+	_hrff_project_post_release_state 42 owner/repo runner-b blocked
+	[[ "$projected" == available ]]
+)
+printf 'PASS capability release projects blocked during renewal and available at expiry\n'
+
+(
+	# Exercise the real record path with isolated GitHub reads and writes.
+	WORKER_GITHUB_LOGIN=runner-b
+	_tbr_policy_load() { _TBR_POLICY_STATE=none:absent; return 0; }
+	gh() {
+		local endpoint="${2:-}"
+		case "$endpoint" in
+		*/comments*) printf '[]\n' ;;
+		*/issues/42) jq -c '. + {state:"open",assignees:[]}' <<<"$available" ;;
+		*) return 1 ;;
+		esac
+		return 0
+	}
+	bash() {
+		local script="$1"
+		[[ "$script" == */gh-write-helper.sh ]] || return 1
+		jq -Rs '.' >"$ROOT/published.json"
+		return 0
+	}
+	blocked_needs_label_for_reason() { printf 'needs-dependency\n'; return 0; }
+	set_issue_status() { projected="${3:-}"; return 0; }
+	projected=""
+	tbr_record owner/repo 42 <<<'{"wake":"external_trigger","next_action":"recheck","evidence":"private","recheck_after":"2099-01-01T00:00:00Z"}'
+	[[ "$projected" == blocked ]]
+	terminal_blocker_dated_hold_active '[]' "$available" owner/repo 42
+	revised=$(jq -c '.body="repaired"' <<<"$available")
+	if terminal_blocker_dated_hold_active '[]' "$revised" owner/repo 42; then exit 1; fi
+	public=$(jq -c '[{id:7,created_at:"2026-11-25T13:00:00Z",author_association:"MEMBER",body:.}]' "$ROOT/published.json")
+	[[ "$public" != *private* ]]
+	terminal_blocker_dated_hold_active "$public" "$available"
+	if terminal_blocker_dated_hold_active "$public" "$revised"; then exit 1; fi
+)
+printf 'PASS recording repairs a stale label and binds private and public deadlines to the brief\n'
+
 # GH#41836: a renewal bounds only the marker it follows. A superseded
 # observation date must not outlive the newer circuit, and the renewal must
 # not shorten the followed marker's date.

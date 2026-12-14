@@ -184,6 +184,19 @@ _hrff_project_ownership_release() {
 	return 0
 }
 
+# GH#42943: publication can race the release receipt. Recheck before a
+# runner-local failure (including a replay) projects availability. An
+# incomplete read keeps retry evidence rather than clearing an unknown hold.
+_hrff_release_hold() {
+	local issue="$1" repo="$2" runner="$3" comments="" live=""
+	_hrff_blocked_exit_holds && return 0
+	declare -F gh_issue_edit_safe >/dev/null 2>&1 || return 1
+	comments=$(terminal_blocker_fetch_trusted_comments "$issue" "$repo" "$runner") || return 2
+	live=$(terminal_blocker_fetch_issue "$repo" "$issue") || return 2
+	TERMINAL_BLOCKER_SELF_LOGIN="$runner" terminal_blocker_dated_hold_active "$comments" "$live" "$repo" "$issue" >/dev/null || return 1
+	return 0
+}
+
 #######################################
 # Project issue lifecycle state after a persisted CLAIM_RELEASED comment.
 # Reason-specific paths preserve state that authoritative handoffs already
@@ -208,10 +221,15 @@ _hrff_project_post_release_state() {
 
 	# Older standalone consumers without safe-edit retain their existing cleanup;
 	# only the full runtime's named safe-edit path can produce verified provenance.
-	if [[ "$reason" == blocked ]] && _hrff_blocked_exit_holds; then
-		_hrff_project_blocked_exit "$issue_number" "$repo_slug" "$runner_name" || return 1
-		_unlock_issue_after_dispatch_release "$issue_number" "$repo_slug"
-		return 0
+	if [[ "$reason" == blocked ]]; then
+		local hold_rc=0
+		_hrff_release_hold "$issue_number" "$repo_slug" "$runner_name" || hold_rc=$?
+		if [[ "$hold_rc" -eq 0 ]]; then
+			_hrff_project_blocked_exit "$issue_number" "$repo_slug" "$runner_name" || return 1
+			_unlock_issue_after_dispatch_release "$issue_number" "$repo_slug"
+			return 0
+		fi
+		[[ "$hold_rc" -eq 1 ]] || return 1
 	fi
 	if [[ "$reason" == worker_merged_partial_no_progress ]]; then
 		_hrff_project_merged_no_progress "$issue_number" "$repo_slug" "$runner_name"

@@ -414,6 +414,27 @@ PY
 }
 
 
+# GH#42943: a peer may have released the issue between assessment and
+# publication. Repair only an unowned available issue, never a live claim,
+# review handoff, closed issue or a changed brief.
+_tbr_restore_renewal_hold() {
+	local repo="$1" issue="$2" revision="$3" live="" comments="" companion=""
+	live=$(terminal_blocker_fetch_issue "$repo" "$issue") || return 1
+	jq -e '.state == "open" and .pull_request == null and .assignees == [] and
+		([.labels[]?.name | select(startswith("status:"))] == ["status:available"])' \
+		<<<"$live" >/dev/null || return 0
+	[[ "$(terminal_blocker_permission_brief_revision "$live")" == "$revision" ]] || return 0
+	comments=$(terminal_blocker_fetch_trusted_comments "$issue" "$repo") || return 1
+	terminal_blocker_dated_hold_active "$comments" "$live" "$repo" "$issue" >/dev/null || return 0
+	if ! declare -F set_issue_status >/dev/null 2>&1; then
+		# shellcheck source=shared-constants.sh
+		source "${_TBR_SCRIPT_DIR}/shared-constants.sh" >/dev/null 2>&1 || return 1
+	fi
+	companion=$(blocked_needs_label_for_reason external_trigger_pending) || return 1
+	set_issue_status "$issue" "$repo" blocked --add-label "$companion" >/dev/null || return 1
+	return 0
+}
+
 # Post the keyed receipt and project a decided re-arm.
 # The key binds the observed event, destination revision and retry event.
 # A public receipt, not runner-local queue retirement, suppresses replay.

@@ -919,7 +919,7 @@ _tbr_release_circuit_hold() {
 	local reason=""
 	# These are shared holds, not runner-local supervisor decisions. Never let
 	# unknown lifecycle recovery or a changed brief bypass their checkpoint.
-	terminal_blocker_dated_hold_active "$comments" && return 2
+	terminal_blocker_dated_hold_active "$comments" "$issue_json" "$repo" "$issue" && return 2
 	terminal_blocker_session_cap_hold_active "$issue_json" "$repo" "$issue" && return 2
 	observation=$(_terminal_blocker_latest_marker "$comments" "$_TBC_OBSERVATION_MARKER revision=") || return 2
 	circuit=$(_terminal_blocker_latest_marker "$comments" "$_TBC_CIRCUIT_MARKER revision=") || return 2
@@ -1122,7 +1122,7 @@ _tbr_finish_held_entry() {
 		return 1
 	fi
 	_tbr_decision_active "$key" "$comments" && return 1
-	recheck_after=$(_terminal_blocker_observed_recheck_after "$comments") || recheck_after=""
+	recheck_after=$(_terminal_blocker_observed_recheck_after "$comments" "$brief" "$repo" "$issue") || recheck_after=""
 	_tbr_print_entry "$repo" "$issue" "$reason" "$opened_at" "$intake" "$issue_json" |
 		jq -c --arg at "$recheck_after" 'if $at == "" then . else . + {recheck_after: $at, next_action: "recheck_external_trigger"} end'
 	return $?
@@ -1226,7 +1226,7 @@ _tbr_check_entry() {
 	# Park future dated observations on every runner, including supervisor
 	# intake. On expiry expose the public deadline for reassessment, not an
 	# automatic worker launch that might bypass a second ledger hold.
-	terminal_blocker_dated_hold_active "$comments" >/dev/null && return 1
+	terminal_blocker_dated_hold_active "$comments" "$brief" "$repo" "$issue" >/dev/null && return 1
 	local cap_hold="" cap_action="" closed_split=""
 	if cap_hold=$(terminal_blocker_session_cap_hold_active "$brief" "$repo" "$issue"); then
 		[[ "$mode" != rearm ]] || return 1
@@ -1327,22 +1327,32 @@ tbr_record() {
 			return 1
 		}
 	fi
+	# Bind the decision to the brief, not updated_at: comments and label
+	# changes (including our own renewal) also advance that timestamp.
+	local renewed_at="" brief_revision="" snapshot=""
+	renewed_at=$(jq -r '.recheck_after // empty' <<<"$input") || return 1
+	if [[ -n "$renewed_at" ]]; then
+		# shellcheck source=terminal-blocker-circuit.sh
+		source "${_TBR_SCRIPT_DIR}/terminal-blocker-circuit.sh" || return 1
+		snapshot=$(terminal_blocker_fetch_issue "$repo" "$issue") || return 1
+		brief_revision=$(terminal_blocker_permission_brief_revision "$snapshot") || return 1
+		stamp=$(jq -c --arg revision "$brief_revision" '.brief_revision = $revision' <<<"$stamp") || return 1
+	fi
 	printf '%s' "$input" | jq -c --arg actor "$actor" --arg repo "$repo" --argjson issue "$issue" \
 		--argjson now "$(date +%s)" --argjson stamp "$stamp" \
 		'. + {actor:$actor, repo:$repo, issue:$issue, recorded_epoch:$now} + $stamp' \
 		>"${TBR_ROOT}/decisions/${key}.json" || return 1
 	# GH#41836: the decision file is runner-private. Publish the renewed date so
 	# peers see the hold continue once the observation's own date has passed.
-	local renewed_at=""
-	renewed_at=$(jq -r '.recheck_after // empty' <<<"$input") || return 1
 	if [[ -n "$renewed_at" ]]; then
-		if ! printf '<!-- aidevops:terminal-blocker-renewal -->\nRecheck after: %s\n' "$renewed_at" |
+		if ! printf '<!-- aidevops:terminal-blocker-renewal -->\nRecheck after: %s\n<!-- aidevops:renewal-brief revision=%s -->\n' "$renewed_at" "$brief_revision" |
 			bash "${_TBR_SCRIPT_DIR}/gh-write-helper.sh" issue comment "$issue" \
 				--repo "$repo" --body-file - >/dev/null; then
 			printf 'record: decision stored but renewal comment failed for %s#%s; retry\n' "$repo" "$issue" >&2
 			return 1
 		fi
 		printf 'blocker-recovery: published renewal repo=%s issue=%s recheck_after=%s\n' "$repo" "$issue" "$renewed_at" >&2
+		_tbr_restore_renewal_hold "$repo" "$issue" "$brief_revision" || return 1
 	fi
 	return 0
 }

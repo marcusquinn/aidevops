@@ -845,6 +845,11 @@ _dd_fetch_trusted_issue_comments() {
 
 	raw_comments=$(gh api "repos/${repo_slug}/issues/${issue_number}/comments?per_page=100" \
 		--paginate --slurp 2>/dev/null) || return 1
+	# GH#42943 #aidevops:trust-boundary — resolve private-org renewal authors
+	# before filtering. This promotion never authorizes a retry directive.
+	if [[ "$raw_comments" == *"$_TBC_RENEWAL_MARKER"* ]]; then
+		raw_comments=$(_terminal_blocker_promote_permitted_holds "$raw_comments" "$repo_slug" "^<!-- $_TBC_RENEWAL_MARKER -->") || return 1
+	fi
 	local comments_json="" permission_trusted_authors=""
 	comments_json=$(printf '%s' "$raw_comments" | jq -c '
 		[ (
@@ -1022,6 +1027,8 @@ has_dispatch_comment() {
 	comments_json=$(_dd_fetch_trusted_issue_comments "$issue_number" "$repo_slug") || comments_json="[]"
 
 	if [[ -z "$comments_json" || "$comments_json" == "null" || "$comments_json" == "[]" ]]; then
+		# A recorded decision can precede its public comment.
+		terminal_blocker_dated_hold_active '[]' "${ISSUE_META_JSON:-}" "$repo_slug" "$issue_number" && return 0
 		return 1
 	fi
 	# GH#33025: this runner's own collaborator-authored releases count as hold

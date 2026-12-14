@@ -603,7 +603,12 @@ _hrff_prepare_terminal_blocker_release() {
 	comments_json=$(terminal_blocker_fetch_trusted_comments "$issue_number" "$repo_slug") || return 0
 	local input_hold_rc=0
 	terminal_blocker_input_circuit_active "$comments_json" "$issue_json" "$repo_slug" "$issue_number" "$repo_path" || input_hold_rc=$?
-	if [[ "$input_hold_rc" -ne 1 ]]; then
+	# GH#42943: a runner-local exit must not advertise availability or
+	# replace the supervisor's hold with a non-holding observation.
+	if [[ "$input_hold_rc" -ne 1 ]] || {
+		[[ "$(_terminal_blocker_reason "$blocker_fingerprint")" =~ ^(runner_capability_unmet|resource_contended)$ ]] &&
+			terminal_blocker_dated_hold_active "$comments_json" "$issue_json" "$repo_slug" "$issue_number" >/dev/null
+	}; then
 		_HRFF_TERMINAL_BLOCKER_MODE=open
 		_HRFF_TERMINAL_BLOCKER_EVIDENCE=circuit
 		return 0
