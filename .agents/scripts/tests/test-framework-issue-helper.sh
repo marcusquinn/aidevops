@@ -528,7 +528,52 @@ assert_contains "$help_text" "--auto-dispatch" "usage documents auto-dispatch fl
 assert_contains "$help_text" "--tier TIER" "usage documents tier flag"
 assert_contains "$help_text" "--no-auto-dispatch" "usage documents durable manual hold flag"
 assert_contains "$help_text" "--hold-reason TEXT" "usage documents required hold reason"
+assert_contains "$help_text" "--proposal" "usage documents workflow-strategy proposal flag"
 assert_contains "$help_text" "--body-file PATH" "usage documents body-file input"
+
+proposal_trace="${TMP_DIR}/proposal.trace"
+proposal_out="${TMP_DIR}/proposal.out"
+if TEST_DUPLICATE_VALUE="" \
+	TEST_CREATED_URL="https://github.com/marcusquinn/aidevops/issues/9110" \
+	TEST_GH_TRACE="$proposal_trace" \
+	PATH="${generated_stub_dir}:$PATH" \
+	"$HELPER" log --proposal --title "Revisit hold-for-review CI repair" --body "Decision: GH#39653" >"$proposal_out" 2>&1; then
+	proposal_calls=$(<"$proposal_trace")
+	assert_contains "$proposal_calls" "proposal: Revisit hold-for-review CI repair" "proposal mode prefixes title with proposal:"
+	assert_contains "$proposal_calls" "--label enhancement" "proposal mode applies enhancement label"
+	assert_contains "$proposal_calls" "--label hold-for-review" "proposal mode applies hold-for-review label"
+	assert_not_contains "$proposal_calls" "--label auto-dispatch" "proposal mode omits auto-dispatch label"
+	assert_not_contains "$proposal_calls" "--label no-auto-dispatch" "proposal mode omits no-auto-dispatch label"
+	assert_not_contains "$proposal_calls" "--label status:blocked" "proposal mode omits status:blocked label"
+	assert_not_contains "$proposal_calls" "--label tier:" "proposal mode omits default tier label"
+else
+	fail "proposal mode creates enhancement + hold-for-review issue" "$(<"$proposal_out")"
+fi
+
+prefixed_trace="${TMP_DIR}/proposal-prefixed.trace"
+if TEST_DUPLICATE_VALUE="" \
+	TEST_CREATED_URL="https://github.com/marcusquinn/aidevops/issues/9111" \
+	TEST_GH_TRACE="$prefixed_trace" \
+	PATH="${generated_stub_dir}:$PATH" \
+	"$HELPER" log --proposal --title "proposal: Already prefixed" --body "Decision: GH#39653" >/dev/null 2>&1; then
+	prefixed_calls=$(<"$prefixed_trace")
+	assert_contains "$prefixed_calls" "proposal: Already prefixed" "proposal mode preserves existing proposal: prefix"
+	assert_not_contains "$prefixed_calls" "proposal: proposal:" "proposal mode does not double-prefix title"
+else
+	fail "proposal mode preserves existing proposal: prefix" "command exited non-zero"
+fi
+
+if PATH="${generated_stub_dir}:$PATH" "$HELPER" log --proposal --auto-dispatch --title "conflict" --body "text" --dry-run >"${TMP_DIR}/proposal-ad.out" 2>&1; then
+	fail "proposal + auto-dispatch conflict is rejected" "accepted conflicting flags"
+else
+	assert_contains "$(<"${TMP_DIR}/proposal-ad.out")" "mutually exclusive" "proposal + auto-dispatch conflict is rejected"
+fi
+
+if PATH="${generated_stub_dir}:$PATH" "$HELPER" log --proposal --label bug --title "wrong label" --body "text" --dry-run >"${TMP_DIR}/proposal-bug.out" 2>&1; then
+	fail "proposal + bug label is rejected" "accepted --label bug with --proposal"
+else
+	assert_contains "$(<"${TMP_DIR}/proposal-bug.out")" "enhancement" "proposal + bug label is rejected"
+fi
 
 printf '\nResults: %s passed, %s failed\n' "$PASS" "$FAIL"
 if [[ "$FAIL" -gt 0 ]]; then

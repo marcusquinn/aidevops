@@ -122,6 +122,10 @@ Use `framework-issue-helper.sh`, not `claim-task-id.sh`:
 ~/.aidevops/agents/scripts/framework-issue-helper.sh log \
   --title "Bug: supervisor pipeline fails..." --body "Observed in..." \
   --label "bug" --auto-dispatch --tier standard
+
+# Workflow-strategy change proposal (reference/workflow-strategy.md — never bug or auto-dispatch)
+~/.aidevops/agents/scripts/framework-issue-helper.sh log --proposal \
+  --title "Revisit hold-for-review CI repair boundary" --body "Decision to revisit: GH#39653..."
 ```
 
 ## Constraints & Quality

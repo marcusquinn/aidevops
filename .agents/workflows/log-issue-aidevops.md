@@ -69,7 +69,7 @@ Before composing any framework-bug report, run these 7 checks. They are shared w
 
 6. **Security/setup advisory suppression proof**: Before filing a false-positive issue for any setup or security advisory, require proof that the fully configured positive path cannot work. For `SYNC_PAT`, inspect both default-branch protection and `actions/permissions/workflow`: protected publication does not need the PAT when Actions can create the deterministic PR, but it does need the bounded PR API fallback when that repository setting is disabled. Never recommend weakening or bypassing protection.
 
-7. **Workflow-strategy check (GH#40581)**: if the reported behaviour matches a documented or deliberate decision, it is not a bug. Apply `reference/workflow-strategy.md`: file it as `enhancement`, cite the decision and the existing control (`hold-for-review`, `no-takeover`, config opt-ins), never as `bug`.
+7. **Workflow-strategy & root-friction check (GH#40581, GH#42922)**: if the reported behaviour matches a documented or deliberate decision, it is not a bug. Apply `reference/workflow-strategy.md`: file it as `enhancement`, cite the decision and the existing control (`hold-for-review`, `no-takeover`, config opt-ins), never as `bug`. Before filing a workaround or strategy override, trace *why* the default route or local override failed (for example: stale docs, a config hook overwriting a local setting, or a missing pre-handoff check) — if that root gap is a real defect, file that fix instead.
 
 ## Workflow
 
@@ -156,7 +156,7 @@ Before filing, check whether this is a customization need rather than a framewor
 | "This script is broken for everyone" | Bug — file an issue |
 | "The framework should support X" | Enhancement — file an issue (maintainers assess fit) |
 
-If the need is customization, explain the `custom/` directory and link to `reference/customization.md`. Do not file an issue.
+If the need is customization, explain the `custom/` directory and link to `reference/customization.md`. Do not file an issue — **unless** the documented local customization path (`custom/`, `opencode.json`, `custom/configs/model-routing-table.json`) is itself clobbered or broken; in that case, file the bug against the broken override path rather than proposing hardcoded defaults in shared framework files.
 
 ### Step 3.6: Performance and Causal Attribution Validation
 

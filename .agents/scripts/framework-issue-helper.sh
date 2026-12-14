@@ -29,6 +29,8 @@
 #                        --tier TIER       Add tier label (default: "standard")
 #                        --no-auto-dispatch  Apply a durable manual hold (requires --hold-reason)
 #                        --hold-reason TEXT  Record why automatic dispatch is unsafe or unauthorized
+#                        --proposal        File a workflow-strategy proposal (reference/workflow-strategy.md):
+#                                          prefixes "proposal: ", applies enhancement + hold-for-review, no auto-dispatch
 #                        --dry-run         Print what would be created, don't create
 #
 #   check-repo         Check if the current repo is the aidevops framework repo.
@@ -77,6 +79,7 @@ set -euo pipefail
 
 # The canonical aidevops repo slug — never guess this
 readonly AIDEVOPS_SLUG="marcusquinn/aidevops"
+readonly DISPATCH_MODE_PROPOSAL="proposal"
 
 # Framework-level path indicators (files/dirs that live in ~/.aidevops/)
 readonly FRAMEWORK_PATH_PATTERNS=(
@@ -505,6 +508,34 @@ _normalise_tier_label() {
 	return 0
 }
 
+_normalise_proposal_title() {
+	local title="$1"
+	case "$title" in
+	[Pp][Rr][Oo][Pp][Oo][Ss][Aa][Ll]:*) printf '%s\n' "$title" ;;
+	*) printf 'proposal: %s\n' "$title" ;;
+	esac
+	return 0
+}
+
+_validate_log_options() {
+	local label="$1" label_explicit="$2" auto_dispatch="$3" hold_reason="$4"
+	case ",${label}," in
+	*,auto-dispatch,* | *,no-auto-dispatch,*)
+		log_error "Use --auto-dispatch or --no-auto-dispatch instead of passing a dispatch label through --label"
+		return 1
+		;;
+	esac
+	if [[ -n "$hold_reason" && "$auto_dispatch" != "no" ]]; then
+		log_error "--hold-reason requires --no-auto-dispatch"
+		return 1
+	fi
+	if [[ "$auto_dispatch" == "$DISPATCH_MODE_PROPOSAL" && "$label_explicit" == "1" && "$label" != "enhancement" ]]; then
+		log_error "--proposal requires the enhancement label (see reference/workflow-strategy.md)"
+		return 1
+	fi
+	return 0
+}
+
 # ─────────────────────────────────────────────────────────────────────────────
 # log_framework_issue TITLE BODY LABEL DRY_RUN AUTO_DISPATCH TIER HOLD_REASON
 #
@@ -516,10 +547,13 @@ log_framework_issue() {
 	local label="${3:-bug}"
 	local dry_run="${4:-false}"
 	local auto_dispatch="${5:-yes}"
-	local tier="${6:-standard}"
+	local tier="${6-standard}"
 	local hold_reason="${7:-}"
 
 	_validate_gh_prereqs "$title" || return 1
+	if [[ "$auto_dispatch" == "$DISPATCH_MODE_PROPOSAL" ]]; then
+		title=$(_normalise_proposal_title "$title")
+	fi
 
 	# Deduplication: search for existing issues with similar title
 	local existing_issue
@@ -547,12 +581,12 @@ log_framework_issue() {
 
 	body=$(_append_signature_footer "$body")
 
-	local -a issue_labels=("$label")
-	if [[ "$auto_dispatch" == "yes" ]]; then
-		issue_labels+=("auto-dispatch" "status:available")
-	else
-		issue_labels+=("no-auto-dispatch" "status:blocked")
-	fi
+	local -a issue_labels=()
+	case "$auto_dispatch" in
+	proposal) issue_labels=("enhancement" "hold-for-review") ;;
+	yes) issue_labels=("$label" "auto-dispatch" "status:available") ;;
+	*) issue_labels=("$label" "no-auto-dispatch" "status:blocked") ;;
+	esac
 	if [[ -n "$tier" ]]; then
 		local tier_label
 		tier_label=$(_normalise_tier_label "$tier") || {
@@ -649,7 +683,7 @@ _read_log_body_file() {
 # _parse_log_command ARGS...
 # ─────────────────────────────────────────────────────────────────────────────
 _parse_log_command() {
-	local title="" body="" body_file="" body_source="" label="bug" dry_run="false" auto_dispatch="yes" tier="standard" hold_reason="" dispatch_flag=""
+	local title="" body="" body_file="" body_source="" label="bug" label_explicit="0" dry_run="false" auto_dispatch="yes" tier="standard" tier_explicit="0" hold_reason="" dispatch_flag=""
 	while [[ $# -gt 0 ]]; do
 		local option="$1"
 		case "$option" in
@@ -658,83 +692,41 @@ _parse_log_command() {
 			local option_value
 			option_value="$(_log_option_value "$flag_name" "$option" "$#" "${2-}")" || return 1
 			case "$flag_name" in
-			--title)
-				title="$option_value"
-				;;
+			--title) title="$option_value" ;;
 			--body)
-				if [[ "$body_source" == "file" ]]; then
-					log_error "--body and --body-file are mutually exclusive"
-					return 1
-				fi
-				body="$option_value"
-				body_source="argument"
+				[[ "$body_source" != "file" ]] || { log_error "--body and --body-file are mutually exclusive"; return 1; }
+				body="$option_value"; body_source="argument"
 				;;
 			--body-file)
-				if [[ "$body_source" == "argument" ]]; then
-					log_error "--body and --body-file are mutually exclusive"
-					return 1
-				fi
-				body_file="$option_value"
-				body_source="file"
+				[[ "$body_source" != "argument" ]] || { log_error "--body and --body-file are mutually exclusive"; return 1; }
+				body_file="$option_value"; body_source="file"
 				;;
-			--label)
-				label="$option_value"
-				;;
-			--tier)
-				tier="$option_value"
-				;;
-			--hold-reason)
-				hold_reason="$option_value"
-				;;
+			--label) label="$option_value"; label_explicit="1" ;;
+			--tier) tier="$option_value"; tier_explicit="1" ;;
+			--hold-reason) hold_reason="$option_value" ;;
 			esac
-			case "$option" in
-			*=*)
-				shift
-				;;
-			*)
-				shift 2
-				;;
-			esac
+			case "$option" in *=*) shift ;; *) shift 2 ;; esac
 			;;
 		--auto-dispatch)
-			if [[ "$dispatch_flag" == "no" ]]; then
-				log_error "--auto-dispatch and --no-auto-dispatch are mutually exclusive"
-				return 1
-			fi
-			dispatch_flag="yes"
-			auto_dispatch="yes"
-			shift
+			[[ -z "$dispatch_flag" || "$dispatch_flag" == "yes" ]] || { log_error "--auto-dispatch is mutually exclusive with --no-auto-dispatch and --proposal"; return 1; }
+			dispatch_flag="yes"; auto_dispatch="yes"; shift
 			;;
 		--no-auto-dispatch)
-			if [[ "$dispatch_flag" == "yes" ]]; then
-				log_error "--auto-dispatch and --no-auto-dispatch are mutually exclusive"
-				return 1
-			fi
-			dispatch_flag="no"
-			auto_dispatch="no"
-			shift
+			[[ -z "$dispatch_flag" || "$dispatch_flag" == "no" ]] || { log_error "--no-auto-dispatch is mutually exclusive with --auto-dispatch and --proposal"; return 1; }
+			dispatch_flag="no"; auto_dispatch="no"; shift
 			;;
-		--dry-run)
-			dry_run="true"
-			shift
+		--proposal)
+			[[ -z "$dispatch_flag" || "$dispatch_flag" == "$DISPATCH_MODE_PROPOSAL" ]] || { log_error "--proposal is mutually exclusive with --auto-dispatch and --no-auto-dispatch"; return 1; }
+			dispatch_flag="$DISPATCH_MODE_PROPOSAL"; auto_dispatch="$DISPATCH_MODE_PROPOSAL"; shift
 			;;
-		*)
-			log_error "Unknown option: $option"
-			return 1
-			;;
+		--dry-run) dry_run="true"; shift ;;
+		*) log_error "Unknown option: $option"; return 1 ;;
 		esac
 	done
 
-	case ",${label}," in
-	*,auto-dispatch,* | *,no-auto-dispatch,*)
-		log_error "Use --auto-dispatch or --no-auto-dispatch instead of passing a dispatch label through --label"
-		return 1
-		;;
-	esac
-
-	if [[ -n "$hold_reason" && "$auto_dispatch" != "no" ]]; then
-		log_error "--hold-reason requires --no-auto-dispatch"
-		return 1
+	_validate_log_options "$label" "$label_explicit" "$auto_dispatch" "$hold_reason" || return 1
+	if [[ "$auto_dispatch" == "$DISPATCH_MODE_PROPOSAL" && "$tier_explicit" == "0" ]]; then
+		tier=""
 	fi
 	if [[ "$body_source" == "file" ]]; then
 		body=$(_read_log_body_file "$body_file") || return 1
