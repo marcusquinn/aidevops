@@ -132,6 +132,16 @@ Account for observer effects: Activity Monitor, `top`, `system_profiler`, indexi
 and this audit can briefly raise CPU, I/O, process count, and WindowServer load.
 Separate sustained pressure from one sample.
 
+For backup pressure, compare `top -l 1 -stats pid,command,mem,cmprs` across
+samples for `bzserv`, `bztransmit`, `bzfilelist` and `fseventsd`. RSS can hide
+most of a compressed footprint; do not add CMPRS to MEM or equate MEM with
+resident RAM. Distinguish a growing service from a temporary transfer. Record
+PID, uptime, pressure and swap trend; neither concurrent growth nor a cache's
+upload share proves a leak. Hand off to the separate
+[backup workflow](../terminal/optimise-macos-indexing-backups.md#backblaze-memory-pressure)
+for churn attribution and opt-in recovery. Never install or run recovery in the
+cleaner, including routine mode.
+
 ### 2. Aggregate processes safely
 
 Use `ps` fields such as PID, PPID, CPU, memory, RSS, elapsed time, state, and

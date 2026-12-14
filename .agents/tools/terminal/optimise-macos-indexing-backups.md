@@ -53,7 +53,27 @@ Backblaze's "Also exclude Apple-specified exclusions" setting (`use_time_machine
 
 For system-wide offenders beyond fseventsd/Backblaze (sustained CPU, physical footprint, app groups, OpenCode session mapping, Spotlight on external volumes), run `scripts/resource-hotspots-helper.sh report` (read-only, no sudo).
 
-Runaway `fseventsd` memory can come from high file churn combined with full backup rescans. `fseventsd` itself cannot exclude paths, so the fix is to reduce churn and exclude churn-heavy paths from FSEvents consumers. Use `sudo fs_usage -w -f filesys` to identify the top writers.
+`fseventsd` itself cannot exclude paths. Correlate sustained CPU and footprint growth with write-heavy processes and recent backup uploads. Reduce redundant writes at their source. Never automatically signal the filesystem daemon.
+
+## Backblaze memory pressure
+
+Run `optimise-indexing-backups-helper.sh macos health --json` twice several minutes apart. `backblaze_health` measures backup freshness, not memory. `backup_memory` reports macOS `top` MEM and CMPRS in MiB (rounded by `top`); compression is already included. Check `sysctl vm.swapusage kern.memorystatus_vm_pressure_level` too. High footprint flags (>8 GiB for `bzserv`, >2 GiB for `fseventsd`) are investigation cues, not proof of a leak. Missing or ambiguous samples are unknown.
+
+Compare `macos churn --days 2` with `macos spotlight`. In the isolated runtime check `tmp/playwright-transform-cache-<uid>` and `tmp/tsx-<uid>` specifically; not the whole runtime, `tmp`, shell history, snapshots, source or databases. After approval exclude only verified disposable leaves in both backup systems. Sticky Time Machine exclusions can disappear on directory recreation. Editable XML rules are not GUI folder filters. Verify with **new** upload logs after a completed backup, not the pre-change reporting window. Confirm normal files still back up. If growth recurs, send Backblaze Support the OS/client versions, uptime, pressure and before/after footprints; omit private paths, IDs and raw logs.
+
+### Optional service guard
+
+`bzserv-guard.sh report` is read-only. Installation is separate from cleanup or `--apply`: require explicit operator approval, inspect the trusted script first and run from its directory. No automatic install or privileged updates.
+
+```bash
+sudo /bin/bash -p ./bzserv-guard.sh install
+launchctl print system/sh.aidevops.bzserv-guard
+/usr/bin/log show --last 30m --predicate 'eventMessage CONTAINS "sh.aidevops.bzserv-guard"'
+```
+
+The root-owned launchd copy samples every five minutes. Two consecutive high readings for the same idle service permit a graceful `SIGTERM` to its verified KeepAlive job, at most once per six hours. Check the replacement PID and next successful backup. Known restore, download, update and installer processes block recovery. Process detection is best effort, not a backup transaction lock. For continuous uploads **only with separate interruption consent**, append `--allow-long-upload` to `install`: after an hour of sustained high readings the service may restart while `bztransmit` is present. Uploads may retry. The guard never signals transfer workers or `fseventsd`. This mitigates symptoms; it is not a vendor fix.
+
+To disable, run `sudo launchctl bootout system/sh.aidevops.bzserv-guard` and move `/Library/LaunchDaemons/sh.aidevops.bzserv-guard.plist` out of LaunchDaemons before reboot. Preserve `/private/var/db/sh.aidevops.bzserv-guard` with its root-only permissions outside that path before a fresh install. Inspect both paths after a partial install; the installer refuses to overwrite either. Removing the guard does not undo exclusions; remove those separately and verify a new backup.
 
 Canonical `.git` with many workers: `.git/objects` sees steady loose-object and repack churn (observed ~42,000 daily Backblaze entries at ~480 linked worktrees). Do not exclude it, because it holds unpushed commits. Run `canonical-recovery-helper.sh maintenance-gc --repo <path>` and apply its `INCREMENTAL_MAINTENANCE_*` recommendation when shown. `.git/worktrees/` is per-worktree admin metadata for trees that are already excluded, so it is safe to exclude: `worktree-exclusions-helper.sh backfill` applies Spotlight/Time Machine exclusions to it, and `setup-backblaze` prints valid `excludefname_rule` lines (all criteria attributes, `"*"` to skip) for `/.git/worktrees/` and `/.git/logs/refs/remotes/` (remote-tracking reflogs, about 32% of observed uploads in one 36 h sample). Local-branch reflogs (`.git/logs/refs/heads/`) stay included as the recovery path for unpushed work. The rules file is root-owned and rewritten on "Inherit Backup State" merges, so output is print-only: back it up, edit, restart Backblaze.
 
