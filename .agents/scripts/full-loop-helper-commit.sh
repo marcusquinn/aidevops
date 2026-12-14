@@ -37,6 +37,9 @@ _FULL_LOOP_COMMIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [[ -z "${SCRIPT_DIR:-}" ]]; then
 	SCRIPT_DIR="$_FULL_LOOP_COMMIT_DIR"
 fi
+# GH#42966: CI-skip directive detector used by _push_branch.
+# shellcheck source=./ci-skip-directive-lib.sh
+source "${_FULL_LOOP_COMMIT_DIR}/ci-skip-directive-lib.sh"
 
 # Checkout-free planning publication receipts provide the only narrow exception
 # to same-named local-branch head equality. The verifier revalidates all evidence.
@@ -900,9 +903,7 @@ _push_branch() {
 	# GH#42966: a CI-skip directive quoted in the head commit body makes GitHub
 	# start no workflows, so required checks never report. Refuse before push.
 	# A directive in the subject line is a deliberate bookkeeping flow.
-	# shellcheck source=./ci-skip-directive-lib.sh
-	source "${SCRIPT_DIR}/ci-skip-directive-lib.sh"
-	if ci_skip_directive_in_head_body HEAD; then
+	if declare -F ci_skip_directive_in_head_body >/dev/null && ci_skip_directive_in_head_body HEAD; then
 		print_error "Head commit message contains a CI-skip directive ([skip ci], [ci skip], [no ci], [skip actions], [actions skip] or 'skip-checks: true'); GitHub would start no workflows and required checks would never report."
 		print_error "Reword it (git commit --amend, removing or paraphrasing the directive) and rerun; nothing was pushed."
 		return 1
