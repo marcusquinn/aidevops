@@ -441,6 +441,105 @@ else
 	print_result "t19115 re-armed checkpoint: trusted retry and trusted revision publish one approval; untrusted, stale, edited, held, moved and opted-out receipts reject" 1
 fi
 
+# GH#42946: re-arm route aligns with Pulse dispatchability (no auto-dispatch
+# label required, full non-dispatchable hold & consolidated checks) and logs
+# REARMED_CHECKPOINT_REFUSED reason=... on every post-receipt refusal branch.
+test_rearmed_checkpoint_dispatch_alignment_and_refusals() (
+	local root="${TEST_ROOT}/rearmed-alignment" head="1111111111111111111111111111111111111111"
+	local metadata="" body_hash="" status=0 denied_actor="nobody" template_head="$head" out=""
+	local receipt=100 fail_pr_view=false
+	mkdir -p "$root"
+	local SCRIPT_DIR="$root" AIDEVOPS_REPOS_JSON="${root}/repos.json"
+	export STUB_APPROVAL_FILE="${root}/approval"
+	# shellcheck disable=SC2016 # Expand in the generated fixture, not its writer.
+	printf '%s\n' '#!/usr/bin/env bash' 'cat >>"$STUB_APPROVAL_FILE"' >"${root}/gh-write-helper.sh"
+	chmod +x "${root}/gh-write-helper.sh"
+	printf '{"initialized_repos":[]}\n' >"$AIDEVOPS_REPOS_JSON"
+	set_meta() {
+		metadata=$(valid_issue_json "$1" | jq --arg body "${2:-### Files Scope\n- helper.sh}" '.assignees=[] | .user={login:"issue-author"} | .body=$body')
+		body_hash=$(jq -r '.body' <<<"$metadata" | python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()[:-1]).hexdigest())')
+	}
+	gh() {
+		local command="$*" ref=''
+		case "$command" in
+		'api repos/owner/repo/issues/123') printf '%s\n' "$metadata" ;;
+		pr\ view*) [[ "$fail_pr_view" == false ]] && valid_pr_json ;;
+		'api user --jq .login') printf 'maintainer\n' ;;
+		api\ repos/owner/repo/collaborators/*)
+			if [[ "$command" == *"/${denied_actor}/"* ]]; then printf 'read\n'; else printf 'write\n'; fi ;;
+		'api repos/owner/repo/git/refs --method POST'*)
+			ref="${command#*ref=}"; ref="${ref%% *}"; mkdir "${root}/${ref//\//_}" 2>/dev/null ;;
+		*) return 1 ;;
+		esac
+		return $?
+	}
+	_pcc_approval_template() {
+		printf 'CHECKPOINT_CONTINUATION_APPROVED {"head":"%s","brief_sha256":"%s","release_id":20}\n' "$template_head" "$body_hash"
+		return 0
+	}
+	_pr_checkpoint_revised_target() { return 1; }
+	expect_approve() {
+		local reason="$1"
+		receipt=$((receipt + 1))
+		_pcc_rearmed_checkpoint_route owner/repo 123 42 "$head" worker-bot 20 attempt:old \
+			"$(rearm_fixture_comments "$reason" "$receipt" fleet-runner)" >"${root}/out" || { status=1; return 0; }
+		[[ "$(<"${root}/out")" == "REARMED_CHECKPOINT_APPROVED pr=42 head=${head} release=20 reason=${reason} receipt=${receipt}" ]] || status=1
+	}
+	expect_refuse() {
+		local expected="$1" reason="${2:-trusted_retry}" assoc="${3:-OWNER}" reuse_id="${4:-}"
+		[[ -n "$reuse_id" ]] || receipt=$((receipt + 1))
+		if _pcc_rearmed_checkpoint_route owner/repo 123 42 "$head" worker-bot 20 attempt:old \
+			"$(rearm_fixture_comments "$reason" "${reuse_id:-$receipt}" fleet-runner "$assoc")" >"${root}/out"; then
+			status=1; return 0
+		fi
+		[[ "$(<"${root}/out")" == "REARMED_CHECKPOINT_REFUSED pr=42 issue=123 head=${head} release=20 reason=${expected} "* ]] || status=1
+	}
+
+	# Allowed without auto-dispatch: status:available + tier, needs-secret:*, plain infrastructure, dispatchable consolidated spec, handed-over interactive.
+	set_meta '[{"name":"status:available"},{"name":"tier:thinking"}]'
+	expect_approve trusted_retry
+	expect_refuse "audit_ref_reserved" trusted_retry OWNER "$receipt"
+	expect_approve revision_changed
+	set_meta '[{"name":"status:available"},{"name":"needs-secret:OPENAI_API_KEY"},{"name":"infrastructure"}]'
+	expect_approve trusted_retry
+	set_meta '[{"name":"auto-dispatch"},{"name":"consolidated"},{"name":"status:available"}]' $'_Supersedes #99 — this issue is the consolidated spec._\n\nBody'
+	expect_approve trusted_retry
+	set_meta '[{"name":"origin:interactive"},{"name":"auto-dispatch"},{"name":"status:available"}]'
+	expect_approve trusted_retry
+
+	# Non-dispatchable holds, interactive without auto-dispatch, consolidated without marker, and PR targets log named refusals.
+	local hold_labels=''
+	for hold_labels in \
+		'[{"name":"status:blocked"}]' '[{"name":"status:in-review"}]' '[{"name":"status:needs-info"}]' \
+		'[{"name":"needs-dependency"}]' '[{"name":"supervisor"}]' '[{"name":"review:2026-12-20"}]' \
+		'[{"name":"infrastructure"},{"name":"source:ci-failure-miner"}]'; do
+		set_meta "$hold_labels"; expect_refuse "issue_hold_label"
+	done
+	set_meta '[{"name":"origin:interactive"},{"name":"status:available"}]'; expect_refuse "issue_interactive_hold"
+	set_meta '[{"name":"consolidated"},{"name":"status:available"}]'; expect_refuse "issue_consolidated_non_dispatchable"
+	metadata=$(jq '.pull_request={url:"https://api.github.com/repos/owner/repo/pulls/123"}' <<<"$metadata"); expect_refuse "issue_is_pull_request"
+
+	# Non-label post-receipt refusal branches log named reasons too; no-receipt stays silent.
+	set_meta '[{"name":"status:available"}]'
+	out=$(_pcc_rearmed_checkpoint_route owner/repo 123 42 "$head" worker-bot 20 attempt:old '[]' || true)
+	[[ -z "$out" ]] || status=1
+	expect_refuse "unsupported_rearm_reason" lifecycle_recovered
+	expect_refuse "retry_author_missing" trusted_retry COLLABORATOR
+	denied_actor="fleet-runner"; expect_refuse "actor_write_denied"; denied_actor="nobody"
+	fail_pr_view=true; expect_refuse "pr_fetch_failed"; fail_pr_view=false
+	template_head="2222222222222222222222222222222222222222"; expect_refuse "approval_binding_mismatch"; template_head="$head"
+	printf '%s\n' '{"initialized_repos":[{"slug":"owner/repo","checkpoint_policy":{"auto_continue_rearmed":false}}]}' >"$AIDEVOPS_REPOS_JSON"
+	expect_refuse "policy_opted_out"
+	printf '{"initialized_repos":[]}\n' >"$AIDEVOPS_REPOS_JSON"
+	[[ "$(grep -c '^CHECKPOINT_CONTINUATION_APPROVED ' "$STUB_APPROVAL_FILE")" -eq 5 ]] || status=1
+	return "$status"
+)
+if test_rearmed_checkpoint_dispatch_alignment_and_refusals; then
+	print_result "GH#42946 re-arm route aligns with Pulse dispatchability and logs named refusals on every branch" 0
+else
+	print_result "GH#42946 re-arm route aligns with Pulse dispatchability and logs named refusals on every branch" 1
+fi
+
 # t19293 (GH#39919): the trusted re-arm receipt (created 17:00) also answers
 # the runner's own earlier hold-for-review on its draft; every other hold,
 # a PR-only contract, an automation hold or unreadable history still rejects.
