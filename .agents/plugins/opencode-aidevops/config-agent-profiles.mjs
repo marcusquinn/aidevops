@@ -256,6 +256,7 @@ export function registerAgents(config, agentsDir, routing, state) {
 
 const RESEARCH_ONLY_AGENT_NAME = "research-only";
 const AI_RESEARCH_TOOL_CEILING_ENV = "AIDEVOPS_AI_RESEARCH_TOOL_CEILING";
+const RESEARCH_ONLY_ROUTING_KEYS = ["model", "variant", ROUTING_TIER_METADATA];
 const RESEARCH_STAGING_DIRECTORY = "research-staging";
 const RESEARCH_STAGING_DENIED_NAMES = [
   ".env", ".env.*", ".ssh", ".gnupg", ".aws", ".azure", ".kube",
@@ -325,8 +326,19 @@ function addResearchStagingPermissions(profile, env) {
   profile.permission.external_directory = rules;
 }
 
+function preserveResearchOnlyRoutingOverrides(profile, existing) {
+  if (!existing || typeof existing !== "object") return;
+  for (const key of RESEARCH_ONLY_ROUTING_KEYS) {
+    const value = existing[key];
+    if (typeof value === "string" && value.trim() && !(key in profile)) {
+      profile[key] = value.trim();
+    }
+  }
+}
+
 export function registerResearchOnlyAgent(config, agentsDir, env = process.env) {
   if (!config.agent) config.agent = {};
+  const existing = config.agent[RESEARCH_ONLY_AGENT_NAME];
   const profile = researchOnlyProfile(agentsDir);
   if (env[AI_RESEARCH_TOOL_CEILING_ENV] === "1") {
     // The native ai_research tool supplies all context up front. Its nested
@@ -335,6 +347,7 @@ export function registerResearchOnlyAgent(config, agentsDir, env = process.env) 
     profile.tools = { "*": false };
     profile.permission = { "*": "deny" };
   } else if (!profile.disable) {
+    preserveResearchOnlyRoutingOverrides(profile, existing);
     addResearchStagingPermissions(profile, env);
   }
   config.agent[RESEARCH_ONLY_AGENT_NAME] = profile;
