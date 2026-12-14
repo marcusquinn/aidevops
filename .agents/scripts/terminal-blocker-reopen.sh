@@ -40,6 +40,25 @@ _terminal_blocker_local_renewal() {
 	return 0
 }
 
+# aidevops:trust-boundary — only a real, dated renewal can supersede an
+# earlier one. Ignore quotes, malformed dates and non-renewal peer prose.
+_terminal_blocker_latest_renewal() {
+	local comments="$1"
+	[[ "$comments" == *"$_TBC_RENEWAL_MARKER"* ]] || return 0
+	jq -c --arg marker "<!-- $_TBC_RENEWAL_MARKER -->" --arg self "$(_terminal_blocker_self_login)" \
+		--argjson trusted "$_TBC_TRUSTED_ASSOCIATIONS" "${_TBC_ORDER_JQ}${_TBC_HOLD_EVIDENCE_JQ}"'
+		[.[] | select(hold_evidence($trusted; $self) and valid_time)
+		 | ((.body // "") | split("\n") | map(rtrimstr("\r"))) as $lines
+		 | select($lines[0] == $marker)
+		 | ($lines[1] // "" | capture("^Recheck after: (?<at>.+)$").at) as $at
+		 | select((try ($at | fromdateiso8601 | todateiso8601) catch null) == $at and $at > .created_at)
+		 | {id,created_at,at:$at,brief:([($lines[2] // "") |
+			capture("^<!-- aidevops:renewal-brief revision=(?<rev>[a-f0-9]{24}) -->$").rev] | first)}]
+		| sort_by(.created_at, (comment_id // 9007199254740992), .at) | last // empty
+	' <<<"$comments" || return 1
+	return 0
+}
+
 # Read only authenticated marker comments, not arbitrary issue prose. A
 # supervisor renewal and the latest worker marker are independent clocks:
 # neither a later runner-local failure nor a shorter renewal clears the other.
@@ -48,9 +67,7 @@ _terminal_blocker_observed_recheck_after() {
 	local observation="" circuit="" renewal="" retry="" decision="" brief=""
 	observation=$(_terminal_blocker_latest_marker "$comments" "$_TBC_OBSERVATION_MARKER revision=") || return 1
 	circuit=$(_terminal_blocker_latest_marker "$comments" "$_TBC_CIRCUIT_MARKER revision=") || return 1
-	# aidevops:trust-boundary — peers can impose a scheduling hold, not
-	# authorize a retry or supersede an authoritative worker marker.
-	renewal=$(TERMINAL_BLOCKER_HOLD_TRUSTED=true _terminal_blocker_latest_marker "$comments" "<!-- $_TBC_RENEWAL_MARKER -->") || return 1
+	renewal=$(_terminal_blocker_latest_renewal "$comments") || return 1
 	decision=$(_terminal_blocker_local_renewal "$repo" "$issue") || decision=""
 	[[ -n "$observation$circuit$renewal$decision" ]] || return 1
 	if [[ -n "$renewal$decision" && -n "$issue_json" ]] && jq -e 'has("title") and has("body")' <<<"$issue_json" >/dev/null; then
@@ -65,9 +82,7 @@ _terminal_blocker_observed_recheck_after() {
 		def due: (.body // "") | capture("(?m)^Recheck after: (?<at>[^\\r\\n]+)\\r?$").at;
 		def unchanged: select($brief == "" or .brief == null or .brief == $brief);
 		[([$observation, $circuit] | latest | pending | due),
-		 ($renewal | pending | .brief = ([.body | capture("(?m)^<!-- aidevops:renewal-brief revision=(?<rev>[a-f0-9]{24}) -->$").rev] | first)
-			| unchanged | due),
-		 ($decision | pending | unchanged | .at)]
+		 (($renewal, $decision) | pending | unchanged | .at)]
 		| map(strings | select((try (fromdateiso8601 | todateiso8601) catch null) == .))
 		| max // empty'
 	return $?

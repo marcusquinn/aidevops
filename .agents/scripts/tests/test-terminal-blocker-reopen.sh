@@ -85,8 +85,12 @@ terminal_blocker_circuit_active "$peer_history" "$available" owner/repo 42 ''
 rc=0
 _tbr_release_circuit_hold owner/repo 42 "$available" "$peer_history" || rc=$?
 [[ "$rc" == 2 ]]
+malformed=$(jq -c '. + [(.[] | select(.id==3) | .id=5 | .created_at="2026-11-25T13:15:00Z"
+	| .body |= sub("11-30";"11-31"))]' <<<"$peer_history")
+terminal_blocker_dated_hold_active "$malformed"
 retry_history=$(jq -c '. + [{id:5,author_association:"OWNER",created_at:"2026-11-25T13:20:00Z",body:"terminal-blocker-circuit:retry"}]' <<<"$peer_history")
 if terminal_blocker_dated_hold_active "$retry_history"; then exit 1; fi
+terminal_blocker_dated_hold_active "$(jq -c '.[-1].author_association="COLLABORATOR"' <<<"$retry_history")"
 TERMINAL_BLOCKER_NOW_EPOCH=1795996800
 if terminal_blocker_circuit_active "$peer_history" "$available" owner/repo 42 ''; then exit 1; fi
 TERMINAL_BLOCKER_NOW_EPOCH=1795608000
