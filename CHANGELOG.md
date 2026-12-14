@@ -10,6 +10,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.415] - 2026-12-14
+
+### Added
+
+- add --proposal strategy route and underlying-friction checks (#42930)
+
+### Fixed
+
+- preserve user routing overrides in registerResearchOnlyAgent (#42927)
+- don't reuse Ref'd parent-task as interactive PR work issue (GH#42928) (#42931)
+- exempt hold-for-review PR evidence from persistent_exclusion escalation (#42929)
+- wait for required CI and repair PR-caused failures before POST_PR_HANDOFF on PR-only tasks (#42925)
+
 ## [3.39.414] - 2026-12-13
 
 ### Added
