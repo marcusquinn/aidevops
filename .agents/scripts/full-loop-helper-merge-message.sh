@@ -174,6 +174,53 @@ _merge_resolve_subject_for_method() {
 	return $?
 }
 
+FULL_LOOP_CI_SKIP_GUARDED_METHOD="squash"
+FULL_LOOP_CI_SKIP_PAGE_QUERY="?per_page=100"
+
+# Detect GitHub Actions skip directives ([skip ci], [ci skip], [no ci],
+# [skip actions], [actions skip], skip-checks: true) in text on stdin.
+_merge_text_has_ci_skip_directive() {
+	grep -Eiq '\[(skip ci|ci skip|no ci|skip actions|actions skip)\]|^[[:space:]]*skip-checks:[[:space:]]*true' && return 0
+	return 1
+}
+
+# Fail closed when the squash commit that GitHub will create would carry a
+# CI-skip directive (subject, reviewed body file, or the PR commit messages
+# GitHub inherits into a default squash body) without explicit authorization.
+# Intentional skips need --allow-ci-skip=REASON; otherwise supply a clean
+# --body-file. Args: pr_number repo merge_method squash_subject merge_body_file
+_merge_guard_ci_skip_directives() {
+	local pr_number="$1" repo="$2" merge_method="$3"
+	local squash_subject="${4:-}" merge_body_file="${5:-}"
+	local source="" commit_messages=""
+	[[ "${merge_method#--}" == "$FULL_LOOP_CI_SKIP_GUARDED_METHOD" ]] || return 0
+	[[ -z "${FULL_LOOP_MERGE_CI_SKIP_REASON:-}" ]] || {
+		print_warning "CI-skip directives explicitly allowed for PR #${pr_number}: ${FULL_LOOP_MERGE_CI_SKIP_REASON}"
+		return 0
+	}
+	if [[ -n "$squash_subject" ]] && _merge_text_has_ci_skip_directive <<<"$squash_subject"; then
+		source="subject"
+	elif [[ -n "$merge_body_file" ]]; then
+		# An explicit reviewed body replaces inherited commit text.
+		if _merge_text_has_ci_skip_directive <"$merge_body_file"; then
+			source="--body-file"
+		fi
+	else
+		commit_messages=$(_flm_gh_read gh api "repos/${repo}/pulls/${pr_number}/commits${FULL_LOOP_CI_SKIP_PAGE_QUERY}" --paginate --slurp |
+			jq -r '.[][]?.commit.message // empty') || {
+			print_error "Could not read PR #${pr_number} commit messages to check for CI-skip directives; refusing merge"
+			return 1
+		}
+		if _merge_text_has_ci_skip_directive <<<"$commit_messages"; then
+			source="inherited PR commit messages"
+		fi
+	fi
+	[[ -n "$source" ]] || return 0
+	print_error "PR #${pr_number} squash merge would carry a GitHub Actions skip directive (${source}); push-triggered delivery would not run"
+	print_error "Supply a reviewed clean body: --body-file PATH (without [skip ci]/skip-checks), or pass --allow-ci-skip=\"<reason, 20+ characters>\" if the skip is intentional"
+	return 1
+}
+
 _merge_describe_flags() {
 	local merge_method="$1"
 	local has_admin="$2"

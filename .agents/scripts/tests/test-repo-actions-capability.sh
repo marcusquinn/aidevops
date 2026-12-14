@@ -197,6 +197,7 @@ _full_loop_verify_pr_readiness 1 test/repo && exit 1
 # shellcheck source=../full-loop-helper-merge.sh
 source "$SCRIPTS_DIR/full-loop-helper-merge.sh"
 _merge_resolve_subject_for_method() { printf 'feat: fixture\n'; return 0; }
+_merge_guard_ci_skip_directives() { return 0; }
 _merge_resolve_match_head() { printf '%s\n' "$FULL_LOOP_VERIFIED_PR_HEAD_SHA"; return 0; }
 _merge_revalidate_transport_authority() { return 0; }
 _merge_run_bounded_write() { MERGE_CALLS=$((MERGE_CALLS + 1)); _MERGE_WRITE_OUTPUT='merged'; return 0; }
