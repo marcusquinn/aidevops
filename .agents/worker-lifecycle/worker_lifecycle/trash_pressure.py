@@ -14,7 +14,8 @@ import os
 from pathlib import Path
 import shutil
 import subprocess  # nosec B404 -- fixed bash probe invocation only.
-from typing import Callable
+import time
+from typing import Callable, Iterator
 
 PRESSURE_GRACE_ENVIRONMENT = "AIDEVOPS_WORKTREE_TRASH_PRESSURE_GRACE_SECONDS"
 DEFAULT_PRESSURE_GRACE_SECONDS = 10800
@@ -84,3 +85,19 @@ def age_key(entry: Path) -> float:
     except OSError:
         return float("inf")
     return max(info.st_mtime, info.st_ctime)
+
+
+def pressure_candidates(held: list[Path], policy: PressurePolicy,
+                        deadline: float | None) -> Iterator[tuple[Path, str]]:
+    """Yield grace-held entries oldest first, each with the probe detail.
+
+    The probe runs before every yield (so after the caller's previous removal)
+    and iteration stops once pressure clears, is unmeasurable or time is up.
+    """
+    for entry in sorted(held, key=age_key):
+        if deadline is not None and time.monotonic() >= deadline:
+            return
+        pressured, detail = policy.probe()
+        if pressured is not True:
+            return
+        yield entry, detail

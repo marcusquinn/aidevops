@@ -33,7 +33,7 @@ import subprocess  # nosec B404 -- fixed rm invocation only.
 import sys
 import time
 
-from worker_lifecycle.trash_pressure import PressurePolicy, age_key, build_policy
+from worker_lifecycle.trash_pressure import PressurePolicy, build_policy, pressure_candidates
 
 TRASH_NAME = ".reclaim-trash"
 # The orphan quarantine (pulse-cleanup-worktree-state.sh, GH#41708) parks
@@ -196,21 +196,13 @@ def _reap_under_pressure(held: list[Path], policy: PressurePolicy,
 
     Entries younger than the policy floor and pending-retirement entries stay.
     """
-    for entry in sorted(held, key=age_key):
-        if deadline is not None and time.monotonic() >= deadline:
-            return
-        pressured, detail = policy.probe()
-        if pressured is not True:
-            return
-        if (os.path.lexists(pending_retirement(entry))
-                or _within_grace(entry, policy.floor_seconds, time.time())):
-            continue
-        counts["deferred_grace"] -= 1
-        if _delete(entry):
-            counts["reaped"] += 1
-            print(f"[trash-reaper] pressure reap {entry.name}: {detail}", file=sys.stderr)
-        else:
-            counts["failed"] += 1
+    for entry, detail in pressure_candidates(held, policy, deadline):
+        outcome = _reap_entry(entry, policy.floor_seconds, time.time())
+        if outcome in ("reaped", "failed"):
+            counts["deferred_grace"] -= 1
+            counts[outcome] += 1
+            print(f"[trash-reaper] pressure reap {entry.name} {outcome}: {detail}",
+                  file=sys.stderr)
 
 
 _OUTCOMES = ("reaped", "failed", "deferred_retirement", "deferred_grace")
