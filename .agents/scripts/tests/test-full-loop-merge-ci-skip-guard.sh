@@ -87,6 +87,13 @@ FULL_LOOP_MERGE_BODY_GENERATED=0
 check "unreadable commits without a body fail closed" 1 _merge_guard_ci_skip_directives 1 o/r --squash "feat: x (#1)" ""
 COMMITS_JSON='{"message":"Not Found"}'
 check "malformed commit pages without a body fail closed" 1 _merge_guard_ci_skip_directives 1 o/r --squash "feat: x (#1)" ""
+COMMITS_JSON='[[]]'
+check "empty commit list without a body fails closed" 1 _merge_guard_ci_skip_directives 1 o/r --squash "feat: x (#1)" ""
+COMMITS_JSON='[[{}]]'
+check "commit without a message fails closed" 1 _merge_guard_ci_skip_directives 1 o/r --squash "feat: x (#1)" ""
+FULL_LOOP_MERGE_BODY_GENERATED=1
+check_output "generated body reports incomplete commit records" 0 "Could not read" _merge_guard_ci_skip_directives 1 o/r --squash "feat: x (#1)" "$WORK_DIR/generated.md"
+FULL_LOOP_MERGE_BODY_GENERATED=0
 
 COMMITS_JSON='[[{"sha":"a","commit":{"message":"feat: app\n\nResolves #1"}}]]'
 check "normal clean input passes" 0 _merge_guard_ci_skip_directives 1 o/r --squash "feat: x (#1)" ""

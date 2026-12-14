@@ -189,9 +189,10 @@ _merge_text_has_ci_skip_directive() {
 _merge_read_pr_commit_messages() {
 	local pr_number="$1" repo="$2" pages=""
 	pages=$(_flm_gh_read gh api "repos/${repo}/pulls/${pr_number}/commits${FULL_LOOP_CI_SKIP_PAGE_QUERY}" --paginate --slurp) || return 1
-	jq -er '(arrays | select(length > 0 and ([.[] | arrays] | length) == length))
-		// error("malformed PR commit list")
-		| [.[][] | .commit.message | strings] | join("\n")' <<<"$pages" || return 1
+	jq -er '((arrays | select(length > 0 and ([.[] | arrays] | length) == length) | [.[][]]
+		| select(length > 0 and ([.[] | (.commit.message)? | strings] | length) == length))
+		// error("malformed PR commit list"))
+		| map(.commit.message) | join("\n")' <<<"$pages" || return 1
 	return 0
 }
 
