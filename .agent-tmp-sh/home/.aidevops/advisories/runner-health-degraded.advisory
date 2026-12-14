@@ -1,0 +1,9 @@
+Runner-health circuit breaker is currently tripped.
+
+Reason:           signal=worker_runtime_missing consecutive_zero_attempts=5
+Triggering issue: o/r#10
+Updated:          2026-12-14T21:28:20Z
+
+Diagnose: pulse-runner-health-helper.sh status
+Resume:   pulse-runner-health-helper.sh resume --reason "<text>"
+Background: reference/cross-runner-coordination.md §4.4
