@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.419] - 2026-12-14
+
+### Fixed
+
+- source CI-skip detector at module load (GH#42966) (#42968)
+- checkpoint re-arm no longer requires auto-dispatch label and logs refusals (GH#42946) (#42963)
+
 ## [3.39.418] - 2026-12-14
 
 ### Changed
