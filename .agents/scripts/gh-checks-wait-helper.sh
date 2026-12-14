@@ -63,6 +63,8 @@ terminal failures return exit 1, and indeterminate API failures return exit 2.
 Draft PRs with unchanged missing or skipped required checks return exit 9.
 Required checks missing past the settle window on a PR that conflicts with its
 base (GitHub starts no pull_request workflows) return exit 10 with a rebase step.
+Required checks missing past the settle window when the head commit message
+holds a CI-skip directive (GitHub starts no workflows) return exit 11.
 EOF
 	return 0
 }
@@ -987,12 +989,35 @@ classify_conflict_stall() {
 	return 10
 }
 
-# Draft then conflict stall checks; same return codes (0 continue, 3 restart).
+# GH#42966: GitHub starts no workflows for a head whose commit message holds a
+# CI-skip directive, so required contexts stay missing forever. Uses the
+# waiter's dynamically scoped state. Returns 0 (keep waiting), 11 (directive).
+classify_skip_directive_stall() {
+	[[ "$required_only" -eq 1 && -n "$missing_contexts" && "$classification" == pending ]] || return 0
+	[[ $((now_epoch - head_epoch)) -ge "$_GCW_EMPTY_REQUIRED_SETTLE_SECONDS" ]] || return 0
+	[[ -n "$initial_head" ]] || return 0
+	# shellcheck source=./ci-skip-directive-lib.sh
+	source "${SCRIPT_DIR}/ci-skip-directive-lib.sh"
+	ci_skip_directive_in_sha "$repo" "$initial_head" || return 0
+	final_head=$(verified_head_sha "$pr_number" "$repo" 'before skip-directive check result') || return 2
+	if [[ "$final_head" != "$initial_head" ]]; then
+		restart_head_observation "$final_head"
+		previous="" conflict_checked_at=""
+		return 3
+	fi
+	printf 'WAIT_CHECKS=skip-directive-required-missing: head %s of PR %s has a CI-skip directive in its commit message; add a new commit with a clean message and push normally (do not rewrite the published head; amend only an unpublished head), then wait again\n' \
+		"${initial_head:0:12}" "$pr_number"
+	return 11
+}
+
+# Draft, conflict, then skip-directive stall checks; same return codes (0 continue, 3 restart).
 classify_missing_stalls() {
 	local stall_rc=0
 	classify_draft_stall || stall_rc=$?
 	[[ "$stall_rc" -eq 0 ]] || return "$stall_rc"
 	classify_conflict_stall || stall_rc=$?
+	[[ "$stall_rc" -eq 0 ]] || return "$stall_rc"
+	classify_skip_directive_stall || stall_rc=$?
 	return "$stall_rc"
 }
 
