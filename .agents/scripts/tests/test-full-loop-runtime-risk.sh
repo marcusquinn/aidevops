@@ -1061,6 +1061,7 @@ waiver_head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 _merge_check_admin_capability() { return 0; }
 _merge_verify_rbg_override_approval() { return 0; }
 _merge_resolve_subject_for_method() { printf 'feat: runtime waiver\n'; return 0; }
+_merge_guard_ci_skip_directives() { return 0; }
 _merge_describe_flags() { printf 'fixture squash\n'; return 0; }
 _merge_resolve_match_head() { printf '%s\n' "$FULL_LOOP_EXPECTED_PR_HEAD_SHA"; return 0; }
 _merge_revalidate_transport_authority() { return 0; }
