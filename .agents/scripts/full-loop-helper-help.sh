@@ -110,6 +110,10 @@ Commands:
                                  Refused by default when a closing keyword targets a
                                  parent-task issue (GH#37690); pass only for the
                                  verified final phase.
+                [--allow-ci-skip="REASON"]
+                                 Squash merges refuse a GitHub Actions skip directive
+                                 in the subject or caller body (GH#42957); pass only
+                                 for an intentional skip. Reason 20+ chars.
                 [--override-review-bot-gate="REASON"]
                                  Interactive maintainer only (GH#36901): admin-merge
                                  when review-bot-gate is the sole failing required
