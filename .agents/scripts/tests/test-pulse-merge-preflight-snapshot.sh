@@ -276,14 +276,8 @@ gh() {
 	case "$endpoint" in
 	repos/owner/repo) stub_qlty_credit_metadata; return $? ;;
 	repos/owner/repo/actions/runs/707) stub_cancelled_run; return $? ;;
-	repos/owner/repo/actions/runs/101 | repos/owner/repo/actions/workflows/9/runs*)
-		stub_forge_run_with_jq "$endpoint" "$@"
-		return $?
-		;;
-	repos/owner/repo/pulls/7)
-		stub_pull_head
-		return $?
-		;;
+	repos/owner/repo/actions/runs/101 | repos/owner/repo/actions/workflows/9/runs*) stub_forge_run_with_jq "$endpoint" "$@"; return $? ;;
+	repos/owner/repo/pulls/7) stub_pull_head; return $? ;;
 	repos/owner/repo/rules/branches/*)
 		printf '%s|%s|%s\n' "${AIDEVOPS_GH_QUOTA_COST:-}" \
 			"${AIDEVOPS_GH_ROUTE_DECISION:-}" "$endpoint" >>"$RULES_ATTRIBUTION_LOG"
@@ -341,20 +335,14 @@ gh() {
 		printf '[{"check_runs":[{"name":"required-a","status":"completed","conclusion":"%s"%s,"completed_at":"2026-01-01T00:01:00Z"},{"name":"Framework Validation","status":"%s","conclusion":%s,"completed_at":"%s"},{"name":"Qlty Smell Regression","status":"completed","conclusion":"success","completed_at":"2026-01-01T00:01:00Z"},{"name":"Qlty Smell Threshold","status":"completed","conclusion":"failure","completed_at":"2026-01-01T00:01:00Z"}%s]}]\n' \
 			"$required_conclusion" "$required_url" "$broad_status" "$([[ "$broad_conclusion" == "null" ]] && printf 'null' || printf '"%s"' "$broad_conclusion")" "$broad_completed_at" "$extra_check"
 		;;
-	*commits/sha-reviewed/status*)
-		stub_commit_status
-		return $?
-		;;
+	*commits/sha-reviewed/status*) stub_commit_status; return $? ;;
 	*pulls/7/reviews*)
 		printf '%s\n' '[[{"user":{"login":"gemini-code-assist[bot]"},"submitted_at":"2026-01-01T00:00:30Z"}]]'
 		;;
 	*issues/7/comments*)
 		printf '%s\n' '[[]]'
 		;;
-	*pulls/7/comments*)
-		stub_inline_comments
-		return $?
-		;;
+	*pulls/7/comments*) stub_inline_comments; return $? ;;
 	*)
 		printf 'Unhandled gh endpoint: %s\n' "$endpoint" >&2
 		return 1
