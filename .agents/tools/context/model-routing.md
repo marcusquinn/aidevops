@@ -32,8 +32,8 @@ model: simple
 | Tier | Current ordered mapping | Use When |
 |------|-------|----------|
 | `simple` | openai/gpt-6-luna → anthropic/claude-haiku-5-5 | Complete low-consequence execution contracts; also the OpenCode compaction route |
-| `standard` | anthropic/claude-sonnet-5-5 (medium) → openai/gpt-6.3-astra (medium) → opencode-go/deepseek-v4.1-flash (high) | Established-pattern implementation with normal judgment and recovery |
-| `thinking` | anthropic/claude-opus-5-5 (high) → openai/gpt-6.3-astra (high) | Daily-driver coordination, consequential decisions and synthesis-heavy work |
+| `standard` | openai/gpt-6.3-astra (medium) → anthropic/claude-sonnet-5-5 (medium) → opencode-go/deepseek-v4.1-flash (high) | Established-pattern implementation with normal judgment and recovery |
+| `thinking` | openai/gpt-6.3-astra (high) → anthropic/claude-opus-5-5 (high) | Daily-driver coordination, consequential decisions and synthesis-heavy work |
 
 **Model IDs**: Always fully-qualified (`claude-sonnet-5-5`, not `claude-sonnet-4`). Short-form → `ProviderModelNotFoundError`. CLI prefix: `anthropic/`, `google/`, `openai/`.
 
