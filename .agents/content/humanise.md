@@ -54,6 +54,8 @@ Statements, submissions, proposals, client reports and formal letters are read b
 - **Name the actor.** Use "we" (or the named party) for searches, surveys, decisions and judgments: "We found no record of the builder", "We considered secondary glazing and chose slimline units because…". State facts about the subject plainly, without "we".
 - **Keep deliberate repetition.** Verbatim policy tests, defined terms, unit references and labelled sections are how the reader navigates and quotes the document; #11, #14 and #15 do not apply to them.
 - **Conclusions restate findings.** Leave the author's diligence for the reader to judge (#26).
+- **Public copies.** When an agent acts for a private client, use “our client” or the party's role, not a name, personal contact details or a signature. Identify the agent and the subject. Keep required identities in the prescribed fields and forms. Check bylines, attachments, screenshots, filenames, links and metadata too. Preserve originals privately; use permanent redaction on disclosure copies and check both extracted text and rendered images.
+- **Proof the exported pages.** Open the final PDF, not just the source. Check every page, especially the last. Keep the closing paragraph, sign-off, signature and contact lines together. Tighten a short letter to one page where practical; otherwise break before a meaningful paragraph, never just before the signature. Keep headings with content and captions with figures. Check for clipping, empty or footer-only pages and collisions at reading size. Re-export and repeat after any edit, including date changes.
 
 ## Review
 
