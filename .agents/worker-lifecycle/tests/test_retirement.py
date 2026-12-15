@@ -180,7 +180,7 @@ class RetirementContract(unittest.TestCase):
                 raise OSError("fixture interruption after relocation")
             return result
 
-        # Borrowed by other suites (test_legacy_cleanup), so no `self.` helpers.
+        # Uses RetirementContract directly so helper stays self-contained.
         with RetirementContract.container_plans(), \
                 patch.object(retirement, "_git", side_effect=interrupted):
             with self.assertRaisesRegex(OSError, "fixture interruption"):

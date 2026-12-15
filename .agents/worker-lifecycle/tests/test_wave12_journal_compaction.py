@@ -9,7 +9,6 @@ from uuid import UUID, uuid4, uuid5
 
 from worker_lifecycle.absence import reconcile_absence
 from worker_lifecycle.enrollment import GenerationEnrollment
-from worker_lifecycle.legacy_inventory import inventory
 from worker_lifecycle.retirement import _event_id
 from worker_lifecycle.retirement_fence import require_not_removing
 from worker_lifecycle.storage import LifecycleRegistry, StoreConflict, encode
@@ -65,12 +64,15 @@ class TestWave12JournalCompaction(unittest.TestCase):
         with self.assertRaisesRegex(StoreConflict, "absence-path-changed"):
             reconcile_absence(self.store, self.root / "other-path", gen)
 
-        # Enrollment history and legacy inventory still classify archived generation as modern.
+        # Enrollment history still classifies the archived generation as modern.
         self.assertTrue(GenerationEnrollment(self.store)._has_enrollment_history(source))
         with self.store.connection() as connection:
-            items = inventory(connection)
-        self.assertEqual(len(items), 1)
-        self.assertTrue(items[0]["modern"])
+            generation_row = connection.execute(
+                "SELECT generation_id, path FROM generations WHERE generation_id=?",
+                (gen,),
+            ).fetchone()
+        self.assertIsNotNone(generation_row)
+        self.assertEqual(generation_row["path"], source_str)
 
         # Tampering/removing archive fails closed on replay.
         archive_path = self.root / "state" / str(applied["archive"])

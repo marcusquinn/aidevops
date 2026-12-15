@@ -50,23 +50,21 @@ teardown at pulse exit cannot kill a run midway.
    - single-runner lock `~/.aidevops/logs/cleanup_worktrees.lock`;
    - 10-minute cadence (`CLEANUP_WORKTREES_ASYNC_CADENCE_MIN`). Pressure (`capacity-pressure`, or `disk-headroom` below `AIDEVOPS_WORKTREE_CLEANUP_FREE_PERCENT`, default 15%) bypasses the cadence and raises the budget to 900 s (`CLEANUP_WORKTREES_PRESSURE_BUDGET`; routine 120 s).
 3. Pre-steps: registry reconcile, lifecycle receipts, worker-unit release, `git worktree prune` of missing metadata, branch-cleanup transport reclaim.
-4. `cleanup_worktrees` gives each registry pass a third of the budget:
-   - `worktree-reclaim.py` moves finished trees into `<base>/.reclaim-trash`, deleted by a detached `worktree-trash-reap.py`;
-   - `worker-legacy-cleanup.py` handles observation-era trees;
-   - `worker-registry.py cleanup` handles lifecycle retirement.
+4. `cleanup_worktrees` allocates the primary share of the budget to the registry pass while bounding interim reclaim (observation-era legacy cleanup was removed in GH#42505):
+   - `worker-registry.py cleanup` handles lifecycle retirement first;
+   - `worktree-reclaim.py` handles the bounded interim pass for any remaining finished trees, with a detached `worktree-trash-reap.py` reaping `<base>/.reclaim-trash`.
 5. Then `_recover_interactive_capacity` (`worktree-helper.sh clean --auto --capacity` per repo over the count threshold), dirty-backup and turbo-cache pruning, recovery maintenance and compact-archive retention.
-6. Each run of `cleanup-worktrees-async-helper.sh` ends with one `[cleanup-worktrees-async] outcome=<success|no-progress|safety-skip|failed> removed= archived= archive_failed= refused= skip_reasons=` row in `~/.aidevops/logs/cleanup_worktrees.log`, written after all registry passes. Counts cover the whole run, not one row per pass. `archived` also counts observation-era retirements removed without an archive, so it does not prove an archive exists; check `archive_failed` and the audit rows (`mode=compact-archive`).
+6. Each run of `cleanup-worktrees-async-helper.sh` ends with one `[cleanup-worktrees-async] outcome=<success|no-progress|safety-skip|failed> removed= archived= archive_failed= refused= skip_reasons=` row in `~/.aidevops/logs/cleanup_worktrees.log`, written after all cleanup passes. Counts cover the whole run, not one row per pass; check `archive_failed` and the audit rows (`mode=compact-archive`) for archive status.
 
 ## Compact Recovery Archives
 
 Use [`../scripts/worktree-archive-helper.md`](../scripts/worktree-archive-helper.md) for the standalone archive, restore, list, verify, and retention commands. The helper preserves local commits, tracked/staged changes, bounded untracked files, and exact base metadata under `~/.aidevops/recovery/archives/`.
 
-The registry passes archive most of what they retire: `worker-registry.py cleanup`
-archives everything it retires, and reclaim stage 2 archives finished trees that
-have local state. Exceptions without an archive: reclaim stage 1 can remove a
-finished tree with unpushed commits when delivery is proven, and the
-observation-era pass (`worker-legacy-cleanup.py`) can remove a reconstructible
-tree. Each archive is verified before the full worktree is removed;
+The registry passes preserve what they retire: `worker-registry.py cleanup`
+preserves every tree it retires, and reclaim stage 2 archives finished trees that
+have local state. Exception without an archive: reclaim stage 1 can remove a
+finished tree with unpushed commits when delivery is proven. Each preservation
+is verified before the full worktree is removed;
 local commits, dirty patches, bounded untracked state, and available failure
 context remain restorable. Audit rows use `mode=compact-archive`, and async
 cleanup reports removed, archived, and failed-archive totals.
@@ -129,8 +127,8 @@ branch issue's retention labels must both permit archival.
 
 The unregistered/third-party and central-fixture passes
 (`pulse-cleanup-worktree-removal-central.sh`, `pulse-cleanup-fixture-orphans.sh`)
-are not wired into production cleanup since #36224. Only the three registry
-passes above run, so no `thirdparty` rows are logged.
+are not wired into production cleanup since #36224. Only the registry and interim
+reclaim passes above run, so no `thirdparty` rows are logged.
 
 ## Refused retirement and helper-retained worktrees
 
@@ -143,10 +141,11 @@ override it. A refusal prints the registry `detail`/`status` and the next step
 (GH#36494):
 
 - `not-enrolled`: the tree predates enrollment or was created without a declared
-  runtime. Stop any process using it, then run the printed
-  `worker-legacy-cleanup.py --confirm-legacy-path PATH` preview; add `--apply`
-  to archive, verify and remove it. Branches are kept. See
-  [LEGACY-CLEANUP.md](../worker-lifecycle/LEGACY-CLEANUP.md).
+  runtime. Stop any process using it, enroll it with the printed
+  `worker-registry.py enroll --path PATH` command, then preview and confirm
+  `worker-registry.py retire-enrolled-only --path PATH` (add `--confirm` to
+  preserve and retire; branches are kept). See
+  [CLEANUP.md](../worker-lifecycle/CLEANUP.md).
 - `waiting-for-runs`: a registered owner is still running; Pulse retries after it exits.
 - `coverage-gap`: enrolled without a registered owner; it stays retained.
 - `generation-marker-missing`: modern enrollment history exists but its marker is

@@ -115,7 +115,7 @@ worker_lifecycle_cleanup_worktree() {
 	fi
 	state_dir=$(worker_lifecycle_state_dir) || state_dir=""
 	if [[ -z "$state_dir" || ! -d "$state_dir" ]]; then
-		_worker_lifecycle_refusal_line "registry-state-unavailable" "no lifecycle registry on this host; see worker-lifecycle/LEGACY-CLEANUP.md"
+		_worker_lifecycle_refusal_line "registry-state-unavailable" "no lifecycle registry on this host; see worker-lifecycle/CLEANUP.md"
 		return 1
 	fi
 	# Never enroll, initialize, migrate, or fall back to legacy removal proofs.
@@ -306,9 +306,11 @@ _worker_lifecycle_refusal_next_step() {
 	not-enrolled)
 		legacy_cli=$(cd -- "${BASH_SOURCE[0]%/*}/../worker-lifecycle" 2>/dev/null && pwd -P) ||
 			legacy_cli="${BASH_SOURCE[0]%/*}/../worker-lifecycle"
-		legacy_cli="${legacy_cli}/worker-legacy-cleanup.py"
-		printf '[worker-lifecycle] next: this tree has no lifecycle enrollment (created before enrollment or without a declared runtime). Stop any process using it, then preview archive-first operator retirement (add --apply to archive, verify and remove; branches are kept):\n' >&2
-		printf '  python3 -E -s -B %q --state-dir %q --repos-config %q --output-root %q --confirm-legacy-path %q\n' \
+		legacy_cli="${legacy_cli}/worker-registry.py"
+		printf '[worker-lifecycle] next: this tree has no lifecycle enrollment (created before enrollment or without a declared runtime). Stop any process using it, enroll it in the registry, then preview and confirm retirement (branches are kept; see worker-lifecycle/CLEANUP.md):\n' >&2
+		printf '  python3 -E -s -B %q --state-dir %q enroll --path %q\n' \
+			"$legacy_cli" "$state_dir" "$worktree" >&2
+		printf '  python3 -E -s -B %q --state-dir %q retire-enrolled-only --repos-config %q --output-root %q --path %q\n' \
 			"$legacy_cli" "$state_dir" "${HOME}/.config/aidevops/repos.json" "$archive_root" "$worktree" >&2
 		;;
 	coverage-gap)

@@ -22,7 +22,7 @@ class HoldScheduleContract(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="lifecycle-holds-")
         self.addCleanup(temporary.cleanup)
-        self.directory = Path(temporary.name)
+        self.directory = Path(temporary.name).resolve()
         os.chmod(self.directory, 0o700)
         self.holds = HoldSchedule(self.directory)
 
@@ -128,15 +128,15 @@ class HoldScheduleContract(unittest.TestCase):
         self.holds.schedule({"generation_id": GENERATION}, result, result["_counter"])
         self.assertTrue(self.holds.deferred(GENERATION))
 
-    def test_pulse_cleanup_budget_allocation_caps_legacy_and_reclaim(self):
+    def test_pulse_cleanup_budget_allocation_caps_reclaim(self):
         script = (Path(__file__).resolve().parents[2]
                   / "scripts/pulse-cleanup-worktree-removal.sh")
         probe = (
             'source "$1"; '
-            'for total in 3 120 900; do '
+            'for total in 2 120 900; do '
             '_cleanup_allocate_budgets "$total"; '
-            'printf "%s:%s:%s:%s\\n" "$total" '
-            '"$_CLEANUP_REGISTRY_BUDGET" "$_CLEANUP_RECLAIM_BUDGET" "$_CLEANUP_LEGACY_BUDGET"; '
+            'printf "%s:%s:%s\\n" "$total" '
+            '"$_CLEANUP_REGISTRY_BUDGET" "$_CLEANUP_RECLAIM_BUDGET"; '
             'done'
         )
         bash = shutil.which("bash") or next(
@@ -150,7 +150,7 @@ class HoldScheduleContract(unittest.TestCase):
         )
         self.assertEqual(
             completed.stdout.splitlines(),
-            ["3:1:1:1", "120:70:30:20", "900:810:60:30"],
+            ["2:1:1", "120:90:30", "900:840:60"],
         )
 
 
