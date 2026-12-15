@@ -160,6 +160,9 @@ _is_ai_runtime_comm() {
 	claude | .claude)
 		return 0
 		;;
+	Antigravity | antigravity)
+		return 0
+		;;
 	# Node.js-based runtimes (Claude Code, OpenCode web, etc.)
 	# Only match if the parent is not itself a shell — node is too generic
 	# to match unconditionally, but it is the common wrapper for AI runtimes.
@@ -261,6 +264,19 @@ _resolve_worktree_owner_pid() {
 			if _is_ai_runtime_comm "$walk_comm"; then
 				printf '%s' "$walk_pid"
 				return 0
+			fi
+			# GH#43021: only cross an LSP boundary to its Antigravity host.
+			# Never treat a generic language_server as a runtime or shell.
+			if [[ "$walk_comm" == language_server ]]; then
+				next_pid=$(_get_proc_ppid "$walk_pid")
+				[[ "$next_pid" =~ ^[1-9][0-9]*$ && "$next_pid" -gt 1 ]] || break
+				case "$(_get_proc_comm "$next_pid")" in
+				Antigravity | antigravity)
+					printf '%s' "$next_pid"
+					return 0
+					;;
+				esac
+				break
 			fi
 			if ! _is_transient_runtime_wrapper_comm "$walk_comm"; then
 				break

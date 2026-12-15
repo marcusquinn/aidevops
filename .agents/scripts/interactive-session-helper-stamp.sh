@@ -449,7 +449,8 @@ _isc_branch_has_active_claim() {
 	if command -v _is_process_alive_and_matches >/dev/null 2>&1; then
 		local stored_start
 		stored_start=$(jq -r '.owner_start_token // empty' "$stamp_file" 2>/dev/null || echo "")
-		if _isc_stamp_owner_alive "$pid" "${WORKER_PROCESS_PATTERN:-opencode|claude|Claude}" "$stored_hash" "$stored_start" "$claimed_at"; then
+		local fallback_pattern='opencode|claude|Claude|^([^[:space:]]*/)?(antigravity|Antigravity)(([.]app)?/([^[:space:]]+/)?language_server)?([[:space:]]|$)'
+		if _isc_stamp_owner_alive "$pid" "${WORKER_PROCESS_PATTERN:-$fallback_pattern}" "$stored_hash" "$stored_start" "$claimed_at"; then
 			return 0
 		fi
 		return 1
