@@ -522,7 +522,11 @@ _fetch_claims() {
 	parsed=$(_apply_ignore_filter "$parsed" "$issue_number" "$repo_slug" "$self_runner")
 	parsed=$(_filter_orphan_prelaunch_claims "$parsed" "$comments_json" "$issue_number" "$repo_slug" "$self_runner" "$permission_trusted_authors") || return 1
 	# Orphan auditing must not prolong ordinary distributed lease expiry.
-	parsed=$(jq -c --argjson now "$now_epoch" '[.[] | select(.lease_expires_at <= 0 or
+	# Only an explicit as_of_epoch pins the clock; otherwise use a fresh clock so
+	# leases that expired during a slow fetch are not retained.
+	local final_now_epoch="$now_epoch"
+	[[ "$as_of_epoch" =~ ^[0-9]+$ ]] || final_now_epoch=$(_now_epoch)
+	parsed=$(jq -c --argjson now "$final_now_epoch" '[.[] | select(.lease_expires_at <= 0 or
 		(.lease_expires_at | floor) != .lease_expires_at or .lease_expires_at >= $now)]' <<<"$parsed") || return 1
 
 	printf '%s' "$parsed"
@@ -1638,10 +1642,6 @@ cmd_transition() {
 		_transition_deny claim_malformed
 		return 1
 	fi
-	if [[ "$current_expires_at" -gt 0 && "$current_expires_at" -lt "$entry_epoch" ]]; then
-		_transition_deny lease_unmatched
-		return 1
-	fi
 	current_device=$(_resolve_device_id)
 	if [[ "$current_login" != "$claim_author" ]]; then
 		_transition_deny owner_mismatch
@@ -1662,6 +1662,11 @@ cmd_transition() {
 	local expires_at="0" now_epoch="" body="" attempt_id="${AIDEVOPS_ATTEMPT_ID:-unknown}"
 	[[ "$attempt_id" =~ ^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$ ]] || attempt_id="unknown"
 	now_epoch=$(_now_epoch)
+	# Reducer ignores renewals after prior expiry; deny if the lease lapsed mid-fetch.
+	if [[ "$current_expires_at" -gt 0 && "$current_expires_at" -lt "$now_epoch" ]]; then
+		_transition_deny lease_unmatched
+		return 1
+	fi
 	[[ "$phase" == "terminal" ]] || expires_at="$((now_epoch + ttl))"
 	# A dispatcher and its worker both protect the prelaunch handoff. Avoid a
 	# redundant public transition when the existing lease already covers the
