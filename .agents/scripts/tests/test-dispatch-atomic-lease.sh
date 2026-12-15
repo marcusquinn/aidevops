@@ -686,6 +686,12 @@ test_slow_consensus_renews_won_lease_before_handoff() {
 	[[ -n "$token" ]] || fail "slow-consensus claim token missing"
 	grep -q '^CLAIM_LEASE_RENEWED: issue=#56 ' "$root/claim.err" ||
 		fail "slow-consensus winner did not renew its mostly-consumed lease"
+	local since=""
+	since=$(jq -sr '.[0].created_at | fromdateiso8601 - 1 | todateiso8601' "$root/state/comments.jsonl")
+	grep -Fq "&since=$since --paginate --slurp" "$root/state/calls.log" ||
+		fail "handoff did not bound the live read to the winning claim and later events"
+	grep -Fq 'comments?per_page=100 --paginate --slurp' "$root/state/calls.log" ||
+		fail "consensus did not fetch the full timeline"
 	initial_expiry=$(jq -sr '[.[] | select(.body | contains("DISPATCH_CLAIM nonce="))] | first.body | capture("expires_at=(?<value>[0-9]+)").value | tonumber' \
 		"$root/state/comments.jsonl")
 	renewed_expiry=$(jq -sr '[.[] | select(.body | contains("DISPATCH_LEASE phase=prelaunch"))] | last.body | capture("expires_at=(?<value>[0-9]+)").value | tonumber' \

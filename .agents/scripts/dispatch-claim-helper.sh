@@ -422,17 +422,18 @@ _delete_comment() {
 _fetch_claim_marker_comments() {
 	local issue_number="$1"
 	local repo_slug="$2"
+	local since="${3:-}"
 
 	local raw_comments
 	raw_comments=$(_dch_gh_read_with_deferral claim_comments \
-		_dch_timed claim_comments gh api "repos/${repo_slug}/issues/${issue_number}/comments?per_page=${DISPATCH_CLAIM_COMMENT_FETCH_PER_PAGE}" \
+		_dch_timed claim_comments gh api "repos/${repo_slug}/issues/${issue_number}/comments?per_page=${DISPATCH_CLAIM_COMMENT_FETCH_PER_PAGE}${since:+&since=$since}" \
 		--paginate --slurp) || {
 		echo "Error: failed to fetch comments for #${issue_number} in ${repo_slug}" >&2
 		return 1
 	}
 	# Snapshot reuse is for takeover annotation only. Every consensus read still
 	# fetches the live timeline after posting the new claim.
-	if _dch_snapshot_valid; then
+	if [[ -z "$since" ]] && _dch_snapshot_valid; then
 		printf '%s' "$raw_comments" >"$DISPATCH_CLAIM_SNAPSHOT_FILE" || return 1
 	fi
 
@@ -481,8 +482,10 @@ _fetch_claims() {
 	# Fetch claim/release markers from every issue-comment page. Releases are
 	# resolved by dispatch-lease-claims.jq against their exact claim ID and nonce;
 	# a generic later CLAIM_RELEASED must not retire another generation.
-	local comments_json
-	comments_json=$(_fetch_claim_marker_comments "$issue_number" "$repo_slug") || return 1
+	# Only handoff knows the exact winning comment. The reducer accepts events
+	# strictly after it; include the preceding second for same-second events.
+	local comments_json handoff_id="${5:-}" since="${6:-}"
+	comments_json=$(_fetch_claim_marker_comments "$issue_number" "$repo_slug" "$since") || return 1
 
 	if [[ -z "$comments_json" || "$comments_json" == "$JSON_NULL_MARKER" || "$comments_json" == "[]" ]]; then
 		printf '[]'
@@ -490,8 +493,9 @@ _fetch_claims() {
 	fi
 
 	local claims_only
-	claims_only=$(printf '%s' "$comments_json" | jq -c --arg marker "${CLAIM_MARKER}" '
-		[.[] | select(.body | ascii_downcase | contains(($marker | ascii_downcase) + " nonce="))]
+	claims_only=$(printf '%s' "$comments_json" | jq -c --arg marker "${CLAIM_MARKER}" --arg id "$handoff_id" '
+		[.[] | select($id == "" or (.id | tostring) == $id)
+		| select(.body | ascii_downcase | contains(($marker | ascii_downcase) + " nonce="))]
 	' 2>/dev/null) || claims_only="[]"
 
 	if [[ "$claims_only" == "[]" ]]; then
@@ -1103,9 +1107,10 @@ cmd_claim() {
 			return 1
 		fi
 	fi
-	local won_expires_at=""
+	local won_expires_at="" won_since=""
 	won_expires_at=$(printf '%s' "$claims" | jq -r '.[0].lease_expires_at // 0' 2>/dev/null) || won_expires_at=""
-	if ! _dch_timed handoff_lease _ensure_claim_handoff_lease "$issue_number" "$repo_slug" "$nonce" "$won_expires_at"; then
+	won_since=$(jq -r '.[0].created_epoch | select(. > 0) | . - 1 | todateiso8601' <<<"$claims") || won_since=""
+	if ! _dch_timed handoff_lease _ensure_claim_handoff_lease "$issue_number" "$repo_slug" "$nonce" "$won_expires_at" "$comment_id" "$won_since"; then
 		echo "CLAIM_ERROR: winning lease cannot cover the launch handoff — blocking dispatch (fail-closed)" >&2
 		return 2
 	fi
@@ -1124,6 +1129,7 @@ cmd_claim() {
 # lease is never renewed or revived; any failure fails closed.
 # Args: $1 issue number, $2 repo slug, $3 lease token (our nonce),
 #       $4 persisted lease expiry epoch (must be positive for a new claim)
+#       $5-$6 optional winning comment ID and server-time lower bound
 # Returns: 0 when the lease covers the handoff, 1 otherwise
 #######################################
 _ensure_claim_handoff_lease() {
@@ -1145,7 +1151,7 @@ _ensure_claim_handoff_lease() {
 	fi
 	[[ "$remaining" -lt "$((grace / 2))" ]] || return 0
 	if ! cmd_transition "$LEASE_PHASE_PRELAUNCH" "$issue_number" "$repo_slug" \
-		"$lease_token" "issue-${issue_number}" "$grace"; then
+		"$lease_token" "issue-${issue_number}" "$grace" "${@:5:2}"; then
 		printf 'CLAIM_ERROR: handoff_lease_renewal_failed issue=#%s remaining_s=%s\n' \
 			"$issue_number" "$remaining" >&2
 		return 1
@@ -1640,7 +1646,7 @@ cmd_transition() {
 	fi
 	local entry_epoch="" # GH#43024: expiry judged at entry, not after slow fetch
 	entry_epoch=$(_now_epoch)
-	if ! active_claims=$(_fetch_claims "$issue_number" "$repo_slug" "$current_login" "$entry_epoch"); then
+	if ! active_claims=$(_fetch_claims "$issue_number" "$repo_slug" "$current_login" "$entry_epoch" "${@:7:2}"); then
 		_transition_deny claims_unavailable
 		return 1
 	fi
@@ -1969,7 +1975,8 @@ main() {
 		cmd_close_expired_pr_checkpoint_lease "$@"
 		;;
 	transition)
-		cmd_transition "$@"
+		# Only cmd_claim may supply a handoff-specific comment range.
+		cmd_transition "${@:1:6}"
 		;;
 	help | --help | -h)
 		show_help
