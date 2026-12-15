@@ -74,7 +74,7 @@ def trash_root(base: Path) -> Path:
 
 def _configured_base() -> Path:
     return Path(os.environ.get("AIDEVOPS_WORKTREE_BASE_DIR") or
-                Path.home() / "Git" / "_worktrees")
+                Path.home() / "Git" / "_worktrees").expanduser()
 
 
 def trash_entry(path: Path, generation_id: str) -> Path:
@@ -102,6 +102,11 @@ def _require_plain_base(base: Path) -> None:
         raise ValueError("trash-base-inside-worktree")
 
 
+def _safe_root(root: Path) -> bool:
+    return (_real_directory(root) and not _present(root / ".git")
+            and root.stat().st_dev == root.parent.stat().st_dev)
+
+
 def require_trash_destination(path: Path, target: Path) -> None:
     """Check before creating either the pending guard or the trash directory."""
     root = target.parent
@@ -112,8 +117,7 @@ def require_trash_destination(path: Path, target: Path) -> None:
     source = path.lstat()
     if not stat.S_ISDIR(source.st_mode) or source.st_dev != base.stat().st_dev:
         raise ValueError("invalid-trash-source-or-device")
-    if _present(root) and (not _real_directory(root) or _present(root / ".git")
-                           or root.stat().st_dev != source.st_dev):
+    if _present(root) and not _safe_root(root):
         raise ValueError("unsafe-trash-root")
 
 
@@ -165,7 +169,7 @@ def _rename_into(path: Path, target: Path) -> bool:
     """Rename ``path`` to ``target`` inside a real, private trash directory."""
     try:
         target.parent.mkdir(mode=0o700, exist_ok=True)
-        if not _real_directory(target.parent) or os.path.lexists(target):
+        if not _safe_root(target.parent) or _present(target):
             return False
         os.rename(path, target)
     except OSError:
@@ -304,7 +308,7 @@ def reap(base: Path, *, budget_seconds: int = 0,
     deadline = time.monotonic() + budget_seconds if budget_seconds > 0 else None
     try:
         _require_plain_base(base)
-        if not _real_directory(root) or _present(root / ".git"):
+        if not _safe_root(root):
             return receipt("no-trash")
         descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except (OSError, ValueError):
@@ -376,25 +380,36 @@ def _require_private(path: Path, device: int) -> None:
         raise ValueError("private-same-device-directory-required")
 
 
-def recover_nested(base: Path, entry: Path, recovery: Path) -> Path:
-    """Quarantine one explicit legacy entry without ever making it reapable."""
+def _recovery_outer(base: Path, entry: Path, recovery: Path) -> Path:
+    """Only direct children of an actual managed outer tree are eligible."""
     _require_plain_base(base)
     _require_plain_base(recovery)
     root, outer = entry.parent, entry.parent.parent
     if (root != trash_root(outer) or outer.parent != base or recovery.is_relative_to(base)
-            or not _real_directory(outer) or outer.name in RESERVED_NAMES):
+            or not _real_directory(outer) or outer.name in RESERVED_NAMES or outer.name == ".."):
         raise ValueError("invalid-nested-trash-path")
     device = base.stat().st_dev
     _require_private(root, device)
     _require_private(recovery, device)
+    return outer
+
+
+def recover_nested(base: Path, entry: Path, recovery: Path) -> Path:
+    """Quarantine one explicit legacy entry without ever making it reapable."""
+    from .directory_handle import DirectoryHandle
+
+    outer = _recovery_outer(base, entry, recovery)
     suffix = r"(?:[a-f0-9]{12}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})"
     if (not re.fullmatch(r".+\." + suffix, entry.name) or not _real_directory(entry)
-            or entry.lstat().st_dev != device or _present(pending_retirement(entry))):
+            or entry.lstat().st_dev != base.stat().st_dev or _present(pending_retirement(entry))):
         raise ValueError("invalid-or-guarded-nested-entry")
-    _require_stale_link(entry, _untracked_outer(outer))
-    # A fresh private container avoids overwriting an earlier recovery.
-    target = Path(tempfile.mkdtemp(dir=recovery, prefix="nested-")) / entry.name
-    os.rename(entry, target)
+    with DirectoryHandle(entry) as source, DirectoryHandle(recovery) as destination:
+        _require_stale_link(entry, _untracked_outer(outer))
+        if not source.matches_path() or not destination.matches_path() or _present(pending_retirement(entry)):
+            raise ValueError("nested-recovery-evidence-changed")
+        # A fresh private container avoids overwriting an earlier recovery.
+        target = Path(tempfile.mkdtemp(dir=recovery, prefix="nested-")) / entry.name
+        os.rename(entry, target)
     return target
 
 
@@ -409,8 +424,8 @@ def _recovery_command(arguments: argparse.Namespace) -> int:
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+def _arguments(argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--base-dir", type=Path, default=_configured_base())
     parser.add_argument("--budget-seconds", type=int, default=0,
                         help="0 means no limit")
@@ -431,6 +446,13 @@ def main(argv: list[str] | None = None) -> int:
     arguments = parser.parse_args(argv)
     if bool(arguments.recover_nested) != bool(arguments.recovery_dir):
         parser.error("--recover-nested and --recovery-dir must be used together")
+    if arguments.grace_seconds is not None and arguments.grace_seconds < 0:
+        parser.error("--grace-seconds must be 0 or more")
+    return arguments
+
+
+def main(argv: list[str] | None = None) -> int:
+    arguments = _arguments(argv)
     if arguments.recover_nested:
         return _recovery_command(arguments)
     if arguments.retire is not None:
@@ -441,8 +463,6 @@ def main(argv: list[str] | None = None) -> int:
     grace = arguments.grace_seconds
     if grace is None:
         grace = grace_from_environment()
-    if grace < 0:
-        parser.error("--grace-seconds must be 0 or more")
     try:
         os.nice(REAPER_NICENESS)
     except OSError:

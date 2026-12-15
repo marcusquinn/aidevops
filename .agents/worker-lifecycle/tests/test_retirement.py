@@ -356,7 +356,12 @@ class RetirementContract(unittest.TestCase):
             trash.recover_nested(self.base, old, self.output)
         self.assertEqual(self.retire()["trash_entry"], str(old))
         self.assertFalse(pending_retirement(old).exists())
-        saved = trash.recover_nested(self.base, old, self.output)
+        cli = Path(__file__).resolve().parents[1] / "worktree-trash-reap.py"
+        result = subprocess.run(  # nosec B603 -- real CLI with disposable paths.
+            [sys.executable, "-E", "-s", "-B", str(cli), "--base-dir", str(self.base),
+             "--recover-nested", str(old), "--recovery-dir", str(self.output)],
+            capture_output=True, check=True, timeout=30)
+        saved = Path(json.loads(result.stdout)["saved"])
         self.assertTrue(saved.is_relative_to(self.output))
         self.assertFalse(old.exists())
         self.assertEqual((saved / "work.txt").read_text(), "unfinished result")

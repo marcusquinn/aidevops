@@ -302,10 +302,9 @@ def _prune(plan: dict) -> dict[str, object]:
 
 
 def _finish_trash(
-    store: LifecycleRegistry, path: Path, plan: dict, receipt: dict,
+    store: LifecycleRegistry, path: Path, plan: dict, receipt: dict, target: Path,
 ) -> dict[str, object]:
     """Rename into the trash, or resume from the entry a crash left (GH#42504)."""
-    target = planned_target(path, plan)
     if not os.path.lexists(target):
         if not os.path.lexists(path):
             raise StoreConflict("retirement-outcome-unverified")
@@ -327,19 +326,19 @@ def _finish(
         **preservation_fields(receipt), "common_repository_required": True,
         "cleanup_authorized": False,
     }
-    trash = plan.get("removal_mode") == TRASH_RENAME
-    if trash:
-        result.update(removal_mode=TRASH_RENAME, trash_entry=str(planned_target(path, plan)))
+    entry = planned_target(path, plan) if plan.get("removal_mode") == TRASH_RENAME else None
+    if entry is not None:
+        result.update(removal_mode=TRASH_RENAME, trash_entry=str(entry))
     if _event(store, _event_id(generation, "retired")) is not None:
-        if trash:
-            unguard_retirement(planned_target(path, plan))
+        if entry is not None:
+            unguard_retirement(entry)
         # Never inspect/remove a replacement at the public name. Only the empty
         # private container a failed `rmdir` left behind is finished here (GH#41958);
         # a trash plan retries its best-effort prune, which skips live worktrees.
-        result.update(_prune(plan) if trash else finish_retired(store, plan))
+        result.update(_prune(plan) if entry is not None else finish_retired(store, plan))
         return result
-    if trash:
-        result.update(_finish_trash(store, path, plan, receipt))
+    if entry is not None:
+        result.update(_finish_trash(store, path, plan, receipt, entry))
         return result
     container = Path(plan["container"])
     if (container.parent != path.parent
