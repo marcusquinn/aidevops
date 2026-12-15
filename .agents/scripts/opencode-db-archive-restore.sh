@@ -56,7 +56,7 @@ _archive_restore_select_columns() {
 # Session-owned tables present in both DBs, in dependency-safe copy order.
 _archive_restore_tables() {
 	local table_name
-	for table_name in message part todo session_share session_message session_input session_context_epoch $OPENCODE_ARCHIVE_INBOX_SESSION_TABLES; do
+	for table_name in message part todo session_share session_message session_input session_context_epoch $OPENCODE_ARCHIVE_INBOX_SESSION_TABLES $OPENCODE_ARCHIVE_V2_SESSION_TABLES; do
 		_sqlite_has_table "$ACTIVE_DB" "$table_name" || continue
 		_sqlite_has_table "$ARCHIVE_DB" "$table_name" || continue
 		printf '%s\n' "$table_name"
@@ -92,7 +92,7 @@ EPOCH_DEFAULTS
 	# Session tables absent from the active DB are skipped by the copy; refuse
 	# the restore rather than strand populated archive rows for this session.
 	local populated
-	for table_name in session_input session_context_epoch $OPENCODE_ARCHIVE_INBOX_SESSION_TABLES; do
+	for table_name in session_input session_context_epoch $OPENCODE_ARCHIVE_INBOX_SESSION_TABLES $OPENCODE_ARCHIVE_V2_SESSION_TABLES; do
 		_sqlite_has_table "$ARCHIVE_DB" "$table_name" || continue
 		_sqlite_has_table "$ACTIVE_DB" "$table_name" && continue
 		populated=$(sqlite3 -readonly "$ARCHIVE_DB" "SELECT COUNT(*) FROM ${table_name} WHERE session_id IN (SELECT id FROM ${SESSION_TABLE_NAME} WHERE ${session_filter});") || return 1
@@ -100,6 +100,16 @@ EPOCH_DEFAULTS
 	done
 	columns=$(_archive_restore_column_list project) || return 1
 	copy_sql="INSERT OR IGNORE INTO main.project (${columns}) SELECT ${columns} FROM archive.project WHERE id IN (SELECT project_id FROM archive.${SESSION_TABLE_NAME} WHERE ${session_filter});"$'\n'
+	if _sqlite_has_table "$ACTIVE_DB" blob && _sqlite_has_table "$ARCHIVE_DB" blob &&
+		_sqlite_has_table "$ACTIVE_DB" blob_ref && _sqlite_has_table "$ARCHIVE_DB" blob_ref; then
+		columns=$(_archive_restore_column_list blob) || return 1
+		copy_sql="${copy_sql}INSERT OR IGNORE INTO main.blob (${columns}) SELECT ${columns} FROM archive.blob WHERE hash IN (SELECT DISTINCT hash FROM archive.blob_ref WHERE session_id IN (${ids}));"$'\n'
+	fi
+	if _sqlite_has_table "$ACTIVE_DB" codemode_repl_blob && _sqlite_has_table "$ARCHIVE_DB" codemode_repl_blob &&
+		_sqlite_has_table "$ACTIVE_DB" codemode_repl_blob_ref && _sqlite_has_table "$ARCHIVE_DB" codemode_repl_blob_ref; then
+		columns=$(_archive_restore_column_list codemode_repl_blob) || return 1
+		copy_sql="${copy_sql}INSERT OR IGNORE INTO main.codemode_repl_blob (${columns}) SELECT ${columns} FROM archive.codemode_repl_blob WHERE hash IN (SELECT DISTINCT hash FROM archive.codemode_repl_blob_ref WHERE session_id IN (${ids}));"$'\n'
+	fi
 	columns=$(_archive_restore_column_list "$SESSION_TABLE_NAME") || return 1
 	copy_sql="${copy_sql}INSERT OR IGNORE INTO main.${SESSION_TABLE_NAME} (${columns}) SELECT ${columns} FROM archive.${SESSION_TABLE_NAME} WHERE id IN (${ids}) ORDER BY parent_id IS NOT NULL;"$'\n'
 	while IFS= read -r table_name; do

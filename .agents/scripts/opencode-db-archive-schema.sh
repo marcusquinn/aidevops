@@ -325,7 +325,9 @@ CREATE TABLE IF NOT EXISTS `project` (
 	`time_updated` integer NOT NULL,
 	`time_initialized` integer,
 	`sandboxes` text NOT NULL,
-	`commands` text
+	`commands` text,
+	`time_active` integer DEFAULT 0 NOT NULL,
+	`time_archived` integer
 );
 
 CREATE TABLE IF NOT EXISTS `session_v2` (
@@ -365,6 +367,7 @@ CREATE TABLE IF NOT EXISTS `session_v2` (
 	`time_archived` integer,
 	`time_suspended` integer,
 	`resume_attempts` integer DEFAULT 0 NOT NULL,
+	`time_busy` integer,
 	CONSTRAINT `fk_session_v2_project_id_project_id_fk` FOREIGN KEY (`project_id`) REFERENCES `project`(`id`) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS `session_v2_project_idx` ON `session_v2` (`project_id`);
@@ -382,6 +385,21 @@ CREATE TABLE IF NOT EXISTS `session_message` (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS `session_message_session_seq_idx` ON `session_message` (`session_id`,`seq`);
 CREATE INDEX IF NOT EXISTS `session_message_session_time_created_id_idx` ON `session_message` (`session_id`,`time_created`,`id`);
+
+CREATE TABLE IF NOT EXISTS `session_part` (
+	`message_id` text NOT NULL,
+	`session_id` text NOT NULL,
+	`ordinal` integer NOT NULL,
+	`type` text NOT NULL,
+	`call_id` text,
+	`time_created` integer NOT NULL,
+	`time_updated` integer NOT NULL,
+	`data` text NOT NULL,
+	CONSTRAINT `session_part_pk` PRIMARY KEY(`message_id`, `ordinal`),
+	CONSTRAINT `fk_session_part_message_id_session_message_id_fk` FOREIGN KEY (`message_id`) REFERENCES `session_message`(`id`) ON DELETE CASCADE,
+	CONSTRAINT `fk_session_part_session_id_session_v2_id_fk` FOREIGN KEY (`session_id`) REFERENCES `session_v2`(`id`) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS `session_part_session_idx` ON `session_part` (`session_id`);
 SCHEMA_SQL
 	return 0
 }
@@ -396,6 +414,7 @@ CREATE TABLE IF NOT EXISTS `session_inbox` (
 	`delivery` text,
 	`enqueued_seq` integer,
 	`time_created` integer,
+	`wake_on_restart` integer DEFAULT 0 NOT NULL,
 	CONSTRAINT `fk_session_inbox_session_id_session_v2_id_fk` FOREIGN KEY (`session_id`) REFERENCES `session_v2`(`id`) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS `session_inbox_session_idx` ON `session_inbox` (`session_id`);
@@ -432,6 +451,87 @@ CREATE TABLE IF NOT EXISTS `instruction_state` (
 	CONSTRAINT `fk_instruction_state_session_id_session_v2_id_fk` FOREIGN KEY (`session_id`) REFERENCES `session_v2`(`id`) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS `blob` (
+	`hash` text PRIMARY KEY,
+	`mime` text NOT NULL,
+	`bytes` integer NOT NULL,
+	`width` integer,
+	`height` integer,
+	`data` blob NOT NULL,
+	`time_created` integer NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS `blob_ref` (
+	`session_id` text NOT NULL,
+	`message_id` text NOT NULL,
+	`hash` text NOT NULL,
+	`seq` integer NOT NULL,
+	CONSTRAINT `blob_ref_pk` PRIMARY KEY(`session_id`, `message_id`, `hash`),
+	CONSTRAINT `fk_blob_ref_session_id_session_v2_id_fk` FOREIGN KEY (`session_id`) REFERENCES `session_v2`(`id`) ON DELETE CASCADE,
+	CONSTRAINT `fk_blob_ref_hash_blob_hash_fk` FOREIGN KEY (`hash`) REFERENCES `blob`(`hash`) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS `blob_ref_session_idx` ON `blob_ref` (`session_id`);
+
+CREATE TABLE IF NOT EXISTS `blob_v2` (
+	`id` text PRIMARY KEY,
+	`session_id` text,
+	`hash` text NOT NULL,
+	`mime` text NOT NULL,
+	`bytes` integer NOT NULL,
+	`name` text,
+	`width` integer,
+	`height` integer,
+	`duration_ms` integer,
+	`metadata` text,
+	`time_created` integer NOT NULL,
+	`time_updated` integer NOT NULL
+);
+CREATE INDEX IF NOT EXISTS `blob_v2_session_idx` ON `blob_v2` (`session_id`);
+SCHEMA_SQL
+	return 0
+}
+
+_archive_v2_repl_event_schema_sql() {
+	cat <<'SCHEMA_SQL'
+CREATE TABLE IF NOT EXISTS `codemode_repl_blob` (
+	`hash` text PRIMARY KEY,
+	`bytes` integer NOT NULL,
+	`data` blob NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS `codemode_repl_blob_ref` (
+	`session_id` text NOT NULL,
+	`hash` text NOT NULL,
+	CONSTRAINT `codemode_repl_blob_ref_pk` PRIMARY KEY(`session_id`, `hash`),
+	CONSTRAINT `fk_codemode_repl_blob_ref_session_id_session_v2_id_fk` FOREIGN KEY (`session_id`) REFERENCES `session_v2`(`id`) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS `codemode_repl_session` (
+	`session_id` text PRIMARY KEY,
+	`visible_seq` integer NOT NULL,
+	`root_blob` blob NOT NULL,
+	`bytes` integer NOT NULL,
+	`time_updated` integer NOT NULL,
+	`metadata` text,
+	CONSTRAINT `fk_codemode_repl_session_session_id_session_v2_id_fk` FOREIGN KEY (`session_id`) REFERENCES `session_v2`(`id`) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS `job` (
+	`notification_id` text PRIMARY KEY,
+	`id` text NOT NULL,
+	`session_id` text NOT NULL,
+	`child_session_id` text,
+	`kind` text NOT NULL,
+	`title` text,
+	`status` text NOT NULL,
+	`output` text,
+	`error` text,
+	`recovery` text NOT NULL,
+	`time_created` integer NOT NULL,
+	`time_updated` integer NOT NULL
+);
+CREATE INDEX IF NOT EXISTS `job_session_idx` ON `job` (`session_id`);
+
 CREATE TABLE IF NOT EXISTS `event_sequence` (
 	`aggregate_id` text PRIMARY KEY,
 	`seq` integer NOT NULL,
@@ -456,21 +556,67 @@ SCHEMA_SQL
 
 readonly _ARCHIVE_V2_SESSION_TABLE="session_v2"
 
+_archive_migrate_v2_schema_columns() {
+	local archive_db="$1"
+	local project_columns="" session_columns="" inbox_columns="" repl_columns=""
+	local table_name="" column_name="" column_definition="" table_columns=""
+	local migration_sql="" migrated_columns=""
+
+	project_columns=$(opencode_db_table_columns "$archive_db" project) || return 1
+	session_columns=$(opencode_db_table_columns "$archive_db" "$_ARCHIVE_V2_SESSION_TABLE") || return 1
+	inbox_columns=$(opencode_db_table_columns "$archive_db" session_inbox) || return 1
+	repl_columns=$(opencode_db_table_columns "$archive_db" codemode_repl_session) || return 1
+	while IFS='|' read -r table_name column_name column_definition; do
+		[[ -n "$table_name" && -n "$column_name" && -n "$column_definition" ]] || continue
+		case "$table_name" in
+		project) table_columns="$project_columns" ;;
+		"$_ARCHIVE_V2_SESSION_TABLE") table_columns="$session_columns" ;;
+		session_inbox) table_columns="$inbox_columns" ;;
+		codemode_repl_session) table_columns="$repl_columns" ;;
+		*) return 1 ;;
+		esac
+		[[ -n "$table_columns" ]] || continue
+		if ! _archive_column_list_has "$table_columns" "$column_name"; then
+			migration_sql="${migration_sql}ALTER TABLE ${table_name} ADD COLUMN ${column_name} ${column_definition};"
+			migrated_columns="${migrated_columns}${migrated_columns:+,}${table_name}.${column_name}"
+		fi
+	done <<MIGRATION_COLUMNS
+project|icon_url_override|${ARCHIVE_TEXT_COLUMN_DEFINITION}
+project|time_active|${ARCHIVE_INTEGER_COLUMN_DEFINITION}
+project|time_archived|integer
+${_ARCHIVE_V2_SESSION_TABLE}|time_busy|integer
+session_inbox|wake_on_restart|${ARCHIVE_INTEGER_COLUMN_DEFINITION}
+codemode_repl_session|metadata|${ARCHIVE_TEXT_COLUMN_DEFINITION}
+MIGRATION_COLUMNS
+
+	[[ -n "$migration_sql" ]] || return 0
+	sqlite3 "$archive_db" <<MIGRATION_SQL
+.bail on
+BEGIN IMMEDIATE;
+${migration_sql}
+COMMIT;
+MIGRATION_SQL
+	print_info "Migrated V2 archive schema columns: ${migrated_columns}"
+	return 0
+}
+
 create_archive_schema() {
 	local archive_db="$1"
 	if [[ "$SESSION_TABLE_NAME" == "$_ARCHIVE_V2_SESSION_TABLE" ]]; then
 		{
 			_archive_v2_core_schema_sql
 			_archive_v2_aux_schema_sql
-		} | sqlite3 "$archive_db"
-		return $?
+			_archive_v2_repl_event_schema_sql
+		} | sqlite3 "$archive_db" || return 1
+		_archive_migrate_v2_schema_columns "$archive_db" || return 1
+		return 0
 	fi
 	{
 		_archive_core_schema_sql
 		_archive_session_schema_sql
 		_archive_inbox_schema_sql
 		_archive_event_schema_sql
-	} | sqlite3 "$archive_db"
+	} | sqlite3 "$archive_db" || return 1
 
 	# CREATE TABLE IF NOT EXISTS does not evolve persisted archives. Add columns
 	# in canonical order so legacy archives converge on the OpenCode 1.18.3
@@ -568,22 +714,44 @@ _archive_copy_sql() {
 }
 
 _archive_project_insert_columns() {
+	if [[ "$SESSION_TABLE_NAME" == "$_ARCHIVE_V2_SESSION_TABLE" ]]; then
+		printf '%s\n' "id, worktree, vcs, name, icon_url, icon_color, time_created, time_updated, time_initialized, sandboxes, commands, icon_url_override, time_active, time_archived"
+		return 0
+	fi
 	printf '%s\n' "id, worktree, vcs, name, icon_url, icon_color, time_created, time_updated, time_initialized, sandboxes, commands, icon_url_override"
 	return 0
 }
 
 _archive_project_select_columns() {
-	if _sqlite_has_column "$ACTIVE_DB" "project" "icon_url_override"; then
-		printf '%s\n' "p.id, p.worktree, p.vcs, p.name, p.icon_url, p.icon_color, p.time_created, p.time_updated, p.time_initialized, p.sandboxes, p.commands, p.icon_url_override"
+	local base_columns="p.id, p.worktree, p.vcs, p.name, p.icon_url, p.icon_color, p.time_created, p.time_updated, p.time_initialized, p.sandboxes, p.commands"
+	local select_columns="$base_columns"
+	local project_columns=""
+
+	project_columns=$(opencode_db_table_columns "$ACTIVE_DB" project) || return 1
+	if _archive_column_list_has "$project_columns" icon_url_override; then
+		select_columns="${select_columns}, p.icon_url_override"
 	else
-		printf '%s\n' "p.id, p.worktree, p.vcs, p.name, p.icon_url, p.icon_color, p.time_created, p.time_updated, p.time_initialized, p.sandboxes, p.commands, NULL AS icon_url_override"
+		select_columns="${select_columns}, NULL AS icon_url_override"
 	fi
+	if [[ "$SESSION_TABLE_NAME" == "$_ARCHIVE_V2_SESSION_TABLE" ]]; then
+		if _archive_column_list_has "$project_columns" time_active; then
+			select_columns="${select_columns}, p.time_active"
+		else
+			select_columns="${select_columns}, 0 AS time_active"
+		fi
+		if _archive_column_list_has "$project_columns" time_archived; then
+			select_columns="${select_columns}, p.time_archived"
+		else
+			select_columns="${select_columns}, NULL AS time_archived"
+		fi
+	fi
+	printf '%s\n' "$select_columns"
 	return 0
 }
 
 _archive_session_insert_columns() {
 	if [[ "$SESSION_TABLE_NAME" == "$_ARCHIVE_V2_SESSION_TABLE" ]]; then
-		printf '%s\n' "id, project_id, workspace_id, parent_id, fork_session_id, fork_boundary, slug, directory, path, title, version, share_url, summary_additions, summary_deletions, summary_files, summary_diffs, metadata, cost, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_cache_write, revert, permission, agent, model, time_created, time_updated, time_idle, time_viewed, idle_outcome, time_compacting, time_archived, time_suspended, resume_attempts"
+		printf '%s\n' "id, project_id, workspace_id, parent_id, fork_session_id, fork_boundary, slug, directory, path, title, version, share_url, summary_additions, summary_deletions, summary_files, summary_diffs, metadata, cost, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_cache_write, revert, permission, agent, model, time_created, time_updated, time_idle, time_viewed, idle_outcome, time_compacting, time_archived, time_suspended, resume_attempts, time_busy"
 		return 0
 	fi
 	printf '%s\n' "id, project_id, parent_id, slug, directory, title, version, share_url, summary_additions, summary_deletions, summary_files, summary_diffs, revert, permission, time_created, time_updated, time_compacting, time_archived, workspace_id, path, agent, model, cost, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_cache_write, metadata"
@@ -592,7 +760,14 @@ _archive_session_insert_columns() {
 
 _archive_session_select_columns() {
 	if [[ "$SESSION_TABLE_NAME" == "$_ARCHIVE_V2_SESSION_TABLE" ]]; then
-		_archive_session_insert_columns
+		local v2_base="id, project_id, workspace_id, parent_id, fork_session_id, fork_boundary, slug, directory, path, title, version, share_url, summary_additions, summary_deletions, summary_files, summary_diffs, metadata, cost, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_cache_write, revert, permission, agent, model, time_created, time_updated, time_idle, time_viewed, idle_outcome, time_compacting, time_archived, time_suspended, resume_attempts"
+		local v2_columns=""
+		v2_columns=$(opencode_db_table_columns "$ACTIVE_DB" "$SESSION_TABLE_NAME") || return 1
+		if _archive_column_list_has "$v2_columns" time_busy; then
+			printf '%s\n' "${v2_base}, time_busy"
+		else
+			printf '%s\n' "${v2_base}, NULL AS time_busy"
+		fi
 		return 0
 	fi
 	local base_columns="id, project_id, parent_id, slug, directory, title, version, share_url, summary_additions, summary_deletions, summary_files, summary_diffs, revert, permission, time_created, time_updated, time_compacting, time_archived, workspace_id"

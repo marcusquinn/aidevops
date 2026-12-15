@@ -14,6 +14,13 @@ OPENCODE_ARCHIVE_SCHEMA_MODE_REQUIRED="required"
 # 20260910120000_clear_v1_session_permission). instruction_blob, kv, worktree and
 # session_v2 have no session_id column and are never session-scoped.
 OPENCODE_ARCHIVE_INBOX_SESSION_TABLES="session_inbox session_pending instruction_entry instruction_state"
+# Session-scoped tables added in OpenCode 2.4.x V2 (migrations
+# 20261029002625_session_part through 20261206082423_codemode_repl_metadata).
+# Ordered after session_message / blob / codemode_repl_blob for FK-safe copies.
+# artifact and automation carry nullable session_id with project_id NOT NULL and
+# no FK to session_v2; they are project-owned and never archived with a session.
+OPENCODE_ARCHIVE_V2_SESSION_TABLES="session_part blob_ref blob_v2 codemode_repl_session codemode_repl_blob_ref job"
+OPENCODE_ARCHIVE_V2_BLOB_TABLES="blob codemode_repl_blob"
 
 opencode_db_file_signature() {
 	local file_path="$1"
@@ -207,11 +214,19 @@ opencode_archive_table_schema_supported() {
 	case "$table_name" in
 	project)
 		legacy="id,worktree,vcs,name,icon_url,icon_color,time_created,time_updated,time_initialized,sandboxes,commands"
-		current="${legacy},icon_url_override"
-		if [[ "$schema_mode" == "$OPENCODE_ARCHIVE_SCHEMA_MODE_REQUIRED" ]]; then
-			supported="$current"
+		compatible="${legacy},icon_url_override"
+		current="${compatible},time_active,time_archived"
+		if opencode_db_is_v2_schema "$db_path"; then
+			if [[ "$schema_mode" == "$OPENCODE_ARCHIVE_SCHEMA_MODE_REQUIRED" ]]; then
+				# V2 archives migrate additively from pre-2.4.6 to 2.4.6 columns.
+				supported="${compatible}|${current}"
+			else
+				supported="${legacy}|${compatible}|${current}"
+			fi
+		elif [[ "$schema_mode" == "$OPENCODE_ARCHIVE_SCHEMA_MODE_REQUIRED" ]]; then
+			supported="$compatible"
 		else
-			supported="${legacy}|${current}"
+			supported="${legacy}|${compatible}"
 		fi
 		;;
 	session)
@@ -225,23 +240,42 @@ opencode_archive_table_schema_supported() {
 		fi
 		;;
 	session_v2)
-		supported="id,project_id,workspace_id,parent_id,fork_session_id,fork_boundary,slug,directory,path,title,version,share_url,summary_additions,summary_deletions,summary_files,summary_diffs,metadata,cost,tokens_input,tokens_output,tokens_reasoning,tokens_cache_read,tokens_cache_write,revert,permission,agent,model,time_created,time_updated,time_idle,time_viewed,idle_outcome,time_compacting,time_archived,time_suspended,resume_attempts"
+		# OpenCode 2.4.6 added session_v2.time_busy. V2 archives migrate
+		# additively, so both pre-2.4.6 and 2.4.6 shapes are valid in either mode.
+		legacy="id,project_id,workspace_id,parent_id,fork_session_id,fork_boundary,slug,directory,path,title,version,share_url,summary_additions,summary_deletions,summary_files,summary_diffs,metadata,cost,tokens_input,tokens_output,tokens_reasoning,tokens_cache_read,tokens_cache_write,revert,permission,agent,model,time_created,time_updated,time_idle,time_viewed,idle_outcome,time_compacting,time_archived,time_suspended,resume_attempts"
+		supported="${legacy}|${legacy},time_busy"
 		;;
 	message) supported="id,session_id,time_created,time_updated,data" ;;
 	part) supported="id,message_id,session_id,time_created,time_updated,data" ;;
 	todo) supported="session_id,content,status,priority,position,time_created,time_updated" ;;
 	session_share) supported="session_id,id,secret,url,time_created,time_updated" ;;
 	session_message) supported="id,session_id,type,time_created,time_updated,data,seq" ;;
+	session_part) supported="message_id,session_id,ordinal,type,call_id,time_created,time_updated,data" ;;
 	session_input) supported="id,session_id,prompt,delivery,admitted_seq,promoted_seq,time_created" ;;
 	session_context_epoch)
 		legacy="session_id,baseline,snapshot,baseline_seq"
 		supported="${legacy}|${legacy},replacement_seq,revision,agent"
 		;;
 	event_sequence) supported="aggregate_id,seq,owner_id" ;;
-	session_inbox) supported="id,session_id,type,payload,delivery,enqueued_seq,time_created" ;;
+	session_inbox)
+		# OpenCode 2.4.6 added session_inbox.wake_on_restart. Archives migrate
+		# additively, so both shapes are valid in either mode.
+		legacy="id,session_id,type,payload,delivery,enqueued_seq,time_created"
+		supported="${legacy}|${legacy},wake_on_restart"
+		;;
 	session_pending) supported="id,session_id,type,data,delivery,admitted_seq,time_created" ;;
 	instruction_entry) supported="session_id,key,value,removed,time_created,time_updated" ;;
 	instruction_state) supported="session_id,epoch_start,through_seq,initial_values,current_values" ;;
+	blob) supported="hash,mime,bytes,width,height,data,time_created" ;;
+	blob_ref) supported="session_id,message_id,hash,seq" ;;
+	blob_v2) supported="id,session_id,hash,mime,bytes,name,width,height,duration_ms,metadata,time_created,time_updated" ;;
+	codemode_repl_blob) supported="hash,bytes,data" ;;
+	codemode_repl_blob_ref) supported="session_id,hash" ;;
+	codemode_repl_session)
+		legacy="session_id,visible_seq,root_blob,bytes,time_updated"
+		supported="${legacy}|${legacy},metadata"
+		;;
+	job) supported="notification_id,id,session_id,child_session_id,kind,title,status,output,error,recovery,time_created,time_updated" ;;
 	event)
 		# The session-inbox generation added event.created. Archives migrate
 		# additively, so both shapes are valid in either mode.
@@ -279,6 +313,7 @@ opencode_archive_schema_supported() {
 	local unknown_aggregate_tables=""
 	local unknown_columns=""
 	local inbox_generation=0
+	local known_session_tables_sql="'message','part','todo','session_share','session_message','session_input','session_context_epoch','session_inbox','session_pending','instruction_entry','instruction_state'"
 
 	OPENCODE_ARCHIVE_SCHEMA_ERROR_TABLE=""
 	OPENCODE_ARCHIVE_SCHEMA_ERROR_ACTUAL=""
@@ -293,11 +328,15 @@ opencode_archive_schema_supported() {
 		for table_name in project session_v2 session_message; do
 			opencode_archive_table_schema_supported "$db_path" "$table_name" "$schema_mode" || return 1
 		done
-		for table_name in event_sequence event $OPENCODE_ARCHIVE_INBOX_SESSION_TABLES; do
+		for table_name in event_sequence event $OPENCODE_ARCHIVE_INBOX_SESSION_TABLES $OPENCODE_ARCHIVE_V2_SESSION_TABLES $OPENCODE_ARCHIVE_V2_BLOB_TABLES; do
 			if opencode_db_table_exists "$db_path" "$table_name"; then
 				opencode_archive_table_schema_supported "$db_path" "$table_name" "$schema_mode" || return 1
 			fi
 		done
+		# artifact and automation carry nullable session_id with project_id NOT NULL
+		# and no FK to session_v2; exempt them as project-scoped tables while
+		# validating every V2 session-owned table above.
+		known_session_tables_sql="${known_session_tables_sql},'session_part','blob_ref','blob_v2','codemode_repl_session','codemode_repl_blob_ref','job','artifact','automation'"
 	else
 		for table_name in project session message part todo session_share; do
 			opencode_archive_table_schema_supported "$db_path" "$table_name" "$schema_mode" || return 1
@@ -335,7 +374,7 @@ opencode_archive_schema_supported() {
 	fi
 
 	unknown_session_tables=$(sqlite3 "$db_path" \
-		"SELECT DISTINCT m.name FROM sqlite_master m JOIN pragma_table_info(m.name) p WHERE m.type='table' AND p.name='session_id' AND m.name NOT IN ('message','part','todo','session_share','session_message','session_input','session_context_epoch','session_inbox','session_pending','instruction_entry','instruction_state') ORDER BY m.name LIMIT 1;" 2>/dev/null) || return 1
+		"SELECT DISTINCT m.name FROM sqlite_master m JOIN pragma_table_info(m.name) p WHERE m.type='table' AND p.name='session_id' AND m.name NOT IN (${known_session_tables_sql}) ORDER BY m.name LIMIT 1;" 2>/dev/null) || return 1
 	if [[ -n "$unknown_session_tables" ]]; then
 		unknown_columns=$(opencode_db_table_columns "$db_path" "$unknown_session_tables" 2>/dev/null || printf 'unavailable')
 		_opencode_archive_schema_set_error "$unknown_session_tables" "$unknown_columns" "no-additional-session-id-table" "unknown-session-table"
