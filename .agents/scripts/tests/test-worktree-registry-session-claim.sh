@@ -908,6 +908,45 @@ test_opencode2_opencode_exe_owner_resolution() {
 	return 0
 }
 
+test_antigravity_owner_resolution() {
+	local rc=0 host="" resolved=""
+	_is_ai_runtime_comm language_server && rc=1
+	_is_ai_runtime_comm Electron && rc=1
+	for host in Antigravity antigravity Code node; do
+		resolved=$(
+			unset OPENCODE_PID AIDEVOPS_LIFECYCLE_RUNTIME_PID AIDEVOPS_MANAGED_WORKTREE_RUN
+			_get_proc_comm() {
+				local pid="$1"
+				case "$pid" in
+				"$PPID") printf 'bash' ;;
+				"$CLAIM_PID") printf 'language_server' ;;
+				"$OWNER_PID") printf '%s' "$host" ;;
+				esac
+				return 0
+			}
+			_get_proc_ppid() {
+				local pid="$1"
+				case "$pid" in
+				"$PPID") printf '%s' "$CLAIM_PID" ;;
+				"$CLAIM_PID") printf '%s' "$OWNER_PID" ;;
+				*) printf '1' ;;
+				esac
+				return 0
+			}
+			_resolve_worktree_owner_pid ""
+		)
+		case "$host" in
+		Antigravity | antigravity)
+			_is_ai_runtime_comm "$host" || rc=1
+			[[ "$resolved" == "$OWNER_PID" ]] || rc=1
+			;;
+		*) [[ "$resolved" == "$PPID" ]] || rc=1 ;;
+		esac
+	done
+	print_result "GH#43021: cross a language server only to its Antigravity parent" "$rc"
+	return 0
+}
+
 main() {
 	start_live_pids
 	test_snapshot_is_read_only
@@ -934,6 +973,7 @@ main() {
 	test_opencode2_runtime_pid_fallback_validates_comm
 	test_shared_opencode_cli_pid_isolates_different_sessions
 	test_opencode2_opencode_exe_owner_resolution
+	test_antigravity_owner_resolution
 	test_owner_writers_fail_when_process_generation_is_unavailable
 	printf 'Results: %s/%s passed, %s failed\n' "$((TESTS_RUN - TESTS_FAILED))" "$TESTS_RUN" "$TESTS_FAILED"
 	[[ "$TESTS_FAILED" -eq 0 ]] && return 0
