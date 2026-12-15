@@ -10,6 +10,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.421] - 2026-12-15
+
+### Changed
+
+- Refactor: delegate Bash worktree cleanup to the lifecycle registry (#43014)
+- Refactor: lifecycle(4g) extract shared registry helpers and delete reclaim decision tree (#43011)
+- Tests: cover dispatch deferral for adopted worker PRs (#42991)
+- Tests: exercise run_number ordering with workflow-run fixtures (#42988)
+
+### Fixed
+
+- keep nested retirement trash outside worktrees (GH#43004) (#43005)
+- preserve live needs-maintainer-input escalations on status:available issues (#43009)
+- honour registry and symlink bases for permissions and scratch fetches (GH#43000) (#43002)
+- reserve retirement budget in review_then_retire and ignore completed aidevops-publisher admin dirs (#43006)
+- enforce cross-repository workspace boundaries (#43001)
+- back off and log unclassified triage-runtime-failed (GH#42997) (#42998)
+- wait for local pacing retry_at in record policy read (GH#42995) (#42996)
+- honour verified-writer dated renewals in intake (GH#42992) (#42994)
+- stop runner-health reap-gate steal on unreadable mtime (#42986)
+- reread lane head after successful fallback in release-lane read (GH#42984) (#42985)
+- guard crontab probes so systemd-only hosts do not log exit 127 (#42983)
+- retire expired prelaunch claims on late exact CLAIM_RELEASED (GH#42979) (#42980)
+- reap grace-held trash oldest-first under capacity pressure (GH#42975) (#42976)
+
 ## [3.39.420] - 2026-12-14
 
 ### Fixed
