@@ -44,6 +44,31 @@ print_result() {
 	return 0
 }
 
+# The release publisher ignores TERM, and its dummy sleep descendants inherit
+# that disposition. Only pass PIDs captured from this test's own sleep jobs.
+_stop_dummy_pid() {
+	kill -KILL "$@" >/dev/null 2>&1 || true
+	wait "$@" 2>/dev/null || true
+	return 0
+}
+
+test_signal_immune_holder_teardown() {
+	local pid started
+	if (
+		trap '' HUP INT TERM
+		sleep 5 &
+		pid=$!
+		started=$SECONDS
+		_stop_dummy_pid "$pid"
+		((SECONDS - started < 4)) && ! kill -0 "$pid" 2>/dev/null
+	); then
+		print_result "Signal-immune holder stops promptly" 0
+	else
+		print_result "Signal-immune holder stops promptly" 1
+	fi
+	return 0
+}
+
 setup_test_repo() {
 	TEST_ROOT=$(mktemp -d)
 	# Worktree creation canonicalizes its base (GH#35781), so path assertions
@@ -269,8 +294,7 @@ test_blocks_when_linked_worktree_owned_by_another_live_process() {
 	sleep 30 >/dev/null 2>&1 &
 	claim_pid=$!
 	output=$(PRE_EDIT_OWNER_PID="$claim_pid" run_helper "$worktree_path" 2>&1) || exit_code=$?
-	kill "$claim_pid" >/dev/null 2>&1 || true
-	wait "$claim_pid" 2>/dev/null || true
+	_stop_dummy_pid "$claim_pid"
 
 	if [[ "$exit_code" -eq 2 ]] && [[ "$output" == *"WORKTREE_OWNERSHIP_CONFLICT=true"* ]] && [[ "$output" == *"WORKTREE_OWNER_PID=$$"* ]] && [[ "$output" == *"ACTION_REQUIRED=create_worktree"* ]]; then
 		print_result "blocks linked worktree edits when owned by another live process" 0
@@ -427,8 +451,7 @@ test_ancestor_owner_without_env_proof() {
 			print_result "ancestor owner fallback: ${proof_case}" 1 "exit=${exit_code} owner=${registry_owner} output=${output}"
 		fi
 	done
-	kill "$unrelated_pid" >/dev/null 2>&1 || true
-	wait "$unrelated_pid" 2>/dev/null || true
+	_stop_dummy_pid "$unrelated_pid"
 	return 0
 }
 
@@ -492,8 +515,7 @@ test_owner_match_failed_tokens() {
 			print_result "foreign owner refusal reports WORKTREE_OWNER_MATCH_FAILED=${expected_token}" 1 "exit=${exit_code} output=${output}"
 		fi
 	done
-	kill "$foreign_pid" >/dev/null 2>&1 || true
-	wait "$foreign_pid" 2>/dev/null || true
+	_stop_dummy_pid "$foreign_pid"
 	return 0
 }
 
@@ -576,8 +598,7 @@ test_session_key_owner_without_ancestry() {
 			print_result "session-key identity: ${key_case}" 1 "exit=${exit_code} owner=${registry_owner} output=${output}"
 		fi
 	done
-	kill "$launcher_pid" >/dev/null 2>&1 || true
-	wait "$launcher_pid" 2>/dev/null || true
+	_stop_dummy_pid "$launcher_pid"
 	return 0
 }
 
@@ -606,8 +627,7 @@ test_rejects_forged_proof_for_unrelated_live_owner() {
 		AIDEVOPS_WORKTREE_OWNER_TASK="28426" \
 		AIDEVOPS_WORKTREE_OWNER_PATH="$worktree_path" \
 		PRE_EDIT_OWNER_PID="$BASHPID" run_helper "$worktree_path" 2>&1) || exit_code=$?
-	kill "$unrelated_pid" >/dev/null 2>&1 || true
-	wait "$unrelated_pid" 2>/dev/null || true
+	_stop_dummy_pid "$unrelated_pid"
 
 	if [[ "$exit_code" -eq 2 && "$output" == *"WORKTREE_OWNERSHIP_CONFLICT=true"* ]]; then
 		print_result "rejects copied proof for unrelated live owner process: ${owner_session}" 0
@@ -634,8 +654,7 @@ test_allows_same_opencode_session_pid_rollover() {
 	local output=""
 	local exit_code=0
 	output=$(OPENCODE_PID="" OPENCODE_SESSION_ID="ses_pre_edit_rollover" PRE_EDIT_OWNER_PID="$rollover_pid" run_helper "$worktree_path" 2>&1) || exit_code=$?
-	kill "$original_pid" "$rollover_pid" >/dev/null 2>&1 || true
-	wait "$original_pid" "$rollover_pid" 2>/dev/null || true
+	_stop_dummy_pid "$original_pid" "$rollover_pid"
 
 	local stored_owner=""
 	stored_owner=$(sqlite3 -separator '|' "$TEST_REGISTRY_DB" "
@@ -973,6 +992,7 @@ main() {
 		return 0
 	fi
 
+	test_signal_immune_holder_teardown
 	test_blocks_headless_edits_on_main_with_worktree_guidance
 	test_allows_linked_worktree_edits
 	test_feature_auto_branch_checkpoint_note_matches_caller_mode
