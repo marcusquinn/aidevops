@@ -192,8 +192,8 @@ class AdmissionRegistry:
     def authorize_enrolled_only(self, event_id: str, generation_id: str) -> None:
         """Operator-confirmed: close admission for a generation with no owner ever.
 
-        Legacy authorization, replaced by Reclaim's evidence-backed event
-        (``reclaim.unowned``, GH#38405) and removed with the legacy path.
+        Replaced for unattended passes by evidence-backed unowned authorization
+        (``unowned_evidence``, GH#38405, GH#42621).
         """
         self.close_unowned(event_id, generation_id, {
             "type": "enrolled-only-retirement-authorized",

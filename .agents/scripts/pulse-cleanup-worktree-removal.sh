@@ -72,18 +72,16 @@ _cleanup_log_diagnostics() {
 # environment is the only reliable evidence of whether the opt-in was active.
 # Counts are refusal decisions per pass; a tree refused by one pass and removed
 # by a later one still counts, which only matters when nothing was removed.
-# Args: $1 = pass result JSON, $2 = pass kind: reclaim (decision "refuse")
-#       or admission (status "held")
+# Args: $1 = pass result JSON, $2 = pass kind: admission (status "held")
 # Appends "reason:count,..." (all reasons) to CLEANUP_WORKTREES_REFUSAL_REASONS.
 _cleanup_note_refusals() {
 	local result="$1"
 	local kind="$2"
 	local reasons=""
-	[[ "$kind" == reclaim || "$kind" == admission ]] || return 0
+	[[ "$kind" == admission ]] || return 0
 	# shellcheck disable=SC2016 # jq program text, not shell expansion.
-	reasons=$(jq -r --arg kind "$kind" '[(.results // [])[]
-		| select(if $kind == "reclaim" then .decision == "refuse"
-			else .status == "held" end)
+	reasons=$(jq -r '[(.results // [])[]
+		| select(.status == "held")
 		| ((.reason // "unknown") | tostring) as $reason
 		| ((.process_observation.cause? // "") | tostring) as $cause
 		| (if $cause == "" then $reason else $reason + "/" + $cause end)
@@ -128,12 +126,12 @@ _cleanup_launch_trash_reaper_unit() {
 	return 0
 }
 
-# GH#41612: the reclaim pass renames verified trees into <base>/.reclaim-trash in
-# O(1). Delete them in a separate session, outside every cleanup lock, budget and
-# stage watchdog, so unlinking ~400k entries per tree never limits how many trees
-# a pass retires. The base matches worktree-reclaim.py's own default. The reaper
-# holds a flock on the trash directory, so repeat launches collapse to one
-# deleter and an interrupted reap resumes on the next launch.
+# GH#41612 / GH#42504: registry retirement renames verified trees into
+# <base>/.reclaim-trash in O(1). Delete them in a separate session, outside
+# every cleanup lock, budget and stage watchdog, so unlinking ~400k entries per
+# tree never limits how many trees a pass retires. The reaper holds a flock on
+# the trash directory, so repeat launches collapse to one deleter and an
+# interrupted reap resumes on the next launch.
 # GH#42504: entries younger than the grace period (default 48 h, override with
 # AIDEVOPS_WORKTREE_TRASH_GRACE_SECONDS) stay restorable by one rename. The value
 # is passed as a flag because the systemd unit does not inherit the environment.
@@ -181,94 +179,9 @@ _cleanup_launch_trash_reaper() {
 	return 0
 }
 
-# GH#41728: choose the reclaim idle windows from effective capacity at the base
-# worktree-reclaim.py scans (its own default). Sets _CLEANUP_RECLAIM_IDLE_MODE
-# (normal | pressure) and _CLEANUP_RECLAIM_IDLE_SIGNAL (why). The operator
-# override AIDEVOPS_RECLAIM_IDLE_MODE=normal|pressure skips the probe; auto (the
-# default) probes. Any other override value, a missing library, base or
-# unreadable capacity keeps the normal windows: an unknown signal never
-# shortens them.
-_cleanup_reclaim_idle_mode() {
-	local override="${AIDEVOPS_RECLAIM_IDLE_MODE:-auto}"
-	local base="${AIDEVOPS_WORKTREE_BASE_DIR:-${HOME:+${HOME}/Git/_worktrees}}"
-	local lib="${_PULSE_CLEANUP_SCRIPT_DIR}/disk-capacity-lib.sh"
-	_CLEANUP_RECLAIM_IDLE_MODE="normal"
-	_CLEANUP_RECLAIM_IDLE_SIGNAL="signal-unavailable"
-	case "$override" in
-	auto) ;;
-	normal | pressure)
-		_CLEANUP_RECLAIM_IDLE_MODE="$override"
-		_CLEANUP_RECLAIM_IDLE_SIGNAL="override"
-		return 0
-		;;
-	*)
-		_CLEANUP_RECLAIM_IDLE_SIGNAL="override-invalid"
-		return 0
-		;;
-	esac
-	if ! declare -F aidevops_worktree_reclaim_idle_mode >/dev/null 2>&1 && [[ -f "$lib" ]]; then
-		# shellcheck source=./disk-capacity-lib.sh
-		# shellcheck disable=SC1091 # Sibling library resolved at runtime
-		source "$lib" || return 0
-	fi
-	[[ -n "$base" ]] || return 0
-	declare -F aidevops_worktree_reclaim_idle_mode >/dev/null 2>&1 || return 0
-	aidevops_worktree_reclaim_idle_mode "$base" || return 0
-	_CLEANUP_RECLAIM_IDLE_SIGNAL="${AIDEVOPS_DISK_RECLAIM_PRESSURE_REASON:-capacity-unknown}"
-	[[ "${AIDEVOPS_DISK_RECLAIM_IDLE_MODE:-}" == pressure ]] && _CLEANUP_RECLAIM_IDLE_MODE="pressure"
-	return 0
-}
-
-# Always-on interim pass: removes worktrees whose work is provably finished while
-# cleanup_policy.decide_cleanup still lacks a production evidence collector. It
-# supplies none of that policy's six proofs and claims no cleanup authorization;
-# it answers only whether the work finished and whether removal would lose it.
-# Stage 1 removal is archive-free by explicit operator decision; stage 2 archives
-# finished trees with local state (commits bundled) before removing them (GH#38394).
-_cleanup_reclaim_finished_worktrees() {
-	local state_dir="$1"
-	local python="$2"
-	local budget="$3"
-	local result="" removed="" refused="" failed="" reclaimed="" deferred="" resume="" archived=0 reasons=""
-	local reclaim_rc=0 idle_mode="" idle_windows=""
-	_cleanup_reclaim_idle_mode
-	# Owners come from the lifecycle registry, never a host process scan.
-	result=$("$python" -E -s -B "${_PULSE_CLEANUP_SCRIPT_DIR}/../worker-lifecycle/worktree-reclaim.py" \
-		--state-dir "$state_dir" --apply --budget-seconds "$budget" \
-		--idle-mode "$_CLEANUP_RECLAIM_IDLE_MODE" 2>>"$LOGFILE") || reclaim_rc=$?
-	# Even a failed pass may have trashed trees before it stopped.
-	_cleanup_launch_trash_reaper "$python"
-	if [[ "$reclaim_rc" -ne 0 ]]; then
-		printf '[pulse-wrapper] Finished-worktree reclaim unavailable\n' >>"$LOGFILE"
-		return 0
-	fi
-	removed=$(jq -er '.removed | numbers' <<<"$result") || return 0
-	refused=$(jq -er '.refused | numbers' <<<"$result") || return 0
-	failed=$(jq -er '.failed | numbers' <<<"$result") || return 0
-	reclaimed=$(jq -er '(.reclaimed_bytes / 1048576 | floor) | numbers' <<<"$result") || return 0
-	# Trees deferred for repeat unreadable state, and where a stopped pass resumes (GH#38376).
-	deferred=$(jq -r '.quarantine_deferred // 0' <<<"$result") || deferred=0
-	resume=$(jq -r '.resume_after // ""' <<<"$result") || resume=""
-	archived=$(jq -er '(.archived // 0) | numbers' <<<"$result") || archived=0
-	# Top-5 refusal reasons, so refused=N explains itself (GH#39034).
-	reasons=$(jq -r '[(.results // [])[] | select(.decision == "refuse") | (.reason // "unknown" | tostring)]
-		| group_by(.) | map({reason: .[0], count: length}) | sort_by(-.count, .reason) | .[:5]
-		| map("\(.reason | gsub("[[:space:],:]"; "_")):\(.count)") | join(",")' <<<"$result") || reasons=""
-	# GH#41728: the mode the pass applied (its receipt is authoritative) and its windows.
-	idle_mode=$(jq -r '.idle_mode // empty | tostring | gsub("[^A-Za-z0-9_-]"; "_")' <<<"$result") || idle_mode=""
-	idle_windows=$(jq -r '(.idle_windows // {}) | to_entries
-		| map("\(.key | sub("-idle$"; "") | gsub("[^A-Za-z0-9_-]"; "_")):\((.value / 60) | floor)m") | join(",")' <<<"$result") || idle_windows=""
-	CLEANUP_WORKTREES_REMOVED_COUNT=$((CLEANUP_WORKTREES_REMOVED_COUNT + removed))
-	CLEANUP_WORKTREES_ARCHIVED_COUNT=$((CLEANUP_WORKTREES_ARCHIVED_COUNT + archived))
-	_cleanup_note_refusals "$result" reclaim
-	printf '[pulse-wrapper] Finished-worktree reclaim: removed=%s archived=%s refused=%s failed=%s deferred=%s resume_after=%s reclaimed_mib=%s reasons=%s idle_mode=%s idle_signal=%s idle_windows=%s\n' \
-		"$removed" "$archived" "$refused" "$failed" "$deferred" "${resume:-none}" "$reclaimed" "${reasons:-none}" \
-		"${idle_mode:-normal}" "${_CLEANUP_RECLAIM_IDLE_SIGNAL:-signal-unavailable}" "${idle_windows:-none}" >>"$LOGFILE"
-	return 0
-}
-
-# The lifecycle registry pass: the cleanup authority for enrolled generations
-# (GH#41956). Only this pass may acknowledge completion of the scheduled run.
+# The lifecycle registry pass: the single cleanup authority for enrolled
+# generations (GH#41956, GH#42621). Only this pass may acknowledge completion
+# of the scheduled run.
 _cleanup_registry_worktrees() {
 	local state_dir="$1"
 	local python="$2"
@@ -317,35 +230,11 @@ _cleanup_registry_worktrees() {
 	return 0
 }
 
-# Allocate cleanup pass budgets so the authoritative registry pass receives the
-# primary share while the interim reclaim pass stays bounded (GH#42505 removed
-# the observation-era legacy pass).
-_cleanup_allocate_budgets() {
-	local total="$1"
-	local reclaim_cap="${AIDEVOPS_CLEANUP_RECLAIM_MAX_BUDGET_SECONDS:-60}"
-	if [[ ! "$reclaim_cap" =~ ^[1-9][0-9]*$ ]]; then
-		reclaim_cap=60
-	fi
-	_CLEANUP_RECLAIM_BUDGET=$((total / 4))
-	if ((_CLEANUP_RECLAIM_BUDGET < 1)); then
-		_CLEANUP_RECLAIM_BUDGET=1
-	elif ((_CLEANUP_RECLAIM_BUDGET > reclaim_cap)); then
-		_CLEANUP_RECLAIM_BUDGET="$reclaim_cap"
-	fi
-	_CLEANUP_REGISTRY_BUDGET=$((total - _CLEANUP_RECLAIM_BUDGET))
-	if ((_CLEANUP_REGISTRY_BUDGET < 1)); then
-		_CLEANUP_REGISTRY_BUDGET=1
-	elif ((_CLEANUP_REGISTRY_BUDGET > 900)); then
-		_CLEANUP_REGISTRY_BUDGET=900
-	fi
-	return 0
-}
-
 # Retain the public pass orchestrator here for source-location contract checks.
 cleanup_worktrees() {
 	local cleanup_budget="${1:-120}"
 	local state_dir="" python=""
-	local _CLEANUP_REGISTRY_BUDGET=0 _CLEANUP_RECLAIM_BUDGET=0
+	local registry_budget=0
 	CLEANUP_WORKTREES_SKIPPED=1
 	CLEANUP_WORKTREES_REMOVED_COUNT=0
 	CLEANUP_WORKTREES_ARCHIVED_COUNT=0
@@ -358,16 +247,15 @@ cleanup_worktrees() {
 	source "${_PULSE_CLEANUP_SCRIPT_DIR}/worker-lifecycle-state.sh" || return 0
 	state_dir=$(worker_lifecycle_state_dir) || return 0
 	[[ -n "$state_dir" && -d "$state_dir" ]] || return 0
-	[[ "$cleanup_budget" =~ ^[0-9]+$ && "$cleanup_budget" -ge 2 ]] || return 0
-	_cleanup_allocate_budgets "$cleanup_budget"
-	# The registry decides first (GH#42164): it owns enrolled generations and
-	# reclaim defers them (registry-owned), so the interim reclaim pass only
-	# sees what the registry left. Phase 4g (GH#42621) removes reclaim decisions.
-	# No pass initializes/migrates state or consults old owner files.
-	_cleanup_registry_worktrees "$state_dir" "$python" "$_CLEANUP_REGISTRY_BUDGET"
-	# GH#42504: registry retirement renames into the same trash; reap entries
-	# past their grace even once the reclaim pass (and its launch) is gone.
+	[[ "$cleanup_budget" =~ ^[0-9]+$ && "$cleanup_budget" -ge 1 ]] || return 0
+	registry_budget="$cleanup_budget"
+	if ((registry_budget > 900)); then
+		registry_budget=900
+	fi
+	# Single cleanup authority (GH#41956, GH#42505, GH#42621): the lifecycle
+	# registry receives the full cleanup budget, followed by the detached trash
+	# reaper for entries past their grace period (GH#42504).
+	_cleanup_registry_worktrees "$state_dir" "$python" "$registry_budget"
 	_cleanup_launch_trash_reaper "$python"
-	_cleanup_reclaim_finished_worktrees "$state_dir" "$python" "$_CLEANUP_RECLAIM_BUDGET"
 	return 0
 }

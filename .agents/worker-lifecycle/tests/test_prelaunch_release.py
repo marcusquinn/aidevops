@@ -16,7 +16,7 @@ from worker_lifecycle.cleanup import cleanup_pass
 from worker_lifecycle.creation import WorktreeSpec, create_worktree
 from worker_lifecycle.enrollment import GenerationEnrollment
 from worker_lifecycle.never_bound import OWNED, PRELAUNCH_ABORT, release_prelaunch_abort
-from worker_lifecycle.reclaim.unowned import unowned_authorized, unowned_event_id
+from worker_lifecycle.unowned_evidence import unowned_authorized, unowned_event_id
 from worker_lifecycle.storage import LifecycleRegistry
 
 CAUSE = "worker_claim_ready_transition_failed"
@@ -125,7 +125,7 @@ class PrelaunchRelease(unittest.TestCase):
         self.assertEqual((result["status"], result["reason"]), ("retained", OWNED))
         self.assertEqual(self.admission(result["generation_id"]), "open")
 
-    def test_release_refuses_unenrolled_absent_and_unsafe_evidence(self):
+    def test_release_refuses_not_enrolled_absent_and_unsafe_evidence(self):
         plain = self.root / "worktrees" / "plain"
         plain.parent.mkdir(exist_ok=True)
         self.git("worktree", "add", "-q", "--detach", str(plain), "HEAD")

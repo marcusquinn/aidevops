@@ -24,10 +24,10 @@ from .admission import AdmissionClosed, AdmissionRegistry
 from .cleanup_scope import CleanupScope
 from .enrollment import GenerationEnrollment
 from .preservation import require_recoverable_git_locks
-from .reclaim.host import locked
-from .reclaim.unowned import (
+from .unowned_evidence import (
     _checked, _payload, authorize as authorize_unowned, unowned_authorized, unowned_event_id,
 )
+from .worktree_git import locked
 from .storage import LifecycleRegistry, StoreConflict
 
 __all__ = ["GRACE", "NEVER_BOUND_GRACE_SECONDS", "OWNED", "PRELAUNCH_ABORT",

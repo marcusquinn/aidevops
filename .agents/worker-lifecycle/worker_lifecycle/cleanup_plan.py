@@ -12,7 +12,7 @@ from .admission import AdmissionRegistry
 from .enrollment import MARKER, GenerationEnrollment, _git_directory, _read_marker
 from .journal_archive import archived_admit_payload
 from .process import ObservationUnavailable, ProcessAdapter, ProcessIdentity
-from .reclaim.unowned import unowned_authorized
+from .unowned_evidence import unowned_authorized
 from .retirement_queue import record_observation
 from .runtime import adapter_for, require_ready
 from .storage import LifecycleRegistry, StoreConflict

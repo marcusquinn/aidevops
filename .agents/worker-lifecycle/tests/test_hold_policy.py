@@ -128,16 +128,14 @@ class HoldScheduleContract(unittest.TestCase):
         self.holds.schedule({"generation_id": GENERATION}, result, result["_counter"])
         self.assertTrue(self.holds.deferred(GENERATION))
 
-    def test_pulse_cleanup_budget_allocation_caps_reclaim(self):
+    def test_pulse_cleanup_runs_single_registry_pass_with_full_budget(self):
         script = (Path(__file__).resolve().parents[2]
                   / "scripts/pulse-cleanup-worktree-removal.sh")
         probe = (
             'source "$1"; '
-            'for total in 2 120 900; do '
-            '_cleanup_allocate_budgets "$total"; '
-            'printf "%s:%s:%s\\n" "$total" '
-            '"$_CLEANUP_REGISTRY_BUDGET" "$_CLEANUP_RECLAIM_BUDGET"; '
-            'done'
+            'declare -F _cleanup_reclaim_finished_worktrees >/dev/null && echo has-reclaim; '
+            'declare -F _cleanup_registry_worktrees >/dev/null && echo has-registry; '
+            'declare -F _cleanup_launch_trash_reaper >/dev/null && echo has-reaper'
         )
         bash = shutil.which("bash") or next(
             path for path in ("/bin/bash", "/usr/bin/bash", "/run/current-system/sw/bin/bash")
@@ -150,7 +148,7 @@ class HoldScheduleContract(unittest.TestCase):
         )
         self.assertEqual(
             completed.stdout.splitlines(),
-            ["2:1:1", "120:90:30", "900:840:60"],
+            ["has-registry", "has-reaper"],
         )
 
 
