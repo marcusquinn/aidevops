@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextvars import ContextVar
 from pathlib import Path
 
@@ -40,7 +41,7 @@ def only_paths(rows: list[dict], paths: set[str] | None) -> list[dict]:
     return rows if paths is None else [row for row in rows if row["path"] in paths]
 
 
-def cleanup_repository_pass(run, repository: Path, *args) -> dict:
+def cleanup_repository_pass(run: Callable[..., dict], repository: Path, *args: object) -> dict:
     """Run a cleanup pass limited to one repository's linked worktrees."""
     token = _REPOSITORY.set(repository)
     try:
