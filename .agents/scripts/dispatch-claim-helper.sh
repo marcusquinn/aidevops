@@ -466,9 +466,17 @@ _fetch_claims() {
 	local issue_number="$1"
 	local repo_slug="$2"
 	local self_runner="${3:-}"
+	# GH#43024: optional as-of epoch. A caller whose lease was valid when it
+	# started (cmd_transition on a 1000+ comment thread) evaluates expiry at that
+	# instant, not after a slow fetch/parse has consumed the remaining lease.
+	local as_of_epoch="${4:-}"
 
 	local now_epoch
-	now_epoch=$(_now_epoch)
+	if [[ "$as_of_epoch" =~ ^[0-9]+$ ]]; then
+		now_epoch="$as_of_epoch"
+	else
+		now_epoch=$(_now_epoch)
+	fi
 
 	# Fetch claim/release markers from every issue-comment page. Releases are
 	# resolved by dispatch-lease-claims.jq against their exact claim ID and nonce;
@@ -514,7 +522,7 @@ _fetch_claims() {
 	parsed=$(_apply_ignore_filter "$parsed" "$issue_number" "$repo_slug" "$self_runner")
 	parsed=$(_filter_orphan_prelaunch_claims "$parsed" "$comments_json" "$issue_number" "$repo_slug" "$self_runner" "$permission_trusted_authors") || return 1
 	# Orphan auditing must not prolong ordinary distributed lease expiry.
-	parsed=$(jq -c --argjson now "$(_now_epoch)" '[.[] | select(.lease_expires_at <= 0 or
+	parsed=$(jq -c --argjson now "$now_epoch" '[.[] | select(.lease_expires_at <= 0 or
 		(.lease_expires_at | floor) != .lease_expires_at or .lease_expires_at >= $now)]' <<<"$parsed") || return 1
 
 	printf '%s' "$parsed"
@@ -1603,7 +1611,13 @@ cmd_transition() {
 		_transition_deny identity_unavailable
 		return 1
 	fi
-	if ! active_claims=$(_fetch_claims "$issue_number" "$repo_slug" "$current_login"); then
+	# GH#43024: expiry is judged at transition entry; fetch latency on long
+	# threads must not expire a lease that was valid when renewal began. A lease
+	# already expired at entry is still denied (never revived).
+	local entry_epoch=""
+	entry_epoch=$(_now_epoch)
+	[[ "$entry_epoch" =~ ^[0-9]+$ ]] || entry_epoch=""
+	if ! active_claims=$(_fetch_claims "$issue_number" "$repo_slug" "$current_login" "$entry_epoch"); then
 		_transition_deny claims_unavailable
 		return 1
 	fi
@@ -1631,7 +1645,7 @@ cmd_transition() {
 		_transition_deny claim_malformed
 		return 1
 	fi
-	if [[ "$current_expires_at" -gt 0 && "$current_expires_at" -lt "$(_now_epoch)" ]]; then
+	if [[ "$current_expires_at" -gt 0 && "$current_expires_at" -lt "${entry_epoch:-$(_now_epoch)}" ]]; then
 		_transition_deny lease_unmatched
 		return 1
 	fi
