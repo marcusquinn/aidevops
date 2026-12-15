@@ -4,10 +4,9 @@
 
 A never-owned tree is enrolled, has zero bound runs and no `created-worktree`
 receipt, so it cannot prove its owners ended. `reclaim_unowned` authorizes it on
-checked evidence (``reclaim.unowned``, GH#38405); `retire_enrolled_only` is the
-legacy operator-confirmed path (GH#36516), removed with the legacy cleanup path.
-Both reuse the cleanup executor (archive, verify, private move, native removal)
-and keep the branch.
+checked evidence (``unowned_evidence``, GH#38405); `retire_enrolled_only` is the
+operator-confirmed path (GH#36516). Both reuse the cleanup executor (WIP
+preservation, verification, trash rename) and keep the branch.
 """
 
 from __future__ import annotations
@@ -28,10 +27,11 @@ from .cleanup_policy import pull_request_hold
 from .cleanup_scope import CleanupScope, repositories as load_repositories
 from .enrollment import GenerationEnrollment, _git_directory
 from .finished_pull_requests import LOOKUP_TIMEOUT, pull_request_state, registry_prs
-from .reclaim.evidence import references
-from .reclaim.host import locked, metadata_directory
-from .reclaim.trash import RESERVED_NAMES
-from .reclaim.unowned import authorize as authorize_unowned, unowned_authorized
+from .trash import RESERVED_NAMES
+from .unowned_evidence import (
+    authorize as authorize_unowned, references, unowned_authorized,
+)
+from .worktree_git import locked, metadata_directory
 from .persistent_agent import is_persistent_agent_worktree
 from .pull_requests import OpenPullRequestCache
 from .retirement import _git

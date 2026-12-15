@@ -8,9 +8,9 @@ from typing import Literal, TypedDict
 from .cleanup_plan import _runs, never_owned_authorized
 from .cleanup_policy import FINISHED_PULL_REQUESTS, CleanupEvidence, PullRequestState
 from .enrollment import GenerationEnrollment
-from .reclaim.branch import _commit_prs, _detached_head, _head_prs
-from .reclaim.decision import _preservable
-from .reclaim.host import git, nothing_to_lose
+from .worktree_git import (
+    _commit_prs, _detached_head, _head_prs, _preservable, git, nothing_to_lose,
+)
 from .storage import LifecycleRegistry
 
 LOOKUP_TIMEOUT = 60

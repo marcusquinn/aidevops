@@ -195,165 +195,34 @@ Do not introduce a second independent lease database. Reuse the registry's
 identity contract and keep process containment separate from SQLite queries.
 Cooperative locks cannot prove that arbitrary external shells are absent.
 
-## Reclaim of finished worktrees (interim, always on)
+## Single-authority worktree retirement
 
-`cleanup_policy.py` requires six proofs that no production collector supplies, so
-`decide_cleanup` always holds and nothing is ever retired. On a busy host that is
-unbounded growth, not slow cleanup: 101 of 143 worktrees were finished but
-retained, and free space fell 24 GB in 50 minutes.
+`worker-registry.py cleanup` is the single worktree retirement authority
+(GH#41956, GH#42505, GH#42621). The temporary observation-era legacy pass and
+interim reclaim decision pass (`worktree-reclaim.py` / `worker_lifecycle/reclaim/`)
+have been deleted; their reusable read-only Git/PR/fingerprint probes and
+unowned-evidence helpers live in `worker_lifecycle/worktree_git.py` and
+`worker_lifecycle/unowned_evidence.py`.
 
-`.agents/worker-lifecycle/worktree-reclaim.py` (logic in `worker_lifecycle/reclaim/`) is the interim answer, and it has two entry points.
-Run directly it reports only, unless `--apply`. The pulse cleanup stage always runs
-it as a third pass sharing the budget in thirds (stage minimum budget 3), and that
-pass always applies: unattended, archive-free deletion with no opt-out flag.
+Pulse's `cleanup_worktrees` runs `worker-registry.py cleanup` with the full pass
+budget (capped at 900 s), then launches `worktree-trash-reap.py`
+(`worker_lifecycle/trash.py`) outside the cleanup lock and pass budget.
 
-To fit the budget, references are resolved up front with one batched GraphQL query
-per repository (20 per query), with the owner and name bound as variables so a slug
-can never be parsed as query syntax. A failed or partial batch is parsed regardless
-of exit status and leaves absent references to the per-reference fallback. Per-tree
-size walks are gone: `reclaimed_bytes` is the free-space delta on the base
-directory across the pass, and is 0 when nothing was removed.
+Retirement is O(1) (GH#41612, GH#42504):
 
-Those two changes are what make an always-on pass affordable. Measured on a busy
-host: `gh issue view` costs 1.05s per reference against 1.14s for a 20-reference
-batch, and a per-tree size walk cost 4.3s on a 5 GB worktree. A full 98-candidate
-scan fell from 442s to 45s, well inside a third of the 900s pressure budget. The
-local state checks were never the cost: `git status --untracked-files=all` takes
-0.2-0.3s even on those trees, because the large directories are gitignored and Git
-never walks them. Because GitHub is asked before local state, those checks run only
-for candidates whose work has finished.
-
-It removes a worktree only when every one of these holds, and names the first
-failure as its refusal reason:
-
-- The path is a linked worktree, not a symlink and not a main checkout, and Git
-  holds no lock on it.
-- Every issue and pull request number encoded in the directory name is finished:
-  an issue `CLOSED`, a pull request `MERGED`. A pull request closed without
-  merging is not finished work. Adjacent references sharing one separator are all
-  read, so one closed reference cannot authorize removal while another is open.
-  One exception: a review worktree (`<repo>-pr<N>-review-<slug>`, `<repo>` being
-  the origin's repository name) is judged by PR N alone, since the head-branch
-  references later in its name describe the same work. If PR N is confirmed
-  `OPEN`, it qualifies once Git has not moved its `HEAD` or index for 2 hours
-  (`review-idle`), re-checked just before removal (`changed-review-active`).
-  Unknown PR state still refuses, and every other check below still applies.
-  Two more idle rules share that mechanism and re-check at removal
-  (`changed-worker-active`, `changed-unreferenced-active`): a worker tree
-  (`<repo>-feature-auto-<timestamp>-gh<N>`) whose issue N is confirmed `OPEN`
-  qualifies after 6 hours idle (`worker-idle`; a redispatch creates a fresh
-  tree), and a `<repo>-feature-auto-<timestamp>-<pid>` tree with no reference
-  qualifies after 72 hours idle (`unreferenced-idle`), its repository still
-  resolving to a GitHub origin. Other shapes, such as `ci-repair-pr<N>`, refuse
-  until the tree has been idle for 30 days (`aged-idle`, GH#41686). After that, a
-  refusal that came only from reference state (unknown, open or unresolved)
-  gives way, whatever the name, and an idle-shape label above becomes
-  `aged-idle` so its local state is archived. A 30-day-idle tree the registry never enrolled
-  (`owner-not-enrolled`) also passes the owner check: no run was registered
-  there, which is the same registry evidence as runs that all ended. An
-  unenrolled tree's observation-only runs (bound to its path by
-  `launch._run_observed`) are observed first, so a live one refuses
-  `owner-alive`. Judgement and both removal stages re-check that any tree judged
-  aged is still aged (`aged-active`), whatever its reason. The other checks above
-  and below still apply, so a live, unobservable or unreadable owner, a lock or
-  a non-GitHub origin still refuses. Its local state goes to the archive stage
-  instead of being refused, and removal re-checks the quiet period
-  (`changed-aged-active`). The issue, branch or PR and that archive are the
-  record; the tree is a disposable cache.
-  Under disk or quota pressure (GH#41728) the pulse passes `--idle-mode
-  pressure` and the three name-shape windows shrink to 30 minutes
-  (`review-idle`, `worker-idle`) and 6 hours (`unreferenced-idle`), at
-  judgement and at the removal re-check alike. Pressure is
-  `aidevops_worktree_reclaim_idle_mode` in `disk-capacity-lib.sh`, probed at the
-  worktree base: blocked admission (quota exhausted, below the df or quota
-  floor, a blocking soft overrun), usage above a soft quota limit under any
-  soft policy, or `aidevops_worktree_cleanup_headroom_low` (effective headroom,
-  the lower of df and quota). Unmeasured capacity, an unknown mode value or an
-  older caller passing none keeps the normal windows; `AIDEVOPS_RECLAIM_IDLE_MODE=normal|pressure`
-  overrides the probe (`auto`, the default, probes; any other value keeps the
-  normal windows with `idle_signal=override-invalid`). The owner, lock and nothing-to-lose checks and the
-  30-day `aged-idle` window never change. The `Finished-worktree reclaim:` log
-  line ends with `idle_mode=`, `idle_signal=` (the probe reason, or `override`)
-  and `idle_windows=`.
-  A worker tree (`<repo>-feature-auto-<timestamp>-gh<N>`) whose issue N is
-  confirmed `OPEN` is finished at once (`merged-attempt`, GH#41729) when its
-  checked-out named branch has pull requests, every one `MERGED`, and one's
-  recorded head is exactly `HEAD`: a reopened or redispatched issue is future
-  work in a fresh tree. A detached `HEAD`, a later commit, an open or
-  closed-unmerged pull request, none at all, or an unreadable issue or pull
-  request state keeps the refusal. Local state goes to the archive stage, and
-  removal re-reads the pull requests (`changed-merged-attempt-changed`).
-  Reclaim runs Git with `GIT_OPTIONAL_LOCKS=0`, so its own status reads never
-  rewrite the index and reset that clock.
-- The origin is a GitHub remote. A hostless slug would query an unrelated
-  repository of the same name.
-- No registered owner can still be working there. Ownership comes from the
-  lifecycle registry, never a host process scan: the worktree's generation
-  (`GenerationEnrollment.inspect_retirement`) lists its admitted runs, and the
-  platform `ProcessAdapter` observes each run not recorded as ended. Refusals:
-  `owner-alive`, `owner-unobservable`, `owner-not-enrolled` (except for trees
-  idle 30 days, above), `owner-registry-unreadable`. The registry is opened and the adapter's
-  readiness checked once per pass; if either fails, every candidate refuses with
-  `owner-observation-unavailable`. Owners are read only for candidates whose work
-  has finished, after GitHub.
-- No uncommitted changes, no untracked files (requested explicitly, since
-  configuration can suppress them) and no commits absent from every remote.
-
-Ownership and repository state are both re-verified immediately before deletion:
-a run that became live refuses with `owners-appeared`, and an edit landing after
-judgement refuses with `changed-*`. Git subprocesses run without inherited
-`GIT_DIR`-style redirects, which would otherwise answer every question from
-another checkout.
-
-Retirement is O(1) (GH#41612). A tree that passes the re-check is renamed into
-`<worktree-base>/.reclaim-trash/<name>.<random>` (same parent directory, so the
-same filesystem) and only its own Git admin directory is dropped at once, never a
-repository-wide prune; that rename is the point of no return, exactly like the
-removal it replaces. `worktree-trash-reap.py`
-(`worker_lifecycle/trash.py`, shared with registry retirement since GH#42504)
-then deletes trash entries with `rm -rf` at niceness 19, but only once they are
-older than the grace period. Age counts from the later of mtime (every move
-stamps it) and ctime (the rename itself sets it), so an entry is never reapable
-before its stamp. Entries younger than `AIDEVOPS_WORKTREE_TRASH_GRACE_SECONDS`
-(default 172800, 48 h; the launchers pass it as `--grace-seconds`) are kept and
-counted as `deferred_grace`; that includes expired orphan-quarantine buckets,
-which wait one grace period after their move like every other entry. Within the
-grace period one `mv` back recovers a tree's files, not its worktree: its Git
-administration is already dropped, so a usable worktree is re-created with `git
-worktree add` (registry retirements from their `refs/aidevops/wip/<generation>`
-ref) and anything else copied over. It
-is launched in its own session by `pulse-cleanup-worktree-removal.sh` right after
-every reclaim pass, including one that failed part-way, from both the async
-cleanup helper and the inline pulse preflight stage, so it runs outside every
-cleanup lock, budget and stage watchdog. Its base resolves exactly as
-`worktree-reclaim.py`'s does. A `flock` on the trash directory keeps
-one reaper at a time; an interrupted reap resumes on the next launch. Measured
-before this change: a dependency-heavy tree held 424k entries and took about 90 s
-to unlink, so a 300 s reclaim share retired 3 trees. Directory scanners
-(`reclaim/progress.py` `listing()`) skip the trash. Forced
-per-file removal remains only as the fallback when the rename cannot happen
-(symlink, cross-device, rename error); it is retained because ignored build
-artifacts are expected and Git refuses them otherwise, and runs only after a
-fresh clean verdict. Free space returns as the reaper runs, so a pass's
-`reclaimed_bytes` now stays near 0; the reaper's receipt reports `freed_bytes`.
-
-Removal is archive-free by explicit operator decision, so those checks are the
-only protection and each fails closed. Reclaimed removals are counted as removed
-but never as archived.
-
-This pass deliberately claims less than it deletes on: it supplies none of the six
-`CleanupEvidence` proofs, reports no `cleanup_authorized`, and does not meet the
-prerequisites in the section above. One residual gap is known and reported rather
-than assumed away: processes that never registered a run (an ad-hoc shell, an
-interactive session, an orphan outliving its launcher) are not observed. Every
-receipt states this as `"residual_risk": "unregistered-processes-unobserved"`, and
-`owner_observation` reports `registry` or `unavailable`. Registered runs are
-covered wherever their working directory is, which a working-directory scan
-cannot do. Measured on 2026-11-13 across 89 worktrees: the registry found 10 live
-owners in 13.8s; the former `/proc` scan saw 2 of the 6 live owners it was
-compared against and none the registry missed. The pass exists so the real
-collector can be designed deliberately rather than under disk pressure; running
-it accepts that risk on every host.
+- Before removal, uncommitted state is preserved as a verified Git ref
+  (`refs/aidevops/wip/<generation>`) in the common repository (GH#42502);
+  branches are never deleted.
+- The tree is renamed atomically into `<worktree-base>/.reclaim-trash/<name>.<generation_id>`
+  (commit point), `worktree-retired` + admission release are journaled, and
+  `git worktree prune` drops the stale registration.
+- `worktree-trash-reap.py` deletes trash entries at niceness 19 once they pass
+  `AIDEVOPS_WORKTREE_TRASH_GRACE_SECONDS` (default 172800, 48 h; or oldest-first
+  down to `AIDEVOPS_WORKTREE_TRASH_PRESSURE_GRACE_SECONDS` under capacity
+  pressure, GH#42975). A `flock` on the trash directory serialises concurrent
+  reapers, and an interrupted reap resumes on the next launch.
+- Within the grace period, moving the entry back and running `git worktree add`
+  (or checking out `refs/aidevops/wip/<generation>`) recovers the state.
 
 ## Linux containment feasibility
 

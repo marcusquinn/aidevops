@@ -44,16 +44,8 @@ REGISTRY_SOURCES = ("__init__.py", "process.py", "runtime.py", "linux.py", "maco
                     "cleanup_scope.py", "finished_pull_requests.py",
                     # Unattended never-bound closure cleanup.py imports (GH#42309).
                     "never_bound.py",
-                    # Reclaim's never-owned authorization and its readers (GH#38405).
-                    "reclaim/__init__.py", "reclaim/unowned.py", "reclaim/decision.py",
-                    "reclaim/host.py", "reclaim/evidence.py", "reclaim/owners.py",
-                    "reclaim/review.py", "reclaim/branch.py",
-                    # Delivery proofs evidence.py imports (GH#41421).
-                    "reclaim/delivered.py",
-                    # Merged-attempt proof evidence.py imports (GH#41729).
-                    "reclaim/attempt.py",
-                    # O(1) trash retirement host.py imports (GH#41612).
-                    "reclaim/trash.py")
+                    # Extracted read-only Git/PR/fingerprint probes and unowned evidence (GH#42621).
+                    "worktree_git.py", "unowned_evidence.py")
 REGISTRY_TESTS = ("test_storage.py", "test_events.py", "test_launch.py", "test_admission.py",
                   "test_admitted_launch.py", "test_directory_handle.py", "test_cleanup_policy.py",
                   "test_creation.py", "test_preservation.py", "test_retirement.py",

@@ -10,6 +10,61 @@ from unittest.mock import patch
 from worker_lifecycle import trash
 
 
+class NestedTrash(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="nested-trash-")
+        self.addCleanup(temporary.cleanup)
+        self.base = Path(temporary.name).resolve()
+        self.outer = self.base / "outer"
+        self.tree = self.outer / "subdir" / "tree"
+        self.tree.mkdir(parents=True)
+        (self.outer / ".git").write_text("gitdir: fixture")
+        configured = patch.dict(os.environ, AIDEVOPS_WORKTREE_BASE_DIR=str(self.base))
+        configured.start()
+        self.addCleanup(configured.stop)
+
+    def test_random_and_generation_entries_share_managed_root(self):
+        for generation in (None, "generation"):
+            with self.subTest(generation=generation):
+                entry = trash.move_to_trash(self.tree, generation)
+                self.assertEqual(entry.parent, trash.trash_root(self.base))
+                if generation:
+                    self.assertEqual(entry, trash.trash_entry(self.tree, generation))
+                self.assertFalse(trash.trash_root(self.tree.parent).exists())
+                entry.rename(self.tree)
+
+    def test_unmanaged_or_misconfigured_nested_base_refused(self):
+        for base in (self.base / "elsewhere", self.outer, self.tree.parent):
+            with patch.dict(os.environ, AIDEVOPS_WORKTREE_BASE_DIR=str(base)):
+                self.assertIsNone(trash.move_to_trash(self.tree))
+                self.assertTrue(self.tree.is_dir())
+                self.assertFalse(trash.trash_root(base).exists())
+                self.assertFalse(trash.trash_root(self.tree.parent).exists())
+
+    def test_cross_device_fails_before_creating_trash(self):
+        original = Path.lstat
+
+        def other_device(path):
+            info = original(path)
+            if path == self.tree:
+                return os.stat_result((*info[:2], info.st_dev + 1, *info[3:]))
+            return info
+
+        with patch.object(Path, "lstat", other_device):
+            self.assertIsNone(trash.move_to_trash(self.tree, "fixture"))
+        self.assertTrue(self.tree.is_dir())
+        self.assertFalse(trash.trash_root(self.base).exists())
+
+    def test_symlink_trash_and_nested_reap_refused(self):
+        trash.trash_root(self.base).symlink_to(self.outer, target_is_directory=True)
+        self.assertIsNone(trash.move_to_trash(self.tree))
+        nested = trash.trash_root(self.outer)
+        nested.mkdir()
+        (nested / "user-file").write_text("keep")
+        self.assertEqual(trash.reap(self.outer, grace_seconds=0)["reaped"], 0)
+        self.assertEqual((nested / "user-file").read_text(), "keep")
+
+
 class TrashGrace(unittest.TestCase):
     def test_old_source_cannot_be_reaped_between_rename_and_stamp(self):
         with tempfile.TemporaryDirectory(prefix="lifecycle-trash-") as directory:

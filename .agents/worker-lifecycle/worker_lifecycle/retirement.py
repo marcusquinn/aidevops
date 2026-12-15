@@ -2,7 +2,7 @@
 
 New plans (`removal_mode: trash-rename`, GH#42504) re-verify preservation,
 owner evidence, identity and snapshot, then rename the tree into
-`<parent>/.reclaim-trash/<name>.<generation_id>` (the commit point), journal
+`<base>/.reclaim-trash/<name>.<generation_id>` (the commit point), journal
 `worktree-retired` with the admission release, and run `git worktree prune`.
 A crash after the rename completes from that trash entry; a failed rename
 keeps the tree and never falls back to deletion. Pre-GH#42504 plans keep their
@@ -48,7 +48,7 @@ from .retirement_trash import (
     unguard_retirement, validate_owner_evidence as _validate_owner_evidence,
 )
 from .storage import LifecycleRegistry, StoreConflict
-from .trash import move_to_trash, trash_entry
+from .trash import move_to_trash, require_trash_destination, trash_entry
 from .wip_capture import preserve_wip
 from .wip_ref import (
     git_ref_receipt, native_git, preservation_fields, verify_planned_wip_ref,
@@ -170,9 +170,10 @@ def _new_plan(
     store: LifecycleRegistry, path: Path, generation: str, archive: ArchiveTarget,
 ) -> dict:
     """Journal a trash-rename plan; its trash entry name is fixed up front."""
+    target = trash_entry(path, generation)
+    require_trash_destination(path, target)
     plan = _plan_fields(store, path, generation, archive)
-    plan.update(removal_mode=TRASH_RENAME,
-                trash_target=str(trash_entry(path, generation)))
+    plan.update(removal_mode=TRASH_RENAME, trash_target=str(target))
     _record(store, generation, "planned", plan)
     return plan
 
@@ -301,15 +302,14 @@ def _prune(plan: dict) -> dict[str, object]:
 
 
 def _finish_trash(
-    store: LifecycleRegistry, path: Path, plan: dict, receipt: dict,
+    store: LifecycleRegistry, path: Path, plan: dict, receipt: dict, target: Path,
 ) -> dict[str, object]:
     """Rename into the trash, or resume from the entry a crash left (GH#42504)."""
-    target = planned_target(path, plan)
     if not os.path.lexists(target):
         if not os.path.lexists(path):
             raise StoreConflict("retirement-outcome-unverified")
         _validate_owner_evidence(store, plan["generation_id"])
-        guard_retirement(target)
+        guard_retirement(path, target)
         _rename_to_trash(store, path, plan, receipt, target)
     require_trash_entry(target, plan)
     _release_admission(store, plan)
@@ -326,19 +326,20 @@ def _finish(
         **preservation_fields(receipt), "common_repository_required": True,
         "cleanup_authorized": False,
     }
-    trash = plan.get("removal_mode") == TRASH_RENAME
-    if trash:
-        result.update(removal_mode=TRASH_RENAME, trash_entry=plan["trash_target"])
-    if _event(store, _event_id(generation, "retired")) is not None:
-        if trash:
-            unguard_retirement(planned_target(path, plan))
-        # Never inspect/remove a replacement at the public name. Only the empty
-        # private container a failed `rmdir` left behind is finished here (GH#41958);
-        # a trash plan retries its best-effort prune, which skips live worktrees.
-        result.update(_prune(plan) if trash else finish_retired(store, plan))
+    retired = _event(store, _event_id(generation, "retired")) is not None
+    if plan.get("removal_mode") == TRASH_RENAME:
+        entry = planned_target(path, plan)
+        result.update(removal_mode=TRASH_RENAME, trash_entry=str(entry))
+        if retired:
+            unguard_retirement(entry)
+            result.update(_prune(plan))
+        else:
+            result.update(_finish_trash(store, path, plan, receipt, entry))
         return result
-    if trash:
-        result.update(_finish_trash(store, path, plan, receipt))
+    if retired:
+        # Never inspect/remove a replacement at the public name. Only the empty
+        # private container a failed `rmdir` left behind is finished here (GH#41958).
+        result.update(finish_retired(store, plan))
         return result
     container = Path(plan["container"])
     if (container.parent != path.parent
