@@ -115,7 +115,8 @@ if [[ -n "${STUB_CLAIM_FILE:-}" ]]; then
 			. + [{id:$id,node_id:("fixture-" + ($id | tostring)),body:$body,user:{login:$actor},
 			author_association:"MEMBER",created_at:$now}]' "$STUB_CLAIM_FILE" >"${STUB_CLAIM_FILE}.next"
 		mv "${STUB_CLAIM_FILE}.next" "$STUB_CLAIM_FILE"
-		jq -r 'last.id' "$STUB_CLAIM_FILE"
+		# Claims request .id; lease transitions verify the same POST's .created_at.
+		jq 'last' "$STUB_CLAIM_FILE" | jq -r "${8:-.id}"
 		exit 0
 	fi
 fi

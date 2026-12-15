@@ -422,17 +422,18 @@ _delete_comment() {
 _fetch_claim_marker_comments() {
 	local issue_number="$1"
 	local repo_slug="$2"
+	local since="${3:-}"
 
 	local raw_comments
 	raw_comments=$(_dch_gh_read_with_deferral claim_comments \
-		_dch_timed claim_comments gh api "repos/${repo_slug}/issues/${issue_number}/comments?per_page=${DISPATCH_CLAIM_COMMENT_FETCH_PER_PAGE}" \
+		_dch_timed claim_comments gh api "repos/${repo_slug}/issues/${issue_number}/comments?per_page=${DISPATCH_CLAIM_COMMENT_FETCH_PER_PAGE}${since:+&since=$since}" \
 		--paginate --slurp) || {
 		echo "Error: failed to fetch comments for #${issue_number} in ${repo_slug}" >&2
 		return 1
 	}
 	# Snapshot reuse is for takeover annotation only. Every consensus read still
 	# fetches the live timeline after posting the new claim.
-	if _dch_snapshot_valid; then
+	if [[ -z "$since" ]] && _dch_snapshot_valid; then
 		printf '%s' "$raw_comments" >"$DISPATCH_CLAIM_SNAPSHOT_FILE" || return 1
 	fi
 
@@ -466,15 +467,25 @@ _fetch_claims() {
 	local issue_number="$1"
 	local repo_slug="$2"
 	local self_runner="${3:-}"
+	# GH#43024: optional as-of epoch. A caller whose lease was valid when it
+	# started (cmd_transition on a 1000+ comment thread) evaluates expiry at that
+	# instant, not after a slow fetch/parse has consumed the remaining lease.
+	local as_of_epoch="${4:-}"
 
 	local now_epoch
-	now_epoch=$(_now_epoch)
+	if [[ "$as_of_epoch" =~ ^[0-9]+$ ]]; then
+		now_epoch="$as_of_epoch"
+	else
+		now_epoch=$(_now_epoch)
+	fi
 
 	# Fetch claim/release markers from every issue-comment page. Releases are
 	# resolved by dispatch-lease-claims.jq against their exact claim ID and nonce;
 	# a generic later CLAIM_RELEASED must not retire another generation.
-	local comments_json
-	comments_json=$(_fetch_claim_marker_comments "$issue_number" "$repo_slug") || return 1
+	# Only handoff knows the exact winning comment. The reducer accepts events
+	# strictly after it; include the preceding second for same-second events.
+	local comments_json handoff_id="${5:-}" since="${6:-}"
+	comments_json=$(_fetch_claim_marker_comments "$issue_number" "$repo_slug" "$since") || return 1
 
 	if [[ -z "$comments_json" || "$comments_json" == "$JSON_NULL_MARKER" || "$comments_json" == "[]" ]]; then
 		printf '[]'
@@ -482,8 +493,9 @@ _fetch_claims() {
 	fi
 
 	local claims_only
-	claims_only=$(printf '%s' "$comments_json" | jq -c --arg marker "${CLAIM_MARKER}" '
-		[.[] | select(.body | ascii_downcase | contains(($marker | ascii_downcase) + " nonce="))]
+	claims_only=$(printf '%s' "$comments_json" | jq -c --arg marker "${CLAIM_MARKER}" --arg id "$handoff_id" '
+		[.[] | select($id == "" or (.id | tostring) == $id)
+		| select(.body | ascii_downcase | contains(($marker | ascii_downcase) + " nonce="))]
 	' 2>/dev/null) || claims_only="[]"
 
 	if [[ "$claims_only" == "[]" ]]; then
@@ -514,7 +526,11 @@ _fetch_claims() {
 	parsed=$(_apply_ignore_filter "$parsed" "$issue_number" "$repo_slug" "$self_runner")
 	parsed=$(_filter_orphan_prelaunch_claims "$parsed" "$comments_json" "$issue_number" "$repo_slug" "$self_runner" "$permission_trusted_authors") || return 1
 	# Orphan auditing must not prolong ordinary distributed lease expiry.
-	parsed=$(jq -c --argjson now "$(_now_epoch)" '[.[] | select(.lease_expires_at <= 0 or
+	# Only an explicit as_of_epoch pins the clock; otherwise use a fresh clock so
+	# leases that expired during a slow fetch are not retained.
+	local final_now_epoch="$now_epoch"
+	[[ "$as_of_epoch" =~ ^[0-9]+$ ]] || final_now_epoch=$(_now_epoch)
+	parsed=$(jq -c --argjson now "$final_now_epoch" '[.[] | select(.lease_expires_at <= 0 or
 		(.lease_expires_at | floor) != .lease_expires_at or .lease_expires_at >= $now)]' <<<"$parsed") || return 1
 
 	printf '%s' "$parsed"
@@ -1091,9 +1107,10 @@ cmd_claim() {
 			return 1
 		fi
 	fi
-	local won_expires_at=""
+	local won_expires_at="" won_since=""
 	won_expires_at=$(printf '%s' "$claims" | jq -r '.[0].lease_expires_at // 0' 2>/dev/null) || won_expires_at=""
-	if ! _dch_timed handoff_lease _ensure_claim_handoff_lease "$issue_number" "$repo_slug" "$nonce" "$won_expires_at"; then
+	won_since=$(jq -r '.[0].created_epoch | select(. > 0) | . - 1 | todateiso8601' <<<"$claims") || won_since=""
+	if ! _dch_timed handoff_lease _ensure_claim_handoff_lease "$issue_number" "$repo_slug" "$nonce" "$won_expires_at" "$comment_id" "$won_since"; then
 		echo "CLAIM_ERROR: winning lease cannot cover the launch handoff — blocking dispatch (fail-closed)" >&2
 		return 2
 	fi
@@ -1112,6 +1129,7 @@ cmd_claim() {
 # lease is never renewed or revived; any failure fails closed.
 # Args: $1 issue number, $2 repo slug, $3 lease token (our nonce),
 #       $4 persisted lease expiry epoch (must be positive for a new claim)
+#       $5-$6 optional winning comment ID and server-time lower bound
 # Returns: 0 when the lease covers the handoff, 1 otherwise
 #######################################
 _ensure_claim_handoff_lease() {
@@ -1133,7 +1151,7 @@ _ensure_claim_handoff_lease() {
 	fi
 	[[ "$remaining" -lt "$((grace / 2))" ]] || return 0
 	if ! cmd_transition "$LEASE_PHASE_PRELAUNCH" "$issue_number" "$repo_slug" \
-		"$lease_token" "issue-${issue_number}" "$grace"; then
+		"$lease_token" "issue-${issue_number}" "$grace" "${@:5:2}"; then
 		printf 'CLAIM_ERROR: handoff_lease_renewal_failed issue=#%s remaining_s=%s\n' \
 			"$issue_number" "$remaining" >&2
 		return 1
@@ -1575,6 +1593,31 @@ _minimize_finished_attempt_comments() {
 	return 0
 }
 
+# The reducer uses GitHub's creation time, not the timestamp in the body.
+# Never retry an uncertain POST or sync an ignored renewal to the ledger.
+_post_lease_transition() {
+	local endpoint="$1" body="$2" phase="$3" prior="$4" expires="$5"
+	local created="" posted=""
+	if [[ "$phase" != terminal && "$prior" -gt 0 && "$prior" -lt "$(_now_epoch)" ]]; then
+		_transition_deny lease_unmatched
+		return 1
+	fi
+	if ! created=$(gh api "$endpoint" --method POST --field body="$body" --jq '.created_at' 2>/dev/null); then
+		_transition_deny mutation_failed
+		return 1
+	fi
+	[[ "$phase" != terminal ]] || return 0
+	if ! posted=$(jq -ner --arg created "$created" '$created | fromdateiso8601' 2>/dev/null); then
+		_transition_deny mutation_failed
+		return 1
+	fi
+	if [[ ("$prior" -gt 0 && "$posted" -gt "$prior") || "$posted" -gt "$expires" ]]; then
+		_transition_deny lease_unmatched
+		return 1
+	fi
+	return 0
+}
+
 cmd_transition() {
 	local phase="${1:-}" issue_number="${2:-}" repo_slug="${3:-}" lease_token="${4:-}" session_key="${5:-}"
 	local ttl="${6:-}"
@@ -1596,14 +1639,14 @@ cmd_transition() {
 		fi
 	fi
 	local active_claims="" current_phase="" current_expires_at="" claim_record="" claim_author="" claim_device="" claim_session="" current_login="" current_device=""
-	# Runtime overrides quarantine peer claims only: resolve this runner before
-	# filtering so a stale self-ignore entry cannot hide its own lease.
-	# GH#34057: each deny emits one allowlisted reason via _transition_deny.
+	# Resolve this runner before filtering so a stale self-ignore cannot hide its lease.
 	if ! current_login=$(_resolve_runner "") || [[ -z "$current_login" ]]; then
 		_transition_deny identity_unavailable
 		return 1
 	fi
-	if ! active_claims=$(_fetch_claims "$issue_number" "$repo_slug" "$current_login"); then
+	local entry_epoch="" # GH#43024: expiry judged at entry, not after slow fetch
+	entry_epoch=$(_now_epoch)
+	if ! active_claims=$(_fetch_claims "$issue_number" "$repo_slug" "$current_login" "$entry_epoch" "${@:7:2}"); then
 		_transition_deny claims_unavailable
 		return 1
 	fi
@@ -1611,8 +1654,7 @@ cmd_transition() {
 		_transition_deny claim_malformed
 		return 1
 	}
-	# An absent record is only "unmatched". Conservative orphan filtering may
-	# retain an expired prelaunch claim; that record must not authorize renewal.
+	# Absent record is only "unmatched"; expired prelaunch claims never authorize renewal.
 	if [[ -z "$claim_record" ]]; then
 		_transition_deny lease_unmatched
 		return 1
@@ -1629,10 +1671,6 @@ cmd_transition() {
 	claim_session=$(printf '%s' "$claim_record" | jq -r '.session // ""' 2>/dev/null) || claim_fields_ok=0
 	if [[ "$claim_fields_ok" -ne 1 || ! "$current_expires_at" =~ ^[0-9]+$ || -z "$claim_author" ]]; then
 		_transition_deny claim_malformed
-		return 1
-	fi
-	if [[ "$current_expires_at" -gt 0 && "$current_expires_at" -lt "$(_now_epoch)" ]]; then
-		_transition_deny lease_unmatched
 		return 1
 	fi
 	current_device=$(_resolve_device_id)
@@ -1655,6 +1693,11 @@ cmd_transition() {
 	local expires_at="0" now_epoch="" body="" attempt_id="${AIDEVOPS_ATTEMPT_ID:-unknown}"
 	[[ "$attempt_id" =~ ^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$ ]] || attempt_id="unknown"
 	now_epoch=$(_now_epoch)
+	# Reducer ignores renewals after prior expiry; deny if the lease lapsed mid-fetch.
+	if [[ "$current_expires_at" -gt 0 && "$current_expires_at" -lt "$now_epoch" ]]; then
+		_transition_deny lease_unmatched
+		return 1
+	fi
 	[[ "$phase" == "terminal" ]] || expires_at="$((now_epoch + ttl))"
 	# A dispatcher and its worker both protect the prelaunch handoff. Avoid a
 	# redundant public transition when the existing lease already covers the
@@ -1665,11 +1708,8 @@ cmd_transition() {
 	body="<!-- ops:start — workers: skip this comment, it is audit trail not implementation context -->
 DISPATCH_LEASE phase=${phase} lease_token=${lease_token} device=$(_resolve_device_id) session=${session_key:-issue-${issue_number}} expires_at=${expires_at} ts=$(_now_utc) attempt_id=${attempt_id}
 <!-- ops:end -->"
-	# The POST outcome is unknown on failure; it is reported, never retried.
-	if ! gh api "$(_issue_comments_endpoint "$repo_slug" "$issue_number")" --method POST --field body="$body" >/dev/null 2>&1; then
-		_transition_deny mutation_failed
-		return 1
-	fi
+	_post_lease_transition "$(_issue_comments_endpoint "$repo_slug" "$issue_number")" \
+		"$body" "$phase" "$current_expires_at" "$expires_at" || return 1
 	_dch_ledger_sync_transition "$phase" "$lease_token" "$expires_at"
 	_minimize_finished_attempt_comments "$issue_number" "$repo_slug" "$current_login" \
 		"$lease_token" "$current_device" "${session_key:-issue-${issue_number}}" "$attempt_id" "$phase" || true
@@ -1935,7 +1975,8 @@ main() {
 		cmd_close_expired_pr_checkpoint_lease "$@"
 		;;
 	transition)
-		cmd_transition "$@"
+		# Only cmd_claim may supply a handoff-specific comment range.
+		cmd_transition "${@:1:6}"
 		;;
 	help | --help | -h)
 		show_help
