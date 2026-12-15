@@ -39,7 +39,9 @@ _PULSE_ISSUE_RECONCILE_NORMALIZE_LOADED=1
 [[ -n "${_LI_PERSISTENT_LABEL+x}" ]] || _LI_PERSISTENT_LABEL="persistent"
 _LI_BLOCKED_STATUS="blocked"
 _LI_AVAILABLE_STATUS="available"
-_LI_BLOCKED_CSV=",status:${_LI_BLOCKED_STATUS},"
+_LI_BLOCKED_LABEL="status:${_LI_BLOCKED_STATUS}"
+_LI_AVAILABLE_LABEL="status:${_LI_AVAILABLE_STATUS}"
+_LI_BLOCKED_CSV=",${_LI_BLOCKED_LABEL},"
 _LI_AI_RECOVERY="needs-ai-recovery"
 
 # GH#40680: the orphan-repair set derives from BLOCKED_OWNED_COMPANION_LABELS
@@ -252,6 +254,33 @@ _blocked_companion_hold_requeue_is_stale() {
 	return 0
 }
 
+# GH#43008: succeeds (0) when needs-maintainer-input on a status:available issue
+# is a live escalation (human hold present, or labeled:needs-maintainer-input
+# is at least as recent as the latest labeled:status:available and
+# unlabeled:status:blocked events). Returns 1 when status:available is strictly
+# newer (stale orphan safe to strip), and 2 on API lookup failure (fail closed:
+# never strip a potentially live maintainer escalation on transient errors).
+_blocked_companion_maintainer_escalation_is_live() {
+	local issue_num="$1" slug="$2" live="$3"
+	local nmi_label="${BLOCKED_NEEDS_MAINTAINER_INPUT:-needs-maintainer-input}"
+	local avail_label="$_LI_AVAILABLE_LABEL"
+	local blocked_label="$_LI_BLOCKED_LABEL"
+	if declare -F issue_labels_csv_have_human_hold >/dev/null 2>&1 &&
+		issue_labels_csv_have_human_hold "$live"; then
+		return 0
+	fi
+	local times="" nmi_at="" clear_at=""
+	times=$(gh api --paginate "repos/${slug}/issues/${issue_num}/events?per_page=100" \
+		--jq '.[] | select((.event == "labeled" and (.label.name == "'"${nmi_label}"'" or .label.name == "'"${avail_label}"'")) or (.event == "unlabeled" and .label.name == "'"${blocked_label}"'")) | "\(.event):\(.label.name)\t\(.created_at)"' 2>/dev/null) || return 2
+	nmi_at=$(printf '%s\n' "$times" | awk -F'\t' -v k="labeled:${nmi_label}" '$1 == k && $2 > m {m = $2} END {print m}')
+	clear_at=$(printf '%s\n' "$times" | awk -F'\t' -v a="labeled:${avail_label}" -v b="unlabeled:${blocked_label}" '($1 == a || $1 == b) && $2 > m {m = $2} END {print m}')
+	[[ -n "$nmi_at" ]] || return 1
+	if [[ -z "$clear_at" || "$nmi_at" > "$clear_at" || "$nmi_at" == "$clear_at" ]]; then
+		return 0
+	fi
+	return 1
+}
+
 # GH#38360: status:blocked always carries a needs-* companion that names what
 # unblocks it, and blocked-owned companions leave with status:blocked. The
 # listing row is a hint; both repairs re-read live labels first so a racing
@@ -304,9 +333,30 @@ _enforce_blocked_companion_one_issue() {
 		# Require a live core status other than blocked; a statusless hold keeps
 		# its human companion.
 		[[ "$live" != *"$_LI_BLOCKED_CSV"* && "$live" == *",status:"* ]] || return 1
-		while IFS= read -r label; do
-			[[ -n "$label" && "$live" == *",${label},"* ]] && edit_flags+=(--remove-label "$label")
-		done < <(_li_owned_companion_labels)
+		local nmi_label="${BLOCKED_NEEDS_MAINTAINER_INPUT:-needs-maintainer-input}"
+		local avail_csv=",${_LI_AVAILABLE_LABEL},"
+		# GH#43008: when a live escalation adds needs-maintainer-input onto a
+		# status:available issue (for example runner_capability_unmet escalated
+		# to human_decision), heal status:available -> status:blocked instead of
+		# stripping needs-maintainer-input and hiding the issue from /decisions.
+		if [[ "$live" == *"$avail_csv"* && "$live" == *",${nmi_label},"* &&
+			! "$live" =~ $_LI_ORPHAN_ACTIVE_RE && "$live" != *",status:done,"* ]]; then
+			local esc_rc=0
+			_blocked_companion_maintainer_escalation_is_live "$issue_num" "$slug" "$live" || esc_rc=$?
+			if [[ "$esc_rc" -eq 0 ]]; then
+				edit_flags=(--remove-label "$_LI_AVAILABLE_LABEL" --add-label "$_LI_BLOCKED_LABEL")
+				while IFS= read -r label; do
+					[[ -n "$label" && "$label" != "$nmi_label" && "$live" == *",${label},"* ]] && edit_flags+=(--remove-label "$label")
+				done < <(_li_owned_companion_labels)
+			elif [[ "$esc_rc" -eq 2 ]]; then
+				return 1
+			fi
+		fi
+		if [[ "${#edit_flags[@]}" -eq 0 ]]; then
+			while IFS= read -r label; do
+				[[ -n "$label" && "$live" == *",${label},"* ]] && edit_flags+=(--remove-label "$label")
+			done < <(_li_owned_companion_labels)
+		fi
 		;;
 	*) return 1 ;;
 	esac
@@ -413,7 +463,7 @@ _enforce_statusless_ai_hold_one_issue() {
 		issue_labels_csv_have_human_hold "$live_labels"; then
 		return 1
 	fi
-	gh issue edit "$issue_num" --repo "$slug" --add-label "status:${_LI_BLOCKED_STATUS}" >/dev/null 2>&1 || return 1
+	gh issue edit "$issue_num" --repo "$slug" --add-label "$_LI_BLOCKED_LABEL" >/dev/null 2>&1 || return 1
 	echo "[pulse-wrapper] label_invariants: #${issue_num} in ${slug} restored status:blocked on a statusless AI-owned hold (interrupted release)" >>"$LOGFILE"
 	return 0
 }
