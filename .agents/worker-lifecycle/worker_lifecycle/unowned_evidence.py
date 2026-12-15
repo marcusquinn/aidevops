@@ -105,8 +105,7 @@ def _checked(path: Path, *, archive_first: bool = False) -> tuple[str | None, st
 
 
 def authorize(store: LifecycleRegistry, path: Path, generation: str,
-              refs: list[str], pull_request: dict | None = None, *,
-              closed_task: dict | None = None) -> str | None:
+              refs: list[str], pull_request: dict | None = None) -> str | None:
     """Check the facts and journal the authorization; return None or the refusal.
 
     Every unreadable fact refuses. Admission stays open on any refusal, so a
@@ -116,16 +115,25 @@ def authorize(store: LifecycleRegistry, path: Path, generation: str,
     """
     if pull_request is not None and not _finished(pull_request):
         return "pull-request-evidence-invalid"
-    if closed_task is not None and (pull_request is not None or not _closed_task(closed_task)):
+    evidence = {} if pull_request is None else {"pull_request": pull_request}
+    return _journal(store, path, generation, refs, evidence)
+
+
+def authorize_closed_task(store: LifecycleRegistry, path: Path, generation: str,
+                          task: dict) -> str | None:
+    """Keep the original task binding separate from finished PR numbers."""
+    if not _closed_task(task):
         return "closed-task-evidence-invalid"
-    digest, state = _checked(path, archive_first=pull_request is not None or closed_task is not None)
+    return _journal(store, path, generation, ["gh" + task["issue"]], {"closed_task": task})
+
+
+def _journal(store: LifecycleRegistry, path: Path, generation: str,
+             refs: list[str], evidence: dict) -> str | None:
+    digest, state = _checked(path, archive_first=bool(evidence))
     if digest is None:
         return state
     payload = _payload(path, generation, digest, refs, state)
-    if pull_request is not None:
-        payload["pull_request"] = pull_request
-    if closed_task is not None:
-        payload["closed_task"] = closed_task
+    payload.update(evidence)
     try:
         AdmissionRegistry(store).close_unowned(
             unowned_event_id(generation), generation, payload)
@@ -135,12 +143,11 @@ def authorize(store: LifecycleRegistry, path: Path, generation: str,
 
 
 def _closed_task(value: object) -> bool:
-    return (isinstance(value, dict) and value.get("state") == "closed"
-            and isinstance(value.get("repo"), str)
-            and bool(re.fullmatch(r"[\w.-]+/[\w.-]+", value["repo"], re.ASCII))
-            and isinstance(value.get("issue"), str)
-            and bool(re.fullmatch(r"[1-9][0-9]{0,9}", value["issue"]))
-            and isinstance(value.get("generation"), str) and bool(value["generation"]))
+    if not isinstance(value, dict) or value.get("state") != "closed":
+        return False
+    patterns = {"repo": r"[\w.-]+/[\w.-]+", "issue": r"[1-9][0-9]{0,9}", "generation": r"[0-9a-f]{32}"}
+    return all(isinstance(value.get(key), str) and re.fullmatch(pattern, value[key], re.ASCII)
+               for key, pattern in patterns.items())
 
 
 def _finished(evidence: object) -> bool:

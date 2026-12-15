@@ -1635,8 +1635,9 @@ class LifecycleCases(UnregisteredCases, AdministrationCases, CanonicalCases, Mer
 
     def test_terminal_task_reconcile_requires_proof_and_preserves_local_work(self):
         import worktree_lifecycle_terminal as terminal
+        from worker_lifecycle.storage import LifecycleRegistry
         managed = self.managed_fixture()
-        store = terminal.LifecycleRegistry.initialize(self.root / "lifecycle")
+        store = LifecycleRegistry.initialize(self.root / "lifecycle")
         config = self.root / ".config/aidevops/repos.json"
         config.parent.mkdir(parents=True, exist_ok=True)
         config.write_text(json.dumps({"initialized_repos": [{"slug": "fixture/repo", "path": str(self.repo)}]}))
@@ -1649,7 +1650,7 @@ class LifecycleCases(UnregisteredCases, AdministrationCases, CanonicalCases, Mer
             managed.save(connection, record)
             connection.commit()
         with patch.dict(os.environ, self.env, clear=True), \
-                patch.object(terminal, "registry_prs", return_value=[]), \
+                patch("worker_lifecycle.finished_pull_requests.registry_prs", return_value=[]), \
                 patch.object(terminal, "task_closed", return_value=False) as closed:
             self.assertEqual(lifecycle_status.reconcile(5, 1)["deferred"], 1)
             closed.assert_called_once_with("fixture/repo", "19")

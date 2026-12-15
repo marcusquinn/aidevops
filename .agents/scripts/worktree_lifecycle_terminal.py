@@ -8,46 +8,52 @@ import json
 import os
 from pathlib import Path
 import re
-import subprocess
 import sys
 
 import worktree_lifetime_archive as archive
+from worktree_recovery_restore_slots import lifecycle_state_dir
 
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS.parent / "worker-lifecycle"))
 
-from worker_lifecycle.cleanup import _candidate, _runs, finished_candidate
-from worker_lifecycle.cleanup_scope import CleanupScope, repositories
-from worker_lifecycle.enrollment import GenerationEnrollment
-from worker_lifecycle.finished_pull_requests import LOOKUP_TIMEOUT, pull_request_state, registry_prs
-from worker_lifecycle.never_owned import _adoptable, _pre_enrollment_hold, _prepare_archive_root
-from worker_lifecycle.preservation import require_recoverable_git_locks
-from worker_lifecycle.pull_requests import OpenPullRequestCache
-from worker_lifecycle.retirement import _git
-from worker_lifecycle.storage import LifecycleRegistry
-from worker_lifecycle.unowned_evidence import authorize
+
+def reserve_present(limit):
+    """Rotate over actual worktrees, not thousands of historical receipts."""
+    if os.environ.get("AIDEVOPS_LIFECYCLE_DISABLED") == "1":
+        return []
+    base = Path(os.environ.get("AIDEVOPS_WORKTREE_BASE_DIR") or Path.home() / "Git/_worktrees")
+    try:
+        paths = [str(path) for path in base.iterdir() if not path.name.startswith(".")]
+    except OSError:
+        return []
+    with archive.transaction() as connection:
+        connection.execute("CREATE TABLE IF NOT EXISTS worktree_terminal_cursor "
+                           "(singleton INTEGER PRIMARY KEY CHECK(singleton=1), after_path TEXT NOT NULL)")
+        previous = connection.execute("SELECT after_path FROM worktree_terminal_cursor").fetchone()
+        rows = connection.execute("""
+            SELECT path FROM worktree_managed_lifetimes
+            WHERE path IN (SELECT value FROM json_each(?))
+              AND json_valid(record) AND json_extract(record, '$.task.issue') IS NOT NULL
+              AND (json_extract(record, '$.state') = 'running'
+                   OR json_extract(record, '$.terminal_reconcile') = 1)
+            ORDER BY path <= ?, path LIMIT ?
+        """, (json.dumps(paths), previous[0] if previous else "", limit)).fetchall()
+        if rows:
+            connection.execute("INSERT OR REPLACE INTO worktree_terminal_cursor VALUES (1, ?)", (rows[-1][0],))
+        return [row[0] for row in rows]
 
 
 def task_closed(slug, issue):
+    from worker_lifecycle.worktree_git import run
     # The issues endpoint also returns PRs, including merged PRs as closed.
-    data = subprocess.run(
-        ["gh", "api", f"repos/{slug}/issues/{issue}"], check=True,
-        stdout=subprocess.PIPE, timeout=10,
-    )
-    value = json.loads(data.stdout)
-    return (isinstance(value, dict) and value.get("state") == "closed"
-            and type(value.get("number")) is int and value["number"] == int(issue)
-            and isinstance(value.get("repository_url"), str)
-            and value["repository_url"].casefold().endswith("/repos/" + slug.casefold()))
-
-
-def registry():
-    state = subprocess.run(
-        ["bash", "-c", 'source "$1" && worker_lifecycle_state_dir',
-         "lifecycle", str(SCRIPTS / "worker-lifecycle-state.sh")],
-        capture_output=True, text=True, check=True, timeout=5,
-    )
-    return LifecycleRegistry(Path(state.stdout.strip()))
+    status, data = run(["gh", "api", f"repos/{slug}/issues/{issue}"], timeout=10)
+    archive.require(status == 0, "task lookup failed")
+    value = json.loads(data)
+    if not isinstance(value, dict) or value.get("state") != "closed":
+        return False
+    url = value.get("repository_url")
+    return (str(value.get("number")) == issue and isinstance(url, str)
+            and url.casefold().endswith("/repos/" + slug.casefold()))
 
 
 def observe(managed, path):
@@ -79,6 +85,19 @@ def seal(managed, path, original, sealed):
 
 
 def retire(managed, path):
+    # Load the retirement runtime only for a present candidate. Receipt-only
+    # reconciliation does not need an installed worker registry.
+    from worker_lifecycle.cleanup import _candidate, _runs, finished_candidate
+    from worker_lifecycle.cleanup_scope import CleanupScope, repositories
+    from worker_lifecycle.enrollment import GenerationEnrollment
+    from worker_lifecycle.finished_pull_requests import LOOKUP_TIMEOUT, pull_request_state, registry_prs
+    from worker_lifecycle.never_owned import _adoptable, _pre_enrollment_hold, _prepare_archive_root
+    from worker_lifecycle.preservation import require_recoverable_git_locks
+    from worker_lifecycle.pull_requests import OpenPullRequestCache
+    from worker_lifecycle.retirement import _git
+    from worker_lifecycle.storage import LifecycleRegistry
+    from worker_lifecycle.unowned_evidence import authorize_closed_task
+
     base = Path(os.environ.get("AIDEVOPS_WORKTREE_BASE_DIR") or Path.home() / "Git/_worktrees")
     archive.require(path.parent == base.resolve(strict=True) and path == path.resolve(strict=True),
                     "outside managed worktree base")
@@ -92,7 +111,9 @@ def retire(managed, path):
     common = _git("-C", str(path), "rev-parse", "--path-format=absolute", "--git-common-dir")
     slug = scope.repositories[common][0]
     archive.require(task["repo"] in ("", slug), "repository mismatch")
-    store = registry()
+    directory = lifecycle_state_dir()
+    archive.require(directory is not None, "registry unavailable")
+    store = LifecycleRegistry(directory)
     hold = _adoptable(store, path)
     archive.require(hold in (None, "already-enrolled"), "not adoptable")
     archive.require(not _pre_enrollment_hold(scope, path), "protected worktree")
@@ -117,7 +138,7 @@ def retire(managed, path):
     else:
         if not runs:
             evidence = dict(repo=slug, issue=issue, state="closed", generation=record["generation"])
-            refusal = authorize(store, path, generation, ["gh" + issue], closed_task=evidence)
+            refusal = authorize_closed_task(store, path, generation, evidence)
             archive.require(refusal is None, "registry admission refused")
         result = _candidate(store, scope.repositories, root, generation, path)
     archive.require(result["status"] == "retired", "registry retirement deferred")
