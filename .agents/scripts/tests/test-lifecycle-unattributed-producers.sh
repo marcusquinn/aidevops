@@ -31,20 +31,4 @@ mkdir -p "$ROOT/state"
 source "${SCRIPTS}/shared-worktree-create.sh"
 AIDEVOPS_LIFECYCLE_DISABLED=1 _worktree_enroll_generation "$ROOT" || fail "enrollment ran under AIDEVOPS_LIFECYCLE_DISABLED=1"
 
-# 3. Registry-managed worktrees are skipped by auto sweeps only.
-# shellcheck source=../worktree-clean-lib-remove.sh
-source "${SCRIPTS}/worktree-clean-lib-remove.sh"
-log_worktree_removal_event() { return 0; }
-_WTAR_SKIPPED=skipped _WTAR_WH_CALLER=test _WT_CLEAN_MODE_SKIPPED=skipped
-git init -q "$ROOT/wt"
-gitdir=$(git -C "$ROOT/wt" rev-parse --absolute-git-dir)
-auto_mode=true
-_clean_skip_registry_managed_worktree "$ROOT/wt" 2>/dev/null && fail "unenrolled worktree skipped"
-printf '{}\n' >"${gitdir}/aidevops-generation.json"
-_clean_skip_registry_managed_worktree "$ROOT/wt" 2>/dev/null || fail "enrolled worktree not skipped in auto mode"
-AIDEVOPS_LIFECYCLE_DISABLED=1 _clean_skip_registry_managed_worktree "$ROOT/wt" 2>/dev/null || fail "LIFECYCLE_DISABLED bypassed existing generation"
-AIDEVOPS_PRIVATE_WORKLOAD=1 _clean_skip_registry_managed_worktree "$ROOT/wt" 2>/dev/null || fail "PRIVATE_WORKLOAD bypassed existing generation"
-auto_mode=false
-_clean_skip_registry_managed_worktree "$ROOT/wt" 2>/dev/null && fail "interactive clean skipped enrolled worktree"
-
 printf 'PASS: lifecycle unattributed-absence producers\n'

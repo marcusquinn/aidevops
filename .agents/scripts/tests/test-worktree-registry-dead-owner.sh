@@ -12,7 +12,6 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 REGISTRY_LIB="${SCRIPT_DIR}/../shared-worktree-registry.sh"
-CLEAN_LIB="${SCRIPT_DIR}/../worktree-clean-lib.sh"
 
 TESTS_RUN=0
 TESTS_FAILED=0
@@ -553,37 +552,6 @@ test_unavailable_process_generation_fails_closed() {
 	return 0
 }
 
-test_should_skip_cleanup_branch_merged_within_grace() {
-	local wt_path
-	wt_path=$(make_worktree_dir "branch-merged-grace")
-	local rc
-	rc=$(
-		set +e
-		is_worktree_owned_by_others() { return 1; }
-		check_worktree_owner() { printf '%s\n' ''; return 0; }
-		worktree_is_in_grace_period() { return 0; }
-		get_validated_grace_hours() { printf '%s\n' '4'; return 0; }
-		worktree_has_changes() { return 1; }
-		branch_has_zero_commits_ahead() { return 1; }
-		_branch_has_active_interactive_claim() { return 1; }
-		log_worktree_removal_event() { return 0; }
-		: "${RED:=}" "${GREEN:=}" "${YELLOW:=}" "${BLUE:=}" "${BOLD:=}" "${NC:=}"
-		_WTAR_SKIPPED="${_WTAR_SKIPPED:-skipped}"
-		_WTAR_WH_CALLER="${_WTAR_WH_CALLER:-test}"
-		export RED GREEN YELLOW BLUE BOLD NC _WTAR_SKIPPED _WTAR_WH_CALLER
-		# shellcheck source=../worktree-clean-lib.sh
-		source "$CLEAN_LIB" >/dev/null 2>&1 || exit 9
-		should_skip_cleanup "$wt_path" "feature/branch-merged-grace" "main" "" "false" >/dev/null 2>&1
-		printf '%s' "$?"
-	)
-	if [[ "$rc" == "0" ]]; then
-		print_result "branch-merged worktree within grace still skips" 0
-	else
-		print_result "branch-merged worktree within grace still skips" 1 "(rc=$rc)"
-	fi
-	return 0
-}
-
 main() {
 	setup
 	trap teardown EXIT
@@ -606,7 +574,6 @@ main() {
 	test_existing_owner_reconciliation_preserves_live_generation
 	test_inconclusive_dead_pid_probe_fails_closed
 	test_unavailable_process_generation_fails_closed
-	test_should_skip_cleanup_branch_merged_within_grace
 	printf 'Results: %s/%s passed, %s failed\n' "$((TESTS_RUN - TESTS_FAILED))" "$TESTS_RUN" "$TESTS_FAILED"
 	[[ "$TESTS_FAILED" -eq 0 ]] && return 0
 	return 1

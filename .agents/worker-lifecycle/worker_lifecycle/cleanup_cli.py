@@ -5,6 +5,7 @@ from collections.abc import Mapping
 
 from . import cleanup, never_bound, never_owned, path_release, rebind
 from .admission import wait_out_contention
+from .cleanup_repository import cleanup_repository_pass
 from .storage import LifecycleRegistry
 from .upgrade import upgrade_registry
 
@@ -12,10 +13,11 @@ from .upgrade import upgrade_registry
 def _cleanup(store: LifecycleRegistry, args: argparse.Namespace) -> Mapping[str, object]:
     if args.adopt_base_dir is None:
         # The review covers every ready row; retirements are budgeted (GH#42463).
-        return cleanup.cleanup_pass(
-            store, args.repos_config, args.output_root,
-            1000 if args.limit is None else args.limit, args.budget_seconds,
-        )
+        pass_args = (store, args.repos_config, args.output_root,
+                     1000 if args.limit is None else args.limit, args.budget_seconds)
+        if args.repository is None:
+            return cleanup.cleanup_pass(*pass_args)
+        return cleanup_repository_pass(cleanup.cleanup_pass, args.repository, *pass_args)
     # Adoption enrolls, so it needs the enrollment schema.
     upgrade_registry(store)
     return never_owned.adopt_backlog(

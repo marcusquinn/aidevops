@@ -16,6 +16,7 @@ from .cleanup_failure import failure_result as _failure_result
 from .cleanup_plan import _runs, prepare_cleanup
 from .cleanup_policy import decide_cleanup, pull_request_hold
 from .cleanup_quarantine import CleanupQuarantine
+from .cleanup_repository import _REPOSITORY, narrow, only_paths
 from .cleanup_scope import CleanupScope, repositories as _repositories
 from .enrollment import GenerationEnrollment
 from .filesystem import validate_private_path as _private
@@ -313,6 +314,7 @@ def cleanup_pass(
                     "cleanup_authorized": False}
     with _lock(store, str(uuid5(namespace, "cleanup-pass"))):
         repositories = _repositories(config)
+        repositories, paths = narrow(repositories, _REPOSITORY.get())
         scope = CleanupScope(repositories, root, config)
         with store.connection() as connection:
             rows = [dict(row) for row in connection.execute(
@@ -332,6 +334,8 @@ def cleanup_pass(
         pull_requests = OpenPullRequestCache()
         finished_pull_requests: dict = {}  # One lookup per branch for the pass.
         selected, report["quarantined"] = quarantine.partition(rows)
+        # Retention above sees the full store, even on repository-local passes.
+        selected = only_paths(selected, paths)
         # Held rows wait outside the rotation until their re-check (GH#42174).
         selected, report["hold_deferred"] = holds.partition(
             selected, lambda row: row["generation_id"] in journaled)

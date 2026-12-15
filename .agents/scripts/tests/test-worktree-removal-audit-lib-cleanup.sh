@@ -922,8 +922,6 @@ test_manual_cleanup_rejects_legacy_exact_head_proof() {
 		export AIDEVOPS_WORKTREE_TRASH_ROOT="$trash_destination"
 		# shellcheck source=../worktree-helper-cmds.sh
 		source "$COMMANDS_HELPER"
-		# shellcheck source=../worktree-clean-lib.sh
-		source "$CLEAN_HELPER"
 		get_repo_root() {
 			printf '%s\n' "$repo_path"
 			return 0
@@ -944,7 +942,6 @@ test_manual_cleanup_rejects_legacy_exact_head_proof() {
 		is_worktree_owned_by_others() { return 1; }
 		is_worktree_owned_by_others_for_pid() { return 1; }
 		worktree_has_exact_owner_contract() { return 0; }
-		_branch_has_active_interactive_claim() { return 1; }
 		_remove_repo_slug_for_worktree() {
 			local candidate="$1"
 			: "$candidate"
@@ -961,12 +958,6 @@ test_manual_cleanup_rejects_legacy_exact_head_proof() {
 			*"--state open"*) printf '%s\n' '[]' ;;
 			*) return 1 ;;
 			esac
-			return 0
-		}
-		_clean_acquire_removal_lease() {
-			local candidate="$1"
-			local branch="$2"
-			: "$candidate" "$branch"
 			return 0
 		}
 		unregister_worktree_if_owner_pid() { return 0; }
@@ -997,100 +988,6 @@ test_manual_cleanup_rejects_legacy_exact_head_proof() {
 	"$GIT_BIN" -C "$repo_path" show-ref --verify --quiet "refs/heads/${branch_name}" || rc=1
 	print_result "manual_cleanup_rejects_legacy_exact_head_proof" "$rc" \
 		"Expected registry refusal despite legacy merged proof, with source/branch retained"
-	return 0
-}
-
-# =============================================================================
-# A recoverable caller cannot rely on stale guard evidence. If a foreign lock
-# exists when archive preparation starts, source removal must not start.
-# =============================================================================
-test_recoverable_cleanup_preserves_lock_acquired_after_guard() {
-	local log_file="${TEST_DIR}/recoverable-race-cleanup.log"
-	local repo_path="${TEST_DIR}/recoverable-race-repo"
-	local wt_path="${TEST_DIR}/recoverable-race-worktree"
-	local wt_root=""
-	local metadata=""
-	local rc=0
-	export AIDEVOPS_CLEANUP_LOG="$log_file"
-
-	create_git_worktree_fixture "$repo_path" "$wt_path" "feature/recoverable-race" || rc=1
-	"$GIT_BIN" -C "$repo_path" worktree lock --reason "foreign-race-lock" "$wt_path" || rc=1
-	if (
-		unset _WORKTREE_CLEAN_LIB_LOADED 2>/dev/null || true
-		SCRIPT_DIR="${CLEAN_HELPER%/*}"
-		RED="" GREEN="" YELLOW="" BLUE="" NC=""
-		_WTAR_WH_CALLER="test.sh"
-		# shellcheck source=../worktree-clean-lib.sh
-		source "$CLEAN_HELPER"
-		worktree_removal_guard() { return 0; }
-		worktree_has_changes() { return 1; }
-		_branch_has_active_interactive_claim() { return 1; }
-		_clean_has_exact_removal_lease() { return 0; }
-		_clean_remove_classified_worktree "$wt_path" "feature/recoverable-race" \
-			"false" "false" "test=context" "$repo_path" \
-			"$_WT_CLEAN_MODE_RECOVERABLE" "true"
-	); then
-		rc=1
-	fi
-	[[ -d "$wt_path" ]] || rc=1
-	wt_root=$("$GIT_BIN" -C "$wt_path" rev-parse --show-toplevel 2>/dev/null) || rc=1
-	metadata=$("$GIT_BIN" -C "$repo_path" worktree list --porcelain) || rc=1
-	grep -Fqx "worktree $wt_root" <<<"$metadata" || rc=1
-	grep -Eq '^locked([[:space:]]|$)' <<<"$metadata" || rc=1
-	assert_file_contains "$log_file" "worktree-skipped.*git-worktree-locked.*mode=skipped" || rc=1
-	print_result "recoverable_cleanup_preserves_lock_acquired_after_guard" "$rc" \
-		"Expected archive preparation to preserve a lock after a stale guard"
-	return 0
-}
-
-# =============================================================================
-# Recoverable cleanup must retain both source and completed archive if its exact
-# lease disappears while the archive copy is in progress.
-# =============================================================================
-test_recoverable_cleanup_preserves_lease_loss_after_archive() {
-	local log_file="${TEST_DIR}/recoverable-lease-race-cleanup.log"
-	local repo_path="${TEST_DIR}/recoverable-lease-race-repo"
-	local wt_path="${TEST_DIR}/recoverable-lease-race-worktree"
-	local trash_root="${TEST_DIR}/recoverable-lease-race-trash"
-	local metadata=""
-	local wt_root=""
-	local rc=0
-	export AIDEVOPS_CLEANUP_LOG="$log_file"
-
-	create_git_worktree_fixture "$repo_path" "$wt_path" "feature/recoverable-lease-race" || rc=1
-	wt_root=$("$GIT_BIN" -C "$wt_path" rev-parse --show-toplevel 2>/dev/null) || rc=1
-	if (
-		unset _WORKTREE_CLEAN_LIB_LOADED 2>/dev/null || true
-		SCRIPT_DIR="${CLEAN_HELPER%/*}"
-		RED="" GREEN="" YELLOW="" BLUE="" NC=""
-		_WTAR_WH_CALLER="test.sh"
-		export AIDEVOPS_WORKTREE_TRASH_ROOT="$trash_root"
-		# shellcheck source=../worktree-clean-lib.sh
-		source "$CLEAN_HELPER"
-		worktree_removal_guard() { return 0; }
-		worktree_has_changes() { return 1; }
-		_branch_has_active_interactive_claim() { return 1; }
-		local lease_checks=0
-		_clean_has_exact_removal_lease() {
-			lease_checks=$((lease_checks + 1))
-			[[ "$lease_checks" -eq 1 ]]
-			return $?
-		}
-		_clean_remove_classified_worktree "$wt_path" "feature/recoverable-lease-race" \
-			"false" "false" "test=context" "$repo_path" \
-			"$_WT_CLEAN_MODE_RECOVERABLE" "true"
-	); then
-		rc=1
-	fi
-	[[ -d "$wt_path" ]] || rc=1
-	metadata=$("$GIT_BIN" -C "$repo_path" worktree list --porcelain) || rc=1
-	grep -Fqx "worktree $wt_root" <<<"$metadata" || rc=1
-	jq -e '.phase == "archived" and .source.capture_policy == "git-only"
-		and .source_removal_outcome == "pending"' \
-		"$trash_root"/.producer-transactions/*/journal.json >/dev/null || rc=1
-	assert_file_contains "$log_file" "worktree-skipped.*cleanup-lease-changed-after-archive.*mode=skipped" || rc=1
-	print_result "recoverable_cleanup_preserves_lease_loss_after_archive" "$rc" \
-		"Expected source, metadata, and archive retention after cleanup lease replacement; audit: $(cat "$log_file" 2>/dev/null); journal: $(jq -c '{phase, source_removal_outcome}' "$trash_root"/.producer-transactions/*/journal.json 2>/dev/null)"
 	return 0
 }
 
@@ -1318,50 +1215,6 @@ test_guard_reason_is_machine_readable() {
 	assert_line_count "$log_file" 1 || rc=1
 	print_result "guard_reason_is_machine_readable" "$rc" \
 		"Expected current-worktree reason and exactly one audit row"
-	return 0
-}
-
-# =============================================================================
-# Test 16: manual removal renders safe actionable diagnostics for each shared
-# guard reason. The guard remains the sole audit writer.
-# =============================================================================
-test_manual_guard_refusal_diagnostics() {
-	local output_file="${TEST_DIR}/t16-output.log"
-	local log_file="${TEST_DIR}/t16-cleanup.log"
-	local rc=0
-	local reason=""
-	local guard_reason_to_test=""
-	export AIDEVOPS_CLEANUP_LOG="$log_file"
-
-	unset _WORKTREE_CMDS_LIB_LOADED 2>/dev/null || true
-	RED=""
-	NC=""
-	# shellcheck source=../worktree-helper-cmds.sh
-	source "$COMMANDS_HELPER"
-	worktree_removal_guard() {
-		local path_to_remove="$1"
-		local caller="$2"
-		local removal_mode="$3"
-		WORKTREE_REMOVAL_GUARD_REASON="$guard_reason_to_test"
-		log_worktree_removal_event "$_WTAR_SKIPPED" "$caller" "$path_to_remove" \
-			"$guard_reason_to_test" "skipped"
-		: "$removal_mode"
-		return 1
-	}
-	for reason in current-worktree canonical-skip git-worktree-locked git-metadata-unreadable; do
-		guard_reason_to_test="$reason"
-		if _remove_validate_path "/safe/example-worktree" 2>>"$output_file"; then
-			rc=1
-		fi
-	done
-	assert_file_contains "$output_file" "Reason: current-worktree.*inside the target" || rc=1
-	assert_file_contains "$output_file" "Reason: canonical-skip.*canonical checkout" || rc=1
-	assert_file_contains "$output_file" "Reason: git-worktree-locked.*explicitly locked" || rc=1
-	assert_file_contains "$output_file" "Reason: git-metadata-unreadable.*could not prove" || rc=1
-	assert_file_contains "$output_file" "cannot bypass this protection" || rc=1
-	assert_line_count "$log_file" 4 || rc=1
-	print_result "manual_guard_refusal_diagnostics" "$rc" \
-		"Expected safe diagnostics and exactly one audit row per refusal"
 	return 0
 }
 

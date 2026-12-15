@@ -9,39 +9,12 @@ After a PR merges, clean up the linked worktree and return the canonical repo to
 
 ## Automated Cleanup (workers — GH#6740)
 
-Workers dispatched via `/full-loop` defer current-worktree cleanup after successful immediate merges through `full-loop-helper.sh merge` (Step 4.9). The parent runtime may still use the worktree as a logical project `--dir` even when no OS process cwd points there. The pulse `cleanup_worktrees()` stage removes the deferred worktree after the owner exits. `--auto` only queues the merge, so scheduled cleanup also handles that later after the PR actually merges.
-
-```bash
-# Fallback/manual sequence after a lifecycle-helper merge succeeds:
-WORKTREE_PATH="$(pwd)"
-BRANCH_NAME="$(git rev-parse --abbrev-ref HEAD)"
-CANONICAL_DIR="$(git worktree list --porcelain | sed -n '1s/^worktree //p')"
-
-cd "$CANONICAL_DIR" || cd "$HOME"
-git fetch origin main 2>/dev/null || true
-
-HELPER="$HOME/.aidevops/agents/scripts/worktree-helper.sh"
-if [[ -x "$HELPER" ]]; then
-  WORKTREE_FORCE_REMOVE=true "$HELPER" remove "$BRANCH_NAME" --force 2>/dev/null || true
-else
-  git worktree remove --force "$WORKTREE_PATH" 2>/dev/null || true
-  git worktree prune 2>/dev/null || true
-fi
-
-git push origin --delete "$BRANCH_NAME" 2>/dev/null || true
-git branch -D "$BRANCH_NAME" 2>/dev/null || true
-```
-
-Cleanup failures are non-fatal — the PR is already merged.
-
-Deferred ownership expires even while the owning runtime lives (GH#32528):
-interactive TUIs host many sequential full-loops for hours or days. A live
-owner's post-merge lease ends after `WORKTREE_DEFERRED_OWNER_MAX_HOURS`
-(default 4) or as soon as the same session registers a newer worktree. Expiry
-releases only the exact `post-merge-cleanup` registry claim;
-dirty-content, open-PR, and merge-proof guards still decide removal. On macOS
-the async cleanup helper starts under `setsid` so launchd's process-group
-teardown at pulse exit cannot kill a run midway.
+A merge is not permission to remove the current worktree. The runtime can
+still use it as its project directory. `full-loop-helper.sh merge` records a
+deferred cleanup receipt. A queued merge is not a completed merge. The registry
+checks generation identity, admission, registered owners, Git locks and PR
+state before retirement. If a check fails, keep the tree and inspect the
+refusal; never substitute a direct Git removal or directory deletion.
 
 ### Pipeline
 
@@ -53,8 +26,18 @@ teardown at pulse exit cannot kill a run midway.
 4. `cleanup_worktrees` runs the single authoritative registry pass with the full budget (capped at 900 s), followed by the detached trash reaper (observation-era legacy cleanup was removed in GH#42505 and interim reclaim decisions were removed in GH#42621):
    - `worker-registry.py cleanup` decides lifecycle retirement, preserves uncommitted state as `refs/aidevops/wip/<generation>`, and renames retired trees into `<base>/.reclaim-trash/<name>.<generation_id>`;
    - detached `worktree-trash-reap.py` deletes trash entries past the grace period (default 48 h, or oldest-first under capacity pressure).
-5. Then `_recover_interactive_capacity` (`worktree-helper.sh clean --auto --capacity` per repo over the count threshold), dirty-backup and turbo-cache pruning, recovery maintenance and compact-archive retention.
-6. Each run of `cleanup-worktrees-async-helper.sh` ends with one `[cleanup-worktrees-async] outcome=<success|no-progress|safety-skip|failed> removed= archived= archive_failed= refused= skip_reasons=` row in `~/.aidevops/logs/cleanup_worktrees.log`, written after the registry pass.
+5. The normal async run also scans **non-worktree** sibling directories, expires orphan quarantine, prunes stale localdev registrations, dirty backups and turbo caches, and maintains recovery archives. These operations cannot authorize linked-worktree retirement. There is no second interactive removal pass.
+6. Inspect `~/.aidevops/logs/cleanup_worktrees.log` for the registry counts, refusals and final outcome. A lock or cadence skip is not a successful removal.
+
+### Capacity and lifecycle-only requests
+
+`cleanup-worktrees-async-helper.sh --capacity REPO SECONDS` takes the same
+lock, deducts lock wait from the budget and runs `worktree-helper.sh clean
+--auto --capacity` in that repository. It skips cadence and unrelated
+maintenance. A busy lock returns 75; an exhausted lock-wait budget returns 124.
+The caller must recheck actual capacity. A successful pass can retire zero trees.
+`--lifecycle-only` runs the scheduled registry path without the normal outlier
+and archive-maintenance steps.
 
 ## Compact Recovery Archives
 
@@ -64,56 +47,18 @@ Use [`../scripts/worktree-archive-helper.md`](../scripts/worktree-archive-helper
 ref (`refs/aidevops/wip/<generation>`) before renaming the tree into
 `<base>/.reclaim-trash/` (GH#42502, GH#42504); branches are never deleted.
 
-Scope: the 24-hour idle minimum and the configurable windows below govern only
-the remaining shell removal helpers (`worktree-helper.sh`). Registry retirement
-(`worker-registry.py cleanup`) does not read them; it is gated by ownership,
-open-PR holds, and preservation proofs, not an idle window.
-
-In that shell lifecycle, ordinary managed worktrees require at least 24 hours of confirmed idle; the shipped
-class defaults remain 7 or 14 days. Independent restore verification precedes
-guarded removal. Unattributed
-archives are stored under an `unattributed` target rather than being falsely
-assigned to an issue or PR.
-
-Archive candidacy requires boot- and generation-bound observations in the existing
-ownership registry: both wall and monotonic time must reach the interval. Owner
-changes invalidate idle; Git mtimes alone cannot authorize removal. Missing or
-unsupported evidence preserves the source. Configure longer windows
-in `~/.config/aidevops/config.jsonc` (hours, minimum 24) or with the environment
-overrides, which take precedence:
-
-| Config key (`storage.`) | Default | Env override |
-|---|---|---|
-| `worktree_local_commit_archive_hours` | 168 | `ORPHAN_LOCAL_COMMIT_ARCHIVE_SECS` (seconds) |
-| `worktree_generated_dirty_archive_hours` | 168 | `ORPHAN_GENERATED_DIRTY_ARCHIVE_SECS` (seconds) |
-| `worktree_unattributed_archive_hours` | 336 | `WORKTREE_UNATTRIBUTED_RETENTION_DAYS` (days) |
-
-For example, `aidevops config set storage.worktree_unattributed_archive_hours 24`.
-Malformed or sub-24-hour values fall back to the default. A shorter window only
-makes a worktree an archive candidate sooner; owner, open-PR, process, lock,
-preservation-marker and archive-verification guards still decide removal, and
-compact-archive expiry stays in `dry-run` unless separately enabled.
-Each attempt captures its configured window at entry; overlapping classes use the
-longest applicable window. A later attempt requesting a window larger than the
-archive operation's authorization retains source and recovery for a new
-preservation decision; the older receipt cannot silently satisfy stricter policy.
-
-Full worktrees remain required for live owners/sessions/processes, recent worker
-metrics, security or forensics markers/labels, repeated zero-session failures,
-unclear repository/task attribution, remote policy lookup failures, and archive
-creation or verification failures.
-
-Terminal branch PR cleanup carries the PR number from the verified lookup;
-timestamp-only branch names do not need an embedded issue number. Any open PR
-for the same head vetoes terminal cleanup. PR retention labels and any parsed
-branch issue's retention labels must both permit archival.
+Compact archive retention is separate from retirement. Old shell idle windows,
+branch naming conventions and merge heuristics do not authorize cleanup. A
+bounded hold TTL records the next action for its reason, not a deletion permit.
+See the [lifecycle design](../worker-lifecycle/DESIGN.md#age-based-ttl-actions).
 
 ## Unregistered and third-party worktrees
 
-The unregistered/third-party and central-fixture passes
-(`pulse-cleanup-worktree-removal-central.sh`, `pulse-cleanup-fixture-orphans.sh`)
-are not wired into production cleanup since #36224. Only the single registry pass
-above runs, so no `thirdparty` rows are logged.
+Routine cleanup never adopts unknown trees. Use the explicitly authorized
+[registry backlog adoption](../worker-lifecycle/DESIGN.md#never-bound-generations)
+for eligible finished work. The sibling scan skips registered worktrees, valid
+Git worktrees and standalone repositories. It moves only eligible leftovers to
+recoverable orphan quarantine, not the registry retirement trash.
 
 ## Refused retirement and helper-retained worktrees
 
@@ -175,27 +120,18 @@ no `central-fixtures` rows are logged. Test producers must still set their own
 
 ## Manual Cleanup (interactive sessions)
 
-Legacy records with no descendant-completion contract use the explicit
-[legacy maintenance workflow](../reference/worktree-legacy-maintenance.md), not
-retroactive enrollment or a forced `sealed` state. `aidevops cleanup maintenance
-plan --repo PATH` is read-only; application stays entirely in user space and
-requires clear candidate-local process evidence. No administrative access or
-session shutdown is requested. It is never part of routine `all --apply`.
+Run `worktree-helper.sh clean` from the repository. It verifies Git and the
+canonical checkout, displays an inventory and asks for confirmation. The
+inventory is not an eligibility verdict. The registry intersects its admissions
+with the configured repository and linked paths, excluding the canonical
+checkout and the caller’s worktree. `--auto` skips confirmation and keeps
+stdout empty. `--force-merged` is accepted for compatibility only; it cannot
+override holds and cannot be combined with `--capacity`.
 
-```bash
-# Merge through the lifecycle helper (required from inside a worktree)
-full-loop-helper.sh merge PR_NUMBER OWNER/REPO --squash
-
-# Return to canonical repo and pull
-CANONICAL_DIR="$(git worktree list --porcelain | sed -n '1s/^worktree //p')"
-cd "$CANONICAL_DIR"
-git fetch origin main
-
-# Remove merged worktrees
-worktree-helper.sh clean
-```
-
-`worktree-helper.sh clean` removes worktrees whose branches have been merged, archiving them recoverably first; add `--auto` to skip the confirmation prompt. Run from the canonical repo (on `main`). If unavailable: `git worktree prune` only removes stale metadata; never delete worktree directories manually.
+A missing registry, state directory or configured maintenance scope is an
+error. Restore the configuration and retry. For one explicit path use
+`worktree-helper.sh remove PATH`; see the refusal guidance above. Neither
+command deletes branches.
 
 ## Storage Cleanup Across All Stores
 
@@ -217,7 +153,7 @@ The command deletes only branches with safety evidence: merged to the default br
 
 ## Local Branch Cleanup
 
-Use `aidevops cleanup local-branches` for a dry-run audit of local branches, or `aidevops cleanup local-branches --apply` to remove safe candidates. To inspect one branch, add `--branch NAME`. A full scan lists open PRs once per cache window (`AIDEVOPS_LOCAL_BRANCH_CLEANUP_OPEN_TTL_S`, default 60s) and caps closed-PR lookups with `--max-lookups N` (default 500); branches beyond the budget are kept with `lookup budget exhausted`, so rerun to continue a large backlog. Worktree `remove` and `clean` run single-branch cleanup automatically after removing a worktree; a refused cleanup preserves the branch and does not fail worktree removal.
+Use `aidevops cleanup local-branches` for a dry-run audit of local branches, or `aidevops cleanup local-branches --apply` to remove safe candidates. To inspect one branch, add `--branch NAME`. A full scan lists open PRs once per cache window (`AIDEVOPS_LOCAL_BRANCH_CLEANUP_OPEN_TTL_S`, default 60s) and caps closed-PR lookups with `--max-lookups N` (default 500); branches beyond the budget are kept with `lookup budget exhausted`, so rerun to continue a large backlog. Branch cleanup is independent of worktree retirement.
 
 Only branches with no open PR and no active worktree are eligible. Their exact tip must be an ancestor of the remote default branch or match a merged PR's head SHA. Ref deletion uses an atomic SHA lease from an isolated linked worktree and logs the deleted branch and SHA for recovery. Failed GitHub evidence checks preserve branches rather than guessing whether they merged.
 

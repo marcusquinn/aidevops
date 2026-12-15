@@ -1,11 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
-#
-# Regression coverage for pulse cleanup permanent removal guards:
-# - current-cwd worktrees are skipped before deletion
-# - policy-approved removal primitives unregister only after native success
-
+# Pulse orphan crash recovery and zombie reaper evidence.
 set -euo pipefail
 
 # Resolve native Git once from the system default PATH (portable to non-FHS
@@ -32,7 +28,6 @@ mkdir -p "$HOME"
 
 LOGFILE="${TEST_ROOT}/pulse.log"
 export AIDEVOPS_CLEANUP_LOG="${TEST_ROOT}/cleanup_worktrees.log"
-UNREGISTER_LOG="${TEST_ROOT}/unregister.log"
 LEASE_RELEASE_LOG="${TEST_ROOT}/lease-release.log"
 
 # Production functions under test invoke `git` by name. Pin fixture operations
@@ -46,14 +41,6 @@ git() {
 # shellcheck source=../shared-constants.sh
 source "${SCRIPT_DIR}/shared-constants.sh"
 _init_registry_db
-
-is_worktree_owned_by_others() { return 1; }
-unregister_worktree() {
-	local wt_path="$1"
-	printf '%s\n' "$wt_path" >>"$UNREGISTER_LOG"
-	return 0
-}
-
 # shellcheck source=../pulse-cleanup.sh
 source "${SCRIPT_DIR}/pulse-cleanup.sh"
 
@@ -132,75 +119,6 @@ create_lifecycle_worktree() {
 	wait "$creator_pid" || true
 	return "$rc"
 }
-
-test_current_cwd_skip() {
-	local repo_path="${TEST_ROOT}/repo-cwd"
-	local wt_path="${TEST_ROOT}/wt-cwd"
-	make_repo_with_worktree "$repo_path" "$wt_path" "feature/cwd"
-
-	(
-		cd "$wt_path"
-		if _cleanup_single_worktree "$repo_path" "$wt_path" "feature/cwd" "$(date +%s)" "" "main"; then
-			exit 1
-		fi
-	)
-
-	[[ -d "$wt_path" ]] || fail "current cwd worktree was removed"
-	grep -q 'current-worktree.*mode=skipped' "$AIDEVOPS_CLEANUP_LOG" || fail "current-cwd skip was not audited"
-	pass "pulse cleanup skips current cwd worktree"
-	return 0
-}
-
-test_orphan_removal_unregisters() {
-	local repo_path="${TEST_ROOT}/repo-remove"
-	local wt_path="${TEST_ROOT}/wt-remove"
-	make_repo_with_worktree "$repo_path" "$wt_path" "feature/remove"
-
-	# Exercise removal/unregister, not the ordinary-tree idle policy. These isolated
-	# fixtures have no external actors; native cgroup evidence has its own suite.
-	(
-		_pc_permanently_remove_eligible_orphan "$repo_path" "$wt_path" "feature/remove" \
-			"fixture-policy-approved" 0 "" "fixture" "fixture"
-	) || fail "policy-approved fixture was not removed"
-
-	[[ ! -e "$wt_path" ]] || fail "eligible orphan worktree still exists"
-	grep -Fxq "$wt_path" "$UNREGISTER_LOG" || fail "worktree unregister was not called"
-	grep -q 'age-eligible.*mode=permanent' "$AIDEVOPS_CLEANUP_LOG" || fail "permanent removal was not audited"
-	pass "pulse removal primitive unregisters a policy-approved fixture"
-	return 0
-}
-
-test_locked_orphan_is_preserved() {
-	local repo_path="${TEST_ROOT}/repo-locked"
-	local wt_path="${TEST_ROOT}/wt-locked"
-	local wt_root=""
-	local metadata=""
-	make_repo_with_worktree "$repo_path" "$wt_path" "feature/locked"
-	"$GIT_BIN" -C "$repo_path" worktree lock --reason "observation-provenance" "$wt_path"
-
-	if _cleanup_single_worktree "$repo_path" "$wt_path" "feature/locked" "$(date +%s)" "" "main"; then
-		fail "locked orphan was reported as removed"
-	fi
-
-	[[ -d "$wt_path" ]] || fail "locked orphan physical path was removed"
-	wt_root=$("$GIT_BIN" -C "$wt_path" rev-parse --show-toplevel) || fail "locked orphan root became unreadable"
-	metadata=$("$GIT_BIN" -C "$repo_path" worktree list --porcelain) || fail "locked orphan metadata became unreadable"
-	grep -Fqx "worktree $wt_root" <<<"$metadata" || fail "locked orphan registration was removed"
-	grep -Eq '^locked([[:space:]]|$)' <<<"$metadata" || fail "locked orphan lock marker was removed"
-	if [[ -f "$UNREGISTER_LOG" ]] && grep -Fxq "$wt_path" "$UNREGISTER_LOG"; then
-		fail "locked orphan was unregistered"
-	fi
-	grep -q 'git-worktree-locked.*mode=skipped' "$AIDEVOPS_CLEANUP_LOG" || fail "locked orphan skip was not audited"
-	pass "pulse cleanup preserves Git-locked eligible orphan"
-	return 0
-}
-
-# The late-write-before-removal case no longer runs here: registry-authorised
-# retirement (GH#38667) never calls the shell-level Git override this case
-# injected. Late writes are covered on the registry path by
-# worker-lifecycle/tests/test_retirement.py
-# (test_late_write_before_relocation_preserves_source and
-# test_late_write_after_move_preserves_private_source).
 
 write_kill_stub() {
 	local bin_dir="$1"
@@ -518,42 +436,6 @@ test_worker_closing_pr_fails_closed_on_truncated_or_unmetered_graphql() {
 	return 0
 }
 
-test_permanent_removal_failure_has_no_git_fallback() {
-	local repo_path="${TEST_ROOT}/repo-no-fallback"
-	local wt_path="${TEST_ROOT}/wt-no-fallback"
-	local fallback_log="${TEST_ROOT}/git-remove-fallback.log"
-	make_repo_with_worktree "$repo_path" "$wt_path" "feature/no-fallback"
-
-	if ! (
-		remove_worktree_path_permanently() {
-			return 1
-		}
-		git() {
-			local all_args="$*"
-			if [[ "$all_args" == *"worktree remove"* ]]; then
-				printf '%s\n' "$all_args" >>"$fallback_log"
-				return 0
-			fi
-			"$GIT_BIN" "$@"
-			return $?
-		}
-		if _pc_permanently_remove_eligible_orphan "$repo_path" "$wt_path" \
-			"feature/no-fallback" "verified stale orphan" 0 "" "repo-no-fallback" "test=context"; then
-			exit 1
-		fi
-		exit 0
-	); then
-		fail "permanent helper refusal triggered a Git removal fallback"
-	fi
-	[[ -d "$wt_path" ]] || fail "failed permanent helper did not preserve the worktree"
-	[[ ! -s "$fallback_log" ]] || fail "failed permanent helper invoked git worktree remove"
-	pass "pulse cleanup never bypasses a failed permanent removal helper"
-	return 0
-}
-
-test_current_cwd_skip
-test_orphan_removal_unregisters
-test_locked_orphan_is_preserved
 test_orphan_crash_skips_closed_issue_comment
 test_orphan_crash_keeps_open_issue_recovery
 test_zombie_reaper_requires_ledger_repo
@@ -561,6 +443,5 @@ test_zombie_reaper_uses_ledger_repo_and_pid
 test_zombie_reaper_rejects_unverified_completion
 test_zombie_reaper_fails_closed_on_stale_or_indeterminate_evidence
 test_worker_closing_pr_fails_closed_on_truncated_or_unmetered_graphql
-test_permanent_removal_failure_has_no_git_fallback
 
 exit 0

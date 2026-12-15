@@ -23,22 +23,11 @@ fi
 # Explicitly clearing the public guard has historically reloaded every function
 # and reset library state (including fixture overrides). Keep that contract;
 # ordinary repeated sourcing still returns at the public guard above.
-unset _PULSE_CLEANUP_WORKTREE_REMOVAL_LIFECYCLE_LOADED \
-	_PULSE_CLEANUP_WORKTREE_REMOVAL_CENTRAL_LOADED \
-	_PULSE_CLEANUP_WORKTREE_REMOVAL_PROFILE_LOADED
+unset _PULSE_CLEANUP_WORKTREE_REMOVAL_LIFECYCLE_LOADED
 
-# Lifecycle operations initialize the shared removal/archive constants first.
 # shellcheck source=./pulse-cleanup-worktree-removal-lifecycle.sh
 # shellcheck disable=SC1091 # Sibling library resolved at runtime
 source "${_PULSE_CLEANUP_SCRIPT_DIR}/pulse-cleanup-worktree-removal-lifecycle.sh"
-
-# shellcheck source=./pulse-cleanup-worktree-removal-central.sh
-# shellcheck disable=SC1091 # Sibling library resolved at runtime
-source "${_PULSE_CLEANUP_SCRIPT_DIR}/pulse-cleanup-worktree-removal-central.sh"
-
-# shellcheck source=./pulse-cleanup-worktree-removal-profile.sh
-# shellcheck disable=SC1091 # Sibling library resolved at runtime
-source "${_PULSE_CLEANUP_SCRIPT_DIR}/pulse-cleanup-worktree-removal-profile.sh"
 
 # Log structured registry cleanup diagnostics (failures, quarantines, and
 # summarized permanent source-absence holds).
@@ -192,7 +181,7 @@ _cleanup_registry_worktrees() {
 		--state-dir "$state_dir" cleanup --repos-config "${HOME}/.config/aidevops/repos.json" \
 		--output-root "${AIDEVOPS_WORKTREE_ARCHIVE_ROOT:-${HOME}/.aidevops/recovery/archives}" \
 		--budget-seconds "$budget" 2>>"$LOGFILE"); then
-		printf '[pulse-wrapper] Admission cleanup unavailable; backlog pass reported separately\n' >>"$LOGFILE"
+		printf '[pulse-wrapper] Lifecycle registry cleanup unavailable; no fallback pass\n' >>"$LOGFILE"
 		return 0
 	fi
 	retired=$(jq -er '.retired | numbers' <<<"$result") || return 0
@@ -213,7 +202,7 @@ _cleanup_registry_worktrees() {
 	attention_reasons=$(jq -r '(.needs_attention_daily // {}) | to_entries
 		| map("\(.key | gsub("[^A-Za-z0-9._:/-]"; "_"))=\(.value)") | join(",")' <<<"$result") || attention_reasons=""
 	CLEANUP_WORKTREES_REMOVED_COUNT=$((CLEANUP_WORKTREES_REMOVED_COUNT + retired))
-	# Lifecycle retirement archives everything it retires; reclaim counts only stage 2.
+	# Keep the historical archived counter for verified WIP preservation.
 	CLEANUP_WORKTREES_ARCHIVED_COUNT=$((CLEANUP_WORKTREES_ARCHIVED_COUNT + retired))
 	CLEANUP_WORKTREES_ARCHIVE_FAILED_COUNT=$((CLEANUP_WORKTREES_ARCHIVE_FAILED_COUNT + archive_failed))
 	_cleanup_log_diagnostics "$result" || return 0

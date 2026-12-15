@@ -319,13 +319,6 @@ rc=$?
 print_result "large-file-gate-default-branch-ignores-shadow" \
 	"$([[ "$rc" -eq 0 ]] && echo 0 || echo 1)" "(rc=${rc})"
 
-# 9. Cleanup job records carry the plain default branch, not remotes/origin/*.
-eval "$(extract_fn "${TEST_SCRIPTS_DIR}/pulse-cleanup-progress.sh" _pc_progress_repo_jobs)"
-jobs_out=$(_pc_progress_repo_jobs "$SHADOW" 2>/dev/null)
-orphan_main=$(jq -sr '[.[] | select(.[0] == "orphan")][0][5] // ""' <<<"$jobs_out" 2>/dev/null)
-print_result "cleanup-progress-default-branch-ignores-shadow" \
-	"$([[ "$orphan_main" == "main" ]] && echo 0 || echo 1)" "(got '${orphan_main}')"
-
 # 10. Dirty-PR sweep resolves the default branch and measures the conflict
 #     against the remote-tracking tip (the shadow predates the TODO.md conflict).
 eval "$(extract_fn "${TEST_SCRIPTS_DIR}/pulse-dirty-pr-sweep.sh" _dps_get_default_branch)"

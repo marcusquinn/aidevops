@@ -212,12 +212,10 @@ STUB
 	# so injecting SCRIPT_DIR via env does not work).
 	cp "$HELPER" "${stub_dir}/cleanup-worktrees-async-helper.sh"
 	chmod +x "${stub_dir}/cleanup-worktrees-async-helper.sh"
-	cat >"${stub_dir}/pulse-cleanup-progress.sh" <<STUB
-_pc_cleanup_resumable_unlocked() {
-	local budget="\$1" repo="\$2"
-	printf '%s %s\\n' "\$budget" "\$repo" >>"${TEST_DIR}/capacity-ran"
-	return 0
-}
+	cat >"${stub_dir}/worktree-helper.sh" <<STUB
+#!/usr/bin/env bash
+[[ "\$*" == "clean --auto --capacity" && -d "${TEST_DIR}/.aidevops/logs/cleanup_worktrees.lock" ]] || exit 1
+printf '%s %s\\n' "\$AIDEVOPS_CAPACITY_REPO_BUDGET_S" "\$PWD" >>"${TEST_DIR}/capacity-ran"
 STUB
 	cat >"${stub_dir}/worktree-recovery-maintenance-helper.sh" <<STUB
 #!/usr/bin/env bash

@@ -328,36 +328,6 @@ test_cleanup_lock_race_guards() {
 	return 0
 }
 
-test_stale_local_main_uses_remote_default() {
-	teardown
-	setup_subject || return 1
-	local repo_path="${TEST_ROOT}/repo-stale-main"
-	local remote_path="${TEST_ROOT}/remote-stale-main.git"
-	local wt_path="${TEST_ROOT}/tmp.remote-tip"
-	local base_sha=""
-	local now_epoch=0
-	local cleanup_rc=0
-	local rc=0
-	create_repo_with_remote "$repo_path" "$remote_path" || return 1
-	base_sha=$(git -C "$repo_path" rev-parse HEAD) || return 1
-	printf 'remote tip\n' >"${repo_path}/remote-tip.txt" || return 1
-	git -C "$repo_path" add remote-tip.txt || return 1
-	git -C "$repo_path" commit -q -m 'remote tip' || return 1
-	git -C "$repo_path" push -q origin main || return 1
-	git -C "$repo_path" worktree add -q --detach "$wt_path" origin/main || return 1
-	git -C "$repo_path" reset -q --hard "$base_sha" || return 1
-	age_gitfile "$wt_path/.git" 2 || return 1
-	now_epoch=$(date +%s)
-
-	_cleanup_single_worktree "$repo_path" "$wt_path" "" "$now_epoch" "example/repo" "main" >/dev/null 2>&1
-	cleanup_rc=$?
-	[[ "$cleanup_rc" -ne 0 ]] || rc=1
-	[[ -d "$wt_path" ]] || rc=1
-	print_result "remote reachability does not authorize unregistered orphan removal" "$rc" \
-		"cleanup_rc=$cleanup_rc"
-	return 0
-}
-
 test_path_classifier_rejects_normal_linked_worktree() {
 	local rc=0
 	_ptwc_is_temp_fixture_path "/home/example/Git/_worktrees/repo-feature" && rc=1
@@ -603,7 +573,6 @@ run_test test_fast_temp_cleanup_guards
 run_test test_local_only_repo_is_excluded
 run_test test_removal_cap_does_not_authorize_removal
 run_test test_cleanup_lock_race_guards
-run_test test_stale_local_main_uses_remote_default
 run_test test_path_classifier_rejects_normal_linked_worktree
 run_test test_todo_sync_active_grace_and_visibility_guards
 run_test test_todo_sync_live_pid_with_hidden_identity_is_preserved

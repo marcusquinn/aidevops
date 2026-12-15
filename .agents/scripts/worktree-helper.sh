@@ -20,7 +20,7 @@
 #   remove <path|branch>   Remove a worktree
 #   status                 Show current worktree info
 #   switch <branch>        Open/create worktree for branch (prints path)
-#   clean [--auto] [--force-merged]  Remove worktrees for merged branches
+#   clean [--auto] [--capacity] [--force-merged]  Run registry cleanup
 #   recovery [plan|apply] Inventory archives, write a plan, or explicitly apply
 #                         one exact manifest with a new receipt
 #   adopt <path> <session> <task>  Explicitly claim a registered dead-owner worktree
@@ -38,8 +38,7 @@
 #   worktree-helper-git.sh          git utilities + stale remote handling
 #   worktree-helper-add.sh          path utils + cmd_add and all its helpers
 #   worktree-helper-cmds.sh         cmd_list, remove, status, switch, registry, help
-#   worktree-clean-lib.sh           cmd_clean (existing split, GH#21409),
-#                                   including branch-merged safety proof gates
+#   worktree-clean-lib.sh           cmd_clean canonical preflight and registry CLI
 # =============================================================================
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit

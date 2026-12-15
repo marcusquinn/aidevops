@@ -297,7 +297,9 @@ test_abandoned_central_fixtures() {
 	base=$(cd "$TEST_ROOT/Git/_worktrees" && pwd -P)
 	export AIDEVOPS_WORKTREE_BASE_DIR="$base"
 	export ORPHAN_WORKTREE_GRACE_SECS=1800
-	fixture_root="${TEST_ROOT}gone"
+	# The historical gitfile points into the system temp root even when the
+	# current test runner uses a private TMPDIR. Never create that external path.
+	fixture_root="/tmp/${TEST_ROOT##*/}gone"
 	candidate="$base/${fixture_root##*/}-feature-auto-20260731-013454"
 	mkdir -p "$candidate"
 	printf 'test\n' >"$candidate/README.md"
@@ -309,10 +311,12 @@ test_abandoned_central_fixtures() {
 	rc=0
 	if _pc_central_fixture_bytes "$candidate" "$base" "$(date +%s)" >/dev/null; then rc=1; fi
 	print_result "recent central fixture is preserved" "$rc"
-	mkdir -p "$fixture_root"
+	local existing="$TEST_ROOT/${fixture_root##*/}"
+	mkdir -p "$existing"
+	printf 'gitdir: %s/.git/worktrees/%s\n' "$existing" "${candidate##*/}" >"$candidate/.git"
 	rc=0
 	if _pc_central_fixture_bytes "$candidate" "$base" "$now_epoch" >/dev/null; then rc=1; fi
-	rmdir "$fixture_root"
+	printf 'gitdir: %s/.git/worktrees/%s\n' "$fixture_root" "${candidate##*/}" >"$candidate/.git"
 	print_result "fixture with an existing canonical root is preserved" "$rc"
 
 	printf 'important work\n' >"$candidate/README.md"
