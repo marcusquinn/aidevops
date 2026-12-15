@@ -6,7 +6,7 @@
 
 import { readFileSync, realpathSync } from "fs";
 import { homedir } from "os";
-import { basename, dirname, join } from "path";
+import { basename, dirname, join, resolve } from "path";
 import { execFileSync } from "child_process";
 
 const SAFE_WORKTREE_NAME = /^[a-z0-9][a-z0-9._-]*$/;
@@ -54,20 +54,54 @@ function canonicalRootFor(repositoryDir) {
   }
 }
 
-// Registered repositories with resolved roots; null when the registry is
-// missing or unreadable.
-function readRegistry(env, home) {
+function readConfig(env, home) {
   const reposFile = env.AIDEVOPS_REPOS_JSON || join(home, ".config", "aidevops", "repos.json");
   try {
-    const reposConfig = JSON.parse(readFileSync(reposFile, "utf8"));
-    const entries = Array.isArray(reposConfig?.initialized_repos)
-      ? reposConfig.initialized_repos.filter((entry) => typeof entry?.path === "string" && entry.path)
-      : [];
-    const registered = entries.map((entry) => ({ entry, root: resolvedPath(expandHome(entry.path, home)) }));
-    return { reposConfig, registered };
+    return JSON.parse(readFileSync(reposFile, "utf8"));
   } catch {
     return null;
   }
+}
+
+function readRegistry(env, home) {
+  const reposConfig = readConfig(env, home);
+  if (!Array.isArray(reposConfig?.initialized_repos)) return null;
+  const registered = reposConfig.initialized_repos
+    .filter((entry) => typeof entry?.path === "string" && entry.path)
+    .map((entry) => ({ entry, root: resolvedPath(expandHome(entry.path, home)) }));
+  return { reposConfig, registered };
+}
+
+export const DEFAULT_WORKTREE_BASE = join("~", "Git", "_worktrees");
+
+function worktreeAliases(value, homes, useDefault = false) {
+  if (typeof value !== "string" || !value.startsWith("/") || value.split("/").includes("..")) return [];
+  const expanded = resolve(value);
+  const physical = resolvedPath(expanded);
+  // Reject the spelling too when it links to an unsafe directory.
+  for (const path of [expanded, physical]) {
+    if (path === "/" || /[*?\n\r\0]/.test(path)) return [];
+    if (homes.some((home) => home === path || home.startsWith(`${path}/`))) return [];
+  }
+  const spelling = useDefault ? DEFAULT_WORKTREE_BASE : expanded;
+  return physical === expanded ? [spelling] : [spelling, physical];
+}
+
+export function managedWorktreeBases(env, home = homedir()) {
+  const homes = [resolve(home), resolvedPath(home)];
+  for (const key of ["AIDEVOPS_WORKTREE_BASE_DIR", "AIDEVOPS_WORKTREES_DIR"]) {
+    if (!Object.hasOwn(env, key) || (key === "AIDEVOPS_WORKTREES_DIR" && !env[key])) continue;
+    const bases = worktreeAliases(env[key], homes);
+    if (!bases.length) throw new TypeError(`${key} must be a non-root absolute path`);
+    return bases;
+  }
+  const config = readConfig(env, home);
+  for (const value of [config?.worktree_base_dir, config?.worktrees_dir]) {
+    if (typeof value !== "string" || value.split("/").includes("..")) continue;
+    const bases = worktreeAliases(expandHome(value, home), homes);
+    if (bases.length) return bases;
+  }
+  return worktreeAliases(expandHome(DEFAULT_WORKTREE_BASE, home), homes, true);
 }
 
 // GH#41159: opt-in per repository via repos.json `initialized_repos[]`

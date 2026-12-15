@@ -3,11 +3,10 @@
 
 // Managed-directory, agent-availability, and public-triage capability guards.
 
-import { appendFileSync, readFileSync, realpathSync } from "fs";
-import { homedir, tmpdir } from "os";
-import { join, resolve } from "path";
+import { appendFileSync, realpathSync } from "fs";
+import { tmpdir } from "os";
 import { execFileSync } from "child_process";
-import { resolveExternalReadIsolation } from "./external-read-isolation.mjs";
+import { DEFAULT_WORKTREE_BASE, managedWorktreeBases, resolveExternalReadIsolation } from "./external-read-isolation.mjs";
 import {
   applyRemoteInteractiveAgentSelection,
   conversationPermissions,
@@ -65,59 +64,9 @@ function runtimeManagedExternalDirectories(env) {
   return promptDir ? [promptDir, `${promptDir}/**`] : [];
 }
 
-const DEFAULT_WORKTREE_BASE = join("~", "Git", "_worktrees");
-
-function physicalPath(path) {
-  try {
-    return realpathSync(path);
-  } catch {
-    return path;
-  }
-}
-
-function registryBases(env, home) {
-  const file = env.AIDEVOPS_REPOS_JSON || join(home, ".config", "aidevops", "repos.json");
-  try {
-    const config = JSON.parse(readFileSync(file, "utf8"));
-    return [config?.worktree_base_dir, config?.worktrees_dir];
-  } catch {
-    return [];
-  }
-}
-
-function worktreeAliases(value, homes, useDefault = false) {
-  if (typeof value !== "string" || !value.startsWith("/") || value.split("/").includes("..")) return [];
-  const expanded = resolve(value);
-  const physical = physicalPath(expanded);
-  // Reject the spelling too when it links to an unsafe directory.
-  for (const path of [expanded, physical]) {
-    if (!safeRuntimeManagedDirectory(path) || homes.some((home) => home === path || home.startsWith(`${path}/`))) {
-      return [];
-    }
-  }
-  const spelling = useDefault ? DEFAULT_WORKTREE_BASE : expanded;
-  return physical === expanded ? [spelling] : [spelling, physical];
-}
-
-function managedWorktreeBases(env, home = homedir()) {
-  const homes = [resolve(home), physicalPath(home)];
-  for (const key of ["AIDEVOPS_WORKTREE_BASE_DIR", "AIDEVOPS_WORKTREES_DIR"]) {
-    if (!Object.hasOwn(env, key) || (key === "AIDEVOPS_WORKTREES_DIR" && !env[key])) continue;
-    const bases = worktreeAliases(env[key], homes);
-    if (!bases.length) throw new TypeError(`${key} must be a non-root absolute path`);
-    return bases;
-  }
-  for (const value of registryBases(env, home)) {
-    const path = typeof value === "string" && value.startsWith("~/") ? home + value.slice(1) : value;
-    const bases = worktreeAliases(path, homes);
-    if (bases.length) return bases;
-  }
-  return worktreeAliases(join(home, DEFAULT_WORKTREE_BASE.slice(2)), homes, true);
-}
-
 // GH#41159: with isolation, only this repository's `<name>-*` worktrees are
 // allowed instead of the whole worktree base. Default behaviour is unchanged.
-export function managedExternalDirectories(env = process.env, isolation = null, home = homedir()) {
+export function managedExternalDirectories(env = process.env, isolation = null, home) {
   return directoryAllows(env, isolation, managedWorktreeBases(env, home));
 }
 
@@ -136,7 +85,7 @@ function directoryAllows(env, isolation, bases) {
 
 // Deny rules that close the `<name>-*` prefix collision: worktrees of another
 // registered repository whose worktree name starts with `<name>-`.
-export function isolatedExternalDirectoryDenies(env = process.env, isolation = null, home = homedir()) {
+export function isolatedExternalDirectoryDenies(env = process.env, isolation = null, home) {
   if (!isolation) return [];
   return directoryDenies(isolation, managedWorktreeBases(env, home));
 }
