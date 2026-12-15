@@ -557,14 +557,19 @@ _reclaim_branch_cleanup_transports_all_repos() {
 
 _reconcile_lifecycle_receipts() {
 	local helper="${SCRIPT_DIR}/worktree_lifecycle_status.py"
-	local rc=0
+	local rc=0 result=""
+	lifecycle_retired=0
 	if [[ ! -f "$helper" ]] || ! declare -F timeout_sec >/dev/null 2>&1; then
 		echo "[cleanup-worktrees-async] lifecycle reconciliation unavailable; preserving receipts" >>"$LOGFILE"
 		return 0
 	fi
-	# Metadata-only: never delete sources or recovery artifacts. The existing
-	# async lock and bounded runner also apply when invoked independently of Pulse.
-	timeout_sec 90 python3 "$helper" reconcile --max-attempts 5 >>"$LOGFILE" 2>&1 || rc=$?
+	# Only newly retired sources count, not finalization of old receipts.
+	result=$(timeout_sec 90 python3 "$helper" reconcile --max-attempts 5 2>>"$LOGFILE") || rc=$?
+	printf '%s\n' "$result" >>"$LOGFILE"
+	if [[ "$rc" == 0 ]]; then
+		lifecycle_retired=$(jq -er '.retired | numbers' <<<"$result" 2>/dev/null) || lifecycle_retired=0
+		[[ "$lifecycle_retired" =~ ^[0-9]+$ ]] || lifecycle_retired=0
+	fi
 	printf '[cleanup-worktrees-async] lifecycle-reconcile rc=%s\n' "$rc" >>"$LOGFILE"
 	return 0
 }
@@ -750,6 +755,7 @@ _run_cleanup_pass() {
 	local cleanup_budget="$1"
 	local lifecycle_only="$2"
 	local pressure_reason="${3:-}"
+	local lifecycle_retired=0
 	echo "[cleanup-worktrees-async] Starting cleanup_worktrees (cadence OK)" >>"$LOGFILE"
 	_reconcile_worktree_registry
 	_reconcile_lifecycle_receipts
@@ -797,6 +803,8 @@ _run_cleanup_pass() {
 	[[ "$removed_count" =~ ^[0-9]+$ ]] || removed_count=0
 	[[ "$archived_count" =~ ^[0-9]+$ ]] || archived_count=0
 	[[ "$archive_failed_count" =~ ^[0-9]+$ ]] || archive_failed_count=0
+	removed_count=$((removed_count + lifecycle_retired))
+	archived_count=$((archived_count + lifecycle_retired))
 	local refusal_summary="" refused_count=0
 	refusal_summary=$(_skip_reason_summary "$log_first_line" "${CLEANUP_WORKTREES_REFUSAL_REASONS:-}") || refusal_summary="0 unavailable"
 	refused_count="${refusal_summary%% *}"

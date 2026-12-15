@@ -105,28 +105,42 @@ def _checked(path: Path, *, archive_first: bool = False) -> tuple[str | None, st
 
 
 def authorize(store: LifecycleRegistry, path: Path, generation: str,
-              refs: list[str], pull_request: dict | None = None) -> str | None:
+              refs: list[str], pull_request: dict | None = None, *,
+              closed_task: dict | None = None) -> str | None:
     """Check the facts and journal the authorization; return None or the refusal.
 
     Every unreadable fact refuses. Admission stays open on any refusal, so a
     refused tree remains admissible and is never half-authorized.
     ``pull_request`` is verified finished-PR evidence (``{"state", "numbers"}``);
-    without it local state refuses as before.
+    A sealed managed task with a verified closed issue is distinct from a PR.
     """
     if pull_request is not None and not _finished(pull_request):
         return "pull-request-evidence-invalid"
-    digest, state = _checked(path, archive_first=pull_request is not None)
+    if closed_task is not None and (pull_request is not None or not _closed_task(closed_task)):
+        return "closed-task-evidence-invalid"
+    digest, state = _checked(path, archive_first=pull_request is not None or closed_task is not None)
     if digest is None:
         return state
     payload = _payload(path, generation, digest, refs, state)
     if pull_request is not None:
         payload["pull_request"] = pull_request
+    if closed_task is not None:
+        payload["closed_task"] = closed_task
     try:
         AdmissionRegistry(store).close_unowned(
             unowned_event_id(generation), generation, payload)
     except (AdmissionClosed, StoreConflict) as error:
         return str(error)
     return None
+
+
+def _closed_task(value: object) -> bool:
+    return (isinstance(value, dict) and value.get("state") == "closed"
+            and isinstance(value.get("repo"), str)
+            and bool(re.fullmatch(r"[\w.-]+/[\w.-]+", value["repo"], re.ASCII))
+            and isinstance(value.get("issue"), str)
+            and bool(re.fullmatch(r"[1-9][0-9]{0,9}", value["issue"]))
+            and isinstance(value.get("generation"), str) and bool(value["generation"]))
 
 
 def _finished(evidence: object) -> bool:
@@ -166,9 +180,10 @@ def unowned_authorized(store: LifecycleRegistry, generation: str) -> bool:
                   ("type", "schema", "generation_id", "owner_check"))
     expected = (UNOWNED_AUTHORIZED, 1, generation, NEVER_BOUND)
     state = payload.get("git_state")
-    # Archive-first local state is accepted only with its finished-PR evidence.
+    # Never infer task closure from a branch name or a missing PR.
+    finished = _finished(payload.get("pull_request")) or _closed_task(payload.get("closed_task"))
     git_state = (state == NOTHING_TO_LOSE
-                 or (state == ARCHIVE_FIRST and _finished(payload.get("pull_request"))))
+                 or (state == ARCHIVE_FIRST and finished))
     # Every fact the writer records must be present, not only the verdicts.
     recorded = all(isinstance(payload.get(key), str) and payload[key]
                    for key in ("fingerprint", "checked_at", "path"))
@@ -189,4 +204,6 @@ def pull_request_authorized(store: LifecycleRegistry, generation: str) -> bool:
             "SELECT payload FROM events WHERE event_id=?",
             (unowned_event_id(generation),),
         ).fetchone()
-    return event is not None and "pull_request" in json.loads(event["payload"])
+    # No PR means the ordinary pass holds; only managed reconciliation
+    # can refresh the issue evidence for a retry before planning.
+    return event is not None and bool({"pull_request", "closed_task"} & json.loads(event["payload"]).keys())
