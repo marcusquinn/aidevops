@@ -16,7 +16,7 @@ import tempfile
 
 from .cleanup_plan import _runs, never_owned_authorized
 from .directory_handle import DirectoryHandle
-from .enrollment import _directory_inode, _git_directory
+from .enrollment import _directory_inode, _git_directory, native_git
 from .preservation import _run, require_recoverable_admin_locks, require_recoverable_git_locks
 from .retirement_locks import event_id as _event_id
 from .storage import LifecycleRegistry, StoreConflict
@@ -24,7 +24,6 @@ from .trash import (
     RESERVED_NAMES, TRASH_NAME, _present, _require_plain_base, pending_retirement,
     require_trash_destination, trash_entry, trash_root,
 )
-from .wip_ref import native_git
 
 
 def guard_retirement(path: Path, target: Path) -> None:
@@ -127,9 +126,11 @@ def require_trash_entry(target: Path, plan: dict) -> None:
 def _untracked_outer(outer: Path) -> Path:
     """Require a linked outer tree and no tracked trash in HEAD or the index."""
     admin = _git_directory(outer)
-    git = [native_git(), "-C", str(outer)]
+    git = native_git(os.environ.copy())
+    if not git:
+        raise ValueError("git-unavailable")
     for probe in (["ls-files"], ["ls-tree", "HEAD"]):
-        if _run([*git, *probe, "--", TRASH_NAME], timeout=10):
+        if _run([git, "-C", str(outer), *probe, "--", TRASH_NAME], timeout=10):
             raise ValueError("tracked-nested-trash")
     return admin.parent
 
