@@ -2,21 +2,29 @@
 
 `retirement.py` orchestrates the rename; these checks bind each step to its
 plan. Owner evidence and the admission release are shared with the legacy
-private-container path. Every check refuses with `StoreConflict` and never
-touches the tree: a refusal leaves the worktree exactly where it was.
+private-container path. Legacy recovery validates ownership and Git evidence
+before quarantining one explicit entry outside the reaper (GH#43004).
 """
 
 from __future__ import annotations
 
 import os
 from pathlib import Path
+import re
+import stat
+import subprocess  # nosec B404 -- fixed read-only Git probes.
+import tempfile
 
 from .cleanup_plan import _runs, never_owned_authorized
-from .enrollment import _directory_inode, _git_directory
+from .directory_handle import DirectoryHandle
+from .enrollment import _directory_inode, _git_directory, native_git
 from .preservation import require_recoverable_admin_locks, require_recoverable_git_locks
 from .retirement_locks import event_id as _event_id
 from .storage import LifecycleRegistry, StoreConflict
-from .trash import pending_retirement, require_trash_destination, trash_entry, trash_root
+from .trash import (
+    RESERVED_NAMES, TRASH_NAME, _present, _require_plain_base, pending_retirement,
+    require_trash_destination, trash_entry, trash_root,
+)
 
 
 def guard_retirement(path: Path, target: Path) -> None:
@@ -114,3 +122,73 @@ def require_trash_entry(target: Path, plan: dict) -> None:
     if (target.is_symlink() or not target.is_dir()
             or _directory_inode(target) != plan["directory_identity"]):
         raise StoreConflict("retirement-trash-entry-changed")
+
+
+def _untracked_outer(outer: Path) -> Path:
+    """Require a linked outer tree and no tracked trash in HEAD or the index."""
+    admin = _git_directory(outer)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    git = native_git(env)
+    if not git:
+        raise ValueError("git-unavailable")
+    for probe in (["ls-files"], ["ls-tree", "HEAD"]):
+        result = subprocess.run(  # nosec B603 -- native Git, fixed read-only probes.
+            [git, "-C", str(outer), *probe, "--", TRASH_NAME],
+            env=env, check=True, capture_output=True, timeout=10)
+        if result.stdout:
+            raise ValueError("tracked-nested-trash")
+    return admin.parent
+
+
+def _require_stale_link(entry: Path, admins: Path) -> None:
+    """Recognize only Git's absolute linked-tree file, never probe an arbitrary path."""
+    link = entry / ".git"
+    if not stat.S_ISREG(link.lstat().st_mode):
+        raise ValueError("invalid-nested-git-link")
+    with os.fdopen(os.open(link, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
+        raw = stream.read(4097)
+    prefix = b"gitdir: " + os.fsencode(admins) + b"/"
+    name = raw.removeprefix(prefix).removesuffix(b"\n")
+    if (len(raw) > 4096 or raw != prefix + name + b"\n"
+            or not re.fullmatch(rb"[^/\n]+", name) or _present(admins / os.fsdecode(name))):
+        raise ValueError("nested-git-link-not-stale")
+
+
+def _require_private(path: Path, device: int) -> None:
+    info = path.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_dev != device
+            or info.st_uid != os.getuid() or info.st_mode & 0o077):
+        raise ValueError("private-same-device-directory-required")
+
+
+def _recovery_outer(base: Path, entry: Path, recovery: Path) -> Path:
+    """Only direct children of an actual managed outer tree are eligible."""
+    _require_plain_base(base)
+    _require_plain_base(recovery)
+    root, outer = entry.parent, entry.parent.parent
+    if root != trash_root(outer) or outer.parent != base or recovery.is_relative_to(base):
+        raise ValueError("invalid-nested-trash-path")
+    if outer.name in RESERVED_NAMES or outer.name == ".." or not stat.S_ISDIR(outer.lstat().st_mode):
+        raise ValueError("invalid-outer-worktree")
+    device = base.stat().st_dev
+    _require_private(root, device)
+    _require_private(recovery, device)
+    return outer
+
+
+def recover_nested(base: Path, entry: Path, recovery: Path) -> Path:
+    """Quarantine one explicit legacy entry without ever making it reapable."""
+    outer = _recovery_outer(base, entry, recovery)
+    suffix = r"(?:[a-f0-9]{12}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})"
+    info = entry.lstat()
+    if (not re.fullmatch(r".+\." + suffix, entry.name) or not stat.S_ISDIR(info.st_mode)
+            or info.st_dev != base.stat().st_dev or _present(pending_retirement(entry))):
+        raise ValueError("invalid-or-guarded-nested-entry")
+    with DirectoryHandle(entry) as source, DirectoryHandle(recovery) as destination:
+        _require_stale_link(entry, _untracked_outer(outer))
+        if not source.matches_path() or not destination.matches_path() or _present(pending_retirement(entry)):
+            raise ValueError("nested-recovery-evidence-changed")
+        # A fresh private container avoids overwriting an earlier recovery.
+        target = Path(tempfile.mkdtemp(dir=recovery, prefix="nested-")) / entry.name
+        os.rename(entry, target)
+    return target

@@ -31,17 +31,16 @@ Retry normal retirement afterwards. Leave ambiguous entries for inspection.
 from __future__ import annotations
 
 import argparse
+from contextlib import suppress
 import fcntl
 import json
 import os
 from pathlib import Path
-import re
 import secrets
 import shutil
 import stat
-import subprocess  # nosec B404 -- fixed Git probes and rm invocation.
+import subprocess  # nosec B404 -- fixed rm invocation only.
 import sys
-import tempfile
 import time
 
 from worker_lifecycle.trash_pressure import (
@@ -103,7 +102,7 @@ def _require_plain_base(base: Path) -> None:
 
 
 def _safe_root(root: Path) -> bool:
-    return (_real_directory(root) and not _present(root / ".git")
+    return (stat.S_ISDIR(root.lstat().st_mode) and not _present(root / ".git")
             and root.stat().st_dev == root.parent.stat().st_dev)
 
 
@@ -126,55 +125,18 @@ def is_trash(path: Path) -> bool:
     return TRASH_NAME in path.parts
 
 
-def _real_directory(path: Path) -> bool:
-    return not path.is_symlink() and path.is_dir()
-
-
-def _valid_generation(generation_id: str) -> bool:
-    return bool(generation_id) and "/" not in generation_id and generation_id not in (".", "..")
-
-
 def _stamp(path: Path, target: Path) -> bool:
     """Start the grace clock now; on failure put the tree back and report it.
 
     ``rename`` keeps the source's old mtime, so an unstamped entry could be
     reaped by the next reaper run. Failing closed restores the source path.
     """
-    try:
+    with suppress(OSError):
         os.utime(target, follow_symlinks=False)
         return True
-    except OSError:
-        pass
-    try:
+    with suppress(OSError):
         os.rename(target, path)
-    except OSError:
-        pass
     return False
-
-
-def _trash_target(path: Path, generation_id: str | None) -> Path | None:
-    """The entry ``path`` would become, or None for a refused source/name."""
-    suffix = secrets.token_hex(6) if generation_id is None else generation_id
-    if not _valid_generation(suffix):
-        return None
-    target = trash_entry(path, suffix)
-    try:
-        require_trash_destination(path, target)
-    except (OSError, ValueError):
-        return None
-    return target
-
-
-def _rename_into(path: Path, target: Path) -> bool:
-    """Rename ``path`` to ``target`` inside a real, private trash directory."""
-    try:
-        target.parent.mkdir(mode=0o700, exist_ok=True)
-        if not _safe_root(target.parent) or _present(target):
-            return False
-        os.rename(path, target)
-    except OSError:
-        return False
-    return True
 
 
 def move_to_trash(path: Path, generation_id: str | None = None) -> Path | None:
@@ -186,8 +148,17 @@ def move_to_trash(path: Path, generation_id: str | None = None) -> Path | None:
     inside a cleanup pass. ``generation_id`` names the entry deterministically
     (``<name>.<generation_id>``); otherwise a random suffix is used.
     """
-    target = _trash_target(path, generation_id)
-    if target is None or not _rename_into(path, target):
+    suffix = secrets.token_hex(6) if generation_id is None else generation_id
+    if suffix in ("", ".", "..") or "/" in suffix:
+        return None
+    try:
+        target = trash_entry(path, suffix)
+        require_trash_destination(path, target)
+        target.parent.mkdir(mode=0o700, exist_ok=True)
+        if not _safe_root(target.parent) or _present(target):
+            return None
+        os.rename(path, target)
+    except (OSError, ValueError):
         return None
     return target if _stamp(path, target) else None
 
@@ -202,16 +173,11 @@ def _free_bytes(path: Path) -> int | None:
 
 def _delete(entry: Path) -> bool:
     """Delete one trash entry without following symlinks out of the trash."""
-    if entry.is_symlink() or not entry.is_dir():
-        try:
-            entry.unlink()
-        except FileNotFoundError:
-            pass
-        except OSError:
-            return False
-        return True
-    rm = shutil.which("rm") or "/bin/rm"
     try:
+        if entry.is_symlink() or not entry.is_dir():
+            entry.unlink(missing_ok=True)
+            return True
+        rm = shutil.which("rm") or "/bin/rm"
         # rm -rf removes symlinks themselves and never descends through them.
         subprocess.run([rm, "-rf", "--", str(entry)],  # nosec B603 -- argv, no shell.
                        check=False, capture_output=True)
@@ -341,79 +307,9 @@ def reap(base: Path, *, budget_seconds: int = 0,
     return receipt("held")
 
 
-def _untracked_outer(outer: Path) -> Path:
-    """Require a linked outer tree and no tracked trash in HEAD or the index."""
-    from .enrollment import _git_directory, native_git
-
-    admin = _git_directory(outer)
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    git = native_git(env)
-    if not git:
-        raise ValueError("git-unavailable")
-    for probe in (["ls-files"], ["ls-tree", "HEAD"]):
-        result = subprocess.run(  # nosec B603 -- native Git, fixed read-only probes.
-            [git, "-C", str(outer), *probe, "--", TRASH_NAME],
-            env=env, check=True, capture_output=True, timeout=10)
-        if result.stdout:
-            raise ValueError("tracked-nested-trash")
-    return admin.parent
-
-
-def _require_stale_link(entry: Path, admins: Path) -> None:
-    """Recognize only Git's absolute linked-tree file, never probe an arbitrary path."""
-    link = entry / ".git"
-    if not stat.S_ISREG(link.lstat().st_mode):
-        raise ValueError("invalid-nested-git-link")
-    with os.fdopen(os.open(link, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
-        raw = stream.read(4097)
-    prefix = b"gitdir: " + os.fsencode(admins) + b"/"
-    name = raw.removeprefix(prefix).removesuffix(b"\n")
-    if (len(raw) > 4096 or raw != prefix + name + b"\n"
-            or not re.fullmatch(rb"[^/\n]+", name) or _present(admins / os.fsdecode(name))):
-        raise ValueError("nested-git-link-not-stale")
-
-
-def _require_private(path: Path, device: int) -> None:
-    info = path.lstat()
-    if (not stat.S_ISDIR(info.st_mode) or info.st_dev != device
-            or info.st_uid != os.getuid() or info.st_mode & 0o077):
-        raise ValueError("private-same-device-directory-required")
-
-
-def _recovery_outer(base: Path, entry: Path, recovery: Path) -> Path:
-    """Only direct children of an actual managed outer tree are eligible."""
-    _require_plain_base(base)
-    _require_plain_base(recovery)
-    root, outer = entry.parent, entry.parent.parent
-    if (root != trash_root(outer) or outer.parent != base or recovery.is_relative_to(base)
-            or not _real_directory(outer) or outer.name in RESERVED_NAMES or outer.name == ".."):
-        raise ValueError("invalid-nested-trash-path")
-    device = base.stat().st_dev
-    _require_private(root, device)
-    _require_private(recovery, device)
-    return outer
-
-
-def recover_nested(base: Path, entry: Path, recovery: Path) -> Path:
-    """Quarantine one explicit legacy entry without ever making it reapable."""
-    from .directory_handle import DirectoryHandle
-
-    outer = _recovery_outer(base, entry, recovery)
-    suffix = r"(?:[a-f0-9]{12}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})"
-    if (not re.fullmatch(r".+\." + suffix, entry.name) or not _real_directory(entry)
-            or entry.lstat().st_dev != base.stat().st_dev or _present(pending_retirement(entry))):
-        raise ValueError("invalid-or-guarded-nested-entry")
-    with DirectoryHandle(entry) as source, DirectoryHandle(recovery) as destination:
-        _require_stale_link(entry, _untracked_outer(outer))
-        if not source.matches_path() or not destination.matches_path() or _present(pending_retirement(entry)):
-            raise ValueError("nested-recovery-evidence-changed")
-        # A fresh private container avoids overwriting an earlier recovery.
-        target = Path(tempfile.mkdtemp(dir=recovery, prefix="nested-")) / entry.name
-        os.rename(entry, target)
-    return target
-
-
 def _recovery_command(arguments: argparse.Namespace) -> int:
+    from .retirement_trash import recover_nested
+
     try:
         saved = recover_nested(arguments.base_dir, arguments.recover_nested,
                                arguments.recovery_dir)
@@ -463,10 +359,8 @@ def main(argv: list[str] | None = None) -> int:
     grace = arguments.grace_seconds
     if grace is None:
         grace = grace_from_environment()
-    try:
+    with suppress(OSError):
         os.nice(REAPER_NICENESS)
-    except OSError:
-        pass
     base = arguments.base_dir.absolute()
     policy = build_policy(arguments.pressure_probe_lib, base,
                           arguments.pressure_grace_seconds, grace)

@@ -39,6 +39,7 @@ from worker_lifecycle.recovery import prepare_retirement, recovery_evidence
 from worker_lifecycle.refusal import refusal_code
 from worker_lifecycle.retirement_proof import verify_retirement
 from worker_lifecycle.retirement_proof_batch import verify_retirement_batch
+from worker_lifecycle.retirement_trash import recover_nested
 from worker_lifecycle.runtime import adapter_for
 from worker_lifecycle.storage import LifecycleRegistry, StoreConflict
 from worker_lifecycle.trash import pending_retirement, reap
@@ -353,7 +354,7 @@ class RetirementContract(unittest.TestCase):
         pending_retirement(old).touch()
         self.target.rename(old)
         with self.assertRaisesRegex(ValueError, "guarded"):
-            trash.recover_nested(self.base, old, self.output)
+            recover_nested(self.base, old, self.output)
         self.assertEqual(self.retire()["trash_entry"], str(old))
         self.assertFalse(pending_retirement(old).exists())
         cli = Path(__file__).resolve().parents[1] / "worktree-trash-reap.py"
@@ -373,15 +374,15 @@ class RetirementContract(unittest.TestCase):
         entry.parent.mkdir(mode=0o700)
         entry.symlink_to(self.target, target_is_directory=True)
         with self.assertRaises(ValueError):
-            trash.recover_nested(self.base, entry, self.output)
+            recover_nested(self.base, entry, self.output)
         entry.unlink()
         self.target.rename(entry)
         with self.assertRaisesRegex(ValueError, "not-stale"):
-            trash.recover_nested(self.base, entry, self.output)
+            recover_nested(self.base, entry, self.output)
         (entry.parent / "tracked").write_text("keep")
         self.git("-C", str(self.outer), "add", ".reclaim-trash/tracked")
         with self.assertRaisesRegex(ValueError, "tracked-nested-trash"):
-            trash.recover_nested(self.base, entry, self.output)
+            recover_nested(self.base, entry, self.output)
         self.assertTrue(entry.exists())
         self.assertEqual(list(self.output.iterdir()), [])
 

@@ -326,19 +326,20 @@ def _finish(
         **preservation_fields(receipt), "common_repository_required": True,
         "cleanup_authorized": False,
     }
-    entry = planned_target(path, plan) if plan.get("removal_mode") == TRASH_RENAME else None
-    if entry is not None:
+    retired = _event(store, _event_id(generation, "retired")) is not None
+    if plan.get("removal_mode") == TRASH_RENAME:
+        entry = planned_target(path, plan)
         result.update(removal_mode=TRASH_RENAME, trash_entry=str(entry))
-    if _event(store, _event_id(generation, "retired")) is not None:
-        if entry is not None:
+        if retired:
             unguard_retirement(entry)
-        # Never inspect/remove a replacement at the public name. Only the empty
-        # private container a failed `rmdir` left behind is finished here (GH#41958);
-        # a trash plan retries its best-effort prune, which skips live worktrees.
-        result.update(_prune(plan) if entry is not None else finish_retired(store, plan))
+            result.update(_prune(plan))
+        else:
+            result.update(_finish_trash(store, path, plan, receipt, entry))
         return result
-    if entry is not None:
-        result.update(_finish_trash(store, path, plan, receipt, entry))
+    if retired:
+        # Never inspect/remove a replacement at the public name. Only the empty
+        # private container a failed `rmdir` left behind is finished here (GH#41958).
+        result.update(finish_retired(store, plan))
         return result
     container = Path(plan["container"])
     if (container.parent != path.parent
