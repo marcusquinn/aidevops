@@ -255,6 +255,67 @@ test("inherited ownership requires matching generation evidence", async () => {
   }
 });
 
+test("pre-edit checks both repositories and trusts configured offloaded worktrees", async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "pre-edit-workspace-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const workspace = join(root, "Git");
+  const session = join(workspace, "session");
+  const repo = join(workspace, "target");
+  const external = join(root, "external");
+  const base = join(root, "volume");
+  const linked = join(base, "linked");
+  const foreign = join(base, "foreign");
+  const config = join(root, "repos.json");
+  for (const dir of [session, repo, external]) {
+    mkdirSync(dir, { recursive: true });
+    git(dir, ["init", "--initial-branch=main"]);
+  }
+  for (const [dir, target] of [[repo, linked], [external, foreign]]) {
+    git(dir, ["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+      "commit", "--allow-empty", "-m", "fixture"]);
+    git(dir, ["worktree", "add", "-b", "bugfix/workspace", target]);
+  }
+
+  const overrides = {
+    HOME: root, AIDEVOPS_GIT_WORKSPACE_ROOT: workspace, AIDEVOPS_REPOS_JSON: config,
+    AIDEVOPS_WORKTREE_BASE_DIR: "", AIDEVOPS_WORKTREES_DIR: "",
+    WORKTREE_REGISTRY_DIR: join(root, "registry"),
+    WORKTREE_REGISTRY_DB: join(root, "registry", "owners.db"),
+    OPENCODE_PID: String(process.pid), OPENCODE_PID_START_IDENTITY: processStartIdentity(process.pid),
+    OPENCODE_SESSION_ID: "ses_workspace_fixture", FULL_LOOP_HEADLESS: "false",
+  };
+  const saved = Object.keys(overrides).map(key => [key, process.env[key]]);
+  t.after(() => {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  Object.assign(process.env, overrides);
+  const tool = createTools(scriptsDir, () => "").aidevops_pre_edit_check;
+  const check = (workdir, directory = session) =>
+    tool.execute({ workdir }, { directory, sessionID: overrides.OPENCODE_SESSION_ID });
+  const assertTargetDenied = (output) => {
+    assert.match(output, /Pre-edit check exit 1:/);
+    assert.match(output, /BLOCKED/);
+    assert.match(output, /ACTION_REQUIRED=include_worktree_in_git_workspace/);
+    assert.match(output, /HINT: .*AIDEVOPS_GIT_WORKSPACE_ROOT.*worktree-helper\.sh/);
+  };
+  assertTargetDenied(await check(linked));
+  process.env.AIDEVOPS_WORKTREE_BASE_DIR = base;
+  assertTargetDenied(await check(foreign));
+  assert.match(await check(linked, external), /ACTION_REQUIRED=run_session_inside_git_workspace/);
+  const passed = /Pre-edit check PASSED \(exit 0\)/;
+  assert.match(await check(linked), passed);
+  delete process.env.AIDEVOPS_WORKTREE_BASE_DIR;
+  assert.match(await check(linked, repo), passed);
+  writeFileSync(config, JSON.stringify({ worktree_base_dir: base }));
+  assert.match(await check(linked), passed);
+  rmSync(config);
+  symlinkSync(base, join(workspace, "_worktrees"), "dir");
+  assert.match(await check(linked), passed);
+});
+
 test("pre-edit tool validates the explicitly targeted Git worktree", async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "t27909-pre-edit-tool-")));
   const repo = join(root, "repo");
