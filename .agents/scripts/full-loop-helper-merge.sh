@@ -384,6 +384,49 @@ _merge_linked_cross_repo_references() {
 	return 0
 }
 
+# #aidevops:trust-boundary Never infer leaf status from missing labels, a PR
+# returned by the issues endpoint, or a redirect to a transferred issue.
+_merge_close_nondefault_leaf() {
+	local repo="$1" issue="$2" metadata="" labels=""
+	metadata=$(_flm_gh_read gh api "repos/${repo}/issues/${issue}") || return 1
+	jq -e --arg repo "$repo" --argjson issue "$issue" '
+		.number == $issue and .pull_request == null
+		and (.repository_url | endswith("/repos/" + $repo))
+		and (.labels | type == "array" and all(.[]; .name | type == "string" and length > 0))
+	' <<<"$metadata" >/dev/null || return 1
+	if jq -e 'any(.labels[]; (.name | ascii_downcase) == "parent-task")' <<<"$metadata" >/dev/null; then
+		return 0
+	fi
+	if jq -e '.state == "open"' <<<"$metadata" >/dev/null; then
+		_gh_with_timeout write gh issue close "$issue" --repo "$repo" --reason completed >&2 || return 1
+	else
+		jq -e '.state == "closed" and .state_reason == "completed"' <<<"$metadata" >/dev/null || return 0
+	fi
+	labels=$(jq -r '.labels[].name' <<<"$metadata") || return 1
+	clear_terminal_issue_dispatch_labels "$issue" "$repo" nondefault-merge "$labels" true >&2 || return 1
+	set_issue_status "$issue" "$repo" "done" >&2 || return 1
+	printf '%s\n' "$issue"
+	return 0
+}
+
+_merge_nondefault_closing_issues() {
+	local repo="$1" result="$2" base="" default="" body="" targets="" issue=""
+	base=$(jq -r '.data.repository.pullRequest.baseRefName | strings' <<<"$result") || return 1
+	default=$(jq -r '.data.repository.defaultBranchRef.name | strings' <<<"$result") || return 1
+	[[ -n "$base" && -n "$default" && "$base" != "$default" ]] || return 0
+	body=$(jq -er '.data.repository.pullRequest.body | strings' <<<"$result") || return 1
+	# shellcheck source=./gh-closing-reference-lib.sh
+	source "${SCRIPT_DIR}/gh-closing-reference-lib.sh" || return 1
+	# shellcheck source=./shared-dispatch-label-cleanup.sh
+	source "${SCRIPT_DIR}/shared-dispatch-label-cleanup.sh" || return 1
+	targets=$(_gh_nondefault_closing_issues "$repo" "$base" "$default" "$body") || return 1
+	while IFS= read -r issue; do
+		[[ "$issue" =~ ^[1-9][0-9]*$ ]] || continue
+		_merge_close_nondefault_leaf "$repo" "$issue" || return 1
+	done <<<"$targets"
+	return 0
+}
+
 # Return every repository-bound issue that GitHub confirms this merged PR
 # closed. A truncated, internally inconsistent, or not-yet-closed connection is
 # ambiguous and fails closed so callers perform no partial reconciliation.
@@ -398,9 +441,9 @@ _merge_confirmed_closing_issue_numbers() {
 	result=$(_flm_gh_read gh api graphql -f query='
 query($owner:String!,$name:String!,$number:Int!) {
   repository(owner:$owner,name:$name) {
-    nameWithOwner
+    nameWithOwner defaultBranchRef { name }
     pullRequest(number:$number) {
-      state merged
+      state merged baseRefName body
       closingIssuesReferences(first:100) {
         totalCount pageInfo { hasNextPage }
         nodes { number state repository { nameWithOwner } }
@@ -415,8 +458,13 @@ query($owner:String!,$name:String!,$number:Int!) {
         and $r.pullRequest.state == "MERGED" and $r.pullRequest.merged == true
         and (($refs.totalCount | type) == "number" and $refs.totalCount <= 100)
         and $refs.pageInfo.hasNextPage == false
+        and ($refs.nodes | type == "array")
         and (($refs.nodes | length) == $refs.totalCount)
         and all($refs.nodes[]; .repository.nameWithOwner == $repo and .state == "CLOSED")' >/dev/null 2>&1 || return 1
+	if jq -e '.data.repository.pullRequest.closingIssuesReferences.totalCount == 0' <<<"$result" >/dev/null; then
+		_merge_nondefault_closing_issues "$repo" "$result" || return 1
+		return 0
+	fi
 	printf '%s' "$result" | jq -r '.data.repository.pullRequest.closingIssuesReferences.nodes[]?.number' 2>/dev/null || return 1
 	return 0
 }

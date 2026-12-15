@@ -334,6 +334,29 @@ _hrw_continued_merged_terminal_complete() {
 	return $?
 }
 
+# #aidevops:trust-boundary Never replace a foreign or unreadable connection
+# with prose. Resolve the live default only for an explicitly empty array.
+_hrw_merged_pr_closes_issue() {
+	local pr_json="$1" repo="$2" issue="$3" base="" default="" body="" targets=""
+	jq -e '.state == "MERGED" and .mergedAt != null and (.closingIssuesReferences | type == "array")' \
+		<<<"$pr_json" >/dev/null || return 1
+	if jq -e --argjson issue "$issue" --arg repo "$repo" '
+		any(.closingIssuesReferences[]; .number == $issue
+			and ((.repository.owner.login + "/" + .repository.name) | ascii_downcase) == ($repo | ascii_downcase))' \
+		<<<"$pr_json" >/dev/null; then
+		return 0
+	fi
+	base=$(jq -er 'select(.closingIssuesReferences == []) | .baseRefName | strings | select(length > 0)' <<<"$pr_json") || return 1
+	body=$(jq -er '.body | strings' <<<"$pr_json") || return 1
+	_hrw_gh_api_read "repos/${repo}" || return 1
+	default=$(jq -er '.default_branch | strings | select(length > 0)' <<<"$_HRW_GH_READ_OUT") || return 1
+	# shellcheck source=./gh-closing-reference-lib.sh
+	source "${BASH_SOURCE[0]%/*}/gh-closing-reference-lib.sh" || return 1
+	targets=$(_gh_nondefault_closing_issues "$repo" "$base" "$default" "$body") || return 1
+	grep -Fxq -- "$issue" <<<"$targets" || return 1
+	return 0
+}
+
 _hrw_merged_terminal_complete() {
 	local session_key="$1"
 	local work_dir="$2"
@@ -375,9 +398,9 @@ _hrw_merged_terminal_complete() {
 	# Bypass cached views and revalidate actual closing references, repository,
 	# branch and head rather than trusting a search match or a prose summary.
 	_hrw_gh_read_with_deferral _hrw_gh_pr_view_uncached pr view "$pr_number" --repo "$repo_slug" \
-		--json number,state,mergedAt,mergeCommit,headRefOid,headRefName,headRepository,headRepositoryOwner,closingIssuesReferences || return 1
+		--json number,state,mergedAt,mergeCommit,headRefOid,headRefName,headRepository,headRepositoryOwner,closingIssuesReferences,baseRefName,body || return 1
 	pr_json="$_HRW_GH_READ_OUT"
-	jq -e --argjson pr "$pr_number" --argjson issue "$issue_number" \
+	jq -e --argjson pr "$pr_number" \
 		--arg repo "$repo_slug" --arg branch "$branch" --arg head "$head" \
 		--arg separator / --arg string_type string --argjson started "$started" --arg mode "$mode" '
 		.number == $pr and .state == "MERGED"
@@ -388,9 +411,8 @@ _hrw_merged_terminal_complete() {
 		and (.mergeCommit.oid | type == $string_type and test("^[0-9a-f]{40}$"))
 		and .headRefOid == $head and .headRefName == $branch
 		and ([.headRepositoryOwner.login, .headRepository.name] | join($separator) | ascii_downcase) == ($repo | ascii_downcase)
-		and any(.closingIssuesReferences[]?; .number == $issue
-			and ([.repository.owner.login, .repository.name] | join($separator) | ascii_downcase) == ($repo | ascii_downcase))
 	' <<<"$pr_json" >/dev/null 2>&1 || return 1
+	_hrw_merged_pr_closes_issue "$pr_json" "$repo_slug" "$issue_number" || return 1
 	# Own-attempt receipts must be fresh for this attempt. For a continuation,
 	# retain the same runtime owner's finalized receipt, fresh for the actual
 	# merge; revalidate live issue/PR/head evidence in every new attempt. Never
@@ -661,12 +683,8 @@ _hrw_already_delivered_terminal_complete() {
 		[[ "$pr_number" =~ ^[1-9][0-9]*$ ]] || continue
 		_HRW_PR_LESS_REJECTION="candidate_evidence_unavailable"
 		pr_json=$(gh pr view "$pr_number" --repo "$repo_slug" \
-			--json state,mergedAt,closingIssuesReferences 2>/dev/null) || continue
-		jq -e --argjson issue "$issue_number" --arg repo "$repo_slug" \
-			'.state == "MERGED" and .mergedAt != null
-			and any(.closingIssuesReferences[]?; .number == $issue
-				and ((.repository.owner.login + "/" + .repository.name) | ascii_downcase) == ($repo | ascii_downcase))' \
-			<<<"$pr_json" >/dev/null 2>&1 || {
+			--json state,mergedAt,closingIssuesReferences,baseRefName,body 2>/dev/null) || continue
+		_hrw_merged_pr_closes_issue "$pr_json" "$repo_slug" "$issue_number" || {
 			_hrw_scoped_delivery_terminal_complete "$work_dir" "$issue_number" "$repo_slug" "$pr_number" "$issue_json" && return 0
 			# Do not lose a concrete receipt/local-work rejection when another
 			# search candidate later becomes unreadable. Retain one bounded reason.

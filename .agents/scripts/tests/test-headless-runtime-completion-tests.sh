@@ -82,6 +82,7 @@ run_worker_no_output_classification_tests() {
 	test_negated_blocked_signals
 	test_worker_produced_output_no_commits_returns_noop
 	test_worker_produced_output_manual_issue_no_commits_returns_noop
+	test_nondefault_merged_proof
 	test_pr_less_rejection_evidence
 	test_terminal_probe_dedupes_issue_and_remote_reads
 	test_signal_less_exit_after_own_pr_handoff
@@ -593,6 +594,7 @@ _pr_less_rejection_fixture_gh() {
 		}
 		printf '%s\n' '{"state":"closed","state_reason":"completed","author_association":"OWNER","updated_at":"fixture","body":"Already delivered by #42"}'
 		;;
+	"api repos/owner/repo") printf '%s\n' '{"default_branch":"main"}' ;;
 	"pr list"*)
 		if [[ "$request" == *--head* ]]; then
 			printf '0\n'
@@ -607,6 +609,8 @@ _pr_less_rejection_fixture_gh() {
 		[[ "$request" != 'pr view 43 '* ]] || return 1
 		if [[ "$shape" == valid_closing ]]; then
 			printf '%s\n' '{"state":"MERGED","mergedAt":"fixture","closingIssuesReferences":[{"number":456,"repository":{"name":"repo","owner":{"login":"owner"}}}]}'
+		elif [[ "$shape" == nondefault_closing ]]; then
+			printf '%s\n' '{"state":"MERGED","mergedAt":"fixture","closingIssuesReferences":[],"baseRefName":"data","body":"Resolves #456"}'
 		else
 			printf '%s\n' '{"state":"MERGED","mergedAt":"fixture","closingIssuesReferences":[]}'
 		fi
@@ -729,9 +733,31 @@ _pr_less_rejection_fixture_evidence() {
 
 # GH#36100: exit 0 and a closed issue citing an older PR are not proof. Exercise
 # candidate discovery separately from receipt validation, through final metrics.
+test_nondefault_merged_proof() {
+	local base body pr result=0
+	if ! (
+		_hrw_gh_api_read() { _HRW_GH_READ_OUT='{"default_branch":"main"}'; return 0; }
+		for base in data main; do
+			for body in 'Fixes Owner/Repo#456' 'For #456' 'Ref #456' 'Not resolves #456' \
+				'Closes foreign/repo#456' 'Fixes #4567' $'```\nResolves #456\n```' '<!-- Closes #456 -->'; do
+				pr=$(jq -cn --arg base "$base" --arg body "$body" \
+					'{state:"MERGED",mergedAt:"fixture",closingIssuesReferences:[],baseRefName:$base,body:$body}')
+				if [[ "$base" == data && "$body" == 'Fixes Owner/Repo#456' ]]; then
+					_hrw_merged_pr_closes_issue "$pr" owner/repo 456 || exit 1
+				elif _hrw_merged_pr_closes_issue "$pr" owner/repo 456; then
+					exit 1
+				fi
+			done
+		done
+		exit 0
+	); then result=1; fi
+	print_result "merged proof requires explicit same-repo non-default closure" "$result"
+	return 0
+}
+
 test_pr_less_rejection_evidence() {
 	local shape expected evidence result
-	for shape in no_candidate issue_api deferred_rc75 deferred_403 search_api candidate_api missing_attempt missing_receipt invalid_receipt stale_receipt multiple_candidates dirty ahead blob_mismatch valid_scope valid_closing; do
+	for shape in no_candidate issue_api deferred_rc75 deferred_403 search_api candidate_api missing_attempt missing_receipt invalid_receipt stale_receipt multiple_candidates dirty ahead blob_mismatch valid_scope valid_closing nondefault_closing; do
 		case "$shape" in
 		deferred_rc75 | deferred_403) expected=deferred ;;
 		no_candidate) expected=no_merged_pr_candidate ;;
@@ -744,7 +770,7 @@ test_pr_less_rejection_evidence() {
 		dirty) expected=unpublished_worktree_changes ;;
 		ahead) expected=unpublished_local_commits ;;
 		blob_mismatch) expected=scoped_default_blob_mismatch ;;
-		valid_scope | valid_closing) expected=success ;;
+		valid_scope | valid_closing | nondefault_closing) expected=success ;;
 		esac
 		evidence=$(_pr_less_rejection_fixture_evidence "$shape")
 		result=1

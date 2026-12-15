@@ -552,11 +552,22 @@ _gh_drop_closing_pull_request_refs() {
 	return 0
 }
 
+# #aidevops:trust-boundary Only standalone local declarations can substitute
+# for GitHub's empty connection on a verified non-default base.
+_gh_nondefault_closing_issues() {
+	local repo="$1" base="$2" default="$3" body="$4"
+	[[ -n "$base" && -n "$default" && "$base" != "$default" ]] || return 0
+	_gh_target_slug_valid "$repo" || return 1
+	_gh_pr_body_explicit_issues "$body" "$repo" || return 1
+	return 0
+}
+
 # Shared with Pulse explicit association. Output is empty, one issue, or a
 # sorted ambiguous candidate set (including the sentinel "ambiguous").
+# With a repository argument, select closing declarations instead of For/Ref.
 _gh_pr_body_explicit_issues() {
-	local body_text="$1"
-	printf '%s\n' "$body_text" | awk '
+	local body_text="$1" closing_repo="${2:-}"
+	printf '%s\n' "$body_text" | awk -v repo="$closing_repo" '
 		/^[[:space:]]*(```|~~~)/ {
 			fence_line = $0
 			sub(/^[[:space:]]*/, "", fence_line)
@@ -596,6 +607,16 @@ _gh_pr_body_explicit_issues() {
 			next
 		}
 		secondary || /^[[:space:]]*>/ || /^([ ]{4}|\t)/ { next }
+		repo != "" {
+			line = tolower($0)
+			if (!sub(/^ *([-*+] +)?(resolves|closes|fixes):?[ \t]+/, "", line)) next
+			if (index(line, tolower(repo) "#") == 1) line = substr(line, length(repo) + 1)
+			if (line !~ /^#[1-9][0-9]*[.!]?[[:space:]]*$/) next
+			line = substr(line, 2)
+			sub(/[^0-9].*$/, "", line)
+			print line
+			next
+		}
 		{
 			line = tolower($0)
 			if (line !~ /^[[:space:]]*(for|ref)[:[:space:]]+#[1-9][0-9]*([^[:alnum:]_]|$)/) next

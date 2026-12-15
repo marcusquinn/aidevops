@@ -964,9 +964,49 @@ test_local_admission_gate_failure_reports_retry_deadline() {
 	return 0
 }
 
+_test_nondefault_closeout() (
+	local SCRIPT_DIR="$1" log="${TEST_ROOT}/closeout" base=data
+	local LOGFILE="${TEST_ROOT}/dispatch.log"
+	# shellcheck source=../full-loop-helper-merge.sh
+	source "${SCRIPT_DIR}/full-loop-helper-merge.sh"
+	_flm_gh_read() {
+		local endpoint="$3"
+		if [[ "$endpoint" == graphql ]]; then
+			jq -cn --arg base "$base" '{data:{repository:{nameWithOwner:"a/b",defaultBranchRef:{name:"main"},
+				pullRequest:{state:"MERGED",merged:true,baseRefName:$base,
+				body:"Resolves #1\nCloses A/B#2\nFixes #3\nNot fixes #4\nResolves x/b#5\n~~~\nCloses #6\n~~~\nRef #7",
+				closingIssuesReferences:{nodes:[],totalCount:0,pageInfo:{hasNextPage:false}}}}}}'
+		else
+			jq -cn --argjson n "${endpoint##*/}" '{number:$n,state:"open",repository_url:"https://api.github.com/repos/a/b",
+				labels:[{name:(if $n == 3 then "parent-task" else "auto-dispatch" end)}]}'
+		fi
+		return 0
+	}
+	gh() { printf '%s\n' "$*" >>"$log"; return 0; }
+	_gh_with_timeout() { shift; "$@" || return 1; return 0; }
+	set_issue_status() { gh status "$@"; return 0; }
+	reconcile_dependants_after_verified_closure() { gh reconcile "$@"; return 0; }
+	print_info() { return 0; }
+	_merge_reconcile_closing_issues 42 a/b || return 1
+	base=main
+	_merge_reconcile_closing_issues 42 a/b || return 1
+	[[ "$(wc -l <"$log")" -eq 8 ]] || return 1
+	local n
+	for n in 1 2; do
+		grep -Fxq "issue close $n --repo a/b --reason completed" "$log" || return 1
+		grep -Fxq "issue edit $n --repo a/b --remove-label auto-dispatch" "$log" || return 1
+		grep -Fxq "status $n a/b done" "$log" || return 1
+		grep -Fxq "reconcile a/b $n" "$log" || return 1
+	done
+	return 0
+)
+
 test_post_verification_read_admission_window() {
 	local scripts_dir="" result=0
 	scripts_dir="$(cd "${SCRIPT_DIR}/.." && pwd)"
+	_test_nondefault_closeout "$scripts_dir" || result=1
+	print_result "non-default closeout: only explicit local leaves close and reconcile" "$result"
+	result=0
 	# GH#38535: keep the production source state. shared-gh-wrappers.sh assigns
 	# the generic 15s read default while sourcing, which shadowed the merge 60s
 	# fallback; unsetting it here previously hid that production failure.
