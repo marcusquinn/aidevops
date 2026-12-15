@@ -6,7 +6,7 @@ Deleting a large worktree unlinks every entry; a dependency-heavy tree holds
 about 424k of them and took about 90 s per removal, so a reclaim pass retired
 only a few trees per budget (GH#41612). A tree that passed the removal-time
 re-check is instead renamed into ``<worktree-base>/.reclaim-trash/`` (one
-rename in the same directory, so the same filesystem) and deregistered from
+same-filesystem rename, including for nested trees) and deregistered from
 Git. The reaper deletes trash entries later, outside the cleanup lock and pass
 budget, at low priority.
 
@@ -18,17 +18,27 @@ period (default 48 h), counted from the later of mtime and ctime: the rename
 itself sets ctime, so an entry is never reapable before its stamp. Within the
 grace period one ``rename`` back recovers the files; the dropped Git
 administration is re-created with ``git worktree add``.
+
+For an idle linked outer tree held by pre-GH#43004 trash, run
+``worktree-trash-reap.py --base-dir BASE --recover-nested
+BASE/OUTER/.reclaim-trash/ENTRY --recovery-dir PRIVATE`` once per entry.
+Use an existing, owner-only directory outside BASE on the same filesystem.
+This only relocates an untracked, unguarded tree with a stale same-repository
+Git link. Keep the printed recovery path; it is NOT automatically reaped.
+Retry normal retirement afterwards. Leave ambiguous entries for inspection.
 """
 
 from __future__ import annotations
 
 import argparse
+from contextlib import suppress
 import fcntl
 import json
 import os
 from pathlib import Path
 import secrets
 import shutil
+import stat
 import subprocess  # nosec B404 -- fixed rm invocation only.
 import sys
 import time
@@ -61,22 +71,58 @@ def trash_root(base: Path) -> Path:
     return base / TRASH_NAME
 
 
+def _configured_base() -> Path:
+    return Path(os.environ.get("AIDEVOPS_WORKTREE_BASE_DIR") or
+                Path.home() / "Git" / "_worktrees").expanduser()
+
+
 def trash_entry(path: Path, generation_id: str) -> Path:
-    """The deterministic trash entry a generation's tree is renamed to."""
-    return trash_root(path.parent) / f"{path.name}.{generation_id}"
+    """Derive the same name even after the source has been renamed away."""
+    base = _configured_base()
+    if not path.parent.is_relative_to(base):
+        base = path.parent  # Standalone trees outside the managed base.
+    return trash_root(base) / f"{path.name}.{generation_id}"
+
+
+def _present(path: Path) -> bool:
+    """Unlike lexists, propagate permission and IO errors to the refusal path."""
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def _require_plain_base(base: Path) -> None:
+    """Refuse a worktree at any depth, including linked (.git file) trees."""
+    if not base.is_absolute() or is_trash(base) or base.resolve(strict=True) != base:
+        raise ValueError("unsafe-trash-base")
+    if any(_present(parent / ".git") for parent in (base, *base.parents)):
+        raise ValueError("trash-base-inside-worktree")
+
+
+def _safe_root(root: Path) -> bool:
+    return (stat.S_ISDIR(root.lstat().st_mode) and not _present(root / ".git")
+            and root.stat().st_dev == root.parent.stat().st_dev)
+
+
+def require_trash_destination(path: Path, target: Path) -> None:
+    """Check before creating either the pending guard or the trash directory."""
+    root = target.parent
+    base = root.parent
+    _require_plain_base(base)
+    if path.parent.resolve(strict=True) != path.parent or is_trash(path):
+        raise ValueError("unsafe-trash-source")
+    source = path.lstat()
+    if not stat.S_ISDIR(source.st_mode) or source.st_dev != base.stat().st_dev:
+        raise ValueError("invalid-trash-source-or-device")
+    if _present(root) and not _safe_root(root):
+        raise ValueError("unsafe-trash-root")
 
 
 def is_trash(path: Path) -> bool:
     """True for the trash directory or anything inside it."""
     return TRASH_NAME in path.parts
-
-
-def _real_directory(path: Path) -> bool:
-    return path.is_dir() and not path.is_symlink()
-
-
-def _valid_generation(generation_id: str) -> bool:
-    return bool(generation_id) and "/" not in generation_id and generation_id not in (".", "..")
 
 
 def _stamp(path: Path, target: Path) -> bool:
@@ -85,39 +131,12 @@ def _stamp(path: Path, target: Path) -> bool:
     ``rename`` keeps the source's old mtime, so an unstamped entry could be
     reaped by the next reaper run. Failing closed restores the source path.
     """
-    try:
+    with suppress(OSError):
         os.utime(target, follow_symlinks=False)
         return True
-    except OSError:
-        pass
-    try:
+    with suppress(OSError):
         os.rename(target, path)
-    except OSError:
-        pass
     return False
-
-
-def _trash_target(path: Path, generation_id: str | None) -> Path | None:
-    """The entry ``path`` would become, or None for a refused source/name."""
-    refused = (path.is_symlink() or not path.is_dir() or is_trash(path)
-               or (generation_id is not None and not _valid_generation(generation_id)))
-    if refused:
-        return None
-    if generation_id is not None:
-        return trash_entry(path, generation_id)
-    return trash_root(path.parent) / f"{path.name}.{secrets.token_hex(6)}"
-
-
-def _rename_into(path: Path, target: Path) -> bool:
-    """Rename ``path`` to ``target`` inside a real, private trash directory."""
-    try:
-        target.parent.mkdir(mode=0o700, exist_ok=True)
-        if not _real_directory(target.parent) or os.path.lexists(target):
-            return False
-        os.rename(path, target)
-    except OSError:
-        return False
-    return True
 
 
 def move_to_trash(path: Path, generation_id: str | None = None) -> Path | None:
@@ -129,8 +148,17 @@ def move_to_trash(path: Path, generation_id: str | None = None) -> Path | None:
     inside a cleanup pass. ``generation_id`` names the entry deterministically
     (``<name>.<generation_id>``); otherwise a random suffix is used.
     """
-    target = _trash_target(path, generation_id)
-    if target is None or not _rename_into(path, target):
+    suffix = secrets.token_hex(6) if generation_id is None else generation_id
+    if suffix in ("", ".", "..") or "/" in suffix:
+        return None
+    try:
+        target = trash_entry(path, suffix)
+        require_trash_destination(path, target)
+        target.parent.mkdir(mode=0o700, exist_ok=True)
+        if not _safe_root(target.parent) or _present(target):
+            return None
+        os.rename(path, target)
+    except (OSError, ValueError):
         return None
     return target if _stamp(path, target) else None
 
@@ -145,16 +173,11 @@ def _free_bytes(path: Path) -> int | None:
 
 def _delete(entry: Path) -> bool:
     """Delete one trash entry without following symlinks out of the trash."""
-    if entry.is_symlink() or not entry.is_dir():
-        try:
-            entry.unlink()
-        except FileNotFoundError:
-            pass
-        except OSError:
-            return False
-        return True
-    rm = shutil.which("rm") or "/bin/rm"
     try:
+        if entry.is_symlink() or not entry.is_dir():
+            entry.unlink(missing_ok=True)
+            return True
+        rm = shutil.which("rm") or "/bin/rm"
         # rm -rf removes symlinks themselves and never descends through them.
         subprocess.run([rm, "-rf", "--", str(entry)],  # nosec B603 -- argv, no shell.
                        check=False, capture_output=True)
@@ -248,12 +271,13 @@ def reap(base: Path, *, budget_seconds: int = 0,
                 "deferred_grace": counts["deferred_grace"], "grace_seconds": grace_seconds,
                 "freed_bytes": freed, "budget_exhausted": unreached > 0}
 
-    if not base.is_absolute() or not _real_directory(root):
-        return receipt("no-trash")
     deadline = time.monotonic() + budget_seconds if budget_seconds > 0 else None
     try:
-        descriptor = os.open(root, os.O_RDONLY)
-    except OSError:
+        _require_plain_base(base)
+        if not _safe_root(root):
+            return receipt("no-trash")
+        descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except (OSError, ValueError):
         return receipt("no-trash")
     try:
         try:
@@ -283,11 +307,22 @@ def reap(base: Path, *, budget_seconds: int = 0,
     return receipt("held")
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Delete reclaim trash entries.")
-    default_base = Path(os.environ.get("AIDEVOPS_WORKTREE_BASE_DIR",
-                                       Path.home() / "Git" / "_worktrees"))
-    parser.add_argument("--base-dir", type=Path, default=default_base)
+def _recovery_command(arguments: argparse.Namespace) -> int:
+    from .retirement_trash import recover_nested
+
+    try:
+        saved = recover_nested(arguments.base_dir, arguments.recover_nested,
+                               arguments.recovery_dir)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(json.dumps({"schema": SCHEMA, "recovered": False, "reason": str(error)}))
+        return 3
+    print(json.dumps({"schema": SCHEMA, "recovered": True, "saved": str(saved)}))
+    return 0
+
+
+def _arguments(argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--base-dir", type=Path, default=_configured_base())
     parser.add_argument("--budget-seconds", type=int, default=0,
                         help="0 means no limit")
     parser.add_argument("--grace-seconds", type=int, default=None,
@@ -295,12 +330,27 @@ def main(argv: list[str] | None = None) -> int:
                              f"(default ${GRACE_ENVIRONMENT} or "
                              f"{DEFAULT_GRACE_SECONDS}; 0 reaps everything)")
     add_arguments(parser)
-    parser.add_argument("--retire", type=Path, default=None,
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--recover-nested", type=Path, metavar="ENTRY",
+                        help="move one stale nested entry to private storage, never delete")
+    parser.add_argument("--recovery-dir", type=Path, help="private directory outside the base")
+    action.add_argument("--retire", type=Path, default=None,
                         help="rename one verified worktree into the trash and "
                              "drop its Git registration (a failed drop is "
                              "completed by the caller's metadata prune); "
                              "exit 0 retired, 3 not retired")
     arguments = parser.parse_args(argv)
+    if bool(arguments.recover_nested) != bool(arguments.recovery_dir):
+        parser.error("--recover-nested and --recovery-dir must be used together")
+    if arguments.grace_seconds is not None and arguments.grace_seconds < 0:
+        parser.error("--grace-seconds must be 0 or more")
+    return arguments
+
+
+def main(argv: list[str] | None = None) -> int:
+    arguments = _arguments(argv)
+    if arguments.recover_nested:
+        return _recovery_command(arguments)
     if arguments.retire is not None:
         from worker_lifecycle.worktree_git import retire_verified
         retired, reason = retire_verified(arguments.retire.absolute())
@@ -309,12 +359,8 @@ def main(argv: list[str] | None = None) -> int:
     grace = arguments.grace_seconds
     if grace is None:
         grace = grace_from_environment()
-    if grace < 0:
-        parser.error("--grace-seconds must be 0 or more")
-    try:
+    with suppress(OSError):
         os.nice(REAPER_NICENESS)
-    except OSError:
-        pass
     base = arguments.base_dir.absolute()
     policy = build_policy(arguments.pressure_probe_lib, base,
                           arguments.pressure_grace_seconds, grace)
