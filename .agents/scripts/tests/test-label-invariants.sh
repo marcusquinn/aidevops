@@ -389,6 +389,9 @@ export PULSE_QUEUED_SCAN_LIMIT=100
 #   #21: status:blocked + hold-for-review → needs-maintainer-input (GH#38821)
 #   #22: hold + needs-ai-recovery re-queued after the hold → heal to needs-maintainer-input
 #   #23: same, but a terminal-blocker comment followed the hold → left alone
+#   #25: status:available + needs-maintainer-input added after status:available → heal to status:blocked (GH#43008)
+#   #26: status:available + needs-maintainer-input added before status:available → strip stale companion (GH#43008)
+#   #27: status:available + needs-maintainer-input when events lookup fails → fail closed, no edit (GH#43008)
 OLD_ISO=$(date -u -d '-1 hour' '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null ||
 	TZ=UTC date -v-1H '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || echo "2026-04-13T00:00:00Z")
 NEW_ISO=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
@@ -423,6 +426,9 @@ ISSUES_JSON=$(
 	{"number":22,"labels":[{"name":"status:blocked"},{"name":"hold-for-review"},{"name":"needs-ai-recovery"},{"name":"tier:standard"}],"createdAt":"${OLD_ISO}"},
 	{"number":23,"labels":[{"name":"status:blocked"},{"name":"hold-for-review"},{"name":"needs-ai-recovery"},{"name":"tier:standard"}],"createdAt":"${OLD_ISO}"},
 	{"number":24,"labels":[{"name":"status:available"},{"name":"needs-source-access"},{"name":"tier:standard"}],"createdAt":"${OLD_ISO}"},
+	{"number":25,"labels":[{"name":"status:available"},{"name":"needs-maintainer-input"},{"name":"tier:standard"}],"createdAt":"${OLD_ISO}"},
+	{"number":26,"labels":[{"name":"status:available"},{"name":"needs-maintainer-input"},{"name":"tier:standard"}],"createdAt":"${OLD_ISO}"},
+	{"number":27,"labels":[{"name":"status:available"},{"name":"needs-maintainer-input"},{"name":"tier:standard"}],"createdAt":"${OLD_ISO}"},
 	{"number":30,"labels":[{"name":"status:claimed"},{"name":"no-auto-dispatch"},{"name":"tier:standard"}],"assignees":[],"createdAt":"${IDLE_ISO}","updatedAt":"${IDLE_ISO}"},
 	{"number":31,"labels":[{"name":"status:claimed"},{"name":"tier:standard"}],"assignees":[{"login":"someone"}],"createdAt":"${IDLE_ISO}","updatedAt":"${IDLE_ISO}"},
 	{"number":32,"labels":[{"name":"status:in-progress"},{"name":"tier:standard"}],"assignees":[],"createdAt":"${IDLE_ISO}","updatedAt":"${IDLE_ISO}"},
@@ -470,6 +476,9 @@ case "$1" in
 		case "$*" in
 			*repos/test/repo/issues/22/events*) printf 'hold-for-review\t2026-11-17T15:58:00Z\nneeds-ai-recovery\t2026-11-17T16:18:00Z\n'; exit 0 ;;
 			*repos/test/repo/issues/23/events*) printf 'hold-for-review\t2026-11-17T15:58:00Z\nneeds-ai-recovery\t2026-11-17T16:18:00Z\n'; exit 0 ;;
+			*repos/test/repo/issues/25/events*) printf 'labeled:status:available\t2026-12-14T15:44:00Z\nlabeled:needs-maintainer-input\t2026-12-14T21:51:05Z\n'; exit 0 ;;
+			*repos/test/repo/issues/26/events*) printf 'labeled:needs-maintainer-input\t2026-12-14T15:00:00Z\nunlabeled:status:blocked\t2026-12-14T16:00:00Z\nlabeled:status:available\t2026-12-14T16:00:01Z\n'; exit 0 ;;
+			*repos/test/repo/issues/27/events*) exit 1 ;;
 			*repos/test/repo/issues/22/comments*) exit 0 ;;
 			*repos/test/repo/issues/23/comments*) echo 99; exit 0 ;;
 			*repos/test/repo/issues/35/comments*) exit 1 ;;
@@ -492,6 +501,9 @@ case "$1" in
 			repos/test/repo/issues/18) echo "status:blocked,tier:standard"; exit 0 ;;
 			repos/test/repo/issues/19) echo "status:available,needs-dependency,tier:standard"; exit 0 ;;
 			repos/test/repo/issues/24) echo "status:available,needs-source-access,tier:standard"; exit 0 ;;
+			repos/test/repo/issues/25) echo "status:available,needs-maintainer-input,tier:standard"; exit 0 ;;
+			repos/test/repo/issues/26) echo "status:available,needs-maintainer-input,tier:standard"; exit 0 ;;
+			repos/test/repo/issues/27) echo "status:available,needs-maintainer-input,tier:standard"; exit 0 ;;
 			repos/*/issues/[0-9]*) exit 1 ;;
 		esac
 		;;
@@ -687,12 +699,12 @@ if [[ -f "$COUNTER_FILE" ]]; then
 		print_result "counter triage_missing=1 (only #6 matches all criteria; non-task labels ignored)" 1 "(got: $triage_missing)"
 	fi
 
-	# GH#38360: #18 bare hold and #19 orphan companion; #20 is explained.
+	# GH#38360 + GH#43008: #18 bare hold, #19/#24/#26 orphan companions, #21/#22 hold-heal, #25 escalation heal; #20 explained, #27 fail-closed.
 	blocked_companion_fixed=$(jq -r '.blocked_companion_fixed' "$COUNTER_FILE" 2>/dev/null || echo 0)
-	if [[ "$blocked_companion_fixed" -eq 5 ]]; then
-		print_result "counter blocked_companion_fixed=5 (issues #18, #19, #21, #22, #24)" 0
+	if [[ "$blocked_companion_fixed" -eq 7 ]]; then
+		print_result "counter blocked_companion_fixed=7 (issues #18, #19, #21, #22, #24, #25, #26)" 0
 	else
-		print_result "counter blocked_companion_fixed=5 (issues #18, #19, #21, #22, #24)" 1 "(got: $blocked_companion_fixed)"
+		print_result "counter blocked_companion_fixed=7 (issues #18, #19, #21, #22, #24, #25, #26)" 1 "(got: $blocked_companion_fixed)"
 	fi
 fi
 
@@ -714,6 +726,24 @@ if [[ "$edit24" == *"--remove-label needs-source-access"* && "$edit24" != *"stat
 	print_result "reconciler removes an orphaned needs-source-access companion (GH#40680)" 0
 else
 	print_result "reconciler removes an orphaned needs-source-access companion (GH#40680)" 1 "(line: '$edit24')"
+fi
+edit25=$(grep "^issue edit 25 " "$GH_CALLS" | sed -n "1p")
+if [[ "$edit25" == *"--remove-label status:available"* && "$edit25" == *"--add-label status:blocked"* && "$edit25" != *"--remove-label needs-maintainer-input"* ]]; then
+	print_result "reconciler heals live needs-maintainer-input escalation on status:available to status:blocked (GH#43008)" 0
+else
+	print_result "reconciler heals live needs-maintainer-input escalation on status:available to status:blocked (GH#43008)" 1 "(line: '$edit25')"
+fi
+edit26=$(grep "^issue edit 26 " "$GH_CALLS" | sed -n "1p")
+if [[ "$edit26" == *"--remove-label needs-maintainer-input"* && "$edit26" != *"status:"* ]]; then
+	print_result "reconciler strips stale needs-maintainer-input predating status:available (GH#43008)" 0
+else
+	print_result "reconciler strips stale needs-maintainer-input predating status:available (GH#43008)" 1 "(line: '$edit26')"
+fi
+n27=$(count_edits_for 27)
+if [[ "$n27" -eq 0 ]]; then
+	print_result "reconciler fails closed on status:available + needs-maintainer-input when events lookup fails (GH#43008)" 0
+else
+	print_result "reconciler fails closed on status:available + needs-maintainer-input when events lookup fails (GH#43008)" 1 "(edit calls: #27=$n27)"
 fi
 edit21=$(grep "^issue edit 21 " "$GH_CALLS" | sed -n "1p")
 if [[ "$edit21" == *"--add-label needs-maintainer-input"* && "$edit21" != *"needs-ai-recovery"* ]]; then
