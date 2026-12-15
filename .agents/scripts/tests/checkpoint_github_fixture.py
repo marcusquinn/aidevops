@@ -50,7 +50,7 @@ def comments_request(args, data, state):
     state.write_text(json.dumps(data))
     if fail:
         sys.exit(1)
-    print(number)
+    print(added["created_at"] if args[-2:] == ["--jq", ".created_at"] else number)
 
 
 def read_response(args, data):
