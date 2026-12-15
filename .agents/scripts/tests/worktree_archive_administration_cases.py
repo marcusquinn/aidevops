@@ -340,6 +340,48 @@ class AdministrationCases:
             with self.assertRaisesRegex(ValueError, "^git_admin:symlink:branches$"):
                 administration_files(admin, admin, False)
 
+    def test_publisher_state_dir_ignored_only_for_valid_linked_runtime_files(self):
+        # GH#43003: detached release publisher IPC/log dirs are ignored fail-closed.
+        with tempfile.TemporaryDirectory() as temporary:
+            admin = Path(temporary)
+            pub = admin / "aidevops-publisher.Mj7BRX"
+            pub.mkdir()
+            for name in ("ready", "go", "abort", "stdout.log", "stderr.log", "vm-exit"):
+                (pub / name).write_text("fixture\n")
+            self.assertEqual(administration_files(admin, admin, True), {})
+            # Independent repository must still refuse.
+            with self.assertRaisesRegex(ValueError, r"^git_admin:unknown_entry:aidevops-publisher\.Mj7BRX$"):
+                administration_files(admin, admin, False)
+            # Unexpected child file fails closed.
+            extra = pub / "unexpected.txt"
+            extra.write_text("nope\n")
+            with self.assertRaisesRegex(ValueError, r"^git_admin:unknown_entry:aidevops-publisher\.Mj7BRX$"):
+                administration_files(admin, admin, True)
+            extra.unlink()
+            # Nested subdirectory fails closed.
+            nested = pub / "subdir"
+            nested.mkdir()
+            with self.assertRaisesRegex(ValueError, r"^git_admin:unknown_entry:aidevops-publisher\.Mj7BRX$"):
+                administration_files(admin, admin, True)
+            nested.rmdir()
+            # Symlinked child file fails closed.
+            (pub / "stdout.log").unlink()
+            (pub / "stdout.log").symlink_to(admin / "HEAD")
+            with self.assertRaisesRegex(ValueError, r"^git_admin:unknown_entry:aidevops-publisher\.Mj7BRX$"):
+                administration_files(admin, admin, True)
+            (pub / "stdout.log").unlink()
+            for child in list(pub.iterdir()):
+                child.unlink()
+            pub.rmdir()
+            # Regular file or symlink with matching name stays refused.
+            pub.write_text("not a dir\n")
+            with self.assertRaisesRegex(ValueError, r"^git_admin:unknown_entry:aidevops-publisher\.Mj7BRX$"):
+                administration_files(admin, admin, True)
+            pub.unlink()
+            pub.symlink_to(admin, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, r"^git_admin:symlink:aidevops-publisher\.Mj7BRX$"):
+                administration_files(admin, admin, True)
+
     def test_linked_sparse_checkout_state_is_preserved_and_bounded(self):
         with tempfile.TemporaryDirectory() as temporary:
             admin = Path(temporary)

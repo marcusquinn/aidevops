@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from worker_lifecycle import cleanup, journal_archive, wip_ref
+from worker_lifecycle import cleanup, journal_archive, retirement_queue, wip_ref
 from worker_lifecycle.reclaim import host, unowned
 from worker_lifecycle.retirement_queue import PassSteps, review_then_retire
 
@@ -71,6 +71,52 @@ class CursorContract(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             review_then_retire([{}, {}], float("inf"), steps, report)
         self.assertIn("flush", events)
+
+    def test_review_reserves_half_budget_for_retirements_when_queued(self):
+        # GH#43003: finite deadline yields review at 50% once queue is non-empty.
+        clock = [0.0]
+        retired = []
+
+        def monotonic():
+            return clock[0]
+
+        def examine(row):
+            if retirement_queue._REVIEWING.get():
+                clock[0] += 10.0
+                return {"status": "retirement-queued", "id": row["id"]}, "held"
+            clock[0] += 2.0
+            retired.append(row["id"])
+            return {"status": "retired", "id": row["id"]}, "retired"
+
+        steps = PassSteps(lambda row: None, examine, lambda row, result, kind: None)
+        report = {"examined": 0, "never_bound_authorized": 0}
+        rows = [{"id": n} for n in range(10)]
+        with patch.object(retirement_queue.time, "monotonic", side_effect=monotonic):
+            review_then_retire(rows, 100.0, steps, report)
+        self.assertEqual(report["examined"], 5)
+        self.assertEqual(report["retirement_queued"], 5)
+        self.assertEqual(report["retirement_deferred"], 0)
+        self.assertEqual(retired, [0, 1, 2, 3, 4])
+
+    def test_hold_only_review_keeps_full_budget_when_queue_empty(self):
+        # GH#43003: empty queue continues reviewing up to the full deadline.
+        clock = [0.0]
+
+        def monotonic():
+            return clock[0]
+
+        def examine(row):
+            clock[0] += 10.0
+            return {"status": "held", "id": row["id"]}, "held"
+
+        steps = PassSteps(lambda row: None, examine, lambda row, result, kind: None)
+        report = {"examined": 0, "never_bound_authorized": 0}
+        rows = [{"id": n} for n in range(12)]
+        with patch.object(retirement_queue.time, "monotonic", side_effect=monotonic):
+            review_then_retire(rows, 100.0, steps, report)
+        self.assertEqual(report["examined"], 10)
+        self.assertEqual(report["retirement_queued"], 0)
+        self.assertEqual(report["retirement_deferred"], 0)
 
 
 class AdmitIndexContract(unittest.TestCase):
