@@ -48,6 +48,8 @@ _opencode_archive_migrate_filter() {
 	case "$table" in
 	session | session_v2) printf 'id IN (%s)\n' "$subq" ;;
 	project) printf 'id IN (SELECT project_id FROM src.%s WHERE id IN (%s))\n' "$sess_table" "$subq" ;;
+	blob) printf 'hash IN (SELECT hash FROM src.blob_ref WHERE session_id IN (%s))\n' "$subq" ;;
+	codemode_repl_blob) printf 'hash IN (SELECT hash FROM src.codemode_repl_blob_ref WHERE session_id IN (%s))\n' "$subq" ;;
 	*)
 		if grep -Fxq session_id <<<"$cols"; then
 			printf 'session_id IN (%s)\n' "$subq"
@@ -118,18 +120,21 @@ opencode_archive_migrate() {
 	return $?
 }
 
-# _opencode_archive_migrate_missing_projects <legacy> <months>
-# Prints source project ids absent from every segment (identity, not counts).
-_opencode_archive_migrate_missing_projects() {
+# _opencode_archive_migrate_missing_keys <legacy> <months> <table> <key-col>
+# Prints source keys absent from every segment (identity, not counts), for
+# shared parent/content-addressed tables that may repeat across monthly files.
+_opencode_archive_migrate_missing_keys() {
 	local legacy="$1"
 	local months="$2"
+	local table="$3"
+	local key_col="$4"
 	local month seg have="" ids=""
 	for month in $months; do
 		seg=$(opencode_archive_segment_path "$legacy" "$month")
-		ids=$(sqlite3 -readonly "$seg" "SELECT id FROM project;") || return 1
+		ids=$(sqlite3 -readonly "$seg" "SELECT \"${key_col}\" FROM \"${table}\";") || return 1
 		have="${have}${ids}"$'\n'
 	done
-	comm -23 <(sqlite3 -readonly "$legacy" "SELECT id FROM project;" | LC_ALL=C sort -u) <(printf '%s' "$have" | LC_ALL=C sort -u)
+	comm -23 <(sqlite3 -readonly "$legacy" "SELECT \"${key_col}\" FROM \"${table}\";" | LC_ALL=C sort -u) <(printf '%s' "$have" | LC_ALL=C sort -u)
 	return 0
 }
 
@@ -206,9 +211,15 @@ _opencode_archive_migrate_locked() (
 			dst_n=$((dst_n + seg_n))
 		done
 		if [[ "$table" == project ]]; then
-			missing=$(_opencode_archive_migrate_missing_projects "$legacy" "$months") || return 1
+			missing=$(_opencode_archive_migrate_missing_keys "$legacy" "$months" project id) || return 1
 			[[ -z "$missing" ]] || {
 				printf 'migrate: project rows missing from segments; original kept\n' >&2
+				return 1
+			}
+		elif [[ "$table" == blob || "$table" == codemode_repl_blob ]]; then
+			missing=$(_opencode_archive_migrate_missing_keys "$legacy" "$months" "$table" hash) || return 1
+			[[ -z "$missing" ]] || {
+				printf 'migrate: %s rows missing from segments; original kept\n' "$table" >&2
 				return 1
 			}
 		elif ((dst_n != src_n)); then

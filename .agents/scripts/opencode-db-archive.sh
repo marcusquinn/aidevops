@@ -395,7 +395,6 @@ source "${_oda_dir}/opencode-db-archive-adapt.sh"
 # shellcheck disable=SC1091 # sibling module resolved via the entry point directory
 source "${_oda_dir}/opencode-db-archive-schema.sh"
 
-
 _validate_nonnegative_integer() {
 	local value="$1"
 	local option_name="$2"
@@ -876,7 +875,8 @@ cmd_archive() {
 	local has_message_table=0 has_part_table=0 has_todo_table=0 has_session_share_table=0
 	local has_session_message_table=0 has_session_input_table=0
 	local has_session_context_epoch_table=0 has_event_sequence_table=0 has_event_table=0
-	local inbox_session_tables=""
+	local has_blob_table=0 has_codemode_repl_blob_table=0
+	local inbox_session_tables="" v2_session_tables=""
 	_archive_parse_options "$@" || return 1
 	_archive_validate_options || return 1
 	# The caller's budget, before any automatic catch-up raise. Only a larger
@@ -1185,10 +1185,24 @@ _archive_detect_tables() {
 			inbox_session_tables="${inbox_session_tables}${inbox_session_tables:+ }${inbox_table}"
 		fi
 	done
+	# OpenCode 2.4.x V2 session-owned tables present in the active DB.
+	local v2_table=""
+	v2_session_tables=""
+	for v2_table in $OPENCODE_ARCHIVE_V2_SESSION_TABLES; do
+		if _sqlite_has_table "$ACTIVE_DB" "$v2_table"; then
+			v2_session_tables="${v2_session_tables}${v2_session_tables:+ }${v2_table}"
+		fi
+	done
+	if _sqlite_has_table "$ACTIVE_DB" blob; then
+		has_blob_table=1
+	fi
+	if _sqlite_has_table "$ACTIVE_DB" codemode_repl_blob; then
+		has_codemode_repl_blob_table=1
+	fi
 	return 0
 }
 
-# Payload-size SQL expression for one session-inbox generation table.
+# Payload-size SQL expression for one session-inbox or V2 session-owned table.
 _archive_inbox_table_bytes_expr() {
 	local table_name="$1"
 	case "$table_name" in
@@ -1196,6 +1210,9 @@ _archive_inbox_table_bytes_expr() {
 	session_pending) _archive_len_expr data ;;
 	instruction_entry) _archive_len_expr value ;;
 	instruction_state) printf '%s + %s\n' "$(_archive_len_expr initial_values)" "$(_archive_len_expr current_values)" ;;
+	session_part) _archive_len_expr data ;;
+	blob_v2 | codemode_repl_session) printf 'COALESCE(bytes, 0)\n' ;;
+	job) printf '%s + %s\n' "$(_archive_len_expr output)" "$(_archive_len_expr error)" ;;
 	*) printf '0\n' ;;
 	esac
 	return 0
@@ -1231,7 +1248,7 @@ _archive_report_dry_run() {
 	if ((has_event_sequence_table)); then
 		event_sequence_count=$(_archive_active_query "SELECT COUNT(*) FROM event_sequence WHERE aggregate_id IN (${subq});")
 	fi
-	for inbox_table in $inbox_session_tables; do
+	for inbox_table in $inbox_session_tables $v2_session_tables; do
 		inbox_count=$(_archive_active_query "SELECT COUNT(*) FROM ${inbox_table} WHERE session_id IN (${subq});")
 		inbox_report="${inbox_report}  ${inbox_table}: ${inbox_count}"$'\n'
 	done
@@ -1264,7 +1281,7 @@ _archive_move_candidates() {
 		print_error "Archive segment ${ARCHIVE_DB##*/} is sealed and immutable; active data was left untouched."
 		return 3
 	fi
-	create_archive_schema "$ARCHIVE_DB"
+	create_archive_schema "$ARCHIVE_DB" || return 1
 	if ! opencode_archive_schema_supported "$ARCHIVE_DB" required; then
 		local archive_schema_diagnostic=""
 		archive_schema_diagnostic=$(opencode_archive_schema_diagnostic)
@@ -1319,7 +1336,7 @@ _archive_select_batch() {
 		extra_bytes_sql="$extra_bytes_sql + COALESCE((SELECT SUM($(_archive_len_expr baseline) + $(_archive_len_expr snapshot)) FROM session_context_epoch WHERE session_id=c.id),0)"
 	fi
 	local inbox_table=""
-	for inbox_table in $inbox_session_tables; do
+	for inbox_table in $inbox_session_tables $v2_session_tables; do
 		extra_bytes_sql="$extra_bytes_sql + COALESCE((SELECT SUM($(_archive_inbox_table_bytes_expr "$inbox_table")) FROM ${inbox_table} WHERE session_id=c.id),0)"
 	done
 	# Never begin sizing or a write after the remaining budget is used.
@@ -1442,11 +1459,24 @@ _archive_write_batch() {
 	local event_sequence_copy_sql="" event_sequence_delete_sql=""
 	local event_copy_sql="" event_delete_sql=""
 	local inbox_copy_sql="" inbox_delete_sql="" inbox_table=""
+	local v2_blob_copy_sql="" v2_session_copy_sql="" v2_session_delete_sql="" v2_table=""
 	local session_row_filter="session_id IN ($in_clause)"
 	local aggregate_row_filter="aggregate_id IN ($in_clause)"
+	local blob_ref_filter="hash IN (SELECT DISTINCT hash FROM blob_ref WHERE session_id IN ($in_clause))"
+	local repl_blob_ref_filter="hash IN (SELECT DISTINCT hash FROM codemode_repl_blob_ref WHERE session_id IN ($in_clause))"
 	for inbox_table in $inbox_session_tables; do
 		inbox_copy_sql="${inbox_copy_sql}$(_archive_copy_sql "$inbox_table" "$session_row_filter")"$'\n' || return 1
 		inbox_delete_sql="${inbox_delete_sql}DELETE FROM ${inbox_table} WHERE session_id IN ($in_clause);"$'\n'
+	done
+	if ((has_blob_table)) && _archive_column_list_has "${v2_session_tables// /,}" blob_ref; then
+		v2_blob_copy_sql="${v2_blob_copy_sql}$(_archive_copy_sql blob "$blob_ref_filter")"$'\n' || return 1
+	fi
+	if ((has_codemode_repl_blob_table)) && _archive_column_list_has "${v2_session_tables// /,}" codemode_repl_blob_ref; then
+		v2_blob_copy_sql="${v2_blob_copy_sql}$(_archive_copy_sql codemode_repl_blob "$repl_blob_ref_filter")"$'\n' || return 1
+	fi
+	for v2_table in $v2_session_tables; do
+		v2_session_copy_sql="${v2_session_copy_sql}$(_archive_copy_sql "$v2_table" "$session_row_filter")"$'\n' || return 1
+		v2_session_delete_sql="${v2_session_delete_sql}DELETE FROM ${v2_table} WHERE session_id IN ($in_clause);"$'\n'
 	done
 	if ((has_session_message_table)); then
 		session_message_copy_sql=$(_archive_copy_sql session_message "$session_row_filter") || return 1
@@ -1503,7 +1533,15 @@ _archive_write_batch() {
 		comparisons="${comparisons}${comparisons:+ AND }a.\"${column}\" IS s.\"${column}\""
 	done
 	verify_sql="INSERT INTO archive_copy_guard SELECT NOT EXISTS (SELECT 1 FROM (SELECT ${session_select_columns} FROM ${SESSION_TABLE_NAME} WHERE id IN ($in_clause)) s WHERE NOT EXISTS (SELECT 1 FROM archive.${SESSION_TABLE_NAME} a WHERE a.id IS s.id AND $comparisons));"
-	for table_name in message part todo session_share session_message session_input session_context_epoch $inbox_session_tables event_sequence event; do
+	if ((has_blob_table)) && _archive_column_list_has "${v2_session_tables// /,}" blob_ref; then
+		comparisons=$(sqlite3 "$ACTIVE_DB" "SELECT group_concat('a.' || quote(name) || ' IS s.' || quote(name), ' AND ') FROM pragma_table_info('blob');") || return 1
+		verify_sql="${verify_sql}INSERT INTO archive_copy_guard SELECT NOT EXISTS (SELECT 1 FROM blob s WHERE ${blob_ref_filter} AND NOT EXISTS (SELECT 1 FROM archive.blob a WHERE $comparisons));"
+	fi
+	if ((has_codemode_repl_blob_table)) && _archive_column_list_has "${v2_session_tables// /,}" codemode_repl_blob_ref; then
+		comparisons=$(sqlite3 "$ACTIVE_DB" "SELECT group_concat('a.' || quote(name) || ' IS s.' || quote(name), ' AND ') FROM pragma_table_info('codemode_repl_blob');") || return 1
+		verify_sql="${verify_sql}INSERT INTO archive_copy_guard SELECT NOT EXISTS (SELECT 1 FROM codemode_repl_blob s WHERE ${repl_blob_ref_filter} AND NOT EXISTS (SELECT 1 FROM archive.codemode_repl_blob a WHERE $comparisons));"
+	fi
+	for table_name in message part todo session_share session_message session_input session_context_epoch $inbox_session_tables $v2_session_tables event_sequence event; do
 		_sqlite_has_table "$ACTIVE_DB" "$table_name" || continue
 		row_filter="$session_row_filter"
 		case "$table_name" in event_sequence | event) row_filter="$aggregate_row_filter" ;; esac
@@ -1585,6 +1623,11 @@ ${context_epoch_copy_sql}
 -- instruction_entry, instruction_state) when present.
 ${inbox_copy_sql}
 
+-- Copy OpenCode 2.4.x content-addressed blobs before their reference tables,
+-- then V2 session-owned tables (session_part after session_message, etc.).
+${v2_blob_copy_sql}
+${v2_session_copy_sql}
+
 -- Copy event sequence parents before their event rows.
 ${event_sequence_copy_sql}
 
@@ -1603,6 +1646,7 @@ ${verify_sql}
 ${part_delete_sql}
 ${todo_delete_sql}
 ${share_delete_sql}
+${v2_session_delete_sql}
 ${session_message_delete_sql}
 ${session_input_delete_sql}
 ${context_epoch_delete_sql}
@@ -1717,13 +1761,14 @@ _stats_print_db() {
 	echo "=== ${heading}: ${db} ==="
 	echo "  Size: $(format_bytes "$(file_size_bytes "$db")")"
 
-	local session_count msg_count part_count todo_count share_count session_msg_count event_count event_bytes
+	local session_count msg_count part_count todo_count share_count session_msg_count session_part_count event_count event_bytes
 	session_count=$(sqlite3 "$db" "SELECT COUNT(*) FROM ${SESSION_TABLE_NAME};" 2>/dev/null || echo "0")
 	msg_count=$(sqlite3 "$db" "SELECT COUNT(*) FROM message;" 2>/dev/null || echo "0")
 	part_count=$(sqlite3 "$db" "SELECT COUNT(*) FROM part;" 2>/dev/null || echo "0")
 	todo_count=$(sqlite3 "$db" "SELECT COUNT(*) FROM todo;" 2>/dev/null || echo "0")
 	share_count=$(sqlite3 "$db" "SELECT COUNT(*) FROM session_share;" 2>/dev/null || echo "0")
 	session_msg_count=$(sqlite3 "$db" "SELECT COUNT(*) FROM session_message;" 2>/dev/null || echo "0")
+	session_part_count=$(sqlite3 "$db" "SELECT COUNT(*) FROM session_part;" 2>/dev/null || echo "0")
 	event_count=$(sqlite3 "$db" "SELECT COUNT(*) FROM event;" 2>/dev/null || echo "0")
 	event_bytes=$(sqlite3 "$db" "SELECT COALESCE(SUM(LENGTH(data)), 0) FROM event;" 2>/dev/null || echo "0")
 
@@ -1734,6 +1779,9 @@ _stats_print_db() {
 	echo "  Session shares: $share_count"
 	if _sqlite_has_table "$db" session_message; then
 		echo "  Session msgs:   $session_msg_count"
+	fi
+	if _sqlite_has_table "$db" session_part; then
+		echo "  Session parts:  $session_part_count"
 	fi
 	echo "  Events:         $event_count ($(format_bytes "$event_bytes"))"
 

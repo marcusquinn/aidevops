@@ -71,6 +71,15 @@ _prune_bytes_sql() {
 	if _sqlite_has_table "$db" session_message; then
 		sql="${sql} + (SELECT COALESCE(SUM(LENGTH(data)), 0) FROM session_message WHERE session_id IN (SELECT id FROM ${SESSION_TABLE_NAME} WHERE ${filter}))"
 	fi
+	if _sqlite_has_table "$db" session_part; then
+		sql="${sql} + (SELECT COALESCE(SUM(LENGTH(data)), 0) FROM session_part WHERE session_id IN (SELECT id FROM ${SESSION_TABLE_NAME} WHERE ${filter}))"
+	fi
+	if _sqlite_has_table "$db" blob_v2; then
+		sql="${sql} + (SELECT COALESCE(SUM(COALESCE(bytes, 0)), 0) FROM blob_v2 WHERE session_id IN (SELECT id FROM ${SESSION_TABLE_NAME} WHERE ${filter}))"
+	fi
+	if _sqlite_has_table "$db" codemode_repl_session; then
+		sql="${sql} + (SELECT COALESCE(SUM(COALESCE(bytes, 0)), 0) FROM codemode_repl_session WHERE session_id IN (SELECT id FROM ${SESSION_TABLE_NAME} WHERE ${filter}))"
+	fi
 	if _sqlite_has_table "$db" "$EVENT_TABLE_NAME"; then
 		sql="${sql} + (SELECT COALESCE(SUM(LENGTH(data)), 0) FROM event WHERE aggregate_id IN (SELECT id FROM ${SESSION_TABLE_NAME} WHERE ${filter}))"
 	fi
@@ -156,10 +165,13 @@ _prune_delete_batch() {
 	local part_sql="" todo_sql="" share_sql="" message_sql=""
 	local session_message_sql="" session_input_sql="" context_epoch_sql=""
 	local event_sequence_sql="" event_sql=""
-	local inbox_sql="" inbox_table=""
+	local inbox_sql="" inbox_table="" v2_session_sql="" v2_table=""
 
 	for inbox_table in $OPENCODE_ARCHIVE_INBOX_SESSION_TABLES; do
 		_sqlite_has_table "$db" "$inbox_table" && inbox_sql="${inbox_sql}DELETE FROM ${inbox_table} WHERE session_id IN ($in_clause);"$'\n'
+	done
+	for v2_table in $OPENCODE_ARCHIVE_V2_SESSION_TABLES; do
+		_sqlite_has_table "$db" "$v2_table" && v2_session_sql="${v2_session_sql}DELETE FROM ${v2_table} WHERE session_id IN ($in_clause);"$'\n'
 	done
 	_sqlite_has_table "$db" part && part_sql="DELETE FROM part WHERE session_id IN ($in_clause);"
 	_sqlite_has_table "$db" todo && todo_sql="DELETE FROM todo WHERE session_id IN ($in_clause);"
@@ -178,6 +190,7 @@ BEGIN IMMEDIATE;
 ${part_sql}
 ${todo_sql}
 ${share_sql}
+${v2_session_sql}
 ${session_message_sql}
 ${session_input_sql}
 ${context_epoch_sql}
