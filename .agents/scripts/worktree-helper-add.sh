@@ -1597,7 +1597,11 @@ _worktree_refresh_origin_branch() {
 	fi
 
 	if [[ -z "$fetch_cwd" ]]; then
-		local base_dir="${AIDEVOPS_WORKTREE_BASE_DIR:-${HOME}/Git/_worktrees}"
+		local base_dir=""
+		if declare -F aidevops_worktree_base_dir_configured >/dev/null; then
+			base_dir=$(aidevops_worktree_base_dir_configured) || base_dir=""
+		fi
+		base_dir="${base_dir:-${AIDEVOPS_WORKTREE_BASE_DIR:-${HOME}/Git/_worktrees}}"
 		# GH#41512: an unborn canonical HEAD cannot seed a scratch worktree
 		# (invalid-ref). Use an object-only empty root commit; the fetch only
 		# needs a checkout context and writes shared remote-tracking refs.
