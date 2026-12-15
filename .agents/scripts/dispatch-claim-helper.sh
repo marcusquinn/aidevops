@@ -1604,19 +1604,13 @@ cmd_transition() {
 		fi
 	fi
 	local active_claims="" current_phase="" current_expires_at="" claim_record="" claim_author="" claim_device="" claim_session="" current_login="" current_device=""
-	# Runtime overrides quarantine peer claims only: resolve this runner before
-	# filtering so a stale self-ignore entry cannot hide its own lease.
-	# GH#34057: each deny emits one allowlisted reason via _transition_deny.
+	# Resolve this runner before filtering so a stale self-ignore cannot hide its lease.
 	if ! current_login=$(_resolve_runner "") || [[ -z "$current_login" ]]; then
 		_transition_deny identity_unavailable
 		return 1
 	fi
-	# GH#43024: expiry is judged at transition entry; fetch latency on long
-	# threads must not expire a lease that was valid when renewal began. A lease
-	# already expired at entry is still denied (never revived).
-	local entry_epoch=""
+	local entry_epoch="" # GH#43024: expiry judged at entry, not after slow fetch
 	entry_epoch=$(_now_epoch)
-	[[ "$entry_epoch" =~ ^[0-9]+$ ]] || entry_epoch=""
 	if ! active_claims=$(_fetch_claims "$issue_number" "$repo_slug" "$current_login" "$entry_epoch"); then
 		_transition_deny claims_unavailable
 		return 1
@@ -1625,8 +1619,7 @@ cmd_transition() {
 		_transition_deny claim_malformed
 		return 1
 	}
-	# An absent record is only "unmatched". Conservative orphan filtering may
-	# retain an expired prelaunch claim; that record must not authorize renewal.
+	# Absent record is only "unmatched"; expired prelaunch claims never authorize renewal.
 	if [[ -z "$claim_record" ]]; then
 		_transition_deny lease_unmatched
 		return 1
@@ -1645,7 +1638,7 @@ cmd_transition() {
 		_transition_deny claim_malformed
 		return 1
 	fi
-	if [[ "$current_expires_at" -gt 0 && "$current_expires_at" -lt "${entry_epoch:-$(_now_epoch)}" ]]; then
+	if [[ "$current_expires_at" -gt 0 && "$current_expires_at" -lt "$entry_epoch" ]]; then
 		_transition_deny lease_unmatched
 		return 1
 	fi
