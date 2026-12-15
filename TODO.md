@@ -2602,4 +2602,4 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
 
 - [x] t19650 dispatch: claim-ready abort under GitHub core pressure wastes the launch and blocks redispatch for 2 h #auto-dispatch #bug tier:thinking ref:GH#42340 logged:2026-12-09 pr:#42344 completed:2026-12-09
 
-- [ ] t19661 lifecycle(4e): delete legacy cleanup pass and reclaim/Bash removal decisions (Start-Gated) #auto-dispatch #enhancement #fix-the-fixer ref:GH#42505
+- [x] t19661 lifecycle(4e): delete legacy cleanup pass and reclaim/Bash removal decisions (Start-Gated) #auto-dispatch #enhancement #fix-the-fixer ref:GH#42505 pr:#43007 completed:2026-12-15
