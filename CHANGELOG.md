@@ -10,6 +10,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.423] - 2026-12-15
+
+### Changed
+
+- Maintenance: bump @fontsource/source-serif-4 from 5.3.1 to 5.3.2 (#43060)
+- Maintenance: bump hono from 4.13.23 to 4.13.24 (#43059)
+- Maintenance: bump @fontsource/dm-mono from 5.3.0 to 5.3.1 (Supersedes #43029) (#43057)
+- Maintenance: update actions/setup-node to v7.2.0 (#43049)
+- Maintenance: bump @fontsource/ibm-plex-serif from 5.3.0 to 5.3.1 (#43047)
+- Maintenance: bump @fontsource/poppins to 5.3.1 (#43048)
+
+### Fixed
+
+- use /api/v1/account/balance and add optional edit flags (#43066)
+- retire terminal managed worktrees through registry cleanup (#43064)
+- allow isolated triage-review runtime past subagent-only guard (#43058)
+
 ## [3.39.422] - 2026-12-15
 
 ### Fixed
