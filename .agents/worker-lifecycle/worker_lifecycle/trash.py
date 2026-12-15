@@ -6,7 +6,7 @@ Deleting a large worktree unlinks every entry; a dependency-heavy tree holds
 about 424k of them and took about 90 s per removal, so a reclaim pass retired
 only a few trees per budget (GH#41612). A tree that passed the removal-time
 re-check is instead renamed into ``<worktree-base>/.reclaim-trash/`` (one
-rename in the same directory, so the same filesystem) and deregistered from
+same-filesystem rename, including for nested trees) and deregistered from
 Git. The reaper deletes trash entries later, outside the cleanup lock and pass
 budget, at low priority.
 
@@ -29,6 +29,7 @@ import os
 from pathlib import Path
 import secrets
 import shutil
+import stat
 import subprocess  # nosec B404 -- fixed rm invocation only.
 import sys
 import time
@@ -61,9 +62,49 @@ def trash_root(base: Path) -> Path:
     return base / TRASH_NAME
 
 
+def _configured_base() -> Path:
+    return Path(os.environ.get("AIDEVOPS_WORKTREE_BASE_DIR") or
+                Path.home() / "Git" / "_worktrees")
+
+
 def trash_entry(path: Path, generation_id: str) -> Path:
-    """The deterministic trash entry a generation's tree is renamed to."""
-    return trash_root(path.parent) / f"{path.name}.{generation_id}"
+    """Derive the same name even after the source has been renamed away."""
+    base = _configured_base()
+    if not path.parent.is_relative_to(base):
+        base = path.parent  # Standalone trees outside the managed base.
+    return trash_root(base) / f"{path.name}.{generation_id}"
+
+
+def _present(path: Path) -> bool:
+    """Unlike lexists, propagate permission and IO errors to the refusal path."""
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def _require_plain_base(base: Path) -> None:
+    """Refuse a worktree at any depth, including linked (.git file) trees."""
+    if not base.is_absolute() or is_trash(base) or base.resolve(strict=True) != base:
+        raise ValueError("unsafe-trash-base")
+    if any(_present(parent / ".git") for parent in (base, *base.parents)):
+        raise ValueError("trash-base-inside-worktree")
+
+
+def require_trash_destination(path: Path, target: Path) -> None:
+    """Check before creating either the pending guard or the trash directory."""
+    root = target.parent
+    base = root.parent
+    _require_plain_base(base)
+    if path.parent.resolve(strict=True) != path.parent or is_trash(path):
+        raise ValueError("unsafe-trash-source")
+    source = path.lstat()
+    if not stat.S_ISDIR(source.st_mode) or source.st_dev != base.stat().st_dev:
+        raise ValueError("invalid-trash-source-or-device")
+    if _present(root) and (not _real_directory(root) or _present(root / ".git")
+                           or root.stat().st_dev != source.st_dev):
+        raise ValueError("unsafe-trash-root")
 
 
 def is_trash(path: Path) -> bool:
@@ -72,7 +113,7 @@ def is_trash(path: Path) -> bool:
 
 
 def _real_directory(path: Path) -> bool:
-    return path.is_dir() and not path.is_symlink()
+    return not path.is_symlink() and path.is_dir()
 
 
 def _valid_generation(generation_id: str) -> bool:
@@ -99,13 +140,15 @@ def _stamp(path: Path, target: Path) -> bool:
 
 def _trash_target(path: Path, generation_id: str | None) -> Path | None:
     """The entry ``path`` would become, or None for a refused source/name."""
-    refused = (path.is_symlink() or not path.is_dir() or is_trash(path)
-               or (generation_id is not None and not _valid_generation(generation_id)))
-    if refused:
+    suffix = secrets.token_hex(6) if generation_id is None else generation_id
+    if not _valid_generation(suffix):
         return None
-    if generation_id is not None:
-        return trash_entry(path, generation_id)
-    return trash_root(path.parent) / f"{path.name}.{secrets.token_hex(6)}"
+    target = trash_entry(path, suffix)
+    try:
+        require_trash_destination(path, target)
+    except (OSError, ValueError):
+        return None
+    return target
 
 
 def _rename_into(path: Path, target: Path) -> bool:
@@ -248,12 +291,13 @@ def reap(base: Path, *, budget_seconds: int = 0,
                 "deferred_grace": counts["deferred_grace"], "grace_seconds": grace_seconds,
                 "freed_bytes": freed, "budget_exhausted": unreached > 0}
 
-    if not base.is_absolute() or not _real_directory(root):
-        return receipt("no-trash")
     deadline = time.monotonic() + budget_seconds if budget_seconds > 0 else None
     try:
-        descriptor = os.open(root, os.O_RDONLY)
-    except OSError:
+        _require_plain_base(base)
+        if not _real_directory(root) or _present(root / ".git"):
+            return receipt("no-trash")
+        descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except (OSError, ValueError):
         return receipt("no-trash")
     try:
         try:
@@ -285,9 +329,7 @@ def reap(base: Path, *, budget_seconds: int = 0,
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Delete reclaim trash entries.")
-    default_base = Path(os.environ.get("AIDEVOPS_WORKTREE_BASE_DIR",
-                                       Path.home() / "Git" / "_worktrees"))
-    parser.add_argument("--base-dir", type=Path, default=default_base)
+    parser.add_argument("--base-dir", type=Path, default=_configured_base())
     parser.add_argument("--budget-seconds", type=int, default=0,
                         help="0 means no limit")
     parser.add_argument("--grace-seconds", type=int, default=None,

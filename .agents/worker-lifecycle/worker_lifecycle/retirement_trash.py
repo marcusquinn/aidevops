@@ -16,11 +16,12 @@ from .enrollment import _directory_inode, _git_directory
 from .preservation import require_recoverable_admin_locks, require_recoverable_git_locks
 from .retirement_locks import event_id as _event_id
 from .storage import LifecycleRegistry, StoreConflict
-from .trash import pending_retirement, trash_entry
+from .trash import pending_retirement, require_trash_destination, trash_entry, trash_root
 
 
-def guard_retirement(target: Path) -> None:
+def guard_retirement(path: Path, target: Path) -> None:
     """Publish a reaper guard before the tree; retries keep an existing guard."""
+    require_trash_destination(path, target)
     target.parent.mkdir(mode=0o700, exist_ok=True)
     if target.parent.is_symlink() or not target.parent.is_dir():
         raise StoreConflict("retirement-trash-root-changed")
@@ -68,10 +69,20 @@ def release_admission(store: LifecycleRegistry, plan: dict) -> None:
 
 
 def planned_target(path: Path, plan: dict) -> Path:
-    """The plan's trash entry, refused unless it is the deterministic name."""
-    target = Path(plan["trash_target"])
-    if target != trash_entry(path, plan["generation_id"]):
+    """Resume a committed legacy rename in place; never create a legacy root.
+
+    Before the rename an old plan can safely use the new destination. A retry
+    after that move derives it again, including after the source disappeared.
+    """
+    recorded = Path(plan["trash_target"])
+    target = trash_entry(path, plan["generation_id"])
+    legacy = trash_root(path.parent) / target.name
+    if recorded not in (target, legacy):
         raise StoreConflict("retirement-trash-target-changed")
+    if recorded.parent.is_symlink() or target.parent.is_symlink():
+        raise StoreConflict("retirement-trash-root-changed")
+    if recorded == legacy and os.path.lexists(legacy):
+        return legacy
     return target
 
 
