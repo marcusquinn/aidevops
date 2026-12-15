@@ -10,6 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.422] - 2026-12-15
+
+### Fixed
+
+- support OpenCode 2.4.6 V2 schema and V2 service idle gate (#43027)
+- judge lease expiry at transition entry on long threads (GH#43024) (#43025)
+- preserve live Antigravity claims (#43023)
+- reap signal-immune dummy sleep holders (GH#43020) (#43022)
+- close and verify non-default branch leaf issues (GH#43016) (#43017)
+
 ## [3.39.421] - 2026-12-15
 
 ### Changed
