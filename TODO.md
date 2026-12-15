@@ -2543,7 +2543,7 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
 
 - [x] t19550 feat(full-loop): workflow-script-probe-helper replays github-script steps against live payloads with writes captured for runtime-verified evidence #auto-dispatch #feat ref:GH#41536 -> [todo/tasks/t19550-brief.md] pr:#41623 completed:2026-12-06
 
-- [ ] t19545 parent: space- and file-efficient worktree lifecycle (task-scoped checkouts, O(1) retirement, warm pools, snapshot-free placement, done archive) #parent-task #performance #interactive tier:thinking ref:GH#41528 logged:2026-12-05
+- [x] t19545 parent: space- and file-efficient worktree lifecycle (task-scoped checkouts, O(1) retirement, warm pools, snapshot-free placement, done archive) #parent-task #performance #interactive tier:thinking ref:GH#41528 logged:2026-12-05 verified:2026-12-15 completed:2026-12-15
   - [x] t19546 worktrees: task-scoped sparse checkouts for declared bulk-data paths (Files Scope re-includes, fail-open) #performance #interactive tier:standard parent:t19545 ref:GH#41529 logged:2026-12-05 pr:#41539 completed:2026-12-05
   - [x] t19529 worktree retirement too slow to drain merged backlog; scope widened to O(1) retirement (same-filesystem trash rename + background reaper, delta-only orphan refs with 30-day expiry) #bug #interactive parent:t19545 ref:GH#41452 pr:#41582 completed:2026-12-06
   - [x] t19571 worktrees: O(1) reclaim retirement via same-filesystem trash rename and background reaper #bug #interactive parent:t19545 ref:GH#41612 logged:2026-12-06 pr:#41618 completed:2026-12-06
@@ -2577,11 +2577,11 @@ t019.3.4,Update AGENTS.md with Beads integration docs,,beads,1h,45m,2025-12-21T1
 - [x] t19600 fix: supervisor circuit breaker OPEN does not block dispatch (disk-quota incident 2026-12-06) #auto-dispatch #bug #fix-the-fixer ref:GH#41743 pr:#41863 completed:2026-12-07
 - [x] t19612 Memory audit: 114 memories have no tags #auto-dispatch #bug #self-improvement ref:GH#41872 pr:#41976 completed:2026-12-07
 
-- [ ] t19621 parent: make the lifecycle registry the single worktree cleanup authority #parent-task #refactor tier:thinking ref:GH#41956 logged:2026-12-07
+- [x] t19621 parent: make the lifecycle registry the single worktree cleanup authority #parent-task #refactor tier:thinking ref:GH#41956 logged:2026-12-07 verified:2026-12-15 completed:2026-12-15
   - [x] t19622 lifecycle: enroll framework-created PR worktrees (review-thread scanner, CI repair) in the registry at creation #bug #auto-dispatch parent:t19621 ref:GH#41957 logged:2026-12-07 pr:#41970 completed:2026-12-07
   - [x] t19623 lifecycle: registry converges its own interrupted retirements (.lifecycle-retire-* containers) #bug parent:t19621 ref:GH#41958 logged:2026-12-07 pr:#42067 completed:2026-12-08
   - [x] t19625 lifecycle: registry retires finished PR-bound worktrees and adopts the unenrolled backlog #enhancement #auto-dispatch parent:t19621 ref:GH#41980 logged:2026-12-07 pr:#42154 completed:2026-12-08
-  - [ ] t19626 lifecycle: delete legacy cleanup pass and reclaim/Bash removal decisions (registry is the only authority) #enhancement #parent-task parent:t19621 ref:GH#41982 logged:2026-12-07
+  - [x] t19626 lifecycle: delete legacy cleanup pass and reclaim/Bash removal decisions (registry is the only authority) #enhancement #parent-task parent:t19621 ref:GH#41982 logged:2026-12-07 verified:2026-12-15 completed:2026-12-15
     - [x] t19632 lifecycle: release registry admission and Git registration when restore-proof slots are cleaned #auto-dispatch #feat parent:t19626 ref:GH#42173 logged:2026-12-08 pr:#42182 completed:2026-12-08
     - [x] t19633 lifecycle: reconcile junk registry admissions and add per-reason hold policy (recheck, TTL, needs-attention) #auto-dispatch #feat parent:t19626 ref:GH#42174 pr:#42222 logged:2026-12-08 completed:2026-12-09
     - [x] t19634 lifecycle: add read-only worktree removal attribution report to worker-registry.py #auto-dispatch #feat parent:t19626 ref:GH#42175 logged:2026-12-08 pr:#42177 completed:2026-12-08
