@@ -812,6 +812,12 @@ _validate_run_agent_is_primary() {
 	case "${headless_runtime:-opencode}" in
 	claude | agy | antigravity) return 0 ;;
 	esac
+	# The isolated triage runtime stages its own triage-review definition and
+	# sets it as default_agent (primary), so the global Build+ Task stub
+	# (mode: subagent) is not the definition this launch will use.
+	if [[ "${role:-}" == "${HEADLESS_ROLE_TRIAGE:-triage}" && "$agent_value" == "triage-review" ]]; then
+		return 0
+	fi
 	if _agent_declares_subagent "$agent_value"; then
 		print_error "--agent '${agent_value}' is a subagent-only agent and cannot run headless; OpenCode would fall back to its default agent. Use a primary agent (e.g. build-plus) and delegate to '${agent_value}' via Task, or run it interactively with @${agent_value}."
 		return 1
