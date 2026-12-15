@@ -917,20 +917,24 @@ test_antigravity_owner_resolution() {
 			unset OPENCODE_PID AIDEVOPS_LIFECYCLE_RUNTIME_PID AIDEVOPS_MANAGED_WORKTREE_RUN
 			_get_proc_comm() {
 				local pid="$1"
-				case "$pid" in
-				"$PPID") printf 'bash' ;;
-				"$CLAIM_PID") printf 'language_server' ;;
-				"$OWNER_PID") printf '%s' "$host" ;;
-				esac
+				if [[ "$pid" == "$PPID" ]]; then
+					printf 'bash'
+				elif [[ "$pid" == "$CLAIM_PID" ]]; then
+					printf 'language_server'
+				elif [[ "$pid" == "$OWNER_PID" ]]; then
+					printf '%s' "$host"
+				fi
 				return 0
 			}
 			_get_proc_ppid() {
 				local pid="$1"
-				case "$pid" in
-				"$PPID") printf '%s' "$CLAIM_PID" ;;
-				"$CLAIM_PID") printf '%s' "$OWNER_PID" ;;
-				*) printf '1' ;;
-				esac
+				if [[ "$pid" == "$PPID" ]]; then
+					printf '%s' "$CLAIM_PID"
+				elif [[ "$pid" == "$CLAIM_PID" ]]; then
+					printf '%s' "$OWNER_PID"
+				else
+					printf '1'
+				fi
 				return 0
 			}
 			_resolve_worktree_owner_pid ""
