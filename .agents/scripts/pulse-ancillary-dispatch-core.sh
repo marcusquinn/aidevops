@@ -518,6 +518,7 @@ _triage_runtime_result_failure_reason() {
 		failure_reason="$_PAD_TRIAGE_RUNTIME_TEMP_FAILURE_REASON"
 	elif [[ "$runtime_status" -ne 0 && -z "$failure_reason" ]]; then
 		failure_reason="triage-runtime-failed"
+		_triage_log_unclassified_runtime_failure "$runtime_status" "$raw_sample"
 	fi
 	[[ -z "$failure_reason" ]] || printf '%s\n' "$failure_reason"
 	return 0
@@ -539,6 +540,111 @@ _triage_failure_is_infrastructure() {
 	canary-unavailable | prelaunch-contract-failure | triage-provider-auth-unsupported | github-comment-write-failed | github-review-label-write-failed | triage-runtime-failed | triage-runtime-temp-failed | github-current-snapshot-* | github-pr-revision-* | github-public-revision-* | triage-current-snapshot-hash-failed | triage-evidence-* | triage-prompt-* | scanner-unavailable-* | scanner-tempfile-* | scanner-input-* | scanner-error-*) return 0 ;;
 	*) return 1 ;;
 	esac
+}
+
+#######################################
+# Log the runtime exit status and a short sanitized sample for the unclassified
+# triage-runtime-failed fallthrough. Control characters are stripped, common
+# secret shapes redacted, and length bounded; nothing is persisted elsewhere.
+#
+# Arguments: $1 - exit status, $2 - raw sample
+#######################################
+_triage_log_unclassified_runtime_failure() {
+	local runtime_status="$1"
+	local raw_sample="$2"
+	local sample=""
+	sample=$(printf '%s' "$raw_sample" | tail -c 600 | tr -c '[:print:]' ' ' |
+		sed -E 's/(sk-|ghp_|gho_|github_pat_|xox[a-z]-)[A-Za-z0-9_-]+/[REDACTED]/g; s/(Bearer|token|key|secret|password|authorization)([=: ]+)[^ ]+/\1\2[REDACTED]/Ig' |
+		tr -s ' ' | cut -c1-300)
+	echo "[pulse-wrapper] Triage unclassified runtime failure: exit_status=${runtime_status} sample=\"${sample}\"" >>"${LOGFILE:-/dev/null}"
+	return 0
+}
+
+# Per-issue exponential cooldown for repeated identical infrastructure failures.
+_triage_infra_backoff_file() {
+	local issue_num="$1"
+	local repo_slug="$2"
+	local reason="$3"
+	local slug_safe="${repo_slug//\//_}"
+	printf '%s/%s-%s.%s.infra-backoff\n' \
+		"${TRIAGE_CACHE_DIR:-${HOME}/.aidevops/.agent-workspace/tmp/triage-cache}" \
+		"$slug_safe" "$issue_num" "${reason//[^A-Za-z0-9_-]/_}"
+	return 0
+}
+
+# Return 0 when the backoff is active for this content hash (state: ts count hash).
+_triage_infra_backoff_active() {
+	local issue_num="$1"
+	local repo_slug="$2"
+	local reason="$3"
+	local content_hash="$4"
+	local file="" ts="" count="" hash="" now="" delay=""
+	file=$(_triage_infra_backoff_file "$issue_num" "$repo_slug" "$reason")
+	[[ -f "$file" ]] || return 1
+	read -r ts count hash <"$file" || return 1
+	[[ "$ts" =~ ^[0-9]+$ && "$count" =~ ^[0-9]+$ ]] || return 1
+	if [[ "$hash" != "$content_hash" ]]; then
+		rm -f "$file" 2>/dev/null || true
+		return 1
+	fi
+	delay=$(_triage_infra_backoff_delay "$count")
+	now=$(date +%s)
+	((now - ts < delay)) || return 1
+	return 0
+}
+
+# Return 1 (skip, logged) when the triage-runtime-failed cooldown is active.
+_triage_infra_backoff_skip() {
+	local issue_num="$1"
+	local repo_slug="$2"
+	local content_hash="$3"
+	if _triage_infra_backoff_active "$issue_num" "$repo_slug" "triage-runtime-failed" "$content_hash"; then
+		echo "[pulse-wrapper] triage cooldown: skipping #${issue_num} in ${repo_slug} — repeated triage-runtime-failed, backoff active" >>"$LOGFILE"
+		return 1
+	fi
+	return 0
+}
+
+_triage_infra_backoff_delay() {
+	local count="$1"
+	local base="${TRIAGE_INFRA_BACKOFF_BASE_SECONDS:-300}"
+	local max="${TRIAGE_INFRA_BACKOFF_MAX_SECONDS:-21600}"
+	local delay=0
+	[[ "$base" =~ ^[0-9]+$ ]] || base=300
+	[[ "$max" =~ ^[0-9]+$ ]] || max=21600
+	[[ "$count" =~ ^[0-9]+$ ]] || count=1
+	((count > 1)) || count=1
+	((count > 16)) && count=16
+	delay=$((base << (count - 1)))
+	((delay > max)) && delay=$max
+	printf '%s\n' "$delay"
+	return 0
+}
+
+_triage_infra_backoff_record() {
+	local issue_num="$1"
+	local repo_slug="$2"
+	local reason="$3"
+	local content_hash="$4"
+	local file="" ts="" count=0 hash=""
+	file=$(_triage_infra_backoff_file "$issue_num" "$repo_slug" "$reason")
+	if [[ -f "$file" ]]; then
+		read -r ts count hash <"$file" || true
+		[[ "$count" =~ ^[0-9]+$ && "$hash" == "$content_hash" ]] || count=0
+	fi
+	count=$((count + 1))
+	mkdir -p "${file%/*}" 2>/dev/null || return 0
+	printf '%s %s %s\n' "$(date +%s)" "$count" "$content_hash" >"$file" 2>/dev/null || true
+	echo "[pulse-wrapper] Triage infrastructure backoff for #${issue_num} in ${repo_slug}: reason=${reason} failures=${count} cooldown=$(_triage_infra_backoff_delay "$count")s" >>"${LOGFILE:-/dev/null}"
+	return 0
+}
+
+_triage_infra_backoff_clear() {
+	local issue_num="$1"
+	local repo_slug="$2"
+	local slug_safe="${repo_slug//\//_}"
+	rm -f "${TRIAGE_CACHE_DIR:-${HOME}/.aidevops/.agent-workspace/tmp/triage-cache}/${slug_safe}-${issue_num}."*.infra-backoff 2>/dev/null || true
+	return 0
 }
 
 #######################################
