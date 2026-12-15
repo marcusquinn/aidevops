@@ -1314,13 +1314,26 @@ tbr_record() {
 	# then fail without writing. Policy absence is stamped as "none".
 	local stamp='{}'
 	if [[ "$(jq -r '.wake' <<<"$input")" =~ ^(human_decision|external_trigger)$ ]]; then
-		local load_rc=0
+		local load_rc=0 err_file="" wait_s=""
+		err_file=$(mktemp "${TMPDIR:-/tmp}/tbr-policy-err.XXXXXX") || return 1
+		_TBR_POLICY_ERR_FILE="$err_file"
 		_tbr_policy_load "$repo" || load_rc=$?
 		if [[ "$load_rc" -ne 0 ]]; then
-			sleep "${TBR_RECORD_POLICY_RETRY_SECONDS:-2}"
+			# GH#42995: a local pacing deferral names its retry_at; wait for it
+			# (bounded) instead of a fixed 2 s that cannot outlast the schedule.
+			wait_s=$(_tbr_policy_deferral_wait "$err_file")
+			if [[ -z "$wait_s" ]]; then
+				wait_s="${TBR_RECORD_POLICY_RETRY_SECONDS:-2}"
+			elif [[ "$wait_s" -gt "${TBR_RECORD_POLICY_MAX_WAIT_SECONDS:-200}" ]]; then
+				wait_s="${TBR_RECORD_POLICY_MAX_WAIT_SECONDS:-200}"
+			fi
+			printf 'record: policy read deferred or failed; waiting %ss before one retry\n' "$wait_s" >&2
+			sleep "$wait_s"
 			load_rc=0
 			_tbr_policy_load "$repo" || load_rc=$?
 		fi
+		_TBR_POLICY_ERR_FILE=""
+		rm -f "$err_file"
 		if [[ "$load_rc" -ne 0 ]]; then
 			printf 'record: policy unreadable, decision not stamped; retry\n' >&2
 			return 1

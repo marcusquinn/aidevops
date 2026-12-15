@@ -45,8 +45,27 @@ _tbr_has_foreign_circuit() {
 # Loader seam: prints the policy JSON; exit codes as recovery-policy-helper.sh.
 _tbr_policy_read() {
 	local repo="$1"
-	bash "${_TBR_SCRIPT_DIR}/recovery-policy-helper.sh" "$repo" 2>/dev/null
+	bash "${_TBR_SCRIPT_DIR}/recovery-policy-helper.sh" "$repo" 2>"${_TBR_POLICY_ERR_FILE:-/dev/null}"
 	return $?
+}
+
+# GH#42995: seconds until a local-admission deferral's retry_at, parsed from
+# the policy read's stderr file ($1). Prints nothing when the read was not
+# deferred or retry_at is unknown. Accepts epoch seconds or milliseconds.
+_tbr_policy_deferral_wait() {
+	local err_file="$1"
+	local retry_at="" now=0
+	[[ -s "$err_file" ]] || return 0
+	retry_at=$(sed -n 's/.*error_kind=github-api-read-deferred .*retry_at=\([0-9]*\).*/\1/p;T;q' "$err_file")
+	[[ "$retry_at" =~ ^[0-9]+$ ]] || return 0
+	[[ "${#retry_at}" -ge 13 ]] && retry_at=$((retry_at / 1000))
+	now=$(date +%s)
+	[[ "$retry_at" -gt "$now" ]] || {
+		printf '1\n'
+		return 0
+	}
+	printf '%s\n' $((retry_at - now + 1))
+	return 0
 }
 
 # GH#35129/t19068: load the repo's pinned default-branch recovery policy once
