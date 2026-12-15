@@ -1,5 +1,6 @@
 {
   "lockfileVersion": 1,
+  "configVersion": 0,
   "workspaces": {
     "": {
       "name": "aidevops",
@@ -43,7 +44,7 @@
       "dependencies": {
         "@aidevops/gui-shared": "workspace:*",
         "@fontsource/courier-prime": "5.3.0",
-        "@fontsource/dm-mono": "5.3.0",
+        "@fontsource/dm-mono": "5.3.1",
         "@fontsource/dm-sans": "5.3.0",
         "@fontsource/fredoka": "5.3.0",
         "@fontsource/ibm-plex-mono": "5.3.0",
@@ -86,7 +87,7 @@
 
     "@fontsource/courier-prime": ["@fontsource/courier-prime@5.3.0", "", {}, "sha512-KIi1k4VG1Wv+/CGpb1AUpLkUuOAQA6zmvthqxOZGN0AV8BEgQgbK7qAtquv14zsBJAY1bb5BHIEbWVFLgENh0w=="],
 
-    "@fontsource/dm-mono": ["@fontsource/dm-mono@5.3.0", "", {}, "sha512-OINjI8C1S/wpchhQxl7njZdMn4+hnDCpQ4YtvvOpKNARo+0J8O1x1IcrChxNjHOhfVv1by8C/FQoy3hXK+C1Ug=="],
+    "@fontsource/dm-mono": ["@fontsource/dm-mono@5.3.1", "", {}, "sha512-yoXra+9ITIeHYnFfAxL99LyS3kbDsELwTDeO4V4S9NejRdZotGggEz40tr/a6zg0CO/pvLqw1FoySRgicng6Wg=="],
 
     "@fontsource/dm-sans": ["@fontsource/dm-sans@5.3.0", "", {}, "sha512-lYJtMXXO28q1z+yz+z8XKd0s4hXaa9QdkETzkyD760sidCv5heI86weYA0sx0Nc4pAMAQTUuyf4gO44cYKKS9g=="],
 
