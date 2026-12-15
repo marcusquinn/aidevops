@@ -343,8 +343,12 @@ _finalize_triage_state() {
 	# unavailable. Incrementing the counter would cause the next infra failure
 	# to hit the cap and permanently lock the issue out of triage.
 	if [[ "$triage_posted" == "true" ]]; then
+		_triage_infra_backoff_clear "$issue_num" "$repo_slug"
 		_triage_update_cache "$issue_num" "$repo_slug" "$content_hash"
 	elif _triage_failure_is_infrastructure "$failure_reason"; then
+		if [[ "$failure_reason" == "triage-runtime-failed" ]]; then
+			_triage_infra_backoff_record "$issue_num" "$repo_slug" "$failure_reason" "$content_hash"
+		fi
 		echo "[pulse-wrapper] Triage skipped for #${issue_num} — ${failure_reason}, will retry next cycle without consuming retry budget (GH#23854)" >>"$LOGFILE"
 	elif _triage_increment_failure "$issue_num" "$repo_slug" "$content_hash"; then
 		echo "[pulse-wrapper] Triage retry cap reached for #${issue_num} in ${repo_slug} — caching hash to stop lock/unlock loop (GH#17827)" >>"$LOGFILE"
@@ -742,6 +746,10 @@ _build_triage_review_prompt() {
 	fi
 	if _triage_is_cached "$issue_num" "$repo_slug" "$__TRIAGE_CONTENT_HASH"; then
 		echo "[pulse-wrapper] triage dedup: skipping #${issue_num} in ${repo_slug} — reviewed snapshot unchanged since last triage" >>"$LOGFILE"
+		return 1
+	fi
+	if _triage_infra_backoff_active "$issue_num" "$repo_slug" "triage-runtime-failed" "$__TRIAGE_CONTENT_HASH"; then
+		echo "[pulse-wrapper] triage cooldown: skipping #${issue_num} in ${repo_slug} — repeated triage-runtime-failed, backoff active" >>"$LOGFILE"
 		return 1
 	fi
 
