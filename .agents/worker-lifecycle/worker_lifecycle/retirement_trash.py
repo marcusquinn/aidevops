@@ -12,13 +12,12 @@ import os
 from pathlib import Path
 import re
 import stat
-import subprocess  # nosec B404 -- fixed read-only Git probes.
 import tempfile
 
 from .cleanup_plan import _runs, never_owned_authorized
 from .directory_handle import DirectoryHandle
 from .enrollment import _directory_inode, _git_directory, native_git
-from .preservation import require_recoverable_admin_locks, require_recoverable_git_locks
+from .preservation import _run, require_recoverable_admin_locks, require_recoverable_git_locks
 from .retirement_locks import event_id as _event_id
 from .storage import LifecycleRegistry, StoreConflict
 from .trash import (
@@ -127,15 +126,11 @@ def require_trash_entry(target: Path, plan: dict) -> None:
 def _untracked_outer(outer: Path) -> Path:
     """Require a linked outer tree and no tracked trash in HEAD or the index."""
     admin = _git_directory(outer)
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    git = native_git(env)
+    git = native_git(os.environ.copy())
     if not git:
         raise ValueError("git-unavailable")
     for probe in (["ls-files"], ["ls-tree", "HEAD"]):
-        result = subprocess.run(  # nosec B603 -- native Git, fixed read-only probes.
-            [git, "-C", str(outer), *probe, "--", TRASH_NAME],
-            env=env, check=True, capture_output=True, timeout=10)
-        if result.stdout:
+        if _run([git, "-C", str(outer), *probe, "--", TRASH_NAME], timeout=10):
             raise ValueError("tracked-nested-trash")
     return admin.parent
 
