@@ -1206,11 +1206,26 @@ cmd_skin_enhance() {
 	return $?
 }
 
+# Validate that an option flag received a non-empty value
+_require_opt_val() {
+	local flag="$1"
+	local arg_count="$2"
+	local val="$3"
+	if [[ "${arg_count}" -lt 2 || -z "${val}" ]]; then
+		print_error "${flag} requires a value"
+		return 1
+	fi
+	return 0
+}
+
 # Parse arguments for cmd_edit — sets _edit_* globals
 _parse_edit_args() {
 	_edit_model=""
 	_edit_prompt=""
 	_edit_images=()
+	_edit_aspect_ratio=""
+	_edit_resolution=""
+	_edit_format=""
 	_edit_download=""
 	_edit_no_download=0
 	_edit_poll_interval="${MUAPI_DEFAULT_POLL_INTERVAL}"
@@ -1228,6 +1243,21 @@ _parse_edit_args() {
 			;;
 		--image)
 			_edit_images+=("${val}")
+			shift 2
+			;;
+		--aspect | --aspect-ratio | --ratio)
+			_require_opt_val "${arg}" "$#" "${val}" || return 1
+			_edit_aspect_ratio="${val}"
+			shift 2
+			;;
+		--resolution)
+			_require_opt_val "${arg}" "$#" "${val}" || return 1
+			_edit_resolution="${val}"
+			shift 2
+			;;
+		--format | --output-format)
+			_require_opt_val "${arg}" "$#" "${val}" || return 1
+			_edit_format="${val}"
 			shift 2
 			;;
 		--download | -d)
@@ -1287,14 +1317,14 @@ _muapi_default_download_path() {
 	return 0
 }
 
-# Generic image-edit endpoint (GH#42395): submits images_list as a JSON array,
-# polls /predictions/{id}/result, and downloads outputs[0] locally.
+# Generic image-edit endpoint (GH#42395, GH#43065): submits images_list as a JSON array,
+# optional aspect_ratio/resolution/output_format, polls /predictions/{id}/result, and downloads outputs[0] locally.
 cmd_edit() {
 	_parse_edit_args "$@" || return 1
 
 	if [[ -z "${_edit_model}" ]]; then
 		print_error "Model ID is required (--model)"
-		print_info "Usage: muapi-helper.sh edit --model <id> --image URL [--image URL] [--download FILE] \"<prompt>\""
+		print_info "Usage: muapi-helper.sh edit --model <id> --image URL [--image URL] [--aspect RATIO] [--resolution RES] [--format FMT] [--download FILE] \"<prompt>\""
 		return 1
 	fi
 	if [[ ! "${_edit_model}" =~ ^[A-Za-z0-9._/-]+$ || "${_edit_model}" == *".."* ]]; then
@@ -1315,7 +1345,13 @@ cmd_edit() {
 	payload=$(jq -n \
 		--arg prompt "${_edit_prompt}" \
 		--argjson images_list "${images_json}" \
-		'{prompt: $prompt, images_list: $images_list}') || return 1
+		--arg aspect_ratio "${_edit_aspect_ratio}" \
+		--arg resolution "${_edit_resolution}" \
+		--arg output_format "${_edit_format}" \
+		'{prompt: $prompt, images_list: $images_list}
+		+ (if $aspect_ratio != "" then {aspect_ratio: $aspect_ratio} else {} end)
+		+ (if $resolution != "" then {resolution: $resolution} else {} end)
+		+ (if $output_format != "" then {output_format: $output_format} else {} end)') || return 1
 
 	if [[ -n "${_edit_webhook}" || "${_edit_no_download}" -eq 1 ]]; then
 		submit_and_poll "${_edit_model}" "${payload}" \
@@ -1379,7 +1415,7 @@ cmd_balance() {
 	load_api_key || return 1
 
 	local response
-	response=$(api_request GET "${MUAPI_BASE}/payments/credits")
+	response=$(api_request GET "${MUAPI_BASE}/account/balance")
 
 	echo "${response}" | jq . || echo "${response}"
 	return 0
@@ -1464,6 +1500,9 @@ Common Options:
 Edit Options:
   --model, -m <id>        Catalog model ID (required, e.g., nano-banana-3-edit, seedream-5.5-edit)
   --image <url>           Source image URL (required; repeatable, sent as JSON images_list array)
+  --aspect <ratio>        Optional output aspect ratio (aliases: --aspect-ratio, --ratio; e.g., 1:1, 16:9, auto)
+  --resolution <res>      Optional output resolution (e.g., 1K, 2K, 4K)
+  --format <fmt>          Optional output format (alias: --output-format; e.g., png, jpeg, webp)
   --download, -d <file>   Download outputs[0] to FILE (default: ./muapi-<model>-<ts>.<ext>)
   --no-download           Print output URL(s) instead of downloading locally
 

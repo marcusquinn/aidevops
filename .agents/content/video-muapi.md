@@ -66,6 +66,7 @@ POST /api/v1/{model_id}
 ```
 
 - Pass `images_list` as a JSON **array** of image URLs (`["https://..."]`). Passing a bare string (as shown in some upstream per-model `llms.txt` snippets) fails with HTTP `422 Input should be a valid list`.
+- Optional Nano Banana edit fields (`nano-banana-3-edit`, `nano-banana-pro-edit`, `nano-banana-2-1-edit`): `aspect_ratio` (`--aspect`), `resolution` (`--resolution`, e.g., `1K`, `2K`, `4K`), and `output_format` (`--format`, e.g., `png`, `jpeg`, `webp`). `muapi-helper.sh edit` omits them unless specified.
 - Poll `GET /api/v1/predictions/{request_id}/result` until `completed` and download `outputs[0]`.
 - Known unavailable ID (observed 2026-12-09): `flux-3-image-to-image` appears in the catalog but returns HTTP 404.
 
@@ -191,7 +192,7 @@ Cinematic production with character persistence across scenes/episodes. Flow: Ch
 
 ```text
 POST /api/v1/payments/create_credits_checkout_session   # Purchase (Stripe)
-GET  /api/v1/payments/credits                           # Balance (observed 404 on 2026-12-09; check dashboard if unavailable)
+GET  /api/v1/account/balance                            # Balance (returns wallet balance)
 GET  /api/v1/payments/usage                             # History
 ```
 
@@ -202,6 +203,7 @@ Credit-based (`CreditWallet`): deducted by model cost and duration. Usage log in
 ```bash
 muapi-helper.sh models edit
 muapi-helper.sh edit --model nano-banana-3-edit --image URL --download out.png "make the background pure white"
+muapi-helper.sh edit --model nano-banana-3-edit --image URL1 --image URL2 --aspect 1:1 --resolution 2K --format jpeg --no-download "studio product shot"
 muapi-helper.sh flux "A cyberpunk city at night"
 muapi-helper.sh flux "A portrait" --size 1024*1536 --steps 40
 muapi-helper.sh video-effects "a cute kitten" --image URL --effect "Cakeify"
