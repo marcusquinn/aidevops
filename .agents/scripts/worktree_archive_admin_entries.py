@@ -4,6 +4,7 @@
 """Per-entry classification helpers for worktree archive Git administration."""
 
 import os
+import re
 
 from worktree_archive_readiness import read_admin_bytes
 
@@ -11,6 +12,8 @@ from worktree_archive_readiness import read_admin_bytes
 OPERATIONS = {"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD",
               "rebase-merge", "rebase-apply", "sequencer", "BISECT_LOG"}
 INDEPENDENT_INFRASTRUCTURE = {"objects", "refs", "config", "description", "hooks", "info", "packed-refs"}
+PUBLISHER_DIR_RE = re.compile(r"^aidevops-publisher\.[A-Za-z0-9_-]{6}$")
+PUBLISHER_FILES = frozenset({"ready", "go", "abort", "stdout.log", "stderr.log", "vm-exit"})
 
 
 def validate_admin_entry(entry, name, allow_merge=False):
@@ -46,10 +49,25 @@ def sparse_checkout_fingerprint(admin):
     return {name: read_admin_bytes(sparse, name).hex()}
 
 
+def _is_publisher_state_dir(entry, name, linked):
+    # GH#43003: full-loop-release-helper.sh stores detached publisher IPC/logs
+    # under <git_dir>/aidevops-publisher.XXXXXX; not Git state to restore.
+    if not linked or not PUBLISHER_DIR_RE.fullmatch(name):
+        return False
+    if entry.is_symlink() or not entry.is_dir():
+        return False
+    return all(
+        not child.is_symlink() and child.is_file() and child.name in PUBLISHER_FILES
+        for child in entry.iterdir()
+    )
+
+
 def admin_entry_ignorable(entry, name, linked):
     # Empty legacy "branches" dir: stock templates and some Git versions create
     # it, also in linked admin dirs (GH#36607); a non-empty one stays unknown.
     if name == "branches":
         return entry.is_dir() and not any(entry.iterdir())
+    if _is_publisher_state_dir(entry, name, linked):
+        return True
     # Independent restores contain ordinary repository infrastructure.
     return not linked and (name == "logs/refs" or name.split("/")[0] in INDEPENDENT_INFRASTRUCTURE)
