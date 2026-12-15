@@ -285,53 +285,11 @@ jq -e '.executor_completion_state == "COMPLETE" and .release_status == "not-requ
 	"$pending_release_receipt" >/dev/null
 printf 'PASS exact finalization atomically converges pending cleanup release evidence\n'
 
-_WTAR_SKIPPED="skipped"
-_WTAR_WH_CALLER="test"
-_WT_CLEAN_MODE_SKIPPED="skipped"
-_WT_CLEAN_REASON_OWNED_SKIP="owned-skip"
-log_worktree_removal_event() { return 0; }
-# shellcheck source=../worktree-clean-lib.sh
-source "${SCRIPTS_DIR}/worktree-clean-lib.sh"
-_clean_deferred_parent_alive "${TEST_ROOT}/worktree-one"
-printf 'PASS guarded cleanup observes the external live-owner receipt\n'
-
-# GH#32528: live interactive owners must not pin merged worktrees forever.
-registry_row_count() {
-	local wt_path=""
-	wt_path=$(_wt_registry_lookup_path "$1")
-	sqlite3 "$WORKTREE_REGISTRY_DB" \
-		"SELECT COUNT(*) FROM worktree_owners WHERE worktree_path = '$(_wt_sql_escape "$wt_path")';"
-	return 0
-}
+full_loop_cleanup_owner_alive "$receipt_one"
 cp "$receipt_one" "${TEST_ROOT}/receipt-live-owner.json"
-claim_worktree_ownership "${TEST_ROOT}/worktree-one" feature/one --owner-pid "$OWNER_PID" \
-	--session session-one --task post-merge-cleanup
 jq '.created_at = "2020-01-01T00:00:00Z"' "$receipt_one" >"${receipt_one}.tmp"
 mv "${receipt_one}.tmp" "$receipt_one"
-deferred_state=0
-_clean_deferred_parent_alive "${TEST_ROOT}/worktree-one" 2>/dev/null || deferred_state=$?
-[[ "$deferred_state" -eq 2 && "$(registry_row_count "${TEST_ROOT}/worktree-one")" == "0" ]]
-printf 'PASS aged live-owner lease expires and releases only its post-merge registry claim\n'
-
-cp "${TEST_ROOT}/receipt-live-owner.json" "$receipt_one"
-claim_worktree_ownership "${TEST_ROOT}/worktree-one" feature/one --owner-pid "$OWNER_PID" \
-	--session session-one --task post-merge-cleanup
-claim_worktree_ownership "${TEST_ROOT}/worktree-two" feature/two --owner-pid "$OWNER_PID" \
-	--session session-one --task next-task
-sqlite3 "$WORKTREE_REGISTRY_DB" "UPDATE worktree_owners SET created_at = '2099-01-01T00:00:00Z'
-	WHERE worktree_path = '$(_wt_sql_escape "$(_wt_registry_lookup_path "${TEST_ROOT}/worktree-two")")';"
-jq '.owner.session = "full-loop-lifecycle"' "$receipt_one" >"${receipt_one}.tmp"
-mv "${receipt_one}.tmp" "$receipt_one"
-_clean_deferred_parent_alive "${TEST_ROOT}/worktree-one"
-printf 'PASS generic shared session never infers that the owner moved on\n'
-
-cp "${TEST_ROOT}/receipt-live-owner.json" "$receipt_one"
-deferred_state=0
-_clean_deferred_parent_alive "${TEST_ROOT}/worktree-one" 2>/dev/null || deferred_state=$?
-[[ "$deferred_state" -eq 2 && "$(registry_row_count "${TEST_ROOT}/worktree-one")" == "0" ]]
-[[ "$(registry_row_count "${TEST_ROOT}/worktree-two")" == "1" ]]
-printf 'PASS newer claim by the same session expires the older post-merge lease\n'
-sqlite3 "$WORKTREE_REGISTRY_DB" "DELETE FROM worktree_owners;"
+full_loop_cleanup_owner_lease_aged "$receipt_one"
 cp "${TEST_ROOT}/receipt-live-owner.json" "$receipt_one"
 
 # GH#37448: the session that ran `complete` relinquishes its live-owner lease.
@@ -343,7 +301,7 @@ for wrong_owner in "99999999 session-one" "${OWNER_PID} other-session" "${OWNER_
 	fi
 	cmp -s "$receipt_one" "${TEST_ROOT}/receipt-live-owner.json"
 done
-_clean_deferred_parent_alive "${TEST_ROOT}/worktree-one"
+full_loop_cleanup_owner_alive "$receipt_one"
 printf 'PASS only the exact receipt owner can relinquish; otherwise the live owner keeps the tree\n'
 
 claim_worktree_ownership "${TEST_ROOT}/worktree-one" feature/one --owner-pid "$OWNER_PID" \
@@ -353,10 +311,7 @@ cp "$receipt_one" "${TEST_ROOT}/receipt-relinquished.json"
 full_loop_mark_cleanup_owner_relinquished example/repo 101 "$OWNER_PID" session-one
 cmp -s "$receipt_one" "${TEST_ROOT}/receipt-relinquished.json"
 full_loop_cleanup_owner_alive "$receipt_one"
-deferred_state=0
-_clean_deferred_parent_alive "${TEST_ROOT}/worktree-one" 2>/dev/null || deferred_state=$?
-[[ "$deferred_state" -eq 2 && "$(registry_row_count "${TEST_ROOT}/worktree-one")" == "0" ]]
-printf 'PASS relinquished live-owner lease expires and releases only its post-merge registry claim\n'
+full_loop_cleanup_owner_relinquished "$receipt_one"
 
 jq '.owner_relinquished.session = "other-session"' "$receipt_one" >"${receipt_one}.tmp"
 mv "${receipt_one}.tmp" "$receipt_one"
@@ -376,11 +331,6 @@ if full_loop_cleanup_owner_alive "$receipt_one"; then
 fi
 printf 'PASS process-generation mismatch prevents PID reuse from extending ownership\n'
 
-deferred_state=0
-_clean_deferred_parent_alive "${TEST_ROOT}/worktree-one" || deferred_state=$?
-[[ "$deferred_state" -eq 2 ]]
-printf 'PASS guarded cleanup treats PID reuse as an expired owner generation\n'
-
 cp "$receipt_one" "${TEST_ROOT}/receipt-conflict.json"
 if full_loop_write_cleanup_deferred example/repo 101 "${TEST_ROOT}/worktree-one" feature/one \
 	"$OWNER_PID" session-one not-requested >/dev/null; then
@@ -394,20 +344,11 @@ rm -f "$receipt_one"
 receipt_one=$(full_loop_write_cleanup_deferred example/repo 101 "${TEST_ROOT}/worktree-one" feature/one \
 	"$OWNER_PID" session-one not-requested)
 export OPENCODE_PID="$OWNER_PID"
-_clean_acquire_removal_lease "${TEST_ROOT}/worktree-one" feature/one
-if ! _clean_has_exact_removal_lease "${TEST_ROOT}/worktree-one"; then
-	printf 'FAIL cleanup exact-PID owner check rejected its own registry lease\n'
-	exit 1
-fi
-if ! is_worktree_owned_by_others "${TEST_ROOT}/worktree-one"; then
-	printf 'FAIL generic stable-runtime owner check unexpectedly matched the leaf cleanup lease\n'
-	exit 1
-fi
+full_loop_transition_cleanup_receipt "$receipt_one" "$_FULL_LOOP_CLEANUP_LEASED" "$$"
 jq -e --argjson lease_pid "$$" \
 	'.resource_cleanup_state == "CLEANUP_LEASED" and .cleanup_lease.state == "acquired" and .cleanup_lease.pid == $lease_pid' \
 	"$receipt_one" >/dev/null
 printf 'PASS cleanup supervisor acquires a durable lease\n'
-printf 'PASS cleanup lease survives a real registry round trip with distinct runtime and leaf PIDs\n'
 
 printf '[2026-07-21T00:00:00Z] [test] worktree-removed: %s — branch-merged — mode=permanent\n' \
 	"${TEST_ROOT}/worktree-one" >>"$AIDEVOPS_CLEANUP_LOG"

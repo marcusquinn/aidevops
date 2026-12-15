@@ -44,16 +44,20 @@ git -C "$FAKE_REPO" -c user.email=t@t -c user.name=t -c commit.gpgsign=false com
 
 git -C "$FAKE_REPO" worktree add -q -b feature/gh22154-current "$FAKE_WT" main || fail "create linked worktree"
 
-# Make the worktree old enough that the normal grace-period guard would not be
-# the reason cleanup skips it. The current-worktree guard must be the protection.
-touch -t 202001010000 "$FAKE_WT" || fail "age linked worktree"
+export HOME="$TEST_ROOT/home" AIDEVOPS_LIFECYCLE_STATE_DIR="$TEST_ROOT/registry"
+export AIDEVOPS_WORKTREE_ARCHIVE_ROOT="$TEST_ROOT/archives"
+mkdir -p "$HOME/.config/aidevops"
+jq -n --arg path "$FAKE_REPO" '{initialized_repos:[{slug:"test/cwd",path:$path}]}' >"$HOME/.config/aidevops/repos.json"
+python3 -B "${TEST_SCRIPTS_DIR}/../worker-lifecycle/worker-registry.py" \
+	--state-dir "$AIDEVOPS_LIFECYCLE_STATE_DIR" enroll --initialize --path "$FAKE_WT" || fail "enroll linked tree"
 
 cd "$FAKE_WT" || fail "enter linked worktree"
 
 # Exercise the relevant shell-portability gate path from the linked worktree.
 bash "${TEST_SCRIPTS_DIR}/lint-shell-portability.sh" --summary --no-exit-code >/dev/null || fail "run portability gate"
 
-WORKTREE_CLEAN_GRACE_HOURS=1 AIDEVOPS_NO_NETWORK=1 bash "${TEST_SCRIPTS_DIR}/worktree-helper.sh" clean --auto >/dev/null 2>&1 || fail "run cleanup from linked worktree"
+AIDEVOPS_NO_NETWORK=1 bash "${TEST_SCRIPTS_DIR}/worktree-helper.sh" clean --auto 2>"$TEST_ROOT/result" || fail "run cleanup from linked worktree"
+jq -e '.examined == 0' "$TEST_ROOT/result" >/dev/null || fail "caller excluded before review"
 
 pwd >/dev/null 2>&1 || fail "current working directory still resolves"
 [[ -e "$FAKE_WT" ]] || fail "linked worktree directory still exists"

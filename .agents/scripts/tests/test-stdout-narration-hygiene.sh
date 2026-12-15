@@ -73,15 +73,18 @@ _contains_ansi() {
 TMP=$(mktemp -d -t "narration-hygiene.XXXXXX") || exit 1
 trap 'rm -rf "$TMP"' EXIT
 
-# Cleanup reconciles receipts from HOME even for a repo without remotes. Keep
-# the test away from real session state as well as global Git hooks/config.
+# Keep registry cleanup away from real session state and global Git hooks.
+TMP=$(cd "$TMP" && pwd -P)
 export HOME="${TMP}/home"
 export XDG_CONFIG_HOME="${TMP}/config"
 export GIT_CONFIG_GLOBAL=/dev/null
 export GIT_CONFIG_SYSTEM=/dev/null
 export GIT_CONFIG_NOSYSTEM=1
-export AIDEVOPS_FULL_LOOP_CLEANUP_DIR="${TMP}/receipts"
-mkdir -p "$HOME"
+export AIDEVOPS_LIFECYCLE_STATE_DIR="${TMP}/registry"
+export AIDEVOPS_WORKTREE_ARCHIVE_ROOT="${TMP}/archives"
+mkdir -p "$HOME/.config/aidevops"
+python3 -B "${WORKTREE_HELPER%/*}/../worker-lifecycle/worker-registry.py" \
+	--state-dir "$AIDEVOPS_LIFECYCLE_STATE_DIR" init >/dev/null || exit 1
 
 # Keep fixture commands offline, including cleanup's receipt reconciliation and
 # the pre-push hook's advisory SonarCloud lookup. Never use the runner's gh auth.
@@ -98,6 +101,7 @@ _setup_git_repo() {
 	git -C "$dir" config user.name "Test" 2>/dev/null
 	# Disable inherited/template hooks only here; tests invoke real hooks below.
 	git -c core.hooksPath=/dev/null -C "$dir" commit --allow-empty -m "init" -q 2>/dev/null
+	jq -n --arg path "$dir" '{initialized_repos:[{slug:"test/hygiene",path:$path}]}' >"$HOME/.config/aidevops/repos.json"
 	return 0
 }
 

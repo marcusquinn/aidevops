@@ -1533,14 +1533,6 @@ class LifecycleCases(UnregisteredCases, AdministrationCases, CanonicalCases, Mer
         self.assertTrue(self.work.is_dir())
         self.assertTrue(archived.is_dir())
 
-    def test_overlapping_archive_classes_honor_the_longest_configured_window(self):
-        self.env.update(ORPHAN_LOCAL_COMMIT_ARCHIVE_SECS="172800",
-                        ORPHAN_GENERATED_DIRTY_ARCHIVE_SECS="345600",
-                        WORKTREE_UNATTRIBUTED_RETENTION_DAYS="3")
-        script = 'source "$1/pulse-cleanup.sh"; _pc_ordinary_idle_window "" 1 1'
-        result = self.run_command("bash", "-c", script, "_", HELPER.parent)
-        self.assertEqual(result.stdout.strip(), b"345600")
-
     def test_legacy_managed_archive_does_not_authorize_removal(self):
         managed = self.managed_fixture()
         (self.work / "mixed.txt").write_text("unique dirty work\n")
@@ -1576,14 +1568,10 @@ class LifecycleCases(UnregisteredCases, AdministrationCases, CanonicalCases, Mer
             connection.execute("DELETE FROM worktree_owners WHERE worktree_path = ?", (str(self.work),))
             connection.commit()
         # A verified legacy archive is preservation evidence, not registry authority.
-        script = ('source "$1/pulse-cleanup.sh"; LOGFILE="$2"; '
-                  '_pc_branch_archive_pr_state_clear() { return 0; }; '
-                  '_pc_compact_archive_policy_clear() { return 0; }; '
-                  'unregister_worktree() { return 0; }; '
-                  '_pc_handle_confirmed_idle_archive "$3" "$4" feature/fixture 1 0 1 86401 fixture fixture/repo')
-        result = self.run_command("bash", "-c", script, "_", HELPER.parent,
-                                  self.root / "pulse.log", self.repo, self.work, check=False)
+        result = self.run_command("bash", HELPER.with_name("worktree-helper.sh"),
+                                  "remove", self.work, check=False)
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"Retirement refused", result.stderr)
         self.assertTrue(self.work.is_dir())
         self.assertEqual((self.work / "mixed.txt").read_text(), "unique dirty work\n")
         self.assertEqual(self.managed_record(managed)["archive_operation"]["phase"], "verified")
@@ -1715,25 +1703,6 @@ class LifecycleCases(UnregisteredCases, AdministrationCases, CanonicalCases, Mer
         self.assertIn("TimeoutStartSec=900", service)
         self.assertIn("KillMode=control-group", service)
         self.assertIn("OnUnitActiveSec=600", timer)
-
-    def test_pr_opened_after_archive_preserves_source(self):
-        managed = self.managed_fixture()
-        archive = self.prepare_managed(managed)
-        marker = self.root / "fresh-policy-observed"
-        script = ('source "$1/pulse-cleanup.sh"; LOGFILE="$2"; checks=0; marker="$5"; '
-                  '_pc_branch_archive_pr_state_clear() { checks=$((checks + 1)); '
-                  'if [[ "$checks" -eq 1 ]]; then return 0; fi; '
-                  'if [[ "${AIDEVOPS_GH_PR_LIST_CACHE_DISABLE:-0}" == 1 && '
-                  '"${AIDEVOPS_GH_PR_VIEW_CACHE_DISABLE:-0}" == 1 ]]; then touch "$marker"; fi; return 1; }; '
-                  '_pc_compact_archive_policy_clear() { return 0; }; '
-                  '_pc_handle_confirmed_idle_archive "$3" "$4" feature/fixture 1 0 0 86401 fixture fixture/repo')
-        result = self.run_command("bash", "-c", script, "_", HELPER.parent, self.root / "pulse.log",
-                                  self.repo, self.work, marker, check=False)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertTrue(marker.is_file())
-        self.assertTrue(self.work.is_dir())
-        self.assertTrue(archive.is_dir())
-        self.assertEqual(self.managed_record(managed)["archive_operation"]["phase"], "verified")
 
     def test_interrupted_managed_archive_retains_one_attempt_and_source(self):
         managed = self.managed_fixture()

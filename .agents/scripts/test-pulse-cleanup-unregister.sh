@@ -1,23 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
-# Regression test for t2860: the permanent-removal helper must call
-# unregister_worktree after destroying a worktree to prevent SQLite
-# registry bloat and PID-collision false positives.
-#
-# Background: pulse-cleanup-worktree-removal.sh destroys worktrees via _trash_or_remove
-# but never deregistered them from the worktree_owners SQLite table.
-# This left stale rows accumulating forever (815 April entries observed
-# for ~7 live worktrees). Stale rows with recycled PIDs could cause
-# is_worktree_owned_by_others to return false-positives.
-#
-# This test:
-#   1. Verifies _pc_permanently_remove_eligible_orphan contains the
-#      unregister_worktree call (code-level guard).
-#   2. Verifies register_worktree + unregister_worktree round-trips
-#      correctly against a temp SQLite DB.
-#   3. Verifies unregister_worktree is fail-open: non-existent DB or
-#      path returns 0 without error.
+# Verify the shared registration API independently of retirement policy.
 
 set -euo pipefail
 
@@ -38,43 +22,6 @@ pass() {
 	echo "PASS: $msg"
 	return 0
 }
-
-# ============================================================================
-# Test 1: Code-level guard — permanent removal calls unregister_worktree.
-#
-# This is the canonical regression catch: if a future refactor removes the
-# unregister_worktree call, this test fails immediately without needing a
-# full integration run.
-# ============================================================================
-echo ""
-echo "=== Test 1: permanent removal contains unregister_worktree ==="
-(
-	# Extract the function body using awk, then check for the call.
-	# Strategy: extract lines between the function header and its closing '}'
-	# at the top indentation level, then grep for unregister_worktree.
-	fn_body=$(awk '
-		/^_pc_permanently_remove_eligible_orphan\(\)/ { in_fn=1; brace_depth=0 }
-		in_fn {
-			print
-			# Count braces to find function end
-			n = split($0, chars, "")
-			for (i=1; i<=n; i++) {
-				if (chars[i] == "{") brace_depth++
-				if (chars[i] == "}") {
-					brace_depth--
-					if (brace_depth == 0) { in_fn=0; exit }
-				}
-			}
-		}
-	' "$SCRIPT_DIR/pulse-cleanup-worktree-removal.sh")
-
-	if grep -q 'unregister_worktree' <<<"$fn_body"; then
-		echo "PASS: unregister_worktree found in permanent-removal helper"
-	else
-		echo "FAIL: unregister_worktree NOT found in permanent-removal helper"
-		exit 1
-	fi
-) || fail "permanent-removal helper does not call unregister_worktree"
 
 # ============================================================================
 # Test 2: Registry round-trip — register then unregister a path.

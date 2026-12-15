@@ -17,7 +17,6 @@ _TEST_WORKTREE_REMOVAL_AUDIT_LIB_LOADED=1
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 AUDIT_HELPER="${SCRIPT_DIR}/../audit-worktree-removal-helper.sh"
 COMMANDS_HELPER="${SCRIPT_DIR}/../worktree-helper-cmds.sh"
-CLEAN_HELPER="${SCRIPT_DIR}/../worktree-clean-lib.sh"
 REGISTRY_HELPER="${SCRIPT_DIR}/../shared-worktree-registry.sh"
 SKILL_PR_HELPER="${SCRIPT_DIR}/../skill-update-pr-lib.sh"
 GIT_BIN=$(python3 -E -s -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from native_git import real_git; print(real_git(sys.argv[2]))' "${SCRIPT_DIR}/.." "${AIDEVOPS_TEST_GIT_BIN:-}") || exit 1
@@ -184,8 +183,6 @@ test_recoverable_archive_does_not_execute_legacy_remove_wrapper
 test_removal_helpers_refuse_direct_symlink_alias
 test_manual_cleanup_refusal_preserves_receipt_and_registration
 test_manual_cleanup_rejects_legacy_exact_head_proof
-test_recoverable_cleanup_preserves_lock_acquired_after_guard
-test_recoverable_cleanup_preserves_lease_loss_after_archive
 test_skill_cleanup_has_no_removal_failure_fallback
 test_permanent_helper_preserves_git_locked_worktree
 test_permanent_helper_fails_closed_on_unreadable_git_metadata
@@ -193,7 +190,6 @@ test_permanent_helper_fails_closed_on_ambiguous_git_metadata
 test_guard_allows_verified_unlocked_worktree
 test_optional_guard_context_logged
 test_guard_reason_is_machine_readable
-test_manual_guard_refusal_diagnostics
 test_recoverable_archive_honours_shared_producer_lock
 
 echo ""
