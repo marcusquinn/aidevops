@@ -748,10 +748,7 @@ _build_triage_review_prompt() {
 		echo "[pulse-wrapper] triage dedup: skipping #${issue_num} in ${repo_slug} — reviewed snapshot unchanged since last triage" >>"$LOGFILE"
 		return 1
 	fi
-	if _triage_infra_backoff_active "$issue_num" "$repo_slug" "triage-runtime-failed" "$__TRIAGE_CONTENT_HASH"; then
-		echo "[pulse-wrapper] triage cooldown: skipping #${issue_num} in ${repo_slug} — repeated triage-runtime-failed, backoff active" >>"$LOGFILE"
-		return 1
-	fi
+	_triage_infra_backoff_skip "$issue_num" "$repo_slug" "$__TRIAGE_CONTENT_HASH" || return 1
 
 	# GH#17827: cache the complete snapshot only while the latest human reply is
 	# still from a maintainer. Any contributor reply or PR revision change reruns.
