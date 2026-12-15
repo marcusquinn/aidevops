@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -22,11 +22,84 @@ if (process.platform === "darwin") {
   const darwinTemp = execFileSync("/usr/bin/getconf", ["DARWIN_USER_TEMP_DIR"], { encoding: "utf8" }).trim();
   addTempDirectory(darwinTemp);
 }
+const defaultManagedEnvironment = { AIDEVOPS_REPOS_JSON: join(import.meta.filename, "missing.json") };
 const managedRules = Object.fromEntries(
-  managedExternalDirectories({}).map((path) => [path, "allow"]),
+  managedExternalDirectories(defaultManagedEnvironment).map((path) => [path, "allow"]),
 );
 const managedRuleCount = Object.keys(managedRules).length;
-const defaultManagedEnvironment = {};
+const defaultBase = join("~", "Git", "_worktrees");
+
+function fixture(t) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "managed-bases-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, "home");
+  const registry = join(home, ".config", "aidevops", "repos.json");
+  mkdirSync(join(home, ".config", "aidevops"), { recursive: true });
+  mkdirSync(join(home, "Git"));
+  return { root, home, registry, link: join(home, "Git", "_worktrees") };
+}
+
+test("registry and environment precedence replaces stale defaults for every agent", (t) => {
+  const { root, home, registry } = fixture(t);
+  const volume = join(root, "volume");
+  const legacy = join(home, "legacy");
+  writeFileSync(registry, JSON.stringify({ worktree_base_dir: volume, worktrees_dir: "~/legacy" }));
+  const config = { permission: { external_directory: { [`${defaultBase}/**`]: "allow" } }, agent: { build: {} } };
+  registerManagedDirectoryPermissions(config, {}, { home });
+  for (const target of [config, config.agent.build]) {
+    const rules = target.permission.external_directory;
+    assert.equal(rules[`${volume}/**`], "allow");
+    assert.equal(rules[`${defaultBase}/**`], undefined);
+    assert.equal(rules[legacy], undefined);
+  }
+  const env = { AIDEVOPS_WORKTREES_DIR: legacy };
+  assert.ok(managedExternalDirectories(env, null, home).includes(legacy));
+  assert.throws(() => managedExternalDirectories({ AIDEVOPS_WORKTREES_DIR: "/" }), TypeError);
+  env.AIDEVOPS_WORKTREE_BASE_DIR = volume;
+  assert.ok(!managedExternalDirectories(env, null, home).includes(legacy));
+  writeFileSync(registry, JSON.stringify({ worktrees_dir: "~/legacy" }));
+  assert.ok(managedExternalDirectories({}, null, home).includes(legacy));
+});
+
+test("unsafe registry paths and links never grant access to home or ancestors", (t) => {
+  const { root, home, registry, link } = fixture(t);
+  const baseline = managedExternalDirectories({}, null, home);
+  assert.ok(baseline.includes(defaultBase));
+  for (const value of ["/", home, root, "relative", "~/..", `${home}/*`, `${home}/x\n`, 42]) {
+    writeFileSync(registry, JSON.stringify({ worktree_base_dir: value }));
+    assert.deepEqual(managedExternalDirectories({}, null, home), baseline);
+  }
+  for (const target of ["/", home, root]) {
+    const alias = join(root, `alias-${target.length}`);
+    symlinkSync(target, alias);
+    writeFileSync(registry, JSON.stringify({ worktree_base_dir: alias }));
+    assert.deepEqual(managedExternalDirectories({}, null, home), baseline);
+  }
+  writeFileSync(registry, "{");
+  symlinkSync(home, link);
+  assert.ok(!managedExternalDirectories({}, null, home).includes(defaultBase));
+});
+
+test("symlinked default applies isolation and prefix denies to both spellings", (t) => {
+  const { root, home, link } = fixture(t);
+  const volume = join(root, "volume");
+  mkdirSync(volume);
+  symlinkSync(volume, link);
+  const config = {};
+  registerManagedDirectoryPermissions(config, {}, { home });
+  for (const base of [defaultBase, volume]) {
+    assert.equal(config.permission.external_directory[`${base}/**`], "allow");
+  }
+  const isolation = { worktreeName: "foo", collidingNames: ["foo-bar"] };
+  registerManagedDirectoryPermissions(config, {}, { home, isolation });
+  const rules = config.permission.external_directory;
+  for (const base of [defaultBase, volume]) {
+    assert.equal(rules[`${base}/**`], undefined);
+    assert.equal(rules[`${base}/foo-*/**`], "allow");
+    assert.equal(rules[`${base}/foo-bar-*/**`], "deny");
+  }
+  assert.equal(registerManagedDirectoryPermissions(config, {}, { home, isolation }), 0);
+});
 
 test("uses the configured worktree base instead of hardcoding ~/Git", () => {
   assert.deepEqual(
@@ -63,7 +136,7 @@ test("registers the configured worktree base for global and agent permissions", 
 
 test("allows only the current headless prompt attachment directory", () => {
   const promptDir = "/managed-runtime/aidevops-headless-prompt.abc123";
-  const rules = managedExternalDirectories({ AIDEVOPS_HEADLESS_PROMPT_DIR: `${promptDir}/` });
+  const rules = managedExternalDirectories({ ...defaultManagedEnvironment, AIDEVOPS_HEADLESS_PROMPT_DIR: `${promptDir}/` });
 
   assert.ok(rules.includes(promptDir));
   assert.ok(rules.includes(`${promptDir}/**`));
@@ -74,7 +147,7 @@ test("allows only the current headless prompt attachment directory", () => {
 test("ignores unsafe headless prompt attachment directories", () => {
   for (const value of ["", "/", "relative/path", "/tmp/aidevops-*", "/tmp/aidevops\nnext"]) {
     assert.equal(
-      managedExternalDirectories({ AIDEVOPS_HEADLESS_PROMPT_DIR: value })
+      managedExternalDirectories({ ...defaultManagedEnvironment, AIDEVOPS_HEADLESS_PROMPT_DIR: value })
         .some((path) => path.includes("aidevops-headless-prompt")),
       false,
     );
