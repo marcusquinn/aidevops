@@ -1050,25 +1050,46 @@ if [[ "$worktree_classification" != "linked" ]]; then
 	exit 1
 fi
 
-# Session-location gate: direct writes into a cross-repository linked worktree
-# are denied when the session project directory is outside the trusted Git
-# workspace. Report it now instead of at the first Edit/Write.
-session_project_dir="${AIDEVOPS_SESSION_PROJECT_DIR:-}"
-if [[ -n "$session_project_dir" ]]; then
-	if ! session_decision=$(python3 "$canonical_policy_helper" check-session --cwd "$session_project_dir" --target "$PWD" --field decision); then
-		session_decision="error"
-	fi
-	if [[ "$session_decision" == "error" ]]; then
+# Use the direct-write decision before claiming ownership: both the session
+# and the linked target (including its common Git directory) matter.
+_check_session_workspace_policy() {
+	local session_project_dir="$1" result action reason
+	if ! result=$(python3 "$canonical_policy_helper" check-write --cwd "$session_project_dir" --path "$PWD" | python3 -c '
+import json, sys
+data = json.load(sys.stdin)
+decision, action, reason = data["decision"], data["action"], data["reason"]
+if not all(isinstance(s, str) and s.strip() and s.isprintable() for s in (action, reason)):
+    sys.exit(1)
+if decision not in ("allow", "deny") or (decision == "allow") != (action == "none"):
+    sys.exit(1)
+print(action)
+print(reason)
+'); then
 		echo -e "${RED}BLOCKED${NC}: session workspace policy check failed"
 		echo "$policy_repair_action"
-		exit 1
+		return 1
 	fi
-	if [[ "$session_decision" != "allow" ]]; then
+	action="${result%%$'\n'*}"
+	reason="${result#*$'\n'}"
+	if [[ "$action" == "none" ]]; then
+		return 0
+	fi
+	if [[ "$action" == "run_session_inside_git_workspace" ]]; then
 		echo -e "${RED}BLOCKED${NC}: this session's project directory is outside the trusted Git workspace; direct writes to this worktree will be denied"
 		echo "ACTION_REQUIRED=run_session_inside_git_workspace"
 		echo "HINT: the worktree already exists; restart the session from inside the Git workspace (the repository or its worktree)"
-		exit 1
+		return 1
 	fi
+	printf '%bBLOCKED%b: %s\n' "$RED" "$NC" "$reason"
+	echo "ACTION_REQUIRED=$action"
+	if [[ "$action" == "include_worktree_in_git_workspace" ]]; then
+		echo "HINT: set AIDEVOPS_GIT_WORKSPACE_ROOT to a directory containing the worktree and its repository, or recreate the worktree with worktree-helper.sh under the configured worktree base"
+	fi
+	return 1
+}
+
+if [[ -n "${AIDEVOPS_SESSION_PROJECT_DIR:-}" ]]; then
+	_check_session_workspace_policy "$AIDEVOPS_SESSION_PROJECT_DIR" || exit 1
 fi
 
 # Detached HEAD is valid only inside a linked worktree (for isolated releases).
