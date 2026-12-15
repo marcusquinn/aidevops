@@ -30,8 +30,8 @@ directory before requesting removal.
 - `worktree-process-providers.sh`, `worktree-process-policy.sh`, the
   `worktree_process_*.py` modules, `worktree_census_resolution.py` and
   `worktree-cwd-inspect.py`.
-- `worker_lifecycle.protected_proc` and the `/proc` and `lsof` checks in
-  `legacy_proc`.
+- `worker_lifecycle.protected_proc` and the removed observation-era `/proc` and
+  `lsof` checks.
 - The `linux-procfs-runtime-check.sh` procfs census mode. `--sudo-session`
   (GH#39130, used by `workflows/full-loop.md`) is a separate tool and stays.
 - `unreadable-processes` and the root-inspector advisory in storage cleanup.

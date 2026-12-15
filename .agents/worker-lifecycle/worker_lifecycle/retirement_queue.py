@@ -15,6 +15,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+import math
 import time
 from typing import Any, TypeVar
 from uuid import uuid4
@@ -64,18 +65,32 @@ def retirement_turn(generation: str, retire: Callable[[], Result]) -> Result | d
     return retire()
 
 
+def _review_deadline(deadline: float) -> float:
+    """Reserve half of a finite remaining budget for retiring queued rows (GH#43003)."""
+    if not math.isfinite(deadline):
+        return deadline
+    now = time.monotonic()
+    return now + max(0.0, deadline - now) * 0.5
+
+
 def review_then_retire(rows: list[dict], deadline: float, steps: PassSteps, report: dict) -> None:
     """Review ``rows`` until ``deadline``, then retire the queue in order.
 
-    The first queued row always starts, so a pass makes progress even when the
-    review used the budget. The review's ``never_bound`` marker carries over to
-    the retirement result, and rows not reached are ``retirement_deferred``.
+    Once at least one row is queued, review yields at half the remaining finite
+    budget so multiple queued rows can retire within the same pass instead of
+    starving behind an already-expired deadline (GH#43003). Hold-only passes
+    (empty queue) keep the full budget. The first queued row always starts, so
+    a pass makes progress even when one slow review overruns its share. The
+    review's ``never_bound`` marker carries over to the retirement result, and
+    rows not reached are ``retirement_deferred``.
     """
+    review_deadline = _review_deadline(deadline)
     queue: list[tuple[dict, dict]] = []
     try:
         with reviewing():
             for row in rows:
-                if time.monotonic() >= deadline:
+                now = time.monotonic()
+                if now >= deadline or (queue and now >= review_deadline):
                     break
                 steps.begin(row)
                 report["examined"] += 1

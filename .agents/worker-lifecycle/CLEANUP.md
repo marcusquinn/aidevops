@@ -430,8 +430,8 @@ journals `reclaim-unowned-authorized` (owner check, git state, references, finge
 time) and closes admission in one registry transaction; a racing `admit-session` wins or
 finds admission closed. A refused fact keeps the tree with admission open (exit 0, `status:
 reclaim-refused` plus reason); otherwise it archives and removes, keeping the branch. The
-legacy `retire-enrolled-only --confirm` path (GH#36516) stays until the legacy cleanup path
-is removed. Retries use the recorded plan, including its archive root, and never redirect an
+operator `retire-enrolled-only --confirm` path (GH#36516) remains available for enrolled trees
+without a registered owner. Retries use the recorded plan, including its archive root, and never redirect an
 interrupted operation to a replacement at the public path. A private cursor rotates candidates across
 bounded passes (not deletion authority); a pass lock prevents overlap. The pass applies the same authorization unattended to [never-bound generations](DESIGN.md#never-bound-generations) (GH#42309).
 
@@ -443,9 +443,9 @@ passes. Disposable tests exercise refusal and preservation/removal via the shell
 validated generation, sharing the collector's policy/executor without adopting unknown trees or
 scanning unrelated candidates. For an already moved source, use `retire-worktree --generation-id`
 to retry, never guess from a missing public path. A linked tree without a marker or modern history
-refuses with `detail: not-enrolled`; manual removal prints the operator-confirmed
-[LEGACY-CLEANUP.md](LEGACY-CLEANUP.md) command (GH#36494). With modern history, the refusal is
-`generation-marker-missing`: inspect metadata/history instead of using legacy retirement.
+refuses with `detail: not-enrolled`; manual removal prints `worker-registry.py enroll` followed by
+`worker-registry.py retire-enrolled-only` (GH#36494, GH#42505). With modern history, the refusal is
+`generation-marker-missing`: inspect metadata/history instead of forcing retirement.
 `worktree-locked` requires inspecting Git's lock reason; unlock the listed path only when the
 lock is no longer needed, then retry. Neither refusal overrides the registry checks.
 

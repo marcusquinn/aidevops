@@ -342,7 +342,7 @@ _dlw_precreate_streak_record() {
 	fi
 	if [[ "$count" -eq "$DLW_PRECREATE_STREAK_THRESHOLD" ]]; then
 		pulse_stats_increment "worktree_precreation_repeated_count" 2>/dev/null || true
-		echo "[dispatch_with_dedup] WORKTREE_PRECREATION_REPEATED issue=#${issue} repo=${repo} reason=${reason} attempts=${count} action=operator_review (inspect: git -C <repo> worktree list; worker-legacy-cleanup.py --apply sweeps interrupted .lifecycle-retire-* containers)" >>"$LOGFILE"
+		echo "[dispatch_with_dedup] WORKTREE_PRECREATION_REPEATED issue=#${issue} repo=${repo} reason=${reason} attempts=${count} action=operator_review (inspect: git -C <repo> worktree list; worker-registry.py cleanup converges interrupted .lifecycle-retire-* containers)" >>"$LOGFILE"
 	fi
 	return 0
 }

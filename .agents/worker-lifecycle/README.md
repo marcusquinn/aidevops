@@ -83,12 +83,8 @@ session or runtime. Native macOS AI-worker/sandbox launcher verification remains
 outstanding. See [COMPATIBILITY.md](COMPATIBILITY.md) for tested fingerprints.
 
 The launcher-independent, report-only cleanup decision table and preservation
-requirements are documented in [CLEANUP.md](CLEANUP.md). No destructive executor
-or production cleanup-evidence collector is connected to that policy.
-
-For the temporary Pulse backlog pass over pre-admission observations, see
-[LEGACY-CLEANUP.md](LEGACY-CLEANUP.md). It reuses existing archives and registry
-events without creating a database or fabricating historical admissions.
+requirements are documented in [CLEANUP.md](CLEANUP.md). The temporary
+observation-era legacy cleanup pass was removed in GH#42505.
 
 For the new native storage/exec checks, copy the standalone
 `worker-lifecycle-registry-validate.pyz`; see [REGISTRY-VALIDATION.md](REGISTRY-VALIDATION.md).
