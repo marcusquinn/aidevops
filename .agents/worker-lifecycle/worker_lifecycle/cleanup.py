@@ -276,11 +276,8 @@ def cleanup_worktree(
     return _candidate(store, repositories, root, generation, path)
 
 
-def _linked_paths(repository: Path, repositories: dict) -> set[str]:
+def _linked_paths(checkout: Path) -> set[str]:
     """Narrow a pass, never authorize one. Exclude canonical and caller trees."""
-    checkout = repository.resolve(strict=True)
-    if str(checkout / ".git") not in repositories:
-        raise ValueError("repository-not-in-cleanup-scope")
     listing = _git("-C", str(checkout), "worktree", "list", "--porcelain", "-z")
     paths = [Path(field.removeprefix("worktree ")) for field in listing.split("\0")
              if field.startswith("worktree ")]
@@ -332,9 +329,11 @@ def cleanup_pass(
         paths = None
         if repository is not None:
             checkout = repository.resolve(strict=True)
-            paths = _linked_paths(checkout, repositories)
             common = str(checkout / ".git")
+            if common not in repositories:
+                raise ValueError("repository-not-in-cleanup-scope")
             repositories = {common: repositories[common]}
+            paths = _linked_paths(checkout)
         scope = CleanupScope(repositories, root, config)
         with store.connection() as connection:
             rows = [dict(row) for row in connection.execute(

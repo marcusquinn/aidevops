@@ -1,6 +1,6 @@
 ---
-description: Portable worker lifecycle replacement design and observe-only acceptance contract
-status: proposed
+description: Worker lifecycle registry, admission, preservation and retirement contract
+status: accepted
 ---
 
 <!-- SPDX-License-Identifier: MIT -->
@@ -10,20 +10,17 @@ status: proposed
 
 ## Decision and scope
 
-Build a replacement, not another permanent authority alongside the current
-worktree lifecycle. Ship Linux first, with a portable core and a later macOS
-adapter, entirely in user space, with a structurally non-destructive observe-only
-implementation. This document specifies intended behavior;
-it does not claim implementation, deployment, or proven reliability.
+Phase 4 (GH#41956, GH#41982) establishes one authority for linked-worktree
+cleanup: the lifecycle registry. It tracks runs, binds generations, reconciles
+observations and controls admission and retirement. Bash callers supply scope
+and budget, never an independent decision based on branch names, PRs or age.
+If the registry is unavailable, they must not fall back to deletion.
 
-The replacement owns worker-run lifecycle tracking, worktree-generation bindings,
-reconciliation, and eventually admission to cleanup. Archive and removal remain
-separate executors. Neither executor independently guesses worker liveness.
-
-Observe-only mode may write only its private database and bounded diagnostics. It must
-not update the old registry, acquire real worktree ownership, create or remove
-worktrees, signal processes, archive data, or authorize deletion. Initially there
-is no executor implementation or switch that enables destructive behavior.
+For new retirements the registry verifies a WIP ref before an O(1) rename
+into recoverable trash. The normal grace period is 48 hours. Per-reason hold
+TTLs bound retries and identify remedies, not permission to bypass guards.
+The [cleanup workflow](../workflows/worktree-cleanup.md) distinguishes this
+contract from non-worktree sibling quarantine and localdev registration pruning.
 
 ## Architecture
 
@@ -41,8 +38,7 @@ network SQLite file and cross-host ownership are unsupported.
 
 Keep design, implementation and tests under `.agents/worker-lifecycle/`. The
 Python package is `worker_lifecycle`; avoid version suffixes and new modules in
-the legacy scripts directory. Integration and deployment are explicit later
-steps, not implied by placing this directory in the repository.
+the legacy scripts directory. Deployment to each host is a separate operation.
 
 ### Portability boundary
 
@@ -58,23 +54,22 @@ token, user identity) and adapter-specific evidence. Tokens are opaque outside
 their adapter; Linux start ticks are not a portable timestamp. Observations from
 another installation, platform, or unsupported evidence version remain unknown.
 
-| Capability | Linux first | macOS later |
+| Capability | Linux | macOS |
 |------------|-------------|-------------|
-| Process generation | procfs starttime plus boot identity | `proc_pidinfo()` start metadata and `kern.bootsessionuuid`; native ABI and availability to verify |
+| Process generation | procfs starttime plus boot identity | `proc_pidinfo()` start metadata and `kern.bootsessionuuid` |
 | Optional live notification | pidfd when available | Native notification if justified; not required by the core |
 | Persistent state | Local SQLite | Local SQLite with platform durability settings verified |
 | Scheduling | External user-space invocation | External user-space invocation; no systemd dependency in core |
 | No-writers evidence | Separate execution contract, not PID death | Separate execution contract; no assumed cgroup equivalent |
 
-Do not implement speculative macOS native calls now. Before declaring support,
+Before declaring support for a new platform or architecture,
 verify native API access without administrator rights, process-generation and
 reboot semantics, sleep/wake timing, SQLite flush behavior (including fullfsync
 where appropriate), and filesystem identity/path semantics. Run the same domain
 contract tests on both systems plus native adapter tests on each actual platform.
 Mocked macOS results on Linux are not macOS support evidence.
 
-The first implementation slice is read-only process observation, not a deployed
-lifecycle authority. See [PROTOCOL.md](PROTOCOL.md) for its precise contract and
+Process observation alone is read-only. See [PROTOCOL.md](PROTOCOL.md) for its contract and
 [README.md](README.md) for executable commands and current limitations.
 
 ## Trust and failure model
@@ -135,7 +130,7 @@ Keep these separate:
 1. Launcher facts: run reserved, identity bound, worktree bound, exit reported.
 2. Kernel observations: exact process alive, absent, reused, previous boot, unknown.
 3. Derived run state, including evidence references and observation freshness.
-4. Hypothetical cleanup eligibility, including every unresolved prerequisite.
+4. Cleanup eligibility, including every unresolved prerequisite.
 
 An exit report is not proof that all worktree writers have stopped. Unknown is an
 observation result, not a destructive state transition. Retain the last confirmed
@@ -156,7 +151,7 @@ no-ops only when their payloads match; conflicting reuse of an event ID is an er
 An ended run never becomes bound again; a retry gets a new run ID.
 
 Worktree generation has a separate lifecycle: open, closing, sealed, retired.
-Future active mode must atomically close admission before checking quiescence.
+The registry must atomically close admission before retirement.
 Sealing requires all admitted runs tracked and completed under the managed launch
 contract. Retirement belongs after the archive/removal executor's verified
 receipt, not after observing a dead PID. Observe-only mode only predicts these changes.
@@ -177,26 +172,24 @@ generation is retirable only when all hold:
 3. Every PR whose head is the tree's branch (or detached commit) is MERGED or
    CLOSED. An open PR, no PR, an unreadable lookup or any other state holds, so
    the unknown case never removes. The lookup reuses the pass-shared cache.
-4. The work is preserved: HEAD reachable from a remote ref with a clean tree, or
-   an archive that retirement creates and verifies before any removal.
-   Uncommitted changes or unpushed commits always mean archive-first. Branches
-   stay.
+4. Retirement preserves the work, including uncommitted changes and unpushed
+   commits, in a verified `refs/aidevops/wip/<generation>` ref. Branches stay.
 
 `cleanup_policy.decide_cleanup` takes these as `CleanupEvidence`
 (`pull_request` defaults to `unknown`); `finished_pull_requests.finished_evidence` collects
-them. Names, idle windows and age thresholds are never evidence. Repositories
+them. Names, idle windows and age thresholds do not prove a PR finished. Repositories
 outside the maintenance scope stay refused. Closing admission is permanent, so it
 happens only after the PR lookup proved the PRs finished.
 
-Reclaim reports an enrolled tree as `registry-owned` and neither judges nor
-removes it; trees the registry has not enrolled keep the reclaim evidence path
-until the legacy decision code is removed (parent phase 4).
+Pulse uses `worker-registry.py cleanup` for the maintained inventory. Interactive
+clean and admission capacity narrow the same pass with `--repository`; explicit
+removal uses `cleanup-worktree`. Unenrolled trees do not enter a fallback pass.
 
 ### Cleanup pass phases
 
 The registry cleanup pass has two phases (GH#42463). The review gives every
 ready row (`--limit`, default 1000) its decision: hold, reconciliation,
-never-bound closure, failure. A row that reaches archive-first retirement (a
+never-bound closure, failure. A row that reaches preservation-first retirement (a
 new plan's WIP preservation, or a journaled plan's verification, relocation
 and removal) is queued instead (`worker_lifecycle/retirement_queue.py`). The
 queue then retires in order, an interrupted removal first, while the budget
@@ -225,7 +218,9 @@ falls back to recursive deletion. Pre-GH#42504 plans with a private
 `.lifecycle-retire-*` container still resume through the native move/remove
 path. The shared `worker_lifecycle/trash.py` executor stamps each entry's mtime
 at the move, and the reaper deletes only entries older than the grace period
-(default 48 h, `AIDEVOPS_WORKTREE_TRASH_GRACE_SECONDS` or `--grace-seconds`);
+(default 48 h, `AIDEVOPS_WORKTREE_TRASH_GRACE_SECONDS` or `--grace-seconds`;
+under verified capacity pressure, oldest first down to the configured pressure
+floor, default 3 h, until headroom returns);
 age counts from the later of mtime and ctime, so an entry is never reapable
 between the rename and the stamp. Within the grace period one `mv` recovers the
 files, not the worktree: the prune already removed its Git administration, so a
@@ -237,10 +232,11 @@ A replayed retired plan retries the best-effort prune.
 
 ### Age-based TTL actions
 
-"Age is never evidence" still holds for every removal decision above. Its one
-deliberate replacement (#41982 item 5) is the hold-policy TTL action `retire`
-(`worker_lifecycle/hold_policy.py`), enabled only for `pull-request-not-found`
-(no PR, runs ended). It is allowed because removal is now recoverable twice
+`worker_lifecycle/hold_policy.py` schedules rechecks per reason. Expiry reports
+`needs_attention` and a `ttl_action`. Only `pull-request-not-found` (no PR,
+runs ended) names `retire` after seven counted days, with daily rechecks.
+This exception to “age is never evidence” requires verified preservation
+before retirement (GH#41982). The work is recoverable twice
 over: the uncommitted state is a verified `refs/aidevops/wip/<generation>` ref
 (GH#42502) and the tree itself stays restorable in the trash for the grace
 period. Preservation failures, Git locks and unknown reasons keep `report` and
@@ -262,11 +258,11 @@ pass closes it unattended with the `reclaim-unowned` authorization
    The grace is liveness only, so the pass does not pre-empt a launch about to
    admit; it is never authority.
 4. No Git lock, and the pass's open-PR hold did not apply.
-5. Reclaim's nothing-to-lose check and fingerprint compare pass, and closure
+5. The registry's nothing-to-lose check and fingerprint compare pass, and closure
    commits in the same writer transaction as `admit`. A launch that admitted
    first makes closure refuse; one arriving after closure gets `AdmissionClosed`.
 
-The tree then joins the pass's retirement queue and retires archive-first,
+The tree then joins the pass's retirement queue and retires preservation-first,
 keeping its branch (`never_bound_authorized` in the report, `never_bound=N` in
 the Pulse log; queue: [Cleanup pass phases](#cleanup-pass-phases)). A
 crash after closure leaves a standing authorization that the next pass retires.
@@ -285,7 +281,7 @@ only while the generation is still never-bound: marker and registered path
 unchanged, admission open and recorded, no binding, run or `created-worktree`
 receipt, no Git lock, and nothing to lose under the fingerprint compare. The
 `reclaim-unowned-authorized` event carries `prelaunch_abort` (cause and attempt
-ID) as evidence, so the next cleanup pass retires the tree archive-first
+ID) as evidence, so the next cleanup pass retires the tree preservation-first
 through the never-owned path, keeping its branch. A replay reports
 `already-released`. The worker never removes the tree, and a refusal or error
 is only logged (`prelaunch_generation_release` line): the exit status and
@@ -293,7 +289,7 @@ claim release are unchanged and the grace-based closure stays the fallback.
 
 Backlog adoption is `worker-registry.py cleanup --adopt-base-dir <dir>`: one
 bounded, idempotent pass that enrolls each unenrolled in-scope linked tree whose
-PRs are finished and retires it archive-first. Trees whose work is not finished
+PRs are finished and retires it after preservation. Trees whose work is not finished
 are not enrolled or touched, and a rerun after the backlog retired is a no-op.
 
 ## Persistence and concurrency
@@ -339,18 +335,13 @@ No full-machine CWD scan, worktree content walk, Git call, or subprocess per PID
 belongs in the normal reconciliation path. Terminal runs are not polled again.
 Reconciliation is indexed, batched, resumable and bounded by time and count.
 
-## Observe-only integration
+## Observation and migration
 
-Stage A is an isolated kernel receiving explicit events and sampled identities.
-Stage B adds best-effort events at existing controlled launch/bind/exit boundaries.
-Registry failures must not block the old execution path, but must be visible as
-coverage gaps. Do not promise complete capture without durable producer delivery.
-Sampling alone can miss a short-lived run entirely.
-
-Read-only imports of legacy records retain their origin and uncertainty; they are
-not native admission facts. Missing historical provenance cannot be reconstructed
-as a successful admission. Keep existing worktree generations on the old authority
-unless an explicit migration establishes their new contract.
+Observe-only records can inform diagnostics but never authorize a mutation.
+Sampling can miss a short-lived run. Read-only imports retain their origin and
+uncertainty; they are not native admission facts. Missing historical provenance
+cannot be reconstructed as a successful admission. Migration requires explicit
+enrollment or authorized adoption, not a second cleanup authority.
 
 ## Failure acceptance matrix
 
@@ -369,41 +360,21 @@ unless an explicit migration establishes their new contract.
 | Independent registered process outlives its launcher | Its own run and generation binding remain active; launcher exit does not complete it |
 | Late old owner after timeout | Timeout alone grants neither replacement nor cleanup authority |
 
-## Promotion and replacement
-
-1. Observe-only lifecycle tracking with zero worktree/process mutations.
-2. Fault injection and comparison against independently verified outcomes;
-   disagreement with the old system is not automatically a new-system defect.
-3. Explicit canary authority for selected NEW generations only.
-4. Expansion after safety, recovery, coverage and latency gates pass.
-5. Drain legacy generations, disable and then remove superseded code.
+## Rollback and measurements
 
 Exactly one subsystem controls a generation. Record authority routing explicitly.
 Rollback must quiesce the new authority and reconcile its admitted runs before
 handoff; an application flag alone is not a safe ownership rollback.
 
-Before active promotion, verify participation of all supported independent launch
+Verify participation of all supported independent launch
 paths, registered-run completion, and rejection of launches after admission closes.
 Ordinary child-command cleanup belongs to the runtime, not a new lifecycle process
 supervisor. These checks do not establish containment of arbitrary outside writers.
 
-## Delivery slices and measurements
-
-1. Review this protocol and enumerate state-transition preconditions.
-2. Implement isolated storage, ingestion, Linux observation and JSON status in one
-   package/CLI; no scheduler, old-system mutation or executor.
-3. Exercise crash/replay/concurrency cases with existing test tooling and isolated
-   fixtures; record results rather than claiming reliability from uptime.
-4. Add explicit registry launch events, coverage diagnostics and bounded scheduling.
-5. Measure before choosing canary scope or promotion thresholds.
-
 Track reconciliation p50/p95, process reads per pass, transaction latency/busy
 rate, unprocessed-event age, unknown reasons, coverage gaps, recovery time, journal
-growth, and hypothetical unsafe cleanup decisions. Establish numerical budgets
-on this host before canary promotion. Routine work must scale with due unfinished
+growth, and unsafe cleanup decisions. Routine work must scale with due unfinished
 runs, not all historical runs or the size of worktree contents.
 
 Acceptance requires both safety (no unjustified cleanup eligibility in the fault
 matrix) and progress (ended runs converge after observations become available).
-No claim of active-mode readiness is allowed until the no-writers contract,
-legacy migration, rollback and retention protocols are verified.

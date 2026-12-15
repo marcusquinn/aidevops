@@ -183,9 +183,8 @@ _rotate_log_if_oversize() {
 # one with a worktree-skipped or worktree-degraded event and no removal event;
 # its reason is the last final skip, else its degraded reason (some callers
 # return a degraded guard result without logging a final skip).
-# GH#41391: $2 adds the registry passes' refusal decisions (reclaim and
-# observation-era, CLEANUP_WORKTREES_REFUSAL_REASONS), which log only summary
-# lines; without them a pass that refused every tree still reported refused=0.
+# GH#41391: $2 adds registry holds (CLEANUP_WORKTREES_REFUSAL_REASONS).
+# These appear only in summary lines, not individual worktree-skipped events.
 # Args: $1 = log line count before the pass, $2 = optional "reason:count,..."
 # Output: "<refused-count> <reason:count,... top 5 | none>"
 _skip_reason_summary() {

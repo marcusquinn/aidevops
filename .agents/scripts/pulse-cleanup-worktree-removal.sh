@@ -181,7 +181,7 @@ _cleanup_registry_worktrees() {
 		--state-dir "$state_dir" cleanup --repos-config "${HOME}/.config/aidevops/repos.json" \
 		--output-root "${AIDEVOPS_WORKTREE_ARCHIVE_ROOT:-${HOME}/.aidevops/recovery/archives}" \
 		--budget-seconds "$budget" 2>>"$LOGFILE"); then
-		printf '[pulse-wrapper] Admission cleanup unavailable; backlog pass reported separately\n' >>"$LOGFILE"
+		printf '[pulse-wrapper] Lifecycle registry cleanup unavailable; no fallback pass\n' >>"$LOGFILE"
 		return 0
 	fi
 	retired=$(jq -er '.retired | numbers' <<<"$result") || return 0
@@ -202,7 +202,7 @@ _cleanup_registry_worktrees() {
 	attention_reasons=$(jq -r '(.needs_attention_daily // {}) | to_entries
 		| map("\(.key | gsub("[^A-Za-z0-9._:/-]"; "_"))=\(.value)") | join(",")' <<<"$result") || attention_reasons=""
 	CLEANUP_WORKTREES_REMOVED_COUNT=$((CLEANUP_WORKTREES_REMOVED_COUNT + retired))
-	# Lifecycle retirement archives everything it retires; reclaim counts only stage 2.
+	# Keep the historical archived counter for verified WIP preservation.
 	CLEANUP_WORKTREES_ARCHIVED_COUNT=$((CLEANUP_WORKTREES_ARCHIVED_COUNT + retired))
 	CLEANUP_WORKTREES_ARCHIVE_FAILED_COUNT=$((CLEANUP_WORKTREES_ARCHIVE_FAILED_COUNT + archive_failed))
 	_cleanup_log_diagnostics "$result" || return 0
