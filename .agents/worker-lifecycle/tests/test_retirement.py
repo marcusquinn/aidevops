@@ -31,8 +31,8 @@ from worker_lifecycle.cleanup_plan import (
 from worker_lifecycle.creation import WorktreeSpec, create_worktree
 from worker_lifecycle.enrollment import MARKER, GenerationEnrollment, _git_directory
 from worker_lifecycle.hold_policy import HoldSchedule
-from worker_lifecycle.reclaim import unowned
-from worker_lifecycle.reclaim.unowned import (
+from worker_lifecycle import unowned_evidence as unowned
+from worker_lifecycle.unowned_evidence import (
     UNOWNED_AUTHORIZED, authorize as authorize_unowned, unowned_authorized, unowned_event_id,
 )
 from worker_lifecycle.recovery import prepare_retirement, recovery_evidence

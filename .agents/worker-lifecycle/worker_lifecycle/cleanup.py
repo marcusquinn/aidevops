@@ -26,8 +26,8 @@ from .never_bound import GRACE, close_never_bound, outcome as never_bound_outcom
 from .persistent_agent import persistent_agent_hold
 from .preservation import require_recoverable_git_locks
 from .pull_requests import OpenPullRequestCache
-from .reclaim.unowned import authorize as authorize_unowned
-from .reclaim.unowned import pull_request_authorized
+from .unowned_evidence import authorize as authorize_unowned
+from .unowned_evidence import pull_request_authorized
 from .retirement import (
     ArchiveTarget, _event, _event_id, _git, _lock, retire_worktree,
 )

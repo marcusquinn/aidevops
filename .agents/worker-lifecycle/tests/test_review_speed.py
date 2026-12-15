@@ -8,8 +8,10 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from worker_lifecycle import cleanup, journal_archive, retirement_queue, wip_ref
-from worker_lifecycle.reclaim import host, unowned
+from worker_lifecycle import (
+    cleanup, journal_archive, retirement_queue, unowned_evidence as unowned,
+    wip_ref, worktree_git as host,
+)
 from worker_lifecycle.retirement_queue import PassSteps, review_then_retire
 
 GENERATIONS = [f"00000000-0000-4000-8000-00000000000{n}" for n in range(1, 4)]

@@ -50,39 +50,24 @@ teardown at pulse exit cannot kill a run midway.
    - single-runner lock `~/.aidevops/logs/cleanup_worktrees.lock`;
    - 10-minute cadence (`CLEANUP_WORKTREES_ASYNC_CADENCE_MIN`). Pressure (`capacity-pressure`, or `disk-headroom` below `AIDEVOPS_WORKTREE_CLEANUP_FREE_PERCENT`, default 15%) bypasses the cadence and raises the budget to 900 s (`CLEANUP_WORKTREES_PRESSURE_BUDGET`; routine 120 s).
 3. Pre-steps: registry reconcile, lifecycle receipts, worker-unit release, `git worktree prune` of missing metadata, branch-cleanup transport reclaim.
-4. `cleanup_worktrees` allocates the primary share of the budget to the registry pass while bounding interim reclaim (observation-era legacy cleanup was removed in GH#42505):
-   - `worker-registry.py cleanup` handles lifecycle retirement first;
-   - `worktree-reclaim.py` handles the bounded interim pass for any remaining finished trees, with a detached `worktree-trash-reap.py` reaping `<base>/.reclaim-trash`.
+4. `cleanup_worktrees` runs the single authoritative registry pass with the full budget (capped at 900 s), followed by the detached trash reaper (observation-era legacy cleanup was removed in GH#42505 and interim reclaim decisions were removed in GH#42621):
+   - `worker-registry.py cleanup` decides lifecycle retirement, preserves uncommitted state as `refs/aidevops/wip/<generation>`, and renames retired trees into `<base>/.reclaim-trash/<name>.<generation_id>`;
+   - detached `worktree-trash-reap.py` deletes trash entries past the grace period (default 48 h, or oldest-first under capacity pressure).
 5. Then `_recover_interactive_capacity` (`worktree-helper.sh clean --auto --capacity` per repo over the count threshold), dirty-backup and turbo-cache pruning, recovery maintenance and compact-archive retention.
-6. Each run of `cleanup-worktrees-async-helper.sh` ends with one `[cleanup-worktrees-async] outcome=<success|no-progress|safety-skip|failed> removed= archived= archive_failed= refused= skip_reasons=` row in `~/.aidevops/logs/cleanup_worktrees.log`, written after all cleanup passes. Counts cover the whole run, not one row per pass; check `archive_failed` and the audit rows (`mode=compact-archive`) for archive status.
+6. Each run of `cleanup-worktrees-async-helper.sh` ends with one `[cleanup-worktrees-async] outcome=<success|no-progress|safety-skip|failed> removed= archived= archive_failed= refused= skip_reasons=` row in `~/.aidevops/logs/cleanup_worktrees.log`, written after the registry pass.
 
 ## Compact Recovery Archives
 
 Use [`../scripts/worktree-archive-helper.md`](../scripts/worktree-archive-helper.md) for the standalone archive, restore, list, verify, and retention commands. The helper preserves local commits, tracked/staged changes, bounded untracked files, and exact base metadata under `~/.aidevops/recovery/archives/`.
 
-The registry passes preserve what they retire: `worker-registry.py cleanup`
-preserves every tree it retires, and reclaim stage 2 archives finished trees that
-have local state. Exception without an archive: reclaim stage 1 can remove a
-finished tree with unpushed commits when delivery is proven. Each preservation
-is verified before the full worktree is removed;
-local commits, dirty patches, bounded untracked state, and available failure
-context remain restorable. Audit rows use `mode=compact-archive`, and async
-cleanup reports removed, archived, and failed-archive totals.
+`worker-registry.py cleanup` preserves every tree it retires as a verified Git
+ref (`refs/aidevops/wip/<generation>`) before renaming the tree into
+`<base>/.reclaim-trash/` (GH#42502, GH#42504); branches are never deleted.
 
 Scope: the 24-hour idle minimum and the configurable windows below govern only
-the shell removal lifecycle (`worktree-helper.sh`) for local-commit,
-generated-dirty, and unattributed worktrees. Registry retirement
-(`worker-registry.py cleanup`) and reclaim stage 2 archives (Python
-worker-lifecycle code) do not read them; they archive when a tree is retired or
-finished, not after a configurable window. Reclaim stage 1 uses its own
-Git-quiet thresholds (`reclaim/review.py`), which apply only as idle exceptions,
-not to every stage-1 removal: a clean tree with a merged PR can be reclaimed
-without waiting for its shape's threshold, and the 30-day rule can let an aged
-tree with local changes enter stage 2 for archival. Thresholds: 2 hours for PR review trees, 6 hours
-for worker trees with an issue reference, 72 hours for unreferenced worker
-trees, and 30 days for any other tree. Registry retirement is gated by ownership
-and retirement proofs, not an idle window. Several thresholds are shorter than
-24 hours.
+the remaining shell removal helpers (`worktree-helper.sh`). Registry retirement
+(`worker-registry.py cleanup`) does not read them; it is gated by ownership,
+open-PR holds, and preservation proofs, not an idle window.
 
 In that shell lifecycle, ordinary managed worktrees require at least 24 hours of confirmed idle; the shipped
 class defaults remain 7 or 14 days. Independent restore verification precedes
@@ -127,8 +112,8 @@ branch issue's retention labels must both permit archival.
 
 The unregistered/third-party and central-fixture passes
 (`pulse-cleanup-worktree-removal-central.sh`, `pulse-cleanup-fixture-orphans.sh`)
-are not wired into production cleanup since #36224. Only the registry and interim
-reclaim passes above run, so no `thirdparty` rows are logged.
+are not wired into production cleanup since #36224. Only the single registry pass
+above runs, so no `thirdparty` rows are logged.
 
 ## Refused retirement and helper-retained worktrees
 

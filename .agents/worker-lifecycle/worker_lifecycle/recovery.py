@@ -6,7 +6,7 @@ from uuid import UUID, uuid5
 
 from .cleanup_plan import _runs, enrolled_only_authorized, prepare_cleanup
 from .preservation import require_recoverable_git_locks
-from .reclaim.unowned import unowned_authorized
+from .unowned_evidence import unowned_authorized
 from .enrollment import GenerationEnrollment, _directory_inode, _git_directory
 from .storage import LifecycleRegistry, StoreConflict
 

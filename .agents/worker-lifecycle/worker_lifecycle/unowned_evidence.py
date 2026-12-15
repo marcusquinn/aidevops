@@ -1,29 +1,14 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
-"""Evidence-backed authorization for a never-owned enrolled generation (GH#38405).
+"""Evidence-backed authorization and reference parsing for never-owned generations.
 
-A tree enrolled without any registered run (for example by a producer outside a
-declared runtime) cannot prove its owners ended, because it never had one. The
-legacy answer was an ``operator_confirmed`` event; Reclaim replaces it with the
-facts it checked, recorded as ``reclaim-unowned-authorized``:
+Extracted from the retired reclaim package (GH#42621; original authorization
+contract GH#38405, finished-PR extension GH#41980).
 
-- owner check: no run was ever bound and no ``created-worktree`` receipt exists;
-- git state: nothing removal would lose (clean, and HEAD contained in a remote);
-- the tree's references and its evidence fingerprint, re-taken after the git
-  check so a change during the check refuses (compare-and-swap).
-
-A caller holding verified finished-PR evidence (GH#41980, ``pull_request``) may
-also authorize a tree whose only blocker is preservable local state. The event
-then records ``git_state=archive-first`` and the PR facts: retirement archives
-and verifies before any removal, so nothing is discarded, and the branch stays.
-
-The predicate, event and admission closure share one writer transaction
-(``AdmissionRegistry.close_unowned``). The event is keyed by generation, so a
-replay re-checks the facts and then leaves the first authorization unchanged.
-Retirement itself stays archive-first; this only replaces the confirmation.
-
-Imports stay leaf-level: ``cleanup_plan`` reads this module, and
-``reclaim.owners``/``reclaim.evidence`` import ``cleanup_plan``.
+A tree enrolled without any registered run cannot prove its owners ended,
+because it never had one. This module verifies the tree's Git facts with a
+compare-and-swap fingerprint check and journals ``reclaim-unowned-authorized``
+in the same SQLite transaction that closes admission (``AdmissionRegistry.close_unowned``).
 """
 
 from __future__ import annotations
@@ -31,37 +16,67 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import re
 from uuid import UUID, uuid5
 
-from ..admission import AdmissionClosed, AdmissionRegistry
-from ..storage import LifecycleRegistry, StoreConflict
-from .decision import _preservable, fingerprint, fingerprint_state
-from .host import EVIDENCE_CHANGED, state_verdict
+from .admission import AdmissionClosed, AdmissionRegistry
+from .storage import LifecycleRegistry, StoreConflict
+from .worktree_git import (
+    EVIDENCE_CHANGED, _preservable, fingerprint, fingerprint_state, state_verdict,
+)
 
-__all__ = ["UNOWNED_AUTHORIZED", "authorize", "unowned_authorized", "unowned_event_id"]
+__all__ = [
+    "ARCHIVE_FIRST",
+    "FINISHED_STATES",
+    "NEVER_BOUND",
+    "NOTHING_TO_LOSE",
+    "REFERENCE",
+    "TIMEOUT",
+    "UNOWNED_AUTHORIZED",
+    "authorize",
+    "pull_request_authorized",
+    "references",
+    "unowned_authorized",
+    "unowned_event_id",
+]
 
 UNOWNED_AUTHORIZED = "reclaim-unowned-authorized"
 NEVER_BOUND = "never-bound"
 NOTHING_TO_LOSE = "nothing-to-lose"
-# Local state exists but retirement archives and verifies it first (GH#41980).
+# Local state exists but retirement preserves and verifies it first (GH#41980).
 ARCHIVE_FIRST = "archive-first"
 # Pull-request states that finish a tree's PR; mirrors cleanup_policy.
 FINISHED_STATES = ("merged", "closed")
 # Upper bound for each git/fingerprint probe of the tree.
 TIMEOUT = 60
 
+# Non-consuming boundaries: adjacent references such as repo-gh42-pr9001 must both
+# be found, because one closed reference must never authorize removal while the
+# other is still open.
+REFERENCE = re.compile(r"(?<![a-z0-9])(gh|pr)(\d{1,8})(?![0-9])")
+
+
+def references(name: str) -> list[tuple[str, int]]:
+    """Extract every issue and pull request number encoded in a worktree name."""
+    found: list[tuple[str, int]] = []
+    for kind, number in REFERENCE.findall(name.lower()):
+        entry = (kind, int(number))
+        if entry not in found:
+            found.append(entry)
+    return found
+
 
 def unowned_event_id(generation: str) -> str:
-    """The idempotency key: one Reclaim authorization per generation."""
+    """The idempotency key: one unowned authorization per generation."""
     return str(uuid5(UUID(generation), UNOWNED_AUTHORIZED))
 
 
-def _payload(path: Path, generation: str, digest: str, references: list[str],
+def _payload(path: Path, generation: str, digest: str, refs: list[str],
              git_state: str) -> dict:
     return {
         "type": UNOWNED_AUTHORIZED, "schema": 1, "generation_id": generation,
         "path": str(path), "fingerprint": digest, "owner_check": NEVER_BOUND,
-        "git_state": git_state, "references": list(references),
+        "git_state": git_state, "references": list(refs),
         "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
 
@@ -77,8 +92,6 @@ def _checked(path: Path, *, archive_first: bool = False) -> tuple[str | None, st
     taken = fingerprint_state(path, timeout=TIMEOUT)
     if taken is None:
         return None, "fingerprint-unavailable"
-    # The fingerprint already read the status and unpushed count it hashes, so
-    # the state is judged from those outputs instead of re-reading them.
     digest, dirty, unpushed = taken
     clean, detail = state_verdict(dirty, unpushed)
     state = NOTHING_TO_LOSE
@@ -92,7 +105,7 @@ def _checked(path: Path, *, archive_first: bool = False) -> tuple[str | None, st
 
 
 def authorize(store: LifecycleRegistry, path: Path, generation: str,
-              references: list[str], pull_request: dict | None = None) -> str | None:
+              refs: list[str], pull_request: dict | None = None) -> str | None:
     """Check the facts and journal the authorization; return None or the refusal.
 
     Every unreadable fact refuses. Admission stays open on any refusal, so a
@@ -105,7 +118,7 @@ def authorize(store: LifecycleRegistry, path: Path, generation: str,
     digest, state = _checked(path, archive_first=pull_request is not None)
     if digest is None:
         return state
-    payload = _payload(path, generation, digest, references, state)
+    payload = _payload(path, generation, digest, refs, state)
     if pull_request is not None:
         payload["pull_request"] = pull_request
     try:
@@ -128,7 +141,7 @@ def _finished(evidence: object) -> bool:
 
 
 def unowned_authorized(store: LifecycleRegistry, generation: str) -> bool:
-    """True only for a closed generation Reclaim authorized and nothing ever owned."""
+    """True only for a closed generation authorized on verified unowned evidence."""
     with store.connection() as connection:
         event = connection.execute(
             "SELECT payload FROM events WHERE event_id=?",
