@@ -72,11 +72,8 @@ CLEANUP_WORKTREES_ASYNC_CADENCE_MIN="${CLEANUP_WORKTREES_ASYNC_CADENCE_MIN:-10}"
 CLEANUP_WORKTREES_ASYNC_CADENCE_MIN="${CLEANUP_WORKTREES_ASYNC_CADENCE_MIN//[!0-9]/}"
 [[ -n "$CLEANUP_WORKTREES_ASYNC_CADENCE_MIN" ]] || CLEANUP_WORKTREES_ASYNC_CADENCE_MIN=10
 
-# GH#37330: cleanup_worktrees splits its budget between the observation-era and
-# registry passes. One archive-first retirement takes about 50 s, so the routine
-# 120 s retires roughly one tree per run, too slow to drain a capacity backlog
-# while dispatch stays fail-closed. Under pressure this detached helper may
-# spend longer; budgets are checked between operations, never mid-retirement.
+# Under pressure the single registry pass may spend longer; budgets are
+# checked between operations, never mid-retirement.
 readonly _CLEANUP_WORKTREES_ROUTINE_BUDGET=120
 readonly _CLEANUP_WORKTREES_PRESSURE_BUDGET_DEFAULT=900
 # GH#41694: Pass 4 (unregistered sibling dirs) is checked between candidates.
@@ -650,74 +647,6 @@ _worktree_pressure_present() {
 	return 1
 }
 
-# The lifecycle registry does not inventory old interactive sessions. Reuse the
-# clean proof/lease path under this same async lock, never in dispatch admission.
-# The cursor and hard shared budget bound slow archive/removal work across runs.
-_recover_interactive_capacity() {
-	local helper="${SCRIPT_DIR}/worktree-helper.sh"
-	local cursor="${LOG_DIR}/cleanup_worktrees.capacity-repo"
-	local max_count="" threshold=""
-	local repo="" saved="" start=0 offset=0 index=0 count=0 after=0 rc=0 listing=""
-	# GH#41717: each repo gets its own budget share so one large repo cannot
-	# starve the others; a total ceiling still bounds the whole pass.
-	local repo_budget="${AIDEVOPS_CAPACITY_REPO_BUDGET_S:-120}"
-	local total_budget="${AIDEVOPS_CAPACITY_TOTAL_BUDGET_S:-600}"
-	[[ "$repo_budget" =~ ^[1-9][0-9]{0,3}$ ]] || repo_budget=120
-	[[ "$total_budget" =~ ^[1-9][0-9]{0,4}$ ]] || total_budget=600
-	local total_deadline=$((SECONDS + total_budget)) deadline=0 remaining=0 clean_deadline=0
-	local grace="${AIDEVOPS_WORKTREE_CLEAN_REMOVAL_GRACE_S:-90}"
-	local repos=()
-	[[ "$grace" =~ ^[0-9]{1,4}$ ]] || grace=90
-	[[ -x "$helper" ]] && declare -F timeout_sec >/dev/null 2>&1 || return 0
-	[[ "${AIDEVOPS_LIFECYCLE_DISABLED:-0}" != 1 ]] || return 0
-	read -r max_count threshold < <(_worktree_cap_and_threshold)
-	[[ ! -f "$cursor" ]] || IFS= read -r saved <"$cursor" || true
-	while IFS= read -r repo; do
-		[[ -d "$repo" ]] || continue
-		repos+=("$repo")
-		[[ "$repo" != "$saved" ]] || start=${#repos[@]}
-	done < <(_missing_metadata_repo_paths true)
-	for ((offset = 0; offset < ${#repos[@]}; offset++)); do
-		deadline=$((SECONDS + repo_budget))
-		[[ "$deadline" -le "$total_deadline" ]] || deadline="$total_deadline"
-		remaining=$((deadline - SECONDS))
-		[[ "$remaining" -gt 0 ]] || break
-		index=$(((start + offset) % ${#repos[@]}))
-		repo="${repos[$index]}"
-		printf '%s\n' "$repo" >"$cursor" || return 1
-		listing=$(timeout_sec "$remaining" git -C "$repo" worktree list --porcelain) || continue
-		count=$(awk '/^worktree / {n++} END {print n+0}' <<<"$listing")
-		[[ "$count" -ge "$threshold" ]] || continue
-		remaining=$((deadline - SECONDS))
-		[[ "$remaining" -gt 0 ]] || continue
-		rc=0
-		# --capacity never forces dirty trees or admits closed-issue-only proof.
-		# t19076 (GH#38818): the clean pass stops starting removals at the
-		# deadline; the hard timeout is only a backstop after a grace period,
-		# because killing git inside `worktree remove` leaves a registered,
-		# half-deleted tree that dispatch later handed to workers.
-		clean_deadline=$(($(date +%s) + remaining))
-		(cd "$repo" && timeout_sec "$((remaining + grace))" \
-			env AIDEVOPS_WORKTREE_CLEAN_DEADLINE_EPOCH="$clean_deadline" \
-			bash "$helper" clean --auto --capacity) >>"$LOGFILE" 2>&1 || rc=$?
-		remaining=$((deadline - SECONDS))
-		if [[ "$remaining" -le 0 ]]; then
-			printf '[cleanup-worktrees-async] interactive-capacity budget exhausted; progress unverified repo=%s rc=%s\n' "$repo" "$rc" >>"$LOGFILE"
-			[[ "$SECONDS" -lt "$total_deadline" ]] || break
-			continue
-		fi
-		listing=$(timeout_sec "$remaining" git -C "$repo" worktree list --porcelain) || continue
-		after=$(awk '/^worktree / {n++} END {print n+0}' <<<"$listing")
-		printf '[cleanup-worktrees-async] interactive-capacity before=%s after=%s cap=%s rc=%s repo=%s\n' \
-			"$count" "$after" "$max_count" "$rc" "$repo" >>"$LOGFILE"
-		if [[ "$after" -ge "$max_count" && "$after" -ge "$count" ]]; then
-			printf '[cleanup-worktrees-async] capacity-stuck: gate closed, zero safe removals (no candidates, guarded or budget exhausted); repo=%s count=%s cap=%s rc=%s\n' \
-				"$repo" "$after" "$max_count" "$rc" >>"$LOGFILE"
-		fi
-	done
-	return 0
-}
-
 main() {
 	local mode="${1:-normal}"
 	local repo="${2:-}"
@@ -760,12 +689,10 @@ main() {
 	echo "[cleanup-worktrees-async] PID=$$ starting at $(date -u '+%Y-%m-%dT%H:%M:%SZ')" >>"$LOGFILE"
 
 	if [[ "$mode" == "$capacity_mode" ]]; then
-		# Admission shares the async lock, but not its cadence or unrelated
-		# maintenance/deletion scope. A timeout leaves the next job checkpointed.
-		# shellcheck source=pulse-cleanup-progress.sh
-		source "${SCRIPT_DIR}/pulse-cleanup-progress.sh" || return 1
-		_pc_cleanup_resumable_unlocked "$budget" "$repo"
-		return $?
+		# Share the lock but not the scheduled pass's host-wide scope or cadence.
+		(cd "$repo" && AIDEVOPS_CAPACITY_REPO_BUDGET_S="$budget" \
+			bash "${SCRIPT_DIR}/worktree-helper.sh" clean --auto --capacity) >>"$LOGFILE" 2>&1 || return 1
+		return 0
 	fi
 
 	# Pressure kicks bypass routine cadence, never the single-runner lock. The
@@ -845,7 +772,6 @@ _run_cleanup_pass() {
 	CLEANUP_WORKTREES_REFUSAL_REASONS=""
 	cleanup_worktrees "$cleanup_budget" || rc=$?
 	if [[ "$lifecycle_only" -eq 0 ]]; then
-		_recover_interactive_capacity
 		_run_orphan_outlier_pass
 		_run_orphan_quarantine_expiry
 		_prune_dirty_worktree_backups

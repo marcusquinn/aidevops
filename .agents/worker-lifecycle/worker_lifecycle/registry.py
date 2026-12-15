@@ -154,7 +154,12 @@ def argument_parser() -> argparse.ArgumentParser:
         help="rows to review (default 1000); with --adopt-base-dir, trees to adopt (default 25)",
     )
     cleanup.add_argument("--budget-seconds", type=float, default=120)
-    cleanup.add_argument(
+    scope = cleanup.add_mutually_exclusive_group()
+    scope.add_argument(
+        "--repository", type=Path,
+        help="restrict review to linked worktrees of this configured checkout",
+    )
+    scope.add_argument(
         "--adopt-base-dir", type=Path, default=None,
         help="instead of the registry pass, enroll and retire archive-first the "
              "unenrolled worktrees under this directory whose PRs are all "

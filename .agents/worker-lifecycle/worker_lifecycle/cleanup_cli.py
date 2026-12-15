@@ -15,6 +15,7 @@ def _cleanup(store: LifecycleRegistry, args: argparse.Namespace) -> Mapping[str,
         return cleanup.cleanup_pass(
             store, args.repos_config, args.output_root,
             1000 if args.limit is None else args.limit, args.budget_seconds,
+            repository=args.repository,
         )
     # Adoption enrolls, so it needs the enrollment schema.
     upgrade_registry(store)

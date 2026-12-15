@@ -276,9 +276,25 @@ def cleanup_worktree(
     return _candidate(store, repositories, root, generation, path)
 
 
+def _linked_paths(repository: Path, repositories: dict) -> set[str]:
+    """Narrow a pass, never authorize one. Exclude canonical and caller trees."""
+    checkout = repository.resolve(strict=True)
+    if str(checkout / ".git") not in repositories:
+        raise ValueError("repository-not-in-cleanup-scope")
+    listing = _git("-C", str(checkout), "worktree", "list", "--porcelain", "-z")
+    paths = [Path(field.removeprefix("worktree ")) for field in listing.split("\0")
+             if field.startswith("worktree ")]
+    if not paths or paths[0] != checkout:
+        raise ValueError("canonical-worktree-mismatch")
+    cwd = Path.cwd()
+    return {str(path) for path in paths[1:] if path.is_absolute()
+            and path != checkout and path != cwd and path not in cwd.parents}
+
+
 def cleanup_pass(
     store: LifecycleRegistry, config: Path, root: Path,
     limit: int = 1000, budget_seconds: float = 120,
+    *, repository: Path | None = None,
 ) -> dict:
     """Budget between operations; the caller owns the hard watchdog.
 
@@ -313,6 +329,12 @@ def cleanup_pass(
                     "cleanup_authorized": False}
     with _lock(store, str(uuid5(namespace, "cleanup-pass"))):
         repositories = _repositories(config)
+        paths = None
+        if repository is not None:
+            checkout = repository.resolve(strict=True)
+            paths = _linked_paths(checkout, repositories)
+            common = str(checkout / ".git")
+            repositories = {common: repositories[common]}
         scope = CleanupScope(repositories, root, config)
         with store.connection() as connection:
             rows = [dict(row) for row in connection.execute(
@@ -332,6 +354,9 @@ def cleanup_pass(
         pull_requests = OpenPullRequestCache()
         finished_pull_requests: dict = {}  # One lookup per branch for the pass.
         selected, report["quarantined"] = quarantine.partition(rows)
+        # Retention above sees the full store, even on repository-local passes.
+        if paths is not None:
+            selected = [row for row in selected if row["path"] in paths]
         # Held rows wait outside the rotation until their re-check (GH#42174).
         selected, report["hold_deferred"] = holds.partition(
             selected, lambda row: row["generation_id"] in journaled)

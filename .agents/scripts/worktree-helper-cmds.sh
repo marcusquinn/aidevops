@@ -108,222 +108,6 @@ cmd_list() {
 	return 0
 }
 
-# --- cmd_remove helpers ---
-
-# Explain a shared removal-guard refusal to an explicit/manual caller without
-# exposing process details. Background cleanup callers do not call this helper.
-# Args: $1=path_to_remove, $2=machine-readable guard reason
-_remove_show_guard_error() {
-	local path_to_remove="$1"
-	local guard_reason="$2"
-
-	printf '%b\n' "${RED}Error: Worktree removal refused: ${path_to_remove}${NC}" >&2
-	case "$guard_reason" in
-	current-worktree)
-		printf '%s\n' "Reason: current-worktree — this command is running from inside the target." >&2
-		printf '%s\n' "Recovery: change directory outside the target, then retry. --force cannot bypass this protection." >&2
-		;;
-	private-lifecycle-retirement)
-		printf '%s\n' "Reason: private-lifecycle-retirement — the target is an archived tree awaiting journaled lifecycle retirement (GH#41503)." >&2
-		printf '%s\n' "Recovery: let the Pulse staging sweep finish it, or run the recovery command it reports. --force cannot bypass this protection." >&2
-		;;
-	canonical-skip)
-		printf '%s\n' "Reason: canonical-skip — the target is a registered canonical checkout." >&2
-		printf '%s\n' "Recovery: preserve the canonical checkout and remove only an eligible linked worktree. --force cannot bypass this protection." >&2
-		;;
-	git-worktree-locked)
-		printf '%s\n' "Reason: git-worktree-locked — Git metadata marks this worktree as explicitly locked." >&2
-		printf '%s\n' "Recovery: preserve the worktree, or unlock it only after its owning observation or session has ended. --force cannot bypass this protection." >&2
-		;;
-	git-metadata-unreadable)
-		printf '%s\n' "Reason: git-metadata-unreadable — the guard could not prove the exact worktree registration is readable and unlocked." >&2
-		printf '%s\n' "Recovery: repair Git metadata access and verify the exact worktree block is unlocked before retrying. --force cannot bypass this protection." >&2
-		;;
-	git-worktree-identity-changed)
-		printf '%s\n' "Reason: git-worktree-identity-changed — the worktree path, Git administration or HEAD changed or became unreadable during the archive/removal step." >&2
-		printf '%s\n' "Recovery: the source was preserved; verify 'git worktree list --porcelain' still lists the exact path, then retry. --force cannot bypass this protection." >&2
-		;;
-	compact-recovery-capture-failed)
-		printf '%s\n' "Reason: compact-recovery-capture-failed — the recoverable archive could not be captured or verified; the source was preserved." >&2
-		printf '%s\n' "Recovery: read the capture diagnostic above or ${AIDEVOPS_CLEANUP_LOG:-${HOME}/.aidevops/logs/cleanup_worktrees.log}, resolve it, then retry. --force cannot bypass this protection." >&2
-		;;
-	*)
-		printf '%s\n' "Reason: ${guard_reason:-guard-refused} — the shared safety guard did not authorize removal." >&2
-		printf '%s\n' "Recovery: inspect the cleanup audit log, resolve the safety condition, then retry." >&2
-		;;
-	esac
-	return 0
-}
-
-# Preserve a specific post-archive refusal, falling back to the generic notice.
-_remove_show_archive_failure() {
-	local path_to_remove="$1"
-	if [[ -n "${WORKTREE_REMOVAL_GUARD_REASON:-}" ]]; then
-		_remove_show_guard_error "$path_to_remove" "$WORKTREE_REMOVAL_GUARD_REASON"
-	else
-		printf '%b\n' "${YELLOW}Cleanup stopped: the source remains protected and its recoverable archive was retained.${NC}"
-	fi
-	return 0
-}
-
-# Validate that a resolved worktree path is safe to remove.
-# Checks: shared non-overridable removal guard, then ownership.
-# Args: $1=path_to_remove
-# Returns 0 if safe to remove, 1 if blocked.
-_remove_validate_path() {
-	local path_to_remove="$1"
-	local guard_caller="${SCRIPT_NAME:-worktree-helper.sh}"
-
-	# The shared guard blocks canonical repos, Git-locked or metadata-unreadable
-	# worktrees and this shell's cwd. --force may override ownership or
-	# dirty-state policy, but it must never override these preservation
-	# boundaries.
-	if ! worktree_removal_guard "$path_to_remove" "$guard_caller" "$_WT_REMOVE_MODE_MANUAL"; then
-		_remove_show_guard_error "$path_to_remove" "${WORKTREE_REMOVAL_GUARD_REASON:-}"
-		return 1
-	fi
-
-	# Don't allow removing main worktree
-	# NOTE: avoid piping git worktree list through head — with set -o pipefail
-	# and many worktrees, head closes the pipe early, git gets SIGPIPE (exit 141),
-	# and pipefail propagates the failure causing set -e to abort the script.
-	local _porcelain main_worktree
-	_porcelain=$(git worktree list --porcelain)
-	main_worktree="${_porcelain%%$'\n'*}"      # first line
-	main_worktree="${main_worktree#worktree }" # strip prefix
-	if [[ "$path_to_remove" == "$main_worktree" ]]; then
-		echo -e "${RED}Error: Cannot remove main worktree${NC}"
-		return 1
-	fi
-
-	# Check if we're currently in the worktree to remove
-	if [[ "$(pwd)" == "$path_to_remove"* ]]; then
-		echo -e "${RED}Error: Cannot remove worktree while inside it${NC}"
-		echo "First: cd $(get_repo_root)" || exit
-		return 1
-	fi
-
-	# Ownership check (t189): refuse to remove worktrees owned by other sessions
-	if is_worktree_owned_by_others "$path_to_remove"; then
-		_remove_show_owner_error "$path_to_remove"
-		if [[ "${WORKTREE_FORCE_REMOVE:-}" != "1" ]]; then
-			# t2976: audit log — removal blocked by ownership registry
-			log_worktree_removal_event "$_WTAR_SKIPPED" "$_WTAR_WH_CALLER" "$path_to_remove" "owned-skip" "skipped"
-			return 1
-		fi
-		echo -e "${YELLOW}--force specified, proceeding with removal${NC}"
-	fi
-
-	# GH#35224: fail before any recovery archive or producer reservation exists.
-	# Without --force Git refuses a dirty tree only after the archive is made,
-	# and a later clean retry then hits permanent producer:source-drift.
-	if [[ "${WORKTREE_FORCE_REMOVE:-}" != "1" ]] && worktree_has_changes "$path_to_remove"; then
-		printf '%b\n' "${RED}Error: Worktree removal refused: ${path_to_remove}${NC}" >&2
-		printf '%s\n' "Reason: worktree has uncommitted changes; re-run with --force to archive and remove." >&2
-		printf '%s\n' "Recovery: commit or discard the changes, or run 'worktree-helper.sh remove <path> --force' to archive them and remove the worktree." >&2
-		log_worktree_removal_event "$_WTAR_SKIPPED" "$_WTAR_WH_CALLER" "$path_to_remove" "dirty-requires-force" "skipped"
-		return 1
-	fi
-
-	return 0
-}
-
-_remove_finalize_post_removal() {
-	local removed_branch="$1"
-	local cleanup_receipt="$2"
-	local path_to_remove="$3"
-
-	# GH#34285: remove aidevops-labelled Docker resources for this worktree.
-	if declare -F docker_resource_auto_teardown >/dev/null 2>&1; then
-		docker_resource_auto_teardown "$path_to_remove"
-	fi
-	if [[ -n "$removed_branch" ]]; then
-		localdev_auto_branch_rm "$removed_branch"
-		preview_proxy_auto_free "$removed_branch"
-		if [[ "${AIDEVOPS_WORKTREE_MAINTENANCE_KEEP_BRANCH:-}" == 1 ]]; then
-			printf 'branch preserved: explicit worker archive plan for %s\n' "$removed_branch"
-		elif [[ -f "${SCRIPT_DIR}/local-branch-cleanup-helper.sh" ]]; then
-			bash "${SCRIPT_DIR}/local-branch-cleanup-helper.sh" --repo "$(get_repo_root)" --branch "$removed_branch" --apply ||
-				printf 'branch preserved: local branch cleanup failed for %s\n' "$removed_branch" >&2
-		else
-			printf 'branch preserved: local branch cleanup helper unavailable for %s\n' "$removed_branch" >&2
-		fi
-	fi
-	if [[ -z "$cleanup_receipt" ]]; then
-		return 0
-	fi
-	if ! declare -F full_loop_mark_cleanup_receipt_cleaned >/dev/null 2>&1 ||
-		! full_loop_mark_cleanup_receipt_cleaned "$cleanup_receipt" "$path_to_remove"; then
-		printf '%b\n' "${YELLOW}Partial cleanup: worktree removal was audited, but its durable cleanup receipt was not transitioned.${NC}" >&2
-		return 1
-	fi
-	return 0
-}
-
-_remove_cleanup_and_execute() {
-	local path_to_remove="$1"
-	local repo_context=""
-	local completed_mode="trash"
-	local recoverable_archive=""
-	local force_remove="$_WT_BOOL_FALSE"
-	local audit_context="recovery_path=archive-first"
-	local cleanup_receipt=""
-	repo_context=$(get_repo_root) || return 1
-	if [[ "${WORKTREE_FORCE_REMOVE:-}" == "1" ]]; then
-		force_remove="$_WT_BOOL_TRUE"
-	fi
-	if declare -F full_loop_cleanup_receipt_for_worktree >/dev/null 2>&1; then
-		cleanup_receipt=$(full_loop_cleanup_receipt_for_worktree "$path_to_remove" 2>/dev/null || true)
-	fi
-
-	# Capture branch name before removal for localdev cleanup (t1224.8)
-	local removed_branch=""
-	removed_branch="$(git -C "$path_to_remove" branch --show-current 2>/dev/null || echo "")"
-	# Close the validation/removal race as tightly as possible. A process may
-	# claim the worktree after cmd_remove validates it; recheck immediately
-	# before the directory is moved or deregistered.
-	if ! worktree_removal_guard "$path_to_remove" "${SCRIPT_NAME:-worktree-helper.sh}" "$_WT_REMOVE_MODE_MANUAL"; then
-		_remove_show_guard_error "$path_to_remove" "${WORKTREE_REMOVAL_GUARD_REASON:-}"
-		return 1
-	fi
-	if ! archive_worktree_path_recoverably "$path_to_remove" "${SCRIPT_NAME:-worktree-helper.sh}" \
-		"manual-cleanup"; then
-		_remove_show_guard_error "$path_to_remove" "${WORKTREE_REMOVAL_GUARD_REASON:-}"
-		return 1
-	fi
-	recoverable_archive="$WORKTREE_RECOVERABLE_ARCHIVE_PATH"
-	printf 'Recovery archive: %s\n' "$recoverable_archive"
-
-	echo -e "${BLUE}Removing worktree: $path_to_remove${NC}"
-	# Verify compact recovery first, then let native Git remove the source. A lock
-	# acquired at any point before that command keeps the registered source
-	# intact, while an interruption after it still leaves the archive.
-	if ! remove_archived_worktree_path "$path_to_remove" "$recoverable_archive" \
-		"${SCRIPT_NAME:-worktree-helper.sh}" "$_WT_REMOVE_MODE_MANUAL" \
-		"$audit_context" "" "$force_remove"; then
-		_remove_show_archive_failure "$path_to_remove"
-		return 1
-	fi
-	if ! prune_missing_worktree_metadata "$repo_context" "$path_to_remove"; then
-		printf '%b\n' "${YELLOW}Partial cleanup: the worktree archive is retained, but Git metadata verification failed.${NC}"
-		printf '%s\n' "Recovery: preserve the archive, resolve Git metadata permissions, then verify the exact worktree is absent from 'git worktree list --porcelain'."
-		log_worktree_removal_event "$_WTAR_SKIPPED" "$_WTAR_WH_CALLER" "$path_to_remove" "metadata-prune-failed" "partial-cleanup"
-		return 1
-	fi
-
-	# Unregister ownership (t189)
-	unregister_worktree "$path_to_remove"
-
-	echo -e "${GREEN}Worktree removed successfully${NC}"
-
-	# t2976: audit log — manual removal completed
-	log_worktree_removal_event "$_WTAR_REMOVED" "$_WTAR_WH_CALLER" "$path_to_remove" "$_WT_REMOVE_MODE_MANUAL" "$completed_mode" "$audit_context"
-
-	_remove_finalize_post_removal "$removed_branch" "$cleanup_receipt" "$path_to_remove" || return 1
-
-	return 0
-}
-
 # --- cmd_remove ---
 
 # Remove a worktree by branch name or path, with optional --force.
@@ -659,19 +443,17 @@ COMMANDS
   remove <path|branch> [--force]
                          Remove a worktree (keeps branch)
                          Refuses if owned by another active session (t189)
-                         Use --force to override ownership check
+                         --force cannot bypass registry checks
 
   status                 Show current worktree info
 
   switch <branch>        Get/create worktree for branch (prints path)
 
-  clean [--auto] [--force-merged]
-                         Remove worktrees for merged branches
-                         --auto: skip confirmation prompt (for automated cleanup)
-                         --force-merged: force-remove dirty worktrees when PR is
-                           confirmed merged (dirty state = abandoned WIP). Also
-                           detects squash merges via gh pr list.
-                          Skips worktrees owned by other active sessions (t189)
+  clean [--auto] [--capacity] [--force-merged]
+                         Review this repository's linked worktrees in the registry
+                         --auto: skip confirmation; stdout stays empty
+                         --capacity: bounded admission cleanup (requires --auto)
+                         --force-merged: compatibility only, never overrides holds
 
   recover-initializing <path>
                          Archive then remove a worktree left `locked initializing`
