@@ -18,6 +18,14 @@ period (default 48 h), counted from the later of mtime and ctime: the rename
 itself sets ctime, so an entry is never reapable before its stamp. Within the
 grace period one ``rename`` back recovers the files; the dropped Git
 administration is re-created with ``git worktree add``.
+
+For an idle linked outer tree held by pre-GH#43004 trash, run
+``worktree-trash-reap.py --base-dir BASE --recover-nested
+BASE/OUTER/.reclaim-trash/ENTRY --recovery-dir PRIVATE`` once per entry.
+Use an existing, owner-only directory outside BASE on the same filesystem.
+This only relocates an untracked, unguarded tree with a stale same-repository
+Git link. Keep the printed recovery path; it is NOT automatically reaped.
+Retry normal retirement afterwards. Leave ambiguous entries for inspection.
 """
 
 from __future__ import annotations
@@ -27,11 +35,13 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import stat
-import subprocess  # nosec B404 -- fixed rm invocation only.
+import subprocess  # nosec B404 -- fixed Git probes and rm invocation.
 import sys
+import tempfile
 import time
 
 from worker_lifecycle.trash_pressure import (
@@ -327,8 +337,80 @@ def reap(base: Path, *, budget_seconds: int = 0,
     return receipt("held")
 
 
+def _untracked_outer(outer: Path) -> Path:
+    """Require a linked outer tree and no tracked trash in HEAD or the index."""
+    from .enrollment import _git_directory, native_git
+
+    admin = _git_directory(outer)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    git = native_git(env)
+    if not git:
+        raise ValueError("git-unavailable")
+    for probe in (["ls-files"], ["ls-tree", "HEAD"]):
+        result = subprocess.run(  # nosec B603 -- native Git, fixed read-only probes.
+            [git, "-C", str(outer), *probe, "--", TRASH_NAME],
+            env=env, check=True, capture_output=True, timeout=10)
+        if result.stdout:
+            raise ValueError("tracked-nested-trash")
+    return admin.parent
+
+
+def _require_stale_link(entry: Path, admins: Path) -> None:
+    """Recognize only Git's absolute linked-tree file, never probe an arbitrary path."""
+    link = entry / ".git"
+    if not stat.S_ISREG(link.lstat().st_mode):
+        raise ValueError("invalid-nested-git-link")
+    with os.fdopen(os.open(link, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
+        raw = stream.read(4097)
+    prefix = b"gitdir: " + os.fsencode(admins) + b"/"
+    name = raw.removeprefix(prefix).removesuffix(b"\n")
+    if (len(raw) > 4096 or raw != prefix + name + b"\n"
+            or not re.fullmatch(rb"[^/\n]+", name) or _present(admins / os.fsdecode(name))):
+        raise ValueError("nested-git-link-not-stale")
+
+
+def _require_private(path: Path, device: int) -> None:
+    info = path.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_dev != device
+            or info.st_uid != os.getuid() or info.st_mode & 0o077):
+        raise ValueError("private-same-device-directory-required")
+
+
+def recover_nested(base: Path, entry: Path, recovery: Path) -> Path:
+    """Quarantine one explicit legacy entry without ever making it reapable."""
+    _require_plain_base(base)
+    _require_plain_base(recovery)
+    root, outer = entry.parent, entry.parent.parent
+    if (root != trash_root(outer) or outer.parent != base or recovery.is_relative_to(base)
+            or not _real_directory(outer) or outer.name in RESERVED_NAMES):
+        raise ValueError("invalid-nested-trash-path")
+    device = base.stat().st_dev
+    _require_private(root, device)
+    _require_private(recovery, device)
+    suffix = r"(?:[a-f0-9]{12}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})"
+    if (not re.fullmatch(r".+\." + suffix, entry.name) or not _real_directory(entry)
+            or entry.lstat().st_dev != device or _present(pending_retirement(entry))):
+        raise ValueError("invalid-or-guarded-nested-entry")
+    _require_stale_link(entry, _untracked_outer(outer))
+    # A fresh private container avoids overwriting an earlier recovery.
+    target = Path(tempfile.mkdtemp(dir=recovery, prefix="nested-")) / entry.name
+    os.rename(entry, target)
+    return target
+
+
+def _recovery_command(arguments: argparse.Namespace) -> int:
+    try:
+        saved = recover_nested(arguments.base_dir, arguments.recover_nested,
+                               arguments.recovery_dir)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(json.dumps({"schema": SCHEMA, "recovered": False, "reason": str(error)}))
+        return 3
+    print(json.dumps({"schema": SCHEMA, "recovered": True, "saved": str(saved)}))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Delete reclaim trash entries.")
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-dir", type=Path, default=_configured_base())
     parser.add_argument("--budget-seconds", type=int, default=0,
                         help="0 means no limit")
@@ -337,12 +419,20 @@ def main(argv: list[str] | None = None) -> int:
                              f"(default ${GRACE_ENVIRONMENT} or "
                              f"{DEFAULT_GRACE_SECONDS}; 0 reaps everything)")
     add_arguments(parser)
-    parser.add_argument("--retire", type=Path, default=None,
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--recover-nested", type=Path, metavar="ENTRY",
+                        help="move one stale nested entry to private storage, never delete")
+    parser.add_argument("--recovery-dir", type=Path, help="private directory outside the base")
+    action.add_argument("--retire", type=Path, default=None,
                         help="rename one verified worktree into the trash and "
                              "drop its Git registration (a failed drop is "
                              "completed by the caller's metadata prune); "
                              "exit 0 retired, 3 not retired")
     arguments = parser.parse_args(argv)
+    if bool(arguments.recover_nested) != bool(arguments.recovery_dir):
+        parser.error("--recover-nested and --recovery-dir must be used together")
+    if arguments.recover_nested:
+        return _recovery_command(arguments)
     if arguments.retire is not None:
         from worker_lifecycle.reclaim.host import retire_verified
         retired, reason = retire_verified(arguments.retire.absolute())
