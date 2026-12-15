@@ -209,24 +209,17 @@ class FilesystemContract(unittest.TestCase):
                                                stderr="secret-output")
         self.assertNotIn("secret", json.dumps(_failure_details(process)))
 
-    def test_actual_registry_and_legacy_cli_private_state_diagnostics(self):
+    def test_actual_registry_cli_private_state_diagnostics(self):
         self.store.path.chmod(0o644)
         root = Path(__file__).resolve().parents[1]
-        commands = (
-            [str(root / "worker-registry.py"), "--state-dir", str(self.state), "status"],
-            [str(root / "worker-legacy-cleanup.py"), "--state-dir", str(self.state),
-             "--repos-config", str(self.root / "unused.json"),
-             "--output-root", str(self.root / "unused-archives")],
+        command = [str(root / "worker-registry.py"), "--state-dir", str(self.state), "status"]
+        result = subprocess.run(  # nosec B603 # fixed local CLI, fixture paths
+            [sys.executable, "-E", "-s", "-B", *command],
+            capture_output=True, text=True, timeout=15, check=False,
         )
-        for command in commands:
-            result = subprocess.run(  # nosec B603 # fixed local CLIs, fixture paths
-                [sys.executable, "-E", "-s", "-B", *command],
-                capture_output=True, text=True, timeout=15, check=False,
-            )
-            self.assertEqual(result.returncode, 2, result.stderr)
-            report = json.loads(result.stdout)
-            self.assertEqual(report["status"], "unavailable")
-            self.assertEqual(report["reason"], "state-path-must-be-private-and-owned")
-            self.assertEqual(report["filesystem_violation"], "not-private")
-            self.assertEqual(report["filesystem_path"], str(self.store.path))
-        self.assertFalse((self.root / "unused-archives").exists())
+        self.assertEqual(result.returncode, 2, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["status"], "unavailable")
+        self.assertEqual(report["reason"], "state-path-must-be-private-and-owned")
+        self.assertEqual(report["filesystem_violation"], "not-private")
+        self.assertEqual(report["filesystem_path"], str(self.store.path))

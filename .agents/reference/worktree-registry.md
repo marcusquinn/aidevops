@@ -330,7 +330,7 @@ cleanup lock, budget and stage watchdog. Its base resolves exactly as
 one reaper at a time; an interrupted reap resumes on the next launch. Measured
 before this change: a dependency-heavy tree held 424k entries and took about 90 s
 to unlink, so a 300 s reclaim share retired 3 trees. Directory scanners
-(`reclaim/progress.py` `listing()`, `legacy_discovery`) skip the trash. Forced
+(`reclaim/progress.py` `listing()`) skip the trash. Forced
 per-file removal remains only as the fallback when the rename cannot happen
 (symlink, cross-device, rename error); it is retained because ignored build
 artifacts are expected and Git refuses them otherwise, and runs only after a

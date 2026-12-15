@@ -41,7 +41,7 @@ EMPTY_MIN_AGE_SECONDS = 3600
 # Refusals of the journaled retirement that a deletion-only tree may still resolve.
 RESOLVABLE_REASONS = frozenset({"private-worktree-changed",
                                 "interrupted-removal-content-changed"})
-# Outcome statuses of an escalated refusal (legacy_staging.OPERATOR_REVIEW and repeat).
+# Outcome statuses of an escalated refusal (first escalation and repeat).
 REFUSED_STATUSES = frozenset({"needs-operator-review", "already-escalated"})
 DELETION_ONLY = "deletion-only-remote-contained"
 EMPTY_CONTAINER = "empty-container"
