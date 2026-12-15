@@ -18,7 +18,7 @@ from uuid import UUID, uuid4, uuid5
 
 from worker_lifecycle import (
     cleanup, cleanup_failure, finished_pull_requests, interrupted_removal, never_bound, never_owned, pull_requests,
-    preservation, retirement, retirement_absence,
+    preservation, retirement, retirement_absence, trash,
 )
 
 from worker_lifecycle.admission import AdmissionClosed, AdmissionRegistry
@@ -306,6 +306,79 @@ class RetirementContract(unittest.TestCase):
         (self.target / "replacement").write_text("keep")
         self.assertEqual(self.retire()["status"], "retired")
         self.assertEqual((self.target / "replacement").read_text(), "keep")
+
+    def create_nested(self):
+        self.base = self.root / "base"
+        self.outer = self.base / "outer"
+        self.git("worktree", "add", "-q", "--detach", str(self.outer))
+        self.target = self.outer / "nested"
+        os.environ["AIDEVOPS_WORKTREE_BASE_DIR"] = str(self.base)
+        self.create()
+
+    def legacy_nested_plan(self):
+        """Stop an old writer at its durable plan, before making the guard."""
+        self.create_nested()
+        with patch.object(retirement, "trash_entry",
+                          side_effect=lambda path, gen: trash.trash_root(path.parent)
+                          / f"{path.name}.{gen}"), \
+                patch.object(retirement, "require_trash_destination"), \
+                patch.object(retirement, "_finish", side_effect=OSError("planned")):
+            with self.assertRaisesRegex(OSError, "planned"):
+                self.retire()
+        return Path(self.planned()["trash_target"])
+
+    def test_nested_retirement_uses_base_even_after_interruption(self):
+        self.create_nested()
+        plan = self.interrupt_after_rename()
+        entry = trash.trash_root(self.base) / f"nested.{self.generation}"
+        self.assertEqual(plan["trash_target"], str(entry))
+        self.assertTrue(pending_retirement(entry).exists())
+        self.assertEqual(self.retire()["trash_entry"], str(entry))
+        self.assertFalse(trash.trash_root(self.outer).exists())
+
+    def test_legacy_nested_plan_before_rename_redirects_and_resumes(self):
+        old = self.legacy_nested_plan()
+        with patch.object(retirement, "_release_admission", side_effect=OSError("crash")):
+            with self.assertRaisesRegex(OSError, "crash"):
+                self.retire()
+        entry = trash.trash_root(self.base) / old.name
+        self.assertTrue(pending_retirement(entry).exists())
+        self.assertEqual(self.retire()["trash_entry"], str(entry))
+        self.assertFalse(old.parent.exists())
+        self.assertFalse(pending_retirement(entry).exists())
+
+    def test_legacy_nested_rename_resumes_then_recovers_without_deletion(self):
+        old = self.legacy_nested_plan()
+        old.parent.mkdir(mode=0o700)
+        pending_retirement(old).touch()
+        self.target.rename(old)
+        with self.assertRaisesRegex(ValueError, "guarded"):
+            trash.recover_nested(self.base, old, self.output)
+        self.assertEqual(self.retire()["trash_entry"], str(old))
+        self.assertFalse(pending_retirement(old).exists())
+        saved = trash.recover_nested(self.base, old, self.output)
+        self.assertTrue(saved.is_relative_to(self.output))
+        self.assertFalse(old.exists())
+        self.assertEqual((saved / "work.txt").read_text(), "unfinished result")
+        self.assertEqual(self.git("-C", str(self.outer), "status", "--porcelain"), "")
+
+    def test_recovery_refuses_active_tracked_and_symlinked_entries(self):
+        self.create_nested()
+        entry = trash.trash_root(self.outer) / "nested.0123456789ab"
+        entry.parent.mkdir(mode=0o700)
+        entry.symlink_to(self.target, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            trash.recover_nested(self.base, entry, self.output)
+        entry.unlink()
+        self.target.rename(entry)
+        with self.assertRaisesRegex(ValueError, "not-stale"):
+            trash.recover_nested(self.base, entry, self.output)
+        (entry.parent / "tracked").write_text("keep")
+        self.git("-C", str(self.outer), "add", ".reclaim-trash/tracked")
+        with self.assertRaisesRegex(ValueError, "tracked-nested-trash"):
+            trash.recover_nested(self.base, entry, self.output)
+        self.assertTrue(entry.exists())
+        self.assertEqual(list(self.output.iterdir()), [])
 
     def test_retirement_renames_into_generation_named_trash_entry(self):
         """GH#42504: one rename is the commit point; the reaper deletes later."""
