@@ -36,8 +36,9 @@ def task_closed(slug, issue):
     )
     value = json.loads(data.stdout)
     return (isinstance(value, dict) and value.get("state") == "closed"
-            and value.get("number") == int(issue)
-            and value.get("repository_url", "").endswith("/repos/" + slug))
+            and type(value.get("number")) is int and value["number"] == int(issue)
+            and isinstance(value.get("repository_url"), str)
+            and value["repository_url"].casefold().endswith("/repos/" + slug.casefold()))
 
 
 def registry():
@@ -57,8 +58,8 @@ def observe(managed, path):
                     (record["state"] == "sealed" and record.get("terminal_reconcile") is True),
                     "not a running task or interrupted retirement")
     archive.require("archive_operation" not in record and record.get("generation"), "conflicting operation")
-    managed.verify_identity(record, path)
     sealed = copy.deepcopy(record)
+    managed.verify_identity(sealed, path)
     managed.idle_quiescence(sealed)
     managed.proof(sealed, sealed["identity"]["source_inode"], fresh=True)
     return record, sealed
@@ -72,6 +73,7 @@ def seal(managed, path, original, sealed):
         archive.require(current == original, "lifetime changed")
         managed.idle_policy.owner_clear(connection, str(path))
         managed.verify_identity(current, path)
+        archive.require(current["identity"] == sealed["identity"], "worktree changed")
         sealed["terminal_reconcile"] = True
         managed.save(connection, sealed)
 
@@ -99,17 +101,21 @@ def retire(managed, path):
     cache = {}
     state, _ = pull_request_state(registry_prs(path, slug, cache, LOOKUP_TIMEOUT))
     archive.require(state in ("closed", "merged", "none"), "unfinished or unknown PR")
-    if state == "none":
-        archive.require(task_closed(slug, issue), "task is not closed")
+    # A branch may have an older closed PR unrelated to this generation.
+    # Check the exact task number (issue or PR) before sealing it.
+    archive.require(task_closed(slug, issue), "task is not closed")
     _prepare_archive_root(root, path)
     enrollment = GenerationEnrollment(store)
     generation = (enrollment.resolve(path, create=True) if hold is None
                   else enrollment.inspect_retirement(path))
+    runs = _runs(store, generation)
+    archive.require(all(run["state"] == "ended" and run["admitted"] for run in runs),
+                    "registry owner not confirmed ended")
     seal(managed, path, record, sealed)
     if state != "none":
         result = finished_candidate(store, scope, generation, path, cache)
     else:
-        if not _runs(store, generation):
+        if not runs:
             evidence = dict(repo=slug, issue=issue, state="closed", generation=record["generation"])
             refusal = authorize(store, path, generation, ["gh" + issue], closed_task=evidence)
             archive.require(refusal is None, "registry admission refused")

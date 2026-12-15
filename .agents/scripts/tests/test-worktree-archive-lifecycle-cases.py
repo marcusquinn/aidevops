@@ -1633,6 +1633,42 @@ class LifecycleCases(UnregisteredCases, AdministrationCases, CanonicalCases, Mer
         record["launches"].append({"kind": "owner-cgroup-v1"})
         self.assertEqual(lifecycle_status.launch_contract.summary(record)["evidence_class"], "incomplete")
 
+    def test_terminal_task_reconcile_requires_proof_and_preserves_local_work(self):
+        import worktree_lifecycle_terminal as terminal
+        managed = self.managed_fixture()
+        store = terminal.LifecycleRegistry.initialize(self.root / "lifecycle")
+        config = self.root / ".config/aidevops/repos.json"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(json.dumps({"initialized_repos": [{"slug": "fixture/repo", "path": str(self.repo)}]}))
+        (self.work / "local.txt").write_text("keep this")
+        record = self.managed_record(managed)
+        record.update(state="running", task={"issue": "19", "repo": "fixture/repo"},
+                      launches=[{"unit": "aidevops-worker-test", "invocation": "a" * 32,
+                                 "boot_id": "11111111-2222-4333-8444-555555555555"}])
+        with closing(sqlite3.connect(self.env["WORKTREE_REGISTRY_DB"])) as connection:
+            managed.save(connection, record)
+            connection.commit()
+        with patch.dict(os.environ, self.env, clear=True), \
+                patch.object(terminal, "registry_prs", return_value=[]), \
+                patch.object(terminal, "task_closed", return_value=False) as closed:
+            self.assertEqual(lifecycle_status.reconcile(5, 1)["deferred"], 1)
+            closed.assert_called_once_with("fixture/repo", "19")
+            self.assertEqual(self.managed_record(managed)["state"], "running")
+            closed.return_value = True
+            with patch.object(managed.idle_policy, "owner_clear", side_effect=ValueError("live owner")):
+                self.assertEqual(lifecycle_status.reconcile(5, 1)["retired"], 0)
+            self.assertTrue(self.work.exists())
+            result = lifecycle_status.reconcile(5, 1)
+            self.assertEqual(result["retired"], 1, result)
+            self.assertEqual(lifecycle_status.reconcile(5, 1)["attempted"], 0)
+        self.assertFalse(self.work.exists())
+        with store.connection() as connection:
+            events = [json.loads(row[0]) for row in connection.execute("SELECT payload FROM events")]
+        receipt = next(event for event in events if event.get("closed_task", {}).get("issue") == "19")
+        self.assertEqual(receipt["git_state"], "archive-first")
+        ref = "refs/aidevops/wip/" + receipt["generation_id"]
+        self.assertEqual(self.git(self.repo, "show", ref + ":local.txt"), b"keep this")
+
     def test_lifecycle_reconcile_only_finalizes_verified_absent_sources(self):
         managed = self.managed_fixture()
         archived = self.prepare_managed(managed)
