@@ -1587,6 +1587,31 @@ _minimize_finished_attempt_comments() {
 	return 0
 }
 
+# The reducer uses GitHub's creation time, not the timestamp in the body.
+# Never retry an uncertain POST or sync an ignored renewal to the ledger.
+_post_lease_transition() {
+	local endpoint="$1" body="$2" phase="$3" prior="$4" expires="$5"
+	local created="" posted=""
+	if [[ "$phase" != terminal && "$prior" -gt 0 && "$prior" -lt "$(_now_epoch)" ]]; then
+		_transition_deny lease_unmatched
+		return 1
+	fi
+	if ! created=$(gh api "$endpoint" --method POST --field body="$body" --jq '.created_at' 2>/dev/null); then
+		_transition_deny mutation_failed
+		return 1
+	fi
+	[[ "$phase" != terminal ]] || return 0
+	if ! posted=$(jq -ner --arg created "$created" '$created | fromdateiso8601' 2>/dev/null); then
+		_transition_deny mutation_failed
+		return 1
+	fi
+	if [[ ("$prior" -gt 0 && "$posted" -gt "$prior") || "$posted" -gt "$expires" ]]; then
+		_transition_deny lease_unmatched
+		return 1
+	fi
+	return 0
+}
+
 cmd_transition() {
 	local phase="${1:-}" issue_number="${2:-}" repo_slug="${3:-}" lease_token="${4:-}" session_key="${5:-}"
 	local ttl="${6:-}"
@@ -1677,11 +1702,8 @@ cmd_transition() {
 	body="<!-- ops:start — workers: skip this comment, it is audit trail not implementation context -->
 DISPATCH_LEASE phase=${phase} lease_token=${lease_token} device=$(_resolve_device_id) session=${session_key:-issue-${issue_number}} expires_at=${expires_at} ts=$(_now_utc) attempt_id=${attempt_id}
 <!-- ops:end -->"
-	# The POST outcome is unknown on failure; it is reported, never retried.
-	if ! gh api "$(_issue_comments_endpoint "$repo_slug" "$issue_number")" --method POST --field body="$body" >/dev/null 2>&1; then
-		_transition_deny mutation_failed
-		return 1
-	fi
+	_post_lease_transition "$(_issue_comments_endpoint "$repo_slug" "$issue_number")" \
+		"$body" "$phase" "$current_expires_at" "$expires_at" || return 1
 	_dch_ledger_sync_transition "$phase" "$lease_token" "$expires_at"
 	_minimize_finished_attempt_comments "$issue_number" "$repo_slug" "$current_login" \
 		"$lease_token" "$current_device" "${session_key:-issue-${issue_number}}" "$attempt_id" "$phase" || true

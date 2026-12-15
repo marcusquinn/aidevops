@@ -99,7 +99,11 @@ if [[ "$method" == POST ]]; then
 		--arg association "${MOCK_GH_ASSOCIATION:-MEMBER}" \
 		'{id:$id,node_id:("MOCK_NODE_" + ($id|tostring)),body:$body,created_at:$created,updated_at:$created,user:{login:$login},author_association:$association}' >>"$comments"
 	rmdir "$lock"
-	printf '%s\n' "$id"
+	if [[ "$jq_expr" == '.created_at' ]]; then
+		printf '%s\n' "$created"
+	else
+		printf '%s\n' "$id"
+	fi
 	exit 0
 fi
 comments_json=$(jq -sc '.' "$comments")
