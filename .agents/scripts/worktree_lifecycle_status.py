@@ -1,11 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 Marcus Quinn
-"""Observe lifecycle records; optionally reconcile verified, already-absent sources.
-
-This is not deletion authorization. Reconciliation changes only final receipts in
-the existing registry; it never removes a worktree, archive, or recovery copy.
-"""
+"""Report lifetimes, finalize absent receipts and submit terminal trees to registry cleanup."""
 
 import argparse
 from collections import Counter
@@ -20,6 +16,7 @@ import subprocess
 import time
 
 import worktree_lifetime_archive as archive
+import worktree_lifecycle_terminal as terminal
 import worktree_lifetime_launch as launch_contract
 import worktree_lifetime_reconcile as process_reconciliation
 
@@ -158,11 +155,15 @@ def reserve_scan(limit):
 def reconcile(limit, maximum):
     observed = records(limit, selected_paths=[])
     result = {"schema": "aidevops.worktree-lifecycle-reconcile/v1", "registry": observed["status"],
-              "truncated": observed["truncated"], "examined": 0, "attempted": 0, "completed": 0, "deferred": 0}
+              "truncated": observed["truncated"], "examined": 0, "attempted": 0, "completed": 0,
+              "retired": 0, "deferred": 0}
     if observed["status"] != "available":
         return result
     try:
-        paths = reserve_scan(min(limit, maximum))
+        budget = min(limit, maximum)
+        paths = reserve_scan(budget)
+        present = terminal.reserve_present(budget)
+        paths = list(dict.fromkeys(paths + present))
         observed = records(limit, selected_paths=paths)
         result.update(registry=observed["status"], truncated=observed["truncated"], examined=len(paths))
     except (OSError, ValueError, sqlite3.Error) as error:
@@ -171,6 +172,8 @@ def reconcile(limit, maximum):
     result["processes"] = process_reconciliation.reconcile_entries(observed)
     candidates = [entry for entry in observed["entries"]
                   if entry.get("phase") == "verified" and entry.get("source") == "absent"]
+    candidates.extend(entry for entry in observed["entries"]
+                      if entry["path"] in present and entry.get("source") == "present")
     managed = archive.managed_module()
     for entry in candidates[:maximum]:
         path = Path(entry["path"])
@@ -178,6 +181,11 @@ def reconcile(limit, maximum):
         identifier = None
         failure = None
         try:
+            if entry["source"] == "present":
+                terminal.retire(managed, path)
+                result["retired"] += 1
+                result["completed"] += 1
+                continue
             archive.require(str(path) == os.path.realpath(path), "source identity changed")
             with archive.transaction() as connection:
                 record = managed.load(connection, str(path))
@@ -186,7 +194,7 @@ def reconcile(limit, maximum):
             managed.proof(record, record["identity"]["source_inode"], fresh=True)
             archive.finish_removal(managed, path, record)
             result["completed"] += 1
-        except (OSError, ValueError, KeyError, TypeError, sqlite3.Error, subprocess.SubprocessError) as error:
+        except (ImportError, OSError, ValueError, KeyError, TypeError, sqlite3.Error, subprocess.SubprocessError) as error:
             result["deferred"] += 1
             failure = type(error).__name__
         if identifier:
