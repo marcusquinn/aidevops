@@ -186,6 +186,103 @@ Aggregate cleanup is explicitly deferred. A future coordinator may invoke
 store-specific dry-run/apply contracts, but it must not implement a generic
 filesystem age or size deletion loop.
 
+## Rapid disk-loss runbook (GH#43103)
+
+Use this when free space drops fast and the cause is not obvious. The goal is
+evidence first: what is growing on this volume, how fast, and which safe
+preview to run next. Do not assume the largest file or directory is the cause.
+
+```bash
+aidevops cleanup diagnose                 # one sample: sizes, unknowns; rates unknown
+aidevops cleanup diagnose --interval 30   # two in-memory samples: signed rates
+aidevops cleanup diagnose --interval 30 --json --path DIR   # add a suspect root
+```
+
+`diagnose` is read-only and on demand. It is not part of `cleanup all`, store
+cleaners, the apply lock or the r922 routine, and it refuses `--apply`. It
+keeps no baseline or state file. Limits: interval up to 60s, each probe
+`--probe-timeout` (default 10s), total `--max-runtime` (default 90s),
+`--max-entries` per store per sample. Scans never follow symlinks, never cross
+mounts and never overlap. Each root is measured once, and nested store roots
+are skipped by their parents. Output redacts the home path and user name. It
+never reads process names or arguments, and it opens no database (`*.db` and
+`-wal` sizes come from `stat`).
+
+How to read it:
+
+1. **Growth ranking** orders stores by signed allocated bytes per second,
+   measured between two comparable scans. A small file that keeps growing
+   outranks a huge file that does not change. A partial, absent or
+   remounted store has no delta (`incomparable-*`). It is never counted as
+   zero growth.
+2. **Current size** is listed separately and is not a growth signal. Compare
+   allocated and apparent bytes: `sparse-or-compressed` means the apparent size
+   overstates pressure. A sparse VM or container image can be terabytes
+   apparent but use only a few GiB.
+3. **Residual** is the free-space loss not explained by comparable stores
+   or deleted-open files. Snapshots, other users, system stores, shared or
+   cloned blocks and unscanned paths may hold it. It is never attributed to a
+   store.
+4. **Probes** lists every capability as measured, unknown (with a reason
+   such as `not-installed`, `timeout`, `permission-denied`,
+   `requires-privilege`) or not-applicable. Unknown is never zero. A timed-out
+   or denied probe keeps the other evidence.
+
+Delayed reclaim: freed space can appear minutes later, after a snapshot thins,
+an open file closes, a VM image is compacted or a log rotates. A cleanup exit
+status alone does not prove space was reclaimed. After any timeout (for
+example a manual `tmutil thinlocalsnapshots` that timed out), rerun
+`diagnose` to recheck current free space and snapshot counts before you
+consider a retry. Only retry when the fresh evidence still shows the same
+pressure. Never retry a mutating command blindly.
+
+Protected stores (worktrees with active work, orphan quarantine, retirement
+backlog in grace, dirty-worktree backups, recovery data and session-history
+databases) are reported with their protection reason. The only next steps are
+the owning store's existing preview (`aidevops cleanup <store>`) or a
+read-only inspection. Never delete them by hand.
+
+### Platform capability matrix
+
+| Signal | macOS | Linux | WSL2 | Windows (native) | BSD |
+|---|---|---|---|---|---|
+| Free/available bytes, inodes | `statvfs` | `statvfs` | guest `statvfs` only | manual (host tools) | `statvfs` |
+| Account quota | n/a | `quota` via disk-capacity-lib | guest `quota` | manual | manual |
+| Purgeable gap | important-usage (disk-capacity-lib) | n/a | n/a | n/a | n/a |
+| Snapshots | `diskutil apfs listSnapshots` (fallback `tmutil`); Time Machine vs `com.apple.os.update-*` | ZFS `usedbysnapshots`; Btrfs/LVM manual (root) | host VSS manual | `vssadmin list shadowstorage` manual (admin) | ZFS `usedbysnapshots` |
+| Swap | `vm.swapusage` plus dynamic `swapfile*` count (grows) | `/proc/swaps` (fixed, preallocated) | guest `/proc/swaps`; host pagefile manual | pagefile manual | manual |
+| Deleted-open files | manual (`lsof +L1`, own processes) | own-user `/proc/*/fd` count and bytes | guest only | manual | manual |
+| Containers/VMs | Docker Desktop and OrbStack image allocation, `docker system df` | container storage, `docker system df` | guest layers; host `ext4.vhdx` allocation manual | manual | manual |
+| Indexing/backup memory | `optimise-indexing-backups-helper.sh health` (fseventsd, backup client) | n/a | n/a | n/a | n/a |
+
+Platform checks (all read-only):
+
+- **macOS:** Compare `df` available with important-usage available. The gap is
+  purgeable space (local snapshots and purgeable caches), which macOS reclaims
+  only under pressure. Time Machine local snapshots
+  (`com.apple.TimeMachine.*`) are reclaimable; `com.apple.os.update-*` may be
+  the active boot snapshot. A directory backup exclusion does not prevent
+  volume snapshots. OrbStack and Docker Desktop images are sparse, so judge
+  them by allocated bytes. A runaway fseventsd or backup client memory
+  footprint shows under indexing health.
+- **Linux:** Check inode pressure as well as bytes. Deleted-but-open files keep
+  space until the process exits. Configured snapshots (Btrfs, ZFS, LVM thin,
+  snapper) can hold deleted blocks. Container layers and build cache are
+  previewed by `aidevops cleanup docker`. A swap file is fixed-size and does not
+  grow on demand.
+- **WSL2:** Guest `df` excludes the Windows host. The `ext4.vhdx` file grows on
+  the host and does not shrink automatically, so check host free space, VHDX
+  allocation, VSS shadow storage and the pagefile from Windows.
+- **BSD/ZFS:** `usedbysnapshots` shows bytes held only by snapshots. Other
+  probes report unknown.
+
+Escalation: when growth remains unexplained after an interval run, or the
+residual dominates, record the JSON output (it is redacted) and the platform
+checks above on the storage issue. Ask the owner of the volume to run the
+privileged manual checks listed under `manual`. aidevops never escalates
+privilege, thins snapshots, compacts images, restarts services or prunes
+stores from `diagnose`.
+
 ## Implementation Sequence
 
 1. Build the shared read-only inventory/report contract and fixtures.

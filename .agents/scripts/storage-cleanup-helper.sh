@@ -34,6 +34,9 @@
 #   storage-cleanup-helper.sh [report]            Sizes and owning cleaners (read-only)
 #   storage-cleanup-helper.sh <store> [--apply]   Preview (default) or run one store
 #   storage-cleanup-helper.sh all [--apply]       Every store; continues past failures
+#   storage-cleanup-helper.sh diagnose [--interval N] [--json] [--path DIR]
+#                                                 Read-only rapid disk-loss diagnosis
+#                                                 (storage-diagnose.py; GH#43103)
 #   storage-cleanup-helper.sh help
 #
 # Environment:
@@ -856,14 +859,54 @@ cmd_all() {
 	return 0
 }
 
+# GH#43103: read-only rapid disk-loss diagnosis. Deliberately outside cmd_all,
+# cmd_store and the apply lock: it never runs a cleaner. Reuses the read-only
+# disk-capacity-lib.sh quota/purgeable signals and the macOS indexing/backup
+# health probe, then hands bounded sampling to storage-diagnose.py. A missing
+# script or python3 fails explicitly instead of falling through to any store.
+cmd_diagnose() {
+	local script="${SCRIPT_DIR}/storage-diagnose.py" arg="" bases="" health="" important_kb=""
+	for arg in "$@"; do
+		case "${arg%%=*}" in
+		--apply | --force | --yes | --delete | --prune | --thin)
+			print_error "diagnose is read-only; ${arg} is not supported (nothing was run)"
+			return 2
+			;;
+		esac
+	done
+	if [[ ! -f "$script" ]] || ! command -v python3 >/dev/null 2>&1; then
+		print_error "diagnose needs storage-diagnose.py and python3 (run: aidevops update); nothing was cleaned"
+		return 1
+	fi
+	bases=$(aidevops_worktree_base_dirs 2>/dev/null) || bases=""
+	aidevops_disk_capacity_snapshot "${HOME:-/}" || true
+	if [[ "$(uname -s)" == Darwin ]]; then
+		aidevops_disk_important_capacity_snapshot "${HOME:-/}"
+		[[ "$AIDEVOPS_DISK_IMPORTANT_STATE" == measured ]] && important_kb="$AIDEVOPS_DISK_IMPORTANT_AVAILABLE_KB"
+		health=$(timeout_sec 20 bash "${SCRIPT_DIR}/optimise-indexing-backups-helper.sh" macos health --json 2>/dev/null) || health=""
+	fi
+	AIDEVOPS_DIAG_WORKTREE_BASES="$bases" \
+		AIDEVOPS_DIAG_QUOTA_STATE="$AIDEVOPS_DISK_QUOTA_STATE" \
+		AIDEVOPS_DIAG_QUOTA_HEADROOM_KB="$AIDEVOPS_DISK_QUOTA_HEADROOM_KB" \
+		AIDEVOPS_DIAG_QUOTA_LIMIT_KB="$AIDEVOPS_DISK_QUOTA_LIMIT_KB" \
+		AIDEVOPS_DIAG_QUOTA_SOFT_EXCEEDED="$AIDEVOPS_DISK_QUOTA_SOFT_EXCEEDED" \
+		AIDEVOPS_DIAG_IMPORTANT_AVAILABLE_KB="$important_kb" \
+		AIDEVOPS_DIAG_INDEXING_HEALTH="$health" \
+		PYTHONDONTWRITEBYTECODE=1 python3 "$script" "$@"
+	return $?
+}
+
 cmd_help() {
 	cat <<EOF
-Usage: aidevops cleanup [report|all|<store>] [--apply]
+Usage: aidevops cleanup [report|all|<store>|diagnose] [--apply]
 
 Storage cleanup (dry-run unless --apply):
   report                Sizes of aidevops-owned stores and their cleaners (default)
   all [--apply]         Preview or clean every store
   <store> [--apply]     One store: ${SC_STORES// /, }
+  diagnose [--interval N] [--json] [--path DIR]
+                        Read-only: what is growing on this volume and how fast;
+                        one sample (rates unknown) unless --interval; no --apply
   maintenance plan --repo PATH
                         Plan legacy worktrees; no removal or registry writes
   maintenance check|apply --plan FILE --confirm TOKEN
@@ -882,6 +925,10 @@ main() {
 	if [[ "$subcommand" == "maintenance" ]]; then
 		PYTHONDONTWRITEBYTECODE=1 python3 "${SCRIPT_DIR}/worktree-maintenance.py" "$@" || return 1
 		return 0
+	fi
+	if [[ "$subcommand" == "diagnose" ]]; then
+		cmd_diagnose "$@"
+		return $?
 	fi
 	for arg in "$@"; do
 		case "$arg" in

@@ -209,3 +209,28 @@ tmutil thinlocalsnapshots / <bytes> 4
 of `/` may use that prefix and is not reclaimable. Only update-preparation snapshots
 clear when the update installs; Time Machine snapshots (`com.apple.TimeMachine.*`)
 are the reclaimable ones.
+
+A thin that times out may still have reclaimed space. Before you consider a retry,
+run `aidevops cleanup diagnose` to recheck current free space and snapshot counts.
+A directory backup exclusion does not stop volume snapshots from holding blocks.
+For other platforms (Btrfs, ZFS, LVM, WSL VHDX, VSS), protected-store handling
+and growth sampling, see the rapid disk-loss runbook in
+[storage-lifecycle.md](storage-lifecycle.md#rapid-disk-loss-runbook-gh43103).
+
+## Protected stores during disk pressure (GH#43103)
+
+Disk pressure never makes protected data reclaimable. `aidevops cleanup diagnose`
+reports these stores with their protection reason and recommends only the
+owning store's existing preview:
+
+- linked worktrees (active work): `aidevops cleanup worktrees`;
+- orphan quarantine and dirty-worktree backups (recovery data):
+  `aidevops cleanup trash` and `aidevops cleanup dirty-backups`;
+- retirement containers within their grace period: converged by the scheduled
+  worktree cleanup;
+- OpenCode and other history databases: `aidevops cleanup opencode`; never
+  delete a database or its `-wal` file by hand;
+- recovery copies under `~/.aidevops/recovery`: inspect read-only.
+
+Allocation inside a store is not proof of exclusive ownership: clones, hard links,
+compression and snapshots can share blocks. Do not sum overlapping stores.
