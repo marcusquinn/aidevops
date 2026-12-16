@@ -29,6 +29,7 @@ REGISTRY_LIB = SCRIPTS / "shared-worktree-registry.sh"
 INHERITED_PREFIXES = ("GIT_", "AIDEVOPS_", "WORKER_LIFECYCLE_", "OPENCODE_", "CLAUDE_", "WORKTREE_")
 
 
+@unittest.skipUnless(shutil.which("sqlite3"), "the shared worktree registry needs the sqlite3 CLI")
 class OwnerBridge(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="owner-bridge-")
@@ -72,7 +73,10 @@ class OwnerBridge(unittest.TestCase):
             self.fail("Bash is required for the owner bridge integration")
         env = {name: value for name, value in os.environ.items()
                if not name.startswith(INHERITED_PREFIXES)}
+        home = self.root / "home"
+        home.mkdir(exist_ok=True)
         env.update(
+            HOME=str(home),
             WORKTREE_REGISTRY_DIR=str(self.registry_db.parent),
             WORKTREE_REGISTRY_DB=str(self.registry_db),
             AIDEVOPS_LIFECYCLE_STATE_DIR=str(self.store.directory),

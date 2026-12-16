@@ -6,6 +6,7 @@ relinquishes it; idle and tool completion are not release evidence. This API
 does not discover writers or authorize cleanup.
 """
 
+from collections.abc import Callable
 from pathlib import Path
 from uuid import UUID, uuid4, uuid5
 
@@ -42,7 +43,8 @@ def _enroll_or_inspect(enrollment: GenerationEnrollment, path: Path) -> str:
 
 
 def _admit_owner(
-    store: LifecycleRegistry, path: Path, owner: tuple[int, str], resolve,
+    store: LifecycleRegistry, path: Path, owner: tuple[int, str],
+    resolve: Callable[[GenerationEnrollment, Path], str],
 ) -> dict[str, object]:
     pid, session_id = owner
     _validate_session_id(session_id)

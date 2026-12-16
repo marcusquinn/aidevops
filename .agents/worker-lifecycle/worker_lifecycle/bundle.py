@@ -14,6 +14,8 @@ REGISTRY_SOURCES = ("__init__.py", "process.py", "runtime.py", "linux.py", "maco
                     "launch_state.py", "launch_lookup.py", "upgrade.py", "archive_path.py", "filesystem.py", "permissions.py",
                     "admission.py", "directory_handle.py", "cleanup_policy.py", "enrollment.py",
                     "cleanup_plan.py", "cleanup_repository.py", "preservation.py", "session.py", "creation.py",
+                    # Optional shared-registry owner admission registry.py imports (GH#43068).
+                    "owner_bridge.py",
                     # Git-ref WIP preservation retirement.py imports (GH#42502).
                     "wip_ref.py", "wip_capture.py",
                     # Shared trash executor retirement.py imports (GH#42504).

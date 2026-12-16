@@ -8,13 +8,16 @@ non-enrolling admission path for marked trees.
 """
 
 import argparse
+from collections.abc import Callable
 import os
 from pathlib import Path
 import subprocess  # nosec B404 # exception types only; Git runs in enrollment
 
 from .enrollment import MARKER, _git_directory
+from .storage import LifecycleRegistry
 
 NOT_ENROLLED: dict[str, object] = {"status": "not-enrolled", "cleanup_authorized": False}
+SessionOperation = Callable[[LifecycleRegistry, Path, int, str], dict[str, object]]
 
 
 def marker_present(path: Path, timeout: float = 10) -> bool:
@@ -52,7 +55,7 @@ def unenrolled_optional_owner(args: argparse.Namespace) -> bool:
     return not marker_present(args.path)
 
 
-def session_operation(args: argparse.Namespace):
+def session_operation(args: argparse.Namespace) -> SessionOperation:
     """Select the session admission or relinquish callable for ARGS."""
     from .session import admit_enrolled_session, admit_session, relinquish_session
 
