@@ -10,6 +10,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.426] - 2026-12-16
+
+### Added
+
+- warn on rapid disk loss and diagnose duplicate installs (GH#43104) (#43113)
+- add opt-in read-only efficiency report (#43110)
+- add read-only cleanup diagnose for rapid disk loss (#43106)
+
+### Changed
+
+- Maintenance: mark t19671 complete (pr:#43106 completed:2026-12-16) (#43108)
+
+### Fixed
+
+- browser.playwright_executable guidance, contrast/journey runners, and decline self-serve check (#43115)
+- retire sealed generations held only by verified nested trash (GH#43111) (#43112)
+- verify read-only GET requests and incomplete seed cycles (#43100)
+- reconcile managed worktree process evidence once before resume ready (#43101)
+
 ## [3.39.425] - 2026-12-16
 
 ### Changed
