@@ -326,7 +326,7 @@ if [[ "${1:-}" == pr && "${2:-}" == view && "${3:-}" == 89 ]]; then
         labels:(if $scenario == "pr-approval" then [{name:"release-approval-required"}] else [] end)}'
     exit 0
 fi
-if [[ "${1:-}" == "api" && "${2:-}" == "repos/exampleorg/example-package/issues/101/comments?per_page=100" ]]; then
+if [[ "$*" == "api repos/exampleorg/example-package/issues/101/comments --method GET -f per_page=100 --paginate --slurp" ]]; then
     if [[ -n "${MONITOR_SUPERSEDE:-}" ]]; then
         if grep -Fq 'aidevops:cloudron-upstream-retained' "${MONITOR_TEST_LOG}"; then
             printf '%s\n' '[{"body":"aidevops:cloudron-upstream-retained upstream-v2.0.0","author_association":"OWNER"}]'

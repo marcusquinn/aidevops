@@ -440,7 +440,7 @@ _discovery_gh() {
 	"api -X GET repos/owner/repo/contents/.aidevops.json"*) printf 'HTTP 404\n' >&2; return 1 ;;
 	# t19065: no policy means the conventional document is absent too.
 	"api -X GET repos/owner/repo/contents/.agents/recovery-policy.md"*) printf 'HTTP 404\n' >&2; return 1 ;;
-	"api repos/"*"/comments?per_page=100 --paginate --slurp")
+	"api repos/"*"/comments --method GET -f per_page=100 --paginate --slurp")
 		[[ "$path" =~ ^repos/([^/]+)/([^/]+)/issues/([0-9]+)/comments ]] || return 1
 		key="${BASH_REMATCH[1]}--${BASH_REMATCH[2]}--${BASH_REMATCH[3]}"
 		file="${TB_DISCOVERY_FIXTURE}/comments-${key}.json"
@@ -621,7 +621,7 @@ _unclassified_gh() {
 		[[ ! -f "${TB_UNCLASSIFIED_FIXTURE}/listing.fail" ]] || return 1
 		jq -c . "${TB_UNCLASSIFIED_FIXTURE}/listing.json"
 		;;
-	"api repos/owner/repo/issues/"*"/comments?per_page=100 --paginate --slurp")
+	"api repos/owner/repo/issues/"*"/comments --method GET -f per_page=100 --paginate --slurp")
 		[[ "$path" =~ /issues/([0-9]+)/comments ]] || return 1
 		issue="${BASH_REMATCH[1]}"
 		if [[ -f "${TB_UNCLASSIFIED_FIXTURE}/comments-${issue}.json" ]]; then
@@ -851,7 +851,7 @@ _holds_gh() {
 		jq -c . "${TB_HOLDS_FIXTURE}/listing.json"
 		;;
 	"api repos/owner/repo/issues/"*"/events?per_page=100 --paginate --slurp") jq -c . "${TB_HOLDS_FIXTURE}/events-${issue}.json" ;;
-	"api repos/owner/repo/issues/"*"/comments?per_page=100 --paginate --slurp") jq -c . "${TB_HOLDS_FIXTURE}/comments-${issue}.json" ;;
+	"api repos/owner/repo/issues/"*"/comments --method GET -f per_page=100 --paginate --slurp") jq -c . "${TB_HOLDS_FIXTURE}/comments-${issue}.json" ;;
 	"api repos/owner/repo/issues/"*) jq -c . "${TB_HOLDS_FIXTURE}/issue-${issue}.json" ;;
 	*) return 1 ;;
 	esac

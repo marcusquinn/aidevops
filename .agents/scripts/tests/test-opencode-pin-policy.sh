@@ -87,9 +87,15 @@ status=$(
 	AIDEVOPS_AGENTS_DIR="$REPO_ROOT/.agents" PATH="/usr/bin:/bin" \
 		"$REPO_ROOT/.agents/scripts/opencode-pin-canary.sh" status
 )
-[[ "$status" == *"profile=v2"* && "$status" == *"pinned=2.4.6"* && "$status" == *"registry-latest="* &&
-	"$status" == *"plugin-tested=2.4.6"* &&
-	"$status" == *"last-canary=2026-12-08 (pass:2.4.6) review-deadline=2026-12-15"* ]] || {
+# Check the published profile directly so a qualified promotion needs no test edit.
+IFS=$'\t' read -r pin tested canary result deadline < <(
+	jq -er '.profiles.v2 | [.headlessPin, .testedVersion, .lastCanaryDate, .lastCanaryResult, .reviewDeadline] | @tsv' \
+		"$REPO_ROOT/.agents/configs/opencode-runtime-profiles.json"
+)
+[[ "$pin" =~ ^2\.[0-9]+\.[0-9]+$ && "$tested" == "$pin" && "$result" == "pass:$pin" &&
+	"$status" == *"profile=v2"* && "$status" == *"pinned=$pin"* && "$status" == *"registry-latest="* &&
+	"$status" == *"plugin-tested=$tested"* &&
+	"$status" == *"last-canary=$canary ($result) review-deadline=$deadline"* ]] || {
 	printf 'FAIL: default (v2) status omits compatibility evidence: %s\n' "$status" >&2
 	fail=$((fail + 1))
 }

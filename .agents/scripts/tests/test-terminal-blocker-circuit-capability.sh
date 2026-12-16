@@ -651,14 +651,14 @@ test_bounded_recovery_intake() {
 			local args="$*"
 			printf '%s\n' "$args" >>"${TB_INTAKE_FIXTURE}/requests"
 			case "$args" in
-			"api repos/owner/repo/issues/1" | "api repos/owner/repo/issues/1/comments?per_page=100 --paginate --slurp")
+			"api repos/owner/repo/issues/1" | "api repos/owner/repo/issues/1/comments --method GET -f per_page=100 --paginate --slurp")
 				[[ "${TB_SEED_FAST:-0}" -eq 0 ]] || { printf '[]\n'; return 0; }
 				sleep 5
 				return 1
 				;;
 			"api repos/owner/repo/issues/2") printf '{"state":"closed"}\n' ;;
 			"api repos/owner/repo/issues/42") jq -c . "${TB_INTAKE_FIXTURE}/issue.json" ;;
-			"api repos/owner/repo/issues/42/comments?per_page=100 --paginate --slurp") jq -c . "${TB_INTAKE_FIXTURE}/comments.json" ;;
+			"api repos/owner/repo/issues/42/comments --method GET -f per_page=100 --paginate --slurp") jq -c . "${TB_INTAKE_FIXTURE}/comments.json" ;;
 			"api repos/owner/repo")
 				[[ "${TB_SEED:-0}" -eq 1 ]] || return 1
 				printf '{"permissions":{"push":true},"default_branch":"main"}\n'

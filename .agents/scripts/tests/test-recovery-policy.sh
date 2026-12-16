@@ -378,7 +378,7 @@ test_cross_runner_seed_and_pending() {
 		gh() {
 			case "$*" in
 			"api -X GET search/issues"*) printf '77\n' ;;
-			"api repos/owner/repo/issues/77/comments?per_page=100 --paginate --slurp") _circuit_comments other-runner MEMBER ;;
+			"api repos/owner/repo/issues/77/comments --method GET -f per_page=100 --paginate --slurp") _circuit_comments other-runner MEMBER ;;
 			"api repos/owner/repo/issues/77") jq -nc '{state:"open",title:"Award chain",body:"b",labels:[{name:"status:blocked"}]}' ;;
 			*) return 1 ;;
 			esac

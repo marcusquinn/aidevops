@@ -83,7 +83,7 @@ fi
 if [[ "\$1" == "api" && "\$4" == *direction=* ]]; then
 	exit 1
 fi
-if [[ "\$1" == "api" && "\$2" == "--paginate" && "\$3" == "--slurp" && "\$4" == repos/*/issues/*/comments* ]]; then
+if [[ "\$*" == "api repos/owner/repo/issues/"*"/comments --method GET -f per_page=100 --paginate --slurp" ]]; then
 	printf '['
 	cat <<'JSON'
 ${comments_payload}
