@@ -1518,6 +1518,8 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19670 Fix OpenCode 2 harness efficiency, trustworthy usage and learning feedback #auto-dispatch #bug ref:GH#42792 pr:#42797 completed:2026-12-12
 
+- [ ] t19671 feat(cleanup): diagnose rapid disk space loss across operating systems with bounded read-only growth sampling #auto-dispatch #feat ref:GH#43103
+
 ## In Progress
 
 
