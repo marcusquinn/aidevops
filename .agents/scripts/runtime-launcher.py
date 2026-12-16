@@ -18,7 +18,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parent.parent
 ALIASES = {"oc": "opencode", "claude": "claude-code", "gemini": "gemini-cli",
            "cn": "continue", "cursor-agent": "cursor", "kiro-cli": "kiro",
-           "agy": "antigravity"}
+           "agy": "antigravity", "grok": "cursor", "grok-build": "cursor",
+           "devin": "windsurf", "devin-desktop": "windsurf"}
 # Interactive adapters; GUI binaries must never be substituted for terminal agents.
 RUNTIMES = {
     "codex": ("codex", ["--sandbox", "danger-full-access", "--ask-for-approval", "never"]),
