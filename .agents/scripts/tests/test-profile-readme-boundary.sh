@@ -421,6 +421,8 @@ _run_boundary_unit_cases() {
 	teardown
 	test_opencode_usage_upper_bound_and_incomplete_warning
 	teardown
+	test_usage_rollup_message_replays
+	teardown
 	test_harness_usage_table_and_synthetic_model_filter
 	teardown
 	test_profile_model_bundle_merges_multi_harness_fixtures

@@ -842,6 +842,63 @@ PY
 	return 0
 }
 
+test_usage_rollup_message_replays() {
+	local test_name="Usage rollup deduplicates messages across refreshes and rebuilds"
+	TEST_DIR=$(make_canonical_temp_dir) || return 1
+	if (
+		# shellcheck source=../profile-readme-usage-rollup-lib.sh
+		source "${SCRIPT_DIR}/../profile-readme-usage-rollup-lib.sh"
+		OBS_DB_FILE="${TEST_DIR}/source.db"
+		PROFILE_USAGE_ROLLUP_DB_FILE="${TEST_DIR}/rollup.db"
+		PROFILE_USAGE_ROLLUP_CHUNK_ROWS=1
+		sqlite3 "$OBS_DB_FILE" "
+			CREATE TABLE llm_requests(timestamp,model_id,session_id,message_id,tokens_input,tokens_output,
+				tokens_cache_read,tokens_cache_write,cost,duration_ms);
+			INSERT INTO llm_requests VALUES(strftime('%Y-%m-%dT%H','now','-1 hour'),'demo','s','a',10,1,90,0,1,3600000);" || exit 1
+		[[ "$(_profile_usage_rollup_refresh)" == complete ]] || exit 1
+		sqlite3 "$OBS_DB_FILE" "
+			INSERT INTO llm_requests VALUES(strftime('%Y-%m-%dT%H','now'),'demo','s','a',10,1,90,0,1,3600000),
+				(strftime('%Y-%m-%dT%H','now'),'demo','s','b',100,1,0,0,1,3600000);" || exit 1
+		local pass period
+		for pass in incremental repeat rebuild; do
+			if [[ "$pass" == rebuild ]]; then
+				# Simulate a fully indexed v1 ledger with inflated totals.
+				sqlite3 "$PROFILE_USAGE_ROLLUP_DB_FILE" "
+					UPDATE rollup_meta SET value='1' WHERE key='schema_version';
+					UPDATE usage_rollup SET requests=99;" || exit 1
+				PROFILE_USAGE_ROLLUP_CHUNK_ROWS=20
+			fi
+			[[ "$(_profile_usage_rollup_refresh)" == complete ]] || exit 1
+			for period in 30d all; do
+				_profile_usage_rollup_query "$period" | jq -e 'length == 1 and (.[0] |
+					.requests == 2 and .input_tokens == 110 and .output_tokens == 2 and
+					.session_count == 1 and .session_hours == 2 and .cost_total == 2 and
+					100 * .cache_read_tokens / (.input_tokens + .cache_read_tokens + .cache_write_tokens) == 45)' >/dev/null || {
+					printf 'Incorrect usage after %s (%s)\n' "$pass" "$period"
+					exit 1
+				}
+			done
+		done
+		sqlite3 "$OBS_DB_FILE" "
+			INSERT INTO llm_requests SELECT timestamp,model_id,'other',message_id,10,1,90,0,1,1 FROM llm_requests WHERE rowid=1;
+			INSERT INTO llm_requests VALUES
+				('now','demo','s',NULL,10,1,90,0,1,1),('now','demo','s',NULL,10,1,90,0,1,1),
+				('now','demo','','a',10,1,90,0,1,1),('now','demo','','a',10,1,90,0,1,1);" || exit 1
+		[[ "$(_profile_usage_rollup_refresh)" == complete ]] || exit 1
+		[[ "$(_profile_usage_rollup_total_requests "$PROFILE_USAGE_ROLLUP_DB_FILE")" == 7 ]] || exit 1
+		[[ "$(sqlite3 "$OBS_DB_FILE" 'SELECT COUNT(*) FROM llm_requests;')" == 8 ]] || exit 1
+		# The former replay becomes the first surviving row after shrink.
+		sqlite3 "$OBS_DB_FILE" "DELETE FROM llm_requests WHERE rowid != 2;" || exit 1
+		[[ "$(_profile_usage_rollup_refresh)" == complete ]] || exit 1
+		[[ "$(_profile_usage_rollup_total_requests "$PROFILE_USAGE_ROLLUP_DB_FILE")" == 1 ]]
+	); then
+		print_result "$test_name" 0
+	else
+		print_result "$test_name" 1 "Unexpected rollup during refresh, migration or source shrink"
+	fi
+	return 0
+}
+
 test_harness_usage_table_and_synthetic_model_filter() {
 	local test_name="AI Harness Usage table renders for multi-harness data and rollup scrubs synthetic models"
 	TEST_DIR=$(make_canonical_temp_dir) || return 1
