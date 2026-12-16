@@ -433,9 +433,11 @@ jobs:
         source .agents/scripts/lint-file-discovery.sh
         lint_shell_files
         report="${RUNNER_TEMP}/bash32-parse.txt"
+        # Pull the public image anonymously, independent of runner Docker Hub credentials.
+        docker_config=$(mktemp -d "${RUNNER_TEMP}/bash32-docker.XXXXXXXX")
         # The loop runs inside the container under Bash 3.2 itself; the
         # if-condition keeps one parse failure from aborting the loop.
-        if printf '%s\n' "$LINT_SH_FILES" | docker run --rm -i -v "$PWD:/w:ro" -w /w "$BASH32_IMAGE" \
+        if printf '%s\n' "$LINT_SH_FILES" | docker --config "$docker_config" run --rm -i -v "$PWD:/w:ro" -w /w "$BASH32_IMAGE" \
           bash -c 'errors=0
             while IFS= read -r f; do
               [ -n "$f" ] || continue
