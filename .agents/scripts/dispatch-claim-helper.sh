@@ -615,7 +615,11 @@ _filter_orphan_prelaunch_claims() {
 		# A failed live revalidation must refresh consensus as well: a renewal may
 		# have arrived after our snapshot. Failure to read is a coordination error.
 		if ! _post_orphan_claim_release "$issue_number" "$repo_slug" "$self_runner" "$orphaned_claims" "$comments_json"; then
-			comments_json=$(_fetch_claim_marker_comments "$issue_number" "$repo_slug") || return 1
+			# GH#43089: bound the fresh read to the earliest claim already in
+			# consideration (older events cannot affect these claims).
+			local refresh_since
+			refresh_since=$(jq -r '[.[].created_epoch // 0 | select(. > 0)] | if length > 0 then min - 1 | todateiso8601 else "" end' <<<"$parsed_claims" 2>/dev/null) || refresh_since=""
+			comments_json=$(_fetch_claim_marker_comments "$issue_number" "$repo_slug" "$refresh_since") || return 1
 			permission_trusted_authors=$(_claim_permission_trusted_authors "$comments_json" "$repo_slug")
 			filtered_claims=$(printf '%s\n%s\n' "$comments_json" "$comments_json" | jq -nc \
 				--argjson now "$(_now_epoch)" --argjson max_age "$DISPATCH_CLAIM_MAX_AGE" \
@@ -704,7 +708,11 @@ _post_orphan_claim_release() {
 		[[ "$claim_id" =~ ^[0-9]+$ && -n "$nonce" && "$claim_author" == "$runner" ]] || return 1
 		if [[ -n "$snapshot" ]]; then
 			# Do not reuse the earlier consensus snapshot at this write boundary.
-			live=$(_fetch_claim_marker_comments "$issue_number" "$repo_slug") || return 1
+			# GH#43089: the release check only inspects this claim and later
+			# events carrying its nonce, so read from just before the claim.
+			local live_since
+			live_since=$(jq -r --argjson id "$claim_id" '[.[] | select(.id == $id) | .created_at | fromdateiso8601? | select(. > 0)] | if length > 0 then .[0] - 1 | todateiso8601 else "" end' <<<"$snapshot" 2>/dev/null) || live_since=""
+			live=$(_fetch_claim_marker_comments "$issue_number" "$repo_slug" "$live_since") || return 1
 			_dch_orphan_release_valid "$snapshot" "$live" "$claim_id" "$nonce" "$runner" "$device" "$session" || return 1
 		fi
 		body="<!-- ops:start — workers: skip this comment, it is audit trail not implementation context -->
