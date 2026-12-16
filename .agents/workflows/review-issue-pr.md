@@ -406,6 +406,10 @@ After investigation, this is expected behavior:
 To request different behavior, open a feature request. Closing as "not a bug" — reopen with additional context if needed.
 ```
 
+### Reports of Purged Worktrees
+
+Linked worktrees are disposable and reconstructable by design, so automated cleanup can reclaim finished trees continuously and keep disk and compute bounded. A tree retired while a registered owner (`--owner-pid`, claim, transfer or adopt) was still alive is a bug (GH#43068); a tree retired after its owners ended is expected. In either reply, point the reporter to recovery: the branch, `refs/aidevops/wip/<generation>`, `<base>/.reclaim-trash/<name>.<generation_id>` within the 48 h grace window, or re-creation from the originating issue/session. Ask for the lifecycle journal events (`worker-registry.py attribution --path <tree>`) and the owner PIDs before attributing a cause.
+
 ### PR Fixes Symptom, Not Cause
 
 ```markdown

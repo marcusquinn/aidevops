@@ -159,7 +159,7 @@ wrappers are not qualified by this integration.
 
 Session/process replay is idempotent even after closure, not a new independent run.
 New owners cannot enter closed generations. Shared runtimes remain conservatively
-retained until native process termination; session completion/release is unimplemented.
+retained until native process termination or the session's own `relinquish-session`.
 
 The existing bounded-operation supervisor also registers its own native identity
 before spawning the command. Its lifetime remains governed by the existing
@@ -173,6 +173,43 @@ the declared-worktree contract; their internal file accesses are not inferred.
 Disposable Linux hook tests are not evidence of live Claude/OpenCode SDK deployment
 or macOS qualification. Pre-existing unregistered writers remain uncovered.
 Scheduled Pulse cleanup can retire registered generations that satisfy the registry checks.
+
+### Shared-registry owner admission (GH#43068)
+
+Ownership written through `shared-worktree-registry.sh` (`register_worktree`,
+`claim_worktree_ownership`, `transfer_worktree_ownership_if_expected`) and
+`worktree-helper.sh adopt` is bridged into this registry with
+`admit-session --if-enrolled --path PATH --pid PID --session-id ID`:
+
+- `--if-enrolled` never enrolls. A path without a linked-worktree enrollment
+  marker returns `not-enrolled` before the store is opened; legacy trees and
+  plain directories stay untouched.
+- Once a marker exists the call fails closed: a closed generation
+  (`generation-not-open`), a missing or foreign store, or an unobservable PID
+  refuses. `register_worktree` admits before writing its row, so a refusal leaves
+  no ownership; claims, transfers and adoption admit only after winning the row
+  and remove it again on refusal, so a rejected claimant is never admitted.
+- The open-generation check runs inside the admission transaction, so a racing
+  `prepare-cleanup` either counts the new run (`waiting-for-runs`) or the owner
+  sees the closed gate. No process cwd/fd census is added (GH#41439).
+- The session ID replays `AIDEVOPS_LIFECYCLE_SESSION_ID` when the owner PID is
+  `AIDEVOPS_LIFECYCLE_RUNTIME_PID` and no distinct session was named, otherwise
+  the registry session, otherwise `owner-pid:<pid>`.
+- Skipped: `AIDEVOPS_LIFECYCLE_DISABLED=1`, `AIDEVOPS_PRIVATE_WORKLOAD=1`,
+  creation-time registration (`AIDEVOPS_WORKTREE_CREATING=1`, which enrolls and
+  admits itself), cleanup's own `worktree-removal` lock, `--no-lifecycle-admit`
+  and `AIDEVOPS_WORKTREE_LIFECYCLE_ADMIT=0`. Transient Pulse pre-creation and
+  headless prelaunch handoffs pass `--no-lifecycle-admit`, so pre-created trees
+  stay never-bound until `worker-launch.py` admits the worker run.
+- Caller-owned releases (`unregister_worktree_if_owner_pid`, `_if_owner_contract`,
+  `_if_owner_session`) and the full-loop completion handoff best-effort run
+  `relinquish-session --if-enrolled` for the same PID and session, so a finished
+  owner of a shared long-lived runtime does not hold its tree until the app exits.
+  The registry still requires the PID to be an ancestor of the command.
+
+Detached build or test scripts registered with `--owner-pid` release naturally:
+their run ends as `pid-absent` when the process exits, and the next cleanup pass
+retires the tree.
 
 ### Restartable generation enrollment
 

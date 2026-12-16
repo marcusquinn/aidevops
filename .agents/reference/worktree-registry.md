@@ -224,6 +224,19 @@ Retirement is O(1) (GH#41612, GH#42504):
 - Within the grace period, moving the entry back and running `git worktree add`
   (or checking out `refs/aidevops/wip/<generation>`) recovers the state.
 
+Retirement reads only lifecycle runs, so every shared-registry ownership write
+on an enrolled tree is also admitted there (GH#43068): `register_worktree`,
+`claim_worktree_ownership`, `transfer_worktree_ownership_if_expected` and
+`worktree-helper.sh adopt` call `_wt_admit_lifecycle_owner`
+(`shared-worktree-registry-lifecycle.sh` →
+`worker-registry.py admit-session --if-enrolled`). A live `--owner-pid` therefore
+holds the tree as `waiting-for-runs` until that process exits or its session
+relinquishes; a closed generation refuses the ownership write. Transient Pulse
+pre-creation and headless prelaunch holds pass `--no-lifecycle-admit` so
+pre-created trees stay never-bound. Caller-owned releases best-effort relinquish
+the matching run. Contract: `worker-lifecycle/CLEANUP.md` "Shared-registry owner
+admission".
+
 ## Linux containment feasibility
 
 An isolated local probe on 2026-10-13 verified a working systemd 260.4 user
