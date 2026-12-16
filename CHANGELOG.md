@@ -10,6 +10,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.425] - 2026-12-16
+
+### Changed
+
+- Tests: name failing line when suites exit without FAIL (GH#43080) (#43081)
+- Tests: GH#43078 regression for reap-gate unreadable mtime (#43079)
+
+### Fixed
+
+- class diverged worktree refusal as code so continuation escalates (#43096)
+- re-target tab status dot on saved-session switch (#43094)
+- persist runtime.opencode.specialist_visibility in settings.json (#43095)
+- stamp terminal-blocker seed completion on cursor wrap (GH#43091) (#43092)
+- share one comment-thread snapshot across dispatch dedup layers (GH#43085) (#43088)
+- bound claim consensus comment reads with since cursor (GH#43089) (#43090)
+- treat tracked deletions and regenerable dirs as nothing-to-lose (GH#43086) (#43087)
+- collision-free branch cache key for required contexts (GH#43083) (#43084)
+
 ## [3.39.424] - 2026-12-16
 
 ### Changed
