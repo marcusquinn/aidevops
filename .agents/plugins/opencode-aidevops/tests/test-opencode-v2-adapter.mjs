@@ -745,11 +745,14 @@ test("V2 pooled OpenAI requests preserve zstd bytes and transform only plain JSO
         "content-type": "application/json",
         "content-encoding": "zstd",
         "content-length": String(compressed.byteLength),
+        "session-id": "native",
+        "x-session-affinity": "parent",
       },
       body: compressed,
     }),
   };
   await runtime.httpRequest(event);
+  assert.equal(event.request.headers.get("session-id"), "native");
   const forwarded = Buffer.from(await event.request.arrayBuffer());
   assert.deepEqual(forwarded, compressed);
   assert.deepEqual(JSON.parse(zstdDecompressSync(forwarded).toString()), original);
@@ -765,6 +768,7 @@ test("V2 pooled OpenAI requests preserve zstd bytes and transform only plain JSO
     body: plain,
   });
   await runtime.httpRequest(event);
+  assert.equal(event.request.headers.get("session-id"), event.sessionID);
   const transformed = await event.request.json();
   assert.ok(transformed.tools[0].parameters.properties.agent__intent);
   assert.equal(transformed.input, original.input);
@@ -792,13 +796,14 @@ test("V2 OpenAI routes only pool activation to Codex and retries a single refres
   const event = (bearer = "aidevops-oauth-pool", url = "https://api.openai.com/v1/responses") => ({
     sessionID: "pool", model: { providerID: "openai", id: "test" },
     request: new Request(url, {
-      method: "POST", headers: { authorization: `Bearer ${bearer}` },
+      method: "POST", headers: { authorization: `Bearer ${bearer}`, "x-session-affinity": "parent" },
       body: JSON.stringify({ input: [], store: true, max_output_tokens: 50 }),
     }),
   });
   const first = event();
   await runtime.httpRequest(first);
   assert.equal(first.request.url, "https://chatgpt.com/backend-api/codex/responses");
+  assert.equal(first.request.headers.get("session-id"), "parent");
   assert.equal(first.request.headers.get("authorization"), "Bearer first");
   assert.deepEqual(await first.request.json(), {
     input: [], store: false, stream: true, instructions: "You are a coding assistant.",
@@ -811,6 +816,7 @@ test("V2 OpenAI routes only pool activation to Codex and retries a single refres
   const second = event();
   await runtime.httpRequest(second);
   assert.equal(second.request.headers.get("authorization"), "Bearer refreshed");
+  assert.equal(second.request.headers.get("session-id"), "parent");
   await runtime.httpResponse({ ...second, response: new Response(null, { status: 401 }) });
   assert.deepEqual([refreshes, rejections], [1, 1]);
   const exhausted = { ...second, attempt: 2 };
@@ -829,6 +835,7 @@ test("V2 OpenAI routes only pool activation to Codex and retries a single refres
   const original = explicit.request;
   await runtime.httpRequest(explicit);
   assert.equal(explicit.request, original);
+  assert.equal(explicit.request.headers.has("session-id"), false);
   await runtime.httpResponse({ ...explicit, response: new Response(null, { status: 401 }) });
   assert.deepEqual([refreshes, rejections], [1, 1]);
 });
