@@ -272,7 +272,7 @@ _dlw_sealed_dirt_scan() {
 # already moved stay preserved in the recovery directory.
 # Args: $1 - worktree path, $2 - newline-separated entry names.
 _dlw_relocate_nested_trash() {
-	local path="$1" names="$2" name="" output="" reason="" moved=0
+	local path="$1" names="$2" name="" output="" reason="" moved=0 rc=0
 	local base="${AIDEVOPS_WORKTREE_BASE_DIR:-${HOME:+${HOME}/Git/_worktrees}}"
 	local recovery="${AIDEVOPS_NESTED_TRASH_RECOVERY_DIR:-${HOME:+${HOME}/.aidevops/.agent-workspace/nested-trash-recovery}}"
 	local reaper="${_DLW_SYSTEMD_MODULE_DIR}/../worker-lifecycle/worktree-trash-reap.py"
@@ -284,9 +284,11 @@ _dlw_relocate_nested_trash() {
 	fi
 	while IFS= read -r name; do
 		[[ -n "$name" ]] || continue
+		# A refusal exits 3 but still prints its JSON receipt; keep it.
+		rc=0
 		output=$(python3 -E -s -B "$reaper" --base-dir "$base" --recover-nested "${path}/.reclaim-trash/${name}" \
-			--recovery-dir "$recovery" 2>/dev/null) || output=""
-		if ! jq -e '.recovered == true' <<<"$output" >/dev/null 2>&1; then
+			--recovery-dir "$recovery" 2>/dev/null) || rc=$?
+		if [[ "$rc" != 0 ]] || ! jq -e '.recovered == true' <<<"$output" >/dev/null 2>&1; then
 			# Only fixed refusal codes are logged; free text may carry paths.
 			reason=$(jq -r '.reason // empty' <<<"$output" 2>/dev/null) || reason=""
 			[[ "$reason" =~ ^[a-z0-9-]{1,64}$ ]] || reason="unclassified"
