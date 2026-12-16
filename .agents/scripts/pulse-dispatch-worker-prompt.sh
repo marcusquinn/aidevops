@@ -150,6 +150,25 @@ _DLW_EVIDENCE_TRUST_JQ_DEFS='
 '
 _DLW_PROGRESS_RELEASE_PATTERN='CLAIM_RELEASED reason=(worker_complete|worker_merged_partial|feedback_route_)'
 
+#######################################
+# GH#43085: read the issue comment pages, reusing the dispatch attempt's shared
+# snapshot (and scan budget) when dispatch_with_dedup opened one.
+# Args: $1 = issue number, $2 = repo slug
+# Outputs: slurped comment pages JSON
+# Returns: read status
+#######################################
+_dlw_issue_comment_pages() {
+	local issue_number="$1"
+	local repo_slug="$2"
+	if declare -F dispatch_comment_thread_active >/dev/null 2>&1 &&
+		dispatch_comment_thread_active "$repo_slug" "$issue_number"; then
+		dispatch_comment_thread_fetch "$repo_slug" "$issue_number"
+		return $?
+	fi
+	gh api --paginate --slurp "repos/${repo_slug}/issues/${issue_number}/comments?per_page=100"
+	return $?
+}
+
 _dlw_zero_output_comment_count() {
 	local issue_number="$1"
 	local repo_slug="$2"
@@ -160,8 +179,7 @@ _dlw_zero_output_comment_count() {
 	[[ -n "$repo_slug" ]] || { printf '0'; return 0; }
 
 	local raw_comments="" count=""
-	raw_comments=$(gh api --paginate --slurp \
-		"repos/${repo_slug}/issues/${issue_number}/comments?per_page=100" 2>/dev/null) || raw_comments="[]"
+	raw_comments=$(_dlw_issue_comment_pages "$issue_number" "$repo_slug" 2>/dev/null) || raw_comments="[]"
 	# shellcheck disable=SC2016  # jq program is intentionally single-quoted.
 	count=$(printf '%s' "$raw_comments" | jq -r --arg zero_output_pattern "$zero_output_pattern" \
 		"${_DLW_ZERO_OUTPUT_EVIDENCE_JQ_DEFS}"'
@@ -387,8 +405,7 @@ _dlw_comment_bloat_metrics() {
 	if [[ ! "$now_epoch" =~ ^[0-9]+$ ]]; then
 		now_epoch=$(date -u '+%s' 2>/dev/null || printf '0')
 	fi
-	raw_comments=$(gh api --paginate --slurp \
-		"repos/${repo_slug}/issues/${issue_number}/comments?per_page=100" 2>/dev/null) || raw_comments="[]"
+	raw_comments=$(_dlw_issue_comment_pages "$issue_number" "$repo_slug" 2>/dev/null) || raw_comments="[]"
 	trusted_authors=$(_dlw_evidence_trusted_authors "$raw_comments" "$repo_slug" \
 		"DISPATCH_CLAIM nonce=|DISPATCH_LEASE phase=|dispatch-infrastructure-failure|${_DLW_PROGRESS_RELEASE_PATTERN}|${zero_output_pattern}")
 	metrics=$(_dlw_comment_bloat_metrics_from_json "$raw_comments" "$now_epoch" "$orphan_grace" \

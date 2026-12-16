@@ -40,6 +40,9 @@ _DDS_SCRIPT_DIR="${BASH_SOURCE[0]%/*}"
 source "${_DDS_SCRIPT_DIR}/pr-checkpoint-target-lib.sh"
 # shellcheck source=dispatch-claim-trust.sh
 source "${_DDS_SCRIPT_DIR}/dispatch-claim-trust.sh"
+# GH#43085: shared per-attempt comment-thread snapshot.
+# shellcheck source=dispatch-comment-thread.sh
+source "${_DDS_SCRIPT_DIR}/dispatch-comment-thread.sh"
 unset _DDS_SCRIPT_DIR
 
 #######################################
@@ -118,15 +121,21 @@ _stale_recovery_count_ticks() {
 
 #######################################
 # Fetch issue comments as one slurped JSON document.
-# Args: $1 = issue number, $2 = repo slug
+# GH#43085: reads share the dispatch attempt's comment snapshot; pass "fresh"
+# for rechecks immediately before a takeover or escalation mutation.
+# Args: $1 = issue number, $2 = repo slug, $3 = optional "fresh"
 # Output: slurped comments pages JSON, or empty on gh failure
 #######################################
 _stale_recovery_fetch_comments_pages() {
 	local issue_number="$1"
 	local repo_slug="$2"
+	local mode="${3:-}"
 	local pages="" rc=0
-	pages=$(gh api "repos/${repo_slug}/issues/${issue_number}/comments" \
-		--paginate --slurp 2>/dev/null) || rc=$?
+	if [[ "$mode" == "fresh" ]]; then
+		pages=$(dispatch_comment_thread_fetch_fresh "$repo_slug" "$issue_number" 2>/dev/null) || rc=$?
+	else
+		pages=$(dispatch_comment_thread_fetch "$repo_slug" "$issue_number" 2>/dev/null) || rc=$?
+	fi
 	# A failed paginated request can leave partial stdout; emit nothing then.
 	if [[ "$rc" -eq 0 ]]; then
 		printf '%s' "$pages"
@@ -515,7 +524,7 @@ _stale_recovery_final_evidence_recheck() {
 	local expected_dispatch_ts="$3"
 	local recheck_branches="${4:-false}"
 	local pages="" latest_dispatch_ts="" now_epoch=""
-	pages=$(_stale_recovery_fetch_comments_pages "$issue_number" "$repo_slug")
+	pages=$(_stale_recovery_fetch_comments_pages "$issue_number" "$repo_slug" fresh)
 	[[ -n "$pages" ]] || return 1
 	latest_dispatch_ts=$(_stale_recovery_latest_dispatch_ts_from_pages "$pages")
 	[[ "$latest_dispatch_ts" == "$expected_dispatch_ts" ]] || return 1
@@ -925,7 +934,7 @@ _stale_recovery_escalate() {
 	# GH#40759: a successful but empty search must not suspend an issue whose
 	# comment markers or timeline show a merge since the last tick.
 	if [[ -n "$progress_since" ]]; then
-		fallback_pages=$(_stale_recovery_fetch_comments_pages "$issue_number" "$repo_slug")
+		fallback_pages=$(_stale_recovery_fetch_comments_pages "$issue_number" "$repo_slug" fresh)
 		if [[ -z "$fallback_pages" ]] ||
 			! fallback=$(_stale_recovery_progress_fallback "$issue_number" "$repo_slug" "$progress_since" "$fallback_pages"); then
 			printf 'STALE_RECOVERY_UNCERTAIN: issue #%s in %s — merged PR search empty and progress cross-check failed; preserving assignment\n' "$issue_number" "$repo_slug"
@@ -1192,7 +1201,7 @@ _stale_recovery_apply_blocked_release() {
 	# Re-run the newest-release selection on a fresh snapshot: a newer release
 	# may have changed the outcome. Leave state untouched for the next sweep.
 	local fresh_pages="" fresh_label=""
-	fresh_pages=$(_stale_recovery_fetch_comments_pages "$issue_number" "$repo_slug")
+	fresh_pages=$(_stale_recovery_fetch_comments_pages "$issue_number" "$repo_slug" fresh)
 	if ! fresh_label=$(_stale_recovery_blocked_release_from_pages "$fresh_pages" "$expected_dispatch_ts" "$repo_slug") ||
 		[[ "$fresh_label" != "$needs_label" ]]; then
 		printf 'STALE_RECHECK_BLOCKED: issue #%s in %s — blocked release changed before takeover\n' "$issue_number" "$repo_slug"
@@ -1629,8 +1638,7 @@ _stale_assignment_fetch_comments_json() {
 	local issue_number="$1"
 	local repo_slug="$2"
 	local comments_pages comments_json
-	comments_pages=$(gh api "repos/${repo_slug}/issues/${issue_number}/comments" \
-		--paginate --slurp 2>/dev/null) || return 1
+	comments_pages=$(dispatch_comment_thread_fetch "$repo_slug" "$issue_number" 2>/dev/null) || return 1
 	comments_json=$(printf '%s' "$comments_pages" | jq \
 		'[.[] | .[]? | {created_at: .created_at, author: .user.login, author_association: .author_association, body: .body, body_start: ((.body // "")[:200])}] | sort_by(.created_at) | reverse' \
 		2>/dev/null) || return 1

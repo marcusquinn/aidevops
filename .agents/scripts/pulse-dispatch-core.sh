@@ -1243,6 +1243,44 @@ _dispatch_preclaim_brief_scope_verdict() {
 	return 1
 }
 
+#######################################
+# GH#43085: close the per-attempt comment-thread scope opened around the
+# dedup layers. Logs how many full paginations ran, then fails closed with
+# reason=comment_thread_too_large when the shared comment-scan budget was
+# spent. A recurring block recommends a session_cap_split or consolidation and
+# carries signal=recurring, which the negative cache holds until the issue
+# materially changes instead of retrying every cycle.
+# Args: $1 = issue number, $2 = repo slug
+# Returns: 0 when the budget held (or no scope), 1 when dispatch must block
+#######################################
+_dispatch_comment_thread_close() {
+	local issue_number="$1"
+	local repo_slug="$2"
+	local summary="" occurrences=1 signal="budget_exceeded" budget=""
+
+	if [[ -z "${AIDEVOPS_DISPATCH_COMMENT_THREAD_DIR:-}" ]] ||
+		! declare -F dispatch_comment_thread_summary >/dev/null 2>&1; then
+		return 0
+	fi
+	summary=$(dispatch_comment_thread_summary)
+	echo "[dispatch_with_dedup] comment_thread issue=#${issue_number} repo=${repo_slug} ${summary}" >>"$LOGFILE"
+	if ! dispatch_comment_thread_exceeded; then
+		[[ "$summary" == "fetches=0 "* ]] || dispatch_comment_thread_clear_too_large "$repo_slug" "$issue_number"
+		dispatch_comment_thread_end
+		return 0
+	fi
+	dispatch_comment_thread_end
+	budget=$(_dct_budget_seconds)
+	occurrences=$(dispatch_comment_thread_record_too_large "$repo_slug" "$issue_number")
+	[[ "$occurrences" =~ ^[0-9]+$ ]] || occurrences=1
+	if [[ "$occurrences" -ge 2 ]]; then
+		signal="recurring"
+		echo "[dispatch_with_dedup] DISPATCH_RECOMMENDATION reason=comment_thread_too_large action=session_cap_split_or_consolidation issue=#${issue_number} repo=${repo_slug} occurrences=${occurrences}: the comment thread cannot be scanned within ${budget}s; move the continuation to a fresh issue (recovery-policy session_cap_split) or consolidate the thread. Retries are held until the issue materially changes." >>"$LOGFILE"
+	fi
+	echo "[dispatch_with_dedup] DISPATCH_BLOCK_REASON reason=comment_thread_too_large signal=${signal} issue=#${issue_number} repo=${repo_slug} budget=${budget}s occurrences=${occurrences}" >>"$LOGFILE"
+	return 1
+}
+
 dispatch_with_dedup() {
 	local issue_number="$1"
 	local repo_slug="$2"
@@ -1314,7 +1352,7 @@ dispatch_with_dedup() {
 	local _dedup_check_rc=0
 	# GH#41726: set by _dispatch_disk_admission via dynamic scope.
 	local _dispatch_disk_reservation_epoch="" _dispatch_disk_reservation_kb=0
-	_dispatch_dedup_check_layers \
+	_dispatch_scoped_dedup_check_layers \
 		"$issue_number" "$repo_slug" "$dispatch_title" "$issue_title" \
 		"$self_login" "$repo_path" "$issue_meta_json" || _dedup_check_rc=$?
 	if [[ "$_dedup_check_rc" -ne 0 ]]; then
@@ -1338,6 +1376,25 @@ dispatch_with_dedup() {
 		"$self_login" "$repo_path" "$prompt" "$session_key" "$model_override" ||
 		_dispatch_disk_reservation_release "$issue_number" "$repo_slug" "$?"
 	return $?
+}
+
+#######################################
+# GH#43085: run the dedup check layers inside one shared comment-thread
+# snapshot and scan deadline, inherited by child helpers through the exported
+# scope. Layer variables set by dynamic scope (claim id, disk reservation)
+# still reach dispatch_with_dedup because this runs in the same shell.
+# Args: same as _dispatch_dedup_check_layers
+# Returns: the layers' status, or 1 when the comment-scan budget was spent
+#######################################
+_dispatch_scoped_dedup_check_layers() {
+	local issue_number="$1" repo_slug="$2"
+	local layers_rc=0
+	# shellcheck source=dispatch-comment-thread.sh
+	source "${SCRIPT_DIR}/dispatch-comment-thread.sh"
+	dispatch_comment_thread_begin "$repo_slug" "$issue_number" || true
+	_dispatch_dedup_check_layers "$@" || layers_rc=$?
+	_dispatch_comment_thread_close "$issue_number" "$repo_slug" || layers_rc=1
+	return "$layers_rc"
 }
 
 # After a tier label mutation, swap a model that was resolved for the

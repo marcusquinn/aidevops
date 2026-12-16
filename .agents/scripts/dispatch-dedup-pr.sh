@@ -19,6 +19,9 @@ _DDPR_LIB_DIR="${BASH_SOURCE[0]%/*}"
 [[ "$_DDPR_LIB_DIR" == "${BASH_SOURCE[0]}" ]] && _DDPR_LIB_DIR="."
 # shellcheck source=pr-checkpoint-target-lib.sh
 source "${_DDPR_LIB_DIR}/pr-checkpoint-target-lib.sh"
+# GH#43085: shared per-attempt comment-thread snapshot.
+# shellcheck source=dispatch-comment-thread.sh
+source "${_DDPR_LIB_DIR}/dispatch-comment-thread.sh"
 unset _DDPR_LIB_DIR
 _DDPR_UNLINKED_PREFIX="WORKER_DRAFT_CHECKPOINT_UNLINKED:"
 # t19293: deliberately not a WORKER_DRAFT_CHECKPOINT: prefix, so every
@@ -880,8 +883,13 @@ _ddpr_attempt_windows() {
 	local issue_number="$1"
 	local repo_slug="$2"
 	local pages="" rc=0
-	pages=$(_ddpr_bounded_gh_read gh api --paginate --slurp \
-		"repos/${repo_slug}/issues/${issue_number}/comments?per_page=100" 2>/dev/null) || rc=$?
+	# GH#43085: inside a dispatch attempt, reuse its shared comment snapshot.
+	if dispatch_comment_thread_active "$repo_slug" "$issue_number"; then
+		pages=$(dispatch_comment_thread_fetch "$repo_slug" "$issue_number" 2>/dev/null) || rc=$?
+	else
+		pages=$(_ddpr_bounded_gh_read gh api --paginate --slurp \
+			"repos/${repo_slug}/issues/${issue_number}/comments?per_page=100" 2>/dev/null) || rc=$?
+	fi
 	[[ "$rc" -eq 0 ]] || return "$rc"
 	# Minimizing finished-attempt comments bumps updated_at without a body edit;
 	# only an explicit lastEditedAt:null clears that, other edits keep the fence.
