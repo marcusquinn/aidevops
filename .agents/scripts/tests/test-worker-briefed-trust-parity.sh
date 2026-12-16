@@ -15,7 +15,17 @@ readonly SCRIPT_DIR
 source "${SCRIPT_DIR}/pulse-merge.sh"
 
 TEST_ROOT=$(mktemp -d)
-trap 'rm -rf "$TEST_ROOT"' EXIT
+# Name the failing line when set -e aborts without an explicit FAIL assertion.
+_suite_cleanup() {
+	local rc=$?
+	if [[ "$rc" -ne 0 ]]; then
+		printf 'FAIL %s exited rc=%s near line %s (no assertion reported)\n' "$(basename "${BASH_SOURCE[0]}")" "$rc" "${_SUITE_LAST_LINE:-unknown}" >&2
+	fi
+	rm -rf "$TEST_ROOT"
+	return "$rc"
+}
+trap '_SUITE_LAST_LINE=$LINENO' ERR
+trap _suite_cleanup EXIT
 LOGFILE="${TEST_ROOT}/pulse.log"
 export TMPDIR="$TEST_ROOT"
 export PULSE_T2449_BLOCK_STATE_DIR="${TEST_ROOT}/t2449-blocks"

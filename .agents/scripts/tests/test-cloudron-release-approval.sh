@@ -11,7 +11,17 @@ source "${SOURCE_DIR}/cloudron-release-approval-helper.sh"
 # Hermetic: expectations follow this runner's real approval launcher resolution.
 APPROVAL_PREFIX=$(approval_cli_prefix)
 TEST_ROOT=$(mktemp -d)
-trap 'rm -rf "$TEST_ROOT"' EXIT
+# Name the failing line when set -e aborts without an explicit FAIL assertion.
+_suite_cleanup() {
+	local rc=$?
+	if [[ "$rc" -ne 0 ]]; then
+		printf 'FAIL %s exited rc=%s near line %s (no assertion reported)\n' "$(basename "${BASH_SOURCE[0]}")" "$rc" "${_SUITE_LAST_LINE:-unknown}" >&2
+	fi
+	rm -rf "$TEST_ROOT"
+	return "$rc"
+}
+trap '_SUITE_LAST_LINE=$LINENO' ERR
+trap _suite_cleanup EXIT
 export TEST_ROOT
 SCRIPT_DIR="$TEST_ROOT"
 cp "${SOURCE_DIR}/cloudron-release-evidence.py" "${SOURCE_DIR}/cloudron_caller_policy.py" "$TEST_ROOT/"
