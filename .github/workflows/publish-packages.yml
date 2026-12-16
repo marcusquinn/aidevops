@@ -418,17 +418,63 @@ jobs:
 
       - name: Push to Homebrew tap
         if: steps.tap-state.outputs.current != 'true'
-        # Pinned to commit SHA for security.
-        uses: dmnemec/copy_file_to_another_repo_action@bbebd3da22e4a37d04dca5f782edd5201cb97083
         env:
-          API_TOKEN_GITHUB: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-        with:
-          source_file: 'homebrew/aidevops.rb'
-          destination_repo: 'marcusquinn/homebrew-tap'
-          destination_folder: 'Formula'
-          user_email: 'github-actions[bot]@users.noreply.github.com'
-          user_name: 'github-actions[bot]'
-          commit_message: 'Update aidevops to v${{ steps.version.outputs.version }}'
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if [[ -z "${RELEASE_VERSION:-}" ]]; then
+            echo "::error::Missing RELEASE_VERSION for Homebrew tap update"
+            exit 1
+          fi
+          TAP_ERROR_FILE="$RUNNER_TEMP/tap-push.err"
+          PAYLOAD_FILE="$RUNNER_TEMP/homebrew-tap-put.json"
+          FORMULA_B64=$(base64 < homebrew/aidevops.rb | tr -d '\n')
+          cleanup_tap_push() {
+            rm -f "$PAYLOAD_FILE" "$TAP_ERROR_FILE"
+            return 0
+          }
+          trap cleanup_tap_push EXIT
+          for attempt in {1..3}; do
+            if CURRENT_SHA=$(gh api repos/marcusquinn/homebrew-tap/contents/Formula/aidevops.rb \
+              --jq '.sha' 2> "$TAP_ERROR_FILE"); then
+              if [[ ! "$CURRENT_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+                echo "::error::Homebrew tap returned malformed blob SHA"
+                exit 1
+              fi
+              jq -n \
+                --arg message "Update aidevops to v${RELEASE_VERSION}" \
+                --arg content "$FORMULA_B64" \
+                --arg sha "$CURRENT_SHA" \
+                --arg name "github-actions[bot]" \
+                --arg email "github-actions[bot]@users.noreply.github.com" \
+                '{message: $message, content: $content, sha: $sha, committer: {name: $name, email: $email}}' \
+                > "$PAYLOAD_FILE"
+              if gh api --method PUT repos/marcusquinn/homebrew-tap/contents/Formula/aidevops.rb \
+                --input "$PAYLOAD_FILE" >/dev/null 2> "$TAP_ERROR_FILE"; then
+                echo "Updated Homebrew tap formula for v${RELEASE_VERSION}"
+                exit 0
+              fi
+            fi
+            TAP_ERROR=""
+            IFS= read -r TAP_ERROR < "$TAP_ERROR_FILE" || true
+            ERROR_CLASS="API request failed"
+            if [[ "$TAP_ERROR" =~ HTTP\ ([0-9]{3}) ]]; then
+              ERROR_CLASS="HTTP ${BASH_REMATCH[1]}"
+            fi
+            if grep -qiE 'API rate limit exceeded|secondary rate limit|HTTP (409|429)' "$TAP_ERROR_FILE" ||
+              { grep -qiE 'HTTP 403' "$TAP_ERROR_FILE" &&
+                grep -qiE 'rate[- ]limit' "$TAP_ERROR_FILE"; }; then
+              echo "::warning::Homebrew tap push: transient error ($ERROR_CLASS), attempt $attempt/3"
+              if [[ "$attempt" -lt 3 ]]; then
+                sleep 30
+                continue
+              fi
+              echo "::error::Homebrew tap push failed after 3 attempts ($ERROR_CLASS); retry same-tag release reconcile"
+            else
+              echo "::error::Unable to update Homebrew tap formula: $ERROR_CLASS"
+            fi
+            exit 1
+          done
 
       - name: Verify Homebrew tap
         env:

@@ -422,9 +422,10 @@ jobs:
       if: needs.detect-scope.outputs.shell == 'true'
       env:
         # Official bash:3.2 image (3.2.57, same release as macOS /bin/bash),
-        # pinned by index digest. Verified to reject the GH#19252 construct
-        # with the same error as macOS /bin/bash while Bash 5 accepts it.
-        BASH32_IMAGE: bash:3.2@sha256:b6252c62fc86114f93f02104a486c71e6569371d95950ea7479a2ffd6b47f16a
+        # pinned by index digest on AWS Public ECR to avoid Docker Hub
+        # anonymous pull 401/429 outages on GitHub-hosted runners. Verified to
+        # reject the GH#19252 construct with the same error as macOS /bin/bash.
+        BASH32_IMAGE: public.ecr.aws/docker/library/bash:3.2@sha256:cf0cad9724a4ef6abc3a94e83bb3b7622770ed3063f4a4827339c0ab62d2b643
       run: |
         # GH#19252: the macOS-shipped /bin/bash (3.2) parser rejects constructs
         # that Bash 5 accepts silently — most notably heredoc-inside-$() like
