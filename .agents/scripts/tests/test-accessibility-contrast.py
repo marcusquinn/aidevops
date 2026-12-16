@@ -4,6 +4,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -52,7 +53,8 @@ class ContrastTests(unittest.TestCase):
                 self.assertEqual(result.returncode, status, result.stderr)
                 self.assertIn(f"Ratio: {ratio}:1", result.stdout)
                 labels = ("AA  Normal", "AA  Large", "AAA Normal", "AAA Large")
-                for label, decision in zip(labels, decisions):
+                for index, label in enumerate(labels):
+                    decision = decisions[index]
                     self.assertRegex(result.stdout, rf"WCAG {label} text.*: {decision}")
 
     def test_invalid_inputs(self):
@@ -151,8 +153,11 @@ export const chromium = {{
         env.pop("AIDEVOPS_PLAYWRIGHT_BROWSER", None)
         env["AIDEVOPS_PLAYWRIGHT_MODULE"] = str(module_path)
         env["AIDEVOPS_SETTINGS_FILE"] = str(settings_path)
-        result = subprocess.run(
-            ["node", str(PLAYWRIGHT_CONTRAST), "https://example.invalid", "--format", "summary"],
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.fail("node binary not found on PATH")
+        result = subprocess.run(  # nosec B603 -- fixed local script and synthetic test fixture
+            [node_bin, str(PLAYWRIGHT_CONTRAST), "https://example.invalid", "--format", "summary"],
             env=env,
             capture_output=True,
             text=True,
