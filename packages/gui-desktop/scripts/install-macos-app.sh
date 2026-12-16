@@ -1102,10 +1102,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         userContentController.add(self, name: "externalLink")
         userContentController.add(self, name: "vaultCommand")
         configuration.userContentController = userContentController
+        let shellBackground = NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                ? NSColor(srgbRed: 17.0 / 255.0, green: 17.0 / 255.0, blue: 17.0 / 255.0, alpha: 1.0)
+                : NSColor(srgbRed: 248.0 / 255.0, green: 248.0 / 255.0, blue: 248.0 / 255.0, alpha: 1.0)
+        }
         webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.translatesAutoresizingMaskIntoConstraints = false
+        webView.underPageBackgroundColor = shellBackground
 
         let contentContainer = NSView()
         contentContainer.translatesAutoresizingMaskIntoConstraints = false
@@ -1133,6 +1139,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         window.title = "aidevops"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
+        window.backgroundColor = shellBackground
         window.styleMask.insert(.fullSizeContentView)
         window.isMovableByWindowBackground = true
         window.isReleasedWhenClosed = false
@@ -1549,20 +1556,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private func loadStatusHTML(title: String, detail: String) {
         let escapedTitle = escapeHTML(title)
         let escapedDetail = escapeHTML(detail).replacingOccurrences(of: "\n", with: "<br>")
-        let contentHTML: String
-        if title == "Starting aidevops" {
-            contentHTML = """
-            <main class="shell" aria-busy="true" aria-label="Loading aidevops interface">
-              <section class="brand" aria-label="Starting aidevops"><strong><svg viewBox="0 0 1024 1024" aria-hidden="true"><rect x="88" y="88" width="848" height="848" rx="188" fill="#000000"/><rect x="88" y="88" width="848" height="848" rx="188" fill="#66d9f2" opacity="0.22"/><rect x="116" y="116" width="792" height="792" rx="160" fill="none" stroke="#66d9f2" stroke-opacity="0.36" stroke-width="18"/><g transform="translate(512 522) scale(0.94) translate(-288 -256)"><path fill="#8ce8ff" d="M9.4 86.6C-3.1 74.1-3.1 53.9 9.4 41.4s32.8-12.5 45.3 0l192 192c12.5 12.5 12.5 32.8 0 45.3l-192 192c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L178.7 256 9.4 86.6zM256 416H544c17.7 0 32 14.3 32 32s-14.3 32-32 32H256c-17.7 0-32-14.3-32-32s14.3-32 32-32z"/></g></svg><span>aidevops</span><b>&gt;</b><em>_</em></strong><small>Preparing local GUI</small></section>
-              <aside class="rail panel"><i></i><i></i><i></i><i></i><i></i><i></i></aside>
-              <aside class="sidebar panel"><header><b></b><span></span></header><nav><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></nav><footer><i></i><i></i></footer></aside>
-              <section class="workspace panel"><header><b></b><span></span><i></i><i></i></header><article><h1>\(escapedTitle)</h1><p>\(escapedDetail)</p><div class="cards"><i></i><i></i><i></i><i></i><i></i><i></i></div><div class="block"></div></article></section>
-              <footer class="status"><i></i><span></span><span></span><span></span><span></span><span></span></footer>
-            </main>
-            """
-        } else {
-            contentHTML = "<main class=\"message\"><h1>\(escapedTitle)</h1><p>\(escapedDetail)</p></main>"
-        }
+        let contentHTML = "<main class=\"message\"><h1>\(escapedTitle)</h1><p>\(escapedDetail)</p></main>"
         let html = """
         <!doctype html>
         <html lang="en">
@@ -1570,46 +1564,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
           <meta charset="utf-8">
           <meta name="viewport" content="width=device-width, initial-scale=1">
           <style>
-            :root { --accent: #66d9f2; --border: rgb(255 255 255 / 11%); --panel: #151515; --muted: rgb(255 255 255 / 70%); }
+            :root { --accent: #0d6f84; --bg: #f8f8f8; --border: rgb(0 0 0 / 13%); --panel: #ffffff; --text: #111111; --muted: rgb(17 17 17 / 72%); color-scheme: light; }
+            @media (prefers-color-scheme: dark) { :root { --accent: #66d9f2; --bg: #111111; --border: rgb(255 255 255 / 15%); --panel: #151515; --text: #ffffff; --muted: rgb(255 255 255 / 72%); color-scheme: dark; } }
             * { box-sizing: border-box; }
-            body { background: radial-gradient(ellipse at top left, rgb(102 217 242 / 16%), transparent 36%), #111; color: #fff; font: 15px -apple-system, BlinkMacSystemFont, sans-serif; height: 100vh; margin: 0; }
-            .message { background: var(--panel); border: 1px solid var(--border); border-radius: 18px; left: 50%; max-width: 560px; padding: 28px; position: fixed; top: 50%; transform: translate(-50%, -50%); }
-            h1 { font-size: 22px; margin: 0 0 10px; }
-            p { color: #b9c3b0; line-height: 1.5; margin: 0; }
-            code { color: var(--accent); }
-            .shell { display: grid; gap: 8px; grid-template-columns: 72px 302px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) 30px; height: 100vh; padding: 30px 8px 8px; }
-            .brand { align-items: center; backdrop-filter: blur(18px); background: rgb(10 10 10 / 78%); border: 1px solid rgb(102 217 242 / 34%); border-radius: 24px; box-shadow: 0 24px 90px rgb(102 217 242 / 14%), 0 24px 80px rgb(0 0 0 / 40%); display: grid; gap: 10px; justify-items: center; left: 50%; padding: 26px 30px; position: fixed; top: 50%; transform: translate(-50%, -50%); width: min(360px, calc(100vw - 48px)); z-index: 20; }
-            .brand strong { align-items: center; display: inline-flex; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: clamp(34px, 7vw, 64px); font-weight: 900; gap: .18em; letter-spacing: -0.08em; line-height: .9; }
-            .brand svg { display: block; height: .96em; width: .96em; }
-            .brand span { color: #f6f7f2; font-size: .48em; letter-spacing: -0.04em; margin-right: .18em; }
-            .brand b, .brand em { color: var(--accent); font-style: normal; }
-            .brand em { animation: cursor 0.95s steps(1, end) infinite; }
-            .brand small { color: var(--muted); font-size: 11px; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; }
-            .panel, .status { background: rgb(17 19 15 / 92%); border: 1px solid var(--border); border-radius: 18px; box-shadow: inset 0 1px 0 rgb(255 255 255 / 8%); overflow: hidden; }
-            .rail { align-content: start; display: grid; gap: 10px; justify-items: center; padding: 12px 8px; }
-            .rail i, .sidebar b, .workspace b { border-radius: 12px; height: 44px; width: 44px; }
-            .sidebar { display: grid; grid-template-rows: auto 1fr auto; }
-            .sidebar header, .workspace header { align-items: center; display: flex; gap: 12px; padding: 16px; }
-            .sidebar header span { flex: 1; height: 18px; }
-            .sidebar nav, .sidebar footer, .workspace article { display: grid; gap: 12px; padding: 16px; }
-            .sidebar nav i { height: 18px; }
-            .sidebar footer { border-top: 1px solid var(--border); }
-            .workspace { display: grid; grid-template-rows: auto 1fr; }
-            .workspace header { border-bottom: 1px solid var(--border); }
-            .workspace header span { flex: 1; height: 38px; }
-            .workspace header i { border-radius: 999px; height: 34px; width: 34px; }
-            .workspace article { align-content: start; gap: 18px; }
-            .cards { display: grid; gap: 14px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
-            .cards i { border-radius: 18px; height: 128px; }
-            .block { border-radius: 20px; height: 220px; }
-            .status { align-items: center; display: flex; gap: 10px; grid-column: 1 / -1; justify-content: center; padding: 0 12px; }
-            .status i { border-radius: 999px; height: 8px; width: 8px; }
-            .status span { height: 10px; width: 96px; }
-            .rail i, .sidebar b, .sidebar span, .sidebar i, .workspace b, .workspace span, .workspace i, .cards i, .block, .status i, .status span { animation: pulse 1.35s ease-in-out infinite; background: linear-gradient(90deg, #202020, rgb(102 217 242 / 16%), #202020); background-size: 220% 100%; border: 1px solid var(--border); border-radius: 999px; display: block; }
-            .block, .cards i { border-radius: 18px; }
-            @keyframes pulse { 0% { background-position: 120% 0; opacity: .52; } 50% { opacity: .95; } 100% { background-position: -120% 0; opacity: .52; } }
-            @keyframes cursor { 0%, 48% { opacity: 1; } 49%, 100% { opacity: 0; } }
-            @media (prefers-reduced-motion: reduce) { .rail i, .sidebar b, .sidebar span, .sidebar i, .workspace b, .workspace span, .workspace i, .cards i, .block, .status i, .status span, .brand em { animation: none; } }
+            body { background: radial-gradient(ellipse at top left, color-mix(in srgb, var(--accent) 16%, transparent), transparent 36%), var(--bg); color: var(--text); font: 14px/1.6 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; height: 100vh; margin: 0; }
+            .message { background: var(--panel); border: 1px solid var(--border); border-radius: 18px; left: 50%; max-width: min(560px, calc(100vw - 32px)); padding: 28px; position: fixed; top: 50%; transform: translate(-50%, -50%); width: 100%; }
+            h1 { font-size: 20px; letter-spacing: -0.02em; margin: 0 0 10px; }
+            p { color: var(--muted); line-height: 1.5; margin: 0; }
+            code { color: var(--accent); font-family: Menlo, Monaco, Consolas, monospace; }
           </style>
         </head>
         <body>\(contentHTML)</body>

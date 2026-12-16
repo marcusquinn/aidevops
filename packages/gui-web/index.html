@@ -7,12 +7,34 @@
     <script>
       (() => {
         try {
+          const root = document.documentElement;
           const params = new URLSearchParams(window.location.search);
+          const isDesktop = params.get("desktop") === "macos";
           const savedTheme = window.localStorage.getItem("aidevops-gui-theme");
           const systemDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-          document.documentElement.dataset.theme = savedTheme === "light" || savedTheme === "dark" ? savedTheme : systemDark ? "dark" : "light";
-          if (params.get("desktop") === "macos") {
-            document.documentElement.dataset.desktopShell = "macos";
+          const resolvedTheme = savedTheme === "light" || savedTheme === "dark" ? savedTheme : systemDark ? "dark" : "light";
+          root.dataset.theme = resolvedTheme;
+          root.style.colorScheme = resolvedTheme;
+          if (isDesktop) {
+            root.dataset.desktopShell = "macos";
+            if (window.localStorage.getItem("aidevops-gui-show-machine-rail") === "false") {
+              root.dataset.machineRail = "collapsed";
+            }
+          }
+          const savedHue = Number.parseInt(window.localStorage.getItem("aidevops-gui-accent-hue") ?? "", 10);
+          if (Number.isFinite(savedHue) && savedHue >= 0 && savedHue <= 359) {
+            root.style.setProperty("--accent-hue", String(savedHue));
+          }
+          const savedContrast = window.localStorage.getItem("aidevops-gui-contrast");
+          if (savedContrast === "low" || savedContrast === "medium" || savedContrast === "high") {
+            root.dataset.contrast = savedContrast;
+          }
+          if (window.localStorage.getItem("aidevops-gui-show-borders") === "false") {
+            root.dataset.borders = "hidden";
+          }
+          const savedSidebarWidth = Number.parseInt(window.localStorage.getItem("aidevops-gui-sidebar-width") ?? "", 10);
+          if (Number.isFinite(savedSidebarWidth)) {
+            root.style.setProperty("--sidebar-width", `${Math.min(520, Math.max(300, Math.round(savedSidebarWidth)))}px`);
           }
         } catch {
           document.documentElement.dataset.theme = "dark";
@@ -20,50 +42,198 @@
       })();
     </script>
     <style>
-      :root { --accent-hue: 191; --accent: hsl(var(--accent-hue) 50% 36%); --bg-secondary: #f8f8f8; --border: rgb(0 0 0 / 13%); --surface: #fff; --surface-elevated: #fff; --surface-muted: #f0f0f0; --text-primary: #111; --text-secondary: rgb(17 17 17 / 75%); color-scheme: light; }
-      :root[data-theme="dark"] { --accent: hsl(var(--accent-hue) 74% 66%); --bg-secondary: #111; --border: rgb(255 255 255 / 11%); --surface: #0a0a0a; --surface-elevated: #151515; --surface-muted: #202020; --text-primary: #fff; --text-secondary: rgb(255 255 255 / 70%); color-scheme: dark; }
-      * { box-sizing: border-box; }
-      body { background: radial-gradient(ellipse at top left, color-mix(in srgb, var(--accent) 16%, transparent) 0%, transparent 36%), var(--bg-secondary); color: var(--text-primary); font: 16px Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace; margin: 0; }
-      .app-shell { display: grid; gap: 8px; grid-template-columns: 72px 302px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) 30px; height: 100vh; padding: 30px 8px 8px; }
-      .loading-brand-overlay { align-items: center; backdrop-filter: blur(18px); background: color-mix(in srgb, var(--surface) 78%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--border)); border-radius: 999px; box-shadow: 0 18px 70px color-mix(in srgb, var(--accent) 12%, transparent), 0 24px 80px rgb(0 0 0 / 40%); display: inline-flex; gap: 10px; justify-content: center; left: 50%; max-width: calc(100vw - 48px); padding: 12px 18px; position: fixed; top: 50%; transform: translate(-50%, -50%); width: max-content; z-index: 20; }
-      .loading-brand-mark { align-items: center; color: var(--accent); display: inline-flex; font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-size: 0.95rem; font-weight: 900; letter-spacing: -0.03em; line-height: 1; }
+      :root { --accent-hue: 191; --accent: hsl(var(--accent-hue) 50% 36%); --bg-primary: #ffffff; --bg-secondary: #f8f8f8; --border: color-mix(in srgb, rgb(0 0 0 / 13%) 62%, rgb(255 255 255 / 54%)); --border-accent: color-mix(in srgb, var(--accent) 38%, var(--border)); --desktop-titlebar-height: 0px; --font-family-app: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; --glass-panel-shadow: inset 0 1px 0 rgb(255 255 255 / 58%), inset 0 -1px 0 rgb(0 0 0 / 3%), 0 18px 56px rgb(15 23 42 / 9%); --shell-gutter: 8px; --surface-elevated: #ffffff; --surface-muted: #f0f0f0; --text-primary: #111111; color-scheme: light; }
+      :root[data-desktop-shell="macos"] { --desktop-titlebar-height: 22px; }
+      :root[data-theme="dark"] { --accent: hsl(var(--accent-hue) 74% 66%); --bg-primary: #0a0a0a; --bg-secondary: #111111; --border: color-mix(in srgb, rgb(255 255 255 / 15%) 78%, rgb(255 255 255 / 32%)); --glass-panel-shadow: inset 0 1px 0 rgb(255 255 255 / 13%), inset 0 -1px 0 rgb(0 0 0 / 28%), 0 26px 84px rgb(0 0 0 / 46%); --surface-elevated: #151515; --surface-muted: #202020; --text-primary: #ffffff; color-scheme: dark; }
+      :root[data-contrast="medium"] { --bg-secondary: #f3f3f3; --border: color-mix(in srgb, rgb(0 0 0 / 26%) 74%, rgb(255 255 255 / 36%)); --surface-muted: #e8e8e8; }
+      :root[data-theme="dark"][data-contrast="medium"] { --bg-primary: #050505; --bg-secondary: #0b0b0b; --border: color-mix(in srgb, rgb(255 255 255 / 24%) 80%, rgb(255 255 255 / 44%)); --surface-elevated: #101010; --surface-muted: #181818; }
+      :root[data-contrast="high"] { --bg-secondary: #ffffff; --border: rgb(0 0 0 / 48%); --glass-panel-shadow: inset 0 0 0 1px rgb(0 0 0 / 18%); --surface-muted: #ffffff; }
+      :root[data-theme="dark"][data-contrast="high"] { --bg-primary: #000000; --bg-secondary: #000000; --border: rgb(255 255 255 / 56%); --glass-panel-shadow: inset 0 0 0 1px rgb(255 255 255 / 24%); --surface-elevated: #000000; --surface-muted: #050505; }
+      :root[data-borders="hidden"] { --border: transparent; --border-accent: transparent; --glass-panel-shadow: none; }
+      *, *::before, *::after { box-sizing: border-box; }
+      body { background: radial-gradient(ellipse at top left, color-mix(in srgb, var(--accent) 16%, transparent) 0%, transparent 36%), var(--bg-secondary); background-attachment: fixed; background-repeat: no-repeat; color: var(--text-primary); font-family: var(--font-family-app); font-size: 14px; line-height: 1.6; margin: 0; min-height: 100vh; }
+      :root[data-theme="dark"] body { background-image: radial-gradient(ellipse 78% 64% at top left, hsl(var(--accent-hue) 96% 22% / 62%) 0%, hsl(var(--accent-hue) 92% 18% / 34%) 34%, transparent 58%), radial-gradient(ellipse 72% 62% at bottom right, hsl(var(--accent-hue) 90% 16% / 38%) 0%, hsl(var(--accent-hue) 84% 12% / 20%) 38%, transparent 66%), radial-gradient(ellipse 66% 54% at bottom left, hsl(var(--accent-hue) 90% 15% / 30%) 0%, hsl(var(--accent-hue) 80% 11% / 16%) 38%, transparent 68%), linear-gradient(135deg, color-mix(in srgb, hsl(var(--accent-hue) 92% 16%) 44%, var(--bg-secondary)) 0%, color-mix(in srgb, hsl(var(--accent-hue) 80% 12%) 14%, var(--bg-secondary)) 48%, color-mix(in srgb, var(--accent) 6%, var(--bg-primary)) 100%); }
+      .app-shell { column-gap: 8px; display: grid; grid-template-columns: 72px var(--sidebar-width, 302px) 6px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; height: 100vh; padding: calc(var(--shell-gutter) + var(--desktop-titlebar-height)) var(--shell-gutter) var(--shell-gutter); row-gap: 8px; }
+      :root[data-machine-rail="collapsed"] .app-loading-shell { grid-template-columns: var(--sidebar-width, 302px) 6px minmax(0, 1fr); }
+      :root[data-machine-rail="collapsed"] .app-loading-shell > .machine-rail { display: none; }
+      .app-shell > .app-sidebar { grid-column: 2; }
+      .app-shell > .sidebar-resize-handle { grid-column: 3; grid-row: 1; }
+      .app-shell > .app-inset { grid-column: 4; }
+      :root[data-machine-rail="collapsed"] .app-loading-shell > .app-sidebar { grid-column: 1; }
+      :root[data-machine-rail="collapsed"] .app-loading-shell > .sidebar-resize-handle { grid-column: 2; }
+      :root[data-machine-rail="collapsed"] .app-loading-shell > .app-inset { grid-column: 3; }
+      .desktop-titlebar-tagline { display: none; }
+      :root[data-desktop-shell="macos"] .desktop-titlebar-tagline { align-items: center; display: flex; height: 24px; justify-content: center; left: 136px; pointer-events: none; position: fixed; right: 116px; top: 0; transform: translateY(3.5px); z-index: 20; }
+      .loading-titlebar { height: 10px; width: min(380px, 60%); }
+      .loading-brand-overlay { align-items: center; backdrop-filter: blur(18px); background: color-mix(in srgb, var(--bg-primary) 78%, transparent); border: 1px solid var(--border-accent); border-radius: 999px; box-shadow: 0 18px 70px color-mix(in srgb, var(--accent) 12%, transparent), 0 24px 80px rgb(0 0 0 / 40%); display: inline-flex; gap: 10px; justify-content: center; left: 50%; max-width: calc(100vw - 48px); padding: 12px 18px; position: fixed; top: 50%; transform: translate(-50%, -50%); width: max-content; z-index: 20; }
+      .loading-brand-mark { align-items: center; color: var(--accent); display: inline-flex; font-family: var(--font-family-app); font-size: 0.95rem; font-weight: 900; letter-spacing: -0.03em; line-height: 1; }
       .loading-brand-chevron, .loading-brand-cursor { color: var(--accent); }
       .loading-brand-cursor { animation: loading-cursor-blink 0.95s steps(1, end) infinite; }
-      .loading-brand-status { color: var(--text-primary); font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-size: 0.86rem; font-weight: 800; letter-spacing: 0; line-height: 1; }
-      .loading-panel, .desktop-status-bar { background: color-mix(in srgb, var(--surface-elevated) 96%, transparent); border: 1px solid var(--border); border-radius: 18px; box-shadow: inset 0 1px 0 rgb(255 255 255 / 10%); overflow: hidden; }
+      .loading-brand-status { color: var(--text-primary); font-family: var(--font-family-app); font-size: 0.86rem; font-weight: 800; letter-spacing: 0; line-height: 1; }
+      .loading-panel { background: color-mix(in srgb, var(--surface-elevated) 96%, transparent); border: 1px solid var(--border); border-radius: 18px; box-shadow: var(--glass-panel-shadow); grid-row: 1; min-height: 0; overflow: hidden; }
       .machine-rail { align-content: start; display: grid; gap: 10px; justify-items: center; padding: 12px 8px; }
-      .app-sidebar { display: grid; grid-template-rows: auto auto 1fr auto; }
-      .app-inset { display: grid; grid-template-rows: auto 1fr; }
-      .loading-sidebar-header, .loading-workspace-header { align-items: center; display: flex; gap: 12px; padding: 16px; }
-      .loading-sidebar-footer, .loading-list, .loading-workspace-body { display: grid; gap: 12px; padding: 16px; }
-      .loading-sidebar-footer { border-top: 1px solid var(--border); margin-top: auto; }
-      .loading-workspace-header { border-bottom: 1px solid var(--border); }
-      .loading-workspace-header .loading-search { flex: 1; }
-      .loading-card-grid { display: grid; gap: 14px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
-      .desktop-status-bar { align-items: center; display: flex; gap: 10px; grid-column: 1 / -1; justify-content: center; padding: 0 12px; }
-      .loading-line, .loading-pill, .loading-orb, .loading-logo, .loading-icon, .loading-search, .loading-circle, .loading-card, .loading-panel-block, .loading-dot { animation: loading-pulse 1.35s ease-in-out infinite; background: linear-gradient(90deg, color-mix(in srgb, var(--surface-muted) 76%, transparent), color-mix(in srgb, var(--accent) 16%, var(--surface-elevated)), color-mix(in srgb, var(--surface-muted) 76%, transparent)); background-size: 220% 100%; border: 1px solid var(--border); display: block; }
-      .loading-line { border-radius: 999px; height: 14px; width: 100%; } .loading-line-wide { width: min(72%, 260px); } .loading-line-short { width: 58%; } .loading-line-hero { height: 34px; width: min(56%, 520px); } .loading-orb { border-radius: 999px; height: 48px; width: 48px; } .loading-logo { border-radius: 11px; height: 44px; width: 44px; } .loading-icon, .loading-circle { border-radius: 999px; height: 34px; width: 34px; } .loading-dot { border-radius: 999px; height: 8px; width: 8px; } .loading-pill, .loading-search { border-radius: 999px; height: 40px; width: 100%; } .loading-card { border-radius: 18px; height: 128px; } .loading-panel-block { border-radius: 20px; height: 240px; } .desktop-status-bar .loading-line { height: 10px; width: 96px; }
-      @keyframes loading-pulse { 0% { background-position: 120% 0; opacity: 0.52; } 50% { opacity: 0.95; } 100% { background-position: -120% 0; opacity: 0.52; } }
+      .app-sidebar { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+      .app-inset { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+      .loading-line, .loading-orb, .loading-logo, .loading-icon, .loading-search, .loading-history-controls, .loading-circle, .loading-dot, .loading-nav-icon, .loading-nav-badge, .loading-switch-pill, .loading-mode-tab, .loading-segment, .loading-number-box, .loading-reset-box, .loading-slider-track, .loading-toggle, .loading-range-tick, .loading-stepper-btn, .loading-select-box { animation: loading-pulse 1.35s ease-in-out infinite; background: linear-gradient(90deg, color-mix(in srgb, var(--surface-muted) 76%, transparent), color-mix(in srgb, var(--accent) 16%, var(--surface-elevated)), color-mix(in srgb, var(--surface-muted) 76%, transparent)); background-size: 220% 100%; border: 1px solid var(--border); display: block; }
+      .loading-line { border-radius: 999px; }
+      .loading-orb { border-radius: 16px; flex: 0 0 auto; height: 48px; width: 48px; }
+      .loading-orb-folder { border-radius: 14px; }
+      .loading-logo { border-color: var(--border-accent); border-radius: 11px; flex: 0 0 auto; height: 44px; width: 44px; }
+      .loading-icon { border-radius: 8px; flex: 0 0 auto; height: 32px; width: 32px; }
+      .loading-circle { border-radius: 999px; flex: 0 0 auto; height: 38px; width: 38px; }
+      .loading-dot { background: var(--accent); border-color: var(--border-accent); border-radius: 999px; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent); flex: 0 0 auto; height: 8px; width: 8px; }
+      .loading-sidebar-header { align-items: center; display: flex; gap: 10px; justify-content: space-between; min-height: 80px; padding: 16px; }
+      .loading-brand-lockup { align-items: center; display: flex; gap: 12px; min-width: 0; padding: 2px 4px; }
+      .loading-brand-name { border-radius: 8px; height: 20px; width: 104px; }
+      .loading-icon-switch { align-items: center; background: color-mix(in srgb, var(--surface-muted) 72%, transparent); border: 1px solid var(--border); border-radius: 999px; display: inline-flex; flex: 0 0 auto; gap: 2px; padding: 2px; }
+      .loading-switch-pill { border-radius: 999px; height: 28px; width: 32px; }
+      .loading-sidebar-content { min-height: 0; overflow: hidden; padding: 0 10px 12px; }
+      .loading-mode-tabs { background: var(--surface-muted); border: 1px solid var(--border); border-radius: 999px; display: grid; gap: 4px; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0 6px 12px; padding: 4px; }
+      .loading-mode-tab { border-radius: 999px; height: 36px; }
+      .loading-switch-pill.active, .loading-mode-tab.active { background: linear-gradient(90deg, var(--surface-elevated), color-mix(in srgb, var(--accent) 14%, var(--surface-elevated)), var(--surface-elevated)); background-size: 220% 100%; }
+      .loading-nav-item { align-items: center; border-radius: 8px; display: flex; gap: 9px; min-height: 32px; padding: 5px 8px; }
+      .loading-nav-item.active { background: color-mix(in srgb, var(--accent) 15%, transparent); margin-bottom: 11px; }
+      .loading-nav-icon { border-radius: 6px; flex: 0 0 auto; height: 20px; width: 20px; }
+      .loading-nav-group { display: grid; margin-bottom: 14px; }
+      .loading-group-heading { height: 10px; margin: 0 8px 6px; width: 96px; }
+      .loading-nav-label { height: 12px; }
+      .loading-nav-label-sm { width: 46%; }
+      .loading-nav-label-md { width: 60%; }
+      .loading-nav-label-lg { width: 72%; }
+      .loading-nav-badge { border-radius: 999px; flex: 0 0 auto; height: 18px; margin-left: auto; width: 52px; }
+      .loading-sidebar-footer { border-top: 1px solid var(--border); display: grid; }
+      .loading-appearance-tab { align-items: center; display: flex; height: 45px; justify-content: center; padding: 11px 14px; }
+      .loading-appearance-title { height: 12px; width: 116px; }
+      .loading-appearance-body { border-top: 1px solid var(--border); display: grid; gap: 12px; padding: 14px; }
+      .loading-control-group { display: grid; gap: 8px; }
+      .loading-control-heading { align-items: center; display: flex; gap: 8px; }
+      .loading-control-label { height: 14px; width: 68px; }
+      .loading-control-label-sm { width: 42px; }
+      .loading-control-label-lg { width: 94px; }
+      .loading-segmented { background: var(--surface-muted); border-radius: 12px; display: grid; gap: 4px; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 4px; }
+      .loading-segment { border-radius: 10px; height: 38px; }
+      .loading-segment.active, .loading-orb-active, .loading-toggle.active, .loading-circle-avatar, .loading-titlebar { background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 14%, var(--surface-elevated)), color-mix(in srgb, var(--accent) 24%, var(--surface-elevated)), color-mix(in srgb, var(--accent) 14%, var(--surface-elevated))); background-size: 220% 100%; border-color: var(--border-accent); }
+      .loading-number-box { border-radius: 9px; height: 38px; width: 58px; }
+      .loading-reset-box { border-radius: 10px; height: 28px; width: 28px; }
+      .loading-slider-track { border-radius: 999px; height: 10px; margin: 4px 0; width: 100%; }
+      .loading-switch-row { align-items: center; display: flex; justify-content: space-between; min-height: 28px; }
+      .loading-toggle { border-radius: 999px; flex: 0 0 auto; height: 24px; width: 44px; }
+      .loading-range-ticks { display: grid; gap: 8px; grid-template-columns: repeat(5, minmax(0, 1fr)); justify-items: center; }
+      .loading-range-tick { border-radius: 999px; height: 14px; width: 18px; }
+      .loading-stepper-row { align-items: center; display: grid; gap: 8px; grid-template-columns: 40px minmax(0, 1fr) 40px; }
+      .loading-stepper-btn { border-radius: 999px; height: 40px; width: 40px; }
+      .loading-select-box { border-radius: 12px; height: 40px; width: 100%; }
+      .loading-workspace-header { align-items: center; background: color-mix(in srgb, var(--surface-elevated) 94%, transparent); border-bottom: 1px solid var(--border); display: flex; gap: 12px; min-height: 55px; padding: 8px 14px; position: relative; }
+      .loading-header-title { align-items: center; display: flex; flex: 0 0 auto; gap: 8px; }
+      .loading-header-title-copy { display: grid; gap: 5px; }
+      .loading-header-eyebrow { height: 9px; width: 58px; }
+      .loading-header-heading { height: 14px; width: 86px; }
+      .loading-header-center { align-items: center; display: flex; gap: 10px; left: 50%; max-width: min(560px, 48vw); position: absolute; transform: translateX(-50%); width: min(560px, 48vw); }
+      .loading-history-controls { border-radius: 999px; flex: 0 0 auto; height: 32px; width: 60px; }
+      .loading-search { border-radius: 999px; flex: 1 1 auto; height: 40px; }
+      .loading-header-actions { align-items: center; display: flex; flex: 1 1 auto; gap: 10px; justify-content: flex-end; }
+      .loading-workspace-body { align-content: start; display: grid; gap: 16px; min-height: 0; overflow: hidden; padding: 18px; }
+      .loading-hero-panel, .loading-metric-card, .loading-section-panel, .loading-planned-card { background: var(--surface-elevated); border: 1px solid var(--border); border-radius: 20px; box-shadow: var(--glass-panel-shadow); }
+      .loading-hero-panel { align-content: start; background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 11%, transparent), transparent 58%), var(--surface-elevated); display: grid; gap: 14px; min-height: 248px; padding: clamp(24px, 5vw, 42px); }
+      .loading-hero-eyebrow { height: 11px; width: 128px; }
+      .loading-line-hero { border-radius: 14px; height: clamp(44px, 6vw, 66px); width: min(300px, 52%); }
+      .loading-hero-desc { height: 15px; width: min(490px, 82%); }
+      .loading-metric-grid, .loading-planned-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
+      .loading-metric-card { align-content: start; display: grid; gap: 12px; min-height: 135px; padding: 18px; }
+      .loading-section-panel { align-content: start; display: grid; gap: 16px; padding: 18px; }
+      .loading-section-heading { display: grid; gap: 10px; margin-bottom: 14px; }
+      .loading-section-eyebrow { height: 10px; width: 110px; }
+      .loading-section-title { border-radius: 8px; height: 24px; width: 168px; }
+      .loading-planned-card { align-content: start; display: grid; gap: 10px; min-height: 133px; padding: 18px; }
+      .loading-card-eyebrow { height: 10px; width: 44%; }
+      .loading-card-value { border-radius: 10px; height: 28px; width: 56%; }
+      .loading-card-title { height: 15px; width: 70%; }
+      .loading-card-detail { height: 11px; width: 78%; }
+      .desktop-status-bar { align-items: center; background: color-mix(in srgb, var(--surface-elevated) 96%, transparent); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--glass-panel-shadow); display: flex; gap: 10px; grid-column: 1 / -1; grid-row: 2; height: 30px; justify-content: center; overflow: hidden; padding: 0 12px; }
+      .loading-status-xs { height: 10px; width: 38px; }
+      .loading-status-sm { height: 10px; width: 68px; }
+      .loading-status-md { height: 10px; width: 96px; }
+      .loading-status-lg { height: 10px; width: 118px; }
+      .loading-status-xl { height: 10px; width: 150px; }
+      @keyframes loading-pulse { 0% { background-position: 120% 0; opacity: 0.56; } 50% { opacity: 0.94; } 100% { background-position: -120% 0; opacity: 0.56; } }
       @keyframes loading-cursor-blink { 0%, 48% { opacity: 1; } 49%, 100% { opacity: 0; } }
-      @media (prefers-reduced-motion: reduce) { .loading-line, .loading-pill, .loading-orb, .loading-logo, .loading-icon, .loading-search, .loading-circle, .loading-card, .loading-panel-block, .loading-dot, .loading-brand-cursor { animation: none; } }
+      @media (max-width: 980px) { .app-shell, :root[data-machine-rail="collapsed"] .app-loading-shell { grid-template-columns: 1fr; height: auto; min-height: 100vh; } .app-shell > .machine-rail, .app-shell > .app-sidebar, .app-shell > .app-inset, :root[data-machine-rail="collapsed"] .app-loading-shell > .app-sidebar, :root[data-machine-rail="collapsed"] .app-loading-shell > .app-inset, .desktop-status-bar { grid-column: 1; grid-row: auto; } .sidebar-resize-handle { display: none; } .loading-workspace-header { align-items: stretch; flex-direction: column; } .loading-header-center { max-width: none; position: static; transform: none; width: 100%; } .desktop-status-bar { flex-wrap: wrap; height: auto; min-height: 30px; padding: 6px 12px; } }
+      @media (max-width: 720px) { .app-shell { --shell-gutter: 0px; } .app-sidebar, .app-inset { border-radius: 0; } }
+      @media (prefers-reduced-motion: reduce) { .loading-line, .loading-orb, .loading-logo, .loading-icon, .loading-search, .loading-history-controls, .loading-circle, .loading-dot, .loading-nav-icon, .loading-nav-badge, .loading-switch-pill, .loading-mode-tab, .loading-segment, .loading-number-box, .loading-reset-box, .loading-slider-track, .loading-toggle, .loading-range-tick, .loading-stepper-btn, .loading-select-box, .loading-brand-cursor { animation: none; } }
     </style>
   </head>
   <body>
     <div id="root">
       <main class="app-shell app-loading-shell" aria-busy="true" aria-label="Loading aidevops interface">
-        <section class="loading-brand-overlay" aria-label="Starting aidevops"><span class="loading-brand-mark" aria-hidden="true"><span class="loading-brand-chevron">&gt;</span><span class="loading-brand-cursor">_</span></span><span class="loading-brand-status">Preparing local GUI</span></section>
-        <aside class="machine-rail loading-panel" aria-label="machine rail"><span class="loading-orb"></span><span class="loading-orb"></span><span class="loading-orb"></span><span class="loading-orb"></span><span class="loading-orb"></span><span class="loading-orb"></span></aside>
+        <div class="desktop-titlebar-tagline loading-titlebar-slot" aria-hidden="true"><span class="loading-line loading-titlebar"></span></div>
+        <section class="loading-brand-overlay" aria-label="Starting aidevops" role="status"><span class="loading-brand-mark" aria-hidden="true"><span class="loading-brand-chevron">&gt;</span><span class="loading-brand-cursor">_</span></span><span class="loading-brand-status">Preparing local GUI</span></section>
+        <aside class="machine-rail loading-panel" aria-label="machine rail"><span class="loading-orb loading-orb-active" aria-hidden="true"></span><span class="loading-orb loading-orb-folder" aria-hidden="true"></span></aside>
         <aside class="app-sidebar loading-panel" aria-label="sidebar">
-          <div class="loading-sidebar-header"><span class="loading-logo"></span><span class="loading-line loading-line-wide"></span></div>
-          <span class="loading-pill"></span>
-          <div class="loading-list"><span class="loading-line loading-line-short"></span><span class="loading-line"></span><span class="loading-line"></span><span class="loading-line loading-line-short"></span><span class="loading-line"></span><span class="loading-line"></span><span class="loading-line loading-line-short"></span><span class="loading-line"></span></div>
-          <div class="loading-sidebar-footer"><span class="loading-pill"></span><span class="loading-line"></span></div>
+          <div class="loading-sidebar-header" aria-hidden="true">
+            <div class="loading-brand-lockup"><span class="loading-logo"></span><span class="loading-line loading-brand-name"></span></div>
+            <div class="loading-icon-switch"><span class="loading-switch-pill active"></span><span class="loading-switch-pill"></span></div>
+          </div>
+          <div class="loading-sidebar-content" aria-hidden="true">
+            <div class="loading-mode-tabs"><span class="loading-mode-tab active"></span><span class="loading-mode-tab"></span></div>
+            <div class="loading-nav-item active"><span class="loading-nav-icon"></span><span class="loading-line loading-nav-label loading-nav-label-md"></span></div>
+            <div class="loading-nav-group">
+              <span class="loading-line loading-group-heading"></span>
+              <div class="loading-nav-item"><span class="loading-nav-icon"></span><span class="loading-line loading-nav-label loading-nav-label-sm"></span><span class="loading-nav-badge"></span></div>
+              <div class="loading-nav-item"><span class="loading-nav-icon"></span><span class="loading-line loading-nav-label loading-nav-label-md"></span></div>
+              <div class="loading-nav-item"><span class="loading-nav-icon"></span><span class="loading-line loading-nav-label loading-nav-label-lg"></span><span class="loading-nav-badge"></span></div>
+              <div class="loading-nav-item"><span class="loading-nav-icon"></span><span class="loading-line loading-nav-label loading-nav-label-md"></span></div>
+            </div>
+            <div class="loading-nav-group">
+              <span class="loading-line loading-group-heading"></span>
+              <div class="loading-nav-item"><span class="loading-nav-icon"></span><span class="loading-line loading-nav-label loading-nav-label-lg"></span></div>
+              <div class="loading-nav-item"><span class="loading-nav-icon"></span><span class="loading-line loading-nav-label loading-nav-label-md"></span></div>
+              <div class="loading-nav-item"><span class="loading-nav-icon"></span><span class="loading-line loading-nav-label loading-nav-label-sm"></span></div>
+            </div>
+          </div>
+          <div class="loading-sidebar-footer" aria-hidden="true">
+            <div class="loading-appearance-tab"><span class="loading-line loading-appearance-title"></span></div>
+            <div class="loading-appearance-body">
+              <div class="loading-segmented"><span class="loading-segment active"></span><span class="loading-segment"></span><span class="loading-segment"></span></div>
+              <div class="loading-control-group"><div class="loading-control-heading"><span class="loading-line loading-control-label loading-control-label-sm"></span><span class="loading-number-box"></span><span class="loading-reset-box"></span></div><span class="loading-slider-track"></span></div>
+              <div class="loading-control-group"><span class="loading-line loading-control-label"></span><div class="loading-segmented"><span class="loading-segment active"></span><span class="loading-segment"></span><span class="loading-segment"></span></div></div>
+              <div class="loading-switch-row"><span class="loading-line loading-control-label loading-control-label-lg"></span><span class="loading-toggle active"></span></div>
+              <div class="loading-switch-row"><span class="loading-line loading-control-label loading-control-label-lg"></span><span class="loading-toggle active"></span></div>
+              <div class="loading-control-group"><span class="loading-line loading-control-label"></span><span class="loading-slider-track"></span><div class="loading-range-ticks"><span class="loading-range-tick"></span><span class="loading-range-tick"></span><span class="loading-range-tick"></span><span class="loading-range-tick"></span><span class="loading-range-tick"></span></div></div>
+              <div class="loading-control-group"><span class="loading-line loading-control-label loading-control-label-sm"></span><div class="loading-stepper-row"><span class="loading-stepper-btn"></span><span class="loading-select-box"></span><span class="loading-stepper-btn"></span></div></div>
+            </div>
+          </div>
         </aside>
+        <div class="sidebar-resize-handle" aria-hidden="true"></div>
         <section class="app-inset loading-panel" aria-label="workspace">
-          <div class="loading-workspace-header"><span class="loading-icon"></span><span class="loading-line loading-line-wide"></span><span class="loading-search"></span><span class="loading-circle"></span><span class="loading-circle"></span></div>
-          <div class="loading-workspace-body"><span class="loading-line loading-line-hero"></span><div class="loading-card-grid"><span class="loading-card"></span><span class="loading-card"></span><span class="loading-card"></span><span class="loading-card"></span><span class="loading-card"></span><span class="loading-card"></span></div><span class="loading-panel-block"></span></div>
+          <div class="workspace-header loading-workspace-header" aria-hidden="true">
+            <div class="loading-header-title"><span class="loading-icon"></span><div class="loading-header-title-copy"><span class="loading-line loading-header-eyebrow"></span><span class="loading-line loading-header-heading"></span></div></div>
+            <div class="loading-header-center"><span class="loading-history-controls"></span><span class="loading-search"></span></div>
+            <div class="loading-header-actions"><span class="loading-circle"></span><span class="loading-circle"></span><span class="loading-circle"></span><span class="loading-circle loading-circle-avatar"></span></div>
+          </div>
+          <div class="loading-workspace-body" aria-hidden="true">
+            <div class="loading-hero-panel"><span class="loading-line loading-hero-eyebrow"></span><span class="loading-line loading-line-hero"></span><span class="loading-line loading-hero-desc"></span></div>
+            <div class="loading-metric-grid">
+              <div class="loading-metric-card"><span class="loading-line loading-card-eyebrow"></span><span class="loading-line loading-card-value"></span><span class="loading-line loading-card-detail"></span></div>
+              <div class="loading-metric-card"><span class="loading-line loading-card-eyebrow"></span><span class="loading-line loading-card-value"></span><span class="loading-line loading-card-detail"></span></div>
+              <div class="loading-metric-card"><span class="loading-line loading-card-eyebrow"></span><span class="loading-line loading-card-value"></span><span class="loading-line loading-card-detail"></span></div>
+              <div class="loading-metric-card"><span class="loading-line loading-card-eyebrow"></span><span class="loading-line loading-card-value"></span><span class="loading-line loading-card-detail"></span></div>
+            </div>
+            <div class="loading-section-panel">
+              <div class="loading-section-heading"><span class="loading-line loading-section-eyebrow"></span><span class="loading-line loading-section-title"></span></div>
+              <div class="loading-planned-grid">
+                <div class="loading-planned-card"><span class="loading-line loading-card-eyebrow"></span><span class="loading-line loading-card-title"></span><span class="loading-line loading-card-detail"></span></div>
+                <div class="loading-planned-card"><span class="loading-line loading-card-eyebrow"></span><span class="loading-line loading-card-title"></span><span class="loading-line loading-card-detail"></span></div>
+                <div class="loading-planned-card"><span class="loading-line loading-card-eyebrow"></span><span class="loading-line loading-card-title"></span><span class="loading-line loading-card-detail"></span></div>
+                <div class="loading-planned-card"><span class="loading-line loading-card-eyebrow"></span><span class="loading-line loading-card-title"></span><span class="loading-line loading-card-detail"></span></div>
+                <div class="loading-planned-card"><span class="loading-line loading-card-eyebrow"></span><span class="loading-line loading-card-title"></span><span class="loading-line loading-card-detail"></span></div>
+                <div class="loading-planned-card"><span class="loading-line loading-card-eyebrow"></span><span class="loading-line loading-card-title"></span><span class="loading-line loading-card-detail"></span></div>
+                <div class="loading-planned-card"><span class="loading-line loading-card-eyebrow"></span><span class="loading-line loading-card-title"></span><span class="loading-line loading-card-detail"></span></div>
+                <div class="loading-planned-card"><span class="loading-line loading-card-eyebrow"></span><span class="loading-line loading-card-title"></span><span class="loading-line loading-card-detail"></span></div>
+              </div>
+            </div>
+          </div>
         </section>
-        <div class="desktop-status-bar" aria-label="status bar"><span class="loading-dot"></span><span class="loading-line"></span><span class="loading-line"></span><span class="loading-line"></span><span class="loading-line"></span></div>
+        <div class="desktop-status-bar loading-status-bar" aria-label="status bar" role="status"><span class="loading-dot" aria-hidden="true"></span><span class="loading-line loading-status-xs" aria-hidden="true"></span><span class="loading-line loading-status-lg" aria-hidden="true"></span><span class="loading-line loading-status-sm" aria-hidden="true"></span><span class="loading-line loading-status-md" aria-hidden="true"></span><span class="loading-line loading-status-md" aria-hidden="true"></span><span class="loading-line loading-status-xl" aria-hidden="true"></span><span class="loading-line loading-status-md" aria-hidden="true"></span><span class="loading-line loading-status-lg" aria-hidden="true"></span><span class="loading-line loading-status-md" aria-hidden="true"></span></div>
       </main>
     </div>
     <script type="module" src="/src/main.tsx"></script>
