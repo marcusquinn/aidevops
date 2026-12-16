@@ -125,7 +125,7 @@ function createHttpRequestHook(runtime) {
       && !original.headers.get("content-encoding")
       ? await original.clone().text().catch(() => null) : null;
     const body = await transformedBody(original, provider, event.sessionID, rawBody);
-    event.request = buildProviderRequest(provider, event.request, account, body);
+    event.request = buildProviderRequest(provider, original, account, body, event.sessionID);
     runtime.requestAccounts.set(event.request, account);
     if (retry?.retrySeat) runtime.requestContexts.set(event.request, { refreshed: true });
     if (rawBody !== null) runtime.requestContexts.set(event.request, {

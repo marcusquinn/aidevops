@@ -67,11 +67,21 @@ export function anthropicRequest(request, accessToken, body) {
   return rebuildRequest(request, url, headers, body);
 }
 
-export function buildProviderRequest(provider, request, account, body) {
+// Pool-only logins skip OpenCode's native ChatGPT hook. Codex routes its
+// prompt cache by session-id; children and forks share the host's affinity.
+function setCodexSessionID(headers, sessionID) {
+  if (headers.has("session-id")) return;
+  const affinity = headers.get("x-session-affinity") || headers.get("x-session-id")
+    || headers.get("x-opencode-session") || sessionID;
+  if (affinity) headers.set("session-id", affinity);
+}
+
+export function buildProviderRequest(provider, request, account, body, sessionID) {
   if (provider === "anthropic") return anthropicRequest(request, account.access, body);
   const headers = new Headers(request.headers);
   headers.set("authorization", `Bearer ${account.access}`);
   if (provider === "xai") return rebuildRequest(request, request.url, headers, undefined);
+  setCodexSessionID(headers, sessionID);
   headers.delete("chatgpt-account-id");
   if (account.accountId) headers.set("chatgpt-account-id", account.accountId);
   if (isCodexBackendRequest(request)) return rebuildRequest(request, request.url, headers, body);
