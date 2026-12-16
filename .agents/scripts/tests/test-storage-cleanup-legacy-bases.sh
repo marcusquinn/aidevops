@@ -169,6 +169,37 @@ for bad in "report --efficiency --apply" "all --efficiency" "tmp --efficiency" "
 done
 unset STORAGE_CLEANUP_HOTSPOTS_HELPER STORAGE_CLEANUP_EFFICIENCY_TIMEOUT
 
+# GH#43104: growth diagnostics - warning only on sustained decline; report is read-only.
+GROWTH="${SCRIPT_DIR}/storage-growth-diagnostics.py"
+growth_out=$(python3 -B - "$GROWTH" <<'PY'
+import importlib.util, sys, time
+spec = importlib.util.spec_from_file_location("g", sys.argv[1])
+g = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(g)
+n, G = int(time.time()), g.GIB
+cases = {
+    "sustained": [[n - 7200, 50 * G], [n - 3600, 48 * G], [n, 45 * G]],
+    "dip": [[n - 7200, 50 * G], [n - 3600, 45 * G], [n, 50 * G]],
+    "stale": [[n - 32400, 50 * G], [n - 28800, 48 * G], [n - 25200, 45 * G]],
+    "single": [[n, 45 * G]],
+}
+print(" ".join("%s=%s" % (k, g.analyse(v, n)[0]) for k, v in cases.items()))
+PY
+) || growth_out="error"
+if [[ "$growth_out" == "sustained=warn dip=unknown stale=unknown single=unknown" ]]; then
+	pass "growth trend warns only on sustained decline"
+else
+	fail "growth analysis unexpected: $growth_out"
+fi
+growth_hist="${ROOT}/growth-hist"
+mkdir -p "$growth_hist"
+python3 -B "$GROWTH" report --path "$ROOT" --history-dir "$growth_hist" --bases "$ROOT" >/dev/null || fail "growth report failed"
+if [[ -z "$(ls -A "$growth_hist")" ]]; then
+	pass "growth report does not write history"
+else
+	fail "growth report wrote history"
+fi
+
 if [[ "$FAILURES" -eq 0 ]]; then
 	printf 'All storage legacy-base checks passed\n'
 	exit 0

@@ -217,6 +217,31 @@ For other platforms (Btrfs, ZFS, LVM, WSL VHDX, VSS), protected-store handling
 and growth sampling, see the rapid disk-loss runbook in
 [storage-lifecycle.md](storage-lifecycle.md#rapid-disk-loss-runbook-gh43103).
 
+## Rapid disk-loss warning and duplicate-install triage (GH#43104)
+
+`aidevops cleanup report` ends with a read-only "Growth and duplication
+diagnostics" block (`storage-growth-diagnostics.py report`; direct Python
+invocation also works on Windows). The scheduled worktree cleanup records one
+aggregate free-space sample per pass (timestamp and free bytes keyed by an opaque
+volume id, max 96 samples / 48 h, under the cleanup log directory) and logs one
+advisory warning per 6 h when free space on the worktree volume fell across at
+least two intervals of 10+ minutes, by at least 2 GiB and 0.5 GiB/h
+(`AIDEVOPS_GROWTH_MIN_DROP_BYTES`, `AIDEVOPS_GROWTH_MIN_RATE_BYTES_H`). A single
+dip, a recovery, stale samples or a changed volume never warn; report mode never
+writes history. Without a scheduler the trend is shown as unknown.
+
+Triage: (1) compare retired (`.reclaim-trash`) vs active tree counts and the last
+completed pass in the log; a busy lock is not an empty backlog. (2) Several
+distinct or worker-temporary pnpm stores plus single-reference files suggest
+duplicate installs; this is a risk signal, not proof, and logical sizes are never
+reclaimable bytes. (3) If free space stays low after deletion, suspect retained
+blocks: macOS local APFS snapshots and purgeable space, Btrfs/ZFS/LVM snapshots
+or deleted-but-open files on Linux, the WSL host virtual disk (guest free space
+is separate), and VSS or ReFS block sharing on Windows. Snapshot-only entries are
+reported separately and never added to live or purgeable totals; probes that are
+missing return unknown. Nothing here thins snapshots, evicts caches or changes
+backup exclusions.
+
 ## Protected stores during disk pressure (GH#43103)
 
 Disk pressure never makes protected data reclaimable. `aidevops cleanup diagnose`

@@ -563,6 +563,21 @@ cmd_efficiency() {
 	return 0
 }
 
+# GH#43104: bounded, read-only growth/duplication diagnostics (never updates history).
+_sc_growth_report() {
+	local helper="${SCRIPT_DIR}/storage-growth-diagnostics.py" bases="" base=""
+	[[ -f "$helper" ]] || return 0
+	while IFS= read -r base; do
+		[[ -n "$base" ]] && bases="${bases:+${bases}:}${base}"
+	done < <(aidevops_worktree_base_dirs)
+	local logdir="${AIDEVOPS_LOG_DIR:-${HOME}/.aidevops/logs}"
+	printf '\n'
+	timeout_sec "$SC_SIZE_TIMEOUT" python3 -B "$helper" report --path "${bases%%:*}" \
+		--history-dir "$logdir" --bases "$bases" --log "${logdir}/cleanup_worktrees.log" ||
+		printf '  growth diagnostics: unknown (probe timed out or failed)\n'
+	return 0
+}
+
 cmd_report() {
 	local store="" kb="" size="" note="" line="" wt_lines="" timed_out=0
 	local isolated_json="" isolated_other="" isolated_trash="" isolated_note="" linux=0 root=""
@@ -642,6 +657,7 @@ cmd_report() {
 	if [[ "$timed_out" -eq 1 ]]; then
 		printf '\n? = sizing stopped after %ss; set STORAGE_CLEANUP_SIZE_TIMEOUT=300 for a full total.\n' "$SC_SIZE_TIMEOUT"
 	fi
+	_sc_growth_report
 	printf '\nPreview one store:  aidevops cleanup <%s>\n' "${SC_STORES// /|}"
 	printf 'Reclaim space:      aidevops cleanup all --apply\n'
 	printf 'Daily routine r922: %s\n' "$(_sc_schedule_state)"
