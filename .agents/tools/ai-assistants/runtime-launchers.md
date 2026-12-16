@@ -79,6 +79,9 @@ prompt uses the selected aidevops workflow. Dry runs do not write these files.
 Droid's interactive interface does not expose the Exec-only permission bypass
 flag. Select the desired autonomy in `/settings`; the launcher reports this
 limitation. It never switches to one-shot `droid exec` to obtain broader access.
+Aliases: `agy` (Antigravity), `grok`/`grok-build` (Grok Build, formerly Cursor, still `cursor-agent`),
+`devin`/`devin-desktop` (Devin Desktop, formerly Windsurf). Legacy names keep working.
+
 Windsurf's editor integration has no supported terminal agent adapter and returns
 an explanatory error. Cursor, Continue and Kiro use their terminal executables,
 not the similarly named editor binaries. Missing CLIs produce an actionable error;
