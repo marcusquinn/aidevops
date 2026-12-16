@@ -1352,15 +1352,9 @@ dispatch_with_dedup() {
 	local _dedup_check_rc=0
 	# GH#41726: set by _dispatch_disk_admission via dynamic scope.
 	local _dispatch_disk_reservation_epoch="" _dispatch_disk_reservation_kb=0
-	# GH#43085: one shared comment-thread snapshot and scan deadline for every
-	# read-only dedup layer, including child helpers that inherit the scope.
-	# shellcheck source=dispatch-comment-thread.sh
-	source "${SCRIPT_DIR}/dispatch-comment-thread.sh"
-	dispatch_comment_thread_begin "$repo_slug" "$issue_number" || true
-	_dispatch_dedup_check_layers \
+	_dispatch_scoped_dedup_check_layers \
 		"$issue_number" "$repo_slug" "$dispatch_title" "$issue_title" \
 		"$self_login" "$repo_path" "$issue_meta_json" || _dedup_check_rc=$?
-	_dispatch_comment_thread_close "$issue_number" "$repo_slug" || _dedup_check_rc=1
 	if [[ "$_dedup_check_rc" -ne 0 ]]; then
 		_dispatch_disk_reservation_release "$issue_number" "$repo_slug"
 		_ds_record "$issue_number" "$repo_slug" "dedup_check" "$_ds_t0"
@@ -1382,6 +1376,25 @@ dispatch_with_dedup() {
 		"$self_login" "$repo_path" "$prompt" "$session_key" "$model_override" ||
 		_dispatch_disk_reservation_release "$issue_number" "$repo_slug" "$?"
 	return $?
+}
+
+#######################################
+# GH#43085: run the dedup check layers inside one shared comment-thread
+# snapshot and scan deadline, inherited by child helpers through the exported
+# scope. Layer variables set by dynamic scope (claim id, disk reservation)
+# still reach dispatch_with_dedup because this runs in the same shell.
+# Args: same as _dispatch_dedup_check_layers
+# Returns: the layers' status, or 1 when the comment-scan budget was spent
+#######################################
+_dispatch_scoped_dedup_check_layers() {
+	local issue_number="$1" repo_slug="$2"
+	local layers_rc=0
+	# shellcheck source=dispatch-comment-thread.sh
+	source "${SCRIPT_DIR}/dispatch-comment-thread.sh"
+	dispatch_comment_thread_begin "$repo_slug" "$issue_number" || true
+	_dispatch_dedup_check_layers "$@" || layers_rc=$?
+	_dispatch_comment_thread_close "$issue_number" "$repo_slug" || layers_rc=1
+	return "$layers_rc"
 }
 
 # After a tier label mutation, swap a model that was resolved for the
