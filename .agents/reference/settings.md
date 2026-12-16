@@ -132,7 +132,7 @@ another user's details. Saved with `wp-plugin-new-helper.sh save-defaults`.
 
 | Key | Type | Default | Env Var | Description |
 |-----|------|---------|---------|-------------|
-| `browser.playwright_executable` | string | `""` | `AIDEVOPS_PLAYWRIGHT_EXECUTABLE` | Standalone browser for managed Playwright, Playwright MCP and `playwright-runtime.mjs`; replaces bundled Chromium. Read by non-interactive processes (launchd, auto-update, pulse, GUI-launched MCP clients). |
+| `browser.playwright_executable` | string | `""` | `AIDEVOPS_PLAYWRIGHT_EXECUTABLE` | Standalone browser (Brave, Chrome, Edge) for managed Playwright, Browser QA, Playwright MCP and `playwright-runtime.mjs`; replaces bundled Chromium without per-script `channel:` edits. Read by non-interactive processes (launchd, auto-update, pulse, GUI-launched MCP clients). Isolated repository-runner probes (`browser-readiness-probe.mjs`) intentionally stay on the target repo's bundled Chromium. |
 
 ## Usage
 
