@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
 
+import { createRootSessionTracker } from "./session-title-status-roots.mjs";
 import {
   resetTerminalTitleState as defaultResetTerminalTitleState,
   setTerminalTitleStatus as defaultSetTerminalTitleStatus,
@@ -14,48 +15,19 @@ function sessionIDFrom(event) {
   return event.properties?.sessionID || event.properties?.info?.sessionID || event.properties?.info?.id || "";
 }
 
-function isRootSessionInfo(info) {
-  return Boolean(info) && !info.parentID;
-}
-
 const ROOT_SESSION_STATUSES = new Set(["busy", "retry", "idle"]);
 const TERMINAL_ASSISTANT_FINISH_REASONS = new Set(["stop", "end_turn", "completed"]);
 const MAX_TRACKED_MESSAGE_IDS = 128;
-const MAX_TRACKED_SESSIONS = 128;
 
-function rememberMessageID(ids, messageID, limit = MAX_TRACKED_MESSAGE_IDS) {
+function rememberMessageID(ids, messageID) {
   if (!messageID || ids.has(messageID)) return false;
   ids.add(messageID);
-  while (ids.size > limit) ids.delete(ids.values().next().value);
-  return true;
-}
-
-function rememberPendingUserMessage(pending, sessionID, info) {
-  if (!sessionID || !info?.id) return;
-  if (pending.has(sessionID)) pending.delete(sessionID);
-  pending.set(sessionID, info);
-  while (pending.size > MAX_TRACKED_SESSIONS) pending.delete(pending.keys().next().value);
-}
-
-function classifySessionInfo(sessionID, info, state) {
-  if (!sessionID || !info) return false;
-  if (!isRootSessionInfo(info)) {
-    state.knownRootSessionIDs.delete(sessionID);
-    state.pendingUserMessages.delete(sessionID);
-    rememberMessageID(state.knownChildSessionIDs, sessionID, MAX_TRACKED_SESSIONS);
-    return false;
-  }
-  state.knownChildSessionIDs.delete(sessionID);
-  rememberMessageID(state.knownRootSessionIDs, sessionID, MAX_TRACKED_SESSIONS);
+  while (ids.size > MAX_TRACKED_MESSAGE_IDS) ids.delete(ids.values().next().value);
   return true;
 }
 
 function isUntouchedRootSession(state) {
-  return (
-    !state.activeUserMessageID &&
-    state.seenUserMessageIDs.size === 0 &&
-    state.pendingPermissionIDs.size === 0
-  );
+  return !state.activeUserMessageID && state.seenUserMessageIDs.size === 0 && state.pendingPermissionIDs.size === 0;
 }
 
 function isTerminalAssistantCompletion(info) {
@@ -76,17 +48,16 @@ function retargetRootSession({ sessionID, state, resetTurnState }) {
 }
 
 function handleSessionCreated(context) {
-  const { info, sessionID, state } = context;
-  if (!classifySessionInfo(sessionID, info, state)) return;
-  state.pendingUserMessages.delete(sessionID);
+  const { info, sessionID, roots } = context;
+  if (!roots.classify(sessionID, info)) return;
+  roots.takePendingUser(sessionID);
   activateRootSession(context);
 }
 
 function handleSessionUpdated(context) {
-  const { info, sessionID, state } = context;
-  if (!classifySessionInfo(sessionID, info, state)) return;
-  const pendingUser = state.pendingUserMessages.get(sessionID);
-  state.pendingUserMessages.delete(sessionID);
+  const { info, sessionID, state, roots } = context;
+  if (!roots.classify(sessionID, info)) return;
+  const pendingUser = roots.takePendingUser(sessionID);
   if (!state.activeRootSessionID) {
     activateRootSession(context);
     if (pendingUser) handleUserMessageUpdated({ ...context, info: pendingUser });
@@ -96,17 +67,13 @@ function handleSessionUpdated(context) {
   if (pendingUser) {
     retargetRootSession(context);
     handleUserMessageUpdated({ ...context, info: pendingUser });
-    return;
-  }
-  if (isUntouchedRootSession(state)) {
+  } else if (isUntouchedRootSession(state)) {
     retargetRootSession(context);
   }
 }
 
-function handleSessionDeleted({ sessionID, state, resetState }) {
-  state.knownRootSessionIDs.delete(sessionID);
-  state.knownChildSessionIDs.delete(sessionID);
-  state.pendingUserMessages.delete(sessionID);
+function handleSessionDeleted({ sessionID, state, roots, resetState }) {
+  roots.forget(sessionID);
   if (sessionID !== state.activeRootSessionID) return;
   state.activeRootSessionID = "";
   resetState();
@@ -142,16 +109,14 @@ function handleAssistantMessageUpdated({ info, state, setTerminalTitleStatus }) 
 }
 
 function handleMessageUpdated(context) {
-  const { info, sessionID, state } = context;
+  const { info, sessionID, state, roots } = context;
   if (sessionID !== state.activeRootSessionID) {
-    if (info?.role !== "user" || state.knownChildSessionIDs.has(sessionID)) return;
-    if (state.knownRootSessionIDs.has(sessionID)) {
-      retargetRootSession(context);
-      handleUserMessageUpdated(context);
+    if (info?.role !== "user" || roots.isChild(sessionID)) return;
+    if (!roots.isRoot(sessionID)) {
+      roots.queuePendingUser(sessionID, info);
       return;
     }
-    rememberPendingUserMessage(state.pendingUserMessages, sessionID, info);
-    return;
+    retargetRootSession(context);
   }
   if (info?.role === "user") handleUserMessageUpdated(context);
   else handleAssistantMessageUpdated(context);
@@ -211,16 +176,14 @@ export function createSessionTitleStatusHandler({
   resetTerminalTitleState = defaultResetTerminalTitleState,
   setTerminalTitleStatus = defaultSetTerminalTitleStatus,
 } = {}) {
+  const roots = createRootSessionTracker();
   const state = {
     activeRootSessionID: "",
     activeUserMessageID: "",
     activeUserCreatedAt: null,
     completedUserMessageID: "",
     completedAssistantMessageIDs: new Set(),
-    knownChildSessionIDs: new Set(),
-    knownRootSessionIDs: new Set(),
     pendingPermissionIDs: new Set(),
-    pendingUserMessages: new Map(),
     seenUserMessageIDs: new Set(),
   };
 
@@ -251,6 +214,7 @@ export function createSessionTitleStatusHandler({
       info,
       sessionID,
       state,
+      roots,
       resetState,
       resetTurnState,
       setTerminalTitleStatus,
