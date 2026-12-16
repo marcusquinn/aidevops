@@ -375,6 +375,21 @@ _dlw_reset_precreated_worktree_state() {
 	return 0
 }
 
+# GH#43097: `ready` is read-only, so an exited owner whose launch record still
+# says running fails its quiescence check on every cycle. Refresh the
+# recorded-identity process evidence once (as GH#42955 does for `match`), then
+# re-check. Only reconcile-processes records completion; launches still unknown
+# afterwards remain refused.
+# Args: worktree path.
+_dlw_managed_worktree_ready() {
+	local worktree_path="$1"
+	local helper="${SCRIPT_DIR}/worktree-managed-lifetime.py"
+	WORKTREE_REGISTRY_DB="${WORKTREE_REGISTRY_DB:-}" python3 "$helper" ready "$worktree_path" >/dev/null 2>&1 && return 0
+	WORKTREE_REGISTRY_DB="${WORKTREE_REGISTRY_DB:-}" python3 "$helper" reconcile-processes "$worktree_path" >/dev/null 2>&1 || true
+	WORKTREE_REGISTRY_DB="${WORKTREE_REGISTRY_DB:-}" python3 "$helper" ready "$worktree_path" >/dev/null || return 1
+	return 0
+}
+
 _dlw_resume_existing_worktree() {
 	local issue_number="$1" repo_path="$2" worktree_path="$3" branch="$4"
 	_DLW_WORKTREE_PATH="$worktree_path"
@@ -385,7 +400,7 @@ _dlw_resume_existing_worktree() {
 	if [[ "$managed_status" -eq 0 ]]; then
 		# An enrolled generation must never silently switch to unmanaged launch.
 		[[ "$(_dlw_select_worker_backend)" == "$_DLW_SYSTEMD_BACKEND" ]] || return 1
-		WORKTREE_REGISTRY_DB="${WORKTREE_REGISTRY_DB:-}" python3 "${SCRIPT_DIR}/worktree-managed-lifetime.py" ready "$worktree_path" >/dev/null || return 1
+		_dlw_managed_worktree_ready "$worktree_path" || return 1
 		_DLW_MANAGED_WORKTREE=1
 	elif [[ "$managed_status" -ne 3 ]]; then
 		return 1
