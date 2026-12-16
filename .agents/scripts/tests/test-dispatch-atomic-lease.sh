@@ -312,7 +312,9 @@ PY
 	PATH="$root/bin:$PATH" MOCK_GH_STATE="$root/state" DISPATCH_COMMENT_MAX_AGE=600 \
 		"$DEDUP" has-dispatch-comment 44 owner/repo shared-login >/dev/null \
 		|| fail "forged claim identity released dispatch-comment dedup"
-	grep -Fq 'api repos/owner/repo/issues/44/comments?per_page=100 --paginate --slurp' "$root/state/calls.log" \
+	# GH#43085: the shared comment-thread reader passes per_page as a GET field.
+	grep -Eq '^api repos/owner/repo/issues/44/comments(\?per_page=100| --method GET -f per_page=100) --paginate --slurp$' \
+		"$root/state/calls.log" \
 		|| fail "dispatch-comment reconciliation did not fetch every comment page"
 	pass "remote transitions require trusted dispatch claim author device and session"
 	local dispatch_ts=""
