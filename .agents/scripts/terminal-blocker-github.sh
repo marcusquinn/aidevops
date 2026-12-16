@@ -60,11 +60,21 @@ terminal_blocker_fetch_issue() {
 }
 
 terminal_blocker_fetch_comments() {
-	local repo="$1" issue="$2" response=""
-	if response=$(gh api "repos/${repo}/issues/${issue}/comments?per_page=100" --paginate --slurp 2>/dev/null); then
+	local repo="$1" issue="$2" response="" rest_rc=0
+	# GH#43085: inside a dispatch attempt, share its comment snapshot and budget.
+	if ! declare -F dispatch_comment_thread_fetch >/dev/null 2>&1; then
+		# shellcheck source=./dispatch-comment-thread.sh
+		source "${BASH_SOURCE[0]%/*}/dispatch-comment-thread.sh"
+	fi
+	if response=$(dispatch_comment_thread_fetch "$repo" "$issue" 2>/dev/null); then
 		printf '%s\n' "$response"
 		return 0
+	else
+		rest_rc=$?
 	fi
+	# A spent shared scan budget fails closed; a second full read would only
+	# burn the remaining stage budget.
+	[[ "$rest_rc" -ne "${DISPATCH_COMMENT_THREAD_EXCEEDED_RC:-124}" ]] || return 1
 	# gh follows endCursor until the entire connection has been read. Buffer all
 	# pages: an error on a later page must never look like absent hold evidence.
 	# shellcheck disable=SC2016

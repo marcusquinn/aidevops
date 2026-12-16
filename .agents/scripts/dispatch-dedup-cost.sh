@@ -20,6 +20,11 @@
 [[ -n "${_DISPATCH_DEDUP_COST_LOADED:-}" ]] && return 0
 _DISPATCH_DEDUP_COST_LOADED=1
 
+# GH#43085: shared per-attempt comment-thread snapshot.
+# shellcheck source=./dispatch-comment-thread.sh
+# shellcheck disable=SC1091  # sibling library resolved at runtime via BASH_SOURCE
+source "${BASH_SOURCE[0]%/*}/dispatch-comment-thread.sh"
+
 #######################################
 # Cost-per-issue circuit breaker (t2007)
 # ─────────────────────────────────────────
@@ -439,7 +444,7 @@ _sum_issue_token_spend_uncached() {
 	local repo_slug="$2"
 
 	local comments_json
-	comments_json=$(gh api "repos/${repo_slug}/issues/${issue_number}/comments" --paginate --slurp 2>/dev/null) || return 1
+	comments_json=$(dispatch_comment_thread_fetch "$repo_slug" "$issue_number" 2>/dev/null) || return 1
 	if [[ -z "$comments_json" || "$comments_json" == "null" ]]; then
 		return 1
 	fi
@@ -566,7 +571,7 @@ _issue_has_cost_breaker_comment() {
 	fi
 
 	local comments_json
-	comments_json=$(gh api "repos/${repo_slug}/issues/${issue_number}/comments" --paginate --slurp 2>/dev/null) || return 1
+	comments_json=$(dispatch_comment_thread_fetch "$repo_slug" "$issue_number" 2>/dev/null) || return 1
 	if [[ -z "$comments_json" || "$comments_json" == "null" ]]; then
 		return 1
 	fi

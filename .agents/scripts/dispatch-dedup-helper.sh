@@ -843,8 +843,8 @@ _dd_fetch_trusted_issue_comments() {
 	local repo_slug="$2"
 	local raw_comments=""
 
-	raw_comments=$(gh api "repos/${repo_slug}/issues/${issue_number}/comments?per_page=100" \
-		--paginate --slurp 2>/dev/null) || return 1
+	# GH#43085: one pagination per dispatch attempt via the shared snapshot.
+	raw_comments=$(dispatch_comment_thread_fetch "$repo_slug" "$issue_number" 2>/dev/null) || return 1
 	# GH#42943 #aidevops:trust-boundary — resolve private-org renewal authors
 	# before filtering. This promotion never authorizes a retry directive.
 	if [[ "$raw_comments" == *"$_TBC_RENEWAL_MARKER"* ]]; then

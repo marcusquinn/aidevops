@@ -107,7 +107,7 @@ _dispatch_maintainer_gate_reason() {
 	local reason="$1"
 	case "$reason" in
 	approval_signer_unverifiable) return 0 ;;
-	permission_grant_unverified | needs_maintainer_permissions | cost_budget_exceeded | consolidated) return 0 ;;
+	permission_grant_unverified | needs_maintainer_permissions | cost_budget_exceeded | consolidated | comment_thread_too_large) return 0 ;;
 	esac
 	return 1
 }
@@ -136,6 +136,13 @@ _dispatch_maintainer_gate_from_lines() {
 	fi
 	if [[ "$lines" == *"Dispatch deferred for #"*": issue needs comment consolidation"* ]]; then
 		printf 'consolidated\n'
+		return 0
+	fi
+	# GH#43085: only a recurring over-budget comment thread is held until the
+	# issue materially changes (split or consolidation); a first occurrence may
+	# be transient API latency and is retried next cycle.
+	if [[ "$lines" == *"DISPATCH_BLOCK_REASON reason=comment_thread_too_large signal=recurring "* ]]; then
+		printf 'comment_thread_too_large\n'
 		return 0
 	fi
 	return 1
@@ -497,7 +504,7 @@ _dispatch_negative_cache_reason_ttl() {
 		;;
 	dedup_pr_evidence) printf '%s\n' "$_DISPATCH_PR_EVIDENCE_CACHE_TTL_SECONDS" ;;
 	# GH#40728: the child fingerprint is revalidated on every hit, like PR evidence.
-	permission_grant_unverified | needs_maintainer_permissions | cost_budget_exceeded | consolidated | "$_DISPATCH_CONSOLIDATION_CHILD_REASON")
+	permission_grant_unverified | needs_maintainer_permissions | cost_budget_exceeded | consolidated | comment_thread_too_large | "$_DISPATCH_CONSOLIDATION_CHILD_REASON")
 		printf '%s\n' "$_DISPATCH_MAINTAINER_GATE_CACHE_TTL_SECONDS"
 		;;
 	*) printf '%s\n' "$_DISPATCH_NEGATIVE_CACHE_TTL_SECONDS" ;;
@@ -592,7 +599,7 @@ _dispatch_negative_cache_reason() {
 		;;
 	"$_DISPATCH_CONSOLIDATION_CHILD_REASON") _dispatch_consolidation_child_hint_valid "$repo" "$pr" "$fingerprint" "$stamp" "$ttl" || return 1 ;;
 	# GH#33538: material issue revisions invalidate maintainer-gate hints.
-	approval_signer_unverifiable | permission_grant_unverified | needs_maintainer_permissions | cost_budget_exceeded | consolidated) ;;
+	approval_signer_unverifiable | permission_grant_unverified | needs_maintainer_permissions | cost_budget_exceeded | consolidated | comment_thread_too_large) ;;
 	*) return 1 ;;
 	esac
 	now=$(date +%s)

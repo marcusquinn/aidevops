@@ -42,6 +42,11 @@ source "${SCRIPT_DIR}/shared-constants.sh"
 # shellcheck disable=SC1091  # sibling library resolved at runtime via $SCRIPT_DIR
 source "${SCRIPT_DIR}/infrastructure-advisory-lib.sh"
 
+# GH#43085: shared per-attempt comment-thread snapshot.
+# shellcheck source=./dispatch-comment-thread.sh
+# shellcheck disable=SC1091  # sibling library resolved at runtime via BASH_SOURCE
+source "${BASH_SOURCE[0]%/*}/dispatch-comment-thread.sh"
+
 # --- Functions ---
 #######################################
 # Get the repo owner from the slug.
@@ -532,10 +537,9 @@ _is_assigned_check_dispatch_cooldown() {
 	# Fetch comments across every page. Marker selection below explicitly orders
 	# numeric GitHub comment IDs, rather than relying on endpoint page ordering.
 	# Fail-open on API error — cooldown is an optimisation, not a guarantee.
-	local comments_endpoint
-	comments_endpoint=$(printf 'repos/%s/issues/%s/comments?per_page=100' "$repo_slug" "$issue_number")
+	# GH#43085: served from the attempt's shared snapshot when one is active.
 	local comments_json
-	comments_json=$(gh api --paginate --slurp "$comments_endpoint" 2>/dev/null) || return 1
+	comments_json=$(dispatch_comment_thread_fetch "$repo_slug" "$issue_number" 2>/dev/null) || return 1
 	[[ -n "$comments_json" ]] || return 1
 
 	local now_epoch
@@ -603,11 +607,8 @@ _ddh_fetch_issue_comments() {
 	local repo_slug="$2"
 	# shellcheck source=./dispatch-preflight-read.sh
 	source "${BASH_SOURCE[0]%/*}/dispatch-preflight-read.sh"
-	local comments_post_endpoint=""
-	comments_post_endpoint=$(_ddh_issue_comments_endpoint "$repo_slug" "$issue_number")
-	local comments_endpoint="${comments_post_endpoint}?per_page=100"
-
-	_dispatch_preflight_read gh api --paginate --slurp "$comments_endpoint" 2>/dev/null
+	# GH#43085: one pagination per dispatch attempt via the shared snapshot.
+	_dispatch_preflight_read dispatch_comment_thread_fetch "$repo_slug" "$issue_number" 2>/dev/null
 	return $?
 }
 

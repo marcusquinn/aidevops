@@ -77,8 +77,14 @@ _issue_thread_is_trusted_maintainer_only() {
 	esac
 
 	local comments_json
-	comments_json=$(gh api "$issue_comments_path" \
-		--paginate --slurp 2>/dev/null) || return 1
+	# GH#43085: inside a dispatch attempt, reuse its shared comment snapshot.
+	if declare -F dispatch_comment_thread_active >/dev/null 2>&1 &&
+		dispatch_comment_thread_active "$repo_slug" "$issue_number"; then
+		comments_json=$(dispatch_comment_thread_fetch "$repo_slug" "$issue_number" 2>/dev/null) || return 1
+	else
+		comments_json=$(gh api "$issue_comments_path" \
+			--paginate --slurp 2>/dev/null) || return 1
+	fi
 	[[ -n "$comments_json" && "$comments_json" != "null" ]] || comments_json="[]"
 
 	local untrusted_comment_count
