@@ -42,23 +42,60 @@ const minSidebarWidth = 300;
 const maxSidebarWidth = 520;
 export const loadingSkeletonPanelLabels = ["machine rail", "sidebar", "workspace", "status bar"] as const;
 export const loadingBrandGlyph = "compact prompt status";
-const loadingMachineOrbKeys = ["machine-orb-a", "machine-orb-b", "machine-orb-c", "machine-orb-d", "machine-orb-e", "machine-orb-f"] as const;
-const loadingListRows = [
-  { key: "loading-list-a", variant: "short" },
-  { key: "loading-list-b", variant: "line" },
-  { key: "loading-list-c", variant: "line" },
-  { key: "loading-list-d", variant: "short" },
-  { key: "loading-list-e", variant: "line" },
-  { key: "loading-list-f", variant: "line" },
-  { key: "loading-list-g", variant: "short" },
-  { key: "loading-list-h", variant: "line" },
-  { key: "loading-list-i", variant: "line" },
-  { key: "loading-list-j", variant: "short" },
-  { key: "loading-list-k", variant: "line" },
-  { key: "loading-list-l", variant: "line" },
+const loadingMachineOrbs = [
+  { className: "loading-orb loading-orb-active", key: "machine-orb-local" },
+  { className: "loading-orb loading-orb-folder", key: "machine-orb-folder" },
 ] as const;
-const loadingCardKeys = ["loading-card-a", "loading-card-b", "loading-card-c", "loading-card-d", "loading-card-e", "loading-card-f"] as const;
-const loadingStatusRows = ["dot", "line-a", "line-b", "line-c", "line-d", "line-e", "line-f", "line-g"] as const;
+const loadingSidebarNavGroups = [
+  {
+    key: "nav-group-infrastructure",
+    items: [
+      { badge: true, key: "nav-devices", widthClass: "loading-nav-label-sm" },
+      { badge: false, key: "nav-apps", widthClass: "loading-nav-label-md" },
+      { badge: true, key: "nav-vpns", widthClass: "loading-nav-label-lg" },
+      { badge: false, key: "nav-install", widthClass: "loading-nav-label-md" },
+    ],
+  },
+  {
+    key: "nav-group-development",
+    items: [
+      { badge: false, key: "nav-sessions", widthClass: "loading-nav-label-lg" },
+      { badge: false, key: "nav-workers", widthClass: "loading-nav-label-md" },
+      { badge: false, key: "nav-git", widthClass: "loading-nav-label-sm" },
+    ],
+  },
+] as const;
+const loadingAppearanceSegmentKeys = ["seg-a", "seg-b", "seg-c"] as const;
+const loadingAppearanceSwitchKeys = ["switch-borders", "switch-counts"] as const;
+const loadingRangeTickKeys = ["tick-xs", "tick-s", "tick-m", "tick-lg", "tick-xl"] as const;
+const loadingHeaderActionKeys = [
+  { className: "loading-circle", key: "header-tour" },
+  { className: "loading-circle", key: "header-notifications" },
+  { className: "loading-circle", key: "header-assistant" },
+  { className: "loading-circle loading-circle-avatar", key: "header-profile" },
+] as const;
+const loadingMetricCardKeys = ["loading-metric-a", "loading-metric-b", "loading-metric-c", "loading-metric-d"] as const;
+const loadingPlannedCardKeys = [
+  "loading-planned-a",
+  "loading-planned-b",
+  "loading-planned-c",
+  "loading-planned-d",
+  "loading-planned-e",
+  "loading-planned-f",
+  "loading-planned-g",
+  "loading-planned-h",
+] as const;
+const loadingStatusSegments = [
+  { className: "loading-status-xs", key: "status-state" },
+  { className: "loading-status-lg", key: "status-mode" },
+  { className: "loading-status-sm", key: "status-version" },
+  { className: "loading-status-md", key: "status-local-repos" },
+  { className: "loading-status-md", key: "status-remote-repos" },
+  { className: "loading-status-xl", key: "status-secrets" },
+  { className: "loading-status-md", key: "status-vault" },
+  { className: "loading-status-lg", key: "status-providers" },
+  { className: "loading-status-md", key: "status-updates" },
+] as const;
 
 export interface StoredAppearancePreferences {
   accentHue: number;
@@ -121,6 +158,7 @@ export function App(): ReactElement {
     } else {
       delete document.documentElement.dataset.desktopShell;
     }
+    delete document.documentElement.dataset.machineRail;
 
     const mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
     const updateSystemTheme = () => setSystemTheme(getSystemTheme());
@@ -242,46 +280,147 @@ export function App(): ReactElement {
 export function AppLoadingSkeleton({ machineRailVisible }: { machineRailVisible: boolean }): ReactElement {
   return (
     <main className={machineRailVisible ? "app-shell app-loading-shell" : "app-shell app-loading-shell machine-rail-collapsed"} aria-busy="true" aria-label="Loading aidevops interface">
-      <div className="desktop-titlebar-tagline loading-line loading-titlebar" aria-hidden="true" />
+      <div className="desktop-titlebar-tagline loading-titlebar-slot" aria-hidden="true">
+        <span className="loading-line loading-titlebar" />
+      </div>
       <LoadingBrandOverlay />
       {machineRailVisible ? (
-        <section className="machine-rail loading-panel" aria-label={loadingSkeletonPanelLabels[0]}>
-          {loadingMachineOrbKeys.map((key) => <span className="loading-orb" key={key} />)}
-        </section>
+        <aside className="machine-rail loading-panel" aria-label={loadingSkeletonPanelLabels[0]}>
+          {loadingMachineOrbs.map((orb) => <span aria-hidden="true" className={orb.className} key={orb.key} />)}
+        </aside>
       ) : null}
-      <section className="app-sidebar loading-panel" aria-label={loadingSkeletonPanelLabels[1]}>
-        <div className="loading-sidebar-header">
-          <span className="loading-logo" />
-          <span className="loading-line loading-line-wide" />
+      <aside className="app-sidebar loading-panel" aria-label={loadingSkeletonPanelLabels[1]}>
+        <div className="loading-sidebar-header" aria-hidden="true">
+          <div className="loading-brand-lockup">
+            <span className="loading-logo" />
+            <span className="loading-line loading-brand-name" />
+          </div>
+          <div className="loading-icon-switch">
+            <span className="loading-switch-pill active" />
+            <span className="loading-switch-pill" />
+          </div>
         </div>
-        <span className="loading-pill" />
-        <div className="loading-list">
-          {loadingListRows.map((row) => <span className={row.variant === "short" ? "loading-line loading-line-short" : "loading-line"} key={row.key} />)}
+        <div className="loading-sidebar-content" aria-hidden="true">
+          <div className="loading-mode-tabs">
+            <span className="loading-mode-tab active" />
+            <span className="loading-mode-tab" />
+          </div>
+          <div className="loading-nav-item active">
+            <span className="loading-nav-icon" />
+            <span className="loading-line loading-nav-label loading-nav-label-md" />
+          </div>
+          {loadingSidebarNavGroups.map((group) => (
+            <div className="loading-nav-group" key={group.key}>
+              <span className="loading-line loading-group-heading" />
+              {group.items.map((item) => (
+                <div className="loading-nav-item" key={item.key}>
+                  <span className="loading-nav-icon" />
+                  <span className={`loading-line loading-nav-label ${item.widthClass}`} />
+                  {item.badge ? <span className="loading-nav-badge" /> : null}
+                </div>
+              ))}
+            </div>
+          ))}
         </div>
-        <div className="loading-sidebar-footer">
-          <span className="loading-pill" />
-          <span className="loading-line" />
+        <div className="loading-sidebar-footer" aria-hidden="true">
+          <div className="loading-appearance-tab">
+            <span className="loading-line loading-appearance-title" />
+          </div>
+          <div className="loading-appearance-body">
+            <div className="loading-segmented">
+              {loadingAppearanceSegmentKeys.map((key, index) => <span className={index === 0 ? "loading-segment active" : "loading-segment"} key={`theme-${key}`} />)}
+            </div>
+            <div className="loading-control-group">
+              <div className="loading-control-heading">
+                <span className="loading-line loading-control-label loading-control-label-sm" />
+                <span className="loading-number-box" />
+                <span className="loading-reset-box" />
+              </div>
+              <span className="loading-slider-track" />
+            </div>
+            <div className="loading-control-group">
+              <span className="loading-line loading-control-label" />
+              <div className="loading-segmented">
+                {loadingAppearanceSegmentKeys.map((key, index) => <span className={index === 0 ? "loading-segment active" : "loading-segment"} key={`contrast-${key}`} />)}
+              </div>
+            </div>
+            {loadingAppearanceSwitchKeys.map((key) => (
+              <div className="loading-switch-row" key={key}>
+                <span className="loading-line loading-control-label loading-control-label-lg" />
+                <span className="loading-toggle active" />
+              </div>
+            ))}
+            <div className="loading-control-group">
+              <span className="loading-line loading-control-label" />
+              <span className="loading-slider-track" />
+              <div className="loading-range-ticks">
+                {loadingRangeTickKeys.map((key) => <span className="loading-range-tick" key={key} />)}
+              </div>
+            </div>
+            <div className="loading-control-group">
+              <span className="loading-line loading-control-label loading-control-label-sm" />
+              <div className="loading-stepper-row">
+                <span className="loading-stepper-btn" />
+                <span className="loading-select-box" />
+                <span className="loading-stepper-btn" />
+              </div>
+            </div>
+          </div>
         </div>
-      </section>
+      </aside>
       <SidebarResizeHandle />
       <section className="app-inset loading-panel" aria-label={loadingSkeletonPanelLabels[2]}>
-        <div className="workspace-header loading-workspace-header">
-          <span className="loading-icon" />
-          <span className="loading-line loading-line-wide" />
-          <span className="loading-search" />
-          <span className="loading-circle" />
-          <span className="loading-circle" />
-        </div>
-        <div className="loading-workspace-body">
-          <span className="loading-line loading-line-hero" />
-          <div className="loading-card-grid">
-            {loadingCardKeys.map((key) => <span className="loading-card" key={key} />)}
+        <div className="workspace-header loading-workspace-header" aria-hidden="true">
+          <div className="loading-header-title">
+            <span className="loading-icon" />
+            <div className="loading-header-title-copy">
+              <span className="loading-line loading-header-eyebrow" />
+              <span className="loading-line loading-header-heading" />
+            </div>
           </div>
-          <span className="loading-panel-block" />
+          <div className="loading-header-center">
+            <span className="loading-history-controls" />
+            <span className="loading-search" />
+          </div>
+          <div className="loading-header-actions">
+            {loadingHeaderActionKeys.map((action) => <span className={action.className} key={action.key} />)}
+          </div>
+        </div>
+        <div className="loading-workspace-body" aria-hidden="true">
+          <div className="loading-hero-panel">
+            <span className="loading-line loading-hero-eyebrow" />
+            <span className="loading-line loading-line-hero" />
+            <span className="loading-line loading-hero-desc" />
+          </div>
+          <div className="loading-metric-grid">
+            {loadingMetricCardKeys.map((key) => (
+              <div className="loading-metric-card" key={key}>
+                <span className="loading-line loading-card-eyebrow" />
+                <span className="loading-line loading-card-value" />
+                <span className="loading-line loading-card-detail" />
+              </div>
+            ))}
+          </div>
+          <div className="loading-section-panel">
+            <div className="loading-section-heading">
+              <span className="loading-line loading-section-eyebrow" />
+              <span className="loading-line loading-section-title" />
+            </div>
+            <div className="loading-planned-grid">
+              {loadingPlannedCardKeys.map((key) => (
+                <div className="loading-planned-card" key={key}>
+                  <span className="loading-line loading-card-eyebrow" />
+                  <span className="loading-line loading-card-title" />
+                  <span className="loading-line loading-card-detail" />
+                </div>
+              ))}
+            </div>
+          </div>
         </div>
       </section>
       <div className="desktop-status-bar loading-status-bar" aria-label={loadingSkeletonPanelLabels[3]} role="status">
-        {loadingStatusRows.map((row) => <span className={row === "dot" ? "loading-dot" : "loading-line"} key={row} />)}
+        <span aria-hidden="true" className="loading-dot" />
+        {loadingStatusSegments.map((segment) => <span aria-hidden="true" className={`loading-line ${segment.className}`} key={segment.key} />)}
       </div>
     </main>
   );

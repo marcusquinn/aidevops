@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { GuiConversationThread, GuiManagedAppSummary, GuiStatusData } from "../../gui-shared/src";
-import { appearanceStorageKeys, clampSidebarWidth, loadingBrandGlyph, loadingSkeletonPanelLabels, readStoredAppearancePreferences, shouldPromptVaultSetup } from "../src/App";
+import { AppLoadingSkeleton, appearanceStorageKeys, clampSidebarWidth, loadingBrandGlyph, loadingSkeletonPanelLabels, readStoredAppearancePreferences, shouldPromptVaultSetup } from "../src/App";
 import { wrappedOptionIndex } from "../src/AppearanceControls";
 import { hueFromInputValue } from "../src/AppNavigation";
 import { Workspace } from "../src/AppWorkspace";
@@ -644,6 +644,27 @@ describe("dashboard shell", () => {
   test("keeps the loading skeleton aligned to the shell landmarks", () => {
     expect(loadingSkeletonPanelLabels).toEqual(["machine rail", "sidebar", "workspace", "status bar"]);
     expect(loadingBrandGlyph).toBe("compact prompt status");
+
+    const expandedHtml = renderToStaticMarkup(createElement(AppLoadingSkeleton, { machineRailVisible: true }));
+    const collapsedHtml = renderToStaticMarkup(createElement(AppLoadingSkeleton, { machineRailVisible: false }));
+
+    expect(expandedHtml.match(/loading-orb /g)?.length ?? 0).toBe(2);
+    expect(expandedHtml).toContain("loading-orb-active");
+    expect(expandedHtml).toContain("loading-orb-folder");
+    expect(expandedHtml).toContain("loading-icon-switch");
+    expect(expandedHtml).toContain("loading-mode-tabs");
+    expect(expandedHtml).toContain("loading-appearance-body");
+    expect(expandedHtml).toContain("sidebar-resize-handle");
+    expect(expandedHtml).toContain("loading-header-center");
+    expect(expandedHtml).toContain("loading-history-controls");
+    expect(expandedHtml.match(/class="loading-circle/g)?.length ?? 0).toBe(4);
+    expect(expandedHtml).toContain("loading-circle-avatar");
+    expect(expandedHtml).toContain("loading-hero-panel");
+    expect(expandedHtml.match(/class="loading-metric-card"/g)?.length ?? 0).toBe(4);
+    expect(expandedHtml.match(/class="loading-planned-card"/g)?.length ?? 0).toBe(8);
+    expect(expandedHtml.match(/loading-status-(?:xs|sm|md|lg|xl)/g)?.length ?? 0).toBe(9);
+    expect(collapsedHtml).toContain("machine-rail-collapsed");
+    expect(collapsedHtml).not.toContain('aria-label="machine rail"');
   });
 
   test("renders the hydrated app immediately with status refresh in progress", () => {
@@ -720,10 +741,32 @@ describe("dashboard shell", () => {
     expect(html).toContain("Preparing local GUI");
     expect(html).toContain("loading-cursor-blink");
     expect(html).toContain("aidevops-gui-theme");
+    expect(html).toContain("aidevops-gui-accent-hue");
+    expect(html).toContain("aidevops-gui-contrast");
+    expect(html).toContain("aidevops-gui-show-borders");
+    expect(html).toContain("aidevops-gui-sidebar-width");
+    expect(html).toContain("aidevops-gui-show-machine-rail");
     expect(html).toContain("app-loading-shell");
+    expect(html).toContain("sidebar-resize-handle");
+    expect(html).toContain("loading-icon-switch");
+    expect(html).toContain("loading-mode-tabs");
+    expect(html).toContain("loading-appearance-body");
+    expect(html).toContain("loading-header-center");
+    expect(html).toContain("loading-history-controls");
+    expect(html).toContain("loading-hero-panel");
+    expect(html).toContain("loading-metric-grid");
+    expect(html).toContain("loading-planned-grid");
+    expect(html).toContain("@media (max-width: 980px)");
+    expect(html.match(/class="loading-orb /g)?.length ?? 0).toBe(2);
+    expect(html.match(/class="loading-circle/g)?.length ?? 0).toBe(4);
+    expect(html.match(/class="loading-metric-card"/g)?.length ?? 0).toBe(4);
+    expect(html.match(/class="loading-planned-card"/g)?.length ?? 0).toBe(8);
+    expect(html.match(/class="loading-line loading-status-(?:xs|sm|md|lg|xl)"/g)?.length ?? 0).toBe(9);
     expect(html).not.toContain("loading-brand-word");
     expect(html).not.toContain("loading-brand-icon");
     expect(css).not.toContain(".loading-brand-word");
+    expect(css).not.toContain("var(--surface)");
+    expect(css).toContain(".desktop-status-bar:not(.loading-status-bar) span:not(.status-dot)::before");
     expect(css).toMatch(/font-family:\s*var\(--font-family-app\);/);
   });
 
@@ -731,6 +774,9 @@ describe("dashboard shell", () => {
     const desktopInstaller = readFileSync(`${guiWebRoot}/../gui-desktop/scripts/install-macos-app.sh`, "utf8");
 
     expect(desktopInstaller).not.toContain('loadStatusHTML(title: "Starting aidevops"');
+    expect(desktopInstaller).not.toContain('if title == "Starting aidevops"');
+    expect(desktopInstaller).toContain("webView.underPageBackgroundColor = shellBackground");
+    expect(desktopInstaller).toContain("window.backgroundColor = shellBackground");
     expect(desktopInstaller).toContain('viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc"');
     expect(desktopInstaller).toContain('rm -f "${resources_dir}/aidevops.icns" "${resources_dir}/aidevops.svg"');
     expect(desktopInstaller).toContain('touch "${resources_dir}/aidevops.icns" "${contents_dir}/Info.plist" "$app_path"');
