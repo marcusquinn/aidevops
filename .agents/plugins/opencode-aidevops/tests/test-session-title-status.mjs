@@ -358,3 +358,96 @@ test("session status handler supports hot-loaded root sessions and ignores headl
   assert.equal(resets, 1);
   assert.deepEqual(statuses, ["idle", "busy"]);
 });
+
+test("re-targets active root when switching from a startup blank chat to a saved session (GH#43076)", async () => {
+  const writes = [];
+  const controller = createTerminalTitleController({
+    isEnabled: () => true,
+    writeTitle: (title) => writes.push(title),
+  });
+  const handler = createSessionTitleStatusHandler({
+    isHeadless: () => false,
+    isEnabled: () => true,
+    resetTerminalTitleState: () => controller.reset(),
+    setTerminalTitleStatus: (status) => controller.setStatus(status),
+  });
+
+  // Order A: session.updated arrives before user message.updated.
+  await handler(event("session.created", { info: { id: "blank-launch", title: "New session - 2026" } }));
+  controller.emit("Saved task title");
+  await handler(event("session.updated", { info: { id: "saved-root", title: "Saved task title" } }));
+  await handler(event("message.updated", {
+    sessionID: "saved-root",
+    info: { id: "saved-user-1", sessionID: "saved-root", role: "user", time: { created: 100 } },
+  }));
+  await handler(event("session.status", { sessionID: "saved-root", status: { type: "busy" } }));
+  await handler(event("message.updated", {
+    sessionID: "saved-root",
+    info: {
+      id: "saved-assistant-1",
+      sessionID: "saved-root",
+      parentID: "saved-user-1",
+      role: "assistant",
+      finish: "stop",
+      time: { created: 100, completed: 120 },
+    },
+  }));
+
+  assert.deepEqual(writes, [
+    "🟢 Saved task title",
+    "⚪ Saved task title",
+    "⚪ Saved task title",
+    "🟢 Saved task title",
+  ]);
+
+  // Order B: user message.updated arrives before session.updated for another saved root.
+  const statuses = [];
+  const orderB = createSessionTitleStatusHandler({
+    isHeadless: () => false,
+    isEnabled: () => true,
+    setTerminalTitleStatus: (status) => statuses.push(status),
+  });
+  await orderB(event("session.created", { info: { id: "blank-launch-2", title: "New session" } }));
+  await orderB(event("message.updated", {
+    sessionID: "saved-root-2",
+    info: { id: "saved-2-user-1", sessionID: "saved-root-2", role: "user", time: { created: 200 } },
+  }));
+  // Unclassified session must not mark busy until session.updated proves it is a root.
+  assert.deepEqual(statuses, ["idle"]);
+  await orderB(event("session.updated", { info: { id: "saved-root-2", title: "Saved 2" } }));
+  await orderB(event("session.idle", { sessionID: "saved-root-2" }));
+  assert.deepEqual(statuses, ["idle", "busy", "idle"]);
+});
+
+test("re-targeting preserves subagent isolation and superseded-root status guards (GH#43076)", async () => {
+  const statuses = [];
+  const handler = createSessionTitleStatusHandler({
+    isHeadless: () => false,
+    isEnabled: () => true,
+    setTerminalTitleStatus: (status) => statuses.push(status),
+  });
+
+  await handler(event("session.created", { info: { id: "root-a", title: "Root A" } }));
+  await handler(event("message.updated", {
+    sessionID: "root-a",
+    info: { id: "a-user-1", sessionID: "root-a", role: "user", time: { created: 10 } },
+  }));
+  await handler(event("session.created", { info: { id: "root-b", title: "Root B" } }));
+  // Bare session.status on superseded root-a must stay ignored.
+  await handler(event("session.status", { sessionID: "root-a", status: { type: "busy" } }));
+  // Subagent child-b (with parentID) must never steal activeRootSessionID.
+  await handler(event("message.updated", {
+    sessionID: "child-b",
+    info: { id: "child-user-1", sessionID: "child-b", role: "user", time: { created: 20 } },
+  }));
+  await handler(event("session.updated", { info: { id: "child-b", parentID: "root-b", title: "Child B" } }));
+  await handler(event("session.status", { sessionID: "child-b", status: { type: "busy" } }));
+  // Switching back to known root-a with a new user prompt re-targets cleanly.
+  await handler(event("message.updated", {
+    sessionID: "root-a",
+    info: { id: "a-user-2", sessionID: "root-a", role: "user", time: { created: 30 } },
+  }));
+  await handler(event("session.idle", { sessionID: "root-a" }));
+
+  assert.deepEqual(statuses, ["idle", "busy", "idle", "busy", "idle"]);
+});
