@@ -182,7 +182,8 @@ _dlw_sealed_hold_record() {
 # package. Only ignored (`!! `) entries qualify, and directory caches must be a
 # directory component (a bare file named node_modules or .venv is not one).
 # Untracked entries and every other ignored path (.env*, scratch output) stay
-# dirty.
+# dirty. Nested `.reclaim-trash/` entries are never noise here; see GH#43111
+# `_dlw_relocate_nested_trash` for their verified relocation.
 # The .opencode list mirrors `_pcr_is_metadata_noise` in
 # pulse-canonical-recovery.sh (untracked canonical-checkout noise); the cache
 # list is specific to ignored entries in worker worktrees and is not shared.
@@ -224,19 +225,94 @@ print("merged" if merged_head_pull_request(repo, head, branch) else "")
 	return 0
 }
 
-# Only empty generations qualify: even pushed task commits ahead of the default
-# are preserved. Unknown Git/GitHub evidence is never evidence of emptiness.
-_dlw_retire_empty_sealed() {
-	local path="$1" branch="$2" repo="$3"
-	local status="" base="" ahead="" prs="" output="" entry="" head="" merged_head=0
-	_DLW_SEALED_REASON="evidence_unavailable"
-	status=$(git -C "$path" -c core.quotePath=false status --porcelain --ignored --untracked-files=all) || return 1
+# GH#43111: name of the top-level entry in a pre-GH#43004 nested trash root
+# (`<tree>/.reclaim-trash/<entry>`) that one status entry belongs to. Only
+# unquoted untracked/ignored paths below an entry qualify; the root itself,
+# quoted names and tracked changes do not. Naming is not verification: every
+# entry must still pass `_dlw_relocate_nested_trash` or the tree stays dirty.
+# Args: $1 - one `git status --porcelain --ignored` entry. Prints the name.
+_dlw_nested_trash_entry() {
+	local entry="$1" name=""
+	[[ "$entry" == '?? .reclaim-trash/'* || "$entry" == '!! .reclaim-trash/'* ]] || return 1
+	name="${entry:3}"
+	name="${name#.reclaim-trash/}"
+	name="${name%%/*}"
+	[[ -n "$name" && "$name" != . && "$name" != .. ]] || return 1
+	printf '%s\n' "$name"
+	return 0
+}
+
+# Scan a tree's status for task work. Runtime artifacts are noise; nested
+# trash entry names are collected in _DLW_NESTED_TRASH (newline-separated)
+# for verification instead of being ignored. Returns 1 on any other entry.
+# Args: $1 - worktree path.
+_dlw_sealed_dirt_scan() {
+	local path="$1" status="" entry="" name=""
+	_DLW_NESTED_TRASH=""
+	status=$(git -C "$path" -c core.quotePath=false status --porcelain --ignored --untracked-files=all) || return 2
 	while IFS= read -r entry; do
 		case "$entry" in
-		""|"?? .metadata_never_index") ;;
-		*) _dlw_is_ignored_runtime_artifact "$entry" || { _DLW_SEALED_REASON="dirty"; return 1; } ;;
+		"" | "?? .metadata_never_index") continue ;;
 		esac
+		_dlw_is_ignored_runtime_artifact "$entry" && continue
+		if name=$(_dlw_nested_trash_entry "$entry"); then
+			[[ $'\n'"$_DLW_NESTED_TRASH" == *$'\n'"$name"$'\n'* ]] || _DLW_NESTED_TRASH+="${name}"$'\n'
+			continue
+		fi
+		return 1
 	done <<<"$status"
+	return 0
+}
+
+# GH#43111: move each nested trash entry out of the tree with the GH#43004
+# recovery CLI, which verifies it is a retired, unguarded, untracked linked
+# worktree of this repository (stale same-repository Git link) under a managed
+# outer tree, then quarantines it in a private directory. It never deletes and
+# never makes the entry reapable. Any refusal stops (fail closed); entries
+# already moved stay preserved in the recovery directory.
+# Args: $1 - worktree path, $2 - newline-separated entry names.
+_dlw_relocate_nested_trash() {
+	local path="$1" names="$2" name="" output="" reason="" moved=0
+	local base="${AIDEVOPS_WORKTREE_BASE_DIR:-${HOME:+${HOME}/Git/_worktrees}}"
+	local recovery="${AIDEVOPS_NESTED_TRASH_RECOVERY_DIR:-${HOME:+${HOME}/.aidevops/.agent-workspace/nested-trash-recovery}}"
+	local reaper="${_DLW_SYSTEMD_MODULE_DIR}/../worker-lifecycle/worktree-trash-reap.py"
+	[[ -n "$base" && -n "$recovery" && -f "$reaper" ]] || return 1
+	# Create only the leaf as owner-only; an existing directory is never
+	# re-permissioned, so a non-private one is refused by the recovery CLI.
+	if [[ ! -d "$recovery" ]]; then
+		mkdir -p "${recovery%/*}" && mkdir -m 700 "$recovery" || return 1
+	fi
+	while IFS= read -r name; do
+		[[ -n "$name" ]] || continue
+		output=$(python3 -E -s -B "$reaper" --base-dir "$base" --recover-nested "${path}/.reclaim-trash/${name}" \
+			--recovery-dir "$recovery" 2>/dev/null) || output=""
+		if ! jq -e '.recovered == true' <<<"$output" >/dev/null 2>&1; then
+			# Only fixed refusal codes are logged; free text may carry paths.
+			reason=$(jq -r '.reason // empty' <<<"$output" 2>/dev/null) || reason=""
+			[[ "$reason" =~ ^[a-z0-9-]{1,64}$ ]] || reason="unclassified"
+			echo "[dispatch_worker_launch] worktree_reuse_sealed_generation path_class=sealed_issue_generation reason=nested_trash_unverified refusal=${reason} relocated=${moved} action=hold" >>"${LOGFILE:-/dev/null}"
+			return 1
+		fi
+		moved=$((moved + 1))
+	done <<<"$names"
+	echo "[dispatch_worker_launch] worktree_reuse_sealed_generation path_class=sealed_issue_generation reason=nested_trash_relocated relocated=${moved} action=retry_retirement" >>"${LOGFILE:-/dev/null}"
+	return 0
+}
+
+# Only empty generations qualify: even pushed task commits ahead of the default
+# are preserved. Unknown Git/GitHub evidence is never evidence of emptiness.
+# GH#43111: residual pre-GH#43004 nested `.reclaim-trash/` entries are not
+# blanket-ignored. Once every other check would retire the tree, each entry is
+# verified and relocated (`_dlw_relocate_nested_trash`); an unverified entry
+# keeps the generation held as dirty.
+_dlw_retire_empty_sealed() {
+	local path="$1" branch="$2" repo="$3"
+	local base="" ahead="" prs="" output="" head="" merged_head=0 scan=0 nested=""
+	_DLW_SEALED_REASON="evidence_unavailable"
+	_dlw_sealed_dirt_scan "$path" || scan=$?
+	[[ "$scan" != 2 ]] || return 1
+	[[ "$scan" == 0 ]] || { _DLW_SEALED_REASON="dirty"; return 1; }
+	nested="$_DLW_NESTED_TRASH"
 	base=$(git -C "$path" symbolic-ref refs/remotes/origin/HEAD) || return 1
 	[[ "$base" == refs/remotes/origin/* ]] || return 1
 	ahead=$(git -C "$path" rev-list --count "${base}..HEAD") || return 1
@@ -259,6 +335,14 @@ repo, head, branch = sys.argv[2:]
 print("open_pr" if matches_open_pull_request(open_pull_requests(repo), head, branch, repo) else "")
 ' "${_DLW_SYSTEMD_MODULE_DIR}/../worker-lifecycle" "$repo" "$head" "refs/heads/$branch" 2>/dev/null) || return 1
 	[[ -z "$prs" ]] || { _DLW_SEALED_REASON="open_pr"; return 1; }
+	if [[ -n "$nested" ]]; then
+		# Relocate only now, when the tree is otherwise retirable, then require
+		# a rescan to prove that nothing but runtime noise remains.
+		_DLW_SEALED_REASON="dirty"
+		_dlw_relocate_nested_trash "$path" "$nested" || return 1
+		_dlw_sealed_dirt_scan "$path" || return 1
+		[[ -z "$_DLW_NESTED_TRASH" ]] || return 1
+	fi
 	_DLW_SEALED_REASON="guarded_retirement_refused"
 	output=$("${SCRIPT_DIR}/worktree-helper.sh" remove "$path" 2>/dev/null) || return 1
 	# Exit zero alone is not proof: require the guarded retirement receipt and
