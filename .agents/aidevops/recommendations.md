@@ -152,6 +152,13 @@ Hetzner.
 - Use `sshpass` only with an injected environment variable or a legacy helper's 600-permission compatibility file.
 - Never print or commit passwords; keep any required compatibility file outside Git.
 
+### Object Storage & Backup Lifecycle
+
+- **Avoid duplicate versioning:** Do not stack unbounded bucket versioning (such as Backblaze B2's default **Keep all versions** or S3/Wasabi/IDrive e2 versioning without `NoncurrentVersionExpiration`) under tools that already manage retention or write unique timestamped archives (Restic, Borg, pgBackRest, Cloudron, `pg_dump`). Unbounded provider versioning turns every pruned backup into a hidden billed version forever.
+- **Pair immutability with bounded expiry:** When Object Lock is enabled (which requires bucket versioning), always configure explicit lifecycle expiry past the lock duration plus prompt deletion of hidden/noncurrent versions (on B2, a **Custom lifecycle rule** with both `daysFromUploadingToHiding > lockDays` and `daysFromHidingToDeleting: 1`; on S3-compatible providers, `Expiration` + `NoncurrentVersionExpiration`) and expire incomplete multipart uploads (1–7 days).
+- **Isolate keys, share accounts:** You can consolidate buckets under one object-storage account for simpler billing, but issue a dedicated, bucket-scoped, least-privilege key per host/workload (`writeFiles`-only for immutable backup senders) rather than reusing a broad or delete-capable key across independent systems.
+- **Verify total billed storage:** Audit total bucket usage including hidden/noncurrent versions and unfinished multipart uploads, not just active object counts.
+
 ## Domain & SSL Management
 
 ### Local Development
