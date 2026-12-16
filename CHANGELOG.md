@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.429] - 2026-12-16
+
+### Fixed
+
+- restore session affinity for pooled Codex prompt caching (#43132)
+- count replayed completions once in usage rollups (#43131)
+
 ## [3.39.428] - 2026-12-16
 
 ### Added
