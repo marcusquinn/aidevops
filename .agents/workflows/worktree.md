@@ -77,7 +77,7 @@ ${AIDEVOPS_DIR:-$HOME/.aidevops}/agents/scripts/worktree-sessions.sh open   # In
 
 Worktrees registered to creating session's PID in SQLite (`~/.aidevops/.agent-workspace/worktree-registry.db`) — prevents cross-session removal.
 
-On an enrolled tree, every ownership write (`register_worktree --owner-pid`, claims, transfers, `adopt`) is also admitted into the lifecycle registry, which is the only retirement authority (GH#43068). A live registered owner keeps the tree out of `.reclaim-trash/` until it exits or its session relinquishes. Worktrees are otherwise disposable and reconstructable: after retirement, recover from the branch, `refs/aidevops/wip/<generation>`, `<base>/.reclaim-trash/` (48 h grace) or the originating issue/session. Target a linked worktree by path or `workdir` rather than moving the session's root directory. Contract: `worker-lifecycle/CLEANUP.md` "Shared-registry owner admission".
+On an enrolled tree, every ownership write (`register_worktree --owner-pid`, claims, transfers, `adopt`) is also admitted into the lifecycle registry, which is the only retirement authority (GH#43068). A live registered owner keeps the tree out of `.reclaim-trash/` until it exits or its session relinquishes. Worktrees are otherwise disposable and reconstructable: after retirement, recover from the branch, `refs/aidevops/wip/<generation>`, `<base>/.reclaim-trash/` (48 h grace) or the originating issue/session. Target a linked worktree by path or `workdir` rather than moving the session's root directory. Contract: `reference/worktree-registry.md` "Shared-registry owner admission".
 
 ```bash
 ${AIDEVOPS_DIR:-$HOME/.aidevops}/agents/scripts/worktree-helper.sh registry list    # View ownership
