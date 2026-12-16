@@ -47,6 +47,12 @@ Copy and download remain dry-run previews, including after their exact confirmat
 
 Any future mutation requires an exact target, proposed effect, explicit approval, post-change read-back, and no automatic retry after an ambiguous response. Object Lock and retention can be irreversible; serialize future protection changes by exact bucket/key/version. Read-only audits may run concurrently.
 
+## Storage Growth, Versioning, and Lifecycle Rules
+
+- **Avoid duplicate versioning:** When the backup tool already manages retention/pruning (Restic, pgBackRest, Cloudron, or unique timestamped archives), do not enable S3 bucket versioning without a matching `NoncurrentVersionExpiration` rule — otherwise deleted/pruned objects persist as hidden noncurrent versions and grow billed storage indefinitely.
+- **Pair Object Lock with bounded lifecycle expiry:** Because Object Lock requires bucket versioning, pair default retention with explicit `Expiration` (greater than the lock period), `NoncurrentVersionExpiration` (for example 1–7 days), and `AbortIncompleteMultipartUpload` (1–7 days). Note Wasabi's minimum storage duration billing when choosing churn/prune frequencies.
+- **Isolate credentials per workload:** Keep dedicated bucket-scoped keys per host/service instead of sharing a delete-capable backup key across unrelated systems.
+
 ## Bucket Migration
 
 Move buckets to another S3-compatible account (for example IDrive e2) with `object-storage-helper.sh migrate-plan|migrate-run|migrate-retire-source <src-account> <dst-account>`. Both buckets must be allowlisted on both accounts; rclone >= 1.70 is required (older releases hold whole listings in memory).

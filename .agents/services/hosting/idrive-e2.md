@@ -50,6 +50,12 @@ Bucket migration is the narrow exception: `object-storage-helper.sh migrate-plan
 
 Object Lock at bucket creation and compliance retention can be irreversible. Read-only audits can run concurrently; any future protection-changing operation must serialize by exact bucket/key/version target.
 
+## Storage Growth, Versioning, and Lifecycle Rules
+
+- **Avoid duplicate versioning:** When the backup tool already manages snapshots/pruning (Cloudron, Restic, pgBackRest, or unique timestamped archives), do not leave S3 bucket versioning enabled without a `NoncurrentVersionExpiration` lifecycle rule, or pruned backups accumulate indefinitely as billed noncurrent versions.
+- **Pair Object Lock with bounded lifecycle expiry:** When Object Lock is enabled (requiring versioning), add lifecycle rules for `Expiration` (past the lock period), `NoncurrentVersionExpiration` (1–7 days), and `AbortIncompleteMultipartUpload` (1–7 days), and audit total bucket bytes (including noncurrent versions) rather than only active keys.
+- **Isolate credentials per workload:** Use dedicated bucket-scoped keys per service instead of reusing a broad or delete-capable key across independent hosts.
+
 ## Configuration
 
 Copy the template to the ignored local config and configure the named remote through rclone separately. Keep endpoints and regions explicit; existing rclone remotes are not modified by this helper.

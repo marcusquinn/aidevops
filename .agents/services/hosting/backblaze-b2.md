@@ -51,3 +51,13 @@ The helper keeps rclone credentials outside its config, constrains account alias
 and bucket allowlists, and leaves transfers in dry-run mode. Before any future
 mutation workflow, require an exact target, an explicit approved operation, and
 read-back verification. Disconnect the MCP after a completed B2 task or failure.
+
+## Storage Growth, Versioning, and Lifecycle Rules
+
+Design bucket lifecycle and versioning deliberately so backups stay bounded instead of accumulating invisible billed versions:
+
+- **Do not stack duplicate versioning layers:** Backblaze B2 buckets default to **Keep all versions**. If a backup tool already manages its own snapshots/retention (such as Restic, Borg, Kopia, pgBackRest, or Cloudron backups) or uploads unique timestamped archives, leaving **Keep all versions** turns every prune/delete into a hidden prior version that bills indefinitely. Use **Keep only the last version** (`daysFromHidingToDeleting: 1`) when Object Lock is not used, or set an explicit finite grace window (`daysFromHidingToDeleting: 7`–`14`).
+- **Pair Object Lock with a Custom lifecycle rule (not the preset):** Object Lock requires bucket versioning, and the B2 UI preset **Keep only the last version** cannot be combined with an age-based hide rule. For immutable timestamped dumps with Object Lock (for example 30-day Governance retention), configure a **Custom lifecycle rule** with **both** `daysFromUploadingToHiding` strictly greater than the lock period (for example `35`) **and** `daysFromHidingToDeleting: 1`. Never leave `daysFromHidingToDeleting` empty (`null`), or hidden objects remain billed forever after hiding.
+- **Expire unfinished large/multipart uploads:** Ensure aborted multipart uploads are cancelled/expired (1–7 days) so failed uploads do not accumulate silent storage charges.
+- **Isolate keys per workload on the same account:** Consolidating under one B2 account avoids extra billing overhead, but do not reuse a broad or delete-capable application key (such as a Cloudron backup key) on another host. Create a dedicated bucket and a single-bucket, least-privilege key (`writeFiles` and `listBuckets` only for write-only immutable backup senders).
+- **Monitor total billed bytes, not just active listings:** Periodically check bucket size including hidden versions and unfinished large files to catch lifecycle misconfiguration early.
