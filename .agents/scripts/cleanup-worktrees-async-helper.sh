@@ -748,6 +748,19 @@ _prune_runtime_bundles_under_disk_pressure() {
 	return 0
 }
 
+# GH#43104: best-effort free-space sample on the worktree volume; advisory
+# warning goes to the cleanup log. Never affects the pass or its exit status.
+_sample_disk_growth() {
+	local helper="${SCRIPT_DIR}/storage-growth-diagnostics.py" base="" out=""
+	[[ -f "$helper" ]] && command -v python3 >/dev/null 2>&1 || return 0
+	declare -F timeout_sec >/dev/null 2>&1 && declare -F aidevops_worktree_base_dir_configured >/dev/null 2>&1 || return 0
+	base=$(aidevops_worktree_base_dir_configured) || base=""
+	[[ -n "$base" && -d "$base" ]] || return 0
+	out=$(timeout_sec 20 python3 -B "$helper" sample --path "$base" --history-dir "$LOG_DIR" 2>&1) || out=""
+	[[ -z "$out" ]] || echo "[cleanup-worktrees-async] ${out}" >>"$LOGFILE"
+	return 0
+}
+
 # Run the guarded cleanup pass under the held async lock and log its outcome.
 # $1: cleanup_worktrees budget in seconds; $2: 1 for --lifecycle-only scope;
 # $3: optional pressure reason when triggered under capacity/disk pressure.
@@ -762,6 +775,7 @@ _run_cleanup_pass() {
 	_release_retained_worker_units
 	_prune_missing_worktree_metadata_all_repos
 	_reclaim_branch_cleanup_transports_all_repos
+	_sample_disk_growth
 	if [[ "$lifecycle_only" -eq 0 && -n "$pressure_reason" ]]; then
 		_prune_runtime_bundles_under_disk_pressure "$pressure_reason"
 	fi
