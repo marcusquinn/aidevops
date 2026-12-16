@@ -57,6 +57,12 @@ class WorktreeGitHelpersContract(unittest.TestCase):
             worktree_git.state_verdict("?? stray.txt\0", "0"),
             (False, "uncommitted-changes"),
         )
+        regenerable = " D src/a.ts\0D  src/b.ts\0?? node_modules/x/y.js\0?? packages/a/.turbo/log\0"
+        self.assertEqual(worktree_git.state_verdict(regenerable, "0"), (True, "nothing-to-lose"))
+        for dirty in (regenerable + "?? src/new.ts\0", regenerable + " M src/a.ts\0",
+                      regenerable + "AD src/c.ts\0"):
+            self.assertEqual(worktree_git.state_verdict(dirty, "0"), (False, "uncommitted-changes"))
+        self.assertEqual(worktree_git.state_verdict(regenerable, "1"), (False, "unpushed-commits-1"))
         self.assertEqual(
             worktree_git.state_verdict("", "2"),
             (False, "unpushed-commits-2"),

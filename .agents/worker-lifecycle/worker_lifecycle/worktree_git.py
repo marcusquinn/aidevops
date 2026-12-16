@@ -120,11 +120,35 @@ def _preservable(reason: str) -> bool:
     return count.isdigit() and count != "0"
 
 
+# Regenerable dependency/build directories: untracked content below one of these
+# path components can be rebuilt, so it is not work worth preserving.
+REGENERABLE_DIRECTORIES = frozenset({"node_modules", ".turbo", ".next", "dist"})
+
+
+def _regenerable_entry(entry: str) -> bool:
+    """True for a porcelain entry that holds nothing HEAD cannot rebuild.
+
+    Tracked deletions (`` D``/``D ``) keep their content in HEAD, which the
+    unpushed-count check separately proves is on a remote; untracked entries
+    qualify only below a regenerable directory. Anything else (modified, added,
+    renamed, conflicted, unparsable) is work and refuses.
+    """
+    if len(entry) < 4 or entry[2] != " ":
+        return False
+    code, path = entry[:2], entry[3:]
+    if code in (" D", "D "):
+        return True
+    if code == "??":
+        return any(part in REGENERABLE_DIRECTORIES for part in path.split("/"))
+    return False
+
+
 def state_verdict(dirty: str, unpushed: str) -> tuple[bool, str]:
     """Judge already-read porcelain status (``-z``) and unpushed count."""
     # Only the untracked deferral marker is framework state; a tracked change to
     # that path reports a different status code and still refuses.
-    if any(entry and entry != DEFERRED_MARKER_STATUS for entry in dirty.split("\0")):
+    if any(entry and entry != DEFERRED_MARKER_STATUS and not _regenerable_entry(entry)
+           for entry in dirty.split("\0")):
         return False, "uncommitted-changes"
     if not unpushed.isdigit():
         return False, "unpushed-state-unreadable"
