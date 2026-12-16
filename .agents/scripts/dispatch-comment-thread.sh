@@ -219,10 +219,12 @@ _dct_mark_exceeded() {
 dispatch_comment_thread_fetch() {
 	local repo_slug="$1"
 	local issue_number="$2"
-	local endpoint="repos/${repo_slug}/issues/${issue_number}/comments?per_page=100"
+	# Path first, query as a GET field: keeps the comments path as the bare
+	# argument callers and stubs historically matched (gh api PATH ... --slurp).
+	local endpoint="repos/${repo_slug}/issues/${issue_number}/comments"
 
 	if ! _dct_scope_matches "$repo_slug" "$issue_number"; then
-		gh api --paginate --slurp "$endpoint"
+		gh api "$endpoint" --method GET -f per_page=100 --paginate --slurp
 		return $?
 	fi
 
@@ -246,12 +248,12 @@ dispatch_comment_thread_fetch() {
 
 	local tmp="" rc=0 t0=""
 	tmp=$(mktemp "${dir}/fetch.XXXXXX" 2>/dev/null) || {
-		gh api --paginate --slurp "$endpoint"
+		gh api "$endpoint" --method GET -f per_page=100 --paginate --slurp
 		return $?
 	}
 	declare -F _ds_now_ns >/dev/null 2>&1 && t0=$(_ds_now_ns)
 	_dct_count "$_DCT_FETCHES_NAME"
-	_dct_run_bounded "$remaining" gh api --paginate --slurp "$endpoint" >"$tmp" || rc=$?
+	_dct_run_bounded "$remaining" gh api "$endpoint" --method GET -f per_page=100 --paginate --slurp >"$tmp" || rc=$?
 	if [[ -n "$t0" ]] && declare -F _ds_record >/dev/null 2>&1; then
 		_ds_record "$issue_number" "$repo_slug" "dedup.comment_thread_fetch" "$t0" ""
 	fi
@@ -291,10 +293,12 @@ dispatch_comment_thread_fetch() {
 dispatch_comment_thread_fetch_fresh() {
 	local repo_slug="$1"
 	local issue_number="$2"
-	local endpoint="repos/${repo_slug}/issues/${issue_number}/comments?per_page=100"
+	# Path first, query as a GET field: keeps the comments path as the bare
+	# argument callers and stubs historically matched (gh api PATH ... --slurp).
+	local endpoint="repos/${repo_slug}/issues/${issue_number}/comments"
 	local pages="" rc=0
 
-	pages=$(gh api --paginate --slurp "$endpoint") || rc=$?
+	pages=$(gh api "$endpoint" --method GET -f per_page=100 --paginate --slurp) || rc=$?
 	[[ "$rc" -eq 0 ]] || return "$rc"
 	if _dct_scope_matches "$repo_slug" "$issue_number"; then
 		local dir="$AIDEVOPS_DISPATCH_COMMENT_THREAD_DIR" tmp=""

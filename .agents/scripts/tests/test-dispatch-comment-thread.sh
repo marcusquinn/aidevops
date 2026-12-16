@@ -101,7 +101,7 @@ out=$(dispatch_comment_thread_fetch owner/repo 42)
 out=$(dispatch_comment_thread_fetch owner/repo 42)
 check "no scope reads directly each time" test "$(gh_calls)" -eq 2
 check "direct read returns the whole thread" test "$(comment_count "$out")" -eq 1039
-check "direct read uses per_page=100" grep -q 'comments?per_page=100' "$GH_STUB_CALLS"
+check "direct read uses per_page=100" grep -q 'comments --method GET -f per_page=100 --paginate --slurp' "$GH_STUB_CALLS"
 
 # 2. Inside a scope: one pagination shared by in-process layers and child helpers.
 reset_calls
