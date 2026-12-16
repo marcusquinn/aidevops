@@ -31,6 +31,17 @@ _pmrc_cache_key() {
 	return 0
 }
 
+# Collision-free cache key component for a branch name (GH#43083). The lossy
+# sanitiser maps "release/a" and "release_a" together; hex-encode the raw bytes.
+_pmrc_branch_cache_key() {
+	local raw_branch="$1"
+	local hex_key=""
+	hex_key=$(printf '%s' "$raw_branch" | od -An -v -tx1 | tr -d ' \n')
+	[[ -n "$hex_key" ]] || hex_key="empty"
+	printf '%s\n' "$hex_key"
+	return 0
+}
+
 _pmrc_private_plan_feature_unavailable() {
 	local response="$1"
 	[[ "$response" == *"Upgrade to GitHub Pro or make this repository public to enable this feature."* ]] || return 1
@@ -447,7 +458,7 @@ _required_contexts_for_default_branch() {
 
 	if [[ -n "$cache_dir" && -d "$cache_dir" ]]; then
 		cache_key=$(_pmrc_cache_key "$repo_slug")
-		[[ -z "$target_branch" ]] || cache_key="${cache_key}@$(_pmrc_cache_key "$target_branch")"
+		[[ -z "$target_branch" ]] || cache_key="${cache_key}@$(_pmrc_branch_cache_key "$target_branch")"
 		cache_body_file="${cache_dir}/${cache_key}.body"
 		cache_rc_file="${cache_dir}/${cache_key}.rc"
 		if [[ -f "$cache_rc_file" && -f "$cache_body_file" ]]; then
