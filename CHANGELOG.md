@@ -10,6 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.428] - 2026-12-16
+
+### Added
+
+- add Grok Build and Devin Desktop launcher aliases (#43125)
+
+### Fixed
+
+- replace Docker Homebrew tap action with native gh api PUT (#43126)
+
 ## [3.39.427] - 2026-12-16
 
 ### Changed
