@@ -2064,6 +2064,7 @@ _main_dispatch_cleanup() {
 		echo ""
 		echo "Storage (dry-run unless --apply):"
 		echo "  (no args), report Sizes of aidevops-owned stores and their cleaners"
+		echo "  report --efficiency  Opt-in read-only CPU, cache, watcher and backup hints"
 		echo "  all [--apply]     Preview or clean every store"
 		echo "  <store> [--apply] One store: tmp, dirty-backups, worktrees, artefacts, opencode,"
 		echo "                    observability, trash, gitlocks, quarantine, docker"

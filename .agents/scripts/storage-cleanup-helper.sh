@@ -460,6 +460,109 @@ _sc_snapshots_summary() {
 	return 0
 }
 
+# GH#43102: opt-in, read-only efficiency findings. Never part of the default
+# report. Output is aggregate only: no paths, arguments, users or log lines.
+SC_EFF_TIMEOUT="${STORAGE_CLEANUP_EFFICIENCY_TIMEOUT:-20}"
+[[ "$SC_EFF_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || SC_EFF_TIMEOUT=20
+SC_EFF_HOTSPOTS_HELPER="${STORAGE_CLEANUP_HOTSPOTS_HELPER:-${SCRIPT_DIR}/resource-hotspots-helper.sh}"
+
+_sc_eff_platform() {
+	local os=""
+	os="$(uname -s 2>/dev/null)" || os=""
+	case "$os" in
+	Darwin) printf 'macos\n' ;;
+	Linux)
+		if [[ -n "${WSL_DISTRO_NAME:-}" || -n "${WSL_INTEROP:-}" ]]; then printf 'wsl2\n'; else printf 'linux\n'; fi
+		;;
+	MINGW* | MSYS* | CYGWIN*) printf 'windows\n' ;;
+	*) printf '%s\n' unknown ;;
+	esac
+	return 0
+}
+
+_sc_eff_cpu_section() {
+	local json="" rows="" rows_line="" rc=0
+	if [[ ! -f "$SC_EFF_HOTSPOTS_HELPER" ]] || ! command -v jq >/dev/null 2>&1; then
+		printf '  CPU: unknown (hotspot helper or jq unavailable). Next: /optimise-cpu\n'
+		return 0
+	fi
+	json=$(timeout_sec "$SC_EFF_TIMEOUT" bash "$SC_EFF_HOTSPOTS_HELPER" report --seconds 2 --top 5 --json 2>/dev/null) || rc=$?
+	if [[ "$rc" -ne 0 || -z "$json" ]]; then
+		printf '  CPU: unknown (sample failed or timed out after %ss). Next: /optimise-cpu\n' "$SC_EFF_TIMEOUT"
+		return 0
+	fi
+	# Allowlist: app group name, CPU-time share, label. Nothing else is read.
+	rows=$(jq -r '[.app_groups[]? | select((.cpu_pct | tonumber? // 0) >= 25)
+		| "\(.app | gsub("[^A-Za-z0-9 ._-]"; "") | .[0:40]): \(.cpu_pct | tonumber | floor)% of one core over the window (\(.label | tostring | .[0:24]))"]
+		| .[]' <<<"$json" 2>/dev/null) || rows=""
+	if [[ -z "$rows" ]]; then
+		printf '  CPU: no app group above 25%% of one core in a 2s sample (a short sample; not proof of idle). Next: /optimise-cpu for a longer window\n'
+		return 0
+	fi
+	printf '  CPU (CPU time, not wall time; busy is not necessarily waste):\n'
+	while IFS= read -r rows_line; do printf '    - %s\n' "$rows_line"; done <<<"$rows"
+	printf '    Next: /optimise-cpu to separate redundant installs/builds and watcher churn from useful work\n'
+	return 0
+}
+
+_sc_eff_harness_section() {
+	local name="" dir="" dkb="" found=0 rc=0
+	printf '  Harness caches (fixed known leaves; retained bytes, not churn):\n'
+	for name in opencode agy antigravity claude codex; do
+		dir="${XDG_CACHE_HOME:-${HOME}/.cache}/${name}"
+		[[ -d "$dir" ]] || continue
+		rc=0
+		dkb=$(timeout_sec "$SC_EFF_TIMEOUT" du -sk "$dir" 2>/dev/null | awk '{print $1}') || rc=$?
+		found=1
+		if [[ "$rc" -eq 0 && "$dkb" =~ ^[0-9]+$ ]]; then
+			printf '    - %s cache: %s (candidate only; session history and credentials are not in scope)\n' "$name" "$(_sc_human_kb "$dkb")"
+		else
+			printf '    - %s cache: unknown size (probe timed out or denied)\n' "$name"
+		fi
+	done
+	[[ "$found" -eq 1 ]] || printf '    - none of the known harness cache leaves found; other tools unknown\n'
+	return 0
+}
+
+_sc_eff_platform_section() {
+	local platform="$1"
+	printf '  Indexing, watchers and backups (not measured here):\n'
+	case "$platform" in
+	macos)
+		printf '    - Distinguish Spotlight visibility, Time Machine exclusions and actual Backblaze upload evidence.\n'
+		printf '      Next: /optimise-macos-indexing-backups\n'
+		;;
+	linux)
+		printf '    - Consider inotify versus polling, indexers, backup timers and cgroup limits.\n'
+		printf '      Next: /optimise-linux-indexing-backups\n'
+		;;
+	wsl2)
+		printf '    - Guest Linux diagnostics apply to this guest only; mounted Windows drives may overlap host indexing/backup.\n'
+		printf '      Host observations stay separate. Next: /optimise-linux-indexing-backups (guest), then tools/terminal/optimise-windows-indexing-backups.md (host, PowerShell)\n'
+		;;
+	windows)
+		printf '    - Native Windows: no CLI support promised here. Use PowerShell/Task Manager guidance for Windows Search, OneDrive and File History.\n'
+		printf '      Next: tools/terminal/optimise-windows-indexing-backups.md\n'
+		;;
+	*)
+		printf '    - Unsupported or ambiguous host: generic advice only; watcher and backup overlap unknown.\n'
+		printf '      Next: /optimise-cpu\n'
+		;;
+	esac
+	return 0
+}
+
+cmd_efficiency() {
+	local platform=""
+	platform=$(_sc_eff_platform)
+	printf '\naidevops efficiency findings (opt-in, read-only; platform: %s; nothing is changed)\n' "$platform"
+	_sc_eff_cpu_section
+	_sc_eff_harness_section
+	_sc_eff_platform_section "$platform"
+	printf '  Unknown: duplicate installs, overlapping watchers and backup churn need the /optimise-cpu workflows; this summary does not prove a leak or exclusion.\n'
+	return 0
+}
+
 cmd_report() {
 	local store="" kb="" size="" note="" line="" wt_lines="" timed_out=0
 	local isolated_json="" isolated_other="" isolated_trash="" isolated_note="" linux=0 root=""
@@ -542,6 +645,7 @@ cmd_report() {
 	printf '\nPreview one store:  aidevops cleanup <%s>\n' "${SC_STORES// /|}"
 	printf 'Reclaim space:      aidevops cleanup all --apply\n'
 	printf 'Daily routine r922: %s\n' "$(_sc_schedule_state)"
+	printf 'Why does it keep coming back? aidevops cleanup report --efficiency (opt-in, read-only)\n'
 	return 0
 }
 
@@ -901,7 +1005,8 @@ cmd_help() {
 Usage: aidevops cleanup [report|all|<store>|diagnose] [--apply]
 
 Storage cleanup (dry-run unless --apply):
-  report                Sizes of aidevops-owned stores and their cleaners (default)
+  report [--efficiency] Sizes of aidevops-owned stores and their cleaners (default);
+                        --efficiency adds opt-in read-only CPU/cache/watcher/backup hints
   all [--apply]         Preview or clean every store
   <store> [--apply]     One store: ${SC_STORES// /, }
   diagnose [--interval N] [--json] [--path DIR]
@@ -930,15 +1035,30 @@ main() {
 		cmd_diagnose "$@"
 		return $?
 	fi
+	local efficiency=0
+	for arg in "$@"; do
+		if [[ "$arg" == "--efficiency" ]]; then
+			if [[ "$subcommand" != report && "$subcommand" != status ]] || [[ $# -ne 1 ]]; then
+				print_error "--efficiency is only valid as: report --efficiency (no other options)"
+				return 1
+			fi
+			efficiency=1
+		fi
+	done
 	for arg in "$@"; do
 		case "$arg" in
+		--efficiency) ;;
 		--apply) mode="$SC_APPLY" ;;
 		--dry-run) mode="$SC_DRY_RUN" ;;
 		*) print_error "Unknown option: ${arg}"; return 1 ;;
 		esac
 	done
 	case "$subcommand" in
-	report | status) cmd_report ;;
+	report | status)
+		cmd_report || return $?
+		[[ "$efficiency" -eq 1 ]] && cmd_efficiency
+		return 0
+		;;
 	help | --help | -h) cmd_help ;;
 	*)
 		if [[ "$subcommand" != "all" ]] && ! _sc_is_store "$subcommand"; then

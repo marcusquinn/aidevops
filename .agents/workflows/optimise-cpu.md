@@ -11,6 +11,8 @@ mode: subagent
 
 Use with `tools/terminal/optimise-cpu.md` for the investigation, report and approval boundaries. If entering here directly, load that agent first. The commands below collect evidence only. Do not interpolate user arguments, install missing utilities, change privileges or start a service.
 
+For recurring generated-file or storage growth, start with `aidevops cleanup report --efficiency` (opt-in, read-only; it samples briefly and reports unknowns), then return here for a longer window. Reducing repeated work at its source comes before deleting files.
+
 ## Choose the observation boundary
 
 Identify the actual runtime, OS and shell from session context and read-only OS information. In a Unix shell check `uname -s`; on Linux check `/proc/sys/kernel/osrelease` for WSL indicators and the current cgroup for limits. In PowerShell check `[Environment]::OSVersion.Platform` (`Win32NT` for Windows). Git Bash/MSYS/Cygwin on Windows is not Linux; PowerShell on Linux is not Windows. Treat a remote session, VM or container as a separate system. Report uncertainty instead of guessing.
