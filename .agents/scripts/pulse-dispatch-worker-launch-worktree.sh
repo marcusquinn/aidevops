@@ -208,8 +208,9 @@ _dlw_claim_unowned_reused_worktree() {
 		echo "[dispatch_with_dedup] Refusing reused worktree without an atomic owner claim for #${issue_number}: ${worktree_path}" >>"$LOGFILE"
 		return 1
 	fi
+	# GH#43068: a transient dispatcher hold; worker-launch.py admits the worker run.
 	if ! claim_worktree_ownership "$worktree_path" "$branch" \
-		--task "$issue_number" --session "$session_id" --owner-pid "$$" 2>/dev/null; then
+		--task "$issue_number" --session "$session_id" --owner-pid "$$" --no-lifecycle-admit 2>/dev/null; then
 		echo "[dispatch_with_dedup] Atomic owner claim rejected for reused worktree #${issue_number}: ${worktree_path}" >>"$LOGFILE"
 		return 1
 	fi
@@ -705,8 +706,9 @@ _dlw_register_precreated_owner() {
 		echo "[dispatch_with_dedup] Worktree registry helper unavailable for #${issue_number}; dispatch will be skipped" >>"$LOGFILE"
 		return 1
 	fi
+	# GH#43068: a transient dispatcher hold; the tree stays never-bound until launch.
 	if ! register_worktree "$_DLW_WORKTREE_PATH" "$_DLW_WORKTREE_BRANCH" \
-		--task "$issue_number" --session "$precreate_session" --owner-pid "$$" 2>/dev/null; then
+		--task "$issue_number" --session "$precreate_session" --owner-pid "$$" --no-lifecycle-admit 2>/dev/null; then
 		echo "[dispatch_with_dedup] Worktree ownership registration failed for #${issue_number}; dispatch will be skipped" >>"$LOGFILE"
 		return 1
 	fi

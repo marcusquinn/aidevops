@@ -2089,8 +2089,10 @@ _cmd_add_verify_created_generation() {
 	_cmd_add_verify_collision_tip "$branch" "$path" || return 1
 	owner_pid=$(_resolve_worktree_owner_pid "") || return 1
 	# GH#38149: time each verification step so the dominant cost is visible.
+	# GH#43068: creation already enrolled (and, for a declared runtime, admitted)
+	# the tree; Pulse pre-created trees must stay never-bound until launch.
 	_ds_substage_run precreate.verify.register \
-		register_worktree "$path" "$branch" --task "$explicit_issue" || registration_status=$?
+		register_worktree "$path" "$branch" --task "$explicit_issue" --no-lifecycle-admit || registration_status=$?
 	registration_contract=$(_ds_substage_run precreate.verify.contract _cmd_add_created_registration_contract \
 		"$path" "$owner_pid" "$owner_session" "$explicit_issue" 2>/dev/null) || registration_contract=""
 	if [[ "$registration_status" -ne 0 ]] ||

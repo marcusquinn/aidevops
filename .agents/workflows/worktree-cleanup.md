@@ -29,6 +29,21 @@ refusal; never substitute a direct Git removal or directory deletion.
 5. The normal async run also scans **non-worktree** sibling directories, expires orphan quarantine, prunes stale localdev registrations, dirty backups and turbo caches, and maintains recovery archives. These operations cannot authorize linked-worktree retirement. There is no second interactive removal pass.
 6. Inspect `~/.aidevops/logs/cleanup_worktrees.log` for the registry counts, refusals and final outcome. A lock or cadence skip is not a successful removal.
 
+### Live owners and disposable trees (GH#43068)
+
+A process registered with `register_worktree --owner-pid`, a claim, a transfer
+or `worktree-helper.sh adopt` is also admitted as a lifecycle run of an enrolled
+tree, so the registry pass reports `waiting-for-runs` while it lives and never
+renames its cwd into `.reclaim-trash/`. When it exits (or its session
+relinquishes on release or full-loop completion), the next pass retires the tree.
+
+Linked worktrees are disposable and reconstructable by design, so cleanup can
+reclaim finished trees continuously and keep disk and compute bounded. A retired
+tree is recoverable from its branch, from `refs/aidevops/wip/<generation>` for
+uncommitted state, from `<base>/.reclaim-trash/<name>.<generation_id>` within
+the 48 h grace window, or by re-creating it from the originating issue or
+session. Report a purge as a bug only when a live registered owner lost its tree.
+
 ### Capacity and lifecycle-only requests
 
 `cleanup-worktrees-async-helper.sh --capacity REPO SECONDS` takes the same

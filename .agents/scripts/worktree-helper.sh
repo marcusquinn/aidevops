@@ -197,6 +197,13 @@ PY
 		"$WORKTREE_REGISTRY_DB" "$wt_path" "$branch" "$new_pid" "$session_id" \
 		"$old_batch" "$old_task" "$new_comm" "$new_start" \
 		"$old_pid" "$old_session" "$old_batch" "$old_task" "$old_created" "$old_start" || return 1
+	# GH#43068: the adopter must also hold a lifecycle run, or cleanup could
+	# retire the tree under it once the original creator is gone.
+	if ! _wt_admit_lifecycle_owner "$wt_path" "$new_pid" "$session_id" "$old_task" 0; then
+		_wt_lifecycle_compensate_owner_row "$wt_path" "$new_pid" "$session_id" "$new_start" || true
+		_adopt_refuse "lifecycle registry refused the adopting owner; the worktree may already be retiring"
+		return 1
+	fi
 	_registry_verify_owner "$wt_path" "$session_id" >/dev/null || return 1
 	"${SCRIPT_DIR}/audit-log-helper.sh" log config.change \
 		"Worktree adoption verified" "session=$session_id" "task=$task_id" >/dev/null || return 1

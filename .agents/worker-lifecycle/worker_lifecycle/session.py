@@ -6,6 +6,7 @@ relinquishes it; idle and tool completion are not release evidence. This API
 does not discover writers or authorize cleanup.
 """
 
+from collections.abc import Callable
 from pathlib import Path
 from uuid import UUID, uuid4, uuid5
 
@@ -32,22 +33,27 @@ def _validate_session_id(session_id: str) -> None:
         raise ValueError("invalid-session-identity")
 
 
-def admit_session(
-    store: LifecycleRegistry, path: Path, pid: int, session_id: str,
+def _enroll_or_inspect(enrollment: GenerationEnrollment, path: Path) -> str:
+    try:
+        return enrollment.resolve(path, create=True)
+    except AdmissionClosed:
+        # An existing owner may finish after admission closes. A new owner
+        # still has to pass the transaction's open-generation check below.
+        return enrollment.inspect(path)
+
+
+def _admit_owner(
+    store: LifecycleRegistry, path: Path, owner: tuple[int, str],
+    resolve: Callable[[GenerationEnrollment, Path], str],
 ) -> dict[str, object]:
-    """Retry the same owner's admission, never a second native process launch."""
+    pid, session_id = owner
     _validate_session_id(session_id)
     adapter = adapter_for(store.installation_id())
     require_ready(adapter)
     identity = adapter.capture(pid)
     enrollment = GenerationEnrollment(store)
     with DirectoryHandle(path) as directory:
-        try:
-            generation = enrollment.resolve(path, create=True)
-        except AdmissionClosed:
-            # An existing owner may finish after admission closes. A new owner
-            # still has to pass the transaction's open-generation check below.
-            generation = enrollment.inspect(path)
+        generation = resolve(enrollment, path)
         run_id = _session_run_id(generation, session_id, identity)
         created = AdmissionRegistry(store).admit(
             run_id, identity, generation, str(path),
@@ -66,6 +72,28 @@ def admit_session(
         "run_id": run_id,
         "cleanup_authorized": False,
     }
+
+
+def admit_session(
+    store: LifecycleRegistry, path: Path, pid: int, session_id: str,
+) -> dict[str, object]:
+    """Retry the same owner's admission, never a second native process launch."""
+    return _admit_owner(store, path, (pid, session_id), _enroll_or_inspect)
+
+
+def admit_enrolled_session(
+    store: LifecycleRegistry, path: Path, pid: int, session_id: str,
+) -> dict[str, object]:
+    """Admit an additional owner into the tree's existing generation (GH#43068).
+
+    Used for owners registered through the shared worktree registry. It never
+    enrolls: the caller first proves a marker exists
+    (``owner_bridge.marker_present``). A damaged or foreign marker, a closed
+    generation, or an unobservable PID refuses; the open-generation check runs
+    in the admission transaction, so a concurrent cleanup either sees this run
+    or this admission sees the closed gate.
+    """
+    return _admit_owner(store, path, (pid, session_id), GenerationEnrollment.inspect)
 
 
 def relinquish_session(

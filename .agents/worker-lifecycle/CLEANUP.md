@@ -159,7 +159,7 @@ wrappers are not qualified by this integration.
 
 Session/process replay is idempotent even after closure, not a new independent run.
 New owners cannot enter closed generations. Shared runtimes remain conservatively
-retained until native process termination; session completion/release is unimplemented.
+retained until native process termination or the session's own `relinquish-session`.
 
 The existing bounded-operation supervisor also registers its own native identity
 before spawning the command. Its lifetime remains governed by the existing
@@ -172,7 +172,7 @@ These hooks do not establish complete writer coverage. Opaque programs must obey
 the declared-worktree contract; their internal file accesses are not inferred.
 Disposable Linux hook tests are not evidence of live Claude/OpenCode SDK deployment
 or macOS qualification. Pre-existing unregistered writers remain uncovered.
-Scheduled Pulse cleanup can retire registered generations that satisfy the registry checks.
+Shared-registry owners are admitted too (GH#43068, `reference/worktree-registry.md`). Scheduled Pulse cleanup can retire registered generations that satisfy the registry checks.
 
 ### Restartable generation enrollment
 

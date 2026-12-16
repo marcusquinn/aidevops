@@ -128,6 +128,7 @@ _hrw_transfer_worktree_owner_snapshot() {
 		--session "$session_key" \
 		--task "${WORKER_ISSUE_NUMBER:-}" \
 		--owner-pid "$$" \
+		--no-lifecycle-admit \
 		--expected-owner-pid "$owner_pid" \
 		--expected-session "$owner_session" \
 		--expected-batch "$owner_batch" \
@@ -332,7 +333,7 @@ _hrw_claim_worker_worktree() {
 			if claim_worktree_ownership "$work_dir" "$branch" \
 				--session "$session_key" \
 				--task "${WORKER_ISSUE_NUMBER:-}" \
-				--owner-pid "$$"; then
+				--owner-pid "$$" --no-lifecycle-admit; then
 				unset _WORKER_PRELAUNCH_FAILURE_REASON 2>/dev/null || true
 				_hrw_export_worker_worktree_owner_proof "$session_key" "$work_dir" || return 1
 				print_info "[lifecycle] worker_worktree_claimed session=${session_key} branch=${branch} path=${work_dir} pid=$$ mode=continuation-owner-absent"
@@ -350,10 +351,12 @@ _hrw_claim_worker_worktree() {
 	# Transfer ownership to the long-lived headless-runtime-helper PID so
 	# worktree cleanup treats the active worker as the canonical owner.
 	unset _WORKER_PRELAUNCH_FAILURE_REASON 2>/dev/null || true
+	# GH#43068: worker-launch.py admits the worker run itself; this prelaunch
+	# registry hold must not bind the pre-created tree to the helper PID.
 	if ! claim_worktree_ownership "$work_dir" "$branch" \
 		--session "$session_key" \
 		--task "${WORKER_ISSUE_NUMBER:-}" \
-		--owner-pid "$$"; then
+		--owner-pid "$$" --no-lifecycle-admit; then
 		if _hrw_reclaim_stale_worker_worktree_owner "$session_key" "$work_dir" "$branch"; then
 			if [[ "$_HRW_WORKTREE_RECLAIM_OUTCOME" == "$_HRW_WORKTREE_RECLAIM_TRANSFERRED" ]]; then
 				_hrw_export_worker_worktree_owner_proof "$session_key" "$work_dir" || return 1
@@ -364,7 +367,7 @@ _hrw_claim_worker_worktree() {
 				claim_worktree_ownership "$work_dir" "$branch" \
 					--session "$session_key" \
 					--task "${WORKER_ISSUE_NUMBER:-}" \
-					--owner-pid "$$"; then
+					--owner-pid "$$" --no-lifecycle-admit; then
 				_hrw_export_worker_worktree_owner_proof "$session_key" "$work_dir" || return 1
 				print_info "[lifecycle] worker_worktree_claimed session=${session_key} branch=${branch} path=${work_dir} pid=$$ mode=vacated-owner"
 				return 0

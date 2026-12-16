@@ -263,9 +263,10 @@ _dsi_create_worktree() {
 			_DSI_WORKTREE_BRANCH="$branch"
 			if [[ -n "$_DSI_WORKTREE_PATH" && -d "$_DSI_WORKTREE_PATH" ]]; then
 				if declare -F register_worktree >/dev/null; then
+					# GH#43068: transient pre-creation hold; launch admits the worker run.
 					if ! register_worktree "$_DSI_WORKTREE_PATH" "$_DSI_WORKTREE_BRANCH" \
 						--task "$issue_number" \
-						--session "dispatch-precreate-${issue_number}"; then
+						--session "dispatch-precreate-${issue_number}" --no-lifecycle-admit; then
 						_dsi_err "Worktree ownership registration failed; dispatch is unsafe"
 						return 1
 					fi
