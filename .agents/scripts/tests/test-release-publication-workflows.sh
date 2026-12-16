@@ -730,6 +730,130 @@ assert_contains "deferred GitHub release leaves a distinct jobs-API marker step"
 	"name: Record deferred GitHub release" "$PACKAGE_WORKFLOW"
 assert_order "deferred GitHub release marker follows the release step" \
 	"name: Create or reconcile GitHub release" "name: Record deferred GitHub release" "$PACKAGE_WORKFLOW"
+assert_absent "Homebrew tap push does not rely on Docker Hub container action" \
+	"dmnemec/copy_file_to_another_repo_action" "$PACKAGE_WORKFLOW"
+assert_contains "Homebrew tap push uses native GitHub Contents API PUT" \
+	"gh api --method PUT repos/marcusquinn/homebrew-tap/contents/Formula/aidevops.rb" "$PACKAGE_WORKFLOW"
+
+# Executable Homebrew tap push step scenarios: extract the real step script and stub gh/sleep.
+TAP_PUSH_SCRIPT="${TEST_ROOT}/push-homebrew-tap.sh"
+awk '
+	$0 == "      - name: Push to Homebrew tap" { inside_step = 1; next }
+	inside_step && $0 == "        run: |" { inside_script = 1; next }
+	inside_script && $0 ~ /^      (- name:|#)/ { exit }
+	inside_script { sub(/^          /, ""); print }
+' "$PACKAGE_WORKFLOW" >"$TAP_PUSH_SCRIPT"
+if [[ ! -s "$TAP_PUSH_SCRIPT" ]]; then
+	printf 'FAIL Homebrew tap push script could not be extracted\n'
+	exit 1
+fi
+TAP_FIXTURE="${TEST_ROOT}/tap-fixture"
+TAP_BIN="${TEST_ROOT}/tap-bin"
+mkdir -p "${TAP_FIXTURE}/homebrew" "$TAP_BIN"
+printf '%s\n' 'class Aidevops < Formula' '  url "https://example.invalid/v1.2.3.tar.gz"' 'end' \
+	>"${TAP_FIXTURE}/homebrew/aidevops.rb"
+cat >"${TAP_BIN}/sleep" <<'STUB'
+#!/usr/bin/env bash
+exit 0
+STUB
+cat >"${TAP_BIN}/gh" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+count=0
+[[ -f "$TAP_COUNT_FILE" ]] && count=$(<"$TAP_COUNT_FILE")
+count=$((count + 1))
+printf '%s\n' "$count" >"$TAP_COUNT_FILE"
+if [[ "$*" == *"--method PUT"* ]]; then
+	input_file=""
+	while [[ $# -gt 0 ]]; do
+		if [[ "$1" == "--input" ]]; then
+			input_file="${2:-}"
+			shift 2
+			continue
+		fi
+		shift
+	done
+	[[ -f "$input_file" ]] && cp "$input_file" "$TAP_CAPTURED_PAYLOAD"
+	case "${TAP_PUT_MODE:-ok}" in
+	ok) exit 0 ;;
+	conflict-once)
+		if [[ "$count" -le 2 ]]; then
+			printf 'gh: Conflict (HTTP 409)\n' >&2
+			exit 1
+		fi
+		exit 0
+		;;
+	rate-limit-exhaust)
+		printf 'gh: API rate limit exceeded (HTTP 403)\nAuthorization: Bearer secret-tap-token\n::error::injected\n' >&2
+		exit 1
+		;;
+	auth)
+		printf 'gh: Bad credentials (HTTP 401)\nAuthorization: Bearer secret-tap-token\n' >&2
+		exit 1
+		;;
+	esac
+	exit 1
+fi
+case "${TAP_GET_MODE:-ok}" in
+ok) printf '%s\n' '0123456789abcdef0123456789abcdef01234567' ;;
+bad-sha) printf '%s\n' 'not-a-sha' ;;
+auth)
+	printf 'gh: Bad credentials (HTTP 401)\n' >&2
+	exit 1
+	;;
+esac
+STUB
+chmod +x "${TAP_BIN}/gh" "${TAP_BIN}/sleep"
+
+run_tap_push() {
+	local get_mode="$1"
+	local put_mode="$2"
+	TAP_COUNT_FILE="${TEST_ROOT}/tap-count"
+	TAP_CAPTURED_PAYLOAD="${TEST_ROOT}/tap-payload.json"
+	TAP_LOG="${TEST_ROOT}/tap-push.log"
+	rm -f "$TAP_COUNT_FILE" "$TAP_CAPTURED_PAYLOAD"
+	TAP_RC=0
+	(
+		cd "$TAP_FIXTURE" || exit 1
+		TAP_GET_MODE="$get_mode" TAP_PUT_MODE="$put_mode" \
+			TAP_COUNT_FILE="$TAP_COUNT_FILE" TAP_CAPTURED_PAYLOAD="$TAP_CAPTURED_PAYLOAD" \
+			GH_TOKEN="fake-token" RELEASE_VERSION="1.2.3" RUNNER_TEMP="$TEST_ROOT" \
+			PATH="${TAP_BIN}:${PATH}" bash "$TAP_PUSH_SCRIPT"
+	) >"$TAP_LOG" 2>&1 || TAP_RC=$?
+	return 0
+}
+
+run_tap_push ok ok
+if [[ "$TAP_RC" -ne 0 ]] || ! jq -e '.message == "Update aidevops to v1.2.3" and .sha == "0123456789abcdef0123456789abcdef01234567" and .committer.name == "github-actions[bot]"' "$TAP_CAPTURED_PAYLOAD" >/dev/null; then
+	printf 'FAIL Homebrew tap push happy path failed (rc=%s)\n' "$TAP_RC"
+	exit 1
+fi
+printf 'PASS Homebrew tap push sends verified JSON payload via gh api PUT\n'
+run_tap_push ok conflict-once
+if [[ "$TAP_RC" -ne 0 ]] || [[ "$(<"$TAP_COUNT_FILE")" -ne 4 ]]; then
+	printf 'FAIL Homebrew tap push did not retry once on HTTP 409 (rc=%s count=%s)\n' "$TAP_RC" "$(<"$TAP_COUNT_FILE")"
+	exit 1
+fi
+printf 'PASS Homebrew tap push retries transient HTTP 409 conflict\n'
+run_tap_push bad-sha ok
+if [[ "$TAP_RC" -eq 0 ]]; then
+	printf 'FAIL Homebrew tap push accepted malformed SHA\n'
+	exit 1
+fi
+printf 'PASS Homebrew tap push rejects malformed blob SHA\n'
+run_tap_push ok auth
+if [[ "$TAP_RC" -eq 0 ]] || [[ "$(<"$TAP_COUNT_FILE")" -ne 2 ]] || grep -qF 'secret-tap-token' "$TAP_LOG"; then
+	printf 'FAIL Homebrew tap push auth failure retried or leaked diagnostics\n'
+	exit 1
+fi
+printf 'PASS Homebrew tap push fails closed on HTTP 401 without leaking secrets\n'
+run_tap_push ok rate-limit-exhaust
+if [[ "$TAP_RC" -eq 0 ]] || [[ "$(<"$TAP_COUNT_FILE")" -ne 6 ]] || grep -qE 'secret-tap-token|::error::injected' "$TAP_LOG"; then
+	printf 'FAIL Homebrew tap push rate-limit exhaustion misbehaved\n'
+	exit 1
+fi
+printf 'PASS Homebrew tap push bounds rate-limit retries and sanitizes errors\n'
+
 # shellcheck disable=SC2016 # Match the literal workflow expression.
 assert_contains "postflight run-name is bound to the exact tag" \
 	'run-name: Postflight Verification ${{ github.event.inputs.tag }}' "$POSTFLIGHT_WORKFLOW"
