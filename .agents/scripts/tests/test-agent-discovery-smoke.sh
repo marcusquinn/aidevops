@@ -591,6 +591,15 @@ for writer, profile in [("agent-discovery.py", "v1"), ("agent-discovery.py", "v2
     assert shown[key]["Research"] == dict(research, hidden=False)
     env["AIDEVOPS_SPECIALIST_VISIBILITY"] = "hide"
     assert generate()[key]["Research"] == research
+    # GH#43093: settings.json persists visibility without shell env; explicit env still overrides.
+    settings_path = home / ".config/aidevops/settings.json"
+    settings_path.parent.mkdir(parents=True, exist_ok=True)
+    settings_path.write_text(json.dumps({"runtime": {"opencode": {"specialist_visibility": "show"}}}))
+    env.pop("AIDEVOPS_SPECIALIST_VISIBILITY", None)
+    assert generate()[key]["Research"] == dict(research, hidden=False)
+    env["AIDEVOPS_SPECIALIST_VISIBILITY"] = "hide"
+    assert generate()[key]["Research"] == research
+    settings_path.unlink()
     config = json.loads(config_path.read_text())
     config[key]["Research"]["hidden"] = False
     config_path.write_text(json.dumps(config))

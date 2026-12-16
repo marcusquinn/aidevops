@@ -65,6 +65,7 @@
 | `runtime.opencode.gpt6_context_cap` | boolean | `true` | -- | Default GPT-6 Sol/Luna and their Fast variants to ~240K usable input; explicit model limits are preserved unless this is set to `true`. `false` leaves native metadata untouched. |
 | `runtime.opencode.v2_compaction_target` | number/false | `240000` | -- | OpenCode 2 usable-input compaction target on models with larger windows; `false` (or any value other than `240000`) keeps native limits. |
 | `runtime.opencode.v2_compaction_buffer` | integer | `32000` | -- | Fixed token reserve for managed isolated V2 setup. Existing host buffers are preserved; match any explicit override to `compaction.buffer` (0–100000). |
+| `runtime.opencode.specialist_visibility` | string | `"hide"` | `AIDEVOPS_SPECIALIST_VISIBILITY` | OpenCode interactive specialist picker visibility (`"hide"` shows only Build+; `"show"` reveals generated specialist main agents). Survives V2 service restarts and `aidevops update`. |
 
 All models target 240K usable input unless their native window is smaller
 (GH#32807). xAI Grok targets 190K, below xAI's 200K long-context price band

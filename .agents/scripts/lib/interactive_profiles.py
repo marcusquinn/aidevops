@@ -9,9 +9,29 @@ import os
 from discovery_utils import atomic_json_write
 
 
+def _read_specialist_visibility_setting():
+    """Read runtime.opencode.specialist_visibility from settings.json fail-safely."""
+    settings_path = os.environ.get("AIDEVOPS_SETTINGS_FILE") or os.path.join(
+        os.path.expanduser("~"), ".config", "aidevops", "settings.json"
+    )
+    try:
+        with open(settings_path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    runtime = data.get("runtime")
+    opencode = runtime.get("opencode") if isinstance(runtime, dict) else None
+    return opencode.get("specialist_visibility") if isinstance(opencode, dict) else None
+
+
 def specialists_visible():
     """Opt back into the specialist picker without changing worker registration."""
-    return os.environ.get("AIDEVOPS_SPECIALIST_VISIBILITY", "hide") == "show"
+    override = os.environ.get("AIDEVOPS_SPECIALIST_VISIBILITY", "").strip()
+    if override:
+        return override == "show"
+    return _read_specialist_visibility_setting() == "show"
 
 
 def recorded_profiles(config_path):

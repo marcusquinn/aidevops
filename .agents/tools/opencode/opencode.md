@@ -187,11 +187,11 @@ registers specialist workers as `mode: primary` with `hidden: true`: `run
 exceptions (notably `aidevops.md`). Personal profiles and host controls are
 separate. Visibility never changes permissions.
 
-For the expanded selector, export `AIDEVOPS_SPECIALIST_VISIBILITY=show` before
-regenerating config and starting OpenCode. Unset it and regenerate to revert.
-Restart the host, including the V2 service: plugin registration reads its own
-process environment. For direct guidance without switching, use
-`~/.aidevops/agents/scripts/subagent-index-helper.sh profiles TERM`.
+For the expanded selector across restarts and `aidevops update` (including V2's
+non-shell service), run `settings-helper.sh set runtime.opencode.specialist_visibility show`
+(`hide` to revert), then restart OpenCode (`opencode2 service restart` on V2) and
+regenerate V1 config if used. `AIDEVOPS_SPECIALIST_VISIBILITY` overrides the file
+(`env > settings.json > hide`); or use `subagent-index-helper.sh profiles TERM`.
 
 When adding, renaming, or modifying a primary agent, update the root source and
 index, confirm V1's generated profile, and run the V2 roster/permission tests

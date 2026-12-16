@@ -40,16 +40,66 @@ test("V2 exposes one coordinator without removing indexed worker profiles", () =
   for (const { name } of profiles) assert.ok(build.system.includes(name));
   assert.ok(build.system.length < source.length);
   const target = editor([{ id: "build", mode: "primary", permissions: [] }]);
-  assert.equal(registerV2PrimaryProfiles(target, profiles, {}), true);
+  const absentSettings = { settingsFile: join(root, "absent-settings.json") };
+  assert.equal(registerV2PrimaryProfiles(target, profiles, {}, undefined, absentSettings), true);
   assert.equal(target.selected, "Build+");
   assert.equal(target.get("build"), undefined);
   assert.deepEqual(target.list().filter((agent) => !agent.hidden).map((agent) => agent.id), ["Build+"]);
   assert.ok(target.list().every((agent) => agent.mode === "primary"));
   const expanded = editor();
-  registerV2PrimaryProfiles(expanded, profiles, { AIDEVOPS_SPECIALIST_VISIBILITY: "show" });
+  registerV2PrimaryProfiles(expanded, profiles, { AIDEVOPS_SPECIALIST_VISIBILITY: "show" }, undefined, absentSettings);
   assert.deepEqual(expanded.list(), target.list().map((agent) => ({ ...agent, hidden: false })));
   assert.equal(target.agents.size, profiles.length);
   assert.equal(target.get("PR").system, readFileSync(join(root, "pr.md"), "utf8").trim());
+});
+
+test("V2 specialist visibility persists via settings.json with env override (GH#43093)", () => {
+  const dir = mkdtempSync(join(process.env.AIDEVOPS_TEMP_DIR || tmpdir(), "v2-visibility-"));
+  const root = new URL("../../../", import.meta.url).pathname;
+  const profiles = loadV2PrimaryProfiles(root);
+  try {
+    const settingsFile = join(dir, "settings.json");
+    writeFileSync(settingsFile, JSON.stringify({ runtime: { opencode: { specialist_visibility: "show" } } }));
+
+    const fromSettings = editor([{ id: "build", mode: "primary", permissions: [] }]);
+    assert.equal(registerV2PrimaryProfiles(fromSettings, profiles, { AIDEVOPS_SETTINGS_FILE: settingsFile }), true);
+    assert.equal(fromSettings.selected, "Build+");
+    assert.ok(fromSettings.list().every((agent) => agent.hidden === false && agent.mode === "primary"));
+
+    // Explicit env hide overrides settings.json show.
+    const envHide = editor();
+    assert.equal(
+      registerV2PrimaryProfiles(envHide, profiles, {
+        AIDEVOPS_SETTINGS_FILE: settingsFile,
+        AIDEVOPS_SPECIALIST_VISIBILITY: "hide",
+      }),
+      true,
+    );
+    assert.deepEqual(envHide.list().filter((agent) => !agent.hidden).map((agent) => agent.id), ["Build+"]);
+
+    // Explicit settings.json hide keeps specialists hidden; env show overrides it.
+    writeFileSync(settingsFile, JSON.stringify({ runtime: { opencode: { specialist_visibility: "hide" } } }));
+    const fromHide = editor();
+    assert.equal(registerV2PrimaryProfiles(fromHide, profiles, { AIDEVOPS_SETTINGS_FILE: settingsFile }), true);
+    assert.deepEqual(fromHide.list().filter((agent) => !agent.hidden).map((agent) => agent.id), ["Build+"]);
+    const envShow = editor();
+    assert.equal(
+      registerV2PrimaryProfiles(envShow, profiles, {
+        AIDEVOPS_SETTINGS_FILE: settingsFile,
+        AIDEVOPS_SPECIALIST_VISIBILITY: "show",
+      }),
+      true,
+    );
+    assert.ok(envShow.list().every((agent) => agent.hidden === false));
+
+    // Malformed settings.json fails safely back to Build+-only default.
+    writeFileSync(settingsFile, "{invalid");
+    const malformed = editor();
+    assert.equal(registerV2PrimaryProfiles(malformed, profiles, { AIDEVOPS_SETTINGS_FILE: settingsFile }), true);
+    assert.deepEqual(malformed.list().filter((agent) => !agent.hidden).map((agent) => agent.id), ["Build+"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("V2 preserves operator agents and restrictive canonical tool rules", () => {
@@ -62,11 +112,12 @@ test("V2 preserves operator agents and restrictive canonical tool rules", () => 
     const profiles = loadV2PrimaryProfiles(root);
     const custom = { id: "Review", mode: "primary", hidden: false, system: "Operator Review", permissions: [] };
     const target = editor([{ id: "build", mode: "primary", permissions: [] }, custom]);
-    assert.equal(registerV2PrimaryProfiles(target, profiles), true);
+    const isolated = { settingsFile: join(root, "absent-settings.json") };
+    assert.equal(registerV2PrimaryProfiles(target, profiles, {}, undefined, isolated), true);
     assert.equal(target.get("Review"), custom);
     assert.equal(custom.hidden, false);
     const clean = editor();
-    registerV2PrimaryProfiles(clean, profiles);
+    registerV2PrimaryProfiles(clean, profiles, {}, undefined, isolated);
     assert.deepEqual(clean.get("Review").permissions, [
       { action: "shell", resource: "*", effect: "deny" },
       { action: "bash", resource: "*", effect: "deny" },

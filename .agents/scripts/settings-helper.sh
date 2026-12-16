@@ -84,7 +84,8 @@ _generate_defaults() {
   "runtime": {
     "opencode": {
       "astra_context_cap": true,
-      "astra_compaction_target": 240000
+      "astra_compaction_target": 240000,
+      "specialist_visibility": "hide"
     }
   },
   "onboarding": {
@@ -137,6 +138,7 @@ _env_var_for_key() {
 	supervisor.peak_hours_tz) echo "AIDEVOPS_PEAK_HOURS_TZ" ;;
 	supervisor.peak_hours_worker_fraction) echo "AIDEVOPS_PEAK_HOURS_WORKER_FRACTION" ;;
 	repo_sync.enabled) echo "AIDEVOPS_REPO_SYNC" ;;
+	runtime.opencode.specialist_visibility) echo "AIDEVOPS_SPECIALIST_VISIBILITY" ;;
 	browser.playwright_executable) echo "AIDEVOPS_PLAYWRIGHT_EXECUTABLE" ;;
 	*) echo "" ;;
 	esac
