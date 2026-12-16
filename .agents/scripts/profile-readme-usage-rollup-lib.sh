@@ -41,7 +41,7 @@
 [[ -n "${_PROFILE_README_USAGE_ROLLUP_LIB_LOADED:-}" ]] && return 0
 _PROFILE_README_USAGE_ROLLUP_LIB_LOADED=1
 
-PROFILE_USAGE_ROLLUP_SCHEMA_VERSION="1"
+PROFILE_USAGE_ROLLUP_SCHEMA_VERSION="2"
 PROFILE_USAGE_ROLLUP_MIN_CHUNK_ROWS=1000
 PROFILE_USAGE_ROLLUP_COMPLETE="complete"
 PROFILE_USAGE_ROLLUP_LAGGING="lagging"
@@ -111,8 +111,15 @@ _profile_usage_rollup_init() {
 	_profile_usage_rollup_sql "$rollup_db" 60 "
 		BEGIN IMMEDIATE;
 		DROP TABLE IF EXISTS usage_rollup;
+		DROP TABLE IF EXISTS usage_messages;
 		DROP TABLE IF EXISTS rollup_meta;
 		CREATE TABLE rollup_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+		CREATE TABLE usage_messages (
+			session_id TEXT NOT NULL,
+			message_id TEXT NOT NULL,
+			first_rowid INTEGER NOT NULL,
+			PRIMARY KEY (session_id, message_id)
+		) WITHOUT ROWID;
 		CREATE TABLE usage_rollup (
 			hour TEXT NOT NULL,
 			model_id TEXT NOT NULL,
@@ -141,6 +148,7 @@ _profile_usage_rollup_reset() {
 	_profile_usage_rollup_sql "$rollup_db" 60 "
 		BEGIN IMMEDIATE;
 		DELETE FROM usage_rollup;
+		DELETE FROM usage_messages;
 		UPDATE rollup_meta SET value = '0' WHERE key IN ('watermark', 'bootstrapped');
 		COMMIT;" >/dev/null || return 1
 	return 0
@@ -155,14 +163,37 @@ _profile_usage_rollup_step() {
 	local chunk_rows="$2"
 	local timeout_s="$3"
 	local valid_duration="TYPEOF(duration_ms) IN ('integer', 'real') AND duration_ms >= 0"
+	local attach has_message_id record_messages="" first_only=""
+	attach="ATTACH DATABASE '$(_profile_usage_rollup_source_uri "$OBS_DB_FILE")' AS src;"
+	local eligible="r.rowid > (SELECT lo FROM temp.step) AND r.rowid <= (SELECT hi FROM temp.step)
+		AND r.model_id IS NOT NULL AND r.model_id != ''"
+	# Legacy ledgers have no message_id. A failed probe must not silently
+	# advance the watermark with row-based counts on a modern ledger.
+	has_message_id=$(_profile_usage_rollup_sql "$rollup_db" "$timeout_s" "
+		${attach}
+		SELECT EXISTS(SELECT 1 FROM pragma_table_info('llm_requests', 'src') WHERE name = 'message_id');") || return $?
+	if [[ "$has_message_id" == 1 ]]; then
+		# Ascending rowid makes the first eligible row win even within a chunk.
+		# NULL and empty keys never enter the index, so every such row survives.
+		record_messages="
+			INSERT OR IGNORE INTO usage_messages (session_id, message_id, first_rowid)
+			SELECT r.session_id, r.message_id, r.rowid FROM src.llm_requests AS r
+			WHERE ${eligible} AND r.session_id != '' AND r.message_id != ''
+			ORDER BY r.rowid;"
+		first_only="AND NOT EXISTS (
+			SELECT 1 FROM usage_messages AS m
+			WHERE m.session_id = r.session_id AND m.message_id = r.message_id
+				AND m.first_rowid < r.rowid)"
+	fi
 	_profile_usage_rollup_sql "$rollup_db" "$timeout_s" "
-		ATTACH DATABASE '$(_profile_usage_rollup_source_uri "$OBS_DB_FILE")' AS src;
+		${attach}
 		BEGIN;
 		UPDATE rollup_meta SET value = value WHERE key = 'watermark';
 		CREATE TEMP TABLE step AS
 			SELECT lo, MAX(lo, MIN(lo + ${chunk_rows}, source_max)) AS hi, source_max
 			FROM (SELECT CAST((SELECT value FROM rollup_meta WHERE key = 'watermark') AS INTEGER) AS lo,
 				COALESCE((SELECT MAX(rowid) FROM src.llm_requests), 0) AS source_max);
+		${record_messages}
 		INSERT INTO usage_rollup (hour, model_id, session_id, requests, tokens_input, tokens_output,
 			tokens_cache_read, tokens_cache_write, cost, duration_ms, duration_invalid)
 		SELECT COALESCE(SUBSTR(timestamp, 1, 13), ''), model_id, COALESCE(session_id, ''), COUNT(*),
@@ -171,9 +202,8 @@ _profile_usage_rollup_step() {
 			COALESCE(SUM(cost), 0.0),
 			COALESCE(SUM(CASE WHEN ${valid_duration} THEN duration_ms ELSE 0 END), 0),
 			SUM(CASE WHEN ${valid_duration} THEN 0 ELSE 1 END)
-		FROM src.llm_requests
-		WHERE rowid > (SELECT lo FROM temp.step) AND rowid <= (SELECT hi FROM temp.step)
-			AND model_id IS NOT NULL AND model_id != ''
+		FROM src.llm_requests AS r
+		WHERE ${eligible} ${first_only}
 		GROUP BY 1, 2, 3
 		ON CONFLICT (hour, model_id, session_id) DO UPDATE SET
 			requests = requests + excluded.requests,
