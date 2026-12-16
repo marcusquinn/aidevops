@@ -52,11 +52,17 @@ readiness round trip to every browser action.
 
 OpenCode generations keep domain profiles in `primary` mode for direct workers,
 but hide generated specialist profiles from the interactive picker by default.
-Build+ remains visible and selected when a usable definition exists. Set
-`AIDEVOPS_SPECIALIST_VISIBILITY=show` when generating configuration and launching
-OpenCode to restore the full specialist picker; unset it (or use `hide`) and
-regenerate to return to the default. Restart the host after configuration changes.
-No profiles or worker registrations are deleted by this preference.
+Build+ remains visible and selected when a usable definition exists. To restore
+the full specialist picker persistently across `aidevops update` and OpenCode V2
+service restarts, set `runtime.opencode.specialist_visibility` to `"show"` in
+`~/.config/aidevops/settings.json` (`settings-helper.sh set runtime.opencode.specialist_visibility show`),
+then restart OpenCode (`opencode2 service restart` on V2) and regenerate V1
+config when using V1; set it back to `"hide"` to return to the default.
+`AIDEVOPS_SPECIALIST_VISIBILITY=show|hide` remains supported as an environment
+override (`env > settings.json > hide`). No profiles or worker registrations are
+deleted by this preference. Note: standalone specialist main agents may be
+deprecated in future if Build+ proves capable enough of pulling domain guides on
+demand for its tasks.
 
 Both configuration writers refresh exact generated definitions, including older
 definitions without a visibility field, but preserve same-name operator changes.

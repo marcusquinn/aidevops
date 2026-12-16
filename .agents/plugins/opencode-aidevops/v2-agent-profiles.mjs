@@ -83,8 +83,33 @@ export function loadV2PrimaryProfiles(agentsDir) {
   }
 }
 
-export function registerV2PrimaryProfiles(editor, profiles, env = process.env) {
+function readSpecialistVisibilitySetting(settingsFile) {
+  try {
+    const parsed = JSON.parse(readFileSync(settingsFile, "utf8"));
+    return parsed?.runtime?.opencode?.specialist_visibility;
+  } catch {
+    // Missing or unreadable settings keep the Build+-only default.
+    return undefined;
+  }
+}
+
+/**
+ * Precedence (reference/settings.md): explicit AIDEVOPS_SPECIALIST_VISIBILITY
+ * env var > runtime.opencode.specialist_visibility in settings.json > "hide".
+ */
+export function resolveSpecialistVisibility(env = process.env, home = homedir(), options = {}) {
+  const override = typeof env?.AIDEVOPS_SPECIALIST_VISIBILITY === "string"
+    ? env.AIDEVOPS_SPECIALIST_VISIBILITY.trim()
+    : "";
+  if (override) return override === "show";
+  const settingsFile = options.settingsFile || env?.AIDEVOPS_SETTINGS_FILE ||
+    join(home, ".config", "aidevops", "settings.json");
+  return readSpecialistVisibilitySetting(settingsFile) === "show";
+}
+
+export function registerV2PrimaryProfiles(editor, profiles, env = process.env, home = homedir(), options = {}) {
   if (!profiles.some((profile) => profile.name === "Build+")) return false;
+  const showSpecialists = resolveSpecialistVisibility(env, home, options);
   for (const profile of profiles) {
     if (editor.get(profile.name)) continue; // Operator/project profiles take precedence.
     editor.update(profile.name, (agent) => {
@@ -94,7 +119,7 @@ export function registerV2PrimaryProfiles(editor, profiles, env = process.env) {
       // Selector visibility is not permission or worker eligibility. Direct
       // --agent runs require primary mode even for a specialist.
       agent.mode = "primary";
-      agent.hidden = profile.name !== "Build+" && env.AIDEVOPS_SPECIALIST_VISIBILITY !== "show";
+      agent.hidden = profile.name !== "Build+" && !showSpecialists;
       agent.permissions.push(...profile.denied);
     });
   }
