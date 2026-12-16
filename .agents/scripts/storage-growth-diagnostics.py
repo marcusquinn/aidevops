@@ -23,7 +23,8 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from storage_growth_scan import OS_NOTES, dependency_lines, os_key, reaper_lines, tree_counts, tree_lines  # noqa: E402
+from storage_growth_env import OS_NOTES, os_key, reaper_lines  # noqa: E402
+from storage_growth_scan import dependency_lines, tree_counts, tree_lines  # noqa: E402
 
 VERSION = 1
 MAX_OBS = 96
