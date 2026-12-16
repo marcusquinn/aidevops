@@ -829,6 +829,13 @@ _full_loop_relinquish_completed_session() {
 	if source "${BASH_SOURCE[0]%/*}/worker-lifecycle-state.sh" 2>/dev/null; then
 		registry_status=$(worker_lifecycle_relinquish_session "$worktree" 2>/dev/null) || registry_status="unavailable"
 	fi
+	# GH#43068: runtimes without a declared lifecycle identity (Antigravity,
+	# plain shells) were admitted through the shared-registry bridge under the
+	# lease's owner PID and session; end that run too. Best-effort; the registry
+	# still requires the PID to be this command's ancestor.
+	if declare -F _wt_relinquish_lifecycle_owner >/dev/null 2>&1; then
+		_wt_relinquish_lifecycle_owner "$worktree" "$owner_pid" "$owner_session"
+	fi
 	if full_loop_mark_cleanup_owner_relinquished "$repo" "$pr_number" "$owner_pid" "$owner_session" 2>/dev/null; then
 		lease_status="relinquished"
 	fi

@@ -32,22 +32,37 @@ def _validate_session_id(session_id: str) -> None:
         raise ValueError("invalid-session-identity")
 
 
+NOT_ENROLLED: dict[str, object] = {"status": "not-enrolled", "cleanup_authorized": False}
+
+
 def admit_session(
     store: LifecycleRegistry, path: Path, pid: int, session_id: str,
+    *, if_enrolled: bool = False,
 ) -> dict[str, object]:
-    """Retry the same owner's admission, never a second native process launch."""
+    """Retry the same owner's admission, never a second native process launch.
+
+    ``if_enrolled`` (GH#43068) admits an additional owner registered through the
+    shared worktree registry: it never enrolls, so the caller must first prove a
+    marker exists (``marker_present``). A damaged or foreign marker, a closed
+    generation, or an unobservable PID refuses; the open-generation check runs
+    in the admission transaction, so a concurrent cleanup either sees this run
+    or this admission sees the closed gate.
+    """
     _validate_session_id(session_id)
     adapter = adapter_for(store.installation_id())
     require_ready(adapter)
     identity = adapter.capture(pid)
     enrollment = GenerationEnrollment(store)
     with DirectoryHandle(path) as directory:
-        try:
-            generation = enrollment.resolve(path, create=True)
-        except AdmissionClosed:
-            # An existing owner may finish after admission closes. A new owner
-            # still has to pass the transaction's open-generation check below.
+        if if_enrolled:
             generation = enrollment.inspect(path)
+        else:
+            try:
+                generation = enrollment.resolve(path, create=True)
+            except AdmissionClosed:
+                # An existing owner may finish after admission closes. A new owner
+                # still has to pass the transaction's open-generation check below.
+                generation = enrollment.inspect(path)
         run_id = _session_run_id(generation, session_id, identity)
         created = AdmissionRegistry(store).admit(
             run_id, identity, generation, str(path),

@@ -374,8 +374,9 @@ _prrts_claim_dispatch_precreate_owner() {
 		_prrts_log "dispatch: ${repo_slug}#${pr_number} skipped — atomic worktree ownership claim is unavailable"
 		return 1
 	fi
+	# GH#43068: transient pre-creation hold; launch admits the worker run.
 	if ! claim_worktree_ownership "$worktree_path" "$head_ref" \
-		--task "$worker_task" --session "$precreate_session" --owner-pid "$$" 2>/dev/null; then
+		--task "$worker_task" --session "$precreate_session" --owner-pid "$$" --no-lifecycle-admit 2>/dev/null; then
 		PRRTS_WORKTREE_FAILURE_REASON="review_worktree_ownership_conflict"
 		_prrts_log "dispatch: ${repo_slug}#${pr_number} skipped — atomic worktree ownership claim was rejected (${worktree_path})"
 		return 1
@@ -453,7 +454,7 @@ _prrts_prepare_created_worktree_owner() {
 		return 1
 	fi
 	if ! transfer_worktree_ownership_if_expected "$worktree_path" "$head_ref" \
-		--task "$worker_task" --session "$precreate_session" --owner-pid "$$" \
+		--task "$worker_task" --session "$precreate_session" --owner-pid "$$" --no-lifecycle-admit \
 		--expected-owner-pid "$owner_pid" --expected-session "$owner_session" \
 		--expected-batch "$owner_batch" --expected-task "$owner_task" \
 		--expected-created-at "$owner_created_at" \
@@ -506,7 +507,7 @@ _prrts_claim_existing_worktree_for_reconcile() {
 		fi
 		_prrts_ensure_worktree_enrolled "$repo_slug" "$pr_number" "$worktree_path" || return 1
 		if ! transfer_worktree_ownership_if_expected "$worktree_path" "$head_ref" \
-			--task "$worker_task" --session "$precreate_session" --owner-pid "$$" \
+			--task "$worker_task" --session "$precreate_session" --owner-pid "$$" --no-lifecycle-admit \
 			--expected-owner-pid "$owner_pid" --expected-session "$owner_session" \
 			--expected-batch "$owner_batch" --expected-task "$owner_task" \
 			--expected-created-at "$owner_created_at" \

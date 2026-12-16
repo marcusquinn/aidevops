@@ -67,6 +67,9 @@ WORKTREE_REGISTRY_DIR="${WORKTREE_REGISTRY_DIR:-${_WORKTREE_REGISTRY_HOME}/.aide
 WORKTREE_REGISTRY_DB="${WORKTREE_REGISTRY_DB:-${WORKTREE_REGISTRY_DIR}/worktree-registry.db}"
 WORKTREE_OWNER_DEAD_COOLDOWN_MINUTES="${WORKTREE_OWNER_DEAD_COOLDOWN_MINUTES:-60}"
 _WORKTREE_REGISTRY_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || return 1
+# GH#43068: ownership writes also admit the owner into the lifecycle registry.
+# shellcheck source=shared-worktree-registry-lifecycle.sh
+source "${_WORKTREE_REGISTRY_SCRIPT_DIR}/shared-worktree-registry-lifecycle.sh" || return 1
 
 _wt_sqlite3() {
 	local timeout_ms="${AIDEVOPS_WORKTREE_REGISTRY_BUSY_TIMEOUT_MS:-5000}"
@@ -498,15 +501,22 @@ remove_canonical_worktree_owner() {
 # Arguments:
 #   $1 - worktree path (required)
 #   $2 - branch name (required)
-#   Flags: --task <id>, --batch <id>, --session <id>
+#   Flags: --task <id>, --batch <id>, --session <id>, --owner-pid <pid>,
+#          --no-lifecycle-admit (transient pre-creation/prelaunch handoffs only)
+# GH#43068: an enrolled tree admits the owner as a lifecycle run first; a
+# refusal (closed generation, unavailable store) fails without a registry write.
 register_worktree() {
 	local wt_path="$1"
 	local branch="$2"
 	shift 2
 
-	local task_id="" batch_id="" session_id="" owner_pid_override=""
+	local task_id="" batch_id="" session_id="" owner_pid_override="" lifecycle_opt_out=0
 	while [[ $# -gt 0 ]]; do
 		case "$1" in
+		--no-lifecycle-admit)
+			lifecycle_opt_out=1
+			shift
+			;;
 		--task)
 			task_id="${2:-}"
 			shift 2
@@ -544,6 +554,7 @@ register_worktree() {
 		_wt_delete_owner_row "$wt_path" || return 1
 		return 1
 	fi
+	_wt_admit_lifecycle_owner "$wt_path" "$owner_pid" "$session_id" "$task_id" "$lifecycle_opt_out" || return 1
 
 	python3 "${_WORKTREE_REGISTRY_SCRIPT_DIR}/shared-worktree-registry-owner.py" register \
 		"$WORKTREE_REGISTRY_DB" "$wt_path" "$branch" "$owner_pid" "$session_id" \
@@ -578,10 +589,12 @@ _wt_claim_owner_record() {
 # Arguments:
 #   $1 - worktree path (required)
 #   $2 - branch name (required)
-#   Flags: --task <id>, --batch <id>, --session <id>, --owner-pid <pid>
+#   Flags: --task <id>, --batch <id>, --session <id>, --owner-pid <pid>,
+#          --no-lifecycle-admit (transient pre-creation/prelaunch handoffs only)
 # Returns:
 #   0 - ownership acquired or already held by this owner_pid or OpenCode session
-#   1 - another live owner currently holds the worktree
+#   1 - another live owner currently holds the worktree, or (GH#43068) the
+#       enrolled tree refused lifecycle admission (WORKTREE_CLAIM_STATUS=unavailable)
 claim_worktree_ownership() {
 	local wt_path="$1"
 	local branch="$2"
@@ -589,9 +602,13 @@ claim_worktree_ownership() {
 	# A failure to inspect/write the registry is not proof of another live owner.
 	WORKTREE_CLAIM_STATUS="unavailable"
 
-	local task_id="" batch_id="" session_id="" owner_pid_override=""
+	local task_id="" batch_id="" session_id="" owner_pid_override="" lifecycle_opt_out=0
 	while [[ $# -gt 0 ]]; do
 		case "$1" in
+		--no-lifecycle-admit)
+			lifecycle_opt_out=1
+			shift
+			;;
 		--task)
 			task_id="${2:-}"
 			shift 2
@@ -642,6 +659,11 @@ claim_worktree_ownership() {
 	fi
 
 	if [[ "${final_owner_info%%|*}" == "$owner_pid" ]]; then
+		# GH#43068/GH#41957: only a claimant that won the registry row is admitted.
+		if ! _wt_admit_lifecycle_owner "$wt_path" "$owner_pid" "$session_id" "$task_id" "$lifecycle_opt_out"; then
+			_wt_lifecycle_compensate_owner_row "$wt_path" "$owner_pid" "$session_id" "$owner_process_start" || true
+			return 1
+		fi
 		WORKTREE_CLAIM_STATUS="owned"
 		return 0
 	fi
@@ -695,10 +717,12 @@ _wt_compare_and_swap_owner_record() {
 #   Flags: --task <id>, --batch <id>, --session <id>, --owner-pid <pid>,
 #          --expected-task <id>, --expected-batch <id>,
 #          --expected-session <id>, --expected-owner-pid <pid>,
-#          --expected-created-at <timestamp>, --expected-process-start <token>
+#          --expected-created-at <timestamp>, --expected-process-start <token>,
+#          --no-lifecycle-admit (transient pre-creation/prelaunch handoffs only)
 # Returns:
 #   0 - exact expected owner was atomically replaced
-#   1 - validation failed or the owner record changed before the transition
+#   1 - validation failed, the owner record changed before the transition, or
+#       (GH#43068) the enrolled tree refused the new owner's lifecycle admission
 transfer_worktree_ownership_if_expected() {
 	[[ $# -ge 2 ]] || return 1
 	local wt_path="$1"
@@ -715,8 +739,14 @@ transfer_worktree_ownership_if_expected() {
 	local expected_owner_pid=""
 	local expected_created_at=""
 	local expected_process_start=""
+	local lifecycle_opt_out=0
 	while [[ $# -gt 0 ]]; do
 		local option="$1"
+		if [[ "$option" == "--no-lifecycle-admit" ]]; then
+			lifecycle_opt_out=1
+			shift
+			continue
+		fi
 		case "$option" in
 		--task | --batch | --session | --owner-pid | --expected-task | --expected-batch | --expected-session | --expected-owner-pid | --expected-created-at | --expected-process-start)
 			[[ $# -ge 2 ]] || return 1
@@ -761,6 +791,10 @@ transfer_worktree_ownership_if_expected() {
 		"$session_id" "$batch_id" "$task_id" "$owner_comm" "$owner_process_start" \
 		"$expected_owner_pid" "$expected_session_id" "$expected_batch_id" \
 		"$expected_task_id" "$expected_created_at" "$expected_process_start" || return 1
+	if ! _wt_admit_lifecycle_owner "$wt_path" "$owner_pid" "$session_id" "$task_id" "$lifecycle_opt_out"; then
+		_wt_lifecycle_compensate_owner_row "$wt_path" "$owner_pid" "$session_id" "$owner_process_start" || true
+		return 1
+	fi
 	return 0
 }
 
@@ -831,7 +865,12 @@ unregister_worktree_if_owner_pid() {
 	_init_registry_db || return 1
 	wt_path=$(_wt_registry_lookup_path "$wt_path") || return 1
 
-	local changed="0"
+	local changed="0" owner_session=""
+	owner_session=$(_wt_sqlite3 "$WORKTREE_REGISTRY_DB" "
+		SELECT COALESCE(owner_session, '') FROM worktree_owners
+		WHERE worktree_path = '$(_wt_sql_escape "$wt_path")'
+		  AND owner_pid = ${expected_owner_pid};
+	" 2>/dev/null) || owner_session=""
 	changed=$(_wt_sqlite3 "$WORKTREE_REGISTRY_DB" "
 		DELETE FROM worktree_owners
 		WHERE worktree_path = '$(_wt_sql_escape "$wt_path")'
@@ -839,6 +878,7 @@ unregister_worktree_if_owner_pid() {
 		SELECT changes();
 	" 2>/dev/null || printf '0')
 	[[ "$changed" == "1" ]] || return 1
+	_wt_relinquish_lifecycle_owner "$wt_path" "$expected_owner_pid" "$owner_session"
 	return 0
 }
 
@@ -869,6 +909,7 @@ unregister_worktree_if_owner_contract() {
 		SELECT changes();
 	" 2>/dev/null) || return 1
 	[[ "$changed" == "1" ]] || return 1
+	_wt_relinquish_lifecycle_owner "$wt_path" "$expected_owner_pid" "$expected_owner_session"
 	return 0
 }
 
@@ -898,6 +939,7 @@ unregister_worktree_if_owner_session() {
 		SELECT changes();
 	" 2>/dev/null) || return 1
 	[[ "$changed" == "1" ]] || return 1
+	_wt_relinquish_lifecycle_owner "$wt_path" "$expected_owner_pid" "$expected_owner_session"
 	return 0
 }
 
