@@ -1894,7 +1894,7 @@ test_blocked_backoff_cli() {
 	local result="" status=0
 	result=$(
 		gh() {
-			[[ "$1" == api && "$2" == 'repos/owner/repo/issues/42/comments?per_page=100' ]] || return 1
+			[[ "$*" == 'api repos/owner/repo/issues/42/comments --method GET -f per_page=100 --paginate --slurp' ]] || return 1
 			# Deliberately reverse pages: the retry is older by ID, not timestamp.
 			jq -nc '[[range(13;15) | {id:.,body:"CLAIM_RELEASED reason=blocked runner=runner ts=ignored",user:{login:"runner"},author_association:"OWNER",created_at:"2026-09-06T12:00:00Z"}], [{id:12,body:"terminal-blocker-circuit:retry",author_association:"OWNER",created_at:"2026-09-06T12:00:00Z"}]]'
 			return 0
@@ -1913,7 +1913,7 @@ test_blocked_backoff_cli() {
 	# GH#33025: the dispatcher's own collaborator login flows through the CLI.
 	result=$(
 		gh() {
-			[[ "$1" == api && "$2" == 'repos/owner/repo/issues/42/comments?per_page=100' ]] || return 1
+			[[ "$*" == 'api repos/owner/repo/issues/42/comments --method GET -f per_page=100 --paginate --slurp' ]] || return 1
 			jq -nc '[[range(13;15) | {id:.,body:"CLAIM_RELEASED reason=blocked runner=runner-bot ts=ignored",user:{login:"runner-bot"},author_association:"COLLABORATOR",created_at:"2026-09-06T12:00:00Z"}]]'
 			return 0
 		}
