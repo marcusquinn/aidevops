@@ -950,6 +950,38 @@ fi
 unset RUNNER_HEALTH_LOCK_MAX_TRIES
 _teardown_sandbox
 
+# --- Reap gate: unreadable mtime must not steal the gate (GH#43078) ---
+_reap_gate_case() {
+	local label="$1" mtime_mode="$2" expect="$3"
+	local rc=0 gate
+	_setup_sandbox
+	gate="${RUNNER_HEALTH_STATE_FILE}.lock.d.reap"
+	mkdir -p "$gate"
+	(
+		export RUNNER_HEALTH_LOCK_MAX_TRIES=3
+		export RUNNER_HEALTH_LOCK_REAP_STALE_SECONDS=30
+		source "$AGENT_SCRIPT_DIR/pulse-runner-health-helper.sh"
+		case "$mtime_mode" in
+		unreadable) _rh_file_mtime_epoch() { printf '0\n'; } ;;
+		stale) _rh_file_mtime_epoch() { printf '1\n'; } ;;
+		fresh) _rh_file_mtime_epoch() { date +%s; } ;;
+		esac
+		_rh_lock_acquire
+	) >/dev/null 2>&1 || rc=$?
+	if [[ "$expect" == "preserved" && "$rc" -ne 0 && -d "$gate" ]]; then
+		print_result "$label" "PASS"
+	elif [[ "$expect" == "reclaimed" && "$rc" -eq 0 ]]; then
+		print_result "$label" "PASS"
+	else
+		print_result "$label" "FAIL" "rc=$rc gate_exists=$([[ -d "$gate" ]] && echo yes || echo no)"
+	fi
+	_teardown_sandbox
+	return 0
+}
+_reap_gate_case "unreadable reap-gate mtime fails acquisition and preserves the gate" unreadable preserved
+_reap_gate_case "fresh readable reap gate is preserved" fresh preserved
+_reap_gate_case "stale readable reap gate is reclaimed" stale reclaimed
+
 echo ""
 echo "Tests run: $TESTS_RUN, failed: $TESTS_FAILED"
 [[ "$TESTS_FAILED" -eq 0 ]] && exit 0 || exit 1
