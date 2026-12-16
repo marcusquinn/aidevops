@@ -579,5 +579,107 @@ run_reclaim_mode "reclaim keeps normal windows with ample quota headroom" 104857
 	"${QUOTA_HEADER}      /dev/test 1000 0 62914560 0 10 0 0 0\n" block normal/available
 RECLAIM_DF_FAIL=1 run_reclaim_mode "reclaim keeps normal windows when capacity is unmeasured" 104857600 "" block unmeasured/capacity-unknown
 
+# GH#43103: read-only `cleanup diagnose`. Fixture HOME/TMPDIR keep the scan
+# off real user data; PATH holds only stubs, so missing tools are exercised.
+DIAG_PY="$SCRIPT_DIR/../storage-diagnose.py"
+DIAG_HELPER="$SCRIPT_DIR/../storage-cleanup-helper.sh"
+PYTHON_BIN="$(command -v python3)"
+DIAG_ROOT="$TEST_ROOT/diag"
+mkdir -p "$DIAG_ROOT/home" "$DIAG_ROOT/tmpdir" "$DIAG_ROOT/bases" "$DIAG_ROOT/grow" "$DIAG_ROOT/sparse" \
+	"$DIAG_ROOT/denied/locked" "$DIAG_ROOT/nobin" "$DIAG_ROOT/slowbin"
+printf 'seed\n' >"$DIAG_ROOT/grow/active.log"
+"$PYTHON_BIN" -c 'import sys; f = open(sys.argv[1], "wb"); f.seek(4 * 1024 ** 3); f.write(b"x"); f.close()' \
+	"$DIAG_ROOT/sparse/vm.img"
+# Resolved paths: the stub runs with PATH limited to its own directory.
+cat >"$DIAG_ROOT/slowbin/docker" <<EOF
+#!$(command -v bash)
+$(command -v sleep) 5
+EOF
+chmod +x "$DIAG_ROOT/slowbin/docker"
+
+run_diag() {
+	local bin_dir="$1"
+	shift
+	HOME="$DIAG_ROOT/home" TMPDIR="$DIAG_ROOT/tmpdir" AIDEVOPS_DIAG_WORKTREE_BASES="$DIAG_ROOT/bases" \
+		PATH="$bin_dir" PYTHONDONTWRITEBYTECODE=1 "$PYTHON_BIN" "$DIAG_PY" \
+		--path "$DIAG_ROOT/grow" --path "$DIAG_ROOT/sparse" --path "$DIAG_ROOT/denied" "$@"
+	return $?
+}
+
+# Evaluate one Python expression against the JSON report on stdin.
+diag_assert() {
+	local expression="$1"
+	"$PYTHON_BIN" -c 'import json, sys
+r = json.load(sys.stdin)
+rows = {s["label"]: s for s in r["stores"]}
+sys.exit(0 if eval(sys.argv[1]) else 1)' "$expression"
+	return $?
+}
+
+diag_check() {
+	local description="$1"
+	local report="$2"
+	local expression="$3"
+	if diag_assert "$expression" <<<"$report"; then
+		pass "$description"
+	else
+		fail "$description" "${report:0:600}"
+	fi
+	return 0
+}
+
+chmod 000 "$DIAG_ROOT/denied/locked"
+SINGLE_JSON=$(run_diag "$DIAG_ROOT/nobin" --json) || SINGLE_JSON=""
+diag_check "diagnose single sample reports unknown rates" "$SINGLE_JSON" \
+	'r["coverage"]["samples"] == 1 and r["growth"] == [] and r["growth_state"].startswith("unknown") and r["filesystem"]["rate"]["state"] == "unknown" and rows["path-1"]["growth"]["reason"] == "single-sample"'
+diag_check "diagnose flags a large sparse image by allocated versus apparent size" "$SINGLE_JSON" \
+	'rows["path-2"].get("allocation_below_apparent") == "sparse-or-compressed" and rows["path-2"]["apparent_bytes"] > 4 * 1024 ** 3 > 100 * rows["path-2"]["allocated_bytes"]'
+diag_check "diagnose reports a missing tool as unknown, never zero" "$SINGLE_JSON" \
+	'r["containers"] == {"state": "unknown", "reason": "not-installed"} and r["read_only"] is True'
+diag_check "diagnose output redacts the home directory" "$SINGLE_JSON" \
+	'"'"$DIAG_ROOT/home"'" not in json.dumps(r) and any(loc.startswith("~") for s in r["stores"] for loc in s["location"])'
+if [[ "$(id -u)" -eq 0 ]]; then
+	pass "diagnose marks a denied directory partial (skipped: running as root)"
+else
+	diag_check "diagnose marks a denied directory partial and keeps other evidence" "$SINGLE_JSON" \
+		'rows["path-3"]["state"] == "partial" and "permission-denied" in rows["path-3"]["partial_reasons"] and rows["path-2"]["state"] == "measured"'
+fi
+chmod 700 "$DIAG_ROOT/denied/locked"
+
+HUMAN_OUT=$(run_diag "$DIAG_ROOT/nobin") || HUMAN_OUT=""
+if [[ "$HUMAN_OUT" == *"unknown (single-sample)"* && "$HUMAN_OUT" == *"path-2"*"sparse-or-compressed"* &&
+	"$HUMAN_OUT" == *"containers=unknown(not-installed)"* && "$HUMAN_OUT" == *"Nothing was deleted"* ]]; then
+	pass "diagnose human output agrees with the JSON report"
+else
+	fail "diagnose human output agrees with the JSON report" "$HUMAN_OUT"
+fi
+
+SLOW_JSON=$(run_diag "$DIAG_ROOT/slowbin" --json --probe-timeout 1) || SLOW_JSON=""
+diag_check "diagnose keeps store evidence when a probe times out" "$SLOW_JSON" \
+	'r["containers"]["reason"] == "timeout" and rows["path-2"]["state"] == "measured" and r["coverage"]["elapsed_seconds"] < 5'
+
+# A small growing file must outrank the large unchanged sparse image.
+(
+	for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
+		head -c 65536 /dev/zero >>"$DIAG_ROOT/grow/active.log"
+		sleep 0.1
+	done
+) &
+GROW_PID=$!
+GROWTH_JSON=$(run_diag "$DIAG_ROOT/nobin" --json --interval 2) || GROWTH_JSON=""
+wait "$GROW_PID" || true
+diag_check "diagnose ranks a growing small file above an unchanged sparse image" "$GROWTH_JSON" \
+	'r["coverage"]["samples"] == 2 and r["growth"][0]["label"] == "path-1" and r["growth"][0]["growth"]["rate_bytes_per_second"] > 0 and rows["path-2"]["growth"]["delta_bytes"] == 0 and r["filesystem"]["rate"]["state"] == "measured" and r["units"]["rate"] == "bytes_per_second"'
+
+APPLY_RC=0
+run_diag "$DIAG_ROOT/nobin" --apply >/dev/null 2>&1 || APPLY_RC=$?
+HELPER_RC=0
+HOME="$DIAG_ROOT/home" bash "$DIAG_HELPER" diagnose --apply >/dev/null 2>&1 || HELPER_RC=$?
+if [[ "$APPLY_RC" -eq 2 && "$HELPER_RC" -eq 2 ]]; then
+	pass "diagnose refuses --apply before any probe or cleaner runs"
+else
+	fail "diagnose refuses --apply before any probe or cleaner runs" "python=$APPLY_RC helper=$HELPER_RC"
+fi
+
 printf 'Results: %s passed, %s failed\n' "$((TESTS_RUN - TESTS_FAILED))" "$TESTS_FAILED"
 [[ "$TESTS_FAILED" -eq 0 ]]
