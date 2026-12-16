@@ -10,6 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.424] - 2026-12-16
+
+### Changed
+
+- Maintenance: promote OpenCode v2 pin to 2.5.1 after passing canary (GH#43072) (#43073)
+
+### Fixed
+
+- admit shared-registry worktree owners into lifecycle cleanup authority (#43071)
+- align loading page layout placeholders with hydrated interface (#43070)
+
 ## [3.39.423] - 2026-12-15
 
 ### Changed
