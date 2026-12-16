@@ -1169,6 +1169,36 @@ else
 	print_result "bounded retry exhaustion is explicit" 1 "output=${output:-missing}"
 fi
 
+# GH#43075: a persisted diverged worktree state returns maintainer attention on
+# the next cycle and propagates existing_review_worktree_diverged to attention.
+diverged_out=$(
+	_pcc_post_continuation_attention() {
+		printf 'attention_reason=%s\n' "$5"
+		return 0
+	}
+	_pcc_exhausted_terminal() { return 0; }
+	_prrts_worker_active() { return 1; }
+	PRRTS_WORKTREE_FAILURE_REASON="review_worktree_preparation_failed"
+	now_epoch=$(date +%s)
+	head_oid="0123456789abcdef0123456789abcdef01234567"
+	fp="draft-checkpoint:${head_oid}:contract-4:0"
+	_prrts_write_state "owner/repo" "42" "$fp" "0" "$now_epoch" "1" "false" "$head_oid" "" "0"
+	_prrts_write_analysis_state "owner/repo" "42" "true" "code" "true" "existing_review_worktree_diverged"
+	rc=0
+	_prrts_should_dispatch "owner/repo" "42" "$fp" "$((now_epoch + 10))" "$head_oid" || rc=$?
+	printf 'should_rc=%s\n' "$rc"
+	if [[ "$rc" -eq "$PRRTS_RC_MAINTAINER_ATTENTION" ]]; then
+		_pcc_exhausted_attention "owner/repo" "123" "42" "$head_oid"
+	fi
+) || true
+if [[ "$diverged_out" == *"should_rc=${PRRTS_RC_MAINTAINER_ATTENTION}"* &&
+	"$diverged_out" == *"PR_CHECKPOINT_CONTINUATION_EXHAUSTED"* &&
+	"$diverged_out" == *"attention_reason=existing_review_worktree_diverged"* ]]; then
+	print_result "persisted diverged worktree state escalates with exact blocker_reason (GH#43075)" 0
+else
+	print_result "persisted diverged worktree state escalates with exact blocker_reason (GH#43075)" 1 "output=${diverged_out:-missing}"
+fi
+
 # GH#42639: an aged continuation-attention record reaches the guarded terminal
 # action; a fresh one does not. Subshell keeps the stubs local.
 for aged_case in aged:1 fresh:0; do

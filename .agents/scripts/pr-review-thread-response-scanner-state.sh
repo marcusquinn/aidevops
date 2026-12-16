@@ -334,6 +334,24 @@ _prrts_has_fresh_progress() {
 	return 1
 }
 
+# Extract persisted maintainer-attention check so _prrts_should_dispatch stays bounded.
+_prrts_check_persisted_attention() {
+	local repo_slug="$1" pr_number="$2" last_attempt_count="$3"
+	local blocked_by="$4" blocker_reason="$5" retry_var="$6"
+	if [[ "$last_attempt_count" -eq 1 ]] && _prrts_retryable_prelaunch_failure_once "$blocker_reason"; then
+		printf -v "$retry_var" '%s' "$PRRTS_BOOL_TRUE"
+		return 0
+	fi
+	if _prrts_runner_local_launch_failure "$blocker_reason"; then
+		_prrts_log "dispatch: ${repo_slug}#${pr_number} skipped on this runner — local launch failure ${blocker_reason}; other runners may continue"
+		return "$PRRTS_RC_DISPATCH_DEFERRED"
+	fi
+	# shellcheck disable=SC2034
+	[[ -z "$blocker_reason" ]] || PRRTS_WORKTREE_FAILURE_REASON="$blocker_reason"
+	_prrts_log "dispatch: ${repo_slug}#${pr_number} skipped — analysis complete and blocked by ${blocked_by:-decision}; maintainer attention pending"
+	return "$PRRTS_RC_MAINTAINER_ATTENTION"
+}
+
 _prrts_should_dispatch() {
 	local repo_slug="$1"
 	local pr_number="$2"
@@ -392,18 +410,15 @@ _prrts_should_dispatch() {
 		return "$PRRTS_RC_DISPATCH_DEFERRED"
 	fi
 	if [[ "$state_repeated_same_fingerprint" == "$PRRTS_BOOL_TRUE" && "$analysis_complete" == "$PRRTS_BOOL_TRUE" && "$maintainer_attention" == "$PRRTS_BOOL_TRUE" ]]; then
-		if [[ "$last_attempt_count" -eq 1 ]] && _prrts_retryable_prelaunch_failure_once "$blocker_reason"; then
-			retry_stale_head_validation="$PRRTS_BOOL_TRUE"
-		elif _prrts_runner_local_launch_failure "$blocker_reason"; then
-			_prrts_log "dispatch: ${repo_slug}#${pr_number} skipped on this runner — local launch failure ${blocker_reason}; other runners may continue"
-			return "$PRRTS_RC_DISPATCH_DEFERRED"
-		else
-			_prrts_log "dispatch: ${repo_slug}#${pr_number} skipped — analysis complete and blocked by ${blocked_by:-decision}; maintainer attention pending"
-			return "$PRRTS_RC_MAINTAINER_ATTENTION"
-		fi
+		local attention_rc=0
+		_prrts_check_persisted_attention "$repo_slug" "$pr_number" "$last_attempt_count" \
+			"$blocked_by" "$blocker_reason" retry_stale_head_validation || attention_rc=$?
+		[[ "$attention_rc" -eq 0 ]] || return "$attention_rc"
 	fi
 	age_seconds=$((now_epoch - dispatched_at))
 	if [[ "$maintainer_gate_outcome" == "$PRRTS_BOOL_TRUE" ]]; then
+		# shellcheck disable=SC2034
+		[[ -z "$outcome_reason" ]] || PRRTS_WORKTREE_FAILURE_REASON="$outcome_reason"
 		_prrts_log "dispatch: ${repo_slug}#${pr_number} skipped — typed maintainer gate outcome=${outcome_reason} requires human action"
 		return "$PRRTS_RC_MAINTAINER_ATTENTION"
 	fi
