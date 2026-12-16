@@ -392,7 +392,16 @@ tbr_seed() {
 	fi
 	local self="" slug="" issue="" policy_enabled="" candidates="" incomplete=0 policy_rc=0
 	local repos="" repo_cursor="" issue_cursor="" cursor_name="" retried="" first=1
+	local cycle_start="" cycle_flag="${TBR_ROOT}/seed_cycle_incomplete" wrapped=0
 	repos=$(_tbr_pulse_repos) || return 2
+	# A cycle starts at the first repo walked and completes when the cursor wraps
+	# back to it; one uninterrupted walk is not required. Failures in any pass of
+	# the cycle leave a flag file so the cycle is never stamped as resolved.
+	[[ ! -f "${TBR_ROOT}/seed_cycle_start" ]] || read -r cycle_start <"${TBR_ROOT}/seed_cycle_start" || true
+	if [[ -n "$cycle_start" ]] && ! grep -Fxq -- "$cycle_start" <<<"$repos"; then
+		rm -f "${TBR_ROOT}/seed_cycle_start" "$cycle_flag"
+		cycle_start=""
+	fi
 	[[ ! -f "${TBR_ROOT}/seed_repo_cursor" ]] || read -r repo_cursor <"${TBR_ROOT}/seed_repo_cursor" || true
 	[[ ! -f "${TBR_ROOT}/seed_repo_retry" ]] || read -r retried <"${TBR_ROOT}/seed_repo_retry" || true
 	# GH#38232: start at the interrupted repo so it gets the stage cap first.
@@ -405,14 +414,24 @@ tbr_seed() {
 	else
 		repos=$(_tbr_rotate_inclusive "$repos" "$repo_cursor") || return 2
 	fi
+	if [[ -z "$cycle_start" ]]; then
+		cycle_start=$(head -n 1 <<<"$repos")
+		[[ -z "$cycle_start" ]] || _tbr_save_cursor seed_cycle_start "$cycle_start" || return 2
+		rm -f "$cycle_flag"
+	fi
 	printf 'blocker-recovery: checking stage=seed_identity\n' >&2
 	self=$(_tbr_self_login) || return 1
 	# shellcheck source=terminal-blocker-circuit.sh
 	source "${_TBR_SCRIPT_DIR}/terminal-blocker-circuit.sh" || return 1
 	while IFS= read -r slug; do
 		[[ -n "$slug" ]] || continue
+		if [[ "$first" -eq 0 && "$slug" == "$cycle_start" ]]; then
+			wrapped=1
+			break
+		fi
 		_tbr_valid_ref "$slug" 1 || {
 			incomplete=1
+			: >"$cycle_flag"
 			continue
 		}
 		if [[ "$first" -eq 1 && -n "$repo_cursor" && "$slug" == "$repo_cursor" ]]; then
@@ -424,10 +443,14 @@ tbr_seed() {
 		policy_enabled=false
 		policy_rc=0
 		_tbr_policy_enabled "$slug" && policy_enabled=true || policy_rc=$?
-		[[ "$policy_rc" -lt 2 ]] || incomplete=1
+		if [[ "$policy_rc" -ge 2 ]]; then
+			incomplete=1
+			: >"$cycle_flag"
+		fi
 		printf 'blocker-recovery: checking stage=seed_candidates repo=%s\n' "$slug" >&2
 		candidates=$(_tbr_seed_candidates "$slug") || {
 			incomplete=1
+			: >"$cycle_flag"
 			continue
 		}
 		cursor_name="seed-${slug//\//--}.cursor"
@@ -438,12 +461,23 @@ tbr_seed() {
 			[[ "$issue" =~ ^[0-9]+$ ]] || continue
 			_tbr_save_cursor "$cursor_name" "$issue" || return 2
 			printf 'blocker-recovery: checking stage=seed_comments repo=%s issue=%s\n' "$slug" "$issue" >&2
-			_tbr_intake_issue "$slug" "$issue" "$self" "$policy_enabled" || incomplete=1
+			_tbr_intake_issue "$slug" "$issue" "$self" "$policy_enabled" || {
+				incomplete=1
+				: >"$cycle_flag"
+			}
 		done <<<"$candidates"
 		rm -f "${TBR_ROOT}/${cursor_name}"
 	done <<<"$repos"
-	[[ "$incomplete" -eq 0 ]] || return 2
-	rm -f "${TBR_ROOT}/seed_repo_cursor" "${TBR_ROOT}/seed_repo_retry"
+	# GH#43091: a cursor wrap (or a full walk) ends the cycle. A cycle with any
+	# failure is never stamped; it restarts on the next pass.
+	if [[ "$incomplete" -ne 0 && "$wrapped" -eq 0 ]]; then
+		return 2
+	fi
+	rm -f "${TBR_ROOT}/seed_repo_cursor" "${TBR_ROOT}/seed_repo_retry" "${TBR_ROOT}/seed_cycle_start"
+	if [[ "$incomplete" -ne 0 || -f "$cycle_flag" ]]; then
+		rm -f "$cycle_flag"
+		return 2
+	fi
 	printf '%s\n' "$now" >"$stamp"
 	return 0
 }
