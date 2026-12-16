@@ -713,7 +713,7 @@ test_unclassified_hold_intake() {
 		[[ ! -s "${TB_UNCLASSIFIED_FIXTURE}/requests" ]] || exit 1
 		_unclassified_lifecycle_checks "$old" || exit 1
 		[[ "$writes" -eq 0 ]] || exit 1
-		! rg -q -e '--method' -e '-X (POST|PATCH|DELETE)' -e 'issue (edit|comment)' "${TB_UNCLASSIFIED_FIXTURE}/requests" || exit 1
+		_discovery_assert_read_only "${TB_UNCLASSIFIED_FIXTURE}/requests" || exit 1
 		exit 0
 	); then status=1; fi
 	print_result "unclassified status:blocked holds are queued under the per-pass cap, reported to the supervisor, retired when owned elsewhere, and never written" "$status"
@@ -817,6 +817,15 @@ _unclassified_lifecycle_checks() {
 	return 0
 }
 
+_discovery_assert_read_only() {
+	local requests="$1"
+	# The shared thread reader explicitly sets GET when supplying per_page.
+	# Strip only that exact method, rejecting other methods and scan errors.
+	awk '{gsub(/ --method GET /, " ")}
+		/--method|-X (POST|PUT|PATCH|DELETE)|issue (edit|comment)/ {exit 1}' "$requests" || return 1
+	return 0
+}
+
 # GH#38311 fixtures. Listing from "number|updatedAt|labels" specs; events and
 # comments are REST-paginated pages; a comment spec is "id|login|assoc|at|body".
 _holds_listing() {
@@ -905,7 +914,7 @@ test_hold_for_review_intake() {
 		jq -e '.intake == "unexplained_hold" and (has("reply_comment_id") | not)' <<<"$out" >/dev/null || exit 1
 		_holds_lifecycle_checks || exit 1
 		_holds_resume_checks || exit 1
-		! rg -q -e '--method' -e '-X (POST|PATCH|DELETE)' -e 'issue (edit|comment)' "${TB_HOLDS_FIXTURE}/requests" || exit 1
+		_discovery_assert_read_only "${TB_HOLDS_FIXTURE}/requests" || exit 1
 		exit 0
 	); then status=1; fi
 	print_result "hold-for-review replies and unexplained holds are queued for the replying or labelling runner, retired once decided, wake recorded decisions, and never written" "$status"

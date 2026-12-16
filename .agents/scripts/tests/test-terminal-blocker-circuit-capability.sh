@@ -608,6 +608,12 @@ _bounded_seed_resume_checks() {
 	[[ "$rc" -eq 2 && -f "${TBR_ROOT}/queue/owner--repo--42.json" ]] || return 1
 	[[ "$(<"${TBR_ROOT}/err")" == *'reason=unobserved_entries'* && ! -f "${TBR_ROOT}/last_seed_epoch" ]] || return 1
 	export TB_SEED_FAST=1
+	# GH#43091: the earlier failed listing still taints this cycle. Finishing
+	# it clears the failure flag; only the next clean cycle may stamp success.
+	[[ -f "${TBR_ROOT}/seed_cycle_incomplete" ]] || return 1
+	rc=0
+	bash "${SCRIPT_DIR}/terminal-blocker-recovery-helper.sh" seed >"${TBR_ROOT}/out" 2>"${TBR_ROOT}/err" || rc=$?
+	[[ "$rc" -eq 2 && ! -f "${TBR_ROOT}/seed_cycle_incomplete" && ! -f "${TBR_ROOT}/last_seed_epoch" ]] || return 1
 	bash "${SCRIPT_DIR}/terminal-blocker-recovery-helper.sh" seed >"${TBR_ROOT}/out" 2>"${TBR_ROOT}/err" || return 1
 	[[ -f "${TBR_ROOT}/last_seed_epoch" ]] || return 1
 	# A failed remote-policy observation is not permission to retire evidence.
