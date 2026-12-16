@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 Marcus Quinn
+//
+// Scrubbed repository-runner Playwright readiness probe (GH#31992).
+// Sole caller: capability_browser_probe.py (`capability-readiness-helper.py --transport playwright`).
+// Intentionally imports the target repo's Playwright from process.cwd() and launches
+// isolated bundled Chromium without host overrides (browser.playwright_executable / channel).
+// loadPlaywright is imported only for ESM/CJS export normalization.
 
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
@@ -29,6 +35,7 @@ try {
   result.packageImportable = true;
   result.runnerAvailable = typeof runtime.chromium?.launch === 'function';
   result.reason = 'browser_failed';
+  // Deliberately omit executablePath/channel: probes the target repo's bundled Chromium (GH#31992).
   browser = await runtime.chromium.launch({ headless: true, timeout: 10_000 });
   const context = await browser.newContext({ serviceWorkers: 'block' });
   await context.route('**/*', (route) => route.abort());

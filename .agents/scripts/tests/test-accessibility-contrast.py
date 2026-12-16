@@ -2,7 +2,9 @@
 # SPDX-FileCopyrightText: 2026 Marcus Quinn
 """Exercise the public contrast CLI, including rounded-up failing ratios."""
 
+import json
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -51,7 +53,8 @@ class ContrastTests(unittest.TestCase):
                 self.assertEqual(result.returncode, status, result.stderr)
                 self.assertIn(f"Ratio: {ratio}:1", result.stdout)
                 labels = ("AA  Normal", "AA  Large", "AAA Normal", "AAA Large")
-                for label, decision in zip(labels, decisions):
+                for index, label in enumerate(labels):
+                    decision = decisions[index]
                     self.assertRegex(result.stdout, rf"WCAG {label} text.*: {decision}")
 
     def test_invalid_inputs(self):
@@ -106,6 +109,64 @@ export const chromium = {
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Elements analysed: 0", result.stdout)
         self.assertNotIn("ReferenceError", result.stderr)
+
+    def test_playwright_contrast_honours_persisted_browser_setting(self):
+        fake_browser = Path(self.home.name) / "fake-chrome"
+        fake_browser.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_browser.chmod(0o755)
+        settings_path = Path(self.home.name) / "settings.json"
+        settings_path.write_text(
+            json.dumps({"browser": {"playwright_executable": str(fake_browser)}}),
+            encoding="utf-8",
+        )
+        launch_record = Path(self.home.name) / "launch-options.json"
+        module_path = Path(self.home.name) / "fake-playwright-settings.mjs"
+        module_path.write_text(
+            f"""
+import {{ writeFileSync }} from 'node:fs';
+const document = {{ fonts: {{ ready: Promise.resolve() }}, querySelectorAll: () => [] }};
+const page = {{
+  goto: async () => {{}},
+  waitForLoadState: async () => {{}},
+  evaluate: async (value) => {{
+    globalThis.document = document;
+    globalThis.requestAnimationFrame = (callback) => {{ callback(); return 1; }};
+    globalThis.cancelAnimationFrame = () => {{}};
+    if (typeof value === 'function') return value();
+    return eval(value);
+  }},
+}};
+export const chromium = {{
+  launch: async (opts) => {{
+    writeFileSync({json.dumps(str(launch_record))}, JSON.stringify(opts));
+    return {{
+      newContext: async () => ({{ newPage: async () => page }}),
+      close: async () => {{}},
+    }};
+  }},
+}};
+""",
+            encoding="utf-8",
+        )
+        env = dict(os.environ)
+        env.pop("AIDEVOPS_PLAYWRIGHT_EXECUTABLE", None)
+        env.pop("AIDEVOPS_PLAYWRIGHT_BROWSER", None)
+        env["AIDEVOPS_PLAYWRIGHT_MODULE"] = str(module_path)
+        env["AIDEVOPS_SETTINGS_FILE"] = str(settings_path)
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.fail("node binary not found on PATH")
+        result = subprocess.run(  # nosec B603 -- fixed local script and synthetic test fixture
+            [node_bin, str(PLAYWRIGHT_CONTRAST), "https://example.invalid", "--format", "summary"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        recorded = json.loads(launch_record.read_text(encoding="utf-8"))
+        self.assertEqual(recorded.get("executablePath"), str(fake_browser))
 
 
 if __name__ == "__main__":

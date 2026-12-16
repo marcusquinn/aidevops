@@ -459,11 +459,50 @@ run_browser_tests() {
 	return 0
 }
 
+test_persisted_browser_setting_resolution() {
+	local dir="$JOURNEY_TEST_TEMP_DIR"
+	local fake_browser="${dir}/fake-chrome"
+	local settings_file="${dir}/settings.json"
+	local launch_record="${dir}/launch-executable.txt"
+	local fake_module="${dir}/fake-playwright.mjs"
+	local journey_file="${dir}/settings-journey.json"
+	local env_ok='"credentials":{"usernameEnv":"QA_USER","passwordEnv":"QA_PASSWORD"},"login":{"path":"/login","method":"POST","successPath":"/home","usernameSelector":"#user","passwordSelector":"#password","submitSelector":"button"},"logout":{"path":"/logout","method":"POST"}'
+	printf '#!/bin/sh\nexit 0\n' >"$fake_browser"
+	chmod 0755 "$fake_browser"
+	printf '{"browser":{"playwright_executable":"%s"}}\n' "$fake_browser" >"$settings_file"
+	printf '{"version":1,"environments":{"test":{"origin":"http://127.0.0.1:1",%s}},"steps":[{"type":"visible","selector":"body"}]}\n' "$env_ok" >"$journey_file"
+	cat >"$fake_module" <<EOF
+import { writeFileSync } from 'node:fs';
+export const chromium = {
+  launch: async (opts) => {
+    writeFileSync('${launch_record}', opts?.executablePath || '');
+    throw new Error('probe-stop');
+  },
+};
+EOF
+	env -u AIDEVOPS_PLAYWRIGHT_EXECUTABLE -u AIDEVOPS_PLAYWRIGHT_BROWSER \
+		AIDEVOPS_PLAYWRIGHT_MODULE="$fake_module" \
+		AIDEVOPS_SETTINGS_FILE="$settings_file" \
+		QA_USER=u QA_PASSWORD=p \
+		node "$RUNNER" "$journey_file" test >/dev/null 2>&1 || true
+	local recorded=""
+	if [[ -f "$launch_record" ]]; then
+		recorded=$(cat "$launch_record")
+	fi
+	if [[ "$recorded" == "$fake_browser" ]]; then
+		pass "journey runner honours persisted browser.playwright_executable without env var"
+	else
+		fail "journey runner honours persisted browser.playwright_executable without env var" "expected=${fake_browser} got=${recorded}"
+	fi
+	return 0
+}
+
 main() {
 	JOURNEY_TEST_TEMP_DIR=$(mktemp -d)
 	trap cleanup EXIT
 	run_validation_tests
 	test_layout_validation
+	test_persisted_browser_setting_resolution
 	run_browser_tests
 	printf 'Results: %s passed, %s failed, %s skipped\n' "$TESTS_PASSED" "$TESTS_FAILED" "$TESTS_SKIPPED"
 	if [[ "$TESTS_FAILED" -eq 0 ]]; then

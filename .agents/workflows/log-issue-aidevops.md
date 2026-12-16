@@ -146,17 +146,18 @@ If duplicates found, present them and ask: add comment to existing / create new 
 
 ### Step 3.5: Customization Routing
 
-Before filing, check whether this is a customization need rather than a framework issue:
+Before filing, check whether this is a local setting or customization need rather than a framework issue:
 
 | User says | Likely route |
 |-----------|-------------|
+| "I want aidevops to use browser/tool/model X" | Check `settings-helper.sh list` / `reference/settings.md` (e.g. `browser.playwright_executable`) before filing |
 | "My script edits get overwritten" | Customization — use `~/.aidevops/agents/custom/scripts/` |
 | "I want X to behave differently" | Customization — create a wrapper in `custom/` |
 | "I added an agent but it disappeared" | Customization — use `custom/` or `draft/` (root agents are overwritten) |
-| "This script is broken for everyone" | Bug — file an issue |
+| "This script is broken for everyone" | Bug — verify callers (`rg <script-name> .agents/`) and file an issue |
 | "The framework should support X" | Enhancement — file an issue (maintainers assess fit) |
 
-If the need is customization, explain the `custom/` directory and link to `reference/customization.md`. Do not file an issue — **unless** the documented local customization path (`custom/`, `opencode.json`, `custom/configs/model-routing-table.json`) is itself clobbered or broken; in that case, file the bug against the broken override path rather than proposing hardcoded defaults in shared framework files.
+If the need is a supported setting or customization, configure it or explain `custom/` (`reference/customization.md`) and do not file an issue — **unless** the documented setting or local customization path (`settings.json`, `custom/`, `opencode.json`, `custom/configs/model-routing-table.json`) is itself clobbered, undocumented, or broken; in that case, file the bug against that broken override/guidance path rather than proposing hardcoded host defaults in shared framework files.
 
 ### Step 3.6: Performance and Causal Attribution Validation
 

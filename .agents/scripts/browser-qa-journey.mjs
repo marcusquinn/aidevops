@@ -136,10 +136,11 @@ async function runViewport(session, viewport) {
 
 async function launchBrowser() {
   const playwright = await loadPlaywright(process.env.AIDEVOPS_PLAYWRIGHT_MODULE || null);
-  const executablePath = process.env.AIDEVOPS_PLAYWRIGHT_EXECUTABLE?.trim()
-    ? resolvePlaywrightBrowserExecutable(playwright)
-    : undefined;
-  return playwright.chromium.launch({ headless: true, executablePath });
+  const executablePath = resolvePlaywrightBrowserExecutable(playwright);
+  return playwright.chromium.launch({
+    headless: true,
+    ...(executablePath ? { executablePath } : {}),
+  });
 }
 
 async function runJourney(journey) {

@@ -222,9 +222,8 @@ async function main() {
   try {
     const runtime = await loadPlaywright();
     const launchOptions = { headless: true, args: ['--no-sandbox', '--disable-gpu'] };
-    if (process.env.AIDEVOPS_PLAYWRIGHT_EXECUTABLE?.trim()) {
-      launchOptions.executablePath = resolvePlaywrightBrowserExecutable(runtime);
-    }
+    const executablePath = resolvePlaywrightBrowserExecutable(runtime);
+    if (executablePath) launchOptions.executablePath = executablePath;
     browser = await runtime.chromium.launch(launchOptions);
     const viewports = { desktop: { width: 1440, height: 900 }, tablet: { width: 768, height: 1024 }, mobile: { width: 375, height: 812 } };
     const context = await browser.newContext({ viewport: viewports[options.viewport] });
