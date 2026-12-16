@@ -144,6 +144,9 @@ dispatch_comment_thread_begin() {
 	dispatch_comment_thread_end
 	[[ -n "$repo_slug" && "$issue_number" =~ ^[0-9]+$ ]] || return 1
 	mkdir -p "$base" 2>/dev/null || return 1
+	# A stage killed mid-attempt cannot run _end; sweep its stale snapshots.
+	find "$base" -maxdepth 1 -type d -name "${_DCT_DIR_PREFIX}*" -mmin +60 \
+		-exec rm -rf {} + 2>/dev/null || true
 	dir=$(umask 077 && mktemp -d "${base}/${_DCT_DIR_PREFIX}XXXXXX" 2>/dev/null) || return 1
 	now=$(date -u +%s 2>/dev/null) || now=0
 	[[ "$now" =~ ^[0-9]+$ && "$now" -gt 0 ]] || {
