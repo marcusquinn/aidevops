@@ -138,6 +138,37 @@ else
 	fail "gitlocks preview hid the young pack temporary: $locks"
 fi
 
+# GH#43102: opt-in efficiency report is read-only, bounded and off by default.
+mkdir -p "${ROOT}/stub"
+printf '#!/usr/bin/env bash\ntouch "%s/probe-ran"\nsleep 5\n' "$ROOT" >"${ROOT}/stub/hot.sh"
+export STORAGE_CLEANUP_HOTSPOTS_HELPER="${ROOT}/stub/hot.sh"
+export STORAGE_CLEANUP_EFFICIENCY_TIMEOUT=1
+default_out=$(bash "$HELPER" report 2>&1) || fail "default report failed"
+if [[ ! -e "${ROOT}/probe-ran" && "$default_out" != *"efficiency findings"* && "$default_out" == *"report --efficiency"* ]]; then
+	pass "default report runs no efficiency probe and shows the hint"
+else
+	fail "default report ran a probe or lacks hint"
+fi
+eff_out=$(bash "$HELPER" report --efficiency 2>&1) || fail "efficiency report failed: $eff_out"
+if [[ "$eff_out" == *"efficiency findings (opt-in, read-only"* && "$eff_out" == *"CPU: unknown (sample failed or timed out"* &&
+	"$eff_out" == *"Unknown:"* && "${eff_out%%aidevops efficiency findings*}" == "$default_out"* ]]; then
+	pass "efficiency report keeps storage rows and reports a timed-out probe as unknown"
+else
+	fail "efficiency output unexpected: $eff_out"
+fi
+export STORAGE_CLEANUP_HOTSPOTS_HELPER="${ROOT}/stub/missing.sh"
+missing_out=$(bash "$HELPER" status --efficiency 2>&1) || true
+if [[ "$missing_out" == *"CPU: unknown (hotspot helper"* ]]; then
+	pass "missing hotspot helper yields visible unknown"
+else
+	fail "missing helper not reported"
+fi
+for bad in "report --efficiency --apply" "all --efficiency" "tmp --efficiency" "diagnose --efficiency"; do
+	# shellcheck disable=SC2086
+	if bash "$HELPER" $bad >/dev/null 2>&1; then fail "accepted: $bad"; else pass "rejected: $bad"; fi
+done
+unset STORAGE_CLEANUP_HOTSPOTS_HELPER STORAGE_CLEANUP_EFFICIENCY_TIMEOUT
+
 if [[ "$FAILURES" -eq 0 ]]; then
 	printf 'All storage legacy-base checks passed\n'
 	exit 0

@@ -214,6 +214,8 @@ Machine, backup, sync, Spotlight, external media, and indexing state before
 calling an assertion stale. Route exclusion design to
 `/optimise-macos-indexing-backups`.
 
+To prevent repeated work before reclaiming space, use `aidevops cleanup report --efficiency` (opt-in, read-only) and `/optimise-cpu`; these route to analysis only and do not alter this tool's audit/plan-only contract.
+
 ## Classification
 
 Assign one primary category with confidence, evidence, capability impact,

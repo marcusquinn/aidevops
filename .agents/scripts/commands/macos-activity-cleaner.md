@@ -45,3 +45,4 @@ For TCC or host-app access gaps, use `/local-permissions-check`. For Spotlight,
 Time Machine, or backup exclusions, use `/optimise-macos-indexing-backups`.
 For local snapshots holding purgeable space, see the `snapshots` row of
 `aidevops cleanup report` and `reference/storage-lifecycle-store-policies.md`.
+For recurring generated-file growth, run the read-only `aidevops cleanup report --efficiency` and follow `/optimise-cpu` and `/optimise-macos-indexing-backups`; neither changes this audit/plan-only contract.
