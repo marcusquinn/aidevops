@@ -655,6 +655,7 @@ _prrts_reconcile_existing_worktree_head() {
 		return 0
 	fi
 	if ! git -C "$worktree_path" merge-base --is-ancestor "$actual_head" "$head_oid" >/dev/null 2>&1; then
+		PRRTS_WORKTREE_FAILURE_BLOCKED_BY="$PRRTS_BLOCKED_BY_CODE"
 		PRRTS_WORKTREE_FAILURE_REASON="existing_review_worktree_diverged"
 		_prrts_log "dispatch: ${repo_slug}#${pr_number} skipped — existing review worktree cannot fast-forward to verified PR head"
 		return 1

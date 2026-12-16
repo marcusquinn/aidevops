@@ -398,12 +398,16 @@ _prrts_should_dispatch() {
 			_prrts_log "dispatch: ${repo_slug}#${pr_number} skipped on this runner — local launch failure ${blocker_reason}; other runners may continue"
 			return "$PRRTS_RC_DISPATCH_DEFERRED"
 		else
+			# shellcheck disable=SC2034
+			[[ -z "$blocker_reason" ]] || PRRTS_WORKTREE_FAILURE_REASON="$blocker_reason"
 			_prrts_log "dispatch: ${repo_slug}#${pr_number} skipped — analysis complete and blocked by ${blocked_by:-decision}; maintainer attention pending"
 			return "$PRRTS_RC_MAINTAINER_ATTENTION"
 		fi
 	fi
 	age_seconds=$((now_epoch - dispatched_at))
 	if [[ "$maintainer_gate_outcome" == "$PRRTS_BOOL_TRUE" ]]; then
+		# shellcheck disable=SC2034
+		[[ -z "$outcome_reason" ]] || PRRTS_WORKTREE_FAILURE_REASON="$outcome_reason"
 		_prrts_log "dispatch: ${repo_slug}#${pr_number} skipped — typed maintainer gate outcome=${outcome_reason} requires human action"
 		return "$PRRTS_RC_MAINTAINER_ATTENTION"
 	fi

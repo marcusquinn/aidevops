@@ -426,12 +426,15 @@ test_dispatch_rejects_diverged_existing_worktree_reconcile() {
 	printf '%s\t%s\t%s\n' "$existing_path" 'feature/review' "$TEST_HEAD_OID_2" >"$GIT_WORKTREE_REGISTRY"
 	$SCANNER dispatch owner/repo "${TEST_ROOT}/repo"
 	local state_file="${AIDEVOPS_PR_REVIEW_THREAD_RESPONSE_STATE_DIR}/owner-repo-1.state"
-	if [[ ! -s "$HEADLESS_LOG" ]] &&
-		grep -q '^blocker_reason=existing_review_worktree_diverged$' "$state_file" 2>/dev/null; then
-		print_result "dispatch rejects a diverged existing review worktree" 0
+	local outcome_file="${AIDEVOPS_PR_REVIEW_THREAD_RESPONSE_STATE_DIR}/owner-repo-1.outcome"
+	if [[ ! -s "$HEADLESS_LOG" && ! -f "$outcome_file" ]] &&
+		grep -q '^blocker_reason=existing_review_worktree_diverged$' "$state_file" 2>/dev/null &&
+		grep -q '^blocked_by=code$' "$state_file" 2>/dev/null &&
+		grep -q '^maintainer_attention=true$' "$state_file" 2>/dev/null; then
+		print_result "dispatch rejects a diverged existing review worktree as code with maintainer attention" 0
 	else
-		print_result "dispatch rejects a diverged existing review worktree" 1 \
-			"state=$(tr '\n' ';' <"$state_file" 2>/dev/null || printf '')"
+		print_result "dispatch rejects a diverged existing review worktree as code with maintainer attention" 1 \
+			"state=$(tr '\n' ';' <"$state_file" 2>/dev/null || printf ''), outcome=$(tr '\n' ';' <"$outcome_file" 2>/dev/null || printf '')"
 	fi
 	teardown_test_env
 	return 0
