@@ -830,16 +830,29 @@ workflows do not require a local GPU; local models, media generation, creative
 apps, simulators, and voice pipelines carry their own optional hardware or
 licence requirements.
 
-- **Full support:** macOS 12+ (primary development platform, `launchd`), Ubuntu
-  22.04+, Debian 11+, Fedora 38+, Arch Linux, and Windows via WSL2 (`systemd` /
-  `cron`). Native Windows has limited support; use WSL2 for full capabilities.
+- **Supported host platforms:** macOS 12+ (primary development platform,
+  `launchd`), Ubuntu 22.04+, Debian 11+, Fedora 38+, Arch Linux (including
+  **Omarchy** on supported hardware), and Windows via WSL2 (`systemd` / `cron`).
+  Tools resolve through `PATH` without hardcoded `/usr/bin` roots (compatible
+  with non-FHS environments such as NixOS). Native Windows has limited support;
+  use WSL2 for full capabilities.
+- **Recommended OS starting points:** For local Linux desktops and laptops on
+  supported hardware, aidevops recommends **Omarchy** (Arch-based, opinionated
+  developer desktop; verify hardware/drivers and rolling-release fit). For Linux
+  servers, containers, and reproducible environments, our preferred flavours are
+  **Rocky Linux** (general-purpose VPS and bare metal), **Alpine Linux**
+  (minimal containers and musl/static appliance workloads), and **NixOS**
+  (reproducible dev, CI, and shared team hosts — plus Ubuntu where a platform
+  such as Cloudron requires it). See [OS selection](.agents/reference/os-selection.md)
+  for full trade-offs and vendor constraints.
 - **Runtime dependencies:** Published CLI requires Node.js 20+ (Bun is not
   required for end users; Bun is used for OpenCode plugin development). Setup
   discovers common CLI tools such as `git`, `curl`, `jq`, `fd`, and `ripgrep` and
   installs optional tools only through documented consent-aware paths.
 
-Check [platform support](.agents/reference/platform-support.md) before relying on
-OS-specific tooling.
+Check [platform support](.agents/reference/platform-support.md) and
+[OS selection](.agents/reference/os-selection.md) before relying on OS-specific
+tooling.
 
 ## Development and Verification
 
@@ -880,6 +893,8 @@ release scope require it, and bind remote evidence to the exact PR head.
 - [Agent Routing](.agents/reference/agent-routing.md)
 - [Runtime Launchers](.agents/tools/ai-assistants/runtime-launchers.md)
 - [Session Bus](.agents/reference/session-bus.md)
+- [Platform Support](.agents/reference/platform-support.md)
+- [OS Selection](.agents/reference/os-selection.md)
 - [Git Workflow](.agents/workflows/git-workflow.md)
 - [Security](.agents/aidevops/security.md)
 - [Browser Automation](.agents/tools/browser/browser-automation.md)
