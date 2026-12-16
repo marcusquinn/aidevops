@@ -18,6 +18,7 @@ from .enrollment import GenerationEnrollment
 from .cleanup_plan import prepare_cleanup
 from .cli_errors import error_details as _error_details
 from .launch import initialize_or_open
+from .owner_bridge import NOT_ENROLLED, unenrolled_optional_owner
 from .runtime import adapter_for, require_ready
 from .storage import DEFAULT_MAX_EVENTS, MAX_EVENT_BYTES, LifecycleRegistry, StoreConflict
 from .upgrade import upgrade_registry
@@ -268,13 +269,12 @@ def _worktree_operation(store: LifecycleRegistry, args: argparse.Namespace) -> M
             args.pid, args.session_id,
         )
     if args.operation in {"admit-session", "relinquish-session"}:
-        from .session import admit_session, relinquish_session
+        from .owner_bridge import session_operation
 
-        if args.operation == "admit-session":
-            return _contended(args.operation, lambda: admit_session(
-                store, args.path, args.pid, args.session_id, if_enrolled=args.if_enrolled,
-            ))
-        return relinquish_session(store, args.path, args.pid, args.session_id)
+        operation = session_operation(args)
+        return _contended(args.operation, lambda: operation(
+            store, args.path, args.pid, args.session_id,
+        ))
     if args.operation == "preserve-wip":
         from .wip_capture import preserve_wip
 
@@ -347,24 +347,6 @@ def execute_operation(store: LifecycleRegistry, args: argparse.Namespace) -> Map
     return reconcile(store, args.limit) if args.operation == "reconcile" else store.summary()
 
 
-def _unenrolled_optional_owner(args: argparse.Namespace) -> bool:
-    """GH#43068: optional owner calls on an unenrolled tree never open the store.
-
-    Checked before the store is opened so legacy trees, plain directories and
-    hosts without lifecycle state stay untouched. A marked tree always reaches
-    the store, where a missing or foreign registry refuses (fail closed).
-    """
-    if args.operation not in ("admit-session", "relinquish-session"):
-        return False
-    if not getattr(args, "if_enrolled", False):
-        return False
-    if getattr(args, "initialize", False):
-        raise ValueError("if-enrolled-cannot-initialize")
-    from .enrollment import marker_present
-
-    return not marker_present(args.path)
-
-
 def main() -> int:
     args = argument_parser().parse_args()
     result: Mapping[str, object]
@@ -374,9 +356,7 @@ def main() -> int:
             result = LifecycleRegistry.initialize(args.state_dir, max_events=args.max_events).summary()
         elif args.operation == "upgrade":
             result = upgrade_registry(LifecycleRegistry(args.state_dir), args.backup_dir)
-        elif _unenrolled_optional_owner(args):
-            from .session import NOT_ENROLLED
-
+        elif unenrolled_optional_owner(args):
             result = dict(NOT_ENROLLED)
         elif args.operation in ("reuse-status", "attribution"):
             from .attribution import read_only_output

@@ -132,27 +132,6 @@ def _publish(directory: Path, value: dict) -> None:
         os.close(descriptor)
 
 
-def marker_present(path: Path, timeout: float = 10) -> bool:
-    """Whether a linked worktree carries an enrollment marker; never enrolls.
-
-    GH#43068: optional owner admission (``admit-session --if-enrolled``) must
-    leave unenrolled legacy trees and non-Git paths untouched. Anything that
-    enrollment itself would refuse (no linked ``.git`` file, no resolvable or
-    trustworthy admin directory) cannot carry a valid marker, so it reports
-    absent. A missing Git executable or a slow Git probe propagates: the
-    caller must not guess.
-    """
-    try:
-        directory = _git_directory(path, timeout)
-    except ValueError as error:
-        if str(error) == "git-executable-unavailable":
-            raise
-        return False
-    except (OSError, subprocess.CalledProcessError):
-        return False
-    return os.path.lexists(directory / MARKER)
-
-
 class GenerationEnrollment:
     def __init__(self, store: LifecycleRegistry):
         self.store = store

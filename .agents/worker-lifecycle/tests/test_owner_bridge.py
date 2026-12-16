@@ -18,8 +18,9 @@ from uuid import uuid4
 
 from worker_lifecycle.admission import AdmissionClosed, AdmissionRegistry
 from worker_lifecycle.cleanup_plan import prepare_cleanup
-from worker_lifecycle.enrollment import GenerationEnrollment, marker_present
-from worker_lifecycle.session import admit_session
+from worker_lifecycle.enrollment import GenerationEnrollment
+from worker_lifecycle.owner_bridge import marker_present
+from worker_lifecycle.session import admit_enrolled_session, admit_session
 from worker_lifecycle.storage import LifecycleRegistry
 
 ENTRY = Path(__file__).resolve().parents[1] / "worker-registry.py"
@@ -203,7 +204,7 @@ class OwnerBridge(unittest.TestCase):
         with self.assertRaises(AdmissionClosed):
             generation = self.enrollment.inspect(self.tree)
             AdmissionRegistry(self.store).close_generation(str(uuid4()), generation)
-            admit_session(self.store, self.tree, os.getpid(), "late", if_enrolled=True)
+            admit_enrolled_session(self.store, self.tree, os.getpid(), "late")
 
     def test_caller_release_relinquishes_its_bridge_admitted_run(self):
         """Steerage: a finished owner's release makes the tree purgeable at once."""
