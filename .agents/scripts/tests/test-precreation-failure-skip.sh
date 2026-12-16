@@ -2053,6 +2053,79 @@ else
 	fail "sealed retirement ignores gitignored Python/uv artifacts (GH#42650)"
 fi
 
+test_sealed_nested_trash_verified_relocation() (
+	local root="" repo_slug="owner/repo"
+	root=$(mktemp -d) || return 1
+	trap 'rm -rf "$root"' EXIT
+	root=$(cd "$root" && pwd -P) || return 1
+	local base="$root/base" recovery="$root/recovery"
+	mkdir -p "$root/bin" "$base/repo" && mkdir -m 700 "$recovery" || return 1
+	local SCRIPT_DIR="$root/bin" LOGFILE="$root/pulse.log"
+	local PATH="$SCRIPT_DIR:$PATH"
+	export PATH SEALED_NT_CALLS="$root/calls.log" AIDEVOPS_WORKTREE_BASE_DIR="$base" AIDEVOPS_NESTED_TRASH_RECOVERY_DIR="$recovery"
+	: >"$LOGFILE"
+	: >"$SEALED_NT_CALLS"
+	git() { command -p git "$@"; return $?; }
+	cat >"$SCRIPT_DIR/gh" <<'NT_SEALED_GH'
+#!/usr/bin/env bash
+case "$*" in
+"api repos/owner/repo") printf '%s\n' '{"fork":false}' ;;
+"api --paginate --slurp repos/owner/repo/pulls?state=open&per_page=100") printf '[[]]\n' ;;
+*) exit 1 ;;
+esac
+NT_SEALED_GH
+	cat >"$SCRIPT_DIR/worktree-helper.sh" <<'NT_SEALED_HELPER'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >>"$SEALED_NT_CALLS"
+command -p git -C "$2" worktree remove --force "$2" || exit 1
+printf '{"status":"retired"}\n'
+NT_SEALED_HELPER
+	chmod +x "$SCRIPT_DIR/gh" "$SCRIPT_DIR/worktree-helper.sh"
+	source "${SCRIPTS_DIR}/pulse-dispatch-sealed-worktree.sh"
+	_DLW_SYSTEMD_MODULE_DIR="$SCRIPTS_DIR"
+	# Only unquoted paths below a nested trash entry are named; naming is not verification.
+	[[ "$(_dlw_nested_trash_entry '?? .reclaim-trash/x.0123456789ab/a/b')" == x.0123456789ab ]] || return 1
+	_dlw_nested_trash_entry '?? .reclaim-trash/' && return 1
+	_dlw_nested_trash_entry ' M .reclaim-trash/x/a' && return 1
+	_dlw_nested_trash_entry '?? "\303.reclaim-trash/x"' && return 1
+	_dlw_is_ignored_runtime_artifact '?? .reclaim-trash/x.0123456789ab/a' && return 1
+	local -x GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.invalid GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.invalid
+	git -C "$base/repo" init -q && git -C "$base/repo" commit -q --allow-empty -m initial || return 1
+	local head_sha="" entry=""
+	head_sha=$(git -C "$base/repo" rev-parse HEAD) || return 1
+	git -C "$base/repo" update-ref refs/remotes/origin/main "$head_sha" || return 1
+	git -C "$base/repo" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main || return 1
+	git -C "$base/repo" worktree add -q -b feature/auto-gh43111 "$base/outer" "$head_sha" || return 1
+	# Legacy (pre-GH#43004) placement: a nested tree renamed into the outer tree.
+	git -C "$base/repo" worktree add -q --detach "$base/outer/sub" "$head_sha" || return 1
+	printf 'unfinished\n' >"$base/outer/sub/work.txt"
+	mkdir -m 700 "$base/outer/.reclaim-trash" || return 1
+	entry="$base/outer/.reclaim-trash/sub.0123456789ab"
+	mv "$base/outer/sub" "$entry" || return 1
+	# Unverified: its Git administration still exists, so it holds as dirty.
+	_dlw_retire_empty_sealed "$base/outer" feature/auto-gh43111 "$repo_slug" && return 1
+	[[ "$_DLW_SEALED_REASON" == dirty && -f "$entry/work.txt" && ! -s "$SEALED_NT_CALLS" ]] || return 1
+	grep -q 'reason=nested_trash_unverified refusal=nested-git-link-not-stale' "$LOGFILE" || return 1
+	# Other untracked work beside verified trash also stays dirty, untouched.
+	git -C "$base/repo" worktree prune || return 1
+	printf 'valuable\n' >"$base/outer/untracked"
+	_dlw_retire_empty_sealed "$base/outer" feature/auto-gh43111 "$repo_slug" && return 1
+	[[ "$_DLW_SEALED_REASON" == dirty && -f "$entry/work.txt" && ! -s "$SEALED_NT_CALLS" ]] || return 1
+	rm "$base/outer/untracked"
+	# Verified retired payload: relocated (never deleted), then the tree retires.
+	_dlw_retire_empty_sealed "$base/outer" feature/auto-gh43111 "$repo_slug" || return 1
+	[[ ! -d "$base/outer" && "$(tr '\n' ' ' <"$SEALED_NT_CALLS")" == 'remove ' ]] || return 1
+	local saved=("$recovery"/nested-*/sub.0123456789ab/work.txt)
+	[[ -f "${saved[0]}" && "$(cat "${saved[0]}")" == unfinished ]] || return 1
+	grep -q 'reason=nested_trash_relocated relocated=1' "$LOGFILE" || return 1
+	return 0
+)
+if test_sealed_nested_trash_verified_relocation; then
+	pass "sealed retirement relocates verified pre-GH#43004 nested trash and holds unverified entries as dirty (GH#43111)"
+else
+	fail "sealed retirement nested trash verification (GH#43111)"
+fi
+
 # =============================================================================
 # Summary
 # =============================================================================
