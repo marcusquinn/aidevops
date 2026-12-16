@@ -8,10 +8,10 @@
 **[aidevops.sh](https://aidevops.sh)** is a free, open-source AI DevOps
 framework and multi-harness operating layer — shipping a native
 [OpenCode](https://opencode.ai/) plugin alongside first-class integrations for
-Google Antigravity, Claude Code, Codex CLI, Cursor, Gemini CLI, and 10+ other
-AI coding harnesses. It carries work from intent to a verified outcome across
-software development, infrastructure, security, business, marketing, SEO/GEO,
-research, and creative production.
+Google Antigravity, Claude Code, Codex CLI, Grok Build (formerly Cursor),
+Gemini CLI, and 10+ other AI coding harnesses. It carries work from intent to a
+verified outcome across software development, infrastructure, security, business,
+marketing, SEO/GEO, research, and creative production.
 
 AI coding assistants generate diffs and plans quickly, yet shipping reliable
 work still stalls in the gap between a plausible answer and work that is
@@ -84,7 +84,7 @@ repositories, and domains.
 
 | Dimension | Typical AI coding harness | AI DevOps (`aidevops`) |
 |---|---|---|
-| **Harness lock-in** | Rules, prompts, and hooks belong to one client and break when you switch tools | Shared operating layer across OpenCode, Antigravity, Claude Code, Codex CLI, Cursor, Gemini CLI, and 10+ runtimes |
+| **Harness lock-in** | Rules, prompts, and hooks belong to one client and break when you switch tools | Shared operating layer across OpenCode, Antigravity, Claude Code, Codex CLI, Grok Build (formerly Cursor), Devin Desktop (formerly Windsurf), Gemini CLI, and 10+ runtimes |
 | **Where work lives** | Plans, context, and decisions stay trapped in chat history or one issue tracker | Repository-owned `TODO.md`, `todo/`, `_knowledge/`, `DESIGN.md`, and cross-session memory; GitHub, GitLab, Gitea, and Forgejo remain linked execution surfaces |
 | **Judgment vs guardrails** | Prompts ask models to remember safety rules, or brittle scripts hardcode open-ended decisions | Models own prioritization, diagnosis, and trade-offs; deterministic hooks and helpers enforce worktree isolation, exact-head CI, secret hygiene, and signed releases |
 | **Parallel Git safety** | Agents edit the main checkout directly and overwrite parallel sessions | Every interactive task and headless worker gets a linked worktree; canonical branches stay protected |
@@ -145,14 +145,14 @@ Launch your preferred terminal harness with the **Build+** coordinator:
 
 ```bash
 aidevops opencode       # Recommended — full native plugin, MCP filtering, and session bus
-aidevops antigravity    # Google Antigravity CLI (or open Antigravity App directly)
+aidevops agy            # Google Antigravity CLI (alias: aidevops antigravity; or open Antigravity App)
 aidevops claude         # Claude Code with Build+ guidance and safety hooks
 aidevops codex          # Codex CLI with Build+ guidance and native skills
 ```
 
-If you use **Antigravity App**, **Cursor**, or **Windsurf**, open your project
-folder in the app directly — setup has already registered aidevops in your user
-config.
+If you use **Antigravity App**, **Grok Build** (formerly Cursor), or **Devin
+Desktop** (formerly Windsurf), open your project folder in the app directly —
+setup has already registered aidevops in your user config.
 
 #### 3. Run `/onboarding` and describe your first outcome
 
@@ -191,7 +191,7 @@ opencode auth login                          # choose "OpenCode Go" or "NanoGPT"
 aidevops model-accounts-pool add anthropic   # Claude Pro/Max
 aidevops model-accounts-pool add openai      # ChatGPT Plus/Pro
 aidevops model-accounts-pool add google      # Google AI Pro/Ultra/Workspace
-aidevops model-accounts-pool add cursor      # Cursor Pro
+aidevops model-accounts-pool add cursor      # Grok Build (formerly Cursor) Pro
 
 aidevops model-accounts-pool status          # pool health
 aidevops model-accounts-pool check           # live token test
@@ -282,7 +282,7 @@ or `--native` immediately after the runtime name to pass through untouched.
 | Harness | Launch / Entry | What aidevops wires automatically | Notes & Guide |
 |---|---|---|---|
 | **OpenCode** (Primary / Recommended) | `aidevops opencode` (or `oc`), Desktop, Rune, extensions | Native `.opencode/` plugin, per-agent MCP filtering, compaction plugin, per-session DB isolation, managed background service, cross-session bus, headless worker dispatch | Defaults to OpenCode 2 (`opencode2`) alongside OpenCode 1 (`opencode`) as rollback; avoid `brew install opencode` (overwrites V1 rollback). [OpenCode](.agents/tools/opencode/opencode.md) · [Managed service](.agents/reference/opencode-service.md) |
-| **Google Antigravity** (`agy` CLI & App) | `aidevops antigravity` (or `agy`), Antigravity App | Native plugin (`~/.gemini/config/plugins/aidevops/`): always-on & contextual rules, `aidevops-build-plus` main agent + specialist subagents, explicit `/aidevops:aidevops-*` skills, `SessionStart`/`PreInvocation`/`PreToolUse`/`Stop` safety hooks, shared `aidevops sessions` bus with OpenCode (plus optional wake-relay sidecar & `aidevops agy-serve`), optional headless worker fallback (`--runtime agy`) | Auto-reconciled by `aidevops update` whenever `agy` or `~/.gemini/config` exists. [Antigravity guide](.agents/tools/ai-assistants/antigravity.md) |
+| **Google Antigravity** (`agy` CLI & App) | `aidevops agy` (or `antigravity`), Antigravity App | Native plugin (`~/.gemini/config/plugins/aidevops/`): always-on & contextual rules, `aidevops-build-plus` main agent + specialist subagents, explicit `/aidevops:aidevops-*` skills, `SessionStart`/`PreInvocation`/`PreToolUse`/`Stop` safety hooks, shared `aidevops sessions` bus with OpenCode (plus optional wake-relay sidecar & `aidevops agy-serve`), optional headless worker fallback (`--runtime agy`) | Auto-reconciled by `aidevops update` whenever `agy` or `~/.gemini/config` exists. [Antigravity guide](.agents/tools/ai-assistants/antigravity.md) |
 | **Claude Code** | `aidevops claude` (or `claude-code`) | `AGENTS.md` autodiscovery, slash commands (`~/.claude/commands/`), `git_safety_guard.py` and complexity hooks, companion headless execution (`claude -p`) | Preserves personal settings; works interactively or as a companion runner. [Claude Code guide](.agents/tools/ai-assistants/claude-code.md) |
 | **Codex CLI** | `aidevops codex` | Managed `$CODEX_HOME/AGENTS.md` block, native `$aidevops-*` skills (`~/.agents/skills/`), legacy `/prompts:aidevops-*` prompts, `SessionStart` & `PreToolUse` safety hooks | Open `/hooks` once inside Codex to review and trust installed hooks. [Codex CLI guide](.agents/tools/ai-assistants/codex-cli.md) |
 
@@ -290,7 +290,7 @@ or `--native` immediately after the runtime name to pass through untouched.
 
 | Harness | Launcher command | Integration mechanism |
 |---|---|---|
-| **Cursor** | `aidevops cursor` | `~/.cursor/rules/aidevops.md`, commands, and repo `.cursorrules` pointer |
+| **Grok Build** (formerly Cursor) | `aidevops cursor` | `~/.cursor/rules/aidevops.md`, commands, and repo `.cursorrules` pointer |
 | **Gemini CLI** | `aidevops gemini` | `~/.gemini/AGENTS.md` and `--prompt-interactive` launcher |
 | **Droid (Factory)** | `aidevops droid` | `~/.factory/skills/aidevops.md` (retains configured interactive autonomy) |
 | **Continue** | `aidevops continue` (or `cn`) | `~/.continue/` rules and session `--rule` launcher |
@@ -300,7 +300,13 @@ or `--native` immediately after the runtime name to pass through untouched.
 | **Amp** | `aidevops amp` | Native `.agents/commands/` links (via `aidevops init`) and piped-input TUI launcher |
 | **Kimi CLI** | `aidevops kimi` | Generated YAML agent extending native `default` tools |
 | **Qwen Code** | `aidevops qwen` | `--prompt-interactive` launcher |
-| **Windsurf** | Editor only | Rules, `.windsurfrules` pointer, and `.windsurf/workflows/` symlink via `aidevops init` |
+| **Devin Desktop** (formerly Windsurf) | Editor only | Rules, `.windsurfrules` pointer, and `.windsurf/workflows/` symlink via `aidevops init` |
+
+Harnesses beyond the daily-tested core (OpenCode, Antigravity, Claude Code, and
+Codex CLI) are deployed through each tool's standard rules, skills, or CLI
+conventions; if a rebrand or upstream config change affects your harness, open
+a [GitHub issue](https://github.com/marcusquinn/aidevops/issues) so we can
+update the adapter.
 
 **Using another AGENTS.md-compatible tool?** Add one line to its global rules or
 system instructions:
