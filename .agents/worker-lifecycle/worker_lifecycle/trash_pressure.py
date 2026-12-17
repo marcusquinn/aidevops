@@ -21,6 +21,9 @@ from typing import Callable
 
 PRESSURE_GRACE_ENVIRONMENT = "AIDEVOPS_WORKTREE_TRASH_PRESSURE_GRACE_SECONDS"
 DEFAULT_PRESSURE_GRACE_SECONDS = 10800
+# GH#43165: while admission itself is blocked, the floor drops to this value.
+CRITICAL_FLOOR_ENVIRONMENT = "AIDEVOPS_WORKTREE_TRASH_CRITICAL_FLOOR_SECONDS"
+DEFAULT_CRITICAL_FLOOR_SECONDS = 1800
 # Exit code of the fixed probe while pressure holds; 0 means headroom restored.
 PROBE_PRESSURE_EXIT = 10
 
@@ -29,8 +32,11 @@ Probe = Callable[[], tuple["bool | None", str]]
 
 _PROBE_SCRIPT = (
     'source "$1" || exit 2; aidevops_worktree_reclaim_idle_mode "$2"; '
-    'printf "%s available_kb=%s\\n" "$AIDEVOPS_DISK_RECLAIM_PRESSURE_REASON" '
-    '"${AIDEVOPS_DISK_CAPACITY_AVAILABLE_KB:-unknown}"; '
+    'r="$AIDEVOPS_DISK_RECLAIM_PRESSURE_REASON"; b=0; '
+    '[[ "$AIDEVOPS_DISK_RECLAIM_IDLE_MODE" == pressure && "$r" != headroom-low '
+    '&& "$r" != "${_AIDEVOPS_DISK_REASON_SOFT_EXCEEDED:-quota-soft-exceeded}" ]] && b=1; '
+    'printf "%s available_kb=%s admission_blocked=%s\\n" "$r" '
+    '"${AIDEVOPS_DISK_CAPACITY_AVAILABLE_KB:-unknown}" "$b"; '
     '[[ "$AIDEVOPS_DISK_RECLAIM_IDLE_MODE" == pressure ]] && exit 10; '
     '[[ "$AIDEVOPS_DISK_RECLAIM_IDLE_MODE" == normal ]] && exit 0; exit 2')
 
@@ -41,6 +47,8 @@ class PressurePolicy:
 
     probe: Probe
     floor_seconds: int
+    # GH#43165: lower floor applied only while the probe reports admission blocked.
+    critical_floor_seconds: int | None = None
 
 
 def grace_from_environment() -> int:
@@ -50,6 +58,15 @@ def grace_from_environment() -> int:
     except ValueError:
         return DEFAULT_PRESSURE_GRACE_SECONDS
     return value if value >= 0 else DEFAULT_PRESSURE_GRACE_SECONDS
+
+
+def critical_floor_from_environment() -> int:
+    """The admission-blocked floor; an invalid value keeps the default."""
+    try:
+        value = int(os.environ.get(CRITICAL_FLOOR_ENVIRONMENT, ""))
+    except ValueError:
+        return DEFAULT_CRITICAL_FLOOR_SECONDS
+    return value if value >= 0 else DEFAULT_CRITICAL_FLOOR_SECONDS
 
 
 def capacity_probe(library: Path, base: Path) -> Probe:
@@ -72,12 +89,17 @@ def capacity_probe(library: Path, base: Path) -> Probe:
 
 
 def build_policy(library: Path | None, base: Path, floor_seconds: int | None,
-                 grace_seconds: int) -> PressurePolicy | None:
+                 grace_seconds: int,
+                 critical_floor_seconds: int | None = None) -> PressurePolicy | None:
     """A policy when a capacity library is given; the floor never exceeds the grace."""
     if library is None or not library.is_file():
         return None
     floor = grace_from_environment() if floor_seconds is None else max(floor_seconds, 0)
-    return PressurePolicy(capacity_probe(library.absolute(), base), min(floor, grace_seconds))
+    floor = min(floor, grace_seconds)
+    critical = (critical_floor_from_environment() if critical_floor_seconds is None
+                else max(critical_floor_seconds, 0))
+    return PressurePolicy(capacity_probe(library.absolute(), base), floor,
+                          min(critical, floor))
 
 
 def age_key(entry: Path) -> float:
@@ -91,6 +113,10 @@ def age_key(entry: Path) -> float:
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     """Register the reaper's pressure flags."""
+    parser.add_argument("--pressure-critical-floor-seconds", type=int, default=None,
+                        help="minimum entry age while dispatch admission is blocked "
+                             f"(default ${CRITICAL_FLOOR_ENVIRONMENT} or "
+                             f"{DEFAULT_CRITICAL_FLOOR_SECONDS})")
     parser.add_argument("--pressure-probe-lib", type=Path, default=None,
                         help="disk-capacity-lib.sh path; enables pressure-aware "
                              "oldest-first reaping of grace-held entries")
@@ -116,9 +142,14 @@ def reap_oldest_first(held: list[Path], policy: PressurePolicy, deadline: float 
         pressured, detail = policy.probe()
         if pressured is not True:
             break
-        outcome = reap_entry(entry, policy.floor_seconds, time.time())
+        blocked = "admission_blocked=1" in detail.split()
+        floor = policy.floor_seconds
+        if blocked and policy.critical_floor_seconds is not None:
+            floor = min(floor, policy.critical_floor_seconds)
+        outcome = reap_entry(entry, floor, time.time())
         if outcome in done:
             done[outcome] += 1
-            print(f"[trash-reaper] pressure reap {entry.name} {outcome}: {detail}",
+            print(f"[trash-reaper] pressure reap {entry.name} {outcome}: {detail} "
+                  f"pressure_floor_seconds={floor} admission_blocked={int(blocked)}",
                   file=sys.stderr)
     return done

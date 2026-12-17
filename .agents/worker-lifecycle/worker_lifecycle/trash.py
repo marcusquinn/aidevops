@@ -363,7 +363,8 @@ def main(argv: list[str] | None = None) -> int:
         os.nice(REAPER_NICENESS)
     base = arguments.base_dir.absolute()
     policy = build_policy(arguments.pressure_probe_lib, base,
-                          arguments.pressure_grace_seconds, grace)
+                          arguments.pressure_grace_seconds, grace,
+                          arguments.pressure_critical_floor_seconds)
     receipt = reap(base, budget_seconds=max(arguments.budget_seconds, 0),
                    grace_seconds=grace, pressure=policy)
     print(json.dumps(receipt))

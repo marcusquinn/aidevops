@@ -59,6 +59,23 @@ class PressureReapTest(unittest.TestCase):
         self.assertEqual(receipt["reaped"], 0)
         self.assertTrue(young.exists() and guarded.exists())
 
+    def test_critical_floor_only_when_admission_blocked(self) -> None:
+        # GH#43165: ctime is now, so critical floor 0 reaps only when blocked.
+        def probe_for(blocked: int):
+            def probe():
+                remaining = len(list(self.root.iterdir()))
+                return remaining > 0, f"remaining={remaining} admission_blocked={blocked}"
+            return probe
+        kept = _entry(self.root, "kept", 2000)
+        os.utime(kept, (time.time() - 2000,) * 2)
+        receipt = trash.reap(self.base, grace_seconds=172800,
+                             pressure=PressurePolicy(probe_for(0), 3600, 0))
+        self.assertEqual(receipt["reaped"], 0)
+        self.assertTrue(kept.exists())
+        receipt = trash.reap(self.base, grace_seconds=172800,
+                             pressure=PressurePolicy(probe_for(1), 3600, 0))
+        self.assertEqual(receipt["reaped"], 1)
+
     def test_no_probe_or_unmeasured_keeps_grace(self) -> None:
         kept = _entry(self.root, "kept", 10)
         trash.reap(self.base, grace_seconds=172800)
