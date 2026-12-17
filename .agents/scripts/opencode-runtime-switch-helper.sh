@@ -82,7 +82,9 @@ Commands:
   migrate-credentials [--provider ID] [--dry-run] [--yes]
                           Audit V1->V2 provider credential parity and migrate
                           opt-in V1 API keys via V2's loopback integration API
-  migrate-history [--dry-run] [--source PATH] [--limit N]
+  migrate-history [--dry-run] [--source PATH] [--limit N] [--interactive-only]
+                  [--exclude-title GLOB] [--since DATE] [--session ID]
+                  [--archive-automated]
                           Audit and import active V1 session history into the
                           isolated OpenCode 2 database via V2's session import API
   migrate-tabby-sessions <preview|apply|status|rollback> [--recovery-json FILE | --tabby-storage DIR]
@@ -236,7 +238,10 @@ _collect_backup_targets() {
 }
 
 _backup_target_count() {
-	[[ -n "$BACKUP_TARGETS" ]] || { printf '0\n'; return 0; }
+	[[ -n "$BACKUP_TARGETS" ]] || {
+		printf '0\n'
+		return 0
+	}
 	printf '%s\n' "$BACKUP_TARGETS" | grep -c .
 	return 0
 }
@@ -423,8 +428,15 @@ cmd_migrate_tabby() {
 			tabby_config="${arg#--tabby-config=}"
 			has_config=1
 			;;
-		-h | --help) _usage; return 0 ;;
-		*) printf 'Unknown option: %s\n' "$arg" >&2; _usage >&2; return 1 ;;
+		-h | --help)
+			_usage
+			return 0
+			;;
+		*)
+			printf 'Unknown option: %s\n' "$arg" >&2
+			_usage >&2
+			return 1
+			;;
 		esac
 	done
 	if [[ "$expect_config" -eq 1 ]] || [[ "$has_config" -eq 1 && -z "$tabby_config" ]]; then
@@ -492,29 +504,48 @@ cmd_migrate_mcp() {
 		--name) expect_opt="name" ;;
 		--name=*)
 			opt_val="${arg#--name=}"
-			[[ -n "$opt_val" ]] || { printf 'Option --name requires a non-empty value\n' >&2; return 1; }
+			[[ -n "$opt_val" ]] || {
+				printf 'Option --name requires a non-empty value\n' >&2
+				return 1
+			}
 			sub_args+=("--name" "$opt_val")
 			;;
 		--v1-config) expect_opt="v1-config" ;;
 		--v1-config=*)
 			opt_val="${arg#--v1-config=}"
-			[[ -n "$opt_val" ]] || { printf 'Option --v1-config requires a non-empty value\n' >&2; return 1; }
+			[[ -n "$opt_val" ]] || {
+				printf 'Option --v1-config requires a non-empty value\n' >&2
+				return 1
+			}
 			global_args+=("--v1-config" "$opt_val")
 			;;
 		--v2-config) expect_opt="v2-config" ;;
 		--v2-config=*)
 			opt_val="${arg#--v2-config=}"
-			[[ -n "$opt_val" ]] || { printf 'Option --v2-config requires a non-empty value\n' >&2; return 1; }
+			[[ -n "$opt_val" ]] || {
+				printf 'Option --v2-config requires a non-empty value\n' >&2
+				return 1
+			}
 			global_args+=("--v2-config" "$opt_val")
 			;;
 		--service-json) expect_opt="service-json" ;;
 		--service-json=*)
 			opt_val="${arg#--service-json=}"
-			[[ -n "$opt_val" ]] || { printf 'Option --service-json requires a non-empty value\n' >&2; return 1; }
+			[[ -n "$opt_val" ]] || {
+				printf 'Option --service-json requires a non-empty value\n' >&2
+				return 1
+			}
 			global_args+=("--service-json" "$opt_val")
 			;;
-		-h | --help) _usage; return 0 ;;
-		*) printf 'Unknown option: %s\n' "$arg" >&2; _usage >&2; return 1 ;;
+		-h | --help)
+			_usage
+			return 0
+			;;
+		*)
+			printf 'Unknown option: %s\n' "$arg" >&2
+			_usage >&2
+			return 1
+			;;
 		esac
 	done
 	if [[ -n "$expect_opt" ]]; then
@@ -589,8 +620,15 @@ cmd_migrate_credentials() {
 				global_args+=("$opt_name" "$opt_val")
 			fi
 			;;
-		-h | --help) _usage; return 0 ;;
-		*) printf 'Unknown option: %s\n' "$arg" >&2; _usage >&2; return 1 ;;
+		-h | --help)
+			_usage
+			return 0
+			;;
+		*)
+			printf 'Unknown option: %s\n' "$arg" >&2
+			_usage >&2
+			return 1
+			;;
 		esac
 	done
 	if [[ -n "$expect_opt" ]]; then
@@ -621,6 +659,20 @@ _v2_history_parity_status() {
 	return 0
 }
 
+_migrate_history_append_opt() {
+	local opt_name="$1"
+	local opt_val="$2"
+	case "$opt_name" in
+	--limit | --exclude-title | --since | --session)
+		_MH_SUB_ARGS+=("$opt_name" "$opt_val")
+		;;
+	*)
+		_MH_GLOBAL_ARGS+=("$opt_name" "$opt_val")
+		;;
+	esac
+	return 0
+}
+
 cmd_migrate_history() {
 	[[ -f "$HISTORY_MIGRATE_HELPER" ]] || {
 		printf 'History migration helper not found: %s\n' "$HISTORY_MIGRATE_HELPER" >&2
@@ -630,8 +682,8 @@ cmd_migrate_history() {
 		printf 'python3 is required for migrate-history.\n' >&2
 		return 1
 	}
-	local -a global_args=()
-	local -a sub_args=()
+	_MH_GLOBAL_ARGS=()
+	_MH_SUB_ARGS=()
 	local expect_opt="" arg="" opt_name="" opt_val=""
 	for arg in "$@"; do
 		if [[ -n "$expect_opt" ]]; then
@@ -639,41 +691,42 @@ cmd_migrate_history() {
 				printf 'Option --%s requires a non-empty value\n' "$expect_opt" >&2
 				return 1
 			fi
-			if [[ "$expect_opt" == limit ]]; then
-				sub_args+=("--${expect_opt}" "$arg")
-			else
-				global_args+=("--${expect_opt}" "$arg")
-			fi
+			_migrate_history_append_opt "--${expect_opt}" "$arg"
 			expect_opt=""
 			continue
 		fi
 		case "$arg" in
-		--dry-run) sub_args+=("$arg") ;;
-		--source | --v2-db | --state-file | --service-json | --limit)
+		--dry-run | --interactive-only | --archive-automated)
+			_MH_SUB_ARGS+=("$arg")
+			;;
+		--source | --v2-db | --state-file | --service-json | --limit | --exclude-title | --since | --session)
 			expect_opt="${arg#--}"
 			;;
-		--source=* | --v2-db=* | --state-file=* | --service-json=* | --limit=*)
+		--source=* | --v2-db=* | --state-file=* | --service-json=* | --limit=* | --exclude-title=* | --since=* | --session=*)
 			opt_name="${arg%%=*}"
 			opt_val="${arg#*=}"
 			if [[ -z "$opt_val" ]]; then
 				printf 'Option %s requires a non-empty value\n' "$opt_name" >&2
 				return 1
 			fi
-			if [[ "$opt_name" == --limit ]]; then
-				sub_args+=("$opt_name" "$opt_val")
-			else
-				global_args+=("$opt_name" "$opt_val")
-			fi
+			_migrate_history_append_opt "$opt_name" "$opt_val"
 			;;
-		-h | --help) _usage; return 0 ;;
-		*) printf 'Unknown option: %s\n' "$arg" >&2; _usage >&2; return 1 ;;
+		-h | --help)
+			_usage
+			return 0
+			;;
+		*)
+			printf 'Unknown option: %s\n' "$arg" >&2
+			_usage >&2
+			return 1
+			;;
 		esac
 	done
 	if [[ -n "$expect_opt" ]]; then
 		printf 'Missing value for --%s\n' "$expect_opt" >&2
 		return 1
 	fi
-	python3 "$HISTORY_MIGRATE_HELPER" ${global_args[@]+"${global_args[@]}"} migrate ${sub_args[@]+"${sub_args[@]}"}
+	python3 "$HISTORY_MIGRATE_HELPER" ${_MH_GLOBAL_ARGS[@]+"${_MH_GLOBAL_ARGS[@]}"} migrate ${_MH_SUB_ARGS[@]+"${_MH_SUB_ARGS[@]}"}
 	return $?
 }
 
@@ -1194,7 +1247,10 @@ _run_switch() {
 	local version="$1" installer="$2"
 	local in_use=1
 	trap '_on_signal' INT TERM HUP
-	_stop_service || { _report_failure "Stopping the managed OpenCode service failed" "$version" "$installer"; return 1; }
+	_stop_service || {
+		_report_failure "Stopping the managed OpenCode service failed" "$version" "$installer"
+		return 1
+	}
 	if _data_dirs_in_use; then in_use=0; else in_use=$?; fi
 	if [[ "$in_use" -eq 0 ]]; then
 		_report_failure "OpenCode still has a database open; close every OpenCode window and rerun" "$version" "$installer"
@@ -1205,16 +1261,31 @@ _run_switch() {
 		return 1
 	fi
 	_checkpoint
-	_backup_data_dirs || { _report_failure "Backing up OpenCode data failed" "$version" "$installer"; return 1; }
+	_backup_data_dirs || {
+		_report_failure "Backing up OpenCode data failed" "$version" "$installer"
+		return 1
+	}
 	_checkpoint
 	if [[ "$GLOBAL_PROFILE" == "v2" ]]; then
-		_remove_v2 || { _report_failure "Removing OpenCode 2 failed" "$version" "$installer"; return 1; }
+		_remove_v2 || {
+			_report_failure "Removing OpenCode 2 failed" "$version" "$installer"
+			return 1
+		}
 		_checkpoint
 	fi
-	_install_v1 "$version" "$installer" || { _report_failure "Installing OpenCode ${version} failed" "$version" "$installer"; return 1; }
+	_install_v1 "$version" "$installer" || {
+		_report_failure "Installing OpenCode ${version} failed" "$version" "$installer"
+		return 1
+	}
 	_checkpoint
-	_run_setup || { _report_failure "aidevops setup failed" "$version" "$installer"; return 1; }
-	_verify_stable || { _report_failure "Version check failed" "$version" "$installer"; return 1; }
+	_run_setup || {
+		_report_failure "aidevops setup failed" "$version" "$installer"
+		return 1
+	}
+	_verify_stable || {
+		_report_failure "Version check failed" "$version" "$installer"
+		return 1
+	}
 	_finish_success
 	return 0
 }
@@ -1239,8 +1310,15 @@ cmd_use_stable() {
 		case "$arg" in
 		--yes | -y) assume_yes=1 ;;
 		--dry-run) dry_run=1 ;;
-		-h | --help) _usage; return 0 ;;
-		*) printf 'Unknown option: %s\n' "$arg" >&2; _usage >&2; return 1 ;;
+		-h | --help)
+			_usage
+			return 0
+			;;
+		*)
+			printf 'Unknown option: %s\n' "$arg" >&2
+			_usage >&2
+			return 1
+			;;
 		esac
 	done
 	if [[ "$dry_run" != "1" ]]; then
@@ -1254,12 +1332,21 @@ cmd_use_stable() {
 	_preflight_refusals "$dry_run" || return 1
 	version=$(_profile_helper get v1 testedVersion || printf '%s' "$OPENCODE_PLUGIN_TESTED_VERSION")
 	_switch_supported "$version" || return 1
-	installer=$(_v1_installer) || { printf 'npm or bun is required to install OpenCode 1. Install Node.js first.\n' >&2; return 1; }
+	installer=$(_v1_installer) || {
+		printf 'npm or bun is required to install OpenCode 1. Install Node.js first.\n' >&2
+		return 1
+	}
 	_collect_backup_targets || return 1
 	_print_plan "$version" "$installer"
-	[[ "$dry_run" == "1" ]] && { printf 'Dry run: nothing changed.\n'; return 0; }
+	[[ "$dry_run" == "1" ]] && {
+		printf 'Dry run: nothing changed.\n'
+		return 0
+	}
 	if [[ "$assume_yes" != "1" ]]; then
-		_confirm || { printf 'Cancelled: nothing changed.\n'; return 1; }
+		_confirm || {
+			printf 'Cancelled: nothing changed.\n'
+			return 1
+		}
 	fi
 	_run_switch "$version" "$installer"
 	return $?
@@ -1285,7 +1372,11 @@ main() {
 	reboot-trigger) cmd_reboot_trigger "$@" ;;
 	use-stable) cmd_use_stable "$@" ;;
 	help | -h | --help) _usage ;;
-	*) printf 'Unknown command: %s\n' "$command" >&2; _usage >&2; return 1 ;;
+	*)
+		printf 'Unknown command: %s\n' "$command" >&2
+		_usage >&2
+		return 1
+		;;
 	esac
 	return $?
 }

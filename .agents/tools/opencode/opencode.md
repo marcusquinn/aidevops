@@ -264,14 +264,24 @@ into the isolated V2 database without modifying V1 databases or unpacking sealed
 `opencode-archive*.db` segments:
 
 ```bash
+# Inspect pending V1 sessions with per-category counts
 aidevops opencode-runtime migrate-history --dry-run
-aidevops opencode-runtime migrate-history
+
+# Alternative import modes (choose one or combine flags):
+aidevops opencode-runtime migrate-history --interactive-only
+aidevops opencode-runtime migrate-history --since 2026-11-01 --exclude-title 'Pulse:*' --archive-automated
+aidevops opencode-runtime migrate-history --session ses_abc123
+aidevops opencode-runtime migrate-history --archive-automated
 ```
 
 `migrate-history` creates a verified SQLite backup of the V2 database before
-importing, preserves parent-before-child session ordering, and persists a
-resumable state file so reruns only import new V1 sessions. Sealed monthly
-archive segments remain read-only and searchable via `session_text_search.py`.
+importing, preserves parent-before-child session ordering, reports per-category
+counts (`interactive`, `headless-ledger`, `skill-eval`, `agent-workspace`,
+`scratch-dir`, `headless-run`) in `--dry-run`, and persists a resumable state
+file so reruns only import new V1 sessions (filtered-out sessions are never
+recorded in `imported_ids` unless pulled in as an ancestor of a selected child,
+and can be imported later via `--session`). Sealed monthly archive
+segments remain read-only and searchable via `session_text_search.py`.
 
 ### OpenCode Mobile pairing & remote Desktop (V2 only)
 
