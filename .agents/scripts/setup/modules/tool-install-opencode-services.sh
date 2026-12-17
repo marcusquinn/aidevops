@@ -28,6 +28,14 @@ setup_opencode_service() {
 	case "${AIDEVOPS_OPENCODE_SERVICE:-1}" in
 	0 | false | no) return 0 ;;
 	esac
+	# GH#43206: skip V1 managed service reconciliation when V1 is retired
+	# unless an explicit V1 rollback profile is requested.
+	if [[ "${AIDEVOPS_OPENCODE_PROFILE:-}" != "v1" ]] &&
+		declare -F _setup_opencode_v1_is_retired >/dev/null 2>&1 &&
+		_setup_opencode_v1_is_retired; then
+		print_info "Skipping V1 OpenCode managed service reconciliation (OpenCode V1 retired)"
+		return 0
+	fi
 	local helper="${HOME}/.aidevops/agents/scripts/opencode-service-helper.py"
 	[[ -f "$helper" ]] || return 0
 	command -v opencode >/dev/null 2>&1 || return 0

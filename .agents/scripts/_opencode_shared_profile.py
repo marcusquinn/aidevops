@@ -45,14 +45,33 @@ def path_is_v2_owned(path):
     return False
 
 
+RETIRED_V1_SHIM_MARKER = b'# aidevops-opencode-v1-retired-shim'
+
+
+def is_retired_v1_shim(path):
+    """Return True when path is an aidevops-managed retired-V1 opencode -> opencode2 shim (GH#43206)."""
+    if not path or not os.path.isfile(path):
+        return False
+    try:
+        with open(path, 'rb') as handle:
+            return RETIRED_V1_SHIM_MARKER in handle.read(512)
+    except OSError:
+        return False
+
+
 def find_global_opencode_binary():
-    """Find the first global `opencode` on PATH, skipping isolated V2 runtime bins."""
+    """Find the first global `opencode` on PATH, skipping isolated V2 and retired-V1 shims."""
     path_env = os.environ.get('PATH', '')
     for entry in path_env.split(os.pathsep):
         if not entry:
             continue
         candidate = os.path.join(entry, 'opencode')
-        if os.path.isfile(candidate) and os.access(candidate, os.X_OK) and not path_is_v2_owned(candidate):
+        if (
+            os.path.isfile(candidate)
+            and os.access(candidate, os.X_OK)
+            and not path_is_v2_owned(candidate)
+            and not is_retired_v1_shim(candidate)
+        ):
             return candidate
     return None
 

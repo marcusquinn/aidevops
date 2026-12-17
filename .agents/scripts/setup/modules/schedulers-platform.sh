@@ -892,6 +892,14 @@ setup_oauth_token_refresh() {
 #              helper self-noops on missing DB, so leaving unscheduled is
 #              low-risk for this iteration.
 setup_opencode_db_maintenance() {
+	# GH#43206: opencode-db-maintenance targets V1 paths; skip when V1 is retired
+	# unless explicit V1 rollback is requested.
+	if [[ "${AIDEVOPS_OPENCODE_PROFILE:-}" != "v1" ]] &&
+		declare -F aidevops_opencode_v1_is_retired >/dev/null 2>&1 &&
+		aidevops_opencode_v1_is_retired; then
+		print_info "Skipping V1 OpenCode DB maintenance schedule (OpenCode V1 retired)"
+		return 0
+	fi
 	local ocdbm_script="$HOME/.aidevops/agents/scripts/opencode-db-maintenance-helper.sh"
 	if ! [[ -x "$ocdbm_script" ]]; then
 		return 0

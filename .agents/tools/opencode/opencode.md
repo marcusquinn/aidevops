@@ -88,10 +88,16 @@ AIDEVOPS_OPENCODE_PROFILE=v2 ./setup.sh --non-interactive
 # Keep a V1-only installation.
 AIDEVOPS_INSTALL_OPENCODE2_PREVIEW=0 ./setup.sh --non-interactive
 
+# Retire V1 (persist via ~/.config/aidevops/settings.json: {"opencode":{"v1":"retired"}}).
+AIDEVOPS_OPENCODE_V1=retired ./setup.sh --non-interactive
+
 # Explicit rollback. This converts managed config back to V1 keys and restores
-# the V1 plugin entry without deleting user-defined agents, providers, or MCPs.
+# the V1 plugin entry and ~/.local/bin/opencode shim without deleting user-defined
+# agents, providers, or MCPs.
 AIDEVOPS_OPENCODE_PROFILE=v1 ./setup.sh --non-interactive
 ```
+
+With V1 retired (`AIDEVOPS_OPENCODE_V1=retired` or `settings.json` `opencode.v1="retired"`), `~/.local/bin/opencode` execs `~/.local/bin/opencode2` (marked `# aidevops-opencode-v1-retired-shim` so `opencode-runtime-profile.py installed` stays on isolated V2), `~/.local/bin/opencode1` wraps any existing V1 binary without reinstalling or prompting, V1 plugins/services/maintenance are skipped, and `aidevops opencode-runtime status` reports `v1: retired`. Roll back via `AIDEVOPS_OPENCODE_PROFILE=v1 ./setup.sh --non-interactive` or by removing the opt-in.
 
 V2 rejects duplicate plugin IDs (`Duplicate plugin ID: aidevops`), so setup
 registers the V2 plugin once through the config `plugins` entry and removes the

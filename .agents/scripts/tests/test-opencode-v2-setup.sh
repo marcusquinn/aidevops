@@ -499,4 +499,86 @@ if AIDEVOPS_REMOTE_INTERFACE=1 AIDEVOPS_OPENCODE_V2_CONFIG_HOME="$SANDBOX/unanch
 	exit 1
 fi
 
+# GH#43206: persistent V1 retirement opt-in (AIDEVOPS_OPENCODE_V1=retired or
+# settings.json opencode.v1="retired") points ~/.local/bin/opencode at opencode2,
+# keeps V1 at ~/.local/bin/opencode1 when installed, stays idempotent, skips V1
+# reinstall/service/maintenance, resolves opencode1 in headless v1 fallback,
+# reports "v1: retired" in status, and rolls back cleanly with AIDEVOPS_OPENCODE_PROFILE=v1.
+(
+	set -euo pipefail
+	retire_home="$SANDBOX/retire-v1-home"
+	retire_upstream="$SANDBOX/retire-upstream-bin"
+	mkdir -p "$retire_home/.local/bin" "$retire_home/.config/aidevops" "$retire_upstream"
+	cat >"$retire_upstream/opencode" <<'SHIM'
+#!/usr/bin/env bash
+[[ "${1:-}" == "--version" ]] && printf '1.19.6\n'
+[[ "${1:-}" == "--help" ]] && printf 'opencode run [message]\n'
+exit 0
+SHIM
+	cat >"$retire_upstream/opencode2" <<'SHIM'
+#!/usr/bin/env bash
+[[ "${1:-}" == "--version" ]] && printf 'opencode v2.5.1\n'
+[[ "${1:-}" == "--help" ]] && printf 'OpenCode command line interface\nrun  Run OpenCode with a message\n'
+exit 0
+SHIM
+	chmod +x "$retire_upstream/opencode" "$retire_upstream/opencode2"
+	printf '{"opencode":{"v1":"retired"}}\n' >"$retire_home/.config/aidevops/settings.json"
+	export HOME="$retire_home"
+	export PATH="$retire_home/.local/bin:$retire_upstream:$PATH"
+	unset AIDEVOPS_OPENCODE_V1 AIDEVOPS_OPENCODE_PROFILE OPENCODE_BIN
+	aidevops_opencode_profile_id() { printf '%s\n' "${AIDEVOPS_OPENCODE_PROFILE:-v2}"; }
+	_setup_opencode_v2_install_binary() { printf '%s\n' "$retire_upstream/opencode2"; return 0; }
+	_setup_opencode_binary_is_ephemeral() { return 1; }
+	npm_global_install() { touch "$SANDBOX/retire-unexpected-install"; return 1; }
+	setup_opencode_runtimes
+	[[ ! -e "$SANDBOX/retire-unexpected-install" ]]
+	grep -Fq '# aidevops-opencode-v1-retired-shim' "$retire_home/.local/bin/opencode"
+	[[ "$("$retire_home/.local/bin/opencode" --version)" == "opencode v2.5.1" ]]
+	[[ "$("$retire_home/.local/bin/opencode1" --version)" == "1.19.6" ]]
+	# Second run is completely idempotent (checksums of both shims unchanged).
+	ck_oc=$(cksum "$retire_home/.local/bin/opencode")
+	ck_oc1=$(cksum "$retire_home/.local/bin/opencode1")
+	setup_opencode_runtimes
+	[[ "$(cksum "$retire_home/.local/bin/opencode")" == "$ck_oc" ]]
+	[[ "$(cksum "$retire_home/.local/bin/opencode1")" == "$ck_oc1" ]]
+	# V1 service reconciliation is skipped when V1 is retired.
+	svc_marker="$SANDBOX/retire-v1-svc-ran"
+	mkdir -p "$retire_home/.aidevops/agents/scripts"
+	printf '#!/usr/bin/env python3\nimport pathlib; pathlib.Path("%s").write_text("ran")\n' "$svc_marker" \
+		>"$retire_home/.aidevops/agents/scripts/opencode-service-helper.py"
+	setup_opencode_service
+	[[ ! -e "$svc_marker" ]]
+	# Headless V1 profile fallback resolves opencode1 when opencode is the retired-V1 shim.
+	(
+		# shellcheck source=/dev/null
+		source "$REPO_ROOT/.agents/scripts/headless-runtime-profile.sh"
+		_headless_resolve_profile_opencode_bin v1 "" path
+		[[ "$_HEADLESS_RESOLVED_OPENCODE_BIN" == "$retire_home/.local/bin/opencode1" ]]
+	)
+	# Status reports `v1: retired` without emitting the global-V2 switch warning.
+	status_out=$(AIDEVOPS_AGENTS_DIR="$REPO_ROOT/.agents" \
+		bash "$REPO_ROOT/.agents/scripts/opencode-runtime-switch-helper.sh" status 2>&1)
+	[[ "$status_out" == *"v1: retired"* ]]
+	[[ "$status_out" != *"The global opencode is the OpenCode 2 preview"* ]]
+	# Removing V1 binary does not prompt or trigger V1 reinstall when retired.
+	rm -f "$retire_upstream/opencode" "$retire_home/.local/bin/opencode1"
+	setup_prompt() { touch "$SANDBOX/retire-unexpected-prompt"; }
+	setup_opencode_runtimes
+	[[ ! -e "$SANDBOX/retire-unexpected-prompt" && ! -e "$SANDBOX/retire-unexpected-install" ]]
+	# Restore upstream V1 binary and verify explicit rollback restores V1 at opencode.
+	cat >"$retire_upstream/opencode" <<'SHIM'
+#!/usr/bin/env bash
+[[ "${1:-}" == "--version" ]] && printf '1.19.6\n'
+[[ "${1:-}" == "--help" ]] && printf 'opencode run [message]\n'
+exit 0
+SHIM
+	chmod +x "$retire_upstream/opencode"
+	AIDEVOPS_OPENCODE_PROFILE=v1 AIDEVOPS_INSTALL_OPENCODE2_PREVIEW=0 setup_opencode_runtimes
+	[[ "$("$retire_home/.local/bin/opencode" --version)" == "1.19.6" ]]
+	if grep -Fq '# aidevops-opencode-v1-retired-shim' "$retire_home/.local/bin/opencode"; then
+		printf 'rollback did not replace retired-V1 shim\n' >&2
+		exit 1
+	fi
+)
+
 printf 'OpenCode V2 setup tests passed\n'
