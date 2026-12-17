@@ -673,6 +673,27 @@ _hrw_finish_no_deliverables() {
 	return 0
 }
 
+#######################################
+# GH#43159: a checkpoint continuation that leaves the published draft head
+# unchanged with no terminal command (for example a refused push fence with the
+# work kept in a local recovery bundle) did not complete anything. Keep the
+# draft continuable instead of recording worker_complete, which stranded
+# interactive-provenance checkpoints with no automated recovery route.
+# Args: $1=session_key
+# Returns: 0 when this released the claim as a draft checkpoint, 1 otherwise.
+#######################################
+_hrw_release_unchanged_continuation() {
+	local session_key="$1"
+	_hrw_continuation_remote_head_unchanged "$session_key" || return 1
+	print_warning "[lifecycle] ${_HRW_REASON_DRAFT_CHECKPOINT} session=${session_key} — continuation exited without advancing the draft head or recording a terminal state"
+	_hrw_release_dispatch_claim "$session_key" "$_HRW_REASON_DRAFT_CHECKPOINT"
+	_HRW_TERMINAL_OUTCOME="$_HRW_TELEMETRY_DEFERRED"
+	_HRW_FINAL_RUNTIME_EVENT="$_HRW_EVENT_DEFERRED"
+	_HRW_FINAL_RUNTIME_STATUS="$_HRW_STATUS_CHECKPOINTED"
+	_HRW_FINAL_RUNTIME_CLASSIFICATION="$_HRW_REASON_DRAFT_CHECKPOINT"
+	return 0
+}
+
 _hrw_finish_success_run() {
 	local session_key="$1"
 	local work_dir="$2"
@@ -757,19 +778,8 @@ _hrw_finish_success_run() {
 		esac
 	fi
 
-	# GH#43159: a checkpoint continuation that leaves the published draft head
-	# unchanged with no terminal command (for example a refused push fence with
-	# the work kept in a local recovery bundle) did not complete anything. Keep
-	# the draft continuable instead of recording worker_complete, which stranded
-	# interactive-provenance checkpoints with no automated recovery route.
-	if [[ "$release_needed" -eq 1 ]] && _hrw_continuation_remote_head_unchanged "$session_key"; then
-		print_warning "[lifecycle] ${_HRW_REASON_DRAFT_CHECKPOINT} session=${session_key} — continuation exited without advancing the draft head or recording a terminal state"
-		_hrw_release_dispatch_claim "$session_key" "$_HRW_REASON_DRAFT_CHECKPOINT"
+	if [[ "$release_needed" -eq 1 ]] && _hrw_release_unchanged_continuation "$session_key"; then
 		release_needed=0
-		_HRW_TERMINAL_OUTCOME="$_HRW_TELEMETRY_DEFERRED"
-		_HRW_FINAL_RUNTIME_EVENT="$_HRW_EVENT_DEFERRED"
-		_HRW_FINAL_RUNTIME_STATUS="$_HRW_STATUS_CHECKPOINTED"
-		_HRW_FINAL_RUNTIME_CLASSIFICATION="$_HRW_REASON_DRAFT_CHECKPOINT"
 	fi
 	if [[ "$release_needed" -eq 1 ]]; then
 		# pr_exists or fail-open: normal success path. Post CLAIM_RELEASED with
