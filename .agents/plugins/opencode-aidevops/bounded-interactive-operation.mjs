@@ -4,6 +4,7 @@
 import { randomBytes } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { execFileSync, spawn } from "node:child_process";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -46,15 +47,29 @@ const RESTORATION_MODES = new Set(["always", "unsuccessful"]);
 const SUPERVISOR_PATH = fileURLToPath(new URL("./bounded-operation-supervisor.mjs", import.meta.url));
 const SUPERVISOR_RUNTIME = "node";
 
+function detectGitWorkTree(directory) {
+  try {
+    return execFileSync("git", ["-C", directory, "rev-parse", "--is-inside-work-tree"],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5_000 }).trim() === "true";
+  } catch {
+    return false;
+  }
+}
+
 export class BoundedInteractiveOperationManager {
   constructor(options = {}) {
-    this.projectRoot = realpathSync(options.projectRoot || process.cwd());
+    const requestedRoot = options.projectRoot || process.cwd();
     try {
-      this.projectIsGit = execFileSync("git", ["-C", this.projectRoot, "rev-parse", "--is-inside-work-tree"],
-        { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5_000 }).trim() === "true";
-    } catch {
-      this.projectIsGit = false;
+      this.projectRoot = realpathSync(requestedRoot);
+      this.projectRootMissing = false;
+    } catch (error) {
+      // GH#43204: plugin reload on a removed worktree must not abort setup
+      // and deactivate auth/agent hooks; reject missing directories at launch.
+      if (error?.code !== "ENOENT") throw error;
+      this.projectRoot = resolve(requestedRoot);
+      this.projectRootMissing = true;
     }
+    this.projectIsGit = this.projectRootMissing ? false : detectGitWorkTree(this.projectRoot);
     this.scriptsDir = options.scriptsDir;
     this.worktreeResolver = options.resolveWorktreeRoot || resolveSessionOwnedWorktreeRoot;
     this.spawn = options.spawn || spawn;
@@ -80,8 +95,26 @@ export class BoundedInteractiveOperationManager {
   }
 
   async resolveCwd(requested, context) {
-    const cwd = realpathSync(requested || this.projectRoot);
-    if (cwd === this.projectRoot || (this.projectIsGit && withinRoot(cwd, this.projectRoot))) return cwd;
+    const target = requested || this.projectRoot;
+    let cwd;
+    try {
+      cwd = realpathSync(target);
+    } catch (error) {
+      if (error?.code === "ENOENT") {
+        throw new Error(`Operation working directory does not exist: ${target}. Move the session to a valid directory first.`);
+      }
+      throw error;
+    }
+    if (this.projectRootMissing) {
+      try {
+        this.projectRoot = realpathSync(this.projectRoot);
+        this.projectRootMissing = false;
+        this.projectIsGit = detectGitWorkTree(this.projectRoot);
+      } catch {
+        this.projectIsGit = false;
+      }
+    }
+    if (!this.projectRootMissing && (cwd === this.projectRoot || (this.projectIsGit && withinRoot(cwd, this.projectRoot)))) return cwd;
     const resolved = await this.worktreeResolver(requested, this.projectRoot, context, {
       allowStartupRoot: true,
       scriptsDir: this.scriptsDir,
