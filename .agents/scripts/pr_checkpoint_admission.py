@@ -43,18 +43,41 @@ def coordination(comment):
     return [line for line in comment["body"].splitlines() if line.startswith(EVENTS)]
 
 
-def binding(data, owner, status, comments):
+# GH#43159: lifecycle-owned issue labels. The claim's own ownership transfer
+# (set_issue_status in-progress) replaces the status label and removes these
+# blocked-only companions, so neither may be part of the frozen snapshot. Live
+# protective labels are still enforced by _pr_checkpoint_issue_metadata_is_eligible.
+LIFECYCLE_COMPANION_LABELS = frozenset({
+    "needs-ai-recovery", "needs-dependency", "needs-maintainer-input", "needs-source-access",
+})
+
+
+def lifecycle_label(name):
+    return name.startswith("status:") or name in LIFECYCLE_COMPANION_LABELS
+
+
+def binding(data, owner, status, comments, legacy=False):
+    """Freeze pre-claim evidence that only a foreign actor can change.
+
+    GH#43159: ``author_association`` is viewer-dependent (private organisation
+    membership is reported differently to differently scoped credentials), so the
+    claim-time pulse and the push-time worker fence could seal the same unchanged
+    history differently. Trust stays enforced separately by ``authorizes``.
+    ``legacy`` reproduces the pre-GH#43159 binding so claims sealed by an older
+    runtime still verify after an update.
+    """
     pr, issue = data["pr"], data["issue"]
-    history = [{**{key: comment.get(key) for key in ("id", "body", "author_association", "created_at")},
-                "actor": comment["user"]["login"]}
+    keys = ("id", "body", "author_association", "created_at") if legacy else ("id", "body", "created_at")
+    history = [{**{key: comment.get(key) for key in keys}, "actor": comment["user"]["login"]}
                for comment in comments if coordination(comment)]
     require("body" in issue and (issue["body"] is None or isinstance(issue["body"], str)))
+    excluded = (lambda name: name.startswith("status:")) if legacy else lifecycle_label
     return {"policy": "automatic-checkpoint-v1", "repo": data["repo"], "issue": issue["number"], "pr": pr["number"],
             "head": pr["headRefOid"], "ref": pr["headRefName"],
             "author": pr["author"]["login"], "previous_assignee": owner,
             "previous_status": status, "history_sha256": seal(history),
             "issue_labels": sorted(label["name"] for label in issue["labels"]
-                                   if not label["name"].startswith("status:")),
+                                   if not excluded(label["name"])),
             "pr_labels": sorted(label["name"] for label in pr["labels"]),
             "brief_sha256": hashlib.sha256((issue["body"] or "").encode()).hexdigest()}
 
@@ -179,7 +202,8 @@ def admission(data):
     snapshot = binding(data, owner, status, comments)
     digest = seal(snapshot)
     if lease:
-        require(event["checkpoint_snapshot"] == digest, "snapshot_changed")
+        require(event["checkpoint_snapshot"] in
+                (digest, seal(binding(data, owner, status, comments, legacy=True))), "snapshot_changed")
     return {**snapshot, "snapshot": digest, "claim_id": claim_id, "comments": comments}
 
 
