@@ -154,3 +154,56 @@ grep -qx 'cancel-auto-merge owner/app 7' "$FAKE_CALLS" || exit 1
 FAKE_AUTHORIZED=true cloudron_release_merge_guard owner/app 7 "$HEAD_SHA" ',release-approval-required,'
 if grep -q 'cancel-auto-merge' "$FAKE_CALLS"; then exit 1; fi
 printf 'PASS labelled authorization failure cancels native auto-merge\n'
+
+# GH#43242: exercise the stage loop, including a stale red rollup whose
+# exact-head preflight turns green. Neither case may reach approval/merge.
+(
+	export HOME="$TEST_ROOT/home" LOGFILE="$TEST_ROOT/pulse.log"
+	mkdir -p "$HOME"
+	# shellcheck source=../pulse-merge.sh
+	source "$SOURCE_DIR/pulse-merge.sh"
+	_CLOUDRON_RELEASE_MERGE_GUARD_DIR="${TEST_ROOT}/fake"
+	export FAKE_AUTHORIZED=false
+	_pulse_merge_queue_begin_object() { return 0; }
+	_pulse_merge_queue_finish() { return 0; }
+	_pmp_is_protected_release_pr() { return 1; }
+	manual_release_hold_check() { return 0; }
+	aidevops_pr_base_merge_guard() { return 0; }
+	_worker_briefed_retire_empty_base_merged_pr() { return 1; }
+	_pmp_stage_review_and_gates() { return 10; }
+	_pr_required_checks_pass() { return 0; }
+	_pmp_record_negative_verdict() { printf '%s\n' "$3" >>"$FAKE_CALLS"; return 0; }
+	_pulse_merge_preflight_snapshot_gate() {
+		printf 'snapshot\n' >>"$FAKE_CALLS"
+		[[ "$fresh" == green ]] && return 0
+		_PULSE_MERGE_PREFLIGHT_BLOCKING_CHECKS_JSON='[{"name":"catalog / preflight"}]'
+		return 1
+	}
+	_pulse_merge_maybe_dispatch_preflight_remediation() { return 0; }
+	_route_pr_to_fix_worker() { printf 'route %s %s\n' "$4" "$8" >>"$FAKE_CALLS"; return 0; }
+	_attempt_existing_auto_merge_behind_update_branch() { exit 1; }
+	_pmp_stage_admin_merge() { exit 1; }
+	red=$(jq -cn --arg sha "$HEAD_SHA" '{number:7,state:"OPEN",mergeable:"MERGEABLE",reviewDecision:"APPROVED",
+		headRefOid:$sha,labels:[{name:"release-approval-required"}],statusCheckRollup:[{conclusion:"FAILURE"}]}')
+	for fresh in red green; do
+		: >"$FAKE_CALLS"
+		rc=0
+		_process_single_ready_pr owner/app "$red" || rc=$?
+		[[ "$rc" == 1 ]]
+		grep -qx 'cancel-auto-merge owner/app 7' "$FAKE_CALLS"
+		grep -qx snapshot "$FAKE_CALLS"
+		if grep -qx cloudron_release_held "$FAKE_CALLS"; then exit 1; fi
+		if [[ "$fresh" == red ]]; then
+			grep -qx "route ci $HEAD_SHA" "$FAKE_CALLS"
+		elif grep -q '^route ' "$FAKE_CALLS"; then
+			exit 1
+		fi
+	done
+	: >"$FAKE_CALLS"
+	rc=0
+	_process_single_ready_pr owner/app "${red/FAILURE/SUCCESS}" || rc=$?
+	[[ "$rc" == 1 ]]
+	grep -qx cloudron_release_held "$FAKE_CALLS"
+	if grep -qx snapshot "$FAKE_CALLS"; then exit 1; fi
+)
+printf 'PASS Cloudron repair is independent of merge authority\n'

@@ -80,7 +80,7 @@ _pmp_now_epoch() {
 }
 
 pulse_pr_list_get() {
-	printf '%s\n' '[{"number":101,"state":"OPEN","title":"pending","isDraft":false,"labels":[],"headRefOid":"sha101"},{"number":102,"state":"OPEN","title":"failing","isDraft":false,"labels":[],"headRefOid":"sha102"},{"number":103,"state":"OPEN","title":"ready","isDraft":false,"labels":[],"headRefOid":"sha103"},{"number":104,"state":"OPEN","title":"blocked","isDraft":false,"labels":[],"headRefOid":"sha104"}]'
+	printf '%s\n' '[{"number":101,"state":"OPEN","title":"pending","isDraft":false,"labels":[],"headRefOid":"sha101"},{"number":102,"state":"OPEN","title":"Cloudron bump","isDraft":false,"labels":[{"name":"release-approval-required"}],"headRefOid":"sha102"},{"number":103,"state":"OPEN","title":"ready","isDraft":false,"labels":[],"headRefOid":"sha103"},{"number":104,"state":"OPEN","title":"blocked","isDraft":false,"labels":[],"headRefOid":"sha104"}]'
 	return 0
 }
 
@@ -183,7 +183,7 @@ _merge_ready_prs_for_repo "org/repo" merged closed failed pr_count "" || first_r
 assert_eq "first pass pauses when graceful budget is exhausted" "5" "${first_rc:-0}"
 # GH#39281: the failing PR has no CI-repair lease, so the CI-repair lane runs
 # it ahead of merge-ready work.
-assert_eq "production-shaped backlog runs the CI-repair lane, then ready PRs" "102 103 " "$PROCESSED_PRS"
+assert_eq "release approval does not exclude an unleased Cloudron bump from CI repair (GH#43242)" "102 103 " "$PROCESSED_PRS"
 assert_eq "cursor records next sorted tail PR" "org/repo|2|103|101" "$(tr -d '\n' <"$PULSE_MERGE_PR_CURSOR_FILE")"
 
 # Losing advisory enrichment state must rebuild safely, then resume the
