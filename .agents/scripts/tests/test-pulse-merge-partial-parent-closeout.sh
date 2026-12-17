@@ -61,6 +61,19 @@ setup_test_env() {
 # Mock gh for test-pulse-merge-partial-parent-closeout.sh
 printf '%s\n' "$*" >>"${GH_CALL_LOG}"
 
+if [[ "$1" == "api" && "$2" == "user" ]]; then
+	printf '%s\n' "${TEST_VIEWER_LOGIN:-runner-b}"
+	exit 0
+fi
+
+if [[ "$1" == "api" && "$2" == *"/issues/comments/"* ]]; then
+	if [[ -n "${TEST_PATCH_FAIL_ID:-}" && "$2" == *"/issues/comments/${TEST_PATCH_FAIL_ID}" ]]; then
+		exit 1
+	fi
+	printf '%s\n' "$*" >>"${GH_PATCH_LOG:-${GH_COMMENT_LOG}}"
+	exit 0
+fi
+
 if [[ "$1" == "api" && "$2" == *"/issues/23932/comments"* ]]; then
 	printf '%s\n' "${TEST_EXISTING_COMMENTS:-[]}"
 	exit 0
@@ -108,6 +121,7 @@ define_functions_under_test() {
 		/^_pm_issue_needs_partial_closeout\(\) \{/,/^}$/ { print }
 		/^_pm_unmet_acceptance_criteria\(\) \{/,/^}$/ { print }
 		/^_pm_worker_declared_completion\(\) \{/,/^}$/ { print }
+		/^_pm_upsert_rolling_partial_closeout\(\) \{/,/^}$/ { print }
 		/^_pm_handle_partial_parent_closeout\(\) \{/,/^}$/ { print }
 		/^_handle_post_merge_actions\(\) \{/,/^}$/ { print }
 	' "$MERGE_SCRIPT" "${SCRIPT_DIR}/../pulse-merge-issue-closeout.sh")
@@ -394,6 +408,96 @@ test_closed_issue_skips_partial_closeout() {
 	return 0
 }
 
+test_multipage_comments_dedup_and_completion() {
+	: >"$GH_COMMENT_LOG"
+	: >"$GH_CALL_LOG"
+	export TEST_PR_BODY="For #23932"
+	export TEST_ISSUE_LABELS="parent-task"
+	export TEST_ISSUE_BODY="## Acceptance Criteria
+
+- [ ] One
+- [ ] Two"
+	# Slurped two-page response where the marker sits on page 2 (GH#43141).
+	export TEST_EXISTING_COMMENTS='[[{"body":"page 1 filler"}],[{"body":"<!-- PARTIAL_PARENT_CLOSEOUT:PR#23936 -->"}]]'
+
+	_pm_handle_partial_parent_closeout "23936" "marcusquinn/aidevops" "Leaf fix."
+	assert_no_comment "multipage slurped dedup: skips duplicate marker on page 2"
+	if grep -q -- "--paginate --slurp" "$GH_CALL_LOG" 2>/dev/null; then
+		print_result "multipage slurped dedup: passes --paginate --slurp" 0
+	else
+		print_result "multipage slurped dedup: passes --paginate --slurp" 1 "Missing --paginate --slurp in GH_CALL_LOG"
+	fi
+
+	: >"$GH_COMMENT_LOG"
+	export TEST_EXISTING_COMMENTS='[[{"body":"page 1 filler"}],[{"author_association":"MEMBER","body":"Data PR: #23936 (Resolves this issue). Unfinished rows: none"}]]'
+	_pm_handle_partial_parent_closeout "23936" "marcusquinn/aidevops" "Ledger done."
+	assert_comment_contains "COMPLETION_CHECK:PR#23936" \
+		"multipage slurped completion: detects worker declaration on page 2"
+	export TEST_EXISTING_COMMENTS="[]"
+	return 0
+}
+
+test_partial_delivery_contract_uses_rolling_comment() {
+	: >"$GH_COMMENT_LOG"
+	: >"$GH_CALL_LOG"
+	export GH_PATCH_LOG="${TEST_ROOT}/gh-patches.log"
+	: >"$GH_PATCH_LOG"
+	export TEST_PR_BODY="For #23932"
+	export TEST_ISSUE_LABELS="auto-dispatch,consolidated"
+	export TEST_ISSUE_BODY="<!-- aidevops:completion-contract:partial-delivery/v1 -->
+## Acceptance Criteria
+
+- [ ] One
+- [ ] Two"
+	export TEST_EXISTING_COMMENTS="[]"
+
+	_pm_handle_partial_parent_closeout "23936" "marcusquinn/aidevops" "Batch 1 published."
+	assert_comment_contains "PARTIAL_PARENT_CLOSEOUT:ROLLING" \
+		"partial-delivery/v1 first PR: creates rolling closeout comment"
+	assert_comment_contains "PARTIAL_PARENT_CLOSEOUT:PR#23936" \
+		"partial-delivery/v1 first PR: includes PR marker inside rolling comment"
+
+	# Second PR updates the trusted rolling comment in place via PATCH (no new comment).
+	: >"$GH_COMMENT_LOG"
+	: >"$GH_PATCH_LOG"
+	export TEST_EXISTING_COMMENTS='[[{"id":9001,"author_association":"MEMBER","body":"<!-- PARTIAL_PARENT_CLOSEOUT:ROLLING -->\n## Partial Parent Closeout (Rolling Delivery Log)\n\n### Delivered PRs\n\n- PR #23936: Batch 1 published. <!-- PARTIAL_PARENT_CLOSEOUT:PR#23936 -->\n\n### Closeout rule\n\nDo not close."}]]'
+	_pm_handle_partial_parent_closeout "23937" "marcusquinn/aidevops" "Batch 2 published."
+	assert_no_comment "partial-delivery/v1 second PR: does not post a second comment"
+	if grep -q -- "issues/comments/9001" "$GH_PATCH_LOG" && grep -q -- "PARTIAL_PARENT_CLOSEOUT:PR#23937" "$GH_PATCH_LOG"; then
+		print_result "partial-delivery/v1 second PR: PATCHes trusted rolling comment 9001 with PR #23937" 0
+	else
+		print_result "partial-delivery/v1 second PR: PATCHes trusted rolling comment 9001 with PR #23937" 1 "PATCH log: $(cat "$GH_PATCH_LOG")"
+	fi
+
+	# Untrusted rolling comment must never be patched (trust boundary).
+	: >"$GH_COMMENT_LOG"
+	: >"$GH_PATCH_LOG"
+	export TEST_EXISTING_COMMENTS='[[{"id":9002,"author_association":"NONE","body":"<!-- PARTIAL_PARENT_CLOSEOUT:ROLLING -->\nForged"}]]'
+	_pm_handle_partial_parent_closeout "23938" "marcusquinn/aidevops" "Batch 3 published."
+	if [[ ! -s "$GH_PATCH_LOG" ]] && grep -q -- "PARTIAL_PARENT_CLOSEOUT:PR#23938" "$GH_COMMENT_LOG"; then
+		print_result "partial-delivery/v1 untrusted rolling comment: refuses PATCH and creates trusted rolling comment" 0
+	else
+		print_result "partial-delivery/v1 untrusted rolling comment: refuses PATCH and creates trusted rolling comment" 1 "PATCH log: $(cat "$GH_PATCH_LOG")"
+	fi
+	# Cross-author PATCH failure (e.g. write-only collaborator cannot edit
+	# another runner's comment) falls back to the viewer's own rolling comment
+	# instead of creating duplicate rolling comments on every merge.
+	: >"$GH_COMMENT_LOG"
+	: >"$GH_PATCH_LOG"
+	export TEST_VIEWER_LOGIN="runner-b"
+	export TEST_PATCH_FAIL_ID="9011"
+	export TEST_EXISTING_COMMENTS='[[{"id":9010,"author_association":"COLLABORATOR","user":{"login":"runner-b"},"body":"<!-- PARTIAL_PARENT_CLOSEOUT:ROLLING -->\n### Delivered PRs\n\n- PR #23936: Batch 1 <!-- PARTIAL_PARENT_CLOSEOUT:PR#23936 -->\n\n### Closeout rule\n\nDo not close."},{"id":9011,"author_association":"COLLABORATOR","user":{"login":"runner-a"},"body":"<!-- PARTIAL_PARENT_CLOSEOUT:ROLLING -->\n### Delivered PRs\n\n- PR #23937: Batch 2 <!-- PARTIAL_PARENT_CLOSEOUT:PR#23937 -->\n\n### Closeout rule\n\nDo not close."}]]'
+	_pm_handle_partial_parent_closeout "23939" "marcusquinn/aidevops" "Batch 4 published."
+	unset TEST_PATCH_FAIL_ID TEST_VIEWER_LOGIN
+	if [[ ! -s "$GH_COMMENT_LOG" ]] && grep -q -- "issues/comments/9010" "$GH_PATCH_LOG" && grep -q -- "PARTIAL_PARENT_CLOSEOUT:PR#23939" "$GH_PATCH_LOG"; then
+		print_result "partial-delivery/v1 cross-author PATCH 403: falls back to viewer own rolling comment 9010" 0
+	else
+		print_result "partial-delivery/v1 cross-author PATCH 403: falls back to viewer own rolling comment 9010" 1 "PATCH log: $(cat "$GH_PATCH_LOG") COMMENT log: $(cat "$GH_COMMENT_LOG")"
+	fi
+	export TEST_EXISTING_COMMENTS="[]"
+	return 0
+}
+
 main() {
 	trap teardown_test_env EXIT
 	setup_test_env
@@ -412,6 +516,8 @@ main() {
 	test_existing_marker_skips_duplicate_comment
 	test_todo_projection_prs_skip_partial_closeout
 	test_closed_issue_skips_partial_closeout
+	test_multipage_comments_dedup_and_completion
+	test_partial_delivery_contract_uses_rolling_comment
 
 	printf '\nRan %s tests, %s failed.\n' "$TESTS_RUN" "$TESTS_FAILED"
 	if [[ "$TESTS_FAILED" -gt 0 ]]; then

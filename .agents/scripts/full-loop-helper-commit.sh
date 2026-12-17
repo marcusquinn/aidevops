@@ -1305,10 +1305,10 @@ _validate_worker_claim() {
 		return 0
 	fi
 
-	# Check for WORKER_SUPERSEDED marker in recent comments
+	# Check for WORKER_SUPERSEDED marker across all comment pages (GH#43141)
 	local comments_json=""
-	comments_json=$(gh api "repos/${repo}/issues/${issue_number}/comments" \
-		--jq '[.[] | select(.body | test("WORKER_SUPERSEDED")) | {body: .body, created_at: .created_at}] | sort_by(.created_at) | reverse | first // empty' \
+	comments_json=$(gh api "repos/${repo}/issues/${issue_number}/comments?per_page=100" --paginate --slurp 2>/dev/null |
+		jq -s 'def flat: if type == "array" then map(flat) | add // [] else [.] end; [flat[] | select((.body // "") | test("WORKER_SUPERSEDED")) | {body: .body, created_at: .created_at}] | sort_by(.created_at) | reverse | first // empty' \
 		2>/dev/null) || comments_json=""
 
 	if [[ -n "$comments_json" ]]; then

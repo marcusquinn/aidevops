@@ -142,10 +142,10 @@ _apply_downgrade() {
 
 	_log "INFO" "downgraded #${issue_num} in ${slug}: tier:simple → tier:standard (${reason})"
 
-	# Idempotency check for the feedback comment.
+	# Idempotency check for the feedback comment across all pages (GH#43141).
 	local existing=""
-	existing=$(gh api "repos/${slug}/issues/${issue_num}/comments" \
-		--jq "[.[] | select(.body | contains(\"${marker}\"))] | length" \
+	existing=$(gh api "repos/${slug}/issues/${issue_num}/comments?per_page=100" --paginate --slurp 2>/dev/null |
+		jq -s --arg marker "$marker" 'def flat: if type == "array" then map(flat) | add // [] else [.] end; [flat[] | select((.body // "") | contains($marker))] | length' \
 		2>/dev/null) || existing=""
 	if [[ "$existing" =~ ^[1-9][0-9]*$ ]]; then
 		_log "INFO" "feedback comment already present on #${issue_num} — skipping post"

@@ -683,6 +683,32 @@ test_prelaunch_renewal_is_monotonic_and_coalesced() {
 	return 0
 }
 
+test_prelaunch_renewal_coalesces_clock_jitter() {
+	local root="${TMP_DIR}/renewal-jitter" token="" comment_count=""
+	create_mock_gh "$root"
+	PATH="$root/bin:$PATH" MOCK_GH_STATE="$root/state" AIDEVOPS_DEVICE_ID=device-a \
+		DISPATCH_CLAIM_WINDOW=0 DISPATCH_CLAIM_ORPHAN_GRACE=120 \
+		"$CLAIM" claim 58 owner/repo shared-login >"$root/claim.out" 2>&1
+	token=$(claim_token "$root/claim.out")
+	[[ -n "$token" ]] || fail "jitter claim token missing"
+
+	# +3s jitter when >=60s of prelaunch lease remain must coalesce (GH#43141).
+	PATH="$root/bin:$PATH" MOCK_GH_STATE="$root/state" AIDEVOPS_DEVICE_ID=device-a \
+		"$CLAIM" transition prelaunch 58 owner/repo "$token" issue-58 123 ||
+		fail "jitter prelaunch renewal failed"
+	comment_count=$(wc -l <"$root/state/comments.jsonl" | tr -d ' ')
+	[[ "$comment_count" == "1" ]] || fail "jitter prelaunch renewal posted a redundant comment (count=$comment_count)"
+
+	# A genuine extension beyond the 30s slack must still post once.
+	PATH="$root/bin:$PATH" MOCK_GH_STATE="$root/state" AIDEVOPS_DEVICE_ID=device-a \
+		"$CLAIM" transition prelaunch 58 owner/repo "$token" issue-58 200 ||
+		fail "substantial prelaunch extension failed"
+	comment_count=$(wc -l <"$root/state/comments.jsonl" | tr -d ' ')
+	[[ "$comment_count" == "2" ]] || fail "substantial prelaunch extension did not post once (count=$comment_count)"
+	pass "prelaunch renewal coalesces clock-skew jitter when >=60s remain"
+	return 0
+}
+
 # GH#36771: a slow consensus that consumes most of the initial lease renews it
 # once before handoff, so the dispatcher's first renewal still matches.
 test_slow_consensus_renews_won_lease_before_handoff() {
@@ -1045,6 +1071,7 @@ test_late_terminal_preserves_new_dispatch
 test_large_comment_history_avoids_argv_limits
 test_prelaunch_renewal_covers_slow_startup
 test_prelaunch_renewal_is_monotonic_and_coalesced
+test_prelaunch_renewal_coalesces_clock_jitter
 test_slow_consensus_renews_won_lease_before_handoff
 test_transition_denials_are_attributed
 test_ready_handoff_release_retires_marked_dispatch
