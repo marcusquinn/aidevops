@@ -79,6 +79,11 @@ _PMP_CHECK_FAILURE="FAILURE"
 _PULSE_MERGE_PROCESS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=./protected-release-helper.sh
 source "${_PULSE_MERGE_PROCESS_DIR}/protected-release-helper.sh"
+if [[ -f "${_PULSE_MERGE_PROCESS_DIR}/shared-pr-base.sh" ]]; then
+	# shellcheck source=./shared-pr-base.sh
+	# shellcheck disable=SC1091
+	source "${_PULSE_MERGE_PROCESS_DIR}/shared-pr-base.sh"
+fi
 if [[ -f "${_PULSE_MERGE_PROCESS_DIR}/pulse-pr-list-cache.sh" ]]; then
 	# shellcheck source=./pulse-pr-list-cache.sh
 	# shellcheck disable=SC1091
@@ -362,9 +367,25 @@ _retarget_stacked_children() {
 		return 0
 	fi
 
+	# GH#43169: skip kept integration branches before listing open PRs.
+	local kept_reason=""
+	case "$parent_head_ref" in
+	main | master | develop | dev | staging | production | release/*)
+		echo "[pulse-merge] skipping stacked PR retargeting for PR #${parent_pr_number} in ${repo_slug}: head branch '${parent_head_ref}' is a kept branch (standard-integration) (GH#43169)" >>"$LOGFILE"
+		return 0
+		;;
+	esac
+
 	local children
 	children=$(gh_pr_list --repo "$repo_slug" --base "$parent_head_ref" --state open --json number -q '.[].number' 2>/dev/null) || children=""
 	if [[ -z "$children" ]]; then
+		return 0
+	fi
+
+	# GH#43169: do not retarget open PRs off default, configured, or protected head branches.
+	if declare -F aidevops_pr_base_kept_reason >/dev/null 2>&1 &&
+		kept_reason=$(aidevops_pr_base_kept_reason "$repo_slug" "$parent_head_ref" ""); then
+		echo "[pulse-merge] skipping stacked PR retargeting for PR #${parent_pr_number} in ${repo_slug}: head branch '${parent_head_ref}' is a kept branch (${kept_reason}) (GH#43169)" >>"$LOGFILE"
 		return 0
 	fi
 

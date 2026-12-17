@@ -28,6 +28,9 @@
 #   aidevops_pr_base_allowed_branches <repo_slug> [work_dir]
 #       Additional legitimate integration bases (GH#42632), one per line, from
 #       `pr_base_branches_allowed` in .aidevops.json, else repos.json
+#   aidevops_pr_base_kept_reason <repo_slug> <branch> [work_dir]
+#       0 + reason when <branch> is a kept integration/default/protected branch
+#       that must not trigger stacked-PR retargeting (GH#43169); 1 if disposable
 #   aidevops_pr_base_merge_guard <pr> <repo_slug> <base> <head_oid> <labels>
 #       Pulse merge-pass backstop for worker PRs on the wrong base.
 #       0 = proceed, 1 = skip this cycle (retargeted, held, or unverifiable)
@@ -271,6 +274,103 @@ aidevops_pr_base_is_stacked_parent() {
 		--jq 'length' 2>/dev/null) || return 2
 	[[ "$count" =~ ^[0-9]+$ ]] || return 2
 	[[ "$count" -gt 0 ]] && return 0
+	return 1
+}
+
+# Standard long-lived integration branch names that are never disposable
+# feature-PR heads (GH#43169). Zero-API fast path before branch lookups.
+_aidevops_pr_base_is_standard_integration_branch() {
+	local branch="$1"
+	case "$branch" in
+	main | master | develop | dev | staging | production | release/*)
+		return 0
+		;;
+	esac
+	return 1
+}
+
+# Percent-encode a branch name for GitHub REST branch/ruleset path segments.
+_aidevops_pr_base_uri_encode() {
+	local value="$1"
+	if command -v jq >/dev/null 2>&1; then
+		jq -rn --arg v "$value" '$v | @uri' 2>/dev/null && return 0
+	fi
+	printf '%s\n' "${value//\//%2F}"
+	return 0
+}
+
+# Check live GitHub branch protection and deletion rulesets for <branch>.
+# Outputs "protected-branch" or "deletion-ruleset" and returns 0 when protected.
+_aidevops_pr_base_branch_is_protected() {
+	local repo_slug="$1"
+	local branch="$2"
+	[[ "$repo_slug" == */* && -n "$branch" ]] || return 1
+	local encoded=""
+	encoded=$(_aidevops_pr_base_uri_encode "$branch")
+	local protected=""
+	protected=$(gh api "repos/${repo_slug}/branches/${encoded}" --jq '.protected // false' 2>/dev/null) || protected=""
+	if [[ "$protected" == "true" ]]; then
+		printf 'protected-branch\n'
+		return 0
+	fi
+	local rules=""
+	rules=$(gh api "repos/${repo_slug}/rules/branches/${encoded}" 2>/dev/null) || rules=""
+	if [[ -n "$rules" ]] && printf '%s' "$rules" | jq -e 'type == "array" and any(.[]; .type == "deletion")' >/dev/null 2>&1; then
+		printf 'deletion-ruleset\n'
+		return 0
+	fi
+	return 1
+}
+
+#######################################
+# Return 0 and print a reason when <branch> is a kept integration, default,
+# configured, or protected branch that must not trigger stacked-PR retargeting
+# (GH#43169). Returns 1 for disposable feature branches.
+# Args: $1=repo_slug $2=branch $3=work_dir (optional)
+#######################################
+aidevops_pr_base_kept_reason() {
+	local repo_slug="$1"
+	local branch="$2"
+	local work_dir="${3:-}"
+	[[ -n "$branch" ]] || return 1
+
+	if _aidevops_pr_base_is_standard_integration_branch "$branch"; then
+		printf 'standard-integration\n'
+		return 0
+	fi
+
+	local resolved="" pr_base="" base_source=""
+	if resolved=$(aidevops_pr_base_resolve "$repo_slug" "$work_dir" 2>/dev/null); then
+		pr_base="${resolved%% *}"
+		base_source="${resolved#* }"
+		if [[ "$branch" == "$pr_base" ]]; then
+			printf 'pr-base\n'
+			return 0
+		fi
+	fi
+
+	local allowed="" line=""
+	allowed=$(aidevops_pr_base_allowed_branches "$repo_slug" "$work_dir" 2>/dev/null || true)
+	while IFS= read -r line; do
+		[[ -n "$line" && "$line" == "$branch" ]] || continue
+		printf 'allowed-base\n'
+		return 0
+	done <<<"$allowed"
+
+	if [[ "$base_source" != "remote-default" && "$repo_slug" == */* ]]; then
+		local default_branch=""
+		default_branch=$(gh api "repos/${repo_slug}" --jq '.default_branch // empty' 2>/dev/null) || default_branch=""
+		if [[ -n "$default_branch" && "$branch" == "$default_branch" ]]; then
+			printf 'default-branch\n'
+			return 0
+		fi
+	fi
+
+	local protection_reason=""
+	if protection_reason=$(_aidevops_pr_base_branch_is_protected "$repo_slug" "$branch"); then
+		printf '%s\n' "$protection_reason"
+		return 0
+	fi
 	return 1
 }
 

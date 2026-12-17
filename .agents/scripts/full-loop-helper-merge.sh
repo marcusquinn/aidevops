@@ -118,6 +118,11 @@ source "${SCRIPT_DIR}/full-loop-helper-merge-worktree.sh"
 # shellcheck disable=SC1091  # sub-library resolved at runtime via SCRIPT_DIR
 source "${SCRIPT_DIR}/full-loop-helper-merge-authority.sh"
 
+# Shared PR base resolution and kept-branch classification (GH#43169).
+# shellcheck source=./shared-pr-base.sh
+# shellcheck disable=SC1091  # sub-library resolved at runtime via SCRIPT_DIR
+source "${SCRIPT_DIR}/shared-pr-base.sh"
+
 # Pinned PR refs and the isolated object store for the prospective TODO guard.
 # shellcheck source=./full-loop-helper-merge-prospective.sh
 # shellcheck disable=SC1091  # sub-library resolved at runtime via SCRIPT_DIR
@@ -859,9 +864,24 @@ _retarget_stacked_children_interactive() {
 		return 0
 	fi
 
+	# GH#43169: skip long-lived integration branches before querying children.
+	local kept_reason=""
+	if declare -F _aidevops_pr_base_is_standard_integration_branch >/dev/null 2>&1 &&
+		_aidevops_pr_base_is_standard_integration_branch "$parent_head_ref"; then
+		print_info "Skipping stacked PR retargeting for PR #${pr_number}: head branch '${parent_head_ref}' is a kept branch (standard-integration) (GH#43169)"
+		return 0
+	fi
+
 	local children
 	children=$(_flm_gh_read gh pr list --repo "$repo" --base "$parent_head_ref" --state open --json number -q '.[].number') || children=""
 	if [[ -z "$children" ]]; then
+		return 0
+	fi
+
+	# GH#43169: do not retarget open PRs off default, configured, or protected head branches.
+	if declare -F aidevops_pr_base_kept_reason >/dev/null 2>&1 &&
+		kept_reason=$(aidevops_pr_base_kept_reason "$repo" "$parent_head_ref" ""); then
+		print_info "Skipping stacked PR retargeting for PR #${pr_number}: head branch '${parent_head_ref}' is a kept branch (${kept_reason}) (GH#43169)"
 		return 0
 	fi
 
