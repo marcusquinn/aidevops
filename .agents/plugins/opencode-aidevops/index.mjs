@@ -36,6 +36,7 @@ import { adaptToolDefinition } from "./tool-definition.mjs";
 import { createMcpSessionRuntime, getOnDemandMcpAgents } from "./mcp-registry.mjs";
 import { getUserOnDemandMcps } from "./user-mcp-on-demand.mjs";
 import { enforceManagedMcpArtifactPath } from "./mcp-activation-tool.mjs";
+import { cleanupManagedWorkspacesBestEffort } from "./mcp-workspace-recovery.mjs";
 import { normalizeMcpArtifactPaths } from "./mcp-artifact-paths.mjs";
 import { createQualityHooks } from "./quality-hooks.mjs";
 import { releasePreEditSessionOwnership } from "./pre-edit-check-process.mjs";
@@ -429,7 +430,10 @@ export async function AidevopsPlugin({ directory, client }) {
     recordOutput: createOutputSandboxRecorder(join(SCRIPTS_DIR, "output-sandbox-helper.sh")),
     readOutput: createOutputSandboxReader(join(SCRIPTS_DIR, "output-sandbox-helper.sh")),
   });
-  process.once("exit", () => boundedOperationManager.dispose());
+  process.once("exit", () => {
+    boundedOperationManager.dispose();
+    cleanupManagedWorkspacesBestEffort(mcpRuntime.workspaces);
+  });
   // t18886: presence for every root session; the tool and wakes only in
   // interactive TUI/serve/ACP processes. t18905: headless workers receive
   // messages at tool results and turns. The loggers are bound lazily.

@@ -1279,7 +1279,7 @@ test("returns OpenCode MCP lifecycle failures to the agent", async () => {
   );
 });
 
-test("GH#43192: adopts a log-only unowned workspace, tolerates missing marker on disconnect, collects stale sessions", async (t) => {
+test("GH#43192: adopts log-only unowned workspaces, preserves live siblings, and keeps disconnect idempotent", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "aidevops-mcp-recover-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const runtime = createMcpSessionRuntime(join(root, "workspace"), {
@@ -1287,12 +1287,33 @@ test("GH#43192: adopts a log-only unowned workspace, tolerates missing marker on
     nonce: "recover-session",
   });
   const dir = runtime.workspaces.playwright.directory;
+  const serverDir = dirname(dir);
+  const mcpDir = dirname(serverDir);
   mkdirSync(join(dir, ".playwright-mcp"), { recursive: true });
   writeFileSync(join(dir, ".playwright-mcp", "console-1.log"), "log");
-  const stale = join(dirname(dir), "session-old");
-  mkdirSync(stale, { recursive: true });
+
   const old = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000);
+  // Genuinely stale sibling session should be collected.
+  const stale = join(serverDir, "session-old");
+  mkdirSync(join(stale, ".playwright-mcp"), { recursive: true });
+  writeFileSync(join(stale, ".playwright-mcp", "console-old.log"), "old");
+  utimesSync(join(stale, ".playwright-mcp", "console-old.log"), old, old);
+  utimesSync(join(stale, ".playwright-mcp"), old, old);
   utimesSync(stale, old, old);
+
+  // Old top-level dir with a recently written log inside .playwright-mcp/ is still active and must survive.
+  const activeLongLived = join(serverDir, "session-long-lived");
+  mkdirSync(join(activeLongLived, ".playwright-mcp"), { recursive: true });
+  writeFileSync(join(activeLongLived, ".playwright-mcp", "console-recent.log"), "active");
+  utimesSync(activeLongLived, old, old);
+
+  // Stale sibling containing a symlink or foreign file must never be deleted.
+  const foreignSibling = join(serverDir, "session-foreign");
+  mkdirSync(foreignSibling, { recursive: true });
+  writeFileSync(join(foreignSibling, "keep.txt"), "keep");
+  utimesSync(join(foreignSibling, "keep.txt"), old, old);
+  utimesSync(foreignSibling, old, old);
+
   const activation = createMcpActivationTool(tool, z, {
     client: { async connect() {}, async disconnect() {} },
     allowedNames: ["playwright"],
@@ -1301,12 +1322,96 @@ test("GH#43192: adopts a log-only unowned workspace, tolerates missing marker on
 
   assert.match(await activation.execute({ action: "connect", name: "playwright" }), /Connected MCP playwright/);
   assert.equal(existsSync(stale), false);
+  assert.equal(existsSync(join(activeLongLived, ".playwright-mcp", "console-recent.log")), true);
+  assert.equal(existsSync(join(foreignSibling, "keep.txt")), true);
+  assert.equal(existsSync(join(mcpDir, ".aidevops-tmp-container")), true);
+  assert.equal(existsSync(join(serverDir, ".aidevops-tmp-container")), true);
+
+  // Idempotent disconnect with missing marker removes log-only workspace cleanly.
   rmSync(runtime.workspaces.playwright.markerPath);
   assert.match(await activation.execute({ action: "disconnect", name: "playwright" }), /Disconnected MCP playwright/);
   assert.equal(existsSync(dir), false);
   assert.match(await activation.execute({ action: "disconnect", name: "playwright" }), /Disconnected MCP playwright/);
 
+  // Foreign file in unowned workspace fails closed on connect and is left untouched on disconnect.
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "foreign.txt"), "x");
   assert.match(await activation.execute({ action: "connect", name: "playwright" }), /without an ownership marker/);
+  assert.match(await activation.execute({ action: "disconnect", name: "playwright" }), /Disconnected MCP playwright/);
+  assert.equal(readFileSync(join(dir, "foreign.txt"), "utf8"), "x");
+  rmSync(dir, { recursive: true, force: true });
+
+  // Symlink inside .playwright-mcp/ or dangling symlink at markerPath must fail closed.
+  mkdirSync(join(dir, ".playwright-mcp"), { recursive: true });
+  symlinkSync(join(root, "outside"), join(dir, ".playwright-mcp", "escape-link"));
+  assert.match(await activation.execute({ action: "connect", name: "playwright" }), /without an ownership marker/);
+  rmSync(dir, { recursive: true, force: true });
+
+  mkdirSync(dir, { recursive: true });
+  symlinkSync(join(root, "missing-marker"), runtime.workspaces.playwright.markerPath);
+  assert.match(await activation.execute({ action: "connect", name: "playwright" }), /marker is not a regular file/);
+  assert.match(await activation.execute({ action: "disconnect", name: "playwright" }), /marker is not a regular file/);
+});
+
+test("GH#43192: keeps owned workspace on post-connect readiness timeout so running Playwright never loses its marker", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "aidevops-mcp-timeout-marker-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const runtime = createMcpSessionRuntime(join(root, "workspace"), {
+    tempRoot: join(root, "managed-tmp"),
+    nonce: "timeout-session",
+    markerToken: "owned-timeout-session",
+  });
+  let ready = false;
+  const activation = createMcpActivationTool(tool, z, {
+    client: {
+      async connect() {},
+      async disconnect() {},
+      async status() {
+        return { data: { playwright: ready ? "connected" : { status: "unknown-state" } } };
+      },
+    },
+    allowedNames: ["playwright"],
+    managedWorkspaces: runtime.workspaces,
+    connectTimeoutMs: 1,
+    pollIntervalMs: 1,
+    pause: async () => new Promise((resolve) => setTimeout(resolve, 2)),
+  });
+
+  // First connect times out after callLifecycle("connect") succeeded; marker must remain intact.
+  assert.match(
+    await activation.execute({ action: "connect", name: "playwright" }),
+    /MCP did not become ready \(last status: unknown\)/,
+  );
+  assert.equal(existsSync(runtime.workspaces.playwright.markerPath), true);
+
+  // Playwright writes console logs; subsequent connect (with string status) and disconnect both succeed cleanly.
+  mkdirSync(join(runtime.workspaces.playwright.directory, ".playwright-mcp"), { recursive: true });
+  writeFileSync(join(runtime.workspaces.playwright.directory, ".playwright-mcp", "console-1.log"), "ok");
+  ready = true;
+  assert.match(await activation.execute({ action: "connect", name: "playwright" }), /Connected MCP playwright/);
+  assert.match(await activation.execute({ action: "disconnect", name: "playwright" }), /Disconnected MCP playwright/);
+  assert.equal(existsSync(runtime.workspaces.playwright.directory), false);
+});
+
+test("GH#43192: cleans newly created workspace when server enters terminal failed status", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "aidevops-mcp-terminal-fail-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const runtime = createMcpSessionRuntime(join(root, "workspace"), {
+    tempRoot: join(root, "managed-tmp"),
+    nonce: "failed-status-session",
+    markerToken: "owned-failed-status",
+  });
+  const activation = createMcpActivationTool(tool, z, {
+    client: {
+      async connect() {},
+      async disconnect() {},
+      async status() { return { data: { playwright: { status: "failed" } } }; },
+    },
+    allowedNames: ["playwright"],
+    managedWorkspaces: runtime.workspaces,
+    pause: async () => {},
+  });
+
+  assert.match(await activation.execute({ action: "connect", name: "playwright" }), /entered failed status/);
+  assert.equal(existsSync(runtime.workspaces.playwright.directory), false);
 });

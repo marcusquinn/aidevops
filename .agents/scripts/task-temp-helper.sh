@@ -7,6 +7,7 @@ set -euo pipefail
 command -v python3 >/dev/null 2>&1 || exit 1
 python3 - "$PPID" "$@" <<'PY'
 import argparse
+from collections import deque
 import json
 import os
 import re
@@ -20,6 +21,8 @@ from pathlib import Path
 
 MANIFEST = '.aidevops-task-temp.json'
 CONTAINER_MARKER = '.aidevops-tmp-container'
+# Depth 2 covers nested per-service scratch containers like tmp/mcp/<server>/* (GH#43192).
+MAX_CONTAINER_DEPTH = 2
 # dirty-main-backups (GH#40957) may hold the only copy of preserved user work;
 # dirty-worktree-backup-helper.sh owns its retention, never the age sweep.
 EXCLUDED = {'session-checkpoints', 'locks', 'pulse', 'repository-campaigns', 'dirty-main-backups', 'README.md'}
@@ -132,17 +135,18 @@ def _is_container_dir(path):
 
 def scratch_entries(root, deadline):
     """Finish the ordinary sweep before spending scan time on shared containers."""
-    containers = []
+    containers = deque()
     for path in root.iterdir():
         check_deadline(deadline)
         try:
             if _is_container_dir(path):
-                containers.append(path)
+                containers.append((path, 1))
             else:
                 yield path
         except OSError:
             continue
-    for container in containers:
+    while containers:
+        container, depth = containers.popleft()
         check_deadline(deadline)
         try:
             if not _is_container_dir(container):
@@ -151,8 +155,14 @@ def scratch_entries(root, deadline):
             with os.scandir(container) as entries:
                 for entry in entries:
                     check_deadline(deadline)
-                    if entry.name != CONTAINER_MARKER and entry.name not in EXCLUDED:
-                        yield container / entry.name
+                    if entry.name == CONTAINER_MARKER or entry.name in EXCLUDED:
+                        continue
+                    child = container / entry.name
+                    if _is_container_dir(child):
+                        if depth < MAX_CONTAINER_DEPTH:
+                            containers.append((child, depth + 1))
+                    else:
+                        yield child
         except TimeoutError:
             raise
         except OSError:
@@ -217,6 +227,12 @@ def same_filesystem_trash(path):
 def reject_mounted_scratch(path, deadline, root):
     """rmtree is symlink-safe, not mount-safe; include same-device bind mounts."""
     candidate = path.resolve()
+    resolved_root = root.resolve()
+    ancestor_containers = set()
+    cursor = candidate.parent
+    while cursor != resolved_root and cursor != cursor.parent:
+        ancestor_containers.add(cursor)
+        cursor = cursor.parent
     with open('/proc/self/mountinfo') as mounts:
         for line in mounts:
             check_deadline(deadline)
@@ -225,7 +241,7 @@ def reject_mounted_scratch(path, deadline, root):
                 raise ValueError('mount evidence unavailable')
             mount = Path(re.sub(r'\\([0-7]{3})', lambda match: chr(int(match[1], 8)), fields[4]))
             if (mount == candidate or candidate in mount.parents
-                    or (path.parent != root and mount == candidate.parent)):
+                    or mount in ancestor_containers):
                 raise ValueError('mounted scratch retained')
 
 
@@ -250,13 +266,18 @@ def cleanup(args, root):
     candidates = []
 
     def still_eligible(path):
-        # A queued child's parent may have lost its marker or become a symlink.
+        # A queued child's ancestor container may have lost its marker or become a symlink.
         check_deadline(deadline)
-        if path.parent == root:
-            if _is_container_dir(path):
-                return False
-        elif not _is_container_dir(path.parent):
+        if _is_container_dir(path):
             return False
+        if path.parent != root:
+            depth = 0
+            cursor = path.parent
+            while cursor != root:
+                depth += 1
+                if depth > MAX_CONTAINER_DEPTH or cursor == cursor.parent or not _is_container_dir(cursor):
+                    return False
+                cursor = cursor.parent
         return eligible(path, cutoff, deadline)
 
     try:

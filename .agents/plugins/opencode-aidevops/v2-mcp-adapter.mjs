@@ -3,6 +3,7 @@
 
 import { createMcpSessionRuntime, getMcpRegistry, getOnDemandMcpAgents, registerMcpServers } from "./mcp-registry.mjs";
 import { createMcpActivationTool } from "./mcp-activation-tool.mjs";
+import { cleanupManagedWorkspacesBestEffort } from "./mcp-workspace-recovery.mjs";
 import { captureLocalOnlyMcpConfig } from "./local-only-policy.mjs";
 
 // V2 transforms can run again after tool registration. Resolve the allowlist at
@@ -201,6 +202,7 @@ export function createV2McpRuntime(ctx, workspaceDir, options = {}) {
     for (const registration of registrations.reverse()) {
       await registration.dispose().catch(() => {});
     }
+    cleanupManagedWorkspacesBestEffort(runtime.workspaces);
   }
 
   return {
