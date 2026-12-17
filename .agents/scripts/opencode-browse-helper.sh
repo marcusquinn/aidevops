@@ -48,7 +48,10 @@ Commands:
   pair [browse pair args] Pair (or re-pair) a browser with a one-time code; also
                          --list, --revoke <browser>, --wait-seconds <N>
   status                 Show CLI, relay, extension and session state
-  doctor                 Run browse doctor
+  doctor [--fix]         Run browse doctor and check V1/V2 OpenCode configs for
+                         conflicting browse MCP overrides (--fix reconciles with backup)
+  reconcile [--check]    Remove conflicting browse MCP overrides from V1/V2 OpenCode
+                         configs with a timestamped 0600 backup (--check reports only)
   mcp                    Run the browse MCP server over stdio (stable env; interactive only)
   run -- <browse args>   Run any browse command in the stable env (interactive only for
                          browser-driving commands)
@@ -344,6 +347,96 @@ cmd_status() {
 	return $?
 }
 
+# Detect or reconcile direct `browse` MCP overrides in V1 and isolated V2
+# OpenCode configs (GH#43209). Bare `browse install` writes mcp.browse (V1)
+# and mcp.servers.browse (V2), overriding aidevops's lazy plugin registration.
+reconcile_browse_mcp_configs() {
+	local mode="${1:-check}"
+	local reconciler="${SCRIPT_DIR}/opencode_browse_config_reconcile.py"
+	if [[ ! -f "$reconciler" ]]; then
+		print_warning "Browse config reconciler missing: ${reconciler}"
+		return 0
+	fi
+	if ! command -v python3 >/dev/null 2>&1; then
+		print_warning "python3 unavailable — skipped OpenCode config browse MCP collision check"
+		return 0
+	fi
+	local v1_config_root="${XDG_CONFIG_HOME:-}"
+	if [[ -z "$v1_config_root" || "$v1_config_root" == "${BROWSE_AIDEVOPS_ROOT}"* ]]; then
+		v1_config_root="${HOME}/.config"
+	fi
+	local v2_config_home="${AIDEVOPS_OPENCODE_V2_CONFIG_HOME:-}"
+	if [[ -z "$v2_config_home" ]]; then
+		local v2_root="${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}"
+		v2_config_home="${v2_root}/config"
+	fi
+	local output=""
+	local rc=0
+	output="$(python3 "$reconciler" "$mode" "$v1_config_root" "$v2_config_home" "${BROWSE_CLI}")" || rc=$?
+	local status="" msg=""
+	while IFS=$'\t' read -r status msg; do
+		[[ -n "$status" ]] || continue
+		case "$status" in
+		WARN) print_warning "$msg" ;;
+		FIXED) print_success "$msg" ;;
+		OK) print_info "$msg" ;;
+		esac
+	done <<<"$output"
+	return "$rc"
+}
+
+cmd_reconcile() {
+	local mode="fix"
+	local arg=""
+	for arg in "$@"; do
+		case "$arg" in
+		--check) mode="check" ;;
+		--fix) mode="fix" ;;
+		--auto-safe) mode="auto-safe" ;;
+		*)
+			print_error "Unknown reconcile option: ${arg}"
+			return 1
+			;;
+		esac
+	done
+	reconcile_browse_mcp_configs "$mode"
+	return $?
+}
+
+cmd_doctor() {
+	local fix_mode=0
+	local -a browse_args=()
+	local arg=""
+	for arg in "$@"; do
+		case "$arg" in
+		--fix | --reconcile) fix_mode=1 ;;
+		*) browse_args+=("$arg") ;;
+		esac
+	done
+
+	local browse_rc=0
+	local config_rc=0
+	local bin=""
+	if bin="$(browse_bin)"; then
+		(
+			stabilise_browse_env
+			"$bin" doctor ${browse_args[@]+"${browse_args[@]}"}
+		) || browse_rc=$?
+	else
+		print_error "browse CLI is not installed. Run: ${BROWSE_CLI} install"
+		browse_rc=1
+	fi
+
+	if [[ "$fix_mode" -eq 1 ]]; then
+		reconcile_browse_mcp_configs fix || config_rc=$?
+	else
+		reconcile_browse_mcp_configs check || config_rc=$?
+	fi
+
+	[[ "$browse_rc" -eq 0 && "$config_rc" -eq 0 ]] && return 0
+	return 1
+}
+
 main() {
 	local command="${1:-help}"
 	[[ $# -gt 0 ]] && shift
@@ -353,10 +446,8 @@ main() {
 	install) cmd_install "$@" ;;
 	pair) cmd_pair "$@" ;;
 	status) cmd_status "$@" ;;
-	doctor)
-		require_browse || return 1
-		run_browse doctor "$@"
-		;;
+	doctor) cmd_doctor "$@" ;;
+	reconcile) cmd_reconcile "$@" ;;
 	mcp) cmd_mcp "$@" ;;
 	run) cmd_run "$@" ;;
 	help | --help | -h) show_help ;;

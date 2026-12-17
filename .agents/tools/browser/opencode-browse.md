@@ -30,7 +30,7 @@ mcp:
 - **When**: interactive sessions where the user asks to use *their* browser, open tabs or logged-in session, or must finish a passkey, 2FA, CAPTCHA or payment step in a page the agent drives.
 - **Before calling a step "manual, UI only"**: if a service's API lacks a setting and the user's browser is connected, read that settings screen here (read-only) before handing the step to the user. Such screens often only state records or values the agent can set elsewhere. Example: updown.io's custom-domain screen only lists a CNAME and a `_updown` TXT record, so the whole status-page setup became DNS API work (`services/monitoring/updown.md`). Record what you learn in the service's guide or helper, so the next run needs no browser.
 - **Not when**: anything isolated Playwright can do (`playwright.md`, the default), headless or worker runtimes (the helper and plugin refuse them), or a request naming Playwriter (`playwriter.md`).
-- **Command**: `aidevops opencode-browse [status|pair|install|doctor|detect|run -- <args>]`; no subcommand shows status. It dispatches to `~/.aidevops/agents/scripts/opencode-browse-helper.sh` (also `installed`, `mcp`).
+- **Command**: `aidevops opencode-browse [status|pair|install|doctor [--fix]|reconcile [--check]|detect|run -- <args>]`; no subcommand shows status. It dispatches to `~/.aidevops/agents/scripts/opencode-browse-helper.sh` (also `installed`, `mcp`).
 - **MCP**: lazy `browse` server, tools `browse_*`, connected only by the `@opencode-browse` agent via `aidevops_mcp connect browse`.
 - **Driver guide**: `aidevops opencode-browse run -- execute --help` (the script globals: `page`, `snapshot()`/`ref()`, `handoff()`, `browse.<tool>`, `state`) and `run -- tools` (one line per tool) describe the installed version; `run -- <tool> --help` gives a tool's options. Read them before non-trivial flows. browse 0.1.5 has no `skill` command.
 - **Running code**: pass the script as one positional value, `--code=<js>` or `--json '{"code":"…"}'`; browse 0.1.5 rejects the spaced form `--code '<js>'` ("--code needs a value"). The result starts with `tab: <id>`; pass `--tab <id>` to continue in that tab. When a script navigates, wait for the load (`page.waitForLoadState("load")`) or read the page in the next call, as reading during the navigation fails ("The page navigated or re-rendered").
@@ -44,6 +44,15 @@ mcp:
 3. Check: `aidevops opencode-browse` shows `Extension: connected`; `aidevops opencode-browse pair --list` lists paired browsers and `pair --revoke <browser>` unpairs one.
 
 The helper runs the official checksum-verifying installer with `--no-setup`, then `browse install --agent none --no-modify-path`, so browse does not edit `opencode.json`, `~/.claude.json`, `~/.codex/config.toml` or shell rc files; aidevops registers the MCP itself.
+
+**Do not run bare `browse install`** — upstream `browse install` writes its own `browse` MCP entry directly into V1 (`~/.config/opencode/opencode.json` -> `mcp.browse`) and isolated V2 (`~/.aidevops/runtimes/opencode-v2/config/opencode/opencode.json` -> `mcp.servers.browse`), overriding aidevops's lazy `@opencode-browse` registration. Always use `aidevops opencode-browse install` (or `browse install --agent none --no-modify-path`).
+
+**Recovery if bare `browse install` was run**:
+
+```bash
+aidevops opencode-browse doctor         # detect conflicting browse MCP entries in V1 and isolated V2 configs
+aidevops opencode-browse doctor --fix   # back up (0600 timestamped .bak) and remove overrides; or use `reconcile`
+```
 
 ## Shared state
 
