@@ -10,6 +10,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.434] - 2026-12-17
+
+### Added
+
+- support shared-host source refusal cooldown store (GH#43183) (#43184)
+
+### Fixed
+
+- support TS/JS import/export residue in file-split-verify and language-aware large-file gate briefs (#43181)
+- never auto-close CONFLICTING PRs carrying hold-for-review or review-date holds (#43182)
+- skip stacked PR retargeting when head is a kept integration or protected branch (#43180)
+
 ## [3.39.433] - 2026-12-17
 
 ### Fixed
