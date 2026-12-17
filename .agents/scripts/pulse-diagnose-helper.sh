@@ -162,6 +162,8 @@ pmc-carry-diff|pulse-merge-conflict.sh|904|_carry_forward_pr_diff: appended diff
 pmc-carry-diff-skip|pulse-merge-conflict.sh|859|_carry_forward_pr_diff: issue.*already has diff marker|Diff carry-forward skipped — already has diff marker for this PR
 pfd-deferred|dispatch-dedup-footprint.sh|256|\[footprint-defer\] event=deferred issue=#|Footprint overlap persisted as a bounded cross-cycle defer
 pfd-suppressed|dispatch-dedup-footprint.sh|387|\[footprint-defer\] event=suppressed issue=#|Unchanged footprint overlap skipped before candidate ceremony (blocker still in flight)
+pfd-wake-awaits-candidate|dispatch-dedup-footprint.sh|671|\[footprint-defer\] event=wake issue=#.* wake_reason=blocker_awaits_candidate|Footprint overlap defer woke: blocker is natively blocked by the candidate, so its reservation no longer serialises it (GH#43143)
+pfd-blocker-awaits-candidate|dispatch-dedup-footprint.sh|600|\[footprint-coordinator\] event=footprint_blocker_awaits_candidate issue=#|Footprint overlap exempted: blocker is natively blocked by the candidate and waits for it to merge (GH#43143)
 pfd-wake|dispatch-dedup-footprint.sh|205|\[footprint-defer\] event=wake issue=#|Footprint overlap defer woke after lifecycle, coordinator, footprint, cooldown, or operator change
 dps-classify|pulse-dirty-pr-sweep.sh|788|PR #.*decision=|Dirty PR sweep classification decision
 dps-rebase-ok|pulse-dirty-pr-sweep.sh|615|PR #.*rebased \+ pushed|Dirty PR rebased and force-pushed successfully
