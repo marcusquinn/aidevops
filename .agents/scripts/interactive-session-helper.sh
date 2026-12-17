@@ -443,18 +443,16 @@ interactive-session-helper.sh - Interactive issue-ownership primitive (t2056)
 
 USAGE:
   interactive-session-helper.sh claim <issue> <slug> [--worktree PATH] [--implementing]
-      Apply status:in-review + self-assign + write crash-recovery stamp.
+      Apply status:claimed + self-assign + crash-recovery stamp (per-issue only,
+      GH#41326 — claim/hold sibling issues directly or link PRs with For/Resolves #N).
       Idempotent. Offline gh → warn-and-continue (exit 0).
-      Auto-dispatch carve-out (GH#20946): refuses to claim issues tagged
-      'auto-dispatch' unless --implementing is passed or the issue is also
-      tagged 'parent-task'. Without the carve-out, claim creates a
-      permanent dispatch block (t1996/GH#18352). Use --implementing when
-      you intend to implement the issue yourself instead of letting a
-      worker pick it up.
+      Auto-dispatch carve-out (GH#20946): refuses 'auto-dispatch' issues unless
+      --implementing is passed or 'parent-task' is present (avoids permanent
+      t1996/GH#18352 block). Use --implementing to implement interactively.
 
   interactive-session-helper.sh release <issue> <slug> [--unassign]
-      Transition status:in-review → status:available, delete stamp.
-      Idempotent. --unassign also removes self from assignees.
+      Transition status:claimed (or legacy status:in-review) → status:available,
+      delete stamp. Idempotent. --unassign removes self from assignees.
 
   interactive-session-helper.sh lockdown <issue> <slug> [--worktree PATH]
       Stricter than claim: blocks ALL pulse paths, not just dispatch.
