@@ -446,8 +446,123 @@ _dispatch_count_opus_worker_roots() {
 	return 0
 }
 
+# GH#43205: runner-wide state directory for in-flight opus concurrency cap
+# reservations shared across parallel dispatch_max candidate subshells.
+_dispatch_opus_cap_state_dir() {
+	if [[ -n "${PULSE_OPUS_CAP_STATE_DIR:-}" ]]; then
+		printf '%s\n' "$PULSE_OPUS_CAP_STATE_DIR"
+		return 0
+	fi
+	printf '%s/opus-cap-reservations\n' "${AIDEVOPS_TEMP_DIR:-${HOME}/.aidevops/.agent-workspace/tmp}"
+	return 0
+}
+
+# Stable filename for one (repo_slug, issue_number) opus reservation marker.
+_dispatch_opus_cap_marker_name() {
+	local repo_slug="$1"
+	local issue_number="$2"
+	local safe_repo="${repo_slug//[^A-Za-z0-9._-]/_}"
+	printf '%s__%s\n' "${safe_repo:-repo}" "$issue_number"
+	return 0
+}
+
+# Check whether an already-running opus worker in the ps snapshot corresponds
+# to a reservation marker's (repo_slug, issue_number) so newly spawned workers
+# are never double-counted against their own handoff reservation (GH#43205).
+_dispatch_opus_ps_has_live_issue() {
+	local ps_snapshot="$1"
+	local effective_uid="$2"
+	local marker_repo="$3"
+	local marker_issue="$4"
+	local repo_name="${marker_repo##*/}"
+	printf '%s\n' "$ps_snapshot" | awk -v uid="$effective_uid" -v issue="$marker_issue" -v repo="$repo_name" '
+		$1 != uid || $4 ~ /^[ZT]/ { next }
+		{
+			cmd = ""
+			for (i = 5; i <= NF; i++) cmd = cmd " " $i
+			if (cmd !~ /[[:space:]\/]\.?opencode[0-9]*[[:space:]]+run([[:space:]]|$)/) next
+			if (cmd !~ /[[:space:]]-m[[:space:]]+anthropic\/claude-opus/) next
+			if (cmd !~ ("(issue-" issue "|Issue #" issue ")([^0-9]|$)")) next
+			if (repo != "" && cmd ~ /--dir[[:space:]]+/ && cmd !~ ("/" repo "([^A-Za-z0-9_]|$)")) next
+			found = 1
+			exit 0
+		}
+		END { exit (found ? 0 : 1) }
+	'
+	return $?
+}
+
+# Count fresh pending opus reservations that do not yet appear in ps_snapshot
+# and prune expired or already-live handoff markers (GH#43205).
+_dispatch_opus_cap_pending_count() {
+	local state_dir="$1"
+	local ps_snapshot="$2"
+	local effective_uid="$3"
+	local exclude_name="$4"
+	local grace="${PULSE_OPUS_CAP_RESERVATION_GRACE:-120}"
+	[[ "$grace" =~ ^[0-9]+$ ]] || grace=120
+	local now=0 count=0 marker="" marker_name="" marker_repo="" marker_issue="" marker_epoch=0
+	now=$(date +%s)
+	for marker in "$state_dir"/*; do
+		[[ -f "$marker" ]] || continue
+		marker_name="${marker##*/}"
+		[[ "$marker_name" == "$exclude_name" ]] && continue
+		marker_repo=""
+		marker_issue=""
+		marker_epoch=0
+		read -r marker_repo marker_issue marker_epoch <"$marker" 2>/dev/null || true
+		[[ "$marker_epoch" =~ ^[0-9]+$ ]] || marker_epoch=0
+		if ((now - marker_epoch >= grace)); then
+			rm -f "$marker" 2>/dev/null || true
+			continue
+		fi
+		if [[ -n "$effective_uid" && "$marker_issue" =~ ^[0-9]+$ ]] &&
+			_dispatch_opus_ps_has_live_issue "$ps_snapshot" "$effective_uid" "$marker_repo" "$marker_issue"; then
+			rm -f "$marker" 2>/dev/null || true
+			continue
+		fi
+		count=$((count + 1))
+	done
+	printf '%d\n' "$count"
+	return 0
+}
+
+# Acquire a bounded atomic mkdir lock for the opus cap reservation directory,
+# reclaiming a stale lock left behind by a killed process.
+_dispatch_opus_cap_lock() {
+	local lock_dir="$1"
+	local attempt=0 stale_check=""
+	while ((attempt < 50)); do
+		if mkdir "$lock_dir" 2>/dev/null; then
+			return 0
+		fi
+		if ((attempt == 25)); then
+			stale_check=$(find "$lock_dir" -maxdepth 0 -mmin +1 2>/dev/null || true)
+			[[ -n "$stale_check" ]] && rmdir "$lock_dir" 2>/dev/null || true
+		fi
+		attempt=$((attempt + 1))
+		sleep 0.1 2>/dev/null || sleep 1
+	done
+	return 1
+}
+
+# Drop the opus cap reservation marker written by this candidate when dispatch
+# fails, times out without launching, or is deferred by a later gate (GH#43205).
+_dispatch_model_cap_release_reservation() {
+	local repo_slug="$1"
+	local issue_number="$2"
+	if [[ "${_DISPATCH_MODEL_CAP_RESERVED:-0}" == "1" && "$issue_number" =~ ^[0-9]+$ ]]; then
+		local state_dir="" marker_name=""
+		state_dir=$(_dispatch_opus_cap_state_dir)
+		marker_name=$(_dispatch_opus_cap_marker_name "$repo_slug" "$issue_number")
+		rm -f "${state_dir}/${marker_name}" 2>/dev/null || true
+	fi
+	_DISPATCH_MODEL_CAP_RESERVED=0
+	return 0
+}
+
 #######################################
-# t3022: Per-model concurrency cap guard.
+# t3022 / GH#43205: Per-model concurrency cap guard with atomic reservation.
 #
 # Prevents 429 rate-limit cascades when multiple thinking-tier workers are
 # launched simultaneously. A single Anthropic account sustains many
@@ -456,10 +571,11 @@ _dispatch_count_opus_worker_roots() {
 # killed at the same minute with rate_limit, ts=1777397345-1777397359).
 #
 # Counts logical in-flight opus workers with _dispatch_count_opus_worker_roots
-# (one per worker process chain, not one per OS process — GH#33976). Returns
-# 1 (deferred) when the candidate's model is opus and inflight >= cap.
-# Sonnet/haiku and auto-routed candidates (empty model_override) always
-# return 0.
+# (one per worker process chain, not one per OS process — GH#33976) PLUS fresh
+# in-flight admission reservations written under an atomic mkdir lock across
+# parallel dispatch_max candidate subshells (GH#43205). Returns 1 (deferred)
+# when the candidate's model is opus and inflight >= cap. Sonnet/haiku and
+# auto-routed candidates (empty model_override) always return 0.
 #
 # Deferred candidates are retried next pulse cycle — they are NOT NMR'd
 # or fast-fail penalised. This is a temporary yield, not a block.
@@ -473,6 +589,8 @@ _dispatch_count_opus_worker_roots() {
 #   $1 - issue_number (for logging)
 #   $2 - repo_slug (for logging)
 #   $3 - resolved_model (e.g. "anthropic/claude-opus-4-6" or "" for auto)
+# Globals:
+#   _DISPATCH_MODEL_CAP_RESERVED - set to 1 when this call wrote a marker
 # Returns:
 #   0 - proceed with dispatch (not opus, or inflight < cap)
 #   1 - deferred (opus inflight >= cap); caller should `return 1`
@@ -481,13 +599,14 @@ _dispatch_check_model_concurrency_cap() {
 	local issue_number="$1"
 	local repo_slug="$2"
 	local resolved_model="$3"
+	_DISPATCH_MODEL_CAP_RESERVED=0
 
 	# Empty model = ordered auto-selection (no explicit model:* label) — skip cap check.
 	[[ -z "$resolved_model" ]] && return 0
 
 	# Only cap thinking-tier work; standard and simple are unaffected.
 	case "$resolved_model" in
-	*claude-opus*) ;;  # fall through to cap enforcement below
+	*claude-opus*) ;; # fall through to cap enforcement below
 	*) return 0 ;;
 	esac
 
@@ -502,24 +621,51 @@ _dispatch_check_model_concurrency_cap() {
 	# Env var takes highest precedence (overrides both default and conf file).
 	local opus_cap="${AIDEVOPS_OPUS_CONCURRENCY_CAP:-${OPUS_CONCURRENCY_CAP}}"
 
-	# Count logical in-flight opus workers (GH#33976). One probe counts every
-	# opus version, including opus workers chosen by auto-routing (only
-	# explicitly pinned candidates are deferred). A failed probe counts 0,
-	# preserving the fail-open behaviour of the original pgrep probe.
-	local _effective_uid="" opus_inflight=0
+	local state_dir="" lock_dir="" locked=0 marker_name=""
+	if declare -F _dispatch_opus_cap_state_dir >/dev/null 2>&1; then
+		state_dir=$(_dispatch_opus_cap_state_dir)
+		marker_name=$(_dispatch_opus_cap_marker_name "$repo_slug" "$issue_number")
+		mkdir -p "$state_dir" 2>/dev/null || true
+		lock_dir="${state_dir}/.lock"
+		if _dispatch_opus_cap_lock "$lock_dir"; then
+			locked=1
+		fi
+	fi
+
+	# Count logical in-flight opus workers (GH#33976) plus pending reservations
+	# from concurrent parallel subshells (GH#43205).
+	local _effective_uid="" ps_snapshot="" live_opus=0 pending_opus=0 opus_inflight=0
 	_effective_uid=$(id -u 2>/dev/null) || _effective_uid=""
 	if [[ "$_effective_uid" =~ ^[0-9]+$ ]]; then
-		opus_inflight=$(ps axwwo uid=,pid=,ppid=,stat=,command= 2>/dev/null |
-			_dispatch_count_opus_worker_roots "$_effective_uid") || opus_inflight=0
+		ps_snapshot=$(ps axwwo uid=,pid=,ppid=,stat=,command= 2>/dev/null || true)
+		live_opus=$(printf '%s\n' "$ps_snapshot" |
+			_dispatch_count_opus_worker_roots "$_effective_uid") || live_opus=0
 	fi
-	[[ "$opus_inflight" =~ ^[0-9]+$ ]] || opus_inflight=0
+	[[ "$live_opus" =~ ^[0-9]+$ ]] || live_opus=0
+	if [[ -n "$state_dir" && -d "$state_dir" ]] && declare -F _dispatch_opus_cap_pending_count >/dev/null 2>&1; then
+		pending_opus=$(_dispatch_opus_cap_pending_count "$state_dir" "$ps_snapshot" "$_effective_uid" "$marker_name") || pending_opus=0
+	fi
+	[[ "$pending_opus" =~ ^[0-9]+$ ]] || pending_opus=0
+	opus_inflight=$((live_opus + pending_opus))
 
-	pulse_dispatch_debug_log "#${issue_number}: opus_concurrency_cap check inflight=${opus_inflight} cap=${opus_cap} model=${resolved_model}"
+	pulse_dispatch_debug_log "#${issue_number}: opus_concurrency_cap check inflight=${opus_inflight} cap=${opus_cap} live=${live_opus} pending=${pending_opus} model=${resolved_model}"
 
 	if ((opus_inflight >= opus_cap)); then
+		if ((locked == 1)); then
+			rmdir "$lock_dir" 2>/dev/null || true
+		fi
 		echo "[pulse-wrapper] Dispatch_max: #${issue_number} (${repo_slug}) deferred — opus_concurrency_cap: inflight=${opus_inflight} cap=${opus_cap} model=${resolved_model} (retry next cycle)" >>"$LOGFILE"
 		_dispatch_stats_increment "dispatch_candidate_deferred_model_cap"
 		return 1
+	fi
+
+	if [[ -n "$state_dir" && -d "$state_dir" && -n "$marker_name" ]]; then
+		if printf '%s %s %s\n' "$repo_slug" "$issue_number" "$(date +%s)" >"${state_dir}/${marker_name}" 2>/dev/null; then
+			_DISPATCH_MODEL_CAP_RESERVED=1
+		fi
+	fi
+	if ((locked == 1)); then
+		rmdir "$lock_dir" 2>/dev/null || true
 	fi
 	return 0
 }
