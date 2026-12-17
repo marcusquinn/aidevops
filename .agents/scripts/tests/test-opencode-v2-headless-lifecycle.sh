@@ -881,11 +881,14 @@ pnpm_want="${SANDBOX}/fake-home/.local/share/pnpm"
 [[ "$(uname -s)" == "Darwin" ]] && pnpm_want="${SANDBOX}/fake-home/Library/pnpm"
 pnpm_trusted=$(_pnpm_probe AIDEVOPS_OPENCODE_ISOLATED_DB=1 XDG_DATA_HOME="${SANDBOX}/iso")
 pnpm_kept=$(_pnpm_probe PNPM_HOME=/x npm_config_store_dir=/y)
+# GH#43202: caller hints win over a runtime-root XDG_DATA_HOME.
+pnpm_caller=$(_pnpm_probe XDG_DATA_HOME="${SANDBOX}/v2-runtime/data" AIDEVOPS_CALLER_XDG_DATA_HOME="${SANDBOX}/fake-home/.local/share")
 pnpm_untrusted=""
 for pnpm_v in OPENCODE_PURE=1 AIDEVOPS_SANDBOXED=true AIDEVOPS_PRIVATE_WORKLOAD=1; do
 	pnpm_untrusted="${pnpm_untrusted}$(_pnpm_probe "$pnpm_v");"
 done
 if [[ "$pnpm_trusted" == "${pnpm_want}|${pnpm_want}/store" && "$pnpm_kept" == "/x|/y" &&
+	"$pnpm_caller" == "${pnpm_want}|${pnpm_want}/store" &&
 	"$pnpm_untrusted" == "unset|unset;unset|unset;unset|unset;" ]]; then
 	_pass "aidevops_export_user_tool_dirs preserves shared pnpm store for trusted workers only (GH#43170)"
 else

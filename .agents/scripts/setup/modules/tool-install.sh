@@ -1205,6 +1205,18 @@ if [[ "\${OPENCODE_PURE:-}" != "1" && "\${AIDEVOPS_SANDBOXED:-}" != "true" ]]; t
 		export GOPASS_HOMEDIR="\${HOME}"
 	fi
 fi
+# Share the user's pnpm store with interactive V2 sessions instead of letting
+# pnpm default under the runtime XDG_DATA_HOME (GH#43202, follows GH#43170).
+#aidevops:trust-boundary
+if [[ "\${OPENCODE_PURE:-}" != "1" && "\${AIDEVOPS_SANDBOXED:-}" != t* && "\${AIDEVOPS_PRIVATE_WORKLOAD:-0}" != "1" ]]; then
+	_aidevops_v2_pnpm_base="\${AIDEVOPS_CALLER_XDG_DATA_HOME:-\${_aidevops_v2_caller_data_home}}"
+	_aidevops_v2_pnpm_default="\${_aidevops_v2_pnpm_base%/}/pnpm"
+	if [[ "\$(uname -s)" == D* && "\${_aidevops_v2_pnpm_base%/}" == "\${HOME}/.local/share" ]]; then
+		_aidevops_v2_pnpm_default="\${HOME}/Library/pnpm"
+	fi
+	[[ -n "\${PNPM_HOME:-}" ]] || export PNPM_HOME="\${_aidevops_v2_pnpm_default}"
+	[[ -n "\${npm_config_store_dir:-}" ]] || export npm_config_store_dir="\${PNPM_HOME%/}/store"
+fi
 EOF
 	_setup_append_opencode_v2_session_guard "$temp_shim" || return 1
 	_setup_append_opencode_v2_tabby_recovery "$temp_shim" || return 1

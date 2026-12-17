@@ -216,6 +216,9 @@ aidevops_export_user_tool_dirs() {
 		data_home="$HOME/.local/share"
 		config_home="$HOME/.config"
 	fi
+	# Prefer the caller hints preserved by the V2 shim (GH#43202).
+	[[ -z "${AIDEVOPS_CALLER_XDG_DATA_HOME:-}" ]] || data_home="${AIDEVOPS_CALLER_XDG_DATA_HOME}"
+	[[ -z "${AIDEVOPS_CALLER_XDG_CONFIG_HOME:-}" ]] || config_home="${AIDEVOPS_CALLER_XDG_CONFIG_HOME}"
 	local bin_dir="${XDG_BIN_HOME:-}"
 	if [[ -z "$bin_dir" ]]; then
 		bin_dir="${data_home%/}"
