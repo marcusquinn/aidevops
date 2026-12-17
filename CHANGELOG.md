@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.432] - 2026-12-17
+
+### Fixed
+
+- footprint gate no longer defers a candidate behind an in-review blocker natively blocked by it (#43153)
+
 ## [3.39.431] - 2026-12-17
 
 ### Fixed
