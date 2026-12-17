@@ -17,6 +17,7 @@ from pathlib import Path
 
 SCRIPTS = Path(sys.argv.pop())
 MANIFEST = '.aidevops-task-temp.json'
+CONTAINER_MARKER = '.aidevops-tmp-container'
 
 
 class CleanupTests(unittest.TestCase):
@@ -145,6 +146,73 @@ class CleanupTests(unittest.TestCase):
         self.cleanup('--force')
         self.assertFalse(stale.exists())
         self.assertTrue(fresh.exists())
+
+    def test_container_sweeps_only_expired_children(self):
+        container = self.root / 'captures'
+        container.mkdir()
+        marker = container / CONTAINER_MARKER
+        marker.touch()
+        expired = container / 'expired'
+        expired.mkdir()
+        (expired / 'data').touch()
+        archive = container / 'archive'
+        archive.touch()
+        live = self.create().rename(container / 'live')
+        locked = container / 'locked'
+        locked.mkdir()
+        shutil.copy(live / MANIFEST, locked / 'owner.lock')
+        excluded = container / 'pulse'
+        excluded.mkdir()
+        self.old(container)
+        fresh = container / 'fresh'
+        fresh.mkdir()
+        preview = self.cleanup('--dry-run')
+        for path in (expired, archive):
+            self.assertIn(str(path), preview)
+            self.assertTrue(path.exists())
+        self.cleanup('--force')
+        for path in (expired, archive):
+            self.assertFalse(path.exists())
+        for path in (marker, fresh, live / MANIFEST, locked / 'owner.lock', excluded):
+            self.assertTrue(path.exists(), path)
+
+    def test_old_container_survives_trash(self):
+        self.cross_device_trash()
+        container = self.root / 'shared'
+        container.mkdir()
+        marker = container / CONTAINER_MARKER
+        marker.touch()
+        expired = container / 'old'
+        expired.touch()
+        self.old(container)
+        self.cleanup('--force')
+        self.assertTrue(marker.is_file())
+        self.assertFalse(expired.exists())
+        self.assertTrue((self.base / 'trash' / expired.name).is_file())
+
+    def test_container_opt_in_boundaries(self):
+        outside = self.base / 'outside'
+        outside.mkdir()
+        (outside / CONTAINER_MARKER).touch()
+        (self.root / 'link').symlink_to(outside)
+        protected = self.root / 'dirty-main-backups'
+        protected.mkdir()
+        (protected / CONTAINER_MARKER).touch()
+        managed = self.create()
+        (managed / CONTAINER_MARKER).touch()
+        linked = self.root / 'linked-marker'
+        linked.mkdir()
+        (linked / CONTAINER_MARKER).symlink_to(outside / CONTAINER_MARKER)
+        ordinary = self.root / 'unmarked'
+        ordinary.mkdir()
+        parents = (outside, protected, managed, linked, ordinary)
+        for parent in parents:
+            child = parent / 'old'
+            child.touch()
+            self.old(child)
+        self.cleanup('--force')
+        for parent in parents:
+            self.assertTrue((parent / 'old').exists(), parent)
 
     def test_live_lease_and_exclusions(self):
         owned = self.create()

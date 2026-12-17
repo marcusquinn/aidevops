@@ -19,6 +19,7 @@ import time
 from pathlib import Path
 
 MANIFEST = '.aidevops-task-temp.json'
+CONTAINER_MARKER = '.aidevops-tmp-container'
 # dirty-main-backups (GH#40957) may hold the only copy of preserved user work;
 # dirty-worktree-backup-helper.sh owns its retention, never the age sweep.
 EXCLUDED = {'session-checkpoints', 'locks', 'pulse', 'repository-campaigns', 'dirty-main-backups', 'README.md'}
@@ -115,6 +116,49 @@ def marker_live(path):
         return False  # Legacy leases receive age protection only.
 
 
+def _is_container_dir(path):
+    if path.name in EXCLUDED:
+        return False
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+        return False
+    try:
+        marker = (path / CONTAINER_MARKER).lstat()
+    except FileNotFoundError:
+        return False
+    return (stat.S_ISREG(marker.st_mode) and marker.st_uid == os.getuid()
+            and not os.path.lexists(path / MANIFEST))
+
+
+def scratch_entries(root, deadline):
+    """Finish the ordinary sweep before spending scan time on shared containers."""
+    containers = []
+    for path in root.iterdir():
+        check_deadline(deadline)
+        try:
+            if _is_container_dir(path):
+                containers.append(path)
+            else:
+                yield path
+        except OSError:
+            continue
+    for container in containers:
+        check_deadline(deadline)
+        try:
+            if not _is_container_dir(container):
+                continue
+            # Stream large containers even on Python versions where iterdir lists eagerly.
+            with os.scandir(container) as entries:
+                for entry in entries:
+                    check_deadline(deadline)
+                    if entry.name != CONTAINER_MARKER and entry.name not in EXCLUDED:
+                        yield container / entry.name
+        except TimeoutError:
+            raise
+        except OSError:
+            continue
+
+
 def eligible(path, cutoff, deadline=float('inf')):
     check_deadline(deadline)
     info = path.lstat()
@@ -170,7 +214,7 @@ def same_filesystem_trash(path):
         return False  # Unknown filesystem evidence never authorises deletion.
 
 
-def reject_mounted_scratch(path, deadline):
+def reject_mounted_scratch(path, deadline, root):
     """rmtree is symlink-safe, not mount-safe; include same-device bind mounts."""
     candidate = path.resolve()
     with open('/proc/self/mountinfo') as mounts:
@@ -180,7 +224,8 @@ def reject_mounted_scratch(path, deadline):
             if len(fields) < 6:
                 raise ValueError('mount evidence unavailable')
             mount = Path(re.sub(r'\\([0-7]{3})', lambda match: chr(int(match[1], 8)), fields[4]))
-            if mount == candidate or candidate in mount.parents:
+            if (mount == candidate or candidate in mount.parents
+                    or (path.parent != root and mount == candidate.parent)):
                 raise ValueError('mounted scratch retained')
 
 
@@ -203,18 +248,28 @@ def cleanup(args, root):
     scan_deadline = started + args.max_seconds / 2 if args.max_seconds else deadline
     exhausted = False
     candidates = []
-    for path in root.iterdir():
-        if time.monotonic() >= scan_deadline:
-            exhausted = True
-            break
-        try:
-            if eligible(path, cutoff, scan_deadline):
-                candidates.append((size(path, scan_deadline) if pressure else 0, path))
-        except TimeoutError:
-            exhausted = True
-            break
-        except (OSError, ValueError, TypeError):
-            continue  # Cannot prove inactivity: retain and retry next pass.
+
+    def still_eligible(path):
+        # A queued child's parent may have lost its marker or become a symlink.
+        check_deadline(deadline)
+        if path.parent == root:
+            if _is_container_dir(path):
+                return False
+        elif not _is_container_dir(path.parent):
+            return False
+        return eligible(path, cutoff, deadline)
+
+    try:
+        for path in scratch_entries(root, scan_deadline):
+            try:
+                if eligible(path, cutoff, scan_deadline):
+                    candidates.append((size(path, scan_deadline) if pressure else 0, path))
+            except TimeoutError:
+                raise
+            except (OSError, ValueError, TypeError):
+                continue  # Cannot prove inactivity: retain and retry next pass.
+    except TimeoutError:
+        exhausted = True
     if pressure:
         candidates.sort(key=lambda item: item[0], reverse=True)
     log_dir = Path(os.environ.get('AIDEVOPS_LOG_DIR', str(Path.home() / '.aidevops/logs')))
@@ -228,7 +283,7 @@ def cleanup(args, root):
             batch = []
             for _, path in candidates[offset:offset + args.batch_size]:
                 try:
-                    if eligible(path, cutoff, deadline):
+                    if still_eligible(path):
                         batch.append(path)
                 except TimeoutError:
                     exhausted = True
@@ -250,9 +305,9 @@ def cleanup(args, root):
                     raise ValueError('safe recursive deletion unavailable')
                 for path in delete_batch:
                     try:
-                        if not eligible(path, cutoff, deadline):
+                        if not still_eligible(path):
                             continue
-                        reject_mounted_scratch(path, deadline)
+                        reject_mounted_scratch(path, deadline, root)
                     except TimeoutError:
                         exhausted = True
                         break
@@ -284,7 +339,7 @@ def cleanup(args, root):
                     try:
                         for path in paths:
                             if path in pending:
-                                if eligible(path, cutoff, deadline):
+                                if still_eligible(path):
                                     retry.append(path)
                                 else:
                                     pending.discard(path)
