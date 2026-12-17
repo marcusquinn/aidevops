@@ -27,6 +27,7 @@ from checkpoint_admission_cases import AutomaticBindingCases, ProgressCases, Rev
 from checkpoint_diagnostic_tooling_cases import DiagnosticToolingCases
 from checkpoint_launch_failure_cases import LaunchFailureCases
 from checkpoint_orphan_retry_cases import OrphanRetryCases
+from checkpoint_own_lifecycle_cases import OwnLifecycleCases
 from pr_checkpoint_events import fields, own_claim_matches
 import integration_recovery as recovery
 
@@ -618,7 +619,7 @@ class ReleasedSuccessorTests(unittest.TestCase):
                 revision.validate(data)
 
 
-class AutomaticAdmissionTests(AutomaticBindingCases, OrphanRetryCases, unittest.TestCase):
+class AutomaticAdmissionTests(AutomaticBindingCases, OrphanRetryCases, OwnLifecycleCases, unittest.TestCase):
     admission = admission
     revision = revision
     fixture = staticmethod(fixture)
