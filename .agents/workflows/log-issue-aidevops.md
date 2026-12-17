@@ -69,7 +69,7 @@ Before composing any framework-bug report, run these 7 checks. They are shared w
 
 6. **Security/setup advisory suppression proof**: Before filing a false-positive issue for any setup or security advisory, require proof that the fully configured positive path cannot work. For `SYNC_PAT`, inspect both default-branch protection and `actions/permissions/workflow`: protected publication does not need the PAT when Actions can create the deterministic PR, but it does need the bounded PR API fallback when that repository setting is disabled. Never recommend weakening or bypassing protection.
 
-7. **Workflow-strategy & root-friction check (GH#40581, GH#42922)**: if the reported behaviour matches a documented or deliberate decision, it is not a bug. Apply `reference/workflow-strategy.md`: file it as `enhancement`, cite the decision and the existing control (`hold-for-review`, `no-takeover`, config opt-ins), never as `bug`. Before filing a workaround or strategy override, trace *why* the default route or local override failed (for example: stale docs, a config hook overwriting a local setting, or a missing pre-handoff check) — if that root gap is a real defect, file that fix instead.
+7. **Workflow-strategy & root-friction check (GH#40581, GH#42922)**: aidevops defaults to continual development, deployment, and opportunistic Pulse/worker progress solving open issues, with per-issue ownership (`ownership-resolver.sh`, GH#41326). If the reported behaviour matches a documented or deliberate decision, it is not a bug. First check Step 3.5 to advise the user on the existing labels, claims, PR links, or settings that match their own workflow preferences without steering framework defaults. Only file a strategy change when the user explicitly requests one, and apply `reference/workflow-strategy.md`: file it as `enhancement`, cite the decision and existing control (`hold-for-review`, `no-auto-dispatch`, `no-takeover`, per-issue `interactive-session-helper.sh claim`, config opt-ins), never as `bug`. Before filing a workaround or strategy override, trace *why* the default route or local override failed (for example: stale docs, a config hook overwriting a local setting, or a missing pre-handoff check) — if that root gap is a real defect, file that fix instead.
 
 ## Workflow
 
@@ -144,20 +144,23 @@ If duplicates found, present them and ask: add comment to existing / create new 
 
 > **Note on indexing lag:** GitHub's search index has a 2–10 second lag after an issue is created. This step catches semantic matches in existing issues but cannot detect an identical issue filed seconds ago in the same session. The deterministic fingerprint check at Step 5.5 closes that gap — do not skip it.
 
-### Step 3.5: Customization Routing
+### Step 3.5: Customization & Workflow-Preference Routing
 
-Before filing, check whether this is a local setting or customization need rather than a framework issue:
+Before filing, check whether this is a local setting, customization, or workflow-preference need rather than a framework issue. Default aidevops strategy favours continual development, deployment, and opportunistic Pulse/worker progress on all open, unheld issues — advise users on the controls below for their own pace or hold preferences instead of filing issues that add global holds or throttles for other users:
 
 | User says | Likely route |
 |-----------|-------------|
-| "I want aidevops to use browser/tool/model X" | Check `settings-helper.sh list` / `reference/settings.md` (e.g. `browser.playwright_executable`) before filing |
+| "Pulse dispatched an issue I want to hold or park" | Apply `hold-for-review` (pause for human review) or `no-auto-dispatch` (permanent opt-out) directly on that issue (`reference/workflow-strategy.md`) |
+| "Pulse picked up a sibling issue my interactive session is also covering" | Ownership is per-issue (GH#41326): claim that issue (`interactive-session-helper.sh claim <N> <owner/repo>`, with `--implementing` if `auto-dispatch` is set), label it `hold-for-review`/`no-auto-dispatch`, or link the open PR directly (`For #N` / `Resolves #N`) so Layer 4 PR dedup defers |
+| "Pulse touched a PR or issue during my active session" | Use `no-takeover` on the PR, `interactive-session-helper.sh claim-pr <PR> <owner/repo>` to adopt a worker PR, or `interactive-session-helper.sh lockdown <N> <owner/repo>` to insulate an issue from all Pulse writes |
+| "I want aidevops to use browser/tool/model/merge setting X" | Check `settings-helper.sh list`, `reference/settings.md` (e.g. `browser.playwright_executable`), and `reference/auto-merge.md` before filing |
 | "My script edits get overwritten" | Customization — use `~/.aidevops/agents/custom/scripts/` |
 | "I want X to behave differently" | Customization — create a wrapper in `custom/` |
 | "I added an agent but it disappeared" | Customization — use `custom/` or `draft/` (root agents are overwritten) |
 | "This script is broken for everyone" | Bug — verify callers (`rg <script-name> .agents/`) and file an issue |
 | "The framework should support X" | Enhancement — file an issue (maintainers assess fit) |
 
-If the need is a supported setting or customization, configure it or explain `custom/` (`reference/customization.md`) and do not file an issue — **unless** the documented setting or local customization path (`settings.json`, `custom/`, `opencode.json`, `custom/configs/model-routing-table.json`) is itself clobbered, undocumented, or broken; in that case, file the bug against that broken override/guidance path rather than proposing hardcoded host defaults in shared framework files.
+If the need is covered by an existing label, claim/lockdown command, PR linkage, setting, or `custom/` override (`reference/customization.md`, `reference/workflow-strategy.md`), advise the user on that control locally and do not file an issue — **unless** the documented control, setting, or customization path (`settings.json`, `custom/`, `opencode.json`, `custom/configs/model-routing-table.json`, or a hold/claim label) fails to honour its documented contract; in that case, file the bug against that broken guard/override/guidance path rather than proposing global holds or hardcoded host defaults in shared framework files.
 
 ### Step 3.6: Performance and Causal Attribution Validation
 
