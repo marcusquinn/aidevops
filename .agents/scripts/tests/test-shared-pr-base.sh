@@ -68,6 +68,24 @@ case "$args" in
 	exit 0 ;;
 "api -X PATCH "*) exit 0 ;;
 "api repos/"*"/issues/"*"/comments"*) exit 0 ;;
+"api repos/"*"/rules/branches/"*)
+	branch="${args#*rules/branches/}"
+	branch="${branch%% *}"
+	if grep -qxF -- "$branch" "${STATE}/deletion-rules" 2>/dev/null; then
+		printf '[{"type":"deletion"}]\n'
+	else
+		printf '[]\n'
+	fi
+	exit 0 ;;
+"api repos/"*"/branches/"*)
+	branch="${args#*branches/}"
+	branch="${branch%% *}"
+	if grep -qxF -- "$branch" "${STATE}/protected" 2>/dev/null; then
+		printf 'true\n'
+	else
+		printf 'false\n'
+	fi
+	exit 0 ;;
 "api repos/"*)
 	value=$(cat "${STATE}/default" 2>/dev/null)
 	[[ -n "$value" ]] || exit 1
@@ -195,6 +213,58 @@ test_guard_allowed_secondary_base() {
 	return 0
 }
 
+# GH#43169: kept integration/default/configured/protected branches must not
+# trigger stacked-PR retargeting; disposable feature branches still do.
+test_kept_branch_classification() {
+	reset_state
+	printf '{"initialized_repos":[{"slug":"o/custom","pr_base_branch":"integration","pr_base_branches_allowed":["data-lane"]}]}\n' \
+		>"${HOME}/.config/aidevops/repos.json"
+	printf 'trunk\n' >"${STATE}/default"
+	printf 'canary\n' >"${STATE}/protected"
+	printf 'guarded%%2Flane\n' >"${STATE}/deletion-rules"
+
+	local reason="" rc=0
+	reason=$(aidevops_pr_base_kept_reason o/custom develop "") || rc=$?
+	check "kept: develop is standard-integration (0 API calls)" \
+		"$([[ "$rc" -eq 0 && "$reason" == "standard-integration" && ! -s "$GH_CALLS" ]] && echo 0 || echo 1)" "rc=$rc reason=$reason"
+
+	rc=0
+	reason=$(aidevops_pr_base_kept_reason o/custom release/2.0 "") || rc=$?
+	check "kept: release/* is standard-integration" \
+		"$([[ "$rc" -eq 0 && "$reason" == "standard-integration" ]] && echo 0 || echo 1)" "rc=$rc reason=$reason"
+
+	rc=0
+	reason=$(aidevops_pr_base_kept_reason o/custom integration "") || rc=$?
+	check "kept: configured pr_base_branch is kept" \
+		"$([[ "$rc" -eq 0 && "$reason" == "pr-base" ]] && echo 0 || echo 1)" "rc=$rc reason=$reason"
+
+	rc=0
+	reason=$(aidevops_pr_base_kept_reason o/custom data-lane "") || rc=$?
+	check "kept: configured pr_base_branches_allowed is kept" \
+		"$([[ "$rc" -eq 0 && "$reason" == "allowed-base" ]] && echo 0 || echo 1)" "rc=$rc reason=$reason"
+
+	rc=0
+	reason=$(aidevops_pr_base_kept_reason o/custom trunk "") || rc=$?
+	check "kept: remote default_branch is kept" \
+		"$([[ "$rc" -eq 0 && "$reason" == "default-branch" ]] && echo 0 || echo 1)" "rc=$rc reason=$reason"
+
+	rc=0
+	reason=$(aidevops_pr_base_kept_reason o/custom canary "") || rc=$?
+	check "kept: GitHub protected branch is kept" \
+		"$([[ "$rc" -eq 0 && "$reason" == "protected-branch" ]] && echo 0 || echo 1)" "rc=$rc reason=$reason"
+
+	rc=0
+	reason=$(aidevops_pr_base_kept_reason o/custom guarded/lane "") || rc=$?
+	check "kept: branch with deletion ruleset is kept (slash URI-encoded)" \
+		"$([[ "$rc" -eq 0 && "$reason" == "deletion-ruleset" ]] && echo 0 || echo 1)" "rc=$rc reason=$reason"
+
+	rc=0
+	reason=$(aidevops_pr_base_kept_reason o/custom feature/stack-parent "") || rc=$?
+	check "kept: disposable feature branch is NOT kept" \
+		"$([[ "$rc" -eq 1 && -z "$reason" ]] && echo 0 || echo 1)" "rc=$rc reason=$reason"
+	return 0
+}
+
 main() {
 	trap 'rm -rf "$TEST_ROOT"' EXIT
 	setup
@@ -203,6 +273,7 @@ main() {
 	test_guard_retargets
 	test_guard_holds
 	test_guard_allowed_secondary_base
+	test_kept_branch_classification
 	printf '\n%s tests run, %s failed\n' "$TESTS_RUN" "$TESTS_FAILED"
 	[[ "$TESTS_FAILED" -eq 0 ]] || return 1
 	return 0

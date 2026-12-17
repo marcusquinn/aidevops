@@ -152,6 +152,32 @@ if [[ "${1:-}" == "pr" && "${2:-}" == "edit" ]]; then
 	exit 0
 fi
 
+# `gh api repos/...` branch protection, rulesets, and default_branch (GH#43169)
+if [[ "${1:-}" == "api" ]]; then
+	case "${2:-}" in
+	repos/*/rules/branches/*)
+		if [[ -f "${test_root}/gh-deletion-rule.txt" ]] && grep -qxF -- "${2##*/}" "${test_root}/gh-deletion-rule.txt"; then
+			printf '[{"type":"deletion"}]\n'
+		else
+			printf '[]\n'
+		fi
+		exit 0
+		;;
+	repos/*/branches/*)
+		if [[ -f "${test_root}/gh-protected.txt" ]] && grep -qxF -- "${2##*/}" "${test_root}/gh-protected.txt"; then
+			printf 'true\n'
+		else
+			printf 'false\n'
+		fi
+		exit 0
+		;;
+	repos/*)
+		printf '%s\n' "$default_br"
+		exit 0
+		;;
+	esac
+fi
+
 exit 0
 STUB_EOF
 	chmod +x "${TEST_ROOT}/bin/gh"
@@ -415,6 +441,98 @@ test_retarget_called_before_merge() {
 	return 0
 }
 
+# ---------------------------------------------------------------
+# Test 8: GH#43169 — long-lived / protected head branches never retarget children
+# ---------------------------------------------------------------
+test_kept_head_branch_skips_retarget_pulse() {
+	: >"$LOGFILE"
+	: >"$LAST_GH_ARGS_FILE"
+	rm -f "${TEST_ROOT}/gh-protected.txt" "${TEST_ROOT}/gh-deletion-rule.txt"
+	install_gh_stub "develop" "$(printf '261\n260')" "master" "master"
+
+	_retarget_stacked_children "267" "example/repo" "develop" "master"
+	if grep -q "pr edit" "$LAST_GH_ARGS_FILE" || grep -q "pr list" "$LAST_GH_ARGS_FILE"; then
+		print_result "GH#43169 pulse: develop -> master skips retarget before listing" 1 \
+			"Unexpected gh call. Args: $(cat "$LAST_GH_ARGS_FILE")"
+		return 0
+	fi
+	print_result "GH#43169 pulse: develop -> master skips retarget before listing" 0
+
+	# Protected non-standard branch with shared-pr-base.sh sourced.
+	local rc=0
+	: >"$LAST_GH_ARGS_FILE"
+	printf 'canary\n' >"${TEST_ROOT}/gh-protected.txt"
+	install_gh_stub "canary" "$(printf '801\n802')" "main" "main"
+	bash -c '
+		source "$1"
+		eval "$2"
+		gh_pr_list() { gh pr list "$@"; }
+		gh_pr_view() { gh pr view "$@"; }
+		_retarget_stacked_children "268" "example/repo" "canary" "main"
+	' _ "${SCRIPT_DIR}/../shared-pr-base.sh" "$(awk '/^_retarget_stacked_children\(\) \{/,/^}$/ { print }' "$PROCESS_SCRIPT")" || rc=$?
+	if [[ "$rc" -ne 0 ]] || grep -q "pr edit" "$LAST_GH_ARGS_FILE"; then
+		print_result "GH#43169 pulse: protected head branch skips retarget" 1 \
+			"rc=${rc} Args: $(cat "$LAST_GH_ARGS_FILE")"
+		return 0
+	fi
+	print_result "GH#43169 pulse: protected head branch skips retarget" 0
+	return 0
+}
+
+# ---------------------------------------------------------------
+# Test 9: GH#43169 — interactive full-loop merge skips retarget for develop -> master
+#         and still retargets disposable feature stacks
+# ---------------------------------------------------------------
+test_kept_head_branch_skips_retarget_interactive() {
+	local scripts_dir="${SCRIPT_DIR}/.."
+	: >"$LAST_GH_ARGS_FILE"
+	rm -f "${TEST_ROOT}/gh-protected.txt" "${TEST_ROOT}/gh-deletion-rule.txt"
+	install_gh_stub "develop" "$(printf '261\n260')" "master" "master"
+
+	local output="" rc=0
+	output=$(bash -c '
+		SCRIPT_DIR="$1"
+		source "$SCRIPT_DIR/shared-constants.sh"
+		source "$SCRIPT_DIR/full-loop-helper-merge.sh"
+		_merge_handle_already_merged_provenance() { return 2; }
+		_merge_check_closing_guards() { return 0; }
+		_merge_worker_briefed_gate_pinned() { return 0; }
+		_merge_gate_or_reconcile() { return 0; }
+		_merge_release_lane_check() { return 0; }
+		_merge_release_provenance_method() { printf "%s\n" "$3"; return 0; }
+		_merge_canonical_dir_for_sync() { return 1; }
+		_merge_fresh_worktree_cleanup_target() { return 1; }
+		_merge_prepare_verified_head_aggregation_body() { FULL_LOOP_MERGE_BODY_SNAPSHOT=""; FULL_LOOP_MERGE_PREPARED_BODY_FILE=""; return 0; }
+		_merge_execute() { printf "merge_executed\n"; return 1; }
+		_merge_remove_body_snapshot() { return 0; }
+		cmd_merge 267 example/repo --merge
+	' _ "$scripts_dir" 2>&1) || rc=$?
+	if [[ "$output" != *"merge_executed"* ]] || grep -q "pr edit" "$LAST_GH_ARGS_FILE"; then
+		print_result "GH#43169 interactive cmd_merge: develop -> master does not retarget children" 1 \
+			"rc=${rc} out=${output} args=$(cat "$LAST_GH_ARGS_FILE")"
+		return 0
+	fi
+	print_result "GH#43169 interactive cmd_merge: develop -> master does not retarget children" 0
+
+	# Disposable feature head stacked on develop must still retarget children to develop.
+	: >"$LAST_GH_ARGS_FILE"
+	install_gh_stub "feature/parent" "901" "master" "develop"
+	rc=0
+	output=$(bash -c '
+		SCRIPT_DIR="$1"
+		source "$SCRIPT_DIR/shared-constants.sh"
+		source "$SCRIPT_DIR/full-loop-helper-merge.sh"
+		_retarget_stacked_children_interactive 269 example/repo
+	' _ "$scripts_dir" 2>&1) || rc=$?
+	if [[ "$rc" -ne 0 ]] || ! grep -q -- "pr edit 901 --repo example/repo --base develop" "$LAST_GH_ARGS_FILE"; then
+		print_result "GH#43169 interactive: disposable feature head still retargets child to develop" 1 \
+			"rc=${rc} out=${output} args=$(cat "$LAST_GH_ARGS_FILE")"
+		return 0
+	fi
+	print_result "GH#43169 interactive: disposable feature head still retargets child to develop" 0
+	return 0
+}
+
 main() {
 	trap teardown_test_env EXIT
 	setup_test_env
@@ -433,6 +551,8 @@ main() {
 	test_children_follow_parent_base
 	test_unresolved_parent_base_no_main_fallback
 	test_retarget_called_before_merge
+	test_kept_head_branch_skips_retarget_pulse
+	test_kept_head_branch_skips_retarget_interactive
 
 	printf '\nRan %s tests, %s failed.\n' "$TESTS_RUN" "$TESTS_FAILED"
 	if [[ "$TESTS_FAILED" -gt 0 ]]; then
