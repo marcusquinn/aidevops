@@ -2,20 +2,19 @@
 // SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
 
 import { ok as assert } from "node:assert/strict";
-import {
-  chmodSync,
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { chmodSync, mkdirSync } from "node:fs";
 import { assertLocalOnlyMcp } from "./local-only-policy.mjs";
+import {
+  lstatIfExists,
+  validateOwnedWorkspace,
+  validateWorkspaceBoundary,
+} from "./mcp-workspace-boundary.mjs";
+import {
+  adoptUnmarkedWorkspace,
+  cleanupManagedWorkspace,
+  collectStaleWorkspaces,
+  ensureTmpContainerMarkers,
+} from "./mcp-workspace-recovery.mjs";
 import { resolveMcpActivationAgent } from "./user-mcp-on-demand.mjs";
 
 export { enforceManagedMcpArtifactPath } from "./mcp-artifact-path.mjs";
@@ -97,7 +96,8 @@ async function waitForConnection(name, options, phase) {
     assert(!result?.error, new Error(result?.error?.message || String(result?.error)));
     const payload = result?.data ?? result;
     const statusEntry = payload?.[name];
-    status = MCP_STATUS_VALUES.has(statusEntry?.status) ? statusEntry.status : "unknown";
+    const rawStatus = typeof statusEntry === "string" ? statusEntry : statusEntry?.status;
+    status = MCP_STATUS_VALUES.has(rawStatus) ? rawStatus : "unknown";
     if (status === "connected") return;
     assert(!MCP_AUTH_STATUSES.has(status), new McpNeedsAuthError(name, status, options.env || process.env));
     assert(!["error", "failed"].includes(status), new McpFailedStatusError(status, phase));
@@ -107,10 +107,22 @@ async function waitForConnection(name, options, phase) {
   throw new Error(`MCP did not become ready (last status: ${status})`);
 }
 
+function terminalError(message, terminalNotRunning = true) {
+  const error = new Error(message);
+  if (terminalNotRunning) error.terminalNotRunning = true;
+  return error;
+}
+
+function isTerminalNotRunningError(error) {
+  return error instanceof McpFailedStatusError
+    || error instanceof McpNeedsAuthError
+    || error?.terminalNotRunning === true;
+}
+
 async function recoverFailedConnection(name, options, statusError) {
   assert(
     typeof options.client?.disconnect === "function",
-    new Error(
+    terminalError(
       `${statusError.message}; bounded reset unavailable because OpenCode does not expose MCP disconnect in this runtime.`,
     ),
   );
@@ -119,21 +131,24 @@ async function recoverFailedConnection(name, options, statusError) {
     await callLifecycle("disconnect", name, options);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`${statusError.message}; bounded reset disconnect failed: ${message}`);
+    throw terminalError(`${statusError.message}; bounded reset disconnect failed: ${message}`);
   }
 
   try {
     await callLifecycle("connect", name, options);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`${statusError.message}; bounded reset reconnect failed: ${message}`);
+    throw terminalError(`${statusError.message}; bounded reset reconnect failed: ${message}`);
   }
 
   try {
     await waitForConnection(name, options, "post-reset activation");
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`${statusError.message}; ${message} after one bounded reset`);
+    throw terminalError(
+      `${statusError.message}; ${message} after one bounded reset`,
+      isTerminalNotRunningError(error),
+    );
   }
 }
 
@@ -141,102 +156,26 @@ function managedWorkspace(name, options) {
   return options.managedWorkspaces?.[name] || null;
 }
 
-function projectedPhysicalPath(targetPath) {
-  const missingSegments = [];
-  let cursor = resolve(targetPath);
-  while (!existsSync(cursor)) {
-    const parent = dirname(cursor);
-    if (parent === cursor) break;
-    missingSegments.unshift(basename(cursor));
-    cursor = parent;
-  }
-  return resolve(realpathSync(cursor), ...missingSegments);
-}
-
-function pathIsWithin(parentPath, candidatePath) {
-  const relativePath = relative(parentPath, candidatePath);
-  return relativePath === "" || (!relativePath.startsWith("..") && !isAbsolute(relativePath));
-}
-
-function validateWorkspaceBoundary(workspace) {
-  const physicalTempRoot = projectedPhysicalPath(workspace.tempRoot);
-  const physicalWorkspace = projectedPhysicalPath(workspace.directory);
-  assert(
-    pathIsWithin(physicalTempRoot, physicalWorkspace),
-    "managed MCP workspace escapes its temporary root",
-  );
-  assert(
-    !workspace.repositoryDir
-      || !pathIsWithin(projectedPhysicalPath(workspace.repositoryDir), physicalWorkspace),
-    "managed MCP workspace resolves inside the repository",
-  );
-}
-
-function validateOwnedWorkspace(workspace) {
-  const stats = lstatSync(workspace.directory);
-  assert(
-    stats.isDirectory() && !stats.isSymbolicLink(),
-    "managed MCP workspace is not a regular directory",
-  );
-  const markerStats = lstatSync(workspace.markerPath);
-  assert(
-    markerStats.isFile() && !markerStats.isSymbolicLink(),
-    "managed MCP workspace marker is not a regular file",
-  );
-  assert(
-    readFileSync(workspace.markerPath, "utf8") === workspace.markerToken,
-    "managed MCP workspace ownership marker does not match",
-  );
-}
-
 function prepareManagedWorkspace(workspace) {
   let newlyOwned = false;
   validateWorkspaceBoundary(workspace);
-  if (!existsSync(workspace.directory)) {
+  collectStaleWorkspaces(workspace);
+  const dirStats = lstatIfExists(workspace.directory);
+  if (!dirStats) {
     mkdirSync(workspace.directory, { recursive: true, mode: 0o700 });
     newlyOwned = true;
   } else {
-    const stats = lstatSync(workspace.directory);
     assert(
-      stats.isDirectory() && !stats.isSymbolicLink(),
+      dirStats.isDirectory() && !dirStats.isSymbolicLink(),
       "managed MCP workspace is not a regular directory",
     );
   }
   validateWorkspaceBoundary(workspace);
+  ensureTmpContainerMarkers(workspace);
   chmodSync(workspace.directory, 0o700);
-  if (!existsSync(workspace.markerPath)) {
-    assert(
-      readdirSync(workspace.directory).length === 0,
-      "managed MCP workspace is non-empty without an ownership marker",
-    );
-    writeFileSync(workspace.markerPath, workspace.markerToken, { flag: "wx", mode: 0o600 });
-    newlyOwned = true;
-  }
+  newlyOwned = adoptUnmarkedWorkspace(workspace) || newlyOwned;
   validateOwnedWorkspace(workspace);
   return newlyOwned;
-}
-
-function cleanupManagedWorkspace(workspace) {
-  if (!existsSync(workspace.directory)) return;
-  validateWorkspaceBoundary(workspace);
-  validateOwnedWorkspace(workspace);
-  const physicalWorkspace = realpathSync(workspace.directory);
-  const physicalTempRoot = projectedPhysicalPath(workspace.tempRoot);
-  assert(
-    pathIsWithin(physicalTempRoot, physicalWorkspace),
-    "managed MCP workspace physical path escapes its temporary root",
-  );
-  const cleanupSuffix = workspace.markerToken.replace(/[^a-zA-Z0-9._-]/g, "-");
-  const quarantine = `${physicalWorkspace}.cleanup-${cleanupSuffix}`;
-  assert(!existsSync(quarantine), "managed MCP cleanup quarantine already exists");
-  renameSync(physicalWorkspace, quarantine);
-  const quarantinedWorkspace = {
-    ...workspace,
-    directory: quarantine,
-    markerPath: join(quarantine, basename(workspace.markerPath)),
-  };
-  validateOwnedWorkspace(quarantinedWorkspace);
-  rmSync(quarantine, { recursive: true, force: true });
 }
 
 function errorMessage(error) {
@@ -264,11 +203,17 @@ function cleanupAfterFailedConnect(workspace, cleanupOnFailure) {
 
 async function connectMcp(name, options, workspace) {
   const cleanupOnFailure = workspace ? prepareManagedWorkspace(workspace) : false;
+  let connectAttempted = false;
   try {
     await callLifecycle("connect", name, options);
+    connectAttempted = true;
     await waitForInitialConnection(name, options);
   } catch (error) {
-    const cleanupError = cleanupAfterFailedConnect(workspace, cleanupOnFailure);
+    // GH#43192: keep the owned workspace on post-connect readiness timeouts or
+    // status-API errors where the MCP server may still be running; deleting it
+    // strips .aidevops-mcp-workspace while Playwright continues writing logs.
+    const safeToClean = cleanupOnFailure && (!connectAttempted || isTerminalNotRunningError(error));
+    const cleanupError = cleanupAfterFailedConnect(workspace, safeToClean);
     throw new Error(`${errorMessage(error)}${cleanupError}`);
   }
 }

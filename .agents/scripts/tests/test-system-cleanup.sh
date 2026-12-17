@@ -214,6 +214,40 @@ class CleanupTests(unittest.TestCase):
         for parent in parents:
             self.assertTrue((parent / 'old').exists(), parent)
 
+    def test_nested_mcp_container_sweeps_only_expired_workspaces(self):
+        mcp_dir = self.root / 'mcp'
+        pw_dir = mcp_dir / 'playwright'
+        pw_dir.mkdir(parents=True)
+        (mcp_dir / CONTAINER_MARKER).touch()
+        (pw_dir / CONTAINER_MARKER).touch()
+        stale_session = pw_dir / 'session-old'
+        (stale_session / '.playwright-mcp').mkdir(parents=True)
+        (stale_session / '.playwright-mcp' / 'console.log').write_text('old')
+        stale_launch = pw_dir / 'launch-old'
+        stale_launch.mkdir()
+        active_long = pw_dir / 'session-active'
+        (active_long / '.playwright-mcp').mkdir(parents=True)
+        # Depth-3 marked container must neither be descended nor deleted.
+        deep_container = pw_dir / 'deep-container'
+        deep_container.mkdir()
+        (deep_container / CONTAINER_MARKER).touch()
+        (deep_container / 'old-leaf').write_text('keep')
+        self.old(mcp_dir)
+        (active_long / '.playwright-mcp' / 'recent.log').write_text('fresh')
+        fresh_session = pw_dir / 'session-fresh'
+        fresh_session.mkdir()
+        self.cleanup('--force')
+        self.assertFalse(stale_session.exists())
+        self.assertFalse(stale_launch.exists())
+        for kept in (
+            mcp_dir / CONTAINER_MARKER,
+            pw_dir / CONTAINER_MARKER,
+            active_long / '.playwright-mcp' / 'recent.log',
+            fresh_session,
+            deep_container / 'old-leaf',
+        ):
+            self.assertTrue(kept.exists(), kept)
+
     def test_live_lease_and_exclusions(self):
         owned = self.create()
         legacy = self.root / 'legacy'

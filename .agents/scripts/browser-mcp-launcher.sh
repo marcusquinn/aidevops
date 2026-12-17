@@ -74,6 +74,15 @@ _launcher_export_playwright_executable() {
 	return 0
 }
 
+_launcher_mark_container() {
+	local directory="$1"
+	local marker="${directory}/.aidevops-tmp-container"
+	[[ -d "$directory" && ! -L "$directory" ]] || return 0
+	[[ -e "$marker" || -L "$marker" ]] && return 0
+	: >"$marker" 2>/dev/null || true
+	return 0
+}
+
 main() {
 	local server="${1:-}"
 	case "$server" in
@@ -110,6 +119,10 @@ main() {
 		_launcher_fail "artifact root resolves inside a Git work tree; set AIDEVOPS_TEMP_DIR outside repositories"
 		return 1
 	fi
+	# GH#43192 + GH#43190: mark tmp/mcp and tmp/mcp/<server> so system-cleanup.sh
+	# ages out individual launch-* directories instead of skipping the whole tree.
+	_launcher_mark_container "$(dirname -- "$root")"
+	_launcher_mark_container "$root"
 	session_dir=$(mktemp -d "$root/launch-XXXXXX") || {
 		_launcher_fail "cannot create per-launch artifact directory"
 		return 1
