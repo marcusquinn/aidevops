@@ -20,8 +20,15 @@ CATEGORY_SCRATCH = "scratch-dir"
 CATEGORY_HEADLESS_RUN = "headless-run"
 
 _EVAL_MARKERS = ("skill-eval", "skill_eval", "eval-run", "eval_run", "eval-harness")
-_SCRATCH_PREFIXES = ("/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/")
-_SCRATCH_EXACT = frozenset({"/tmp", "/private/tmp"})
+_TMP_ROOT = f"{os.sep}tmp"
+_PRIVATE_TMP_ROOT = f"{os.sep}private{os.sep}tmp"
+_SCRATCH_PREFIXES = (
+    f"{_TMP_ROOT}{os.sep}",
+    f"{_PRIVATE_TMP_ROOT}{os.sep}",
+    f"{os.sep}var{os.sep}folders{os.sep}",
+    f"{os.sep}private{os.sep}var{os.sep}folders{os.sep}",
+)
+_SCRATCH_EXACT = frozenset({_TMP_ROOT, _PRIVATE_TMP_ROOT})
 _HEADLESS_TITLE_PREFIXES = (
     "opencode run",
     "pulse:",
