@@ -43,7 +43,15 @@ history; automatic managed-session Tabby recovery is not implemented. With manag
 routing enabled outside Tabby, unsupported raw OpenCode flags fail with guidance
 instead of silently opening another database.
 
-## Desktop: one remaining manual connection step
+## Desktop 2: automatic local sign-in on macOS
+
+After installing OpenCode.app, run `aidevops update` or `aidevops opencode-desktop install-shortcut`. Fully quit the original Desktop process once, then launch **OpenCode AIDevOps** from `~/Applications` or run `aidevops opencode-desktop`. Check the route with `aidevops opencode-desktop status` or `aidevops opencode-desktop --dry-run`.
+
+With a managed V2 installation the shortcut starts or reuses `opencode2` and selects its loopback URL. Desktop reads the matching password from the isolated service registration, not from arguments, the clipboard or an exported password. It does not need a provider key. A locked saved server such as `aidevops-plugin` is a different connection; select **This computer** instead. The wrapper does not change saved servers or a running app's selection. For a remote device use the [remote Desktop guide](../tools/opencode/opencode-v2-remote.md).
+
+Set `AIDEVOPS_OPENCODE_DESKTOP_AUTO_CONNECT=0` to opt out. V1, explicit `--data-dir` or `--session-id`, and `--connect-managed` retain their original routes.
+
+## Desktop 1: one remaining manual connection step
 
 This section covers a **same-host** macOS Desktop app connecting to the V1
 managed loopback service. To connect an OpenCode V2 Desktop app on **another

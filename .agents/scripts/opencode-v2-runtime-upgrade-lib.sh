@@ -22,7 +22,6 @@ _OV2U_SEMVER_RE='^([0-9]+)\.([0-9]+)\.([0-9]+)$'
 _OV2U_UINT_RE='^[0-9]+$'
 _OV2U_DEFERRAL_FILENAME="upgrade-deferral.json"
 _OV2U_FORCE_CMD="AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART=1 aidevops update"
-_OV2U_DEFAULT_IDLE_GRACE_SECONDS=1
 _OV2U_DEFAULT_IDLE_QUIET_SECONDS=60
 _OV2U_DEFAULT_TOAST_INTERVAL_SECONDS=86400
 _OV2U_LAST_DEFERRAL_AGE=""
@@ -430,26 +429,17 @@ _opencode_v2_upgrade_heartbeats_quiet() {
 
 # Fail-closed verification that a running V2 service with connected TCP clients
 # has zero active sessions and quiet heartbeats before allowing a post-grace
-# automatic upgrade restart (GH#43199, reusing GH#43026 loopback API probe).
+# automatic upgrade restart. Also account for jobs outside active turns.
 _opencode_v2_upgrade_verify_idle_service() {
 	local service_pid="$1" service_file="$2" now_epoch="$3" quiet_seconds="$4"
 	# #aidevops:trust-boundary: never restart on heartbeat absence alone;
 	# require quiet heartbeats AND a positive loopback /api/session/active empty check.
 	_opencode_v2_upgrade_heartbeats_quiet "$service_pid" "$now_epoch" "$quiet_seconds" || return 1
-	if ! declare -F _opencode_db_v2_service_probe >/dev/null 2>&1; then
-		local idle_gate_lib="${_OV2U_SCRIPT_DIR}/opencode-db-idle-gate-lib.sh"
-		[[ -f "$idle_gate_lib" ]] || return 1
-		# shellcheck source=./opencode-db-idle-gate-lib.sh
-		# shellcheck disable=SC1091
-		source "$idle_gate_lib"
-	fi
-	declare -F _opencode_db_v2_service_probe >/dev/null 2>&1 || return 1
 	local active_out=""
 	if [[ -n "${OPENCODE_V2_UPGRADE_SERVICE_PROBE_CMD:-}" ]]; then
-		active_out=$(OPENCODE_DB_V2_SERVICE_PROBE_COMMAND="$OPENCODE_V2_UPGRADE_SERVICE_PROBE_CMD" \
-			_opencode_db_v2_service_probe "$service_pid" "$service_file") || return 1
+		active_out=$("$OPENCODE_V2_UPGRADE_SERVICE_PROBE_CMD" "$service_pid" "$service_file" 2>/dev/null) || return 1
 	else
-		active_out=$(_opencode_db_v2_service_probe "$service_pid" "$service_file") || return 1
+		python3 "$_OV2U_CHANNEL" idle --service "$service_file" --pid "$service_pid" 2>/dev/null || return 1
 	fi
 	# Any non-empty line means an active session ID or UNSAFE_ACTIVE_SESSION.
 	[[ -z "${active_out//[[:space:]]/}" ]] || return 1
@@ -459,28 +449,24 @@ _opencode_v2_upgrade_verify_idle_service() {
 _opencode_v2_upgrade_connected_clients_gate() {
 	local service_pid="$1" service_file="$2" deferral_file="$3"
 	local installed_ver="$4" target_ver="$5" connected_clients="$6" now_epoch="$7"
-	local grace_s="${AIDEVOPS_OPENCODE_V2_UPGRADE_IDLE_GRACE_SECONDS:-$_OV2U_DEFAULT_IDLE_GRACE_SECONDS}"
+	local grace_s="${AIDEVOPS_OPENCODE_V2_UPGRADE_IDLE_GRACE_SECONDS:-}"
 	local quiet_s="${AIDEVOPS_OPENCODE_V2_UPGRADE_IDLE_QUIET_SECONDS:-$_OV2U_DEFAULT_IDLE_QUIET_SECONDS}"
-	[[ "$grace_s" =~ $_OV2U_UINT_RE ]] || grace_s="$_OV2U_DEFAULT_IDLE_GRACE_SECONDS"
 	[[ "$quiet_s" =~ $_OV2U_UINT_RE ]] || quiet_s="$_OV2U_DEFAULT_IDLE_QUIET_SECONDS"
 
-	local existing="" first_epoch="" _cnt="" _toast="" reason="connected_clients"
-	# Without an operator-specified grace, verify idle clients immediately.
-	if [[ -z "${AIDEVOPS_OPENCODE_V2_UPGRADE_IDLE_GRACE_SECONDS:-}" ]] &&
-		_opencode_v2_upgrade_verify_idle_service "$service_pid" "$service_file" "$now_epoch" "$quiet_s"; then
-		return 0
-	fi
-	if ((grace_s > 0)) && existing=$(_opencode_v2_upgrade_read_deferral_meta "$deferral_file" "$installed_ver" "$target_ver"); then
+	local existing="" first_epoch="" _cnt="" _toast="" reason="connected_clients" probe=0
+	# No stability lag by default. An explicit zero still disables idle-client restarts.
+	if [[ -z "$grace_s" ]]; then
+		probe=1
+	elif [[ "$grace_s" =~ $_OV2U_UINT_RE ]] && ((10#$grace_s > 0)) &&
+		existing=$(_opencode_v2_upgrade_read_deferral_meta "$deferral_file" "$installed_ver" "$target_ver"); then
 		IFS=$'\t' read -r first_epoch _cnt _toast <<<"$existing"
-		if [[ "$first_epoch" =~ $_OV2U_UINT_RE && "$first_epoch" -gt 0 ]] && ((now_epoch - first_epoch >= grace_s)); then
-			if _opencode_v2_upgrade_verify_idle_service "$service_pid" "$service_file" "$now_epoch" "$quiet_s"; then
-				local age_label=""
-				age_label=$(_opencode_v2_upgrade_format_age "$((now_epoch - first_epoch))")
-				_opencode_v2_upgrade_info "OpenCode V2 service has ${connected_clients} idle connected client(s) with 0 active sessions after ${age_label} deferral; proceeding with upgrade (${installed_ver} -> ${target_ver})"
-				return 0
-			fi
-			reason="connected_clients_unverified_idle"
+		if [[ "$first_epoch" =~ $_OV2U_UINT_RE && "$first_epoch" -gt 0 ]] && ((now_epoch - first_epoch >= 10#$grace_s)); then
+			probe=1
 		fi
+	fi
+	if ((probe)); then
+		_opencode_v2_upgrade_verify_idle_service "$service_pid" "$service_file" "$now_epoch" "$quiet_s" && return 0
+		reason="connected_clients_unverified_idle"
 	fi
 
 	_opencode_v2_upgrade_record_deferral "$deferral_file" "$installed_ver" "$target_ver" "$reason" "$connected_clients" "$now_epoch"
@@ -615,6 +601,11 @@ _opencode_v2_prepare_activation() {
 	_opencode_v2_upgrade_check_safety "$service_running" "$service_pid" "$service_file" "$db_path" "$installed_ver" "$target_ver" "$deferral_file" || safety_rc=$?
 	[[ "$safety_rc" -eq 0 ]] || return "$safety_rc"
 
+	if [[ "$service_running" -eq 1 ]] && ! _opencode_v2_upgrade_verify_idle_service "$service_pid" "$service_file" "$(_opencode_v2_upgrade_now_epoch)" 0; then
+		_opencode_v2_upgrade_record_deferral "$deferral_file" "$installed_ver" "$target_ver" "activity_unverified" 0 "$(_opencode_v2_upgrade_now_epoch)"
+		_opencode_v2_upgrade_warn "OpenCode V2 activity is busy or unknown; retaining staged runtime"
+		return 2
+	fi
 	if _opencode_v2_minor_changed "$installed_ver" "$target_ver" && [[ -f "$db_path" ]]; then
 		if ! _opencode_v2_upgrade_backup_db "$db_path" "$installed_ver" "$target_ver"; then
 			OPENCODE_V2_UPGRADE_STATUS="$_OV2U_STATUS_DEFERRED"
@@ -624,13 +615,13 @@ _opencode_v2_prepare_activation() {
 
 	local default_v2_root="${HOME}/.aidevops/runtimes/opencode-v2"
 	local service_bin="$v2_bin"
-	if [[ "$v2_root" == "$default_v2_root" && -x "${HOME}/.local/bin/opencode2" ]]; then
+	if [[ "$v2_root" == "$default_v2_root" && -x "${HOME}/.local/bin/opencode2" ]] &&
+		_opencode_v2_upgrade_binary_is_isolated "$HOME/.local/bin/opencode2" "$install_root"; then
 		service_bin="${HOME}/.local/bin/opencode2"
 	fi
 	if [[ "$service_running" -eq 1 ]]; then
 		# A backup can take time. Recheck native activity immediately before stop.
-		if jq -e '.password != null' "$service_file" >/dev/null &&
-			! python3 "$_OV2U_CHANNEL" idle --service "$service_file" 2>/dev/null; then
+		if ! _opencode_v2_upgrade_verify_idle_service "$service_pid" "$service_file" "$(_opencode_v2_upgrade_now_epoch)" 0; then
 			_opencode_v2_upgrade_warn "OpenCode V2 activity is busy or unknown; retaining staged runtime"
 			return 2
 		fi
@@ -655,7 +646,8 @@ _opencode_v2_prepare_activation() {
 _opencode_v2_restart_after_rotation() {
 	local root="${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}"
 	local bin="$root/runtime/node_modules/.bin/opencode2"
-	if [[ "$root" == "$HOME/.aidevops/runtimes/opencode-v2" && -x "$HOME/.local/bin/opencode2" ]]; then
+	if [[ "$root" == "$HOME/.aidevops/runtimes/opencode-v2" && -x "$HOME/.local/bin/opencode2" ]] &&
+		_opencode_v2_upgrade_binary_is_isolated "$HOME/.local/bin/opencode2" "$root/runtime"; then
 		bin="$HOME/.local/bin/opencode2"
 	fi
 	_opencode_v2_upgrade_service_cmd "$bin" start "${AIDEVOPS_OPENCODE_V2_STATE_HOME:-$root/state}" \

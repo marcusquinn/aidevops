@@ -1273,6 +1273,7 @@ printf '{"pid":%s,"url":"http://127.0.0.1:49991"}\n' "$v2_dummy_svc_pid" >"$v2_u
 	PATH="$v2_up_home/.local/bin:$v2_up_bin:$jq_dir:$sqlite_dir:/usr/bin:/bin"
 	export PATH
 	export OPENCODE_V2_UPGRADE_LSOF_CMD="$v2_up_bin/lsof"
+	export OPENCODE_V2_UPGRADE_SERVICE_PROBE_CMD=/usr/bin/true
 	AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_cli
 ) >"$SANDBOX/out17" 2>&1
 kill "$v2_dummy_svc_pid" 2>/dev/null || true
@@ -1355,6 +1356,7 @@ chmod +x "$v2_up_bin/lsof-client"
 	PATH="$v2_up_home/.local/bin:$v2_up_bin:$jq_dir:/usr/bin:/bin"
 	export PATH
 	export OPENCODE_V2_UPGRADE_LSOF_CMD="$v2_up_bin/lsof-client"
+	export AIDEVOPS_OPENCODE_V2_UPGRADE_IDLE_GRACE_SECONDS=86400
 	export OPENCODE_V2_UPGRADE_NOW_EPOCH=1700000000
 	AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_cli
 ) >"$SANDBOX/out18b" 2>&1

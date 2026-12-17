@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+from http.client import HTTPConnection, HTTPException, HTTPSConnection
 import json
 import os
 from pathlib import Path
@@ -68,12 +69,14 @@ def prepare(target):
         package.rename(STAGED)
 
 
-def idle(service):
+def idle(service, expected_pid):
     """Query process-wide activity; a connected client is not itself work."""
-    from http.client import HTTPConnection, HTTPSConnection
     from urllib.parse import urlsplit
-    from lib.opencode_v2_service_io import load_loopback_service
+    from lib.opencode_v2_service_io import load_loopback_service, read_regular_json
 
+    pid = (read_regular_json(service) or {}).get("pid")
+    if type(pid) is not int or pid <= 1 or (expected_pid is not None and pid != expected_pid):
+        return False
     endpoint = load_loopback_service(service)
     if not endpoint:
         return False
@@ -81,16 +84,22 @@ def idle(service):
     parsed = urlsplit(url)
     transport = HTTPSConnection if parsed.scheme == "https" else HTTPConnection
     # No proxies or redirects with the local service credential.
-    for route, empty in (("/api/session/active", {}), ("/api/experimental/job", [])):
+    def get(route):
         conn = transport(parsed.hostname, parsed.port, timeout=4)
         try:
             conn.request("GET", route, headers=headers)
             response = conn.getresponse()
-            if response.status != 200 or json.loads(response.read(1048576)).get("data") != empty:
-                return False
+            data = json.loads(response.read(1048576)) if response.status == 200 else None
+            return data if isinstance(data, dict) else {}
         finally:
             conn.close()
-    return True
+
+    if get("/api/info").get("pid") != pid or get("/api/session/active").get("data") != {}:
+        return False
+    jobs = get("/api/experimental/job").get("data")
+    return isinstance(jobs, list) and all(
+        isinstance(job, dict) and job.get("status") in ("completed", "error", "cancelled") for job in jobs
+    )
 
 
 def rotate(candidate, installed, target):
@@ -140,7 +149,12 @@ def activate(installed, target, rollback):
     finally:
         if rc == 3:
             restart = 'source "$1" && _opencode_v2_restart_after_rotation'
-            subprocess.run(["bash", "-c", restart, "opencode-v2", lib], check=True)
+            if subprocess.run(["bash", "-c", restart, "opencode-v2", lib]).returncode:
+                raise RuntimeError("service start failed; check opencode2 service status and aidevops opencode-runtime status")
+    state = Path(os.environ.get("AIDEVOPS_OPENCODE_V2_STATE_HOME") or ROOT / "state")
+    deferred = state / "opencode/upgrade-deferral.json"
+    if not deferred.is_symlink():
+        deferred.unlink(missing_ok=True)
     print(f"OpenCode V2: {installed} -> {target}; previous package retained for offline rollback")
     return 0
 
@@ -177,9 +191,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["target", "status", "update", "scheduled", "rollback", "resume", "idle"])
     parser.add_argument("--service", type=Path)
+    parser.add_argument("--pid", type=int)
     args = parser.parse_args()
     if args.action == "idle":
-        return 0 if args.service and idle(args.service) else 2
+        return 0 if args.service and idle(args.service, args.pid) else 2
     if args.action == "target":
         print(latest())
         return 0
@@ -197,5 +212,5 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, RuntimeError, HTTPException, subprocess.SubprocessError) as error:
         sys.exit(f"OpenCode V2: {error}")
