@@ -302,6 +302,26 @@ _normalize_stampless_has_live_owner() {
 }
 
 #######################################
+# GH#43213: never release a claim that is explicitly protected. no-takeover is
+# an operator instruction; a stamp written after the listing was taken is a
+# live claim. Args: $1 issue, $2 slug, $3 ",label,label," tokens, $4 stamp path
+# Returns: 0 = protected (skip release), 1 = releasable
+#######################################
+_normalize_stampless_is_protected() {
+	local issue_num="$1"
+	local slug="$2"
+	local label_tokens="$3"
+	local stamp="$4"
+
+	if [[ "$label_tokens" == *",no-takeover,"* ]]; then
+		echo "[pulse-wrapper] Stampless interactive auto-release: skip #${issue_num} in ${slug} — no-takeover label" >>"$LOGFILE"
+		return 0
+	fi
+	[[ -f "$stamp" ]] && return 0
+	return 1
+}
+
+#######################################
 # GH#41663/GH#35218: post the attributable stale-reset release, then reset a
 # stampless issue to available. A failed audit post skips the reset; the next
 # cycle retries it.
@@ -384,7 +404,7 @@ _normalize_unassign_stampless_interactive() {
 	local now_epoch="$3"
 	local age_threshold_seconds="$4"
 
-	local stamp_dir="${HOME}/.aidevops/.agent-workspace/interactive-claims"
+	local stamp_dir="${CLAIM_STAMP_DIR:-${HOME}/.aidevops/.agent-workspace/interactive-claims}"
 	local total_released=0
 
 	local cutoff=$((now_epoch - age_threshold_seconds))
@@ -439,6 +459,9 @@ _normalize_unassign_stampless_interactive() {
 			local labels_csv=""
 			labels_csv=$(printf '%s' "$json" | jq -r --argjson n "$issue_num" '[.[] | select(.number == $n) | .labels[].name] | join(",")' 2>/dev/null) || labels_csv=""
 			local label_tokens=",${labels_csv},"
+			if _normalize_stampless_is_protected "$issue_num" "$slug" "$label_tokens" "$stamp"; then
+				continue
+			fi
 			local active_status_re=",(${_PIR_STATUS_IN_PROGRESS}|${_PIR_STATUS_QUEUED}|${_PIR_STATUS_CLAIMED}),"
 			if [[ "$label_tokens" == *",status:in-review,"* ]]; then
 				local open_pr_count=0 open_pr_rc=0
