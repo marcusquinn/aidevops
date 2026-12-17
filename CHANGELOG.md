@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.430] - 2026-12-17
+
+### Fixed
+
+- fix(outreach) ManyReach helper API v2 auth, sender routes, and stdin credentials (#43136)
+
 ## [3.39.429] - 2026-12-16
 
 ### Fixed
