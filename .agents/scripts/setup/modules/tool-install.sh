@@ -731,7 +731,7 @@ _setup_opencode_profile_value() {
 	v2:package) printf '@opencode/cli\n' ;;
 	v2:binary) printf 'opencode2\n' ;;
 	v2:testedVersion | v2:headlessPin)
-		if [[ -n "${OPENCODE_V2_PINNED_VERSION:-}" ]]; then
+		if [[ "$field" == headlessPin && -n "${OPENCODE_V2_PINNED_VERSION:-}" ]]; then
 			printf '%s\n' "$OPENCODE_V2_PINNED_VERSION"
 			return 0
 		fi

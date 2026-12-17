@@ -180,7 +180,10 @@ _parity_probe_profiles() {
 	fi
 	IFS=$'\t' read -r headless_pin tested last_date last_result <<<"$pin_fields"
 	status="$ST_GAP"
-	[[ "$last_result" == "pass:${headless_pin}" && "$tested" == "$headless_pin" ]] && status="$ST_PASS"
+	if [[ "$last_result" == "pass:${tested}" && "$tested" =~ ^2\.[0-9]+\.[0-9]+$ &&
+		("$headless_pin" == "latest" || "$tested" == "$headless_pin") ]]; then
+		status="$ST_PASS"
+	fi
 	_parity_add_row "runtime-profile:v2-pin" "$status" \
 		"headlessPin=${headless_pin} testedVersion=${tested} lastCanary=${last_result} on ${last_date}" "$checked_at"
 	return 0
@@ -218,7 +221,10 @@ _parity_probe_binary() {
 	fi
 	local installed=""
 	[[ "$version_line" =~ ([0-9]+\.[0-9]+\.[0-9]+) ]] && installed="${BASH_REMATCH[1]}"
-	if [[ -n "$pin" && "$installed" == "$pin" ]]; then
+	if [[ "$pin" == "latest" && "$installed" == 2.* ]]; then
+		# This report is offline: do not compare semver with a dist-tag or claim freshness.
+		_parity_add_row "$PROBE_BINARY" "$ST_INFO" "${binary##*/} --version=${version_line} (managed stable channel)" "$checked_at"
+	elif [[ -n "$pin" && "$installed" == "$pin" ]]; then
 		_parity_add_row "$PROBE_BINARY" "$ST_PASS" "${binary##*/} --version=${version_line} matches headlessPin=${pin}" "$checked_at"
 	else
 		_parity_add_row "$PROBE_BINARY" "$ST_GAP" "${binary##*/} --version=${version_line} differs from headlessPin=${pin:-unset}" "$checked_at"
