@@ -1,5 +1,5 @@
 ---
-description: ManyReach cold outreach platform — campaigns, leads, sequences, and mailboxes via API v2
+description: ManyReach cold outreach platform — senders, campaigns, prospects, sequences, and stats via API v2
 mode: subagent
 tools:
   read: true
@@ -17,35 +17,43 @@ tools:
 ## Quick Reference
 
 - **Script**: `scripts/manyreach-helper.sh [command] [subcommand] [options]`
-- **API base**: `https://api.manyreach.com/api/v2`
+- **API base**: `https://api.manyreach.com/api/v2` (schema: `https://api.manyreach.com/swagger/docs/v2`)
+- **Authentication**: `X-API-Key` header (passed via `curl -K -` stdin config; never in `curl` argv or output)
 - **Credential**: `MANYREACH_API_KEY` — set via `aidevops secret set MANYREACH_API_KEY`
 - **Docs**: https://docs.manyreach.com
 - **Strategy context**: `services/outreach/cold-outreach.md`
-- **Verify connectivity**: `scripts/manyreach-helper.sh status`
+- **Verify connectivity**: `scripts/manyreach-helper.sh status` (read-only `GET /api/v2/senders?page=1&limit=1`)
 
 ## Core Commands
 
+### Senders (`mailboxes` accepted as compatibility alias)
+
+- `manyreach-helper.sh senders list [--page N] [--limit N] [--starting-after ID] [--folder F] [--status error|blacklisted] [--warmup true|false] [--search Q]`
+- `manyreach-helper.sh senders get <sender_id>` — status, warmup toggle, `warmupDailyLimit`, `dailyLimit`
+- `manyreach-helper.sh senders warmup-stats <sender_id> [--date-start YYYY-MM-DD] [--date-end YYYY-MM-DD]`
+- `manyreach-helper.sh senders campaign-stats <sender_id> [--date-start YYYY-MM-DD] [--date-end YYYY-MM-DD]`
+
 ### Campaigns
 
-- `manyreach-helper.sh campaigns list`
+- `manyreach-helper.sh campaigns list [--page N] [--limit N] [--starting-after ID] [--status running|paused|draft] [--include-archived]`
 - `manyreach-helper.sh campaigns get <campaign_id>`
-- `manyreach-helper.sh campaigns create --name "Q2 Outreach" --from-email sender@yourdomain.com`
-- `manyreach-helper.sh campaigns pause <campaign_id>`
-- `manyreach-helper.sh campaigns resume <campaign_id>`
-- `manyreach-helper.sh campaigns delete <campaign_id>`
-- `manyreach-helper.sh stats campaign <campaign_id>`
+- `manyreach-helper.sh campaigns create --name "Q2 Outreach" [--from-email sender@yourdomain.com] [--subject S] [--body B]` (creates draft)
+- `manyreach-helper.sh campaigns pause <campaign_id>` (`POST /campaigns/{id}/pause`)
+- `manyreach-helper.sh campaigns start <campaign_id>` (`POST /campaigns/{id}/start`; `resume` accepted as alias)
+- `manyreach-helper.sh campaigns delete <campaign_id>` (`DELETE /campaigns/{id}`)
+- `manyreach-helper.sh stats campaign <campaign_id> [--date-start YYYY-MM-DD] [--date-end YYYY-MM-DD] [--refresh]`
 
-### Leads
+### Prospects (`leads` accepted as compatibility alias)
 
-- `manyreach-helper.sh leads list [--campaign <campaign_id>] [--page N]`
-- `manyreach-helper.sh leads get <lead_id>`
-- `manyreach-helper.sh leads unsubscribe <lead_id>`
-- `manyreach-helper.sh leads import --campaign <campaign_id> --file prospects.csv`
+- `manyreach-helper.sh prospects list [--campaign <campaign_id>] [--page N] [--limit N] [--starting-after ID] [--email E] [--status S] [--search Q]`
+- `manyreach-helper.sh prospects get <prospect_id> [--campaign <campaign_id>]`
+- `manyreach-helper.sh prospects unsubscribe <prospect_id> [--campaign <campaign_id>]` (`PATCH` `sendingStatus=Unsub`, `sendingActive=false`)
+- `manyreach-helper.sh prospects import --file prospects.csv [--campaign <campaign_id>] [--list <list_id>] [--add-only-if-new]` (`POST /prospects/bulk`)
 
-Add a single lead:
+Add a single prospect:
 
 ```bash
-manyreach-helper.sh leads add \
+manyreach-helper.sh prospects add \
   --campaign <campaign_id> \
   --email prospect@company.com \
   --first-name Jane \
@@ -53,10 +61,10 @@ manyreach-helper.sh leads add \
   --company "Acme Corp"
 ```
 
-### Sequences
+### Sequences & Follow-ups
 
-- `manyreach-helper.sh sequences list --campaign <campaign_id>`
-- `manyreach-helper.sh sequences get <sequence_id>`
+- `manyreach-helper.sh sequences list --campaign <campaign_id>` (`GET /campaigns/{id}/sequences`)
+- `manyreach-helper.sh sequences followups <sequence_id>` (`GET /sequences/{id}/followups`; `get` accepted as alias)
 
 ```bash
 manyreach-helper.sh sequences add-step \
@@ -66,47 +74,25 @@ manyreach-helper.sh sequences add-step \
   --delay-days 3
 ```
 
-### Mailboxes
-
-- `manyreach-helper.sh mailboxes list`
-- `manyreach-helper.sh mailboxes get <mailbox_id>` — includes status, warmup, daily limits
-
-All commands accept `--json` for raw API output (e.g., `campaigns list --json | jq '.data[].id'`).
+All commands accept `--json` for raw API v2 output (paginated responses use `.items[]` and `.pagination`, e.g. `campaigns list --json | jq '.items[].campaignId'`).
 
 ## Operational Notes
 
-### Sending Limits
+### Sending Limits & Rate Limits
 
-Per-mailbox daily limits enforced. Check `mailboxes get <id>` for `daily_limit` and `sent_today`. Warmup ramp and hard cap (100/day): see `services/outreach/cold-outreach.md`.
+- Per-sender daily caps: inspect `senders get <id>` for `dailyLimit`, `warmup`, and `warmupDailyLimit`. Warmup ramp and hard cap (100/day): see `services/outreach/cold-outreach.md`.
+- API v2 rate limits: 60 RPM standard (300 RPM elevated tiers), per organization. HTTP 429 includes `Retry-After`; wait before retrying.
 
-### Personalisation
+### Personalisation & Replies
 
-Merge tags in subject/body: `{{first_name}}`, `{{last_name}}`, `{{company}}`, `{{email}}`. Custom CSV fields also available as merge tags. Keep variation high across steps to reduce template fingerprinting.
+- Merge tags in subject/body: `{{first_name}}`, `{{last_name}}`, `{{company}}`, `{{email}}` plus `custom1`–`custom20`.
+- Auto-stops sequences on reply. Classify replies (positive, neutral, objection, unsubscribe), route positive replies to a human owner, and feed objections back into copy.
 
-### Reply Handling
+### Compliance & CSV Import
 
-Auto-stops sequences on any reply. Post-reply workflow:
-
-1. Classify: positive, neutral, objection, or unsubscribe
-2. Route positive/high-intent to human owner with SLA
-3. Feed objection patterns back into copy and segmentation
-
-### Compliance
-
-- Physical postal address in every campaign email
-- One-click unsubscribe mechanism required
-- Honor opt-outs immediately — `leads unsubscribe <lead_id>`
-- EU/UK contacts: document legitimate interest basis before sending
-
-### CSV Import Format
-
-Minimum columns: `email,first_name,last_name,company`. Additional custom fields pass through as merge tags.
-
-```csv
-email,first_name,last_name,company
-jane@acme.com,Jane,Smith,Acme Corp
-bob@example.com,Bob,Jones,Example Ltd
-```
+- Include physical postal address and one-click unsubscribe in every campaign; honor opt-outs immediately via `prospects unsubscribe <prospect_id>`.
+- EU/UK contacts require documented legitimate interest before sending.
+- CSV import converts rows to ManyReach v2 JSON (`POST /api/v2/prospects/bulk`). Minimum column: `email`; optional columns include `first_name`/`firstName`, `last_name`/`lastName`, `company`, `website`, `phone`, `industry`, `city`, `state`, `country`, `job_position`, `custom1`–`custom20`.
 
 <!-- AI-CONTEXT-END -->
 
