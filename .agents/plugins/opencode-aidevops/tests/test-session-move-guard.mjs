@@ -17,7 +17,7 @@ import {
   rewriteSessionMoveHint,
   SESSION_ROOT_RULE,
 } from "../session-move-guard.mjs";
-import { createSessionRootRecovery } from "../session-root-recovery.mjs";
+import { createSessionRootRecovery, RECOVERY_RETRY_MS } from "../session-root-recovery.mjs";
 
 const CODE_MODE_HINT = "When you create a worktree outside the current working directory and intend to use it as your primary working directory, consider using `execute` to call `tools.opencode.session.move` and make the worktree the session's working directory.";
 const DIRECT_HINT = "When you create a worktree outside the current working directory and intend to use it as your primary working directory, consider calling `opencode_session_move` to make the worktree the session's working directory.";
@@ -92,7 +92,34 @@ test("a root session returns to the canonical checkout after its worktree is rem
   await recovery.toolAfter({ tool: "shell", sessionID: "root" });
   assert.deepEqual(moves, [{ sessionID: "root", directory: canonical, delivery: "steer" }]);
   await recovery.prompt({ sessionID: "root" });
-  assert.equal(moves.length, 1, "a recovery is attempted once per removed directory");
+  assert.equal(moves.length, 1, "a successful recovery is not repeated");
+});
+
+test("a failed recovery is retried after the retry interval, then not repeated", async (t) => {
+  const { canonical, linked } = fixture(t);
+  git(canonical, "worktree", "remove", "--force", linked);
+  let clock = 0;
+  let failures = 1;
+  const moves = [];
+  const recovery = createSessionRootRecovery({
+    getSession: sessions({ root: { location: { directory: linked } } }),
+    moveSession: async (input) => {
+      moves.push(input);
+      if (failures-- > 0) throw new Error("move rejected");
+    },
+    projectDirectory: canonical,
+    now: () => clock,
+  });
+
+  assert.equal(await recovery.sync("root", "prompt"), false);
+  clock = RECOVERY_RETRY_MS - 1;
+  assert.equal(await recovery.sync("root", "prompt"), false);
+  assert.equal(moves.length, 1, "no retry inside the interval");
+  clock = RECOVERY_RETRY_MS;
+  assert.equal(await recovery.sync("root", "prompt"), true);
+  clock += RECOVERY_RETRY_MS * 10;
+  await recovery.sync("root", "prompt");
+  assert.equal(moves.length, 2);
 });
 
 test("recovery falls back to the project directory and skips workers and child sessions", async (t) => {

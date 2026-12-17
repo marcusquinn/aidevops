@@ -14,6 +14,9 @@ import { existsSync } from "node:fs";
 import { isCanonicalCheckout, linkedWorktreeInfo, runGit, sessionDirectory } from "./session-move-guard.mjs";
 
 const RECOVERY_TOOLS = new Set(["shell", "bash", "opencode_worktree_remove", "opencode.worktree_remove"]);
+// A failed recovery (canonical checkout briefly unavailable, move rejected)
+// is retried after this interval rather than on every tool call.
+export const RECOVERY_RETRY_MS = 60_000;
 
 function isRootSession(info) {
   return Boolean(info) && !info.parentID && !info.location?.workspaceID;
@@ -31,10 +34,13 @@ async function settle(operation) {
 
 export class SessionRootRecovery {
   #remembered = new Map();
-  #attempted = new Set();
+  // Removed-directory key -> last attempt time; Infinity once a move succeeded.
+  #attempts = new Map();
 
   constructor(options = {}) {
-    this.options = { projectDirectory: "", isHeadless: () => false, log: () => {}, git: runGit, ...options };
+    this.options = {
+      projectDirectory: "", isHeadless: () => false, log: () => {}, git: runGit, now: Date.now, ...options,
+    };
   }
 
   /** Directory of a root interactive session, or "" when recovery does not apply. */
@@ -51,12 +57,17 @@ export class SessionRootRecovery {
     this.#remembered.set(sessionID, { directory, canonical });
   }
 
-  /** Attempt each removed directory once, so a failed move is not retried every tool call. */
-  #firstAttempt(sessionID, directory) {
-    const key = `${sessionID}\u0000${directory}`;
-    const first = !this.#attempted.has(key);
-    this.#attempted.add(key);
-    return first;
+  /**
+   * Admit a recovery attempt: never after a successful move (the runtime moves
+   * the session at its next safe boundary, so session.get may still report the
+   * removed directory), and at most once per RECOVERY_RETRY_MS after a failure.
+   */
+  #dueForAttempt(key) {
+    const now = this.options.now();
+    const last = this.#attempts.get(key);
+    if (last !== undefined && now - last < RECOVERY_RETRY_MS) return false;
+    this.#attempts.set(key, now);
+    return true;
   }
 
   #canonicalTarget(sessionID, directory) {
@@ -67,6 +78,8 @@ export class SessionRootRecovery {
   }
 
   async #returnToRoot(sessionID, directory, reason) {
+    const key = `${sessionID}\u0000${directory}`;
+    if (!this.#dueForAttempt(key)) return false;
     const { log, moveSession } = this.options;
     const target = this.#canonicalTarget(sessionID, directory);
     const error = target ? await settle(() => moveSession({ sessionID, directory: target, delivery: "steer" })) : null;
@@ -75,6 +88,7 @@ export class SessionRootRecovery {
     } else if (error) {
       log("WARN", `Session ${sessionID} could not return to ${target}: ${error.message || error}`);
     } else {
+      this.#attempts.set(key, Infinity);
       this.#remembered.set(sessionID, { directory: target, canonical: "" });
       log("INFO", `Session ${sessionID} returned to ${target} after ${directory} was removed (${reason})`);
     }
@@ -86,7 +100,7 @@ export class SessionRootRecovery {
     const directory = await this.#rootDirectory(sessionID);
     if (directory && existsSync(directory)) {
       this.#remember(sessionID, directory);
-    } else if (directory && this.#firstAttempt(sessionID, directory)) {
+    } else if (directory) {
       return this.#returnToRoot(sessionID, directory, reason);
     }
     return false;
