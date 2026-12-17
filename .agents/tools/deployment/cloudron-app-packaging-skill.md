@@ -112,6 +112,22 @@ For Node apps, switch to the pinned Node image and remove the old `/usr/local/no
 FROM cloudron/node-base:24-20260920@sha256:d984683ec59bf2379130bf41cf3c2b6bc0453f327297d7183525cb05424e7b34
 ```
 
+### Redis APT source on `cloudron/base:6.0.x`
+
+Before the first `apt-get update`, handle the inherited `packages.redis.io`
+source to avoid `NO_PUBKEY 1DAFBC586C45B649`. If the build needs no packages
+from that repository, remove only its source file (verified on 6.0.2).
+Using Cloudron's Redis addon at runtime does not require the APT source.
+
+```dockerfile
+RUN rm -f /etc/apt/sources.list.d/redis.list
+```
+
+Otherwise, keep `redis.list`. Verify Redis's current signing key against its
+published full fingerprint and install it in dearmored form at the `signed-by`
+path `/usr/share/keyrings/redis-archive-keyring.gpg` before updating.
+Never use `trusted=yes` or `--allow-unauthenticated`.
+
 ### Non-PHP structure
 
 ```dockerfile
