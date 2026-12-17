@@ -203,6 +203,54 @@ test_cmd_run_finish_emits_complete_for_real_output() {
 	return 0
 }
 
+# GH#43159: a continuation whose push was refused keeps its commits locally;
+# the published head is unchanged, so it must never release worker_complete.
+test_cmd_run_finish_unchanged_continuation_keeps_draft_checkpoint() {
+	local work_dir="${TEST_ROOT}/repo-finish-continuation"
+	local state_dir="${TEST_ROOT}/continuation-state"
+	local capture="${TEST_ROOT}/continuation-release.capture"
+	local start_head="1111111111111111111111111111111111111111"
+	local case_name="" published_head="" state_line="" expected="" actual="" failures=""
+	_setup_test_git_repo "$work_dir" 1
+	mkdir -p "$state_dir"
+	for case_name in unchanged advanced terminal stale_terminal; do
+		published_head="$start_head"
+		state_line=""
+		expected="worker_draft_checkpoint"
+		case "$case_name" in
+		advanced) published_head="2222222222222222222222222222222222222222" expected="worker_complete" ;;
+		terminal) state_line=$'dispatched_at=100\ncompleted_at=200' expected="worker_complete" ;;
+		stale_terminal) state_line=$'dispatched_at=300\ncompleted_at=200' ;;
+		esac
+		printf '%s\n' "$state_line" >"${state_dir}/owner-repo-42.state"
+		: >"$capture"
+		(
+			DISPATCH_REPO_SLUG="owner/repo"
+			AIDEVOPS_PR_REPAIR_NUMBER=42
+			AIDEVOPS_PR_REPAIR_HEAD_SHA="$start_head"
+			AIDEVOPS_PR_REPAIR_LINKED_ISSUE=123
+			AIDEVOPS_PR_REVIEW_THREAD_RESPONSE_STATE_DIR="$state_dir"
+			unset WORKER_ISSUE_NUMBER 2>/dev/null || true
+			gh() { printf '%s\n' "$published_head"; return 0; }
+			_release_dispatch_claim() { printf '%s' "$2" >"$capture"; return 0; }
+			_report_failure_to_fast_fail() { return 0; }
+			_update_dispatch_ledger() { return 0; }
+			_release_session_lock() { return 0; }
+			_hrw_record_terminal_outcome() { return 0; }
+			_cmd_run_finish "pr-checkpoint-continuation-owner-repo-42" "complete" "$work_dir"
+		) >/dev/null 2>&1
+		actual=$(<"$capture")
+		[[ "$actual" == "$expected" ]] || failures+=" ${case_name}=${actual:-<none>}"
+	done
+	if [[ -z "$failures" ]]; then
+		print_result "unchanged continuation head releases worker_draft_checkpoint, never worker_complete" 0
+		return 0
+	fi
+	print_result "unchanged continuation head releases worker_draft_checkpoint, never worker_complete" 1 \
+		"mismatches:${failures}"
+	return 0
+}
+
 test_cmd_run_finish_appends_reconciled_attempt_outcome() {
 	local work_dir="${TEST_ROOT}/repo-finish-reconciled"
 	local capture_file="${TEST_ROOT}/reconciled-outcome.capture"

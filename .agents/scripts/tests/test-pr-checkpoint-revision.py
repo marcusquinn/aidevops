@@ -22,13 +22,13 @@ BASH = shutil.which("bash")
 if not BASH or not pathlib.Path(BASH).is_absolute():
     raise RuntimeError("An absolute path to the installed Bash runtime is required")
 sys.path.insert(0, str(SCRIPTS))
-from checkpoint_github_fixture import comment
-from checkpoint_admission_cases import AutomaticBindingCases, ProgressCases, RevisionEnvelopeCases
-from checkpoint_diagnostic_tooling_cases import DiagnosticToolingCases
-from checkpoint_launch_failure_cases import LaunchFailureCases
-from checkpoint_orphan_retry_cases import OrphanRetryCases
-from pr_checkpoint_events import fields, own_claim_matches
-import integration_recovery as recovery
+from checkpoint_github_fixture import comment  # noqa: E402
+from checkpoint_admission_cases import AutomaticBindingCases, ProgressCases, RevisionEnvelopeCases  # noqa: E402
+from checkpoint_diagnostic_tooling_cases import DiagnosticToolingCases  # noqa: E402
+from checkpoint_launch_failure_cases import LaunchFailureCases  # noqa: E402
+from checkpoint_orphan_retry_cases import OrphanRetryCases  # noqa: E402
+from pr_checkpoint_events import fields, own_claim_matches  # noqa: E402
+import integration_recovery as recovery  # noqa: E402
 
 
 def load(name, filename):
