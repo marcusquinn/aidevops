@@ -1116,7 +1116,14 @@ fi
 # Linked worktree ownership gate (GH#14413 hardening):
 # exactly one active session/process may hold a writable worktree at a time.
 worktree_path=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
-worktree_owner_pid="${OPENCODE_PID:-${PRE_EDIT_OWNER_PID:-${PPID:-$$}}}"
+worktree_owner_pid="${OPENCODE_PID:-${PRE_EDIT_OWNER_PID:-}}"
+# GH#43224: OpenCode 2 exports no OPENCODE_PID and $PPID is the tool call's
+# transient shell, so an explicit $PPID owner dies at once and cleanup retires
+# the worktree. Walk to the hosting runtime exactly as worktree creation does.
+if [[ -z "$worktree_owner_pid" ]] && declare -F _resolve_worktree_owner_pid >/dev/null 2>&1; then
+	worktree_owner_pid=$(_resolve_worktree_owner_pid "" 2>/dev/null) || worktree_owner_pid=""
+fi
+worktree_owner_pid="${worktree_owner_pid:-${PPID:-$$}}"
 worktree_owner_session="${OPENCODE_SESSION_ID:-${CLAUDE_SESSION_ID:-}}"
 
 if declare -f claim_worktree_ownership >/dev/null 2>&1; then

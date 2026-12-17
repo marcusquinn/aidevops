@@ -355,8 +355,14 @@ cmd_registry() {
 # the worktree directory. Fails closed when caller PID/session does not match.
 _registry_release() {
 	local wt_path=""
-	local owner_pid="${OPENCODE_PID:-${PRE_EDIT_OWNER_PID:-${PPID:-$$}}}"
+	local owner_pid="${OPENCODE_PID:-${PRE_EDIT_OWNER_PID:-}}"
 	local owner_session="${OPENCODE_SESSION_ID:-${CLAUDE_SESSION_ID:-}}"
+	# GH#43224: match the owner pre-edit and creation register (runtime, not the
+	# tool call's transient shell).
+	if [[ -z "$owner_pid" ]] && declare -F _resolve_worktree_owner_pid >/dev/null 2>&1; then
+		owner_pid=$(_resolve_worktree_owner_pid "" 2>/dev/null) || owner_pid=""
+	fi
+	owner_pid="${owner_pid:-${PPID:-$$}}"
 
 	while [[ $# -gt 0 ]]; do
 		local arg="$1"
