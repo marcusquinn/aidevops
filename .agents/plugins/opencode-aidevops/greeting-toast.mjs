@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
 
-const WARNING_LINE_PREFIXES = ["Pulse stalled", "[OPENCODE MAINTENANCE]", "[WARNING]", "[WARN]"];
+const WARNING_LINE_PREFIXES = [
+  "Pulse stalled",
+  "[OPENCODE MAINTENANCE]",
+  "[WARNING]",
+  "[WARN]",
+  "AUTO_UPDATE_DEPLOY_REFUSED:",
+];
 
 /**
  * Classify each line of update-check output into toast variants.

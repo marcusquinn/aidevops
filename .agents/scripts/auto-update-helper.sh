@@ -97,6 +97,8 @@ readonly SYSTEMD_MIN_TIMEOUT_SEC=600
 
 # shellcheck source=auto-update-helper-scheduler.sh
 source "${SCRIPT_DIR}/auto-update-helper-scheduler.sh"
+# shellcheck source=auto-update-refusal-lib.sh
+source "${SCRIPT_DIR}/auto-update-refusal-lib.sh"
 
 #######################################
 # Logging
@@ -335,61 +337,8 @@ is_update_running() {
 # Update state file with last check/update info
 #######################################
 update_state() {
-	local action="$1"
-	local version="${2:-}"
-	local status="${3:-success}"
-	local reason="${4:-}"
-	local timestamp
-	timestamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-
-	if command -v jq &>/dev/null; then
-		local tmp_state
-		tmp_state=$(mktemp)
-		trap 'rm -f "${tmp_state:-}"' RETURN
-
-		if [[ -f "$STATE_FILE" ]]; then
-			jq --arg action "$action" \
-				--arg version "$version" \
-				--arg status "$status" \
-				--arg reason "$reason" \
-				--arg ts "$timestamp" \
-				'. + {
-                   last_action: $action,
-                   last_version: $version,
-                   last_status: $status,
-                   last_reason: $reason,
-                   last_timestamp: $ts
-               } | if $action == "update" and $status == "success" then
-                   . + {last_update: $ts, last_update_version: $version}
-                   | del(.deploy_refusal)
-               elif $status == "deploy_refused" then
-                   . + {deploy_refusal: {
-                       first_timestamp: (.deploy_refusal.first_timestamp // $ts),
-                       count: ((.deploy_refusal.count // 0) + 1),
-                       target_version: $version,
-                       reason: $reason,
-                       remediation: "aidevops setup --scope source-access"
-                   }}
-               else . end' "$STATE_FILE" >"$tmp_state" 2>/dev/null && mv "$tmp_state" "$STATE_FILE"
-		else
-			jq -n --arg action "$action" \
-				--arg version "$version" \
-				--arg status "$status" \
-				--arg reason "$reason" \
-				--arg ts "$timestamp" \
-				'{
-                      enabled: true,
-                      last_action: $action,
-                      last_version: $version,
-                      last_status: $status,
-                      last_reason: $reason,
-                      last_timestamp: $ts,
-                      last_skill_check: null,
-                      skill_updates_applied: 0
-                  }' >"$STATE_FILE"
-		fi
-	fi
-	return 0
+	_auto_update_write_state "$@"
+	return $?
 }
 
 #######################################
@@ -470,7 +419,11 @@ _run_setup_ai_session_with_fallback() {
 		# Setup uses coloured diagnostics; store plain text for status consumers.
 		reason=$(printf '%s' "$reason" | sed $'s/\033\\[[0-9;]*m//g')
 		reason="${reason:-Setup refused deployment (exit 78); see auto-update log for details}"
-		update_state "update" "$version" "$STATUS_DEPLOY_REFUSED" "$reason"
+		local refusal_kind="" refusal_fp=""
+		refusal_kind=$(_deploy_refusal_kind "$reason")
+		refusal_fp=$(_deploy_refusal_fingerprint "$refusal_kind" "$version")
+		update_state "update" "$version" "$STATUS_DEPLOY_REFUSED" "$reason" "$refusal_fp"
+		_deploy_refusal_write_advisory "$reason"
 		log_warn "Deployment refused; skipping full-setup retry: $reason"
 	fi
 	return "$setup_rc"
@@ -542,18 +495,7 @@ _cmd_check_stale_agent_redeploy() {
 	local deployed_version
 	deployed_version=$(cat "$HOME/.aidevops/agents/VERSION" 2>/dev/null || echo "none")
 	if [[ "$current" != "$deployed_version" ]]; then
-		log_warn "Deployed agents stale ($deployed_version), re-deploying..."
-		if _run_setup_ai_session_with_fallback "$current"; then
-			local redeployed_version
-			redeployed_version=$(cat "$HOME/.aidevops/agents/VERSION" 2>/dev/null || echo "none")
-			if [[ "$current" == "$redeployed_version" ]]; then
-				log_info "Agents re-deployed successfully ($deployed_version -> $redeployed_version)"
-			else
-				log_error "Agent re-deploy incomplete: repo=$current, deployed=$redeployed_version"
-			fi
-		else
-			log_error "setup.sh failed during stale-agent re-deploy (exit code: $?)"
-		fi
+		_auto_update_redeploy_stale_version "$current" "$deployed_version"
 		return 0
 	fi
 
@@ -617,9 +559,11 @@ _cmd_check_stale_agent_redeploy() {
 				has_code_drift=0
 			fi
 			if [[ "$has_code_drift" -eq 1 ]]; then
+				_deploy_refusal_is_latched "$current" && return 0
 				log_warn "Script drift detected (${deployed_sha:0:7}→${head_sha:0:7} at v$current) — re-deploying agents..."
 				if _run_setup_ai_session_with_fallback "$current"; then
 					log_info "Agents re-deployed after script drift (${deployed_sha:0:7}→${head_sha:0:7})"
+					update_state "update" "$current" "$STATUS_SUCCESS"
 				else
 					log_error "setup.sh failed during script-drift re-deploy (exit code: $?)"
 				fi
@@ -709,7 +653,6 @@ _cmd_check_perform_update() {
 	local prior_bundle_root=""
 
 	log_info "Update available: v$current -> v$remote"
-	update_state "update_start" "$remote" "in_progress"
 
 	# Verify install directory exists and is a git repo
 	if [[ ! -d "$INSTALL_DIR/.git" ]]; then
@@ -722,6 +665,8 @@ _cmd_check_perform_update() {
 	if ! _cmd_check_git_update "$remote"; then
 		return 1
 	fi
+	_deploy_refusal_is_latched "$remote" && return 0
+	update_state "update_start" "$remote" "in_progress"
 
 	# Run setup with an incremental first pass; setup.sh falls back to full setup
 	# when changed setup logic cannot be applied safely.
@@ -743,18 +688,8 @@ _cmd_check_perform_update() {
 		done
 	fi
 
-	# GH#18492 / t2026: verify the completion sentinel regardless of exit
-	# code. "exit non-zero AND no sentinel" is the t2022-class silent
-	# termination (e.g., a sourced helper's set -e propagates a readonly
-	# assignment failure that kills the parent script mid-run). "exit 0 but
-	# no sentinel" would indicate a subshell swallowed a failure — rare but
-	# possible, and we want to catch it as a distinct anomaly.
-	#
-	# Capture the verifier's combined output into a variable first, then
-	# append to the log file, to avoid a read-write-in-pipeline warning
-	# (SC2094). The verifier reads $LOG_FILE; setup.sh has already finished
-	# writing to it by this point so there's no real race, but capturing
-	# keeps shellcheck happy and is clearer.
+	# GH#18492 / t2026: verify completion sentinel regardless of exit code;
+	# capture verifier output first to avoid SC2094 read/write pipeline on $LOG_FILE.
 	local _sentinel_ok=0
 	local _verifier="$INSTALL_DIR/.agents/scripts/verify-setup-log.sh"
 	if [[ -x "$_verifier" ]]; then
