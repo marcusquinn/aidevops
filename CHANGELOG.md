@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.435] - 2026-12-17
+
+### Fixed
+
+- show awaiting-input title status for pending question prompts (#43188)
+
 ## [3.39.434] - 2026-12-17
 
 ### Added
