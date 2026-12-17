@@ -75,6 +75,9 @@ if [[ "$1" == "api" && "$2" == *"/issues/comments/"* ]]; then
 fi
 
 if [[ "$1" == "api" && "$2" == *"/issues/23932/comments"* ]]; then
+	if [[ "${TEST_COMMENTS_FAIL:-0}" == "1" ]]; then
+		exit 1
+	fi
 	printf '%s\n' "${TEST_EXISTING_COMMENTS:-[]}"
 	exit 0
 fi
@@ -121,6 +124,8 @@ define_functions_under_test() {
 		/^_pm_issue_needs_partial_closeout\(\) \{/,/^}$/ { print }
 		/^_pm_unmet_acceptance_criteria\(\) \{/,/^}$/ { print }
 		/^_pm_worker_declared_completion\(\) \{/,/^}$/ { print }
+		/^_pm_fetch_issue_comments_json\(\) \{/,/^}$/ { print }
+		/^_pm_compact_delivery_line\(\) \{/,/^}$/ { print }
 		/^_pm_upsert_rolling_partial_closeout\(\) \{/,/^}$/ { print }
 		/^_pm_handle_partial_parent_closeout\(\) \{/,/^}$/ { print }
 		/^_handle_post_merge_actions\(\) \{/,/^}$/ { print }
@@ -493,6 +498,47 @@ test_partial_delivery_contract_uses_rolling_comment() {
 		print_result "partial-delivery/v1 cross-author PATCH 403: falls back to viewer own rolling comment 9010" 0
 	else
 		print_result "partial-delivery/v1 cross-author PATCH 403: falls back to viewer own rolling comment 9010" 1 "PATCH log: $(cat "$GH_PATCH_LOG") COMMENT log: $(cat "$GH_COMMENT_LOG")"
+	fi
+
+	# Comment-fetch failure must fail closed rather than treating the thread as
+	# empty and spawning a duplicate rolling comment.
+	: >"$GH_COMMENT_LOG"
+	: >"$GH_PATCH_LOG"
+	export TEST_COMMENTS_FAIL=1
+	_pm_handle_partial_parent_closeout "23940" "marcusquinn/aidevops" "Batch 5 published."
+	unset TEST_COMMENTS_FAIL
+	if [[ ! -s "$GH_COMMENT_LOG" && ! -s "$GH_PATCH_LOG" ]]; then
+		print_result "partial-delivery/v1 comment-read failure: fails closed without posting duplicate rolling comment" 0
+	else
+		print_result "partial-delivery/v1 comment-read failure: fails closed without posting duplicate rolling comment" 1 "PATCH log: $(cat "$GH_PATCH_LOG") COMMENT log: $(cat "$GH_COMMENT_LOG")"
+	fi
+
+	# Same-author transient PATCH failure must fail closed rather than spawning
+	# a second rolling comment authored by the same runner.
+	: >"$GH_COMMENT_LOG"
+	: >"$GH_PATCH_LOG"
+	export TEST_VIEWER_LOGIN="runner-a"
+	export TEST_PATCH_FAIL_ID="9011"
+	export TEST_EXISTING_COMMENTS='[[{"id":9011,"author_association":"COLLABORATOR","user":{"login":"runner-a"},"body":"<!-- PARTIAL_PARENT_CLOSEOUT:ROLLING -->\n### Delivered PRs\n\n- PR #23937: Batch 2 <!-- PARTIAL_PARENT_CLOSEOUT:PR#23937 -->\n\n### Closeout rule\n\nDo not close."}]]'
+	_pm_handle_partial_parent_closeout "23941" "marcusquinn/aidevops" "Batch 6 published."
+	unset TEST_PATCH_FAIL_ID TEST_VIEWER_LOGIN
+	if [[ ! -s "$GH_COMMENT_LOG" && ! -s "$GH_PATCH_LOG" ]]; then
+		print_result "partial-delivery/v1 own-comment transient PATCH failure: fails closed without creating duplicate" 0
+	else
+		print_result "partial-delivery/v1 own-comment transient PATCH failure: fails closed without creating duplicate" 1 "PATCH log: $(cat "$GH_PATCH_LOG") COMMENT log: $(cat "$GH_COMMENT_LOG")"
+	fi
+
+	# Bare For/Ref issue-reference lines are skipped when extracting compact summary.
+	: >"$GH_COMMENT_LOG"
+	: >"$GH_PATCH_LOG"
+	export TEST_EXISTING_COMMENTS="[]"
+	_pm_handle_partial_parent_closeout "23942" "marcusquinn/aidevops" "For #23932
+
+- Published batch 7 summary cleanly."
+	if grep -q -- "PR #23942: Published batch 7 summary cleanly." "$GH_COMMENT_LOG"; then
+		print_result "partial-delivery/v1 compact summary: skips bare For #N line and leading bullet" 0
+	else
+		print_result "partial-delivery/v1 compact summary: skips bare For #N line and leading bullet" 1 "COMMENT log: $(cat "$GH_COMMENT_LOG")"
 	fi
 	export TEST_EXISTING_COMMENTS="[]"
 	return 0
