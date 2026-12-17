@@ -456,6 +456,11 @@ cmd_status() {
 cmd_canary() {
 	local candidate="${1:-}"
 	local force="${2:-}"
+	# When workers follow latest, compare against the last measured release,
+	# not a second installation of the same floating tag.
+	if [[ "$OPENCODE_CANARY_PIN" == latest ]]; then
+		OPENCODE_CANARY_PIN="$OPENCODE_CANARY_TESTED"
+	fi
 	[[ -z "$force" || "$force" == "--force" ]] || {
 		printf 'RESULT=inconclusive\nINCONCLUSIVE: unsupported canary option %s\n' "$force" >&2
 		return 2

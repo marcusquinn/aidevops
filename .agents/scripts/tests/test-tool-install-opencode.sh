@@ -1156,6 +1156,7 @@ v2_install_root="$v2_install_home/.aidevops/runtimes/opencode-v2/runtime"
 mkdir -p "$v2_install_home" "$v2_install_bin"
 cat >"$v2_install_bin/npm" <<'EOF'
 #!/usr/bin/env bash
+if [[ "$1" == view ]]; then printf '2.6.1\n'; exit 0; fi
 printf '%s\n' "$*" >"$HOME/npm-install-args"
 prefix=""
 while [[ $# -gt 0 ]]; do
@@ -1183,11 +1184,11 @@ chmod +x "$v2_install_bin/npm"
 	AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_cli
 	printf 'resolved=%s\n' "$(<"$HOME/.aidevops/.opencode-v2-bin-resolved")"
 ) >"$SANDBOX/out16" 2>&1
-v2_tested_version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["profiles"]["v2"]["testedVersion"])' "$REPO_ROOT/.agents/configs/opencode-runtime-profiles.json")
+v2_latest_version=2.6.1
 assert_eq "V2 isolated install records the stable shim" \
 	"resolved=$v2_install_home/.local/bin/opencode2" "$(tail -1 "$SANDBOX/out16")"
-assert_eq "V2 install uses npm with a private prefix and profile testedVersion" \
-	"install --no-audit --no-fund --prefix $v2_install_root @opencode/cli@${v2_tested_version}" \
+assert_eq "V2 install resolves stable latest to an exact V2 package under the private prefix" \
+	"install --no-audit --no-fund --prefix $v2_install_root @opencode/cli@${v2_latest_version}" \
 	"$(<"$v2_install_home/npm-install-args")"
 v2_install_exec=$(grep '^exec "' "$v2_install_home/.local/bin/opencode2")
 # The shim keeps the logical path by design (see _setup_ensure_opencode_stable_shim);
@@ -1195,14 +1196,14 @@ v2_install_exec=$(grep '^exec "' "$v2_install_home/.local/bin/opencode2")
 assert_eq "V2 stable shim targets the private package binary" \
 	"exec \"$v2_install_root/node_modules/.bin/opencode2\" \"\$@\"" "$v2_install_exec"
 
-echo "Test 17: stale isolated V2 runtime upgrades to testedVersion with DB backup and service stop/start"
+echo "Test 17: stale isolated V2 runtime upgrades to stable with DB backup and service stop/start"
 v2_up_home="$SANDBOX/v2-upgrade-home"
 v2_up_bin="$SANDBOX/v2-upgrade-bin"
 v2_up_root="$v2_up_home/.aidevops/runtimes/opencode-v2/runtime"
 v2_up_state="$v2_up_home/.aidevops/runtimes/opencode-v2/state/opencode"
 v2_up_data="$v2_up_home/.aidevops/runtimes/opencode-v2/data/opencode"
 mkdir -p "$v2_up_home/.local/bin" "$v2_up_bin" "$v2_up_root/node_modules/.bin" "$v2_up_state" "$v2_up_data"
-printf '2.0.3\n' >"$v2_up_home/v2-current-version"
+printf '2.0.3\n' >"$v2_up_root/version"
 cat >"$v2_up_root/node_modules/.bin/opencode2" <<'SHIM'
 #!/usr/bin/env bash
 if [[ "${1:-}" == "service" ]]; then
@@ -1210,7 +1211,7 @@ if [[ "${1:-}" == "service" ]]; then
 	exit 0
 fi
 if [[ "${1:-}" == "--version" ]]; then
-	printf 'opencode v%s\n' "$(<"$HOME/v2-current-version")"
+	printf 'opencode v%s\n' "$(<"${0%/*}/../../version")"
 	exit 0
 fi
 [[ "${1:-}" == "--help" ]] && printf 'OpenCode command line interface\nrun  Run OpenCode with a message\n'
@@ -1244,13 +1245,17 @@ cat >"$v2_up_bin/lsof" <<'EOF'
 exit 1
 EOF
 chmod +x "$v2_up_bin/lsof"
-# Stub npm: writes args and advances the simulated V2 version to the requested version.
+# Keep the running package and the candidate independently executable.
 cat >"$v2_up_bin/npm" <<'EOF'
 #!/usr/bin/env bash
+if [[ "$1" == view ]]; then printf '%s\n' "${REGISTRY_VERSION:-2.6.1}"; exit 0; fi
 printf '%s\n' "$*" >>"$HOME/npm-upgrade-calls"
+prefix="$5"
+mkdir -p "$prefix/node_modules/.bin"
+cp "$HOME/.aidevops/runtimes/opencode-v2/runtime/node_modules/.bin/opencode2" "$prefix/node_modules/.bin/opencode2"
 for arg in "$@"; do
 	if [[ "$arg" == @opencode/cli@* ]]; then
-		printf '%s\n' "${arg#@opencode/cli@}" >"$HOME/v2-current-version"
+		printf '%s\n' "${arg#@opencode/cli@}" >"$prefix/version"
 	fi
 done
 exit 0
@@ -1272,16 +1277,17 @@ printf '{"pid":%s,"url":"http://127.0.0.1:49991"}\n' "$v2_dummy_svc_pid" >"$v2_u
 ) >"$SANDBOX/out17" 2>&1
 kill "$v2_dummy_svc_pid" 2>/dev/null || true
 wait "$v2_dummy_svc_pid" 2>/dev/null || true
-assert_eq "stale V2 runtime runs pinned npm upgrade" \
-	"install --no-audit --no-fund --prefix $v2_up_root @opencode/cli@${v2_tested_version}" \
-	"$(<"$v2_up_home/npm-upgrade-calls")"
+assert_eq "stale V2 runtime stages exact npm release outside live installation" \
+	"install --no-audit --no-fund --prefix $v2_up_root.stage @opencode/cli@${v2_latest_version}" \
+	"$(sed -E 's|/[.]stage-[^/]+/prefix |/runtime.stage |' "$v2_up_home/npm-upgrade-calls")"
 assert_eq "stale V2 upgrade stops then restarts running service" \
 	$'service stop\nservice start' "$(<"$v2_up_home/service-calls")"
-v2_backup_count=$(find "$v2_up_data/backups" -name "opencode.db.pre-2.0.3-to-${v2_tested_version}-*.bak" -size +0c 2>/dev/null | wc -l | tr -d ' ')
+v2_backup_count=$(find "$v2_up_data/backups" -name "opencode.db.pre-2.0.3-to-${v2_latest_version}-*.bak" -size +0c 2>/dev/null | wc -l | tr -d ' ')
 assert_eq "minor-version V2 upgrade creates non-empty sqlite backup" "1" "$v2_backup_count"
-assert_eq "V2 binary reports testedVersion after upgrade" "$v2_tested_version" "$(<"$v2_up_home/v2-current-version")"
+assert_eq "V2 binary reports stable release after upgrade" "$v2_latest_version" "$(<"$v2_up_root/version")"
+assert_eq "V2 prior runtime retained" "2.0.3" "$(<"$v2_up_root.previous/version")"
 
-# Already at testedVersion -> no reinstall.
+# Already at latest -> no reinstall.
 rm -f "$v2_up_home/npm-upgrade-calls" "$v2_up_home/service-calls"
 (
 	source_extracted
@@ -1292,8 +1298,8 @@ rm -f "$v2_up_home/npm-upgrade-calls" "$v2_up_home/service-calls"
 ) >"$SANDBOX/out17b" 2>&1
 assert_eq "current V2 runtime triggers no npm install" "absent" "$([[ -f "$v2_up_home/npm-upgrade-calls" ]] && printf 'present' || printf 'absent')"
 
-# Newer than testedVersion -> no downgrade/reinstall.
-printf '2.99.0\n' >"$v2_up_home/v2-current-version"
+# Newer than latest -> no downgrade/reinstall.
+printf '2.99.0\n' >"$v2_up_root/version"
 (
 	source_extracted
 	export HOME="$v2_up_home"
@@ -1304,7 +1310,7 @@ printf '2.99.0\n' >"$v2_up_home/v2-current-version"
 assert_eq "newer V2 runtime triggers no downgrade" "absent" "$([[ -f "$v2_up_home/npm-upgrade-calls" ]] && printf 'present' || printf 'absent')"
 
 echo "Test 18: V2 runtime upgrade defers when DB holder, busy session, or connected client is active"
-printf '2.0.3\n' >"$v2_up_home/v2-current-version"
+printf '2.0.3\n' >"$v2_up_root/version"
 # Case 18a: live non-service DB holder defers upgrade.
 cat >"$v2_up_bin/lsof-holder" <<'EOF'
 #!/usr/bin/env bash
@@ -1323,7 +1329,9 @@ rm -f "$v2_up_home/npm-upgrade-calls" "$v2_up_home/service-calls" "$v2_up_state/
 	export OPENCODE_V2_UPGRADE_LSOF_CMD="$v2_up_bin/lsof-holder"
 	AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_cli
 ) >"$SANDBOX/out18a" 2>&1
-assert_eq "external DB holder defers V2 upgrade without npm install" "absent" "$([[ -f "$v2_up_home/npm-upgrade-calls" ]] && printf 'present' || printf 'absent')"
+assert_eq "external DB holder leaves live runtime untouched" "2.0.3" "$(<"$v2_up_root/version")"
+assert_eq "candidate ready for next scheduled retry" "$v2_latest_version" "$(<"$v2_up_root.next/version")"
+rm -f "$v2_up_home/npm-upgrade-calls"
 assert_eq "external DB holder logs deferral warning" "1" "$(grep -c 'non-service holder' "$SANDBOX/out18a" || true)"
 
 # Case 18b: connected client on V2 service port defers upgrade without stopping service.
@@ -1449,9 +1457,8 @@ printf '{"pid":%s,"busy_sessions":0,"last_activity_epoch":1700080000,"updated_ep
 ) >"$SANDBOX/out18f" 2>&1
 kill "$v2_busy_svc_pid" 2>/dev/null || true
 wait "$v2_busy_svc_pid" 2>/dev/null || true
-assert_eq "post-grace idle client proceeds with npm upgrade" \
-	"install --no-audit --no-fund --prefix $v2_up_root @opencode/cli@${v2_tested_version}" \
-	"$(<"$v2_up_home/npm-upgrade-calls")"
+assert_eq "idle client reuses staged package without a second npm install" "absent" "$([[ -f "$v2_up_home/npm-upgrade-calls" ]] && printf 'present' || printf 'absent')"
+assert_eq "idle client activates the staged version" "$v2_latest_version" "$(<"$v2_up_root/version")"
 assert_eq "post-grace idle client stops then restarts V2 service" \
 	$'service stop\nservice start' "$(<"$v2_up_home/service-calls")"
 assert_eq "successful upgrade clears persisted deferral state" "absent" "$([[ -f "$v2_up_state/upgrade-deferral.json" ]] && printf 'present' || printf 'absent')"

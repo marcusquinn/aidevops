@@ -41,6 +41,13 @@ fi
 # =============================================================================
 
 run_freshness_checks() {
+	# Independent of framework drift and the generic idle-hours gate. A busy
+	# V2 server keeps its staged package and retries on the next scheduled tick.
+	local channel="$SCRIPT_DIR/opencode_v2_channel.py"
+	if [[ -f "$channel" ]] && is_feature_enabled tool_auto_update 2>/dev/null; then
+		python3 "$channel" scheduled >>"$LOG_FILE" 2>&1 ||
+			log_warn "OpenCode V2 update pending; see auto-update log and aidevops opencode-runtime status"
+	fi
 	check_skill_freshness
 	check_openclaw_freshness
 	check_tool_freshness

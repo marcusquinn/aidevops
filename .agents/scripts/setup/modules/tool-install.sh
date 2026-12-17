@@ -763,26 +763,21 @@ _setup_opencode_profile_value() {
 _setup_opencode_install_package() {
 	local package="$1"
 	if [[ "$(_setup_opencode_profile_id)" == "v2" ]]; then
-		local tested_ver=""
-		tested_ver=$(_setup_opencode_profile_value testedVersion v2 2>/dev/null || true)
-		if [[ "$tested_ver" =~ ^2\.[0-9]+\.[0-9]+$ ]]; then
-			printf '%s@%s\n' "$package" "$tested_ver"
-			return 0
-		fi
+		local target=""
+		target=$(python3 "$_OV2U_CHANNEL" target) || return 1
+		printf '%s@%s\n' "$package" "$target"
+		return 0
 	fi
 	printf '%s@latest\n' "$package"
 	return 0
 }
 
-# GH#42483: upgrade an isolated OpenCode V2 runtime when installed < testedVersion.
+# Only managed V2 prefixes follow the stable upstream channel.
 # Returns 0 only when an upgrade succeeded (so caller re-validates/refreshes shim);
 # returns 1 when no upgrade occurred (non-V2, already current, deferred, or failed).
 _setup_maybe_upgrade_opencode_v2() {
 	local binary_path="${1:-}"
 	[[ "$(_setup_opencode_profile_id)" == "v2" ]] || return 1
-	local tested_ver=""
-	tested_ver=$(_setup_opencode_profile_value testedVersion v2 2>/dev/null || true)
-	[[ "$tested_ver" =~ ^2\.[0-9]+\.[0-9]+$ ]] || return 1
 	if ! declare -F opencode_v2_upgrade_isolated_runtime >/dev/null 2>&1; then
 		local helper=""
 		for helper in \
@@ -797,15 +792,11 @@ _setup_maybe_upgrade_opencode_v2() {
 		done
 	fi
 	declare -F opencode_v2_upgrade_isolated_runtime >/dev/null 2>&1 || return 1
-	local installed_ver=""
-	if [[ "${_SETUP_OPENCODE_LAST_VALIDATED_BIN:-}" == "$binary_path" &&
-		"${_SETUP_OPENCODE_LAST_VALIDATED_PROFILE:-}" == "v2" &&
-		-n "${_SETUP_OPENCODE_LAST_VALIDATED_VERSION:-}" ]]; then
-		installed_ver="$_SETUP_OPENCODE_LAST_VALIDATED_VERSION"
-	fi
-	opencode_v2_upgrade_isolated_runtime "$installed_ver" "$tested_ver" "$binary_path" || return 1
-	[[ "${OPENCODE_V2_UPGRADE_STATUS:-}" == "upgraded" ]]
-	return $?
+	local previous="${_SETUP_OPENCODE_LAST_VALIDATED_VERSION:-}" current=""
+	opencode_v2_upgrade_isolated_runtime "$binary_path" || return 1
+	current=$(_setup_opencode_version_output "$binary_path" 2>/dev/null) || return 1
+	[[ -n "$previous" && "$current" != *"$previous"* ]] || return 1
+	return 0
 }
 
 _setup_opencode_v2_install_root() {
@@ -1755,13 +1746,11 @@ _setup_opencode_first_time_install() {
 setup_opencode_cli() {
 	print_info "Setting up OpenCode CLI..."
 
-	# The compatibility pin is scoped to Linux headless dispatch. General V1 setup
-	# tracks upstream; isolated V2 setup converges to profile testedVersion (GH#42483).
+	# Resolve a fresh package only on first install or repair, not on every probe.
 	local package binary_name
 	package=$(_setup_opencode_profile_value package) || return 1
 	binary_name=$(_setup_opencode_profile_value binary) || return 1
 	local install_pkg=""
-	install_pkg=$(_setup_opencode_install_package "$package")
 
 	local current_bin
 	current_bin=$(command -v "$binary_name" 2>/dev/null || echo "")
@@ -1781,7 +1770,7 @@ setup_opencode_cli() {
 		return $?
 	fi
 
-	# Already valid → upgrade isolated V2 if behind testedVersion, then record.
+	# Already valid → reconcile the managed stable channel, then record.
 	if [[ $validate_rc -eq 0 ]]; then
 		if _setup_maybe_upgrade_opencode_v2 "$current_bin"; then
 			local upgraded_bin=""
@@ -1795,6 +1784,7 @@ setup_opencode_cli() {
 		return $?
 	fi
 
+	install_pkg=$(_setup_opencode_install_package "$package") || return 1
 	# Wrong package → auto-heal (no prompt).
 	if [[ $validate_rc -eq 1 ]]; then
 		local wrong_v

@@ -4,34 +4,26 @@
 #
 # opencode-v2-runtime-upgrade-lib.sh — GH#42483: safely converge an installed
 # isolated OpenCode V2 runtime (~/.aidevops/runtimes/opencode-v2/runtime) to
-# the profile testedVersion without disrupting live sessions or databases.
+# npm's stable V2 release without disrupting live sessions or databases.
 #
 # Sourced by setup/modules/tool-install.sh and aidevops-cli/aidevops-update-lib.sh.
-# Return codes for opencode_v2_upgrade_isolated_runtime:
-#   0 = upgraded to target_ver (sets OPENCODE_V2_UPGRADE_STATUS=upgraded)
-#       or already current / non-isolated (OPENCODE_V2_UPGRADE_STATUS=current|skipped)
-#   1 = npm install failed (OPENCODE_V2_UPGRADE_STATUS=failed)
-#   2 = deferred because service/DB is busy, caller-hosted, or backup failed
-#       (OPENCODE_V2_UPGRADE_STATUS=deferred)
+# opencode_v2_channel.py owns the cross-process lock, version and rollback slots.
+# Activation prep: 0 = offline, 2 = deferred, 3 = restart required.
 
 [[ -n "${_OPENCODE_V2_RUNTIME_UPGRADE_LIB_LOADED:-}" ]] && return 0
 _OPENCODE_V2_RUNTIME_UPGRADE_LIB_LOADED=1
 
 OPENCODE_V2_UPGRADE_STATUS=""
 _OV2U_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-_OV2U_STATUS_SKIPPED="skipped"
-_OV2U_STATUS_CURRENT="current"
+_OV2U_CHANNEL="${_OV2U_SCRIPT_DIR}/opencode_v2_channel.py"
 _OV2U_STATUS_DEFERRED="deferred"
-_OV2U_STATUS_UPGRADED="upgraded"
-_OV2U_STATUS_FAILED="failed"
 _OV2U_ZERO="0"
 _OV2U_SEMVER_RE='^([0-9]+)\.([0-9]+)\.([0-9]+)$'
-_OV2U_V2_SEMVER_RE='^2\.[0-9]+\.[0-9]+$'
 _OV2U_UINT_RE='^[0-9]+$'
 _OV2U_DEFERRAL_FILENAME="upgrade-deferral.json"
 _OV2U_FORCE_CMD="AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART=1 aidevops update"
-_OV2U_DEFAULT_IDLE_GRACE_SECONDS=86400
-_OV2U_DEFAULT_IDLE_QUIET_SECONDS=900
+_OV2U_DEFAULT_IDLE_GRACE_SECONDS=1
+_OV2U_DEFAULT_IDLE_QUIET_SECONDS=60
 _OV2U_DEFAULT_TOAST_INTERVAL_SECONDS=86400
 _OV2U_LAST_DEFERRAL_AGE=""
 _OV2U_LAST_DEFERRAL_COUNT=0
@@ -42,16 +34,6 @@ _opencode_v2_upgrade_info() {
 		print_info "$msg"
 	else
 		printf '[INFO] %s\n' "$msg"
-	fi
-	return 0
-}
-
-_opencode_v2_upgrade_success() {
-	local msg="${1:-}"
-	if declare -F print_success >/dev/null 2>&1; then
-		print_success "$msg"
-	else
-		printf '[OK] %s\n' "$msg"
 	fi
 	return 0
 }
@@ -483,6 +465,11 @@ _opencode_v2_upgrade_connected_clients_gate() {
 	[[ "$quiet_s" =~ $_OV2U_UINT_RE ]] || quiet_s="$_OV2U_DEFAULT_IDLE_QUIET_SECONDS"
 
 	local existing="" first_epoch="" _cnt="" _toast="" reason="connected_clients"
+	# Without an operator-specified grace, verify idle clients immediately.
+	if [[ -z "${AIDEVOPS_OPENCODE_V2_UPGRADE_IDLE_GRACE_SECONDS:-}" ]] &&
+		_opencode_v2_upgrade_verify_idle_service "$service_pid" "$service_file" "$now_epoch" "$quiet_s"; then
+		return 0
+	fi
 	if ((grace_s > 0)) && existing=$(_opencode_v2_upgrade_read_deferral_meta "$deferral_file" "$installed_ver" "$target_ver"); then
 		IFS=$'\t' read -r first_epoch _cnt _toast <<<"$existing"
 		if [[ "$first_epoch" =~ $_OV2U_UINT_RE && "$first_epoch" -gt 0 ]] && ((now_epoch - first_epoch >= grace_s)); then
@@ -577,22 +564,6 @@ _opencode_v2_upgrade_check_safety() {
 	return 0
 }
 
-_opencode_v2_upgrade_install_pkg() {
-	local install_root="$1" target_ver="$2"
-	local install_pkg="@opencode/cli@${target_ver}"
-	if declare -F _setup_install_opencode_package >/dev/null 2>&1; then
-		AIDEVOPS_OPENCODE_PROFILE=v2 _setup_install_opencode_package "$install_pkg"
-		return $?
-	fi
-	if command -v npm >/dev/null 2>&1; then
-		mkdir -p "$install_root" &&
-			chmod 700 "${install_root%/runtime}" "$install_root" 2>/dev/null || true
-		npm install --no-audit --no-fund --prefix "$install_root" "$install_pkg"
-		return $?
-	fi
-	return 1
-}
-
 _opencode_v2_upgrade_resolve_bin() {
 	local requested_bin="${1:-}" install_root="$2"
 	local v2_bin="$requested_bin"
@@ -609,10 +580,15 @@ _opencode_v2_upgrade_resolve_bin() {
 }
 
 opencode_v2_upgrade_isolated_runtime() {
-	local installed_ver="${1:-}" target_ver="${2:-}" binary_path="${3:-}"
-	OPENCODE_V2_UPGRADE_STATUS="$_OV2U_STATUS_SKIPPED"
-	[[ "$target_ver" =~ $_OV2U_V2_SEMVER_RE ]] || return 0
+	local binary_path="${1:-}"
+	local root="${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}"
+	_opencode_v2_upgrade_resolve_bin "$binary_path" "$root/runtime" >/dev/null || return 0
+	python3 "$_OV2U_CHANNEL" update || return $?
+	return 0
+}
 
+_opencode_v2_prepare_activation() {
+	local installed_ver="$1" target_ver="$2"
 	local v2_root="${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}"
 	local install_root="${v2_root}/runtime"
 	local state_home="${AIDEVOPS_OPENCODE_V2_STATE_HOME:-${v2_root}/state}"
@@ -622,26 +598,12 @@ opencode_v2_upgrade_isolated_runtime() {
 	local service_file="${state_home}/opencode/service.json"
 	local deferral_file="${state_home}/opencode/${_OV2U_DEFERRAL_FILENAME}"
 	local v2_bin=""
-	v2_bin=$(_opencode_v2_upgrade_resolve_bin "$binary_path" "$install_root") || return 0
-
-	if [[ -z "$installed_ver" ]]; then
-		local raw_ver=""
-		raw_ver=$("$v2_bin" --version 2>/dev/null || true)
-		raw_ver="${raw_ver%%$'\n'*}"
-		installed_ver=$(_opencode_v2_extract_semver "$raw_ver" 2>/dev/null || true)
-	else
-		installed_ver=$(_opencode_v2_extract_semver "$installed_ver" 2>/dev/null || true)
-	fi
-	[[ -n "$installed_ver" ]] || return 0
-	if ! _opencode_v2_semver_lt "$installed_ver" "$target_ver"; then
-		_opencode_v2_upgrade_clear_deferral "$deferral_file"
-		OPENCODE_V2_UPGRADE_STATUS="$_OV2U_STATUS_CURRENT"
-		return 0
-	fi
+	v2_bin=$(_opencode_v2_upgrade_resolve_bin "$install_root/node_modules/.bin/opencode2" "$install_root") || return 2
 
 	local service_running=0 service_pid=""
-	if [[ -f "$service_file" ]] && command -v jq >/dev/null 2>&1; then
-		service_pid=$(jq -r '.pid // empty' "$service_file" 2>/dev/null) || service_pid=""
+	if [[ -f "$service_file" ]]; then
+		[[ ! -L "$service_file" ]] || return 2
+		service_pid=$(jq -er '.pid | select(type == "number" and . > 1)' "$service_file" 2>/dev/null) || return 2
 		if [[ "$service_pid" =~ $_OV2U_UINT_RE ]] && kill -0 "$service_pid" 2>/dev/null; then
 			service_running=1
 		else
@@ -665,14 +627,18 @@ opencode_v2_upgrade_isolated_runtime() {
 	if [[ "$v2_root" == "$default_v2_root" && -x "${HOME}/.local/bin/opencode2" ]]; then
 		service_bin="${HOME}/.local/bin/opencode2"
 	fi
-	local stopped_service=0
 	if [[ "$service_running" -eq 1 ]]; then
+		# A backup can take time. Recheck native activity immediately before stop.
+		if jq -e '.password != null' "$service_file" >/dev/null &&
+			! python3 "$_OV2U_CHANNEL" idle --service "$service_file" 2>/dev/null; then
+			_opencode_v2_upgrade_warn "OpenCode V2 activity is busy or unknown; retaining staged runtime"
+			return 2
+		fi
 		if ! _opencode_v2_upgrade_service_cmd "$service_bin" stop "$state_home" "$data_home" "$config_home"; then
 			OPENCODE_V2_UPGRADE_STATUS="$_OV2U_STATUS_DEFERRED"
 			_opencode_v2_upgrade_warn "Failed to stop OpenCode V2 service before upgrade; deferring isolated runtime upgrade (${installed_ver} -> ${target_ver})"
 			return 2
 		fi
-		stopped_service=1
 		local post_stop_holders=""
 		if ! post_stop_holders=$(_opencode_v2_upgrade_external_db_holders "$db_path" "") ||
 			[[ ! "$post_stop_holders" =~ $_OV2U_UINT_RE ]] || ((post_stop_holders > 0)); then
@@ -681,30 +647,18 @@ opencode_v2_upgrade_isolated_runtime() {
 			_opencode_v2_upgrade_warn "OpenCode V2 database still in use after stopping service; restarted service and deferred upgrade (${installed_ver} -> ${target_ver})"
 			return 2
 		fi
+		return 3
 	fi
+	return 0
+}
 
-	_opencode_v2_upgrade_info "Upgrading isolated OpenCode V2 runtime (${installed_ver} -> ${target_ver})..."
-	local install_rc=0
-	_opencode_v2_upgrade_install_pkg "$install_root" "$target_ver" || install_rc=$?
-
-	if [[ "$stopped_service" -eq 1 ]]; then
-		if ! _opencode_v2_upgrade_service_cmd "$service_bin" start "$state_home" "$data_home" "$config_home"; then
-			_opencode_v2_upgrade_warn "OpenCode V2 service did not restart automatically; run 'opencode2 service start'"
-		fi
+_opencode_v2_restart_after_rotation() {
+	local root="${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}"
+	local bin="$root/runtime/node_modules/.bin/opencode2"
+	if [[ "$root" == "$HOME/.aidevops/runtimes/opencode-v2" && -x "$HOME/.local/bin/opencode2" ]]; then
+		bin="$HOME/.local/bin/opencode2"
 	fi
-
-	if [[ "$install_rc" -ne 0 ]]; then
-		OPENCODE_V2_UPGRADE_STATUS="$_OV2U_STATUS_FAILED"
-		_opencode_v2_upgrade_warn "Isolated OpenCode V2 upgrade to ${target_ver} failed (exit ${install_rc})"
-		return 1
-	fi
-
-	local new_raw="" new_ver=""
-	new_raw=$("${install_root}/node_modules/.bin/opencode2" --version 2>/dev/null || true)
-	new_raw="${new_raw%%$'\n'*}"
-	new_ver=$(_opencode_v2_extract_semver "$new_raw" 2>/dev/null || printf '%s' "$target_ver")
-	_opencode_v2_upgrade_clear_deferral "$deferral_file"
-	OPENCODE_V2_UPGRADE_STATUS="$_OV2U_STATUS_UPGRADED"
-	_opencode_v2_upgrade_success "Upgraded isolated OpenCode V2 runtime: ${installed_ver} -> ${new_ver}"
+	_opencode_v2_upgrade_service_cmd "$bin" start "${AIDEVOPS_OPENCODE_V2_STATE_HOME:-$root/state}" \
+		"${AIDEVOPS_OPENCODE_V2_DATA_HOME:-$root/data}" "${AIDEVOPS_OPENCODE_V2_CONFIG_HOME:-$root/config}" || return 1
 	return 0
 }

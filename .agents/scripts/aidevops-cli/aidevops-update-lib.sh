@@ -352,15 +352,16 @@ _update_semver_lt() {
 }
 
 _update_converge_opencode_v2() {
-	local opencode_profile="$1" opencode_tested="$2" opencode_binary="$3"
-	[[ "$opencode_profile" == "v2" && "$opencode_tested" =~ ^2\.[0-9]+\.[0-9]+$ ]] || return 0
+	local opencode_profile="$1" opencode_binary="$2"
+	[[ "$opencode_profile" == "v2" ]] || return 0
 	local v2_upgrade_lib="$AGENTS_DIR/scripts/opencode-v2-runtime-upgrade-lib.sh"
 	if [[ -f "$v2_upgrade_lib" ]] && command -v "$opencode_binary" &>/dev/null; then
 		# shellcheck source=../opencode-v2-runtime-upgrade-lib.sh
 		# shellcheck disable=SC1091  # resolved at runtime under $AGENTS_DIR
 		source "$v2_upgrade_lib"
 		if declare -F opencode_v2_upgrade_isolated_runtime >/dev/null 2>&1; then
-			opencode_v2_upgrade_isolated_runtime "" "$opencode_tested" "$(command -v "$opencode_binary")" || true
+			opencode_v2_upgrade_isolated_runtime "$(command -v "$opencode_binary")" ||
+				print_warning "OpenCode V2 upgrade pending; see aidevops opencode-runtime status"
 		fi
 	fi
 	return 0
@@ -370,6 +371,10 @@ _update_report_opencode_pin() {
 	local opencode_profile="$1" opencode_installed="$2" opencode_pin="$3" opencode_registry="$4"
 	local opencode_tested="$5" opencode_introduced="$6" opencode_last_canary_date="$7"
 	local opencode_last_canary_result="$8" opencode_review_deadline="$9"
+	if [[ "$opencode_profile" == "v2" ]]; then
+		print_info "OpenCode v2 stable channel: installed=$opencode_installed, registry=$opencode_registry, last-canary=$opencode_last_canary_date ($opencode_last_canary_result)"
+		return 0
+	fi
 	[[ "$opencode_pin" != "latest" ]] || return 0
 	local pin_age_days="unknown"
 	pin_age_days=$(python3 - "$opencode_introduced" <<'PY' 2>/dev/null || printf 'unknown\n'
@@ -418,9 +423,7 @@ _update_check_tools() {
 		opencode_last_canary_result=$(aidevops_opencode_profile_value lastCanaryResult "$opencode_profile")
 		opencode_review_deadline=$(aidevops_opencode_profile_value reviewDeadline "$opencode_profile")
 	fi
-	# GH#42483: converge an installed isolated V2 runtime to profile testedVersion
-	# even when incremental setup skipped setup_opencode_runtimes.
-	_update_converge_opencode_v2 "$opencode_profile" "$opencode_tested" "$opencode_binary"
+	_update_converge_opencode_v2 "$opencode_profile" "$opencode_binary"
 	local key_tool_cmds="$opencode_binary gh"
 	local key_tool_pkgs="$opencode_package brew:gh"
 	_update_warn_gh_minimum
@@ -448,11 +451,11 @@ _update_check_tools() {
 			opencode_installed="$installed"
 			[[ -n "$latest" ]] && opencode_registry="$latest"
 		fi
-		# GH#42483: for profile v2, compare installed against testedVersion and warn
-		# only when installed < testedVersion (never flag unvetted registry newer).
-		if [[ "$cmd_name" == "$opencode_binary" && "$opencode_profile" == "v2" && "$opencode_tested" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-			if _update_semver_lt "$installed" "$opencode_tested"; then
-				stale_tools="${stale_tools:+$stale_tools, }$cmd_name ($installed -> $opencode_tested)"
+		if [[ "$cmd_name" == "$opencode_binary" && "$opencode_profile" == "v2" ]]; then
+			if [[ -f "${AIDEVOPS_OPENCODE_V2_ROOT:-$HOME/.aidevops/runtimes/opencode-v2}/rollback.version" ]]; then
+				print_info "OpenCode V2 rollback hold active"
+			elif [[ "$latest" =~ ^2\.[0-9]+\.[0-9]+$ ]] && _update_semver_lt "$installed" "$latest"; then
+				stale_tools="${stale_tools:+$stale_tools, }$cmd_name ($installed -> $latest)"
 				((++stale_count))
 			fi
 			continue

@@ -22,7 +22,7 @@ tools:
 - **Subagents**: hostinger, hetzner, wordpress, seo, code-quality, browser-automation, etc.
 - **Setup**: `cd ~/Git/aidevops && .agents/scripts/generate-opencode-agents.sh`
 - **MCPs disabled globally** — enabled per-agent to save context tokens
-- **Runtime profile**: V2 (`opencode2`, `@opencode/cli` 2.4.6) is the isolated default profile; global V1 (`opencode`) stays installed for instant rollback (`AIDEVOPS_OPENCODE_PROFILE=v1`)
+- **Runtime profile**: isolated V2 (`opencode2`) follows stable `@opencode/cli` releases. Use `aidevops opencode-runtime rollback` to restore the previous V2 package. Global V1 is separate.
 
 ### Capturing and interacting with the TUI
 
@@ -128,13 +128,11 @@ AIDEVOPS_OPENCODE_PROFILE=v1` or running `opencode` directly).
 | Headless execution | The `OpenCode Pin Canary` workflow runs isolated baseline/candidate probes for both profiles; inspect the V2 artifact and result. |
 | V1 rollback | `bash .agents/scripts/tests/test-opencode-runtime-profile.sh` then `AIDEVOPS_OPENCODE_PROFILE=v1 ./setup.sh --non-interactive` on an isolated installation and confirm V1 config and plugin are restored. |
 
-The V2 pin in `.agents/configs/opencode-runtime-profiles.json` tracks `@opencode/cli`
-`2.4.6` (isolated under `~/.aidevops/runtimes/opencode-v2/` and invoked via
-`opencode2`). An earlier 2026-09-28 canary against `2.0.3` missed custom tools
-in `build` requests; the updated `2.4.6` runtime and `v2.mjs` adapter passed
-all six promotion gates and the isolated weekly `OpenCode Pin Canary`. Future
-V2 pin bumps still verify against the pinned V2 build rather than inferring
-compatibility from V1.
+### Stable updates and rollback
+
+Interactive and headless V2 follow stable npm `latest`. The Linux canary is diagnostic. See [updates, staging and offline rollback](../../reference/auto-update.md#opencode-2-stable-channel).
+
+On 2.6+ setup seeds `experimental.subagent_join: true` in isolated JSON unless already set or `codemode_wait` is enabled. Set the flag manually for user-managed JSONC. Join affects [completion](../../reference/agent-routing.md#interactive-subagent-progress), not routing, permissions, effort or parent acceptance.
 
 V2 parity for V1's `experimental.text.complete` and `experimental.compaction.autocontinue`
 hooks is implemented in `v2.mjs` and `v2-compaction-loop-guard.mjs` (GH#35902):
