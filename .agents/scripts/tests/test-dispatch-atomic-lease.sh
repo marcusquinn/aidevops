@@ -660,6 +660,15 @@ test_prelaunch_renewal_is_monotonic_and_coalesced() {
 		"$root/state/comments.jsonl")
 	[[ "$extended_expiry" -gt "$initial_expiry" ]] || fail "prelaunch renewal did not extend expiry"
 
+	# The warm-up recheck has three seconds of clock/read jitter but still
+	# targets exactly the same absolute preparation window (GH#43141).
+	PATH="$root/bin:$PATH" MOCK_GH_STATE="$root/state" AIDEVOPS_DEVICE_ID=device-a \
+		AIDEVOPS_PRELAUNCH_EXPIRY_CAP="$extended_expiry" \
+		"$CLAIM" transition prelaunch 51 owner/repo "$token" issue-51 63 ||
+		fail "pinned prelaunch recheck failed"
+	[[ "$(wc -l <"$root/state/comments.jsonl" | tr -d ' ')" == "2" ]] ||
+		fail "prelaunch clock jitter posted a redundant comment"
+
 	PATH="$root/bin:$PATH" MOCK_GH_STATE="$root/state" AIDEVOPS_DEVICE_ID=device-a \
 		"$CLAIM" transition prelaunch 51 owner/repo "$token" issue-51 5 ||
 		fail "regressive prelaunch renewal did not succeed as a no-op"
