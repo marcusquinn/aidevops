@@ -54,6 +54,7 @@ and passes them to Rune via OPENCODE_SERVER_URL / OPENCODE_SERVER_PASSWORD.
 Launch options:
   --dir PATH             Working directory (default: current dir)
   --source-binary PATH   Explicit Rune executable
+  --native-service-file  Desktop 2: read local credentials natively, not via env
   --no-start             Fail instead of starting opencode2 when not running
   --from-app             Launched from a .app shortcut (default dir: $HOME)
   --dry-run              Print the redacted launch command without executing
@@ -308,7 +309,7 @@ _rune_abspath() {
 }
 
 cmd_rune_launch() {
-	local launch_dir="" source_binary="" no_start=0 from_app=0 dry_run=0
+	local launch_dir="" source_binary="" no_start=0 from_app=0 dry_run=0 native_file=0
 	local -a rune_args=()
 	local val=""
 	while (($# > 0)); do
@@ -326,6 +327,7 @@ cmd_rune_launch() {
 			shift 2
 			;;
 		--no-start) no_start=1; shift ;;
+		--native-service-file) native_file=1; shift ;;
 		--from-app) from_app=1; shift ;;
 		--dry-run) dry_run=1; shift ;;
 		--help | -h) rune_usage; return 0 ;;
@@ -357,6 +359,23 @@ cmd_rune_launch() {
 	local rc=0
 	ensure_v2_service_ready "$no_start" "$dry_run" || rc=$?
 	if ((rc != 0 && rc != 3)); then
+		return 1
+	fi
+	if ((native_file)); then
+		# Desktop's Server::new only looks up the password for a matching
+		# loopback port. Explicit URL prevents the bundled service taking over.
+		local registration=""
+		registration=$(v2_service_json_path)
+		unset OPENCODE_SERVER_PASSWORD OPENCODE_SERVER_USERNAME OPENCODE_DESKTOP_SERVER_CHANNEL RUNE_PASSWORD
+		export XDG_STATE_HOME="${registration%/opencode/service.json}"
+		export OPENCODE_SERVER_URL="$RUNE_URL" AIDEVOPS_OPENCODE_PROFILE=v2
+		if ((dry_run)); then
+			printf 'Desktop 2: native local sign-in; XDG_STATE_HOME=%q OPENCODE_SERVER_URL=%q %q\n' \
+				"$XDG_STATE_HOME" "${RUNE_URL:-pending}" "$rune_binary"
+			return 0
+		fi
+		cd "$launch_dir" || return 1
+		exec "$rune_binary" ${rune_args[@]+"${rune_args[@]}"}
 		return 1
 	fi
 	if ((dry_run == 1)); then
