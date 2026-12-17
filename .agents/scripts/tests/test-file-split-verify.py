@@ -4,17 +4,19 @@
 """End-to-end tests for file-split-verify.py (shell and TS/JS splits, GH#43149)."""
 
 import pathlib
-import subprocess
+import shutil
+import subprocess  # nosec B404 -- fixed local git and verifier fixture commands only
 import sys
 import tempfile
 import unittest
 
 SCRIPT = pathlib.Path(__file__).resolve().parent.parent / "file-split-verify.py"
+GIT = shutil.which("git") or "/usr/bin/git"
 
 
 def _git(repo, *args):
-    subprocess.run(
-        ["git", *args],
+    subprocess.run(  # nosec B603 -- fixed system git binary and local fixture repo
+        [GIT, *args],
         cwd=repo,
         check=True,
         stdout=subprocess.PIPE,
@@ -42,7 +44,7 @@ def _verify_split(base_files, head_files):
         _write_files(root, head_files)
         _git(root, "add", ".")
         _git(root, "commit", "-q", "-m", "split")
-        return subprocess.run(
+        return subprocess.run(  # nosec B603 -- fixed local verifier script and fixture repo
             [sys.executable, str(SCRIPT), "--base", "HEAD^", "--head", "HEAD"],
             cwd=root,
             stdout=subprocess.PIPE,
