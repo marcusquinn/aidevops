@@ -107,6 +107,16 @@ _test_discover_shared_deps() {
 		return 1
 	fi
 
+	# Split orchestrator modules (shared-constants-*.sh) load their own siblings,
+	# so scan them with the orchestrator. The deps-check script is not a module.
+	local scan_files=("$shared_constants")
+	local split_module
+	for split_module in "${src_dir}"/shared-constants-*.sh; do
+		[[ -f "$split_module" ]] || continue
+		[[ "${split_module##*/}" == "shared-constants-deps-check.sh" ]] && continue
+		scan_files+=("$split_module")
+	done
+
 	# Match file-scope mandatory loads and extract the basename. Conditional
 	# source guards use a leading `[[ -r ... ]] && source ...` expression and are
 	# intentionally excluded.
@@ -121,7 +131,7 @@ _test_discover_shared_deps() {
 			sub(/".*/, "", line)
 			if (line != "") print line
 		}
-	' "$shared_constants"
+	' "${scan_files[@]}" | awk '!seen[$0]++'
 	return 0
 }
 
