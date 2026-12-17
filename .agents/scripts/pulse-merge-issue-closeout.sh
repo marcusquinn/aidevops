@@ -166,6 +166,61 @@ _pm_worker_declared_completion() {
 }
 
 #######################################
+# Fetch and flatten all pages of issue comments for closeout/dedup checks.
+#
+# Fails closed (returns 1) when the API request or JSON flattening fails so
+# callers never mistake a transient read error for an empty thread and bypass
+# deduplication or duplicate a rolling closeout comment.
+#
+# Args: $1=issue_api (e.g. repos/owner/repo/issues/123)
+# Stdout: flattened JSON array of comment objects
+# Returns: 0 on verified JSON array, 1 otherwise
+#######################################
+_pm_fetch_issue_comments_json() {
+	local issue_api="$1"
+	local raw_pages="" flattened=""
+
+	if declare -F _gh_with_timeout >/dev/null 2>&1; then
+		raw_pages=$(_gh_with_timeout read gh api "${issue_api}/comments?per_page=100" --paginate --slurp 2>/dev/null) || return 1
+	else
+		raw_pages=$(gh api "${issue_api}/comments?per_page=100" --paginate --slurp 2>/dev/null) || return 1
+	fi
+	[[ -n "$raw_pages" ]] || return 1
+
+	flattened=$(printf '%s' "$raw_pages" | jq -cs 'flatten' 2>/dev/null) || return 1
+	[[ "${flattened:0:1}" == "[" ]] || return 1
+	printf '%s' "$flattened"
+	return 0
+}
+
+#######################################
+# Extract a compact one-line summary for rolling partial closeout entries,
+# skipping bare issue-reference lines (`For #N`, `Ref #N`), headings, and rules.
+#
+# Args: $1=delivered_body, $2=pr_number
+# Stdout: single-line summary capped at 220 characters
+# Returns: 0 always
+#######################################
+_pm_compact_delivery_line() {
+	local delivered_body="$1" pr_number="$2"
+	local compact_line=""
+
+	compact_line=$(printf '%s' "$delivered_body" | awk '
+		{
+			gsub(/^[[:space:]]+|[[:space:]]+$/, "")
+			if ($0 == "" || $0 ~ /^<!--/ || $0 ~ /^#/ || $0 ~ /^---+$/) next
+			if (tolower($0) ~ /^(for|ref|fixes|closes|resolves|part of)[[:space:]]+#[0-9]+([[:space:].,;:-]*)$/) next
+			sub(/^[-*+][[:space:]]+/, "")
+			if (length($0) > 220) $0 = substr($0, 1, 217) "..."
+			print
+			exit
+		}')
+	[[ -n "$compact_line" ]] || compact_line="Merged partial delivery PR #${pr_number}."
+	printf '%s' "$compact_line"
+	return 0
+}
+
+#######################################
 # Post partial parent/umbrella closeout when a For/Ref PR merges.
 #
 # Non-closing references intentionally do not flow through the normal linked
@@ -209,9 +264,10 @@ _pm_handle_partial_parent_closeout() {
 	fi
 
 	local comments_json=""
-	comments_json=$(gh api "${issue_api}/comments?per_page=100" --paginate --slurp 2>/dev/null |
-		jq -cs 'flatten' 2>/dev/null) || comments_json="[]"
-	[[ -n "$comments_json" ]] || comments_json="[]"
+	if ! comments_json=$(_pm_fetch_issue_comments_json "$issue_api"); then
+		echo "[pulse-wrapper] Deterministic merge: skipped partial parent closeout on #${parent_issue} for PR #${pr_number} — could not read issue comments" >>"$LOGFILE"
+		return 0
+	fi
 
 	dedup_count=$(printf '%s' "$comments_json" |
 		jq --arg marker "PARTIAL_PARENT_CLOSEOUT:PR#${pr_number}" '[.[]? | select((.body // "") | contains($marker))] | length' 2>/dev/null) || dedup_count=0
@@ -276,27 +332,24 @@ _pm_upsert_rolling_partial_closeout() {
 	local parent_issue="$1" repo_slug="$2" pr_number="$3" delivered_body="$4" comments_json="$5"
 	local _RS=$'\x1e'
 	local compact_line="" rolling_id="" rolling_author="" rolling_body="" updated_body=""
-	compact_line=$(printf '%s' "$delivered_body" | awk '
-		{
-			gsub(/^[[:space:]]+|[[:space:]]+$/, "")
-			if ($0 == "" || $0 ~ /^<!--/ || $0 ~ /^#/) next
-			if (length($0) > 220) $0 = substr($0, 1, 217) "..."
-			print
-			exit
-		}')
-	[[ -n "$compact_line" ]] || compact_line="Merged partial delivery PR #${pr_number}."
+	compact_line=$(_pm_compact_delivery_line "$delivered_body" "$pr_number")
 	local entry_line="- PR #${pr_number}: ${compact_line} <!-- PARTIAL_PARENT_CLOSEOUT:PR#${pr_number} -->"
 
 	#aidevops:trust-boundary — only PATCH a rolling closeout comment authored
 	# by a write-authorized collaborator; if cross-author PATCH fails, fall back
-	# to the viewer's own rolling comment before creating a new one.
-	local _pm_attempt_idx=0 _pm_first_id="" _pm_first_author=""
+	# to the viewer's own rolling comment before creating a new one. Fail closed
+	# when PATCH fails on an existing comment owned by the viewer (or viewer
+	# identity cannot be confirmed) so transient errors never spawn duplicates.
+	local _pm_attempt_idx=0 _pm_first_id="" _pm_first_author="" _pm_first_patch_attempted=0
 	while [[ "$_pm_attempt_idx" -lt 2 ]]; do
 		local _pm_filter_login=""
 		if [[ "$_pm_attempt_idx" -eq 1 ]]; then
-			[[ -n "$_pm_first_id" ]] || break
+			[[ "$_pm_first_patch_attempted" -eq 1 ]] || break
 			_pm_filter_login=$(gh api user --jq '.login' 2>/dev/null || true)
-			[[ -n "$_pm_filter_login" && "$_pm_filter_login" != "$_pm_first_author" ]] || break
+			if [[ -z "$_pm_filter_login" || -z "$_pm_first_author" || "$_pm_filter_login" == "$_pm_first_author" ]]; then
+				echo "[pulse-wrapper] Deterministic merge: skipped rolling partial parent closeout on issue #${parent_issue} for PR #${pr_number} — PATCH of existing rolling comment ${_pm_first_id} failed" >>"$LOGFILE"
+				return 0
+			fi
 		fi
 
 		rolling_id=""
@@ -321,8 +374,14 @@ _pm_upsert_rolling_partial_closeout() {
 		fi
 
 		if [[ "$rolling_id" =~ ^[0-9]+$ && -n "$rolling_body" && $((${#rolling_body} + ${#entry_line} + 16)) -lt 60000 ]]; then
+			[[ "$_pm_attempt_idx" -eq 0 ]] && _pm_first_patch_attempted=1
 			if [[ "$rolling_body" == *"### Closeout rule"* ]]; then
-				updated_body="${rolling_body%%### Closeout rule*}${entry_line}
+				local _pm_prefix="${rolling_body%%### Closeout rule*}"
+				while [[ "$_pm_prefix" == *$'\n' || "$_pm_prefix" == *$'\r' ]]; do
+					_pm_prefix="${_pm_prefix%?}"
+				done
+				updated_body="${_pm_prefix}
+${entry_line}
 
 ### Closeout rule${rolling_body#*### Closeout rule}"
 			else
@@ -337,6 +396,10 @@ ${entry_line}"
 			fi
 			if [[ "$patch_ok" -eq 1 ]]; then
 				echo "[pulse-wrapper] Deterministic merge: updated rolling partial parent closeout comment ${rolling_id} on issue #${parent_issue} for PR #${pr_number} (GH#43141)" >>"$LOGFILE"
+				return 0
+			fi
+			if [[ "$_pm_attempt_idx" -eq 1 ]]; then
+				echo "[pulse-wrapper] Deterministic merge: skipped rolling partial parent closeout on issue #${parent_issue} for PR #${pr_number} — PATCH of viewer rolling comment ${rolling_id} failed" >>"$LOGFILE"
 				return 0
 			fi
 		fi
