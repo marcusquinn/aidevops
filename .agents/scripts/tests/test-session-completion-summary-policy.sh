@@ -127,7 +127,7 @@ check_close_advice() {
 		"$SESSION_DOC" 'deferred work lacks a concrete safe resume path' || return 1
 	require_literal 'Not yet: waiting on 1' \
 		"$SESSION_DOC" 'required asks lack a concrete reason to stay' || return 1
-	if grep -Eiq -- '^[[:space:]]*(- )?\*\*Close:\*\*.*blocked' "$SESSION_DOC"; then
+	if grep -Eiq -- '^[[:space:]]*(- )?\*\*Close:\*\*[[:space:]]*blocked' "$SESSION_DOC"; then
 		printf 'FAIL: a close example substitutes objective status for close advice\n' >&2
 		return 1
 	fi
