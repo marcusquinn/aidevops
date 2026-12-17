@@ -10,6 +10,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.437] - 2026-12-17
+
+### Added
+
+- add opt-in host firewall helper for 0.0.0.0 mesh binds (#43222)
+
+### Changed
+
+- Refactor: split shared-constants.sh into focused modules (#43203)
+
+### Fixed
+
+- unblock idle-client upgrade deferral with fail-closed probe and visibility (#43219)
+- stampless release skips no-takeover claims (GH#43213) (#43215)
+- export shared pnpm store paths from interactive v2 shim (GH#43202) (#43208)
+
 ## [3.39.436] - 2026-12-17
 
 ### Added
