@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.439] - 2026-12-17
+
+### Fixed
+
+- make pr-less completion post/locate/bind idempotent under API pressure (#43229)
+
 ## [3.39.438] - 2026-12-17
 
 ### Added
