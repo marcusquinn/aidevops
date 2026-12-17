@@ -1136,7 +1136,19 @@ _close_conflicting_pr_check_ownership_guard() {
 	fi
 
 	local pr_labels
+	if ! printf '%s' "$pr_meta" | jq -e '.labels | type == "array"' >/dev/null 2>&1; then
+		echo "[pulse-wrapper] _close_conflicting_pr: malformed metadata for PR #${pr_number} in ${repo_slug} — skipping close (GH#43157)" >>"$LOGFILE"
+		return 0
+	fi
 	pr_labels=$(printf '%s' "$pr_meta" | jq -r '.labels[].name' 2>/dev/null) || pr_labels=""
+
+	# #aidevops:trust-boundary GH#43157 — maintainer holds and do-not-close
+	# labels protect any PR regardless of origin, head change, or linked-issue
+	# ambiguity; evaluate live labels before worker/bot close eligibility.
+	if grep -Eqx -- 'hold-for-review|do-not-close|no-auto-dispatch|needs-maintainer-review|review:[0-9]{4}-[0-9]{2}-[0-9]{2}' <<<"$pr_labels"; then
+		echo "[pulse-wrapper] Deterministic merge: skipping auto-close of PR #${pr_number} in ${repo_slug} — PR carries a hold or protection label (GH#43157)" >>"$LOGFILE"
+		return 0
+	fi
 
 	# Guard 1: origin:interactive — never auto-close maintainer session work.
 	# GH#18285 + GH#18650 Fix 4: post a one-time rebase nudge so the
@@ -1245,7 +1257,18 @@ _close_conflicting_pr_skip_protected_precheck() {
 		echo "[pulse-wrapper] Merge pass: skipping CONFLICTING-close of PR #${pr_number} in ${repo_slug} — external-contributor PR is protected before close-conflict metadata fetch (GH#23371)" >>"$LOGFILE"
 		return 0
 		;;
+	*,hold-for-review,* | *,do-not-close,* | *,needs-maintainer-review,*)
+		# #aidevops:trust-boundary GH#43157 — held/protected PRs never auto-close.
+		echo "[pulse-wrapper] Merge pass: skipping CONFLICTING-close of PR #${pr_number} in ${repo_slug} — hold or protection label present (GH#43157)" >>"$LOGFILE"
+		return 0
+		;;
 	esac
+
+	local _review_date_re=',review:[0-9]{4}-[0-9]{2}-[0-9]{2},'
+	if [[ ",${labels_csv}," =~ $_review_date_re ]]; then
+		echo "[pulse-wrapper] Merge pass: skipping CONFLICTING-close of PR #${pr_number} in ${repo_slug} — review-date hold label present (GH#43157)" >>"$LOGFILE"
+		return 0
+	fi
 
 	return 1
 }

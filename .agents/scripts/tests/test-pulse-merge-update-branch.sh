@@ -803,6 +803,87 @@ test_ci_rebase_internal_real_ci_failure_still_updates() {
 	return 0
 }
 
+_run_conflict_stage_hold_case() {
+	local labels_csv="$1"
+	local pr_obj_json="$2"
+	local runtime_only_rc="${3:-1}"
+	(
+		eval "$(awk '
+			/^_pm_labels_have_review_date\(\) \{/,/^}$/ { print }
+			/^_pmp_conflict_skip_maintainer_hold\(\) \{/,/^}$/ { print }
+			/^_pmp_stage_handle_conflict\(\) \{/,/^}$/ { print }
+		' "$MERGE_SCRIPT")"
+		eval "$(awk '
+			/^_close_conflicting_pr_skip_protected_precheck\(\) \{/,/^}$/ { print }
+		' "${SCRIPT_DIR}/../pulse-merge-conflict.sh")"
+		PULSE_MERGE_CLOSE_CONFLICTING="true"
+		PULSE_MERGE_BOOL_TRUE="true"
+		DRY_RUN=0
+		pr_number="9901"
+		repo_slug="example/repo"
+		pr_mergeable="CONFLICTING"
+		pr_labels="$labels_csv"
+		pr_title="GH#43157: held conflicting PR"
+		pr_updated_at="2026-12-17T00:00:00Z"
+		pr_head_ref_oid="1111222233334444555566667777888899990000"
+		pr_head_ref_name="feature/held-pr"
+		pr_author="worker-bot"
+		pr_obj="$pr_obj_json"
+		timing_prefix=""
+		_mergeability_start=""
+		_PMP_HUMAN_GATED=0
+		_extract_linked_issue() { printf ''; return 0; }
+		_attempt_pr_update_branch() { printf 'update-branch\n' >>"${TEST_ROOT}/stage-events"; return 1; }
+		_route_pr_to_fix_worker() { printf 'route-conflict\n' >>"${TEST_ROOT}/stage-events"; return 1; }
+		_pulse_route_dependabot_pr_to_worker_issue() { return 1; }
+		_close_conflicting_pr() { printf 'closed\n' >>"${TEST_ROOT}/stage-events"; return 0; }
+		_feedback_route_runtime_pending_hold_bypass() { return "$runtime_only_rc"; }
+		_pmp_stage_handle_conflict
+	)
+	return $?
+}
+
+test_conflict_stage_skips_held_pr_after_head_change() {
+	rm -f "${TEST_ROOT}/stage-events"
+	: >"$LOGFILE"
+	local rc=0
+	_run_conflict_stage_hold_case "origin:worker,hold-for-review" \
+		'{"number":9901,"isDraft":false,"labels":[{"name":"origin:worker"},{"name":"hold-for-review"}]}' 1 || rc=$?
+	if [[ $rc -eq 1 && ! -f "${TEST_ROOT}/stage-events" ]] && grep -q "PR has hold-for-review (GH#43157)" "$LOGFILE"; then
+		print_result "GH#43157 conflict stage skips hold-for-review PR (no update-branch, no close)" 0
+	else
+		print_result "GH#43157 conflict stage skips hold-for-review PR (no update-branch, no close)" 1 \
+			"rc=${rc} events=$(cat "${TEST_ROOT}/stage-events" 2>/dev/null || true) log=$(cat "$LOGFILE")"
+	fi
+
+	rm -f "${TEST_ROOT}/stage-events"
+	: >"$LOGFILE"
+	rc=0
+	_run_conflict_stage_hold_case "origin:worker,review:2026-12-31" \
+		'{"number":9901,"isDraft":false,"labels":[{"name":"origin:worker"},{"name":"review:2026-12-31"}]}' 1 || rc=$?
+	if [[ $rc -eq 1 && ! -f "${TEST_ROOT}/stage-events" ]] && grep -q "PR has review-date hold (GH#43157)" "$LOGFILE"; then
+		print_result "GH#43157 conflict stage skips review:YYYY-MM-DD PR (no update-branch, no close)" 0
+	else
+		print_result "GH#43157 conflict stage skips review:YYYY-MM-DD PR (no update-branch, no close)" 1 \
+			"rc=${rc} events=$(cat "${TEST_ROOT}/stage-events" 2>/dev/null || true) log=$(cat "$LOGFILE")"
+	fi
+
+	# Verified runtime-pending-only hold still routes conflict repair (GH#40711)
+	# but never falls through to _close_conflicting_pr when routing fails.
+	rm -f "${TEST_ROOT}/stage-events"
+	: >"$LOGFILE"
+	rc=0
+	_run_conflict_stage_hold_case "origin:worker,hold-for-review" \
+		'{"number":9901,"isDraft":false,"labels":[{"name":"origin:worker"},{"name":"hold-for-review"}]}' 0 || rc=$?
+	if [[ $rc -eq 1 ]] && grep -q "route-conflict" "${TEST_ROOT}/stage-events" && ! grep -q "closed" "${TEST_ROOT}/stage-events"; then
+		print_result "GH#43157 runtime-pending-only hold routes repair but never closes" 0
+	else
+		print_result "GH#43157 runtime-pending-only hold routes repair but never closes" 1 \
+			"rc=${rc} events=$(cat "${TEST_ROOT}/stage-events" 2>/dev/null || true) log=$(cat "$LOGFILE")"
+	fi
+	return 0
+}
+
 main() {
 	trap teardown_test_env EXIT
 	setup_test_env
@@ -836,6 +917,7 @@ main() {
 	test_ci_rebase_skips_policy_gate_only_failure
 	test_ci_rebase_skips_external_pr
 	test_ci_rebase_internal_real_ci_failure_still_updates
+	test_conflict_stage_skips_held_pr_after_head_change
 
 	printf '\nRan %s tests, %s failed.\n' "$TESTS_RUN" "$TESTS_FAILED"
 	if [[ "$TESTS_FAILED" -gt 0 ]]; then
