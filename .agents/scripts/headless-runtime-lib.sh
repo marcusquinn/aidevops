@@ -1132,7 +1132,7 @@ build_sandbox_passthrough_csv() {
 	while IFS='=' read -r name _; do
 		if _headless_private_workload_enabled; then
 			case "$name" in
-			XDG_CACHE_HOME | XDG_CONFIG_HOME | XDG_DATA_HOME | XDG_STATE_HOME | AIDEVOPS_OPENCODE_V2_CACHE_HOME | AIDEVOPS_OPENCODE_V2_CONFIG_HOME | AIDEVOPS_OPENCODE_V2_DATA_HOME | AIDEVOPS_OPENCODE_V2_STATE_HOME)
+			OPENCODE_PURE | OPENCODE_DISABLE_DEFAULT_PLUGINS | OPENCODE_DISABLE_EXTERNAL_SKILLS | OPENCODE_DISABLE_CLAUDE_CODE_SKILLS | XDG_CACHE_HOME | XDG_CONFIG_HOME | XDG_DATA_HOME | XDG_STATE_HOME | AIDEVOPS_OPENCODE_V2_CACHE_HOME | AIDEVOPS_OPENCODE_V2_CONFIG_HOME | AIDEVOPS_OPENCODE_V2_DATA_HOME | AIDEVOPS_OPENCODE_V2_STATE_HOME)
 				names+=("$name")
 				;;
 			esac
@@ -1553,7 +1553,7 @@ _acquire_private_workload_lock() {
 	if [[ ! "$existing_pid" =~ ^[0-9]+$ || ! "$existing_hash" =~ ^[a-f0-9]{12}$ ]]; then
 		return 1
 	fi
-	if [[ "$existing_pid" == "$$" ]] || \
+	if [[ "$existing_pid" == "$$" ]] ||
 		_is_process_alive_and_matches "$existing_pid" "${FRAMEWORK_PROCESS_PATTERN:-}" "$existing_hash"; then
 		print_warning "Duplicate private workload blocked: directory already has an active worker"
 		return 1

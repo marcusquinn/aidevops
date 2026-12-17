@@ -454,8 +454,12 @@ _validate_private_workload_profile() {
 		print_error "--private-workload requires a regular .opencode/opencode.json profile"
 		return 1
 	fi
+	local profile_mode="v1"
+	if declare -F _headless_opencode_profile_is_v2 >/dev/null 2>&1 && _headless_opencode_profile_is_v2; then
+		profile_mode="v2"
+	fi
 	if [[ ! -f "$profile_validator" ]] || ! command -v python3 >/dev/null 2>&1 ||
-		! python3 "$profile_validator" "$work_dir_value" "$expected_model" \
+		! python3 "$profile_validator" --profile "$profile_mode" "$work_dir_value" "$expected_model" \
 			"$expected_agent" "$expected_provider" "$expected_profile_sha256" \
 			>/dev/null 2>&1; then
 		print_error "--private-workload requires a private, fixed restricted profile"
@@ -691,15 +695,30 @@ _validate_private_workload_args() {
 	fi
 	local pure_count=0
 	local extra_arg=""
+	local is_v2=0
+	if declare -F _headless_opencode_profile_is_v2 >/dev/null 2>&1 && _headless_opencode_profile_is_v2; then
+		is_v2=1
+	fi
 	for extra_arg in "${extra_args[@]+"${extra_args[@]}"}"; do
-		if [[ "$extra_arg" != "--pure" ]]; then
+		if [[ "$is_v2" -eq 1 ]]; then
+			# GH#43214: OpenCode V2 rejects --pure on `opencode2 run`; accept either
+			# --pure (translated to OPENCODE_PURE=1 + --standalone) or --standalone.
+			if [[ "$extra_arg" != "--pure" && "$extra_arg" != "--standalone" ]]; then
+				print_error "--private-workload on OpenCode V2 permits only --opencode-arg --pure or --opencode-arg --standalone"
+				return 1
+			fi
+		elif [[ "$extra_arg" != "--pure" ]]; then
 			print_error "--private-workload permits only --opencode-arg --pure"
 			return 1
 		fi
 		pure_count=$((pure_count + 1))
 	done
 	if [[ "$pure_count" -ne 1 ]]; then
-		print_error "--private-workload requires exactly one --opencode-arg --pure"
+		if [[ "$is_v2" -eq 1 ]]; then
+			print_error "--private-workload on OpenCode V2 requires exactly one --opencode-arg --pure or --opencode-arg --standalone"
+		else
+			print_error "--private-workload requires exactly one --opencode-arg --pure"
+		fi
 		return 1
 	fi
 	return 0

@@ -133,21 +133,24 @@ def remove_generated_directory(path: Path, uid: int) -> None:
 
 
 def remove_generated_runtime_entries(
-    opencode_root: Path, entries: set[str], uid: int
+    opencode_root: Path,
+    entries: set[str],
+    uid: int,
+    expected_entries: set[str] = EXPECTED_OPENCODE_ENTRIES,
 ) -> None:
     allowed_entries = (
-        EXPECTED_OPENCODE_ENTRIES
+        expected_entries
         | GENERATED_OPENCODE_FILES
         | GENERATED_OPENCODE_DIRECTORIES
     )
-    if not EXPECTED_OPENCODE_ENTRIES <= entries or not entries <= allowed_entries:
+    if not expected_entries <= entries or not entries <= allowed_entries:
         raise ValueError("Unexpected local OpenCode profile entry")
 
     for name in entries & GENERATED_OPENCODE_FILES:
         remove_generated_file(opencode_root / name, uid)
     for name in entries & GENERATED_OPENCODE_DIRECTORIES:
         remove_generated_directory(opencode_root / name, uid)
-    if {path.name for path in opencode_root.iterdir()} != EXPECTED_OPENCODE_ENTRIES:
+    if {path.name for path in opencode_root.iterdir()} != expected_entries:
         raise ValueError("OpenCode runtime metadata cleanup was incomplete")
 
 
@@ -268,16 +271,42 @@ def validate_config(
 
 
 def main() -> int:
-    if len(sys.argv) != 6:
+    lib_dir = str(Path(__file__).resolve().parent / "lib")
+    if lib_dir not in sys.path:
+        sys.path.insert(0, lib_dir)
+    from headless_private_profile_v2 import parse_profile_cli_args, validate_v2_profile
+
+    profile, positional = parse_profile_cli_args(sys.argv[1:])
+    if len(positional) != 5:
         return 2
-    root = Path(sys.argv[1])
-    model, agent, provider = sys.argv[2:5]
-    expected_profile_sha256 = sys.argv[5]
+    root = Path(positional[0])
+    model, agent, provider, expected_profile_sha256 = positional[1:5]
     if len(expected_profile_sha256) != 64 or any(
         character not in "0123456789abcdef" for character in expected_profile_sha256
     ):
         raise ValueError("Invalid private workload profile hash")
     uid = os.getuid()
+    if profile == "v2":
+        validate_v2_profile(
+            root,
+            uid,
+            {
+                "model": model,
+                "agent": agent,
+                "provider": provider,
+                "sha256": expected_profile_sha256,
+                "description": EXPECTED_AGENT_DESCRIPTION,
+            },
+            {
+                "private_entry": private_entry,
+                "cleanup_generated": remove_generated_runtime_entries,
+                "job_count": job_count,
+                "denied_capabilities": DENIED_CAPABILITIES,
+                "validate_values": validate_config_values,
+                "validate_steps": validate_steps,
+            },
+        )
+        return 0
     opencode_root, entries = validate_layout(root, uid)
     remove_generated_runtime_entries(opencode_root, entries, uid)
     if not hmac.compare_digest(profile_sha256(root), expected_profile_sha256):

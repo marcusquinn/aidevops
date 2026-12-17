@@ -1292,12 +1292,16 @@ Runtime selection:
 Private workloads:
   --private-workload is a fail-closed OpenCode mode for provider-approved protected data.
   It requires --role triage, explicit --model and --agent values, an exact
-  --private-profile-sha256, and exactly one --opencode-arg --pure. The model
+  --private-profile-sha256, and exactly one --opencode-arg --pure (on OpenCode V2,
+  --opencode-arg --pure is translated into OPENCODE_PURE=1 + OPENCODE_DISABLE_DEFAULT_PLUGINS=1
+  + --standalone, or callers may pass --opencode-arg --standalone directly). The model
   provider must also appear in AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST. It forbids
   detach and variants, requires the sandbox, prevents concurrent runs in the same
   private directory, suppresses transcript streaming and diagnostic excerpts,
   sanitizes activity evidence, and discards the isolated OpenCode session database
-  after exit.
+  after exit. V2 private profiles map V1 config keys (`agent`->`agents`,
+  `permission`->`permissions`, `plugin`->`plugins`=[]) and place pinned local tools
+  under `.opencode/plugins/` instead of `.opencode/tool/*.ts`.
 
 Standalone prompts:
   --standalone-prompt declares a worker prompt that is not issue work, such as a
