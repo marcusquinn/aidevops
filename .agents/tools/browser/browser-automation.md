@@ -133,7 +133,7 @@ Use `chromium-debug-use` for a dedicated debug-enabled profile, not an everyday 
 
 | If you learned... | Stay or hand off to... | Why |
 |-------------------|------------------------|-----|
-| User is in an OpenCode V2 Desktop session (especially attached to a remote `opencode2` service) and needs to see or interact with the page | OpenCode Desktop in-app `browser` tool (`browser` skill, `tools.browser.*`) | Renders directly in the Desktop client; host-side headed Playwright and `@opencode-browse` open on the server host out of view (Playwright remains default for unattended/automated host checks) |
+| User is in an OpenCode V2 Desktop session and needs to see or interact with a page (without explicitly requesting an everyday logged-in tab) | OpenCode Desktop in-app `browser` tool (`browser` skill, `tools.browser.*`) | Renders directly in the Desktop client; when attached to a remote `opencode2` service, host-side headed Playwright and `@opencode-browse` open on the server host out of view. Keep `@opencode-browse` for explicit everyday-browser requests in local sessions, and Playwright as default for unattended/automated host checks |
 | Inspect an existing dedicated CDP session, read DOM state, click lightly, or capture the current flow | `chromium-debug-use` | Reuse the authorized debug profile |
 | The flow should become reproducible, isolated, parallel, or CI-friendly | `tools/browser/playwright.md` | Fresh contexts are better for repeatable automation |
 | The flow needs a managed persistent profile that aidevops can keep reusing | `tools/browser/dev-browser.md` | Better long-lived state than a user-owned live browser |
