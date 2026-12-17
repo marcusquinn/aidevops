@@ -8,9 +8,10 @@ TUIs share conversations through its loopback API; they never share SQLite file
 handles. Project directories remain explicit on attached clients. Normal plugins,
 Build+, provider integrations and aidevops tools remain enabled.
 
-> **OpenCode Mobile (V2 only):** Mobile pairing targets the isolated V2
+> **OpenCode V2 remote clients (Mobile & remote Desktop):** Mobile pairing and
+> remote Desktop connections on another machine target the isolated V2
 > background service (`opencode2`), not this V1 managed service. See
-> `tools/opencode/opencode.md` ("OpenCode Mobile pairing (V2 only)").
+> `tools/opencode/opencode-v2-remote.md` (linked from `tools/opencode/opencode.md`).
 
 ## Install and everyday use
 
@@ -43,6 +44,12 @@ routing enabled outside Tabby, unsupported raw OpenCode flags fail with guidance
 instead of silently opening another database.
 
 ## Desktop: one remaining manual connection step
+
+This section covers a **same-host** macOS Desktop app connecting to the V1
+managed loopback service. To connect an OpenCode V2 Desktop app on **another
+machine** (for example Windows/Linux Desktop over Tailscale/NetBird) to the
+isolated `opencode2` service, see `tools/opencode/opencode-v2-remote.md`
+("OpenCode Desktop on another machine (V2)").
 
 Launch **OpenCode AIDevOps.app**, not the unwrapped application, to wait for the
 owner before Desktop's initial protocol probe. Select the service URL in Desktop's

@@ -275,43 +275,26 @@ importing, preserves parent-before-child session ordering, and persists a
 resumable state file so reruns only import new V1 sessions. Sealed monthly
 archive segments remain read-only and searchable via `session_text_search.py`.
 
-### OpenCode Mobile pairing (V2 only)
+### OpenCode Mobile pairing & remote Desktop (V2 only)
 
-OpenCode Mobile (Android/iOS) pairs only with the shared V2 background service
-(`opencode2`), not the V1 managed service (`aidevops opencode service`). Complete
-`aidevops opencode-runtime migrate-credentials` and `migrate-history` before
-binding off loopback; `opencode2 service set hostname|port|password` stops the
-running service and interrupts live sessions.
+OpenCode Mobile (Android/iOS) and remote OpenCode V2 Desktop clients connect
+only to the isolated V2 background service (`opencode2`), not the V1 managed
+service (`aidevops opencode service`). Complete `migrate-credentials` and
+`migrate-history` before binding off loopback; `opencode2 service set` stops
+the running service and interrupts live sessions.
 
-- **Remote tunnel (`opencode2 pair --remote`)**: exposes the service to the
-  internet behind an OpenTunnel HTTPS URL (prompts for confirmation; `--yes`
-  for non-interactive use).
-- **Private mesh (Tailscale/NetBird)**: WireGuard encrypts only mesh traffic.
-  Either bind the mesh IP directly (local clients then require the mesh up; to
-  run loopback-only `migrate-*` or `opencode-rune` helpers, temporarily run
-  `opencode2 service unset hostname && opencode2 service start`, then restore
-  the mesh hostname and run `opencode2 service start` again), or bind `0.0.0.0`
-  with host firewall rules restricting the port to the mesh interface (without
-  a firewall, `0.0.0.0` exposes plain HTTP + Basic auth on all interfaces) and
-  pair with `opencode2 pair --url http://<mesh-ip>:<port>`. Use the literal
-  `<mesh-ip>` (not a mesh DNS name) when mesh DNS management is disabled for
-  the phone. Mesh ACLs must also allow the phone peer/group to reach the host
-  peer/group on TCP `<port>` (default `4097`; in NetBird, when the default
-  All-to-All policy is disabled, add a phone-group to host-group rule for
-  TCP `<port>`). Before scanning the QR code, open `http://<mesh-ip>:<port>`
-  in the phone's browser to confirm the phone can reach the host over the mesh.
-  On Android with NetBird, **Private DNS provider hostname** (strict mode) can
-  report `"Couldn't connect"` and stall mesh DNS and traffic; set Android
-  Private DNS to **Automatic** (which keeps opportunistic DoT on NetBird
-  Android 0.6.1+ via `netbirdio/android-client#266`, or **Off** on older
-  clients / if Automatic still fails) and reconnect the VPN before pairing.
-- **LAN wildcard (`opencode2 service set hostname 0.0.0.0`, then `opencode2 pair`)**:
-  plain HTTP with Basic auth exposed on every network interface. Local aidevops
-  helpers (`migrate-*`, `opencode-rune`) rewrite `0.0.0.0`/`[::]` registrations
-  to `127.0.0.1`/`[::1]` so credentials never leave loopback. Roll back anytime
-  with `opencode2 service unset hostname`.
-
-`opencode2` starts on demand (`Service.ensure`). After a reboot, run `opencode2 service start` locally or enable the opt-in one-shot login trigger (`aidevops opencode-runtime reboot-trigger enable|status|disable`, `--dry-run`, `--now`): installs `sh.aidevops.opencode2-boot-trigger.plist` (`RunAtLoad: true, KeepAlive: false`) on macOS or `aidevops-opencode2-boot-trigger.service` (`Type=oneshot, KillMode=process`) on Linux so it never fights `Service.ensure` or `opencode2 service restart` (`anomalyco/opencode#65544`).
+- **Mobile pairing (`opencode2 pair`)**: use `--remote` for an OpenTunnel HTTPS
+  URL, or bind `0.0.0.0` with host firewall rules (or the mesh IP directly) and
+  pair with `opencode2 pair --url http://<mesh-ip>:<port>`. On Android with
+  NetBird, set Private DNS to **Automatic** (or **Off** on older clients; only
+  provider-hostname strict mode breaks NetBird) and reconnect the VPN.
+- **Desktop on another machine**: connect to `http://<mesh-ip>:<port>` with
+  HTTP Basic auth (`opencode` + `.password` read locally from
+  `~/.aidevops/runtimes/opencode-v2/state/opencode/service.json`; never paste
+  into chat). Full walkthrough (mesh ACLs, version skew, LAN firewall timeouts,
+  and stray raw-binary recovery): `tools/opencode/opencode-v2-remote.md`.
+- **Reboot recovery**: `aidevops opencode-runtime reboot-trigger enable|status|disable`
+  (`--dry-run`, `--now`) installs a one-shot login trigger (`anomalyco/opencode#65544`).
 
 For pooled Anthropic and OpenAI OAuth auth, enroll into the shared aidevops pool
 (set `AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE` only when intentionally isolating a
