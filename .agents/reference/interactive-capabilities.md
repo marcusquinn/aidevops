@@ -44,9 +44,13 @@ specialist routes when they improve evidence or supply tools. MCP activation,
 operator allowlists, permission boundaries and single-owner full-loop delivery
 are unchanged. For browsers follow `tools/browser/browser-automation.md`: prefer
 API or bounded DOM/ARIA reads; otherwise isolated Playwright is the default.
-Everyday-browser pairing uses `opencode-browse` only when explicitly requested;
-Playwriter is a separate route used only when named. Do not add a catalogue or
-readiness round trip to every browser action.
+When a user in an OpenCode V2 Desktop session (especially attached to a remote
+`opencode2` service) wants to see or visually interact with the page, use
+OpenCode Desktop's built-in in-app `browser` tool (load the `browser` skill;
+Code Mode `tools.browser.*`), since host-side headed Playwright opens on the
+host out of view. Everyday-browser pairing uses `opencode-browse` only when
+explicitly requested; Playwriter is a separate route used only when named. Do
+not add a catalogue or readiness round trip to every browser action.
 
 ## Reversible specialist visibility
 

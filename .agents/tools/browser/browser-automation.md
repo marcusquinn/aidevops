@@ -34,7 +34,7 @@ Default Playwright automation to a fresh, isolated **headless Brave** browser wh
 
 - **headless** (default): no window.
 - **headed-hidden**: a real headed browser with every window minimised, for sites that challenge or render differently in headless mode while the user keeps working. On macOS, focus returns to the previous app when the browser takes it.
-- **headed**: a visible separate window, only when the user must see or assist with the flow (for example, a passkey, MFA, or visual guidance), or when the task itself requires a visible browser.
+- **headed**: a visible separate window on the host, only when a local user must see or assist with the flow (for example, a passkey, MFA, or visual guidance), or when the task itself requires a visible browser. When the user is in an **OpenCode V2 Desktop** session (especially attached to a remote `opencode2` service), headed Playwright opens on the server host out of view — use OpenCode Desktop's built-in in-app `browser` tool instead (load the `browser` skill first; Code Mode `tools.browser.*`).
 
 Selection details, including `AIDEVOPS_PLAYWRIGHT_HEADED`, are in `playwright.md` "Window modes". Microsoft's Playwright Extension is an interactive-only exception when an available user explicitly needs selected tabs from their existing Chrome/Edge/Chromium. Playwright-launched browsers announce automation (`navigator.webdriver`, `--enable-automation`), so social platforms such as X block them. When the user asks to "use my browser" or "use my logged-in tab" in an interactive session and `aidevops opencode-browse status` shows the extension connected, use the `@opencode-browse` agent: OpenCode browse drives the everyday Chrome, Edge, Brave, Arc, Vivaldi or Chromium through its extension in a task-scoped session (`opencode-browse.md`). Never use browse in headless or worker runtimes, or for work Playwright can do in isolation. Without a paired browse, say in one turn that the everyday tab cannot be driven, then offer `aidevops opencode-browse install` (or `pair` for another browser) or `chromium-debug-use-helper.sh launch <url>`: a plain-process Brave on a dedicated profile with one manual login, attached through CDP (`chromium-debug-use.md`). Do not try the extension with Brave, AppleScript JavaScript, or cookie extraction first. Prefer ARIA snapshots over screenshots (50-200 tokens vs ~1K); see `playwright.md` for runtime overrides.
 
@@ -49,6 +49,9 @@ EXTRACT?
   Need login first → isolated headless Playwright then extract | Unknown structure → Playwright with bounded DOM/ARIA selector discovery
 
 AUTOMATE?
+  OpenCode V2 Desktop session where user wants to see or visually interact with the page (esp. remote opencode2 service):
+    → OpenCode Desktop in-app browser tool (load `browser` skill; Code Mode `tools.browser.*`, e.g. `tools.browser.tabs.open({ url })`)
+    Renders in the Desktop client; returns `[browser.disconnected]` in TUI/web/headless sessions; distinct from host-side Playwright and `@opencode-browse`
   Password manager/extensions:
     User present + current browser required → Playwright Extension | Unlock once → dev-browser | Programmatic → standalone Playwright + Bitwarden CLI
   User's own browser / everyday logged-in tab (interactive only):
@@ -130,6 +133,7 @@ Use `chromium-debug-use` for a dedicated debug-enabled profile, not an everyday 
 
 | If you learned... | Stay or hand off to... | Why |
 |-------------------|------------------------|-----|
+| User is in an OpenCode V2 Desktop session and needs to see or interact with a page (without explicitly requesting an everyday logged-in tab) | OpenCode Desktop in-app `browser` tool (`browser` skill, `tools.browser.*`) | Renders directly in the Desktop client; when attached to a remote `opencode2` service, host-side headed Playwright and `@opencode-browse` open on the server host out of view. Keep `@opencode-browse` for explicit everyday-browser requests in local sessions, and Playwright as default for unattended/automated host checks |
 | Inspect an existing dedicated CDP session, read DOM state, click lightly, or capture the current flow | `chromium-debug-use` | Reuse the authorized debug profile |
 | The flow should become reproducible, isolated, parallel, or CI-friendly | `tools/browser/playwright.md` | Fresh contexts are better for repeatable automation |
 | The flow needs a managed persistent profile that aidevops can keep reusing | `tools/browser/dev-browser.md` | Better long-lived state than a user-owned live browser |
