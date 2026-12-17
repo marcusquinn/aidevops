@@ -778,4 +778,16 @@ describe("bounded interactive operations", () => {
     assert.equal(instance.operations.has(first.operation_id), false);
     assert.equal((await terminal(instance, second.operation_id, secondOwner)).state, "succeeded");
   });
+
+  test("missing projectRoot does not crash construction and rejects start cleanly (GH#43204)", async () => {
+    const vanished = mkdtempSync(join(tmpdir(), "aidevops-bounded-vanished-"));
+    rmSync(vanished, { recursive: true, force: true });
+    const instance = manager({ projectRoot: vanished });
+    assert.equal(instance.projectRootMissing, true);
+    assert.equal(instance.projectIsGit, false);
+    await assert.rejects(
+      () => instance.start({ command: [process.execPath, "-e", "process.exit(0)"], budgetMs: SUCCESS_BUDGET_MS }, owner),
+      /Operation working directory does not exist.*Move the session to a valid directory/,
+    );
+  });
 });

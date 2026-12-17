@@ -1075,3 +1075,57 @@ test("project custom tools use the host-resolved V1 schema package", () => {
     assert.doesNotMatch(source, /tool-schema\.mjs/);
   }
 });
+
+test("setupAidevopsV2 survives plugin reload in a removed worktree without losing Build+ or http.request (GH#43204)", async () => {
+  const vanished = mkdtempSync(join(tmpdir(), "aidevops-v2-removed-wt-"));
+  rmSync(vanished, { recursive: true, force: true });
+  const registered = [];
+  const moves = [];
+  const register = (domain, name, callback) => {
+    registered.push({ domain, name, callback });
+    return Promise.resolve({ async dispose() {} });
+  };
+  const context = {
+    app: { version: "2.4.6" },
+    location: { directory: vanished, project: { directory: vanished } },
+    event: {
+      async subscribe() {
+        return {
+          stream: {
+            [Symbol.asyncIterator]() {
+              return { async next() { return { done: true }; }, async return() { return { done: true }; } };
+            },
+          },
+        };
+      },
+    },
+    mcp: { transform: (cb) => register("mcp", "transform", cb), async list() { return []; }, async reload() {} },
+    agent: { transform: (cb) => register("agent", "transform", cb) },
+    catalog: { transform: (cb) => register("catalog", "transform", cb) },
+    permission: { hook: (name, cb) => register("permission", name, cb) },
+    session: {
+      hook: (name, cb) => register("session", name, cb),
+      async get({ sessionID }) { return { id: sessionID, parentID: "", directory: vanished }; },
+      async move(input) { moves.push(input); },
+      async rename() {},
+    },
+    shell: { hook: (name, cb) => register("shell", name, cb) },
+    tool: { transform: (cb) => register("tool", "transform", cb), hook: (name, cb) => register("tool", name, cb) },
+  };
+
+  const cleanup = await setupAidevopsV2(context);
+  try {
+    const names = registered.map(({ domain, name }) => `${domain}:${name}`);
+    assert.ok(names.includes("agent:transform"), "Build+ registration hook stayed active");
+    assert.ok(names.includes("session:http.request"), "OAuth pool http.request hook stayed active");
+    assert.ok(names.includes("session:prompt"), "prompt recovery hook stayed active");
+    assert.ok(names.includes("permission:evaluate"), "permission broker stayed active");
+
+    // Prompt hook does not crash or silently move when no canonical checkout exists.
+    const promptHook = registered.find(({ domain, name }) => domain === "session" && name === "prompt").callback;
+    await promptHook({ sessionID: "ses_removed", prompt: { text: "hello" } });
+    assert.deepEqual(moves, []);
+  } finally {
+    await cleanup();
+  }
+});
