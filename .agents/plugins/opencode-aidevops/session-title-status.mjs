@@ -27,7 +27,7 @@ function rememberMessageID(ids, messageID) {
 }
 
 function isUntouchedRootSession(state) {
-  return !state.activeUserMessageID && state.seenUserMessageIDs.size === 0 && state.pendingPermissionIDs.size === 0;
+  return !state.activeUserMessageID && state.seenUserMessageIDs.size === 0 && state.pendingInputIDs.size === 0;
 }
 
 function isTerminalAssistantCompletion(info) {
@@ -93,13 +93,13 @@ function handleUserMessageUpdated({ info, state, setTerminalTitleStatus }) {
   state.activeUserMessageID = messageID;
   state.activeUserCreatedAt = createdAt;
   state.completedUserMessageID = "";
-  if (state.pendingPermissionIDs.size === 0) setTerminalTitleStatus("busy");
+  if (state.pendingInputIDs.size === 0) setTerminalTitleStatus("busy");
 }
 
 function handleAssistantMessageUpdated({ info, state, setTerminalTitleStatus }) {
   if (
     !isTerminalAssistantCompletion(info) ||
-    state.pendingPermissionIDs.size > 0 ||
+    state.pendingInputIDs.size > 0 ||
     !state.activeUserMessageID ||
     info.parentID !== state.activeUserMessageID
   ) return;
@@ -123,7 +123,7 @@ function handleMessageUpdated(context) {
 }
 
 function handleSessionStatus({ event, sessionID, state, setTerminalTitleStatus }) {
-  if (sessionID !== state.activeRootSessionID || state.pendingPermissionIDs.size > 0) return;
+  if (sessionID !== state.activeRootSessionID || state.pendingInputIDs.size > 0) return;
   const status = event.properties?.status?.type;
   if (!ROOT_SESSION_STATUSES.has(status)) return;
   if (
@@ -136,24 +136,30 @@ function handleSessionStatus({ event, sessionID, state, setTerminalTitleStatus }
 }
 
 function handleSessionIdle({ sessionID, state, setTerminalTitleStatus }) {
-  if (sessionID !== state.activeRootSessionID || state.pendingPermissionIDs.size > 0) return;
+  if (sessionID !== state.activeRootSessionID || state.pendingInputIDs.size > 0) return;
   setTerminalTitleStatus("idle");
 }
 
-function handlePermissionAsked({ event, sessionID, state, setTerminalTitleStatus }) {
+function pendingInputKey(event, requestID) {
+  if (!requestID) return "";
+  const family = String(event?.type || "").startsWith("question.") ? "question" : "permission";
+  return `${family}:${requestID}`;
+}
+
+function handleInputAsked({ event, sessionID, state, setTerminalTitleStatus }) {
   if (sessionID !== state.activeRootSessionID) return;
-  const requestID = event.properties?.id;
-  if (!requestID) return;
+  const key = pendingInputKey(event, event.properties?.id);
+  if (!key) return;
   state.completedUserMessageID = "";
-  state.pendingPermissionIDs.add(requestID);
+  state.pendingInputIDs.add(key);
   setTerminalTitleStatus("permission");
 }
 
-function handlePermissionReplied({ event, sessionID, state, setTerminalTitleStatus }) {
+function handleInputReplied({ event, sessionID, state, setTerminalTitleStatus }) {
   if (sessionID !== state.activeRootSessionID) return;
-  const requestID = event.properties?.requestID || event.properties?.permissionID;
-  const wasPending = state.pendingPermissionIDs.delete(requestID);
-  if (!wasPending || state.pendingPermissionIDs.size > 0) return;
+  const key = pendingInputKey(event, event.properties?.requestID || event.properties?.permissionID);
+  const wasPending = state.pendingInputIDs.delete(key);
+  if (!wasPending || state.pendingInputIDs.size > 0) return;
   state.completedUserMessageID = "";
   setTerminalTitleStatus("busy");
 }
@@ -165,9 +171,12 @@ const EVENT_HANDLERS = new Map([
   ["message.updated", handleMessageUpdated],
   ["session.status", handleSessionStatus],
   ["session.idle", handleSessionIdle],
-  ["permission.asked", handlePermissionAsked],
-  ["permission.updated", handlePermissionAsked],
-  ["permission.replied", handlePermissionReplied],
+  ["permission.asked", handleInputAsked],
+  ["permission.updated", handleInputAsked],
+  ["permission.replied", handleInputReplied],
+  ["question.asked", handleInputAsked],
+  ["question.replied", handleInputReplied],
+  ["question.rejected", handleInputReplied],
 ]);
 
 export function createSessionTitleStatusHandler({
@@ -183,7 +192,7 @@ export function createSessionTitleStatusHandler({
     activeUserCreatedAt: null,
     completedUserMessageID: "",
     completedAssistantMessageIDs: new Set(),
-    pendingPermissionIDs: new Set(),
+    pendingInputIDs: new Set(),
     seenUserMessageIDs: new Set(),
   };
 
@@ -192,7 +201,7 @@ export function createSessionTitleStatusHandler({
     state.activeUserCreatedAt = null;
     state.completedUserMessageID = "";
     state.completedAssistantMessageIDs.clear();
-    state.pendingPermissionIDs.clear();
+    state.pendingInputIDs.clear();
     state.seenUserMessageIDs.clear();
   };
 

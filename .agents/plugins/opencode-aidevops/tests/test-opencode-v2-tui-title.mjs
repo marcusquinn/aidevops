@@ -15,9 +15,15 @@ import plugin, {
 
 const OWNED_ENV = { AIDEVOPS_TERMINAL_TITLE_OWNER: "aidevops" };
 
-function fakeApi({ route = { type: "session", sessionID: "root" }, status = {}, permission = {}, title = "Fix tabs" } = {}) {
+function fakeApi({
+  route = { type: "session", sessionID: "root" },
+  status = {},
+  permission = {},
+  form = {},
+  title = "Fix tabs",
+} = {}) {
   const writes = [];
-  const state = { route, status, permission, title };
+  const state = { route, status, permission, form, title };
   return {
     writes,
     state,
@@ -30,6 +36,7 @@ function fakeApi({ route = { type: "session", sessionID: "root" }, status = {}, 
         get: (id) => (id === "root" ? { id, title: state.title } : undefined),
         status: (id) => state.status[id] ?? "idle",
         permission: { list: (id) => state.permission[id] },
+        form: { list: (id) => state.form[id] },
       },
     },
   };
@@ -67,13 +74,37 @@ test("V2 TUI plugin module satisfies the OpenCode V2 TUI contract", () => {
   assert.equal(typeof plugin.setup, "function");
 });
 
-test("V2 TUI status maps running, permission and idle across the session family", () => {
+test("V2 TUI status maps running, permission, pending forms and idle across the session family", () => {
   assert.equal(resolveSessionTitleStatus(fakeApi().data, "root"), "idle");
   assert.equal(resolveSessionTitleStatus(fakeApi({ status: { child: "running" } }).data, "root"), "busy");
   assert.equal(
     resolveSessionTitleStatus(fakeApi({ status: { root: "running" }, permission: { child: [{ id: "p1" }] } }).data, "child"),
     "permission",
   );
+
+  // GH#43187: V2 question prompts are pending forms on the session store.
+  const questionApi = fakeApi({
+    status: { root: "running" },
+    form: { root: [{ id: "frm_1", metadata: { kind: "question" } }] },
+  });
+  assert.equal(resolveSessionTitleStatus(questionApi.data, "root"), "permission");
+  assert.equal(computeTerminalTitle(questionApi), "🟡 Fix tabs");
+  questionApi.state.form.root = [];
+  assert.equal(resolveSessionTitleStatus(questionApi.data, "root"), "busy");
+  assert.equal(computeTerminalTitle(questionApi), "⚪ Fix tabs");
+  questionApi.state.status.root = "idle";
+  assert.equal(resolveSessionTitleStatus(questionApi.data, "root"), "idle");
+  assert.equal(computeTerminalTitle(questionApi), "🟢 Fix tabs");
+
+  assert.equal(
+    resolveSessionTitleStatus(fakeApi({ status: { root: "running" }, form: { child: [{ id: "frm_child" }] } }).data, "root"),
+    "permission",
+  );
+
+  // Older V2 builds without data.session.form remain safe via safeCall.
+  const legacyApi = fakeApi({ status: { root: "running" } });
+  delete legacyApi.data.session.form;
+  assert.equal(resolveSessionTitleStatus(legacyApi.data, "root"), "busy");
 });
 
 test("V2 TUI title decorates root session titles and leaves plugin routes alone", () => {
