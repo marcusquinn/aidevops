@@ -24,8 +24,13 @@
 #
 # Stdout: PR_LESS_COMPLETION=verified contract=<c> issue=<n> evidence_url=<url>
 #         PR_LESS_COMPLETION=rejected contract=<c> issue=<n> reason=<constant>
+#         PR_LESS_COMPLETION=deferred contract=<c> issue=<n> reason=github_transport
 # Exit:   0 verified; 1 rejected (issue reopened) or write failure; 2 usage or
 #         precondition (nothing written).
+# Transport: post/locate/bind are idempotent. A rerun binds the newest orphaned
+#         nonce comment (after the latest DISPATCH_CLAIM) instead of reposting.
+#         On `reason=github_transport` end with a classified transient reason
+#         (TERMINAL_BLOCKER_REASON=resource_contended), not an unclassified BLOCKED.
 
 set -euo pipefail
 
@@ -44,12 +49,13 @@ readonly PLC_REPORT_ONLY="report-only"
 readonly PLC_DATA_ONLY="data-only"
 # Evidence value that binds evidence_url to the receipt comment's own URL.
 readonly PLC_SELF_EVIDENCE="self"
+readonly PLC_MODE_NONCE="nonce"
 PLC_GH_WRITE="${PLC_GH_WRITE_HELPER:-${SCRIPT_DIR}/gh-write-helper.sh}"
 PLC_VERIFY_ATTEMPTS="${PLC_VERIFY_ATTEMPTS:-3}"
 PLC_VERIFY_DELAY="${PLC_VERIFY_DELAY:-2}"
 
 _plc_usage() {
-	sed -n '15,28p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+	sed -n '15,33p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 	return 0
 }
 
@@ -91,8 +97,14 @@ _plc_preflight() {
 # Post the body through the signed wrapper and print the new comment's id.
 # A nonce, not stdout parsing, identifies the comment across REST fallbacks.
 _plc_post_comment() {
-	local repo="$1" issue="$2" body_file="$3"
-	local nonce="" post_file="" viewer="" comment_id=""
+	local repo="$1" issue="$2" body_file="$3" receipt_marker="${4:-}"
+	local nonce="" post_file="" comment_id=""
+	# Reuse an orphaned nonce comment from an earlier failed attempt.
+	comment_id=$(_plc_retry _plc_find_comment "$repo" "$issue" "orphan" "$receipt_marker") || comment_id=""
+	if [[ "$comment_id" =~ ^[1-9][0-9]*$ ]]; then
+		printf '%s\n' "$comment_id"
+		return 0
+	fi
 	nonce="$(date +%s)-$$-${RANDOM}"
 	post_file=$(mktemp) || return 1
 	{ cat "$body_file"; printf '\n<!-- aidevops:pr-less-nonce:%s -->\n' "$nonce"; } >"$post_file"
@@ -101,12 +113,52 @@ _plc_post_comment() {
 		return 1
 	fi
 	rm -f "$post_file"
-	viewer=$(gh api user --jq .login) || return 1
-	comment_id=$(gh api --paginate "repos/${repo}/issues/${issue}/comments?per_page=100" |
-		jq -rs --arg n "aidevops:pr-less-nonce:${nonce} " --arg v "$viewer" \
-			'[.[][] | select(.user.login == $v and ((.body // "") | contains($n)))] | last | .id // empty') || return 1
+	comment_id=$(_plc_retry _plc_find_comment "$repo" "$issue" "$PLC_MODE_NONCE" "$nonce") || return 1
 	[[ "$comment_id" =~ ^[1-9][0-9]*$ ]] || return 1
 	printf '%s\n' "$comment_id"
+	return 0
+}
+
+# Run a command up to PLC_VERIFY_ATTEMPTS times with PLC_VERIFY_DELAY backoff.
+# Stdout: the output of the successful attempt.
+_plc_retry() {
+	local attempt=1 out=""
+	while ((attempt <= PLC_VERIFY_ATTEMPTS)); do
+		if out=$("$@"); then
+			printf '%s' "$out"
+			[[ -z "$out" ]] || printf '\n'
+			return 0
+		fi
+		((attempt < PLC_VERIFY_ATTEMPTS)) && sleep "$PLC_VERIFY_DELAY"
+		attempt=$((attempt + 1))
+	done
+	return 1
+}
+
+# Locate one of the viewer's summary comments.
+# Args: repo issue mode(nonce|orphan) value (nonce string | receipt marker)
+# nonce: the comment carrying that nonce. orphan: newest nonce comment without
+# the receipt marker created after the latest DISPATCH_CLAIM. Prints id or fails
+# on read errors; prints nothing when no comment matches.
+_plc_find_comment() {
+	local repo="$1" issue="$2" mode="$3" value="$4"
+	local viewer="" comments="" id=""
+	viewer=$(gh api user --jq .login) || return 1
+	comments=$(gh api --paginate "repos/${repo}/issues/${issue}/comments?per_page=100") || return 1
+	id=$(jq -rs --arg mode "$mode" --arg val "$value" --arg v "$viewer" '
+		[.[][]] as $all
+		| ([$all[] | select((.body // "") | contains("DISPATCH_CLAIM")) | .created_at] | max // "") as $claim
+		| [$all[] | select(.user.login == $v)
+			| select(if $mode == "nonce"
+				then ((.body // "") | contains("aidevops:pr-less-nonce:" + $val + " "))
+				else (((.body // "") | contains("aidevops:pr-less-nonce:"))
+					and (($val == "") or ((.body // "") | contains($val) | not))
+					and (.created_at > $claim)) end)]
+		| last | .id // empty' <<<"$comments") || return 1
+	[[ -z "$id" || "$id" =~ ^[1-9][0-9]*$ ]] || return 1
+	# A freshly posted comment may not be listed yet: let the caller retry.
+	[[ "$mode" != "$PLC_MODE_NONCE" || -n "$id" ]] || return 1
+	printf '%s' "$id"
 	return 0
 }
 
@@ -127,6 +179,12 @@ _plc_bind_receipt() {
 	receipt=$(jq -cn --arg repo "$repo" --argjson issue "$issue" --arg status "$status" --arg url "$evidence" \
 		'{repository: $repo, issue: $issue, status: $status, verified: true, evidence_url: $url}') || return 1
 	edit_file=$(mktemp) || return 1
+	if [[ "$body" == *"$receipt_marker"* ]]; then
+		# An earlier attempt bound the receipt but failed afterwards: keep it.
+		rm -f "$edit_file"
+		printf '%s\n' "$evidence"
+		return 0
+	fi
 	printf '%s\n%s\n\n%s\n' "$receipt_marker" "$receipt" "$body" >"$edit_file"
 	if ! "$PLC_GH_WRITE" issue comment-edit "$comment_id" --repo "$repo" --body-file "$edit_file" --target "$issue" >&2; then
 		rm -f "$edit_file"
@@ -166,10 +224,16 @@ _plc_finish() {
 	markers=$(_plc_markers "$contract") || { _plc_fail 2 "unknown contract ${contract}"; return 2; }
 	IFS=$'\t' read -r opt_marker receipt_marker <<<"$markers"
 	_plc_preflight "$contract" "$repo" "$issue" "$workdir" "$opt_marker" || return 2
-	comment_id=$(_plc_post_comment "$repo" "$issue" "$body_file") ||
-		{ _plc_fail 1 "could not post the ${contract} comment on #${issue}; nothing was closed"; return 1; }
-	evidence_url=$(_plc_bind_receipt "$contract" "$repo" "$issue" "$comment_id" "$receipt_marker" "$evidence") ||
-		{ _plc_fail 1 "could not bind the receipt to comment ${comment_id}; nothing was closed"; return 1; }
+	comment_id=$(_plc_post_comment "$repo" "$issue" "$body_file" "$receipt_marker") || {
+		_plc_fail 1 "could not post the ${contract} comment on #${issue}; nothing was closed"
+		printf 'PR_LESS_COMPLETION=deferred contract=%s issue=%s reason=github_transport\n' "$contract" "$issue"
+		return 1
+	}
+	evidence_url=$(_plc_retry _plc_bind_receipt "$contract" "$repo" "$issue" "$comment_id" "$receipt_marker" "$evidence") || {
+		_plc_fail 1 "could not bind the receipt to comment ${comment_id}; nothing was closed (a rerun reuses it)"
+		printf 'PR_LESS_COMPLETION=deferred contract=%s issue=%s reason=github_transport\n' "$contract" "$issue"
+		return 1
+	}
 	gh issue close "$issue" --repo "$repo" --reason completed >&2 ||
 		{ _plc_fail 1 "receipt posted but closing #${issue} failed; rerun the close, then verify"; return 1; }
 	if _plc_verify "$contract" "$repo" "$issue" "$workdir"; then
