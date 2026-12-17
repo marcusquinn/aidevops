@@ -578,6 +578,33 @@ _footprint_blocker_awaits_candidate() {
 }
 
 #######################################
+# GH#43143: drop from live in-flight data every overlapping blocker that is
+# natively blocked by the candidate, since it waits for the candidate to
+# merge (dependency-ordered deadlock). Runs before the reservation lock: only
+# a blocker that actually overlaps pays one memoised native read. Bounded to
+# 10 exemptions per candidate. Call in the current shell so the memo survives.
+# Args: $1 = candidate issue, $2 = repo slug, $3 = candidate files,
+#       $4 = repo low-info basenames, $5 = repo root,
+#       $6 = name of the "path|issue" data variable (read and rewritten)
+#######################################
+_footprint_drop_awaiting_blockers() {
+	local issue_number="$1" repo_slug="$2" candidate_files="$3"
+	local repo_low_info="$4" repo_root="$5" data_var="$6"
+	# Locals use an _fdab_ prefix so they never shadow the caller's data_var.
+	local _fdab_data="${!data_var}" _fdab_overlap="" _fdab_issue="" _fdab_rounds=0
+	while [[ -n "$_fdab_data" && "$_fdab_rounds" -lt 10 ]] &&
+		_fdab_overlap=$(_footprint_find_overlap "$candidate_files" "$_fdab_data" "$repo_low_info" "$issue_number" "$repo_root" quiet); do
+		_fdab_issue="${_fdab_overlap%%$'\t'*}"
+		_footprint_blocker_awaits_candidate "$repo_slug" "$_fdab_issue" "$issue_number" || break
+		_fdab_data=$(printf '%s\n' "$_fdab_data" | grep -v "|${_fdab_issue}$" | grep -v '^$' || true)
+		_footprint_coordinator_log "event=footprint_blocker_awaits_candidate issue=#${issue_number} blocker=#${_fdab_issue} repo=${repo_slug}"
+		_fdab_rounds=$((_fdab_rounds + 1))
+	done
+	printf -v "$data_var" '%s' "$_fdab_data"
+	return 0
+}
+
+#######################################
 # Print the wake reason for a refreshed blocker, or nothing while it still
 # holds the recorded footprint. Uses the same per-issue rule as
 # _footprint_refresh_inflight_cache (_footprint_issue_live_paths): a blocker
@@ -1767,21 +1794,12 @@ _footprint_check_overlap() {
 			_footprint_coordinator_log "event=footprint_release_hold_exempt issue=#${issue_number} blocker=#${exempt_issue} repo=${repo_slug} pr=#${exempt_row#*|}"
 		done <<<"$(_footprint_release_hold_exempt_blockers "$issue_body")"
 	fi
-	# GH#43143: a live blocker natively blocked by this candidate waits for the
-	# candidate to merge, so it must not defer the candidate (dependency-ordered
-	# deadlock). Runs before the lock: only a blocker that actually overlaps
-	# pays one memoised native read, and live_issues keeps it so its stale
-	# same-cycle reservation is still superseded.
-	local repo_root="" awaits_overlap="" awaits_issue="" awaits_rounds=0
+	# GH#43143: live_issues keeps a blocker that awaits this candidate, so its
+	# stale same-cycle reservation is still superseded.
+	local repo_root=""
 	repo_root=$(_footprint_repo_root "$repo_slug")
-	while [[ -n "$inflight_data" && "$awaits_rounds" -lt 10 ]] &&
-		awaits_overlap=$(_footprint_find_overlap "$candidate_files" "$inflight_data" "$repo_low_info" "$issue_number" "$repo_root" quiet); do
-		awaits_issue="${awaits_overlap%%$'\t'*}"
-		_footprint_blocker_awaits_candidate "$repo_slug" "$awaits_issue" "$issue_number" || break
-		inflight_data=$(printf '%s\n' "$inflight_data" | grep -v "|${awaits_issue}$" | grep -v '^$' || true)
-		_footprint_coordinator_log "event=footprint_blocker_awaits_candidate issue=#${issue_number} blocker=#${awaits_issue} repo=${repo_slug}"
-		awaits_rounds=$((awaits_rounds + 1))
-	done
+	_footprint_drop_awaiting_blockers "$issue_number" "$repo_slug" "$candidate_files" \
+		"$repo_low_info" "$repo_root" inflight_data
 	if repo_key=$(_footprint_reservation_repo_key "$repo_slug") && _footprint_reservation_prepare_dir; then
 		lock_wait_ms=$(_footprint_now_ms)
 		if ! lock_dir=$(_footprint_reservation_lock "$repo_key"); then

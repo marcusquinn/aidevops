@@ -1576,6 +1576,114 @@ MOCK_GH
 ) || parked_hold_doc_test_rc=1
 print_result "parked-hold-doc: parked hold-for-review PRs exempt README.md overlap while source and fresh/unheld controls still block" "$parked_hold_doc_test_rc"
 
+# GH#43143 — an in-review blocker natively blocked by the candidate waits for
+# the candidate to merge, so its PR-scoped reservation must not defer the
+# candidate (dependency-ordered deadlock). A candidate the blocker does not
+# await, a closed edge, a cross-repo edge, and a failed read still block; the
+# native read is memoised once per cycle.
+awaits_test_rc=0
+(
+	AWAIT_BIN="${TEST_ROOT}/awaits-bin"
+	mkdir -p "$AWAIT_BIN"
+	cat >"${AWAIT_BIN}/gh" <<'MOCK_GH'
+#!/usr/bin/env bash
+[[ -z "${MOCK_GH_CALL_LOG:-}" ]] || printf '%s\n' "$*" >>"$MOCK_GH_CALL_LOG"
+if [[ "${1:-}" == "api" && "${2:-}" == "graphql" ]]; then
+	[[ "${MOCK_AWAIT_GRAPHQL_FAIL:-0}" == "1" ]] && exit 1
+	printf '%s\n' "${MOCK_AWAIT_GRAPHQL:-null}"
+	exit 0
+fi
+if [[ "${1:-}" == "pr" && "${2:-}" == "list" ]]; then
+	printf '%s\n' '[{"number":202,"headRefName":"feature/auto-gh201","body":"Resolves #201","updatedAt":"2026-01-01T00:00:00Z","labels":[],"files":[{"path":"Dockerfile"},{"path":"test/package-test.sh"}]}]'
+	exit 0
+fi
+if [[ "${1:-}" == "issue" && "${2:-}" == "view" && "${3:-}" == "201" ]]; then
+	printf '%s\n' '{"number":201,"state":"OPEN","body":"## Files Scope\n- `Dockerfile`","labels":[{"name":"status:in-review"}]}'
+	exit 0
+fi
+if [[ "$*" == *"--label status:in-review"* ]]; then
+	printf '%s\n' '[{"number":201,"body":"## Files Scope\n- `Dockerfile`","labels":[{"name":"status:in-review"}]}]'
+	exit 0
+fi
+printf '[]\n'
+MOCK_GH
+	chmod +x "${AWAIT_BIN}/gh"
+	PATH="${AWAIT_BIN}:$OLD_PATH"
+	_FOOTPRINT_RESERVATION_DIR="${TEST_ROOT}/awaits-reservations"
+	_FOOTPRINT_DEFER_STATE_DIR="${TEST_ROOT}/awaits-defers"
+	LOGFILE="${TEST_ROOT}/awaits-footprint.log"
+	: >"$LOGFILE"
+	export MOCK_GH_CALL_LOG="${TEST_ROOT}/awaits-gh-calls.log"
+	: >"$MOCK_GH_CALL_LOG"
+
+	# shellcheck disable=SC2016 # Literal Markdown declaration.
+	fix_body=$'### Files Scope\n- `Dockerfile`\n- `test/package-test.sh`'
+	awaits_graphql() {
+		local nodes="$1"
+		jq -cn --argjson nodes "$nodes" '{data:{repository:{issue:{blockedBy:{nodes:$nodes,pageInfo:{hasNextPage:false}}}},rateLimit:{cost:1}}}'
+		return 0
+	}
+	open_edge=$(awaits_graphql '[{"number":210,"state":"OPEN","repository":{"nameWithOwner":"Owner/App"}}]')
+	closed_edge=$(awaits_graphql '[{"number":210,"state":"CLOSED","repository":{"nameWithOwner":"owner/app"}}]')
+	cross_repo_edge=$(awaits_graphql '[{"number":210,"state":"OPEN","repository":{"nameWithOwner":"other/app"}}]')
+
+	awaits_case() {
+		local label="$1" graphql="$2" fail="$3" candidate="$4" want_rc="$5"
+		local sig="" rc=0
+		export MOCK_AWAIT_GRAPHQL="$graphql" MOCK_AWAIT_GRAPHQL_FAIL="$fail"
+		_FOOTPRINT_NATIVE_BLOCKERS_MEMO=""
+		_FOOTPRINT_CACHE_REPO=""
+		_FOOTPRINT_CACHE_DATA=""
+		_FOOTPRINT_CACHE_PR_SCOPES=""
+		_FOOTPRINT_CACHE_RELEASE_HOLD_SCOPES=""
+		_FOOTPRINT_CACHE_EPOCH=0
+		_footprint_check_overlap "$candidate" "owner/app" "$fix_body" sig || rc=$?
+		footprint_release_reservation "owner/app" "$candidate" 0
+		if [[ "$rc" -ne "$want_rc" ]]; then
+			printf 'FAIL awaits %s (rc=%s want=%s sig=%s)\n' "$label" "$rc" "$want_rc" "$sig" >&2
+			return 1
+		fi
+		return 0
+	}
+
+	awaits_case "blocker natively blocked by candidate does not defer it" "$open_edge" 0 210 1 || exit 1
+	grep -q 'event=footprint_blocker_awaits_candidate issue=#210 blocker=#201 repo=owner/app' "$LOGFILE" || exit 1
+	awaits_case "unrelated candidate still defers on the same blocker" "$open_edge" 0 211 0 || exit 1
+	awaits_case "closed native edge still defers" "$closed_edge" 0 210 0 || exit 1
+	awaits_case "cross-repo edge with the same number still defers" "$cross_repo_edge" 0 210 0 || exit 1
+	awaits_case "failed native read keeps the reservation" "" 1 210 0 || exit 1
+
+	# Memo: two checks in one cycle cost one native read.
+	export MOCK_AWAIT_GRAPHQL="$open_edge" MOCK_AWAIT_GRAPHQL_FAIL=0
+	_FOOTPRINT_NATIVE_BLOCKERS_MEMO=""
+	: >"$MOCK_GH_CALL_LOG"
+	_footprint_blocker_awaits_candidate "owner/app" 201 210 || exit 1
+	_footprint_blocker_awaits_candidate "owner/app" 201 210 || exit 1
+	[[ "$(grep -c '^api graphql' "$MOCK_GH_CALL_LOG")" == "1" ]] || exit 1
+
+	# Durable defer wake path: a defer recorded before the edge existed wakes
+	# with blocker_awaits_candidate instead of staying suppressed.
+	_FOOTPRINT_NATIVE_BLOCKERS_MEMO=""
+	_footprint_defer_record_overlap 212 "owner/app" "$(_footprint_extract_paths "$fix_body")" \
+		$'Dockerfile|201\ntest/package-test.sh|201' "201" "Dockerfile"
+	fix_json=$(jq -cn --arg body "$fix_body" '{body:$body,labels:[{"name":"auto-dispatch"}]}')
+	export MOCK_AWAIT_GRAPHQL
+	MOCK_AWAIT_GRAPHQL=$(awaits_graphql '[{"number":212,"state":"OPEN","repository":{"nameWithOwner":"owner/app"}}]')
+	if _footprint_defer_should_suppress 212 "owner/app" "$fix_json"; then
+		printf 'FAIL durable defer stayed suppressed behind a blocker awaiting the candidate\n' >&2
+		exit 1
+	fi
+	[[ "$(_footprint_defer_status_json 212 "owner/app" | jq -r '.wake_reason')" == "blocker_awaits_candidate" ]] || exit 1
+
+	# Control: without the edge the same unchanged defer stays suppressed.
+	_FOOTPRINT_NATIVE_BLOCKERS_MEMO=""
+	_footprint_defer_record_overlap 213 "owner/app" "$(_footprint_extract_paths "$fix_body")" \
+		$'Dockerfile|201\ntest/package-test.sh|201' "201" "Dockerfile"
+	MOCK_AWAIT_GRAPHQL=$(awaits_graphql '[]')
+	_footprint_defer_should_suppress 213 "owner/app" "$fix_json" || exit 1
+) || awaits_test_rc=1
+print_result "awaits-candidate: blocker natively blocked by the candidate never defers it; unrelated, closed, cross-repo and unreadable controls still block" "$awaits_test_rc"
+
 echo ""
 echo "Tests: ${TESTS_RUN} run, ${TESTS_FAILED} failed"
 if [[ "$TESTS_FAILED" -gt 0 ]]; then
