@@ -1118,8 +1118,8 @@ _worker_canary_soft_bypass_authorized() {
 	# backs off the rejected model before this worker reselects. A worker whose
 	# own canary model is rejected must exit rather than run on that model.
 	case "$authorized_reason" in
-		inconclusive | overload | provider_error | rate_limit | timeout | transient) ;;
-		*) return 1 ;;
+	inconclusive | overload | provider_error | rate_limit | timeout | transient) ;;
+	*) return 1 ;;
 	esac
 
 	local state_dir="${STATE_DIR:-${HOME}/.aidevops/.agent-workspace/headless-runtime}"
@@ -1341,6 +1341,7 @@ Defaults:
   AIDEVOPS_HEADLESS_VARIANT sets an OpenCode model variant (for example: high, xhigh).
   AIDEVOPS_HEADLESS_PULSE_VARIANT / AIDEVOPS_HEADLESS_WORKER_VARIANT override by role.
   AIDEVOPS_HEADLESS_APPEND_CONTRACT=0 disables worker /full-loop contract injection
+  AIDEVOPS_HEADLESS_ARCHIVE_ON_COMPLETE=0 disables automatic reversible archiving of finished V2 headless sessions (GH#43212)
   Public triage uses capability-aware egress: a configured backend is required;
   without one, the mandatory no-tools isolated sandbox runs with explicit degraded telemetry.
   Set AIDEVOPS_WORKER_EGRESS_MODE=required to require a backend for every triage run.
@@ -1399,6 +1400,13 @@ main() {
 		# diagnostics to verify which env vars are included/excluded.
 		build_sandbox_passthrough_csv
 		return 0
+		;;
+	archive-sweep)
+		local shared_db=""
+		shared_db=$(_headless_shared_opencode_db)
+		python3 "${SCRIPT_DIR}/lib/headless_v2_archive.py" sweep \
+			--shared-db "$shared_db" --ledger-db "${STATE_DB:-}" "$@"
+		return $?
 		;;
 	help | --help | -h)
 		show_help

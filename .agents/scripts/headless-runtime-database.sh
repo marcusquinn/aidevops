@@ -627,6 +627,7 @@ _bootstrap_empty_v2_shared_db() {
 		mv -f "$tmp_db" "$shared_db" 2>/dev/null; then
 		rmdir "$lock_dir" 2>/dev/null || true
 		_record_worker_sessions "$worker_db" || print_warning "[lifecycle] worker_session_ledger_write_failed pid=$$"
+		_archive_completed_v2_worker_sessions "$worker_db" "$shared_db"
 		print_info "[lifecycle] v2_shared_db_bootstrapped_from_worker pid=$$"
 		return 0
 	fi
@@ -698,31 +699,63 @@ _merge_worker_db() {
 	session_columns=$(_opencode_db_named_column_list "$worker_db" "$shared_db" "$session_table") || return 1
 
 	worker_db_sql=$(sql_escape "$worker_db")
-	if ! merge_error=$(sqlite3 "$shared_db" 2>&1 >/dev/null <<-SQL
-		.bail on
-		.timeout 5000
-		ATTACH DATABASE '${worker_db_sql}' AS worker;
-		BEGIN IMMEDIATE;
-		${delete_session_sql}
-		${delete_project_sql}
-		${delete_event_sql}
-		${delete_event_sequence_sql}
-		INSERT OR IGNORE INTO main.project (${project_columns}) SELECT ${project_columns} FROM worker.project
-			WHERE id IN (SELECT project_id FROM worker.${session_table});
-		${copy_project_sql}
-		INSERT OR REPLACE INTO main.${session_table} (${session_columns}) SELECT ${session_columns} FROM worker.${session_table};
-		${copy_session_sql}
-		${copy_event_sequence_sql}
-		${copy_event_sql}
-		COMMIT;
-		DETACH DATABASE worker;
-	SQL
+	if ! merge_error=$(
+		sqlite3 "$shared_db" 2>&1 >/dev/null <<-SQL
+			.bail on
+			.timeout 5000
+			ATTACH DATABASE '${worker_db_sql}' AS worker;
+			BEGIN IMMEDIATE;
+			${delete_session_sql}
+			${delete_project_sql}
+			${delete_event_sql}
+			${delete_event_sequence_sql}
+			INSERT OR IGNORE INTO main.project (${project_columns}) SELECT ${project_columns} FROM worker.project
+				WHERE id IN (SELECT project_id FROM worker.${session_table});
+			${copy_project_sql}
+			INSERT OR REPLACE INTO main.${session_table} (${session_columns}) SELECT ${session_columns} FROM worker.${session_table};
+			${copy_session_sql}
+			${copy_event_sequence_sql}
+			${copy_event_sql}
+			COMMIT;
+			DETACH DATABASE worker;
+		SQL
 	); then
 		merge_error="${merge_error//$'\n'/ }"
 		print_warning "[lifecycle] db_merge_sql_error detail=${merge_error:0:500}"
 		return 1
 	fi
 	_record_worker_sessions "$worker_db" || print_warning "[lifecycle] worker_session_ledger_write_failed pid=$$"
+	_archive_completed_v2_worker_sessions "$worker_db" "$shared_db"
+	return 0
+}
+
+#######################################
+# GH#43212: reversibly archive finished headless V2 top-level sessions so pulse
+# and worker runs leave the desktop/mobile Recent list while staying resumable
+# by ID and restorable via PATCH /api/session/<id> {"archived":false}.
+# Opt out via AIDEVOPS_HEADLESS_ARCHIVE_ON_COMPLETE=0.
+#######################################
+_archive_completed_v2_worker_sessions() {
+	local worker_db="$1"
+	local shared_db="$2"
+	local archiver="${SCRIPT_DIR}/lib/headless_v2_archive.py"
+	local min_age="${AIDEVOPS_HEADLESS_ARCHIVE_SWEEP_MIN_AGE_SECONDS:-7200}"
+	local stamp_dir="${AIDEVOPS_HEADLESS_RUNTIME_DIR:-${HOME}/.aidevops/.agent-workspace/headless-runtime}"
+	local stamp_file="${stamp_dir}/v2-headless-archive-sweep.done"
+
+	[[ "${AIDEVOPS_HEADLESS_ARCHIVE_ON_COMPLETE:-1}" != "0" ]] || return 0
+	[[ -f "$archiver" && -f "$worker_db" && -f "$shared_db" ]] || return 0
+	[[ "$(_headless_session_table "$shared_db")" == "$_HEADLESS_SESSION_TABLE_V2" ]] || return 0
+	command -v python3 >/dev/null 2>&1 || return 0
+
+	python3 "$archiver" archive-ids --shared-db "$shared_db" --ids-from-db "$worker_db" >/dev/null 2>&1 ||
+		print_warning "[lifecycle] v2_session_archive_on_complete_failed pid=$$"
+
+	if [[ -n "${STATE_DB:-}" && -f "${STATE_DB}" && ! -f "$stamp_file" ]]; then
+		python3 "$archiver" sweep --shared-db "$shared_db" --ledger-db "$STATE_DB" \
+			--min-age-seconds "$min_age" --stamp-file "$stamp_file" >/dev/null 2>&1 ||
+			print_warning "[lifecycle] v2_session_archive_sweep_failed pid=$$"
+	fi
 	return 0
 }
 
@@ -1014,7 +1047,10 @@ _replay_preserved_worker_dbs() {
 	for recovery_db in "$recovery_root"/*/opencode.db; do
 		[[ -f "$recovery_db" ]] || continue
 		recovery_dir="${recovery_db%/opencode.db}"
-		replay_dir=$(mktemp -d "${recovery_root}/.replay-XXXXXX") || { replay_failed=1; continue; }
+		replay_dir=$(mktemp -d "${recovery_root}/.replay-XXXXXX") || {
+			replay_failed=1
+			continue
+		}
 		copy_failed=0
 		mkdir "${replay_dir}/opencode" || copy_failed=1
 		for suffix in "" -wal -shm; do
