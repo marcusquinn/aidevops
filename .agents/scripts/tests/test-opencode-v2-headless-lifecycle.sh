@@ -865,6 +865,33 @@ else
 	_fail "_invoke_opencode_export_isolation gopass isolation mismatch: '$gopass_iso_check'"
 fi
 
+# GH#43170: shared pnpm store preserved for trusted workers only.
+# shellcheck disable=SC2016
+_pnpm_probe() {
+	env -u PNPM_HOME -u npm_config_store_dir -u XDG_DATA_HOME -u OPENCODE_PURE \
+		-u AIDEVOPS_SANDBOXED -u AIDEVOPS_PRIVATE_WORKLOAD -u AIDEVOPS_OPENCODE_ISOLATED_DB \
+		HOME="${SANDBOX}/fake-home" "$@" bash -c '
+		source "$1/shared-constants.sh" >/dev/null
+		aidevops_export_user_tool_dirs
+		printf "%s|%s" "${PNPM_HOME:-unset}" "${npm_config_store_dir:-unset}"
+	' _ "${SCRIPTS_DIR}"
+	return 0
+}
+pnpm_want="${SANDBOX}/fake-home/.local/share/pnpm"
+[[ "$(uname -s)" == "Darwin" ]] && pnpm_want="${SANDBOX}/fake-home/Library/pnpm"
+pnpm_trusted=$(_pnpm_probe AIDEVOPS_OPENCODE_ISOLATED_DB=1 XDG_DATA_HOME="${SANDBOX}/iso")
+pnpm_kept=$(_pnpm_probe PNPM_HOME=/x npm_config_store_dir=/y)
+pnpm_untrusted=""
+for pnpm_v in OPENCODE_PURE=1 AIDEVOPS_SANDBOXED=true AIDEVOPS_PRIVATE_WORKLOAD=1; do
+	pnpm_untrusted="${pnpm_untrusted}$(_pnpm_probe "$pnpm_v");"
+done
+if [[ "$pnpm_trusted" == "${pnpm_want}|${pnpm_want}/store" && "$pnpm_kept" == "/x|/y" &&
+	"$pnpm_untrusted" == "unset|unset;unset|unset;unset|unset;" ]]; then
+	_pass "aidevops_export_user_tool_dirs preserves shared pnpm store for trusted workers only (GH#43170)"
+else
+	_fail "pnpm store preservation mismatch: '$pnpm_trusted' '$pnpm_kept' '$pnpm_untrusted'"
+fi
+
 printf '\nV2 headless lifecycle tests: %d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]] || exit 1
 exit 0

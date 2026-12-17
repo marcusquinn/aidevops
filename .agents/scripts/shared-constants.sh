@@ -233,6 +233,15 @@ aidevops_export_user_tool_dirs() {
 		if [[ -z "${GOPASS_HOMEDIR:-}" && "${AIDEVOPS_CALLER_XDG_CONFIG_HOME%/}" == "${HOME}/.config" && "${AIDEVOPS_CALLER_XDG_DATA_HOME%/}" == "${HOME}/.local/share" ]]; then
 			export GOPASS_HOMEDIR="${HOME}"
 		fi
+		# GH#43170: share one pnpm content-addressable store across isolated workers.
+		local pnpm_default="${data_home%/}/pnpm"
+		local pnpm_os
+		pnpm_os="$(uname -s)"
+		if [[ "${pnpm_os}" == D* && "${data_home%/}" == "${HOME}/.local/share" ]]; then
+			pnpm_default="${HOME}/Library/pnpm"
+		fi
+		[[ -n "${PNPM_HOME:-}" ]] || export PNPM_HOME="$pnpm_default"
+		[[ -n "${npm_config_store_dir:-}" ]] || export npm_config_store_dir="${PNPM_HOME%/}/store"
 	fi
 	return 0
 }
