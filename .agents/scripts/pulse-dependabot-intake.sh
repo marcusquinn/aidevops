@@ -198,7 +198,10 @@ _pulse_dependabot_completed_intake_issue() {
 			 | ([.labels[]?.name // ""] | unique) as $labels
 			 | select(($labels | index("origin:worker")) != null)
 			 | select(($labels | index("status:done")) != null)
-			 | select(($labels | index("solved:worker")) != null)
+			 | select(
+				(($labels | index("solved:worker")) != null)
+				or (($labels | map(select(startswith("solved:"))) | length) == 0)
+			 )
 			 | {number: .number, head: (
 				((.body // "") | capture("aidevops:dependabot-intake-head head=(?<h>[A-Za-z0-9_-]+) -->").h)
 				// ((.body // "") | capture("Observed head: `(?<h>[A-Za-z0-9_-]+)`").h)
