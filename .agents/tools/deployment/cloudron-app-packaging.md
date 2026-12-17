@@ -158,6 +158,8 @@ workers=$(( workers < 1 ? 1 : workers ))    # floor at 1
 
 ## Dockerfile Patterns
 
+**Redis APT source (`cloudron/base:6.0.x`):** Before the first `apt-get update`, use `RUN rm -f /etc/apt/sources.list.d/redis.list` unless the build needs packages from `packages.redis.io`. If it does, install Redis's verified current signing key in the source's `signed-by` keyring (`/usr/share/keyrings/redis-archive-keyring.gpg`) first. Never bypass `NO_PUBKEY 1DAFBC586C45B649` with `trusted=yes` or `--allow-unauthenticated`.
+
 **Mail-handling apps** (helpdesks, CRMs, ticketing): see [email addon TLS guidance](cloudron-app-packaging-skill/addons-ref.md#email).
 
 - Keep SSRF guards for all user-supplied IMAP/SMTP hosts; add only an operator-pinned exception for an exact match to the Cloudron public mail host on the approved IMAPS, SMTPS, or submission ports.
@@ -170,8 +172,7 @@ workers=$(( workers < 1 ? 1 : workers ))    # floor at 1
 ```dockerfile
 FROM cloudron/php-base:8.5-20260920@sha256:a59a4334fbf50ebfdf8f6cc5527e099e4586349a1aefc546e85f7401ea366d65
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    nginx \
+RUN apt-get update && apt-get install -y --no-install-recommends nginx \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app/code
