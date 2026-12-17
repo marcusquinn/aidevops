@@ -372,7 +372,10 @@ _setup_run_scoped_stage() {
 		local incremental_rc=0
 		_setup_run_ai_session_incremental "$os" || incremental_rc=$?
 		# EX_CONFIG is a deterministic deploy refusal, not missing incremental support.
-		[[ "$incremental_rc" -ne 78 ]] || return 78
+		if [[ "$incremental_rc" -eq 78 ]]; then
+			_setup_write_deploy_refusal_advisory
+			return 78
+		fi
 		if [[ "$incremental_rc" -ne 0 ]]; then
 			print_warning "AI-session incremental setup unavailable or failed; falling back to full setup"
 			# Floor for verification: the deploy below reads HEAD at its own
@@ -468,6 +471,49 @@ _setup_run_noninteractive_runtime_configs() {
 	return 0
 }
 
+# GH#43134: write a single [WARN] advisory on exit-78 refusal so even hosts
+# stuck on pre-GH#42570 deployed runtimes surface the remediation at session start.
+# Always targets $HOME/.aidevops/advisories (not $AGENTS_DIR, which Pulse pins
+# inside runtime-bundles/<id>/agents).
+_setup_write_deploy_refusal_advisory() {
+	local reason="${1:-Auto-update deployment was refused (exit 78); run 'aidevops setup --scope source-access' in an attached terminal}"
+	local advisories_dir="${AIDEVOPS_ADVISORIES_DIR:-$HOME/.aidevops/advisories}"
+	[[ -n "$advisories_dir" && ! -L "$advisories_dir" ]] || return 0
+	mkdir -p "$advisories_dir" 2>/dev/null || return 0
+	local advisory_file="${advisories_dir}/deploy-refused.advisory"
+	[[ ! -L "$advisory_file" ]] || return 0
+	local tmp_file=""
+	tmp_file=$(mktemp "${advisories_dir}/.deploy-refused.XXXXXX" 2>/dev/null) || return 0
+	printf '[advisory:deploy-refused]\n[WARN] Auto-update deployment refused (exit 78): %s\n' "$reason" >"$tmp_file"
+	mv -f "$tmp_file" "$advisory_file" 2>/dev/null || rm -f "$tmp_file" 2>/dev/null || true
+	return 0
+}
+
+# GH#43134: fail fast with exit 78 before running permissions, migrations, or
+# OpenCode reconciliation when the source-access broker already rejects the
+# candidate runtime. Preserves the stage and activation-lock checks as TOCTOU
+# defence-in-depth. Matches deploy_aidevops_agents by checking the global
+# activation link ($HOME/.aidevops/agents), never a Pulse-pinned $AGENTS_DIR.
+_setup_preflight_source_access_broker() {
+	local broker_dir="${1:-}"
+	declare -F _runtime_bundle_check_source_access_broker >/dev/null 2>&1 || return 0
+	[[ -n "${INSTALL_DIR:-}" && -d "${INSTALL_DIR}/.agents" ]] || return 0
+	local target_dir="$HOME/.aidevops/agents"
+	local check_out="" check_rc=0
+	check_out=$(_runtime_bundle_check_source_access_broker "${INSTALL_DIR}/.agents" "$broker_dir" "$target_dir" 2>&1) || check_rc=$?
+	if [[ -n "$check_out" ]]; then
+		printf '%s\n' "$check_out"
+	fi
+	if [[ "$check_rc" -eq 78 ]]; then
+		local plain_reason=""
+		plain_reason=$(printf '%s\n' "$check_out" | grep -i 'Refusing ' | tail -n 1 || true)
+		plain_reason=$(printf '%s' "$plain_reason" | sed $'s/\033\\[[0-9;]*m//g')
+		plain_reason="${plain_reason#\[ERROR\] }"
+		_setup_write_deploy_refusal_advisory "$plain_reason"
+	fi
+	return "$check_rc"
+}
+
 _setup_run_non_interactive() {
 	print_info "Non-interactive mode: deploying agents and running safe migrations only"
 
@@ -475,6 +521,7 @@ _setup_run_non_interactive() {
 
 	_time_step "protect_current_setup_worktree" protect_current_setup_worktree
 	_time_step "verify_location" verify_location
+	_time_step "preflight_source_access_broker" _setup_preflight_source_access_broker || return $?
 	_time_step "check_requirements" check_requirements
 	_time_step "check_quality_tools" check_quality_tools
 	_time_step "setup_setsid_advisory" setup_setsid_advisory

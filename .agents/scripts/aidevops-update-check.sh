@@ -449,6 +449,7 @@ _advisory_lines() {
 	local advisories_dir="$1"
 	local dismissed_file="$2"
 	local debt_covered="$3"
+	local refusal_covered="${4:-0}"
 	local advisory_file="" adv_id="" summary="" top=""
 	local underfill_rows="" underfill_single="" underfill_ids="" underfill_count=0
 	local canonical_rows="" canonical_single="" canonical_count=0
@@ -456,6 +457,9 @@ _advisory_lines() {
 	for advisory_file in "$advisories_dir"/*.advisory; do
 		[[ -f "$advisory_file" ]] || continue
 		adv_id=$(basename "$advisory_file" .advisory)
+		if [[ "$adv_id" == "deploy-refused" && "$refusal_covered" == "1" ]]; then
+			continue
+		fi
 		if [[ -f "$dismissed_file" ]] && grep -qxF "$adv_id" "$dismissed_file" 2>/dev/null; then
 			continue
 		fi
@@ -514,6 +518,7 @@ _advisory_lines() {
 # _check_advisories: surface active security advisories (not yet dismissed).
 # -----------------------------------------------------------------------------
 _check_advisories() {
+	local refusal_covered="${1:-0}"
 	local advisories_dir="$HOME/.aidevops/advisories"
 	local dismissed_file="$advisories_dir/dismissed.txt"
 	local advisories_output=""
@@ -560,7 +565,7 @@ _check_advisories() {
 	fi
 
 	local advisory_lines=""
-	advisory_lines=$(_advisory_lines "$advisories_dir" "$dismissed_file" "$debt_covered")
+	advisory_lines=$(_advisory_lines "$advisories_dir" "$dismissed_file" "$debt_covered" "$refusal_covered")
 	if [[ -n "$advisory_lines" ]]; then
 		if [[ -n "$advisories_output" ]]; then
 			advisories_output=$(printf '%s\n%s' "$advisories_output" "$advisory_lines")
@@ -1250,7 +1255,10 @@ _run_session_advisories() {
 	security_posture=$(_check_security_posture "$script_dir")
 	secret_hygiene=$(_check_secret_hygiene "$script_dir")
 	gh_slurp_notice=$(_check_gh_slurp_prerequisite)
-	advisories_output=$(_check_advisories)
+	auto_update_refusal=$(_check_auto_update_refusal)
+	local refusal_covered=0
+	[[ -n "$auto_update_refusal" ]] && refusal_covered=1
+	advisories_output=$(_check_advisories "$refusal_covered")
 	contribution_watch=$(_check_contribution_watch)
 	origin_notice=$(_check_origin)
 	signing_nudge=$(_check_signing)
@@ -1260,7 +1268,6 @@ _run_session_advisories() {
 	script_drift=$(_check_script_drift)
 	# t2245: detect stuck 3-way merge state in canonical repos.
 	stuck_index=$(_detect_stuck_index_conflict)
-	auto_update_refusal=$(_check_auto_update_refusal)
 	# t2398: check for hotfix signal tags requiring immediate runner propagation.
 	if [[ -n "$current_version" ]]; then
 		hotfix_notice=$(_check_hotfix_available "$current_version")

@@ -1694,6 +1694,11 @@ deploy_aidevops_agents() {
 		return 1
 	}
 
+	local deploy_refusal_advisory="${AIDEVOPS_ADVISORIES_DIR:-${target_dir%/*}/advisories}/deploy-refused.advisory"
+	if [[ -f "$deploy_refusal_advisory" && ! -L "$deploy_refusal_advisory" ]]; then
+		rm -f "$deploy_refusal_advisory" 2>/dev/null || true
+	fi
+
 	print_success "Deployed agents to $target_dir"
 	_time_agent_deploy_step _deploy_stable_buzz_plugin "$source_dir" ||
 		print_warning "Failed to update stable Buzz plugin folder (~/.aidevops/plugins/buzz-aidevops)"

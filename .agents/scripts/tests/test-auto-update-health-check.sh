@@ -242,6 +242,11 @@ done
 
 # The scoped stage runner has its own fallback, independently of auto-update.
 test_scoped_refusal_fallback() (
+	local fixture
+	fixture=$(mktemp -d)
+	trap 'rm -rf "$fixture"' EXIT
+	local HOME="$fixture"
+	local AIDEVOPS_ADVISORIES_DIR=""
 	# shellcheck source=../setup/modules/setup-execution.sh
 	source "$AGENT_SCRIPT_DIR/setup/modules/setup-execution.sh"
 	local SETUP_STAGE=ai-session SETUP_STAGE_AI_SESSION=ai-session INSTALL_DIR="$AGENT_SCRIPT_DIR"
@@ -260,6 +265,7 @@ test_scoped_refusal_fallback() (
 	_setup_ai_session_verify_deploy() { return 0; }
 	_setup_run_scoped_stage Linux || rc=$?
 	[[ "$rc" -eq 78 && "$full_calls" -eq 0 ]] || return 1
+	[[ -f "$HOME/.aidevops/advisories/deploy-refused.advisory" ]] || return 1
 	fixture_incremental_rc=1 rc=0
 	_setup_run_scoped_stage Linux || rc=$?
 	[[ "$rc" -eq 0 && "$full_calls" -eq 1 ]] || return 1
@@ -283,6 +289,224 @@ if test_scoped_refusal_fallback; then
 	print_result "scoped ai-session runner propagates refusal but retains transient fallback" "PASS"
 else
 	print_result "scoped ai-session runner propagates refusal but retains transient fallback" "FAIL"
+fi
+
+# Test (GH#43134): exit-78 broker mismatch latches across ticks and unrelated
+# version bumps, writes a [WARN] advisory, and clears once the broker reconciles.
+test_deploy_refusal_latch_lifecycle() (
+	local implementation="$1"
+	local fixture
+	fixture=$(mktemp -d)
+	trap 'rm -rf "$fixture"' EXIT
+	local HOME="$fixture/home"
+	local INSTALL_DIR="$fixture/repo"
+	local AIDEVOPS_SOURCE_ACCESS_BROKER_DIR="$fixture/broker"
+	local AIDEVOPS_ADVISORIES_DIR=""
+	local LOG_FILE="$HOME/.aidevops/logs/auto-update.log"
+	local STATE_FILE="$HOME/.aidevops/cache/auto-update-state.json"
+	export HOME INSTALL_DIR AIDEVOPS_SOURCE_ACCESS_BROKER_DIR AIDEVOPS_ADVISORIES_DIR
+	export SETUP_CALLS="$fixture/setup-calls"
+	mkdir -p "$HOME/.aidevops/logs" "$HOME/.aidevops/cache" \
+		"$HOME/.aidevops/agents/scripts" \
+		"$INSTALL_DIR/.agents/scripts" "$INSTALL_DIR/.git" \
+		"$AIDEVOPS_SOURCE_ACCESS_BROKER_DIR"
+	printf '3.39.391\n' >"$HOME/.aidevops/agents/VERSION"
+	printf '# old broker helper\n' >"$AIDEVOPS_SOURCE_ACCESS_BROKER_DIR/source-access-helper.py"
+	printf '# old broker helper\n' >"$HOME/.aidevops/agents/scripts/source-access-helper.py"
+	printf '# new v3.39.425 helper\n' >"$INSTALL_DIR/.agents/scripts/source-access-helper.py"
+	: >"$SETUP_CALLS"
+	cat >"$INSTALL_DIR/setup.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$SETUP_CALLS"
+if ! cmp -s "$INSTALL_DIR/.agents/scripts/source-access-helper.py" "$AIDEVOPS_SOURCE_ACCESS_BROKER_DIR/source-access-helper.py"; then
+	printf 'Refusing incompatible source-access runtime deployment: source-access-helper.py in release v3.39.425 differs from the installed broker\n'
+	exit 78
+fi
+printf '3.39.426\n' >"$HOME/.aidevops/agents/VERSION"
+cp "$INSTALL_DIR/.agents/scripts/source-access-helper.py" "$HOME/.aidevops/agents/scripts/source-access-helper.py"
+exit 0
+EOF
+	# shellcheck source=../auto-update-helper-check.sh
+	source "$CHECK_LIBRARY"
+	if [[ "$implementation" == orchestrator ]]; then
+		eval "$(sed -n '/^update_state() {/,/^}/p; /^_run_setup_ai_session_with_fallback() {/,/^}/p; /^_cmd_check_stale_agent_redeploy() {/,/^}/p; /^_cmd_check_perform_update() {/,/^}/p; /^_auto_update_runtime_bundle_root() {/,/^}/p' "$HELPER")"
+	fi
+	log_info() { printf '[INFO] %s\n' "$*" >>"$LOG_FILE"; return 0; }
+	log_warn() { printf '[WARN] %s\n' "$*" >>"$LOG_FILE"; return 0; }
+	log_error() { printf '[ERROR] %s\n' "$*" >>"$LOG_FILE"; return 0; }
+	_cmd_check_git_update() { return 0; }
+
+	# Tick 1: invokes setup.sh once, latches broker fingerprint, writes advisory.
+	_cmd_check_stale_agent_redeploy "3.39.425" || return 1
+	[[ "$(wc -l <"$SETUP_CALLS" | tr -d '[:space:]')" -eq 1 ]] || return 1
+	jq -e '.last_status == "deploy_refused" and (.deploy_refusal.fingerprint | startswith("broker:")) and .deploy_refusal.remediation == "aidevops setup --scope source-access"' "$STATE_FILE" >/dev/null || return 1
+	local first_ts=""
+	first_ts=$(jq -r '.deploy_refusal.first_timestamp' "$STATE_FILE")
+	local advisory="$HOME/.aidevops/advisories/deploy-refused.advisory"
+	[[ -f "$advisory" ]] && grep -q '^\[WARN\] Auto-update deployment refused (exit 78):' "$advisory" || return 1
+
+	# Tick 2 (same mismatch): must skip setup.sh and log one awaiting-operator line.
+	_cmd_check_stale_agent_redeploy "3.39.425" || return 1
+	[[ "$(wc -l <"$SETUP_CALLS" | tr -d '[:space:]')" -eq 1 ]] || return 1
+	grep -q 'awaiting operator: aidevops setup --scope source-access' "$LOG_FILE" || return 1
+	jq -e --arg first "$first_ts" '.last_status == "deploy_refused" and .deploy_refusal.first_timestamp == $first' "$STATE_FILE" >/dev/null || return 1
+
+	# Tick 3 (unrelated version bump with same broker files): stays latched.
+	_cmd_check_perform_update "3.39.425" "3.39.426" || return 1
+	[[ "$(wc -l <"$SETUP_CALLS" | tr -d '[:space:]')" -eq 1 ]] || return 1
+	jq -e --arg first "$first_ts" '.last_status == "deploy_refused" and .deploy_refusal.first_timestamp == $first and .deploy_refusal.target_version == "3.39.426"' "$STATE_FILE" >/dev/null || return 1
+
+	# Operator reconciles broker: latch clears, setup.sh runs and clears state + advisory.
+	cp "$INSTALL_DIR/.agents/scripts/source-access-helper.py" "$AIDEVOPS_SOURCE_ACCESS_BROKER_DIR/source-access-helper.py"
+	_cmd_check_stale_agent_redeploy "3.39.426" || return 1
+	[[ "$(wc -l <"$SETUP_CALLS" | tr -d '[:space:]')" -eq 2 ]] || return 1
+	jq -e '.last_status == "success" and (.deploy_refusal == null)' "$STATE_FILE" >/dev/null || return 1
+	[[ ! -e "$advisory" ]] || return 1
+
+	# Symlinked broker dir with identical bytes must latch with 'broker:symlink:...'
+	# and unlatch once replaced with a real directory containing the same bytes.
+	local real_broker="$fixture/broker-real"
+	mv "$AIDEVOPS_SOURCE_ACCESS_BROKER_DIR" "$real_broker"
+	ln -s "$real_broker" "$AIDEVOPS_SOURCE_ACCESS_BROKER_DIR"
+	printf '3.39.425\n' >"$HOME/.aidevops/agents/VERSION"
+	local symlink_fp=""
+	symlink_fp=$(_deploy_refusal_fingerprint "broker" "3.39.426")
+	[[ "$symlink_fp" == broker:symlink:* ]] || return 1
+	update_state "update" "3.39.426" "deploy_refused" "Refusing incompatible source-access runtime deployment: symlinked broker" "$symlink_fp"
+	_deploy_refusal_is_latched "3.39.426" || return 1
+	rm "$AIDEVOPS_SOURCE_ACCESS_BROKER_DIR"
+	mv "$real_broker" "$AIDEVOPS_SOURCE_ACCESS_BROKER_DIR"
+	if _deploy_refusal_is_latched "3.39.426"; then
+		return 1
+	fi
+	return 0
+)
+for implementation in library orchestrator; do
+	if test_deploy_refusal_latch_lifecycle "$implementation"; then
+		print_result "$implementation: exit-78 broker refusal latches across ticks and clears after reconcile" "PASS"
+	else
+		print_result "$implementation: exit-78 broker refusal latches across ticks and clears after reconcile" "FAIL"
+	fi
+done
+
+# Test (GH#43134): _setup_run_non_interactive fails fast on broker preflight
+# before running set_permissions, migrations, or setup_opencode_runtimes.
+test_setup_preflight_stops_before_full_stages() (
+	local fixture
+	fixture=$(mktemp -d)
+	trap 'rm -rf "$fixture"' EXIT
+	local HOME="$fixture/home"
+	local AIDEVOPS_ADVISORIES_DIR=""
+	local INSTALL_DIR="$fixture/repo"
+	# Simulate Pulse-pinned AGENTS_DIR inside runtime-bundles/<id>/agents:
+	# preflight must still check $HOME/.aidevops/agents and write to
+	# $HOME/.aidevops/advisories/deploy-refused.advisory.
+	local AGENTS_DIR="$HOME/.aidevops/runtime-bundles/pinned-bundle/agents"
+	mkdir -p "$INSTALL_DIR/.agents" "$HOME/.aidevops/agents" "$AGENTS_DIR"
+	# shellcheck source=../setup/modules/setup-execution.sh
+	source "$AGENT_SCRIPT_DIR/setup/modules/setup-execution.sh"
+	local SETUP_STAGE_OPENCODE=setup_opencode_cli SETUP_STAGE_AGENTS=deploy_aidevops_agents
+	local heavy_calls=0 rc=0 checked_target=""
+	local target_record="$fixture/checked-target"
+	print_info() { : "$1"; return 0; }
+	_setup_init_stage_timing_log() { return 0; }
+	_runtime_bundle_check_source_access_broker() {
+		printf '%s' "${3:-}" >"$target_record"
+		printf '[ERROR] Refusing incompatible source-access runtime deployment: fixture broker mismatch\n'
+		return 78
+	}
+	_setup_run_noninteractive_migrations() { heavy_calls=$((heavy_calls + 1)); return 0; }
+	_time_step() {
+		local step_name="$1"
+		shift
+		case "$step_name" in
+		protect_current_setup_worktree | verify_location) return 0 ;;
+		preflight_source_access_broker) "$@" ; return $? ;;
+		*) heavy_calls=$((heavy_calls + 1)); return 0 ;;
+		esac
+	}
+	_setup_run_non_interactive >/dev/null || rc=$?
+	checked_target=$(cat "$target_record" 2>/dev/null || true)
+	[[ "$rc" -eq 78 && "$heavy_calls" -eq 0 && "$checked_target" == "$HOME/.aidevops/agents" ]] || return 1
+	local advisory="$HOME/.aidevops/advisories/deploy-refused.advisory"
+	local pinned_advisory="$HOME/.aidevops/runtime-bundles/pinned-bundle/advisories/deploy-refused.advisory"
+	[[ -f "$advisory" && ! -e "$pinned_advisory" ]] && grep -q '^\[WARN\] Auto-update deployment refused (exit 78): Refusing incompatible source-access' "$advisory" || return 1
+	return 0
+)
+if test_setup_preflight_stops_before_full_stages; then
+	print_result "non-interactive setup preflight refuses exit 78 before migrations/OpenCode and writes advisory" "PASS"
+else
+	print_result "non-interactive setup preflight refuses exit 78 before migrations/OpenCode and writes advisory" "FAIL"
+fi
+
+# Test (GH#43134): run_with_spinner omits carriage-return spinner frames on non-TTY stdout.
+test_run_with_spinner_non_tty_clean() (
+	local source_file="$1"
+	local out="" err_out="" rc=0
+	out=$(bash -c '
+		set -euo pipefail
+		BLUE="" GREEN="" RED="" YELLOW="" NC=""
+		print_info() { printf "[INFO] %s\n" "$1"; }
+		print_success() { printf "[SUCCESS] %s\n" "$1"; }
+		print_error() { printf "[ERROR] %s\n" "$1"; }
+		eval "$(sed -n "/^run_with_spinner() {/,/^}/p" "$1")"
+		run_with_spinner "Installing fixture" sleep 0.25
+	' _ "$source_file" </dev/null)
+	# Must have zero carriage returns and zero braille spinner frames.
+	if LC_ALL=C grep -q $'\r' <<<"$out"; then
+		return 1
+	fi
+	if grep -q '[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]' <<<"$out"; then
+		return 1
+	fi
+	[[ "$out" == *"[INFO] Installing fixture..."* && "$out" == *"[SUCCESS] Installing fixture done"* ]] || return 1
+	err_out=$(bash -c '
+		set -euo pipefail
+		BLUE="" GREEN="" RED="" YELLOW="" NC=""
+		print_info() { printf "[INFO] %s\n" "$1"; }
+		print_success() { printf "[SUCCESS] %s\n" "$1"; }
+		print_error() { printf "[ERROR] %s\n" "$1"; }
+		eval "$(sed -n "/^run_with_spinner() {/,/^}/p" "$1")"
+		run_with_spinner "Failing fixture" false
+	' _ "$source_file" </dev/null) || rc=$?
+	[[ "$rc" -ne 0 && "$err_out" == *"[ERROR] Failing fixture failed"* ]] || return 1
+	return 0
+)
+for spinner_file in "$AGENT_SCRIPT_DIR/setup/_common.sh" "$AGENT_SCRIPT_DIR/setup/_runtime_helpers.sh"; do
+	if test_run_with_spinner_non_tty_clean "$spinner_file"; then
+		print_result "$(basename "$spinner_file"): run_with_spinner writes clean non-TTY status without spinner frames" "PASS"
+	else
+		print_result "$(basename "$spinner_file"): run_with_spinner writes clean non-TTY status without spinner frames" "FAIL"
+	fi
+done
+
+# Test (GH#43134): aidevops-update-check.sh deduplicates deploy-refused.advisory
+# when _check_auto_update_refusal is already active, and surfaces it when not.
+test_update_check_advisory_dedupe() (
+	local fixture
+	fixture=$(mktemp -d)
+	trap 'rm -rf "$fixture"' EXIT
+	mkdir -p "$fixture/.aidevops/advisories"
+	printf '[advisory:deploy-refused]\n[WARN] Auto-update deployment refused (exit 78): broker mismatch\n' \
+		>"$fixture/.aidevops/advisories/deploy-refused.advisory"
+	local uncovered="" covered=""
+	uncovered=$(HOME="$fixture" bash -c '
+		set -euo pipefail
+		eval "$(sed -n "/^_advisory_summary() {/,/^}/p; /^_advisory_entry() {/,/^}/p; /^_advisory_top3() {/,/^}/p; /^_advisory_lines() {/,/^}/p" "$1")"
+		_advisory_lines "$HOME/.aidevops/advisories" "$HOME/.aidevops/advisories/dismissed.txt" 0 0
+	' _ "$AGENT_SCRIPT_DIR/aidevops-update-check.sh")
+	covered=$(HOME="$fixture" bash -c '
+		set -euo pipefail
+		eval "$(sed -n "/^_advisory_summary() {/,/^}/p; /^_advisory_entry() {/,/^}/p; /^_advisory_top3() {/,/^}/p; /^_advisory_lines() {/,/^}/p" "$1")"
+		_advisory_lines "$HOME/.aidevops/advisories" "$HOME/.aidevops/advisories/dismissed.txt" 0 1
+	' _ "$AGENT_SCRIPT_DIR/aidevops-update-check.sh")
+	[[ "$uncovered" == *"[WARN] Auto-update deployment refused (exit 78): broker mismatch"* && -z "$covered" ]] || return 1
+	return 0
+)
+if test_update_check_advisory_dedupe; then
+	print_result "aidevops-update-check.sh deduplicates deploy-refused advisory against state notice" "PASS"
+else
+	print_result "aidevops-update-check.sh deduplicates deploy-refused advisory against state notice" "FAIL"
 fi
 
 echo "Structural checks (HELPER=$HELPER):"

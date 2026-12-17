@@ -143,19 +143,22 @@ run_with_spinner() {
 	"$@" &>"$output_file" &
 	pid=$!
 
-	# Show spinner while command runs
-	printf "${BLUE}[INFO]${NC} %s " "$message"
-	while kill -0 "$pid" 2>/dev/null; do
-		printf "\r${BLUE}[INFO]${NC} %s %s" "$message" "${spin_chars:i++%${#spin_chars}:1}"
-		sleep 0.1
-	done
+	# Show animated spinner only on a TTY; non-TTY logs get one status line (GH#43134)
+	if [[ -t 1 ]]; then
+		printf "${BLUE}[INFO]${NC} %s " "$message"
+		while kill -0 "$pid" 2>/dev/null; do
+			printf "\r${BLUE}[INFO]${NC} %s %s" "$message" "${spin_chars:i++%${#spin_chars}:1}"
+			sleep 0.1
+		done
+		printf "\r"
+	else
+		print_info "${message}..."
+	fi
 
 	# Check exit status
-	wait "$pid"
-	local exit_code=$?
+	local exit_code=0
+	wait "$pid" || exit_code=$?
 
-	# Clear spinner and show result
-	printf "\r"
 	if [[ $exit_code -eq 0 ]]; then
 		print_success "$message done"
 	else
