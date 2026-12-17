@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.438] - 2026-12-17
+
+### Added
+
+- follow stable releases, join subagents and connect Desktop locally (#43223)
+
 ## [3.39.437] - 2026-12-17
 
 ### Added
