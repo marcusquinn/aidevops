@@ -427,9 +427,13 @@ _stale_recovery_merged_marker_pr_since() {
 				+ (if test("worker_merged_partial_no_progress") then []
 					else [scan("(?m)^MERGED_PARTIAL_DELIVERY key=([0-9]+):") | .[0]] end))
 			| last // empty;
-		[.[] | .[]? | select(trusted and ((.created_at // "") >= $since))
-			| {created_at, id, pr: marker_pr}]
-		| sort_by(.created_at, .id) | last | .pr // empty
+		# Only rolling receipts record new deliveries by editing an old comment.
+		def progress_at:
+			if (text | startswith("<!-- PARTIAL_PARENT_CLOSEOUT:ROLLING -->"))
+			then .updated_at // .created_at else .created_at end;
+		[.[] | .[]? | select(trusted and ((progress_at // "") >= $since))
+			| {at: progress_at, id, pr: marker_pr}]
+		| sort_by(.at, .id) | last | .pr // empty
 	' 2>/dev/null || true
 	return 0
 }

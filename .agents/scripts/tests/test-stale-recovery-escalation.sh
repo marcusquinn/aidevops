@@ -821,6 +821,11 @@ lf_check "Trusted merged-delivery marker after the tick is progress" \
 	"$(_stale_recovery_merged_marker_pr_since "$gh40759_marker_pages" 2026-01-01T00:30:00Z)" 55
 lf_check "Merge markers before the tick are not progress" \
 	"$(_stale_recovery_merged_marker_pr_since "$gh40759_marker_pages" 2026-01-01T00:56:00Z)" ""
+rolling_pages='[[{"created_at":"2026-01-01T00:01:00Z","updated_at":"2026-01-01T00:50:00Z","author_association":"MEMBER","body":"<!-- PARTIAL_PARENT_CLOSEOUT:ROLLING -->\n<!-- PARTIAL_PARENT_CLOSEOUT:PR#81 -->\n<!-- PARTIAL_PARENT_CLOSEOUT:PR#82 -->"}],[{"created_at":"2026-01-01T00:20:00Z","updated_at":"2026-01-01T00:55:00Z","author_association":"OWNER","body":"<!-- PARTIAL_PARENT_CLOSEOUT:PR#83 -->"}]]'
+lf_check "A rolling PATCH credits the last marker, not a later edit to an ordinary receipt" \
+	"$(_stale_recovery_merged_marker_pr_since "$rolling_pages" 2026-01-01T00:30:00Z)" 82
+lf_check "An untrusted rolling edit never credits merge progress" \
+	"$(_stale_recovery_merged_marker_pr_since "${rolling_pages/MEMBER/NONE}" 2026-01-01T00:30:00Z)" ""
 lf_check "Continuation audit marker is progress" \
 	"$(_stale_recovery_merged_marker_pr_since '[[{"created_at":"2026-01-01T00:40:00Z","author_association":"OWNER","body":"<!-- aidevops:ops kind=merged-partial-continuation pr=77 -->"}]]' 2026-01-01T00:30:00Z)" 77
 lf_check "Merged search stats report count and matches" \

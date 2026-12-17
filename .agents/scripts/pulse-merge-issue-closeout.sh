@@ -165,6 +165,60 @@ _pm_worker_declared_completion() {
 	return 1
 }
 
+# Match explicit continuation contracts, not prose about multi-session work.
+_pm_rolling_contract() {
+	local issue_json="$1"
+	#aidevops:trust-boundary Only trusted issue bodies opt into rolling edits.
+	jq -e '
+		(.body // "") as $body
+		| ((.author_association == "OWNER" or .author_association == "MEMBER")
+			and ($body | contains("<!-- aidevops:completion-contract:partial-delivery/v1 -->")))
+		or ((.author_association // "" | test("^(OWNER|MEMBER|COLLABORATOR)$"))
+			and ($body | test("^\\s*<!-- aidevops:recovery-policy:session_cap_split:[0-9]+(:r[0-9]+)? -->")))
+	' <<<"$issue_json" >/dev/null || return 1
+	return 0
+}
+
+# Keep only PR references and machine receipts, never copied summaries or old
+# signature footers. The signed PATCH wrapper rechecks author and parent.
+_pm_rolling_closeout() {
+	local repo="$1" parent="$2" pr="$3" comments="$4"
+	local marker='<!-- PARTIAL_PARENT_CLOSEOUT:ROLLING -->'
+	local viewer="" id="" previous="" entries="" body=""
+	local entry="- PR #${pr} <!-- PARTIAL_PARENT_CLOSEOUT:PR#${pr} -->"
+	local header="${marker}
+## Partial Parent Closeout
+
+This issue remains open. Merged deliveries:"
+	viewer=$(gh api user --jq .login 2>/dev/null) || return 1
+	[[ -n "$viewer" ]] || return 1
+	id=$(jq -r --arg viewer "$viewer" --arg marker "$marker" '
+		[.[] | select(.user.login == $viewer and ((.body // "") | startswith($marker)))]
+		| last.id // empty' <<<"$comments") || return 1
+	if [[ -n "$id" ]]; then
+		[[ "$id" =~ ^[1-9][0-9]*$ ]] || return 1
+		# Refresh the target after pagination: another runner may have appended.
+		previous=$(gh api "repos/${repo}/issues/comments/${id}" --jq .body 2>/dev/null) || return 1
+		[[ "$previous" == "$marker"* ]] || return 1
+		[[ "$previous" != *"<!-- PARTIAL_PARENT_CLOSEOUT:PR#${pr} -->"* ]] || return 0
+		entries=$(jq -Rrs 'scan("<!-- PARTIAL_PARENT_CLOSEOUT:PR#([0-9]+) -->")
+			| "- PR #\(.[0]) <!-- PARTIAL_PARENT_CLOSEOUT:PR#\(.[0]) -->"' <<<"$previous") || return 1
+		body="${header}
+${entries}
+${entry}"
+		# Leave room for the signing wrapper below GitHub's 65,536 limit.
+		# A failed update is not permission to append a duplicate comment.
+		if [[ "${#body}" -lt 60000 ]]; then
+			"${_PULSE_MERGE_DIR}/gh-write-helper.sh" issue comment-edit "$id" --repo "$repo" \
+				--target "$parent" --body-file - <<<"$body" >/dev/null || return 1
+			return 0
+		fi
+	fi
+	gh_issue_comment "$parent" --repo "$repo" --body "${header}
+${entry}" >/dev/null || return 1
+	return 0
+}
+
 #######################################
 # Post partial parent/umbrella closeout when a For/Ref PR merges.
 #
@@ -204,19 +258,23 @@ _pm_handle_partial_parent_closeout() {
 		return 0
 	fi
 
-	if ! _pm_issue_needs_partial_closeout "$issue_body" "$issue_labels"; then
+	local rolling=0 comments_json=""
+	_pm_rolling_contract "$issue_json" && rolling=1
+	if [[ "$rolling" -eq 0 ]] && ! _pm_issue_needs_partial_closeout "$issue_body" "$issue_labels"; then
 		return 0
 	fi
 
-	dedup_count=$(gh api "${issue_api}/comments" 2>/dev/null | jq --arg marker "PARTIAL_PARENT_CLOSEOUT:PR#${pr_number}" '[.[] | select(.body | contains($marker))] | length' 2>/dev/null) || dedup_count=0
-	[[ "$dedup_count" =~ ^[0-9]+$ ]] || dedup_count=0
+	# One complete snapshot for dedup, declarations and rolling target choice.
+	comments_json=$(gh api "${issue_api}/comments?per_page=100" --paginate --slurp 2>/dev/null) || return 0
+	comments_json=$(jq -ce 'flatten(1)' <<<"$comments_json") || return 0
+	dedup_count=$(jq --arg pr "$pr_number" '[.[] | select((.body // "") |
+		contains("<!-- PARTIAL_PARENT_CLOSEOUT:PR#\($pr) -->") or contains("<!-- COMPLETION_CHECK:PR#\($pr) -->"))] | length' \
+		<<<"$comments_json") || return 0
 	if [[ "$dedup_count" -gt 0 ]]; then
 		echo "[pulse-wrapper] Deterministic merge: skipped duplicate partial parent closeout on #${parent_issue} for PR #${pr_number} (GH#23937)" >>"$LOGFILE"
 		return 0
 	fi
 
-	local comments_json=""
-	comments_json=$(gh api "${issue_api}/comments" 2>/dev/null) || comments_json="[]"
 	if _pm_worker_declared_completion "$pr_number" "$comments_json" "$merge_summary"; then
 		# Completion check instead of a partial closeout: no follow-up scope
 		# list, so no needless consolidation (GH#38971).
@@ -228,6 +286,11 @@ PR #${pr_number} merged with a non-closing \`For\`/\`Ref\` reference, but the wo
 		return 0
 	fi
 
+	if [[ "$rolling" -eq 1 ]]; then
+		_pm_rolling_closeout "$repo_slug" "$parent_issue" "$pr_number" "$comments_json" ||
+			echo "[pulse-wrapper] Rolling closeout failed on #${parent_issue} for PR #${pr_number}" >>"$LOGFILE"
+		return 0
+	fi
 	followups=$(_pm_unmet_acceptance_criteria "$issue_body")
 	delivered_body="${merge_summary:-PR #${pr_number} merged as a leaf delivery.}"
 
@@ -285,10 +348,9 @@ _pm_close_primary_linked_issue() {
 
 		# Dedup guard: skip if closing comment for this PR already exists (GH#18098).
 		local _dedup_count
-		_dedup_count=$(gh api "${_pm_li_api}/comments" \
-			2>/dev/null | jq --arg prnum "PR #${pr_number}" \
-			'[.[] | select(.body | contains($prnum))] | length' 2>/dev/null) || _dedup_count=0
-		[[ "$_dedup_count" =~ ^[0-9]+$ ]] || _dedup_count=0
+		_dedup_count=$(gh api "${_pm_li_api}/comments?per_page=100" --paginate --slurp \
+			2>/dev/null | jq -e --arg prnum "PR #${pr_number}" \
+			'[flatten(1)[] | select((.body // "") | test($prnum + "\\b"))] | length' 2>/dev/null) || _dedup_count=1
 		if [[ "$_dedup_count" -gt 0 ]]; then
 			echo "[pulse-wrapper] Deterministic merge: skipped duplicate closing comment on #${linked_issue} — PR #${pr_number} already referenced in existing comment (GH#18098)" >>"$LOGFILE"
 		else
@@ -338,10 +400,9 @@ _pm_close_superseded_original_issue() {
 				echo "[pulse-wrapper] Deterministic merge: skipping close of parent-task original issue #${_superseded_original_issue} via superseded PR #${linked_issue} (merged PR #${pr_number}) — GH#22964" >>"$LOGFILE"
 			fi
 
-			_sup_dedup_count=$(gh api "${_sup_api}/comments" \
-				2>/dev/null | jq --arg prnum "PR #${pr_number}" \
-				'[.[] | select(.body | contains($prnum))] | length' 2>/dev/null) || _sup_dedup_count=0
-			[[ "$_sup_dedup_count" =~ ^[0-9]+$ ]] || _sup_dedup_count=0
+			_sup_dedup_count=$(gh api "${_sup_api}/comments?per_page=100" --paginate --slurp \
+				2>/dev/null | jq -e --arg prnum "PR #${pr_number}" \
+				'[flatten(1)[] | select((.body // "") | test($prnum + "\\b"))] | length' 2>/dev/null) || _sup_dedup_count=1
 			if [[ "$_sup_dedup_count" -gt 0 ]]; then
 				echo "[pulse-wrapper] Deterministic merge: skipped duplicate closing comment on original issue #${_superseded_original_issue} via superseded PR #${linked_issue} — PR #${pr_number} already referenced (GH#22964)" >>"$LOGFILE"
 			else

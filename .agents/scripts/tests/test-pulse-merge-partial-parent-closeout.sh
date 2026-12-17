@@ -47,6 +47,11 @@ setup_test_env() {
 	export LOGFILE="${TEST_ROOT}/pulse.log"
 	export GH_CALL_LOG="${TEST_ROOT}/gh-calls.log"
 	export GH_COMMENT_LOG="${TEST_ROOT}/gh-comments.log"
+	# Run the real signed editor against only the fixture repository.
+	export HOME="$TEST_ROOT"
+	export PRIVACY_CACHE_FILE="${TEST_ROOT}/privacy.json"
+	export PRIVACY_REPOS_CONFIG="${TEST_ROOT}/repos.json"
+	printf '%s\n' '{"initialized_repos":[{"slug":"owner/repo"}]}' >"$PRIVACY_REPOS_CONFIG"
 	export TEST_PR_BODY=""
 	export TEST_ISSUE_BODY=""
 	export TEST_ISSUE_LABELS=""
@@ -62,14 +67,42 @@ setup_test_env() {
 printf '%s\n' "$*" >>"${GH_CALL_LOG}"
 
 if [[ "$1" == "api" && "$2" == *"/issues/23932/comments"* ]]; then
-	printf '%s\n' "${TEST_EXISTING_COMMENTS:-[]}"
+	[[ "$*" == *"--paginate --slurp"* ]] || exit 1
+	jq -c '[.[0:100], .[100:]]' <<<"${TEST_EXISTING_COMMENTS:-[]}"
+	exit 0
+fi
+
+if [[ "$1" == "api" && "$2" == "user" ]]; then
+	printf 'runner\n'
+	exit 0
+fi
+if [[ "$1" == "api" && "$2" == "repos/owner/repo" ]]; then
+	printf 'false\n'
+	exit 0
+fi
+if [[ "$1" == "api" && "$2" == *"/issues/comments/321" ]]; then
+	if [[ "$*" == *"--jq .body"* ]]; then
+		jq -r '.[] | select(.id == 321) | .body' <<<"$TEST_EXISTING_COMMENTS"
+	else
+		printf 'runner\t23932\n'
+	fi
+	exit 0
+fi
+if [[ "$*" == *"-X PATCH repos/owner/repo/issues/comments/321"* ]]; then
+	[[ "${TEST_PATCH_FAIL:-}" != 1 ]] || exit 1
+	for field in "$@"; do
+		if [[ "$field" == body=@* ]]; then
+			printf 'PATCH\n' >>"$GH_COMMENT_LOG"
+			cat "${field#body=@}" >>"$GH_COMMENT_LOG"
+		fi
+	done
 	exit 0
 fi
 
 if [[ "$1" == "api" && "$2" == *"/issues/23932"* ]]; then
 	jq -n --arg body "${TEST_ISSUE_BODY:-}" --arg labels "${TEST_ISSUE_LABELS:-}" \
 		--arg state "${TEST_ISSUE_STATE:-}" \
-		'{body:$body,labels:($labels | split(",") | map(select(length > 0) | {name:.}))}
+		'{body:$body,author_association:"OWNER",labels:($labels | split(",") | map(select(length > 0) | {name:.}))}
 		+ (if $state == "" then {} else {state:$state} end)'
 	exit 0
 fi
@@ -108,6 +141,7 @@ define_functions_under_test() {
 		/^_pm_issue_needs_partial_closeout\(\) \{/,/^}$/ { print }
 		/^_pm_unmet_acceptance_criteria\(\) \{/,/^}$/ { print }
 		/^_pm_worker_declared_completion\(\) \{/,/^}$/ { print }
+		/^_pm_rolling_.*\(\) \{/,/^}$/ { print }
 		/^_pm_handle_partial_parent_closeout\(\) \{/,/^}$/ { print }
 		/^_handle_post_merge_actions\(\) \{/,/^}$/ { print }
 	' "$MERGE_SCRIPT" "${SCRIPT_DIR}/../pulse-merge-issue-closeout.sh")
@@ -224,7 +258,7 @@ test_worker_completion_declaration_skips_partial_closeout() {
 
 - [ ] First
 - [ ] Second"
-	export TEST_EXISTING_COMMENTS='[{"author_association":"MEMBER","body":"Data PR: #23936 (Resolves this issue). Unfinished rows: none"}]'
+	TEST_EXISTING_COMMENTS=$(jq -nc '[range(100) | {body:"other"}] + [{"author_association":"MEMBER","body":"Data PR: #23936 (Resolves this issue). Unfinished rows: none"}]')
 
 	_pm_handle_partial_parent_closeout "23936" "marcusquinn/aidevops" "Ledger done."
 
@@ -328,10 +362,50 @@ test_existing_marker_skips_duplicate_comment() {
 
 - [ ] One
 - [ ] Two"
-	export TEST_EXISTING_COMMENTS='[{"body":"<!-- PARTIAL_PARENT_CLOSEOUT:PR#23936 -->"}]'
+	TEST_EXISTING_COMMENTS=$(jq -nc '[range(100) | {body:"other"}] + [{body:"<!-- PARTIAL_PARENT_CLOSEOUT:PR#23936 -->"}]')
 
 	_pm_handle_partial_parent_closeout "23936" "marcusquinn/aidevops" "Leaf fix."
 	assert_no_comment "duplicate marker: comment skipped"
+	return 0
+}
+
+test_rolling_closeout() {
+	local _PULSE_MERGE_DIR="${SCRIPT_DIR}/.." repo="owner/repo"
+	local marker='<!-- PARTIAL_PARENT_CLOSEOUT:ROLLING -->'
+	export _PULSE_MERGE_DIR
+	export TEST_PR_BODY="For #23932" TEST_ISSUE_LABELS=""
+	export TEST_ISSUE_BODY="<!-- aidevops:completion-contract:partial-delivery/v1 -->"
+	export TEST_EXISTING_COMMENTS="[]"
+	: >"$GH_COMMENT_LOG"
+	_pm_handle_partial_parent_closeout 23935 "$repo" "First delivery."
+	assert_comment_contains "$marker" "explicit partial contract starts a rolling closeout"
+
+	TEST_EXISTING_COMMENTS=$(jq -nc --arg marker "$marker" '
+		[range(100) | {body:"other"}] + [{id:321,user:{login:"runner"},
+			body:($marker + "\n<!-- PARTIAL_PARENT_CLOSEOUT:PR#23935 -->\nold footer")}]')
+	: >"$GH_COMMENT_LOG"
+	_pm_handle_partial_parent_closeout 23935 "$repo" "Duplicate."
+	assert_no_comment "page two rolling marker suppresses a duplicate"
+	_pm_handle_partial_parent_closeout 23936 "$repo" "Second delivery."
+	assert_comment_contains '^PATCH$' "signed editor patches the existing receipt"
+	assert_comment_contains 'PARTIAL_PARENT_CLOSEOUT:PR#23935' "PATCH preserves earlier markers"
+	assert_comment_contains 'PARTIAL_PARENT_CLOSEOUT:PR#23936' "PATCH adds the new marker"
+	: >"$GH_COMMENT_LOG"
+	TEST_PATCH_FAIL=1 _pm_handle_partial_parent_closeout 23937 "$repo" "Write failed."
+	assert_no_comment "a failed PATCH never falls back to an extra post"
+
+	export TEST_ISSUE_BODY="<!-- aidevops:recovery-policy:session_cap_split:42:r2 -->"
+	TEST_EXISTING_COMMENTS=$(jq -nc --arg marker "$marker" '
+		[{id:321,user:{login:"runner"},body:($marker + "\n" +
+			([range(10000;11150) | "- PR #\(.) <!-- PARTIAL_PARENT_CLOSEOUT:PR#\(.) -->"] | join("\n")))}]')
+	_pm_handle_partial_parent_closeout 23938 "$repo" "Rollover."
+	assert_comment_contains "$marker" "session split starts another rolling receipt before the limit"
+	assert_comment_contains 'PARTIAL_PARENT_CLOSEOUT:PR#23938' "rollover credits the new delivery"
+	if grep -qE '^PATCH|PR#10000' "$GH_COMMENT_LOG"; then
+		print_result "rollover leaves prior receipts intact" 1
+	else
+		print_result "rollover leaves prior receipts intact" 0
+	fi
 	return 0
 }
 
@@ -412,6 +486,7 @@ main() {
 	test_existing_marker_skips_duplicate_comment
 	test_todo_projection_prs_skip_partial_closeout
 	test_closed_issue_skips_partial_closeout
+	test_rolling_closeout
 
 	printf '\nRan %s tests, %s failed.\n' "$TESTS_RUN" "$TESTS_FAILED"
 	if [[ "$TESTS_FAILED" -gt 0 ]]; then
