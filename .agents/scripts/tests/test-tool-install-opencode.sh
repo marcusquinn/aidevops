@@ -1004,6 +1004,7 @@ auth-env) printf '%s|%s\n' "${XDG_CONFIG_HOME:-}" "${GH_CONFIG_DIR:-}" ;;
 gopass-env)
 	printf '%s|%s|%s\n' "${GOPASS_HOMEDIR:-}" "${AIDEVOPS_CALLER_XDG_CONFIG_HOME:-}" "${AIDEVOPS_CALLER_XDG_DATA_HOME:-}"
 	;;
+pnpm-env) printf '%s|%s\n' "${PNPM_HOME:-unset}" "${npm_config_store_dir:-unset}" ;;
 "") printf 'pwd=%s\n' "$PWD" ;;
 --session) printf 'session=%s pwd=%s\n' "${2:-}" "$PWD" ;;
 *)
@@ -1057,6 +1058,18 @@ assert_eq "V2 shim preserves explicit GOPASS_HOMEDIR" \
 assert_eq "V2 shim does not export host gopass env under OPENCODE_PURE=1" \
 	"||" \
 	"$(env -u GOPASS_HOMEDIR -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u AIDEVOPS_CALLER_XDG_CONFIG_HOME -u AIDEVOPS_CALLER_XDG_DATA_HOME HOME="$v2_home" OPENCODE_PURE=1 "$v2_shim" run --standalone gopass-env)"
+v2_pnpm_want="$v2_home/.local/share/pnpm"
+[[ "$(uname -s)" == "Darwin" ]] && v2_pnpm_want="$v2_home/Library/pnpm"
+v2_pnpm_clean=(-u PNPM_HOME -u npm_config_store_dir -u XDG_DATA_HOME -u AIDEVOPS_CALLER_XDG_DATA_HOME -u OPENCODE_PURE -u AIDEVOPS_SANDBOXED -u AIDEVOPS_PRIVATE_WORKLOAD)
+assert_eq "V2 shim exports shared pnpm store from caller data home (GH#43202)" \
+	"$v2_pnpm_want|$v2_pnpm_want/store" \
+	"$(env "${v2_pnpm_clean[@]}" HOME="$v2_home" "$v2_shim" pnpm-env)"
+assert_eq "V2 shim preserves explicit pnpm store vars" \
+	"/x|/y" \
+	"$(env "${v2_pnpm_clean[@]}" HOME="$v2_home" PNPM_HOME=/x npm_config_store_dir=/y "$v2_shim" pnpm-env)"
+assert_eq "V2 shim does not export pnpm store under pure/sandboxed/private launches" \
+	"unset|unset;unset|unset;unset|unset;" \
+	"$(for v2_pv in OPENCODE_PURE=1 AIDEVOPS_SANDBOXED=true AIDEVOPS_PRIVATE_WORKLOAD=1; do printf '%s;' "$(env "${v2_pnpm_clean[@]}" HOME="$v2_home" "$v2_pv" "$v2_shim" pnpm-env)"; done)"
 assert_eq "V2 serve gets isolated default port" "serve --port 4097 --hostname 127.0.0.1" \
 	"$(HOME="$v2_home" "$v2_shim" serve --hostname 127.0.0.1)"
 assert_eq "V2 serve preserves explicit port" "serve --port 4999" "$(HOME="$v2_home" "$v2_shim" serve --port 4999)"
