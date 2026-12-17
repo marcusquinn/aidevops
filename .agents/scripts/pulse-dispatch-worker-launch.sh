@@ -508,6 +508,11 @@ _dlw_renew_prelaunch_lease() {
 			return 1
 		fi
 		lease_ttl=$((lease_ttl + remaining))
+		# Pin the wall-clock request once. SECONDS still bounds preparation,
+		# but neither rounding nor a slow claim read should slide expiry.
+		if [[ -z "${prelaunch_expiry:-}" ]]; then
+			prelaunch_expiry=$(($(date +%s) + lease_ttl))
+		fi
 	fi
 
 	_dlw_append_lifecycle_log "$worker_log" "$attempt_id" \
@@ -520,6 +525,7 @@ _dlw_renew_prelaunch_lease() {
 		"${AIDEVOPS_DISPATCH_LEASE_TIMEOUT_SECONDS:-90}" \
 		env AIDEVOPS_DEVICE_ID="${_claim_lease_device:-${AIDEVOPS_DEVICE_ID:-}}" \
 		AIDEVOPS_ATTEMPT_ID="$attempt_id" \
+		AIDEVOPS_PRELAUNCH_EXPIRY_CAP="${prelaunch_expiry:-}" \
 		"${SCRIPT_DIR}/dispatch-claim-helper.sh" transition prelaunch "$issue_number" \
 		"$repo_slug" "$_claim_lease_token" "$session_key" "$lease_ttl" \
 		2>&1 >/dev/null) || claim_rc=$?
@@ -1382,7 +1388,7 @@ _dispatch_launch_worker() {
 	selected_model="${_DLW_SELECTED_MODEL:-$selected_model}" # GH#40765: same-tier fallback after model_unavailable
 
 	_dlw_claim_slot_and_lock "$issue_number" "$repo_slug" "$self_login" || return $?
-	local worker_pid attempt_id="" attempt_started_at="" prelaunch_deadline=0
+	local worker_pid attempt_id="" attempt_started_at="" prelaunch_deadline=0 prelaunch_expiry=""
 	_ds_t0=$(_ds_now_ns)
 	_dlw_begin_prelaunch "$issue_number" "$repo_slug" "$session_key" "$worker_log" || return $?
 	_ds_record "$issue_number" "$repo_slug" "begin_prelaunch" "$_ds_t0"

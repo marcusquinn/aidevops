@@ -1626,6 +1626,18 @@ _post_lease_transition() {
 	return 0
 }
 
+# Only the bounded dispatcher warm-up pins its request. Never extend a
+# caller's TTL via the cap or coalesce independent worker renewals by age.
+_dch_transition_expiry() {
+	local phase="$1" now="$2" ttl="$3" cap="${AIDEVOPS_PRELAUNCH_EXPIRY_CAP:-}"
+	local expiry=$((now + ttl))
+	if [[ "$phase" == "$LEASE_PHASE_PRELAUNCH" && "$cap" =~ ^[1-9][0-9]{0,10}$ && "$cap" -lt "$expiry" ]]; then
+		expiry="$cap"
+	fi
+	printf '%s\n' "$expiry"
+	return 0
+}
+
 cmd_transition() {
 	local phase="${1:-}" issue_number="${2:-}" repo_slug="${3:-}" lease_token="${4:-}" session_key="${5:-}"
 	local ttl="${6:-}"
@@ -1706,13 +1718,8 @@ cmd_transition() {
 		_transition_deny lease_unmatched
 		return 1
 	fi
-	[[ "$phase" == "terminal" ]] || expires_at="$((now_epoch + ttl))"
-	# A dispatcher and its worker both protect the prelaunch handoff. Avoid a
-	# redundant public transition when the existing lease already covers the
-	# requested window, and never let a later renewal shorten effective expiry.
-	if [[ "$phase" == "$LEASE_PHASE_PRELAUNCH" && "$expires_at" -le "$current_expires_at" ]]; then
-		return 0
-	fi
+	[[ "$phase" == "terminal" ]] || expires_at=$(_dch_transition_expiry "$phase" "$now_epoch" "$ttl")
+	_prelaunch_lease_covers_window "$phase" "$now_epoch" "$current_expires_at" "$expires_at" && return 0
 	body="<!-- ops:start — workers: skip this comment, it is audit trail not implementation context -->
 DISPATCH_LEASE phase=${phase} lease_token=${lease_token} device=$(_resolve_device_id) session=${session_key:-issue-${issue_number}} expires_at=${expires_at} ts=$(_now_utc) attempt_id=${attempt_id}
 <!-- ops:end -->"
@@ -1722,6 +1729,23 @@ DISPATCH_LEASE phase=${phase} lease_token=${lease_token} device=$(_resolve_devic
 	_minimize_finished_attempt_comments "$issue_number" "$repo_slug" "$current_login" \
 		"$lease_token" "$current_device" "${session_key:-issue-${issue_number}}" "$attempt_id" "$phase" || true
 	return 0
+}
+
+#######################################
+# True when an active prelaunch lease already covers the requested window,
+# tolerating small clock/truncation skew between $SECONDS and epoch time
+# when >=60 s of lease remain (GH#43141).
+#######################################
+_prelaunch_lease_covers_window() {
+	local phase="$1" now_epoch="$2" current_expires_at="$3" expires_at="$4"
+	[[ "$phase" == "$LEASE_PHASE_PRELAUNCH" ]] || return 1
+	local renew_slack="${DISPATCH_LEASE_PRELAUNCH_RENEW_SLACK:-30}"
+	[[ "$renew_slack" =~ ^[0-9]+$ ]] || renew_slack=30
+	if [[ "$expires_at" -le "$current_expires_at" ]] ||
+		[[ "$current_expires_at" -ge $((now_epoch + 60)) && "$expires_at" -le $((current_expires_at + renew_slack)) ]]; then
+		return 0
+	fi
+	return 1
 }
 
 #######################################

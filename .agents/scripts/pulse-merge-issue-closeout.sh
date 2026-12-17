@@ -208,15 +208,19 @@ _pm_handle_partial_parent_closeout() {
 		return 0
 	fi
 
-	dedup_count=$(gh api "${issue_api}/comments" 2>/dev/null | jq --arg marker "PARTIAL_PARENT_CLOSEOUT:PR#${pr_number}" '[.[] | select(.body | contains($marker))] | length' 2>/dev/null) || dedup_count=0
+	local comments_json=""
+	comments_json=$(gh api "${issue_api}/comments?per_page=100" --paginate --slurp 2>/dev/null |
+		jq -cs 'flatten' 2>/dev/null) || comments_json="[]"
+	[[ -n "$comments_json" ]] || comments_json="[]"
+
+	dedup_count=$(printf '%s' "$comments_json" |
+		jq --arg marker "PARTIAL_PARENT_CLOSEOUT:PR#${pr_number}" '[.[]? | select((.body // "") | contains($marker))] | length' 2>/dev/null) || dedup_count=0
 	[[ "$dedup_count" =~ ^[0-9]+$ ]] || dedup_count=0
 	if [[ "$dedup_count" -gt 0 ]]; then
 		echo "[pulse-wrapper] Deterministic merge: skipped duplicate partial parent closeout on #${parent_issue} for PR #${pr_number} (GH#23937)" >>"$LOGFILE"
 		return 0
 	fi
 
-	local comments_json=""
-	comments_json=$(gh api "${issue_api}/comments" 2>/dev/null) || comments_json="[]"
 	if _pm_worker_declared_completion "$pr_number" "$comments_json" "$merge_summary"; then
 		# Completion check instead of a partial closeout: no follow-up scope
 		# list, so no needless consolidation (GH#38971).
@@ -230,6 +234,16 @@ PR #${pr_number} merged with a non-closing \`For\`/\`Ref\` reference, but the wo
 
 	followups=$(_pm_unmet_acceptance_criteria "$issue_body")
 	delivered_body="${merge_summary:-PR #${pr_number} merged as a leaf delivery.}"
+
+	# GH#43141: Multi-session partial-delivery / session-cap-split issues merge
+	# dozens of leaf PRs; update a single rolling closeout comment in place so
+	# threads do not bloat into hundreds of 3 KB boilerplate comments while still
+	# keeping every PARTIAL_PARENT_CLOSEOUT:PR#N marker for cost/stale scanners.
+	if [[ "$issue_body" == *"<!-- aidevops:completion-contract:partial-delivery/v1 -->"* ||
+		"$issue_body" == *"<!-- aidevops:recovery-policy:session_cap_split:"* ]]; then
+		_pm_upsert_rolling_partial_closeout "$parent_issue" "$repo_slug" "$pr_number" "$delivered_body" "$comments_json"
+		return 0
+	fi
 
 	local partial_comment
 	partial_comment="<!-- PARTIAL_PARENT_CLOSEOUT:PR#${pr_number} -->
@@ -251,6 +265,100 @@ Do not close this parent until the remaining acceptance criteria are covered by 
 
 	gh_issue_comment "$parent_issue" --repo "$repo_slug" --body "$partial_comment" 2>/dev/null || true
 	echo "[pulse-wrapper] Deterministic merge: posted partial parent closeout on issue #${parent_issue} for PR #${pr_number} (GH#23937)" >>"$LOGFILE"
+	return 0
+}
+
+#######################################
+# Upsert a compact rolling partial-parent closeout comment on multi-session
+# partial-delivery / session-cap-split issues (GH#43141).
+#######################################
+_pm_upsert_rolling_partial_closeout() {
+	local parent_issue="$1" repo_slug="$2" pr_number="$3" delivered_body="$4" comments_json="$5"
+	local _RS=$'\x1e'
+	local compact_line="" rolling_id="" rolling_author="" rolling_body="" updated_body=""
+	compact_line=$(printf '%s' "$delivered_body" | awk '
+		{
+			gsub(/^[[:space:]]+|[[:space:]]+$/, "")
+			if ($0 == "" || $0 ~ /^<!--/ || $0 ~ /^#/) next
+			if (length($0) > 220) $0 = substr($0, 1, 217) "..."
+			print
+			exit
+		}')
+	[[ -n "$compact_line" ]] || compact_line="Merged partial delivery PR #${pr_number}."
+	local entry_line="- PR #${pr_number}: ${compact_line} <!-- PARTIAL_PARENT_CLOSEOUT:PR#${pr_number} -->"
+
+	#aidevops:trust-boundary — only PATCH a rolling closeout comment authored
+	# by a write-authorized collaborator; if cross-author PATCH fails, fall back
+	# to the viewer's own rolling comment before creating a new one.
+	local _pm_attempt_idx=0 _pm_first_id="" _pm_first_author=""
+	while [[ "$_pm_attempt_idx" -lt 2 ]]; do
+		local _pm_filter_login=""
+		if [[ "$_pm_attempt_idx" -eq 1 ]]; then
+			[[ -n "$_pm_first_id" ]] || break
+			_pm_filter_login=$(gh api user --jq '.login' 2>/dev/null || true)
+			[[ -n "$_pm_filter_login" && "$_pm_filter_login" != "$_pm_first_author" ]] || break
+		fi
+
+		rolling_id=""
+		rolling_author=""
+		rolling_body=""
+		IFS="$_RS" read -r -d '' rolling_id rolling_author rolling_body < <(
+			printf '%s' "$comments_json" | jq -j --arg rs "$_RS" --arg login "$_pm_filter_login" '
+				[ .[]?
+				  | select((.author_association // "") | test("^(OWNER|MEMBER|COLLABORATOR)$"))
+				  | select($login == "" or (.user.login // "") == $login)
+				  | select((.body // "") | contains("<!-- PARTIAL_PARENT_CLOSEOUT:ROLLING -->")) ]
+				| last // empty
+				| ((.id // "") | tostring), $rs, (.user.login // ""), $rs, (.body // ""), "\u0000"
+			' 2>/dev/null
+		) || true
+
+		if [[ "$_pm_attempt_idx" -eq 0 ]]; then
+			_pm_first_id="$rolling_id"
+			_pm_first_author="$rolling_author"
+		elif [[ "$rolling_id" == "$_pm_first_id" ]]; then
+			break
+		fi
+
+		if [[ "$rolling_id" =~ ^[0-9]+$ && -n "$rolling_body" && $((${#rolling_body} + ${#entry_line} + 16)) -lt 60000 ]]; then
+			if [[ "$rolling_body" == *"### Closeout rule"* ]]; then
+				updated_body="${rolling_body%%### Closeout rule*}${entry_line}
+
+### Closeout rule${rolling_body#*### Closeout rule}"
+			else
+				updated_body="${rolling_body}
+${entry_line}"
+			fi
+			local patch_ok=0
+			if declare -F _gh_with_timeout >/dev/null 2>&1; then
+				_gh_with_timeout write gh api "repos/${repo_slug}/issues/comments/${rolling_id}" --method PATCH --raw-field body="$updated_body" >/dev/null 2>&1 && patch_ok=1
+			else
+				gh api "repos/${repo_slug}/issues/comments/${rolling_id}" --method PATCH --raw-field body="$updated_body" >/dev/null 2>&1 && patch_ok=1
+			fi
+			if [[ "$patch_ok" -eq 1 ]]; then
+				echo "[pulse-wrapper] Deterministic merge: updated rolling partial parent closeout comment ${rolling_id} on issue #${parent_issue} for PR #${pr_number} (GH#43141)" >>"$LOGFILE"
+				return 0
+			fi
+		fi
+		_pm_attempt_idx=$((_pm_attempt_idx + 1))
+	done
+
+	local rolling_comment
+	rolling_comment="<!-- PARTIAL_PARENT_CLOSEOUT:ROLLING -->
+## Partial Parent Closeout (Rolling Delivery Log)
+
+Multi-session partial PRs merged against this issue using non-closing \`For #${parent_issue}\` / \`Ref #${parent_issue}\` references; the issue remains open until the ledger is complete.
+
+### Delivered PRs
+
+${entry_line}
+
+### Closeout rule
+
+Do not close this parent until the remaining acceptance criteria are covered by merged release evidence or an explicit maintainer/operator closeout decision is posted."
+
+	gh_issue_comment "$parent_issue" --repo "$repo_slug" --body "$rolling_comment" 2>/dev/null || true
+	echo "[pulse-wrapper] Deterministic merge: created rolling partial parent closeout on issue #${parent_issue} for PR #${pr_number} (GH#43141)" >>"$LOGFILE"
 	return 0
 }
 
@@ -283,11 +391,11 @@ _pm_close_primary_linked_issue() {
 			echo "[pulse-wrapper] Deterministic merge: skipping close of parent-task issue #${linked_issue} (PR #${pr_number} is a phase child; parent stays open until all phases merge) — t2099/GH#19032" >>"$LOGFILE"
 		fi
 
-		# Dedup guard: skip if closing comment for this PR already exists (GH#18098).
+		# Dedup guard: skip if closing comment for this PR already exists (GH#18098, GH#43141).
 		local _dedup_count
-		_dedup_count=$(gh api "${_pm_li_api}/comments" \
-			2>/dev/null | jq --arg prnum "PR #${pr_number}" \
-			'[.[] | select(.body | contains($prnum))] | length' 2>/dev/null) || _dedup_count=0
+		_dedup_count=$(gh api "${_pm_li_api}/comments?per_page=100" --paginate --slurp \
+			2>/dev/null | jq -s --arg prnum "PR #${pr_number}" \
+			'[flatten[] | select((.body? // "") | contains($prnum))] | length' 2>/dev/null) || _dedup_count=0
 		[[ "$_dedup_count" =~ ^[0-9]+$ ]] || _dedup_count=0
 		if [[ "$_dedup_count" -gt 0 ]]; then
 			echo "[pulse-wrapper] Deterministic merge: skipped duplicate closing comment on #${linked_issue} — PR #${pr_number} already referenced in existing comment (GH#18098)" >>"$LOGFILE"
@@ -338,9 +446,9 @@ _pm_close_superseded_original_issue() {
 				echo "[pulse-wrapper] Deterministic merge: skipping close of parent-task original issue #${_superseded_original_issue} via superseded PR #${linked_issue} (merged PR #${pr_number}) — GH#22964" >>"$LOGFILE"
 			fi
 
-			_sup_dedup_count=$(gh api "${_sup_api}/comments" \
-				2>/dev/null | jq --arg prnum "PR #${pr_number}" \
-				'[.[] | select(.body | contains($prnum))] | length' 2>/dev/null) || _sup_dedup_count=0
+			_sup_dedup_count=$(gh api "${_sup_api}/comments?per_page=100" --paginate --slurp \
+				2>/dev/null | jq -s --arg prnum "PR #${pr_number}" \
+				'[flatten[] | select((.body? // "") | contains($prnum))] | length' 2>/dev/null) || _sup_dedup_count=0
 			[[ "$_sup_dedup_count" =~ ^[0-9]+$ ]] || _sup_dedup_count=0
 			if [[ "$_sup_dedup_count" -gt 0 ]]; then
 				echo "[pulse-wrapper] Deterministic merge: skipped duplicate closing comment on original issue #${_superseded_original_issue} via superseded PR #${linked_issue} — PR #${pr_number} already referenced (GH#22964)" >>"$LOGFILE"
