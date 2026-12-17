@@ -924,6 +924,9 @@ check_worker_orphan_remote_children() {
 		jq -r --arg parent "${issue_number}" '
 			.[]
 			| select((.number | tostring) != $parent)
+			# Pulse dashboards and trackers mention assignments, not child relationships.
+			| select(any(.labels[]?.name; . == ("supervisor", "contributor", "persistent",
+				"quality-review", "routine-tracking", "source:health-dashboard")) | not)
 			| select(((.body // empty) + "\n" + (.title // empty))
 				| test("(#|GH#|issue[[:space:]]+#?)" + $parent + "\\b"; "i"))
 			| [.number, (.title // empty)] | @tsv
