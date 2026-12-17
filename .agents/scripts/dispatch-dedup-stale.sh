@@ -427,9 +427,15 @@ _stale_recovery_merged_marker_pr_since() {
 				+ (if test("worker_merged_partial_no_progress") then []
 					else [scan("(?m)^MERGED_PARTIAL_DELIVERY key=([0-9]+):") | .[0]] end))
 			| last // empty;
-		[.[] | .[]? | select(trusted and ((.created_at // "") >= $since))
-			| {created_at, id, pr: marker_pr}]
-		| sort_by(.created_at, .id) | last | .pr // empty
+		def marker_ts:
+			if (text | contains("<!-- PARTIAL_PARENT_CLOSEOUT:ROLLING -->")) then
+				(.updated_at // .created_at // "")
+			else
+				(.created_at // "")
+			end;
+		[.[] | .[]? | select(trusted and (marker_ts >= $since))
+			| {ts: marker_ts, id, pr: marker_pr}]
+		| sort_by(.ts, .id) | last | .pr // empty
 	' 2>/dev/null || true
 	return 0
 }

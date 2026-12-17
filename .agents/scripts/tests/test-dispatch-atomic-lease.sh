@@ -660,6 +660,15 @@ test_prelaunch_renewal_is_monotonic_and_coalesced() {
 		"$root/state/comments.jsonl")
 	[[ "$extended_expiry" -gt "$initial_expiry" ]] || fail "prelaunch renewal did not extend expiry"
 
+	# The warm-up recheck has three seconds of clock/read jitter but still
+	# targets exactly the same absolute preparation window (GH#43141).
+	PATH="$root/bin:$PATH" MOCK_GH_STATE="$root/state" AIDEVOPS_DEVICE_ID=device-a \
+		AIDEVOPS_PRELAUNCH_EXPIRY_CAP="$extended_expiry" \
+		"$CLAIM" transition prelaunch 51 owner/repo "$token" issue-51 63 ||
+		fail "pinned prelaunch recheck failed"
+	[[ "$(wc -l <"$root/state/comments.jsonl" | tr -d ' ')" == "2" ]] ||
+		fail "prelaunch clock jitter posted a redundant comment"
+
 	PATH="$root/bin:$PATH" MOCK_GH_STATE="$root/state" AIDEVOPS_DEVICE_ID=device-a \
 		"$CLAIM" transition prelaunch 51 owner/repo "$token" issue-51 5 ||
 		fail "regressive prelaunch renewal did not succeed as a no-op"
@@ -671,6 +680,32 @@ test_prelaunch_renewal_is_monotonic_and_coalesced() {
 	comment_count=$(wc -l <"$root/state/comments.jsonl" | tr -d ' ')
 	[[ "$comment_count" == "3" ]] || fail "ready transition was incorrectly coalesced"
 	pass "prelaunch renewals are monotonic and redundant comments are coalesced"
+	return 0
+}
+
+test_prelaunch_renewal_coalesces_clock_jitter() {
+	local root="${TMP_DIR}/renewal-jitter" token="" comment_count=""
+	create_mock_gh "$root"
+	PATH="$root/bin:$PATH" MOCK_GH_STATE="$root/state" AIDEVOPS_DEVICE_ID=device-a \
+		DISPATCH_CLAIM_WINDOW=0 DISPATCH_CLAIM_ORPHAN_GRACE=120 \
+		"$CLAIM" claim 58 owner/repo shared-login >"$root/claim.out" 2>&1
+	token=$(claim_token "$root/claim.out")
+	[[ -n "$token" ]] || fail "jitter claim token missing"
+
+	# +3s jitter when >=60s of prelaunch lease remain must coalesce (GH#43141).
+	PATH="$root/bin:$PATH" MOCK_GH_STATE="$root/state" AIDEVOPS_DEVICE_ID=device-a \
+		"$CLAIM" transition prelaunch 58 owner/repo "$token" issue-58 123 ||
+		fail "jitter prelaunch renewal failed"
+	comment_count=$(wc -l <"$root/state/comments.jsonl" | tr -d ' ')
+	[[ "$comment_count" == "1" ]] || fail "jitter prelaunch renewal posted a redundant comment (count=$comment_count)"
+
+	# A genuine extension beyond the 30s slack must still post once.
+	PATH="$root/bin:$PATH" MOCK_GH_STATE="$root/state" AIDEVOPS_DEVICE_ID=device-a \
+		"$CLAIM" transition prelaunch 58 owner/repo "$token" issue-58 200 ||
+		fail "substantial prelaunch extension failed"
+	comment_count=$(wc -l <"$root/state/comments.jsonl" | tr -d ' ')
+	[[ "$comment_count" == "2" ]] || fail "substantial prelaunch extension did not post once (count=$comment_count)"
+	pass "prelaunch renewal coalesces clock-skew jitter when >=60s remain"
 	return 0
 }
 
@@ -1036,6 +1071,7 @@ test_late_terminal_preserves_new_dispatch
 test_large_comment_history_avoids_argv_limits
 test_prelaunch_renewal_covers_slow_startup
 test_prelaunch_renewal_is_monotonic_and_coalesced
+test_prelaunch_renewal_coalesces_clock_jitter
 test_slow_consensus_renews_won_lease_before_handoff
 test_transition_denials_are_attributed
 test_ready_handoff_release_retires_marked_dispatch

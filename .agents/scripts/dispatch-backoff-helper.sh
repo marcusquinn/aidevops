@@ -569,10 +569,10 @@ _db_record_extended_backoff_notice() {
 
 	local notice_marker="<!-- dispatch-backoff:extended_cooldown -->"
 
-	# Idempotency check.
+	# Idempotency check across all comment pages (GH#43141).
 	local existing_notice=""
-	existing_notice=$(gh api "repos/${repo_slug}/issues/${issue_number}/comments" \
-		--jq "[.[] | select(.body | contains(\"dispatch-backoff:extended_cooldown\"))] | length" \
+	existing_notice=$(gh api "repos/${repo_slug}/issues/${issue_number}/comments?per_page=100" --paginate --slurp 2>/dev/null |
+		jq -s 'def flat: if type == "array" then map(flat) | add // [] else [.] end; [flat[] | select((.body // "") | contains("dispatch-backoff:extended_cooldown"))] | length' \
 		2>/dev/null) || existing_notice=""
 	if [[ "$existing_notice" =~ ^[1-9][0-9]*$ ]]; then
 		echo "${_DB_LOG_PREFIX} extended-backoff notice already posted for #${issue_number} (${repo_slug}) — skipping" >>"$LOGFILE"

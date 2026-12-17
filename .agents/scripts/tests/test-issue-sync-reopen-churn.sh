@@ -33,16 +33,21 @@ if [[ "${1:-}" == "api" && "${2:-}" == "repos/owner/repo/issues/212" ]]; then
 	printf '{"number":212,"title":"completed issue with unavailable comments","state":"closed","state_reason":"COMPLETED","closed_at":"2026-08-22T14:15:16Z"}\n'
 	exit 0
 fi
-if [[ "${1:-}" == "api" && "${2:-}" == "repos/owner/repo/issues/202/comments" ]]; then
+if [[ "${1:-}" == "api" && "${2:-}" == repos/owner/repo/issues/202/comments* ]]; then
 	printf '[{"body":"Reopened: TODO.md still has this as `[ ]` (open) and no merged PR was found."}]\n'
 	exit 0
 fi
-if [[ "${1:-}" == "api" && "${2:-}" == "repos/owner/repo/issues/203/comments" ]]; then
+if [[ "${1:-}" == "api" && "${2:-}" == repos/owner/repo/issues/203/comments* ]]; then
 	printf '[{"body":"Unrelated comment"}]\n'
 	exit 0
 fi
-if [[ "${1:-}" == "api" && "${2:-}" == "repos/owner/repo/issues/204/comments" ]]; then
+if [[ "${1:-}" == "api" && "${2:-}" == repos/owner/repo/issues/204/comments* ]]; then
 	printf '{"message":"server error"}\n'
+	exit 0
+fi
+if [[ "${1:-}" == "api" && "${2:-}" == repos/owner/repo/issues/213/comments* ]]; then
+	[[ "$*" == *"--paginate"* && "$*" == *"--slurp"* ]] || exit 1
+	printf '[[{"body":"Unrelated page 1"}],[{"body":"Reopened: TODO.md still has this as `[ ]` (open) and no merged PR was found."}]]\n'
 	exit 0
 fi
 if [[ "${1:-}" == "api" && "${2:-}" == "graphql" ]]; then
@@ -136,6 +141,7 @@ check_failure "plain issue refs are not treated as PRs" _reopen_ref_is_pull_requ
 check_success "prefetched PR refs skip redundant API calls" _reopen_ref_is_pull_request "owner/repo" "999" '{"number":999,"pull_request":{}}'
 check_failure "unexpected issue payloads are not treated as PRs" _reopen_ref_is_pull_request "owner/repo" "999" '{"message":"server error"}'
 check_success "prior canonical reopen comments are detected" _has_prior_reopen_comment "owner/repo" "202"
+check_success "multipage slurped prior reopen comments are detected" _has_prior_reopen_comment "owner/repo" "213"
 check_failure "unrelated comments do not suppress reopen" _has_prior_reopen_comment "owner/repo" "203"
 check_failure "unexpected comments payloads do not suppress reopen" _has_prior_reopen_comment "owner/repo" "204"
 check_success "GraphQL NOT_PLANNED reason is skipped" _is_not_planned_state_reason "NOT_PLANNED"

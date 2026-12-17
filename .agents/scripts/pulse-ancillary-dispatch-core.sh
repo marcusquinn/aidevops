@@ -387,10 +387,10 @@ _post_triage_escalation_comment() {
 
 	[[ -n "$issue_num" && -n "$repo_slug" ]] || return 0
 
-	# Idempotency guard — scan existing comments for our marker.
+	# Idempotency guard — scan all existing comment pages for our marker (GH#43141).
 	local existing=""
-	existing=$(gh api "repos/${repo_slug}/issues/${issue_num}/comments" \
-		--jq '[.[] | select(.body | contains("<!-- triage-escalation -->"))] | length' \
+	existing=$(gh api "repos/${repo_slug}/issues/${issue_num}/comments?per_page=100" --paginate --slurp 2>/dev/null |
+		jq -s 'def flat: if type == "array" then map(flat) | add // [] else [.] end; [flat[] | select((.body // "") | contains("<!-- triage-escalation -->"))] | length' \
 		2>/dev/null) || existing=""
 	if [[ "$existing" =~ ^[0-9]+$ && "$existing" -gt 0 ]]; then
 		echo "[pulse-wrapper] triage escalation comment already present on #${issue_num} in ${repo_slug} — skipping (idempotent)" >>"$LOGFILE"

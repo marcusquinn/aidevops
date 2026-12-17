@@ -1908,10 +1908,10 @@ _extract_merge_summary() {
 	local pr_number="$1"
 	local repo_slug="$2"
 
-	# Strategy 1: Look for explicit MERGE_SUMMARY tagged comment (richest content)
+	# Strategy 1: Look for explicit MERGE_SUMMARY tagged comment across all pages (GH#43141)
 	local summary
-	summary=$(gh api "repos/${repo_slug}/issues/${pr_number}/comments" \
-		--jq '[.[] | select(.body | test("<!-- MERGE_SUMMARY -->"))] | last | .body // empty' \
+	summary=$(gh api "repos/${repo_slug}/issues/${pr_number}/comments?per_page=100" --paginate --slurp 2>/dev/null |
+		jq -rs '[flatten[] | select((.body? // "") | test("<!-- MERGE_SUMMARY -->"))] | last | .body // empty' \
 		2>/dev/null) || summary=""
 
 	if [[ -n "$summary" ]]; then

@@ -1961,16 +1961,19 @@ check_terminal_blockers() {
 		return 2
 	fi
 
-	# Fetch the last N comments
-	local comments_json
-	comments_json=$(gh api "repos/${repo_slug}/issues/${issue_number}/comments" \
-		--jq "[ .[-${max_comments}:][] | {body: .body, created_at: .created_at, author_association: .author_association} ]" 2>/dev/null)
+	# Fetch the last N comments across all pages (GH#43141).
+	local raw_comments="" comments_json=""
+	local _tb_comments_api="repos/${repo_slug}/issues/${issue_number}/comments"
+	raw_comments=$(gh api "${_tb_comments_api}?per_page=100" --paginate --slurp 2>/dev/null)
 	local api_exit=$?
 
 	if [[ $api_exit -ne 0 ]]; then
 		echo "[pulse-wrapper] check_terminal_blockers: API error (exit=$api_exit) for #${issue_number} in ${repo_slug} — failing open" >>"$LOGFILE"
 		return 2
 	fi
+
+	comments_json=$(printf '%s' "$raw_comments" |
+		jq -s "[ flatten[-${max_comments}:][] | select(type == \"object\") | {body: .body, created_at: .created_at, author_association: .author_association} ]" 2>/dev/null) || comments_json="[]"
 
 	if [[ -z "$comments_json" || "$comments_json" == "[]" || "$comments_json" == "null" ]]; then
 		return 1
