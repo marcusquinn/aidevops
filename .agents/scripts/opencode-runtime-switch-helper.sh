@@ -25,6 +25,7 @@ MCP_MIGRATE_HELPER="${SCRIPT_DIR}/opencode_v2_mcp_migrate.py"
 CREDENTIAL_MIGRATE_HELPER="${SCRIPT_DIR}/opencode_v2_credential_migrate.py"
 HISTORY_MIGRATE_HELPER="${SCRIPT_DIR}/opencode_v2_history_migrate.py"
 REBOOT_TRIGGER_HELPER="${SCRIPT_DIR}/opencode_v2_reboot_trigger.py"
+FIREWALL_HELPER="${SCRIPT_DIR}/opencode_v2_firewall.py"
 SERVICE_CONFIG="${HOME}/.config/aidevops/opencode-service.json"
 WORK_DIR="${AIDEVOPS_WORK_DIR:-${HOME}/.aidevops/.agent-workspace/work}"
 CONFIG_DIR="${HOME}/.config/opencode"
@@ -90,6 +91,10 @@ Commands:
                           Opt-in one-shot login trigger (LaunchAgent / systemd
                           Type=oneshot) that runs \`opencode2 service start\` once
                           after login without supervising the daemon (GH#42892).
+  firewall <status|enable|disable> [--interface IF] [--port N] [--backend pf|nft|ufw] [--dry-run] [--yes] [--json]
+                          Opt-in host firewall helper restricting a 0.0.0.0
+                          opencode2 bind to loopback and the mesh interface
+                          (macOS pf anchor / Linux nftables or ufw, GH#43200).
   use-stable [--yes] [--dry-run]
                           Switch a global OpenCode 2 back to stable OpenCode 1.
                           Moves OpenCode 2 data folders to timestamped backups,
@@ -709,6 +714,43 @@ cmd_migrate_tabby_sessions() {
 	return $?
 }
 
+# GH#43200: opt-in host firewall helper for 0.0.0.0 opencode2 mesh binds.
+cmd_firewall() {
+	[[ -f "$FIREWALL_HELPER" ]] || {
+		printf 'Firewall helper not found: %s\n' "$FIREWALL_HELPER" >&2
+		return 1
+	}
+	command -v python3 >/dev/null 2>&1 || {
+		printf 'python3 is required for firewall.\n' >&2
+		return 1
+	}
+	local sub="${1:-status}"
+	[[ $# -gt 0 ]] && shift
+	case "$sub" in
+	status | enable | disable)
+		python3 "$FIREWALL_HELPER" "$sub" "$@"
+		return $?
+		;;
+	-h | --help | help)
+		python3 "$FIREWALL_HELPER" --help
+		return $?
+		;;
+	*)
+		printf 'Usage: aidevops opencode-runtime firewall <status|enable|disable> [--interface IF] [--port N] [--backend pf|nft|ufw] [--dry-run] [--yes] [--json]\n' >&2
+		return 1
+		;;
+	esac
+}
+
+_v2_firewall_status() {
+	[[ -f "$FIREWALL_HELPER" ]] || return 0
+	command -v python3 >/dev/null 2>&1 || return 0
+	local summary=""
+	summary=$(python3 "$FIREWALL_HELPER" status --summary 2>/dev/null || true)
+	[[ -n "$summary" ]] && printf '  Host firewall:   %s\n' "$summary"
+	return 0
+}
+
 # GH#42892: opt-in one-shot login trigger calling `opencode2 service start`.
 cmd_reboot_trigger() {
 	[[ -f "$REBOOT_TRIGGER_HELPER" ]] || {
@@ -783,6 +825,7 @@ cmd_status() {
 		_v2_provider_parity_status
 		_v2_mcp_parity_status
 		_v2_history_parity_status
+		_v2_firewall_status
 		_v2_reboot_trigger_status
 		_v2_upgrade_deferral_status
 	fi
@@ -1229,6 +1272,7 @@ main() {
 	migrate-credentials) cmd_migrate_credentials "$@" ;;
 	migrate-history) cmd_migrate_history "$@" ;;
 	migrate-tabby-sessions) cmd_migrate_tabby_sessions "$@" ;;
+	firewall) cmd_firewall "$@" ;;
 	reboot-trigger) cmd_reboot_trigger "$@" ;;
 	use-stable) cmd_use_stable "$@" ;;
 	help | -h | --help) _usage ;;
