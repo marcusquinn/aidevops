@@ -23,7 +23,8 @@ SCRIPTS_DIR = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location(
     "opencode_v2_firewall", SCRIPTS_DIR / "opencode_v2_firewall.py"
 )
-assert SPEC is not None and SPEC.loader is not None
+if SPEC is None or SPEC.loader is None:
+    raise RuntimeError("Failed to load opencode_v2_firewall.py module spec")
 fw_module = importlib.util.module_from_spec(SPEC)
 sys.modules["opencode_v2_firewall"] = fw_module
 SPEC.loader.exec_module(fw_module)
