@@ -1520,6 +1520,8 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19671 feat(cleanup): diagnose rapid disk space loss across operating systems with bounded read-only growth sampling #auto-dispatch #feat ref:GH#43103 pr:#43106 completed:2026-12-16
 
+- [ ] t19672 Keep OpenCode 2 sessions out of disposable worktrees and return them to the repo root after cleanup #bug ref:GH#43224
+
 ## In Progress
 
 

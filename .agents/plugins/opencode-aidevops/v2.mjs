@@ -41,6 +41,11 @@ import { applyImageSizeGuard } from "./quality-hooks-image.mjs";
 import { createQualityHooks } from "./quality-hooks.mjs";
 import { releasePreEditSessionOwnership } from "./pre-edit-check-process.mjs";
 import { createSessionContinuationGuard } from "./session-continuation-guard.mjs";
+import {
+  assertSessionMoveAllowed,
+  createSessionRootRecovery,
+  rewriteSessionMoveHint,
+} from "./session-move-guard.mjs";
 import { createV2SessionBusHooks, updateV2SessionTitle } from "./session-bus-v2.mjs";
 import { remoteBusContext } from "./session-bus-plugin.mjs";
 import { createSubmissionNotice } from "./v2-submission-notice.mjs";
@@ -514,11 +519,23 @@ export async function setupAidevopsV2(ctx) {
       editor.update("apply_patch", (definition) => adaptToolDefinition({ toolID: "apply_patch" }, definition));
     }));
 
+    // GH#43224: sessions stay at their launch directory; a root session whose
+    // linked worktree was removed returns to the canonical checkout.
+    const getSessionInfo = (sessionID) => ctx.session.get({ sessionID });
+    const sessionRootRecovery = createSessionRootRecovery({
+      getSession: getSessionInfo,
+      moveSession: (input) => ctx.session.move(input),
+      projectDirectory: worktree,
+      isHeadless,
+      log: qualityLog,
+    });
+
     await register(registrations, ctx.tool.hook("execute.before", async (event) => {
       void checkVersionDrift();
       const input = v1HookInput(event);
       const output = { args: event.input || {} };
       enforceConversationPathAccess(event.tool, output.args, conversation);
+      await assertSessionMoveAllowed(event, { getSession: getSessionInfo, fallbackDirectory: directory });
       permissionBroker.recordToolCall(input, output);
       await toolExecuteBefore(input, output);
       event.input = output.args;
@@ -529,6 +546,7 @@ export async function setupAidevopsV2(ctx) {
       // t18905: after the gates, so only tools that will run are published.
       sessionBus.toolBefore(event);
       providerAuth.cacheKeepalive.toolStarted(event.sessionID, event.id);
+      await sessionRootRecovery.toolBefore(event);
     }));
     await register(registrations, ctx.tool.hook("execute.after", async (event) => {
       providerAuth.cacheKeepalive.toolFinished(event.sessionID, event.id);
@@ -542,6 +560,7 @@ export async function setupAidevopsV2(ctx) {
       if (isWorkerRecoveryRead(event)) input.workerRecoveryRead = true;
       await toolExecuteAfter(input, output);
       if (event.status === "completed") applyLegacyToolOutput(event.result, output);
+      await sessionRootRecovery.toolAfter(event);
     }));
     await register(registrations, ctx.shell.hook("create.before", async (event) => {
       await shellEnvHook(v1HookInput(event), event);
@@ -555,6 +574,7 @@ export async function setupAidevopsV2(ctx) {
     });
     const notifySubmission = createSubmissionNotice(directory, isHeadless(), isRestrictedConversation(conversation));
     await register(registrations, ctx.session.hook("prompt", async (event) => {
+      await sessionRootRecovery.prompt(event);
       compactionReplay.recordPrompt(event);
       // t18888: after the verbatim record, deliver pending session-bus messages
       // with this turn (V2 has no synthetic user-message parts).
@@ -584,6 +604,7 @@ export async function setupAidevopsV2(ctx) {
         continuationGuard,
         qualityLog,
       });
+      rewriteSessionMoveHint(legacy.system);
       legacy.system.push("OpenCode 2: if TodoWrite is unavailable, keep a short numbered task list in your responses and update it as work progresses. The Code Mode catalogue is partial; find unlisted aidevops tools with search({ namespace: \"aidevops\" }) before concluding they are unavailable.");
       try {
         applyImageSizeGuard(legacy, qualityLog);

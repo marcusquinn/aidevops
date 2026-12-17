@@ -24,6 +24,7 @@ tools:
 - **Purpose**: Separate working directories per branch — no branch-switching conflicts
 - **Core principle**: A canonical repo (`~/Git/<repo>` for a configured personal owner or `~/Git/<owner>/<repo>` otherwise) ALWAYS stays on `main`. Create durable linked worktrees under `${AIDEVOPS_WORKTREE_BASE_DIR:-~/Git/_worktrees}`, not runtime temp dirs (details: `reference/repo-organization.md`). **Never `git checkout -b` in the main repo** — the next session inherits wrong state.
 - **Same-session default**: For the active objective, keep the current chat and target the linked path with file tools and Bash `workdir`; a new chat is only for explicit parallel work, unrelated context, or a verified ownership/permission block.
+- **Session root stays put**: never relocate the session into a linked worktree (cleanup deletes it after merge, and later work must start from the repository root). On OpenCode 2 the plugin blocks `session.move` into linked worktrees and returns a session whose worktree was removed to the canonical checkout (GH#43224).
 - **Preferred tool**: [Worktrunk](https://worktrunk.dev) (`brew install max-sixty/worktrunk/wt`) — full docs: `tools/git/worktrunk.md`
 - **Fallback**: `~/.aidevops/agents/scripts/worktree-helper.sh`
 
