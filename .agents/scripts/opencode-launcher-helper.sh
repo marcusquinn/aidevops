@@ -120,8 +120,9 @@ Usage: aidevops opencode-desktop [launch options]
        aidevops opencode-desktop install-shortcut [options]
        aidevops opencode-desktop status [options]
 
-Launch OpenCode Desktop with an aidevops-managed XDG_DATA_HOME so the Desktop
-app does not write to the shared ~/.local/share/opencode/opencode.db hot spot.
+OpenCode Desktop 2 uses the managed opencode2 service and its local sign-in.
+Quit an already running Desktop first. V1 and explicit data overrides keep
+their separate stores. Set AIDEVOPS_OPENCODE_DESKTOP_AUTO_CONNECT=0 to opt out.
 
 Launch options:
   --dir PATH             Working directory for Desktop (default: cwd; app bundle: HOME)
@@ -1395,11 +1396,26 @@ cmd_desktop_status() {
     else
         print_info "Desktop shortcut not installed: ${app_path}"
     fi
-    if detect_desktop_binary "${source_binary}" >/dev/null 2>&1; then
+    local desktop_binary=""
+    if desktop_binary=$(detect_desktop_binary "${source_binary}"); then
         print_success "OpenCode Desktop source app found"
+        if desktop_uses_v2_service "$desktop_binary"; then
+            print_info "Desktop 2: automatic local sign-in via opencode2 (quit Desktop, then open OpenCode AIDevOps)"
+        fi
     else
         print_info "OpenCode Desktop source app not found"
     fi
+    return 0
+}
+
+desktop_uses_v2_service() {
+    local binary="$1"
+    local plist="${binary%/MacOS/*}/Info.plist"
+    local root="${AIDEVOPS_OPENCODE_V2_ROOT:-$HOME/.aidevops/runtimes/opencode-v2}"
+    [[ "${AIDEVOPS_OPENCODE_DESKTOP_AUTO_CONNECT:-1}" == 1 && -x "$binary" && -f "$plist" ]] || return 1
+    [[ -x "$root/runtime/node_modules/.bin/opencode2" && "$(resolve_opencode_tui_profile)" == v2 ]] || return 1
+    [[ "$(plutil -extract CFBundleIdentifier raw -o - "$plist" 2>/dev/null)" == ai.opencode.desktop ]] || return 1
+    [[ "$(plutil -extract CFBundleShortVersionString raw -o - "$plist" 2>/dev/null)" == 2.* ]] || return 1
     return 0
 }
 
@@ -1438,6 +1454,35 @@ execute_desktop_launch() {
     export AIDEVOPS_OPENCODE_ISOLATED_DB=1
     exec "${desktop_binary}" "$@"
     return 1
+}
+
+launch_desktop_client() {
+    local desktop_binary="$1" launch_dir="$2" launch_dir_set="$3" dry_run="$4"
+    local connect_managed="$5" session_id="$6" data_dir="$7"
+    shift 7
+    # Official Desktop 2 uses the Rune client. Explicit storage/connection
+    # choices retain the original V1 path. Reject endpoint overrides in Rune.
+    if ((connect_managed == 0)) && [[ -z "$session_id$data_dir" ]] && desktop_uses_v2_service "$desktop_binary"; then
+        local -a native_args=(launch --native-service-file --source-binary "$desktop_binary" --dir "$launch_dir")
+        if ((dry_run == 1)); then native_args+=(--dry-run); fi
+        exec "${SCRIPT_DIR}/opencode-rune-launcher.sh" "${native_args[@]}" -- "$@"
+        return 1
+    fi
+    if ((connect_managed == 1)); then
+        ((launch_dir_set == 1)) || { print_error "--connect-managed requires an explicit --dir"; return 1; }
+        local connection_link=""
+        local -a connection_args=(desktop-link --desktop-binary "${desktop_binary}" --dir "${launch_dir}")
+        if ((dry_run == 1)); then connection_args+=(--dry-run); fi
+        connection_link=$(python3 "${SCRIPT_DIR}/opencode-service-helper.py" "${connection_args[@]}") || return 1
+        set -- "$@" "$connection_link"
+    fi
+    if [[ -z "${data_dir}" ]]; then
+        local project=""
+        if ((launch_dir_set == 1)); then project="$launch_dir"; fi
+        data_dir=$(build_desktop_data_dir "$session_id" "$project") || return 1
+    fi
+    execute_desktop_launch "$dry_run" "$launch_dir" "$data_dir" "$desktop_binary" "$@" || return 1
+    return 0
 }
 
 cmd_desktop_launch() {
@@ -1518,27 +1563,9 @@ cmd_desktop_launch() {
     fi
     validate_launch_directory "${launch_dir}" || return 1
 
-    if ((connect_managed == 1)); then
-        ((launch_dir_set == 1)) || { print_error "--connect-managed requires an explicit --dir"; return 1; }
-        local connection_link=""
-        local -a connection_args=(desktop-link --desktop-binary "${desktop_binary}" --dir "${launch_dir}")
-        if ((dry_run == 1)); then
-            connection_args+=(--dry-run)
-        fi
-        connection_link=$(python3 "${SCRIPT_DIR}/opencode-service-helper.py" "${connection_args[@]}") || return 1
-        desktop_args+=("${connection_link}")
-    fi
-
-    if [[ -z "${data_dir}" ]]; then
-        if ((launch_dir_set == 1)); then
-            data_dir=$(build_desktop_data_dir "${session_id}" "${launch_dir}")
-        else
-            data_dir=$(build_desktop_data_dir "${session_id}" "")
-        fi
-    fi
-
-    execute_desktop_launch "${dry_run}" "${launch_dir}" "${data_dir}" "${desktop_binary}" "${desktop_args[@]}"
-    return $?
+    launch_desktop_client "$desktop_binary" "$launch_dir" "$launch_dir_set" "$dry_run" \
+        "$connect_managed" "$session_id" "$data_dir" ${desktop_args[@]+"${desktop_args[@]}"} || return 1
+    return 0
 }
 
 cmd_desktop() {

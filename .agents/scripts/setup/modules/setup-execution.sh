@@ -188,6 +188,11 @@ _setup_ensure_opencode_db_schedulers() {
 	return 0
 }
 
+_setup_refresh_opencode_shortcut() {
+	_time_step "setup_opencode_desktop_launcher" setup_opencode_desktop_launcher
+	return 0
+}
+
 # GH#41001: every agent deploy activates a new runtime bundle that lacks the
 # private primary-agent symlinks until this runs; generated OpenCode config that
 # references a missing prompt file stops OpenCode starting in every repository.
@@ -259,6 +264,7 @@ _setup_run_ai_session_incremental() {
 		print_success "AI-session setup: deployed SHA already matches current checkout"
 		_setup_retry_pending_agent_sources_sync || return $?
 		_setup_ensure_opencode_db_schedulers
+		_setup_refresh_opencode_shortcut
 		_time_step "$SETUP_STAGE_TABBY" setup_tabby
 		_setup_ai_session_verify_deploy "$current_sha" || return $?
 		return 0
@@ -307,6 +313,7 @@ _setup_run_ai_session_incremental() {
 	fi
 	# After agent deploy so the schedulers point at the freshly deployed helpers.
 	_setup_ensure_opencode_db_schedulers
+	_setup_refresh_opencode_shortcut
 
 	_time_step "$SETUP_STAGE_TABBY" setup_tabby
 	_setup_ai_session_verify_deploy "$current_sha" || return $?
@@ -332,7 +339,7 @@ _setup_run_scoped_stage() {
 	"$SETUP_STAGE_OPENCODE")
 		_time_step "$SETUP_STAGE_OPENCODE" setup_opencode_runtimes
 		_time_step "$SETUP_STAGE_OPENCODE_SERVICE" setup_opencode_service
-		_time_step "setup_opencode_desktop_launcher" setup_opencode_desktop_launcher
+		_setup_refresh_opencode_shortcut
 		;;
 	"$SETUP_STAGE_AGENTS")
 		_time_step "$SETUP_STAGE_AGENTS" deploy_aidevops_agents || return $?
@@ -537,7 +544,7 @@ _setup_run_non_interactive() {
 	_time_step "reconcile_buzz_desktop_compatibility" reconcile_buzz_desktop_compatibility
 	_time_step "_setup_install_pulse_plist_early" _setup_install_pulse_plist_early
 	_time_step "$SETUP_STAGE_HOTFIX_CONFIG" _deploy_hotfix_config
-	_time_step "setup_opencode_desktop_launcher" setup_opencode_desktop_launcher
+	_setup_refresh_opencode_shortcut
 	_time_step "sync_agent_sources" sync_agent_sources
 	_time_step "install_aidevops_cli" install_aidevops_cli || print_warning "aidevops CLI installation encountered issues; continuing configuration reconciliation"
 	_time_step "setup_source_access_broker" setup_source_access_broker_nonfatal

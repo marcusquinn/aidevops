@@ -41,12 +41,10 @@ readonly OPENCODE_PIN_LAST_CANARY_DATE="2026-11-17"
 readonly OPENCODE_PIN_LAST_CANARY_RESULT="pass:1.19.6"
 readonly OPENCODE_PIN_REVIEW_DEADLINE="2026-11-24"
 readonly OPENCODE_PLUGIN_TESTED_VERSION="1.19.6"
-# GH#42225: V2 promoted 2.4.6 from 2.4.3 (GH#41022: 2.4.3 from 2.4.1; GH#40199: 2.4.1 from 2.3.0) after isolated Linux-headless
-# baseline and candidate probes passed, including execute and plugin health checks.
-# Native diff 2.4.3 -> 2.4.6: no native tool changes; plugin tools unaffected.
-# V2 exposes plugin tools through execute; plugin packages remain unchanged.
-readonly OPENCODE_V2_PINNED_VERSION="2.4.6"
-readonly OPENCODE_V2_PLUGIN_TESTED_VERSION="2.4.6"
+# Workers use the managed V2 binary, including an operator rollback. The
+# last canary is a comparison baseline, not an installation ceiling.
+readonly OPENCODE_V2_PINNED_VERSION="latest"
+readonly OPENCODE_V2_PLUGIN_TESTED_VERSION="2.5.1"
 
 aidevops_opencode_profile_id() {
 	local requested="${AIDEVOPS_OPENCODE_PROFILE:-}"
@@ -73,7 +71,8 @@ aidevops_opencode_profile_value() {
 		v2:binary) printf 'opencode2\n' ;;
 		v2:pluginEntry) printf 'v2.mjs\n' ;;
 		v2:pluginConfigTarget) printf 'v2-plugin\n' ;;
-		v2:headlessPin | v2:testedVersion) printf '%s\n' "$OPENCODE_V2_PINNED_VERSION" ;;
+		v2:headlessPin) printf '%s\n' "$OPENCODE_V2_PINNED_VERSION" ;;
+		v2:testedVersion) printf '%s\n' "$OPENCODE_V2_PLUGIN_TESTED_VERSION" ;;
 		v2:introducedDate) printf '2026-09-15\n' ;;
 		v2:pinReason) printf 'Initial OpenCode V2 compatibility qualification\n' ;;
 		v2:pinPlatform) printf 'Linux\n' ;;

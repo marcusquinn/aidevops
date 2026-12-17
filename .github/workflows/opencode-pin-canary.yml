@@ -97,6 +97,9 @@ jobs:
           status=$(command head -n 60 pin-status.txt) || status="status artifact unavailable"
           result=$(command head -n 60 canary-result.txt) || result="canary artifact unavailable"
           guidance='Investigate missing plugin tools and compare the native tool diff. Retain the current fail-closed pin after failed or inconclusive results; only after a passing rerun advance the profile tested version, pin, dates and result together. Change the plugin package files only when necessary.'
+          if [[ "$PROFILE" == v2 ]]; then
+            guidance='Keep headlessPin at latest. Investigate missing plugin tools and the native tool diff. Only after a passing rerun advance the V2 diagnostic testedVersion, dates and result. Do not gate updates or restore a numeric worker pin.'
+          fi
           scope=$(printf '%s\n' '### Files Scope' '' \
             '- .agents/scripts/opencode-pin-canary.sh' \
             '- .agents/configs/opencode-runtime-profiles.json' \

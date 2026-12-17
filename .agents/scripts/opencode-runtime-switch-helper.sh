@@ -67,7 +67,10 @@ _usage() {
 Usage: aidevops opencode-runtime <command>
 
 Commands:
-  status                  Show the global opencode version, profile and installer
+  status                  Show global and isolated versions, staging and rollback
+  update                  Stage latest stable V2 and activate when safe
+  rollback                Restore the previous V2 package offline and hold it
+  resume                  Clear the rollback hold and follow stable V2 again
   migrate-tabby [--dry-run] [--tabby-config PATH]
                           Detect and migrate user-customised Tabby profiles that
                           still launch V1 opencode to the V2-aware launcher.
@@ -1266,7 +1269,13 @@ main() {
 	local command="${1:-status}"
 	[[ $# -gt 0 ]] && shift
 	case "$command" in
-	status) cmd_status ;;
+	status)
+		cmd_status
+		if [[ -d "${AIDEVOPS_OPENCODE_V2_ROOT:-$HOME/.aidevops/runtimes/opencode-v2}" ]]; then
+			python3 "$SCRIPT_DIR/opencode_v2_channel.py" status
+		fi
+		;;
+	update | rollback | resume) python3 "$SCRIPT_DIR/opencode_v2_channel.py" "$command" ;;
 	migrate-tabby) cmd_migrate_tabby "$@" ;;
 	migrate-mcp) cmd_migrate_mcp "$@" ;;
 	migrate-credentials) cmd_migrate_credentials "$@" ;;

@@ -32,11 +32,22 @@ Check current state: `aidevops auto-update status` shows a `Linger: yes|no` row 
 
 **Skill refresh**: 24h-gated via `skill-update-helper.sh --auto-update --quiet`. Disable: `AIDEVOPS_SKILL_AUTO_UPDATE=false`. Frequency: `AIDEVOPS_SKILL_FRESHNESS_HOURS=<hours>` (default: 24).
 
+**OpenCode 2**: [Stable channel, staging and offline rollback](#opencode-2-stable-channel).
+
 **Upstream watch**: `upstream-watch-helper.sh check` — monitors external repos for new releases. Config: `.agents/configs/upstream-watch.json`. State: `~/.aidevops/cache/upstream-watch-state.json`. Commands: `status`, `check`, `ack <slug>`.
 
 GitHub entries monitor releases and commits by default. Use `upstream-watch-helper.sh add <owner/repo> --releases-only` or set `watch_mode` to `releases` for fast-moving inspiration repos where commit-level alerts would create noise. Optional committed `baseline_release` and `baseline_commit` values seed missing local state at the last reviewed version; later acknowledgements remain in the local state file.
 
 **Update behavior**: Shared agents overwritten on update. Only `custom/` and `draft/` preserved.
+
+### OpenCode 2 stable channel
+
+Each scheduled freshness pass checks the isolated V2 runtime against stable npm `latest`, even without a framework update. `updates.tool_auto_update=false` disables this periodic check. Interactive and headless V2 use the same managed package. Resolve an exact version before installing; never automatically downgrade, cross a major version or follow a prerelease. The Linux canary compares against `testedVersion` for diagnostics, not permission to update. Only introduce a scoped lag policy for repeated, measured regressions that cannot be addressed by fixing the integration or rolling back the affected installation.
+
+- `aidevops opencode-runtime status` shows installed, staged and previous packages.
+- `aidevops opencode-runtime update` checks immediately. A package can be staged while people work. Scheduled checks reuse it when the service can safely restart. To activate manually, use a terminal outside that service.
+- `aidevops opencode-runtime rollback` switches to the previous local package without npm and holds it across automatic checks. `aidevops opencode-runtime resume` clears the hold and follows stable again. Neither command restores old data.
+- Minor transitions back up SQLite under `data/opencode/backups` in the V2 runtime root. If a downgrade cannot read migrated data, preserve the current database and resume the newer package rather than overwriting recent work.
 
 ## Related
 

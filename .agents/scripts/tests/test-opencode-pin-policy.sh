@@ -92,7 +92,7 @@ IFS=$'\t' read -r pin tested canary result deadline < <(
 	jq -er '.profiles.v2 | [.headlessPin, .testedVersion, .lastCanaryDate, .lastCanaryResult, .reviewDeadline] | @tsv' \
 		"$REPO_ROOT/.agents/configs/opencode-runtime-profiles.json"
 )
-[[ "$pin" =~ ^2\.[0-9]+\.[0-9]+$ && "$tested" == "$pin" && "$result" == "pass:$pin" &&
+[[ "$pin" == latest && "$tested" =~ ^2\.[0-9]+\.[0-9]+$ && "$result" == "pass:$tested" &&
 	"$status" == *"profile=v2"* && "$status" == *"pinned=$pin"* && "$status" == *"registry-latest="* &&
 	"$status" == *"plugin-tested=$tested"* &&
 	"$status" == *"last-canary=$canary ($result) review-deadline=$deadline"* ]] || {

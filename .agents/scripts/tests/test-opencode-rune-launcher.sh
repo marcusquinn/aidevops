@@ -73,6 +73,13 @@ test_autostart_and_env() {
 	if [[ -f "${fx}/start.log" ]]; then _pass "missing service.json triggers opencode2 service start"; else _fail "service start not invoked"; fi
 	if [[ "$out" == *"URL=http://127.0.0.1:4567 PW=${CANARY} "* ]]; then _pass "Rune receives URL and password in env"; else _fail "env missing: ${out}"; fi
 	if [[ "$out" == *"ARGS=--flag one"* && "$out" != *"ARGS="*"${CANARY}"* ]]; then _pass "password not in argv, passthrough args kept"; else _fail "argv check: ${out}"; fi
+	OPENCODE_SERVER_PASSWORD="$CANARY" run_launcher "$fx" launch --native-service-file --dir "$fx" >/dev/null 2>&1
+	out=$(<"${fx}/rune.out")
+	if [[ "$out" == *"URL=http://127.0.0.1:4567 PW= ARGS="* && "$out" != *"$CANARY"* ]]; then
+		_pass "Desktop 2 receives the loopback URL but no password in argv or environment"
+	else
+		_fail "Desktop native credential lookup was not isolated"
+	fi
 	return 0
 }
 

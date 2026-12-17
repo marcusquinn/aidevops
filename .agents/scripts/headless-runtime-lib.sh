@@ -1976,7 +1976,7 @@ _clear_stale_opencode_pin_repair_lock() {
 _enforce_opencode_version_pin() {
 	local pin="${OPENCODE_PINNED_VERSION:-}"
 	if _headless_opencode_profile_is_v2; then
-		pin="${OPENCODE_V2_PINNED_VERSION:-2.0.3}"
+		pin="${OPENCODE_V2_PINNED_VERSION:-latest}"
 	fi
 	# No pin or pin is "latest" -> nothing to enforce
 	if [[ -z "$pin" || "$pin" == "latest" ]]; then

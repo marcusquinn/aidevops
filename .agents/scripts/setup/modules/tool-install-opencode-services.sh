@@ -55,6 +55,7 @@ setup_opencode_desktop_launcher() {
 	case "$install_rc" in
 	0)
 		print_success "OpenCode AIDevOps Desktop app installed in ~/Applications"
+		print_info "For Desktop 2 local sign-in, quit Desktop and open OpenCode AIDevOps. Check: aidevops opencode-desktop status"
 		;;
 	3)
 		# OpenCode Desktop is optional; do not warn on systems that only use the CLI.
