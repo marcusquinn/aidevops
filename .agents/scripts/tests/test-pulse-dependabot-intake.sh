@@ -742,6 +742,48 @@ test_preserves_hold_without_worker_solution_attribution() {
 	return 0
 }
 
+test_unattributed_completed_intake_closes_superseded_source() {
+	local route_rc=0
+
+	rm -f "${TEST_ROOT}/create-args" "${TEST_ROOT}/pr-close-args"
+	OPEN_ISSUES_JSON="[]"
+	CLOSED_ISSUES_JSON='[{"number":42,"body":"<!-- aidevops:dependabot-pr-intake repo=owner/repo pr=30038 -->\n<!-- aidevops:dependabot-intake-head head=head-current -->","labels":[{"name":"origin:worker"},{"name":"status:done"}]}]'
+	AUTHENTIC=1
+	PR_LABELS=""
+	PR_FINAL_JSON='{"state":"OPEN","headRefOid":"head-current","baseRefOid":"base-current","baseRefName":"main","labels":[]}'
+	BASE_TREE_JSON='{"truncated":false,"tree":[{"path":"package.json","type":"blob","mode":"100644","sha":"manifest-updated"},{"path":"bun.lock","type":"blob","mode":"100644","sha":"lock-updated"}]}'
+	SUPERSEDING_PR="99"
+	_pulse_route_dependabot_pr_to_worker_issue "30038" "owner/repo" "app/dependabot" "head-current" "policy-ineligible" || route_rc=$?
+	[[ "$route_rc" -eq 4 ]] || return 1
+	[[ ! -e "${TEST_ROOT}/create-args" ]] || return 1
+	[[ -f "${TEST_ROOT}/pr-close-args" ]] || return 1
+	printf 'PASS unattributed status:done intake with verified merged closer closes superseded source (GH#43221)\n'
+	CLOSED_ISSUES_JSON="[]"
+	SUPERSEDING_PR=""
+	return 0
+}
+
+test_unattributed_completed_intake_mismatch_does_not_duplicate() {
+	local route_rc=0
+
+	rm -f "${TEST_ROOT}/create-args" "${TEST_ROOT}/pr-close-args"
+	OPEN_ISSUES_JSON="[]"
+	CLOSED_ISSUES_JSON='[{"number":42,"body":"<!-- aidevops:dependabot-pr-intake repo=owner/repo pr=30038 -->\n<!-- aidevops:dependabot-intake-head head=head-current -->","labels":[{"name":"origin:worker"},{"name":"status:done"}]}]'
+	AUTHENTIC=1
+	PR_LABELS=""
+	PR_FINAL_JSON='{"state":"OPEN","headRefOid":"head-current","baseRefOid":"base-current","baseRefName":"main","labels":[]}'
+	BASE_TREE_JSON='{"truncated":false,"tree":[{"path":"package.json","type":"blob","mode":"100644","sha":"manifest-updated"},{"path":"bun.lock","type":"blob","mode":"100644","sha":"lock-sibling-updated"}]}'
+	SUPERSEDING_PR="99"
+	_pulse_route_dependabot_pr_to_worker_issue "30038" "owner/repo" "app/dependabot" "head-current" "policy-ineligible" || route_rc=$?
+	[[ "$route_rc" -eq 6 ]] || return 1
+	[[ ! -e "${TEST_ROOT}/create-args" && ! -e "${TEST_ROOT}/pr-close-args" ]] || return 1
+	printf 'PASS unattributed status:done intake on same head does not create duplicate on base mismatch (GH#43221)\n'
+	BASE_TREE_JSON='{"truncated":false,"tree":[{"path":"package.json","type":"blob","mode":"100644","sha":"manifest-updated"},{"path":"bun.lock","type":"blob","mode":"100644","sha":"lock-updated"}]}'
+	CLOSED_ISSUES_JSON="[]"
+	SUPERSEDING_PR=""
+	return 0
+}
+
 test_preserves_hold_when_source_head_drifted() {
 	local route_rc=0
 
@@ -951,6 +993,8 @@ main() {
 	test_unavailable_completion_lookup_does_not_duplicate
 	test_preserves_hold_when_terminal_issue_has_no_merged_replacement
 	test_preserves_hold_without_worker_solution_attribution
+	test_unattributed_completed_intake_closes_superseded_source
+	test_unattributed_completed_intake_mismatch_does_not_duplicate
 	test_preserves_hold_when_source_head_drifted
 	test_preserves_source_when_base_drifts_after_coverage
 	test_dry_run_reports_supersession_without_close
