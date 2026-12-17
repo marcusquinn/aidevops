@@ -8,14 +8,17 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
-  readdirSync,
   realpathSync,
   renameSync,
   rmSync,
-  writeFileSync,
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { assertLocalOnlyMcp } from "./local-only-policy.mjs";
+import {
+  collectStaleWorkspaces,
+  discardUnmarkedWorkspace,
+  adoptUnmarkedWorkspace,
+} from "./mcp-workspace-recovery.mjs";
 import { resolveMcpActivationAgent } from "./user-mcp-on-demand.mjs";
 
 export { enforceManagedMcpArtifactPath } from "./mcp-artifact-path.mjs";
@@ -189,36 +192,6 @@ function validateOwnedWorkspace(workspace) {
   );
 }
 
-const TOOL_GENERATED_ENTRY = ".playwright-mcp";
-const STALE_WORKSPACE_MS = 3 * 24 * 60 * 60 * 1000;
-
-function hasOnlyToolGeneratedEntries(directory) {
-  return readdirSync(directory).every((entry) => {
-    if (entry !== TOOL_GENERATED_ENTRY) return false;
-    const stats = lstatSync(join(directory, entry));
-    return stats.isDirectory() && !stats.isSymbolicLink();
-  });
-}
-
-/** GH#43192: best-effort removal of old sibling session workspaces. */
-function collectStaleWorkspaces(workspace) {
-  try {
-    const parent = dirname(workspace.directory);
-    const self = basename(workspace.directory);
-    if (basename(parent) !== "playwright") return;
-    for (const entry of readdirSync(parent)) {
-      if (!entry.startsWith("session-") || entry === self) continue;
-      const candidate = join(parent, entry);
-      try {
-        const stats = lstatSync(candidate);
-        if (!stats.isDirectory() || stats.isSymbolicLink()) continue;
-        if (Date.now() - stats.mtimeMs < STALE_WORKSPACE_MS) continue;
-        rmSync(candidate, { recursive: true, force: true });
-      } catch { /* best effort */ }
-    }
-  } catch { /* best effort */ }
-}
-
 function prepareManagedWorkspace(workspace) {
   let newlyOwned = false;
   validateWorkspaceBoundary(workspace);
@@ -235,16 +208,7 @@ function prepareManagedWorkspace(workspace) {
   }
   validateWorkspaceBoundary(workspace);
   chmodSync(workspace.directory, 0o700);
-  if (!existsSync(workspace.markerPath)) {
-    // GH#43192: a workspace left by a failed disconnect holds only tool logs.
-    // The directory name is unique to this session, so adopt it when so.
-    assert(
-      hasOnlyToolGeneratedEntries(workspace.directory),
-      "managed MCP workspace is non-empty without an ownership marker",
-    );
-    writeFileSync(workspace.markerPath, workspace.markerToken, { flag: "wx", mode: 0o600 });
-    newlyOwned = true;
-  }
+  newlyOwned = adoptUnmarkedWorkspace(workspace) || newlyOwned;
   validateOwnedWorkspace(workspace);
   return newlyOwned;
 }
@@ -252,14 +216,8 @@ function prepareManagedWorkspace(workspace) {
 function cleanupManagedWorkspace(workspace) {
   if (!existsSync(workspace.directory)) return;
   validateWorkspaceBoundary(workspace);
-  if (!existsSync(workspace.markerPath)) {
-    // GH#43192: idempotent cleanup; only tool-generated logs may be discarded.
-    const stats = lstatSync(workspace.directory);
-    if (stats.isDirectory() && !stats.isSymbolicLink() && hasOnlyToolGeneratedEntries(workspace.directory)) {
-      rmSync(workspace.directory, { recursive: true, force: true });
-    }
-    return;
-  }
+  // GH#43192: idempotent cleanup when the ownership marker is already gone.
+  if (discardUnmarkedWorkspace(workspace)) return;
   validateOwnedWorkspace(workspace);
   const physicalWorkspace = realpathSync(workspace.directory);
   const physicalTempRoot = projectedPhysicalPath(workspace.tempRoot);
