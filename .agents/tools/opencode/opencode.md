@@ -293,6 +293,9 @@ the running service and interrupts live sessions.
   `~/.aidevops/runtimes/opencode-v2/state/opencode/service.json`; never paste
   into chat). Full walkthrough (mesh ACLs, version skew, LAN firewall timeouts,
   and stray raw-binary recovery): `tools/opencode/opencode-v2-remote.md`.
+- **Host firewall (`0.0.0.0` mesh binds)**: preview and apply opt-in loopback +
+  mesh-only rules with `aidevops opencode-runtime firewall enable|status|disable --dry-run`
+  (`sudo` required to apply; macOS `pf` fenced anchor / Linux `nftables` or `ufw`).
 - **Reboot recovery**: `aidevops opencode-runtime reboot-trigger enable|status|disable`
   (`--dry-run`, `--now`) installs a one-shot login trigger (`anomalyco/opencode#65544`).
 

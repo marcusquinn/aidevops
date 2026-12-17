@@ -25,8 +25,19 @@ stops the running service and interrupts live sessions.
   run loopback-only `migrate-*` or `opencode-rune` helpers, temporarily run
   `opencode2 service unset hostname && opencode2 service start`, then restore
   the mesh hostname and run `opencode2 service start` again), or bind `0.0.0.0`
-  with host firewall rules restricting the port to the mesh interface (without
-  a firewall, `0.0.0.0` exposes plain HTTP + Basic auth on all interfaces).
+  with host firewall rules restricting the port to loopback and the mesh
+  interface (without a firewall, `0.0.0.0` exposes plain HTTP + Basic auth on
+  all interfaces). Use the opt-in dry-run-first helper to preview and manage
+  those rules (macOS `pf` fenced anchor or Linux `nftables`/`ufw`; requires
+  `sudo` to apply):
+
+  ```bash
+  aidevops opencode-runtime firewall enable --dry-run
+  sudo aidevops opencode-runtime firewall enable
+  aidevops opencode-runtime firewall status
+  sudo aidevops opencode-runtime firewall disable
+  ```
+
   Mesh ACLs must allow the phone or remote desktop peer/group to reach the host
   peer/group on TCP `<port>` (default `4097`; in NetBird, when the default
   All-to-All policy is disabled, add a client-group to host-group rule for
