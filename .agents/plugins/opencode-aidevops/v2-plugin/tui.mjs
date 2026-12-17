@@ -4,7 +4,7 @@
 // OpenCode V2 TUI entrypoint. V2 server plugins run inside the tty-less
 // `opencode serve --service` process, so the V1 /dev/tty title writer cannot
 // reach the terminal. The TUI process owns the renderer, so the status-dot
-// terminal title (⚪ busy, 🟡 permission, 🟢 idle) is rendered here instead.
+// terminal title (⚪ busy, 🟡 permission/question, 🟢 idle) is rendered here instead.
 // For the same reason, Tabby session-recovery markers are written from here.
 
 import { homedir } from "node:os";
@@ -80,11 +80,14 @@ function sessionFamily(data, sessionID) {
 export function resolveSessionTitleStatus(data, sessionID) {
   if (!data?.session || !sessionID) return "";
   const { ids } = sessionFamily(data, sessionID);
-  const awaitingPermission = ids.some((id) => {
-    const pending = safeCall(() => data.session.permission.list(id), []);
-    return Array.isArray(pending) && pending.length > 0;
-  });
-  if (awaitingPermission) return "permission";
+  // V2 question prompts are pending forms, not permissions; both await the user.
+  const hasPending = (list) => Array.isArray(list) && list.length > 0;
+  const awaitingUser = ids.some(
+    (id) =>
+      hasPending(safeCall(() => data.session.permission.list(id), [])) ||
+      hasPending(safeCall(() => data.session.form.list(id), [])),
+  );
+  if (awaitingUser) return "permission";
   const running = ids.some((id) => safeCall(() => data.session.status(id), "idle") === "running");
   return running ? "busy" : "idle";
 }

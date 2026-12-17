@@ -451,3 +451,46 @@ test("re-targeting preserves subagent isolation and superseded-root status guard
 
   assert.deepEqual(statuses, ["idle", "busy", "idle", "busy", "idle"]);
 });
+
+test("question prompts show awaiting-input status and settle on reply or reject (GH#43187)", async () => {
+  const statuses = [];
+  const handler = createSessionTitleStatusHandler({
+    isHeadless: () => false,
+    isEnabled: () => true,
+    setTerminalTitleStatus: (status) => statuses.push(status),
+  });
+
+  await handler(event("session.created", { info: { id: "root-q", title: "Question" } }));
+  await handler(event("session.created", { info: { id: "child-q", parentID: "root-q", title: "Child" } }));
+  await handler(event("session.status", { sessionID: "root-q", status: { type: "busy" } }));
+  await handler(event("question.asked", { id: "que_child", sessionID: "child-q" }));
+  await handler(event("question.asked", { id: "que_1", sessionID: "root-q" }));
+  await handler(event("session.status", { sessionID: "root-q", status: { type: "idle" } }));
+  await handler(event("question.replied", { requestID: "que_1", sessionID: "root-q", answers: [["yes"]] }));
+  await handler(event("question.asked", { id: "que_2", sessionID: "root-q" }));
+  await handler(event("question.rejected", { requestID: "que_2", sessionID: "root-q" }));
+  await handler(event("session.idle", { sessionID: "root-q" }));
+
+  // Concurrent permission and question requests stay in permission until both settle,
+  // even if their raw request IDs match.
+  await handler(event("permission.asked", { id: "shared-id", sessionID: "root-q" }));
+  await handler(event("question.asked", { id: "shared-id", sessionID: "root-q" }));
+  await handler(event("question.replied", { requestID: "shared-id", sessionID: "root-q", answers: [["ok"]] }));
+  await handler(event("session.idle", { sessionID: "root-q" }));
+  await handler(event("permission.replied", { requestID: "shared-id", sessionID: "root-q", reply: "once" }));
+  await handler(event("session.idle", { sessionID: "root-q" }));
+
+  assert.deepEqual(statuses, [
+    "idle",
+    "busy",
+    "permission",
+    "busy",
+    "permission",
+    "busy",
+    "idle",
+    "permission",
+    "permission",
+    "busy",
+    "idle",
+  ]);
+});
