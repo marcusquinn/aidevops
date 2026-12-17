@@ -1059,6 +1059,139 @@ else
 	_fail "GH#43212 V2 auto-archive / sweep assertions failed"
 fi
 
+# GH#43214: OpenCode V2 supports --private-workload and translates --pure into
+# OPENCODE_PURE=1 + OPENCODE_DISABLE_DEFAULT_PLUGINS=1 + --standalone (stripping
+# --pure from opencode2 argv) while validating pinned V2 profiles fail-closed.
+GH43214_DIR="${SANDBOX}/gh43214-private-v2"
+mkdir -p "${GH43214_DIR}/.opencode/plugins"
+chmod 700 "$GH43214_DIR" "${GH43214_DIR}/.opencode" "${GH43214_DIR}/.opencode/plugins"
+GH43214_SHA=$(
+	python3 - "$GH43214_DIR" <<'PY'
+import hashlib, json, os, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+denied = [
+    "bash", "edit", "external_directory", "glob", "grep", "list", "lsp",
+    "question", "read", "skill", "task", "todowrite", "webfetch", "websearch",
+]
+perms = [{"permission": "*", "action": "deny"}]
+perms += [{"permission": name, "action": "deny"} for name in denied]
+perms += [{"permission": "provisional_fetch", "action": "allow"}, {"permission": "provisional_submit", "action": "allow"}]
+cfg = {
+    "$schema": "https://opencode.ai/config.json",
+    "autoupdate": False,
+    "default_agent": "provisional-adjudicator",
+    "enabled_providers": ["openai"],
+    "formatter": False,
+    "instructions": ["instructions.md"],
+    "lsp": False,
+    "model": "openai/gpt-5.6-sol",
+    "plugins": [],
+    "share": "disabled",
+    "snapshot": False,
+    "agents": {
+        "provisional-adjudicator": {
+            "description": "Adjudicates one protected award batch through fixed, capability-restricted tools.",
+            "mode": "primary",
+            "model": "openai/gpt-5.6-sol",
+            "permissions": perms,
+            "steps": 12,
+        }
+    },
+}
+files = {
+    ".opencode/opencode.json": json.dumps(cfg, indent=2) + "\n",
+    ".opencode/plugins/provisional_tools.mjs": "export default { id: 'provisional-tools', async setup() {} };\n",
+    "instructions.md": "Private instructions.\n",
+    "jobs.jsonl": "{\"id\":\"job-1\"}\n",
+    "fetch-audit.jsonl": "",
+    "results.pending.jsonl": "",
+}
+for rel, content in files.items():
+    p = root / rel
+    p.write_text(content, encoding="utf-8")
+    os.chmod(p, 0o600)
+digest = hashlib.sha256()
+for rel in (".opencode/opencode.json", ".opencode/plugins/provisional_tools.mjs", "instructions.md", "jobs.jsonl"):
+    data = (root / rel).read_bytes()
+    digest.update(rel.encode("utf-8") + b"\0" + str(len(data)).encode("ascii") + b"\0" + data)
+print(digest.hexdigest())
+PY
+)
+
+gh43214_res=$(bash -c '
+	set -euo pipefail
+	export AIDEVOPS_OPENCODE_PROFILE="v2"
+	export AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST="openai"
+	source "'"${SCRIPTS_DIR}"'/headless-runtime-helper.sh" >/dev/null
+	_headless_opencode_profile_is_v2() { return 0; }
+
+	# 1. Arg validation accepts --pure and --standalone on V2, rejects --print-logs
+	private_workload=1 role="triage"
+	session_key="private-0123456789abcdef0123456789abcdef"
+	title="Private workload" prompt="$PRIVATE_WORKLOAD_PROMPT" prompt_file=""
+	model_override="openai/gpt-5.6-sol" agent_name="provisional-adjudicator"
+	variant_override="" headless_runtime="opencode" detach=0
+	private_profile_sha256="'"${GH43214_SHA}"'"
+	extra_args=("--pure"); rc_pure=0; _validate_private_workload_args >/dev/null 2>&1 || rc_pure=$?
+	extra_args=("--standalone"); rc_standalone=0; _validate_private_workload_args >/dev/null 2>&1 || rc_standalone=$?
+	extra_args=("--print-logs"); rc_bad=0; _validate_private_workload_args >/dev/null 2>&1 || rc_bad=$?
+
+	# 2. --pure translation strips --pure, injects --standalone, exports OPENCODE_PURE + no default plugins
+	unset OPENCODE_PURE OPENCODE_DISABLE_DEFAULT_PLUGINS
+	_oc_cmd=(opencode2 run --pure --agent provisional-adjudicator "hi")
+	_invoke_opencode_translate_v2_pure_flag
+	_invoke_opencode_ensure_v2_standalone
+	translated="${_oc_cmd[*]}"
+	pure_env="${OPENCODE_PURE:-unset}:${OPENCODE_DISABLE_DEFAULT_PLUGINS:-unset}"
+
+	# 3. Private sandbox passthrough lets V2 pure/no-plugins toggles cross without leaking credentials
+	csv=$(
+		AIDEVOPS_PRIVATE_WORKLOAD=1 OPENCODE_PURE=1 OPENCODE_DISABLE_DEFAULT_PLUGINS=1 \
+			OPENAI_API_KEY="secret-must-not-pass" XDG_DATA_HOME="/tmp/iso" \
+			build_sandbox_passthrough_csv "openai" "triage"
+	)
+	csv_ok=0
+	if [[ ",${csv}," == *",OPENCODE_PURE,"* && ",${csv}," == *",OPENCODE_DISABLE_DEFAULT_PLUGINS,"* && ",${csv}," != *",OPENAI_API_KEY,"* ]]; then
+		csv_ok=1
+	fi
+
+	# 4. V2 profile validator accepts pinned profile and rejects bad hash
+	rc_val=0
+	_validate_private_workload_profile "'"${GH43214_DIR}"'" "openai/gpt-5.6-sol" "provisional-adjudicator" "'"${GH43214_SHA}"'" >/dev/null 2>&1 || rc_val=$?
+	rc_bad_hash=0
+	_validate_private_workload_profile "'"${GH43214_DIR}"'" "openai/gpt-5.6-sol" "provisional-adjudicator" "0000000000000000000000000000000000000000000000000000000000000000" >/dev/null 2>&1 || rc_bad_hash=$?
+
+	printf "%s|%s|%s|%s|%s|%s|%s|%s\n" "$rc_pure" "$rc_standalone" "$rc_bad" "$translated" "$pure_env" "$csv_ok" "$rc_val" "$rc_bad_hash"
+')
+if [[ "$gh43214_res" == "0|0|1|opencode2 run --standalone --agent provisional-adjudicator hi|1:1|1|0|1" ]]; then
+	_pass "OpenCode V2 private-workload translates --pure to OPENCODE_PURE+--standalone and validates pinned V2 profile fail-closed (GH#43214)"
+else
+	_fail "GH#43214 V2 private workload mismatch: '$gh43214_res'"
+fi
+
+# Verify V2 profile validator rejects non-empty external plugins array even with valid hash
+if python3 - "$GH43214_DIR" "${SCRIPTS_DIR}/headless-private-profile-validator.py" <<'PY'; then
+import hashlib, json, os, subprocess, sys
+from pathlib import Path
+root, validator = Path(sys.argv[1]), sys.argv[2]
+cfg_path = root / ".opencode/opencode.json"
+cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+cfg["plugins"] = ["untrusted-external-plugin"]
+cfg_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+os.chmod(cfg_path, 0o600)
+digest = hashlib.sha256()
+for rel in (".opencode/opencode.json", ".opencode/plugins/provisional_tools.mjs", "instructions.md", "jobs.jsonl"):
+    data = (root / rel).read_bytes()
+    digest.update(rel.encode("utf-8") + b"\0" + str(len(data)).encode("ascii") + b"\0" + data)
+res = subprocess.run([sys.executable, validator, "--profile", "v2", str(root), "openai/gpt-5.6-sol", "provisional-adjudicator", "openai", digest.hexdigest()], capture_output=True)
+assert res.returncode == 1, res.returncode
+PY
+	_pass "OpenCode V2 private profile validator rejects non-empty external plugins array (GH#43214)"
+else
+	_fail "GH#43214 V2 validator allowed non-empty plugins array"
+fi
+
 printf '\nV2 headless lifecycle tests: %d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]] || exit 1
 exit 0

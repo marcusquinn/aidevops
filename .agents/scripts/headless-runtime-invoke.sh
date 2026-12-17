@@ -195,9 +195,9 @@ _invoke_opencode_copy_isolated_auth() {
 				"Public triage could not isolate the selected provider credential"
 			return 1
 		fi
-		if [[ "$public_triage" -eq 1 && -n "${_invoke_provider:-}" ]] && \
+		if [[ "$public_triage" -eq 1 && -n "${_invoke_provider:-}" ]] &&
 			jq -e --arg provider "$_invoke_provider" 'has($provider)' \
-			"${isolated_data_dir}/opencode/auth.json" >/dev/null 2>&1; then
+				"${isolated_data_dir}/opencode/auth.json" >/dev/null 2>&1; then
 			public_triage_auth_ready=1
 		fi
 		# aidevops:trust-boundary — pure public triage cannot load the plugin
@@ -205,7 +205,7 @@ _invoke_opencode_copy_isolated_auth() {
 		# auth or silently fall back to an ambient credential for this entry.
 		if [[ "$public_triage" -eq 1 && "${_invoke_provider:-}" == "anthropic" ]] &&
 			jq -e '.anthropic.type == "oauth"' \
-			"${isolated_data_dir}/opencode/auth.json" >/dev/null 2>&1; then
+				"${isolated_data_dir}/opencode/auth.json" >/dev/null 2>&1; then
 			_invoke_opencode_fail_guard "public_triage_anthropic_oauth_unsupported" \
 				"Public triage provider authentication unavailable: Anthropic OAuth requires the plugin disabled by OPENCODE_PURE (Model not found)"
 			return 1
@@ -229,8 +229,7 @@ _invoke_opencode_discard_failed_continuation() {
 		--session)
 			skip_session_value=1
 			;;
-		--continue)
-			;;
+		--continue) ;;
 		*)
 			fresh_cmd+=("$arg")
 			;;
@@ -268,6 +267,12 @@ _invoke_opencode_export_isolation() {
 		export XDG_CACHE_HOME="${isolated_data_dir}/cache"
 		export XDG_CONFIG_HOME="${isolated_data_dir}/config"
 		export XDG_STATE_HOME="${isolated_data_dir}/state"
+		if _headless_opencode_profile_is_v2; then
+			export OPENCODE_PURE=1
+			export OPENCODE_DISABLE_DEFAULT_PLUGINS=1
+			export OPENCODE_DISABLE_EXTERNAL_SKILLS=1
+			export OPENCODE_DISABLE_CLAUDE_CODE_SKILLS=1
+		fi
 		mkdir -p "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$XDG_STATE_HOME"
 		chmod 700 "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$XDG_STATE_HOME"
 	fi
@@ -377,7 +382,7 @@ _invoke_opencode_export_v2_profile() {
 	export XDG_CONFIG_HOME="${AIDEVOPS_OPENCODE_V2_CONFIG_HOME:-${root}/config}"
 	export OPENCODE_CONFIG_DIR="${AIDEVOPS_OPENCODE_V2_CONFIG_DIR:-${XDG_CONFIG_HOME}/opencode}"
 	export OPENCODE_CONFIG="${AIDEVOPS_OPENCODE_V2_CONFIG:-${OPENCODE_CONFIG_DIR}/opencode.json}"
-	if [[ -n "${AIDEVOPS_OPENCODE_V2_ROOT:-}" || ( ! -f "$pool" && -f "${root}/auth/oauth-pool.json" ) ]]; then
+	if [[ -n "${AIDEVOPS_OPENCODE_V2_ROOT:-}" || (! -f "$pool" && -f "${root}/auth/oauth-pool.json") ]]; then
 		pool="${root}/auth/oauth-pool.json"
 	fi
 	export AIDEVOPS_OAUTH_POOL_FILE="${AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE:-$pool}"
@@ -398,6 +403,33 @@ _invoke_opencode_export_v2_child_isolation() {
 		export AIDEVOPS_OPENCODE_V2_CONFIG_HOME="${isolated_data_dir}/config"
 		export AIDEVOPS_OPENCODE_V2_STATE_HOME="${isolated_data_dir}/state"
 		unset AIDEVOPS_OPENCODE_V2_CONFIG_DIR AIDEVOPS_OPENCODE_V2_CONFIG
+	fi
+	return 0
+}
+
+# GH#43214: OpenCode 2 has no `--pure` CLI flag on `opencode2 run` (fails with
+# "Unrecognized flag: --pure"). Translate `--pure` on the V2 profile into the
+# equivalent environment isolation (OPENCODE_PURE=1 + no default plugins/external
+# skills) and strip `--pure` from argv; _invoke_opencode_ensure_v2_standalone
+# then guarantees `--standalone` on `opencode2 run`.
+_invoke_opencode_translate_v2_pure_flag() {
+	_headless_opencode_profile_is_v2 || return 0
+	local -a filtered=()
+	local saw_pure=0
+	local arg=""
+	for arg in "${_oc_cmd[@]}"; do
+		if [[ "$arg" == "--pure" ]]; then
+			saw_pure=1
+			continue
+		fi
+		filtered+=("$arg")
+	done
+	if [[ "$saw_pure" -eq 1 ]]; then
+		_oc_cmd=("${filtered[@]}")
+		export OPENCODE_PURE=1
+		export OPENCODE_DISABLE_DEFAULT_PLUGINS=1
+		export OPENCODE_DISABLE_EXTERNAL_SKILLS=1
+		export OPENCODE_DISABLE_CLAUDE_CODE_SKILLS=1
 	fi
 	return 0
 }
@@ -456,6 +488,7 @@ _invoke_opencode_prepare_child_command() {
 	_invoke_opencode_disable_snapshots
 	_invoke_opencode_disable_fff
 	_oc_cmd=("${cmd[@]}")
+	_invoke_opencode_translate_v2_pure_flag
 	_invoke_opencode_ensure_v2_standalone
 	if [[ "${HEADLESS:-}" == "1" && "$private_workload" -ne 1 ]]; then
 		local -a new_cmd=()
