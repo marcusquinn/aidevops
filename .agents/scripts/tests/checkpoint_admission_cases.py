@@ -13,6 +13,7 @@ import json
 import subprocess  # nosec B404 — fixed offline fixture program only
 import sys
 
+from checkpoint_own_lifecycle_cases import OwnLifecycleCases
 from pr_checkpoint_events import EVENTS
 
 
@@ -77,7 +78,7 @@ class RevisionEnvelopeCases:
                 self.revision.template({**template, key: value})
 
 
-class AutomaticBindingCases:
+class AutomaticBindingCases(OwnLifecycleCases):
     def test_consumption_rejects_empty_duplicate_fields(self):
         approval = self.comment(10, "CHECKPOINT_CONTINUATION_APPROVED fixture", "maintainer", "OWNER")
         claim = self.comment(11, "DISPATCH_CLAIM checkpoint_approval=10 nonce=n", "worker")
