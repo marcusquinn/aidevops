@@ -65,7 +65,8 @@ run_helper() {
 	local home_dir="$1"
 	local path_prefix="$2"
 	shift 2
-	if env -u XDG_BIN_HOME HOME="$home_dir" PATH="${path_prefix}:${PATH}" \
+	if env -u XDG_BIN_HOME -u XDG_CONFIG_HOME -u AIDEVOPS_OPENCODE_V2_ROOT -u AIDEVOPS_OPENCODE_V2_CONFIG_HOME \
+		HOME="$home_dir" PATH="${path_prefix}:${PATH}" \
 		bash "$HELPER" "$@"; then
 		return 0
 	fi
@@ -107,6 +108,102 @@ chmod +x "${INSTALLED_HOME}/.local/bin/browse"
 run_helper "$INSTALLED_HOME" "$ALIAS_BIN" installed >/dev/null 2>&1 ||
 	fail "installed rejected the installer-location browse"
 pass "installer-location browse is preferred over the PATH alias"
+
+# 4. GH#43209: detect and reconcile direct `browse install` MCP overrides in V1
+# and isolated V2 configs while preserving sibling MCP entries and creating 0600 backups.
+COLLISION_HOME="${TEST_ROOT}/home-collision"
+V1_CFG="${COLLISION_HOME}/.config/opencode/opencode.json"
+V2_CFG="${COLLISION_HOME}/.aidevops/runtimes/opencode-v2/config/opencode/opencode.json"
+mkdir -p "${V1_CFG%/*}" "${V2_CFG%/*}"
+cat >"$V1_CFG" <<'JSON'
+{
+  "mcp": {
+    "browse": {
+      "type": "local",
+      "command": ["~/.local/bin/browse", "mcp"],
+      "pool": true
+    },
+    "other-mcp": {
+      "type": "local",
+      "command": ["echo", "keep-v1"]
+    }
+  }
+}
+JSON
+cat >"$V2_CFG" <<'JSON'
+{
+  "mcp": {
+    "servers": {
+      "browse": {
+        "type": "local",
+        "command": ["/usr/local/bin/browse", "mcp"]
+      },
+      "other-v2": {
+        "type": "local",
+        "command": ["echo", "keep-v2"]
+      }
+    }
+  }
+}
+JSON
+
+doctor_out="$(run_helper "$COLLISION_HOME" "$CLI_BIN" doctor 2>&1)" &&
+	fail "doctor exited 0 despite direct browse MCP overrides in V1 and V2"
+[[ "$doctor_out" == *"mcp.browse"* && "$doctor_out" == *"mcp.servers.browse"* && "$doctor_out" == *"doctor --fix"* ]] ||
+	fail "doctor did not report both V1 and V2 overrides and fix command: ${doctor_out}"
+pass "doctor reports direct browse MCP overrides in V1 and isolated V2 configs (GH#43209)"
+
+fix_out="$(run_helper "$COLLISION_HOME" "$CLI_BIN" doctor --fix 2>&1)" ||
+	fail "doctor --fix failed: ${fix_out}"
+[[ "$fix_out" == *"Removed conflicting mcp.browse"* && "$fix_out" == *"Removed conflicting mcp.servers.browse"* ]] ||
+	fail "doctor --fix did not report both removals: ${fix_out}"
+
+python3 - "$V1_CFG" "$V2_CFG" <<'PY' || fail "reconciled configs did not preserve siblings or remove browse"
+import json, glob, os, stat, sys
+v1_path, v2_path = sys.argv[1:3]
+v1 = json.load(open(v1_path))
+v2 = json.load(open(v2_path))
+assert "browse" not in v1["mcp"], v1
+assert "other-mcp" in v1["mcp"], v1
+assert "browse" not in v2["mcp"]["servers"], v2
+assert "other-v2" in v2["mcp"]["servers"], v2
+for p in (v1_path, v2_path):
+    baks = glob.glob(p + ".bak.*")
+    assert len(baks) == 1, (p, baks)
+    assert stat.S_IMODE(os.stat(baks[0]).st_mode) == 0o600, oct(os.stat(baks[0]).st_mode)
+PY
+pass "doctor --fix removes overrides, preserves sibling MCPs, and creates 0600 backups (GH#43209)"
+
+clean_out="$(run_helper "$COLLISION_HOME" "$CLI_BIN" doctor 2>&1)" ||
+	fail "doctor failed after --fix: ${clean_out}"
+[[ "$clean_out" == *"No conflicting browse MCP overrides found"* ]] ||
+	fail "doctor did not report clean config state after --fix: ${clean_out}"
+pass "doctor passes cleanly after --fix (GH#43209)"
+
+# 5. GH#43209: reconcile --auto-safe warns without deleting custom non-browse entries.
+CUSTOM_HOME="${TEST_ROOT}/home-custom"
+CUSTOM_V1="${CUSTOM_HOME}/.config/opencode/opencode.json"
+mkdir -p "${CUSTOM_V1%/*}"
+cat >"$CUSTOM_V1" <<'JSON'
+{
+  "mcp": {
+    "browse": {
+      "type": "local",
+      "command": ["/opt/custom-browse-proxy", "serve"]
+    }
+  }
+}
+JSON
+auto_out="$(run_helper "$CUSTOM_HOME" "$CLI_BIN" reconcile --auto-safe 2>&1)" &&
+	fail "reconcile --auto-safe should exit non-zero on custom non-browse override"
+[[ "$auto_out" == *"custom mcp.browse"* ]] ||
+	fail "reconcile --auto-safe did not warn on custom entry: ${auto_out}"
+python3 - "$CUSTOM_V1" <<'PY' || fail "reconcile --auto-safe deleted custom browse entry"
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert "browse" in d["mcp"], d
+PY
+pass "reconcile --auto-safe warns without deleting custom non-browse entries (GH#43209)"
 
 printf 'All %d opencode-browse-helper checks passed\n' "$PASS_COUNT"
 exit 0
