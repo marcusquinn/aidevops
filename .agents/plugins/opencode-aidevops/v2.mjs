@@ -41,11 +41,8 @@ import { applyImageSizeGuard } from "./quality-hooks-image.mjs";
 import { createQualityHooks } from "./quality-hooks.mjs";
 import { releasePreEditSessionOwnership } from "./pre-edit-check-process.mjs";
 import { createSessionContinuationGuard } from "./session-continuation-guard.mjs";
-import {
-  assertSessionMoveAllowed,
-  createSessionRootRecovery,
-  rewriteSessionMoveHint,
-} from "./session-move-guard.mjs";
+import { assertSessionMoveAllowed, rewriteSessionMoveHint } from "./session-move-guard.mjs";
+import { createSessionRootRecovery } from "./session-root-recovery.mjs";
 import { createV2SessionBusHooks, updateV2SessionTitle } from "./session-bus-v2.mjs";
 import { remoteBusContext } from "./session-bus-plugin.mjs";
 import { createSubmissionNotice } from "./v2-submission-notice.mjs";

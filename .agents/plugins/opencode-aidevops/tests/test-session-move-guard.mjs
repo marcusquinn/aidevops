@@ -13,11 +13,11 @@ import { join } from "node:path";
 
 import {
   assertSessionMoveAllowed,
-  createSessionRootRecovery,
   linkedWorktreeInfo,
   rewriteSessionMoveHint,
   SESSION_ROOT_RULE,
 } from "../session-move-guard.mjs";
+import { createSessionRootRecovery } from "../session-root-recovery.mjs";
 
 const CODE_MODE_HINT = "When you create a worktree outside the current working directory and intend to use it as your primary working directory, consider using `execute` to call `tools.opencode.session.move` and make the worktree the session's working directory.";
 const DIRECT_HINT = "When you create a worktree outside the current working directory and intend to use it as your primary working directory, consider calling `opencode_session_move` to make the worktree the session's working directory.";

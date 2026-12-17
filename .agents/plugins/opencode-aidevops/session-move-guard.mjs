@@ -9,8 +9,8 @@
 // start from the old PR branch instead of the repository root.
 //
 // Keep sessions at their launch directory (worktrees are targeted by absolute
-// path and `workdir`), and return a root interactive session to the canonical
-// repository root when its linked worktree has been removed anyway.
+// path and `workdir`). session-root-recovery.mjs returns a session whose
+// linked worktree was removed anyway to the canonical checkout.
 
 import { execFileSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
@@ -18,7 +18,6 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 export const SESSION_MOVE_TOOLS = new Set(["opencode_session_move", "opencode.session.move"]);
-const RECOVERY_TOOLS = new Set(["shell", "bash", "opencode_worktree_remove", "opencode.worktree_remove"]);
 
 // Matches both the Code Mode and the direct-tool wording of the runtime hint.
 const RUNTIME_MOVE_HINT = /When you create a worktree outside the current working directory and intend to use it as your primary working directory, consider (?:using `execute` to call `tools\.opencode\.session\.move` and make|calling `opencode_session_move` to make) the worktree the session's working directory\./g;
@@ -141,74 +140,4 @@ export async function assertSessionMoveAllowed(event, { getSession, fallbackDire
   if (!target) return;
   if (linkedWorktreeInfo(current, { git })?.root === target.root) return;
   throw new Error(sessionMoveBlockMessage(target.root));
-}
-
-/**
- * Return a root interactive session to its canonical checkout once its
- * linked worktree directory has disappeared. The canonical root is remembered
- * while the directory still exists; the plugin's project directory is the
- * fallback after a restart. Headless workers are skipped: their retry path
- * rebinds sessions to a replacement worktree and must never land in a
- * canonical checkout.
- */
-export function createSessionRootRecovery({
-  getSession, moveSession, projectDirectory = "", isHeadless = () => false, log = () => {}, git = runGit,
-} = {}) {
-  const remembered = new Map();
-  const attempted = new Set();
-
-  async function returnToRoot(sessionID, directory, reason) {
-    const key = `${sessionID}\u0000${directory}`;
-    if (attempted.has(key)) return false;
-    attempted.add(key);
-    const cached = remembered.get(sessionID);
-    const candidates = [cached?.directory === directory ? cached.canonical : "", projectDirectory];
-    const target = candidates.find((candidate) => candidate && candidate !== directory
-      && isCanonicalCheckout(candidate, { git }));
-    if (!target) {
-      log("WARN", `Session ${sessionID} directory ${directory} was removed; no canonical checkout found to return to`);
-      return false;
-    }
-    try {
-      await moveSession({ sessionID, directory: target, delivery: "steer" });
-    } catch (error) {
-      log("WARN", `Session ${sessionID} could not return to ${target}: ${error?.message || error}`);
-      return false;
-    }
-    remembered.set(sessionID, { directory: target, canonical: "" });
-    log("INFO", `Session ${sessionID} returned to ${target} after ${directory} was removed (${reason})`);
-    return true;
-  }
-
-  /** Remember a live directory's canonical root, or recover from a removed one. */
-  async function sync(sessionID, reason) {
-    if (!sessionID || isHeadless()) return false;
-    let info;
-    try {
-      info = await getSession(sessionID);
-    } catch {
-      return false;
-    }
-    if (!info || info.parentID || info.location?.workspaceID) return false;
-    const directory = sessionDirectory(info);
-    if (!directory) return false;
-    if (!existsSync(directory)) return returnToRoot(sessionID, directory, reason);
-    if (remembered.get(sessionID)?.directory !== directory) {
-      remembered.set(sessionID, { directory, canonical: linkedWorktreeInfo(directory, { git })?.canonical || "" });
-    }
-    return false;
-  }
-
-  return {
-    sync,
-    async toolBefore(event) {
-      if (RECOVERY_TOOLS.has(event?.tool)) await sync(event.sessionID, event.tool);
-    },
-    async toolAfter(event) {
-      if (RECOVERY_TOOLS.has(event?.tool)) await sync(event.sessionID, event.tool);
-    },
-    async prompt(event) {
-      await sync(event?.sessionID, "prompt");
-    },
-  };
 }
