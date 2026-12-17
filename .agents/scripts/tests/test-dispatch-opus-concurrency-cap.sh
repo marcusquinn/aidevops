@@ -121,33 +121,135 @@ test_empty_snapshot_counts_zero() {
 }
 
 test_cap_admits_fourth_worker() {
+	local state_dir
+	state_dir=$(mktemp -d)
 	PS_FIXTURE=$(three_worker_fixture)
 	DEBUG_LOG=""
-	if AIDEVOPS_OPUS_CONCURRENCY_CAP=4 _dispatch_check_model_concurrency_cap 9 owner/repo anthropic/claude-opus-5-5 &&
+	if PULSE_OPUS_CAP_STATE_DIR="$state_dir" AIDEVOPS_OPUS_CONCURRENCY_CAP=4 _dispatch_check_model_concurrency_cap 9 owner/repo anthropic/claude-opus-5-5 &&
 		[[ "$DEBUG_LOG" == *"inflight=3 cap=4"* ]]; then
+		rm -rf "$state_dir"
 		print_result "cap 4 with 3 workers admits a 4th" 0
 		return 0
 	fi
+	rm -rf "$state_dir"
 	print_result "cap 4 with 3 workers admits a 4th" 1 "debug log: ${DEBUG_LOG}"
 	return 0
 }
 
 test_cap_defers_at_limit() {
+	local state_dir
+	state_dir=$(mktemp -d)
 	PS_FIXTURE="$(three_worker_fixture)
 501 900 90 S ${SANDBOX} opencode run ${PROMPT} -m anthropic/claude-opus-5-5 --dir /w/d
 501 901 900 S opencode run ${PROMPT} -m anthropic/claude-opus-5-5 --dir /w/d"
 	: >"$LOGFILE"
-	if ! AIDEVOPS_OPUS_CONCURRENCY_CAP=4 _dispatch_check_model_concurrency_cap 9 owner/repo anthropic/claude-opus-5-5 &&
+	if ! PULSE_OPUS_CAP_STATE_DIR="$state_dir" AIDEVOPS_OPUS_CONCURRENCY_CAP=4 _dispatch_check_model_concurrency_cap 9 owner/repo anthropic/claude-opus-5-5 &&
 		grep -q 'inflight=4 cap=4' "$LOGFILE"; then
+		rm -rf "$state_dir"
 		print_result "cap 4 with 4 workers defers" 0
 		return 0
 	fi
+	rm -rf "$state_dir"
 	print_result "cap 4 with 4 workers defers" 1 "log: $(cat "$LOGFILE")"
+	return 0
+}
+
+test_parallel_admission_respects_cap() {
+	local state_dir results_file admitted=0 deferred=0 pids=() issue=0
+	state_dir=$(mktemp -d)
+	results_file=$(mktemp)
+	# Two live opus workers + cap 4 -> at most 2 of 6 parallel candidates admitted.
+	PS_FIXTURE=$(printf '%s\n' \
+		"501 100 50 S ${SANDBOX} opencode run /full-loop Implement issue #1 --session-key issue-1 -m anthropic/claude-opus-5-5 --dir /w/repo-a" \
+		"501 200 60 S ${SANDBOX} opencode run /full-loop Implement issue #2 --session-key issue-2 -m anthropic/claude-opus-5-5 --dir /w/repo-b")
+	: >"$LOGFILE"
+	for issue in 11 12 13 14 15 16; do
+		local slug="owner/repo-a"
+		((issue % 2 == 0)) && slug="owner/repo-b"
+		(
+			if PULSE_OPUS_CAP_STATE_DIR="$state_dir" AIDEVOPS_OPUS_CONCURRENCY_CAP=4 \
+				_dispatch_check_model_concurrency_cap "$issue" "$slug" anthropic/claude-opus-5-5; then
+				printf 'ADMIT %s\n' "$issue" >>"$results_file"
+			else
+				printf 'DEFER %s\n' "$issue" >>"$results_file"
+			fi
+		) &
+		pids+=($!)
+	done
+	for pid in "${pids[@]}"; do
+		wait "$pid" || true
+	done
+	admitted=$(grep -c '^ADMIT ' "$results_file" || true)
+	deferred=$(grep -c '^DEFER ' "$results_file" || true)
+	rm -rf "$state_dir" "$results_file"
+	if [[ "$admitted" -eq 2 && "$deferred" -eq 4 ]]; then
+		print_result "6 parallel candidates with 2 live and cap 4 admit exactly 2 (GH#43205)" 0
+		return 0
+	fi
+	print_result "6 parallel candidates with 2 live and cap 4 admit exactly 2 (GH#43205)" 1 "admitted=${admitted} deferred=${deferred}"
+	return 0
+}
+
+test_release_and_live_handoff_avoid_starvation() {
+	local state_dir
+	state_dir=$(mktemp -d)
+	PS_FIXTURE=$(printf '%s\n' \
+		"501 100 50 S ${SANDBOX} opencode run /full-loop Implement issue #1 --session-key issue-1 -m anthropic/claude-opus-5-5 --dir /w/repo-a" \
+		"501 200 60 S ${SANDBOX} opencode run /full-loop Implement issue #2 --session-key issue-2 -m anthropic/claude-opus-5-5 --dir /w/repo-a")
+	: >"$LOGFILE"
+	PULSE_OPUS_CAP_STATE_DIR="$state_dir" AIDEVOPS_OPUS_CONCURRENCY_CAP=4 \
+		_dispatch_check_model_concurrency_cap 21 owner/repo-a anthropic/claude-opus-5-5 || {
+		rm -rf "$state_dir"
+		print_result "release and live handoff free reserved opus slots (GH#43205)" 1 "failed to reserve #21"
+		return 0
+	}
+	PULSE_OPUS_CAP_STATE_DIR="$state_dir" AIDEVOPS_OPUS_CONCURRENCY_CAP=4 \
+		_dispatch_check_model_concurrency_cap 22 owner/repo-a anthropic/claude-opus-5-5 || {
+		rm -rf "$state_dir"
+		print_result "release and live handoff free reserved opus slots (GH#43205)" 1 "failed to reserve #22"
+		return 0
+	}
+	# Both slots reserved: #23 must defer.
+	if PULSE_OPUS_CAP_STATE_DIR="$state_dir" AIDEVOPS_OPUS_CONCURRENCY_CAP=4 \
+		_dispatch_check_model_concurrency_cap 23 owner/repo-a anthropic/claude-opus-5-5; then
+		rm -rf "$state_dir"
+		print_result "release and live handoff free reserved opus slots (GH#43205)" 1 "#23 admitted while cap full"
+		return 0
+	fi
+	# Release #22 (failed attempt): #23 must now admit.
+	_DISPATCH_MODEL_CAP_RESERVED=1
+	PULSE_OPUS_CAP_STATE_DIR="$state_dir" _dispatch_model_cap_release_reservation owner/repo-a 22
+	if ! PULSE_OPUS_CAP_STATE_DIR="$state_dir" AIDEVOPS_OPUS_CONCURRENCY_CAP=4 \
+		_dispatch_check_model_concurrency_cap 23 owner/repo-a anthropic/claude-opus-5-5; then
+		rm -rf "$state_dir"
+		print_result "release and live handoff free reserved opus slots (GH#43205)" 1 "#23 still deferred after #22 release"
+		return 0
+	fi
+	# Live handoff: #21 appears in ps -> marker retired, not double-counted (2 live + #21 live + #23 pending = 4, release #23 -> #24 admits).
+	PS_FIXTURE="${PS_FIXTURE}
+501 300 70 S ${SANDBOX} opencode run /full-loop Implement issue #21 --session-key issue-21 -m anthropic/claude-opus-5-5 --dir /w/repo-a"
+	_DISPATCH_MODEL_CAP_RESERVED=1
+	PULSE_OPUS_CAP_STATE_DIR="$state_dir" _dispatch_model_cap_release_reservation owner/repo-a 23
+	if PULSE_OPUS_CAP_STATE_DIR="$state_dir" AIDEVOPS_OPUS_CONCURRENCY_CAP=4 \
+		_dispatch_check_model_concurrency_cap 24 owner/repo-a anthropic/claude-opus-5-5 &&
+		[[ ! -f "${state_dir}/owner_repo-a__21" ]]; then
+		rm -rf "$state_dir"
+		print_result "release and live handoff free reserved opus slots (GH#43205)" 0
+		return 0
+	fi
+	rm -rf "$state_dir"
+	print_result "release and live handoff free reserved opus slots (GH#43205)" 1 "handoff double-counted or marker retained"
 	return 0
 }
 
 main() {
 	define_function_under_test _dispatch_count_opus_worker_roots || return 1
+	define_function_under_test _dispatch_opus_cap_state_dir || return 1
+	define_function_under_test _dispatch_opus_cap_marker_name || return 1
+	define_function_under_test _dispatch_opus_ps_has_live_issue || return 1
+	define_function_under_test _dispatch_opus_cap_pending_count || return 1
+	define_function_under_test _dispatch_opus_cap_lock || return 1
+	define_function_under_test _dispatch_model_cap_release_reservation || return 1
 	define_function_under_test _dispatch_check_model_concurrency_cap || return 1
 	LOGFILE=$(mktemp)
 	trap 'rm -f "$LOGFILE"' EXIT
@@ -156,6 +258,8 @@ main() {
 	test_empty_snapshot_counts_zero
 	test_cap_admits_fourth_worker
 	test_cap_defers_at_limit
+	test_parallel_admission_respects_cap
+	test_release_and_live_handoff_avoid_starvation
 
 	printf '\nRan %s tests, %s failed.\n' "$TESTS_RUN" "$TESTS_FAILED"
 	if [[ "$TESTS_FAILED" -gt 0 ]]; then

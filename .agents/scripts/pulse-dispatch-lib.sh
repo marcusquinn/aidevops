@@ -573,25 +573,32 @@ _dispatch_concurrency_caps_allow() {
 	local labels_csv="$4"
 	local model_override="$5"
 	_DISPATCH_CLASS_RESERVED=0
+	_DISPATCH_MODEL_CAP_RESERVED=0
 	if ! _dispatch_check_model_concurrency_cap "$issue_number" "$repo_slug" "$model_override" >>"$LOGFILE" 2>&1; then
 		_DISPATCH_CANDIDATE_ELIGIBILITY="$_DISPATCH_ELIGIBILITY_INELIGIBLE"
 		return 1
 	fi
 	if declare -F _dispatch_check_class_cap >/dev/null 2>&1 &&
 		! _dispatch_check_class_cap "$issue_number" "$repo_slug" "$repo_path" "$labels_csv" >>"$LOGFILE" 2>&1; then
+		if declare -F _dispatch_model_cap_release_reservation >/dev/null 2>&1; then
+			_dispatch_model_cap_release_reservation "$repo_slug" "$issue_number"
+		fi
 		_DISPATCH_CANDIDATE_ELIGIBILITY="$_DISPATCH_ELIGIBILITY_INELIGIBLE"
 		return 1
 	fi
 	return 0
 }
 
-# Drop the footprint (GH#32977) and dispatch-class (GH#33137) reservations
-# written by this attempt when no worker launched.
+# Drop the footprint (GH#32977), opus-cap (GH#43205), and dispatch-class
+# (GH#33137) reservations written by this attempt when no worker launched.
 _dispatch_release_attempt_reservations() {
 	local repo_slug="$1"
 	local issue_number="$2"
 	local attempt_epoch="$3"
 	_dispatch_release_footprint_reservation "$repo_slug" "$issue_number" "$attempt_epoch"
+	if declare -F _dispatch_model_cap_release_reservation >/dev/null 2>&1; then
+		_dispatch_model_cap_release_reservation "$repo_slug" "$issue_number"
+	fi
 	if declare -F _dispatch_class_release_reservation >/dev/null 2>&1; then
 		_dispatch_class_release_reservation "$repo_slug" "$issue_number"
 	fi
