@@ -10,6 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.436] - 2026-12-17
+
+### Added
+
+- apply retention to marked scratch container children (#43191)
+
+### Fixed
+
+- recover Playwright MCP workspace after failed disconnect (GH#43192) (#43193)
+- retire sealed generations held by dead-owner cleanup marker or ignored .cache (GH#43194) (#43198)
+
 ## [3.39.435] - 2026-12-17
 
 ### Fixed
