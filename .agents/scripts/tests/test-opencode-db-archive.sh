@@ -773,7 +773,7 @@ out=$(OPENCODE_DB_PATH="$ACTIVE_DB" OPENCODE_ARCHIVE_DB="$ARCHIVE_DB" OPENCODE_D
 rc=$?
 set -e
 if [[ "$rc" -eq 2 && "$out" == *"per-DB deadline left no time"* && "$(sqlite3 "$ACTIVE_DB" 'SELECT COUNT(*) FROM event;')" == 26 &&
-	-z "$(find "$OPENCODE_DB_ARCHIVE_STATE_DIR" -name '*.events.*' 2>/dev/null)" ]]; then
+-z "$(find "$OPENCODE_DB_ARCHIVE_STATE_DIR" -name '*.events.*' 2>/dev/null)" ]]; then
 	_pass "event expiry defers at the per-DB deadline without a halving marker (GH#41696)"
 else
 	_fail "event expiry deadline deferral mismatch: rc=$rc output=$out"
@@ -1470,7 +1470,7 @@ for signal_name in SIGTERM SIGINT; do
 	mkdir -p "$async_home"
 	if HOME="$async_home" OPENCODE_DB_PATH="$ACTIVE_DB" OPENCODE_ARCHIVE_DB="$ARCHIVE_DB" \
 		OPENCODE_INTERACTIVE_ROOT="$SANDBOX/no-projects" OPENCODE_DB_WAL_STABILITY_DELAY_SECONDS=10 \
-		python3 - "$SCRIPT_DIR/../opencode-db-archive-async-helper.sh" "$signal_name" <<'PY'
+		python3 - "$SCRIPT_DIR/../opencode-db-archive-async-helper.sh" "$signal_name" <<'PY'; then
 import os
 from pathlib import Path
 import signal
@@ -1499,7 +1499,6 @@ finally:
         runner.terminate()
         runner.wait(timeout=5)
 PY
-	then
 		_pass "async $signal_name records terminal rc and drains before releasing lock"
 	else
 		_fail "async $signal_name terminal receipt/lock mismatch"
@@ -1734,7 +1733,7 @@ fi
 
 # Check discovery's query boundary directly: a payload prefix must not trigger
 # sizing of the rest of the candidate window, including oversized sessions.
-if python3 - "$HELPER" <<'PY'
+if python3 - "$HELPER" <<'PY'; then
 from pathlib import Path
 import subprocess
 import sys
@@ -1762,10 +1761,88 @@ for deadline, expected, count, bad, status in [
                             capture_output=True, text=True, check=False)
     assert (result.returncode, result.stdout, result.stderr.count('query\n'), result.stderr.count('bad-sql')) == (status, expected, count, bad), result
 PY
-then
 	_pass "candidate sizing uses one window-sum query and honours the deadline"
 else
 	_fail "candidate sizing issued extra queries or ignored the deadline"
+fi
+
+# GH#43207: non-V2 (session) DB with project.time_active and project.time_archived
+# archives and restores cleanly while preserving both columns.
+_reset_dbs
+_make_active_db_1_18_3
+sqlite3 "$ACTIVE_DB" <<'SQL'
+ALTER TABLE project ADD COLUMN time_active integer DEFAULT 0 NOT NULL;
+ALTER TABLE project ADD COLUMN time_archived integer;
+UPDATE project SET time_active = 1770000001, time_archived = 1770000009 WHERE id = 'proj-1183';
+PRAGMA wal_checkpoint(TRUNCATE);
+SQL
+set +e
+out=$(OPENCODE_DB="$ACTIVE_DB" OPENCODE_ARCHIVE_DB="$ARCHIVE_DB" \
+	OPENCODE_DB_WAL_STABILITY_DELAY_SECONDS=0 "$HELPER" archive --retention-days 0 --max-duration-seconds 30 2>&1)
+rc=$?
+set -e
+archived_proj_times=$(sqlite3 "$ARCHIVE_DB" "SELECT time_active || '|' || COALESCE(time_archived, '') FROM project WHERE id = 'proj-1183';" 2>/dev/null || true)
+if [[ "$rc" -eq 0 && "$archived_proj_times" == "1770000001|1770000009" ]]; then
+	_pass "non-V2 DB with project.time_active/time_archived archives and preserves values (GH#43207)"
+else
+	_fail "GH#43207 14-column project archive mismatch: rc=$rc times=${archived_proj_times} out=$out"
+fi
+sqlite3 "$ACTIVE_DB" "DELETE FROM project WHERE id = 'proj-1183';"
+set +e
+out=$(OPENCODE_DB="$ACTIVE_DB" OPENCODE_ARCHIVE_DB="$ARCHIVE_DB" "$HELPER" restore --session ses-1183 2>&1)
+rc=$?
+set -e
+restored_proj_times=$(sqlite3 "$ACTIVE_DB" "SELECT time_active || '|' || COALESCE(time_archived, '') FROM project WHERE id = 'proj-1183';" 2>/dev/null || true)
+if [[ "$rc" -eq 0 && "$restored_proj_times" == "1770000001|1770000009" ]]; then
+	_pass "non-V2 restore preserves project.time_active/time_archived (GH#43207)"
+else
+	_fail "GH#43207 14-column project restore mismatch: rc=$rc times=${restored_proj_times} out=$out"
+fi
+
+# GH#43207: one unsupported secondary shard skips only that shard so healthy DBs
+# complete and async last-run advances; primary DB unsupported still fails closed.
+gh43207_root="$SANDBOX/gh43207"
+gh43207_home="$gh43207_root/home"
+gh43207_primary="$gh43207_root/primary/opencode.db"
+gh43207_shards="$gh43207_root/shards"
+gh43207_bad_shard="$gh43207_shards/bad-shard/opencode/opencode.db"
+gh43207_good_shard="$gh43207_shards/good-shard/opencode/opencode.db"
+mkdir -p "$gh43207_home" "${gh43207_primary%/*}" "${gh43207_bad_shard%/*}" "${gh43207_good_shard%/*}"
+_reset_dbs
+_make_active_db_1_18_3
+cp "$ACTIVE_DB" "$gh43207_primary"
+cp "$ACTIVE_DB" "$gh43207_bad_shard"
+cp "$ACTIVE_DB" "$gh43207_good_shard"
+sqlite3 "$gh43207_bad_shard" "ALTER TABLE project ADD COLUMN future_unsupported text; PRAGMA wal_checkpoint(TRUNCATE);"
+set +e
+HOME="$gh43207_home" OPENCODE_DB_PATH="$gh43207_primary" OPENCODE_INTERACTIVE_ROOT="$gh43207_shards" \
+	OPENCODE_DB_HOLDER_COMMAND="$SANDBOX/mock-lsof-empty" OPENCODE_DB_WAL_STABILITY_DELAY_SECONDS=0 \
+	bash "$SCRIPT_DIR/../opencode-db-archive-async-helper.sh"
+rc=$?
+set -e
+gh43207_log=$(<"$gh43207_home/.aidevops/logs/opencode-db-archive.log")
+if [[ "$rc" -eq 0 && -f "$gh43207_home/.aidevops/logs/opencode-db-archive.last-run" &&
+	"$gh43207_log" == *"Skipping unsupported secondary shard (rc=3): $gh43207_bad_shard"* &&
+	"$gh43207_log" == *"skipped 1 unsupported secondary shard(s)"* &&
+	! -f "${gh43207_bad_shard%/*}/opencode-archive.db" ]]; then
+	_pass "unsupported secondary shard is skipped while healthy DBs complete and update last-run (GH#43207)"
+else
+	_fail "GH#43207 secondary shard skip mismatch: rc=$rc log=$gh43207_log"
+fi
+
+gh43207_home_primary="$gh43207_root/home-primary"
+mkdir -p "$gh43207_home_primary"
+sqlite3 "$gh43207_primary" "ALTER TABLE project ADD COLUMN future_unsupported text; PRAGMA wal_checkpoint(TRUNCATE);"
+set +e
+HOME="$gh43207_home_primary" OPENCODE_DB_PATH="$gh43207_primary" OPENCODE_INTERACTIVE_ROOT="$gh43207_shards" \
+	OPENCODE_DB_HOLDER_COMMAND="$SANDBOX/mock-lsof-empty" OPENCODE_DB_WAL_STABILITY_DELAY_SECONDS=0 \
+	bash "$SCRIPT_DIR/../opencode-db-archive-async-helper.sh"
+rc=$?
+set -e
+if [[ "$rc" -eq 3 && ! -f "$gh43207_home_primary/.aidevops/logs/opencode-db-archive.last-run" ]]; then
+	_pass "unsupported primary DB still exits rc=3 and skips last-run (GH#43207)"
+else
+	_fail "GH#43207 primary unsupported fail-closed mismatch: rc=$rc"
 fi
 
 printf '\nResults: %d passed, %d failed\n' "$PASS" "$FAIL"

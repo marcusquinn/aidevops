@@ -216,17 +216,12 @@ opencode_archive_table_schema_supported() {
 		legacy="id,worktree,vcs,name,icon_url,icon_color,time_created,time_updated,time_initialized,sandboxes,commands"
 		compatible="${legacy},icon_url_override"
 		current="${compatible},time_active,time_archived"
-		if opencode_db_is_v2_schema "$db_path"; then
-			if [[ "$schema_mode" == "$OPENCODE_ARCHIVE_SCHEMA_MODE_REQUIRED" ]]; then
-				# V2 archives migrate additively from pre-2.4.6 to 2.4.6 columns.
-				supported="${compatible}|${current}"
-			else
-				supported="${legacy}|${compatible}|${current}"
-			fi
-		elif [[ "$schema_mode" == "$OPENCODE_ARCHIVE_SCHEMA_MODE_REQUIRED" ]]; then
-			supported="$compatible"
+		if [[ "$schema_mode" == "$OPENCODE_ARCHIVE_SCHEMA_MODE_REQUIRED" ]]; then
+			# GH#43207: OpenCode 2.4.6+ adds project.time_active and project.time_archived
+			# on both V1 and V2 DBs; archives migrate additively from compatible to current.
+			supported="${compatible}|${current}"
 		else
-			supported="${legacy}|${compatible}"
+			supported="${legacy}|${compatible}|${current}"
 		fi
 		;;
 	session)
