@@ -136,12 +136,16 @@ _cleanup_launch_trash_reaper() {
 	local capacity_lib="${_PULSE_CLEANUP_SCRIPT_DIR}/disk-capacity-lib.sh"
 	[[ "$grace" =~ ^[0-9]{1,9}$ ]] || grace=172800
 	[[ "$pressure_grace" =~ ^[0-9]{1,9}$ ]] || pressure_grace=10800
+	# GH#43165: shorter floor while dispatch admission is blocked (default 30 min).
+	local critical_floor="${AIDEVOPS_WORKTREE_TRASH_CRITICAL_FLOOR_SECONDS:-1800}"
+	[[ "$critical_floor" =~ ^[0-9]{1,9}$ ]] || critical_floor=1800
 	# GH#42975: under capacity pressure the reaper reclaims grace-held entries
 	# oldest first (down to the pressure floor) until headroom returns. Passed as
 	# flags because the systemd unit does not inherit the environment.
 	_CLEANUP_TRASH_PROBE_ARGS=()
 	if [[ "${AIDEVOPS_RECLAIM_IDLE_MODE:-auto}" != normal && -f "$capacity_lib" ]]; then
-		_CLEANUP_TRASH_PROBE_ARGS=(--pressure-probe-lib "$capacity_lib" --pressure-grace-seconds "$pressure_grace")
+		_CLEANUP_TRASH_PROBE_ARGS=(--pressure-probe-lib "$capacity_lib" --pressure-grace-seconds "$pressure_grace" \
+			--pressure-critical-floor-seconds "$critical_floor")
 	fi
 	[[ -n "$base" && -d "$trash" && ! -L "$trash" && -f "$reaper" ]] || return 0
 	first=$(find "$trash" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null) || return 0
