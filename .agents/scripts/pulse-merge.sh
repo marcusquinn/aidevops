@@ -1134,6 +1134,38 @@ _pmp_stage_parse_and_validate() {
 	return 10
 }
 
+# #aidevops:trust-boundary GH#43157 — maintainer holds (hold-for-review,
+# review:YYYY-MM-DD, do-not-close) skip update-branch and CONFLICTING-close
+# regardless of head change or ambiguous work-issue linkage. Verified
+# runtime-pending-only holds keep GH#40711 conflict-repair routing while the
+# close guards below still guarantee they never auto-close.
+_pmp_conflict_skip_maintainer_hold() {
+	local pr_number="$1" repo_slug="$2" csv_labels="$3"
+	local padded_labels=",${csv_labels},"
+	if _pm_labels_have_review_date "$csv_labels"; then
+		echo "[pulse-wrapper] Merge pass: skipping CONFLICTING-close/update-branch of PR #${pr_number} in ${repo_slug} — PR has review-date hold (GH#43157)" >>"$LOGFILE"
+		_PMP_HUMAN_GATED=1
+		return 0
+	fi
+	case "$padded_labels" in
+	*,do-not-close,*)
+		echo "[pulse-wrapper] Merge pass: skipping CONFLICTING-close/update-branch of PR #${pr_number} in ${repo_slug} — PR has do-not-close hold (GH#43157)" >>"$LOGFILE"
+		_PMP_HUMAN_GATED=1
+		return 0
+		;;
+	*,hold-for-review,*)
+		if declare -F _feedback_route_runtime_pending_hold_bypass >/dev/null 2>&1 \
+			&& _feedback_route_runtime_pending_hold_bypass "$pr_number" "$repo_slug" "conflict"; then
+			return 1
+		fi
+		echo "[pulse-wrapper] Merge pass: skipping CONFLICTING-close/update-branch of PR #${pr_number} in ${repo_slug} — PR has hold-for-review (GH#43157)" >>"$LOGFILE"
+		_PMP_HUMAN_GATED=1
+		return 0
+		;;
+	esac
+	return 1
+}
+
 _pmp_stage_handle_conflict() {
 	local conflict_linked_issue="" conflict_issue_labels="" refetched_mergeable="" conflict_route_rc=0
 	[[ "$pr_mergeable" == "CONFLICTING" && "$PULSE_MERGE_CLOSE_CONFLICTING" == "$PULSE_MERGE_BOOL_TRUE" ]] || return 10
@@ -1152,6 +1184,10 @@ _pmp_stage_handle_conflict() {
 	if [[ "$handoff_rc" -ne "${_PMTH_PROCEED:-10}" ]]; then
 		[[ -n "$timing_prefix" ]] && _pmp_add_elapsed_seconds "${timing_prefix}mergeability_s" "$_mergeability_start"
 		return "$handoff_rc"
+	fi
+	if _pmp_conflict_skip_maintainer_hold "$pr_number" "$repo_slug" "$pr_labels"; then
+		[[ -n "$timing_prefix" ]] && _pmp_add_elapsed_seconds "${timing_prefix}mergeability_s" "$_mergeability_start"
+		return 1
 	fi
 	conflict_linked_issue=$(_extract_linked_issue "$pr_number" "$repo_slug")
 	if [[ -n "$conflict_linked_issue" ]]; then

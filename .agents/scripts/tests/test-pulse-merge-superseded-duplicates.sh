@@ -110,6 +110,7 @@ $(awk '
 		/^_psh_find_merged_closer_for_closed_issue\(\) \{/,/^}$/ { print }
 	' "$SUPERSESSION_FILE")
 $(awk '
+		/^_pm_labels_have_review_date\(\) \{/,/^}$/ { print }
 		/^_pm_pr_labels_mark_intentional_followup\(\) \{/,/^}$/ { print }
 		/^_pm_close_superseded_duplicate_pr_if_issue_solved\(\) \{/,/^}$/ { print }
 	' "$MERGE_FILE")"
@@ -134,7 +135,8 @@ install_stubs() {
 			return 0
 		fi
 		if [[ "$1" == "pr" && "$2" == "view" && "$*" == *"--json labels,author"* && "$*" != *"authorAssociation"* ]]; then
-			printf '{"labels":[{"name":"origin:worker"}],"author":{"login":"aidevops-worker[bot]"}}\n'
+			local default_labels='[{"name":"origin:worker"}]'
+			printf '{"labels":%s,"author":{"login":"aidevops-worker[bot]"}}\n' "${TEST_LIVE_PR_LABELS_JSON:-$default_labels}"
 			return 0
 		fi
 		if [[ "$1" == "pr" && "$2" == "view" && "$3" == "6130" && "$*" == *"state"* ]]; then
@@ -224,6 +226,7 @@ reset_case() {
 	export TEST_VERIFY_RC=0
 	export TEST_OVERLAP_RC=0
 	export TEST_ISSUE_LABELS_RC=0
+	export TEST_LIVE_PR_LABELS_JSON='[{"name":"origin:worker"}]'
 	export TEST_PARENT_LABELS=""
 	export TEST_COMMIT_SUBJECT="t3571: merged equivalent fix (#9001)"
 	export TEST_LINKED_ISSUE="23105"
@@ -407,6 +410,46 @@ test_followup_label_preserves_duplicate_guard() {
 	return 0
 }
 
+test_hold_labels_protect_conflicting_close() {
+	reset_case
+	local pr_obj=""
+	pr_obj='{"number":4266,"isDraft":false,"labels":[{"name":"origin:worker"},{"name":"hold-for-review"}]}'
+	if _close_conflicting_pr_skip_protected_precheck "4266" "exampleorg/examplerepo" "$pr_obj"; then
+		pass "GH#43157 precheck skips hold-for-review worker PR"
+	else
+		fail "GH#43157 precheck skips hold-for-review worker PR" "Expected precheck to return 0"
+	fi
+
+	pr_obj='{"number":4267,"isDraft":false,"labels":[{"name":"origin:worker"},{"name":"review:2026-12-31"}]}'
+	if _close_conflicting_pr_skip_protected_precheck "4267" "exampleorg/examplerepo" "$pr_obj"; then
+		pass "GH#43157 precheck skips review-date worker PR"
+	else
+		fail "GH#43157 precheck skips review-date worker PR" "Expected precheck to return 0"
+	fi
+
+	pr_obj='{"number":4268,"isDraft":false,"labels":[{"name":"origin:worker"},{"name":"do-not-close"}]}'
+	if _close_conflicting_pr_skip_protected_precheck "4268" "exampleorg/examplerepo" "$pr_obj"; then
+		pass "GH#43157 precheck skips do-not-close worker PR"
+	else
+		fail "GH#43157 precheck skips do-not-close worker PR" "Expected precheck to return 0"
+	fi
+
+	# Live ownership guard inside _close_conflicting_pr must still block close
+	# even if precheck had a stale snapshot or ambiguous work issue.
+	reset_case
+	TEST_LINKED_ISSUE=""
+	TEST_LIVE_PR_LABELS_JSON='[{"name":"origin:worker"},{"name":"hold-for-review"}]'
+	_close_conflicting_pr "4561" "marcusquinn/aidevops" "GH#9999: held worker PR"
+	assert_log_not_contains "$GH_CALL_LOG" "pr close 4561" "GH#43157 live guard blocks close on hold-for-review"
+
+	reset_case
+	TEST_LINKED_ISSUE=""
+	TEST_LIVE_PR_LABELS_JSON='[{"name":"origin:worker"},{"name":"review:2026-12-31"}]'
+	_close_conflicting_pr "4562" "marcusquinn/aidevops" "GH#9999: review-date worker PR"
+	assert_log_not_contains "$GH_CALL_LOG" "pr close 4562" "GH#43157 live guard blocks close on review:YYYY-MM-DD"
+	return 0
+}
+
 main() {
 	trap teardown_test_env EXIT
 	setup_test_env
@@ -423,6 +466,7 @@ main() {
 	test_merge_ready_duplicate_pr_closed_before_merge
 	test_supersession_graphql_fail_closed_guards
 	test_followup_label_preserves_duplicate_guard
+	test_hold_labels_protect_conflicting_close
 
 	printf '\nTests run: %s, failed: %s\n' "$TESTS_RUN" "$TESTS_FAILED"
 	if [[ "$TESTS_FAILED" -eq 0 ]]; then
