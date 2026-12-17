@@ -919,11 +919,25 @@ check_worker_orphan_remote_children() {
 		--json number,title,body,labels --limit 50 2>/dev/null) || return 1
 	[[ -n "$children_json" ]] || return 1
 
+	# The target's own parent/original (for example a session-cap split's source
+	# issue) mentions the target but is a dependent ancestor, not a child.
+	local target_body="" ancestor_numbers="[]"
+	target_body=$(gh issue view "$issue_number" --repo "$repo_slug" --json body --jq '.body // ""' 2>/dev/null) || target_body=""
+	if [[ -n "$target_body" ]]; then
+		ancestor_numbers=$(printf '%s' "$target_body" |
+			grep -oiE '(parent(:|[[:space:]]+issue)?|for|split[[:space:]]+of|supersedes|original(:|[[:space:]]+issue)?)[[:space:]]*_?(GH)?#[0-9]+' |
+			grep -oE '[0-9]+$' | jq -Rn '[inputs | tonumber]' 2>/dev/null) || ancestor_numbers="[]"
+		[[ -n "$ancestor_numbers" ]] || ancestor_numbers="[]"
+	fi
+
 	local candidate_rows=""
 	candidate_rows=$(printf '%s' "$children_json" |
-		jq -r --arg parent "${issue_number}" '
+		jq -r --arg parent "${issue_number}" --argjson ancestors "$ancestor_numbers" '
 			.[]
 			| select((.number | tostring) != $parent)
+			| select((.number as $n | $ancestors | index($n)) == null)
+			# A candidate blocked by the target is a dependent ancestor, not a child.
+			| select((.body // "") | test("blocked[[:space:]_-]*by:?[[:space:]]*(GH)?#" + $parent + "\\b"; "i") | not)
 			# Pulse dashboards and trackers mention assignments, not child relationships.
 			| select(any(.labels[]?.name; . == ("supervisor", "contributor", "persistent",
 				"quality-review", "routine-tracking", "source:health-dashboard")) | not)

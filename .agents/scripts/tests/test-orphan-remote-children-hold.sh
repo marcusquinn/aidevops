@@ -104,7 +104,16 @@ if [[ "${1:-}" == "api" ]]; then
 fi
 
 if [[ "${1:-}" == "issue" && "${2:-}" == "list" ]]; then
-	cat "${TEST_ROOT}/children.json"
+	if [[ -n "${ORPHAN_REMOTE_CHILDREN_FILE:-}" ]]; then
+		cat "${TEST_ROOT}/${ORPHAN_REMOTE_CHILDREN_FILE}"
+	else
+		cat "${TEST_ROOT}/children.json"
+	fi
+	exit 0
+fi
+
+if [[ "${1:-}" == "issue" && "${2:-}" == "view" ]]; then
+	printf '%s\n' "${ORPHAN_TARGET_BODY:-}"
 	exit 0
 fi
 
@@ -163,8 +172,32 @@ test_no_orphan_telemetry_does_not_block() {
 	return 0
 }
 
+test_parent_of_split_is_not_a_child() {
+	local todo_file="${TEST_ROOT}/TODO-split.md"
+	: >"$todo_file"
+	cat >"${TEST_ROOT}/children-split.json" <<'EOF'
+[
+  {"number":90,"title":"original parent","body":"Blocked by #100 (session-cap split)","labels":[]}
+]
+EOF
+	rm -f "${TEST_ROOT}/posts/100.argv"
+
+	if ORPHAN_REMOTE_CHILDREN_FILE=children-split.json ORPHAN_TARGET_BODY="Session-cap split of #90. Parent: #90" \
+		TEST_ROOT="$TEST_ROOT" "$HELPER_SCRIPT" check-orphan-loop 100 owner/repo feature/reused "$todo_file" >/dev/null 2>&1; then
+		print_result "split's original parent is not counted as a child" 1 "unexpected hold"
+		return 0
+	fi
+	if [[ ! -f "${TEST_ROOT}/posts/100.argv" ]]; then
+		print_result "split's original parent is not counted as a child" 0
+		return 0
+	fi
+	print_result "split's original parent is not counted as a child" 1 "unexpected diagnostic post"
+	return 0
+}
+
 main() {
 	setup_test_env
+	test_parent_of_split_is_not_a_child
 	test_remote_children_without_local_refs_blocks
 	test_remote_children_with_local_refs_do_not_block
 	test_no_orphan_telemetry_does_not_block
