@@ -1576,6 +1576,99 @@ MOCK_GH
 ) || parked_hold_doc_test_rc=1
 print_result "parked-hold-doc: parked hold-for-review PRs exempt README.md overlap while source and fresh/unheld controls still block" "$parked_hold_doc_test_rc"
 
+# GH#43147 — in-review blocker A (#131) whose open PR overlaps candidate B's
+# Files Scope, and which is natively blocked by B (#140), must not defer B:
+# the live check exempts A and a durable defer wakes with
+# blocker_awaits_candidate. The native read is memoised per blocker; an
+# unrelated candidate and an unavailable lookup still defer.
+awaits_test_rc=0
+(
+	AWAITS_BIN="${TEST_ROOT}/awaits-bin"
+	mkdir -p "$AWAITS_BIN"
+	cat >"${AWAITS_BIN}/gh" <<'MOCK_GH'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "api" && "${2:-}" == "graphql" ]]; then
+	printf 'x\n' >>"${MOCK_AWAITS_GRAPHQL_LOG}"
+	[[ "${MOCK_AWAITS_GRAPHQL_FAIL:-0}" == "1" ]] && exit 1
+	[[ "$*" == *"number=131"* ]] || { printf '{"data":{"repository":{"issue":{"blockedBy":{"nodes":[]}}}}}\n'; exit 0; }
+	printf '{"data":{"repository":{"issue":{"blockedBy":{"nodes":[{"number":140,"state":"OPEN","repository":{"nameWithOwner":"owner/cloudron-pkg"}},{"number":139,"state":"CLOSED","repository":{"nameWithOwner":"owner/cloudron-pkg"}}]}}}},"rateLimit":{"cost":1}}\n'
+	exit 0
+fi
+if [[ "${1:-}" == "pr" && "${2:-}" == "list" ]]; then
+	printf '%s\n' '[{"number":132,"headRefName":"feature/auto-gh131","body":"Resolves #131","labels":[],"files":[{"path":"Dockerfile"},{"path":"test/package-test.sh"}]}]'
+	exit 0
+fi
+if [[ "${1:-}" == "issue" && "${2:-}" == "view" && "${3:-}" == "131" ]]; then
+	printf '%s\n' '{"number":131,"state":"OPEN","body":"## Files Scope\n- `CloudronManifest.json`","labels":[{"name":"status:in-review"}]}'
+	exit 0
+fi
+if [[ "$*" == *"--label status:in-review"* ]]; then
+	printf '%s\n' '[{"number":131,"body":"## Files Scope\n- `CloudronManifest.json`","labels":[{"name":"status:in-review"}]}]'
+	exit 0
+fi
+printf '[]\n'
+MOCK_GH
+	chmod +x "${AWAITS_BIN}/gh"
+	PATH="${AWAITS_BIN}:$OLD_PATH"
+	export MOCK_AWAITS_GRAPHQL_LOG="${TEST_ROOT}/awaits-graphql.log"
+	: >"$MOCK_AWAITS_GRAPHQL_LOG"
+	_FOOTPRINT_RESERVATION_DIR="${TEST_ROOT}/awaits-reservations"
+	_FOOTPRINT_DEFER_STATE_DIR="${TEST_ROOT}/awaits-defers"
+	LOGFILE="${TEST_ROOT}/awaits-footprint.log"
+	: >"$LOGFILE"
+	# shellcheck disable=SC2016 # Literal Markdown declaration.
+	fix_body=$'### Files Scope\n- `Dockerfile`\n- `test/package-test.sh`'
+
+	awaits_case() {
+		local label="$1" candidate="$2" want_rc="$3"
+		local sig="" rc=0
+		_FOOTPRINT_CACHE_REPO=""
+		_FOOTPRINT_CACHE_DATA=""
+		_FOOTPRINT_CACHE_REVIEW_ISSUES=""
+		_FOOTPRINT_CACHE_EPOCH=0
+		_footprint_check_overlap "$candidate" "owner/cloudron-pkg" "$fix_body" sig || rc=$?
+		footprint_release_reservation "owner/cloudron-pkg" "$candidate" 0
+		if [[ "$rc" -ne "$want_rc" ]]; then
+			printf 'FAIL awaits %s (rc=%s want=%s sig=%s)\n' "$label" "$rc" "$want_rc" "$sig" >&2
+			return 1
+		fi
+		return 0
+	}
+
+	awaits_case "candidate the blocker awaits is not deferred" 140 1 || exit 1
+	grep -q 'event=footprint_awaits_candidate_exempt issue=#140 blocker=#131 repo=owner/cloudron-pkg' "$LOGFILE" || exit 1
+	awaits_case "second candidate check reuses the memoised native read" 140 1 || exit 1
+	awaits_case "unrelated candidate is still deferred" 141 0 || exit 1
+	[[ "$(grep -c x "$MOCK_AWAITS_GRAPHQL_LOG")" == "1" ]] || {
+		printf 'FAIL awaits native read not memoised (calls=%s)\n' "$(grep -c x "$MOCK_AWAITS_GRAPHQL_LOG")" >&2
+		exit 1
+	}
+
+	# Fail-closed: an unavailable native lookup keeps the reservation.
+	_FOOTPRINT_NATIVE_BLOCKERS_MEMO=""
+	export MOCK_AWAITS_GRAPHQL_FAIL=1
+	awaits_case "unavailable native lookup still defers" 140 0 || exit 1
+	unset MOCK_AWAITS_GRAPHQL_FAIL
+
+	# Durable defer recorded before the fix wakes with blocker_awaits_candidate.
+	_FOOTPRINT_NATIVE_BLOCKERS_MEMO=""
+	_footprint_defer_record_overlap 140 "owner/cloudron-pkg" "$(_footprint_extract_paths "$fix_body")" \
+		$'Dockerfile|131\ntest/package-test.sh|131' "131" "Dockerfile,test/package-test.sh"
+	cand_json=$(jq -cn --arg body "$fix_body" '{body:$body,labels:[{"name":"auto-dispatch"}]}')
+	if _footprint_defer_should_suppress 140 "owner/cloudron-pkg" "$cand_json"; then
+		printf 'FAIL awaits durable defer still suppressed\n' >&2
+		exit 1
+	fi
+	[[ "$(_footprint_defer_status_json 140 "owner/cloudron-pkg" | jq -r '.wake_reason')" == "blocker_awaits_candidate" ]] || exit 1
+	grep -q 'event=wake issue=#140 repo=owner/cloudron-pkg blocker=#131 wake_reason=blocker_awaits_candidate' "$LOGFILE" || exit 1
+
+	# Control: a defer for a candidate the blocker does not await stays suppressed.
+	_footprint_defer_record_overlap 141 "owner/cloudron-pkg" "$(_footprint_extract_paths "$fix_body")" \
+		$'Dockerfile|131\ntest/package-test.sh|131' "131" "Dockerfile,test/package-test.sh"
+	_footprint_defer_should_suppress 141 "owner/cloudron-pkg" "$cand_json" || exit 1
+) || awaits_test_rc=1
+print_result "awaits-candidate: in-review blocker natively blocked by the candidate does not defer it; controls still block" "$awaits_test_rc"
+
 echo ""
 echo "Tests: ${TESTS_RUN} run, ${TESTS_FAILED} failed"
 if [[ "$TESTS_FAILED" -gt 0 ]]; then
