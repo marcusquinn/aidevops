@@ -7,14 +7,15 @@ from __future__ import annotations
 
 import argparse
 import fcntl
-from http.client import HTTPConnection, HTTPException, HTTPSConnection
-import json
+from http.client import HTTPException
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tempfile
+
+from lib.opencode_v2_packages import BIN, latest, prepare, version_at
+from lib.opencode_v2_service_io import service_idle
 
 SCRIPTS = Path(__file__).resolve().parent
 ROOT = Path(os.environ.get("AIDEVOPS_OPENCODE_V2_ROOT") or Path.home() / ".aidevops/runtimes/opencode-v2")
@@ -22,84 +23,6 @@ LIVE = ROOT / "runtime"
 PREVIOUS = ROOT / "runtime.previous"
 STAGED = ROOT / "runtime.next"
 HOLD = ROOT / "rollback.version"
-BIN = Path("node_modules/.bin/opencode2")
-VERSION = re.compile(r"2\.[0-9]+\.[0-9]+")
-
-
-def latest():
-    # Never use a project's .npmrc or pass a floating tag to the installer.
-    result = subprocess.run(
-        ["npm", "view", "@opencode/cli@latest", "version", "--fetch-retries=1", "--fetch-timeout=10000"],
-        cwd=Path.home(), capture_output=True, text=True, timeout=35, check=True,
-    )
-    version = result.stdout.strip()
-    if not VERSION.fullmatch(version):
-        raise ValueError("npm latest is not a stable OpenCode 2 release")
-    return version
-
-
-def version_at(prefix):
-    binary = prefix / BIN
-    if not binary.is_file():
-        return None
-    if prefix.resolve() not in binary.resolve().parents:
-        raise ValueError(f"refusing external executable in {prefix.name}")
-    output = subprocess.check_output([binary, "--version"], text=True, timeout=15).strip()
-    match = re.fullmatch(r"(?:opencode )?v?(2\.[0-9]+\.[0-9]+)", output, re.I)
-    if not match:
-        raise ValueError(f"invalid OpenCode 2 version in {prefix.name}")
-    return match[1]
-
-
-def prepare(target):
-    if version_at(STAGED) == target:
-        return
-    # npm failure or an incorrect binary must not touch the active service.
-    with tempfile.TemporaryDirectory(prefix=".stage-", dir=ROOT) as tmp:
-        package = Path(tmp) / "prefix"
-        package.mkdir()
-        subprocess.run(
-            ["npm", "install", "--no-audit", "--no-fund", "--prefix", package, f"@opencode/cli@{target}"],
-            cwd=ROOT, timeout=180, check=True,
-        )
-        if version_at(package) != target:
-            raise ValueError("candidate failed exact-version verification")
-        if STAGED.exists():
-            STAGED.rename(Path(tmp) / "obsolete")
-        package.rename(STAGED)
-
-
-def idle(service, expected_pid):
-    """Query process-wide activity; a connected client is not itself work."""
-    from urllib.parse import urlsplit
-    from lib.opencode_v2_service_io import load_loopback_service, read_regular_json
-
-    pid = (read_regular_json(service) or {}).get("pid")
-    if type(pid) is not int or pid <= 1 or (expected_pid is not None and pid != expected_pid):
-        return False
-    endpoint = load_loopback_service(service)
-    if not endpoint:
-        return False
-    url, headers = endpoint
-    parsed = urlsplit(url)
-    transport = HTTPSConnection if parsed.scheme == "https" else HTTPConnection
-    # No proxies or redirects with the local service credential.
-    def get(route):
-        conn = transport(parsed.hostname, parsed.port, timeout=4)
-        try:
-            conn.request("GET", route, headers=headers)
-            response = conn.getresponse()
-            data = json.loads(response.read(1048576)) if response.status == 200 else None
-            return data if isinstance(data, dict) else {}
-        finally:
-            conn.close()
-
-    if get("/api/info").get("pid") != pid or get("/api/session/active").get("data") != {}:
-        return False
-    jobs = get("/api/experimental/job").get("data")
-    return isinstance(jobs, list) and all(
-        isinstance(job, dict) and job.get("status") in ("completed", "error", "cancelled") for job in jobs
-    )
 
 
 def rotate(candidate, installed, target):
@@ -141,7 +64,9 @@ def rotate(candidate, installed, target):
 def activate(installed, target, rollback):
     lib = SCRIPTS / "opencode-v2-runtime-upgrade-lib.sh"
     guard = 'source "$1" && _opencode_v2_prepare_activation "$2" "$3"'
-    rc = subprocess.run(["bash", "-c", guard, "opencode-v2", lib, installed, target]).returncode
+    rc = subprocess.run(  # nosec B603 -- fixed shell program, versions passed as positional arguments
+        ["/bin/bash", "-c", guard, "opencode-v2", lib, installed, target]
+    ).returncode
     if rc not in (0, 3):  # 3 = this transaction stopped the service.
         return rc
     try:
@@ -149,7 +74,10 @@ def activate(installed, target, rollback):
     finally:
         if rc == 3:
             restart = 'source "$1" && _opencode_v2_restart_after_rotation'
-            if subprocess.run(["bash", "-c", restart, "opencode-v2", lib]).returncode:
+            result = subprocess.run(  # nosec B603 -- fixed system shell and bundled service helper
+                ["/bin/bash", "-c", restart, "opencode-v2", lib]
+            )
+            if result.returncode:
                 raise RuntimeError("service start failed; check opencode2 service status and aidevops opencode-runtime status")
     state = Path(os.environ.get("AIDEVOPS_OPENCODE_V2_STATE_HOME") or ROOT / "state")
     deferred = state / "opencode/upgrade-deferral.json"
@@ -179,7 +107,7 @@ def maintain(action):
     if not rollback:
         if tuple(map(int, target.split("."))) <= tuple(map(int, installed.split("."))):
             return 0
-        prepare(target)
+        prepare(STAGED, target)
     elif HOLD.exists():
         raise ValueError("already rolled back; use resume")
     # Keep the lock across safety checks, stop, rotation and restart. Return
@@ -194,7 +122,7 @@ def main():
     parser.add_argument("--pid", type=int)
     args = parser.parse_args()
     if args.action == "idle":
-        return 0 if args.service and idle(args.service, args.pid) else 2
+        return 0 if args.service and service_idle(args.service, args.pid) else 2
     if args.action == "target":
         print(latest())
         return 0

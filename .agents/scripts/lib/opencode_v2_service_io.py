@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import base64
+from http.client import HTTPConnection, HTTPSConnection
 import ipaddress
 import json
 from pathlib import Path
@@ -81,6 +82,41 @@ def load_loopback_service(service_path: Path) -> tuple[str, dict[str, str]] | No
         token = base64.b64encode(f"opencode:{password}".encode("utf-8")).decode("ascii")
         headers["Authorization"] = f"Basic {token}"
     return base_url, headers
+
+
+def _get_local(url: str, headers: dict[str, str], route: str) -> dict[str, Any]:
+    """Direct connection only: no proxies or credential-bearing redirects."""
+    parsed = urlparse(url)
+    if not parsed.hostname or not parsed.port:
+        return {}
+    transport = HTTPSConnection if parsed.scheme == "https" else HTTPConnection
+    conn = transport(parsed.hostname, parsed.port, timeout=4)
+    try:
+        conn.request("GET", route, headers=headers)
+        response = conn.getresponse()
+        data = json.loads(response.read(1048576)) if response.status == 200 else None
+        return data if isinstance(data, dict) else {}
+    finally:
+        conn.close()
+
+
+def service_idle(service: Path, expected_pid: int | None) -> bool:
+    """Require the registered process, zero active sessions and no unfinished jobs."""
+    pid = (read_regular_json(service) or {}).get("pid")
+    if type(pid) is not int or pid <= 1 or (expected_pid is not None and pid != expected_pid):
+        return False
+    endpoint = load_loopback_service(service)
+    if not endpoint:
+        return False
+    url, headers = endpoint
+    if _get_local(url, headers, "/api/info").get("pid") != pid:
+        return False
+    if _get_local(url, headers, "/api/session/active").get("data") != {}:
+        return False
+    jobs = _get_local(url, headers, "/api/experimental/job").get("data")
+    return isinstance(jobs, list) and all(
+        isinstance(job, dict) and job.get("status") in ("completed", "error", "cancelled") for job in jobs
+    )
 
 
 def _is_non_loopback_bind(raw_url: str) -> str | None:
