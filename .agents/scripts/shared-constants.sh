@@ -1011,7 +1011,7 @@ unset _shared_constants_dir
 
 # shellcheck source=./shared-constants-cleanup.sh
 # shellcheck disable=SC1091  # sub-library resolved at runtime via _SC_SELF
-_source_shared_module_with_retry "${_SC_SELF%/*}/shared-constants-cleanup.sh"
+source "${_SC_SELF%/*}/shared-constants-cleanup.sh"
 
 # =============================================================================
 # GitHub Token/Origin/Label/Status Wrappers -- extracted module
@@ -1033,7 +1033,7 @@ _source_shared_module_with_retry "${_SC_SELF%/*}/shared-gh-wrappers.sh"
 
 # shellcheck source=./shared-constants-ownership.sh
 # shellcheck disable=SC1091  # sub-library resolved at runtime via _SC_SELF
-_source_shared_module_with_retry "${_SC_SELF%/*}/shared-constants-ownership.sh"
+source "${_SC_SELF%/*}/shared-constants-ownership.sh"
 
 # =============================================================================
 # Model Tier Resolution & Pricing -- extracted module
