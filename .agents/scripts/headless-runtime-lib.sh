@@ -1092,8 +1092,11 @@ _headless_trusted_sandbox_env_allowed() {
 	# before worker XDG isolation (GH#42526). Keep exact names before AIDEVOPS_*
 	# so other GOPASS_* vars (for example GOPASS_AGE_PASSWORD) stay excluded, and
 	# pure/sandboxed/private invocations never inherit host store paths.
+	# GH#43174: the shared pnpm store paths exported by
+	# aidevops_export_user_tool_dirs() (GH#43170) follow the same guard. Exact
+	# names only: other npm_config_* vars can carry auth tokens.
 	#aidevops:trust-boundary
-	AIDEVOPS_CALLER_XDG_CONFIG_HOME | AIDEVOPS_CALLER_XDG_DATA_HOME | GOPASS_HOMEDIR | GOPASS_CONFIG)
+	AIDEVOPS_CALLER_XDG_CONFIG_HOME | AIDEVOPS_CALLER_XDG_DATA_HOME | GOPASS_HOMEDIR | GOPASS_CONFIG | PNPM_HOME | npm_config_store_dir)
 		[[ "${OPENCODE_PURE:-}" != "1" ]] || return 1
 		[[ "${AIDEVOPS_SANDBOXED:-}" != true ]] || return 1
 		[[ "${AIDEVOPS_PRIVATE_WORKLOAD:-0}" != "1" ]] || return 1

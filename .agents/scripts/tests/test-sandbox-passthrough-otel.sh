@@ -276,6 +276,79 @@ else
 fi
 
 # -----------------------------------------------------------------------------
+# Test 10 — GH#43174: trusted workers receive the shared pnpm store paths
+# (exact names only); other npm_config_* / PNPM_* names never cross.
+# -----------------------------------------------------------------------------
+pnpm_env=(PNPM_HOME="/opt/pnpm-test-home"
+	npm_config_store_dir="/opt/pnpm-test-home/store"
+	npm_config_registry="https://registry.example.invalid/"
+	PNPM_EXTRA_SETTING="1")
+csv_has_pnpm_store() {
+	local csv="$1"
+	[[ ",${csv}," == *",PNPM_HOME,"* || ",${csv}," == *",npm_config_store_dir,"* ]]
+	return $?
+}
+csv_out=$(run_with_env "${pnpm_env[@]}" npm_config__authToken="placeholder-not-a-secret" \
+	bash "$HELPER" passthrough-csv 2>/dev/null)
+if [[ ",${csv_out}," == *",PNPM_HOME,"* ]] &&
+	[[ ",${csv_out}," == *",npm_config_store_dir,"* ]] &&
+	[[ ",${csv_out}," != *",npm_config__authToken,"* ]] &&
+	[[ ",${csv_out}," != *",npm_config_registry,"* ]] &&
+	[[ ",${csv_out}," != *",PNPM_EXTRA_SETTING,"* ]]; then
+	pass "trusted worker passes PNPM_HOME and npm_config_store_dir by exact name only"
+else
+	fail "trusted worker passes PNPM_HOME and npm_config_store_dir by exact name only" \
+		"got CSV: ${csv_out}"
+fi
+
+# -----------------------------------------------------------------------------
+# Test 11 — GH#43174: pure, sandboxed and private invocations never inherit
+# the host pnpm store paths.
+# -----------------------------------------------------------------------------
+pnpm_guard_failures=""
+for guard_env in OPENCODE_PURE=1 AIDEVOPS_SANDBOXED=true AIDEVOPS_PRIVATE_WORKLOAD=1; do
+	csv_out=$(run_with_env "${pnpm_env[@]}" "$guard_env" \
+		bash "$HELPER" passthrough-csv 2>/dev/null)
+	if csv_has_pnpm_store "$csv_out"; then
+		pnpm_guard_failures+="${guard_env}=${csv_out}; "
+	fi
+done
+if [[ -z "$pnpm_guard_failures" ]]; then
+	pass "pure, sandboxed and private invocations exclude pnpm store paths"
+else
+	fail "pure, sandboxed and private invocations exclude pnpm store paths" \
+		"$pnpm_guard_failures"
+fi
+
+# -----------------------------------------------------------------------------
+# Test 12 — GH#43174: triage and model-replay roles never receive the host
+# pnpm store paths. passthrough-csv only builds the worker role, so source the
+# library directly (it sources standalone) for the role-specific allowlists.
+# -----------------------------------------------------------------------------
+RUNTIME_LIB="${SCRIPTS_DIR}/headless-runtime-lib.sh"
+pnpm_role_failures=""
+for role in triage model-replay; do
+	for scoped_auth in 0 1; do
+		# shellcheck disable=SC2016 # expanded by the child bash.
+		csv_out=$(run_with_env "${pnpm_env[@]}" ROLE="$role" SCOPED_AUTH="$scoped_auth" LIB="$RUNTIME_LIB" \
+			bash -c 'source "$LIB" || exit 1
+				_headless_private_workload_enabled() { return 1; }
+				build_sandbox_passthrough_csv openai "$ROLE" "$SCOPED_AUTH"' 2>/dev/null) || {
+			pnpm_role_failures+="${role}/${scoped_auth}=source-failed; "
+			continue
+		}
+		if csv_has_pnpm_store "$csv_out"; then
+			pnpm_role_failures+="${role}/${scoped_auth}=${csv_out}; "
+		fi
+	done
+done
+if [[ -z "$pnpm_role_failures" ]]; then
+	pass "triage and model-replay roles exclude pnpm store paths"
+else
+	fail "triage and model-replay roles exclude pnpm store paths" "$pnpm_role_failures"
+fi
+
+# -----------------------------------------------------------------------------
 # Summary
 # -----------------------------------------------------------------------------
 echo
