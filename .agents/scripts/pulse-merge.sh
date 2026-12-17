@@ -1109,12 +1109,19 @@ _pmp_stage_parse_and_validate() {
 	local labels_csv=",${pr_labels},"
 	if [[ "$repo_slug" != "${AIDEVOPS_RELEASE_LANE_COORDINATED_REPO:-marcusquinn/aidevops}" ]] \
 		&& ! cloudron_release_merge_guard "$repo_slug" "$pr_number" "$pr_head_ref_oid" "$labels_csv" 2>>"$LOGFILE"; then
-		if [[ "${DRY_RUN:-0}" != "1" ]] && declare -F _pmp_record_negative_verdict >/dev/null 2>&1; then
-			_pmp_record_negative_verdict "$repo_slug" "$pr_obj" cloudron_release_held
+		# GH#43242: a red rollup permits repair evaluation, never merge.
+		# Keep the denial even if fresh checks turn green during this pass.
+		if jq -e 'any(.statusCheckRollup[]?; (.conclusion, .state) |
+			strings | ascii_upcase | IN("FAILURE", "ERROR", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"))' <<<"$pr_obj" >/dev/null; then
+			_cloudron_repair_only=1
+		else
+			if [[ "${DRY_RUN:-0}" != "1" ]] && declare -F _pmp_record_negative_verdict >/dev/null 2>&1; then
+				_pmp_record_negative_verdict "$repo_slug" "$pr_obj" cloudron_release_held
+			fi
+			_PMP_HUMAN_GATED=1 # GH#42018: awaiting exact-head release authority
+			echo "[pulse-wrapper] Merge pass: deferring PR #${pr_number} in ${repo_slug} — Cloudron release requires exact-head release authority (GH#37955)" >>"$LOGFILE"
+			return 1
 		fi
-		_PMP_HUMAN_GATED=1 # GH#42018: awaiting exact-head release authority
-		echo "[pulse-wrapper] Merge pass: deferring PR #${pr_number} in ${repo_slug} — Cloudron release requires exact-head release authority (GH#37955)" >>"$LOGFILE"
-		return 1
 	fi
 	# GH#39167: a worker PR on the wrong base is retargeted or held before any
 	# conflict, CI-repair or merge routing can act on base-divergence failures.
@@ -1387,6 +1394,14 @@ _pmp_stage_required_checks() {
 
 _pmp_stage_pre_merge() {
 	local native_auto_rc=0
+	#aidevops:trust-boundary GH#37955: stop before approval or native/admin
+	# merge. Advisory failures still need the exact-head preflight route.
+	if [[ "${_cloudron_repair_only:-0}" == 1 ]]; then
+		if [[ "${DRY_RUN:-0}" != 1 ]]; then
+			_pmp_active_checks_allow_native_defer || true
+		fi
+		return 1
+	fi
 	if [[ "${DRY_RUN:-0}" == "1" ]]; then
 		_pulse_merge_preflight_snapshot_gate "$repo_slug" "$pr_number" "$pr_head_ref_oid" || return 1
 		echo "[pulse-wrapper] DRY-RUN: would merge PR #${pr_number} in ${repo_slug} (linked_issue=#${linked_issue:-none})" >>"$LOGFILE"
@@ -1687,6 +1702,7 @@ _process_single_ready_pr() {
 	local pr_number="" pr_state="" pr_mergeable="" pr_review="" pr_author="" pr_title="" pr_updated_at=""
 	local pr_head_ref_oid="" pr_head_ref_name="" pr_base_ref_name="" pr_labels="" pr_is_draft="false"
 	local _mergeability_start="" _required_checks_start="" _ruleset_start=""
+	local _cloudron_repair_only=0
 	local _review_gate_mode="merge" _changes_requested="${PULSE_REVIEW_DECISION_CHANGES_REQUESTED:-CHANGES_REQUESTED}"
 	local _ci_rebase_only="${PULSE_REVIEW_GATE_MODE_CI_REBASE_ONLY:-ci-rebase-only}"
 	local _ci_repair_only="${PULSE_REVIEW_GATE_MODE_CI_REPAIR_ONLY:-ci-repair-only}"
