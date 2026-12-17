@@ -10,6 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.431] - 2026-12-17
+
+### Fixed
+
+- preserve gopass locations and caller-XDG fallback for trusted workers (#43150)
+- stop comment storms from unpaginated dedup reads, verbose partial closeouts, and prelaunch lease jitter (#43144)
+- latch exit-78 deploy refusals, fail fast before full setup, guard non-TTY spinner, and escalate refusal notice (#43137)
+
 ## [3.39.430] - 2026-12-17
 
 ### Fixed
