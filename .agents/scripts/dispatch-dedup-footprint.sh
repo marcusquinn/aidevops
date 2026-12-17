@@ -115,6 +115,15 @@ _FOOTPRINT_OPEN_PRS_LIMIT=100
 # parent Files Scope is evidence, never a footprint claim.
 _FOOTPRINT_CONSOLIDATION_LABEL="consolidation-task"
 
+# GH#43143: open same-repository native blockedBy numbers of overlapping
+# blockers, read lazily (only for a blocker that actually overlaps a
+# candidate) and memoised per process for about one pulse cycle. Rows:
+# "<lowercase repo>#<issue>|<read epoch>|<comma-joined numbers, or ? when
+# the read failed>". A failed read keeps the reservation (fail closed).
+_FOOTPRINT_NATIVE_BLOCKERS_TTL="${AIDEVOPS_FOOTPRINT_NATIVE_BLOCKERS_TTL:-300}"
+[[ "$_FOOTPRINT_NATIVE_BLOCKERS_TTL" =~ ^[1-9][0-9]*$ ]] || _FOOTPRINT_NATIVE_BLOCKERS_TTL=300
+_FOOTPRINT_NATIVE_BLOCKERS_MEMO=""
+
 #######################################
 # Compute a portable SHA-256 digest for text.
 # Args: $1 = text
@@ -482,6 +491,93 @@ _footprint_release_hold_exempt_blockers() {
 }
 
 #######################################
+# GH#43143: memoise the open same-repository native blockedBy numbers of one
+# footprint blocker, using the GraphQL query shape is_blocked_by_unresolved
+# reads (_blocked_by_check_native_relationships in pulse-dep-graph.sh). A
+# fresh memo row is reused, so each blocker costs at most one read per
+# _FOOTPRINT_NATIVE_BLOCKERS_TTL; a failed or malformed read is memoised as
+# "?" (unknown) so the reservation is kept and not retried this cycle. Only
+# listed OPEN nodes count, so a truncated page can only under-report.
+# Call in the current shell (never command substitution) so the memo survives.
+# Args: $1 = repo slug, $2 = blocker issue number
+#######################################
+_footprint_native_blockers_load() {
+	local repo_slug="$1" num="$2"
+	local repo_lc="" key="" now_epoch="" row="" row_key="" row_rest="" row_epoch=""
+	local kept="" found=0 response="" blockers=""
+	[[ "$repo_slug" == */* && "$num" =~ ^[0-9]+$ ]] || return 0
+	repo_lc=$(printf '%s' "$repo_slug" | tr '[:upper:]' '[:lower:]')
+	key="${repo_lc}#${num}"
+	now_epoch=$(date +%s)
+	while IFS= read -r row; do
+		[[ -n "$row" ]] || continue
+		row_key="${row%%|*}"
+		row_rest="${row#*|}"
+		row_epoch="${row_rest%%|*}"
+		[[ "$row_epoch" =~ ^[0-9]+$ ]] || continue
+		[[ $((now_epoch - row_epoch)) -lt $_FOOTPRINT_NATIVE_BLOCKERS_TTL ]] || continue
+		[[ "$row_key" == "$key" ]] && found=1
+		kept="${kept}${row}"$'\n'
+	done <<<"$_FOOTPRINT_NATIVE_BLOCKERS_MEMO"
+	_FOOTPRINT_NATIVE_BLOCKERS_MEMO="$kept"
+	[[ "$found" -eq 0 ]] || return 0
+	# shellcheck disable=SC2016 # GraphQL variables are expanded by GitHub, not shell.
+	if response=$(AIDEVOPS_GH_GRAPHQL_COST_FROM_RESPONSE=1 \
+		AIDEVOPS_GH_ROUTE_DECISION="dispatch-footprint-native-blocked-by-exact-cost" \
+		gh api graphql -f query='
+query($owner:String!,$name:String!,$number:Int!) {
+  repository(owner:$owner, name:$name) {
+    issue(number:$number) {
+      blockedBy(first: 50) {
+        nodes { number state repository { nameWithOwner } }
+        pageInfo { hasNextPage }
+      }
+    }
+  }
+  rateLimit { cost }
+}' -F owner="${repo_slug%%/*}" -F name="${repo_slug#*/}" -F number="$num" 2>/dev/null); then
+		blockers=$(printf '%s' "$response" | jq -er --arg repo "$repo_lc" '
+			.data.repository.issue.blockedBy
+			| if type == "object" and ((.nodes // null) | type) == "array" then
+				[.nodes[]
+					| select(((.state // "") | ascii_upcase) == "OPEN")
+					| select(((.repository.nameWithOwner // "") | ascii_downcase) == $repo)
+					| .number | tostring] | join(",")
+			  else error("blockedBy unavailable") end' 2>/dev/null) || blockers="?"
+	else
+		blockers="?"
+	fi
+	[[ "$blockers" == "?" ]] &&
+		_footprint_coordinator_log "event=footprint_native_blockers_unavailable blocker=#${num} repo=${repo_slug}"
+	_FOOTPRINT_NATIVE_BLOCKERS_MEMO="${_FOOTPRINT_NATIVE_BLOCKERS_MEMO}${key}|${now_epoch}|${blockers}"$'\n'
+	return 0
+}
+
+#######################################
+# GH#43143: succeed when the blocker issue is natively blocked by the
+# candidate (an OPEN same-repository blockedBy edge). Such a blocker cannot
+# progress until the candidate merges, so its footprint reservation must not
+# serialise the candidate; otherwise the footprint defer and the native
+# dependency gate deadlock both issues. Unknown reads never exempt.
+# Args: $1 = repo slug, $2 = blocker issue, $3 = candidate issue
+# Exit: 0 blocker awaits candidate, 1 otherwise
+#######################################
+_footprint_blocker_awaits_candidate() {
+	local repo_slug="$1" blocker="$2" candidate="$3"
+	local key="" row="" blockers=""
+	[[ "$blocker" =~ ^[0-9]+$ && "$candidate" =~ ^[0-9]+$ && "$blocker" != "$candidate" ]] || return 1
+	_footprint_native_blockers_load "$repo_slug" "$blocker"
+	key="$(printf '%s' "$repo_slug" | tr '[:upper:]' '[:lower:]')#${blocker}"
+	while IFS= read -r row; do
+		[[ "${row%%|*}" == "$key" ]] || continue
+		blockers="${row##*|}"
+	done <<<"$_FOOTPRINT_NATIVE_BLOCKERS_MEMO"
+	[[ -n "$blockers" && "$blockers" != "?" ]] || return 1
+	[[ ",${blockers}," == *",${candidate},"* ]] || return 1
+	return 0
+}
+
+#######################################
 # Print the wake reason for a refreshed blocker, or nothing while it still
 # holds the recorded footprint. Uses the same per-issue rule as
 # _footprint_refresh_inflight_cache (_footprint_issue_live_paths): a blocker
@@ -490,8 +586,10 @@ _footprint_release_hold_exempt_blockers() {
 # in-review blocker that no open PR references wakes with
 # blocker_review_released (GH#40873); an in-review blocker whose linked PRs
 # the candidate declares it replaces wakes with blocker_replaced_by_candidate
-# (GH#41177); a changed footprint hash wakes with blocker_footprint_changed;
-# an unchanged one stays suppressed (GH#40634).
+# (GH#41177); a blocker natively blocked by the candidate wakes with
+# blocker_awaits_candidate (GH#43143); a changed footprint hash wakes with
+# blocker_footprint_changed; an unchanged one stays suppressed (GH#40634).
+# Callers prime the GH#43143 memo in the current shell first.
 # Args: $1 = blocker issue JSON, $2 = defer state JSON,
 #       $3 = candidate body (optional)
 #######################################
@@ -499,7 +597,7 @@ _footprint_defer_blocker_wake_reason() {
 	local blocker_json="$1"
 	local state_json="$2"
 	local candidate_body="${3:-}"
-	local blocker_paths="" blocker_hash="" flags="" repo_slug="" num=""
+	local blocker_paths="" blocker_hash="" flags="" repo_slug="" num="" candidate_num=""
 	local is_parent="" is_claimed="" is_in_review="" body_b64=""
 	if ! printf '%s' "$blocker_json" | jq -e '
 		[(.labels // [])[]? | if type == "object" then .name else . end] as $names
@@ -539,6 +637,11 @@ _footprint_defer_blocker_wake_reason() {
 	if [[ -n "$_FOOTPRINT_LIVE_PATHS_RELEASE_HOLD_PRS" && -n "$candidate_body" ]] &&
 		_footprint_candidate_is_cloudron_upstream_finding "$candidate_body"; then
 		printf 'blocker_release_hold_parked\n'
+		return 0
+	fi
+	candidate_num=$(printf '%s' "$state_json" | jq -r '.candidate_issue // ""')
+	if _footprint_blocker_awaits_candidate "$repo_slug" "$num" "$candidate_num"; then
+		printf 'blocker_awaits_candidate\n'
 		return 0
 	fi
 	blocker_hash=$(_footprint_hash_text "$(printf '%s\n' "$blocker_paths" | sort -u)") || blocker_hash=""
@@ -607,6 +710,9 @@ _footprint_defer_should_suppress() {
 		blocker_json=$(gh issue view "$blocking_issue" --repo "$repo_slug" --json number,state,labels,body 2>/dev/null) || blocker_json=""
 	fi
 	if [[ -n "$blocker_json" ]]; then
+		# GH#43143: prime the per-cycle native blockedBy memo in this shell so
+		# the command substitution below and the live check reuse one read.
+		_footprint_native_blockers_load "$repo_slug" "$blocking_issue"
 		wake_reason=$(_footprint_defer_blocker_wake_reason "$blocker_json" "$state_json" "$candidate_body")
 		if [[ -n "$wake_reason" ]]; then
 			_footprint_defer_wake "$state_path" "$state_json" "$wake_reason" || true
@@ -999,7 +1105,9 @@ AWK_PROGRAM
 # files are ignored by case-insensitive basename; any shared implementation
 # file blocks.
 # Args: $1 = candidate files (newline list), $2 = "path|issue" lines,
-#       $3 = optional extra low-information basenames (per-repo opt-in)
+#       $3 = optional extra low-information basenames (per-repo opt-in),
+#       $4 = candidate issue, $5 = repo root, $6 = "quiet" to skip the
+#       directory-token log (GH#43143 pre-lock pass; the locked pass logs)
 # Output: "<blocking_issue><TAB><overlapping files>"
 # Exit: 0 overlap found, 1 none
 #######################################
@@ -1009,6 +1117,7 @@ _footprint_find_overlap() {
 	local extra_low_info="${3:-}"
 	local issue_number="${4:-}"
 	local repo_root="${5:-}"
+	local quiet="${6:-}"
 	local result="" raw="" line=""
 	[[ -n "$candidate_files" && -n "$inflight_data" ]] || return 1
 	# GH#33998: this runs under the per-repo reservation lock, so it must be one
@@ -1029,6 +1138,7 @@ _footprint_find_overlap() {
 	while IFS= read -r line; do
 		[[ -n "$line" ]] || continue
 		if [[ "$line" == '#DIR'$'\t'* ]]; then
+			[[ "$quiet" != "quiet" ]] || continue
 			local rest="${line#*$'\t'}" dir_issue="" dir_path=""
 			dir_issue="${rest%%$'\t'*}"
 			dir_path="${rest#*$'\t'}"
@@ -1657,6 +1767,21 @@ _footprint_check_overlap() {
 			_footprint_coordinator_log "event=footprint_release_hold_exempt issue=#${issue_number} blocker=#${exempt_issue} repo=${repo_slug} pr=#${exempt_row#*|}"
 		done <<<"$(_footprint_release_hold_exempt_blockers "$issue_body")"
 	fi
+	# GH#43143: a live blocker natively blocked by this candidate waits for the
+	# candidate to merge, so it must not defer the candidate (dependency-ordered
+	# deadlock). Runs before the lock: only a blocker that actually overlaps
+	# pays one memoised native read, and live_issues keeps it so its stale
+	# same-cycle reservation is still superseded.
+	local repo_root="" awaits_overlap="" awaits_issue="" awaits_rounds=0
+	repo_root=$(_footprint_repo_root "$repo_slug")
+	while [[ -n "$inflight_data" && "$awaits_rounds" -lt 10 ]] &&
+		awaits_overlap=$(_footprint_find_overlap "$candidate_files" "$inflight_data" "$repo_low_info" "$issue_number" "$repo_root" quiet); do
+		awaits_issue="${awaits_overlap%%$'\t'*}"
+		_footprint_blocker_awaits_candidate "$repo_slug" "$awaits_issue" "$issue_number" || break
+		inflight_data=$(printf '%s\n' "$inflight_data" | grep -v "|${awaits_issue}$" | grep -v '^$' || true)
+		_footprint_coordinator_log "event=footprint_blocker_awaits_candidate issue=#${issue_number} blocker=#${awaits_issue} repo=${repo_slug}"
+		awaits_rounds=$((awaits_rounds + 1))
+	done
 	if repo_key=$(_footprint_reservation_repo_key "$repo_slug") && _footprint_reservation_prepare_dir; then
 		lock_wait_ms=$(_footprint_now_ms)
 		if ! lock_dir=$(_footprint_reservation_lock "$repo_key"); then
@@ -1676,7 +1801,7 @@ _footprint_check_overlap() {
 	fi
 
 	local overlap="" blocking_issue="" overlapping_files=""
-	if overlap=$(_footprint_find_overlap "$candidate_files" "$inflight_data" "$repo_low_info" "$issue_number" "$(_footprint_repo_root "$repo_slug")"); then
+	if overlap=$(_footprint_find_overlap "$candidate_files" "$inflight_data" "$repo_low_info" "$issue_number" "$repo_root"); then
 		[[ -z "$lock_dir" ]] || rm -rf "$lock_dir" 2>/dev/null || true
 		blocking_issue="${overlap%%$'\t'*}"
 		overlapping_files="${overlap#*$'\t'}"
