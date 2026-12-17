@@ -13,10 +13,11 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -1276,4 +1277,36 @@ test("returns OpenCode MCP lifecycle failures to the agent", async () => {
     await activation.execute({ action: "disconnect", name: "playwriter" }),
     "Error: OpenCode does not expose MCP disconnect in this runtime.",
   );
+});
+
+test("GH#43192: adopts a log-only unowned workspace, tolerates missing marker on disconnect, collects stale sessions", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "aidevops-mcp-recover-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const runtime = createMcpSessionRuntime(join(root, "workspace"), {
+    tempRoot: join(root, "managed-tmp"),
+    nonce: "recover-session",
+  });
+  const dir = runtime.workspaces.playwright.directory;
+  mkdirSync(join(dir, ".playwright-mcp"), { recursive: true });
+  writeFileSync(join(dir, ".playwright-mcp", "console-1.log"), "log");
+  const stale = join(dirname(dir), "session-old");
+  mkdirSync(stale, { recursive: true });
+  const old = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000);
+  utimesSync(stale, old, old);
+  const activation = createMcpActivationTool(tool, z, {
+    client: { async connect() {}, async disconnect() {} },
+    allowedNames: ["playwright"],
+    managedWorkspaces: runtime.workspaces,
+  });
+
+  assert.match(await activation.execute({ action: "connect", name: "playwright" }), /Connected MCP playwright/);
+  assert.equal(existsSync(stale), false);
+  rmSync(runtime.workspaces.playwright.markerPath);
+  assert.match(await activation.execute({ action: "disconnect", name: "playwright" }), /Disconnected MCP playwright/);
+  assert.equal(existsSync(dir), false);
+  assert.match(await activation.execute({ action: "disconnect", name: "playwright" }), /Disconnected MCP playwright/);
+
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "foreign.txt"), "x");
+  assert.match(await activation.execute({ action: "connect", name: "playwright" }), /without an ownership marker/);
 });
