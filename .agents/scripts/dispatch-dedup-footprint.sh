@@ -51,6 +51,20 @@ _FOOTPRINT_CACHE_PR_SCOPES=""
 # PRs are all parked on release-approval-required + hold-for-review past the
 # r924 settle grace window, so newer Cloudron upstream findings are not deadlocked.
 _FOOTPRINT_CACHE_RELEASE_HOLD_SCOPES=""
+# GH#43147: newline list of cached in-review issues that hold a footprint, so
+# the overlap check knows which blockers may await the candidate natively.
+_FOOTPRINT_CACHE_REVIEW_ISSUES=""
+_FOOTPRINT_REVIEW_LABEL=status:in-review
+# GH#43147: per-cycle memo of in-review blockers' open native blockedBy sets,
+# read with the same GraphQL query as _blocked_by_check_native_relationships
+# (pulse-dep-graph.sh) once per blocker, never per candidate. Rows are
+# "owner/repo#N|n1,n2" (open same-repo blockers) or "owner/repo#N|?" (lookup
+# unavailable, fail-closed). The TTL matches the dependency-graph cycle cache.
+_FOOTPRINT_NATIVE_BLOCKERS_MEMO=""
+_FOOTPRINT_NATIVE_BLOCKERS_EPOCH=0
+_FOOTPRINT_NATIVE_BLOCKERS_TTL="${AIDEVOPS_FOOTPRINT_NATIVE_BLOCKERS_TTL:-${DEP_GRAPH_CACHE_TTL_SECS:-300}}"
+[[ "$_FOOTPRINT_NATIVE_BLOCKERS_TTL" =~ ^[0-9]+$ ]] || _FOOTPRINT_NATIVE_BLOCKERS_TTL=300
+_FOOTPRINT_NATIVE_BLOCKERS_RESULT=""
 _FOOTPRINT_RELEASE_HOLD_GRACE_SECONDS="${AIDEVOPS_FOOTPRINT_RELEASE_HOLD_GRACE_SECONDS:-3600}"
 [[ "$_FOOTPRINT_RELEASE_HOLD_GRACE_SECONDS" =~ ^[0-9]+$ ]] || _FOOTPRINT_RELEASE_HOLD_GRACE_SECONDS=3600
 
@@ -482,6 +496,122 @@ _footprint_release_hold_exempt_blockers() {
 }
 
 #######################################
+# GH#43147: load an issue's open same-repo native blockedBy numbers into
+# _FOOTPRINT_NATIVE_BLOCKERS_RESULT (comma-joined, possibly empty). Uses the
+# GraphQL read that is_blocked_by_unresolved already makes through
+# _blocked_by_check_native_relationships, memoised per issue for one cycle.
+# Call in the current shell (never via command substitution) so the memo
+# persists across candidates.
+# Args: $1 = repo slug, $2 = issue number
+# Exit: 0 known (including empty), 1 lookup unavailable
+#######################################
+_footprint_native_open_blockers() {
+	local repo_slug="$1" issue="$2"
+	local key="" row="" memo_now="" response="" nums=""
+	_FOOTPRINT_NATIVE_BLOCKERS_RESULT=""
+	[[ "$repo_slug" == */* && "$issue" =~ ^[0-9]+$ ]] || return 1
+	key="${repo_slug}#${issue}"
+	memo_now=$(date +%s)
+	if [[ $((memo_now - _FOOTPRINT_NATIVE_BLOCKERS_EPOCH)) -ge $_FOOTPRINT_NATIVE_BLOCKERS_TTL ]]; then
+		_FOOTPRINT_NATIVE_BLOCKERS_MEMO=""
+		_FOOTPRINT_NATIVE_BLOCKERS_EPOCH="$memo_now"
+	fi
+	while IFS= read -r row; do
+		[[ "${row%%|*}" == "$key" ]] || continue
+		_FOOTPRINT_NATIVE_BLOCKERS_RESULT="${row#*|}"
+		[[ "$_FOOTPRINT_NATIVE_BLOCKERS_RESULT" == "?" ]] && {
+			_FOOTPRINT_NATIVE_BLOCKERS_RESULT=""
+			return 1
+		}
+		return 0
+	done <<<"$_FOOTPRINT_NATIVE_BLOCKERS_MEMO"
+	# shellcheck disable=SC2016 # GraphQL variables are expanded by GitHub, not shell.
+	if response=$(AIDEVOPS_GH_GRAPHQL_COST_FROM_RESPONSE=1 \
+		AIDEVOPS_GH_ROUTE_DECISION="pulse-blocked-by-exact-cost" \
+		gh api graphql -f query='
+query($owner:String!,$name:String!,$number:Int!) {
+  repository(owner:$owner, name:$name) {
+    issue(number:$number) {
+      blockedBy(first: 50) {
+        nodes { number state repository { nameWithOwner } }
+      }
+    }
+  }
+  rateLimit { cost }
+}' -F owner="${repo_slug%%/*}" -F name="${repo_slug#*/}" -F number="$issue" 2>/dev/null) &&
+		nums=$(printf '%s' "$response" | jq -er --arg repo "$repo_slug" '
+			.data.repository.issue.blockedBy.nodes
+			| if type == "array" then . else error("missing") end
+			| [.[]? | select(((.state // "") | ascii_upcase) == "OPEN")
+				| select(((.repository.nameWithOwner // $repo) | ascii_downcase) == ($repo | ascii_downcase))
+				| (.number | tostring)] | join(",")' 2>/dev/null); then
+		_FOOTPRINT_NATIVE_BLOCKERS_MEMO="${_FOOTPRINT_NATIVE_BLOCKERS_MEMO}${key}|${nums}"$'\n'
+		_FOOTPRINT_NATIVE_BLOCKERS_RESULT="$nums"
+		return 0
+	fi
+	_FOOTPRINT_NATIVE_BLOCKERS_MEMO="${_FOOTPRINT_NATIVE_BLOCKERS_MEMO}${key}|?"$'\n'
+	_footprint_coordinator_log "event=footprint_native_blockers_unavailable issue=#${issue} repo=${repo_slug}"
+	return 1
+}
+
+#######################################
+# GH#43147: succeed when an in-review footprint blocker is itself natively
+# blocked by the candidate. The blocker's PR cannot land before the candidate
+# merges, so its reservation must not serialise the candidate (deadlock).
+# An unavailable lookup keeps the reservation (fail-closed).
+# Args: $1 = repo slug, $2 = blocker issue, $3 = candidate issue
+# Exit: 0 blocker awaits candidate, 1 otherwise
+#######################################
+_footprint_blocker_awaits_candidate() {
+	local repo_slug="$1" blocker="$2" candidate="$3"
+	[[ "$blocker" =~ ^[0-9]+$ && "$candidate" =~ ^[0-9]+$ && "$blocker" != "$candidate" ]] || return 1
+	_footprint_native_open_blockers "$repo_slug" "$blocker" || return 1
+	[[ ",${_FOOTPRINT_NATIVE_BLOCKERS_RESULT}," == *",${candidate},"* ]] || return 1
+	return 0
+}
+
+#######################################
+# GH#43147: drop in-review blockers natively blocked by the candidate from the
+# live in-flight rows. Such a blocker cannot land first, so its reservation
+# must not defer the candidate. Runs before the reservation lock (it may read
+# GitHub once per blocker per cycle); each pass drops at most one blocker and
+# stops at the first overlap that does not await the candidate.
+# Args: $1 = candidate issue, $2 = repo slug, $3 = candidate files,
+#       $4 = repo low-info basenames, $5 = "path|issue" rows,
+#       $6 = result variable name for the filtered rows
+#######################################
+_footprint_drop_awaiting_blockers() {
+	local _fdab_issue="$1" _fdab_repo="$2" _fdab_files="$3" _fdab_low_info="$4"
+	local _fdab_rows="$5" _fdab_result_var="$6"
+	local _fdab_overlap="" _fdab_blocker="" _fdab_root="" _fdab_passes=0
+	if [[ -n "$_FOOTPRINT_CACHE_REVIEW_ISSUES" ]]; then
+		_fdab_root=$(_footprint_repo_root "$_fdab_repo")
+		while [[ "$_fdab_passes" -lt 50 ]] &&
+			_fdab_overlap=$(_footprint_find_overlap "$_fdab_files" "$_fdab_rows" "$_fdab_low_info" "$_fdab_issue" "$_fdab_root"); do
+			_fdab_passes=$((_fdab_passes + 1))
+			_fdab_blocker="${_fdab_overlap%%$'\t'*}"
+			_footprint_cached_issue_in_review "$_fdab_blocker" || break
+			_footprint_blocker_awaits_candidate "$_fdab_repo" "$_fdab_blocker" "$_fdab_issue" || break
+			_fdab_rows=$(printf '%s\n' "$_fdab_rows" | grep -v "|${_fdab_blocker}$" | grep -v '^$' || true)
+			_footprint_coordinator_log "event=footprint_awaits_candidate_exempt issue=#${_fdab_issue} blocker=#${_fdab_blocker} repo=${_fdab_repo}"
+		done
+	fi
+	printf -v "$_fdab_result_var" '%s' "$_fdab_rows"
+	return 0
+}
+
+#######################################
+# GH#43147: succeed when a cached issue is an in-review footprint holder.
+# Args: $1 = issue number
+#######################################
+_footprint_cached_issue_in_review() {
+	local issue="$1"
+	[[ -n "$issue" && -n "$_FOOTPRINT_CACHE_REVIEW_ISSUES" ]] || return 1
+	[[ $'\n'"$(printf '%b' "$_FOOTPRINT_CACHE_REVIEW_ISSUES")"$'\n' == *$'\n'"${issue}"$'\n'* ]] || return 1
+	return 0
+}
+
+#######################################
 # Print the wake reason for a refreshed blocker, or nothing while it still
 # holds the recorded footprint. Uses the same per-issue rule as
 # _footprint_refresh_inflight_cache (_footprint_issue_live_paths): a blocker
@@ -490,7 +620,9 @@ _footprint_release_hold_exempt_blockers() {
 # in-review blocker that no open PR references wakes with
 # blocker_review_released (GH#40873); an in-review blocker whose linked PRs
 # the candidate declares it replaces wakes with blocker_replaced_by_candidate
-# (GH#41177); a changed footprint hash wakes with blocker_footprint_changed;
+# (GH#41177); an in-review blocker natively blocked by the candidate wakes
+# with blocker_awaits_candidate (GH#43147); a changed footprint hash wakes
+# with blocker_footprint_changed;
 # an unchanged one stays suppressed (GH#40634).
 # Args: $1 = blocker issue JSON, $2 = defer state JSON,
 #       $3 = candidate body (optional)
@@ -539,6 +671,13 @@ _footprint_defer_blocker_wake_reason() {
 	if [[ -n "$_FOOTPRINT_LIVE_PATHS_RELEASE_HOLD_PRS" && -n "$candidate_body" ]] &&
 		_footprint_candidate_is_cloudron_upstream_finding "$candidate_body"; then
 		printf 'blocker_release_hold_parked\n'
+		return 0
+	fi
+	# GH#43147: an in-review blocker natively blocked by this candidate cannot
+	# land first; keeping the defer would deadlock both issues.
+	if [[ "$is_in_review" == true ]] &&
+		_footprint_blocker_awaits_candidate "$repo_slug" "$num" "$(printf '%s' "$state_json" | jq -r '.candidate_issue // ""')"; then
+		printf 'blocker_awaits_candidate\n'
 		return 0
 	fi
 	blocker_hash=$(_footprint_hash_text "$(printf '%s\n' "$blocker_paths" | sort -u)") || blocker_hash=""
@@ -607,6 +746,13 @@ _footprint_defer_should_suppress() {
 		blocker_json=$(gh issue view "$blocking_issue" --repo "$repo_slug" --json number,state,labels,body 2>/dev/null) || blocker_json=""
 	fi
 	if [[ -n "$blocker_json" ]]; then
+		# GH#43147: warm the per-cycle native blockedBy memo in this shell so
+		# every candidate deferred behind the same in-review blocker shares one
+		# read; the wake-reason command substitution below cannot persist it.
+		if printf '%s' "$blocker_json" | jq -e --arg review_label "$_FOOTPRINT_REVIEW_LABEL" \
+			'[(.labels // [])[]? | if type == "object" then .name else . end] | index($review_label) != null' >/dev/null 2>&1; then
+			_footprint_native_open_blockers "$repo_slug" "$blocking_issue" || true
+		fi
 		wake_reason=$(_footprint_defer_blocker_wake_reason "$blocker_json" "$state_json" "$candidate_body")
 		if [[ -n "$wake_reason" ]]; then
 			_footprint_defer_wake "$state_path" "$state_json" "$wake_reason" || true
@@ -1525,7 +1671,7 @@ _footprint_refresh_inflight_cache() {
 			((.body // "") | tostring | @base64)]
 		| @tsv' 2>/dev/null) || issue_rows=""
 
-	local cache_data="" scope_data="" release_hold_data=""
+	local cache_data="" scope_data="" release_hold_data="" review_data=""
 	local num="" is_parent_task="" is_claimed="" is_in_review="" body_b64="" paths="" p=""
 	_FOOTPRINT_OPEN_PRS_MEMO_ACTIVE=1
 	_FOOTPRINT_OPEN_PRS_REPO=""
@@ -1539,6 +1685,7 @@ _footprint_refresh_inflight_cache() {
 				scope_data="${scope_data}${num}|${_FOOTPRINT_LIVE_PATHS_SCOPE_PRS}\n"
 			[[ -z "$_FOOTPRINT_LIVE_PATHS_RELEASE_HOLD_PRS" ]] ||
 				release_hold_data="${release_hold_data}${num}|${_FOOTPRINT_LIVE_PATHS_RELEASE_HOLD_PRS}\n"
+			[[ "$is_in_review" != true ]] || review_data="${review_data}${num}\n"
 			while IFS= read -r p; do
 				[[ -n "$p" ]] || continue
 				cache_data="${cache_data}${p}|${num}\n"
@@ -1555,6 +1702,7 @@ _footprint_refresh_inflight_cache() {
 	_FOOTPRINT_CACHE_DATA="$cache_data"
 	_FOOTPRINT_CACHE_PR_SCOPES="$scope_data"
 	_FOOTPRINT_CACHE_RELEASE_HOLD_SCOPES="$release_hold_data"
+	_FOOTPRINT_CACHE_REVIEW_ISSUES="$review_data"
 	_FOOTPRINT_CACHE_EPOCH="$now_epoch"
 	return 0
 }
@@ -1656,6 +1804,9 @@ _footprint_check_overlap() {
 			inflight_data=$(printf '%s\n' "$inflight_data" | grep -v "|${exempt_issue}$" | grep -v '^$' || true)
 			_footprint_coordinator_log "event=footprint_release_hold_exempt issue=#${issue_number} blocker=#${exempt_issue} repo=${repo_slug} pr=#${exempt_row#*|}"
 		done <<<"$(_footprint_release_hold_exempt_blockers "$issue_body")"
+		# GH#43147: in-review blockers natively blocked by this candidate.
+		_footprint_drop_awaiting_blockers "$issue_number" "$repo_slug" "$candidate_files" \
+			"$repo_low_info" "$inflight_data" inflight_data
 	fi
 	if repo_key=$(_footprint_reservation_repo_key "$repo_slug") && _footprint_reservation_prepare_dir; then
 		lock_wait_ms=$(_footprint_now_ms)
@@ -1750,6 +1901,14 @@ invalidate_footprint_cache_for_issue() {
 			_new_cache_data="${_new_cache_data}${_cache_entry}\n"
 		done <<<"$(printf '%b' "$_FOOTPRINT_CACHE_RELEASE_HOLD_SCOPES")"
 		_FOOTPRINT_CACHE_RELEASE_HOLD_SCOPES="$_new_cache_data"
+	fi
+	if [[ -n "$_FOOTPRINT_CACHE_REVIEW_ISSUES" ]]; then
+		_new_cache_data=""
+		while IFS= read -r _cache_entry; do
+			[[ -n "$_cache_entry" && "$_cache_entry" != "$issue_num" ]] || continue
+			_new_cache_data="${_new_cache_data}${_cache_entry}\n"
+		done <<<"$(printf '%b' "$_FOOTPRINT_CACHE_REVIEW_ISSUES")"
+		_FOOTPRINT_CACHE_REVIEW_ISSUES="$_new_cache_data"
 	fi
 
 	# Wake any durable record where this issue is either candidate or blocker.
