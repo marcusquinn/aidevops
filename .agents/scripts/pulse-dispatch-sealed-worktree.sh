@@ -187,9 +187,19 @@ _dlw_sealed_hold_record() {
 # The .opencode list mirrors `_pcr_is_metadata_noise` in
 # pulse-canonical-recovery.sh (untracked canonical-checkout noise); the cache
 # list is specific to ignored entries in worker worktrees and is not shared.
-# Args: $1 - one `git status --porcelain --ignored` entry. Returns 0 when noise.
+# GH#43194: repo-specific ignored caches under any `.cache/` directory (for
+# example a worktree-prepare install cache) are noise too; untracked `.cache`
+# content stays dirty. With $2, the framework's deferred-cleanup marker is also
+# noise once its recorded owner is dead (`_dlw_is_dead_cleanup_marker`).
+# Args: $1 - one `git status --porcelain --ignored` entry, $2 - optional
+# worktree path (required for the marker). Returns 0 when noise.
 _dlw_is_ignored_runtime_artifact() {
-	local entry="$1"
+	local entry="$1" path="${2:-}"
+	if [[ "$entry" == '!! .agents/.full-loop-cleanup-deferred' || "$entry" == '?? .agents/.full-loop-cleanup-deferred' ]]; then
+		[[ -n "$path" ]] || return 1
+		_dlw_is_dead_cleanup_marker "$path"
+		return $?
+	fi
 	[[ "$entry" == '!! '* ]] || return 1
 	case "${entry:3}" in
 	.metadata_never_index | \
@@ -198,7 +208,7 @@ _dlw_is_ignored_runtime_artifact() {
 	esac
 	# The leading slash lets root-level and nested directories share one pattern.
 	case "/${entry:3}" in
-	*/node_modules/* | */.turbo/* | */.next/* | */.wxt/* | */.source/* | \
+	*/node_modules/* | */.turbo/* | */.cache/* | */.next/* | */.wxt/* | */.source/* | \
 		*/playwright-report/* | */test-results/* | */.husky/_/* | \
 		*/.venv/* | */__pycache__/* | */.pytest_cache/* | */.mypy_cache/* | \
 		*/.ruff_cache/* | */uv.lock) return 0 ;;
@@ -206,6 +216,28 @@ _dlw_is_ignored_runtime_artifact() {
 	# Match <pkg>.egg-info/ directories without crossing slashes or accepting bare `.egg-info/`.
 	[[ "/${entry:3}" =~ /[^/]+\.egg-info/ ]] && return 0
 	return 1
+}
+
+# GH#43194: the legacy `.agents/.full-loop-cleanup-deferred` rollout marker
+# (full-loop-helper-merge-cleanup.sh) protects a live post-merge cleanup owner.
+# Mirroring `_full_loop_retire_finalized_cleanup_marker`, it is noise only as
+# an untracked regular file (no symlinked marker or `.agents`) whose entire
+# content is one positive PID line, and only when that PID is not alive. A live
+# PID, including another user's process (kill -0 EPERM), keeps the tree held.
+# Args: $1 - worktree path. Returns 0 when the marker is a dead owner's.
+_dlw_is_dead_cleanup_marker() {
+	local path="$1" marker="" tracked="" pid=""
+	marker="${path}/.agents/.full-loop-cleanup-deferred"
+	[[ -f "$marker" && ! -L "$marker" && ! -L "${path}/.agents" ]] || return 1
+	tracked=$(git -C "$path" ls-files -- .agents/.full-loop-cleanup-deferred) || return 1
+	[[ -z "$tracked" ]] || return 1
+	IFS= read -r -n 32 pid <"$marker" || return 1
+	[[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+	cmp -s "$marker" <(printf '%s\n' "$pid") || return 1
+	kill -0 "$pid" 2>/dev/null && return 1
+	command -v ps >/dev/null 2>&1 || return 1
+	ps -p "$pid" >/dev/null 2>&1 && return 1
+	return 0
 }
 
 # GH#41350: true only when HEAD is exactly the head of a merged PR from this
@@ -254,7 +286,7 @@ _dlw_sealed_dirt_scan() {
 		case "$entry" in
 		"" | "?? .metadata_never_index") continue ;;
 		esac
-		_dlw_is_ignored_runtime_artifact "$entry" && continue
+		_dlw_is_ignored_runtime_artifact "$entry" "$path" && continue
 		if name=$(_dlw_nested_trash_entry "$entry"); then
 			[[ $'\n'"$_DLW_NESTED_TRASH" == *$'\n'"$name"$'\n'* ]] || _DLW_NESTED_TRASH+="${name}"$'\n'
 			continue

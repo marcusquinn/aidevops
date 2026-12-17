@@ -2053,6 +2053,85 @@ else
 	fail "sealed retirement ignores gitignored Python/uv artifacts (GH#42650)"
 fi
 
+test_sealed_dead_cleanup_marker_and_cache() (
+	local sandbox="" repo_slug="owner/repo" entry="" head_sha="" dead_pid=""
+	sandbox=$(mktemp -d) || return 1
+	trap 'rm -rf "$sandbox"' EXIT
+	mkdir -p "$sandbox/bin" "$sandbox/repo"
+	local SCRIPT_DIR="$sandbox/bin" LOGFILE="$sandbox/pulse.log"
+	local PATH="$SCRIPT_DIR:$PATH"
+	export PATH SEALED_MK_CALLS="$sandbox/calls.log"
+	: >"$LOGFILE"
+	: >"$SEALED_MK_CALLS"
+	git() { command -p git "$@"; return $?; }
+	cat >"$SCRIPT_DIR/gh" <<'MK_SEALED_GH'
+#!/usr/bin/env bash
+case "$*" in
+"api repos/owner/repo") printf '%s\n' '{"fork":false}' ;;
+"api --paginate --slurp repos/owner/repo/pulls?state=open&per_page=100") printf '[[]]\n' ;;
+*) exit 1 ;;
+esac
+MK_SEALED_GH
+	chmod +x "$SCRIPT_DIR/gh"
+	source "${SCRIPTS_DIR}/pulse-dispatch-sealed-worktree.sh"
+	_DLW_SYSTEMD_MODULE_DIR="$SCRIPTS_DIR"
+	cat >"$SCRIPT_DIR/worktree-helper.sh" <<'MK_SEALED_HELPER'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >>"$SEALED_MK_CALLS"
+command -p git -C "$2" worktree remove --force "$2" || exit 1
+printf '{"status":"retired"}\n'
+MK_SEALED_HELPER
+	chmod +x "$SCRIPT_DIR/worktree-helper.sh"
+	# Ignored `.cache/` content is noise; untracked or bare `.cache` is not.
+	for entry in '!! .cache/x.json' '!! .cache/workspace-lifecycle.json' '!! apps/web/.cache/'; do
+		_dlw_is_ignored_runtime_artifact "$entry" || return 1
+	done
+	for entry in '?? .cache/x.json' '!! .cache' '!! not.cache/x.json' \
+		'!! .agents/.full-loop-cleanup-deferred' '?? .agents/.full-loop-cleanup-deferred'; do
+		_dlw_is_ignored_runtime_artifact "$entry" && return 1
+	done
+	git -C "$sandbox/repo" init -q || return 1
+	local -x GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.invalid GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.invalid
+	printf '/.cache/\n' >"$sandbox/repo/.gitignore"
+	git -C "$sandbox/repo" add .gitignore && git -C "$sandbox/repo" commit -q -m initial || return 1
+	head_sha=$(git -C "$sandbox/repo" rev-parse HEAD) || return 1
+	git -C "$sandbox/repo" update-ref refs/remotes/origin/main "$head_sha" || return 1
+	git -C "$sandbox/repo" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main || return 1
+	printf '/.agents/.full-loop-cleanup-deferred\n' >>"$sandbox/repo/.git/info/exclude" || return 1
+	git -C "$sandbox/repo" worktree add -q -b feature/auto-gh43194 "$sandbox/mkwt" "$head_sha" || return 1
+	mkdir -p "$sandbox/mkwt/.cache" "$sandbox/mkwt/.agents" || return 1
+	printf '{"installedAt":1}\n' >"$sandbox/mkwt/.cache/workspace-lifecycle.json"
+	# A live owner (this test shell) keeps the generation held.
+	printf '%s\n' "$$" >"$sandbox/mkwt/.agents/.full-loop-cleanup-deferred"
+	_dlw_retire_empty_sealed "$sandbox/mkwt" feature/auto-gh43194 "$repo_slug" && return 1
+	[[ "$_DLW_SEALED_REASON" == dirty && -d "$sandbox/mkwt" && ! -s "$SEALED_MK_CALLS" ]] || return 1
+	# A dead owner with extra marker content is not the legacy format: held.
+	sh -c 'exit 0' &
+	dead_pid=$!
+	wait "$dead_pid"
+	printf '%s\nextra\n' "$dead_pid" >"$sandbox/mkwt/.agents/.full-loop-cleanup-deferred"
+	_dlw_retire_empty_sealed "$sandbox/mkwt" feature/auto-gh43194 "$repo_slug" && return 1
+	[[ "$_DLW_SEALED_REASON" == dirty && -d "$sandbox/mkwt" && ! -s "$SEALED_MK_CALLS" ]] || return 1
+	# Untracked `.cache` content stays dirty even beside a dead-owner marker.
+	# (Only the root `/.cache/` is ignored, so `sub/.cache/` is untracked.)
+	printf '%s\n' "$dead_pid" >"$sandbox/mkwt/.agents/.full-loop-cleanup-deferred"
+	mkdir -p "$sandbox/mkwt/sub/.cache" && printf 'work\n' >"$sandbox/mkwt/sub/.cache/x.json"
+	[[ "$(git -C "$sandbox/mkwt" status --porcelain --ignored --untracked-files=all)" == *'?? sub/.cache/x.json'* ]] || return 1
+	_dlw_retire_empty_sealed "$sandbox/mkwt" feature/auto-gh43194 "$repo_slug" && return 1
+	[[ "$_DLW_SEALED_REASON" == dirty && -d "$sandbox/mkwt" && ! -s "$SEALED_MK_CALLS" ]] || return 1
+	rm -r "$sandbox/mkwt/sub"
+	# Dead-owner marker plus ignored `.cache/` only: the empty generation retires.
+	_dlw_is_ignored_runtime_artifact '!! .agents/.full-loop-cleanup-deferred' "$sandbox/mkwt" || return 1
+	_dlw_retire_empty_sealed "$sandbox/mkwt" feature/auto-gh43194 "$repo_slug" || return 1
+	[[ ! -d "$sandbox/mkwt" && "$(tr '\n' ' ' <"$SEALED_MK_CALLS")" == 'remove ' ]] || return 1
+	return 0
+)
+if test_sealed_dead_cleanup_marker_and_cache; then
+	pass "sealed retirement treats a dead-owner full-loop-cleanup-deferred marker and ignored .cache/ files as noise while live owners and untracked .cache stay dirty (GH#43194)"
+else
+	fail "sealed retirement treats a dead-owner cleanup marker and ignored .cache/ files as noise (GH#43194)"
+fi
+
 test_sealed_nested_trash_verified_relocation() (
 	local root="" repo_slug="owner/repo"
 	root=$(mktemp -d) || return 1
