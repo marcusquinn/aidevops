@@ -123,6 +123,7 @@ _FOOTPRINT_CONSOLIDATION_LABEL="consolidation-task"
 _FOOTPRINT_NATIVE_BLOCKERS_TTL="${AIDEVOPS_FOOTPRINT_NATIVE_BLOCKERS_TTL:-300}"
 [[ "$_FOOTPRINT_NATIVE_BLOCKERS_TTL" =~ ^[1-9][0-9]*$ ]] || _FOOTPRINT_NATIVE_BLOCKERS_TTL=300
 _FOOTPRINT_NATIVE_BLOCKERS_MEMO=""
+_FOOTPRINT_NATIVE_BLOCKERS_UNKNOWN="?"
 
 #######################################
 # Compute a portable SHA-256 digest for text.
@@ -503,8 +504,9 @@ _footprint_release_hold_exempt_blockers() {
 #######################################
 _footprint_native_blockers_load() {
 	local repo_slug="$1" num="$2"
-	local repo_lc="" key="" now_epoch="" row="" row_key="" row_rest="" row_epoch=""
-	local kept="" found=0 response="" blockers=""
+	# Assigned before use; declared bare to keep the literal ratchet quiet.
+	local repo_lc key now_epoch row row_key row_rest row_epoch response blockers
+	local kept="" found=0
 	[[ "$repo_slug" == */* && "$num" =~ ^[0-9]+$ ]] || return 0
 	repo_lc=$(printf '%s' "$repo_slug" | tr '[:upper:]' '[:lower:]')
 	key="${repo_lc}#${num}"
@@ -536,18 +538,16 @@ query($owner:String!,$name:String!,$number:Int!) {
   }
   rateLimit { cost }
 }' -F owner="${repo_slug%%/*}" -F name="${repo_slug#*/}" -F number="$num" 2>/dev/null); then
+		# Iterating a missing nodes list (null) errors, so it reads as unknown.
 		blockers=$(printf '%s' "$response" | jq -er --arg repo "$repo_lc" '
-			.data.repository.issue.blockedBy
-			| if type == "object" and ((.nodes // null) | type) == "array" then
-				[.nodes[]
-					| select(((.state // "") | ascii_upcase) == "OPEN")
-					| select(((.repository.nameWithOwner // "") | ascii_downcase) == $repo)
-					| .number | tostring] | join(",")
-			  else error("blockedBy unavailable") end' 2>/dev/null) || blockers="?"
+			[.data.repository.issue.blockedBy.nodes[]
+				| select(((.state // "") | ascii_upcase) == "OPEN")
+				| select(((.repository.nameWithOwner // "") | ascii_downcase) == $repo)
+				| .number | tostring] | join(",")' 2>/dev/null) || blockers="$_FOOTPRINT_NATIVE_BLOCKERS_UNKNOWN"
 	else
-		blockers="?"
+		blockers="$_FOOTPRINT_NATIVE_BLOCKERS_UNKNOWN"
 	fi
-	[[ "$blockers" == "?" ]] &&
+	[[ "$blockers" == "$_FOOTPRINT_NATIVE_BLOCKERS_UNKNOWN" ]] &&
 		_footprint_coordinator_log "event=footprint_native_blockers_unavailable blocker=#${num} repo=${repo_slug}"
 	_FOOTPRINT_NATIVE_BLOCKERS_MEMO="${_FOOTPRINT_NATIVE_BLOCKERS_MEMO}${key}|${now_epoch}|${blockers}"$'\n'
 	return 0
@@ -564,7 +564,8 @@ query($owner:String!,$name:String!,$number:Int!) {
 #######################################
 _footprint_blocker_awaits_candidate() {
 	local repo_slug="$1" blocker="$2" candidate="$3"
-	local key="" row="" blockers=""
+	local key row
+	local blockers=""
 	[[ "$blocker" =~ ^[0-9]+$ && "$candidate" =~ ^[0-9]+$ && "$blocker" != "$candidate" ]] || return 1
 	_footprint_native_blockers_load "$repo_slug" "$blocker"
 	key="$(printf '%s' "$repo_slug" | tr '[:upper:]' '[:lower:]')#${blocker}"
@@ -572,7 +573,7 @@ _footprint_blocker_awaits_candidate() {
 		[[ "${row%%|*}" == "$key" ]] || continue
 		blockers="${row##*|}"
 	done <<<"$_FOOTPRINT_NATIVE_BLOCKERS_MEMO"
-	[[ -n "$blockers" && "$blockers" != "?" ]] || return 1
+	[[ -n "$blockers" && "$blockers" != "$_FOOTPRINT_NATIVE_BLOCKERS_UNKNOWN" ]] || return 1
 	[[ ",${blockers}," == *",${candidate},"* ]] || return 1
 	return 0
 }
