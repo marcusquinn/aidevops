@@ -10,6 +10,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.433] - 2026-12-17
+
+### Fixed
+
+- fail closed on rolling partial-parent closeout read and PATCH errors (GH#43176) (#43177)
+- pass PNPM_HOME and npm_config_store_dir through trusted worker sandbox allowlist (#43175)
+- restrict Close blocked-status check to status value (#43173)
+- preserve shared pnpm store across worker XDG isolation (#43171)
+- lower pressure-reap floor while admission is blocked (GH#43165) (#43168)
+- exclude target's own parent from orphan remote-children check (#43167)
+- exclude Pulse trackers from orphan child holds (#43164)
+- align triage escalation test mock with paginated comments API (#43163)
+- own lifecycle cannot cause snapshot_changed; unchanged continuation never releases worker_complete (#43160)
+
 ## [3.39.432] - 2026-12-17
 
 ### Fixed
