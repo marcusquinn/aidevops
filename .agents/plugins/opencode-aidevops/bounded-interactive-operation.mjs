@@ -2,16 +2,16 @@
 // SPDX-FileCopyrightText: 2026 Marcus Quinn
 
 import { randomBytes } from "node:crypto";
-import { realpathSync } from "node:fs";
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import {
   boundedInteger,
   canTerminate,
   commandError,
+  resolveLocalCwd,
+  resolveProjectRootState,
   scalar,
-  withinRoot,
 } from "./bounded-operation-values.mjs";
 import {
   applySupervisorMessage,
@@ -48,13 +48,7 @@ const SUPERVISOR_RUNTIME = "node";
 
 export class BoundedInteractiveOperationManager {
   constructor(options = {}) {
-    this.projectRoot = realpathSync(options.projectRoot || process.cwd());
-    try {
-      this.projectIsGit = execFileSync("git", ["-C", this.projectRoot, "rev-parse", "--is-inside-work-tree"],
-        { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5_000 }).trim() === "true";
-    } catch {
-      this.projectIsGit = false;
-    }
+    Object.assign(this, resolveProjectRootState(options.projectRoot || process.cwd()));
     this.scriptsDir = options.scriptsDir;
     this.worktreeResolver = options.resolveWorktreeRoot || resolveSessionOwnedWorktreeRoot;
     this.spawn = options.spawn || spawn;
@@ -80,8 +74,8 @@ export class BoundedInteractiveOperationManager {
   }
 
   async resolveCwd(requested, context) {
-    const cwd = realpathSync(requested || this.projectRoot);
-    if (cwd === this.projectRoot || (this.projectIsGit && withinRoot(cwd, this.projectRoot))) return cwd;
+    const localCwd = resolveLocalCwd(this, requested);
+    if (localCwd) return localCwd;
     const resolved = await this.worktreeResolver(requested, this.projectRoot, context, {
       allowStartupRoot: true,
       scriptsDir: this.scriptsDir,

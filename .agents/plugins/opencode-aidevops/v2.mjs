@@ -321,9 +321,17 @@ function observabilityRelease(owned) {
   };
 }
 
+function safeCwd() {
+  try {
+    return process.cwd();
+  } catch {
+    return HOME;
+  }
+}
+
 export async function setupAidevopsV2(ctx) {
   const initializedAtMs = Date.now();
-  const directory = String(ctx.location?.directory || process.cwd());
+  const directory = String(ctx.location?.directory || safeCwd());
   const worktree = String(ctx.location?.project?.directory || directory);
   const registrations = [];
 
