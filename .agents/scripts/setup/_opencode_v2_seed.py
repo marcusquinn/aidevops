@@ -13,6 +13,7 @@ _LIB_DIR = str(Path(__file__).resolve().parent.parent / 'lib')
 if _LIB_DIR not in sys.path:
     sys.path.insert(0, _LIB_DIR)
 
+from _opencode_v2_defaults import enable_subagent_join, seed_compaction_buffer  # noqa: E402
 from _opencode_v2_service_port import seed_service_port  # noqa: E402 (script dir is sys.path[0])
 
 try:
@@ -122,35 +123,11 @@ def _load_v1_config(path):
     return _load_dict(path)
 
 
-def _seed_compaction_buffer(v2):
-    """Keep the managed model cap and the V2 trigger aligned (GH#42812)."""
-    compaction = v2.get('compaction', {})
-    if not isinstance(compaction, dict) or 'buffer' in compaction or 'reserved' in compaction:
-        return False
-    settings = os.environ.get('AIDEVOPS_SETTINGS_FILE') or Path.home() / '.config/aidevops/settings.json'
-    runtime = (_load_dict(settings) or {}).get('runtime', {})
-    options = runtime.get('opencode', {}) if isinstance(runtime, dict) else {}
-    if not isinstance(options, dict) or options.get('v2_compaction_target', 240000) != 240000:
-        return False
-    buffer = options.get('v2_compaction_buffer', 32000)
-    if type(buffer) is not int or not 0 <= buffer <= 100000:
-        return False
-    v2['compaction'] = {**compaction, 'buffer': buffer}
-    return True
-
-
 def seed_subagent_join(path, version):
-    """Only offer join on supported V2 hosts. Never replace an explicit opt-out."""
-    parts = version.split('.')
-    if len(parts) != 3 or parts[0] != '2' or not all(p.isdecimal() for p in parts) or int(parts[1]) < 6:
-        return True
+    """Activation changes only the supported join flag, not V1 preferences."""
     config = _load_dict(path)
-    if config is None:  # User-managed JSONC or no config yet.
+    if config is None or not enable_subagent_join(config, version):
         return True
-    options = config.setdefault('experimental', {})
-    if not isinstance(options, dict) or 'subagent_join' in options or options.get('codemode_wait') is True:
-        return True
-    options['subagent_join'] = True
     return _write_json_atomic(path, config)
 
 
@@ -161,11 +138,11 @@ def main(argv):
     if v2 is not None:
         v1 = _load_v1_config(argv[1]) or {}
         changed = _seed_from_v1_config(v1, v2) | _seed_from_v1_state(v2, argv[3], argv[4])
-        if (_seed_compaction_buffer(v2) or changed) and not _write_json_atomic(argv[2], v2):
-            rc = 1
         root = Path(os.environ.get('AIDEVOPS_OPENCODE_V2_ROOT') or Path.home() / '.aidevops/runtimes/opencode-v2')
         package = _load_dict(root / 'runtime/node_modules/@opencode/cli/package.json') or {}
-        if not seed_subagent_join(argv[2], str(package.get('version', ''))):
+        changed |= seed_compaction_buffer(v2, _load_dict)
+        changed |= enable_subagent_join(v2, str(package.get('version', '')))
+        if changed and not _write_json_atomic(argv[2], v2):
             rc = 1
     # Independent of opencode.json parsing (V2 accepts JSONC comments).
     if seed_service_port(service_path, _load_dict, _write_json_atomic) is False:
