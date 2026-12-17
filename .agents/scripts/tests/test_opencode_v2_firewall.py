@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess  # nosec B404 -- executes local helper script under test
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -24,6 +25,7 @@ SPEC = importlib.util.spec_from_file_location(
 )
 assert SPEC is not None and SPEC.loader is not None
 fw_module = importlib.util.module_from_spec(SPEC)
+sys.modules["opencode_v2_firewall"] = fw_module
 SPEC.loader.exec_module(fw_module)
 
 
@@ -72,11 +74,13 @@ class FirewallHelperTests(unittest.TestCase):
 
     def _macos_mgr(self) -> fw_module.FirewallManager:
         return fw_module.FirewallManager(
-            home=self.home,
-            platform="darwin",
-            pf_conf=self.pf_conf,
-            pf_anchor=self.etc / "pf.anchors" / fw_module.PF_ANCHOR_NAME,
-            nft_file=self.etc / "nftables.d/aidevops-opencode2.nft",
+            fw_module.FirewallConfig(
+                home=self.home,
+                platform="darwin",
+                pf_conf=self.pf_conf,
+                pf_anchor=self.etc / "pf.anchors" / fw_module.PF_ANCHOR_NAME,
+                nft_file=self.etc / "nftables.d/aidevops-opencode2.nft",
+            )
         )
 
     def test_interface_detection_and_validation(self) -> None:
@@ -222,10 +226,12 @@ class FirewallHelperTests(unittest.TestCase):
 
     def test_linux_nft_and_ufw_roundtrip(self) -> None:
         nft_mgr = fw_module.FirewallManager(
-            home=self.home,
-            platform="linux",
-            nft_file=self.etc / "nftables.d/aidevops-opencode2.nft",
-            backend_override="nft",
+            fw_module.FirewallConfig(
+                home=self.home,
+                platform="linux",
+                nft_file=self.etc / "nftables.d/aidevops-opencode2.nft",
+                backend_override="nft",
+            )
         )
         nft_calls: list[tuple[str, ...]] = []
         table_exists = {"value": False}
@@ -278,7 +284,9 @@ class FirewallHelperTests(unittest.TestCase):
         self.assertEqual(fw_module.parse_ufw_tagged_rule_numbers(ufw_out), [3, 2])
 
         # Inactive UFW must fail closed rather than recording enabled=True.
-        ufw_mgr = fw_module.FirewallManager(home=self.home, platform="linux", backend_override="ufw")
+        ufw_mgr = fw_module.FirewallManager(
+            fw_module.FirewallConfig(home=self.home, platform="linux", backend_override="ufw")
+        )
         with patch.object(
             fw_module,
             "run_cmd",
