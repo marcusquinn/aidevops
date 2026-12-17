@@ -945,6 +945,7 @@ resolve_remote_runtime_anchor() {
 		def valid_digest: test("^[a-f0-9]{64}$");
 		.schema_version == 2
 		and .runtime_id == "aidevops-interactive-v1"
+		and ((.opencode_profile // "v1") as $p | ($p == "v1" or $p == "v2"))
 		and (.agents_digest | valid_digest)
 		and (.config_digest | valid_digest)
 		and (.content_digest | valid_digest)
@@ -2305,18 +2306,49 @@ cmd_conversation() {
 _REMOTE_ACP_PROFILE="v1"
 _REMOTE_ACP_BINARY=""
 
+remote_runtime_anchor_profile() {
+	local runtime_anchor="$1"
+	local marker="${runtime_anchor}/buzz-runtime-anchor-v1.json"
+	local anchor_profile=""
+	if [[ -f "$marker" && ! -L "$marker" ]]; then
+		anchor_profile=$(jq -r '.opencode_profile // "v1"' "$marker" 2>/dev/null || true)
+	fi
+	if [[ "$anchor_profile" == "v2" ]]; then
+		printf 'v2'
+		return 0
+	fi
+	printf 'v1'
+	return 0
+}
+
 resolve_remote_interactive_acp_runtime() {
     local runtime_anchor="$1"
     local model_pin="${2:-}"
     local v2_bin=""
+    local anchor_profile=""
+    local use_v2=0
     local -a readiness_args=(--acp)
     [[ -z "${model_pin}" ]] || readiness_args+=(--model "${model_pin}")
     _REMOTE_ACP_PROFILE="v1"
     _REMOTE_ACP_BINARY=""
 
-    # Pinned Buzz runtime anchors (aidevops-interactive-v1) bundle V1 opencode.json
-    # and @opencode-ai/plugin; keep them on V1 so anchored canaries stay valid.
-    if [[ -z "${runtime_anchor}" ]] && [[ "$(resolve_opencode_tui_profile)" == "v2" ]]; then
+    # GH#43210: V2-anchored Buzz runtimes (opencode_profile=v2) run on opencode2 acp
+    # with their pinned opencode-config; V1-anchored runtimes stay on V1 so V1 canaries
+    # and AIDEVOPS_OPENCODE_PROFILE=v1 rollbacks remain valid.
+    if [[ -n "${runtime_anchor}" ]]; then
+        anchor_profile=$(remote_runtime_anchor_profile "${runtime_anchor}")
+        if [[ "${anchor_profile}" == "v2" ]]; then
+            if [[ "${AIDEVOPS_OPENCODE_PROFILE:-}" == "v1" ]]; then
+                print_error "Remote ACP refused: V2-anchored Buzz runtime cannot run under AIDEVOPS_OPENCODE_PROFILE=v1; re-pin under v1 or unset AIDEVOPS_OPENCODE_PROFILE" >&2
+                return 1
+            fi
+            use_v2=1
+        fi
+    elif [[ "$(resolve_opencode_tui_profile)" == "v2" ]]; then
+        use_v2=1
+    fi
+
+    if ((use_v2 == 1)); then
         if v2_bin=$(resolve_opencode_v2_bin); then
             case "${v2_bin}" in
             */runtimes/opencode-v2/node_modules/*) v2_bin="" ;;
@@ -2324,15 +2356,22 @@ resolve_remote_interactive_acp_runtime() {
         fi
         if [[ -n "${v2_bin}" ]]; then
             # Even an explicit v2 selection cannot bypass remote authorization.
-            if _REMOTE_ACP_ROUTE=$(python3 "${SCRIPT_DIR}/opencode-runtime-profile.py" v2-readiness "${readiness_args[@]}") && [[ -n "${_REMOTE_ACP_ROUTE}" ]]; then
+            local readiness_rc=0
+            if [[ -n "${runtime_anchor}" ]]; then
+                _REMOTE_ACP_ROUTE=$(AIDEVOPS_OPENCODE_V2_CONFIG_HOME="${runtime_anchor}/opencode-config" \
+                    python3 "${SCRIPT_DIR}/opencode-runtime-profile.py" v2-readiness "${readiness_args[@]}") || readiness_rc=$?
+            else
+                _REMOTE_ACP_ROUTE=$(python3 "${SCRIPT_DIR}/opencode-runtime-profile.py" v2-readiness "${readiness_args[@]}") || readiness_rc=$?
+            fi
+            if ((readiness_rc == 0)) && [[ -n "${_REMOTE_ACP_ROUTE}" ]]; then
                 _REMOTE_ACP_PROFILE="v2"
                 _REMOTE_ACP_BINARY="${v2_bin}"
                 return 0
             fi
             print_error "Remote ACP refused: ${_REMOTE_ACP_ROUTE:-cannot verify V2 route}. Select V1 explicitly for rollback." >&2
             return 1
-        elif [[ "${AIDEVOPS_OPENCODE_PROFILE:-}" == "v2" ]]; then
-            print_error "AIDEVOPS_OPENCODE_PROFILE=v2 requested, but opencode2 shim is unavailable"
+        elif [[ "${AIDEVOPS_OPENCODE_PROFILE:-}" == v2 || "${anchor_profile}" == v2 ]]; then
+            print_error "OpenCode V2 runtime requested, but opencode2 shim is unavailable" >&2
             return 1
         fi
     fi
@@ -2361,6 +2400,11 @@ run_remote_interactive_session() {
 
 	if [[ "${acp_profile}" == "v2" ]]; then
 		cd "${canonical_dir}" || return 1
+		if [[ -n "${runtime_anchor}" ]]; then
+			export XDG_CONFIG_HOME="${runtime_anchor}/opencode-config"
+			export AIDEVOPS_OPENCODE_V2_CONFIG_HOME="${runtime_anchor}/opencode-config"
+			export AIDEVOPS_REMOTE_RUNTIME_ANCHOR="${runtime_anchor}"
+		fi
 		export AIDEVOPS_REMOTE_ACP_ROUTE="${_REMOTE_ACP_ROUTE}"
 		export AIDEVOPS_SESSION_ORIGIN=interactive
 		export AIDEVOPS_REMOTE_INTERFACE=1
@@ -2421,6 +2465,12 @@ print_remote_interactive_dry_run() {
 
 	[[ -z "${model_pin}" ]] || printf 'model-pin: %s (verified route; applied by the ACP route guard)\n' "${model_pin}"
 	if [[ "${acp_profile}" == "v2" ]]; then
+		if [[ -n "${runtime_anchor}" ]]; then
+			printf 'cd %q && XDG_CONFIG_HOME=%q AIDEVOPS_REMOTE_RUNTIME_ANCHOR=%q AIDEVOPS_SESSION_ORIGIN=interactive AIDEVOPS_REMOTE_INTERFACE=1 AIDEVOPS_REMOTE_PROJECT_ROOT=%q AIDEVOPS_REMOTE_REPLY_CHANNEL=%q AIDEVOPS_TEAM_INTERFACE_OVERLAY=%q OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_SHARE=1 %q acp\n' \
+				"${canonical_dir}" "<pinned-runtime-config>" "<pinned-runtime-anchor>" \
+				"${canonical_dir}" "${reply_channel}" "${redacted_overlay}" "${opencode_binary}"
+			return 0
+		fi
 		printf 'cd %q && AIDEVOPS_SESSION_ORIGIN=interactive AIDEVOPS_REMOTE_INTERFACE=1 AIDEVOPS_REMOTE_PROJECT_ROOT=%q AIDEVOPS_REMOTE_REPLY_CHANNEL=%q AIDEVOPS_TEAM_INTERFACE_OVERLAY=%q OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_SHARE=1 %q acp\n' \
 			"${canonical_dir}" "${canonical_dir}" "${reply_channel}" \
 			"${redacted_overlay}" "${opencode_binary}"

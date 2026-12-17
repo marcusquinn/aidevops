@@ -993,6 +993,71 @@ else
     _fail "remote interactive model pin handling unexpected: ${pin_ok} / ${pin_unrouted} / ${pin_v1} / ${pin_bad}"
 fi
 
+# GH#43210: V2-anchored Buzz runtime routes through opencode2 acp with its pinned
+# opencode-config even when V1 opencode is absent, and rejects explicit v1 mismatch.
+v2_anchor_root="${tmp_root}/v2-anchored-buzz"
+v2_anchor_bin="${tmp_root}/v2-only-bin"
+mkdir -p "${v2_anchor_root}/opencode-config/opencode" "${v2_anchor_bin}"
+cp -R "${REPO_ROOT}/.agents" "${v2_anchor_root}/agents"
+if [[ -d "${REPO_ROOT}/node_modules" ]]; then
+    ln -s "${REPO_ROOT}/node_modules" "${v2_anchor_root}/agents/node_modules"
+elif [[ -d "${HOME}/.aidevops/agents/node_modules" ]]; then
+    ln -s "${HOME}/.aidevops/agents/node_modules" "${v2_anchor_root}/agents/node_modules"
+fi
+cat >"${v2_anchor_root}/agents/scripts/team-interface-buzz-runtime.py" <<'PY'
+#!/usr/bin/env python3
+import sys
+sys.exit(0)
+PY
+chmod +x "${v2_anchor_root}/agents/scripts/team-interface-buzz-runtime.py"
+printf '{"agents_digest":"%s","config_digest":"%s","content_digest":"%s","opencode_profile":"v2","runtime_id":"aidevops-interactive-v1","schema_version":2}\n' \
+    "$(printf 'a%.0s' {1..64})" "$(printf 'b%.0s' {1..64})" "$(printf 'c%.0s' {1..64})" \
+    >"${v2_anchor_root}/buzz-runtime-anchor-v1.json"
+printf '{"model":"anthropic/claude-sonnet-4-6","plugins":["file://%s/agents/plugins/opencode-aidevops/v2-plugin"]}\n' \
+    "${v2_anchor_root}" >"${v2_anchor_root}/opencode-config/opencode/opencode.json"
+cat >"${v2_anchor_bin}/opencode2" <<'EOF'
+#!/usr/bin/env bash
+printf 'ANCHORED_V2=1 ARGS=%s ANCHOR=%s V2_CFG=%s XDG_CFG=%s\n' >&2 \
+    "$*" "${AIDEVOPS_REMOTE_RUNTIME_ANCHOR:-}" \
+    "${AIDEVOPS_OPENCODE_V2_CONFIG_HOME:-}" "${XDG_CONFIG_HOME:-}"
+EOF
+chmod +x "${v2_anchor_bin}/opencode2"
+v2_anchor_path="${v2_anchor_bin}:$(dirname "$(command -v node)"):$(dirname "$(command -v python3)"):$(dirname "$(command -v jq)"):/usr/bin:/bin"
+v2_anchor_dry=$(env -u AIDEVOPS_OPENCODE_PROFILE -u OPENCODE_V2_BIN -u XDG_CONFIG_HOME \
+    PATH="${v2_anchor_path}" HOME="${v2_remote_home}" \
+    AIDEVOPS_WORK_DIR="${remote_work_dir}" \
+    "${v2_anchor_root}/agents/scripts/opencode-launcher-helper.sh" \
+    remote-interactive --overlay "${remote_interactive_overlay}" \
+    --dir "${launch_dir}" --session-id test-host-v2-anchor --dry-run 2>&1)
+v2_anchor_run=$(env -u AIDEVOPS_OPENCODE_PROFILE -u XDG_CONFIG_HOME \
+    OPENCODE_V2_BIN="${v2_anchor_bin}/opencode2" \
+    PATH="${v2_anchor_path}" HOME="${v2_remote_home}" \
+    AIDEVOPS_WORK_DIR="${remote_work_dir}" \
+    "${v2_anchor_root}/agents/scripts/opencode-launcher-helper.sh" \
+    remote-interactive --overlay "${remote_interactive_overlay}" \
+    --dir "${launch_dir}" --session-id test-host-v2-anchor 2>&1)
+v2_anchor_v1_err_rc=0
+v2_anchor_v1_err=$(env -u OPENCODE_V2_BIN AIDEVOPS_OPENCODE_PROFILE=v1 \
+    PATH="${v2_anchor_path}" HOME="${v2_remote_home}" \
+    AIDEVOPS_WORK_DIR="${remote_work_dir}" \
+    "${v2_anchor_root}/agents/scripts/opencode-launcher-helper.sh" \
+    remote-interactive --overlay "${remote_interactive_overlay}" \
+    --dir "${launch_dir}" --session-id test-host-v2-anchor --dry-run 2>&1) || v2_anchor_v1_err_rc=$?
+if [[ "${v2_anchor_dry}" == *"AIDEVOPS_REMOTE_RUNTIME_ANCHOR="*pinned-runtime-anchor* ]] \
+    && [[ "${v2_anchor_dry}" == *"XDG_CONFIG_HOME="*pinned-runtime-config* ]] \
+    && [[ "${v2_anchor_dry}" == *"opencode2 acp"* ]] \
+    && [[ "${v2_anchor_dry}" != *"--cwd"* ]] \
+    && [[ "${v2_anchor_run}" == *"ANCHORED_V2=1"* ]] \
+    && [[ "${v2_anchor_run}" == *"ANCHOR=${v2_anchor_root}"* ]] \
+    && [[ "${v2_anchor_run}" == *"V2_CFG=${v2_anchor_root}/opencode-config"* ]] \
+    && [[ "${v2_anchor_run}" == *"XDG_CFG=${v2_anchor_root}/opencode-config"* ]] \
+    && [[ "${v2_anchor_v1_err_rc}" != "0" ]] \
+    && [[ "${v2_anchor_v1_err}" == *"V2-anchored Buzz runtime cannot run under AIDEVOPS_OPENCODE_PROFILE=v1"* ]]; then
+    _pass "remote interactive launcher routes V2-anchored Buzz runtimes through opencode2 acp with pinned config (GH#43210)"
+else
+    _fail "remote interactive V2 anchor handling unexpected: dry=${v2_anchor_dry} / run=${v2_anchor_run} / v1_err=${v2_anchor_v1_err}"
+fi
+
 if ((fail_count > 0)); then
     printf '\n%b%d test(s) failed%b\n' "${TEST_RED}" "${fail_count}" "${TEST_NC}" >&2
     exit 1

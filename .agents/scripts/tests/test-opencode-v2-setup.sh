@@ -483,4 +483,20 @@ out_standalone_v1_xdg=$(XDG_DATA_HOME="$HOME/.local/share" "$shim_v5" run --stan
 [[ "$out_standalone_v1_xdg" == "DATA=$HOME/.aidevops/runtimes/opencode-v2/data|"* ]] ||
 	{ printf 'standalone V2 shim leaked into V1 ~/.local/share: %s\n' "$out_standalone_v1_xdg" >&2; exit 1; }
 
+# GH#43210: V2 shim v10 permits a verified Buzz runtime anchor config root for
+# remote ACP while still rejecting unanchored arbitrary XDG_CONFIG_HOME overrides.
+buzz_anchor_dir="$SANDBOX/buzz-anchor"
+mkdir -p "$buzz_anchor_dir/opencode-config/opencode"
+printf '{"schema_version":2,"opencode_profile":"v2"}\n' >"$buzz_anchor_dir/buzz-runtime-anchor-v1.json"
+out_buzz_anchor=$(AIDEVOPS_REMOTE_INTERFACE=1 \
+	AIDEVOPS_REMOTE_RUNTIME_ANCHOR="$buzz_anchor_dir" \
+	AIDEVOPS_OPENCODE_V2_CONFIG_HOME="$buzz_anchor_dir/opencode-config" \
+	"$shim_v5" acp)
+[[ "$out_buzz_anchor" == "DATA=$HOME/.aidevops/runtimes/opencode-v2/data|CONFIG=$buzz_anchor_dir/opencode-config|"* ]] ||
+	{ printf 'V2 shim rejected valid Buzz runtime anchor config root: %s\n' "$out_buzz_anchor" >&2; exit 1; }
+if AIDEVOPS_REMOTE_INTERFACE=1 AIDEVOPS_OPENCODE_V2_CONFIG_HOME="$SANDBOX/unanchored-cfg" "$shim_v5" acp >/dev/null 2>&1; then
+	printf 'V2 shim accepted unanchored remote ACP config override\n' >&2
+	exit 1
+fi
+
 printf 'OpenCode V2 setup tests passed\n'
