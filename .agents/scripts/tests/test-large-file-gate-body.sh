@@ -57,6 +57,22 @@ assert_contains() {
 	return 0
 }
 
+assert_not_contains() {
+	local test_name="$1"
+	local haystack="$2"
+	local needle="$3"
+
+	TESTS_RUN=$((TESTS_RUN + 1))
+	if [[ "$haystack" != *"$needle"* ]]; then
+		printf '  %sPASS%s %s\n' "$TEST_GREEN" "$TEST_NC" "$test_name"
+		return 0
+	fi
+	printf '  %sFAIL%s %s\n' "$TEST_RED" "$TEST_NC" "$test_name"
+	printf '       unexpected: %s\n' "$needle"
+	TESTS_FAILED=$((TESTS_FAILED + 1))
+	return 0
+}
+
 ######################################################################
 # Part 1: Large-file gate body (pulse-dispatch-large-file-gate.sh)
 #
@@ -70,8 +86,8 @@ assert_contains() {
 printf '\n=== test-large-file-gate-body.sh (t2371) ===\n\n'
 printf '%s\n\n' '--- Part 1: Large-file gate (file-size-debt) body ---'
 
-# Read the gate script body template (the _create_body assignment)
-gate_body_section=$(sed -n '/_create_body="/,/^_Created by large-file/p' "$GATE_SCRIPT")
+# Read the gate script body template function (shell branch + shared body)
+gate_body_section=$(sed -n '/_large_file_gate_debt_issue_body()/,/^_Created by large-file/p' "$GATE_SCRIPT")
 
 # Test 1.1: Generator marker
 assert_contains \
@@ -631,6 +647,25 @@ assert_eq "missing-scope: claim-task-id scope gate still exits 0" "0" "$claim_rc
 # shellcheck disable=SC2016 # literal Markdown backticks in the expected hint
 assert_contains "missing-scope: claim-task-id warns with the path and NEW: hint" "$claim_err" \
 	'declare `NEW: .agents/scripts/does-not-exist.sh` under ### Files to Modify'
+
+# Test 7: GH#43149 language-aware file-size-debt briefs (TS/JS and other non-shell)
+ts_body=$(_large_file_gate_debt_issue_body "src/services/orchestrator.ts" "44001" "")
+assert_contains "GH#43149 ts brief: uses barrel/re-export wording" "$ts_body" \
+	"imports and re-exports the extracted modules"
+assert_contains "GH#43149 ts brief: notes TS/JS import/export residue" "$ts_body" \
+	"TS/JS import/export wiring counts as"
+assert_not_contains "GH#43149 ts brief: omits shell-only issue-sync-helper.sh precedent" "$ts_body" \
+	"issue-sync-helper.sh"
+assert_not_contains "GH#43149 ts brief: omits shell-only headless-runtime-lib.sh precedent" "$ts_body" \
+	"headless-runtime-lib.sh"
+assert_not_contains "GH#43149 ts brief: omits complexity-bump-ok shell gate boilerplate" "$ts_body" \
+	"complexity-bump-ok"
+
+py_body=$(_large_file_gate_debt_issue_body "app/worker_pipeline.py" "44002" "")
+assert_contains "GH#43149 py brief: relaxes review=0 for non-shell wiring" "$py_body" \
+	'removed-only=0 gated=0'
+assert_not_contains "GH#43149 py brief: omits shell-only issue-sync-helper.sh precedent" "$py_body" \
+	"issue-sync-helper.sh"
 
 ######################################################################
 # Summary
