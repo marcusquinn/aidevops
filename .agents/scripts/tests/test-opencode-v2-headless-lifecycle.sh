@@ -895,6 +895,170 @@ else
 	_fail "pnpm store preservation mismatch: '$pnpm_trusted' '$pnpm_kept' '$pnpm_untrusted'"
 fi
 
+# GH#43212: finished headless V2 sessions are reversibly archived on merge
+# (via loopback PATCH /api/session/{id} when service is up, or SQLite fallback
+# when offline), interactive sessions are never touched, opt-out disables it,
+# and bounded catch-up sweep archives stale (>2h) ledger-owned sessions only.
+GH43212_DIR="${SANDBOX}/gh43212"
+GH43212_SHARED="${GH43212_DIR}/v2/data/opencode/opencode.db"
+GH43212_SVC="${GH43212_DIR}/v2/state/opencode/service.json"
+GH43212_STATE="${GH43212_DIR}/headless/state.db"
+GH43212_W1_DIR="${GH43212_DIR}/worker1"
+GH43212_W2_DIR="${GH43212_DIR}/worker2"
+GH43212_W3_DIR="${GH43212_DIR}/worker3"
+GH43212_PATCH_LOG="${GH43212_DIR}/patch.log"
+GH43212_PORT_FILE="${GH43212_DIR}/port.txt"
+mkdir -p "${GH43212_SHARED%/*}" "${GH43212_SVC%/*}" "${GH43212_STATE%/*}" \
+	"${GH43212_W1_DIR}/opencode" "${GH43212_W2_DIR}/opencode" "${GH43212_W3_DIR}/opencode"
+
+python3 - "$GH43212_SHARED" "$GH43212_STATE" "${GH43212_W1_DIR}/opencode/opencode.db" \
+	"${GH43212_W2_DIR}/opencode/opencode.db" "${GH43212_W3_DIR}/opencode/opencode.db" <<'PY'
+import sqlite3, sys, time
+shared_db, state_db, w1_db, w2_db, w3_db = sys.argv[1:6]
+now_ms = int(time.time() * 1000)
+old_ms = now_ms - 10_000_000  # ~2.7h ago
+recent_ms = now_ms - 600_000  # 10m ago
+
+SCHEMA = """
+CREATE TABLE project (id text PRIMARY KEY, worktree text NOT NULL, name text, time_created integer NOT NULL, time_updated integer NOT NULL, sandboxes text NOT NULL);
+CREATE TABLE session_v2 (
+  id text PRIMARY KEY, project_id text NOT NULL, parent_id text, slug text NOT NULL,
+  directory text NOT NULL, title text NOT NULL, version text NOT NULL,
+  time_created integer NOT NULL, time_updated integer NOT NULL,
+  time_archived integer, time_busy integer
+);
+CREATE TABLE session_message (id text PRIMARY KEY, session_id text NOT NULL, type text NOT NULL, seq integer NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL);
+"""
+
+with sqlite3.connect(shared_db) as c:
+    c.executescript(SCHEMA)
+    c.execute("INSERT INTO project VALUES ('p1', '/repo', 'Repo', ?, ?, '[]')", (old_ms, now_ms))
+    c.executemany(
+        "INSERT INTO session_v2 VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        [
+            ("ses_interactive_old", "p1", None, "int1", "/repo", "Interactive chat", "2.4.6", old_ms, old_ms, None, None),
+            ("ses_stale_worker", "p1", None, "sw1", "/repo", "Supervisor Pulse", "2.4.6", old_ms, old_ms, None, None),
+            ("ses_recent_worker", "p1", None, "rw1", "/repo", "Recent Pulse", "2.4.6", recent_ms, recent_ms, None, None),
+            ("ses_busy_worker", "p1", None, "bw1", "/repo", "Busy Worker", "2.4.6", old_ms, old_ms, None, now_ms),
+            ("ses_active_worker", "p1", None, "aw1", "/repo", "Active Worker", "2.4.6", old_ms, old_ms, None, None),
+        ],
+    )
+
+with sqlite3.connect(state_db) as c:
+    c.execute("CREATE TABLE worker_sessions (session_id TEXT PRIMARY KEY, merged_at INTEGER)")
+    c.executemany(
+        "INSERT INTO worker_sessions VALUES (?, ?)",
+        [("ses_stale_worker", old_ms), ("ses_recent_worker", recent_ms), ("ses_busy_worker", old_ms), ("ses_active_worker", old_ms)],
+    )
+
+for db_path, sid, title in (
+    (w1_db, "ses_worker_api_1", "Issue #101: API archived worker"),
+    (w2_db, "ses_worker_optout_2", "Issue #102: Opt-out worker"),
+    (w3_db, "ses_worker_offline_3", "Issue #103: Offline fallback worker"),
+):
+    with sqlite3.connect(db_path) as c:
+        c.executescript(SCHEMA)
+        c.execute("INSERT INTO project VALUES ('p1', '/repo', 'Repo', ?, ?, '[]')", (now_ms, now_ms))
+        c.execute("INSERT INTO session_v2 VALUES (?,?,?,?,?,?,?,?,?,?,?)", (sid, "p1", None, "w", "/repo", title, "2.4.6", now_ms, now_ms, None, None))
+        c.execute("INSERT INTO session_v2 VALUES (?,?,?,?,?,?,?,?,?,?,?)", (sid + "_child", "p1", sid, "wc", "/repo", "Subagent", "2.4.6", now_ms, now_ms, None, None))
+        c.execute("INSERT INTO session_message VALUES (?,?,?,?,?,?,?)", ("m_" + sid, sid, "user", 1, now_ms, now_ms, '{"text":"done"}'))
+PY
+
+GH43212_SERVER_PID=""
+python3 - "$GH43212_PORT_FILE" "$GH43212_PATCH_LOG" "$GH43212_SHARED" <<'PY' &
+import base64, http.server, json, sqlite3, sys, time
+from pathlib import Path
+port_file, patch_log, shared_db = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+expected_auth = "Basic " + base64.b64encode(b"opencode:pw43212").decode("ascii")
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        pass
+    def do_GET(self):
+        if self.headers.get("Authorization") != expected_auth or self.path != "/api/session/active":
+            self.send_response(404)
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps({"data": [{"id": "ses_active_worker"}]}).encode("utf-8"))
+    def do_PATCH(self):
+        if self.headers.get("Authorization") != expected_auth or not self.path.startswith("/api/session/"):
+            self.send_response(404)
+            self.end_headers()
+            return
+        sid = self.path.rsplit("/", 1)[-1]
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))).decode("utf-8"))
+        with patch_log.open("a", encoding="utf-8") as fh:
+            fh.write(f"{sid}:{json.dumps(body, sort_keys=True)}\n")
+        val = int(time.time() * 1000) if body.get("archived") is True else None
+        with sqlite3.connect(shared_db) as conn:
+            conn.execute("UPDATE session_v2 SET time_archived = ? WHERE id = ?", (val, sid))
+        self.send_response(204)
+        self.end_headers()
+
+server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+port_file.write_text(str(server.server_address[1]), encoding="utf-8")
+server.serve_forever()
+PY
+GH43212_SERVER_PID=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+	[[ -s "$GH43212_PORT_FILE" ]] && break
+	sleep 0.1
+done
+GH43212_PORT="$(cat "$GH43212_PORT_FILE")"
+printf '{"url":"http://127.0.0.1:%s","password":"pw43212","pid":%s,"version":"2.4.6"}\n' "$GH43212_PORT" "$GH43212_SERVER_PID" >"$GH43212_SVC"
+chmod 600 "$GH43212_SVC"
+
+# Run merge 1 (API archive + one-time sweep), merge 2 (opt-out = 0), then stop mock service and run merge 3 (SQLite fallback)
+bash -c '
+	set -euo pipefail
+	export AIDEVOPS_OPENCODE_PROFILE="v2"
+	export AIDEVOPS_OPENCODE_V2_ROOT="'"${GH43212_DIR}"'/v2"
+	export AIDEVOPS_HEADLESS_RUNTIME_DIR="'"${GH43212_DIR}"'/headless"
+	source "'"${SCRIPTS_DIR}"'/headless-runtime-helper.sh" >/dev/null
+	_merge_worker_db "'"${GH43212_W1_DIR}"'"
+	AIDEVOPS_HEADLESS_ARCHIVE_ON_COMPLETE=0 _merge_worker_db "'"${GH43212_W2_DIR}"'"
+'
+kill "$GH43212_SERVER_PID" 2>/dev/null || true
+wait "$GH43212_SERVER_PID" 2>/dev/null || true
+rm -f "$GH43212_SVC"
+bash -c '
+	set -euo pipefail
+	export AIDEVOPS_OPENCODE_PROFILE="v2"
+	export AIDEVOPS_OPENCODE_V2_ROOT="'"${GH43212_DIR}"'/v2"
+	export AIDEVOPS_HEADLESS_RUNTIME_DIR="'"${GH43212_DIR}"'/headless"
+	source "'"${SCRIPTS_DIR}"'/headless-runtime-helper.sh" >/dev/null
+	_merge_worker_db "'"${GH43212_W3_DIR}"'"
+'
+
+if python3 - "$GH43212_SHARED" "$GH43212_PATCH_LOG" "${GH43212_DIR}/headless/v2-headless-archive-sweep.done" <<'PY'; then
+import sqlite3, sys
+from pathlib import Path
+shared_db, patch_log, stamp = sys.argv[1:4]
+with sqlite3.connect(shared_db) as c:
+    rows = {r[0]: r[1] for r in c.execute("SELECT id, time_archived FROM session_v2")}
+assert rows["ses_worker_api_1"] is not None, rows
+assert rows["ses_worker_api_1_child"] is None, rows
+assert rows["ses_stale_worker"] is not None, rows
+assert rows["ses_worker_optout_2"] is None, rows
+assert rows["ses_worker_offline_3"] is not None, rows
+assert rows["ses_interactive_old"] is None, rows
+assert rows["ses_recent_worker"] is None, rows
+assert rows["ses_busy_worker"] is None, rows
+assert rows["ses_active_worker"] is None, rows
+patched = Path(patch_log).read_text(encoding="utf-8").splitlines()
+assert 'ses_worker_api_1:{"archived": true}' in patched, patched
+assert 'ses_stale_worker:{"archived": true}' in patched, patched
+assert not any("ses_interactive_old" in line for line in patched), patched
+assert Path(stamp).is_file(), "one-time sweep stamp missing"
+PY
+	_pass "finished V2 worker sessions archive via API and offline fallback; opt-out and sweep guard interactive/recent/busy/active sessions (GH#43212)"
+else
+	_fail "GH#43212 V2 auto-archive / sweep assertions failed"
+fi
+
 printf '\nV2 headless lifecycle tests: %d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]] || exit 1
 exit 0
