@@ -439,6 +439,8 @@ setup_opencode_browse() {
 	if bash "$helper" installed; then
 		# Keep %q quoting literal; setup print helpers interpret backslash escapes.
 		printf '%b[SUCCESS]%b %s\n' "$GREEN" "$NC" "OpenCode browse installed (self-updating; status: $helper_command status; pair: $helper_command pair)"
+		# GH#43209: reconcile any direct `browse install` MCP overrides in V1/V2 configs.
+		bash "$helper" reconcile --auto-safe || true
 		return 0
 	fi
 	if [[ "${CI:-}" == "true" || "${GITHUB_ACTIONS:-}" == "true" ]]; then
