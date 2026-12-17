@@ -1088,6 +1088,16 @@ _headless_trusted_sandbox_env_allowed() {
 	GIT_ASKPASS | GIT_TERMINAL_PROMPT | GIT_AUTHOR_NAME | GIT_AUTHOR_EMAIL | GIT_COMMITTER_NAME | GIT_COMMITTER_EMAIL)
 		_headless_git_auth_sandbox_env_is_normalized || return 1
 		;;
+	# GH#43139: caller XDG hints and non-secret gopass location paths exported
+	# before worker XDG isolation (GH#42526). Keep exact names before AIDEVOPS_*
+	# so other GOPASS_* vars (for example GOPASS_AGE_PASSWORD) stay excluded, and
+	# pure/sandboxed/private invocations never inherit host store paths.
+	#aidevops:trust-boundary
+	AIDEVOPS_CALLER_XDG_CONFIG_HOME | AIDEVOPS_CALLER_XDG_DATA_HOME | GOPASS_HOMEDIR | GOPASS_CONFIG)
+		[[ "${OPENCODE_PURE:-}" != "1" ]] || return 1
+		[[ "${AIDEVOPS_SANDBOXED:-}" != true ]] || return 1
+		[[ "${AIDEVOPS_PRIVATE_WORKLOAD:-0}" != "1" ]] || return 1
+		;;
 	# OTEL_* is passed through so headless workers under the sandbox
 	# can export OTLP traces when OTEL_EXPORTER_OTLP_ENDPOINT is set.
 	# Without this, opencode never initialises its OTLP exporter and

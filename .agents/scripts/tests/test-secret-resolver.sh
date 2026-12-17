@@ -431,6 +431,138 @@ process.stdout.write(resolveSecret("V2_RESOLVER_KEY"));
 	return 0
 }
 
+test_divergent_caller_xdg_resolver_fallback_and_boundaries() {
+	setup
+	store_gopass WORKER_RESOLVER_KEY "worker-resolver-value"
+	cat >"$TEST_DIR/bin/gopass" <<'EOF'
+#!/usr/bin/env bash
+if [[ -z "${GOPASS_HOMEDIR:-}" && -n "${XDG_DATA_HOME:-}" && "${XDG_DATA_HOME:-}" != "${HOME}/.local/share" ]]; then
+	printf 'password-store is not initialized\n' >&2
+	exit 1
+fi
+cmd="${1:-}"
+shift || true
+case "$cmd" in
+ls)
+	printf 'aidevops/WORKER_RESOLVER_KEY\n'
+	exit 0
+	;;
+show)
+	[[ "${1:-}" == "-o" ]] && shift
+	cat "${AIDEVOPS_TEST_DIR}/store/${1#aidevops/}"
+	exit 0
+	;;
+esac
+exit 1
+EOF
+	chmod +x "$TEST_DIR/bin/gopass"
+	local iso_dir="$TEST_DIR/isolated-worker"
+	mkdir -p "$iso_dir/config" "$iso_dir/data"
+	local sh_val="" sh_priv_rc=0 sh_unhinted_rc=0 node_val="" node_priv="" node_unhinted=""
+	sh_val=$(RESOLVE_NAME=WORKER_RESOLVER_KEY resolve_with aidevops_resolve_secret \
+		XDG_CONFIG_HOME="$iso_dir/config" XDG_DATA_HOME="$iso_dir/data" \
+		AIDEVOPS_CALLER_XDG_CONFIG_HOME="$TEST_DIR/home/.config" \
+		AIDEVOPS_CALLER_XDG_DATA_HOME="$TEST_DIR/home/.local/share" 2>/dev/null || true)
+	RESOLVE_NAME=WORKER_RESOLVER_KEY resolve_with aidevops_resolve_secret \
+		AIDEVOPS_PRIVATE_WORKLOAD=1 \
+		XDG_CONFIG_HOME="$iso_dir/config" XDG_DATA_HOME="$iso_dir/data" \
+		AIDEVOPS_CALLER_XDG_CONFIG_HOME="$TEST_DIR/home/.config" \
+		AIDEVOPS_CALLER_XDG_DATA_HOME="$TEST_DIR/home/.local/share" >/dev/null 2>&1 || sh_priv_rc=$?
+	RESOLVE_NAME=WORKER_RESOLVER_KEY resolve_with aidevops_resolve_secret \
+		XDG_CONFIG_HOME="$iso_dir/config" XDG_DATA_HOME="$iso_dir/data" >/dev/null 2>&1 || sh_unhinted_rc=$?
+	node_val=$(env -i PATH="$PATH" HOME="$TEST_DIR/home" AIDEVOPS_TEST_DIR="$TEST_DIR" \
+		XDG_CONFIG_HOME="$iso_dir/config" XDG_DATA_HOME="$iso_dir/data" \
+		AIDEVOPS_CALLER_XDG_CONFIG_HOME="$TEST_DIR/home/.config" \
+		AIDEVOPS_CALLER_XDG_DATA_HOME="$TEST_DIR/home/.local/share" node --input-type=module -e '
+const { resolveSecret } = await import(process.argv[1] + "/secret-resolver.mjs");
+process.stdout.write(resolveSecret("WORKER_RESOLVER_KEY"));
+' "$SCRIPTS" 2>/dev/null || true)
+	node_priv=$(env -i PATH="$PATH" HOME="$TEST_DIR/home" AIDEVOPS_TEST_DIR="$TEST_DIR" \
+		AIDEVOPS_PRIVATE_WORKLOAD=1 \
+		XDG_CONFIG_HOME="$iso_dir/config" XDG_DATA_HOME="$iso_dir/data" \
+		AIDEVOPS_CALLER_XDG_CONFIG_HOME="$TEST_DIR/home/.config" \
+		AIDEVOPS_CALLER_XDG_DATA_HOME="$TEST_DIR/home/.local/share" node --input-type=module -e '
+const { resolveSecret } = await import(process.argv[1] + "/secret-resolver.mjs");
+process.stdout.write(resolveSecret("WORKER_RESOLVER_KEY"));
+' "$SCRIPTS" 2>/dev/null || true)
+	node_unhinted=$(env -i PATH="$PATH" HOME="$TEST_DIR/home" AIDEVOPS_TEST_DIR="$TEST_DIR" \
+		XDG_CONFIG_HOME="$iso_dir/config" XDG_DATA_HOME="$iso_dir/data" node --input-type=module -e '
+const { resolveSecret } = await import(process.argv[1] + "/secret-resolver.mjs");
+process.stdout.write(resolveSecret("WORKER_RESOLVER_KEY"));
+' "$SCRIPTS" 2>/dev/null || true)
+	if [[ "$sh_val" == "worker-resolver-value" && "$sh_priv_rc" -eq 1 && "$sh_unhinted_rc" -eq 1 &&
+		"$node_val" == "worker-resolver-value" && -z "$node_priv" && -z "$node_unhinted" ]]; then
+		print_result "shell and Node secret resolvers recover divergent caller XDG while staying closed for private/unhinted isolation (GH#43139)" 0
+	else
+		print_result "shell and Node secret resolvers recover divergent caller XDG while staying closed for private/unhinted isolation (GH#43139)" 1 \
+			"sh=$sh_val sh_priv_rc=$sh_priv_rc sh_unhinted_rc=$sh_unhinted_rc node=$node_val node_priv=$node_priv node_unhinted=$node_unhinted"
+	fi
+	teardown
+	return 0
+}
+
+test_divergent_caller_xdg_path_normalization_parity() {
+	setup
+	store_gopass WORKER_RESOLVER_KEY "worker-resolver-value"
+	cat >"$TEST_DIR/bin/gopass" <<'EOF'
+#!/usr/bin/env bash
+if [[ -z "${GOPASS_HOMEDIR:-}" && -n "${XDG_DATA_HOME:-}" && "${XDG_DATA_HOME:-}" != "${HOME}/.local/share" ]]; then
+	printf 'password-store is not initialized\n' >&2
+	exit 1
+fi
+cmd="${1:-}"
+shift || true
+case "$cmd" in
+ls) printf 'aidevops/WORKER_RESOLVER_KEY\n'; exit 0 ;;
+show) [[ "${1:-}" == "-o" ]] && shift; cat "${AIDEVOPS_TEST_DIR}/store/${1#aidevops/}"; exit 0 ;;
+esac
+exit 1
+EOF
+	chmod +x "$TEST_DIR/bin/gopass"
+	local iso_dir="$TEST_DIR/isolated-worker"
+	mkdir -p "$iso_dir/data"
+	# Edge-case parity between Bash and Node path normalization (//, trailing slashes, /, relative paths).
+	local sh_root_caller_rc=0 sh_same_slash_rc=0 sh_root_xdg_rc=0 sh_rel_rc=0
+	local node_root_caller="" node_same_slash="" node_root_xdg="" node_rel=""
+	RESOLVE_NAME=WORKER_RESOLVER_KEY resolve_with aidevops_resolve_secret \
+		XDG_DATA_HOME="$iso_dir/data" AIDEVOPS_CALLER_XDG_DATA_HOME="//" >/dev/null 2>&1 || sh_root_caller_rc=$?
+	RESOLVE_NAME=WORKER_RESOLVER_KEY resolve_with aidevops_resolve_secret \
+		XDG_DATA_HOME="$iso_dir/data//" AIDEVOPS_CALLER_XDG_DATA_HOME="$iso_dir/data" >/dev/null 2>&1 || sh_same_slash_rc=$?
+	RESOLVE_NAME=WORKER_RESOLVER_KEY resolve_with aidevops_resolve_secret \
+		XDG_DATA_HOME="/" AIDEVOPS_CALLER_XDG_DATA_HOME="$TEST_DIR/home/.local/share" >/dev/null 2>&1 || sh_root_xdg_rc=$?
+	RESOLVE_NAME=WORKER_RESOLVER_KEY resolve_with aidevops_resolve_secret \
+		XDG_DATA_HOME="$iso_dir/data" AIDEVOPS_CALLER_XDG_DATA_HOME="relative/path" >/dev/null 2>&1 || sh_rel_rc=$?
+	node_root_caller=$(env -i PATH="$PATH" HOME="$TEST_DIR/home" AIDEVOPS_TEST_DIR="$TEST_DIR" \
+		XDG_DATA_HOME="$iso_dir/data" AIDEVOPS_CALLER_XDG_DATA_HOME="//" node --input-type=module -e '
+const { resolveSecret } = await import(process.argv[1] + "/secret-resolver.mjs");
+process.stdout.write(resolveSecret("WORKER_RESOLVER_KEY"));
+' "$SCRIPTS" 2>/dev/null || true)
+	node_same_slash=$(env -i PATH="$PATH" HOME="$TEST_DIR/home" AIDEVOPS_TEST_DIR="$TEST_DIR" \
+		XDG_DATA_HOME="$iso_dir/data//" AIDEVOPS_CALLER_XDG_DATA_HOME="$iso_dir/data" node --input-type=module -e '
+const { resolveSecret } = await import(process.argv[1] + "/secret-resolver.mjs");
+process.stdout.write(resolveSecret("WORKER_RESOLVER_KEY"));
+' "$SCRIPTS" 2>/dev/null || true)
+	node_root_xdg=$(env -i PATH="$PATH" HOME="$TEST_DIR/home" AIDEVOPS_TEST_DIR="$TEST_DIR" \
+		XDG_DATA_HOME="/" AIDEVOPS_CALLER_XDG_DATA_HOME="$TEST_DIR/home/.local/share" node --input-type=module -e '
+const { resolveSecret } = await import(process.argv[1] + "/secret-resolver.mjs");
+process.stdout.write(resolveSecret("WORKER_RESOLVER_KEY"));
+' "$SCRIPTS" 2>/dev/null || true)
+	node_rel=$(env -i PATH="$PATH" HOME="$TEST_DIR/home" AIDEVOPS_TEST_DIR="$TEST_DIR" \
+		XDG_DATA_HOME="$iso_dir/data" AIDEVOPS_CALLER_XDG_DATA_HOME="relative/path" node --input-type=module -e '
+const { resolveSecret } = await import(process.argv[1] + "/secret-resolver.mjs");
+process.stdout.write(resolveSecret("WORKER_RESOLVER_KEY"));
+' "$SCRIPTS" 2>/dev/null || true)
+	if [[ "$sh_root_caller_rc" -eq 1 && "$sh_same_slash_rc" -eq 1 && "$sh_root_xdg_rc" -eq 1 && "$sh_rel_rc" -eq 1 &&
+		-z "$node_root_caller" && -z "$node_same_slash" && -z "$node_root_xdg" && -z "$node_rel" ]]; then
+		print_result "shell and Node divergent-XDG checks agree on root, slash-normalized, and relative paths" 0
+	else
+		print_result "shell and Node divergent-XDG checks agree on root, slash-normalized, and relative paths" 1 \
+			"sh=($sh_root_caller_rc,$sh_same_slash_rc,$sh_root_xdg_rc,$sh_rel_rc) node=($node_root_caller,$node_same_slash,$node_root_xdg,$node_rel)"
+	fi
+	teardown
+	return 0
+}
+
 main() {
 	test_resolver_precedence
 	test_resolver_missing_is_silent
@@ -444,6 +576,8 @@ main() {
 	test_node_parser_matches_bash_assignments
 	test_onboarding_reports_gopass_names
 	test_v2_isolated_xdg_resolver_fallback
+	test_divergent_caller_xdg_resolver_fallback_and_boundaries
+	test_divergent_caller_xdg_path_normalization_parity
 	printf '\n%d run, %d failed\n' "$TESTS_RUN" "$TESTS_FAILED"
 	[[ "$TESTS_FAILED" -eq 0 ]] || return 1
 	return 0

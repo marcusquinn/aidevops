@@ -821,6 +821,50 @@ else
 	_fail "_launch_worker_helper_path precedence mismatch: '$lw_resolved'"
 fi
 
+# GH#43139: _invoke_opencode_export_isolation preserves GOPASS_HOMEDIR across
+# trusted worker passthrough, keeps private workloads isolated (including UV dirs),
+# and preserves custom caller XDG without fabricating GOPASS_HOMEDIR on retry.
+gopass_iso_check=$(env -u GOPASS_HOMEDIR -u GOPASS_CONFIG -u XDG_CONFIG_HOME -u XDG_DATA_HOME \
+	-u AIDEVOPS_CALLER_XDG_CONFIG_HOME -u AIDEVOPS_CALLER_XDG_DATA_HOME \
+	-u OPENCODE_PURE -u AIDEVOPS_SANDBOXED -u AIDEVOPS_PRIVATE_WORKLOAD -u UV_TOOL_DIR \
+	HOME="${SANDBOX}/fake-home" AIDEVOPS_AGENTS_DIR="${SCRIPTS_DIR}/.." \
+	AIDEVOPS_OPENCODE_PROFILE=v2 AIDEVOPS_OPENCODE_V2_ROOT="${SANDBOX}/v2-configured-no-db" \
+	AIDEVOPS_WORKER_DB_TEMPLATE="${SANDBOX}/missing-template.db" bash -c '
+	set -euo pipefail
+	source "'"${SCRIPTS_DIR}"'/headless-runtime-helper.sh" >/dev/null
+	mkdir -p "'"${SANDBOX}"'/gh43139-worker/opencode" "'"${SANDBOX}"'/gh43139-private/opencode"
+	trusted_res=$(
+		isolated_data_dir="'"${SANDBOX}"'/gh43139-worker"
+		runtime_role="worker" public_triage=0 private_workload=0 _invoke_persisted_session=""
+		exit_code_file="'"${SANDBOX}"'/gh43139-w.exit" output_file="'"${SANDBOX}"'/gh43139-w.out"
+		_invoke_opencode_export_isolation >/dev/null
+		csv=$(build_sandbox_passthrough_csv "openai" "worker")
+		passed=0
+		[[ ",${csv}," == *",GOPASS_HOMEDIR,"* ]] && passed=1
+		printf "%s|%s" "${GOPASS_HOMEDIR:-unset}" "$passed"
+	)
+	private_res=$(
+		isolated_data_dir="'"${SANDBOX}"'/gh43139-private"
+		runtime_role="triage" public_triage=0 private_workload=1 _invoke_persisted_session=""
+		exit_code_file="'"${SANDBOX}"'/gh43139-p.exit" output_file="'"${SANDBOX}"'/gh43139-p.out"
+		_invoke_opencode_export_isolation >/dev/null
+		printf "%s|%s|%s" "${GOPASS_HOMEDIR:-unset}" "${AIDEVOPS_CALLER_XDG_DATA_HOME:-unset}" "${UV_TOOL_DIR:-unset}"
+	)
+	retry_custom_res=$(
+		export XDG_DATA_HOME="'"${SANDBOX}"'/custom-xdg-data"
+		aidevops_export_user_tool_dirs
+		unset XDG_DATA_HOME
+		aidevops_export_user_tool_dirs
+		printf "%s|%s" "${GOPASS_HOMEDIR:-unset}" "${AIDEVOPS_CALLER_XDG_DATA_HOME:-unset}"
+	)
+	printf "%s::%s::%s" "$trusted_res" "$private_res" "$retry_custom_res"
+')
+if [[ "$gopass_iso_check" == "${SANDBOX}/fake-home|1::unset|unset|unset::unset|${SANDBOX}/custom-xdg-data" ]]; then
+	_pass "_invoke_opencode_export_isolation passes GOPASS_HOMEDIR to trusted workers, isolates private workloads, and keeps custom XDG on retry (GH#43139)"
+else
+	_fail "_invoke_opencode_export_isolation gopass isolation mismatch: '$gopass_iso_check'"
+fi
+
 printf '\nV2 headless lifecycle tests: %d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]] || exit 1
 exit 0
