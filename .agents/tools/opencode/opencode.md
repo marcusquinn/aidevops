@@ -300,9 +300,11 @@ running service and interrupts live sessions.
   All-to-All policy is disabled, add a phone-group to host-group rule for
   TCP `<port>`). Before scanning the QR code, open `http://<mesh-ip>:<port>`
   in the phone's browser to confirm the phone can reach the host over the mesh.
-  On Android with NetBird, Private DNS set to a provider hostname can report
-  `"Couldn't connect"` and stall mesh DNS and traffic; set Android Private DNS
-  to **Off** and reconnect the VPN before pairing.
+  On Android with NetBird, **Private DNS provider hostname** (strict mode) can
+  report `"Couldn't connect"` and stall mesh DNS and traffic; set Android
+  Private DNS to **Automatic** (which keeps opportunistic DoT on NetBird
+  Android 0.6.1+ via `netbirdio/android-client#266`, or **Off** on older
+  clients / if Automatic still fails) and reconnect the VPN before pairing.
 - **LAN wildcard (`opencode2 service set hostname 0.0.0.0`, then `opencode2 pair`)**:
   plain HTTP with Basic auth exposed on every network interface. Local aidevops
   helpers (`migrate-*`, `opencode-rune`) rewrite `0.0.0.0`/`[::]` registrations
