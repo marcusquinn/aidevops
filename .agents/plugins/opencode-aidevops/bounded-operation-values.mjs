@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 Marcus Quinn
 
-import { basename } from "node:path";
+import { execFileSync } from "node:child_process";
+import { realpathSync } from "node:fs";
+import { basename, resolve } from "node:path";
 
 const SHELL_INTERPRETERS = new Set(["bash", "sh", "zsh", "dash", "ksh"]);
 const DETACHING_PULSE_COMMANDS = new Set(["dispatch", "dispatch-foss"]);
@@ -84,4 +86,44 @@ export function canTerminate(operation) {
   if (operation.child.exitCode !== null) return false;
   if (operation.child.signalCode !== null) return false;
   return ["running", "starting"].includes(operation.state);
+}
+
+export function detectGitWorkTree(directory) {
+  try {
+    return execFileSync("git", ["-C", directory, "rev-parse", "--is-inside-work-tree"],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5_000 }).trim() === "true";
+  } catch {
+    return false;
+  }
+}
+
+export function resolveProjectRootState(requestedRoot) {
+  try {
+    const projectRoot = realpathSync(requestedRoot);
+    return { projectRoot, projectRootMissing: false, projectIsGit: detectGitWorkTree(projectRoot) };
+  } catch (error) {
+    // GH#43204: plugin reload on a removed worktree must not abort setup
+    // and deactivate auth/agent hooks; reject missing directories at launch.
+    if (error?.code !== "ENOENT") throw error;
+    return { projectRoot: resolve(requestedRoot), projectRootMissing: true, projectIsGit: false };
+  }
+}
+
+export function resolveTargetCwd(target) {
+  try {
+    return realpathSync(target);
+  } catch (error) {
+    if (error?.code === "ENOENT") {
+      throw new Error(`Operation working directory does not exist: ${target}. Move the session to a valid directory first.`);
+    }
+    throw error;
+  }
+}
+
+export function resolveLocalCwd(manager, requested) {
+  const cwd = resolveTargetCwd(requested || manager.projectRoot);
+  if (manager.projectRootMissing) Object.assign(manager, resolveProjectRootState(manager.projectRoot));
+  if (manager.projectRootMissing) return "";
+  if (cwd === manager.projectRoot || (manager.projectIsGit && withinRoot(cwd, manager.projectRoot))) return cwd;
+  return "";
 }
