@@ -52,6 +52,8 @@ _archive_migrate_schema_columns() {
 		fi
 	done <<MIGRATION_COLUMNS
 project|icon_url_override|${ARCHIVE_TEXT_COLUMN_DEFINITION}
+project|time_active|${ARCHIVE_INTEGER_COLUMN_DEFINITION}
+project|time_archived|integer
 ${SESSION_TABLE_NAME}|path|${ARCHIVE_TEXT_COLUMN_DEFINITION}
 ${SESSION_TABLE_NAME}|agent|${ARCHIVE_TEXT_COLUMN_DEFINITION}
 ${SESSION_TABLE_NAME}|model|${ARCHIVE_TEXT_COLUMN_DEFINITION}
@@ -99,7 +101,9 @@ CREATE TABLE IF NOT EXISTS `project` (
 	`time_initialized` integer,
 	`sandboxes` text NOT NULL,
 	`commands` text,
-	`icon_url_override` text
+	`icon_url_override` text,
+	`time_active` integer DEFAULT 0 NOT NULL,
+	`time_archived` integer
 );
 
 CREATE TABLE IF NOT EXISTS `session` (
@@ -714,11 +718,7 @@ _archive_copy_sql() {
 }
 
 _archive_project_insert_columns() {
-	if [[ "$SESSION_TABLE_NAME" == "$_ARCHIVE_V2_SESSION_TABLE" ]]; then
-		printf '%s\n' "id, worktree, vcs, name, icon_url, icon_color, time_created, time_updated, time_initialized, sandboxes, commands, icon_url_override, time_active, time_archived"
-		return 0
-	fi
-	printf '%s\n' "id, worktree, vcs, name, icon_url, icon_color, time_created, time_updated, time_initialized, sandboxes, commands, icon_url_override"
+	printf '%s\n' "id, worktree, vcs, name, icon_url, icon_color, time_created, time_updated, time_initialized, sandboxes, commands, icon_url_override, time_active, time_archived"
 	return 0
 }
 
@@ -733,17 +733,15 @@ _archive_project_select_columns() {
 	else
 		select_columns="${select_columns}, NULL AS icon_url_override"
 	fi
-	if [[ "$SESSION_TABLE_NAME" == "$_ARCHIVE_V2_SESSION_TABLE" ]]; then
-		if _archive_column_list_has "$project_columns" time_active; then
-			select_columns="${select_columns}, p.time_active"
-		else
-			select_columns="${select_columns}, 0 AS time_active"
-		fi
-		if _archive_column_list_has "$project_columns" time_archived; then
-			select_columns="${select_columns}, p.time_archived"
-		else
-			select_columns="${select_columns}, NULL AS time_archived"
-		fi
+	if _archive_column_list_has "$project_columns" time_active; then
+		select_columns="${select_columns}, p.time_active"
+	else
+		select_columns="${select_columns}, 0 AS time_active"
+	fi
+	if _archive_column_list_has "$project_columns" time_archived; then
+		select_columns="${select_columns}, p.time_archived"
+	else
+		select_columns="${select_columns}, NULL AS time_archived"
 	fi
 	printf '%s\n' "$select_columns"
 	return 0

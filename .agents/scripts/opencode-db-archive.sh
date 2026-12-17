@@ -692,9 +692,24 @@ _archive_args_full_pass() {
 	return 0
 }
 
+_archive_is_primary_db() {
+	local db="$1"
+	local v2_primary_db="$2"
+
+	if [[ "$db" == "$ACTIVE_DB" || "$db" -ef "$ACTIVE_DB" ]]; then
+		return 0
+	fi
+	if [[ -n "$v2_primary_db" ]] && [[ "$db" == "$v2_primary_db" || "$db" -ef "$v2_primary_db" ]]; then
+		return 0
+	fi
+	return 1
+}
+
 cmd_archive_all() {
-	local db rc=0 result=0 archive_pid="" full_pass=0
+	local db rc=0 result=0 archive_pid="" full_pass=0 v2_primary_db=""
+	local completed_count=0 deferred_count=0 failed_count=0 unsupported_secondary_count=0
 	_archive_args_full_pass "$@" && full_pass=1
+	v2_primary_db=$(opencode_db_v2_path 2>/dev/null || true)
 	# Wait asynchronously so Bash handles signals immediately, and forward them
 	# to the per-DB supervisor before releasing the async runner's lock.
 	trap 'kill -TERM "$archive_pid" 2>/dev/null || true; wait "$archive_pid" 2>/dev/null || true; exit 143' TERM
@@ -709,10 +724,28 @@ cmd_archive_all() {
 		archive_pid=""
 		print_info "Archive inventory outcome: db=$db rc=$rc (0=complete, 2=protected/deferred, 3=unsupported)"
 		if ((full_pass)); then _archive_streak_update "$db" "$rc"; fi
-		# Continue the fleet, but never record a partial fleet as fully successful.
-		if [[ "$rc" -ne 0 && ("$result" -eq 0 || "$result" -eq 2) ]]; then result="$rc"; fi
+		if [[ "$rc" -eq 0 ]]; then
+			completed_count=$((completed_count + 1))
+		elif [[ "$rc" -eq 2 ]]; then
+			deferred_count=$((deferred_count + 1))
+			if [[ "$result" -eq 0 ]]; then result=2; fi
+		elif [[ "$rc" -eq 3 ]] && ! _archive_is_primary_db "$db" "$v2_primary_db"; then
+			# GH#43207: skip unsupported secondary shards without blocking healthy DBs
+			# or preventing last-run from advancing for the rest of the inventory.
+			unsupported_secondary_count=$((unsupported_secondary_count + 1))
+			print_warning "Skipping unsupported secondary shard (rc=3): $db"
+		else
+			failed_count=$((failed_count + 1))
+			if [[ "$result" -eq 0 || "$result" -eq 2 ]]; then result="$rc"; fi
+		fi
 	done < <(opencode_db_inventory "$ACTIVE_DB")
 	trap - INT TERM
+	if ((unsupported_secondary_count > 0)); then
+		print_warning "Archive inventory skipped ${unsupported_secondary_count} unsupported secondary shard(s) (completed=${completed_count}, deferred=${deferred_count}, failed=${failed_count})"
+		if ((completed_count == 0 && deferred_count == 0 && failed_count == 0)); then
+			result=3
+		fi
+	fi
 	return "$result"
 }
 
