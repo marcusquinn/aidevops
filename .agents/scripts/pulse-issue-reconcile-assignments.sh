@@ -384,7 +384,7 @@ _normalize_unassign_stampless_interactive() {
 	local now_epoch="$3"
 	local age_threshold_seconds="$4"
 
-	local stamp_dir="${HOME}/.aidevops/.agent-workspace/interactive-claims"
+	local stamp_dir="${CLAIM_STAMP_DIR:-${HOME}/.aidevops/.agent-workspace/interactive-claims}"
 	local total_released=0
 
 	local cutoff=$((now_epoch - age_threshold_seconds))
@@ -439,6 +439,17 @@ _normalize_unassign_stampless_interactive() {
 			local labels_csv=""
 			labels_csv=$(printf '%s' "$json" | jq -r --argjson n "$issue_num" '[.[] | select(.number == $n) | .labels[].name] | join(",")' 2>/dev/null) || labels_csv=""
 			local label_tokens=",${labels_csv},"
+			# no-takeover is an explicit operator instruction: never release
+			# the claim automatically, stamp or no stamp.
+			if [[ "$label_tokens" == *",no-takeover,"* ]]; then
+				echo "[pulse-wrapper] Stampless interactive auto-release: skip #${issue_num} in ${slug} — no-takeover label" >>"$LOGFILE"
+				continue
+			fi
+			# Re-check the stamp immediately before mutating: a claim written
+			# after the listing was taken must not be released.
+			if [[ -f "$stamp" ]]; then
+				continue
+			fi
 			local active_status_re=",(${_PIR_STATUS_IN_PROGRESS}|${_PIR_STATUS_QUEUED}|${_PIR_STATUS_CLAIMED}),"
 			if [[ "$label_tokens" == *",status:in-review,"* ]]; then
 				local open_pr_count=0 open_pr_rc=0
