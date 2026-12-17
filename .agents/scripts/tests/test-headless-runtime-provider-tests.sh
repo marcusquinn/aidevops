@@ -945,6 +945,84 @@ test_private_sandbox_passthrough_excludes_parent_credentials() {
 	return 0
 }
 
+test_sandbox_passthrough_preserves_gopass_location_for_trusted_workers_only() {
+	local fixture_home="${TEST_ROOT}/gopass-fixture"
+	local fixture_gopass_config="${fixture_home}/.config/gopass/config"
+	local fixture_xdg_config="${fixture_home}/.config"
+	local fixture_xdg_data="${fixture_home}/.local/share"
+	local fixture_age_pw="fixture-age-passphrase"
+	local worker_csv="" triage_csv="" replay_csv="" private_csv="" pure_csv="" sandboxed_csv=""
+	worker_csv=$(
+		unset OPENCODE_PURE AIDEVOPS_SANDBOXED AIDEVOPS_PRIVATE_WORKLOAD
+		GOPASS_HOMEDIR="$fixture_home" \
+			GOPASS_CONFIG="$fixture_gopass_config" \
+			GOPASS_AGE_PASSWORD="$fixture_age_pw" \
+			AIDEVOPS_CALLER_XDG_CONFIG_HOME="$fixture_xdg_config" \
+			AIDEVOPS_CALLER_XDG_DATA_HOME="$fixture_xdg_data" \
+			build_sandbox_passthrough_csv "openai" "worker"
+	)
+	triage_csv=$(
+		GOPASS_HOMEDIR="$fixture_home" \
+			GOPASS_CONFIG="$fixture_gopass_config" \
+			GOPASS_AGE_PASSWORD="$fixture_age_pw" \
+			AIDEVOPS_CALLER_XDG_CONFIG_HOME="$fixture_xdg_config" \
+			AIDEVOPS_CALLER_XDG_DATA_HOME="$fixture_xdg_data" \
+			build_sandbox_passthrough_csv "openai" "triage" 1
+	)
+	replay_csv=$(
+		GOPASS_HOMEDIR="$fixture_home" \
+			GOPASS_CONFIG="$fixture_gopass_config" \
+			GOPASS_AGE_PASSWORD="$fixture_age_pw" \
+			AIDEVOPS_CALLER_XDG_CONFIG_HOME="$fixture_xdg_config" \
+			AIDEVOPS_CALLER_XDG_DATA_HOME="$fixture_xdg_data" \
+			build_sandbox_passthrough_csv "openai" "model-replay" 1
+	)
+	private_csv=$(
+		AIDEVOPS_PRIVATE_WORKLOAD=1 \
+			GOPASS_HOMEDIR="$fixture_home" \
+			GOPASS_CONFIG="$fixture_gopass_config" \
+			GOPASS_AGE_PASSWORD="$fixture_age_pw" \
+			AIDEVOPS_CALLER_XDG_CONFIG_HOME="$fixture_xdg_config" \
+			AIDEVOPS_CALLER_XDG_DATA_HOME="$fixture_xdg_data" \
+			XDG_CONFIG_HOME='/tmp/private-config' \
+			XDG_DATA_HOME='/tmp/private-data' \
+			build_sandbox_passthrough_csv "openai" "worker"
+	)
+	pure_csv=$(
+		OPENCODE_PURE=1 \
+			GOPASS_HOMEDIR="$fixture_home" \
+			GOPASS_CONFIG="$fixture_gopass_config" \
+			AIDEVOPS_CALLER_XDG_CONFIG_HOME="$fixture_xdg_config" \
+			AIDEVOPS_CALLER_XDG_DATA_HOME="$fixture_xdg_data" \
+			build_sandbox_passthrough_csv "openai" "worker"
+	)
+	sandboxed_csv=$(
+		AIDEVOPS_SANDBOXED=true \
+			GOPASS_HOMEDIR="$fixture_home" \
+			GOPASS_CONFIG="$fixture_gopass_config" \
+			AIDEVOPS_CALLER_XDG_CONFIG_HOME="$fixture_xdg_config" \
+			AIDEVOPS_CALLER_XDG_DATA_HOME="$fixture_xdg_data" \
+			build_sandbox_passthrough_csv "openai" "worker"
+	)
+	local isolated_csvs=",${triage_csv},${replay_csv},${private_csv},${pure_csv},${sandboxed_csv},"
+	if [[ ",${worker_csv}," == *",GOPASS_HOMEDIR,"* &&
+		",${worker_csv}," == *",GOPASS_CONFIG,"* &&
+		",${worker_csv}," == *",AIDEVOPS_CALLER_XDG_CONFIG_HOME,"* &&
+		",${worker_csv}," == *",AIDEVOPS_CALLER_XDG_DATA_HOME,"* &&
+		",${worker_csv}," != *",GOPASS_AGE_PASSWORD,"* &&
+		"$isolated_csvs" != *",GOPASS_HOMEDIR,"* &&
+		"$isolated_csvs" != *",GOPASS_CONFIG,"* &&
+		"$isolated_csvs" != *",GOPASS_AGE_PASSWORD,"* &&
+		"$isolated_csvs" != *",AIDEVOPS_CALLER_XDG_CONFIG_HOME,"* &&
+		"$isolated_csvs" != *",AIDEVOPS_CALLER_XDG_DATA_HOME,"* ]]; then
+		print_result "sandbox passthrough preserves exact gopass locations for trusted workers only (GH#43139)" 0
+		return 0
+	fi
+	print_result "sandbox passthrough preserves exact gopass locations for trusted workers only (GH#43139)" 1 \
+		"worker=${worker_csv} triage=${triage_csv} replay=${replay_csv} private=${private_csv} pure=${pure_csv} sandboxed=${sandboxed_csv}"
+	return 0
+}
+
 test_copy_scoped_opencode_auth_keeps_selected_provider_only() {
 	local auth_root="${TEST_ROOT}/scoped-auth"
 	local source_auth="${auth_root}/source.json"

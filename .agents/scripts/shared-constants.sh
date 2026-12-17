@@ -225,12 +225,12 @@ aidevops_export_user_tool_dirs() {
 	[[ -n "${UV_TOOL_BIN_DIR:-}" ]] || export UV_TOOL_BIN_DIR="$bin_dir"
 	[[ -n "${UV_PYTHON_INSTALL_DIR:-}" ]] || export UV_PYTHON_INSTALL_DIR="${data_home%/}/uv/python"
 	[[ -n "${UV_PYTHON_BIN_DIR:-}" ]] || export UV_PYTHON_BIN_DIR="$bin_dir"
-	# Preserve caller gopass resolution before trusted workers isolate XDG paths (GH#42526).
+	# Preserve caller gopass resolution before trusted workers isolate XDG paths (GH#42526, GH#43139).
 	#aidevops:trust-boundary
-	if [[ "${OPENCODE_PURE:-}" != "1" && "${AIDEVOPS_SANDBOXED:-}" != "true" ]]; then
+	if [[ "${OPENCODE_PURE:-}" != "1" && "${AIDEVOPS_SANDBOXED:-}" != "true" && "${AIDEVOPS_PRIVATE_WORKLOAD:-0}" != "1" ]]; then
 		[[ -n "${AIDEVOPS_CALLER_XDG_CONFIG_HOME:-}" ]] || export AIDEVOPS_CALLER_XDG_CONFIG_HOME="${config_home%/}"
 		[[ -n "${AIDEVOPS_CALLER_XDG_DATA_HOME:-}" ]] || export AIDEVOPS_CALLER_XDG_DATA_HOME="${data_home%/}"
-		if [[ -z "${GOPASS_HOMEDIR:-}" && "${config_home%/}" == "${HOME}/.config" && "${data_home%/}" == "${HOME}/.local/share" ]]; then
+		if [[ -z "${GOPASS_HOMEDIR:-}" && "${AIDEVOPS_CALLER_XDG_CONFIG_HOME%/}" == "${HOME}/.config" && "${AIDEVOPS_CALLER_XDG_DATA_HOME%/}" == "${HOME}/.local/share" ]]; then
 			export GOPASS_HOMEDIR="${HOME}"
 		fi
 	fi

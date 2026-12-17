@@ -1664,6 +1664,82 @@ EOF
 	return 0
 }
 
+test_trusted_worker_divergent_caller_xdg_fallback_and_boundaries() {
+	setup
+	trap 'teardown' RETURN
+	# Mock gopass that fails whenever XDG_DATA_HOME points at an isolated worker dir
+	# without GOPASS_HOMEDIR, and succeeds once restored to caller XDG dirs.
+	cat >"$TEST_DIR/bin/gopass" <<'EOF'
+#!/usr/bin/env bash
+if [[ -z "${GOPASS_HOMEDIR:-}" && "${XDG_DATA_HOME:-}" == */isolated-worker/* ]]; then
+	printf 'password-store is not initialized\n' >&2
+	exit 1
+fi
+case "${1:-}" in
+ls)
+	printf 'aidevops/WORKER_XDG_KEY\n'
+	exit 0
+	;;
+show)
+	printf 'worker-xdg-recovered-value\n'
+	exit 0
+	;;
+esac
+exit 1
+EOF
+	chmod +x "$TEST_DIR/bin/gopass"
+
+	local iso_dir="$TEST_DIR/isolated-worker"
+	mkdir -p "$iso_dir/config" "$iso_dir/data"
+	local output="" status=0
+	output=$(env -u GOPASS_HOMEDIR -u OPENCODE_PURE -u AIDEVOPS_SANDBOXED -u AIDEVOPS_PRIVATE_WORKLOAD \
+		HOME="$TEST_DIR/home" \
+		XDG_CONFIG_HOME="$iso_dir/config" \
+		XDG_DATA_HOME="$iso_dir/data" \
+		AIDEVOPS_CALLER_XDG_CONFIG_HOME="$TEST_DIR/home/.config" \
+		AIDEVOPS_CALLER_XDG_DATA_HOME="$TEST_DIR/home/.local/share" \
+		bash "$HELPER" WORKER_XDG_KEY -- bash -c '[[ "$WORKER_XDG_KEY" == "worker-xdg-recovered-value" ]] && printf ok' 2>&1) || status=$?
+	if [[ "$status" -eq 0 && "$output" == "ok" ]]; then
+		print_result "secret-helper recovers gopass for trusted workers with divergent AIDEVOPS_CALLER_XDG (GH#43139)" 0
+	else
+		print_result "secret-helper recovers gopass for trusted workers with divergent AIDEVOPS_CALLER_XDG (GH#43139)" 1 "rc=$status out=$output"
+	fi
+
+	# Private workload, sandboxed, and unhinted isolated XDG must stay fail-closed.
+	local priv_rc=0 priv_out="" sbx_rc=0 sbx_out="" unhinted_rc=0 unhinted_out=""
+	priv_out=$(env -u GOPASS_HOMEDIR -u OPENCODE_PURE -u AIDEVOPS_SANDBOXED \
+		HOME="$TEST_DIR/home" \
+		AIDEVOPS_PRIVATE_WORKLOAD=1 \
+		XDG_CONFIG_HOME="$iso_dir/config" \
+		XDG_DATA_HOME="$iso_dir/data" \
+		AIDEVOPS_CALLER_XDG_CONFIG_HOME="$TEST_DIR/home/.config" \
+		AIDEVOPS_CALLER_XDG_DATA_HOME="$TEST_DIR/home/.local/share" \
+		bash "$HELPER" WORKER_XDG_KEY -- true 2>&1) || priv_rc=$?
+	sbx_out=$(env -u GOPASS_HOMEDIR -u OPENCODE_PURE -u AIDEVOPS_PRIVATE_WORKLOAD \
+		HOME="$TEST_DIR/home" \
+		AIDEVOPS_SANDBOXED=true \
+		XDG_CONFIG_HOME="$iso_dir/config" \
+		XDG_DATA_HOME="$iso_dir/data" \
+		AIDEVOPS_CALLER_XDG_CONFIG_HOME="$TEST_DIR/home/.config" \
+		AIDEVOPS_CALLER_XDG_DATA_HOME="$TEST_DIR/home/.local/share" \
+		bash "$HELPER" WORKER_XDG_KEY -- true 2>&1) || sbx_rc=$?
+	unhinted_out=$(env -u GOPASS_HOMEDIR -u OPENCODE_PURE -u AIDEVOPS_SANDBOXED -u AIDEVOPS_PRIVATE_WORKLOAD \
+		-u AIDEVOPS_CALLER_XDG_CONFIG_HOME -u AIDEVOPS_CALLER_XDG_DATA_HOME \
+		HOME="$TEST_DIR/home" \
+		XDG_CONFIG_HOME="$iso_dir/config" \
+		XDG_DATA_HOME="$iso_dir/data" \
+		bash "$HELPER" WORKER_XDG_KEY -- true 2>&1) || unhinted_rc=$?
+	if [[ "$priv_rc" -eq 1 && "$priv_out" == *"gopass store not initialized"* &&
+		"$sbx_rc" -eq 1 && "$sbx_out" == *"gopass store not initialized"* &&
+		"$unhinted_rc" -eq 1 && "$unhinted_out" == *"gopass store not initialized"* ]]; then
+		print_result "secret-helper blocks divergent-XDG fallback under private-workload, sandboxed, and unhinted isolation" 0
+	else
+		print_result "secret-helper blocks divergent-XDG fallback under private-workload, sandboxed, and unhinted isolation" 1 \
+			"priv=($priv_rc)$priv_out sbx=($sbx_rc)$sbx_out unhinted=($unhinted_rc)$unhinted_out"
+	fi
+	return 0
+}
+
 main() {
 	echo "Running secret-helper regression tests..."
 	echo ""
@@ -1706,6 +1782,7 @@ main() {
 	test_inventory_requires_owner_only_credentials
 	test_systemd_creds_round_trip
 	test_v2_isolated_xdg_gopass_fallback_and_diagnostic
+	test_trusted_worker_divergent_caller_xdg_fallback_and_boundaries
 
 	echo ""
 	echo "Tests run: $TESTS_RUN"

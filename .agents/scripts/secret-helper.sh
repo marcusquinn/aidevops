@@ -69,11 +69,30 @@ _secret_path_is_v2_runtime() {
 	return 1
 }
 
+_secret_has_divergent_caller_xdg() {
+	local cfg="${XDG_CONFIG_HOME:-}"
+	local data="${XDG_DATA_HOME:-}"
+	local caller_cfg="${AIDEVOPS_CALLER_XDG_CONFIG_HOME:-}"
+	local caller_data="${AIDEVOPS_CALLER_XDG_DATA_HOME:-}"
+	while [[ "$cfg" == */ ]]; do cfg="${cfg%/}"; done
+	while [[ "$data" == */ ]]; do data="${data%/}"; done
+	while [[ "$caller_cfg" == */ ]]; do caller_cfg="${caller_cfg%/}"; done
+	while [[ "$caller_data" == */ ]]; do caller_data="${caller_data%/}"; done
+	if [[ -n "$cfg" && "$caller_cfg" == /* && "$cfg" != "$caller_cfg" ]]; then
+		return 0
+	fi
+	if [[ -n "$data" && "$caller_data" == /* && "$data" != "$caller_data" ]]; then
+		return 0
+	fi
+	return 1
+}
+
 _secret_is_v2_isolated_xdg() {
 	#aidevops:trust-boundary
-	[[ "${OPENCODE_PURE:-}" != "1" && "${AIDEVOPS_SANDBOXED:-}" != true ]] || return 1
+	[[ "${OPENCODE_PURE:-}" != "1" && "${AIDEVOPS_SANDBOXED:-}" != true && "${AIDEVOPS_PRIVATE_WORKLOAD:-0}" != "1" ]] || return 1
 	[[ -z "${GOPASS_HOMEDIR:-}" ]] || return 1
-	if _secret_path_is_v2_runtime "${XDG_CONFIG_HOME:-}" || _secret_path_is_v2_runtime "${XDG_DATA_HOME:-}"; then
+	if _secret_path_is_v2_runtime "${XDG_CONFIG_HOME:-}" || _secret_path_is_v2_runtime "${XDG_DATA_HOME:-}" ||
+		_secret_has_divergent_caller_xdg; then
 		return 0
 	fi
 	return 1

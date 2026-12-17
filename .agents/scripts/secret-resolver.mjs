@@ -80,10 +80,31 @@ function isV2RuntimePath(candidate, env, home) {
   );
 }
 
+function hasDivergentCallerXdg(env) {
+  const norm = (value) => (typeof value === 'string' ? value.replace(/\/+$/, '') : '');
+  const cfg = norm(env.XDG_CONFIG_HOME);
+  const data = norm(env.XDG_DATA_HOME);
+  const callerCfg = norm(env.AIDEVOPS_CALLER_XDG_CONFIG_HOME);
+  const callerData = norm(env.AIDEVOPS_CALLER_XDG_DATA_HOME);
+  return (
+    (Boolean(cfg) && callerCfg.startsWith('/') && cfg !== callerCfg)
+    || (Boolean(data) && callerData.startsWith('/') && data !== callerData)
+  );
+}
+
 function v2GopassFallbackEnv(env, home) {
-  // #aidevops:trust-boundary: never escape pure/sandboxed isolation or override explicit GOPASS_HOMEDIR.
-  if (env.OPENCODE_PURE === '1' || env.AIDEVOPS_SANDBOXED === 'true' || env.GOPASS_HOMEDIR) return null;
-  if (!isV2RuntimePath(env.XDG_CONFIG_HOME, env, home) && !isV2RuntimePath(env.XDG_DATA_HOME, env, home)) return null;
+  // #aidevops:trust-boundary: never escape pure/sandboxed/private isolation or override explicit GOPASS_HOMEDIR.
+  if (
+    env.OPENCODE_PURE === '1'
+    || env.AIDEVOPS_SANDBOXED === 'true'
+    || env.AIDEVOPS_PRIVATE_WORKLOAD === '1'
+    || env.GOPASS_HOMEDIR
+  ) return null;
+  if (
+    !isV2RuntimePath(env.XDG_CONFIG_HOME, env, home)
+    && !isV2RuntimePath(env.XDG_DATA_HOME, env, home)
+    && !hasDivergentCallerXdg(env)
+  ) return null;
   const defaultCfg = join(home, '.config');
   const defaultData = join(home, '.local', 'share');
   let callerCfg = env.AIDEVOPS_CALLER_XDG_CONFIG_HOME || defaultCfg;
