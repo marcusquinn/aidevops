@@ -65,7 +65,8 @@ run_helper() {
 	local home_dir="$1"
 	local path_prefix="$2"
 	shift 2
-	if env -u XDG_BIN_HOME HOME="$home_dir" PATH="${path_prefix}:${PATH}" \
+	if env -u XDG_BIN_HOME -u XDG_CONFIG_HOME -u AIDEVOPS_OPENCODE_V2_ROOT -u AIDEVOPS_OPENCODE_V2_CONFIG_HOME \
+		HOME="$home_dir" PATH="${path_prefix}:${PATH}" \
 		bash "$HELPER" "$@"; then
 		return 0
 	fi
