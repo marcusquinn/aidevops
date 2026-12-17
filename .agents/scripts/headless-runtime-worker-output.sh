@@ -147,6 +147,48 @@ _hrw_is_issue_worker_session() {
 	[[ -n "$manual_issue_number" && "${WORKER_ISSUE_NUMBER:-}" == "$manual_issue_number" ]]
 }
 
+#######################################
+# GH#43159: report whether an exact-head checkpoint continuation is ending
+# without advancing the published draft head and without recording a terminal
+# state (mark-complete/blocked/progress). Unlike the run-result check
+# (_run_result_continuation_exited_unchanged) this compares the REMOTE PR head,
+# so commits kept only in the local worktree or recovery bundle (for example
+# after a refused push fence) still count as unchanged.
+# Args: $1=session_key
+# Returns: 0 when evidence proves the head is unchanged; 1 otherwise (fail-open).
+#######################################
+_hrw_continuation_remote_head_unchanged() {
+	local session_key="$1"
+	local repair_pr="${AIDEVOPS_PR_REPAIR_NUMBER:-}"
+	local start_head="${AIDEVOPS_PR_REPAIR_HEAD_SHA:-}"
+	local repo_slug="${DISPATCH_REPO_SLUG:-}"
+	local state_dir="" state_file="" remote_head="" key="" value=""
+	local completed_at="" dispatched_at="0"
+	_hrw_is_issue_worker_session "$session_key" && return 1
+	[[ "$repair_pr" =~ ^[1-9][0-9]*$ && "$start_head" =~ ^[0-9a-fA-F]{40,64}$ && "$repo_slug" == */* ]] || return 1
+	[[ "${AIDEVOPS_PR_REPAIR_LINKED_ISSUE:-}" =~ ^[1-9][0-9]*$ ]] || return 1
+	state_dir="${AIDEVOPS_PR_REVIEW_THREAD_RESPONSE_STATE_DIR:-${HOME}/.aidevops/.agent-workspace/pr-review-thread-response}"
+	state_file="${state_dir}/$(printf '%s' "$repo_slug" | tr '/:' '--')-${repair_pr}.state"
+	if [[ -f "$state_file" ]]; then
+		while IFS='=' read -r key value; do
+			case "$key" in
+			completed_at) completed_at="$value" ;;
+			dispatched_at) dispatched_at="$value" ;;
+			esac
+		done <"$state_file"
+	fi
+	# A terminal command from this attempt (completed at/after dispatch) owns
+	# the outcome; an unreadable marker is treated as recorded (fail-open).
+	if [[ -n "$completed_at" ]]; then
+		[[ "$completed_at" =~ ^[0-9]+$ && "$dispatched_at" =~ ^[0-9]+$ ]] || return 1
+		[[ "$completed_at" -lt "$dispatched_at" ]] || return 1
+	fi
+	remote_head=$(gh api "repos/${repo_slug}/pulls/${repair_pr}" --jq '.head.sha' 2>/dev/null) || return 1
+	[[ "$remote_head" =~ ^[0-9a-fA-F]{40,64}$ ]] || return 1
+	[[ "$remote_head" == "$start_head" ]] || return 1
+	return 0
+}
+
 _hrw_issue_number_for_session() {
 	local session_key="$1"
 	if [[ "$session_key" =~ ^issue-([1-9][0-9]*)$ ]]; then

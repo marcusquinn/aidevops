@@ -757,6 +757,20 @@ _hrw_finish_success_run() {
 		esac
 	fi
 
+	# GH#43159: a checkpoint continuation that leaves the published draft head
+	# unchanged with no terminal command (for example a refused push fence with
+	# the work kept in a local recovery bundle) did not complete anything. Keep
+	# the draft continuable instead of recording worker_complete, which stranded
+	# interactive-provenance checkpoints with no automated recovery route.
+	if [[ "$release_needed" -eq 1 ]] && _hrw_continuation_remote_head_unchanged "$session_key"; then
+		print_warning "[lifecycle] ${_HRW_REASON_DRAFT_CHECKPOINT} session=${session_key} — continuation exited without advancing the draft head or recording a terminal state"
+		_hrw_release_dispatch_claim "$session_key" "$_HRW_REASON_DRAFT_CHECKPOINT"
+		release_needed=0
+		_HRW_TERMINAL_OUTCOME="$_HRW_TELEMETRY_DEFERRED"
+		_HRW_FINAL_RUNTIME_EVENT="$_HRW_EVENT_DEFERRED"
+		_HRW_FINAL_RUNTIME_STATUS="$_HRW_STATUS_CHECKPOINTED"
+		_HRW_FINAL_RUNTIME_CLASSIFICATION="$_HRW_REASON_DRAFT_CHECKPOINT"
+	fi
 	if [[ "$release_needed" -eq 1 ]]; then
 		# pr_exists or fail-open: normal success path. Post CLAIM_RELEASED with
 		# reason=worker_complete so the audit trail shows the full lifecycle even
