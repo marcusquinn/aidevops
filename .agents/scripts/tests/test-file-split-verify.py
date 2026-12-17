@@ -74,7 +74,9 @@ class FileSplitVerifyTests(unittest.TestCase):
             "  return formatItem(name, { retries: 2 });\n}\n"
         )
         helper_ts = (
-            "// Extracted helpers (GH#43149)\n/*\n * Pure move from mod.ts\n */\n"
+            "// Extracted helpers (GH#43149)\n"
+            "/* pure move banner */ // trailing note\n"
+            "/*\n * Pure move from mod.ts\n */\n"
             "import { shared } from './shared';\n\n"
             "export interface HelperConfig {\n  retries: number;\n}\n\n"
             "export function formatItem(name: string, cfg: HelperConfig): string {\n"
@@ -118,6 +120,22 @@ class FileSplitVerifyTests(unittest.TestCase):
                 {"src/a.ts": "export const keep = 1;\n"},
                 {
                     "src/a.ts": "import {\n  evilCall(),\n} from './mod';\nexport const keep = 1;\n",
+                },
+                ("result=FAIL",),
+            ),
+            (
+                "code_between_single_line_block_comments",
+                {"src/a.ts": "export const keep = 1;\n"},
+                {
+                    "src/a.ts": "/* note */ runSideEffect(); /* end */\nexport const keep = 1;\n",
+                },
+                ("review=1", "result=FAIL"),
+            ),
+            (
+                "code_after_multiline_block_comment_close",
+                {"src/a.ts": "export const keep = 1;\n"},
+                {
+                    "src/a.ts": "/*\n * note\n */ runSideEffect();\nexport const keep = 1;\n",
                 },
                 ("result=FAIL",),
             ),

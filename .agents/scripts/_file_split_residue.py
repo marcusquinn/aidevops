@@ -41,17 +41,22 @@ _SPEC_LIST = rf"(?:\s*{_SPEC}(?:\s*,\s*{_SPEC})*,?\s*)?"
 _BRACED_SPECS = rf"\{{{_SPEC_LIST}\}}"
 _MODULE_LIT = r"(?:\"[^\"\n]+\"|'[^'\n]+')"
 
-_TS_SINGLE_RES = tuple(
-    re.compile(pattern)
-    for pattern in (
-        r"^$",
-        r"^//",
-        r"^/\*.*\*/$",
-        rf"^import\s+{_MODULE_LIT}\s*;?$",
-        rf"^import(?:\s+type)?\s+(?:(?:\*\s+as\s+{_IDENT})|(?:{_IDENT}(?:\s*,\s*(?:\*\s+as\s+{_IDENT}|{_BRACED_SPECS}))?)|{_BRACED_SPECS})\s+from\s+{_MODULE_LIT}\s*;?$",
-        rf"^export(?:\s+type)?\s+\*(?:\s+as\s+{_IDENT})?\s+from\s+{_MODULE_LIT}\s*;?$",
-        rf"^export(?:\s+type)?\s+{_BRACED_SPECS}(?:\s+from\s+{_MODULE_LIT})?\s*;?$",
-    )
+_TS_COMMENT_ONLY_RE = re.compile(
+    r"^(?:(?:/\*(?:[^*]|\*(?!/))*\*/\s*)+(?://.*)?|//.*)$"
+)
+
+_TS_SINGLE_RES = (
+    _TS_COMMENT_ONLY_RE,
+    *(
+        re.compile(pattern)
+        for pattern in (
+            r"^$",
+            rf"^import\s+{_MODULE_LIT}\s*;?$",
+            rf"^import(?:\s+type)?\s+(?:(?:\*\s+as\s+{_IDENT})|(?:{_IDENT}(?:\s*,\s*(?:\*\s+as\s+{_IDENT}|{_BRACED_SPECS}))?)|{_BRACED_SPECS})\s+from\s+{_MODULE_LIT}\s*;?$",
+            rf"^export(?:\s+type)?\s+\*(?:\s+as\s+{_IDENT})?\s+from\s+{_MODULE_LIT}\s*;?$",
+            rf"^export(?:\s+type)?\s+{_BRACED_SPECS}(?:\s+from\s+{_MODULE_LIT})?\s*;?$",
+        )
+    ),
 )
 
 _TS_BLOCK_COMMENT_OPEN_RE = re.compile(r"^/\*(?!.*\*/)")
@@ -99,7 +104,10 @@ def _scan_comment_block(entries, start):
         if cur_path != path or cur_no != prev_no + 1:
             return start, False
         if "*/" in cur_content:
-            return idx, True
+            tail = cur_content.split("*/", 1)[1].strip()
+            if not tail or _TS_COMMENT_ONLY_RE.search(tail):
+                return idx, True
+            return start, False
         prev_no = cur_no
         idx += 1
     return start, False
