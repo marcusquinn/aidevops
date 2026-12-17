@@ -84,8 +84,15 @@ gh() {
 	printf '%s\n' "$*" >>"$GH_CALL_LOG"
 	case "${1:-}" in
 	api)
-		# API call: comments listing. Return marker count as JSON int.
-		printf '%d\n' "$MOCK_COMMENTS_MARKER_COUNT"
+		# API call: paginated comments listing (`--paginate --slurp` yields an
+		# array of pages). Emit MOCK_COMMENTS_MARKER_COUNT marker comments (GH#43141).
+		local i=0 sep="" page="["
+		while [[ "$i" -lt "$MOCK_COMMENTS_MARKER_COUNT" ]]; do
+			page+="${sep}{\"body\":\"<!-- triage-escalation -->\"}"
+			sep=","
+			i=$((i + 1))
+		done
+		printf '[%s]\n' "${page}]"
 		return 0
 		;;
 	label)
