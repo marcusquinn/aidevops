@@ -1327,6 +1327,7 @@ assert_eq "external DB holder defers V2 upgrade without npm install" "absent" "$
 assert_eq "external DB holder logs deferral warning" "1" "$(grep -c 'non-service holder' "$SANDBOX/out18a" || true)"
 
 # Case 18b: connected client on V2 service port defers upgrade without stopping service.
+rm -f "$v2_up_state/upgrade-deferral.json"
 sleep 30 &
 v2_busy_svc_pid=$!
 printf '{"pid":%s,"url":"http://127.0.0.1:49992"}\n' "$v2_busy_svc_pid" >"$v2_up_state/service.json"
@@ -1346,6 +1347,7 @@ chmod +x "$v2_up_bin/lsof-client"
 	PATH="$v2_up_home/.local/bin:$v2_up_bin:$jq_dir:/usr/bin:/bin"
 	export PATH
 	export OPENCODE_V2_UPGRADE_LSOF_CMD="$v2_up_bin/lsof-client"
+	export OPENCODE_V2_UPGRADE_NOW_EPOCH=1700000000
 	AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_cli
 ) >"$SANDBOX/out18b" 2>&1
 kill "$v2_busy_svc_pid" 2>/dev/null || true
@@ -1353,6 +1355,106 @@ wait "$v2_busy_svc_pid" 2>/dev/null || true
 assert_eq "connected client defers V2 upgrade without npm install" "absent" "$([[ -f "$v2_up_home/npm-upgrade-calls" ]] && printf 'present' || printf 'absent')"
 assert_eq "connected client does not stop V2 service" "absent" "$([[ -f "$v2_up_home/service-calls" ]] && printf 'present' || printf 'absent')"
 assert_eq "connected client logs deferral warning" "1" "$(grep -c 'connected client' "$SANDBOX/out18b" || true)"
+
+# Case 18c: deferral state is persisted and surfaced by summary helper (GH#43199).
+assert_eq "connected client deferral persists state file" "present" "$([[ -f "$v2_up_state/upgrade-deferral.json" ]] && printf 'present' || printf 'absent')"
+assert_eq "persisted deferral records count 1 and reason" "1 connected_clients" "$(jq -r '[.deferral_count, .reason] | join(" ")' "$v2_up_state/upgrade-deferral.json" 2>/dev/null || true)"
+v2_defer_summary=$(
+	# shellcheck source=../opencode-v2-runtime-upgrade-lib.sh
+	source "$REPO_ROOT/.agents/scripts/opencode-v2-runtime-upgrade-lib.sh"
+	HOME="$v2_up_home" OPENCODE_V2_UPGRADE_NOW_EPOCH=1700090000 opencode_v2_upgrade_deferral_summary "$v2_up_home/.aidevops/runtimes/opencode-v2/state"
+)
+assert_eq "deferral summary surfaces pending upgrade and force command" "1" "$(grep -c "AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART=1 aidevops update" <<<"$v2_defer_summary" || true)"
+
+# Case 18d: post-grace connected client still fails closed when /api/session/active reports busy, and emits V2 TUI toast.
+cat >"$v2_up_bin/probe-busy" <<'EOF'
+#!/usr/bin/env bash
+printf 'ses_active_1\n'
+exit 0
+EOF
+cat >"$v2_up_bin/probe-fail" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+cat >"$v2_up_bin/probe-idle" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x "$v2_up_bin/probe-busy" "$v2_up_bin/probe-fail" "$v2_up_bin/probe-idle"
+sleep 30 &
+v2_busy_svc_pid=$!
+printf '{"pid":%s,"url":"http://127.0.0.1:49992"}\n' "$v2_busy_svc_pid" >"$v2_up_state/service.json"
+(
+	source_extracted
+	export HOME="$v2_up_home"
+	jq_dir=$(dirname "$(command -v jq 2>/dev/null || printf '/usr/bin/true')")
+	PATH="$v2_up_home/.local/bin:$v2_up_bin:$jq_dir:/usr/bin:/bin"
+	export PATH
+	export OPENCODE_V2_UPGRADE_LSOF_CMD="$v2_up_bin/lsof-client"
+	export OPENCODE_V2_UPGRADE_SERVICE_PROBE_CMD="$v2_up_bin/probe-busy"
+	export OPENCODE_V2_UPGRADE_NOW_EPOCH=1700090000
+	export AIDEVOPS_V2_TOAST_DIR="$v2_up_home/v2-toasts"
+	AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_cli
+) >"$SANDBOX/out18d" 2>&1
+assert_eq "post-grace busy API session still defers upgrade" "absent" "$([[ -f "$v2_up_home/npm-upgrade-calls" ]] && printf 'present' || printf 'absent')"
+assert_eq "post-grace busy deferral increments count and records unverified reason" "2 connected_clients_unverified_idle" "$(jq -r '[.deferral_count, .reason] | join(" ")' "$v2_up_state/upgrade-deferral.json" 2>/dev/null || true)"
+assert_eq "repeated deferral emits V2 TUI toast entry" "1" "$(grep -c 'OpenCode V2 upgrade pending' "$v2_up_home/v2-toasts/toasts.jsonl" 2>/dev/null || true)"
+
+# Case 18e: post-grace probe failure and grace=0 opt-out both keep deferring (fail closed).
+(
+	source_extracted
+	export HOME="$v2_up_home"
+	jq_dir=$(dirname "$(command -v jq 2>/dev/null || printf '/usr/bin/true')")
+	PATH="$v2_up_home/.local/bin:$v2_up_bin:$jq_dir:/usr/bin:/bin"
+	export PATH
+	export OPENCODE_V2_UPGRADE_LSOF_CMD="$v2_up_bin/lsof-client"
+	export OPENCODE_V2_UPGRADE_SERVICE_PROBE_CMD="$v2_up_bin/probe-fail"
+	export OPENCODE_V2_UPGRADE_NOW_EPOCH=1700090100
+	export AIDEVOPS_V2_TOAST_DIR="$v2_up_home/v2-toasts"
+	AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_cli
+) >"$SANDBOX/out18e1" 2>&1
+assert_eq "post-grace probe failure fails closed" "absent" "$([[ -f "$v2_up_home/npm-upgrade-calls" ]] && printf 'present' || printf 'absent')"
+assert_eq "toast throttle prevents duplicate toasts inside 24h window" "1" "$(wc -l <"$v2_up_home/v2-toasts/toasts.jsonl" | tr -d ' ')"
+
+(
+	source_extracted
+	export HOME="$v2_up_home"
+	jq_dir=$(dirname "$(command -v jq 2>/dev/null || printf '/usr/bin/true')")
+	PATH="$v2_up_home/.local/bin:$v2_up_bin:$jq_dir:/usr/bin:/bin"
+	export PATH
+	export OPENCODE_V2_UPGRADE_LSOF_CMD="$v2_up_bin/lsof-client"
+	export OPENCODE_V2_UPGRADE_SERVICE_PROBE_CMD="$v2_up_bin/probe-idle"
+	export OPENCODE_V2_UPGRADE_NOW_EPOCH=1700090200
+	export AIDEVOPS_OPENCODE_V2_UPGRADE_IDLE_GRACE_SECONDS=0
+	AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_cli
+) >"$SANDBOX/out18e2" 2>&1
+assert_eq "idle grace=0 opt-out keeps deferring even when probe is idle" "absent" "$([[ -f "$v2_up_home/npm-upgrade-calls" ]] && printf 'present' || printf 'absent')"
+
+# Case 18f: post-grace idle connected client with quiet heartbeat and empty /api/session/active upgrades and clears state.
+mkdir -p "$v2_up_home/activity"
+printf '{"pid":%s,"busy_sessions":0,"last_activity_epoch":1700080000,"updated_epoch":1700089900}\n' \
+	"$v2_busy_svc_pid" >"$v2_up_home/activity/${v2_busy_svc_pid}-svc.json"
+(
+	source_extracted
+	export HOME="$v2_up_home"
+	jq_dir=$(dirname "$(command -v jq 2>/dev/null || printf '/usr/bin/true')")
+	sqlite_dir=$(dirname "$(command -v sqlite3 2>/dev/null || printf '/usr/bin/true')")
+	PATH="$v2_up_home/.local/bin:$v2_up_bin:$jq_dir:$sqlite_dir:/usr/bin:/bin"
+	export PATH
+	export OPENCODE_V2_UPGRADE_LSOF_CMD="$v2_up_bin/lsof-client"
+	export OPENCODE_V2_UPGRADE_SERVICE_PROBE_CMD="$v2_up_bin/probe-idle"
+	export OPENCODE_DB_ACTIVITY_DIR="$v2_up_home/activity"
+	export OPENCODE_V2_UPGRADE_NOW_EPOCH=1700090300
+	AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_cli
+) >"$SANDBOX/out18f" 2>&1
+kill "$v2_busy_svc_pid" 2>/dev/null || true
+wait "$v2_busy_svc_pid" 2>/dev/null || true
+assert_eq "post-grace idle client proceeds with npm upgrade" \
+	"install --no-audit --no-fund --prefix $v2_up_root @opencode/cli@${v2_tested_version}" \
+	"$(<"$v2_up_home/npm-upgrade-calls")"
+assert_eq "post-grace idle client stops then restarts V2 service" \
+	$'service stop\nservice start' "$(<"$v2_up_home/service-calls")"
+assert_eq "successful upgrade clears persisted deferral state" "absent" "$([[ -f "$v2_up_state/upgrade-deferral.json" ]] && printf 'present' || printf 'absent')"
 
 echo "Test 19: V2 shim preserves Buzz remote-interface env for acp while scrubbing TUI"
 v2_acp_shim_home="$SANDBOX/v2-acp-shim-home"

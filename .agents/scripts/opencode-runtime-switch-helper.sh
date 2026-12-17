@@ -746,6 +746,16 @@ _v2_reboot_trigger_status() {
 	return 0
 }
 
+_v2_upgrade_deferral_status() {
+	local upgrade_lib="${SCRIPT_DIR}/opencode-v2-runtime-upgrade-lib.sh"
+	[[ -f "$upgrade_lib" ]] || return 0
+	local summary=""
+	# shellcheck source=opencode-v2-runtime-upgrade-lib.sh
+	summary=$(source "$upgrade_lib" 2>/dev/null && opencode_v2_upgrade_deferral_summary 2>/dev/null || true)
+	[[ -n "$summary" ]] && printf '  V2 upgrade:      %s\n' "$summary"
+	return 0
+}
+
 cmd_status() {
 	_load_state
 	local preview="" active_profile="" v2_readiness=""
@@ -774,6 +784,7 @@ cmd_status() {
 		_v2_mcp_parity_status
 		_v2_history_parity_status
 		_v2_reboot_trigger_status
+		_v2_upgrade_deferral_status
 	fi
 	if [[ "$active_profile" == "v2" ]]; then
 		_v2_tabby_v1_launch_status

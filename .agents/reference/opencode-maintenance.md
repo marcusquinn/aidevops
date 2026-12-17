@@ -492,3 +492,7 @@ These require opencode source changes (tracked upstream):
 
 Periodic VACUUM + checkpoint is the only mitigation applicable from
 outside opencode's process.
+
+## Isolated OpenCode V2 runtime upgrade deferral
+
+`aidevops update` defers upgrading `~/.aidevops/runtimes/opencode-v2/` while `opencode2` has connected clients, persisting deferral state (`state/opencode/upgrade-deferral.json`) surfaced in `aidevops status`, `aidevops opencode-runtime status`, and throttled V2 TUI warning toasts. After `AIDEVOPS_OPENCODE_V2_UPGRADE_IDLE_GRACE_SECONDS` (default `86400`; `0` disables) with quiet heartbeats (`AIDEVOPS_OPENCODE_V2_UPGRADE_IDLE_QUIET_SECONDS`, default `900`), zero non-service DB holders, and a fail-closed loopback `/api/info` + `/api/session/active` check proving zero active sessions, the upgrade proceeds (backing up `opencode.db` before minor bumps). To upgrade immediately when you have verified zero busy sessions and zero `opencode2 run` workers (outside an `opencode2`-hosted session), run `AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART=1 aidevops update`.

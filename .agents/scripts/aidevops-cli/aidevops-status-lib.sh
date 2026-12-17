@@ -111,9 +111,25 @@ _status_pulse_schedulers() {
 	return 0
 }
 
+_status_opencode_v2_upgrade_deferral() {
+	local upgrade_lib="${SCRIPT_DIR%/aidevops-cli}/opencode-v2-runtime-upgrade-lib.sh"
+	if [[ ! -f "$upgrade_lib" ]]; then
+		upgrade_lib="${AGENTS_DIR:-${HOME:-}/.aidevops/agents}/scripts/opencode-v2-runtime-upgrade-lib.sh"
+	fi
+	[[ -f "$upgrade_lib" ]] || return 0
+	local pending_msg=""
+	# shellcheck disable=SC1090
+	pending_msg=$(source "$upgrade_lib" 2>/dev/null && opencode_v2_upgrade_deferral_summary 2>/dev/null || true)
+	if [[ -n "$pending_msg" ]]; then
+		print_warning "$pending_msg"
+	fi
+	return 0
+}
+
 _status_ai_tools() {
 	print_header "AI Tools & MCPs"
 	check_cmd opencode && print_success "OpenCode CLI" || print_warning "OpenCode CLI - not installed"
+	_status_opencode_v2_upgrade_deferral
 	echo ""
 	return 0
 }
