@@ -34,6 +34,7 @@ __all__ = [
     "load_json_file",
     "load_loopback_service",
     "open_sqlite_ro",
+    "patch_session_archived",
     "post_session_import",
     "read_v1_session_messages",
     "read_v1_sessions_meta",
@@ -191,3 +192,23 @@ def post_session_import(
         return ("error", f"HTTP {exc.code}")
     except (URLError, OSError):
         return ("unreachable", "service-unreachable")
+
+
+def patch_session_archived(
+    base_url: str, headers: dict[str, str], session_id: str, archived: bool = True
+) -> tuple[bool, str]:
+    """PATCH /api/session/{id} with archived state; return (ok, detail)."""
+    req = Request(
+        f"{base_url}/api/session/{quote(session_id, safe='')}",
+        data=json.dumps({"archived": archived}).encode("utf-8"),
+        headers={**headers, "Content-Type": "application/json"},
+        method="PATCH",
+    )
+    try:
+        with urlopen(req, timeout=15) as resp:  # nosec B310 - loopback verified
+            code = getattr(resp, "status", 200)
+            return (True, "") if 200 <= code < 300 else (False, f"HTTP {code}")
+    except HTTPError as exc:
+        return (False, f"HTTP {exc.code}")
+    except (URLError, OSError):
+        return (False, "service-unreachable")

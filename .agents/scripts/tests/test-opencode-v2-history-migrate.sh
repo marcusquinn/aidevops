@@ -176,7 +176,7 @@ PY
 printf 'Test 1: Audit and --dry-run discovery + archive exclusion\n'
 audit_json=$(HOME="$HOME_DIR" AIDEVOPS_WORK_DIR="$WORK_DIR" AIDEVOPS_OPENCODE_V2_ROOT="$V2_ROOT" \
 	python3 "$MIGRATE_PY" audit --format json)
-if python3 - "$audit_json" <<'PY'
+if python3 - "$audit_json" <<'PY'; then
 import json, sys
 data = json.loads(sys.argv[1])
 assert data["database_count"] == 2, data
@@ -185,7 +185,6 @@ assert data["imported_sessions"] == 0, data
 assert data["pending_sessions"] == 3, data
 assert len(data["sealed_archives"]) == 1, data
 PY
-then
 	pass "Audit finds 3 active sessions across 2 V1 DBs and keeps 1 sealed archive separate"
 else
 	fail "Audit JSON unexpected: $audit_json"
@@ -298,7 +297,7 @@ else
 	fail "V1 SQLite database checksum changed during migration"
 fi
 
-if python3 - "$ORDER_LOG" "$V2_ROOT" "$V2_STATE" <<'PY'
+if python3 - "$ORDER_LOG" "$V2_ROOT" "$V2_STATE" <<'PY'; then
 import json, os, sqlite3, stat, sys
 from pathlib import Path
 
@@ -319,7 +318,6 @@ assert stat.S_IMODE(os.stat(state_file).st_mode) == 0o600
 state = json.loads(state_file.read_text(encoding="utf-8"))
 assert set(state["imported_ids"]) == {"ses_parent_01", "ses_child_01", "ses_proj_01"}, state
 PY
-then
 	pass "Parent imported before child, archive excluded, 0600 backup/state verified"
 else
 	fail "Post-migration order, backup, or state assertions failed"
@@ -358,7 +356,7 @@ fi
 # ---------------------------------------------------------------------------
 printf 'Test 4: Cross-DB search deduplication between V1 and V2\n'
 search_json=$(python3 "$SEARCH_PY" --json --db "v1-default=${V1_DB}" --db "opencode-v2=${V2_DB}" --term "xylophone-needle-42527")
-if python3 - "$search_json" <<'PY'
+if python3 - "$search_json" <<'PY'; then
 import json, sys
 data = json.loads(sys.argv[1])
 results = data["results"]
@@ -366,7 +364,6 @@ assert len(results) == 1, results
 assert results[0]["id"] == "ses_parent_01", results
 assert results[0]["source"] == "opencode-v2", results
 PY
-then
 	pass "session_text_search.py returns 1 deduplicated hit preferring opencode-v2"
 else
 	fail "session_text_search.py dedup failed: $search_json"
@@ -395,7 +392,7 @@ fi
 # Test 6: assistant completion preserved; transcript verification catches drops
 # ---------------------------------------------------------------------------
 printf 'Test 6: Assistant completion projection and transcript verification\n'
-if PYTHONPATH="${AGENTS_SCRIPTS_DIR}/lib:${AGENTS_SCRIPTS_DIR}" python3 - <<'PY'
+if PYTHONPATH="${AGENTS_SCRIPTS_DIR}/lib:${AGENTS_SCRIPTS_DIR}" python3 - <<'PY'; then
 import json
 from opencode_v2_history_schema import build_import_payload
 from opencode_v2_history_verify import compare_transcript, expected_transcript
@@ -429,14 +426,13 @@ for role, field, empty in (("user", "text", ""), ("assistant", "content", [])):
         assert compare_transcript(expected, [{"id": "m", "type": role, "data": data}]).startswith("content-mismatch")
     assert compare_transcript(expected, [{"id": "m", "type": role, "data": {field: empty}}]) == ""
 PY
-then
 	pass "Assistant time.completed preserved; dropped assistant replies detected"
 else
 	fail "Assistant completion / transcript verification assertions failed"
 fi
 
 printf 'Test 7: Prior imports audited and repaired status cleared with no pending sessions\n'
-if python3 - "$MIGRATE_PY" "$V1_DB" "$V2_DB" "$V2_STATE" <<'PY'
+if python3 - "$MIGRATE_PY" "$V1_DB" "$V2_DB" "$V2_STATE" <<'PY'; then
 import json, sqlite3, subprocess, sys
 from pathlib import Path
 
@@ -470,11 +466,181 @@ unavailable = [sys.executable, script, "--source", v1, "--v2-db", v2 + ".missing
 subprocess.check_call(unavailable + ["migrate"])
 assert json.loads(state_file.read_text())["partial_sessions"][sid] == "previous failure"
 PY
-then
 	pass "Audit/dry-run detect partial imports; successful no-op recheck clears status, unavailable retains it"
 else
 	fail "Prior-import audit or recovery-state assertions failed"
 fi
+
+# ---------------------------------------------------------------------------
+# Test 8: GH#43211 selective filters, category dry-run counts, state preservation,
+#         and --archive-automated PATCH /api/session/{id}
+# ---------------------------------------------------------------------------
+printf 'Test 8: Selective history migration filters and --archive-automated (GH#43211)\n'
+SEL_DIR="${TMP_DIR}/selective"
+SEL_V1="${SEL_DIR}/v1.db"
+SEL_V2="${SEL_DIR}/v2.db"
+SEL_STATE="${SEL_DIR}/state.json"
+SEL_SVC="${SEL_DIR}/service.json"
+SEL_LEDGER="${SEL_DIR}/ledger.db"
+SEL_PATCH_LOG="${SEL_DIR}/patch.log"
+SEL_PORT_FILE="${SEL_DIR}/port.txt"
+mkdir -p "$SEL_DIR"
+
+python3 - "$SEL_V1" "$SEL_V2" "$SEL_LEDGER" "$HOME_DIR" <<'PY'
+import json, sqlite3, sys
+v1_db, v2_db, ledger_db, home_dir = sys.argv[1:5]
+
+with sqlite3.connect(ledger_db) as c:
+    c.execute("CREATE TABLE worker_sessions (session_id TEXT PRIMARY KEY)")
+    c.execute("INSERT INTO worker_sessions VALUES ('ses_ledger_01')")
+
+with sqlite3.connect(v1_db) as c:
+    c.executescript("""
+    CREATE TABLE session (
+        id TEXT PRIMARY KEY, project_id TEXT, parent_id TEXT, directory TEXT, title TEXT,
+        time_created INTEGER, time_updated INTEGER, agent TEXT, model TEXT, cost REAL,
+        tokens_input INTEGER, tokens_output INTEGER, tokens_reasoning INTEGER,
+        tokens_cache_read INTEGER, tokens_cache_write INTEGER, metadata TEXT
+    );
+    CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);
+    CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);
+    """)
+    rows = [
+        ("ses_int_old", "p1", None, f"{home_dir}/Git/app", "Old interactive chat", 1700000000000, 1700000005000, "build", None, 0.0, 1, 1, 0, 0, 0, "{}"),
+        ("ses_int_new", "p1", None, f"{home_dir}/Git/app", "Recent interactive chat", 1767225600000, 1767225605000, "build", None, 0.0, 1, 1, 0, 0, 0, "{}"),
+        ("ses_int_child", "p1", "ses_int_new", f"{home_dir}/Git/app", "Child interactive", 1767225606000, 1767225607000, "build", None, 0.0, 1, 1, 0, 0, 0, "{}"),
+        ("ses_int_skip", "p1", None, f"{home_dir}/Git/app", "Scratchpad: ignore me", 1767225610000, 1767225611000, "build", None, 0.0, 1, 1, 0, 0, 0, "{}"),
+        ("ses_eval_01", "p1", None, f"{home_dir}/Git/app", "skill-eval run 42", 1767225620000, 1767225621000, "build", None, 0.0, 1, 1, 0, 0, 0, "{}"),
+        ("ses_ws_01", "p1", None, f"{home_dir}/.aidevops/.agent-workspace/work/job1", "Workspace task", 1767225630000, 1767225631000, "build", None, 0.0, 1, 1, 0, 0, 0, "{}"),
+        ("ses_tmp_01", "p1", None, "/tmp/scratch-run", "Temp dir run", 1767225640000, 1767225641000, "build", None, 0.0, 1, 1, 0, 0, 0, "{}"),
+        ("ses_run_01", "p1", None, f"{home_dir}/Git/app", "opencode run extract", 1767225650000, 1767225651000, "build", None, 0.0, 1, 1, 0, 0, 0, json.dumps({"mode": "run"})),
+        ("ses_ledger_01", "p1", None, f"{home_dir}/Git/app", "Worker ledger run", 1767225660000, 1767225661000, "build", None, 0.0, 1, 1, 0, 0, 0, "{}"),
+    ]
+    c.executemany("INSERT INTO session VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+
+with sqlite3.connect(v2_db) as c:
+    c.executescript("""
+    CREATE TABLE session_v2 (
+        id TEXT PRIMARY KEY, project_id TEXT, parent_id TEXT, directory TEXT, title TEXT,
+        time_created INTEGER, time_updated INTEGER, time_archived INTEGER
+    );
+    CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, time_created INTEGER, data TEXT);
+    """)
+PY
+
+SEL_SERVER_PID=""
+python3 - "$SEL_PORT_FILE" "$SEL_PATCH_LOG" "$SEL_V2" <<'PY' &
+import base64, http.server, json, sqlite3, sys
+from pathlib import Path
+port_file, patch_log, v2_db = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+expected_auth = "Basic " + base64.b64encode(b"opencode:sel-pw").decode("ascii")
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        pass
+    def do_POST(self):
+        if self.headers.get("Authorization") != expected_auth or self.path != "/api/experimental/session/import":
+            self.send_response(404)
+            self.end_headers()
+            return
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))).decode("utf-8"))
+        info = body["info"]
+        sid = info["id"]
+        parent_id = info.get("parentID")
+        with sqlite3.connect(v2_db) as conn:
+            if conn.execute("SELECT 1 FROM session_v2 WHERE id = ?", (sid,)).fetchone():
+                self.send_response(409)
+                self.end_headers()
+                return
+            if parent_id and not conn.execute("SELECT 1 FROM session_v2 WHERE id = ?", (parent_id,)).fetchone():
+                self.send_response(404)
+                self.end_headers()
+                return
+            conn.execute(
+                "INSERT INTO session_v2 VALUES (?,?,?,?,?,?,?,NULL)",
+                (sid, info["projectID"], parent_id, info["location"]["directory"], info.get("title", ""), info["time"]["created"], info["time"]["updated"]),
+            )
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"{}")
+    def do_PATCH(self):
+        if self.headers.get("Authorization") != expected_auth or not self.path.startswith("/api/session/"):
+            self.send_response(404)
+            self.end_headers()
+            return
+        sid = self.path.rsplit("/", 1)[-1]
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))).decode("utf-8"))
+        with patch_log.open("a", encoding="utf-8") as fh:
+            fh.write(f"{sid}:{json.dumps(body, sort_keys=True)}\n")
+        if body.get("archived") is True:
+            with sqlite3.connect(v2_db) as conn:
+                conn.execute("UPDATE session_v2 SET time_archived = 1767229999000 WHERE id = ?", (sid,))
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"{}")
+
+server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+port_file.write_text(str(server.server_address[1]), encoding="utf-8")
+server.serve_forever()
+PY
+SEL_SERVER_PID=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+	[[ -s "$SEL_PORT_FILE" ]] && break
+	sleep 0.1
+done
+SEL_PORT="$(cat "$SEL_PORT_FILE")"
+printf '{"url":"http://127.0.0.1:%s","password":"sel-pw","pid":%s,"version":"2.4.6"}\n' "$SEL_PORT" "$SEL_SERVER_PID" >"$SEL_SVC"
+chmod 600 "$SEL_SVC"
+
+sel_dry=$(HOME="$HOME_DIR" OPENCODE_DB_HEADLESS_LEDGER="$SEL_LEDGER" \
+	bash "$SWITCH_HELPER" migrate-history --dry-run --source "$SEL_V1" --v2-db "$SEL_V2" --state-file "$SEL_STATE" \
+	--interactive-only --since 2026-01-01 --exclude-title 'Scratchpad:*' 2>&1)
+if grep -q 'Categories:' <<<"$sel_dry" && grep -q 'interactive=4' <<<"$sel_dry" && grep -q 'skill-eval=1' <<<"$sel_dry" &&
+	grep -q 'agent-workspace=1' <<<"$sel_dry" && grep -q 'scratch-dir=1' <<<"$sel_dry" && grep -q 'headless-run=1' <<<"$sel_dry" &&
+	grep -q 'headless-ledger=1' <<<"$sel_dry" && grep -q 'Selection filter: 2 matched, 7 filtered out, 2 pending to import' <<<"$sel_dry"; then
+	pass "migrate-history --dry-run reports per-category counts and filter selection via switch helper"
+else
+	fail "migrate-history selective --dry-run output unexpected: $sel_dry"
+fi
+
+HOME="$HOME_DIR" OPENCODE_DB_HEADLESS_LEDGER="$SEL_LEDGER" \
+	bash "$SWITCH_HELPER" migrate-history --source "$SEL_V1" --v2-db "$SEL_V2" --state-file "$SEL_STATE" \
+	--service-json "$SEL_SVC" --interactive-only --since 2026-01-01 --exclude-title 'Scratchpad:*' >/dev/null
+if python3 - "$SEL_V2" "$SEL_STATE" <<'PY'; then
+import json, sqlite3, sys
+v2_db, state_path = sys.argv[1:3]
+with sqlite3.connect(v2_db) as c:
+    got = {r[0] for r in c.execute("SELECT id FROM session_v2")}
+assert got == {"ses_int_new", "ses_int_child"}, got
+state = json.loads(open(state_path, encoding="utf-8").read())
+assert set(state["imported_ids"]) == {"ses_int_new", "ses_int_child"}, state
+PY
+	pass "--interactive-only + --since + --exclude-title imports only matching sessions and excludes filtered IDs from state"
+else
+	fail "Selective migration imported wrong rows or polluted state file"
+fi
+
+# Later explicit --session import succeeds for a previously filtered-out session AND --archive-automated marks it archived.
+HOME="$HOME_DIR" OPENCODE_DB_HEADLESS_LEDGER="$SEL_LEDGER" \
+	bash "$SWITCH_HELPER" migrate-history --source "$SEL_V1" --v2-db "$SEL_V2" --state-file "$SEL_STATE" \
+	--service-json "$SEL_SVC" --session ses_eval_01 --session ses_int_old --archive-automated >/dev/null
+if python3 - "$SEL_V2" "$SEL_PATCH_LOG" <<'PY'; then
+import sqlite3, sys
+v2_db, patch_log = sys.argv[1:3]
+with sqlite3.connect(v2_db) as c:
+    rows = {r[0]: r[1] for r in c.execute("SELECT id, time_archived FROM session_v2")}
+assert "ses_eval_01" in rows and rows["ses_eval_01"] is not None, rows
+assert "ses_int_old" in rows and rows["ses_int_old"] is None, rows
+patched = open(patch_log, encoding="utf-8").read().splitlines()
+assert patched == ['ses_eval_01:{"archived": true}'], patched
+PY
+	pass "Explicit --session imports previously filtered sessions and --archive-automated archives only automated ones"
+else
+	fail "Explicit --session / --archive-automated assertions failed"
+fi
+
+kill "$SEL_SERVER_PID" 2>/dev/null || true
+wait "$SEL_SERVER_PID" 2>/dev/null || true
 
 printf '\nResults: %d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]
