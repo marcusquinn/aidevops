@@ -31,11 +31,14 @@ fail() {
 
 TMP_DIR="$(mktemp -d)"
 SERVER_PID=""
+SEL_SERVER_PID=""
 cleanup() {
-	if [[ -n "$SERVER_PID" ]]; then
-		kill "$SERVER_PID" 2>/dev/null || true
-		wait "$SERVER_PID" 2>/dev/null || true
-	fi
+	for pid in "$SERVER_PID" "$SEL_SERVER_PID"; do
+		if [[ -n "$pid" ]]; then
+			kill "$pid" 2>/dev/null || true
+			wait "$pid" 2>/dev/null || true
+		fi
+	done
 	rm -rf "$TMP_DIR"
 	return 0
 }

@@ -60,11 +60,17 @@ def _default_state_file() -> Path:
 def _build_session_filter(args: argparse.Namespace) -> SessionFilter:
     since_raw = getattr(args, "since", "") or ""
     since_ms = parse_since_ms(since_raw) if since_raw else None
+    raw_sessions = list(getattr(args, "session", []) or [])
+    if any(not s or not s.strip() for s in raw_sessions):
+        raise ValueError("--session requires a non-empty session ID")
+    raw_excludes = list(getattr(args, "exclude_title", []) or [])
+    if any(not p or not p.strip() for p in raw_excludes):
+        raise ValueError("--exclude-title requires a non-empty glob pattern")
     return SessionFilter(
         interactive_only=bool(getattr(args, "interactive_only", False)),
-        exclude_titles=tuple(getattr(args, "exclude_title", []) or ()),
+        exclude_titles=tuple(raw_excludes),
         since_ms=since_ms,
-        session_ids=frozenset(s for s in (getattr(args, "session", []) or []) if s),
+        session_ids=frozenset(s.strip() for s in raw_sessions),
         archive_automated=bool(getattr(args, "archive_automated", False)),
     )
 

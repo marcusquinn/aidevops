@@ -140,19 +140,23 @@ def classify_rows(
     by_id = {str(r["id"]): r for r in rows if isinstance(r.get("id"), str)}
     cats = {sid: _classify_one(row, effective_ledger, roots, home_dir) for sid, row in by_id.items()}
 
-    def resolve_cat(sid: str, visiting: set[str]) -> str:
-        if cats[sid] != CATEGORY_INTERACTIVE or sid in visiting:
-            return cats[sid]
-        parent = by_id[sid].get("parent_id")
-        if isinstance(parent, str) and parent in by_id:
-            visiting.add(sid)
-            parent_cat = resolve_cat(parent, visiting)
-            if parent_cat != CATEGORY_INTERACTIVE:
-                cats[sid] = parent_cat
-        return cats[sid]
-
     for sid in list(by_id):
-        resolve_cat(sid, set())
+        if cats[sid] != CATEGORY_INTERACTIVE:
+            continue
+        chain: list[str] = []
+        seen: set[str] = set()
+        cur: Any = sid
+        resolved = CATEGORY_INTERACTIVE
+        while isinstance(cur, str) and cur in by_id and cur not in seen:
+            if cats[cur] != CATEGORY_INTERACTIVE:
+                resolved = cats[cur]
+                break
+            seen.add(cur)
+            chain.append(cur)
+            cur = by_id[cur].get("parent_id")
+        if resolved != CATEGORY_INTERACTIVE:
+            for member in chain:
+                cats[member] = resolved
     return cats
 
 
