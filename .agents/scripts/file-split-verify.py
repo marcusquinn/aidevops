@@ -21,13 +21,19 @@ Reads `git diff --no-color --no-renames -U0 BASE...HEAD` and runs three checks:
    `A::<fn>` pointer, prints WARN with file:line. Warnings never change the
    exit code.
 
-Residue allowlist (stripped added-only lines): blank; `#` comments (shebang,
-SPDX, `# shellcheck`); include-guard lines naming a `*_LOADED`/`*_INCLUDED`/
-`*_SOURCED` variable; `source`/`.` lines, including `if ! source ...; then`;
-directory resolution for a source (lines using `BASH_SOURCE`, `*_DIR=` /
-`SCRIPT_DIR` assignments and tests); `unset` lines; `fi`/`then`/`else`;
-`return|exit N 2>/dev/null || exit N` and bare `return|exit N`; and
-`printf`/`echo` "failed to load/source" diagnostics sent to stderr.
+Residue allowlist (stripped added-only lines):
+- Shell (default): blank; `#` comments (shebang, SPDX, `# shellcheck`);
+  include-guard lines naming a `*_LOADED`/`*_INCLUDED`/`*_SOURCED` variable;
+  `source`/`.` lines, including `if ! source ...; then`; directory resolution
+  for a source (lines using `BASH_SOURCE`, `*_DIR=`/`SCRIPT_DIR` assignments
+  and tests); `unset` lines; `fi`/`then`/`else`;
+  `return|exit N 2>/dev/null || exit N` and bare `return|exit N`; and
+  `printf`/`echo` "failed to load/source" diagnostics sent to stderr.
+- TypeScript/JavaScript (`.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`): blank;
+  `//` and complete `/* ... */` comments; single-line and complete multi-line
+  `import` / `import type` statements; `export *` / `export { ... } [from ...]`
+  re-exports and export lists; and adding a leading `export ` keyword to a
+  declaration line whose remainder moved verbatim.
 
 Output: one summary line, then details. Exit 0 = pure move, 1 = FAIL,
 2 = usage or git error. Local git only: no network, no GitHub API.
@@ -46,7 +52,11 @@ from _file_split_diff import binary_changes, mode_changes, parse_diff, unmatched
 from _file_split_gate import gate_findings, stale_pointers
 from _file_split_git import GitError, git
 from _file_split_moves import moved_functions
-from _file_split_residue import is_residue
+from _file_split_residue import (
+    is_residue,
+    pair_ts_export_promotions,
+    ts_block_residue_positions,
+)
 
 BLOCKING_KEYS = ("removed_only", "review", "gated", "binary", "modes")
 
@@ -84,15 +94,21 @@ def analyse(args):
     removed, added = parse_diff(diff)
     removed_counter = collections.Counter(entry[2] for entry in removed)
     added_counter = collections.Counter(entry[2] for entry in added)
+    removed_only = unmatched(removed, removed_counter - added_counter)
     added_only = unmatched(added, added_counter - removed_counter)
-    review = [entry for entry in added_only if not is_residue(entry[2])]
+    removed_only, added_only, promoted = pair_ts_export_promotions(removed_only, added_only)
+    ts_blocks = ts_block_residue_positions(added)
+    review = [
+        entry for entry in added_only
+        if (entry[0], entry[1]) not in ts_blocks and not is_residue(entry[2], entry[0])
+    ]
     moves = moved_functions(removed, added)
     return {
         "removed": removed,
         "added": added,
-        "removed_only": unmatched(removed, removed_counter - added_counter),
+        "removed_only": removed_only,
         "review": review,
-        "residue": len(added_only) - len(review),
+        "residue": promoted + (len(added_only) - len(review)),
         "binary": binary_changes(diff),
         "modes": mode_changes(diff),
         "moves": moves,

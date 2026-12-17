@@ -419,11 +419,18 @@ removed=N added=N removed-only=N review=N gated=N warn=N residue=N moved-functio
 ```
 
 - **removed-only** -- a removed line with no identical added line: logic was
-  deleted or edited. FAIL.
-- **review** -- an added line that is not split scaffolding (blank, comments,
-  include guards, `source` lines with their directory resolution, `unset`,
-  `fi`, `return 0 2>/dev/null || exit 0`). FAIL. The script docstring holds the
-  exact allowlist; scaffolding lines are counted as `residue`.
+  deleted or edited. FAIL. For TypeScript/JavaScript files (`.ts`, `.tsx`,
+  `.js`, `.jsx`, `.mjs`, `.cjs`), adding a leading `export` keyword to a
+  declaration whose remainder moved verbatim pairs automatically as `residue`
+  rather than failing `removed-only` + `review` (GH#43149).
+- **review** -- an added line that is not split scaffolding. Shell files allow
+  blank lines, `#` comments, include guards, `source` lines with directory
+  resolution, `unset`, `fi`, and `return 0 2>/dev/null || exit 0`.
+  TypeScript/JavaScript files allow blank lines, `//` and complete `/* ... */`
+  comments, single/multi-line `import` / `import type` statements, and
+  `export *` / `export { ... } [from ...]` wiring (GH#43149). Other non-shell
+  languages report module wiring under `REVIEW`; enumerate those wiring lines
+  in the PR body. FAIL when non-zero; scaffolding lines count as `residue`.
 - **gated** -- a shell function moved from file A to file B while a trust gate
   pins `caller_function == "<fn>"` together with A's file identity
   (`framework_script("A")`, `caller_script == */.agents/scripts/A`).

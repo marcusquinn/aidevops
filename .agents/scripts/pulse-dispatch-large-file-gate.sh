@@ -912,6 +912,18 @@ _large_file_gate_split_target_percent() {
 	return 0
 }
 
+# Classify a cited path so file-size-debt briefs emit language-appropriate
+# split mechanics, verification, and precedents (GH#43149).
+_large_file_gate_lang_class() {
+	local lf_path="$1"
+	case "$lf_path" in
+	*.sh | *.bash | *.zsh) printf 'shell' ;;
+	*.ts | *.tsx | *.js | *.jsx | *.mjs | *.cjs) printf 'ts_js' ;;
+	*) printf 'other' ;;
+	esac
+	return 0
+}
+
 #######################################
 # Print the current file-size-debt issue body template. Pure: no GitHub calls.
 # New issues and refreshed reused issues share this one template (GH#37989).
@@ -944,6 +956,35 @@ _large_file_gate_debt_issue_body() {
 - NEW: \`${_lf_stem%-helper}-*.${lf_path##*.}\`"
 	fi
 
+	local _lang_class="" _orchestrator_step="" _verify_step="" _footer_guidance=""
+	_lang_class=$(_large_file_gate_lang_class "$lf_path")
+	case "$_lang_class" in
+	shell)
+		_orchestrator_step="- Keep a thin orchestrator in the original file that sources the extracted modules"
+		_verify_step="- Verify: \`python3 ~/.aidevops/agents/scripts/file-split-verify.py --base origin/main --head HEAD\` exits 0 (pure move: \`removed-only=0 review=0 gated=0\`); paste its summary line into the PR body (playbook section 7.5)"
+		_footer_guidance="
+**Reference pattern:** \`.agents/reference/large-file-split.md\` (playbook for file splits — covers identity-key preservation, CI false-positives, and PR body template).
+
+**Precedent in this repo:** \`issue-sync-helper.sh\` + \`issue-sync-lib.sh\` (simple split) and \`headless-runtime-lib.sh\` + sub-libraries (complex split). For shell scripts, copy the include-guard and SCRIPT_DIR-fallback pattern from the simple precedent.
+
+**Expected CI gate overrides:** This PR will likely trigger a complexity regression from the file-split identity-key change. Apply the \`complexity-bump-ok\` label AND include a \`## Complexity Bump Justification\` section in the PR body citing scanner evidence. See the playbook section 4 (Known CI False-Positive Classes)."
+		;;
+	ts_js)
+		_orchestrator_step="- Keep a thin orchestrator/barrel in the original file that imports and re-exports the extracted modules"
+		_verify_step="- Verify: \`python3 ~/.aidevops/agents/scripts/file-split-verify.py --base origin/main --head HEAD\` exits 0 (pure move: \`removed-only=0 review=0 gated=0\`; TS/JS import/export wiring counts as \`residue\`); paste its summary line into the PR body
+- Verify: run the repository's typecheck, lint, and unit tests to confirm zero behavioural changes"
+		_footer_guidance="
+**Reference pattern:** Keep extracted modules behaviour-preserving (verbatim moves plus import/export wiring). See \`~/.aidevops/agents/reference/large-file-split.md\` section 7.5 for \`file-split-verify.py\` usage."
+		;;
+	*)
+		_orchestrator_step="- Keep a thin orchestrator in the original file that imports and delegates to the extracted modules"
+		_verify_step="- Verify: \`python3 ~/.aidevops/agents/scripts/file-split-verify.py --base origin/main --head HEAD\` reports \`removed-only=0 gated=0\`; enumerate any language-specific module-wiring lines listed under \`REVIEW\` in the PR body and paste the summary line
+- Verify: run the repository's lint, typecheck, and unit tests to confirm zero behavioural changes"
+		_footer_guidance="
+**Reference pattern:** Keep extracted modules behaviour-preserving (verbatim moves plus minimal module import/export wiring). See \`~/.aidevops/agents/reference/large-file-split.md\` section 7.5 for \`file-split-verify.py\` usage."
+		;;
+	esac
+
 	local _create_body
 	_create_body="<!-- aidevops:generator=large-file-simplification-gate cited_file=${lf_path} threshold=${LARGE_FILE_LINE_THRESHOLD} -->
 
@@ -959,16 +1000,11 @@ Issue #${parent_issue} is blocked by the large-file gate. Workers dispatched aga
 
 ## How
 - Extract cohesive function groups into separate files
-- Keep a thin orchestrator in the original file that sources the extracted modules
+${_orchestrator_step}
 - Verify: \`wc -l ${lf_path}\` is ${_lfg_split_target} lines or fewer, and so is every new module (headroom target: ${_lfg_split_percent}% of the ${LARGE_FILE_LINE_THRESHOLD}-line threshold)
 - Why headroom: hot files regrow, so a split that only just clears ${LARGE_FILE_LINE_THRESHOLD} lines is back over it within days. Put frequently changed function groups in their own modules; find them with \`git log --since=30.days --format= --name-only -- ${lf_path}\` and recent commit subjects (\`git log --since=30.days --format=%s -- ${lf_path}\`)
-- Verify: \`python3 ~/.aidevops/agents/scripts/file-split-verify.py --base origin/main --head HEAD\` exits 0 (pure move: \`removed-only=0 review=0 gated=0\`); paste its summary line into the PR body (playbook section 7.5)
-
-**Reference pattern:** \`.agents/reference/large-file-split.md\` (playbook for file splits — covers identity-key preservation, CI false-positives, and PR body template).
-
-**Precedent in this repo:** \`issue-sync-helper.sh\` + \`issue-sync-lib.sh\` (simple split) and \`headless-runtime-lib.sh\` + sub-libraries (complex split). For shell scripts, copy the include-guard and SCRIPT_DIR-fallback pattern from the simple precedent.
-
-**Expected CI gate overrides:** This PR will likely trigger a complexity regression from the file-split identity-key change. Apply the \`complexity-bump-ok\` label AND include a \`## Complexity Bump Justification\` section in the PR body citing scanner evidence. See the playbook section 4 (Known CI False-Positive Classes).
+${_verify_step}
+${_footer_guidance}
 
 _Created by large-file simplification gate (pulse-dispatch-core.sh)_"
 	printf '%s' "$_create_body"
