@@ -389,9 +389,9 @@ _post_triage_escalation_comment() {
 
 	# Idempotency guard — scan existing comments for our marker.
 	local existing=""
-	existing=$(gh api "repos/${repo_slug}/issues/${issue_num}/comments" \
+	existing=$(gh api "repos/${repo_slug}/issues/${issue_num}/comments?per_page=100" --paginate \
 		--jq '[.[] | select(.body | contains("<!-- triage-escalation -->"))] | length' \
-		2>/dev/null) || existing=""
+		2>/dev/null | jq -se 'add') || return 0
 	if [[ "$existing" =~ ^[0-9]+$ && "$existing" -gt 0 ]]; then
 		echo "[pulse-wrapper] triage escalation comment already present on #${issue_num} in ${repo_slug} — skipping (idempotent)" >>"$LOGFILE"
 		return 0

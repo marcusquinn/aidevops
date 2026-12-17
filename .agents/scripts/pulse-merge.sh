@@ -1910,9 +1910,9 @@ _extract_merge_summary() {
 
 	# Strategy 1: Look for explicit MERGE_SUMMARY tagged comment (richest content)
 	local summary
-	summary=$(gh api "repos/${repo_slug}/issues/${pr_number}/comments" \
-		--jq '[.[] | select(.body | test("<!-- MERGE_SUMMARY -->"))] | last | .body // empty' \
-		2>/dev/null) || summary=""
+	summary=$(gh api "repos/${repo_slug}/issues/${pr_number}/comments?per_page=100" --paginate \
+		--jq '[.[] | select((.body // "") | contains("<!-- MERGE_SUMMARY -->"))] | last // empty' \
+		2>/dev/null | jq -sr 'last.body // empty') || summary=""
 
 	if [[ -n "$summary" ]]; then
 		# Strip the HTML marker tag

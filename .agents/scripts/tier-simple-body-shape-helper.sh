@@ -144,9 +144,9 @@ _apply_downgrade() {
 
 	# Idempotency check for the feedback comment.
 	local existing=""
-	existing=$(gh api "repos/${slug}/issues/${issue_num}/comments" \
+	existing=$(gh api "repos/${slug}/issues/${issue_num}/comments?per_page=100" --paginate \
 		--jq "[.[] | select(.body | contains(\"${marker}\"))] | length" \
-		2>/dev/null) || existing=""
+		2>/dev/null | jq -se 'add') || return 0
 	if [[ "$existing" =~ ^[1-9][0-9]*$ ]]; then
 		_log "INFO" "feedback comment already present on #${issue_num} — skipping post"
 		return 0

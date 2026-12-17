@@ -386,13 +386,13 @@ _db_check_rate_limit_release_circuit_comment() {
 
 	local comments_json=""
 	comments_json=$(gh api "repos/${repo_slug}/issues/${issue_number}/comments?per_page=100" \
-		--jq '[.[] | {created_at: .created_at, body: (.body // "")}]' 2>/dev/null) || return 2
+		--paginate --jq '[.[] | select((.body // "") | contains("rate-limit-release-circuit-breaker")) | {created_at, body}]' 2>/dev/null) || return 2
 	[[ -n "$comments_json" ]] || return 0
 
 	local circuit_data=""
-	circuit_data=$(printf '%s' "$comments_json" | jq -c '
+	circuit_data=$(printf '%s' "$comments_json" | jq -sc 'add |
 		{
-			marker: ([.[] | select((.body // "") | contains("rate-limit-release-circuit-breaker"))] | last // null),
+			marker: (last // null),
 			override: ([.[] | select((.body // "") | contains("rate-limit-release-circuit-breaker:override")) | .created_at] | max // "")
 		}
 	') || return 2
@@ -571,9 +571,9 @@ _db_record_extended_backoff_notice() {
 
 	# Idempotency check.
 	local existing_notice=""
-	existing_notice=$(gh api "repos/${repo_slug}/issues/${issue_number}/comments" \
+	existing_notice=$(gh api "repos/${repo_slug}/issues/${issue_number}/comments?per_page=100" --paginate \
 		--jq "[.[] | select(.body | contains(\"dispatch-backoff:extended_cooldown\"))] | length" \
-		2>/dev/null) || existing_notice=""
+		2>/dev/null | jq -se 'add') || return 0
 	if [[ "$existing_notice" =~ ^[1-9][0-9]*$ ]]; then
 		echo "${_DB_LOG_PREFIX} extended-backoff notice already posted for #${issue_number} (${repo_slug}) — skipping" >>"$LOGFILE"
 		return 0

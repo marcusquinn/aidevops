@@ -179,8 +179,8 @@ _reopen_ref_is_pull_request() {
 _has_prior_reopen_comment() {
 	local repo="$1" ref_num="$2"
 	local comments_json found
-	comments_json=$(gh api "repos/${repo}/issues/${ref_num}/comments" 2>/dev/null || printf '[]')
-	found=$(printf '%s\n' "$comments_json" | jq -r --arg array_type "$_ISSUE_SYNC_JSON_ARRAY_TYPE" 'if type == $array_type then [.[] | select(.body? | strings | contains("Reopened: TODO.md still has this as"))] | length else 0 end' 2>/dev/null || printf '0')
+	comments_json=$(gh api "repos/${repo}/issues/${ref_num}/comments" -X GET -f per_page=100 --paginate --slurp 2>/dev/null) || return 1
+	found=$(printf '%s\n' "$comments_json" | jq -r --arg array_type "$_ISSUE_SYNC_JSON_ARRAY_TYPE" 'if type == $array_type then [flatten(1)[] | select(.body? | strings | contains("Reopened: TODO.md still has this as"))] | length else 0 end' 2>/dev/null || printf '0')
 	[[ "$found" =~ ^[0-9]+$ ]] || found=0
 	if [[ "$found" -gt 0 ]]; then
 		return 0

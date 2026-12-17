@@ -1307,9 +1307,9 @@ _validate_worker_claim() {
 
 	# Check for WORKER_SUPERSEDED marker in recent comments
 	local comments_json=""
-	comments_json=$(gh api "repos/${repo}/issues/${issue_number}/comments" \
+	comments_json=$(gh api "repos/${repo}/issues/${issue_number}/comments?per_page=100" --paginate \
 		--jq '[.[] | select(.body | test("WORKER_SUPERSEDED")) | {body: .body, created_at: .created_at}] | sort_by(.created_at) | reverse | first // empty' \
-		2>/dev/null) || comments_json=""
+		2>/dev/null | jq -sc 'last // empty') || comments_json=""
 
 	if [[ -n "$comments_json" ]]; then
 		local superseded_runners=""
@@ -2054,10 +2054,10 @@ _reconcile_existing_merge_summary() {
 	local existing_summary=""
 	local summary_id=""
 	local existing_body=""
-	local summary_id_jq="[.[] | select(.body | test(\$marker))] | first | .id"
-	local summary_body_jq="[.[] | select(.body | test(\$marker))] | first | .body"
+	local summary_id_jq="[flatten(1)[] | select(.body | test(\$marker))] | first | .id"
+	local summary_body_jq="[flatten(1)[] | select(.body | test(\$marker))] | first | .body"
 
-	existing_summary=$(_gh_with_timeout read gh api "$comments_endpoint" \
+	existing_summary=$(_gh_with_timeout read gh api "$comments_endpoint" --paginate --slurp \
 		2>/dev/null) || {
 		print_error "Could not read the canonical merge summary comment on PR #${pr_number}"
 		return 1
@@ -2081,7 +2081,7 @@ _reconcile_existing_merge_summary() {
 		print_error "Failed to update stale canonical merge summary comment on PR #${pr_number}"
 		return 1
 	fi
-	existing_summary=$(_gh_with_timeout read gh api "$comments_endpoint" \
+	existing_summary=$(_gh_with_timeout read gh api "$comments_endpoint" --paginate --slurp \
 		2>/dev/null) || {
 		print_error "Could not verify the updated canonical merge summary comment on PR #${pr_number}"
 		return 1
@@ -2109,7 +2109,7 @@ _post_merge_summary() {
 	local files_changed="$5" summary_testing="$6" summary_decisions="$7"
 	files_changed=$(_format_files_changed_for_body "$files_changed") || return 1
 	local merge_summary_marker="<!-- MERGE_SUMMARY -->"
-	local comments_endpoint="repos/${repo}/issues/${pr_number}/comments"
+	local comments_endpoint="repos/${repo}/issues/${pr_number}/comments?per_page=100"
 	local summary_count_jq="[.[] | select(.body | test(\"${merge_summary_marker}\"))] | length"
 	local merge_summary_body="${merge_summary_marker}
 ## Completion Summary
@@ -2125,8 +2125,8 @@ _post_merge_summary() {
 	# Counter safety: validate result is a number before comparing (t2763).
 	local _existing_count=0
 	local _tmp_count=""
-	if ! _tmp_count=$(gh api "$comments_endpoint" \
-		--jq "$summary_count_jq"); then
+	if ! _tmp_count=$(gh api "$comments_endpoint" --paginate \
+		--jq "$summary_count_jq" | jq -se 'add'); then
 		print_error "Could not verify existing merge summary comments on PR #${pr_number}; refusing a potentially duplicate post"
 		return 1
 	fi
@@ -2170,8 +2170,8 @@ _post_merge_summary() {
 	fi
 	rm -f "$merge_summary_file"
 
-	_tmp_count=$(gh api "$comments_endpoint" \
-		--jq "$summary_count_jq") || {
+	_tmp_count=$(gh api "$comments_endpoint" --paginate \
+		--jq "$summary_count_jq" | jq -se 'add') || {
 		print_error "Merge summary posted on PR #${pr_number}, but verification failed"
 		return 1
 	}

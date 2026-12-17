@@ -545,9 +545,9 @@ _apply_label_and_comment() {
 
 	# Idempotency check — skip comment if marker already present.
 	local existing=""
-	existing=$(gh api "repos/${slug}/issues/${issue_num}/comments" \
+	existing=$(gh api "repos/${slug}/issues/${issue_num}/comments?per_page=100" --paginate \
 		--jq "[.[] | select(.body | contains(\"${FIX_THE_FIXER_MARKER}\"))] | length" \
-		2>/dev/null) || existing=""
+		2>/dev/null | jq -se 'add') || return 0
 	if [[ "$existing" =~ ^[1-9][0-9]*$ ]]; then
 		_log_info "advisory already present on ${slug}#${issue_num}; label re-applied"
 		return 0

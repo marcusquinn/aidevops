@@ -1961,9 +1961,10 @@ check_terminal_blockers() {
 		return 2
 	fi
 
-	# Fetch the last N comments
+	# gh applies --jq separately to each page. Keep only page tails in
+	# memory, then take the global tail before filtering by author.
 	local comments_json
-	comments_json=$(gh api "repos/${repo_slug}/issues/${issue_number}/comments" \
+	comments_json=$(gh api "repos/${repo_slug}/issues/${issue_number}/comments" -X GET -f per_page=100 --paginate \
 		--jq "[ .[-${max_comments}:][] | {body: .body, created_at: .created_at, author_association: .author_association} ]" 2>/dev/null)
 	local api_exit=$?
 
@@ -1980,8 +1981,8 @@ check_terminal_blockers() {
 	# re-hold forever) and comments from untrusted authors.
 	# #aidevops:trust-boundary
 	local all_bodies
-	all_bodies=$(echo "$comments_json" | jq -r '
-		.[]
+	all_bodies=$(printf '%s' "$comments_json" | jq -sr --argjson n "$max_comments" '
+		add | .[-$n:][]
 		| select((.author_association // "") | test("^(OWNER|MEMBER|COLLABORATOR)$"))
 		| (.body // "")
 		| select(startswith("**Terminal blocker detected** (GH#5141)") | not)' 2>/dev/null)
