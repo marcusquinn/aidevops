@@ -85,5 +85,63 @@ runner_capability_check_fresh "$2" 42 owner/repo "$3"
     run('record', 'owner/repo', '42', 'source.example', '403', '60')
     assert json.loads(path.read_text())['status'] == 403
     run('check', 'owner/repo', '42')
-    print('PASS: record/check, runner/repo/issue isolation, expiry, validation, private evidence, fresh preclaim enforcement')
+
+    # Shared-host multi-account cooldown: two different HOME directories sharing
+    # one host runner_identity_key observe each other's active holds through a
+    # validated group-shared (non-world-writable) directory.
+    home1 = root / 'home-user-1'
+    home2 = root / 'home-user-2'
+    shared = root / 'shared-cooldown'
+    home1.mkdir(mode=0o700)
+    home2.mkdir(mode=0o700)
+    shared.mkdir(mode=0o770)
+    os.chmod(shared, 0o770)
+
+    def run_for(home_dir, *args, code=0, runner='host-shared-1', shared_dir=shared):
+        sub_env = dict(
+            env,
+            HOME=str(home_dir),
+            AIDEVOPS_RUNNER_IDENTITY_KEY=runner,
+            AIDEVOPS_SOURCE_COOLDOWN_SHARED_DIR=str(shared_dir) if shared_dir is not None else '',
+        )
+        result = subprocess.run(['bash', str(helper), *args],
+                                env=sub_env, capture_output=True, text=True)
+        assert result.returncode == code, (args, result)
+        assert 'source.example' not in result.stdout + result.stderr, result
+        assert not result.stderr, result
+        return result.stdout
+
+    run_for(home2, 'check', 'owner/repo', '42', code=1)
+    run_for(home1, 'record', 'owner/repo', '42', 'source.example', '403', '300')
+    out_peer = run_for(home2, 'check', 'owner/repo', '42', code=0)
+    assert 'reason=source_cooldown until=' in out_peer
+    # Different host identity remains isolated even against the same directory.
+    run_for(home2, 'check', 'owner/repo', '42', code=1, runner='other-host-2')
+    shared_files = list(shared.glob('*.json'))
+    assert len(shared_files) == 1
+    assert shared_files[0].stat().st_mode & 0o777 == 0o660
+    local_files = list((home1 / '.aidevops/logs/dispatch-source-cooldown').glob('*.json'))
+    assert len(local_files) == 1
+    assert local_files[0].stat().st_mode & 0o777 == 0o600
+
+    # Security: world-writable and symlinked shared directories are ignored.
+    world_dir = root / 'world-writable'
+    world_dir.mkdir()
+    os.chmod(world_dir, 0o777)
+    home3 = root / 'home-user-3'
+    home4 = root / 'home-user-4'
+    home3.mkdir(mode=0o700)
+    home4.mkdir(mode=0o700)
+    run_for(home3, 'record', 'owner/repo', '42', 'source.example', '429', '300',
+            runner='host-world', shared_dir=world_dir)
+    assert list(world_dir.glob('*.json')) == [], 'world-writable shared dir must not be written'
+    run_for(home4, 'check', 'owner/repo', '42', code=1,
+            runner='host-world', shared_dir=world_dir)
+
+    symlink_dir = root / 'symlink-shared'
+    symlink_dir.symlink_to(shared)
+    run_for(home4, 'check', 'owner/repo', '42', code=1,
+            runner='host-shared-1', shared_dir=symlink_dir)
+
+    print('PASS: record/check, runner/repo/issue isolation, shared-host store, security guards, expiry, validation, private evidence, fresh preclaim enforcement')
 PY
