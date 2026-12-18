@@ -69,8 +69,8 @@ Commands:
   probe-rotation anthropic                       Offline simulated rotation (no accounts/network/restart)
   list [anthropic|openai|cursor|google|xai|all]   List accounts with per-account status
   status [anthropic|openai|cursor|google|xai|all] Pool aggregate stats (counts, availability)
-  refresh [anthropic|openai|google|xai] [email|all]
-                                                  Refresh expired tokens without re-auth (uses refresh_token)
+  refresh [anthropic|openai|google|xai] [email|all] [--force]
+                                                  Refresh expired tokens without re-auth (--force bypasses expiry window)
   rotate [anthropic|openai|cursor|google|xai]     Switch to next available account NOW (auto-refreshes expired tokens)
   set-priority <provider> <email> <N> [--org O]   Set rotation priority (higher N = preferred; 0 = default)
   mark-failure <provider> <reason> [retry_secs]   Mark current account cooldown/status from runtime failures

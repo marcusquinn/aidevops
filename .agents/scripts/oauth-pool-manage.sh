@@ -541,9 +541,44 @@ _refresh_failure_state_clear() {
 	return 0
 }
 
+# Parse cmd_refresh arguments into caller-scope _refresh_* variables.
+_parse_refresh_args() {
+	_refresh_provider=""
+	_refresh_target_email=""
+	_refresh_force="0"
+	local arg
+	for arg in "$@"; do
+		case "$arg" in
+		--force | -f)
+			_refresh_force="1"
+			;;
+		--*)
+			print_error "Unknown refresh option: ${arg} (supported: --force)"
+			return 1
+			;;
+		*)
+			if [[ -z "$_refresh_provider" ]]; then
+				_refresh_provider="$arg"
+			elif [[ -z "$_refresh_target_email" ]]; then
+				_refresh_target_email="$arg"
+			else
+				print_error "Unexpected argument: ${arg}"
+				return 1
+			fi
+			;;
+		esac
+	done
+	_refresh_provider="${_refresh_provider:-anthropic}"
+	_refresh_target_email="${_refresh_target_email:-all}"
+	return 0
+}
+
 cmd_refresh() {
-	local provider="${1:-anthropic}"
-	local target_email="${2:-all}"
+	local _refresh_provider _refresh_target_email _refresh_force
+	_parse_refresh_args "$@" || return 1
+	local provider="$_refresh_provider"
+	local target_email="$_refresh_target_email"
+	local force_refresh="$_refresh_force"
 
 	case "$provider" in
 	anthropic | openai | google | xai) ;;
@@ -560,10 +595,11 @@ cmd_refresh() {
 	local pool
 	pool=$(load_pool)
 
-	# Refresh expired accounts that have refresh tokens
+	# Refresh expired accounts that have refresh tokens (or any account with --force)
 	local result
 	result=$(POOL_FILE_PATH="$POOL_FILE" AUTH_FILE_PATH="$OPENCODE_AUTH_FILE" \
 		PROVIDER="$provider" TARGET_EMAIL="$target_email" \
+		FORCE_REFRESH="$force_refresh" \
 		UA_HEADER="$USER_AGENT" python3 "$POOL_OPS" refresh 2>/dev/null) || {
 		print_error "Refresh failed — python3 error"
 		return 1

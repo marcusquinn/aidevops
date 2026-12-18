@@ -937,6 +937,29 @@ class RefreshTests(PoolOpsTestCase):
         self.assertEqual(account["authRefreshFailures"], 0)
         self.assertIsNone(account["authRefreshLastFailureAt"])
 
+    def test_force_refresh_bypasses_expiry_window_and_updates_replaced_auth_json(self) -> None:
+        now_ms = int(time.time() * 1000)
+        future = now_ms + 40 * 3_600_000
+        healthy = {
+            "email": "a@example.com",
+            "access": "revoked-access",
+            "refresh": "valid-refresh",
+            "expires": future,
+            "status": "idle",
+            "cooldownUntil": None,
+        }
+        no_refresh = dict(healthy, email="b@example.com", refresh="")
+        self.assertFalse(pool_ops_refresh._should_refresh_account(healthy, "all", now_ms))
+        self.assertTrue(pool_ops_refresh._should_refresh_account(healthy, "all", now_ms, force=True))
+        self.assertFalse(pool_ops_refresh._should_refresh_account(no_refresh, "all", now_ms, force=True))
+
+        write_json(self.auth_path, {"openai": {"type": "oauth", "access": "revoked-access", "refresh": "valid-refresh", "expires": future}})
+        refreshed = dict(healthy, access="fresh-access", refresh="fresh-refresh", expires=future + 3_600_000, status="active")
+        pool_ops_refresh._sync_replaced_auth_tokens(str(self.auth_path), "openai", {"revoked-access": refreshed})
+        auth_after = read_json(self.auth_path)
+        self.assertEqual(auth_after["openai"]["access"], "fresh-access")
+        self.assertEqual(auth_after["openai"]["refresh"], "fresh-refresh")
+
 
 # ---------------------------------------------------------------------------
 # Smoke tests for non-high-complexity commands (one per module after split)

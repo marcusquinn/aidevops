@@ -2,19 +2,17 @@
 // SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
 
 import {
-  markOAuthImageRateLimit,
   markOAuthImageSuccess,
   resolveGptImageAuth,
-  rotateOAuthImageAccount,
 } from "./gpt-image-auth.mjs";
 import { readReferenceImages, saveGeneratedImage, validateImageOutputPath } from "./gpt-image-io.mjs";
+import { requestWithOAuth } from "./gpt-image-oauth-retry.mjs";
 import {
   API_IMAGE_MODELS,
   DEFAULT_API_IMAGE_MODEL,
   IMAGE_BACKGROUNDS,
   IMAGE_COMPLEXITIES,
   requestApiImage,
-  requestOAuthImage,
   requestOpenRouterImage,
 } from "./gpt-image-request.mjs";
 import { validateExtendedArgs } from "./gpt-image-extended.mjs";
@@ -90,22 +88,6 @@ function validateSize(value) {
     throw new Error("Image size violates GPT Image 2 dimension constraints: width and height must be multiples of 16, the longest edge at most 3840, aspect ratio at most 3:1, and pixel count 655360-8294400.");
   }
   return size;
-}
-
-async function requestWithOAuth(auth, args, images, options) {
-  let result = await requestOAuthImage(auth, args, images, options.fetchImpl);
-  if (result.response.status !== 429) return { auth, result };
-
-  (options.markOAuthRateLimit || markOAuthImageRateLimit)(auth, result.response);
-  if (auth.pinned) return { auth, result };
-  const rotated = await rotateOAuthImageAccount(auth, options);
-  if (!rotated) return { auth, result };
-  await result.response.body?.cancel?.().catch(() => {});
-  result = await requestOAuthImage(rotated, args, images, options.fetchImpl);
-  if (result.response.status === 429) {
-    (options.markOAuthRateLimit || markOAuthImageRateLimit)(rotated, result.response);
-  }
-  return { auth: rotated, result };
 }
 
 function billingLabel(mode) {
