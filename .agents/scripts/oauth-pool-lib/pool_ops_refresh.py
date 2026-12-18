@@ -69,23 +69,18 @@ def _should_refresh_account(
 ) -> bool:
     """Decide whether ``account`` is eligible for refresh in this run."""
     email = account.get("email", "unknown")
-    if target_email != "all" and email != target_email:
-        return False
-    if not account.get("refresh", ""):
+    if (target_email != "all" and email != target_email) or not account.get("refresh", ""):
         return False
     if force:
         return True
-    cooldown_until = int(account.get("cooldownUntil") or 0)
     if account.get("status") == "auth-error":
         # An auth-error account has no other exit: auto-clear zeroes its
         # expired cooldown but keeps the status, and capacity/routing treat it
         # as unavailable. Re-validate once the backoff expires, even when the
         # token is far from expiry; failure re-applies backoff (GH#32927).
-        return cooldown_until <= now_ms
+        return int(account.get("cooldownUntil") or 0) <= now_ms
     expires = account.get("expires", 0)
-    if expires and expires > now_ms + _EXPIRY_REFRESH_WINDOW_MS:
-        return False
-    return True
+    return not (expires and expires > now_ms + _EXPIRY_REFRESH_WINDOW_MS)
 
 
 def _apply_refresh_response(account: dict, rdata: dict, now_ms: int) -> bool:
