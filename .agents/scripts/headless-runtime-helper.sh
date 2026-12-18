@@ -662,7 +662,12 @@ _derive_worker_failure_evidence() {
 		next_action="none"
 		;;
 	*)
-		if [[ "${exit_code:-}" == "124" ]]; then
+		# GH#43258: an unanswerable permission/input prompt repeats on every
+		# retry; it needs a run-profile grant or a prompt that avoids the tool.
+		if [[ "${_run_runtime_error_type:-}" == "runtime_input_request_cancelled" ]]; then
+			launch_failure_cause="runtime_input_request_cancelled"
+			next_action="grant_tool_permission_or_adjust_prompt"
+		elif [[ "${exit_code:-}" == "124" ]]; then
 			launch_failure_cause="watchdog_timeout"
 			next_action="inspect_watchdog_and_runtime_logs"
 		elif [[ "${exit_code:-}" == "137" || "${exit_code:-}" == "143" ]]; then

@@ -398,6 +398,27 @@ check_classification \
 	'ENOENT: no such file or directory, spawn opencode' \
 	"local_error" "" "" "runtime_command_missing" "local_runtime"
 
+# GH#43258: an unanswerable headless input request is its own runtime type even
+# when tool output elsewhere in the transcript quotes ENOENT text, and tool
+# output alone never establishes a missing runtime command.
+input_cancel_event='{"type":"error","sessionID":"ses_cancel","error":{"name":"UnknownError","data":{"message":"Cancelled a request for input this run cannot answer: Web Search"}}}'
+enoent_tool_event='{"type":"tool_use","part":{"tool":"bash","state":{"output":"sed: /tmp/opencode/news.txt: No such file or directory\ncurl: command not found\nspawn x ENOENT"}}}'
+check_classification "input_request_cancelled" "$enoent_tool_event
+$input_cancel_event" "local_error" "" "" "runtime_input_request_cancelled" "opencode_runtime"
+assert_eq "input_request_cancelled pattern names the tool" \
+	"input_request_cancelled:web_search" "${_failure_classification_pattern:-}"
+check_classification "enoent_only_in_tool_output" "$enoent_tool_event" \
+	"local_error" "" "" "" "default_local"
+check_classification "input_request_quoted_in_tool_output" \
+	'{"type":"tool_use","part":{"state":{"output":"Cancelled a request for input this run cannot answer: Web Search"}}}' \
+	"local_error" "" "" "" "default_local"
+eval "$(sed -n '/^_derive_worker_failure_evidence_special() {/,/^}/p;/^_derive_worker_failure_evidence() {/,/^}/p' \
+	"$SCRIPT_DIR/headless-runtime-helper.sh")"
+evidence_fields=$(_run_runtime_error_type="runtime_input_request_cancelled" \
+	_derive_worker_failure_evidence "local_error" "1" "1" "natural" "local_error")
+assert_eq "input_request_cancelled next_action is not retry-if-transient" \
+	"runtime_input_request_cancelled	grant_tool_permission_or_adjust_prompt" "$evidence_fields"
+
 check_classification \
 	"local_runtime_permission_denied" \
 	'bash: /tmp/aidevops-worker/run.sh: Permission denied' \
