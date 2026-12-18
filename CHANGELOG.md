@@ -10,6 +10,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.440] - 2026-12-18
+
+### Added
+
+- add persistent opt-in to retire OpenCode V1 and shim opencode to opencode2 (#43245)
+- run Buzz aidevops agent type on isolated OpenCode V2 (opencode2 acp) (#43244)
+- add selective filters and category dry-run to migrate-history (GH#43211) (#43238)
+- support private-workload mode on OpenCode V2 (#43241)
+- reversibly archive finished OpenCode V2 headless sessions (GH#43212) (#43240)
+
+### Fixed
+
+- allow CI repair for release-held Cloudron bumps (#43243)
+- detect and reconcile direct browse MCP overrides in V1 and isolated V2 configs (GH#43209) (#43239)
+- allow project time_active/time_archived on non-V2 DBs and skip unsupported secondary shards (GH#43207) (#43237)
+- deduplicate closed Dependabot intake without requiring solved:worker (GH#43221) (#43236)
+- survive plugin reload in a removed worktree (#43234)
+- enforce atomic cross-repo reservation for Opus concurrency cap (GH#43205) (#43235)
+
 ## [3.39.439] - 2026-12-17
 
 ### Fixed
