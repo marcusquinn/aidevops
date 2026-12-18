@@ -176,7 +176,7 @@ _is_managed_worker_process() {
 	local cgroup_file="${proc_root%/}/${pid}/cgroup"
 	local cgroup_line=""
 	local cgroup_path=""
-	local worker_unit_regex='/aidevops-worker(-monitor|-observer)?-[0-9]+-[0-9]+-[0-9]+\.service(/|$)'
+	local worker_unit_regex='/aidevops-worker(-monitor|-observer)?-[0-9]+-[0-9]+-[0-9]+(-[0-9a-f]{32})?\.service(/|$)'
 
 	[[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
 	[[ -r "$cgroup_file" ]] || return 1

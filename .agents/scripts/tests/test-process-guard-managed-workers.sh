@@ -200,6 +200,19 @@ test_managed_observer_runtime_is_delegated() {
 	return 0
 }
 
+test_suffixed_managed_worker_runtime_is_delegated() {
+	local gen='0123456789abcdef0123456789abcdef'
+	local base='/user.slice/user-1000.slice/user@1000.service/app.slice'
+	local actual
+	write_cgroup 4105 "${base}/aidevops-worker-27693-4001-17-${gen}.service"
+	actual=$(_classify_runtime_limit 4105 7201 7200)
+	assert_eq "suffixed managed worker is delegated" "MANAGED" "$actual"
+	write_cgroup 4106 "${base}/aidevops-worker-27693-4001-17-${gen}.service/runtime.scope"
+	actual=$(_classify_runtime_limit 4106 7201 7200)
+	assert_eq "suffixed managed worker child scope is delegated" "MANAGED" "$actual"
+	return 0
+}
+
 test_opencode_web_service_runtime_is_delegated() {
 	write_hybrid_cgroup 4104 '/user.slice/user-1000.slice/user@1000.service/app.slice/opencode-web.service'
 	local actual
@@ -662,6 +675,7 @@ main() {
 	test_managed_worker_runtime_is_delegated
 	test_managed_worker_descendant_is_delegated
 	test_managed_observer_runtime_is_delegated
+	test_suffixed_managed_worker_runtime_is_delegated
 	test_opencode_web_service_runtime_is_delegated
 	test_opencode_web_service_descendant_is_delegated
 	test_opencode_web_template_service_is_delegated
