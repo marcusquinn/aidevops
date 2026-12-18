@@ -1102,12 +1102,18 @@ cleanup_worktree_entries_in_repos_json() {
 	done < <(jq -r '.initialized_repos[].path // empty' "$repos_json" 2>/dev/null)
 
 	if [[ ${#stale_paths[@]} -gt 0 ]]; then
-		local temp_file="${repos_json}.tmp"
+		local temp_file
+		temp_file=$(mktemp "${repos_json}.tmp.XXXXXX") || return 1
 		local paths_json
 		paths_json=$(printf '%s\n' "${stale_paths[@]}" | jq -R . | jq -s .)
-		jq --argjson stale "$paths_json" \
+		if jq --argjson stale "$paths_json" \
 			'.initialized_repos |= map(select(.path as $p | ($stale | index($p)) | not))' \
-			"$repos_json" >"$temp_file" && mv "$temp_file" "$repos_json"
+			"$repos_json" >"$temp_file"; then
+			mv "$temp_file" "$repos_json"
+		else
+			rm -f "$temp_file"
+			return 1
+		fi
 		print_info "Removed ${#stale_paths[@]} worktree entry/entries from repos.json (t2250):"
 		local p
 		for p in "${stale_paths[@]}"; do
@@ -2285,17 +2291,29 @@ migrate_pulse_repos_to_repos_json() {
 		# Check if this repo exists in repos.json by path
 		if jq -e --arg path "$expanded_path" '.initialized_repos[] | select(.path == $path)' "$repos_file" &>/dev/null; then
 			# Update existing entry: add slug, pulse, priority
-			local temp_file="${repos_file}.tmp"
-			jq --arg path "$expanded_path" --arg slug "$slug" --arg priority "$priority" \
+			local temp_file
+			temp_file=$(mktemp "${repos_file}.tmp.XXXXXX") || return 1
+			if jq --arg path "$expanded_path" --arg slug "$slug" --arg priority "$priority" \
 				'(.initialized_repos[] | select(.path == $path)) |= . + {slug: $slug, pulse: true, priority: $priority}' \
-				"$repos_file" >"$temp_file" && mv "$temp_file" "$repos_file"
+				"$repos_file" >"$temp_file"; then
+				mv "$temp_file" "$repos_file"
+			else
+				rm -f "$temp_file"
+				return 1
+			fi
 			((++migrated))
 		else
 			# Add new entry from pulse-repos.json
-			local temp_file="${repos_file}.tmp"
-			jq --arg path "$expanded_path" --arg slug "$slug" --arg priority "$priority" \
+			local temp_file
+			temp_file=$(mktemp "${repos_file}.tmp.XXXXXX") || return 1
+			if jq --arg path "$expanded_path" --arg slug "$slug" --arg priority "$priority" \
 				'.initialized_repos += [{path: $path, slug: $slug, pulse: true, priority: $priority}]' \
-				"$repos_file" >"$temp_file" && mv "$temp_file" "$repos_file"
+				"$repos_file" >"$temp_file"; then
+				mv "$temp_file" "$repos_file"
+			else
+				rm -f "$temp_file"
+				return 1
+			fi
 			((++migrated))
 		fi
 	done < <(jq -r '(.repos? // .)[] | [.slug, .path, .priority] | @tsv' "$pulse_file" 2>/dev/null)

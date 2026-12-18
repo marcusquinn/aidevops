@@ -244,6 +244,10 @@ aidevops_with_registry_lock() (
 	done
 	local AIDEVOPS_REGISTRY_LOCK_HELD="$registry"
 	local AIDEVOPS_REGISTRY_TEMP_FILE=""
+	# GH#43297: confine umask inside the registry lock subshell so multi-step
+	# transactions that recreate AIDEVOPS_REGISTRY_TEMP_FILE after mv never
+	# produce a group-writable repos.json under umask 0002.
+	umask 077
 	trap 'rm -f "$AIDEVOPS_REGISTRY_TEMP_FILE"; rmdir "$lock_dir"' EXIT
 	trap 'exit 1' HUP INT TERM
 	AIDEVOPS_REGISTRY_TEMP_FILE=$(mktemp "${registry}.tmp.XXXXXX") || return 1

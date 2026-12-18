@@ -478,6 +478,7 @@ repo_verify_migrate_registration() {
 		return 1
 	fi
 	_repo_verify_preserve_mode "$repos_file" "$temp_file"
+	chmod go-w "$temp_file" 2>/dev/null || true
 	mv "$temp_file" "$repos_file"
 	_repo_verify_lock_release
 	return 0

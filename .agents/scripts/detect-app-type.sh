@@ -176,6 +176,7 @@ write_cache_to_repos_json() {
 			mode=$(_file_perms "$repos_json" 2>/dev/null || true)
 		fi
 		[[ -z "$mode" || "$mode" == "000" ]] || chmod "$mode" "$tmp_file"
+		chmod go-w "$tmp_file" 2>/dev/null || true
 		mv "$tmp_file" "$repos_json"
 	else
 		echo "ERROR: repos.json write produced invalid JSON — aborting (GH#16746)" >&2

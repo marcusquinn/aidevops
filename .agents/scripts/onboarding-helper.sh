@@ -625,17 +625,21 @@ configure_dirs() {
 				added=$((added + 1))
 			fi
 		else
-			# Fallback: write directly to config
+			# Fallback: write directly to config (0600 via mktemp, GH#43297)
 			mkdir -p "$(dirname "$config_file")"
 			if [[ ! -f "$config_file" ]]; then
-				echo '{"initialized_repos": [], "git_parent_dirs": []}' >"$config_file"
+				local init_tmp
+				init_tmp=$(mktemp "${config_file}.tmp.XXXXXX") || continue
+				printf '{"initialized_repos": [], "git_parent_dirs": []}\n' >"$init_tmp"
+				mv "$init_tmp" "$config_file"
 			fi
 			local expanded="${new_dir/#\~/$HOME}"
 			local normalized="$new_dir"
 			if [[ "$expanded" == "$HOME"/* ]]; then
 				normalized="~${expanded#"$HOME"}"
 			fi
-			local temp_file="${config_file}.tmp"
+			local temp_file
+			temp_file=$(mktemp "${config_file}.tmp.XXXXXX") || continue
 			if jq --arg d "$normalized" '.git_parent_dirs += [$d]' "$config_file" >"$temp_file"; then
 				mv "$temp_file" "$config_file"
 				echo "Added: $normalized"

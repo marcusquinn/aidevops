@@ -10,11 +10,14 @@ HTTP failures expose status codes, never response bodies or request headers.
 import base64
 import contextlib
 import datetime
+import errno
 import fcntl
+import grp
 import hashlib
 import json
 import os
 from pathlib import Path
+import pwd
 import stat
 import shutil
 import subprocess
@@ -27,13 +30,48 @@ class AuthError(Exception):
     """A diagnostic safe to display without revealing credentials."""
 
 
+# #aidevops:trust-boundary — mirror worker_lifecycle.permissions UPG rule so
+# non-secret configs (repos.json) on Linux umask 0002 hosts pass only when no
+# other principal or POSIX access ACL can write them.
+def _user_private_group(gid):
+    try:
+        owner = pwd.getpwuid(os.getuid())
+        group = grp.getgrgid(gid)
+    except KeyError:
+        return False
+    if gid != owner.pw_gid or group.gr_name != owner.pw_name:
+        return False
+    if any(member != owner.pw_name for member in group.gr_mem):
+        return False
+    return all(entry.pw_gid != gid or entry.pw_uid == owner.pw_uid for entry in pwd.getpwall())
+
+
+def _no_extended_access_acl(fd):
+    if sys.platform != "linux" or not hasattr(os, "getxattr"):
+        return False
+    try:
+        os.getxattr(fd, "system.posix_acl_access")
+    except OSError as error:
+        return error.errno == errno.ENODATA
+    return False
+
+
+def _group_write_is_private(fd, info):
+    return (info.st_uid == os.getuid() and _user_private_group(info.st_gid)
+            and _no_extended_access_acl(fd))
+
+
 def private_read(path, secret=False):
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     with os.fdopen(os.open(path, flags)) as stream:
-        info = os.fstat(stream.fileno())
-        forbidden = 0o077 if secret else 0o022
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                or info.st_mode & forbidden):
+        fd = stream.fileno()
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            raise AuthError("Unsafe ownership or permissions on auth input")
+        if secret:
+            if info.st_mode & 0o077:
+                raise AuthError("Unsafe ownership or permissions on auth input")
+        elif info.st_mode & 0o002 or (info.st_mode & 0o020 and not _group_write_is_private(fd, info)):
             raise AuthError("Unsafe ownership or permissions on auth input")
         return stream.read()
 

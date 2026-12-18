@@ -1358,11 +1358,15 @@ cmd_status() {
 _dirs_ensure_config() {
 	if [[ ! -f "$CONFIG_FILE" ]]; then
 		mkdir -p "$(dirname "$CONFIG_FILE")"
-		echo '{"initialized_repos": [], "git_parent_dirs": ["~/Git"]}' >"$CONFIG_FILE"
+		local init_tmp
+		init_tmp=$(mktemp "${CONFIG_FILE}.tmp.XXXXXX") || return 1
+		printf '{"initialized_repos": [], "git_parent_dirs": ["~/Git"]}\n' >"$init_tmp"
+		mv "$init_tmp" "$CONFIG_FILE"
 		return 0
 	fi
 	if ! jq -e '.git_parent_dirs' "$CONFIG_FILE" &>/dev/null; then
-		local temp_file="${CONFIG_FILE}.tmp"
+		local temp_file
+		temp_file=$(mktemp "${CONFIG_FILE}.tmp.XXXXXX") || return 1
 		if jq '. + {"git_parent_dirs": ["~/Git"]}' "$CONFIG_FILE" >"$temp_file"; then
 			mv "$temp_file" "$CONFIG_FILE"
 		else
@@ -1430,7 +1434,8 @@ _dirs_add() {
 		echo "Adding anyway — create it before next sync."
 	fi
 
-	local temp_file="${CONFIG_FILE}.tmp"
+	local temp_file
+	temp_file=$(mktemp "${CONFIG_FILE}.tmp.XXXXXX") || return 1
 	if jq --arg d "$new_dir" '.git_parent_dirs += [$d]' "$CONFIG_FILE" >"$temp_file"; then
 		mv "$temp_file" "$CONFIG_FILE"
 		print_success "Added: $new_dir"
@@ -1476,7 +1481,8 @@ _dirs_remove() {
 		return 0
 	fi
 
-	local temp_file="${CONFIG_FILE}.tmp"
+	local temp_file
+	temp_file=$(mktemp "${CONFIG_FILE}.tmp.XXXXXX") || return 1
 	if jq --arg d "$rm_dir" '.git_parent_dirs |= map(select(. != $d))' "$CONFIG_FILE" >"$temp_file"; then
 		mv "$temp_file" "$CONFIG_FILE"
 		print_success "Removed: $rm_dir"
