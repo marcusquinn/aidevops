@@ -10,6 +10,68 @@ import { basename, dirname, join } from "node:path";
 // one process may call this repeatedly for the same bundle.
 const heldLeases = new Set();
 
+// Process-wide registry shared by every loaded copy of this module (each
+// runtime bundle ships its own copy), so a newer bundle can release leases
+// taken by an older one. Entries: leasePath -> { bundlesRoot, refs, seq }.
+const REGISTRY_KEY = Symbol.for("aidevops.runtimeBundleLeases");
+// Safety cap if plugin disposal hooks never fire for a superseded bundle.
+const MAX_RETAINED_LEASES = 4;
+
+function leaseRegistry() {
+  if (!globalThis[REGISTRY_KEY]) {
+    const registry = { entries: new Map(), seq: 0, exitHooked: false };
+    globalThis[REGISTRY_KEY] = registry;
+  }
+  return globalThis[REGISTRY_KEY];
+}
+
+function hookExitCleanup(registry) {
+  if (registry.exitHooked) return;
+  registry.exitHooked = true;
+  process.once("exit", () => {
+    for (const leasePath of registry.entries.keys()) {
+      try {
+        rmSync(leasePath, { force: true });
+      } catch {
+        // Setup reclaims leases of exited processes.
+      }
+    }
+    registry.entries.clear();
+  });
+}
+
+function removeLeaseUnderLock(bundlesRoot, leasePath) {
+  let lockDir = "";
+  try {
+    lockDir = acquireLeaseLock(bundlesRoot);
+    rmSync(leasePath, { force: true });
+    try {
+      rmdirSync(dirname(leasePath));
+    } catch {
+      // Other PIDs still lease this bundle.
+    }
+  } catch {
+    // Setup reclaims leases of exited processes; retry on a later call.
+    return false;
+  } finally {
+    if (lockDir) releaseLeaseLock(lockDir);
+  }
+  return true;
+}
+
+/** Drop superseded leases no live plugin instance depends on. */
+function pruneSupersededLeases(registry) {
+  const entries = [...registry.entries.entries()].sort((a, b) => b[1].seq - a[1].seq);
+  entries.forEach(([leasePath, entry], index) => {
+    if (index === 0) return;
+    if (entry.refs > 0 && index < MAX_RETAINED_LEASES) return;
+    if (removeLeaseUnderLock(entry.bundlesRoot, leasePath)) {
+      registry.entries.delete(leasePath);
+      heldLeases.delete(leasePath);
+    }
+  });
+}
+
 // Same contract as aidevops_runtime_bundle_lease_lock_acquire in
 // runtime-bundle-lease.sh: lock dir beside the per-bundle lease dirs, owner
 // PID file, dead-owner reclaim, missing-PID reclaim after 10 polls of 100 ms.
@@ -140,7 +202,14 @@ export function leasePluginBundle(agentsDir, { bundlesDir = defaultBundlesDir(),
   if (dirname(bundle) !== bundlesRoot) return "";
   const leaseDir = join(bundlesRoot, ".leases", basename(bundle));
   const leasePath = join(leaseDir, String(pid));
-  if (heldLeases.has(leasePath)) return leasePath;
+  const registry = leaseRegistry();
+  const tracked = pid === process.pid;
+  if (tracked && registry.entries.has(leasePath) && existsSync(leasePath)) {
+    registry.entries.get(leasePath).seq = ++registry.seq;
+    pruneSupersededLeases(registry);
+    return leasePath;
+  }
+  if (!tracked && heldLeases.has(leasePath)) return leasePath;
   try {
     writeLease(bundlesRoot, leaseDir, leasePath, agents);
   } catch (error) {
@@ -151,16 +220,28 @@ export function leasePluginBundle(agentsDir, { bundlesDir = defaultBundlesDir(),
     writeLease(bundlesRoot, leaseDir, leasePath, agents);
   }
   heldLeases.add(leasePath);
-  if (pid === process.pid) {
-    process.once("exit", () => {
-      try {
-        rmSync(leasePath, { force: true });
-      } catch {
-        // Setup reclaims leases of exited processes.
-      }
-    });
+  if (tracked) {
+    const previous = registry.entries.get(leasePath);
+    registry.entries.set(leasePath, { bundlesRoot, refs: previous?.refs ?? 0, seq: ++registry.seq });
+    hookExitCleanup(registry);
+    pruneSupersededLeases(registry);
   }
   return leasePath;
+}
+
+/**
+ * Release one plugin instance's hold on a bundle lease from retainPluginBundle.
+ * A superseded bundle's lease is removed once no instance depends on it; the
+ * newest lease stays until process exit.
+ * @param {string} leasePath - value returned by retainPluginBundle
+ */
+export function releasePluginBundle(leasePath) {
+  if (!leasePath) return;
+  const registry = leaseRegistry();
+  const entry = registry.entries.get(leasePath);
+  if (!entry) return;
+  entry.refs = Math.max(0, entry.refs - 1);
+  pruneSupersededLeases(registry);
 }
 
 /**
@@ -172,7 +253,10 @@ export function leasePluginBundle(agentsDir, { bundlesDir = defaultBundlesDir(),
  */
 export function retainPluginBundle(agentsDir, { warn = (message) => console.warn(message), ...opts } = {}) {
   try {
-    return leasePluginBundle(agentsDir, opts);
+    const leasePath = leasePluginBundle(agentsDir, opts);
+    const entry = leasePath ? leaseRegistry().entries.get(leasePath) : undefined;
+    if (entry) entry.refs += 1;
+    return leasePath;
   } catch (error) {
     warn(`Could not retain the OpenCode plugin bundle (${error?.code || "unknown error"}).`);
     return "";
