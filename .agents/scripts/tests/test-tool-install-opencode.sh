@@ -81,6 +81,8 @@ extract_functions() {
 		/^_setup_opencode_binary_is_ephemeral\(\)/, /^}$/ { print; next }
 		/^_setup_clear_canary_negative_cache\(\)/, /^}$/ { print; next }
 		/^_setup_opencode_has_shim_marker\(\)/, /^}$/ { print; next }
+		/^_setup_opencode_is_retired_v1_shim\(\)/, /^}$/ { print; next }
+		/^_setup_opencode_v1_is_retired\(\)/, /^}$/ { print; next }
 		/^_setup_opencode_managed_shim_target\(\)/, /^}$/ { print; next }
 		/^_setup_opencode_target_is_safe\(\)/, /^}$/ { print; next }
 		/^_setup_opencode_quote_value\(\)/, /^}$/ { print; next }
@@ -88,12 +90,16 @@ extract_functions() {
 		/^_setup_append_opencode_v2_session_guard\(\)/, /^}$/ { print; next }
 		/^_setup_append_opencode_v2_tabby_recovery\(\)/, /^}$/ { print; next }
 		/^_setup_write_opencode_v2_shim\(\)/, /^}$/ { print; next }
+		/^_setup_write_opencode_v1_retired_shim\(\)/, /^}$/ { print; next }
 		/^_setup_write_opencode_v1_shim\(\)/, /^}$/ { print; next }
 		/^_setup_opencode_shim_is_current\(\)/, /^}$/ { print; next }
 		/^_setup_ensure_opencode_stable_shim\(\)/, /^}$/ { print; next }
 		/^_setup_record_opencode_binary_path\(\)/, /^}$/ { print; next }
 		/^_setup_opencode_v2_preview_enabled\(\)/, /^}$/ { print; next }
 		/^_setup_find_valid_opencode_binary\(\)/, /^}$/ { print; next }
+		/^_setup_find_existing_v1_for_opencode1\(\)/, /^}$/ { print; next }
+		/^_setup_reconcile_opencode1_shim\(\)/, /^}$/ { print; next }
+		/^_setup_reconcile_retired_opencode_v1_shims\(\)/, /^}$/ { print; next }
 		/^_setup_find_post_install_opencode_binary\(\)/, /^}$/ { print; next }
 		/^_setup_record_valid_opencode_binary\(\)/, /^}$/ { print; next }
 		/^_setup_record_current_opencode_binary\(\)/, /^}$/ { print; next }
