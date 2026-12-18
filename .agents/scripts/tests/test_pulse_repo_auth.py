@@ -458,6 +458,7 @@ class RepositoryAuthTests(unittest.TestCase):
                     self.fail("Lock should not be acquired twice")
 
     def test_private_read_upg_and_shared_group_boundary(self):
+        import private_file_permissions as priv_perms
         registry = self.root / "repos.json"
         registry.write_text('{"initialized_repos": []}\n')
         registry.chmod(0o664)
@@ -469,11 +470,11 @@ class RepositoryAuthTests(unittest.TestCase):
         enodata = OSError(errno.ENODATA, "no data")
         enotsup = OSError(errno.ENOTSUP, "not supported")
 
-        with patch.object(backend.sys, "platform", "linux"), \
-                patch.object(backend.pwd, "getpwuid", return_value=owner_pw), \
-                patch.object(backend.pwd, "getpwall", return_value=[owner_pw]), \
-                patch.object(backend.grp, "getgrgid", return_value=upg_grp), \
-                patch.object(backend.os, "getxattr", side_effect=enodata, create=True):
+        with patch.object(priv_perms.sys, "platform", "linux"), \
+                patch.object(priv_perms.pwd, "getpwuid", return_value=owner_pw), \
+                patch.object(priv_perms.pwd, "getpwall", return_value=[owner_pw]), \
+                patch.object(priv_perms.grp, "getgrgid", return_value=upg_grp), \
+                patch.object(priv_perms.os, "getxattr", side_effect=enodata, create=True):
             self.assertEqual(json.loads(backend.private_read(registry)), {"initialized_repos": []})
             with self.assertRaises(backend.AuthError):
                 backend.private_read(registry, secret=True)
@@ -488,20 +489,20 @@ class RepositoryAuthTests(unittest.TestCase):
         ):
             side_effect = xattr_effect if isinstance(xattr_effect, Exception) else None
             return_value = None if side_effect else b"acl"
-            with patch.object(backend.sys, "platform", platform), \
-                    patch.object(backend.pwd, "getpwuid", return_value=owner_pw), \
-                    patch.object(backend.pwd, "getpwall", return_value=pwall), \
-                    patch.object(backend.grp, "getgrgid", return_value=grp_obj), \
-                    patch.object(backend.os, "getxattr", side_effect=side_effect, return_value=return_value, create=True):
+            with patch.object(priv_perms.sys, "platform", platform), \
+                    patch.object(priv_perms.pwd, "getpwuid", return_value=owner_pw), \
+                    patch.object(priv_perms.pwd, "getpwall", return_value=pwall), \
+                    patch.object(priv_perms.grp, "getgrgid", return_value=grp_obj), \
+                    patch.object(priv_perms.os, "getxattr", side_effect=side_effect, return_value=return_value, create=True):
                 with self.assertRaises(backend.AuthError):
                     backend.private_read(registry)
 
         registry.chmod(0o666)
-        with patch.object(backend.sys, "platform", "linux"), \
-                patch.object(backend.pwd, "getpwuid", return_value=owner_pw), \
-                patch.object(backend.pwd, "getpwall", return_value=[owner_pw]), \
-                patch.object(backend.grp, "getgrgid", return_value=upg_grp), \
-                patch.object(backend.os, "getxattr", side_effect=enodata, create=True):
+        with patch.object(priv_perms.sys, "platform", "linux"), \
+                patch.object(priv_perms.pwd, "getpwuid", return_value=owner_pw), \
+                patch.object(priv_perms.pwd, "getpwall", return_value=[owner_pw]), \
+                patch.object(priv_perms.grp, "getgrgid", return_value=upg_grp), \
+                patch.object(priv_perms.os, "getxattr", side_effect=enodata, create=True):
             with self.assertRaises(backend.AuthError):
                 backend.private_read(registry)
 
