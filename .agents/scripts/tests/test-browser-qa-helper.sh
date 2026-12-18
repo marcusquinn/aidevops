@@ -574,6 +574,62 @@ test_frames_arguments() {
 	return 0
 }
 
+test_screenshot_format_and_scroll_to_miss() {
+	local result=0 output="" script_dir=""
+	local _ss_url _ss_pages _ss_pages_default _ss_viewports _ss_output_dir _ss_timeout
+	local _ss_full_page _ss_max_dim _ss_color_schemes _ss_scroll_to _ss_measure_file _ss_label _ss_format
+
+	_parse_screenshot_args --url http://127.0.0.1:3000 --pages / --format markdown || result=1
+	[[ "$_ss_format" == "markdown" ]] || result=1
+	_validate_screenshot_args || result=1
+
+	output=$(cmd_screenshot --url http://127.0.0.1:3000 --pages / --format invalid 2>&1) && result=1
+	[[ "$output" == *"json|markdown"* ]] || result=1
+
+	local sample_json='[{"page":"/","viewport":"desktop","file":"/tmp/a.png","status":"ok","httpStatus":200,"consoleErrors":[],"scrollTo":"#missing","found":false,"scrollY":0},{"page":"/","viewport":"mobile","colorScheme":"dark","file":"/tmp/b.png","status":"ok","httpStatus":200,"consoleErrors":[],"scrollTo":"#hero","found":true,"scrollY":420}]'
+	output=$(printf '%s\n' "$sample_json" | _format_screenshot_markdown) || result=1
+	[[ "$output" == *"## Screenshot Capture Report"* ]] || result=1
+	[[ "$output" == *"NOT FOUND: \`#missing\`"* ]] || result=1
+	[[ "$output" == *"matched (y=420)"* ]] || result=1
+	[[ "$output" == *"Warning: one or more \`--scroll-to\` targets were not found"* ]] || result=1
+
+	script_dir=$(mktemp -d)
+	_generate_screenshot_script "${script_dir}/screenshot.mjs" "$(js_escape_string "http://127.0.0.1:8080")" \
+		"{name:'desktop',width:1440,height:900}" "'/'" "$script_dir" 30000 false true \
+		"null" "$(js_escape_string "#does-not-exist")" "" ""
+	node --check "${script_dir}/screenshot.mjs" || result=1
+	node - "${script_dir}/screenshot.mjs" <<'JS' || result=1
+const fs = require('node:fs');
+const assert = require('node:assert/strict');
+const source = fs.readFileSync(process.argv[2], 'utf8');
+const start = source.indexOf('async function scrollToTarget(');
+const end = source.indexOf('\n}\n', start) + 2;
+const body = source.slice(start, end);
+const warnings = [];
+const scrollToTarget = new Function('scrollTo', 'settle', 'console', `${body}\nreturn scrollToTarget;`)(
+  '#does-not-exist',
+  async () => {},
+  { error: (msg) => warnings.push(msg) },
+);
+(async () => {
+  const page = {
+    $: async () => null,
+    evaluate: async () => 0,
+  };
+  const rec = { page: '/', viewport: 'desktop', colorScheme: 'dark' };
+  await scrollToTarget(page, { inflight: 0 }, rec);
+  assert.equal(rec.scrollTo, '#does-not-exist');
+  assert.equal(rec.found, false);
+  assert.equal(rec.scrollY, 0);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /\[WARN\] --scroll-to selector not found on \/ \(desktop, dark\): #does-not-exist/);
+})().catch((err) => { console.error(err); process.exit(1); });
+JS
+	rm -rf "$script_dir"
+	print_result "screenshot: --format markdown and --scroll-to miss warning" "$result"
+	return 0
+}
+
 main() {
 	# Source after function declarations so helper functions are available here.
 	# main() in helper is guarded and will not auto-run when sourced.
@@ -604,6 +660,7 @@ main() {
 	test_journey_requires_config_and_environment
 	test_journey_runner_syntax
 	test_frames_arguments
+	test_screenshot_format_and_scroll_to_miss
 	test_stability_script_generation
 	test_generated_page_urls
 	test_format_stability_markdown_stable

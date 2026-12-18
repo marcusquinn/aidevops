@@ -253,7 +253,8 @@ See `tools/vision/image-understanding.md` for per-provider limits.
 | Option | Effect |
 |--------|--------|
 | `--color-schemes light,dark` | One context per viewport and scheme (`light`, `dark`, `no-preference`). Adds the scheme to the filename and a `colorScheme` field. |
-| `--scroll-to SELECTOR` | Centres the first match before capture, so below-the-fold elements need no `--full-page`. Adds `found` and `scrollY`; no match still captures, with `found: false`. |
+| `--scroll-to SELECTOR` | Centres the first match before capture, so below-the-fold elements need no `--full-page`. Adds `scrollTo`, `found`, and `scrollY`; no match still captures with `found: false` and emits a `[WARN]` line on `stderr`. |
+| `--format json\|markdown` | Output format for screenshot results (default `json`; `markdown` renders a summary table and flags missed `--scroll-to` targets). |
 | `--measure-file FILE` | A function expression (same contract as `transition`) run in the page after capture. Adds `measurement` or `measureError`. |
 | `--label NAME` | Prefixes filenames (`[A-Za-z0-9._-]+`), e.g. `after-index-desktop-dark-1440x900.png`, and adds a `label` field. |
 

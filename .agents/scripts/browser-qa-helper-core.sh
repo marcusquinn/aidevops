@@ -22,6 +22,7 @@
 # Include guard
 [[ -n "${_BROWSER_QA_CORE_LIB_LOADED:-}" ]] && return 0
 _BROWSER_QA_CORE_LIB_LOADED=1
+readonly _BROWSER_QA_FORMAT_MARKDOWN="markdown"
 
 # Defensive SCRIPT_DIR fallback
 if [[ -z "${SCRIPT_DIR:-}" ]]; then
@@ -533,9 +534,10 @@ async function capturePage(page, watch, vp, scheme, pagePath, measureSource) {
   return result;
 }
 
-// Centre the first match; a missing match still captures, with found: false.
+// Centre the first match; a missing match still captures, with found: false and a stderr warning.
 async function scrollToTarget(page, watch, result) {
   let target = null;
+  result.scrollTo = scrollTo;
   try {
     target = await page.$(scrollTo);
   } catch (err) {
@@ -545,6 +547,10 @@ async function scrollToTarget(page, watch, result) {
   if (target) {
     await target.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
     await settle(page, watch);
+  } else {
+    const schemeSuffix = result.colorScheme ? `, ${result.colorScheme}` : '';
+    const errSuffix = result.scrollError ? ` (${result.scrollError})` : '';
+    console.error(`[WARN] --scroll-to selector not found on ${result.page} (${result.viewport}${schemeSuffix}): ${scrollTo}${errSuffix}`);
   }
   result.scrollY = await page.evaluate(() => window.scrollY);
 }
@@ -583,6 +589,7 @@ _parse_screenshot_args() {
 	_ss_scroll_to=""
 	_ss_measure_file=""
 	_ss_label=""
+	_ss_format="json"
 
 	while [[ $# -gt 0 ]]; do
 		local opt="$1"
@@ -592,7 +599,7 @@ _parse_screenshot_args() {
 			shift
 			continue
 			;;
-		--url | --pages | --viewports | --output-dir | --timeout | --max-dim | --color-schemes | --scroll-to | --measure-file | --label) ;;
+		--url | --pages | --viewports | --output-dir | --timeout | --max-dim | --color-schemes | --scroll-to | --measure-file | --label | --format) ;;
 		*)
 			log_error "Unknown option: $opt"
 			return 1
@@ -617,6 +624,7 @@ _parse_screenshot_args() {
 		--scroll-to) _ss_scroll_to="$value" ;;
 		--measure-file) _ss_measure_file="$value" ;;
 		--label) _ss_label="$value" ;;
+		--format) _ss_format="$value" ;;
 		esac
 		shift 2
 	done
@@ -624,8 +632,12 @@ _parse_screenshot_args() {
 }
 
 # Validate the screenshot evidence options before anything is written.
-# Reads: _ss_color_schemes _ss_label _ss_measure_file _ss_scroll_to
+# Reads: _ss_color_schemes _ss_label _ss_measure_file _ss_scroll_to _ss_format
 _validate_screenshot_args() {
+	if [[ "$_ss_format" != "json" && "$_ss_format" != "$_BROWSER_QA_FORMAT_MARKDOWN" ]]; then
+		log_error "Use --format json|markdown (got '${_ss_format}')"
+		return 1
+	fi
 	if [[ -n "$_ss_color_schemes" ]]; then
 		local scheme
 		local -a schemes=()
@@ -670,12 +682,35 @@ _build_schemes_js_array() {
 	return 0
 }
 
+# Format a screenshot JSON report from stdin as a Markdown summary table.
+_format_screenshot_markdown() {
+	printf '## Screenshot Capture Report\n\n'
+	jq -r '
+		"| Page | Viewport | Status | HTTP | Console Errors | Scroll | File |",
+		"|------|----------|--------|------|----------------|--------|------|",
+		(.[] |
+			(if .colorScheme then "\(.viewport) (\(.colorScheme))" else .viewport end) as $vp |
+			(if has("found") then
+				(if .found then "matched (y=\(.scrollY // 0))"
+				 else "NOT FOUND: `\(.scrollTo // "")`\(if .scrollError then " (" + .scrollError + ")" else "" end)" end)
+			 else "-" end) as $scroll |
+			(if .error then "\(.status) (\(.error))" else .status end) as $status |
+			"| \(.page) | \($vp) | \($status) | \(.httpStatus // "N/A") | \((.consoleErrors // []) | length) | \($scroll) | `\(.file)` |"
+		),
+		(if any(.[]; has("found") and (.found == false)) then
+			"",
+			"> Warning: one or more `--scroll-to` targets were not found; those captures show the un-scrolled viewport."
+		else empty end)
+	' || return 1
+	return 0
+}
+
 # Capture screenshots of pages at specified viewports using Playwright.
-# Args: --url URL --pages "/ /about /dashboard" --viewports "desktop,mobile" --output-dir DIR
-# Output: Screenshot file paths, one per line
+# Args: --url URL --pages "/ /about /dashboard" --viewports "desktop,mobile" --output-dir DIR --format json|markdown
+# Output: JSON array (default) or Markdown table of screenshot capture results
 cmd_screenshot() {
 	local _ss_url _ss_pages _ss_pages_default _ss_viewports _ss_output_dir _ss_timeout
-	local _ss_full_page _ss_max_dim _ss_color_schemes _ss_scroll_to _ss_measure_file _ss_label
+	local _ss_full_page _ss_max_dim _ss_color_schemes _ss_scroll_to _ss_measure_file _ss_label _ss_format
 	_parse_screenshot_args "$@" || return 1
 	local url="$_ss_url"
 	local pages="$_ss_pages"
@@ -685,6 +720,7 @@ cmd_screenshot() {
 	local timeout="$_ss_timeout"
 	local full_page="$_ss_full_page"
 	local max_dim="$_ss_max_dim"
+	local format="$_ss_format"
 
 	if [[ -z "$url" ]]; then
 		log_error "URL is required. Use --url http://localhost:3000"
@@ -727,10 +763,18 @@ cmd_screenshot() {
 
 	log_info "Capturing screenshots for ${pages} at viewports: ${viewports}"
 	local exit_code=0
-	run_playwright_node "$script_file" || exit_code=$?
+	local output=""
+	if [[ "$format" == "$_BROWSER_QA_FORMAT_MARKDOWN" ]]; then
+		output=$(run_playwright_node "$script_file") || exit_code=$?
+	else
+		run_playwright_node "$script_file" || exit_code=$?
+	fi
 	rm -rf "$script_dir"
 
 	if [[ "$exit_code" -ne 0 ]]; then
+		if [[ -n "$output" ]]; then
+			printf '%s\n' "$output"
+		fi
 		# A run that failed before capturing leaves no empty directory it created.
 		if [[ "$created_output_dir" == true ]]; then
 			rmdir "$output_dir" 2>/dev/null || true
@@ -741,6 +785,10 @@ cmd_screenshot() {
 	if ! enforce_screenshot_size_guardrails "$output_dir" "$max_dim"; then
 		log_error "Screenshot guardrail enforcement failed"
 		return 1
+	fi
+
+	if [[ "$format" == "$_BROWSER_QA_FORMAT_MARKDOWN" ]]; then
+		printf '%s\n' "$output" | _format_screenshot_markdown || return 1
 	fi
 
 	return 0
