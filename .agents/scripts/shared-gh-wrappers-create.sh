@@ -1545,17 +1545,27 @@ _gh_create_pr_validate_linked_issues() {
 		--repo=*) repo="${arg#--repo=}" ;;
 		--body=*) body="${arg#--body=}" ;;
 		--body-file=*) body_file="${arg#--body-file=}" ;;
+		-R?*) repo="${arg#-R}" ;;
 		esac
 		prev="$arg"
 	done
 	[[ -n "$repo" ]] || return 0
+	if command -v _gh_target_normalize_repo >/dev/null 2>&1; then
+		repo=$(_gh_target_normalize_repo "$repo") || return 0
+	fi
 	# Only worker sessions opening a PR outside their assigned repo (GH#43264).
-	[[ -n "${WORKER_REPO_SLUG:-}" && "$repo" != "$WORKER_REPO_SLUG" ]] || return 0
+	[[ -n "${WORKER_REPO_SLUG:-}" ]] || return 0
+	if command -v _gh_target_same_repo >/dev/null 2>&1; then
+		! _gh_target_same_repo "$repo" "$WORKER_REPO_SLUG" || return 0
+	else
+		[[ "$repo" != "$WORKER_REPO_SLUG" ]] || return 0
+	fi
 	if [[ -z "$body" && -n "$body_file" && "$body_file" != "-" && -f "$body_file" ]]; then
 		body=$(<"$body_file")
 	fi
 	[[ -n "$body" ]] || return 0
 	local num="" info="" is_pr="" state=""
+	# shellcheck disable=SC2016 # backticks are literal markdown code delimiters
 	while IFS= read -r num; do
 		[[ -n "$num" ]] || continue
 		info=$(gh api "repos/${repo}/issues/${num}" --jq '[(if .pull_request then "pr" else "issue" end), .state] | @tsv' 2>&1) || {
@@ -1571,7 +1581,9 @@ _gh_create_pr_validate_linked_issues() {
 			printf '[aidevops][gh-wrapper][ERROR] PR body links #%s in %s, which is a pull request or not an open issue; create a tracking issue in %s and use Resolves #<local>\n' "$num" "$repo" "$repo" >&2
 			return 1
 		fi
-	done < <(printf '%s\n' "$body" | grep -oiE '\b(for|ref|refs|resolves|closes|fixes)[[:space:]]+#[0-9]+' | grep -oE '[0-9]+$' | sort -u)
+	done < <(printf '%s\n' "$body" | awk '/^[[:space:]]*(```|~~~)/ { f = !f; next } !f' | sed -E 's/`[^`]*`//g' |
+		{ grep -oiE '\b(for|refs?|resolves?|resolved|closes?|closed|fix|fixes|fixed)[[:space:]]+#[0-9]+' || true; } |
+		grep -oE '[0-9]+$' | sort -u)
 	return 0
 }
 
