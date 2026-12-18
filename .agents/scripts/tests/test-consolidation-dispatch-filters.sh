@@ -306,17 +306,21 @@ test_recovery_note_comments_are_filtered() {
 	return 0
 }
 
-# GH#43289: marker-first gate-cleared and fix-the-fixer comments are machine output.
-test_gate_cleared_and_fix_the_fixer_comments_are_filtered() {
-	setup_gh_stub
-	GH_ISSUE_VIEW_LABELS="bug,tier:standard"
-	GH_API_COMMENTS_JSON=$(cat <<'JSON'
+fixture_framework_marker_comments() {
+	cat <<'JSON'
 [
   {"user": {"login": "maintainer-one", "type": "User"}, "created_at": "2026-12-18T17:52:46Z", "body": "<!-- aidevops:fix-the-fixer-detector -->\n## Fix-the-Fixer Classification Applied (t3077)\n\nThis framework comment is intentionally long enough to clear the consolidation threshold."},
   {"user": {"login": "maintainer-one", "type": "User"}, "created_at": "2026-12-18T17:55:28Z", "body": "<!-- simplification-gate-cleared:43284 -->\n## Large File Simplification Gate — CLEARED\n\nThis framework comment is intentionally long enough to clear the consolidation threshold."}
 ]
 JSON
-)
+	return 0
+}
+
+# GH#43289: marker-first gate-cleared and fix-the-fixer comments are machine output.
+test_gate_cleared_and_fix_the_fixer_comments_are_filtered() {
+	setup_gh_stub
+	GH_ISSUE_VIEW_LABELS="bug,tier:standard"
+	GH_API_COMMENTS_JSON=$(fixture_framework_marker_comments)
 	GH_ISSUE_LIST_CHILD_JSON="[]"
 	GH_ISSUE_LIST_CHILD_CLOSED_JSON="[]"
 	export GH_ISSUE_VIEW_LABELS GH_API_COMMENTS_JSON
