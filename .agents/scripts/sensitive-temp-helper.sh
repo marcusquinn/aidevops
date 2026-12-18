@@ -386,3 +386,121 @@ for name in names:
 PY
 	return 0
 }
+
+# Fail-closed orphan sweep for entries whose guardian died with its cgroup
+# (systemd KillMode=control-group). Usage: [--dry-run|--apply]
+# [--min-age-seconds N] (default 86400, floor 3600). Only direct, non-symlink
+# aidevops-* children are considered; an entry is skipped when its newest
+# content is younger than the floor or a live PID is recorded in an
+# optional `.owner-pid` file. Prints counts and bytes only, never contents.
+aidevops_sensitive_temp_sweep() {
+	local mode="dry-run"
+	local min_age="${AIDEVOPS_SENSITIVE_TEMP_ORPHAN_MIN_AGE_SECONDS:-86400}"
+	local root=""
+	while [[ $# -gt 0 ]]; do
+		local arg="$1"
+		case "$arg" in
+		--dry-run) mode="dry-run" ;;
+		--apply) mode="apply" ;;
+		--min-age-seconds)
+			min_age="${2:-}"
+			shift
+			;;
+		*) return 2 ;;
+		esac
+		shift
+	done
+	[[ "$min_age" =~ ^[0-9]+$ ]] || return 2
+	((min_age >= 3600)) || min_age=3600
+	root=$(aidevops_sensitive_temp_root) || return 1
+	command -v python3 >/dev/null 2>&1 || return 1
+	python3 - "$root" "$mode" "$min_age" <<'PY'
+import os
+import shutil
+import stat
+import sys
+import time
+
+PREFIX = "aidevops" + "-"
+root, mode, min_age = sys.argv[1], sys.argv[2], int(sys.argv[3])
+cutoff = time.time() - min_age
+count = 0
+reclaimed = 0
+failed = 0
+
+def owner_alive(path):
+    try:
+        fd = os.open(os.path.join(path, ".owner-pid"), os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd) as handle:
+            pid = int(handle.read(32).strip())
+    except (OSError, ValueError):
+        return False
+    if pid < 1:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+def measure(path):
+    newest = 0.0
+    size = 0
+    for _p, dirs, files, dfd in os.fwalk(path, follow_symlinks=False):
+        for child in [None] + dirs + files:
+            info = os.stat(child if child else ".", dir_fd=dfd, follow_symlinks=False)
+            newest = max(newest, info.st_mtime)
+            size += info.st_size
+    return newest, size
+
+for name in sorted(os.listdir(root)):
+    if not name.startswith(PREFIX):
+        continue
+    path = os.path.join(root, name)
+    try:
+        info = os.lstat(path)
+        if stat.S_ISLNK(info.st_mode):
+            continue
+        if stat.S_ISDIR(info.st_mode):
+            if not shutil.rmtree.avoids_symlink_attacks:
+                continue
+            newest, size = measure(path)
+            if newest >= cutoff or owner_alive(path):
+                continue
+        else:
+            if info.st_mtime >= cutoff:
+                continue
+            size = info.st_size
+        count += 1
+        reclaimed += size
+        if mode == "apply":
+            if stat.S_ISDIR(info.st_mode):
+                shutil.rmtree(path)
+            else:
+                os.unlink(path)
+        print("[sensitive-temp] candidate %s" % name)
+    except FileNotFoundError:
+        continue
+    except OSError:
+        failed += 1
+print("[sensitive-temp] mode=%s candidates=%d bytes=%d failed=%d" % (mode, count, reclaimed, failed))
+sys.exit(1 if failed else 0)
+PY
+	return $?
+}
+
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+	case "${1:-}" in
+	sweep)
+		shift
+		aidevops_sensitive_temp_sweep "$@"
+		exit $?
+		;;
+	*)
+		printf 'Usage: %s sweep [--dry-run|--apply] [--min-age-seconds N]\n' "${0##*/}" >&2
+		exit 2
+		;;
+	esac
+fi

@@ -682,7 +682,16 @@ _sc_preview_tmp() {
 		printf '  ... %s more (full list: system-cleanup.sh --dry-run)\n' "$((total - shown))"
 	fi
 	printf '%s\n' "$out" | grep -v '^\[dry-run\]'
+	_sc_sensitive_temp_sweep --dry-run || true
 	return "$rc"
+}
+
+# Orphaned aidevops-* entries in AIDEVOPS_SENSITIVE_TEMP_DIR whose guardian
+# died with its cgroup; fail-closed sweep lives in sensitive-temp-helper.sh.
+_sc_sensitive_temp_sweep() {
+	local flag="$1"
+	bash "${SCRIPT_DIR}/sensitive-temp-helper.sh" sweep "$flag"
+	return $?
 }
 
 # Summarise the artefact dry run per worktree (not per directory) so a large
@@ -896,7 +905,10 @@ _sc_last_worktree_outcome() {
 _sc_apply_store() {
 	local store="$1" rc=0
 	case "$store" in
-	tmp) bash "${SCRIPT_DIR}/system-cleanup.sh" --force --max-seconds "$SC_TMP_MAX_SECONDS" || rc=$? ;;
+	tmp)
+		bash "${SCRIPT_DIR}/system-cleanup.sh" --force --max-seconds "$SC_TMP_MAX_SECONDS" || rc=$?
+		_sc_sensitive_temp_sweep --apply || rc=$?
+		;;
 	dirty-backups) bash "${SCRIPT_DIR}/${SC_DIRTY_BACKUP_HELPER}" prune --force || rc=$? ;;
 	worktrees)
 		CLEANUP_WORKTREES_ASYNC_CADENCE_MIN=0 bash "${SCRIPT_DIR}/cleanup-worktrees-async-helper.sh" || rc=$?

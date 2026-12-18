@@ -308,4 +308,23 @@ wait_for_absence "$retention_dir" 30 || \
 kill "$owner_pid" 2>/dev/null || true
 wait "$owner_pid" 2>/dev/null || true
 
+# Orphan sweep: dead/expired reclaimed; fresh, live-owner, foreign, symlink kept.
+old_dir=$(aidevops_sensitive_temp_create_dir "test-orphan-old") || fail "orphan fixture"
+printf 'x' >"${old_dir}/f"
+fresh_dir=$(aidevops_sensitive_temp_create_dir "test-orphan-fresh") || fail "fresh fixture"
+live_dir=$(aidevops_sensitive_temp_create_dir "test-orphan-live") || fail "live fixture"
+printf '%s\n' "$$" >"${live_dir}/.owner-pid"
+mkdir "${MANAGED_ROOT}/operator-keep"
+ln -s "$TEST_ROOT" "${MANAGED_ROOT}/aidevops-test-link"
+touch -d '3 days ago' "${old_dir}/f" "$old_dir" "$live_dir/.owner-pid" "$live_dir" 2>/dev/null || \
+	touch -t "$(date -v-3d +%Y%m%d%H%M)" "${old_dir}/f" "$old_dir" "${live_dir}/.owner-pid" "$live_dir"
+aidevops_sensitive_temp_sweep --dry-run >/dev/null || fail "orphan dry-run failed"
+[[ -e "$old_dir" ]] || fail "dry-run deleted an entry"
+aidevops_sensitive_temp_sweep --apply >/dev/null || fail "orphan apply failed"
+[[ ! -e "$old_dir" ]] || fail "expired orphan not reclaimed"
+[[ -e "$fresh_dir" && -e "$live_dir" ]] || fail "fresh or live-owner entry removed"
+[[ -d "${MANAGED_ROOT}/operator-keep" ]] || fail "non-framework dir touched"
+[[ -L "${MANAGED_ROOT}/aidevops-test-link" && -d "$TEST_ROOT" ]] || fail "symlink followed or removed"
+rm -rf "$fresh_dir" "$live_dir" "${MANAGED_ROOT}/operator-keep" "${MANAGED_ROOT}/aidevops-test-link"
+
 printf '%s\n' 'PASS managed sensitive temp paths are private, bounded, and crash-resilient'
