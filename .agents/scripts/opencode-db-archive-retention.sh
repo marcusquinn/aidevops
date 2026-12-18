@@ -170,8 +170,17 @@ _prune_delete_batch() {
 	for inbox_table in $OPENCODE_ARCHIVE_INBOX_SESSION_TABLES; do
 		_sqlite_has_table "$db" "$inbox_table" && inbox_sql="${inbox_sql}DELETE FROM ${inbox_table} WHERE session_id IN ($in_clause);"$'\n'
 	done
+	local has_blob_ref_v2=0
+	_sqlite_has_table "$db" blob_ref_v2 && has_blob_ref_v2=1
 	for v2_table in $OPENCODE_ARCHIVE_V2_SESSION_TABLES; do
-		_sqlite_has_table "$db" "$v2_table" && v2_session_sql="${v2_session_sql}DELETE FROM ${v2_table} WHERE session_id IN ($in_clause);"$'\n'
+		_sqlite_has_table "$db" "$v2_table" || continue
+		# Prepend deletes so children (blob_ref_v2) are removed before parents
+		# (blob_v2), and preserve any blob_v2 row still referenced by another session.
+		if [[ "$v2_table" == "blob_v2" ]] && ((has_blob_ref_v2)); then
+			v2_session_sql="DELETE FROM blob_v2 WHERE session_id IN ($in_clause) AND NOT EXISTS (SELECT 1 FROM blob_ref_v2 r WHERE r.blob_id = blob_v2.id AND r.session_id NOT IN ($in_clause));"$'\n'"${v2_session_sql}"
+		else
+			v2_session_sql="DELETE FROM ${v2_table} WHERE session_id IN ($in_clause);"$'\n'"${v2_session_sql}"
+		fi
 	done
 	_sqlite_has_table "$db" part && part_sql="DELETE FROM part WHERE session_id IN ($in_clause);"
 	_sqlite_has_table "$db" todo && todo_sql="DELETE FROM todo WHERE session_id IN ($in_clause);"

@@ -746,6 +746,120 @@ PY
 	kill "$v2_srv_pid" 2>/dev/null || true
 fi
 
+# 12. OpenCode 2.6.4 native blob_ref_v2 schema (GH#43291): event expiry, archive,
+#     shared-blob preservation for active sessions, restore, segmented migration,
+#     prune, in-place upgrade of 2.4.6 archives, and fail-closed unknown tables.
+_seed_v2_264_active_db() {
+	local db="$1"
+	local old_ms="1700000000000"
+	_seed_v2_246_active_db "$db"
+	sqlite3 "$db" <<SQL
+CREATE TABLE blob_ref_v2 (
+  session_id text NOT NULL,
+  message_id text NOT NULL,
+  blob_id text NOT NULL,
+  seq integer NOT NULL,
+  CONSTRAINT blob_ref_v2_pk PRIMARY KEY(session_id, message_id, blob_id),
+  CONSTRAINT fk_blob_ref_v2_session_id_session_v2_id_fk FOREIGN KEY (session_id) REFERENCES session_v2(id) ON DELETE CASCADE,
+  CONSTRAINT fk_blob_ref_v2_blob_id_blob_v2_id_fk FOREIGN KEY (blob_id) REFERENCES blob_v2(id) ON DELETE CASCADE
+);
+CREATE INDEX blob_ref_v2_blob_idx ON blob_ref_v2 (blob_id);
+CREATE INDEX blob_ref_v2_session_seq_idx ON blob_ref_v2 (session_id, seq);
+-- Owned by ses_old_1, also referenced by active ses_fresh (must stay in active)
+INSERT INTO blob_v2 VALUES ('bv2_shared_active', 'ses_old_1', 'sha_b2_active', 'image/png', 12, 'shared.png', 10, 10, NULL, NULL, ${old_ms}, ${old_ms});
+-- Unowned (session_id IS NULL) blob shared across two archived months
+INSERT INTO blob_v2 VALUES ('bv2_null_shared', NULL, 'sha_b2_null', 'text/plain', 8, 'null.txt', NULL, NULL, NULL, NULL, ${old_ms}, ${old_ms});
+INSERT INTO blob_ref_v2 VALUES ('ses_old_1', 'm1', 'bv2_1', 1);
+INSERT INTO blob_ref_v2 VALUES ('ses_old_1', 'm1', 'bv2_shared_active', 2);
+INSERT INTO blob_ref_v2 VALUES ('ses_old_1', 'm1', 'bv2_null_shared', 3);
+INSERT INTO blob_ref_v2 VALUES ('ses_old_2', 'm3', 'bv2_null_shared', 1);
+INSERT INTO blob_ref_v2 VALUES ('ses_fresh', 'm4', 'bv2_shared_active', 1);
+SQL
+	return 0
+}
+
+_reset_v2_dbs
+_seed_v2_264_active_db "$ACTIVE_DB"
+
+# 12a. Event expiry accepts 2.6.4 blob_ref_v2 schema (no rc=3)
+out=$(_run_archive archive --worker-events-only --worker-event-expiry-minutes 60)
+if [[ "$(sqlite3 "$ACTIVE_DB" "SELECT GROUP_CONCAT(id, ',') FROM event;")" == "ev3" ]]; then
+	_pass "2.6.4 worker-events-only accepts native blob_ref_v2 schema"
+else
+	_fail "2.6.4 worker-events-only mismatch: out=$out"
+fi
+sqlite3 "$ACTIVE_DB" "INSERT INTO event VALUES ('ev1','ses_old_1',1,1700000000000,'session.updated','{\"payload\":\"old1\"}'),('ev2','ses_old_2',1,1704067200000,'session.updated','{\"payload\":\"old2\"}');"
+
+# 12b. Full archive copies blob_ref_v2 + referenced blob_v2 (including NULL session_id)
+#      and preserves active session's shared blob_v2 + blob_ref_v2
+out=$(_run_archive archive --retention-days 30)
+act_bv2=$(sqlite3 "$ACTIVE_DB" "SELECT GROUP_CONCAT(id, ',') FROM (SELECT id FROM blob_v2 ORDER BY id);")
+act_brv2=$(sqlite3 "$ACTIVE_DB" "SELECT session_id || ':' || blob_id || ':' || seq FROM blob_ref_v2 ORDER BY session_id, seq;")
+arch_bv2=$(sqlite3 "$ARCHIVE_DB" "SELECT GROUP_CONCAT(id, ',') FROM (SELECT id FROM blob_v2 ORDER BY id);")
+arch_brv2=$(sqlite3 "$ARCHIVE_DB" "SELECT GROUP_CONCAT(session_id || ':' || blob_id || ':' || seq, ',') FROM (SELECT session_id, blob_id, seq FROM blob_ref_v2 ORDER BY session_id, seq);")
+if [[ "$act_bv2" == "bv2_null_shared,bv2_shared_active" &&
+	"$act_brv2" == "ses_fresh:bv2_shared_active:1" &&
+	"$arch_bv2" == "bv2_1,bv2_null_shared,bv2_shared_active" &&
+	"$arch_brv2" == "ses_old_1:bv2_1:1,ses_old_1:bv2_shared_active:2,ses_old_1:bv2_null_shared:3,ses_old_2:bv2_null_shared:1" ]]; then
+	_pass "2.6.4 archive preserves blob_ref_v2 seq and protects active session shared blob_v2"
+else
+	_fail "2.6.4 archive mismatch: act_bv2=$act_bv2 act_brv2=$act_brv2 arch_bv2=$arch_bv2 arch_brv2=$arch_brv2 out=$out"
+fi
+
+# 12c. Restore returns ses_old_1 blob_ref_v2 + blob_v2 (keeping ses_old_2 archive refs intact)
+out=$(_run_archive restore --session ses_old_1)
+restored_brv2=$(sqlite3 "$ACTIVE_DB" "SELECT GROUP_CONCAT(session_id || ':' || blob_id || ':' || seq, ',') FROM (SELECT session_id, blob_id, seq FROM blob_ref_v2 WHERE session_id='ses_old_1' ORDER BY seq);")
+restored_bv2=$(sqlite3 "$ACTIVE_DB" "SELECT GROUP_CONCAT(id, ',') FROM (SELECT id FROM blob_v2 ORDER BY id);")
+arch_rem_brv2=$(sqlite3 "$ARCHIVE_DB" "SELECT session_id || ':' || blob_id || ':' || seq FROM blob_ref_v2;")
+arch_rem_bv2=$(sqlite3 "$ARCHIVE_DB" "SELECT GROUP_CONCAT(id, ',') FROM (SELECT id FROM blob_v2 ORDER BY id);")
+if [[ "$restored_brv2" == "ses_old_1:bv2_1:1,ses_old_1:bv2_shared_active:2,ses_old_1:bv2_null_shared:3" &&
+	"$restored_bv2" == "bv2_1,bv2_null_shared,bv2_shared_active" &&
+	"$arch_rem_brv2" == "ses_old_2:bv2_null_shared:1" &&
+	"$arch_rem_bv2" == *"bv2_null_shared"* ]]; then
+	_pass "2.6.4 restore preserves blob_ref_v2 seq, shared blob_v2, and remaining archive refs"
+else
+	_fail "2.6.4 restore mismatch: restored_brv2=$restored_brv2 restored_bv2=$restored_bv2 arch_rem_brv2=$arch_rem_brv2 arch_rem_bv2=$arch_rem_bv2 out=$out"
+fi
+
+# 12d. Re-archive + migrate-segments + seal preserves shared blob_v2 across monthly segments
+_run_archive archive --retention-days 30 >/dev/null
+out=$(_run_archive migrate-segments --apply)
+seg1="${SANDBOX}/opencode-archive-2023-11.db"
+seg2="${SANDBOX}/opencode-archive-2024-01.db"
+if [[ -f "$seg1" && -f "$seg2" &&
+	"$(sqlite3 -readonly "$seg1" "SELECT COUNT(*) FROM blob_ref_v2;")" == "3" &&
+	"$(sqlite3 -readonly "$seg2" "SELECT COUNT(*) FROM blob_ref_v2;")" == "1" &&
+	"$(sqlite3 -readonly "$seg1" "SELECT COUNT(*) FROM blob_v2 WHERE id='bv2_null_shared';")" == "1" &&
+	"$(sqlite3 -readonly "$seg2" "SELECT COUNT(*) FROM blob_v2 WHERE id='bv2_null_shared';")" == "1" ]]; then
+	_pass "2.6.4 migrate-segments preserves blob_ref_v2 and shared blob_v2 across monthly segments"
+else
+	_fail "2.6.4 migrate-segments mismatch: out=$out"
+fi
+
+# 12e. Prune deletes expired blob_ref_v2/unshared blob_v2 while protecting active shared blob_v2
+_reset_v2_dbs
+_seed_v2_264_active_db "$ACTIVE_DB"
+out=$(_run_archive prune --older-than-days 30 --apply)
+prune_bv2=$(sqlite3 "$ACTIVE_DB" "SELECT GROUP_CONCAT(id, ',') FROM (SELECT id FROM blob_v2 ORDER BY id);")
+prune_brv2=$(sqlite3 "$ACTIVE_DB" "SELECT session_id || ':' || blob_id || ':' || seq FROM blob_ref_v2;")
+if [[ "$prune_bv2" == "bv2_null_shared,bv2_shared_active" && "$prune_brv2" == "ses_fresh:bv2_shared_active:1" ]]; then
+	_pass "2.6.4 prune removes expired blob_ref_v2/unshared blob_v2 and keeps active shared blob_v2"
+else
+	_fail "2.6.4 prune mismatch: bv2=$prune_bv2 brv2=$prune_brv2 out=$out"
+fi
+
+# 12f. Unknown session_id table on 2.6.4 DB still fails closed (rc=3)
+sqlite3 "$ACTIVE_DB" "CREATE TABLE blob_ref_v3_unknown (session_id text NOT NULL, blob_id text NOT NULL);"
+set +e
+out=$(_run_archive archive --retention-days 30)
+rc=$?
+set -e
+if [[ "$rc" -eq 3 && "$out" == *"table=blob_ref_v3_unknown"* && "$out" == *"unknown-session-table"* ]]; then
+	_pass "2.6.4 archive still fails closed (rc=3) on genuinely unknown session_id table"
+else
+	_fail "2.6.4 unknown-table fail-closed mismatch: rc=$rc out=$out"
+fi
+
 printf '\nV2 archive tests: %d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]] || exit 1
 exit 0

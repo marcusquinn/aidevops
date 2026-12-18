@@ -14,12 +14,13 @@ OPENCODE_ARCHIVE_SCHEMA_MODE_REQUIRED="required"
 # 20260910120000_clear_v1_session_permission). instruction_blob, kv, worktree and
 # session_v2 have no session_id column and are never session-scoped.
 OPENCODE_ARCHIVE_INBOX_SESSION_TABLES="session_inbox session_pending instruction_entry instruction_state"
-# Session-scoped tables added in OpenCode 2.4.x V2 (migrations
-# 20261029002625_session_part through 20261206082423_codemode_repl_metadata).
-# Ordered after session_message / blob / codemode_repl_blob for FK-safe copies.
+# Session-scoped tables added in OpenCode 2.4.x–2.6.x V2 (migrations
+# 20261029002625_session_part through blob_ref_v2).
+# Ordered after session_message / blob / blob_v2 / codemode_repl_blob for
+# FK-safe copies (blob_ref_v2 references blob_v2(id)).
 # artifact and automation carry nullable session_id with project_id NOT NULL and
 # no FK to session_v2; they are project-owned and never archived with a session.
-OPENCODE_ARCHIVE_V2_SESSION_TABLES="session_part blob_ref blob_v2 codemode_repl_session codemode_repl_blob_ref job"
+OPENCODE_ARCHIVE_V2_SESSION_TABLES="session_part blob_ref blob_v2 blob_ref_v2 codemode_repl_session codemode_repl_blob_ref job"
 OPENCODE_ARCHIVE_V2_BLOB_TABLES="blob codemode_repl_blob"
 
 opencode_db_file_signature() {
@@ -264,6 +265,7 @@ opencode_archive_table_schema_supported() {
 	blob) supported="hash,mime,bytes,width,height,data,time_created" ;;
 	blob_ref) supported="session_id,message_id,hash,seq" ;;
 	blob_v2) supported="id,session_id,hash,mime,bytes,name,width,height,duration_ms,metadata,time_created,time_updated" ;;
+	blob_ref_v2) supported="session_id,message_id,blob_id,seq" ;;
 	codemode_repl_blob) supported="hash,bytes,data" ;;
 	codemode_repl_blob_ref) supported="session_id,hash" ;;
 	codemode_repl_session)
@@ -331,7 +333,7 @@ opencode_archive_schema_supported() {
 		# artifact and automation carry nullable session_id with project_id NOT NULL
 		# and no FK to session_v2; exempt them as project-scoped tables while
 		# validating every V2 session-owned table above.
-		known_session_tables_sql="${known_session_tables_sql},'session_part','blob_ref','blob_v2','codemode_repl_session','codemode_repl_blob_ref','job','artifact','automation'"
+		known_session_tables_sql="${known_session_tables_sql},'session_part','blob_ref','blob_v2','blob_ref_v2','codemode_repl_session','codemode_repl_blob_ref','job','artifact','automation'"
 	else
 		for table_name in project session message part todo session_share; do
 			opencode_archive_table_schema_supported "$db_path" "$table_name" "$schema_mode" || return 1

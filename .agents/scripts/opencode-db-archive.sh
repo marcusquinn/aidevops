@@ -1484,6 +1484,43 @@ _archive_run_batches() {
 	return 0
 }
 
+_archive_table_verify_guard_sql() {
+	local table_name="$1"
+	local row_filter="$2"
+	local comparisons=""
+	comparisons=$(sqlite3 "$ACTIVE_DB" "SELECT group_concat('a.' || quote(name) || ' IS s.' || quote(name), ' AND ') FROM pragma_table_info('${table_name}');") || return 1
+	printf 'INSERT INTO archive_copy_guard SELECT NOT EXISTS (SELECT 1 FROM %s s WHERE %s AND NOT EXISTS (SELECT 1 FROM archive.%s a WHERE %s));' \
+		"$table_name" "$row_filter" "$table_name" "$comparisons"
+	return 0
+}
+
+_archive_v2_blob_batch_sql() {
+	local in_clause="$1"
+	local v2_tables_csv="${v2_session_tables// /,}"
+	local blob_ref_filter="hash IN (SELECT DISTINCT hash FROM blob_ref WHERE session_id IN ($in_clause))"
+	local blob_ref_v2_filter="id IN (SELECT DISTINCT blob_id FROM blob_ref_v2 WHERE session_id IN ($in_clause))"
+	local repl_blob_ref_filter="hash IN (SELECT DISTINCT hash FROM codemode_repl_blob_ref WHERE session_id IN ($in_clause))"
+	local guard_sql=""
+	v2_blob_copy_sql=""
+	v2_blob_verify_sql=""
+	if ((has_blob_table)) && _archive_column_list_has "$v2_tables_csv" blob_ref; then
+		v2_blob_copy_sql="${v2_blob_copy_sql}$(_archive_copy_sql blob "$blob_ref_filter")"$'\n' || return 1
+		guard_sql=$(_archive_table_verify_guard_sql blob "$blob_ref_filter") || return 1
+		v2_blob_verify_sql="${v2_blob_verify_sql}${guard_sql}"
+	fi
+	if _archive_column_list_has "$v2_tables_csv" blob_v2 && _archive_column_list_has "$v2_tables_csv" blob_ref_v2; then
+		v2_blob_copy_sql="${v2_blob_copy_sql}$(_archive_copy_sql blob_v2 "$blob_ref_v2_filter")"$'\n' || return 1
+		guard_sql=$(_archive_table_verify_guard_sql blob_v2 "$blob_ref_v2_filter") || return 1
+		v2_blob_verify_sql="${v2_blob_verify_sql}${guard_sql}"
+	fi
+	if ((has_codemode_repl_blob_table)) && _archive_column_list_has "$v2_tables_csv" codemode_repl_blob_ref; then
+		v2_blob_copy_sql="${v2_blob_copy_sql}$(_archive_copy_sql codemode_repl_blob "$repl_blob_ref_filter")"$'\n' || return 1
+		guard_sql=$(_archive_table_verify_guard_sql codemode_repl_blob "$repl_blob_ref_filter") || return 1
+		v2_blob_verify_sql="${v2_blob_verify_sql}${guard_sql}"
+	fi
+	return 0
+}
+
 _archive_write_batch() {
 	local in_clause="$1"
 	local session_message_copy_sql="" session_message_delete_sql=""
@@ -1492,24 +1529,25 @@ _archive_write_batch() {
 	local event_sequence_copy_sql="" event_sequence_delete_sql=""
 	local event_copy_sql="" event_delete_sql=""
 	local inbox_copy_sql="" inbox_delete_sql="" inbox_table=""
-	local v2_blob_copy_sql="" v2_session_copy_sql="" v2_session_delete_sql="" v2_table=""
+	local v2_blob_copy_sql="" v2_blob_verify_sql="" v2_session_copy_sql="" v2_session_delete_sql="" v2_table=""
 	local session_row_filter="session_id IN ($in_clause)"
 	local aggregate_row_filter="aggregate_id IN ($in_clause)"
-	local blob_ref_filter="hash IN (SELECT DISTINCT hash FROM blob_ref WHERE session_id IN ($in_clause))"
-	local repl_blob_ref_filter="hash IN (SELECT DISTINCT hash FROM codemode_repl_blob_ref WHERE session_id IN ($in_clause))"
+	local has_blob_ref_v2_table=0
+	_archive_column_list_has "${v2_session_tables// /,}" blob_ref_v2 && has_blob_ref_v2_table=1
 	for inbox_table in $inbox_session_tables; do
 		inbox_copy_sql="${inbox_copy_sql}$(_archive_copy_sql "$inbox_table" "$session_row_filter")"$'\n' || return 1
 		inbox_delete_sql="${inbox_delete_sql}DELETE FROM ${inbox_table} WHERE session_id IN ($in_clause);"$'\n'
 	done
-	if ((has_blob_table)) && _archive_column_list_has "${v2_session_tables// /,}" blob_ref; then
-		v2_blob_copy_sql="${v2_blob_copy_sql}$(_archive_copy_sql blob "$blob_ref_filter")"$'\n' || return 1
-	fi
-	if ((has_codemode_repl_blob_table)) && _archive_column_list_has "${v2_session_tables// /,}" codemode_repl_blob_ref; then
-		v2_blob_copy_sql="${v2_blob_copy_sql}$(_archive_copy_sql codemode_repl_blob "$repl_blob_ref_filter")"$'\n' || return 1
-	fi
+	_archive_v2_blob_batch_sql "$in_clause" || return 1
 	for v2_table in $v2_session_tables; do
 		v2_session_copy_sql="${v2_session_copy_sql}$(_archive_copy_sql "$v2_table" "$session_row_filter")"$'\n' || return 1
-		v2_session_delete_sql="${v2_session_delete_sql}DELETE FROM ${v2_table} WHERE session_id IN ($in_clause);"$'\n'
+		# Prepend deletes so children (e.g. blob_ref_v2) are removed before parents
+		# (blob_v2), and keep any blob_v2 row still referenced by an unarchived session.
+		if [[ "$v2_table" == "blob_v2" ]] && ((has_blob_ref_v2_table)); then
+			v2_session_delete_sql="DELETE FROM blob_v2 WHERE session_id IN ($in_clause) AND NOT EXISTS (SELECT 1 FROM blob_ref_v2 r WHERE r.blob_id = blob_v2.id AND r.session_id NOT IN ($in_clause));"$'\n'"${v2_session_delete_sql}"
+		else
+			v2_session_delete_sql="DELETE FROM ${v2_table} WHERE session_id IN ($in_clause);"$'\n'"${v2_session_delete_sql}"
+		fi
 	done
 	if ((has_session_message_table)); then
 		session_message_copy_sql=$(_archive_copy_sql session_message "$session_row_filter") || return 1
@@ -1555,7 +1593,7 @@ _archive_write_batch() {
 	# attached DBs: first commit the archive alone, then verify the durable
 	# copy under a fresh write lock before deleting anything from active.
 	# An interruption between commits leaves safe, retryable duplicates.
-	local verify_sql table_name row_filter comparisons column
+	local verify_sql table_name row_filter comparisons column guard_sql
 	local session_columns_array=()
 	IFS=',' read -r -a session_columns_array <<<"$session_insert_columns"
 	comparisons=""
@@ -1565,21 +1603,13 @@ _archive_write_batch() {
 		[[ "$column" == "id" ]] || session_update_set="${session_update_set}${session_update_set:+, }\"${column}\" = excluded.\"${column}\""
 		comparisons="${comparisons}${comparisons:+ AND }a.\"${column}\" IS s.\"${column}\""
 	done
-	verify_sql="INSERT INTO archive_copy_guard SELECT NOT EXISTS (SELECT 1 FROM (SELECT ${session_select_columns} FROM ${SESSION_TABLE_NAME} WHERE id IN ($in_clause)) s WHERE NOT EXISTS (SELECT 1 FROM archive.${SESSION_TABLE_NAME} a WHERE a.id IS s.id AND $comparisons));"
-	if ((has_blob_table)) && _archive_column_list_has "${v2_session_tables// /,}" blob_ref; then
-		comparisons=$(sqlite3 "$ACTIVE_DB" "SELECT group_concat('a.' || quote(name) || ' IS s.' || quote(name), ' AND ') FROM pragma_table_info('blob');") || return 1
-		verify_sql="${verify_sql}INSERT INTO archive_copy_guard SELECT NOT EXISTS (SELECT 1 FROM blob s WHERE ${blob_ref_filter} AND NOT EXISTS (SELECT 1 FROM archive.blob a WHERE $comparisons));"
-	fi
-	if ((has_codemode_repl_blob_table)) && _archive_column_list_has "${v2_session_tables// /,}" codemode_repl_blob_ref; then
-		comparisons=$(sqlite3 "$ACTIVE_DB" "SELECT group_concat('a.' || quote(name) || ' IS s.' || quote(name), ' AND ') FROM pragma_table_info('codemode_repl_blob');") || return 1
-		verify_sql="${verify_sql}INSERT INTO archive_copy_guard SELECT NOT EXISTS (SELECT 1 FROM codemode_repl_blob s WHERE ${repl_blob_ref_filter} AND NOT EXISTS (SELECT 1 FROM archive.codemode_repl_blob a WHERE $comparisons));"
-	fi
+	verify_sql="INSERT INTO archive_copy_guard SELECT NOT EXISTS (SELECT 1 FROM (SELECT ${session_select_columns} FROM ${SESSION_TABLE_NAME} WHERE id IN ($in_clause)) s WHERE NOT EXISTS (SELECT 1 FROM archive.${SESSION_TABLE_NAME} a WHERE a.id IS s.id AND $comparisons));${v2_blob_verify_sql}"
 	for table_name in message part todo session_share session_message session_input session_context_epoch $inbox_session_tables $v2_session_tables event_sequence event; do
 		_sqlite_has_table "$ACTIVE_DB" "$table_name" || continue
 		row_filter="$session_row_filter"
 		case "$table_name" in event_sequence | event) row_filter="$aggregate_row_filter" ;; esac
-		comparisons=$(sqlite3 "$ACTIVE_DB" "SELECT group_concat('a.' || quote(name) || ' IS s.' || quote(name), ' AND ') FROM pragma_table_info('$table_name');") || return 1
-		verify_sql="${verify_sql}INSERT INTO archive_copy_guard SELECT NOT EXISTS (SELECT 1 FROM ${table_name} s WHERE ${row_filter} AND NOT EXISTS (SELECT 1 FROM archive.${table_name} a WHERE $comparisons));"
+		guard_sql=$(_archive_table_verify_guard_sql "$table_name" "$row_filter") || return 1
+		verify_sql="${verify_sql}${guard_sql}"
 	done
 	_archive_execute_batch
 	return $?
