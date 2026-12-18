@@ -15,6 +15,39 @@ if [[ -z "${SCRIPT_DIR:-}" ]]; then
 	SCRIPT_DIR="$(cd "$_prrts_locks_path" && pwd)"
 	unset _prrts_locks_path
 fi
+if ! declare -F _file_mtime_epoch >/dev/null 2>&1 && [[ -f "${SCRIPT_DIR}/portable-stat.sh" ]]; then
+	# shellcheck source=portable-stat.sh
+	# shellcheck disable=SC1091
+	source "${SCRIPT_DIR}/portable-stat.sh"
+fi
+
+_PRRTS_ACTIVE_LOCK_DIR=""
+
+_prrts_stage_deadline_reached() {
+	local deadline="${PULSE_STAGE_DEADLINE_EPOCH:-}"
+	[[ "$deadline" =~ ^[1-9][0-9]*$ ]] || return 1
+	local reserve="${AIDEVOPS_PR_REVIEW_THREAD_RESPONSE_CANDIDATE_RESERVE_SECONDS:-10}"
+	[[ "$reserve" =~ ^[0-9]+$ ]] || reserve=10
+	local now=""
+	now=$(date +%s)
+	[[ "$now" =~ ^[0-9]+$ ]] || return 1
+	[[ $((deadline - now)) -le "$reserve" ]]
+}
+
+_prrts_cleanup_active_lock() {
+	if [[ -n "${_PRRTS_ACTIVE_LOCK_DIR:-}" ]]; then
+		_prrts_remove_lock_dir "$_PRRTS_ACTIVE_LOCK_DIR"
+		_PRRTS_ACTIVE_LOCK_DIR=""
+	fi
+	return 0
+}
+
+_prrts_install_lock_cleanup_traps() {
+	trap '_prrts_cleanup_active_lock' EXIT
+	trap '_prrts_cleanup_active_lock; exit 143' TERM
+	trap '_prrts_cleanup_active_lock; exit 130' INT
+	return 0
+}
 
 _prrts_state_file() {
 	local repo_slug="$1"
@@ -148,7 +181,18 @@ _prrts_lock_is_stale() {
 	local current_argv_hash="" current_process_start=""
 	stale_after="$(_prrts_normalise_int "$PR_REVIEW_THREAD_RESPONSE_LOCK_STALE" "600" "60")"
 	metadata_file="${lock_dir}/metadata"
-	[[ -f "$metadata_file" ]] || return 1
+	if [[ ! -f "$metadata_file" ]]; then
+		# GH#43295: SIGKILL between mkdir and metadata mv leaves an empty lock dir.
+		# Reclaim once older than the creation grace instead of wedging forever.
+		local empty_grace="" lock_mtime=""
+		empty_grace="$(_prrts_normalise_int "${PR_REVIEW_THREAD_RESPONSE_EMPTY_LOCK_STALE:-60}" "60" "1")"
+		if declare -F _file_mtime_epoch >/dev/null 2>&1; then
+			lock_mtime=$(_file_mtime_epoch "$lock_dir" 2>/dev/null || true)
+		fi
+		[[ "$lock_mtime" =~ ^[0-9]+$ ]] || return 1
+		[[ $((now_epoch - lock_mtime)) -ge "$empty_grace" ]]
+		return $?
+	fi
 	while IFS='=' read -r key value; do
 		case "$key" in
 		pid) owner_pid="$value" ;;
@@ -191,6 +235,7 @@ _prrts_lock_is_stale() {
 _prrts_remove_lock_dir() {
 	local lock_dir="$1"
 	[[ -n "$lock_dir" && "$lock_dir" == "${STATE_DIR}/"* && -d "$lock_dir" ]] || return 0
+	[[ "${_PRRTS_ACTIVE_LOCK_DIR:-}" == "$lock_dir" ]] && _PRRTS_ACTIVE_LOCK_DIR=""
 	rm -rf "$lock_dir"
 	return 0
 }
@@ -393,6 +438,7 @@ _prrts_acquire_dispatch_lock() {
 	lock_path="$(_prrts_lock_dir "$repo_slug" "$pr_number")"
 	now_epoch="$(date +%s)"
 	if mkdir "$lock_path" 2>/dev/null; then
+		_PRRTS_ACTIVE_LOCK_DIR="$lock_path"
 		_prrts_write_lock_metadata "$lock_path" "$now_epoch"
 		printf -v "$lock_var" '%s' "$lock_path"
 		return 0
@@ -403,6 +449,7 @@ _prrts_acquire_dispatch_lock() {
 		if mv "$lock_path" "$stale_rename"; then
 			_prrts_remove_lock_dir "$stale_rename"
 			if mkdir "$lock_path" 2>/dev/null; then
+				_PRRTS_ACTIVE_LOCK_DIR="$lock_path"
 				_prrts_write_lock_metadata "$lock_path" "$now_epoch"
 				printf -v "$lock_var" '%s' "$lock_path"
 				return 0

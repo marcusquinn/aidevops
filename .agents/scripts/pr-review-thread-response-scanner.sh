@@ -787,7 +787,7 @@ _prrts_scan_repo_to_files() {
 	local pr_rows="" pr_row="" summary="" rc=0
 	local pr_number="" title="" is_draft="" labels="" head_ref="" head_oid="" author=""
 	local thread_count="" fingerprint="" preview=""
-	local checked_count=0 fetch_error_count=0 graphql_exhausted_count=0
+	local checked_count=0 fetch_error_count=0 graphql_exhausted_count=0 deadline_yielded=0
 
 	pr_rows="$(_prrts_list_open_prs "$repo_slug")" || {
 		_prrts_log "scan: failed to list open PRs for ${repo_slug}"
@@ -796,6 +796,7 @@ _prrts_scan_repo_to_files() {
 			printf 'fetch_errors=%s\n' "0"
 			printf 'graphql_exhausted=%s\n' "0"
 			printf 'list_failed=%s\n' "1"
+			printf 'deadline_yielded=%s\n' "0"
 		} >"$status_file"
 		return 0
 	}
@@ -804,6 +805,11 @@ _prrts_scan_repo_to_files() {
 		IFS="$PRRTS_TSV_FIELD_SEPARATOR" read -r pr_number title is_draft labels head_ref head_oid author \
 			<<<"${pr_row//$'\t'/$PRRTS_TSV_FIELD_SEPARATOR}"
 		[[ -n "$pr_number" ]] || continue
+		if declare -F _prrts_stage_deadline_reached >/dev/null 2>&1 && _prrts_stage_deadline_reached; then
+			_prrts_log "scan: ${repo_slug} yielding before PR #${pr_number} (stage deadline reserve)"
+			deadline_yielded=1
+			break
+		fi
 		if [[ "$is_draft" == "$PRRTS_BOOL_TRUE" ]]; then
 			_prrts_log "scan: ${repo_slug}#${pr_number} skipped — draft PR"
 			continue
@@ -847,6 +853,7 @@ _prrts_scan_repo_to_files() {
 		printf 'fetch_errors=%s\n' "$fetch_error_count"
 		printf 'graphql_exhausted=%s\n' "$graphql_exhausted_count"
 		printf 'list_failed=%s\n' "0"
+		printf 'deadline_yielded=%s\n' "$deadline_yielded"
 	} >"$status_file"
 	return 0
 }
@@ -1813,9 +1820,10 @@ _prrts_dispatch_repo() {
 	local dry_run="$3"
 	local candidates="" candidate_row="" candidates_file="" status_file="" now_epoch="" max_per_repo="" dispatched=0
 	local pr_number="" thread_count="" fingerprint="" title="" head_ref="" head_oid="" author="" preview=""
-	local checked_count=0 fetch_error_count=0 graphql_exhausted_count=0 list_failed=0
+	local checked_count=0 fetch_error_count=0 graphql_exhausted_count=0 list_failed=0 deadline_yielded=0
 	local status_key="" status_value=""
-	local cursor="" last_considered=""
+	local cursor="" last_considered="" yielded=0
+	_prrts_install_lock_cleanup_traps
 
 	if [[ -z "$repo_path" || ! -d "${repo_path/#\~/$HOME}" ]]; then
 		_prrts_log "dispatch: ${repo_slug} skipped — repo path missing or not a directory (${repo_path})"
@@ -1834,11 +1842,16 @@ _prrts_dispatch_repo() {
 		fetch_errors) fetch_error_count="$status_value" ;;
 		graphql_exhausted) graphql_exhausted_count="$status_value" ;;
 		list_failed) list_failed="$status_value" ;;
+		deadline_yielded) deadline_yielded="$status_value" ;;
 		esac
 	done <"$status_file"
 	candidates="$(cat "$candidates_file")"
 	rm -f "$candidates_file" "$status_file"
 	[[ -n "$candidates" ]] || {
+		if [[ "$deadline_yielded" -eq 1 ]]; then
+			_prrts_log "dispatch: ${repo_slug} yielding, dispatched=0, dry_run=${dry_run}"
+			return 0
+		fi
 		if [[ "$graphql_exhausted_count" =~ ^[0-9]+$ && "$graphql_exhausted_count" -gt 0 ]]; then
 			_prrts_log "dispatch: ${repo_slug} skipped — GraphQL budget exhausted (${graphql_exhausted_count} PRs uncheckable)"
 			return 0
@@ -1866,9 +1879,17 @@ _prrts_dispatch_repo() {
 		IFS="$PRRTS_TSV_FIELD_SEPARATOR" read -r pr_number thread_count fingerprint title head_ref head_oid author preview \
 			<<<"${candidate_row//$'\t'/$PRRTS_TSV_FIELD_SEPARATOR}"
 		[[ -n "$pr_number" ]] || continue
+		if _prrts_stage_deadline_reached; then
+			_prrts_log "dispatch: ${repo_slug} yielding before PR #${pr_number} (stage deadline reserve)"
+			yielded=1
+			break
+		fi
 		last_considered="$pr_number"
 		if _prrts_dispatch_guarded "$repo_slug" "$repo_path" "$pr_number" "$title" "$thread_count" "$fingerprint" "$preview" "$now_epoch" "$dry_run" "dispatch" "$head_ref" "$head_oid" "$author"; then
 			dispatched=$((dispatched + 1))
+		fi
+		if [[ "$dry_run" != "$PRRTS_BOOL_TRUE" ]]; then
+			_prrts_write_cursor "$repo_slug" "$pr_number"
 		fi
 		[[ "$dispatched" -lt "$max_per_repo" ]] || break
 	done <<<"$candidates"
@@ -1876,11 +1897,14 @@ _prrts_dispatch_repo() {
 		if [[ "$dry_run" == "$PRRTS_BOOL_TRUE" ]]; then
 			_prrts_log "dry-run: would update ${repo_slug} dispatch cursor to PR #${last_considered}"
 		else
-			_prrts_write_cursor "$repo_slug" "$last_considered"
 			_prrts_log "dispatch: ${repo_slug} updated cursor to PR #${last_considered}"
 		fi
 	fi
-	_prrts_log "dispatch: ${repo_slug} completed, dispatched=${dispatched}, dry_run=${dry_run}"
+	if [[ "$yielded" -eq 1 ]]; then
+		_prrts_log "dispatch: ${repo_slug} yielding, dispatched=${dispatched}, dry_run=${dry_run}"
+	else
+		_prrts_log "dispatch: ${repo_slug} completed, dispatched=${dispatched}, dry_run=${dry_run}"
+	fi
 	return 0
 }
 
@@ -1901,6 +1925,7 @@ _prrts_dispatch_pr() {
 	preview=""
 	dispatch_rc=0
 	scan_rc=0
+	_prrts_install_lock_cleanup_traps
 
 	if [[ -z "$repo_path" || ! -d "${repo_path/#\~/$HOME}" || ! "$pr_number" =~ ^[0-9]+$ ]]; then
 		_prrts_log "dispatch-pr: ${repo_slug}#${pr_number} skipped — repo path missing/invalid or PR number invalid (${repo_path})"

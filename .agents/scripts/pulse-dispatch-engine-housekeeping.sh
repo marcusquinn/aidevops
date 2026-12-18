@@ -762,8 +762,10 @@ _pulse_run_post_dispatch_housekeeping_stages() {
 	# 6-28s before the first cursor write, so the cheap slice killed every run.
 	_pulse_run_resumable_housekeeping_stage "post_merge_scanner" "$state_file" \
 		_pulse_run_optional_stage_with_timeout "post_merge_scanner" "$heavy_timeout" _run_post_merge_review_scanner || incomplete=1
+	# GH#43295: GraphQL PR/thread scans plus worktree setup and worker launch
+	# outlive the 12s cheap slice, which SIGKILLed runs before cursor/lock finish.
 	_pulse_run_resumable_housekeeping_stage "pr_review_thread_response" "$state_file" \
-		_pulse_run_optional_stage_with_timeout "pr_review_thread_response" "$stage_timeout" _run_pr_review_thread_response_scanner || incomplete=1
+		_pulse_run_optional_stage_with_timeout "pr_review_thread_response" "$heavy_timeout" _run_pr_review_thread_response_scanner || incomplete=1
 	_pulse_run_resumable_housekeeping_stage "auto_decomposer_scanner" "$state_file" \
 		_pulse_run_optional_stage_with_timeout "auto_decomposer_scanner" "$heavy_timeout" _run_auto_decomposer_scanner || incomplete=1
 	_pulse_run_resumable_housekeeping_stage "dedup_cleanup" "$state_file" \
