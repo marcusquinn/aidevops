@@ -133,6 +133,30 @@ else
 fi
 rm -rf "${bundles_root}/.leases/.lock.d"
 
+if command -v node >/dev/null; then
+	js_bundles="${TEST_ROOT}/js-bundles"
+	for b in b1 b2 b3 b4; do mkdir -p "${js_bundles}/${b}/agents"; done
+	# shellcheck disable=SC2016  # JS template literals, not shell expansion
+	js_out=$(AIDEVOPS_RUNTIME_BUNDLES_DIR="$js_bundles" LEASE_MJS="${REPO_ROOT}/.agents/plugins/opencode-aidevops/runtime-bundle-lease.mjs" JS_BUNDLES="$js_bundles" node --input-type=module -e '
+const { leasePluginBundle, retainPluginBundle, releasePluginBundle } = await import(process.env.LEASE_MJS);
+import { existsSync } from "node:fs";
+const root = process.env.JS_BUNDLES;
+const has = (b) => existsSync(`${root}/.leases/${b}/${process.pid}`);
+const held = retainPluginBundle(`${root}/b1/agents`);
+leasePluginBundle(`${root}/b2/agents`);
+const midOk = has("b1") && has("b2");
+releasePluginBundle(held);
+leasePluginBundle(`${root}/b3/agents`);
+leasePluginBundle(`${root}/b4/agents`);
+console.log(midOk && !has("b1") && !has("b2") && !has("b3") && has("b4") ? "ok" : "bad");
+' 2>&1)
+	if [[ "$js_out" == "ok" ]]; then
+		pass "plugin releases superseded bundle leases once unreferenced"
+	else
+		fail "plugin releases superseded bundle leases once unreferenced" "$js_out"
+	fi
+fi
+
 printf '\nTests run: %s failed: %s\n' "$TESTS_RUN" "$TESTS_FAILED"
 [[ "$TESTS_FAILED" -eq 0 ]] || exit 1
 exit 0
