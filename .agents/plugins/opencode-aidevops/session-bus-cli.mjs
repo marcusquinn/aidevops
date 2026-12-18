@@ -17,6 +17,7 @@ import { notifyReleaseCommand, watchReleaseCommand } from "./session-bus-cli-rel
 import { watchesCommand, watchIssueCommand } from "./session-bus-cli-watch.mjs";
 import { DEFAULT_SERVER } from "./session-bus-launch.mjs";
 import { watchInboxCommand } from "./session-bus-cli-inbox-watch.mjs";
+import { readCommand } from "./session-bus-cli-read.mjs";
 import { bindCommand, bindingsCommand, launchSessionCommand, unbindCommand } from "./session-bus-cli-bindings.mjs";
 import {
   inboxCommand,
@@ -43,6 +44,7 @@ const USAGE = `Usage: aidevops sessions <command> [options]
   ask <target> <text…> [--wait <s>]  Question; may wake an idle session (never a worker). --wait 1-120 prints the reply (exit 0) or exits 2 on timeout
   reply <msg-id> <text…>             Answer an ask this session received (from an OpenCode session's shell)
   inbox [<session-id>] [--json]      Recent traffic for a session (read-only; default: this session)
+  read <msg-id> [<session-id>] [--json]  Full text of one message from inbox or sent history (read-only)
   watch-inbox [<session-id>] [--once] [--timeout <s>] [--json]
                                      Wait until a wake-eligible ask/reply arrives, then exit 0 (for reactive background-task wakeups)
   outbox <app> [--json] [--ack <id>] Replies for a sender with no session (cli or a chat gateway)
@@ -127,6 +129,7 @@ const COMMANDS = {
   ask: (context) => sendCommand(context, "ask"),
   reply: replyCommand,
   inbox: inboxCommand,
+  read: readCommand,
   "watch-inbox": watchInboxCommand,
   outbox: outboxCommand,
   prune: pruneCommand,

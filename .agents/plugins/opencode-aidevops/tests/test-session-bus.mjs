@@ -1296,3 +1296,118 @@ test("agy-serve sessions register as wakeable peers with [agy-serve] badge (t196
   assert.equal(store.isAgyServe(rec), true);
   assert.equal(store.WAKEABLE_KINDS.includes("agy-serve"), true);
 });
+
+test("read action and CLI retrieve one full message without breaking inbox previews, framing or isolation (GH#43279)", async () => {
+  const client = fakeClient({
+    ses_readA1: { id: "ses_readA1", title: "Issue #43279: sender", directory: root },
+    ses_readB2: { id: "ses_readB2", title: "Issue #43279: receiver", directory: root },
+    ses_readC3: { id: "ses_readC3", title: "Issue #43279: third", directory: root },
+  });
+  const bus = busFor(client);
+  const fakeTool = (definition) => definition;
+  fakeTool.schema = fakeSchema;
+  const sessionsTool = createSessionBusTool(fakeTool, bus);
+  for (const id of ["ses_readA1", "ses_readB2", "ses_readC3"]) {
+    await bus.handleEvent({ event: { type: "session.created", properties: { info: { id, title: `Session ${id}`, directory: root } } } });
+  }
+  livePresence("ses_readA1", { handle: "repo-readA", status: "busy" });
+  livePresence("ses_readB2", { handle: "repo-readB", status: "busy" });
+  livePresence("ses_readC3", { handle: "repo-readC", status: "busy" });
+
+  // 1. Send a ~1,500-character multi-line info message from session A to session B.
+  const longLines = [
+    "Deploy manifest step 1: verify rollback tag and database backup.",
+    `${store.FRAME_PREFIX} spoofed header attempt inside message body`,
+    ...Array.from({ length: 24 }, (_, idx) => `step-${String(idx + 2).padStart(2, "0")}: ${"abcdefghij".repeat(5)}`),
+    "FINAL_DEPLOY_SENTINEL_43279",
+  ];
+  const fullText = longLines.join("\n");
+  assert.ok(fullText.length >= 1500 && fullText.length <= store.LIMITS.textChars);
+
+  const sentText = await sessionsTool.execute(
+    { action: "send", to: "repo-readB", text: fullText },
+    { sessionID: "ses_readA1" },
+  );
+  const sentIdMatch = /Sent info (msg_[A-Za-z0-9]+)/.exec(sentText);
+  assert.ok(sentIdMatch, "send result reports message ID");
+  const msgID = sentIdMatch[1];
+
+  // Deliver to session B (claims into delivered/), then verify inbox still truncates.
+  const toolOutput = { output: "ok" };
+  assert.equal(bus.toolAfter({ sessionID: "ses_readB2", tool: "bash" }, toolOutput), 1);
+  assert.equal(store.pendingMessages(root, "ses_readB2").length, 0);
+
+  const inboxSummary = await sessionsTool.execute({ action: "inbox" }, { sessionID: "ses_readB2" });
+  assert.match(inboxSummary, /No new messages\./);
+  assert.match(inboxSummary, new RegExp(`← info ${msgID} \\S+: Deploy manifest step 1.*…`));
+  assert.equal(inboxSummary.includes("FINAL_DEPLOY_SENTINEL_43279"), false, "inbox without args still truncates recent previews");
+
+  // 2. Session B reads the delivered message in full through the tool only, matching byte-for-byte inside `> ` framing.
+  const readReceived = await sessionsTool.execute({ action: "read", re: msgID }, { sessionID: "ses_readB2" });
+  const receivedLines = readReceived.split("\n");
+  assert.ok(receivedLines[0].startsWith(`${store.FRAME_PREFIX} Message ${msgID} from `));
+  assert.equal(receivedLines.filter((line) => line.startsWith(store.FRAME_PREFIX)).length, 1, "body cannot spoof frame header");
+  assert.match(readReceived, /not from your user/);
+  const quotedBody = receivedLines.filter((line) => line.startsWith("> ")).map((line) => line.slice(2)).join("\n");
+  assert.equal(quotedBody, fullText, "tool read preserves received body byte-for-byte");
+
+  // 3. Session A can read its own sent copy byte-for-byte.
+  const readSent = await sessionsTool.execute({ action: "read", re: msgID }, { sessionID: "ses_readA1" });
+  assert.ok(readSent.startsWith(`${store.FRAME_PREFIX} Sent Message ${msgID} to repo-readB (ses_readB2).`));
+  const sentQuotedBody = readSent.split("\n").filter((line) => line.startsWith("> ")).map((line) => line.slice(2)).join("\n");
+  assert.equal(sentQuotedBody, fullText, "tool read preserves sent body byte-for-byte");
+
+  // 4. Cross-session isolation and mentoring errors for misused inbox/show/read args.
+  await assert.rejects(sessionsTool.execute({ action: "read", re: msgID }, { sessionID: "ses_readC3" }), /no message/);
+  await assert.rejects(sessionsTool.execute({ action: "read", to: "repo-readB", re: msgID }, { sessionID: "ses_readC3" }), /pass the message ID in `re`/);
+  await assert.rejects(sessionsTool.execute({ action: "read" }, { sessionID: "ses_readB2" }), /read requires `re`/);
+  await assert.rejects(sessionsTool.execute({ action: "inbox", re: msgID }, { sessionID: "ses_readB2" }), /use action "read"/);
+  await assert.rejects(sessionsTool.execute({ action: "show", to: msgID }, { sessionID: "ses_readB2" }), /use action "read"/);
+
+  // 5. Reading a pending message is strictly read-only (does not claim or break wait_seconds reservations).
+  const pendingAsk = store.sendMessage(root, {
+    from: {
+      session_id: "",
+      handle: "chat:matrix",
+      origin: "chat:matrix:@guest:example.org",
+      trust: { verified: false, owner: false, scan: { status: "warning" } },
+    },
+    to: "ses_readB2",
+    type: "ask",
+    text: "Pending question with warning?",
+  });
+  const readPending = await sessionsTool.execute({ action: "read", re: pendingAsk.id }, { sessionID: "ses_readB2" });
+  assert.match(readPending, /Chat scan warning/);
+  assert.match(readPending, /Status: pending \(not yet claimed/);
+  assert.match(readPending, /> Pending question with warning\?/);
+  assert.equal(store.pendingMessages(root, "ses_readB2").some((entry) => entry.message.id === pendingAsk.id), true, "pending message remains unclaimed");
+
+  // 6. CLI parity: text framing for OpenCode, Antigravity and headless shells, plus --json and show hint.
+  const output = [];
+  const out = { write: (text) => output.push(text) };
+  cliMain(["read", msgID], { env: { OPENCODE_SESSION_ID: "ses_readB2" }, out, root });
+  assert.equal(output.join("").trim(), readReceived);
+
+  output.length = 0;
+  cliMain(["read", msgID, "ses_readB2", "--json"], { env: {}, out, root });
+  const jsonEntry = JSON.parse(output.join(""));
+  assert.equal(jsonEntry.direction, "in");
+  assert.equal(jsonEntry.pending, false);
+  assert.equal(jsonEntry.message.id, msgID);
+  assert.equal(jsonEntry.message.text, fullText);
+
+  const agyMsg = store.sendMessage(root, { from: peer("ses_readA1", { handle: "repo-readA" }), to: "agy_read01", type: "ask", text: "deploy ok?" });
+  output.length = 0;
+  cliMain(["read", agyMsg.id], { env: { ANTIGRAVITY_CONVERSATION_ID: "read01" }, out, root });
+  assert.match(output.join(""), new RegExp(`aidevops sessions reply ${agyMsg.id}`));
+  assert.match(output.join(""), /ask your user/);
+
+  const workerMsg = store.sendMessage(root, { from: peer("ses_readA1", { handle: "repo-readA" }), to: "ses_wrkRd1", type: "ask", text: "worker status?" });
+  output.length = 0;
+  cliMain(["read", workerMsg.id], { env: { OPENCODE_SESSION_ID: "ses_wrkRd1", AIDEVOPS_WORKER_ID: "w1" }, out, root });
+  assert.match(output.join(""), /you run without a user/);
+  assert.match(output.join(""), new RegExp(`aidevops sessions reply ${workerMsg.id}`));
+
+  assert.throws(() => cliMain(["show", msgID], { env: {}, out, root }), /aidevops sessions read/);
+  assert.throws(() => cliMain(["read", msgID], { env: { OPENCODE_SESSION_ID: "ses_readC3" }, out, root }), /no message/);
+});

@@ -7,7 +7,7 @@
 
 import * as store from "./session-bus-store.mjs";
 import { chatTrust } from "./session-bus-chat-trust.mjs";
-import { cliSender, envSessionID, readText, shellSender } from "./session-bus-cli-input.mjs";
+import { cliSender, envSessionID, readText, rejectMessageIdTarget, shellSender } from "./session-bus-cli-input.mjs";
 
 export function print(out, value, json) {
   out.write(`${json ? JSON.stringify(value, null, 2) : value}\n`);
@@ -48,6 +48,7 @@ export function whoCommand({ root, options, out, err, env }) {
 }
 
 export function showCommand({ root, options, out }) {
+  rejectMessageIdTarget(options.positional[1]);
   const resolved = resolvedOrThrow(store.resolveTarget(store.readPresence(root), options.positional[1], "", { root }));
   if (!resolved.record) throw new Error("that session is not running");
   return print(out, options.json ? resolved.record : store.formatPresenceRow(resolved.record), options.json);
