@@ -586,6 +586,13 @@ _derive_worker_failure_evidence_special() {
 		printf '%s\t%s' "$result_label" "inspect_prelaunch_guard_and_runtime_profile"
 		return 0
 	fi
+	# GH#43258: an unanswerable permission/input prompt repeats on every
+	# retry; it needs a run-profile grant or a prompt that avoids the tool.
+	if [[ "$failure_reason" == "local_error" &&
+		"${_run_runtime_error_type:-}" == "runtime_input_request_cancelled" ]]; then
+		printf '%s\t%s' "runtime_input_request_cancelled" "grant_tool_permission_or_adjust_prompt"
+		return 0
+	fi
 	return 1
 }
 
@@ -662,12 +669,7 @@ _derive_worker_failure_evidence() {
 		next_action="none"
 		;;
 	*)
-		# GH#43258: an unanswerable permission/input prompt repeats on every
-		# retry; it needs a run-profile grant or a prompt that avoids the tool.
-		if [[ "${_run_runtime_error_type:-}" == "runtime_input_request_cancelled" ]]; then
-			launch_failure_cause="runtime_input_request_cancelled"
-			next_action="grant_tool_permission_or_adjust_prompt"
-		elif [[ "${exit_code:-}" == "124" ]]; then
+		if [[ "${exit_code:-}" == "124" ]]; then
 			launch_failure_cause="watchdog_timeout"
 			next_action="inspect_watchdog_and_runtime_logs"
 		elif [[ "${exit_code:-}" == "137" || "${exit_code:-}" == "143" ]]; then
