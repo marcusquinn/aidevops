@@ -1519,6 +1519,90 @@ _gh_create_pr_prepare_title() {
 		return 1
 	fi
 	_full_loop_prepare_create_title pr ${_GH_WRAPPER_BODY_FILE_ARGS[@]+"${_GH_WRAPPER_BODY_FILE_ARGS[@]}"} || return 1
+	if command -v _gh_create_pr_validate_linked_issues >/dev/null 2>&1 &&
+		! _gh_create_pr_validate_linked_issues ${_FULL_LOOP_CREATE_ARGS[@]+"${_FULL_LOOP_CREATE_ARGS[@]}"}; then
+		return 1
+	fi
+	return 0
+}
+
+#######################################
+# GH#43264: refuse a PR body that links (For/Ref/Resolves/Closes/Fixes #N) a
+# number that is a pull request or does not exist in the PR's target repo.
+# Includes implicit worker targets from GH_REPO or the checkout.
+# Fails closed: lookup errors (rate limit, transport) also return 1 so the
+# worker retries rather than creating a PR with an unverified link.
+# Args: PR create argv
+# Returns: 0=ok, 1=bogus or unverifiable link (message on stderr)
+#######################################
+_gh_create_pr_validate_linked_issues() {
+	local repo="" body="" body_file="" prev="" arg=""
+	[[ -n "${WORKER_REPO_SLUG:-}" ]] || return 0
+	for arg in "$@"; do
+		case "$prev" in
+		--repo | -R) repo="$arg" ;;
+		--body | -b) body="$arg" ;;
+		--body-file | -F) body_file="$arg" ;;
+		esac
+		case "$arg" in
+		--repo=*) repo="${arg#--repo=}" ;;
+		--body=*) body="${arg#--body=}" ;;
+		--body-file=*) body_file="${arg#--body-file=}" ;;
+		-R?*) repo="${arg#-R}" ;;
+		-b?*) body="${arg#-b}" ;;
+		-F?*) body_file="${arg#-F}" ;;
+		esac
+		prev="$arg"
+	done
+	if [[ -z "$repo" ]]; then
+		# The write prologue rejects unresolved or ambiguous targets.
+		repo=$(_gh_target_repo_default) || return 0
+	elif command -v _gh_target_normalize_repo >/dev/null 2>&1; then
+		repo=$(_gh_target_normalize_repo "$repo") || return 0
+	fi
+	# Only worker sessions opening a PR outside their assigned repo (GH#43264).
+	if command -v _gh_target_same_repo >/dev/null 2>&1; then
+		! _gh_target_same_repo "$repo" "$WORKER_REPO_SLUG" || return 0
+	else
+		[[ "$repo" != "$WORKER_REPO_SLUG" ]] || return 0
+	fi
+	if [[ -z "$body" && -n "$body_file" && "$body_file" != "-" && -f "$body_file" ]]; then
+		body=$(<"$body_file")
+	fi
+	[[ -n "$body" ]] || return 0
+	local num="" info="" is_pr="" state=""
+	# shellcheck disable=SC2016 # backticks are literal markdown code delimiters
+	while IFS= read -r num; do
+		[[ -n "$num" ]] || continue
+		info=$(gh api "repos/${repo}/issues/${num}" --jq '[(if .pull_request then "pr" else "issue" end), .state] | @tsv' 2>&1) || {
+			if [[ "$info" == *"Not Found"* || "$info" == *"404"* ]]; then
+				printf '[aidevops][gh-wrapper][ERROR] PR body links #%s which does not exist in %s; create a tracking issue there first and use Resolves #<local>\n' "$num" "$repo" >&2
+				return 1
+			fi
+			# Fail closed: an unverified link (rate limit, transport) must not bypass the check.
+			printf '[aidevops][gh-wrapper][ERROR] could not verify PR body link #%s in %s (%s); retry\n' "$num" "$repo" "${info:0:200}" >&2
+			return 1
+		}
+		is_pr="${info%%$'\t'*}"
+		state="${info##*$'\t'}"
+		if [[ "$is_pr" == "pr" || "$state" != "open" ]]; then
+			printf '[aidevops][gh-wrapper][ERROR] PR body links #%s in %s, which is a pull request or not an open issue; create a tracking issue in %s and use Resolves #<local>\n' "$num" "$repo" "$repo" >&2
+			return 1
+		fi
+	done < <(printf '%s\n' "$body" | awk '
+		{
+			line = $0
+			if (match(line, /^[[:space:]]*(`{3,}|~{3,})/)) {
+				m = substr(line, RSTART, RLENGTH); gsub(/^[[:space:]]+/, "", m)
+				c = substr(m, 1, 1); n = length(m)
+				if (!f) { f = 1; fc = c; fn = n; next }
+				rest = substr(line, RSTART + RLENGTH)
+				if (c == fc && n >= fn && rest ~ /^[[:space:]]*$/) { f = 0; next }
+			}
+			if (!f) print line
+		}' | sed -E 's/`[^`]*`//g' |
+		{ grep -oiE '\b(for|refs?|resolves?|resolved|closes?|closed|fix|fixes|fixed)(:[[:space:]]*|[[:space:]]+)#[0-9]+' || true; } |
+		grep -oE '[0-9]+$' | sort -u)
 	return 0
 }
 
