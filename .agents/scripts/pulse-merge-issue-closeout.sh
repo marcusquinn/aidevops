@@ -132,6 +132,43 @@ _pm_unmet_acceptance_criteria() {
 }
 
 #######################################
+# Verify whether a comment author holds repository write authority.
+#
+# #aidevops:trust-boundary — trust OWNER/MEMBER/COLLABORATOR directly. Under
+# GitHub App installation tokens, private-organization members report
+# author_association=CONTRIBUTOR (GH#24958); verify write/maintain/admin
+# permission via _is_collaborator_author (or collaborators/<author>/permission)
+# and fail closed for external contributors or lookup errors.
+#
+# Args: $1=author_association, $2=author login, $3=repo slug (optional)
+# Returns: 0=trusted write collaborator, 1=untrusted or unverifiable
+#######################################
+_pm_comment_author_trusted() {
+	local assoc="$1" author="$2" repo_slug="${3:-}"
+	case "$assoc" in
+	OWNER | MEMBER | COLLABORATOR) return 0 ;;
+	esac
+	[[ -n "$author" && -n "$repo_slug" ]] || return 1
+	[[ "$author" =~ ^[A-Za-z0-9-]+$ ]] || return 1
+	if declare -F _is_collaborator_author >/dev/null 2>&1; then
+		if _is_collaborator_author "$author" "$repo_slug"; then
+			return 0
+		fi
+		return 1
+	fi
+	local perm=""
+	if declare -F _gh_with_timeout >/dev/null 2>&1; then
+		perm=$(_gh_with_timeout read gh api "repos/${repo_slug}/collaborators/${author}/permission" --jq '.permission' 2>/dev/null) || return 1
+	else
+		perm=$(gh api "repos/${repo_slug}/collaborators/${author}/permission" --jq '.permission' 2>/dev/null) || return 1
+	fi
+	case "$perm" in
+	admin | maintain | write) return 0 ;;
+	esac
+	return 1
+}
+
+#######################################
 # Detect a trusted worker completion declaration for a merged For/Ref PR.
 #
 # A worker can finish a phase completely yet open its PR with non-closing
@@ -141,27 +178,34 @@ _pm_unmet_acceptance_criteria() {
 # An explicit non-"none" `Unfinished rows:` ledger entry in the merge summary
 # or the comment vetoes the declaration.
 #
-# Args: $1=pr_number, $2=comments JSON array, $3=merge_summary
+# Args: $1=pr_number, $2=comments JSON array, $3=merge_summary, $4=repo_slug (optional)
 # Returns: 0=completion declared, 1=otherwise
 #######################################
 _pm_worker_declared_completion() {
 	local pr_number="$1"
 	local comments_json="$2"
 	local merge_summary="${3:-}"
-	local hits=""
+	local repo_slug="${4:-}"
 	local unfinished_re='unfinished rows:[[:space:]]*[*_]*[[:space:]]*[^[:space:]n*_]'
+	local candidate_lines="" assoc="" author=""
 
 	if grep -iE -- "$unfinished_re" <<<"$merge_summary" >/dev/null 2>&1; then
 		return 1
 	fi
-	hits=$(printf '%s' "$comments_json" | jq --arg pr "#${pr_number}" --arg re "$unfinished_re" '
-		[ .[]? | select(.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR")
-		  | (.body // "") as $b
-		  | select(($b | test("resolves this issue"; "i"))
-		    and ($b | contains($pr))
-		    and (($b | test($re; "i")) | not)) ] | length' 2>/dev/null) || hits=0
-	[[ "$hits" =~ ^[0-9]+$ ]] || hits=0
-	[[ "$hits" -gt 0 ]] && return 0
+	candidate_lines=$(printf '%s' "$comments_json" | jq -r --arg pr "#${pr_number}" --arg re "$unfinished_re" '
+		.[]?
+		| (.body // "") as $b
+		| select(($b | test("resolves this issue"; "i"))
+		  and ($b | contains($pr))
+		  and (($b | test($re; "i")) | not))
+		| "\(.author_association // "")\u001f\(.user.login // "")"
+	' 2>/dev/null) || candidate_lines=""
+	while IFS=$'\x1f' read -r assoc author; do
+		[[ -z "$assoc" && -z "$author" ]] && continue
+		if _pm_comment_author_trusted "$assoc" "$author" "$repo_slug"; then
+			return 0
+		fi
+	done <<<"$candidate_lines"
 	return 1
 }
 
@@ -277,7 +321,7 @@ _pm_handle_partial_parent_closeout() {
 		return 0
 	fi
 
-	if _pm_worker_declared_completion "$pr_number" "$comments_json" "$merge_summary"; then
+	if _pm_worker_declared_completion "$pr_number" "$comments_json" "$merge_summary" "$repo_slug"; then
 		# Completion check instead of a partial closeout: no follow-up scope
 		# list, so no needless consolidation (GH#38971).
 		gh_issue_comment "$parent_issue" --repo "$repo_slug" --body "<!-- COMPLETION_CHECK:PR#${pr_number} -->
@@ -325,6 +369,50 @@ Do not close this parent until the remaining acceptance criteria are covered by 
 }
 
 #######################################
+# Select the newest trusted rolling partial-closeout comment (optionally
+# restricted to one author login), outputting id, author, and body separated
+# by ASCII RS (\x1e) and terminated by NUL.
+#
+# Walks candidate rolling comments newest-first so an untrusted newer forgery
+# cannot shadow an older write-authorized rolling comment, and falls back to
+# authenticated collaborator permission checks when GitHub App tokens report
+# author_association=CONTRIBUTOR for private-organization members (GH#24958).
+#
+# Args: $1=comments_json, $2=repo_slug, $3=filter_login (optional)
+# Stdout: "<id>\x1e<author>\x1e<body>\0" when found, empty otherwise
+# Returns: 0 always
+#######################################
+_pm_select_rolling_closeout() {
+	local comments_json="$1" repo_slug="$2" filter_login="${3:-}"
+	local _RS=$'\x1e'
+	local candidates="" cand_id="" cand_assoc="" cand_author="" matched_id=""
+
+	candidates=$(printf '%s' "$comments_json" | jq -r --arg login "$filter_login" '
+		[ .[]?
+		  | select($login == "" or (.user.login // "") == $login)
+		  | select((.body // "") | contains("<!-- PARTIAL_PARENT_CLOSEOUT:ROLLING -->")) ]
+		| reverse[]
+		| "\((.id // "") | tostring)\u001f\(.author_association // "")\u001f\(.user.login // "")"
+	' 2>/dev/null) || candidates=""
+
+	while IFS=$'\x1f' read -r cand_id cand_assoc cand_author; do
+		[[ "$cand_id" =~ ^[0-9]+$ ]] || continue
+		if _pm_comment_author_trusted "$cand_assoc" "$cand_author" "$repo_slug"; then
+			matched_id="$cand_id"
+			break
+		fi
+	done <<<"$candidates"
+
+	[[ -n "$matched_id" ]] || return 0
+	printf '%s' "$comments_json" | jq -j --arg rs "$_RS" --arg id "$matched_id" '
+		[ .[]? | select(((.id // "") | tostring) == $id) ]
+		| first // empty
+		| ((.id // "") | tostring), $rs, (.user.login // ""), $rs, (.body // ""), "\u0000"
+	' 2>/dev/null || true
+	return 0
+}
+
+#######################################
 # Upsert a compact rolling partial-parent closeout comment on multi-session
 # partial-delivery / session-cap-split issues (GH#43141).
 #######################################
@@ -356,14 +444,7 @@ _pm_upsert_rolling_partial_closeout() {
 		rolling_author=""
 		rolling_body=""
 		IFS="$_RS" read -r -d '' rolling_id rolling_author rolling_body < <(
-			printf '%s' "$comments_json" | jq -j --arg rs "$_RS" --arg login "$_pm_filter_login" '
-				[ .[]?
-				  | select((.author_association // "") | test("^(OWNER|MEMBER|COLLABORATOR)$"))
-				  | select($login == "" or (.user.login // "") == $login)
-				  | select((.body // "") | contains("<!-- PARTIAL_PARENT_CLOSEOUT:ROLLING -->")) ]
-				| last // empty
-				| ((.id // "") | tostring), $rs, (.user.login // ""), $rs, (.body // ""), "\u0000"
-			' 2>/dev/null
+			_pm_select_rolling_closeout "$comments_json" "$repo_slug" "$_pm_filter_login"
 		) || true
 
 		if [[ "$_pm_attempt_idx" -eq 0 ]]; then
