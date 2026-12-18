@@ -10,6 +10,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.443] - 2026-12-18
+
+### Added
+
+- add read action and CLI subcommand for full peer messages (#43282)
+- sweep orphaned sensitive temp entries (#43278)
+- prune superseded headless OpenCode runtime prefixes (GH#43275) (#43277)
+
+### Fixed
+
+- release superseded plugin bundle leases (GH#43272) (#43276)
+- seal or defer owner-observed continuation worktrees before Pulse reserve (GH#43268) (#43271)
+- trust write-authorized CONTRIBUTOR rolling closeouts under GitHub App tokens (#43270)
+- validate cross-repo PR issue links (GH#43264) (#43265)
+
 ## [3.39.442] - 2026-12-18
 
 ### Fixed
