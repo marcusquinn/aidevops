@@ -682,6 +682,68 @@ class TestMultiHarnessSignatures(unittest.TestCase):
         self.assertEqual(res_db_ver.returncode, 0, res_db_ver.stderr)
         self.assertIn("[OpenCode](https://opencode.ai) v2.4.7", res_db_ver.stdout)
 
+    def test_opencode_v2_detected_in_daemon_context_without_env_or_ancestor(self) -> None:
+        v2_root = self.home / ".aidevops" / "runtimes" / "opencode-v2"
+        cli_pkg = v2_root / "runtime" / "node_modules" / "@opencode" / "cli" / "package.json"
+        cli_pkg.parent.mkdir(parents=True, exist_ok=True)
+        cli_pkg.write_text(json.dumps({"name": "@opencode/cli", "version": "2.6.4"}), encoding="utf-8")
+
+        stub_bin = self.root / "v1-path-bin"
+        stub_bin.mkdir(parents=True, exist_ok=True)
+        v1_stub = stub_bin / "opencode"
+        v1_stub.write_text("#!/usr/bin/env bash\nprintf '1.19.6\\n'\n", encoding="utf-8")
+        v1_stub.chmod(0o755)
+
+        script = f"source '{DETECT_SH}'\n_detect_opencode_version\n"
+        base_env = _clean_env(
+            self.home,
+            {
+                "AIDEVOPS_OPENCODE_V2_ROOT": str(v2_root),
+                "PATH": f"{stub_bin}:{os.environ.get('PATH', '')}",
+            },
+        )
+        base_env.pop("OPENCODE", None)
+        base_env.pop("AIDEVOPS_EFFECTIVE_OPENCODE_PROFILE", None)
+
+        # Unset AIDEVOPS_OPENCODE_PROFILE in daemon context (no opencode2 ancestor) resolves V2.
+        proc_v2 = subprocess.run(  # nosec B603 - repo-controlled bash script invocation
+            [BASH_BIN, "-c", script],
+            env=base_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc_v2.returncode, 0, proc_v2.stderr)
+        self.assertEqual(proc_v2.stdout.strip(), "2.6.4")
+
+        # Explicit V1 profile or V2->V1 effective fallback still reports V1.
+        for key in ("AIDEVOPS_OPENCODE_PROFILE", "AIDEVOPS_EFFECTIVE_OPENCODE_PROFILE"):
+            env_v1 = dict(base_env)
+            env_v1[key] = "v1"
+            proc_v1 = subprocess.run(  # nosec B603 - repo-controlled bash script invocation
+                [BASH_BIN, "-c", script],
+                env=env_v1,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_v1.returncode, 0, proc_v1.stderr)
+            self.assertEqual(proc_v1.stdout.strip(), "1.19.6", f"failed for {key}=v1")
+
+        # Clean sandbox without V2 installed still falls back to V1 PATH probe.
+        empty_v2_root = self.root / "missing-v2-root"
+        env_no_v2 = dict(base_env)
+        env_no_v2["AIDEVOPS_OPENCODE_V2_ROOT"] = str(empty_v2_root)
+        proc_fallback = subprocess.run(  # nosec B603 - repo-controlled bash script invocation
+            [BASH_BIN, "-c", script],
+            env=env_no_v2,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc_fallback.returncode, 0, proc_fallback.stderr)
+        self.assertEqual(proc_fallback.stdout.strip(), "1.19.6")
+
     def test_cross_harness_isolation_blocks_ambient_antigravity_leak(self) -> None:
         now_sec = time.time()
         app_data = self.home / ".gemini" / "antigravity"

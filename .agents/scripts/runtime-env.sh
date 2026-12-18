@@ -93,7 +93,11 @@ aidevops_service_path() {
 		# native gh and git, and daemons re-exec from runtime bundles whose
 		# own script dir is stripped from PATH, so service order decides
 		# whether instrumentation, budget routing and Git guards run (GH#38642).
-		stable_path="${HOME}/.aidevops/agents/scripts:${HOME}/.aidevops/bin:${_AIDEVOPS_NPM_GLOBAL_BIN:+${_AIDEVOPS_NPM_GLOBAL_BIN}:}${HOME}/.bun/bin:${HOME}/.local/bin"
+		# ~/.local/bin precedes npm global bin and ~/.bun/bin so aidevops-managed
+		# user shims (~/.local/bin/opencode retired-V1 shim, opencode2) are not
+		# shadowed by a Homebrew V1 binary in launchd/systemd services (GH#43294),
+		# while npm global bin still precedes ~/.bun/bin (GH#38526).
+		stable_path="${HOME}/.aidevops/agents/scripts:${HOME}/.aidevops/bin:${HOME}/.local/bin:${_AIDEVOPS_NPM_GLOBAL_BIN:+${_AIDEVOPS_NPM_GLOBAL_BIN}:}${HOME}/.bun/bin"
 	fi
 	stable_path=$(AIDEVOPS_PATH_KEEP_MISSING=1 aidevops_compose_path "$stable_path")
 	input_path=$(aidevops_compose_path "$input_path" "$AIDEVOPS_DAEMON_PATH_FALLBACK")

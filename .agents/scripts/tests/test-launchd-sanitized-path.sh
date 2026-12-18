@@ -87,7 +87,7 @@ test_sanitized_path_filters_unsafe_entries() {
 	result=$(HOME="$test_home" _AIDEVOPS_NPM_GLOBAL_BIN="" aidevops_launchd_sanitized_path "$polluted_path")
 
 	local ok=0 stable_scripts_count=0
-	[[ "$result" == "${stable_scripts}:${stable_bin}:${stable_bun_bin}:${stable_local_bin}:"* ]] || ok=1
+	[[ "$result" == "${stable_scripts}:${stable_bin}:${stable_local_bin}:${stable_bun_bin}:"* ]] || ok=1
 	[[ "$result" == *"$existing_dir"* ]] || ok=1
 	[[ "$result" == *"/usr/bin"* ]] || ok=1
 	stable_scripts_count=$(printf '%s' "$result" | tr ':' '\n' | grep -Fxc "$stable_scripts" || true)
@@ -117,22 +117,32 @@ test_sanitized_path_keeps_shims_ahead_of_npm_bin() {
 	local npm_bin="$TEST_DIR/npm-prefix/bin"
 	local stable_scripts="$test_home/.aidevops/agents/scripts"
 	local stable_bin="$test_home/.aidevops/bin"
+	local stable_local_bin="$test_home/.local/bin"
 	local stable_bun_bin="$test_home/.bun/bin"
-	mkdir -p "$npm_bin" "$stable_scripts" "$stable_bin" "$stable_bun_bin"
+	mkdir -p "$npm_bin" "$stable_scripts" "$stable_bin" "$stable_local_bin" "$stable_bun_bin"
 	printf '#!/bin/sh\nexit 0\n' >"$npm_bin/gh"
 	printf '#!/bin/sh\nexit 0\n' >"$stable_scripts/gh"
-	chmod +x "$npm_bin/gh" "$stable_scripts/gh"
+	printf '#!/bin/sh\nexit 0\n' >"$npm_bin/opencode"
+	printf '#!/bin/sh\n# aidevops-opencode-v1-retired-shim\nexit 0\n' >"$stable_local_bin/opencode"
+	printf '#!/bin/sh\nexit 0\n' >"$npm_bin/npm-only-tool"
+	printf '#!/bin/sh\nexit 0\n' >"$stable_bun_bin/npm-only-tool"
+	chmod +x "$npm_bin/gh" "$stable_scripts/gh" "$npm_bin/opencode" "$stable_local_bin/opencode" \
+		"$npm_bin/npm-only-tool" "$stable_bun_bin/npm-only-tool"
 
-	local result="" resolved="" ok=0
+	local result="" resolved_gh="" resolved_oc="" resolved_npm="" ok=0
 	result=$(HOME="$test_home" _AIDEVOPS_NPM_GLOBAL_BIN="$npm_bin" aidevops_launchd_sanitized_path "${npm_bin}:/usr/bin:/bin")
-	[[ "$result" == "${stable_scripts}:${stable_bin}:${npm_bin}:${stable_bun_bin}:"* ]] || ok=1
-	resolved=$(PATH="$result" command -v gh) || ok=1
-	[[ "$resolved" == "$stable_scripts/gh" ]] || ok=1
+	[[ "$result" == "${stable_scripts}:${stable_bin}:${stable_local_bin}:${npm_bin}:${stable_bun_bin}:"* ]] || ok=1
+	resolved_gh=$(PATH="$result" command -v gh) || ok=1
+	[[ "$resolved_gh" == "$stable_scripts/gh" ]] || ok=1
+	resolved_oc=$(PATH="$result" command -v opencode) || ok=1
+	[[ "$resolved_oc" == "$stable_local_bin/opencode" ]] || ok=1
+	resolved_npm=$(PATH="$result" command -v npm-only-tool) || ok=1
+	[[ "$resolved_npm" == "$npm_bin/npm-only-tool" ]] || ok=1
 
 	if [[ "$ok" -eq 0 ]]; then
 		pass "test_sanitized_path_keeps_shims_ahead_of_npm_bin"
 	else
-		fail "test_sanitized_path_keeps_shims_ahead_of_npm_bin" "PATH was: $result (gh -> ${resolved:-none})"
+		fail "test_sanitized_path_keeps_shims_ahead_of_npm_bin" "PATH was: $result (gh -> ${resolved_gh:-none}, opencode -> ${resolved_oc:-none}, npm-only-tool -> ${resolved_npm:-none})"
 	fi
 	return 0
 }

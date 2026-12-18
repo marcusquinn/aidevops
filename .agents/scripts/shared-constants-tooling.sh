@@ -46,10 +46,30 @@ readonly OPENCODE_PLUGIN_TESTED_VERSION="1.19.6"
 readonly OPENCODE_V2_PINNED_VERSION="latest"
 readonly OPENCODE_V2_PLUGIN_TESTED_VERSION="2.5.1"
 
+_aidevops_opencode_profile_helper() {
+	local sibling_dir="${BASH_SOURCE[0]%/*}"
+	[[ "$sibling_dir" == "${BASH_SOURCE[0]}" ]] && sibling_dir="."
+	if [[ -n "${AIDEVOPS_AGENTS_DIR:-}" && -f "${AIDEVOPS_AGENTS_DIR}/scripts/opencode-runtime-profile.py" ]]; then
+		printf '%s\n' "${AIDEVOPS_AGENTS_DIR}/scripts/opencode-runtime-profile.py"
+		return 0
+	fi
+	if [[ -f "${sibling_dir}/opencode-runtime-profile.py" ]]; then
+		printf '%s\n' "${sibling_dir}/opencode-runtime-profile.py"
+		return 0
+	fi
+	local deployed="${HOME}/.aidevops/agents/scripts/opencode-runtime-profile.py"
+	if [[ -f "$deployed" ]]; then
+		printf '%s\n' "$deployed"
+		return 0
+	fi
+	return 1
+}
+
 aidevops_opencode_profile_id() {
 	local requested="${AIDEVOPS_OPENCODE_PROFILE:-}"
-	local helper="${AIDEVOPS_AGENTS_DIR:-${HOME}/.aidevops/agents}/scripts/opencode-runtime-profile.py"
-	if [[ -z "$requested" ]] && [[ -f "$helper" ]] && command -v python3 >/dev/null 2>&1; then
+	local helper=""
+	helper=$(_aidevops_opencode_profile_helper 2>/dev/null || true)
+	if [[ -z "$requested" ]] && [[ -n "$helper" ]] && command -v python3 >/dev/null 2>&1; then
 		requested=$(python3 "$helper" default 2>/dev/null || true)
 	fi
 	case "$requested" in
@@ -62,8 +82,9 @@ aidevops_opencode_profile_id() {
 aidevops_opencode_profile_value() {
 	local field="$1"
 	local profile="${2:-$(aidevops_opencode_profile_id)}"
-	local helper="${AIDEVOPS_AGENTS_DIR:-${HOME}/.aidevops/agents}/scripts/opencode-runtime-profile.py"
-	if [[ -f "$helper" ]] && command -v python3 >/dev/null 2>&1; then
+	local helper=""
+	helper=$(_aidevops_opencode_profile_helper 2>/dev/null || true)
+	if [[ -n "$helper" ]] && command -v python3 >/dev/null 2>&1; then
 		python3 "$helper" get "$profile" "$field" 2>/dev/null && return 0
 	fi
 	case "$profile:$field" in

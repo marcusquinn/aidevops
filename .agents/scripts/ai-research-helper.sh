@@ -28,13 +28,79 @@ source "${SCRIPT_DIR}/vault-data-policy-helper.sh"
 # the headless launcher (which initializes signing and worker state).
 # shellcheck source=headless-runtime-provider.sh
 source "${SCRIPT_DIR}/headless-runtime-provider.sh"
+# shellcheck source=headless-runtime-profile.sh
+source "${SCRIPT_DIR}/headless-runtime-profile.sh"
 
 set -euo pipefail
+
+# Track explicit caller overrides before profile-aware OpenCode defaults run.
+_AI_RESEARCH_EXPLICIT_AUTH_FILE=""
+[[ -n "${OPENCODE_AUTH_FILE:-}" ]] && _AI_RESEARCH_EXPLICIT_AUTH_FILE="$OPENCODE_AUTH_FILE"
+_AI_RESEARCH_EXPLICIT_BIN_DEFAULT=""
+[[ -n "${OPENCODE_BIN_DEFAULT:-}" ]] && _AI_RESEARCH_EXPLICIT_BIN_DEFAULT="$OPENCODE_BIN_DEFAULT"
+_AI_RESEARCH_OPENCODE_PROFILE="v1"
+_AI_RESEARCH_OPENCODE_BIN=""
+
+_ai_research_auth_file_for_profile() {
+	local profile="${1:-v1}"
+	if [[ "$profile" == "v2" ]]; then
+		local v2_root="${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}"
+		local v2_data="${AIDEVOPS_OPENCODE_V2_DATA_HOME:-${v2_root}/data}"
+		printf '%s/opencode/auth.json\n' "$v2_data"
+		return 0
+	fi
+	printf '%s/opencode/auth.json\n' "${XDG_DATA_HOME:-${HOME}/.local/share}"
+	return 0
+}
+
+# Resolve effective OpenCode profile, binary, and auth file (GH#43294).
+# Honors explicit AIDEVOPS_OPENCODE_PROFILE and OPENCODE_BIN overrides; falls
+# back cleanly from implicit default V2 to V1 when V2 is unconfigured or its
+# binary is not installed on PATH.
+_ai_research_resolve_opencode_runtime() {
+	local profile="" bin_rc=0 candidate=""
+	_headless_resolve_effective_opencode_profile
+	profile="${_HEADLESS_EFFECTIVE_OPENCODE_PROFILE:-v1}"
+	_headless_resolve_profile_opencode_bin "$profile" "${OPENCODE_BIN:-}" "path" || bin_rc=$?
+	candidate="${_HEADLESS_RESOLVED_OPENCODE_BIN:-}"
+	if [[ "$bin_rc" -ne 0 ]] || ! command -v "$candidate" &>/dev/null; then
+		candidate=""
+		if [[ "$profile" == "v2" && -z "${AIDEVOPS_OPENCODE_PROFILE:-}" ]]; then
+			bin_rc=0
+			_headless_resolve_profile_opencode_bin "v1" "${OPENCODE_BIN:-}" "path" || bin_rc=$?
+			if [[ "$bin_rc" -eq 0 ]] && command -v "${_HEADLESS_RESOLVED_OPENCODE_BIN:-}" &>/dev/null; then
+				profile="v1"
+				candidate="$_HEADLESS_RESOLVED_OPENCODE_BIN"
+			fi
+		fi
+	fi
+	_AI_RESEARCH_OPENCODE_PROFILE="$profile"
+	_AI_RESEARCH_OPENCODE_BIN="$candidate"
+	if [[ -z "$_AI_RESEARCH_EXPLICIT_AUTH_FILE" ]]; then
+		OPENCODE_AUTH_FILE="$(_ai_research_auth_file_for_profile "$profile")"
+	else
+		OPENCODE_AUTH_FILE="$_AI_RESEARCH_EXPLICIT_AUTH_FILE"
+	fi
+	if [[ -z "$_AI_RESEARCH_EXPLICIT_BIN_DEFAULT" ]]; then
+		if [[ -n "$candidate" ]]; then
+			OPENCODE_BIN_DEFAULT="$candidate"
+		elif [[ "$profile" == "v2" ]]; then
+			OPENCODE_BIN_DEFAULT="opencode2"
+		else
+			OPENCODE_BIN_DEFAULT="opencode"
+		fi
+	else
+		OPENCODE_BIN_DEFAULT="$_AI_RESEARCH_EXPLICIT_BIN_DEFAULT"
+	fi
+	[[ -n "$candidate" ]]
+	return $?
+}
 
 # Provider helpers expect these runtime constants; default them when the
 # headless launcher is not loaded (nounset-safe).
 OPENCODE_AUTH_FILE="${OPENCODE_AUTH_FILE:-${HOME}/.local/share/opencode/auth.json}"
 OPENCODE_BIN_DEFAULT="${OPENCODE_BIN_DEFAULT:-${OPENCODE_BIN:-opencode}}"
+_ai_research_resolve_opencode_runtime 2>/dev/null || true
 
 LOG_PREFIX="AI-RESEARCH"
 HAIKU_MODEL_ID="claude-haiku-5-5"
@@ -157,7 +223,10 @@ now_ms() {
 
 resolve_oauth_pool_token() {
 	local provider="${1:-anthropic}"
-	local pool_file="${HOME}/.aidevops/oauth-pool.json"
+	local pool_file="${AIDEVOPS_OAUTH_POOL_FILE:-${HOME}/.aidevops/oauth-pool.json}"
+	if [[ "${_AI_RESEARCH_OPENCODE_PROFILE:-v1}" == "v2" && -n "${AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE:-}" ]]; then
+		pool_file="$AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE"
+	fi
 	[[ -f "$pool_file" ]] || return 1
 	command -v jq &>/dev/null || return 1
 
@@ -468,10 +537,12 @@ call_opencode() {
 	local max_tokens="${3:-150}"
 	: "$max_tokens"
 
-	if ! command -v opencode &>/dev/null; then
-		log_error "OpenCode CLI not found for AI research runtime provider"
+	if ! _ai_research_resolve_opencode_runtime; then
+		log_error "OpenCode CLI not found for AI research runtime provider (profile=${_AI_RESEARCH_OPENCODE_PROFILE:-v1})"
 		return 2
 	fi
+	local opencode_bin="$_AI_RESEARCH_OPENCODE_BIN"
+	local effective_profile="$_AI_RESEARCH_OPENCODE_PROFILE"
 
 	local model_id variant_id raw text timeout_cmd wrapped_prompt
 	local -a variant_args=()
@@ -496,13 +567,13 @@ call_opencode() {
 	wrapped_prompt="You are a non-interactive AI research helper. Do not use tools. Do not ask follow-up questions. Do not greet. Return only the requested answer text, with no preamble or markdown. Task:\n${prompt}"
 
 	if [[ -n "$timeout_cmd" ]]; then
-		raw=$(cd "$run_dir" && AIDEVOPS_HEADLESS=1 $timeout_cmd opencode run --format json -m "$model_id" "${variant_args[@]}" "$wrapped_prompt" 2>&1) || {
+		raw=$(cd "$run_dir" && AIDEVOPS_HEADLESS=1 AIDEVOPS_OPENCODE_PROFILE="$effective_profile" $timeout_cmd "$opencode_bin" run --format json -m "$model_id" "${variant_args[@]}" "$wrapped_prompt" 2>&1) || {
 			_log_opencode_failure "OpenCode AI research call failed" "$model_id" "$raw"
 			opencode_auth_failure "$raw" && return 2
 			return 1
 		}
 	else
-		raw=$(cd "$run_dir" && AIDEVOPS_HEADLESS=1 opencode run --format json -m "$model_id" "${variant_args[@]}" "$wrapped_prompt" 2>&1) || {
+		raw=$(cd "$run_dir" && AIDEVOPS_HEADLESS=1 AIDEVOPS_OPENCODE_PROFILE="$effective_profile" "$opencode_bin" run --format json -m "$model_id" "${variant_args[@]}" "$wrapped_prompt" 2>&1) || {
 			_log_opencode_failure "OpenCode AI research call failed" "$model_id" "$raw"
 			opencode_auth_failure "$raw" && return 2
 			return 1
@@ -536,7 +607,7 @@ call_ai() {
 		return $?
 		;;
 	auto)
-		if command -v opencode &>/dev/null; then
+		if _ai_research_resolve_opencode_runtime; then
 			local auto_model="" rc=0
 			if auto_model=$(resolve_auto_opencode_model_id "$model"); then
 				AIDEVOPS_AI_RESEARCH_OPENCODE_MODEL="$auto_model" call_opencode "$prompt" "$model" "$max_tokens" || rc=$?

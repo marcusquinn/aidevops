@@ -50,6 +50,10 @@ readonly STATE_DB="${STATE_DIR}/state.db"
 # shellcheck source=./headless-runtime-profile.sh
 source "${SCRIPT_DIR}/headless-runtime-profile.sh"
 _headless_resolve_effective_opencode_profile
+# GH#43294: propagate the resolved runtime profile to child helpers (claim,
+# transition, release, signature detection) without altering explicit
+# AIDEVOPS_OPENCODE_PROFILE override semantics.
+export AIDEVOPS_EFFECTIVE_OPENCODE_PROFILE="${_HEADLESS_EFFECTIVE_OPENCODE_PROFILE:-v1}"
 _headless_bin_resolve_rc=0
 _headless_resolve_profile_opencode_bin "${_HEADLESS_EFFECTIVE_OPENCODE_PROFILE:-v1}" "${OPENCODE_BIN:-}" "name" || _headless_bin_resolve_rc=$?
 if [[ "$_headless_bin_resolve_rc" -eq 0 ]]; then
