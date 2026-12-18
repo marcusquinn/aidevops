@@ -15,12 +15,14 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import stat
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import time
+
+from private_file_permissions import is_private_regular_file
 
 
 class AuthError(Exception):
@@ -30,10 +32,9 @@ class AuthError(Exception):
 def private_read(path, secret=False):
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     with os.fdopen(os.open(path, flags)) as stream:
-        info = os.fstat(stream.fileno())
-        forbidden = 0o077 if secret else 0o022
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                or info.st_mode & forbidden):
+        # #aidevops:trust-boundary — keep secrets strictly 0600; non-secret
+        # configs accept Linux UPG 066x only when verified private without ACLs.
+        if not is_private_regular_file(stream.fileno(), secret):
             raise AuthError("Unsafe ownership or permissions on auth input")
         return stream.read()
 

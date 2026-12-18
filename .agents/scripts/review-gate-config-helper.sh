@@ -235,10 +235,10 @@ _jq_mutation_failed() {
 	return 1
 }
 
-# Safely write to repos.json: backup, apply mutation, validate, restore on failure.
+# Safely write to repos.json: atomic 0600 mktemp + JSON validation + replace (GH#43297).
 _safe_write_repos_json() {
 	local new_json="$1"
-	local bak_file="${REPOS_JSON}.bak"
+	local tmp_file=""
 
 	# Validate the new JSON before writing
 	if ! printf '%s' "$new_json" | jq . >/dev/null 2>&1; then
@@ -246,24 +246,23 @@ _safe_write_repos_json() {
 		return 1
 	fi
 
-	# Backup existing file
-	cp "$REPOS_JSON" "$bak_file" || {
-		_print_error "Could not create backup at ${bak_file}"
+	tmp_file=$(mktemp "${REPOS_JSON}.tmp.XXXXXX") || {
+		_print_error "Could not create temp file next to ${REPOS_JSON}"
 		return 1
 	}
 
-	# Write new content
-	printf '%s\n' "$new_json" >"$REPOS_JSON"
-
-	# Validate the written file
-	if ! jq . "$REPOS_JSON" >/dev/null 2>&1; then
-		_print_error "Validation failed after write. Restoring backup."
-		cp "$bak_file" "$REPOS_JSON"
-		rm -f "$bak_file"
+	if ! printf '%s\n' "$new_json" >"$tmp_file" || ! jq . "$tmp_file" >/dev/null 2>&1; then
+		_print_error "Validation failed after write. Leaving ${REPOS_JSON} unchanged."
+		rm -f "$tmp_file"
 		return 1
 	fi
 
-	rm -f "$bak_file"
+	chmod 0600 "$tmp_file" 2>/dev/null || true
+	if ! mv "$tmp_file" "$REPOS_JSON"; then
+		rm -f "$tmp_file"
+		_print_error "Could not replace ${REPOS_JSON}"
+		return 1
+	fi
 	return 0
 }
 

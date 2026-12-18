@@ -669,6 +669,7 @@ _jsr_policy_write() {
 				(if $policy == null then del(.js_dependency_policy) else .js_dependency_policy = $policy end)
 			else . end]' "$repos_file" >"$temp_file"; then
 		_repo_verify_preserve_mode "$repos_file" "$temp_file"
+		chmod go-w "$temp_file" 2>/dev/null || true
 		mv -f "$temp_file" "$repos_file" || rc=1
 	else
 		rm -f "$temp_file"

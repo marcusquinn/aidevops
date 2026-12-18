@@ -3,15 +3,18 @@
 # SPDX-FileCopyrightText: 2026 Marcus Quinn
 """Focused standard-library checks for the repository auth boundary."""
 
+import errno
 import json
 import contextlib
 import io
 import os
 from pathlib import Path
-import subprocess
+import shutil
+import subprocess  # nosec B404 -- local test harness runs fixed repo shell helpers
 import sys
 import tempfile
 import time
+import types
 import unittest
 import uuid
 from unittest.mock import patch
@@ -454,6 +457,114 @@ class RepositoryAuthTests(unittest.TestCase):
             with self.assertRaises(backend.AuthError):
                 with backend.lock(self.root / "lock", timeout=0):
                     self.fail("Lock should not be acquired twice")
+
+    def test_private_read_upg_and_shared_group_boundary(self):
+        import private_file_permissions as priv_perms
+        registry = self.root / "repos.json"
+        registry.write_text('{"initialized_repos": []}\n')
+        registry.chmod(0o664)
+        st = registry.stat()
+        owner_pw = types.SimpleNamespace(pw_uid=st.st_uid, pw_gid=st.st_gid, pw_name="alice")
+        upg_grp = types.SimpleNamespace(gr_gid=st.st_gid, gr_name="alice", gr_mem=[])
+        shared_grp = types.SimpleNamespace(gr_gid=st.st_gid, gr_name="staff", gr_mem=[])
+        other_user = types.SimpleNamespace(pw_uid=st.st_uid + 1, pw_gid=st.st_gid, pw_name="bob")
+        enodata = OSError(errno.ENODATA, "no data")
+        enotsup = OSError(errno.ENOTSUP, "not supported")
+
+        with patch.object(priv_perms.sys, "platform", "linux"), \
+                patch.object(priv_perms.pwd, "getpwuid", return_value=owner_pw), \
+                patch.object(priv_perms.pwd, "getpwall", return_value=[owner_pw]), \
+                patch.object(priv_perms.grp, "getgrgid", return_value=upg_grp), \
+                patch.object(priv_perms.os, "getxattr", side_effect=enodata, create=True):
+            self.assertEqual(json.loads(backend.private_read(registry)), {"initialized_repos": []})
+            with self.assertRaises(backend.AuthError):
+                backend.private_read(registry, secret=True)
+
+        # Shared group name, extra primary-gid account, ACL present, ENOTSUP, and non-Linux all fail closed.
+        for platform, grp_obj, pwall, xattr_effect in (
+            ("linux", shared_grp, [owner_pw], enodata),
+            ("linux", upg_grp, [owner_pw, other_user], enodata),
+            ("linux", upg_grp, [owner_pw], lambda *_args: b"acl"),
+            ("linux", upg_grp, [owner_pw], enotsup),
+            ("darwin", upg_grp, [owner_pw], enodata),
+        ):
+            side_effect = xattr_effect if isinstance(xattr_effect, Exception) else None
+            return_value = None if side_effect else b"acl"
+            with patch.object(priv_perms.sys, "platform", platform), \
+                    patch.object(priv_perms.pwd, "getpwuid", return_value=owner_pw), \
+                    patch.object(priv_perms.pwd, "getpwall", return_value=pwall), \
+                    patch.object(priv_perms.grp, "getgrgid", return_value=grp_obj), \
+                    patch.object(priv_perms.os, "getxattr", side_effect=side_effect, return_value=return_value, create=True):
+                with self.assertRaises(backend.AuthError):
+                    backend.private_read(registry)
+
+        registry.chmod(0o666)
+        with patch.object(priv_perms.sys, "platform", "linux"), \
+                patch.object(priv_perms.pwd, "getpwuid", return_value=owner_pw), \
+                patch.object(priv_perms.pwd, "getpwall", return_value=[owner_pw]), \
+                patch.object(priv_perms.grp, "getgrgid", return_value=upg_grp), \
+                patch.object(priv_perms.os, "getxattr", side_effect=enodata, create=True):
+            with self.assertRaises(backend.AuthError):
+                backend.private_read(registry)
+
+    def _run_bash_fixture(self, script, *, env=None, quiet=False):
+        bash_bin = shutil.which("bash") or "/bin/bash"
+        io_target = subprocess.DEVNULL if quiet else None
+        subprocess.run(  # nosec B603 -- fixed local shell helper fixture under isolated tmpdir
+            [bash_bin, "-c", script],
+            check=True,
+            env=env,
+            stdout=io_target,
+            stderr=io_target,
+        )
+
+    def test_shell_repos_writers_stay_non_group_writable_under_umask_0002(self):
+        scripts_dir = Path(__file__).resolve().parents[1]
+        repos = self.root / "repos.json"
+        repos.write_text('{"initialized_repos": [{"path": "/tmp/demo", "slug": "owner/demo"}]}\n')
+        repos.chmod(0o664)
+        # 1. aidevops_with_registry_lock multi-step reuse after mv under umask 0002
+        script = (
+            f'umask 0002; source "{scripts_dir}/worktree-paths.sh"; '
+            f'_step() {{ printf "{{\\"initialized_repos\\":[]}}\\n" >"$AIDEVOPS_REGISTRY_TEMP_FILE" '
+            f'&& mv "$AIDEVOPS_REGISTRY_TEMP_FILE" "$1" '
+            f'&& printf "{{\\"initialized_repos\\":[{{\\"path\\":\\"/tmp/demo\\",\\"slug\\":\\"owner/demo\\"}}]}}\\n" >"$AIDEVOPS_REGISTRY_TEMP_FILE" '
+            f'&& mv "$AIDEVOPS_REGISTRY_TEMP_FILE" "$1"; }}; '
+            f'aidevops_with_registry_lock "{repos}" _step "{repos}"'
+        )
+        self._run_bash_fixture(script)
+        self.assertEqual(repos.stat().st_mode & 0o022, 0)
+        # 2. review-gate-config-helper _safe_write_repos_json heals 0664 under umask 0002
+        repos.chmod(0o664)
+        env = dict(os.environ, AIDEVOPS_REPOS_JSON=str(repos))
+        self._run_bash_fixture(
+            f'umask 0002; bash "{scripts_dir}/review-gate-config-helper.sh" owner/demo pass',
+            env=env, quiet=True,
+        )
+        self.assertEqual(repos.stat().st_mode & 0o022, 0)
+        # 3. repo-verify-config-lib clamps group-write bit when preserving mode on repos.json
+        demo_repo = self.root / "demo-repo"
+        demo_repo.mkdir()
+        (demo_repo / ".aidevops.json").write_text('{"verify": {"lint": "echo ok"}}\n')
+        repos.write_text(json.dumps({"initialized_repos": [{"path": str(demo_repo), "slug": "owner/demo"}]}) + "\n")
+        repos.chmod(0o664)
+        verify_env = dict(os.environ, AIDEVOPS_REPOS_FILE=str(repos))
+        self._run_bash_fixture(
+            f'umask 0002; source "{scripts_dir}/repo-verify-config-lib.sh"; '
+            f'repo_verify_migrate_registration "{demo_repo}"',
+            env=verify_env,
+        )
+        self.assertEqual(repos.stat().st_mode & 0o022, 0)
+        # 4. repo-sync-helper creates and updates repos.json 0600 under umask 0002
+        fake_home = self.root / "fake-home"
+        fake_home.mkdir()
+        sync_env = dict(os.environ, HOME=str(fake_home))
+        self._run_bash_fixture(
+            f'umask 0002; bash "{scripts_dir}/repo-sync-helper.sh" dirs add "{demo_repo}"',
+            env=sync_env, quiet=True,
+        )
+        sync_repos = fake_home / ".config" / "aidevops" / "repos.json"
+        self.assertEqual(sync_repos.stat().st_mode & 0o022, 0)
 
 
 if __name__ == "__main__":
