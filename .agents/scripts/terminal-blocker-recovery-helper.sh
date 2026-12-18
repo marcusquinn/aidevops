@@ -1308,6 +1308,41 @@ _tbr_check_entry() {
 }
 
 
+# GH#43255: bypass any dispatch snapshot, but retain the circuit's writer
+# verification. Compare the three record lines, not the wrapper's signature.
+_tbr_first_renewal_id() {
+	local repo="$1" issue="$2" record="$3" comments=""
+	comments=$(AIDEVOPS_DISPATCH_COMMENT_THREAD_DIR="" terminal_blocker_fetch_trusted_comments \
+		"$issue" "$repo" "${TERMINAL_BLOCKER_SELF_LOGIN:-}") || return 1
+	jq -er --arg record "$record" '
+		[.[] | select((.body | gsub("\r\n"; "\n") | split("\n")[:3] | join("\n")) == $record)
+		 | .id | numbers] | min // 0
+	' <<<"$comments" || return 1
+	return 0
+}
+
+_tbr_publish_renewal_once() {
+	local repo="$1" issue="$2" renewed_at="$3" brief_revision="$4"
+	local record="" first="" url="" own=""
+	printf -v record '<!-- aidevops:terminal-blocker-renewal -->\nRecheck after: %s\n<!-- aidevops:renewal-brief revision=%s -->' \
+		"$renewed_at" "$brief_revision"
+	first=$(_tbr_first_renewal_id "$repo" "$issue" "$record") || return 1
+	[[ "$first" == 0 ]] || return 0
+	url=$(printf '%s\n' "$record" | bash "${_TBR_SCRIPT_DIR}/gh-write-helper.sh" issue comment "$issue" \
+		--repo "$repo" --body-file -) || return 1
+	# Only compensate our own acknowledged write, never a peer's comment.
+	own="${url##*#issuecomment-}"
+	if [[ "$own" =~ ^[1-9][0-9]*$ && "$url" == "https://github.com/${repo}/issues/${issue}#issuecomment-${own}" ]]; then
+		first=$(_tbr_first_renewal_id "$repo" "$issue" "$record") || return 1
+		if ((first > 0 && first < own)); then
+			gh api "repos/${repo}/issues/comments/${own}" --method DELETE >/dev/null || return 1
+			return 0
+		fi
+	fi
+	printf 'blocker-recovery: published renewal repo=%s issue=%s recheck_after=%s\n' "$repo" "$issue" "$renewed_at" >&2
+	return 0
+}
+
 #######################################
 # Record an owner decision. stdin: {"wake":..., "next_action":..., "evidence":...}
 # plus, for external_trigger only, an optional future "recheck_after"
@@ -1395,13 +1430,10 @@ tbr_record() {
 	# GH#41836: the decision file is runner-private. Publish the renewed date so
 	# peers see the hold continue once the observation's own date has passed.
 	if [[ -n "$renewed_at" ]]; then
-		if ! printf '<!-- aidevops:terminal-blocker-renewal -->\nRecheck after: %s\n<!-- aidevops:renewal-brief revision=%s -->\n' "$renewed_at" "$brief_revision" |
-			bash "${_TBR_SCRIPT_DIR}/gh-write-helper.sh" issue comment "$issue" \
-				--repo "$repo" --body-file - >/dev/null; then
+		if ! _tbr_publish_renewal_once "$repo" "$issue" "$renewed_at" "$brief_revision"; then
 			printf 'record: decision stored but renewal comment failed for %s#%s; retry\n' "$repo" "$issue" >&2
 			return 1
 		fi
-		printf 'blocker-recovery: published renewal repo=%s issue=%s recheck_after=%s\n' "$repo" "$issue" "$renewed_at" >&2
 		_tbr_restore_renewal_hold "$repo" "$issue" "$brief_revision" || return 1
 	fi
 	return 0
