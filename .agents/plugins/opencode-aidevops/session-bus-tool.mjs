@@ -14,6 +14,7 @@ import { awaitReply } from "./session-bus-replies.mjs";
 import { deliveryNote, remoteAskToIdle } from "./session-bus-delivery-notes.mjs";
 
 const MAX_WAIT_SECONDS = 120;
+const MESSAGE_ID_QUERY = /^msg_[A-Za-z0-9]+$/;
 
 const DESCRIPTION = [
   "See and message other live OpenCode and Antigravity sessions on this machine; use this instead of asking the user to relay messages or check another session.",
@@ -21,7 +22,7 @@ const DESCRIPTION = [
   "who: every other live session, workers included, on `to` (#issue, PR#n, repo, worktree or file path); check before starting work.",
   "send: info, delivered at the recipient's next tool result or turn (pulse workers too; they are never woken).",
   "ask: a question that may wake an idle session; the reply arrives here, or in this result with wait_seconds (1-120).",
-  "reply: answer a received ask (re = its msg ID). inbox: your messages.",
+  "reply: answer a received ask (re = its msg ID). inbox: claim pending messages and list recent traffic (truncated previews). read: full text of one message in your inbox or sent history (re = msg ID).",
   "notify-when-idle: one notice when a busy session goes idle.",
   "keepalive: text on|off, optional hours (1-72, default 24); only for an owner-authorised unattended mission: when idle too long the relay gives you a new turn. Run keepalive off if you need the user.",
   "watch-release: to=owner/repo; one info notice per release-lane finalize or dead executor for 7 days (text \"off\" stops).",
@@ -67,6 +68,10 @@ function whoAction(root, sender, args) {
 }
 
 function showAction(root, args) {
+  const query = String(args.to || "").trim();
+  if (MESSAGE_ID_QUERY.test(query)) {
+    throw new Error(`show takes a session target, not a message ID; use action "read" with re: "${query}" to read that message in full`);
+  }
   const { record } = resolveOrThrow(root, args.to, "");
   if (!record) throw new Error("that session is not running");
   const traffic = store.recentTraffic(root, record.session_id, { limit: 3 }).length;
@@ -129,7 +134,11 @@ function replyAction(root, sender, args) {
   return `Sent reply ${message.id} to ${target}.`;
 }
 
-function inboxAction(root, bus, sender) {
+function inboxAction(root, bus, sender, args = {}) {
+  const re = String(args.re || "").trim();
+  if (re) {
+    throw new Error(`inbox lists traffic without filtering by re; use action "read" with re: "${re}" to read that message in full`);
+  }
   const claimed = bus.claimPending(sender.sessionID, 20);
   const recent = store.recentTraffic(root, sender.sessionID, { limit: 8 })
     .filter((row) => !claimed.some((entry) => entry.message.id === row.message.id))
@@ -144,6 +153,18 @@ function inboxAction(root, bus, sender) {
   if (open.toAnswer.length > 0) lines.push(`Unanswered asks: ${open.toAnswer.map((message) => message.id).join(", ")}`);
   if (recent.length > 0) lines.push(["Recent:", ...recent].join("\n"));
   return lines.join("\n\n");
+}
+
+// GH#43279: read-only single-message inspection for the caller's root session.
+function readAction(root, bus, sender, args) {
+  if (args.to) throw new Error("read only reads messages for this session; pass the message ID in `re`");
+  const messageID = String(args.re || "").trim();
+  if (!store.isSafeId(messageID)) throw new Error("read requires `re`: the msg ID to read");
+  const entry = store.findMessage(root, sender.sessionID, messageID);
+  if (!entry) {
+    throw new Error(`no message "${messageID}" found in this session's inbox or sent history (messages expire after 7 days)`);
+  }
+  return store.formatReadMessage(entry, bus.frameOptions);
 }
 
 function notifyAction(root, sender, args) {
@@ -189,7 +210,8 @@ const SENDER_ACTIONS = {
   send: ({ root, sender, args }) => sendAction(root, sender, args, "info").text,
   ask: ({ bus, sender, args, context }) => askAction(bus, sender, args, context),
   reply: ({ root, sender, args }) => replyAction(root, sender, args),
-  inbox: ({ root, bus, sender }) => inboxAction(root, bus, sender),
+  inbox: ({ root, bus, sender, args }) => inboxAction(root, bus, sender, args),
+  read: ({ root, bus, sender, args }) => readAction(root, bus, sender, args),
   "notify-when-idle": ({ root, sender, args }) => notifyAction(root, sender, args),
   "watch-release": ({ root, sender, args }) => watchReleaseAction(root, sender, args),
   "watch-issue": ({ root, sender, args }) => watchIssueAction(root, sender, args),
@@ -200,7 +222,7 @@ export function createSessionBusTool(tool, bus) {
   return tool({
     description: DESCRIPTION,
     args: {
-      action: z.enum(["list", "show", "who", "send", "ask", "reply", "inbox", "notify-when-idle", "chat-wake", "keepalive", "watch-release", "watch-issue"]),
+      action: z.enum(["list", "show", "who", "send", "ask", "reply", "inbox", "read", "notify-when-idle", "chat-wake", "keepalive", "watch-release", "watch-issue"]),
       to: z.string().optional(),
       hours: z.number().int().min(1).max(72).optional(),
       text: z.string().optional(),

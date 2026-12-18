@@ -175,6 +175,33 @@ export function frameMessage(message, { recipient = "" } = {}) {
   ].join("\n");
 }
 
+/**
+ * GH#43279: framed view of a message this session sent. Quotes the body line
+ * by line so stored disk text stays cleanly separated from headers.
+ */
+export function frameSentMessage(message) {
+  const to = message.to_handle || message.to || "outbox";
+  const target = message.to && message.to_handle ? `${message.to_handle} (${message.to})` : to;
+  const re = message.re ? ` in reply to ${message.re}` : "";
+  return [
+    `${FRAME_PREFIX} Sent ${TYPE_LABEL[message.type] || "Message"} ${message.id} to ${target}${re}.`,
+    ...String(message.text || "").split("\n").map((line) => `> ${line}`),
+  ].join("\n");
+}
+
+/**
+ * GH#43279: full framed rendering for `read` (tool and CLI). Received messages
+ * keep `frameMessage` trust/authority framing; pending messages stay unclaimed.
+ */
+export function formatReadMessage(entry, options = {}) {
+  const body = entry.direction === "out"
+    ? frameSentMessage(entry.message)
+    : frameMessage(entry.message, options);
+  return entry.pending
+    ? `${body}\n\nStatus: pending (not yet claimed; still queued for normal delivery).`
+    : body;
+}
+
 export function messagePreview(message, width = 120) {
   return truncate(String(message?.text || "").replace(/\s+/g, " ").trim(), width);
 }

@@ -21,7 +21,8 @@ Tool `aidevops_sessions` (interactive TUI, `serve` and ACP processes only):
 | `send` | `to`, `text` | Info message. Delivered at the recipient's next tool result, or at its next turn if it is idle. Never wakes it. |
 | `ask` | `to`, `text`, optional `wait_seconds` (1–120) | Question. Wakes an idle recipient. The reply arrives in the asking session, or in this call's result when `wait_seconds` is set. |
 | `reply` | `re`, `text` | Answer an `ask` this session received (`re` = its message ID). |
-| `inbox` | — | Claims pending messages now, then lists unanswered asks and recent traffic. |
+| `inbox` | — | Claims pending messages now, then lists unanswered asks and recent traffic (truncated previews). |
+| `read` | `re` | Read one received or sent message in full (read-only; `re` = its message ID). Preserves `[aidevops session-bus]` framing without claiming pending messages. |
 | `notify-when-idle` | `to` | One idle notice when a busy session next goes idle. |
 | `watch-release` | `to` (`owner/repo`), optional `text: "off"` | Release-lane notices for 7 days; see [Release notices](#release-notices-t18896). |
 | `watch-issue` | `to` (`owner/repo#N` or `#N`), optional `text: "off"`; no `to` lists watches | Progress pointers on an issue or PR from any runner for 7 days; see [Issue watches](#issue-watches-t19157). |
@@ -60,6 +61,7 @@ aidevops sessions ask <target> "question" --wait 60  # prints the reply and ackn
 aidevops sessions reply <msg-id> "answer"     # from an OpenCode session's shell; how a worker answers an ask
 aidevops sessions send <target> --sender pulse --text-file <path>  # named sessionless sender (origin cli:pulse)
 aidevops sessions inbox [<session-id>]        # read-only view
+aidevops sessions read <msg-id> [<session-id>] [--json]  # read one message in full (read-only)
 aidevops sessions outbox cli [--ack <msg-id>] # replies to asks sent from a shell
 aidevops sessions prune                       # dead presence, messages older than 7 days, stale bindings
 aidevops sessions watch-release owner/repo [--off]  # from an OpenCode session's shell; release-lane notices
@@ -422,7 +424,7 @@ Liveness is checked by pid plus process start time, so a reused pid does not kee
 Antigravity (`agy` App and CLI) sessions join the same local store through the plugin's lifecycle hooks (`hooks.json` → `.agents/hooks/antigravity_lifecycle.py`):
 
 - **Identity & presence:** `SessionStart` and `PreInvocation` write `presence/agy_<conversationId>.json` (`kind: "antigravity"`, `runtime: "antigravity-app"|"antigravity-cli"|"antigravity-ide"`, `messageable: true`, PID bound via `exec python3`), shown with `[antigravity]` in `list` and `who`.
-- **Sending & replying from Antigravity:** Shells inherit `ANTIGRAVITY_CONVERSATION_ID`, so `aidevops sessions send`, `ask`, `reply`, `inbox`, `watch-inbox`, and `who` automatically attribute the Antigravity session (`origin: "antigravity"`) and route replies back to its inbox. `ask --wait` remains sessionless and polls `outbox/cli/`.
+- **Sending & replying from Antigravity:** Shells inherit `ANTIGRAVITY_CONVERSATION_ID`, so `aidevops sessions send`, `ask`, `reply`, `inbox`, `read`, `watch-inbox`, and `who` automatically attribute the Antigravity session (`origin: "antigravity"`) and route replies back to its inbox. `ask --wait` remains sessionless and polls `outbox/cli/`.
 - **Delivery:** `PreInvocation` atomically claims up to 5 pending messages and injects them as a `[aidevops session-bus]` `systemMessage` before the model runs. `Stop` performs at most one continuation turn (`decision: "continue"`, guarded by `continuationActive` and `hops < 3`, never for `chat:*` origins) if an unread `ask`/`reply` arrived before turn end; otherwise it marks `status: "idle"` and fires `notify-when-idle` subscribers.
 - **Waking idle Antigravity sessions (t19635):**
   - **Antigravity App:** Enable the plugin's `AI DevOps Session Bus Relay` sidecar (`sidecars/session-bus-relay/sidecar.json` → `.agents/hooks/antigravity_session_bus_relay.py`) in Antigravity's Sidecars UI or `~/.gemini/config/config.json`. It publishes `relays/antigravity-app.json` and invokes `agentapi send-message <conversation_id> ...` for idle App tabs when a wake-eligible `ask`, `reply`, or `idle-notice` arrives (`hops < 3`, max 6 wakes/hour, never `info`, external `chat:*` requires `chat-wake` opt-in + verified owner).

@@ -80,6 +80,33 @@ export function findReceived(root, sessionID, messageID) {
   return null;
 }
 
+/**
+ * GH#43279: read-only lookup of one message belonging to `sessionID` across
+ * delivered/, pending inbox/ and sent/. Never renames/claims files and never
+ * scans other sessions. Returns `{ direction, pending, message }` or null.
+ */
+export function findMessage(root, sessionID, messageID) {
+  if (!isSafeId(sessionID) || !isSafeId(messageID)) return null;
+  const suffix = `-${messageID}.json`;
+  const scopes = [
+    { dir: deliveredDir(root, sessionID), direction: "in", pending: false },
+    { dir: inboxDir(root, sessionID), direction: "in", pending: true },
+    { dir: sentDir(root, sessionID), direction: "out", pending: false },
+  ];
+  for (const { dir, direction, pending } of scopes) {
+    const name = messageFiles(dir).find((file) => file.endsWith(suffix));
+    if (!name) continue;
+    const message = readJson(join(dir, name));
+    const owned = direction === "in"
+      ? message?.to === sessionID
+      : message?.from?.session_id === sessionID;
+    if (message?.v === BUS_VERSION && message.id === messageID && owned) {
+      return { direction, pending, message };
+    }
+  }
+  return null;
+}
+
 const messagesSince = (dir, since) => messageFiles(dir).filter((name) => fileTime(name) >= since)
   .map((name) => readJson(join(dir, name))).filter(Boolean);
 
