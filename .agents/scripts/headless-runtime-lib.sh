@@ -222,6 +222,55 @@ PY
 	return 1
 }
 
+# GH#43258: runtime-owned failure text only. Structured JSON transcripts embed
+# worker tool output (curl/sed stderr, file reads) that can quote "no such file
+# or directory" or "command not found"; those must not look like a missing
+# runtime binary. Keep non-JSON lines (runtime/launcher stderr) and the message
+# fields of top-level `type:error` events; drop every other JSON event.
+_read_runtime_failure_signal_lowercase() {
+	local file_path="$1"
+	if python3 - "$file_path" <<'PY'; then
+import json
+import sys
+
+
+def messages(value, depth=0):
+    if depth > 4:
+        return
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key in ('message', 'name') and isinstance(item, str):
+                yield item
+            elif isinstance(item, (dict, list)):
+                yield from messages(item, depth + 1)
+    elif isinstance(value, list):
+        for item in value[:20]:
+            yield from messages(item, depth + 1)
+
+
+out = []
+try:
+    with open(sys.argv[1], errors="ignore") as stream:
+        for line in stream:
+            stripped = line.strip()
+            if not stripped:
+                continue
+            try:
+                event = json.loads(stripped)
+            except ValueError:
+                out.append(stripped)
+                continue
+            if isinstance(event, dict) and event.get('type') == 'error':
+                out.extend(messages(event))
+except OSError:
+    sys.exit(1)
+print("\n".join(out).lower())
+PY
+		return 0
+	fi
+	return 1
+}
+
 _emit_local_runtime_failure() {
 	local runtime_type="$1"
 	local classification_source="$2"
@@ -233,8 +282,33 @@ _emit_local_runtime_failure() {
 	return 0
 }
 
+# GH#43258: a headless run cannot answer a permission/input prompt, so OpenCode
+# cancels it ("cancelled a request for input this run cannot answer: web
+# search"). Emit the requested tool as a sanitized pattern suffix.
+# Args: $1=lowercased runtime signal text
+_classify_input_request_cancelled() {
+	local signal="$1"
+	local marker="cancelled a request for input this run cannot answer"
+	[[ "$signal" == *"$marker"* ]] || return 1
+	local tool="" tail="${signal#*"$marker"}"
+	tail="${tail%%$'\n'*}"
+	tail="${tail#:}"
+	tool=$(printf '%s' "$tail" | tr -c 'a-z0-9' '_' | tr -s '_')
+	tool="${tool#_}"
+	tool="${tool%_}"
+	tool="${tool:0:40}"
+	local pattern="input_request_cancelled"
+	[[ -z "$tool" ]] || pattern="${pattern}:${tool}"
+	_emit_local_runtime_failure "runtime_input_request_cancelled" "$_HR_OPENCODE_RUNTIME_SOURCE" "$pattern"
+	return 0
+}
+
+# Args: $1=lowercased whole output, $2=optional lowercased runtime signal text
+# (_read_runtime_failure_signal_lowercase). When $2 is supplied, the input
+# cancellation and missing-command checks use only that runtime-owned text.
 _classify_local_runtime_failure() {
 	local lowered="$1"
+	local signal="${2-$1}"
 	if [[ "$lowered" == *"sqliteerror: disk i/o error"* ]] || [[ "$lowered" == *"sqlite_error"* && "$lowered" == *"disk i/o"* ]]; then
 		_emit_local_runtime_failure "opencode_sqlite_io" "$_HR_OPENCODE_RUNTIME_SOURCE" "sqlite_disk_io"
 		return 0
@@ -243,7 +317,10 @@ _classify_local_runtime_failure() {
 		_emit_local_runtime_failure "opencode_snapshot_git" "$_HR_OPENCODE_RUNTIME_SOURCE" "snapshot_git_failure"
 		return 0
 	fi
-	if [[ "$lowered" == *"spawn"* && "$lowered" == *"enoent"* ]] || [[ "$lowered" == *"command not found"* ]] || [[ "$lowered" == *"no such file or directory"* && "$lowered" == *"opencode"* ]]; then
+	if _classify_input_request_cancelled "$signal"; then
+		return 0
+	fi
+	if [[ "$signal" == *"spawn"* && "$signal" == *"enoent"* ]] || [[ "$signal" == *"command not found"* ]] || [[ "$signal" == *"no such file or directory"* && "$signal" == *"opencode"* ]]; then
 		_emit_local_runtime_failure "runtime_command_missing" "local_runtime" "command_missing|spawn_enoent"
 		return 0
 	fi
@@ -326,7 +403,9 @@ classify_failure_reason() {
 	if declare -F _classify_runtime_cli_flag_failure >/dev/null 2>&1 && _classify_runtime_cli_flag_failure "$lowered" "$exit_code"; then
 		return 0
 	fi
-	if _classify_local_runtime_failure "$lowered"; then
+	local runtime_signal=""
+	runtime_signal=$(_read_runtime_failure_signal_lowercase "$file_path") || runtime_signal="$lowered"
+	if _classify_local_runtime_failure "$lowered" "$runtime_signal"; then
 		return 0
 	fi
 	if _output_has_opencode_statement_failure "$file_path"; then
