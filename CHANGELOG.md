@@ -10,6 +10,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.444] - 2026-12-18
+
+### Added
+
+- warn on outdated aidevops version and pin -R marcusquinn/aidevops in PR discovery (#43296)
+
+### Changed
+
+- Refactor: split test-precreation-failure-skip.sh into focused modules (#43287)
+
+### Fixed
+
+- keep orphan and stale-playwright checks for managed units (#43307)
+- preserve V2 session presence and fail-closed keepalive across plugin reloads (GH#43281) (#43305)
+- prevent group-writable repos.json writes under umask 0002 and accept verified UPG configs (#43301)
+- detect missing-git canonical checkouts and add audited reclone (GH#43285) (#43304)
+- route ai-research-helper, daemon version detection, and service PATH to OpenCode V2 (#43303)
+- promote pr_review_thread_response to heavy slice, yield at deadline, and reclaim empty orphan locks (#43302)
+- support OpenCode 2.6.4 blob_ref_v2 in archive, restore, and migration (#43300)
+- recognise suffixed managed worker units (#43299)
+- avoid heredoc in command substitution in test fixture (#43292)
+- parse sealed dirt scan with NUL-delimited porcelain (GH#43290) (#43293)
+
 ## [3.39.443] - 2026-12-18
 
 ### Added
