@@ -1530,8 +1530,10 @@ _gh_create_pr_prepare_title() {
 # GH#43264: refuse a PR body that links (For/Ref/Resolves/Closes/Fixes #N) a
 # number that is a pull request or does not exist in the PR's target repo.
 # Includes implicit worker targets from GH_REPO or the checkout.
+# Fails closed: lookup errors (rate limit, transport) also return 1 so the
+# worker retries rather than creating a PR with an unverified link.
 # Args: PR create argv
-# Returns: 0=ok, 1=bogus link (message on stderr)
+# Returns: 0=ok, 1=bogus or unverifiable link (message on stderr)
 #######################################
 _gh_create_pr_validate_linked_issues() {
 	local repo="" body="" body_file="" prev="" arg=""
@@ -1547,6 +1549,8 @@ _gh_create_pr_validate_linked_issues() {
 		--body=*) body="${arg#--body=}" ;;
 		--body-file=*) body_file="${arg#--body-file=}" ;;
 		-R?*) repo="${arg#-R}" ;;
+		-b?*) body="${arg#-b}" ;;
+		-F?*) body_file="${arg#-F}" ;;
 		esac
 		prev="$arg"
 	done
@@ -1575,7 +1579,9 @@ _gh_create_pr_validate_linked_issues() {
 				printf '[aidevops][gh-wrapper][ERROR] PR body links #%s which does not exist in %s; create a tracking issue there first and use Resolves #<local>\n' "$num" "$repo" >&2
 				return 1
 			fi
-			continue
+			# Fail closed: an unverified link (rate limit, transport) must not bypass the check.
+			printf '[aidevops][gh-wrapper][ERROR] could not verify PR body link #%s in %s (%s); retry\n' "$num" "$repo" "${info:0:200}" >&2
+			return 1
 		}
 		is_pr="${info%%$'\t'*}"
 		state="${info##*$'\t'}"
@@ -1583,8 +1589,19 @@ _gh_create_pr_validate_linked_issues() {
 			printf '[aidevops][gh-wrapper][ERROR] PR body links #%s in %s, which is a pull request or not an open issue; create a tracking issue in %s and use Resolves #<local>\n' "$num" "$repo" "$repo" >&2
 			return 1
 		fi
-	done < <(printf '%s\n' "$body" | awk '/^[[:space:]]*(```|~~~)/ { f = !f; next } !f' | sed -E 's/`[^`]*`//g' |
-		{ grep -oiE '\b(for|refs?|resolves?|resolved|closes?|closed|fix|fixes|fixed)[[:space:]]+#[0-9]+' || true; } |
+	done < <(printf '%s\n' "$body" | awk '
+		{
+			line = $0
+			if (match(line, /^[[:space:]]*(`{3,}|~{3,})/)) {
+				m = substr(line, RSTART, RLENGTH); gsub(/^[[:space:]]+/, "", m)
+				c = substr(m, 1, 1); n = length(m)
+				if (!f) { f = 1; fc = c; fn = n; next }
+				rest = substr(line, RSTART + RLENGTH)
+				if (c == fc && n >= fn && rest ~ /^[[:space:]]*$/) { f = 0; next }
+			}
+			if (!f) print line
+		}' | sed -E 's/`[^`]*`//g' |
+		{ grep -oiE '\b(for|refs?|resolves?|resolved|closes?|closed|fix|fixes|fixed)(:[[:space:]]*|[[:space:]]+)#[0-9]+' || true; } |
 		grep -oE '[0-9]+$' | sort -u)
 	return 0
 }
