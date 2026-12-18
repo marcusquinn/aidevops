@@ -189,27 +189,52 @@ function writeLease(bundlesRoot, leaseDir, leasePath, agents) {
  * @returns {string} the lease path, or "" when the directory is not a bundle
  */
 export function leasePluginBundle(agentsDir, { bundlesDir = defaultBundlesDir(), pid = process.pid } = {}) {
+  const target = resolveBundleTarget(agentsDir, bundlesDir, pid);
+  if (!target) return "";
+  const { agents, bundlesRoot, leaseDir, leasePath } = target;
+  const registry = leaseRegistry();
+  const tracked = pid === process.pid;
+  if (tracked ? touchTrackedLease(registry, leasePath) : heldLeases.has(leasePath)) return leasePath;
+  writeLeaseWithRetry(bundlesRoot, leaseDir, leasePath, agents);
+  heldLeases.add(leasePath);
+  if (tracked) registerTrackedLease(registry, bundlesRoot, leasePath);
+  return leasePath;
+}
+
+/** Resolve the lease location for a managed bundle, or null when not one. */
+function resolveBundleTarget(agentsDir, bundlesDir, pid) {
   let agents = "";
   let bundlesRoot = "";
   try {
     agents = realpathSync(agentsDir);
     bundlesRoot = realpathSync(bundlesDir);
   } catch {
-    return "";
+    return null;
   }
   const bundle = dirname(agents);
-  if (basename(agents) !== "agents" || basename(bundle).startsWith(".")) return "";
-  if (dirname(bundle) !== bundlesRoot) return "";
+  const managed = basename(agents) === "agents" && !basename(bundle).startsWith(".") && dirname(bundle) === bundlesRoot;
+  if (!managed) return null;
   const leaseDir = join(bundlesRoot, ".leases", basename(bundle));
-  const leasePath = join(leaseDir, String(pid));
-  const registry = leaseRegistry();
-  const tracked = pid === process.pid;
-  if (tracked && registry.entries.has(leasePath) && existsSync(leasePath)) {
-    registry.entries.get(leasePath).seq = ++registry.seq;
-    pruneSupersededLeases(registry);
-    return leasePath;
-  }
-  if (!tracked && heldLeases.has(leasePath)) return leasePath;
+  return { agents, bundlesRoot, leaseDir, leasePath: join(leaseDir, String(pid)) };
+}
+
+/** True when this process already holds the lease on disk; marks it newest. */
+function touchTrackedLease(registry, leasePath) {
+  const entry = registry.entries.get(leasePath);
+  if (!entry || !existsSync(leasePath)) return false;
+  entry.seq = ++registry.seq;
+  pruneSupersededLeases(registry);
+  return true;
+}
+
+function registerTrackedLease(registry, bundlesRoot, leasePath) {
+  const previous = registry.entries.get(leasePath);
+  registry.entries.set(leasePath, { bundlesRoot, refs: previous?.refs ?? 0, seq: ++registry.seq });
+  hookExitCleanup(registry);
+  pruneSupersededLeases(registry);
+}
+
+function writeLeaseWithRetry(bundlesRoot, leaseDir, leasePath, agents) {
   try {
     writeLease(bundlesRoot, leaseDir, leasePath, agents);
   } catch (error) {
@@ -219,14 +244,6 @@ export function leasePluginBundle(agentsDir, { bundlesDir = defaultBundlesDir(),
     if (error?.code !== "ENOENT") throw error;
     writeLease(bundlesRoot, leaseDir, leasePath, agents);
   }
-  heldLeases.add(leasePath);
-  if (tracked) {
-    const previous = registry.entries.get(leasePath);
-    registry.entries.set(leasePath, { bundlesRoot, refs: previous?.refs ?? 0, seq: ++registry.seq });
-    hookExitCleanup(registry);
-    pruneSupersededLeases(registry);
-  }
-  return leasePath;
 }
 
 /**
@@ -261,4 +278,18 @@ export function retainPluginBundle(agentsDir, { warn = (message) => console.warn
     warn(`Could not retain the OpenCode plugin bundle (${error?.code || "unknown error"}).`);
     return "";
   }
+}
+
+/**
+ * One idempotent bundle-lease hold for a plugin instance.
+ * @returns {() => void} release function
+ */
+export function retainPluginBundleHandle(agentsDir, opts) {
+  const leasePath = retainPluginBundle(agentsDir, opts);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    releasePluginBundle(leasePath);
+  };
 }
