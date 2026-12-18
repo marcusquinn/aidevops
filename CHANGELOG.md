@@ -10,6 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.442] - 2026-12-18
+
+### Fixed
+
+- omit unsupported setCacheKey in V2 provider settings and sanitize existing configs (#43266)
+- repair four red shell suites on main (GH#43262) (#43263)
+- treat hard_kill_cap_active release as continuable stall-class (GH#43260) (#43261)
+- classify headless input-request cancellation separately from missing runtime command (#43259)
+- deduplicate checkpoint attention and blocker renewals across runners (#43256)
+
 ## [3.39.441] - 2026-12-18
 
 ### Fixed
