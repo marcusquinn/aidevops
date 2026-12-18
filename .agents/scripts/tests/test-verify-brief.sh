@@ -812,6 +812,121 @@ else
 fi
 
 # =============================================================================
+# Class I: stale-version filing guard (Ref #43280)
+# =============================================================================
+
+printf '\n%sClass I: stale-version filing guard (log-issue-helper.sh + log-issue-aidevops.md)%s\n' "$TEST_BLUE" "$TEST_NC"
+
+_diag_out=$(
+	# shellcheck source=../log-issue-helper.sh
+	source "$HELPER"
+	get_aidevops_version() {
+		printf '%s\n' "3.39.189"
+		return 0
+	}
+	get_latest_version() {
+		printf '%s\n' "3.39.442"
+		return 0
+	}
+	get_install_method() {
+		printf '%s\n' "test"
+		return 0
+	}
+	get_git_context() {
+		printf '%s\n' "test (branch)"
+		return 0
+	}
+	gather_diagnostics 2>"$TMP/diag-stale.err"
+)
+rc=$?
+_diag_err=$(<"$TMP/diag-stale.err")
+if [[ $rc -eq 0 && "$_diag_out" == *"**Version status**: OUTDATED (installed 3.39.189 is behind latest 3.39.442"* && "$_diag_err" == *"[WARN] Installed aidevops (3.39.189) is behind latest (3.39.442)"* ]]; then
+	pass "I1 gather_diagnostics warns on stdout and stderr when installed version is behind latest"
+else
+	fail "I1 outdated version warning" "rc=$rc stdout=$_diag_out stderr=$_diag_err"
+fi
+
+_diag_cur_out=$(
+	# shellcheck source=../log-issue-helper.sh
+	source "$HELPER"
+	get_aidevops_version() {
+		printf '%s\n' "3.39.442"
+		return 0
+	}
+	get_latest_version() {
+		printf '%s\n' "3.39.442"
+		return 0
+	}
+	get_install_method() {
+		printf '%s\n' "test"
+		return 0
+	}
+	get_git_context() {
+		printf '%s\n' "test (branch)"
+		return 0
+	}
+	gather_diagnostics 2>"$TMP/diag-current.err"
+)
+rc=$?
+_diag_cur_err=$(<"$TMP/diag-current.err")
+if [[ $rc -eq 0 && "$_diag_cur_out" != *"OUTDATED"* && -z "$_diag_cur_err" ]]; then
+	pass "I2 gather_diagnostics stays quiet when installed version matches latest"
+else
+	fail "I2 up-to-date diagnostics silence" "rc=$rc stdout=$_diag_cur_out stderr=$_diag_cur_err"
+fi
+
+_diag_pub_out=$(
+	# shellcheck source=../log-issue-helper.sh
+	source "$HELPER"
+	get_aidevops_version() {
+		printf '%s\n' "3.39.189"
+		return 0
+	}
+	get_latest_version() {
+		printf '%s\n' "should-not-be-called"
+		return 1
+	}
+	gather_diagnostics public-safe 2>"$TMP/diag-pub.err"
+)
+rc=$?
+_diag_pub_err=$(<"$TMP/diag-pub.err")
+if [[ $rc -eq 0 && "$_diag_pub_out" != *"OUTDATED"* && "$_diag_pub_out" != *"Latest version"* && -z "$_diag_pub_err" ]]; then
+	pass "I3 gather_diagnostics public-safe stays offline and omits Version status"
+else
+	fail "I3 public-safe diagnostics" "rc=$rc stdout=$_diag_pub_out stderr=$_diag_pub_err"
+fi
+
+_semver_rc=$(
+	# shellcheck source=../log-issue-helper.sh
+	source "$HELPER"
+	if _aidevops_version_is_behind "3.9.0" "3.10.0" &&
+		_aidevops_version_is_behind "v3.39.189" "v3.39.442" &&
+		! _aidevops_version_is_behind "3.39.443" "3.39.442" &&
+		! _aidevops_version_is_behind "3.39.442" "unknown" &&
+		! _aidevops_version_is_behind "test-version" "3.39.442"; then
+		printf 'ok\n'
+	else
+		printf 'bad\n'
+	fi
+)
+if [[ "$_semver_rc" == "ok" ]]; then
+	pass "I4 _aidevops_version_is_behind compares dotted numeric versions and ignores non-numeric values"
+else
+	fail "I4 semver comparison" "got: $_semver_rc"
+fi
+
+_wf_file="${SCRIPT_DIR}/../../workflows/log-issue-aidevops.md"
+_cmd_file="${SCRIPT_DIR}/../commands/log-issue-aidevops.md"
+if grep -q -- 'gh pr list -R marcusquinn/aidevops --state merged' "$_wf_file" &&
+	grep -q -- 'gh pr list -R marcusquinn/aidevops --state open' "$_wf_file" &&
+	grep -q -- 'Version status: OUTDATED' "$_wf_file" &&
+	diff -q "$_wf_file" "$_cmd_file" >/dev/null 2>&1; then
+	pass "I5 log-issue-aidevops workflow and command pin -R marcusquinn/aidevops, document OUTDATED pause, and match"
+else
+	fail "I5 log-issue-aidevops docs parity" "workflow/command guard or parity check failed"
+fi
+
+# =============================================================================
 # Summary
 # =============================================================================
 

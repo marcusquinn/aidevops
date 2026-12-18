@@ -55,11 +55,11 @@ Before composing any framework-bug report, run these 7 checks. They are shared w
 
    ```bash
    git log --since="1 week ago" --oneline -- <suspect-files>
-   gh pr list --state merged --search "<keywords>" --limit 5
-   gh pr list --state open --search "<keywords>" --limit 5
+   gh pr list -R marcusquinn/aidevops --state merged --search "<keywords>" --limit 5
+   gh pr list -R marcusquinn/aidevops --state open --search "<keywords>" --limit 5
    ```
 
-   If a recent commit touches the exact file/function you're investigating, verify the bug still reproduces on HEAD before filing. Stale symptoms from a pre-deploy state (see `AGENTS.md` "Stale-symptom investigations") are not bugs — close the investigation.
+   Always pass `-R marcusquinn/aidevops` to `gh pr list` so sessions outside a local `aidevops` clone still check upstream fixes. If a recent commit or merged PR touches the exact file/function you're investigating — or if Step 1 reports an outdated installed version — run `aidevops update` and verify the bug still reproduces on the latest release / `main` before filing. Stale symptoms from an outdated install or pre-deploy state (see `AGENTS.md` "Stale-symptom investigations") are not bugs — close the investigation.
 
 3. **File:line verification**: For every file reference in the brief, run `git ls-files <path>` or `sed -n "<line>p" <path>` to confirm the reference exists and the content matches the claim. Phantom line refs force the worker to spend the first hour re-locating the code (GH#17832-17835).
 
@@ -79,7 +79,9 @@ Before composing any framework-bug report, run these 7 checks. They are shared w
 ~/.aidevops/agents/scripts/log-issue-helper.sh diagnostics
 ```
 
-Collects: aidevops version (local + latest), AI assistant, OS/shell, repo context, `gh` CLI version.
+Collects: aidevops version (local + latest, plus a `Version status: OUTDATED` warning when local is behind latest), AI assistant, OS/shell, repo context, `gh` CLI version.
+
+If diagnostics reports `Version status: OUTDATED`, pause before composing: check upstream merged PRs (`gh pr list -R marcusquinn/aidevops --state merged --search "<keywords>" --limit 5`) and advise the user to run `aidevops update` and confirm the issue still reproduces on the latest release before filing.
 
 ### Step 2: Understand the Issue
 
