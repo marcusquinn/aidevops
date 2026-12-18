@@ -101,6 +101,7 @@ test_noninteractive_cli_failure_continues_config_reconciliation() {
 		SETUP_STAGE_HOOKS="hooks"
 		_setup_init_stage_timing_log() { return 0; }
 		_setup_register_child_pid() { return 0; }
+		_setup_refresh_opencode_shortcut() { return 0; }
 		is_feature_enabled() { return 1; }
 		print_info() { return 0; }
 		print_warning() {

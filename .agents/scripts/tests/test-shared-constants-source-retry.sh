@@ -36,7 +36,7 @@ test_split_modules_use_retry_helper() {
 	local missing=""
 	local module
 	for module in portable-stat shared-gh-wrappers shared-todo-commit shared-model-tier shared-feature-toggles; do
-		if ! grep -qF "_source_shared_module_with_retry \"\${_SC_SELF%/*}/${module}.sh\"" "$SHARED_CONSTANTS"; then
+		if ! grep -qF "_source_shared_module_with_retry \"\${_SC_SELF%/*}/${module}.sh\"" "$SHARED_CONSTANTS" "${SHARED_CONSTANTS%/*}/shared-constants-ownership.sh"; then
 			missing="${missing:+$missing }${module}"
 		fi
 	done

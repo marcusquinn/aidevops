@@ -15,7 +15,7 @@ export AIDEVOPS_OPENCODE_PROFILE="v1"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 TOOL_VERSION_CHECK="$REPO_ROOT/.agents/scripts/tool-version-check.sh"
-SHARED_CONSTANTS="$REPO_ROOT/.agents/scripts/shared-constants.sh"
+SHARED_CONSTANTS="$REPO_ROOT/.agents/scripts/shared-constants-tooling.sh"
 HEADLESS_RUNTIME_LIB="$REPO_ROOT/.agents/scripts/headless-runtime-lib.sh"
 
 if [[ ! -f "$TOOL_VERSION_CHECK" || ! -f "$SHARED_CONSTANTS" || ! -f "$HEADLESS_RUNTIME_LIB" ]]; then
