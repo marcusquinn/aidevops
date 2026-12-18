@@ -1017,7 +1017,7 @@ _setup_opencode_quote_value() {
 
 # Bump when the generated V2 shim changes so existing shims regenerate.
 _setup_opencode_v2_shim_version_marker() {
-	printf '%s\n' '# aidevops:opencode-v2-shim-version=9'
+	printf '%s\n' '# aidevops:opencode-v2-shim-version=10'
 	return 0
 }
 
@@ -1073,9 +1073,17 @@ export TMP="$TMPDIR" TEMP="$TMPDIR"
 export OPENCODE_CONFIG_DIR="${AIDEVOPS_OPENCODE_V2_CONFIG_DIR:-${XDG_CONFIG_HOME}/opencode}"
 export OPENCODE_CONFIG="${AIDEVOPS_OPENCODE_V2_CONFIG:-${OPENCODE_CONFIG_DIR}/opencode.json}"
 if [[ "$_aidevops_v2_subcommand" == acp && "${AIDEVOPS_REMOTE_INTERFACE:-}" == 1 ]]; then
-	# Remote sessions must use the managed roots, not caller-selected XDG or
-	# config overrides. Check before creating/chmodding any directories.
-	if [[ "$XDG_DATA_HOME" != "$_aidevops_v2_root/data" || "$XDG_CONFIG_HOME" != "$_aidevops_v2_root/config" ||
+	# Remote sessions must use the managed roots (or a verified Buzz runtime
+	# anchor config root, GH#43210), never caller-selected XDG overrides.
+	_aidevops_v2_cfg_ok=0
+	if [[ "$XDG_CONFIG_HOME" == "$_aidevops_v2_root/config" ]]; then
+		_aidevops_v2_cfg_ok=1
+	elif [[ -n "${AIDEVOPS_REMOTE_RUNTIME_ANCHOR:-}" && "$XDG_CONFIG_HOME" == "${AIDEVOPS_REMOTE_RUNTIME_ANCHOR}/opencode-config" \
+		&& -f "${AIDEVOPS_REMOTE_RUNTIME_ANCHOR}/buzz-runtime-anchor-v1.json" \
+		&& ! -L "${AIDEVOPS_REMOTE_RUNTIME_ANCHOR}/buzz-runtime-anchor-v1.json" ]]; then
+		_aidevops_v2_cfg_ok=1
+	fi
+	if [[ "$XDG_DATA_HOME" != "$_aidevops_v2_root/data" || "$_aidevops_v2_cfg_ok" -ne 1 ||
 		"$OPENCODE_CONFIG_DIR" != "$XDG_CONFIG_HOME/opencode" || "$OPENCODE_CONFIG" != "$OPENCODE_CONFIG_DIR/opencode.json" ]]; then
 		printf 'Remote ACP requires the managed V2 data and config roots\n' >&2
 		exit 78
@@ -1091,8 +1099,13 @@ else
 	export AIDEVOPS_OAUTH_POOL_FILE="${_aidevops_v2_root}/auth/oauth-pool.json"
 fi
 _aidevops_v2_auth_dir="${AIDEVOPS_OAUTH_POOL_FILE%/*}"
-mkdir -p "$OPENCODE_CONFIG_DIR" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME" "$TEMP" "$_aidevops_v2_auth_dir"
-chmod 700 "${_aidevops_v2_root}" "$OPENCODE_CONFIG_DIR" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME" "$TMPDIR" 2>/dev/null || true
+if [[ -n "${AIDEVOPS_REMOTE_RUNTIME_ANCHOR:-}" && "$XDG_CONFIG_HOME" == "${AIDEVOPS_REMOTE_RUNTIME_ANCHOR}/opencode-config" ]]; then
+	mkdir -p "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME" "$TEMP" "$_aidevops_v2_auth_dir"
+	chmod 700 "${_aidevops_v2_root}" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME" "$TMPDIR" 2>/dev/null || true
+else
+	mkdir -p "$OPENCODE_CONFIG_DIR" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME" "$TEMP" "$_aidevops_v2_auth_dir"
+	chmod 700 "${_aidevops_v2_root}" "$OPENCODE_CONFIG_DIR" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME" "$TMPDIR" 2>/dev/null || true
+fi
 case "$_aidevops_v2_auth_dir" in "${_aidevops_v2_root}" | "${_aidevops_v2_root}"/*) chmod 700 "$_aidevops_v2_auth_dir" 2>/dev/null || true ;; esac
 if [[ "$_aidevops_v2_private_server" -eq 0 ]]; then
 	unset OPENCODE OPENCODE_PID AGENT OPENCODE_SESSION_ID OPENCODE_MODEL \

@@ -19,6 +19,8 @@ RUNTIME_MARKER_KEYS = {
     "runtime_id",
     "schema_version",
 }
+OPTIONAL_RUNTIME_MARKER_KEYS = {"opencode_profile"}
+VALID_OPENCODE_PROFILES = {"v1", "v2"}
 
 
 class RuntimeError(ValueError):
@@ -40,19 +42,43 @@ def require_safe_directory_chain(path):
     return candidate
 
 
+def command_dirname(opencode_profile="v1"):
+    """Return the OpenCode command directory name for the given runtime profile."""
+    return "commands" if opencode_profile == "v2" else "command"
+
+
+def marker_opencode_profile(value):
+    """Return the OpenCode runtime profile recorded in a validated anchor marker."""
+    if isinstance(value, dict) and value.get("opencode_profile") in VALID_OPENCODE_PROFILES:
+        return value["opencode_profile"]
+    return "v1"
+
+
+def _is_hex_digest(value):
+    """Return whether one marker digest is a lowercase 64-char SHA-256 hex string."""
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(character in "0123456789abcdef" for character in value)
+    )
+
+
 def valid_runtime_marker(value, runtime_id, schema_version):
     """Return whether runtime marker metadata matches the closed schema."""
-    if not isinstance(value, dict) or set(value) != RUNTIME_MARKER_KEYS:
+    if not isinstance(value, dict):
         return False
-    if value.get("runtime_id") != runtime_id or value.get("schema_version") != schema_version:
-        return False
-    for key in ("agents_digest", "config_digest", "content_digest"):
-        digest = value.get(key)
-        if not isinstance(digest, str) or len(digest) != 64:
-            return False
-        if any(character not in "0123456789abcdef" for character in digest):
-            return False
-    return True
+    keys = set(value)
+    valid_keys = RUNTIME_MARKER_KEYS.issubset(keys) and keys.issubset(
+        RUNTIME_MARKER_KEYS | OPTIONAL_RUNTIME_MARKER_KEYS
+    )
+    profile_ok = (
+        "opencode_profile" not in value or value["opencode_profile"] in VALID_OPENCODE_PROFILES
+    )
+    meta_ok = value.get("runtime_id") == runtime_id and value.get("schema_version") == schema_version
+    digests_ok = all(
+        _is_hex_digest(value.get(key)) for key in ("agents_digest", "config_digest", "content_digest")
+    )
+    return all((valid_keys, profile_ok, meta_ok, digests_ok))
 
 
 def canonical_payload(value):
@@ -137,13 +163,13 @@ def _source_command_link_is_snapshot(command_path):
     return True
 
 
-def command_payloads(source, follow_file_links=False):
+def command_payloads(source, follow_file_links=False, opencode_profile="v1"):
     """Read one complete OpenCode command tree.
 
     Anchored trees must hold regular non-symlink files. Source trees pass
     follow_file_links=True to snapshot links to regular files by content.
     """
-    command_source = source / "command"
+    command_source = source / command_dirname(opencode_profile)
     if not command_source.exists():
         return {}
     if command_source.is_symlink() or not command_source.is_dir():

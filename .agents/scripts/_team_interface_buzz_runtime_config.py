@@ -13,6 +13,7 @@ from _team_interface_buzz_runtime_io import (
     RuntimeError,
     atomic_write,
     canonical_payload,
+    command_dirname,
     command_payloads,
     hash_file_into,
 )
@@ -81,22 +82,27 @@ def config_contains_private_fields(value, path=()):
     return found
 
 
-def hash_opencode_config(source):
+def hash_opencode_config(source, opencode_profile="v1"):
     """Hash only sanitized OpenCode config state and copied generated commands."""
     digest = hashlib.sha256()
+    if opencode_profile != "v1":
+        digest.update(f"profile:{opencode_profile}\0".encode("ascii"))
     digest.update(canonical_payload(load_sanitized_opencode_config(source)))
-    command = source / "command"
+    cmd_name = command_dirname(opencode_profile)
+    command = source / cmd_name
     if command.exists():
         if command.is_symlink():
             raise RuntimeError("OpenCode config pin source must not be a symbolic link")
         if command.is_file():
-            digest.update(b"command\0")
+            digest.update(f"{cmd_name}\0".encode("ascii"))
             hash_file_into(digest, command)
         else:
             # Hash the snapshot the anchor stores, so linked commands (GH#40875)
             # contribute their content rather than failing the link policy.
-            for relative, payload in command_payloads(source, follow_file_links=True).items():
-                digest.update(b"\0command/")
+            for relative, payload in command_payloads(
+                source, follow_file_links=True, opencode_profile=opencode_profile
+            ).items():
+                digest.update(f"\0{cmd_name}/".encode("ascii"))
                 digest.update(relative.as_posix().encode("utf-8"))
                 digest.update(b"\0")
                 digest.update(payload.encode("utf-8"))
@@ -126,27 +132,58 @@ def replace_agents_references(value, source_agents, pinned_agents):
     return value
 
 
-def pinned_opencode_config(source, source_agents, pinned_agents, staged_agents=None):
+def _bind_pinned_plugin_config(config, source_agents, pinned_agents, opencode_profile):
+    """Bind the pinned aidevops plugin entry for V1 (`plugin`) or V2 (`plugins`)."""
+    plugin_root = source_agents / "plugins" / "opencode-aidevops"
+    if opencode_profile == "v2":
+        v2_entry = plugin_root / "v2.mjs"
+        v2_dir = plugin_root / "v2-plugin"
+        v2_index = v2_dir / "index.mjs"
+        if any(
+            (
+                v2_entry.is_symlink(),
+                not v2_entry.is_file(),
+                v2_dir.is_symlink(),
+                not v2_dir.is_dir(),
+                v2_index.is_symlink(),
+                not v2_index.is_file(),
+            )
+        ):
+            raise RuntimeError("pinned aidevops OpenCode V2 plugin is unavailable")
+        for legacy_key in ("plugin", "agent", "permission"):
+            config.pop(legacy_key, None)
+        config["plugins"] = [
+            (pinned_agents / "plugins" / "opencode-aidevops" / "v2-plugin").as_uri()
+        ]
+        return
+    source_plugin = plugin_root / "index.mjs"
+    if source_plugin.is_symlink() or not source_plugin.is_file():
+        raise RuntimeError("pinned aidevops OpenCode plugin is unavailable")
+    config["plugin"] = [
+        (pinned_agents / "plugins" / "opencode-aidevops" / "index.mjs").as_uri()
+    ]
+
+
+def pinned_opencode_config(
+    source, source_agents, pinned_agents, staged_agents=None, opencode_profile="v1"
+):
     """Build the expected secret-negative OpenCode config for one anchor."""
     config = replace_agents_references(
         load_sanitized_opencode_config(source), source_agents, pinned_agents
     )
     if staged_agents is not None:
         drop_unsatisfiable_agent_prompts(config, pinned_agents, staged_agents)
-    source_plugin = source_agents / "plugins" / "opencode-aidevops" / "index.mjs"
-    if source_plugin.is_symlink() or not source_plugin.is_file():
-        raise RuntimeError("pinned aidevops OpenCode plugin is unavailable")
-    config["plugin"] = [
-        (pinned_agents / "plugins" / "opencode-aidevops" / "index.mjs").as_uri()
-    ]
+    _bind_pinned_plugin_config(config, source_agents, pinned_agents, opencode_profile)
     return config
 
 
-def expected_command_payloads(source, source_agents, pinned_agents):
+def expected_command_payloads(source, source_agents, pinned_agents, opencode_profile="v1"):
     """Rewrite expected command payloads to the immutable agent bundle."""
     return {
         relative: replace_agents_references(payload, source_agents, pinned_agents)
-        for relative, payload in command_payloads(source, follow_file_links=True).items()
+        for relative, payload in command_payloads(
+            source, follow_file_links=True, opencode_profile=opencode_profile
+        ).items()
     }
 
 
@@ -164,11 +201,12 @@ def pinned_content_digest(agents_digest, config, commands):
     return digest.hexdigest()
 
 
-def write_pinned_opencode_config(destination, config, commands):
+def write_pinned_opencode_config(destination, config, commands, opencode_profile="v1"):
     """Write one prevalidated immutable OpenCode config contract."""
     destination.mkdir(mode=0o700, parents=True)
     atomic_write(destination / "opencode.json", canonical_payload(config))
+    cmd_name = command_dirname(opencode_profile)
     for relative, payload in commands.items():
-        command_path = destination / "command" / relative
+        command_path = destination / cmd_name / relative
         command_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         atomic_write(command_path, payload.encode("utf-8"))

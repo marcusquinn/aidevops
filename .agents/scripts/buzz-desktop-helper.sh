@@ -778,7 +778,43 @@ cmd_status() {
 	return 0
 }
 
+# GH#43210: re-pin an existing Buzz interactive custom harness when the active
+# OpenCode profile changes (e.g. V1 -> V2) and Buzz Desktop is closed.
+_buzz_reconcile_pinned_interactive_runtime() {
+	local app_data_dir="${BUZZ_STORE_PATH%/agents/managed-agents.json}"
+	local manifest="${app_data_dir}/custom_harnesses/aidevops-interactive-v1.json"
+	local runtime_helper="${SCRIPT_DIR}/team-interface-buzz-runtime.py"
+	[[ -f "$manifest" && ! -L "$manifest" && -f "$runtime_helper" && ! -L "$runtime_helper" ]] || return 0
+	command -v jq >/dev/null 2>&1 || return 0
+	command -v python3 >/dev/null 2>&1 || return 0
+
+	local project_root="" agents_dir="" anchor_root="" marker="" current_profile="v1" target_profile=""
+	project_root=$(jq -r '.env.AIDEVOPS_BUZZ_PROJECT_ROOT // empty' "$manifest" 2>/dev/null || true)
+	agents_dir=$(jq -r '.env.AIDEVOPS_BUZZ_AGENTS_DIR // empty' "$manifest" 2>/dev/null || true)
+	[[ -n "$project_root" && "$project_root" == /* && -n "$agents_dir" ]] || return 0
+	anchor_root="${agents_dir%/agents}"
+	marker="${anchor_root}/buzz-runtime-anchor-v1.json"
+	[[ -f "$marker" && ! -L "$marker" ]] || return 0
+	current_profile=$(jq -r '.opencode_profile // "v1"' "$marker" 2>/dev/null || printf 'v1')
+	target_profile=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import _team_interface_buzz_runtime_anchor as a; print(a.resolve_buzz_opencode_profile())' "$SCRIPT_DIR" 2>/dev/null || true)
+	[[ -n "$target_profile" && "$current_profile" != "$target_profile" ]] || return 0
+	if _buzz_is_running; then
+		print_warning "Buzz Desktop is running; close it and run: aidevops buzz reconcile (to re-pin interactive runtime from ${current_profile} to ${target_profile})"
+		return 2
+	fi
+	if python3 "$runtime_helper" install --runtime interactive --project-root "$project_root" \
+		--app-data-dir "$app_data_dir" --replace >/dev/null 2>&1; then
+		_buzz_info "Re-pinned Buzz interactive runtime from ${current_profile} to ${target_profile}"
+		return 0
+	fi
+	print_warning "Could not re-pin Buzz interactive runtime from ${current_profile} to ${target_profile}"
+	return 0
+}
+
 cmd_reconcile() {
+	local repin_rc=0
+	_buzz_reconcile_pinned_interactive_runtime || repin_rc=$?
+	[[ "$repin_rc" -eq 0 ]] || return "$repin_rc"
 	[[ -f "$BUZZ_STATE_FILE" ]] || {
 		cmd_apply
 		return $?

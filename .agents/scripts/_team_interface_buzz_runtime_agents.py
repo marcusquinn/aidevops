@@ -62,18 +62,20 @@ def drop_unsatisfiable_agent_prompts(config, pinned_agents, staged_agents):
 
     OpenCode rejects the whole config for one missing file reference, so
     deployed-only private agents are removed with a named warning (GH#41018).
+    Supports both V1 (`agent`) and V2 (`agents`) config maps (GH#43210).
     """
-    agents = config.get("agent")
-    for name in list(agents if isinstance(agents, dict) else ()):
-        prompt = agents[name].get("prompt") if isinstance(agents[name], dict) else None
-        missing = missing_prompt_file(prompt, pinned_agents, staged_agents) if isinstance(prompt, str) else None
-        if missing:
-            print(
-                f"warning: dropping agent '{name}' from pinned Buzz config: "
-                f"prompt file '{missing}' is absent from the pinned agents tree",
-                file=sys.stderr,
-            )
-            del agents[name]
+    for section_key in ("agent", "agents"):
+        agents = config.get(section_key)
+        for name in list(agents if isinstance(agents, dict) else ()):
+            prompt = agents[name].get("prompt") if isinstance(agents[name], dict) else None
+            missing = missing_prompt_file(prompt, pinned_agents, staged_agents) if isinstance(prompt, str) else None
+            if missing:
+                print(
+                    f"warning: dropping agent '{name}' from pinned Buzz config: "
+                    f"prompt file '{missing}' is absent from the pinned agents tree",
+                    file=sys.stderr,
+                )
+                del agents[name]
     return config
 
 

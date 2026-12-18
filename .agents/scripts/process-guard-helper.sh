@@ -473,7 +473,7 @@ _is_stale_bounded_operation_supervisor() {
 _is_buzz_acp_proxy() {
 	local pid="$1"
 	local command_line=""
-	local proxy_pattern='^([^[:space:]]*/)?node[[:space:]]+/[^[:space:]]*/agents/scripts/team-interface-acp-cwd-proxy\.mjs[[:space:]]+--cwd[[:space:]]+/[^[:space:]]+[[:space:]]+--no-publish[[:space:]]+--[[:space:]]+/[^[:space:]]*/agents/scripts/opencode-launcher-helper\.sh[[:space:]]+remote-interactive([[:space:]]|$)'
+	local proxy_pattern='^([^[:space:]]*/)?node[[:space:]]+/[^[:space:]]*/agents/scripts/team-interface-acp-cwd-proxy\.mjs[[:space:]]+--cwd[[:space:]]+/[^[:space:]]+([[:space:]]+--agents-link[[:space:]]+/[^[:space:]]+)?[[:space:]]+--no-publish[[:space:]]+--[[:space:]]+(/[^[:space:]]*/agents/scripts/opencode-launcher-helper\.sh[[:space:]]+remote-interactive|(/[^[:space:]]*/)?opencode2[[:space:]]+acp)([[:space:]]|$)'
 
 	[[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
 	command_line=$(_get_process_command "$pid")
@@ -485,9 +485,9 @@ _is_buzz_acp_proxy() {
 
 #######################################
 # Return whether a process is the Buzz plugin's ACP runtime: the exact proxy,
-# or an `opencode acp` process the proxy started (directly, or through one
-# `opencode acp` wrapper hop for npm installs). Other Node or OpenCode
-# processes stay governed; RSS limits still apply to these.
+# or an `opencode acp` / `opencode2 acp` process the proxy started (directly, or
+# through wrapper hops for npm/V2 installs). Other Node or OpenCode processes
+# stay governed; RSS limits still apply to these.
 # Arguments:
 #   $1 - PID
 #######################################
@@ -496,13 +496,13 @@ _is_buzz_acp_runtime() {
 	local current_pid="$pid"
 	local parent_pid=""
 	local hops=0
-	local acp_pattern='^([^[:space:]]*/)?(node[[:space:]]+/[^[:space:]]*/)?\.?opencode[[:space:]]+acp[[:space:]]+--cwd[[:space:]]+/'
+	local acp_pattern='^([^[:space:]]*/)?((node|bash|sh)[[:space:]]+/[^[:space:]]*/)?(\.?opencode|opencode2|opencode-cli|opencode\.exe)[[:space:]]+acp([[:space:]]+--cwd[[:space:]]+/|[[:space:]]*$)'
 
 	[[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
 	if _is_buzz_acp_proxy "$pid"; then
 		return 0
 	fi
-	while [[ "$hops" -lt 2 ]]; do
+	while [[ "$hops" -lt 3 ]]; do
 		[[ "$(_get_process_command "$current_pid")" =~ $acp_pattern ]] || return 1
 		parent_pid=$(_get_process_parent_pid "$current_pid")
 		[[ "$parent_pid" =~ ^[1-9][0-9]*$ && "$parent_pid" -gt 1 ]] || return 1

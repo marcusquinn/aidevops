@@ -27,8 +27,14 @@ from _team_interface_buzz_runtime_io import (
     canonical_payload,
     command_payloads,
     hash_runtime_tree,
+    marker_opencode_profile,
     require_safe_directory_chain,
     valid_runtime_marker,
+)
+from _team_interface_buzz_runtime_profile import (
+    opencode_config_source,
+    resolve_buzz_opencode_profile,
+    verify_pinned_plugin_config,
 )
 
 
@@ -81,7 +87,7 @@ def git_common_node_modules():
     return common_directory.parent / "node_modules"
 
 
-def pinned_node_package_sources(config_source):
+def pinned_node_package_sources(config_source, opencode_profile="v1"):
     """Resolve the closed local dependency set needed by the pinned plugin."""
     configured = os.environ.get("AIDEVOPS_BUZZ_OPENCODE_NODE_MODULES_DIR", "")
     opencode_candidates = []
@@ -98,6 +104,8 @@ def pinned_node_package_sources(config_source):
     common_node_modules = git_common_node_modules()
     if common_node_modules is not None:
         framework_candidates.append(common_node_modules)
+    if opencode_profile == "v2":
+        opencode_candidates.extend(framework_candidates)
     sources = {}
     for package in PINNED_NODE_PACKAGES:
         candidates = opencode_candidates if package in OPENCODE_PLUGIN_PACKAGES else framework_candidates
@@ -138,17 +146,6 @@ def hash_pinned_agents(source_agents, node_packages):
         digest.update(b"\0")
         digest.update(hash_runtime_tree(source).encode("ascii"))
     return digest.hexdigest()
-
-
-def opencode_config_source():
-    """Return the current private OpenCode configuration selected for pinning."""
-    source = Path.home() / ".config" / "opencode"
-    config = source / "opencode.json"
-    if source.is_symlink() or not source.is_dir():
-        raise RuntimeError("OpenCode config directory is unavailable for runtime pinning")
-    if config.is_symlink() or not config.is_file():
-        raise RuntimeError("OpenCode config is unavailable for runtime pinning")
-    return source
 
 
 def _load_pinned_runtime_documents(root, marker, config):
@@ -195,10 +192,10 @@ def _anchored_agents_digest(agents, anchored_packages):
         raise RuntimeError("pinned Buzz runtime content is unavailable") from error
 
 
-def _anchored_command_payloads(config):
+def _anchored_command_payloads(config, opencode_profile="v1"):
     """Read anchored command payloads with a stable runtime-facing error."""
     try:
-        return command_payloads(config.parent)
+        return command_payloads(config.parent, opencode_profile=opencode_profile)
     except OSError as error:
         raise RuntimeError("pinned OpenCode command content is unavailable") from error
 
@@ -226,17 +223,16 @@ def pinned_runtime_content(root, profile):
     marker_value, config_value = _load_pinned_runtime_documents(root, marker, config)
     if not valid_runtime_marker(marker_value, profile["id"], PINNED_RUNTIME_SCHEMA_VERSION):
         raise RuntimeError("pinned Buzz runtime marker is invalid")
+    opencode_profile = marker_opencode_profile(marker_value)
     _require_anchored_command(command)
     agents = _require_anchored_agents(root)
     anchored_agents_digest = _anchored_agents_digest(agents, _anchored_node_packages(root))
     if anchored_agents_digest != marker_value["agents_digest"]:
         raise RuntimeError("pinned Buzz runtime agent or dependency content drifted")
-    expected_plugin = (root / "agents" / "plugins" / "opencode-aidevops" / "index.mjs").as_uri()
-    if config_value.get("plugin") != [expected_plugin]:
-        raise RuntimeError("pinned OpenCode config does not select the anchored plugin")
+    verify_pinned_plugin_config(root, config_value, opencode_profile)
     if config_contains_private_fields(config_value):
         raise RuntimeError("pinned OpenCode config contains credential-bearing fields")
-    actual_commands = _anchored_command_payloads(config)
+    actual_commands = _anchored_command_payloads(config, opencode_profile)
     actual_digest = pinned_content_digest(anchored_agents_digest, config_value, actual_commands)
     if actual_digest != marker_value["content_digest"]:
         raise RuntimeError("pinned Buzz runtime content digest drifted")
@@ -264,9 +260,10 @@ def validate_pinned_runtime(root, profile, expectation):
 def materialize_pinned_runtime(profile):
     """Copy tested agent state and the OpenCode profile into an immutable anchor."""
     source_agents = AGENTS_DIR.resolve(strict=True)
-    source_config = opencode_config_source()
-    node_packages = pinned_node_package_sources(source_config)
-    config_digest = hash_opencode_config(source_config)
+    opencode_profile = resolve_buzz_opencode_profile()
+    source_config = opencode_config_source(opencode_profile)
+    node_packages = pinned_node_package_sources(source_config, opencode_profile=opencode_profile)
+    config_digest = hash_opencode_config(source_config, opencode_profile=opencode_profile)
     parent = require_safe_directory_chain(
         Path.home() / ".aidevops" / "buzz-runtimes" / profile["id"]
     )
@@ -282,21 +279,30 @@ def materialize_pinned_runtime(profile):
         )
         pinned_agents = root / "agents"
         expected_config = pinned_opencode_config(
-            source_config, source_agents, pinned_agents, staging / "agents"
+            source_config,
+            source_agents,
+            pinned_agents,
+            staging / "agents",
+            opencode_profile=opencode_profile,
         )
-        expected_commands = expected_command_payloads(source_config, source_agents, pinned_agents)
+        expected_commands = expected_command_payloads(
+            source_config, source_agents, pinned_agents, opencode_profile=opencode_profile
+        )
+        marker = {
+            "agents_digest": agents_digest,
+            "config_digest": config_digest,
+            "content_digest": pinned_content_digest(
+                agents_digest, expected_config, expected_commands
+            ),
+            "runtime_id": profile["id"],
+            "schema_version": PINNED_RUNTIME_SCHEMA_VERSION,
+        }
+        if opencode_profile == "v2":
+            marker["opencode_profile"] = "v2"
         expectation = {
             "commands": expected_commands,
             "config": expected_config,
-            "marker": {
-                "agents_digest": agents_digest,
-                "config_digest": config_digest,
-                "content_digest": pinned_content_digest(
-                    agents_digest, expected_config, expected_commands
-                ),
-                "runtime_id": profile["id"],
-                "schema_version": PINNED_RUNTIME_SCHEMA_VERSION,
-            },
+            "marker": marker,
         }
         if root.exists() or root.is_symlink():
             return validate_pinned_runtime(root, profile, expectation)
@@ -311,6 +317,7 @@ def materialize_pinned_runtime(profile):
             staging / PINNED_CONFIG_DIRECTORY / "opencode",
             expected_config,
             expected_commands,
+            opencode_profile=opencode_profile,
         )
         atomic_write(
             staging / PINNED_RUNTIME_MARKER,

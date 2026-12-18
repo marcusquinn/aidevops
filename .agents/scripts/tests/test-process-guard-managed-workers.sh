@@ -470,28 +470,40 @@ test_buzz_acp_runtime_delegated_rss_enforced() {
 	local agents="${HOME}/.aidevops/agents/scripts"
 	local worktree="${TEST_ROOT}/worktrees/repo-buzz"
 	local proxy="node ${agents}/team-interface-acp-cwd-proxy.mjs --cwd ${worktree} --no-publish -- ${agents}/opencode-launcher-helper.sh remote-interactive --overlay ${TEST_ROOT}/o.json --dir ${worktree} --session-id host-agent-plugin"
+	local v2_outer_proxy="node ${agents}/team-interface-acp-cwd-proxy.mjs --cwd ${worktree} --agents-link ${HOME}/.aidevops/agents --no-publish -- ${agents}/opencode-launcher-helper.sh remote-interactive --overlay ${TEST_ROOT}/o.json --dir ${worktree} --session-id host-agent-plugin"
+	local v2_inner_proxy="node ${agents}/team-interface-acp-cwd-proxy.mjs --cwd ${worktree} --no-publish -- ${HOME}/.local/bin/opencode2 acp"
 	local acp="/opt/homebrew/bin/opencode acp --cwd ${worktree}"
 	local output=""
 	MOCK_COMMANDS="5001|${proxy}
 5002|${acp}
 5003|node /usr/lib/node_modules/opencode-ai/bin/opencode acp --cwd /w
 5004|/usr/lib/node_modules/opencode-ai/bin/.opencode acp --cwd /w
+5005|${v2_outer_proxy}
+5006|${v2_inner_proxy}
+5007|${HOME}/.local/bin/opencode2 acp
+5008|${HOME}/.aidevops/runtimes/opencode-v2/runtime/node_modules/@opencode/cli/bin/opencode-cli acp
 5010|node ${TEST_ROOT}/job.mjs ${agents}/team-interface-acp-cwd-proxy.mjs --cwd /w --no-publish -- ${agents}/opencode-launcher-helper.sh remote-interactive
 5011|node ${agents}/team-interface-acp-cwd-proxy.mjs --cwd /w -- ${agents}/opencode-launcher-helper.sh remote-interactive
 5012|${acp}
 5013|/opt/homebrew/bin/opencode run --cwd /w
+5014|${HOME}/.local/bin/opencode2 acp
 5020|bash ${agents}/opencode-launcher-helper.sh remote-interactive
 5021|${acp}"
-	MOCK_PARENTS="5002:5001 5003:5001 5004:5003 5012:4999 5013:5001 5021:5020"
+	MOCK_PARENTS="5002:5001 5003:5001 5004:5003 5006:5005 5007:5006 5008:5007 5012:4999 5013:5001 5014:4999 5021:5020"
 	assert_eq "Buzz ACP proxy is delegated" "MANAGED" "$(_classify_runtime_limit 5001 7259 7200)"
 	assert_eq "Buzz ACP owner label" "buzz-acp-plugin" "$(_runtime_management_owner 5001)"
 	assert_eq "opencode acp child of the proxy is delegated" "MANAGED" "$(_classify_runtime_limit 5002 7259 7200)"
 	assert_eq "npm opencode acp wrapper is delegated" "MANAGED" "$(_classify_runtime_limit 5003 7259 7200)"
 	assert_eq "npm opencode acp binary under wrapper is delegated" "MANAGED" "$(_classify_runtime_limit 5004 7259 7200)"
+	assert_eq "Buzz V2 outer proxy with --agents-link is delegated" "MANAGED" "$(_classify_runtime_limit 5005 7259 7200)"
+	assert_eq "Buzz V2 inner opencode2 acp proxy is delegated" "MANAGED" "$(_classify_runtime_limit 5006 7259 7200)"
+	assert_eq "opencode2 acp child of V2 proxy is delegated" "MANAGED" "$(_classify_runtime_limit 5007 7259 7200)"
+	assert_eq "opencode-cli acp grandchild of V2 proxy is delegated" "MANAGED" "$(_classify_runtime_limit 5008 7259 7200)"
 	assert_eq "Node mentioning the proxy in arguments stays eligible" "OVER" "$(_classify_runtime_limit 5010 7259 7200)"
 	assert_eq "proxy without --no-publish stays eligible" "OVER" "$(_classify_runtime_limit 5011 7259 7200)"
 	assert_eq "opencode acp without a proxy parent stays eligible" "OVER" "$(_classify_runtime_limit 5012 7259 7200)"
 	assert_eq "non-acp opencode under the proxy stays eligible" "OVER" "$(_classify_runtime_limit 5013 7259 7200)"
+	assert_eq "opencode2 acp without a proxy parent stays eligible" "OVER" "$(_classify_runtime_limit 5014 7259 7200)"
 	assert_eq "opencode acp under a non-proxy launcher stays eligible" "OVER" "$(_classify_runtime_limit 5021 7259 7200)"
 	MOCK_PROCESS_LINE="5001 4990 ?? 32768 02:00:59 ${proxy}"
 	MOCK_PROCESS_AGE=7259

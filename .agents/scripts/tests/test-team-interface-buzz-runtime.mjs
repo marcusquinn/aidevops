@@ -1080,6 +1080,146 @@ printf '%s\\n' "$*" >"$MOCK_INTERACTIVE_LAUNCHER_LOG"
   );
   assert.notEqual(unknownDesktop.status, 0);
   assert.match(unknownDesktop.stderr, /expected host slug 'test-host-01'/);
+
+  // GH#43210: V2 profile anchors ~/.aidevops/runtimes/opencode-v2/config/opencode
+  // with V2 keys only (plugins -> v2-plugin, agents, permissions, commands/) even when
+  // V1 ~/.config/opencode is absent, while AIDEVOPS_OPENCODE_PROFILE=v1 keeps V1 pinning.
+  const v2OnlyHome = path.join(fixtureRoot, "v2-only-home");
+  const v2ConfigDir = path.join(v2OnlyHome, ".aidevops/runtimes/opencode-v2/config/opencode");
+  const v2CommandsDir = path.join(v2ConfigDir, "commands");
+  const v2AppData = path.join(fixtureRoot, "v2-buzz-data");
+  fs.mkdirSync(v2CommandsDir, {recursive: true, mode: 0o700});
+  fs.mkdirSync(v2AppData, {recursive: true, mode: 0o700});
+  fs.writeFileSync(
+    path.join(v2ConfigDir, "opencode.json"),
+    `${JSON.stringify({
+      $schema: "https://opencode.ai/config.json",
+      default_agent: "Build+",
+      model: "anthropic/claude-opus-5-5",
+      agents: {
+        "Build+": {prompt: "{file:~/.aidevops/agents/prompts/build.txt}", variant: "high"},
+        "MissingPrivate": {prompt: "{file:~/.aidevops/agents/does-not-exist.md}"},
+      },
+      permissions: [{permission: "bash", action: "allow"}],
+      plugins: ["file:///mutable/opencode-aidevops/v2-plugin"],
+      plugin: ["file:///stale-v1/index.mjs"],
+      agent: {Legacy: {prompt: "should-be-stripped"}},
+      permission: {"*": "allow"},
+      mcp: {
+        servers: {
+          privateFixture: {
+            command: ["fixture-mcp"],
+            environment: {FIXTURE_TOKEN: "v2-secret-value"},
+            type: "local",
+          },
+        },
+      },
+    })}\n`,
+    {mode: 0o600},
+  );
+  fs.writeFileSync(
+    path.join(v2CommandsDir, "v2cmd.md"),
+    "Read {file:~/.aidevops/agents/AGENTS.md}.\n",
+    {mode: 0o600},
+  );
+  const v2Env = Object.fromEntries(
+    Object.entries({
+      ...installEnvironment,
+      HOME: v2OnlyHome,
+    }).filter(([name]) => !name.startsWith("AIDEVOPS_OPENCODE_")),
+  );
+  requireSuccess(
+    runHelper([
+      "install",
+      "--runtime",
+      "interactive",
+      "--project-root",
+      projectRoot,
+      "--repos",
+      reposPath,
+      "--app-data-dir",
+      v2AppData,
+    ], {env: v2Env}),
+    "V2-only interactive runtime installation",
+  );
+  const v2Manifest = JSON.parse(fs.readFileSync(
+    path.join(v2AppData, "custom_harnesses/aidevops-interactive-v1.json"),
+    "utf8",
+  ));
+  const v2Anchor = v2Manifest.env.AIDEVOPS_BUZZ_AGENTS_DIR.replace(/\/agents$/, "");
+  const v2Marker = JSON.parse(fs.readFileSync(
+    path.join(v2Anchor, "buzz-runtime-anchor-v1.json"),
+    "utf8",
+  ));
+  assert.equal(v2Marker.opencode_profile, "v2");
+  assert.equal(v2Marker.runtime_id, "aidevops-interactive-v1");
+  assert.equal(v2Marker.schema_version, 2);
+  const v2PinnedCfg = JSON.parse(fs.readFileSync(
+    path.join(v2Anchor, "opencode-config/opencode/opencode.json"),
+    "utf8",
+  ));
+  assert.deepEqual(v2PinnedCfg.plugins, [
+    `file://${path.join(v2Anchor, "agents/plugins/opencode-aidevops/v2-plugin")}`,
+  ]);
+  assert.equal(v2PinnedCfg.plugin, undefined, "V2 pinned config must omit V1 plugin key");
+  assert.equal(v2PinnedCfg.agent, undefined, "V2 pinned config must omit V1 agent key");
+  assert.equal(v2PinnedCfg.permission, undefined, "V2 pinned config must omit V1 permission key");
+  assert.equal(
+    v2PinnedCfg.agents["Build+"].prompt,
+    `{file:${path.join(v2Anchor, "agents/prompts/build.txt")}}`,
+  );
+  assert.equal(v2PinnedCfg.agents.MissingPrivate, undefined, "unsatisfiable V2 agent prompt must be dropped");
+  assert.deepEqual(v2PinnedCfg.permissions, [{permission: "bash", action: "allow"}]);
+  assert.doesNotMatch(JSON.stringify(v2PinnedCfg), /v2-secret-value/);
+  assert.equal(
+    fs.readFileSync(path.join(v2Anchor, "opencode-config/opencode/commands/v2cmd.md"), "utf8"),
+    `Read {file:${path.join(v2Anchor, "agents/AGENTS.md")}}.\n`,
+  );
+  requireSuccess(
+    runHelper(["verify-anchor", "--root", v2Anchor, "--runtime", "interactive"], {env: v2Env}),
+    "V2 runtime anchor standalone verification",
+  );
+
+  // Explicit AIDEVOPS_OPENCODE_PROFILE=v1 preserves V1 pinning even when V2 config also exists.
+  fs.mkdirSync(path.join(v2OnlyHome, ".config/opencode"), {recursive: true, mode: 0o700});
+  fs.writeFileSync(
+    path.join(v2OnlyHome, ".config/opencode/opencode.json"),
+    `${JSON.stringify({agent: {"Build+": {prompt: "{file:~/.aidevops/agents/prompts/build.txt}"}}})}\n`,
+    {mode: 0o600},
+  );
+  const v1RollbackAppData = path.join(fixtureRoot, "v1-rollback-buzz-data");
+  fs.mkdirSync(v1RollbackAppData, {recursive: true, mode: 0o700});
+  requireSuccess(
+    runHelper([
+      "install",
+      "--runtime",
+      "interactive",
+      "--project-root",
+      projectRoot,
+      "--repos",
+      reposPath,
+      "--app-data-dir",
+      v1RollbackAppData,
+    ], {env: {...v2Env, AIDEVOPS_OPENCODE_PROFILE: "v1"}}),
+    "explicit V1 rollback interactive runtime installation",
+  );
+  const v1RollbackManifest = JSON.parse(fs.readFileSync(
+    path.join(v1RollbackAppData, "custom_harnesses/aidevops-interactive-v1.json"),
+    "utf8",
+  ));
+  const v1RollbackAnchor = v1RollbackManifest.env.AIDEVOPS_BUZZ_AGENTS_DIR.replace(/\/agents$/, "");
+  const v1RollbackMarker = JSON.parse(fs.readFileSync(
+    path.join(v1RollbackAnchor, "buzz-runtime-anchor-v1.json"),
+    "utf8",
+  ));
+  assert.equal(v1RollbackMarker.opencode_profile, undefined);
+  const v1RollbackCfg = JSON.parse(fs.readFileSync(
+    path.join(v1RollbackAnchor, "opencode-config/opencode/opencode.json"),
+    "utf8",
+  ));
+  assert.deepEqual(v1RollbackCfg.plugin, [
+    `file://${path.join(v1RollbackAnchor, "agents/plugins/opencode-aidevops/index.mjs")}`,
+  ]);
 } finally {
   fs.rmSync(fixtureRoot, {recursive: true, force: true});
 }
