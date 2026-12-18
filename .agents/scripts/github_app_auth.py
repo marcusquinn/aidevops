@@ -15,17 +15,14 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import stat
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 
-_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
-if _SCRIPTS_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPTS_DIR)
-from private_file_permissions import group_write_is_private  # noqa: E402
+from private_file_permissions import is_private_regular_file
 
 
 class AuthError(Exception):
@@ -35,16 +32,9 @@ class AuthError(Exception):
 def private_read(path, secret=False):
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     with os.fdopen(os.open(path, flags)) as stream:
-        fd = stream.fileno()
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
-            raise AuthError("Unsafe ownership or permissions on auth input")
         # #aidevops:trust-boundary — keep secrets strictly 0600; non-secret
         # configs accept Linux UPG 066x only when verified private without ACLs.
-        if secret:
-            if info.st_mode & 0o077:
-                raise AuthError("Unsafe ownership or permissions on auth input")
-        elif info.st_mode & 0o002 or (info.st_mode & 0o020 and not group_write_is_private(fd, info)):
+        if not is_private_regular_file(stream.fileno(), secret):
             raise AuthError("Unsafe ownership or permissions on auth input")
         return stream.read()
 

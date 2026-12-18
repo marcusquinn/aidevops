@@ -6,6 +6,7 @@ import errno
 import grp
 import os
 import pwd
+import stat
 import sys
 
 
@@ -35,6 +36,14 @@ def no_extended_access_acl(fd: int) -> bool:
     return False
 
 
-def group_write_is_private(fd: int, info: os.stat_result) -> bool:
-    return (info.st_uid == os.getuid() and user_private_group(info.st_gid)
-            and no_extended_access_acl(fd))
+def is_private_regular_file(fd: int, secret: bool = False) -> bool:
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+        return False
+    if secret:
+        return (info.st_mode & 0o077) == 0
+    if info.st_mode & 0o002:
+        return False
+    if info.st_mode & 0o020:
+        return user_private_group(info.st_gid) and no_extended_access_acl(fd)
+    return True
