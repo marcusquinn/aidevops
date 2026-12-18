@@ -6,7 +6,7 @@
 import os
 from pathlib import Path
 
-from _team_interface_buzz_runtime_io import RuntimeError
+from _team_interface_buzz_runtime_io import RuntimeError as BuzzRuntimeError
 
 
 def v2_opencode_config_source():
@@ -45,7 +45,7 @@ def resolve_buzz_opencode_profile():
     if explicit in {"v1", "v2"}:
         return explicit
     if explicit:
-        raise RuntimeError(f"unsupported OpenCode runtime profile: {explicit}")
+        raise BuzzRuntimeError(f"unsupported OpenCode runtime profile: {explicit}")
     if _has_regular_opencode_config(v2_opencode_config_source()):
         return "v2"
     if _has_regular_opencode_config(Path.home() / ".config" / "opencode"):
@@ -63,9 +63,9 @@ def opencode_config_source(opencode_profile=None):
     )
     config = source / "opencode.json"
     if source.is_symlink() or not source.is_dir():
-        raise RuntimeError("OpenCode config directory is unavailable for runtime pinning")
+        raise BuzzRuntimeError("OpenCode config directory is unavailable for runtime pinning")
     if config.is_symlink() or not config.is_file():
-        raise RuntimeError("OpenCode config is unavailable for runtime pinning")
+        raise BuzzRuntimeError("OpenCode config is unavailable for runtime pinning")
     return source
 
 
@@ -75,10 +75,10 @@ def verify_pinned_plugin_config(root, config_value, opencode_profile):
     if opencode_profile == "v2":
         expected_plugin = (plugin_dir / "v2-plugin").as_uri()
         if config_value.get("plugins") != [expected_plugin]:
-            raise RuntimeError("pinned OpenCode config does not select the anchored V2 plugin")
+            raise BuzzRuntimeError("pinned OpenCode config does not select the anchored V2 plugin")
         if any(legacy_key in config_value for legacy_key in ("plugin", "agent", "permission")):
-            raise RuntimeError("pinned OpenCode V2 config contains legacy V1 keys")
+            raise BuzzRuntimeError("pinned OpenCode V2 config contains legacy V1 keys")
         return
     expected_plugin = (plugin_dir / "index.mjs").as_uri()
     if config_value.get("plugin") != [expected_plugin]:
-        raise RuntimeError("pinned OpenCode config does not select the anchored plugin")
+        raise BuzzRuntimeError("pinned OpenCode config does not select the anchored plugin")

@@ -34,7 +34,6 @@ from _team_interface_buzz_runtime_io import (
 from _team_interface_buzz_runtime_profile import (
     opencode_config_source,
     resolve_buzz_opencode_profile,
-    v2_opencode_config_source,
     verify_pinned_plugin_config,
 )
 
