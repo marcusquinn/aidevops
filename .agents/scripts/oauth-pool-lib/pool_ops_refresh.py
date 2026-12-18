@@ -10,7 +10,7 @@ back-fills ``auth.json`` when the active credential is empty/missing/expired
 decomposition; ``cmd_refresh`` was the single highest-complexity function in
 the repo (cyclomatic 72) before this split.
 
-Env: POOL_FILE_PATH, AUTH_FILE_PATH, PROVIDER, TARGET_EMAIL, UA_HEADER (optional)
+Env: POOL_FILE_PATH, AUTH_FILE_PATH, PROVIDER, TARGET_EMAIL, UA_HEADER (optional), FORCE_REFRESH (optional)
 """
 
 from __future__ import annotations
@@ -58,15 +58,23 @@ class _RefreshContext(NamedTuple):
     client_id: str
     ua_header: str
     target_email: str
+    force: bool = False
 
 
-def _should_refresh_account(account: dict, target_email: str, now_ms: int) -> bool:
+def _should_refresh_account(
+    account: dict,
+    target_email: str,
+    now_ms: int,
+    force: bool = False,
+) -> bool:
     """Decide whether ``account`` is eligible for refresh in this run."""
     email = account.get("email", "unknown")
     if target_email != "all" and email != target_email:
         return False
     if not account.get("refresh", ""):
         return False
+    if force:
+        return True
     cooldown_until = int(account.get("cooldownUntil") or 0)
     if account.get("status") == "auth-error":
         # An auth-error account has no other exit: auto-clear zeroes its
@@ -145,7 +153,7 @@ def _refresh_all_eligible(
     refreshed: list[str] = []
     failed: list[str] = []
     for acct in accounts:
-        if not _should_refresh_account(acct, ctx.target_email, now_ms):
+        if not _should_refresh_account(acct, ctx.target_email, now_ms, force=ctx.force):
             continue
         ok, err_label = _refresh_one_account(acct, ctx, now_ms)
         if ok:
@@ -153,6 +161,26 @@ def _refresh_all_eligible(
         else:
             failed.append(err_label)
     return refreshed, failed
+
+
+def _sync_replaced_auth_tokens(
+    auth_path: str,
+    provider: str,
+    replaced_by_token: dict[str, dict],
+) -> None:
+    """Update auth.json when it still holds a pre-refresh access token we just replaced."""
+    if not replaced_by_token or not os.path.exists(auth_path):
+        return
+    with open(auth_path) as f:
+        auth = json.load(f)
+    provider_auth = auth.get(provider, {}) if isinstance(auth, dict) else {}
+    current_access = provider_auth.get("access", "")
+    refreshed_acct = replaced_by_token.get(current_access)
+    if refreshed_acct is None:
+        return
+    auth[provider] = build_auth_entry(provider, refreshed_acct, provider_auth)
+    atomic_write_json(auth_path, auth)
+    print(f'HEALED_AUTH:{provider}:{pool_account_label(refreshed_acct)}', file=sys.stderr)
 
 
 def _auth_needs_heal(provider_auth: dict, now_ms: int) -> bool:
@@ -219,6 +247,7 @@ def cmd_refresh() -> None:
     provider = os.environ["PROVIDER"]
     target_email = os.environ["TARGET_EMAIL"]
     ua_header = os.environ.get("UA_HEADER", "aidevops/1.0")
+    force_refresh = os.environ.get("FORCE_REFRESH", "0") == "1"
 
     token_url = TOKEN_URLS.get(provider, "")
     client_id = CLIENT_IDS.get(provider, "")
@@ -231,6 +260,7 @@ def cmd_refresh() -> None:
         client_id=client_id,
         ua_header=ua_header,
         target_email=target_email,
+        force=force_refresh,
     )
 
     lock_path = pool_path + ".lock"
@@ -243,6 +273,7 @@ def cmd_refresh() -> None:
         with open(pool_path) as f:
             pool = json.load(f)
         accounts = pool.get(provider, [])
+        prior_access = {pool_account_label(a): a.get("access", "") for a in accounts if a.get("access")}
         now_ms = int(time.time() * 1000)
 
         refreshed, failed = _refresh_all_eligible(accounts, ctx, now_ms)
@@ -250,6 +281,13 @@ def cmd_refresh() -> None:
         if refreshed or failed:
             atomic_write_json(pool_path, pool)
         if refreshed:
+            replaced_by_token = {
+                prior_access[label]: a
+                for a in accounts
+                for label in (pool_account_label(a),)
+                if label in refreshed and label in prior_access and prior_access[label] != a.get("access", "")
+            }
+            _sync_replaced_auth_tokens(auth_path, provider, replaced_by_token)
             _self_heal_auth_file(auth_path, provider, accounts, refreshed, now_ms)
     finally:
         release_lock(lock_fd)

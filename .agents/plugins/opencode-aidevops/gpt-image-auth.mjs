@@ -2,10 +2,30 @@
 // SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
 
 import { execFileSync } from "node:child_process";
-import { patchAccount } from "./oauth-pool-storage.mjs";
+import { forceRefreshOpenAIToken, markRejectedTokenFailure } from "./oauth-pool-refresh.mjs";
+import { getAccounts, patchAccount, poolAccountKey } from "./oauth-pool-storage.mjs";
 
 const API_SECRET_PREFIX = "OPENAI_IMAGE_API_KEY_";
 const DEFAULT_COOLDOWN_MS = 300_000;
+const OAUTH_REAUTH_HINT = "Run `aidevops model-accounts-pool add openai` to re-authenticate.";
+const OAUTH_AUTH_FAILURE_MARKERS = [
+  "authentication token is expired",
+  "access token has expired",
+  "expired token",
+  "expired access token",
+  "invalid access token",
+  "invalid token",
+  "invalid_api_key",
+  "invalid_token",
+  "sign in again",
+  "token_expired",
+  "unauthorized",
+];
+const OAUTH_USAGE_LIMIT_CODES = new Set([
+  "rate_limit_exceeded",
+  "usage_limit_reached",
+  "insufficient_quota",
+]);
 
 export function normalizeImageAccountAlias(value) {
   const alias = String(value || "").trim();
@@ -134,6 +154,57 @@ export function markOAuthImageSuccess(auth) {
     cooldownUntil: null,
     lastUsed: new Date().toISOString(),
   });
+}
+
+export function isOAuthImageAuthFailure(result) {
+  const status = result?.response?.status;
+  if (status === 401) return true;
+  if (status !== 403) return false;
+  const code = String(result?.error?.code || "").toLowerCase();
+  if (OAUTH_USAGE_LIMIT_CODES.has(code)) return false;
+  const message = String(result?.error?.message || "").toLowerCase();
+  return [code, message].some((text) => OAUTH_AUTH_FAILURE_MARKERS.some((marker) => text.includes(marker)));
+}
+
+export function markOAuthImageAuthFailure(auth, options = {}) {
+  if (auth.mode !== "oauth" || !auth.account?.email) return;
+  if (typeof options.markOAuthAuthFailure === "function") {
+    options.markOAuthAuthFailure(auth.account);
+    return;
+  }
+  const seatKey = poolAccountKey(auth.account);
+  const stored = getAccounts("openai").find((candidate) => poolAccountKey(candidate) === seatKey);
+  if (stored && auth.accessToken && stored.access && stored.access !== auth.accessToken) {
+    // Do not penalize a newer sign-in or refresh that replaced the rejected token in flight.
+    return;
+  }
+  markRejectedTokenFailure("openai", auth.account);
+}
+
+export async function refreshOAuthImageAccount(auth, options = {}) {
+  if (auth.mode !== "oauth" || !auth.account?.email) return null;
+  const refresh = options.refreshOAuthAccount || forceRefreshOpenAIToken;
+  if (typeof refresh !== "function") return null;
+  const refreshed = await refresh(auth.account);
+  const accessToken = typeof refreshed === "string" ? refreshed : refreshed?.access || "";
+  if (!accessToken) return null;
+  const account = typeof refreshed === "object" && refreshed !== null
+    ? { ...auth.account, ...refreshed, access: accessToken }
+    : { ...auth.account, access: accessToken };
+  return {
+    mode: "oauth",
+    accessToken,
+    accountId: account.accountId || auth.accountId || "",
+    account,
+    pinned: auth.pinned,
+  };
+}
+
+export function attachOAuthReauthHint(error) {
+  if (!error || typeof error.message !== "string") return error;
+  if (error.message.includes("model-accounts-pool add openai")) return error;
+  error.message = `${error.message} ${OAUTH_REAUTH_HINT}`;
+  return error;
 }
 
 export async function rotateOAuthImageAccount(auth, options = {}) {

@@ -65,8 +65,10 @@ function oauthSuccess(base64 = PNG_BASE64) {
 
 function createTool(options) {
   return createGptImageTool((definition) => definition, z, {
+    markOAuthAuthFailure: () => {},
     markOAuthRateLimit: () => {},
     markOAuthSuccess: () => {},
+    refreshOAuthAccount: async () => null,
     ...options,
   });
 }
@@ -338,6 +340,127 @@ describe("GPT image OpenCode tool", () => {
       /failed \(429\)/,
     );
     assert.equal(rotations, 0);
+  });
+
+  test("refreshes and retries once after an OAuth 401 token_expired", async () => {
+    const root = await projectRoot();
+    const seenHeaders = [];
+    let refreshes = 0;
+    let authFailures = 0;
+    let rotations = 0;
+    const tool = createTool({
+      projectRoot: root,
+      resolveOAuthAccount: async () => ({ email: "first@example.test", access: "stale-oauth-token" }),
+      refreshOAuthAccount: async (account) => {
+        refreshes += 1;
+        assert.equal(account.email, "first@example.test");
+        return "fresh-oauth-token";
+      },
+      markOAuthAuthFailure: () => { authFailures += 1; },
+      rotateOAuthAccount: async () => {
+        rotations += 1;
+        return null;
+      },
+      fetchImpl: async (_url, init) => {
+        seenHeaders.push(init.headers.Authorization);
+        return seenHeaders.length === 1
+          ? Response.json({ error: { code: "token_expired", message: "Your authentication token has expired." } }, { status: 401 })
+          : oauthSuccess();
+      },
+    });
+    await tool.execute({ prompt: "draw a test", out: "refreshed.png" });
+    assert.deepEqual(seenHeaders, ["Bearer stale-oauth-token", "Bearer fresh-oauth-token"]);
+    assert.equal(refreshes, 1);
+    assert.equal(authFailures, 0);
+    assert.equal(rotations, 0);
+  });
+
+  test("marks auth-error and rotates once when refreshed OAuth token still returns 401", async () => {
+    const root = await projectRoot();
+    const seenHeaders = [];
+    const failedAccounts = [];
+    let refreshes = 0;
+    let rotations = 0;
+    const tool = createTool({
+      projectRoot: root,
+      resolveOAuthAccount: async () => ({ email: "first@example.test", access: "stale-token" }),
+      refreshOAuthAccount: async () => {
+        refreshes += 1;
+        return "refreshed-bad-token";
+      },
+      markOAuthAuthFailure: (account) => { failedAccounts.push(account.email); },
+      rotateOAuthAccount: async (skipEmail) => {
+        rotations += 1;
+        assert.equal(skipEmail, "first@example.test");
+        return { email: "second@example.test", access: "second-oauth-token" };
+      },
+      fetchImpl: async (_url, init) => {
+        seenHeaders.push(init.headers.Authorization);
+        return seenHeaders.length <= 2
+          ? Response.json({ error: { code: "token_expired" } }, { status: 401 })
+          : oauthSuccess();
+      },
+    });
+    await tool.execute({ prompt: "draw a test", out: "rotated-after-401.png" });
+    assert.deepEqual(seenHeaders, ["Bearer stale-token", "Bearer refreshed-bad-token", "Bearer second-oauth-token"]);
+    assert.equal(refreshes, 1);
+    assert.deepEqual(failedAccounts, ["first@example.test"]);
+    assert.equal(rotations, 1);
+  });
+
+  test("routes a post-refresh 429 through rate-limit handling and rotation", async () => {
+    const root = await projectRoot();
+    const seenHeaders = [];
+    const rateLimited = [];
+    let rotations = 0;
+    const tool = createTool({
+      projectRoot: root,
+      resolveOAuthAccount: async () => ({ email: "first@example.test", access: "stale-token" }),
+      refreshOAuthAccount: async () => "fresh-token",
+      markOAuthRateLimit: (auth) => { rateLimited.push(auth.account.email); },
+      rotateOAuthAccount: async () => {
+        rotations += 1;
+        return { email: "second@example.test", access: "second-token" };
+      },
+      fetchImpl: async (_url, init) => {
+        seenHeaders.push(init.headers.Authorization);
+        if (seenHeaders.length === 1) return Response.json({ error: { code: "token_expired" } }, { status: 401 });
+        if (seenHeaders.length === 2) return Response.json({ error: { code: "usage_limit_reached" } }, { status: 429 });
+        return oauthSuccess();
+      },
+    });
+    await tool.execute({ prompt: "draw a test", out: "refresh-then-429.png" });
+    assert.deepEqual(seenHeaders, ["Bearer stale-token", "Bearer fresh-token", "Bearer second-token"]);
+    assert.deepEqual(rateLimited, ["first@example.test"]);
+    assert.equal(rotations, 1);
+  });
+
+  test("refreshes a pinned OAuth account on 401 without rotating, and names re-login on failure", async () => {
+    const root = await projectRoot();
+    let rotations = 0;
+    let refreshes = 0;
+    const failedAccounts = [];
+    const tool = createTool({
+      projectRoot: root,
+      resolveOAuthAccount: async (email) => ({ email, access: "pinned-stale-token" }),
+      refreshOAuthAccount: async () => {
+        refreshes += 1;
+        return null;
+      },
+      markOAuthAuthFailure: (account) => { failedAccounts.push(account.email); },
+      rotateOAuthAccount: async () => {
+        rotations += 1;
+        return { email: "other@example.test", access: "other-token" };
+      },
+      fetchImpl: async () => Response.json({ error: { code: "token_expired", message: "Expired" } }, { status: 401 }),
+    });
+    await assert.rejects(
+      tool.execute({ prompt: "draw a test", out: "pinned-401.png", account: "person@example.test" }),
+      /failed \(401\).*aidevops model-accounts-pool add openai/,
+    );
+    assert.equal(refreshes, 1);
+    assert.equal(rotations, 0);
+    assert.deepEqual(failedAccounts, ["person@example.test"]);
   });
 
   test("uses a named API secret and never retries API failures", async () => {

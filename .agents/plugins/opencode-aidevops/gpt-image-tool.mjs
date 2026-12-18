@@ -2,8 +2,12 @@
 // SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
 
 import {
+  attachOAuthReauthHint,
+  isOAuthImageAuthFailure,
+  markOAuthImageAuthFailure,
   markOAuthImageRateLimit,
   markOAuthImageSuccess,
+  refreshOAuthImageAccount,
   resolveGptImageAuth,
   rotateOAuthImageAccount,
 } from "./gpt-image-auth.mjs";
@@ -92,20 +96,59 @@ function validateSize(value) {
   return size;
 }
 
-async function requestWithOAuth(auth, args, images, options) {
-  let result = await requestOAuthImage(auth, args, images, options.fetchImpl);
-  if (result.response.status !== 429) return { auth, result };
-
-  (options.markOAuthRateLimit || markOAuthImageRateLimit)(auth, result.response);
+async function retryOAuthRotatedAccount(auth, result, args, images, options) {
   if (auth.pinned) return { auth, result };
   const rotated = await rotateOAuthImageAccount(auth, options);
   if (!rotated) return { auth, result };
   await result.response.body?.cancel?.().catch(() => {});
-  result = await requestOAuthImage(rotated, args, images, options.fetchImpl);
-  if (result.response.status === 429) {
-    (options.markOAuthRateLimit || markOAuthImageRateLimit)(rotated, result.response);
+  const retry = await requestOAuthImage(rotated, args, images, options.fetchImpl);
+  if (retry.response.status === 429) {
+    (options.markOAuthRateLimit || markOAuthImageRateLimit)(rotated, retry.response);
+  } else if (isOAuthImageAuthFailure(retry)) {
+    markOAuthImageAuthFailure(rotated, options);
   }
-  return { auth: rotated, result };
+  return { auth: rotated, result: retry };
+}
+
+async function handleOAuthRateLimit(auth, result, args, images, options) {
+  (options.markOAuthRateLimit || markOAuthImageRateLimit)(auth, result.response);
+  return retryOAuthRotatedAccount(auth, result, args, images, options);
+}
+
+async function handleOAuthAuthFailure(auth, initialResult, args, images, options) {
+  let activeAuth = auth;
+  let result = initialResult;
+  await result.response.body?.cancel?.().catch(() => {});
+
+  const refreshed = await refreshOAuthImageAccount(auth, options);
+  if (refreshed) {
+    activeAuth = refreshed;
+    result = await requestOAuthImage(refreshed, args, images, options.fetchImpl);
+    if (result.response.status === 429) {
+      return handleOAuthRateLimit(refreshed, result, args, images, options);
+    }
+    if (!isOAuthImageAuthFailure(result)) return { auth: refreshed, result };
+    markOAuthImageAuthFailure(refreshed, options);
+  } else if (auth.account?.status !== "auth-error") {
+    markOAuthImageAuthFailure(auth, options);
+  }
+
+  const next = await retryOAuthRotatedAccount(activeAuth, result, args, images, options);
+  if (isOAuthImageAuthFailure(next.result) && next.result.error) {
+    attachOAuthReauthHint(next.result.error);
+  }
+  return next;
+}
+
+async function requestWithOAuth(auth, args, images, options) {
+  const result = await requestOAuthImage(auth, args, images, options.fetchImpl);
+  if (result.response.status === 429) {
+    return handleOAuthRateLimit(auth, result, args, images, options);
+  }
+  if (isOAuthImageAuthFailure(result)) {
+    return handleOAuthAuthFailure(auth, result, args, images, options);
+  }
+  return { auth, result };
 }
 
 function billingLabel(mode) {
