@@ -6,6 +6,7 @@ import sys
 # Add lib directory to path for shared utilities
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'lib'))
 from discovery_utils import atomic_json_write
+from opencode_provider_config import sanitize_anthropic_set_cache_key  # noqa: E402
 from agent_config import (
     discover_primary_agents, validate_subagent_refs,
     apply_disabled_agents, display_to_filename,
@@ -115,20 +116,12 @@ if model_count > 0:
     print(f"  Model routing: {model_count} agents have model tier assignments")
 
 # =============================================================================
-# PROVIDER OPTIONS - Prompt caching and performance
+# PROVIDER OPTIONS - Clean up legacy Anthropic setCacheKey (GH#43254)
 # =============================================================================
-
-if 'provider' not in config:
-    config['provider'] = {}
-
-if 'anthropic' not in config['provider']:
-    config['provider']['anthropic'] = {}
-
-if 'options' not in config['provider']['anthropic']:
-    config['provider']['anthropic']['options'] = {}
-
-config['provider']['anthropic']['options']['setCacheKey'] = True
-print("  Enabled prompt caching for Anthropic (setCacheKey: true)")
+# Anthropic prompt caching uses native cache_control in OpenCode V1 and V2.
+# Do not inject setCacheKey, and strip previously generated copies while
+# preserving unrelated provider settings.
+sanitize_anthropic_set_cache_key(config, profile='v1')
 
 # =============================================================================
 # MCP SERVERS - Apply loading policy and register standard servers

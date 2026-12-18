@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.join(_SCRIPT_DIR, 'lib'))
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 from discovery_utils import atomic_json_write
+from opencode_provider_config import sanitize_anthropic_set_cache_key, update_providers  # noqa: E402
 from opencode_config_backup import snapshot_opencode_config
 from opencode_v2_mcp_migrate import mcp_server_to_v1, mcp_server_to_v2
 from agent_config import (
@@ -191,53 +192,9 @@ def _agent_to_v1(agent):
     return result
 
 
-def _convert_provider_entry(provider, package_keys, settings_keys):
-    """Rename provider package/settings fields while retaining model metadata."""
-    source_package, target_package = package_keys
-    source_settings, target_settings = settings_keys
-    result = {
-        key: value for key, value in provider.items()
-        if key not in {source_package, source_settings, 'models'}
-    }
-    if provider.get(source_package):
-        result[target_package] = provider[source_package]
-    if provider.get(source_settings):
-        result[target_settings] = provider[source_settings]
-    if isinstance(provider.get('models'), dict):
-        result['models'] = {
-            name: {
-                **{key: value for key, value in model.items() if key != source_settings},
-                **({target_settings: model[source_settings]} if model.get(source_settings) else {}),
-            } if isinstance(model, dict) else model
-            for name, model in provider['models'].items()
-        }
-    return result
-
-
-def _provider_entry_to_v2(provider):
-    """Convert one V1 provider entry to the V2 config schema."""
-    return _convert_provider_entry(provider, ('npm', 'package'), ('options', 'settings'))
-
-
-def _provider_entry_to_v1(provider):
-    """Convert one V2 provider entry to the V1 config schema."""
-    return _convert_provider_entry(provider, ('package', 'npm'), ('settings', 'options'))
-
-
 def _update_providers(config):
     """Normalize providers for the selected runtime while retaining entries."""
-    if OPENCODE_PROFILE_ID == 'v2':
-        providers = config.pop('providers', config.pop('provider', {}))
-        config['providers'] = {
-            name: _provider_entry_to_v2(provider) if isinstance(provider, dict) else provider
-            for name, provider in providers.items()
-        }
-        return
-    providers = config.pop('provider', config.pop('providers', {}))
-    config['provider'] = {
-        name: _provider_entry_to_v1(provider) if isinstance(provider, dict) else provider
-        for name, provider in providers.items()
-    }
+    update_providers(config, OPENCODE_PROFILE_ID)
 
 
 def _mcp_server_to_v2(server):
@@ -343,11 +300,9 @@ def _ensure_plugin_registered(config):
     config[plugin_key] = plugin_list
 
 
-def _enable_prompt_caching(config):
-    """Enable Anthropic prompt caching in provider config."""
-    provider_key = 'providers' if OPENCODE_PROFILE_ID == 'v2' else 'provider'
-    settings_key = 'settings' if OPENCODE_PROFILE_ID == 'v2' else 'options'
-    config[provider_key].setdefault('anthropic', {}).setdefault(settings_key, {})['setCacheKey'] = True
+def _sanitize_provider_config(config):
+    """Clean up unsupported Anthropic setCacheKey entries (GH#43254)."""
+    sanitize_anthropic_set_cache_key(config, profile=OPENCODE_PROFILE_ID)
 
 
 def _persist_managed_external_directories(config):
@@ -425,7 +380,7 @@ def output_opencode_json():
     _merge_instructions(config)
     _ensure_plugin_registered(config)
     _update_providers(config)
-    _enable_prompt_caching(config)
+    _sanitize_provider_config(config)
     _persist_managed_external_directories(config)
 
     _update_mcp(config)
