@@ -225,24 +225,28 @@ _pcc_first_attention_id() {
 # GH#43255: retain the oldest trusted record. The only possible DELETE target
 # is the ID returned by this invocation's POST, never an ID from the thread.
 _pcc_post_attention_once() {
-	local repo="$1" issue="$2" needle="$3" body="$4" first="" own=""
+	local repo="$1" issue="$2" needle="$3" body="$4" detail="$5"
+	local first="" own="" receipt="" outcome="EXISTS"
 	first=$(_pcc_first_attention_id "$repo" "$issue" "$needle") || return 1
 	if [[ "$first" == 0 ]]; then
-		own=$(gh api "repos/${repo}/issues/${issue}/comments" --method POST --raw-field body="$body" --jq .id) || return 1
+		# Keep the writer in the caller's shell; capture only its receipt.
+		receipt=$(mktemp) || return 1
+		if ! gh api "repos/${repo}/issues/${issue}/comments" --method POST --raw-field body="$body" --jq .id >"$receipt"; then
+			rm -f "$receipt"
+			return 1
+		fi
+		own=$(<"$receipt")
+		rm -f "$receipt"
+		outcome="POSTED"
 		if [[ "$own" =~ ^[1-9][0-9]*$ ]]; then
 			first=$(_pcc_first_attention_id "$repo" "$issue" "$needle") || return 1
 			if ((first > 0 && first < own)); then
 				gh api "repos/${repo}/issues/comments/${own}" --method DELETE >/dev/null || return 1
-			else
-				first=0
+				outcome="EXISTS"
 			fi
 		fi
 	fi
-	if [[ "$first" == 0 ]]; then
-		printf 'POSTED\n'
-	else
-		printf 'EXISTS\n'
-	fi
+	printf 'BLOCKED_CHECKPOINT_ATTENTION_%s: %s\n' "$outcome" "$detail"
 	return 0
 }
 
@@ -273,10 +277,8 @@ Next action for the brief owner (write access required): inspect the exact draft
 
 See \`reference/checkpoint-revision-recovery.md\`. Posted once per PR head, even if later workers release again.
 <!-- ops:end -->"
-	local outcome=""
-	outcome=$(_pcc_post_attention_once "$repo" "$issue" "${key} release=" "$body") || return 1
-	printf 'BLOCKED_CHECKPOINT_ATTENTION_%s: PR #%s in %s head=%s release=%s reason=%s\n' \
-		"$outcome" "$pr" "$repo" "$head" "$release_id" "$reason"
+	_pcc_post_attention_once "$repo" "$issue" "${key} release=" "$body" \
+		"PR #${pr} in ${repo} head=${head} release=${release_id} reason=${reason}" || return 1
 	return 0
 }
 
@@ -369,10 +371,8 @@ Next action for the brief owner (write access required): resolve the refusal nam
 
 Alternatively close draft PR #${pr} to discard the checkpoint. This record grants no approval and dispatches nothing. Posted once per PR head, release and refusal reason.
 <!-- ops:end -->"
-	local outcome=""
-	outcome=$(_pcc_post_attention_once "$repo" "$issue" "${key} release=${release_id} refusal=${token} -->" "$record") || return 1
-	printf 'BLOCKED_CHECKPOINT_ATTENTION_%s: PR #%s in %s head=%s release=%s refusal=%s\n' \
-		"$outcome" "$pr" "$repo" "$head" "$release_id" "$token"
+	_pcc_post_attention_once "$repo" "$issue" "${key} release=${release_id} refusal=${token} -->" "$record" \
+		"PR #${pr} in ${repo} head=${head} release=${release_id} refusal=${token}" || return 1
 	return 0
 }
 
