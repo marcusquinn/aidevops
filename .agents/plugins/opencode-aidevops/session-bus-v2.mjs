@@ -16,6 +16,7 @@
 // as `•` rows in the Messages sidebar.
 
 import { createSessionBusHooks } from "./session-bus-plugin.mjs";
+import { rehydrateV2SessionBus } from "./session-bus-reload.mjs";
 import { addressedRootTitle, isSessionTitleAddressEnabled } from "./session-title-suffix.mjs";
 
 const WAKE_DESCRIPTION = "aidevops session-bus";
@@ -130,7 +131,10 @@ async function syncRootTitle(ctx, bus, sessionID, log) {
  * processes publish read-only presence.
  * @param {object} options - { ctx, directory, headless, log(level, message) }
  */
-export function createV2SessionBusHooks({ ctx, directory, headless = false, remote = null, log = () => {} }) {
+export function createV2SessionBusHooks({
+  ctx, directory, headless = false, remote = null, log = () => {},
+  kind, root, now, start, git,
+}) {
   const hooks = createSessionBusHooks({
     client: createV2SessionBusClient(ctx),
     directory,
@@ -138,6 +142,11 @@ export function createV2SessionBusHooks({ ctx, directory, headless = false, remo
     headless,
     onError: (label, error) => log("WARN", `[${label}] skipped: ${error?.message ?? error}`),
     log,
+    kind,
+    root,
+    now,
+    start,
+    git,
   });
   const { bus } = hooks;
   return {
@@ -175,10 +184,19 @@ export function createV2SessionBusHooks({ ctx, directory, headless = false, remo
       await hooks.handleEvent({ event: normalized });
       if (TITLE_EVENTS.has(event.type)) await syncRootTitle(ctx, bus, sessionID, log);
     },
-    /** Release bus resources without allowing cleanup errors to escape. */
-    dispose() {
+    /** Rehydrate live owned root sessions after a V2 plugin reload (GH#43281). */
+    async rehydrate() {
       try {
-        bus.dispose();
+        return await rehydrateV2SessionBus({ bus, ctx, normalizeInfo: v1SessionInfo, log });
+      } catch (error) {
+        log("WARN", `[session-bus] V2 reload rehydrate skipped: ${error?.message ?? error}`);
+        return { restored: 0, suspended: 0 };
+      }
+    },
+    /** Release bus resources without allowing cleanup errors to escape. */
+    dispose(options) {
+      try {
+        bus.dispose(options);
       } catch { /* best-effort cleanup */ }
     },
   };

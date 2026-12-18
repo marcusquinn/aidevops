@@ -45,6 +45,7 @@ export { processKind, parseRepoSlug, workerContext } from "./session-bus-presenc
 export { isWakeEligible } from "./session-bus-delivery.mjs";
 export { remoteEndpoint } from "./session-bus-remote.mjs";
 import { remoteEndpoint } from "./session-bus-remote.mjs";
+import { disposeSessionBus } from "./session-bus-reload-store.mjs";
 
 const POLL_MS = 5000;
 const SWEEP_DELAY_MS = 3000;
@@ -77,6 +78,7 @@ class SessionBus {
     });
     this.timer = null;
     this.ticking = false;
+    this._exitHandler = null;
   }
 
   start() {
@@ -102,22 +104,8 @@ class SessionBus {
     return this.presence.disposed;
   }
 
-  dispose() {
-    if (this.disposed) return;
-    // t18905: subscribers still waiting (the run ended without an idle event,
-    // or the process is exiting) get their one notice before presence goes.
-    // A failure for one session must not skip the others or the teardown.
-    for (const [sessionID, state] of this.sessions) {
-      if (!this.tree.isKnownRoot(sessionID)) continue;
-      try {
-        sendIdleNotices(this, sessionID, state, { exited: true });
-      } catch (error) {
-        warn("exit notice", error);
-      }
-    }
-    this.presence.disposed = true;
-    if (this.timer) this.timers.clearInterval(this.timer);
-    for (const sessionID of this.sessions.keys()) this.presence.remove(sessionID, { quiet: true });
+  dispose(options) {
+    disposeSessionBus(this, sendIdleNotices, warn, options);
   }
 
   // -------------------------------------------------------------------------
@@ -312,7 +300,8 @@ export function createSessionBus(options = {}) {
   const bus = new SessionBus(options);
   if (options.start !== false) {
     bus.start();
-    process.once("exit", () => bus.dispose());
+    bus._exitHandler = () => bus.dispose();
+    process.once("exit", bus._exitHandler);
   }
   return bus;
 }

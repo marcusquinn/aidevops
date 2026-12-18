@@ -290,13 +290,13 @@ export function defineAidevopsV2Adapter(setup) {
   return { id: "aidevops", setup };
 }
 
-async function disposeAidevopsV2({ stopEvents, boundedOperationManager, mcpRuntime, registrations, releaseObservability, dbActivityHeartbeat, sessionBus, providerAuth, releaseBundleLease }) {
+async function disposeAidevopsV2({ stopEvents, boundedOperationManager, mcpRuntime, registrations, releaseObservability, dbActivityHeartbeat, sessionBus, providerAuth, releaseBundleLease, handoff = false }) {
   providerAuth?.cacheKeepalive.dispose();
   await stopEvents?.().catch(() => {});
   // GH#35898: a disposed instance must not leave a stale idle heartbeat.
   dbActivityHeartbeat?.remove();
-  // t18888: stop polling and withdraw this instance's presence records.
-  sessionBus?.dispose();
+  // t18888/GH#43281: stop polling, capture same-process reload handoff, and withdraw presence.
+  sessionBus?.dispose({ handoff });
   try {
     boundedOperationManager?.dispose();
   } catch { /* best-effort cleanup */ }
@@ -690,6 +690,8 @@ export async function setupAidevopsV2(ctx) {
         sessionBus.handleEvent(input),
       ]);
     });
+    // GH#43281: restore owned root session presence across in-process V2 reloads.
+    await sessionBus.rehydrate();
     recordPluginHealthStage("factory_initialized", {
       runtime: "v2",
       remoteInteractive,
@@ -699,7 +701,7 @@ export async function setupAidevopsV2(ctx) {
 
     return async () => {
       recordPluginHealthStage("factory_disposed", { runtime: "v2", remoteInteractive });
-      await disposeAidevopsV2({ stopEvents, boundedOperationManager, mcpRuntime, registrations, releaseObservability, dbActivityHeartbeat, sessionBus, providerAuth, releaseBundleLease });
+      await disposeAidevopsV2({ stopEvents, boundedOperationManager, mcpRuntime, registrations, releaseObservability, dbActivityHeartbeat, sessionBus, providerAuth, releaseBundleLease, handoff: true });
     };
   } catch (error) {
     await disposeAidevopsV2({ stopEvents, boundedOperationManager, mcpRuntime, registrations, releaseObservability, dbActivityHeartbeat, sessionBus, providerAuth, releaseBundleLease });
