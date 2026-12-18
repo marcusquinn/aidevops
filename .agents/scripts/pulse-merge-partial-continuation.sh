@@ -800,7 +800,7 @@ _pmpc_restore_available_dispatch() {
 	set_issue_status "$issue_num" "$repo_slug" available --add-label auto-dispatch >/dev/null 2>&1 || return 1
 	body="<!-- ops:start -->
 <!-- aidevops:ops kind=available-dispatch-recovery -->
-Restored auto-dispatch on this unassigned available worker issue after verifying no open linked PR, live owner or recovery circuit hold. Existing dispatch, approval and dependency guards remain in force.
+Restored auto-dispatch on this unassigned available worker issue after verifying no open linked PR, live owner or recovery circuit hold. Existing dispatch, approval and dependency guards remain in force. To keep this issue out of automated dispatch, apply no-auto-dispatch or hold-for-review rather than only removing auto-dispatch.
 <!-- ops:end -->"
 	gh_issue_comment "$issue_num" --repo "$repo_slug" --body "$body" >/dev/null 2>&1 || {
 		printf '[pulse-wrapper] Available dispatch recovery: #%s restored but audit write failed\n' "$issue_num" >>"$LOGFILE"
