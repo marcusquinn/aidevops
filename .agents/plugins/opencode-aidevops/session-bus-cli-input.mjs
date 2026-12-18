@@ -8,6 +8,16 @@ import { readFileSync } from "node:fs";
 
 import * as store from "./session-bus-store.mjs";
 
+const MESSAGE_ID_QUERY = /^msg_[A-Za-z0-9]+$/;
+
+/** GH#43279: fail fast with a direct hint when `show` is passed a message ID. */
+export function rejectMessageIdTarget(rawTarget) {
+  const target = String(rawTarget || "").trim();
+  if (MESSAGE_ID_QUERY.test(target)) {
+    throw new Error(`show takes a session target, not a message ID; run: aidevops sessions read ${target}`);
+  }
+}
+
 /** Message text: --text-file, `-` for stdin, or the positional words. */
 export function readText(options, words) {
   if (options.textFile) return readFileSync(options.textFile, "utf8");

@@ -17,6 +17,7 @@ import { notifyReleaseCommand, watchReleaseCommand } from "./session-bus-cli-rel
 import { watchesCommand, watchIssueCommand } from "./session-bus-cli-watch.mjs";
 import { DEFAULT_SERVER } from "./session-bus-launch.mjs";
 import { watchInboxCommand } from "./session-bus-cli-inbox-watch.mjs";
+import { readCommand } from "./session-bus-cli-read.mjs";
 import { bindCommand, bindingsCommand, launchSessionCommand, unbindCommand } from "./session-bus-cli-bindings.mjs";
 import {
   inboxCommand,
@@ -24,7 +25,6 @@ import {
   outboxCommand,
   print,
   pruneCommand,
-  readCommand,
   replyCommand,
   sendCommand,
   showCommand,

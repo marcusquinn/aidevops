@@ -7,10 +7,7 @@
 
 import * as store from "./session-bus-store.mjs";
 import { chatTrust } from "./session-bus-chat-trust.mjs";
-import { isWorkerContext } from "./process-start-identity.mjs";
-import { cliSender, envSessionID, readText, shellSender } from "./session-bus-cli-input.mjs";
-
-const MESSAGE_ID_QUERY = /^msg_[A-Za-z0-9]+$/;
+import { cliSender, envSessionID, readText, rejectMessageIdTarget, shellSender } from "./session-bus-cli-input.mjs";
 
 export function print(out, value, json) {
   out.write(`${json ? JSON.stringify(value, null, 2) : value}\n`);
@@ -51,10 +48,7 @@ export function whoCommand({ root, options, out, err, env }) {
 }
 
 export function showCommand({ root, options, out }) {
-  const target = String(options.positional[1] || "").trim();
-  if (MESSAGE_ID_QUERY.test(target)) {
-    throw new Error(`show takes a session target, not a message ID; run: aidevops sessions read ${target}`);
-  }
+  rejectMessageIdTarget(options.positional[1]);
   const resolved = resolvedOrThrow(store.resolveTarget(store.readPresence(root), options.positional[1], "", { root }));
   if (!resolved.record) throw new Error("that session is not running");
   return print(out, options.json ? resolved.record : store.formatPresenceRow(resolved.record), options.json);
@@ -160,26 +154,6 @@ export function inboxCommand({ root, options, out, env }) {
   const rows = store.recentTraffic(root, sessionID, { limit: 20 });
   if (options.json) return print(out, rows, true);
   return printLines(out, rows.map(trafficLine), "No messages.");
-}
-
-function cliFrameOptions(root, sessionID, env) {
-  if (sessionID.startsWith("agy_")) return { recipient: "antigravity" };
-  if (isWorkerContext(env)) return { recipient: "headless" };
-  const record = store.readPresence(root).find((item) => item.session_id === sessionID);
-  if (record?.kind === "antigravity") return { recipient: "antigravity" };
-  if (record?.kind === "headless") return { recipient: "headless" };
-  return {};
-}
-
-export function readCommand({ root, options, out, env }) {
-  const messageID = String(options.positional[1] || "").trim();
-  if (!store.isSafeId(messageID)) throw new Error("read needs a message ID (e.g. aidevops sessions read msg_...)");
-  const sessionID = options.positional[2] || envSessionID(env);
-  if (!store.isSafeId(sessionID)) throw new Error("read needs a session ID (or run it inside an OpenCode or Antigravity session)");
-  const entry = store.findMessage(root, sessionID, messageID);
-  if (!entry) throw new Error(`no message "${messageID}" found for session ${sessionID} (messages expire after 7 days)`);
-  if (options.json) return print(out, entry, true);
-  return print(out, store.formatReadMessage(entry, cliFrameOptions(root, sessionID, env)), false);
 }
 
 export function outboxCommand({ root, options, out }) {
