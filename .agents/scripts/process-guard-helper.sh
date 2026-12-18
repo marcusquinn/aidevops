@@ -817,9 +817,6 @@ cmd_scan() {
 			status="OVER_TIME"
 			detail="runtime ${age_seconds}s > ${runtime_limit}s"
 			violations=$((violations + 1))
-		elif [[ "$runtime_status" == "$PROCESS_RUNTIME_MANAGED" ]]; then
-			status="MANAGED"
-			detail="runtime delegated to $(_runtime_management_owner "$pid") lifecycle controls"
 		elif [[ "$cmd_base" == "shellcheck" ]]; then
 			[[ "$ppid" =~ ^[0-9]+$ ]] || ppid=0
 			if [[ "$ppid" -eq 1 ]] && [[ "$age_seconds" -gt 120 ]]; then
@@ -834,6 +831,11 @@ cmd_scan() {
 				detail="$playwright_detail"
 				violations=$((violations + 1))
 			fi
+		fi
+		# Generic age is delegated for managed units; targeted checks above still apply.
+		if [[ "$status" == "OK" && "$runtime_status" == "$PROCESS_RUNTIME_MANAGED" ]]; then
+			status="MANAGED"
+			detail="runtime delegated to $(_runtime_management_owner "$pid") lifecycle controls"
 		fi
 
 		printf "%-8s %-6s %-6s %-10s %-5s %-12s %-8s %s\n" "$pid" "$ppid" "${rss_mb}MB" "$etime" "$tty" "$cmd_base" "$status" "$detail"
@@ -903,12 +905,8 @@ cmd_kill_runaways() {
 			violation="runtime ${age_seconds}s > ${runtime_limit}s"
 		fi
 
-		# Managed service trees have dedicated activity, health, sandbox, service,
-		# or lease controls. Do not apply generic age-based cleanup to them.
-		if [[ -z "$violation" && "$runtime_status" == "$PROCESS_RUNTIME_MANAGED" ]]; then
-			continue
-		fi
-
+		# Managed service trees delegate generic age-based cleanup only; orphan and
+		# stale-Playwright checks below still apply to them.
 		# Orphan shellcheck reaper: if parent is PID 1 (reparented because the
 		# language server that spawned it exited) and alive >120s, kill it.
 		# Nobody is reading the output, so the work is wasted CPU.
@@ -1089,8 +1087,6 @@ cmd_status() {
 		runtime_status=$(_classify_runtime_limit "$pid" "$age_seconds" "$runtime_limit")
 		if [[ "$rss" -gt "$rss_limit" ]] || [[ "$runtime_status" == "$PROCESS_RUNTIME_OVER" ]]; then
 			violations=$((violations + 1))
-		elif [[ "$runtime_status" == "$PROCESS_RUNTIME_MANAGED" ]]; then
-			continue
 		elif [[ "$cmd_base" == "shellcheck" ]]; then
 			[[ "$ppid" =~ ^[0-9]+$ ]] || ppid=0
 			if [[ "$ppid" -eq 1 ]] && [[ "$age_seconds" -gt 120 ]]; then
