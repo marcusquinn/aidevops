@@ -1522,11 +1522,59 @@ _gh_create_pr_prepare_title() {
 	return 0
 }
 
+#######################################
+# GH#43264: refuse a PR body that links (For/Ref/Resolves/Closes/Fixes #N) a
+# number that is a pull request or does not exist in the PR's target repo.
+# Applies when --repo/-R is explicit (cross-repo PRs). Fails open on API errors.
+# Args: PR create argv
+# Returns: 0=ok, 1=bogus link (message on stderr)
+#######################################
+_gh_create_pr_validate_linked_issues() {
+	local repo="" body="" body_file="" prev="" arg=""
+	for arg in "$@"; do
+		case "$prev" in
+		--repo | -R) repo="$arg" ;;
+		--body | -b) body="$arg" ;;
+		--body-file | -F) body_file="$arg" ;;
+		esac
+		case "$arg" in
+		--repo=*) repo="${arg#--repo=}" ;;
+		--body=*) body="${arg#--body=}" ;;
+		--body-file=*) body_file="${arg#--body-file=}" ;;
+		esac
+		prev="$arg"
+	done
+	[[ -n "$repo" ]] || return 0
+	if [[ -z "$body" && -n "$body_file" && "$body_file" != "-" && -f "$body_file" ]]; then
+		body=$(<"$body_file")
+	fi
+	[[ -n "$body" ]] || return 0
+	local num="" info="" is_pr="" state=""
+	while IFS= read -r num; do
+		[[ -n "$num" ]] || continue
+		info=$(gh api "repos/${repo}/issues/${num}" --jq '[(if .pull_request then "pr" else "issue" end), .state] | @tsv' 2>&1) || {
+			if [[ "$info" == *"Not Found"* || "$info" == *"404"* ]]; then
+				printf '[aidevops][gh-wrapper][ERROR] PR body links #%s which does not exist in %s; create a tracking issue there first and use Resolves #<local>\n' "$num" "$repo" >&2
+				return 1
+			fi
+			continue
+		}
+		is_pr="${info%%$'\t'*}"
+		state="${info##*$'\t'}"
+		if [[ "$is_pr" == "pr" || "$state" != "open" ]]; then
+			printf '[aidevops][gh-wrapper][ERROR] PR body links #%s in %s, which is a pull request or not an open issue; create a tracking issue in %s and use Resolves #<local>\n' "$num" "$repo" "$repo" >&2
+			return 1
+		fi
+	done < <(printf '%s\n' "$body" | grep -oiE '\b(for|ref|refs|resolves|closes|fixes)[[:space:]]+#[0-9]+' | grep -oE '[0-9]+$' | sort -u)
+	return 0
+}
+
 gh_create_pr() {
 	local _gh_op="gh pr create"
 	_gh_wrapper_enter_cleanup_scope
 	_gh_create_pr_prepare_title "$@" || return 1
 	set -- ${_FULL_LOOP_CREATE_ARGS[@]+"${_FULL_LOOP_CREATE_ARGS[@]}"}
+	_gh_create_pr_validate_linked_issues "$@" || return 1
 	gh_record_call graphql gh_create_pr 2>/dev/null || true
 	_gh_wrapper_prepare_write_args "$_gh_op" "$@" || return 1
 	set -- ${_GH_WRAPPER_TARGET_ARGS[@]+"${_GH_WRAPPER_TARGET_ARGS[@]}"}
