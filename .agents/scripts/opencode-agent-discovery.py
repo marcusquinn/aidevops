@@ -6,7 +6,7 @@ import sys
 # Add lib directory to path for shared utilities
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'lib'))
 from discovery_utils import atomic_json_write
-from opencode_provider_config import sanitize_anthropic_set_cache_key
+from opencode_provider_config import sanitize_anthropic_set_cache_key  # noqa: E402
 from agent_config import (
     discover_primary_agents, validate_subagent_refs,
     apply_disabled_agents, display_to_filename,

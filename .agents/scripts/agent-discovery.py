@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.join(_SCRIPT_DIR, 'lib'))
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 from discovery_utils import atomic_json_write
-from opencode_provider_config import sanitize_anthropic_set_cache_key, update_providers
+from opencode_provider_config import sanitize_anthropic_set_cache_key, update_providers  # noqa: E402
 from opencode_config_backup import snapshot_opencode_config
 from opencode_v2_mcp_migrate import mcp_server_to_v1, mcp_server_to_v2
 from agent_config import (
