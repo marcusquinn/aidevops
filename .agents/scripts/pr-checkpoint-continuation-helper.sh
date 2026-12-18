@@ -974,9 +974,10 @@ BLOCKED_CHECKPOINT_ATTENTION pr=${pr} head=${head} release_comment=${release_id}
 Draft PR #${pr} preserves the exact checkpoint. No brief change or revision-bound approval is needed for this runner capability release. Runner owners should resolve the missing prerequisite in the protected blocker dossier; for node-modules-missing (tsc), run \`worktree-js-readiness-helper.sh approve <worktree> --track-default-branch\` interactively. Pulse can continue this exact head on a capable runner through the guarded capability continuation path. Do not discard the checkpoint or bypass hooks.
 <!-- ops:end -->"
 	fi
-	gh api "repos/${repo}/issues/${issue}/comments" --method POST --raw-field body="$body" >/dev/null || return 1
-	printf 'BLOCKED_CHECKPOINT_ATTENTION_POSTED: PR #%s in %s head=%s release=%s\n' \
-		"$pr" "$repo" "$head" "$release_id"
+	local outcome=""
+	outcome=$(_pcc_post_attention_once "$repo" "$issue" "${key} release=${release_id} -->" "$body") || return 1
+	printf 'BLOCKED_CHECKPOINT_ATTENTION_%s: PR #%s in %s head=%s release=%s\n' \
+		"$outcome" "$pr" "$repo" "$head" "$release_id"
 	return 0
 }
 
