@@ -491,6 +491,18 @@ CREATE TABLE IF NOT EXISTS `blob_v2` (
 	`time_updated` integer NOT NULL
 );
 CREATE INDEX IF NOT EXISTS `blob_v2_session_idx` ON `blob_v2` (`session_id`);
+
+CREATE TABLE IF NOT EXISTS `blob_ref_v2` (
+	`session_id` text NOT NULL,
+	`message_id` text NOT NULL,
+	`blob_id` text NOT NULL,
+	`seq` integer NOT NULL,
+	CONSTRAINT `blob_ref_v2_pk` PRIMARY KEY(`session_id`, `message_id`, `blob_id`),
+	CONSTRAINT `fk_blob_ref_v2_session_id_session_v2_id_fk` FOREIGN KEY (`session_id`) REFERENCES `session_v2`(`id`) ON DELETE CASCADE,
+	CONSTRAINT `fk_blob_ref_v2_blob_id_blob_v2_id_fk` FOREIGN KEY (`blob_id`) REFERENCES `blob_v2`(`id`) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS `blob_ref_v2_blob_idx` ON `blob_ref_v2` (`blob_id`);
+CREATE INDEX IF NOT EXISTS `blob_ref_v2_session_seq_idx` ON `blob_ref_v2` (`session_id`,`seq`);
 SCHEMA_SQL
 	return 0
 }

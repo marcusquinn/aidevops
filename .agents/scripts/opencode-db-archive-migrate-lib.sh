@@ -18,6 +18,14 @@ if [[ -n "${_OPENCODE_ARCHIVE_MIGRATE_LIB_LOADED:-}" ]]; then
 fi
 _OPENCODE_ARCHIVE_MIGRATE_LIB_LOADED=1
 
+_opencode_archive_migrate_has_table() {
+	local db="$1"
+	local table="$2"
+	local found=""
+	found=$(sqlite3 -readonly "$db" "SELECT 1 FROM sqlite_master WHERE type='table' AND name='${table}' LIMIT 1;" 2>/dev/null || true)
+	[[ -n "$found" ]]
+}
+
 # _opencode_archive_migrate_session_table <db>
 _opencode_archive_migrate_session_table() {
 	local db="$1"
@@ -26,8 +34,7 @@ _opencode_archive_migrate_session_table() {
 			printf 'session_v2\n'
 			return 0
 		fi
-	elif [[ -f "$db" ]] && [[ -n "$(sqlite3 -readonly "$db" "SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_v2' LIMIT 1;" 2>/dev/null)" ]] &&
-		[[ -z "$(sqlite3 -readonly "$db" "SELECT 1 FROM sqlite_master WHERE type='table' AND name='session' LIMIT 1;" 2>/dev/null)" ]]; then
+	elif [[ -f "$db" ]] && _opencode_archive_migrate_has_table "$db" session_v2 && ! _opencode_archive_migrate_has_table "$db" session; then
 		printf 'session_v2\n'
 		return 0
 	fi
@@ -49,6 +56,13 @@ _opencode_archive_migrate_filter() {
 	session | session_v2) printf 'id IN (%s)\n' "$subq" ;;
 	project) printf 'id IN (SELECT project_id FROM src.%s WHERE id IN (%s))\n' "$sess_table" "$subq" ;;
 	blob) printf 'hash IN (SELECT hash FROM src.blob_ref WHERE session_id IN (%s))\n' "$subq" ;;
+	blob_v2)
+		if _opencode_archive_migrate_has_table "$legacy" blob_ref_v2; then
+			printf 'session_id IN (%s) OR id IN (SELECT blob_id FROM src.blob_ref_v2 WHERE session_id IN (%s))\n' "$subq" "$subq"
+		else
+			printf 'session_id IN (%s)\n' "$subq"
+		fi
+		;;
 	codemode_repl_blob) printf 'hash IN (SELECT hash FROM src.codemode_repl_blob_ref WHERE session_id IN (%s))\n' "$subq" ;;
 	*)
 		if grep -Fxq session_id <<<"$cols"; then
@@ -220,6 +234,12 @@ _opencode_archive_migrate_locked() (
 			missing=$(_opencode_archive_migrate_missing_keys "$legacy" "$months" "$table" hash) || return 1
 			[[ -z "$missing" ]] || {
 				printf 'migrate: %s rows missing from segments; original kept\n' "$table" >&2
+				return 1
+			}
+		elif [[ "$table" == blob_v2 ]]; then
+			missing=$(_opencode_archive_migrate_missing_keys "$legacy" "$months" blob_v2 id) || return 1
+			[[ -z "$missing" ]] || {
+				printf 'migrate: blob_v2 rows missing from segments; original kept\n' >&2
 				return 1
 			}
 		elif ((dst_n != src_n)); then
