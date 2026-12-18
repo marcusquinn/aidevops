@@ -1529,12 +1529,13 @@ _gh_create_pr_prepare_title() {
 #######################################
 # GH#43264: refuse a PR body that links (For/Ref/Resolves/Closes/Fixes #N) a
 # number that is a pull request or does not exist in the PR's target repo.
-# Applies when --repo/-R is explicit (cross-repo PRs). Fails open on API errors.
+# Includes implicit worker targets from GH_REPO or the checkout.
 # Args: PR create argv
 # Returns: 0=ok, 1=bogus link (message on stderr)
 #######################################
 _gh_create_pr_validate_linked_issues() {
 	local repo="" body="" body_file="" prev="" arg=""
+	[[ -n "${WORKER_REPO_SLUG:-}" ]] || return 0
 	for arg in "$@"; do
 		case "$prev" in
 		--repo | -R) repo="$arg" ;;
@@ -1549,12 +1550,13 @@ _gh_create_pr_validate_linked_issues() {
 		esac
 		prev="$arg"
 	done
-	[[ -n "$repo" ]] || return 0
-	if command -v _gh_target_normalize_repo >/dev/null 2>&1; then
+	if [[ -z "$repo" ]]; then
+		# The write prologue rejects unresolved or ambiguous targets.
+		repo=$(_gh_target_repo_default) || return 0
+	elif command -v _gh_target_normalize_repo >/dev/null 2>&1; then
 		repo=$(_gh_target_normalize_repo "$repo") || return 0
 	fi
 	# Only worker sessions opening a PR outside their assigned repo (GH#43264).
-	[[ -n "${WORKER_REPO_SLUG:-}" ]] || return 0
 	if command -v _gh_target_same_repo >/dev/null 2>&1; then
 		! _gh_target_same_repo "$repo" "$WORKER_REPO_SLUG" || return 0
 	else
