@@ -110,21 +110,54 @@ _gh_sig_cmd_semver() {
 # across macOS (Homebrew, npm -g, bun, isolated V2 runtime) and Linux.
 # Returns version string (e.g., "1.3.5" or "2.4.6") or empty.
 
+_opencode_v2_runtime_present() {
+	local v2_root="${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}"
+	[[ -r "${v2_root}/runtime/node_modules/@opencode/cli/package.json" ]] && return 0
+	[[ -x "${v2_root}/runtime/node_modules/.bin/opencode2" ]] && return 0
+	[[ -r "${v2_root}/data/opencode/opencode.db" ]] && return 0
+	[[ -n "${AIDEVOPS_OPENCODE_V2_DATA_HOME:-}" && -r "${AIDEVOPS_OPENCODE_V2_DATA_HOME}/opencode/opencode.db" ]] && return 0
+	return 1
+}
+
 _is_opencode_v2_profile() {
 	case "${AIDEVOPS_OPENCODE_PROFILE:-}" in
 	v2) return 0 ;;
 	v1) return 1 ;;
 	esac
+	case "${AIDEVOPS_EFFECTIVE_OPENCODE_PROFILE:-}" in
+	v2) return 0 ;;
+	v1) return 1 ;;
+	esac
 	case "${OPENCODE_VERSION:-}" in
 	2.* | v2.*) return 0 ;;
+	1.* | v1.*) return 1 ;;
 	esac
 	case "${OPENCODE_CONFIG:-}:${XDG_DATA_HOME:-}" in
 	*opencode-v2*) return 0 ;;
 	esac
 	local ancestor_v2
 	ancestor_v2=$(_detect_opencode_v2_ancestor)
-	[[ -n "$ancestor_v2" ]]
-	return $?
+	if [[ -n "$ancestor_v2" ]]; then
+		return 0
+	fi
+	# GH#43294: non-session callers (e.g. Pulse launchd daemons calling
+	# dispatch-claim-helper.sh or headless-runtime-failure.sh) have no opencode2
+	# ancestor or AIDEVOPS_OPENCODE_PROFILE env var. Honor the configured
+	# profile when V2 is installed or V1 is retired, keeping V1-only sandboxes
+	# on the V1 probe path.
+	local configured_profile=""
+	if declare -F aidevops_opencode_profile_id >/dev/null 2>&1; then
+		configured_profile=$(aidevops_opencode_profile_id 2>/dev/null || true)
+	elif [[ -n "${SCRIPT_DIR:-}" && -f "${SCRIPT_DIR}/opencode-runtime-profile.py" ]] && command -v python3 >/dev/null 2>&1; then
+		configured_profile=$(python3 "${SCRIPT_DIR}/opencode-runtime-profile.py" default 2>/dev/null || true)
+	fi
+	if [[ "$configured_profile" == "v2" ]]; then
+		if (declare -F aidevops_opencode_v1_is_retired >/dev/null 2>&1 && aidevops_opencode_v1_is_retired) ||
+			_opencode_v2_runtime_present; then
+			return 0
+		fi
+	fi
+	return 1
 }
 
 _detect_opencode_v2_ancestor() {

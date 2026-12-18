@@ -213,6 +213,7 @@ test_auto_provider_prefers_opencode() {
 	rm -f "${HOME}/.aidevops/oauth-pool.json"
 	cat >"${TEST_ROOT}/bin/opencode" <<'STUB'
 #!/usr/bin/env bash
+[[ "${1:-}" == "--version" ]] && exit 0
 if [[ "${AIDEVOPS_HEADLESS:-}" != "1" ]]; then
 	printf 'missing AIDEVOPS_HEADLESS=1\n' >&2
 	exit 43
@@ -228,6 +229,7 @@ printf '%s\n' 'VERDICT: YES - opencode primary works'
 exit 0
 STUB
 	chmod +x "${TEST_ROOT}/bin/opencode"
+	cp "${TEST_ROOT}/bin/opencode" "${TEST_ROOT}/bin/opencode2"
 	cat >"${TEST_ROOT}/bin/curl" <<'STUB'
 #!/usr/bin/env bash
 printf 'unexpected direct Anthropic call in auto provider\n' >&2
@@ -342,6 +344,7 @@ esac
 printf '%s\n' '{"type":"text","part":{"type":"text","text":"OK"}}'
 STUB
 	chmod +x "${TEST_ROOT}/bin/opencode"
+	cp "${TEST_ROOT}/bin/opencode" "${TEST_ROOT}/bin/opencode2"
 	output=$(call_ai auto "Reply OK" simple 5) || rc=$?
 	expected=$(model_tier_candidate_for_provider simple anthropic)
 	if [[ "$rc" -eq 0 && "$output" == "OK" ]] && grep -Fxq "$expected" "${TEST_ROOT}/opencode.args"; then
@@ -421,6 +424,80 @@ STUB
 	return 0
 }
 
+test_opencode_v2_profile_routing() {
+	local v2_home="${TEST_ROOT}/v2-home"
+	local v2_bin="${TEST_ROOT}/v2-bin"
+	local v2_root="${v2_home}/.aidevops/runtimes/opencode-v2"
+	mkdir -p "${v2_root}/config/opencode" "${v2_root}/data/opencode" "${v2_home}/.aidevops/cache" "${v2_bin}"
+	printf '{"model":"openai/gpt-5.4-mini"}\n' >"${v2_root}/config/opencode/opencode.json"
+	printf '{"openai":{"key":"sk-test-v2"}}\n' >"${v2_root}/data/opencode/auth.json"
+	chmod 600 "${v2_root}/data/opencode/auth.json"
+
+	cat >"${v2_bin}/opencode" <<'STUB'
+#!/usr/bin/env bash
+[[ "${1:-}" == "--version" ]] && { printf '1.19.6\n'; exit 0; }
+[[ "${1:-}" == "auth" ]] && { printf 'v1-auth\n'; exit 0; }
+printf '%s|%s\n' "v1" "${AIDEVOPS_OPENCODE_PROFILE:-}" >"${TEST_ROOT}/v2-route.called"
+printf '{"type":"text","part":{"type":"text","text":"V1_OK"}}\n'
+STUB
+	cat >"${v2_bin}/opencode2" <<'STUB'
+#!/usr/bin/env bash
+[[ "${1:-}" == "--version" ]] && { printf 'opencode v2.6.4\n'; exit 0; }
+[[ "${1:-}" == "auth" ]] && { printf 'v2-auth\n'; exit 0; }
+printf '%s|%s\n' "v2" "${AIDEVOPS_OPENCODE_PROFILE:-}" >"${TEST_ROOT}/v2-route.called"
+printf '{"type":"text","part":{"type":"text","text":"V2_OK"}}\n'
+STUB
+	chmod +x "${v2_bin}/opencode" "${v2_bin}/opencode2"
+
+	# 1. Default V2 profile with ready V2 runtime selects opencode2 and V2 auth.json.
+	local output="" rc=0 called="" auth_path=""
+	rm -f "${TEST_ROOT}/v2-route.called"
+	output=$(HOME="$v2_home" PATH="${v2_bin}:${PATH}" AIDEVOPS_OPENCODE_V2_ROOT="$v2_root" \
+		unset_check=1 bash -c 'unset AIDEVOPS_OPENCODE_PROFILE OPENCODE_BIN OPENCODE_AUTH_FILE; "$1" --provider auto --prompt "ping" --max-tokens 5' _ \
+		"${REPO_ROOT}/.agents/scripts/ai-research-helper.sh" 2>"${TEST_ROOT}/v2-route.err") || rc=$?
+	called=$(cat "${TEST_ROOT}/v2-route.called" 2>/dev/null || true)
+	auth_path=$(HOME="$v2_home" PATH="${v2_bin}:${PATH}" AIDEVOPS_OPENCODE_V2_ROOT="$v2_root" \
+		bash -c 'unset AIDEVOPS_OPENCODE_PROFILE OPENCODE_BIN OPENCODE_AUTH_FILE; source "$1"; printf "%s\n" "$OPENCODE_AUTH_FILE"' _ \
+		"${REPO_ROOT}/.agents/scripts/ai-research-helper.sh" 2>/dev/null || true)
+	if [[ "$rc" -eq 0 && "$output" == "V2_OK" && "$called" == "v2|v2" && "$auth_path" == "${v2_root}/data/opencode/auth.json" ]]; then
+		record_result "V2 profile routes ai-research-helper to opencode2 and V2 auth.json (GH#43294)" 0
+	else
+		record_result "V2 profile routes ai-research-helper to opencode2 and V2 auth.json (GH#43294)" 1 \
+			"rc=${rc} output=${output} called=${called} auth=${auth_path} err=$(tr '\n' ' ' <"${TEST_ROOT}/v2-route.err")"
+	fi
+
+	# 2. Explicit AIDEVOPS_OPENCODE_PROFILE=v1 routes to V1 opencode.
+	rc=0
+	rm -f "${TEST_ROOT}/v2-route.called"
+	output=$(HOME="$v2_home" PATH="${v2_bin}:${PATH}" AIDEVOPS_OPENCODE_V2_ROOT="$v2_root" AIDEVOPS_OPENCODE_PROFILE=v1 \
+		bash -c 'unset OPENCODE_BIN OPENCODE_AUTH_FILE; "$1" --provider opencode --prompt "ping" --max-tokens 5' _ \
+		"${REPO_ROOT}/.agents/scripts/ai-research-helper.sh" 2>"${TEST_ROOT}/v2-route.err") || rc=$?
+	called=$(cat "${TEST_ROOT}/v2-route.called" 2>/dev/null || true)
+	if [[ "$rc" -eq 0 && "$output" == "V1_OK" && "$called" == "v1|v1" ]]; then
+		record_result "explicit AIDEVOPS_OPENCODE_PROFILE=v1 keeps V1 opencode path (GH#43294)" 0
+	else
+		record_result "explicit AIDEVOPS_OPENCODE_PROFILE=v1 keeps V1 opencode path (GH#43294)" 1 \
+			"rc=${rc} output=${output} called=${called}"
+	fi
+
+	# 3. Explicit AIDEVOPS_OPENCODE_PROFILE=v2 without opencode2 fails closed with rc=2.
+	local v1_only_bin="${TEST_ROOT}/v1-only-bin"
+	mkdir -p "$v1_only_bin"
+	cp "${v2_bin}/opencode" "${v1_only_bin}/opencode"
+	rc=0
+	rm -f "${TEST_ROOT}/v2-route.called"
+	output=$(HOME="$v2_home" PATH="${v1_only_bin}:/usr/bin:/bin" AIDEVOPS_OPENCODE_V2_ROOT="$v2_root" AIDEVOPS_OPENCODE_PROFILE=v2 \
+		bash -c 'unset OPENCODE_BIN OPENCODE_AUTH_FILE; "$1" --provider opencode --prompt "ping" --max-tokens 5' _ \
+		"${REPO_ROOT}/.agents/scripts/ai-research-helper.sh" 2>"${TEST_ROOT}/v2-route.err") || rc=$?
+	if [[ "$rc" -eq 2 && ! -f "${TEST_ROOT}/v2-route.called" ]]; then
+		record_result "explicit AIDEVOPS_OPENCODE_PROFILE=v2 fails closed when opencode2 missing (GH#43294)" 0
+	else
+		record_result "explicit AIDEVOPS_OPENCODE_PROFILE=v2 fails closed when opencode2 missing (GH#43294)" 1 \
+			"rc=${rc} output=${output} called=$(cat "${TEST_ROOT}/v2-route.called" 2>/dev/null || true)"
+	fi
+	return 0
+}
+
 main() {
 	REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 	setup_sandbox
@@ -430,6 +507,7 @@ main() {
 	test_auto_provider_prefers_opencode
 	test_opencode_tier_models
 	test_auto_routing_and_fallback
+	test_opencode_v2_profile_routing
 	test_detector_rc2_records_cooldown
 	printf '\nTests run: %d, failed: %d\n' "$TESTS_RUN" "$TESTS_FAILED"
 	[[ "$TESTS_FAILED" -eq 0 ]]

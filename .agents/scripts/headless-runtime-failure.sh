@@ -397,7 +397,12 @@ _hrff_build_claim_released_line() {
 		aidevops_version=$(aidevops_find_version 2>/dev/null || printf '%s' "$AIDEVOPS_UNKNOWN_VERSION")
 	fi
 	if declare -F _detect_opencode_version >/dev/null 2>&1; then
-		opencode_version=$(_detect_opencode_version 2>/dev/null || printf '%s' "")
+		local effective_profile="${AIDEVOPS_OPENCODE_PROFILE:-${AIDEVOPS_EFFECTIVE_OPENCODE_PROFILE:-${_HEADLESS_EFFECTIVE_OPENCODE_PROFILE:-}}}"
+		if [[ -n "$effective_profile" ]]; then
+			opencode_version=$(AIDEVOPS_EFFECTIVE_OPENCODE_PROFILE="$effective_profile" _detect_opencode_version 2>/dev/null || printf '%s' "")
+		else
+			opencode_version=$(_detect_opencode_version 2>/dev/null || printf '%s' "")
+		fi
 		opencode_version="${opencode_version:-$AIDEVOPS_UNKNOWN_VERSION}"
 	fi
 
