@@ -583,6 +583,95 @@ test_dispatch_pr_preserves_indeterminate_young_lock_until_age_fallback() {
 	return 0
 }
 
+test_dispatch_pr_reclaims_aged_empty_orphan_lock() {
+	setup_test_env
+	local lock_dir="${AIDEVOPS_PR_REVIEW_THREAD_RESPONSE_STATE_DIR}/owner-repo-1.lock"
+	local old_epoch=""
+	old_epoch="$(($(date +%s) - 120))"
+	mkdir -p "$lock_dir"
+	python3 -c 'import os, sys; t = int(sys.argv[2]); os.utime(sys.argv[1], (t, t))' "$lock_dir" "$old_epoch"
+	PR_REVIEW_THREAD_RESPONSE_EMPTY_LOCK_STALE=60 $SCANNER dispatch-pr owner/repo "${TEST_ROOT}/repo" 1
+	wait_for_headless_log || true
+	local state_file="${AIDEVOPS_PR_REVIEW_THREAD_RESPONSE_STATE_DIR}/owner-repo-1.state"
+	if [[ -s "$HEADLESS_LOG" && -f "$state_file" && ! -d "$lock_dir" ]] &&
+		grep -Fq 'removing stale dispatch lock' "$LOGFILE" 2>/dev/null; then
+		print_result "dispatch-pr reclaims aged metadata-less orphan lock (GH#43295)" 0
+	else
+		print_result "dispatch-pr reclaims aged metadata-less orphan lock (GH#43295)" 1 "headless=$(wc -c <"$HEADLESS_LOG" 2>/dev/null || printf 0), lock_dir=${lock_dir}, log=$(tr '\n' ';' <"$LOGFILE" 2>/dev/null || printf '')"
+	fi
+	teardown_test_env
+	return 0
+}
+
+test_dispatch_pr_preserves_fresh_empty_lock_within_grace() {
+	setup_test_env
+	local lock_dir="${AIDEVOPS_PR_REVIEW_THREAD_RESPONSE_STATE_DIR}/owner-repo-1.lock"
+	local dispatch_rc=0
+	mkdir -p "$lock_dir"
+	PR_REVIEW_THREAD_RESPONSE_EMPTY_LOCK_STALE=60 $SCANNER dispatch-pr owner/repo "${TEST_ROOT}/repo" 1 || dispatch_rc=$?
+	if [[ "$dispatch_rc" -eq 10 && ! -s "$HEADLESS_LOG" && -d "$lock_dir" ]]; then
+		print_result "dispatch-pr preserves fresh metadata-less lock within grace (GH#43295)" 0
+	else
+		print_result "dispatch-pr preserves fresh metadata-less lock within grace (GH#43295)" 1 "rc=${dispatch_rc}, lock_dir=${lock_dir}"
+	fi
+	teardown_test_env
+	return 0
+}
+
+test_dispatch_yields_at_stage_deadline_and_persists_cursor() {
+	setup_test_env
+	local state_dir="$AIDEVOPS_PR_REVIEW_THREAD_RESPONSE_STATE_DIR"
+	local cursor_file="${state_dir}/owner-repo-cursor.state"
+	local now_epoch=""
+	now_epoch="$(date +%s)"
+	export PR_REVIEW_THREAD_RESPONSE_MAX_PER_REPO=3
+	export STUB_PR_LIST=$'1\tOne\tfalse\torigin:worker\tfeature/one\t'"${TEST_HEAD_OID_1}"$'\tworker-bot\n2\tTwo\tfalse\torigin:worker\tfeature/two\t'"${TEST_HEAD_OID_1}"$'\tworker-bot\n3\tThree\tfalse\torigin:worker\tfeature/three\t'"${TEST_HEAD_OID_1}"$'\tworker-bot'
+
+	# Immediate deadline yield before scanning/dispatching any candidate.
+	PULSE_STAGE_DEADLINE_EPOCH=$((now_epoch + 5)) \
+		AIDEVOPS_PR_REVIEW_THREAD_RESPONSE_CANDIDATE_RESERVE_SECONDS=10 \
+		$SCANNER dispatch owner/repo "${TEST_ROOT}/repo"
+	if [[ ! -s "$HEADLESS_LOG" ]] &&
+		grep -Fq 'dispatch: owner/repo yielding, dispatched=0' "$LOGFILE" 2>/dev/null; then
+		print_result "dispatch yields cleanly when stage deadline reserve already reached (GH#43295)" 0
+	else
+		print_result "dispatch yields cleanly when stage deadline reserve already reached (GH#43295)" 1 "log=$(tr '\n' ';' <"$LOGFILE" 2>/dev/null || printf '')"
+	fi
+
+	# Mid-loop deadline yield after PR #1 dispatches: persists incremental cursor=1 and skips PR #2/#3.
+	: >"$LOGFILE"
+	: >"$HEADLESS_LOG"
+	mv "${TEST_ROOT}/bin/git" "${TEST_ROOT}/bin/git-original"
+	cat >"${TEST_ROOT}/bin/git" <<'GIT_DEADLINE_WRAP'
+#!/usr/bin/env bash
+if [[ "$*" == *" fetch --no-tags --quiet origin "* && ! -f "${TEST_ROOT}/deadline-waited" && -n "${PULSE_STAGE_DEADLINE_EPOCH:-}" ]]; then
+	: >"${TEST_ROOT}/deadline-waited"
+	while [[ "$(date +%s)" -lt "${PULSE_STAGE_DEADLINE_EPOCH}" ]]; do
+		sleep 0.1
+	done
+fi
+exec "${TEST_ROOT}/bin/git-original" "$@"
+GIT_DEADLINE_WRAP
+	chmod +x "${TEST_ROOT}/bin/git"
+	export TEST_ROOT
+	now_epoch="$(date +%s)"
+	PULSE_STAGE_DEADLINE_EPOCH=$((now_epoch + 3)) \
+		AIDEVOPS_PR_REVIEW_THREAD_RESPONSE_CANDIDATE_RESERVE_SECONDS=0 \
+		$SCANNER dispatch owner/repo "${TEST_ROOT}/repo"
+	local cursor_value=""
+	cursor_value="$(grep '^pr_number=' "$cursor_file" 2>/dev/null || true)"
+	if [[ -f "${state_dir}/owner-repo-1.state" && ! -f "${state_dir}/owner-repo-2.state" && ! -f "${state_dir}/owner-repo-3.state" ]] &&
+		[[ "$cursor_value" == "pr_number=1" ]] &&
+		grep -Fq 'yielding before PR #2 (stage deadline reserve)' "$LOGFILE" 2>/dev/null &&
+		grep -Fq 'dispatch: owner/repo yielding, dispatched=1' "$LOGFILE" 2>/dev/null; then
+		print_result "dispatch yields mid-repo at stage deadline and persists incremental cursor (GH#43295)" 0
+	else
+		print_result "dispatch yields mid-repo at stage deadline and persists incremental cursor (GH#43295)" 1 "cursor=${cursor_value}, pr1=$([[ -f "${state_dir}/owner-repo-1.state" ]] && printf yes || printf no), pr2=$([[ -f "${state_dir}/owner-repo-2.state" ]] && printf yes || printf no), log=$(tr '\n' ';' <"$LOGFILE" 2>/dev/null || printf '')"
+	fi
+	teardown_test_env
+	return 0
+}
+
 test_dispatch_reports_graphql_budget_exhaustion_when_scan_blind() {
 	setup_test_env
 	export STUB_THREADS_MODE="rate_limit"

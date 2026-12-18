@@ -813,7 +813,8 @@ test_housekeeping_weighted_timeouts() {
 		grep -q '^optional:post_merge_scanner:72$' "$STAGE_LOG" || exit 1
 		# GH#38489: trigger revisit searches and decides; the slice killed it.
 		grep -q '^optional:trigger_revisit:72$' "$STAGE_LOG" || exit 1
-		grep -q '^optional:pr_review_thread_response:12$' "$STAGE_LOG" || exit 1
+		# GH#43295: review-thread scan + dispatch outlives the 12s cheap slice.
+		grep -q '^optional:pr_review_thread_response:72$' "$STAGE_LOG" || exit 1
 		# Explicit caller and cache-prime ceilings must still win.
 		PULSE_CACHE_PRIME_TIMEOUT=3
 		_pulse_start_post_dispatch_housekeeping 7
@@ -823,6 +824,7 @@ test_housekeeping_weighted_timeouts() {
 		grep -q '^optional:auto_decomposer_scanner:7$' "$STAGE_LOG" || exit 1
 		grep -q '^optional:post_merge_scanner:7$' "$STAGE_LOG" || exit 1
 		grep -q '^optional:trigger_revisit:7$' "$STAGE_LOG" || exit 1
+		grep -q '^optional:pr_review_thread_response:7$' "$STAGE_LOG" || exit 1
 		grep -q '^optional:cache_prime:3$' "$STAGE_LOG" || exit 1
 		grep -q '^stage:preflight_ownership_reconcile:7$' "$STAGE_LOG" || exit 1
 		grep -q '^stage:post_dispatch_housekeeping:307$' "$STAGE_LOG" || exit 1
