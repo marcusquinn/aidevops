@@ -9,7 +9,8 @@ import contextlib
 import io
 import os
 from pathlib import Path
-import subprocess
+import shutil
+import subprocess  # nosec B404 -- local test harness runs fixed repo shell helpers
 import sys
 import tempfile
 import time
@@ -506,6 +507,17 @@ class RepositoryAuthTests(unittest.TestCase):
             with self.assertRaises(backend.AuthError):
                 backend.private_read(registry)
 
+    def _run_bash_fixture(self, script, *, env=None, quiet=False):
+        bash_bin = shutil.which("bash") or "/bin/bash"
+        io_target = subprocess.DEVNULL if quiet else None
+        subprocess.run(  # nosec B603 -- fixed local shell helper fixture under isolated tmpdir
+            [bash_bin, "-c", script],
+            check=True,
+            env=env,
+            stdout=io_target,
+            stderr=io_target,
+        )
+
     def test_shell_repos_writers_stay_non_group_writable_under_umask_0002(self):
         scripts_dir = Path(__file__).resolve().parents[1]
         repos = self.root / "repos.json"
@@ -520,15 +532,14 @@ class RepositoryAuthTests(unittest.TestCase):
             f'&& mv "$AIDEVOPS_REGISTRY_TEMP_FILE" "$1"; }}; '
             f'aidevops_with_registry_lock "{repos}" _step "{repos}"'
         )
-        subprocess.run(["bash", "-c", script], check=True)
+        self._run_bash_fixture(script)
         self.assertEqual(repos.stat().st_mode & 0o022, 0)
         # 2. review-gate-config-helper _safe_write_repos_json heals 0664 under umask 0002
         repos.chmod(0o664)
         env = dict(os.environ, AIDEVOPS_REPOS_JSON=str(repos))
-        subprocess.run(
-            ["bash", "-c",
-             f'umask 0002; bash "{scripts_dir}/review-gate-config-helper.sh" owner/demo pass'],
-            check=True, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        self._run_bash_fixture(
+            f'umask 0002; bash "{scripts_dir}/review-gate-config-helper.sh" owner/demo pass',
+            env=env, quiet=True,
         )
         self.assertEqual(repos.stat().st_mode & 0o022, 0)
         # 3. repo-verify-config-lib clamps group-write bit when preserving mode on repos.json
@@ -538,20 +549,19 @@ class RepositoryAuthTests(unittest.TestCase):
         repos.write_text(json.dumps({"initialized_repos": [{"path": str(demo_repo), "slug": "owner/demo"}]}) + "\n")
         repos.chmod(0o664)
         verify_env = dict(os.environ, AIDEVOPS_REPOS_FILE=str(repos))
-        subprocess.run(
-            ["bash", "-c",
-             f'umask 0002; source "{scripts_dir}/repo-verify-config-lib.sh"; '
-             f'repo_verify_migrate_registration "{demo_repo}"'],
-            check=True, env=verify_env,
+        self._run_bash_fixture(
+            f'umask 0002; source "{scripts_dir}/repo-verify-config-lib.sh"; '
+            f'repo_verify_migrate_registration "{demo_repo}"',
+            env=verify_env,
         )
         self.assertEqual(repos.stat().st_mode & 0o022, 0)
         # 4. repo-sync-helper creates and updates repos.json 0600 under umask 0002
         fake_home = self.root / "fake-home"
         fake_home.mkdir()
         sync_env = dict(os.environ, HOME=str(fake_home))
-        subprocess.run(
-            ["bash", "-c", f'umask 0002; bash "{scripts_dir}/repo-sync-helper.sh" dirs add "{demo_repo}"'],
-            check=True, env=sync_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        self._run_bash_fixture(
+            f'umask 0002; bash "{scripts_dir}/repo-sync-helper.sh" dirs add "{demo_repo}"',
+            env=sync_env, quiet=True,
         )
         sync_repos = fake_home / ".config" / "aidevops" / "repos.json"
         self.assertEqual(sync_repos.stat().st_mode & 0o022, 0)
