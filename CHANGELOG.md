@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.441] - 2026-12-18
+
+### Fixed
+
+- handle OAuth 401 refresh and rotation (#43252)
+- support --format in screenshot and warn on --scroll-to miss (#43251)
+
 ## [3.39.440] - 2026-12-18
 
 ### Added
