@@ -153,6 +153,8 @@ The opt-out (`#no-auto-dispatch`) is a durable exception, not an interactive-ses
 
 Routine interactive implementation is not an opt-out: keep `#auto-dispatch`, rely on the active claim for temporary deduplication, and release with unassignment if work remains. Parent/roadmap trackers use `parent-task`, not `no-auto-dispatch`. For routine bug fixes, refactors, and well-specified work in dispatch-path files, use `#auto-dispatch`.
 
+**Apply `no-auto-dispatch` (or `hold-for-review`) rather than merely removing `auto-dispatch`:** adding `no-auto-dispatch` automatically removes `auto-dispatch` (GH#41393: both `gh-write-policy-lib.sh` and `.github/workflows/dispatch-intent-labels.yml` enforce mutual exclusion). Bare removal of `auto-dispatch` on an `origin:worker` issue is not a durable hold — once the issue is unassigned and `status:available` (including after a 24h `orphaned_status_no_assignee` release, GH#39334), `available-dispatch-recovery` (`pulse-merge-partial-continuation.sh`, GH#37043) treats it as a stranded worker release and restores `auto-dispatch` unless a hold label (`no-auto-dispatch`, `hold-for-review`, `parent-task`, `lockdown`, `persistent`, `needs-maintainer-review`, or `needs-maintainer-permissions`) is present.
+
 ### Environment overrides
 
 | Variable | Effect |
@@ -166,7 +168,7 @@ Routine interactive implementation is not an opt-out: keep `#auto-dispatch`, rel
 |---|---|
 | `dispatch-path-ok` | (Legacy / redundant since t2920) Author explicitly requested auto-dispatch on a dispatch-path task. New tasks don't need this label. |
 | `parent-task` | Unconditional dispatch block — `dispatch-dedup-helper.sh` `_is_assigned_check_parent_task` short-circuits with `PARENT_TASK_BLOCKED` |
-| `no-auto-dispatch` | Canonical unconditional issue dispatch block (t2832) — `dispatch-dedup-helper.sh` `_is_assigned_check_no_auto_dispatch` short-circuits with `NO_AUTO_DISPATCH_BLOCKED`. Reserve it for explicit durable manual intent or a recorded unresolved safety/authority decision, never routine interactive ownership. |
+| `no-auto-dispatch` | Canonical unconditional issue dispatch block (t2832) — `dispatch-dedup-helper.sh` `_is_assigned_check_no_auto_dispatch` short-circuits with `NO_AUTO_DISPATCH_BLOCKED`. Adding it automatically removes `auto-dispatch` (GH#41393) and prevents `available-dispatch-recovery` (GH#37043) from restoring dispatch. Reserve it for explicit durable manual intent or a recorded unresolved safety/authority decision, never routine interactive ownership. |
 | `hold-for-review` | Confirmed unresolved review hold. On issues, blocks dispatch with the same intent as `no-auto-dispatch` (`HOLD_FOR_REVIEW_BLOCKED`). On PRs, blocks auto-merge until explicit maintainer review. Scanner infrastructure failures retry without applying this label. |
 
 Companion fixes: t2819 (self-hosting pre-dispatch tier override), t2820 (no_work reclassification), t2832 (no-auto-dispatch unconditional block), t2920 (default reversed to auto-dispatch + advisory). Derived from #20765 / GH#20827 / GH#21086 dispatch-history analysis.

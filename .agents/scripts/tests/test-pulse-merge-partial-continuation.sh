@@ -1535,10 +1535,12 @@ test_available_dispatch_recovery() {
 	else
 		fail "revisit lists in-review then available worker candidates"
 	fi
-	if grep -q 'kind=available-dispatch-recovery' "$COMMENT_LOG"; then
-		pass "available dispatch recovery records audit"
+	if grep -q 'kind=available-dispatch-recovery' "$COMMENT_LOG" &&
+		grep -q 'no-auto-dispatch' "$COMMENT_LOG" &&
+		grep -q 'hold-for-review' "$COMMENT_LOG"; then
+		pass "available dispatch recovery records audit with durable opt-out labels"
 	else
-		fail "available dispatch recovery records audit"
+		fail "available dispatch recovery records audit with durable opt-out labels"
 	fi
 	for label in auto-dispatch no-auto-dispatch parent-task hold-for-review lockdown needs-maintainer-review needs-maintainer-permissions persistent status:in-progress; do
 		reset_case
