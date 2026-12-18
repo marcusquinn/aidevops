@@ -2049,6 +2049,201 @@ _clear_stale_opencode_pin_repair_lock() {
 }
 
 #######################################
+# Snapshot of live process command lines plus (on Linux) executable targets
+# inside a runtime root, one per line. Returns 1 when the process table cannot
+# be read, so callers fail closed and remove nothing (GH#43275).
+#######################################
+_opencode_runtime_process_snapshot() {
+	local runtime_root="$1"
+	local listing=""
+	listing=$(ps -axo args= 2>/dev/null) || return 1
+	[[ -n "$listing" ]] || return 1
+	printf '%s\n' "$listing"
+	# A binary started through PATH lookup has no runtime path in its args;
+	# match executable links instead. One find call bounds the /proc scan.
+	if [[ -d /proc/self ]]; then
+		local exe_link=""
+		while IFS= read -r exe_link; do
+			[[ -n "$exe_link" ]] && readlink "$exe_link" 2>/dev/null
+		done < <(find /proc/[0-9]*/exe -maxdepth 0 -lname "${runtime_root}/*" 2>/dev/null)
+	fi
+	return 0
+}
+
+# Returns 0 when any process in the snapshot runs from the directory.
+_opencode_runtime_dir_in_use() {
+	local dir="$1"
+	local snapshot="$2"
+	local physical=""
+	[[ "$snapshot" == *"$dir/"* ]] && return 0
+	physical=$(cd "$dir" 2>/dev/null && pwd -P) || physical=""
+	[[ -n "$physical" && "$snapshot" == *"$physical/"* ]] && return 0
+	return 1
+}
+
+# Prints, one per line, the version names to keep: the newest KEEP versions
+# of each major line among the arguments (numeric major.minor.patch order).
+_opencode_runtime_newest_per_major() {
+	local keep="$1"
+	shift
+	[[ "$#" -gt 0 ]] || return 0
+	printf '%s\n' "$@" | sort -t. -k1,1nr -k2,2nr -k3,3nr |
+		awk -F. -v keep="$keep" '{ if (++seen[$1] <= keep) print }'
+	return 0
+}
+
+# Removes (or previews) one prune candidate. Prints one report line.
+_opencode_runtime_prune_one() {
+	local path="$1"
+	local label="$2"
+	local apply="$3"
+	local snapshot="$4"
+	local size_kb=""
+	if _opencode_runtime_dir_in_use "$path" "$snapshot"; then
+		printf '  skip   %s (%s; live process running from it)\n' "${path##*/}" "$label"
+		_OC_RUNTIME_PRUNE_SKIPPED=$((_OC_RUNTIME_PRUNE_SKIPPED + 1))
+		return 0
+	fi
+	size_kb=$(du -sk "$path" 2>/dev/null | awk 'NR==1 { print $1 }') || size_kb=""
+	[[ "$size_kb" =~ ^[0-9]+$ ]] || size_kb=0
+	if [[ "$apply" -ne 1 ]]; then
+		printf '  would remove %s (%s, %s KiB)\n' "${path##*/}" "$label" "$size_kb"
+	elif rm -rf "$path" && [[ ! -e "$path" ]]; then
+		printf '  removed %s (%s, %s KiB)\n' "${path##*/}" "$label" "$size_kb"
+	else
+		printf '  failed %s (%s)\n' "${path##*/}" "$label"
+		_OC_RUNTIME_PRUNE_FAILED=$((_OC_RUNTIME_PRUNE_FAILED + 1))
+		return 0
+	fi
+	_OC_RUNTIME_PRUNE_COUNT=$((_OC_RUNTIME_PRUNE_COUNT + 1))
+	_OC_RUNTIME_PRUNE_KB=$((_OC_RUNTIME_PRUNE_KB + size_kb))
+	return 0
+}
+
+# Prints the protected (always-kept) versions: active V1/V2 pins plus extras.
+_opencode_runtime_protected_versions() {
+	local version=""
+	for version in "${OPENCODE_PINNED_VERSION:-}" "${OPENCODE_V2_PINNED_VERSION:-}" "$@"; do
+		[[ -n "$version" && "$version" != "latest" ]] && printf '%s\n' "$version"
+	done
+	return 0
+}
+
+# Collects prune candidates into _OC_RUNTIME_CANDIDATES as "path<TAB>label".
+_opencode_runtime_collect_candidates() {
+	local runtime_root="$1"
+	local keep="$2"
+	local protected="$3"
+	local entry="" name="" pid=""
+	local -a versions=()
+	_OC_RUNTIME_CANDIDATES=()
+	for entry in "$runtime_root"/*; do
+		name="${entry##*/}"
+		[[ -d "$entry" && ! -L "$entry" ]] || continue
+		[[ "$name" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]] || continue
+		versions+=("$name")
+	done
+	local kept=""
+	kept=$(_opencode_runtime_newest_per_major "$keep" ${versions[@]+"${versions[@]}"})
+	for name in ${versions[@]+"${versions[@]}"}; do
+		if grep -qxF -- "$name" <<<"$protected"$'\n'"$kept"; then
+			_OC_RUNTIME_PRUNE_KEPT=$((_OC_RUNTIME_PRUNE_KEPT + 1))
+			continue
+		fi
+		_OC_RUNTIME_CANDIDATES+=("$runtime_root/$name"$'\t'"superseded")
+	done
+	# Interrupted install/publish staging left by a dead provisioning process.
+	for entry in "$runtime_root"/.*.install.* "$runtime_root"/.*.stale.*; do
+		[[ -d "$entry" && ! -L "$entry" ]] || continue
+		pid="${entry##*.}"
+		[[ "$pid" =~ ^[0-9]+$ ]] || continue
+		if kill -0 "$pid" 2>/dev/null; then
+			printf '  skip   %s (installer PID %s is live)\n' "${entry##*/}" "$pid"
+			_OC_RUNTIME_PRUNE_SKIPPED=$((_OC_RUNTIME_PRUNE_SKIPPED + 1))
+			continue
+		fi
+		_OC_RUNTIME_CANDIDATES+=("$entry"$'\t'"dead-PID staging")
+	done
+	return 0
+}
+
+#######################################
+# Prune superseded pinned OpenCode runtime prefixes (GH#43275).
+# Each pin upgrade publishes opencode-runtimes/<version> and leaves the old
+# prefix behind. Keeps the active V1/V2 pins, every --protect version and the
+# newest N versions per major line (AIDEVOPS_HEADLESS_OPENCODE_RUNTIMES_KEEP,
+# default 1). Other version directories and dead-PID .install/.stale staging
+# are removed only when no live process runs from them; an unreadable process
+# table removes nothing. Preview by default.
+# Usage: prune_superseded_opencode_runtimes [--dry-run|--apply] [--lock]
+#        [--protect VERSION]... [--keep N] [--runtime-root DIR]
+# --lock takes the provisioning repair lock (skip when held); callers that
+# already hold it, such as _enforce_opencode_version_pin, omit it.
+#######################################
+prune_superseded_opencode_runtimes() {
+	local apply=0 take_lock=0
+	local keep="${AIDEVOPS_HEADLESS_OPENCODE_RUNTIMES_KEEP:-1}"
+	local runtime_root="${STATE_DIR:-${HOME}/.aidevops/.agent-workspace/headless-runtime}/opencode-runtimes"
+	local -a extra_protect=()
+	while [[ "$#" -gt 0 ]]; do
+		local option="$1"
+		case "$option" in
+		--apply) apply=1 ;;
+		--dry-run) apply=0 ;;
+		--lock) take_lock=1 ;;
+		--protect) extra_protect+=("${2:-}"); shift ;;
+		--keep) keep="${2:-}"; shift ;;
+		--runtime-root) runtime_root="${2:-}"; shift ;;
+		*) print_error "prune_superseded_opencode_runtimes: unknown option $option"; return 1 ;;
+		esac
+		shift
+	done
+	[[ "$keep" =~ ^[0-9]+$ ]] || { print_error "Invalid runtime keep count: $keep"; return 1; }
+	[[ -n "$runtime_root" ]] || return 1
+	if [[ ! -d "$runtime_root" ]]; then
+		printf 'OpenCode headless runtimes: none at %s\n' "$runtime_root"
+		return 0
+	fi
+	local lock_dir="${runtime_root%/*}/opencode-pin-repair.lock"
+	if [[ "$apply" -eq 1 && "$take_lock" -eq 1 ]] && ! mkdir "$lock_dir" 2>/dev/null; then
+		printf 'OpenCode headless runtimes: provisioning lock held; skipped this pass\n'
+		return 0
+	fi
+	local rc=0
+	_prune_superseded_opencode_runtimes_locked "$runtime_root" "$keep" "$apply" ${extra_protect[@]+"${extra_protect[@]}"} || rc=$?
+	[[ "$apply" -eq 1 && "$take_lock" -eq 1 ]] && rmdir "$lock_dir" 2>/dev/null
+	return "$rc"
+}
+
+_prune_superseded_opencode_runtimes_locked() {
+	local runtime_root="$1"
+	local keep="$2"
+	local apply="$3"
+	shift 3
+	local protected="" snapshot="" candidate=""
+	_OC_RUNTIME_PRUNE_COUNT=0 _OC_RUNTIME_PRUNE_KB=0 _OC_RUNTIME_PRUNE_KEPT=0
+	_OC_RUNTIME_PRUNE_SKIPPED=0 _OC_RUNTIME_PRUNE_FAILED=0
+	protected=$(_opencode_runtime_protected_versions "$@")
+	_opencode_runtime_collect_candidates "$runtime_root" "$keep" "$protected"
+	if [[ "${#_OC_RUNTIME_CANDIDATES[@]}" -gt 0 ]]; then
+		if ! snapshot=$(_opencode_runtime_process_snapshot "$runtime_root"); then
+			printf 'OpenCode headless runtimes: process table unavailable; removed nothing\n'
+			return 0
+		fi
+		for candidate in "${_OC_RUNTIME_CANDIDATES[@]}"; do
+			_opencode_runtime_prune_one "${candidate%%$'\t'*}" "${candidate#*$'\t'}" "$apply" "$snapshot"
+		done
+	fi
+	local verb="removable"
+	[[ "$apply" -eq 1 ]] && verb="removed"
+	printf 'OpenCode headless runtimes: kept %d, %s %d (%d KiB), skipped %d (keep newest %d per major plus pins: %s)\n' \
+		"$_OC_RUNTIME_PRUNE_KEPT" "$verb" "$_OC_RUNTIME_PRUNE_COUNT" "$_OC_RUNTIME_PRUNE_KB" \
+		"$_OC_RUNTIME_PRUNE_SKIPPED" "$keep" "$(printf '%s' "$protected" | tr '\n' ' ' | sed 's/ $//')"
+	[[ "$_OC_RUNTIME_PRUNE_FAILED" -eq 0 ]] || return 1
+	return 0
+}
+
+#######################################
 # Version guard -- bind affected worker launches to an isolated exact-version
 # OpenCode runtime. General/interactive installs remain free to track latest.
 #######################################
@@ -2101,6 +2296,11 @@ _enforce_opencode_version_pin() {
 		print_error "OpenCode ${pin} isolated runtime provisioning failed -- refusing headless launch"
 		[[ "$repair_lock_acquired" -eq 0 ]] || rmdir "$repair_lock_dir" 2>/dev/null || true
 		return 1
+	fi
+	# Bound opencode-runtimes/ growth across pin upgrades while the repair lock
+	# is held; in-use prefixes are skipped and retried next launch (GH#43275).
+	if [[ "${AIDEVOPS_HEADLESS_OPENCODE_RUNTIMES_PRUNE:-1}" != "0" ]]; then
+		prune_superseded_opencode_runtimes --apply --protect "$pin" --runtime-root "$runtime_root" >/dev/null 2>&1 || true
 	fi
 	rmdir "$repair_lock_dir" 2>/dev/null || true
 	return 0
