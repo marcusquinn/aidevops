@@ -83,6 +83,7 @@ main() {
 	test_brief_hold_and_repair_comments_are_filtered
 	test_operational_review_comments_are_filtered
 	test_recovery_note_comments_are_filtered
+	test_gate_cleared_and_fix_the_fixer_comments_are_filtered
 	test_dependency_target_is_not_consolidated
 	test_no_consolidation_label_exempts_issue
 	test_protection_reads_complete_and_fail_closed
