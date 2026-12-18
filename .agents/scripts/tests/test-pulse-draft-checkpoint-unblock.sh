@@ -133,6 +133,8 @@ reset_case() {
 	rm -rf "${HOME}/.aidevops/cache/draft-checkpoint-unblock-cursor"
 	rm -f "$CLOCK_FILE"
 	TEST_ISSUES_ADVANCE=0
+	TEST_STAGE_RC=0
+	STAGED=""
 	: >"$LOGFILE"
 	: >"$STATUS_LOG"
 	: >"$COMMENT_LOG"
@@ -226,7 +228,21 @@ date() {
 	return $?
 }
 
+ensure_status_labels_exist() {
+	[[ "$1" == "$SLUG" ]] || return 1
+	return 0
+}
+
+_rest_issue_edit_preserving_deltas() {
+	local number="$1" source="$5"
+	[[ "$*" == "$number --repo $SLUG --require-label $source --add-label status:available" ]] || return 1
+	[[ "$TEST_STAGE_RC" -eq 0 ]] || return 1
+	STAGED="$source"
+	return 0
+}
+
 set_issue_status() {
+	[[ -n "$STAGED" ]] || return 1
 	[[ "$TEST_STATUS_RC" -eq 0 ]] || return "$TEST_STATUS_RC"
 	printf '%s\n' "$*" >>"$STATUS_LOG"
 	return 0
@@ -615,6 +631,17 @@ test_rotation_resumes_after_cursor() {
 
 test_status_and_comment_failures() {
 	reset_case
+	TEST_STAGE_RC=1
+	TEST_COMMENTS=$(pages "$(release_comment hard_kill_cap_active)")
+	run_pass
+	assert_no_write "failed target staging never removes the source or audits success"
+	TEST_STAGE_RC=0
+	TEST_ISSUES=$(pages "$(issue_json 'auto-dispatch,status:available,status:blocked' runner1)")
+	TEST_TIMELINE=$(pages "$(label_event 2026-10-29T19:32:10Z runner1 status:blocked)" \
+		"$(label_event 2026-10-29T19:50:00Z pulse status:available)")
+	run_pass
+	assert_restored "501 ${SLUG} available --remove-assignee runner1" "interrupted hard-cap handoff resumes from overlap"
+	reset_case
 	TEST_STATUS_RC=1
 	run_pass
 	assert_no_write "a failed status transition posts no audit comment"
@@ -663,8 +690,24 @@ setup_review_case() {
 	return 0
 }
 
+test_review_overlap() {
+	setup_review_case
+	TEST_LIVE_ISSUE=$(issue_json 'status:in-review,origin:worker,status:available,auto-dispatch' '')
+	TEST_REVIEW_ISSUES=$(pages "$TEST_LIVE_ISSUE")
+	TEST_TIMELINE=$(pages "$(label_event 2026-10-29T19:32:10Z runner1 status:in-review)" \
+		"$(label_event 2026-10-29T19:50:00Z pulse status:available)")
+	run_pass
+	assert_no_write 'unassigned overlap without runner removal evidence stays held'
+	TEST_TIMELINE=$(printf '%s' "$TEST_TIMELINE" | jq -c '.[0] += [
+		{event:"unassigned",actor:{login:"pulse"},assignee:{login:"runner1"}}]')
+	run_pass
+	assert_restored "501 ${SLUG} available --add-label auto-dispatch" 'review handoff resumes after runner removal'
+	return 0
+}
+
 test_review_checkpoint_recovery() {
 	local change="" event="" marker=""
+	test_review_overlap
 	setup_review_case
 	run_pass
 	assert_restored "501 ${SLUG} available --add-label auto-dispatch --remove-assignee runner1" \
