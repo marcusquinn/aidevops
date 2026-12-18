@@ -553,12 +553,26 @@ test_partial_delivery_contract_uses_rolling_comment() {
 	else
 		print_result "partial-delivery/v1 compact summary: skips bare For #N line and leading bullet" 1 "COMMENT log: $(cat "$GH_COMMENT_LOG")"
 	fi
+	export TEST_EXISTING_COMMENTS="[]"
+	return 0
+}
+
+test_rolling_closeout_github_app_contributor_trust() {
+	: >"$GH_COMMENT_LOG"
+	: >"$GH_CALL_LOG"
+	export GH_PATCH_LOG="${TEST_ROOT}/gh-patches.log"
+	: >"$GH_PATCH_LOG"
+	export TEST_PR_BODY="For #23932"
+	export TEST_ISSUE_LABELS="auto-dispatch,consolidated"
+	export TEST_ISSUE_BODY="<!-- aidevops:completion-contract:partial-delivery/v1 -->
+## Acceptance Criteria
+
+- [ ] One
+- [ ] Two"
 
 	# GitHub App installation tokens report author_association=CONTRIBUTOR for
 	# private-org members (GH#24958). Verify write collaborators are trusted
 	# via permission lookup so rolling closeouts still PATCH in place.
-	: >"$GH_COMMENT_LOG"
-	: >"$GH_PATCH_LOG"
 	export TEST_TRUSTED_COLLABS="org-runner"
 	export TEST_EXISTING_COMMENTS='[[{"id":9020,"author_association":"CONTRIBUTOR","user":{"login":"org-runner"},"body":"<!-- PARTIAL_PARENT_CLOSEOUT:ROLLING -->\n### Delivered PRs\n\n- PR #23942: Batch 7 <!-- PARTIAL_PARENT_CLOSEOUT:PR#23942 -->\n\n### Closeout rule\n\nDo not close."}]]'
 	_pm_handle_partial_parent_closeout "23943" "marcusquinn/aidevops" "Batch 8 published."
@@ -629,6 +643,7 @@ main() {
 	test_closed_issue_skips_partial_closeout
 	test_multipage_comments_dedup_and_completion
 	test_partial_delivery_contract_uses_rolling_comment
+	test_rolling_closeout_github_app_contributor_trust
 
 	printf '\nRan %s tests, %s failed.\n' "$TESTS_RUN" "$TESTS_FAILED"
 	if [[ "$TESTS_FAILED" -gt 0 ]]; then
