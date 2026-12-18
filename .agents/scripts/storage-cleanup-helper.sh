@@ -15,7 +15,9 @@
 #   artefacts      worktree-artefact-reclaim.sh (ignored build output in idle
 #                  linked worktrees; cwd/ownership/recent-edit vetoes, Trash)
 #   opencode       opencode-db-maintenance-helper.sh auto (live-DB skips,
-#                  isolated DBs, superseded layout-migration backups)
+#                  isolated DBs, superseded layout-migration backups) and
+#                  headless-runtime-lib.sh prune_superseded_opencode_runtimes
+#                  (old pinned runtime prefixes no live process uses; GH#43275)
 #   observability  observability-helper.sh retention-maintenance (verified
 #                  archive partitions)
 #   trash          todo-sync-trash-retention.sh (trashed TODO-sync clones in
@@ -53,6 +55,8 @@
 #   AIDEVOPS_DOCKER_BUILD_CACHE_HOURS   BuildKit cache unused window (default 168)
 #   STORAGE_CLEANUP_GITLOCKS_REPO_MAX_SECONDS  gitlocks budget per repository (default 120)
 #   AIDEVOPS_REPOS_JSON              Repository registry (default ~/.config/aidevops/repos.json)
+#   AIDEVOPS_HEADLESS_OPENCODE_RUNTIMES_KEEP  Newest pinned runtimes kept per
+#                                    major line besides active pins (default 1)
 
 set -uo pipefail
 
@@ -115,7 +119,8 @@ _sc_store_paths() {
 		printf '%s\n' "${XDG_DATA_HOME:-${HOME}/.local/share}/opencode" \
 			"${AIDEVOPS_WORK_DIR:-${workspace}/work}/opencode-interactive" \
 			"${workspace}/work/opencode-tabby-recovery" \
-			"${workspace}/work/repo-layout-migrations"
+			"${workspace}/work/repo-layout-migrations" \
+			"${workspace}/headless-runtime/opencode-runtimes"
 		;;
 	observability) printf '%s\n' "${workspace}/observability" ;;
 	trash) ;;      # Only owned buckets inside ~/.Trash; sized by _sc_trash_kb.
@@ -134,7 +139,7 @@ _sc_store_cleaner() {
 	dirty-backups) printf '%s\n' "${SC_DIRTY_BACKUP_HELPER} prune: acknowledged/restored backups ${AIDEVOPS_DIRTY_BACKUP_RETENTION_DAYS:-30}+ days old or with a closed/merged PR; open backups are never pruned automatically" ;;
 	worktrees) printf '%s\n' "cleanup-worktrees-async-helper.sh: merged/closed worktrees, guarded removal" ;;
 	artefacts) printf '%s\n' "worktree-artefact-reclaim.sh: ignored build output in worktrees idle ${AIDEVOPS_WORKTREE_IDLE_DAYS:-14}+ days moves to Trash" ;;
-	opencode) printf '%s\n' "opencode-db-maintenance-helper.sh auto: VACUUM, isolated DBs, layout backups" ;;
+	opencode) printf '%s\n' "opencode-db-maintenance-helper.sh auto: VACUUM, isolated DBs, layout backups; headless-runtime-lib.sh: superseded pinned runtimes not in use" ;;
 	observability) printf '%s\n' "observability-helper.sh retention-maintenance: verified archives" ;;
 	trash) printf '%s\n' "todo-sync-trash-retention.sh: TODO-sync buckets older than ${TODO_SYNC_TRASH_RETENTION_DAYS:-3}d or beyond newest ${TODO_SYNC_TRASH_MAX_COUNT:-5}" ;;
 	gitlocks) printf '%s\n' "canonical-recovery-helper.sh repair-stale-locks: unheld Git locks 60+ min old, pack temporaries 2+ days old; audited" ;;
@@ -705,6 +710,20 @@ _sc_preview_opencode_retention() {
 	return "$rc"
 }
 
+# Superseded pinned headless OpenCode runtime prefixes (GH#43275). The owning
+# cleaner is prune_superseded_opencode_runtimes in headless-runtime-lib.sh:
+# it keeps active pins and the newest per major line, skips prefixes a live
+# process runs from, and takes the provisioning lock before removing.
+_sc_opencode_runtimes() {
+	local mode="$1"
+	local -a args=(--dry-run)
+	[[ "$mode" == "$SC_APPLY" ]] && args=(--apply --lock)
+	# shellcheck disable=SC2016 # Expanded by the child shell, not here.
+	bash -c 'source "$1/headless-runtime-lib.sh" || exit 1; shift; prune_superseded_opencode_runtimes "$@"' \
+		_ "$SCRIPT_DIR" "${args[@]}"
+	return $?
+}
+
 # GH#41708: Pulse parks unregistered leftovers in <worktree base>/_orphan, and
 # async cleanup expires its buckets; this report never deletes anything.
 _sc_report_orphan_quarantine() {
@@ -829,6 +848,7 @@ _sc_dry_run_store() {
 		bash "${SCRIPT_DIR}/opencode-db-archive.sh" archive-all --events-only --dry-run || rc=$?
 		_sc_preview_opencode_retention || rc=$?
 		bash "${SCRIPT_DIR}/opencode-db-maintenance-helper.sh" reclaimable || true
+		_sc_opencode_runtimes "$SC_DRY_RUN" || rc=$?
 		printf 'Apply also checkpoints/optimizes each idle OpenCode DB (throttled to weekly).\n'
 		;;
 	observability)
@@ -886,6 +906,7 @@ _sc_apply_store() {
 	opencode)
 		bash "${SCRIPT_DIR}/opencode-db-archive.sh" archive-all --events-only --apply || rc=$?
 		bash "${SCRIPT_DIR}/opencode-db-maintenance-helper.sh" auto || rc=$?
+		_sc_opencode_runtimes "$SC_APPLY" || rc=$?
 		;;
 	observability)
 		bash "${SCRIPT_DIR}/observability-helper.sh" retention-maintenance --apply \
