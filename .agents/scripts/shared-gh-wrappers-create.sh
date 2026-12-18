@@ -1545,6 +1545,8 @@ _gh_create_pr_validate_linked_issues() {
 		prev="$arg"
 	done
 	[[ -n "$repo" ]] || return 0
+	# Only worker sessions opening a PR outside their assigned repo (GH#43264).
+	[[ -n "${WORKER_REPO_SLUG:-}" && "$repo" != "$WORKER_REPO_SLUG" ]] || return 0
 	if [[ -z "$body" && -n "$body_file" && "$body_file" != "-" && -f "$body_file" ]]; then
 		body=$(<"$body_file")
 	fi
