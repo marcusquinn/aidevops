@@ -242,6 +242,19 @@ _headless_resolve_profile_opencode_bin() {
 		local resolved_rc=0
 		_headless_opencode_binary_matches_profile "$resolved" "$profile" || resolved_rc=$?
 		if [[ "$resolved_rc" -eq 1 ]]; then
+			# GH#43206: when V1 is retired, `opencode` execs `opencode2` and
+			# legacy V1 lives at `opencode1`; fall back to `opencode1` for v1.
+			if [[ "$profile" == "v1" ]]; then
+				local v1_alt=""
+				v1_alt=$(command -v opencode1 2>/dev/null || true)
+				if [[ -z "$v1_alt" && -x "${HOME}/.local/bin/opencode1" ]]; then
+					v1_alt="${HOME}/.local/bin/opencode1"
+				fi
+				if [[ -n "$v1_alt" ]] && _headless_opencode_binary_matches_profile "$v1_alt" "v1"; then
+					_HEADLESS_RESOLVED_OPENCODE_BIN=$([[ "$resolve_mode" == "path" ]] && printf '%s' "$v1_alt" || printf 'opencode1')
+					return 0
+				fi
+			fi
 			_HEADLESS_OPENCODE_BIN_MISMATCHED=1
 			printf '[lifecycle] opencode_bin_expected_mismatch expected=%s resolved=%s version=%s profile=%s\n' \
 				"$expected_bin" "$resolved" "${_HEADLESS_OPENCODE_BIN_VERSION:-unknown}" "$profile" >&2

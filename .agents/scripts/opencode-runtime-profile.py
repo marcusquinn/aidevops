@@ -80,8 +80,9 @@ def installed_profile(document, binary=None):
     This is the single installed-major detector shared by plugin setup, binary
     validation, agent config generation and the config verifier (GH#38922).
     """
-    binary = binary or _load_sibling_module('_opencode_shared_profile').find_global_opencode_binary()
-    if not binary:
+    helper = _load_sibling_module('_opencode_shared_profile')
+    binary = binary or helper.find_global_opencode_binary()
+    if not binary or helper.is_retired_v1_shim(binary):
         return ''
     try:
         result = subprocess.run([binary, '--version'], capture_output=True, text=True,  # nosec B603

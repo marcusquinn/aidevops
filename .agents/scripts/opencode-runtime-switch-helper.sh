@@ -854,12 +854,35 @@ _v2_upgrade_deferral_status() {
 	return 0
 }
 
+_opencode_v1_retired_status() {
+	local oc_shim="${HOME}/.local/bin/opencode"
+	local shim_retired=0
+	local header=""
+	if [[ -f "$oc_shim" && -r "$oc_shim" ]]; then
+		header=$(LC_ALL=C head -c 512 "$oc_shim" 2>/dev/null | LC_ALL=C tr -d '\0' 2>/dev/null || true)
+		[[ "$header" == *'# aidevops-opencode-v1-retired-shim'* ]] && shim_retired=1
+	fi
+	if [[ "$shim_retired" -eq 1 ]] || aidevops_opencode_v1_is_retired; then
+		return 0
+	fi
+	return 1
+}
+
 cmd_status() {
 	_load_state
-	local preview="" active_profile="" v2_readiness=""
+	local preview="" active_profile="" v2_readiness="" v1_retired=0 v1_bin_note=""
 	preview=$(_resolve_v2_preview_bin || true)
 	active_profile=$(_profile_helper selected || true)
+	if _opencode_v1_retired_status; then
+		v1_retired=1
+		if [[ -x "${HOME}/.local/bin/opencode1" ]]; then
+			v1_bin_note=", legacy at ${HOME}/.local/bin/opencode1"
+		fi
+	fi
 	printf 'OpenCode runtime\n'
+	if [[ "$v1_retired" -eq 1 ]]; then
+		printf '  V1 runtime:      v1: retired (opencode -> opencode2%s)\n' "$v1_bin_note"
+	fi
 	printf '  Global opencode: %s\n' "${GLOBAL_PATH:-not installed}"
 	printf '  Version:         %s\n' "${GLOBAL_VERSION:-unknown}"
 	printf '  Profile:         %s\n' "$(_profile_label "$GLOBAL_PROFILE")"
@@ -891,7 +914,7 @@ cmd_status() {
 	if [[ -n "${AIDEVOPS_OPENCODE_PROFILE:-}" ]]; then
 		printf '  Override:        AIDEVOPS_OPENCODE_PROFILE=%s\n' "$AIDEVOPS_OPENCODE_PROFILE"
 	fi
-	if [[ "$GLOBAL_PROFILE" == "v2" ]]; then
+	if [[ "$GLOBAL_PROFILE" == "v2" && "$v1_retired" -eq 0 ]]; then
 		printf '\nThe global opencode is the OpenCode 2 preview. To switch back to stable OpenCode 1:\n  %s\n' "$USE_STABLE_CMD"
 	fi
 	return 0

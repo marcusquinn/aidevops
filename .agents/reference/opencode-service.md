@@ -147,7 +147,11 @@ Logs: `~/.aidevops/logs/opencode-server.{out,err}.log` (private). Linux unit:
 Rollback is `service disable`, then `--direct` for the original TUI history and
 Local in Desktop. All databases and saved managed conversations remain untouched.
 Set `AIDEVOPS_OPENCODE_SERVICE=0` to skip setup reconciliation; this alone does not
-stop an already-enabled service. Disable it explicitly first.
+stop an already-enabled service. Disable it explicitly first. When OpenCode V1 is
+retired (`AIDEVOPS_OPENCODE_V1=retired` or `{"opencode": {"v1": "retired"}}` in
+`~/.config/aidevops/settings.json`), setup also skips V1 managed-service
+reconciliation automatically unless `AIDEVOPS_OPENCODE_PROFILE=v1` is explicitly
+requested for rollback.
 
 ## Platform and verification boundaries
 

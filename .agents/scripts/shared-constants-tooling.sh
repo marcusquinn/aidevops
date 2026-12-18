@@ -103,6 +103,36 @@ aidevops_opencode_pin_applies() {
 	[[ "$platform" == "$OPENCODE_PIN_PLATFORM" && "$runtime_mode" == "$OPENCODE_PIN_RUNTIME_MODE" ]]
 }
 
+# GH#43206: return 0 when OpenCode V1 retirement opt-in is enabled via
+# AIDEVOPS_OPENCODE_V1=retired or ~/.config/aidevops/settings.json
+# (`{"opencode": {"v1": "retired"}}`). Any explicit non-retired value in
+# AIDEVOPS_OPENCODE_V1 disables the opt-in even if settings.json sets it.
+aidevops_opencode_v1_is_retired() {
+	if [[ -n "${AIDEVOPS_OPENCODE_V1+x}" && -n "${AIDEVOPS_OPENCODE_V1}" ]]; then
+		case "${AIDEVOPS_OPENCODE_V1}" in
+		retired | RETIRED) return 0 ;;
+		*) return 1 ;;
+		esac
+	fi
+	local settings_file="${AIDEVOPS_SETTINGS_FILE:-${HOME}/.config/aidevops/settings.json}"
+	[[ -f "$settings_file" && ! -L "$settings_file" ]] || return 1
+	local value=""
+	if command -v jq >/dev/null 2>&1; then
+		value=$(jq -r '.opencode.v1 // empty' "$settings_file" 2>/dev/null || true)
+	elif command -v python3 >/dev/null 2>&1; then
+		value=$(python3 -c 'import json, sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+    v = d.get("opencode", {}).get("v1", "") if isinstance(d, dict) and isinstance(d.get("opencode"), dict) else ""
+    if isinstance(v, str):
+        print(v)
+except Exception:
+    pass' "$settings_file" 2>/dev/null || true)
+	fi
+	[[ "$value" == "retired" ]]
+	return $?
+}
+
 # Build the package-manager-aware OpenCode repair command used by both routine
 # tool updates and the fail-closed headless version guard. The optional
 # AIDEVOPS_OPENCODE_BIN environment variable lets callers preserve an already

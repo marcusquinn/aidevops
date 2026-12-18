@@ -1162,10 +1162,37 @@ setup_opencode_v2_preview_plugins() {
 	return $?
 }
 
+_setup_mcp_opencode_v1_is_retired() {
+	if declare -F aidevops_opencode_v1_is_retired >/dev/null 2>&1; then
+		aidevops_opencode_v1_is_retired
+		return $?
+	fi
+	if [[ -n "${AIDEVOPS_OPENCODE_V1+x}" && -n "${AIDEVOPS_OPENCODE_V1}" ]]; then
+		case "${AIDEVOPS_OPENCODE_V1}" in
+		retired | RETIRED) return 0 ;;
+		*) return 1 ;;
+		esac
+	fi
+	local settings_file="${AIDEVOPS_SETTINGS_FILE:-${HOME}/.config/aidevops/settings.json}"
+	[[ -f "$settings_file" && ! -L "$settings_file" ]] || return 1
+	local value=""
+	if command -v jq >/dev/null 2>&1; then
+		value=$(jq -r '.opencode.v1 // empty' "$settings_file" 2>/dev/null || true)
+	fi
+	[[ "$value" == "retired" ]]
+	return $?
+}
+
 setup_opencode_runtime_plugins() {
 	local selected_profile="v1"
 	if declare -F aidevops_opencode_profile_id >/dev/null 2>&1; then
 		selected_profile=$(aidevops_opencode_profile_id)
+	fi
+	# GH#43206: when V1 is retired (and explicit V1 rollback is not requested),
+	# skip V1 plugin/config generation and reconcile only isolated V2.
+	if [[ "${AIDEVOPS_OPENCODE_PROFILE:-}" != "v1" ]] && _setup_mcp_opencode_v1_is_retired; then
+		AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_plugins
+		return $?
 	fi
 	if [[ -z "${AIDEVOPS_OPENCODE_PROFILE:-}" ]]; then
 		local installed="" helper="${_SETUP_MCP_OPENCODE_PROFILE_HELPER:-}"
