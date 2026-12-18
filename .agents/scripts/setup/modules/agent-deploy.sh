@@ -329,6 +329,7 @@ _verify_deployed_core_plugin_freshness() {
 		"plugins/opencode-aidevops/registered-value-redaction.mjs"
 		"plugins/opencode-aidevops/registered-value-sources.mjs"
 		"plugins/opencode-aidevops/runtime-bundle-lease.mjs"
+		"plugins/opencode-aidevops/runtime-bundle-lease-lock.mjs"
 		"plugins/opencode-aidevops/runtime-profile.mjs"
 		"plugins/opencode-aidevops/tool-schema.mjs"
 		"plugins/opencode-aidevops/tui-prompts.mjs"
