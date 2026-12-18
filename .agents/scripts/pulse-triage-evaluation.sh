@@ -1320,6 +1320,10 @@ _consolidation_filter_substantive_comments() {
 			# worker, not scope changes (GH#40668). Workers still read them.
 			+ "|^(#{1,6}[[:space:]]*)?(Recovery decision|Recovery update|Brief owner reconciliation)\\b"
 			+ "|^<!-- aidevops:recovery-note"
+			# Framework-generated gate/classifier comments lead with an HTML
+			# marker, so the "^## " heading pattern cannot match them (GH#43289).
+			+ "|^<!-- simplification-gate-cleared:"
+			+ "|^<!-- aidevops:fix-the-fixer-detector"
 		) as $patterns |
 		[$comments[] | select(
 			(significant_body | length) >= $min

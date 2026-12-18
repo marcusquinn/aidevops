@@ -306,6 +306,44 @@ test_recovery_note_comments_are_filtered() {
 	return 0
 }
 
+# GH#43289: marker-first gate-cleared and fix-the-fixer comments are machine output.
+test_gate_cleared_and_fix_the_fixer_comments_are_filtered() {
+	setup_gh_stub
+	GH_ISSUE_VIEW_LABELS="bug,tier:standard"
+	GH_API_COMMENTS_JSON=$(cat <<'JSON'
+[
+  {"user": {"login": "maintainer-one", "type": "User"}, "created_at": "2026-12-18T17:52:46Z", "body": "<!-- aidevops:fix-the-fixer-detector -->\n## Fix-the-Fixer Classification Applied (t3077)\n\nThis framework comment is intentionally long enough to clear the consolidation threshold."},
+  {"user": {"login": "maintainer-one", "type": "User"}, "created_at": "2026-12-18T17:55:28Z", "body": "<!-- simplification-gate-cleared:43284 -->\n## Large File Simplification Gate — CLEARED\n\nThis framework comment is intentionally long enough to clear the consolidation threshold."}
+]
+JSON
+)
+	GH_ISSUE_LIST_CHILD_JSON="[]"
+	GH_ISSUE_LIST_CHILD_CLOSED_JSON="[]"
+	export GH_ISSUE_VIEW_LABELS GH_API_COMMENTS_JSON
+	export GH_ISSUE_LIST_CHILD_JSON GH_ISSUE_LIST_CHILD_CLOSED_JSON
+
+	local failmsg=""
+	if _issue_needs_consolidation 43289 "marcusquinn/aidevops"; then
+		failmsg="framework-only thread flagged for consolidation"
+	fi
+
+	# Control: plain human comments of the same length still count.
+	GH_API_COMMENTS_JSON=$(fixture_two_substantive_comments)
+	export GH_API_COMMENTS_JSON
+	if ! _issue_needs_consolidation 43289 "marcusquinn/aidevops"; then
+		failmsg="${failmsg} | human comments no longer counted"
+	fi
+
+	if [[ -z "$failmsg" ]]; then
+		print_result "GH#43289: gate-cleared and fix-the-fixer comments are filtered" 0
+	else
+		print_result "GH#43289: gate-cleared and fix-the-fixer comments are filtered" 1 "$failmsg"
+	fi
+
+	teardown_gh_stub
+	return 0
+}
+
 test_dependency_target_is_not_consolidated() {
 	setup_gh_stub
 	GH_ISSUE_VIEW_LABELS="bug,tier:standard,needs-consolidation"
