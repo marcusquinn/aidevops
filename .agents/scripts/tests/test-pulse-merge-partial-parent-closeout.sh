@@ -66,6 +66,17 @@ if [[ "$1" == "api" && "$2" == "user" ]]; then
 	exit 0
 fi
 
+if [[ "$1" == "api" && "$2" == *"/collaborators/"*"/permission" ]]; then
+	_mock_login="${2#*/collaborators/}"
+	_mock_login="${_mock_login%/permission}"
+	if [[ ",${TEST_TRUSTED_COLLABS:-}," == *",${_mock_login},"* ]]; then
+		printf 'write\n'
+		exit 0
+	fi
+	printf 'read\n'
+	exit 0
+fi
+
 if [[ "$1" == "api" && "$2" == *"/issues/comments/"* ]]; then
 	if [[ -n "${TEST_PATCH_FAIL_ID:-}" && "$2" == *"/issues/comments/${TEST_PATCH_FAIL_ID}" ]]; then
 		exit 1
@@ -123,9 +134,11 @@ define_functions_under_test() {
 		/^_pm_extract_partial_parent_reference\(\) \{/,/^}$/ { print }
 		/^_pm_issue_needs_partial_closeout\(\) \{/,/^}$/ { print }
 		/^_pm_unmet_acceptance_criteria\(\) \{/,/^}$/ { print }
+		/^_pm_comment_author_trusted\(\) \{/,/^}$/ { print }
 		/^_pm_worker_declared_completion\(\) \{/,/^}$/ { print }
 		/^_pm_fetch_issue_comments_json\(\) \{/,/^}$/ { print }
 		/^_pm_compact_delivery_line\(\) \{/,/^}$/ { print }
+		/^_pm_select_rolling_closeout\(\) \{/,/^}$/ { print }
 		/^_pm_upsert_rolling_partial_closeout\(\) \{/,/^}$/ { print }
 		/^_pm_handle_partial_parent_closeout\(\) \{/,/^}$/ { print }
 		/^_handle_post_merge_actions\(\) \{/,/^}$/ { print }
@@ -544,6 +557,72 @@ test_partial_delivery_contract_uses_rolling_comment() {
 	return 0
 }
 
+test_rolling_closeout_github_app_contributor_trust() {
+	: >"$GH_COMMENT_LOG"
+	: >"$GH_CALL_LOG"
+	export GH_PATCH_LOG="${TEST_ROOT}/gh-patches.log"
+	: >"$GH_PATCH_LOG"
+	export TEST_PR_BODY="For #23932"
+	export TEST_ISSUE_LABELS="auto-dispatch,consolidated"
+	export TEST_ISSUE_BODY="<!-- aidevops:completion-contract:partial-delivery/v1 -->
+## Acceptance Criteria
+
+- [ ] One
+- [ ] Two"
+
+	# GitHub App installation tokens report author_association=CONTRIBUTOR for
+	# private-org members (GH#24958). Verify write collaborators are trusted
+	# via permission lookup so rolling closeouts still PATCH in place.
+	export TEST_TRUSTED_COLLABS="org-runner"
+	export TEST_EXISTING_COMMENTS='[[{"id":9020,"author_association":"CONTRIBUTOR","user":{"login":"org-runner"},"body":"<!-- PARTIAL_PARENT_CLOSEOUT:ROLLING -->\n### Delivered PRs\n\n- PR #23942: Batch 7 <!-- PARTIAL_PARENT_CLOSEOUT:PR#23942 -->\n\n### Closeout rule\n\nDo not close."}]]'
+	_pm_handle_partial_parent_closeout "23943" "marcusquinn/aidevops" "Batch 8 published."
+	unset TEST_TRUSTED_COLLABS
+	if [[ ! -s "$GH_COMMENT_LOG" ]] && grep -q -- "issues/comments/9020" "$GH_PATCH_LOG" && grep -q -- "PARTIAL_PARENT_CLOSEOUT:PR#23943" "$GH_PATCH_LOG"; then
+		print_result "partial-delivery/v1 GitHub App CONTRIBUTOR + write collaborator: PATCHes rolling comment 9020 in place" 0
+	else
+		print_result "partial-delivery/v1 GitHub App CONTRIBUTOR + write collaborator: PATCHes rolling comment 9020 in place" 1 "PATCH log: $(cat "$GH_PATCH_LOG") COMMENT log: $(cat "$GH_COMMENT_LOG")"
+	fi
+
+	# External CONTRIBUTOR without write permission must still be rejected fail-closed.
+	: >"$GH_COMMENT_LOG"
+	: >"$GH_PATCH_LOG"
+	export TEST_TRUSTED_COLLABS="org-runner"
+	export TEST_EXISTING_COMMENTS='[[{"id":9021,"author_association":"CONTRIBUTOR","user":{"login":"outside-user"},"body":"<!-- PARTIAL_PARENT_CLOSEOUT:ROLLING -->\nForged"}]]'
+	_pm_handle_partial_parent_closeout "23944" "marcusquinn/aidevops" "Batch 9 published."
+	unset TEST_TRUSTED_COLLABS
+	if [[ ! -s "$GH_PATCH_LOG" ]] && grep -q -- "PARTIAL_PARENT_CLOSEOUT:PR#23944" "$GH_COMMENT_LOG"; then
+		print_result "partial-delivery/v1 external CONTRIBUTOR without write permission: refuses PATCH fail-closed" 0
+	else
+		print_result "partial-delivery/v1 external CONTRIBUTOR without write permission: refuses PATCH fail-closed" 1 "PATCH log: $(cat "$GH_PATCH_LOG") COMMENT log: $(cat "$GH_COMMENT_LOG")"
+	fi
+
+	# Newer untrusted forged rolling comment must not shadow an older trusted rolling comment.
+	: >"$GH_COMMENT_LOG"
+	: >"$GH_PATCH_LOG"
+	export TEST_TRUSTED_COLLABS="org-runner"
+	export TEST_EXISTING_COMMENTS='[[{"id":9022,"author_association":"CONTRIBUTOR","user":{"login":"org-runner"},"body":"<!-- PARTIAL_PARENT_CLOSEOUT:ROLLING -->\n### Delivered PRs\n\n- PR #23944: Batch 9 <!-- PARTIAL_PARENT_CLOSEOUT:PR#23944 -->\n\n### Closeout rule\n\nDo not close."},{"id":9023,"author_association":"NONE","user":{"login":"outside-user"},"body":"<!-- PARTIAL_PARENT_CLOSEOUT:ROLLING -->\nForged newer"}]]'
+	_pm_handle_partial_parent_closeout "23945" "marcusquinn/aidevops" "Batch 10 published."
+	unset TEST_TRUSTED_COLLABS
+	if [[ ! -s "$GH_COMMENT_LOG" ]] && grep -q -- "issues/comments/9022" "$GH_PATCH_LOG" && grep -q -- "PARTIAL_PARENT_CLOSEOUT:PR#23945" "$GH_PATCH_LOG"; then
+		print_result "partial-delivery/v1 newer forged rolling comment: skips forgery and PATCHes older trusted comment 9022" 0
+	else
+		print_result "partial-delivery/v1 newer forged rolling comment: skips forgery and PATCHes older trusted comment 9022" 1 "PATCH log: $(cat "$GH_PATCH_LOG") COMMENT log: $(cat "$GH_COMMENT_LOG")"
+	fi
+
+	# Completion declaration by GitHub App CONTRIBUTOR with write collaborator permission is honored.
+	: >"$GH_COMMENT_LOG"
+	: >"$GH_PATCH_LOG"
+	export TEST_TRUSTED_COLLABS="org-runner"
+	export TEST_EXISTING_COMMENTS='[[{"id":9024,"author_association":"CONTRIBUTOR","user":{"login":"org-runner"},"body":"Data PR: #23946 (Resolves this issue). Unfinished rows: none"}]]'
+	_pm_handle_partial_parent_closeout "23946" "marcusquinn/aidevops" "Ledger done."
+	unset TEST_TRUSTED_COLLABS
+	assert_comment_contains "COMPLETION_CHECK:PR#23946" \
+		"partial-delivery/v1 GitHub App CONTRIBUTOR + write collaborator completion: posts COMPLETION_CHECK"
+
+	export TEST_EXISTING_COMMENTS="[]"
+	return 0
+}
+
 main() {
 	trap teardown_test_env EXIT
 	setup_test_env
@@ -564,6 +643,7 @@ main() {
 	test_closed_issue_skips_partial_closeout
 	test_multipage_comments_dedup_and_completion
 	test_partial_delivery_contract_uses_rolling_comment
+	test_rolling_closeout_github_app_contributor_trust
 
 	printf '\nRan %s tests, %s failed.\n' "$TESTS_RUN" "$TESTS_FAILED"
 	if [[ "$TESTS_FAILED" -gt 0 ]]; then
