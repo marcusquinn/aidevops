@@ -81,3 +81,47 @@ def _parse_frontmatter_lines(lines):
     if current_key and current_list:
         result[current_key] = current_list
     return result
+
+
+def _prune_provider_key(providers, provider_name, bucket_key, key_name, only_true=False):
+    """Remove key_name from providers[provider_name][bucket_key] and prune empty dicts."""
+    if not isinstance(providers, dict):
+        return
+    entry = providers.get(provider_name)
+    if not isinstance(entry, dict):
+        return
+    bucket = entry.get(bucket_key)
+    if isinstance(bucket, dict) and key_name in bucket:
+        if not only_true or bucket[key_name] is True:
+            bucket.pop(key_name, None)
+        if not bucket:
+            entry.pop(bucket_key, None)
+    models = entry.get('models')
+    if isinstance(models, dict):
+        for model in models.values():
+            if not isinstance(model, dict):
+                continue
+            model_bucket = model.get(bucket_key)
+            if isinstance(model_bucket, dict) and key_name in model_bucket:
+                if not only_true or model_bucket[key_name] is True:
+                    model_bucket.pop(key_name, None)
+                if not model_bucket:
+                    model.pop(bucket_key, None)
+    if not entry:
+        providers.pop(provider_name, None)
+
+
+def sanitize_anthropic_set_cache_key(config, profile='v1'):
+    """Strip unsupported Anthropic setCacheKey entries while preserving other settings.
+
+    OpenCode V2 forwards unknown keys under providers.anthropic.settings into
+    the Anthropic /v1/messages JSON body (AI.Error.InvalidRequest: setCacheKey:
+    Extra inputs are not permitted). Anthropic prompt caching uses explicit
+    cache_control natively in both V1 and V2, so discovery never injects
+    setCacheKey (GH#43254).
+    """
+    _prune_provider_key(config.get('providers'), 'anthropic', 'settings', 'setCacheKey', only_true=False)
+    _prune_provider_key(config.get('providers'), 'anthropic', 'options', 'setCacheKey', only_true=False)
+    only_true = profile != 'v2'
+    _prune_provider_key(config.get('provider'), 'anthropic', 'options', 'setCacheKey', only_true=only_true)
+    _prune_provider_key(config.get('provider'), 'anthropic', 'settings', 'setCacheKey', only_true=False)

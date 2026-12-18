@@ -12,7 +12,7 @@ _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(_SCRIPT_DIR, 'lib'))
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
-from discovery_utils import atomic_json_write
+from discovery_utils import atomic_json_write, sanitize_anthropic_set_cache_key
 from opencode_config_backup import snapshot_opencode_config
 from opencode_v2_mcp_migrate import mcp_server_to_v1, mcp_server_to_v2
 from agent_config import (
@@ -191,53 +191,111 @@ def _agent_to_v1(agent):
     return result
 
 
+def _merge_dict_field(source_val, target_val):
+    """Merge legacy and native settings dicts without mutating inputs."""
+    if isinstance(source_val, dict) and isinstance(target_val, dict):
+        return {**source_val, **target_val}
+    if isinstance(target_val, dict):
+        return dict(target_val)
+    if isinstance(source_val, dict):
+        return dict(source_val)
+    return target_val if target_val is not None else source_val
+
+
 def _convert_provider_entry(provider, package_keys, settings_keys):
     """Rename provider package/settings fields while retaining model metadata."""
     source_package, target_package = package_keys
     source_settings, target_settings = settings_keys
     result = {
         key: value for key, value in provider.items()
-        if key not in {source_package, source_settings, 'models'}
+        if key not in {source_package, source_settings, target_settings, 'models'}
     }
-    if provider.get(source_package):
+    if provider.get(source_package) and not result.get(target_package):
         result[target_package] = provider[source_package]
-    if provider.get(source_settings):
-        result[target_settings] = provider[source_settings]
+    merged_settings = _merge_dict_field(provider.get(source_settings), provider.get(target_settings))
+    if merged_settings:
+        result[target_settings] = merged_settings
     if isinstance(provider.get('models'), dict):
-        result['models'] = {
-            name: {
-                **{key: value for key, value in model.items() if key != source_settings},
-                **({target_settings: model[source_settings]} if model.get(source_settings) else {}),
-            } if isinstance(model, dict) else model
-            for name, model in provider['models'].items()
-        }
+        converted_models = {}
+        for name, model in provider['models'].items():
+            if not isinstance(model, dict):
+                converted_models[name] = model
+                continue
+            converted_model = {
+                key: value for key, value in model.items()
+                if key not in {source_settings, target_settings}
+            }
+            model_settings = _merge_dict_field(model.get(source_settings), model.get(target_settings))
+            if model_settings:
+                converted_model[target_settings] = model_settings
+            converted_models[name] = converted_model
+        result['models'] = converted_models
     return result
 
 
-def _provider_entry_to_v2(provider):
-    """Convert one V1 provider entry to the V2 config schema."""
-    return _convert_provider_entry(provider, ('npm', 'package'), ('options', 'settings'))
+def _provider_entry_to_v2(provider, provider_name=None):
+    """Convert one V1/V2 provider entry to the V2 config schema."""
+    result = _convert_provider_entry(provider, ('npm', 'package'), ('options', 'settings'))
+    settings = result.get('settings')
+    if isinstance(settings, dict) and 'setCacheKey' in settings:
+        cache_key_flag = settings.pop('setCacheKey')
+        # OpenCode V2 migrates legacy options.setCacheKey to compatibility.supportsPromptCacheKey
+        # instead of provider.settings, which is forwarded to upstream request bodies (GH#43254).
+        # Drop it outright for Anthropic, which uses native cache_control and rejects setCacheKey.
+        if provider_name != 'anthropic' and isinstance(cache_key_flag, bool):
+            compat = dict(result.get('compatibility')) if isinstance(result.get('compatibility'), dict) else {}
+            compat.setdefault('supportsPromptCacheKey', cache_key_flag)
+            result['compatibility'] = compat
+        if not settings:
+            result.pop('settings', None)
+    models = result.get('models')
+    if isinstance(models, dict):
+        for model in models.values():
+            if not isinstance(model, dict):
+                continue
+            model_settings = model.get('settings')
+            if isinstance(model_settings, dict) and 'setCacheKey' in model_settings:
+                model_settings.pop('setCacheKey', None)
+                if not model_settings:
+                    model.pop('settings', None)
+    return result
 
 
 def _provider_entry_to_v1(provider):
-    """Convert one V2 provider entry to the V1 config schema."""
+    """Convert one V2/V1 provider entry to the V1 config schema."""
     return _convert_provider_entry(provider, ('package', 'npm'), ('settings', 'options'))
 
 
 def _update_providers(config):
     """Normalize providers for the selected runtime while retaining entries."""
     if OPENCODE_PROFILE_ID == 'v2':
-        providers = config.pop('providers', config.pop('provider', {}))
-        config['providers'] = {
-            name: _provider_entry_to_v2(provider) if isinstance(provider, dict) else provider
-            for name, provider in providers.items()
-        }
+        legacy = config.pop('provider', {})
+        native = config.pop('providers', {})
+        merged = {}
+        if isinstance(legacy, dict):
+            for name, provider in legacy.items():
+                converted = _provider_entry_to_v2(provider, name) if isinstance(provider, dict) else provider
+                if name == 'anthropic' and isinstance(converted, dict) and not converted:
+                    continue
+                merged[name] = converted
+        if isinstance(native, dict):
+            for name, provider in native.items():
+                converted = _provider_entry_to_v2(provider, name) if isinstance(provider, dict) else provider
+                if name == 'anthropic' and isinstance(converted, dict) and not converted:
+                    continue
+                merged[name] = converted
+        config['providers'] = merged
         return
-    providers = config.pop('provider', config.pop('providers', {}))
-    config['provider'] = {
-        name: _provider_entry_to_v1(provider) if isinstance(provider, dict) else provider
-        for name, provider in providers.items()
-    }
+    v2_providers = config.pop('providers', {})
+    v1_providers = config.pop('provider', {})
+    merged = {}
+    if isinstance(v2_providers, dict):
+        for name, provider in v2_providers.items():
+            merged[name] = _provider_entry_to_v1(provider) if isinstance(provider, dict) else provider
+    if isinstance(v1_providers, dict):
+        for name, provider in v1_providers.items():
+            merged[name] = _provider_entry_to_v1(provider) if isinstance(provider, dict) else provider
+    config['provider'] = merged
 
 
 def _mcp_server_to_v2(server):
@@ -343,11 +401,9 @@ def _ensure_plugin_registered(config):
     config[plugin_key] = plugin_list
 
 
-def _enable_prompt_caching(config):
-    """Enable Anthropic prompt caching in provider config."""
-    provider_key = 'providers' if OPENCODE_PROFILE_ID == 'v2' else 'provider'
-    settings_key = 'settings' if OPENCODE_PROFILE_ID == 'v2' else 'options'
-    config[provider_key].setdefault('anthropic', {}).setdefault(settings_key, {})['setCacheKey'] = True
+def _sanitize_provider_config(config):
+    """Clean up unsupported Anthropic setCacheKey entries (GH#43254)."""
+    sanitize_anthropic_set_cache_key(config, profile=OPENCODE_PROFILE_ID)
 
 
 def _persist_managed_external_directories(config):
@@ -425,7 +481,7 @@ def output_opencode_json():
     _merge_instructions(config)
     _ensure_plugin_registered(config)
     _update_providers(config)
-    _enable_prompt_caching(config)
+    _sanitize_provider_config(config)
     _persist_managed_external_directories(config)
 
     _update_mcp(config)

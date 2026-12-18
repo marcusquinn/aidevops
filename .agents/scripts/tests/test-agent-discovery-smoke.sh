@@ -222,7 +222,7 @@ assert {"action": "bash", "resource": "*", "effect": "ask"} in config["agents"][
 assert config["providers"]["custom"]["package"] == "custom-provider"
 assert config["providers"]["custom"]["settings"]["region"] == "test"
 assert config["providers"]["custom"]["models"]["model"]["settings"]["mode"] == "fast"
-assert config["providers"]["anthropic"]["settings"]["setCacheKey"] is True
+assert "anthropic" not in config["providers"]
 assert config["mcp"]["servers"]["custom"]["disabled"] is True
 assert config["mcp"]["servers"]["custom"]["environment"] == {"MODE": "test"}
 assert any(rule["action"] == "external_directory" for rule in config["permissions"])
@@ -621,6 +621,127 @@ PYEOF
 	return 0
 }
 
+test_anthropic_set_cache_key_omitted_v2() {
+	local output rc=0
+	output=$(
+		SCRIPTS_DIR="$SCRIPTS_DIR" TEST_DIR="$TEST_DIR" python3 - <<'PYEOF'
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+scripts = Path(os.environ["SCRIPTS_DIR"])
+root = Path(os.environ["TEST_DIR"])
+profile_file = str(scripts.parent / "configs/opencode-runtime-profiles.json")
+
+
+def run_v2_twice(home, initial_config):
+    agents = home / ".aidevops/agents"
+    if not agents.exists():
+        shutil.copytree(root / "agents", agents)
+    config_dir = home / ".config/opencode"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    config_path = config_dir / "opencode.json"
+    config_path.write_text(json.dumps(initial_config), encoding="utf-8")
+    env = dict(os.environ, HOME=str(home), AIDEVOPS_OPENCODE_PROFILE="v2",
+               AIDEVOPS_OPENCODE_PROFILE_FILE=profile_file, TEST_OPENCODE_VERSION="opencode v2.6.3")
+    env.pop("OPENCODE_CONFIG", None)
+    for _ in range(2):
+        result = subprocess.run([sys.executable, str(scripts / "agent-discovery.py"), "dummy", "opencode-json"],
+                                env=env, capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr
+    return json.loads(config_path.read_text(encoding="utf-8"))
+
+
+cfg = run_v2_twice(root / "ck-v2-fresh", {})
+assert "provider" not in cfg and "anthropic" not in cfg["providers"]
+
+cfg = run_v2_twice(root / "ck-v2-only", {"update": "disable", "providers": {"anthropic": {"settings": {"setCacheKey": True}}}})
+assert "anthropic" not in cfg["providers"]
+
+cfg = run_v2_twice(root / "ck-v2-preserve", {
+    "update": "disable",
+    "providers": {
+        "anthropic": {
+            "settings": {"setCacheKey": False, "timeout": 60000},
+            "models": {"claude-opus-5-5": {"settings": {"setCacheKey": True, "maxTokens": 8192}}},
+        },
+        "custom": {"npm": "custom-pkg", "options": {"setCacheKey": True, "region": "eu"}},
+    },
+})
+assert cfg["providers"]["anthropic"]["settings"] == {"timeout": 60000}
+assert cfg["providers"]["anthropic"]["models"]["claude-opus-5-5"]["settings"] == {"maxTokens": 8192}
+assert cfg["providers"]["custom"]["settings"] == {"region": "eu"}
+assert cfg["providers"]["custom"]["compatibility"] == {"supportsPromptCacheKey": True}
+
+cfg = run_v2_twice(root / "ck-v2-mixed", {
+    "provider": {"anthropic": {"options": {"setCacheKey": True, "baseURL": "https://proxy.example.invalid"}}},
+    "providers": {"anthropic": {"settings": {"setCacheKey": True}}},
+})
+assert "provider" not in cfg
+assert cfg["providers"]["anthropic"] == {"settings": {"baseURL": "https://proxy.example.invalid"}}
+print("OK")
+PYEOF
+	) || rc=$?
+	print_result "GH#43254: Anthropic setCacheKey omitted and sanitized in V2 configs" "$rc" "$output"
+	return 0
+}
+
+test_anthropic_set_cache_key_sanitized_v1() {
+	local output rc=0
+	output=$(
+		SCRIPTS_DIR="$SCRIPTS_DIR" TEST_DIR="$TEST_DIR" python3 - <<'PYEOF'
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+scripts = Path(os.environ["SCRIPTS_DIR"])
+root = Path(os.environ["TEST_DIR"])
+profile_file = str(scripts.parent / "configs/opencode-runtime-profiles.json")
+
+
+def run_v1_twice(home, writer, initial_config):
+    agents = home / ".aidevops/agents"
+    if not agents.exists():
+        shutil.copytree(root / "agents", agents)
+    config_dir = home / ".config/opencode"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    config_path = config_dir / "opencode.json"
+    config_path.write_text(json.dumps(initial_config), encoding="utf-8")
+    env = dict(os.environ, HOME=str(home), AIDEVOPS_OPENCODE_PROFILE="v1",
+               AIDEVOPS_OPENCODE_PROFILE_FILE=profile_file, TEST_OPENCODE_VERSION="1.19.6")
+    env.pop("OPENCODE_CONFIG", None)
+    command = [sys.executable, str(scripts / writer)]
+    if writer == "agent-discovery.py":
+        command += ["dummy", "opencode-json"]
+    for _ in range(2):
+        result = subprocess.run(command, env=env, capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr
+    return json.loads(config_path.read_text(encoding="utf-8"))
+
+
+for writer in ("agent-discovery.py", "opencode-agent-discovery.py"):
+    cfg = run_v1_twice(root / f"ck-v1-{writer}-clean", writer,
+                       {"provider": {"anthropic": {"options": {"setCacheKey": True, "baseURL": "https://proxy.example.invalid"}}}})
+    assert cfg["provider"]["anthropic"]["options"] == {"baseURL": "https://proxy.example.invalid"}
+    cfg_empty = run_v1_twice(root / f"ck-v1-{writer}-prune", writer,
+                             {"provider": {"anthropic": {"options": {"setCacheKey": True}}}})
+    assert "anthropic" not in cfg_empty.get("provider", {})
+    cfg_false = run_v1_twice(root / f"ck-v1-{writer}-false", writer,
+                             {"provider": {"anthropic": {"options": {"setCacheKey": False}}}})
+    assert cfg_false["provider"]["anthropic"]["options"] == {"setCacheKey": False}
+print("OK")
+PYEOF
+	) || rc=$?
+	print_result "GH#43254: Anthropic setCacheKey omitted and sanitized in V1 writers" "$rc" "$output"
+	return 0
+}
+
 main() {
 	setup
 	test_agent_discovery_runs
@@ -634,6 +755,8 @@ main() {
 	test_validate_subagent_refs_default_arg
 	test_grep_permission_is_explicit
 	test_interactive_profiles_preserve_workers_and_overrides
+	test_anthropic_set_cache_key_omitted_v2
+	test_anthropic_set_cache_key_sanitized_v1
 
 	echo ""
 	echo "Tests run: $TESTS_RUN, passed: $TESTS_PASSED, failed: $TESTS_FAILED"

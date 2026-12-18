@@ -202,8 +202,32 @@ try:
 except Exception:
     sys.exit(1)
 
+def _has_anthropic_set_cache_key(cfg):
+    for section, keys in (("providers", ("settings", "options")), ("provider", ("options", "settings"))):
+        entries = cfg.get(section)
+        if not isinstance(entries, dict):
+            continue
+        anthropic = entries.get("anthropic")
+        if not isinstance(anthropic, dict):
+            continue
+        for key in keys:
+            bucket = anthropic.get(key)
+            if isinstance(bucket, dict) and "setCacheKey" in bucket:
+                return True
+        models = anthropic.get("models")
+        if isinstance(models, dict):
+            for model in models.values():
+                if not isinstance(model, dict):
+                    continue
+                for key in keys:
+                    bucket = model.get(key)
+                    if isinstance(bucket, dict) and "setCacheKey" in bucket:
+                        return True
+    return False
+
 if sys.argv[1] == "v2":
-    sys.exit(0 if config.get("update") == "disable" else 1)
+    ok = config.get("update") == "disable" and not _has_anthropic_set_cache_key(config)
+    sys.exit(0 if ok else 1)
 sys.exit(0 if config.get("autoupdate") is False else 1)
 PY
 	return $?

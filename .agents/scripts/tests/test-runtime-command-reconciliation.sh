@@ -176,6 +176,21 @@ if _opencode_managed_config_matches_source; then
 	printf '%s\n' 'FAIL: V1 update key passed parity verification for a global OpenCode 2' >&2
 	exit 1
 fi
+printf '%s\n' '{"update":"disable","agents":{},"providers":{"anthropic":{"settings":{"setCacheKey":true}}}}' >"$TEST_HOME/.config/opencode/opencode.json"
+if _opencode_managed_config_matches_source; then
+	printf '%s\n' 'FAIL: V2 config with unsupported providers.anthropic.settings.setCacheKey passed parity verification' >&2
+	exit 1
+fi
+printf '%s\n' '{"update":"disable","agents":{},"provider":{"anthropic":{"options":{"setCacheKey":true}}}}' >"$TEST_HOME/.config/opencode/opencode.json"
+if _opencode_managed_config_matches_source; then
+	printf '%s\n' 'FAIL: V2 config with legacy provider.anthropic.options.setCacheKey passed parity verification' >&2
+	exit 1
+fi
+printf '%s\n' '{"update":"disable","agents":{},"providers":{"anthropic":{"settings":{"timeout":60000}}}}' >"$TEST_HOME/.config/opencode/opencode.json"
+if ! _opencode_managed_config_matches_source; then
+	printf '%s\n' 'FAIL: valid V2 config with unrelated Anthropic settings failed parity verification' >&2
+	exit 1
+fi
 
 # GH#41877: subagent-index regeneration is skipped on non-agent subcommands
 # (`commands`) and deduplicated across back-to-back `all`/`agents` runs until
