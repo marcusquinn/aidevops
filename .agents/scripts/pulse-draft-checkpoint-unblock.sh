@@ -16,7 +16,7 @@
 #
 # Every write requires trusted evidence that the block is that projection and
 # nothing else; any unreadable or ambiguous read means no write:
-#   - an open issue whose only status label is status:blocked, without a
+#   - an open issue with status:blocked (plus available during retry), without a
 #     protective label;
 #   - exactly one open origin:worker draft PR closing it;
 #   - the newest trusted CLAIM_RELEASED carries a continuable, non-terminal
@@ -64,6 +64,9 @@ _PDCU_OWNER_EVENT_PATTERN='(^|\n)(DISPATCH_CLAIM |DISPATCH_LEASE phase=(?!termin
 _PDCU_LIST_JQ_DEFS='
 	def items(what): if type != "array" then error("unreadable " + what)
 		elif (.[0]? | type) == "array" then [.[][]] else . end;
+	def timeline: items("timeline")[];
+	def labeled: .event == "labeled";
+	def target: "status:available";
 '
 # GH#42493: mirror pr-checkpoint-target-lib.sh::_pr_checkpoint_pr_metadata_is_eligible
 # (plus release-approval-required) so intentionally held draft PRs are never
@@ -100,9 +103,13 @@ _pdcu_blocked_issues() {
 		def names: [.labels[]? | if type == "string" then . else (.name // empty) end];
 		items("issues")[]
 		| select(.pull_request == null and ((.number | type) == "number"))
-		| select([names[] | select(startswith("status:"))] == ["status:" + $status])
-		| select(if $status == "blocked" then (names | index("auto-dispatch"))
-			else (names | index("auto-dispatch") | not) and (.assignees | length == 1) end)
+		| [names[] | select(startswith("status:"))] as $states
+		| select(($states - [target]) == ["status:" + $status])
+		| (names | index("auto-dispatch")) as $auto
+		| select(if $status == "blocked" then $auto
+			elif ($states | index(target)) then
+				(.assignees | length == 1) or ((.assignees | length == 0) and $auto)
+			else ($auto | not) and (.assignees | length == 1) end)
 		| select(names | any(. == "hold-for-review" or . == "no-auto-dispatch"
 			or . == "needs-maintainer-review" or . == "needs-maintainer-permissions"
 			or . == "persistent" or . == "parent-task") | not)
@@ -262,7 +269,7 @@ _pdcu_review_label_by_runner() {
 	local timeline_json="$1"
 	local runner_login="$2"
 	printf '%s' "$timeline_json" | jq -e --arg runner "$runner_login" "${_PDCU_LIST_JQ_DEFS}"'
-		[items("timeline")[] | select(.event == "labeled" and .label.name? == "status:in-review")]
+		[timeline | select(labeled and .label.name? == "status:in-review")]
 		| sort_by(.created_at) | last
 		| . != null and (.actor.login // "") == $runner
 	' >/dev/null 2>&1
@@ -287,7 +294,7 @@ _pdcu_block_from_release() {
 	printf '%s' "$timeline_json" | jq -e --arg runner "$runner_login" --arg label "status:${status}" \
 		--argjson released "$released_epoch" --argjson before "$before" --argjson after "$after" \
 		"${_PDCU_LIST_JQ_DEFS}"'
-		[items("timeline")[] | select(.event == "labeled" and .label.name? == $label)]
+		[timeline | select(labeled and .label.name? == $label)]
 		| sort_by(.created_at) | last
 		| if . == null then false
 		else (.actor.login // "") == $runner
@@ -428,6 +435,7 @@ _pdcu_try_issue() {
 		return 1
 	fi
 	if [[ "$status" == in-review ]]; then
+		[[ -n "$assignees" ]] || _pdcu_review_owner_removed "$timeline_json" "$runner" || return 1
 		if ! _pdcu_review_evidence "$repo_slug" "$issue_json" "$pr_number" "$head_sha" \
 			"$comments_json" "$runner" "$released_epoch" "$end_mode"; then
 			_pdcu_log "$repo_slug" "$issue_num" "$pr_number" "kept in-review: stale terminal ownership or live checkpoint evidence not proven"
@@ -446,6 +454,10 @@ _pdcu_try_issue() {
 		_pdcu_log "$repo_slug" "$issue_num" "$pr_number" "kept blocked: deadline reached before restoration"
 		return 3
 	fi
+	if ! _pdcu_stage_available "$issue_num" "$repo_slug" "$status"; then
+		_pdcu_log "$repo_slug" "$issue_num" "$pr_number" "could not stage status:available"
+		return 1
+	fi
 	if ! set_issue_status "$issue_num" "$repo_slug" available \
 		${transition_args[@]+"${transition_args[@]}"} >/dev/null 2>&1; then
 		_pdcu_log "$repo_slug" "$issue_num" "$pr_number" "status transition failed"
@@ -454,6 +466,29 @@ _pdcu_try_issue() {
 	_pdcu_post_audit_comment "$repo_slug" "$issue_num" "$pr_number" "$release_id" "$reason" "$head_sha" ||
 		_pdcu_log "$repo_slug" "$issue_num" "$pr_number" "restored but the audit comment did not land"
 	_pdcu_log "$repo_slug" "$issue_num" "$pr_number" "restored status:available after ${reason} release ${release_id} by ${runner}"
+	return 0
+}
+
+# GH#43308: set_issue_status removes siblings first. Stage the target before
+# even the assignee edits, leaving a selectable overlap on interruption.
+_pdcu_stage_available() {
+	local issue_num="$1" repo_slug="$2" status="$3"
+	ensure_status_labels_exist "$repo_slug" || return 1
+	_rest_issue_edit_preserving_deltas "$issue_num" --repo "$repo_slug" \
+		--require-label "status:${status}" --add-label status:available || return 1
+	return 0
+}
+
+# Require the staging actor to have removed the exact review owner afterwards.
+_pdcu_review_owner_removed() {
+	local timeline_json="$1" runner="$2"
+	printf '%s' "$timeline_json" | jq -e --arg runner "$runner" "${_PDCU_LIST_JQ_DEFS}"'
+		[timeline | select((labeled and (.label.name == target or .label.name == "status:in-review"))
+			or .event == "assigned" or .event == "unassigned")] | .[-2:] |
+		.[0].label.name == target and .[0].actor.login != null and
+		.[1].event == "unassigned" and .[1].assignee.login == $runner and
+		.[1].actor.login == .[0].actor.login
+	' >/dev/null 2>&1 || return 1
 	return 0
 }
 
@@ -493,7 +528,8 @@ _pdcu_review_evidence() {
 	# Match all labels and assignees, including newly applied protective labels.
 	printf '%s' "$live" | jq -e --argjson old "$issue_json" --arg runner "$runner" '
 		.state == "open" and ([.labels[].name] | sort) == ([$old.labels[].name] | sort)
-		and [.assignees[].login] == [$runner]
+		and [.assignees[].login] == [$old.assignees[].login]
+		and (.assignees == [] or [.assignees[].login] == [$runner])
 	' >/dev/null 2>&1 || return 1
 	# Slow PR/issue reads must not hide a newer claim, edited lease or blocker.
 	# Compare normalized trusted history only; outsider comments are not authority.
