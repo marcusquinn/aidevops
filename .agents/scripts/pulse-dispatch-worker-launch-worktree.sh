@@ -262,6 +262,15 @@ _dlw_report_precreate_failure() {
 		_dlw_pre_runtime_failure "$issue_number" "$repo_slug" "worktree_reuse_sealed_generation" 2
 		return $?
 	fi
+	# GH#43268: a same-task owner-observed (owner-cgroup) generation whose owner
+	# is live, unknown or unsealable defers before launch. It never reaches
+	# reserve(), so it is not a worker_launch_failed or circuit-breaker strike.
+	if [[ "${_DLW_PRECREATE_FAILURE_REASON:-}" == worktree_reuse_owner_observed_active ]]; then
+		_dlw_precreate_streak_reset "$issue_number" "$repo_slug"
+		pulse_stats_increment "worktree_reuse_owner_observed_count" 2>/dev/null || true
+		_dlw_pre_runtime_failure "$issue_number" "$repo_slug" "worktree_reuse_owner_observed_active" 2
+		return $?
+	fi
 	if [[ "${_DLW_PRECREATE_FAILURE_REASON:-}" == "$DLW_LIVE_OWNER_REFUSED_REASON" ]]; then
 		_dlw_precreate_streak_reset "$issue_number" "$repo_slug"
 		pulse_stats_increment "worktree_live_owner_refused_count" 2>/dev/null || true
@@ -395,9 +404,16 @@ _dlw_resume_existing_worktree() {
 	_DLW_WORKTREE_PATH="$worktree_path"
 	_DLW_WORKTREE_BRANCH="$branch"
 	_DLW_WORKTREE_REUSED=1
-	local managed_status=0
-	WORKTREE_REGISTRY_DB="${WORKTREE_REGISTRY_DB:-}" python3 "${SCRIPT_DIR}/worktree-managed-lifetime.py" status "$worktree_path" >/dev/null 2>&1 || managed_status=$?
+	local managed_status=0 managed_record=""
+	managed_record=$(WORKTREE_REGISTRY_DB="${WORKTREE_REGISTRY_DB:-}" python3 "${SCRIPT_DIR}/worktree-managed-lifetime.py" status "$worktree_path" 2>/dev/null) || managed_status=$?
 	if [[ "$managed_status" -eq 0 ]]; then
+		# GH#43268: reserve() admits only Pulse generations. Refuse an
+		# owner-observed one here, as a deferral, instead of failing the launch.
+		if ! jq -e '.manager == "pulse"' <<<"$managed_record" >/dev/null 2>&1; then
+			_DLW_PRECREATE_FAILURE_REASON="worktree_reuse_owner_observed_active"
+			echo "[dispatch_with_dedup] Refusing reused worktree whose managed generation is not Pulse-admitted for #${issue_number}: ${worktree_path}" >>"$LOGFILE"
+			return 1
+		fi
 		# An enrolled generation must never silently switch to unmanaged launch.
 		[[ "$(_dlw_select_worker_backend)" == "$_DLW_SYSTEMD_BACKEND" ]] || return 1
 		_dlw_managed_worktree_ready "$worktree_path" || return 1

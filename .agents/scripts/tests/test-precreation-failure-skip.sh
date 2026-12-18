@@ -2205,6 +2205,91 @@ else
 	fail "sealed retirement nested trash verification (GH#43111)"
 fi
 
+test_owner_observed_continuation_never_reaches_reserve() (
+	# GH#43268: a same-task owner-cgroup generation must never be handed to the
+	# Pulse-only reserve(). Finished owners are sealed and routed through the
+	# sealed-candidate path; live/unknown owners or refused seals defer.
+	local sandbox="${TMP}/owner-observed" repo_slug="owner/repo" rc=0 calls=""
+	local LOGFILE="$sandbox/diagnostic.log" CALLS="$sandbox/helper-calls"
+	local fixture_manager="owner-cgroup" fixture_counts='{"active":1,"finished":0,"unknown":0}' fixture_seal_rc=0
+	mkdir -p "$sandbox/repo" || return 1
+	unset -f git
+	unset _PULSE_DISPATCH_WORKER_SYSTEMD_LOADED
+	source "${SCRIPTS_DIR}/pulse-dispatch-worker-systemd.sh"
+	python3() {
+		printf '%s\n' "${2:-}" >>"$CALLS"
+		case "${2:-}" in
+		status) printf '{"manager":"%s","task":{"issue":"43268","repo":"owner/repo"}}\n' "$fixture_manager" ;;
+		reconcile-processes) printf '%s\n' "$fixture_counts" ;;
+		seal) return "$fixture_seal_rc" ;;
+		*) return 1 ;;
+		esac
+		return 0
+	}
+	# Bypass reuse-status/match: the exact-task match is the precondition here.
+	_dlw_classify_reuse_candidate() { _dlw_classify_matched_manager "$1" gen43268; return $?; }
+	_dlw_handle_sealed_candidate() { printf 'handled-sealed\n' >>"$CALLS"; return 0; }
+	git -C "$sandbox/repo" init -q || return 1
+	local -x GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.invalid GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.invalid
+	git -C "$sandbox/repo" commit -q --allow-empty -m initial || return 1
+	git -C "$sandbox/repo" worktree add -q -b feature/auto-20261218-000000-gh43268 "$sandbox/tree" || return 1
+	printf 'preserved\n' >"$sandbox/tree/untracked-work.txt" || return 1
+	# Pulse generations keep exact-task reuse without any reconciliation or seal.
+	fixture_manager="pulse"
+	: >"$CALLS"
+	_dlw_select_issue_worktree "$sandbox/repo" 43268 "$repo_slug" || rc=$?
+	[[ "$rc" -eq 0 && "$_DLW_REUSE_GENERATION" == gen43268 && "$_DLW_REUSE_PATH" == "$sandbox/tree" ]] || return 1
+	calls=$(paste -sd, "$CALLS")
+	[[ "$calls" == status ]] || return 1
+	# Live and unknown owners defer before launch; nothing is sealed.
+	fixture_manager="owner-cgroup"
+	for fixture_counts in '{"active":1,"finished":0,"unknown":0}' '{"active":0,"finished":0,"unknown":1}'; do
+		: >"$CALLS"
+		rc=0
+		_dlw_select_issue_worktree "$sandbox/repo" 43268 "$repo_slug" || rc=$?
+		[[ "$rc" -eq 2 && "$_DLW_REUSE_REFUSAL" == worktree_reuse_owner_observed_active && -z "$_DLW_REUSE_PATH" ]] || return 1
+		grep -qx seal "$CALLS" && return 1
+	done
+	grep -q 'WORKTREE_REUSE_OWNER_OBSERVED issue=#43268 state=active action=defer_until_owner_finishes' "$LOGFILE" || return 1
+	# A finished owner whose seal is refused (for example a live descendant) defers too.
+	fixture_counts='{"active":0,"finished":1,"unknown":0}'
+	fixture_seal_rc=1
+	rc=0
+	_dlw_select_issue_worktree "$sandbox/repo" 43268 "$repo_slug" || rc=$?
+	[[ "$rc" -eq 2 && "$_DLW_REUSE_REFUSAL" == worktree_reuse_owner_observed_active ]] || return 1
+	grep -q 'state=finished action=seal_refused_defer' "$LOGFILE" || return 1
+	# A provably finished owner is sealed and routed through the sealed path.
+	fixture_seal_rc=0
+	: >"$CALLS"
+	rc=0
+	_dlw_select_issue_worktree "$sandbox/repo" 43268 "$repo_slug" || rc=$?
+	[[ "$rc" -eq 1 && -z "$_DLW_REUSE_REFUSAL" && -z "$_DLW_REUSE_PATH" ]] || return 1
+	calls=$(paste -sd, "$CALLS")
+	[[ "$calls" == status,reconcile-processes,seal,status,handled-sealed ]] || return 1
+	[[ -f "$sandbox/tree/untracked-work.txt" ]] || return 1
+	grep -q "$sandbox" "$LOGFILE" && return 1
+	# The deferral is a non-escalating pre-runtime condition, never a launch failure.
+	rm -rf "$AIDEVOPS_DISPATCH_PRECREATE_STREAK_DIR"
+	local attempt=0
+	for attempt in 1 2 3 4; do
+		_DLW_PRECREATE_FAILURE_REASON=worktree_reuse_owner_observed_active
+		rc=0
+		_dlw_report_precreate_failure 43268 "$repo_slug" || rc=$?
+		[[ "$rc" -eq 2 && "$_DLW_LAST_PRE_RUNTIME_FAILURE" == worktree_reuse_owner_observed_active ]] || return 1
+	done
+	# Defence in depth: resume refuses a non-Pulse generation before launch.
+	_DLW_PRECREATE_FAILURE_REASON=""
+	rc=0
+	_dlw_resume_existing_worktree 43268 "$sandbox/repo" "$sandbox/tree" feature/auto-20261218-000000-gh43268 || rc=$?
+	[[ "$rc" -eq 1 && "$_DLW_PRECREATE_FAILURE_REASON" == worktree_reuse_owner_observed_active ]] || return 1
+	return 0
+)
+if test_owner_observed_continuation_never_reaches_reserve; then
+	pass "owner-observed continuation is sealed when finished or deferred when live/unknown, never handed to reserve() (GH#43268)"
+else
+	fail "owner-observed continuation must not reach the Pulse-only reserve() (GH#43268)"
+fi
+
 # =============================================================================
 # Summary
 # =============================================================================

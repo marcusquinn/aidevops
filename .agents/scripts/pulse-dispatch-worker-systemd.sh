@@ -149,13 +149,63 @@ _dlw_classify_reuse_candidate() {
 		;;
 	esac
 	case "$rc" in
-	0) printf 'managed %s\n' "${output%% *}" ;;
+	0) _dlw_classify_matched_manager "$wt_path" "${output%% *}"; return $? ;;
 	3) printf 'legacy\n' ;;
 	4) ;;
 	5) _dlw_classify_sealed_candidate "$wt_path" "$issue_number" "$repo_slug"; return $? ;;
 	*) return 1 ;;
 	esac
 	return 0
+}
+
+# GH#43268: Pulse admission (`reserve`) accepts only manager "pulse", so an
+# owner-observed (owner-cgroup) generation is never a Pulse continuation even
+# when its task matches. Echoes "managed <generation>" for Pulse generations,
+# otherwise "owner-observed finished" once refreshed process reconciliation
+# proves every recorded owner finished, or "owner-observed active" (live or
+# unknown owner, or unavailable reconciliation). Read-only apart from the
+# process-completion receipts reconcile-processes already persists.
+# Returns 1 when the record itself is unreadable.
+# Args: worktree path, matched generation.
+_dlw_classify_matched_manager() {
+	local wt_path="$1" generation="$2"
+	local helper="" record="" manager="" counts="" state="active"
+	helper=$(_dlw_lifetime_helper)
+	record=$(WORKTREE_REGISTRY_DB="${WORKTREE_REGISTRY_DB:-}" python3 "$helper" status "$wt_path" 2>/dev/null) || return 1
+	manager=$(jq -er '.manager | strings' <<<"$record" 2>/dev/null) || return 1
+	if [[ "$manager" == "pulse" ]]; then
+		printf 'managed %s\n' "$generation"
+		return 0
+	fi
+	if counts=$(WORKTREE_REGISTRY_DB="${WORKTREE_REGISTRY_DB:-}" python3 "$helper" reconcile-processes "$wt_path" 2>/dev/null) &&
+		jq -e '.finished > 0 and .active == 0 and .unknown == 0' <<<"$counts" >/dev/null 2>&1; then
+		state="finished"
+	fi
+	printf 'owner-observed %s\n' "$state"
+	return 0
+}
+
+# GH#43268: seal a provably finished owner-observed generation through the
+# helper's owner-cgroup seal (reconciliation plus same-boot path census), then
+# classify it like any sealed candidate (GH#38685 "provably complete" pattern):
+# the selector retires it only when empty and otherwise holds or bypasses it,
+# so dirty or ahead content is never removed here. Echoes that sealed
+# classification. Returns 1 (defer) when the owner is not proven finished or the
+# seal is refused, for example because a descendant still uses the tree.
+# Args: worktree path, issue number, repo slug, owner-observed state.
+_dlw_seal_finished_owner_observed() {
+	local wt_path="$1" issue_number="$2" repo_slug="$3" state="$4"
+	if [[ "$state" != "finished" ]]; then
+		echo "[dispatch_worker_launch] WORKTREE_REUSE_OWNER_OBSERVED issue=#${issue_number} state=${state} action=defer_until_owner_finishes" >>"${LOGFILE:-/dev/null}"
+		return 1
+	fi
+	if ! WORKTREE_REGISTRY_DB="${WORKTREE_REGISTRY_DB:-}" python3 "$(_dlw_lifetime_helper)" seal "$wt_path" >/dev/null 2>&1; then
+		echo "[dispatch_worker_launch] WORKTREE_REUSE_OWNER_OBSERVED issue=#${issue_number} state=finished action=seal_refused_defer" >>"${LOGFILE:-/dev/null}"
+		return 1
+	fi
+	echo "[dispatch_worker_launch] WORKTREE_REUSE_OWNER_OBSERVED issue=#${issue_number} state=finished action=sealed_finished_generation" >>"${LOGFILE:-/dev/null}"
+	_dlw_classify_sealed_candidate "$wt_path" "$issue_number" "$repo_slug"
+	return $?
 }
 
 # GH#41374: true when a candidate whose lifecycle evidence is unavailable is
@@ -217,7 +267,7 @@ _dlw_handle_sealed_candidate() {
 _dlw_select_issue_worktree() {
 	local repo_path="$1" issue_number="$2" repo_slug="${3:-}"
 	local merged_partial="${4:-}"
-	local line="" wt_path="" wt_branch="" class="" count=0 unknown=0 sealed=0 listing=""
+	local line="" wt_path="" wt_branch="" class="" count=0 unknown=0 sealed=0 owner_observed=0 listing=""
 	_DLW_REUSE_PATH="" _DLW_REUSE_BRANCH="" _DLW_REUSE_GENERATION="" _DLW_REUSE_REFUSAL=""
 	if ! listing=$(git -C "$repo_path" worktree list --porcelain 2>/dev/null); then
 		_DLW_REUSE_REFUSAL="worktree_reuse_evidence_unavailable"
@@ -248,6 +298,15 @@ _dlw_select_issue_worktree() {
 			continue
 		fi
 		[[ -n "$class" ]] || continue
+		# GH#43268: never hand an owner-observed generation to Pulse admission.
+		# A finished one is sealed and handled below like any sealed candidate.
+		if [[ "$class" == owner-observed\ * ]]; then
+			if ! class=$(_dlw_seal_finished_owner_observed "$wt_path" "$issue_number" "$repo_slug" "${class#owner-observed }"); then
+				owner_observed=$((owner_observed + 1))
+				continue
+			fi
+			[[ -n "$class" ]] || continue
+		fi
 		if [[ "$class" == "sealed" ]]; then
 			if ! _dlw_handle_sealed_candidate "$repo_path" "$wt_path" "$wt_branch" "$issue_number" "$repo_slug"; then
 				sealed=$((sealed + 1))
@@ -278,12 +337,15 @@ _dlw_select_issue_worktree() {
 		_DLW_REUSE_REFUSAL="worktree_reuse_evidence_unavailable"
 	elif [[ "$sealed" -gt 0 ]]; then
 		_DLW_REUSE_REFUSAL="worktree_reuse_sealed_generation"
+	elif [[ "$owner_observed" -gt 0 ]]; then
+		# GH#43268: a deferred pre-runtime condition, never a launch failure.
+		_DLW_REUSE_REFUSAL="worktree_reuse_owner_observed_active"
 	elif [[ "$count" -gt 1 ]]; then
 		_DLW_REUSE_REFUSAL="worktree_reuse_ambiguous"
 	fi
 	if [[ -n "$_DLW_REUSE_REFUSAL" ]]; then
 		if [[ "$_DLW_REUSE_REFUSAL" != "worktree_reuse_sealed_generation" ]]; then
-			echo "[dispatch_worker_launch] ${_DLW_REUSE_REFUSAL} issue=#${issue_number} candidates=${count} sealed=${sealed} unavailable=${unknown}; refusing first-match reuse. Inspect: git -C <repo> worktree list; worktree-managed-lifetime.py status <path>" >>"${LOGFILE:-/dev/null}"
+			echo "[dispatch_worker_launch] ${_DLW_REUSE_REFUSAL} issue=#${issue_number} candidates=${count} sealed=${sealed} unavailable=${unknown} owner_observed=${owner_observed}; refusing first-match reuse. Inspect: git -C <repo> worktree list; worktree-managed-lifetime.py status <path>" >>"${LOGFILE:-/dev/null}"
 		fi
 		_DLW_REUSE_PATH="" _DLW_REUSE_BRANCH="" _DLW_REUSE_GENERATION=""
 		return 2
