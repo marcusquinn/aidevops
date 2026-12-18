@@ -246,17 +246,6 @@ the brief is too ambiguous to choose paths safely. Explicit hard boundaries in
 the brief stay binding. Maintainers can restore the pre-claim hold with
 `AIDEVOPS_BRIEF_SCOPE_WORKER_DISCOVERY=0`.
 
-### Cross-repo PR linkage (GH#43264)
-
-A PR opened in a repository other than the dispatched issue's repo must link an
-open **issue** in its own repo (t2449 merge gate). First create a tracking issue
-there with `gh-write-helper.sh issue create` (origin/tier labels, originating
-case in the body) and use `Resolves #<local>`. Never write `For #N` with a number
-borrowed from another repo or a guessed one: `gh-write-helper.sh pr create --repo`
-refuses links that are pull requests, closed, or missing. A BLOCKED exit waiting
-on that PR to merge must emit `TERMINAL_BLOCKER_REASON=external_trigger_pending`
-and `TERMINAL_BLOCKER_TRIGGER=<repo>#<PR> merges`, never an unclassified blocker.
-
 ### Integration scope recovery
 
 Full rules (initial-map vs binding restrictions, recovery procedure, `#### Coordinator intake`, `#### Terminal-blocker recovery`, `#### Recoverable policy denials (GH#33969)`) live in `reference/worker-integration-recovery.md` "Integration scope recovery". Load it before any undeclared edit, adjacent-integration recovery, `INTEGRATION_RECOVERY_REQUEST`, terminal-blocker handling, coordinator intake or a `[NET-TIER]` loopback denial. A retry directive on a consolidated issue without `auto-dispatch` must also restore that label (the rearm release does this for canonical-marker specs without hold labels), or the retry never runs. Key invariant: Files Scope is an initial map unless trusted instructions explicitly restrict it; explicit hard boundaries, permissions, credentials, spending, destructive/external actions and security guarantees are never widened.
