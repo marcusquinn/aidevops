@@ -1576,7 +1576,10 @@ gh_create_pr() {
 	_gh_wrapper_enter_cleanup_scope
 	_gh_create_pr_prepare_title "$@" || return 1
 	set -- ${_FULL_LOOP_CREATE_ARGS[@]+"${_FULL_LOOP_CREATE_ARGS[@]}"}
-	_gh_create_pr_validate_linked_issues "$@" || return 1
+	if command -v _gh_create_pr_validate_linked_issues >/dev/null 2>&1 &&
+		! _gh_create_pr_validate_linked_issues "$@"; then
+		return 1
+	fi
 	gh_record_call graphql gh_create_pr 2>/dev/null || true
 	_gh_wrapper_prepare_write_args "$_gh_op" "$@" || return 1
 	set -- ${_GH_WRAPPER_TARGET_ARGS[@]+"${_GH_WRAPPER_TARGET_ARGS[@]}"}
