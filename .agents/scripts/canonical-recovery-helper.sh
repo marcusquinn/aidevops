@@ -25,6 +25,7 @@ FOLLOW_DEFAULT_CMD="follow-default"
 REMOVE_SHADOW_REFS_CMD="remove-shadow-refs"
 RESTORE_DEFAULT_CMD="restore-default"
 SEED_EMPTY_CMD="seed-empty-remote"
+RECLONE_CMD="reclone"
 AIDEVOPS_UPDATE_REASON="aidevops-update"
 #aidevops:trust-boundary
 # Framework maintenance pins its upstream identity here instead of trusting a
@@ -65,6 +66,9 @@ source "${SCRIPT_DIR}/canonical-shadow-refs.sh"
 # shellcheck source=./canonical-recovery-seed.sh
 # shellcheck disable=SC1091  # sub-library resolved at runtime via $SCRIPT_DIR
 source "${SCRIPT_DIR}/canonical-recovery-seed.sh"
+# shellcheck source=./canonical-recovery-reclone.sh
+# shellcheck disable=SC1091  # sub-library resolved at runtime via $SCRIPT_DIR
+source "${SCRIPT_DIR}/canonical-recovery-reclone.sh"
 
 
 usage() {
@@ -81,6 +85,7 @@ usage() {
 		"  canonical-recovery-helper.sh ${SYNC_MIRROR_CMD} --repo PATH --issue N --confirm SYNCHRONIZE_CANONICAL_MIRROR" \
 		"  canonical-recovery-helper.sh ${SYNC_MIRROR_CMD} --repo PATH --reason ${AIDEVOPS_UPDATE_REASON} --confirm SYNCHRONIZE_CANONICAL_MIRROR" \
 		"  canonical-recovery-helper.sh ${SEED_EMPTY_CMD} --repo PATH --issue N --confirm SEED_EMPTY_REMOTE" \
+		"  canonical-recovery-helper.sh ${RECLONE_CMD} --repo PATH --slug OWNER/REPO --issue N --confirm RECLONE_CANONICAL" \
 		"  canonical-recovery-helper.sh ${REPAIR_UPSTREAM_CMD} --repo PATH --issue N --confirm REPAIR_CANONICAL_UPSTREAM" \
 		"  canonical-recovery-helper.sh ${REPAIR_WORKTREES_CMD} --repo PATH [--issue N] --confirm REPAIR_WORKTREE_POINTERS" \
 		"  canonical-recovery-helper.sh ${PRUNE_MISSING_WORKTREES_CMD} --repo PATH [--issue N] --confirm PRUNE_MISSING_WORKTREES" \
@@ -368,12 +373,20 @@ restore-default)
 		exit 2
 	}
 	;;
+"$RECLONE_CMD")
+	expected_confirmation="RECLONE_CANONICAL"
+	[[ -z "$expected_branch" && -z "$maintenance_reason" && "$issue_number" =~ ^[0-9]+$ &&
+		"$bootstrap_slug" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+$ ]] || {
+		usage
+		exit 2
+	}
+	;;
 *)
 	usage
 	exit 2
 	;;
 esac
-if [[ "$cmd" != "$VERIFY_BOOTSTRAP_CMD" && "$cmd" != "$FOLLOW_TRANSFER_CMD" && -n "$bootstrap_slug" ]]; then
+if [[ "$cmd" != "$VERIFY_BOOTSTRAP_CMD" && "$cmd" != "$FOLLOW_TRANSFER_CMD" && "$cmd" != "$RECLONE_CMD" && -n "$bootstrap_slug" ]]; then
 	usage
 	exit 2
 fi
@@ -417,6 +430,10 @@ repo_path=$(cd "$repo_path" && pwd -P) || exit 2
 # shellcheck source=runtime-env.sh
 source "${SCRIPT_DIR}/runtime-env.sh"
 REAL_GIT="${AIDEVOPS_REAL_GIT_BIN:-aidevops-native-git-not-found}"
+if [[ "$cmd" == "$RECLONE_CMD" ]]; then
+	reclone_canonical_checkout "$repo_path" "$bootstrap_slug" "$audit_reference" "$issue_number"
+	exit $?
+fi
 git_dir=$("$REAL_GIT" -C "$repo_path" rev-parse --path-format=absolute --git-dir 2>/dev/null)
 common_dir=$("$REAL_GIT" -C "$repo_path" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
 [[ -n "$git_dir" && "$git_dir" == "$common_dir" ]] || {

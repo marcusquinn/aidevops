@@ -182,14 +182,39 @@ _pcr_is_metadata_noise() {
 	return 1
 }
 
+# Return 0 when repo_path is registered in repos.json (GH#43285).
+_pcr_is_registered_repo() {
+	local repo_path="$1"
+	local config_path="${AIDEVOPS_REPOS_CONFIG:-${HOME}/.config/aidevops/repos.json}"
+	local target_real="" rows="" entry_path="" entry_real=""
+	[[ -f "$config_path" && -d "$repo_path" ]] || return 1
+	command -v jq >/dev/null 2>&1 || return 1
+	target_real=$(cd "$repo_path" 2>/dev/null && pwd -P) || return 1
+	rows=$(jq -r '.initialized_repos[]? | (.path // .repo_path // "")' "$config_path" 2>/dev/null) || return 1
+	while IFS= read -r entry_path; do
+		[[ -n "$entry_path" ]] || continue
+		case "$entry_path" in
+		~/*) entry_path="${HOME}/${entry_path#~/}" ;;
+		esac
+		entry_real=$(cd "$entry_path" 2>/dev/null && pwd -P) || continue
+		[[ "$entry_real" == "$target_real" ]] && return 0
+	done <<<"$rows"
+	return 1
+}
+
 # Detect repo state. Echoes one of:
-#   "clean" | "unmerged" | "uncommitted" | "not-a-repo"
+#   "clean" | "unmerged" | "uncommitted" | "missing-git" | "not-a-repo"
 # Unmerged wins over uncommitted, so the scan stops early only on a conflict.
 _pcr_detect_state() {
 	local repo_path="$1"
+	local is_registered="${2:-0}"
 	local row="" state="clean" skip_next=0
 	if ! git -C "$repo_path" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-		printf 'not-a-repo'
+		if [[ "$is_registered" -eq 1 ]] || _pcr_is_registered_repo "$repo_path"; then
+			printf 'missing-git'
+		else
+			printf 'not-a-repo'
+		fi
 		return 0
 	fi
 	while IFS= read -r -d '' row; do
@@ -359,6 +384,30 @@ _pcr_advisory_body() {
 	repo_basename=$(basename "$repo_path")
 	local sanitised
 	sanitised=$(_pcr_sanitise_path "$repo_path")
+	if [[ "$failure_mode" == "missing-git" ]]; then
+		cat <<EOF
+[CANONICAL DIAGNOSTIC] ${repo_basename} is missing .git metadata
+
+  Pulse found a registered canonical checkout without a valid .git directory at:
+      ${sanitised}
+
+  Failure mode: ${failure_mode}
+  Effect:       Diagnostic only. Pulse cannot refresh this canonical checkout
+                or create linked worktrees until .git metadata is restored.
+
+  Audited recovery (preserves leftovers and gitignored directories):
+
+    canonical-recovery-helper.sh reclone \\
+      --repo ${sanitised} \\
+      --slug <OWNER/REPO> \\
+      --issue <N> \\
+      --confirm RECLONE_CANONICAL
+
+  See: reference/dirty-worktree-preservation.md
+  Dismiss after fixing:  aidevops security dismiss canonical-recovery-${repo_basename}
+EOF
+		return 0
+	fi
 	cat <<EOF
 [CANONICAL DIAGNOSTIC] ${repo_basename} requires manual review
 
@@ -465,12 +514,17 @@ _pcr_hot_loop_guard_allows_recovery() {
 # Main recovery routine. Returns 0 on clean / recovered, 1 on persistent
 # failure (with advisory filed). Never throws.
 pulse_canonical_recover() {
-	local repo_path="$1"
+	local is_registered=0
+	if [[ "${1:-}" == "--registered" ]]; then
+		is_registered=1
+		shift
+	fi
+	local repo_path="${1:-}"
 	[[ -n "$repo_path" ]] || { _pcr_log "no repo_path provided"; return 1; }
 	[[ -d "$repo_path" ]] || { _pcr_log "repo path missing: $repo_path"; return 0; }
 
 	local state
-	state=$(_pcr_detect_state "$repo_path")
+	state=$(_pcr_detect_state "$repo_path" "$is_registered")
 
 	if [[ "$state" == "not-a-repo" ]]; then
 		return 0
@@ -528,11 +582,16 @@ EOF
 
 _pcr_main() {
 	local repo_path=""
+	local is_registered=0
 	while [[ $# -gt 0 ]]; do
 		local arg="$1"
 		case "$arg" in
 			--dry-run)
 				_PULSE_CANONICAL_RECOVERY_DRY_RUN=1
+				shift
+				;;
+			--registered)
+				is_registered=1
 				shift
 				;;
 			--help | -h)
@@ -562,7 +621,11 @@ _pcr_main() {
 		return 2
 	fi
 
-	pulse_canonical_recover "$repo_path"
+	if [[ "$is_registered" -eq 1 ]]; then
+		pulse_canonical_recover --registered "$repo_path"
+	else
+		pulse_canonical_recover "$repo_path"
+	fi
 	return $?
 }
 

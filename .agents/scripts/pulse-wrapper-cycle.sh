@@ -469,7 +469,10 @@ _pulse_refresh_repo() {
 	_PULSE_REFRESHED_THIS_CYCLE[$repo_path]=1
 
 	if ! git -C "$repo_path" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-		echo "[pulse-wrapper] _pulse_refresh_repo: ${repo_path} is not a git work-tree — skipping" >>"$LOGFILE"
+		echo "[pulse-wrapper] _pulse_refresh_repo: ${repo_path} is not a git work-tree — running canonical diagnostic" >>"$LOGFILE"
+		if declare -F pulse_canonical_recover >/dev/null 2>&1; then
+			pulse_canonical_recover --registered "$repo_path" >>"$LOGFILE" 2>&1 || true
+		fi
 		return 0
 	fi
 	if _pulse_refresh_should_skip_repo "$repo_path"; then

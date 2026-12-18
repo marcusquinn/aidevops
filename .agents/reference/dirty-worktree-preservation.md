@@ -441,3 +441,38 @@ path (never a worktree) and installs the timers. It verifies with a bounded
 `rev-list --objects --filter=blob:none --missing=error HEAD`, not `git fsck`,
 which reports false positives on a live canonical. The guard names this command
 instead of `maintenance-gc` for partial clones and repos above `gc.autoPackLimit`.
+
+## Rebuilding a canonical checkout with missing `.git` metadata (GH#43285)
+
+When a registered canonical directory exists on disk without `.git` metadata
+(for example after an interrupted move or accidental `.git` removal), Pulse's
+canonical diagnostic classifies it as `missing-git` and files a local advisory
+(`canonical-recovery-<basename>.advisory`) instead of silently skipping it.
+Use the audited `reclone` route to rebuild the canonical checkout in place:
+
+```bash
+.agents/scripts/canonical-recovery-helper.sh reclone \
+  --repo /path/to/canonical-checkout \
+  --slug owner/repo \
+  --issue 123 \
+  --confirm RECLONE_CANONICAL
+```
+
+The helper verifies that `--repo` is a non-symlink directory registered in
+`repos.json` with a matching `--slug` (refusing unregistered paths, slug
+mismatches, local-only repos, or any directory where `.git` already exists).
+Under the canonical recovery lock and tamper-evident audit chain it:
+
+1. clones the pinned GitHub remote (`--no-checkout`) into a same-filesystem
+   staging directory before modifying `--repo`;
+2. moves gitignored entries (such as `node_modules/` or `.env`) into temporary
+   same-filesystem parking and moves any non-ignored leftover files into a
+   durable recovery backup (`RECLONE_BACKUP_DIR=`);
+3. installs the cloned `.git` metadata, checks out the remote default branch at
+   the pinned tip, and runs `git worktree prune`;
+4. restores parked gitignored entries back into `--repo` without overwriting
+   tracked paths (any colliding entry stays in the backup and is reported via
+   `IGNORED_LEFT_IN_BACKUP=`);
+5. scans worktree roots read-only and prints `ORPHANED_LINKED_WORKTREE=` for
+   any linked worktrees whose `.git` file still references the lost `.git`
+   directory so you can inspect or remove them explicitly.

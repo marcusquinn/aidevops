@@ -149,6 +149,47 @@ else
 	fail "clean canonical remains a no-op" "unexpected mutation, status, or advisory"
 fi
 
+# GH#43285: unregistered non-git dir stays a no-op; registered dir without .git files missing-git advisory.
+unreg_dir="$TEST_ROOT/unregistered-dir"
+mkdir -p "$unreg_dir"
+unreg_rc=0
+pulse_canonical_recover "$unreg_dir" >/dev/null 2>&1 || unreg_rc=$?
+if [[ "$unreg_rc" -eq 0 && ! -e "$(advisory_for "$unreg_dir")" ]]; then
+	pass "unregistered non-git directory remains a no-op"
+else
+	fail "unregistered non-git directory remains a no-op" "rc=${unreg_rc}"
+fi
+
+missing_git_repo="$TEST_ROOT/missing-git-repo"
+mkdir -p "$missing_git_repo" "$HOME/.config/aidevops"
+printf 'stale\n' >"$missing_git_repo/leftover.txt"
+export AIDEVOPS_REPOS_CONFIG="$HOME/.config/aidevops/repos.json"
+printf '{"initialized_repos":[{"slug":"example/missing-git-repo","path":"%s"}]}\n' "$missing_git_repo" >"$AIDEVOPS_REPOS_CONFIG"
+mg_rc=0
+mg_out=$(pulse_canonical_recover "$missing_git_repo" 2>&1) || mg_rc=$?
+mg_adv=$(advisory_for "$missing_git_repo")
+if [[ "$mg_rc" -eq 1 && -f "$mg_adv" ]] &&
+	grep -Fq 'Failure mode: missing-git' "$mg_adv" &&
+	grep -Fq 'canonical-recovery-helper.sh reclone' "$mg_adv" &&
+	[[ "$mg_out" == *"diagnostic-only canonical state"* && "$mg_out" == *"state=missing-git"* ]]; then
+	pass "registered checkout without .git files missing-git advisory (GH#43285)"
+else
+	fail "registered checkout without .git files missing-git advisory (GH#43285)" "rc=${mg_rc} out=${mg_out}"
+fi
+
+reg_flag_dir="$TEST_ROOT/registered-flag-dir"
+mkdir -p "$reg_flag_dir"
+rf_rc=0
+rf_out=$(pulse_canonical_recover --registered "$reg_flag_dir" 2>&1) || rf_rc=$?
+rf_adv=$(advisory_for "$reg_flag_dir")
+if [[ "$rf_rc" -eq 1 && -f "$rf_adv" ]] &&
+	grep -Fq 'Failure mode: missing-git' "$rf_adv" &&
+	[[ "$rf_out" == *"state=missing-git"* ]]; then
+	pass "--registered forces missing-git diagnostic on non-git checkout (GH#43285)"
+else
+	fail "--registered forces missing-git diagnostic on non-git checkout (GH#43285)" "rc=${rf_rc} out=${rf_out}"
+fi
+
 printf '\nRan %d tests, %d failed.\n' "$((passed + failed))" "$failed"
 [[ "$failed" -eq 0 ]] || exit 1
 exit 0
