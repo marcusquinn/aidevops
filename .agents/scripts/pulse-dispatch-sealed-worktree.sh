@@ -279,10 +279,17 @@ _dlw_nested_trash_entry() {
 # for verification instead of being ignored. Returns 1 on any other entry.
 # Args: $1 - worktree path.
 _dlw_sealed_dirt_scan() {
-	local path="$1" status="" entry="" name=""
+	local path="$1" status_file="" entry="" name="" rc=0
 	_DLW_NESTED_TRASH=""
-	status=$(git -C "$path" -c core.quotePath=false status --porcelain --ignored --untracked-files=all) || return 2
-	while IFS= read -r entry; do
+	# -z: NUL-delimited, never quoted (porcelain v1 quotes paths with spaces).
+	# A temp file keeps git's exit status observable. Rename/copy records carry
+	# a second NUL field, which falls through to the dirt branch (fail closed).
+	status_file=$(mktemp "${TMPDIR:-/tmp}/dlw-status.XXXXXX") || return 2
+	git -C "$path" status --porcelain -z --ignored --untracked-files=all >"$status_file" || {
+		rm -f "$status_file"
+		return 2
+	}
+	while IFS= read -r -d '' entry; do
 		case "$entry" in
 		"" | "?? .metadata_never_index") continue ;;
 		esac
@@ -291,9 +298,11 @@ _dlw_sealed_dirt_scan() {
 			[[ $'\n'"$_DLW_NESTED_TRASH" == *$'\n'"$name"$'\n'* ]] || _DLW_NESTED_TRASH+="${name}"$'\n'
 			continue
 		fi
-		return 1
-	done <<<"$status"
-	return 0
+		rc=1
+		break
+	done <"$status_file"
+	rm -f "$status_file"
+	return "$rc"
 }
 
 # GH#43111: move each nested trash entry out of the tree with the GH#43004
