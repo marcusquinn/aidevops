@@ -27,10 +27,46 @@ get_aidevops_version() {
 }
 
 get_latest_version() {
-	curl --proto '=https' -fsSL \
+	local latest=""
+	latest=$(curl --proto '=https' -fsSL \
 		"https://raw.githubusercontent.com/marcusquinn/aidevops/main/VERSION" \
-		2>/dev/null || echo "unknown"
+		2>/dev/null | tr -d '[:space:]') || latest=""
+	printf '%s\n' "${latest:-unknown}"
 	return 0
+}
+
+# Compare two numeric dot-separated versions (optional leading 'v').
+# Returns 0 only when current is strictly older than latest; returns 1
+# when equal, ahead, or either value is non-numeric (e.g. "unknown").
+_aidevops_version_is_behind() {
+	local current="${1#v}"
+	local latest="${2#v}"
+	local regex='^[0-9]+(\.[0-9]+)*$'
+	if [[ ! "$current" =~ $regex || ! "$latest" =~ $regex ]]; then
+		return 1
+	fi
+	if [[ "$current" == "$latest" ]]; then
+		return 1
+	fi
+	local -a cur_parts=() lat_parts=()
+	IFS='.' read -r -a cur_parts <<<"$current"
+	IFS='.' read -r -a lat_parts <<<"$latest"
+	local max_len="${#cur_parts[@]}"
+	if ((${#lat_parts[@]} > max_len)); then
+		max_len="${#lat_parts[@]}"
+	fi
+	local i c_part l_part
+	for ((i = 0; i < max_len; i++)); do
+		c_part=$((10#${cur_parts[i]:-0}))
+		l_part=$((10#${lat_parts[i]:-0}))
+		if ((c_part < l_part)); then
+			return 0
+		fi
+		if ((c_part > l_part)); then
+			return 1
+		fi
+	done
+	return 1
 }
 
 detect_ai_assistant() {
@@ -145,15 +181,20 @@ EOF
 		return 0
 	fi
 
-	local latest_version install_method git_context
+	local latest_version install_method git_context version_status_line=""
 	latest_version=$(get_latest_version)
 	install_method=$(get_install_method)
 	git_context=$(get_git_context)
+	if _aidevops_version_is_behind "$current_version" "$latest_version"; then
+		version_status_line=$'\n- **Version status**: OUTDATED (installed '"$current_version"' is behind latest '"$latest_version"' — run '\''aidevops update'\'' and check merged PRs in marcusquinn/aidevops before filing)'
+		printf '[WARN] Installed aidevops (%s) is behind latest (%s). Run '\''aidevops update'\'' and verify the issue still reproduces on latest (or check merged PRs in marcusquinn/aidevops) before filing.\n' \
+			"$current_version" "$latest_version" >&2
+	fi
 
 	# Output in markdown format for local diagnostics.
 	cat <<EOF
 - **aidevops version**: $current_version
-- **Latest version**: $latest_version
+- **Latest version**: $latest_version${version_status_line}
 - **Install method**: $install_method
 - **AI Assistant**: $ai_assistant${ai_model_line}
 - **OS**: $os_info

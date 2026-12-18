@@ -246,6 +246,56 @@ _source_helper() {
 	[[ "$output" != *"**AI Model**"* ]]
 }
 
+@test "diagnostics flags outdated installed aidevops version" {
+	_source_helper
+	get_aidevops_version() { printf '%s\n' "3.39.189"; return 0; }
+	get_latest_version() { printf '%s\n' "3.39.442"; return 0; }
+	get_install_method() { printf '%s\n' "test"; return 0; }
+	get_git_context() { printf '%s\n' "test (branch)"; return 0; }
+	run gather_diagnostics
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"**Version status**: OUTDATED (installed 3.39.189 is behind latest 3.39.442"* ]]
+	[[ "$output" == *"[WARN] Installed aidevops (3.39.189) is behind latest (3.39.442)"* ]]
+}
+
+@test "diagnostics omits version warning when current, ahead, or unknown" {
+	_source_helper
+	get_install_method() { printf '%s\n' "test"; return 0; }
+	get_git_context() { printf '%s\n' "test (branch)"; return 0; }
+
+	get_aidevops_version() { printf '%s\n' "3.39.442"; return 0; }
+	get_latest_version() { printf '%s\n' "3.39.442"; return 0; }
+	run gather_diagnostics
+	[ "$status" -eq 0 ]
+	[[ "$output" != *"OUTDATED"* ]]
+
+	get_aidevops_version() { printf '%s\n' "3.39.443"; return 0; }
+	run gather_diagnostics
+	[ "$status" -eq 0 ]
+	[[ "$output" != *"OUTDATED"* ]]
+
+	get_latest_version() { printf '%s\n' "unknown"; return 0; }
+	run gather_diagnostics
+	[ "$status" -eq 0 ]
+	[[ "$output" != *"OUTDATED"* ]]
+}
+
+@test "_aidevops_version_is_behind compares semver numerically" {
+	_source_helper
+	run _aidevops_version_is_behind "3.39.189" "3.39.442"
+	[ "$status" -eq 0 ]
+	run _aidevops_version_is_behind "3.9.0" "3.10.0"
+	[ "$status" -eq 0 ]
+	run _aidevops_version_is_behind "v3.39.189" "v3.39.442"
+	[ "$status" -eq 0 ]
+	run _aidevops_version_is_behind "3.39.442" "3.39.442"
+	[ "$status" -eq 1 ]
+	run _aidevops_version_is_behind "3.39.443" "3.39.442"
+	[ "$status" -eq 1 ]
+	run _aidevops_version_is_behind "unknown" "3.39.442"
+	[ "$status" -eq 1 ]
+}
+
 @test "check_recent_filing returns OK when no state file" {
 	_source_helper
 	local result
