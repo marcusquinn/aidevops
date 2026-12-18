@@ -29,12 +29,19 @@ export function remoteBusContext(conversation) {
  * from their shell with `aidevops sessions reply`. CLI processes are read-only.
  * @param {object} options - { client, directory, headless, remote ({ agent, context } for a remote-interactive process, t18898), onError(label, err), log(level, message) }
  */
-export function createSessionBusHooks({ client, directory, headless = false, remote = null, onError = () => {}, log = () => {} }) {
+export function createSessionBusHooks({
+  client, directory, headless = false, remote = null, onError = () => {}, log = () => {},
+  kind, root, now, start, git,
+}) {
   const bus = createSessionBus({
     client,
     directory,
     remote,
-    kind: processKind(process.argv, { headless: headless || isWorkerContext() }),
+    kind: kind || processKind(process.argv, { headless: headless || isWorkerContext() }),
+    root,
+    now,
+    start,
+    git,
   });
   return {
     bus,
