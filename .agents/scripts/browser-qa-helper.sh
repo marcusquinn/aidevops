@@ -386,7 +386,7 @@ Common Options:
   --url URL           Base URL to test (required)
   --pages "/ /about"  Space-separated page paths (default: "/")
   --viewports V       Comma-separated viewports: desktop,tablet,mobile (default: desktop,mobile)
-  --format FMT        Output format: json or markdown (default: json)
+  --format FMT        Output format: json or markdown (default: json; links/journey are JSON-only)
   --timeout MS        Navigation timeout in milliseconds (default: 30000)
   --output-dir DIR    Directory for screenshots and reports
   --max-dim PX        Resize screenshots to this max dimension (default: 4000, Anthropic hard limit: 8000)
@@ -394,7 +394,7 @@ Common Options:
 Screenshot-specific Options:
   --full-page         Capture the whole page (never for AI review; use --scroll-to)
   --color-schemes S   Comma-separated light,dark,no-preference: one capture per scheme
-  --scroll-to SEL     Centre the first match in the viewport before capturing
+  --scroll-to SEL     Centre the first match before capturing (miss warns on stderr and sets found: false)
   --measure-file FILE JavaScript function expression run in the page after capture
   --label NAME        Filename prefix ([A-Za-z0-9._-]+) so before/after runs share a directory
   Every result records httpStatus and consoleErrors.
