@@ -211,6 +211,7 @@ PROFILE_RATE_OPUS="15.0|75.0|1.50"
 PROFILE_RATE_SONNET="3.0|15.0|0.30"
 PROFILE_RATE_GPT="2.50|10.0|0.625"
 PROFILE_RATE_FREE="0.0|0.0|0.0"
+PROFILE_WEEK_MODEL_PERIOD="7d"
 PROFILE_RECENT_MODEL_PERIOD="30d"
 # Status returned when the observability DB exists but its model usage could
 # not be read completely. Callers must not substitute another population.
@@ -714,9 +715,28 @@ SELECT * FROM temp.archive_rows"
 	return 0
 }
 
+# --- Map windowed profile period labels to day counts ---
+_profile_period_days() {
+	local period="${1:-30d}"
+	case "$period" in
+	7d) printf '7\n' ;;
+	*) printf '30\n' ;;
+	esac
+	return 0
+}
+
+# --- Compute YYYY-MM-DD cutoff date for legacy JSONL windowed queries ---
+_profile_jsonl_cutoff_date() {
+	local period="${1:-30d}"
+	local days
+	days=$(_profile_period_days "$period")
+	date "-v-${days}d" +%Y-%m-%d 2>/dev/null || date -d "${days} days ago" +%Y-%m-%d 2>/dev/null || echo "$PROFILE_EPOCH_DATE"
+	return 0
+}
+
 # --- Gather model usage from observability DB (accurate activity data) ---
 # Usage: _get_model_usage_from_obs_db [period]
-#   period: empty for all time, otherwise the last 30 days (UTC-hour aligned)
+#   period: empty or "all" for all time, "7d" for last 7 days, or "30d" for last 30 days (UTC-hour aligned)
 # Served from the incremental usage rollup (t19429), so hourly runs no longer
 # re-scan the whole DB. Prints a JSON array, or empty with status 0 when there
 # is no observability DB. When the DB exists but the rollup has never reached
@@ -746,7 +766,7 @@ _get_model_usage_from_obs_db() {
 }
 
 # --- Gather model usage from the legacy JSONL metrics fallback ---
-# Usage: _get_model_usage_from_jsonl <30d|all>
+# Usage: _get_model_usage_from_jsonl <7d|30d|all>
 _get_model_usage_from_jsonl() {
 	local period="$1"
 	if [[ ! -f "$METRICS_FILE" ]]; then
@@ -755,7 +775,7 @@ _get_model_usage_from_jsonl() {
 	fi
 	local cutoff="$PROFILE_EPOCH_DATE"
 	if [[ "$period" != "all" ]]; then
-		cutoff=$(date -v-30d +%Y-%m-%d 2>/dev/null || date -d '30 days ago' +%Y-%m-%d 2>/dev/null || echo "$PROFILE_EPOCH_DATE")
+		cutoff=$(_profile_jsonl_cutoff_date "$period")
 	fi
 	jq -s --arg cutoff "$cutoff" --arg period "$period" '
 		(if $period == "all" then . else [.[] | select(.recorded_at >= $cutoff)] end) as $rows
@@ -826,9 +846,9 @@ _get_model_usage() {
 		return 0
 	fi
 
-	# For 30d: use observability DB (has accurate cost data).
+	# For windowed periods (7d, 30d): use observability DB.
 	local obs_result
-	obs_result=$(_get_model_usage_from_obs_db "$PROFILE_RECENT_MODEL_PERIOD") || obs_rc=$?
+	obs_result=$(_get_model_usage_from_obs_db "$period") || obs_rc=$?
 	[[ "$obs_rc" -ne "$PROFILE_SOURCE_INCOMPLETE" ]] || return "$PROFILE_SOURCE_INCOMPLETE"
 	if [[ -n "$obs_result" && "$(_model_usage_request_count "$obs_result")" -gt 0 ]]; then
 		echo "$obs_result"
@@ -874,7 +894,7 @@ _get_harness_usage_bundle() {
 	else
 		payload=$("${cmd[@]}" 2>/dev/null) || rc=$?
 	fi
-	if [[ "$rc" -ne 0 ]] || ! printf '%s' "$payload" | jq -e --arg array_type "$PROFILE_JSON_ARRAY_TYPE" '(.recent | type) == $array_type and (.all | type) == $array_type and (.harnesses | type) == $array_type' >/dev/null 2>&1; then
+	if [[ "$rc" -ne 0 ]] || ! printf '%s' "$payload" | jq -e --arg array_type "$PROFILE_JSON_ARRAY_TYPE" '(.week | type) == $array_type and (.recent | type) == $array_type and (.all | type) == $array_type and (.harnesses | type) == $array_type' >/dev/null 2>&1; then
 		printf '[profile-readme] WARN: multi-harness usage collection failed (rc=%s); using primary usage data\n' "$rc" >&2
 		return 1
 	fi
@@ -945,8 +965,9 @@ _prepend_opencode_harness_row() {
 
 # --- Merge multi-harness usage into the primary model-usage bundle ---
 _enrich_model_usage_bundle_with_harnesses() {
-	local recent_result="$1"
-	local all_result="$2"
+	local week_result="$1"
+	local recent_result="$2"
+	local all_result="$3"
 	_profile_harness_usage_eligible || return 1
 
 	local all_requests=0 rollup_db="" obs_rollup_reqs=0 harness_payload=""
@@ -959,7 +980,7 @@ _enrich_model_usage_bundle_with_harnesses() {
 	# Observability rollup won as primary: combine directly with external + unlogged V2 harnesses.
 	if [[ -n "$rollup_db" && -f "$rollup_db" && "$obs_rollup_reqs" -gt 0 && "$obs_rollup_reqs" -eq "$all_requests" ]]; then
 		harness_payload=$(_get_harness_usage_bundle "$rollup_db" "") || return 1
-		printf '%s' "$harness_payload" | jq -c '{status:"ok",recent:(.recent // []),all:(.all // []),harnesses:(.harnesses // [])}'
+		printf '%s' "$harness_payload" | jq -c '{status:"ok",week:(.week // []),recent:(.recent // []),all:(.all // []),harnesses:(.harnesses // [])}'
 		return 0
 	fi
 
@@ -971,10 +992,12 @@ _enrich_model_usage_bundle_with_harnesses() {
 	fi
 	harness_payload=$(_get_harness_usage_bundle "" "$exclude_v2") || return 1
 
-	local ext_recent ext_all ext_harnesses merged_recent merged_all merged_harnesses
+	local ext_week ext_recent ext_all ext_harnesses merged_week merged_recent merged_all merged_harnesses
+	ext_week=$(printf '%s' "$harness_payload" | jq -c '.week // []')
 	ext_recent=$(printf '%s' "$harness_payload" | jq -c '.recent // []')
 	ext_all=$(printf '%s' "$harness_payload" | jq -c '.all // []')
 	ext_harnesses=$(printf '%s' "$harness_payload" | jq -c '.harnesses // []')
+	merged_week=$(_merge_model_usage_arrays "$week_result" "$ext_week")
 	merged_recent=$(_merge_model_usage_arrays "$recent_result" "$ext_recent")
 	merged_all=$(_merge_model_usage_arrays "$all_result" "$ext_all")
 	if [[ "$has_oc_fallback" == true ]]; then
@@ -982,18 +1005,18 @@ _enrich_model_usage_bundle_with_harnesses() {
 	else
 		merged_harnesses="$ext_harnesses"
 	fi
-	jq -cn --argjson recent "$merged_recent" --argjson all "$merged_all" --argjson harnesses "$merged_harnesses" \
-		'{status:"ok",recent:$recent,all:$all,harnesses:$harnesses}'
+	jq -cn --argjson week "$merged_week" --argjson recent "$merged_recent" --argjson all "$merged_all" --argjson harnesses "$merged_harnesses" \
+		'{status:"ok",week:$week,recent:$recent,all:$all,harnesses:$harnesses}'
 	return 0
 }
 
-# --- Select both profile model populations without duplicate source scans ---
-# Output: {status:"ok"|"incomplete", recent:[...], all:[...], harnesses:[...]}
+# --- Select all profile model populations without duplicate source scans ---
+# Output: {status:"ok"|"incomplete", week:[...], recent:[...], all:[...], harnesses:[...]}
 # "incomplete" means observability exists but could not be read completely;
 # the renderer keeps the previously published tables (t19429).
 _get_profile_model_usage_bundle() {
-	local obs_recent recent_result all_result obs_rc=0 enriched=""
-	local incomplete_bundle='{"status":"incomplete","recent":[],"all":[],"harnesses":[]}'
+	local obs_week obs_recent week_result recent_result all_result obs_rc=0 enriched=""
+	local incomplete_bundle='{"status":"incomplete","week":[],"recent":[],"all":[],"harnesses":[]}'
 	obs_recent=$(_get_model_usage_from_obs_db "$PROFILE_RECENT_MODEL_PERIOD") || obs_rc=$?
 	if [[ "$obs_rc" -eq "$PROFILE_SOURCE_INCOMPLETE" ]]; then
 		printf '%s\n' "$incomplete_bundle"
@@ -1001,9 +1024,17 @@ _get_profile_model_usage_bundle() {
 	fi
 	if [[ -n "$obs_recent" && "$(_model_usage_request_count "$obs_recent")" -gt 0 ]]; then
 		recent_result="$obs_recent"
+		obs_week=$(_get_model_usage_from_obs_db "$PROFILE_WEEK_MODEL_PERIOD") || obs_rc=$?
+		if [[ "$obs_rc" -eq "$PROFILE_SOURCE_INCOMPLETE" ]]; then
+			printf '%s\n' "$incomplete_bundle"
+			return 0
+		fi
+		week_result="${obs_week:-[]}"
 	else
-		recent_result=$(_get_model_usage_from_jsonl "30d")
+		recent_result=$(_get_model_usage_from_jsonl "$PROFILE_RECENT_MODEL_PERIOD")
+		week_result=$(_get_model_usage_from_jsonl "$PROFILE_WEEK_MODEL_PERIOD")
 	fi
+	[[ -n "$week_result" ]] || week_result="[]"
 	[[ -n "$recent_result" ]] || recent_result="[]"
 	all_result=$(_get_model_usage "all" "$obs_recent" "true") || obs_rc=$?
 	if [[ "$obs_rc" -eq "$PROFILE_SOURCE_INCOMPLETE" ]]; then
@@ -1011,11 +1042,11 @@ _get_profile_model_usage_bundle() {
 		return 0
 	fi
 	[[ -n "$all_result" ]] || all_result="[]"
-	if enriched=$(_enrich_model_usage_bundle_with_harnesses "$recent_result" "$all_result") && [[ -n "$enriched" ]]; then
+	if enriched=$(_enrich_model_usage_bundle_with_harnesses "$week_result" "$recent_result" "$all_result") && [[ -n "$enriched" ]]; then
 		printf '%s\n' "$enriched"
 		return 0
 	fi
-	jq -cn --argjson recent "$recent_result" --argjson all "$all_result" '{status:"ok",recent:$recent,all:$all,harnesses:[]}'
+	jq -cn --argjson week "$week_result" --argjson recent "$recent_result" --argjson all "$all_result" '{status:"ok",week:$week,recent:$recent,all:$all,harnesses:[]}'
 	return 0
 }
 
@@ -1135,7 +1166,7 @@ _token_totals_from_opencode_db() {
 
 # --- Token totals: query observability DB ---
 # Usage: _token_totals_from_obs_db [period]
-#   period: "30d" (default) or "all" (no date filter)
+#   period: "7d", "30d" (default), or "all" (no date filter)
 # Returns: JSON string on stdout, or empty string if unavailable.
 _token_totals_from_obs_db() {
 	local period="${1:-30d}"
@@ -1146,7 +1177,9 @@ _token_totals_from_obs_db() {
 
 	local date_filter=""
 	if [[ "$period" != "all" ]]; then
-		date_filter="WHERE timestamp >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-30 days')"
+		local days
+		days=$(_profile_period_days "$period")
+		date_filter="WHERE timestamp >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-${days} days')"
 	fi
 
 	local sqlite_totals
@@ -1170,7 +1203,7 @@ _token_totals_from_obs_db() {
 
 # --- Token totals: legacy JSONL metrics fallback ---
 # Usage: _token_totals_from_jsonl [period]
-#   period: "30d" (default) or "all" (no date filter)
+#   period: "7d", "30d" (default), or "all" (no date filter)
 # Returns: JSON string on stdout, or empty string if unavailable.
 _token_totals_from_jsonl() {
 	local period="${1:-30d}"
@@ -1190,7 +1223,7 @@ _token_totals_from_jsonl() {
 		' "$METRICS_FILE" 2>/dev/null || { return 1; }
 	else
 		local cutoff
-		cutoff=$(date -v-30d +%Y-%m-%d 2>/dev/null || date -d '30 days ago' +%Y-%m-%d 2>/dev/null || echo "$PROFILE_EPOCH_DATE")
+		cutoff=$(_profile_jsonl_cutoff_date "$period")
 
 		jq -s --arg cutoff "$cutoff" '
 			[.[] | select(.recorded_at >= $cutoff)]

@@ -767,14 +767,16 @@ cmd_generate() {
 	month_json=$(_profile_period_json "$session_periods" "28d")
 	year_json=$(_profile_period_json "$session_periods" "year")
 
-	local model_usage_bundle model_json_30d model_json_all model_usage_status harnesses_json
+	local model_usage_bundle model_json_7d model_json_30d model_json_all model_usage_status harnesses_json
 	model_usage_bundle=$(_get_profile_model_usage_bundle)
 	model_usage_status=$(printf '%s' "$model_usage_bundle" | jq -r '.status // "ok"')
+	model_json_7d=$(printf '%s' "$model_usage_bundle" | jq -c '.week // []')
 	model_json_30d=$(printf '%s' "$model_usage_bundle" | jq -c '.recent // []')
 	model_json_all=$(printf '%s' "$model_usage_bundle" | jq -c '.all // []')
 	harnesses_json=$(printf '%s' "$model_usage_bundle" | jq -c '.harnesses // []')
 
-	local token_totals_30d token_totals_all
+	local token_totals_7d token_totals_30d token_totals_all
+	token_totals_7d=$(_token_totals_from_model_usage "$model_json_7d")
 	token_totals_30d=$(_token_totals_from_model_usage "$model_json_30d")
 	token_totals_all=$(_token_totals_from_model_usage "$model_json_all")
 
@@ -815,6 +817,7 @@ EOF
 	if [[ "$model_usage_status" == "$PROFILE_STATUS_INCOMPLETE" ]]; then
 		_render_preserved_model_usage_sections "${PROFILE_PREVIOUS_README:-}"
 	else
+		_render_model_usage_table "AI Model Usage (last 7 days)" "$model_json_7d" "$token_totals_7d"
 		_render_model_usage_table "AI Model Usage (last 30 days)" "$model_json_30d" "$token_totals_30d"
 		_render_model_usage_table "AI Model Usage (all time)" "$model_json_all" "$token_totals_all"
 		_render_harness_usage_table "$harnesses_json"

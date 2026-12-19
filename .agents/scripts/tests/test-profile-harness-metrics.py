@@ -501,16 +501,41 @@ class TestAllHarnessCollectors(unittest.TestCase):
 
         # Synthetic models must never appear in models list
         models_all = {row["model"]: row for row in payload["all"]}
+        models_week = {row["model"]: row for row in payload["week"]}
         self.assertNotIn("fake-model", models_all)
         self.assertNotIn("<synthetic>", models_all)
         self.assertIn("gemini-4-neon", models_all)
         self.assertEqual(models_all["gemini-4-neon"]["requests"], 3)
+        self.assertEqual(models_week["gemini-4-neon"]["requests"], 3)
+        self.assertNotIn("gpt-5.3-codex", models_week)
 
         # --exclude-opencode-v2 skips V2 rows cleanly (for opencode.db fallback path)
         no_v2 = collect_combined_usage(
             self.home, obs_rollup_db=None, cache_db=cache_db, now_utc=self.now, exclude_opencode_v2=True
         )
         self.assertNotIn("opencode-v2", {row["harness"] for row in no_v2["harnesses"]})
+
+    def test_combined_usage_separates_7d_30d_and_all_time_windows(self) -> None:
+        obs_rollup = self.home / ".aidevops/.agent-workspace/observability/profile-usage-rollup.db"
+        # self.now is 2026-12-10T12:00:00Z -> 7d cutoff is 2026-12-03T12, 30d cutoff is 2026-11-10T12.
+        _create_obs_rollup(
+            obs_rollup,
+            [
+                ("2026-12-03T12", "model-7d-edge", "s-7d", 2, 100, 20, 400, 0, 0.1, 2000.0, 0),
+                ("2026-12-03T11", "model-8d", "s-8d", 3, 150, 30, 600, 0, 0.2, 3000.0, 0),
+                ("2026-11-10T11", "model-31d", "s-31d", 4, 200, 40, 800, 0, 0.3, 4000.0, 0),
+            ],
+        )
+        cache_db = self.home / ".aidevops/.agent-workspace/observability/profile-harness-rollup.db"
+        payload = collect_combined_usage(self.home, obs_rollup_db=obs_rollup, cache_db=cache_db, now_utc=self.now)
+
+        week_models = {row["model"]: row["requests"] for row in payload["week"]}
+        recent_models = {row["model"]: row["requests"] for row in payload["recent"]}
+        all_models = {row["model"]: row["requests"] for row in payload["all"]}
+
+        self.assertEqual(week_models, {"model-7d-edge": 2})
+        self.assertEqual(recent_models, {"model-7d-edge": 2, "model-8d": 3})
+        self.assertEqual(all_models, {"model-7d-edge": 2, "model-8d": 3, "model-31d": 4})
 
     def test_cache_invalidates_on_file_growth_and_external_sessions_aggregate(self) -> None:
         self._seed_antigravity_and_agy()
