@@ -596,7 +596,11 @@ export async function setupAidevopsV2(ctx) {
       compactionLoopGuard.repairContext(event);
       compactionReplay.inject(event);
       const input = v1HookInput(event);
-      sessionModels.remember(event.sessionID, input.model.modelID);
+      const modelRef = input.model.providerID && input.model.modelID
+        && !input.model.modelID.startsWith(`${input.model.providerID}/`)
+        ? `${input.model.providerID}/${input.model.modelID}`
+        : input.model.modelID;
+      sessionModels.remember(event.sessionID, modelRef);
       const legacy = {
         system: systemStrings(event.system),
         messages: compactV2Reminders(event.system, event.messages),

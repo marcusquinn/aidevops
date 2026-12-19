@@ -61,6 +61,10 @@ import {
   rememberRoutingFeedback,
 } from "./observability-routing.mjs";
 import { normalizeProviderError } from "./provider-error-diagnostics.mjs";
+import {
+  attachRuntimeObservations, claimRuntimeEventId, errorTypeFrom,
+  retryObservation, safeErrorMessage, splitRouteModel,
+} from "./v2-provider-error.mjs";
 import { requestProvenance, runtimeProvenance } from "./observability-provenance.mjs";
 
 const HOME = homedir();
@@ -215,6 +219,7 @@ const sessionToolCounts = new Map();
  * @type {Set<string>}
  */
 const recordedMessages = new Set();
+const recordedRuntimeEvents = new Set();
 const partStreamSummaries = new PartStreamSummaryTracker();
 
 /**
@@ -331,8 +336,11 @@ export function recordRoutingDecision(sessionID, decision = {}) {
 
 function recordOpenCodeRuntimeEvent(event, eventType = event.type, additionalPayload = {}, context = {}) {
   const properties = event.properties || {};
+  const { eventId, duplicate } = claimRuntimeEventId(recordedRuntimeEvents, DB_PATH, properties);
+  if (duplicate) return;
   const info = properties.info || {};
   const part = properties.part || {};
+  const model = properties.model || {};
   const sessionId = firstTruthy([
     info.sessionID, part.sessionID, part.sessionId, properties.sessionID, properties.sessionId,
   ]);
@@ -341,28 +349,24 @@ function recordOpenCodeRuntimeEvent(event, eventType = event.type, additionalPay
   ], "runtime:opencode");
   const error = info.error || properties.error || part.error || part.state?.error;
   const providerError = normalizeProviderError(error);
-  const route = String(context.resolveSessionModel?.(sessionId) || "");
-  const routeSeparator = route.indexOf("/");
-  const routeProvider = routeSeparator > 0 ? route.slice(0, routeSeparator) : null;
-  const routeModel = routeSeparator > 0 ? route.slice(routeSeparator + 1) : route || null;
+  const errorType = firstTruthy([
+    errorTypeFrom(info.error), errorTypeFrom(properties.error),
+    errorTypeFrom(part.error), errorTypeFrom(part.state?.error),
+  ]);
+  const retryObs = retryObservation(properties, providerError, errorType);
+  const { routeProvider, routeModel } = splitRouteModel(context.resolveSessionModel?.(sessionId));
   const payload = {
-    error_type: firstTruthy([
-      info.error?.name, properties.error?.name, part.error?.name, part.state?.error?.name,
-    ]),
-    finish_reason: info.finish || part.finish || part.state?.status || null,
-    model_id: info.modelID || routeModel,
-    provider_id: info.providerID || routeProvider,
+    error_type: errorType,
+    finish_reason: firstTruthy([info.finish, properties.finish, part.finish, part.state?.status]),
+    model_id: firstTruthy([info.modelID, model.id, model.modelID, routeModel]),
+    provider_id: firstTruthy([info.providerID, model.providerID, routeProvider]),
     role: info.role || null,
     source: "opencode",
     ...additionalPayload,
   };
-  if (providerError) {
-    payload.observation = {
-      ...(additionalPayload.observation || {}),
-      provider_error: providerError,
-    };
-  }
+  attachRuntimeObservations(payload, additionalPayload, providerError, retryObs);
   const envelope = appendRuntimeEvent({
+    ...(eventId && { eventId }),
     eventType,
     subjectId,
     sessionId,
@@ -371,7 +375,7 @@ function recordOpenCodeRuntimeEvent(event, eventType = event.type, additionalPay
     rootEventId: properties.rootEventID,
     parentEventId: properties.parentEventID,
     payload,
-  });
+  }, { ignoreConflict: Boolean(eventId) });
   projectRuntimeEvent(envelope);
 }
 
@@ -406,20 +410,22 @@ function handleMessageUpdated(event, context = {}) {
 
   const routing = consumeRoutingDecision(msg, context.observedRouting);
   if (context.observedRouting) objectiveEvidence.inherit(msg.sessionID, routing.parentSessionID);
-  recordOpenCodeRuntimeEvent(event, "message.completed", {
-    ...partStreamSummaries.consume(msg),
-    ...completionDiagnostics(context.cachePrefix),
-    routing_tier: routing.tier || null,
-    routing_candidate_index: routing.candidateIndex,
-    routing_attempt: routing.attempt,
-    routing_reason: routing.reason || null,
-    routing_escalated: routing.escalated === 1,
-    routing_population: routing.population,
-    ab_experiment: routing.ab_experiment || null,
-    ab_arm: routing.ab_arm || null,
-    aidevops_version: aidevopsVersion || null,
-    pricing_version: PRICING_VERSION,
-  }, context);
+  if (!context.skipRuntimeEvent) {
+    recordOpenCodeRuntimeEvent(event, "message.completed", {
+      ...partStreamSummaries.consume(msg),
+      ...completionDiagnostics(context.cachePrefix),
+      routing_tier: routing.tier || null,
+      routing_candidate_index: routing.candidateIndex,
+      routing_attempt: routing.attempt,
+      routing_reason: routing.reason || null,
+      routing_escalated: routing.escalated === 1,
+      routing_population: routing.population,
+      ab_experiment: routing.ab_experiment || null,
+      ab_arm: routing.ab_arm || null,
+      aidevops_version: aidevopsVersion || null,
+      pricing_version: PRICING_VERSION,
+    }, context);
+  }
 
   // Prevent unbounded memory growth — prune old entries periodically
   if (recordedMessages.size > 10000) {
@@ -429,7 +435,7 @@ function handleMessageUpdated(event, context = {}) {
   const toolCallCount = sessionToolCounts.get(msg.sessionID)?.total ?? 0;
   const projectPath = msg.path?.root || msg.path?.cwd || null;
   const cost = calculateCost(msg.tokens, msg.modelID);
-  const errorType = msg.error?.name || null;
+  const errorType = errorTypeFrom(msg.error);
   rememberRoutingFeedback(msg, routing, cost, errorType, aidevopsVersion, PRICING_VERSION);
 
   // A deferred write must retain its observation time, not its retry time.
@@ -483,7 +489,7 @@ function requestInsertSql(msg, routing, { cost, toolCallCount, projectPath, erro
     ${durationMs},
     ${sqlEscape(msg.finish || null)},
     ${sqlEscape(errorType)},
-    ${sqlEscape(msg.error?.data?.message || null)},
+    ${sqlEscape(safeErrorMessage(msg.error))},
     ${toolCallCount},
     ${sqlEscape(projectPath)},
     ${sqlEscape(firstTruthy([msg.variant, routing.variant]))},

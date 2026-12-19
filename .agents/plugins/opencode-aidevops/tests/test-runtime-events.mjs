@@ -671,3 +671,117 @@ test("queued sqliteExec writes land on normal process exit (GH#39202)", {
     rmSync(tempDir, { force: true, recursive: true });
   }
 });
+
+test("OpenCode V2 observer records provider errors, retries, failed steps, and dedupes multi-location writes (GH#43348)", {
+  skip: !sqliteAvailable() && "sqlite3 is unavailable",
+}, () => {
+  const tempDir = mkdtempSync(join(tmpdir(), "aidevops-v2-obs-gh43348-"));
+  const dbPath = join(tempDir, "llm-requests.db");
+  const observabilityUrl = new URL("../observability.mjs", import.meta.url).href;
+  const v2EventsUrl = new URL("../v2-events.mjs", import.meta.url).href;
+  const driver = `
+    const observability = await import(${JSON.stringify(observabilityUrl)});
+    const { createV2Observer } = await import(${JSON.stringify(v2EventsUrl)});
+    if (!observability.initObservability({ runtimeVersion: "2.6.4", adapterId: "opencode-v2", aidevopsVersion: "3.39.446" })) process.exit(2);
+    const makeObserver = (resolve) => createV2Observer({
+      childLineage: () => undefined,
+      handleEvent: observability.handleEvent,
+      resolveSessionModel: resolve,
+    });
+    const observers = [
+      makeObserver(() => "anthropic/claude-opus-5-5"),
+      makeObserver(() => ""),
+      makeObserver(() => ""),
+    ];
+    const events = [
+      { id: "evt_exec_start", type: "session.execution.started", created: 1797700000000, data: { sessionID: "ses_v2_err" } },
+      {
+        id: "evt_step_start", type: "session.step.started", created: 1797700001000,
+        data: { sessionID: "ses_v2_err", assistantMessageID: "msg_v2_err", agent: "Build+",
+          model: { providerID: "anthropic", id: "claude-opus-5-5", variant: "high" } },
+      },
+      {
+        id: "evt_retry_sched", type: "session.retry.scheduled", created: 1797700002000,
+        data: {
+          sessionID: "ses_v2_err", assistantMessageID: "msg_v2_err", attempt: 1, at: 1797700902000,
+          error: { type: "provider.rate_limit", status: 429, message: "Too many requests", retryAfterMs: 900000 },
+        },
+      },
+      {
+        id: "evt_step_fail", type: "session.step.failed", created: 1797700902300,
+        data: {
+          sessionID: "ses_v2_err", assistantMessageID: "msg_v2_err",
+          error: {
+            type: "provider.auth", status: 401,
+            message: "invalid x-api-key Bearer test-token-value",
+            response: { body: JSON.stringify({ type: "error", request_id: "req_v2_safe_1", error: { message: "raw-body-secret" } }) },
+          },
+        },
+      },
+      {
+        id: "evt_exec_fail", type: "session.execution.failed", created: 1797700902400,
+        data: {
+          sessionID: "ses_v2_err",
+          error: { type: "provider.auth", status: 401, message: "invalid x-api-key" },
+        },
+      },
+    ];
+    for (const event of events) {
+      for (const observe of observers) observe(event);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    process.exit(0);
+  `;
+
+  try {
+    // Run the same event sequence in two independent processes to prove cross-process SQLite dedup too.
+    execFileSync(process.execPath, ["--input-type=module", "-e", driver], {
+      env: { ...process.env, AIDEVOPS_OBS_DB_OVERRIDE: dbPath },
+      stdio: "pipe",
+      timeout: 15000,
+    });
+    execFileSync(process.execPath, ["--input-type=module", "-e", driver], {
+      env: { ...process.env, AIDEVOPS_OBS_DB_OVERRIDE: dbPath },
+      stdio: "pipe",
+      timeout: 15000,
+    });
+    const query = `
+      SELECT
+        (SELECT COUNT(*) FROM runtime_events WHERE event_type = 'session.execution.started'),
+        (SELECT COUNT(*) FROM runtime_events WHERE event_type = 'session.retry.scheduled'),
+        (SELECT COUNT(*) FROM runtime_events WHERE event_type = 'session.step.failed'),
+        (SELECT COUNT(*) FROM runtime_events WHERE event_type = 'session.execution.failed'),
+        (SELECT json_extract(payload_json, '$.observation.retry.attempt') || ':' ||
+                json_extract(payload_json, '$.observation.retry.delay_ms') || ':' ||
+                json_extract(payload_json, '$.observation.retry.status_code') || ':' ||
+                json_extract(payload_json, '$.provider_id')
+           FROM runtime_events WHERE event_type = 'session.retry.scheduled'),
+        (SELECT json_extract(payload_json, '$.error_type') || ':' ||
+                json_extract(payload_json, '$.provider_id') || ':' ||
+                json_extract(payload_json, '$.model_id') || ':' ||
+                json_extract(payload_json, '$.observation.provider_error.status_code') || ':' ||
+                json_extract(payload_json, '$.observation.provider_error.request_id')
+           FROM runtime_events WHERE event_type = 'session.step.failed'),
+        (SELECT payload_json NOT LIKE '%raw-body-secret%' AND payload_json NOT LIKE '%test-token-value%'
+           FROM runtime_events WHERE event_type = 'session.step.failed'),
+        (SELECT COUNT(*) || ':' || finish_reason || ':' || error_type || ':' || provider_id || ':' || model_id || ':' ||
+                (error_message NOT LIKE '%test-token-value%' AND error_message LIKE 'invalid x-api-key%')
+           FROM llm_requests WHERE session_id = 'ses_v2_err'),
+        (SELECT request_count || ':' || total_errors FROM session_summaries WHERE session_id = 'ses_v2_err');
+    `;
+    let row = "";
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      try {
+        row = execFileSync("sqlite3", ["-cmd", ".timeout 10000", dbPath, query], { encoding: "utf8" }).trim();
+      } catch { row = ""; }
+      if (row.startsWith("1|1|1|1|")) break;
+      execFileSync("sleep", ["0.1"]);
+    }
+    assert.equal(
+      row,
+      "1|1|1|1|1:900000:429:anthropic|provider.auth:anthropic:claude-opus-5-5:401:req_v2_safe_1|1|1:error:provider.auth:anthropic:claude-opus-5-5:1|1:1",
+    );
+  } finally {
+    rmSync(tempDir, { force: true, recursive: true });
+  }
+});
