@@ -12,8 +12,9 @@ from _agy_consultant_io import CANONICAL_TIERS
 
 _GEMINI_PREFERENCES: dict[str, tuple[str, ...]] = {
     "simple": (
-        "gemini-helium-medium",
+        "gemini-helium-xhigh",
         "gemini-helium-high",
+        "gemini-helium-medium",
         "gemini-4-hydrogen-medium",
         "gemini-4-hydrogen-low",
         "gemini-4-carbon-low",
@@ -21,11 +22,11 @@ _GEMINI_PREFERENCES: dict[str, tuple[str, ...]] = {
         "gemini-3-flash-low",
     ),
     "standard": (
-        "gemini-4-carbon-high",
-        "gemini-helium-high",
-        "gemini-4-carbon-medium",
-        "gemini-helium-medium",
         "gemini-4-neon-medium",
+        "gemini-4-carbon-high",
+        "gemini-4-neon-high",
+        "gemini-4-carbon-medium",
+        "gemini-helium-xhigh",
         "gemini-4-hydrogen-high",
         "gemini-pro-orchestrator",
     ),
@@ -38,8 +39,8 @@ _GEMINI_PREFERENCES: dict[str, tuple[str, ...]] = {
 }
 
 _GEMINI_HEURISTICS: dict[str, tuple[str, ...]] = {
-    "simple": ("helium", "hydrogen", "flash", "-low"),
-    "standard": ("carbon", "helium", "-medium", "orchestrator"),
+    "simple": ("helium-xhigh", "helium", "hydrogen", "flash", "-low"),
+    "standard": ("neon-medium", "carbon", "neon", "-medium", "orchestrator"),
     "thinking": ("neon-xhigh", "neon-high", "neon", "-xhigh", "-high"),
 }
 
