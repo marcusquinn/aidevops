@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.450] - 2026-12-19
+
+### Added
+
+- add AI Model Usage (last 7 days) table above last 30 days (#43365)
+
 ## [3.39.449] - 2026-12-19
 
 ### Fixed
