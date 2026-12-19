@@ -16,7 +16,7 @@ import subprocess
 
 from worktree_archive_git import git
 
-SPARSE_CONFIG_KEYS = frozenset({"core.sparsecheckout", "core.sparsecheckoutcone"})
+SPARSE_CONFIG_KEYS = frozenset({"core.sparsecheckout", "core.sparsecheckoutcone", "index.sparse"})
 SPARSE_FIELD = "sparse_checkout"
 
 
