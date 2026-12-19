@@ -39,16 +39,26 @@ model: simple
 
 Only `simple`, `standard`, and `thinking` are valid authored tiers. Concrete models and provider reasoning levels are resolved from the active routing table at execution time.
 
-OpenCode's unpinned `agent.compaction` follows the first `simple` candidate
-that has credentials (stored auth, env key or provider options) and at least
-the managed 240K compaction input budget. Luna compacts by default; without
-OpenAI credentials it is skipped and Haiku 5.5 (1M context) compacts; with no usable candidate,
-compaction stays on OpenCode's parent model. An explicit compaction model or
-variant is preserved, except in headless workers: their scoped auth holds only
+OpenCode's unpinned `agent.compaction` follows optional `settings.compaction_model`
+in `~/.aidevops/agents/custom/configs/model-routing-table.json` (GH#43313, e.g.
+`{"settings": {"compaction_model": "anthropic/claude-haiku-5-5"}}`) ahead of
+`tiers.simple.models`, selecting the first candidate that has credentials
+(stored auth, env key or provider options), passes local-provider residency and
+availability checks, and has at least the managed 240K compaction input budget.
+This lets interactive sessions prefer a compaction model without editing
+`~/.config/opencode/opencode.json` (blocked by `secret-read-guard`) or
+reordering `tiers.simple.models` for simple-tier tasks. When unset, Luna
+compacts by default; without OpenAI credentials it is skipped and Haiku 5.5 (1M
+context) compacts; with no usable candidate, compaction stays on OpenCode's
+parent model. An explicit compaction model or variant in `opencode.json` still
+takes precedence, except in headless workers: their scoped auth holds only
 the selected provider, so a pin on another provider is dropped with one warning
-and routed as above (GH#40693). Haiku 5.5 compactions with a prompt above 100K tokens are
-billed at its higher context tier (5x: $0.50 in, $2.50 out, $0.05 cache read;
-GH#39952), and observability cost estimates apply that tier.
+and routed as above (GH#40693). `applyCompactionRouting` applies to OpenCode V1
+(`config-hook.mjs`); OpenCode V2 currently compacts natively on the session
+model while sharing `settings.compaction_reasoning` via `v2-resilience.mjs`.
+Haiku 5.5 compactions with a prompt above 100K tokens are billed at its higher
+context tier (5x: $0.50 in, $2.50 out, $0.05 cache read; GH#39952), and
+observability cost estimates apply that tier.
 
 A provider whose OAuth pool has no account left to serve it (every account
 usage-limited) is skipped like an uncredentialed one. The pool cooldown
@@ -142,7 +152,7 @@ is always denied because secrets must flow through secret tooling, not prompts.
 - **Named-model review (GH#40771)**: A user-named catalogued model (for example `anthropic/claude-fable-5-2`) runs a bounded, tool-free child via the OpenCode `named-model-review` profile; it is neither a tier nor a fallback. The optional `named_model_pins.allowed` array in the routing table restricts which `provider/model` ids a parent may pin (absent = catalogue-wide); the same auth, `chatgpt_oauth_restrictions`, local-only and rate-limit checks as tier routing apply, and failure is `Named model route unavailable: <reason>` with no substitute. A parent's reasoning effort (for example xhigh) never raises a child's effort on another model; only the identical model is clamped. Envelope, metadata and the headless attachment fallback: `reference/agent-routing.md` "Named-model review".
 - **OpenAI pro caveat**: `openai/gpt-5.6-sol-pro` passed a live OpenCode ChatGPT OAuth smoke test on 2026-07-10, but OpenAI publishes neither an API price nor comparative Sol Pro benchmarks. It remains excluded from automatic workers pending repository-specific completion-rate evidence. Historical `gpt-5.5-pro` and older `*-pro`/`o3-pro` IDs remain excluded.
 - **Provider order history**: The Anthropic-first order from 2026-11-04 was superseded for simple on 2026-11-10 (t18954) and for standard and thinking on 2026-12-12 (GH#42738).
-- **Compaction**: `applyCompactionRouting` uses the first credentialed simple-tier candidate whose input limit fits. Without OpenAI credentials it skips Luna and selects Haiku 5.5. The model is fixed at config time: the GH#36698 entitlement failover covers subagents and headless workers, not a Luna rejection during compaction (t18957).
+- **Compaction**: `applyCompactionRouting` tries optional `settings.compaction_model` (from `custom/configs/model-routing-table.json`, GH#43313) first, then the first credentialed simple-tier candidate whose input limit fits. Without OpenAI credentials it skips Luna and selects Haiku 5.5. The model is fixed at config time: the GH#36698 entitlement failover covers subagents and headless workers, not a Luna rejection during compaction (t18957).
 - **GLM-5.2 removal and DeepSeek fallback (2026-11-04)**:
   - `zai-coding-plan/glm-5.2` (added in GH#27045) left the shipped `standard` tier. The current OpenCode `zai-coding-plan` catalogue no longer lists it.
   - `opencode-go/deepseek-v4.1-flash` is the last `standard` candidate. Its catalogue entry lists $0.15/$0.003/$0.60 per 1M input/cached/output tokens, 1M context, tool calls, and only `low`/`high`/`max` variants, so it routes at `high`, the lowest variant at or above the medium floor.

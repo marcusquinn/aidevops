@@ -472,6 +472,122 @@ test("compaction without OpenAI credentials falls back to catalog Haiku 5.5, the
   assert.equal(disabled.agent.compaction.model, "anthropic/claude-haiku-5-5");
 });
 
+test("GH#43313: settings.compaction_model prefers a compaction-only model while preserving safety checks", () => {
+  const root = mkdtempSync(join(tmpdir(), "aidevops-compaction-model-"));
+  const framework = join(root, "framework.json");
+  const custom = join(root, "custom.json");
+  const clear = join(root, "clear.json");
+  try {
+    writeFileSync(framework, JSON.stringify({
+      tiers: { simple: { models: ["openai/gpt-6-luna", "anthropic/claude-haiku-5-5"] } },
+      settings: { compaction_reasoning: "high" },
+    }));
+    writeFileSync(custom, JSON.stringify({
+      settings: { compaction_model: "anthropic/claude-haiku-5-5" },
+    }));
+    writeFileSync(clear, JSON.stringify({
+      settings: { compaction_model: null },
+    }));
+
+    const baseRouting = loadModelRouting([framework]);
+    assert.equal(baseRouting.compactionModel, "");
+
+    const overridden = loadModelRouting([custom, framework]);
+    assert.equal(overridden.compactionModel, "anthropic/claude-haiku-5-5");
+    assert.deepEqual(overridden.tiers.simple.models, ["openai/gpt-6-luna", "anthropic/claude-haiku-5-5"]);
+
+    // Inherited when an unrelated overlay omits compaction_model, cleared when set to null/"".
+    assert.equal(mergeModelRouting(overridden, { settings: { compaction_reasoning: "medium" } }).compactionModel, "anthropic/claude-haiku-5-5");
+    assert.equal(loadModelRouting([clear, custom, framework]).compactionModel, "");
+    assert.equal(mergeModelRouting(overridden, { settings: { compaction_model: "not-a-model" } }).compactionModel, "");
+
+    const makeConfig = () => ({ provider: { openai: { models: { "gpt-6-luna": { limit: { input: 260000 } } } } } });
+    const bothCreds = (cfg) => createCompactionCredentialCheck(cfg, {
+      env: {},
+      authProviders: new Set(["openai", "anthropic"]),
+      localProviders: [],
+    });
+
+    // Unset: behaviour unchanged (Luna first when credentialed).
+    const defaultCfg = makeConfig();
+    assert.equal(applyCompactionRouting(defaultCfg, baseRouting, { rateLimited: noLimits, hasCredentials: bothCreds(defaultCfg) }), true);
+    assert.equal(defaultCfg.agent.compaction.model, "openai/gpt-6-luna");
+
+    // Set: Haiku wins ahead of credentialed Luna without changing tiers.simple.models.
+    const haikuCfg = makeConfig();
+    assert.equal(applyCompactionRouting(haikuCfg, overridden, { rateLimited: noLimits, hasCredentials: bothCreds(haikuCfg) }), true);
+    assert.deepEqual(haikuCfg.agent.compaction, { model: "anthropic/claude-haiku-5-5", variant: "high" });
+
+    // Explicit opencode.json pin still wins over settings.compaction_model.
+    const pinnedCfg = { ...makeConfig(), agent: { compaction: { model: "openai/gpt-6-luna" } } };
+    assert.equal(applyCompactionRouting(pinnedCfg, overridden, {
+      rateLimited: noLimits,
+      hasCredentials: bothCreds(pinnedCfg),
+      workerSandbox: false,
+    }), false);
+    assert.equal(pinnedCfg.agent.compaction.model, "openai/gpt-6-luna");
+
+    // Safety checks still apply: missing Anthropic credentials fall back to credentialed Luna.
+    const openAIOnlyCfg = makeConfig();
+    const openAIOnly = createCompactionCredentialCheck(openAIOnlyCfg, {
+      env: {},
+      authProviders: new Set(["openai"]),
+      localProviders: [],
+    });
+    assert.equal(applyCompactionRouting(openAIOnlyCfg, overridden, { rateLimited: noLimits, hasCredentials: openAIOnly }), true);
+    assert.equal(openAIOnlyCfg.agent.compaction.model, "openai/gpt-6-luna");
+
+    // Local-only residency still blocks a cloud settings.compaction_model override.
+    const localCfg = {
+      model: "ollama/llama3",
+      provider: {
+        ollama: { models: { llama3: { limit: { input: 260000 } } } },
+        openai: { models: { "gpt-6-luna": { limit: { input: 260000 } } } },
+      },
+    };
+    const localRouting = mergeModelRouting(overridden, {
+      tiers: { simple: { models: ["ollama/llama3", "openai/gpt-6-luna"] } },
+    });
+    assert.equal(applyCompactionRouting(localCfg, localRouting, {
+      policy: { bound: true, localProviders: ["ollama"] },
+      localProviders: ["ollama"],
+      rateLimited: noLimits,
+      hasCredentials: credentialed,
+    }), true);
+    assert.equal(localCfg.agent.compaction.model, "ollama/llama3");
+
+    // Availability / rate-limit / input-limit checks still skip an unusable override.
+    const unavailableCfg = makeConfig();
+    assert.equal(applyCompactionRouting(unavailableCfg, overridden, {
+      rateLimited: noLimits,
+      hasCredentials: bothCreds(unavailableCfg),
+      isUnavailable: (model) => model === "anthropic/claude-haiku-5-5",
+    }), true);
+    assert.equal(unavailableCfg.agent.compaction.model, "openai/gpt-6-luna");
+
+    const rateLimitedCfg = makeConfig();
+    assert.equal(applyCompactionRouting(rateLimitedCfg, overridden, {
+      rateLimited: () => ({ anthropic: Date.now() + 60_000 }),
+      hasCredentials: bothCreds(rateLimitedCfg),
+    }), true);
+    assert.equal(rateLimitedCfg.agent.compaction.model, "openai/gpt-6-luna");
+
+    // Live reroute off settings.compaction_model falls back to Luna on rejection.
+    const rerouteCfg = makeConfig();
+    assert.equal(applyCompactionRouting(rerouteCfg, overridden, {
+      rateLimited: noLimits,
+      hasCredentials: bothCreds(rerouteCfg),
+      isUnavailable: () => false,
+    }), true);
+    assert.equal(rerouteCfg.agent.compaction.model, "anthropic/claude-haiku-5-5");
+    assert.ok(rerouteCompactionAfterRejection("anthropic/claude-haiku-5-5") >= 1);
+    assert.equal(rerouteCfg.agent.compaction.model, "openai/gpt-6-luna");
+    assert.equal(haikuCfg.agent.compaction.model, "openai/gpt-6-luna");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("compaction credential check trusts local providers and credential options", () => {
   const config = { provider: { custom: { options: { baseURL: "http://localhost:1/v1" } }, bare: {} } };
   const check = createCompactionCredentialCheck(config, { env: {}, authProviders: new Set(), localProviders: ["ollama"] });

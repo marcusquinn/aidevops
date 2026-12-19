@@ -8,7 +8,7 @@ import { DEFAULT_COMPACTION_TARGET } from "./context-budget-policy.mjs";
 import { activeLocalOnlyPolicy, configuredLocalProviders, isLocalProvider } from "./local-only-policy.mjs";
 import { CLAUDE_MODEL_LIMITS } from "./model-limits.mjs";
 import { routingCandidates, routingModelIdentity } from "./model-routing.mjs";
-import { compactionReasoning } from "./model-routing-variant.mjs";
+import { compactionModel, compactionReasoning } from "./model-routing-variant.mjs";
 import { isHeadlessWorkerSandbox, releaseUncredentialedWorkerPin } from "./compaction-worker-pin.mjs";
 import { isModelUnavailablePersisted, openAIAuthSignature } from "./model-unavailability.mjs";
 import { readCurrentOpenAIAuth } from "./oauth-pool.mjs";
@@ -105,7 +105,8 @@ function allowedCompactionProvider(config, policy, localProviders) {
 }
 
 /**
- * Route unpinned OpenCode compaction summaries to the first simple-tier
+ * Route unpinned OpenCode compaction summaries to `settings.compaction_model`
+ * (when set in the routing table, GH#43313) or the first simple-tier
  * candidate that has usable credentials, can accept the full managed
  * compaction input, and is allowed by local-provider residency. Unusable
  * candidates are skipped (no OpenAI credentials, or every pooled OpenAI
@@ -143,7 +144,7 @@ export function applyCompactionRouting(config, routing, {
     // credential until its recorded reset passes.
     exhausted: createRateLimitCheck(rateLimited),
   });
-  const model = routingCandidates(routing, "simple").find(usable);
+  const model = compactionCandidates(routing).find(usable);
   if (!model) return false;
   compaction.model = model;
   // Informational: OpenCode ignores it for compaction; chat.params applies it.
@@ -155,6 +156,12 @@ export function applyCompactionRouting(config, routing, {
     apply: applyCompactionRouting,
   });
   return true;
+}
+
+function compactionCandidates(routing) {
+  const preferred = compactionModel(routing?.compactionModel);
+  const simple = routingCandidates(routing, "simple");
+  return preferred ? [preferred, ...simple.filter((candidate) => candidate !== preferred)] : simple;
 }
 
 // t18957: isUnavailable skips a definite entitlement rejection for the current auth.
