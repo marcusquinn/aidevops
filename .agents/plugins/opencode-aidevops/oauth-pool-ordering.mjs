@@ -123,16 +123,18 @@ export function compareByReset(a, b, now = Date.now()) {
   const kb = seatOrderingKey(b, now);
   if (ka.group !== kb.group) return ka.group - kb.group;
   if (ka.group === 1) return 0;
-  const paceDiff = Math.round((kb.pace - ka.pace) * 10000);
+  const paceDiff = Math.round(kb.pace * 10000) - Math.round(ka.pace * 10000);
   return paceDiff !== 0 ? paceDiff : ka.reset - kb.reset;
 }
 
 /** Human-readable usage summary for `model-accounts-pool list`. */
 export function describeUsage(account, now = Date.now()) {
   const reset = weeklyReset(account);
+  const observed = toMs(account?.usageObservedAt);
+  const stale = observed > 0 && now - observed > USAGE_MAX_AGE_MS;
   const fiveH = fiveHourState(account, now);
   const fiveHSuffix = fiveH.active ? ` (5h: ${fiveH.pct}% left)` : "";
-  if (!reset) return fiveH.active ? `5h: ${fiveH.pct}% left` : "unknown";
+  if (!reset || stale) return fiveH.active ? `5h: ${fiveH.pct}% left` : "unknown";
   if (reset <= now) return `reset (ready to refresh)${fiveHSuffix}`;
   const hours = Math.round((reset - now) / 3600000);
   const when = hours >= 48 ? `${Math.round(hours / 24)}d` : `${hours}h`;

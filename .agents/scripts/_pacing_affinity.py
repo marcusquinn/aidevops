@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from itertools import islice
 import os
 from pathlib import Path
+import re
 import sqlite3
 from typing import Any
 
@@ -37,7 +38,9 @@ NON_INTERACTIVE_TITLE_PREFIXES = (
     "merge pass",
     "routine:",
     "auto-dispatch",
+    "enrichment analysis:",
 )
+_MODEL_FIELD_RE = re.compile(r'"model(?:_id)?"\s*:\s*"([^"]+)"')
 
 _SQL_V2_BY_TYPE = """
 SELECT COALESCE(json_extract(m.data, '$.model.providerID'), json_extract(m.data, '$.providerID')),
@@ -144,12 +147,13 @@ def _tally_agy_transcript(path: Path, counts: Counter[str]) -> None:
     try:
         with path.open("r", encoding="utf-8", errors="ignore") as fh:
             for raw_line in islice(fh, 400):
-                if '"model"' not in raw_line and '"model_id"' not in raw_line:
+                match = _MODEL_FIELD_RE.search(raw_line)
+                if not match:
                     continue
-                low = raw_line.lower()
-                if "claude-" in low or "gpt-" in low:
+                model_val = match.group(1).lower()
+                if model_val.startswith(("claude-", "gpt-")) or "/claude-" in model_val or "/gpt-" in model_val:
                     counts["agy-3p"] += 1
-                elif "gemini-" in low:
+                elif "gemini" in model_val:
                     counts["agy-gemini"] += 1
     except OSError:
         return
