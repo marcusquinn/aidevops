@@ -14,7 +14,7 @@ The plugin creates `~/.aidevops/.agent-workspace/observability/llm-requests.db` 
 - `session_summaries` — aggregate totals keyed by session_id
 - `runtime_events` — append-only versioned evidence with event, correlation, causation, subject, session, worker, root and parent IDs
 
-`.agents/scripts/observability-helper.sh efficiency [--days 1..30] [--learning]` is local, read-only and model-free (default: one day).
+`.agents/scripts/observability-helper.sh efficiency [--days 1..30] [--learning] [--cache]` is local, read-only and model-free (default: one day).
 It counts one request per session/message pair, separates replayed rows and retains unidentified requests.
 V2 ignores other locations and projects keyed lifecycle, completion and tool evidence instead of empty stream fragments.
 Historical ledgers, summaries and mirrors are not rewritten.
@@ -30,6 +30,12 @@ Evidence IDs are local `source_hash` prefixes. Check skipped records and truncat
 Segment routing feedback by `aidevops_version`. `routing_attempt` increments on retries or capability escalation, not ordinary turns.
 Requested, routing-resolved and host-observed model/effort remain distinct. Provider-confirmed effort is null unless supplied.
 `pricing_quality` (`exact_model`, `fallback`, `unknown`) describes local estimates, not confirmed billing.
+
+### OpenAI prompt cache
+
+`--cache` reports the share of OpenCode 2 OpenAI input tokens read from cache, not just requests with a hit.
+Use the [large-input breakdowns](context-efficiency.md#openai-cache-diagnostics) to check for recurring partial misses.
+Set `AIDEVOPS_CACHE_STABILITY_LOG=0` in the host environment to disable prefix comparisons.
 
 ### Runtime-event contract
 

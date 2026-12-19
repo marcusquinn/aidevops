@@ -12,6 +12,7 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from harness_cache import openai_cache
 from harness_learning import learning
 
 
@@ -56,7 +57,7 @@ def events(db, since):
             reads.add(session)
     result = Counter(next(iter(items)) if len(items) == 1 else "mixed" for items in modes.values())
     result["staged_with_read"] = sum(modes.get(s) == {"staged"} for s in reads)
-    outcomes = Counter()
+    outcomes: Counter[str] = Counter()
     for decision in decisions.values():
         status = decision.get("contribution_outcome")
         outcomes[status if status in ("accepted_unchanged", "accepted_repaired", "rejected", "reused") else "unknown"] += 1
@@ -73,7 +74,7 @@ def ledger(db, since):
         FROM llm_requests WHERE timestamp >= ? ORDER BY timestamp
     """, (since,))
     seen, children = set(), set()
-    totals = defaultdict(Counter)
+    totals: defaultdict[str, Counter[str]] = defaultdict(Counter)
     for session, message, adapter, parent, prompt, generated, cached in rows:
         runtime = next((v for v in ("opencode-v2", "opencode-v1") if (adapter or "").startswith(v)), "other")
         total = totals[runtime]
@@ -108,6 +109,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--days", type=int, default=1)
     parser.add_argument("--learning", action="store_true", help="include retained local miner evidence")
+    parser.add_argument("--cache", action="store_true", help="include OpenCode 2 OpenAI prefix and cache usage")
     args = parser.parse_args()
     if not 1 <= args.days <= 30:
         parser.error("--days must be 1 to 30")
@@ -120,6 +122,8 @@ def main():
     result = {"since": since, "usage": read_database(path, ledger, since),
               "active_session_events": read_database(path, events, since),
               "local_memory_snapshot": read_database(memory_root / "memory.db", memory)}
+    if args.cache:
+        result["openai_cache"] = read_database(path, openai_cache, since)
     if args.learning:
         miner = Path(os.environ.get("SESSION_MINER_MINER_DIR") or root / "session-miner")
         result["retained_signals"] = learning(miner, int(start.timestamp() * 1000))

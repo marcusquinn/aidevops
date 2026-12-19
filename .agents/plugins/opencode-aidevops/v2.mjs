@@ -23,6 +23,7 @@ import {
   selectRuntimePoolAccount,
 } from "./oauth-pool.mjs";
 import { createV2Observer, isWorkerRecoveryRead, startEventLoop } from "./v2-events.mjs";
+import { createOpenAICacheMonitor } from "./openai-cache-stability.mjs";
 export { createV2CompletionNormalizer, startEventLoop } from "./v2-events.mjs";
 import {
   disposeObservability,
@@ -625,9 +626,11 @@ export async function setupAidevopsV2(ctx) {
       replaceSystemParts(event, legacy.system);
       event.messages = legacy.messages;
     };
+    const cacheMonitor = createOpenAICacheMonitor();
     await register(registrations, ctx.session.hook("context", async (event) => {
       await transformContext(event, { includeSteering: true });
       applyV2ReasoningOutputBudget(event, reasoningOutputBudget, catalogSnapshot);
+      cacheMonitor.capture(event);
     }));
     await register(registrations, ctx.session.hook("compaction", async (event) => {
       await transformContext(event, { includeSteering: false, compaction: true });
@@ -650,8 +653,14 @@ export async function setupAidevopsV2(ctx) {
       assertLocalOnlyEgress(localOnlyPolicy, event, "http", logLocalOnly);
       await providerAuth.httpRequest(event);
       assertLocalOnlyEgress(localOnlyPolicy, event, "http", logLocalOnly);
+      cacheMonitor.route(event);
     }));
     await register(registrations, ctx.session.hook("http.response", providerAuth.httpResponse));
+    // Older V2 hosts do not expose WebSocket handshakes. Context evidence
+    // still works there; absent affinity is unknown rather than unchanged.
+    try {
+      await register(registrations, ctx.session.hook("experimental.ws.handshake", cacheMonitor.route));
+    } catch { /* optional on older hosts */ }
     // GH#37667: after account rotation, move a child whose provider OAuth pool
     // is exhausted to the next same-tier model; the switch applies to the next
     // retry attempt of the same Task run.
@@ -666,7 +675,7 @@ export async function setupAidevopsV2(ctx) {
     }));
 
     const observe = createV2Observer({
-      childLineage: createChildLineage(modelRouting), handleEvent,
+      childLineage: createChildLineage(modelRouting), handleEvent, cacheMonitor,
       resolveSessionModel: (sessionID) => sessionModels.resolve(sessionID),
     });
     const providerErrorHandler = createProviderErrorHandler({ client, isHeadless,

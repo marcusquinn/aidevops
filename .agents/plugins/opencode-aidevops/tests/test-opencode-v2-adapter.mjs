@@ -444,6 +444,7 @@ for (const budgetEnabled of [false, true]) test(`V2 setup registers SDK lifecycl
     "session:compaction",
     "session:http.request",
     "session:http.response",
+    "session:experimental.ws.handshake",
     "session:retry",
     "permission:evaluate",
   ]);

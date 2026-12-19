@@ -131,6 +131,46 @@ when their trigger applies; never remove them merely to meet a token target.
   Do not discard failure diagnostics or blindly summarise source files. Read
   targeted ranges and load retained evidence when needed.
 
+## OpenAI cache diagnostics
+
+```bash
+~/.aidevops/agents/scripts/observability-helper.sh efficiency --days 1 --cache | jq '.openai_cache'
+```
+
+The [local report](observability.md#openai-prompt-cache) counts OpenCode 2
+requests once per session/message pair. `hit_pct` divides cache reads by all
+input tokens (reads + writes + fresh input). `any_hit` counts requests with
+any reuse: even 18,304 cached tokens in a 200K prompt count as one hit.
+
+`large_by` describes requests with at least 50,000 fresh input tokens.
+Each breakdown covers the same requests; don't add across breakdowns.
+
+- `read_tokens` shows the five cache-read sizes accounting for the most
+  fresh input, including zero. Look for repeated sizes, not a fixed boundary.
+- `context` compares successive primary contexts for a session and model.
+  `tools`, `system`, `variant`, `history` and `shrink` flag the first
+  difference. `append` means existing messages were unchanged and more were
+  added. `unchanged` means no difference was observed. `baseline` has no
+  preceding snapshot. A large new tool result alone can cause a large input.
+- `affinity`, `host_affinity` and `account` compare `session-id`,
+  `x-session-affinity` and `chatgpt-account-id` headers respectively. `absent`
+  means missing on both calls; `unknown` means insufficient evidence.
+- `timing` separates the first request after observed compaction from other
+  requests completed less than 60 seconds apart or further apart.
+
+Inspect history changes before tuning compaction. If rapid misses recur
+despite append-only growth, check routing. The plugin observes its transformed
+context and headers on HTTP or supported WebSocket handshakes, not the
+provider's final cache key, encoded bytes or eviction decisions.
+
+The report joins `message.completed` to `llm_requests` by session and message.
+`observation.cache_prefix` stores categories, timing and, for a history change,
+the first differing zero-based index, previous message count and role. The
+monitor persists no prompt text, digests, header values or credentials. It
+keeps fingerprints in memory for up to 64 sessions per location and skips
+contexts above 2,048 messages or a 2 MiB comparison budget. Older, skipped,
+disabled or expired observations are unknown, not evidence of stability.
+
 ## Worker and continuation boundaries
 
 The default worker seed keeps the full unattended contract. To trial selective

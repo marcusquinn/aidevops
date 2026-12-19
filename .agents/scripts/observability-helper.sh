@@ -628,7 +628,7 @@ cmd_help() {
 Observability Helper — LLM request and runtime-event evidence
 Usage: observability-helper.sh [command] [options]
 Commands: ingest | record (--model X) | rate-limits | cache-health | runtime-events [limit]
-          efficiency [--days 1..30] [--learning] (read-only usage, recovery and feedback coverage)
+          efficiency [--days 1..30] [--learning] [--cache] (usage, recovery, feedback and OpenAI cache evidence)
           rule-violations [limit] (rank rules alongside prompt-hook-candidates.conf)
           storage [--json] | retention [--dry-run|--apply] [--before ISO] [--max-rows N]
           retention-maintenance [--dry-run|--apply] [--max-partitions N] [--max-duration-seconds N] | help
