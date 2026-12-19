@@ -10,6 +10,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.447] - 2026-12-19
+
+### Added
+
+- first-class agy routing, dual-window OAuth pacing, Helium simple tier, and budget-paced scheduler (#43354)
+
+### Changed
+
+- Tests: verify named archive refusals and cleanup holds (GH#43349) (#43353)
+
+### Fixed
+
+- diagnose missing-.gitignore untracked payload limit (GH#43350) (#43351)
+
 ## [3.39.446] - 2026-12-19
 
 ### Added
