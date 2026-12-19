@@ -418,7 +418,7 @@ if [[ "\$1" == "issue" && "\$2" == "list" ]]; then
     exit 0
 fi
 if [[ "\$1" == "api" ]]; then
-    echo '[[{"id":1,"created_at":"2026-12-03T02:10:00Z","author_association":"OWNER","user":{"login":"testrunner"},"body":"<!-- aidevops-interactive-claim/v1 --> host (transition=acquire session=s acquired_at=2026-12-03T02:10:00Z lease_until=$(date -u -d "+2 hours" +%Y-%m-%dT%H:%M:%SZ))"}]]'
+    echo '[[{"id":1,"created_at":"2026-12-03T02:10:00Z","author_association":"OWNER","user":{"login":"testrunner"},"body":"<!-- aidevops-interactive-claim/v1 --> host (transition=acquire session=s acquired_at=2026-12-03T02:10:00Z lease_until=2026-12-03T08:00:00Z)"},{"id":2,"created_at":"2026-12-03T03:00:00Z","user":{"login":"testrunner"},"body":"Do not emit CLAIM_RELEASED or transition=release yet."}]]'
     exit 0
 fi
 if [[ "\$1" == "issue" && "\$2" == "edit" ]]; then
@@ -428,7 +428,8 @@ fi
 exit 1
 STUB
 rm -f "$GH_EDIT_ARGS_FILE"
-_normalize_unassign_stampless_interactive "testrunner" "$REPOS_JSON" "$(date +%s)" "86400"
+lease_now_epoch=1796277600 # 2026-12-03T06:00:00Z
+_normalize_unassign_stampless_interactive "testrunner" "$REPOS_JSON" "$lease_now_epoch" "86400"
 if [[ ! -f "$GH_EDIT_ARGS_FILE" ]]; then
 	print_result "GH#43338: stampless release skips unexpired interactive lease" 0
 else
@@ -442,7 +443,7 @@ if [[ "\$1" == "issue" && "\$2" == "list" ]]; then
     exit 0
 fi
 if [[ "\$1" == "api" ]]; then
-    echo '[[{"id":1,"created_at":"2026-12-03T02:10:00Z","author_association":"OWNER","user":{"login":"testrunner"},"body":"<!-- aidevops-interactive-claim/v1 --> host (transition=acquire session=s acquired_at=2026-12-03T02:10:00Z lease_until=$(date -u -d "-2 hours" +%Y-%m-%dT%H:%M:%SZ))"}]]'
+    echo '[[{"id":1,"created_at":"2026-12-03T02:10:00Z","author_association":"OWNER","user":{"login":"testrunner"},"body":"<!-- aidevops-interactive-claim/v1 --> host (transition=acquire session=s acquired_at=2026-12-03T02:10:00Z lease_until=2026-12-03T04:00:00Z)"}]]'
     exit 0
 fi
 if [[ "\$1" == "issue" && "\$2" == "edit" ]]; then
@@ -452,7 +453,7 @@ fi
 exit 1
 STUB
 rm -f "$GH_EDIT_ARGS_FILE"
-_normalize_unassign_stampless_interactive "testrunner" "$REPOS_JSON" "$(date +%s)" "86400"
+_normalize_unassign_stampless_interactive "testrunner" "$REPOS_JSON" "$lease_now_epoch" "86400"
 if [[ -f "$GH_EDIT_ARGS_FILE" ]]; then
 	print_result "GH#43338: stampless release still releases expired interactive lease" 0
 else

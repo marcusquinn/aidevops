@@ -320,11 +320,13 @@ _normalize_stampless_has_live_interactive_lease() {
 	local live=""
 	[[ "$now_epoch" =~ ^[0-9]+$ && -n "$runner_user" ]] || return 1
 	live=$(printf '%s' "$comments" | jq -r --argjson now "$now_epoch" --arg self "$runner_user" '
+		def is_release:
+			test("(^|\n)(CLAIM_RELEASED reason=[^[:space:]]+|OWNERSHIP_TRANSITION transition=release([[:space:]]|$))");
 		[if type == "array" then flatten[] else empty end | objects
 			| select((.user.login // "") == $self)
-			| select((.body // "") | test("aidevops-interactive-claim/v1|CLAIM_RELEASED|transition=release"))]
+			| select((.body // "") | test("(^|\n)<!-- aidevops-interactive-claim/v1 -->") or is_release)]
 		| sort_by((.created_at // ""), (.id // 0)) | last // {} | (.body // "") as $b
-		| if ($b | test("CLAIM_RELEASED|transition=release")) then false
+		| if ($b | is_release) then false
 		  else (($b | capture("lease_until=(?<v>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)").v? // "")
 			| if . == "" then false else (fromdateiso8601 > $now) end)
 		  end
