@@ -168,7 +168,8 @@ cmd_check() {
 
 	# Get list of .sh files changed relative to base
 	local changed_files
-	changed_files=$(git diff --name-only "$base_ref"..."$head_ref" -- '*.sh' 2>/dev/null || true)
+	# --diff-filter=d drops deletions in Git itself (no per-file probes for removed paths)
+	changed_files=$(git diff --name-only --diff-filter=d "$base_ref"..."$head_ref" -- '*.sh' 2>/dev/null || true)
 	if [[ -z "$changed_files" ]]; then
 		return 0
 	fi
