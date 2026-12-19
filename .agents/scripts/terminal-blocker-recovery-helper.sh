@@ -1238,6 +1238,19 @@ _tbr_check_entry() {
 		rm -f "$file" "${TBR_ROOT}/decisions/${key}.json"
 		return 1
 	fi
+	# GH#43337: a manual no-auto-dispatch/parent-task hold is never released
+	# mechanically, so circuit/observation intakes must not keep waking the
+	# supervisor for renewal churn. Retire the entry; a later trusted retry or
+	# label removal re-enqueues through normal discovery.
+	case "$intake" in
+	answered_hold | review_date_due) ;;
+	*)
+		if printf '%s' "$issue_json" | jq -e '[.labels[]?.name] | any(. == "no-auto-dispatch" or . == "parent-task")' >/dev/null 2>&1; then
+			rm -f "$file" "${TBR_ROOT}/decisions/${key}.json"
+			return 1
+		fi
+		;;
+	esac
 	local intake_rc=0
 	_tbr_check_intake_entry "$file" "$repo" "$issue" "$key" "$issue_json" "$reason" "$opened_at" "$intake" || intake_rc=$?
 	[[ "$intake_rc" -eq 3 ]] || return "$intake_rc"
@@ -1321,6 +1334,31 @@ _tbr_first_renewal_id() {
 	return 0
 }
 
+# GH#43337: true when a live trusted renewal for this brief revision has a
+# future Recheck-after and no newer trusted OWNER/MEMBER retry follows it.
+_tbr_unexpired_revision_renewal_exists() {
+	local repo="$1" issue="$2" rev="$3" comments="" now="${TERMINAL_BLOCKER_NOW_EPOCH:-}"
+	[[ "$now" =~ ^[0-9]+$ ]] || now=$(date -u +%s)
+	comments=$(AIDEVOPS_DISPATCH_COMMENT_THREAD_DIR="" terminal_blocker_fetch_trusted_comments \
+		"$issue" "$repo" "${TERMINAL_BLOCKER_SELF_LOGIN:-}") || return 1
+	local first=""
+	first=$(jq -er --arg rev "$rev" --argjson now "$now" --arg maint 'OWNER MEMBER' '
+		def lines: (.body // "" | gsub("\r\n"; "\n") | split("\n"));
+		([.[] | select((.body // "") | test("terminal-blocker-circuit:retry"))
+			| select(.author_association | IN($maint | split(" ")[]))
+			| .created_at] | max // "") as $retry
+		| [.[] | select((lines) as $l
+			| ($l[0] // "") == "<!-- aidevops:terminal-blocker-renewal -->"
+			and ($l[2] // "") == "<!-- aidevops:renewal-brief revision=\($rev) -->"
+			and (($l[1] // "") | test("^Recheck after: [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$"))
+			and ((try (($l[1] | sub("^Recheck after: "; "")) | fromdateiso8601) catch 0) > $now)
+			and ((.created_at // "") > $retry)) | .id | numbers] | min // 0
+	' <<<"$comments" 2>&1) || return 1
+	[[ "$first" =~ ^[0-9]+$ && "$first" != 0 ]] || return 1
+	printf '%s\n' "$first"
+	return 0
+}
+
 _tbr_publish_renewal_once() {
 	local repo="$1" issue="$2" renewed_at="$3" brief_revision="$4"
 	local record="" first="" url="" own=""
@@ -1328,12 +1366,22 @@ _tbr_publish_renewal_once() {
 		"$renewed_at" "$brief_revision"
 	first=$(_tbr_first_renewal_id "$repo" "$issue" "$record") || return 1
 	[[ "$first" == 0 ]] || return 0
+	# GH#43337: an unexpired peer renewal for the same brief revision already
+	# parks this issue, whatever Recheck-after timestamp it chose.
+	_tbr_unexpired_revision_renewal_exists "$repo" "$issue" "$brief_revision" >/dev/null && return 0
 	url=$(printf '%s\n' "$record" | bash "${_TBR_SCRIPT_DIR}/gh-write-helper.sh" issue comment "$issue" \
 		--repo "$repo" --body-file -) || return 1
 	# Only compensate our own acknowledged write, never a peer's comment.
 	own="${url##*#issuecomment-}"
 	if [[ "$own" =~ ^[1-9][0-9]*$ && "$url" == "https://github.com/${repo}/issues/${issue}#issuecomment-${own}" ]]; then
 		first=$(_tbr_first_renewal_id "$repo" "$issue" "$record") || return 1
+		if ((first > 0 && first < own)); then
+			gh api "repos/${repo}/issues/comments/${own}" --method DELETE >/dev/null || return 1
+			return 0
+		fi
+		# Racing peers with different timestamps: keep the earliest id for the
+		# revision; compensate only our own later comment.
+		first=$(_tbr_unexpired_revision_renewal_exists "$repo" "$issue" "$brief_revision") || first=0
 		if ((first > 0 && first < own)); then
 			gh api "repos/${repo}/issues/comments/${own}" --method DELETE >/dev/null || return 1
 			return 0
