@@ -55,6 +55,9 @@ assert_eq() {
 
 setup() {
 	TMPDIR_TEST=$(mktemp -d)
+	# HOME-based fixtures must not pick up a dispatching worker's V2 database.
+	export AIDEVOPS_OPENCODE_PROFILE=v1
+	unset AIDEVOPS_OPENCODE_V2_DATA_HOME AIDEVOPS_OPENCODE_V2_ROOT
 	# Provide stub shared-constants.sh functions (print_warning/print_info)
 	# so headless-runtime-failure.sh can be sourced without shared-constants.sh
 	print_warning() { return 0; }
@@ -588,6 +591,27 @@ test_crash_during_startup_no_db() {
 	return 0
 }
 
+test_finalized_worker_profile() {
+	local HOME="${TMPDIR_TEST}/finalized"
+	local AIDEVOPS_OPENCODE_V2_DATA_HOME="${HOME}/custom-data"
+	local v1="${HOME}/.local/share/opencode/opencode.db"
+	local v2="${AIDEVOPS_OPENCODE_V2_DATA_HOME}/opencode/opencode.db"
+	mkdir -p "${v1%/*}" "${v2%/*}"
+	_make_db "$v1"
+	sqlite3 "$v2" "CREATE TABLE session_v2 (id TEXT, time_created INTEGER);
+		CREATE TABLE session_message (session_id TEXT, time_created INTEGER, type TEXT, data TEXT);
+		INSERT INTO session_v2 VALUES ('s', 1100);
+		INSERT INTO session_message VALUES ('s', 1200, 'assistant', '{\"time\":{\"completed\":1300}}');"
+
+	assert_eq "v1 ignores v2 activity" "$(classify_worker_exit 1 1000)" "crash_during_startup"
+	local AIDEVOPS_OPENCODE_PROFILE=v2
+	export AIDEVOPS_OPENCODE_PROFILE
+	assert_eq "finalized v2 session" "$(classify_worker_exit 1 1000)" "crash_during_execution"
+	assert_eq "finalized v2 release activity" "$(_hrff_resolved_attempt_activity_count 1000)" "1"
+	assert_eq "live isolated DB wins" "$(_WORKER_ISOLATED_DB_PATH="$v1" classify_worker_exit 1 1000)" "crash_during_startup"
+	return 0
+}
+
 test_crash_during_execution_session_in_db() {
 	# Non-zero exit, session created after worker start → crash_during_execution
 	local db_path="${TMPDIR_TEST}/execution.db"
@@ -1060,6 +1084,7 @@ main() {
 	test_signal_killed_with_zero_sessions
 	test_crash_during_startup_empty_db
 	test_crash_during_startup_no_db
+	test_finalized_worker_profile
 	test_crash_during_execution_session_in_db
 	test_crash_during_startup_session_before_start
 	test_crash_continued_session_with_part_activity
