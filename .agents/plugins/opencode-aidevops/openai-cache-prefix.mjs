@@ -13,9 +13,13 @@ function contextDigest() {
   // Reject media buffers and over-budget strings during traversal, before
   // building an unbounded JSON copy of a screenshot or a nested tool result.
   let units = MAX_BYTES;
+  // JSON.stringify calls toJSON() (e.g. Buffer) before the replacer, so test
+  // the original holder value, not the already-converted one.
   function bounded(key, value) {
     units -= key.length + 1 + (typeof value === "string" ? value.length : 0);
-    if (units < 0 || ArrayBuffer.isView(value)) throw new RangeError("Unsupported diagnostic input");
+    if (units < 0 || ArrayBuffer.isView(value) || ArrayBuffer.isView(this?.[key])) {
+      throw new RangeError("Unsupported diagnostic input");
+    }
     return value;
   }
   return (value) => {
