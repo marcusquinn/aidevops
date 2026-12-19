@@ -649,15 +649,18 @@ _pm_gate_origin_authority() {
 	fi
 	if [[ -n "${_OW_LABEL_PAT:-}" && "$_pm_labels_padded" == *"${_OW_LABEL_PAT:-}"* && "$trusted_issue_sync" -eq 0 ]]; then
 		_attempt_worker_briefed_auto_merge "$pr_number" "$repo_slug" "$labels_str" "$is_draft" "$linked_issue" "$author_permission" "$pr_author" || return 1
-	elif [[ "$_pm_labels_padded" == *",origin:worker-takeover,"* && "$trusted_issue_sync" -eq 0 && "${AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE:-1}" == "0" ]]; then
-		# #aidevops:trust-boundary — GH#42648: honor AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0
-		# for origin:worker-takeover recovery PRs before pre-merge, native auto-merge, or admin merge.
+	elif [[ "$_pm_labels_padded" == *",origin:worker-takeover,"* && "$trusted_issue_sync" -eq 0 ]]; then
+		# #aidevops:trust-boundary — GH#42648/GH#43332: honor AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0
+		# (env or credentials.sh fallback) for origin:worker-takeover recovery PRs before
+		# pre-merge, native auto-merge, or admin merge.
 		if declare -F _worker_briefed_auto_merge_disabled >/dev/null 2>&1; then
-			_worker_briefed_auto_merge_disabled "$pr_number" "$repo_slug" || true
-		else
+			if _worker_briefed_auto_merge_disabled "$pr_number" "$repo_slug"; then
+				return 1
+			fi
+		elif [[ "${AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE:-1}" == "0" ]]; then
 			echo "[pulse-merge] worker-briefed auto-merge: disabled by AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0 for PR #${pr_number} in ${repo_slug} (t2449)" >>"$LOGFILE"
+			return 1
 		fi
-		return 1
 	elif [[ "$trusted_issue_sync" -eq 1 ]]; then
 		# GH#33955: generated-TODO trust replaces only linked-issue authority.
 		# Maintainer opt-outs that the worker path enforces still apply.

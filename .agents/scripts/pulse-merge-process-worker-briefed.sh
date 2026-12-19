@@ -49,6 +49,13 @@ if ! declare -F approval_cli_prefix >/dev/null 2>&1; then
 	# shellcheck source=./shared-approval-cli.sh
 	source "$(dirname "${BASH_SOURCE[0]}")/shared-approval-cli.sh"
 fi
+# GH#43332: safe non-executing credentials.sh lookup even when this module is
+# sourced without shared-constants.sh (env -> credentials.sh, never gopass).
+if ! declare -F _aidevops_credential_file_value >/dev/null 2>&1 &&
+	[[ -r "${BASH_SOURCE[0]%/*}/secret-resolver.sh" ]]; then
+	# shellcheck source=./secret-resolver.sh
+	source "${BASH_SOURCE[0]%/*}/secret-resolver.sh"
+fi
 
 # --- Functions ---
 
@@ -858,10 +865,28 @@ _worker_briefed_trust_check() {
 
 # #aidevops:trust-boundary — honor AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0 for
 # both origin:worker and origin:worker-takeover PRs across initial selection
-# and final exact-head trust evaluation (GH#42648).
+# and final exact-head trust evaluation (GH#42648). When unset in the process
+# environment, fall back to a safe non-executing parse of credentials.sh
+# (GH#43332) without invoking gopass.
 _worker_briefed_auto_merge_disabled() {
 	local pr_number="$1" repo_slug="$2"
-	if [[ "${AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE:-1}" == "0" ]]; then
+	local flag_value="${AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE:-}"
+	if [[ -z "$flag_value" ]]; then
+		if ! declare -F _aidevops_credential_file_value >/dev/null 2>&1; then
+			local resolver_dir="${_PULSE_MERGE_DIR:-${SCRIPT_DIR:-${BASH_SOURCE[0]%/*}}}"
+			if [[ -r "${resolver_dir}/secret-resolver.sh" ]]; then
+				# shellcheck source=./secret-resolver.sh
+				source "${resolver_dir}/secret-resolver.sh"
+			elif [[ -r "${resolver_dir}/../secret-resolver.sh" ]]; then
+				# shellcheck source=/dev/null
+				source "${resolver_dir}/../secret-resolver.sh"
+			fi
+		fi
+		if declare -F _aidevops_credential_file_value >/dev/null 2>&1; then
+			flag_value=$(_aidevops_credential_file_value "AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE" 2>/dev/null) || flag_value=""
+		fi
+	fi
+	if [[ "${flag_value:-1}" == "0" ]]; then
 		WORKER_BRIEFED_TRUST_REASON="AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0 (t2449)"
 		echo "[pulse-merge] worker-briefed auto-merge: disabled by AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0 for PR #${pr_number} in ${repo_slug} (t2449)" >>"$LOGFILE"
 		return 0

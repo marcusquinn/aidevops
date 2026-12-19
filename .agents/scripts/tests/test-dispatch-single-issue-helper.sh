@@ -326,6 +326,55 @@ test_launch_worker_forwards_github_login() {
 	return 0
 }
 
+test_launch_worker_forwards_auto_merge_policy() {
+	local root="" result=0
+	root=$(mktemp -d)
+	root=$(cd "$root" && pwd -P)
+	mkdir -p "$root/home/.config/aidevops" "$root/wt" "$root/logs"
+	cat >"$root/home/.config/aidevops/credentials.sh" <<'CREDEOF'
+export AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0
+export UNRELATED_SECRET="do-not-export-to-worker"
+export BAD_LINE=foo >"${HOME}/cred-exec-sentinel"
+CREDEOF
+	chmod 600 "$root/home/.config/aidevops/credentials.sh"
+	cat >"$root/runtime" <<'FIXTURE'
+#!/usr/bin/env bash
+if [[ "${AIDEVOPS_GIT_AUTH_PREFLIGHT_ONLY:-0}" == "1" ]]; then
+	exit 0
+fi
+printf 'FLAG=%s\nSECRET=%s\n' "${AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE:-<unset>}" "${UNRELATED_SECRET:-<unset>}" >"${CAPTURE_ENV_FILE}"
+exit 0
+FIXTURE
+	chmod 700 "$root/runtime"
+	(
+		export HOME="$root/home"
+		_DSI_HEADLESS="$root/runtime"
+		_DSI_LOG_DIR="$root/logs"
+		_DSI_GIT_AUTH_TOKEN_FILE=""
+		_DSI_MANAGED_WORKTREE=0
+		# 1. Unset in caller env -> forwards 0 from credentials.sh without leaking secrets or executing bad lines
+		unset AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE UNRELATED_SECRET
+		export CAPTURE_ENV_FILE="$root/from-creds.env"
+		pid=$(_dsi_launch_worker "manual-cli-43332-1" "$root/wt" title prompt standard "" Build+ "$root/launch1.log" 43332 owner/repo me) || exit 1
+		[[ "$pid" =~ ^[0-9]+$ ]] || exit 1
+		for ((i = 0; i < 40; i++)); do [[ -f "$CAPTURE_ENV_FILE" ]] && break; sleep 0.05; done
+		grep -Fxq 'FLAG=0' "$CAPTURE_ENV_FILE" || exit 1
+		grep -Fxq 'SECRET=<unset>' "$CAPTURE_ENV_FILE" || exit 1
+		[[ ! -e "$root/home/cred-exec-sentinel" ]] || exit 1
+		# 2. Explicit caller env =1 overrides credentials.sh =0
+		export AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=1
+		export CAPTURE_ENV_FILE="$root/from-env.env"
+		pid=$(_dsi_launch_worker "manual-cli-43332-2" "$root/wt" title prompt standard "" Build+ "$root/launch2.log" 43332 owner/repo me) || exit 1
+		[[ "$pid" =~ ^[0-9]+$ ]] || exit 1
+		for ((i = 0; i < 40; i++)); do [[ -f "$CAPTURE_ENV_FILE" ]] && break; sleep 0.05; done
+		grep -Fxq 'FLAG=1' "$CAPTURE_ENV_FILE" || exit 1
+		grep -Fxq 'SECRET=<unset>' "$CAPTURE_ENV_FILE" || exit 1
+	) || result=1
+	rm -rf "$root"
+	print_result "worker launch forwards AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE safely from credentials.sh or env (GH#43332)" "$result"
+	return 0
+}
+
 test_launch_worker_forwards_bounded_git_auth() {
 	# shellcheck source=./test-headless-runtime-contract-tests.sh
 	source "${BASH_SOURCE[0]%/*}/test-headless-runtime-contract-tests.sh"
@@ -1042,6 +1091,7 @@ _run_tests() {
 	test_launch_worker_forwards_agent
 	test_launch_worker_forwards_repo_contract
 	test_launch_worker_forwards_github_login
+	test_launch_worker_forwards_auto_merge_policy
 	test_launch_worker_forwards_bounded_git_auth
 	test_askpass_rejects_changed_origin
 	test_origin_identity_drift_prerequisite_and_repair

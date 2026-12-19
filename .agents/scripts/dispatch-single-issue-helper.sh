@@ -730,6 +730,31 @@ _dsi_prepare_worker_git_auth() {
 	return 0
 }
 
+# GH#43332: forward AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE (from caller env or a safe
+# non-executing parse of credentials.sh) and GH#34901 claim-lease env to the worker.
+_dsi_append_worker_policy_env() {
+	local issue_number="$1"
+	local flag_value="${AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE:-}"
+	if [[ -z "$flag_value" ]] && declare -F _aidevops_credential_file_value >/dev/null 2>&1; then
+		flag_value=$(_aidevops_credential_file_value "AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE" 2>/dev/null) || flag_value=""
+	fi
+	if [[ -n "$flag_value" ]]; then
+		cmd+=(AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE="$flag_value")
+	fi
+	# GH#34901: hand the claim lease to the worker exactly as pulse does. The
+	# claim records session=issue-N while the runtime session is manual-cli-*,
+	# so lease transitions use the claim's session explicitly.
+	if [[ -n "$_DSI_LEASE_ID" ]]; then
+		local lease_env_name="AIDEVOPS_DISPATCH_LEASE_TOKEN"
+		cmd+=(
+			"${lease_env_name}=${_DSI_LEASE_ID}"
+			AIDEVOPS_DISPATCH_LEASE_DEVICE="$_DSI_LEASE_DEVICE"
+			AIDEVOPS_DISPATCH_LEASE_SESSION="issue-${issue_number}"
+		)
+	fi
+	return 0
+}
+
 #######################################
 # Launch the worker via headless-runtime-helper.sh in detached mode.
 # Args:
@@ -777,17 +802,7 @@ _dsi_launch_worker() {
 		GITHUB_REPOSITORY="$repo_slug"
 		AIDEVOPS_ALLOW_WORKER_WORKTREE_OWNER_TRANSFER=1
 	)
-	# GH#34901: hand the claim lease to the worker exactly as pulse does. The
-	# claim records session=issue-N while the runtime session is manual-cli-*,
-	# so lease transitions use the claim's session explicitly.
-	if [[ -n "$_DSI_LEASE_ID" ]]; then
-		local lease_env_name="AIDEVOPS_DISPATCH_LEASE_TOKEN"
-		cmd+=(
-			"${lease_env_name}=${_DSI_LEASE_ID}"
-			AIDEVOPS_DISPATCH_LEASE_DEVICE="$_DSI_LEASE_DEVICE"
-			AIDEVOPS_DISPATCH_LEASE_SESSION="issue-${issue_number}"
-		)
-	fi
+	_dsi_append_worker_policy_env "$issue_number"
 	if [[ -n "$_DSI_GIT_AUTH_TOKEN_FILE" ]]; then
 		cmd+=(
 			AIDEVOPS_GIT_AUTH_TOKEN_FILE="$_DSI_GIT_AUTH_TOKEN_FILE"
