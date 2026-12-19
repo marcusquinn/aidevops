@@ -457,6 +457,27 @@ class AdministrationCases:
         (admin / 'info/sparse-checkout').write_bytes(patterns + b'/binary.bin\n')
         self.assertNotEqual(self.helper('source-matches', archive, self.work, check=False).returncode, 0)
 
+    def test_disabled_index_sparse_in_config_worktree_is_captured(self):
+        from worktree_archive_index import git_index_state
+
+        admin = Path(self.git(self.work, 'rev-parse', '--absolute-git-dir').decode().strip())
+        (admin / 'config.worktree').write_bytes(
+            b'[core]\n\tsparseCheckout = false\n\tsparseCheckoutCone = false\n[index]\n\tsparse = false\n')
+        git_index_state(self.work)
+        archive = self.archive()
+        saved = json.loads((archive / 'manifest.json').read_text())['source_fingerprint']
+        self.assertEqual(saved['config_worktree_keys'],
+                         ['core.sparsecheckout', 'core.sparsecheckoutcone', 'index.sparse'])
+        target = self.root / 'index-sparse-restore'
+        self.helper('restore', archive, '--target', target)
+        restored_admin = Path(self.git(target, 'rev-parse', '--absolute-git-dir').decode().strip())
+        self.assertFalse((restored_admin / 'config.worktree').exists()
+                         and b'sparse' in (restored_admin / 'config.worktree').read_bytes())
+        with (admin / 'config.worktree').open('ab') as config:
+            config.write(b'[fixture]\n\tvalue = private\n')
+        with self.assertRaisesRegex(ValueError, '^git_admin:requires_preservation:config.worktree$'):
+            git_index_state(self.work)
+
     def test_sparse_support_keeps_unsupported_state_fail_closed(self):
         from worktree_archive_index import git_index_state
 
