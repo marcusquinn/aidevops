@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.445] - 2026-12-19
+
+### Fixed
+
+- keep draft checkpoint handoffs retryable (#43309)
+
 ## [3.39.444] - 2026-12-18
 
 ### Added
