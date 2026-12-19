@@ -298,7 +298,38 @@ _normalize_stampless_has_live_owner() {
 		echo "[pulse-wrapper] Stampless interactive auto-release: skip #${issue_num} in ${slug} — dispatch lease evidence unreadable" >>"$LOGFILE"
 		return 0
 	fi
+	# GH#43338: an unexpired interactive-claim lease_until owns the issue even
+	# when the local stamp file is absent on this host.
+	if _normalize_stampless_has_live_interactive_lease "$comments" "$now_epoch" "$runner_user"; then
+		echo "[pulse-wrapper] Stampless interactive auto-release: skip #${issue_num} in ${slug} — unexpired interactive claim lease" >>"$LOGFILE"
+		return 0
+	fi
 	return 1
+}
+
+#######################################
+# GH#43338: true when the latest interactive-claim or release comment by the
+# runner is a claim whose lease_until is still in the future.
+# Args: $1 comments JSON (slurped pages or flat), $2 now epoch, $3 runner login
+# Returns: 0 = live lease, 1 = none/expired/released/unreadable
+#######################################
+_normalize_stampless_has_live_interactive_lease() {
+	local comments="$1"
+	local now_epoch="$2"
+	local runner_user="$3"
+	local live=""
+	[[ "$now_epoch" =~ ^[0-9]+$ && -n "$runner_user" ]] || return 1
+	live=$(printf '%s' "$comments" | jq -r --argjson now "$now_epoch" --arg self "$runner_user" '
+		[if type == "array" then flatten[] else empty end | objects
+			| select((.user.login // "") == $self)
+			| select((.body // "") | test("aidevops-interactive-claim/v1|CLAIM_RELEASED|transition=release"))]
+		| sort_by((.created_at // ""), (.id // 0)) | last // {} | (.body // "") as $b
+		| if ($b | test("CLAIM_RELEASED|transition=release")) then false
+		  else (($b | capture("lease_until=(?<v>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)").v? // "")
+			| if . == "" then false else (fromdateiso8601 > $now) end)
+		  end
+	' 2>/dev/null) || return 1
+	[[ "$live" == true ]]
 }
 
 #######################################
@@ -317,6 +348,13 @@ _normalize_stampless_is_protected() {
 		echo "[pulse-wrapper] Stampless interactive auto-release: skip #${issue_num} in ${slug} — no-takeover label" >>"$LOGFILE"
 		return 0
 	fi
+	local manual_hold=""
+	for manual_hold in no-auto-dispatch hold-for-review parent-task; do
+		if [[ "$label_tokens" == *",${manual_hold},"* ]]; then
+			echo "[pulse-wrapper] Stampless interactive auto-release: skip #${issue_num} in ${slug} — ${manual_hold} label (GH#43338)" >>"$LOGFILE"
+			return 0
+		fi
+	done
 	[[ -f "$stamp" ]] && return 0
 	return 1
 }

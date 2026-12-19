@@ -336,6 +336,129 @@ else
 		"(edit args: $(cat "$GH_EDIT_ARGS_FILE"))"
 fi
 
+
+# GH#43338: manual-hold labels and unexpired interactive leases protect assignees.
+
+cat >"${STUB_DIR}/gh" <<STUB
+#!/usr/bin/env bash
+if [[ "\$1" == "issue" && "\$2" == "list" ]]; then
+    echo '[{"number":47,"updatedAt":"2020-01-01T00:00:00Z","labels":[{"name":"origin:interactive"},{"name":"status:in-progress"},{"name":"no-auto-dispatch"}]}]'
+    exit 0
+fi
+if [[ "\$1" == "api" ]]; then
+    echo '[[]]'
+    exit 0
+fi
+if [[ "\$1" == "issue" && "\$2" == "edit" ]]; then
+    echo "\$*" >> "${GH_EDIT_ARGS_FILE}"
+    exit 0
+fi
+exit 1
+STUB
+rm -f "$GH_EDIT_ARGS_FILE"
+_normalize_unassign_stampless_interactive "testrunner" "$REPOS_JSON" "$(date +%s)" "86400"
+if [[ ! -f "$GH_EDIT_ARGS_FILE" ]]; then
+	print_result "GH#43338: stampless release skips no-auto-dispatch issue" 0
+else
+	print_result "GH#43338: stampless release skips no-auto-dispatch issue" 1 "(edit args: $(cat "$GH_EDIT_ARGS_FILE" 2>&1))"
+fi
+
+cat >"${STUB_DIR}/gh" <<STUB
+#!/usr/bin/env bash
+if [[ "\$1" == "issue" && "\$2" == "list" ]]; then
+    echo '[{"number":47,"updatedAt":"2020-01-01T00:00:00Z","labels":[{"name":"origin:interactive"},{"name":"status:in-progress"},{"name":"hold-for-review"}]}]'
+    exit 0
+fi
+if [[ "\$1" == "api" ]]; then
+    echo '[[]]'
+    exit 0
+fi
+if [[ "\$1" == "issue" && "\$2" == "edit" ]]; then
+    echo "\$*" >> "${GH_EDIT_ARGS_FILE}"
+    exit 0
+fi
+exit 1
+STUB
+rm -f "$GH_EDIT_ARGS_FILE"
+_normalize_unassign_stampless_interactive "testrunner" "$REPOS_JSON" "$(date +%s)" "86400"
+if [[ ! -f "$GH_EDIT_ARGS_FILE" ]]; then
+	print_result "GH#43338: stampless release skips hold-for-review issue" 0
+else
+	print_result "GH#43338: stampless release skips hold-for-review issue" 1 "(edit args: $(cat "$GH_EDIT_ARGS_FILE" 2>&1))"
+fi
+
+cat >"${STUB_DIR}/gh" <<STUB
+#!/usr/bin/env bash
+if [[ "\$1" == "issue" && "\$2" == "list" ]]; then
+    echo '[{"number":47,"updatedAt":"2020-01-01T00:00:00Z","labels":[{"name":"origin:interactive"},{"name":"status:in-progress"},{"name":"parent-task"}]}]'
+    exit 0
+fi
+if [[ "\$1" == "api" ]]; then
+    echo '[[]]'
+    exit 0
+fi
+if [[ "\$1" == "issue" && "\$2" == "edit" ]]; then
+    echo "\$*" >> "${GH_EDIT_ARGS_FILE}"
+    exit 0
+fi
+exit 1
+STUB
+rm -f "$GH_EDIT_ARGS_FILE"
+_normalize_unassign_stampless_interactive "testrunner" "$REPOS_JSON" "$(date +%s)" "86400"
+if [[ ! -f "$GH_EDIT_ARGS_FILE" ]]; then
+	print_result "GH#43338: stampless release skips parent-task issue" 0
+else
+	print_result "GH#43338: stampless release skips parent-task issue" 1 "(edit args: $(cat "$GH_EDIT_ARGS_FILE" 2>&1))"
+fi
+
+cat >"${STUB_DIR}/gh" <<STUB
+#!/usr/bin/env bash
+if [[ "\$1" == "issue" && "\$2" == "list" ]]; then
+    echo '[{"number":48,"updatedAt":"2020-01-01T00:00:00Z","labels":[{"name":"origin:interactive"},{"name":"status:in-progress"}]}]'
+    exit 0
+fi
+if [[ "\$1" == "api" ]]; then
+    echo '[[{"id":1,"created_at":"2026-12-03T02:10:00Z","author_association":"OWNER","user":{"login":"testrunner"},"body":"<!-- aidevops-interactive-claim/v1 --> host (transition=acquire session=s acquired_at=2026-12-03T02:10:00Z lease_until=$(date -u -d "+2 hours" +%Y-%m-%dT%H:%M:%SZ))"}]]'
+    exit 0
+fi
+if [[ "\$1" == "issue" && "\$2" == "edit" ]]; then
+    echo "\$*" >> "${GH_EDIT_ARGS_FILE}"
+    exit 0
+fi
+exit 1
+STUB
+rm -f "$GH_EDIT_ARGS_FILE"
+_normalize_unassign_stampless_interactive "testrunner" "$REPOS_JSON" "$(date +%s)" "86400"
+if [[ ! -f "$GH_EDIT_ARGS_FILE" ]]; then
+	print_result "GH#43338: stampless release skips unexpired interactive lease" 0
+else
+	print_result "GH#43338: stampless release skips unexpired interactive lease" 1 "(edit args: $(cat "$GH_EDIT_ARGS_FILE" 2>&1))"
+fi
+
+cat >"${STUB_DIR}/gh" <<STUB
+#!/usr/bin/env bash
+if [[ "\$1" == "issue" && "\$2" == "list" ]]; then
+    echo '[{"number":49,"updatedAt":"2020-01-01T00:00:00Z","labels":[{"name":"origin:interactive"},{"name":"status:in-progress"}]}]'
+    exit 0
+fi
+if [[ "\$1" == "api" ]]; then
+    echo '[[{"id":1,"created_at":"2026-12-03T02:10:00Z","author_association":"OWNER","user":{"login":"testrunner"},"body":"<!-- aidevops-interactive-claim/v1 --> host (transition=acquire session=s acquired_at=2026-12-03T02:10:00Z lease_until=$(date -u -d "-2 hours" +%Y-%m-%dT%H:%M:%SZ))"}]]'
+    exit 0
+fi
+if [[ "\$1" == "issue" && "\$2" == "edit" ]]; then
+    echo "\$*" >> "${GH_EDIT_ARGS_FILE}"
+    exit 0
+fi
+exit 1
+STUB
+rm -f "$GH_EDIT_ARGS_FILE"
+_normalize_unassign_stampless_interactive "testrunner" "$REPOS_JSON" "$(date +%s)" "86400"
+if [[ -f "$GH_EDIT_ARGS_FILE" ]]; then
+	print_result "GH#43338: stampless release still releases expired interactive lease" 0
+else
+	print_result "GH#43338: stampless release still releases expired interactive lease" 1 "(edit args: $(cat "$GH_EDIT_ARGS_FILE" 2>&1))"
+fi
+
 # =============================================================================
 # Part 3 — _normalize_clear_status_labels: emits correct gh flags
 # =============================================================================
