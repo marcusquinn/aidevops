@@ -408,16 +408,24 @@ class TestMultiHarnessSignatures(unittest.TestCase):
 
         # Case 2: cost-state-only format (Claude Code 2.1.327+), including trailing empty cost-state
         sess_cost = "claude-cost-002"
+        start_ms = int((now_sec - 180) * 1000)
+
+        def _cost_entry(offset_s: int, usage_map: dict[str, object]) -> dict[str, object]:
+            return {
+                "type": "cost-state",
+                "sessionId": sess_cost,
+                "version": "2.1.327",
+                "timestamp": _iso_utc(now_sec - offset_s),
+                "startTime": start_ms,
+                "modelUsage": usage_map,
+            }
+
         _write_jsonl(
             proj_dir / f"{sess_cost}.jsonl",
             [
-                {
-                    "type": "cost-state",
-                    "sessionId": sess_cost,
-                    "version": "2.1.327",
-                    "timestamp": _iso_utc(now_sec - 100),
-                    "startTime": int((now_sec - 180) * 1000),
-                    "modelUsage": {
+                _cost_entry(
+                    100,
+                    {
                         "claude-sonnet-4-6": {
                             "inputTokens": 200,
                             "outputTokens": 100,
@@ -425,14 +433,10 @@ class TestMultiHarnessSignatures(unittest.TestCase):
                             "cacheCreationInputTokens": 600,
                         }
                     },
-                },
-                {
-                    "type": "cost-state",
-                    "sessionId": sess_cost,
-                    "version": "2.1.327",
-                    "timestamp": _iso_utc(now_sec - 30),
-                    "startTime": int((now_sec - 180) * 1000),
-                    "modelUsage": {
+                ),
+                _cost_entry(
+                    30,
+                    {
                         "claude-sonnet-4-6": {
                             "inputTokens": 400,
                             "outputTokens": 200,
@@ -440,14 +444,8 @@ class TestMultiHarnessSignatures(unittest.TestCase):
                             "cacheCreationInputTokens": 600,
                         }
                     },
-                },
-                {
-                    "type": "cost-state",
-                    "sessionId": sess_cost,
-                    "version": "2.1.327",
-                    "timestamp": _iso_utc(now_sec - 10),
-                    "modelUsage": {},
-                },
+                ),
+                _cost_entry(10, {}),
             ],
         )
         env_cost = _clean_env(
