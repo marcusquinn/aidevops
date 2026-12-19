@@ -446,3 +446,7 @@ Without complete visibility or valid managed-lifetime proof, retain affected arc
 ## Session-history limitations
 
 An originating OpenCode/Claude session identifier guides recovery, not deletion. History may reconstruct text edits/intent but can be archived, unavailable or incomplete; it never proves preservation of ignored/binary files, permissions, symlinks, index state or detached Git metadata. Archive integrity, lock, identity, late-write, detached-HEAD and interruption checks remain authoritative.
+
+## Untracked payload limit diagnosis (GH#43350)
+
+A snapshot over `AIDEVOPS_WORKTREE_ARCHIVE_MAX_UNTRACKED_FILES`/`_BYTES` is held as `untracked-payload-limit`. When most untracked paths sit under ephemeral dirs (`node_modules`, `.cache`, `.turbo`, `.next`, `.reclaim-trash`) or the root `.gitignore` is missing while the default branch has one, the reason is `untracked-payload-limit:missing-gitignore` (fixed token, no paths; files are never discarded). Typical cause: a dependency-installed worktree switched to an orphan data branch without `.gitignore`. Remedy: add those directories to `$(git rev-parse --git-common-dir)/info/exclude`, or add a `.gitignore` to the orphan branch, then rerun cleanup.

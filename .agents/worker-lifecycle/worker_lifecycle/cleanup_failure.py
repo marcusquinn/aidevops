@@ -71,6 +71,13 @@ def abandoned_state(details: dict) -> bool:
             or reason in _ABANDONED_STATE_CODES)
 
 
+_PAYLOAD_LIMIT_LINES = {
+    "archive-snapshot: untracked payload exceeds configured limit": "untracked-payload-limit",
+    "archive-snapshot: untracked payload exceeds configured limit:missing-gitignore":
+        "untracked-payload-limit:missing-gitignore",
+}
+
+
 def failure_result(generation: str, details: dict) -> dict:
     """Candidate result row for a failure; `_counter` names the pass tally.
 
@@ -78,7 +85,7 @@ def failure_result(generation: str, details: dict) -> dict:
     on the hold schedule. Generic dirty-state errors remain failures.
     """
     snapshot_limit = (details.get("operation") == "archive-snapshot"
-                      and details.get("reason") == "untracked-payload-limit")
+                      and details.get("reason") in _PAYLOAD_LIMIT_LINES.values())
     if abandoned_state(details) or snapshot_limit:
         return {"generation_id": generation, "status": "held",
                 "_counter": "held", **details}
@@ -190,8 +197,8 @@ def command_failure(
     if isinstance(text, bytes):
         text = text.decode("utf-8", errors="replace")
     if (kind == "snapshot" and details.get("returncode") == 1
-            and text.rstrip("\r\n") == "archive-snapshot: untracked payload exceeds configured limit"):
-        return dict(details, reason="untracked-payload-limit")
+            and text.rstrip("\r\n") in _PAYLOAD_LIMIT_LINES):
+        return dict(details, reason=_PAYLOAD_LIMIT_LINES[text.rstrip("\r\n")])
     code = _failure_code(text, kind)
     if code:
         details["reason"] = code

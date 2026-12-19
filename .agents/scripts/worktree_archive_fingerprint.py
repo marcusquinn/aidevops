@@ -6,12 +6,43 @@
 import hashlib
 import json
 import os
+import subprocess
 from pathlib import Path
 
 from worktree_archive_git import git
 from worktree_archive_index import git_index_state, index_dirs
 from worktree_archive_state import auto_merge, merge_digest
 from worktree_archive_untracked import untracked_contents
+
+
+_EPHEMERAL_DIRS = frozenset({"node_modules", ".reclaim-trash", ".cache", ".turbo", ".next"})
+
+
+def _default_branch_has_gitignore(root):
+    for ref in ("origin/HEAD", "origin/main", "origin/master", "main", "master"):
+        try:
+            git(root, "cat-file", "-e", ref + ":.gitignore")
+        except (subprocess.SubprocessError, OSError, ValueError):
+            continue
+        return True
+    return False
+
+
+def _limit_cause(root, paths):
+    """Return ':missing-gitignore' when the limit is a missing-.gitignore explosion.
+
+    Triggers when most untracked paths sit under well-known ephemeral dirs, or
+    the root .gitignore is absent while the default branch has one. Only a fixed
+    token is emitted: never filenames or prefixes.
+    """
+    if not paths:
+        return ""
+    ephemeral = sum(1 for raw in paths if _EPHEMERAL_DIRS.intersection(os.fsdecode(raw).split("/")[:-1]))
+    if ephemeral * 2 > len(paths):
+        return ":missing-gitignore"
+    if not (root / ".gitignore").exists() and _default_branch_has_gitignore(root):
+        return ":missing-gitignore"
+    return ""
 
 
 def git_snapshot(path, patches=None, metadata=None, include_untracked=True):
@@ -73,7 +104,7 @@ def git_snapshot(path, patches=None, metadata=None, include_untracked=True):
         size = sum((root / os.fsdecode(raw)).lstat().st_size for raw in paths)
         if (len(paths) > int(os.environ.get("AIDEVOPS_WORKTREE_ARCHIVE_MAX_UNTRACKED_FILES", "10000"))
                 or size > int(os.environ.get("AIDEVOPS_WORKTREE_ARCHIVE_MAX_UNTRACKED_BYTES", "1073741824"))):
-            raise ValueError("untracked payload exceeds configured limit")
+            raise ValueError("untracked payload exceeds configured limit" + _limit_cause(root, paths))
         contents = untracked_contents(root, paths)
         result.update(schema=3, untracked_files=len(paths), bytes=result["bytes"] + size,
                       untracked_symlink_modes=True,
