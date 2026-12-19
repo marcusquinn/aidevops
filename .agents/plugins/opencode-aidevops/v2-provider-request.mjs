@@ -7,6 +7,55 @@ import { poolAccountKey } from "./oauth-pool.mjs";
 
 const CODEX_RESPONSES = "https://chatgpt.com/backend-api/codex/responses";
 export const POOL_MARKER = "aidevops-oauth-pool";
+export const MAX_COOLDOWN_WAIT_MS = 15_000;
+const PROVIDER_TITLES = { anthropic: "Anthropic", openai: "OpenAI", xai: "xAI" };
+
+/** Abort-aware sleep used for bounded short-cooldown recovery in V2 hooks. */
+export function waitWithAbort(ms, signal) {
+  if (ms <= 0) return Promise.resolve();
+  if (signal?.aborted) {
+    return Promise.reject(signal.reason || new DOMException("Aborted", "AbortError"));
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason || new DOMException("Aborted", "AbortError"));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/** Earliest future cooldown timestamp across non-auth-error seats, or null. */
+export function earliestRecoverableCooldown(accounts, now) {
+  let earliest = null;
+  for (const account of accounts) {
+    if (account.status === "auth-error") continue;
+    const until = Number(account.cooldownUntil);
+    if (Number.isFinite(until) && until > now && (earliest === null || until < earliest)) {
+      earliest = until;
+    }
+  }
+  return earliest;
+}
+
+/** True when the request already carries an explicit non-sentinel API credential. */
+export function isExplicitStaticRequest(provider, request, hasStaticXAI = false) {
+  const auth = request.headers.get("authorization");
+  if (provider === "anthropic") {
+    const apiKey = request.headers.get("x-api-key");
+    if (apiKey && apiKey !== POOL_MARKER) return true;
+    return Boolean(auth && auth !== `Bearer ${POOL_MARKER}`);
+  }
+  if (provider === "xai") {
+    if (hasStaticXAI) return true;
+    return Boolean(auth && auth !== `Bearer ${POOL_MARKER}`);
+  }
+  return false;
+}
 
 // GH#42731: without a native ChatGPT credential the host builds a Platform
 // request. Only our activation marker authorizes switching that request to OAuth.
@@ -90,16 +139,51 @@ export function buildProviderRequest(provider, request, account, body, sessionID
   return rebuildRequest(request, CODEX_RESPONSES, headers, body === undefined ? body : codexBody(body));
 }
 
+async function notifyUnavailableSeat(runtime, event, provider, message, variant = "error") {
+  console.error(`[aidevops] ${message}`);
+  if (!event.kind || event.kind === "primary") {
+    const title = `${PROVIDER_TITLES[provider] || provider} OAuth`;
+    await runtime.tui?.showToast({
+      sessionID: event.sessionID,
+      body: { title, message, variant, duration: 10000 },
+    }).catch(() => {});
+  }
+}
+
 async function unavailableOpenAISeat(runtime, event) {
   // V2 wraps HTTP hook exceptions in a generic stream error. Keep the
   // actionable diagnostic in the plugin log and the interactive TUI.
   const message = "No OpenAI pool account available; check account status and cooldowns";
-  console.error(`[aidevops] ${message}`);
-  if (!event.kind || event.kind === "primary") {
-    await runtime.tui?.showToast({
-      sessionID: event.sessionID,
-      body: { title: "OpenAI OAuth", message, variant: "error", duration: 10000 },
-    }).catch(() => {});
+  await notifyUnavailableSeat(runtime, event, "openai", message, "error");
+  throw new Error(`[aidevops] ${message}`);
+}
+
+/**
+ * Prevent a pool-backed request from leaking POOL_MARKER upstream when no seat
+ * is eligible (GH#43347). On OpenCode 2.6+ hosts exposing `event.response` on
+ * `http.request`, short-circuit recoverable rate limits with a synthetic 429
+ * carrying `Retry-After`; otherwise fail closed by throwing an actionable error.
+ */
+export async function handleUnavailablePoolSeat(runtime, event, provider, accounts) {
+  const now = runtime.now();
+  const earliestUntil = earliestRecoverableCooldown(accounts, now);
+  const message = earliestUntil
+    ? `OAuth pool: no eligible ${provider} seat (rate-limited until ${new Date(earliestUntil).toISOString()}); run /model-accounts-pool status`
+    : `OAuth pool: no eligible ${provider} seat (${accounts.length} seat(s), check auth/status); run /model-accounts-pool status`;
+  await notifyUnavailableSeat(runtime, event, provider, message, earliestUntil ? "warning" : "error");
+  if (earliestUntil && Object.hasOwn(event, "response")) {
+    const retryAfterSec = Math.max(1, Math.ceil((earliestUntil - now) / 1000));
+    event.response = new Response(
+      JSON.stringify({ type: "error", error: { type: "rate_limit_error", message } }),
+      {
+        status: 429,
+        headers: {
+          "content-type": "application/json",
+          "retry-after": String(retryAfterSec),
+        },
+      },
+    );
+    return null;
   }
   throw new Error(`[aidevops] ${message}`);
 }
@@ -112,10 +196,12 @@ export async function selectOpenAISeat(runtime, event, retry, checkEmpty) {
     if (isCodexBackendRequest(event.request)) return null;
     return unavailableOpenAISeat(runtime, event);
   }
+  const skipKey = retry?.seat && accounts.some((a) => poolAccountKey(a) !== retry.seat)
+    ? retry.seat : "";
   const account = retry?.retrySeat
     ? accounts.find((a) => poolAccountKey(a) === retry.retrySeat &&
-        ["active", "idle"].includes(a.status) && !(a.cooldownUntil > Date.now()))
-    : await runtime.selectAccount("openai", retry?.seat || "");
+        ["active", "idle"].includes(a.status) && !(a.cooldownUntil > runtime.now()))
+    : await runtime.selectAccount("openai", skipKey);
   return account?.access ? account : unavailableOpenAISeat(runtime, event);
 }
 

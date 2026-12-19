@@ -113,3 +113,36 @@ test("V2 xAI adapter rotates seats on entitlement-403 and marks 401 as auth-erro
     assert.equal(rejected[0][1].email, "grok2@example.com");
   });
 });
+
+test("V2 single-seat xAI pool never leaks POOL_MARKER when cooling down (GH#43347)", async () => {
+  await withCleanXAIEnv(async () => {
+    const clock = Date.parse("2026-12-19T18:30:00.000Z");
+    const account = {
+      email: "grok1@example.com",
+      access: "xai-tok-1",
+      status: "rate-limited",
+      cooldownUntil: clock + 600_000,
+    };
+    const runtime = createV2ProviderAuthRuntime({
+      now: () => clock,
+      getAccounts: (provider) => provider === "xai" ? [account] : [],
+      selectRuntimePoolAccount: async () => null,
+      patchAccount: () => {},
+      markRejectedTokenFailure: () => {},
+      ensureProviderActivation: () => {},
+    });
+    const event = {
+      ...makeXAIRequest("xai-cooldown", "Bearer aidevops-oauth-pool", JSON.stringify({ input: "ping" })),
+      response: undefined,
+    };
+    await runtime.httpRequest(event);
+    assert.ok(event.response instanceof Response);
+    assert.equal(event.response.status, 429);
+    assert.equal(event.response.headers.get("retry-after"), "600");
+
+    await assert.rejects(
+      () => runtime.httpRequest(makeXAIRequest("xai-cooldown-legacy", "Bearer aidevops-oauth-pool", JSON.stringify({ input: "ping" }))),
+      /no eligible xai seat.*rate-limited until/,
+    );
+  });
+});

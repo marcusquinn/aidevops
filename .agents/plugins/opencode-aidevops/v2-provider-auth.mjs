@@ -9,6 +9,7 @@ import {
   markRejectedTokenFailure,
   patchAccount,
   poolAccountKey,
+  poolAccountLabel,
   selectRuntimePoolAccount,
 } from "./oauth-pool.mjs";
 import { assertNoSentinelWithoutPoolAccounts } from "./oauth-pool-display.mjs";
@@ -19,8 +20,10 @@ import {
   parseRetryAfterMs,
 } from "./openai-provider-auth.mjs";
 import {
-  anthropicRequest, buildProviderRequest, POOL_MARKER, recoverOpenAISeat,
-  requestBodyAllowed, selectOpenAISeat, transformedBody,
+  anthropicRequest, buildProviderRequest, earliestRecoverableCooldown,
+  handleUnavailablePoolSeat, isExplicitStaticRequest, MAX_COOLDOWN_WAIT_MS,
+  POOL_MARKER, recoverOpenAISeat, requestBodyAllowed, selectOpenAISeat,
+  transformedBody, waitWithAbort,
 } from "./v2-provider-request.mjs";
 import { usageUpdateFromHeaders } from "./oauth-pool-ordering.mjs";
 import { codexUsageUpdateFromHeaders } from "./openai-codex-usage.mjs";
@@ -79,13 +82,20 @@ async function classifyProviderResponse(provider, response) {
   };
 }
 
-function cooldownFromResponse(response) {
+function cooldownFromResponse(response, now = Date.now()) {
   const retryAfter = response.headers.get("retry-after");
   if (!retryAfter) return DEFAULT_COOLDOWN_MS;
   const seconds = Number(retryAfter);
   if (Number.isFinite(seconds)) return Math.max(seconds * 1000, DEFAULT_COOLDOWN_MS);
   const date = Date.parse(retryAfter);
-  return Number.isFinite(date) ? Math.max(date - Date.now(), DEFAULT_COOLDOWN_MS) : DEFAULT_COOLDOWN_MS;
+  return Number.isFinite(date) ? Math.max(date - now, DEFAULT_COOLDOWN_MS) : DEFAULT_COOLDOWN_MS;
+}
+
+function logRateLimitCooldown(provider, account, status, retryAfter, cooldownMs, cooldownUntil) {
+  console.error(
+    `[aidevops] OAuth pool: ${provider} ${status} rate-limited for ${poolAccountLabel(account)} ` +
+    `(retry-after=${retryAfter || "none"}, cooldown=${Math.ceil(cooldownMs / 1000)}s, until=${new Date(cooldownUntil).toISOString()})`,
+  );
 }
 
 function hasExplicitStaticXAIKey() {
@@ -96,16 +106,38 @@ function hasExplicitStaticXAIKey() {
   );
 }
 
+async function selectPooledProviderSeat(runtime, event, provider, retry, checkEmpty) {
+  const accounts = runtime.listAccounts(provider);
+  if (accounts.length === 0) {
+    checkEmpty();
+    return null;
+  }
+  if (isExplicitStaticRequest(provider, event.request, hasExplicitStaticXAIKey())) return null;
+  const skipKey = retry?.seat && accounts.some((a) => poolAccountKey(a) !== retry.seat)
+    ? retry.seat : "";
+  let account = await runtime.selectAccount(provider, skipKey);
+  if (!account?.access && skipKey) account = await runtime.selectAccount(provider, "");
+  if (account?.access) return account;
+  const now = runtime.now();
+  const earliestUntil = earliestRecoverableCooldown(accounts, now);
+  const remaining = earliestUntil ? earliestUntil - now : 0;
+  if (remaining > 0 && remaining <= runtime.maxCooldownWaitMs) {
+    console.error(
+      `[aidevops] OAuth pool: all ${provider} seats cooling down; waiting ${Math.ceil(remaining / 1000)}s until ${new Date(earliestUntil).toISOString()}`,
+    );
+    await runtime.sleep(remaining, event.request?.signal);
+    account = await runtime.selectAccount(provider, "");
+    if (account?.access) return account;
+  }
+  return handleUnavailablePoolSeat(runtime, event, provider, runtime.listAccounts(provider));
+}
+
 async function selectRequestAccount(runtime, event, provider, retry) {
   const checkEmpty = () => assertNoSentinelWithoutPoolAccounts(
     provider, PROVIDER_ACTIVATION_ENV[provider], runtime.getPoolFilePath(),
   );
   if (provider === "openai") return selectOpenAISeat(runtime, event, retry, checkEmpty);
-  if (runtime.listAccounts(provider).length === 0) {
-    checkEmpty();
-    return null;
-  }
-  return runtime.selectAccount(provider, retry?.seat || "");
+  return selectPooledProviderSeat(runtime, event, provider, retry, checkEmpty);
 }
 
 function createHttpRequestHook(runtime) {
@@ -116,8 +148,9 @@ function createHttpRequestHook(runtime) {
     const key = affinityKey(event);
     // Retry state holds the seat key (email + optional orgId, GH#38959), so a
     // rate-limited Team seat does not also skip the same-email Personal seat.
+    // Consume immediately so an unavailable attempt never leaves stale skipKey.
     const retry = runtime.retryState.get(key);
-    if (retry?.retrySeat) runtime.retryState.delete(key);
+    runtime.retryState.delete(key);
     const account = await selectRequestAccount(runtime, event, provider, retry);
     if (!account?.access) return;
     runtime.activateProvider(provider);
@@ -134,8 +167,7 @@ function createHttpRequestHook(runtime) {
       headers: new Headers(original.headers), seat: poolAccountKey(account),
       sessionID: event.sessionID,
     });
-    runtime.retryState.delete(key);
-    const nowIso = new Date().toISOString();
+    const nowIso = new Date(runtime.now()).toISOString();
     const isInteractive = process.env.AIDEVOPS_HEADLESS !== "1" && process.env.AIDEVOPS_HEADLESS !== "true";
     runtime.updateAccount(provider, poolAccountKey(account), {
       lastUsed: nowIso,
@@ -193,13 +225,19 @@ function createHttpResponseHook(runtime) {
     if (provider === "openai") recordOpenAIUsage(runtime, account, event.response);
     const { usageLimited, authFailed } = await classifyProviderResponse(provider, event.response);
     if (usageLimited) {
-      const cooldown = provider === "openai" ? parseRetryAfterMs(event.response) : cooldownFromResponse(event.response);
+      const now = runtime.now();
+      const retryAfter = event.response.headers.get("retry-after");
+      const cooldown = provider === "openai"
+        ? parseRetryAfterMs(event.response)
+        : cooldownFromResponse(event.response, now);
+      const cooldownUntil = now + cooldown;
       runtime.updateAccount(provider, poolAccountKey(account), {
         status: "rate-limited",
-        cooldownUntil: Date.now() + cooldown,
-        lastUsed: new Date().toISOString(),
+        cooldownUntil,
+        lastUsed: new Date(now).toISOString(),
       });
-      runtime.retryState.set(key, { seat: poolAccountKey(account), delay: 0 });
+      logRateLimitCooldown(provider, account, event.response.status, retryAfter, cooldown, cooldownUntil);
+      runtime.retryState.set(key, { seat: poolAccountKey(account), delay: 0, cooldownUntil });
     } else if (authFailed && provider === "openai") {
       runtime.retryState.set(key, await recoverOpenAISeat(runtime, account, context));
     } else if (authFailed) {
@@ -210,18 +248,32 @@ function createHttpResponseHook(runtime) {
   };
 }
 
+function alignSingleSeatCooldownDelay(event, state, now) {
+  if (event.decision?.retry !== true || !Number.isFinite(state.cooldownUntil)) return;
+  const remaining = state.cooldownUntil - now;
+  if (remaining > (Number(event.decision.delay) || 0)) {
+    event.decision = { ...event.decision, delay: remaining };
+  }
+}
+
 function createRetryHook(runtime) {
   return function retry(event) {
     const provider = event.model?.providerID;
-    const state = runtime.retryState.get(affinityKey(event));
+    const key = affinityKey(event);
+    const state = runtime.retryState.get(key);
     if (!state || !SUPPORTED_PROVIDERS.has(provider)) return;
     if (state.refreshSeat) {
-      runtime.retryState.set(affinityKey(event), { retrySeat: state.refreshSeat });
+      runtime.retryState.set(key, { retrySeat: state.refreshSeat });
       event.decision = { retry: true, delay: 0 };
       return;
     }
     const alternatives = runtime.listAccounts(provider).filter((account) => poolAccountKey(account) !== state.seat);
-    if (alternatives.length === 0 || event.attempt > alternatives.length) return;
+    if (alternatives.length === 0) {
+      runtime.retryState.delete(key);
+      alignSingleSeatCooldownDelay(event, state, runtime.now());
+      return;
+    }
+    if (event.attempt > alternatives.length) return;
     event.decision = { retry: true, delay: state.delay };
   };
 }
@@ -238,6 +290,9 @@ export function createV2ProviderAuthRuntime(dependencies = {}) {
     getPoolFilePath: dependencies.getPoolFilePath || getPoolFilePath,
     validateToken: dependencies.ensureValidToken || ensureValidToken,
     fetch: dependencies.fetch || globalThis.fetch,
+    now: dependencies.now || Date.now,
+    sleep: dependencies.sleep || waitWithAbort,
+    maxCooldownWaitMs: dependencies.maxCooldownWaitMs ?? MAX_COOLDOWN_WAIT_MS,
     requestAccounts: new WeakMap(),
     requestContexts: new WeakMap(),
     retryState: new Map(),
