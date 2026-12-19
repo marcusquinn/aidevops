@@ -418,6 +418,22 @@ gate_job_only_aggregates_scans() {
 	return $?
 }
 
+# GH#43339: true when the workflow YAML at head_sha carries an explicit opt-out
+# comment marking it as a self-alerting monitoring workflow (it opens/updates its
+# own alert issue and exits non-zero by design). Lookup failures return 1 (mine as
+# before). Args: repo slug, workflow path, head sha
+workflow_has_failure_miner_ignore() {
+	local repo_slug="$1" workflow_path="$2" head_sha="$3"
+	local content=""
+	[[ -n "$workflow_path" && "$head_sha" =~ ^[0-9a-f]{7,40}$ ]] || return 1
+	[[ "$workflow_path" =~ ^\.github/workflows/[A-Za-z0-9._/-]+\.ya?ml$ && "$workflow_path" != *".."* ]] || return 1
+	# NOSONAR - $repo_slug/$workflow_path/$head_sha are validated
+	content=$(gh api -H "Accept: application/vnd.github.raw+json" \
+		"repos/${repo_slug}/contents/${workflow_path}?ref=${head_sha}" 2>/dev/null) || return 1
+	grep -Eq '^[[:space:]]*#[[:space:]]*aidevops:(failure-miner-ignore|self-alerting-workflow)([[:space:]]|$)' <<<"$content"
+	return $?
+}
+
 render_prefetch_summary() {
 	local events_json="$1"
 	local systemic_threshold="$2"

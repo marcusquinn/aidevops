@@ -416,6 +416,12 @@ emit_workflow_run_events() {
 			echo "emit_workflow_run_events: skip ${repo_slug} run ${run_id}: scan-only failure already tracked on an open scan issue (GH#41490)" >&2
 			continue
 		fi
+		# GH#43339: self-alerting scheduled monitors manage their own alert issue.
+		if [[ "$event" == "schedule" ]] &&
+			workflow_has_failure_miner_ignore "$repo_slug" "$workflow_path" "$head_sha"; then
+			echo "emit_workflow_run_events: skip ${repo_slug} run ${run_id}: self-alerting workflow opt-out marker (GH#43339)" >&2
+			continue
+		fi
 		local workflow_paths_json="[]"
 		if [[ -n "$workflow_path" ]]; then
 			workflow_paths_json=$(jq -cn --arg path "$workflow_path" '[$path]')
