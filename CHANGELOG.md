@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.451] - 2026-12-19
+
+### Fixed
+
+- preserve allowlisted feature betas in anthropic-beta header (#43367)
+
 ## [3.39.450] - 2026-12-19
 
 ### Added
