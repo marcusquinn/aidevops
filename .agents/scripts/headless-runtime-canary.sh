@@ -461,6 +461,12 @@ _record_canary_failure() {
 
 _run_canary_test() {
 	local requested_model="${1:-}"
+	local requested_provider=""
+	[[ "$requested_model" == */* ]] && requested_provider="${requested_model%%/*}"
+	if declare -F _headless_agy_provider_is_agy >/dev/null 2>&1 && _headless_agy_provider_is_agy "$requested_provider"; then
+		_headless_agy_canary "$requested_model" "${tier_override:-standard}"
+		return $?
+	fi
 	local cache_file="${STATE_DIR}/canary-last-pass"
 	local fail_cache_file="${STATE_DIR}/canary-last-fail"
 	local fail_reason_file="${fail_cache_file}.reason"

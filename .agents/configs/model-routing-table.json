@@ -6,16 +6,16 @@
   "_tier_names": "Canonical workload tiers are simple, standard, and thinking. Provider names, model families, and reasoning variants must not be used as tier names.",
   "tiers": {
     "simple": {
-      "models": ["openai/gpt-6-luna", "anthropic/claude-haiku-5-5"],
-      "reasoning": { "openai/gpt-6-luna": "high", "anthropic/claude-haiku-5-5": "high" }
+      "models": ["openai/gpt-6-luna", "agy-gemini/gemini-helium-medium", "anthropic/claude-haiku-5-5"],
+      "reasoning": { "openai/gpt-6-luna": "high", "agy-gemini/gemini-helium-medium": "medium", "anthropic/claude-haiku-5-5": "high" }
     },
     "standard": {
-      "models": ["openai/gpt-6.3-astra", "anthropic/claude-sonnet-5-5", "opencode-go/deepseek-v4.1-flash"],
-      "reasoning": { "openai/gpt-6.3-astra": "medium", "anthropic/claude-sonnet-5-5": "medium", "opencode-go/deepseek-v4.1-flash": "high" }
+      "models": ["openai/gpt-6.3-astra", "agy-3p/claude-sonnet-5-5-medium", "anthropic/claude-sonnet-5-5", "agy-gemini/gemini-4-carbon-high", "agy-gemini/gemini-helium-high", "opencode-go/deepseek-v4.1-flash"],
+      "reasoning": { "openai/gpt-6.3-astra": "medium", "agy-3p/claude-sonnet-5-5-medium": "medium", "anthropic/claude-sonnet-5-5": "medium", "agy-gemini/gemini-4-carbon-high": "high", "agy-gemini/gemini-helium-high": "high", "opencode-go/deepseek-v4.1-flash": "high" }
     },
     "thinking": {
-      "models": ["openai/gpt-6.3-astra", "anthropic/claude-opus-5-5"],
-      "reasoning": { "openai/gpt-6.3-astra": "high", "anthropic/claude-opus-5-5": "high" }
+      "models": ["openai/gpt-6.3-astra", "agy-3p/claude-opus-5-5-high", "anthropic/claude-opus-5-5", "agy-gemini/gemini-4-neon-high"],
+      "reasoning": { "openai/gpt-6.3-astra": "high", "agy-3p/claude-opus-5-5-high": "high", "anthropic/claude-opus-5-5": "high", "agy-gemini/gemini-4-neon-high": "high" }
     }
   },
 
@@ -75,6 +75,16 @@
 
   "settings": {
     "minimum_reasoning": "medium",
+    "selection_policy": "budget_paced",
+    "pacing": {
+      "base_reserve_pct": 10,
+      "interactive_reserve_max_pct": 40,
+      "five_hour_guard_pct": 15,
+      "affinity_window_days": 14,
+      "affinity_ttl_seconds": 3600,
+      "efficiency_window_days": 14,
+      "anti_herd_window_seconds": 600
+    },
     "probe_timeout_seconds": 10,
     "cache_ttl_seconds": 300
   }

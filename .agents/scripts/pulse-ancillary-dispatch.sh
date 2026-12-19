@@ -791,16 +791,48 @@ _triage_auth_cooldown_skip() {
 	return 0
 }
 
+_triage_model_incompatible_with_public_triage() {
+	local model="$1"
+	[[ -n "$model" ]] || return 0
+	case "$model" in
+	agy/* | antigravity/* | agy-3p/* | agy-gemini/*)
+		return 0
+		;;
+	anthropic/*)
+		local auth_file="${OPENCODE_AUTH_FILE:-${HOME}/.local/share/opencode/auth.json}"
+		if [[ -f "$auth_file" ]] && command -v jq >/dev/null 2>&1 &&
+			jq -e '.anthropic.type == "oauth"' "$auth_file" >/dev/null 2>&1; then
+			return 0
+		fi
+		;;
+	esac
+	return 1
+}
+
 #######################################
 # Resolve the triage model: thinking tier first, then standard. Prints
 # "<tier>|<model>" (model empty when both resolutions fail).
+# Rejects models incompatible with pure public triage (Anthropic OAuth and agy*)
+# and falls back to role-aware headless-runtime-helper.sh select --role triage.
 #######################################
 _triage_resolve_model_and_tier() {
 	local tier="thinking" model=""
 	model=$("$MODEL_AVAILABILITY_HELPER" resolve thinking || echo "")
+	if [[ -n "$model" ]] && _triage_model_incompatible_with_public_triage "$model"; then
+		model=""
+	fi
+	if [[ -z "$model" && -x "${HEADLESS_RUNTIME_HELPER:-}" ]]; then
+		model=$("$HEADLESS_RUNTIME_HELPER" select --role triage --tier thinking 2>/dev/null || echo "")
+	fi
 	if [[ -z "$model" ]]; then
 		tier="standard"
 		model=$("$MODEL_AVAILABILITY_HELPER" resolve standard || echo "")
+		if [[ -n "$model" ]] && _triage_model_incompatible_with_public_triage "$model"; then
+			model=""
+		fi
+		if [[ -z "$model" && -x "${HEADLESS_RUNTIME_HELPER:-}" ]]; then
+			model=$("$HEADLESS_RUNTIME_HELPER" select --role triage --tier standard 2>/dev/null || echo "")
+		fi
 	fi
 	[[ -n "$model" ]] || echo "[pulse-wrapper] dispatch_triage_reviews: thinking and standard model resolution failed" >>"$LOGFILE"
 	printf '%s|%s\n' "$tier" "$model"

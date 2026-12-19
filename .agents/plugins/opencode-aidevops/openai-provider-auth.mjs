@@ -51,6 +51,7 @@ import {
   readOpenAIErrorPayload,
 } from "./openai-usage-limit.mjs";
 import { recordCodexModelRejection } from "./openai-codex-model-fallback.mjs";
+import { codexUsageUpdateFromHeaders } from "./oauth-pool-ordering.mjs";
 
 export { isOpenAITokenRefreshRequest } from "./openai-auth-refresh-recovery.mjs";
 export { isOpenAIUsageLimitResponse, openAIUsageLimitInfo, parseRetryAfterMs } from "./openai-usage-limit.mjs";
@@ -222,6 +223,17 @@ async function maybeRotateBeforeOpenAIFetch(client, input, init) {
   return buildRetryInit(input, init, rotated);
 }
 
+function recordOpenAIResponseUsage(input, init, response) {
+  try {
+    const current = resolveOpenAIAccount(extractBearerToken(input, init));
+    if (!current?.email) return;
+    const patch = codexUsageUpdateFromHeaders(current, response?.headers);
+    if (patch) patchAccount("openai", current.email, patch);
+  } catch {
+    /* usage capture must never block the response path */
+  }
+}
+
 async function handleOpenAIProviderFetch({ client, originalFetch, input, init }) {
   // Snapshot the body reference (immutable string) before the first fetch so a
   // caller mutating init.body in flight cannot change the fallback retry; parsing stays deferred.
@@ -233,6 +245,7 @@ async function handleOpenAIProviderFetch({ client, originalFetch, input, init })
   const firstKind = firstInit === prepared.init ? "initial" : "preflight-rotate";
   try {
     ctx.response = await recordAttempt(ctx.attempts, firstKind, () => originalFetch(prepared.input, firstInit));
+    recordOpenAIResponseUsage(prepared.input, firstInit, ctx.response);
     // GH#36698: record a definite model rejection for same-tier routing
     // failover; the rejected response is returned unchanged.
     ctx.response = await recordCodexModelRejection(ctx.response, retryInput, extendRequestInit(init, {

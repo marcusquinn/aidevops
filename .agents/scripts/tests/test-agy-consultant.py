@@ -331,6 +331,22 @@ class AgyConsultantTests(unittest.TestCase):
             self.assertIn("accept-edits", img_argv)
             self.assertTrue(any("image-generator" in arg and "assets" in arg for arg in img_argv))
 
+    def test_helium_preferred_for_simple_and_standard_fallback(self) -> None:
+        helium_models = mod.parse_models_output("\n".join([
+            "gemini-4-neon-xhigh            Gemini 4 Neon (XHigh)",
+            "gemini-4-carbon-high           Gemini 4 Carbon (High)",
+            "gemini-helium-high             Gemini Helium (High)",
+            "gemini-helium-medium           Gemini Helium (Medium)",
+            "gemini-4-hydrogen-medium       Gemini 4 Hydrogen (Medium)",
+        ]))
+        tiers = mod.resolve_tier_models(helium_models)
+        self.assertEqual(tiers["simple"], "gemini-helium-medium")
+        self.assertEqual(tiers["standard"], "gemini-4-carbon-high")
+
+        no_carbon = [m for m in helium_models if "carbon" not in m["id"]]
+        fallback_tiers = mod.resolve_tier_models(no_carbon)
+        self.assertEqual(fallback_tiers["standard"], "gemini-helium-high")
+
 
 if __name__ == "__main__":
     unittest.main()

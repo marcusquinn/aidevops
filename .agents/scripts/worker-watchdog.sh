@@ -117,7 +117,7 @@ WORKER_THRASH_RATIO_ELAPSED="${WORKER_THRASH_RATIO_ELAPSED:-25200}"        # 7h:
 WORKER_MAX_RUNTIME="${WORKER_MAX_RUNTIME:-0}"                              # disabled by default; quiet workers can run indefinitely
 WORKER_DRY_RUN="${WORKER_DRY_RUN:-false}"
 WORKER_WATCHDOG_NOTIFY="${WORKER_WATCHDOG_NOTIFY:-true}"
-WORKER_PROCESS_PATTERN="${WORKER_PROCESS_PATTERN:-opencode}" # CLI name to match (update if CLI changes)
+WORKER_PROCESS_PATTERN="${WORKER_PROCESS_PATTERN:-opencode|claude|agy}" # CLI name to match (update if CLI changes)
 
 # Validate numeric config
 WORKER_IDLE_TIMEOUT=$(_validate_int WORKER_IDLE_TIMEOUT "$WORKER_IDLE_TIMEOUT" 300 60)

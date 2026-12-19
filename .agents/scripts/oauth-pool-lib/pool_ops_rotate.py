@@ -88,7 +88,9 @@ def _is_immediately_available(account: dict, current_key: str, now_ms: int) -> b
 
 
 USAGE_REMAINING_FLOOR_PCT = 5
+USAGE_5H_GUARD_FLOOR_PCT = 15
 USAGE_MAX_AGE_MS = 8 * 24 * 60 * 60 * 1000
+FRESHLY_RESET_PACE = 100.0 / 24.0
 
 
 def _to_ms(value: object) -> int:
@@ -101,23 +103,52 @@ def _to_ms(value: object) -> int:
     return int(n * 1000) if n < 1e12 else int(n)
 
 
-def _reset_sort_key(account: dict, now_ms: int) -> tuple[int, int]:
-    """Reset-aware ordering key (t19125); mirrors oauth-pool-ordering.mjs.
+def _finite_pct(value: object) -> float | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value == value:
+        return float(value)
+    return None
 
-    ``(0, resetAt)`` for a seat with a future reset, fresh data and quota above
-    the floor (earliest deadline first); ``(1, 0)`` otherwise, so seats without
-    data keep the caller's LRU tiebreak.
+
+def _reset_sort_key(account: dict, now_ms: int) -> tuple[int, int, int]:
+    """Dual-window, budget-paced seat ordering key; mirrors oauth-pool-ordering.mjs.
+
+    Group 0: healthy known seat or freshly-reset seat (higher burnable surplus
+    pace ``remaining_pct / hours_to_reset`` wins, ties broken by earliest reset).
+    Group 1: unknown seat (no telemetry; caller LRU tiebreak applies).
+    Group 2: live 5h burst-guarded seat (5h remaining <= 15%).
+    Group 3: weekly exhausted seat (remaining <= 5%).
     """
-    reset = _to_ms(account.get("usageResetAt"))
-    if not reset or reset <= now_ms:
-        return (1, 0)
+    reset = _to_ms(account.get("usage7dResetAt")) or _to_ms(account.get("usageResetAt"))
     observed = _to_ms(account.get("usageObservedAt"))
+    five_h_reset = _to_ms(account.get("usage5hResetAt"))
+    five_h_pct = _finite_pct(account.get("usage5hRemainingPct"))
+    five_h_guarded = five_h_reset > now_ms and five_h_pct is not None and five_h_pct <= USAGE_5H_GUARD_FLOOR_PCT
+
+    if not reset:
+        return (2, 0, five_h_reset) if five_h_guarded else (1, 0, 0)
+    if reset <= now_ms:
+        # Window already reset -> treat as freshly reset (full budget) so it
+        # stops starving behind seats with future resets.
+        if five_h_guarded:
+            return (2, 0, five_h_reset)
+        return (0, -int(round(FRESHLY_RESET_PACE * 10000)), 0)
     if observed and now_ms - observed > USAGE_MAX_AGE_MS:
-        return (1, 0)
-    pct = account.get("usageRemainingPct")
-    if isinstance(pct, (int, float)) and not isinstance(pct, bool) and pct <= USAGE_REMAINING_FLOOR_PCT:
-        return (1, 0)
-    return (0, reset)
+        return (2, 0, five_h_reset) if five_h_guarded else (1, 0, 0)
+
+    pct = _finite_pct(account.get("usage7dRemainingPct"))
+    if pct is None:
+        pct = _finite_pct(account.get("usageRemainingPct"))
+    if pct is not None and pct <= USAGE_REMAINING_FLOOR_PCT:
+        return (3, 0, reset)
+
+    hours_left = max(1.0, (reset - now_ms) / 3_600_000.0)
+    eff_pct = pct if pct is not None else 50.0
+    pace = eff_pct / hours_left
+    if five_h_reset > now_ms and five_h_pct is not None:
+        if five_h_guarded:
+            return (2, -int(round(pace * 10000)), reset)
+        pace *= 0.75 + 0.25 * max(0.0, min(1.0, five_h_pct / 100.0))
+    return (0, -int(round(pace * 10000)), reset)
 
 
 def _select_rotation_candidate(

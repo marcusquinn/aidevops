@@ -232,7 +232,7 @@ _SC_SELF="${BASH_SOURCE[0]:-${0:-}}"
 # PID-reuse impostors (e.g., "Brave Browser Helper (Renderer)").
 # ps command= includes arguments. Anchor Antigravity to the executable, not
 # a browser argument, and accept language_server only inside its installation.
-_default_worker_pattern='opencode|claude|Claude|^([^[:space:]]*/)?(antigravity|Antigravity)(([.]app)?/([^[:space:]]+/)?language_server)?([[:space:]]|$)'
+_default_worker_pattern='opencode|claude|Claude|^([^[:space:]]*/)?(agy|antigravity|Antigravity)(([.]app)?/([^[:space:]]+/)?language_server)?([[:space:]]|$)'
 [[ -z "${WORKER_PROCESS_PATTERN+x}" ]] && WORKER_PROCESS_PATTERN="$_default_worker_pattern"
 [[ -z "${PULSE_PROCESS_PATTERN+x}" ]] && PULSE_PROCESS_PATTERN='pulse-wrapper'
 [[ -z "${FRAMEWORK_PROCESS_PATTERN+x}" ]] && FRAMEWORK_PROCESS_PATTERN="${_default_worker_pattern}|pulse|aidevops|headless-runtime"

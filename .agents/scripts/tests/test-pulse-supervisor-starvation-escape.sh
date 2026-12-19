@@ -403,10 +403,23 @@ if PULSE_MODEL="" _pulse_supervisor_tier_fallback_due 75 60 &&
 	! _pulse_supervisor_tier_fallback_due 75 900 &&
 	! _pulse_supervisor_tier_fallback_due 1 60 &&
 	! PULSE_MODEL="anthropic/pinned" _pulse_supervisor_tier_fallback_due 75 60 &&
+	PULSE_MODEL="openai/auto" _PULSE_MODEL_AUTO_RESOLVED=1 _pulse_supervisor_tier_fallback_due 75 60 standard &&
 	! PULSE_SUPERVISOR_FALLBACK_TIER="" _pulse_supervisor_tier_fallback_due 75 60; then
 	rc=0
 fi
-check "(j) tier fallback only for fast rc=75 without a model pin" "$rc"
+check "(j) tier fallback only for fast rc=75 without an explicit model pin" "$rc"
+
+# (k) supervisor starts on standard and escalates to thinking on repeated stalls.
+rm -f "${PULSE_DIR}/consecutive_stall_count"
+tier1=$(PULSE_SUPERVISOR_TIER=standard PULSE_SUPERVISOR_STALL_ESCALATION_THRESHOLD=2 _pulse_resolve_supervisor_tier stall)
+tier2=$(PULSE_SUPERVISOR_TIER=standard PULSE_SUPERVISOR_STALL_ESCALATION_THRESHOLD=2 _pulse_resolve_supervisor_tier stall)
+tier3=$(PULSE_SUPERVISOR_TIER=standard PULSE_SUPERVISOR_STALL_ESCALATION_THRESHOLD=2 _pulse_resolve_supervisor_tier daily_sweep)
+tier4=$(PULSE_SUPERVISOR_TIER=standard PULSE_SUPERVISOR_STALL_ESCALATION_THRESHOLD=2 _pulse_resolve_supervisor_tier stall)
+rc=1
+if [[ "$tier1" == "standard" && "$tier2" == "thinking" && "$tier3" == "standard" && "$tier4" == "standard" ]]; then
+	rc=0
+fi
+check "(k) supervisor starts on standard, escalates on consecutive stalls, resets on non-stall" "$rc"
 
 printf '%s/%s tests passed\n' "$((TESTS_RUN - TESTS_FAILED))" "$TESTS_RUN"
 [[ "$TESTS_FAILED" -eq 0 ]] || exit 1

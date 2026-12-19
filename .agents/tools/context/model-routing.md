@@ -31,9 +31,9 @@ model: simple
 
 | Tier | Current ordered mapping | Use When |
 |------|-------|----------|
-| `simple` | openai/gpt-6-luna → anthropic/claude-haiku-5-5 | Complete low-consequence execution contracts; also the OpenCode compaction route |
-| `standard` | openai/gpt-6.3-astra (medium) → anthropic/claude-sonnet-5-5 (medium) → opencode-go/deepseek-v4.1-flash (high) | Established-pattern implementation with normal judgment and recovery |
-| `thinking` | openai/gpt-6.3-astra (high) → anthropic/claude-opus-5-5 (high) | Daily-driver coordination, consequential decisions and synthesis-heavy work |
+| `simple` | openai/gpt-6-luna → agy-gemini/gemini-helium-medium → anthropic/claude-haiku-5-5 | Complete low-consequence execution contracts; also the OpenCode compaction route |
+| `standard` | openai/gpt-6.3-astra (medium) → agy-3p/claude-sonnet-5-5-medium → anthropic/claude-sonnet-5-5 (medium) → agy-gemini/gemini-4-carbon-high → agy-gemini/gemini-helium-high → opencode-go/deepseek-v4.1-flash (high) | Established-pattern implementation with normal judgment and recovery |
+| `thinking` | openai/gpt-6.3-astra (high) → agy-3p/claude-opus-5-5-high → anthropic/claude-opus-5-5 (high) → agy-gemini/gemini-4-neon-high | Daily-driver coordination, consequential decisions and synthesis-heavy work |
 
 **Model IDs**: Always fully-qualified (`claude-sonnet-5-5`, not `claude-sonnet-4`). Short-form → `ProviderModelNotFoundError`. CLI prefix: `anthropic/`, `google/`, `openai/`.
 
@@ -114,10 +114,18 @@ at request time. Interactive diagnostics: `model-availability-helper.sh check`.
 
 A custom table is merged per key: omitted tiers and the `providers` section inherit from the framework table, so an override needs only the keys it changes. Do not copy the whole framework table; the copy drifts when provider endpoints change.
 
-Optional worker-only balancing: set `"round_robin": true` on an individual tier
-in `custom/configs/model-routing-table.json` to rotate independent worker
-selections across distinct healthy providers. The default is `false` (priority
-first). An explicit or dispatcher-provided initial model, exact-tier retry,
+Budget-paced provider routing (`settings.selection_policy: "budget_paced"`, default):
+scores healthy same-tier candidates (`provider_quota_pacing.py`) for `worker` and
+`pulse` dispatches using dual-window (7d + 5h) quota headroom across `agy-3p`,
+`agy-gemini`, OAuth pools (`anthropic`, `openai`, etc.), and flat-rate
+subscriptions (`opencode-go`), while reserving interactive-heavy pools via a
+time-decayed floor (`bg_reserve = base + I * R_max * T_rem`, tuned via
+`settings.pacing`), 14-day empirical worker success efficiency, and soft
+anti-herding spread. Inspect live scores via `worker-activity-helper.sh providers`
+or `provider_quota_pacing.py status`. Set `selection_policy: "priority"` (or
+`"round_robin"` / `"round_robin": true` on an individual tier) in
+`custom/configs/model-routing-table.json` to override. An explicit or
+dispatcher-provided initial model, exact-tier retry,
 capability escalation and non-worker selection do not consume a rotation slot.
 Reservation occurs when `select` runs, not when a worker actually launches, so
 selection counts may differ from completed workers. The slot is per worker tier

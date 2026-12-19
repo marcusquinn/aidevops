@@ -222,7 +222,7 @@ check_session_count() {
 		$1 == "?" || $1 == "??" { next }
 		{ n = split($2, parts, "/"); base = parts[n] }
 		base == "awk" { next }
-		base == "opencode" || base == "claude" || $0 ~ /(\.(opencode|claude)\/|opencode-ai|claude-ai)/ {
+		base == "opencode" || base == "claude" || base == "agy" || $0 ~ /(\.(opencode|claude)\/|opencode-ai|claude-ai)/ {
 			if (!($1 in seen)) { seen[$1] = 1; count++ }
 		}
 		END { print count + 0 }

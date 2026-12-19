@@ -78,7 +78,7 @@ _maybe_rotate_isolated_auth() {
 	fi
 	[[ -n "$pool_match" ]] || return 0
 
-	local cooldown_until now_ms identity_label
+	local cooldown_until now_ms identity_label rotate_reason=""
 	cooldown_until=$(printf '%s' "$pool_match" | jq -r '.cooldownUntil // 0' 2>/dev/null || echo 0)
 	[[ -n "$cooldown_until" ]] || cooldown_until=0
 	# Log-friendly identity: private workloads suppress account identity, while
@@ -92,11 +92,29 @@ _maybe_rotate_isolated_auth() {
 	fi
 	now_ms=$(($(date +%s) * 1000))
 
-	# Only rotate when cooldown is still active (in the future).
 	if [[ "$cooldown_until" -gt "$now_ms" ]]; then
+		rotate_reason="in cooldown"
+	else
+		local seat_status="" seat_7d_pct="" seat_7d_reset="" seat_5h_pct="" seat_5h_reset=""
+		seat_status=$(printf '%s' "$pool_match" | jq -r '.status // ""' 2>/dev/null || true)
+		seat_7d_pct=$(printf '%s' "$pool_match" | jq -r '(.usage7dRemainingPct // .usageRemainingPct) // ""' 2>/dev/null || true)
+		seat_7d_reset=$(printf '%s' "$pool_match" | jq -r '(.usage7dResetAt // .usageResetAt) // 0' 2>/dev/null || echo 0)
+		seat_5h_pct=$(printf '%s' "$pool_match" | jq -r '.usage5hRemainingPct // ""' 2>/dev/null || true)
+		seat_5h_reset=$(printf '%s' "$pool_match" | jq -r '.usage5hResetAt // 0' 2>/dev/null || echo 0)
+		if [[ "$seat_status" == "auth-error" ]]; then
+			rotate_reason="auth-error"
+		elif [[ "$seat_7d_reset" =~ ^[0-9]+$ && "$seat_7d_reset" -gt "$now_ms" && "$seat_7d_pct" =~ ^[0-9]+$ && "$seat_7d_pct" -le 15 ]]; then
+			rotate_reason="low 7d headroom (${seat_7d_pct}%)"
+		elif [[ "$seat_5h_reset" =~ ^[0-9]+$ && "$seat_5h_reset" -gt "$now_ms" && "$seat_5h_pct" =~ ^[0-9]+$ && "$seat_5h_pct" -le 15 ]]; then
+			rotate_reason="low 5h headroom (${seat_5h_pct}%)"
+		fi
+	fi
+
+	# Rotate when cooldown is active, seat is auth-error, or live headroom is <=15%.
+	if [[ -n "$rotate_reason" ]]; then
 		local isolated_dir
 		isolated_dir="$(dirname "$(dirname "$isolated_auth")")"
-		print_info "[lifecycle] pre_dispatch_rotate: ${provider} account=${identity_label} in cooldown; rotating isolated auth (dir=${isolated_dir})"
+		print_info "[lifecycle] pre_dispatch_rotate: ${provider} account=${identity_label} ${rotate_reason}; rotating isolated auth (dir=${isolated_dir})"
 		# XDG_DATA_HOME is already exported by caller; passing it explicitly here
 		# makes the intent explicit in logs and protects against env stripping.
 		if XDG_DATA_HOME="$isolated_dir" "$oauth_helper" rotate "$provider" >/dev/null 2>&1; then

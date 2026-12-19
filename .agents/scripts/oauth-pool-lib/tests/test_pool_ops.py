@@ -608,8 +608,28 @@ class RotateTests(PoolOpsTestCase):
         now_ms = int(time.time() * 1000)
         low = {"usageResetAt": now_ms + 86_400_000, "usageRemainingPct": 2}
         stale = {"usageResetAt": now_ms - 1000, "usageRemainingPct": 90}
-        # Neither is "known good", so LRU applies: b is least recently used.
+        # Freshly reset beats exhausted (2% left): b wins.
         self.assertEqual(self._rotate_with_usage(stale, low), "b@example.com")
+
+    def test_freshly_reset_seat_unstarves_and_5h_guard_defers(self) -> None:
+        now_ms = int(time.time() * 1000)
+        freshly_reset = {"usageResetAt": now_ms - 48 * 3_600_000, "usageRemainingPct": 15}
+        future_slow = {"usageResetAt": now_ms + 58 * 3_600_000, "usageRemainingPct": 99}
+        self.assertEqual(self._rotate_with_usage(future_slow, freshly_reset), "c@example.com")
+
+        burst_guarded = {
+            "usageResetAt": now_ms + 12 * 3_600_000,
+            "usageRemainingPct": 90,
+            "usage5hResetAt": now_ms + 2 * 3_600_000,
+            "usage5hRemainingPct": 10,
+        }
+        healthy = {
+            "usageResetAt": now_ms + 58 * 3_600_000,
+            "usageRemainingPct": 95,
+            "usage5hResetAt": now_ms + 4 * 3_600_000,
+            "usage5hRemainingPct": 90,
+        }
+        self.assertEqual(self._rotate_with_usage(burst_guarded, healthy), "c@example.com")
 
 
 # ---------------------------------------------------------------------------

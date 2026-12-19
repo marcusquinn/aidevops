@@ -11,6 +11,7 @@ from pathlib import Path
 
 from headless_runtime_provider_events import (
     QUOTA_EVENT_MARKERS,
+    agy_stream_error_record,
     plaintext_model_unavailable,
     provider_event_record,
     structured_model_unavailable,
@@ -62,7 +63,7 @@ def classify_line(line):
         return None
     if not isinstance(obj, dict):
         return None
-    structured = structured_api_error(obj)
+    structured = structured_api_error(obj) or agy_stream_error_record(obj)
     if structured:
         return "structured", structured
     return ("plaintext", line) if trusted_legacy_record(obj) else None

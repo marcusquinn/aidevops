@@ -67,7 +67,8 @@ export function poolActionList(provider, accounts, hint, now) {
     const aid = a.accountId ? ` | id: ${a.accountId.slice(0, 8)}...` : "";
     const org = a.orgId ? ` | org: ${String(a.orgId).slice(0, 8)}` : "";
     const pri = a.priority ? ` | priority: ${a.priority}` : "";
-    const usage = provider === "anthropic" ? ` | usage: ${describeUsage(a, now)}` : "";
+    const showUsage = provider === "anthropic" || (provider === "openai" && (a.usageResetAt || a.usage5hResetAt || a.usage7dResetAt));
+    const usage = showUsage ? ` | usage: ${describeUsage(a, now)}` : "";
     return `${i + 1}. ${poolAccountLabel(a)} [${a.status}]${cd}${lu}${aid}${org}${pri}${usage}`;
   });
   const pending = getPendingToken(provider);

@@ -61,19 +61,8 @@ cmd_select() {
 		esac
 	done
 
-	# When a tier is specified, resolve the first healthy concrete model for that
-	# tier and use it as the explicit model override. This keeps ordered fallback
-	# within the requested canonical tier rather than defaulting to standard.
-	if [[ -n "$tier_override" && -z "$model_override" ]]; then
-		local tier_model=""
-		tier_model=$(resolve_model_tier "$tier_override" 2>/dev/null) || tier_model=""
-		if [[ -n "$tier_model" ]]; then
-			model_override="$tier_model"
-		fi
-	fi
-
 	local selected
-	selected=$(choose_model "$role" "$model_override") || return $?
+	selected=$(choose_model "$role" "$model_override" "$tier_override") || return $?
 	printf '%s\n' "$selected"
 	return 0
 }
@@ -208,6 +197,7 @@ _parse_run_args() {
 		--runtime)
 			# Explicit runtime override: "opencode" (default), "claude", "agy" (alias "antigravity").
 			headless_runtime="${2:-}"
+			_headless_runtime_explicit=1
 			shift 2
 			;;
 		--opencode-arg)

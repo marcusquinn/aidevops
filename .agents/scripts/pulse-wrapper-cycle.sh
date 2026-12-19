@@ -616,12 +616,18 @@ run_pulse() {
 	prompt=$(_pulse_supervisor_prompt "$pulse_command" "$STATE_FILE")
 
 	local pulse_rc=0 attempt_start="$start_epoch" attempt_duration=0
-	_run_pulse_supervisor_child thinking "$prompt" "$start_epoch" "$effective_cold_start_timeout" || pulse_rc=$?
+	local primary_tier="" fallback_tier=""
+	primary_tier=$(_pulse_resolve_supervisor_tier "$trigger_mode")
+	_run_pulse_supervisor_child "$primary_tier" "$prompt" "$start_epoch" "$effective_cold_start_timeout" || pulse_rc=$?
 	attempt_duration=$(($(date +%s) - attempt_start))
-	if _pulse_supervisor_tier_fallback_due "$pulse_rc" "$attempt_duration"; then
-		echo "[pulse-wrapper] Supervisor tier fallback: thinking tier exited rc=75 after ${attempt_duration}s (model selection backed off); retrying once at tier=${PULSE_SUPERVISOR_FALLBACK_TIER:-standard} (GH#38779)" >>"$LOGFILE"
+	if _pulse_supervisor_tier_fallback_due "$pulse_rc" "$attempt_duration" "$primary_tier"; then
+		fallback_tier=$(_pulse_supervisor_fallback_tier_for "$primary_tier")
+		echo "[pulse-wrapper] Supervisor tier fallback: ${primary_tier} tier exited rc=75 after ${attempt_duration}s (model selection backed off); retrying once at tier=${fallback_tier} (GH#38779)" >>"$LOGFILE"
 		pulse_rc=0
-		_run_pulse_supervisor_child "${PULSE_SUPERVISOR_FALLBACK_TIER:-standard}" "$prompt" "$(date +%s)" "$effective_cold_start_timeout" || pulse_rc=$?
+		_run_pulse_supervisor_child "$fallback_tier" "$prompt" "$(date +%s)" "$effective_cold_start_timeout" || pulse_rc=$?
+	fi
+	if [[ "$pulse_rc" -eq 0 && "$trigger_mode" != "$_PULSE_TRIGGER_STALL" ]]; then
+		_pulse_reset_consecutive_stall_count
 	fi
 
 	local end_epoch
@@ -636,22 +642,84 @@ run_pulse() {
 	return "$pulse_rc"
 }
 
+_PULSE_TIER_STANDARD="standard"
+_PULSE_TIER_THINKING="thinking"
+_PULSE_TRIGGER_STALL="stall"
+
+_pulse_reset_consecutive_stall_count() {
+	[[ -n "${PULSE_DIR:-}" && -d "${PULSE_DIR:-}" ]] || return 0
+	printf '0\n' >"${PULSE_DIR}/consecutive_stall_count" 2>/dev/null || true
+	return 0
+}
+
+# Resolve supervisor workload tier for this LLM run.
+# Default is standard (PULSE_SUPERVISOR_TIER); repeated stall triggers escalate
+# from standard to thinking once consecutive_stall_count reaches
+# PULSE_SUPERVISOR_STALL_ESCALATION_THRESHOLD (default 2).
+_pulse_resolve_supervisor_tier() {
+	local trigger_mode="${1:-$_PULSE_TRIGGER_STALL}"
+	local base_tier="${PULSE_SUPERVISOR_TIER:-$_PULSE_TIER_STANDARD}"
+	case "$base_tier" in
+	simple | "$_PULSE_TIER_STANDARD" | "$_PULSE_TIER_THINKING") ;;
+	*) base_tier="$_PULSE_TIER_STANDARD" ;;
+	esac
+	local threshold="${PULSE_SUPERVISOR_STALL_ESCALATION_THRESHOLD:-2}"
+	[[ "$threshold" =~ ^[1-9][0-9]*$ ]] || threshold=2
+	local stall_file="${PULSE_DIR:-}/consecutive_stall_count"
+	if [[ "$trigger_mode" == "$_PULSE_TRIGGER_STALL" ]]; then
+		local prev_count=0 next_count=1
+		if [[ -n "${PULSE_DIR:-}" && -f "$stall_file" ]]; then
+			read -r prev_count <"$stall_file" || prev_count=0
+			[[ "$prev_count" =~ ^[0-9]+$ ]] || prev_count=0
+		fi
+		next_count=$((prev_count + 1))
+		if [[ -n "${PULSE_DIR:-}" && -d "${PULSE_DIR:-}" ]]; then
+			printf '%s\n' "$next_count" >"$stall_file" 2>/dev/null || true
+		fi
+		if [[ "$base_tier" == "$_PULSE_TIER_STANDARD" && "$next_count" -ge "$threshold" ]]; then
+			echo "[pulse-wrapper] Supervisor stall escalation: consecutive_stalls=${next_count} >= ${threshold}; escalating tier standard -> thinking" >>"${LOGFILE:-/dev/null}"
+			printf '%s\n' "$_PULSE_TIER_THINKING"
+			return 0
+		fi
+	else
+		_pulse_reset_consecutive_stall_count
+	fi
+	printf '%s\n' "$base_tier"
+	return 0
+}
+
+_pulse_supervisor_fallback_tier_for() {
+	local primary_tier="${1:-$_PULSE_TIER_THINKING}"
+	if [[ "${PULSE_SUPERVISOR_FALLBACK_TIER+set}" == "set" ]]; then
+		printf '%s\n' "$PULSE_SUPERVISOR_FALLBACK_TIER"
+		return 0
+	fi
+	if [[ "$primary_tier" == "$_PULSE_TIER_THINKING" ]]; then
+		printf '%s\n' "$_PULSE_TIER_STANDARD"
+	else
+		printf '%s\n' "$_PULSE_TIER_THINKING"
+	fi
+	return 0
+}
+
 # GH#38779: a supervisor child that exits 75 within
 # PULSE_SUPERVISOR_TIER_FALLBACK_MAX_SECONDS (default 300) failed model
-# selection before launch (every thinking-tier model backed off), so it did no
-# supervisor work. Retry once at PULSE_SUPERVISOR_FALLBACK_TIER (default
-# standard; empty disables). An explicit PULSE_MODEL pin is never swapped, and
-# a session that actually ran is never repeated.
-# Args: $1=child rc $2=attempt duration seconds
+# selection before launch (every primary-tier model backed off), so it did no
+# supervisor work. Retry once at the complementary tier (standard <-> thinking;
+# PULSE_SUPERVISOR_FALLBACK_TIER="" disables). An explicit operator PULSE_MODEL
+# pin is never swapped, and a session that actually ran is never repeated.
+# Args: $1=child rc $2=attempt duration seconds [$3=primary_tier]
 # Returns: 0 when the fallback attempt should run, 1 otherwise
 _pulse_supervisor_tier_fallback_due() {
 	local child_rc="$1"
 	local attempt_duration="$2"
-	local fallback_tier="${PULSE_SUPERVISOR_FALLBACK_TIER-standard}"
+	local primary_tier="${3:-$_PULSE_TIER_THINKING}"
+	local fallback_tier=""
+	fallback_tier=$(_pulse_supervisor_fallback_tier_for "$primary_tier")
 	local max_seconds="${PULSE_SUPERVISOR_TIER_FALLBACK_MAX_SECONDS:-300}"
 	[[ "$child_rc" == "75" ]] || return 1
-	[[ -n "$fallback_tier" && "$fallback_tier" != "thinking" ]] || return 1
-	[[ -z "${PULSE_MODEL:-}" ]] || return 1
+	[[ -n "$fallback_tier" && "$fallback_tier" != "$primary_tier" ]] || return 1
+	[[ -z "${PULSE_MODEL:-}" || "${_PULSE_MODEL_AUTO_RESOLVED:-0}" == "1" ]] || return 1
 	[[ "$max_seconds" =~ ^[0-9]+$ ]] || max_seconds=300
 	[[ "$attempt_duration" =~ ^[0-9]+$ && "$attempt_duration" -lt "$max_seconds" ]] || return 1
 	return 0
@@ -666,9 +734,11 @@ _run_pulse_supervisor_child() {
 	local start_epoch="$3"
 	local effective_cold_start_timeout="$4"
 
-	# Run the provider-aware headless wrapper in background.
+	# Run the provider-aware headless wrapper in background. Only pass --model
+	# when the operator explicitly pinned PULSE_MODEL; auto-resolved models defer
+	# to headless-runtime tier/budget-paced routing so fallback and escalation work.
 	local -a pulse_cmd=("$HEADLESS_RUNTIME_HELPER" run --role pulse --session-key supervisor-pulse --dir "$PULSE_DIR" --title "Supervisor Pulse" --agent Automate --prompt "$prompt" --tier "$tier")
-	if [[ -n "$PULSE_MODEL" ]]; then
+	if [[ -n "${PULSE_MODEL:-}" && "${_PULSE_MODEL_AUTO_RESOLVED:-0}" != "1" ]]; then
 		pulse_cmd+=(--model "$PULSE_MODEL")
 	fi
 	# t3053: Route supervisor stdout to /dev/null to prevent OpenCode's
@@ -800,18 +870,19 @@ _pulse_llm_drain_requested() {
 
 _pulse_maybe_run_llm_supervisor() {
 	local skip_llm=false
-	local llm_trigger_mode="stall"
+	local llm_trigger_mode="$_PULSE_TRIGGER_STALL"
 	local llm_lockdir="${LOCKDIR}.llm"
 	local _llm_lock_acquired=0
 	local _llm_lock_checked=0
 	if [[ "${PULSE_FORCE_LLM:-0}" != "1" ]] && ! _should_run_llm_supervisor; then
 		skip_llm=true
+		_pulse_reset_consecutive_stall_count
 		echo "[pulse-wrapper] Skipping LLM supervisor (backlog progressing, daily sweep not due)" >>"$LOGFILE"
 	else
 		if [[ -f "${PULSE_DIR}/llm_trigger_mode" ]]; then
-			llm_trigger_mode=$(cat "${PULSE_DIR}/llm_trigger_mode" 2>/dev/null) || llm_trigger_mode="stall"
+			llm_trigger_mode=$(cat "${PULSE_DIR}/llm_trigger_mode" 2>/dev/null) || llm_trigger_mode="$_PULSE_TRIGGER_STALL"
 		fi
-		if [[ "${PULSE_FORCE_LLM:-0}" == "1" && "$llm_trigger_mode" == "stall" ]]; then
+		if [[ "${PULSE_FORCE_LLM:-0}" == "1" && "$llm_trigger_mode" == "$_PULSE_TRIGGER_STALL" ]]; then
 			llm_trigger_mode="$_PULSE_CYCLE_DAILY_MODE"
 		fi
 	fi

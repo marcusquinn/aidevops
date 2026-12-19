@@ -269,6 +269,48 @@ model_tier_round_robin_enabled() {
 }
 
 #######################################
+# Print the configured provider selection policy for a canonical tier:
+#   "budget_paced" | "round_robin" | "priority"
+# Precedence: custom tier selection_policy -> custom settings.selection_policy ->
+# custom tier round_robin -> framework tier selection_policy ->
+# framework settings.selection_policy -> framework tier round_robin -> "priority".
+#######################################
+model_tier_selection_policy() {
+	local tier="${1:-standard}"
+	local table=""
+	local framework_table=""
+	local policy=""
+	if ! command -v jq >/dev/null 2>&1; then
+		printf '%s\n' "priority"
+		return 0
+	fi
+	table=$(model_routing_table_path 2>/dev/null) || table=""
+	framework_table=$(model_routing_framework_table_path 2>/dev/null) || framework_table=""
+	local candidate_table="" previous_table=""
+	for candidate_table in "$table" "$framework_table"; do
+		[[ -n "$candidate_table" && -r "$candidate_table" && "$candidate_table" != "$previous_table" ]] || continue
+		previous_table="$candidate_table"
+		policy=$(jq -r --arg tier "$tier" --arg str_type string '
+			if (.tiers[$tier].selection_policy | type) == $str_type and (.tiers[$tier].selection_policy | length) > 0 then
+				.tiers[$tier].selection_policy
+			elif (.settings.selection_policy | type) == $str_type and (.settings.selection_policy | length) > 0 then
+				.settings.selection_policy
+			elif .tiers[$tier].round_robin == true then
+				"round_robin"
+			else empty end
+		' "$candidate_table" 2>/dev/null) || policy=""
+		case "$policy" in
+		budget_paced | round_robin | priority)
+			printf '%s\n' "$policy"
+			return 0
+			;;
+		esac
+	done
+	printf '%s\n' "priority"
+	return 0
+}
+
+#######################################
 # Print the zero-based same-tier candidate index for a concrete model.
 #######################################
 model_tier_candidate_index() {
@@ -564,6 +606,9 @@ detect_ai_backends() {
 	if command -v claude &>/dev/null; then
 		backends+=("claude")
 	fi
+	if command -v agy &>/dev/null; then
+		backends+=("agy")
+	fi
 	if [[ ${#backends[@]} -eq 0 ]]; then
 		echo "none"
 		return 1
@@ -713,6 +758,9 @@ get_model_pricing() {
 get_provider_from_model() {
 	local model="$1"
 	case "$model" in
+	agy-3p/*) echo "agy-3p" ;;
+	agy-gemini/*) echo "agy-gemini" ;;
+	agy/* | antigravity/*) echo "agy" ;;
 	claude-* | anthropic/*) echo "anthropic" ;;
 	gpt-* | openai/*) echo "openai" ;;
 	gemini-* | google/*) echo "google" ;;
