@@ -38,7 +38,7 @@ mcp:
 
 1. Sign up at [sentry.io](https://sentry.io) and create an org and a project.
 2. From the `sentry` agent, run `aidevops_mcp connect sentry`.
-3. If it reports that an OAuth login is needed, sign in via `/mcps` in OpenCode V2 or run the printed terminal command, approve in the browser, then connect again. No restart is needed.
+3. If it reports that an OAuth login is needed, sign in via `/mcps` in OpenCode V2 or run the printed terminal command, approve in the browser, then connect again. If the session still reports `needs_auth`, see Troubleshooting.
 
 **OpenCode V2 (`opencode2`)**: the background `opencode2` service owns the local OAuth callback port (`127.0.0.1:<port>/callback`) and stores OAuth credentials in its isolated SQLite store (`~/.aidevops/runtimes/opencode-v2/data/opencode/opencode.db`). Sign in via `/mcps` in OpenCode Desktop/TUI (which also lets you paste the redirect URL if your browser is on another machine) or run:
 

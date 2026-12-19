@@ -18,12 +18,17 @@ function v2AuthCommand(name, env, options) {
   // AIDEVOPS_OPENCODE_V2_DATA_HOME is set.
   const home = options.home || env?.HOME || homedir();
   const defaultV2DataHome = join(home, ".aidevops", "runtimes", "opencode-v2", "data");
+  const configuredV2DataHome = env?.AIDEVOPS_OPENCODE_V2_ROOT
+    ? join(env.AIDEVOPS_OPENCODE_V2_ROOT, "data")
+    : defaultV2DataHome;
   const defaultXdgDataHome = join(home, ".local", "share");
   const explicitV2Data = env?.AIDEVOPS_OPENCODE_V2_DATA_HOME || "";
   const rawDataHome = explicitV2Data || env?.XDG_DATA_HOME || "";
   const resolvedDataHome = rawDataHome ? resolve(rawDataHome) : "";
   const isSharedUserDataHome = !explicitV2Data && resolvedDataHome === resolve(defaultXdgDataHome);
-  if (rawDataHome && !isSharedUserDataHome && resolvedDataHome !== resolve(defaultV2DataHome)) {
+  const matchesBothDefaults = resolvedDataHome === resolve(defaultV2DataHome)
+    && resolvedDataHome === resolve(configuredV2DataHome);
+  if (rawDataHome && !isSharedUserDataHome && !matchesBothDefaults) {
     return `AIDEVOPS_OPENCODE_V2_DATA_HOME=${shellQuote(rawDataHome)} opencode2 mcp auth ${name}`;
   }
   return `opencode2 mcp auth ${name}`;

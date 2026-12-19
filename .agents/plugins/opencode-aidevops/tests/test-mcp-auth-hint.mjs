@@ -39,6 +39,15 @@ test("GH#43329: mcpAuthCommand uses opencode2 on V2 and AIDEVOPS_OPENCODE_V2_DAT
     "AIDEVOPS_OPENCODE_V2_DATA_HOME='/explicit/v2/data' opencode2 mcp auth inboxkit",
   );
   assert.equal(
+    mcpAuthCommand("inboxkit", {
+      AIDEVOPS_OPENCODE_PROFILE: "v2",
+      HOME: fakeHome,
+      AIDEVOPS_OPENCODE_V2_ROOT: "/srv/custom-v2",
+      AIDEVOPS_OPENCODE_V2_DATA_HOME: defaultV2Data,
+    }),
+    `AIDEVOPS_OPENCODE_V2_DATA_HOME='${defaultV2Data}' opencode2 mcp auth inboxkit`,
+  );
+  assert.equal(
     mcpAuthCommand("sentry", { XDG_DATA_HOME: "/v1/data" }),
     "XDG_DATA_HOME='/v1/data' opencode mcp auth sentry",
   );

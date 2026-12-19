@@ -205,7 +205,7 @@ if [[ "$v2_default_out" != *"OAuth login status (OpenCode V2): opencode2 mcp lis
 fi
 
 v2_shared_xdg_out=$(HOME="${CONFIG_HOME}" AIDEVOPS_OPENCODE_PROFILE=v2 \
-	XDG_DATA_HOME="${CONFIG_HOME}/.local/share" \
+	XDG_DATA_HOME="${CONFIG_HOME}/.local/share/../share" \
 	AIDEVOPS_OPENCODE_V2_DATA_HOME="" \
 	"${REPO_ROOT}/.agents/scripts/mcp-diagnose.sh" inboxkit 2>&1)
 if [[ "$v2_shared_xdg_out" != *"OAuth login status (OpenCode V2): opencode2 mcp list"* ]] ||
