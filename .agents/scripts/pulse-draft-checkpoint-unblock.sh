@@ -27,8 +27,9 @@
 #   - no audit marker exists for that release and the per-PR cap is unmet.
 #
 # GH#40005 also recovers GH#33115's assigned status:in-review projection without
-# auto-dispatch. For/Ref links count for this state only. Require a terminal
-# lease after the release, the draft author as sole assignee, at least 30 minutes
+# auto-dispatch. For/Ref links count for this state only. Require a terminal lease
+# after release or a ready lease ended by worker_draft_checkpoint (GH#43321),
+# the draft author as sole assignee, at least 30 minutes
 # since release (PULSE_DRAFT_REVIEW_STALE_SECONDS), and unchanged live evidence.
 # Recovery restores auto-dispatch, never readies the PR or launches a new branch.
 # GH#42295: with no CLAIM_RELEASED, the newest trusted owner event may instead be
@@ -437,7 +438,7 @@ _pdcu_try_issue() {
 	if [[ "$status" == in-review ]]; then
 		[[ -n "$assignees" ]] || _pdcu_review_owner_removed "$timeline_json" "$runner" || return 1
 		if ! _pdcu_review_evidence "$repo_slug" "$issue_json" "$pr_number" "$head_sha" \
-			"$comments_json" "$runner" "$released_epoch" "$end_mode"; then
+			"$comments_json" "$runner" "$released_epoch" "$end_mode" "$reason"; then
 			_pdcu_log "$repo_slug" "$issue_num" "$pr_number" "kept in-review: stale terminal ownership or live checkpoint evidence not proven"
 			return 1
 		fi
@@ -494,27 +495,32 @@ _pdcu_review_owner_removed() {
 
 #######################################
 # GH#40005: an assigned checkpoint is not abandoned merely because it is old.
-# #aidevops:trust-boundary — require the newest trusted lease to be terminal,
-# unedited and owned by the releasing runner. Existing release evidence rejects
-# any later claim/live lease. Re-read the issue and PR before restoring eligibility.
-# Args: repo, issue JSON, PR, head, comments JSON, runner, release epoch
+# #aidevops:trust-boundary — require the newest trusted lease to be unedited
+# and owned by the runner. GH#43321: checkpoint escalation releases without
+# posting a terminal lease. _pdcu_release_evidence already rejects edited
+# releases and later claims/non-terminal leases, including same-second races.
+# Args: repo, issue JSON, PR, head, comments JSON, runner, release epoch, mode, reason
 #######################################
 _pdcu_review_evidence() {
 	local repo_slug="$1" issue_json="$2" pr_number="$3" head_sha="$4"
 	local comments_json="$5" runner="$6" released_epoch="$7" end_mode="${8:-}"
-	local lease_phase="terminal"
+	local reason="${9:-}"
 	local issue_num="" age="${PULSE_DRAFT_REVIEW_STALE_SECONDS:-1800}" now="" pr="" live="" fresh="" trusted=""
 	[[ "$age" =~ ^[1-9][0-9]*$ ]] || age=1800
 	now=$(date +%s) || return 1
 	[[ $((now - released_epoch)) -ge "$age" ]] || return 1
-	[[ "$end_mode" != expired ]] || lease_phase="ready"
 	printf '%s' "$comments_json" | jq -e --arg runner "$runner" --argjson released "$released_epoch" \
-		--arg lease "$_PDCU_LEASE_PATTERN" --arg phase "$lease_phase" --arg mode "$end_mode" "${_PMPC_COMMENTS_JQ_DEFS}"'
+		--arg lease "$_PDCU_LEASE_PATTERN" --arg reason "$reason" --arg mode "$end_mode" "${_PMPC_COMMENTS_JQ_DEFS}"'
 		[comments[] | select(trusted) | select(.body | test($lease))]
 		| sort_by(.created_at, .id) | last
+		| ($mode == "expired") as $expired
 		| . != null and .user.login == $runner and (.updated_at // .created_at) == .created_at
-			and ($mode == "expired" or (.created_at | fromdateiso8601) >= $released)
-			and (.body | test($lease + $phase + " "))
+			and (if (.body | test($lease + "ready ")) then
+					$expired or ($mode == "" and $reason == "worker_draft_checkpoint"
+						and (.created_at | fromdateiso8601) <= $released)
+				else ($expired | not) and (.created_at | fromdateiso8601) >= $released
+					and (.body | test($lease + "terminal "))
+				end)
 	' >/dev/null 2>&1 || return 1
 	pr=$(_pmpc_gh_read api "repos/${repo_slug}/pulls/${pr_number}" 2>/dev/null) || return 1
 	printf '%s' "$pr" | jq -e --arg runner "$runner" --arg head "$head_sha" --arg state open \
