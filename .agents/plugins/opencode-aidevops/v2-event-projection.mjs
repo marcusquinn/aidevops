@@ -13,21 +13,34 @@ export function completionTokens(tokens) {
   return { ...tokens, total: total ?? measured };
 }
 
+function nonEmptyString(value) {
+  return typeof value === "string" && value ? value : undefined;
+}
+
+function sanitizedErrorStatus(error) {
+  const status = Number(error.status ?? error.statusCode ?? error.data?.statusCode);
+  return Number.isInteger(status) && status >= 100 && status <= 599 ? status : undefined;
+}
+
+function sanitizedErrorCore(error) {
+  const out = {};
+  const name = nonEmptyString(error.name);
+  const type = nonEmptyString(error.type);
+  const message = nonEmptyString(error.message)?.trim().slice(0, 512);
+  if (name) out.name = name;
+  if (type) out.type = type;
+  if (message) out.message = message;
+  return out;
+}
+
 export function sanitizeV2Error(error) {
   if (!error || typeof error !== "object") return undefined;
-  const out = {};
-  if (typeof error.name === "string" && error.name) out.name = error.name;
-  if (typeof error.type === "string" && error.type) out.type = error.type;
-  if (typeof error.message === "string" && error.message.trim()) {
-    out.message = error.message.trim().slice(0, 512);
-  }
-  const status = Number(error.status ?? error.statusCode ?? error.data?.statusCode);
-  if (Number.isInteger(status) && status >= 100 && status <= 599) out.status = status;
+  const out = sanitizedErrorCore(error);
+  const status = sanitizedErrorStatus(error);
+  if (status !== undefined) out.status = status;
   if (Number.isFinite(error.retryAfterMs)) out.retryAfterMs = error.retryAfterMs;
   if (error.isRetryable === true) out.isRetryable = true;
-  if (error.response && typeof error.response === "object" && typeof error.response.body === "string") {
-    out.response = { body: error.response.body };
-  }
+  if (typeof error.response?.body === "string") out.response = { body: error.response.body };
   if (error.data && typeof error.data === "object") out.data = error.data;
   return Object.keys(out).length > 0 ? out : undefined;
 }

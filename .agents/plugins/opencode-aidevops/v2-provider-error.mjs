@@ -50,7 +50,7 @@ export function claimRuntimeEventId(recordedSet, dbPath, properties) {
 export function attachRuntimeObservations(payload, additionalPayload, providerError, retryObs) {
   if (!providerError && !retryObs) return;
   payload.observation = {
-    ...(additionalPayload.observation || {}),
+    ...additionalPayload.observation,
     ...(providerError && { provider_error: providerError }),
     ...(retryObs && { retry: retryObs }),
   };
