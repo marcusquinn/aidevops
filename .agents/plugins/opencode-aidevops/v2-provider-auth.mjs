@@ -9,7 +9,6 @@ import {
   markRejectedTokenFailure,
   patchAccount,
   poolAccountKey,
-  poolAccountLabel,
   selectRuntimePoolAccount,
 } from "./oauth-pool.mjs";
 import { assertNoSentinelWithoutPoolAccounts } from "./oauth-pool-display.mjs";
@@ -20,11 +19,13 @@ import {
   parseRetryAfterMs,
 } from "./openai-provider-auth.mjs";
 import {
-  anthropicRequest, buildProviderRequest, earliestRecoverableCooldown,
-  handleUnavailablePoolSeat, isExplicitStaticRequest, MAX_COOLDOWN_WAIT_MS,
-  POOL_MARKER, recoverOpenAISeat, requestBodyAllowed, selectOpenAISeat,
-  transformedBody, waitWithAbort,
+  anthropicRequest, buildProviderRequest, POOL_MARKER, recoverOpenAISeat,
+  requestBodyAllowed, selectOpenAISeat, transformedBody,
 } from "./v2-provider-request.mjs";
+import {
+  alignSingleSeatCooldownDelay, logRateLimitCooldown, MAX_COOLDOWN_WAIT_MS,
+  selectPooledProviderSeat, waitWithAbort,
+} from "./v2-provider-cooldown.mjs";
 import { usageUpdateFromHeaders } from "./oauth-pool-ordering.mjs";
 import { codexUsageUpdateFromHeaders } from "./openai-codex-usage.mjs";
 import { createCacheKeepalive } from "./cache-keepalive.mjs";
@@ -91,13 +92,6 @@ function cooldownFromResponse(response, now = Date.now()) {
   return Number.isFinite(date) ? Math.max(date - now, DEFAULT_COOLDOWN_MS) : DEFAULT_COOLDOWN_MS;
 }
 
-function logRateLimitCooldown(provider, account, status, retryAfter, cooldownMs, cooldownUntil) {
-  console.error(
-    `[aidevops] OAuth pool: ${provider} ${status} rate-limited for ${poolAccountLabel(account)} ` +
-    `(retry-after=${retryAfter || "none"}, cooldown=${Math.ceil(cooldownMs / 1000)}s, until=${new Date(cooldownUntil).toISOString()})`,
-  );
-}
-
 function hasExplicitStaticXAIKey() {
   return Boolean(
     process.env.XAI_API_KEY &&
@@ -106,38 +100,15 @@ function hasExplicitStaticXAIKey() {
   );
 }
 
-async function selectPooledProviderSeat(runtime, event, provider, retry, checkEmpty) {
-  const accounts = runtime.listAccounts(provider);
-  if (accounts.length === 0) {
-    checkEmpty();
-    return null;
-  }
-  if (isExplicitStaticRequest(provider, event.request, hasExplicitStaticXAIKey())) return null;
-  const skipKey = retry?.seat && accounts.some((a) => poolAccountKey(a) !== retry.seat)
-    ? retry.seat : "";
-  let account = await runtime.selectAccount(provider, skipKey);
-  if (!account?.access && skipKey) account = await runtime.selectAccount(provider, "");
-  if (account?.access) return account;
-  const now = runtime.now();
-  const earliestUntil = earliestRecoverableCooldown(accounts, now);
-  const remaining = earliestUntil ? earliestUntil - now : 0;
-  if (remaining > 0 && remaining <= runtime.maxCooldownWaitMs) {
-    console.error(
-      `[aidevops] OAuth pool: all ${provider} seats cooling down; waiting ${Math.ceil(remaining / 1000)}s until ${new Date(earliestUntil).toISOString()}`,
-    );
-    await runtime.sleep(remaining, event.request?.signal);
-    account = await runtime.selectAccount(provider, "");
-    if (account?.access) return account;
-  }
-  return handleUnavailablePoolSeat(runtime, event, provider, runtime.listAccounts(provider));
-}
-
 async function selectRequestAccount(runtime, event, provider, retry) {
   const checkEmpty = () => assertNoSentinelWithoutPoolAccounts(
     provider, PROVIDER_ACTIVATION_ENV[provider], runtime.getPoolFilePath(),
   );
   if (provider === "openai") return selectOpenAISeat(runtime, event, retry, checkEmpty);
-  return selectPooledProviderSeat(runtime, event, provider, retry, checkEmpty);
+  return selectPooledProviderSeat(runtime, event, provider, retry, {
+    checkEmpty,
+    hasStaticXAI: hasExplicitStaticXAIKey(),
+  });
 }
 
 function createHttpRequestHook(runtime) {
@@ -236,7 +207,9 @@ function createHttpResponseHook(runtime) {
         cooldownUntil,
         lastUsed: new Date(now).toISOString(),
       });
-      logRateLimitCooldown(provider, account, event.response.status, retryAfter, cooldown, cooldownUntil);
+      logRateLimitCooldown({
+        provider, account, status: event.response.status, retryAfter, cooldownMs: cooldown, cooldownUntil,
+      });
       runtime.retryState.set(key, { seat: poolAccountKey(account), delay: 0, cooldownUntil });
     } else if (authFailed && provider === "openai") {
       runtime.retryState.set(key, await recoverOpenAISeat(runtime, account, context));
@@ -246,14 +219,6 @@ function createHttpResponseHook(runtime) {
     }
     if (provider === "anthropic") event.response = transformResponseStream(event.response);
   };
-}
-
-function alignSingleSeatCooldownDelay(event, state, now) {
-  if (event.decision?.retry !== true || !Number.isFinite(state.cooldownUntil)) return;
-  const remaining = state.cooldownUntil - now;
-  if (remaining > (Number(event.decision.delay) || 0)) {
-    event.decision = { ...event.decision, delay: remaining };
-  }
 }
 
 function createRetryHook(runtime) {
