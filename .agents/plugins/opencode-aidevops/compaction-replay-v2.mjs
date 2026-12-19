@@ -99,8 +99,15 @@ function log(state, level, message) {
   }
 }
 
+// Per-store identity and version: a reloaded store object gets a new id, and a
+// mutation bumps only its own version, so other sessions' replays stay stable.
+const storeVersions = new WeakMap();
+let storeCount = 0;
+const stampOf = (store) => storeVersions.get(store) || storeVersions.set(store, { id: ++storeCount, version: 0 }).get(store);
+const storeStamp = (store) => `${stampOf(store).id}.${stampOf(store).version}`;
+
 function persist(state, store) {
-  state.revision++;
+  stampOf(store).version++;
   try {
     writeStore(state.storeDir, store);
   } catch (error) {
@@ -136,7 +143,7 @@ function replayParts(state, store, request, limits) {
   const checkpoint = messages[index];
   const anchorID = checkpoint.id || "checkpoint";
   const windowTokens = replayWindowTokens(request.model?.limit);
-  const key = `${anchorID}:${state.revision}:${windowTokens}`;
+  const key = `${anchorID}:${state.revision}:${storeStamp(store)}:${windowTokens}`;
   const cached = state.cache.get(sessionID);
   if (cached?.key === key) return cached.parts;
   const entries = hiddenEntries(store, messages, messageText(checkpoint));
