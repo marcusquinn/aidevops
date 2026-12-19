@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.449] - 2026-12-19
+
+### Fixed
+
+- set agy-gemini tiers to Helium xhigh (simple), Neon medium (standard), Neon xhigh (thinking) (#43362)
+
 ## [3.39.448] - 2026-12-19
 
 ### Fixed
