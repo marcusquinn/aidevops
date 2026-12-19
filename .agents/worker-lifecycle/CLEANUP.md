@@ -498,9 +498,3 @@ admission and writer exclusion, archive/restore qualification, guarded executor,
 then removal of superseded lifecycle readers/writers/schedules. Existing archive
 mechanics may be reused only after auditing them for hidden legacy dependencies.
 Do not claim the legacy mechanism has been retired while it remains scheduled.
-
-## Untracked payload limit diagnosis (GH#43350)
-
-When a snapshot exceeds `AIDEVOPS_WORKTREE_ARCHIVE_MAX_UNTRACKED_FILES` or `_BYTES`, the worktree is held as `untracked-payload-limit`. If most untracked paths sit under well-known ephemeral directories (`node_modules`, `.cache`, `.turbo`, `.next`, `.reclaim-trash`), or the root `.gitignore` is absent while the default branch has one, the reason is `untracked-payload-limit:missing-gitignore`. Only this fixed token is reported, never paths. Untracked files are never discarded.
-
-This typically happens when a worktree that installed dependencies is switched to an orphan data branch with no `.gitignore`. Remedy: add the dependency/build directories to `$(git rev-parse --git-common-dir)/info/exclude` (shared by all linked worktrees), or add a `.gitignore` to the orphan branch, then rerun cleanup.
