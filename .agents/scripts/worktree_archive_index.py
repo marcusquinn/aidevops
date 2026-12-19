@@ -69,10 +69,10 @@ def sparse_skip_worktree(root, admin, skipped):
     except ValueError as error:
         raise ValueError(f"index has skip-worktree/assume-unchanged entries outside sparse-checkout ({error})") from None
     if any(os.path.lexists(root / os.fsdecode(path)) for path in skipped):
-        raise ValueError("skip-worktree path exists in the working tree")
+        raise ValueError("git_admin:skip_worktree_present")
     staged = set(filter(None, git(root, "diff", "--cached", "--name-only", "-z", "--no-renames").split(b"\0")))
     if staged.intersection(skipped):
-        raise ValueError("staged change to skip-worktree path cannot be represented by two patches")
+        raise ValueError("git_admin:staged_skip_worktree")
 
 
 def git_index_state(path, head=None, dirs=None):
@@ -82,6 +82,11 @@ def git_index_state(path, head=None, dirs=None):
     admin, common, lock, shared_index, pass_head = dirs if dirs is not None else index_dirs(root)
     if os.path.lexists(lock):
         raise ValueError('git_admin:index_locked:index.lock')
+    # Without an index Git would report the whole tree as staged deletions
+    # and the checkout as untracked. An empty tree needs no index.
+    if not shared_index and not (admin / 'index').exists():
+        if int(git(root, 'cat-file', '-s', pass_head + '^{tree}')):
+            raise ValueError('git_admin:missing_index')
     from worktree_archive_state import merge_pending, merge_state
     if merge_pending(root, admin=admin):
         state = merge_state(root, admin, common, head=pass_head)
