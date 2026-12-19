@@ -705,9 +705,27 @@ test_review_overlap() {
 	return 0
 }
 
+test_review_ready_release() {
+	local ready="" reason=""
+	ready=$(comment 6506414000 2026-10-29T19:00:00Z COLLABORATOR runner1 'DISPATCH_LEASE phase=ready expires_at=9999999999')
+	for reason in worker_complete worker_draft_checkpoint; do
+		setup_review_case
+		TEST_COMMENTS=$(pages "$ready" "$(release_comment "$reason")")
+		run_pass
+		if [[ "$reason" == worker_complete ]]; then
+			assert_no_write 'ordinary release still requires a terminal lease'
+		else
+			assert_restored "501 ${SLUG} available --add-label auto-dispatch --remove-assignee runner1" \
+				'worker draft release ends the preceding ready lease without a terminal lease'
+		fi
+	done
+	return 0
+}
+
 test_review_checkpoint_recovery() {
 	local change="" event="" marker=""
 	test_review_overlap
+	test_review_ready_release
 	setup_review_case
 	run_pass
 	assert_restored "501 ${SLUG} available --add-label auto-dispatch --remove-assignee runner1" \
@@ -744,7 +762,7 @@ test_review_checkpoint_recovery() {
 	setup_review_case
 	TEST_COMMENTS=$(pages "$(release_comment worker_draft_checkpoint)")
 	run_pass
-	assert_no_write 'review recovery requires a terminal lease'
+	assert_no_write 'review recovery requires runner lease evidence'
 	setup_review_case
 	TEST_NOW=1793302400
 	run_pass
