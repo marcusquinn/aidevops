@@ -603,6 +603,20 @@ class RetirementContract(unittest.TestCase):
         self.assertEqual((self.target / "work.txt").read_text(), "unfinished result")
         self.assertEqual(self.wip_refs(), [])
 
+    def test_missing_gitignore_node_modules_explosion_has_distinct_reason(self):
+        """GH#43350: a build-dir explosion without .gitignore names its cause."""
+        self.create()
+        modules = self.target / "node_modules" / "pkg"
+        modules.mkdir(parents=True)
+        for index in range(5):
+            (modules / f"f{index}.js").write_text("x")
+        config = self.cleanup_config()
+        with patch.dict(os.environ, {"AIDEVOPS_WORKTREE_ARCHIVE_MAX_UNTRACKED_FILES": "3"}):
+            report = cleanup_pass(self.store, config, self.output)
+        self.assertEqual((report["held"], report["retired"]), (1, 0), report)
+        self.assertEqual(report["results"][0]["reason"], "untracked-payload-limit:missing-gitignore")
+        self.assertTrue((modules / "f0.js").exists())
+
     def test_snapshot_recovery_hold_is_a_held_refusal(self):
         """GH#42613: aidevops-recovery-hold reports a named class, not unknown_entry."""
         command = [sys.executable, "-E", "-s", "-B",
