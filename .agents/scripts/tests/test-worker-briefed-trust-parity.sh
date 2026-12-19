@@ -258,6 +258,69 @@ _merge_worker_briefed_trust_gate 100 owner/repo 1
 PR_LABELS='[{"name":"origin:worker"}]'
 PR_BODY='Resolves #42'
 printf 'PASS origin:worker-takeover respects AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0 across Pulse and full-loop (GH#42648)\n'
+# GH#43332: when AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE is unset in process env,
+# Pulse and full-loop must both honor AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0 set
+# in ~/.config/aidevops/credentials.sh (including multi-tenant loaders) via safe
+# non-executing parsing, without invoking gopass, while explicit env still wins.
+(
+	gh43332_home="${TEST_ROOT}/gh43332-home"
+	gh43332_bin="${TEST_ROOT}/gh43332-bin"
+	mkdir -p "${gh43332_home}/.config/aidevops" "${gh43332_bin}"
+	cat >"${gh43332_bin}/gopass" <<'GOPASSEOF'
+#!/usr/bin/env bash
+printf 'gopass-invoked\n' >"${GOPASS_SENTINEL_FILE}"
+exit 1
+GOPASSEOF
+	chmod +x "${gh43332_bin}/gopass"
+	export HOME="$gh43332_home"
+	export PATH="${gh43332_bin}:${PATH}"
+	export GOPASS_SENTINEL_FILE="${TEST_ROOT}/gh43332-gopass-called"
+	unset AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE
+	cat >"${gh43332_home}/.config/aidevops/credentials.sh" <<'CREDEOF'
+export AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0
+export UNRELATED_SECRET="do-not-leak"
+export MALFORMED_LINE=bad >"${HOME}/should-not-exist"
+CREDEOF
+	chmod 600 "${gh43332_home}/.config/aidevops/credentials.sh"
+	# 1. origin:worker denied across both Pulse and full-loop when env is unset
+	PR_LABELS='[{"name":"origin:worker"}]'
+	PR_BODY='Resolves #42'
+	expect_parity 1 'credentials.sh AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0 denies origin:worker when env unset (GH#43332)'
+	if _merge_worker_briefed_trust_gate 100 owner/repo 1 >"${TEST_ROOT}/gh43332-worker.log" 2>&1; then
+		printf 'FAIL credentials.sh flag=0 allowed origin:worker in full-loop\n' >&2
+		exit 1
+	fi
+	grep -q 'Merge blocked by t2449: AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0 (t2449)' "${TEST_ROOT}/gh43332-worker.log"
+	# 2. origin:worker-takeover also denied when env is unset
+	PR_LABELS='[{"name":"origin:worker-takeover"}]'
+	PR_BODY='For #42'
+	gh43332_verdict=""
+	gh43332_rc=0
+	gh43332_verdict=$(worker_briefed_trust_verdict 100 owner/repo) || gh43332_rc=$?
+	[[ "$gh43332_rc" -ne 0 && "$gh43332_verdict" == "deny:AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0 (t2449)" ]]
+	if _merge_worker_briefed_trust_gate 100 owner/repo 1 >"${TEST_ROOT}/gh43332-takeover.log" 2>&1; then
+		printf 'FAIL credentials.sh flag=0 allowed origin:worker-takeover in full-loop\n' >&2
+		exit 1
+	fi
+	grep -q 'AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0' "${TEST_ROOT}/gh43332-takeover.log"
+	# Malformed line must not have been executed, unrelated secret must not leak into shell
+	[[ ! -e "${gh43332_home}/should-not-exist" ]]
+	[[ -z "${UNRELATED_SECRET:-}" ]]
+	# 3. Explicit process env =1 overrides credentials.sh =0
+	PR_LABELS='[{"name":"origin:worker"}]'
+	PR_BODY='Resolves #42'
+	AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=1 expect_parity 0 'explicit env =1 overrides credentials.sh =0 (GH#43332)'
+	# 4. Multi-tenant loader credentials.sh also honored without execution
+	mkdir -p "${gh43332_home}/.config/aidevops/tenants/default"
+	printf 'export AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE="0"\n' >"${gh43332_home}/.config/aidevops/tenants/default/credentials.sh"
+	printf 'source "%s/.config/aidevops/tenants/default/credentials.sh"\n' "$gh43332_home" >"${gh43332_home}/.config/aidevops/credentials.sh"
+	expect_parity 1 'multi-tenant credentials.sh =0 denies origin:worker when env unset (GH#43332)'
+	# 5. Unset in both env and credentials.sh defaults to 1 without calling gopass
+	: >"${gh43332_home}/.config/aidevops/credentials.sh"
+	expect_parity 0 'unset in env and credentials.sh defaults to allow without gopass (GH#43332)'
+	[[ ! -e "${GOPASS_SENTINEL_FILE}" ]]
+) || exit 1
+printf 'PASS credentials.sh fallback and precedence verified across Pulse and full-loop (GH#43332)\n'
 ISSUE_ASSOC=COLLABORATOR
 ISSUE_PERMISSION="write"
 expect_parity 0 'live write authority allowed'

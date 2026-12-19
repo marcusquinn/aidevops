@@ -68,6 +68,11 @@ print_result() {
 
 setup_test_env() {
 	TEST_ROOT=$(mktemp -d)
+	# GH#43332: isolate HOME so host ~/.config/aidevops/credentials.sh cannot
+	# leak AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE into unrelated unit cases.
+	ORIG_HOME="${ORIG_HOME:-$HOME}"
+	export HOME="${TEST_ROOT}/home"
+	mkdir -p "$HOME"
 	export PULSE_T2449_BLOCK_STATE_DIR="${TEST_ROOT}/t2449-blocks"
 	mkdir -p "${TEST_ROOT}/bin"
 	mkdir -p "${TEST_ROOT}/scripts"
@@ -191,6 +196,9 @@ APPROVAL_EOF
 }
 
 teardown_test_env() {
+	if [[ -n "${ORIG_HOME:-}" ]]; then
+		export HOME="$ORIG_HOME"
+	fi
 	if [[ -n "$TEST_ROOT" && -d "$TEST_ROOT" ]]; then
 		rm -rf "$TEST_ROOT"
 	fi
@@ -616,6 +624,77 @@ test_case_j2_takeover_feature_flag_off_blocked() {
 	else
 		print_result "Case (j2c): origin:worker-takeover preserves flag=1 behavior across both gates (GH#42648)" 1 \
 			"initial=${on_initial_rc} verdict_rc=${on_verdict_rc} verdict=${on_verdict} final=${on_final_rc}"
+	fi
+
+	teardown_test_env
+	return 0
+}
+
+# =============================================================================
+# Case (j3): GH#43332 — AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0 in credentials.sh
+# must block both origin:worker and origin:worker-takeover across initial
+# selection (_pm_gate_origin_authority / _check_pr_merge_gates) and final trust
+# verdict when unset in the process environment, while explicit env =1 wins.
+# =============================================================================
+test_case_j3_credentials_file_fallback_blocked() {
+	setup_test_env
+	define_helpers_under_test || { teardown_test_env; return 0; }
+	_define_starter_gate_chain || {
+		print_result "Case (j3): credentials.sh fallback gate setup" 1 "could not extract gate chain"
+		teardown_test_env
+		return 0
+	}
+
+	mkdir -p "${HOME}/.config/aidevops"
+	printf 'export AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0\n' >"${HOME}/.config/aidevops/credentials.sh"
+	chmod 600 "${HOME}/.config/aidevops/credentials.sh"
+
+	SC_PR_LABELS="origin:worker-takeover,status:in-review"
+	SC_DRAFT=false
+	SC_REVIEW=NONE
+	SC_COLLAB_RC=0
+	_pm_gate_unlabeled_worker_branch() { return 0; }
+	_feedback_route_labels_include() { return 1; }
+	local bot_evidence='{"schema":"test-schema","repo":"owner/repo","pr":109,"head_sha":"head","permitted":true,"state":"pass","merge_gate":"clear","status":"PASS"}'
+	printf '#!/usr/bin/env bash\nprintf "%%s" %q\n' "$bot_evidence" >"${TEST_ROOT}/scripts/review-bot-gate-helper.sh"
+
+	# 1. Env unset + credentials.sh=0: origin:worker-takeover blocked at initial & final gates
+	unset AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE
+	: >"$LOGFILE"
+	local initial_rc=0 verdict="" verdict_rc=0 final_rc=0
+	_check_pr_merge_gates "109" "owner/repo" "worker" "NONE" "" "$SC_PR_LABELS" "head" || initial_rc=$?
+	verdict=$(worker_briefed_trust_verdict "109" "owner/repo") || verdict_rc=$?
+	_pulse_merge_final_trust_gate "109" "owner/repo" "head" || final_rc=$?
+	if [[ "$initial_rc" -ne 0 && "$verdict_rc" -ne 0 && "$verdict" == "deny:AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0 (t2449)" && "$final_rc" -ne 0 ]] &&
+		grep -q "disabled by AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0" "$LOGFILE"; then
+		print_result "Case (j3a): credentials.sh=0 blocks origin:worker-takeover at initial & final gates when env unset (GH#43332)" 0
+	else
+		print_result "Case (j3a): credentials.sh=0 blocks origin:worker-takeover at initial & final gates when env unset (GH#43332)" 1 \
+			"initial=${initial_rc} verdict_rc=${verdict_rc} verdict=${verdict} final=${final_rc}"
+	fi
+
+	# 2. Env unset + credentials.sh=0: origin:worker blocked by _attempt_worker_briefed_auto_merge
+	: >"$LOGFILE"
+	local wb_rc=0
+	_attempt_worker_briefed_auto_merge "109" "owner/repo" "origin:worker" "false" "51" || wb_rc=$?
+	if [[ "$wb_rc" -ne 0 ]] && grep -q "disabled by AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0" "$LOGFILE"; then
+		print_result "Case (j3b): credentials.sh=0 blocks origin:worker when env unset (GH#43332)" 0
+	else
+		print_result "Case (j3b): credentials.sh=0 blocks origin:worker when env unset (GH#43332)" 1 \
+			"rc=${wb_rc}, log: $(tr '\n' '|' <"$LOGFILE")"
+	fi
+
+	# 3. Explicit env =1 overrides credentials.sh=0
+	export AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=1
+	: >"$LOGFILE"
+	local on_rc=0 on_takeover_rc=0
+	_attempt_worker_briefed_auto_merge "109" "owner/repo" "origin:worker" "false" "51" || on_rc=$?
+	_check_pr_merge_gates "109" "owner/repo" "worker" "NONE" "" "$SC_PR_LABELS" "head" || on_takeover_rc=$?
+	if [[ "$on_rc" -eq 0 && "$on_takeover_rc" -eq 0 ]]; then
+		print_result "Case (j3c): explicit env=1 overrides credentials.sh=0 (GH#43332)" 0
+	else
+		print_result "Case (j3c): explicit env=1 overrides credentials.sh=0 (GH#43332)" 1 \
+			"worker_rc=${on_rc} takeover_rc=${on_takeover_rc}"
 	fi
 
 	teardown_test_env
@@ -1515,6 +1594,7 @@ main() {
 	test_case_i_worker_takeover_excluded
 	test_case_j_feature_flag_off_blocked
 	test_case_j2_takeover_feature_flag_off_blocked
+	test_case_j3_credentials_file_fallback_blocked
 	test_case_k_non_owner_with_crypto_passes
 	test_case_l_non_owner_without_crypto_blocked
 	test_case_m_owner_no_crypto_still_passes

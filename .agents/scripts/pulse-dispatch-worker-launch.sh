@@ -1106,6 +1106,15 @@ _dlw_append_worker_policy_env() {
 	if [[ -n "${PULSE_SCOPE_REPOS+x}" ]]; then
 		worker_cmd+=(PULSE_SCOPE_REPOS="$PULSE_SCOPE_REPOS")
 	fi
+	# GH#43332: forward worker-briefed auto-merge policy env (or safe non-executing
+	# credentials.sh value when unset) so systemd-run units match nohup workers.
+	local worker_briefed_auto_merge="${AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE:-}"
+	if [[ -z "$worker_briefed_auto_merge" ]] && declare -F _aidevops_credential_file_value >/dev/null 2>&1; then
+		worker_briefed_auto_merge=$(_aidevops_credential_file_value "AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE" 2>/dev/null) || worker_briefed_auto_merge=""
+	fi
+	if [[ -n "$worker_briefed_auto_merge" ]]; then
+		worker_cmd+=(AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE="$worker_briefed_auto_merge")
+	fi
 	_dlw_append_trusted_release_env
 	_dlw_append_worktree_transfer_env
 	_dlw_append_canary_preflight_env

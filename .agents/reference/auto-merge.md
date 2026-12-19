@@ -111,7 +111,7 @@ ALL criteria must hold:
 8. PR passes `review-bot-gate`; under the default this may be `PASS_ADVISORY`, while explicit `completion_behavior: strict` requires bots to settle beyond `min_edit_lag_seconds`.
 9. PR does **not** carry `origin:worker-takeover` (takeover PRs follow normal review flow).
 
-Feature flag: `AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE` (default `1`=on). Set to `0` to fall back to manual-merge-only for both `origin:worker` and `origin:worker-takeover` PRs (GH#42648).
+Feature flag: `AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE` (default `1`=on). Set to `0` in the process environment or `~/.config/aidevops/credentials.sh` to fall back to manual-merge-only for both `origin:worker` and `origin:worker-takeover` PRs across Pulse, manual `dispatch-single-issue-helper.sh`, systemd workers, and direct `full-loop-helper.sh merge` (GH#42648, GH#43332). Precedence: explicit process environment → safe non-executing parse of `~/.config/aidevops/credentials.sh` (never `gopass`) → default `1`.
 
 Audit log: `[pulse-merge] auto-merged origin:worker (worker-briefed) PR #N (author=<login>, linked_issue=#M)`.
 

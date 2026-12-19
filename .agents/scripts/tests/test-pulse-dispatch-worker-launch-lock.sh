@@ -480,6 +480,26 @@ SCRIPT_DIR="$codegraph_scripts_dir" LOGFILE="$codegraph_pulse_log" \
 grep -Fq "launch ${codegraph_worktree} 30661" "$codegraph_calls" || fail "worker launch did not target its own worktree for CodeGraph init"
 unset CODEGRAPH_STUB_CALLS CODEGRAPH_STUB_RC
 
+# GH#43332: _dlw_append_worker_policy_env forwards AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE
+# from explicit env or safe non-executing credentials.sh parse for systemd workers.
+(
+	policy_home="${TEST_TMP}/gh43332-policy-home"
+	mkdir -p "${policy_home}/.config/aidevops"
+	printf 'export AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0\nexport UNRELATED_TOKEN="secret"\n' >"${policy_home}/.config/aidevops/credentials.sh"
+	chmod 600 "${policy_home}/.config/aidevops/credentials.sh"
+	export HOME="$policy_home"
+	unset AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE UNRELATED_TOKEN
+	worker_cmd=(env)
+	_dlw_append_worker_policy_env
+	policy_env_lines=$(printf '%s\n' "${worker_cmd[@]}")
+	grep -Fxq 'AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0' <<<"$policy_env_lines" || exit 1
+	! grep -Fq 'UNRELATED_TOKEN' <<<"$policy_env_lines" || exit 1
+	worker_cmd=(env)
+	AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=1 _dlw_append_worker_policy_env
+	policy_env_lines=$(printf '%s\n' "${worker_cmd[@]}")
+	grep -Fxq 'AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=1' <<<"$policy_env_lines" || exit 1
+) || fail "_dlw_append_worker_policy_env did not forward AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE safely (GH#43332)"
+
 printf 'PASS: stale non-empty node_modules restore lock is reclaimed\n'
 printf 'PASS: root node_modules payload is skipped by default\n'
 printf 'PASS: root Node tooling uses PATH without a cross-boundary worktree link\n'
