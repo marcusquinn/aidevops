@@ -499,6 +499,7 @@ capture_archive_payload() {
 		python3 "${SCRIPT_DIR}/worktree_archive_snapshot.py" auto-merge-capture "$worktree" "$archive_dir" "$base_sha" "$admin_dir" || return 1
 		# GH#36883: runtime-local config.worktree bytes are kept, never restored.
 		python3 "${SCRIPT_DIR}/worktree_archive_runtime_config.py" capture "$worktree" "$archive_dir" "$admin_dir" || return 1
+		python3 "${SCRIPT_DIR}/worktree_archive_codex_identity.py" capture "$worktree" "$archive_dir" "$admin_dir" || return 1
 	fi
 	capture_untracked "$worktree" "$archive_dir" || return 1
 	if [[ -n "$failure_log" ]]; then
@@ -666,6 +667,10 @@ archive_worktree() {
 		die "worktree changed during archive capture: $worktree"
 		return 1
 	fi
+	python3 "${SCRIPT_DIR}/worktree_archive_codex_identity.py" bind "$archive_dir" "$fingerprint_after" || {
+		discard_failed_archive "$archive_dir"
+		return 1
+	}
 	python3 "${SCRIPT_DIR}/worktree_archive_runtime_config.py" bind "$archive_dir" "$fingerprint_after" || {
 		discard_failed_archive "$archive_dir"
 		return 1
@@ -725,6 +730,8 @@ if manifest.get('source_fingerprint', {}).get('auto_merge') is not None:
     allowed.add('auto-merge-v1.json')
 from worktree_archive_runtime_config import inventory as runtime_config  # GH#36883
 mandatory |= runtime_config(archive, manifest, capture_policy); allowed |= mandatory
+from worktree_archive_codex_identity import inventory as codex_identity
+mandatory |= codex_identity(archive, manifest, capture_policy); allowed |= mandatory
 if capture_policy == 'git-only' and manifest.get('source_fingerprint', {}).get('schema') == 2:
     allowed.discard('untracked.tar.gz')
     if (archive / 'untracked-files.txt').stat().st_size:

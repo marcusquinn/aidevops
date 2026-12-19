@@ -16,6 +16,80 @@ CODEX_CONFIG = b'[codex]\n\tlocalEnvironmentConfigPath = /fixture/environment.to
 
 
 class AdministrationCases:
+    def test_codex_archive_identity_is_preserved_without_rebinding(self):
+        admin = Path(self.git(self.work, 'rev-parse', '--absolute-git-dir').decode().strip())
+        config = admin / 'codex-archive.config'
+        content = b'[codex]\n\tarchiveid = fixture-identity\n'
+        config.write_bytes(content)
+        archive = self.archive()
+        self.helper('verify', archive)
+        self.helper('source-matches', archive, self.work)
+        self.assertEqual((archive / 'codex-archive-config-v1').read_bytes(), content)
+        target = self.root / 'archive-id-restore'
+        self.helper('restore', archive, '--target', target)
+        restored_admin = Path(self.git(target, 'rev-parse', '--absolute-git-dir').decode().strip())
+        self.assertFalse((restored_admin / 'codex-archive.config').exists())
+        config.write_bytes(content + b'\n')
+        self.assertNotEqual(self.helper('source-matches', archive, self.work, check=False).returncode, 0)
+        config.unlink()
+        config.symlink_to(admin / 'HEAD')
+        with self.assertRaisesRegex(ValueError, 'git_admin:symlink:codex-archive.config'):
+            administration_files(admin, admin, True)
+
+    def test_codex_archive_identity_fails_closed_on_unsafe_inputs(self):
+        from worktree_archive_codex_identity import classify, verify
+        from worktree_archive_fingerprint import git_snapshot
+
+        admin = Path(self.git(self.work, 'rev-parse', '--absolute-git-dir').decode().strip())
+        config = admin / 'codex-archive.config'
+        for data in (b'', b'[codex]\n\tother = x\n',
+                     b'[codex]\n\tarchiveid = x\n[include]\n\tpath = /x\n',
+                     b'x' * (1024 * 1024 + 1)):
+            with self.subTest(data_length=len(data)):
+                config.write_bytes(data)
+                with self.assertRaisesRegex(ValueError, r'git_admin:(requires_preservation|readiness_too_large):codex-archive\.config'):
+                    git_snapshot(self.work)
+        config.write_bytes(b'[codex]\n\tarchiveid = fixture\n')
+        archive = self.archive()
+        manifest = json.loads((archive / 'manifest.json').read_text())
+        artifact = archive / 'codex-archive-config-v1'
+        artifact.write_bytes(b'[codex]\n\tarchiveid = changed\n')
+        with self.assertRaisesRegex(ValueError, 'git_admin:codex_identity_artifact_mismatch'):
+            verify(archive, manifest)
+        artifact.unlink()
+        with self.assertRaisesRegex(ValueError, 'git_admin:missing_codex_identity_artifact'):
+            verify(archive, manifest)
+        config.unlink()
+        config.symlink_to(admin / 'HEAD')
+        with self.assertRaisesRegex(ValueError, 'git_admin:requires_preservation:codex-archive.config'):
+            classify(self.work, admin)
+
+    def test_codex_identity_preserved_in_git_admin_but_not_restored(self):
+        from unittest.mock import patch
+        from worktree_archive_administration import administration
+        from worktree_archive_snapshot import restore_administration
+
+        admin = Path(self.git(self.work, 'rev-parse', '--absolute-git-dir').decode().strip())
+        content = b'[codex]\n\tarchiveid = fixture-identity\n'
+        (admin / 'codex-archive.config').write_bytes(content)
+        state = administration(self.work)
+        self.assertEqual(bytes.fromhex(state['files']['codex-archive.config']), content)
+        archive = self.root / 'admin-artifact'
+        archive.mkdir()
+        (archive / 'git-admin.json').write_text(json.dumps(state))
+        target = self.root / 'restore-fixture'
+        target.mkdir()
+        restored_admin = target / '.git'
+        restored_admin.mkdir()
+        def fake_git(_root, *args, **_kwargs):
+            if args[:2] == ('rev-parse', '--absolute-git-dir'):
+                return (str(restored_admin) + '\n').encode()
+            return b''
+        with patch('worktree_archive_snapshot.git', side_effect=fake_git):
+            restore_administration(target, archive, preserved=True)
+        self.assertFalse((restored_admin / 'codex-archive.config').exists())
+        self.assertTrue((restored_admin / 'index').is_file())
+
     def test_git_administration_git_only_refuses_nonempty_worktree_config(self):
         from worktree_archive_index import git_index_state
 

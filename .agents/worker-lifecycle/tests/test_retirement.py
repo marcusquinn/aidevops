@@ -255,6 +255,31 @@ class RetirementContract(unittest.TestCase):
         self.assertEqual(files["work.txt"], "unfinished result")
         self.assertNotIn("config.worktree", files)
 
+    def test_codex_archive_identity_never_bypasses_ownership_or_wip_preservation(self):
+        self.create()
+        admin = retirement._git("-C", str(self.target), "rev-parse", "--absolute-git-dir")
+        config = Path(admin) / "codex-archive.config"
+        content = b'[codex]\n\tarchiveid = fixture-identity\n'
+        config.write_bytes(content)
+        with self.assertRaisesRegex(ValueError, "git_admin:wip_ref_codex_identity_requires_preservation"):
+            self.retire()
+        self.assertTrue(self.target.is_dir())
+        self.assertEqual(config.read_bytes(), content)
+        self.assertEqual((self.target / "work.txt").read_text(), "unfinished result")
+        self.assertEqual(self.wip_refs(), [])
+
+    def test_codex_archive_identity_does_not_authorize_coverage_gap(self):
+        self.git("worktree", "add", "--detach", str(self.target))
+        GenerationEnrollment(self.store).resolve(self.target, create=True)
+        admin = retirement._git("-C", str(self.target), "rev-parse", "--absolute-git-dir")
+        config = Path(admin) / "codex-archive.config"
+        content = b'[codex]\n\tarchiveid = fixture-identity\n'
+        config.write_bytes(content)
+        self.assertEqual(self.retire()["status"], "coverage-gap")
+        self.assertTrue(self.target.is_dir())
+        self.assertEqual(config.read_bytes(), content)
+        self.assertEqual(self.wip_refs(), [])
+
     def test_codex_config_does_not_authorize_unowned_retirement(self):
         """Runtime config must not bypass the existing ownership requirement."""
         self.git("worktree", "add", "--detach", str(self.target))

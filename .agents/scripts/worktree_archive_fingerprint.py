@@ -71,6 +71,8 @@ def git_snapshot(path, patches=None, metadata=None, include_untracked=True):
         metadata = git_index_state(root, dirs=dirs)
         validated = metadata.get('auto_merge_validated')
     if 'merge' in metadata:
+        if os.path.lexists(admin / "codex-archive.config"):
+            raise ValueError("git_admin:requires_preservation:codex-archive.config")
         state = metadata['merge']
         result = {'schema': 4, 'policy': 'git-only', 'head': state['head'],
                   'files': len(state['working']), 'bytes': sum(len(value[1]) // 2 for value in state['working'].values() if value),
@@ -99,6 +101,8 @@ def git_snapshot(path, patches=None, metadata=None, include_untracked=True):
     # retirement when it appears, changes or disappears after capture.
     from worktree_archive_runtime_config import fingerprint_fields
     result.update(fingerprint_fields(root, admin))
+    from worktree_archive_codex_identity import fingerprint_fields as identity_fields
+    result.update(identity_fields(root, admin))
     if include_untracked:
         paths = sorted(filter(None, git(root, "ls-files", "--others", "--exclude-standard", "-z").split(b"\0")))
         size = sum((root / os.fsdecode(raw)).lstat().st_size for raw in paths)
