@@ -488,7 +488,7 @@ class AdministrationCases:
         from worktree_archive_index import sparse_skip_worktree
 
         admin = Path(self.git(self.work, 'rev-parse', '--absolute-git-dir').decode().strip())
-        with self.assertRaisesRegex(ValueError, 'skip-worktree path exists'):
+        with self.assertRaisesRegex(ValueError, '^git_admin:skip_worktree_present$'):
             sparse_skip_worktree(self.work, admin, [b'mixed.txt'])
 
         # Assume-unchanged entries and unknown config keys stay refused.
