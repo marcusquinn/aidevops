@@ -6,6 +6,7 @@
 import hashlib
 import json
 import os
+import subprocess
 from pathlib import Path
 
 from worktree_archive_git import git
@@ -17,26 +18,30 @@ from worktree_archive_untracked import untracked_contents
 _EPHEMERAL_DIRS = frozenset({"node_modules", ".reclaim-trash", ".cache", ".turbo", ".next"})
 
 
+def _default_branch_has_gitignore(root):
+    for ref in ("origin/HEAD", "origin/main", "origin/master", "main", "master"):
+        try:
+            git(root, "cat-file", "-e", ref + ":.gitignore")
+        except (subprocess.SubprocessError, OSError, ValueError):
+            continue
+        return True
+    return False
+
+
 def _limit_cause(root, paths):
     """Return ':missing-gitignore' when the limit is a missing-.gitignore explosion.
 
-    Triggers when the root .gitignore is absent while the default branch has
-    one, or when most untracked paths sit under well-known ephemeral dirs. Only
-    a fixed token is emitted: never filenames or prefixes.
+    Triggers when most untracked paths sit under well-known ephemeral dirs, or
+    the root .gitignore is absent while the default branch has one. Only a fixed
+    token is emitted: never filenames or prefixes.
     """
     if not paths:
         return ""
     ephemeral = sum(1 for raw in paths if _EPHEMERAL_DIRS.intersection(os.fsdecode(raw).split("/")[:-1]))
     if ephemeral * 2 > len(paths):
         return ":missing-gitignore"
-    if (root / ".gitignore").exists():
-        return ""
-    for ref in ("origin/HEAD", "origin/main", "origin/master", "main", "master"):
-        try:
-            git(root, "cat-file", "-e", ref + ":.gitignore")
-            return ":missing-gitignore"
-        except Exception:
-            continue
+    if not (root / ".gitignore").exists() and _default_branch_has_gitignore(root):
+        return ":missing-gitignore"
     return ""
 
 
