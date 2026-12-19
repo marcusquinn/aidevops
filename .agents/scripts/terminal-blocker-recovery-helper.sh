@@ -1200,6 +1200,18 @@ _tbr_handle_rearmed_hold() {
 	return 1
 }
 
+# GH#43337: a manual no-auto-dispatch/parent-task hold is never released
+# mechanically, so circuit/observation intakes must not keep waking the
+# supervisor for renewal churn; the caller retires the entry.
+_tbr_manual_hold_label() {
+	local intake="$1" issue_json="$2"
+	case "$intake" in
+	answered_hold | review_date_due) return 1 ;;
+	esac
+	printf '%s' "$issue_json" | jq -e '[.labels[]?.name] | any(. == "no-auto-dispatch" or . == "parent-task")' >/dev/null 2>&1 || return 1
+	return 0
+}
+
 #######################################
 # Re-verify one entry against GitHub. Prints a JSON line when the circuit is
 # still active and unowned; retires the entry when resolved. Returns 0 when
@@ -1234,23 +1246,10 @@ _tbr_check_entry() {
 	issue_json=$(terminal_blocker_fetch_queue_issue "$repo" "$issue" "$batch_file") || return 2
 	state=$(printf '%s' "$issue_json" | jq -r '.state // ""')
 	[[ "$state" == open || "$state" == closed ]] || return 2
-	if [[ "$state" != "open" ]]; then
+	if [[ "$state" != "open" ]] || _tbr_manual_hold_label "$intake" "$issue_json"; then
 		rm -f "$file" "${TBR_ROOT}/decisions/${key}.json"
 		return 1
 	fi
-	# GH#43337: a manual no-auto-dispatch/parent-task hold is never released
-	# mechanically, so circuit/observation intakes must not keep waking the
-	# supervisor for renewal churn. Retire the entry; a later trusted retry or
-	# label removal re-enqueues through normal discovery.
-	case "$intake" in
-	answered_hold | review_date_due) ;;
-	*)
-		if printf '%s' "$issue_json" | jq -e '[.labels[]?.name] | any(. == "no-auto-dispatch" or . == "parent-task")' >/dev/null 2>&1; then
-			rm -f "$file" "${TBR_ROOT}/decisions/${key}.json"
-			return 1
-		fi
-		;;
-	esac
 	local intake_rc=0
 	_tbr_check_intake_entry "$file" "$repo" "$issue" "$key" "$issue_json" "$reason" "$opened_at" "$intake" || intake_rc=$?
 	[[ "$intake_rc" -eq 3 ]] || return "$intake_rc"
