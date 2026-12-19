@@ -166,3 +166,62 @@ test("OpenAI cache monitor discards failed, disabled, oversized and mismatched c
     else process.env.AIDEVOPS_CACHE_STABILITY_LOG = previous;
   }
 });
+
+test("V2 observer preserves retry/failure data, normalizes failed steps, and clears cache pending state (GH#43348)", () => {
+  const cacheMonitor = createOpenAICacheMonitor();
+  const captured = [];
+  const model = { providerID: "openai", id: "gpt-6.3-astra", variant: "high" };
+  const observe = createV2Observer({
+    cacheMonitor,
+    childLineage: () => undefined,
+    resolveSessionModel: () => "openai/gpt-6.3-astra",
+    handleEvent: (input, meta) => captured.push({ event: input.event, meta }),
+  });
+
+  cacheMonitor.capture({
+    sessionID: "ses_fail", model, tools: {}, system: [], messages: [{ role: "user", content: "hi" }],
+  });
+  const t0 = Date.now();
+  observe({
+    id: "evt_start_1", type: "session.step.started", created: t0,
+    data: { sessionID: "ses_fail", assistantMessageID: "msg_fail_1", agent: "Build+", model },
+  });
+  observe({
+    id: "evt_retry_1", type: "session.retry.scheduled", created: t0 + 1000,
+    data: {
+      sessionID: "ses_fail", assistantMessageID: "msg_fail_1", attempt: 1, at: t0 + 901_000,
+      error: { type: "provider.rate_limit", status: 429, message: "rate limited", retryAfterMs: 900_000 },
+    },
+  });
+  observe({
+    id: "evt_failed_1", type: "session.step.failed", created: t0 + 901_300,
+    data: {
+      sessionID: "ses_fail", assistantMessageID: "msg_fail_1",
+      error: { type: "provider.auth", status: 401, message: "invalid x-api-key" },
+    },
+  });
+
+  assert.equal(captured.length, 3);
+  assert.equal(captured[0].event.type, "session.retry.scheduled");
+  assert.equal(captured[0].event.properties.attempt, 1);
+  assert.equal(captured[0].event.properties.at, t0 + 901_000);
+  assert.equal(captured[0].event.properties.error.status, 429);
+  assert.equal(captured[0].event.properties.model.providerID, "openai");
+
+  assert.equal(captured[1].event.type, "session.step.failed");
+  assert.equal(captured[1].event.properties.error.type, "provider.auth");
+  assert.equal(captured[1].event.properties.error.status, 401);
+
+  assert.equal(captured[2].event.type, "message.updated");
+  assert.equal(captured[2].meta.skipRuntimeEvent, true);
+  assert.equal(captured[2].event.properties.info.finish, "error");
+  assert.equal(captured[2].event.properties.info.providerID, "openai");
+  assert.equal(captured[2].event.properties.info.modelID, "gpt-6.3-astra");
+  assert.equal(captured[2].event.properties.info.error.type, "provider.auth");
+
+  // Pending OpenAI cache capture must be discarded by cacheMonitor.lifecycle on session.step.failed.
+  assert.equal(cacheMonitor.complete({
+    sessionID: "ses_fail", providerID: "openai", modelID: "gpt-6.3-astra",
+    time: { created: t0, completed: t0 + 902_000 },
+  }), undefined);
+});

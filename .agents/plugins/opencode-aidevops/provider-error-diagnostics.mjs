@@ -3,6 +3,7 @@
 
 import { activeLocalOnlyPolicy } from "./local-only-policy.mjs";
 import { notifyLocalFailure } from "./private-processing-policy.mjs";
+import { normalizeV2ProviderError, validHttpStatus } from "./v2-provider-error.mjs";
 export { localFailureCheck } from "./local-only-policy.mjs";
 
 const REQUEST_ID_HEADERS = [
@@ -13,8 +14,7 @@ const REQUEST_ID_HEADERS = [
 ];
 
 function statusCode(error) {
-  const value = Number(error?.data?.statusCode);
-  return Number.isInteger(value) && value >= 100 && value <= 599 ? value : null;
+  return validHttpStatus(error?.data?.statusCode);
 }
 
 function responseBodyKind(body) {
@@ -65,9 +65,12 @@ function endpointOrigin(metadata) {
   }
 }
 
-/** Reduce an OpenCode provider error to safe, provider-neutral diagnostics. */
+/** Reduce an OpenCode V1 or V2 provider error to safe, provider-neutral diagnostics. */
 export function normalizeProviderError(error) {
-  if (!error || typeof error !== "object" || error.name !== "APIError") return null;
+  if (!error || typeof error !== "object") return null;
+  if (error.name !== "APIError") {
+    return normalizeV2ProviderError(error, { responseBodyKind, requestIdentity, endpointOrigin });
+  }
   const status = statusCode(error);
   const bodyKind = responseBodyKind(error.data?.responseBody);
   const message = String(error.data?.message || "").toLowerCase();

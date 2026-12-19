@@ -3,12 +3,16 @@
 
 import { join } from "node:path";
 import { retryFailedRequest } from "./observability-sqlite.mjs";
+import {
+  completionTokens, consumeV2FailedStep, OBSERVED_LIFECYCLE_RE,
+  projectV2Properties, resolveModelFromCallback, sanitizeV2Model,
+} from "./v2-event-projection.mjs";
 
 // ctx.event.subscribe is server-wide, but setup and all its consumers
 // (including accounting, recovery and the bus) are location-scoped. Keep
 // global and legacy events with no location, not other projects' sessions.
-function ownsV2Event(location, event) {
-  const source = event?.location;
+function ownsV2Event(location, event, envelope) {
+  const source = event?.location || envelope?.location;
   if (!location || !source) return true;
   if ((location.workspaceID ?? "") !== (source.workspaceID ?? "")) return false;
   return !source.directory || !location.directory || source.directory === location.directory;
@@ -25,8 +29,9 @@ export async function startEventLoop(ctx, handler) {
       const next = await iterator.next();
       if (next.done) break;
       try {
-        const event = next.value?.event || next.value;
-        if (ownsV2Event(ctx.location, event)) await handler({ event });
+        const envelope = next.value;
+        const event = envelope?.event || envelope;
+        if (ownsV2Event(ctx.location, event, envelope)) await handler({ event });
       } catch (error) {
         if (process.env.AIDEVOPS_PLUGIN_DEBUG === "1") {
           console.error(`[aidevops] V2 event handler failed: ${error.message}`);
@@ -43,14 +48,6 @@ export async function startEventLoop(ctx, handler) {
     await iterator.return?.().catch(() => {});
     await loop;
   };
-}
-
-// V2 reports disjoint counters, usually without V1's total.
-function completionTokens(tokens) {
-  const { input, output, reasoning, cache, total } = tokens;
-  const measured = [input, output, reasoning, cache?.read, cache?.write]
-    .reduce((sum, count) => sum + (Number.isFinite(count) ? count : 0), 0);
-  return { ...tokens, total: total ?? measured };
 }
 
 /** Consume captured V2 step metadata into the existing OC1 recording contract. */
@@ -71,20 +68,38 @@ export function consumeV2Completion(event, started, key) {
   } } };
 }
 
+function rememberBounded(map, key, value) {
+  if (!key || !value) return;
+  map.delete(key);
+  map.set(key, value);
+  if (map.size > 1000) map.delete(map.keys().next().value);
+}
+
 // OpenCode 2.0.3 public SessionEvent.Step uses data + envelope.created, not
 // message.updated (or the unreleased session.next.* shape in PR #33024).
 export function createV2CompletionNormalizer() {
   const started = new Map();
-  return (event, observedRouting) => {
-    if (event?.type !== "session.step.started" && event?.type !== "session.step.ended") return null;
-    const data = event.data;
+  const sessionModels = new Map();
+  return (event, observedRouting, fallbackModel) => {
+    const type = event?.type;
+    const data = event?.data;
+    if (type === "session.deleted" && data?.sessionID) {
+      sessionModels.delete(data.sessionID);
+      return null;
+    }
+    if (type !== "session.step.started" && type !== "session.step.ended" && type !== "session.step.failed") {
+      return null;
+    }
     const key = `${data?.sessionID}/${data?.assistantMessageID}`;
-    if (started.size > 1000) started.delete(started.keys().next().value);
-    if (event.type === "session.step.started") {
+    if (type === "session.step.started") {
       // Bind lineage to the same start/end identity as tokens and model.
       // Replayed or unfinished starts cannot bleed into the next message.
-      started.set(key, { data, created: event.created, observedRouting });
+      rememberBounded(started, key, { data, created: event.created, observedRouting });
+      rememberBounded(sessionModels, data?.sessionID, sanitizeV2Model(data?.model));
       return null;
+    }
+    if (type === "session.step.failed") {
+      return consumeV2FailedStep(event, started, key, sessionModels.get(data?.sessionID) || fallbackModel);
     }
     return consumeV2Completion(event, started, key);
   };
@@ -94,20 +109,31 @@ export function createV2CompletionNormalizer() {
 // and stream fragments still reach the original permission, recovery and bus hooks.
 export function createV2Observer({ childLineage, handleEvent, resolveSessionModel, cacheMonitor }) {
   const normalizeCompletion = createV2CompletionNormalizer();
+  const lastModelBySession = new Map();
   const context = { resolveSessionModel };
   return (event) => {
     const sessionID = event?.data?.sessionID;
-    const completed = normalizeCompletion(event, childLineage(event));
-    if (completed) return handleEvent({ event: completed }, {
-      ...context, observedRouting: completed.observedRouting,
-      cachePrefix: cacheMonitor?.complete(completed.properties.info),
-    });
+    if (event?.type === "session.step.started") rememberBounded(lastModelBySession, sessionID, sanitizeV2Model(event.data?.model));
+    else if (event?.type === "session.deleted") lastModelBySession.delete(sessionID);
+    const fallbackModel = lastModelBySession.get(sessionID) || resolveModelFromCallback(resolveSessionModel, sessionID);
+    const completed = normalizeCompletion(event, childLineage(event), fallbackModel);
+    if (completed && !completed.failedStep) {
+      return handleEvent({ event: completed }, {
+        ...context, observedRouting: completed.observedRouting,
+        cachePrefix: cacheMonitor?.complete(completed.properties.info),
+      });
+    }
     // An end-only redelivery no longer has a start to normalize. Retry just
     // the original transaction if the transport reported a write failure.
     if (event?.type === "session.step.ended") return retryFailedRequest(`${sessionID}/${event.data?.assistantMessageID}`);
-    if (!sessionID || !/^session\.(?:created|deleted|execution\.|compaction\.|error|.*\.(?:failed|cancelled|retry))/.test(event.type)) return;
+    if (!sessionID || !OBSERVED_LIFECYCLE_RE.test(event?.type || "")) return;
     cacheMonitor?.lifecycle(event);
-    return handleEvent({ event: { type: event.type, properties: { sessionID } } }, context);
+    const projected = { type: event.type, properties: projectV2Properties(event, fallbackModel) };
+    const result = handleEvent({ event: projected }, context);
+    if (completed?.failedStep) {
+      handleEvent({ event: completed }, { ...context, observedRouting: completed.observedRouting, skipRuntimeEvent: true });
+    }
+    return result;
   };
 }
 

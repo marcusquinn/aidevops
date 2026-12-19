@@ -184,3 +184,48 @@ test("explains V2 event.data gateway denial with sessionID (GH#42481)", async ()
   assert.equal(toasts[0].sessionID, "ses_v2_403");
   assert.equal(toasts[0].body.title, "Provider request denied");
 });
+
+test("normalizes OpenCode V2 Session.StructuredError without leaking raw bodies (GH#43348)", () => {
+  const auth = normalizeProviderError({
+    type: "provider.auth",
+    message: "invalid x-api-key",
+    status: 401,
+    response: { body: JSON.stringify({ type: "error", request_id: "req_v2_auth_1", error: { message: "secret-body-text" } }) },
+  });
+  assert.deepEqual(auth, {
+    classification: "authentication_failed",
+    status_code: 401,
+    response_body_kind: "json",
+    is_retryable: false,
+    endpoint_origin: null,
+    request_id: "req_v2_auth_1",
+    request_id_source: "response_body",
+  });
+  assert.doesNotMatch(JSON.stringify(auth), /secret-body-text/);
+
+  const rateLimited = normalizeProviderError({
+    type: "provider.rate_limit",
+    message: "Too many requests",
+    status: 429,
+    retryAfterMs: 900_000,
+    response: { body: "rate limit exceeded" },
+  });
+  assert.deepEqual(rateLimited, {
+    classification: "rate_limited",
+    status_code: 429,
+    response_body_kind: "text",
+    is_retryable: true,
+    endpoint_origin: null,
+    retry_after_ms: 900_000,
+  });
+
+  const htmlGateway = normalizeProviderError({
+    type: "provider.api",
+    message: "Forbidden",
+    status: 403,
+    response: { body: "<!doctype html><title>Blocked</title>" },
+  });
+  assert.equal(htmlGateway.classification, "gateway_denied");
+  assert.equal(htmlGateway.response_body_kind, "html");
+  assert.equal(normalizeProviderError({ type: "aborted", message: "cancelled" }), null);
+});

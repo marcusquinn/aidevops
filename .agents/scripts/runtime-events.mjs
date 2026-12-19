@@ -139,14 +139,15 @@ const RUNTIME_EVENT_COLUMNS = `(
 )`;
 
 /** Build an INSERT for a non-state runtime event. */
-export function buildRuntimeEventInsertSql(input) {
+export function buildRuntimeEventInsertSql(input, { ignoreConflict = false } = {}) {
   const envelope = createRuntimeEventEnvelope(input);
   if (envelope.eventType === "state.snapshot" || envelope.eventType === "state.delta") {
     throw new TypeError("state events require transactional state-version allocation");
   }
+  const verb = ignoreConflict ? "INSERT OR IGNORE INTO" : "INSERT INTO";
   return {
     envelope,
-    sql: `INSERT INTO runtime_events ${RUNTIME_EVENT_COLUMNS} VALUES (${runtimeEventValuesSql(envelope)});`,
+    sql: `${verb} runtime_events ${RUNTIME_EVENT_COLUMNS} VALUES (${runtimeEventValuesSql(envelope)});`,
   };
 }
 
@@ -154,9 +155,9 @@ export function buildRuntimeEventInsertSql(input) {
  * Append ordinary evidence without affecting runtime execution on failure.
  * The asynchronous SQLite queue is intentionally fire-and-forget.
  */
-export function appendRuntimeEvent(input, { execute = sqliteExec } = {}) {
+export function appendRuntimeEvent(input, { execute = sqliteExec, ignoreConflict = false } = {}) {
   try {
-    const built = buildRuntimeEventInsertSql(input);
+    const built = buildRuntimeEventInsertSql(input, { ignoreConflict });
     execute(built.sql);
     return built.envelope;
   } catch {
