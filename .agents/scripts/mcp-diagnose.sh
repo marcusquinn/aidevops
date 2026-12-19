@@ -858,13 +858,44 @@ PYEOF
 	return 0
 }
 
+_is_opencode_v2_runtime() {
+	if [[ "${AIDEVOPS_OPENCODE_PROFILE:-}" == "v2" ]]; then
+		return 0
+	fi
+	if [[ "${AIDEVOPS_OPENCODE_PROFILE:-}" == "v1" ]]; then
+		return 1
+	fi
+	local _profile_helper="${SCRIPT_DIR}/opencode-runtime-profile.py"
+	if [[ -f "$_profile_helper" ]] && command -v python3 >/dev/null 2>&1 && command -v opencode2 >/dev/null 2>&1; then
+		local _default_profile=""
+		_default_profile=$(python3 "$_profile_helper" default 2>/dev/null || true)
+		[[ "$_default_profile" == "v2" ]] && return 0
+	fi
+	return 1
+}
+
 if [[ "$MCP_IS_REMOTE" == "true" ]]; then
 	echo -e "   ${CYAN}[remote]${NC} $MCP_NAME is a remote/SSE MCP (type: ${MCP_CONFIGURED_TYPE}) — no local command required."
 	echo "   Remote MCPs connect over the network and cannot be diagnosed locally."
-	_store_prefix=""
-	[[ -z "${XDG_DATA_HOME:-}" ]] || _store_prefix="XDG_DATA_HOME=$(printf '%q' "$XDG_DATA_HOME") "
-	echo "   OAuth login status for this credential store: ${_store_prefix}opencode mcp auth list"
-	echo "   Log in (same store): ${_store_prefix}opencode mcp auth $(printf '%q' "$MCP_NAME")"
+	if _is_opencode_v2_runtime; then
+		_default_v2_data="${HOME}/.aidevops/runtimes/opencode-v2/data"
+		_default_xdg_data="${HOME}/.local/share"
+		_v2_data="${AIDEVOPS_OPENCODE_V2_DATA_HOME:-}"
+		if [[ -z "$_v2_data" && "${AIDEVOPS_OPENCODE_PROFILE:-}" == "v2" && -n "${XDG_DATA_HOME:-}" && "${XDG_DATA_HOME%/}" != "${_default_xdg_data%/}" ]]; then
+			_v2_data="$XDG_DATA_HOME"
+		fi
+		_v2_prefix=""
+		if [[ -n "$_v2_data" && "${_v2_data%/}" != "${_default_v2_data%/}" ]]; then
+			_v2_prefix="AIDEVOPS_OPENCODE_V2_DATA_HOME=$(printf '%q' "$_v2_data") "
+		fi
+		echo "   OAuth login status (OpenCode V2): ${_v2_prefix}opencode2 mcp list"
+		echo "   Log in (OpenCode V2): /mcps in OpenCode, or ${_v2_prefix}opencode2 mcp auth $(printf '%q' "$MCP_NAME")"
+	else
+		_store_prefix=""
+		[[ -z "${XDG_DATA_HOME:-}" ]] || _store_prefix="XDG_DATA_HOME=$(printf '%q' "$XDG_DATA_HOME") "
+		echo "   OAuth login status for this credential store: ${_store_prefix}opencode mcp auth list"
+		echo "   Log in (same store): ${_store_prefix}opencode mcp auth $(printf '%q' "$MCP_NAME")"
+	fi
 	echo ""
 	echo "4. Known issues for $MCP_NAME..."
 	case "$MCP_NAME" in
