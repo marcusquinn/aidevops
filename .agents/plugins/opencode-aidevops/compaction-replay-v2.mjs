@@ -102,20 +102,12 @@ function log(state, level, message) {
 // Per-store identity and version: a reloaded store object gets a new id, and a
 // mutation bumps only its own version, so other sessions' replays stay stable.
 const storeVersions = new WeakMap();
-let nextStoreId = 0;
-
-function storeStamp(store) {
-  let entry = storeVersions.get(store);
-  if (!entry) {
-    entry = { id: ++nextStoreId, version: 0 };
-    storeVersions.set(store, entry);
-  }
-  return `${entry.id}.${entry.version}`;
-}
+let storeCount = 0;
+const stampOf = (store) => storeVersions.get(store) || storeVersions.set(store, { id: ++storeCount, version: 0 }).get(store);
+const storeStamp = (store) => `${stampOf(store).id}.${stampOf(store).version}`;
 
 function persist(state, store) {
-  storeStamp(store);
-  storeVersions.get(store).version++;
+  stampOf(store).version++;
   try {
     writeStore(state.storeDir, store);
   } catch (error) {
