@@ -120,6 +120,9 @@ _tbr_hold_verdict() {
 			| (if $anchor_at == null then [] else
 				[$comments[] | select(comment_author == $self and maintainer
 					and human_reply and (comment_epoch // 0) > $anchor_at
+					# GH#43337: a comment right after the review-date label (or one
+					# citing the active date within that window) explains the park.
+					and ($review_at == null or (comment_epoch // 0) > ($review_at + $lead))
 					and (.id | num) and .id > $handled)
 					| select(.id as $id | any($receipts[]; . == $id) | not)]
 			  end) as $replies
