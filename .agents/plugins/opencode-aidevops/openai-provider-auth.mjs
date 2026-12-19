@@ -51,7 +51,7 @@ import {
   readOpenAIErrorPayload,
 } from "./openai-usage-limit.mjs";
 import { recordCodexModelRejection } from "./openai-codex-model-fallback.mjs";
-import { codexUsageUpdateFromHeaders } from "./oauth-pool-ordering.mjs";
+import { codexUsageUpdateFromHeaders } from "./openai-codex-usage.mjs";
 
 export { isOpenAITokenRefreshRequest } from "./openai-auth-refresh-recovery.mjs";
 export { isOpenAIUsageLimitResponse, openAIUsageLimitInfo, parseRetryAfterMs } from "./openai-usage-limit.mjs";
@@ -87,7 +87,8 @@ export async function isOpenAIAuthFailureResponse(response) {
   const payload = await readOpenAIErrorPayload(response);
   const error = payload?.error || payload;
   const code = String(error?.code || error?.type || "").toLowerCase();
-  const message = String(error?.message || error?.detail || payload?.detail || error || "").toLowerCase();
+  const detail = [error?.message, error?.detail, payload?.detail, error].find(Boolean) ?? "";
+  const message = String(detail).toLowerCase();
   return [code, message].some((text) => AUTH_FAILURE_MARKERS.some((marker) => text.includes(marker)));
 }
 

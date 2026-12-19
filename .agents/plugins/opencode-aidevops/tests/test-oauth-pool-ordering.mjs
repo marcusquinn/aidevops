@@ -5,12 +5,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  codexUsageUpdateFromHeaders,
   compareByReset,
   describeUsage,
   seatOrderingKey,
   usageUpdateFromHeaders,
 } from "../oauth-pool-ordering.mjs";
+import { codexUsageUpdateFromHeaders } from "../openai-codex-usage.mjs";
 
 const NOW = 1_800_000_000_000;
 const HOUR = 3_600_000;

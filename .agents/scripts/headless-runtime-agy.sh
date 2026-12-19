@@ -246,10 +246,10 @@ scripts_dir = str(Path(script_path).resolve().parent)
 if scripts_dir not in sys.path:
     sys.path.insert(0, scripts_dir)
 
-from _agy_consultant_probe import headless_preflight
+from _agy_headless_preflight import PreflightOptions, headless_preflight
 
 cache_env = os.environ.get("AIDEVOPS_AGY_CACHE_FILE", "").strip()
-rc, model_id, err = headless_preflight(
+rc, model_id, err = headless_preflight(PreflightOptions(
     agy_bin=agy_bin,
     tier=tier,
     explicit_model=explicit_model,
@@ -257,7 +257,7 @@ rc, model_id, err = headless_preflight(
     force_quota=(force_quota == "1"),
     provider_prefix=provider_prefix,
     cache_path=Path(cache_env) if cache_env else None,
-)
+))
 if rc != 0:
     sys.stderr.write(f"[agy-preflight] {err}\n")
     sys.exit(rc)
@@ -296,7 +296,7 @@ scripts_dir = str(Path(script_path).resolve().parent)
 if scripts_dir not in sys.path:
     sys.path.insert(0, scripts_dir)
 
-from _agy_consultant_probe import headless_pool_available
+from _agy_headless_preflight import headless_pool_available
 
 cache_env = os.environ.get("AIDEVOPS_AGY_CACHE_FILE", "").strip()
 ok = headless_pool_available(

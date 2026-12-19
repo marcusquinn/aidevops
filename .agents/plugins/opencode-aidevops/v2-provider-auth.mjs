@@ -22,7 +22,8 @@ import {
   anthropicRequest, buildProviderRequest, POOL_MARKER, recoverOpenAISeat,
   requestBodyAllowed, selectOpenAISeat, transformedBody,
 } from "./v2-provider-request.mjs";
-import { codexUsageUpdateFromHeaders, usageUpdateFromHeaders } from "./oauth-pool-ordering.mjs";
+import { usageUpdateFromHeaders } from "./oauth-pool-ordering.mjs";
+import { codexUsageUpdateFromHeaders } from "./openai-codex-usage.mjs";
 import { createCacheKeepalive } from "./cache-keepalive.mjs";
 
 const SUPPORTED_PROVIDERS = new Set(["anthropic", "openai", "xai"]);

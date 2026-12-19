@@ -64,43 +64,44 @@ TRUSTED_PLAINTEXT_PATTERNS = (
 )
 
 
-def agy_stream_error_record(obj):
-    """Extract structured error payload from Antigravity (`agy`) stream-json output.
+_AGY_ERROR_RULES = (
+    (QUOTA_EVENT_MARKERS + ("quota too low", "resource_exhausted"), _QUOTA_EVENT_RESULT),
+    (("rate limit", "rate_limit", "too many requests", "429"), ("rate_limit", "rate_limit", "429", "structured_agy_error|rate_limit")),
+    (("not authenticated", "unauthenticated", "invalid_grant", "unauthorized", "401"), ("auth_error", "auth_error", "401", "structured_agy_error|auth")),
+    (MODEL_UNAVAILABLE_TOKENS + ("unknown model", "not listed by agy"), ("model_unavailable", "model_unavailable", "404", "structured_agy_error|model_unavailable")),
+    (("500", "502", "503", "504", "unavailable", "overloaded", "deadline exceeded"), ("provider_error", "server_error", "503", "structured_agy_error|server_error")),
+)
+_AGY_DEFAULT_ERROR = ("provider_error", "api_error", "none", "structured_agy_error|error")
 
-    Recognizes both `{"event":"result","result":{"status":"ERROR","error":...}}`
-    and top-level `{"status":"ERROR","error":...}` shapes emitted by `agy`.
-    """
+
+def _extract_agy_error_fields(obj):
     payload = obj.get("result") if obj.get("event") == "result" and isinstance(obj.get("result"), dict) else obj
     if not isinstance(payload, dict):
         return None
-    status_str = str(payload.get("status") or "").upper()
-    if status_str != "ERROR" and obj.get("event") != "error":
+    if str(payload.get("status") or "").upper() != "ERROR" and obj.get("event") != "error":
         return None
     raw_err = payload.get("error") if payload.get("error") is not None else obj.get("error")
     if isinstance(raw_err, dict):
-        message = str(raw_err.get("message") or raw_err.get("detail") or raw_err.get("code") or "")
+        msg = str(raw_err.get("message") or raw_err.get("detail") or raw_err.get("code") or "")
         code = str(raw_err.get("code") or raw_err.get("type") or "")
         http_status = raw_err.get("status") or raw_err.get("statusCode")
-    else:
-        message = str(raw_err or payload.get("message") or "")
-        code = ""
-        http_status = payload.get("statusCode")
+        return msg, code, http_status
+    return str(raw_err or payload.get("message") or ""), "", payload.get("statusCode")
+
+
+def agy_stream_error_record(obj):
+    """Extract structured error payload from Antigravity (`agy`) stream-json output."""
+    fields = _extract_agy_error_fields(obj)
+    if fields is None:
+        return None
+    message, code, http_status = fields
     details = f"{code} {message}".strip().lower()
     if not details:
         return None
     if isinstance(http_status, int) and not isinstance(http_status, bool):
         return {"status": http_status, "message": message, "body": code, "body_kind": "other"}
-    if any(token in details for token in QUOTA_EVENT_MARKERS) or "quota too low" in details or "resource_exhausted" in details:
-        return {"event_result": _QUOTA_EVENT_RESULT}
-    if any(token in details for token in ("rate limit", "rate_limit", "too many requests", "429")):
-        return {"event_result": ("rate_limit", "rate_limit", "429", "structured_agy_error|rate_limit")}
-    if any(token in details for token in ("not authenticated", "unauthenticated", "invalid_grant", "unauthorized", "401")):
-        return {"event_result": ("auth_error", "auth_error", "401", "structured_agy_error|auth")}
-    if any(token in details for token in MODEL_UNAVAILABLE_TOKENS) or "unknown model" in details or "not listed by agy" in details:
-        return {"event_result": ("model_unavailable", "model_unavailable", "404", "structured_agy_error|model_unavailable")}
-    if any(token in details for token in ("500", "502", "503", "504", "unavailable", "overloaded", "deadline exceeded")):
-        return {"event_result": ("provider_error", "server_error", "503", "structured_agy_error|server_error")}
-    return {"event_result": ("provider_error", "api_error", "none", "structured_agy_error|error")}
+    matched = next((res for tokens, res in _AGY_ERROR_RULES if any(t in details for t in tokens)), _AGY_DEFAULT_ERROR)
+    return {"event_result": matched}
 
 
 def trusted_plaintext(line):
