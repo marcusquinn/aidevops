@@ -21,6 +21,17 @@ export const REQUIRED_BETAS = [
   "claude-code-20250219",
 ];
 
+// Body-driven Anthropic feature betas emitted by OpenCode 2.6.x only when the
+// matching request body feature is present (GH#43358). Strict allowlist keeps
+// t2040 Layer 2 header alignment intact; thinking-binding-controls-2026-08-01
+// is omitted because normalizeAdaptiveThinking() strips thinking.block_binding.
+export const ALLOWED_FEATURE_BETAS = new Set([
+  "mid-conversation-output-config-2026-07-01",
+  "compact-2026-01-12",
+  "inline-tools-2026-09-15",
+  "fast-mode-2026-02-01",
+]);
+
 export const DEPRECATED_BETAS = new Set([
   "code-execution-2025-01-24",
   "extended-cache-ttl-2025-04-11",
@@ -53,8 +64,13 @@ function mergeInitHeaders(target, initHeaders) {
   else copyHeadersObject(target, initHeaders);
 }
 
-function mergeBetaHeaders() {
-  return REQUIRED_BETAS.join(",");
+export function mergeBetaHeaders(headers) {
+  const incoming = headers?.get("anthropic-beta") || "";
+  const allowed = incoming
+    .split(",")
+    .map((beta) => beta.trim())
+    .filter((beta) => beta && ALLOWED_FEATURE_BETAS.has(beta) && !DEPRECATED_BETAS.has(beta));
+  return [...new Set([...REQUIRED_BETAS, ...allowed])].join(",");
 }
 
 /**
@@ -66,7 +82,7 @@ export function buildRequestHeaders(input, init, accessToken) {
   if (input instanceof Request) input.headers.forEach((value, key) => requestHeaders.set(key, value));
   mergeInitHeaders(requestHeaders, init?.headers);
   requestHeaders.set("authorization", `Bearer ${accessToken}`);
-  requestHeaders.set("anthropic-beta", mergeBetaHeaders());
+  requestHeaders.set("anthropic-beta", mergeBetaHeaders(requestHeaders));
   requestHeaders.set("anthropic-dangerous-direct-browser-access", "true");
   requestHeaders.set("anthropic-version", "2023-06-01");
   requestHeaders.set("user-agent", getAnthropicUserAgent());

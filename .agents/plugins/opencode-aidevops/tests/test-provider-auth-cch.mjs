@@ -10,7 +10,15 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 
-import { transformRequestBody } from "../provider-auth-request.mjs";
+import {
+  ALLOWED_FEATURE_BETAS,
+  DEPRECATED_BETAS,
+  REQUIRED_BETAS,
+  buildRequestHeaders,
+  mergeBetaHeaders,
+  transformRequestBody,
+} from "../provider-auth-request.mjs";
+import { anthropicRequest } from "../v2-provider-request.mjs";
 import { computeBodyHash, CCH_PLACEHOLDER } from "../provider-auth-cch.mjs";
 
 function minimalMessagesBody() {
@@ -181,5 +189,110 @@ describe("Anthropic CCH billing header", () => {
     assert.equal(parsed.tools[0].name, "Read");
     assert.ok(parsed.tools[0].input_schema.properties.agent__intent);
     assert.ok(!transformed.includes("block_binding"));
+  });
+});
+
+describe("Anthropic OAuth anthropic-beta header merging (GH#43358)", () => {
+  test("returns exact REQUIRED_BETAS when no incoming anthropic-beta is present", () => {
+    const expected = REQUIRED_BETAS.join(",");
+    assert.equal(mergeBetaHeaders(), expected);
+    assert.equal(mergeBetaHeaders(new Headers()), expected);
+
+    const headers = buildRequestHeaders("https://api.anthropic.com/v1/messages", {}, "dummy-token");
+    assert.equal(headers.get("anthropic-beta"), expected);
+  });
+
+  test("preserves allowlisted body-driven betas from Request headers while dropping unlisted and deprecated betas", () => {
+    const incoming = [
+      "interleaved-thinking-2025-05-14",
+      "mid-conversation-output-config-2026-07-01",
+      "compact-2026-01-12",
+      "inline-tools-2026-09-15",
+      "fast-mode-2026-02-01",
+      "mid-conversation-output-config-2026-07-01",
+      "thinking-binding-controls-2026-08-01",
+      "fine-grained-tool-streaming-2025-05-14",
+      ...DEPRECATED_BETAS,
+    ].join(", ");
+    const request = new Request("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: { "anthropic-beta": incoming },
+    });
+
+    const headers = buildRequestHeaders(request, {}, "dummy-token");
+    const betas = headers.get("anthropic-beta").split(",");
+
+    assert.deepEqual(betas, [
+      ...REQUIRED_BETAS,
+      "mid-conversation-output-config-2026-07-01",
+      "compact-2026-01-12",
+      "inline-tools-2026-09-15",
+      "fast-mode-2026-02-01",
+    ]);
+    assert.ok(!betas.includes("thinking-binding-controls-2026-08-01"));
+    assert.ok(!betas.includes("fine-grained-tool-streaming-2025-05-14"));
+    for (const deprecated of DEPRECATED_BETAS) {
+      assert.ok(!betas.includes(deprecated), `deprecated beta ${deprecated} must be filtered`);
+    }
+    for (const feature of ALLOWED_FEATURE_BETAS) {
+      assert.ok(betas.includes(feature), `allowlisted beta ${feature} must be preserved`);
+    }
+  });
+
+  test("preserves allowlisted betas passed via init.headers (V1 fetch path)", () => {
+    const headers = buildRequestHeaders(
+      "https://api.anthropic.com/v1/messages",
+      {
+        headers: {
+          "Anthropic-Beta": "mid-conversation-output-config-2026-07-01, unlisted-custom-beta-2026-01-01, code-execution-2025-01-24",
+        },
+      },
+      "dummy-token",
+    );
+
+    assert.deepEqual(headers.get("anthropic-beta").split(","), [
+      ...REQUIRED_BETAS,
+      "mid-conversation-output-config-2026-07-01",
+    ]);
+  });
+
+  test("V2 anthropicRequest preserves mid-conversation effort beta alongside transformed body", async () => {
+    const rawBody = JSON.stringify({
+      model: "claude-opus-5-5",
+      messages: [
+        { role: "user", content: [{ type: "text", text: "Reply with just ok." }] },
+        { role: "assistant", content: [{ type: "text", text: "ok" }] },
+        { role: "system", content: [], output_config: { effort: "medium" } },
+        { role: "user", content: [{ type: "text", text: "Reply ok2." }] },
+      ],
+      system: [{ type: "text", text: "You are helpful." }],
+      thinking: { type: "adaptive", block_binding: "upstream-metadata" },
+      output_config: { effort: "medium" },
+      max_tokens: 64,
+      stream: true,
+    });
+    const hostRequest = new Request("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-api-key": "aidevops-oauth-pool",
+        "anthropic-beta": "interleaved-thinking-2025-05-14,mid-conversation-output-config-2026-07-01,thinking-binding-controls-2026-08-01",
+      },
+      body: rawBody,
+    });
+
+    const transformed = transformRequestBody(rawBody);
+    const outgoing = anthropicRequest(hostRequest, "dummy-token", transformed);
+    const outgoingBody = await outgoing.json();
+
+    assert.equal(outgoing.url, "https://api.anthropic.com/v1/messages?beta=true");
+    assert.equal(outgoing.headers.get("authorization"), "Bearer dummy-token");
+    assert.equal(outgoing.headers.get("x-api-key"), null);
+    assert.deepEqual(outgoing.headers.get("anthropic-beta").split(","), [
+      ...REQUIRED_BETAS,
+      "mid-conversation-output-config-2026-07-01",
+    ]);
+    assert.deepEqual(outgoingBody.messages[2], { role: "system", content: [], output_config: { effort: "medium" } });
+    assert.deepEqual(outgoingBody.thinking, { type: "adaptive" });
   });
 });
