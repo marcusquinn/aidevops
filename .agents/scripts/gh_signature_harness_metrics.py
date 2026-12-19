@@ -97,6 +97,10 @@ def main(argv: list[str] | None = None) -> int:
     print(f"latest_event_ms={metrics.latest_event_ms if metrics.latest_event_ms > 0 else ''}")
     print(f"cli_version={sanitize_field(metrics.cli_version)}")
     print(f"session_type={sanitize_field(metrics.session_type)}")
+    print(f"cache_read_tokens={metrics.cache_read_tokens if metrics.has_cache_data else ''}")
+    print(f"cache_write_tokens={metrics.cache_write_tokens if metrics.has_cache_data else ''}")
+    print(f"prompt_tokens={metrics.prompt_tokens if metrics.has_cache_data and metrics.prompt_tokens > 0 else ''}")
+    print(f"has_cache_data={'1' if metrics.has_cache_data else ''}")
     return 0
 
 

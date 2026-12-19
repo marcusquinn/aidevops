@@ -11,6 +11,8 @@ from gh_signature_metrics.antigravity_db import query_child_ids
 from gh_signature_metrics.antigravity_locate import locate_antigravity, transcript_for
 from gh_signature_metrics.common import (
     HarnessMetrics,
+    UsageCounts,
+    has_any_key,
     in_window,
     iter_jsonl,
     parse_ts_ms,
@@ -19,22 +21,26 @@ from gh_signature_metrics.common import (
 )
 
 
-def _step_tokens(event: dict[str, Any]) -> int:
-    total = to_int(event.get("total_tokens"))
-    parts_sum = (
-        to_int(event.get("input_tokens"))
-        + to_int(event.get("output_tokens"))
-        + to_int(event.get("cache_read_tokens"))
-        + to_int(event.get("cache_write_tokens"))
-        + to_int(event.get("reasoning_tokens"))
+def _step_usage(event: dict[str, Any]) -> UsageCounts:
+    inp = to_int(event.get("input_tokens"))
+    out = to_int(event.get("output_tokens"))
+    cr = to_int(event.get("cache_read_tokens"))
+    cw = to_int(event.get("cache_write_tokens"))
+    reas = to_int(event.get("reasoning_tokens"))
+    total = max(to_int(event.get("total_tokens")), inp + out + cr + cw + reas)
+    return UsageCounts(
+        tokens=total,
+        cache_read=cr,
+        cache_write=cw,
+        prompt=inp + cr + cw,
+        has_cache=has_any_key(event, ("cache_read_tokens", "cache_write_tokens")),
     )
-    return max(total, parts_sum)
 
 
-def _parse_transcript(tr: Path, since_ms: int) -> tuple[str, int, int, int]:
+def _parse_transcript(tr: Path, since_ms: int) -> tuple[str, UsageCounts, int, int]:
     model_any = ""
     model_window = ""
-    tokens = 0
+    usage = UsageCounts()
     start_ms = 0
     latest_ms = 0
     for event in iter_jsonl(tr):
@@ -46,8 +52,8 @@ def _parse_transcript(tr: Path, since_ms: int) -> tuple[str, int, int, int]:
         model_any = ev_model or model_any
         if in_window(ts, since_ms):
             model_window = ev_model or model_window
-            tokens += _step_tokens(event)
-    return (model_window or model_any, tokens, start_ms, latest_ms)
+            usage = usage.add(_step_usage(event))
+    return (model_window or model_any, usage, start_ms, latest_ms)
 
 
 def collect_antigravity(
@@ -57,18 +63,22 @@ def collect_antigravity(
     if located is None:
         return HarnessMetrics()
     root, conv_id, tr = located
-    model, tokens, start_ms, latest_ms = _parse_transcript(tr, since_ms)
+    model, usage, start_ms, latest_ms = _parse_transcript(tr, since_ms)
     for child_id in query_child_ids(root, conv_id):
         child_tr = transcript_for(root, child_id)
         if child_tr is None:
             continue
-        _cm, child_tok, _cs, child_latest = _parse_transcript(child_tr, since_ms)
-        tokens += child_tok
+        _cm, child_usage, _cs, child_latest = _parse_transcript(child_tr, since_ms)
+        usage = usage.add(child_usage)
         latest_ms = max(latest_ms, child_latest)
     return HarnessMetrics(
         session_id=f"agy_{conv_id}",
         model=model,
-        tokens=tokens,
+        tokens=usage.tokens,
         session_start_ms=start_ms,
         latest_event_ms=latest_ms,
+        cache_read_tokens=usage.cache_read,
+        cache_write_tokens=usage.cache_write,
+        prompt_tokens=usage.prompt,
+        has_cache_data=usage.has_cache,
     )

@@ -24,10 +24,11 @@
 # The "footer" command outputs the full footer block (--- + newline + signature).
 #
 # Environment variables (override auto-detection):
-#   AIDEVOPS_SIG_CLI          CLI name (e.g., "OpenCode CLI")
-#   AIDEVOPS_SIG_CLI_VERSION  CLI version (e.g., "1.3.3")
-#   AIDEVOPS_SIG_MODEL        Model ID (e.g., "anthropic/opus-4-6")
-#   AIDEVOPS_SIG_TOKENS       Token count (e.g., "1234")
+#   AIDEVOPS_SIG_CLI            CLI name (e.g., "OpenCode CLI")
+#   AIDEVOPS_SIG_CLI_VERSION    CLI version (e.g., "1.3.3")
+#   AIDEVOPS_SIG_MODEL          Model ID (e.g., "anthropic/opus-4-6")
+#   AIDEVOPS_SIG_TOKENS         Token count (e.g., "1234")
+#   AIDEVOPS_SIG_CACHE_HIT_RATE Prompt cache hit rate percentage (e.g., "92.6")
 #
 # Runtime-aware: OpenCode DB queries gated behind _is_opencode_runtime() (GH#17689).
 # Dependencies: lib/version.sh (aidevops version), aidevops-update-check.sh (CLI detection)
@@ -59,7 +60,7 @@ _GH_SIG_SESSION_TYPE_WORKER="worker"
 # =============================================================================
 # _parse_generate_args — parse CLI args for cmd_generate
 # =============================================================================
-# Outputs pipe-separated: model|tokens|cli_name|cli_version|issue_ref|issue_created|solved|no_session|session_type_override|time_secs
+# Outputs pipe-separated: model|tokens|cli_name|cli_version|issue_ref|issue_created|solved|no_session|session_type_override|time_secs|cache_hit_rate
 
 _parse_generate_args() {
 	local model="${AIDEVOPS_SIG_MODEL:-}"
@@ -68,31 +69,34 @@ _parse_generate_args() {
 	local cli_version="${AIDEVOPS_SIG_CLI_VERSION:-}"
 	local issue_ref="" issue_created="" solved="false" no_session="false"
 	local session_type_override="" time_secs=""
+	local cache_hit_rate="${AIDEVOPS_SIG_CACHE_HIT_RATE:-}"
 
 	while [[ $# -gt 0 ]]; do
-		case "$1" in
+		local opt="$1"
+		local val="${2:-}"
+		case "$opt" in
 		--model)
-			model="$2"
+			model="$val"
 			shift 2
 			;;
 		--tokens)
-			tokens="$2"
+			tokens="$val"
 			shift 2
 			;;
 		--cli)
-			cli_name="$2"
+			cli_name="$val"
 			shift 2
 			;;
 		--cli-version)
-			cli_version="$2"
+			cli_version="$val"
 			shift 2
 			;;
 		--issue)
-			issue_ref="$2"
+			issue_ref="$val"
 			shift 2
 			;;
 		--issue-created)
-			issue_created="$2"
+			issue_created="$val"
 			shift 2
 			;;
 		--solved)
@@ -104,21 +108,26 @@ _parse_generate_args() {
 			shift
 			;;
 		--session-type)
-			session_type_override="$2"
+			session_type_override="$val"
 			shift 2
 			;;
 		--time)
-			time_secs="$2"
+			time_secs="$val"
+			shift 2
+			;;
+		--cache-hit-rate)
+			cache_hit_rate="$val"
 			shift 2
 			;;
 		*) shift ;;
 		esac
 	done
 
-	printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' \
+	cache_hit_rate="${cache_hit_rate//|/}"
+	printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' \
 		"$model" "$tokens" "$cli_name" "$cli_version" \
 		"$issue_ref" "$issue_created" "$solved" "$no_session" \
-		"$session_type_override" "$time_secs"
+		"$session_type_override" "$time_secs" "$cache_hit_rate"
 	return 0
 }
 
@@ -201,6 +210,17 @@ _collect_time_metrics() {
 	return 0
 }
 
+_format_session_type_suffix() {
+	local session_type="$1"
+	case "$session_type" in
+	interactive) echo "on this with the user in an interactive session." ;;
+	"$_GH_SIG_SESSION_TYPE_WORKER") echo "on this as a headless worker." ;;
+	routine) echo "on this as a headless bash routine." ;;
+	*) echo "on this." ;;
+	esac
+	return 0
+}
+
 # =============================================================================
 # _build_signature — assemble the natural-language signature string
 # =============================================================================
@@ -208,26 +228,17 @@ _collect_time_metrics() {
 # key for the function-complexity scanner. Moving it to a sub-library would
 # register a new violation (see reference/large-file-split.md section 3).
 #
-# Args: model cli_name cli_version tokens session_time_str total_time_str solved issue_total_tokens session_type
+# Args: model cli_name cli_version tokens session_time_str total_time_str solved issue_total_tokens session_type cache_hit_clause
 
 _build_signature() {
-	local model="$1"
-	local cli_name="$2"
-	local cli_version="$3"
-	local tokens="$4"
-	local session_time_str="$5"
-	local total_time_str="$6"
-	local solved="$7"
-	local issue_total_tokens="${8:-}"
-	local session_type="${9:-}"
+	local model="$1" cli_name="$2" cli_version="$3" tokens="$4"
+	local session_time_str="$5" total_time_str="$6" solved="$7"
+	local issue_total_tokens="${8:-}" session_type="${9:-}" cache_hit_clause="${10:-}"
 	local aidevops_version
 	aidevops_version=$(aidevops_find_version)
 
 	# Strip provider prefix from model (anthropic/claude-opus-4-6 → claude-opus-4-6)
-	local display_model="$model"
-	if [[ "$display_model" == */* ]]; then
-		display_model="${display_model##*/}"
-	fi
+	local display_model="${model##*/}"
 
 	local sig="[aidevops.sh](https://aidevops.sh) v${aidevops_version}"
 	if [[ -n "$cli_name" ]]; then
@@ -238,46 +249,31 @@ _build_signature() {
 		else
 			sig="${sig} plugin for ${cli_name}"
 		fi
-		if [[ -n "$cli_version" ]]; then
-			sig="${sig} v${cli_version}"
-		fi
+		[[ -n "$cli_version" ]] && sig="${sig} v${cli_version}"
 	fi
-
-	if [[ -n "$display_model" ]]; then
-		sig="${sig} with ${display_model}"
-	fi
+	[[ -n "$display_model" ]] && sig="${sig} with ${display_model}"
 
 	# "spent Xm and N tokens on this." — time first, tokens second
 	local has_time="" has_tokens=""
-	if [[ -n "$session_time_str" ]]; then has_time="true"; fi
-	if [[ -n "$tokens" ]] && [[ "$tokens" != "0" ]]; then has_tokens="true"; fi
+	[[ -n "$session_time_str" ]] && has_time="true"
+	[[ -n "$tokens" && "$tokens" != "0" ]] && has_tokens="true"
 
 	if [[ -n "$has_time" ]] || [[ -n "$has_tokens" ]]; then
 		sig="${sig} spent"
-		if [[ -n "$has_time" ]]; then
-			sig="${sig} ${session_time_str}"
-		fi
-		if [[ -n "$has_time" ]] && [[ -n "$has_tokens" ]]; then
-			sig="${sig} and"
-		fi
+		[[ -n "$has_time" ]] && sig="${sig} ${session_time_str}"
+		[[ -n "$has_time" && -n "$has_tokens" ]] && sig="${sig} and"
 		if [[ -n "$has_tokens" ]]; then
 			local formatted
 			formatted=$(_format_number "$tokens")
 			sig="${sig} ${formatted} tokens"
 		fi
-		if [[ "$session_type" == "interactive" ]]; then
-			sig="${sig} on this with the user in an interactive session."
-		elif [[ "$session_type" == "$_GH_SIG_SESSION_TYPE_WORKER" ]]; then
-			sig="${sig} on this as a headless worker."
-		elif [[ "$session_type" == "routine" ]]; then
-			sig="${sig} on this as a headless bash routine."
-		else
-			sig="${sig} on this."
-		fi
+		sig="${sig} $(_format_session_type_suffix "$session_type")"
 	fi
 
+	[[ -n "$cache_hit_clause" ]] && sig="${sig} ${cache_hit_clause}"
+
 	local has_stats=""
-	if [[ -n "$has_time" ]] || [[ -n "$has_tokens" ]] || [[ -n "$total_time_str" ]]; then
+	if [[ -n "$has_time" ]] || [[ -n "$has_tokens" ]] || [[ -n "$total_time_str" ]] || [[ -n "$cache_hit_clause" ]]; then
 		has_stats="true"
 	fi
 
@@ -331,6 +327,7 @@ _resolve_external_harness_metrics() {
 
 	local raw_metrics="" line="" key="" val=""
 	local ext_model="" ext_tokens="" ext_start_ms="" ext_latest_ms="" ext_cli_ver="" ext_type=""
+	local ext_cache_read="" ext_cache_write="" ext_prompt_tokens="" ext_has_cache=""
 	raw_metrics=$(_harness_metrics_python_call "$harness_id" ${py_args[@]+"${py_args[@]}"})
 	while IFS= read -r line; do
 		key="${line%%=*}"
@@ -342,11 +339,23 @@ _resolve_external_harness_metrics() {
 		latest_event_ms) ext_latest_ms="$val" ;;
 		cli_version) ext_cli_ver="$val" ;;
 		session_type) ext_type="$val" ;;
+		cache_read_tokens) ext_cache_read="$val" ;;
+		cache_write_tokens) ext_cache_write="$val" ;;
+		prompt_tokens) ext_prompt_tokens="$val" ;;
+		has_cache_data) ext_has_cache="$val" ;;
 		esac
 	done <<<"$raw_metrics"
 
 	[[ -z "$model" ]] && model="${ext_model:-$(_detect_env_model "$harness_id")}"
-	[[ -z "$tokens" ]] && tokens="$ext_tokens"
+	if [[ -z "$tokens" ]]; then
+		tokens="$ext_tokens"
+		if [[ "$ext_has_cache" == "1" ]] && [[ "$ext_prompt_tokens" =~ ^[1-9][0-9]*$ ]]; then
+			cache_read_tokens="${ext_cache_read:-0}"
+			cache_write_tokens="${ext_cache_write:-0}"
+			prompt_tokens="$ext_prompt_tokens"
+			has_cache_data="1"
+		fi
+	fi
 	if [[ -n "$ext_cli_ver" ]]; then
 		local env_ver_override=""
 		case "$harness_id" in
@@ -389,10 +398,46 @@ _resolve_external_harness_metrics() {
 	return 0
 }
 
-# Populate session-derived metrics (model, tokens, time, issue totals, type)
+# Apply OpenCode DB session usage (tokens + cache stats) into caller variables.
+_apply_opencode_session_usage() {
+	local issue_ref="$1" issue_created="$2" interactive_since_ms="$3"
+	local usage_metrics=""
+	if [[ -n "$issue_ref" ]] || [[ -n "$issue_created" ]]; then
+		usage_metrics=$(_detect_issue_scoped_usage "$issue_ref" "$issue_created")
+	fi
+	[[ -z "$usage_metrics" ]] && usage_metrics=$(_detect_session_usage_with_since "" "$interactive_since_ms")
+	if [[ -n "$usage_metrics" ]]; then
+		IFS='|' read -r tokens cache_read_tokens cache_write_tokens prompt_tokens has_cache_data <<<"$usage_metrics"
+	fi
+	return 0
+}
+
+# Merge child-session tokens and DB-backed cache stats into caller variables.
+_merge_child_session_usage() {
+	local child_usage="$1" merge_cache="$2"
+	[[ -n "$child_usage" ]] || return 0
+	local c_tok="" c_cr="" c_cw="" c_pt="" c_hc=""
+	IFS='|' read -r c_tok c_cr c_cw c_pt c_hc <<<"$child_usage"
+	if [[ -n "$c_tok" ]] && [[ "$c_tok" -gt 0 ]] 2>/dev/null; then
+		local parent_tokens="${tokens:-0}"
+		parent_tokens=$(printf '%s' "$parent_tokens" | tr -cd '0-9')
+		tokens=$((${parent_tokens:-0} + c_tok))
+	fi
+	if [[ "$merge_cache" == "1" ]] && [[ "$c_pt" =~ ^[1-9][0-9]*$ ]] && [[ "$has_cache_data" == "1" || "$c_hc" == "1" ]]; then
+		cache_read_tokens=$((${cache_read_tokens:-0} + ${c_cr:-0}))
+		cache_write_tokens=$((${cache_write_tokens:-0} + ${c_cw:-0}))
+		prompt_tokens=$((${prompt_tokens:-0} + c_pt))
+		has_cache_data="1"
+	fi
+	return 0
+}
+
+# Populate session-derived metrics (model, tokens, cache, time, issue totals, type)
 # for cmd_generate, including interactive new-artifact boundary scoping (GH#42168).
 _resolve_session_signature_metrics() {
 	local issue_ref="$1" issue_created="$2" session_type_override="$3" active_harness="${4:-}"
+	local merge_cache="0"
+	[[ -z "$tokens" ]] && merge_cache="1"
 	session_type=$(_detect_session_type "$active_harness")
 	local effective_session_type="${session_type_override:-$session_type}"
 	local interactive_session_id="" interactive_since_ms="" external_latest_ms=""
@@ -414,26 +459,19 @@ _resolve_session_signature_metrics() {
 	else
 		[[ -z "$model" ]] && [[ "$active_harness" != "$_GH_SIG_HARNESS_NONE" ]] && model=$(_detect_session_model)
 		if [[ -z "$tokens" && "$active_harness" != "$_GH_SIG_HARNESS_NONE" ]]; then
-			if [[ -n "$issue_ref" ]] || [[ -n "$issue_created" ]]; then
-				tokens=$(_detect_issue_scoped_tokens "$issue_ref" "$issue_created")
-			fi
-			[[ -z "$tokens" ]] && tokens=$(_detect_session_tokens_with_since "" "$interactive_since_ms")
+			_apply_opencode_session_usage "$issue_ref" "$issue_created" "$interactive_since_ms"
 		fi
 		local time_metrics
 		time_metrics=$(_collect_time_metrics "$issue_ref" "$issue_created" "$interactive_since_ms")
 		IFS='|' read -r session_time_str total_time_str <<<"$time_metrics"
 	fi
-	local child_tokens_sum=""
+	local child_usage=""
 	if [[ "$active_harness" != "$_GH_SIG_HARNESS_NONE" ]]; then
 		local ledger_parent="$interactive_session_id"
 		[[ -n "$ledger_parent" ]] || ledger_parent=$(_resolve_active_session_id "$active_harness")
-		child_tokens_sum=$(_sum_child_tokens "$ledger_parent" "$interactive_since_ms" "$ledger_cursor" "$ledger_snapshot")
+		child_usage=$(_sum_child_usage "$ledger_parent" "$interactive_since_ms" "$ledger_cursor" "$ledger_snapshot")
 	fi
-	if [[ -n "$child_tokens_sum" ]] && [[ "$child_tokens_sum" -gt 0 ]] 2>/dev/null; then
-		local parent_tokens="${tokens:-0}"
-		parent_tokens=$(printf '%s' "$parent_tokens" | tr -cd '0-9')
-		tokens=$((${parent_tokens:-0} + child_tokens_sum))
-	fi
+	_merge_child_session_usage "$child_usage" "$merge_cache"
 	if [[ -n "$interactive_session_id" ]]; then
 		_interactive_sig_boundary_advance "$interactive_session_id" "$ledger_snapshot" "$external_latest_ms"
 		[[ -z "$interactive_locked" ]] || _interactive_sig_lock_release "$interactive_session_id"
@@ -455,9 +493,9 @@ cmd_generate() {
 	local parsed
 	parsed=$(_parse_generate_args "$@")
 	local model tokens cli_name cli_version issue_ref issue_created solved no_session
-	local session_type_override time_secs
+	local session_type_override time_secs cache_hit_rate
 	IFS='|' read -r model tokens cli_name cli_version issue_ref issue_created solved no_session \
-		session_type_override time_secs <<<"$parsed"
+		session_type_override time_secs cache_hit_rate <<<"$parsed"
 	local explicit_cli_name="$cli_name"
 	local explicit_cli_version="$cli_version"
 
@@ -484,6 +522,7 @@ cmd_generate() {
 	# Used by callers running outside OpenCode (e.g., pulse-wrapper via launchd)
 	# where session DB lookups would return misleading data from unrelated sessions.
 	local session_time_str="" total_time_str="" issue_total_tokens="" session_type=""
+	local cache_read_tokens="" cache_write_tokens="" prompt_tokens="" has_cache_data=""
 
 	if [[ "$no_session" != "true" ]]; then
 		_resolve_session_signature_metrics "$issue_ref" "$issue_created" "$session_type_override" "$active_harness"
@@ -497,10 +536,15 @@ cmd_generate() {
 		session_type="$session_type_override"
 	fi
 
+	local cache_hit_clause=""
+	cache_hit_clause=$(_format_cache_hit_clause \
+		"$cache_hit_rate" "$cache_read_tokens" "$cache_write_tokens" "$prompt_tokens" "$has_cache_data")
+
 	# Build and emit the signature
 	_build_signature \
 		"$model" "$cli_name" "$cli_version" "$tokens" \
-		"$session_time_str" "$total_time_str" "$solved" "$issue_total_tokens" "$session_type"
+		"$session_time_str" "$total_time_str" "$solved" "$issue_total_tokens" "$session_type" \
+		"$cache_hit_clause"
 	return 0
 }
 
@@ -684,6 +728,7 @@ Options (generate/footer):
   --no-session              Skip session DB detection (for non-session automation)
   --session-type TYPE       Override session type (interactive, worker, routine)
   --time SECONDS            Override reported session duration in seconds
+  --cache-hit-rate PCT      Override prompt cache hit rate percentage (0-100)
 
 Options (record-child):
   --child SESSION_ID        Child session ID (task_id from Task tool) — required
@@ -694,6 +739,7 @@ Auto-detected fields (OpenCode 1.x/2.x, Antigravity App/CLI, Claude Code, Codex 
   - Harness CLI name, URL, and version (including OpenCode V2 isolated installs)
   - Model ID (from OpenCode DB, transcript metadata, or runtime env vars)
   - Full token usage (input, output, cache and reasoning, plus child sessions)
+  - Prompt cache hit rate (cache reads / all prompt tokens, plus cache writes when present)
   - Child subagent tokens (from ledger written by record-child)
   - Session time (duration since session start, interactive boundary, or worker attempt start)
   - Session type (interactive, worker, routine)
@@ -703,10 +749,11 @@ Auto-detected fields (OpenCode 1.x/2.x, Antigravity App/CLI, Claude Code, Codex 
   - Note: OpenCode DB is NOT queried in non-OpenCode runtimes (GH#17689).
 
 Environment variables (override auto-detection):
-  AIDEVOPS_SIG_CLI          CLI name
-  AIDEVOPS_SIG_CLI_VERSION  CLI version
-  AIDEVOPS_SIG_MODEL        Model ID
-  AIDEVOPS_SIG_TOKENS       Token count
+  AIDEVOPS_SIG_CLI            CLI name
+  AIDEVOPS_SIG_CLI_VERSION    CLI version
+  AIDEVOPS_SIG_MODEL          Model ID
+  AIDEVOPS_SIG_TOKENS         Token count
+  AIDEVOPS_SIG_CACHE_HIT_RATE Prompt cache hit rate percentage (0-100)
 
 Examples:
   # Auto-detect everything, just specify model

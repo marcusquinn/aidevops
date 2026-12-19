@@ -98,6 +98,7 @@ HARNESS_ENV_KEYS = (
     "AIDEVOPS_SIG_CLI_VERSION",
     "AIDEVOPS_SIG_MODEL",
     "AIDEVOPS_SIG_TOKENS",
+    "AIDEVOPS_SIG_CACHE_HIT_RATE",
     "AIDEVOPS_SIG_SESSION_ID",
     "AIDEVOPS_SESSION_ORIGIN",
     "AIDEVOPS_HEADLESS",
@@ -250,25 +251,30 @@ class TestMultiHarnessSignatures(unittest.TestCase):
             },
         )
         # First turn: parent (3750 + 1450 = 5200) + child via conversation_parents (350) = 5550
+        # Prompt cache: read 2000+700+100=2800, write 300, prompt 3300+1200+300=4800 -> 58.3%
         res = _run_helper(["generate"], env, self.work)
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn("[Antigravity](https://antigravity.google) v2.38.0", res.stdout)
         self.assertIn("with gemini-4-neon-xhigh", res.stdout)
         self.assertIn("5,550 tokens on this", res.stdout)
         self.assertIn("with the user in an interactive session", res.stdout)
+        self.assertIn("58.3% cache hit rate (2,800/4,800 prompt, 300 write).", res.stdout)
         self.assertIn("Usage includes cache and reasoning.", res.stdout)
         self.assertIn("<!-- aidevops:usage:full-v1 -->", res.stdout)
 
         # Issue-created scoping: excludes the -300s turn (3750) and keeps -60s (1450) + child -40s (350) = 1800
+        # Scoped cache: read 700+100=800, prompt 1200+300=1500 -> 53.3%
         issue_iso = _iso_utc(now_sec - 120)
         res_scoped = _run_helper(["generate", "--issue-created", issue_iso], env, self.work)
         self.assertEqual(res_scoped.returncode, 0, res_scoped.stderr)
         self.assertIn("1,800 tokens on this", res_scoped.stdout)
+        self.assertIn("53.3% cache hit rate (800/1,500 prompt).", res_scoped.stdout)
 
         # Interactive new-artifact footer creates boundary; subsequent turn only counts delta
         res_first = _run_helper(["footer"], env, self.work)
         self.assertEqual(res_first.returncode, 0, res_first.stderr)
         self.assertIn("5,550 tokens on this", res_first.stdout)
+        self.assertIn("58.3% cache hit rate (2,800/4,800 prompt, 300 write).", res_first.stdout)
 
         # Append a new turn after boundary
         with transcript.open("a", encoding="utf-8") as handle:
@@ -288,6 +294,7 @@ class TestMultiHarnessSignatures(unittest.TestCase):
         res_second = _run_helper(["footer"], env, self.work)
         self.assertEqual(res_second.returncode, 0, res_second.stderr)
         self.assertIn("666 tokens on this", res_second.stdout)
+        self.assertIn("66.7% cache hit rate (222/333 prompt).", res_second.stdout)
 
         # record-child works for Antigravity child sessions
         extra_child = "cccccccc-dddd-eeee-ffff-111111111111"
@@ -313,6 +320,7 @@ class TestMultiHarnessSignatures(unittest.TestCase):
         res_third = _run_helper(["footer"], env, self.work)
         self.assertEqual(res_third.returncode, 0, res_third.stderr)
         self.assertIn("500 tokens on this", res_third.stdout)
+        self.assertNotIn("cache hit rate", res_third.stdout)
 
     def test_antigravity_cli_surface_and_version(self) -> None:
         now_sec = time.time()
@@ -333,6 +341,7 @@ class TestMultiHarnessSignatures(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn("[Antigravity CLI](https://antigravity.google) v1.5.28", res.stdout)
         self.assertIn("5,200 tokens on this", res.stdout)
+        self.assertIn("60.0% cache hit rate (2,700/4,500 prompt, 300 write).", res.stdout)
 
     def test_claude_code_streaming_dedup_and_cost_state(self) -> None:
         now_sec = time.time()
@@ -392,14 +401,31 @@ class TestMultiHarnessSignatures(unittest.TestCase):
         self.assertIn("[Claude Code](https://claude.ai/code) v2.1.327", res.stdout)
         self.assertIn("with claude-opus-5-5", res.stdout)
         # 100 + 500 + 1000 + 300 = 1900 (thinking_tokens not double-counted; earlier msg_01 chunk deduped)
+        # Cache hit rate: 1000 / (100 + 500 + 1000) = 62.5%
         self.assertIn("1,900 tokens on this", res.stdout)
+        self.assertIn("62.5% cache hit rate (1,000/1,600 prompt, 500 write).", res.stdout)
         self.assertIn("with the user in an interactive session", res.stdout)
 
-        # Case 2: cost-state-only format (Claude Code 2.1.327+)
+        # Case 2: cost-state-only format (Claude Code 2.1.327+), including trailing empty cost-state
         sess_cost = "claude-cost-002"
         _write_jsonl(
             proj_dir / f"{sess_cost}.jsonl",
             [
+                {
+                    "type": "cost-state",
+                    "sessionId": sess_cost,
+                    "version": "2.1.327",
+                    "timestamp": _iso_utc(now_sec - 100),
+                    "startTime": int((now_sec - 180) * 1000),
+                    "modelUsage": {
+                        "claude-sonnet-4-6": {
+                            "inputTokens": 200,
+                            "outputTokens": 100,
+                            "cacheReadInputTokens": 1000,
+                            "cacheCreationInputTokens": 600,
+                        }
+                    },
+                },
                 {
                     "type": "cost-state",
                     "sessionId": sess_cost,
@@ -414,7 +440,14 @@ class TestMultiHarnessSignatures(unittest.TestCase):
                             "cacheCreationInputTokens": 600,
                         }
                     },
-                }
+                },
+                {
+                    "type": "cost-state",
+                    "sessionId": sess_cost,
+                    "version": "2.1.327",
+                    "timestamp": _iso_utc(now_sec - 10),
+                    "modelUsage": {},
+                },
             ],
         )
         env_cost = _clean_env(
@@ -429,6 +462,15 @@ class TestMultiHarnessSignatures(unittest.TestCase):
         self.assertEqual(res_cost.returncode, 0, res_cost.stderr)
         self.assertIn("with claude-sonnet-4-6", res_cost.stdout)
         self.assertIn("4,200 tokens on this", res_cost.stdout)
+        self.assertIn("75.0% cache hit rate (3,000/4,000 prompt, 600 write).", res_cost.stdout)
+
+        # Windowed cost-state delta: input +200, cacheRead +2000, cacheWrite +0 -> 2000 / 2200 = 90.9%
+        res_cost_scoped = _run_helper(
+            ["generate", "--issue-created", _iso_utc(now_sec - 60)], env_cost, self.work
+        )
+        self.assertEqual(res_cost_scoped.returncode, 0, res_cost_scoped.stderr)
+        self.assertIn("2,300 tokens on this", res_cost_scoped.stdout)
+        self.assertIn("90.9% cache hit rate (2,000/2,200 prompt).", res_cost_scoped.stdout)
 
     def test_codex_cli_modern_and_legacy_and_originator(self) -> None:
         now_sec = time.time()
@@ -498,6 +540,7 @@ class TestMultiHarnessSignatures(unittest.TestCase):
         self.assertIn("[Codex CLI](https://github.com/openai/codex) v0.157.0", res_worker.stdout)
         self.assertIn("with gpt-6-astra", res_worker.stdout)
         self.assertIn("1,300 tokens on this", res_worker.stdout)
+        self.assertIn("80.0% cache hit rate (800/1,000 prompt).", res_worker.stdout)
         self.assertIn("as a headless worker", res_worker.stdout)
 
         # Legacy event_msg:token_count + codex-tui -> interactive
@@ -557,12 +600,14 @@ class TestMultiHarnessSignatures(unittest.TestCase):
         self.assertIn("[Codex CLI](https://github.com/openai/codex) v0.145.0", res_tui.stdout)
         self.assertIn("with gpt-5.4", res_tui.stdout)
         self.assertIn("3,400 tokens on this", res_tui.stdout)
+        self.assertNotIn("cache hit rate", res_tui.stdout)
         self.assertIn("with the user in an interactive session", res_tui.stdout)
 
         # Windowed legacy event_msg uses last_token_usage after since_ms
         res_tui_scoped = _run_helper(["generate", "--issue-created", _iso_utc(now_sec - 50)], env_tui, self.work)
         self.assertEqual(res_tui_scoped.returncode, 0, res_tui_scoped.stderr)
         self.assertIn("900 tokens on this", res_tui_scoped.stdout)
+        self.assertNotIn("cache hit rate", res_tui_scoped.stdout)
 
     def test_gemini_cli_session_json(self) -> None:
         now_sec = time.time()
@@ -607,7 +652,48 @@ class TestMultiHarnessSignatures(unittest.TestCase):
         self.assertIn("[Gemini CLI](https://geminicli.com) v0.31.0", res.stdout)
         self.assertIn("with gemini-2.5-pro", res.stdout)
         self.assertIn("1,800 tokens on this", res.stdout)
+        self.assertIn("21.4% cache hit rate (300/1,400 prompt).", res.stdout)
         self.assertIn("with the user in an interactive session", res.stdout)
+
+        # Real Gemini CLI schema: input includes cached (total == input + output + thoughts + tool)
+        session_real = chats_dir / "session-2026-12-10-002.json"
+        session_real.write_text(
+            json.dumps(
+                {
+                    "sessionId": "gem-sess-2",
+                    "startTime": _iso_utc(now_sec - 120),
+                    "lastUpdated": _iso_utc(now_sec - 5),
+                    "messages": [
+                        {
+                            "type": "gemini",
+                            "timestamp": _iso_utc(now_sec - 10),
+                            "model": "gemini-2.5-pro",
+                            "tokens": {
+                                "input": 15027,
+                                "output": 76,
+                                "cached": 12223,
+                                "thoughts": 736,
+                                "tool": 0,
+                                "total": 15839,
+                            },
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        env_real = _clean_env(
+            self.home,
+            {
+                "GEMINI_CLI": "1",
+                "GEMINI_CLI_VERSION": "0.31.0",
+                "GEMINI_SESSION_ID": "gem-sess-2",
+            },
+        )
+        res_real = _run_helper(["generate"], env_real, self.work)
+        self.assertEqual(res_real.returncode, 0, res_real.stderr)
+        self.assertIn("15,839 tokens on this", res_real.stdout)
+        self.assertIn("81.3% cache hit rate (12,223/15,027 prompt).", res_real.stdout)
 
     def test_opencode_v2_profile_version_and_session_v2_db(self) -> None:
         now_ms = int(time.time() * 1000)
@@ -674,6 +760,7 @@ class TestMultiHarnessSignatures(unittest.TestCase):
         self.assertIn("[OpenCode](https://opencode.ai) v2.4.6", res.stdout)
         self.assertIn("with claude-opus-4-6", res.stdout)
         self.assertIn("6,000 tokens on this", res.stdout)
+        self.assertIn("75.5% cache hit rate (4,000/5,300 prompt, 300 write).", res.stdout)
         self.assertIn("with the user in an interactive session", res.stdout)
 
         # Fallback to session_v2.version when package.json is absent

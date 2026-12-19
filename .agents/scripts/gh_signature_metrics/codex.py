@@ -10,23 +10,33 @@ from typing import Any
 from gh_signature_metrics.codex_locate import locate_codex
 from gh_signature_metrics.common import (
     HarnessMetrics,
+    UsageCounts,
     extract_semver,
+    has_any_key,
     in_window,
     iter_jsonl,
     parse_ts_ms,
     to_int,
     update_bounds,
+    window_usage,
 )
 
 
-def _usage_tokens(usage: dict[str, Any]) -> int:
-    total = to_int(usage.get("total_tokens"))
-    fallback = (
-        to_int(usage.get("input_tokens"))
-        + to_int(usage.get("output_tokens"))
-        + to_int(usage.get("cache_write_input_tokens"))
+def _usage_counts(usage: dict[str, Any]) -> UsageCounts:
+    raw_in = to_int(usage.get("input_tokens"))
+    out = to_int(usage.get("output_tokens"))
+    cr = to_int(usage.get("cached_input_tokens"))
+    cw = to_int(usage.get("cache_write_input_tokens"))
+    total = max(to_int(usage.get("total_tokens")), raw_in + out + cw)
+    # OpenAI/Codex input_tokens already includes cached_input_tokens.
+    prompt = max(raw_in, cr) + cw
+    return UsageCounts(
+        tokens=total,
+        cache_read=cr,
+        cache_write=cw,
+        prompt=prompt,
+        has_cache=has_any_key(usage, ("cached_input_tokens", "cache_write_input_tokens")),
     )
-    return max(total, fallback)
 
 
 def _originator_session_type(originator: str) -> str:
@@ -34,18 +44,6 @@ def _originator_session_type(originator: str) -> str:
     if not lower:
         return ""
     return "worker" if ("exec" in lower or "headless" in lower) else "interactive"
-
-
-def _token_count_window(snapshots: list[tuple[int, int]], since_ms: int) -> int:
-    if not snapshots:
-        return 0
-    latest_ts, latest_total = snapshots[-1]
-    if since_ms <= 0:
-        return latest_total
-    before = [total for ts, total in snapshots if 0 < ts < since_ms]
-    if before:
-        return max(latest_total - before[-1], 0)
-    return 0 if 0 < latest_ts < since_ms else latest_total
 
 
 @dataclass
@@ -58,8 +56,8 @@ class _CodexState:
     session_type: str = ""
     model_any: str = ""
     model_window: str = ""
-    usage_by_resp: dict[str, tuple[int, int]] = field(default_factory=dict)
-    tc_snapshots: list[tuple[int, int]] = field(default_factory=list)
+    usage_by_resp: dict[str, tuple[int, UsageCounts]] = field(default_factory=dict)
+    tc_snapshots: list[tuple[int, UsageCounts]] = field(default_factory=list)
 
 
 def _apply_session_meta(state: _CodexState, pl: dict[str, Any]) -> None:
@@ -72,15 +70,15 @@ def _apply_session_meta(state: _CodexState, pl: dict[str, Any]) -> None:
 
 
 def _apply_token_usage(state: _CodexState, pl: dict[str, Any], ts: int, idx: int) -> None:
-    usage = pl.get("usage")
-    if not isinstance(usage, dict):
+    usage_obj = pl.get("usage")
+    if not isinstance(usage_obj, dict):
         return
-    tok = _usage_tokens(usage)
+    counts = _usage_counts(usage_obj)
     resp_id = str(pl.get("response_id") or f"idx_{idx}")
     prev = state.usage_by_resp.get(resp_id)
-    if prev is None or tok >= prev[1]:
+    if prev is None or counts.tokens >= prev[1].tokens:
         prev_ts = prev[0] if prev else 0
-        state.usage_by_resp[resp_id] = (ts or prev_ts, tok)
+        state.usage_by_resp[resp_id] = (ts or prev_ts, counts)
 
 
 def _apply_event_msg(state: _CodexState, pl: dict[str, Any], ts: int) -> None:
@@ -88,7 +86,7 @@ def _apply_event_msg(state: _CodexState, pl: dict[str, Any], ts: int) -> None:
         return
     ttu = pl["info"].get("total_token_usage")
     if isinstance(ttu, dict):
-        state.tc_snapshots.append((ts, _usage_tokens(ttu)))
+        state.tc_snapshots.append((ts, _usage_counts(ttu)))
 
 
 def _apply_record(state: _CodexState, record: dict[str, Any], idx: int) -> None:
@@ -120,16 +118,23 @@ def collect_codex(explicit_id: str, target_dirs: list[str], since_ms: int, now_m
         _apply_record(state, record, idx)
 
     if state.usage_by_resp:
-        tokens = sum(tok for msg_ts, tok in state.usage_by_resp.values() if in_window(msg_ts, since_ms))
+        usage = UsageCounts()
+        for msg_ts, counts in state.usage_by_resp.values():
+            if in_window(msg_ts, since_ms):
+                usage = usage.add(counts)
     else:
-        tokens = _token_count_window(state.tc_snapshots, since_ms)
+        usage = window_usage(state.tc_snapshots, since_ms)
 
     return HarnessMetrics(
         session_id=f"codex_{state.thread_id}",
         model=state.model_window or state.model_any,
-        tokens=tokens,
+        tokens=usage.tokens,
         session_start_ms=state.start_ms,
         latest_event_ms=state.latest_ms,
         cli_version=state.cli_version,
         session_type=state.session_type,
+        cache_read_tokens=usage.cache_read,
+        cache_write_tokens=usage.cache_write,
+        prompt_tokens=usage.prompt,
+        has_cache_data=usage.has_cache,
     )
