@@ -4,6 +4,7 @@
 import { ok as assert } from "node:assert/strict";
 import { chmodSync, mkdirSync } from "node:fs";
 import { assertLocalOnlyMcp } from "./local-only-policy.mjs";
+import { McpNeedsAuthError, mcpAuthCommand } from "./mcp-auth-hint.mjs";
 import {
   lstatIfExists,
   validateOwnedWorkspace,
@@ -18,6 +19,7 @@ import {
 import { resolveMcpActivationAgent } from "./user-mcp-on-demand.mjs";
 
 export { enforceManagedMcpArtifactPath } from "./mcp-artifact-path.mjs";
+export { mcpAuthCommand };
 
 const MCP_DIAGNOSTIC_UNAVAILABLE =
   "diagnostic unavailable; use the documented secure CLI diagnostic path";
@@ -37,30 +39,6 @@ class McpFailedStatusError extends Error {
   constructor(status, phase) {
     super(`MCP entered ${status} status during ${phase}; ${safeMcpStatusDiagnostic()}`);
     this.name = "McpFailedStatusError";
-  }
-}
-
-function shellQuote(value) {
-  return `'${String(value).replace(/'/g, "'\\''")}'`;
-}
-
-/**
- * The login command for the credential store this OpenCode process reads.
- * Built only from the registry-approved name and the process environment,
- * never from status-entry detail.
- */
-export function mcpAuthCommand(name, env = process.env) {
-  const dataHome = env.XDG_DATA_HOME;
-  return dataHome ? `XDG_DATA_HOME=${shellQuote(dataHome)} opencode mcp auth ${name}` : `opencode mcp auth ${name}`;
-}
-
-class McpNeedsAuthError extends Error {
-  constructor(name, status, env) {
-    const detail = status === "needs_client_registration"
-      ? "needs OAuth client registration that OpenCode could not complete automatically"
-      : "needs an OAuth login for this session's credential store";
-    super(`MCP ${name} ${detail} (status ${status}). Run in a terminal, then connect again: ${mcpAuthCommand(name, env)}`);
-    this.name = "McpNeedsAuthError";
   }
 }
 
@@ -99,7 +77,10 @@ async function waitForConnection(name, options, phase) {
     const rawStatus = typeof statusEntry === "string" ? statusEntry : statusEntry?.status;
     status = MCP_STATUS_VALUES.has(rawStatus) ? rawStatus : "unknown";
     if (status === "connected") return;
-    assert(!MCP_AUTH_STATUSES.has(status), new McpNeedsAuthError(name, status, options.env || process.env));
+    assert(
+      !MCP_AUTH_STATUSES.has(status),
+      new McpNeedsAuthError(name, status, options.env || process.env, { runtime: options.runtime }),
+    );
     assert(!["error", "failed"].includes(status), new McpFailedStatusError(status, phase));
     await pause(pollIntervalMs);
   } while (Date.now() < deadline);

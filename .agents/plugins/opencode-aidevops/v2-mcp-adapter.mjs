@@ -13,6 +13,7 @@ export function createV2McpActivationTool(tool, runtime, directory) {
   const definition = () => createMcpActivationTool(tool, tool.schema, {
     client: runtime.client,
     directory,
+    runtime: "v2",
     allowedNames: [...getOnDemandMcpAgents(), ...runtime.userMcps.values()]
       .filter((mcp) => mcp.activationEnabled !== false).map((mcp) => mcp.name),
     activationAgents: Object.fromEntries([...getOnDemandMcpAgents(), ...runtime.userMcps.values()]

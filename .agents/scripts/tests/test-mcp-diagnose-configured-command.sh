@@ -179,3 +179,60 @@ PYEOF
 done
 
 printf 'PASS unpinned Playwright package references are rejected without execution\n'
+
+# GH#43329: remote MCP OAuth hints match OpenCode V2 vs V1 runtime profiles.
+python3 - "${CONFIG_HOME}/.config/opencode/opencode.json" <<'PYEOF'
+import json
+import sys
+
+with open(sys.argv[1], "w") as stream:
+    json.dump({"mcp": {"inboxkit": {
+        "type": "remote",
+        "enabled": True,
+        "url": "https://mcp.example.invalid/",
+    }}}, stream)
+PYEOF
+
+v2_default_out=$(HOME="${CONFIG_HOME}" AIDEVOPS_OPENCODE_PROFILE=v2 \
+	XDG_DATA_HOME="${CONFIG_HOME}/.aidevops/runtimes/opencode-v2/data" \
+	AIDEVOPS_OPENCODE_V2_DATA_HOME="" \
+	"${REPO_ROOT}/.agents/scripts/mcp-diagnose.sh" inboxkit 2>&1)
+if [[ "$v2_default_out" != *"OAuth login status (OpenCode V2): opencode2 mcp list"* ]] ||
+	[[ "$v2_default_out" != *"Log in (OpenCode V2): /mcps in OpenCode, or opencode2 mcp auth inboxkit"* ]] ||
+	[[ "$v2_default_out" == *"XDG_DATA_HOME="* ]]; then
+	printf 'FAIL V2 default remote MCP hint was incorrect\n%s\n' "$v2_default_out" >&2
+	exit 1
+fi
+
+v2_shared_xdg_out=$(HOME="${CONFIG_HOME}" AIDEVOPS_OPENCODE_PROFILE=v2 \
+	XDG_DATA_HOME="${CONFIG_HOME}/.local/share/../share" \
+	AIDEVOPS_OPENCODE_V2_DATA_HOME="" \
+	"${REPO_ROOT}/.agents/scripts/mcp-diagnose.sh" inboxkit 2>&1)
+if [[ "$v2_shared_xdg_out" != *"OAuth login status (OpenCode V2): opencode2 mcp list"* ]] ||
+	[[ "$v2_shared_xdg_out" == *"AIDEVOPS_OPENCODE_V2_DATA_HOME="* ]]; then
+	printf 'FAIL V2 hint pointed at shared ~/.local/share XDG_DATA_HOME\n%s\n' "$v2_shared_xdg_out" >&2
+	exit 1
+fi
+
+v2_custom_out=$(HOME="${CONFIG_HOME}" AIDEVOPS_OPENCODE_PROFILE=v2 \
+	XDG_DATA_HOME="${TEST_ROOT}/custom v2/data" \
+	AIDEVOPS_OPENCODE_V2_DATA_HOME="" \
+	"${REPO_ROOT}/.agents/scripts/mcp-diagnose.sh" inboxkit 2>&1)
+if [[ "$v2_custom_out" != *"AIDEVOPS_OPENCODE_V2_DATA_HOME="* ]] ||
+	[[ "$v2_custom_out" != *"opencode2 mcp auth inboxkit"* ]] ||
+	[[ "$v2_custom_out" != *"opencode2 mcp list"* ]]; then
+	printf 'FAIL V2 custom-data remote MCP hint was incorrect\n%s\n' "$v2_custom_out" >&2
+	exit 1
+fi
+
+v1_out=$(HOME="${CONFIG_HOME}" AIDEVOPS_OPENCODE_PROFILE=v1 \
+	XDG_DATA_HOME="${TEST_ROOT}/v1-data" \
+	"${REPO_ROOT}/.agents/scripts/mcp-diagnose.sh" inboxkit 2>&1)
+if [[ "$v1_out" != *"OAuth login status for this credential store: XDG_DATA_HOME="* ]] ||
+	[[ "$v1_out" != *"opencode mcp auth list"* ]] ||
+	[[ "$v1_out" != *"opencode mcp auth inboxkit"* ]]; then
+	printf 'FAIL V1 remote MCP hint regressed\n%s\n' "$v1_out" >&2
+	exit 1
+fi
+
+printf 'PASS remote MCP OAuth hints match OpenCode V2 and V1 runtimes\n'
