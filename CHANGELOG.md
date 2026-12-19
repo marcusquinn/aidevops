@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.448] - 2026-12-19
+
+### Fixed
+
+- record V2 provider errors, retries, and failed steps (GH#43348) (#43357)
+- prevent V2 OAuth pool placeholder leak on cooldown and log 429s (#43355)
+
 ## [3.39.447] - 2026-12-19
 
 ### Added
