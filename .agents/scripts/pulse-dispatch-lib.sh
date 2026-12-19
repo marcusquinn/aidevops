@@ -668,6 +668,7 @@ _dispatch_process_candidate() {
 	fi
 	_dispatch_prefilter_owned_candidate "$candidate_json" "$issue_number" "$repo_slug" && return 1
 	# Local sealed holds precede claims, model/class reservations and wave slots.
+	# Both loop callers record the ineligible outcome on return (GH#43323).
 	_dispatch_skip_for_sealed_generation "$repo_path" "$issue_number" "$repo_slug" && return 1
 	# GH#33743: unchanged runner_capability_unmet candidates from a pre-record snapshot.
 	_dispatch_skip_for_capability_cooldown "$candidate_json" "$issue_number" "$repo_slug" "$repo_path" "$self_login" && return 1
@@ -1236,6 +1237,21 @@ _dispatch_max_topup_parallel() {
 	return 0
 }
 
+# Shared by negative-cache hits and active sealed-generation holds. The caller
+# owns outcome recording; only cache hits count toward the cache statistic.
+_dispatch_note_cross_cycle_block() {
+	local issue="$1" repo="$2" reason="$3"
+	echo "[pulse-wrapper] Dispatch_max: skipping #${issue} (${repo}) — cross-cycle block:${reason} (no wave slot spent)" >>"$LOGFILE"
+	# t19178: age the exclusion (maintainer-gate reasons are ignored by the helper).
+	local exclusion_reason="cross_cycle_${reason//[^a-z_]/_}"
+	if [[ "$reason" == dedup_pr_evidence ]] && _dispatch_pr_evidence_cache_is_held "$issue" "$repo"; then
+		exclusion_reason="cross_cycle_dedup_pr_evidence_held"
+	fi
+	bash "${_PULSE_DISPATCH_LIB_DIR}/dispatch-exclusion-age-helper.sh" note "$repo" "$issue" "$exclusion_reason" >/dev/null 2>&1 || true
+	_DISPATCH_CANDIDATE_ELIGIBILITY="$_DISPATCH_ELIGIBILITY_INELIGIBLE"
+	return 0
+}
+
 #######################################
 # GH#33538: skip a candidate whose cross-cycle negative-cache hint is current,
 # without spawning a ceremony. Reads the local cache file; no process scan. The
@@ -1256,15 +1272,8 @@ _dispatch_max_prefilter_cached_block() {
 	reason=$(_dispatch_negative_cache_reason "$candidate_json") || return 1
 	fields=$(jq -r "$_DISPATCH_CANDIDATE_IDENTITY_JQ" <<<"$candidate_json" 2>/dev/null) || return 1
 	IFS=$'\t' read -r issue repo <<<"$fields"
-	echo "[pulse-wrapper] Dispatch_max: skipping #${issue} (${repo}) — cross-cycle block:${reason} (no wave slot spent)" >>"$LOGFILE"
-	# t19178: age the exclusion (maintainer-gate reasons are ignored by the helper).
-	local exclusion_reason="cross_cycle_${reason//[^a-z_]/_}"
-	if [[ "$reason" == dedup_pr_evidence ]] && _dispatch_pr_evidence_cache_is_held "$issue" "$repo"; then
-		exclusion_reason="cross_cycle_dedup_pr_evidence_held"
-	fi
-	bash "${_PULSE_DISPATCH_LIB_DIR}/dispatch-exclusion-age-helper.sh" note "$repo" "$issue" "$exclusion_reason" >/dev/null 2>&1 || true
+	_dispatch_note_cross_cycle_block "$issue" "$repo" "$reason"
 	_dispatch_stats_increment "dispatch_candidate_negative_cache_hit"
-	_DISPATCH_CANDIDATE_ELIGIBILITY="$_DISPATCH_ELIGIBILITY_INELIGIBLE"
 	_dispatch_record_candidate_outcome "$candidate_json" 1 "$outcomes_file" || true
 	_dispatch_ranked_candidate_consumed "$candidate_json"
 	_DISPATCH_CANDIDATE_ELIGIBILITY="$_DISPATCH_ELIGIBILITY_UNKNOWN"
