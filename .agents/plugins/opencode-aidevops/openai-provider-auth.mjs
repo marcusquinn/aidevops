@@ -143,9 +143,15 @@ async function recordAttempt(attempts, kind, send) {
   }
 }
 
-function retryOpenAIRequest(ctx, account, kind) {
+async function retryOpenAIRequest(ctx, account, kind) {
   const retryInit = buildRetryInit(ctx.input, ctx.init, account);
-  return recordAttempt(ctx.attempts, kind, () => ctx.originalFetch(buildRetryRequest(ctx.retryInput), retryInit));
+  const response = await recordAttempt(
+    ctx.attempts,
+    kind,
+    () => ctx.originalFetch(buildRetryRequest(ctx.retryInput), retryInit),
+  );
+  recordOpenAIAccountUsage(account, response);
+  return response;
 }
 
 // GH#40921: cooldowns follow the stated reset; an exhausted pool re-routes
@@ -224,15 +230,20 @@ async function maybeRotateBeforeOpenAIFetch(client, input, init) {
   return buildRetryInit(input, init, rotated);
 }
 
-function recordOpenAIResponseUsage(input, init, response) {
+function recordOpenAIAccountUsage(account, response) {
   try {
-    const current = resolveOpenAIAccount(extractBearerToken(input, init));
-    if (!current?.email) return;
-    const patch = codexUsageUpdateFromHeaders(current, response?.headers);
-    if (patch) patchAccount("openai", current.email, patch);
+    if (!account?.email) return;
+    const stored = resolveOpenAIAccount(account.access) || account;
+    const patch = codexUsageUpdateFromHeaders(stored, response?.headers);
+    if (patch) patchAccount("openai", stored.email || account.email, patch);
   } catch {
     /* usage capture must never block the response path */
   }
+}
+
+function recordOpenAIResponseUsage(input, init, response) {
+  const current = resolveOpenAIAccount(extractBearerToken(input, init));
+  recordOpenAIAccountUsage(current, response);
 }
 
 async function handleOpenAIProviderFetch({ client, originalFetch, input, init }) {

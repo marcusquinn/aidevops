@@ -132,8 +132,10 @@ def _list_dir(path: Path) -> list[Path]:
 
 def _collect_agy_transcripts(cutoff_s: float) -> list[Path]:
     gemini_dir = home_dir() / ".gemini"
-    raw = [c / ".system_generated" / "logs" / "transcript.jsonl" for c in _list_dir(gemini_dir / "antigravity" / "brain")]
-    raw.extend(f for f in _list_dir(gemini_dir / "antigravity-cli" / "conversations") if f.suffix in (".json", ".jsonl"))
+    cli_root = Path(os.environ.get("ANTIGRAVITY_CLI_DATA_DIR", "").strip() or (gemini_dir / "antigravity-cli")).expanduser()
+    brain_roots = (gemini_dir / "antigravity" / "brain", cli_root / "brain")
+    raw = [c / ".system_generated" / "logs" / "transcript.jsonl" for root in brain_roots for c in _list_dir(root)]
+    raw.extend(f for f in _list_dir(cli_root / "conversations") if f.suffix in (".json", ".jsonl"))
     recent = sorted(_recent_files(raw, cutoff_s), key=lambda item: item[0], reverse=True)
     return [p for _, p in recent[:120]]
 

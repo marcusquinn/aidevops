@@ -92,14 +92,25 @@ def _agy_pool_quota(provider: str, now_s: float) -> dict[str, Any]:
     }
 
 
-def _evaluate_oauth_seat(seat: dict[str, Any], now_s: float) -> tuple[bool, tuple[float, float], dict[str, Any]]:
-    w_reset = to_epoch_seconds(seat.get("usage7dResetAt")) or to_epoch_seconds(seat.get("usageResetAt"))
+def _seat_weekly_fields(seat: dict[str, Any]) -> tuple[float, float | None]:
+    w_reset = to_epoch_seconds(seat.get("usage7dResetAt"))
     w_pct = finite_float(seat.get("usage7dRemainingPct"))
-    if w_pct is None:
-        w_pct = finite_float(seat.get("usageRemainingPct"))
+    if seat.get("usageWindow") != "five_hour":
+        if not w_reset:
+            w_reset = to_epoch_seconds(seat.get("usageResetAt"))
+        if w_pct is None:
+            w_pct = finite_float(seat.get("usageRemainingPct"))
+    return w_reset, w_pct
+
+
+def _evaluate_oauth_seat(seat: dict[str, Any], now_s: float) -> tuple[bool, tuple[int, float, float], dict[str, Any]]:
+    w_reset, w_pct = _seat_weekly_fields(seat)
     f_reset = to_epoch_seconds(seat.get("usage5hResetAt"))
     f_pct = finite_float(seat.get("usage5hRemainingPct"))
     f_live = f_reset > now_s and f_pct is not None
+    # Prefer unguarded seats over 5h-guarded seats so one burst-guarded seat
+    # cannot shadow healthy capacity on another active seat in the same pool.
+    unguarded = 0 if (f_live and f_pct is not None and f_pct <= 15.0) else 1
 
     if w_reset > 0 and w_reset <= now_s:
         cand = {
@@ -110,7 +121,7 @@ def _evaluate_oauth_seat(seat: dict[str, Any], now_s: float) -> tuple[bool, tupl
             "five_h_pct": f_pct if f_live else 100.0,
             "five_h_active": f_live,
         }
-        return True, (100.0 / FRESH_RESET_EFFECTIVE_HOURS, 100.0), cand
+        return True, (unguarded, 100.0 / FRESH_RESET_EFFECTIVE_HOURS, 100.0), cand
     if w_reset > now_s:
         hrs = max(1.0, (w_reset - now_s) / 3600.0)
         pct_val = w_pct if w_pct is not None else 50.0
@@ -122,7 +133,7 @@ def _evaluate_oauth_seat(seat: dict[str, Any], now_s: float) -> tuple[bool, tupl
             "five_h_pct": f_pct if f_live else None,
             "five_h_active": f_live,
         }
-        return True, (pct_val / hrs, pct_val), cand
+        return True, (unguarded, pct_val / hrs, pct_val), cand
     half_week = WEEK_HOURS / 2.0
     cand = {
         "weekly_pct": 50.0,
@@ -132,7 +143,7 @@ def _evaluate_oauth_seat(seat: dict[str, Any], now_s: float) -> tuple[bool, tupl
         "five_h_pct": f_pct if f_live else None,
         "five_h_active": f_live,
     }
-    rank = (50.0 / half_week, float(f_pct or 0.0)) if f_live else (0.0, 50.0)
+    rank = (unguarded, 50.0 / half_week, float(f_pct or 0.0)) if f_live else (unguarded, 0.0, 50.0)
     return f_live, rank, cand
 
 

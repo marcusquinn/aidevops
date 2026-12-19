@@ -149,9 +149,14 @@ _pulse_capacity_agy_account_counts() {
 	agy-3p) group_key="third_party" ;;
 	agy-gemini) group_key="gemini" ;;
 	esac
+	local now_epoch="" ttl_s="${AIDEVOPS_AGY_STATUS_TTL:-1800}"
+	now_epoch=$(date +%s 2>/dev/null || echo 0)
+	[[ "$ttl_s" =~ ^[0-9]+$ ]] || ttl_s=1800
 	local counts=""
-	counts=$(jq -r --arg group "$group_key" '
-		if (.installed != true) then [0, -1, 0, 0]
+	counts=$(jq -r --arg group "$group_key" --argjson now "$now_epoch" --argjson ttl "$ttl_s" '
+		((.checked_at_epoch // 0) | tonumber? // 0) as $checked
+		| if ($checked > 0 and $now > 0 and (($now - $checked) > $ttl)) then [0, -1, 0, 0]
+		elif (.installed != true) then [0, -1, 0, 0]
 		elif (.authenticated != true) then [1, 0, 0, 1]
 		else
 			(.min_quota_floor // 0.10) as $floor

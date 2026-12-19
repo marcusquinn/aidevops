@@ -56,20 +56,16 @@ function buildCodexPatch(fiveH, weekly, now) {
   if (fiveH) {
     applyWindowFields(patch, fiveH, { reset: "usage5hResetAt", pct: "usage5hRemainingPct" });
     patch.usage5hObservedAt = now;
-    if (!weekly) {
-      applyWindowFields(patch, fiveH, { reset: "usageResetAt", pct: "usageRemainingPct" });
-      patch.usageWindow = "five_hour";
-    }
   }
   return patch;
 }
 
 function codexPatchChanged(account, patch) {
   const pctChanged =
-    (finitePct(patch.usageRemainingPct) !== null && finitePct(account?.usageRemainingPct) !== patch.usageRemainingPct) ||
+    (finitePct(patch.usage7dRemainingPct) !== null && finitePct(account?.usage7dRemainingPct) !== patch.usage7dRemainingPct) ||
     (finitePct(patch.usage5hRemainingPct) !== null && finitePct(account?.usage5hRemainingPct) !== patch.usage5hRemainingPct);
   const resetShifted =
-    (Boolean(patch.usageResetAt) && Math.abs(toMs(account?.usageResetAt) - patch.usageResetAt) > 60_000) ||
+    (Boolean(patch.usage7dResetAt) && Math.abs(toMs(account?.usage7dResetAt) - patch.usage7dResetAt) > 60_000) ||
     (Boolean(patch.usage5hResetAt) && Math.abs(toMs(account?.usage5hResetAt) - patch.usage5hResetAt) > 60_000);
   return pctChanged || resetShifted;
 }

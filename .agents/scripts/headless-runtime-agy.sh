@@ -22,6 +22,7 @@ _HEADLESS_RUNTIME_AGY_LOADED=1
 _HEADLESS_AGY_CLI_MISSING_REASON="worker_runtime_cli_missing"
 _HEADLESS_AGY_GROUP_3P="third_party"
 _HEADLESS_AGY_GROUP_GEMINI="gemini"
+_HEADLESS_AGY_REASON_MODEL_UNAVAILABLE="model_unavailable"
 
 if [[ -z "${SCRIPT_DIR:-}" ]]; then
 	_agy_lib_path="${BASH_SOURCE[0]%/*}"
@@ -93,7 +94,7 @@ _headless_agy_sync_runtime_for_model() {
 	local provider=""
 	[[ "$model" == */* ]] && provider="${model%%/*}"
 	if _headless_agy_provider_is_agy "$provider"; then
-		if [[ "${_headless_runtime_explicit:-0}" != "1" || "${headless_runtime:-}" != "claude" ]]; then
+		if [[ "${_headless_runtime_explicit:-0}" != "1" ]]; then
 			headless_runtime="agy"
 		fi
 		return 0
@@ -316,12 +317,24 @@ PY
 _headless_agy_canary() {
 	local model="${1:-}"
 	local tier="${2:-standard}"
-	local preflight_rc=0
-	_headless_agy_select_model_and_preflight "$tier" "$model" >/dev/null || preflight_rc=$?
+	local preflight_rc=0 preflight_err="" preflight_tmp=""
+	preflight_tmp=$(mktemp)
+	_headless_agy_select_model_and_preflight "$tier" "$model" >/dev/null 2>"$preflight_tmp" || preflight_rc=$?
 	if [[ "$preflight_rc" -eq 0 ]]; then
+		rm -f "$preflight_tmp" 2>/dev/null || true
 		return 0
 	fi
+	preflight_err=$(cat "$preflight_tmp" 2>/dev/null || printf '%s' "")
 	_headless_agy_invalidate_cache
+	if [[ "$preflight_err" == *"$_HEADLESS_AGY_REASON_MODEL_UNAVAILABLE"* ]] && [[ -n "${STATE_DIR:-}" ]]; then
+		mkdir -p "$STATE_DIR" 2>/dev/null || true
+		date +%s >"${STATE_DIR}/canary-last-fail" 2>/dev/null || true
+		printf '%s\n' "$_HEADLESS_AGY_REASON_MODEL_UNAVAILABLE" >"${STATE_DIR}/canary-last-fail.reason" 2>/dev/null || true
+		if declare -F _record_canary_provider_backoff >/dev/null 2>&1; then
+			_record_canary_provider_backoff "$model" "$_HEADLESS_AGY_REASON_MODEL_UNAVAILABLE" "$preflight_tmp"
+		fi
+	fi
+	rm -f "$preflight_tmp" 2>/dev/null || true
 	return 1
 }
 
@@ -336,7 +349,7 @@ _select_cmd_run_agy_model() {
 			outcome_reason="protected_data_policy_blocked"
 			retry_class="$_HRFF_RETRY_CLASS_MAINTAINER_GATE"
 		elif [[ "$agy_rc" -eq 75 ]]; then
-			_WORKER_PRELAUNCH_FAILURE_REASON="model_unavailable"
+			_WORKER_PRELAUNCH_FAILURE_REASON="$_HEADLESS_AGY_REASON_MODEL_UNAVAILABLE"
 		fi
 		_hrff_write_external_outcome "$session_key" "$outcome_reason" "0" "$retry_class" || true
 		_cmd_run_finish "$session_key" "$_HRW_STATUS_FAIL"

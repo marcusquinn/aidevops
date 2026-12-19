@@ -166,6 +166,11 @@ _headless_agy_exclusion_reason() {
 		! _headless_agy_provider_is_agy "$provider"; then
 		return 1
 	fi
+	if [[ "${_headless_runtime_explicit:-0}" == "1" ]] &&
+		! _headless_runtime_is_agy "${headless_runtime:-}"; then
+		printf '%s' "agy_runtime_pinned"
+		return 0
+	fi
 	if [[ "$role" == "${HEADLESS_ROLE_TRIAGE:-triage}" || "$role" == "${HEADLESS_ROLE_MODEL_REPLAY:-model-replay}" ]]; then
 		printf '%s' "agy_role_unsupported"
 		return 0
@@ -211,6 +216,9 @@ get_configured_models() {
 			provider=$(extract_provider "$item" 2>/dev/null || printf '%s' "")
 			[[ -z "$provider" ]] && continue
 			if _headless_public_triage_oauth_unsupported "$selection_role" "$provider"; then
+				continue
+			fi
+			if _headless_agy_exclusion_reason "$selection_role" "$provider" >/dev/null; then
 				continue
 			fi
 			models+=("$item")
@@ -471,6 +479,10 @@ _choose_model_explicit() {
 	if [[ -z "$provider" ]]; then
 		print_error "Model must use provider/model format: $explicit_model"
 		return 1
+	fi
+	if _headless_agy_exclusion_reason "$role" "$provider" >/dev/null; then
+		print_warning "$explicit_model is excluded for role=${role:-default} or active runtime policy"
+		return 75
 	fi
 	if [[ "$role" != "${HEADLESS_ROLE_MODEL_REPLAY:-model-replay}" ]] && model_backoff_active "$explicit_model" "$role"; then
 		print_warning "$explicit_model is currently backed off"

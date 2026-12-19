@@ -141,13 +141,12 @@ get_auth_signature() {
 		auth_material="${auth_material}|mtime=${auth_mtime}"
 		;;
 	agy | antigravity | agy-3p | agy-gemini)
+		# Keep quota-cache mtime out of auth_material so a normal quota refresh
+		# never clears an unexpired provider backoff; rely on credential mtime only.
 		local agy_token_file="${HOME}/.gemini/antigravity-cli/antigravity-oauth-token"
-		local agy_token_mtime="" agy_cache_mtime=""
+		local agy_token_mtime=""
 		agy_token_mtime=$(file_mtime "$agy_token_file")
-		if declare -F _headless_agy_cache_file_path >/dev/null 2>&1; then
-			agy_cache_mtime=$(file_mtime "$(_headless_agy_cache_file_path)")
-		fi
-		auth_material="${auth_material}|token_mtime=${agy_token_mtime}|cache_mtime=${agy_cache_mtime}"
+		auth_material="${auth_material}|token_mtime=${agy_token_mtime}"
 		;;
 	*)
 		auth_material="${auth_material}|unknown=true"

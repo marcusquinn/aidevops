@@ -189,8 +189,8 @@ function createHttpResponseHook(runtime) {
       runtime.cacheKeepalive.recordRequest(event.sessionID, context, context.rawBody, event.response.status);
     }
     if (provider === "anthropic") recordAnthropicUsage(runtime, account, event.response);
-    if (provider === "openai") recordOpenAIUsage(runtime, account, event.response);
     if (provider === "openai" && event.request.headers.get("authorization") !== `Bearer ${account.access}`) return;
+    if (provider === "openai") recordOpenAIUsage(runtime, account, event.response);
     const { usageLimited, authFailed } = await classifyProviderResponse(provider, event.response);
     if (usageLimited) {
       const cooldown = provider === "openai" ? parseRetryAfterMs(event.response) : cooldownFromResponse(event.response);

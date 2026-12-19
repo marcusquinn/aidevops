@@ -34,10 +34,26 @@ def _five_hour_state(account: dict, now_ms: int) -> tuple[int, float | None, boo
     return reset, pct, active, active and float(pct) <= USAGE_5H_GUARD_FLOOR_PCT  # type: ignore[arg-type]
 
 
+def _weekly_reset(account: dict) -> int:
+    direct = _to_ms(account.get("usage7dResetAt"))
+    if direct:
+        return direct
+    if account.get("usageWindow") == "five_hour":
+        return 0
+    return _to_ms(account.get("usageResetAt"))
+
+
+def _weekly_pct(account: dict) -> float | None:
+    direct = _finite_pct(account.get("usage7dRemainingPct"))
+    if direct is not None:
+        return direct
+    if account.get("usageWindow") == "five_hour":
+        return None
+    return _finite_pct(account.get("usageRemainingPct"))
+
+
 def _active_seat_key(account: dict, reset: int, five_h: tuple[int, float | None, bool, bool], now_ms: int) -> tuple[int, int, int]:
-    pct = _finite_pct(account.get("usage7dRemainingPct"))
-    if pct is None:
-        pct = _finite_pct(account.get("usageRemainingPct"))
+    pct = _weekly_pct(account)
     if pct is not None and pct <= USAGE_REMAINING_FLOOR_PCT:
         return (3, 0, reset)
     hours_left = max(1.0, (reset - now_ms) / 3_600_000.0)
@@ -52,7 +68,7 @@ def _active_seat_key(account: dict, reset: int, five_h: tuple[int, float | None,
 
 def seat_sort_key(account: dict, now_ms: int) -> tuple[int, int, int]:
     """Return ``(group, neg_scaled_pace, reset_ms)`` for seat sorting."""
-    reset = _to_ms(account.get("usage7dResetAt")) or _to_ms(account.get("usageResetAt"))
+    reset = _weekly_reset(account)
     observed = _to_ms(account.get("usageObservedAt"))
     five_h = _five_hour_state(account, now_ms)
     stale = bool(observed and now_ms - observed > USAGE_MAX_AGE_MS)

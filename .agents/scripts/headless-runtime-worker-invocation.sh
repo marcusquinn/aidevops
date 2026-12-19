@@ -50,39 +50,13 @@ _maybe_rotate_isolated_auth() {
 	[[ -x "$oauth_helper" ]] || return 0
 
 	# Extract BOTH the email and access token currently written in the
-	# isolated auth for this provider. build_auth_entry (in
-	# oauth-pool-lib/_common.py) writes only {type, refresh, access, expires}
-	# on rotation — NOT email. So after the first rotation, the isolated
-	# auth.json has no email field and the previous email-only lookup here
-	# returned early, defeating the rotation on every subsequent dispatch.
-	# (CodeRabbit review #4135227617, verified against live production
-	# ~/.local/share/opencode/auth.json 2026-04-19.)
+	# isolated auth for this provider (build_auth_entry omits email after rotation).
 	local current_email current_access
 	current_email=$(jq -r --arg p "$provider" '.[$p].email // empty' "$isolated_auth" 2>/dev/null || true)
 	current_access=$(jq -r --arg p "$provider" '.[$p].access // empty' "$isolated_auth" 2>/dev/null || true)
 	[[ -n "$current_email" || -n "$current_access" ]] || return 0
 
-	# Look up the account in the shared pool. The access token names the exact
-	# seat, so match it first. One email can hold several seats (Team and
-	# Personal; GH#38959), so the email fallback (access token refreshed since
-	# the copy) applies only when it names exactly one seat.
-	local pool_match=""
-	if [[ -n "$current_access" ]]; then
-		pool_match=$(jq -c --arg p "$provider" --arg a "$current_access" \
-			'.[$p] | map(select(.access == $a)) | .[0] // empty' "$pool_file" 2>/dev/null || true)
-	fi
-	if [[ -z "$pool_match" && -n "$current_email" ]]; then
-		pool_match=$(jq -c --arg p "$provider" --arg e "$current_email" \
-			'.[$p] | map(select(.email == $e)) | if length == 1 then .[0] else empty end' \
-			"$pool_file" 2>/dev/null || true)
-	fi
-	[[ -n "$pool_match" ]] || return 0
-
-	local cooldown_until now_ms identity_label rotate_reason=""
-	cooldown_until=$(printf '%s' "$pool_match" | jq -r '.cooldownUntil // 0' 2>/dev/null || echo 0)
-	[[ -n "$cooldown_until" ]] || cooldown_until=0
-	# Log-friendly identity: private workloads suppress account identity, while
-	# ordinary workers may use email. Never log access-token fragments.
+	local now_ms identity_label rotate_reason=""
 	if [[ "${AIDEVOPS_PRIVATE_WORKLOAD:-0}" == "1" ]]; then
 		identity_label="[private]"
 	elif [[ -n "$current_email" ]]; then
@@ -91,26 +65,34 @@ _maybe_rotate_isolated_auth() {
 		identity_label="access credential"
 	fi
 	now_ms=$(($(date +%s) * 1000))
+	# Resolve current seat (access first, then unique email for GH#38959) and determine
+	# rotation trigger in one jq pass: cooldown/auth-error always rotate; live <=15%
+	# headroom rotates only when a healthy alternate seat exists in the pool.
+	rotate_reason=$(jq -r --arg p "$provider" --arg a "$current_access" --arg e "$current_email" --argjson now "$now_ms" '
+		(.[$p] // []) as $list
+		| (if $a != "" then ($list | map(select(.access == $a)) | .[0]) else null end) as $by_a
+		| ($by_a // (if $e != "" then ($list | map(select(.email == $e)) | if length == 1 then .[0] else null end) else null end)) as $m
+		| if $m == null then ""
+		  elif (($m.cooldownUntil // 0) > $now) then "in cooldown"
+		  elif (($m.status // "") == "auth-error") then "auth-error"
+		  else
+			(if ($m.usageWindow // "") == "five_hour" then [$m.usage7dRemainingPct, ($m.usage7dResetAt // 0)]
+			 else [($m.usage7dRemainingPct // $m.usageRemainingPct), (($m.usage7dResetAt // $m.usageResetAt) // 0)] end) as $w7
+			| [($m.usage5hRemainingPct), ($m.usage5hResetAt // 0)] as $w5
+			| (($w7[1] > $now) and ($w7[0] != null) and ($w7[0] <= 15)) as $low7
+			| (($w5[1] > $now) and ($w5[0] != null) and ($w5[0] <= 15)) as $low5
+			| if ($low7 or $low5) and ([$list[] | select(
+				(.access // "") != $a
+				and (($e == "") or (.email // "") != $e)
+				and ((.status // "idle") | . == "active" or . == "idle")
+				and ((.cooldownUntil // 0) <= $now)
+			  )] | length) > 0
+			  then (if $low7 then "low 7d headroom (\($w7[0])%)" else "low 5h headroom (\($w5[0])%)" end)
+			  else "" end
+		  end
+	' "$pool_file" 2>/dev/null || true)
 
-	if [[ "$cooldown_until" -gt "$now_ms" ]]; then
-		rotate_reason="in cooldown"
-	else
-		local seat_status="" seat_7d_pct="" seat_7d_reset="" seat_5h_pct="" seat_5h_reset=""
-		seat_status=$(printf '%s' "$pool_match" | jq -r '.status // ""' 2>/dev/null || true)
-		seat_7d_pct=$(printf '%s' "$pool_match" | jq -r '(.usage7dRemainingPct // .usageRemainingPct) // ""' 2>/dev/null || true)
-		seat_7d_reset=$(printf '%s' "$pool_match" | jq -r '(.usage7dResetAt // .usageResetAt) // 0' 2>/dev/null || echo 0)
-		seat_5h_pct=$(printf '%s' "$pool_match" | jq -r '.usage5hRemainingPct // ""' 2>/dev/null || true)
-		seat_5h_reset=$(printf '%s' "$pool_match" | jq -r '.usage5hResetAt // 0' 2>/dev/null || echo 0)
-		if [[ "$seat_status" == "auth-error" ]]; then
-			rotate_reason="auth-error"
-		elif [[ "$seat_7d_reset" =~ ^[0-9]+$ && "$seat_7d_reset" -gt "$now_ms" && "$seat_7d_pct" =~ ^[0-9]+$ && "$seat_7d_pct" -le 15 ]]; then
-			rotate_reason="low 7d headroom (${seat_7d_pct}%)"
-		elif [[ "$seat_5h_reset" =~ ^[0-9]+$ && "$seat_5h_reset" -gt "$now_ms" && "$seat_5h_pct" =~ ^[0-9]+$ && "$seat_5h_pct" -le 15 ]]; then
-			rotate_reason="low 5h headroom (${seat_5h_pct}%)"
-		fi
-	fi
-
-	# Rotate when cooldown is active, seat is auth-error, or live headroom is <=15%.
+	# Rotate when cooldown is active, seat is auth-error, or live headroom is <=15% with a healthy alternate.
 	if [[ -n "$rotate_reason" ]]; then
 		local isolated_dir
 		isolated_dir="$(dirname "$(dirname "$isolated_auth")")"

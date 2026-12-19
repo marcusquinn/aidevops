@@ -876,7 +876,6 @@ _pulse_maybe_run_llm_supervisor() {
 	local _llm_lock_checked=0
 	if [[ "${PULSE_FORCE_LLM:-0}" != "1" ]] && ! _should_run_llm_supervisor; then
 		skip_llm=true
-		_pulse_reset_consecutive_stall_count
 		echo "[pulse-wrapper] Skipping LLM supervisor (backlog progressing, daily sweep not due)" >>"$LOGFILE"
 	else
 		if [[ -f "${PULSE_DIR}/llm_trigger_mode" ]]; then

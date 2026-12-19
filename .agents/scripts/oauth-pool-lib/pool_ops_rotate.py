@@ -31,6 +31,7 @@ from ._common import (
     resolve_token_expires_ms,
     token_refresh_error_label,
 )
+from ._seat_ordering import seat_sort_key as _reset_sort_key
 
 
 def _try_refresh_token(account: dict, provider: str, now_ms: int, ua_header: str) -> None:
@@ -85,9 +86,6 @@ def _is_immediately_available(account: dict, current_key: str, now_ms: int) -> b
         return False
     cd = account.get("cooldownUntil")
     return not cd or cd <= now_ms
-
-
-from ._seat_ordering import seat_sort_key as _reset_sort_key
 
 
 def _select_rotation_candidate(

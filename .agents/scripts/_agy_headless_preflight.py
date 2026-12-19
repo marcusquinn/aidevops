@@ -35,12 +35,17 @@ def _check_explicit_model_listed(status: dict, explicit_model: str, chosen_model
     return ""
 
 
+def _min_quota_floor(status: dict) -> float:
+    raw = status.get("min_quota_floor")
+    return DEFAULT_MIN_QUOTA if raw is None else float(raw)
+
+
 def _check_pool_quota(status: dict, chosen_model: str, force_quota: bool) -> str:
     if force_quota:
         return ""
     group_key = "third_party" if chosen_model.lower().startswith(("claude-", "gpt-")) else "gemini"
     min_remaining = ((status.get("groups") or {}).get(group_key) or {}).get("min_remaining_fraction")
-    min_quota = float(status.get("min_quota_floor") or DEFAULT_MIN_QUOTA)
+    min_quota = _min_quota_floor(status)
     if isinstance(min_remaining, (int, float)) and min_remaining < min_quota:
         return f"agy {group_key} quota too low ({min_remaining * 100:.1f}% < {min_quota * 100:.0f}% floor)"
     return ""
@@ -78,7 +83,7 @@ def headless_pool_available(
         return False
     if force_quota:
         return True
-    min_quota = float(status.get("min_quota_floor") or DEFAULT_MIN_QUOTA)
+    min_quota = _min_quota_floor(status)
     groups = status.get("groups") or {}
     check_groups = [provider_group] if provider_group in ("gemini", "third_party") else ["third_party", "gemini"]
     return any(

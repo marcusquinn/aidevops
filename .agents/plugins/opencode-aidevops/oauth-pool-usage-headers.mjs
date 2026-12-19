@@ -78,6 +78,24 @@ export function shouldReplaceUsage(account, patch, now = Date.now()) {
   return toMs(patch.usageObservedAt) >= toMs(account?.usageObservedAt);
 }
 
+/**
+ * Merge a usage patch into an account while preserving a live weekly summary
+ * when an incoming observation only carries a shorter 5h window.
+ * @param {object} account @param {object|null} patch @param {number} [now]
+ */
+export function mergeUsagePatch(account, patch, now = Date.now()) {
+  if (!patch) return null;
+  if (shouldReplaceUsage(account, patch, now)) return patch;
+  if (!(toMs(patch.usage5hResetAt) > now)) return null;
+  const fiveHOnly = {
+    usage5hResetAt: patch.usage5hResetAt,
+    usage5hRemainingPct: patch.usage5hRemainingPct,
+    usage5hObservedAt: patch.usage5hObservedAt || now,
+  };
+  if (patch.usage5hStatus) fiveHOnly.usage5hStatus = patch.usage5hStatus;
+  return fiveHOnly;
+}
+
 function headerNumber(headers, name) {
   const raw = headers.get(UNIFIED_HEADER_PREFIX + name);
   const n = raw ? Number(raw) : Number.NaN;
@@ -120,10 +138,16 @@ export function rateLimitInfoFromHeaders(headers) {
 }
 
 function isRedundantRewrite(account, patch, now) {
-  const samePrimary = toMs(account?.usageResetAt) === patch.usageResetAt
+  const observedAt = patch.usageResetAt === undefined
+    ? toMs(account?.usage5hObservedAt)
+    : toMs(account?.usageObservedAt);
+  if (now - observedAt >= USAGE_REWRITE_INTERVAL_MS) return false;
+  const samePrimary = patch.usageResetAt === undefined || (
+    toMs(account?.usageResetAt) === patch.usageResetAt
     && account?.usageRemainingPct === patch.usageRemainingPct
-    && account?.usageWindow === patch.usageWindow;
-  if (!samePrimary || now - toMs(account?.usageObservedAt) >= USAGE_REWRITE_INTERVAL_MS) return false;
+    && account?.usageWindow === patch.usageWindow
+  );
+  if (!samePrimary) return false;
   if (patch.usage5hResetAt === undefined) return true;
   return toMs(account?.usage5hResetAt) === patch.usage5hResetAt
     && account?.usage5hRemainingPct === patch.usage5hRemainingPct;
@@ -132,7 +156,8 @@ function isRedundantRewrite(account, patch, now) {
 /**
  * Return the dual-window usage patch to persist for an Anthropic seat from
  * response headers, or null when nothing meaningful changed recently.
- * Captures both 7d and 5h windows simultaneously.
+ * Captures both 7d and 5h windows simultaneously and preserves live 7d state
+ * when a response only carries 5h headers.
  * @param {object} account - stored pool entry
  * @param {Headers|undefined|null} headers
  * @param {number} [now]
@@ -141,15 +166,17 @@ export function usageUpdateFromHeaders(account, headers, now = Date.now()) {
   if (typeof headers?.get !== "function") return null;
   const info7d = windowFromAnthropicHeaders(headers, "7d", "seven_day");
   const info5h = windowFromAnthropicHeaders(headers, "5h", "five_hour");
-  const patch = usagePatchFromRateLimitInfo(info7d || info5h || rateLimitInfoFromHeaders(headers), now);
-  if (!patch || !shouldReplaceUsage(account, patch, now)) return null;
+  const rawPatch = usagePatchFromRateLimitInfo(info7d || info5h || rateLimitInfoFromHeaders(headers), now);
+  if (!rawPatch) return null;
 
   const reset5h = toMs(info5h?.resetsAt);
   if (reset5h > now) {
-    patch.usage5hResetAt = reset5h;
-    patch.usage5hRemainingPct = pctFromUtilization(info5h.utilization, info5h.status);
-    patch.usage5hObservedAt = now;
-    if (info5h.status) patch.usage5hStatus = info5h.status;
+    rawPatch.usage5hResetAt = reset5h;
+    rawPatch.usage5hRemainingPct = pctFromUtilization(info5h.utilization, info5h.status);
+    rawPatch.usage5hObservedAt = now;
+    if (info5h.status) rawPatch.usage5hStatus = info5h.status;
   }
+  const patch = mergeUsagePatch(account, rawPatch, now);
+  if (!patch) return null;
   return isRedundantRewrite(account, patch, now) ? null : patch;
 }

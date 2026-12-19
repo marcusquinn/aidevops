@@ -22,6 +22,7 @@ import { toMs } from "./oauth-pool-usage-headers.mjs";
 
 export {
   USAGE_REWRITE_INTERVAL_MS,
+  mergeUsagePatch,
   rateLimitInfoFromHeaders,
   shouldReplaceUsage,
   usagePatchFromRateLimitInfo,
@@ -45,11 +46,15 @@ function finitePct(value) {
 }
 
 function weeklyReset(account) {
-  return toMs(account?.usage7dResetAt) || toMs(account?.usageResetAt);
+  const direct = toMs(account?.usage7dResetAt);
+  if (direct) return direct;
+  return account?.usageWindow === "five_hour" ? 0 : toMs(account?.usageResetAt);
 }
 
 function weeklyPct(account) {
-  return finitePct(account?.usage7dRemainingPct) ?? finitePct(account?.usageRemainingPct);
+  const direct = finitePct(account?.usage7dRemainingPct);
+  if (direct !== null) return direct;
+  return account?.usageWindow === "five_hour" ? null : finitePct(account?.usageRemainingPct);
 }
 
 /**
