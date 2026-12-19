@@ -312,6 +312,19 @@ _enforce_blocked_companion_one_issue() {
 		if declare -F _blocked_by_check_native_relationships >/dev/null 2>&1; then
 			_blocked_by_check_native_relationships "$slug" "$issue_num" >/dev/null 2>&1 && native_rc=0 || native_rc=$?
 		fi
+		# A blocked parent-task with open native sub-issues waits on its
+		# children (a dependency hold). Lookup errors fail closed to the
+		# existing label.
+		local parent_label="parent-task"
+		local parent_csv=",${parent_label},"
+		if [[ "$native_rc" -ne 0 && "$live" == *"$parent_csv"* ]]; then
+			local open_subs=""
+			open_subs=$(gh api "repos/${slug}/issues/${issue_num}/sub_issues?per_page=100" \
+				--jq '[.[] | select(.state != "closed")] | length' 2>/dev/null) || open_subs=""
+			if [[ "$open_subs" =~ ^[0-9]+$ && "$open_subs" -gt 0 ]]; then
+				native_rc=0
+			fi
+		fi
 		[[ "$native_rc" -ne 0 ]] || label="${BLOCKED_NEEDS_DEPENDENCY:-needs-dependency}"
 		if declare -F ensure_blocked_companion_label >/dev/null 2>&1; then
 			ensure_blocked_companion_label "$slug" "$label" || true
