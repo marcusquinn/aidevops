@@ -630,6 +630,21 @@ class RetirementContract(unittest.TestCase):
         self.assertEqual(details["reason"], "git_admin:recovery_hold")
         self.assertTrue(cleanup_failure.abandoned_state(details))
 
+    def test_snapshot_index_refusals_are_held_not_failed(self):
+        command = [sys.executable, "-E", "-s", "-B",
+                   str(self.root / "worktree_archive_snapshot.py"),
+                   "--git-only", str(self.target)]
+        for code in ("skip_worktree_present", "staged_skip_worktree", "missing_index"):
+            with self.subTest(code=code):
+                reason = f"git_admin:{code}"
+                error = subprocess.CalledProcessError(
+                    1, command, stderr=f"archive-snapshot: {reason}\n".encode(),
+                )
+                result = cleanup_failure.failure_result("generation", cleanup_failure.failure_details(error))
+                self.assertEqual(result["reason"], reason)
+                self.assertEqual(result["status"], "held")
+                self.assertEqual(result["_counter"], "held")
+
     def test_snapshot_refusal_reports_only_the_admin_class(self):
         """GH#41931: snapshot failures name the class, never argv or free text."""
         command = [sys.executable, "-E", "-s", "-B",

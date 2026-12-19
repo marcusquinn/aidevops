@@ -478,6 +478,36 @@ class AdministrationCases:
         with self.assertRaisesRegex(ValueError, '^git_admin:requires_preservation:config.worktree$'):
             git_index_state(self.work)
 
+    def assert_snapshot_refusal(self, reason):
+        import sys
+        import worktree_archive_snapshot as snapshots
+
+        result = self.run_command(sys.executable, '-E', '-s', '-B', snapshots.__file__,
+                                  '--git-only', self.work, check=False)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stderr.strip(), f'archive-snapshot: git_admin:{reason}'.encode())
+
+    def test_staged_sparse_exclusion_is_a_named_refusal(self):
+        (self.work / 'binary.bin').write_bytes(b'staged change')
+        self.git(self.work, 'add', 'binary.bin')
+        self.sparse_worktree()
+        self.assert_snapshot_refusal('staged_skip_worktree')
+
+    def test_missing_index_with_tracked_files_is_a_named_refusal(self):
+        admin = Path(self.git(self.work, 'rev-parse', '--absolute-git-dir').decode().strip())
+        (admin / 'index').unlink()
+        self.assert_snapshot_refusal('missing_index')
+        self.assertFalse((admin / 'index').exists())
+
+    def test_empty_tree_needs_no_index(self):
+        from worktree_archive_index import git_index_state
+
+        self.git(self.work, 'rm', '-r', '.')
+        self.git(self.work, 'commit', '-qm', 'empty tree')
+        admin = Path(self.git(self.work, 'rev-parse', '--absolute-git-dir').decode().strip())
+        (admin / 'index').unlink()
+        git_index_state(self.work)
+
     def test_sparse_support_keeps_unsupported_state_fail_closed(self):
         from worktree_archive_index import git_index_state
 
