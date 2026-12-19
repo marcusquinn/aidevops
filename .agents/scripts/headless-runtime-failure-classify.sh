@@ -95,6 +95,17 @@ classify_worker_exit() {
 	return 0
 }
 
+# Use dispatch's profile and data-home resolution even when the failure
+# library was sourced on its own rather than through headless-runtime-lib.
+_hrff_shared_opencode_db() {
+	if ! declare -F _headless_shared_opencode_db >/dev/null 2>&1; then
+		# shellcheck source=headless-runtime-database.sh
+		source "${BASH_SOURCE[0]%/*}/headless-runtime-database.sh" || return 1
+	fi
+	_headless_shared_opencode_db || return 1
+	return 0
+}
+
 # Classify an ordinary non-zero exit after sentinel, signal and clean handling.
 _hrff_classify_nonzero_worker_exit() {
 	local start_epoch_ms="$1"
@@ -113,21 +124,20 @@ _hrff_classify_nonzero_worker_exit() {
 
 	# Session creation check: count sessions created since worker started.
 	# Primary: isolated worker DB (still present when EXIT fires during _invoke_opencode).
-	# Fallback: shared DB (~/.local/share/opencode/opencode.db) after merge completes.
+	# Fallback: the active runtime's shared DB after merge completes.
 	local session_count=0
-	local shared_db_path="${HOME}/.local/share/opencode/opencode.db"
 	local isolated_db="${_WORKER_ISOLATED_DB_PATH:-}"
 	local active_db=""
 
 	if [[ -n "$isolated_db" && -f "$isolated_db" ]]; then
 		active_db="$isolated_db"
-	elif [[ -f "$shared_db_path" ]]; then
-		active_db="$shared_db_path"
+	else
+		active_db=$(_hrff_shared_opencode_db) || active_db=""
 	fi
 
-	if ! command -v sqlite3 >/dev/null 2>&1 || [[ -z "$active_db" ]]; then
+	if ! command -v sqlite3 >/dev/null 2>&1 || [[ ! -f "$active_db" ]]; then
 		# sqlite3 unavailable or no DB found — cannot classify by session
-		print_warning "[exit-classifier] sqlite3 unavailable or DB missing (isolated=${isolated_db:-none} shared=${shared_db_path}) — using ${_HRFF_FALLBACK_EXIT} fallback"
+		print_warning "[exit-classifier] sqlite3 unavailable or DB missing (isolated=${isolated_db:-none} active=${active_db:-none}) — using ${_HRFF_FALLBACK_EXIT} fallback"
 		printf '%s' "$_HRFF_FALLBACK_EXIT"
 		return 0
 	fi

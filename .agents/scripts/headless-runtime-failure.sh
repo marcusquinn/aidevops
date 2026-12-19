@@ -150,7 +150,7 @@ _hrff_resolved_attempt_activity_count() {
 	local start_epoch_ms="$1"
 	local persisted_session_id="${2:-}"
 	local isolated_db="${_WORKER_ISOLATED_DB_PATH:-}"
-	local shared_db="${HOME}/.local/share/opencode/opencode.db"
+	local shared_db=""
 	local snapshot=0
 	local has_snapshot=0
 	local count=""
@@ -163,6 +163,7 @@ _hrff_resolved_attempt_activity_count() {
 	if [[ -n "$isolated_db" && -f "$isolated_db" ]]; then
 		count=$(_hrff_attempt_activity_count "$isolated_db" "$start_epoch_ms" "$persisted_session_id") || count=""
 	elif [[ "$has_snapshot" -eq 0 ]]; then
+		shared_db=$(_hrff_shared_opencode_db) || return 1
 		count=$(_hrff_attempt_activity_count "$shared_db" "$start_epoch_ms" "$persisted_session_id") || count=""
 	else
 		count=0
