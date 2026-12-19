@@ -538,49 +538,10 @@ test_token_totals_from_selected_model_population_are_equivalent() {
 	return 0
 }
 
-test_profile_model_bundle_scans_each_population_once() {
-	local test_name="profile model bundle scans each required population once"
-	TEST_DIR=$(make_canonical_temp_dir) || return 1
-	local calls_file="${TEST_DIR}/model-source-calls"
-	_get_model_usage_from_obs_db() {
-		local date_filter="${1:-}"
-		if [[ -n "$date_filter" ]]; then
-			printf '%s\n' recent >>"$calls_file"
-			printf '%s\n' '[{"model":"obs","requests":2,"input_tokens":20,"output_tokens":2,"cache_read_tokens":200,"cache_write_tokens":1,"cost_total":1}]'
-		else
-			printf '%s\n' all >>"$calls_file"
-			printf '%s\n' '[{"model":"obs","requests":5,"input_tokens":50,"output_tokens":5,"cache_read_tokens":500,"cache_write_tokens":2,"cost_total":2}]'
-		fi
-		return 0
-	}
-	_get_model_usage_from_opencode() {
-		printf '%s\n' opencode >>"$calls_file"
-		printf '%s\n' '[{"model":"obs","requests":4,"input_tokens":40,"output_tokens":4,"cache_read_tokens":400,"cache_write_tokens":2,"cost_total":2}]'
-		return 0
-	}
-	_get_model_usage_from_jsonl() {
-		local period="$1"
-		printf 'jsonl-%s\n' "$period" >>"$calls_file"
-		printf '%s\n' '[]'
-		return 0
-	}
-
-	local bundle recent_total all_total
-	bundle=$(_get_profile_model_usage_bundle)
-	recent_total=$(_token_totals_from_model_usage "$(printf '%s' "$bundle" | jq -c '.recent')")
-	all_total=$(_token_totals_from_model_usage "$(printf '%s' "$bundle" | jq -c '.all')")
-	if [[ "$(grep -c '^recent$' "$calls_file" || true)" != "1" ||
-	"$(grep -c '^all$' "$calls_file" || true)" != "1" ||
-	"$(grep -c '^opencode$' "$calls_file" || true)" != "1" ||
-	"$(grep -c '^jsonl-' "$calls_file" || true)" != "0" ]]; then
-		print_result "$test_name" 1 "unexpected source calls: $(tr '\n' ' ' <"$calls_file")"
-		return 0
-	fi
-	if [[ "$(printf '%s' "$recent_total" | jq -r '.total_all')" != "223" ||
-	"$(printf '%s' "$all_total" | jq -r '.total_all')" != "557" ]]; then
-		print_result "$test_name" 1 "derived totals mismatch recent=${recent_total} all=${all_total}"
-		return 0
-	fi
+_assert_profile_bundle_jsonl_fallbacks() {
+	local test_name="$1"
+	local calls_file="$2"
+	local bundle=""
 	: >"$calls_file"
 	_get_model_usage_from_obs_db() {
 		local date_filter="${1:-}"
@@ -600,11 +561,12 @@ test_profile_model_bundle_scans_each_population_once() {
 		return 0
 	}
 	bundle=$(_get_profile_model_usage_bundle)
-	if [[ "$(printf '%s' "$bundle" | jq -r '.recent[0].model')" != "fallback-30d" ||
+	if [[ "$(printf '%s' "$bundle" | jq -r '.week[0].model')" != "fallback-7d" ||
+	"$(printf '%s' "$bundle" | jq -r '.recent[0].model')" != "fallback-30d" ||
 	"$(printf '%s' "$bundle" | jq -r '.all[0].model')" != "fallback-all" ||
-	"$(grep -c '^jsonl-' "$calls_file" || true)" != "2" ]]; then
+	"$(grep -c '^jsonl-' "$calls_file" || true)" != "3" ]]; then
 		print_result "$test_name" 1 "fallback selection changed: calls=$(tr '\n' ' ' <"$calls_file") bundle=${bundle}"
-		return 0
+		return 1
 	fi
 	: >"$calls_file"
 	_get_model_usage_from_jsonl() {
@@ -614,12 +576,80 @@ test_profile_model_bundle_scans_each_population_once() {
 		return 0
 	}
 	bundle=$(_get_profile_model_usage_bundle)
-	if [[ "$(printf '%s' "$bundle" | jq -r '.recent | length')" != "0" ||
+	if [[ "$(printf '%s' "$bundle" | jq -r '.week | length')" != "0" ||
+	"$(printf '%s' "$bundle" | jq -r '.recent | length')" != "0" ||
 	"$(printf '%s' "$bundle" | jq -r '.all | length')" != "0" ||
-	"$(grep -c '^jsonl-empty-' "$calls_file" || true)" != "2" ]]; then
+	"$(grep -c '^jsonl-empty-' "$calls_file" || true)" != "3" ]]; then
 		print_result "$test_name" 1 "empty fallback should remain empty only after JSONL check: calls=$(tr '\n' ' ' <"$calls_file") bundle=${bundle}"
+		return 1
+	fi
+	return 0
+}
+
+test_profile_model_bundle_scans_each_population_once() {
+	local test_name="profile model bundle scans each required population once"
+	TEST_DIR=$(make_canonical_temp_dir) || return 1
+	local calls_file="${TEST_DIR}/model-source-calls"
+	local stub_week_json='[{"model":"obs","requests":1,"input_tokens":10,"output_tokens":1,"cache_read_tokens":100,"cache_write_tokens":0,"cost_total":1}]'
+	_get_model_usage_from_obs_db() {
+		local date_filter="${1:-}"
+		case "$date_filter" in
+		7d)
+			printf '%s\n' week >>"$calls_file"
+			printf '%s\n' "$stub_week_json"
+			;;
+		30d)
+			printf '%s\n' recent >>"$calls_file"
+			printf '%s\n' '[{"model":"obs","requests":2,"input_tokens":20,"output_tokens":2,"cache_read_tokens":200,"cache_write_tokens":1,"cost_total":1}]'
+			;;
+		*)
+			printf '%s\n' all >>"$calls_file"
+			printf '%s\n' '[{"model":"obs","requests":5,"input_tokens":50,"output_tokens":5,"cache_read_tokens":500,"cache_write_tokens":2,"cost_total":2}]'
+			;;
+		esac
+		return 0
+	}
+	_get_model_usage_from_opencode() {
+		printf '%s\n' opencode >>"$calls_file"
+		printf '%s\n' '[{"model":"obs","requests":4,"input_tokens":40,"output_tokens":4,"cache_read_tokens":400,"cache_write_tokens":2,"cost_total":2}]'
+		return 0
+	}
+	_get_model_usage_from_jsonl() {
+		local period="$1"
+		printf 'jsonl-%s\n' "$period" >>"$calls_file"
+		printf '%s\n' '[]'
+		return 0
+	}
+
+	local bundle week_total recent_total all_total
+	bundle=$(_get_profile_model_usage_bundle)
+	week_total=$(_token_totals_from_model_usage "$(printf '%s' "$bundle" | jq -c '.week')")
+	recent_total=$(_token_totals_from_model_usage "$(printf '%s' "$bundle" | jq -c '.recent')")
+	all_total=$(_token_totals_from_model_usage "$(printf '%s' "$bundle" | jq -c '.all')")
+	if [[ "$(grep -c '^week$' "$calls_file" || true)" != "1" ||
+	"$(grep -c '^recent$' "$calls_file" || true)" != "1" ||
+	"$(grep -c '^all$' "$calls_file" || true)" != "1" ||
+	"$(grep -c '^opencode$' "$calls_file" || true)" != "1" ||
+	"$(grep -c '^jsonl-' "$calls_file" || true)" != "0" ]]; then
+		print_result "$test_name" 1 "unexpected source calls: $(tr '\n' ' ' <"$calls_file")"
 		return 0
 	fi
+	if [[ "$(printf '%s' "$week_total" | jq -r '.total_all')" != "111" ||
+	"$(printf '%s' "$recent_total" | jq -r '.total_all')" != "223" ||
+	"$(printf '%s' "$all_total" | jq -r '.total_all')" != "557" ]]; then
+		print_result "$test_name" 1 "derived totals mismatch week=${week_total} recent=${recent_total} all=${all_total}"
+		return 0
+	fi
+	# Active observability with zero 7d rows must keep week empty without falling back to JSONL.
+	: >"$calls_file"
+	stub_week_json='[]'
+	bundle=$(_get_profile_model_usage_bundle)
+	if [[ "$(printf '%s' "$bundle" | jq -r '.week | length')" != "0" ||
+	"$(grep -c '^jsonl-' "$calls_file" || true)" != "0" ]]; then
+		print_result "$test_name" 1 "empty 7d obs leaked JSONL fallback: calls=$(tr '\n' ' ' <"$calls_file") bundle=${bundle}"
+		return 0
+	fi
+	_assert_profile_bundle_jsonl_fallbacks "$test_name" "$calls_file" || return 0
 	print_result "$test_name" 0
 	return 0
 }
@@ -633,6 +663,12 @@ test_incomplete_observability_keeps_published_model_usage() {
 ## Work with AI
 
 | Metric | Yesterday |
+
+## AI Model Usage (last 7 days)
+
+| model-a | 3 |
+
+_3 total tokens processed. 50% cache hit rate._
 
 ## AI Model Usage (last 30 days)
 
@@ -679,7 +715,7 @@ EOF
 		fi
 		local preserved
 		preserved=$(_render_preserved_model_usage_sections "$readme")
-		if [[ "$preserved" != *"## AI Model Usage (last 30 days)"*"| model-a | 7 |"*"## AI Model Usage (all time)"*"| model-a | 9 |"* ]] ||
+		if [[ "$preserved" != *"## AI Model Usage (last 7 days)"*"| model-a | 3 |"*"## AI Model Usage (last 30 days)"*"| model-a | 7 |"*"## AI Model Usage (all time)"*"| model-a | 9 |"* ]] ||
 			[[ "$preserved" == *"Work with AI"* || "$preserved" == *"outside the stats markers"* ]]; then
 			printf 'sections-not-preserved:%s\n' "$preserved"
 			return 0
@@ -869,7 +905,7 @@ test_usage_rollup_message_replays() {
 				PROFILE_USAGE_ROLLUP_CHUNK_ROWS=20
 			fi
 			[[ "$(_profile_usage_rollup_refresh)" == complete ]] || exit 1
-			for period in 30d all; do
+			for period in 7d 30d all; do
 				_profile_usage_rollup_query "$period" | jq -e 'length == 1 and (.[0] |
 					.requests == 2 and .input_tokens == 110 and .output_tokens == 2 and
 					.session_count == 1 and .session_hours == 2 and .cost_total == 2 and
@@ -985,6 +1021,30 @@ EOF
 	return 0
 }
 
+_render_fixture_profile_stats() {
+	local fake_home="$1"
+	local obs_dir="$2"
+	(
+		HOME="$fake_home"
+		SCRIPT_DIR="${SOURCE_HELPER%/*}"
+		OBS_DB_FILE="${obs_dir}/llm-requests.db"
+		OPENCODE_DB_FILE="${fake_home}/.local/share/opencode/opencode.db"
+		OPENCODE_ARCHIVE_DB_FILE="${fake_home}/.local/share/opencode/opencode-archive.db"
+		METRICS_FILE="${obs_dir}/metrics.jsonl"
+		unset _PROFILE_README_DATA_LIB_LOADED _PROFILE_README_RENDER_LIB_LOADED _PROFILE_README_USAGE_ROLLUP_LIB_LOADED PROFILE_HARNESS_USAGE_DISABLED
+		# shellcheck source=../profile-readme-data-lib.sh
+		source "$SOURCE_DATA_LIB"
+		# shellcheck source=../profile-readme-render-lib.sh
+		source "$SOURCE_RENDER_LIB"
+		_get_screen_time() { printf '%s\n' '{"today_hours":1,"week_hours":2,"month_hours":3,"year_hours":4}'; }
+		_get_input_activity() { printf '%s\n' ''; }
+		_get_profile_session_times() { printf '%s\n' '{"day":{"status":"ok"},"week":{"status":"ok"},"28d":{"status":"ok"},"year":{"status":"ok"}}'; }
+		_get_top_apps() { printf '%s\n' '[]'; }
+		cmd_generate
+	)
+	return 0
+}
+
 test_profile_model_bundle_merges_multi_harness_fixtures() {
 	local test_name="profile model bundle merges OpenCode, OpenCode 2, Antigravity and Codex without double-counting"
 	TEST_DIR=$(make_canonical_temp_dir) || return 1
@@ -993,11 +1053,13 @@ test_profile_model_bundle_merges_multi_harness_fixtures() {
 	local v2_dir="${fake_home}/.aidevops/runtimes/opencode-v2/data/opencode"
 	local ag_dir="${fake_home}/.gemini/antigravity/brain/conv-1/.system_generated/logs"
 	mkdir -p "$obs_dir" "$v2_dir" "$ag_dir"
-	local now_iso now_ms
+	local now_iso old_15d_iso now_ms
 	now_iso=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+	old_15d_iso=$(date -u -v-15d +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '15 days ago' +%Y-%m-%dT%H:%M:%SZ)
 	now_ms=$(($(date +%s) * 1000))
 	sqlite3 "${obs_dir}/llm-requests.db" "CREATE TABLE llm_requests (timestamp TEXT, model_id TEXT, session_id TEXT, tokens_input INTEGER, tokens_output INTEGER, tokens_cache_read INTEGER, tokens_cache_write INTEGER, cost REAL, duration_ms REAL);
 		INSERT INTO llm_requests VALUES ('${now_iso}', 'claude-opus-4-6', 'v1-s1', 100, 20, 400, 0, 0.1, 2000);
+		INSERT INTO llm_requests VALUES ('${old_15d_iso}', 'model-15d', 'v1-s-old', 100, 20, 400, 0, 0.1, 2000);
 		INSERT INTO llm_requests VALUES ('${now_iso}', 'claude-opus-4-6', 'v2-logged', 100, 20, 400, 0, 0.1, 2000);
 		INSERT INTO llm_requests VALUES ('${now_iso}', 'fake-model', 'bad-s1', 999, 999, 0, 0, 0.0, 1000);"
 	sqlite3 "${v2_dir}/opencode.db" "CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, time_created INTEGER, data TEXT);
@@ -1005,7 +1067,7 @@ test_profile_model_bundle_merges_multi_harness_fixtures() {
 		INSERT INTO session_message VALUES ('m2', 'v2-unlogged', 'assistant', ${now_ms}, '{\"model\":{\"id\":\"gpt-5.4\"},\"tokens\":{\"input\":200,\"output\":40,\"cache\":{\"read\":600,\"write\":0}},\"time\":{\"created\":${now_ms},\"completed\":$((now_ms + 3000))}}');"
 	printf '{"type":"PLANNER_RESPONSE","created_at":"%s","model":"gemini-4-neon-tiered-high","input_tokens":300,"output_tokens":50,"cache_read_tokens":1000}\n' "$now_iso" >"${ag_dir}/transcript.jsonl"
 
-	local bundle
+	local bundle rendered
 	bundle=$(
 		HOME="$fake_home"
 		SCRIPT_DIR="${SOURCE_HELPER%/*}"
@@ -1021,17 +1083,37 @@ test_profile_model_bundle_merges_multi_harness_fixtures() {
 	local check
 	check=$(printf '%s' "$bundle" | jq -r '
 		(.harnesses | INDEX(.harness)) as $h
+		| (.week | INDEX(.model)) as $w
+		| (.recent | INDEX(.model)) as $r
 		| (.all | INDEX(.model)) as $m
 		| [
 			.status,
 			($h["opencode"].requests_all // 0),
 			($h["opencode-v2"].requests_all // 0),
 			($h["antigravity"].requests_all // 0),
+			($w["gemini-4-neon"].requests // 0),
+			($w["model-15d"].requests // 0),
+			($r["model-15d"].requests // 0),
 			($m["gemini-4-neon"].requests // 0),
 			($m["fake-model"].requests // 0)
 		] | @tsv' 2>/dev/null || true)
-	if [[ "$check" != $'ok\t1\t2\t1\t1\t0' ]]; then
+	if [[ "$check" != $'ok\t2\t2\t1\t1\t0\t1\t1\t0' ]]; then
 		print_result "$test_name" 1 "unexpected multi-harness bundle: check=${check} bundle=${bundle}"
+		return 0
+	fi
+	rendered=$(_render_fixture_profile_stats "$fake_home" "$obs_dir")
+	if [[ "$rendered" != *"## AI Model Usage (last 7 days)"*"| gemini-4-neon | 1 |"*"## AI Model Usage (last 30 days)"*"| model-15d | 1 |"*"## AI Model Usage (all time)"* ]]; then
+		print_result "$test_name" 1 "rendered section order missing 7d above 30d above all time: ${rendered}"
+		return 0
+	fi
+	local week_section
+	week_section=$(printf '%s\n' "$rendered" | awk '
+		/^## AI Model Usage \(last 7 days\)$/ { in_7d = 1; next }
+		/^## / { in_7d = 0 }
+		in_7d { print }
+	')
+	if [[ "$week_section" == *"model-15d"* ]]; then
+		print_result "$test_name" 1 "15-day-old model leaked into last 7 days table: ${week_section}"
 		return 0
 	fi
 	print_result "$test_name" 0

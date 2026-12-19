@@ -182,7 +182,7 @@ def collect_combined_usage(
     now_utc: dt.datetime | None = None,
     exclude_opencode_v2: bool = False,
 ) -> dict[str, Any]:
-    """Return merged ``{recent, all, harnesses}`` across observability rollup and all local harnesses."""
+    """Return merged ``{week, recent, all, harnesses}`` across observability rollup and all local harnesses."""
     conn = refresh_cache(home, cache_db or default_cache_db(home, obs_rollup_db))
     try:
         v2_sids = _known_v2_session_ids(conn)
@@ -192,7 +192,10 @@ def collect_combined_usage(
         if conn is not None:
             conn.close()
 
-    cutoff_hour = ((now_utc or dt.datetime.now(UTC)) - dt.timedelta(days=30)).strftime("%Y-%m-%dT%H")
+    now = now_utc or dt.datetime.now(UTC)
+    cutoff_hour_7d = (now - dt.timedelta(days=7)).strftime("%Y-%m-%dT%H")
+    cutoff_hour_30d = (now - dt.timedelta(days=30)).strftime("%Y-%m-%dT%H")
+    models_7d: dict[str, dict[str, Any]] = {}
     models_30d: dict[str, dict[str, Any]] = {}
     models_all: dict[str, dict[str, Any]] = {}
     harnesses_30d: dict[str, dict[str, Any]] = {}
@@ -201,11 +204,14 @@ def collect_combined_usage(
     for row in obs_rows + harness_rows:
         _add_to_bucket(models_all.setdefault(row.model, _empty_bucket()), row)
         _add_to_bucket(harnesses_all.setdefault(row.harness, _empty_bucket()), row)
-        if row.hour and row.hour >= cutoff_hour:
+        if row.hour and row.hour >= cutoff_hour_30d:
             _add_to_bucket(models_30d.setdefault(row.model, _empty_bucket()), row)
             _add_to_bucket(harnesses_30d.setdefault(row.harness, _empty_bucket()), row)
+            if row.hour >= cutoff_hour_7d:
+                _add_to_bucket(models_7d.setdefault(row.model, _empty_bucket()), row)
 
     return {
+        "week": _finalize_model_rows(models_7d),
         "recent": _finalize_model_rows(models_30d),
         "all": _finalize_model_rows(models_all),
         "harnesses": _finalize_harness_rows(harnesses_30d, harnesses_all),

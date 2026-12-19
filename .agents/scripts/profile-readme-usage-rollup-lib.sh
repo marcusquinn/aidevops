@@ -297,13 +297,17 @@ _profile_usage_rollup_total_requests() {
 }
 
 # --- Aggregate the rollup into the profile model-usage JSON shape ---
-# Usage: _profile_usage_rollup_query <30d|all>
-# The 30-day window starts at the UTC hour 30 days ago.
+# Usage: _profile_usage_rollup_query <7d|30d|all>
+# Windowed queries start at the UTC hour N days ago.
 _profile_usage_rollup_query() {
 	local period="$1"
 	local rollup_db window=""
 	rollup_db=$(_profile_usage_rollup_db_file)
-	[[ "$period" == "all" ]] || window="AND hour >= strftime('%Y-%m-%dT%H', 'now', '-30 days')"
+	case "$period" in
+	all) ;;
+	7d) window="AND hour >= strftime('%Y-%m-%dT%H', 'now', '-7 days')" ;;
+	*) window="AND hour >= strftime('%Y-%m-%dT%H', 'now', '-30 days')" ;;
+	esac
 	sqlite3 -readonly -cmd '.timeout 5000' "$rollup_db" "
 		WITH filtered AS (
 			SELECT * FROM usage_rollup

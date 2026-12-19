@@ -24,7 +24,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Collect multi-harness usage for profile README.")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    usage_cmd = sub.add_parser("usage", help="Emit merged 30d/all model usage and harness summary JSON.")
+    usage_cmd = sub.add_parser("usage", help="Emit merged 7d/30d/all model usage and harness summary JSON.")
     usage_cmd.add_argument("--home", default="", help="Override home directory (default: Path.home()).")
     usage_cmd.add_argument("--obs-rollup-db", default="", help="Path to profile-usage-rollup.db.")
     usage_cmd.add_argument("--cache-db", default="", help="Path to profile-harness-rollup.db.")
