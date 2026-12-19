@@ -448,6 +448,74 @@ open_issue_covers_cluster() {
 	return 0
 }
 
+# GH#43339: a scheduled workflow whose failure is already tracked by an open,
+# non-miner alert issue (authored by github-actions) must not also spawn a miner
+# bug. Matches the workflow name (check_name) in the alert's title or body.
+# Prints the tracker number. 0 = tracked, 1 = none, 2 = lookup failed.
+open_alert_issue_tracks_workflow() {
+	local repo_slug="$1"
+	local check_name="$2"
+	local raw match
+	[[ -n "$check_name" ]] || return 1
+	raw=$(gh issue list --repo "$repo_slug" --state open --author "app/github-actions" --json number,title,body,labels --limit 100 2>/dev/null) || return 2
+	match=$(printf '%s\n' "$raw" | jq -r --arg name "$check_name" --arg src "$GFM_SOURCE_LABEL" '
+		[.[] | select(((.labels // []) | map(.name) | index($src)) | not)
+		 | select(((.title // "") | contains($name)) or ((.body // "") | contains($name)))
+		 | .number] | min // empty') || return 2
+	[[ -n "$match" ]] || return 1
+	printf '%s\n' "$match"
+	return 0
+}
+
+# GH#43339: when an open miner issue is parked (`status:blocked` +
+# `needs-ai-recovery`) and the cluster holds a failing run newer than the issue's
+# latest activity, post one recurrence note per newest run ID so recovery can
+# reassess. Deduplicated by a run-keyed marker; never fails the sweep.
+# Args: repo slug, cluster JSON, signal tag, dry_run
+notify_parked_miner_issue() {
+	local repo_slug="$1"
+	local cluster_json="$2"
+	local signal_tag="$3"
+	local dry_run="${4:-false}"
+	local newest_run newest_at raw parked number
+	local run_scan="actions/runs/([0-9]+)" run_pre="actions/runs/" run_end="([^0-9]|\$)"
+	newest_run=$(printf '%s\n' "$cluster_json" | jq -r --arg re "$run_scan" '[(.examples // [])[] | [.run_url, .details_url, .source_url] | .[] | strings | scan($re) | .[0] | tonumber] | max // empty') || return 0
+	[[ "$newest_run" =~ ^[0-9]+$ ]] || return 0
+	newest_at=$(printf '%s\n' "$cluster_json" | jq -r '.newest_event_at // empty')
+	[[ -n "$newest_at" ]] || return 0
+	raw=$(gh issue list --repo "$repo_slug" --state open --label "$GFM_SOURCE_LABEL" --label "status:blocked" --label "needs-ai-recovery" --json number,body,createdAt --limit 100 2>/dev/null) || return 0
+	local run_ids
+	run_ids=$(printf '%s\n' "$cluster_json" | jq -c --arg re "$run_scan" '[(.examples // [])[] | [.run_url, .details_url, .source_url] | .[] | strings | scan($re) | .[0]] | unique') || return 0
+	# Parked issues carrying this signal tag or citing one of this cluster's runs,
+	# but not yet citing the newest run.
+	parked=$(printf '%s\n' "$raw" | jq -r --arg tag "$signal_tag" --arg run "$newest_run" --argjson runs "$run_ids" --arg pre "$run_pre" --arg end "$run_end" '
+		.[] | . as $i | ($i.body // "") as $b
+		| select(($b | contains($tag)) or any($runs[]; . as $r | $b | test($pre + $r + $end)))
+		| select(($b | test($pre + $run + $end)) | not)
+		| "\($i.number)\t\($i.createdAt)"' 2>/dev/null) || return 0
+	local created_at last_at marker body
+	marker="<!-- gfm-recurrence:${newest_run} -->"
+	while IFS=$'\t' read -r number created_at; do
+		[[ "$number" =~ ^[0-9]+$ ]] || continue
+		local comments
+		comments=$(gh api --paginate "repos/${repo_slug}/issues/${number}/comments?per_page=100" --jq '.[] | [.created_at, .body] | @json' 2>/dev/null) || continue
+		grep -qF -- "$marker" <<<"$comments" && continue
+		last_at=$(printf '%s\n' "$comments" | jq -rs '[.[] | .[0]] | max // empty' 2>/dev/null) || last_at=""
+		[[ -n "$last_at" ]] || last_at="$created_at"
+		# ISO-8601 UTC timestamps compare lexically.
+		[[ "$newest_at" > "$last_at" ]] || continue
+		if [[ "$dry_run" == true ]]; then
+			echo "DRY RUN: would post recurrence note on parked miner issue #${number} (run ${newest_run})"
+			continue
+		fi
+		body="${marker}
+New default-branch failing run for this signal after this issue was parked: https://github.com/${repo_slug}/actions/runs/${newest_run} (completed ${newest_at}). Recovery can reassess with this fresh evidence instead of waiting for the recheck timer."
+		gh issue comment "$number" --repo "$repo_slug" --body "$body" >/dev/null 2>&1 || true
+		echo "Posted recurrence note on parked miner issue #${number} (run ${newest_run})"
+	done <<<"$parked"
+	return 0
+}
+
 is_qlty_empty_sarif_signature() {
 	local check_name="$1"
 	local signature="$2"
@@ -557,6 +625,7 @@ should_skip_code_defect_cluster() {
 	local signal_tag="$4"
 	local newest_event_at="${5:-}"
 	local cluster_json="${6:-}"
+	local dry_run="${7:-false}"
 	if is_obsolete_qlty_empty_sarif_cluster "$check_name" "$signature"; then
 		echo "Skipping cluster for ${check_name} - empty SARIF failure signature is already handled by qlty-smell-threshold-helper.sh"
 		return 0
@@ -568,6 +637,7 @@ should_skip_code_defect_cluster() {
 		return 0
 	elif [[ "$exists_rc" -eq 0 ]]; then
 		echo "Skipping cluster for ${check_name} - existing open issue with ${signal_tag}"
+		[[ -n "$cluster_json" ]] && notify_parked_miner_issue "$repo_slug" "$cluster_json" "$signal_tag" "$dry_run"
 		return 0
 	fi
 	if [[ -n "$cluster_json" ]]; then
@@ -578,7 +648,16 @@ should_skip_code_defect_cluster() {
 			return 0
 		elif [[ "$cover_rc" -eq 0 ]]; then
 			echo "Skipping cluster for ${check_name} - suppressed: duplicate_of_#${cover_issue} (open miner issue covers same run/workflow)"
+			notify_parked_miner_issue "$repo_slug" "$cluster_json" "$signal_tag" "$dry_run"
 			return 0
+		fi
+		if [[ "$(printf '%s\n' "$cluster_json" | jq -r '.scheduled // false')" == "true" ]]; then
+			local alert_rc=0 alert_issue
+			alert_issue=$(open_alert_issue_tracks_workflow "$repo_slug" "$check_name") || alert_rc=$?
+			if [[ "$alert_rc" -eq 0 ]]; then
+				echo "Skipping cluster for ${check_name} - suppressed: self_alerting_tracker_#${alert_issue} (open github-actions alert issue tracks this scheduled workflow)"
+				return 0
+			fi
 		fi
 	fi
 	if closed_issue_covers_signal "$repo_slug" "$signal_tag" "$newest_event_at"; then
@@ -686,7 +765,7 @@ create_systemic_issues() {
 		pattern_id=$(compute_pattern_id "${repo_slug}|${check_name}|${signature}")
 		local signal_tag="gh-failure-miner:${pattern_id}"
 
-		if should_skip_code_defect_cluster "$repo_slug" "$check_name" "$signature" "$signal_tag" "$newest_event_at" "$cluster_json"; then
+		if should_skip_code_defect_cluster "$repo_slug" "$check_name" "$signature" "$signal_tag" "$newest_event_at" "$cluster_json" "$dry_run"; then
 			idx=$((idx + 1))
 			continue
 		fi
