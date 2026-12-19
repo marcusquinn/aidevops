@@ -10,6 +10,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.446] - 2026-12-19
+
+### Added
+
+- support settings.compaction_model override in model-routing-table.json (#43335)
+
+### Fixed
+
+- use opencode2 and V2 auth hints on OpenCode V2 needs_auth (#43336)
+- honor AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0 from credentials.sh across all worker paths (#43345)
+- dedupe terminal-blocker renewals and skip no-auto-dispatch/parent-task loops (GH#43337) (#43344)
+- protect manual-hold and leased interactive issues from stampless auto-unassign (GH#43338) (#43342)
+- gh-failure-miner self-alerting suppression and parked-issue recurrence notes (GH#43339) (#43343)
+- assign needs-dependency to blocked parent-tasks with open sub_issues (GH#43340) (#43341)
+- allow index.sparse in worktree archive config.worktree allowlist (GH#43333) (#43334)
+- reject Buffer media before toJSON in OpenAI cache diagnostics (GH#43330) (#43331)
+- continue crash_during_startup drafts with proven progress (GH#43326) (#43327)
+- log and age sealed-generation dispatch skips (GH#43323) (#43324)
+- recover released worker drafts without terminal leases (#43322)
+- use the active OpenCode database for worker exits (#43320)
+- keep unchanged checkpoint replay stable across other sessions' prompt writes (#43318)
+
 ## [3.39.445] - 2026-12-19
 
 ### Fixed
