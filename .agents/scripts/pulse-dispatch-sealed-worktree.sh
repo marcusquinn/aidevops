@@ -95,6 +95,7 @@ _dispatch_skip_for_sealed_generation() {
 	local repo_path="$1" issue="$2" repo="$3"
 	declare -F _dlw_sealed_hold_active >/dev/null 2>&1 || return 1
 	_dlw_sealed_hold_active "$repo_path" "$issue" "$repo" || return 1
+	_dispatch_note_cross_cycle_block "$issue" "$repo" "sealed_generation_${_DLW_SEALED_HOLD_REASON}"
 	return 0
 }
 
@@ -134,6 +135,7 @@ _dlw_sealed_snapshot() {
 _dlw_sealed_hold_active() {
 	local repo_path="$1" issue="$2" repo="$3"
 	local file="" fingerprint="" saved="" stamp="" reason="" now=""
+	_DLW_SEALED_HOLD_REASON=""
 	file=$(_dlw_sealed_hold_file "$issue" "$repo") || return 1
 	[[ -f "$file" ]] || return 1
 	IFS='|' read -r saved stamp reason < <(jq -er '[.fingerprint,.stamp,.reason] | join("|")' "$file" 2>/dev/null)
@@ -146,6 +148,9 @@ _dlw_sealed_hold_active() {
 	esac
 	fingerprint=$(_dlw_sealed_snapshot "$repo_path" "$issue" "$repo") || return 1
 	[[ "$fingerprint" == "$saved" ]] || return 1
+	# Report only a reason token from the same snapshot we validated (GH#43323).
+	[[ "$reason" =~ ^[a-z_]{1,64}$ ]] || reason="unknown"
+	_DLW_SEALED_HOLD_REASON="$reason"
 	return 0
 }
 
