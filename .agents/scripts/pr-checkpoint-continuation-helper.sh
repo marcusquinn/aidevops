@@ -1022,10 +1022,46 @@ _PCC_JQ_OUTAGE_DEFS='
 # shellcheck disable=SC2016 # jq program text, not shell expansion.
 _PCC_JQ_STALL_DEFS="${_PCC_JQ_OUTAGE_DEFS}"'
 	def capability_release: blocked_release and any(body_lines; startswith($capability));
-	def stall_release: (release_reason | (length > 0 and test($pattern))) or capability_release or contention_release;
+	# GH#43326: the released attempt window runs from its ready lease (or
+	# replacement claim) to the release; null when ownership is unreadable.
+	def release_window($c): . as $r
+		| ([$c[] | select(.id < $r.id and ownership($c))] | last) as $latest
+		| if $latest == null or ($latest | unedited | not) then null else
+			# Never cross a release/ownership boundary. Renewals of the same
+			# ready lease use its first timestamp, not its latest heartbeat.
+			([$latest | body_lines | select(ready_event) | lease_token] | first // "") as $token
+			| ([$c[] | select(.id < $r.id and coordination and (any(body_lines;
+				is_release or startswith("Interactive session claimed")))) | .id] | max // 0) as $boundary
+			| (if $token != "" then
+				[$c[] | select(.id > $boundary and .id <= $latest.id and unedited and login == ($latest | login)) |
+					select(any(body_lines; select(ready_event) | lease_token == $token))] | first
+			else
+				# A replacement claim starts its own window, even for the same login.
+				$latest | select(any(body_lines; claim_line))
+			end) as $start
+			| if $start == null then null else
+				{begin: ($start.created_at | try epoch catch 0), end: ($r.created_at | try epoch catch 0)}
+				| select(.begin > 0)
+			end
+		end;
+	# Non-merge commit authored and committed inside the window. $by (when
+	# non-empty) must be the commit author login: the releasing runner.
+	def window_progress($w; $by): $w != null and any($commits[];
+		(.parents | type) == "array" and (.parents | length) == 1 and
+		((.commit.author.date // "") | (try epoch catch 0)) > $w.begin and
+		((.commit.committer.date // "") | (try epoch catch 0)) > $w.begin and
+		((.commit.committer.date // "") | (try epoch catch 0)) <= $w.end and
+		($by == "" or ((.author.login // "") == $by)));
+	# GH#43326: a trusted unedited crash_during_startup release (misclassified
+	# before GH#43319) is stall-class only with in-window progress by its
+	# releasing runner. Missing or unreadable commit evidence fails closed.
+	def startup_progress_release($c): release_reason == "crash_during_startup" and
+		window_progress(release_window($c); login);
+	def stall_release($c): (release_reason | (length > 0 and test($pattern))) or capability_release or contention_release
+		or startup_progress_release($c);
 	# GH#38358: a release inside a transparent never-launched episode is
 	# counted once, by $failed_launches, not again as a stall.
-	def counted_stall($c): stall_release and (unlaunched_episode($c) | not) and (provider_outage_release | not);
+	def counted_stall($c): stall_release($c) and (unlaunched_episode($c) | not) and (provider_outage_release | not);
 '
 
 #######################################
@@ -1114,7 +1150,7 @@ _pcc_stall_release_evidence() {
 			| if $attempt != "" then {id: $release.id, attempt: $attempt}
 			elif $start < 0 then null
 			else ([$c[] | select(.id < $start and any(body_lines; is_release))] | last) as $prior
-				| if $prior != null and ($prior | unedited and (stall_release or release_reason == "worker_draft_checkpoint"))
+				| if $prior != null and ($prior | unedited and (stall_release($c) or release_reason == "worker_draft_checkpoint"))
 					then checkpoint($c; $prior) else null end
 			end;
 		($head_date | epoch) as $head_epoch
@@ -1123,30 +1159,9 @@ _pcc_stall_release_evidence() {
 		| sort_by(.id) as $c
 		| [$c[] | select(unedited and counted_stall($c) and $pr_epoch != null and
 			((.created_at // "") | (try epoch catch 0)) > $pr_epoch)] as $releases
-		| ([$releases[] | select(capability_release | not) | . as $r |
-			# Never cross a release/ownership boundary. Renewals of the same
-			# ready lease use its first timestamp, not its latest heartbeat.
-			([$c[] | select(.id < $r.id and ownership($c))] | last) as $latest |
-			select($latest != null and ($latest | unedited)) |
-			([$latest | body_lines | ready_lease_line | lease_token] | first // "") as $token |
-			([$c[] | select(.id < $r.id and coordination and (any(body_lines;
-				is_release or startswith("Interactive session claimed")))) | .id] | max // 0) as $boundary |
-			(if $token != "" then
-				[$c[] | select(.id > $boundary and .id <= $latest.id and unedited and login == ($latest | login)) |
-					select(any(body_lines; ready_lease_line | lease_token == $token))] | first
-			else
-				# A replacement claim starts its own window, even for the same login.
-				$latest | select(any(body_lines; claim_line))
-			end) as $start |
-			select($start != null) |
-			($start.created_at | try epoch catch 0) as $begin |
-			($r.created_at | try epoch catch 0) as $end |
-			select($begin > 0 and any($commits[]; (.parents | type) == "array" and (.parents | length) == 1 and
-				((.commit.author.date // "") | (try epoch catch 0)) > $begin and
-				((.commit.committer.date // "") | (try epoch catch 0)) > $begin and
-				((.commit.committer.date // "") | (try epoch catch 0)) <= $end))] | length) as $progress
+		| ([$releases[] | select(capability_release | not) | select(window_progress(release_window($c); ""))] | length) as $progress
 		| ([$c[] | select(ownership($c) and (unlaunched_episode($c) | not))] | last) as $release
-		| select($release != null and ($release | unedited and stall_release))
+		| select($release != null and ($release | unedited and stall_release($c)))
 		# Never-launched episodes count once per runner, minus one (GH#39913).
 		| ([$c[] | select(.id > $release.id and unlaunched_episode($c) and
 			any(body_lines; claim_event)) | login] | unique | length) as $failed_runners

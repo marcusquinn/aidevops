@@ -95,7 +95,7 @@ terminal lease is ignored, GH#33839), Pulse routes the draft by release reason:
 
 - **Continuation-eligible** (`dispatch-stalled`): stall/timeout, `stale_assignment_reset`,
   `worker_ownership_lost`, `hard_kill_cap_active` (elapsed cap hit while active, GH#43260; bounded by the per-PR fuse and total-release ceiling), the worker's own `worker_draft_checkpoint` handoff,
-  `worker_noop_zero_output`, `worker_incomplete_exit`, `crash_during_execution` (non-zero runtime exit, no worker decision; `crash_during_startup` and `signal_killed` stay attention-only, GH#42854), `worker_not_launched`, `clean` and
+  `worker_noop_zero_output`, `worker_incomplete_exit`, `crash_during_execution` (non-zero runtime exit, no worker decision; `crash_during_startup` and `signal_killed` stay attention-only, GH#42854; exception GH#43326: a trusted, unedited `crash_during_startup` release recorded before the GH#43319 classifier fix is stall-class only when the draft has a non-merge commit authored by the releasing runner and authored and committed inside the released attempt's window, from its ready lease to the release, per the REST PR commit metadata. Missing or unreadable commit evidence keeps it attention-only), `worker_not_launched`, `clean` and
   `worker_complete`. Zero-output, incomplete and never-launched exits with an unchanged head
   are runtime stalls, not worker decisions (GH#36597, GH#38358); a never-launched episode of
   the PR's own session is transparent (GH#38103). Such failures count once per runner, so only
