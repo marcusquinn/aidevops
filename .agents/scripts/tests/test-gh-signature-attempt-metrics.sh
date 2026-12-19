@@ -112,6 +112,17 @@ assert_eq 'Anthropic cache writes, reads and reasoning included' 120110 "$(_sum_
 assert_eq 'OpenAI inclusive total does not double count subsets' 120110 "$(_sum_session_tokens_for_session "$DB" openai)"
 assert_eq 'zero-input cached request included' 120100 "$(_sum_session_tokens_for_session "$DB" zero-input)"
 assert_eq 'missing input does not drop output' 80 "$(_sum_session_tokens_for_session "$DB" missing-input)"
+assert_eq 'Anthropic usage breakdown keeps cache read/write and prompt' '120110|100000|20000|120010|1' "$(_sum_session_usage_for_session "$DB" anthropic)"
+assert_eq 'OpenAI inclusive input avoids double-counting cache in prompt' '120110|100000|0|120010|1' "$(_sum_session_usage_for_session "$DB" openai)"
+assert_eq 'missing-input row reports no cache data' '80|0|0|0|0' "$(_sum_session_usage_for_session "$DB" missing-input)"
+
+# Verify resumed-attempt signature includes attempt-scoped cache hit rate:
+# parent in-window: (input 250 + cache.read 100) + input 100 = 450 prompt, child in-window: input 200 = 650 prompt -> 100/650 = 15.4%.
+if [[ "$SIGNATURE" != *'15.4% cache hit rate (100/650 prompt).'* ]]; then
+	printf 'FAIL attempt signature missing scoped cache hit rate: %s\n' "$SIGNATURE" >&2
+	exit 1
+fi
+printf 'PASS attempt signature computes attempt-scoped cache hit rate\n'
 
 # Exercise the production pre-cleanup capture, not a parallel telemetry formula.
 # shellcheck source=../headless-runtime-invoke.sh
@@ -231,13 +242,13 @@ ISSUE_ISO=$(date -u -r "$((NOW - 300))" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || dat
 HOME="$TEST_TMP" OPENCODE=true bash "$SCRIPTS_DIR/gh-signature-helper.sh" footer --cli OpenCode --model regression --issue-created "$ISSUE_ISO" >/dev/null
 assert_eq 'issue-scoped footer leaves interactive boundary untouched' "$BOUNDARY_BEFORE" "$(cat "$BOUNDARY_FILE")"
 
-# Help text documents --no-session, --session-type, and --time.
+# Help text documents --no-session, --session-type, --time, and --cache-hit-rate.
 HELP_OUT=$(bash "$SCRIPTS_DIR/gh-signature-helper.sh" help)
-for flag in --no-session --session-type --time; do
+for flag in --no-session --session-type --time --cache-hit-rate AIDEVOPS_SIG_CACHE_HIT_RATE; do
 	if [[ "$HELP_OUT" != *"$flag"* ]]; then
 		printf 'FAIL help output missing %s\n' "$flag" >&2
 		exit 1
 	fi
 done
-printf 'PASS help output documents --no-session, --session-type, and --time\n'
+printf 'PASS help output documents --no-session, --session-type, --time, and --cache-hit-rate\n'
 printf 'All attempt-metrics regression checks passed\n'

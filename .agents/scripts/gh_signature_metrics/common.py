@@ -17,9 +17,11 @@ from gh_signature_metrics.parsing import extract_semver, parse_ts_ms, to_int
 __all__ = [
     "RECENT_WINDOW_SECONDS",
     "HarnessMetrics",
+    "UsageCounts",
     "dir_candidates",
     "extract_semver",
     "file_mtime_ms",
+    "has_any_key",
     "in_window",
     "is_regular_file",
     "is_safe_id",
@@ -31,6 +33,7 @@ __all__ = [
     "strip_prefix",
     "to_int",
     "update_bounds",
+    "window_usage",
 ]
 
 RECENT_WINDOW_SECONDS = 600
@@ -43,6 +46,36 @@ _EXCLUDED_DIRS = frozenset({
 })
 
 
+@dataclass(frozen=True)
+class UsageCounts:
+    tokens: int = 0
+    cache_read: int = 0
+    cache_write: int = 0
+    prompt: int = 0
+    has_cache: bool = False
+
+    def add(self, other: UsageCounts) -> UsageCounts:
+        return UsageCounts(
+            tokens=self.tokens + other.tokens,
+            cache_read=self.cache_read + other.cache_read,
+            cache_write=self.cache_write + other.cache_write,
+            prompt=self.prompt + other.prompt,
+            has_cache=self.has_cache or other.has_cache,
+        )
+
+    def delta(self, prev: UsageCounts) -> UsageCounts:
+        prompt = max(self.prompt - prev.prompt, 0)
+        cache_read = min(max(self.cache_read - prev.cache_read, 0), prompt)
+        cache_write = max(self.cache_write - prev.cache_write, 0)
+        return UsageCounts(
+            tokens=max(self.tokens - prev.tokens, 0),
+            cache_read=cache_read,
+            cache_write=cache_write,
+            prompt=prompt,
+            has_cache=(self.has_cache or prev.has_cache) and prompt > 0,
+        )
+
+
 @dataclass
 class HarnessMetrics:
     session_id: str = ""
@@ -52,6 +85,30 @@ class HarnessMetrics:
     latest_event_ms: int = 0
     cli_version: str = ""
     session_type: str = ""
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    prompt_tokens: int = 0
+    has_cache_data: bool = False
+
+
+def has_any_key(mapping: dict[str, Any], keys: tuple[str, ...]) -> bool:
+    for key in keys:
+        val = mapping.get(key)
+        if val is not None and not isinstance(val, bool):
+            return True
+    return False
+
+
+def window_usage(snapshots: list[tuple[int, UsageCounts]], since_ms: int) -> UsageCounts:
+    if not snapshots:
+        return UsageCounts()
+    latest_ts, latest = snapshots[-1]
+    if since_ms <= 0:
+        return latest
+    before = [usage for ts, usage in snapshots if 0 < ts < since_ms]
+    if before:
+        return latest.delta(before[-1])
+    return UsageCounts() if 0 < latest_ts < since_ms else latest
 
 
 def norm_dir(raw: str) -> str:

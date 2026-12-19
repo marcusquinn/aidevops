@@ -310,7 +310,7 @@ _find_session_id() {
 	return 0
 }
 
-# Sum full usage, including cached input and reasoning, for a session.
+# Sum full usage and prompt-cache breakdown for a session.
 # Prefer the runtime total when supplied: provider-inclusive input/output must
 # not have their cached/reasoning subsets added twice. Older normalized rows
 # lack total and expose disjoint input/output/reasoning/cache buckets instead.
@@ -318,8 +318,8 @@ _find_session_id() {
 #   $1 - sqlite db path
 #   $2 - session ID
 #   $3 - since milliseconds epoch (optional; include messages >= this time)
-# Output: integer token count (may be 0)
-_sum_session_tokens_for_session() {
+# Output: pipe-separated total_tokens|cache_read|cache_write|prompt_tokens|has_cache
+_sum_session_usage_for_session() {
 	local db_path="$1"
 	local session_id="$2"
 	local since_ms="${3:-}"
@@ -341,19 +341,57 @@ _sum_session_tokens_for_session() {
 	fi
 
 	sqlite3 "$db_path" "
-		SELECT COALESCE(SUM(COALESCE(
-			NULLIF(json_extract(data, '\$.tokens.total'), 0),
-			COALESCE(json_extract(data, '\$.tokens.input'), 0)
-			+ COALESCE(json_extract(data, '\$.tokens.output'), 0)
-			+ COALESCE(json_extract(data, '\$.tokens.reasoning'), 0)
-			+ COALESCE(json_extract(data, '\$.tokens.cache.read'), 0)
-			+ COALESCE(json_extract(data, '\$.tokens.cache.write'), 0)
-		)), 0)
+		SELECT
+			COALESCE(SUM(COALESCE(
+				NULLIF(json_extract(data, '\$.tokens.total'), 0),
+				COALESCE(json_extract(data, '\$.tokens.input'), 0)
+				+ COALESCE(json_extract(data, '\$.tokens.output'), 0)
+				+ COALESCE(json_extract(data, '\$.tokens.reasoning'), 0)
+				+ COALESCE(json_extract(data, '\$.tokens.cache.read'), 0)
+				+ COALESCE(json_extract(data, '\$.tokens.cache.write'), 0)
+			)), 0) || '|' ||
+			COALESCE(SUM(COALESCE(json_extract(data, '\$.tokens.cache.read'), 0)), 0) || '|' ||
+			COALESCE(SUM(COALESCE(json_extract(data, '\$.tokens.cache.write'), 0)), 0) || '|' ||
+			COALESCE(SUM(CASE
+				WHEN COALESCE(json_extract(data, '\$.tokens.total'), 0) > 0
+				 AND (COALESCE(json_extract(data, '\$.tokens.input'), 0)
+					+ COALESCE(json_extract(data, '\$.tokens.output'), 0)
+					+ COALESCE(json_extract(data, '\$.tokens.cache.read'), 0)
+					+ COALESCE(json_extract(data, '\$.tokens.cache.write'), 0))
+					> COALESCE(json_extract(data, '\$.tokens.total'), 0)
+				 AND COALESCE(json_extract(data, '\$.tokens.input'), 0)
+					>= (COALESCE(json_extract(data, '\$.tokens.cache.read'), 0)
+						+ COALESCE(json_extract(data, '\$.tokens.cache.write'), 0))
+				THEN COALESCE(json_extract(data, '\$.tokens.input'), 0)
+				ELSE COALESCE(json_extract(data, '\$.tokens.input'), 0)
+					+ COALESCE(json_extract(data, '\$.tokens.cache.read'), 0)
+					+ COALESCE(json_extract(data, '\$.tokens.cache.write'), 0)
+			END), 0) || '|' ||
+			CASE WHEN MAX(CASE
+				WHEN json_type(data, '\$.tokens.cache') = 'object'
+				  OR COALESCE(json_extract(data, '\$.tokens.cache.read'), 0) > 0
+				  OR COALESCE(json_extract(data, '\$.tokens.cache.write'), 0) > 0
+				THEN 1 ELSE 0 END) = 1 THEN 1 ELSE 0 END
 		FROM ${msg_table}
 		WHERE session_id=${quoted_session}
 		  AND json_type(data, '\$.tokens') = 'object'
 		  ${since_filter}
 	" 2>/dev/null || echo ""
+	return 0
+}
+
+# Output: integer token count (may be 0)
+_sum_session_tokens_for_session() {
+	local db_path="$1"
+	local session_id="$2"
+	local since_ms="${3:-}"
+	local usage=""
+	usage=$(_sum_session_usage_for_session "$db_path" "$session_id" "$since_ms")
+	if [[ -n "$usage" ]]; then
+		echo "${usage%%|*}"
+	else
+		echo ""
+	fi
 	return 0
 }
 
@@ -662,7 +700,7 @@ _interactive_sig_boundary_advance() {
 	return 0
 }
 
-_detect_session_tokens_with_since() {
+_detect_session_usage_with_since() {
 	local since_epoch="${1:-}"
 	local since_ms_override="${2:-}"
 
@@ -691,11 +729,24 @@ _detect_session_tokens_with_since() {
 	local since_ms
 	since_ms=$(_gh_sig_effective_since_ms "$since_epoch" "$since_ms_override")
 
-	local total_tokens
-	total_tokens=$(_sum_session_tokens_for_session "$db_path" "$session_id" "$since_ms")
+	local usage
+	usage=$(_sum_session_usage_for_session "$db_path" "$session_id" "$since_ms")
 
-	if [[ -n "$total_tokens" ]] && [[ "$total_tokens" =~ ^[0-9]+$ ]]; then
-		echo "$total_tokens"
+	if [[ "$usage" =~ ^[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+\|[01]$ ]]; then
+		echo "$usage"
+	else
+		echo ""
+	fi
+	return 0
+}
+
+_detect_session_tokens_with_since() {
+	local since_epoch="${1:-}"
+	local since_ms_override="${2:-}"
+	local usage=""
+	usage=$(_detect_session_usage_with_since "$since_epoch" "$since_ms_override")
+	if [[ -n "$usage" ]]; then
+		echo "${usage%%|*}"
 	else
 		echo ""
 	fi
@@ -749,10 +800,10 @@ _resolve_issue_created_epoch() {
 	return 0
 }
 
-# Detect session tokens scoped to issue creation time when issue context is known.
+# Detect session usage (tokens + cache stats) scoped to issue creation time.
 # Args: issue_ref (OWNER/REPO#NUM), issue_created ISO timestamp
-# Output: scoped token count, or empty when issue timestamp/session unavailable.
-_detect_issue_scoped_tokens() {
+# Output: total|cache_read|cache_write|prompt|has_cache, or empty when unavailable.
+_detect_issue_scoped_usage() {
 	local issue_ref="$1"
 	local issue_created="$2"
 
@@ -763,7 +814,23 @@ _detect_issue_scoped_tokens() {
 		return 0
 	fi
 
-	_detect_session_tokens_with_since "$issue_created_epoch"
+	_detect_session_usage_with_since "$issue_created_epoch"
+	return 0
+}
+
+# Detect session tokens scoped to issue creation time when issue context is known.
+# Args: issue_ref (OWNER/REPO#NUM), issue_created ISO timestamp
+# Output: scoped token count, or empty when issue timestamp/session unavailable.
+_detect_issue_scoped_tokens() {
+	local issue_ref="$1"
+	local issue_created="$2"
+	local usage=""
+	usage=$(_detect_issue_scoped_usage "$issue_ref" "$issue_created")
+	if [[ -n "$usage" ]]; then
+		echo "${usage%%|*}"
+	else
+		echo ""
+	fi
 	return 0
 }
 
@@ -988,15 +1055,15 @@ _child_token_ledger_path() {
 	return 0
 }
 
-# Sum all child subagent tokens from the ledger for a given parent session.
+# Sum child subagent tokens and DB-backed cache usage from the ledger.
 # Args: $1 - parent session ID (optional; auto-detected if empty)
 #       $2 - optional epoch-ms lower bound override (GH#42168)
-# Output: integer token count, or empty string if no ledger/no children
-_sum_child_tokens() {
+#       $3 - ledger lines already consumed (interactive cursor, GH#42215)
+#       $4 - read at most this many ledger lines (snapshot taken under lock)
+# Output: pipe-separated total|cache_read|cache_write|prompt|has_cache, or empty
+_sum_child_usage() {
 	local parent_session_id="${1:-}"
 	local since_ms_override="${2:-}"
-	# $3: ledger lines already consumed (interactive cursor, GH#42215)
-	# $4: read at most this many ledger lines (snapshot taken under lock)
 	local cursor_lines="${3:-}" max_lines="${4:-}"
 
 	# Auto-detect parent session if not provided (OpenCode only -- GH#17689)
@@ -1021,33 +1088,45 @@ _sum_child_tokens() {
 		return 0
 	fi
 
-	local window_ms db_path=""
+	local window_ms db_path="" child_src=""
 	window_ms=$(_gh_sig_effective_since_ms "" "$since_ms_override")
-	if [[ -n "$window_ms" ]] && _is_opencode_runtime && command -v sqlite3 &>/dev/null; then
+	if _is_opencode_runtime && command -v sqlite3 &>/dev/null; then
 		db_path=$(_opencode_db_path)
-		[[ -r "$db_path" ]] || db_path=""
+		if [[ -r "$db_path" ]]; then
+			child_src=$(_gh_sig_sessions_source "$db_path")
+		else
+			db_path=""
+		fi
 	fi
 
-	local total=0
+	local total=0 cr_total=0 cw_total=0 prompt_total=0 has_cache=0
 	local child_id child_tokens epoch line_no=0
 	while IFS=$'\t' read -r child_id child_tokens epoch; do
 		line_no=$((line_no + 1))
 		if [[ "$max_lines" =~ ^[0-9]+$ ]] && [[ "$line_no" -gt "$max_lines" ]]; then
 			break
 		fi
-		if [[ -n "$window_ms" ]]; then
-			# A resumed child can have a cumulative ledger entry. Prefer its
-			# message window, even if the ledger was recorded in an older attempt.
-			local quoted_child child_exists=""
+		local child_exists="" child_usage=""
+		if [[ -n "$db_path" && -n "$child_id" ]]; then
+			local quoted_child
 			quoted_child=$(_sql_quote "$child_id")
-			if [[ -n "$db_path" ]]; then
-				local child_src
-				child_src=$(_gh_sig_sessions_source "$db_path")
-				child_exists=$(sqlite3 "$db_path" "SELECT id FROM ${child_src} WHERE id=${quoted_child} LIMIT 1;" 2>/dev/null || true)
+			child_exists=$(sqlite3 "$db_path" "SELECT id FROM ${child_src} WHERE id=${quoted_child} LIMIT 1;" 2>/dev/null || true)
+		fi
+		if [[ -n "$child_exists" ]]; then
+			child_usage=$(_sum_session_usage_for_session "$db_path" "$child_id" "$window_ms")
+			local c_tok="" c_cr="" c_cw="" c_pt="" c_hc=""
+			IFS='|' read -r c_tok c_cr c_cw c_pt c_hc <<<"$child_usage"
+			if [[ -n "$window_ms" ]]; then
+				child_tokens="$c_tok"
+			elif [[ ! "$child_tokens" =~ ^[0-9]+$ ]]; then
+				child_tokens="$c_tok"
 			fi
-			if [[ -n "$child_exists" ]]; then
-				child_tokens=$(_sum_session_tokens_for_session "$db_path" "$child_id" "$window_ms")
-			elif [[ "$cursor_lines" =~ ^[0-9]+$ ]]; then
+			[[ "$c_cr" =~ ^[0-9]+$ ]] && cr_total=$((cr_total + c_cr))
+			[[ "$c_cw" =~ ^[0-9]+$ ]] && cw_total=$((cw_total + c_cw))
+			[[ "$c_pt" =~ ^[0-9]+$ ]] && prompt_total=$((prompt_total + c_pt))
+			[[ "$c_hc" == "1" ]] && has_cache=1
+		elif [[ -n "$window_ms" ]]; then
+			if [[ "$cursor_lines" =~ ^[0-9]+$ ]]; then
 				# Ledger-only row: consumed rows are tracked by line cursor, so
 				# same-second rows appended after the boundary stay eligible.
 				[[ "$line_no" -gt "$cursor_lines" ]] || continue
@@ -1061,7 +1140,21 @@ _sum_child_tokens() {
 		fi
 	done <"$ledger_path"
 
-	if [[ "$total" -gt 0 ]]; then
+	if [[ "$total" -gt 0 || "$prompt_total" -gt 0 ]]; then
+		printf '%s|%s|%s|%s|%s\n' "$total" "$cr_total" "$cw_total" "$prompt_total" "$has_cache"
+	else
+		echo ""
+	fi
+	return 0
+}
+
+# Sum all child subagent tokens from the ledger for a given parent session.
+# Output: integer token count, or empty string if no ledger/no children
+_sum_child_tokens() {
+	local usage=""
+	usage=$(_sum_child_usage "$@")
+	local total="${usage%%|*}"
+	if [[ -n "$total" && "$total" =~ ^[1-9][0-9]*$ ]]; then
 		echo "$total"
 	else
 		echo ""
@@ -1341,5 +1434,81 @@ _format_number() {
 		i=$((i + 1))
 	done
 	echo "$formatted"
+	return 0
+}
+
+# =============================================================================
+# Prompt cache hit rate formatting
+# =============================================================================
+# Hit rate = cache_read / (uncached_input + cache_read + cache_write) * 100,
+# rounded to 1 decimal place (matches profile-readme-data-lib.sh / GH#32744).
+
+_format_cache_hit_pct() {
+	local cache_read="${1:-}"
+	local prompt_tokens="${2:-}"
+	if [[ ! "$cache_read" =~ ^[0-9]+$ ]] || [[ ! "$prompt_tokens" =~ ^[1-9][0-9]*$ ]]; then
+		return 0
+	fi
+	awk -v cr="$cache_read" -v pt="$prompt_tokens" 'BEGIN {
+		pct = (cr / pt) * 100.0;
+		if (pct < 0) pct = 0;
+		if (pct > 100) pct = 100;
+		printf "%.1f", pct;
+	}'
+	return 0
+}
+
+_normalize_cache_hit_rate() {
+	local raw="${1:-}"
+	raw="${raw%\%}"
+	raw=$(printf '%s' "$raw" | tr -d '[:space:]')
+	if [[ ! "$raw" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+		return 0
+	fi
+	awk -v val="$raw" 'BEGIN {
+		if (val < 0) val = 0;
+		if (val > 100) val = 100;
+		printf "%.1f", val;
+	}'
+	return 0
+}
+
+# Build the human-readable cache hit rate sentence for _build_signature.
+# Args: explicit_rate cache_read cache_write prompt_tokens has_cache_data
+_format_cache_hit_clause() {
+	local explicit_rate="${1:-}"
+	local cache_read="${2:-}"
+	local cache_write="${3:-}"
+	local prompt_tokens="${4:-}"
+	local has_cache_data="${5:-}"
+
+	if [[ -n "$explicit_rate" ]]; then
+		local normalized_pct
+		normalized_pct=$(_normalize_cache_hit_rate "$explicit_rate")
+		if [[ -n "$normalized_pct" ]]; then
+			printf '%s%% cache hit rate.' "$normalized_pct"
+		fi
+		return 0
+	fi
+
+	if [[ "$has_cache_data" != "1" ]] || [[ ! "$prompt_tokens" =~ ^[1-9][0-9]*$ ]]; then
+		return 0
+	fi
+	[[ "$cache_read" =~ ^[0-9]+$ ]] || cache_read=0
+	[[ "$cache_write" =~ ^[0-9]+$ ]] || cache_write=0
+
+	local pct f_read f_prompt
+	pct=$(_format_cache_hit_pct "$cache_read" "$prompt_tokens")
+	[[ -n "$pct" ]] || return 0
+	f_read=$(_format_number "$cache_read")
+	f_prompt=$(_format_number "$prompt_tokens")
+
+	if [[ "$cache_write" -gt 0 ]]; then
+		local f_write
+		f_write=$(_format_number "$cache_write")
+		printf '%s%% cache hit rate (%s/%s prompt, %s write).' "$pct" "$f_read" "$f_prompt" "$f_write"
+	else
+		printf '%s%% cache hit rate (%s/%s prompt).' "$pct" "$f_read" "$f_prompt"
+	fi
 	return 0
 }

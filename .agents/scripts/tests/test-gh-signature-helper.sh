@@ -589,6 +589,77 @@ result=$("$HELPER" footer --body $'Existing footer\n<!-- aidevops:sig -->\n---\n
 assert_eq "standalone marker suppresses duplicate footer" "" "$result"
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Test 23: prompt cache hit rate overrides and OpenCode DB aggregation
+# ─────────────────────────────────────────────────────────────────────────────
+echo ""
+echo "Test 23: prompt cache hit rate overrides and OpenCode DB stats"
+result=$("$HELPER" generate --no-session --cli "OpenCode" --model "m" --tokens 5000 --cache-hit-rate 92.6)
+assert_contains "explicit --cache-hit-rate emitted" "92.6% cache hit rate." "$result"
+assert_contains "explicit --tokens preserved before cache rate" "5,000 tokens on this." "$result"
+assert_contains "usage marker preserved" "Usage includes cache and reasoning. <!-- aidevops:usage:full-v1 -->" "$result"
+
+result=$(AIDEVOPS_SIG_CACHE_HIT_RATE="85%" "$HELPER" generate --no-session --cli "OpenCode" --model "m" --tokens 5000)
+assert_contains "env AIDEVOPS_SIG_CACHE_HIT_RATE emitted and formatted" "85.0% cache hit rate." "$result"
+
+result=$("$HELPER" generate --no-session --cli "OpenCode" --model "m" --tokens 5000 --cache-hit-rate 150)
+assert_contains "cache hit rate clamps at 100.0%" "100.0% cache hit rate." "$result"
+
+result=$("$HELPER" generate --no-session --cli "OpenCode" --model "m" --tokens 5000 --cache-hit-rate invalid)
+assert_not_contains "invalid cache hit rate omitted" "cache hit rate" "$result"
+
+result=$("$HELPER" generate --no-session --cli "OpenCode" --model "m" --tokens 5000)
+assert_not_contains "no cache hit rate when --no-session and no override" "cache hit rate" "$result"
+
+tmp_home_23=$(mktemp -d 2>/dev/null || mktemp -d -t sighelper23)
+mkdir -p "${tmp_home_23}/.local/share/opencode" "${tmp_home_23}/.aidevops/.agent-workspace/tmp"
+db_path_23="${tmp_home_23}/.local/share/opencode/opencode.db"
+now_epoch_23=$(date +%s)
+ts_ms_23=$(((now_epoch_23 - 120) * 1000))
+cwd_sql_23=$(pwd)
+cwd_sql_23=${cwd_sql_23//\'/\'\'}
+
+if command -v sqlite3 &>/dev/null; then
+	sqlite3 "$db_path_23" "
+CREATE TABLE session (id TEXT PRIMARY KEY, title TEXT, directory TEXT NOT NULL, time_created INTEGER NOT NULL);
+CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL);
+INSERT INTO session (id,title,directory,time_created) VALUES
+  ('ses_cache_anth','anthropic','${cwd_sql_23}',${ts_ms_23}),
+  ('ses_cache_child','child','${cwd_sql_23}',${ts_ms_23}),
+  ('ses_cache_openai','openai','${cwd_sql_23}',${ts_ms_23}),
+  ('ses_cache_none','no-cache','${cwd_sql_23}',${ts_ms_23});
+INSERT INTO message (id,session_id,time_created,time_updated,data) VALUES
+  ('m_a1','ses_cache_anth',${ts_ms_23},${ts_ms_23},'{\"tokens\":{\"input\":500,\"output\":200,\"cache\":{\"read\":8000,\"write\":1500}},\"role\":\"assistant\"}'),
+  ('m_c1','ses_cache_child',${ts_ms_23},${ts_ms_23},'{\"tokens\":{\"input\":200,\"output\":100,\"cache\":{\"read\":1800,\"write\":0}},\"role\":\"assistant\"}'),
+  ('m_o1','ses_cache_openai',${ts_ms_23},${ts_ms_23},'{\"tokens\":{\"input\":1000,\"output\":200,\"cache\":{\"read\":9000,\"write\":0}},\"role\":\"assistant\"}'),
+  ('m_n1','ses_cache_none',${ts_ms_23},${ts_ms_23},'{\"tokens\":{\"input\":1000,\"output\":200},\"role\":\"assistant\"}');
+"
+	# Anthropic with cache read + write: 8000 / (500+8000+1500) = 80.0%
+	result=$(OPENCODE=1 OPENCODE_SESSION_ID="ses_cache_anth" XDG_DATA_HOME="${tmp_home_23}/.local/share" HOME="$tmp_home_23" "$HELPER" generate --cli "OpenCode" --model "claude-opus-4-6")
+	assert_contains "OpenCode DB emits cache hit rate with write count" "80.0% cache hit rate (8,000/10,000 prompt, 1,500 write)." "$result"
+
+	# Explicit --tokens suppresses ambient session cache stats
+	result=$(OPENCODE=1 OPENCODE_SESSION_ID="ses_cache_anth" XDG_DATA_HOME="${tmp_home_23}/.local/share" HOME="$tmp_home_23" "$HELPER" generate --cli "OpenCode" --model "claude-opus-4-6" --tokens 1234)
+	assert_not_contains "explicit --tokens does not leak ambient cache stats" "cache hit rate" "$result"
+
+	# Adding DB-backed child aggregates cache read/prompt: (8000+1800)/(10000+2000) = 9800/12000 = 81.7%
+	XDG_DATA_HOME="${tmp_home_23}/.local/share" HOME="$tmp_home_23" OPENCODE=1 "$HELPER" record-child --child ses_cache_child --parent ses_cache_anth
+	result=$(OPENCODE=1 OPENCODE_SESSION_ID="ses_cache_anth" XDG_DATA_HOME="${tmp_home_23}/.local/share" HOME="$tmp_home_23" "$HELPER" generate --cli "OpenCode" --model "claude-opus-4-6")
+	assert_contains "parent + DB child aggregates cache hit rate" "81.7% cache hit rate (9,800/12,000 prompt, 1,500 write)." "$result"
+
+	# OpenAI without cache writes omits ", write": 9000 / 10000 = 90.0%
+	result=$(OPENCODE=1 OPENCODE_SESSION_ID="ses_cache_openai" XDG_DATA_HOME="${tmp_home_23}/.local/share" HOME="$tmp_home_23" "$HELPER" generate --cli "OpenCode" --model "gpt-6.2-sol")
+	assert_contains "OpenAI omits write count when zero" "90.0% cache hit rate (9,000/10,000 prompt)." "$result"
+	assert_not_contains "OpenAI does not print 0 write" "write)" "$result"
+
+	# Rows without cache object omit cache hit rate
+	result=$(OPENCODE=1 OPENCODE_SESSION_ID="ses_cache_none" XDG_DATA_HOME="${tmp_home_23}/.local/share" HOME="$tmp_home_23" "$HELPER" generate --cli "OpenCode" --model "m")
+	assert_not_contains "rows without cache fields omit cache hit rate" "cache hit rate" "$result"
+else
+	echo "  SKIP: sqlite3 not available"
+fi
+rm -rf "$tmp_home_23"
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Summary
 # ─────────────────────────────────────────────────────────────────────────────
 echo ""

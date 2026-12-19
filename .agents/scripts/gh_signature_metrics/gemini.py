@@ -12,7 +12,9 @@ from typing import Any
 from gh_signature_metrics.common import (
     RECENT_WINDOW_SECONDS,
     HarnessMetrics,
+    UsageCounts,
     file_mtime_ms,
+    has_any_key,
     in_window,
     is_regular_file,
     parse_ts_ms,
@@ -80,19 +82,33 @@ def _locate(explicit_id: str, target_dirs: list[str], now_ms: int) -> tuple[Path
     return found
 
 
-def _msg_tokens(msg: dict[str, Any]) -> int:
+def _msg_usage(msg: dict[str, Any]) -> UsageCounts:
     tok_obj = msg.get("tokens")
     if not isinstance(tok_obj, dict):
-        return 0
-    total = to_int(tok_obj.get("total"))
-    parts = (
-        to_int(tok_obj.get("input"))
-        + to_int(tok_obj.get("output"))
-        + to_int(tok_obj.get("cached"))
-        + to_int(tok_obj.get("thoughts"))
-        + to_int(tok_obj.get("tool"))
+        return UsageCounts()
+    raw_in = to_int(tok_obj.get("input"))
+    out = to_int(tok_obj.get("output"))
+    cached = to_int(tok_obj.get("cached"))
+    thoughts = to_int(tok_obj.get("thoughts"))
+    tool = to_int(tok_obj.get("tool"))
+    raw_total = to_int(tok_obj.get("total"))
+    inclusive_sum = raw_in + out + thoughts + tool
+    disjoint_sum = inclusive_sum + cached
+    # Real Gemini CLI input includes cached tokens (total == inclusive_sum);
+    # keep disjoint fixtures (total == disjoint_sum) accurate without double-counting.
+    if raw_total > 0 and cached > 0 and raw_total == disjoint_sum:
+        prompt = raw_in + cached
+        total = raw_total
+    else:
+        prompt = max(raw_in, cached)
+        total = max(raw_total, prompt + out + thoughts + tool)
+    return UsageCounts(
+        tokens=total,
+        cache_read=cached,
+        cache_write=0,
+        prompt=prompt,
+        has_cache=has_any_key(tok_obj, ("cached",)),
     )
-    return max(total, parts)
 
 
 def collect_gemini(explicit_id: str, target_dirs: list[str], since_ms: int, now_ms: int) -> HarnessMetrics:
@@ -105,7 +121,7 @@ def collect_gemini(explicit_id: str, target_dirs: list[str], since_ms: int, now_
     latest_ms = parse_ts_ms(data.get("lastUpdated"))
     model_any = ""
     model_window = ""
-    tokens = 0
+    usage = UsageCounts()
     messages = data.get("messages")
     for msg in messages if isinstance(messages, list) else []:
         if not isinstance(msg, dict):
@@ -116,11 +132,15 @@ def collect_gemini(explicit_id: str, target_dirs: list[str], since_ms: int, now_
         model_any = m_name or model_any
         if in_window(ts, since_ms):
             model_window = m_name or model_window
-            tokens += _msg_tokens(msg)
+            usage = usage.add(_msg_usage(msg))
     return HarnessMetrics(
         session_id=f"gemini_{sid}",
         model=model_window or model_any,
-        tokens=tokens,
+        tokens=usage.tokens,
         session_start_ms=start_ms,
         latest_event_ms=latest_ms,
+        cache_read_tokens=usage.cache_read,
+        cache_write_tokens=usage.cache_write,
+        prompt_tokens=usage.prompt,
+        has_cache_data=usage.has_cache,
     )
