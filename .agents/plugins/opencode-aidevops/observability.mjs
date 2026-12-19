@@ -375,6 +375,14 @@ function recordOpenCodeRuntimeEvent(event, eventType = event.type, additionalPay
   projectRuntimeEvent(envelope);
 }
 
+function completionDiagnostics(cachePrefix) {
+  const mode = process.env.AIDEVOPS_WORKER_RECOVERY_EFFECTIVE;
+  return {
+    ...(cachePrefix && { observation: { cache_prefix: cachePrefix } }),
+    ...(["inline", "staged", "fallback"].includes(mode) && { worker_recovery_mode: mode }),
+  };
+}
+
 /**
  * Process a message.updated event.
  * Records LLM request data when an assistant message completes.
@@ -398,11 +406,9 @@ function handleMessageUpdated(event, context = {}) {
 
   const routing = consumeRoutingDecision(msg, context.observedRouting);
   if (context.observedRouting) objectiveEvidence.inherit(msg.sessionID, routing.parentSessionID);
-  const mode = process.env.AIDEVOPS_WORKER_RECOVERY_EFFECTIVE;
   recordOpenCodeRuntimeEvent(event, "message.completed", {
     ...partStreamSummaries.consume(msg),
-    ...(context.cachePrefix && { observation: { cache_prefix: context.cachePrefix } }),
-    ...(["inline", "staged", "fallback"].includes(mode) && { worker_recovery_mode: mode }),
+    ...completionDiagnostics(context.cachePrefix),
     routing_tier: routing.tier || null,
     routing_candidate_index: routing.candidateIndex,
     routing_attempt: routing.attempt,
