@@ -101,7 +101,7 @@ class ProviderQuotaPacingTests(unittest.TestCase):
             "openai/gpt-6.3-astra",
             "agy-3p/claude-sonnet-5-5-medium",
             "anthropic/claude-sonnet-5-5",
-            "agy-gemini/gemini-4-carbon-high",
+            "agy-gemini/gemini-4-neon-medium",
             "opencode-go/deepseek-v4.1-flash",
         ]
         ranked = mod.score_candidates(cands, tier="standard", now_s=self.now_s)
@@ -123,9 +123,9 @@ class ProviderQuotaPacingTests(unittest.TestCase):
                 "third_party": {"buckets": {"weekly": {"remaining_pct": 40.0, "reset_time": _iso_after(self.now_s, 120)}}},
             },
         })
-        early = mod.score_candidates(["agy-gemini/gemini-helium-medium", "agy-3p/claude-sonnet-5-5-medium"], "simple", now_s=self.now_s)
+        early = mod.score_candidates(["agy-gemini/gemini-helium-xhigh", "agy-3p/claude-sonnet-5-5-medium"], "simple", now_s=self.now_s)
         by_model_early = {r["model"]: r for r in early}
-        self.assertTrue(by_model_early["agy-gemini/gemini-helium-medium"]["reserve_protected"])
+        self.assertTrue(by_model_early["agy-gemini/gemini-helium-xhigh"]["reserve_protected"])
         self.assertEqual(early[0]["model"], "agy-3p/claude-sonnet-5-5-medium")
 
         # Near reset (12h left) at same 35% remaining: reserve = 10 + 0.8*40*(12/168) = 12.3% -> 22.7% burnable over 12h!
@@ -137,10 +137,10 @@ class ProviderQuotaPacingTests(unittest.TestCase):
                 "third_party": {"buckets": {"weekly": {"remaining_pct": 40.0, "reset_time": _iso_after(self.now_s, 120)}}},
             },
         })
-        late = mod.score_candidates(["agy-gemini/gemini-helium-medium", "agy-3p/claude-sonnet-5-5-medium"], "simple", now_s=self.now_s)
+        late = mod.score_candidates(["agy-gemini/gemini-helium-xhigh", "agy-3p/claude-sonnet-5-5-medium"], "simple", now_s=self.now_s)
         by_model_late = {r["model"]: r for r in late}
-        self.assertFalse(by_model_late["agy-gemini/gemini-helium-medium"]["reserve_protected"])
-        self.assertEqual(late[0]["model"], "agy-gemini/gemini-helium-medium")
+        self.assertFalse(by_model_late["agy-gemini/gemini-helium-xhigh"]["reserve_protected"])
+        self.assertEqual(late[0]["model"], "agy-gemini/gemini-helium-xhigh")
 
     def test_five_hour_burst_guard_and_anti_herding_and_efficiency(self) -> None:
         self._write_json("agy-status.json", {
@@ -161,8 +161,8 @@ class ProviderQuotaPacingTests(unittest.TestCase):
                 },
             },
         })
-        ranked = mod.score_candidates(["agy-3p/claude-sonnet-5-5-medium", "agy-gemini/gemini-4-carbon-high"], "standard", now_s=self.now_s)
-        self.assertEqual(ranked[0]["model"], "agy-gemini/gemini-4-carbon-high")
+        ranked = mod.score_candidates(["agy-3p/claude-sonnet-5-5-medium", "agy-gemini/gemini-4-neon-medium"], "standard", now_s=self.now_s)
+        self.assertEqual(ranked[0]["model"], "agy-gemini/gemini-4-neon-medium")
         self.assertTrue(ranked[1]["five_h_guarded"])
 
         # Empirical worker efficiency + anti-herding
@@ -180,7 +180,7 @@ class ProviderQuotaPacingTests(unittest.TestCase):
                 "ts": int(self.now_s - 3600 * (i + 1)),
                 "role": "worker",
                 "provider": "agy-gemini",
-                "model": "agy-gemini/gemini-4-carbon-high",
+                "model": "agy-gemini/gemini-4-neon-medium",
                 "result": "premature_exit",
                 "exit_code": 1,
             }))
@@ -197,7 +197,7 @@ class ProviderQuotaPacingTests(unittest.TestCase):
         (self.root / "metrics.jsonl").write_text("\n".join(metrics_lines) + "\n", encoding="utf-8")
         eff, recent = mod.load_metrics_signals(self.now_s, mod.DEFAULT_PACING_CONFIG)
         self.assertGreater(eff["agy-3p/claude-sonnet-5-5-medium"], 1.10)
-        self.assertLess(eff["agy-gemini/gemini-4-carbon-high"], 0.65)
+        self.assertLess(eff["agy-gemini/gemini-4-neon-medium"], 0.65)
         self.assertEqual(recent["agy-3p"], 4)
 
     def test_opencode_v2_db_interactive_affinity_excludes_background_sessions(self) -> None:

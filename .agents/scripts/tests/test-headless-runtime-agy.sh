@@ -357,13 +357,13 @@ EOF
 test_virtual_providers_canary_and_classifier() {
 	local mock_bin="${TEST_TMP}/mock-agy-vp"
 	local usage='{"conversation_id":"","status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"g-w","window":"weekly","remaining_fraction":0.45},{"id":"g-5","window":"5h","remaining_fraction":0.95}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-w","window":"weekly","remaining_fraction":1.0},{"id":"3p-5","window":"5h","remaining_fraction":1.0}]}]}}}'
-	local models=$'gemini-helium-medium   Gemini Helium (Medium)\ngemini-4-carbon-high   Gemini 4 Carbon (High)\nclaude-sonnet-5-5-medium   Claude Sonnet 5.5 (Medium)\n'
+	local models=$'gemini-helium-xhigh   Gemini Helium (XHigh)\ngemini-4-neon-medium   Gemini 4 Neon (Medium)\nclaude-sonnet-5-5-medium   Claude Sonnet 5.5 (Medium)\n'
 	create_mock_agy_bin "$mock_bin" "$usage" "$models"
 	rm -f "$AIDEVOPS_AGY_CACHE_FILE"
 
 	assert_eq "third_party" "$(_headless_agy_provider_group_for_model "agy-3p/claude-sonnet-5-5-medium")" "maps agy-3p/ to third_party group"
-	assert_eq "gemini" "$(_headless_agy_provider_group_for_model "agy-gemini/gemini-helium-medium")" "maps agy-gemini/ to gemini group"
-	assert_eq "gemini-helium-medium" "$(_headless_agy_strip_model_prefix "agy-gemini/gemini-helium-medium")" "strips agy-gemini/ prefix"
+	assert_eq "gemini" "$(_headless_agy_provider_group_for_model "agy-gemini/gemini-helium-xhigh")" "maps agy-gemini/ to gemini group"
+	assert_eq "gemini-helium-xhigh" "$(_headless_agy_strip_model_prefix "agy-gemini/gemini-helium-xhigh")" "strips agy-gemini/ prefix"
 
 	if AIDEVOPS_AGY_BIN="$mock_bin" provider_auth_available "agy-3p" &&
 		AIDEVOPS_AGY_BIN="$mock_bin" provider_auth_available "agy-gemini"; then
@@ -373,7 +373,7 @@ test_virtual_providers_canary_and_classifier() {
 	fi
 
 	if AIDEVOPS_AGY_BIN="$mock_bin" _headless_agy_canary "agy-3p/claude-sonnet-5-5-medium" "standard" &&
-		AIDEVOPS_AGY_BIN="$mock_bin" _headless_agy_canary "agy-gemini/gemini-helium-medium" "simple"; then
+		AIDEVOPS_AGY_BIN="$mock_bin" _headless_agy_canary "agy-gemini/gemini-helium-xhigh" "simple"; then
 		pass "zero-token _headless_agy_canary passes for valid agy-3p and agy-gemini models"
 	else
 		fail "zero-token _headless_agy_canary passes for valid agy-3p and agy-gemini models"

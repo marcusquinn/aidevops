@@ -6,16 +6,16 @@
   "_tier_names": "Canonical workload tiers are simple, standard, and thinking. Provider names, model families, and reasoning variants must not be used as tier names.",
   "tiers": {
     "simple": {
-      "models": ["openai/gpt-6-luna", "agy-gemini/gemini-helium-medium", "anthropic/claude-haiku-5-5"],
-      "reasoning": { "openai/gpt-6-luna": "high", "agy-gemini/gemini-helium-medium": "medium", "anthropic/claude-haiku-5-5": "high" }
+      "models": ["openai/gpt-6-luna", "agy-gemini/gemini-helium-xhigh", "anthropic/claude-haiku-5-5"],
+      "reasoning": { "openai/gpt-6-luna": "high", "agy-gemini/gemini-helium-xhigh": "xhigh", "anthropic/claude-haiku-5-5": "high" }
     },
     "standard": {
-      "models": ["openai/gpt-6.3-astra", "agy-3p/claude-sonnet-5-5-medium", "anthropic/claude-sonnet-5-5", "agy-gemini/gemini-4-carbon-high", "agy-gemini/gemini-helium-high", "opencode-go/deepseek-v4.1-flash"],
-      "reasoning": { "openai/gpt-6.3-astra": "medium", "agy-3p/claude-sonnet-5-5-medium": "medium", "anthropic/claude-sonnet-5-5": "medium", "agy-gemini/gemini-4-carbon-high": "high", "agy-gemini/gemini-helium-high": "high", "opencode-go/deepseek-v4.1-flash": "high" }
+      "models": ["openai/gpt-6.3-astra", "agy-3p/claude-sonnet-5-5-medium", "anthropic/claude-sonnet-5-5", "agy-gemini/gemini-4-neon-medium", "opencode-go/deepseek-v4.1-flash"],
+      "reasoning": { "openai/gpt-6.3-astra": "medium", "agy-3p/claude-sonnet-5-5-medium": "medium", "anthropic/claude-sonnet-5-5": "medium", "agy-gemini/gemini-4-neon-medium": "medium", "opencode-go/deepseek-v4.1-flash": "high" }
     },
     "thinking": {
-      "models": ["openai/gpt-6.3-astra", "agy-3p/claude-opus-5-5-high", "anthropic/claude-opus-5-5", "agy-gemini/gemini-4-neon-high"],
-      "reasoning": { "openai/gpt-6.3-astra": "high", "agy-3p/claude-opus-5-5-high": "high", "anthropic/claude-opus-5-5": "high", "agy-gemini/gemini-4-neon-high": "high" }
+      "models": ["openai/gpt-6.3-astra", "agy-3p/claude-opus-5-5-high", "anthropic/claude-opus-5-5", "agy-gemini/gemini-4-neon-xhigh"],
+      "reasoning": { "openai/gpt-6.3-astra": "high", "agy-3p/claude-opus-5-5-high": "high", "anthropic/claude-opus-5-5": "high", "agy-gemini/gemini-4-neon-xhigh": "xhigh" }
     }
   },
 
