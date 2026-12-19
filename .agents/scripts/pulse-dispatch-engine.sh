@@ -586,10 +586,7 @@ _should_run_llm_supervisor() {
 	[[ "$snap_issues" =~ ^[0-9]+$ ]] || snap_issues=0
 	[[ "$snap_prs" =~ ^[0-9]+$ ]] || snap_prs=0
 
-	# Get current counts (fast — single API call per repo, cached in prefetch)
-	# t1890: exclude persistent/supervisor/contributor issues from stall detection.
-	# These management issues never close, so including them inflates the count
-	# and makes the backlog appear stalled even when all actionable work is done.
+	# Current counts (cached in prefetch; t1890 excludes persistent management issues).
 	local current_issues=0 current_prs=0
 	while IFS='|' read -r slug _; do
 		[[ -n "$slug" ]] || continue
@@ -603,13 +600,12 @@ _should_run_llm_supervisor() {
 		current_prs=$((current_prs + pc))
 	done < <(jq -r '.initialized_repos[] | select(.maintenance != false and .pulse == true and (.local_only // false) == false and .slug != "") | [.slug, .path] | join("|")' "$REPOS_JSON" 2>/dev/null)
 
-	local snap_age=$((now_epoch - snap_epoch))
-	local total_before=$((snap_issues + snap_prs))
-	local total_now=$((current_issues + current_prs))
+	local snap_age=$((now_epoch - snap_epoch)) total_before=$((snap_issues + snap_prs)) total_now=$((current_issues + current_prs))
 
-	# Backlog is progressing — update snapshot, skip LLM
+	# Backlog is progressing — update snapshot, reset stall streak, skip LLM
 	if [[ "$total_now" -lt "$total_before" ]]; then
 		_update_backlog_snapshot "$now_epoch" "$current_issues" "$current_prs"
+		! declare -F _pulse_reset_consecutive_stall_count >/dev/null 2>&1 || _pulse_reset_consecutive_stall_count
 		return 1
 	fi
 

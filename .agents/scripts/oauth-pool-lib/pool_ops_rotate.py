@@ -31,6 +31,7 @@ from ._common import (
     resolve_token_expires_ms,
     token_refresh_error_label,
 )
+from ._seat_ordering import seat_sort_key as _reset_sort_key
 
 
 def _try_refresh_token(account: dict, provider: str, now_ms: int, ua_header: str) -> None:
@@ -85,39 +86,6 @@ def _is_immediately_available(account: dict, current_key: str, now_ms: int) -> b
         return False
     cd = account.get("cooldownUntil")
     return not cd or cd <= now_ms
-
-
-USAGE_REMAINING_FLOOR_PCT = 5
-USAGE_MAX_AGE_MS = 8 * 24 * 60 * 60 * 1000
-
-
-def _to_ms(value: object) -> int:
-    try:
-        n = float(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return 0
-    if n != n or n <= 0:
-        return 0
-    return int(n * 1000) if n < 1e12 else int(n)
-
-
-def _reset_sort_key(account: dict, now_ms: int) -> tuple[int, int]:
-    """Reset-aware ordering key (t19125); mirrors oauth-pool-ordering.mjs.
-
-    ``(0, resetAt)`` for a seat with a future reset, fresh data and quota above
-    the floor (earliest deadline first); ``(1, 0)`` otherwise, so seats without
-    data keep the caller's LRU tiebreak.
-    """
-    reset = _to_ms(account.get("usageResetAt"))
-    if not reset or reset <= now_ms:
-        return (1, 0)
-    observed = _to_ms(account.get("usageObservedAt"))
-    if observed and now_ms - observed > USAGE_MAX_AGE_MS:
-        return (1, 0)
-    pct = account.get("usageRemainingPct")
-    if isinstance(pct, (int, float)) and not isinstance(pct, bool) and pct <= USAGE_REMAINING_FLOOR_PCT:
-        return (1, 0)
-    return (0, reset)
 
 
 def _select_rotation_candidate(

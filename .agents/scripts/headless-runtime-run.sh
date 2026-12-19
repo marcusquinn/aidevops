@@ -194,7 +194,17 @@ _select_cmd_run_model() {
 			tier_override="$selected_tier"
 		fi
 	fi
-	print_info "[lifecycle] post_model_select session=$session_key model=$selected_model pid=$$"
+	if declare -F _headless_agy_sync_runtime_for_model >/dev/null 2>&1; then
+		_headless_agy_sync_runtime_for_model "$selected_model"
+		if _headless_runtime_is_agy "${headless_runtime:-}"; then
+			if ! _headless_agy_assert_cloud_allowed; then
+				_hrff_write_external_outcome "$session_key" "protected_data_policy_blocked" "0" "$_HRFF_RETRY_CLASS_MAINTAINER_GATE" || true
+				_cmd_run_finish "$session_key" "$_HRW_STATUS_FAIL"
+				return 64
+			fi
+		fi
+	fi
+	print_info "[lifecycle] post_model_select session=$session_key model=$selected_model runtime=${headless_runtime:-opencode} pid=$$"
 	if ! vault_data_policy_check "$selected_model" "$title" "$prompt"; then
 		_hrff_write_external_outcome "$session_key" "protected_data_policy_blocked" "0" "$_HRFF_RETRY_CLASS_MAINTAINER_GATE" || true
 		_cmd_run_finish "$session_key" "$_HRW_STATUS_FAIL"
@@ -241,6 +251,7 @@ _run_role_safe_canary_with_fallback() {
 		fallbacks=$((fallbacks + 1))
 		print_warning "Canary rejected ${selected_model} as model_unavailable in tier ${tier_override}; retrying same-tier fallback ${fallbacks}/${fallback_max}: ${next_model} (GH#42649)"
 		selected_model="$next_model"
+		declare -F _headless_agy_sync_runtime_for_model >/dev/null 2>&1 && _headless_agy_sync_runtime_for_model "$selected_model"
 	done
 }
 
@@ -402,6 +413,7 @@ _handle_cmd_run_terminal_attempt() {
 			alternate_model=$(choose_model "$role" "" "$tier_override" "exact-tier" 2>/dev/null) || alternate_model=""
 			if [[ -n "$alternate_model" && "$alternate_model" != "$selected_model" ]]; then
 				selected_model="$alternate_model"
+				declare -F _headless_agy_sync_runtime_for_model >/dev/null 2>&1 && _headless_agy_sync_runtime_for_model "$selected_model"
 				variant_override=$(resolve_headless_variant "$role" "$tier_override" "$selected_model")
 				routing_reason="same_tier_fallback"
 				attempt=$((attempt + 1))
@@ -438,6 +450,7 @@ _handle_cmd_run_terminal_attempt() {
 			fi
 			tier_override="$_capability_escalation_tier"
 			selected_model="$_capability_escalation_model"
+			declare -F _headless_agy_sync_runtime_for_model >/dev/null 2>&1 && _headless_agy_sync_runtime_for_model "$selected_model"
 			variant_override="$_capability_escalation_variant"
 			routing_reason="capability_escalation"
 			routing_escalated=1
@@ -662,6 +675,7 @@ _cmd_run_attempt_loop() {
 			"$max_attempts" "$selected_model" "$attempt_exit" "$tier_override" || return $?
 		if [[ "$cmd_run_action" == "switch" ]]; then
 			selected_model="$cmd_run_next_model"
+			declare -F _headless_agy_sync_runtime_for_model >/dev/null 2>&1 && _headless_agy_sync_runtime_for_model "$selected_model"
 			variant_override=$(resolve_headless_variant "$role" "$tier_override" "$selected_model")
 			routing_reason="same_tier_fallback"
 		else

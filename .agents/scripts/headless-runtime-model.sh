@@ -156,6 +156,38 @@ _headless_public_triage_oauth_unsupported() {
 	return 0
 }
 
+# #aidevops:trust-boundary: agy* providers are cloud-hosted and unsupported for
+# public triage, model-replay, private workloads, and local-only runtime policy.
+# Prints the exclusion reason on stdout and returns 0 when blocked; returns 1 otherwise.
+_headless_agy_exclusion_reason() {
+	local role="${1:-}"
+	local provider="${2:-}"
+	if ! declare -F _headless_agy_provider_is_agy >/dev/null 2>&1 ||
+		! _headless_agy_provider_is_agy "$provider"; then
+		return 1
+	fi
+	if [[ "${_headless_runtime_explicit:-0}" == "1" ]] &&
+		! _headless_runtime_is_agy "${headless_runtime:-}"; then
+		printf '%s' "agy_runtime_pinned"
+		return 0
+	fi
+	if [[ "$role" == "${HEADLESS_ROLE_TRIAGE:-triage}" || "$role" == "${HEADLESS_ROLE_MODEL_REPLAY:-model-replay}" ]]; then
+		printf '%s' "agy_role_unsupported"
+		return 0
+	fi
+	if declare -F _headless_private_workload_enabled >/dev/null 2>&1 &&
+		_headless_private_workload_enabled; then
+		printf '%s' "agy_cloud_blocked"
+		return 0
+	fi
+	if declare -F vault_runtime_policy_bound >/dev/null 2>&1 &&
+		vault_runtime_policy_bound; then
+		printf '%s' "agy_cloud_blocked"
+		return 0
+	fi
+	return 1
+}
+
 # Derive the headless model list from the routing table (GH#17769).
 # Flow: routing table standard tier -> optional provider allowlist -> providers with
 # usable auth at dispatch time -> ChatGPT OAuth denylist (GH#38901). This eliminates AIDEVOPS_HEADLESS_MODELS as a
@@ -184,6 +216,9 @@ get_configured_models() {
 			provider=$(extract_provider "$item" 2>/dev/null || printf '%s' "")
 			[[ -z "$provider" ]] && continue
 			if _headless_public_triage_oauth_unsupported "$selection_role" "$provider"; then
+				continue
+			fi
+			if _headless_agy_exclusion_reason "$selection_role" "$provider" >/dev/null; then
 				continue
 			fi
 			models+=("$item")
@@ -218,6 +253,10 @@ get_configured_models() {
 			if _headless_public_triage_oauth_unsupported "$selection_role" "$provider"; then
 				continue
 			fi
+			# #aidevops:trust-boundary: agy* excluded for triage/model-replay/private/local-only.
+			if _headless_agy_exclusion_reason "$selection_role" "$provider" >/dev/null; then
+				continue
+			fi
 
 			models+=("$model")
 	done < <(_allowlisted_tier_candidates "$tier_name")
@@ -246,6 +285,7 @@ tier_candidate_exclusion_reasons() {
 	tier_name=$(_normalize_headless_tier "${1:-standard}")
 	local selection_role="${2:-}"
 	local allowlisted="" model="" provider="" reason="" in_allowlist=false
+	local agy_block_reason=""
 	local oauth_denied_ids="" oauth_denied_loaded=false
 	allowlisted=$'\n'"$(_allowlisted_tier_candidates "$tier_name")"$'\n'
 	while IFS= read -r model; do
@@ -258,6 +298,8 @@ tier_candidate_exclusion_reasons() {
 		[[ "$allowlisted" != *$'\n'"$model"$'\n'* ]] || in_allowlist=true
 		if [[ "$in_allowlist" == false ]]; then
 			reason="excluded_by_provider_allowlist"
+		elif agy_block_reason=$(_headless_agy_exclusion_reason "$selection_role" "$provider"); then
+			reason="$agy_block_reason"
 		elif ! provider_auth_available "$provider"; then
 			reason="no_provider_auth"
 		elif ! provider_oauth_pool_available "$provider"; then
@@ -438,6 +480,10 @@ _choose_model_explicit() {
 		print_error "Model must use provider/model format: $explicit_model"
 		return 1
 	fi
+	if _headless_agy_exclusion_reason "$role" "$provider" >/dev/null; then
+		print_warning "$explicit_model is excluded for role=${role:-default} or active runtime policy"
+		return 75
+	fi
 	if [[ "$role" != "${HEADLESS_ROLE_MODEL_REPLAY:-model-replay}" ]] && model_backoff_active "$explicit_model" "$role"; then
 		print_warning "$explicit_model is currently backed off"
 		return 75
@@ -558,8 +604,56 @@ _choose_worker_round_robin_model() {
 	return 75
 }
 
-# _choose_model_auto: select the first available model in configured order.
-# Skips models that are backed off or have no auth. Returns 75 if all are backed off.
+# Select the highest budget-paced healthy same-tier candidate using live/cached
+# dual-window quotas, interactive affinity reserve floors, empirical worker
+# efficiency, and anti-herding spread. Fails open to priority order on error.
+_choose_worker_budget_paced_model() {
+	local tier_name="$1"
+	local selection_role="${2:-worker}"
+	local cand_provider=""
+	local cand_model=""
+	local csv=""
+	local selected=""
+	local existing=""
+	local -a models=()
+	while IFS= read -r cand_model; do
+		[[ -n "$cand_model" ]] || continue
+		cand_provider=$(extract_provider "$cand_model" 2>/dev/null || true)
+		[[ -n "$cand_provider" ]] || continue
+		provider_auth_available "$cand_provider" || continue
+		provider_oauth_pool_available "$cand_provider" || continue
+		model_backoff_active "$cand_model" "$selection_role" && continue
+		models+=("$cand_model")
+		csv+="${csv:+,}${cand_model}"
+	done < <(get_configured_models "$tier_name" "$selection_role")
+	[[ ${#models[@]} -gt 0 ]] || return 1
+	if [[ ${#models[@]} -eq 1 ]]; then
+		printf '%s' "${models[0]}"
+		return 0
+	fi
+	local pacing_py="${SCRIPT_DIR:-${BASH_SOURCE[0]%/*}}/provider_quota_pacing.py"
+	if [[ -f "$pacing_py" ]] && command -v python3 >/dev/null 2>&1; then
+		selected=$(python3 "$pacing_py" select \
+			--tier "$tier_name" \
+			--role "$selection_role" \
+			--candidates "$csv" \
+			--state-db "${STATE_DB:-}" 2>/dev/null || true)
+		for existing in "${models[@]}"; do
+			if [[ "$existing" == "$selected" ]]; then
+				cand_provider=$(extract_provider "$selected" 2>/dev/null || true)
+				[[ -z "$cand_provider" ]] || set_last_provider "${selection_role}:${tier_name}" "$cand_provider"
+				printf '%s' "$selected"
+				return 0
+			fi
+		done
+	fi
+	printf '%s' "${models[0]}"
+	return 0
+}
+
+# _choose_model_auto: select the best available model per configured policy
+# (budget_paced, round_robin, or priority). Skips backed-off or unauthed models.
+# Returns 75 if all are backed off.
 _choose_model_auto() {
 	local role="$1"
 	local tier_name="${2:-standard}"
@@ -567,9 +661,18 @@ _choose_model_auto() {
 	local preferred_model="${4:-}"
 	local current_model="" select_status=0
 	local rotated=false
-	if [[ "$role" == "worker" && "$selection_mode" == "adaptive" && -z "$preferred_model" ]] &&
-		declare -F model_tier_round_robin_enabled >/dev/null &&
-		model_tier_round_robin_enabled "$tier_name"; then
+	local selection_policy="priority"
+	if [[ "$selection_mode" == "adaptive" && -z "$preferred_model" ]]; then
+		if declare -F model_tier_selection_policy >/dev/null; then
+			selection_policy=$(model_tier_selection_policy "$tier_name" 2>/dev/null || printf 'priority')
+		elif declare -F model_tier_round_robin_enabled >/dev/null && model_tier_round_robin_enabled "$tier_name"; then
+			selection_policy="round_robin"
+		fi
+	fi
+	if [[ "$selection_policy" == "budget_paced" && ("$role" == "worker" || "$role" == "pulse") ]]; then
+		current_model=$(_choose_worker_budget_paced_model "$tier_name" "$role") || select_status=$?
+		[[ "$select_status" -ne 0 ]] || rotated=true
+	elif [[ "$selection_policy" == "round_robin" && "$role" == "worker" ]]; then
 		current_model=$(_choose_worker_round_robin_model "$tier_name") || select_status=$?
 		[[ "$select_status" -ne 0 ]] || rotated=true
 	else

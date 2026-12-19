@@ -21,7 +21,7 @@ function is_launcher(cmd) {
 }
 
 function is_runtime(cmd) {
-    return cmd ~ /^(([^[:space:]]*\/)?(node|bun)[[:space:]]+)?([^[:space:]]*\/)?\.?opencode[[:space:]]+run([[:space:]]|$)/ || cmd ~ /^([^[:space:]]*\/)?(claude|Claude)([[:space:]]|$)/
+    return cmd ~ /^(([^[:space:]]*\/)?(node|bun)[[:space:]]+)?([^[:space:]]*\/)?\.?opencode[[:space:]]+run([[:space:]]|$)/ || cmd ~ /^([^[:space:]]*\/)?(claude|Claude|agy)([[:space:]]|$)/
 }
 
 # Return true only if the whole known ancestry avoids non-worker launchers.
@@ -104,7 +104,7 @@ function remember(key, identity, rank, output) {
     is_headless_wrapper = ($0 ~ /(^|[[:space:]\/])headless-runtime-helper\.sh([[:space:]]|$)/ && $0 ~ /(^|[[:space:]])run([[:space:]]|$)/ && $0 ~ /--role[[:space:]]+worker/)
     if (watchdog) is_headless_wrapper = is_launcher(cmd) && role == "worker"
     has_worker_prompt = ($0 ~ /\/full-loop/ || $0 ~ /\/review-issue-pr/)
-    has_worker_binary = ($0 ~ /(^|[[:space:]\/])(\.?opencode|claude|Claude)([[:space:]]|$)/ || $0 ~ /(^|[[:space:]\/])headless-runtime-helper\.sh([[:space:]]|$)/)
+    has_worker_binary = ($0 ~ /(^|[[:space:]\/])(\.?opencode|claude|Claude|agy)([[:space:]]|$)/ || $0 ~ /(^|[[:space:]\/])headless-runtime-helper\.sh([[:space:]]|$)/)
 
     if (!(has_worker_prompt || is_headless_wrapper)) next
     if ($0 ~ /(^|[[:space:]])\/pulse([[:space:]]|$)/) next

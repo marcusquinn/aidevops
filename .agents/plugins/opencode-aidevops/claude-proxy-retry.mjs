@@ -20,7 +20,7 @@
 import {
   ensureValidToken, getAccounts, patchAccount, poolAccountKey, poolAccountLabel,
 } from "./oauth-pool.mjs";
-import { compareByReset, shouldReplaceUsage, usagePatchFromRateLimitInfo } from "./oauth-pool-ordering.mjs";
+import { compareByReset, mergeUsagePatch, usagePatchFromRateLimitInfo } from "./oauth-pool-ordering.mjs";
 
 /** Default cooldown (ms) before retrying a rate-limited account. */
 const RATE_LIMIT_COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes
@@ -140,7 +140,8 @@ export function recordAccountUsage(account, event) {
     const patch = usagePatchFromRateLimitInfo(event.rate_limit_info);
     if (!patch) return;
     const current = getAccounts("anthropic").find((a) => poolAccountKey(a) === account.key);
-    if (current && shouldReplaceUsage(current, patch)) patchAccount("anthropic", account.key, patch);
+    const merged = current ? mergeUsagePatch(current, patch) : null;
+    if (merged) patchAccount("anthropic", account.key, merged);
   } catch {
     /* usage capture must never block the request path */
   }

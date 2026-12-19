@@ -135,9 +135,54 @@ _pulse_capacity_resolve_provider_accounts() {
 # Stdout: "<total> <available> <rate_limited> <auth_errors>".
 #         available=-1 means no usable account-pool signal is configured.
 #######################################
+_pulse_capacity_agy_account_counts() {
+	local provider="$1"
+	local unavailable_counts='0 -1 0 0'
+	local tmp_root="${AIDEVOPS_TEMP_DIR:-${HOME}/.aidevops/.agent-workspace/tmp}"
+	local cache_file="${AIDEVOPS_AGY_CACHE_FILE:-${AIDEVOPS_AGY_STATUS_CACHE:-${tmp_root}/agy-consultant-status.json}}"
+	if [[ ! -f "$cache_file" ]] || ! command -v jq >/dev/null 2>&1; then
+		printf '%s\n' "$unavailable_counts"
+		return 0
+	fi
+	local group_key="auto"
+	case "$provider" in
+	agy-3p) group_key="third_party" ;;
+	agy-gemini) group_key="gemini" ;;
+	esac
+	local now_epoch="" ttl_s="${AIDEVOPS_AGY_STATUS_TTL:-1800}"
+	now_epoch=$(date +%s 2>/dev/null || echo 0)
+	[[ "$ttl_s" =~ ^[0-9]+$ ]] || ttl_s=1800
+	local counts=""
+	counts=$(jq -r --arg group "$group_key" --argjson now "$now_epoch" --argjson ttl "$ttl_s" '
+		((.checked_at_epoch // 0) | tonumber? // 0) as $checked
+		| if ($checked > 0 and $now > 0 and (($now - $checked) > $ttl)) then [0, -1, 0, 0]
+		elif (.installed != true) then [0, -1, 0, 0]
+		elif (.authenticated != true) then [1, 0, 0, 1]
+		else
+			(.min_quota_floor // 0.10) as $floor
+			| (.groups // {}) as $groups
+			| (if $group == "auto" then ["third_party", "gemini"] else [$group] end) as $keys
+			| ($keys | map($groups[.].min_remaining_fraction) | map(select(. != null))) as $rems
+			| if ($rems | length) == 0 then [1, 1, 0, 0]
+			  elif ($rems | any(. >= $floor)) then [1, 1, 0, 0]
+			  else [1, 0, 1, 0]
+			  end
+		end | @tsv
+	' "$cache_file" 2>/dev/null) || counts="$unavailable_counts"
+	[[ -n "$counts" ]] || counts="$unavailable_counts"
+	printf '%s\n' "$counts"
+	return 0
+}
+
 _pulse_capacity_provider_account_counts() {
 	local provider="$1"
 	local unavailable_counts='0 -1 0 0'
+	case "$provider" in
+	agy | antigravity | agy-3p | agy-gemini)
+		_pulse_capacity_agy_account_counts "$provider"
+		return 0
+		;;
+	esac
 	local pool_file="${PULSE_DISPATCH_OAUTH_POOL_FILE:-${AIDEVOPS_OAUTH_POOL_FILE:-${HOME}/.aidevops/oauth-pool.json}}"
 	if [[ -z "$provider" || ! -f "$pool_file" ]] || ! command -v jq >/dev/null 2>&1; then
 		printf '%s\n' "$unavailable_counts"

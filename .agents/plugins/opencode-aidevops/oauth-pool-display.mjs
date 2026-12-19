@@ -58,6 +58,12 @@ export function poolAccountAddCommand(provider) {
   return `aidevops model-accounts-pool add ${selected}`;
 }
 
+function shouldShowSeatUsage(provider, account) {
+  if (provider === "anthropic") return true;
+  if (provider !== "openai") return false;
+  return Boolean(account.usageResetAt || account.usage5hResetAt || account.usage7dResetAt);
+}
+
 export function poolActionList(provider, accounts, hint, now) {
   if (accounts.length === 0) return `No accounts in the ${provider} pool.\n\n${hint}`;
   const lines = accounts.map((a, i) => {
@@ -67,7 +73,7 @@ export function poolActionList(provider, accounts, hint, now) {
     const aid = a.accountId ? ` | id: ${a.accountId.slice(0, 8)}...` : "";
     const org = a.orgId ? ` | org: ${String(a.orgId).slice(0, 8)}` : "";
     const pri = a.priority ? ` | priority: ${a.priority}` : "";
-    const usage = provider === "anthropic" ? ` | usage: ${describeUsage(a, now)}` : "";
+    const usage = shouldShowSeatUsage(provider, a) ? ` | usage: ${describeUsage(a, now)}` : "";
     return `${i + 1}. ${poolAccountLabel(a)} [${a.status}]${cd}${lu}${aid}${org}${pri}${usage}`;
   });
   const pending = getPendingToken(provider);

@@ -149,9 +149,9 @@ test_agent_resolution_and_cmd_builder() {
 	)
 	local joined="${tokens[*]}"
 	assert_eq \
-		"/usr/local/bin/agy --output-format stream-json --dangerously-skip-permissions --model gemini-4-neon --effort high --agent aidevops-build-plus --resume conv-123 --add-dir ${TEST_TMP}/prompt-dir --sandbox --print=--leading-dash prompt" \
+		"/usr/local/bin/agy --output-format stream-json --no-server --dangerously-skip-permissions --model gemini-4-neon --effort high --agent aidevops-build-plus --resume conv-123 --add-dir ${TEST_TMP}/prompt-dir --sandbox --print=--leading-dash prompt" \
 		"$joined" \
-		"builds complete worker agy command with attached --print"
+		"builds complete worker agy command with --no-server and attached --print"
 
 	tokens=()
 	_HEADLESS_AGY_EFFORT="low"
@@ -173,9 +173,20 @@ test_agent_resolution_and_cmd_builder() {
 	)
 	joined="${tokens[*]}"
 	assert_eq \
-		"/usr/local/bin/agy --output-format stream-json --dangerously-skip-permissions --model gemini-4-carbon-high --print=Run task" \
+		"/usr/local/bin/agy --output-format stream-json --no-server --dangerously-skip-permissions --model gemini-4-carbon-high --print=Run task" \
 		"$joined" \
 		"omits --effort when agy model slug already includes an effort suffix"
+
+	tokens=()
+	_HEADLESS_AGY_EFFORT="medium"
+	while IFS= read -r -d '' tok; do tokens+=("$tok"); done < <(
+		AIDEVOPS_AGY_NO_SERVER=0 _build_agy_cmd "agy-3p/claude-sonnet-5-5-medium" "Run task" "default" "" "worker"
+	)
+	joined="${tokens[*]}"
+	assert_eq \
+		"/usr/local/bin/agy --output-format stream-json --dangerously-skip-permissions --model claude-sonnet-5-5-medium --print=Run task" \
+		"$joined" \
+		"strips agy-3p/ prefix and respects AIDEVOPS_AGY_NO_SERVER=0"
 	unset _HEADLESS_AGY_EFFORT _HEADLESS_AGY_PROMPT_DIR AIDEVOPS_AGY_BIN
 	return 0
 }
@@ -343,6 +354,47 @@ EOF
 	return 0
 }
 
+test_virtual_providers_canary_and_classifier() {
+	local mock_bin="${TEST_TMP}/mock-agy-vp"
+	local usage='{"conversation_id":"","status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"g-w","window":"weekly","remaining_fraction":0.45},{"id":"g-5","window":"5h","remaining_fraction":0.95}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-w","window":"weekly","remaining_fraction":1.0},{"id":"3p-5","window":"5h","remaining_fraction":1.0}]}]}}}'
+	local models=$'gemini-helium-medium   Gemini Helium (Medium)\ngemini-4-carbon-high   Gemini 4 Carbon (High)\nclaude-sonnet-5-5-medium   Claude Sonnet 5.5 (Medium)\n'
+	create_mock_agy_bin "$mock_bin" "$usage" "$models"
+	rm -f "$AIDEVOPS_AGY_CACHE_FILE"
+
+	assert_eq "third_party" "$(_headless_agy_provider_group_for_model "agy-3p/claude-sonnet-5-5-medium")" "maps agy-3p/ to third_party group"
+	assert_eq "gemini" "$(_headless_agy_provider_group_for_model "agy-gemini/gemini-helium-medium")" "maps agy-gemini/ to gemini group"
+	assert_eq "gemini-helium-medium" "$(_headless_agy_strip_model_prefix "agy-gemini/gemini-helium-medium")" "strips agy-gemini/ prefix"
+
+	if AIDEVOPS_AGY_BIN="$mock_bin" provider_auth_available "agy-3p" &&
+		AIDEVOPS_AGY_BIN="$mock_bin" provider_auth_available "agy-gemini"; then
+		pass "provider_auth_available succeeds for healthy agy-3p and agy-gemini"
+	else
+		fail "provider_auth_available succeeds for healthy agy-3p and agy-gemini"
+	fi
+
+	if AIDEVOPS_AGY_BIN="$mock_bin" _headless_agy_canary "agy-3p/claude-sonnet-5-5-medium" "standard" &&
+		AIDEVOPS_AGY_BIN="$mock_bin" _headless_agy_canary "agy-gemini/gemini-helium-medium" "simple"; then
+		pass "zero-token _headless_agy_canary passes for valid agy-3p and agy-gemini models"
+	else
+		fail "zero-token _headless_agy_canary passes for valid agy-3p and agy-gemini models"
+	fi
+
+	assert_eq "agy_role_unsupported" "$(_headless_agy_exclusion_reason "triage" "agy-3p")" "blocks agy-3p for triage role"
+	assert_eq "agy_cloud_blocked" "$(AIDEVOPS_RUNTIME_POLICY=local-only _headless_agy_exclusion_reason "worker" "agy-gemini")" "blocks agy-gemini under local-only policy"
+
+	# Verify agy stream-json error classification
+	local err_file="${TEST_TMP}/agy-err.ndjson"
+	printf '%s\n' '{"event":"result","result":{"status":"ERROR","error":{"code":"RESOURCE_EXHAUSTED","message":"Quota exceeded for third_party pool"}}}' >"$err_file"
+	local classified=""
+	classified=$(python3 "${REPO_SCRIPTS_DIR}/headless-runtime-provider-classifier.py" "$err_file")
+	if [[ "$classified" == quota_exceeded$'\t'* ]]; then
+		pass "classifies agy stream-json RESOURCE_EXHAUSTED as quota_exceeded"
+	else
+		fail "classifies agy stream-json RESOURCE_EXHAUSTED as quota_exceeded" "got='${classified}'"
+	fi
+	return 0
+}
+
 main() {
 	trap cleanup_env EXIT
 	setup_env
@@ -351,6 +403,7 @@ main() {
 	test_preflight_dual_pool_quota_and_trust_boundary
 	test_opt_in_exhaustion_fallback
 	test_stream_json_parsing_and_prompt_transport
+	test_virtual_providers_canary_and_classifier
 	printf 'Summary: %d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 	if [[ "$FAIL_COUNT" -ne 0 ]]; then
 		return 1

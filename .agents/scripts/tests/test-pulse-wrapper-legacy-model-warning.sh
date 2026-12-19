@@ -150,15 +150,24 @@ test_pulse_thinking_resolution_and_failure() {
 	local helper="${test_home}/availability.sh"
 	cat >"$helper" <<'STUB'
 #!/usr/bin/env bash
-[[ "$*" == "resolve thinking --quiet" ]] || exit 1
-printf '%s' 'openai/gpt-5.6-sol'
+case "$*" in
+"resolve standard --quiet") printf '%s' 'openai/gpt-6.3-astra' ;;
+"resolve thinking --quiet") printf '%s' 'openai/gpt-5.6-sol' ;;
+*) exit 1 ;;
+esac
 STUB
 	chmod +x "$helper"
 	run_config_source "$test_home" "${test_home}/stderr.log" "" "" "$helper"
-	if [[ "$(<"${test_home}/resolved-model")" == "openai/gpt-5.6-sol" ]]; then
-		print_result "pulse resolves the thinking daily driver" 0
+	if [[ "$(<"${test_home}/resolved-model")" == "openai/gpt-6.3-astra" ]]; then
+		print_result "pulse resolves the standard supervisor tier by default" 0
 	else
-		print_result "pulse resolves the thinking daily driver" 1
+		print_result "pulse resolves the standard supervisor tier by default" 1
+	fi
+	PULSE_SUPERVISOR_TIER=thinking run_config_source "$test_home" "${test_home}/stderr.log" "" "" "$helper"
+	if [[ "$(<"${test_home}/resolved-model")" == "openai/gpt-5.6-sol" ]]; then
+		print_result "pulse honours explicit PULSE_SUPERVISOR_TIER=thinking override" 0
+	else
+		print_result "pulse honours explicit PULSE_SUPERVISOR_TIER=thinking override" 1
 	fi
 	run_config_source "$test_home" "${test_home}/stderr.log"
 	if [[ ! -s "${test_home}/resolved-model" ]]; then

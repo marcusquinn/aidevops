@@ -20,6 +20,9 @@
 [[ -n "${_HEADLESS_RUNTIME_AGY_LOADED:-}" ]] && return 0
 _HEADLESS_RUNTIME_AGY_LOADED=1
 _HEADLESS_AGY_CLI_MISSING_REASON="worker_runtime_cli_missing"
+_HEADLESS_AGY_GROUP_3P="third_party"
+_HEADLESS_AGY_GROUP_GEMINI="gemini"
+_HEADLESS_AGY_REASON_MODEL_UNAVAILABLE="model_unavailable"
 
 if [[ -z "${SCRIPT_DIR:-}" ]]; then
 	_agy_lib_path="${BASH_SOURCE[0]%/*}"
@@ -34,6 +37,72 @@ _headless_runtime_is_agy() {
 	agy | antigravity) return 0 ;;
 	*) return 1 ;;
 	esac
+}
+
+_headless_agy_provider_is_agy() {
+	local provider="${1:-}"
+	case "$provider" in
+	agy | antigravity | agy-3p | agy-gemini) return 0 ;;
+	*) return 1 ;;
+	esac
+}
+
+_headless_agy_provider_group_for_model() {
+	local raw_model="${1:-}"
+	case "$raw_model" in
+	agy-3p | agy-3p/*) printf '%s' "$_HEADLESS_AGY_GROUP_3P" ;;
+	agy-gemini | agy-gemini/*) printf '%s' "$_HEADLESS_AGY_GROUP_GEMINI" ;;
+	agy/claude-* | agy/gpt-* | antigravity/claude-* | antigravity/gpt-* | claude-* | gpt-*)
+		printf '%s' "$_HEADLESS_AGY_GROUP_3P"
+		;;
+	agy/gemini-* | antigravity/gemini-* | gemini-*)
+		printf '%s' "$_HEADLESS_AGY_GROUP_GEMINI"
+		;;
+	*) printf '%s' "${AIDEVOPS_AGY_PROVIDER_GROUP:-auto}" ;;
+	esac
+	return 0
+}
+
+_headless_agy_cache_file_path() {
+	if [[ -n "${AIDEVOPS_AGY_CACHE_FILE:-}" ]]; then
+		printf '%s' "$AIDEVOPS_AGY_CACHE_FILE"
+		return 0
+	fi
+	if [[ -n "${AIDEVOPS_AGY_STATUS_CACHE:-}" ]]; then
+		printf '%s' "$AIDEVOPS_AGY_STATUS_CACHE"
+		return 0
+	fi
+	local tmp_root="${AIDEVOPS_TEMP_DIR:-${HOME}/.aidevops/.agent-workspace/tmp}"
+	printf '%s' "${tmp_root}/agy-consultant-status.json"
+	return 0
+}
+
+_headless_agy_invalidate_cache() {
+	local cache_file=""
+	cache_file=$(_headless_agy_cache_file_path)
+	[[ -n "$cache_file" && -f "$cache_file" ]] || return 0
+	rm -f "$cache_file" 2>/dev/null || true
+	return 0
+}
+
+# Sync caller-scoped headless_runtime with selected_model when --runtime was not
+# explicitly pinned by the caller. Allows first-class agy-3p/* / agy-gemini/* /
+# agy/* models in model-routing-table.json to execute via agy and fail over
+# cleanly to/from OpenCode providers on retry or escalation.
+_headless_agy_sync_runtime_for_model() {
+	local model="${1:-}"
+	local provider=""
+	[[ "$model" == */* ]] && provider="${model%%/*}"
+	if _headless_agy_provider_is_agy "$provider"; then
+		if [[ "${_headless_runtime_explicit:-0}" != "1" ]]; then
+			headless_runtime="agy"
+		fi
+		return 0
+	fi
+	if [[ "${_headless_runtime_explicit:-0}" != "1" ]] && _headless_runtime_is_agy "${headless_runtime:-}"; then
+		headless_runtime="opencode"
+	fi
+	return 0
 }
 
 _headless_agy_resolve_bin() {
@@ -62,13 +131,15 @@ _headless_agy_assert_cloud_allowed() {
 	return 0
 }
 
-# Normalize a model slug for agy CLI: strip agy/ or antigravity/ prefixes,
-# preserve bare slugs, and ignore foreign OpenCode provider/model prefixes.
+# Normalize a model slug for agy CLI: strip agy/ / agy-3p/ / agy-gemini/ /
+# antigravity/ prefixes, preserve bare slugs, and ignore foreign OpenCode prefixes.
 _headless_agy_strip_model_prefix() {
 	local raw_model="${1:-}"
 	case "$raw_model" in
 	"") printf '%s' "" ;;
 	agy/*) printf '%s' "${raw_model#agy/}" ;;
+	agy-3p/*) printf '%s' "${raw_model#agy-3p/}" ;;
+	agy-gemini/*) printf '%s' "${raw_model#agy-gemini/}" ;;
 	antigravity/*) printf '%s' "${raw_model#antigravity/}" ;;
 	*/*) printf '%s' "" ;;
 	*) printf '%s' "$raw_model" ;;
@@ -155,57 +226,43 @@ _headless_agy_select_model_and_preflight() {
 
 	local explicit_model=""
 	explicit_model=$(_headless_agy_strip_model_prefix "$model_override")
-	local provider_group="${AIDEVOPS_AGY_PROVIDER_GROUP:-auto}"
+	local provider_prefix="agy"
+	case "$model_override" in
+	agy-3p/*) provider_prefix="agy-3p" ;;
+	agy-gemini/*) provider_prefix="agy-gemini" ;;
+	esac
+	local provider_group=""
+	provider_group=$(_headless_agy_provider_group_for_model "$model_override")
 	local force_quota="${AIDEVOPS_AGY_FORCE_QUOTA:-0}"
 	local selected="" py_rc=0
 
 	selected=$(
-		python3 - "$consultant_py" "$agy_bin" "$tier" "$explicit_model" "$provider_group" "$force_quota" <<'PY'
-import importlib.util
+		python3 - "$consultant_py" "$agy_bin" "$tier" "$explicit_model" "$provider_group" "$force_quota" "$provider_prefix" <<'PY'
 import os
 from pathlib import Path
 import sys
 
-script_path, agy_bin, tier, explicit_model, provider_group, force_quota = sys.argv[1:7]
+script_path, agy_bin, tier, explicit_model, provider_group, force_quota, provider_prefix = sys.argv[1:8]
 scripts_dir = str(Path(script_path).resolve().parent)
 if scripts_dir not in sys.path:
     sys.path.insert(0, scripts_dir)
 
-from _agy_consultant_io import DEFAULT_MIN_QUOTA, VALID_PROVIDER_GROUPS, default_cache_path
-from _agy_consultant_probe import probe_status
-from _agy_consultant_routing import select_model
+from _agy_headless_preflight import PreflightOptions, headless_preflight
 
-group_pref = provider_group if provider_group in VALID_PROVIDER_GROUPS else "auto"
 cache_env = os.environ.get("AIDEVOPS_AGY_CACHE_FILE", "").strip()
-cache_path = Path(cache_env) if cache_env else default_cache_path()
-status = probe_status(agy_bin=agy_bin, cache_path=cache_path)
-
-if not status.get("installed") or not status.get("authenticated"):
-    reason = status.get("reason") or "agy is not authenticated"
-    sys.stderr.write(f"[agy-preflight] {reason}\n")
-    sys.exit(75)
-
-chosen_model, _effective_tier = select_model(
-    status,
-    tier,
-    explicit_model,
-    provider_group=group_pref,
-    mode="consult",
-)
-if not chosen_model:
-    sys.stderr.write("[agy-preflight] could not resolve an agy model\n")
-    sys.exit(75)
-
-group_key = "third_party" if chosen_model.lower().startswith(("claude-", "gpt-")) else "gemini"
-min_remaining = ((status.get("groups") or {}).get(group_key) or {}).get("min_remaining_fraction")
-min_quota = float(status.get("min_quota_floor") or DEFAULT_MIN_QUOTA)
-if force_quota != "1" and isinstance(min_remaining, (int, float)) and min_remaining < min_quota:
-    sys.stderr.write(
-        f"[agy-preflight] agy {group_key} quota too low ({min_remaining * 100:.1f}% < {min_quota * 100:.0f}% floor)\n"
-    )
-    sys.exit(75)
-
-print(f"agy/{chosen_model}")
+rc, model_id, err = headless_preflight(PreflightOptions(
+    agy_bin=agy_bin,
+    tier=tier,
+    explicit_model=explicit_model,
+    provider_group=provider_group,
+    force_quota=(force_quota == "1"),
+    provider_prefix=provider_prefix,
+    cache_path=Path(cache_env) if cache_env else None,
+))
+if rc != 0:
+    sys.stderr.write(f"[agy-preflight] {err}\n")
+    sys.exit(rc)
+print(model_id)
 PY
 	) || py_rc=$?
 
@@ -215,6 +272,70 @@ PY
 	fi
 	printf '%s' "$selected"
 	return 0
+}
+
+# Zero-token availability check for agy / agy-3p / agy-gemini providers used by
+# headless-runtime-provider.sh::provider_auth_available.
+# #aidevops:trust-boundary: fails closed under local-only policy or private workloads.
+_headless_agy_provider_available() {
+	local provider="${1:-agy}"
+	_headless_agy_assert_cloud_allowed 2>/dev/null || return 1
+	local agy_bin=""
+	agy_bin=$(_headless_agy_resolve_bin 2>/dev/null) || return 1
+	local consultant_py="${AIDEVOPS_AGY_CONSULTANT_SCRIPT:-${SCRIPT_DIR}/agy_consultant.py}"
+	[[ -f "$consultant_py" ]] || return 1
+	local group_pref=""
+	group_pref=$(_headless_agy_provider_group_for_model "$provider")
+	local force_quota="${AIDEVOPS_AGY_FORCE_QUOTA:-0}"
+	python3 - "$consultant_py" "$agy_bin" "$group_pref" "$force_quota" <<'PY' >/dev/null 2>&1
+import os
+from pathlib import Path
+import sys
+
+script_path, agy_bin, group_pref, force_quota = sys.argv[1:5]
+scripts_dir = str(Path(script_path).resolve().parent)
+if scripts_dir not in sys.path:
+    sys.path.insert(0, scripts_dir)
+
+from _agy_headless_preflight import headless_pool_available
+
+cache_env = os.environ.get("AIDEVOPS_AGY_CACHE_FILE", "").strip()
+ok = headless_pool_available(
+    agy_bin=agy_bin,
+    provider_group=group_pref,
+    force_quota=(force_quota == "1"),
+    cache_path=Path(cache_env) if cache_env else None,
+)
+sys.exit(0 if ok else 1)
+PY
+	return $?
+}
+
+# Zero-token canary preflight for agy / agy-3p / agy-gemini models.
+# Validates trust boundary, CLI presence, authentication, pool quota floor, and
+# model catalogue membership without spending LLM tokens.
+_headless_agy_canary() {
+	local model="${1:-}"
+	local tier="${2:-standard}"
+	local preflight_rc=0 preflight_err="" preflight_tmp=""
+	preflight_tmp=$(mktemp)
+	_headless_agy_select_model_and_preflight "$tier" "$model" >/dev/null 2>"$preflight_tmp" || preflight_rc=$?
+	if [[ "$preflight_rc" -eq 0 ]]; then
+		rm -f "$preflight_tmp" 2>/dev/null || true
+		return 0
+	fi
+	preflight_err=$(cat "$preflight_tmp" 2>/dev/null || printf '%s' "")
+	_headless_agy_invalidate_cache
+	if [[ "$preflight_err" == *"$_HEADLESS_AGY_REASON_MODEL_UNAVAILABLE"* ]] && [[ -n "${STATE_DIR:-}" ]]; then
+		mkdir -p "$STATE_DIR" 2>/dev/null || true
+		date +%s >"${STATE_DIR}/canary-last-fail" 2>/dev/null || true
+		printf '%s\n' "$_HEADLESS_AGY_REASON_MODEL_UNAVAILABLE" >"${STATE_DIR}/canary-last-fail.reason" 2>/dev/null || true
+		if declare -F _record_canary_provider_backoff >/dev/null 2>&1; then
+			_record_canary_provider_backoff "$model" "$_HEADLESS_AGY_REASON_MODEL_UNAVAILABLE" "$preflight_tmp"
+		fi
+	fi
+	rm -f "$preflight_tmp" 2>/dev/null || true
+	return 1
 }
 
 # Caller-scoped model selection for `--runtime agy` invoked by _select_cmd_run_model.
@@ -228,7 +349,7 @@ _select_cmd_run_agy_model() {
 			outcome_reason="protected_data_policy_blocked"
 			retry_class="$_HRFF_RETRY_CLASS_MAINTAINER_GATE"
 		elif [[ "$agy_rc" -eq 75 ]]; then
-			_WORKER_PRELAUNCH_FAILURE_REASON="model_unavailable"
+			_WORKER_PRELAUNCH_FAILURE_REASON="$_HEADLESS_AGY_REASON_MODEL_UNAVAILABLE"
 		fi
 		_hrff_write_external_outcome "$session_key" "$outcome_reason" "0" "$retry_class" || true
 		_cmd_run_finish "$session_key" "$_HRW_STATUS_FAIL"
@@ -284,6 +405,9 @@ _build_agy_cmd() {
 
 	case "$role_name" in
 	worker | pulse)
+		if [[ "${AIDEVOPS_AGY_NO_SERVER:-1}" == "1" ]]; then
+			printf '%s\0' "--no-server"
+		fi
 		printf '%s\0' "--dangerously-skip-permissions"
 		;;
 	*)

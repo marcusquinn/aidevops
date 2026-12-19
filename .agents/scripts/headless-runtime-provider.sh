@@ -58,6 +58,7 @@ provider_signature_override_var() {
 	anthropic) printf '%s' "AIDEVOPS_HEADLESS_AUTH_SIGNATURE_ANTHROPIC" ;;
 	openai) printf '%s' "AIDEVOPS_HEADLESS_AUTH_SIGNATURE_OPENAI" ;;
 	xai) printf '%s' "AIDEVOPS_HEADLESS_AUTH_SIGNATURE_XAI" ;;
+	agy | antigravity | agy-3p | agy-gemini) printf '%s' "AIDEVOPS_HEADLESS_AUTH_SIGNATURE_AGY" ;;
 	*) printf '%s' "" ;;
 	esac
 	return 0
@@ -139,6 +140,14 @@ get_auth_signature() {
 		auth_mtime=$(file_mtime "$OPENCODE_AUTH_FILE")
 		auth_material="${auth_material}|mtime=${auth_mtime}"
 		;;
+	agy | antigravity | agy-3p | agy-gemini)
+		# Keep quota-cache mtime out of auth_material so a normal quota refresh
+		# never clears an unexpired provider backoff; rely on credential mtime only.
+		local agy_token_file="${HOME}/.gemini/antigravity-cli/antigravity-oauth-token"
+		local agy_token_mtime=""
+		agy_token_mtime=$(file_mtime "$agy_token_file")
+		auth_material="${auth_material}|token_mtime=${agy_token_mtime}"
+		;;
 	*)
 		auth_material="${auth_material}|unknown=true"
 		;;
@@ -214,6 +223,15 @@ provider_auth_available() {
 	local | ollama)
 		# Local/Ollama providers are always considered available (no auth needed -- local daemon)
 		return 0
+		;;
+	agy | antigravity | agy-3p | agy-gemini)
+		# Antigravity CLI pools (third_party / gemini) require installed + authenticated
+		# agy CLI, quota above floor, and cloud-allowed trust boundary.
+		if declare -F _headless_agy_provider_available >/dev/null 2>&1; then
+			_headless_agy_provider_available "$provider"
+			return $?
+		fi
+		return 1
 		;;
 	*)
 		# Unknown provider: assume available (don't silently drop unknown providers)
@@ -600,6 +618,19 @@ _clear_model_unavailable_availability() {
 	return 0
 }
 
+_maybe_invalidate_agy_backoff_cache() {
+	local provider="$1"
+	local reason="$2"
+	declare -F _headless_agy_provider_is_agy >/dev/null 2>&1 || return 0
+	_headless_agy_provider_is_agy "$provider" || return 0
+	case "$reason" in
+	rate_limit | quota_exceeded | auth_error)
+		declare -F _headless_agy_invalidate_cache >/dev/null 2>&1 && _headless_agy_invalidate_cache
+		;;
+	esac
+	return 0
+}
+
 record_provider_backoff() {
 	local provider="$1"
 	local reason="$2"
@@ -634,6 +665,7 @@ record_provider_backoff() {
 	else
 		backoff_key="$model"
 	fi
+	_maybe_invalidate_agy_backoff_cache "$provider" "$reason"
 
 	if _headless_private_workload_enabled || [[ "$suppress_details" == "1" ]]; then
 		details="ephemeral workload details suppressed"

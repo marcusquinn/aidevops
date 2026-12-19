@@ -179,13 +179,22 @@ _pulse_warn_if_legacy_model_var_from_credentials() {
 # file still contains the active legacy setting; inherited stale process env
 # alone is not actionable and caused noisy merge-routine logs (GH#24373).
 MODEL_AVAILABILITY_HELPER="${MODEL_AVAILABILITY_HELPER:-${SCRIPT_DIR}/model-availability-helper.sh}"
+PULSE_SUPERVISOR_TIER="${PULSE_SUPERVISOR_TIER:-standard}"
+case "$PULSE_SUPERVISOR_TIER" in
+simple | standard | thinking) ;;
+*) PULSE_SUPERVISOR_TIER="standard" ;;
+esac
+PULSE_SUPERVISOR_STALL_ESCALATION_THRESHOLD="${PULSE_SUPERVISOR_STALL_ESCALATION_THRESHOLD:-2}"
+PULSE_SUPERVISOR_STALL_ESCALATION_THRESHOLD=$(_validate_int PULSE_SUPERVISOR_STALL_ESCALATION_THRESHOLD "$PULSE_SUPERVISOR_STALL_ESCALATION_THRESHOLD" 2 1)
 _pulse_warn_if_legacy_model_var_from_credentials "PULSE_MODEL" "${PULSE_MODEL:-}"
 _pulse_warn_if_legacy_model_var_from_credentials "AIDEVOPS_HEADLESS_MODELS" "${AIDEVOPS_HEADLESS_MODELS:-}"
+_PULSE_MODEL_AUTO_RESOLVED=0
 if [[ -z "${PULSE_MODEL:-}" ]] && [[ -x "$MODEL_AVAILABILITY_HELPER" ]]; then
-	PULSE_MODEL=$("$MODEL_AVAILABILITY_HELPER" resolve thinking --quiet 2>/dev/null || true)
+	PULSE_MODEL=$("$MODEL_AVAILABILITY_HELPER" resolve "$PULSE_SUPERVISOR_TIER" --quiet 2>/dev/null || true)
+	[[ -z "$PULSE_MODEL" ]] || _PULSE_MODEL_AUTO_RESOLVED=1
 fi
-# If pre-resolution fails, let the headless thinking route apply availability
-# and provider policy; never turn failure into an unrelated hardcoded model pin.
+# If pre-resolution fails, let the headless route apply availability and
+# provider policy; never turn failure into an unrelated hardcoded model pin.
 PULSE_MODEL="${PULSE_MODEL:-}"
 PULSE_BACKFILL_MAX_ATTEMPTS="${PULSE_BACKFILL_MAX_ATTEMPTS:-3}"                                            # Additional pulse passes when below utilization target (t1453)
 PULSE_LAUNCH_GRACE_SECONDS="${PULSE_LAUNCH_GRACE_SECONDS:-35}"                                             # Max grace window for worker process to appear after dispatch (t1453) — raised from 20s to 35s: sandbox-exec + opencode cold-start takes ~25-30s

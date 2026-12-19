@@ -23,6 +23,7 @@ import {
   requestBodyAllowed, selectOpenAISeat, transformedBody,
 } from "./v2-provider-request.mjs";
 import { usageUpdateFromHeaders } from "./oauth-pool-ordering.mjs";
+import { codexUsageUpdateFromHeaders } from "./openai-codex-usage.mjs";
 import { createCacheKeepalive } from "./cache-keepalive.mjs";
 
 const SUPPORTED_PROVIDERS = new Set(["anthropic", "openai", "xai"]);
@@ -134,8 +135,11 @@ function createHttpRequestHook(runtime) {
       sessionID: event.sessionID,
     });
     runtime.retryState.delete(key);
+    const nowIso = new Date().toISOString();
+    const isInteractive = process.env.AIDEVOPS_HEADLESS !== "1" && process.env.AIDEVOPS_HEADLESS !== "true";
     runtime.updateAccount(provider, poolAccountKey(account), {
-      lastUsed: new Date().toISOString(),
+      lastUsed: nowIso,
+      ...(isInteractive ? { interactiveLastUsed: nowIso } : {}),
       status: "active",
     });
   };
@@ -156,6 +160,21 @@ function recordAnthropicUsage(runtime, account, response) {
   }
 }
 
+/**
+ * Persist the OpenAI seat's dual-window Codex usage headers (`x-codex-*`).
+ * Best-effort: never throws, never reads the body.
+ */
+function recordOpenAIUsage(runtime, account, response) {
+  try {
+    const key = poolAccountKey(account);
+    const stored = runtime.listAccounts("openai").find((a) => poolAccountKey(a) === key) || account;
+    const patch = codexUsageUpdateFromHeaders(stored, response?.headers);
+    if (patch) runtime.updateAccount("openai", key, patch);
+  } catch {
+    /* usage capture must never block the response path */
+  }
+}
+
 function createHttpResponseHook(runtime) {
   return async function httpResponse(event) {
     const provider = event.model?.providerID;
@@ -171,6 +190,7 @@ function createHttpResponseHook(runtime) {
     }
     if (provider === "anthropic") recordAnthropicUsage(runtime, account, event.response);
     if (provider === "openai" && event.request.headers.get("authorization") !== `Bearer ${account.access}`) return;
+    if (provider === "openai") recordOpenAIUsage(runtime, account, event.response);
     const { usageLimited, authFailed } = await classifyProviderResponse(provider, event.response);
     if (usageLimited) {
       const cooldown = provider === "openai" ? parseRetryAfterMs(event.response) : cooldownFromResponse(event.response);

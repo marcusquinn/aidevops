@@ -875,6 +875,15 @@ _wah_emit_providers_human() {
 		| if ($rows | length) == 0 then "  (no recent samples)"
 		else $rows[] | "  ts=\(.ts) provider=\(.provider // "") model=\(.model // "") result=\(.result // "") issue=\(.issue_number // "") session=\(.session_key // "")"
 		end' 2>/dev/null || printf '  (recent samples unavailable)\n'
+	local pacing_py="${SCRIPT_DIR}/provider_quota_pacing.py"
+	if [[ -f "$pacing_py" ]] && command -v python3 >/dev/null 2>&1; then
+		local pacing_out="" pacing_state_db=""
+		pacing_state_db="${AIDEVOPS_HEADLESS_RUNTIME_DIR:-${HOME}/.aidevops/.agent-workspace/headless-runtime}/state.db"
+		pacing_out=$(python3 "$pacing_py" status --state-db "$pacing_state_db" 2>/dev/null) || pacing_out=""
+		if [[ -n "$pacing_out" ]]; then
+			printf '\n%s\n' "$pacing_out"
+		fi
+	fi
 	printf '%s\n' "$divider"
 	return 0
 }

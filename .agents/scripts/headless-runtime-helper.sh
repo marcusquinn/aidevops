@@ -1169,6 +1169,7 @@ cmd_run() {
 	local variant_override=""
 	local agent_name=""
 	local headless_runtime=""
+	local _headless_runtime_explicit=0
 	local detach=0
 	local private_workload="${AIDEVOPS_PRIVATE_WORKLOAD:-0}"
 	local private_profile_sha256=""
@@ -1261,6 +1262,12 @@ cmd_canary() {
 		[[ "$choose_exit" -eq 75 ]] || choose_exit=78
 		print_warning "[lifecycle] canary_model_selection_unavailable role=$role tier=$tier_name rc=$choose_exit"
 		return "$choose_exit"
+	fi
+	local selected_provider=""
+	selected_provider=$(extract_provider "$selected_model" 2>/dev/null || true)
+	if declare -F _headless_agy_provider_is_agy >/dev/null 2>&1 && _headless_agy_provider_is_agy "$selected_provider"; then
+		_headless_agy_canary "$selected_model" "$tier_name"
+		return $?
 	fi
 	_enforce_opencode_version_pin || return $?
 	_run_canary_test "$selected_model"

@@ -2,34 +2,59 @@
 // SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
 
 /**
- * Reset-aware seat ordering (t19125).
+ * Dual-window, budget-paced seat ordering (t19125 / budget-paced rotation).
  *
- * Usage windows are use-it-or-lose-it, so within one `priority` tier a seat
- * whose window resets soonest (and still has quota) is preferred: earliest
- * deadline first. Seats with no usable data compare equal to each other and
- * sort after known-good seats, so callers' own tiebreak (LRU or seat key)
- * keeps today's behaviour when no data exists.
+ * Usage windows are use-it-or-lose-it, so within one `priority` tier healthy
+ * seats are ordered by burnable surplus pace (`remaining_pct / hours_to_reset`,
+ * highest first): a seat expiring soon with ample headroom wins over one with
+ * days left, while a nearly-spent seat yields to a fresher seat instead of
+ * draining to 429. Seats whose recorded reset has already passed are treated
+ * as freshly reset (100% headroom, ready to refresh) so they never starve
+ * behind seats with future resets. Seats with <= 15% left in a live 5h burst
+ * window are deprioritized ahead of 429 cascades. Seats with no usable data
+ * compare equal to each other so callers' own tiebreak (LRU or seat key)
+ * preserves existing behaviour.
  *
- * Data source: Claude CLI stream-json `rate_limit_event.rate_limit_info`
- * (`status`, `resetsAt`, `rateLimitType`, optional `utilization`), observed in
- * claude-proxy-streaming.mjs. Only the numeric/enum fields are persisted.
- *
- * Mirrored in .agents/scripts/oauth-pool-lib/pool_ops_rotate.py.
+ * Mirrored in .agents/scripts/oauth-pool-lib/_seat_ordering.py.
  */
 
-/** Seats at or below this remaining percentage are not preferred on reset grounds. */
+import { toMs } from "./oauth-pool-usage-headers.mjs";
+
+export {
+  USAGE_REWRITE_INTERVAL_MS,
+  mergeUsagePatch,
+  rateLimitInfoFromHeaders,
+  shouldReplaceUsage,
+  usagePatchFromRateLimitInfo,
+  usageUpdateFromHeaders,
+} from "./oauth-pool-usage-headers.mjs";
+
+/** Seats at or below this weekly remaining percentage are not preferred. */
 export const USAGE_REMAINING_FLOOR_PCT = 5;
+
+/** Seats at or below this live 5h remaining percentage are burst-guarded. */
+export const USAGE_5H_GUARD_FLOOR_PCT = 15;
 
 /** Observations older than this are unknown even if the reset is still in the future. */
 export const USAGE_MAX_AGE_MS = 8 * 24 * 60 * 60 * 1000;
 
-/** Window types, weekly first. Unknown window names rank last. */
-const WINDOW_RANK = { seven_day: 0, seven_day_opus: 0, seven_day_sonnet: 0, five_hour: 1 };
+/** Assumed pace (%/hour) for a freshly-reset seat (equivalent to 100% over 24h). */
+const FRESHLY_RESET_PACE = 100 / 24;
 
-function toMs(value) {
-  const n = Number(value);
-  if (!Number.isFinite(n) || n <= 0) return 0;
-  return n < 1e12 ? n * 1000 : n; // epoch seconds -> ms
+function finitePct(value) {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function weeklyReset(account) {
+  const direct = toMs(account?.usage7dResetAt);
+  if (direct) return direct;
+  return account?.usageWindow === "five_hour" ? 0 : toMs(account?.usageResetAt);
+}
+
+function weeklyPct(account) {
+  const direct = finitePct(account?.usage7dRemainingPct);
+  if (direct !== null) return direct;
+  return account?.usageWindow === "five_hour" ? null : finitePct(account?.usageRemainingPct);
 }
 
 /**
@@ -39,140 +64,81 @@ function toMs(value) {
  * @returns {number|null}
  */
 export function usableResetAt(account, now = Date.now()) {
-  const reset = toMs(account?.usageResetAt);
-  if (!reset || reset <= now) return null;
+  const reset = weeklyReset(account);
   const observed = toMs(account?.usageObservedAt);
+  const pct = weeklyPct(account);
+  if (reset <= now) return null;
   if (observed && now - observed > USAGE_MAX_AGE_MS) return null;
-  const pct = account?.usageRemainingPct;
-  if (typeof pct === "number" && pct <= USAGE_REMAINING_FLOOR_PCT) return null;
-  return reset;
+  return pct !== null && pct <= USAGE_REMAINING_FLOOR_PCT ? null : reset;
+}
+
+function fiveHourState(account, now) {
+  const reset = toMs(account?.usage5hResetAt);
+  const pct = finitePct(account?.usage5hRemainingPct);
+  const active = reset > now && pct !== null;
+  return { reset, pct, active, guarded: active && pct <= USAGE_5H_GUARD_FLOOR_PCT };
+}
+
+function activeSeatPaceKey(account, reset, fiveH, now) {
+  const pct = weeklyPct(account);
+  if (pct !== null && pct <= USAGE_REMAINING_FLOOR_PCT) {
+    return { group: 3, pace: 0, reset };
+  }
+  const basePace = (pct ?? 50) / Math.max(1, (reset - now) / 3_600_000);
+  if (fiveH.guarded) return { group: 2, pace: basePace, reset };
+  const weight = fiveH.active ? (0.75 + 0.25 * Math.max(0, Math.min(1, fiveH.pct / 100))) : 1;
+  return { group: 0, pace: basePace * weight, reset };
 }
 
 /**
- * Compare two seats of equal priority by reset time. Returns 0 when neither
- * has usable data or the resets are equal, so the caller's tiebreak applies.
+ * Classify a seat for budget-paced rotation ordering.
+ * Group 0: healthy known seat or freshly-reset seat (ordered by pace desc, reset asc).
+ * Group 1: unknown seat (no usage telemetry; caller LRU tiebreak applies).
+ * Group 2: 5h burst-guarded seat (live 5h remaining <= USAGE_5H_GUARD_FLOOR_PCT).
+ * Group 3: weekly exhausted seat (live weekly remaining <= USAGE_REMAINING_FLOOR_PCT).
+ * @param {object} account @param {number} [now]
+ * @returns {{ group: number, pace: number, reset: number }}
+ */
+export function seatOrderingKey(account, now = Date.now()) {
+  const reset = weeklyReset(account);
+  const observed = toMs(account?.usageObservedAt);
+  const fiveH = fiveHourState(account, now);
+  const stale = observed > 0 && now - observed > USAGE_MAX_AGE_MS;
+
+  if (!reset || stale || reset <= now) {
+    if (fiveH.guarded) return { group: 2, pace: 0, reset: fiveH.reset };
+    const freshlyReset = reset > 0 && !stale;
+    return { group: freshlyReset ? 0 : 1, pace: freshlyReset ? FRESHLY_RESET_PACE : 0, reset: 0 };
+  }
+  return activeSeatPaceKey(account, reset, fiveH, now);
+}
+
+/**
+ * Compare two seats of equal priority by dual-window budget pace and reset.
+ * Returns 0 when neither has distinguishing data, so the caller's tiebreak applies.
  * @param {object} a @param {object} b @param {number} [now]
  */
 export function compareByReset(a, b, now = Date.now()) {
-  const ra = usableResetAt(a, now);
-  const rb = usableResetAt(b, now);
-  if (ra === null && rb === null) return 0;
-  if (ra === null) return 1;
-  if (rb === null) return -1;
-  return ra - rb;
-}
-
-/**
- * Build a patch from a Claude CLI `rate_limit_info` object. Returns null when
- * the event carries nothing usable. Never includes tokens or headers.
- * @param {object} info
- * @param {number} [now]
- */
-export function usagePatchFromRateLimitInfo(info, now = Date.now()) {
-  if (!info || typeof info !== "object") return null;
-  const resetAt = toMs(info.resetsAt);
-  if (!resetAt || resetAt <= now) return null;
-  let remaining = null;
-  if (info.status === "rejected") {
-    remaining = 0;
-  } else if (typeof info.utilization === "number" && info.utilization >= 0) {
-    // Fraction (0-1) from the CLI; tolerate percentages above 1.
-    const used = info.utilization <= 1 ? info.utilization * 100 : info.utilization;
-    remaining = Math.max(0, Math.min(100, Math.round(100 - used)));
-  }
-  return {
-    usageResetAt: resetAt,
-    usageRemainingPct: remaining,
-    usageWindow: typeof info.rateLimitType === "string" ? info.rateLimitType : null,
-    usageObservedAt: now,
-  };
-}
-
-/**
- * Decide whether a new observation should replace the stored one. Weekly
- * windows win over shorter ones; otherwise the newer observation wins.
- * @param {object} account @param {object} patch @param {number} [now]
- */
-export function shouldReplaceUsage(account, patch, now = Date.now()) {
-  if (!patch) return false;
-  const existingReset = toMs(account?.usageResetAt);
-  if (!existingReset || existingReset <= now) return true;
-  const rank = (w) => WINDOW_RANK[w] ?? 2;
-  const er = rank(account?.usageWindow);
-  const nr = rank(patch.usageWindow);
-  if (nr !== er) return nr < er;
-  return toMs(patch.usageObservedAt) >= toMs(account?.usageObservedAt);
-}
-
-/** Unchanged observations newer than this are not rewritten (limits pool-lock churn). */
-export const USAGE_REWRITE_INTERVAL_MS = 10 * 60 * 1000;
-
-const UNIFIED_HEADER_PREFIX = "anthropic-ratelimit-unified-";
-
-/** Header-name window segments, weekly first, mapped to `rateLimitType` names. */
-const HEADER_WINDOWS = [["7d", "seven_day"], ["5h", "five_hour"]];
-
-function headerNumber(headers, name) {
-  const raw = headers.get(UNIFIED_HEADER_PREFIX + name);
-  if (raw === null || raw === "") return undefined;
-  const n = Number(raw);
-  return Number.isFinite(n) ? n : undefined;
-}
-
-/**
- * Build a `rate_limit_info`-shaped object from Anthropic response headers
- * (t19127). Names verified against the installed Claude CLI and a live OAuth
- * response: `anthropic-ratelimit-unified-{7d,5h}-{reset,utilization,status}`
- * (reset in epoch seconds, utilization a 0-1 fraction), with the aggregate
- * `anthropic-ratelimit-unified-{reset,status,representative-claim}` fallback.
- * Reads only those headers. Returns null when none are present.
- * @param {Headers|undefined|null} headers
- */
-export function rateLimitInfoFromHeaders(headers) {
-  if (!headers || typeof headers.get !== "function") return null;
-  for (const [segment, window] of HEADER_WINDOWS) {
-    const resetsAt = headerNumber(headers, `${segment}-reset`);
-    if (resetsAt === undefined) continue;
-    return {
-      status: headers.get(`${UNIFIED_HEADER_PREFIX}${segment}-status`) || undefined,
-      resetsAt,
-      rateLimitType: window,
-      utilization: headerNumber(headers, `${segment}-utilization`),
-    };
-  }
-  const resetsAt = headerNumber(headers, "reset");
-  if (resetsAt === undefined) return null;
-  return {
-    status: headers.get(`${UNIFIED_HEADER_PREFIX}status`) || undefined,
-    resetsAt,
-    rateLimitType: headers.get(`${UNIFIED_HEADER_PREFIX}representative-claim`) || undefined,
-  };
-}
-
-/**
- * Return the usage patch to persist for a seat from response headers, or null
- * when there is nothing new: no headers, an observation that should not
- * replace the stored one, or an unchanged reading written recently.
- * @param {object} account - stored pool entry
- * @param {Headers|undefined|null} headers
- * @param {number} [now]
- */
-export function usageUpdateFromHeaders(account, headers, now = Date.now()) {
-  const patch = usagePatchFromRateLimitInfo(rateLimitInfoFromHeaders(headers), now);
-  if (!patch || !shouldReplaceUsage(account, patch, now)) return null;
-  const unchanged = toMs(account?.usageResetAt) === patch.usageResetAt &&
-    account?.usageRemainingPct === patch.usageRemainingPct &&
-    account?.usageWindow === patch.usageWindow;
-  if (unchanged && now - toMs(account?.usageObservedAt) < USAGE_REWRITE_INTERVAL_MS) return null;
-  return patch;
+  const ka = seatOrderingKey(a, now);
+  const kb = seatOrderingKey(b, now);
+  if (ka.group !== kb.group) return ka.group - kb.group;
+  if (ka.group === 1) return 0;
+  const paceDiff = Math.round(kb.pace * 10000) - Math.round(ka.pace * 10000);
+  return paceDiff !== 0 ? paceDiff : ka.reset - kb.reset;
 }
 
 /** Human-readable usage summary for `model-accounts-pool list`. */
 export function describeUsage(account, now = Date.now()) {
-  const reset = toMs(account?.usageResetAt);
-  if (!reset || reset <= now) return "unknown";
+  const reset = weeklyReset(account);
+  const observed = toMs(account?.usageObservedAt);
+  const stale = observed > 0 && now - observed > USAGE_MAX_AGE_MS;
+  const fiveH = fiveHourState(account, now);
+  const fiveHSuffix = fiveH.active ? ` (5h: ${fiveH.pct}% left)` : "";
+  if (!reset || stale) return fiveH.active ? `5h: ${fiveH.pct}% left` : "unknown";
+  if (reset <= now) return `reset (ready to refresh)${fiveHSuffix}`;
   const hours = Math.round((reset - now) / 3600000);
   const when = hours >= 48 ? `${Math.round(hours / 24)}d` : `${hours}h`;
-  const pct = typeof account?.usageRemainingPct === "number" ? `${account.usageRemainingPct}% left` : "remaining unknown";
-  return `resets in ${when} (${new Date(reset).toISOString()}), ${pct}`;
+  const pctVal = weeklyPct(account);
+  const pct = pctVal !== null ? `${pctVal}% left` : "remaining unknown";
+  return `resets in ${when} (${new Date(reset).toISOString()}), ${pct}${fiveHSuffix}`;
 }
