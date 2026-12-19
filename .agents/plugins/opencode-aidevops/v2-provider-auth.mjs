@@ -22,6 +22,10 @@ import {
   anthropicRequest, buildProviderRequest, POOL_MARKER, recoverOpenAISeat,
   requestBodyAllowed, selectOpenAISeat, transformedBody,
 } from "./v2-provider-request.mjs";
+import {
+  alignSingleSeatCooldownDelay, logRateLimitCooldown, MAX_COOLDOWN_WAIT_MS,
+  selectPooledProviderSeat, waitWithAbort,
+} from "./v2-provider-cooldown.mjs";
 import { usageUpdateFromHeaders } from "./oauth-pool-ordering.mjs";
 import { codexUsageUpdateFromHeaders } from "./openai-codex-usage.mjs";
 import { createCacheKeepalive } from "./cache-keepalive.mjs";
@@ -79,13 +83,13 @@ async function classifyProviderResponse(provider, response) {
   };
 }
 
-function cooldownFromResponse(response) {
+function cooldownFromResponse(response, now = Date.now()) {
   const retryAfter = response.headers.get("retry-after");
   if (!retryAfter) return DEFAULT_COOLDOWN_MS;
   const seconds = Number(retryAfter);
   if (Number.isFinite(seconds)) return Math.max(seconds * 1000, DEFAULT_COOLDOWN_MS);
   const date = Date.parse(retryAfter);
-  return Number.isFinite(date) ? Math.max(date - Date.now(), DEFAULT_COOLDOWN_MS) : DEFAULT_COOLDOWN_MS;
+  return Number.isFinite(date) ? Math.max(date - now, DEFAULT_COOLDOWN_MS) : DEFAULT_COOLDOWN_MS;
 }
 
 function hasExplicitStaticXAIKey() {
@@ -101,11 +105,10 @@ async function selectRequestAccount(runtime, event, provider, retry) {
     provider, PROVIDER_ACTIVATION_ENV[provider], runtime.getPoolFilePath(),
   );
   if (provider === "openai") return selectOpenAISeat(runtime, event, retry, checkEmpty);
-  if (runtime.listAccounts(provider).length === 0) {
-    checkEmpty();
-    return null;
-  }
-  return runtime.selectAccount(provider, retry?.seat || "");
+  return selectPooledProviderSeat(runtime, event, provider, retry, {
+    checkEmpty,
+    hasStaticXAI: hasExplicitStaticXAIKey(),
+  });
 }
 
 function createHttpRequestHook(runtime) {
@@ -116,8 +119,9 @@ function createHttpRequestHook(runtime) {
     const key = affinityKey(event);
     // Retry state holds the seat key (email + optional orgId, GH#38959), so a
     // rate-limited Team seat does not also skip the same-email Personal seat.
+    // Consume immediately so an unavailable attempt never leaves stale skipKey.
     const retry = runtime.retryState.get(key);
-    if (retry?.retrySeat) runtime.retryState.delete(key);
+    runtime.retryState.delete(key);
     const account = await selectRequestAccount(runtime, event, provider, retry);
     if (!account?.access) return;
     runtime.activateProvider(provider);
@@ -134,8 +138,7 @@ function createHttpRequestHook(runtime) {
       headers: new Headers(original.headers), seat: poolAccountKey(account),
       sessionID: event.sessionID,
     });
-    runtime.retryState.delete(key);
-    const nowIso = new Date().toISOString();
+    const nowIso = new Date(runtime.now()).toISOString();
     const isInteractive = process.env.AIDEVOPS_HEADLESS !== "1" && process.env.AIDEVOPS_HEADLESS !== "true";
     runtime.updateAccount(provider, poolAccountKey(account), {
       lastUsed: nowIso,
@@ -193,13 +196,21 @@ function createHttpResponseHook(runtime) {
     if (provider === "openai") recordOpenAIUsage(runtime, account, event.response);
     const { usageLimited, authFailed } = await classifyProviderResponse(provider, event.response);
     if (usageLimited) {
-      const cooldown = provider === "openai" ? parseRetryAfterMs(event.response) : cooldownFromResponse(event.response);
+      const now = runtime.now();
+      const retryAfter = event.response.headers.get("retry-after");
+      const cooldown = provider === "openai"
+        ? parseRetryAfterMs(event.response)
+        : cooldownFromResponse(event.response, now);
+      const cooldownUntil = now + cooldown;
       runtime.updateAccount(provider, poolAccountKey(account), {
         status: "rate-limited",
-        cooldownUntil: Date.now() + cooldown,
-        lastUsed: new Date().toISOString(),
+        cooldownUntil,
+        lastUsed: new Date(now).toISOString(),
       });
-      runtime.retryState.set(key, { seat: poolAccountKey(account), delay: 0 });
+      logRateLimitCooldown({
+        provider, account, status: event.response.status, retryAfter, cooldownMs: cooldown, cooldownUntil,
+      });
+      runtime.retryState.set(key, { seat: poolAccountKey(account), delay: 0, cooldownUntil });
     } else if (authFailed && provider === "openai") {
       runtime.retryState.set(key, await recoverOpenAISeat(runtime, account, context));
     } else if (authFailed) {
@@ -213,15 +224,21 @@ function createHttpResponseHook(runtime) {
 function createRetryHook(runtime) {
   return function retry(event) {
     const provider = event.model?.providerID;
-    const state = runtime.retryState.get(affinityKey(event));
+    const key = affinityKey(event);
+    const state = runtime.retryState.get(key);
     if (!state || !SUPPORTED_PROVIDERS.has(provider)) return;
     if (state.refreshSeat) {
-      runtime.retryState.set(affinityKey(event), { retrySeat: state.refreshSeat });
+      runtime.retryState.set(key, { retrySeat: state.refreshSeat });
       event.decision = { retry: true, delay: 0 };
       return;
     }
     const alternatives = runtime.listAccounts(provider).filter((account) => poolAccountKey(account) !== state.seat);
-    if (alternatives.length === 0 || event.attempt > alternatives.length) return;
+    if (alternatives.length === 0) {
+      runtime.retryState.delete(key);
+      alignSingleSeatCooldownDelay(event, state, runtime.now());
+      return;
+    }
+    if (event.attempt > alternatives.length) return;
     event.decision = { retry: true, delay: state.delay };
   };
 }
@@ -238,6 +255,9 @@ export function createV2ProviderAuthRuntime(dependencies = {}) {
     getPoolFilePath: dependencies.getPoolFilePath || getPoolFilePath,
     validateToken: dependencies.ensureValidToken || ensureValidToken,
     fetch: dependencies.fetch || globalThis.fetch,
+    now: dependencies.now || Date.now,
+    sleep: dependencies.sleep || waitWithAbort,
+    maxCooldownWaitMs: dependencies.maxCooldownWaitMs ?? MAX_COOLDOWN_WAIT_MS,
     requestAccounts: new WeakMap(),
     requestContexts: new WeakMap(),
     retryState: new Map(),

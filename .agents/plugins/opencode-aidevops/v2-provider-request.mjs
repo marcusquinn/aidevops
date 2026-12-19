@@ -4,9 +4,10 @@
 import { isCodexBackendRequest, transformOpenAIRequestBody } from "./openai-codex-request.mjs";
 import { addBetaQueryParam, buildRequestHeaders, transformRequestBody } from "./provider-auth-request.mjs";
 import { poolAccountKey } from "./oauth-pool.mjs";
+import { notifyUnavailableSeat, POOL_MARKER } from "./v2-provider-cooldown.mjs";
 
 const CODEX_RESPONSES = "https://chatgpt.com/backend-api/codex/responses";
-export const POOL_MARKER = "aidevops-oauth-pool";
+export { POOL_MARKER };
 
 // GH#42731: without a native ChatGPT credential the host builds a Platform
 // request. Only our activation marker authorizes switching that request to OAuth.
@@ -94,13 +95,7 @@ async function unavailableOpenAISeat(runtime, event) {
   // V2 wraps HTTP hook exceptions in a generic stream error. Keep the
   // actionable diagnostic in the plugin log and the interactive TUI.
   const message = "No OpenAI pool account available; check account status and cooldowns";
-  console.error(`[aidevops] ${message}`);
-  if (!event.kind || event.kind === "primary") {
-    await runtime.tui?.showToast({
-      sessionID: event.sessionID,
-      body: { title: "OpenAI OAuth", message, variant: "error", duration: 10000 },
-    }).catch(() => {});
-  }
+  await notifyUnavailableSeat(runtime, event, "openai", message, "error");
   throw new Error(`[aidevops] ${message}`);
 }
 
@@ -112,10 +107,12 @@ export async function selectOpenAISeat(runtime, event, retry, checkEmpty) {
     if (isCodexBackendRequest(event.request)) return null;
     return unavailableOpenAISeat(runtime, event);
   }
+  const skipKey = retry?.seat && accounts.some((a) => poolAccountKey(a) !== retry.seat)
+    ? retry.seat : "";
   const account = retry?.retrySeat
     ? accounts.find((a) => poolAccountKey(a) === retry.retrySeat &&
-        ["active", "idle"].includes(a.status) && !(a.cooldownUntil > Date.now()))
-    : await runtime.selectAccount("openai", retry?.seat || "");
+        ["active", "idle"].includes(a.status) && !(a.cooldownUntil > runtime.now()))
+    : await runtime.selectAccount("openai", skipKey);
   return account?.access ? account : unavailableOpenAISeat(runtime, event);
 }
 
