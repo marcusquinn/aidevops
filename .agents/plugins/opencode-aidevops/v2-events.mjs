@@ -92,17 +92,21 @@ export function createV2CompletionNormalizer() {
 
 // Project only identified lifecycle and completion evidence. Catalogue changes
 // and stream fragments still reach the original permission, recovery and bus hooks.
-export function createV2Observer({ childLineage, handleEvent, resolveSessionModel }) {
+export function createV2Observer({ childLineage, handleEvent, resolveSessionModel, cacheMonitor }) {
   const normalizeCompletion = createV2CompletionNormalizer();
   const context = { resolveSessionModel };
   return (event) => {
     const sessionID = event?.data?.sessionID;
     const completed = normalizeCompletion(event, childLineage(event));
-    if (completed) return handleEvent({ event: completed }, { ...context, observedRouting: completed.observedRouting });
+    if (completed) return handleEvent({ event: completed }, {
+      ...context, observedRouting: completed.observedRouting,
+      cachePrefix: cacheMonitor?.complete(completed.properties.info),
+    });
     // An end-only redelivery no longer has a start to normalize. Retry just
     // the original transaction if the transport reported a write failure.
     if (event?.type === "session.step.ended") return retryFailedRequest(`${sessionID}/${event.data?.assistantMessageID}`);
     if (!sessionID || !/^session\.(?:created|deleted|execution\.|compaction\.|error|.*\.(?:failed|cancelled|retry))/.test(event.type)) return;
+    cacheMonitor?.lifecycle(event);
     return handleEvent({ event: { type: event.type, properties: { sessionID } } }, context);
   };
 }

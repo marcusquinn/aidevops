@@ -8,6 +8,8 @@ import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 
 import { createCacheStabilityMonitor } from "../cache-stability.mjs";
+import { createOpenAICacheMonitor } from "../openai-cache-stability.mjs";
+import { createV2Observer } from "../v2-events.mjs";
 
 const marker = { type: "ephemeral" };
 
@@ -83,4 +85,84 @@ describe("cache stability monitor", () => {
     observe(second, { sessionID: "thinking" });
     assert.match(lines.at(-1), /family=agent segment=history index=1\/5 role=assistant block=1\/2 type=thinking change=removed chars=48->0/);
   });
+});
+
+test("OpenAI context evidence follows normalized steps, not auxiliary calls or replayed ends", () => {
+  const cacheMonitor = createOpenAICacheMonitor();
+  const model = { providerID: "openai", id: "gpt-6.3-astra" };
+  const event = {
+    sessionID: "private-session", model, tools: { private_tool: { description: "private" } },
+    system: [{ text: "private instructions" }], messages: [{ role: "user", content: "private prompt" }],
+  };
+  const evidence = [];
+  const observe = createV2Observer({
+    cacheMonitor, childLineage: () => undefined,
+    handleEvent: ({ event }, meta) => {
+      if (event.type === "message.updated") evidence.push(meta.cachePrefix);
+    },
+  });
+  function complete(assistantMessageID) {
+    const created = Date.now();
+    const data = { sessionID: event.sessionID, assistantMessageID };
+    observe({ type: "session.step.started", created, data: { ...data, model } });
+    const end = { type: "session.step.ended", created, data: { ...data, tokens: { input: 70000, cache: { read: 18304 } } } };
+    observe(end);
+    observe(end);
+  }
+  const original = structuredClone(event);
+  cacheMonitor.capture(event);
+  const headers = { "session-id": "private-key", "chatgpt-account-id": "private-account" };
+  const request = new Request("https://example.test/", { headers, method: "POST", body: "private" });
+  cacheMonitor.route({ ...event, kind: "primary", request });
+  assert.deepEqual(event, original);
+  assert.equal(request.bodyUsed, false);
+  complete("first");
+  event.messages[0].metadata = { internal: "ignored" };
+  event.messages.push({ role: "tool", content: "private" });
+  cacheMonitor.capture(event);
+  cacheMonitor.route({ ...event, kind: "primary", headers: { ...headers, "session-id": "changed-key" } });
+  cacheMonitor.route({ ...event, kind: "compaction", headers });
+  complete("second");
+  assert.equal(evidence.length, 2);
+  assert.deepEqual(evidence[0], { segment: "baseline" });
+  assert.deepEqual(evidence[1], {
+    segment: "append", account: "same", affinity: "changed", host_affinity: "absent",
+    compacted: false, gap_ms: evidence[1].gap_ms,
+  });
+  assert.ok(evidence[1].gap_ms >= 0);
+  event.messages[1].content = "different private result";
+  cacheMonitor.capture(event);
+  complete("third");
+  const edit = evidence[2];
+  assert.deepEqual([edit.segment, edit.role, edit.index, edit.prior_messages], ["history", "tool", 1, 2]);
+  assert.ok(!JSON.stringify(evidence).includes("private"));
+});
+
+test("OpenAI cache monitor discards failed, disabled, oversized and mismatched captures", () => {
+  const monitor = createOpenAICacheMonitor();
+  const event = {
+    sessionID: "session", model: { providerID: "openai", id: "astra" },
+    tools: {}, system: [], messages: [{ role: "user", content: "input" }],
+  };
+  const complete = (sessionID = event.sessionID, time = Date.now()) => monitor.complete({
+    sessionID, providerID: "openai", modelID: "astra", time: { created: time, completed: time },
+  });
+  monitor.capture(event);
+  assert.equal(complete("other"), undefined);
+  assert.equal(complete(event.sessionID, 1), undefined);
+  assert.equal(complete().segment, "baseline");
+  monitor.capture(event);
+  monitor.lifecycle({ type: "session.step.failed", data: event, created: Date.now() });
+  assert.equal(complete(), undefined);
+  monitor.capture({ ...event, messages: Array(2049).fill(event.messages[0]) });
+  assert.equal(complete(), undefined);
+  const previous = process.env.AIDEVOPS_CACHE_STABILITY_LOG;
+  try {
+    process.env.AIDEVOPS_CACHE_STABILITY_LOG = "0";
+    monitor.capture(event);
+    assert.equal(complete(), undefined);
+  } finally {
+    if (previous === undefined) delete process.env.AIDEVOPS_CACHE_STABILITY_LOG;
+    else process.env.AIDEVOPS_CACHE_STABILITY_LOG = previous;
+  }
 });

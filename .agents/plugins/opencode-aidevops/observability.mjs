@@ -401,6 +401,7 @@ function handleMessageUpdated(event, context = {}) {
   const mode = process.env.AIDEVOPS_WORKER_RECOVERY_EFFECTIVE;
   recordOpenCodeRuntimeEvent(event, "message.completed", {
     ...partStreamSummaries.consume(msg),
+    ...(context.cachePrefix && { observation: { cache_prefix: context.cachePrefix } }),
     ...(["inline", "staged", "fallback"].includes(mode) && { worker_recovery_mode: mode }),
     routing_tier: routing.tier || null,
     routing_candidate_index: routing.candidateIndex,

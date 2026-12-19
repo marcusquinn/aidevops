@@ -9,6 +9,16 @@ import os
 import re
 import stat
 from collections import Counter, defaultdict
+from typing import TypedDict
+
+
+class ReviewSignal(TypedDict):
+    signal: str
+    id: str
+    sessions: int
+    harnesses: int
+    conflict: bool
+    evidence: list[str]
 
 
 def digest_field(record, key):
@@ -23,6 +33,7 @@ def signal(record):
     scope = digest_field(record, "scope_digest")
     if not scope:
         return None
+    kind: str | None
     if record.get("type") == "instruction_candidate":
         kind = "instruction"
         text = record.get("fingerprint")
@@ -104,8 +115,8 @@ def add_evidence(group, record):
 
 
 def learning(root, since_ms):
-    counts = Counter()
-    groups = defaultdict(lambda: defaultdict(set))
+    counts: Counter[str] = Counter()
+    groups: defaultdict[tuple[str, str], defaultdict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
     for record in retained_records(root, since_ms, counts):
         key = signal(record)
         session = record.get("session_id")
@@ -113,7 +124,7 @@ def learning(root, since_ms):
             counts["unqualified_or_legacy"] += 1
             continue
         add_evidence(groups[key], record)
-    review = []
+    review: list[ReviewSignal] = []
     for (kind, digest), group in groups.items():
         if len(group["sessions"]) < 2:
             continue
