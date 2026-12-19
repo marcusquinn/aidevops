@@ -12,6 +12,7 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from harness_cache import openai_cache
 from harness_learning import learning
 
 
@@ -92,81 +93,6 @@ def ledger(db, since):
             children.add(session)
             total["linked_child_tokens"] += (prompt or 0) + (generated or 0)
     return {"runtime": dict(totals), "linked_children": len(children)}
-
-
-LARGE_INPUT = 50_000
-SEGMENTS = ("baseline", "system", "tools", "variant", "history", "shrink", "append", "unchanged")
-HEADER_STATES = ("same", "changed", "absent", "added", "removed")
-
-
-def cache_groups(raw):
-    """Project only fixed diagnostic categories, never arbitrary event fields."""
-    evidence = json.loads(raw) if raw else {}
-    segment = evidence.get("segment")
-    yield "context", segment if segment in SEGMENTS else "unknown"
-    for field in ("affinity", "host_affinity", "account"):
-        value = evidence.get(field)
-        yield field, value if value in HEADER_STATES else "unknown"
-    gap = evidence.get("gap_ms")
-    if evidence.get("compacted") is True:
-        yield "timing", "post_compaction"
-    elif evidence.get("compacted") is False and type(gap) is int and gap >= 0:
-        yield "timing", "under_60s" if gap < 60_000 else "longer"
-    else:
-        yield "timing", "unknown"
-
-
-def openai_cache(db, since):
-    # Unary + keeps SQLite on the timestamp and subject indexes instead of
-    # scanning every OpenAI request or all events in a long-lived session.
-    # Look up evidence only on large inputs. Missing/expired events stay unknown.
-    rows = db.execute("""
-        SELECT r.session_id, r.message_id, r.model_id, coalesce(r.tokens_input, 0),
-               coalesce(r.tokens_cache_read, 0), coalesce(r.tokens_cache_write, 0),
-               CASE WHEN r.tokens_input >= ? AND r.session_id <> '' AND r.message_id <> '' THEN (
-                   SELECT CASE WHEN json_valid(e.payload_json) THEN
-                       CASE WHEN json_type(e.payload_json, '$.observation.cache_prefix') = 'object'
-                            THEN json_extract(e.payload_json, '$.observation.cache_prefix') END END
-                   FROM runtime_events e
-                   WHERE e.subject_id = r.message_id AND +e.session_id = r.session_id
-                     AND e.event_type = 'message.completed'
-                   ORDER BY e.occurred_at, e.id LIMIT 1
-               ) END
-        FROM llm_requests r
-        WHERE r.timestamp >= ? AND +r.provider_id = 'openai' AND r.adapter_version LIKE 'opencode-v2%'
-        ORDER BY r.timestamp, r.id
-    """, (LARGE_INPUT, since))
-    seen = set()
-    totals: defaultdict[str, Counter[str]] = defaultdict(Counter)
-    groups: defaultdict[str, defaultdict[tuple[str, str], Counter[str]]] = defaultdict(lambda: defaultdict(Counter))
-    for session, message, model, fresh, read, write, raw in rows:
-        if session and message:
-            if (session, message) in seen:
-                continue
-            seen.add((session, message))
-        model = model or "unknown"
-        total = totals[model]
-        total.update(requests=1, cache_read=read, uncached_input=fresh, cache_write=write, any_hit=int(read > 0))
-        if fresh < LARGE_INPUT:
-            continue
-        total.update(large_requests=1, large_uncached_input=fresh)
-        for field, value in cache_groups(raw):
-            groups[model][(field, value)].update(requests=1, uncached_input=fresh)
-        groups[model][("read_tokens", str(read))].update(requests=1, uncached_input=fresh)
-
-    models = {}
-    for model, total in totals.items():
-        prompt = total["cache_read"] + total["uncached_input"] + total["cache_write"]
-        breakdown: defaultdict[str, dict[str, Counter[str]]] = defaultdict(dict)
-        for (field, value), counts in sorted(groups[model].items(), key=lambda item: -item[1]["uncached_input"]):
-            if field != "read_tokens" or len(breakdown[field]) < 5:
-                breakdown[field][value] = counts
-        models[model] = {
-            **total, "hit_pct": round(100 * total["cache_read"] / prompt, 2) if prompt else None,
-            "large_requests": total["large_requests"], "large_uncached_input": total["large_uncached_input"],
-            "large_by": breakdown,
-        }
-    return {"large_input_min": LARGE_INPUT, "models": models}
 
 
 def memory(db):
