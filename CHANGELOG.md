@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.452] - 2026-12-19
+
+### Added
+
+- add prompt cache hit rate stats to GitHub post signatures (#43370)
+
 ## [3.39.451] - 2026-12-19
 
 ### Fixed
