@@ -35,6 +35,14 @@ export function compactionReasoning(value) {
   return ["medium", "high", "xhigh", "max"].includes(value) ? value : COMPACTION_REASONING_DEFAULT;
 }
 
+/** Optional compaction model override (`provider/model`), or "" when unset/invalid (GH#43313). */
+export function compactionModel(value) {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  const separator = trimmed.indexOf("/");
+  return separator > 0 && separator < trimmed.length - 1 && !/\s/.test(trimmed) ? trimmed : "";
+}
+
 export function floorReasoning(variant, minimum = "medium") {
   if (!variant) return ""; // Unknown variants retain the provider default.
   const levels = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];

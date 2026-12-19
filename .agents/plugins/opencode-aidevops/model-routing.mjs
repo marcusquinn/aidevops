@@ -7,6 +7,7 @@
 
 import { existsSync, readFileSync } from "fs";
 import {
+  compactionModel,
   compactionReasoning,
   floorReasoning,
   mergeSpecialistAdvisor,
@@ -68,6 +69,7 @@ export function normalizeModelRouting(value = {}) {
     interactiveDefault: normalizeInteractiveDefault(value.interactive_default),
     namedModelPins: normalizeNamedModelPins(value.named_model_pins),
     minimumReasoning: reasoningFloor(value?.settings?.minimum_reasoning),
+    compactionModel: compactionModel(value?.settings?.compaction_model),
     compactionReasoning: compactionReasoning(value?.settings?.compaction_reasoning),
   };
 }
@@ -93,6 +95,9 @@ export function mergeModelRouting(base, override = {}) {
     ? normalizeModelRouting(override).chatgptOAuthUnsupported
     : [...(base?.chatgptOAuthUnsupported || [])];
   merged.minimumReasoning = reasoningFloor(override?.settings?.minimum_reasoning ?? base?.minimumReasoning);
+  merged.compactionModel = Object.hasOwn(override?.settings || {}, "compaction_model")
+    ? compactionModel(override.settings.compaction_model)
+    : compactionModel(base?.compactionModel);
   merged.compactionReasoning = compactionReasoning(
     override?.settings?.compaction_reasoning ?? base?.compactionReasoning,
   );
