@@ -212,7 +212,15 @@ ensure_trailing_newline() {
 # regular file, while local development and package snapshots use .agents/.
 AIDEVOPS_CLI_MODULES_DIR="${_AIDEVOPS_CLI_ROOT}/${_AIDEVOPS_CLI_MODULES_SUBDIR}"
 AIDEVOPS_RUNTIME_BUNDLE_VERIFIER="${AIDEVOPS_CLI_MODULES_DIR%/aidevops-cli}/runtime-bundle-verifier.sh"
+AIDEVOPS_SHARED_TOOLING_LIB="${AIDEVOPS_CLI_MODULES_DIR%/aidevops-cli}/shared-constants-tooling.sh"
 unset _AIDEVOPS_CLI_ROOT _AIDEVOPS_CLI_MODULES_SUBDIR
+# GH#43394: source shared tooling helpers (OpenCode profile resolution and gh
+# minimum-version checks) without full shared-constants.sh color collisions.
+if [[ -f "$AIDEVOPS_SHARED_TOOLING_LIB" ]]; then
+	# shellcheck source=.agents/scripts/shared-constants-tooling.sh
+	# shellcheck disable=SC1091
+	source "$AIDEVOPS_SHARED_TOOLING_LIB"
+fi
 # shellcheck source=.agents/scripts/aidevops-cli/aidevops-repos-lib.sh
 # shellcheck disable=SC1091  # module path resolved at runtime via $INSTALL_DIR
 source "${AIDEVOPS_CLI_MODULES_DIR}/aidevops-repos-lib.sh"
