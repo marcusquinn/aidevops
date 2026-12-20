@@ -85,13 +85,34 @@ done
 # $1 = OpenCode package version to install with bun/npm when not Homebrew-owned.
 _opencode_upgrade_cmd() {
 	local pkg_version="$1"
-	if ! aidevops_opencode_upgrade_command "$pkg_version"; then
+	if ! aidevops_opencode_upgrade_command "$pkg_version" "v1"; then
 		return 1
 	fi
 	return 0
 }
 
-_oc_upgrade_cmd=$(_opencode_upgrade_cmd "latest")
+# GH#43393: detect retired OpenCode V1 (via config/env or the managed
+# ~/.local/bin/opencode -> opencode2 shim marker) without scanning large binaries.
+_opencode_is_retired_v1_shim_file() {
+	local file_path="${1:-}"
+	[[ -n "$file_path" && -f "$file_path" && -r "$file_path" ]] || return 1
+	LC_ALL=C head -c 512 "$file_path" 2>/dev/null | LC_ALL=C grep -aF '# aidevops-opencode-v1-retired-shim' >/dev/null 2>&1
+	return $?
+}
+
+_opencode_v1_is_retired_or_shimmed() {
+	if declare -F aidevops_opencode_v1_is_retired >/dev/null 2>&1 && aidevops_opencode_v1_is_retired; then
+		return 0
+	fi
+	local selected=""
+	selected=$(command -v opencode 2>/dev/null || true)
+	if [[ -n "$selected" ]]; then
+		_opencode_is_retired_v1_shim_file "$selected"
+		return $?
+	fi
+	_opencode_is_retired_v1_shim_file "${HOME}/.local/bin/opencode"
+	return $?
+}
 
 # GH#34252: the release channel must match the package manager that owns the
 # resolved binary, decided by the same probe that selects the upgrade route.
@@ -110,11 +131,16 @@ _opencode_brew_formula_name() {
 	return 0
 }
 
-_oc_npm_tool_spec="npm|OpenCode|opencode|--version|opencode-ai|${_oc_upgrade_cmd}"
+_oc_upgrade_cmd=""
+_oc_npm_tool_spec=""
 _oc_brew_tool_spec=""
-if [[ "$(aidevops_opencode_install_owner 2>/dev/null || true)" == brew ]]; then
-	_oc_brew_tool_spec="brew|OpenCode|opencode|--version|$(_opencode_brew_formula_name)|${_oc_upgrade_cmd}"
-	_oc_npm_tool_spec=""
+if ! _opencode_v1_is_retired_or_shimmed; then
+	_oc_upgrade_cmd=$(_opencode_upgrade_cmd "latest")
+	_oc_npm_tool_spec="npm|OpenCode|opencode|--version|opencode-ai|${_oc_upgrade_cmd}"
+	if [[ "$(aidevops_opencode_install_owner v1 2>/dev/null || true)" == brew ]]; then
+		_oc_brew_tool_spec="brew|OpenCode|opencode|--version|$(_opencode_brew_formula_name)|${_oc_upgrade_cmd}"
+		_oc_npm_tool_spec=""
+	fi
 fi
 
 # GH#35942: Claude Code follows the same owner-decides-channel rule. Casks are
@@ -1423,6 +1449,11 @@ _opencode_reconcile_npm_shim() {
 	local shim="${HOME}/.local/bin/opencode"
 	local selected prefix candidate candidate_version owner
 	selected=$(command -v opencode 2>/dev/null || true)
+	# GH#43393: fail closed silently when OpenCode V1 is retired so we never
+	# emit PATH-precedence advice or rewrite the retired-V1 shim.
+	if _opencode_v1_is_retired_or_shimmed || _opencode_is_retired_v1_shim_file "$shim"; then
+		return 1
+	fi
 	prefix=$(npm prefix -g 2>/dev/null) || return 1
 	[[ "$prefix" == /* ]] || return 1
 	candidate="${prefix%/}/bin/opencode"
