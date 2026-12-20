@@ -241,6 +241,30 @@ _sweep_nvm_volta_fnm_for_opencode() {
 # in scope; Claude paths must never be returned as OPENCODE_BIN.
 # $1 = "1" if _setup_validate_opencode_binary is callable, else "0".
 # Returns 0 + prints path on hit, 1 on miss.
+# GH#43391: detect the managed retired-V1 shim (~/.local/bin/opencode -> opencode2)
+# even when schedulers-pulse.sh is sourced without tool-install.sh.
+_pulse_opencode_is_retired_shim() {
+	local _file="${1:-}"
+	[[ -n "$_file" && -f "$_file" && -r "$_file" ]] || return 1
+	if declare -F _setup_opencode_is_retired_v1_shim >/dev/null 2>&1; then
+		_setup_opencode_is_retired_v1_shim "$_file"
+		return $?
+	fi
+	LC_ALL=C head -c 512 "$_file" 2>/dev/null | LC_ALL=C grep -aF '# aidevops-opencode-v1-retired-shim' >/dev/null 2>&1
+	return $?
+}
+
+_pulse_opencode_profile_binary() {
+	local _bin_name=""
+	if declare -F _setup_opencode_profile_value >/dev/null 2>&1; then
+		_bin_name=$(_setup_opencode_profile_value binary 2>/dev/null || true)
+	elif declare -F aidevops_opencode_profile_value >/dev/null 2>&1; then
+		_bin_name=$(aidevops_opencode_profile_value binary 2>/dev/null || true)
+	fi
+	printf '%s\n' "${_bin_name:-opencode}"
+	return 0
+}
+
 _sweep_legacy_install_paths_for_opencode() {
 	local _have_validator="${1:-0}"
 	local _candidate
@@ -252,6 +276,7 @@ _sweep_legacy_install_paths_for_opencode() {
 		"$HOME/.local/bin/opencode" \
 		"$HOME/.bun/bin/opencode"; do
 		[[ -x "$_candidate" ]] || continue
+		_pulse_opencode_is_retired_shim "$_candidate" && continue
 		if [[ "$_have_validator" -eq 1 ]] && \
 			! _setup_validate_opencode_binary "$_candidate"; then
 			continue
@@ -287,6 +312,7 @@ _pulse_opencode_target_is_unsafe_ephemeral() {
 _pulse_validate_opencode_candidate() {
 	local _candidate="${1:-}" _have_validator="${2:-0}"
 	[[ -n "$_candidate" ]] && [[ -x "$_candidate" ]] || return 1
+	_pulse_opencode_is_retired_shim "$_candidate" && return 1
 	_pulse_opencode_target_is_unsafe_ephemeral "$_candidate" && return 1
 	if [[ "$_have_validator" -eq 1 ]] && \
 		! _setup_validate_opencode_binary "$_candidate"; then
@@ -379,6 +405,8 @@ _pulse_write_direct_opencode_shim() {
 
 	[[ -n "$_home" ]] || return 1
 	[[ -n "$_opencode_bin" && -x "$_opencode_bin" ]] || return 1
+	_pulse_opencode_is_retired_shim "$_opencode_bin" && return 1
+	_pulse_opencode_is_retired_shim "$_shim_path" && return 1
 	_pulse_opencode_target_is_unsafe_ephemeral "$_opencode_bin" && return 1
 	_opencode_dir=$(dirname "$_opencode_bin")
 	mkdir -p "$_shim_dir" || return 1
@@ -410,6 +438,60 @@ EOF
 	return 0
 }
 
+_pulse_discover_opencode_binary() {
+	local _oc_bin_name="$1"
+	local _have_validator="$2"
+	local opencode_bin=""
+
+	# 1b. Isolated OpenCode V2 runtime binary when V2 profile is active (GH#43391).
+	if [[ "$_oc_bin_name" == "opencode2" ]] &&
+		declare -F _setup_opencode_v2_install_binary >/dev/null 2>&1; then
+		local _isolated_v2_bin=""
+		_isolated_v2_bin=$(_setup_opencode_v2_install_binary 2>/dev/null || true)
+		if [[ -n "$_isolated_v2_bin" ]]; then
+			opencode_bin=$(_pulse_validate_opencode_candidate "$_isolated_v2_bin" "$_have_validator" || true)
+		fi
+	fi
+
+	# 2. Runtime-registry lookup via live PATH.
+	if [[ -z "$opencode_bin" ]] && type rt_list_headless &>/dev/null; then
+		local _sched_rt_id="" _sched_bin=""
+		while IFS= read -r _sched_rt_id; do
+			_sched_bin=$(rt_binary "$_sched_rt_id") || continue
+			if [[ -n "$_sched_bin" ]] && command -v "$_sched_bin" &>/dev/null; then
+				opencode_bin=$(_pulse_validate_opencode_candidate "$(command -v "$_sched_bin")" "$_have_validator" || true)
+				[[ -n "$opencode_bin" ]] && break
+			fi
+		done < <(rt_list_headless)
+	fi
+
+	# 3. Direct PATH lookup. Wrong-product binaries and retired V1 shims are rejected.
+	if [[ -z "$opencode_bin" ]] && command -v "$_oc_bin_name" &>/dev/null; then
+		opencode_bin=$(_pulse_validate_opencode_candidate "$(command -v "$_oc_bin_name")" "$_have_validator" || true)
+	fi
+	if [[ -z "$opencode_bin" && "$_oc_bin_name" != "opencode" ]] && command -v opencode &>/dev/null; then
+		opencode_bin=$(_pulse_validate_opencode_candidate "$(command -v opencode)" "$_have_validator" || true)
+	fi
+
+	# Ask a login shell once before filesystem sweeps so systemd sees user PATH.
+	if [[ -z "$opencode_bin" ]]; then
+		local _login_shell_bin=""
+		# shellcheck disable=SC2016  # Expanded by the child login shell.
+		_login_shell_bin=$(
+			"${BASH:-bash}" -lc 'printf "__AIDEVOPS_OPENCODE__%s\n" "$(command -v opencode || true)"' |
+				_pulse_extract_login_shell_opencode_binary || true
+		)
+		opencode_bin=$(_pulse_validate_opencode_candidate "$_login_shell_bin" "$_have_validator" || true)
+	fi
+
+	# 4a/4b. Node version manager and legacy fixed-path sweeps.
+	[[ -z "$opencode_bin" ]] && opencode_bin=$(_sweep_nvm_volta_fnm_for_opencode "$_have_validator" || true)
+	[[ -z "$opencode_bin" ]] && opencode_bin=$(_sweep_legacy_install_paths_for_opencode "$_have_validator" || true)
+
+	printf '%s' "$opencode_bin"
+	return 0
+}
+
 _resolve_pulse_runtime_binary() {
 	# GH#18439 + t2954. Persist the resolved binary across setup.sh
 	# invocations so aidevops-auto-update.timer (systemd minimal PATH)
@@ -421,21 +503,21 @@ _resolve_pulse_runtime_binary() {
 	local opencode_bin=""
 	local _explicit_opencode_bin="${OPENCODE_BIN:-}"
 	local _have_validator=0
+	local _oc_bin_name=""
 	[[ -n "$_home" ]] || return 1
 	declare -F _setup_validate_opencode_binary >/dev/null 2>&1 && _have_validator=1
+	_oc_bin_name=$(_pulse_opencode_profile_binary)
 
-	# Setup can be invoked by a systemd auto-update process whose PATH omits
-	# nvm/fnm/volta. Prefer the current interactive shell's explicit OpenCode
-	# path when it is supplied, then persist the daemon-safe shim below.
 	if [[ -n "$_explicit_opencode_bin" ]]; then
 		opencode_bin=$(_pulse_validate_opencode_candidate "$_explicit_opencode_bin" "$_have_validator" || true)
 	fi
 
-	# 1. Persisted path (validated). Drop+re-resolve on validation failure.
+	# 1. Persisted path (validated). Drop+re-resolve on validation failure or retired V1 shim.
 	if [[ -z "$opencode_bin" && -f "$_persisted_file" ]]; then
 		local _persisted
 		_persisted=$(head -n1 "$_persisted_file" 2>/dev/null || true)
 		if [[ -n "$_persisted" ]] && [[ -x "$_persisted" ]] && \
+			! _pulse_opencode_is_retired_shim "$_persisted" && \
 			! _pulse_opencode_target_is_unsafe_ephemeral "$_persisted"; then
 			if [[ "$_have_validator" -eq 0 ]] || \
 				_setup_validate_opencode_binary "$_persisted"; then
@@ -445,50 +527,14 @@ _resolve_pulse_runtime_binary() {
 		fi
 	fi
 
-	# 2. Runtime-registry lookup via live PATH.
-	if type rt_list_headless &>/dev/null; then
-		local _sched_rt_id="" _sched_bin=""
-		while IFS= read -r _sched_rt_id; do
-			_sched_bin=$(rt_binary "$_sched_rt_id") || continue
-			if [[ -n "$_sched_bin" ]] && command -v "$_sched_bin" &>/dev/null; then
-				opencode_bin=$(_pulse_validate_opencode_candidate "$(command -v "$_sched_bin")" "$_have_validator" || true)
-				[[ -n "$opencode_bin" ]] && break
-			fi
-		done < <(rt_list_headless)
-	fi
-
-	# 3. Direct PATH lookup. Wrong-product binaries are rejected so discovery
-	# can continue to Node-version-manager and fixed OpenCode-only paths.
-	if [[ -z "$opencode_bin" ]] && command -v opencode &>/dev/null; then
-		opencode_bin=$(_pulse_validate_opencode_candidate "$(command -v opencode)" "$_have_validator" || true)
-	fi
-
-	# setup_opencode_cli can refresh the NVM installation after this module was
-	# sourced. Ask a login shell once before filesystem sweeps so the resolver
-	# sees the same OpenCode binary as an interactive user even under systemd's
-	# minimal PATH.
-	if [[ -z "$opencode_bin" ]]; then
-		local _login_shell_bin=""
-		# shellcheck disable=SC2016  # Expanded by the child login shell.
-		_login_shell_bin=$(
-			"${BASH:-bash}" -lc 'printf "__AIDEVOPS_OPENCODE__%s\n" "$(command -v opencode || true)"' |
-				_pulse_extract_login_shell_opencode_binary || true
-		)
-		opencode_bin=$(_pulse_validate_opencode_candidate "$_login_shell_bin" "$_have_validator" || true)
-	fi
-
-	# 4a. Node version manager sweep (nvm, volta, fnm). Linux-friendly.
-	[[ -z "$opencode_bin" ]] && opencode_bin=$(_sweep_nvm_volta_fnm_for_opencode "$_have_validator" || true)
-
-	# 4b. Legacy fixed-install-paths sweep (Homebrew, npm-global, bun, .local/bin).
-	[[ -z "$opencode_bin" ]] && opencode_bin=$(_sweep_legacy_install_paths_for_opencode "$_have_validator" || true)
+	[[ -z "$opencode_bin" ]] && opencode_bin=$(_pulse_discover_opencode_binary "$_oc_bin_name" "$_have_validator" || true)
 
 	# Prefer the daemon-visible stable shim when setup can create/validate it.
 	# This keeps systemd workers off nvm/fnm/volta internals while preserving
 	# those managers' node binary on the wrapper PATH.
 	if [[ -n "$opencode_bin" ]]; then
 		opencode_bin=$(_pulse_normalize_opencode_binary "$opencode_bin" || printf '%s' "$opencode_bin")
-		if [[ "$opencode_bin" != "${_home}/.local/bin/opencode" ]]; then
+		if [[ "$_oc_bin_name" == "opencode" && "$opencode_bin" != "${_home}/.local/bin/opencode" ]]; then
 			opencode_bin=$(_pulse_write_direct_opencode_shim "$opencode_bin" || printf '%s' "$opencode_bin")
 		fi
 	fi

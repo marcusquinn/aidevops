@@ -939,14 +939,13 @@ _setup_clear_canary_negative_cache() {
 
 # Check whether a file is an aidevops-generated OpenCode shim by inspecting only
 # the leading 512 bytes. Grepping the full file scans ~150 MB compiled binaries
-# repeatedly during setup (~1.7s per scan on macOS).
+# repeatedly during setup (~1.7s per scan on macOS). Uses grep -aF without tr so
+# minimal daemon PATHs (systemd/launchd) work identically.
 _setup_opencode_has_shim_marker() {
 	local file_path="${1:-}"
-	local header=""
 
 	[[ -f "$file_path" && -r "$file_path" ]] || return 1
-	header=$(LC_ALL=C head -c 512 "$file_path" 2>/dev/null | LC_ALL=C tr -d '\0' 2>/dev/null) || return 1
-	[[ "$header" == *'# aidevops:terminal-title-owner'* ]]
+	LC_ALL=C head -c 512 "$file_path" 2>/dev/null | LC_ALL=C grep -aF '# aidevops:terminal-title-owner' >/dev/null 2>&1
 	return $?
 }
 
@@ -954,11 +953,17 @@ _setup_opencode_has_shim_marker() {
 # by inspecting only the leading 512 bytes (never scans large native binaries).
 _setup_opencode_is_retired_v1_shim() {
 	local file_path="${1:-}"
-	local header=""
 
 	[[ -f "$file_path" && -r "$file_path" ]] || return 1
-	header=$(LC_ALL=C head -c 512 "$file_path" 2>/dev/null | LC_ALL=C tr -d '\0' 2>/dev/null) || return 1
-	[[ "$header" == *'# aidevops-opencode-v1-retired-shim'* ]]
+	LC_ALL=C head -c 512 "$file_path" 2>/dev/null | LC_ALL=C grep -aF '# aidevops-opencode-v1-retired-shim' >/dev/null 2>&1
+	return $?
+}
+
+# GH#43391: match any aidevops-managed OpenCode launcher shim (V1, V2, or
+# retired-V1) so target/cycle checks traverse the full managed chain.
+_setup_opencode_is_any_managed_shim() {
+	local file_path="${1:-}"
+	_setup_opencode_has_shim_marker "$file_path" || _setup_opencode_is_retired_v1_shim "$file_path"
 	return $?
 }
 
@@ -998,7 +1003,7 @@ _setup_opencode_managed_shim_target() {
 	local exec_line=""
 	local encoded="" decoded="" char=""
 
-	_setup_opencode_has_shim_marker "$shim_path" || return 1
+	_setup_opencode_is_any_managed_shim "$shim_path" || return 1
 	exec_line=$(grep '^exec "' "$shim_path" 2>/dev/null || true)
 	local pattern='^exec[[:space:]]+"(([^"\\]|\\.)*)"[[:space:]]+"\$@"$'
 	if [[ "$exec_line" =~ $pattern ]]; then
@@ -1036,7 +1041,33 @@ _setup_opencode_target_is_safe() {
 			[[ ! "$bin" -ef "$seen_bin" ]] || return 1
 		done
 		seen+=("$bin")
-		if ! _setup_opencode_has_shim_marker "$bin"; then
+		if ! _setup_opencode_is_any_managed_shim "$bin"; then
+			return 0
+		fi
+		target=$(_setup_opencode_managed_shim_target "$bin") || return 1
+		[[ "$target" == /* ]] || return 1
+		bin="$target"
+		depth=$((depth + 1))
+	done
+	return 1
+}
+
+# GH#43391: follow a managed shim chain without executing it and print the
+# terminal non-shim executable path. Fails closed on cycles or missing targets.
+_setup_opencode_unwrap_managed_shim() {
+	local bin="${1:-}"
+	local target="" seen_bin=""
+	local seen=()
+	local depth=0
+	while [[ "$depth" -lt 16 ]]; do
+		[[ -f "$bin" && -x "$bin" ]] || return 1
+		for seen_bin in ${seen[@]+"${seen[@]}"}; do
+			[[ ! "$bin" -ef "$seen_bin" ]] || return 1
+		done
+		seen+=("$bin")
+		if ! _setup_opencode_is_any_managed_shim "$bin"; then
+			[[ "$bin" == /* ]] || return 1
+			printf '%s\n' "$bin"
 			return 0
 		fi
 		target=$(_setup_opencode_managed_shim_target "$bin") || return 1
@@ -1060,7 +1091,7 @@ _setup_opencode_quote_value() {
 
 # Bump when the generated V2 shim changes so existing shims regenerate.
 _setup_opencode_v2_shim_version_marker() {
-	printf '%s\n' '# aidevops:opencode-v2-shim-version=10'
+	printf '%s\n' '# aidevops:opencode-v2-shim-version=11'
 	return 0
 }
 
@@ -1219,6 +1250,53 @@ EOF
 	return 0
 }
 
+# GH#43391: defence-in-depth runtime recursion guard for the V2 shim.
+# Catches exec cycles in 1 hop (same PID), catches managed-shim targets on
+# re-entry, and caps child-process loops (Tabby recovery branch) at depth 8
+# without blocking normal nested opencode2 CLI invocations.
+_setup_append_opencode_v2_recursion_guard() {
+	local temp_shim="$1"
+	local wrapper_path="$2"
+	cat >>"$temp_shim" <<EOF || return 1
+if [[ "\${_AIDEVOPS_OPENCODE_V2_SHIM_EXEC_PID:-}" == "\$\$" ]]; then
+	printf 'aidevops opencode2 shim detected exec recursion targeting %s; run aidevops setup to repair\\n' "$wrapper_path" >&2
+	exit 126
+fi
+_aidevops_v2_shim_depth="\${_AIDEVOPS_OPENCODE_V2_SHIM_DEPTH:-0}"
+[[ "\$_aidevops_v2_shim_depth" =~ ^[0-9]+\$ ]] || _aidevops_v2_shim_depth=0
+if ((_aidevops_v2_shim_depth >= 8)); then
+	printf 'aidevops opencode2 shim recursion depth (%s) exceeded targeting %s; run aidevops setup to repair\\n' "\$_aidevops_v2_shim_depth" "$wrapper_path" >&2
+	exit 126
+fi
+if [[ "$wrapper_path" -ef "\$0" ]]; then
+	printf 'aidevops opencode2 shim refuses self-referential target %s; run aidevops setup to repair\\n' "$wrapper_path" >&2
+	exit 126
+fi
+if ((_aidevops_v2_shim_depth >= 1)) && [[ -f "$wrapper_path" && -r "$wrapper_path" ]]; then
+	if LC_ALL=C head -c 512 "$wrapper_path" 2>/dev/null | LC_ALL=C grep -aE '# (aidevops-opencode-v1-retired-shim|aidevops:terminal-title-owner)' >/dev/null 2>&1; then
+		printf 'aidevops opencode2 shim refuses managed-shim target %s; run aidevops setup to repair\\n' "$wrapper_path" >&2
+		exit 126
+	fi
+fi
+export _AIDEVOPS_OPENCODE_V2_SHIM_DEPTH="\$((_aidevops_v2_shim_depth + 1))"
+if [[ "\$AIDEVOPS_TABBY_V2_RECOVERY" == "1" ]]; then
+	# A normal exit returns the Tabby tab to its project directory. A hangup
+	# (Tabby quit or crash) ends this shim too, so the session marker remains
+	# the tab's saved directory and the next launch restores that session.
+	unset _AIDEVOPS_OPENCODE_V2_SHIM_EXEC_PID
+	"$wrapper_path" "\$@"
+	_aidevops_v2_status=\$?
+	if [[ "\$PWD" != *[[:cntrl:]]* ]]; then
+		printf '\\033]1337;CurrentDir=%s\\007' "\$PWD" 2>/dev/null >/dev/tty || true
+	fi
+	exit "\$_aidevops_v2_status"
+fi
+export _AIDEVOPS_OPENCODE_V2_SHIM_EXEC_PID="\$\$"
+exec "$wrapper_path" "\$@"
+EOF
+	return 0
+}
+
 _setup_write_opencode_v2_shim() {
 	local temp_shim="$1"
 	local wrapper_path="$2"
@@ -1305,19 +1383,8 @@ if [[ "\$_aidevops_v2_has_port" -eq 0 ]]; then
 	done
 	set -- "\${_aidevops_v2_args[@]}"
 fi
-if [[ "\$AIDEVOPS_TABBY_V2_RECOVERY" == "1" ]]; then
-	# A normal exit returns the Tabby tab to its project directory. A hangup
-	# (Tabby quit or crash) ends this shim too, so the session marker remains
-	# the tab's saved directory and the next launch restores that session.
-	"$wrapper_path" "\$@"
-	_aidevops_v2_status=\$?
-	if [[ "\$PWD" != *[[:cntrl:]]* ]]; then
-		printf '\\033]1337;CurrentDir=%s\\007' "\$PWD" 2>/dev/null >/dev/tty || true
-	fi
-	exit "\$_aidevops_v2_status"
-fi
-exec "$wrapper_path" "\$@"
 EOF
+	_setup_append_opencode_v2_recursion_guard "$temp_shim" "$wrapper_path" || return 1
 	return 0
 }
 
@@ -1396,41 +1463,74 @@ _setup_opencode_shim_is_current() {
 	return 0
 }
 
+# GH#43391: unwrap any managed shim (including retired-V1 shims) or self-alias
+# to a concrete non-shim OpenCode binary before writing a stable launcher shim.
+_setup_opencode_resolve_non_shim_target() {
+	local candidate="$1"
+	local shim_path="$2"
+	local binary_name="$3"
+	local unwrapped=""
+
+	if _setup_opencode_is_any_managed_shim "$candidate"; then
+		unwrapped=$(_setup_opencode_unwrap_managed_shim "$candidate" 2>/dev/null || true)
+		if [[ -n "$unwrapped" && ! "$unwrapped" -ef "$shim_path" ]] &&
+			_setup_validate_opencode_binary "$unwrapped"; then
+			printf '%s\n' "$unwrapped"
+			return 0
+		fi
+		unwrapped=$(_setup_find_valid_opencode_binary 2>/dev/null || true)
+		if [[ -n "$unwrapped" ]] && ! _setup_opencode_is_any_managed_shim "$unwrapped"; then
+			printf '%s\n' "$unwrapped"
+			return 0
+		fi
+		return 1
+	fi
+
+	if [[ "$candidate" == "$shim_path" || "$candidate" -ef "$shim_path" ]]; then
+		if unwrapped=$(_setup_find_valid_opencode_binary 2>/dev/null) &&
+			[[ -n "$unwrapped" ]] && ! _setup_opencode_is_any_managed_shim "$unwrapped"; then
+			printf '%s\n' "$unwrapped"
+			return 0
+		fi
+		if _setup_validate_opencode_binary "$shim_path"; then
+			# Native executable sits at its own launcher path: copy it to a
+			# framework-owned backing path first. The original stays in place
+			# until the validated launcher atomically replaces it below.
+			_setup_back_up_native_opencode "$shim_path" "$binary_name"
+			return $?
+		fi
+		return 1
+	fi
+
+	printf '%s\n' "$candidate"
+	return 0
+}
+
 _setup_ensure_opencode_stable_shim() {
 	local real_bin="${1:-}" shim_dir="${HOME}/.local/bin" binary_name="" profile=""
 	binary_name=$(_setup_opencode_profile_value binary) || return 1
 	profile=$(_setup_opencode_profile_id) || return 1
 	local shim_path="${shim_dir}/${binary_name}" resolved_bin="" wrapper_path="" physical_dir=""
-	local wrapper_path_value="" fallback_path_value="" temp_shim="" existing_target=""
+	local wrapper_path_value="" fallback_path_value="" temp_shim=""
 	local target_already_validated=0 shim_already_validated=0
 
 	[[ -n "$real_bin" ]] || return 1
 	resolved_bin=$(command -v "$real_bin" 2>/dev/null || printf '%s' "$real_bin")
-	if [[ "$resolved_bin" == "$shim_path" || "$resolved_bin" -ef "$shim_path" ]]; then
-		if [[ "${_SETUP_OPENCODE_LAST_VALIDATED_BIN:-}" == "$shim_path" &&
-			"${_SETUP_OPENCODE_LAST_VALIDATED_PROFILE:-}" == "$profile" ]]; then
+	if [[ "$resolved_bin" == "$shim_path" || "$resolved_bin" -ef "$shim_path" ]] ||
+		_setup_opencode_is_any_managed_shim "$resolved_bin"; then
+		if [[ "$resolved_bin" == "$shim_path" || "$resolved_bin" -ef "$shim_path" ]] &&
+			[[ "${_SETUP_OPENCODE_LAST_VALIDATED_BIN:-}" == "$shim_path" &&
+				"${_SETUP_OPENCODE_LAST_VALIDATED_PROFILE:-}" == "$profile" ]]; then
 			shim_already_validated=1
 		fi
-		existing_target=$(_setup_opencode_managed_shim_target "$shim_path" 2>/dev/null || true)
-		if [[ -n "$existing_target" ]] && _setup_validate_opencode_binary "$existing_target"; then
-			resolved_bin="$existing_target"
-			target_already_validated=1
-		elif resolved_bin=$(_setup_find_valid_opencode_binary 2>/dev/null); then
-			target_already_validated=1
-		elif _setup_validate_opencode_binary "$shim_path"; then
-			# Native executable sits at its own launcher path: copy it to a
-			# framework-owned backing path first. The original stays in place
-			# until the validated launcher atomically replaces it below.
-			resolved_bin=$(_setup_back_up_native_opencode "$shim_path" "$binary_name") || return 1
-			target_already_validated=1
-		else
-			return 1
-		fi
+		resolved_bin=$(_setup_opencode_resolve_non_shim_target "$resolved_bin" "$shim_path" "$binary_name") || return 1
+		target_already_validated=1
 	fi
-	_setup_opencode_target_is_safe "$resolved_bin" "$shim_path" || {
-		printf 'OpenCode shim target is missing or self-referential: %s\n' "$resolved_bin" >&2
+	if _setup_opencode_is_any_managed_shim "$resolved_bin" ||
+		! _setup_opencode_target_is_safe "$resolved_bin" "$shim_path"; then
+		printf 'OpenCode shim target is missing, managed-shim, or self-referential: %s\n' "$resolved_bin" >&2
 		return 1
-	}
+	fi
 	if [[ "$target_already_validated" -ne 1 ]]; then
 		_setup_validate_opencode_binary "$resolved_bin" || return 1
 	fi

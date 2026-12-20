@@ -541,6 +541,11 @@ SHIM
 	setup_opencode_runtimes
 	[[ "$(cksum "$retire_home/.local/bin/opencode")" == "$ck_oc" ]]
 	[[ "$(cksum "$retire_home/.local/bin/opencode1")" == "$ck_oc1" ]]
+	# GH#43391: regenerating opencode2 with the retired-V1 shim as input must
+	# keep the real runtime target and work under Tabby recovery without looping.
+	_setup_ensure_opencode_stable_shim "$retire_home/.local/bin/opencode" >/dev/null
+	[[ "$(_setup_opencode_managed_shim_target "$retire_home/.local/bin/opencode2")" == "$retire_upstream/opencode2" ]]
+	[[ "$(AIDEVOPS_TABBY_V2_RECOVERY=1 "$retire_home/.local/bin/opencode2" --version)" == "opencode v2.5.1" ]]
 	# V1 service reconciliation is skipped when V1 is retired.
 	svc_marker="$SANDBOX/retire-v1-svc-ran"
 	mkdir -p "$retire_home/.aidevops/agents/scripts"
