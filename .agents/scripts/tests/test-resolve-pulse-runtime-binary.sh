@@ -554,6 +554,46 @@ else
 fi
 rm -rf "$fixture16"
 
+# Test 17 (GH#43391): with V1 retired (~/.local/bin/opencode -> ~/.local/bin/opencode2)
+# and V2 profile active, _resolve_pulse_runtime_binary must never feed the
+# retired-V1 shim into _setup_ensure_opencode_stable_shim (which closed an
+# opencode2 -> opencode -> opencode2 infinite loop) or overwrite opencode.
+fixture17=$(mktemp -d 2>/dev/null || mktemp -d -t gh43391)
+mkdir -p "$fixture17/.local/bin" "$fixture17/.config/aidevops" "$fixture17/.aidevops/runtimes/opencode-v2/runtime/node_modules/.bin"
+v2_real17="$fixture17/.aidevops/runtimes/opencode-v2/runtime/node_modules/.bin/opencode2"
+cat >"$v2_real17" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+--version) printf 'opencode v2.6.6\n' ;;
+--help) printf 'OpenCode command line interface\nrun  Run OpenCode with a message\n' ;;
+esac
+exit 0
+EOF
+chmod +x "$v2_real17"
+(
+	export HOME="$fixture17"
+	export AIDEVOPS_OPENCODE_PROFILE=v2
+	export AIDEVOPS_OPENCODE_V2_ROOT="$fixture17/.aidevops/runtimes/opencode-v2"
+	_setup_opencode_binary_is_ephemeral() { return 1; }
+	_setup_ensure_opencode_stable_shim "$v2_real17" >/dev/null
+	_setup_write_opencode_v1_retired_shim "$fixture17/.local/bin/opencode" "$fixture17/.local/bin/opencode2"
+	chmod +x "$fixture17/.local/bin/opencode"
+	printf '%s\n' "$fixture17/.local/bin/opencode" >"$fixture17/.config/aidevops/scheduler-runtime-bin"
+	export PATH="$fixture17/.local/bin:$TEST_DAEMON_PATH"
+	_resolve_pulse_runtime_binary
+) >"$fixture17/resolved"
+result17=$(cat "$fixture17/resolved" 2>/dev/null || true)
+target17=$(shim_exec_target "$fixture17/.local/bin/opencode2" || true)
+if [[ "$result17" == "$fixture17/.local/bin/opencode2" && "$target17" == "$v2_real17" ]] &&
+	grep -Fq '# aidevops-opencode-v1-retired-shim' "$fixture17/.local/bin/opencode" &&
+	[[ "$("$fixture17/.local/bin/opencode2" --version)" == "opencode v2.6.6" ]]; then
+	print_result "GH#43391 V1 retired — pulse resolver selects opencode2 without closing shim loop" 0
+else
+	print_result "GH#43391 V1 retired — pulse resolver selects opencode2 without closing shim loop" 1 \
+		"result=$result17 target=$target17"
+fi
+rm -rf "$fixture17"
+
 # --- Summary ---
 echo ""
 echo "Tests run: $TESTS_RUN"
