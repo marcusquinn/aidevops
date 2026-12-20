@@ -1060,7 +1060,10 @@ _sds_audit() {
 
     username=$(_sds_resolve_username "$apex") || return 1
     names=$(_sds_subdomain_names "$username" "$apex") || return 1
-    domains=$(ssh -o BatchMode=yes "$alias" "cd domains/$apex/public_html && wp site list --field=domain") || return 1
+    local remote_command
+    source "$SCRIPT_DIR/wp-db-pace.sh" || return 1
+    remote_command=$(wp_db_start_command "cd domains/$apex/public_html && wp site list --field=domain") || return 1
+    domains=$(ssh -o BatchMode=yes "$alias" "$remote_command") || return 1
     while IFS= read -r domain; do
         [[ -n "$domain" && "$domain" == *".$apex" ]] || continue
         name="${domain%".$apex"}"

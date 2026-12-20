@@ -7,6 +7,7 @@ Python 3.6 compatible; standard library plus wp_fleet_guards only. Remote
 stdout is the JSON protocol, never a public log.
 """
 import base64
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ import shutil
 import stat
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 
@@ -33,6 +35,15 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def wp(root, *args):
+    # Same directory flock and admission interval as wp-db-pace.php. Hold it
+    # through the delay only, never for the duration of a backup or WP command.
+    gate = private_dir(Path.home() / '.aidevops-db-start')
+    descriptor = os.open(str(gate), os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        time.sleep(0.51)
+    finally:
+        os.close(descriptor)
     return command(['wp', '--path=' + root] + list(args)).decode().strip()
 
 
@@ -236,7 +247,7 @@ def _acquire_lock(identity):
     try:
         lock.mkdir(mode=0o700)
     except FileExistsError:
-        raise Stop('installation locked; no stale-lock takeover permitted')
+        raise Stop('installation locked; no stale-lock takeover permitted') from None
     owner = os.urandom(16).hex()
     atomic(lock / 'owner.json', {'token': owner})
     return lock, owner
