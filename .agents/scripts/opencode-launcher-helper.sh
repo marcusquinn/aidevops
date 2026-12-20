@@ -119,8 +119,11 @@ desktop_usage() {
 Usage: aidevops opencode-desktop [launch options]
        aidevops opencode-desktop install-shortcut [options]
        aidevops opencode-desktop status [options]
+       aidevops opencode-desktop native-enable | native-disable
 
-OpenCode Desktop 2 uses the managed opencode2 service and its local sign-in.
+Setup connects the normal macOS OpenCode.app to matching managed V2 via
+its zsh login probe. native-disable removes this and persists across updates.
+Use this launcher instead on other shells or when versions differ.
 Quit an already running Desktop first. V1 and explicit data overrides keep
 their separate stores. Set AIDEVOPS_OPENCODE_DESKTOP_AUTO_CONNECT=0 to opt out.
 
@@ -1401,7 +1404,10 @@ cmd_desktop_status() {
     if desktop_binary=$(detect_desktop_binary "${source_binary}"); then
         print_success "OpenCode Desktop source app found"
         if desktop_uses_v2_service "$desktop_binary"; then
-            print_info "Desktop 2: automatic local sign-in via opencode2 (quit Desktop, then open OpenCode AIDevOps)"
+            print_info "Desktop 2: automatic local sign-in via opencode2 (fallback: OpenCode AIDevOps)"
+            if [[ "$desktop_binary" == /Applications/OpenCode.app/Contents/MacOS/OpenCode ]]; then
+                python3 "${SCRIPT_DIR}/opencode_desktop_native.py" status || print_info "Use the fallback launcher"
+            fi
         fi
     else
         print_info "OpenCode Desktop source app not found"
@@ -1579,6 +1585,10 @@ cmd_desktop() {
     install-shortcut | install-app | install)
         shift || true
         cmd_desktop_install_shortcut "$@"
+        ;;
+    native-enable | native-disable)
+        [[ $# -eq 1 ]] || { desktop_usage; return 1; }
+        python3 "${SCRIPT_DIR}/opencode_desktop_native.py" "${subcommand#native-}"
         ;;
     status)
         shift || true
