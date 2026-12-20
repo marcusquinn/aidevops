@@ -1149,20 +1149,28 @@ cmd_health_check() {
 		return 2
 	fi
 
-	# Loaded — check freshness via state file using the freshest of
-	# `last_timestamp` (completed check) and `last_scheduler_tick` (concurrent-skip
-	# tick, GH#43395).
-	if ! [[ -f "$STATE_FILE" ]] || ! command -v jq &>/dev/null; then
-		# State file absent or jq missing — daemon is loaded but we cannot
+	# Loaded — check freshness via state file and sibling scheduler-tick file
+	# (GH#43395), using the freshest of `last_timestamp` and `last_scheduler_tick`.
+	local tick_file=""
+	tick_file=$(_auto_update_scheduler_tick_file 2>/dev/null || true)
+	if ! command -v jq &>/dev/null || { [[ ! -f "$STATE_FILE" ]] && [[ -z "$tick_file" || ! -f "$tick_file" || -L "$tick_file" ]]; }; then
+		# State files absent or jq missing — daemon is loaded but we cannot
 		# verify freshness. Treat as soft-healthy: the loaded check is the
 		# primary signal; freshness is the secondary signal.
 		_hc_say "auto-update daemon: LOADED (state file absent — freshness unknown)"
 		return 0
 	fi
 
-	local last_ts tick_ts
-	last_ts=$(jq -r '.last_timestamp // empty' "$STATE_FILE" 2>/dev/null || echo "")
-	tick_ts=$(jq -r '.last_scheduler_tick // empty' "$STATE_FILE" 2>/dev/null || echo "")
+	local last_ts="" tick_ts=""
+	if [[ -f "$STATE_FILE" ]]; then
+		last_ts=$(jq -r '.last_timestamp // empty' "$STATE_FILE" 2>/dev/null || echo "")
+		tick_ts=$(jq -r '.last_scheduler_tick // empty' "$STATE_FILE" 2>/dev/null || echo "")
+	fi
+	if [[ -n "$tick_file" && -f "$tick_file" && ! -L "$tick_file" ]]; then
+		local sidecar_tick=""
+		sidecar_tick=$(jq -r '.last_scheduler_tick // empty' "$tick_file" 2>/dev/null || echo "")
+		[[ -n "$sidecar_tick" ]] && tick_ts="$sidecar_tick"
+	fi
 
 	if [[ -z "$last_ts" && -z "$tick_ts" ]]; then
 		# Loaded but never ran — fresh install before first cycle.

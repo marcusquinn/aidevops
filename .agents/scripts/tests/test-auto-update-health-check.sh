@@ -146,14 +146,16 @@ EOF
 		printf '{"last_timestamp":"not-a-date"}' >"$state_file"
 		;;
 	stale_with_fresh_tick)
-		local stale_ts fresh_ts
+		local stale_ts fresh_ts tick_file
 		stale_ts=$(date -u -v-2H '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null \
 			|| date -u -d '-2 hours' '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null \
 			|| echo '2020-01-01T00:00:00Z')
 		fresh_ts=$(date -u -v-1M '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null \
 			|| date -u -d '-1 minute' '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null \
 			|| date -u '+%Y-%m-%dT%H:%M:%SZ')
-		printf '{"last_timestamp":"%s","last_scheduler_tick":"%s","last_skip_reason":"concurrent_update_running"}' "$stale_ts" "$fresh_ts" >"$state_file"
+		printf '{"last_timestamp":"%s"}' "$stale_ts" >"$state_file"
+		tick_file="${state_file%.json}-scheduler-tick.json"
+		printf '{"last_scheduler_tick":"%s","last_skip_reason":"concurrent_update_running"}' "$fresh_ts" >"$tick_file"
 		;;
 	esac
 
@@ -652,11 +654,16 @@ test_concurrent_skip_tick_and_advisory_self_heal() (
 	is_update_running() { return 0; }
 	_daemon_is_loaded() { return 0; }
 
-	# 1. Concurrent skip records last_scheduler_tick, preserves deploy_refused, and clears advisory.
+	# 1. Concurrent skip records last_scheduler_tick in the dedicated tick file
+	#    without touching STATE_FILE (never races with deploy_refused writes) and clears advisory.
 	local rc=0
+	local state_before=""
+	state_before=$(<"$STATE_FILE")
 	_cmd_check_acquire || rc=$?
 	[[ "$rc" -eq 1 ]] || return 1
-	jq -e '.last_status == "deploy_refused" and .last_timestamp == "2020-01-01T00:00:00Z" and .deploy_refusal.count == 2 and (.last_scheduler_tick | length > 0) and .last_skip_reason == "concurrent_update_running"' "$STATE_FILE" >/dev/null || return 1
+	[[ "$(<"$STATE_FILE")" == "$state_before" ]] || return 1
+	local tick_file="${STATE_FILE%.json}-scheduler-tick.json"
+	jq -e '(.last_scheduler_tick | length > 0) and .last_skip_reason == "concurrent_update_running"' "$tick_file" >/dev/null || return 1
 	[[ ! -e "$AIDEVOPS_ADVISORIES_DIR/daemon-disabled.advisory" ]] || return 1
 
 	# 2. When daemon is NOT loaded, manual check must NOT clear daemon-disabled.advisory.

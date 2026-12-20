@@ -183,36 +183,36 @@ _deploy_refusal_clear_advisory() {
 	return 0
 }
 
+# GH#43395: path for scheduler-tick liveness, stored separately from STATE_FILE
+# so lock-free concurrent skips can never race with or overwrite an active
+# updater's state (including GH#43134 deploy_refused latches).
+_auto_update_scheduler_tick_file() {
+	[[ -n "${STATE_FILE:-}" ]] || return 1
+	printf '%s-scheduler-tick.json\n' "${STATE_FILE%.json}"
+	return 0
+}
+
 # GH#43395: record scheduler liveness when a scheduled check skips because
-# another update or lock holder is active, without overwriting last_status,
-# last_timestamp, or any latched GH#43134 deploy_refusal state.
+# another update or lock holder is active, writing atomically to a dedicated
+# tick file so STATE_FILE (and any concurrent deploy_refused write) is untouched.
 _auto_update_record_scheduler_tick() {
 	local skip_reason="${1:-concurrent_update_running}"
-	[[ -n "${STATE_FILE:-}" ]] || return 0
-	# #aidevops:trust-boundary: never follow a symlinked state file.
-	[[ ! -L "$STATE_FILE" ]] || return 0
+	local tick_file=""
+	tick_file=$(_auto_update_scheduler_tick_file) || return 0
+	# #aidevops:trust-boundary: never follow a symlinked tick file.
+	[[ ! -L "$tick_file" ]] || return 0
 	command -v jq >/dev/null 2>&1 || return 0
-	local state_dir="${STATE_FILE%/*}"
-	[[ "$state_dir" != "$STATE_FILE" ]] && mkdir -p "$state_dir" 2>/dev/null || true
-	local ts="" tmp_state=""
+	local tick_dir="${tick_file%/*}"
+	[[ "$tick_dir" != "$tick_file" ]] && mkdir -p "$tick_dir" 2>/dev/null || true
+	local ts="" tmp_tick=""
 	ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-	tmp_state=$(mktemp) || return 0
-	if [[ -f "$STATE_FILE" ]]; then
-		if jq --arg ts "$ts" --arg reason "$skip_reason" \
-			'. + {last_scheduler_tick: $ts, last_skip_reason: $reason}' \
-			"$STATE_FILE" >"$tmp_state" 2>/dev/null && [[ -s "$tmp_state" ]]; then
-			mv -f "$tmp_state" "$STATE_FILE" 2>/dev/null || rm -f "$tmp_state"
-		else
-			rm -f "$tmp_state"
-		fi
+	tmp_tick=$(mktemp "${tick_dir}/.scheduler-tick.XXXXXX" 2>/dev/null) || return 0
+	if jq -n --arg ts "$ts" --arg reason "$skip_reason" \
+		'{last_scheduler_tick: $ts, last_skip_reason: $reason}' \
+		>"$tmp_tick" 2>/dev/null && [[ -s "$tmp_tick" ]]; then
+		mv -f "$tmp_tick" "$tick_file" 2>/dev/null || rm -f "$tmp_tick"
 	else
-		if jq -n --arg ts "$ts" --arg reason "$skip_reason" \
-			'{enabled: true, last_scheduler_tick: $ts, last_skip_reason: $reason}' \
-			>"$tmp_state" 2>/dev/null && [[ -s "$tmp_state" ]]; then
-			mv -f "$tmp_state" "$STATE_FILE" 2>/dev/null || rm -f "$tmp_state"
-		else
-			rm -f "$tmp_state"
-		fi
+		rm -f "$tmp_tick"
 	fi
 	return 0
 }
