@@ -755,12 +755,16 @@ _cmd_check_acquire() {
 	# Skip if another update is already running
 	if is_update_running; then
 		log_info "Another update process is running, skipping"
+		_auto_update_record_scheduler_tick "concurrent_update_running"
+		_auto_update_clear_daemon_disabled_advisory
 		return 1
 	fi
 
 	# Acquire lock
 	if ! acquire_lock; then
 		log_warn "Could not acquire lock, skipping check"
+		_auto_update_record_scheduler_tick "lock_held"
+		_auto_update_clear_daemon_disabled_advisory
 		return 1
 	fi
 	return 0
@@ -798,6 +802,7 @@ cmd_check() {
 	if [[ "$current" == "unknown" || "$remote" == "unknown" ]]; then
 		log_warn "Could not determine versions (local=$current, remote=$remote)"
 		update_state "check" "$current" "version_unknown"
+		_auto_update_clear_daemon_disabled_advisory
 		run_freshness_checks
 		return 0
 	fi
@@ -812,6 +817,7 @@ cmd_check() {
 		if ! _state_has_unresolved_deploy_refusal "$current"; then
 			update_state "check" "$current" "up_to_date"
 		fi
+		_auto_update_clear_daemon_disabled_advisory
 		run_freshness_checks
 		return 0
 	fi
@@ -821,6 +827,7 @@ cmd_check() {
 		return 1
 	fi
 
+	_auto_update_clear_daemon_disabled_advisory
 	run_freshness_checks
 	return 0
 }
@@ -1103,6 +1110,21 @@ cmd_status() {
 # Quiet mode: --quiet suppresses output; only the exit code matters
 # (used by `cmd_enable --idempotent` to detect "already healthy").
 #######################################
+_hc_parse_iso_epoch() {
+	local iso_ts="${1:-}"
+	[[ -n "$iso_ts" ]] || return 1
+	local parsed=""
+	if parsed=$(date -u -d "$iso_ts" '+%s' 2>/dev/null) && [[ "$parsed" =~ ^[0-9]+$ ]]; then
+		printf '%s\n' "$parsed"
+		return 0
+	fi
+	if parsed=$(date -u -j -f '%Y-%m-%dT%H:%M:%SZ' "$iso_ts" '+%s' 2>/dev/null) && [[ "$parsed" =~ ^[0-9]+$ ]]; then
+		printf '%s\n' "$parsed"
+		return 0
+	fi
+	return 1
+}
+
 cmd_health_check() {
 	local quiet=0
 	local arg
@@ -1127,41 +1149,53 @@ cmd_health_check() {
 		return 2
 	fi
 
-	# Loaded — check freshness via state file. Field is `last_timestamp`
-	# (set on every cmd_check run, regardless of update outcome). The brief
-	# referenced `last_run`; this is the actual deployed name.
-	if ! [[ -f "$STATE_FILE" ]] || ! command -v jq &>/dev/null; then
-		# State file absent or jq missing — daemon is loaded but we cannot
+	# Loaded — check freshness via state file and sibling scheduler-tick file
+	# (GH#43395), using the freshest of `last_timestamp` and `last_scheduler_tick`.
+	local tick_file=""
+	tick_file=$(_auto_update_scheduler_tick_file 2>/dev/null || true)
+	if ! command -v jq &>/dev/null || { [[ ! -f "$STATE_FILE" ]] && [[ -z "$tick_file" || ! -f "$tick_file" || -L "$tick_file" ]]; }; then
+		# State files absent or jq missing — daemon is loaded but we cannot
 		# verify freshness. Treat as soft-healthy: the loaded check is the
 		# primary signal; freshness is the secondary signal.
 		_hc_say "auto-update daemon: LOADED (state file absent — freshness unknown)"
 		return 0
 	fi
 
-	local last_ts
-	last_ts=$(jq -r '.last_timestamp // empty' "$STATE_FILE" 2>/dev/null || echo "")
+	local last_ts="" tick_ts=""
+	if [[ -f "$STATE_FILE" ]]; then
+		last_ts=$(jq -r '.last_timestamp // empty' "$STATE_FILE" 2>/dev/null || echo "")
+		tick_ts=$(jq -r '.last_scheduler_tick // empty' "$STATE_FILE" 2>/dev/null || echo "")
+	fi
+	if [[ -n "$tick_file" && -f "$tick_file" && ! -L "$tick_file" ]]; then
+		local sidecar_tick=""
+		sidecar_tick=$(jq -r '.last_scheduler_tick // empty' "$tick_file" 2>/dev/null || echo "")
+		[[ -n "$sidecar_tick" ]] && tick_ts="$sidecar_tick"
+	fi
 
-	if [[ -z "$last_ts" ]]; then
+	if [[ -z "$last_ts" && -z "$tick_ts" ]]; then
 		# Loaded but never ran — fresh install before first cycle.
 		_hc_say "auto-update daemon: LOADED (never run yet)"
 		return 0
 	fi
 
-	# Convert ISO-8601 to epoch (handles both GNU and BSD date).
-	local now_ts last_run_epoch
+	local now_ts last_run_epoch="" tick_epoch="" latest_epoch=""
 	now_ts=$(date -u '+%s')
-	if last_run_epoch=$(date -u -d "$last_ts" '+%s' 2>/dev/null); then
-		: # GNU date worked
-	elif last_run_epoch=$(date -u -j -f '%Y-%m-%dT%H:%M:%SZ' "$last_ts" '+%s' 2>/dev/null); then
-		: # BSD date worked
+	[[ -n "$last_ts" ]] && last_run_epoch=$(_hc_parse_iso_epoch "$last_ts" || true)
+	[[ -n "$tick_ts" ]] && tick_epoch=$(_hc_parse_iso_epoch "$tick_ts" || true)
+	if [[ -n "$last_run_epoch" && -n "$tick_epoch" ]]; then
+		latest_epoch=$((tick_epoch > last_run_epoch ? tick_epoch : last_run_epoch))
+	elif [[ -n "$last_run_epoch" ]]; then
+		latest_epoch="$last_run_epoch"
+	elif [[ -n "$tick_epoch" ]]; then
+		latest_epoch="$tick_epoch"
 	else
-		_hc_say "auto-update daemon: LOADED (state file unparseable: '${last_ts}')"
+		_hc_say "auto-update daemon: LOADED (state file unparseable: '${last_ts:-$tick_ts}')"
 		_hc_say "fix: ~/.aidevops/agents/scripts/auto-update-helper.sh check"
 		return 1
 	fi
 
 	local age_sec
-	age_sec=$((now_ts - last_run_epoch))
+	age_sec=$((now_ts - latest_epoch))
 
 	# Resolve interval the same way cmd_enable does so the threshold tracks
 	# user config. 2× interval is the staleness window.

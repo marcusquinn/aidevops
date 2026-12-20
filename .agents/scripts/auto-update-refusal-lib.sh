@@ -183,6 +183,55 @@ _deploy_refusal_clear_advisory() {
 	return 0
 }
 
+# GH#43395: path for scheduler-tick liveness, stored separately from STATE_FILE
+# so lock-free concurrent skips can never race with or overwrite an active
+# updater's state (including GH#43134 deploy_refused latches).
+_auto_update_scheduler_tick_file() {
+	[[ -n "${STATE_FILE:-}" ]] || return 1
+	printf '%s-scheduler-tick.json\n' "${STATE_FILE%.json}"
+	return 0
+}
+
+# GH#43395: record scheduler liveness when a scheduled check skips because
+# another update or lock holder is active, writing atomically to a dedicated
+# tick file so STATE_FILE (and any concurrent deploy_refused write) is untouched.
+_auto_update_record_scheduler_tick() {
+	local skip_reason="${1:-concurrent_update_running}"
+	local tick_file=""
+	tick_file=$(_auto_update_scheduler_tick_file) || return 0
+	# #aidevops:trust-boundary: never follow a symlinked tick file.
+	[[ ! -L "$tick_file" ]] || return 0
+	command -v jq >/dev/null 2>&1 || return 0
+	local tick_dir="${tick_file%/*}"
+	[[ "$tick_dir" != "$tick_file" ]] && mkdir -p "$tick_dir" 2>/dev/null || true
+	local ts="" tmp_tick=""
+	ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+	tmp_tick=$(mktemp "${tick_dir}/.scheduler-tick.XXXXXX" 2>/dev/null) || return 0
+	if jq -n --arg ts "$ts" --arg reason "$skip_reason" \
+		'{last_scheduler_tick: $ts, last_skip_reason: $reason}' \
+		>"$tmp_tick" 2>/dev/null && [[ -s "$tmp_tick" ]]; then
+		mv -f "$tmp_tick" "$tick_file" 2>/dev/null || rm -f "$tmp_tick"
+	else
+		rm -f "$tmp_tick"
+	fi
+	return 0
+}
+
+# GH#43395: clear a stale daemon-disabled.advisory once a healthy check (or
+# concurrent-skip tick) runs while the scheduler daemon is loaded.
+_auto_update_clear_daemon_disabled_advisory() {
+	if declare -F _daemon_is_loaded >/dev/null 2>&1 && ! _daemon_is_loaded; then
+		return 0
+	fi
+	local advisories_dir="${AIDEVOPS_ADVISORIES_DIR:-$HOME/.aidevops/advisories}"
+	local advisory_file="${advisories_dir}/daemon-disabled.advisory"
+	# #aidevops:trust-boundary: never follow or delete a symlinked advisory.
+	if [[ -f "$advisory_file" && ! -L "$advisory_file" ]]; then
+		rm -f "$advisory_file" 2>/dev/null || true
+	fi
+	return 0
+}
+
 # Shared implementation for update_state() in both auto-update-helper.sh and
 # auto-update-helper-check.sh (GH#43134: keeps .deploy_refusal schema in parity).
 _auto_update_write_state() {
