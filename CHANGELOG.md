@@ -10,6 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.453] - 2026-12-20
+
+### Added
+
+- recommend bounded operations for long shell jobs in OpenCode 2 (#43374)
+
+### Fixed
+
+- connect stock macOS Desktop to the managed V2 service (#43376)
+
 ## [3.39.452] - 2026-12-19
 
 ### Added
