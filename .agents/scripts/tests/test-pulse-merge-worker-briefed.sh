@@ -645,6 +645,10 @@ test_case_j3_credentials_file_fallback_blocked() {
 		return 0
 	}
 
+	# The helper under test sources the resolver from its own scripts directory;
+	# this harness has none, so load the real resolver explicitly.
+	# shellcheck source=../secret-resolver.sh
+	source "${SCRIPT_DIR}/../secret-resolver.sh"
 	mkdir -p "${HOME}/.config/aidevops"
 	printf 'export AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=0\n' >"${HOME}/.config/aidevops/credentials.sh"
 	chmod 600 "${HOME}/.config/aidevops/credentials.sh"
