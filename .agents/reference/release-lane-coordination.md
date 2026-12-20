@@ -205,6 +205,14 @@ the signed commit or its clean merge into main, pins the head through the
 preserved-tag CAS and queues the normal protected PR. It never starts a new
 bump, abandons the claim or replaces a mismatching branch.
 
+If a failed publisher already staged the signed envelope but never created a
+PR (GH#43378), use the same `reconcile` command on the original host. A tagged
+`reconcile-required` lane needs both fences, the exact local failed attempt
+for that source and snapshot, the byte-identical staging envelope, and the
+signed release commit itself as branch head, in addition to the normal
+owner, manifest, signature, channel and no-PR checks. An absent staging ref
+or a different head is not evidence for this path. Never delete either ref.
+
 The publisher can also stop after signing locally but before pushing anything,
 for example when a runtime bundle refresh retires the plugin generation that owned
 its bounded operation (GH#42808). Run the same reconcile on the original host.
