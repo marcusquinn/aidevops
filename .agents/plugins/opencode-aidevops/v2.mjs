@@ -523,6 +523,11 @@ export async function setupAidevopsV2(ctx) {
       addV1ToolsToV2Editor(editor, baseTools, tool.schema, { directory, worktree });
       editor.update("bash", (definition) => adaptToolDefinition({ toolID: "bash" }, definition));
       editor.update("grep", (definition) => adaptToolDefinition({ toolID: "grep" }, definition));
+      // Native OpenCode 2 shell: recommend the bounded path only when registered
+      // and interactive (the tool is absent or restricted otherwise).
+      editor.update("shell", (definition) => adaptToolDefinition({
+        toolID: "shell", boundedOperation: Boolean(baseTools.aidevops_bounded_operation) && !isHeadless(),
+      }, definition));
       editor.update("apply_patch", (definition) => adaptToolDefinition({ toolID: "apply_patch" }, definition));
     }));
 

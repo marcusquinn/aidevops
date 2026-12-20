@@ -478,7 +478,7 @@ for (const budgetEnabled of [false, true]) test(`V2 setup registers SDK lifecycl
     add: (definition) => addedTools.push(definition),
     update: (name) => updatedTools.push(name),
   });
-  assert.deepEqual(updatedTools, ["bash", "grep", "apply_patch"]);
+  assert.deepEqual(updatedTools, ["bash", "grep", "shell", "apply_patch"]);
   if (tool.schemasUnavailable) assert.equal(addedTools.length, 0);
   else {
     assert.ok(addedTools.length > 0);

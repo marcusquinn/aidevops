@@ -8,6 +8,9 @@ import { GREP_PATH_DESCRIPTION_NOTE } from "./grep-path-guard.mjs";
 
 // GH#42101: surface the shared command-policy shell subset at call time so
 // models rewrite before hitting a parse-error refusal (mirrors GH#33061).
+export const BOUNDED_OPERATION_SHELL_NOTE =
+  "Long finite jobs: for a non-interactive command expected to run many minutes where losing the process would matter, prefer aidevops_bounded_operation (argv array, verified cwd, explicit budget_seconds sized for the job, default 900) and keep the returned operation_id for status waits and the terminal receipt. Keep this shell for short commands and jobs needing a terminal, persistence or completion notifications. A killed or lost-daemon result is not success and must not be retried automatically: check for partial local or remote effects first.";
+
 export const BASH_COMMAND_POLICY_NOTE =
   "Shared command policy: keep each Bash call single-line with literal arguments "
   + "(no newlines, $VAR/$(...) expansion, file redirects, unquoted globs/braces, "
@@ -94,6 +97,12 @@ export async function adaptToolDefinition(input, output) {
     // GH#33061: pairs with the grep-path-guard rejection so callers learn the
     // contract before a file path is refused.
     output.description = `${output.description.trimEnd()}\n\n${GREP_PATH_DESCRIPTION_NOTE}`;
+    return;
+  }
+  if (input.toolID === "shell" && input.boundedOperation === true
+    && typeof output.description === "string"
+    && !output.description.includes(BOUNDED_OPERATION_SHELL_NOTE)) {
+    output.description = `${output.description.trimEnd()}\n\n${BOUNDED_OPERATION_SHELL_NOTE}`;
     return;
   }
   if (input.toolID === "bash" && typeof output.description === "string") {
