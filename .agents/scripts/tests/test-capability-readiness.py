@@ -327,7 +327,8 @@ class CapabilityReadinessTests(unittest.TestCase):
                 "#!/bin/sh\n"
                 'if [ "$1" = auth ]; then exit 0; fi\n'
                 'case "$*" in\n'
-                '  "api graphql "*viewerCanCreateIssues*"owner=owner"*"name=repo") printf "%s\\n" "$RESPONSE" ;;\n'
+                '  "api graphql --hostname github.com "*viewerCanCreateIssues*"owner=owner"*"name=repo") '
+                'printf "%s\\n" "$RESPONSE" ;;\n'
                 '  "api repos/owner/repo") printf "%s\\n" \'{"permissions":{"pull":true}}\' ;;\n'
                 "  *) exit 1 ;;\n"
                 "esac\n"
@@ -363,6 +364,20 @@ class CapabilityReadinessTests(unittest.TestCase):
     def test_issue_creation_rejects_fixture_evidence(self) -> None:
         output = self.run_helper("route", "github", "--target", "owner/repo", "--operation", "issue-create", expected=2)
         self.assertEqual("issue_create_requires_live_github_target", output["error"])
+
+    def test_auth_timeout_cannot_authorize_a_reachable_tracker(self) -> None:
+        with mock.patch.object(sys, "path", [str(HELPER.parent), *sys.path]):
+            from capability_readiness_probes import AssessmentContext, assess
+
+        registry = json.loads((HELPER.parents[1] / "configs" / "capability-registry.json").read_text())
+        github = next(item for item in registry["capabilities"] if item["name"] == "github-operations")
+        context = AssessmentContext(HELPER.parents[1], None, {"reachable": "true", "authorized": "true"})
+        with mock.patch("shutil.which", return_value="gh"), mock.patch.object(
+            subprocess, "run", side_effect=subprocess.TimeoutExpired("gh auth status", 10)
+        ):
+            result = assess(github, registry["dimensions"], "opencode", context)
+        self.assertFalse(result["route_ready"])
+        self.assertEqual("unknown", result["readiness"]["authenticated"])
 
     def test_github_live_evidence_denies_unproven_admin(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

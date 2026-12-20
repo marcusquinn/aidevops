@@ -29,7 +29,10 @@ def _command_check(spec: dict[str, Any], _: Path) -> str:
     if not executable:
         return "false"
     argv = [executable, *spec["command_check"][1:]]
-    result = subprocess.run(argv, capture_output=True, check=False, timeout=10)  # nosec B603
+    try:
+        result = subprocess.run(argv, capture_output=True, check=False, timeout=10)  # nosec B603
+    except (OSError, subprocess.TimeoutExpired):
+        return "unknown"
     return "true" if result.returncode == 0 else "false"
 
 
