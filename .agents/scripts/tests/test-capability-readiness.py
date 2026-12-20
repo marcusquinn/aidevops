@@ -318,6 +318,67 @@ class CapabilityReadinessTests(unittest.TestCase):
         self.assertEqual("true", output["readiness"]["reachable"])
         self.assertEqual("true", output["readiness"]["authorized"])
 
+    def test_issue_creation_requires_exact_live_tracker_permission(self) -> None:
+        repo = {"nameWithOwner": "Owner/Repo", "viewerCanCreateIssues": True,
+                "hasIssuesEnabled": True, "isLocked": False, "isArchived": False}
+        with tempfile.TemporaryDirectory() as directory:
+            fake_gh = Path(directory) / "gh"
+            fake_gh.write_text(
+                "#!/bin/sh\n"
+                'if [ "$1" = auth ]; then exit 0; fi\n'
+                'case "$*" in\n'
+                '  "api graphql --hostname github.com "*viewerCanCreateIssues*"owner=owner"*"name=repo") '
+                'printf "%s\\n" "$RESPONSE" ;;\n'
+                '  "api repos/owner/repo") printf "%s\\n" \'{"permissions":{"pull":true}}\' ;;\n'
+                "  *) exit 1 ;;\n"
+                "esac\n"
+            )
+            fake_gh.chmod(0o755)
+            env = dict(os.environ)
+            env["PATH"] = f"{directory}{os.pathsep}{env['PATH']}"
+            for op, changes, errors, expected in (
+                ("issue-create", {}, [], "true"),
+                ("issue-create", {"viewerCanCreateIssues": False}, [], "false"),
+                ("issue-create", {"hasIssuesEnabled": False}, [], "false"),
+                ("issue-create", {"isLocked": True}, [], "false"),
+                ("issue-create", {"isArchived": True}, [], "false"),
+                ("issue-create", {"nameWithOwner": "another/repo"}, [], "unknown"),
+                ("issue-create", {"viewerCanCreateIssues": "false"}, [], "unknown"),
+                ("issue-create", {"isLocked": None}, [], "unknown"),
+                ("issue-create", {}, [{"message": "partial data"}], "unknown"),
+                ("write", {}, [], "false"),
+                ("admin", {}, [], "false"),
+            ):
+                with self.subTest(operation=op, changes=changes, errors=errors):
+                    env["RESPONSE"] = json.dumps({"data": {"repository": {**repo, **changes}}, "errors": errors})
+                    result = subprocess.run(  # nosec B603
+                        [sys.executable, str(HELPER), "route", "github", "--runtime", "opencode",
+                         "--target", "owner/repo", "--operation", op],
+                        capture_output=True, text=True, check=False, env=env,
+                    )
+                    self.assertEqual(0 if expected == "true" else 3, result.returncode, result.stderr or result.stdout)
+                    output = json.loads(result.stdout)
+                    self.assertEqual({"target": "owner/repo", "operation": op}, output["evidence_scope"])
+                    self.assertEqual(expected, output["readiness"]["authorized"])
+
+    def test_issue_creation_rejects_fixture_evidence(self) -> None:
+        output = self.run_helper("route", "github", "--target", "owner/repo", "--operation", "issue-create", expected=2)
+        self.assertEqual("issue_create_requires_live_github_target", output["error"])
+
+    def test_auth_timeout_cannot_authorize_a_reachable_tracker(self) -> None:
+        with mock.patch.object(sys, "path", [str(HELPER.parent), *sys.path]):
+            from capability_readiness_probes import AssessmentContext, assess
+
+        registry = json.loads((HELPER.parents[1] / "configs" / "capability-registry.json").read_text())
+        github = next(item for item in registry["capabilities"] if item["name"] == "github-operations")
+        context = AssessmentContext(HELPER.parents[1], None, {"reachable": "true", "authorized": "true"})
+        with mock.patch("shutil.which", return_value="gh"), mock.patch.object(
+            subprocess, "run", side_effect=subprocess.TimeoutExpired("gh auth status", 10)
+        ):
+            result = assess(github, registry["dimensions"], "opencode", context)
+        self.assertFalse(result["route_ready"])
+        self.assertEqual("unknown", result["readiness"]["authenticated"])
+
     def test_github_live_evidence_denies_unproven_admin(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             fake_gh = Path(directory) / "gh"
