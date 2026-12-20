@@ -183,6 +183,55 @@ _deploy_refusal_clear_advisory() {
 	return 0
 }
 
+# GH#43395: record scheduler liveness when a scheduled check skips because
+# another update or lock holder is active, without overwriting last_status,
+# last_timestamp, or any latched GH#43134 deploy_refusal state.
+_auto_update_record_scheduler_tick() {
+	local skip_reason="${1:-concurrent_update_running}"
+	[[ -n "${STATE_FILE:-}" ]] || return 0
+	# #aidevops:trust-boundary: never follow a symlinked state file.
+	[[ ! -L "$STATE_FILE" ]] || return 0
+	command -v jq >/dev/null 2>&1 || return 0
+	local state_dir="${STATE_FILE%/*}"
+	[[ "$state_dir" != "$STATE_FILE" ]] && mkdir -p "$state_dir" 2>/dev/null || true
+	local ts="" tmp_state=""
+	ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+	tmp_state=$(mktemp) || return 0
+	if [[ -f "$STATE_FILE" ]]; then
+		if jq --arg ts "$ts" --arg reason "$skip_reason" \
+			'. + {last_scheduler_tick: $ts, last_skip_reason: $reason}' \
+			"$STATE_FILE" >"$tmp_state" 2>/dev/null && [[ -s "$tmp_state" ]]; then
+			mv -f "$tmp_state" "$STATE_FILE" 2>/dev/null || rm -f "$tmp_state"
+		else
+			rm -f "$tmp_state"
+		fi
+	else
+		if jq -n --arg ts "$ts" --arg reason "$skip_reason" \
+			'{enabled: true, last_scheduler_tick: $ts, last_skip_reason: $reason}' \
+			>"$tmp_state" 2>/dev/null && [[ -s "$tmp_state" ]]; then
+			mv -f "$tmp_state" "$STATE_FILE" 2>/dev/null || rm -f "$tmp_state"
+		else
+			rm -f "$tmp_state"
+		fi
+	fi
+	return 0
+}
+
+# GH#43395: clear a stale daemon-disabled.advisory once a healthy check (or
+# concurrent-skip tick) runs while the scheduler daemon is loaded.
+_auto_update_clear_daemon_disabled_advisory() {
+	if declare -F _daemon_is_loaded >/dev/null 2>&1 && ! _daemon_is_loaded; then
+		return 0
+	fi
+	local advisories_dir="${AIDEVOPS_ADVISORIES_DIR:-$HOME/.aidevops/advisories}"
+	local advisory_file="${advisories_dir}/daemon-disabled.advisory"
+	# #aidevops:trust-boundary: never follow or delete a symlinked advisory.
+	if [[ -f "$advisory_file" && ! -L "$advisory_file" ]]; then
+		rm -f "$advisory_file" 2>/dev/null || true
+	fi
+	return 0
+}
+
 # Shared implementation for update_state() in both auto-update-helper.sh and
 # auto-update-helper-check.sh (GH#43134: keeps .deploy_refusal schema in parity).
 _auto_update_write_state() {
