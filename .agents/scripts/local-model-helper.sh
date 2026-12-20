@@ -94,8 +94,8 @@ readonly LLAMA_CPP_REPO="ggml-org/llama.cpp"
 readonly LLAMA_CPP_RELEASES_API="https://api.github.com/repos/${LLAMA_CPP_REPO}/releases"
 readonly LLAMA_CPP_API="${LLAMA_CPP_RELEASES_API}/latest"
 
-# HuggingFace API
-readonly HF_API="https://huggingface.co/api"
+# HuggingFace API (overridable for offline/mock testing)
+readonly HF_API="${AIDEVOPS_HF_API:-https://huggingface.co/api}"
 
 # =============================================================================
 # Sub-library sourcing (GH#21412 file-size-debt split)
@@ -525,6 +525,7 @@ main() {
 	status) cmd_status "$@" ;;
 	models) cmd_models "$@" ;;
 	pull | download) cmd_download "$@" ;;
+	verify) cmd_verify_artifact "$@" ;;
 	search) cmd_search "$@" ;;
 	recommend) cmd_recommend "$@" ;;
 	cleanup) cmd_cleanup "$@" ;;

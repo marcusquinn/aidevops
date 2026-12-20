@@ -72,15 +72,22 @@ Reserve ≥4 GB for OS.
 local-model-helper.sh search "qwen3 8b"
 local-model-helper.sh search "llama 3.1" --max-size 10G
 
-# Direct download
+# Direct download (pin an immutable commit SHA when bypassing the helper)
 hf download Qwen/Qwen3-8B-GGUF qwen3-8b-q4_k_m.gguf \
+  --revision <40-char-commit-sha> \
   --local-dir ~/.aidevops/local-models/models/
+local-model-helper.sh verify ~/.aidevops/local-models/models/qwen3-8b-q4_k_m.gguf --json
 
 # Gated models (Llama, etc.) — login first, accept license on HF page
 hf auth login
 hf download meta-llama/Llama-3.1-8B-Instruct-GGUF \
-  llama-3.1-8b-instruct-q4_k_m.gguf --local-dir ~/.aidevops/local-models/models/
+  llama-3.1-8b-instruct-q4_k_m.gguf --revision <40-char-commit-sha> \
+  --local-dir ~/.aidevops/local-models/models/
 ```
+
+## Artifact Security
+
+Prefer `local-model-helper.sh download <owner/repo>` over raw `hf download`: it resolves the immutable commit SHA, verifies the Hugging Face LFS SHA-256 digest, runs read-only static GGUF/safetensors/pickle inspection (`model-artifact-check.py`), and records `revision` and `sha256` in `model_inventory`. Avoid pickle-serialized checkpoints (`.pt`, `.pth`, `.bin`, `.pkl`, `.ckpt`) and repositories requiring `trust_remote_code` (`auto_map` / custom `.py` files) unless manually audited.
 
 ## Troubleshooting
 
