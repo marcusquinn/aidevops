@@ -99,23 +99,36 @@ def report() -> None:
         print(f"Stock Desktop: login probe configured for {version}; open /Applications/OpenCode.app")
 
 
-def reconcile(action: str) -> None:
+def disabled_marker() -> bytes:
+    """Check the managed root and opt-out before inspecting any login settings."""
     if ROOT.is_symlink() or not ROOT.is_dir() or ROOT.stat().st_uid != os.getuid() or ROOT.stat().st_mode & 0o022:
         raise ValueError("managed V2 root unavailable")
-    if action != "disable" and not eligible():
-        raise ValueError("requires official macOS Desktop 2, managed V2 and standard zsh login")
     disabled = contents(DISABLED)
     if os.path.lexists(DISABLED) and disabled != b"disabled\n":
         raise ValueError("unmanaged desktop.disabled")
-    if disabled and action in ("sync", "status"):
-        print("Stock Desktop integration disabled")
-        return
+    return disabled
+
+
+def installation() -> tuple[bytes, bytes]:
+    """Refuse partial markers and locally modified hook files, including on removal."""
     profile = contents(LOGIN)
-    if profile.count(MARKER) != profile.count(BLOCK) or profile.count(BLOCK) > 1 or profile.count(b"# end aidevops: OpenCode Desktop login probe") != profile.count(BLOCK):
+    blocks = profile.count(BLOCK)
+    if blocks > 1 or profile.count(MARKER) != blocks or profile.count(b"# end aidevops: OpenCode Desktop login probe") != blocks:
         raise ValueError("edited login block; leaving it unchanged")
     previous = contents(HOOK)
     if os.path.lexists(HOOK) and previous != managed_hook(previous.partition(b"\n")[2]):
         raise ValueError("edited or unmanaged desktop-login.sh")
+    return profile, previous
+
+
+def reconcile(action: str) -> None:
+    disabled = disabled_marker()
+    if disabled and action in ("sync", "status"):
+        print("Stock Desktop integration disabled")
+        return
+    if action != "disable" and not eligible():
+        raise ValueError("requires official macOS Desktop 2, managed V2 and standard zsh login")
+    profile, previous = installation()
     if action == "disable":
         replace(DISABLED, disabled, b"disabled\n")
         replace(LOGIN, profile, profile.replace(BLOCK, b""))
