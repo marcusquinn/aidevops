@@ -369,6 +369,9 @@ _update_converge_opencode_v2() {
 			opencode_v2_upgrade_isolated_runtime "$(command -v "$opencode_binary")" ||
 				print_warning "OpenCode V2 upgrade pending; see aidevops opencode-runtime status"
 		fi
+		if declare -F opencode_v2_apply_deferred_bundle_restart >/dev/null 2>&1; then
+			opencode_v2_apply_deferred_bundle_restart || true
+		fi
 	fi
 	return 0
 }
