@@ -140,3 +140,14 @@ test("bounded check accepts a high-cardinality parent with spaces without output
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("shell gains the bounded-operation note once, only when available", async () => {
+  const { BOUNDED_OPERATION_SHELL_NOTE } = await import("../tool-definition.mjs");
+  const out = { description: "Run shell" };
+  await adaptToolDefinition({ toolID: "shell", boundedOperation: true }, out);
+  await adaptToolDefinition({ toolID: "shell", boundedOperation: true }, out);
+  assert.equal(out.description.split(BOUNDED_OPERATION_SHELL_NOTE).length - 1, 1);
+  const plain = { description: "Run shell" };
+  await adaptToolDefinition({ toolID: "shell" }, plain);
+  assert.equal(plain.description, "Run shell");
+});

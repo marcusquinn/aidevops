@@ -93,6 +93,16 @@ ignore SIGHUP, such as under `nohup`, keep running). Clean up remotely
 by PID from `ps -o pid,ppid,args` and confirm the process exited, never `pkill -f` on a pattern your own
 command line contains (it kills its own remote shell).
 
+Choosing it over native `shell` (OpenCode 2): prefer it for long, finite,
+non-interactive jobs where losing the process would matter, with an argv array,
+verified cwd and `budget_seconds` sized for the job. Keep `shell` for short
+commands and jobs needing a terminal, persistence or completion notifications.
+Bounded jobs are not durable across plugin reloads, session deletion or host
+shutdown. A `Command was killed: the process daemon stopped` receipt (or a
+missing notification) is not success and is never retried automatically: check
+for partial local effects (`ps`, output files) and remote effects first, then
+rerun deliberately. Cancelling a local process group does not stop remote work.
+
 Do not assume bounded operations inherit session secrets: wrap the command as
 `aidevops secret NAME -- <argv>`, and never put a secret value in argv.
 
