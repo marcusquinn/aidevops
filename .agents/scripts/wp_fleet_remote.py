@@ -247,7 +247,7 @@ def _acquire_lock(identity):
     try:
         lock.mkdir(mode=0o700)
     except FileExistsError:
-        raise Stop('installation locked; no stale-lock takeover permitted')
+        raise Stop('installation locked; no stale-lock takeover permitted') from None
     owner = os.urandom(16).hex()
     atomic(lock / 'owner.json', {'token': owner})
     return lock, owner
