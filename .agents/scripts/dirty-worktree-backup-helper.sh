@@ -622,9 +622,11 @@ verify_backup_dir() {
 			{ verify_fail "$backup_dir" "untracked payload unreadable"; return 1; }
 		expected_hash=$(manifest_value "$manifest_path" untracked_payload_sha256)
 		[[ "$actual" == "$expected_hash" ]] || { verify_fail "$backup_dir" "untracked payload hash mismatch"; return 1; }
-		expected_fingerprint=$(fingerprint_values "$head_sha" "$index_tree" "$worktree_tree" "$status_hash" "$expected_hash") || return 1
+		expected_fingerprint=$(fingerprint_values "$head_sha" "$index_tree" "$worktree_tree" "$status_hash" "$expected_hash") ||
+			{ verify_fail "$backup_dir" "failed to compute backup fingerprint"; return 1; }
 	else
-		expected_fingerprint=$(legacy_fingerprint_values "$head_sha" "$index_tree" "$worktree_tree" "$status_hash") || return 1
+		expected_fingerprint=$(legacy_fingerprint_values "$head_sha" "$index_tree" "$worktree_tree" "$status_hash") ||
+			{ verify_fail "$backup_dir" "failed to compute legacy backup fingerprint"; return 1; }
 	fi
 	[[ "$expected_fingerprint" == "$(manifest_value "$manifest_path" fingerprint)" ]] ||
 		{ verify_fail "$backup_dir" "fingerprint mismatch"; return 1; }
@@ -657,6 +659,34 @@ current_state_matches_backup() {
 	return $?
 }
 
+require_option_value() {
+	local opt="$1"
+	local remaining="$2"
+	[[ "$remaining" -ge 2 ]] || {
+		print_error "Option ${opt} requires a value"
+		return 1
+	}
+	return 0
+}
+
+require_repo_path() {
+	local raw_path="$1"
+	resolve_repo_path "$raw_path" || {
+		print_error "Repository path is not a readable directory: ${raw_path}"
+		return 1
+	}
+	return 0
+}
+
+require_backup_dir() {
+	local raw_id="$1"
+	resolve_backup_dir "$raw_id" || {
+		print_error "Unknown or invalid backup ID: ${raw_id}"
+		return 1
+	}
+	return 0
+}
+
 parse_repo_backup_args() {
 	PARSED_REPO_PATH=""
 	PARSED_BACKUP_ID=""
@@ -665,18 +695,24 @@ parse_repo_backup_args() {
 		local arg="$1"
 		case "$arg" in
 		--repo)
+			require_option_value "$arg" "$#" || return 1
 			PARSED_REPO_PATH="${2:-}"
 			shift 2
 			;;
 		--backup)
+			require_option_value "$arg" "$#" || return 1
 			PARSED_BACKUP_ID="${2:-}"
 			shift 2
 			;;
 		--confirm)
+			require_option_value "$arg" "$#" || return 1
 			PARSED_CONFIRMATION="${2:-}"
 			shift 2
 			;;
-		*) return 1 ;;
+		*)
+			print_error "Unknown option: ${arg} (expected --repo, --backup, or --confirm)"
+			return 1
+			;;
 		esac
 	done
 	return 0
@@ -696,30 +732,37 @@ parse_backup_args() {
 		local arg="$1"
 		case "$arg" in
 		--repo)
+			require_option_value "$arg" "$#" || return 1
 			PARSED_BACKUP_REPO="${2:-}"
 			shift 2
 			;;
 		--reason)
+			require_option_value "$arg" "$#" || return 1
 			PARSED_BACKUP_REASON="${2:-}"
 			shift 2
 			;;
 		--pr)
+			require_option_value "$arg" "$#" || return 1
 			PARSED_BACKUP_PR="${2:-}"
 			shift 2
 			;;
 		--issue)
+			require_option_value "$arg" "$#" || return 1
 			PARSED_BACKUP_ISSUE="${2:-}"
 			shift 2
 			;;
 		--session)
+			require_option_value "$arg" "$#" || return 1
 			PARSED_BACKUP_SESSION="${2:-}"
 			shift 2
 			;;
 		--task)
+			require_option_value "$arg" "$#" || return 1
 			PARSED_BACKUP_TASK="${2:-}"
 			shift 2
 			;;
 		--operation-id)
+			require_option_value "$arg" "$#" || return 1
 			PARSED_BACKUP_OPERATION="${2:-}"
 			shift 2
 			;;
@@ -880,15 +923,9 @@ cmd_backup() {
 cmd_verify() {
 	parse_repo_backup_args "$@" || return 1
 	local repo_path=""
-	repo_path=$(resolve_repo_path "$PARSED_REPO_PATH") || {
-		print_error "Repository path is not a readable directory: ${PARSED_REPO_PATH}"
-		return 1
-	}
+	repo_path=$(require_repo_path "$PARSED_REPO_PATH") || return 1
 	local backup_dir=""
-	backup_dir=$(resolve_backup_dir "$PARSED_BACKUP_ID") || {
-		print_error "Unknown or invalid backup ID: ${PARSED_BACKUP_ID}"
-		return 1
-	}
+	backup_dir=$(require_backup_dir "$PARSED_BACKUP_ID") || return 1
 	verify_backup_dir "$repo_path" "$backup_dir" || return 1
 	printf 'VERIFIED_BACKUP_ID=%s\n' "$PARSED_BACKUP_ID"
 	return 0
@@ -897,11 +934,14 @@ cmd_verify() {
 cmd_matches() {
 	parse_repo_backup_args "$@" || return 1
 	local repo_path=""
-	repo_path=$(resolve_repo_path "$PARSED_REPO_PATH") || return 1
+	repo_path=$(require_repo_path "$PARSED_REPO_PATH") || return 1
 	local backup_dir=""
-	backup_dir=$(resolve_backup_dir "$PARSED_BACKUP_ID") || return 1
+	backup_dir=$(require_backup_dir "$PARSED_BACKUP_ID") || return 1
 	verify_backup_dir "$repo_path" "$backup_dir" || return 1
-	current_state_matches_backup "$repo_path" "$backup_dir" || return 1
+	current_state_matches_backup "$repo_path" "$backup_dir" || {
+		print_error "Current worktree state in ${repo_path} does not match backup ${PARSED_BACKUP_ID}"
+		return 1
+	}
 	printf 'BACKUP_MATCH=true\n'
 	return 0
 }
@@ -1029,15 +1069,26 @@ recover_interrupted_clean() {
 
 cmd_clean() {
 	parse_repo_backup_args "$@" || return 1
-	[[ "$PARSED_CONFIRMATION" == "CLEAN_VERIFIED_DIRTY_WORKTREE_BACKUP" ]] || return 1
+	[[ "$PARSED_CONFIRMATION" == "CLEAN_VERIFIED_DIRTY_WORKTREE_BACKUP" ]] || {
+		print_error "clean requires --confirm CLEAN_VERIFIED_DIRTY_WORKTREE_BACKUP"
+		return 1
+	}
 	local repo_path=""
-	repo_path=$(resolve_repo_path "$PARSED_REPO_PATH") || return 1
+	repo_path=$(require_repo_path "$PARSED_REPO_PATH") || return 1
 	local backup_dir=""
-	backup_dir=$(resolve_backup_dir "$PARSED_BACKUP_ID") || return 1
+	backup_dir=$(require_backup_dir "$PARSED_BACKUP_ID") || return 1
 	verify_backup_dir "$repo_path" "$backup_dir" || return 1
-	[[ "$(manifest_value "$backup_dir/manifest.tsv" schema)" == "$BACKUP_SCHEMA" ]] || return 1
+	local backup_schema=""
+	backup_schema=$(manifest_value "$backup_dir/manifest.tsv" schema)
+	[[ "$backup_schema" == "$BACKUP_SCHEMA" ]] || {
+		print_error "Refusing to clean backup ${PARSED_BACKUP_ID}: unsupported schema '${backup_schema}' (requires ${BACKUP_SCHEMA})"
+		return 1
+	}
 	recover_interrupted_clean "$repo_path" "$backup_dir" || return 1
-	current_state_matches_backup "$repo_path" "$backup_dir" || return 1
+	current_state_matches_backup "$repo_path" "$backup_dir" || {
+		print_error "Refusing to clean ${repo_path}: current worktree state no longer matches backup ${PARSED_BACKUP_ID}"
+		return 1
+	}
 	local original_head=""
 	local cleaned_at=""
 	original_head=$(manifest_value "$backup_dir/manifest.tsv" head)
@@ -1051,6 +1102,7 @@ cmd_clean() {
 		{ [[ -n "${AIDEVOPS_DIRTY_BACKUP_AFTER_REMOVE_HOOK:-}" ]] &&
 			! bash "$AIDEVOPS_DIRTY_BACKUP_AFTER_REMOVE_HOOK"; } ||
 		[[ -n "$("$REAL_GIT" -C "$repo_path" status --porcelain=v1)" ]]; then
+		print_error "Clean failed for backup ${PARSED_BACKUP_ID}; rolling back to captured state"
 		rollback_clean "$repo_path" "$backup_dir" || return 1
 		return 1
 	fi
@@ -1069,15 +1121,23 @@ cmd_clean() {
 
 cmd_recover_clean() {
 	parse_repo_backup_args "$@" || return 1
-	[[ "$PARSED_CONFIRMATION" == "RECOVER_DIRTY_WORKTREE_CLEAN" ]] || return 1
+	[[ "$PARSED_CONFIRMATION" == "RECOVER_DIRTY_WORKTREE_CLEAN" ]] || {
+		print_error "recover-clean requires --confirm RECOVER_DIRTY_WORKTREE_CLEAN"
+		return 1
+	}
 	local repo_path=""
-	repo_path=$(resolve_repo_path "$PARSED_REPO_PATH") || return 1
+	repo_path=$(require_repo_path "$PARSED_REPO_PATH") || return 1
 	local backup_dir=""
-	backup_dir=$(resolve_backup_dir "$PARSED_BACKUP_ID") || return 1
+	backup_dir=$(require_backup_dir "$PARSED_BACKUP_ID") || return 1
 	verify_backup_dir "$repo_path" "$backup_dir" || return 1
-	case "$(manifest_value "$backup_dir/manifest.tsv" clean_state)" in
+	local clean_state=""
+	clean_state=$(manifest_value "$backup_dir/manifest.tsv" clean_state)
+	case "$clean_state" in
 	in_progress | rollback_failed) ;;
-	*) return 1 ;;
+	*)
+		print_error "Backup ${PARSED_BACKUP_ID} is not in an interrupted clean state (clean_state='${clean_state:-none}')"
+		return 1
+		;;
 	esac
 	rollback_clean "$repo_path" "$backup_dir" || return 1
 	printf 'RECOVERED_CLEAN_BACKUP_ID=%s\n' "$PARSED_BACKUP_ID"
@@ -1096,8 +1156,14 @@ untracked_state_is_backup_copy() {
 	local tracked_status=""
 	local visible_path=""
 	local tracked_path=""
-	tracked_status=$("$REAL_GIT" -C "$repo_path" status --porcelain=v1 --untracked-files=no) || return 1
-	[[ -z "$tracked_status" ]] || return 1
+	tracked_status=$("$REAL_GIT" -C "$repo_path" status --porcelain=v1 --untracked-files=no) || {
+		print_error "Unable to read tracked Git status in ${repo_path}"
+		return 1
+	}
+	[[ -z "$tracked_status" ]] || {
+		print_error "Refusing restore into ${repo_path}: tracked or staged modifications exist (worktree must be clean of tracked changes)"
+		return 1
+	}
 	visible_path=$(mktemp) || return 1
 	tracked_path=$(mktemp) || {
 		rm -f "$visible_path"
@@ -1106,10 +1172,12 @@ untracked_state_is_backup_copy() {
 	if ! "$REAL_GIT" -C "$repo_path" ls-files --others --exclude-standard -z >"$visible_path" ||
 		! "$REAL_GIT" -C "$repo_path" ls-files --cached -z >"$tracked_path"; then
 		rm -f "$visible_path" "$tracked_path"
+		print_error "Unable to enumerate untracked or cached files in ${repo_path}"
 		return 1
 	fi
 	local check_rc=0
-	python3 - "$repo_path" "$backup_dir/untracked" "$backup_dir/$UNTRACKED_LIST_NAME" "$visible_path" "$tracked_path" 2>/dev/null <<'PY' || check_rc=$?
+	local py_err=""
+	py_err=$(python3 - "$repo_path" "$backup_dir/untracked" "$backup_dir/$UNTRACKED_LIST_NAME" "$visible_path" "$tracked_path" 2>&1 <<'PY'
 import filecmp
 import os
 import pathlib
@@ -1124,12 +1192,14 @@ if inventory_path.exists():
     inventory = {raw for raw in inventory_path.read_bytes().split(b"\0") if raw}
 visible = {raw for raw in pathlib.Path(sys.argv[4]).read_bytes().split(b"\0") if raw}
 tracked = {raw for raw in pathlib.Path(sys.argv[5]).read_bytes().split(b"\0") if raw}
-if not visible <= inventory:
-    raise SystemExit(1)
+extra = sorted(visible - inventory)
+if extra:
+    sample = ", ".join(os.fsdecode(p) for p in extra[:5])
+    raise SystemExit(f"unexpected untracked file(s) not in backup: {sample}")
 for raw in sorted(inventory - tracked):
     relative = pathlib.Path(os.fsdecode(raw))
     if relative.is_absolute() or ".." in relative.parts:
-        raise SystemExit(1)
+        raise SystemExit(f"invalid untracked inventory path: {relative}")
     if not os.path.lexists(root / relative):
         continue
     current = root / relative
@@ -1137,20 +1207,24 @@ for raw in sorted(inventory - tracked):
     current_meta = current.lstat()
     preserved_meta = preserved.lstat()
     if stat.S_IFMT(current_meta.st_mode) != stat.S_IFMT(preserved_meta.st_mode):
-        raise SystemExit(1)
+        raise SystemExit(f"untracked file type differs from backup: {relative}")
     if stat.S_ISLNK(current_meta.st_mode):
         if os.readlink(current) != os.readlink(preserved):
-            raise SystemExit(1)
+            raise SystemExit(f"untracked symlink target differs from backup: {relative}")
         continue
     if not stat.S_ISREG(current_meta.st_mode):
-        raise SystemExit(1)
+        raise SystemExit(f"unsupported untracked file type: {relative}")
     if stat.S_IMODE(current_meta.st_mode) != stat.S_IMODE(preserved_meta.st_mode):
-        raise SystemExit(1)
+        raise SystemExit(f"untracked file permissions differ from backup: {relative}")
     if not filecmp.cmp(current, preserved, shallow=False):
-        raise SystemExit(1)
+        raise SystemExit(f"untracked file contents differ from backup: {relative}")
 PY
+	) || check_rc=$?
 	rm -f "$visible_path" "$tracked_path"
-	[[ "$check_rc" -eq 0 ]] || return 1
+	if [[ "$check_rc" -ne 0 ]]; then
+		print_error "Refusing restore into ${repo_path}: ${py_err:-untracked files differ from backup}"
+		return 1
+	fi
 	return 0
 }
 
@@ -1168,24 +1242,39 @@ rollback_restore() {
 
 cmd_restore() {
 	parse_repo_backup_args "$@" || return 1
-	[[ "$PARSED_CONFIRMATION" == "RESTORE_DIRTY_WORKTREE_BACKUP" ]] || return 1
+	[[ "$PARSED_CONFIRMATION" == "RESTORE_DIRTY_WORKTREE_BACKUP" ]] || {
+		print_error "restore requires --confirm RESTORE_DIRTY_WORKTREE_BACKUP"
+		return 1
+	}
 	local repo_path=""
-	repo_path=$(resolve_repo_path "$PARSED_REPO_PATH") || return 1
+	repo_path=$(require_repo_path "$PARSED_REPO_PATH") || return 1
 	local backup_dir=""
-	backup_dir=$(resolve_backup_dir "$PARSED_BACKUP_ID") || return 1
+	backup_dir=$(require_backup_dir "$PARSED_BACKUP_ID") || return 1
 	verify_backup_dir "$repo_path" "$backup_dir" || return 1
 	untracked_state_is_backup_copy "$repo_path" "$backup_dir" || return 1
 	local branch=""
+	local expected_branch=""
 	branch=$("$REAL_GIT" -C "$repo_path" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
-	[[ "$branch" == "$(manifest_value "$backup_dir/manifest.tsv" branch)" ]] || return 1
+	expected_branch=$(manifest_value "$backup_dir/manifest.tsv" branch)
+	[[ "$branch" == "$expected_branch" ]] || {
+		print_error "Refusing restore into ${repo_path}: current branch '${branch:-HEAD detached}' does not match backup branch '${expected_branch}'"
+		return 1
+	}
 	local rollback_head=""
 	local original_head=""
 	local restored_at=""
-	rollback_head=$("$REAL_GIT" -C "$repo_path" rev-parse --verify 'HEAD^{commit}') || return 1
+	rollback_head=$("$REAL_GIT" -C "$repo_path" rev-parse --verify 'HEAD^{commit}') || {
+		print_error "Unable to resolve current HEAD commit in ${repo_path}"
+		return 1
+	}
 	original_head=$(manifest_value "$backup_dir/manifest.tsv" head)
 	local branch_ref="refs/heads/${branch}"
-	"$REAL_GIT" -C "$repo_path" update-ref "$branch_ref" "$original_head" "$rollback_head" || return 1
+	"$REAL_GIT" -C "$repo_path" update-ref "$branch_ref" "$original_head" "$rollback_head" || {
+		print_error "Failed to update ${branch_ref} to backup HEAD ${original_head}"
+		return 1
+	}
 	if ! restore_backup_state "$repo_path" "$backup_dir"; then
+		print_error "Failed to restore backup state for ${PARSED_BACKUP_ID}; rolling back to ${rollback_head}"
 		rollback_restore "$repo_path" "$branch_ref" "$original_head" "$rollback_head" \
 			"$backup_dir"/"$UNTRACKED_LIST_NAME" || return 1
 		return 1
@@ -1199,11 +1288,17 @@ cmd_restore() {
 
 cmd_acknowledge() {
 	parse_repo_backup_args "$@" || return 1
-	[[ -z "$PARSED_REPO_PATH" ]] || return 1
-	[[ "$PARSED_CONFIRMATION" == "ACKNOWLEDGE_DIRTY_WORKTREE_BACKUP" ]] || return 1
+	[[ -z "$PARSED_REPO_PATH" ]] || {
+		print_error "acknowledge does not accept --repo (pass --backup ID --confirm ACKNOWLEDGE_DIRTY_WORKTREE_BACKUP)"
+		return 1
+	}
+	[[ "$PARSED_CONFIRMATION" == "ACKNOWLEDGE_DIRTY_WORKTREE_BACKUP" ]] || {
+		print_error "acknowledge requires --confirm ACKNOWLEDGE_DIRTY_WORKTREE_BACKUP"
+		return 1
+	}
 	local backup_dir=""
 	local acknowledged_at=""
-	backup_dir=$(resolve_backup_dir "$PARSED_BACKUP_ID") || return 1
+	backup_dir=$(require_backup_dir "$PARSED_BACKUP_ID") || return 1
 	manifest_set "$backup_dir/manifest.tsv" state acknowledged || return 1
 	acknowledged_at=$(iso_utc) || return 1
 	manifest_set "$backup_dir/manifest.tsv" acknowledged_at "$acknowledged_at" || return 1
@@ -1317,13 +1412,20 @@ cmd_prune() {
 			shift
 			;;
 		--retention-days)
+			require_option_value "$arg" "$#" || return 1
 			retention_days="${2:-}"
 			shift 2
 			;;
-		*) return 1 ;;
+		*)
+			print_error "Unknown prune option: $arg"
+			return 1
+			;;
 		esac
 	done
-	[[ "$retention_days" =~ ^[0-9]+$ ]] || return 1
+	[[ "$retention_days" =~ ^[0-9]+$ ]] || {
+		print_error "Invalid --retention-days value '${retention_days}': expected a non-negative integer"
+		return 1
+	}
 	# --dry-run is a safety guard: it always wins over --force, in any order.
 	if [[ "$dry_run" == true && "$force" == true ]]; then
 		print_info "[dry-run] --dry-run overrides --force; no backups will be removed"
@@ -1448,6 +1550,7 @@ cmd_orphans() {
 		local arg="$1"
 		case "$arg" in
 		--repo)
+			require_option_value "$arg" "$#" || return 1
 			repo_arg="${2:-}"
 			shift 2
 			;;
@@ -1496,14 +1599,17 @@ cmd_delete_orphan() {
 		local arg="$1"
 		case "$arg" in
 		--repo)
+			require_option_value "$arg" "$#" || return 1
 			repo_arg="${2:-}"
 			shift 2
 			;;
 		--ref)
+			require_option_value "$arg" "$#" || return 1
 			ref_name="${2:-}"
 			shift 2
 			;;
 		--confirm)
+			require_option_value "$arg" "$#" || return 1
 			confirmation="${2:-}"
 			shift 2
 			;;
@@ -1544,10 +1650,12 @@ cmd_delete() {
 		local arg="$1"
 		case "$arg" in
 		--backup)
+			require_option_value "$arg" "$#" || return 1
 			backup_id="${2:-}"
 			shift 2
 			;;
 		--confirm)
+			require_option_value "$arg" "$#" || return 1
 			confirmation="${2:-}"
 			shift 2
 			;;
