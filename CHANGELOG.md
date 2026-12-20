@@ -10,6 +10,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.454] - 2026-12-20
+
+### Added
+
+- pin HF revisions, verify LFS SHA-256, and add static model artifact checker (#43405)
+
+### Changed
+
+- Tests: guard small-count suite-health signature (GH#43388) (#43389)
+- Documentation: refresh static star history (#43384)
+
+### Fixed
+
+- persist and safely apply deferred V2 bundle restarts (#43403)
+- track concurrent-skip scheduler ticks and self-heal daemon-disabled advisory (#43401)
+- skip retired OpenCode V1 and pin V1 owner/upgrade lookups (#43400)
+- emit stderr diagnostics for unknown args and failed preconditions (#43402)
+- source shared-constants-tooling.sh in aidevops CLI update path (#43399)
+- prevent V2 shim infinite loop with retired V1 shim (#43398)
+- Check GitHub issue creation independently of push access (#43377)
+- repair two red main-health shell suites (GH#43385) (#43387)
+- reconcile a failed staged snapshot before protected PR creation (#43379)
+
 ## [3.39.453] - 2026-12-20
 
 ### Added
