@@ -21,6 +21,11 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 AGENTS_DIR = SCRIPT_DIR.parent
 DEFAULT_REGISTRY = AGENTS_DIR / "configs" / "capability-registry.json"
 GITHUB_TARGET_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+GITHUB_ISSUE_QUERY = """query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    nameWithOwner hasIssuesEnabled isArchived isLocked viewerCanCreateIssues
+  }
+}"""
 
 
 def load_json(path: Path) -> dict[str, Any]:
@@ -33,32 +38,57 @@ def capability_for(registry: dict[str, Any], requested: str) -> dict[str, Any] |
     return next((item for item in registry["capabilities"] if key in {name.casefold() for name in [item["name"], *item.get("aliases", [])]}), None)
 
 
+def github_issue_authorization(payload: dict[str, Any], target: str) -> str:
+    """A partial GraphQL response or a repository redirect cannot prove access."""
+    data = payload.get("data")
+    if payload.get("errors", []) != [] or not isinstance(data, dict):
+        return "unknown"
+    repo = data.get("repository")
+    if not isinstance(repo, dict):
+        return "unknown"
+    name = repo.get("nameWithOwner")
+    if not isinstance(name, str) or name.casefold() != target.casefold():
+        return "unknown"
+    required = {"hasIssuesEnabled": True, "isArchived": False, "isLocked": False, "viewerCanCreateIssues": True}
+    if not all(isinstance(repo.get(key), bool) for key in required):
+        return "unknown"
+    return "true" if all(repo[key] is value for key, value in required.items()) else "false"
+
+
 def github_live_evidence(target: str, operation: str) -> tuple[dict[str, str], dict[str, str]]:
     if not GITHUB_TARGET_PATTERN.fullmatch(target):
         raise ValueError("GitHub target must be OWNER/REPO")
+    scope = {"target": target, "operation": operation}
+    unavailable = {"reachable": "false", "authorized": "unknown"}
+    command = ["gh", "api", f"repos/{target}"]
+    if operation == "issue-create":
+        owner, name = target.split("/")
+        command = ["gh", "api", "graphql", "-f", f"query={GITHUB_ISSUE_QUERY}",
+                   "-f", f"owner={owner}", "-f", f"name={name}"]
     try:
         result = subprocess.run(  # nosec B603
-            ["gh", "api", f"repos/{target}"],
+            command,
             capture_output=True,
             check=False,
             text=True,
             timeout=15,
         )
-    except (OSError, subprocess.TimeoutExpired):
-        return {"reachable": "false", "authorized": "unknown"}, {"target": target, "operation": operation}
-    if result.returncode != 0:
-        return {"reachable": "false", "authorized": "unknown"}, {"target": target, "operation": operation}
-    try:
+        if result.returncode != 0:
+            return unavailable, scope
         payload = json.loads(result.stdout)
-    except json.JSONDecodeError:
-        return {"reachable": "false", "authorized": "unknown"}, {"target": target, "operation": operation}
+    except (OSError, subprocess.TimeoutExpired, UnicodeError, json.JSONDecodeError):
+        return unavailable, scope
+    if not isinstance(payload, dict):
+        return unavailable, scope
+    if operation == "issue-create":
+        return {"reachable": "true", "authorized": github_issue_authorization(payload, target)}, scope
     permissions = payload.get("permissions") or {}
     allowed = operation == "read"
     if operation == "write":
         allowed = bool(permissions.get("push") or permissions.get("maintain") or permissions.get("admin"))
     elif operation == "admin":
         allowed = bool(permissions.get("admin"))
-    return {"reachable": "true", "authorized": "true" if allowed else "false"}, {"target": target, "operation": operation}
+    return {"reachable": "true", "authorized": "true" if allowed else "false"}, scope
 
 
 def generate(registry: dict[str, Any], output: Path) -> None:
@@ -81,7 +111,7 @@ def parse_args() -> argparse.Namespace:
         child.add_argument("capability", nargs="?" if command == "query" else None)
         child.add_argument("--runtime", choices=["opencode", "claude-code"])
         child.add_argument("--target")
-        child.add_argument("--operation", choices=["read", "write", "admin"], default="read")
+        child.add_argument("--operation", choices=["read", "issue-create", "write", "admin"], default="read")
         child.add_argument("--transport", choices=["mcp", "playwright"])
         child.add_argument("--workdir", type=Path)
     sub.add_parser("check")
@@ -129,6 +159,11 @@ def query_or_route(registry: dict[str, Any], args: argparse.Namespace) -> int:
     selected = capability_for(registry, args.capability) if args.capability else None
     if args.capability and not selected:
         print(json.dumps({"error": "unknown_capability", "requested": args.capability}))
+        return 2
+    if args.operation == "issue-create" and (
+        not selected or selected["name"] != "github-operations" or not args.target or args.fixture is not None
+    ):
+        print(json.dumps({"error": "issue_create_requires_live_github_target"}))
         return 2
     runtime = args.runtime or os.environ.get("AIDEVOPS_RUNTIME", "unknown").casefold()
     if selected and selected["name"] == "render-service-readiness":
