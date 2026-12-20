@@ -260,6 +260,13 @@ assert_equals "GH#40178 equivalent rows yield one issue key" "$(compute_pattern_
 # GH#43388: the singular "red suite(s)" signature from GH#43385 normalizes the same way.
 small_payload='##[error]2 red suite(s) on main; see the suite-health artifact'
 assert_equals "GH#43388 small-count suite-health signature normalizes to payload" "$small_payload" "$(normalize_signature_line $'Run all shell suites\tRun every root suite\t2026-12-20T09:31:53.1Z '"$small_payload")"
+wf_file="$(dirname "${BASH_SOURCE[0]}")/../../../.github/workflows/shell-suite-main-health.yml"
+if grep -qF '::error::${red} red suite(s) on main; see the suite-health artifact' "$wf_file"; then
+	wf_template_found="yes"
+else
+	wf_template_found="no"
+fi
+assert_equals "GH#43388 workflow emits the small-count signature template" "yes" "$wf_template_found"
 assert_equals "GH#43388 small-count signature is shared across raw and wrapped logs" "$(normalize_signature_line $'2026-12-20T09:31:53.1Z '"$small_payload")" "$(normalize_signature_line $'job\tstep\t2026-12-21T09:31:53Z\t'"$small_payload")"
 assert_equals "payload timestamps are not stripped" 'error at 2026-11-24T14:49:48Z in task' "$(normalize_signature_line 'error at 2026-11-24T14:49:48Z in task')"
 assert_equals "payload tabs retain trailing error details" '::error::failed reason details' "$(normalize_signature_line $'job\tstep\t2026-11-24T14:49:48Z\t::error::failed\treason\tdetails')"
