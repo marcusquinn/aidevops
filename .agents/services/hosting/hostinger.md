@@ -264,7 +264,25 @@ sudo apt-get install sshpass  # Linux
 - Keep one credential per hosting account/server and reference it from every site on that account
 - Do not put non-secret host, port, username, or domain-path metadata in the secret store
 - Store passwords in files with 600 permissions; never commit them
-- Port 65002 (non-standard); be aware of concurrent connection limits
+- Port 65002 (non-standard); check both concurrent connections and new connections per second.
+
+**Pace every database start, even read-only audits.** The shared account can refuse new
+connections in a single second across unrelated domains. A serial loop is not a rate
+limit. Use `wp-helper.sh` (Hostinger), `hostinger-helper.sh fleet inventory
+--discover-networks`, its subdomain audit or `wp-fleet-helper.sh`. They share a
+private `~/.aidevops-db-start` directory lock on the SSH account. Never remove it
+between runs. The first and each subsequent admission wait 510 ms under the lock
+(at most two starts per second); different accounts proceed independently.
+
+For custom remote PHP loops copy `scripts/wp-db-pace.php` outside the document
+root, `require_once` it and call `aidevops_db_start();` immediately before **each**
+`mysqli`, PDO or other connect, not once before the loop. For CLI or dump loops,
+run `php -r 'require getenv("HOME")."/wp-db-pace.php"; aidevops_db_start();'`
+before each process and stop if it fails. Requires CLI PHP 7.3+ with POSIX and
+directory flock support. Stop on a refused connection, report incomplete coverage
+and check `~/.logs/mysql_connection_limit.log` before resuming. One WP-CLI
+admission cannot limit multiple internal connections, unrelated shell commands,
+web traffic or scheduled jobs. Do not install the gate in WordPress.
 
 Set web file permissions:
 

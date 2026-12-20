@@ -15,6 +15,7 @@ source "${SCRIPT_DIR}/wp-helper-change-plan.sh"
 source "${SCRIPT_DIR}/wp-helper-fluent-boards.sh"
 source "${SCRIPT_DIR}/wp-helper-fluentsmtp.sh"
 source "${SCRIPT_DIR}/wp-helper-config-secret.sh"
+source "${SCRIPT_DIR}/wp-db-pace.sh" || exit 1
 
 set -euo pipefail
 
@@ -369,6 +370,7 @@ execute_wp_via_ssh() {
 		return $?
 		;;
 	hostinger)
+		remote_cmd=$(wp_db_start_command "$remote_cmd") || return 1
 		# Prefer SSH key auth if configured (Hostinger supports and recommends it)
 		if [[ -n "$ssh_identity_file" ]]; then
 			ssh -n "${ssh_identity_flag[@]}" -p "$ssh_port" "${ssh_user}@${ssh_host}" "$remote_cmd"
