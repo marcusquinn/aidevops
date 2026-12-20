@@ -150,7 +150,7 @@ def _plan_fields(
     """Preserve WIP, then return the plan fields every removal mode shares."""
     repo, base, root = archive.repository, archive.base_branch, archive.root
     preserved = preserve_wip(store, path, repo, base, root)
-    if (preserved["status"] != "wip-ref-verified"
+    if (preserved["status"] not in ("wip-ref-verified", "archive-verified")
             or preserved["generation_id"] != generation):
         raise StoreConflict("preservation-incomplete")
     admin = _git_directory(path)

@@ -255,18 +255,73 @@ class RetirementContract(unittest.TestCase):
         self.assertEqual(files["work.txt"], "unfinished result")
         self.assertNotIn("config.worktree", files)
 
-    def test_codex_archive_identity_never_bypasses_ownership_or_wip_preservation(self):
+    def test_codex_archive_identity_is_preserved_in_verified_archive(self):
         self.create()
         admin = retirement._git("-C", str(self.target), "rev-parse", "--absolute-git-dir")
         config = Path(admin) / "codex-archive.config"
         content = b'[codex]\n\tarchiveid = fixture-identity\n'
         config.write_bytes(content)
-        with self.assertRaisesRegex(ValueError, "git_admin:wip_ref_codex_identity_requires_preservation"):
-            self.retire()
+        result = self.retire()
+        self.assertEqual(result["status"], "retired")
+        archive = Path(result["archive"])
+        self.assertEqual((archive / "codex-archive-config-v1").read_bytes(), content)
+        self.assertTrue((archive / "manifest.json").is_file())
+        self.assertFalse(self.target.exists())
+        self.assertEqual(self.retire(), result)
+
+    def test_codex_archive_tamper_before_retirement_preserves_source(self):
+        self.create()
+        admin = retirement._git("-C", str(self.target), "rev-parse", "--absolute-git-dir")
+        config = Path(admin) / "codex-archive.config"
+        content = b'[codex]\n\tarchiveid = fixture-identity\n'
+        config.write_bytes(content)
+        finish = retirement._finish
+
+        def tamper(store, path, generation, plan, root):
+            receipt = retirement._event(store, plan["preservation_id"])
+            (Path(receipt["archive"]) / "codex-archive-config-v1").write_bytes(b"tampered")
+            return finish(store, path, generation, plan, root)
+
+        with patch.object(retirement, "_finish", side_effect=tamper):
+            with self.assertRaises((ValueError, subprocess.CalledProcessError, StoreConflict)):
+                self.retire()
         self.assertTrue(self.target.is_dir())
         self.assertEqual(config.read_bytes(), content)
         self.assertEqual((self.target / "work.txt").read_text(), "unfinished result")
-        self.assertEqual(self.wip_refs(), [])
+
+    def test_codex_archive_retry_reuses_verified_receipt_and_rejects_tamper(self):
+        from worker_lifecycle.wip_capture import preserve_wip
+
+        self.create()
+        admin = retirement._git("-C", str(self.target), "rev-parse", "--absolute-git-dir")
+        config = Path(admin) / "codex-archive.config"
+        config.write_bytes(b'[codex]\n\tarchiveid = fixture-identity\n')
+        first = preserve_wip(self.store, self.target, "fixture/repository", "main", self.output)
+        second = preserve_wip(self.store, self.target, "fixture/repository", "main", self.output)
+        self.assertEqual(first["operation_id"], second["operation_id"])
+        self.assertEqual(first["archive"], second["archive"])
+        (Path(first["archive"]) / "codex-archive-config-v1").write_bytes(b"tampered")
+        with self.assertRaises((ValueError, subprocess.CalledProcessError, StoreConflict)):
+            preserve_wip(self.store, self.target, "fixture/repository", "main", self.output)
+        self.assertTrue(self.target.is_dir())
+        self.assertEqual((self.target / "work.txt").read_text(), "unfinished result")
+
+    def test_codex_archive_batch_proof_rechecks_identity_artifact(self):
+        from types import SimpleNamespace
+        from worker_lifecycle.retirement_proof_batch import _archive_matches_claim
+
+        self.create()
+        admin = retirement._git("-C", str(self.target), "rev-parse", "--absolute-git-dir")
+        (Path(admin) / "codex-archive.config").write_bytes(
+            b'[codex]\n\tarchiveid = fixture-identity\n')
+        result = self.retire()
+        plan = self.planned()
+        receipt = retirement._event(self.store, plan["preservation_id"])
+        claim = SimpleNamespace(repository="fixture/repository", branch="detached",
+                                path_str=str(self.target))
+        self.assertTrue(_archive_matches_claim(plan, receipt, claim))
+        (Path(result["archive"]) / "codex-archive-config-v1").write_bytes(b"tampered")
+        self.assertFalse(_archive_matches_claim(plan, receipt, claim))
 
     def test_codex_archive_identity_does_not_authorize_coverage_gap(self):
         self.git("worktree", "add", "--detach", str(self.target))

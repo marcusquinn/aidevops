@@ -148,13 +148,15 @@ def preserve_wip(
     generation = str(prepared["generation_id"])
     recover_abandoned_locks(path)
     snapshot = _snapshot(path)
-    if "codex_archive_config_sha256" in snapshot:
-        # A Git WIP ref cannot carry private administration bytes. Keep the
-        # source until this path has separately verified identity preservation.
-        raise ValueError("git_admin:wip_ref_codex_identity_requires_preservation")
     if "merge_sha256" in snapshot:
         # An in-progress merge lives in administration files a commit cannot carry.
         raise ValueError("git_admin:wip_ref_merge_state")
+    if "codex_archive_config_sha256" in snapshot:
+        # The regular WIP ref cannot carry private Git-administration bytes.
+        from .codex_archive_preservation import preserve_codex_archive
+        return preserve_codex_archive(
+            store, path, repo, base_branch, root, generation, snapshot,
+        )
     operation = str(uuid5(UUID(generation), encode({
         "type": "preserve-wip-ref", "snapshot": snapshot, "repo": repo,
         "base_branch": base_branch,
