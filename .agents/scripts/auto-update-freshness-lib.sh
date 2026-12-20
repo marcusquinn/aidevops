@@ -48,6 +48,13 @@ run_freshness_checks() {
 		python3 "$channel" scheduled >>"$LOG_FILE" 2>&1 ||
 			log_warn "OpenCode V2 update pending; see auto-update log and aidevops opencode-runtime status"
 	fi
+	# GH#43392: opportunistically apply any deferred OpenCode V2 bundle restart
+	# once the service becomes idle (no-op when no deferral file exists).
+	local v2_upgrade_lib="$SCRIPT_DIR/opencode-v2-runtime-upgrade-lib.sh"
+	if [[ -f "$v2_upgrade_lib" ]]; then
+		# shellcheck source=opencode-v2-runtime-upgrade-lib.sh
+		(source "$v2_upgrade_lib" && opencode_v2_apply_deferred_bundle_restart) >>"$LOG_FILE" 2>&1 || true
+	fi
 	check_skill_freshness
 	check_openclaw_freshness
 	check_tool_freshness

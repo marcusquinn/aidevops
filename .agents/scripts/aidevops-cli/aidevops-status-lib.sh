@@ -117,11 +117,16 @@ _status_opencode_v2_upgrade_deferral() {
 		upgrade_lib="${AGENTS_DIR:-${HOME:-}/.aidevops/agents}/scripts/opencode-v2-runtime-upgrade-lib.sh"
 	fi
 	[[ -f "$upgrade_lib" ]] || return 0
-	local pending_msg=""
+	local pending_msg="" bundle_msg=""
 	# shellcheck disable=SC1090
 	pending_msg=$(source "$upgrade_lib" 2>/dev/null && opencode_v2_upgrade_deferral_summary 2>/dev/null || true)
 	if [[ -n "$pending_msg" ]]; then
 		print_warning "$pending_msg"
+	fi
+	# shellcheck disable=SC1090
+	bundle_msg=$(source "$upgrade_lib" 2>/dev/null && opencode_v2_bundle_deferral_summary 2>/dev/null || true)
+	if [[ -n "$bundle_msg" ]]; then
+		print_warning "$bundle_msg"
 	fi
 	return 0
 }
