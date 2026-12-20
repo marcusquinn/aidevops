@@ -262,7 +262,7 @@ small_payload='##[error]2 red suite(s) on main; see the suite-health artifact'
 assert_equals "GH#43388 small-count suite-health signature normalizes to payload" "$small_payload" "$(normalize_signature_line $'Run all shell suites\tRun every root suite\t2026-12-20T09:31:53.1Z '"$small_payload")"
 wf_file="$(dirname "${BASH_SOURCE[0]}")/../../../.github/workflows/shell-suite-main-health.yml"
 # shellcheck disable=SC2016 # literal workflow template text, must not expand
-if grep -qF '::error::${red} red suite(s) on main; see the suite-health artifact' "$wf_file"; then
+if grep -qE '^[[:space:]]*echo "::error::\$\{red\} red suite\(s\) on main; see the suite-health artifact"' "$wf_file"; then
 	wf_template_found="yes"
 else
 	wf_template_found="no"
