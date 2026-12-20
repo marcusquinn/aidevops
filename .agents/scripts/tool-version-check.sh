@@ -1095,18 +1095,19 @@ _tool_is_nix_managed() {
 	return $?
 }
 
-# GH#39271: Homebrew-core OpenCode now ships major 2. Return 0 (held) when
-# the selected profile is v1, both versions parse, and their majors differ.
-# Never queue a cross-major brew upgrade.
+# GH#39271 / GH#43393: Homebrew-core OpenCode now ships major 2. Return 0 (held)
+# when the installed Homebrew OpenCode is on the V1 major and the formula latest
+# crosses majors (regardless of ambient V2 profile, matching the V1-pinned
+# Homebrew spec and upgrade command). Never queue a cross-major brew upgrade.
 # Args: installed latest
 _opencode_brew_major_held() {
 	local installed="$1"
 	local latest="$2"
-	local installed_semver="" latest_semver=""
-	[[ "$(aidevops_opencode_profile_id 2>/dev/null || true)" == v1 ]] || return 1
+	local v1_major="" installed_semver="" latest_semver=""
+	v1_major=$(aidevops_opencode_profile_major v1 2>/dev/null) || return 1
 	installed_semver=$(aidevops_parse_semver "$installed" 2>/dev/null) || return 1
 	latest_semver=$(aidevops_parse_semver "$latest" 2>/dev/null) || return 1
-	[[ "${installed_semver%%.*}" != "${latest_semver%%.*}" ]] || return 1
+	[[ "${installed_semver%%.*}" == "$v1_major" && "${latest_semver%%.*}" != "$v1_major" ]] || return 1
 	return 0
 }
 

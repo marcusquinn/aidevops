@@ -699,6 +699,21 @@ v1_cmd_under_v2=$(
 )
 assert_eq "active V1 upgrade command under V2 default still targets opencode-ai" "1" "$([[ "$v1_cmd_under_v2" == *"opencode-ai@1.19.6"* ]] && printf '1\n' || printf '0\n')"
 
+# Active Homebrew V1 with ambient V2 profile still classifies cross-major formula as held_major.
+brew_held_under_v2_rc=0
+(
+	# shellcheck source=/dev/null
+	source "$SHARED_CONSTANTS"
+	awk '/^_opencode_brew_major_held\(\)/, /^}$/ { print; next }' "$TOOL_VERSION_CHECK" >"$SANDBOX/retired-v1/brew-held.sh"
+	# shellcheck source=/dev/null
+	source "$SANDBOX/retired-v1/brew-held.sh"
+	AIDEVOPS_OPENCODE_PROFILE="v2" _opencode_brew_major_held "1.19.6" "2.6.6" || exit 1
+	if AIDEVOPS_OPENCODE_PROFILE="v2" _opencode_brew_major_held "1.19.5" "1.19.6"; then
+		exit 1
+	fi
+) || brew_held_under_v2_rc=$?
+assert_eq "active Homebrew V1 stays held across major 2 even under ambient V2 profile" "0" "$brew_held_under_v2_rc"
+
 printf '\nResults: %d passed, %d failed\n' "$PASS" "$FAIL"
 if [[ "$FAIL" -gt 0 ]]; then
 	exit 1
