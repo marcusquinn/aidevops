@@ -20,6 +20,12 @@ _AIDEVOPS_UPDATE_LIB_LOADED=1
 _update_lib_dir="${BASH_SOURCE[0]%/*}"
 [[ "$_update_lib_dir" == "${BASH_SOURCE[0]}" ]] && _update_lib_dir="."
 _AIDEVOPS_UPDATE_HELPER_DIR="$(cd "${_update_lib_dir}/.." && pwd)"
+# GH#43394: ensure OpenCode profile and gh minimum-version helpers are loaded
+# even when aidevops-update-lib.sh is sourced standalone outside aidevops.sh.
+if [[ -f "${_AIDEVOPS_UPDATE_HELPER_DIR}/shared-constants-tooling.sh" ]]; then
+	# shellcheck source=../shared-constants-tooling.sh
+	source "${_AIDEVOPS_UPDATE_HELPER_DIR}/shared-constants-tooling.sh"
+fi
 # shellcheck source=aidevops-project-config-lib.sh
 source "${_update_lib_dir}/aidevops-project-config-lib.sh"
 unset _update_lib_dir
@@ -422,6 +428,9 @@ _update_check_tools() {
 		opencode_last_canary_date=$(aidevops_opencode_profile_value lastCanaryDate "$opencode_profile")
 		opencode_last_canary_result=$(aidevops_opencode_profile_value lastCanaryResult "$opencode_profile")
 		opencode_review_deadline=$(aidevops_opencode_profile_value reviewDeadline "$opencode_profile")
+	elif [[ "$opencode_profile" == "v2" ]]; then
+		opencode_binary="opencode2"
+		opencode_package="@opencode/cli"
 	fi
 	_update_converge_opencode_v2 "$opencode_profile" "$opencode_binary"
 	local key_tool_cmds="$opencode_binary gh"

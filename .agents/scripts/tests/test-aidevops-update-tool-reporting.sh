@@ -300,6 +300,49 @@ run_report "y"
 assert_eq "registry lookup failures remain non-fatal" "0" "$REPORT_RC"
 assert_contains "registry lookup failure still invokes maintenance" "--update" "$(<"$MUTATION_LOG")"
 
+# GH#43394: verify defensive V2 fallback when profile helpers are absent.
+set_versions "2.5.0" "2.6.0" "2.99.0" "2.99.0"
+REPORT_RC=0
+REPORT_OUTPUT=$(AIDEVOPS_OPENCODE_PROFILE=v2 _update_check_tools <<<"y" 2>&1) || REPORT_RC=$?
+assert_eq "V2 env fallback without profile helpers returns success" "0" "$REPORT_RC"
+assert_contains "V2 env fallback checks opencode2 binary" "opencode2 (2.5.0 -> 2.6.0)" "$REPORT_OUTPUT"
+assert_contains "V2 env fallback reports v2 stable channel" "OpenCode v2 stable channel: installed=2.5.0, registry=2.6.0" "$REPORT_OUTPUT"
+
+# GH#43394: unstubbed end-to-end check proving aidevops-update-lib.sh and
+# aidevops.sh load shared-constants-tooling.sh so _update_check_tools resolves
+# the configured default V2 profile, invokes _update_converge_opencode_v2, and
+# warns when gh is below the minimum --slurp version.
+CONVERGE_LOG="$SANDBOX/state/v2-converge-calls"
+# shellcheck disable=SC2016 # Stub variables expand when sourced by _update_converge_opencode_v2.
+write_executable "$SANDBOX/framework/scripts/opencode-v2-runtime-upgrade-lib.sh" '#!/usr/bin/env bash
+opencode_v2_upgrade_isolated_runtime() {
+	printf "%s\n" "${1:-}" >>"${TOOL_REPORT_STATE_DIR}/v2-converge-calls"
+	return 0
+}'
+rm -f "$CONVERGE_LOG"
+set_versions "2.5.0" "2.6.0" "2.39.0" "2.39.0"
+UNSTUBBED_RC=0
+UNSTUBBED_OUT=$(
+	unset AIDEVOPS_OPENCODE_PROFILE _AIDEVOPS_UPDATE_LIB_LOADED _SHARED_CONSTANTS_TOOLING_LOADED
+	unset -f aidevops_opencode_profile_id aidevops_opencode_profile_value aidevops_gh_slurp_supported 2>/dev/null || true
+	# shellcheck source=/dev/null
+	source "$UPDATE_LIB"
+	declare -F aidevops_opencode_profile_id >/dev/null || exit 91
+	declare -F aidevops_gh_slurp_supported >/dev/null || exit 92
+	_update_check_tools <<<"y"
+) 2>&1 || UNSTUBBED_RC=$?
+assert_eq "GH#43394 unstubbed aidevops-update-lib run returns success" "0" "$UNSTUBBED_RC"
+assert_contains "GH#43394 unstubbed run resolves default V2 profile" "OpenCode v2 stable channel: installed=2.5.0, registry=2.6.0" "$UNSTUBBED_OUT"
+assert_contains "GH#43394 unstubbed run reports opencode2 drift" "opencode2 (2.5.0 -> 2.6.0)" "$UNSTUBBED_OUT"
+assert_not_contains "GH#43394 unstubbed run does not report V1 compatibility pin" "OpenCode v1 compatibility pin" "$UNSTUBBED_OUT"
+assert_contains "GH#43394 unstubbed run invokes _update_converge_opencode_v2" "opencode2" "$(cat "$CONVERGE_LOG" 2>/dev/null || true)"
+assert_contains "GH#43394 unstubbed run warns when gh is below minimum slurp version" "gh api --paginate --slurp" "$UNSTUBBED_OUT"
+
+CLI_VER_RC=0
+CLI_VER_OUT=$(bash "$REPO_ROOT/aidevops.sh" version 2>&1) || CLI_VER_RC=$?
+assert_eq "GH#43394 aidevops.sh loads shared-constants-tooling.sh without readonly collision" "0" "$CLI_VER_RC"
+assert_contains "GH#43394 aidevops.sh version executes cleanly" "aidevops" "$CLI_VER_OUT"
+
 printf '%s passed, %s failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 if [[ "$FAIL_COUNT" -ne 0 ]]; then
 	exit 1
