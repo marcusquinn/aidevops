@@ -27,6 +27,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -49,7 +50,23 @@ if any(storage == other or other in storage.parents or storage in other.parents
 stage = 'inspect'
 config_hash = hashlib.sha256((root / 'wp-config.php').read_bytes()).hexdigest()
 
+def database_start():
+    # Core-minor runs independently of wp_fleet_remote. Share its account
+    # directory flock with that runner and wp-db-pace.php, even for reads.
+    gate = Path.home() / '.aidevops-db-start'
+    gate.mkdir(mode=0o700, exist_ok=True)
+    fd = os.open(str(gate), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != os.getuid() or (info.st_mode & 0o7777) != 0o700:
+            raise RuntimeError('Unsafe account pacing directory')
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        time.sleep(0.51)
+    finally:
+        os.close(fd)
+
 def wp(*args):
+    database_start()
     output = subprocess.check_output(['wp', '--path=' + str(root), '--skip-plugins',
                                       '--skip-themes', *args], stderr=subprocess.PIPE,
                                      timeout=600).decode()
@@ -202,6 +219,7 @@ else:
                         environment['MYSQL_TEST_LOGIN_FILE'] = str(work / 'no-login-paths')
                         # InnoDB snapshot without global table locks. GTID-enabled MySQL
                         # may still require RELOAD/FLUSH_TABLES; dump failures stop deployment.
+                        database_start()
                         subprocess.run(['mysqldump', '--defaults-file=' + str(defaults),
                                         '--single-transaction', '--quick', '--no-tablespaces',
                                         '--', values['NAME']],
