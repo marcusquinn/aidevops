@@ -45,7 +45,11 @@ instead of silently opening another database.
 
 ## Desktop 2: automatic local sign-in on macOS
 
-After installing OpenCode.app, run `aidevops update` or `aidevops opencode-desktop install-shortcut`. Fully quit the original Desktop process once, then launch **OpenCode AIDevOps** from `~/Applications` or run `aidevops opencode-desktop`. Check the route with `aidevops opencode-desktop status` or `aidevops opencode-desktop --dry-run`.
+After installing `/Applications/OpenCode.app`, run `aidevops update` or `aidevops opencode-desktop native-enable`. Fully quit Desktop once, then open **OpenCode** normally from Finder or the Dock. Check `aidevops opencode-desktop status` for configuration and `opencode2 service status` for the running server. A launcher `--dry-run` does not test a stock launch.
+
+On standard macOS zsh accounts, setup and updates maintain a marked block in `~/.zlogin`. Only the official app's framed login-shell environment probe gets the managed V2 directories. Desktop can reuse its existing registration and session database instead of starting another server on the default port (49374). No global launch environment, app bundle, Dock, provider credentials or saved connections are changed. `aidevops opencode-desktop native-disable` removes the block and persists across updates; `native-enable` reverses it.
+
+**Fallback:** If Desktop and the managed CLI or running service versions differ, use **OpenCode AIDevOps** in `~/Applications` or `aidevops opencode-desktop`. The stock app can replace a different-version server, so the probe deliberately leaves it on its own defaults in that case. The fallback also works for other shells, custom XDG roots, existing stock service settings, or a Desktop release that no longer sends the supported zsh probe. Do not link the two `service.json` files.
 
 With a managed V2 installation the shortcut starts or reuses `opencode2` and selects its loopback URL. Desktop reads the matching password from the isolated service registration, not from arguments, the clipboard or an exported password. It does not need a provider key. A locked saved server such as `aidevops-plugin` is a different connection; select **This computer** instead. The wrapper does not change saved servers or a running app's selection. For a remote device use the [remote Desktop guide](../tools/opencode/opencode-v2-remote.md).
 

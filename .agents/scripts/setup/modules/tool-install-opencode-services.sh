@@ -58,12 +58,19 @@ setup_opencode_desktop_launcher() {
 		return 0
 	fi
 
+	local native="${launcher_script%/*}/opencode_desktop_native.py"
+	if [[ -f "$native" && -f /Applications/OpenCode.app/Contents/Resources/opencode-cli.version &&
+		-x "$HOME/.aidevops/runtimes/opencode-v2/runtime/node_modules/.bin/opencode2" &&
+		"${AIDEVOPS_OPENCODE_DESKTOP_AUTO_CONNECT:-1}" == 1 && "${AIDEVOPS_OPENCODE_PROFILE:-v2}" == v2 ]]; then
+		python3 "$native" sync || print_info "Stock Desktop integration skipped; check aidevops opencode-desktop status"
+	fi
+
 	local install_rc=0
 	bash "$launcher_script" desktop install-shortcut >/dev/null 2>&1 || install_rc=$?
 	case "$install_rc" in
 	0)
-		print_success "OpenCode AIDevOps Desktop app installed in ~/Applications"
-		print_info "For Desktop 2 local sign-in, quit Desktop and open OpenCode AIDevOps. Check: aidevops opencode-desktop status"
+		print_success "OpenCode AIDevOps fallback installed in ~/Applications"
+		print_info "Fully quit Desktop once before changing launch routes. Check: aidevops opencode-desktop status"
 		;;
 	3)
 		# OpenCode Desktop is optional; do not warn on systems that only use the CLI.
