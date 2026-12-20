@@ -261,6 +261,26 @@ _full_loop_release_verify_interrupted_snapshot() {
 	return 0
 }
 
+# GH#43378: only a failed, fenced direct snapshot with exact local evidence
+# may use the signed commit itself as the initial protected head pin.
+#aidevops:trust-boundary
+_full_loop_release_verify_staged_failure() {
+	local repo="$1"
+	local source_pr="$2"
+	local tag="$3"
+	local snapshot="$4"
+	local evidence="" release_type="" normalized=""
+	evidence=$(_full_loop_release_evidence_path "$repo" "$source_pr" failure) || return 1
+	[[ -f "$evidence" && ! -L "$evidence" ]] || return 1
+	release_type=$(jq -er --arg tag "$tag" 'select(.attempted_tag == $tag) | .release_type' "$evidence") || return 1
+	normalized=$(_full_loop_recovery_resolve_failed_prepublication_evidence \
+		"$repo" "$source_pr" "$snapshot" "$release_type") || return 1
+	jq -e --argjson pr "$source_pr" --arg sha "$snapshot" --arg tag "$tag" \
+		'.source_pr == $pr and .source_merge == $sha and .attempted_tag == $tag' \
+		<<<"$normalized" >/dev/null || return 1
+	return 0
+}
+
 # GH#42742: the publisher may die after pushing its merge but before staging
 # the signed tag. Parent topology alone does not prove a clean merge tree.
 #aidevops:trust-boundary
@@ -270,15 +290,17 @@ _full_loop_release_interrupted_head() {
 	local snapshot="$3"
 	local release_commit="$4"
 	local prior_head="${5:-}"
+	local require_stage="${6:-false}"
 	local branch="" head="" staging="" empty="" tree="" expected=""
 	[[ "$tag" == "$(_full_loop_release_latest_tag)" ]] || return 1
 	branch=$(_version_manager_protected_release_branch_name "${tag#v}") || return 1
 	staging=$(git -C "$REPO_ROOT" ls-remote origin "refs/aidevops/release-tags/$tag") || return 1
+	[[ "$require_stage" == false || (-n "$staging" && "$prior_head" == "$release_commit") ]] || return 1
 	if [[ -n "$staging" ]]; then
-		# Only a previously claimed retry can already have staged the exact envelope.
+		# A retry needs an existing pin or the verified failed snapshot's direct commit.
 		[[ "$prior_head" =~ $_FULL_LOOP_RELEASE_SHA_REGEX ]] || return 1
 		_version_manager_build_staged_tag_envelope "$_VERSION_MANAGER_LOCAL_TAG_OBJECT" "$release_commit" || return 1
-		[[ "${staging%%[[:space:]]*}" == "$_VERSION_MANAGER_STAGED_TAG_ENVELOPE" ]] || return 1
+		[[ "$staging" == "$_VERSION_MANAGER_STAGED_TAG_ENVELOPE"$'\t'"refs/aidevops/release-tags/$tag" ]] || return 1
 	fi
 	empty=$(gh api --method GET "repos/${repo}/pulls" -f state=all -f "head=${repo%%/*}:$branch" \
 		--jq 'type == "array" and length == 0') || return 1
@@ -357,7 +379,7 @@ _full_loop_release_claim_preserved_tag() {
 	local expected_sources="" source_json="" snapshot="" release_parent=""
 	local lane_head="" state_json="" token=""
 	local lane_summary="" reclaim_evidence="" reclaim_rc=0
-	local interrupted_head=""
+	local interrupted_head="" phase="" require_stage=false
 	release_lane_read "$repo" || return 1
 	lane_head="$_AIDEVOPS_RELEASE_LANE_HEAD"
 	[[ -z "$expected_head" || "$expected_head" == "$lane_head" ]] || return 1
@@ -386,7 +408,7 @@ _full_loop_release_claim_preserved_tag() {
 		and (.reserved_authorization_refresh // null) == null
 		and (.prepublication_recovery // null) == null
 		and (((.phase == "preparing" or .phase == $reconcile) and .tag == null)
-			or (.phase == $committing and .repository == $repo
+			or ((.phase == $committing or .phase == $reconcile) and .repository == $repo
 				and .reservation_contract == "fenced-prepublication/v1"
 				and .preparing_contract == "fenced-preparing/v1"
 				and .tag == $tag and .intended_tag == $tag
@@ -411,10 +433,17 @@ _full_loop_release_claim_preserved_tag() {
 	_full_loop_release_verify_preserved_owner "$repo" "$source_pr" "$tag_name" || return $?
 	_full_loop_recovery_verify_channels_absent "$repo" "$tag_name" || return 1
 	interrupted_head=$(jq -er '.preserved_tag_recovery.protected_head // ""' <<<"$_AIDEVOPS_RELEASE_LANE_JSON") || return 1
-	if [[ -n "$interrupted_head" || "$(jq -r '.phase' <<<"$_AIDEVOPS_RELEASE_LANE_JSON")" == "$_FULL_LOOP_RELEASE_PHASE_COMMITTING" ]]; then
+	phase=$(jq -er '.phase' <<<"$_AIDEVOPS_RELEASE_LANE_JSON") || return 1
+	require_stage=$(jq -r --arg failed "$_FULL_LOOP_RELEASE_PHASE_RECONCILE_REQUIRED" \
+		'.phase == $failed and .tag != null' <<<"$_AIDEVOPS_RELEASE_LANE_JSON") || return 1
+	if [[ "$require_stage" == true ]]; then
+		_full_loop_release_verify_staged_failure "$repo" "$source_pr" "$tag_name" "$snapshot" || return 1
+		interrupted_head="$_VERSION_MANAGER_LOCAL_TAG_COMMIT"
+	fi
+	if [[ -n "$interrupted_head" || "$phase" == "$_FULL_LOOP_RELEASE_PHASE_COMMITTING" ]]; then
 		_full_loop_release_verify_interrupted_snapshot "$tag_name" "$source_json" || return 1
 		interrupted_head=$(_full_loop_release_interrupted_head "$repo" "$tag_name" "$snapshot" \
-			"$_VERSION_MANAGER_LOCAL_TAG_COMMIT" "$interrupted_head") || return 1
+			"$_VERSION_MANAGER_LOCAL_TAG_COMMIT" "$interrupted_head" "$require_stage") || return 1
 		# Empty only when nothing was pushed and no earlier claim pinned a head (GH#42808).
 		[[ -z "$interrupted_head" || "$interrupted_head" =~ $_FULL_LOOP_RELEASE_SHA_REGEX ]] || return 1
 	fi

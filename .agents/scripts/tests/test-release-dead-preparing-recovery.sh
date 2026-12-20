@@ -354,10 +354,75 @@ printf 'PASS missing preparation refuses uncertain ownership, publication, regis
 			*"rev-parse $fixture_base_object^{commit}") printf '%s\n' "$base_commit" ;;
 			*"verify-tag $original_object") [[ "$scenario" != unsigned ]] || return 1 ;;
 			*"cat-file tag $original_object") printf 'object %s\ntype commit\ntag v1.2.4\n' "$original_commit" ;;
+			*"ls-remote origin refs/aidevops/release-tags/v1.2.4")
+				[[ "$scenario" != no_stage ]] || return 0
+				printf '%s\trefs/aidevops/release-tags/v1.2.4\n' "$envelope"
+				;;
+			*"rev-parse refs/remotes/origin/chore/release-v1.2.4-provenance") printf '%s\n' "$original_commit" ;;
 			*) return 1 ;;
 			esac
 			return 0
 		}
+		# GH#43378: exercise the real head resolution, failure parser, CAS and
+		# before-queue fence. A staged ref by itself never authorizes a retry.
+		(
+			envelope=7777777777777777777777777777777777777777
+			_VERSION_MANAGER_PROTECTED_RELEASE_HEAD="$original_commit"
+			_full_loop_release_latest_tag() {
+				printf 'v1.2.4\n'
+				return 0
+			}
+			_full_loop_release_evidence_path() {
+				printf '%s/failure.json\n' "$TEST_ROOT"
+				return 0
+			}
+			_version_manager_build_staged_tag_envelope() {
+				[[ "$1" == "$original_object" && "$2" == "$original_commit" ]] || return 1
+				_VERSION_MANAGER_STAGED_TAG_ENVELOPE="$envelope"
+				[[ "$scenario" != wrong_stage ]] || _VERSION_MANAGER_STAGED_TAG_ENVELOPE="$SNAPSHOT"
+				return 0
+			}
+			_version_manager_remote_branch_head() {
+				_VERSION_MANAGER_PROTECTED_RELEASE_HEAD="$original_commit"
+				[[ "$scenario" != wrong_head ]] || _VERSION_MANAGER_PROTECTED_RELEASE_HEAD="$SNAPSHOT"
+				return 0
+			}
+			_version_manager_fetch_recovery_branch() {
+				[[ "$1" == "$_VERSION_MANAGER_PROTECTED_RELEASE_BRANCH" ]] || return 1
+				return 0
+			}
+			gh() {
+				case "$*" in
+				"api repos/test/repo --jq "*) printf 'true\n' ;;
+				*"repos/test/repo/pulls"*) [[ "$scenario" == existing_pr ]] && printf 'false\n' || printf 'true\n' ;;
+				*) return 1 ;;
+				esac
+				return 0
+			}
+			for scenario in staged wrong_stage no_stage wrong_head existing_pr wrong_attempt missing_record unsigned live; do
+				reset_preserved_fixture
+				AUTHORIZATION="101@$SNAPSHOT"
+				STATE=$(jq --arg expected "$AUTHORIZATION" '.expected_sources=$expected
+					| .phase="reconcile-required" | .tag="v1.2.4" | .intended_tag=.tag
+					| .preparing_contract="fenced-preparing/v1"' <<<"$STATE")
+				jq -n --arg sha "$SNAPSHOT" --arg scenario "$scenario" \
+					'{schema_version:1,status:"failed",repository:"test/repo",requested_pr:101,
+					requested_merge:$sha,release_source_pr:101,current_head:$sha,recorded_at:"2026-12-20",
+					attempted_tag:(if $scenario=="wrong_attempt" then "v1.2.5" else "v1.2.4" end),
+					release_type:"patch"}' >"$TEST_ROOT/failure.json"
+				[[ "$scenario" != missing_record ]] || rm -f "$TEST_ROOT/failure.json"
+				[[ "$scenario" != live ]] || EXECUTOR_STATE=alive
+				queue_rc=0
+				_full_loop_release_queue_preserved_tag test/repo 101 v1.2.4 >/dev/null 2>&1 || queue_rc=$?
+				if [[ "$scenario" == staged ]]; then
+					[[ "$queue_rc" -eq 8 && "$RECOVERY_CALLS" -eq 1 && -e "$TEST_ROOT/preserved-queue.log" ]]
+					jq -e --arg head "$original_commit" '.preserved_tag_recovery.protected_head == $head' <<<"$STATE" >/dev/null
+				else
+					[[ "$queue_rc" -ne 8 && "$queue_rc" -ne 0 && "$RECOVERY_CALLS" -eq 0 && ! -e "$TEST_ROOT/preserved-queue.log" ]]
+				fi
+			done
+		)
+		printf 'PASS failed staged handoff requires exact failed attempt, envelope and direct branch without a PR\n'
 		_full_loop_release_interrupted_head() {
 			[[ "${*:1:4}" == "test/repo v1.2.4 $SNAPSHOT $_VERSION_MANAGER_LOCAL_TAG_COMMIT" ]] || return 1
 			[[ "$scenario" != missing ]] || return 1
