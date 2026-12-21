@@ -10,6 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.456] - 2026-12-21
+
+### Added
+
+- add pre-install static vetting for repos, MCP servers, and skills (#43411)
+
+### Fixed
+
+- exclude footprint-deferred, negative-cached, held, and non-task issues (#43412)
+- use verified-public merge-base on rebased fork pushes (#43410)
+
 ## [3.39.455] - 2026-12-21
 
 ### Fixed
