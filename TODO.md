@@ -1528,6 +1528,8 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [-] t19676 fix(git-guard): snapshot capture refuses a skipHash index rewritten by Git 2.54 #bug #framework ref:GH#43439 declined:2026-12-21
 
+- [ ] t19677 fix: resolve bash from PATH in three Python helpers instead of hardcoding /bin/bash #bug #framework ref:GH#43441
+
 ## In Progress
 
 

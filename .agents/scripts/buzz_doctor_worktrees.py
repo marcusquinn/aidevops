@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 from typing import Any
@@ -54,9 +55,12 @@ def run_worktree_helper(args: list[str], timeout: float = 5.0) -> tuple[int, str
     )
     if not helper.is_file():
         return 127, "", "worktree helper unavailable"
+    bash = shutil.which("bash")
+    if bash is None:
+        return 127, "", "bash unavailable on PATH"
     try:
-        proc = subprocess.run(  # nosec B603 -- fixed /bin/bash executable and verified helper path
-            ["/bin/bash", str(helper), *args],
+        proc = subprocess.run(  # nosec B603 -- PATH-resolved bash and verified helper path
+            [str(Path(bash).absolute()), str(helper), *args],
             capture_output=True,
             text=True,
             timeout=timeout,

@@ -149,11 +149,12 @@ class CLITests(unittest.TestCase):
     def test_scanner_executes_only_fixed_argv(self):
         data = pilot.sample_corpus("retrieval")
         data["items"][0]["text"] = "Untrusted text; $(exit 9)"
-        with patch.object(cli.subprocess, "run") as execute:
+        with patch.object(cli.shutil, "which", return_value="/opt/test-bin/bash"), \
+                patch.object(cli.subprocess, "run") as execute:
             execute.return_value.returncode = 0
             self.assertTrue(cli.scan_request(data))
         args, kwargs = execute.call_args
-        self.assertEqual(args[0], ["/bin/bash", str(SCRIPTS / "prompt-guard-helper.sh"), "scan-stdin"])
+        self.assertEqual(args[0], ["/opt/test-bin/bash", str(SCRIPTS / "prompt-guard-helper.sh"), "scan-stdin"])
         self.assertFalse(kwargs["shell"])
         self.assertIn("$(exit 9)", kwargs["input"])
         self.assertEqual(kwargs["timeout"], 15)
