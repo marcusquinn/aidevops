@@ -547,8 +547,6 @@ class ProducerCases:
 
     def test_restore_slot_sweep_reclaims_slot_with_pruned_owner_row(self):
         """GH#43483: an absent owner row with an unchanged registration is not a transfer."""
-        import sqlite3
-        from contextlib import closing
         archive, journal, slot = self._sealed_slot_for_owner_cases('pruned-owner')
         with closing(sqlite3.connect(self.env['WORKTREE_REGISTRY_DB'])) as connection:
             connection.execute('DELETE FROM worktree_owners WHERE worktree_path = ?',
@@ -569,8 +567,6 @@ class ProducerCases:
 
     def test_restore_slot_sweep_retains_slot_with_different_owner_row(self):
         """GH#43483: a present but different owner row still refuses."""
-        import sqlite3
-        from contextlib import closing
         _archive, journal, slot = self._sealed_slot_for_owner_cases('foreign-owner')
         with closing(sqlite3.connect(self.env['WORKTREE_REGISTRY_DB'])) as connection:
             connection.execute('UPDATE worktree_owners SET task_id = ? WHERE worktree_path = ?',
