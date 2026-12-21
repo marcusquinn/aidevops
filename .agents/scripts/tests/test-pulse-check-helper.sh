@@ -335,6 +335,21 @@ JSON
   fi
   exit 0
 fi
+if [[ "${PULSE_CHECK_QUEUE_FIXTURE:-}" == "held-and-nontask" ]]; then
+  if [[ " $* " == *"private/repo-one"* ]]; then
+    cat <<'JSON'
+[
+  {"number":41,"title":"private routine tracker","updatedAt":"2000-01-01T00:00:00Z","assignees":[],"labels":[{"name":"auto-dispatch"},{"name":"status:available"},{"name":"tier:standard"},{"name":"routine-tracking"}]},
+  {"number":42,"title":"private needs creds","updatedAt":"2000-01-01T00:00:00Z","assignees":[],"labels":[{"name":"auto-dispatch"},{"name":"status:available"},{"name":"tier:thinking"},{"name":"needs-credentials"}]},
+  {"number":43,"title":"private needs input","updatedAt":"2000-01-01T00:00:00Z","assignees":[],"labels":[{"name":"auto-dispatch"},{"name":"status:available"},{"name":"tier:standard"},{"name":"needs-maintainer-input"}]},
+  {"number":44,"title":"private dated review hold","updatedAt":"2000-01-01T00:00:00Z","assignees":[],"labels":[{"name":"auto-dispatch"},{"name":"status:available"},{"name":"tier:standard"},{"name":"review:2026-12-31"}]}
+]
+JSON
+  else
+    printf '[]\n'
+  fi
+  exit 0
+fi
 if [[ "${PULSE_CHECK_QUEUE_FIXTURE:-}" == "shortfall" || "${PULSE_CHECK_QUEUE_FIXTURE:-}" == "scan-error" || "${PULSE_CHECK_QUEUE_FIXTURE:-}" == "truncation" || "${PULSE_CHECK_QUEUE_FIXTURE:-}" == "dependency-scan-error" ]]; then
   if [[ " $* " == *"private/repo-one"* ]]; then
     cat <<'JSON'
@@ -411,6 +426,8 @@ COMMON_ENV=(
 	"AIDEVOPS_GH_SECONDARY_COOLDOWN_EVENTS_FILE=${TEST_ROOT}/secondary-events.jsonl"
 	"AIDEVOPS_GH_READ_RAMP_STATE_FILE=${TEST_ROOT}/read-ramp.state"
 	"PULSE_CHECK_DISPATCH_HOLDS_DIR=${TEST_ROOT}/dispatch-holds"
+	"PULSE_CHECK_FOOTPRINT_DEFERS_DIR=${TEST_ROOT}/footprint-defers"
+	"PULSE_CHECK_NEGATIVE_CACHE_DIR=${TEST_ROOT}/negative-cache"
 )
 
 printf '%s=== pulse-check-helper.sh tests ===%s\n' "$TEST_BLUE" "$TEST_NC"
@@ -667,6 +684,32 @@ mv "$TEST_ROOT/dispatch-holds/stale.json" "$TEST_ROOT/dispatch-holds/private--re
 STALE_HOLDS_OUT=$(env "${COMMON_ENV[@]}" "$HELPER" json 2>&1)
 assert_eq "stale dispatcher holds fail open" "$(jq -r '.queue.available_unassigned' <<<"$BASE_HOLDS_OUT")" "$(jq -r '.queue.available_unassigned' <<<"$STALE_HOLDS_OUT")"
 rm -rf "$TEST_ROOT/dispatch-holds"
+
+# GH#43381: non-task trackers and explicit hold labels (needs-credentials,
+# needs-maintainer-input, dated review holds) are excluded from runnable availability.
+HELD_NONTASK_OUT=$(env "${COMMON_ENV[@]}" "PULSE_CHECK_QUEUE_FIXTURE=held-and-nontask" "$HELPER" json 2>&1)
+assert_eq "non-task and hold-labelled issues leave zero runnable availability" "0" "$(jq -r '.queue.available_unassigned' <<<"$HELD_NONTASK_OUT")"
+assert_eq "routine-tracking is counted in excluded_persistent_dashboard" "1" "$(jq -r '.summary.auto_dispatch_excluded_persistent_dashboard' <<<"$HELD_NONTASK_OUT")"
+assert_eq "hold labels are counted in blocked_explicit_hold" "3" "$(jq -r '.queue.blocked_explicit_hold' <<<"$HELD_NONTASK_OUT")"
+assert_not_contains "held/non-task issues cannot trigger underfill finding" "pulse-underfilled-auto-dispatch-queue" "$HELD_NONTASK_OUT"
+
+# GH#43381: active footprint-overlap defers and negative-cache holds are excluded
+# from runnable availability; expired or stale-revision entries fail open.
+mkdir -p "$TEST_ROOT/footprint-defers" "$TEST_ROOT/negative-cache"
+NOW_EPOCH=$(date +%s)
+jq -n --argjson exp "$((NOW_EPOCH + 3600))" '{schema:"aidevops-footprint-defer/v1",repo_slug:"private/repo-one",candidate_issue:1,active:true,expires_at:$exp}' >"$TEST_ROOT/footprint-defers/defer-1.json"
+jq -n --argjson exp "$((NOW_EPOCH - 60))" '{schema:"aidevops-footprint-defer/v1",repo_slug:"private/repo-one",candidate_issue:2,active:true,expires_at:$exp}' >"$TEST_ROOT/footprint-defers/defer-2-expired.json"
+printf '%s\t2000-01-01T00:00:00Z\tdedup_pr_evidence\t99\n' "$NOW_EPOCH" >"$TEST_ROOT/negative-cache/private--repo-one--3"
+printf '%s\t2000-01-01T00:00:00Z\tworker_draft_checkpoint_cooldown\t100\n' "$NOW_EPOCH" >"$TEST_ROOT/negative-cache/public--repo-two--5"
+# Stale updatedAt must fail open so edited issues stay runnable.
+printf '%s\t1999-12-31T00:00:00Z\tdedup_pr_evidence\t101\n' "$NOW_EPOCH" >"$TEST_ROOT/negative-cache/private--repo-one--2"
+FP_NC_OUT=$(env "${COMMON_ENV[@]}" "$HELPER" json 2>&1)
+assert_eq "active footprint defer is reported separately" "1" "$(jq -r '.summary.auto_dispatch_excluded_footprint_defer' <<<"$FP_NC_OUT")"
+assert_eq "active negative-cache hold is reported separately" "1" "$(jq -r '.summary.auto_dispatch_excluded_negative_cache' <<<"$FP_NC_OUT")"
+assert_eq "negative-cache checkpoint cooldown maps to excluded_checkpoint_cooldown" "1" "$(jq -r '.summary.auto_dispatch_excluded_checkpoint_cooldown' <<<"$FP_NC_OUT")"
+assert_eq "active footprint/negative-cache holds exclude 3 issues while expired/stale fail open" "$(($(jq -r '.queue.available_unassigned' <<<"$BASE_HOLDS_OUT") - 3))" "$(jq -r '.queue.available_unassigned' <<<"$FP_NC_OUT")"
+assert_not_contains "held queue below threshold does not trigger false underfill" "pulse-underfilled-auto-dispatch-queue" "$FP_NC_OUT"
+rm -rf "$TEST_ROOT/footprint-defers" "$TEST_ROOT/negative-cache"
 
 cat >"${TEST_ROOT}/current-state-active.sh" <<'SH'
 #!/usr/bin/env bash
