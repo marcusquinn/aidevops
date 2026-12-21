@@ -241,7 +241,7 @@ MCPORTER_LIST_TIMEOUT=120000 mcporter list <server>             # slow startup
 
 1. Verify source — check repo, maintainer reputation, star count, recent commits
 2. Scan dependencies: `npx @socketsecurity/cli npm info <package-name>`
-3. Scan source for injection patterns: `git clone <repo> /tmp/mcp && skill-scanner scan /tmp/mcp`
+3. Run static pre-install vetting before building or executing: `git clone <repo> "${AIDEVOPS_TEMP_DIR:-$HOME/.aidevops/.agent-workspace/tmp}/mcp" && aidevops security preinstall "${AIDEVOPS_TEMP_DIR:-$HOME/.aidevops/.agent-workspace/tmp}/mcp" --require-scanners` (inspects npm lifecycle scripts, Python `setup.py`/`pyproject.toml`, Rust `build.rs`, download-and-execute shell patterns, and combines with `skill-scanner`; fails closed with exit `2` on block and `3` on insufficient coverage)
 4. Review permissions — use scoped tokens, not full-access API keys
 5. Prefer HTTPS endpoints (mcporter enforces this by default)
 

@@ -1721,6 +1721,11 @@ _cmd_security() {
 		shift || true
 		_dispatch_helper "supply-chain-advisory-helper.sh" "supply-chain-advisory-helper.sh" "${@:-scan}"
 		;;
+	preinstall)
+		shift || true
+		_dispatch_helper "security-helper.sh" "security-helper.sh" preinstall "$@"
+		return $?
+		;;
 	tls-trust)
 		shift || true
 		_dispatch_helper "$tls_helper" "$tls_helper" "${@:-local}"
