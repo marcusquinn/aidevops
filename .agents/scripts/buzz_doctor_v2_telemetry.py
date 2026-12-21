@@ -10,6 +10,7 @@ import sqlite3
 import time
 from typing import Any
 
+from buzz_doctor_v2_cold_start import empty_v2_cold_start_summary
 from buzz_doctor_v2_findings import (
     HIGH_ERROR_MIN_CALLS,  # noqa: F401
     HIGH_ERROR_RATE_THRESHOLD,  # noqa: F401
@@ -40,6 +41,7 @@ def empty_v2_summary() -> dict[str, Any]:
         "tool_errors": 0,
         "policy_blocks": 0,
         "v2_members": {},
+        "v2_cold_start": empty_v2_cold_start_summary(),
     }
 
 

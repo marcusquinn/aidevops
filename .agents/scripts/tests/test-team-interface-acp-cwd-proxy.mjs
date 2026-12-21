@@ -765,6 +765,40 @@ fs.writeFileSync(process.env.SAFE_CAPTURE, JSON.stringify(process.env));
     },
     "runtime_updated",
   );
+
+  // GH#43457: proxy spawns child directly in --cwd and rebinds session/list cwd.
+  const worktreeCwd = path.join(fixtureRoot, "agent-worktree");
+  const launcherCwd = path.join(fixtureRoot, "canonical-root");
+  fs.mkdirSync(worktreeCwd);
+  fs.mkdirSync(launcherCwd);
+  const cwdEchoChild = path.join(fixtureRoot, "cwd-echo-acp.mjs");
+  fs.writeFileSync(cwdEchoChild, `
+import {createInterface} from "node:readline";
+const input = createInterface({input: process.stdin, crlfDelay: Infinity});
+for await (const line of input) {
+  const message = JSON.parse(line);
+  process.stdout.write(JSON.stringify({cwd: process.cwd(), message}) + "\\n");
+}
+`);
+  const sessionList = {
+    jsonrpc: "2.0",
+    id: 11,
+    method: "session/list",
+    params: {cwd: launcherCwd, limit: 10},
+  };
+  const cwdBound = spawnSync(
+    process.execPath,
+    [proxy, "--cwd", worktreeCwd, "--no-publish", "--", process.execPath, cwdEchoChild],
+    {
+      cwd: launcherCwd,
+      encoding: "utf8",
+      input: `${JSON.stringify(sessionList)}\n`,
+    },
+  );
+  assert.equal(cwdBound.status, 0, cwdBound.stderr);
+  const cwdBoundOut = JSON.parse(cwdBound.stdout.trim());
+  assert.equal(fs.realpathSync(cwdBoundOut.cwd), worktreeCwd, "child process must spawn directly in --cwd");
+  assert.equal(cwdBoundOut.message.params.cwd, worktreeCwd, "session/list cwd must be rebound");
 } finally {
   fs.rmSync(fixtureRoot, {recursive: true, force: true});
 }

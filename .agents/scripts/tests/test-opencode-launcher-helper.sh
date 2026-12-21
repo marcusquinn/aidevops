@@ -928,9 +928,10 @@ printf '{"anthropic":{"type":"api","key":"fixture"}}\n' \
     >"${v2_remote_home}/.aidevops/runtimes/opencode-v2/data/opencode/auth.json"
 cat >"${v2_remote_home}/.local/bin/opencode2" <<'EOF'
 #!/usr/bin/env bash
-printf 'V2_BIN=1 PWD=%s ARGS=%s REMOTE=%s OVERLAY=%s CHANNEL=%s\n' >&2 \
+printf 'V2_BIN=1 PWD=%s ARGS=%s REMOTE=%s OVERLAY=%s CHANNEL=%s WATCHER_OFF=%s\n' >&2 \
     "$(pwd -P)" "$*" "${AIDEVOPS_REMOTE_INTERFACE:-}" \
-    "${AIDEVOPS_TEAM_INTERFACE_OVERLAY:-}" "${AIDEVOPS_REMOTE_REPLY_CHANNEL:-}"
+    "${AIDEVOPS_TEAM_INTERFACE_OVERLAY:-}" "${AIDEVOPS_REMOTE_REPLY_CHANNEL:-}" \
+    "${OPENCODE_DISABLE_FILEWATCHER:-}"
 EOF
 chmod +x "${v2_remote_home}/.local/bin/opencode2"
 v2_remote_out=$(env -u AIDEVOPS_OPENCODE_PROFILE -u OPENCODE_V2_BIN \
@@ -944,8 +945,9 @@ if [[ "${v2_remote_out}" == *"V2_BIN=1"* ]] \
     && [[ "${v2_remote_out}" != *"--cwd"* ]] \
     && [[ "${v2_remote_out}" == *"REMOTE=1"* ]] \
     && [[ "${v2_remote_out}" == *"OVERLAY=${remote_interactive_overlay}"* ]] \
-    && [[ "${v2_remote_out}" == *"CHANNEL=buzz-tools"* ]]; then
-    _pass "remote interactive launcher routes ready V2 through managed opencode2 acp"
+    && [[ "${v2_remote_out}" == *"CHANNEL=buzz-tools"* ]] \
+    && [[ "${v2_remote_out}" == *"WATCHER_OFF=1"* ]]; then
+    _pass "remote interactive launcher routes ready V2 through managed opencode2 acp with filewatcher disabled"
 else
     _fail "remote interactive V2 launch output unexpected: ${v2_remote_out}"
 fi

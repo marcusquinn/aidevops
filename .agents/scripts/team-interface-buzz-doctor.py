@@ -84,6 +84,7 @@ def run_doctor(fix: bool, summary_only: bool, window_hours: int) -> dict[str, An
             window_hours,
             worktrees=worktrees,
             member_by_worktree=member_by_worktree,
+            agents_dir=agents_dir,
         )
     )
     findings = [*wt_findings, *registry_findings, *proc_findings, *plugin_findings, *telemetry_findings]
@@ -111,6 +112,29 @@ def _print_summary(report: dict[str, Any]) -> None:
     )
 
 
+def _print_v2_cold_start(report: dict[str, Any]) -> None:
+    cold_start = report.get("telemetry", {}).get("v2_cold_start")
+    if not isinstance(cold_start, dict):
+        return
+    agents = cold_start.get("agents")
+    if not isinstance(agents, dict) or not agents:
+        return
+    bound_s = cold_start.get("session_open_bound_ms", 60_000) / 1000
+    warn_s = cold_start.get("warn_threshold_ms", 30_000) / 1000
+    print(f"V2 ACP cold-start latency (bound: {bound_s:.0f}s, warn >= {warn_s:.0f}s):")
+    for agent, info in sorted(agents.items()):
+        latest_ms = info.get("latest_latency_ms")
+        status = info.get("latest_status", "unknown")
+        missing = int(info.get("missing_mcp", 0) or 0)
+        if isinstance(latest_ms, int):
+            suffix = f", {missing} missing mcp" if missing else ""
+            print(f"  - {agent}: {latest_ms / 1000:.1f}s (latest, {status}{suffix})")
+        elif missing:
+            print(f"  - {agent}: missing `mcp connected server=buzz` ({missing} failed start(s))")
+        else:
+            print(f"  - {agent}: cold start in progress")
+
+
 def _print_human(report: dict[str, Any]) -> None:
     if report["repairs"]:
         print("Repairs applied:")
@@ -119,11 +143,13 @@ def _print_human(report: dict[str, Any]) -> None:
     findings = report["findings"]
     if not findings:
         print("Buzz doctor: healthy (0 issues detected)")
+        _print_v2_cold_start(report)
         return
     print(f"Buzz doctor: {len(findings)} issue(s) need attention")
     for item in findings:
         print(f"  [{item['severity']}] ({item['category']}) {item['summary']}")
         print(f"    -> {item['action']}")
+    _print_v2_cold_start(report)
     if report["alert_deduplicated"]:
         print("Note: identical findings were already reported in the previous check.")
 

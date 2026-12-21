@@ -254,3 +254,63 @@ test("remote interactive plugin keeps the normal full hook surface and compactio
     fs.rmSync(fixture.root, {recursive: true, force: true});
   }
 });
+
+test("V2 plugin fails fast on mismatched remote-interactive cwd before leases, probes, or MCP setup (GH#43457)", () => {
+  const fixture = createFixture(v2PluginEntryPath);
+  const wrongDir = path.join(fixture.root, "canonical-root");
+  const probeFile = path.join(fixture.root, "health-probe.json");
+  const leaseDir = path.join(fixture.root, "leases");
+  fs.mkdirSync(wrongDir, {mode: 0o700});
+  fs.mkdirSync(leaseDir, {mode: 0o700});
+  fs.writeFileSync(probeFile, JSON.stringify({nonce: "probe-nonce-43457"}), {mode: 0o600});
+  const childScript = [
+    "const mod = await import(process.argv[2]);",
+    "let mcpTouched = false;",
+    "const ctx = {",
+    "  location: {directory: process.argv[1], project: {directory: process.argv[1]}},",
+    "  mcp: {list: () => { mcpTouched = true; throw new Error('mcp must not run'); }},",
+    "};",
+    "let errorName = '';",
+    "let errorMessage = '';",
+    "try {",
+    "  await mod.setupAidevopsV2(ctx);",
+    "} catch (error) {",
+    "  errorName = error?.name || '';",
+    "  errorMessage = error?.message || '';",
+    "}",
+    "process.stdout.write(JSON.stringify({errorName, errorMessage, mcpTouched}));",
+  ].join("\n");
+  const cleanEnvironment = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !name.startsWith("BUZZ_")
+      && !name.startsWith("AIDEVOPS_BUZZ_")
+      && !["NOSTR_PRIVATE_KEY", "OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR", "OPENCODE_DISABLE_AUTOCOMPACT", "OPENCODE_DISABLE_DEFAULT_PLUGINS", "OPENCODE_DISABLE_PROJECT_CONFIG", "OPENCODE_MODEL", "OPENCODE_PURE"].includes(name)),
+  );
+  try {
+    const result = spawnSync(
+      process.execPath,
+      ["--input-type=module", "-e", childScript, wrongDir, pathToFileURL(v2PluginEntryPath).href],
+      {
+        cwd: wrongDir,
+        encoding: "utf8",
+        env: {
+          ...cleanEnvironment,
+          ...fixture.env,
+          AIDEVOPS_PLUGIN_HEALTH_PROBE_FILE: probeFile,
+          AIDEVOPS_PLUGIN_HEALTH_PROBE_NONCE: "probe-nonce-43457",
+          AIDEVOPS_RUNTIME_BUNDLE_LEASES_DIR: leaseDir,
+        },
+        timeout: 30000,
+      },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    const evidence = JSON.parse(result.stdout);
+    assert.equal(evidence.errorName, "ConversationOverlayError");
+    assert.match(evidence.errorMessage, /does not match the remote interactive project root/);
+    assert.equal(evidence.mcpTouched, false);
+    const probeAfter = JSON.parse(fs.readFileSync(probeFile, "utf8"));
+    assert.equal(probeAfter.details, undefined, "mismatched V2 load must not overwrite health probe");
+    assert.deepEqual(fs.readdirSync(leaseDir), [], "mismatched V2 load must not acquire bundle leases");
+  } finally {
+    fs.rmSync(fixture.root, {recursive: true, force: true});
+  }
+});
