@@ -107,7 +107,8 @@ class ScratchParent:
 
 def _scratch_root(path: Path) -> Path | None:
     workspace = Path.home() / ".aidevops" / ".agent-workspace" / "tmp"
-    for root in (workspace, _darwin_temp()):
+    sensitive = Path.home() / ".aidevops-private" / "tmp"
+    for root in (workspace, sensitive, _darwin_temp()):
         if root and path.is_relative_to(root) and len(path.relative_to(root).parts) > 1:
             return root
     return None

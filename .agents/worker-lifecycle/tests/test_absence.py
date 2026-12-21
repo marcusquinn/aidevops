@@ -225,10 +225,36 @@ class AbsenceContract(unittest.TestCase):
         self.assertFalse(self.reserved())
         self.assertEqual(absence.retired_parents(self.output, None, config).base, ssd_base)
 
-    def scratch(self):
-        anchor = self.root / ".aidevops" / ".agent-workspace" / "tmp"
-        anchor.mkdir(mode=0o700, parents=True)
+    def scratch(self, *parts, mode=0o700):
+        anchor = self.root.joinpath(*(parts or (".aidevops", ".agent-workspace", "tmp")))
+        anchor.mkdir(mode=mode, parents=True)
+        os.chmod(anchor, mode)
         return anchor
+
+    def test_sensitive_temp_root_reconciles_vanished_job(self):
+        self.retired_parent(self.scratch(".aidevops-private", "tmp"))
+        result = self.cleanup()["results"][0]
+        self.assertEqual(result["outcome"], "parent-retired")
+        self.assertEqual(result["preservation"], "unverified")
+        self.assertFalse(result["cleanup_authorized"])
+        self.assertFalse(self.reserved())
+
+    def test_sensitive_temp_root_live_owner_stays_reserved(self):
+        self.retired_parent(self.scratch(".aidevops-private", "tmp"), live=True)
+        self.assertEqual(self.cleanup()["results"][0]["status"], "waiting-for-runs")
+        self.assertTrue(self.reserved())
+
+    def test_sensitive_temp_root_requires_entire_job_gone(self):
+        anchor = self.scratch(".aidevops-private", "tmp")
+        self.retired_parent(anchor)
+        (anchor / "removed tree").mkdir()
+        self.assertEqual(self.cleanup()["results"][0]["status"], "source-absence-unconfirmed")
+        self.assertTrue(self.reserved())
+
+    def test_sensitive_temp_root_must_be_private(self):
+        self.retired_parent(self.scratch(".aidevops-private", "tmp", mode=0o755))
+        self.assertEqual(self.cleanup()["results"][0]["status"], "source-absence-unconfirmed")
+        self.assertTrue(self.reserved())
 
     def test_private_scratch_requires_ended_runs_and_preserves_history(self):
         self.retired_parent(self.scratch())

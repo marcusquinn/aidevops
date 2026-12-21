@@ -58,6 +58,8 @@ below one of these additional private boundaries (GH#42823):
 
 - the native macOS user temp directory, not `$TMPDIR` or shared `/tmp`;
 - the default `~/.aidevops/.agent-workspace/tmp`, not a workspace override;
+- the default sensitive temp root `~/.aidevops-private/tmp` (headless auth
+  isolation directories), not an `AIDEVOPS_SENSITIVE_TEMP_DIR` override;
 - an archive producer transaction with a private regular `journal.json`,
   only for its exact `.restore-XXXXXXXX/worktree` layout.
 
