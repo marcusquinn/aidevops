@@ -4,13 +4,11 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 import sqlite3
 import time
 from typing import Any
 
-from buzz_doctor_v2_cold_start import empty_v2_cold_start_summary
 from buzz_doctor_v2_findings import (
     HIGH_ERROR_MIN_CALLS,  # noqa: F401
     HIGH_ERROR_RATE_THRESHOLD,  # noqa: F401
@@ -21,6 +19,11 @@ from buzz_doctor_v2_findings import (
     is_anomalous_tool_counts,  # noqa: F401
     load_expected_v2_defaults,
     load_member_model_pins,
+)
+from buzz_doctor_v2_log_parse import (
+    build_worktree_matcher as _build_worktree_matcher,
+    empty_v2_cold_start_summary,
+    match_worktree_member as _match_member,
 )
 from opencode_db_compat import extract_v2_tool_calls, parse_json_dict, table_columns
 
@@ -81,35 +84,6 @@ def _is_instruction_reload(msg_type: str, data: dict[str, Any]) -> bool:
         return True
     text = data.get("text")
     return isinstance(text, str) and INSTRUCTIONS_UPDATED_MARKER in text
-
-
-def _canonical_path(raw: str) -> str:
-    try:
-        return os.path.realpath(raw)
-    except OSError:
-        return raw
-
-
-def _build_worktree_matcher(
-    worktrees: list[str], member_by_worktree: dict[str, str] | None
-) -> list[tuple[str, str]]:
-    mapping = member_by_worktree or {}
-    entries = {
-        _canonical_path(wt): mapping.get(_canonical_path(wt)) or mapping.get(wt) or Path(wt).name
-        for wt in worktrees
-        if wt
-    }
-    return sorted(entries.items(), key=lambda item: len(item[0]), reverse=True)
-
-
-def _match_member(directory: str, matchers: list[tuple[str, str]]) -> str | None:
-    if not directory:
-        return None
-    real_dir = _canonical_path(directory)
-    for real_wt, member in matchers:
-        if real_dir == real_wt or real_dir.startswith(real_wt + os.sep):
-            return member
-    return None
 
 
 def _new_member_bucket(expected_agent: str, expected_model: str) -> dict[str, Any]:
