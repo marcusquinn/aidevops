@@ -14,8 +14,8 @@ from .opencode_v2_service_io import read_regular_json
 def computer_name():
     if sys.platform == "darwin":
         for key in ("ComputerName", "LocalHostName"):
-            result = subprocess.run(["/usr/sbin/scutil", "--get", key], capture_output=True,
-                                    text=True, check=False, timeout=3)
+            result = subprocess.run(  # nosec B603 -- fixed system executable, two literal macOS keys
+                ["/usr/sbin/scutil", "--get", key], capture_output=True, text=True, check=False, timeout=3)
             if result.returncode == 0 and result.stdout.strip():
                 return result.stdout.strip()
     return socket.gethostname()

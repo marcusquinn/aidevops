@@ -19,7 +19,7 @@ def cron(repeat):
     raw = re.fullmatch(r"cron\(([\d*, /-]+)\)", repeat)
     if raw and len(raw[1].split()) == 5:
         return " ".join(raw[1].split())
-    match = re.fullmatch(r"(daily|weekly|monthly)\(([a-z0-9]*)@([01]\d|2[0-3]):([0-5]\d)\)", repeat)
+    match = re.fullmatch(r"(daily|weekly|monthly)\(([a-z0-9]*)@([01]?\d|2[0-3]):([0-5]\d)\)", repeat.lower())
     if not match:
         return None
     kind, day, hour, minute = match.groups()

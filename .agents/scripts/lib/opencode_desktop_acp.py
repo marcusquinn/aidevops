@@ -35,14 +35,24 @@ def check_cloud(directory):
         check_roots(config / "aidevops/local-only-roots.json", Path(directory).resolve())
 
 
+def agy_binary():
+    # Never search the current project or honour arbitrary executable overrides.
+    for folder in (Path.home() / ".local/bin", Path("/opt/homebrew/bin"), Path("/usr/local/bin"), Path("/usr/bin")):
+        candidate = folder / "agy"
+        if not candidate.is_file() or not os.access(candidate, os.X_OK):
+            continue
+        binary = candidate.resolve(strict=True)
+        info = binary.stat()
+        if info.st_uid in (0, os.getuid()) and not info.st_mode & 0o022:
+            return str(binary)
+    raise ValueError("Install the official agy CLI in a trusted bin directory")
+
+
 def antigravity(action, directory):
     check_cloud(directory)
-    from _agy_consultant_io import find_agy_bin
     from _agy_consultant_probe import probe_status
 
-    binary = find_agy_bin()
-    if not binary or not os.path.isabs(binary):
-        raise ValueError("Install and sign in to agy first")
+    binary = agy_binary()
     if action == "quota":
         status = probe_status(agy_bin=binary)
         return {name: group.get("min_remaining_fraction") for name, group in status["groups"].items()}
@@ -52,7 +62,9 @@ def antigravity(action, directory):
         raise ValueError("Unsafe ACP directory")
     check_cloud(scratch)
     os.chdir(scratch)
-    env = {k: os.environ[k] for k in ("HOME", "USER", "LANG", "PATH", "SHELL", "TMPDIR") if k in os.environ}
+    # One-way exec: strip inherited credentials and project PATH entries.
+    os.environ.clear()
+    os.environ.update(HOME=str(Path.home()), PATH="/usr/bin:/bin:/usr/sbin:/sbin", LANG="en_US.UTF-8")
     print(json.dumps({"workspace": str(scratch)}), flush=True)
-    os.execve(binary, [binary, "acp", "--stdio", "--disable-telemetry", "--sandbox",
-                       "--include-default-customizations=false"], env)
+    os.execv(binary, [binary, "acp", "--stdio", "--disable-telemetry", "--sandbox",  # nosec B606 -- vetted executable, literal flags
+                      "--include-default-customizations=false"])

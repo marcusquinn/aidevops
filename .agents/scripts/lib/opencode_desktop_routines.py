@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import fcntl
+import os
 import re
 import shlex
 import subprocess
@@ -22,8 +23,9 @@ def registry(directory):
     todo = directory / "TODO.md"
     if not todo.is_file() or todo.is_symlink():
         return {}
-    rows = subprocess.run(["/bin/bash", str(SCRIPTS / "opencode-desktop-routines.sh"), str(todo)],
-                          cwd=SCRIPTS, capture_output=True, text=True, timeout=30, check=False)
+    rows = subprocess.run(  # nosec B603 -- fixed installed reader; registered TODO path is a single argument
+        ["/bin/bash", str(SCRIPTS / "opencode-desktop-routines.sh"), str(todo)],
+        cwd=SCRIPTS, capture_output=True, text=True, timeout=30, check=False)
     if rows.returncode:
         raise ValueError("Pulse registry unavailable or rejected")
     result = {}
@@ -36,7 +38,8 @@ def registry(directory):
 
 
 def receipt(rid):
-    state = (read_regular_json(WORK / "routine-state.json") or {}).get(rid, {})
+    file = Path(os.getenv("ROUTINE_STATE_FILE") or WORK / "routine-state.json")
+    state = (read_regular_json(file) or {}).get(rid, {})
     return {key: state.get(key) for key in ("last_attempt", "last_status", "last_run")}
 
 
@@ -101,6 +104,20 @@ def reconcile(args, directory, schedules, api):
     return {"id": args.routine, "mirror": result["status"]}
 
 
+def manual_run(slug, rid):
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", slug):
+        raise ValueError("Expected a registered owner/repository")
+    before = receipt(rid)
+    result = subprocess.run(  # nosec B603 -- fixed guarded helper, validated slug and enabled registry ID
+        ["/bin/bash", str(SCRIPTS / "pulse-routine-run-now.sh"), "--repo", slug, "--routine", rid],
+        cwd=SCRIPTS, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3600, check=False)
+    if result.returncode:
+        raise ValueError("Pulse refused or could not start the routine; check its approval and lock")
+    after = receipt(rid)
+    status = after.get("last_status") if after != before else None
+    return {"id": rid, "outcome": status or "Request accepted; check Pulse for the result."}
+
+
 def dispatch(args, entries, api):
     directory = Path(args.directory).resolve()
     entry = next((e for path, e in entries if path == directory), None)
@@ -114,13 +131,7 @@ def dispatch(args, entries, api):
     if args.action == "run":
         if not args.apply:
             return {"preview": args.routine, "schedule": schedules[args.routine]}
-        result = subprocess.run(["/bin/bash", str(SCRIPTS / "pulse-routine-run-now.sh"),
-                                 "--repo", entry["slug"], "--routine", args.routine],
-                                cwd=SCRIPTS, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                timeout=30, check=False)
-        if result.returncode:
-            raise ValueError("Pulse refused or could not start the routine; check its approval and lock")
-        return {"started": args.routine}
+        return manual_run(entry["slug"], args.routine)
     if not getattr(args, "apply", False):
         return reconcile(args, directory, schedules, api)
     WORK.mkdir(parents=True, exist_ok=True, mode=0o700)

@@ -31,3 +31,6 @@ module.exports = (view, a, actions) => {
     onSubmit: view.Handler(() => actions.send(a)) }), button(view, "Send to Gemini", () => actions.send(a)));
   return rows;
 };
+
+module.exports.quota = result => Object.keys(result).map(key => key + ": " +
+  (result[key] == null ? "unknown" : Math.round(result[key] * 100) + "%")).join(" · ");

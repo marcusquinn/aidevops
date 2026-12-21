@@ -34,7 +34,7 @@ module.exports = plugin.defineWindow(ctx => {
 
   async function invoke(args) {
     if (!local()) throw new Error("Select the local OpenCode server.");
-    const out = await processService.RunAsync({ ...spec(args), timeout: 45 });
+    const out = await processService.RunAsync({ ...spec(args), timeout: args[0] === "run" ? 3660 : 45 });
     if (!out.ok) throw new Error("Check aidevops on PATH, the local service and project eligibility.");
     return JSON.parse(out.stdout);
   }
@@ -47,20 +47,19 @@ module.exports = plugin.defineWindow(ctx => {
     refresh();
     task.spawn(async () => {
       try {
-        if (mutation) await invoke(mutation);
+        const change = mutation ? await invoke(mutation) : { outcome: "" };
+        const args = { Projects: ["projects"], Pulse: ["routines", dir], Antigravity: ["quota", dir] };
+        const result = await invoke(args[tab]);
+        if (request !== serial) return;
         if (tab === "Projects") {
-          projects = await invoke(["projects"]);
+          projects = result;
         } else if (tab === "Pulse") {
-          const result = await invoke(["routines", dir]);
-          if (request !== serial) return;
           jobs = result;
           jobRoot = dir;
         } else {
-          const result = await invoke(["quota", dir]);
-          quota = Object.keys(result).map(key => key + ": " + (result[key] == null ? "unknown" :
-            Math.round(result[key] * 100) + "%")).join(" · ");
+          quota = require("./controls.js").quota(result);
         }
-        if (request === serial) message = mutation ? "Request completed. List refreshed." : "";
+        message = change.outcome ?? "Request completed. List refreshed.";
       } catch (error) {
         if (request === serial) message = error.message;
       }
@@ -170,11 +169,13 @@ module.exports = plugin.defineWindow(ctx => {
   }
   function connect() {
     if (!local()) return;
+    const request = serial;
     task.spawn(async () => {
       try {
         const info = await invoke(["device"]);
         device = info.name + " · " + info.version;
-        projects = await invoke(["projects"]);
+        const result = await invoke(["projects"]);
+        if (request === serial) projects = result;
       } catch { message = "Local companion unavailable. Check aidevops on PATH."; }
       refresh();
     });

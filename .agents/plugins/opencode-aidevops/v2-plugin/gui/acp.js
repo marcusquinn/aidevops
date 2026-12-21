@@ -75,10 +75,14 @@ class Conversation {
     const proc = this.launch(directory);
     const a = { proc, owner, directory, resume, counter: 0, pending: Object.create(null), options: [], busy: true, log: "" };
     this.active = a;
+    let partial = "";
     proc.Output.Connect((stream, chunk) => {
       if (a !== this.active || stream !== "stdout") return;
-      // Process.Output is line buffered. Do not echo stderr, JSON-RPC envelopes or credentials.
-      for (const line of chunk.split("\n")) {
+      // Desktop can split one ACP line over several reads, or batch many.
+      const lines = (partial + chunk).split("\n");
+      partial = lines.pop();
+      if (partial.length > 4 * 1024 * 1024) return this.stop("ACP message too large.");
+      for (const line of lines) {
         if (!line.trim() || a !== this.active) continue;
         try { receive(a, JSON.parse(line), this.protocol); }
         catch { this.stop("Invalid ACP response. Connection closed."); }
