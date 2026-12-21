@@ -205,11 +205,12 @@ test_negated_blocked_signals() {
 	return 0
 }
 
-# GH#38303: synthetic exact-head PR state per scenario.
+# GH#38303, GH#43496: synthetic exact-head PR state per scenario.
 _signal_less_fixture_pr_state() {
 	case "$1" in
 	missing_summary) printf 'ready_missing_summary|7' ;;
-	merged_closed | merged_marker | merged_marker_dirty) printf 'merged|7' ;;
+	merged_closed | merged_marker | merged_marker_dirty | merged_partial_refs | merged_open_non_partial) printf 'merged|7' ;;
+	merged_partial_* | merged_missing_linkage_non_partial) printf 'merged_missing_linkage|7' ;;
 	draft) printf 'draft_checkpoint|7' ;;
 	merged_missing_summary) printf 'merged_missing_summary|7' ;;
 	*) printf 'ready|7' ;;
@@ -217,10 +218,11 @@ _signal_less_fixture_pr_state() {
 	return 0
 }
 
-# GH#38303: classify one scenario. Callers run this in $(...), so the stubs
-# below stay scoped to that subshell.
+# GH#38303, GH#43496: classify one scenario. Callers run this in $(...), so the
+# stubs below stay scoped to that subshell.
 _signal_less_fixture_result() {
-	local scenario="$1" work_dir="$2"
+	local scenario="$1" work_dir="$2" head_sha=""
+	head_sha=$(git -C "$work_dir" rev-parse HEAD)
 	_headless_private_workload_enabled() { return 1; }
 	_run_result_capture_live_blocker() { return 1; }
 	output_has_post_pr_handoff_signal() { return 1; }
@@ -233,14 +235,37 @@ _signal_less_fixture_result() {
 	print_info() { return 0; }
 	_pr_handoff_state_for_branch_or_issue() { _signal_less_fixture_pr_state "$scenario"; return 0; }
 	gh() {
-		[[ "$*" == "api repos/owner/repo/issues/42" && "$scenario" != unreadable ]] || return 1
-		jq -cn --arg scenario "$scenario" '{number:42,state:"open",assignees:[{login:"runner"}],
-			labels:[{name:"auto-dispatch"},{name:"status:in-review"}]}
-			| if ($scenario | startswith("merged_")) then .state = "closed"
-			elif $scenario == "foreign_assignee" then .assignees += [{login:"other"}]
-			elif $scenario == "still_owned" then .labels = [{name:"status:in-progress"}]
-			else . end'
-		return 0
+		[[ "$scenario" != unreadable ]] || return 1
+		if [[ "$*" == "api repos/owner/repo/issues/42" ]]; then
+			jq -cn --arg scenario "$scenario" '{number:42,state:"open",body:"",assignees:[{login:"runner"}],
+				labels:[{name:"auto-dispatch"},{name:"status:in-review"}]}
+				| if ($scenario == "merged_closed" or $scenario == "merged_marker" or $scenario == "merged_marker_dirty" or $scenario == "merged_missing_summary" or $scenario == "merged_missing_linkage_non_partial") then .state = "closed"
+				elif ($scenario | startswith("merged_partial_")) then
+					.body = "<!-- aidevops:partial-delivery/v1 -->\nBatch ledger"
+					| .labels = [{name:"auto-dispatch"},{name:"status:in-progress"}]
+					| if $scenario == "merged_partial_blocked" then .labels += [{name:"status:blocked"}]
+					elif $scenario == "merged_partial_foreign_assignee" then .assignees += [{login:"other"}]
+					else . end
+				elif $scenario == "merged_open_non_partial" then
+					.body = "Ordinary open issue" | .labels = [{name:"auto-dispatch"},{name:"status:in-progress"}]
+				elif $scenario == "foreign_assignee" then .assignees += [{login:"other"}]
+				elif $scenario == "still_owned" then .labels = [{name:"status:in-progress"}]
+				else . end'
+			return 0
+		fi
+		if [[ "$*" == "api --paginate --slurp repos/owner/repo/commits/${head_sha}/pulls?per_page=100" ]]; then
+			jq -cn --arg scenario "$scenario" --arg head "$head_sha" '[[{
+				number:(if $scenario == "merged_partial_wrong_pr_num" then 8 else 7 end),
+				merged_at:"2026-12-21T22:00:00Z",
+				body:(if $scenario == "merged_partial_refs" then "Refs #42"
+					elif $scenario == "merged_partial_wrong_ref" then "For #420"
+					else "For #42" end),
+				head:{sha:$head,repo:{full_name:(if $scenario == "merged_partial_fork_pr" then "fork/repo" else "owner/repo" end)}},
+				base:{repo:{full_name:"owner/repo"}}
+			}]]'
+			return 0
+		fi
+		return 1
 	}
 	# shellcheck disable=SC2034 # Classifier inputs read by sourced result phases.
 	local WORKER_ISSUE_NUMBER=42 DISPATCH_REPO_SLUG=owner/repo WORKER_GITHUB_LOGIN=runner
@@ -260,13 +285,21 @@ _signal_less_fixture_result() {
 # post-PR handoff only when the continuation would be ownership-fenced.
 # Forge reads are synthetic; the worktree cleanliness check uses real Git.
 # GH#38329: the post-merge cleanup-deferred marker alone is not unpublished work.
+# GH#43496: open partial-delivery/v1 issues whose exact-head For/Ref PR merged
+# reconcile directly to post_pr_handoff without false premature_exit; ordinary
+# open issues and invalid partial states still fail closed.
 test_signal_less_exit_after_own_pr_handoff() {
 	local scenario expected evidence work_dir
-	for scenario in ready missing_summary merged_closed merged_marker merged_marker_dirty draft foreign_assignee still_owned unreadable dirty repair_contract merged_missing_summary; do
+	for scenario in ready missing_summary merged_closed merged_marker merged_marker_dirty \
+		merged_partial_for merged_partial_refs merged_open_non_partial \
+		merged_missing_linkage_non_partial merged_partial_blocked \
+		merged_partial_foreign_assignee merged_partial_wrong_ref \
+		merged_partial_fork_pr merged_partial_dirty merged_partial_wrong_pr_num \
+		draft foreign_assignee still_owned unreadable dirty repair_contract merged_missing_summary; do
 		work_dir="${TEST_ROOT}/signal-less-${scenario}"
 		_setup_test_git_repo "$work_dir" 1
-		[[ "$scenario" != dirty && "$scenario" != merged_marker_dirty ]] || touch "$work_dir/unpublished"
-		if [[ "$scenario" == merged_marker || "$scenario" == merged_marker_dirty ]]; then
+		[[ "$scenario" != dirty && "$scenario" != merged_marker_dirty && "$scenario" != merged_partial_dirty ]] || touch "$work_dir/unpublished"
+		if [[ "$scenario" == merged_marker || "$scenario" == merged_marker_dirty || "$scenario" == merged_partial_for || "$scenario" == merged_partial_dirty ]]; then
 			mkdir -p "$work_dir/.agents"
 			touch "$work_dir/.agents/.full-loop-cleanup-deferred"
 		fi
@@ -275,6 +308,7 @@ test_signal_less_exit_after_own_pr_handoff() {
 		ready) expected='rc=0 label=post_pr_handoff reason= source=worker_pr_handoff_without_signal pattern=ready' ;;
 		missing_summary) expected='rc=0 label=post_pr_handoff reason= source=worker_pr_handoff_without_signal pattern=ready_missing_summary' ;;
 		merged_closed | merged_marker) expected='rc=0 label=post_pr_handoff reason= source=worker_pr_handoff_without_signal pattern=merged' ;;
+		merged_partial_for | merged_partial_refs) expected='rc=0 label=post_pr_handoff reason= source=worker_pr_handoff_without_signal pattern=merged_partial' ;;
 		*) expected='rc=77 label=premature_exit ' ;;
 		esac
 		local result=1
