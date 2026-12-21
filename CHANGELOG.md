@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.464] - 2026-12-21
+
+### Fixed
+
+- fix Desktop GUI discovery and add local project and secret controls (#43494)
+
 ## [3.39.463] - 2026-12-21
 
 ### Fixed
