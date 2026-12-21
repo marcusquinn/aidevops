@@ -145,5 +145,5 @@ def retire(managed, path):
             evidence = dict(repo=slug, issue=issue, state="closed", generation=record["generation"])
             refusal = authorize_closed_task(store, path, generation, evidence)
             archive.require(refusal is None, "registry admission refused")
-        result = _candidate(store, scope.repositories, root, generation, path)
+        result = _candidate(store, scope, generation, path)
     archive.require(result["status"] == "retired", "registry retirement deferred")

@@ -14,7 +14,6 @@ opaque volume id: no paths, names or credentials. Nothing is ever deleted.
 """
 
 import argparse
-import hashlib
 import json
 import os
 import sys
@@ -22,7 +21,9 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from storage_growth_env import OS_NOTES, os_key, reaper_lines  # noqa: E402
+from storage_growth_env import (  # noqa: E402
+    GIB, OS_NOTES, extra_volume_lines, os_key, reaper_lines, volume, volume_status_lines,
+)
 from storage_growth_scan import dependency_lines, tree_counts, tree_lines  # noqa: E402
 
 VERSION = 1
@@ -32,19 +33,9 @@ COALESCE = 300  # seconds: nearer samples replace rather than add
 MIN_INTERVAL = 600  # each trend interval must span real time
 STALE = 6 * 3600
 REPEAT = 6 * 3600
-GIB = 1024**3
 MIN_DROP = int(os.environ.get("AIDEVOPS_GROWTH_MIN_DROP_BYTES", 2 * GIB))
 MIN_RATE = int(os.environ.get("AIDEVOPS_GROWTH_MIN_RATE_BYTES_H", GIB // 2))
 HISTORY_NAME = "storage-growth-history.json"
-HIGH_USAGE_PERCENT = 90
-
-
-def volume(path):
-    """Return (opaque id, usable free bytes, total bytes) for the path's volume."""
-    st = os.stat(path)
-    vfs = os.statvfs(path)
-    ident = hashlib.sha256(str(st.st_dev).encode()).hexdigest()[:12]
-    return ident, vfs.f_bavail * vfs.f_frsize, vfs.f_blocks * vfs.f_frsize
 
 
 def load(path):
@@ -154,55 +145,19 @@ def save(directory, hist_path, data):
         pass  # keep last good history; never fail the cleanup pass
 
 
-def fmt(n):
-    return "%.1f GiB" % (n / GIB)
-
-
-def usage_warning(ident, free, total):
-    """Return an advisory warning line when a volume exceeds HIGH_USAGE_PERCENT used."""
-    if total <= 0:
-        return None
-    used_pct = (total - free) * 100.0 / total
-    if used_pct <= HIGH_USAGE_PERCENT:
-        return None
-    return "    - WARNING: volume %s is %.0f%% full (>%d%% threshold; %s usable free of %s)" % (
-        ident, used_pct, HIGH_USAGE_PERCENT, fmt(free), fmt(total))
-
-
-def extra_volume_lines(bases_arg, seen):
-    """Report usable free space and >90% warnings for distinct additional worktree volumes."""
-    lines = []
-    for base in (b for b in (bases_arg or "").split(os.pathsep) if b):
-        try:
-            ident, free, total = volume(base)
-        except OSError:
-            continue
-        if ident in seen:
-            continue
-        seen.add(ident)
-        lines.append("    - volume %s usable free: %s of %s" % (ident, fmt(free), fmt(total)))
-        warn = usage_warning(ident, free, total)
-        if warn:
-            lines.append(warn)
-    return lines
-
-
 def free_lines(args, now):
     seen = set()
     try:
         ident, free, total = volume(args.path)
     except OSError as err:
         lines = ["    - free space: unknown (%s)" % err.__class__.__name__]
-        lines += extra_volume_lines(getattr(args, "bases", ""), seen)
+        lines += extra_volume_lines(getattr(args, "bases", ""), seen, volume)
         return None, lines
     seen.add(ident)
     data, problem = load(os.path.join(args.history_dir, HISTORY_NAME))
     entry = data["volumes"].get(ident)
     rows = clean(entry.get("obs", []), now) if isinstance(entry, dict) else []
-    lines = ["    - volume %s usable free: %s of %s" % (ident, fmt(free), fmt(total))]
-    warn = usage_warning(ident, free, total)
-    if warn:
-        lines.append(warn)
+    lines = volume_status_lines(ident, free, total)
     if not rows:
         lines.append("    - trend: unknown (%s; history is written only by the scheduled worktree cleanup)"
                      % (problem or "no samples for this volume"))
@@ -210,7 +165,7 @@ def free_lines(args, now):
         state, detail = analyse(rows, now)
         span = (rows[-1][0] - rows[0][0]) / 3600.0
         lines.append("    - trend: %s; %d samples over %.1fh, %s" % (state, len(rows), span, detail))
-    lines += extra_volume_lines(getattr(args, "bases", ""), seen)
+    lines += extra_volume_lines(getattr(args, "bases", ""), seen, volume)
     return ident, lines
 
 

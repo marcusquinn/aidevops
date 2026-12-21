@@ -47,3 +47,12 @@ def configured_worktree_base(config: Path | None = None) -> Path:
     if configured:
         return Path(configured).expanduser()
     return Path.home() / "Git" / "_worktrees"
+
+
+def resolved_worktree_base(config: Path | None = None) -> Path:
+    """Return ``configured_worktree_base`` resolved when present."""
+    base = configured_worktree_base(config)
+    try:
+        return base.resolve(strict=True)
+    except OSError:
+        return base
