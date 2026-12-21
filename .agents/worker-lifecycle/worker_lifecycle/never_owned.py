@@ -95,7 +95,7 @@ def retire_enrolled_only(
     AdmissionRegistry(store).authorize_enrolled_only(
         enrolled_only_event_id(generation), generation,
     )
-    return _candidate(store, repositories, root, generation, path)
+    return _candidate(store, CleanupScope(repositories, root, config), generation, path)
 
 
 def reclaim_unowned(
@@ -118,7 +118,7 @@ def reclaim_unowned(
     refusal = authorize_unowned(store, path, generation, found)
     if refusal is not None:
         return _refused(store, generation, result, refusal)
-    return _candidate(store, repositories, root, generation, path)
+    return _candidate(store, CleanupScope(repositories, root, config), generation, path)
 
 
 def _refused(

@@ -144,7 +144,9 @@ if args.max_seconds < 1 or args.idle_days < 1:
     parser.error('budgets and idle days must be positive integers')
 deadline = time.monotonic() + args.max_seconds
 cutoff = time.time() - args.idle_days * 86400
-base = Path(os.environ.get('AIDEVOPS_WORKTREE_BASE_DIR', str(Path.home() / 'Git/_worktrees'))).expanduser()
+sys.path.insert(0, str(Path(helper).resolve().parent))
+from canonical_write_worktree_base import worktree_base_dir_from_environment
+base = Path(worktree_base_dir_from_environment()).expanduser()
 
 
 def remaining():

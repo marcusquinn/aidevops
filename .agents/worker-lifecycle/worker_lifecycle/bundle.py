@@ -47,7 +47,9 @@ REGISTRY_SOURCES = ("__init__.py", "process.py", "runtime.py", "linux.py", "maco
                     # Unattended never-bound closure cleanup.py imports (GH#42309).
                     "never_bound.py",
                     # Extracted read-only Git/PR/fingerprint probes and unowned evidence (GH#42621).
-                    "worktree_git.py", "unowned_evidence.py")
+                    "worktree_git.py", "unowned_evidence.py",
+                    # Shared repos.json worktree_base_dir resolver (GH#43415).
+                    "worktree_base.py")
 REGISTRY_TESTS = ("test_storage.py", "test_events.py", "test_launch.py", "test_admission.py",
                   "test_admitted_launch.py", "test_directory_handle.py", "test_cleanup_policy.py",
                   "test_creation.py", "test_preservation.py", "test_retirement.py",

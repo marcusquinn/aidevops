@@ -45,6 +45,7 @@ import time
 
 from worker_lifecycle.trash_pressure import (
     PressurePolicy, add_arguments, build_policy, reap_oldest_first)
+from worker_lifecycle.worktree_base import resolved_worktree_base as _configured_base
 
 TRASH_NAME = ".reclaim-trash"
 # The orphan quarantine (pulse-cleanup-worktree-state.sh, GH#41708) parks
@@ -69,11 +70,6 @@ def pending_retirement(entry: Path) -> Path:
 def trash_root(base: Path) -> Path:
     """Return the trash directory for worktrees directly under ``base``."""
     return base / TRASH_NAME
-
-
-def _configured_base() -> Path:
-    return Path(os.environ.get("AIDEVOPS_WORKTREE_BASE_DIR") or
-                Path.home() / "Git" / "_worktrees").expanduser()
 
 
 def trash_entry(path: Path, generation_id: str) -> Path:

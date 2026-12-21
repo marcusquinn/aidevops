@@ -4,6 +4,7 @@
 
 import os
 import tempfile
+from canonical_write_worktree_base import worktree_base_dir_from_environment
 from storage_diagnose_core import HOME
 
 
@@ -16,7 +17,7 @@ def worktree_bases():
     raw = os.environ.get("AIDEVOPS_DIAG_WORKTREE_BASES", "")
     bases = [b for b in raw.splitlines() if b.strip()]
     if not bases:
-        bases = [os.environ.get("AIDEVOPS_WORKTREE_BASE_DIR") or os.path.join(HOME, "Git", "_worktrees")]
+        bases = [os.path.expanduser(worktree_base_dir_from_environment())]
     return bases
 
 

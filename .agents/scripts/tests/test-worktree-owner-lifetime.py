@@ -875,6 +875,62 @@ class ProcessReconciliationTests(unittest.TestCase):
             self.assertEqual(reconcile.reconcile(record), {"finished": 0, "active": 2, "unknown": 0})
         self.assertTrue(all("process_completion" not in launch for launch in record["launches"]))
 
+    def test_idle_quiescence_reconciles_exited_owner_cgroup_before_drain(self):
+        import worktree_lifetime_reconcile as reconcile
+        record = self.record()
+        record["identity"] = {"path": "/worktree", "source_inode": "fixture-inode"}
+        boot = record["launches"][0]["boot_id"]
+        with patch.object(owner, "boot_id", return_value=boot), \
+                patch.object(owner, "recorded_process_status", return_value={"status": "pid-absent"}):
+            lifetime.idle_quiescence(record)
+        self.assertEqual(record["state"], "sealed")
+        self.assertTrue(all(reconcile.finished(launch) for launch in record["launches"]))
+        # Alive owner still fails closed without sealing.
+        alive = self.record()
+        alive["identity"] = {"path": "/worktree", "source_inode": "fixture-inode"}
+        with patch.object(owner, "boot_id", return_value=boot), \
+                patch.object(owner, "recorded_process_status", return_value={"status": "same-process-alive"}), \
+                self.assertRaisesRegex(ValueError, "not reconciled as finished"):
+            lifetime.idle_quiescence(alive)
+        self.assertEqual(alive["state"], "running")
+
+    def test_lifecycle_status_reconciles_owner_cgroup_and_terminal_honors_repos_json(self):
+        import worktree_lifecycle_status as status_mod
+        import worktree_lifecycle_terminal as terminal_mod
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            ssd_base = root / "ssd-worktrees"
+            wt = ssd_base / "repo-feature"
+            wt.mkdir(parents=True)
+            config = root / "repos.json"
+            config.write_text(json.dumps({"worktree_base_dir": str(ssd_base)}), encoding="utf-8")
+            db_path = root / "owners.db"
+            record = dict(self.record(), schema=1)
+            record["identity"] = {"path": str(wt), "source_inode": owner.inode(wt),
+                                  "admin": str(root / "admin"), "admin_inode": "1:1",
+                                  "common": str(root / "common")}
+            record["task"] = {"issue": "43415", "repo": "fixture/repo"}
+            with closing(sqlite3.connect(str(db_path))) as db:
+                db.execute("CREATE TABLE worktree_owners (worktree_path TEXT PRIMARY KEY, owner_pid INTEGER)")
+                lifetime.initialize(db)
+                lifetime.save(db, record)
+                db.commit()
+            env = {k: v for k, v in os.environ.items()
+                   if k not in ("AIDEVOPS_WORKTREE_BASE_DIR", "AIDEVOPS_WORKTREES_DIR")}
+            env.update(WORKTREE_REGISTRY_DB=str(db_path), WORKTREE_REGISTRY_DIR=str(root),
+                       AIDEVOPS_REPOS_JSON=str(config), AIDEVOPS_LIFECYCLE_DISABLED="0")
+            with patch.dict(os.environ, env, clear=True), \
+                    patch.object(status_mod.archive, "managed_module", return_value=lifetime), \
+                    patch.object(owner, "recorded_process_status", return_value={"status": "pid-absent"}), \
+                    patch.object(lifetime, "verify_identity", return_value=None):
+                observed = status_mod.records(10, selected_paths=[str(wt)])
+                self.assertEqual(len(observed["entries"]), 1)
+                self.assertIn("recorded_processes", observed["entries"][0])
+                reconciled = status_mod.reconcile_processes(10)
+                self.assertEqual((reconciled["records"], reconciled["finished"]), (1, 2))
+                self.assertEqual(terminal_mod.reserve_present(10), [str(wt)])
+                self.assertEqual(status_mod.report(10)["storage"]["worktrees"]["path"], str(ssd_base))
+
 
 if __name__ == "__main__":
     unittest.main()

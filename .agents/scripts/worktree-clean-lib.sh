@@ -104,7 +104,7 @@ cmd_clean() {
 	fi
 	if ! "$python" -E -s -B "$registry" --state-dir "$state_dir" cleanup \
 		--repository "$main_worktree_path" --budget-seconds "$budget" \
-		--repos-config "${HOME}/.config/aidevops/repos.json" \
+		--repos-config "${AIDEVOPS_REPOS_JSON:-${HOME}/.config/aidevops/repos.json}" \
 		--output-root "${AIDEVOPS_WORKTREE_ARCHIVE_ROOT:-${HOME}/.aidevops/recovery/archives}" >&2; then
 		printf 'Registry cleanup failed; check lifecycle state and repository maintenance configuration.\n' >&2
 		return 1

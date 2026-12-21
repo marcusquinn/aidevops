@@ -50,7 +50,7 @@ an existing event type. Explicit `release-vacant-path` keeps the original rules.
 
 Ordinary boundaries are the nearest existing ancestor equal to the real
 `<archive-root>/.producer-transactions` directory or worktree base
-(`AIDEVOPS_WORKTREE_BASE_DIR` or its default), and ephemeral `aidevops-sbx-*`
+(`AIDEVOPS_WORKTREE_BASE_DIR`, `repos.json` `worktree_base_dir`, or the default), and ephemeral `aidevops-sbx-*`
 sandboxes under the user runtime directory.
 
 For **unplanned absence only**, the whole first subtree must have vanished
