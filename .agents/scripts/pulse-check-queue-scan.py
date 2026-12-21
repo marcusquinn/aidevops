@@ -32,25 +32,6 @@ NATIVE_UNKNOWN = dependency_scan.NATIVE_UNKNOWN
 NATIVE_UNRESOLVED = dependency_scan.NATIVE_UNRESOLVED
 REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 DATED_HOLD_LABEL_RE = re.compile(r"^review:[0-9]{4}-[0-9]{2}-[0-9]{2}$")
-BLOCKING_LABELS = frozenset({
-    "parent-task",
-    "needs-maintainer-review",
-    "needs-maintainer-permissions",
-    "needs-maintainer-input",
-    "needs-credentials",
-    "needs-source-access",
-    "needs-dependency",
-    "no-auto-dispatch",
-    "lockdown",
-    "infrastructure",
-    "hold-for-review",
-    "blocked",
-    "status:blocked",
-    "status:needs-info",
-    "status:in-review",
-    "consolidated",
-    "duplicate",
-})
 EXPLICIT_HOLD_LABELS = frozenset({
     "needs-maintainer-review",
     "needs-maintainer-permissions",
@@ -64,6 +45,13 @@ EXPLICIT_HOLD_LABELS = frozenset({
     "hold-for-review",
     "blocked",
     "status:blocked",
+})
+BLOCKING_LABELS = EXPLICIT_HOLD_LABELS | frozenset({
+    "parent-task",
+    "status:needs-info",
+    "status:in-review",
+    "consolidated",
+    "duplicate",
 })
 PERSISTENT_DASHBOARD_LABELS = frozenset({
     "persistent",
@@ -308,7 +296,6 @@ def _scan_repo(
     max_issues: int,
     now: dt.datetime,
     old_minutes: int,
-    footprint_holds: Optional[dict[str, set[int]]] = None,
 ) -> None:
     slug = str(repo.get("slug") or "")
     issues = _fetch_repo_issues(slug, max_issues)
@@ -329,7 +316,7 @@ def _scan_repo(
         )
         aggregate[GH_ERRORS_KEY] += int(scan_error and within_budget)
         aggregate["dependency_unknown"] += int(scan_error)
-    holds = dispatch_holds.load(slug, int(now.timestamp()), issues, footprint_holds)
+    holds = dispatch_holds.load(slug, int(now.timestamp()), issues)
     repo_available = sum(
         int(_count_issue(aggregate, issue, now, old_minutes, holds.get(issue.get("number"), "")))
         for issue in issues
@@ -377,9 +364,8 @@ def main() -> int:
         list(pool.map(_fetch_repo_issues,
                       [str(repo.get("slug") or "") for repo in repos],
                       [max_issues] * len(repos)))
-    footprint_holds = dispatch_holds.load_active_footprint_defers(int(now.timestamp()))
     for repo in repos:
-        _scan_repo(aggregate, repo, max_issues, now, old_minutes, footprint_holds)
+        _scan_repo(aggregate, repo, max_issues, now, old_minutes)
 
     # Optional history must not consume the dependency inventory's budget.
     for repo in repos:
