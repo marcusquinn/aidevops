@@ -28,9 +28,14 @@ const TOOL_SERVER = "buzz";
 const ANSWERS = new Set(["send", "reply_in_subthread", "edit", "react"]);
 /** Background trigger types that yield to queued owner messages (GH#42185). */
 const BACKGROUND_TRIGGER_TYPES = new Set(["attention", "plugin"]);
-/** Covers the launcher: roster, worktree, overlay and OpenCode start-up. */
+/** Covers the launcher: roster, worktree, overlay and OpenCode start-up. Also
+ * bounds a new process's first session open or resume: OpenCode V2 answers
+ * `initialize` at once and boots the project inside the first session request,
+ * which can take more than a minute (GH#43458). */
 const START_TIMEOUT_MS = 180_000;
 const REQUEST_TIMEOUT_MS = 60_000;
+/** Shown while a turn waits for a new OpenCode process (GH#43458). */
+const COLD_START_STEP = "Starting aidevops";
 const STOP_TIMEOUT_MS = 5_000;
 /** An agent's OpenCode process stops after this long without a turn. */
 const IDLE_STOP_MS = 30 * 60_000;
@@ -96,6 +101,11 @@ function errorMessage(error) {
 
 function isRestartRequired(error) {
   return error?.data?.restartRequired === true || error?.code === RESTART_REQUIRED_CODE;
+}
+
+/** Whether an ACP request ran out of time; `Acp.request` then kills the process. */
+function isRequestTimeout(error) {
+  return error?.timedOut === true;
 }
 
 /** The agent's settings, with defaults for anything missing or invalid. */
@@ -233,6 +243,8 @@ class Acp {
     this.stderr = "";
     this.alive = true;
     this.startedAt = Date.now();
+    /** Set once this process has opened or resumed a session (GH#43458). */
+    this.sessionReady = false;
     this.capabilities = {};
     this.exited = process.exited.then((code) => {
       this.alive = false;
@@ -291,6 +303,12 @@ class Acp {
     return typeof value === "object" && value !== null;
   }
 
+  /** The bound for opening or resuming a session: the start-up bound until
+   * this process has opened one, then the ordinary request bound. */
+  sessionTimeout() {
+    return this.sessionReady ? REQUEST_TIMEOUT_MS : START_TIMEOUT_MS;
+  }
+
   lastError() {
     const lines = this.stderr.trim().split("\n");
     return lines[lines.length - 1].replace(ANSI_SGR, "").trim();
@@ -304,7 +322,11 @@ class Acp {
       if (timeout !== undefined)
         timer = setTimeout(() => {
           this.calls.delete(id);
-          reject(new Error(`aidevops did not answer ${method} in ${Math.round(timeout / 1000)}s`));
+          const error = new Error(
+            `aidevops did not answer ${method} in ${Math.round(timeout / 1000)}s`,
+          );
+          error.timedOut = true;
+          reject(error);
           void this.process.kill();
         }, timeout);
       this.calls.set(id, {
@@ -1385,7 +1407,8 @@ class Runner {
     if (previous) await previous.stop();
   }
 
-  async ensureAcp(runtime, config) {
+  /** The runtime's live ACP process; `onStart` runs before a new one spawns. */
+  async ensureAcp(runtime, config, onStart) {
     const launch = JSON.stringify([config.member, config.project]);
     runtime.lastUsedAt = Date.now();
     const expired = runtime.acp && Date.now() - runtime.acp.startedAt >= MAX_ACP_LIFETIME_MS;
@@ -1393,6 +1416,7 @@ class Runner {
     await this.restartAcp(runtime);
     await this.evictExcessPooledAcp(runtime);
     if (!this.host.spawn) throw new Error("aidevops agents run only in the desktop app");
+    onStart?.();
     const acp = await Acp.start(
       this.host.spawn.bind(this.host),
       ["--member", config.member, ...(config.project ? ["--project", config.project] : [])],
@@ -1437,10 +1461,13 @@ class Runner {
 
   async tryResumeMethod(acp, method, params, saved) {
     try {
-      const loaded = await acp.request(method, params, REQUEST_TIMEOUT_MS);
-      return String(loaded?.sessionId || saved.sessionId) || "";
+      const loaded = await acp.request(method, params, acp.sessionTimeout());
+      const id = String(loaded?.sessionId || saved.sessionId) || "";
+      if (id) acp.sessionReady = true;
+      return id;
     } catch (error) {
-      if (isRestartRequired(error)) throw error;
+      // A timeout killed the process, so `session/new` cannot follow on it.
+      if (isRestartRequired(error) || isRequestTimeout(error)) throw error;
       return "";
     }
   }
@@ -1496,10 +1523,11 @@ class Runner {
           ? { systemPrompt: { mode: "append", content: [{ type: "text", text: system }] } }
           : {}),
       },
-      REQUEST_TIMEOUT_MS,
+      acp.sessionTimeout(),
     );
     const session = this.buildSession(opened?.sessionId, standard ? "" : system, undefined, job);
     if (!session.id) throw new Error("aidevops opened no session");
+    acp.sessionReady = true;
     runtime.sessions.set(conversation.key, session);
     runtime.byId.set(session.id, session);
     return session;
@@ -1519,14 +1547,20 @@ class Runner {
       job.config.project,
       job.conversation.key,
     );
+    const coldStart = () => job.delivery.step?.(COLD_START_STEP);
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const acp = await this.ensureAcp(runtime, job.config);
+      const acp = await this.ensureAcp(runtime, job.config, coldStart);
       let session = runtime.sessions.get(job.conversation.key);
       if (!session) {
         try {
           session = await this.resolveOrOpenSession(runtime, acp, job, savedKey);
         } catch (error) {
-          if (attempt === 0 && isRestartRequired(error)) {
+          // One restart for a restart request or a slow start (GH#43458).
+          if (
+            attempt === 0 &&
+            !job.control?.stopped &&
+            (isRestartRequired(error) || isRequestTimeout(error))
+          ) {
             await this.restartAcp(runtime);
             continue;
           }
@@ -1573,7 +1607,6 @@ class Runner {
     const promptBody = formatTurnPromptText(lead, job.routedByName, prompt.text);
     let answer;
     try {
-      delivery.acknowledged?.();
       answer = await boundedTurn(
         runtime,
         acp,
@@ -1608,6 +1641,9 @@ class Runner {
     if (delivery.current?.() === false || control.stopped)
       return { ok: true, stopped: control.stopped };
     runtime.handle = delivery.agent;
+    // Show the turn as working before any process or session exists, so a
+    // slow or failed start is never silent (GH#43458).
+    delivery.acknowledged?.();
     const first = await this.runTurnAttempt(runtime, job, true);
     if (first.done) return first.result;
     const retry = await this.runTurnAttempt(runtime, job, false);

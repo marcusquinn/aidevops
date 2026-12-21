@@ -93,8 +93,16 @@ changing plugin files, not for unchanged deployments.
 
 How a turn runs:
 
-- The first message starts `aidevops buzz acp` for that agent (about 4 to 8
-  seconds). It stops after 30 minutes without a turn and recycles between turns
+- Buzz shows the turn as working as soon as the plugin picks it up, before any
+  OpenCode process or session exists. A turn that must start a new process shows
+  a "Starting aidevops" step.
+- The first message starts `aidevops buzz acp` for that agent. On OpenCode V2
+  most start-up work happens inside the first `session/new` (often 20 to 60
+  seconds), so the first session open or resume on a new process may take up
+  to 3 minutes. Later session requests on that process get 60 seconds. If
+  opening the session times out, the plugin restarts the process once before
+  reporting the failure (GH#43458). The process stops after 30 minutes without
+  a turn and recycles between turns
   after 12 hours or when `aidevops update` activates a new runtime bundle. If
   the agent's worktree disappears while idle, the proxy detects the dead cwd
   before the next turn, stops the stale process, and the plugin transparently
