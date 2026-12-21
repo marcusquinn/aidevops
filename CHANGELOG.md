@@ -10,6 +10,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.461] - 2026-12-21
+
+### Added
+
+- Enable managed OpenCode V2 cleanup with exact worker completion receipts (#43455)
+- opt into reversible retired-task and idle conversation cleanup (#43435)
+
+### Changed
+
+- Maintenance: sync GitHub issue state to TODO.md [skip ci] (#43443)
+- Tests: keep four shell suites hermetic to the host PATH, Git shim and XDG cache (GH#43438) (#43440)
+
+### Fixed
+
+- recognize ended background runs in Desktop sidebar cleanup (#43453)
+- seed V2 canary database like workers (GH#43450) (#43451)
+- see through aidevops shims when detecting Nix-managed tools (#43448)
+- resolve bash from PATH instead of hardcoding /bin/bash (GH#43441) (#43442)
+- restore aidevops-owned PATH dirs after the scheduler login profile (GH#43436) (#43437)
+
 ## [3.39.460] - 2026-12-21
 
 ### Changed
