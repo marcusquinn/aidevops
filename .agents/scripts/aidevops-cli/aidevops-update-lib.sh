@@ -358,7 +358,7 @@ _update_semver_lt() {
 }
 
 _update_converge_opencode_v2() {
-	local opencode_profile="$1" opencode_binary="$2"
+	local opencode_profile="$1" opencode_binary="$2" bundle_restart_evaluated="${3:-false}"
 	[[ "$opencode_profile" == "v2" ]] || return 0
 	local v2_upgrade_lib="$AGENTS_DIR/scripts/opencode-v2-runtime-upgrade-lib.sh"
 	if [[ -f "$v2_upgrade_lib" ]] && command -v "$opencode_binary" &>/dev/null; then
@@ -369,7 +369,10 @@ _update_converge_opencode_v2() {
 			opencode_v2_upgrade_isolated_runtime "$(command -v "$opencode_binary")" ||
 				print_warning "OpenCode V2 upgrade pending; see aidevops opencode-runtime status"
 		fi
-		if declare -F opencode_v2_apply_deferred_bundle_restart >/dev/null 2>&1; then
+		# GH#43459: if setup.sh already evaluated bundle restart in this same
+		# update run, keep that deferral decision final instead of overriding it.
+		if [[ "$bundle_restart_evaluated" != "true" ]] &&
+			declare -F opencode_v2_apply_deferred_bundle_restart >/dev/null 2>&1; then
 			opencode_v2_apply_deferred_bundle_restart || true
 		fi
 	fi
@@ -401,6 +404,7 @@ PY
 }
 
 _update_check_tools() {
+	local bundle_restart_evaluated="${1:-false}"
 	echo ""
 	print_header "Maintaining Key Tools"
 	local tool_check_script="$AGENTS_DIR/scripts/tool-version-check.sh"
@@ -435,7 +439,7 @@ _update_check_tools() {
 		opencode_binary="opencode2"
 		opencode_package="@opencode/cli"
 	fi
-	_update_converge_opencode_v2 "$opencode_profile" "$opencode_binary"
+	_update_converge_opencode_v2 "$opencode_profile" "$opencode_binary" "$bundle_restart_evaluated"
 	local key_tool_cmds="$opencode_binary gh"
 	local key_tool_pkgs="$opencode_package brew:gh"
 	_update_warn_gh_minimum

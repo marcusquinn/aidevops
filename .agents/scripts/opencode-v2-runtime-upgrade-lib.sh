@@ -24,6 +24,8 @@ _OV2U_DEFERRAL_FILENAME="upgrade-deferral.json"
 _OV2U_BUNDLE_DEFERRAL_FILENAME="bundle-restart-deferral.json"
 _OV2U_FORCE_CMD="AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART=1 aidevops update"
 _OV2U_DEFAULT_IDLE_QUIET_SECONDS=60
+_OV2U_DEFAULT_BUNDLE_IDLE_GRACE_SECONDS=14400
+_OV2U_DEFAULT_BUNDLE_IDLE_QUIET_SECONDS=900
 _OV2U_DEFAULT_TOAST_INTERVAL_SECONDS=86400
 _OV2U_LAST_DEFERRAL_AGE=""
 _OV2U_LAST_DEFERRAL_COUNT=0
@@ -765,22 +767,24 @@ opencode_v2_bundle_record_deferral() {
 }
 
 # Fail-closed idle check before restarting a V2 service that has connected TCP
-# clients (parity with GH#43199). Returns 0 only when heartbeats are quiet AND
-# the loopback /api/session/active probe reports zero active sessions.
+# clients after a runtime-bundle activation (GH#43392, GH#43459).
+# Unlike infrequent OpenCode binary upgrades, runtime bundles activate frequently,
+# so connected-client restarts coalesce behind a default grace window (4h) and
+# require a longer quiet period (15m) plus an empty loopback /api/session/active
+# probe. Setting AIDEVOPS_OPENCODE_V2_BUNDLE_RESTART_IDLE_GRACE_SECONDS=0
+# disables automatic connected-client bundle restarts entirely.
 opencode_v2_bundle_verify_idle_for_restart() {
 	local service_pid="$1"
 	local service_file="$2"
 	local state_home="${3:-}"
-	local grace_s="${AIDEVOPS_OPENCODE_V2_BUNDLE_RESTART_IDLE_GRACE_SECONDS:-}"
-	local quiet_s="${AIDEVOPS_OPENCODE_V2_UPGRADE_IDLE_QUIET_SECONDS:-$_OV2U_DEFAULT_IDLE_QUIET_SECONDS}"
-	[[ "$quiet_s" =~ $_OV2U_UINT_RE ]] || quiet_s="$_OV2U_DEFAULT_IDLE_QUIET_SECONDS"
+	local grace_s="${AIDEVOPS_OPENCODE_V2_BUNDLE_RESTART_IDLE_GRACE_SECONDS:-$_OV2U_DEFAULT_BUNDLE_IDLE_GRACE_SECONDS}"
+	local quiet_s="${AIDEVOPS_OPENCODE_V2_BUNDLE_RESTART_IDLE_QUIET_SECONDS:-${AIDEVOPS_OPENCODE_V2_UPGRADE_IDLE_QUIET_SECONDS:-$_OV2U_DEFAULT_BUNDLE_IDLE_QUIET_SECONDS}}"
+	[[ "$quiet_s" =~ $_OV2U_UINT_RE ]] || quiet_s="$_OV2U_DEFAULT_BUNDLE_IDLE_QUIET_SECONDS"
 	local now_epoch=""
 	now_epoch=$(_opencode_v2_upgrade_now_epoch)
 
 	local probe=0
-	if [[ -z "$grace_s" ]]; then
-		probe=1
-	elif [[ "$grace_s" =~ $_OV2U_UINT_RE ]] && ((10#$grace_s > 0)); then
+	if [[ "$grace_s" =~ $_OV2U_UINT_RE ]] && ((10#$grace_s > 0)); then
 		local deferral_file=""
 		local existing=""
 		local ex_pid=""
