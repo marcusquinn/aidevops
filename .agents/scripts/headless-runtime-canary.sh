@@ -298,6 +298,24 @@ _canary_merge_custom_provider_config() {
 }
 
 #######################################
+# Return 0 when a V2 canary DB already records OpenCode's one-time legacy
+# auth.json import. Template validation accepts any non-empty migration
+# ledger, so a seeded DB alone does not prove this (GH#43450).
+# Args: $1 = DB path.
+#######################################
+_canary_db_has_legacy_import_marker() {
+	local db="$1"
+	local found=""
+	declare -F _opencode_db_has_table >/dev/null 2>&1 || return 1
+	declare -F sqlite3_readonly_with_timeout >/dev/null 2>&1 || return 1
+	_opencode_db_has_table "$db" migration || return 1
+	found=$(sqlite3_readonly_with_timeout "$db" \
+		"${_HEADLESS_SQL_SELECT:-SELECT} 1 FROM main.migration WHERE id = '20260805200742_import_legacy_credentials' LIMIT 1;" 2>/dev/null) || return 1
+	[[ "$found" == "1" ]] && return 0
+	return 1
+}
+
+#######################################
 # Seed the V2 canary database like a worker launch. The seeded DB is
 # data-empty but carries the worker migration ledger, so OpenCode does not
 # natively import a copied Anthropic OAuth entry (which the plugin would not
@@ -308,32 +326,38 @@ _seed_canary_v2_db() {
 	local provider="$2"
 	local db="${data_dir}/opencode/opencode.db"
 	local auth="${data_dir}/opencode/auth.json"
-	local seeded=0
+	local shared_db="" incomplete="no_template_or_shared_schema"
 	if declare -F _seed_worker_db_from_schema_template >/dev/null 2>&1 &&
 		_seed_worker_db_from_schema_template "$db"; then
-		seeded=1
+		incomplete=""
 	elif declare -F _shared_opencode_db_has_schema >/dev/null 2>&1 &&
 		declare -F _headless_shared_opencode_db >/dev/null 2>&1 &&
-		declare -F _initialize_worker_db_from_shared_schema >/dev/null 2>&1; then
-		local shared_db=""
+		declare -F _initialize_worker_db_from_shared_schema_once >/dev/null 2>&1; then
 		shared_db=$(_headless_shared_opencode_db)
+		# One read-only pass over the shared DB. Unlike a worker launch, a
+		# health probe never stores the worker schema template.
 		if _shared_opencode_db_has_schema "$shared_db" &&
-			_initialize_worker_db_from_shared_schema "$db" "$shared_db"; then
-			seeded=1
+			_initialize_worker_db_from_shared_schema_once "$db" "$shared_db"; then
+			incomplete=""
+		else
+			rm -f "$db" "${db}-wal" "${db}-shm" "${db}.init-err" 2>/dev/null || true
 		fi
 	fi
-	if [[ "$seeded" -eq 1 ]]; then
+	if [[ -z "$incomplete" ]] && ! _canary_db_has_legacy_import_marker "$db"; then
+		incomplete="missing_legacy_import_marker"
+	fi
+	if [[ -z "$incomplete" ]]; then
 		if [[ "$provider" == "openai" ]] && declare -F _prepare_worker_openai_import >/dev/null 2>&1; then
 			_prepare_worker_openai_import "$data_dir" || true
 		fi
 		return 0
 	fi
-	# Cannot seed: never let OpenCode natively import Anthropic OAuth.
+	# OpenCode will run the import: never let it natively import Anthropic OAuth.
 	if [[ "$provider" == "anthropic" && -f "$auth" ]] &&
 		jq -e '.anthropic.type == "oauth"' "$auth" >/dev/null 2>&1; then
 		rm -f "$auth"
 	fi
-	print_info "[lifecycle] canary_db_seed_skipped reason=no_template_or_shared_schema provider=${provider}"
+	print_info "[lifecycle] canary_db_seed_incomplete reason=${incomplete} provider=${provider}"
 	return 0
 }
 

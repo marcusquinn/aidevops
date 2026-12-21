@@ -492,6 +492,33 @@ else
 	print_result "11: V2 canary DB is seeded with import marker; V1 seeds none; template untouched" 1 "$(cat "${c11v2}/canary.out" 2>/dev/null || true)"
 fi
 
+# Case 12: with no worker template, the V2 canary seeds once from a shared
+# schema whose ledger lacks the import marker. It must not publish a worker
+# template and must drop the copied Anthropic OAuth before OpenCode starts.
+c12="${TEST_ROOT}/case12"
+c12_template="${TEST_ROOT}/case12-template.db"
+c12_shared="${c12}/home/.aidevops/runtimes/opencode-v2/data/opencode/opencode.db"
+mkdir -p "${c12}/home/.local/share/opencode" "${c12_shared%/*}"
+python3 - "$c12_shared" <<'PY'
+import sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+con.execute("CREATE TABLE migration (id TEXT PRIMARY KEY)")
+con.execute("INSERT INTO migration VALUES ('20260101000000_older_migration')")
+con.commit()
+con.close()
+PY
+cat >"${c12}/home/.local/share/opencode/auth.json" <<'JSON'
+{"anthropic": {"type": "oauth", "access": "a", "refresh": "r", "expires": 1}}
+JSON
+if AIDEVOPS_WORKER_DB_TEMPLATE="$c12_template" run_canary_case "$c12" "anthropic/claude-sonnet-5-5" "v2" &&
+	grep -qx "20260101000000_older_migration" "${c12}/captured-migrations.txt" &&
+	[[ ! -e "$c12_template" && ! -e "${c12}/captured-auth.json" ]] &&
+	grep -q "reason=missing_legacy_import_marker" "${c12}/canary.out"; then
+	print_result "12: unmarked shared-schema seed drops Anthropic OAuth and stores no template" 0
+else
+	print_result "12: unmarked shared-schema seed drops Anthropic OAuth and stores no template" 1 "$(cat "${c12}/canary.out" 2>/dev/null || true)"
+fi
+
 printf '\nResults: %d/%d passed\n' "$((TESTS_RUN - TESTS_FAILED))" "$TESTS_RUN"
 [[ "$TESTS_FAILED" -eq 0 ]] || exit 1
 exit 0
