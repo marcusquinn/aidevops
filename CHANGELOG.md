@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.458] - 2026-12-21
+
+### Fixed
+
+- Sync finished workers and deliberate Tabby exits with OpenCode Desktop (#43421)
+- align stock macOS Desktop with staged V2 updates (#43416)
+
 ## [3.39.457] - 2026-12-21
 
 ### Fixed
