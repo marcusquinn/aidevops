@@ -57,12 +57,23 @@ _bkc_probe() {
 	return 0
 }
 
+# Attributes-only macOS keychain lookup for one service name (no -w/-g, so no prompt).
+_bkc_security_find_service() {
+	local service="$1"
+	[[ "$(_bkc_uname)" == "Darwin" && -x /usr/bin/security ]] || return 0
+	/usr/bin/security find-generic-password -s "$service" >/dev/null 2>&1
+	return $?
+}
+
 # Returns 0 if the gh credential item exists (attributes only: no -w/-g, so no prompt).
+# gh 2.108+ stores refreshable user tokens under gh:_refreshable:<host> (GH#43472).
 _bkc_gh_item_present() {
 	[[ -n "${AIDEVOPS_KEYCHAIN_FORCE_STATE:-}" ]] && return 0
-	[[ -x /usr/bin/security ]] || return 0
-	/usr/bin/security find-generic-password -s "gh:github.com" >/dev/null 2>&1
-	return $?
+	local service=""
+	for service in "gh:${_BKC_GH_HOST}" "gh:_refreshable:${_BKC_GH_HOST}"; do
+		_bkc_security_find_service "$service" && return 0
+	done
+	return 1
 }
 
 # Returns 0 when gh keeps its token in the OS credential store: no token in
