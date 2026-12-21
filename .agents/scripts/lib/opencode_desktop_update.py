@@ -52,8 +52,12 @@ def staged(target: str) -> Path | None:
     return source
 
 
-def run(*args: str | Path) -> None:
-    subprocess.run(args, check=True, timeout=45, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+def run(tool: str, *args: str | Path) -> None:
+    if tool not in ("/usr/bin/codesign", "/usr/sbin/spctl", "/usr/bin/lipo", "/usr/bin/ditto"):
+        raise ValueError("unexpected Desktop update utility")
+    subprocess.run(  # nosec B603 -- allowlisted macOS binaries, no shell, fixed options and absolute paths
+        [tool, *args], check=True, timeout=45, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
+    )
 
 
 def verify(bundle: Path) -> str:
@@ -77,7 +81,10 @@ def verify(bundle: Path) -> str:
 
 def closed() -> bool:
     # Only pgrep's explicit "no matches" is safe. Never quit a client for an update.
-    return subprocess.run(["/usr/bin/pgrep", "-x", "OpenCode"], stdout=subprocess.DEVNULL, timeout=5).returncode == 1
+    result = subprocess.run(  # nosec B603 -- fixed system binary and literal process name, no shell
+        ["/usr/bin/pgrep", "-x", "OpenCode"], stdout=subprocess.DEVNULL, timeout=5
+    )
+    return result.returncode == 1
 
 
 def swap(left: Path, right: Path) -> None:
