@@ -1345,10 +1345,14 @@ _opencode_v2_connected_clients_count() {
 # OpenCode V2 runs a long-lived background service. After the runtime bundle
 # swaps underneath it, locations that service opens for the first time stop
 # loading the aidevops plugin, so provider OAuth hooks are absent and requests
-# fail with "API key is invalid". Restart the service when idle and no TUI
-# clients are attached; if any V2 session is busy or a client is connected,
-# defer with a warning so active or open interactive tabs are not disrupted
-# (override with AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART=1).
+# fail with "API key is invalid". Restart immediately when idle with no clients
+# attached. If any V2 session is busy, defer with a warning and persist a
+# deferral marker. If clients are connected, coalesce restarts behind the
+# bundle-restart grace window (AIDEVOPS_OPENCODE_V2_BUNDLE_RESTART_IDLE_GRACE_SECONDS,
+# default 4h; 0 disables automatic connected-client restarts) and require quiet
+# heartbeats (AIDEVOPS_OPENCODE_V2_BUNDLE_RESTART_IDLE_QUIET_SECONDS, default
+# 15m) plus an empty /api/session/active probe before restarting (GH#43392,
+# GH#43459; override with AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART=1).
 # Restart through the managed opencode2 shim: it drops the caller's session and
 # headless environment so the restarted service stays interactive (GH#32498).
 _agent_deploy_load_v2_upgrade_lib() {

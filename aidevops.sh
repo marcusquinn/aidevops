@@ -376,7 +376,9 @@ _run_update_setup_transaction() {
 	if [[ "$setup_exit" -eq 75 ]]; then
 		rm -f "$rollback_receipt"
 		_update_wait_for_setup_handoff "$expected_sha" "$checkout_ready_epoch"
-		return $?
+		local handoff_rc=$?
+		[[ "$handoff_rc" -eq 0 ]] && _AIDEVOPS_UPDATE_BUNDLE_RESTART_EVALUATED=true
+		return "$handoff_rc"
 	fi
 	if [[ "$setup_exit" -eq 78 ]]; then
 		local reconcile_rc=0
@@ -388,7 +390,9 @@ _run_update_setup_transaction() {
 			if [[ "$setup_exit" -eq 75 ]]; then
 				rm -f "$rollback_receipt"
 				_update_wait_for_setup_handoff "$expected_sha" "$checkout_ready_epoch"
-				return $?
+				local retry_handoff_rc=$?
+				[[ "$retry_handoff_rc" -eq 0 ]] && _AIDEVOPS_UPDATE_BUNDLE_RESTART_EVALUATED=true
+				return "$retry_handoff_rc"
 			fi
 		fi
 		if [[ "$setup_exit" -eq 78 ]]; then
@@ -431,6 +435,7 @@ _run_update_setup_transaction() {
 		return 1
 	fi
 	rm -f "$rollback_receipt"
+	_AIDEVOPS_UPDATE_BUNDLE_RESTART_EVALUATED=true
 	_update_adopt_deployed_version
 	return 0
 }
@@ -623,6 +628,7 @@ cmd_update() {
 	print_info "Current version: $current_version"
 	print_info "Fetching latest version..."
 	_AIDEVOPS_UPDATE_RECONCILE_REPO_VERIFY=false
+	_AIDEVOPS_UPDATE_BUNDLE_RESTART_EVALUATED=false
 	_update_install_framework "$current_version" "$update_output_mode" || return 1
 	_update_finish "$skip_project_sync" || return 1
 	return 0
@@ -758,7 +764,7 @@ _update_finish() {
 	fi
 	_update_check_homebrew
 	_update_check_planning
-	_update_check_tools
+	_update_check_tools "${_AIDEVOPS_UPDATE_BUNDLE_RESTART_EVALUATED:-false}"
 	_update_reconcile_tabby_config
 	_update_sweep_opencode_symlinks
 	# t2926: Re-check setsid on every update (runs even when setup.sh is skipped).
