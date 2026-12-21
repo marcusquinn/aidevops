@@ -72,8 +72,8 @@ Commands:
   rollback                Restore the previous V2 package offline and hold it
   resume                  Clear the rollback hold and follow stable V2 again
   archive-sync [--enable|--disable|--apply] [--extended] [--limit N]
-                          Preview reversible worker and deliberate Tabby exit
-                          archives, opt into scheduled sync, or apply one batch.
+                          Preview, control or apply reversible cleanup. Managed
+                          V2 defaults to finished automation and deliberate exits.
                           --extended adds retired tasks (7d) and idle chats (30d)
   migrate-tabby [--dry-run] [--tabby-config PATH]
                           Detect and migrate user-customised Tabby profiles that

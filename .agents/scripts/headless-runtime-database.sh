@@ -743,6 +743,13 @@ _archive_completed_v2_worker_sessions() {
 	local stamp_dir="${AIDEVOPS_HEADLESS_RUNTIME_DIR:-${HOME}/.aidevops/.agent-workspace/headless-runtime}"
 	local stamp_file="${stamp_dir}/v2-headless-archive-sweep.done"
 
+	if [[ "$shared_db" == "$HOME/.aidevops/runtimes/opencode-v2/data/opencode/opencode.db" ]]; then
+		# Managed V2 uses exact completion receipts, not the legacy sweep
+		# or a direct SQLite fallback. A disabled policy must stay disabled.
+		python3 "$SCRIPT_DIR/opencode_archive_worker.py" merged "$worker_db" >/dev/null 2>&1 ||
+			print_warning "[lifecycle] managed_v2_archive_deferred pid=$$"
+		return 0
+	fi
 	[[ "${AIDEVOPS_HEADLESS_ARCHIVE_ON_COMPLETE:-1}" != "0" ]] || return 0
 	[[ -f "$archiver" && -f "$worker_db" && -f "$shared_db" ]] || return 0
 	[[ "$(_headless_session_table "$shared_db")" == "$_HEADLESS_SESSION_TABLE_V2" ]] || return 0
@@ -1122,6 +1129,10 @@ _seed_worker_db_session_context() {
 	session_id_sql=$(sql_escape "$session_id")
 	session_table=$(_headless_session_table "$shared_db")
 	_ensure_shared_session_active "$shared_db" "$session_id" || return 1
+	if [[ "$shared_db" == "$HOME/.aidevops/runtimes/opencode-v2/data/opencode/opencode.db" ]]; then
+		# Invalidate the previous receipt before isolated work can start.
+		python3 "$SCRIPT_DIR/opencode_archive_worker.py" resume "$session_id" >/dev/null 2>&1 || return 1
+	fi
 
 	if [[ ! -f "$worker_db" ]]; then
 		if ! _initialize_worker_db_from_shared_schema "$worker_db" "$shared_db"; then
