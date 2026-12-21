@@ -64,6 +64,7 @@ import { createReasoningOutputBudget } from "./reasoning-output-budget.mjs";
 import { adaptToolDefinition } from "./tool-definition.mjs";
 import { createTools, tool } from "./tools.mjs";
 import { createSchemaGatedTools } from "./tool-schema.mjs";
+import { desktopProfileTool } from "./desktop-profile.mjs";
 import { createTtsrHooks, isPluginGreetingEnabled } from "./ttsr.mjs";
 import { createRootSessionGreetingGate, useV2VersionMetadata } from "./root-session-greeting-gate.mjs";
 import { isAcpServer, isHeadless } from "./proxy-lifecycle.mjs";
@@ -418,6 +419,9 @@ export async function setupAidevopsV2(ctx) {
       // the shared factory without depending on the concurrent V1 migration.
       tools.aidevops_mcp = createV2McpActivationTool(tool, mcpRuntime, directory);
       tools.aidevops_objective_receipt = createObjectiveReceiptTool(tool, recordObjectiveDecision);
+      if (process.env.AIDEVOPS_SESSION_ORIGIN !== "triage") {
+        tools.aidevops_desktop_profile = desktopProfileTool(tool);
+      }
       sessionBus.addTool(tools, tool);
       return tools;
     });

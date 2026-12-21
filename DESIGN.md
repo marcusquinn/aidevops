@@ -210,6 +210,11 @@ components:
 
 ## Overview
 
+The OpenCode Desktop companion follows the host theme, font, controls and spacing.
+Project rails use the same path-derived colours as Tabby, always paired with a
+text label. Keep the local computer name visible and distinguish the cloud agent
+from the main composer. Require a second explicit click for routine and colour changes.
+
 AI DevOps has one brand and two design files:
 
 | File | Owns |

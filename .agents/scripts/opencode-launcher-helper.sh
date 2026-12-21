@@ -121,6 +121,7 @@ Usage: aidevops opencode-desktop [launch options]
        aidevops opencode-desktop status [options]
        aidevops opencode-desktop native-enable | native-disable
        aidevops opencode-desktop native-updates-on | native-updates-off
+       aidevops opencode-desktop companion --help
 
 Setup connects the normal macOS OpenCode.app to matching managed V2 via
 its zsh login probe. native-disable removes this and persists across updates.
@@ -1588,6 +1589,10 @@ cmd_desktop() {
     install-shortcut | install-app | install)
         shift || true
         cmd_desktop_install_shortcut "$@"
+        ;;
+    companion)
+        shift
+        python3 -B "${SCRIPT_DIR}/opencode_desktop_companion.py" "$@"
         ;;
     native-enable | native-disable | native-updates-on | native-updates-off)
         [[ $# -eq 1 ]] || { desktop_usage; return 1; }

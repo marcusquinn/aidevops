@@ -486,6 +486,8 @@ aidevops issue status               # Inspect interactive issue claims (claim|re
   builds advertising connection-link support can opt in with
   `aidevops opencode-desktop --connect-managed --dir PATH` (unsupported builds,
   including released 1.18.32, retain manual server selection).
+  On Desktop 2.6.6, enable the optional [AI DevOps companion](.agents/tools/opencode/desktop-companion.md)
+  for project colours, workflow presets, Antigravity via ACP and Pulse receipts in Automations.
 - **Repositories where GitHub Actions cannot run:**
   Record `aidevops repos actions off owner/repo "billing blocked"` so full-loop
   and workers verify with configured local checks and trusted exact-head PR
