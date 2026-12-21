@@ -12,6 +12,8 @@ import subprocess
 import sys
 from typing import Any
 
+from trusted_executable import trusted_executable
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 BUZZ_BRANCH_RE = re.compile(r"^\[buzz/([^/\]]+)/([^/\]]+)\]$")
 
@@ -54,9 +56,12 @@ def run_worktree_helper(args: list[str], timeout: float = 5.0) -> tuple[int, str
     )
     if not helper.is_file():
         return 127, "", "worktree helper unavailable"
+    bash = trusted_executable("bash")
+    if bash is None:
+        return 127, "", "no root-controlled bash on PATH"
     try:
-        proc = subprocess.run(  # nosec B603 -- fixed /bin/bash executable and verified helper path
-            ["/bin/bash", str(helper), *args],
+        proc = subprocess.run(  # nosec B603 -- root-controlled bash and verified helper path
+            [bash, str(helper), *args],
             capture_output=True,
             text=True,
             timeout=timeout,
