@@ -146,6 +146,17 @@ fi
 if [[ -n "${CAPTURE_AUTH_FILE:-}" && -f "$auth_file" ]]; then
 	cp "$auth_file" "$CAPTURE_AUTH_FILE"
 fi
+if [[ -n "${CAPTURE_DB_MIGRATIONS:-}" ]]; then
+	db_file="${XDG_DATA_HOME}/opencode/opencode.db"
+	if [[ -f "$db_file" ]]; then
+		python3 - "$db_file" "$CAPTURE_DB_MIGRATIONS" <<'PY' || true
+import sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+rows = [r[0] for r in con.execute("SELECT id FROM migration")]
+open(sys.argv[2], "w").write("\n".join(rows) + "\n")
+PY
+	fi
+fi
 provider="${model%%/*}"
 model_id="${model#*/}"
 if [[ "$provider" == "anthropic" ]]; then
@@ -258,6 +269,7 @@ run_canary_case() {
 		CANARY_TIMEOUT_SECONDS=10 \
 		CAPTURE_CONFIG_FILE="$capture_cfg" \
 		CAPTURE_AUTH_FILE="$capture_auth" \
+		CAPTURE_DB_MIGRATIONS="${case_dir}/captured-migrations.txt" \
 		CUSTOM_GW_KEY="$extra_env_key" \
 		bash -c 'source "$1" help >/dev/null 2>&1; _run_canary_test "$2"' _ "$HELPER" "$model" \
 		>"${case_dir}/canary.out" 2>&1; then
@@ -447,6 +459,64 @@ if run_canary_case "$c10" "anthropic/claude-sonnet-5-5" "v1" &&
 	print_result "10: built-in provider canary config and scoped auth.json are unchanged" 0
 else
 	print_result "10: built-in provider canary config and scoped auth.json are unchanged" 1 "$(cat "${c10}/canary.out" 2>/dev/null || true)"
+fi
+
+# Case 11: V2 canary seeds its DB from the worker template (legacy import marked
+# applied); V1 canary seeds no database; template stays unmodified.
+MIGRATION_ID="20260805200742_import_legacy_credentials"
+c11_template="${TEST_ROOT}/case11-template.db"
+python3 - "$c11_template" "$MIGRATION_ID" <<'PY'
+import sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+con.execute("CREATE TABLE migration (id TEXT PRIMARY KEY)")
+con.execute("INSERT INTO migration VALUES (?)", (sys.argv[2],))
+con.commit()
+con.close()
+PY
+c11_sum_before=$(cksum <"$c11_template")
+for c11 in "${TEST_ROOT}/case11-v2" "${TEST_ROOT}/case11-v1"; do
+	mkdir -p "${c11}/home/.local/share/opencode"
+	cat >"${c11}/home/.local/share/opencode/auth.json" <<'JSON'
+{"anthropic": {"type": "oauth", "access": "a", "refresh": "r", "expires": 1}}
+JSON
+done
+c11v2="${TEST_ROOT}/case11-v2"
+c11v1="${TEST_ROOT}/case11-v1"
+if AIDEVOPS_WORKER_DB_TEMPLATE="$c11_template" run_canary_case "$c11v2" "anthropic/claude-sonnet-5-5" "v2" &&
+	grep -qx "$MIGRATION_ID" "${c11v2}/captured-migrations.txt" &&
+	AIDEVOPS_WORKER_DB_TEMPLATE="$c11_template" run_canary_case "$c11v1" "anthropic/claude-sonnet-5-5" "v1" &&
+	[[ ! -f "${c11v1}/captured-migrations.txt" ]] &&
+	[[ "$(cksum <"$c11_template")" == "$c11_sum_before" ]]; then
+	print_result "11: V2 canary DB is seeded with import marker; V1 seeds none; template untouched" 0
+else
+	print_result "11: V2 canary DB is seeded with import marker; V1 seeds none; template untouched" 1 "$(cat "${c11v2}/canary.out" 2>/dev/null || true)"
+fi
+
+# Case 12: with no worker template, the V2 canary seeds once from a shared
+# schema whose ledger lacks the import marker. It must not publish a worker
+# template and must drop the copied Anthropic OAuth before OpenCode starts.
+c12="${TEST_ROOT}/case12"
+c12_template="${TEST_ROOT}/case12-template.db"
+c12_shared="${c12}/home/.aidevops/runtimes/opencode-v2/data/opencode/opencode.db"
+mkdir -p "${c12}/home/.local/share/opencode" "${c12_shared%/*}"
+python3 - "$c12_shared" <<'PY'
+import sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+con.execute("CREATE TABLE migration (id TEXT PRIMARY KEY)")
+con.execute("INSERT INTO migration VALUES ('20260101000000_older_migration')")
+con.commit()
+con.close()
+PY
+cat >"${c12}/home/.local/share/opencode/auth.json" <<'JSON'
+{"anthropic": {"type": "oauth", "access": "a", "refresh": "r", "expires": 1}}
+JSON
+if AIDEVOPS_WORKER_DB_TEMPLATE="$c12_template" run_canary_case "$c12" "anthropic/claude-sonnet-5-5" "v2" &&
+	grep -qx "20260101000000_older_migration" "${c12}/captured-migrations.txt" &&
+	[[ ! -e "$c12_template" && ! -e "${c12}/captured-auth.json" ]] &&
+	grep -q "reason=missing_legacy_import_marker" "${c12}/canary.out"; then
+	print_result "12: unmarked shared-schema seed drops Anthropic OAuth and stores no template" 0
+else
+	print_result "12: unmarked shared-schema seed drops Anthropic OAuth and stores no template" 1 "$(cat "${c12}/canary.out" 2>/dev/null || true)"
 fi
 
 printf '\nResults: %d/%d passed\n' "$((TESTS_RUN - TESTS_FAILED))" "$TESTS_RUN"
