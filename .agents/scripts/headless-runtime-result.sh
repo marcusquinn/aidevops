@@ -27,6 +27,7 @@ _RUN_RESULT_BLOCKED="blocked"
 _RUN_RESULT_MODEL_BLOCKED_SIGNAL="model_blocked_signal"
 _RUN_RESULT_POST_PR_HANDOFF="post_pr_handoff"
 _RUN_RESULT_PREMATURE_EXIT="premature_exit"
+_RUN_RESULT_MERGED_PARTIAL="merged_partial"
 
 if [[ -z "${SCRIPT_DIR:-}" ]]; then
 	_result_lib_path="${BASH_SOURCE[0]%/*}"
@@ -123,6 +124,45 @@ _run_result_is_issue_worker() {
 	return 1
 }
 
+_run_result_fetch_live_issue() {
+	local repo_slug="$1" issue_number="$2"
+	gh api "repos/${repo_slug}/issues/${issue_number}" 2>/dev/null
+	return $?
+}
+
+# GH#41499, GH#43496: true when a live issue is open, unblocked, carries the
+# partial-delivery/v1 contract, and (when runner is passed) is solely assigned
+# to that runner.
+_run_result_issue_is_open_partial() {
+	local live_issue="$1" runner="${2:-}"
+	jq -e --arg runner "$runner" '.state == "open" and .pull_request == null
+		and ((.body // "") | contains("partial-delivery/v1"))
+		and ([.labels[]?.name] | index("status:blocked") == null)
+		and ($runner == "" or ([.assignees[]?.login] == [$runner]))
+	' <<<"$live_issue" >/dev/null 2>&1
+	return $?
+}
+
+# GH#41499, GH#43496: verify that an exact-head commit belongs to a merged
+# same-repository PR referencing this issue with a non-closing For/Ref keyword.
+_run_result_head_has_merged_partial_pr() {
+	local repo_slug="$1" issue_number="$2" head="$3" pr_number="${4:-}" prs=""
+	[[ "$repo_slug" == */* && "$issue_number" =~ ^[1-9][0-9]*$ && "$head" =~ ^[0-9a-f]{40}$ ]] || return 1
+	if [[ -n "$pr_number" && ! "$pr_number" =~ ^[1-9][0-9]*$ ]]; then
+		return 1
+	fi
+	# A partial For/Ref PR intentionally has no closing linkage. Verify the
+	# same-repository head and issue reference, not the completion-only verifier.
+	prs=$(gh api --paginate --slurp "repos/${repo_slug}/commits/${head}/pulls?per_page=100" 2>/dev/null) || return 1
+	jq -e --arg repo "$repo_slug" --arg head "$head" --arg issue "$issue_number" --arg pr "$pr_number" '
+		flatten | any(.merged_at != null and .head.sha == $head
+			and ($pr == "" or (.number != null and (.number | tostring) == $pr))
+			and .head.repo.full_name == $repo and .base.repo.full_name == $repo
+			and ((.body // "") | test("(?i)\\b(for|refs?)[[:space:]:]+#" + $issue + "(?![[:alnum:]_])")))
+	' <<<"$prs" >/dev/null 2>&1
+	return $?
+}
+
 # GH#41499: clean, already-delivered partial generations need more work, not
 # an unknown fleet-wide hold. No prose inference may override an explicit reason.
 _run_result_recover_delivered_partial() {
@@ -130,23 +170,14 @@ _run_result_recover_delivered_partial() {
 	[[ "$blocker_reason" == unknown && "${AIDEVOPS_TERMINAL_BLOCKER_EXPLICIT_REASON:-}" == false ]] || return 1
 	[[ -z "${AIDEVOPS_PR_REPAIR_NUMBER:-}" ]] || return 1
 	local issue_number="${WORKER_ISSUE_NUMBER:-${session_key#issue-}}" repo_slug="${DISPATCH_REPO_SLUG:-}"
-	local live_issue="" dirty="" head="" prs=""
+	local live_issue="" dirty="" head=""
 	[[ "$issue_number" =~ ^[1-9][0-9]*$ && "$repo_slug" == */* ]] || return 1
-	live_issue=$(gh api "repos/${repo_slug}/issues/${issue_number}" 2>/dev/null) || return 1
-	jq -e '.state == "open" and .pull_request == null and ((.body // "") | contains("partial-delivery/v1"))
-		and ([.labels[]?.name] | index("status:blocked") == null)' <<<"$live_issue" >/dev/null || return 1
+	live_issue=$(_run_result_fetch_live_issue "$repo_slug" "$issue_number") || return 1
+	_run_result_issue_is_open_partial "$live_issue" || return 1
 	dirty=$(git -C "$work_dir" status --porcelain --untracked-files=all 2>/dev/null) || return 1
 	[[ -z "$dirty" ]] || return 1
 	head=$(git -C "$work_dir" rev-parse HEAD 2>/dev/null) || return 1
-	[[ "$head" =~ ^[0-9a-f]{40}$ ]] || return 1
-	# A partial For/Ref PR intentionally has no closing linkage. Verify the
-	# same-repository head and issue reference, not the completion-only verifier.
-	prs=$(gh api --paginate --slurp "repos/${repo_slug}/commits/${head}/pulls?per_page=100" 2>/dev/null) || return 1
-	jq -e --arg repo "$repo_slug" --arg head "$head" --arg issue "$issue_number" '
-		flatten | any(.merged_at != null and .head.sha == $head
-			and .head.repo.full_name == $repo and .base.repo.full_name == $repo
-			and ((.body // "") | test("(?i)\\b(for|refs?)[[:space:]:]+#" + $issue + "(?![[:alnum:]_])")))
-	' <<<"$prs" >/dev/null 2>&1 || return 1
+	_run_result_head_has_merged_partial_pr "$repo_slug" "$issue_number" "$head" || return 1
 	unset AIDEVOPS_TERMINAL_BLOCKER_FINGERPRINT AIDEVOPS_TERMINAL_BLOCKER_EXPLICIT_REASON
 	_run_result_label="$_RUN_RESULT_PREMATURE_EXIT"
 	_run_failure_reason=""
@@ -188,12 +219,28 @@ _run_result_reconcile_unknown_blocker() {
 # GH#38303: true when the live issue is in the runner's own handed-off state,
 # which `dispatch-claim-helper.sh verify-worker-ownership` refuses.
 _run_result_issue_handed_off_by_runner() {
-	local repo_slug="$1" issue_number="$2" runner="$3" live_issue=""
-	live_issue=$(gh api "repos/${repo_slug}/issues/${issue_number}" 2>/dev/null) || return 1
+	local repo_slug="$1" issue_number="$2" runner="$3" live_issue="${4:-}"
+	if [[ -z "$live_issue" ]]; then
+		live_issue=$(_run_result_fetch_live_issue "$repo_slug" "$issue_number") || return 1
+	fi
 	jq -e --arg runner "$runner" '.pull_request == null
 		and ([.assignees[]?.login] == [$runner])
 		and (.state == "closed" or ([.labels[]?.name] | index("status:in-review") != null))
 	' <<<"$live_issue" >/dev/null 2>&1
+	return $?
+}
+
+# GH#43496: true when an open partial-delivery/v1 issue is solely owned by this
+# runner, not blocked, and HEAD is the exact commit of a merged same-repo PR
+# referencing this issue with a non-closing For/Ref keyword.
+_run_result_issue_merged_partial_by_runner() {
+	local repo_slug="$1" issue_number="$2" runner="$3" head="$4" pr_number="$5" live_issue="${6:-}"
+	[[ "$pr_number" =~ ^[1-9][0-9]*$ ]] || return 1
+	if [[ -z "$live_issue" ]]; then
+		live_issue=$(_run_result_fetch_live_issue "$repo_slug" "$issue_number") || return 1
+	fi
+	_run_result_issue_is_open_partial "$live_issue" "$runner" || return 1
+	_run_result_head_has_merged_partial_pr "$repo_slug" "$issue_number" "$head" "$pr_number"
 	return $?
 }
 
@@ -205,6 +252,9 @@ _run_result_issue_handed_off_by_runner() {
 # keep the premature_exit continuation path. GH#38329: cleanliness uses the
 # shared task-worktree status, so the post-merge cleanup-deferred marker that
 # `full-loop-helper.sh merge` writes does not hide a merged own-PR handoff.
+# GH#43496: open partial-delivery/v1 issues whose exact-head For/Ref PR merged
+# intentionally stay open without status:in-review; verify them fail-closed and
+# route to post_pr_handoff so worker_merged_partial releases without premature_exit.
 _run_result_reconcile_signal_less_handoff() {
 	[[ -z "${AIDEVOPS_PR_REPAIR_NUMBER:-}" ]] || return 1
 	declare -F _pr_handoff_state_for_branch_or_issue >/dev/null 2>&1 || return 1
@@ -212,7 +262,7 @@ _run_result_reconcile_signal_less_handoff() {
 	local issue_number="${WORKER_ISSUE_NUMBER:-${session_key#issue-}}" repo_slug="${DISPATCH_REPO_SLUG:-}"
 	local runner="${WORKER_GITHUB_LOGIN:-${AIDEVOPS_WORKER_GITHUB_LOGIN:-}}"
 	[[ "$issue_number" =~ ^[1-9][0-9]*$ && -n "$repo_slug" && -n "$runner" && -d "${work_dir:-}" ]] || return 1
-	local dirty="" branch="" head="" handoff=""
+	local dirty="" branch="" head="" handoff="" handoff_state="" pr_number="" live_issue=""
 	dirty=$(_hrw_task_worktree_status "$work_dir") || return 1
 	[[ -z "$dirty" ]] || return 1
 	branch=$(git -C "$work_dir" branch --show-current 2>/dev/null) || return 1
@@ -220,16 +270,38 @@ _run_result_reconcile_signal_less_handoff() {
 	[[ -n "$branch" && -n "$head" ]] || return 1
 	handoff=$(_pr_handoff_state_for_branch_or_issue "$branch" "$issue_number" \
 		"$repo_slug" head-only "$head" 1) || return 1
-	case "${handoff%%|*}" in
-	ready | ready_missing_summary | ready_missing_linkage | merged) ;;
+	handoff_state="${handoff%%|*}"
+	pr_number="${handoff#*|}"
+	case "$handoff_state" in
+	ready | ready_missing_summary | ready_missing_linkage | merged | merged_missing_linkage) ;;
 	*) return 1 ;;
 	esac
-	_run_result_issue_handed_off_by_runner "$repo_slug" "$issue_number" "$runner" || return 1
+	live_issue=$(_run_result_fetch_live_issue "$repo_slug" "$issue_number") || return 1
+	local classification_pattern="$handoff_state"
+	case "$handoff_state" in
+	ready | ready_missing_summary | ready_missing_linkage)
+		_run_result_issue_handed_off_by_runner "$repo_slug" "$issue_number" "$runner" "$live_issue" || return 1
+		;;
+	merged)
+		if ! _run_result_issue_handed_off_by_runner "$repo_slug" "$issue_number" "$runner" "$live_issue"; then
+			_run_result_issue_merged_partial_by_runner "$repo_slug" "$issue_number" "$runner" "$head" "$pr_number" "$live_issue" || return 1
+			classification_pattern="$_RUN_RESULT_MERGED_PARTIAL"
+		fi
+		;;
+	merged_missing_linkage)
+		_run_result_issue_merged_partial_by_runner "$repo_slug" "$issue_number" "$runner" "$head" "$pr_number" "$live_issue" || return 1
+		classification_pattern="$_RUN_RESULT_MERGED_PARTIAL"
+		;;
+	esac
 	_run_result_label="$_RUN_RESULT_POST_PR_HANDOFF"
 	_run_failure_reason=""
 	_run_classification_source="worker_pr_handoff_without_signal"
-	_run_classification_pattern="${handoff%%|*}"
-	print_info "[lifecycle] signal-less exit after own PR handoff session=${session_key} pr=#${handoff#*|} state=${handoff%%|*} — routing through post-PR handoff gate (continuation would be ownership-fenced)"
+	_run_classification_pattern="$classification_pattern"
+	if [[ "$classification_pattern" == "$_RUN_RESULT_MERGED_PARTIAL" ]]; then
+		print_info "[lifecycle] signal-less exit after own merged partial PR session=${session_key} pr=#${pr_number} state=${handoff_state} — routing through post-PR handoff gate"
+	else
+		print_info "[lifecycle] signal-less exit after own PR handoff session=${session_key} pr=#${pr_number} state=${handoff_state} — routing through post-PR handoff gate (continuation would be ownership-fenced)"
+	fi
 	rm -f "$output_file"
 	return 0
 }
