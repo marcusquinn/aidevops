@@ -47,6 +47,8 @@ end) as $max_workers |
 ($queue.aggregate.excluded_capability_cooldown // 0 | number_or_zero) as $excluded_capability_cooldown |
 ($queue.aggregate.excluded_consolidation_hold // 0 | number_or_zero) as $excluded_consolidation_hold |
 ($queue.aggregate.excluded_checkpoint_cooldown // 0 | number_or_zero) as $excluded_checkpoint_cooldown |
+($queue.aggregate.excluded_footprint_defer // 0 | number_or_zero) as $excluded_footprint_defer |
+($queue.aggregate.excluded_negative_cache // 0 | number_or_zero) as $excluded_negative_cache |
 ($queue.aggregate.available_old // 0 | number_or_zero) as $old_available |
 ($queue.aggregate.dependency_inconsistent_available // 0 | number_or_zero) as $dependency_inconsistent |
 ($queue.aggregate.needs_tier // 0 | number_or_zero) as $needs_tier |
@@ -144,6 +146,8 @@ end) as $max_workers |
     auto_dispatch_excluded_capability_cooldown: $excluded_capability_cooldown,
     auto_dispatch_excluded_consolidation_hold: $excluded_consolidation_hold,
     auto_dispatch_excluded_checkpoint_cooldown: $excluded_checkpoint_cooldown,
+    auto_dispatch_excluded_footprint_defer: $excluded_footprint_defer,
+    auto_dispatch_excluded_negative_cache: $excluded_negative_cache,
     auto_dispatch_available_old: $old_available,
     auto_dispatch_dependency_inconsistent_available: $dependency_inconsistent,
     auto_dispatch_repos_with_available: ($queue.aggregate.repos_with_available // 0),
@@ -345,6 +349,8 @@ end) as $max_workers |
           ("excluded_capability_cooldown=" + ($excluded_capability_cooldown | tostring)),
           ("excluded_consolidation_hold=" + ($excluded_consolidation_hold | tostring)),
           ("excluded_checkpoint_cooldown=" + ($excluded_checkpoint_cooldown | tostring)),
+          ("excluded_footprint_defer=" + ($excluded_footprint_defer | tostring)),
+          ("excluded_negative_cache=" + ($excluded_negative_cache | tostring)),
           ("available_older_than_threshold=" + ($old_available | tostring)),
           "dispatch_alive=true",
           ("dispatch_stage_events=" + (($current.dispatch_stage_events // 0) | tostring)),
@@ -378,6 +384,8 @@ end) as $max_workers |
           ("excluded_capability_cooldown=" + ($excluded_capability_cooldown | tostring)),
           ("excluded_consolidation_hold=" + ($excluded_consolidation_hold | tostring)),
           ("excluded_checkpoint_cooldown=" + ($excluded_checkpoint_cooldown | tostring)),
+          ("excluded_footprint_defer=" + ($excluded_footprint_defer | tostring)),
+          ("excluded_negative_cache=" + ($excluded_negative_cache | tostring)),
           ("needs_maintainer_review=" + (($queue.aggregate.nmr // 0) | tostring)),
           ("missing_tier=" + ($needs_tier | tostring)),
           ("missing_status=" + ($needs_status | tostring))
