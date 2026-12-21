@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import os
 from pathlib import Path
@@ -13,6 +14,7 @@ import plistlib
 import pwd
 import re
 import stat
+import subprocess
 import sys
 import tempfile
 
@@ -24,6 +26,7 @@ APP = Path("/Applications/OpenCode.app/Contents")
 LOGIN = HOME / ".zlogin"
 HOOK = ROOT / "desktop-login.sh"
 DISABLED = ROOT / "desktop.disabled"
+UPDATES = ROOT / "desktop.staged-updates"
 MARKER = b"# aidevops: OpenCode Desktop login probe"
 HOOK_MARKER = b"# aidevops: desktop-login sha256="
 BLOCK = b"""
@@ -82,19 +85,32 @@ def eligible() -> bool:
     return app.get("CFBundleIdentifier") == "ai.opencode.desktop" and str(app.get("CFBundleShortVersionString")).startswith("2.")
 
 
-def report() -> None:
+def versions() -> tuple[str, str]:
     version = (APP / "Resources/opencode-cli.version").read_text().strip()
     package = read_regular_json(ROOT / "runtime/node_modules/@opencode/cli/package.json") or {}
+    target = str(package.get("version", ""))
     path = ROOT / "state/opencode/service.json"
     registration = read_regular_json(path) or {}
-    if not re.fullmatch(r"2\.\d+\.\d+", version) or version != package.get("version") or registration.get("version", version) != version:
-        print("Stock Desktop: version mismatch; use OpenCode AIDevOps until Desktop and opencode2 match")
-    elif os.path.lexists(path) and (not registration.get("version") or not re.fullmatch(r"http://127\.0\.0\.1:\d+/?", str(registration.get("url")))):
-        print("Stock Desktop: no usable loopback registration; check opencode2 service status")
-    elif not read_regular_json(ROOT / "config/opencode/service.json"):
-        print("Stock Desktop: managed service configuration unavailable; use OpenCode AIDevOps")
-    elif any(os.path.lexists(HOME / base / "opencode/service.json") for base in (".config", ".local/state")):
-        print("Stock Desktop: separate service registration preserved; use OpenCode AIDevOps")
+    if not all(re.fullmatch(r"2\.\d+\.\d+", v) for v in (version, target)):
+        raise ValueError("unknown Desktop or managed CLI version")
+    if os.path.lexists(path) and (registration.get("version") != target or not re.fullmatch(
+            r"http://127\.0\.0\.1:\d+/?", str(registration.get("url")))):
+        raise ValueError("service registration does not match the managed CLI; check opencode2 service status")
+    if not read_regular_json(ROOT / "config/opencode/service.json"):
+        raise ValueError("managed service configuration unavailable; use OpenCode AIDevOps")
+    if any(os.path.lexists(HOME / base / "opencode/service.json") for base in (".config", ".local/state")):
+        raise ValueError("separate service registration preserved; use OpenCode AIDevOps")
+    return version, target
+
+
+def report() -> None:
+    enabled = updates_enabled()
+    print("Stock Desktop staged updates: " + ("on" if enabled else "off"))
+    version, target = versions()
+    if version != target:
+        print(f"Stock Desktop: version mismatch (Desktop {version}, opencode2 {target}); use OpenCode AIDevOps")
+        if not enabled:
+            print("To apply matching signed updates while Desktop is closed: aidevops opencode-desktop native-updates-on")
     else:
         print(f"Stock Desktop: login probe configured for {version}; open /Applications/OpenCode.app")
 
@@ -121,8 +137,40 @@ def installation() -> tuple[bytes, bytes]:
     return profile, previous
 
 
+def updates_enabled() -> bool:
+    if not os.path.lexists(UPDATES):
+        return False
+    if contents(UPDATES) != b"enabled\n":
+        raise ValueError("unmanaged Desktop updates preference")
+    return True
+
+
+def sync_bundle() -> None:
+    """Caller holds the V2 channel lock. Desktop must never block CLI activation."""
+    try:
+        if not updates_enabled() or disabled_marker() or os.path.lexists(ROOT / "rollback.version") or not eligible():
+            return
+        profile, hook = installation()
+        if BLOCK not in profile or not hook:
+            return
+        version, target = versions()
+        if version != target:
+            from lib.opencode_desktop_update import install
+
+            install(ROOT, version, target)
+    except (OSError, ValueError, plistlib.InvalidFileException, subprocess.SubprocessError) as error:
+        print(f"Stock Desktop update skipped: {error}", file=sys.stderr)
+
+
 def reconcile(action: str) -> None:
     disabled = disabled_marker()
+    if action == "updates-off":
+        if updates_enabled():
+            replace(UPDATES, b"enabled\n", b"")
+        print("Stock Desktop staged updates: off")
+        return
+    if disabled and action == "updates-on":
+        raise ValueError("enable native integration first with aidevops opencode-desktop native-enable")
     if disabled and action in ("sync", "status"):
         print("Stock Desktop integration disabled")
         return
@@ -135,23 +183,37 @@ def reconcile(action: str) -> None:
         replace(HOOK, previous, b"")
         print("Stock Desktop integration disabled")
         return
-    if action == "status":
+    if action in ("status", "updates-on"):
         if BLOCK not in profile or not previous:
+            if action == "updates-on":
+                raise ValueError("enable native integration first with aidevops opencode-desktop native-enable")
             print("Stock Desktop: not configured; use aidevops opencode-desktop native-enable")
             return
+        if action == "updates-on" and not updates_enabled():
+            versions()
+            replace(UPDATES, b"", b"enabled\n")
     else:
         replace(HOOK, previous, managed_hook(Path(__file__).with_name("opencode-desktop-login.sh").read_bytes()))
         if BLOCK not in profile:
             replace(LOGIN, profile, profile + BLOCK)
         if action == "enable":
             replace(DISABLED, disabled, b"")
+    if action != "status" and updates_enabled():
+        sync_bundle()
     report()
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["sync", "enable", "disable", "status"])
+    parser.add_argument("action", choices=["sync", "enable", "disable", "status", "updates-on", "updates-off"])
     try:
-        reconcile(parser.parse_args().action)
+        action = parser.parse_args().action
+        if action == "status":
+            reconcile(action)
+        else:
+            disabled_marker()
+            with os.fdopen(os.open(ROOT / ".channel.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "r+") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                reconcile(action)
     except (OSError, ValueError, plistlib.InvalidFileException) as error:
         sys.exit(f"Stock Desktop: {error}")
