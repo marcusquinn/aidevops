@@ -149,15 +149,20 @@ class CLITests(unittest.TestCase):
     def test_scanner_executes_only_fixed_argv(self):
         data = pilot.sample_corpus("retrieval")
         data["items"][0]["text"] = "Untrusted text; $(exit 9)"
-        with patch.object(cli.shutil, "which", return_value="/opt/test-bin/bash"), \
+        with patch.object(cli, "trusted_executable", return_value="/opt/test-bin/bash") as resolve, \
                 patch.object(cli.subprocess, "run") as execute:
             execute.return_value.returncode = 0
             self.assertTrue(cli.scan_request(data))
+        resolve.assert_called_once_with("bash")
         args, kwargs = execute.call_args
         self.assertEqual(args[0], ["/opt/test-bin/bash", str(SCRIPTS / "prompt-guard-helper.sh"), "scan-stdin"])
         self.assertFalse(kwargs["shell"])
         self.assertIn("$(exit 9)", kwargs["input"])
         self.assertEqual(kwargs["timeout"], 15)
+        with patch.object(cli, "trusted_executable", return_value=None), \
+                patch.object(cli.subprocess, "run") as execute:
+            self.assertFalse(cli.scan_request(data))
+        execute.assert_not_called()
 
     def test_symlink_or_git_report_directory_blocked(self):
         (self.home / ".git").mkdir()

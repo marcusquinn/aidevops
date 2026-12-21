@@ -10,13 +10,13 @@ import fcntl
 from http.client import HTTPException
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
 
 from lib.opencode_v2_packages import BIN, latest, prepare, version_at
 from lib.opencode_v2_service_io import service_idle
+from trusted_executable import trusted_executable
 
 SCRIPTS = Path(__file__).resolve().parent
 ROOT = Path(os.environ.get("AIDEVOPS_OPENCODE_V2_ROOT") or Path.home() / ".aidevops/runtimes/opencode-v2")
@@ -64,12 +64,11 @@ def rotate(candidate, installed, target):
 
 def activate(installed, target, rollback):
     lib = SCRIPTS / "opencode-v2-runtime-upgrade-lib.sh"
-    # Resolve bash from PATH: hosts without an FHS /bin/bash (for example
-    # NixOS) provide it only there. Fail before any service or rotation step.
-    bash = shutil.which("bash")
+    # Root-controlled bash from PATH (plus the platform default path): some
+    # hosts have no /bin/bash. Fail before any service or rotation step.
+    bash = trusted_executable("bash")
     if bash is None:
-        raise FileNotFoundError("activation requires bash on PATH")
-    bash = str(Path(bash).absolute())
+        raise FileNotFoundError("activation requires a root-controlled bash on PATH")
     guard = 'source "$1" && _opencode_v2_prepare_activation "$2" "$3"'
     rc = subprocess.run(  # nosec B603 -- fixed shell program, versions passed as positional arguments
         [bash, "-c", guard, "opencode-v2", lib, installed, target]

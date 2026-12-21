@@ -8,10 +8,11 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 from typing import Any
+
+from trusted_executable import trusted_executable
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 BUZZ_BRANCH_RE = re.compile(r"^\[buzz/([^/\]]+)/([^/\]]+)\]$")
@@ -55,12 +56,12 @@ def run_worktree_helper(args: list[str], timeout: float = 5.0) -> tuple[int, str
     )
     if not helper.is_file():
         return 127, "", "worktree helper unavailable"
-    bash = shutil.which("bash")
+    bash = trusted_executable("bash")
     if bash is None:
-        return 127, "", "bash unavailable on PATH"
+        return 127, "", "no root-controlled bash on PATH"
     try:
-        proc = subprocess.run(  # nosec B603 -- PATH-resolved bash and verified helper path
-            [str(Path(bash).absolute()), str(helper), *args],
+        proc = subprocess.run(  # nosec B603 -- root-controlled bash and verified helper path
+            [bash, str(helper), *args],
             capture_output=True,
             text=True,
             timeout=timeout,

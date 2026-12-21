@@ -9,7 +9,7 @@
 
 ## What
 
-Three Python helpers execute the literal path `/bin/bash`. Resolve bash from PATH instead, using the pattern the other helpers already use (`worktree_archive_prune.py:59`, `credential_inventory_view.py:26`, `worktree_recovery_*.py`): `shutil.which("bash")`, failing closed with a clear message when it is absent. No distro-specific fallback paths.
+Three Python helpers execute the literal path `/bin/bash`. Resolve bash through `trusted_executable("bash")` from `.agents/scripts/trusted_executable.py` instead, failing closed with a clear message when it returns None. That resolver searches PATH plus the platform default path and accepts only a root-controlled executable, with no distro-specific roots: it finds `/run/current-system/sw/bin/bash` on NixOS and still `/bin/bash` on macOS and FHS Linux, and it never runs a user-planted bash. (Review revision: the first version used `shutil.which`, which does not verify provenance and could switch macOS to a user-owned Homebrew bash.)
 
 | File | Effect of the hardcoded path on a host without `/bin/bash` |
 | --- | --- |
@@ -19,10 +19,10 @@ Three Python helpers execute the literal path `/bin/bash`. Resolve bash from PAT
 
 ## How
 
-1. `opencode_v2_channel.py`: resolve `bash = shutil.which("bash")` once in `activate()`; raise `FileNotFoundError("OpenCode V2 activation requires bash on PATH")` when it is None, before any service or rotation step. Use it for both the guard and the restart call. Keep the existing `nosec` rationale accurate.
-2. `jev-pilot.py`: resolve bash with `shutil.which`; return False (scan unavailable, fail closed) when absent.
-3. `buzz_doctor_worktrees.py`: resolve bash with `shutil.which`; return `127, "", "bash unavailable"` when absent, matching the existing missing-helper return.
-4. `.agents/scripts/tests/test-jev-pilot.py:156`: assert the argv uses the PATH-resolved bash, not the literal `/bin/bash`.
+1. `opencode_v2_channel.py`: resolve `bash = trusted_executable("bash")` once in `activate()`; raise `FileNotFoundError` when it is None, before any service or rotation step. Use it for both the guard and the restart call. Keep the existing `nosec` rationale accurate.
+2. `jev-pilot.py`: resolve bash with `trusted_executable`; return False (scan unavailable, fail closed) when absent.
+3. `buzz_doctor_worktrees.py`: resolve bash with `trusted_executable`; return 127 when absent, matching the existing missing-helper return.
+4. `.agents/scripts/tests/test-jev-pilot.py`: assert the argv uses the resolved bash, not the literal `/bin/bash`, and that no subprocess runs when no trusted bash exists.
 
 ### Files Scope
 
@@ -33,13 +33,13 @@ Three Python helpers execute the literal path `/bin/bash`. Resolve bash from PAT
 
 ## Acceptance
 
-1. No Python helper under `.agents/scripts/` (tests excluded) passes the literal `/bin/bash` as an executable.
+1. None of the three helpers executes `/bin/bash` without first resolving it. Out of scope: `spawn_profile.py` and `tabby_shell_resolver.py`, which already try a PATH lookup and keep `/bin/bash` only as a later fallback candidate.
 2. On a host without `/bin/bash`, `opencode_v2_channel.py update` reaches the activation guard instead of failing with `ENOENT`.
-3. FHS Linux and macOS behaviour is unchanged (bash is still found on PATH there).
+3. FHS Linux and macOS behaviour is unchanged (the root-owned `/bin/bash` or `/usr/bin/bash` is still selected there).
 
 ## Verification
 
-- `python3 -m pytest .agents/scripts/tests/test-jev-pilot.py` (or `python3 .agents/scripts/tests/test-jev-pilot.py`)
-- `git grep -n '"/bin/bash"' -- '.agents/scripts/*.py' ':!.agents/scripts/tests/*'` returns nothing
-- A run of the activation guard in a container without `/bin/bash` and with bash on PATH
+- `python3 .agents/scripts/tests/test-jev-pilot.py`
+- `git grep -n '"/bin/bash"' -- .agents/scripts/opencode_v2_channel.py .agents/scripts/jev-pilot.py .agents/scripts/buzz_doctor_worktrees.py` returns nothing
+- A run of the activation guard on a host without `/bin/bash`
 - `.agents/scripts/linters-local.sh --changed`
