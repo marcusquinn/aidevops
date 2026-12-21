@@ -1284,7 +1284,7 @@ headless-runtime-helper.sh - Model-aware headless runtime (OpenCode default, Cla
 
 Usage:
   headless-runtime-helper.sh select [--role pulse|worker|triage] [--model provider/model]
-  headless-runtime-helper.sh tier-coverage [--tier simple|standard|thinking]...
+  headless-runtime-helper.sh tier-coverage [--role pulse|worker|triage] [--tier simple|standard|thinking]...
   headless-runtime-helper.sh canary [--role pulse|worker|triage] [--model provider/model | --initial-model provider/model] [--tier simple|standard|thinking]
   headless-runtime-helper.sh run --role pulse|worker|triage|model-replay --session-key KEY --dir PATH --title TITLE (--prompt TEXT | --prompt-file FILE) [--model provider/model | --initial-model provider/model] [--tier simple|standard|thinking] [--variant NAME] [--agent NAME] [--runtime opencode|claude|agy] [--opencode-arg ARG] [--private-workload --private-profile-sha256 HASH] [--standalone-prompt] [--detach]
   headless-runtime-helper.sh backoff [status|set MODEL-OR-PROVIDER REASON [SECONDS]|clear MODEL-OR-PROVIDER]
@@ -1353,6 +1353,7 @@ Defaults:
   Fallback: anthropic/claude-sonnet-5-5 if routing resolution fails.
   AIDEVOPS_HEADLESS_MODELS is deprecated — respected as override for one release cycle.
   AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST can restrict selection to providers like: openai
+  AIDEVOPS_TRIAGE_PROVIDER_ALLOWLIST optionally overrides the allowlist for public --role triage only (never --private-workload, worker, or pulse).
   tier-coverage prints "<tier>\t<model>\t<reason>" per routing-table candidate:
   selectable, excluded_by_provider_allowlist, no_provider_auth,
   chatgpt_oauth_unsupported (structural), public_triage_oauth_unsupported (structural:

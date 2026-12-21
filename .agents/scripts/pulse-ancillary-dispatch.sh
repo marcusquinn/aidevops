@@ -809,6 +809,17 @@ _triage_model_incompatible_with_public_triage() {
 	return 1
 }
 
+_triage_availability_resolve() {
+	local tier="$1"
+	if [[ -n "${AIDEVOPS_TRIAGE_PROVIDER_ALLOWLIST:-}" ]]; then
+		AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST="$AIDEVOPS_TRIAGE_PROVIDER_ALLOWLIST" \
+			"$MODEL_AVAILABILITY_HELPER" resolve "$tier" || echo ""
+	else
+		"$MODEL_AVAILABILITY_HELPER" resolve "$tier" || echo ""
+	fi
+	return 0
+}
+
 #######################################
 # Resolve the triage model: thinking tier first, then standard. Prints
 # "<tier>|<model>" (model empty when both resolutions fail).
@@ -817,7 +828,7 @@ _triage_model_incompatible_with_public_triage() {
 #######################################
 _triage_resolve_model_and_tier() {
 	local tier="thinking" model=""
-	model=$("$MODEL_AVAILABILITY_HELPER" resolve thinking || echo "")
+	model=$(_triage_availability_resolve thinking)
 	if [[ -n "$model" ]] && _triage_model_incompatible_with_public_triage "$model"; then
 		model=""
 	fi
@@ -826,7 +837,7 @@ _triage_resolve_model_and_tier() {
 	fi
 	if [[ -z "$model" ]]; then
 		tier="standard"
-		model=$("$MODEL_AVAILABILITY_HELPER" resolve standard || echo "")
+		model=$(_triage_availability_resolve standard)
 		if [[ -n "$model" ]] && _triage_model_incompatible_with_public_triage "$model"; then
 			model=""
 		fi
