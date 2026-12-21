@@ -554,10 +554,16 @@ class ProducerCases:
             connection.execute('DELETE FROM worktree_owners WHERE worktree_path = ?',
                                (str(slot / 'worktree'),))
             connection.commit()
+        def admissions():
+            with closing(sqlite3.connect(self.root / 'lifecycle' / 'registry.sqlite3')) as connection:
+                return connection.execute('SELECT path FROM generation_admissions WHERE path = ?',
+                                          (str(slot / 'worktree'),)).fetchall()
+        self.assertEqual(len(admissions()), 1)
         swept = self.helper('sweep-restore-slots', '--apply', '--output-root', self.archives)
         self.assertEqual(swept.stdout.decode(), f'removed\t{slot}\n')
         self.assertFalse(os.path.lexists(slot))
         self.assertEqual(json.loads(journal.read_text())['canonical_restore']['state'], 'cleaned')
+        self.assertEqual(admissions(), [])
         self.assertNotIn(os.fsencode(slot), self.git(self.repo, 'worktree', 'list', '--porcelain'))
         self.producer('verify', archive)
 
