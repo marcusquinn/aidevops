@@ -7,6 +7,7 @@ const antigravity = require("./acp.js");
 module.exports = plugin.defineWindow(ctx => {
   const processService = ctx.GetService("Process");
   const layout = ctx.GetService("Layout");
+  const dialog = ctx.GetService("Dialog");
   const server = ctx.GetService("Server");
   const app = ctx.GetService("App");
   const changed = ctx.CreateSignal();
@@ -41,7 +42,7 @@ module.exports = plugin.defineWindow(ctx => {
 
   function load(tab, mutation) {
     const request = ++serial;
-    const dir = directory();
+    const dir = tab === "Projects" ? "" : directory();
     message = "Loading…";
     confirm = "";
     refresh();
@@ -69,10 +70,12 @@ module.exports = plugin.defineWindow(ctx => {
 
   function open(tab) {
     if (!local()) return;
+    ++serial;
     page = tab;
     message = "";
     confirm = "";
-    layout.OpenPanel("desk");
+    if (tab === "Projects" && !app.Route().sessionId) dialog.Open("projects");
+    else layout.OpenPanel("desk");
     if (tab !== "Antigravity") load(tab);
     refresh();
   }
@@ -85,13 +88,28 @@ module.exports = plugin.defineWindow(ctx => {
     });
   }
 
-  function projectRows(view, limit) {
+  function projectRows(view, picker) {
     const q = search.Text().toLowerCase();
-    return projects.filter(p => p.name.toLowerCase().includes(q)).slice(0, limit).map(p =>
+    return projects.filter(p => p.name.toLowerCase().includes(q)).map(p =>
       row([ui.frame({ w: 3, h: 20, fill: ui.hex(p.colour) }, []),
         button(view, (p.pinned ? "Pinned · " : "") + p.name, () => {
-          if (local()) layout.OpenDraft({ directory: p.directory });
+          if (!local()) return;
+          if (picker) dialog.Close();
+          layout.OpenDraft({ directory: p.directory });
         })]));
+  }
+
+  function projectList(view, picker = false) {
+    const missing = projects.filter(p => p.status === "pending").length;
+    const actions = [button(view, "Refresh", () => load("Projects"))];
+    if (missing) actions.push(mutate(view, "Fill " + missing + " missing colours", ["colours"]));
+    const rows = projectRows(view, picker);
+    if (!rows.length && !message) rows.push(text(projects.length ? "No matching projects." : "No registered projects."));
+    return [
+      ui.field({ editor: search, label: "Search projects", placeholder: "Search " + projects.length + " projects", clearable: true }),
+      row(actions),
+      ui.col({ scrollY: true, grow: 1, gap: 4 }, rows),
+    ];
   }
 
   const pulseRows = require("./pulse.js")({ app, mutate, text, row });
@@ -112,7 +130,7 @@ module.exports = plugin.defineWindow(ctx => {
     changed.Version();
     return ui.col({ gap: 12, pad: 12 }, [
       text(device || "Local Desktop"), text("Review a preset in a new draft. No settings change until you approve."),
-      text("Workflow · AMOLED, sessions by project, pin and snooze actions, hide forever, bottom terminal, wrapping, file manager and agent notifications."),
+      text("Workflow · OpenMono interface, AMOLED, sessions by project, pin and snooze actions, hide forever, wrapping, file manager and agent notifications. Applying this preset leaves terminal placement unchanged."),
       row([profile(view, "workflow", "Review"), profile(view, "workflow", "Restore")]),
       text("Experimental · Readability, tiles, media, model roles, snooze, sources and rewind."),
       row([profile(view, "experimental", "Review"), profile(view, "experimental", "Restore")]),
@@ -121,22 +139,15 @@ module.exports = plugin.defineWindow(ctx => {
   }
   ctx.AddSettingsPage({ id: "preferences", title: "AI DevOps", render: settings });
   require("./device.js")(ctx, { local, text, button, row, identity: () => device, changed });
-  ctx.AddSettingsPage({ id: "local-device", title: "AI DevOps", page: "servers", render() {
+  require("./navigation.js")(ctx, { local, open, app, layout, text, identity: () => device, changed });
+  ctx.AddDialog({ id: "projects", title: "Projects", size: "large", render(view) {
     changed.Version();
-    return local() && device ? text("Local device · " + device) : null;
+    if (!local()) return text("Select the local server.");
+    const items = [ui.dialogHeader({ title: "Projects", description: device })];
+    if (message) items.push(text(message));
+    return ui.col({ h: "full", gap: 9, pad: 12 }, [...items, ...projectList(view, true)]);
   } });
-  ctx.AddSlot({ id: "machine", at: "sidebar.section", render(view) {
-    changed.Version();
-    if (!local()) return null;
-    return ui.col({ gap: 5, pad: 6 }, [text(device || "AI DevOps"),
-      row([button(view, "Projects", () => open("Projects")), button(view, "agy", () => open("Antigravity"))]),
-      ...projectRows(view, 3)]);
-  } });
-  ctx.AddSlot({ id: "device", at: "session.header", render() {
-    changed.Version();
-    return local() && device ? text(device) : null;
-  } });
-  ctx.AddPanel({ id: "desk", title: "AI DevOps", width: 440,
+  ctx.AddPanel({ id: "desk", title: "AIDevOps", icon: "puzzle", width: 440,
     onClose: () => acp.stop(),
     render(view, props) {
       changed.Version();
@@ -148,12 +159,7 @@ module.exports = plugin.defineWindow(ctx => {
         items.push(button(view, "Check quota", () => load(page)), text(quota),
           ...acp.render(view, props.sessionId, directory()));
       } else if (page === "Projects") {
-        const missing = projects.filter(p => p.status === "pending").length;
-        items.push(ui.field({ editor: search, placeholder: "Search " + projects.length + " projects", clearable: true }),
-          row([button(view, "Refresh", () => load(page)), button(view, "Preferences", () => layout.OpenSettings("preferences")),
-            button(view, "This device", () => layout.OpenSettings("device"))]));
-        if (missing) items.push(mutate(view, "Fill " + missing + " missing colours", ["colours"]));
-        items.push(ui.col({ scrollY: true, grow: 1, gap: 4 }, projectRows(view, projects.length)));
+        items.push(...projectList(view));
       } else {
         items.push(text("Only Pulse runs routines. Automations sample the latest result."),
           button(view, "Refresh", () => load(page)), ui.col({ scrollY: true, grow: 1, gap: 10 },
@@ -171,14 +177,11 @@ module.exports = plugin.defineWindow(ctx => {
   }
   function connect() {
     if (!local()) return;
-    const request = serial;
     task.spawn(async () => {
       try {
         const info = await invoke(["device"]);
         device = info.name + " · " + info.version;
-        const result = await invoke(["projects"]);
-        if (request === serial) projects = result;
-      } catch { message = "Local companion unavailable. Check aidevops on PATH."; }
+      } catch { device = ""; }
       refresh();
     });
   }
