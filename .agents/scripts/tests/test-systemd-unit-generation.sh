@@ -953,6 +953,14 @@ test_scheduler_node_default_is_live() {
 		result=$(HOME="$home_dir" NVM_DIR="${tmpdir}/missing" PATH="$input" "$BASH" -c "$command")
 		[[ "$result" == "${lead}:/usr/bin:/bin" ]] || rc=1
 	done
+	# Empty entries survive even when an owned dir is their only neighbour, and
+	# none is added when the input has none.
+	result=$(HOME="$home_dir" NVM_DIR="${tmpdir}/missing" PATH="${home_dir}/.local/bin:" "$BASH" -c "$command")
+	[[ "$result" == "${lead}:" ]] || rc=1
+	result=$(HOME="$home_dir" NVM_DIR="${tmpdir}/missing" PATH="/usr/bin::${home_dir}/.local/bin" "$BASH" -c "$command")
+	[[ "$result" == "${lead}:/usr/bin:" ]] || rc=1
+	result=$(HOME="$home_dir" NVM_DIR="${tmpdir}/missing" PATH="${home_dir}/.local/bin" "$BASH" -c "$command")
+	[[ "$result" == "$lead" ]] || rc=1
 	rm -rf "$tmpdir"
 	print_result "scheduler resolves changed nvm default at runtime and restores aidevops PATH dirs once" "$rc"
 	return 0
