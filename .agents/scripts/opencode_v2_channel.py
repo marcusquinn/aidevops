@@ -134,7 +134,14 @@ def main():
         raise ValueError("no isolated runtime directory")
     with os.fdopen(os.open(ROOT / ".channel.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "r+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return maintain(args.action)
+        result = maintain(args.action)
+        # Desktop may finish staging after the CLI has already caught up.
+        if (not result and args.action in ("scheduled", "update", "resume")
+                and sys.platform == "darwin" and (ROOT / "desktop.staged-updates").is_file()):
+            from opencode_desktop_native import sync_bundle
+
+            sync_bundle()
+        return result
 
 
 if __name__ == "__main__":
