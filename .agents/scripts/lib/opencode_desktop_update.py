@@ -40,11 +40,10 @@ def staged(target: str) -> Path | None:
         return None
     owned(receipt)
     name = data.get("dir")
-    if not isinstance(name, str) or not re.fullmatch(r"ready-[0-9a-f]{64}-\d+-\d+", name):
+    match = re.fullmatch(r"ready-([0-9a-f]{64})-\d+-\d+", str(name))
+    if not match or match[1] != data.get("sha256"):
         return None
-    if name.split("-")[1] != data.get("sha256"):
-        return None
-    source = CACHE / name / "unpacked/OpenCode.app"
+    source = CACHE / match[0] / "unpacked/OpenCode.app"
     app, exe = owned(source), owned(source / "Contents/MacOS/OpenCode")
     if (app.st_dev, app.st_ino, exe.st_dev, exe.st_ino, exe.st_size) != tuple(
         data.get(k) for k in ("app_dev", "app_ino", "exe_dev", "exe_ino", "exe_size")
@@ -106,6 +105,10 @@ def install(root: Path, current: str, target: str) -> None:
         raise ValueError("Desktop requires a writable same-volume installation")
     if verify(APP) != current or verify(source) != target:
         raise ValueError("unexpected installed or staged version")
+    promote(root, source, target, before)
+
+
+def promote(root: Path, source: Path, target: str, before: os.stat_result) -> None:
     backup = root / "desktop.previous/OpenCode.app"
     backup.parent.mkdir(mode=0o700, exist_ok=True)
     owned(backup.parent)
@@ -136,7 +139,7 @@ def install(root: Path, current: str, target: str) -> None:
         else:
             candidate.rename(backup)
         preserve = False
-        print(f"Stock Desktop: {current} → {target}; previous bundle retained in {backup.parent}")
+        print(f"Stock Desktop: updated to {target}; previous bundle retained in {backup.parent}")
     finally:
         if preserve:
             print(f"Stock Desktop: previous bundle retained in {work}")
