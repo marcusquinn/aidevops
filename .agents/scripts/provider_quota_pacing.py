@@ -25,8 +25,10 @@ from _pacing_io import (
     DEFAULT_PACING_CONFIG,
     WEEK_HOURS,
     extract_provider,
+    filter_candidates_by_allowlist,
     finite_float,
     load_pacing_config,
+    load_pacing_provider_policy,
     load_tier_candidates,
 )
 from _pacing_quotas import provider_quota_snapshot
@@ -58,6 +60,8 @@ class PacingContext:
     last_provider: str
     candidate_count: int
     has_telemetry: bool
+    fallback_only_providers: frozenset[str] = frozenset()
+    provider_weights: dict[str, float] | None = None
 
 
 def _has_live_telemetry(
@@ -107,12 +111,15 @@ def _score_one_candidate(idx: int, model: str, q: dict[str, Any], ctx: PacingCon
     eff = float(ctx.efficiency_map.get(model, 1.0))
     recent = int(ctx.recent_dispatches.get(provider, 0))
     base_floor = ctx.cfg["base_reserve_pct"]
+    fallback_only = provider in ctx.fallback_only_providers
+    weight = float((ctx.provider_weights or {}).get(provider, 1.0))
     if not ctx.has_telemetry:
         return {
-            "model": model, "provider": provider, "index": idx, "score": 1.0,
+            "model": model, "provider": provider, "index": idx, "score": round(1.0 * weight, 6),
             "reserve_pct": base_floor, "interactive_affinity": affinity,
             "efficiency": eff, "recent_dispatches": recent, "quota": q,
             "reserve_protected": False, "five_h_guarded": False,
+            "fallback_only": fallback_only, "weight": weight,
         }
     hours_left = float(q.get("weekly_hours_left") or (WEEK_HOURS / 2.0))
     t_rem = max(0.0, min(1.0, hours_left / WEEK_HOURS))
@@ -125,10 +132,11 @@ def _score_one_candidate(idx: int, model: str, q: dict[str, Any], ctx: PacingCon
         anti_herd *= 0.85
     return {
         "model": model, "provider": provider, "index": idx,
-        "score": round(raw_pace * eff * anti_herd, 6),
+        "score": round(raw_pace * eff * anti_herd * weight, 6),
         "reserve_pct": reserve_pct, "interactive_affinity": affinity,
         "efficiency": eff, "recent_dispatches": recent, "quota": q,
         "reserve_protected": reserve_protected, "five_h_guarded": five_h_guarded,
+        "fallback_only": fallback_only, "weight": weight,
     }
 
 
@@ -142,6 +150,7 @@ def score_candidates(
     opts = options or ScoreOptions()
     now = time.time() if now_s is None else now_s
     cfg = load_pacing_config(opts.routing_table_path)
+    fallback_only_providers, provider_weights = load_pacing_provider_policy(opts.routing_table_path)
     affinity_map = snapshot_interactive_affinity(now, cfg, refresh=opts.refresh_affinity).get("affinity") or {}
     efficiency_map, recent_dispatches = load_metrics_signals(now, cfg)
     quotas = {cand: provider_quota_snapshot(extract_provider(cand), now) for cand in candidates}
@@ -153,9 +162,11 @@ def score_candidates(
         last_provider=load_last_provider(opts.state_db, opts.role, tier),
         candidate_count=len(candidates),
         has_telemetry=_has_live_telemetry(quotas, affinity_map, efficiency_map, recent_dispatches),
+        fallback_only_providers=fallback_only_providers,
+        provider_weights=provider_weights,
     )
     scored = [_score_one_candidate(idx, model, quotas[model], ctx) for idx, model in enumerate(candidates)]
-    scored.sort(key=lambda item: (item["reserve_protected"], item["five_h_guarded"], -item["score"], item["index"]))
+    scored.sort(key=lambda item: (item["fallback_only"], item["reserve_protected"], item["five_h_guarded"], -item["score"], item["index"]))
     return scored
 
 
@@ -167,13 +178,23 @@ def _format_candidate_row(row: dict[str, Any]) -> str:
     f_pct = q.get("five_h_pct")
     f_str = f"{f_pct:.1f}%" if f_pct is not None else "-"
     hrs = f"{q.get('weekly_hours_left', 0):.0f}h" if known else "-"
-    flags = [tag for cond, tag in ((row["reserve_protected"], "reserve-protected"), (row["five_h_guarded"], "5h-guarded")) if cond]
+    weight = float(row.get("weight", 1.0))
+    weight_str = f" weight={weight:.2f}" if weight != 1.0 else ""
+    flags = [
+        tag
+        for cond, tag in (
+            (row.get("fallback_only"), "fallback-only"),
+            (row["reserve_protected"], "reserve-protected"),
+            (row["five_h_guarded"], "5h-guarded"),
+        )
+        if cond
+    ]
     flag_str = f" [{','.join(flags)}]" if flags else ""
     return (
         f"    {row['model']}: score={row['score']:.3f} weekly={w_str} ({hrs}) "
         f"5h={f_str} seats={q.get('active_seats', 1)} "
         f"interactive={row['interactive_affinity']:.2f} reserve={row['reserve_pct']:.1f}% "
-        f"eff={row['efficiency']:.2f} recent10m={row['recent_dispatches']}{flag_str}"
+        f"eff={row['efficiency']:.2f} recent10m={row['recent_dispatches']}{weight_str}{flag_str}"
     )
 
 
@@ -201,9 +222,15 @@ def _build_parser() -> argparse.ArgumentParser:
     st.add_argument("--role", default="worker")
     st.add_argument("--state-db", default="")
     st.add_argument("--routing-table", default="")
+    st.add_argument("--all", action="store_true", help="Ignore AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST and include all routing-table candidates")
     st.add_argument("--refresh-affinity", action="store_true")
     st.add_argument("--json", action="store_true")
     return parser
+
+
+def _status_tier_candidates(tier: str, rt_path: Path | None, include_all: bool) -> list[str]:
+    cands = load_tier_candidates(tier, rt_path)
+    return cands if include_all else filter_candidates_by_allowlist(cands)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -232,7 +259,7 @@ def main(argv: list[str] | None = None) -> int:
             ),
         )
         for idx, t in enumerate(tiers)
-        if (cands := load_tier_candidates(t, rt_path))
+        if (cands := _status_tier_candidates(t, rt_path, args.all))
     }
     print(json.dumps({"tiers": results}, indent=2) if args.json else _format_status_human(results))
     return 0
