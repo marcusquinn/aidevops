@@ -18,6 +18,7 @@ import {
   withSessionTitleDecorations,
 } from "../session-title-suffix.mjs";
 import { sanitizeTerminalTitle, withTerminalTitleStatus } from "../terminal-title.mjs";
+import { setupTabbyArchive } from "../tabby-archive.mjs";
 import { setupMessagesSlot } from "../tui-messages.mjs";
 import { setupPromptsSlot } from "../tui-prompts.mjs";
 import { TOAST_POLL_MS, readPendingV2TuiToasts } from "../v2-tui-toast-bridge.mjs";
@@ -269,6 +270,7 @@ export function createTabbyRecoverySync(
     workDir = env.AIDEVOPS_WORK_DIR || join(homedir(), ".aidevops", ".agent-workspace", "work"),
     writeMarker = writeSessionRecoveryMarker,
     writeDirectory = writeCurrentDirectory,
+    onOpen,
   } = {},
 ) {
   let recordedRoot = "";
@@ -282,6 +284,7 @@ export function createTabbyRecoverySync(
     if (!directory) return false;
     // Record the attempt first so a failing write is not retried every poll.
     recordedRoot = root;
+    safeCall(() => onOpen?.(root), undefined);
     try {
       const markerDirectory = writeMarker({
         sessionID: root,
@@ -303,7 +306,8 @@ export function setupTabbyRecovery(
   { env = process.env, pollMs = DEFAULT_RECOVERY_POLL_MS, timers = globalThis, ...options } = {},
 ) {
   if (!isTabbyRecoveryEnabled(env)) return undefined;
-  const sync = createTabbyRecoverySync(api, { env, ...options });
+  const onOpen = safeCall(() => setupTabbyArchive(api, env), undefined);
+  const sync = createTabbyRecoverySync(api, { env, onOpen, ...options });
   sync();
   const timer = timers.setInterval(sync, pollMs);
   timer?.unref?.();

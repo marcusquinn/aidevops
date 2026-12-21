@@ -71,6 +71,9 @@ Commands:
   update                  Stage latest stable V2 and activate when safe
   rollback                Restore the previous V2 package offline and hold it
   resume                  Clear the rollback hold and follow stable V2 again
+  archive-sync [--enable|--disable|--apply] [--limit N]
+                          Preview reversible worker and deliberate Tabby exit
+                          archives, opt into scheduled sync, or apply one batch
   migrate-tabby [--dry-run] [--tabby-config PATH]
                           Detect and migrate user-customised Tabby profiles that
                           still launch V1 opencode to the V2-aware launcher.
@@ -1386,6 +1389,7 @@ main() {
 		fi
 		;;
 	update | rollback | resume) python3 "$SCRIPT_DIR/opencode_v2_channel.py" "$command" ;;
+	archive-sync) python3 "$SCRIPT_DIR/opencode_archive_sync.py" "$@" ;;
 	migrate-tabby) cmd_migrate_tabby "$@" ;;
 	migrate-mcp) cmd_migrate_mcp "$@" ;;
 	migrate-credentials) cmd_migrate_credentials "$@" ;;

@@ -331,6 +331,7 @@ _verify_deployed_core_plugin_freshness() {
 		"plugins/opencode-aidevops/runtime-bundle-lease.mjs"
 		"plugins/opencode-aidevops/runtime-bundle-lease-lock.mjs"
 		"plugins/opencode-aidevops/runtime-profile.mjs"
+		"plugins/opencode-aidevops/tabby-archive.mjs"
 		"plugins/opencode-aidevops/tool-schema.mjs"
 		"plugins/opencode-aidevops/tui-prompts.mjs"
 		"plugins/opencode-aidevops/tui-messages.mjs"
