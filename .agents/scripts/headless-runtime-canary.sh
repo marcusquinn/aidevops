@@ -297,9 +297,50 @@ _canary_merge_custom_provider_config() {
 	return 0
 }
 
+#######################################
+# Seed the V2 canary database like a worker launch. The seeded DB is
+# data-empty but carries the worker migration ledger, so OpenCode does not
+# natively import a copied Anthropic OAuth entry (which the plugin would not
+# shape as a Claude Code request). Args: $1 = data dir, $2 = provider.
+#######################################
+_seed_canary_v2_db() {
+	local data_dir="$1"
+	local provider="$2"
+	local db="${data_dir}/opencode/opencode.db"
+	local auth="${data_dir}/opencode/auth.json"
+	local seeded=0
+	if declare -F _seed_worker_db_from_schema_template >/dev/null 2>&1 &&
+		_seed_worker_db_from_schema_template "$db"; then
+		seeded=1
+	elif declare -F _shared_opencode_db_has_schema >/dev/null 2>&1 &&
+		declare -F _headless_shared_opencode_db >/dev/null 2>&1 &&
+		declare -F _initialize_worker_db_from_shared_schema >/dev/null 2>&1; then
+		local shared_db=""
+		shared_db=$(_headless_shared_opencode_db)
+		if _shared_opencode_db_has_schema "$shared_db" &&
+			_initialize_worker_db_from_shared_schema "$db" "$shared_db"; then
+			seeded=1
+		fi
+	fi
+	if [[ "$seeded" -eq 1 ]]; then
+		if [[ "$provider" == "openai" ]] && declare -F _prepare_worker_openai_import >/dev/null 2>&1; then
+			_prepare_worker_openai_import "$data_dir" || true
+		fi
+		return 0
+	fi
+	# Cannot seed: never let OpenCode natively import Anthropic OAuth.
+	if [[ "$provider" == "anthropic" && -f "$auth" ]] &&
+		jq -e '.anthropic.type == "oauth"' "$auth" >/dev/null 2>&1; then
+		rm -f "$auth"
+	fi
+	print_info "[lifecycle] canary_db_seed_skipped reason=no_template_or_shared_schema provider=${provider}"
+	return 0
+}
+
 _prepare_canary_isolation() {
 	local canary_model="$1"
-	# A fresh DB avoids opening a large shared opencode.db during the probe.
+	# A fresh data-empty DB (seeded below on V2 to mirror the worker migration
+	# ledger) avoids opening a large shared opencode.db during the probe.
 	local _canary_data_dir=""
 	_canary_data_dir=$(mktemp -d "${TMPDIR:-/tmp}/aidevops-canary-db.XXXXXX")
 	mkdir -p "${_canary_data_dir}/opencode"
@@ -342,6 +383,9 @@ _prepare_canary_isolation() {
 	if [[ -f "${_canary_data_dir}/opencode/auth.json" ]] && declare -F _maybe_rotate_isolated_auth >/dev/null 2>&1; then
 		XDG_DATA_HOME="$_canary_data_dir" _maybe_rotate_isolated_auth \
 			"${_canary_data_dir}/opencode/auth.json" "$_canary_provider" || true
+	fi
+	if _headless_opencode_profile_is_v2; then
+		_seed_canary_v2_db "$_canary_data_dir" "$_canary_provider"
 	fi
 
 	_CANARY_DATA_DIR="$_canary_data_dir"
