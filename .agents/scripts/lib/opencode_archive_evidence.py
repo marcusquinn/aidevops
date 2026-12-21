@@ -52,6 +52,9 @@ class ArchiveEvidence:
             return False
         if not missing(path):
             return False
+        return self.ended_run(path, require_record)
+
+    def ended_run(self, path: Path, require_record: bool = True) -> bool:
         # Refresh the unindexed lifecycle join when another process commits.
         version = self.lifecycle.execute("PRAGMA data_version").fetchone()
         if self.version != version:
@@ -72,9 +75,8 @@ class ArchiveEvidence:
                FROM session_v2 WHERE id=? AND parent_id IS NULL AND fork_session_id IS NULL
                AND time_archived IS NULL AND time_suspended IS NULL AND time_compacting IS NULL
                AND share_url IS NULL AND revert IS NULL
-               AND NOT EXISTS (SELECT 1 FROM session_v2 WHERE parent_id=? OR fork_session_id=?)
-               AND NOT EXISTS (SELECT 1 FROM session_inbox WHERE session_id=?)""",
-            (sid, sid, sid, sid),
+               AND NOT EXISTS (SELECT 1 FROM session_v2 WHERE fork_session_id=?)""",
+            (sid, sid),
         ).fetchone()
         times = tuple(stamp.get(k) for k in ("created", "updated", "viewed", "busy", "idle"))
         if record != (row["location"]["directory"], *times, row.get("outcome")):

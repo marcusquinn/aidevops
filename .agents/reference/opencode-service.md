@@ -79,15 +79,22 @@ Use `--apply --extended --limit 40` for one batch or `--enable --extended` to
 include it on maintenance ticks. Preview and apply follow the saved policy.
 `--enable` alone switches back to the standard rules; `--disable` stops both.
 
-After seven quiet days, the extended policy includes failed workers and
-successful single-prompt tasks in removed workspaces with ended lifecycle
-records, untitled empty roots in removed workspaces, and successful Tabby
-conversations in removed worktrees. Other interactive conversations need
+After seven quiet days, the extended policy includes idle, unviewed ledger
+workers with an ended lifecycle, even in persistent checkouts. It also covers
+successful single-prompt tasks in removed workspaces with ended runs, untitled
+empty roots in removed workspaces and successful Tabby conversations in
+removed worktrees. Other interactive conversations need
 30 quiet days and evidence of viewing or a V2 Tabby recovery marker. Activity
 includes viewing, message edits and recovery updates, not just creation time.
-The extra rules skip client presence, unfinished turns, children, forks, pending
-inbox items, provider resume links, shared sessions and previous archive receipts.
-They require trusted local history, ledger, lifecycle and client evidence.
+
+The extra rules skip client presence, unfinished turns, forks, pending work,
+provider resume links, shared sessions and previous archive receipts.
+Children and inbox items also block cleanup, except for those ledger workers
+and unviewed one-turn tasks in retired worktrees whose only children are
+finished `research-only` leaves. Only old, non-waking synthetic notices of
+cancelled shell jobs or terminal results for those children are allowed.
+No child or notification is removed. Titles alone never qualify a session.
+Selection requires trusted local history, ledger, lifecycle and client evidence.
 Only the managed service writes archives; SQLite is read-only for selection.
 
 ## Desktop 1: one remaining manual connection step

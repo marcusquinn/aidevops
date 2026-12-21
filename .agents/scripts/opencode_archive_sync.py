@@ -50,7 +50,8 @@ def sync(apply: bool, limit: int, evidence: ArchiveEvidence | None) -> None:
     print(f"Eligible: workers={counts['worker']} tabby={counts['tabby']} protected={len(protected)}")
     if evidence:
         print("Extended:", " ".join(f"{k}={counts[k]}" for k in (
-            "failed-worker", "single-prompt", "empty", "retired-tabby", "interactive-30d"
+            "failed-worker", "ended-worker", "research-task", "single-prompt",
+            "empty", "retired-tabby", "interactive-30d"
         )))
     if not apply:
         return
