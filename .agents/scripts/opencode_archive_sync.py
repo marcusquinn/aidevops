@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from contextlib import ExitStack
 import fcntl
 from http.client import HTTPException
 import os
@@ -16,24 +17,33 @@ import time
 
 from lib.opencode_archive_api import ArchiveAPI
 from lib.opencode_archive_policy import ENABLED, ROOT, STATE, owned, reason, workers
+from lib.opencode_archive_retention import EXTENDED, Retention
 
 
-def sync(apply: bool, limit: int) -> None:
+def sync(apply: bool, limit: int, retention: Retention | None) -> None:
     api = ArchiveAPI(ROOT / "state/opencode/service.json")
     ledger = workers()
+
+    def classify(row: dict) -> str:
+        return reason(row, ledger) or (retention.reason(row) if retention else "")
+
     protected = api.protected()
     candidates = {}
     for row in api.roots():
-        kind = reason(row, ledger)
+        kind = classify(row)
         if kind and row["id"] not in protected:
             candidates[row["id"]] = kind
     counts = Counter(candidates.values())
     print(f"Eligible: workers={counts['worker']} tabby={counts['tabby']} protected={len(protected)}")
+    if retention:
+        print("Extended:", " ".join(f"{k}={counts[k]}" for k in (
+            "failed-worker", "single-prompt", "empty", "retired-tabby", "interactive-30d"
+        )))
     if not apply:
         return
     archived = 0
     for sid, kind in list(candidates.items())[:limit]:
-        if sid in api.protected() or reason(api.session(sid), ledger) != kind:
+        if sid in api.protected() or classify(api.session(sid)) != kind:
             continue
         api.archive(sid)
         # Remember confirmed writes, so a manual restore is not undone next tick.
@@ -47,20 +57,34 @@ def sync(apply: bool, limit: int) -> None:
     print(f"Confirmed archived={archived}; remaining or skipped={len(candidates) - archived}")
 
 
+def run_sync(apply: bool, limit: int, extended: bool) -> None:
+    with ExitStack() as stack:
+        sync(apply, limit, Retention(stack) if extended else None)
+
+
+def extended_enabled() -> bool:
+    return EXTENDED.is_file() and owned(EXTENDED) and EXTENDED.read_bytes() == b"extended\n"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group()
     for flag in ("apply", "enable", "disable", "scheduled"):
         group.add_argument("--" + flag, action="store_true")
+    parser.add_argument("--extended", action="store_true",
+                        help="include retired tasks after 7 days and idle interactive roots after 30 days")
     parser.add_argument("--limit", type=int, default=40)
     args = parser.parse_args()
+    if args.extended and (args.disable or args.scheduled):
+        parser.error("use --extended with preview, --apply or --enable")
     if args.scheduled and not ENABLED.is_file():
         return
     if not 1 <= args.limit <= 1000 or not owned(ROOT):
         raise ValueError("expected managed root and limit 1..1000")
     if not (args.enable or args.disable or args.scheduled or args.apply):
         print("Scheduled sync:", "on" if ENABLED.is_file() else "off")
-        sync(False, args.limit)
+        print("Extended policy:", "on" if extended_enabled() else "off")
+        run_sync(False, args.limit, args.extended or extended_enabled())
         return
     STATE.mkdir(mode=0o700, exist_ok=True)
     if not owned(STATE):
@@ -69,14 +93,21 @@ def main() -> None:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.disable:
             ENABLED.unlink(missing_ok=True)
+            EXTENDED.unlink(missing_ok=True)
             print("Scheduled sync: off")
         elif args.enable:
+            if not args.extended:
+                EXTENDED.unlink(missing_ok=True)
+            elif not extended_enabled():
+                with EXTENDED.open("x") as stream:
+                    stream.write("extended\n")
             if not os.path.lexists(ENABLED):
                 with ENABLED.open("x") as stream:
                     stream.write("enabled\n")
             print("Scheduled sync: on")
+            print("Extended policy:", "on" if extended_enabled() else "off")
         elif args.apply or (ENABLED.is_file() and owned(ENABLED) and ENABLED.read_bytes() == b"enabled\n"):
-            sync(True, args.limit)
+            run_sync(True, args.limit, args.extended or extended_enabled())
 
 
 if __name__ == "__main__":

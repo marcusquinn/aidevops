@@ -71,9 +71,10 @@ Commands:
   update                  Stage latest stable V2 and activate when safe
   rollback                Restore the previous V2 package offline and hold it
   resume                  Clear the rollback hold and follow stable V2 again
-  archive-sync [--enable|--disable|--apply] [--limit N]
+  archive-sync [--enable|--disable|--apply] [--extended] [--limit N]
                           Preview reversible worker and deliberate Tabby exit
-                          archives, opt into scheduled sync, or apply one batch
+                          archives, opt into scheduled sync, or apply one batch.
+                          --extended adds retired tasks (7d) and idle chats (30d)
   migrate-tabby [--dry-run] [--tabby-config PATH]
                           Detect and migrate user-customised Tabby profiles that
                           still launch V1 opencode to the V2-aware launcher.
