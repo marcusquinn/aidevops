@@ -130,5 +130,57 @@ else
 	print_result "reports no allowlist when neither source is set" 1 "$output"
 fi
 
+# Multi-tenant loader: root credentials.sh sources active tenant file
+tenant_root="${TMP_DIR}/multi-tenant"
+mkdir -p "${tenant_root}/tenants/default" "${tenant_root}/tenants/work" "${tenant_root}/tenants/inactive" || exit 1
+cat >"${tenant_root}/credentials.sh" <<EOF
+#!/bin/bash
+AIDEVOPS_ACTIVE_TENANT="default"
+export AIDEVOPS_ACTIVE_TENANT
+if [[ -f "${tenant_root}/tenants/default/credentials.sh" ]]; then
+    source "${tenant_root}/tenants/default/credentials.sh"
+fi
+EOF
+printf '%s\n' 'export AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST="agy-3p,agy-gemini,anthropic"' >"${tenant_root}/tenants/default/credentials.sh" || exit 1
+
+AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST="agy-3p,agy-gemini,anthropic" output=$(run_status_check "${tenant_root}/credentials.sh" 2>&1)
+if grep -q 'configured in credentials.sh (tenant: default)' <<<"$output" && ! grep -q 'only set in this shell' <<<"$output"; then
+	print_result "detects allowlist in active default tenant file with shell env" 0
+else
+	print_result "detects allowlist in active default tenant file with shell env" 1 "$output"
+fi
+
+unset AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST
+output=$(run_status_check "${tenant_root}/credentials.sh" 2>&1)
+if grep -q 'configured in credentials.sh (tenant: default)' <<<"$output"; then
+	print_result "detects allowlist in active default tenant file without shell env" 0
+else
+	print_result "detects allowlist in active default tenant file without shell env" 1 "$output"
+fi
+
+# Active non-default tenant wins; inactive tenant is ignored
+printf '%s\n' 'export AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST="anthropic"' >"${tenant_root}/tenants/inactive/credentials.sh" || exit 1
+printf '%s\n' '# no allowlist in work tenant' >"${tenant_root}/tenants/work/credentials.sh" || exit 1
+cat >"${tenant_root}/credentials-work.sh" <<'EOF'
+#!/bin/bash
+AIDEVOPS_ACTIVE_TENANT="work"
+export AIDEVOPS_ACTIVE_TENANT
+EOF
+
+AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST="anthropic" output=$(run_status_check "${tenant_root}/credentials-work.sh" 2>&1)
+if grep -q 'only set in this shell' <<<"$output" && ! grep -q 'configured in credentials.sh' <<<"$output"; then
+	print_result "ignores inactive tenants and warns when active tenant lacks allowlist" 0
+else
+	print_result "ignores inactive tenants and warns when active tenant lacks allowlist" 1 "$output"
+fi
+
+printf '%s\n' 'export AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST="agy-3p"' >"${tenant_root}/tenants/work/credentials.sh" || exit 1
+output=$(run_status_check "${tenant_root}/credentials-work.sh" 2>&1)
+if grep -q 'configured in credentials.sh (tenant: work)' <<<"$output"; then
+	print_result "detects allowlist in named active tenant file" 0
+else
+	print_result "detects allowlist in named active tenant file" 1 "$output"
+fi
+
 printf '\nTests: %d run, %d passed, %d failed\n' "$TESTS_RUN" "$TESTS_PASSED" "$TESTS_FAILED"
 [[ "$TESTS_FAILED" -eq 0 ]]
