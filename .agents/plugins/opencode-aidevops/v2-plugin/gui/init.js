@@ -120,6 +120,7 @@ module.exports = plugin.defineWindow(ctx => {
     ]);
   }
   ctx.AddSettingsPage({ id: "preferences", title: "AI DevOps", render: settings });
+  require("./device.js")(ctx, { local, text, button, row, identity: () => device, changed });
   ctx.AddSettingsPage({ id: "local-device", title: "AI DevOps", page: "servers", render() {
     changed.Version();
     return local() && device ? text("Local device · " + device) : null;
@@ -149,7 +150,8 @@ module.exports = plugin.defineWindow(ctx => {
       } else if (page === "Projects") {
         const missing = projects.filter(p => p.status === "pending").length;
         items.push(ui.field({ editor: search, placeholder: "Search " + projects.length + " projects", clearable: true }),
-          row([button(view, "Refresh", () => load(page)), button(view, "Preferences", () => layout.OpenSettings("preferences"))]));
+          row([button(view, "Refresh", () => load(page)), button(view, "Preferences", () => layout.OpenSettings("preferences")),
+            button(view, "This device", () => layout.OpenSettings("device"))]));
         if (missing) items.push(mutate(view, "Fill " + missing + " missing colours", ["colours"]));
         items.push(ui.col({ scrollY: true, grow: 1, gap: 4 }, projectRows(view, projects.length)));
       } else {

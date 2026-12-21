@@ -10,6 +10,21 @@ The controls are optional; disabling the GUI does not uninstall the server plugi
 Keep `aidevops` and `agy` on the Desktop login PATH. Check `aidevops opencode-desktop
 companion --help` if a local helper is unavailable.
 
+## This device
+
+Open **Projects → This device** or **Settings → AI DevOps · This device** on
+the local server. Choose **Projects** to search eligible registered roots.
+Review and confirm changes to maintenance or Pulse. Disabling maintenance also
+disables Pulse; turning maintenance back on does not re-enable Pulse.
+
+**Secrets** reads the local `aidevops secret inventory` only on request.
+Filter by name. For a new entry type an uppercase variable name, not a value.
+Copy the set, update or removal command, review it in a private local terminal
+and follow the CLI prompt. Check `aidevops secret status` before storing a value:
+the CLI can fall back to plaintext when encrypted storage is unavailable.
+The clipboard contains the command and identifier, never the value. Refresh to
+verify or use **Hide** to clear the panel. No remote access, pairing or sync.
+
 ## Preferences
 
 In **Settings → AI DevOps**, review Workflow or Experimental independently. Send

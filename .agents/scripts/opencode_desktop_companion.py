@@ -80,6 +80,8 @@ def projects(apply=False):
             status = fill_colour(project, shade)
         result.append({"directory": str(path), "name": str(path.relative_to(workspace_root())),
                        "colour": colour, "native": icon.get("color") or shade, "status": status,
+                       "maintenance": entry.get("maintenance") is not False,
+                       "pulse": entry.get("pulse") is True,
                        "pinned": entry.get("opencode_pin") is True})
     return sorted(result, key=lambda row: (not row["pinned"], row["name"].casefold()))
 
