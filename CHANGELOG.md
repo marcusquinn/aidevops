@@ -10,6 +10,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.462] - 2026-12-21
+
+### Changed
+
+- Maintenance: pin litellm 1.109.0 and lock HTTP/2 dependencies (#43467)
+- Maintenance: bump litellm to 1.109.0 and trust pip:litellm (#43465)
+
+### Fixed
+
+- avoid cold-start watchers, fail fast on mismatched cwd, and track V2 ACP latency in doctor (#43477)
+- map Codex quota slots by window duration (#43476)
+- coalesce connected-client bundle restarts and keep same-run deferrals final (#43475)
+- recognize gh 2.108 refreshable keychain service on macOS (#43473)
+
 ## [3.39.461] - 2026-12-21
 
 ### Added
