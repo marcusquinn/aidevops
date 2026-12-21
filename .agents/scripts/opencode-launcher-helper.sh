@@ -2612,6 +2612,11 @@ main() {
     if [[ "${session_route}" == "desktop" || "${session_route}" == "rune" ]]; then
         case "${2:-launch}" in
         status | install | install-app | install-shortcut | help | --help | -h) session_route="" ;;
+        native-enable | native-disable | native-updates-on | native-updates-off)
+            if [[ "${session_route}" == "desktop" ]]; then
+                session_route=""
+            fi
+            ;;
         esac
     fi
     case "${session_route}" in

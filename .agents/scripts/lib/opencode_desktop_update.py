@@ -8,13 +8,13 @@ import ctypes
 import os
 from pathlib import Path
 import platform
-import plistlib
 import pwd
 import re
 import shutil
 import subprocess
 import tempfile
 
+from lib.opencode_desktop_profile import bundle_info
 from lib.opencode_v2_service_io import read_regular_json
 
 APP = Path("/Applications/OpenCode.app")
@@ -67,8 +67,7 @@ def verify(bundle: Path) -> str:
     run("/usr/bin/codesign", "--verify", "--deep", "--strict", "-R=" + REQUIREMENT, bundle)
     run("/usr/sbin/spctl", "--assess", "--type", "execute", bundle)
     run("/usr/bin/lipo", bundle / "Contents/MacOS/OpenCode", "-verify_arch", os.uname().machine)
-    with (bundle / "Contents/Info.plist").open("rb") as stream:
-        info = plistlib.load(stream)
+    info = bundle_info(bundle / "Contents/Info.plist")
     minimum = str(info.get("LSMinimumSystemVersion", "0"))
     if tuple(map(int, minimum.split("."))) > tuple(map(int, platform.mac_ver()[0].split("."))) + (0, 0):
         raise ValueError("Desktop requires a newer macOS")
@@ -112,10 +111,36 @@ def install(root: Path, current: str, target: str) -> None:
         raise ValueError("Desktop requires a writable same-volume installation")
     if verify(APP) != current or verify(source) != target:
         raise ValueError("unexpected installed or staged version")
-    promote(root, source, target, before)
+    promote(root, source, target, before, current)
 
 
-def promote(root: Path, source: Path, target: str, before: os.stat_result) -> None:
+def check_exchange(displaced: Path, before: os.stat_result, current: str, installed: os.stat_result) -> None:
+    # pgrep and the exchange cannot be atomic. Only undo our own exchange,
+    # never replace a third party's subsequent installation.
+    try:
+        if not os.path.samestat(before, owned(displaced)) or verify(displaced) != current:
+            raise ValueError("unexpected displaced Desktop bundle")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        if os.path.samestat(installed, owned(APP)):
+            swap(APP, displaced)
+        raise
+
+
+def retain_previous(candidate: Path, backup: Path, previous: os.stat_result | None) -> bool:
+    try:
+        if previous:
+            swap(candidate, backup)
+            if not os.path.samestat(previous, owned(candidate)):
+                raise ValueError("rollback slot changed during exchange")
+        else:
+            candidate.rename(backup)
+    except (OSError, ValueError) as error:
+        print(f"Stock Desktop: installed, but rollback placement failed: {error}")
+        return False
+    return True
+
+
+def promote(root: Path, source: Path, target: str, before: os.stat_result, current: str) -> None:
     backup = root / "desktop.previous/OpenCode.app"
     backup.parent.mkdir(mode=0o700, exist_ok=True)
     owned(backup.parent)
@@ -132,23 +157,18 @@ def promote(root: Path, source: Path, target: str, before: os.stat_result) -> No
             raise ValueError("staged Desktop changed during update")
         if previous and not os.path.samestat(previous, owned(backup)):
             raise ValueError("Desktop rollback slot changed")
-        if not os.path.samestat(before, owned(APP)) or not closed():
+        installed = owned(candidate)
+        if not closed() or not os.path.samestat(before, owned(APP)):
             raise ValueError("Desktop changed or opened during update")
+        swap(APP, candidate)
         preserve = True
-        try:
-            swap(APP, candidate)
-        except OSError:
-            # A failed atomic exchange leaves the original application in place.
-            preserve = False
-            raise
-        if previous:
-            swap(candidate, backup)
-        else:
-            candidate.rename(backup)
+        check_exchange(candidate, before, current, installed)
+        if not retain_previous(candidate, backup, previous):
+            return
         preserve = False
         print(f"Stock Desktop: updated to {target}; previous bundle retained in {backup.parent}")
     finally:
         if preserve:
-            print(f"Stock Desktop: previous bundle retained in {work}")
+            print(f"Stock Desktop: recovery bundle retained in {work}")
         else:
             shutil.rmtree(work)

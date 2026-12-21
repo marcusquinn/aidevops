@@ -12,6 +12,7 @@ import re
 import stat
 import sys
 import tempfile
+from xml.parsers.expat import ExpatError
 
 from lib.opencode_v2_service_io import read_regular_json
 
@@ -45,6 +46,17 @@ def replace(path: Path, before: bytes, after: bytes) -> None:
             path.unlink()
 
 
+def bundle_info(path: Path) -> dict:
+    try:
+        with path.open("rb") as stream:
+            info = plistlib.load(stream)
+    except (ExpatError, plistlib.InvalidFileException) as error:
+        raise ValueError("invalid Desktop Info.plist") from error
+    if not isinstance(info, dict):
+        raise ValueError("expected a Desktop property dictionary")
+    return info
+
+
 def eligible() -> bool:
     if sys.platform != "darwin" or os.getuid() == 0 or pwd.getpwuid(os.getuid()).pw_shell.split("/")[-1] != "zsh":
         return False
@@ -54,8 +66,7 @@ def eligible() -> bool:
         return False
     if Path(os.getenv("ZDOTDIR") or HOME) != HOME or not (ROOT / "runtime/node_modules/.bin/opencode2").is_file():
         return False
-    with (APP / "Info.plist").open("rb") as stream:
-        app = plistlib.load(stream)
+    app = bundle_info(APP / "Info.plist")
     return app.get("CFBundleIdentifier") == "ai.opencode.desktop" and str(app.get("CFBundleShortVersionString")).startswith("2.")
 
 
