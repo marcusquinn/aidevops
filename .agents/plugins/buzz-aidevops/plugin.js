@@ -1540,6 +1540,19 @@ class Runner {
     return resumed || this.openSession(runtime, acp, job);
   }
 
+  /** Opens the job's session; undefined after restarting the process for the
+   * one retry a restart request or a slow start gets (GH#43458). */
+  async openOrRestart(runtime, acp, job, savedKey, canRetry) {
+    try {
+      return await this.resolveOrOpenSession(runtime, acp, job, savedKey);
+    } catch (error) {
+      const recoverable = isRestartRequired(error) || isRequestTimeout(error);
+      if (!canRetry || !recoverable || job.control.stopped) throw error;
+      await this.restartAcp(runtime);
+      return undefined;
+    }
+  }
+
   /** The agent's session for this conversation, resumed or opened when it has
    * none; null when the turn was stopped before a session was opened. */
   async sessionFor(runtime, job) {
@@ -1551,26 +1564,13 @@ class Runner {
     );
     const coldStart = () => job.delivery.step?.(COLD_START_STEP);
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      if (job.control?.stopped) return null;
+      if (job.control.stopped) return null;
       const acp = await this.ensureAcp(runtime, job.config, coldStart);
-      if (job.control?.stopped) return null;
-      let session = runtime.sessions.get(job.conversation.key);
-      if (!session) {
-        try {
-          session = await this.resolveOrOpenSession(runtime, acp, job, savedKey);
-        } catch (error) {
-          // One restart for a restart request or a slow start (GH#43458).
-          if (
-            attempt === 0 &&
-            !job.control?.stopped &&
-            (isRestartRequired(error) || isRequestTimeout(error))
-          ) {
-            await this.restartAcp(runtime);
-            continue;
-          }
-          throw error;
-        }
-      }
+      if (job.control.stopped) return null;
+      const session =
+        runtime.sessions.get(job.conversation.key) ||
+        (await this.openOrRestart(runtime, acp, job, savedKey, attempt === 0));
+      if (!session) continue;
       session.conversation = job.conversation;
       session.handle = job.delivery.agent;
       session.delivery = job.delivery;
