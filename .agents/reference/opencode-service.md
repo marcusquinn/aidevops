@@ -62,12 +62,21 @@ Set `AIDEVOPS_OPENCODE_DESKTOP_AUTO_CONNECT=0` to opt out. V1, explicit `--data-
 ## Sync Recent sessions with completed work (V2)
 
 `aidevops opencode-runtime archive-sync` previews eligible roots without writing.
-Use `--enable` for periodic sync on the normal maintenance tick, `--disable` to
-stop, or `--apply --limit 40` for a bounded one-off batch. Native archive is
-reversible from OpenCode; it does not delete history or move database rows.
+Setup and updates enable standard sync on managed local V2 installations that
+have no previous preference. Existing extended and disabled choices survive
+updates. Use `--disable` to stop, `--enable` to resume standard sync, or
+`--apply --limit 40` for a bounded one-off batch. Native archive is reversible
+from OpenCode; it does not delete history, clear resume links or move rows.
 
-By default only successful workers with a recorded merge, a later idle than busy timestamp,
-no subsequent use and at least two hours of quiet qualify for catch-up.
+After an isolated worker or Pulse run exits and merges, AIDevOps records the
+exact root ID and terminal activity stamps, not the title or prompt. Only a
+single, unviewed, idle root with matching local history qualifies. A resume
+invalidates its receipt before work starts. The managed service archives it
+on completion or retries on maintenance after two hours if unavailable. A
+manual restore is respected. Ambiguous older entries without a completion
+receipt are not swept by default. Managed V2 canaries already run standalone
+in disposable storage; a similar-looking chat is not a diagnostic.
+
 `AIDEVOPS_HEADLESS_ARCHIVE_ON_COMPLETE=0` excludes workers. In a new managed
 Tabby TUI, explicitly exiting OpenCode from an idle root starts a two-minute
 grace period. Reopening cancels it. A closed terminal window, lost connection,

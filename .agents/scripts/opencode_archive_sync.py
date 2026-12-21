@@ -13,37 +13,51 @@ from http.client import HTTPException
 import os
 import sqlite3
 import sys
-import time
 
 from lib.opencode_archive_api import ArchiveAPI
 from lib.opencode_archive_evidence import ArchiveEvidence
-from lib.opencode_archive_policy import ENABLED, ROOT, STATE, owned, reason, workers
+from lib.opencode_archive_policy import ENABLED, ROOT, STATE, deliberate_exit, owned, record_archive, workers
+from lib.opencode_archive_receipts import completed, generation_lock
 from lib.opencode_archive_retention import retention_reason
 
 EXTENDED = STATE / "extended"
 
 
-def record_archive(sid: str, kind: str) -> None:
-    # Remember confirmed writes, so a manual restore is not undone next tick.
-    done = STATE / f"{sid}.done"
-    if not os.path.lexists(done):
-        with done.open("x") as stream:
-            stream.write(f"{kind} {int(time.time())}\n")
-    if kind == "tabby":
-        (STATE / f"{sid}.close").unlink(missing_ok=True)
+def setup_defaults() -> None:
+    # Older --disable removed the enabled flag but left the state directory.
+    # Never re-enable it, even on upgrade. Exclusive creation also preserves a
+    # concurrent explicit choice and keeps any existing extended policy intact.
+    try:
+        STATE.mkdir(mode=0o700)
+    except FileExistsError:
+        return
+    # A concurrent --disable also creates .lock. Never override that choice.
+    try:
+        with (STATE / ".lock").open("x") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with ENABLED.open("x") as stream:
+                stream.write("enabled\n")
+    except FileExistsError:
+        return
+    print("Managed OpenCode: automatic worker and deliberate exit cleanup enabled")
+
+
+def classify(row: dict, ledger: dict[str, int], evidence: ArchiveEvidence | None) -> str:
+    if deliberate_exit(row):
+        return "tabby"
+    if os.path.lexists(STATE / f"{row['id']}.worker"):
+        # Never fall through from an invalidated generation to historical rules.
+        return "worker" if row["id"] in ledger and completed(row) else ""
+    return retention_reason(row, evidence) if evidence else ""
 
 
 def sync(apply: bool, limit: int, evidence: ArchiveEvidence | None) -> None:
     api = ArchiveAPI(ROOT / "state/opencode/service.json")
     ledger = workers()
-
-    def classify(row: dict) -> str:
-        return reason(row, ledger) or (retention_reason(row, evidence) if evidence else "")
-
     protected = api.protected()
     candidates = {}
     for row in api.roots():
-        kind = classify(row)
+        kind = classify(row, ledger, evidence)
         if kind and row["id"] not in protected:
             candidates[row["id"]] = kind
     counts = Counter(candidates.values())
@@ -57,11 +71,13 @@ def sync(apply: bool, limit: int, evidence: ArchiveEvidence | None) -> None:
         return
     archived = 0
     for sid, kind in list(candidates.items())[:limit]:
-        if sid in api.protected() or classify(api.session(sid)) != kind:
+        if sid in api.protected():
             continue
-        api.archive(sid)
-        record_archive(sid, kind)
-        archived += 1
+        with generation_lock():
+            if classify(api.session(sid), ledger, evidence) == kind:
+                api.archive(sid)
+                record_archive(sid, kind)
+                archived += 1
     print(f"Confirmed archived={archived}; remaining or skipped={len(candidates) - archived}")
 
 
@@ -90,13 +106,14 @@ def enable(extended: bool) -> None:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group()
+    group.add_argument("--setup", action="store_true", help=argparse.SUPPRESS)
     for flag in ("apply", "enable", "disable", "scheduled"):
         group.add_argument("--" + flag, action="store_true")
     parser.add_argument("--extended", action="store_true",
                         help="include retired tasks after 7 days and idle interactive roots after 30 days")
     parser.add_argument("--limit", type=int, default=40)
     args = parser.parse_args()
-    if args.extended and (args.disable or args.scheduled):
+    if args.extended and (args.disable or args.scheduled or args.setup):
         parser.error("use --extended with preview, --apply or --enable")
     return args
 
@@ -107,6 +124,9 @@ def main() -> None:
         return
     if not 1 <= args.limit <= 1000 or not owned(ROOT):
         raise ValueError("expected managed root and limit 1..1000")
+    if args.setup:
+        setup_defaults()
+        return
     if not (args.enable or args.disable or args.scheduled or args.apply):
         print("Scheduled sync:", "on" if ENABLED.is_file() else "off")
         print("Extended policy:", "on" if extended_enabled() else "off")

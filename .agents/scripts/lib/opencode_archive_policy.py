@@ -31,19 +31,23 @@ def workers() -> dict[str, int]:
     # provider_sessions is a resume mapping, not evidence a worker completed.
     db = sqlite3.connect(LEDGER.as_uri() + "?mode=ro", uri=True, timeout=2)
     try:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='worker_sessions'").fetchone():
+            return {}
         rows = db.execute("SELECT session_id, strftime('%s', recorded_at) FROM worker_sessions")
         return {sid: int(stamp) * 1000 + 999 for sid, stamp in rows if stamp}
     finally:
         db.close()
 
 
-def finished(row: dict, recorded: int) -> bool:
-    stamp = row["time"]
-    if row.get("outcome") != "succeeded" or not stamp.get("busy") or stamp.get("idle", 0) <= stamp["busy"]:
-        return False
-    # Closing a terminal or editing/viewing an old worker is not a fresh worker completion.
-    last = max(stamp.get(key, 0) for key in ("viewed", "updated", "busy", "idle"))
-    return last <= recorded and recorded < time.time() * 1000 - 7_200_000
+def record_archive(sid: str, kind: str) -> None:
+    # Only after native readback. A later manual restore must survive a tick.
+    done = STATE / f"{session_id(sid)}.done"
+    if not os.path.lexists(done):
+        with done.open("x") as stream:
+            stream.write(f"{kind} {int(time.time())}\n")
+    (STATE / f"{sid}.worker").unlink(missing_ok=True)
+    if kind == "tabby":
+        (STATE / f"{sid}.close").unlink(missing_ok=True)
 
 
 def exited(pid: int) -> bool:
@@ -69,12 +73,8 @@ def deliberate(row: dict, marker: Path) -> bool:
     return max(stamp.get("idle", 0), stamp.get("busy", 0)) <= at and exited(receipt.get("pid"))
 
 
-def reason(row: dict, ledger: dict[str, int]) -> str:
+def deliberate_exit(row: dict) -> bool:
     sid = session_id(row["id"])
     if row.get("parentID") or row["time"].get("archived") or row["time"].get("suspended"):
-        return ""
-    if deliberate(row, STATE / f"{sid}.close"):
-        return "tabby"
-    if sid not in ledger or os.path.lexists(STATE / f"{sid}.done"):
-        return ""
-    return "worker" if finished(row, ledger[sid]) else ""
+        return False
+    return deliberate(row, STATE / f"{sid}.close")
