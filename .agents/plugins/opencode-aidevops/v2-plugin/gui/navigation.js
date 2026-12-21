@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 Marcus Quinn
+const ui = require("@opencode/ui");
+const anchorKey = "aidevops-nav";
+
+module.exports = (ctx, { local, open, app, layout, text, identity, changed }) => {
+  const menu = ctx.GetService("Menu");
+  function deviceLabel(prefix) {
+    changed.Version();
+    const device = identity();
+    return local() && device ? text(prefix + device) : null;
+  }
+  ctx.AddSettingsPage({ id: "local-device", title: "AI DevOps", page: "servers",
+    render: () => deviceLabel("Local device · ") });
+  ctx.AddSlot({ id: "device", at: "session.header", render: () => deviceLabel("") });
+
+  async function navigate() {
+    if (!local()) return;
+    const session = Boolean(app.Route().sessionId);
+    const choice = await menu.OpenAsync({
+      anchorKey, label: "AIDevOps", minWidth: 220,
+      items: [
+        { id: "Projects", title: "Projects" },
+        ...["Antigravity", "Pulse"].map(title => ({
+          id: title, title, enabled: session, detail: session ? "" : "Open a session",
+        })),
+        { id: "device", title: "This device" },
+        { id: "preferences", title: "Preferences" },
+      ],
+    });
+    if (!choice || !local()) return;
+    if (choice === "device" || choice === "preferences") layout.OpenSettings(choice);
+    else if (choice === "Projects" || app.Route().sessionId) open(choice);
+  }
+
+  ctx.AddSlot({ id: "machine", at: "sidebar.section", render(view) {
+    if (!local()) return null;
+    return ui.button({ key: anchorKey, text: "AIDevOps", icon: "puzzle",
+      variant: "ghost", h: 28, menuTrigger: true, onPress: view.Handler(() => task.spawn(navigate)) });
+  } });
+};

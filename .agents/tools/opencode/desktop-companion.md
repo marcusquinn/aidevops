@@ -10,9 +10,14 @@ The controls are optional; disabling the GUI does not uninstall the server plugi
 Keep `aidevops` and `agy` on the Desktop login PATH. Check `aidevops opencode-desktop
 companion --help` if a local helper is unavailable.
 
+Open **AIDevOps** (puzzle icon) above **New session** in Sessions mode.
+The menu groups **Projects**, **Antigravity**, **Pulse**, **This device** and
+**Preferences**. Projects opens a picker even without a session. Antigravity
+and Pulse need an open session for their workspace and history.
+
 ## This device
 
-Open **Projects → This device** or **Settings → AI DevOps · This device** on
+Open **AIDevOps → This device** or **Settings → AI DevOps · This device** on
 the local server. Choose **Projects** to search eligible registered roots.
 Review and confirm changes to maintenance or Pulse. Disabling maintenance also
 disables Pulse; turning maintenance back on does not re-enable Pulse.
@@ -32,7 +37,10 @@ the draft in a local Desktop session. The agent compares live preferences agains
 the 2.6.6 defaults via `aidevops_desktop_profile` and asks before applying a
 merge patch through `rune.settings_set`. Workflow includes hiding sessions
 forever instead of asking, AMOLED, project grouping, row actions, agent alerts,
-bottom terminal, file-manager links and code wrapping. Experiments can change.
+file-manager links, code wrapping and OpenMono for the interface in place of
+stock Inter. Custom fonts, code and terminal fonts, and terminal placement
+stay unchanged. Side is the native default. Older restore points can still
+undo a previously applied Bottom placement. Experiments can change.
 An audit is also a drift check. Restore affects only originally changed keys
 still at the recommended value. After read-back, `record` saves only verified key names
 under `~/.aidevops/desktop-profiles/2.6.6/`. Preserve the original restore point

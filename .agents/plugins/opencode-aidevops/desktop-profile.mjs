@@ -9,7 +9,7 @@ import { join } from "node:path";
 const groups = {
   workflow: {
     theme: ["oc-2", "amoled"],
-    terminalPlacement: ["side", "bottom"],
+    uiFont: ["Inter", "OpenMono"],
     wrapCodeBlocks: [false, true],
     fileLinks: ["side-panel", "file-manager"],
     "notifications.agent": [false, true],
@@ -30,6 +30,20 @@ function value(settings, key) {
   return key.split(".").reduce((data, field) => data?.[field], settings);
 }
 
+async function checkRestorePoint(file, keys, optional = false) {
+  if (!keys.length) return;
+  let original;
+  try {
+    original = JSON.parse(await readFile(file, "utf8"));
+  } catch (error) {
+    if (optional && error.code === "ENOENT") return;
+    throw error;
+  }
+  if (!Array.isArray(original) || !keys.every(key => original.includes(key))) {
+    throw new Error("Different Desktop restore point exists. Preserve it before changing this profile.");
+  }
+}
+
 async function recordChanges(group, dir, file, live, before) {
   const changed = Object.keys(groups[group]).filter(key => {
     const [stock, preferred] = groups[group][key];
@@ -42,10 +56,7 @@ async function recordChanges(group, dir, file, live, before) {
       await writeFile(file, JSON.stringify(changed), { flag: "wx", mode: 0o600 });
     } catch (error) {
       if (error.code !== "EEXIST") throw error;
-      const original = JSON.parse(await readFile(file, "utf8"));
-      if (!changed.every(key => original.includes(key))) {
-        throw new Error("Different Desktop restore point exists. Preserve it before changing this profile.");
-      }
+      await checkRestorePoint(file, changed);
     }
   }
   return { patch: {}, changed, skipped: [] };
@@ -63,22 +74,33 @@ function planField(plan, key, current, source, target) {
   plan.changed.push(key);
 }
 
-export async function profilePlan(action, group, live, dir, before) {
-  if (!Object.hasOwn(groups, group) || !["fields", "audit", "record", "restore"].includes(action)) {
-    throw new Error("Unknown Desktop profile request");
-  }
-  if (action === "fields") return { fields: Object.keys(groups[group]) };
-  const file = join(dir, `${group}.json`);
-  if (action === "record") return recordChanges(group, dir, file, live, before);
+async function preview(fields, live, file, restore) {
   const plan = { patch: {}, changed: [], skipped: [] };
-  const restore = action === "restore";
   const saved = restore ? JSON.parse(await readFile(file, "utf8")) : [];
-  for (const [key, [stock, preferred]] of Object.entries(groups[group])) {
+  if (!Array.isArray(saved)) throw new Error("Invalid Desktop restore point.");
+  for (const [key, [stock, preferred]] of Object.entries(fields)) {
     if (restore && !saved.includes(key)) continue;
     if (restore) planField(plan, key, value(live, key), preferred, stock);
     else planField(plan, key, value(live, key), stock, preferred);
   }
+  // Catch incompatible pre-OpenMono records before offering an unrecordable patch.
+  if (!restore) await checkRestorePoint(file, plan.changed, true);
   return plan;
+}
+
+export async function profilePlan(action, group, live, dir, before) {
+  if (!Object.hasOwn(groups, group) || !["fields", "audit", "record", "restore"].includes(action)) {
+    throw new Error("Unknown Desktop profile request");
+  }
+  // Old records store names only. Keep the former mapping for restore, never audit.
+  const restorable = group === "workflow"
+    ? { ...groups.workflow, terminalPlacement: ["side", "bottom"] }
+    : groups[group];
+  if (action === "fields") return { fields: Object.keys(restorable) };
+  const file = join(dir, `${group}.json`);
+  if (action === "record") return recordChanges(group, dir, file, live, before);
+  const restore = action === "restore";
+  return preview(restore ? restorable : groups[group], live, file, restore);
 }
 
 export function desktopProfileTool(tool) {
