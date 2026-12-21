@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.455] - 2026-12-21
+
+### Fixed
+
+- Pace shared hosting database starts across WP-CLI and fleet discovery (#43408)
+
 ## [3.39.454] - 2026-12-20
 
 ### Added
