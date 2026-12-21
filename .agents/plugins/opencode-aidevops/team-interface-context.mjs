@@ -73,9 +73,8 @@ export function loadTeamInterfaceConversation(env, agentsDir, options = {}) {
   if (isRestricted && !conversationOrigin) {
     throw new ConversationOverlayError("invalid_environment", "conversation overlay requires the dedicated session origin");
   }
-  const canonicalRoster = options.canonicalRoster || loadCanonicalAgentRoster(agentsDir);
-  bindOverlayToCanonicalRoster(document, canonicalRoster);
-  const sourceContent = readVerifiedAgentSource(agentsDir, document.agent);
+  // GH#43457: validate runtime boundary (including repositoryDir === projectRoot)
+  // before walking the canonical roster or hashing agent source files.
   const runtime = isRestricted
     ? validateConversationRuntimeBoundary(env, agentsDir, options)
     : isRemoteInteractive
@@ -83,6 +82,9 @@ export function loadTeamInterfaceConversation(env, agentsDir, options = {}) {
       : (() => {
           throw new ConversationOverlayError("invalid_document", "team-interface permission profile is unsupported");
         })();
+  const canonicalRoster = options.canonicalRoster || loadCanonicalAgentRoster(agentsDir);
+  bindOverlayToCanonicalRoster(document, canonicalRoster);
+  const sourceContent = readVerifiedAgentSource(agentsDir, document.agent);
   return deepFreeze({overlay: document, sourceContent, ...runtime});
 }
 

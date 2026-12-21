@@ -2426,6 +2426,10 @@ run_remote_interactive_session() {
 		export AIDEVOPS_TEAM_INTERFACE_OVERLAY="${canonical_overlay}"
 		export OPENCODE_DISABLE_AUTOUPDATE=1
 		export OPENCODE_DISABLE_SHARE=1
+		# GH#43457: Buzz V2 ACP runs against an immutable bundle and recycles
+		# via team-interface-acp-cwd-proxy.mjs on bundle updates; live module
+		# file watchers add ~360-380 synchronous registrations on cold start.
+		export OPENCODE_DISABLE_FILEWATCHER=1
 		# OpenCode V2 `acp` rejects V1's `--cwd` flag; cwd is bound via process
 		# cwd and team-interface-acp-cwd-proxy.mjs JSON-RPC session params.
 		exec node "${SCRIPT_DIR}/team-interface-acp-cwd-proxy.mjs" --cwd "${canonical_dir}" \
@@ -2479,12 +2483,12 @@ print_remote_interactive_dry_run() {
 	[[ -z "${model_pin}" ]] || printf 'model-pin: %s (verified route; applied by the ACP route guard)\n' "${model_pin}"
 	if [[ "${acp_profile}" == "v2" ]]; then
 		if [[ -n "${runtime_anchor}" ]]; then
-			printf 'cd %q && XDG_CONFIG_HOME=%q AIDEVOPS_REMOTE_RUNTIME_ANCHOR=%q AIDEVOPS_SESSION_ORIGIN=interactive AIDEVOPS_REMOTE_INTERFACE=1 AIDEVOPS_REMOTE_PROJECT_ROOT=%q AIDEVOPS_REMOTE_REPLY_CHANNEL=%q AIDEVOPS_TEAM_INTERFACE_OVERLAY=%q OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_SHARE=1 %q acp\n' \
+			printf 'cd %q && XDG_CONFIG_HOME=%q AIDEVOPS_REMOTE_RUNTIME_ANCHOR=%q AIDEVOPS_SESSION_ORIGIN=interactive AIDEVOPS_REMOTE_INTERFACE=1 AIDEVOPS_REMOTE_PROJECT_ROOT=%q AIDEVOPS_REMOTE_REPLY_CHANNEL=%q AIDEVOPS_TEAM_INTERFACE_OVERLAY=%q OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_SHARE=1 OPENCODE_DISABLE_FILEWATCHER=1 %q acp\n' \
 				"${canonical_dir}" "<pinned-runtime-config>" "<pinned-runtime-anchor>" \
 				"${canonical_dir}" "${reply_channel}" "${redacted_overlay}" "${opencode_binary}"
 			return 0
 		fi
-		printf 'cd %q && AIDEVOPS_SESSION_ORIGIN=interactive AIDEVOPS_REMOTE_INTERFACE=1 AIDEVOPS_REMOTE_PROJECT_ROOT=%q AIDEVOPS_REMOTE_REPLY_CHANNEL=%q AIDEVOPS_TEAM_INTERFACE_OVERLAY=%q OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_SHARE=1 %q acp\n' \
+		printf 'cd %q && AIDEVOPS_SESSION_ORIGIN=interactive AIDEVOPS_REMOTE_INTERFACE=1 AIDEVOPS_REMOTE_PROJECT_ROOT=%q AIDEVOPS_REMOTE_REPLY_CHANNEL=%q AIDEVOPS_TEAM_INTERFACE_OVERLAY=%q OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_SHARE=1 OPENCODE_DISABLE_FILEWATCHER=1 %q acp\n' \
 			"${canonical_dir}" "${canonical_dir}" "${reply_channel}" \
 			"${redacted_overlay}" "${opencode_binary}"
 		return 0

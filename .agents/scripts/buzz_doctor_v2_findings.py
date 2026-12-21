@@ -158,3 +158,47 @@ def finalize_v2_findings(
             if item is not None:
                 findings.append(item)
     return findings, public_members
+
+
+def cold_start_findings_for_agent(
+    agent: str, entry: dict[str, Any], summary: dict[str, Any], window_hours: int
+) -> list[dict[str, Any]]:
+    findings: list[dict[str, Any]] = []
+    if entry["missing_mcp"] > 0:
+        findings.append(
+            {
+                "category": "telemetry",
+                "severity": "error",
+                "target": agent,
+                "summary": (
+                    f"V2 Buzz agent {agent} had {entry['missing_mcp']} cold ACP start(s) without "
+                    f"`mcp connected server=buzz` in the last {window_hours}h"
+                ),
+                "repairable": False,
+                "action": (
+                    "Inspect `~/.aidevops/runtimes/opencode-v2/data/opencode/log/opencode.log` "
+                    "for plugin load failures or slow cold starts and restart the Buzz agent"
+                ),
+            }
+        )
+    latest_ms = entry["latest_latency_ms"]
+    if latest_ms is not None and latest_ms >= summary["warn_threshold_ms"]:
+        bound_s = summary["session_open_bound_ms"] / 1000
+        findings.append(
+            {
+                "category": "telemetry",
+                "severity": "warning",
+                "target": agent,
+                "summary": (
+                    f"V2 Buzz agent {agent} cold-start session/new latency was "
+                    f"{latest_ms / 1000:.1f}s (>= 50% of {bound_s:.0f}s "
+                    f"session-open bound) in the last {window_hours}h"
+                ),
+                "repairable": False,
+                "action": (
+                    "Inspect `~/.aidevops/runtimes/opencode-v2/data/opencode/log/opencode.log` "
+                    "for slow location boot or plugin watchers during ACP cold start"
+                ),
+            }
+        )
+    return findings
