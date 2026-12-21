@@ -308,6 +308,7 @@ class RestorationProof(UnsealedRecovery):
         from datetime import datetime, timezone
         from worktree_lifetime_archive import inode, require, transaction
         from worktree_recovery_restore_slots import relinquish_creator, release_admission
+        from worktree_recovery_restore_slot_guard import sealed_owner_matches
         name = receipt["slot"]
         require(Path(name).name == name and name.startswith(".restore-"), "restore-proof:unsafe-slot")
         slot = directory / name
@@ -335,7 +336,8 @@ class RestorationProof(UnsealedRecovery):
             owner = connection.execute("SELECT * FROM worktree_owners WHERE worktree_path = ?",
                                        (str(target),)).fetchone()
             completed = current is None and owner is None and not os.path.lexists(target)
-            require(completed or (current == registered and list(owner or ()) == receipt["owner"]),
+            require(completed or (current == registered
+                                  and sealed_owner_matches(owner, receipt["owner"])),
                     "restore-proof:registration-changed")
             common = Path(registered["identity"]["common"])
             if os.path.lexists(target):
