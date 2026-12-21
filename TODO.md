@@ -1522,6 +1522,8 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19672 Keep OpenCode 2 sessions out of disposable worktrees and return them to the repo root after cleanup #bug ref:GH#43224 pr:#43227 completed:2026-12-17
 
+- [ ] t19674 fix(runtime-env): restore aidevops-owned PATH dirs after the scheduler login profile #bug #framework ref:GH#43436
+
 ## In Progress
 
 
