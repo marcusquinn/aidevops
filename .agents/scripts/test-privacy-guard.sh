@@ -760,11 +760,23 @@ else
 	else
 		fail "public filter: binary public blob must not exempt different text"
 	fi
+	# GH#34504 / GH#43397: a branch commit on top of EDGE_PUBLIC that adds a
+	# secret line already present on origin/main must still block — public-tree
+	# entity exemptions never apply to secret scanning.
+	(
+		cd "$HOOK_REPO" || exit 1
+		git checkout -qb edge-secret "$EDGE_PUBLIC"
+		printf '%s\n' '-----BEGIN PRI''VATE KEY-----' 'synthetic branch fixture' >>secret.txt
+		git add secret.txt
+		git commit -qm 'branch adds already-public secret line'
+		git checkout -q edge-public
+	) || fail "hook dispatch: could not seed edge-secret fixture"
+	EDGE_SECRET_BRANCH=$(git -C "$HOOK_REPO" rev-parse edge-secret)
 	_run_hook origin "git@github.com:test/public.git" \
-		"refs/heads/feature ${EDGE_PUBLIC} refs/heads/feature ${FEATURE_BASE}"
+		"refs/heads/feature ${EDGE_SECRET_BRANCH} refs/heads/feature ${FEATURE_BASE}"
 	rc=$?
 	if [[ "$rc" -eq 1 ]] && grep -q 'secret/private-key material' "${TMP}/hook-output"; then
-		pass "hook dispatch: already-public secret material still blocks"
+		pass "hook dispatch: branch-authored secret matching public line still blocks"
 	else
 		fail "hook dispatch: public entity exemption must not affect secret scan (got $rc)"
 	fi
@@ -835,6 +847,107 @@ else
 	else
 		fail "helper: new-branch base must use verified origin/main (got $DANGLING_BASE)"
 	fi
+	git -C "$HOOK_REPO" symbolic-ref --delete refs/remotes/origin/HEAD
+	git -C "$HOOK_REPO" update-ref -d refs/remotes/origin/main
+
+	# GH#43397: rebased fork/origin pushes must not block on upstream secret-like
+	# content outside the branch's own diff, while private remotes never exempt.
+	(
+		cd "$HOOK_REPO" || exit 1
+		git checkout -qb gh43397-rebased "$EDGE_PUBLIC"
+		printf 'clean branch change after rebase\n' >rebased-clean.txt
+		git add rebased-clean.txt
+		git commit -qm 'rebased clean feature commit'
+		git checkout -qb gh43397-rebased-secret "$EDGE_PUBLIC"
+		printf '%s\n' '-----BEGIN PRI''VATE KEY-----' 'synthetic branch leak' >branch-secret.txt
+		git add branch-secret.txt
+		git commit -qm 'rebased branch adds own secret'
+	) || fail "hook dispatch: could not seed GH#43397 fixtures"
+	REBASED_CLEAN=$(git -C "$HOOK_REPO" rev-parse gh43397-rebased)
+	REBASED_SECRET=$(git -C "$HOOK_REPO" rev-parse gh43397-rebased-secret)
+	git -C "$HOOK_REPO" update-ref refs/remotes/origin/main "$EDGE_PUBLIC"
+	git -C "$HOOK_REPO" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+	_seed_cache "test/public" false 0
+	_seed_cache "contrib/public" false 0
+	_seed_cache "test/private-upstream" true 0
+
+	# 1. Rebased existing branch force-pushed to origin (upstream PEM outside branch diff) → allowed
+	_run_hook origin "git@github.com:test/public.git" \
+		"refs/heads/feature ${REBASED_CLEAN} refs/heads/feature ${FEATURE_BASE}"
+	rc=$?
+	if [[ "$rc" -eq 0 ]]; then
+		pass "hook dispatch: rebased existing branch to origin ignores upstream PEM outside branch diff"
+	else
+		fail "hook dispatch: rebased existing branch to origin should pass (got $rc)"
+	fi
+
+	# 2. Rebased existing branch force-pushed to fork with stale fork/main + fresh public origin/main → allowed
+	git -C "$HOOK_REPO" remote add fork "https://github.com/contrib/public.git"
+	git -C "$HOOK_REPO" update-ref refs/remotes/fork/main "$CLEAN_HEAD"
+	git -C "$HOOK_REPO" symbolic-ref refs/remotes/fork/HEAD refs/remotes/fork/main
+	_run_hook fork "https://github.com/contrib/public.git" \
+		"refs/heads/feature ${REBASED_CLEAN} refs/heads/feature ${FEATURE_BASE}"
+	rc=$?
+	if [[ "$rc" -eq 0 ]]; then
+		pass "hook dispatch: rebased existing branch to fork with stale fork/main passes via public origin"
+	else
+		fail "hook dispatch: rebased existing branch to fork should pass (got $rc)"
+	fi
+
+	# 3. New branch pushed to fork with stale fork/main + fresh public origin/main → allowed
+	_run_hook fork "https://github.com/contrib/public.git" \
+		"refs/heads/new-fork ${REBASED_CLEAN} refs/heads/new-fork 0000000000000000000000000000000000000000"
+	rc=$?
+	if [[ "$rc" -eq 0 ]]; then
+		pass "hook dispatch: new branch to fork with stale fork/main passes via public origin"
+	else
+		fail "hook dispatch: new branch to fork with stale fork/main should pass (got $rc)"
+	fi
+
+	# 4. Rebased branch whose own commit adds a PEM block → still blocked
+	_run_hook fork "https://github.com/contrib/public.git" \
+		"refs/heads/feature ${REBASED_SECRET} refs/heads/feature ${FEATURE_BASE}"
+	rc=$?
+	if [[ "$rc" -eq 1 ]] && grep -q 'branch-secret.txt:1: private-key PEM block' "${TMP}/hook-output"; then
+		pass "hook dispatch: rebased fork branch adding own PEM block remains blocked"
+	else
+		fail "hook dispatch: rebased fork branch adding own PEM must block (got $rc)"
+	fi
+
+	# 5. Classic origin=fork (stale) + upstream=public (fresh) layout → allowed
+	git -C "$HOOK_REPO" remote set-url origin "https://github.com/contrib/public.git"
+	git -C "$HOOK_REPO" update-ref refs/remotes/origin/main "$CLEAN_HEAD"
+	git -C "$HOOK_REPO" remote add upstream "https://github.com/test/public.git"
+	git -C "$HOOK_REPO" update-ref refs/remotes/upstream/main "$EDGE_PUBLIC"
+	git -C "$HOOK_REPO" symbolic-ref refs/remotes/upstream/HEAD refs/remotes/upstream/main
+	_run_hook origin "https://github.com/contrib/public.git" \
+		"refs/heads/feature ${REBASED_CLEAN} refs/heads/feature ${FEATURE_BASE}"
+	rc=$?
+	if [[ "$rc" -eq 0 ]]; then
+		pass "hook dispatch: rebased branch to stale fork origin passes via public upstream"
+	else
+		fail "hook dispatch: rebased branch with public upstream should pass (got $rc)"
+	fi
+
+	# 6. Private upstream/origin must NEVER exempt a push to a public fork (existing & new branch)
+	git -C "$HOOK_REPO" remote set-url upstream "https://github.com/test/private-upstream.git"
+	git -C "$HOOK_REPO" remote set-url origin "https://github.com/test/private-upstream.git"
+	git -C "$HOOK_REPO" update-ref refs/remotes/origin/main "$EDGE_PUBLIC"
+	git -C "$HOOK_REPO" update-ref -d refs/remotes/fork/main
+	git -C "$HOOK_REPO" symbolic-ref --delete refs/remotes/fork/HEAD
+	for PRIV_BASE in "$FEATURE_BASE" 0000000000000000000000000000000000000000; do
+		_run_hook fork "https://github.com/contrib/public.git" \
+			"refs/heads/feature ${REBASED_CLEAN} refs/heads/feature ${PRIV_BASE}"
+		rc=$?
+		if [[ "$rc" -eq 1 ]] && grep -q 'secret/private-key material' "${TMP}/hook-output"; then
+			pass "hook dispatch: private origin/upstream cannot exempt public fork push (base=$PRIV_BASE)"
+		else
+			fail "hook dispatch: private origin/upstream must not exempt public fork push (base=$PRIV_BASE rc=$rc)"
+		fi
+	done
+	git -C "$HOOK_REPO" remote remove fork
+	git -C "$HOOK_REPO" remote remove upstream
+	git -C "$HOOK_REPO" remote set-url origin "https://github.com/test/public.git"
 	git -C "$HOOK_REPO" symbolic-ref --delete refs/remotes/origin/HEAD
 	git -C "$HOOK_REPO" update-ref -d refs/remotes/origin/main
 fi

@@ -119,35 +119,122 @@ while IFS=' ' read -r _lr _ls _rr _rs; do
 	_all_refs+=("$_lr $_ls $_rr $_rs")
 done
 
-# Determine default remote branch once for merge-base fallback (GH#20177).
-# Uses the actual remote name (not hardcoded 'origin') to support non-standard
-# remote names (e.g., 'upstream'). Leaves empty when unknown so line 139
-# triggers a full scan — safer than falling back to HEAD, which may produce an
-# empty diff and silently bypass the privacy guard (GH#20225).
-# Priority: remote/HEAD (repo-configured) → remote/main → remote/master.
-# GH#41419: remote/HEAD can outlive a default-branch rename and dangle. Using
-# it fails merge-base and widens a one-commit push to a whole-repository scan,
-# so accept it only when it resolves to a commit. This stays inline rather
-# than calling a helper function so a copied hook tolerates helper skew.
+# Resolve one remote's verified default-branch tracking ref (GH#20177, GH#41419).
+# Priority: refs/remotes/<r>/HEAD (verified commit) → main → master.
+# Stays inline in the hook so copied hooks tolerate helper skew.
+_resolve_remote_default_ref() {
+	local rem="$1"
+	local head_ref="" candidate=""
+	_RESOLVED_REF=""
+	_RESOLVED_DANGLING=""
+	[[ -n "$rem" ]] || return 1
+	head_ref=$(git symbolic-ref "refs/remotes/${rem}/HEAD" 2>/dev/null) || head_ref=""
+	[[ "$head_ref" == "refs/remotes/${rem}/"* ]] || head_ref=""
+	if [[ -n "$head_ref" ]]; then
+		if git rev-parse --verify --quiet "${head_ref}^{commit}" >/dev/null 2>&1; then
+			_RESOLVED_REF="$head_ref"
+			return 0
+		fi
+		_RESOLVED_DANGLING="$head_ref"
+	fi
+	for candidate in "refs/remotes/${rem}/main" "refs/remotes/${rem}/master"; do
+		if git rev-parse --verify --quiet "${candidate}^{commit}" >/dev/null 2>&1; then
+			_RESOLVED_REF="$candidate"
+			return 0
+		fi
+	done
+	return 1
+}
+
+# #aidevops:trust-boundary — GH#43397: collect verified-public default-branch
+# tracking refs. Accept $remote_name only when its fetch repo matches the public
+# push target (GH#34504 split-URL isolation), plus `upstream` and `origin` only
+# when their fetch URL is affirmatively verified public (`privacy_is_target_public`
+# returns 0; private=1 and unknown=2 fail closed). Never trust arbitrary remotes.
 _default_remote_head=""
 _default_remote_dangling=""
+_public_default_refs=()
 if [[ -n "$remote_name" ]]; then
-	_default_remote_head=$(git symbolic-ref "refs/remotes/${remote_name}/HEAD" 2>/dev/null)
-	[[ "$_default_remote_head" == "refs/remotes/${remote_name}/"* ]] || _default_remote_head=""
-	if [[ -n "$_default_remote_head" ]] &&
-		! git rev-parse --verify --quiet "${_default_remote_head}^{commit}" >/dev/null 2>&1; then
-		_default_remote_dangling="$_default_remote_head"
-		_default_remote_head=""
+	_resolve_remote_default_ref "$remote_name" || true
+	_default_remote_head="$_RESOLVED_REF"
+	_default_remote_dangling="$_RESOLVED_DANGLING"
+	if [[ -n "$_default_remote_head" && -n "$_fetch_repo" && "$_fetch_repo" == "$target_repo" ]]; then
+		_public_default_refs+=("$_default_remote_head")
 	fi
-	if [[ -z "$_default_remote_head" ]]; then
-		for _candidate in "refs/remotes/${remote_name}/main" "refs/remotes/${remote_name}/master"; do
-			if git rev-parse --verify --quiet "${_candidate}^{commit}" >/dev/null 2>&1; then
-				_default_remote_head="$_candidate"
-				break
+fi
+for _cand_remote in upstream origin; do
+	[[ "$_cand_remote" == "$remote_name" ]] && continue
+	_cand_url=$(git remote get-url "$_cand_remote" 2>/dev/null) || continue
+	[[ "$_cand_url" =~ github\.com[:/]([^/]+/[^/]+) ]] || continue
+	if privacy_is_target_public "$_cand_url" 2>/dev/null; then
+		if _resolve_remote_default_ref "$_cand_remote"; then
+			_public_default_refs+=("$_RESOLVED_REF")
+		fi
+	fi
+done
+
+# #aidevops:trust-boundary — GH#43397: choose the scan diff base and verified
+# public tip for one pushed ref. New branches diff from the closest verified-
+# public default merge-base (or the empty tree, never zeros, so helper code
+# cannot fall back to an unverified origin). Existing branches narrow from
+# remote_sha to that merge-base only when the pushed tip incorporates newer
+# verified-public default commits (rebase or merge); normal fast-forward pushes
+# retain remote_sha.
+_select_push_diff_base() {
+	local local_sha="$1"
+	local remote_sha="$2"
+	local ref="" mb="" best_mb="" best_ref="" best_count="" count=""
+	_SELECTED_BASE=""
+	_SELECTED_PUBLIC_HEAD=""
+
+	if [[ "${#_public_default_refs[@]}" -gt 0 ]]; then
+		for ref in "${_public_default_refs[@]}"; do
+			mb=$(git merge-base "$local_sha" "$ref" 2>/dev/null) || mb=""
+			[[ -n "$mb" ]] || continue
+			if [[ -z "$best_mb" ]]; then
+				best_mb="$mb"
+				best_ref="$ref"
+				continue
+			fi
+			[[ "$mb" == "$best_mb" ]] && continue
+			if git merge-base --is-ancestor "$best_mb" "$mb" 2>/dev/null; then
+				best_mb="$mb"
+				best_ref="$ref"
+				best_count=""
+			elif ! git merge-base --is-ancestor "$mb" "$best_mb" 2>/dev/null; then
+				[[ -n "$best_count" ]] || best_count=$(git rev-list --count "${best_mb}..${local_sha}" 2>/dev/null || printf '')
+				count=$(git rev-list --count "${mb}..${local_sha}" 2>/dev/null || printf '')
+				if [[ -n "$count" && -n "$best_count" && "$count" -lt "$best_count" ]]; then
+					best_mb="$mb"
+					best_ref="$ref"
+					best_count="$count"
+				fi
 			fi
 		done
 	fi
-fi
+
+	if [[ -n "$best_ref" ]]; then
+		_SELECTED_PUBLIC_HEAD=$(git rev-parse --verify "${best_ref}^{commit}" 2>/dev/null) || _SELECTED_PUBLIC_HEAD=""
+	elif [[ -n "$_default_remote_head" && -n "$_fetch_repo" && "$_fetch_repo" == "$target_repo" ]]; then
+		_SELECTED_PUBLIC_HEAD=$(git rev-parse --verify "${_default_remote_head}^{commit}" 2>/dev/null) || _SELECTED_PUBLIC_HEAD=""
+	fi
+
+	if [[ -z "$remote_sha" || "$remote_sha" =~ ^0+$ ]]; then
+		if [[ -n "$best_mb" ]]; then
+			_SELECTED_BASE="$best_mb"
+		else
+			_SELECTED_BASE=$(git hash-object -t tree /dev/null)
+		fi
+		return 0
+	fi
+
+	if [[ -n "$best_mb" ]] && ! git merge-base --is-ancestor "$best_mb" "$remote_sha" 2>/dev/null; then
+		_SELECTED_BASE="$best_mb"
+	else
+		_SELECTED_BASE="$remote_sha"
+	fi
+	return 0
+}
 
 # A dangling remote/HEAD with no verified fallback leaves a new branch with no
 # scan base. Block with the repair instead of scanning every file (GH#41419).
@@ -155,6 +242,8 @@ if [[ -n "$_default_remote_dangling" ]]; then
 	_dangling_message="${remote_name}/HEAD points at missing ${_default_remote_dangling#refs/remotes/}; run canonical-recovery-helper.sh follow-default --repo <canonical-checkout> --issue <N> --confirm FOLLOW_CANONICAL_DEFAULT"
 	if [[ -n "$_default_remote_head" ]]; then
 		privacy_log WARN "${_dangling_message} (scanning against ${_default_remote_head#refs/remotes/})"
+	elif [[ "${#_public_default_refs[@]}" -gt 0 ]]; then
+		privacy_log WARN "${_dangling_message} (scanning against ${_public_default_refs[0]#refs/remotes/})"
 	else
 		_needs_default_base=0
 		for _ref_entry in "${_all_refs[@]}"; do
@@ -196,11 +285,8 @@ for _ref_entry in "${_all_refs[@]}"; do
 	read -r _lr _ls _rr _rs <<<"$_ref_entry"
 	[[ -z "$_ls" ]] && continue
 	[[ "$_ls" =~ ^0+$ ]] && continue
-	_secret_base="$_rs"
-	if [[ -z "$_secret_base" || "$_secret_base" =~ ^0+$ ]]; then
-		_secret_base=$(git merge-base "$_ls" "$_default_remote_head" 2>/dev/null || printf '')
-		[[ -z "$_secret_base" ]] && _secret_base="0000000000000000000000000000000000000000"
-	fi
+	_select_push_diff_base "$_ls" "$_rs"
+	_secret_base="$_SELECTED_BASE"
 	secret_hits=$(privacy_scan_secret_material_diff "$_secret_base" "$_ls")
 	secret_rc=$?
 	if [[ "$secret_rc" -ne 0 && ("$secret_rc" -ne 1 || -z "$secret_hits") ]]; then
@@ -230,15 +316,9 @@ for _ref_entry in "${_all_refs[@]}"; do
 		continue
 	fi
 
-	_scan_base="$remote_sha"
-	_public_head=""
-	if [[ -n "$_default_remote_head" && -n "$_fetch_repo" && "$_fetch_repo" == "$target_repo" ]]; then
-		_public_head=$(git rev-parse --verify "${_default_remote_head}^{commit}" 2>/dev/null) || _public_head=""
-	fi
-	if [[ -z "$_scan_base" || "$_scan_base" =~ ^0+$ ]]; then
-		_scan_base=$(git merge-base "$local_sha" "$_default_remote_head" 2>/dev/null || echo "")
-		[[ -z "$_scan_base" ]] && _scan_base="$remote_sha"
-	fi
+	_select_push_diff_base "$local_sha" "$remote_sha"
+	_scan_base="$_SELECTED_BASE"
+	_public_head="$_SELECTED_PUBLIC_HEAD"
 	hits_output=$(privacy_scan_public_diff "$_scan_base" "$local_sha" "$entities_file" "$_public_head" "$target_repo")
 	scan_rc=$?
 	if [[ "$scan_rc" -ne 0 && ("$scan_rc" -ne 1 || -z "$hits_output") ]]; then
