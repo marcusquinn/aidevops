@@ -1524,7 +1524,7 @@ t193,setup.sh fails in non-interactive supervisor deploy step,,bugfix|setup,1h,4
 
 - [x] t19674 fix(runtime-env): restore aidevops-owned PATH dirs after the scheduler login profile #bug #framework ref:GH#43436 pr:#43437 completed:2026-12-21
 
-- [ ] t19675 test: keep four shell suites hermetic to the host PATH, Git shim and XDG cache #bug #testing ref:GH#43438
+- [x] t19675 test: keep four shell suites hermetic to the host PATH, Git shim and XDG cache #bug #testing ref:GH#43438 pr:#43440 completed:2026-12-21
 
 - [-] t19676 fix(git-guard): snapshot capture refuses a skipHash index rewritten by Git 2.54 #bug #framework ref:GH#43439 declined:2026-12-21
 
