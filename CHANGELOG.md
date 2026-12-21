@@ -10,6 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.459] - 2026-12-21
+
+### Added
+
+- recognise agy-3p and agy-gemini virtual providers in model-availability-helper (#43431)
+
+### Fixed
+
+- honor repos.json worktree_base_dir in cleanup and restore owner-cgroup reconciliation (#43428)
+- inspect active multi-tenant credentials.sh for AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST (#43429)
+
 ## [3.39.458] - 2026-12-21
 
 ### Fixed
