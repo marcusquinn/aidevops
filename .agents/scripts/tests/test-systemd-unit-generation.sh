@@ -831,10 +831,11 @@ test_scheduler_node_login_prologue() {
 	cron=$(<"${tmpdir}/cron")
 	# shellcheck disable=SC2016
 	[[ "$unit" == *'$$NVM_DIR/nvm.sh'* && "$unit" == *'$$HOME/.nvm'* ]] || rc=1
-	[[ "$unit" == *'nvm use --silent default; fi; command -v node'* ]] || rc=1
-	[[ "$cron" == *'nvm use --silent default; fi; command -v node'* && "$cron" != *$'\n'* ]] || rc=1
+	[[ "$unit" == *'nvm use --silent default; fi; if [[ -n '* && "$unit" == *'export PATH; fi; command -v node'* ]] || rc=1
+	[[ "$cron" == *'nvm use --silent default; fi; if [[ -n '* && "$cron" == *'export PATH; fi; command -v node'* && "$cron" != *$'\n'* ]] || rc=1
 	command=$(_scheduler_login_command 'command -v node')
-	[[ "$command" != *'PATH='* ]] || rc=1
+	# GH#43436: the PATH restore expands $HOME at runtime; no setup-time value is baked.
+	[[ "$command" != *'PATH=/'* && "$command" != *'PATH="/'* && "$command" != *"${HOME}/"* ]] || rc=1
 	# Cron consumes escaped percent signs before /bin/sh consumes quoting.
 	# shellcheck disable=SC2016
 	command='printf "%s" "a single '\''quote $HOME 100%"'
@@ -923,7 +924,7 @@ test_standalone_node_login_prologue() {
 }
 
 test_scheduler_node_default_is_live() {
-	local tmpdir="" command="" result="" version="" rc=0
+	local tmpdir="" command="" result="" version="" home_dir="" lead="" input="" rc=0
 	tmpdir=$(mktemp -d)
 	mkdir -p "${tmpdir}/home/.nvm/first" "${tmpdir}/home/.nvm/second"
 	# Expand fixture variables only when the scheduled shell sources nvm.sh.
@@ -939,13 +940,21 @@ test_scheduler_node_default_is_live() {
 		result=$(HOME="${tmpdir}/home" NVM_DIR="" bash -c "$command")
 		[[ "$result" == "${tmpdir}/home/.nvm/${version}/node" ]] || rc=1
 	done
-	# No nvm means the post-profile PATH is left byte-for-byte unchanged.
+	# GH#43436: without nvm, the aidevops-owned dirs lead once in service order
+	# and the rest of the post-profile PATH keeps its order. Covers a profile
+	# that assigned PATH (Debian, NixOS), one that kept it and prepended a copy
+	# (Ubuntu), scattered duplicates, and an already-restored PATH (idempotent).
+	home_dir="${tmpdir}/home"
+	lead="${home_dir}/.aidevops/agents/scripts:${home_dir}/.aidevops/bin:${home_dir}/.local/bin"
 	# shellcheck disable=SC2016
 	command=$(_scheduler_login_command 'printf "%s" "$PATH"')
-	result=$(NVM_DIR="${tmpdir}/missing" bash -c "$command")
-	[[ "$result" == "$PATH" ]] || rc=1
+	for input in "/usr/bin:/bin" "${home_dir}/.local/bin:${lead}:/usr/bin:/bin" \
+		"/usr/bin:${home_dir}/.aidevops/bin:/bin:${home_dir}/.aidevops/bin" "${lead}:/usr/bin:/bin"; do
+		result=$(HOME="$home_dir" NVM_DIR="${tmpdir}/missing" PATH="$input" "$BASH" -c "$command")
+		[[ "$result" == "${lead}:/usr/bin:/bin" ]] || rc=1
+	done
 	rm -rf "$tmpdir"
-	print_result "scheduler resolves changed nvm default at runtime and preserves PATH without nvm" "$rc"
+	print_result "scheduler resolves changed nvm default at runtime and restores aidevops PATH dirs once" "$rc"
 	return 0
 }
 
