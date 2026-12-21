@@ -66,13 +66,29 @@ Use `--enable` for periodic sync on the normal maintenance tick, `--disable` to
 stop, or `--apply --limit 40` for a bounded one-off batch. Native archive is
 reversible from OpenCode; it does not delete history or move database rows.
 
-Only successful workers with a recorded merge, a later idle than busy timestamp,
+By default only successful workers with a recorded merge, a later idle than busy timestamp,
 no subsequent use and at least two hours of quiet qualify for catch-up.
 `AIDEVOPS_HEADLESS_ARCHIVE_ON_COMPLETE=0` excludes workers. In a new managed
 Tabby TUI, explicitly exiting OpenCode from an idle root starts a two-minute
 grace period. Reopening cancels it. A closed terminal window, lost connection,
 plugin restart or crash alone does not qualify. Receipts expire after a day.
 Live work, pending permissions and forms protect the whole session family.
+
+Preview the broader policy with `aidevops opencode-runtime archive-sync --extended`.
+Use `--apply --extended --limit 40` for one batch or `--enable --extended` to
+include it on maintenance ticks. Preview and apply follow the saved policy.
+`--enable` alone switches back to the standard rules; `--disable` stops both.
+
+After seven quiet days, the extended policy includes failed workers and
+successful single-prompt tasks in removed workspaces with ended lifecycle
+records, untitled empty roots in removed workspaces, and successful Tabby
+conversations in removed worktrees. Other interactive conversations need
+30 quiet days and evidence of viewing or a V2 Tabby recovery marker. Activity
+includes viewing, message edits and recovery updates, not just creation time.
+The extra rules skip client presence, unfinished turns, children, forks, pending
+inbox items, provider resume links, shared sessions and previous archive receipts.
+They require trusted local history, ledger, lifecycle and client evidence.
+Only the managed service writes archives; SQLite is read-only for selection.
 
 ## Desktop 1: one remaining manual connection step
 
