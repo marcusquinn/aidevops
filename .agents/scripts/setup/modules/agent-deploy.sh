@@ -1573,6 +1573,17 @@ _deploy_stable_opencode_v2_plugin() {
 	else
 		pkg_json=$'{\n  "type": "module",\n  "main": "./index.mjs",\n  "exports": "./index.mjs"\n}\n'
 	fi
+	# Desktop requires a real folder inside the stable package. Publish its
+	# descriptor last; enabling the GUI remains a separate, hash-bound approval.
+	local gui="$plugin_src_real/v2-plugin/gui" asset=""
+	if [[ -f "$gui/plugin.toml" ]]; then
+		[[ ! -L "$dest_dir/gui" ]] || return 1
+		mkdir -p "$dest_dir/gui" || return 1
+		for asset in "$gui"/*.js "$gui/plugin.toml"; do
+			[[ -f "$asset" && ! -L "$asset" ]] || return 1
+			_write_stable_plugin_file_atomic "$dest_dir/gui/${asset##*/}" "$(<"$asset")"$'\n' || return 1
+		done
+	fi
 	_write_stable_plugin_file_atomic "$dest_dir/package.json" "$pkg_json" || return 1
 
 	index_js=$(printf '%s\n' \
