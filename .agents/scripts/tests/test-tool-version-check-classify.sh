@@ -236,4 +236,40 @@ summary_output=$(_output_summary_and_updates)
 [[ "$summary_output" == *'Nix-managed tools were skipped'* ]]
 [[ "$summary_output" != *'All installed tools are up to date!'* ]]
 printf 'PASS: Nix ownership skips registry lookups and automatic update queues\n'
+
+# Shim-aware native resolution: an aidevops shim ahead of a native binary must
+# be skipped (the shim dir holds platform-detect.sh), and Nix ownership is
+# judged on the native binary.
+(
+	unset -f command readlink
+	repo_scripts="${TOOL_VERSION_CHECK%/*}"
+	shim_dir="$SANDBOX/shim-bundle"
+	native_dir="$SANDBOX/native-bin"
+	plain_dir="$SANDBOX/plain-bin"
+	mkdir -p "$shim_dir" "$native_dir" "$plain_dir"
+	cp "$repo_scripts/platform-detect.sh" "$shim_dir/platform-detect.sh"
+	cp "$repo_scripts/gh" "$shim_dir/gh"
+	printf '#!/bin/sh\nexit 0\n' >"$native_dir/gh"
+	printf '#!/bin/sh\nexit 0\n' >"$plain_dir/plainrg"
+	chmod +x "$shim_dir/gh" "$native_dir/gh" "$plain_dir/plainrg"
+	# shellcheck source=/dev/null
+	AIDEVOPS_PLATFORM_LIBRARY_ONLY=1 source "$repo_scripts/platform-detect.sh"
+	PATH="$shim_dir:$native_dir:$plain_dir:$PATH"
+	got=$(aidevops_host_fact_resolve_native gh)
+	[[ "$got" == "$(readlink -f "$native_dir/gh")" ]] || { printf 'FAIL: native gh not resolved past shim: %s\n' "$got" >&2; exit 1; }
+	got=$(aidevops_host_fact_resolve_native plainrg)
+	[[ "$got" == "$(readlink -f "$plain_dir/plainrg")" ]] || { printf 'FAIL: shim-free command changed: %s\n' "$got" >&2; exit 1; }
+	if aidevops_host_fact_is_nix_managed gh; then
+		printf 'FAIL: non-Nix native gh classified as Nix-managed\n' >&2
+		exit 1
+	fi
+	# Native gh symlinked into a fake /nix/store-like target is not testable
+	# without root; a shim-only PATH must not report Nix ownership.
+	PATH="$shim_dir:/usr/bin:/bin"
+	if aidevops_host_fact_is_nix_managed gh; then
+		printf 'FAIL: shim-only gh classified as Nix-managed\n' >&2
+		exit 1
+	fi
+) || exit 1
+printf 'PASS: native resolver skips aidevops shims\n'
 exit 0
