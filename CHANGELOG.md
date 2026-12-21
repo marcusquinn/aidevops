@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.463] - 2026-12-21
+
+### Fixed
+
+- reclaim sealed restore-proof slots whose dead owner row was pruned (#43486)
+- reconcile admissions below vanished headless auth scratch dirs (GH#43480) (#43484)
+
 ## [3.39.462] - 2026-12-21
 
 ### Changed
