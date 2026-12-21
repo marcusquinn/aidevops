@@ -25,11 +25,13 @@ from _pacing_io import (
     DEFAULT_PACING_CONFIG,
     WEEK_HOURS,
     extract_provider,
-    filter_candidates_by_allowlist,
     finite_float,
     load_pacing_config,
-    load_pacing_provider_policy,
     load_tier_candidates,
+)
+from _pacing_policy import (
+    filter_candidates_by_allowlist,
+    load_pacing_provider_policy,
 )
 from _pacing_quotas import provider_quota_snapshot
 
