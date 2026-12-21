@@ -262,7 +262,7 @@ _invoke_opencode_export_isolation() {
 		export OPENCODE_DISABLE_CLAUDE_CODE_SKILLS=1
 		# #aidevops:trust-boundary: scope V2 route-policy allowlist to public triage only
 		# (never widens --private-workload, worker, pulse, or model-replay runs).
-		if [[ "$private_workload" -ne 1 && -n "${AIDEVOPS_TRIAGE_PROVIDER_ALLOWLIST:-}" ]]; then
+		if [[ "$runtime_role" == "${HEADLESS_ROLE_TRIAGE:-triage}" && "$private_workload" -ne 1 && -n "${AIDEVOPS_TRIAGE_PROVIDER_ALLOWLIST:-}" ]]; then
 			export AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST="$AIDEVOPS_TRIAGE_PROVIDER_ALLOWLIST"
 		fi
 		mkdir -p "$isolated_home_dir" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$XDG_STATE_HOME"

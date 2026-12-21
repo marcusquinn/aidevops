@@ -71,6 +71,24 @@ _headless_v2_readiness_output_is_helper_error() {
 	return 1
 }
 
+# Resolve the effective provider allowlist for V2 readiness checks.
+# #aidevops:trust-boundary: applies AIDEVOPS_TRIAGE_PROVIDER_ALLOWLIST ONLY for
+# public triage (role=triage without --private-workload); never widens
+# --private-workload, worker, pulse, or model-replay runs.
+_headless_v2_effective_provider_allowlist() {
+	# shellcheck disable=SC2154 # Caller-scoped role/private_workload locals when invoked inside run/invoke.
+	local active_role="${1:-${runtime_role:-${_invoke_role:-${role:-}}}}"
+	# shellcheck disable=SC2154
+	if [[ -n "${AIDEVOPS_TRIAGE_PROVIDER_ALLOWLIST:-}" && "$active_role" == "${HEADLESS_ROLE_TRIAGE:-triage}" ]] &&
+		! { declare -F _headless_private_workload_enabled >/dev/null 2>&1 && _headless_private_workload_enabled; } &&
+		[[ "${AIDEVOPS_PRIVATE_WORKLOAD:-0}" != "1" && "${private_workload:-0}" != "1" ]]; then
+		printf '%s' "$AIDEVOPS_TRIAGE_PROVIDER_ALLOWLIST"
+		return 0
+	fi
+	printf '%s' "${AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST:-}"
+	return 0
+}
+
 # Check whether isolated OpenCode V2 has usable auth using the shared
 # opencode-runtime-profile.py v2-readiness --headless helper (GH#42406,
 # GH#42428, GH#42535, GH#42556).
@@ -85,8 +103,16 @@ _headless_v2_readiness_check() {
 	if ! helper=$(_headless_opencode_profile_helper_path) || ! command -v python3 >/dev/null 2>&1; then
 		return 0
 	fi
+	local effective_allowlist=""
+	effective_allowlist=$(_headless_v2_effective_provider_allowlist "${1:-}")
 	local readiness_out="" readiness_rc=0
-	if readiness_out=$(python3 "$helper" v2-readiness --headless 2>&1); then
+	if [[ -n "$effective_allowlist" ]]; then
+		if readiness_out=$(AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST="$effective_allowlist" python3 "$helper" v2-readiness --headless 2>&1); then
+			return 0
+		else
+			readiness_rc=$?
+		fi
+	elif readiness_out=$(python3 "$helper" v2-readiness --headless 2>&1); then
 		return 0
 	else
 		readiness_rc=$?
@@ -124,8 +150,10 @@ _headless_resolve_effective_opencode_profile() {
 		_HEADLESS_EFFECTIVE_OPENCODE_PROFILE_KEY=""
 		return 0
 	fi
+	local effective_allowlist=""
+	effective_allowlist=$(_headless_v2_effective_provider_allowlist)
 	local cache_key=""
-	cache_key="${HOME:-}|${XDG_CONFIG_HOME:-}|${XDG_DATA_HOME:-}|${AIDEVOPS_AGENTS_DIR:-}|${AIDEVOPS_OPENCODE_PROFILE_HELPER:-}|${AIDEVOPS_OPENCODE_V2_ROOT:-}|${AIDEVOPS_OPENCODE_V2_CONFIG:-}|${AIDEVOPS_OPENCODE_V2_CONFIG_HOME:-}|${AIDEVOPS_OPENCODE_V2_CONFIG_DIR:-}|${AIDEVOPS_OPENCODE_V2_DATA_HOME:-}|${AIDEVOPS_OPENCODE_V2_STATE_HOME:-}|${AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE:-}|${ANTHROPIC_API_KEY:+1}|${OPENAI_API_KEY:+1}|${OPENROUTER_API_KEY:+1}|${GEMINI_API_KEY:+1}|${GOOGLE_GENERATIVE_AI_API_KEY:+1}|${XAI_API_KEY:+1}|${DEEPSEEK_API_KEY:+1}"
+	cache_key="${HOME:-}|${XDG_CONFIG_HOME:-}|${XDG_DATA_HOME:-}|${AIDEVOPS_AGENTS_DIR:-}|${AIDEVOPS_OPENCODE_PROFILE_HELPER:-}|${AIDEVOPS_OPENCODE_V2_ROOT:-}|${AIDEVOPS_OPENCODE_V2_CONFIG:-}|${AIDEVOPS_OPENCODE_V2_CONFIG_HOME:-}|${AIDEVOPS_OPENCODE_V2_CONFIG_DIR:-}|${AIDEVOPS_OPENCODE_V2_DATA_HOME:-}|${AIDEVOPS_OPENCODE_V2_STATE_HOME:-}|${AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE:-}|${AIDEVOPS_PROVIDER_ALLOWLIST:-}|${AIDEVOPS_MODEL_ALLOWLIST:-}|${effective_allowlist}|${ANTHROPIC_API_KEY:+1}|${OPENAI_API_KEY:+1}|${OPENROUTER_API_KEY:+1}|${GEMINI_API_KEY:+1}|${GOOGLE_GENERATIVE_AI_API_KEY:+1}|${XAI_API_KEY:+1}|${DEEPSEEK_API_KEY:+1}"
 	if [[ -n "$_HEADLESS_EFFECTIVE_OPENCODE_PROFILE" && "$_HEADLESS_EFFECTIVE_OPENCODE_PROFILE_KEY" == "$cache_key" ]]; then
 		return 0
 	fi

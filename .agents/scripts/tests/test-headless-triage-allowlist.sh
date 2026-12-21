@@ -199,6 +199,26 @@ iso_private=$(
 assert_eq "anthropic" "$iso_private" \
 	"private-workload isolation preserves AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST"
 
+iso_replay=$(
+	export SCRIPT_DIR="$REPO_SCRIPTS_DIR"
+	# shellcheck source=../headless-runtime-helper.sh
+	# shellcheck disable=SC1091
+	source "$HELPER" help >/dev/null
+	isolated_data_dir="${TEST_TMP}/iso-replay"
+	mkdir -p "$isolated_data_dir"
+	public_triage=1
+	private_workload=0
+	runtime_role="model-replay"
+	_headless_run_is_ephemeral() { return 0; }
+	_sync_worker_db_migration_metadata() { return 0; }
+	export AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST="openai"
+	export AIDEVOPS_TRIAGE_PROVIDER_ALLOWLIST="opencode-go"
+	_invoke_opencode_export_isolation >/dev/null 2>&1
+	printf '%s' "$AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST"
+)
+assert_eq "openai" "$iso_replay" \
+	"model-replay isolation keeps AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST (not triage override)"
+
 # 7. pulse-ancillary-dispatch _triage_resolve_model_and_tier passes triage allowlist
 MOCK_AVAIL="${TEST_TMP}/mock-avail.sh"
 cat >"$MOCK_AVAIL" <<'EOF'
@@ -225,6 +245,77 @@ triage_res=$(
 )
 assert_eq "thinking|opencode-go/deepseek-v4-pro" "$triage_res" \
 	"_triage_resolve_model_and_tier forwards AIDEVOPS_TRIAGE_PROVIDER_ALLOWLIST"
+
+# 8. Public triage sandbox passthrough carries AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST to V2
+triage_passthrough=$(
+	export SCRIPT_DIR="$REPO_SCRIPTS_DIR"
+	# shellcheck source=../headless-runtime-helper.sh
+	# shellcheck disable=SC1091
+	source "$HELPER" help >/dev/null
+	AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST="opencode-go" \
+		build_sandbox_passthrough_csv "opencode-go" "triage" 1
+)
+if [[ ",${triage_passthrough}," == *",AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST,"* ]]; then
+	pass "public triage sandbox passthrough carries AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST"
+else
+	fail "public triage sandbox passthrough carries AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST" "$triage_passthrough"
+fi
+
+private_passthrough=$(
+	export SCRIPT_DIR="$REPO_SCRIPTS_DIR"
+	# shellcheck source=../headless-runtime-helper.sh
+	# shellcheck disable=SC1091
+	source "$HELPER" help >/dev/null
+	AIDEVOPS_PRIVATE_WORKLOAD=1 \
+		AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST="opencode-go" \
+		build_sandbox_passthrough_csv "opencode-go" "triage" 1
+)
+if [[ ",${private_passthrough}," != *",AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST,"* ]]; then
+	pass "private-workload sandbox passthrough remains strictly scoped"
+else
+	fail "private-workload sandbox passthrough remains strictly scoped" "$private_passthrough"
+fi
+
+# 9. V2 readiness evaluates AIDEVOPS_TRIAGE_PROVIDER_ALLOWLIST for public triage only
+V2_ROOT="${TEST_TMP}/v2-root"
+mkdir -p "${V2_ROOT}/data/opencode" "${V2_ROOT}/config/opencode" "${V2_ROOT}/auth"
+cat >"${V2_ROOT}/data/opencode/auth.json" <<'JSON'
+{
+  "opencode-go": {"type": "api", "key": "test-go-key"}
+}
+JSON
+printf '{}\n' >"${V2_ROOT}/config/opencode/opencode.json"
+printf '{}\n' >"${V2_ROOT}/auth/oauth-pool.json"
+
+v2_ready_summary=$(
+	export SCRIPT_DIR="$REPO_SCRIPTS_DIR"
+	export AIDEVOPS_OPENCODE_V2_ROOT="$V2_ROOT"
+	export AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE="${V2_ROOT}/auth/oauth-pool.json"
+	export AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST="anthropic"
+	export AIDEVOPS_TRIAGE_PROVIDER_ALLOWLIST="opencode-go"
+	unset AIDEVOPS_OPENCODE_PROFILE ANTHROPIC_API_KEY OPENAI_API_KEY OPENROUTER_API_KEY GEMINI_API_KEY GOOGLE_GENERATIVE_AI_API_KEY XAI_API_KEY DEEPSEEK_API_KEY
+	# shellcheck source=../headless-runtime-helper.sh
+	# shellcheck disable=SC1091
+	source "$HELPER" help >/dev/null
+
+	runtime_role="triage" private_workload=0
+	rc_triage=0; _headless_v2_readiness_check || rc_triage=$?
+	prof_triage=$(_headless_effective_opencode_profile 2>/dev/null)
+
+	runtime_role="worker" private_workload=0
+	rc_worker=0; _headless_v2_readiness_check || rc_worker=$?
+	prof_worker=$(_headless_effective_opencode_profile 2>/dev/null)
+
+	runtime_role="model-replay" private_workload=0
+	rc_replay=0; _headless_v2_readiness_check || rc_replay=$?
+
+	runtime_role="triage" private_workload=1
+	rc_priv=0; _headless_v2_readiness_check || rc_priv=$?
+
+	printf '%s|%s|%s|%s|%s|%s' "$rc_triage" "$prof_triage" "$rc_worker" "$prof_worker" "$rc_replay" "$rc_priv"
+)
+assert_eq "0|v2|1|v1|1|1" "$v2_ready_summary" \
+	"V2 readiness uses AIDEVOPS_TRIAGE_PROVIDER_ALLOWLIST for public triage only"
 
 printf '\nTests: %d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [[ "$FAIL_COUNT" -eq 0 ]]
