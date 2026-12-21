@@ -251,7 +251,7 @@ pass closes it unattended with the `reclaim-unowned` authorization
 ([CLEANUP.md](CLEANUP.md#registry-driven-cleanup-pass)) when all hold:
 
 1. The path is a direct child of the managed worktree base
-   (`AIDEVOPS_WORKTREE_BASE_DIR` or its default, as `absence.py` resolves it).
+   (`AIDEVOPS_WORKTREE_BASE_DIR`, `repos.json` `worktree_base_dir`, or the default, as `absence.py` resolves it).
 2. Admission is open, with no binding, run or `created-worktree` receipt, so
    interactive worktrees never qualify.
 3. Its `open-admission` event is older than `NEVER_BOUND_GRACE_SECONDS` (6 h).

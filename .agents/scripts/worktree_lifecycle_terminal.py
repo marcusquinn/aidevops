@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import sys
 
+from canonical_write_worktree_base import worktree_base_dir_from_environment
 import worktree_lifetime_archive as archive
 from worktree_recovery_restore_slots import lifecycle_state_dir
 
@@ -17,11 +18,15 @@ SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS.parent / "worker-lifecycle"))
 
 
+def _worktree_base():
+    return Path(worktree_base_dir_from_environment()).expanduser().resolve(strict=False)
+
+
 def reserve_present(limit):
     """Rotate over actual worktrees, not thousands of historical receipts."""
     if os.environ.get("AIDEVOPS_LIFECYCLE_DISABLED") == "1":
         return []
-    base = Path(os.environ.get("AIDEVOPS_WORKTREE_BASE_DIR") or Path.home() / "Git/_worktrees")
+    base = _worktree_base()
     try:
         paths = [str(path) for path in base.iterdir() if not path.name.startswith(".")]
     except OSError:
@@ -98,14 +103,14 @@ def retire(managed, path):
     from worker_lifecycle.storage import LifecycleRegistry
     from worker_lifecycle.unowned_evidence import authorize_closed_task
 
-    base = Path(os.environ.get("AIDEVOPS_WORKTREE_BASE_DIR") or Path.home() / "Git/_worktrees")
+    base = _worktree_base()
     archive.require(path.parent == base.resolve(strict=True) and path == path.resolve(strict=True),
                     "outside managed worktree base")
     record, sealed = observe(managed, path)
     task = record["task"]
     issue = task["issue"]
     archive.require(isinstance(issue, str) and re.fullmatch(r"[1-9][0-9]{0,9}", issue), "invalid task")
-    config = Path.home() / ".config/aidevops/repos.json"
+    config = Path(os.environ.get("AIDEVOPS_REPOS_JSON") or Path.home() / ".config/aidevops/repos.json").expanduser()
     root = Path(os.environ.get("AIDEVOPS_WORKTREE_ARCHIVE_ROOT") or Path.home() / ".aidevops/recovery/archives")
     scope = CleanupScope(repositories(config), root, config)
     common = _git("-C", str(path), "rev-parse", "--path-format=absolute", "--git-common-dir")

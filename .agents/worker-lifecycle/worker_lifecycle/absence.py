@@ -18,6 +18,7 @@ from .restore_proof_evidence import proof_removal
 from .retirement import _event, _event_id, _lock
 from .runtime import adapter_for, require_ready
 from .storage import LifecycleRegistry, StoreConflict
+from .worktree_base import configured_worktree_base
 
 
 def _absent(path: Path) -> bool:
@@ -74,11 +75,10 @@ class RetiredParents:
 
 def retired_parents(
     archive_root: Path, repositories: dict[str, tuple[str, str]] | None = None,
+    config: Path | None = None,
 ) -> RetiredParents:
     """Anchors for the cleanup pass: archive transactions and the worktree base."""
-    configured = os.environ.get("AIDEVOPS_WORKTREE_BASE_DIR") or str(
-        Path.home() / "Git" / "_worktrees")
-    base = Path(os.path.realpath(Path(configured).expanduser()))
+    base = Path(os.path.realpath(configured_worktree_base(config)))
     anchors = (archive_root / ".producer-transactions", base)
     canonical = frozenset(Path(common).parent for common in (repositories or {}))
     return RetiredParents(anchors, base, canonical, runtime_directory())

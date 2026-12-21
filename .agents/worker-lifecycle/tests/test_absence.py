@@ -210,6 +210,21 @@ class AbsenceContract(unittest.TestCase):
         self.assertEqual(report["results"][0]["outcome"], "parent-retired")
         self.assertFalse(self.reserved())
 
+    def test_repos_json_worktree_base_dir_anchors_absence_and_never_bound(self):
+        import json
+        ssd_base = self.root / "ssd-worktrees"
+        ssd_base.mkdir(parents=True)
+        config = self.cleanup_config()
+        data = json.loads(config.read_text(encoding="utf-8"))
+        data["worktree_base_dir"] = str(ssd_base)
+        config.write_text(json.dumps(data), encoding="utf-8")
+        os.chmod(config, 0o600)
+        self.retired_parent(ssd_base)
+        report = cleanup_pass(self.store, config, self.output)
+        self.assertEqual(report["results"][0]["outcome"], "parent-retired")
+        self.assertFalse(self.reserved())
+        self.assertEqual(absence.retired_parents(self.output, None, config).base, ssd_base)
+
     def scratch(self):
         anchor = self.root / ".aidevops" / ".agent-workspace" / "tmp"
         anchor.mkdir(mode=0o700, parents=True)

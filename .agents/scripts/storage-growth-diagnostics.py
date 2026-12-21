@@ -36,6 +36,7 @@ GIB = 1024**3
 MIN_DROP = int(os.environ.get("AIDEVOPS_GROWTH_MIN_DROP_BYTES", 2 * GIB))
 MIN_RATE = int(os.environ.get("AIDEVOPS_GROWTH_MIN_RATE_BYTES_H", GIB // 2))
 HISTORY_NAME = "storage-growth-history.json"
+HIGH_USAGE_PERCENT = 90
 
 
 def volume(path):
@@ -157,22 +158,59 @@ def fmt(n):
     return "%.1f GiB" % (n / GIB)
 
 
+def usage_warning(ident, free, total):
+    """Return an advisory warning line when a volume exceeds HIGH_USAGE_PERCENT used."""
+    if total <= 0:
+        return None
+    used_pct = (total - free) * 100.0 / total
+    if used_pct <= HIGH_USAGE_PERCENT:
+        return None
+    return "    - WARNING: volume %s is %.0f%% full (>%d%% threshold; %s usable free of %s)" % (
+        ident, used_pct, HIGH_USAGE_PERCENT, fmt(free), fmt(total))
+
+
+def extra_volume_lines(bases_arg, seen):
+    """Report usable free space and >90% warnings for distinct additional worktree volumes."""
+    lines = []
+    for base in (b for b in (bases_arg or "").split(os.pathsep) if b):
+        try:
+            ident, free, total = volume(base)
+        except OSError:
+            continue
+        if ident in seen:
+            continue
+        seen.add(ident)
+        lines.append("    - volume %s usable free: %s of %s" % (ident, fmt(free), fmt(total)))
+        warn = usage_warning(ident, free, total)
+        if warn:
+            lines.append(warn)
+    return lines
+
+
 def free_lines(args, now):
+    seen = set()
     try:
         ident, free, total = volume(args.path)
     except OSError as err:
-        return None, ["    - free space: unknown (%s)" % err.__class__.__name__]
+        lines = ["    - free space: unknown (%s)" % err.__class__.__name__]
+        lines += extra_volume_lines(getattr(args, "bases", ""), seen)
+        return None, lines
+    seen.add(ident)
     data, problem = load(os.path.join(args.history_dir, HISTORY_NAME))
     entry = data["volumes"].get(ident)
     rows = clean(entry.get("obs", []), now) if isinstance(entry, dict) else []
     lines = ["    - volume %s usable free: %s of %s" % (ident, fmt(free), fmt(total))]
+    warn = usage_warning(ident, free, total)
+    if warn:
+        lines.append(warn)
     if not rows:
         lines.append("    - trend: unknown (%s; history is written only by the scheduled worktree cleanup)"
                      % (problem or "no samples for this volume"))
-        return ident, lines
-    state, detail = analyse(rows, now)
-    span = (rows[-1][0] - rows[0][0]) / 3600.0
-    lines.append("    - trend: %s; %d samples over %.1fh, %s" % (state, len(rows), span, detail))
+    else:
+        state, detail = analyse(rows, now)
+        span = (rows[-1][0] - rows[0][0]) / 3600.0
+        lines.append("    - trend: %s; %d samples over %.1fh, %s" % (state, len(rows), span, detail))
+    lines += extra_volume_lines(getattr(args, "bases", ""), seen)
     return ident, lines
 
 

@@ -200,6 +200,60 @@ else
 	fail "growth report wrote history"
 fi
 
+# GH#43415: per-distinct-volume free space + >90% warning, trash reaper base
+# resolution from repos.json, and artefact reclaim honoring repos.json base.
+multi_vol_out=$(python3 -B - "$GROWTH" "$NEW_BASE" "$LEGACY" "$growth_hist" <<'PY'
+import importlib.util, sys, types
+from unittest.mock import patch
+spec = importlib.util.spec_from_file_location("g", sys.argv[1])
+g = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(g)
+primary, secondary, hist = sys.argv[2], sys.argv[3], sys.argv[4]
+def fake_volume(p):
+    if p == primary:
+        return ("volprimary01", 5 * g.GIB, 100 * g.GIB)  # 95% full
+    return ("volsecond02", 50 * g.GIB, 100 * g.GIB)  # 50% full
+args = types.SimpleNamespace(path=primary, history_dir=hist, bases=primary + ":" + secondary)
+with patch.object(g, "volume", side_effect=fake_volume):
+    _, lines = g.free_lines(args, 1_700_000_000)
+print("\n".join(lines))
+PY
+) || multi_vol_out="error"
+if [[ "$multi_vol_out" == *"volume volprimary01 usable free: 5.0 GiB of 100.0 GiB"* &&
+	"$multi_vol_out" == *"WARNING: volume volprimary01 is 95% full (>90% threshold"* &&
+	"$multi_vol_out" == *"volume volsecond02 usable free: 50.0 GiB of 100.0 GiB"* &&
+	"$multi_vol_out" != *"WARNING: volume volsecond02"* ]]; then
+	pass "growth report shows distinct worktree volumes and warns above 90% used"
+else
+	fail "multi-volume free/warning output unexpected: $multi_vol_out"
+fi
+
+reaper_bases=$(bash -c '
+	source "$1/worktree-paths.sh"
+	source "$1/pulse-cleanup-worktree-removal.sh"
+	_cleanup_trash_reaper_bases
+' _ "$SCRIPT_DIR" 2>&1) || reaper_bases="error"
+if [[ "$reaper_bases" == *"${NEW_BASE}"* && "$reaper_bases" == *"${LEGACY}"* ]]; then
+	pass "trash reaper resolves configured repos.json base and legacy base"
+else
+	fail "trash reaper bases missing repos.json or legacy base: $reaper_bases"
+fi
+
+artefact_base=$(bash -c '
+	python3 - "$1/worktree-artefact-reclaim.sh" <<'\''PY'\''
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1]).resolve().parent))
+from canonical_write_worktree_base import worktree_base_dir_from_environment
+print(Path(worktree_base_dir_from_environment()).expanduser())
+PY
+' _ "$SCRIPT_DIR" 2>&1) || artefact_base="error"
+if [[ "$artefact_base" == "$NEW_BASE" ]]; then
+	pass "artefact reclaim Python base resolver honors repos.json worktree_base_dir"
+else
+	fail "artefact reclaim base unexpected: $artefact_base (expected $NEW_BASE)"
+fi
+
 if [[ "$FAILURES" -eq 0 ]]; then
 	printf 'All storage legacy-base checks passed\n'
 	exit 0

@@ -125,28 +125,39 @@ _cleanup_launch_trash_reaper_unit() {
 # AIDEVOPS_WORKTREE_TRASH_GRACE_SECONDS) stay restorable by one rename. The value
 # is passed as a flag because the systemd unit does not inherit the environment.
 # Args: $1 = python3 path
-_cleanup_launch_trash_reaper() {
-	local python="$1"
-	local reaper="${_PULSE_CLEANUP_SCRIPT_DIR}/../worker-lifecycle/worktree-trash-reap.py"
-	local base="${AIDEVOPS_WORKTREE_BASE_DIR:-${HOME:+${HOME}/Git/_worktrees}}"
-	local trash="${base}/.reclaim-trash"
-	local grace="${AIDEVOPS_WORKTREE_TRASH_GRACE_SECONDS:-172800}"
-	local first="" reaper_pid=""
-	local pressure_grace="${AIDEVOPS_WORKTREE_TRASH_PRESSURE_GRACE_SECONDS:-10800}"
-	local capacity_lib="${_PULSE_CLEANUP_SCRIPT_DIR}/disk-capacity-lib.sh"
-	[[ "$grace" =~ ^[0-9]{1,9}$ ]] || grace=172800
-	[[ "$pressure_grace" =~ ^[0-9]{1,9}$ ]] || pressure_grace=10800
-	# GH#43165: shorter floor while dispatch admission is blocked (default 30 min).
-	local critical_floor="${AIDEVOPS_WORKTREE_TRASH_CRITICAL_FLOOR_SECONDS:-1800}"
-	[[ "$critical_floor" =~ ^[0-9]{1,9}$ ]] || critical_floor=1800
-	# GH#42975: under capacity pressure the reaper reclaims grace-held entries
-	# oldest first (down to the pressure floor) until headroom returns. Passed as
-	# flags because the systemd unit does not inherit the environment.
-	_CLEANUP_TRASH_PROBE_ARGS=()
-	if [[ "${AIDEVOPS_RECLAIM_IDLE_MODE:-auto}" != normal && -f "$capacity_lib" ]]; then
-		_CLEANUP_TRASH_PROBE_ARGS=(--pressure-probe-lib "$capacity_lib" --pressure-grace-seconds "$pressure_grace" \
-			--pressure-critical-floor-seconds "$critical_floor")
+_cleanup_trash_reaper_bases() {
+	local candidate="" physical="" seen=$'\n'
+	local -a raw_bases=()
+	if declare -F aidevops_worktree_base_dirs >/dev/null 2>&1; then
+		while IFS= read -r candidate; do
+			[[ -n "$candidate" ]] && raw_bases+=("$candidate")
+		done < <(aidevops_worktree_base_dirs)
+	elif declare -F aidevops_worktree_base_dir_configured >/dev/null 2>&1; then
+		candidate=$(aidevops_worktree_base_dir_configured) || candidate=""
+		[[ -n "$candidate" ]] && raw_bases+=("$candidate")
+	else
+		candidate="${AIDEVOPS_WORKTREE_BASE_DIR:-${AIDEVOPS_WORKTREES_DIR:-${HOME:+${HOME}/Git/_worktrees}}}"
+		[[ -n "$candidate" ]] && raw_bases+=("$candidate")
 	fi
+	for candidate in ${raw_bases[@]+"${raw_bases[@]}"}; do
+		[[ -d "$candidate" ]] || continue
+		physical=$(cd -P -- "$candidate" 2>/dev/null && pwd -P) || continue
+		case "$seen" in
+		*$'\n'"${physical}"$'\n'*) continue ;;
+		esac
+		seen="${seen}${physical}"$'\n'
+		printf '%s\n' "$physical"
+	done
+	return 0
+}
+
+_cleanup_launch_trash_reaper_for_base() {
+	local python="$1"
+	local reaper="$2"
+	local base="$3"
+	local grace="$4"
+	local trash="${base}/.reclaim-trash"
+	local first="" reaper_pid=""
 	[[ -n "$base" && -d "$trash" && ! -L "$trash" && -f "$reaper" ]] || return 0
 	first=$(find "$trash" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null) || return 0
 	[[ -n "$first" ]] || return 0
@@ -172,6 +183,34 @@ _cleanup_launch_trash_reaper() {
 	return 0
 }
 
+_cleanup_launch_trash_reaper() {
+	local python="$1"
+	local reaper="${_PULSE_CLEANUP_SCRIPT_DIR}/../worker-lifecycle/worktree-trash-reap.py"
+	local base=""
+	local grace="${AIDEVOPS_WORKTREE_TRASH_GRACE_SECONDS:-172800}"
+	local pressure_grace="${AIDEVOPS_WORKTREE_TRASH_PRESSURE_GRACE_SECONDS:-10800}"
+	local capacity_lib="${_PULSE_CLEANUP_SCRIPT_DIR}/disk-capacity-lib.sh"
+	[[ -f "$reaper" ]] || return 0
+	[[ "$grace" =~ ^[0-9]{1,9}$ ]] || grace=172800
+	[[ "$pressure_grace" =~ ^[0-9]{1,9}$ ]] || pressure_grace=10800
+	# GH#43165: shorter floor while dispatch admission is blocked (default 30 min).
+	local critical_floor="${AIDEVOPS_WORKTREE_TRASH_CRITICAL_FLOOR_SECONDS:-1800}"
+	[[ "$critical_floor" =~ ^[0-9]{1,9}$ ]] || critical_floor=1800
+	# GH#42975: under capacity pressure the reaper reclaims grace-held entries
+	# oldest first (down to the pressure floor) until headroom returns. Passed as
+	# flags because the systemd unit does not inherit the environment.
+	_CLEANUP_TRASH_PROBE_ARGS=()
+	if [[ "${AIDEVOPS_RECLAIM_IDLE_MODE:-auto}" != normal && -f "$capacity_lib" ]]; then
+		_CLEANUP_TRASH_PROBE_ARGS=(--pressure-probe-lib "$capacity_lib" --pressure-grace-seconds "$pressure_grace" \
+			--pressure-critical-floor-seconds "$critical_floor")
+	fi
+	while IFS= read -r base; do
+		[[ -n "$base" ]] || continue
+		_cleanup_launch_trash_reaper_for_base "$python" "$reaper" "$base" "$grace"
+	done < <(_cleanup_trash_reaper_bases)
+	return 0
+}
+
 # The lifecycle registry pass: the single cleanup authority for enrolled
 # generations (GH#41956, GH#42621). Only this pass may acknowledge completion
 # of the scheduled run.
@@ -182,7 +221,7 @@ _cleanup_registry_worktrees() {
 	local result="" retired="" failed="" archive_failed="" held="" reconciled="" quarantined=0
 	local needs_attention=0 attention_reasons="" never_bound=0 examined=0 queued=0 deferred=0
 	if ! result=$("$python" -E -s -B "${_PULSE_CLEANUP_SCRIPT_DIR}/../worker-lifecycle/worker-registry.py" \
-		--state-dir "$state_dir" cleanup --repos-config "${HOME}/.config/aidevops/repos.json" \
+		--state-dir "$state_dir" cleanup --repos-config "${AIDEVOPS_REPOS_JSON:-${HOME}/.config/aidevops/repos.json}" \
 		--output-root "${AIDEVOPS_WORKTREE_ARCHIVE_ROOT:-${HOME}/.aidevops/recovery/archives}" \
 		--budget-seconds "$budget" 2>>"$LOGFILE"); then
 		printf '[pulse-wrapper] Lifecycle registry cleanup unavailable; no fallback pass\n' >>"$LOGFILE"
