@@ -1536,6 +1536,28 @@ _migrate_opencode_v2_config_to_stable_plugin() {
 	return 0
 }
 
+# Desktop requires real files inside the package. Publish the descriptor last;
+# enabling the GUI remains a separate, hash-bound approval.
+_deploy_stable_opencode_gui() {
+	local gui="$1"
+	local dest="$2"
+	local asset="" relative=""
+	[[ -f "$gui/plugin.toml" ]] || return 0
+	[[ ! -L "$gui" && ! -L "$dest" ]] || return 1
+	mkdir -p "$dest" || return 1
+	[[ ! -L "$gui/icons" && ! -L "$dest/icons" ]] || return 1
+	if [[ -d "$gui/icons" ]]; then
+		mkdir -p "$dest/icons" || return 1
+	fi
+	for asset in "$gui"/*.js "$gui"/icons/*.svg "$gui/plugin.toml"; do
+		[[ "$asset" == "$gui/icons/*.svg" && ! -e "$asset" ]] && continue
+		relative="${asset#"$gui"/}"
+		[[ -f "$asset" && ! -L "$asset" && ! -d "$dest/$relative" ]] || return 1
+		_write_stable_plugin_file_atomic "$dest/$relative" "$(<"$asset")"$'\n' || return 1
+	done
+	return 0
+}
+
 # _deploy_stable_opencode_v2_plugin agents_dir [dest_dir]
 # OpenCode V2 validates local plugin directories via ConfigPluginSource.scan:
 # realpath(dir) must contain realpath(Bun.resolveSync(entry, dir)). Because
@@ -1573,17 +1595,7 @@ _deploy_stable_opencode_v2_plugin() {
 	else
 		pkg_json=$'{\n  "type": "module",\n  "main": "./index.mjs",\n  "exports": "./index.mjs"\n}\n'
 	fi
-	# Desktop requires a real folder inside the stable package. Publish its
-	# descriptor last; enabling the GUI remains a separate, hash-bound approval.
-	local gui="$plugin_src_real/v2-plugin/gui" asset=""
-	if [[ -f "$gui/plugin.toml" ]]; then
-		[[ ! -L "$dest_dir/gui" ]] || return 1
-		mkdir -p "$dest_dir/gui" || return 1
-		for asset in "$gui"/*.js "$gui/plugin.toml"; do
-			[[ -f "$asset" && ! -L "$asset" ]] || return 1
-			_write_stable_plugin_file_atomic "$dest_dir/gui/${asset##*/}" "$(<"$asset")"$'\n' || return 1
-		done
-	fi
+	_deploy_stable_opencode_gui "$plugin_src_real/v2-plugin/gui" "$dest_dir/gui" || return 1
 	_write_stable_plugin_file_atomic "$dest_dir/package.json" "$pkg_json" || return 1
 
 	index_js=$(printf '%s\n' \
