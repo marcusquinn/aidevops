@@ -31,6 +31,13 @@ export AIDEVOPS_REAL_GIT_BIN="$TEST_NATIVE_GIT"
 unset AIDEVOPS_MANAGED_WORKTREE_RUN_UNIT AIDEVOPS_LIFECYCLE_RUNTIME_PID AIDEVOPS_LIFECYCLE_SESSION_ID
 
 fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; return 1; }
+# This suite's own fixture calls bypass the aidevops Git shim, which may lead
+# PATH and rightly refuses `git init` under the exported GIT_CONFIG_GLOBAL.
+# Not exported: the helper under test keeps its PATH-resolved Git (GH#43438).
+git() {
+	"$TEST_NATIVE_GIT" "$@" || return 1
+	return 0
+}
 assert_has() {
 	local value="$1" expected="$2"
 	[[ "$value" == *"$expected"* ]] || fail "missing $expected in $value"

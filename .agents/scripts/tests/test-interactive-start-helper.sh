@@ -341,16 +341,23 @@ fi
 [[ ! -s "$call_log" ]] || fail "missing-context preflight invoked lifecycle helpers"
 
 # GH#41840: sibling helper scripts resolve via SCRIPT_DIR when not on PATH.
+# The sandbox holds only the named tools, so no helper can leak in from a
+# system directory, and it works where coreutils are outside /usr/bin:/bin
+# (NixOS system profile, GH#43438). Git is linked to the native binary: an
+# aidevops Git shim leading the host PATH cannot find native Git in the sandbox.
+# shellcheck source=./lib/test-path-sandbox-lib.sh
+source "${scripts_dir}/tests/lib/test-path-sandbox-lib.sh"
 isolated_tools="${test_root}/isolated-tools"
-mkdir -p "$isolated_tools"
-for required_tool in bash git python3; do
-	tool_bin=$(command -v "$required_tool" 2>/dev/null || true)
-	[[ -n "$tool_bin" ]] && ln -s "$tool_bin" "${isolated_tools}/${required_tool}"
-done
+test_path_sandbox "$isolated_tools" bash dirname env python3 sed ||
+	fail "could not build the minimal PATH sandbox"
+# shellcheck disable=SC2016 # Expanded by the child shell.
+native_git=$(AIDEVOPS_RUNTIME_ENV_LIBRARY_ONLY=1 bash -c 'source "$1/runtime-env.sh" && aidevops_resolve_native_git ""' _ "$scripts_dir") ||
+	fail "native Git unavailable on the host PATH"
+ln -s "$native_git" "${isolated_tools}/git" || fail "could not link native Git into the sandbox"
 : >"$call_log"
 (
 	cd "$canonical_root" || exit 1
-	PRE_EDIT_MODE=valid PATH="${isolated_tools}:/usr/bin:/bin" \
+	PRE_EDIT_MODE=valid PATH="$isolated_tools" \
 		"${stub_dir}/interactive-start-helper.sh" --issue 41840 --repo owner/repo --task "minimal path fallback" </dev/null
 ) || fail "SCRIPT_DIR fallback failed when sibling helpers are absent from PATH"
 assert_log_line "claim cwd=${canonical_root} marker=1 args=claim 41840 owner/repo --implementing --defer-comment"
