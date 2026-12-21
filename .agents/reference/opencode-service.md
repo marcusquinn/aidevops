@@ -55,6 +55,21 @@ With a managed V2 installation the shortcut starts or reuses `opencode2` and sel
 
 Set `AIDEVOPS_OPENCODE_DESKTOP_AUTO_CONNECT=0` to opt out. V1, explicit `--data-dir` or `--session-id`, and `--connect-managed` retain their original routes.
 
+## Sync Recent sessions with completed work (V2)
+
+`aidevops opencode-runtime archive-sync` previews eligible roots without writing.
+Use `--enable` for periodic sync on the normal maintenance tick, `--disable` to
+stop, or `--apply --limit 40` for a bounded one-off batch. Native archive is
+reversible from OpenCode; it does not delete history or move database rows.
+
+Only successful workers with a recorded merge, a later idle than busy timestamp,
+no subsequent use and at least two hours of quiet qualify for catch-up.
+`AIDEVOPS_HEADLESS_ARCHIVE_ON_COMPLETE=0` excludes workers. In a new managed
+Tabby TUI, explicitly exiting OpenCode from an idle root starts a two-minute
+grace period. Reopening cancels it. A closed terminal window, lost connection,
+plugin restart or crash alone does not qualify. Receipts expire after a day.
+Live work, pending permissions and forms protect the whole session family.
+
 ## Desktop 1: one remaining manual connection step
 
 This section covers a **same-host** macOS Desktop app connecting to the V1

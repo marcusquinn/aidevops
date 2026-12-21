@@ -55,6 +55,10 @@ run_freshness_checks() {
 		# shellcheck source=opencode-v2-runtime-upgrade-lib.sh
 		(source "$v2_upgrade_lib" && opencode_v2_apply_deferred_bundle_restart) >>"$LOG_FILE" 2>&1 || true
 	fi
+	if [[ -f "$HOME/.aidevops/runtimes/opencode-v2/archive-sync/enabled" && -f "$SCRIPT_DIR/opencode_archive_sync.py" ]]; then
+		python3 "$SCRIPT_DIR/opencode_archive_sync.py" --scheduled >>"$LOG_FILE" 2>&1 ||
+			log_warn "OpenCode V2 archive sync deferred; check aidevops opencode-runtime archive-sync"
+	fi
 	check_skill_freshness
 	check_openclaw_freshness
 	check_tool_freshness
