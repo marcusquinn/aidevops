@@ -26,38 +26,17 @@ const groups = {
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-export async function profilePlan(action, group, live, dir, before) {
-  if (!Object.hasOwn(groups, group) || !["fields", "audit", "record", "restore"].includes(action)) {
-    throw new Error("Unknown Desktop profile request");
-  }
-  if (action === "fields") return { fields: Object.keys(groups[group]) };
-  const file = join(dir, `${group}.json`);
-  const patch = {};
-  const skipped = [];
-  const changed = [];
-  const saved = action === "restore" ? JSON.parse(await readFile(file, "utf8")) : [];
-  for (const [key, [stock, preferred]] of Object.entries(groups[group])) {
-    const [parent, child] = key.split(".");
-    const current = child ? live[parent]?.[child] : live[parent];
-    if (action === "record") {
-      const old = child ? before[parent]?.[child] : before[parent];
-      if (same(old, stock) && same(current, preferred)) changed.push(key);
-      continue;
-    }
-    const restore = action === "restore";
-    if (restore && !saved.includes(key)) continue;
-    if (same(current, restore ? stock : preferred)) continue;
-    if (!same(current, restore ? preferred : stock)) {
-      skipped.push(key);
-      continue;
-    }
-    const target = child ? (patch[parent] ??= {}) : patch;
-    target[child ?? parent] = restore ? stock : preferred;
-    changed.push(key);
-  }
-  if (action === "record" && changed.length) {
-    // The only possible originals are the documented stock values. Save keys,
-    // never caller-supplied values, server scopes, credentials or permissions.
+function value(settings, key) {
+  return key.split(".").reduce((data, field) => data?.[field], settings);
+}
+
+async function recordChanges(group, dir, file, live, before) {
+  const changed = Object.keys(groups[group]).filter(key => {
+    const [stock, preferred] = groups[group][key];
+    return same(value(before, key), stock) && same(value(live, key), preferred);
+  });
+  if (changed.length) {
+    // Only stock values can be replaced. Store names, never raw preferences.
     await mkdir(dir, { recursive: true, mode: 0o700 });
     try {
       await writeFile(file, JSON.stringify(changed), { flag: "wx", mode: 0o600 });
@@ -69,7 +48,37 @@ export async function profilePlan(action, group, live, dir, before) {
       }
     }
   }
-  return { patch, changed, skipped };
+  return { patch: {}, changed, skipped: [] };
+}
+
+function planField(plan, key, current, source, target) {
+  if (same(current, target)) return;
+  if (!same(current, source)) {
+    plan.skipped.push(key);
+    return;
+  }
+  const [parent, child] = key.split(".");
+  if (child) (plan.patch[parent] ??= {})[child] = target;
+  else plan.patch[parent] = target;
+  plan.changed.push(key);
+}
+
+export async function profilePlan(action, group, live, dir, before) {
+  if (!Object.hasOwn(groups, group) || !["fields", "audit", "record", "restore"].includes(action)) {
+    throw new Error("Unknown Desktop profile request");
+  }
+  if (action === "fields") return { fields: Object.keys(groups[group]) };
+  const file = join(dir, `${group}.json`);
+  if (action === "record") return recordChanges(group, dir, file, live, before);
+  const plan = { patch: {}, changed: [], skipped: [] };
+  const restore = action === "restore";
+  const saved = restore ? JSON.parse(await readFile(file, "utf8")) : [];
+  for (const [key, [stock, preferred]] of Object.entries(groups[group])) {
+    if (restore && !saved.includes(key)) continue;
+    if (restore) planField(plan, key, value(live, key), preferred, stock);
+    else planField(plan, key, value(live, key), stock, preferred);
+  }
+  return plan;
 }
 
 export function desktopProfileTool(tool) {

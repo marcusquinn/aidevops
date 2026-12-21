@@ -8,21 +8,20 @@ import argparse
 import json
 import os
 import re
-import socket
 import subprocess
 import sys
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from lib.opencode_v2_service_io import load_loopback_service, read_regular_json
+from lib.opencode_desktop_acp import antigravity
+from lib.opencode_desktop_local import computer_name, registered
+from lib.opencode_v2_service_io import load_loopback_service
 from tabby_colour_utils import generate_tab_colour, hex_to_hsl, hue_distance
-from tabby_workspace_scope import eligible_path, is_buzz_path, workspace_root
+from tabby_workspace_scope import workspace_root
 
 HOME = Path.home()
 STATE = HOME / ".aidevops"
-CONFIG = HOME / ".config/aidevops"
-REGISTRY = CONFIG / "repos.json"
 HUES = {"red": 0, "orange": 30, "yellow": 55, "green": 125, "cyan": 185,
         "blue": 220, "purple": 275, "pink": 330}
 
@@ -49,18 +48,17 @@ def api(method, path, body=None):
         conn.close()
 
 
-def registered():
-    root = workspace_root()
-    seen = set()
-    for entry in (read_regular_json(REGISTRY) or {}).get("initialized_repos", []):
-        raw = entry.get("path")
-        if not isinstance(raw, str) or not raw or not eligible_path(raw, root) or is_buzz_path(raw):
-            continue
-        path = Path(raw).expanduser().resolve()
-        if path in seen or not (path / ".git").is_dir() or "_worktrees" in path.parts:
-            continue
-        seen.add(path)
-        yield path, entry
+def fill_colour(project, shade):
+    # Re-read before mutation. Never replace an avatar, logo or hand-picked hue.
+    fresh = next((p for p in api("GET", "/api/project") if p["id"] == project["id"]), {})
+    if fresh.get("canonical") != project["canonical"] or any((fresh.get("icon") or {}).values()):
+        return "changed"
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", project["id"]):
+        raise ValueError("Invalid project ID")
+    saved = api("PATCH", "/api/project/" + project["id"], {"icon": {"color": shade}})
+    if saved.get("icon", {}).get("color") != shade:
+        raise ValueError("Project colour write not confirmed")
+    return "applied"
 
 
 def projects(apply=False):
@@ -79,79 +77,11 @@ def projects(apply=False):
         if project:
             status = "preserved" if any(icon.values()) else "pending"
         if apply and status == "pending":
-            # Re-read before mutation. Never replace an avatar, logo or hand-picked hue.
-            fresh = next((p for p in api("GET", "/api/project") if p["id"] == project["id"]), {})
-            if fresh.get("canonical") != project["canonical"] or any((fresh.get("icon") or {}).values()):
-                status = "changed"
-            elif re.fullmatch(r"[A-Za-z0-9_-]+", project["id"]):
-                saved = api("PATCH", "/api/project/" + project["id"], {"icon": {"color": shade}})
-                if saved.get("icon", {}).get("color") != shade:
-                    raise ValueError("Project colour write not confirmed")
-                status = "applied"
+            status = fill_colour(project, shade)
         result.append({"directory": str(path), "name": str(path.relative_to(workspace_root())),
                        "colour": colour, "native": icon.get("color") or shade, "status": status,
                        "pinned": entry.get("opencode_pin") is True})
     return sorted(result, key=lambda row: (not row["pinned"], row["name"].casefold()))
-
-
-def check_cloud(directory):
-    # #aidevops:trust-boundary — never pass private workspaces or host credentials to ACP.
-    if (os.getenv("AIDEVOPS_RUNTIME_POLICY") or os.getenv("AIDEVOPS_PRIVATE_WORKLOAD", "0") != "0"
-            or os.getenv("AIDEVOPS_SESSION_ORIGIN") in ("triage", "model-replay")
-            or not Path(directory).is_absolute()):
-        raise ValueError("Cloud agent unavailable for this context")
-    dirs = {CONFIG, Path(os.getenv("XDG_CONFIG_HOME") or HOME / ".config") / "aidevops"}
-    for config in dirs:
-        file = config / "local-only-roots.json"
-        if not file.exists() and not file.is_symlink():
-            continue
-        info = file.lstat()
-        roots = (read_regular_json(file) or {}).get("roots")
-        if (info.st_uid != os.getuid() or info.st_mode & 0o777 != 0o600 or info.st_size > 65536
-                or not isinstance(roots, list) or len(roots) > 256):
-            raise ValueError("Invalid private roots policy")
-        for root in roots:
-            if not isinstance(root, str) or not Path(root).is_absolute():
-                raise ValueError("Invalid private root")
-            if Path(directory).resolve().is_relative_to(Path(root).resolve()):
-                raise ValueError("Protected workspace")
-
-
-def antigravity(action, directory):
-    check_cloud(directory)
-    from _agy_consultant_io import find_agy_bin
-    from _agy_consultant_probe import probe_status
-
-    binary = find_agy_bin()
-    if not binary or not os.path.isabs(binary):
-        raise ValueError("Install and sign in to agy first")
-    if action == "quota":
-        status = probe_status(agy_bin=binary)
-        return {name: group.get("min_remaining_fraction") for name, group in status["groups"].items()}
-    scratch = STATE / ".agent-workspace" / "work" / "desktop-acp"
-    scratch.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if scratch.is_symlink() or scratch.stat().st_uid != os.getuid() or scratch.stat().st_mode & 0o077:
-        raise ValueError("Unsafe ACP directory")
-    check_cloud(scratch)
-    os.chdir(scratch)
-    # The client uses this one directory for session/new and session/load. No
-    # project name, active transcript, credentials or extra MCP servers are seeded.
-    env = {k: os.environ[k] for k in ("HOME", "USER", "LANG", "PATH", "SHELL", "TMPDIR") if k in os.environ}
-    print(json.dumps({"workspace": str(scratch)}), flush=True)
-    os.execve(binary, [binary, "acp", "--stdio", "--disable-telemetry", "--sandbox",
-                       "--include-default-customizations=false"], env)
-
-
-def device():
-    name = socket.gethostname()
-    if sys.platform == "darwin":
-        for key in ("ComputerName", "LocalHostName"):
-            result = subprocess.run(["/usr/sbin/scutil", "--get", key], capture_output=True,
-                                    text=True, check=False, timeout=3)
-            if result.returncode == 0 and result.stdout.strip():
-                name = result.stdout.strip()
-                break
-    return {"name": name, "version": api("GET", "/api/info")["version"]}
 
 
 def main():
@@ -175,7 +105,7 @@ def main():
             sub.add_argument("--apply", action="store_true")
     args = parser.parse_args()
     if args.action == "device":
-        result = device()
+        result = {"name": computer_name(), "version": api("GET", "/api/info")["version"]}
     elif args.action in ("projects", "colours"):
         result = projects(getattr(args, "apply", False))
     elif args.action in ("acp", "quota"):

@@ -95,23 +95,7 @@ module.exports = plugin.defineWindow(ctx => {
         })]));
   }
 
-  function pulseRows(view) {
-    if (jobRoot !== directory()) return [text("Refresh in a registered Pulse project.")];
-    if (!jobs.length) return [text("No enabled routines in this project.")];
-    return jobs.map(job => {
-      const action = (label, cmd) => mutate(view, label + " " + job.id,
-        [cmd, jobRoot, job.id, ...(cmd === "sync" ? ["--session", app.Route().sessionId] : [])]);
-      const controls = [action("Run", "run")];
-      if (["available", "drift"].includes(job.mirror)) controls.push(action("Sync receipt", "sync"));
-      if (job.mirror === "active") controls.push(action("Pause receipt", "pause"));
-      if (job.mirror === "paused") controls.push(action("Resume receipt", "resume"));
-      return ui.col({ pad: 10, gap: 5, fill: "surface-1" }, [
-        text(job.id + " · " + job.repeat + " " + job.timezone),
-        text((job.last_status || "No result") + " " + (job.last_attempt || "")),
-        text("Automation: " + job.mirror + (job.next ? " · next " + job.next : "")), row(controls),
-      ]);
-    });
-  }
+  const pulseRows = require("./pulse.js")({ app, mutate, text, row });
 
   function profile(view, group, verb) {
     return button(view, verb + " " + group, () => {
@@ -171,7 +155,8 @@ module.exports = plugin.defineWindow(ctx => {
         items.push(ui.col({ scrollY: true, grow: 1, gap: 4 }, projectRows(view, projects.length)));
       } else {
         items.push(text("Only Pulse runs routines. Automations sample the latest result."),
-          button(view, "Refresh", () => load(page)), ui.col({ scrollY: true, grow: 1, gap: 10 }, pulseRows(view)));
+          button(view, "Refresh", () => load(page)), ui.col({ scrollY: true, grow: 1, gap: 10 },
+            pulseRows(view, jobs, jobRoot, directory())));
       }
       return ui.col({ w: "full", h: "full", gap: 9, pad: 12 }, items);
     },

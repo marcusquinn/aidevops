@@ -10,6 +10,7 @@ import shlex
 import subprocess
 from pathlib import Path
 
+from .opencode_desktop_schedule import cron
 from .opencode_v2_service_io import read_regular_json
 
 SCRIPTS = Path(__file__).resolve().parent.parent
@@ -17,30 +18,11 @@ BASE = "/api/experimental/automation"
 WORK = Path.home() / ".aidevops/.agent-workspace"
 
 
-def cron(repeat):
-    raw = re.fullmatch(r"cron\(([\d*, /-]+)\)", repeat)
-    if raw and len(raw[1].split()) == 5:
-        return " ".join(raw[1].split())
-    match = re.fullmatch(r"(daily|weekly|monthly)\(([a-z0-9]*)@([01]\d|2[0-3]):([0-5]\d)\)", repeat)
-    if not match:
-        return None
-    kind, day, hour, minute = match.groups()
-    days = "sun mon tue wed thu fri sat".split()
-    prefix = f"{int(minute)} {int(hour)} "
-    if kind == "daily" and not day:
-        return prefix + "* * *"
-    if kind == "weekly" and day in days:
-        return prefix + f"* * {days.index(day)}"
-    if kind == "monthly" and day.isdigit() and 1 <= int(day) <= 31:
-        return prefix + f"{int(day)} * *"
-    return None
-
-
 def registry(directory):
     todo = directory / "TODO.md"
     if not todo.is_file() or todo.is_symlink():
         return {}
-    rows = subprocess.run(["bash", str(SCRIPTS / "opencode-desktop-routines.sh"), str(todo)],
+    rows = subprocess.run(["/bin/bash", str(SCRIPTS / "opencode-desktop-routines.sh"), str(todo)],
                           cwd=SCRIPTS, capture_output=True, text=True, timeout=30, check=False)
     if rows.returncode:
         raise ValueError("Pulse registry unavailable or rejected")
@@ -84,6 +66,17 @@ def plan(directory, rid, schedule, jobs):
             {"name": name, "action": action, "trigger": trigger})
 
 
+def create_receipt(args, directory, payload, api):
+    if args.action != "sync":
+        raise ValueError("No mirror to change")
+    if not re.fullmatch(r"ses_[a-zA-Z0-9_-]+", args.session or ""):
+        raise ValueError("New receipts require --session from an open local session")
+    session = api("GET", "/api/session/" + args.session)
+    if session["location"]["directory"] != str(directory):
+        raise ValueError("Session does not belong to this directory")
+    return api("POST", BASE, {**payload, "sessionID": args.session, "timeout": "1 minute"})
+
+
 def reconcile(args, directory, schedules, api):
     jobs = api("GET", BASE)
     if args.action == "routines":
@@ -94,14 +87,7 @@ def reconcile(args, directory, schedules, api):
     if row["mirror"] in ("unsupported", "conflict", "done"):
         raise ValueError("Mirror conflict or unsupported schedule")
     if not existing:
-        if args.action != "sync":
-            raise ValueError("No mirror to change")
-        if not re.fullmatch(r"ses_[a-zA-Z0-9_-]+", args.session or ""):
-            raise ValueError("New receipts require --session from an open local session")
-        session = api("GET", "/api/session/" + args.session)
-        if session["location"]["directory"] != str(directory):
-            raise ValueError("Session does not belong to this directory")
-        result = api("POST", BASE, {**payload, "sessionID": args.session, "timeout": "1 minute"})
+        result = create_receipt(args, directory, payload, api)
     else:
         if not re.fullmatch(r"aut_[a-zA-Z0-9_-]+", existing["id"]):
             raise ValueError("Invalid Automation ID")
@@ -128,7 +114,7 @@ def dispatch(args, entries, api):
     if args.action == "run":
         if not args.apply:
             return {"preview": args.routine, "schedule": schedules[args.routine]}
-        result = subprocess.run(["bash", str(SCRIPTS / "pulse-routine-run-now.sh"),
+        result = subprocess.run(["/bin/bash", str(SCRIPTS / "pulse-routine-run-now.sh"),
                                  "--repo", entry["slug"], "--routine", args.routine],
                                 cwd=SCRIPTS, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 timeout=30, check=False)
