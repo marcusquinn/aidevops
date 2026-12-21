@@ -16,8 +16,6 @@ Unknown or incomplete coverage is never reported as `clean`.
 from __future__ import annotations
 
 import argparse
-import datetime as dt
-import json
 import os
 import sys
 from pathlib import Path
@@ -29,26 +27,24 @@ from _preinstall_analyzers import (
     SKIP_DIR_NAMES,
     CheckState,
     check_package_json,
-    check_pyproject_toml,
-    check_rust_build_rs,
-    check_setup_py,
     check_shell_or_script,
     is_script_candidate,
 )
+from _preinstall_build_analyzers import (
+    check_pyproject_toml,
+    check_rust_build_rs,
+    check_setup_py,
+)
+from _preinstall_policy import (
+    apply_external_scanners,
+    apply_suppressions,
+    decide,
+    emit_report,
+    exit_code_for_decision,
+    parse_today,
+)
 
 SCHEMA_VERSION = "aidevops.preinstall-check/v1"
-
-
-def decide(state: CheckState) -> str:
-    if any(f["severity"] == "high" for f in state.findings):
-        return "block"
-    if state.skipped or not state.coverage:
-        return "insufficient"
-    return "warn" if state.findings else "clean"
-
-
-def _exit_code_for_decision(decision: str) -> int:
-    return {"block": 2, "insufficient": 3}.get(decision, 0)
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -95,17 +91,37 @@ def _inspect_single_file(
     max_bytes: int,
     state: CheckState,
 ) -> None:
-    name = file_path.name
-    if name == "package.json":
-        check_package_json(file_path, rel_path, max_bytes, state)
-    elif name == "setup.py":
-        check_setup_py(file_path, rel_path, max_bytes, state)
-    elif name == "pyproject.toml":
-        check_pyproject_toml(file_path, rel_path, max_bytes, state)
-    elif name == "build.rs":
-        check_rust_build_rs(file_path, rel_path, max_bytes, state)
+    handlers = {
+        "package.json": check_package_json,
+        "setup.py": check_setup_py,
+        "pyproject.toml": check_pyproject_toml,
+        "build.rs": check_rust_build_rs,
+    }
+    handler = handlers.get(file_path.name)
+    if handler is not None:
+        handler(file_path, rel_path, max_bytes, state)
     elif is_script_candidate(file_path):
         check_shell_or_script(file_path, rel_path, max_bytes, state)
+
+
+def _check_symlink_entry(
+    candidate: Path,
+    rel_path: str,
+    resolved_root: Path,
+    state: CheckState,
+) -> None:
+    try:
+        resolved = candidate.resolve(strict=True)
+    except OSError:
+        state.skipped.append(f"broken_symlink:{rel_path}")
+        return
+    if resolved != resolved_root and resolved_root not in resolved.parents:
+        state.add_finding(
+            "symlink_escapes_root",
+            "high",
+            "Symlink target resolves outside the inspected package root",
+            rel_path,
+        )
 
 
 def _walk_directory(
@@ -127,197 +143,14 @@ def _walk_directory(
             candidate = current_dir / filename
             rel_path = os.fspath(candidate.relative_to(root))
             if candidate.is_symlink():
-                try:
-                    resolved = candidate.resolve(strict=True)
-                except OSError:
-                    state.skipped.append(f"broken_symlink:{rel_path}")
-                    continue
-                if resolved != resolved_root and resolved_root not in resolved.parents:
-                    state.add_finding(
-                        "symlink_escapes_root",
-                        "high",
-                        "Symlink target resolves outside the inspected package root",
-                        rel_path,
-                    )
-                continue
-            if candidate.is_file():
+                _check_symlink_entry(candidate, rel_path, resolved_root, state)
+            elif candidate.is_file():
                 _inspect_single_file(candidate, rel_path, max_bytes, state)
     state.add_coverage("static_tree_walk")
 
 
-def _apply_external_scanners(entries: list[str], state: CheckState) -> None:
-    for raw in entries:
-        if "=" not in raw:
-            state.skipped.append(f"invalid_external_scanner_arg:{raw}")
-            continue
-        name, status = (part.strip() for part in raw.split("=", 1))
-        if not name or not status:
-            state.skipped.append(f"invalid_external_scanner_arg:{raw}")
-            continue
-        if status == "ok":
-            state.add_coverage(f"external:{name}")
-        elif status == "warn":
-            state.add_coverage(f"external:{name}")
-            state.add_finding(
-                f"external_scanner_warn:{name}",
-                "medium",
-                f"External scanner '{name}' reported warning findings",
-            )
-        elif status == "block":
-            state.add_coverage(f"external:{name}")
-            state.add_finding(
-                f"external_scanner_block:{name}",
-                "high",
-                f"External scanner '{name}' reported blocking findings",
-            )
-        else:
-            state.skipped.append(f"external_scanner_{status}:{name}")
-
-
-def _parse_today(today_arg: str) -> dt.date:
-    if today_arg:
-        return dt.date.fromisoformat(today_arg)
-    return dt.datetime.now(dt.timezone.utc).date()
-
-
-def _apply_suppressions(
-    suppressions_path: Path,
-    today: dt.date,
-    state: CheckState,
-) -> None:
-    if not suppressions_path.is_file() or suppressions_path.is_symlink():
-        state.skipped.append(f"suppressions_unreadable:{suppressions_path}")
-        return
-    try:
-        parsed: Any = json.loads(suppressions_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        state.skipped.append(f"suppressions_parse_error:{exc}")
-        return
-    raw_entries = parsed.get("suppressions") if isinstance(parsed, dict) else None
-    if not isinstance(raw_entries, list):
-        state.skipped.append("suppressions_invalid_schema")
-        return
-
-    active_rules: list[dict[str, str]] = []
-    for item in raw_entries:
-        if not isinstance(item, dict):
-            state.skipped.append("suppressions_invalid_entry")
-            continue
-        rule_id = str(item.get("id") or "").strip()
-        expires_raw = str(item.get("expires") or "").strip()
-        reason = str(item.get("reason") or "").strip()
-        path_filter = str(item.get("path") or "").strip()
-        if not rule_id or not expires_raw or not reason:
-            state.skipped.append(f"suppressions_incomplete_entry:{rule_id or 'unknown'}")
-            continue
-        try:
-            expires_date = dt.date.fromisoformat(expires_raw)
-        except ValueError:
-            state.skipped.append(f"suppressions_invalid_date:{rule_id}:{expires_raw}")
-            continue
-        if expires_date < today:
-            state.add_finding(
-                "expired_suppression",
-                "medium",
-                f"Suppression for '{rule_id}' expired on {expires_raw} and was not applied",
-                path_filter,
-                reason,
-            )
-            continue
-        active_rules.append(
-            {"id": rule_id, "path": path_filter, "reason": reason, "expires": expires_raw}
-        )
-
-    remaining: list[dict[str, str]] = []
-    for finding in state.findings:
-        if finding["id"] == "expired_suppression":
-            remaining.append(finding)
-            continue
-        matched = next(
-            (
-                rule
-                for rule in active_rules
-                if rule["id"] == finding["id"]
-                and (not rule["path"] or rule["path"] == finding.get("file", ""))
-            ),
-            None,
-        )
-        if matched is not None:
-            state.suppressed.append(
-                {
-                    "id": finding["id"],
-                    "file": finding.get("file", ""),
-                    "reason": matched["reason"],
-                    "expires": matched["expires"],
-                }
-            )
-        else:
-            remaining.append(finding)
-    state.findings = remaining
-
-
-def _emit_report(report: dict[str, Any], json_output: bool) -> None:
-    if json_output:
-        print(json.dumps(report, indent=2))
-        return
-    print(
-        f"Decision: {report['decision']} "
-        f"(findings={len(report['findings'])}, skipped={len(report['skipped'])})"
-    )
-    for item in report["findings"]:
-        location = f" [{item['file']}]" if item.get("file") else ""
-        print(f"  [{item['severity'].upper()}] {item['id']}{location}: {item['message']}")
-    for item in report["skipped"]:
-        print(f"  [SKIPPED] {item}")
-    for item in report["suppressed"]:
-        print(f"  [SUPPRESSED until {item['expires']}] {item['id']}: {item['reason']}")
-
-
-def main(argv: list[str] | None = None) -> int:
-    args = parse_args(sys.argv[1:] if argv is None else argv)
-    target = Path(args.target)
-    state = CheckState()
-
-    if target.is_symlink() or not target.exists():
-        state.add_finding(
-            "target_invalid",
-            "high",
-            f"Target does not exist or is a symlink: {target}",
-        )
-        report: dict[str, Any] = {
-            "schema": SCHEMA_VERSION,
-            "target": os.fspath(target),
-            "decision": "block",
-            "findings": state.findings,
-            "coverage": state.coverage,
-            "skipped": state.skipped,
-            "suppressed": state.suppressed,
-        }
-        _emit_report(report, args.json_output)
-        return 2
-
-    max_bytes = max(1024, args.max_file_bytes)
-    max_files = max(1, args.max_files)
-    if target.is_dir():
-        _walk_directory(target, max_bytes, max_files, state)
-    elif target.is_file():
-        _inspect_single_file(target, target.name, max_bytes, state)
-        state.add_coverage("static_single_file")
-    else:
-        state.skipped.append("unsupported_target_type")
-
-    _apply_external_scanners(args.external_scanner, state)
-
-    if args.suppressions:
-        try:
-            today = _parse_today(args.today)
-        except ValueError:
-            state.skipped.append(f"invalid_today_date:{args.today}")
-        else:
-            _apply_suppressions(Path(args.suppressions), today, state)
-
-    decision = decide(state)
-    report = {
+def _build_report(target: Path, decision: str, state: CheckState) -> dict[str, Any]:
+    return {
         "schema": SCHEMA_VERSION,
         "target": os.fspath(target),
         "decision": decision,
@@ -326,8 +159,42 @@ def main(argv: list[str] | None = None) -> int:
         "skipped": state.skipped,
         "suppressed": state.suppressed,
     }
-    _emit_report(report, args.json_output)
-    return _exit_code_for_decision(decision)
+
+
+def _inspect_target(target: Path, max_bytes: int, max_files: int, state: CheckState) -> None:
+    if target.is_dir():
+        _walk_directory(target, max_bytes, max_files, state)
+    elif target.is_file():
+        _inspect_single_file(target, target.name, max_bytes, state)
+        state.add_coverage("static_single_file")
+    else:
+        state.skipped.append("unsupported_target_type")
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+    target = Path(args.target)
+    state = CheckState()
+
+    if target.is_symlink() or not target.exists():
+        state.add_finding("target_invalid", "high", f"Target does not exist or is a symlink: {target}")
+        emit_report(_build_report(target, "block", state), args.json_output)
+        return 2
+
+    _inspect_target(target, max(1024, args.max_file_bytes), max(1, args.max_files), state)
+    apply_external_scanners(args.external_scanner, state)
+
+    if args.suppressions:
+        try:
+            today = parse_today(args.today)
+        except ValueError:
+            state.skipped.append(f"invalid_today_date:{args.today}")
+        else:
+            apply_suppressions(Path(args.suppressions), today, state)
+
+    decision = decide(state)
+    emit_report(_build_report(target, decision, state), args.json_output)
+    return exit_code_for_decision(decision)
 
 
 if __name__ == "__main__":

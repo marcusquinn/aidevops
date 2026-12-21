@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 Marcus Quinn
-"""Static, read-only pre-install analyzers for npm, Python, Rust, and shell scripts."""
+"""Static, read-only pre-install analyzers for npm manifests and shell scripts."""
 
 from __future__ import annotations
 
-import ast
 import json
 import re
 from dataclasses import dataclass, field
@@ -35,20 +34,6 @@ NPM_LIFECYCLE_HOOKS = frozenset({
     "prepublishOnly",
     "preuninstall",
     "postuninstall",
-})
-
-STANDARD_PYTHON_BUILD_BACKENDS = frozenset({
-    "setuptools.build_meta",
-    "setuptools.build_meta:__legacy__",
-    "hatchling.build",
-    "flit_core.buildapi",
-    "poetry.core.masonry.api",
-    "pdm.backend",
-    "maturin",
-    "scikit_build_core.build",
-    "mesonpy",
-    "whey",
-    "uv_build",
 })
 
 SHELL_EXTENSIONS = frozenset({".sh", ".bash", ".zsh", ".ksh"})
@@ -87,38 +72,6 @@ EXFIL_CMD_RE = re.compile(
     r"\b(?:curl\s+[^\n]*(?:-d|--data|-F|--form|-T|--upload-file)|wget\s+[^\n]*--post|nc\s|ncat\s|scp\s)",
     re.IGNORECASE,
 )
-
-RUST_DANGEROUS_RE = re.compile(
-    r"(?:"
-    r"Command::new\s*\(\s*\"(?:sh|bash|zsh|cmd|powershell|pwsh|curl|wget|python3?|perl|ruby|node)\""
-    r"|\b(?:reqwest|ureq|surf|isahc|TcpStream::connect)\b"
-    r"|(?:\.ssh|\.aws|\.config/aidevops|/etc/shadow)"
-    r")"
-)
-
-PYTHON_DANGEROUS_CALLS = frozenset({
-    "os.system",
-    "os.popen",
-    "os.execv",
-    "os.execve",
-    "os.execvp",
-    "os.spawnv",
-    "subprocess.run",
-    "subprocess.Popen",
-    "subprocess.call",
-    "subprocess.check_call",
-    "subprocess.check_output",
-    "urllib.request.urlopen",
-    "requests.get",
-    "requests.post",
-    "socket.create_connection",
-    "eval",
-    "exec",
-    "compile",
-    "__import__",
-})
-
-PYTHON_INSTALL_CMD_CLASSES = frozenset({"install", "develop", "build_py", "egg_info", "sdist", "bdist_wheel"})
 
 
 @dataclass
@@ -167,6 +120,33 @@ def read_capped_text(path: Path, rel_path: str, max_bytes: int, state: CheckStat
     return raw.decode("utf-8", errors="replace")
 
 
+def _is_dangerous_npm_command(command: str) -> bool:
+    return bool(
+        DOWNLOAD_EXEC_RE.search(command)
+        or ENCODED_EXEC_RE.search(command)
+        or NPM_DANGEROUS_HOOK_RE.search(command)
+    )
+
+
+def _record_npm_hook(hook_name: str, command: str, rel_path: str, state: CheckState) -> None:
+    if _is_dangerous_npm_command(command):
+        state.add_finding(
+            "npm_lifecycle_dangerous_hook",
+            "high",
+            f"npm lifecycle script '{hook_name}' executes risky shell/network/inline code at install time",
+            rel_path,
+            f"{hook_name}={command}",
+        )
+        return
+    state.add_finding(
+        "npm_lifecycle_hook",
+        "medium",
+        f"npm lifecycle script '{hook_name}' runs automatically at install time",
+        rel_path,
+        f"{hook_name}={command}",
+    )
+
+
 def check_package_json(path: Path, rel_path: str, max_bytes: int, state: CheckState) -> None:
     text = read_capped_text(path, rel_path, max_bytes, state)
     if text is None:
@@ -184,157 +164,8 @@ def check_package_json(path: Path, rel_path: str, max_bytes: int, state: CheckSt
     if not isinstance(scripts, dict):
         return
     for hook_name, command in scripts.items():
-        if hook_name not in NPM_LIFECYCLE_HOOKS or not isinstance(command, str):
-            continue
-        trimmed = command.strip()
-        if not trimmed:
-            continue
-        if DOWNLOAD_EXEC_RE.search(trimmed) or ENCODED_EXEC_RE.search(trimmed) or NPM_DANGEROUS_HOOK_RE.search(trimmed):
-            state.add_finding(
-                "npm_lifecycle_dangerous_hook",
-                "high",
-                f"npm lifecycle script '{hook_name}' executes risky shell/network/inline code at install time",
-                rel_path,
-                f"{hook_name}={trimmed}",
-            )
-        else:
-            state.add_finding(
-                "npm_lifecycle_hook",
-                "medium",
-                f"npm lifecycle script '{hook_name}' runs automatically at install time",
-                rel_path,
-                f"{hook_name}={trimmed}",
-            )
-
-
-def _ast_call_name(node: ast.expr) -> str:
-    if isinstance(node, ast.Name):
-        return node.id
-    if isinstance(node, ast.Attribute):
-        parent = _ast_call_name(node.value)
-        return f"{parent}.{node.attr}" if parent else node.attr
-    return ""
-
-
-def check_setup_py(path: Path, rel_path: str, max_bytes: int, state: CheckState) -> None:
-    text = read_capped_text(path, rel_path, max_bytes, state)
-    if text is None:
-        return
-    try:
-        tree = ast.parse(text, filename=rel_path)
-    except SyntaxError as exc:
-        state.skipped.append(f"setup_py_parse_error:{rel_path}:{exc.msg}")
-        return
-    state.add_coverage("python_setup_py")
-    dangerous_calls: list[str] = []
-    has_cmdclass = False
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
-            name = _ast_call_name(node.func)
-            if name in PYTHON_DANGEROUS_CALLS:
-                dangerous_calls.append(name)
-            for kw in node.keywords:
-                if kw.arg == "cmdclass":
-                    has_cmdclass = True
-        elif isinstance(node, ast.ClassDef):
-            for base in node.bases:
-                base_name = _ast_call_name(base).split(".")[-1]
-                if base_name in PYTHON_INSTALL_CMD_CLASSES:
-                    has_cmdclass = True
-    if dangerous_calls:
-        unique_calls = ", ".join(sorted(set(dangerous_calls)))
-        state.add_finding(
-            "python_setup_py_exec_hook",
-            "high",
-            f"setup.py invokes process/network/dynamic execution ({unique_calls}) during package install",
-            rel_path,
-            unique_calls,
-        )
-    elif has_cmdclass:
-        state.add_finding(
-            "python_setup_py_cmdclass",
-            "medium",
-            "setup.py defines custom install/build command hooks (cmdclass)",
-            rel_path,
-        )
-
-
-def _extract_pyproject_build_system(text: str) -> tuple[str, list[str]]:
-    in_section = False
-    backend = ""
-    backend_paths: list[str] = []
-    for raw_line in text.splitlines():
-        line = raw_line.split("#", 1)[0].strip()
-        if not line:
-            continue
-        if line.startswith("[") and line.endswith("]"):
-            in_section = line == "[build-system]"
-            continue
-        if not in_section or "=" not in line:
-            continue
-        key, val = (part.strip() for part in line.split("=", 1))
-        if key == "build-backend":
-            backend = val.strip().strip("\"'")
-        elif key == "backend-path":
-            backend_paths = re.findall(r"[\"']([^\"']+)[\"']", val)
-    return backend, backend_paths
-
-
-def check_pyproject_toml(path: Path, rel_path: str, max_bytes: int, state: CheckState) -> None:
-    text = read_capped_text(path, rel_path, max_bytes, state)
-    if text is None:
-        return
-    state.add_coverage("python_pyproject_toml")
-    backend, backend_paths = _extract_pyproject_build_system(text)
-    if backend_paths:
-        suspicious = [p for p in backend_paths if p.startswith("/") or ".." in Path(p).parts]
-        if suspicious:
-            state.add_finding(
-                "python_pyproject_backend_path_escape",
-                "high",
-                "pyproject.toml [build-system] backend-path escapes the package root",
-                rel_path,
-                ", ".join(suspicious),
-            )
-        else:
-            state.add_finding(
-                "python_pyproject_custom_backend_path",
-                "medium",
-                "pyproject.toml [build-system] loads a local in-tree build backend via backend-path",
-                rel_path,
-                f"build-backend={backend or 'unspecified'} backend-path={backend_paths}",
-            )
-    if backend and backend not in STANDARD_PYTHON_BUILD_BACKENDS:
-        state.add_finding(
-            "python_pyproject_custom_backend",
-            "medium",
-            f"pyproject.toml uses non-standard build-backend '{backend}'",
-            rel_path,
-            backend,
-        )
-
-
-def check_rust_build_rs(path: Path, rel_path: str, max_bytes: int, state: CheckState) -> None:
-    text = read_capped_text(path, rel_path, max_bytes, state)
-    if text is None:
-        return
-    state.add_coverage("rust_build_rs")
-    match = RUST_DANGEROUS_RE.search(text)
-    if match:
-        state.add_finding(
-            "rust_build_rs_command_or_network",
-            "high",
-            "Rust build.rs invokes shell/network/sensitive-path operations at compile time",
-            rel_path,
-            match.group(0),
-        )
-    else:
-        state.add_finding(
-            "rust_build_rs_present",
-            "medium",
-            "Rust build.rs runs arbitrary build-time Rust code during cargo build",
-            rel_path,
-        )
+        if hook_name in NPM_LIFECYCLE_HOOKS and isinstance(command, str) and command.strip():
+            _record_npm_hook(hook_name, command.strip(), rel_path, state)
 
 
 def check_shell_or_script(path: Path, rel_path: str, max_bytes: int, state: CheckState) -> None:
