@@ -32,6 +32,8 @@ MOCK_COMMAND=""
 MOCK_COMMANDS=""
 MOCK_LAUNCHD_PID=""
 MOCK_SERVICE_UID="$(id -u)"
+MOCK_PTY_UID="$(id -u)"
+MOCK_PTY_IMAGE=""
 # Space-separated "pid:ppid" pairs for the lineage walk.
 MOCK_PARENTS=""
 MOCK_CHILDREN=""
@@ -41,6 +43,10 @@ DESKTOP_CLI="/Users/test/Library/Application Support/ai.opencode.desktop/cli/2.0
 ps() {
 	if [[ "$*" == '-o uid= -p 5101' ]]; then
 		printf '%s\n' "$MOCK_SERVICE_UID"
+		return 0
+	fi
+	if [[ "$*" == '-o uid= -p 5102' ]]; then
+		printf '%s\n' "$MOCK_PTY_UID"
 		return 0
 	fi
 	command ps "$@"
@@ -64,7 +70,10 @@ _process_guard_platform() {
 
 _get_process_executable_path() {
 	local pid="$1"
-	: "$pid"
+	if [[ "$pid" == 5102 ]]; then
+		printf '%s' "$MOCK_PTY_IMAGE"
+		return 0
+	fi
 	printf '%s' "$MOCK_EXECUTABLE_PATH"
 	return 0
 }
@@ -601,6 +610,42 @@ test_command_basename_handles_spaced_paths() {
 	return 0
 }
 
+test_v2_pty_daemon() {
+	local platform="$1" binary="$2" v2_root="$3"
+	local image="${v2_root}/cache/opencode/bin/opencode-pty/0.6.1-b1d093db7b4673a3/opencode-pty"
+	local daemon="$image daemon --runtime-dir $v2_root/state/opencode/pty --name 00000000-0000-4000-8000-000000000001"
+	local service="5101|$binary serve --service" output=""
+	MOCK_PTY_IMAGE="$image"
+	mkdir -p "${AIDEVOPS_PROCESS_GUARD_PROC_ROOT}/5102"
+	ln -sf "$image" "${AIDEVOPS_PROCESS_GUARD_PROC_ROOT}/5102/exe"
+	MOCK_COMMANDS="$service"$'\n'"5102|$daemon"
+	MOCK_PROCESS_LINE="5102 5101 ? 1024 2:00:01 $daemon"
+	: >"$MOCK_KILL_LOG"
+	output=$(cmd_scan)
+	assert_eq "$platform PTY owner in scan" yes "$(if [[ "$output" == *'runtime delegated to opencode-v2-pty'* ]]; then printf yes; fi)"
+	assert_eq "$platform PTY status" 0 "$(cmd_status | jq -r '.violations')"
+	assert_eq "$platform PTY survives age limit" "No runaway processes found" "$(cmd_kill_runaways)"
+	assert_eq "$platform no PTY signal" "" "$(<"$MOCK_KILL_LOG")"
+	MOCK_PROCESS_LINE="5102 5101 ? 3000000 2:00:01 $daemon"
+	output=$(cmd_kill_runaways)
+	assert_eq "$platform PTY RSS enforced" yes "$(if [[ "$output" == *'RSS '* && -s "$MOCK_KILL_LOG" ]]; then printf yes; fi)"
+	MOCK_PARENTS="5102:1"
+	assert_eq "$platform orphan PTY" OVER "$(_classify_runtime_limit 5102 7220 7200)"
+	MOCK_PARENTS="5102:5101"
+	MOCK_PTY_UID="other"
+	assert_eq "$platform foreign PTY" OVER "$(_classify_runtime_limit 5102 7220 7200)"
+	MOCK_PTY_UID="$(id -u)"
+	MOCK_COMMANDS="$service"$'\n'"5102|$daemon extra"
+	assert_eq "$platform wrong PTY arguments" OVER "$(_classify_runtime_limit 5102 7220 7200)"
+	MOCK_COMMANDS="$service"$'\n'"5102|$daemon"
+	MOCK_PTY_IMAGE="${TEST_ROOT}/lookalike/opencode-pty"
+	ln -sf "$MOCK_PTY_IMAGE" "${AIDEVOPS_PROCESS_GUARD_PROC_ROOT}/5102/exe"
+	assert_eq "$platform forged PTY argv" OVER "$(_classify_runtime_limit 5102 7220 7200)"
+	MOCK_COMMANDS=""
+	MOCK_PTY_IMAGE=""
+	return 0
+}
+
 test_registered_v2_service() {
 	local platform="" output="" binary="" invalid=""
 	local v2_root="${HOME}/.aidevops/runtimes/opencode-v2"
@@ -634,6 +679,7 @@ test_registered_v2_service() {
 		MOCK_PROCESS_LINE="5101 1 ? 3000000 2:00:01 $MOCK_COMMAND"
 		output=$(cmd_kill_runaways)
 		assert_eq "$platform independent RSS limit remains enforced" "yes" "$(if [[ "$output" == *'RSS '* && -s "$MOCK_KILL_LOG" ]]; then printf yes; fi)"
+		test_v2_pty_daemon "$platform" "$binary" "$v2_root"
 		for invalid in 'opencode.exe run' 'node opencode.exe serve --service' "$binary serve" "$binary serve --service-extra" "$binary serve --service run"; do
 			MOCK_COMMAND="$invalid"
 			assert_eq "$platform non-service argv stays governed" "OVER" "$(_classify_runtime_limit 5101 7201 7200)"
