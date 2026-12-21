@@ -36,6 +36,7 @@ function createRecoveryHost(behavior, stats) {
         exited,
         kill: async () => {
           stats.killCount += 1;
+          stats.onKill?.();
           resolveExit(0);
         },
         async write(line) {
@@ -78,9 +79,9 @@ function createRecoveryKit(replies, stats) {
   };
 }
 
-function createRecoveryHarness(behavior) {
+function createRecoveryHarness(behavior, { onKill } = {}) {
   let registered = null;
-  const stats = { spawnCount: 0, killCount: 0, restoreCount: 0 };
+  const stats = { spawnCount: 0, killCount: 0, restoreCount: 0, onKill };
   const replies = [];
   apply({
     react: { createElement: () => null },
@@ -265,6 +266,33 @@ test("acknowledges before a cold start, gives the first session/new the start bo
   ]);
   assert.equal(h.replies.length, 1);
   assert.equal(h.replies[0].text, "Warmed up.");
+});
+
+test("Stop during the ACP restart skips the second session attempt (GH#43458)", async () => {
+  let stop;
+  const steps = [];
+  const h = createRecoveryHarness(
+    ({ msg, emit }) => {
+      if (msg.method !== "session/new") return;
+      emit({
+        jsonrpc: "2.0",
+        id: msg.id,
+        error: { code: -32001, message: "restart required", data: { restartRequired: true } },
+      });
+    },
+    // Only restartAcp() kills here, so Stop lands after the retry was chosen.
+    { onKill: () => void stop() },
+  );
+  const result = await h.runTurn({
+    interruptible: (fn) => {
+      stop = fn;
+    },
+    step: (title) => steps.push(title),
+  });
+  assert.deepEqual(result, { ok: true, stopped: true });
+  assert.equal(h.stats.spawnCount, 1);
+  assert.deepEqual(steps, ["Starting aidevops"]);
+  assert.equal(h.replies.length, 0);
 });
 
 async function handleResumePrompt(msg, emit, mcpHandler) {

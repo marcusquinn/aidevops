@@ -13,7 +13,7 @@
 export const inject = ["react", "settingsCards", "host", "agents"];
 
 // Bump only when plugin files change; Buzz revisions are content hashes.
-const PLUGIN_VERSION = "1.11.1";
+const PLUGIN_VERSION = "1.11.2";
 const TYPE_ID = "aidevops";
 /** An empty project folder means the aidevops repository registered on this
  * computer: the launcher resolves it from `repos.json`. Agents for a project
@@ -1340,8 +1340,9 @@ class Runner {
       if (candidate.acp?.alive) liveSiblings.push(candidate);
     }
     if (liveSiblings.length < MAX_ACP_POOL_PER_AGENT) return;
+    // `running` covers a cold start: `active` is unset until its session opens.
     const idleSiblings = liveSiblings
-      .filter((candidate) => !candidate.active)
+      .filter((candidate) => !candidate.active && !candidate.running)
       .sort((a, b) => a.lastUsedAt - b.lastUsedAt);
     const excess = liveSiblings.length - MAX_ACP_POOL_PER_AGENT + 1;
     for (const victim of idleSiblings.slice(0, excess)) {
@@ -1539,7 +1540,8 @@ class Runner {
     return resumed || this.openSession(runtime, acp, job);
   }
 
-  /** The agent's session for this conversation, resumed or opened when it has none. */
+  /** The agent's session for this conversation, resumed or opened when it has
+   * none; null when the turn was stopped before a session was opened. */
   async sessionFor(runtime, job) {
     const savedKey = resumeKey(
       job.delivery.agent?.key,
@@ -1549,7 +1551,9 @@ class Runner {
     );
     const coldStart = () => job.delivery.step?.(COLD_START_STEP);
     for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (job.control?.stopped) return null;
       const acp = await this.ensureAcp(runtime, job.config, coldStart);
+      if (job.control?.stopped) return null;
       let session = runtime.sessions.get(job.conversation.key);
       if (!session) {
         try {
@@ -1589,7 +1593,9 @@ class Runner {
   /** Executes one turn attempt; returns `{ retry: true }` if ACP signaled a pre-turn restart. */
   async runTurnAttempt(runtime, job, canRetry) {
     const { delivery, conversation, control } = job;
-    const { acp, session } = await this.sessionFor(runtime, job);
+    const opened = await this.sessionFor(runtime, job);
+    if (!opened) return { done: true, result: { ok: true, stopped: true } };
+    const { acp, session } = opened;
     const prompt = await this.kit.turnPrompt(
       delivery,
       conversation,
