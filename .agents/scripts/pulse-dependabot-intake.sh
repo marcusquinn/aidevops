@@ -181,7 +181,9 @@ Closing this generated intake as a duplicate of #${canonical_number}. Both issue
 # GH#41092: Dependabot can retarget the same PR to a newer head after an intake
 # completed. Prefer the completed intake recorded for the current head, else the
 # newest. Prints "<number>\t<recorded-head>" (head from the head marker or the
-# legacy "Observed head" line; empty when unrecorded).
+# legacy "Observed head" line; empty when unrecorded). GH#43581: a closed
+# worker intake awaiting labels prints "pending\t<number>" instead. It can
+# suppress duplicate work but must never authorize closing the source.
 _pulse_dependabot_completed_intake_issue() {
 	local pr_number="$1"
 	local repo_slug="$2"
@@ -197,19 +199,22 @@ _pulse_dependabot_completed_intake_issue() {
 			 | select((.body // "") | contains($marker))
 			 | ([.labels[]?.name // ""] | unique) as $labels
 			 | select(($labels | index("origin:worker")) != null)
-			 | select(($labels | index("status:done")) != null)
-			 | select(
-				(($labels | index("solved:worker")) != null)
-				or (($labels | map(select(startswith("solved:"))) | length) == 0)
-			 )
-			 | {number: .number, head: (
+			 | ($labels | index("status:done") != null) as $done
+			 | select(($done and ($labels | index("solved:worker") != null))
+				or ($labels | all(.[]; startswith("solved:") | not)))
+			 | {number: .number, done: $done, head: (
 				((.body // "") | capture("aidevops:dependabot-intake-head head=(?<h>[A-Za-z0-9_-]+) -->").h)
 				// ((.body // "") | capture("Observed head: `(?<h>[A-Za-z0-9_-]+)`").h)
-				// "")}] as $m
-		| if ($m | length) == 0 then ""
-		  else (([$m[] | select($head != "" and .head == $head)] | .[0])
-				// ($m | sort_by(-.number) | .[0]))
-			| "\(.number)\t\(.head)"
+				// "")}
+			 | select(.done or .head == "" or .head == $head)]
+		| sort_by(-.number) as $matches
+		| ($matches | map(select(.done))) as $completed
+		| (first($completed[] | select($head != "" and .head == $head))
+			// first($matches[] | select(.done | not))
+			// $completed[0])
+		| if . == null then ""
+		  elif .done then "\(.number)\t\(.head)"
+		  else "pending\t\(.number)"
 		  end' 2>/dev/null
 	return $?
 }
@@ -324,6 +329,10 @@ _pulse_dependabot_close_superseded_source_pr() {
 	intake_row=$(_pulse_dependabot_completed_intake_issue \
 		"$pr_number" "$repo_slug" "$marker" "$expected_head_sha") || return 2
 	IFS=$'\t' read -r intake_issue intake_head <<<"$intake_row"
+	if [[ "$intake_issue" == "pending" && "$intake_head" =~ ^[0-9]+$ ]]; then
+		echo "[pulse-dependabot-intake] PR #${pr_number} in ${repo_slug}: closed intake #${intake_head} awaiting terminal labels; preserving source without duplicate intake" >>"$LOGFILE"
+		return 3
+	fi
 	[[ "$intake_issue" =~ ^[0-9]+$ ]] || return 1
 	_PULSE_DEPENDABOT_COMPLETED_INTAKE_HEAD="${intake_head:-}"
 	_PULSE_DEPENDABOT_COMPLETED_INTAKE_ISSUE="$intake_issue"
@@ -432,6 +441,7 @@ _pulse_dependabot_preflight_route() {
 		reconcile_rc=$?
 	fi
 	[[ "$reconcile_rc" -eq 1 ]] && return 0
+	[[ "$reconcile_rc" -eq 3 ]] && return 6
 	# GH#41092: Dependabot retargeted this PR after the intake completed. The
 	# default branch does not cover the current head (base-entry-mismatch) and the
 	# completed intake was recorded for a different head (or a legacy intake
