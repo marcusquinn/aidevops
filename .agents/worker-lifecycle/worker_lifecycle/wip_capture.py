@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess  # nosec B404 # fixed local Git, explicit argv
 import tempfile
@@ -43,6 +44,8 @@ _CAPTURE_CONFIG = (
     "-c", "core.untrackedCache=false", "-c", "gc.auto=0",
     "-c", "maintenance.auto=false",
 )
+# Names recorded by the snapshot's GH#43583 exclusion: one path component only.
+_PLAIN_NAME = re.compile(r"\.?[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
 def _branch(path: Path) -> str:
@@ -54,13 +57,17 @@ def _branch(path: Path) -> str:
         return "detached"
 
 
+def _plain_name(value: object) -> bool:
+    """A single directory name with no separator, glob or pathspec magic."""
+    return isinstance(value, str) and _PLAIN_NAME.fullmatch(value) is not None
+
+
 def _excluded_dirs(snapshot: dict) -> tuple[str, ...]:
     """Plain directory names the snapshot left out of its untracked payload."""
     names = snapshot.get("excluded_untracked_dirs", [])
-    if (not isinstance(names, list)
-            or not all(isinstance(name, str) and name and not set(name) & set("/\\*?[]:!")
-                       for name in names)
-            or names != sorted(set(names))):
+    if not isinstance(names, list) or not all(map(_plain_name, names)):
+        raise ValueError("git_admin:wip_ref_invalid_exclusion")
+    if names != sorted(set(names)):
         raise ValueError("git_admin:wip_ref_invalid_exclusion")
     return tuple(names)
 
