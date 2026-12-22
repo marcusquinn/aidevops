@@ -251,7 +251,7 @@ assert_ephemeral_comment_uses_exact_shim_without_rest_retry() {
 	local body_dir="${TEST_ROOT}/aidevops-triage-comment.Ab12Cd"
 	local body_file="${body_dir}/comment.md"
 	mkdir -p "$body_dir"
-	printf 'Validated review\n\n<!-- aidevops:sig -->\n---\nexisting\n' >"$body_file"
+	printf 'Validated review\n\n<!-- aidevops:sig -->\n---\n[aidevops.sh](https://aidevops.sh) existing\n' >"$body_file"
 	local exact_command=""
 	local rest_calls=0
 	_gh_with_timeout() {
