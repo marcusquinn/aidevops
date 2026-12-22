@@ -15,6 +15,9 @@ OPAQUE_ADMIN_FILES = READINESS_ADMIN_FILES | {
     # pre-commit hook is interrupted. It may hold the only copy of that work,
     # so it is preserved as bounded opaque data, never deleted or interpreted.
     "lint-staged_unstaged.patch",
+    # GH#43525: Codex archive identity marker is validated as codex.archiveid
+    # only, preserved as bounded evidence, and never restored to a new worktree.
+    "codex-archive.config",
 }
 MAX_READINESS_BYTES = 1024 * 1024
 

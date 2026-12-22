@@ -187,7 +187,8 @@ def restore_administration(root, archive, preserved=False):
                           for name, value in updates))
     for name in ADMIN_FILES - state['files'].keys():
         (admin / name).unlink(missing_ok=True)
-    for name, value in state["files"].items():
+    from worktree_archive_codex_identity import restorable_admin_files
+    for name, value in restorable_admin_files(state["files"]):
         target = admin / name
         # Newly reconstructed metadata directories may contain private state.
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
