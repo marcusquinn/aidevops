@@ -240,7 +240,8 @@ cmd_switch() {
 _registry_verify_owner() {
 	local wt_path="${1:-}"
 	local session_id="${2:-}"
-	[[ -n "$wt_path" && "$session_id" == ses_* ]] || return 1
+	[[ -n "$wt_path" && -n "$session_id" ]] || return 1
+	[[ "$session_id" == ses_* || ( -n "${CODEX_THREAD_ID:-}" && "$session_id" == "$CODEX_THREAD_ID" ) ]] || return 1
 
 	local registry_path=""
 	registry_path=$(_wt_registry_lookup_path "$wt_path") || return 1
@@ -356,7 +357,7 @@ cmd_registry() {
 _registry_release() {
 	local wt_path=""
 	local owner_pid="${OPENCODE_PID:-${PRE_EDIT_OWNER_PID:-}}"
-	local owner_session="${OPENCODE_SESSION_ID:-${CLAUDE_SESSION_ID:-}}"
+	local owner_session="${OPENCODE_SESSION_ID:-${CLAUDE_SESSION_ID:-${CODEX_THREAD_ID:-}}}"
 	# GH#43224: match the owner pre-edit and creation register (runtime, not the
 	# tool call's transient shell).
 	if [[ -z "$owner_pid" ]] && declare -F _resolve_worktree_owner_pid >/dev/null 2>&1; then

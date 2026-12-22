@@ -766,7 +766,7 @@ cmd_complete() {
 	current_root=$(git rev-parse --show-toplevel 2>/dev/null || true)
 	local current_branch=""
 	local owner_pid=""
-	local owner_session="${AIDEVOPS_SESSION_ID:-${OPENCODE_SESSION_ID:-${CLAUDE_SESSION_ID:-$_FULL_LOOP_OWNER_SESSION_FALLBACK}}}"
+	local owner_session="${AIDEVOPS_SESSION_ID:-${OPENCODE_SESSION_ID:-${CLAUDE_SESSION_ID:-${CODEX_THREAD_ID:-$_FULL_LOOP_OWNER_SESSION_FALLBACK}}}}"
 	local receipt_path=""
 	current_branch=$(git branch --show-current 2>/dev/null || true)
 	owner_pid="${PPID:-}"
@@ -1465,7 +1465,7 @@ _full_loop_retire_finalized_cleanup_marker() {
 	local owner_pid=""
 	local owner_identity=""
 	local tracked_marker=""
-	local owner_session="${AIDEVOPS_SESSION_ID:-${OPENCODE_SESSION_ID:-${CLAUDE_SESSION_ID:-$_FULL_LOOP_OWNER_SESSION_FALLBACK}}}"
+	local owner_session="${AIDEVOPS_SESSION_ID:-${OPENCODE_SESSION_ID:-${CLAUDE_SESSION_ID:-${CODEX_THREAD_ID:-$_FULL_LOOP_OWNER_SESSION_FALLBACK}}}}"
 	worktree=$(git rev-parse --show-toplevel 2>/dev/null) || return 1
 	marker_path="${worktree}/.agents/.full-loop-cleanup-deferred"
 	[[ -e "$marker_path" || -L "$marker_path" ]] || return 0
@@ -1597,7 +1597,7 @@ _full_loop_relinquish_finalized_session() {
 	local pr_number="$2"
 	local receipt_path="" worktree=""
 	local owner_pid="${PPID:-}"
-	local owner_session="${AIDEVOPS_SESSION_ID:-${OPENCODE_SESSION_ID:-${CLAUDE_SESSION_ID:-$_FULL_LOOP_OWNER_SESSION_FALLBACK}}}"
+	local owner_session="${AIDEVOPS_SESSION_ID:-${OPENCODE_SESSION_ID:-${CLAUDE_SESSION_ID:-${CODEX_THREAD_ID:-$_FULL_LOOP_OWNER_SESSION_FALLBACK}}}}"
 	if declare -F _resolve_worktree_owner_pid >/dev/null 2>&1; then
 		owner_pid=$(_resolve_worktree_owner_pid "" 2>/dev/null || printf '%s' "${PPID:-}")
 	fi

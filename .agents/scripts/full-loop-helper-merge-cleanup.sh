@@ -549,7 +549,7 @@ _merge_record_deferred_cleanup_owner() {
 		return 1
 	fi
 
-	local owner_session="${AIDEVOPS_SESSION_ID:-${OPENCODE_SESSION_ID:-${CLAUDE_SESSION_ID:-$_FULL_LOOP_OWNER_SESSION_FALLBACK}}}"
+	local owner_session="${AIDEVOPS_SESSION_ID:-${OPENCODE_SESSION_ID:-${CLAUDE_SESSION_ID:-${CODEX_THREAD_ID:-$_FULL_LOOP_OWNER_SESSION_FALLBACK}}}}"
 	if ! declare -F full_loop_write_cleanup_deferred >/dev/null 2>&1; then
 		_merge_cleanup_owner_fail "receipt-writer-unavailable"
 		return 1

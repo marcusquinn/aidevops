@@ -1327,7 +1327,7 @@ _cmd_add_accept_owned_active_collision() {
 	local explicit_issue="$2"
 	local owner_info=""
 	local owner_pid="" owner_session="" owner_batch="" owner_task="" owner_created=""
-	local current_session="${OPENCODE_SESSION_ID:-${CLAUDE_SESSION_ID:-}}"
+	local current_session="${OPENCODE_SESSION_ID:-${CLAUDE_SESSION_ID:-${CODEX_THREAD_ID:-}}}"
 	owner_info=$(check_worktree_owner "$_ADD_COLLISION_PATH" 2>/dev/null || true)
 	IFS='|' read -r owner_pid owner_session owner_batch owner_task owner_created <<<"$owner_info"
 	if [[ -z "$explicit_issue" || -z "$current_session" ||
@@ -2073,7 +2073,7 @@ _cmd_add_verify_created_generation() {
 	local path="$2"
 	local explicit_issue="$3"
 	local owner_pid=""
-	local owner_session="${OPENCODE_SESSION_ID:-${CLAUDE_SESSION_ID:-}}"
+	local owner_session="${OPENCODE_SESSION_ID:-${CLAUDE_SESSION_ID:-${CODEX_THREAD_ID:-}}}"
 	local registration_status=0
 	local registration_contract=""
 	local registered_owner_pid=""

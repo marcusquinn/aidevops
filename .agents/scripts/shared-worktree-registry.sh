@@ -159,8 +159,8 @@ _is_ai_runtime_comm() {
 	opencode | .opencode | opencode-cli | .opencode-cli | opencode2 | .opencode2 | opencode.exe | .opencode.exe)
 		return 0
 		;;
-	# Claude Code CLI
-	claude | .claude)
+	# Codex and Claude Code CLI
+	codex | .codex | claude | .claude)
 		return 0
 		;;
 	Antigravity | antigravity)
@@ -207,7 +207,7 @@ _is_transient_runtime_wrapper_comm() {
 
 # Resolve the caller's interactive session ID from runtime environment variables.
 _wt_caller_session_id() {
-	printf '%s' "${OPENCODE_SESSION_ID:-${CLAUDE_SESSION_ID:-}}"
+	printf '%s' "${OPENCODE_SESSION_ID:-${CLAUDE_SESSION_ID:-${CODEX_THREAD_ID:-}}}"
 	return 0
 }
 
@@ -545,6 +545,9 @@ register_worktree() {
 	owner_pid=$(_resolve_worktree_owner_pid "$owner_pid_override")
 	local owner_comm
 	owner_comm=$(_get_proc_comm "$owner_pid")
+	if [[ ( "$owner_comm" == codex || "$owner_comm" == .codex ) && -z "$session_id" ]]; then
+		return 1
+	fi
 	local owner_process_start=""
 	owner_process_start=$(_wt_process_start_token_for_pid "$owner_pid") || return 1
 
@@ -637,10 +640,16 @@ claim_worktree_ownership() {
 	owner_pid=$(_resolve_worktree_owner_pid "$owner_pid_override")
 	local owner_comm
 	owner_comm=$(_get_proc_comm "$owner_pid")
+	if [[ ( "$owner_comm" == codex || "$owner_comm" == .codex ) && -z "$session_id" ]]; then
+		return 1
+	fi
 	local owner_process_start=""
 	owner_process_start=$(_wt_process_start_token_for_pid "$owner_pid") || return 1
 	local trusted_opencode_session=0
 	_wt_is_trusted_opencode_session "$session_id" && trusted_opencode_session=1
+	if [[ -z "${OPENCODE_SESSION_ID:-}${CLAUDE_SESSION_ID:-}" && -n "${CODEX_THREAD_ID:-}" && "$session_id" == "$CODEX_THREAD_ID" ]]; then
+		trusted_opencode_session=2
+	fi
 
 	_init_registry_db || return 1
 	wt_path=$(_wt_registry_lookup_path "$wt_path")
@@ -1290,9 +1299,13 @@ _wt_is_worktree_owned_by_others_for_resolved_pid() {
 		local current_process_start=""
 		current_process_start=$(_wt_process_start_token_for_pid "$my_pid") || return 0
 		if [[ -n "$registered_process_start" && "$registered_process_start" == "$current_process_start" ]]; then
-			# GH#42372: OpenCode 2 sessions share one opencode-cli service PID.
-			# Only treat the row as self-owned when the session matches or either side is unscoped.
-			if [[ -z "$registered_owner_session" || -z "$caller_session" || "$registered_owner_session" == "$caller_session" ]]; then
+			# A Codex process may host several threads. Unscoped Codex rows
+			# cannot prove that the caller owns this worktree.
+			local owner_comm=""
+			owner_comm=$(_get_proc_comm "$owner_pid")
+			if [[ ( -z "${OPENCODE_SESSION_ID:-}${CLAUDE_SESSION_ID:-}" && -n "${CODEX_THREAD_ID:-}" ) || "$owner_comm" == codex || "$owner_comm" == .codex ]]; then
+				[[ -n "$registered_owner_session" && -n "$caller_session" && "$registered_owner_session" == "$caller_session" ]] && return 1
+			elif [[ -z "$registered_owner_session" || -z "$caller_session" || "$registered_owner_session" == "$caller_session" ]]; then
 				return 1
 			fi
 		fi
@@ -1386,7 +1399,14 @@ is_worktree_owned_by_others_for_pid() {
 	local wt_path="$1"
 	local expected_owner_pid="$2"
 	[[ "$expected_owner_pid" =~ ^[0-9]+$ ]] || return 0
-	_wt_is_worktree_owned_by_others_for_resolved_pid "$wt_path" "$expected_owner_pid"
+	# A cleanup executor can prove its own short-lived lease by its exact
+	# PID, session, task, and current process generation.
+	local lease_session="cleanup:${expected_owner_pid}"
+	if worktree_has_exact_owner_contract "$wt_path" "$expected_owner_pid" "$lease_session" "worktree-removal"; then
+		_wt_is_worktree_owned_by_others_for_resolved_pid "$wt_path" "$expected_owner_pid" "$lease_session"
+	else
+		_wt_is_worktree_owned_by_others_for_resolved_pid "$wt_path" "$expected_owner_pid"
+	fi
 	return $?
 }
 

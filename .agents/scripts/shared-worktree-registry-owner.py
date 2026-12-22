@@ -102,8 +102,11 @@ def claim(connection: sqlite3.Connection, args: list[str]) -> str:
     values = owner_values(args)
     pid, session = values[1:3]
     process_start = values[6]
+    if values[5] in ("codex", ".codex") and not session:
+        return "0|unscoped-codex-owner"
     existing = connection.execute(
-        """SELECT owner_pid, COALESCE(owner_session, '')
+        """SELECT owner_pid, COALESCE(owner_session, ''), COALESCE(owner_comm, ''),
+                  COALESCE(owner_process_start, '')
            FROM worktree_owners WHERE worktree_path = ?""", (path,)
     ).fetchone()
     if os.name == "posix" and existing and isinstance(existing[0], int) and existing[0] != pid:
@@ -118,6 +121,10 @@ def claim(connection: sqlite3.Connection, args: list[str]) -> str:
         except (PermissionError, OSError):
             # An inaccessible process is not evidence of a dead owner.
             pass
+    if (existing and existing[0] == pid and (existing[2] in ("codex", ".codex") or args[9] == "2")
+            and (not existing[1] or not session)
+            and (not existing[3] or not process_start or existing[3] == process_start)):
+        return "0|unscoped-codex-owner"
     connection.execute(
         """UPDATE worktree_owners SET branch = ?, owner_pid = ?, owner_session = ?,
            owner_batch = ?, task_id = ?, owner_comm = ?, owner_process_start = ?,
@@ -127,7 +134,7 @@ def claim(connection: sqlite3.Connection, args: list[str]) -> str:
                     AND owner_process_start <> ?)))
                 OR (? AND owner_session = ?))""",
         (*values, path, pid, session, process_start, process_start,
-         args[9] == "1", session),
+         args[9] in ("1", "2"), session),
     )
     connection.execute(
         """INSERT OR IGNORE INTO worktree_owners
@@ -175,6 +182,8 @@ def begin_creation_command(args):
 
 def write_owner(connection, operation, args):
     if operation == "register":
+        if args[7] in ("codex", ".codex") and not args[4]:
+            return False, ""
         connection.execute(
             """INSERT OR REPLACE INTO worktree_owners
             (worktree_path, branch, owner_pid, owner_session, owner_batch,

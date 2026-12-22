@@ -6,6 +6,9 @@
 
 set -uo pipefail
 
+# These fixtures model non-Codex and OpenCode sessions explicitly.
+unset CODEX_THREAD_ID
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 REGISTRY_LIB="${SCRIPT_DIR}/../shared-worktree-registry.sh"
 WORKTREE_HELPER="${SCRIPT_DIR}/../worktree-helper.sh"

@@ -69,6 +69,17 @@ FRESH_PATH="${WORKTREES}/canonical-test-fresh-base"
 	exit 1
 }
 printf 'PASS worktree starts at freshly fetched origin/main\n'
+if [[ -n "${CODEX_THREAD_ID:-}" && -z "${OPENCODE_SESSION_ID:-}${CLAUDE_SESSION_ID:-}" ]]; then
+	if [[ "$("$HELPER" registry verify-owner "$FRESH_PATH" "$CODEX_THREAD_ID")" != VERIFIED ]]; then
+		printf 'FAIL Codex thread ownership did not verify after creation\n'
+		exit 1
+	fi
+	if env CODEX_THREAD_ID=fixture-other "$HELPER" registry verify-owner "$FRESH_PATH" "$CODEX_THREAD_ID" >/dev/null 2>&1; then
+		printf 'FAIL another Codex thread verified the owner\n'
+		exit 1
+	fi
+	printf 'PASS created worktree verifies the Codex thread owner\n'
+fi
 if compgen -G "${WORKTREES}/.canonical-fetch-*" >/dev/null; then
 	printf 'FAIL temporary fetch worktree was not removed\n'
 	exit 1

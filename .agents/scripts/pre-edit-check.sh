@@ -1124,7 +1124,7 @@ if [[ -z "$worktree_owner_pid" ]] && declare -F _resolve_worktree_owner_pid >/de
 	worktree_owner_pid=$(_resolve_worktree_owner_pid "" 2>/dev/null) || worktree_owner_pid=""
 fi
 worktree_owner_pid="${worktree_owner_pid:-${PPID:-$$}}"
-worktree_owner_session="${OPENCODE_SESSION_ID:-${CLAUDE_SESSION_ID:-}}"
+worktree_owner_session="${OPENCODE_SESSION_ID:-${CLAUDE_SESSION_ID:-${CODEX_THREAD_ID:-}}}"
 
 if declare -f claim_worktree_ownership >/dev/null 2>&1; then
 	if ! claim_worktree_ownership "$worktree_path" "$current_branch" --owner-pid "$worktree_owner_pid" --session "$worktree_owner_session"; then
