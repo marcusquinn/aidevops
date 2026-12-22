@@ -9,7 +9,7 @@ import json
 import os
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any
 
@@ -350,23 +350,7 @@ def evaluate_invocations(
 def _evaluation_options(
     legacy_options: tuple[Any, ...], named_options: dict[str, Any]
 ) -> _EvaluationOptions:
-    names = (
-        "guard_path",
-        "worker",
-        "worker_id",
-        "network_helper",
-        "account_mutation_authorization",
-        "account_mutation_source",
-        "process_termination_guard",
-        "runtime_pid",
-        "runtime_process_identity",
-        "process_table_fixture",
-        "account_mutation_workspace_root",
-        "approval_helper",
-        "owned_listener_roots",
-        "listener_table_fixture",
-        "allow_secret_io",
-    )
+    names = tuple(field.name for field in fields(_EvaluationOptions))
     if len(legacy_options) > len(names):
         maximum_arguments = len(names) + 3
         raise TypeError(

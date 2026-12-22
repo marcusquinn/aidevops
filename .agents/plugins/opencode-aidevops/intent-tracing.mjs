@@ -33,28 +33,31 @@ const FALLBACK_INTENT_BY_OPERATION = new Map([
   ["use", "Using the requested tool"],
 ]);
 
-const TOOL_OPERATION_BY_NAME = new Map([
-  ["read", "read"],
-  ["grep", "search"],
-  ["glob", "search"],
-  ["osgrep", "search"],
-  ["bash", "execute"],
-  ["shell", "execute"],
-  ["apply_patch", "write"],
-  ["edit", "write"],
-  ["write", "write"],
-  ["task", "research"],
-  ["ai_research", "research"],
-  ["webfetch", "fetch"],
-  ["todowrite", "track"],
-  ["skill", "load"],
-]);
+const TOOL_OPERATION_BY_NAME = Object.freeze({
+  read: "read",
+  grep: "search",
+  glob: "search",
+  osgrep: "search",
+  bash: "execute",
+  shell: "execute",
+  apply_patch: "write",
+  edit: "write",
+  write: "write",
+  task: "research",
+  ai_research: "research",
+  webfetch: "fetch",
+  todowrite: "track",
+  skill: "load",
+});
 
 function operationClass(toolName) {
   const normalized = typeof toolName === "string"
     ? toolName.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").slice(0, 64)
     : "";
-  return normalized ? (TOOL_OPERATION_BY_NAME.get(normalized) || "use") : "";
+  if (!normalized) return "";
+  return Object.hasOwn(TOOL_OPERATION_BY_NAME, normalized)
+    ? TOOL_OPERATION_BY_NAME[normalized]
+    : "use";
 }
 
 /** Derive a privacy-safe fallback from tool identity alone. */

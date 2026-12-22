@@ -13,16 +13,17 @@ from __future__ import annotations
 
 import os
 import re
-from dataclasses import dataclass
 from typing import Any
 
 from command_policy_config import _decision
-from command_policy_secret_paths import (
+from command_policy_secret_operands import (
+    OperandSpec,
     check_inline_code,
     check_tokens,
-    credential_path_reason,
-    secret_file_reason,
+    collect_operands,
+    consume_flag,
 )
+from command_policy_secret_paths import credential_path_reason, secret_file_reason
 
 RULE_STORE_READ = "secret.store-read"
 RULE_ENV_READ = "secret.env-read"
@@ -71,20 +72,7 @@ DENY_HINT = (
     "inspect credentials locally. Public key files ending .pub are allowed."
 )
 
-
-@dataclass(frozen=True)
-class _OperandSpec:
-    script_flags: frozenset[str]
-    script_prefixes: tuple[str, ...]
-    file_flags: frozenset[str]
-    file_prefixes: tuple[str, ...]
-    skip_one_flags: frozenset[str]
-    skip_two_flags: frozenset[str] = frozenset()
-    two_arg_file_flags: frozenset[str] = frozenset()
-    collect_scripts: bool = True
-
-
-_SEARCH_SPEC = _OperandSpec(
+_SEARCH_SPEC = OperandSpec(
     script_flags=frozenset({"-e", "--regexp"}),
     script_prefixes=("--regexp=",),
     file_flags=frozenset({"-f", "--file"}),
@@ -99,7 +87,7 @@ _SEARCH_SPEC = _OperandSpec(
     collect_scripts=False,
 )
 
-_SCRIPT_FILTER_SPEC = _OperandSpec(
+_SCRIPT_FILTER_SPEC = OperandSpec(
     script_flags=frozenset({"-e", "--expression"}),
     script_prefixes=("--expression=",),
     file_flags=frozenset({"-f", "--file", "--from-file"}),
@@ -123,61 +111,11 @@ def _check_store_read(cmd: str, args: list[str]) -> tuple[str, str] | None:
     return (RULE_ENV_READ, f"sensitive environment variable print ({bad_env})") if bad_env else None
 
 
-def _consume_flag(args: list[str], index: int, flags: frozenset[str], prefixes: tuple[str, ...]) -> tuple[str | None, int]:
-    arg = args[index]
-    if arg in flags:
-        return (args[index + 1] if index + 1 < len(args) else ""), 2
-    return (arg.split("=", 1)[1], 1) if arg.startswith(prefixes) else (None, 0)
-
-
-def _step_option(args: list[str], index: int, spec: _OperandSpec, scripts: list[str], files: list[str]) -> tuple[int, bool]:
-    val, step = _consume_flag(args, index, spec.script_flags, spec.script_prefixes)
-    if step:
-        if spec.collect_scripts and val:
-            scripts.append(val)
-        return step, True
-    val, step = _consume_flag(args, index, spec.file_flags, spec.file_prefixes)
-    if step:
-        if val:
-            files.append(val)
-        return step, True
-    arg = args[index]
-    if arg in spec.two_arg_file_flags and index + 2 < len(args):
-        files.append(args[index + 2])
-        return 3, False
-    return (3 if arg in spec.skip_two_flags else (2 if arg in spec.skip_one_flags else 1)), False
-
-
-def _collect_operands(args: list[str], spec: _OperandSpec) -> tuple[list[str], list[str]]:
-    scripts: list[str] = []
-    files: list[str] = []
-    has_first = False
-    end_opts = False
-    index = 0
-    while index < len(args):
-        arg = args[index]
-        if end_opts or not arg.startswith("-"):
-            if has_first:
-                files.append(arg)
-            elif spec.collect_scripts:
-                scripts.append(arg)
-            has_first = True
-            index += 1
-        elif arg == "--":
-            end_opts = True
-            index += 1
-        else:
-            step, sets_first = _step_option(args, index, spec, scripts, files)
-            has_first = has_first or sets_first
-            index += step
-    return scripts, files
-
-
 def _check_git_invocation(args: list[str], cwd: str) -> tuple[str, str] | None:
     dir_flags = frozenset({"-C", "--git-dir", "--work-tree"})
     index = 0
     while index < len(args):
-        dir_val, step = _consume_flag(args, index, dir_flags, ("--git-dir=", "--work-tree="))
+        dir_val, step = consume_flag(args, index, dir_flags, ("--git-dir=", "--work-tree="))
         if step:
             hit = credential_path_reason(dir_val or "", cwd)
             if hit:
@@ -207,7 +145,7 @@ def _gh_file_targets(args: list[str]) -> list[str]:
     positional: list[str] = []
     index = 0
     while index < len(args):
-        val, step = _consume_flag(args, index, file_flags, ("--body-file=", "--input=", "--file="))
+        val, step = consume_flag(args, index, file_flags, ("--body-file=", "--input=", "--file="))
         if step:
             targets.append(val or "")
             index += step
@@ -226,7 +164,7 @@ def _check_interpreter_invocation(cmd: str, args: list[str], cwd: str) -> tuple[
     prefixes = tuple(f"{flag}=" for flag in inline_flags)
     index = 0
     while index < len(args):
-        code, step = _consume_flag(args, index, inline_flags, prefixes)
+        code, step = consume_flag(args, index, inline_flags, prefixes)
         hit = check_inline_code(code or "", cwd) if step else check_tokens([args[index]], cwd, credential_path_reason)
         if hit:
             return hit
@@ -235,14 +173,14 @@ def _check_interpreter_invocation(cmd: str, args: list[str], cwd: str) -> tuple[
 
 
 def _check_script_filter(args: list[str], cwd: str) -> tuple[str, str] | None:
-    scripts, files = _collect_operands(args, _SCRIPT_FILTER_SPEC)
+    scripts, files = collect_operands(args, _SCRIPT_FILTER_SPEC)
     script_hit = next((hit for script in scripts for hit in (check_inline_code(script, cwd),) if hit), None)
     return script_hit or check_tokens(files, cwd, secret_file_reason)
 
 
 def _check_command_body(cmd: str, args: list[str], cwd: str) -> tuple[str, str] | None:
     if cmd in SEARCH_COMMANDS:
-        _, files = _collect_operands(args, _SEARCH_SPEC)
+        _, files = collect_operands(args, _SEARCH_SPEC)
         return check_tokens(files, cwd, secret_file_reason)
     if cmd in SCRIPT_FILTER_COMMANDS:
         return _check_script_filter(args, cwd)
@@ -256,18 +194,17 @@ def _check_command_body(cmd: str, args: list[str], cwd: str) -> tuple[str, str] 
 def _check_invocation(argv: list[str], cwd: str) -> tuple[str, str] | None:
     if not argv:
         return None
-    cmd = os.path.basename(argv[0])
-    args = argv[1:]
+    cmd, args = os.path.basename(argv[0]), argv[1:]
     if cmd in SAFE_METADATA_COMMANDS:
         return None
-    special = _check_store_read(cmd, args)
-    if special:
-        return special
-    if cmd == "git":
-        return _check_git_invocation(args, cwd)
-    if cmd == "gh":
-        return check_tokens(_gh_file_targets(args), cwd, secret_file_reason)
-    return credential_path_reason(cwd, cwd) or _check_command_body(cmd, args, cwd)
+    handlers = {
+        "git": lambda: _check_git_invocation(args, cwd),
+        "gh": lambda: check_tokens(_gh_file_targets(args), cwd, secret_file_reason),
+    }
+    dispatch = handlers.get(cmd)
+    return _check_store_read(cmd, args) or (
+        dispatch() if dispatch else (credential_path_reason(cwd, cwd) or _check_command_body(cmd, args, cwd))
+    )
 
 
 def evaluate_secret_reads(
