@@ -854,8 +854,8 @@ _cloudron_monitor_primary_entry() {
 	local remote_commit_sha=""
 	local remote_manifest=""
 	remote_manifest_result=$(_cloudron_monitor_fetch_remote_manifest "$slug" "$manifest_rel") || return $?
-	remote_commit_sha=$(printf '%s\n' "$remote_manifest_result" | awk 'NR == 1 { print; exit }')
-	remote_manifest=$(printf '%s\n' "$remote_manifest_result" | awk 'NR > 1 { print }')
+	remote_commit_sha="${remote_manifest_result%%$'\n'*}"
+	remote_manifest="${remote_manifest_result#*$'\n'}"
 	local package_title=""
 	if ! package_title=$(jq -er --arg string_type "$_CLOUDRON_MONITOR_JSON_TYPE_STRING" \
 		'.title | select(type == $string_type and test("\\S"))' <<<"$remote_manifest"); then
@@ -1031,6 +1031,46 @@ _cloudron_monitor_upstream_entry() {
 	return "$rc"
 }
 
+_cloudron_monitor_decode_base64() {
+	local encoded="$1"
+	printf '%s' "$encoded" | tr -d '\r\n' | base64 -D 2>/dev/null ||
+		printf '%s' "$encoded" | tr -d '\r\n' | base64 --decode 2>/dev/null
+	return $?
+}
+
+# Fetch Dockerfile (or Dockerfile.cloudron fallback on 404) at the exact remote
+# default-branch commit into $3. Returns 0 + prints filename, 2 when neither
+# file exists remotely, or 1 on API/decode failure (fail closed).
+_cloudron_monitor_fetch_remote_dockerfile() {
+	local slug="$1" commit_sha="$2" snapshot_dir="$3"
+	local candidate="" encoded="" err_file="" err_text="" rc=0
+	err_file=$(mktemp) || return 1
+	for candidate in Dockerfile Dockerfile.cloudron; do
+		rc=0
+		encoded=$(gh api "/repos/${slug}/contents/${candidate}?ref=${commit_sha}" --jq '.content' 2>"$err_file") || rc=$?
+		if [[ "$rc" -eq 0 && -n "$encoded" ]]; then
+			if _cloudron_monitor_decode_base64 "$encoded" >"${snapshot_dir}/${candidate}"; then
+				rm -f "$err_file"
+				printf '%s\n' "$candidate"
+				return 0
+			fi
+			rm -f "$err_file"
+			_cloudron_monitor_error "Remote ${candidate} content could not be decoded for ${slug}." || return 1
+		fi
+		err_text=$(<"$err_file")
+		if [[ "$err_text" == *"404"* || "$err_text" == *"Not Found"* ]]; then
+			continue
+		fi
+		rm -f "$err_file"
+		_cloudron_monitor_error "Could not fetch remote ${candidate} for ${slug} at ${commit_sha}." || return 1
+	done
+	rm -f "$err_file"
+	return 2
+}
+
+# GH#43532: audit the remote default branch at a captured commit SHA instead of
+# the read-only local canonical checkout, which stays behind origin/main until
+# explicitly synchronized and caused false-positive compatibility issues.
 _cloudron_monitor_compatibility_entry() {
 	local entry="$1"
 	local apply="$2"
@@ -1046,11 +1086,28 @@ _cloudron_monitor_compatibility_entry() {
 	[[ "$slug" == */* ]] || _cloudron_monitor_error "Cloudron compatibility monitoring requires a target slug." || return 1
 	[[ "$manifest_rel" != /* && "$manifest_rel" != *..* ]] || _cloudron_monitor_error "Unsafe manifest path configured for $slug." || return 1
 	repo_path="${repo_path/#\~/$HOME}"
-	[[ -d "$repo_path" ]] || _cloudron_monitor_error "Registered Cloudron package path is unavailable for $slug." || return 1
-	local findings=""
-	if findings=$(cloudron_package_compatibility_findings "$repo_path" "$manifest_rel"); then
-		return 0
+	local remote_manifest_result="" remote_commit_sha="" remote_manifest=""
+	remote_manifest_result=$(_cloudron_monitor_fetch_remote_manifest "$slug" "$manifest_rel") || return $?
+	remote_commit_sha="${remote_manifest_result%%$'\n'*}"
+	remote_manifest="${remote_manifest_result#*$'\n'}"
+	local snapshot_dir="" dockerfile_rel="" fetch_rc=0 findings="" find_rc=0
+	snapshot_dir=$(mktemp -d) || return 1
+	mkdir -p "$(dirname "${snapshot_dir}/${manifest_rel}")" || {
+		rm -rf "$snapshot_dir"
+		return 1
+	}
+	printf '%s\n' "$remote_manifest" >"${snapshot_dir}/${manifest_rel}" || {
+		rm -rf "$snapshot_dir"
+		return 1
+	}
+	dockerfile_rel=$(_cloudron_monitor_fetch_remote_dockerfile "$slug" "$remote_commit_sha" "$snapshot_dir") || fetch_rc=$?
+	if [[ "$fetch_rc" -ne 0 && "$fetch_rc" -ne 2 ]]; then
+		rm -rf "$snapshot_dir"
+		return "$fetch_rc"
 	fi
+	findings=$(cloudron_package_compatibility_findings "$snapshot_dir" "$manifest_rel") || find_rc=$?
+	rm -rf "$snapshot_dir"
+	[[ "$find_rc" -ne 0 ]] || return 0
 	[[ -n "$findings" ]] || return 1
 	local checksum=""
 	checksum=$(printf '%s\n' "$findings" | cksum | awk '{ print $1 }')
@@ -1058,9 +1115,10 @@ _cloudron_monitor_compatibility_entry() {
 	local title="Cloudron package compatibility audit found actionable drift"
 	local summary=""
 	local verification=""
-	printf -v summary 'The weekly compatibility audit reported:\n\n%s' "$findings"
+	# shellcheck disable=SC2016 # literal Markdown backticks
+	printf -v summary 'The weekly compatibility audit at remote default-branch commit `%s` reported:\n\n%s' "$remote_commit_sha" "$findings"
 	printf -v verification "Run \`cloudron-package-helper.sh check-compatibility\` and the package-specific test suite."
-	_cloudron_monitor_apply_finding "$apply" "$slug" "$title" "$fingerprint" "$summary" "$verification" "$manifest_rel" "$repo_path"
+	_cloudron_monitor_apply_finding "$apply" "$slug" "$title" "$fingerprint" "$summary" "$verification" "$manifest_rel" "$repo_path" "" "$dockerfile_rel"
 	return $?
 }
 

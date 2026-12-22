@@ -128,7 +128,40 @@ exit 1
 GH
 	write_fake_issue_wrapper "$bin_dir"
 	write_fake_catalog_commands "$bin_dir"
+	write_fake_dockerfile_commands "$bin_dir"
 	chmod +x "${bin_dir}/gh"
+	return 0
+}
+
+write_fake_dockerfile_commands() {
+	local bin_dir="$1"
+	cat >>"${bin_dir}/gh-source" <<'DOCKERFILE'
+if [[ "${1:-}" == "api" && ( "${2:-}" == "/repos/exampleorg/example-package/contents/Dockerfile?ref=0123456789012345678901234567890123456789" || "${2:-}" == "/repos/exampleorg/example-package/contents/Dockerfile.cloudron?ref=0123456789012345678901234567890123456789" ) ]]; then
+	if [[ "${MONITOR_REMOTE_DOCKERFILE_ERROR:-false}" == true ]]; then
+		printf 'gh: server error (HTTP 500)\n' >&2
+		exit 1
+	fi
+	requested_df="${2#/repos/exampleorg/example-package/contents/}"
+	requested_df="${requested_df%%\?*}"
+	if [[ -n "${MONITOR_REMOTE_DOCKERFILE_NAME:-}" && "$requested_df" != "${MONITOR_REMOTE_DOCKERFILE_NAME}" ]]; then
+		printf 'gh: Not Found (HTTP 404)\n' >&2
+		exit 1
+	fi
+	if [[ -n "${MONITOR_REMOTE_DOCKERFILE:-}" ]]; then
+		printf '%s\n' "$MONITOR_REMOTE_DOCKERFILE" | base64 | tr -d '\n'
+		printf '\n'
+		exit 0
+	fi
+	df_path=$(jq -r --arg df "$requested_df" '.initialized_repos[0].path + "/" + $df' "${HOME}/.config/aidevops/repos.json")
+	if [[ -f "$df_path" ]]; then
+		base64 <"$df_path" | tr -d '\n'
+		printf '\n'
+		exit 0
+	fi
+	printf 'gh: Not Found (HTTP 404)\n' >&2
+	exit 1
+fi
+DOCKERFILE
 	return 0
 }
 
@@ -1556,6 +1589,52 @@ test_monitor_worker_reserve_defers_and_overrides() {
 	return 0
 }
 
+test_monitor_compatibility_uses_remote_default_branch() {
+	local home_dir="${TEST_ROOT}/compat-remote-home"
+	local repo_dir="${TEST_ROOT}/compat-remote-package"
+	local bin_dir="${TEST_ROOT}/compat-remote-bin"
+	local log_file="${TEST_ROOT}/compat-remote-issues.log"
+	local output="" rc=0
+	write_fake_commands "$bin_dir"
+	write_fixture "$home_dir" "$repo_dir"
+	: >"$log_file"
+	# Stale local checkout still on 6.0.1, but remote default branch already uses 6.0.2: no finding.
+	printf 'FROM cloudron/base:6.0.1@sha256:7b1e729960c3ca312d26e886917ba89483241bba0219ff292858e10d9d5768ee\n' >"${repo_dir}/Dockerfile"
+	HOME="$home_dir" PATH="${bin_dir}:$PATH" MONITOR_TEST_LOG="$log_file" \
+		MONITOR_REMOTE_DOCKERFILE="FROM ${PINNED_BASE}" \
+		CLOUDRON_PACKAGE_ISSUE_WRAPPER="${bin_dir}/gh_create_issue" bash "$HELPER" compatibility --apply >/dev/null
+	assert_equal 0 "$(grep -c '^CALL ' "$log_file" || true)" "clean remote Dockerfile overrides stale local checkout"
+
+	# Fresh local checkout on 6.0.2, but remote Dockerfile.cloudron still on 6.0.1: finding filed with remote SHA and Dockerfile.cloudron scope.
+	printf 'FROM %s\n' "$PINNED_BASE" >"${repo_dir}/Dockerfile"
+	HOME="$home_dir" PATH="${bin_dir}:$PATH" MONITOR_TEST_LOG="$log_file" \
+		MONITOR_REMOTE_DOCKERFILE_NAME="Dockerfile.cloudron" \
+		MONITOR_REMOTE_DOCKERFILE="FROM cloudron/base:6.0.1@sha256:7b1e729960c3ca312d26e886917ba89483241bba0219ff292858e10d9d5768ee" \
+		CLOUDRON_PACKAGE_ISSUE_WRAPPER="${bin_dir}/gh_create_issue" bash "$HELPER" compatibility --apply >/dev/null
+	assert_equal 1 "$(grep -c '^CALL exampleorg/example-package$' "$log_file" || true)" "remote Dockerfile.cloudron drift creates finding"
+	grep -Fq '0123456789012345678901234567890123456789' "$log_file" &&
+		assert_equal true true "compatibility finding records remote default-branch commit SHA" ||
+		assert_equal true false "compatibility finding records remote default-branch commit SHA"
+	grep -Fq -- "- \`Dockerfile.cloudron\`" "$log_file" &&
+		assert_equal true true "compatibility finding scopes resolved Dockerfile.cloudron" ||
+		assert_equal true false "compatibility finding scopes resolved Dockerfile.cloudron"
+
+	# API failure fetching remote Dockerfile fails closed without filing a missing-Dockerfile issue.
+	if output=$(HOME="$home_dir" PATH="${bin_dir}:$PATH" MONITOR_TEST_LOG="$log_file" \
+		MONITOR_REMOTE_DOCKERFILE_ERROR=true \
+		CLOUDRON_PACKAGE_ISSUE_WRAPPER="${bin_dir}/gh_create_issue" bash "$HELPER" compatibility --apply 2>&1); then
+		rc=0
+	else
+		rc=$?
+	fi
+	assert_equal 1 "$rc" "remote Dockerfile API failure fails closed"
+	assert_equal 1 "$(grep -c '^CALL ' "$log_file" || true)" "remote Dockerfile API failure creates no false issue"
+	[[ "$output" == *"Could not fetch remote Dockerfile"* ]] &&
+		assert_equal true true "remote Dockerfile API failure reports actionable error" ||
+		assert_equal true false "remote Dockerfile API failure reports actionable error"
+	return 0
+}
+
 main() {
 	TEST_ROOT=$(mktemp -d)
 	trap cleanup EXIT
@@ -1563,6 +1642,7 @@ main() {
 	test_catalog_atomic_push_races
 	test_monitor_reconciles_catalog_once
 	test_monitor_deduplicates_and_preserves_source
+	test_monitor_compatibility_uses_remote_default_branch
 	test_monitor_setup_audit_reports_gaps
 	test_monitor_reports_stranded_upstream_findings
 	test_monitor_supersedes_only_idle_upstream_findings

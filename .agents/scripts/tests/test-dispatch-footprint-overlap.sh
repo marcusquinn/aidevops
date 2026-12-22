@@ -1424,6 +1424,10 @@ MOCK_GH
 	# shellcheck disable=SC2016 # Literal Markdown declaration.
 	monitor_body=$'<!-- aidevops:cloudron-package-monitor upstream-v0.9.23 -->\n\n### Files Scope\n- `Dockerfile`\n- `CloudronManifest.json`'
 	# shellcheck disable=SC2016 # Literal Markdown declaration.
+	compat_body=$'<!-- aidevops:cloudron-package-monitor compatibility-1234567890 -->\n\n### Files Scope\n- `Dockerfile`\n- `CloudronManifest.json`'
+	# shellcheck disable=SC2016 # Literal Markdown declaration.
+	secondary_body=$'<!-- aidevops:cloudron-package-monitor secondary-upstream-org/dashboard-2.1.0 -->\n\n### Files Scope\n- `Dockerfile`\n- `CloudronManifest.json`'
+	# shellcheck disable=SC2016 # Literal Markdown declaration.
 	plain_body=$'### Files Scope\n- `Dockerfile`\n- `CloudronManifest.json`'
 	fresh_ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 	old_ts="2020-01-01T00:00:00Z"
@@ -1453,12 +1457,17 @@ MOCK_GH
 
 	hold_case "monitor finding exempts parked release hold" "$parked_pr" 80 "$monitor_body" 1 || exit 1
 	grep -q 'event=footprint_release_hold_exempt issue=#80 blocker=#71 repo=owner/cloudron-app pr=#72' "$LOGFILE" || exit 1
+	hold_case "compatibility finding exempts parked release hold" "$parked_pr" 86 "$compat_body" 1 || exit 1
+	grep -q 'event=footprint_release_hold_exempt issue=#86 blocker=#71 repo=owner/cloudron-app pr=#72' "$LOGFILE" || exit 1
+	hold_case "secondary-upstream finding exempts parked release hold" "$parked_pr" 87 "$secondary_body" 1 || exit 1
+	grep -q 'event=footprint_release_hold_exempt issue=#87 blocker=#71 repo=owner/cloudron-app pr=#72' "$LOGFILE" || exit 1
 	hold_case "non-monitor candidate still blocks on parked release hold" "$parked_pr" 81 "$plain_body" 0 || exit 1
 	hold_case "fresh release hold still blocks monitor finding" "$fresh_pr" 82 "$monitor_body" 0 || exit 1
+	hold_case "fresh release hold still blocks compatibility finding" "$fresh_pr" 88 "$compat_body" 0 || exit 1
 	hold_case "missing hold-for-review label still blocks monitor finding" "$missing_hold_pr" 83 "$monitor_body" 0 || exit 1
 	hold_case "mixed parked and fresh linked PRs still block monitor finding" "$mixed_prs" 84 "$monitor_body" 0 || exit 1
 
-	# Durable defer wake path: deferred monitor finding wakes once blocker's PR is parked.
+	# Durable defer wake path: deferred monitor and compatibility findings wake once blocker's PR is parked.
 	export MOCK_HOLD_PRS="$parked_pr"
 	_footprint_defer_record_overlap 85 "owner/cloudron-app" "$(_footprint_extract_paths "$monitor_body")" \
 		$'Dockerfile|71\nCloudronManifest.json|71' "71" "Dockerfile"
@@ -1468,6 +1477,14 @@ MOCK_GH
 		exit 1
 	fi
 	[[ "$(_footprint_defer_status_json 85 "owner/cloudron-app" | jq -r '.wake_reason')" == "blocker_release_hold_parked" ]] || exit 1
+	_footprint_defer_record_overlap 89 "owner/cloudron-app" "$(_footprint_extract_paths "$compat_body")" \
+		$'Dockerfile|71\nCloudronManifest.json|71' "71" "Dockerfile"
+	compat_json=$(jq -cn --arg body "$compat_body" '{body:$body,labels:[{"name":"auto-dispatch"}]}')
+	if _footprint_defer_should_suppress 89 "owner/cloudron-app" "$compat_json"; then
+		printf 'FAIL durable defer did not wake compatibility finding on parked release hold\n' >&2
+		exit 1
+	fi
+	[[ "$(_footprint_defer_status_json 89 "owner/cloudron-app" | jq -r '.wake_reason')" == "blocker_release_hold_parked" ]] || exit 1
 
 	# Cache invalidation drops the release-hold scope alongside PR scopes.
 	_FOOTPRINT_CACHE_RELEASE_HOLD_SCOPES='71|72\n75|76\n'
