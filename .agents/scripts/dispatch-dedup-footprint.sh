@@ -468,8 +468,9 @@ _footprint_replacement_exempt_blockers() {
 }
 
 #######################################
-# GH#42895: return 0 when a candidate body carries the own-line Cloudron
-# upstream monitor finding marker, so a newer upstream bump is not deadlocked
+# GH#42895 / GH#43532: return 0 when a candidate body carries an own-line
+# Cloudron package-monitor finding marker (upstream, secondary-upstream, or
+# compatibility), so newer Cloudron maintenance findings are not deadlocked
 # behind a parked release-approval-required PR.
 # Args: $1 = candidate body
 #######################################
@@ -477,14 +478,14 @@ _footprint_candidate_is_cloudron_upstream_finding() {
 	local body="$1"
 	[[ -n "$body" ]] || return 1
 	printf '%s\n' "$body" | tr -d '\r' |
-		grep -Eq '^<!-- aidevops:cloudron-package-monitor upstream-(v[0-9]+\.[0-9]+\.[0-9]+|commit-[a-f0-9]{40}) -->$'
+		grep -Eq '^<!-- aidevops:cloudron-package-monitor (upstream-(v[0-9]+\.[0-9]+\.[0-9]+|commit-[a-f0-9]{40})|secondary-upstream-[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*-[0-9]+\.[0-9]+\.[0-9]+|compatibility-[0-9]+) -->$'
 	return $?
 }
 
 #######################################
-# GH#42895: print cached in-review blockers whose linked open PRs are all
-# parked on release-approval-required + hold-for-review past the settle grace
-# window, when the candidate is a Cloudron upstream monitor finding.
+# GH#42895 / GH#43532: print cached in-review blockers whose linked open PRs
+# are all parked on release-approval-required + hold-for-review past the settle
+# grace window, when the candidate is a Cloudron package-monitor finding.
 # Args: $1 = candidate body
 #######################################
 _footprint_release_hold_exempt_blockers() {

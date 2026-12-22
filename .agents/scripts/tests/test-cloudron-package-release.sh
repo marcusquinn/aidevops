@@ -10,6 +10,7 @@ TEST_ROOT=""
 PASSED=0
 FAILED=0
 PINNED_BASE='cloudron/base:6.0.2@sha256:3b2c72e405f6e04abd52d22fc285e08710df9e6bdaef3c1850b0c27f00d5bc7b'
+PREVIOUS_BASE='cloudron/base:6.0.1@sha256:7b1e729960c3ca312d26e886917ba89483241bba0219ff292858e10d9d5768ee'
 LEGACY_BASE='cloudron/base:5.1.0@sha256:1c0666c9abe9e2090d33686826d4e97769b799124573118d41e0d7485135748e'
 
 cleanup() {
@@ -288,6 +289,16 @@ test_base_transition() {
 	jq '.packageUrl = "https://example.com/org/pkg" | .packagerUrl = "https://example.com/org"' <<<"$manifest_backup" >"${repo_dir}/CloudronManifest.json"
 	PATH="${bin_dir}:$PATH" run_helper "$repo_dir" check-compatibility >/dev/null && pass "distinct packagerUrl passes audit" || fail "distinct packagerUrl passes audit"
 	printf '%s\n' "$manifest_backup" >"${repo_dir}/CloudronManifest.json"
+	printf 'FROM %s\n' "$PREVIOUS_BASE" >"${repo_dir}/Dockerfile"
+	if output=$(PATH="${bin_dir}:$PATH" run_helper "$repo_dir" check-compatibility 2>&1); then
+		fail "previous 6.0.1 base produces audit finding"
+	else
+		pass "previous 6.0.1 base produces audit finding"
+	fi
+	assert_equal 1 "$(printf '%s\n' "$output" | grep -c '^- Upgrade base image')" "previous 6.0.1 base produces exactly one upgrade finding"
+	[[ "$output" == *'6.0.1 pin remains release-compatible'* ]] && pass "6.0.1 finding notes transitional release compatibility" || fail "6.0.1 finding notes transitional release compatibility"
+	PATH="${bin_dir}:$PATH" run_helper "$repo_dir" prepare-release 1.0.1 4.5.5 release-notes.md >/dev/null && pass "previous 6.0.1 base allows upstream release preparation" || fail "previous 6.0.1 base allows upstream release preparation"
+	PATH="${bin_dir}:$PATH" run_helper "$repo_dir" preflight-release v1.0.1 >/dev/null && pass "previous 6.0.1 base passes release check and preflight" || fail "previous 6.0.1 base passes release check and preflight"
 	printf 'FROM %s\n' "$LEGACY_BASE" >"${repo_dir}/Dockerfile"
 	if output=$(PATH="${bin_dir}:$PATH" run_helper "$repo_dir" check-compatibility 2>&1); then
 		fail "legacy base produces audit finding"

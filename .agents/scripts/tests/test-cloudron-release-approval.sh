@@ -53,10 +53,12 @@ chmod +x "${TEST_ROOT}/approval-helper.sh" "${TEST_ROOT}/full-loop-helper.sh"
 
 # An open unsigned request bound to PR #9 (another PR/head) at the given version.
 linked_request_issues() {
-	local number="$1" version="$2" body="" metadata=""
-	metadata=$(jq -cn --arg head "$OTHER_SHA" --arg version "$version" '{schema:1,repository:"owner/app",pr:9,head:$head,version:$version,upstream:"4.5.6",owns_hold:true}')
+	local number="$1" version="$2" body="" metadata="" created_at="${3:-}" since="${4:-}"
+	metadata=$(jq -cn --arg head "$OTHER_SHA" --arg version "$version" --arg since "$since" \
+		'{schema:1,repository:"owner/app",pr:9,head:$head,version:$version,upstream:"4.5.6",owns_hold:true} + (if $since != "" then {since:$since} else {} end)')
 	body=$(printf '<!-- aidevops:cloudron-release-approval %s -->\n%s\n' "$version" "$metadata")
-	jq -cn --arg body "$body" --argjson number "$number" '[{number:$number,html_url:("https://example.invalid/issue/" + ($number | tostring)),body:$body}]'
+	jq -cn --arg body "$body" --argjson number "$number" --arg created "$created_at" \
+		'[{number:$number,html_url:("https://example.invalid/issue/" + ($number | tostring)),body:$body} + (if $created != "" then {created_at:$created} else {} end)]'
 	return 0
 }
 
@@ -73,8 +75,10 @@ linked_pull_json() {
 
 request_issues() {
 	[[ "$SCENARIO" != request_issues_error ]] || return 1
-	if [[ "$SCENARIO" == request_super_* ]]; then
-		linked_request_issues 12 1.2.3
+	if [[ "$SCENARIO" == request_super_since ]]; then
+		linked_request_issues 12 1.2.3 2020-01-02T00:00:00Z 2020-01-01T00:00:00Z
+	elif [[ "$SCENARIO" == request_super_* ]]; then
+		linked_request_issues 12 1.2.3 2020-01-01T00:00:00Z
 	elif [[ "$SCENARIO" == request_older_* ]]; then
 		linked_request_issues 11 1.2.2
 	elif [[ "$SCENARIO" == request_existing || "$SCENARIO" == request_unsigned || "$SCENARIO" == request_signed || ("$SCENARIO" == request_retry && -f "${TEST_ROOT}/request") ]]; then
@@ -115,12 +119,17 @@ pull_request_json() {
 
 # Release request issue #12; an outsider author must never reach the policy.
 request_issue_json() {
-	local body="" author=OWNER
-	body=$(jq -cn --arg head "$HEAD_SHA" '{schema:1,repository:"owner/app",pr:7,head:$head,version:"1.2.3",upstream:"4.5.6",owns_hold:true}')
+	local body="" author=OWNER since=""
+	case "$SCENARIO" in
+	notice_superseded_since) since=2020-01-01T00:00:00Z ;;
+	notice_future_since) since=2099-01-01T00:00:00Z ;;
+	esac
+	body=$(jq -cn --arg head "$HEAD_SHA" --arg since "$since" \
+		'{schema:1,repository:"owner/app",pr:7,head:$head,version:"1.2.3",upstream:"4.5.6",owns_hold:true} + (if $since != "" then {since:$since} else {} end)')
 	[[ "$SCENARIO" != policy_outsider_request ]] || author=CONTRIBUTOR
 	local created=''
 	case "$SCENARIO" in
-	notice_young) created=$(date -u +%Y-%m-%dT%H:%M:%SZ) ;;
+	notice_young | notice_superseded_since | notice_future_since) created=$(date -u +%Y-%m-%dT%H:%M:%SZ) ;;
 	notice_*) created=2020-01-01T00:00:00Z ;;
 	esac
 	jq -cn --arg body "$body" --arg author "$author" --arg created "$created" \
@@ -433,10 +442,12 @@ assert_notice() {
 	return 0
 }
 assert_notice notice_old 1
+assert_notice notice_superseded_since 1
+assert_notice notice_future_since 0
 assert_notice notice_posted 0
 assert_notice notice_young 0
 assert_notice unsigned 0
-printf 'PASS unsigned-request notice: once per head, PR-only, age-gated\n'
+printf 'PASS unsigned-request notice: once per head, PR-only, age-gated, preserves superseded wait age\n'
 
 # GH#39648: open (or uncountable) review-bot threads keep the hold without a
 # toggle or merge attempt, and queue one targeted response for the held PR.
@@ -590,7 +601,13 @@ export SCENARIO=request_super_unmerged
 release_request owner/app 7 >/dev/null
 grep -q '^comment Superseded by a new request for PR #7' "${TEST_ROOT}/calls"
 grep -q '^issue close 12 ' "${TEST_ROOT}/calls"
-printf 'PASS same-version unmerged unsigned request is superseded\n'
+grep -Fq '"since":"2020-01-01T00:00:00Z"' "${TEST_ROOT}/request"
+printf 'PASS same-version unmerged unsigned request is superseded and preserves initial created_at as since\n'
+export SCENARIO=request_super_since
+: >"${TEST_ROOT}/calls"
+release_request owner/app 7 >/dev/null
+grep -Fq '"since":"2020-01-01T00:00:00Z"' "${TEST_ROOT}/request"
+printf 'PASS repeated same-version supersession preserves earliest since timestamp\n'
 for scenario in request_older_merged request_older_error; do
 	export SCENARIO="$scenario"
 	: >"${TEST_ROOT}/calls"

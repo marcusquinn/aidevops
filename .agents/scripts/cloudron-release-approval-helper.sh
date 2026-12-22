@@ -315,7 +315,7 @@ release_request() {
 	local repo="$1" pr="$2"
 	local snapshot="" sha="" manifest="" version="" upstream="" notes="" checks="" issues="" existing="" url="" older="" rc=0
 	local issue="" metadata="" command="" existing_body="" maintainer_prefix='Maintainer command:'
-	local verdict="" publication_body="" existing_command=""
+	local verdict="" publication_body="" existing_command="" prior_since=""
 	[[ "$pr" =~ ^[1-9][0-9]*$ ]] || release_error 'PR number must be a positive integer.' || return 1
 	release_authority "$repo" || return 1
 	snapshot=$(release_pr "$repo" "$pr") || return 1
@@ -353,6 +353,10 @@ release_request() {
 			verdict=$(release_verify "$repo" "$issue") || rc=$?
 			[[ "$rc" -ne 0 && "$verdict" == NO_APPROVAL ]] || release_error 'Existing version request has a different PR/head and is signed or unverifiable: refresh its signed body and obtain re-approval.' || return 1
 			release_request_pr_unmerged "$repo" "$(jq -r '.body' <<<"$existing")" || release_error 'Existing version request is bound to an already-merged PR (or its PR state is unverifiable) awaiting publication verification; it was not superseded.' || return 1
+			# GH#43532: carry forward the earliest request timestamp across
+			# superseded same-version unsigned requests so daily upstream bumps
+			# do not keep resetting the unsigned-request notice timer.
+			prior_since=$(release_superseded_since "$metadata" "$existing")
 			release_comment "$repo" "$issue" "Superseded by a new request for PR #${pr} (head ${sha}) at version ${version}. No release was authorized by this unsigned request." || return 1
 			gh issue close "$issue" --repo "$repo" --reason 'not planned' || return 1
 			existing=""
@@ -388,7 +392,8 @@ release_request() {
 	gh_pr_edit_safe "$pr" --repo "$repo" --add-label release-approval-required --add-label hold-for-review >/dev/null || { release_request_interrupted "$repo" "$pr"; return 4; }
 	snapshot=$(release_pr "$repo" "$pr") || return 1
 	[[ "$(jq -r '.head.sha' <<<"$snapshot")" == "$sha" ]] || return 1
-	metadata=$(jq -cn --arg repo "$repo" --argjson pr "$pr" --arg sha "$sha" --arg version "$version" --arg upstream "$upstream" '{schema:1,repository:$repo,pr:$pr,head:$sha,version:$version,upstream:$upstream,owns_hold:true}') || return 1
+	metadata=$(jq -cn --arg repo "$repo" --argjson pr "$pr" --arg sha "$sha" --arg version "$version" --arg upstream "$upstream" --arg since "$prior_since" \
+		'{schema:1,repository:$repo,pr:$pr,head:$sha,version:$version,upstream:$upstream,owns_hold:true} + (if $since != "" then {since:$since} else {} end)') || return 1
 	url=$(release_request_body "$repo" "$pr" "$sha" "$version" "$upstream" "$notes" "$checks" "$metadata" 'Request finalization pending. Do not sign until the maintainer command appears.' |
 		gh_create_issue --repo "$repo" --title "Release ${repo##*/} v${version}" --body-file - --label release-approval-required --label no-auto-dispatch) || return 1
 	issue="${url##*/}"
@@ -402,13 +407,25 @@ release_request() {
 	return 0
 }
 
+release_superseded_since() {
+	local metadata="$1" existing="$2" since=""
+	since=$(printf '%s\n' "$metadata" | jq -r '.since // empty')
+	if [[ -z "$since" ]]; then
+		since=$(printf '%s\n' "$existing" | jq -r '.created_at // empty')
+	fi
+	[[ "$since" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || return 0
+	printf '%s\n' "$since"
+	return 0
+}
+
 release_metadata() {
 	local body="$1" repo="$2"
 	printf '%s\n' "$body" | jq -Rsec --arg repo "$repo" --arg sha_pattern "$RELEASE_SHA_PATTERN" '
 		split("\n") | map(fromjson? | select(type == "object" and .schema == 1))
 		| select(length == 1) | .[0]
 		| select(.repository == $repo and (.pr | type == "number" and . > 0 and floor == .)
-		  and (.head | test($sha_pattern)) and (.version | test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) and .owns_hold == true)
+		  and (.head | test($sha_pattern)) and (.version | test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) and .owns_hold == true
+		  and ((has("since") | not) or (.since | strings | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))))
 	' || return 1
 	return 0
 }
@@ -1203,6 +1220,16 @@ release_queued_findings() {
 	return 0
 }
 
+# GH#39837: GNU date -d first, then BSD (macOS) date -j -f; GitHub
+# timestamps are UTC ISO-8601 with a Z suffix.
+release_parse_utc_epoch() {
+	local ts="$1"
+	[[ "$ts" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || return 1
+	date -u -d "$ts" '+%s' 2>/dev/null ||
+		TZ=UTC date -j -f '%Y-%m-%dT%H:%M:%SZ' "$ts" '+%s' 2>/dev/null || return 1
+	return 0
+}
+
 # One proactive notice per exact head when a non-routine request waits unsigned
 # past AIDEVOPS_CLOUDRON_APPROVAL_NOTICE_SECONDS (default 24 h; 0 disables).
 # Posted on the held PR, never the request issue, so the signed snapshot of the
@@ -1211,13 +1238,15 @@ release_notify_unsigned() {
 	local repo="$1" issue="$2" request="$3" pr="$4" head="$5"
 	local threshold="${AIDEVOPS_CLOUDRON_APPROVAL_NOTICE_SECONDS:-86400}" created='' now='' age='' verdict='' rc=0
 	local marker="<!-- aidevops:cloudron-release-unsigned-notice ${head} -->" comments='' reason='' queued='' advice='' cli=''
+	local since='' since_epoch='' request_body=''
 	[[ "$threshold" =~ ^[0-9]{1,9}$ && $((10#$threshold)) -gt 0 ]] || return 0
-	created=$(jq -r '.created_at // empty' <<<"$request") || return 0
-	[[ -n "$created" ]] || return 0
-	# GH#39837: GNU date -d first, then BSD (macOS) date -j -f; GitHub
-	# timestamps are UTC ISO-8601 with a Z suffix.
-	created=$(date -u -d "$created" '+%s' 2>/dev/null ||
-		TZ=UTC date -j -f '%Y-%m-%dT%H:%M:%SZ' "$created" '+%s' 2>/dev/null) || return 0
+	created=$(printf '%s\n' "$request" | jq -r '.created_at // empty') || return 0
+	created=$(release_parse_utc_epoch "$created") || return 0
+	request_body=$(printf '%s\n' "$request" | jq -r '.body // ""') || request_body=''
+	since=$(release_metadata "$request_body" "$repo" 2>/dev/null | jq -r '.since // empty') || since=''
+	if [[ -n "$since" ]] && since_epoch=$(release_parse_utc_epoch "$since") && [[ "$since_epoch" -le "$created" ]]; then
+		created="$since_epoch"
+	fi
 	now=$(date +%s) || return 0
 	age=$((now - created))
 	[[ "$age" -ge $((10#$threshold)) ]] || return 0

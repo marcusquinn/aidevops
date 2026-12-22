@@ -10,6 +10,7 @@ _CLOUDRON_PACKAGE_RELEASE_LIB_LOADED=1
 source "${BASH_SOURCE[0]%/*}/portable-stat.sh"
 
 CLOUDRON_PINNED_BASE_IMAGE="cloudron/base:6.0.2@sha256:3b2c72e405f6e04abd52d22fc285e08710df9e6bdaef3c1850b0c27f00d5bc7b"
+CLOUDRON_PREVIOUS_BASE_IMAGE="cloudron/base:6.0.1@sha256:7b1e729960c3ca312d26e886917ba89483241bba0219ff292858e10d9d5768ee"
 CLOUDRON_LEGACY_BASE_IMAGE="cloudron/base:5.1.0@sha256:1c0666c9abe9e2090d33686826d4e97769b799124573118d41e0d7485135748e"
 CLOUDRON_PINNED_NODE_IMAGE="cloudron/node-base:24-20260920@sha256:d984683ec59bf2379130bf41cf3c2b6bc0453f327297d7183525cb05424e7b34"
 CLOUDRON_PINNED_PHP85_IMAGE="cloudron/php-base:8.5-20260920@sha256:a59a4334fbf50ebfdf8f6cc5527e099e4586349a1aefc546e85f7401ea366d65"
@@ -187,6 +188,12 @@ cloudron_package_compatibility_findings() {
 		final_image=$(printf '%s\n' "$final_from" | awk '{ i = 2; while (i <= NF && $i ~ /^--/) i++; if (i <= NF) print $i }')
 		case "$final_image" in
 		"$CLOUDRON_PINNED_BASE_IMAGE" | "$CLOUDRON_PINNED_NODE_IMAGE" | "$CLOUDRON_PINNED_PHP85_IMAGE" | "$CLOUDRON_PINNED_PHP84_IMAGE") ;;
+		"$CLOUDRON_PREVIOUS_BASE_IMAGE")
+			if [[ "$policy" != "release" ]]; then
+				printf '%s\n' "- Upgrade base image to ${CLOUDRON_PINNED_BASE_IMAGE} (or the pinned Node/PHP variant). The exact 6.0.1 pin remains release-compatible during transition."
+				findings=$((findings + 1))
+			fi
+			;;
 		"$CLOUDRON_LEGACY_BASE_IMAGE")
 			if [[ "$policy" != "release" ]]; then
 				printf '%s\n' "- Upgrade base image to ${CLOUDRON_PINNED_BASE_IMAGE} (or the pinned Node/PHP variant); review minBoxVersion against the official packages' 9.1.0 baseline and migrate removed Node, Apache, pip/venv and mongosh dependencies. The exact 5.1.0 pin remains release-compatible during transition."
