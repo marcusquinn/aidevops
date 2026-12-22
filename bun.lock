@@ -56,7 +56,7 @@
         "@fontsource/poppins": "5.3.1",
         "@fontsource/source-sans-3": "5.3.1",
         "@fontsource/source-serif-4": "5.3.2",
-        "@fontsource/tilt-neon": "5.3.0",
+        "@fontsource/tilt-neon": "5.3.1",
         "@fontsource/ubuntu": "5.3.1",
         "@fontsource/ubuntu-mono": "5.3.0",
         "@fontsource/zilla-slab": "5.3.0",
@@ -111,7 +111,7 @@
 
     "@fontsource/source-serif-4": ["@fontsource/source-serif-4@5.3.2", "", {}, "sha512-HA1ODuOAOy/gNDqPIqzFA9R6d0zmqtpHVBnhZzDBfvWVodYSy57CD0V5hHdduZ+67YV6w10tZqJ2ngrUAwuWKQ=="],
 
-    "@fontsource/tilt-neon": ["@fontsource/tilt-neon@5.3.0", "", {}, "sha512-A9C6HZEwi8TWuLiSzJQdpeb7F3rbB+nfe5MswkiR27iZVgZ9DAAB3fORtYIkAbndhH9ydnwfOJC2oR04HXyW5w=="],
+    "@fontsource/tilt-neon": ["@fontsource/tilt-neon@5.3.1", "", {}, "sha512-pwjmDL6PGnTO6z+KkvkHSiNqpn4YecjmUglclrqtdLmzpIqs0nsnbhU9V2Gxcr0VqVU+o4L0mrIXebX5ZAerYA=="],
 
     "@fontsource/ubuntu": ["@fontsource/ubuntu@5.3.1", "", {}, "sha512-AZ5H+B8rfUn9to13UsIG5olX+PX4f6kEMXqcHdL37n4cQqui8eL5aFvv/DnpLjJkpmZU4vK90yuUuGkUISlANQ=="],
 
