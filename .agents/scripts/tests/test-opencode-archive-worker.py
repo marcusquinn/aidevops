@@ -24,8 +24,12 @@ import lib.opencode_archive_receipts as archive_receipts  # noqa: E402
 import opencode_archive_worker as archive_worker  # noqa: E402
 
 
-def _create_worker_db(db_path: Path, sid: str, *, viewed: int | None = None,
-                      busy: int = 1000, idle: int = 2000, outcome: str = "succeeded") -> None:
+def _create_worker_db(db_path: Path, sid: str, overrides: dict[str, int | str | None] | None = None) -> None:
+    opts = overrides or {}
+    viewed = opts.get("viewed")
+    busy = opts.get("busy", 1000)
+    idle = opts.get("idle", 2000)
+    outcome = opts.get("outcome", "succeeded")
     conn = sqlite3.connect(db_path)
     try:
         conn.executescript(
@@ -227,7 +231,7 @@ class TestOpenCodeArchiveWorkerReceipts(unittest.TestCase):
 
     def test_viewed_session_records_guard_reason(self) -> None:
         viewed_db = self.root / "viewed.db"
-        _create_worker_db(viewed_db, self.sid, viewed=2500)
+        _create_worker_db(viewed_db, self.sid, {"viewed": 2500})
         viewed_db.chmod(0o600)
         sid, reason = archive_worker.record_merge_with_reason(viewed_db)
         self.assertEqual(sid, "")
@@ -243,7 +247,7 @@ class TestOpenCodeArchiveWorkerReceipts(unittest.TestCase):
 
     def test_same_millisecond_idle_equals_busy_succeeds(self) -> None:
         fast_db = self.root / "fast.db"
-        _create_worker_db(fast_db, self.sid, busy=2000, idle=2000)
+        _create_worker_db(fast_db, self.sid, {"busy": 2000, "idle": 2000})
         fast_db.chmod(0o600)
         sid, reason = archive_worker.record_merge_with_reason(fast_db)
         self.assertEqual(sid, self.sid)

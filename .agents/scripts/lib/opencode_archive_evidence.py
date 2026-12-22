@@ -49,15 +49,8 @@ def _pid_start_token(pid: int) -> str | None:
     return f"ps:{text}" if result.returncode == 0 and text else None
 
 
-def presence_detached(path: Path) -> bool:
-    """Return True when no live client owns a session-bus presence record (GH#43481)."""
-    if missing(path):
-        return True
-    if not owned(path) or not path.is_file():
-        return False
-    data = read_regular_json(path)
-    if not data or data.get("kind") != "headless":
-        return False
+def _headless_presence_detached(data: dict) -> bool:
+    """Return True when a headless presence payload's PID exited or was recycled."""
     pid = data.get("pid")
     if exited(pid):
         return True
@@ -66,6 +59,16 @@ def presence_detached(path: Path) -> bool:
         return False
     live_token = _pid_start_token(pid)
     return bool(live_token and live_token != token)
+
+
+def presence_detached(path: Path) -> bool:
+    """Return True when no live client owns a session-bus presence record (GH#43481)."""
+    if missing(path):
+        return True
+    if not owned(path) or not path.is_file():
+        return False
+    data = read_regular_json(path)
+    return bool(data and data.get("kind") == "headless" and _headless_presence_detached(data))
 
 
 class ArchiveEvidence:

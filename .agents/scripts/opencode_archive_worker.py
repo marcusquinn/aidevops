@@ -40,6 +40,21 @@ def recorded(stack: ExitStack, sid: str) -> bool:
     return _recorded_reason(stack, sid) == ""
 
 
+def _evaluate_worker_generation(
+    stack: ExitStack, db: sqlite3.Connection, sid: str, resume: int
+) -> tuple[list[list[int | str]], str]:
+    rec_reason = _recorded_reason(stack, sid)
+    if rec_reason:
+        return [], rec_reason
+    generation, snap_reason = snapshot_with_reason(db, sid)
+    if not generation:
+        return [], snap_reason
+    # A seeded copy that never started a fresh turn is not a completion.
+    if generation[0][3] < resume:
+        return [], "no_turn_after_resume"
+    return generation, ""
+
+
 def record_merge_with_reason(worker_db: Path) -> tuple[str, str]:
     with ExitStack() as stack:
         db = readonly(stack, worker_db)
@@ -54,18 +69,10 @@ def record_merge_with_reason(worker_db: Path) -> tuple[str, str]:
         # Never let a failed merge check or opted-out attempt reuse an old
         # completion, or fall through to the extended historical ledger rules.
         save(sid, {"resume": resume})
-        rec_reason = _recorded_reason(stack, sid)
-        if rec_reason:
-            save(sid, {"resume": resume, "reason": rec_reason})
-            return "", rec_reason
-        generation, snap_reason = snapshot_with_reason(db, sid)
-    # A seeded copy that never started a fresh turn is not a completion.
-    if not generation:
-        save(sid, {"resume": resume, "reason": snap_reason})
-        return "", snap_reason
-    if generation[0][3] < resume:
-        save(sid, {"resume": resume, "reason": "no_turn_after_resume"})
-        return "", "no_turn_after_resume"
+        generation, reason = _evaluate_worker_generation(stack, db, sid, resume)
+    if reason:
+        save(sid, {"resume": resume, "reason": reason})
+        return "", reason
     save(sid, {"generation": generation, "at": int(time.time() * 1000)})
     return sid, ""
 
