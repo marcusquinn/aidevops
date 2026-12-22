@@ -1244,6 +1244,7 @@ _archive_inbox_table_bytes_expr() {
 	instruction_entry) _archive_len_expr value ;;
 	instruction_state) printf '%s + %s\n' "$(_archive_len_expr initial_values)" "$(_archive_len_expr current_values)" ;;
 	session_part) _archive_len_expr data ;;
+	session_asset) _archive_len_expr text ;;
 	blob_v2 | codemode_repl_session) printf 'COALESCE(bytes, 0)\n' ;;
 	job) printf '%s + %s\n' "$(_archive_len_expr output)" "$(_archive_len_expr error)" ;;
 	*) printf '0\n' ;;

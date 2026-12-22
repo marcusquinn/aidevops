@@ -96,6 +96,25 @@ opencode_db_holder_count() {
 	return 0
 }
 
+# Disambiguate a mixed DB where both session_v2 and session exist with 0 rows
+# (e.g., a mixed V2 DB after archiving its last session vs an empty V1 DB with
+# empty V2 residue). Prefer v2 when V2 message/part/asset tables exist without
+# V1 message/part tables; otherwise preserve v1 classification.
+_opencode_db_classify_empty_mixed_schema() {
+	local db_path="$1"
+	local pair="" v2_aux="" v1_aux=""
+	pair=$(sqlite3 -readonly "$db_path" \
+		"SELECT (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('session_message','session_part','session_asset')) || ':' || (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('message','part'));" 2>/dev/null || true)
+	v2_aux="${pair%%:*}"
+	v1_aux="${pair#*:}"
+	if [[ "$v2_aux" =~ ^[1-9][0-9]*$ && "${v1_aux:-0}" == "0" ]]; then
+		printf 'v2'
+		return 0
+	fi
+	printf 'v1'
+	return 0
+}
+
 # Classify a DB's authoritative session schema: v2, v1, mixed-populated, or unknown.
 # A mixed DB with both session and session_v2 is supported only when one side is empty;
 # when both hold rows, callers fail closed rather than silently archiving half the DB.
@@ -127,8 +146,10 @@ _opencode_db_session_schema_kind() {
 			printf 'mixed-populated'
 		elif ((v2_rows > 0)); then
 			printf 'v2'
-		else
+		elif ((v1_rows > 0)); then
 			printf 'v1'
+		else
+			_opencode_db_classify_empty_mixed_schema "$db_path"
 		fi
 		;;
 	*) printf 'unknown' ;;

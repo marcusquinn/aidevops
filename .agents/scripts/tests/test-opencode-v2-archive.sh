@@ -1032,10 +1032,26 @@ CREATE TABLE part (id text PRIMARY KEY, message_id text NOT NULL, session_id tex
 CREATE TABLE todo (session_id text NOT NULL, content text NOT NULL, status text NOT NULL, priority text NOT NULL, position integer NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL);
 CREATE TABLE session_share (session_id text PRIMARY KEY, id text NOT NULL, secret text NOT NULL, url text NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL);
 SQL
-if bash -c "source '${SCRIPT_DIR}/../opencode-db-safety-lib.sh' && opencode_archive_schema_supported '${ACTIVE_DB}' optional"; then
+if bash -c 'source "$1" && opencode_archive_schema_supported "$2" optional' _ "${SCRIPT_DIR}/../opencode-db-safety-lib.sh" "$ACTIVE_DB"; then
 	_pass "mixed DB with populated V1 session and empty V2 residue + artifact passes validation"
 else
 	_fail "mixed V1-populated DB with empty V2 residue failed validation"
+fi
+
+# 14d. Emptied mixed V2 DB (both session_v2 and session empty, V2 companion tables present, no V1 message/part) stays classified as v2
+EMPTY_MIXED_V2="${SANDBOX}/empty-mixed-v2.db"
+sqlite3 "$EMPTY_MIXED_V2" <<'SQL'
+CREATE TABLE project (id text PRIMARY KEY, worktree text NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL);
+CREATE TABLE session (id text PRIMARY KEY, project_id text NOT NULL, title text NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL);
+CREATE TABLE session_v2 (id text PRIMARY KEY, project_id text NOT NULL, title text NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL, doorbell integer);
+CREATE TABLE session_message (id text PRIMARY KEY, session_id text NOT NULL, data text NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL);
+CREATE TABLE session_asset (id text PRIMARY KEY, session_id text NOT NULL, text text);
+SQL
+empty_v2_kind=$(bash -c 'source "$1" && _opencode_db_session_schema_kind "$2"' _ "${SCRIPT_DIR}/../opencode-db-safety-lib.sh" "$EMPTY_MIXED_V2")
+if [[ "$empty_v2_kind" == "v2" ]]; then
+	_pass "emptied mixed V2 DB preserves v2 schema classification after last session archived"
+else
+	_fail "emptied mixed V2 DB classified as '${empty_v2_kind}' instead of v2"
 fi
 
 printf '\nV2 archive tests: %d passed, %d failed\n' "$PASS" "$FAIL"
