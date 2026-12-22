@@ -10,6 +10,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.468] - 2026-12-22
+
+### Fixed
+
+- require rendered signature block before deduplicating footer injection (#43544)
+- preserve Codex archive identity without rebinding (#43539)
+- require rendered aidevops signature footer (#43538)
+- scope recover_nested tracked check to target entry (GH#43534) (#43541)
+
 ## [3.39.467] - 2026-12-22
 
 ### Added
