@@ -461,6 +461,7 @@ _sum_issue_token_spend_uncached() {
 # Args: slurped comments JSON, checkpoint JSON. Stdout: spent_tokens|attempt_count.
 # Returns 1 on parse failure or malformed output (caller fail-open).
 # Interactive footers are maintainer activity, not worker spend (GH#20047).
+# Ops audit-trail footers describe the posting session, not an attempt (GH#43526).
 # Approvals and merged checkpoints reset the window, preventing immediate re-trips.
 # Footer shapes include "spent 4m and 30,000 tokens" and "has used N tokens";
 # the running "N total tokens on this issue" aggregate is never matched.
@@ -494,6 +495,15 @@ _cost_spend_from_comments() {
 			# carries the whole posting session usage (observed: 18.3M tokens on
 			# #40029), which is not worker spend on this issue.
 			| select((.body // "") | test("(^|\\n)" + $rearm) | not)
+			# GH#43526: an ops audit-trail comment (body opens with marker lines
+			# then <!-- ops:start) is runtime bookkeeping: interactive claims,
+			# runtime verification, hold scopes, recovery receipts. Its footer
+			# describes whichever session posted it, which is often a long
+			# maintainer or misdetected session typed "headless worker" (public
+			# sample: frozen 87,688-token sessions across 10h to 2d 12h on claim
+			# comments), not a worker attempt. It may seed a resumed-session
+			# baseline but never adds spend or attempts.
+			| (.body // "" | test("^\\s*(<!--[^\\n]*-->[ \\t]*\\r?\\n\\s*)*<!-- ops:start")) as $ops
 			| epoch as $t
 			# GH#39969: signed reports can be the only evidence of a merged
 			# checkpoint (URL rather than PR #N). A report posted near its
@@ -525,7 +535,8 @@ _cost_spend_from_comments() {
 			| select($raw | test("^[0-9]+$"))
 			| ((.captures[1].string // "") | duration) as $dur
 			| {t: $t, who: $who, full: $full, tok: ($raw | tonumber),
-			   inwin: ($receipt == false and (($reset_epoch == 0) or ($t > $reset_epoch))),
+			   inwin: ($receipt == false and $ops == false
+				and (($reset_epoch == 0) or ($t > $reset_epoch))),
 			   session: (if $dur != null and $who != "" and $t > 0 then
 				{lo: ($t - $dur.secs - $dur.res - $slack), hi: ($t - $dur.secs + $slack)}
 				else null end)}]
