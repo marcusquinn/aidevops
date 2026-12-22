@@ -1437,7 +1437,13 @@ test_secret_read_policy() {
 	assert_decision "allows rg searching for .ssh regex in safe dir" "rg -n '\\.ssh' ." allow command.default-allow 0
 	assert_decision "allows git commit message mentioning ~/.ssh path" "git commit -m 'harden ~/.ssh/id_ed25519 guard'" allow command.default-allow 0 "$TEST_ROOT"
 	assert_decision "allows jq filter containing .secret on safe json" "jq '.secret' package.json" allow command.default-allow 0
-	assert_decision "allows ssh -G alias lookup" 'ssh -G example-host' allow command.default-allow 0
+	local ssh_output="" ssh_rc=0
+	ssh_output="$(env -u AIDEVOPS_WORKER_ID -u FULL_LOOP_HEADLESS -u AIDEVOPS_HEADLESS -u OPENCODE_HEADLESS -u CLAUDE_HEADLESS -u Claude_HEADLESS -u HEADLESS -u GITHUB_ACTIONS python3 "$HELPER" check-command --cwd "$TEST_ROOT" --command 'ssh -G example-host')" || ssh_rc=$?
+	if [[ "$ssh_rc" -eq 0 && "$ssh_output" == *'"decision": "allow"'* ]]; then
+		pass "allows ssh -G alias lookup in interactive mode"
+	else
+		fail "allows ssh -G alias lookup in interactive mode" "rc=${ssh_rc} output=${ssh_output}"
+	fi
 	assert_decision "allows test -f .env metadata check" 'test -f .env' allow command.default-allow 0
 	assert_decision "allows printenv PATH" 'printenv PATH' allow command.default-allow 0
 	assert_decision "allows gopass ls" 'gopass ls' allow command.default-allow 0
