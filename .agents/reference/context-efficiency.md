@@ -151,7 +151,8 @@ Match model, context size and gap, not just client. `by` groups **all** inputs:
 - `turn.after_stop` approximates a follow-up, `after_tool` a continuing loop.
   `first_in_window` need not be a new session. Boundaries use the preceding
   deduplicated V2 OpenAI receipt for that session in the reporting window.
-- `completion_gap` is finish-to-finish, not idle time. `adapter` and `model`
+- `completion_gap` measures time between completion observations, not idle
+  time. Delayed handling can change the bucket. `adapter` and `model`
   compare versions and model IDs. `population` separates known children and
   headless roots; unclassified roots are not necessarily interactive.
 - `checkpoint.observed_compaction` uses independent compaction-end events,
@@ -200,7 +201,9 @@ Applying the summary necessarily replaces old history. Keep verbatim replay at
 the checkpoint, **before** newer instructions, not at the end of each follow-up.
 Visible additions leave an unchanged replay byte-stable. The existing private
 session store holds a random boundary key; changing the selected input changes
-the delimiter. Existing sessions can see one transition on upgrade. Same-process
+the delimiter. Existing sessions can see a transition on upgrade. Failed key
+migration retries on the next access and then at most once per 30 seconds;
+reloads before persistence can change the delimiter again. Same-process
 reloads retain bounded version-only pins, not stale rules or tool definitions.
 
 For a [native warming](https://opencode.ai/docs/warming/) trial on OpenCode

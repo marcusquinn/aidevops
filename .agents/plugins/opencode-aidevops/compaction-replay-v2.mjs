@@ -18,7 +18,7 @@
 // whole user messages for those (compaction.ts retainUsers()).
 // ---------------------------------------------------------------------------
 
-import { createHmac, randomBytes } from "node:crypto";
+import { prepareBoundary, replayBoundary } from "./compaction-replay-v2-boundary.mjs";
 import { buildReplayParts, PIN_METADATA_KEY, planReplay } from "./compaction-replay-budget.mjs";
 import { resolveReplayLimits } from "./compaction-pinned-input.mjs";
 import { replayWindowTokens } from "./compaction-replay-sizing.mjs";
@@ -85,15 +85,11 @@ function hiddenEntries(store, visible, checkpointText) {
 
 function sessionStore(state, sessionID) {
   const cached = state.stores.get(sessionID);
-  if (cached) return cached;
-  const store = readStore(state.storeDir, sessionID);
-  // Private to the existing 0600 store. Upgrade old stores once, before
-  // returning them to any caller. Never include the key in LLM parts or logs.
-  if (typeof store.boundaryKey !== "string" || !/^[a-f0-9]{64}$/.test(store.boundaryKey)) {
-    store.boundaryKey = randomBytes(32).toString("hex");
-    if (store.prompts.length) persist(state, store);
+  const store = cached || readStore(state.storeDir, sessionID);
+  if (!prepareBoundary(state.storeDir, store, stampOf(store))) {
+    log(state, "WARN", "Replay boundary is memory-only until store migration succeeds");
   }
-  boundedSet(state.stores, sessionID, store);
+  if (!cached) boundedSet(state.stores, sessionID, store);
   return store;
 }
 
@@ -113,9 +109,11 @@ const stampOf = (store) => storeVersions.get(store) || storeVersions.set(store, 
 const storeStamp = (store) => `${stampOf(store).id}.${stampOf(store).version}`;
 
 function persist(state, store) {
-  stampOf(store).version++;
+  const stamp = stampOf(store);
+  stamp.version++;
   try {
     writeStore(state.storeDir, store);
+    delete stamp.retryMigrationAt;
   } catch (error) {
     log(state, "WARN", `store write failed: ${errorText(error)}`);
   }
@@ -165,15 +163,6 @@ function replayParts(state, store, request, limits) {
   boundedSet(state.cache, sessionID, { key, checkpointText, parts });
   log(state, "INFO", `prepared ${built.messages} user turn(s), ${built.media} attachment(s), ${selection.excerpted} excerpted, ${selection.omitted} elided, ~${built.mediaTokens} media tokens`);
   return parts;
-}
-
-// A visible follow-up changes the store, not the hidden replay. Keep the
-// delimiter stable across rebuilds/reloads, but unpredictable to new input
-// even when it quotes an earlier delimiter. Do not hash the visible tail.
-function replayBoundary(store, context, selection) {
-  return createHmac("sha256", Buffer.from(store.boundaryKey, "hex"))
-    .update(JSON.stringify([context, selection.selected, selection.omitted]))
-    .digest("hex").slice(0, 32);
 }
 
 const alreadyInjected = (message) => contentParts(message).some((part) => part?.metadata?.[PIN_METADATA_KEY]);
