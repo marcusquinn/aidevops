@@ -8,6 +8,8 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=shared-constants.sh
 source "${SCRIPT_DIR}/shared-constants.sh"
+# shellcheck source=infrastructure-advisory-lib.sh
+source "${SCRIPT_DIR}/infrastructure-advisory-lib.sh"
 
 DEPENDABOT_ALERT_MONITOR_STATE_DIR="${DEPENDABOT_ALERT_MONITOR_STATE_DIR:-${HOME}/.aidevops/cache/dependabot-alert-monitor}"
 DEPENDABOT_ALERT_MONITOR_REPOS_JSON="${DEPENDABOT_ALERT_MONITOR_REPOS_JSON:-${AIDEVOPS_REPOS_JSON:-${HOME}/.config/aidevops/repos.json}}"
@@ -197,6 +199,7 @@ _dam_repo_proven_dormant() {
 
 _dam_fetch_alert_groups() {
   local repo_slug="$1"
+  local dry_run="${2:-0}"
   local alerts_json=""
   local error_file=""
   local error_text=""
@@ -214,7 +217,7 @@ _dam_fetch_alert_groups() {
     # The diagnostic already proves a configuration 403: cache it without
     # spending another core request on the rate_limit endpoint (GH#42387).
     if _dam_error_is_alerts_disabled "$error_text"; then
-      _dam_record_disabled "$repo_slug"
+      [[ "$dry_run" == "1" ]] || _dam_record_disabled "$repo_slug"
       return 1
     fi
     local remaining=""
@@ -222,12 +225,12 @@ _dam_fetch_alert_groups() {
     [[ "$remaining" == "0" ]] && return "$_DAM_RATE_LIMIT_RC"
     # Any other 403 with proven remaining budget is a per-repo access refusal.
     if [[ "$remaining" =~ ^[1-9][0-9]*$ ]] && _dam_error_is_http_403 "$error_text"; then
-      _dam_record_disabled "$repo_slug"
+      [[ "$dry_run" == "1" ]] || _dam_record_disabled "$repo_slug"
     fi
     return 1
   fi
   rm -f "$error_file" 2>/dev/null || true
-  _dam_clear_disabled "$repo_slug"
+  [[ "$dry_run" == "1" ]] || _dam_clear_disabled "$repo_slug"
   # One package upgrade remediates every alert for that package, so the package
   # (not package+patched version) is the unit of work and of the issue title
   # (GH#38328). Patched versions are listed, never ordered: version ordering is
@@ -389,6 +392,84 @@ _dam_create_issue_for_group() {
   return 0
 }
 
+# GH#43521: issue creation and label events are not atomic (#43516 took
+# three seconds). Require a single creation-time application, never a re-add.
+_dam_legacy_candidates() {
+  local predicate=""
+  predicate=$(pulse_non_dispatchable_labels_jq_definition) || return 1
+  # shellcheck disable=SC2016 # Literal jq bindings follow the shared predicate.
+  jq -r "$predicate"'
+    if type != "array" or length == 0 or any(.[]; .errors or
+        (.data.repository.issues.nodes | type != "array")) or
+        .[-1].data.repository.issues.pageInfo.hasNextPage != false
+    then error("incomplete legacy issue query") else . end |
+    .[].data.repository.issues.nodes[] |
+    select(.state == "OPEN" and .assignees.totalCount == 0 and
+      (.title | test("^Investigate dependency alert: .+ \\([^)]+\\)$")) and
+      .createdAt < "2026-12-22T05:23:48Z" and
+      .labels.pageInfo.hasNextPage == false and .timelineItems.pageInfo.hasNextPage == false) |
+    (.labels.nodes | map(.name | ascii_downcase)) as $labels |
+    "needs-investigation" as $legacy |
+    "status:available" as $available |
+    select((["auto-dispatch","origin:worker",$available,$legacy] - $labels) == []
+      and ($labels - [$legacy] | aidevops_has_non_dispatchable_label | not)
+      and ($labels - [$available] | any(startswith("status:")) | not)) |
+    .author.login as $author |
+    (.createdAt | fromdateiso8601) as $created |
+    .timelineItems.nodes as $events |
+    select(($author | type == "string" and length > 0) and
+      all($events[]; .label.name != null)) |
+    ($events | map(select((.label.name | ascii_downcase) == $legacy))) as $hold |
+    select(($hold | length) == 1 and $hold[0].__typename == "LabeledEvent" and
+      $hold[0].actor.login == $author and
+      ($hold[0].createdAt | fromdateiso8601 - $created | . >= 0 and . <= 5)) |
+    .number' || return 1
+  return 0
+}
+
+# Query the legacy population once per repo, independently of package keys
+# (including already-seen or since-patched alerts). Batch history with issues
+# and reject truncated histories rather than spending a REST read per issue.
+_dam_migrate_legacy_holds() {
+  local repo_slug="$1" dry_run="$2"
+  local key="migration:legacy-investigation-v1" pages="" numbers="" number=""
+  _dam_is_recently_seen "$repo_slug" "$key" && return 0
+  # shellcheck disable=SC2016 # GraphQL variables are bound by gh, not Bash.
+  pages=$(AIDEVOPS_GH_ROUTE_DECISION="dependabot-alert-monitor-legacy-graphql" \
+    gh api graphql --paginate --slurp -f owner="${repo_slug%/*}" -f name="${repo_slug#*/}" -f query='
+      query($owner:String!, $name:String!, $endCursor:String) {
+        repository(owner:$owner, name:$name) {
+          issues(states:[OPEN], labels:["needs-investigation"], first:25, after:$endCursor) {
+            pageInfo { hasNextPage endCursor }
+            nodes {
+              number title state createdAt author { login } assignees(first:1) { totalCount }
+              labels(first:100) { pageInfo { hasNextPage } nodes { name } }
+              timelineItems(first:100, itemTypes:[LABELED_EVENT,UNLABELED_EVENT]) {
+                pageInfo { hasNextPage }
+                nodes {
+                  __typename
+                  ... on LabeledEvent { actor { login } createdAt label { name } }
+                  ... on UnlabeledEvent { label { name } }
+                }
+              }
+            }
+          }
+        }
+      }') || return 1
+  numbers=$(_dam_legacy_candidates <<<"$pages") || return 1
+  while IFS= read -r number; do
+    [[ -n "$number" ]] || continue
+    [[ "$number" =~ ^[1-9][0-9]*$ ]] || return 1
+    if [[ "$dry_run" == "1" ]]; then
+      printf 'DRY_RUN repo=%s issue=%s remove-label=needs-investigation\n' "$repo_slug" "$number"
+    else
+      gh_issue_edit_safe "$number" --repo "$repo_slug" --remove-label needs-investigation || return 1
+    fi
+  done <<<"$numbers"
+  [[ "$dry_run" == "1" ]] || _dam_record_seen "$repo_slug" "$key"
+  return 0
+}
+
 dependabot_alert_monitor_scan_repo() {
   local repo_slug="$1"
   local dry_run="${2:-0}"
@@ -402,7 +483,7 @@ dependabot_alert_monitor_scan_repo() {
     return 0
   fi
 
-  groups="$(_dam_fetch_alert_groups "$repo_slug")"
+  groups="$(_dam_fetch_alert_groups "$repo_slug" "$dry_run")"
   local fetch_rc=$?
   if [[ "$fetch_rc" -eq "$_DAM_RATE_LIMIT_RC" ]]; then
     _dam_log "GitHub rate limit reached while reading Dependabot alerts for ${repo_slug}"
@@ -412,6 +493,9 @@ dependabot_alert_monitor_scan_repo() {
     _dam_log "unable to read Dependabot alerts for ${repo_slug}; skipping"
     return 0
   fi
+
+  _dam_migrate_legacy_holds "$repo_slug" "$dry_run" ||
+    _dam_log "legacy investigation migration incomplete for ${repo_slug}; retrying next scan"
 
   while IFS=$'\t' read -r package_name ecosystem patched_version manifests severities alert_count unpatched_count; do
     [[ -n "$package_name" ]] || continue

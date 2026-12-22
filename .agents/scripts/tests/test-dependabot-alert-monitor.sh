@@ -118,6 +118,10 @@ gh() {
 			return 1
 		fi
 		case "$endpoint" in
+		graphql)
+			local empty_pages='[{"data":{"repository":{"issues":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}}]'
+			printf '%s\n' "${legacy_pages:-$empty_pages}"
+			;;
 		rate_limit)
 			if [[ "$jq_expr" == *'.resources.core.remaining'* ]]; then
 				printf '%s\n' "$TEST_CORE_REMAINING"
@@ -221,6 +225,11 @@ export HOME LOGFILE DEPENDABOT_ALERT_MONITOR_STATE_DIR
 
 # shellcheck source=../dependabot-alert-monitor.sh
 source "${SCRIPTS_DIR}/dependabot-alert-monitor.sh"
+
+gh_issue_edit_safe() {
+	printf '%s\n' "$*" >>"${TEST_TMP}/edits.log"
+	return 0
+}
 
 # shared-constants.sh defines the production gh_create_issue wrapper; restore
 # the test double after sourcing so no real GitHub writes can occur.
@@ -328,6 +337,39 @@ dependabot_alert_monitor_scan_repos "$repos_json" "0" || fail "second scan faile
 second_issue_count="$(wc -l <"${TEST_TMP}/issues.log" | tr -d ' ')"
 [[ "$second_issue_count" == "3" ]] || fail "state dedupe created duplicate issues"
 
+# GH#43521: simulate an existing seen key from before the migration. Only
+# the first issue has unambiguous creation-time provenance and no other hold.
+legacy_pages=$(jq -n '
+	{number:42, title:"Investigate dependency alert: diskcache (pip)", state:"OPEN",
+	 createdAt:"2026-12-20T01:00:00Z", author:{login:"worker"}, assignees:{totalCount:0},
+	 labels:{pageInfo:{hasNextPage:false},nodes:
+	   (["auto-dispatch","origin:worker","status:available","needs-investigation"] | map({name:.}))},
+	 timelineItems:{pageInfo:{hasNextPage:false},nodes:[
+	   {__typename:"LabeledEvent",actor:{login:"worker"},createdAt:"2026-12-20T01:00:03Z",
+	    label:{name:"needs-investigation"}}]}} |
+	[., (.timelineItems.nodes[0].actor.login = "human"),
+	 (.timelineItems.nodes[0].createdAt = "2026-12-20T02:00:00Z"),
+	 (.timelineItems.nodes += [(.timelineItems.nodes[0] | .__typename = "UnlabeledEvent"), .timelineItems.nodes[0]]),
+	 (.timelineItems.pageInfo.hasNextPage = true), (.assignees.totalCount = 1),
+	 (.state = "CLOSED"), (.labels.nodes |= .[1:]),
+	 (("hold-for-review","no-auto-dispatch","needs-maintainer-input","status:blocked") as $name |
+	   .labels.nodes += [{name:$name}])] |
+	[{data:{repository:{issues:{nodes:.,pageInfo:{hasNextPage:false}}}}}]') || fail "legacy fixture"
+legacy_repo="owner/legacy"
+_dam_record_seen "$legacy_repo" 'diskcache|pip'
+legacy_state=$(_dam_state_file_for_repo "$legacy_repo")
+preview=$(_dam_migrate_legacy_holds "$legacy_repo" 1) || fail "migration preview failed"
+[[ "$preview" == "DRY_RUN repo=$legacy_repo issue=42 remove-label=needs-investigation" ]] ||
+	fail "dry run did not preview the legacy removal"
+[[ ! -e "${TEST_TMP}/edits.log" && "$(<"$legacy_state")" == 'diskcache|pip' ]] || fail "dry run mutated legacy state"
+: >"${TEST_TMP}/api.log"
+dependabot_alert_monitor_scan_repo "$legacy_repo" 0 || fail "legacy scan failed"
+dependabot_alert_monitor_scan_repo "$legacy_repo" 0 || fail "legacy rescan failed"
+[[ "$(<"${TEST_TMP}/edits.log")" == "42 --repo owner/legacy --remove-label needs-investigation" ]] ||
+	fail "expected exactly one legacy removal and no human or held edits"
+[[ $(grep -c '^graphql$' "${TEST_TMP}/api.log") == 1 ]] || fail "migration repeated the history query"
+unset legacy_pages
+
 # Low budget must stop before the first repository alert request.
 : >"${TEST_TMP}/api.log"
 TEST_CORE_REMAINING=251
@@ -387,7 +429,10 @@ TEST_CORE_REMAINING=5000
 # Permission/configuration failures remain repo-local and do not suppress peers.
 : >"${TEST_TMP}/api.log"
 TEST_ALERT_FAILURE_MESSAGE="gh: Dependabot alerts are disabled for this repository. (HTTP 403)"
-dependabot_alert_monitor_scan_repos "$fanout_repos_json" "1" || fail "repo-local failure scan failed"
+dependabot_alert_monitor_scan_repo "owner/first" "1" || fail "disabled dry run failed"
+[[ ! -f "$(disabled_marker owner/first)" ]] || fail "dry run cached disabled alerts"
+: >"${TEST_TMP}/api.log"
+dependabot_alert_monitor_scan_repos "$fanout_repos_json" "0" || fail "repo-local failure scan failed"
 if ! grep -q 'repos/owner/second/dependabot/alerts' "${TEST_TMP}/api.log"; then
 	fail "non-rate-limit repository failure stopped the remaining fanout"
 fi
@@ -406,7 +451,7 @@ grep -q 'Dependabot alerts disabled/inaccessible for owner/first (cached); skipp
 printf '%s\n' "$(($(date +%s) - 90000))" >"$(disabled_marker owner/first)"
 TEST_ALERT_FAILURE_REPO=""
 : >"${TEST_TMP}/api.log"
-dependabot_alert_monitor_scan_repos "$fanout_repos_json" "1" || fail "expired-marker scan failed"
+dependabot_alert_monitor_scan_repos "$fanout_repos_json" "0" || fail "expired-marker scan failed"
 [[ "$(count_alert_reads owner/first)" == "1" ]] || fail "expired disabled marker still skipped the repo"
 [[ ! -f "$(disabled_marker owner/first)" ]] || fail "successful read did not clear the disabled marker"
 
