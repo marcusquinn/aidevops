@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import native_git
 import worktree_lifetime_archive as lifecycle
 import worktree_lifecycle_status as lifecycle_status
+from worktree_recovery_owner_prune_cases import OwnerPruneCases
 from worktree_recovery_producer_cases import ProducerCases
 from worktree_recovery_partial_cases import PartialCases
 from worktree_archive_merge_cases import MergeCases
@@ -56,7 +57,7 @@ FIXTURE_GIT = native_git.real_git()
 
 
 class LifecycleCases(UnregisteredCases, AdministrationCases, CanonicalCases, MergeCases,
-                     ProducerCases, PartialCases, MetadataCases, PruneCases):
+                     ProducerCases, OwnerPruneCases, PartialCases, MetadataCases, PruneCases):
     @classmethod
     def setUpClass(cls):
         """Commit the canonical fixture repository once per test class (GH#39560).
