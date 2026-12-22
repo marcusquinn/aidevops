@@ -155,7 +155,7 @@ def preserve_wip(
         # The regular WIP ref cannot carry private Git-administration bytes.
         from .codex_archive_preservation import preserve_codex_archive
         return preserve_codex_archive(
-            store, path, (repo, base_branch), root, generation, snapshot,
+            store, path, (repo, base_branch, root), generation, snapshot,
         )
     operation = str(uuid5(UUID(generation), encode({
         "type": "preserve-wip-ref", "snapshot": snapshot, "repo": repo,

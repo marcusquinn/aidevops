@@ -14,8 +14,8 @@ from .wip_ref import native_git
 
 
 def preserve_codex_archive(
-    store: LifecycleRegistry, path: Path, source: tuple[str, str],
-    root: Path, generation: str, snapshot: dict,
+    store: LifecycleRegistry, path: Path, source: tuple[str, str, Path],
+    generation: str, snapshot: dict,
 ) -> dict[str, object]:
     """Preserve private administration bytes before creating a retirement plan.
 
@@ -23,7 +23,7 @@ def preserve_codex_archive(
     A retry verifies an existing receipt instead of replacing its archive.
     A crash before the receipt can leave an unused archive, never lost work.
     """
-    repo, base_branch = source
+    repo, base_branch, root = source
     operation = str(uuid5(UUID(generation), encode({
         "type": "preserve-codex-archive", "snapshot": snapshot,
         "repo": repo, "base_branch": base_branch,
