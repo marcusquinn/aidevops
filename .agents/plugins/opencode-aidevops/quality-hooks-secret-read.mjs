@@ -27,7 +27,7 @@ const TRACKED_SOURCE_EXTENSION_RE = /\.(sh|bash|zsh|mjs|cjs|js|jsx|ts|tsx|mts|ct
 // the tool name, not credentials. Keep identical to secret_file_read_guard.py.
 const TRACKED_SCANNER_CONFIG_BASENAME_RE = /^\.secretlint(rc(\.(json|ya?ml|c?js|mjs))?|ignore)$/i;
 const READ_PATH_KEYS = ["filePath", "file_path", "path", "directory", "pattern"];
-const GREP_PATH_KEYS = ["filePath", "file_path", "path", "directory", "include", "glob"];
+const GREP_FILTER_KEYS = ["include", "glob"];
 const PATH_ONLY_KEYS = ["filePath", "file_path", "path", "directory"];
 const READ_TOOLS = new Set([
   "Read", "read", "Glob", "glob", "Grep", "grep", "List", "list", "LS", "ls",
@@ -76,7 +76,7 @@ function isGitTrackedRegularFile(absolute) {
   const directory = realpathSync(dirname(absolute));
   const eligible = stat.isFile() && stat.nlink === 1 && !SECRET_PATH_RE.test(directory);
   if (eligible) {
-    execFileSync("git", ["-c", "core.fsmonitor=false", "-C", directory, "ls-files", "--error-unmatch", "--",
+    execFileSync("git", ["--literal-pathspecs", "-c", "core.fsmonitor=false", "-C", directory, "ls-files", "--error-unmatch", "--",
       basename(absolute)], { stdio: "ignore", timeout: 3000, env: gitEnvironment() });
   }
   return eligible;
@@ -91,10 +91,18 @@ function expandTilde(filePath) {
 }
 
 function resolveRealTarget(filePath) {
+  const expanded = expandTilde(filePath);
+  const nativeRealpath = realpathSync.native || realpathSync;
   try {
-    return realpathSync(expandTilde(filePath));
+    return nativeRealpath(expanded);
   } catch {
-    return "";
+    const slash = Math.max(expanded.lastIndexOf("/"), expanded.lastIndexOf("\\"));
+    if (slash <= 0) return "";
+    try {
+      return `${nativeRealpath(expanded.slice(0, slash))}/${expanded.slice(slash + 1)}`;
+    } catch {
+      return "";
+    }
   }
 }
 
@@ -117,21 +125,35 @@ export function extractReadPath(args = {}) {
   return key ? args[key] : "";
 }
 
+const ABSOLUTE_OR_TILDE_RE = /^([/\\~]|[A-Za-z]:[/\\])/;
+
+function resolveFilterAgainstRoot(root, filter) {
+  if (!root || ABSOLUTE_OR_TILDE_RE.test(filter)) return filter;
+  return `${root.replace(/[/\\]+$/, "")}/${filter}`;
+}
+
 /**
  * Extract all path-bearing arguments for a read/search tool call.
- * For grep, inspect path/include arguments only — never the search regex `pattern`.
- * For glob, inspect both `path` and `pattern`.
+ * For grep, inspect path/include/glob only — never the search regex `pattern`.
+ * Relative include/glob filters are resolved against the search root so tracked
+ * source basenames are checked at their real repository path.
  * @param {string} tool
  * @param {object} args
  * @returns {string[]}
  */
 export function extractReadPaths(tool, args = {}) {
-  const keys = GREP_TOOLS.has(tool || "")
-    ? GREP_PATH_KEYS
-    : (GLOB_TOOLS.has(tool || "") ? READ_PATH_KEYS : PATH_ONLY_KEYS);
-  return keys
+  const basePaths = PATH_ONLY_KEYS
     .map((name) => args?.[name])
     .filter((value) => typeof value === "string" && value.trim() !== "");
+  const filterKeys = GREP_TOOLS.has(tool || "")
+    ? GREP_FILTER_KEYS
+    : (GLOB_TOOLS.has(tool || "") ? ["pattern"] : []);
+  const root = basePaths[0] || "";
+  const filterPaths = filterKeys
+    .map((name) => args?.[name])
+    .filter((value) => typeof value === "string" && value.trim() !== "")
+    .map((value) => resolveFilterAgainstRoot(root, value));
+  return [...basePaths, ...filterPaths];
 }
 
 /**

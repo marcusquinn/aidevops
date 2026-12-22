@@ -41,11 +41,12 @@ test_opencode_guard_blocks_private_key_paths() {
 	local output
 	set +e
 	output=$(
-		node --input-type=module - "${REPO_DIR}/.agents/plugins/opencode-aidevops/quality-hooks-secret-read.mjs" <<'NODE' 2>&1
+		node --input-type=module - "${REPO_DIR}/.agents/plugins/opencode-aidevops/quality-hooks-secret-read.mjs" "${REPO_DIR}" <<'NODE' 2>&1
 import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
+process.chdir(process.argv[3]);
 const { checkSecretReadGate, secretReadBlockReason } = await import(pathToFileURL(process.argv[2]).href);
 
 if (!secretReadBlockReason('/tmp/.ssh/id_ed25519')) process.exit(1);
@@ -74,14 +75,23 @@ expectBlocked('glob', { path: '~', pattern: '.ssh/*' }, 13);
 // Searching for the literal word "secret" in a safe directory must remain allowed.
 checkSecretReadGate('grep', { path: '/workspace', pattern: 'secret' });
 checkSecretReadGate('grep', { pattern: 'password' });
+// Grep filter naming a git-tracked loose-secret source file relative to search root is allowed,
+// while wildcard filters remain blocked.
+checkSecretReadGate('grep', { path: '.agents/hooks', include: 'secret_file_read_guard.py', pattern: 'extract_paths' });
+expectBlocked('grep', { path: '.agents/hooks', include: 'secret*.py', pattern: 'extract_paths' }, 15);
 
-// Symlink with benign filename pointing into a credential store must be blocked.
+// Symlink with benign filename, parent traversal, or .pub alias pointing into a credential store must be blocked.
 const root = mkdtempSync(join(tmpdir(), 'secret-read-symlink-'));
 try {
-  mkdirSync(join(root, '.ssh'));
+  mkdirSync(join(root, '.ssh', 'child'), { recursive: true });
   writeFileSync(join(root, '.ssh', 'probe'), 'synthetic\n');
   symlinkSync(join(root, '.ssh', 'probe'), join(root, 'harmless.txt'));
+  symlinkSync(join(root, '.ssh', 'child'), join(root, 'alias'));
+  symlinkSync(join(root, '.ssh', 'probe'), join(root, 'public.pub'));
   expectBlocked('read', { filePath: join(root, 'harmless.txt') }, 14);
+  expectBlocked('read', { filePath: `${root}/alias/../probe` }, 16);
+  expectBlocked('read', { filePath: `${root}/alias/../nonexistent-probe` }, 18);
+  expectBlocked('read', { filePath: join(root, 'public.pub') }, 17);
 } finally {
   rmSync(root, { recursive: true, force: true });
 }
@@ -120,15 +130,80 @@ test_claude_guard_allows_public_key_payload() {
 }
 
 test_claude_guard_handles_grep_list_glob_payloads() {
-	local grep_denied grep_safe list_denied glob_denied
+	local grep_denied grep_safe grep_tracked grep_wild list_denied glob_denied
 	grep_denied=$(printf '%s' '{"tool_name":"Grep","tool_input":{"path":"~/.ssh","pattern":"PRIVATE"}}' | python3 "$REPO_DIR/.agents/hooks/secret_file_read_guard.py")
 	grep_safe=$(printf '%s' '{"tool_name":"Grep","tool_input":{"path":"/workspace","pattern":"secret"}}' | python3 "$REPO_DIR/.agents/hooks/secret_file_read_guard.py")
+	grep_tracked=$(cd "$REPO_DIR" && printf '%s' '{"tool_name":"Grep","tool_input":{"path":".agents/hooks","glob":"secret_file_read_guard.py","pattern":"extract_paths"}}' | python3 "$REPO_DIR/.agents/hooks/secret_file_read_guard.py")
+	grep_wild=$(cd "$REPO_DIR" && printf '%s' '{"tool_name":"Grep","tool_input":{"path":".agents/hooks","glob":"secret*.py","pattern":"extract_paths"}}' | python3 "$REPO_DIR/.agents/hooks/secret_file_read_guard.py")
 	list_denied=$(printf '%s' '{"tool_name":"LS","tool_input":{"path":"~/.aws"}}' | python3 "$REPO_DIR/.agents/hooks/secret_file_read_guard.py")
 	glob_denied=$(printf '%s' '{"tool_name":"Glob","tool_input":{"path":"~","pattern":".ssh/*"}}' | python3 "$REPO_DIR/.agents/hooks/secret_file_read_guard.py")
-	if [[ "$grep_denied" == *'"permissionDecision": "deny"'* && -z "$grep_safe" && "$list_denied" == *'"permissionDecision": "deny"'* && "$glob_denied" == *'"permissionDecision": "deny"'* ]]; then
-		pass "claude guard denies grep/list/glob on credential stores without blocking secret search patterns"
+	if [[ "$grep_denied" == *'"permissionDecision": "deny"'* && -z "$grep_safe" && -z "$grep_tracked" && "$grep_wild" == *'"permissionDecision": "deny"'* && "$list_denied" == *'"permissionDecision": "deny"'* && "$glob_denied" == *'"permissionDecision": "deny"'* ]]; then
+		pass "claude guard handles grep/list/glob, rooted tracked filters, and wildcard filters"
 	else
-		fail "claude guard denies grep/list/glob on credential stores without blocking secret search patterns" "grep_denied=$grep_denied grep_safe=$grep_safe list_denied=$list_denied glob_denied=$glob_denied"
+		fail "claude guard handles grep/list/glob, rooted tracked filters, and wildcard filters" "grep_denied=$grep_denied grep_safe=$grep_safe grep_tracked=$grep_tracked grep_wild=$grep_wild list_denied=$list_denied glob_denied=$glob_denied"
+	fi
+	return 0
+}
+
+test_claude_installer_registers_expanded_secret_matcher() {
+	local tmp_home output rc=0
+	tmp_home=$(mktemp -d)
+	trap 'rm -rf "$tmp_home"' RETURN
+	set +e
+	output=$(
+		HOME="$tmp_home" bash -c '
+			set -euo pipefail
+			SCRIPT_DIR="$(cd "$(dirname "$1")" && pwd)"
+			eval "$(sed "/^set -euo pipefail\$/d; /^SCRIPT_DIR=/d; /^# Main\$/,\$ d" "$1")"
+			mkdir -p "$HOOKS_DIR"
+			touch "$SECRET_READ_GUARD_SCRIPT"
+			chmod +x "$SECRET_READ_GUARD_SCRIPT"
+
+			# 1. Fresh install writes Read|Glob|Grep|LS|NotebookRead and passes status.
+			configure_claude_settings >/dev/null
+			_check_status_secret_read_guard_hook >/dev/null
+
+			# 2. Shared legacy entry keeps unrelated custom hook on Read|Glob|NotebookRead
+			#    and creates a dedicated Read|Glob|Grep|LS|NotebookRead entry for the guard.
+			python3 -c "
+import json
+with open(\"$CLAUDE_SETTINGS\", \"w\") as f:
+    json.dump({\"hooks\": {\"PreToolUse\": [{\"matcher\": \"Read|Glob|NotebookRead\", \"hooks\": [{\"type\": \"command\", \"command\": \"/usr/local/bin/user-custom-hook\"}, {\"type\": \"command\", \"command\": \"\$HOME/.aidevops/hooks/secret_file_read_guard.py\"}]}]}}, f)
+"
+			configure_claude_settings >/dev/null
+			python3 -c "
+import json, sys
+with open(\"$CLAUDE_SETTINGS\") as f:
+    entries = json.load(f)[\"hooks\"][\"PreToolUse\"]
+custom_matchers = [e[\"matcher\"] for e in entries if any(\"user-custom-hook\" in s.get(\"command\", \"\") for s in e.get(\"hooks\", []))]
+guard_matchers = [e[\"matcher\"] for e in entries if any(\"secret_file_read_guard\" in s.get(\"command\", \"\") for s in e.get(\"hooks\", []))]
+assert custom_matchers == [\"Read|Glob|NotebookRead\"], f\"custom matcher widened: {custom_matchers}\"
+assert \"Read|Glob|Grep|LS|NotebookRead\" in guard_matchers, f\"guard matcher missing: {guard_matchers}\"
+"
+			_check_status_secret_read_guard_hook >/dev/null
+
+			# 3. Narrower custom matcher fails status before install and is repaired by install.
+			python3 -c "
+import json
+with open(\"$CLAUDE_SETTINGS\", \"w\") as f:
+    json.dump({\"hooks\": {\"PreToolUse\": [{\"matcher\": \"Read\", \"hooks\": [{\"type\": \"command\", \"command\": \"\$HOME/.aidevops/hooks/secret_file_read_guard.py\"}]}]}}, f)
+"
+			if _check_status_secret_read_guard_hook >/dev/null 2>&1; then
+				echo "status falsely passed on narrow Read matcher" >&2
+				exit 1
+			fi
+			configure_claude_settings >/dev/null
+			_check_status_secret_read_guard_hook >/dev/null
+		' -- "$REPO_DIR/.agents/scripts/install-hooks-helper.sh" 2>&1
+	)
+	rc=$?
+	set -e
+	rm -rf "$tmp_home"
+	trap - RETURN
+	if [[ "$rc" -eq 0 ]]; then
+		pass "claude installer registers expanded secret matcher on fresh, shared, and narrow profiles"
+	else
+		fail "claude installer registers expanded secret matcher on fresh, shared, and narrow profiles" "exit=$rc output=$output"
 	fi
 	return 0
 }
@@ -215,6 +290,7 @@ main() {
 	test_claude_guard_denies_read_payload
 	test_claude_guard_allows_public_key_payload
 	test_claude_guard_handles_grep_list_glob_payloads
+	test_claude_installer_registers_expanded_secret_matcher
 	test_antigravity_guard_blocks_search_and_list_tools
 	test_transcript_scrub_redacts_pem_blocks
 	test_privacy_helper_detects_secret_material

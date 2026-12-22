@@ -74,10 +74,11 @@ def _is_credential_store_path(path: str) -> bool:
 
 
 def _expand_and_resolve(raw_path: str, cwd: str) -> tuple[str, str]:
-    expanded = os.path.normpath(os.path.expanduser(raw_path))
-    absolute = expanded if os.path.isabs(expanded) else os.path.normpath(os.path.join(cwd, expanded))
+    expanded = os.path.expanduser(raw_path)
+    raw_abs = expanded if os.path.isabs(expanded) else os.path.join(cwd, expanded)
+    absolute = os.path.normpath(raw_abs)
     try:
-        real = os.path.realpath(absolute) if os.path.lexists(absolute) else ""
+        real = os.path.realpath(raw_abs)
     except OSError:
         real = ""
     return absolute, real
@@ -107,7 +108,10 @@ def _is_tracked_source_with_loose_secret_name(absolute: str) -> bool:
         if not (stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and git and not SECRET_PATH_RE.search(directory)):
             return False
         result = subprocess.run(  # nosec B603 - fixed git argv, no shell
-            [git, "-c", "core.fsmonitor=false", "-C", directory, "ls-files", "--error-unmatch", "--", os.path.basename(absolute)],
+            [
+                git, "--literal-pathspecs", "-c", "core.fsmonitor=false", "-C", directory,
+                "ls-files", "--error-unmatch", "--", os.path.basename(absolute),
+            ],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -125,8 +129,6 @@ def credential_path_reason(raw_path: str, cwd: str) -> tuple[str, str] | None:
     if not raw_path or "\x00" in raw_path:
         return None
     normalized_raw = os.path.normpath(raw_path)
-    if PUBLIC_KEY_RE.search(os.path.basename(normalized_raw)):
-        return None
     absolute, real = _expand_and_resolve(raw_path, cwd)
     if any(candidate and _is_credential_store_path(candidate) for candidate in (normalized_raw, absolute, real)):
         return RULE_CREDENTIAL_PATH, f"credential-store path ({raw_path})"
@@ -151,7 +153,7 @@ def secret_file_reason(raw_path: str, cwd: str) -> tuple[str, str] | None:
     cred_hit = credential_path_reason(raw_path, cwd)
     if cred_hit:
         return cred_hit
-    if not raw_path or "\x00" in raw_path or PUBLIC_KEY_RE.search(os.path.basename(os.path.normpath(raw_path))):
+    if not raw_path or "\x00" in raw_path:
         return None
     absolute, real = _expand_and_resolve(raw_path, cwd)
     return next(

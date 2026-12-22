@@ -117,9 +117,7 @@ def _check_file_write(tool_name: str, args: dict[str, Any], event: dict[str, Any
 def _extract_read_targets(tool_name: str, args: dict[str, Any]) -> list[str]:
     """Return all path-like arguments from a read/search tool call."""
     extra_keys = ("Includes", "Pattern") if tool_name == "find_by_name" else ("Includes",)
-    raw_values = [args.get(key) for key in (*_PATH_ARG_KEYS, *extra_keys)]
-    items = [item for val in raw_values for item in (val if isinstance(val, list) else [val])]
-    return [item for item in items if isinstance(item, str) and item.strip()]
+    return secret_guard.extract_rooted_targets(args, _PATH_ARG_KEYS, extra_keys)
 
 
 def _check_file_read(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:

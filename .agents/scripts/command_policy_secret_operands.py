@@ -20,7 +20,7 @@ PathChecker = Callable[[str, str], "tuple[str, str] | None"]
 
 INLINE_WORD_RE = re.compile(r"""[^\s"'`()\[\],;]+""")
 INLINE_FILE_OPEN_RE = re.compile(
-    r"""(?:open|read|readfile|readfilesync|read_text|read_bytes|load|file_get_contents|slurp|getline)\s*\([^)]{0,120}["']([^"']+)["']""",
+    r"""\b(?:open|read|readfile|readfilesync|read_text|read_bytes|load|file_get_contents|slurp|getline|path)\s*\([^,)"']{0,60}(["'])([^"']+)\1""",
     re.IGNORECASE,
 )
 
@@ -61,7 +61,7 @@ def check_inline_code(code: str, cwd: str) -> tuple[str, str] | None:
     if cred_hit:
         return cred_hit
     return next(
-        (hit for match in INLINE_FILE_OPEN_RE.finditer(code) for hit in (secret_file_reason(match.group(1), cwd),) if hit),
+        (hit for match in INLINE_FILE_OPEN_RE.finditer(code) for hit in (secret_file_reason(match.group(2), cwd),) if hit),
         None,
     )
 
@@ -103,44 +103,83 @@ def consume_flag(args: list[str], index: int, flags: frozenset[str], prefixes: t
     return (arg.split("=", 1)[1], 1) if arg.startswith(prefixes) else (None, 0)
 
 
-def _step_option(args: list[str], index: int, spec: OperandSpec, scripts: list[str], files: list[str]) -> tuple[int, bool]:
-    val, step = consume_flag(args, index, spec.script_flags, spec.script_prefixes)
-    if step:
-        if spec.collect_scripts and val:
-            scripts.append(val)
+@dataclass
+class _OperandCollector:
+    spec: OperandSpec
+    scripts: list[str]
+    files: list[str]
+
+    def add_script(self, value: str) -> None:
+        if self.spec.collect_scripts and value:
+            self.scripts.append(value)
+
+    def add_file(self, value: str) -> None:
+        if value:
+            self.files.append(value)
+
+
+def _short_flag_step(opt: str, rest: str, next_arg: str, col: _OperandCollector) -> tuple[int, bool] | None:
+    step = 1 if rest else 2
+    val = rest or next_arg
+    if opt in col.spec.file_flags:
+        col.add_file(val)
         return step, True
-    val, step = consume_flag(args, index, spec.file_flags, spec.file_prefixes)
-    if step:
-        if val:
-            files.append(val)
+    if opt in col.spec.script_flags:
+        col.add_script(val)
         return step, True
+    return (step, False) if opt in col.spec.skip_one_flags else None
+
+
+def _consume_short_cluster(args: list[str], index: int, col: _OperandCollector) -> tuple[int, bool]:
     arg = args[index]
-    if arg in spec.two_arg_file_flags and index + 2 < len(args):
-        files.append(args[index + 2])
+    next_arg = args[index + 1] if index + 1 < len(args) else ""
+    for pos, ch in enumerate(arg[1:]):
+        hit = _short_flag_step(f"-{ch}", arg[pos + 2 :], next_arg, col)
+        if hit:
+            return hit
+    return 1, False
+
+
+def _step_long_option(args: list[str], index: int, col: _OperandCollector) -> tuple[int, bool]:
+    for flags, prefixes, add in (
+        (col.spec.script_flags, col.spec.script_prefixes, col.add_script),
+        (col.spec.file_flags, col.spec.file_prefixes, col.add_file),
+    ):
+        val, step = consume_flag(args, index, flags, prefixes)
+        if step:
+            add(val or "")
+            return step, True
+    arg = args[index]
+    if arg in col.spec.two_arg_file_flags and index + 2 < len(args):
+        col.add_file(args[index + 2])
         return 3, False
-    return (3 if arg in spec.skip_two_flags else (2 if arg in spec.skip_one_flags else 1)), False
+    return (3 if arg in col.spec.skip_two_flags else (2 if arg in col.spec.skip_one_flags else 1)), False
+
+
+def _step_option(args: list[str], index: int, col: _OperandCollector) -> tuple[int, bool]:
+    arg = args[index]
+    if arg.startswith("-") and not arg.startswith("--") and len(arg) > 1:
+        return _consume_short_cluster(args, index, col)
+    return _step_long_option(args, index, col)
 
 
 def collect_operands(args: list[str], spec: OperandSpec) -> tuple[list[str], list[str]]:
     """Split script/pattern operands from file operands for search and filter tools."""
-    scripts: list[str] = []
-    files: list[str] = []
+    col = _OperandCollector(spec=spec, scripts=[], files=[])
     has_first = False
     end_opts = False
     index = 0
     while index < len(args):
         arg = args[index]
         if end_opts or not arg.startswith("-"):
-            target = files if has_first else (scripts if spec.collect_scripts else None)
-            if target is not None:
-                target.append(arg)
+            (col.add_file if has_first else col.add_script)(arg)
             has_first = True
             index += 1
         elif arg == "--":
             end_opts = True
             index += 1
         else:
-            step, sets_first = _step_option(args, index, spec, scripts, files)
+            step, sets_first = _step_option(args, index, col)
             has_first = has_first or sets_first
             index += step
-    return scripts, files
+    return col.scripts, col.files
