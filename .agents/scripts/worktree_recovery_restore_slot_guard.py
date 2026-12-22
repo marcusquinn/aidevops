@@ -42,6 +42,15 @@ def sealed_owner_matches(owner, sealed_owner):
     return owner is None or list(owner) == sealed_owner
 
 
+def sealed_registration_matches(current, sealed, owner):
+    """GH#43565: pruning the owner row bumps only ownership_epoch (idle trigger)."""
+    if current == sealed:
+        return True
+    if owner is not None or current is None:
+        return False
+    return {**current, "ownership_epoch": None} == {**sealed, "ownership_epoch": None}
+
+
 def require_sealed_owner(target, sealed):
     """Refuse a transferred registration or owner, as cleanup would, but earlier."""
     from worktree_archive_registration import REGISTRATION_SQL, registration_table
@@ -51,8 +60,9 @@ def require_sealed_owner(target, sealed):
         row = connection.execute(select_registration, (str(target),)).fetchone()
         owner = connection.execute("SELECT * FROM worktree_owners WHERE worktree_path = ?",
                                    (str(target),)).fetchone()
-    require(row is not None and json.loads(row[0]) == sealed["registration"]
-            and sealed_owner_matches(owner, sealed["owner"]), "restore-proof:registration-changed")
+    require(row is not None and sealed_owner_matches(owner, sealed["owner"])
+            and sealed_registration_matches(json.loads(row[0]), sealed["registration"], owner),
+            "restore-proof:registration-changed")
 
 
 def require_sweep_reclaimable(slot, receipt):

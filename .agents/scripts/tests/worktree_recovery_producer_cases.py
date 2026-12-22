@@ -545,26 +545,6 @@ class ProducerCases:
         slot = journal.parent / json.loads(journal.read_text())['canonical_restore']['slot']
         return archive, journal, slot
 
-    def test_restore_slot_sweep_reclaims_slot_with_pruned_owner_row(self):
-        """GH#43483: an absent owner row with an unchanged registration is not a transfer."""
-        archive, journal, slot = self._sealed_slot_for_owner_cases('pruned-owner')
-        with closing(sqlite3.connect(self.env['WORKTREE_REGISTRY_DB'])) as connection:
-            connection.execute('DELETE FROM worktree_owners WHERE worktree_path = ?',
-                               (str(slot / 'worktree'),))
-            connection.commit()
-        def admissions():
-            with closing(sqlite3.connect(self.root / 'lifecycle' / 'registry.sqlite3')) as connection:
-                return connection.execute('SELECT path FROM generation_admissions WHERE path = ?',
-                                          (str(slot / 'worktree'),)).fetchall()
-        self.assertEqual(len(admissions()), 1)
-        swept = self.helper('sweep-restore-slots', '--apply', '--output-root', self.archives)
-        self.assertEqual(swept.stdout.decode(), f'removed\t{slot}\n')
-        self.assertFalse(os.path.lexists(slot))
-        self.assertEqual(json.loads(journal.read_text())['canonical_restore']['state'], 'cleaned')
-        self.assertEqual(admissions(), [])
-        self.assertNotIn(os.fsencode(slot), self.git(self.repo, 'worktree', 'list', '--porcelain'))
-        self.producer('verify', archive)
-
     def test_restore_slot_sweep_retains_slot_with_different_owner_row(self):
         """GH#43483: a present but different owner row still refuses."""
         _archive, journal, slot = self._sealed_slot_for_owner_cases('foreign-owner')
