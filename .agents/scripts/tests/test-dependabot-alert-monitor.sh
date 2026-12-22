@@ -294,9 +294,27 @@ if ! grep -q 'owner/project|Remediate dependency alert: litellm (pip)|.*auto-dis
 	fail "patched alert group did not create worker-ready remediation issue"
 fi
 
-if ! grep -q 'owner/project|Investigate dependency alert: diskcache (pip)|.*needs-investigation' "${TEST_TMP}/issues.log"; then
-	fail "no-patch alert group did not create investigation issue"
+if ! grep -q 'owner/project|Investigate dependency alert: diskcache (pip)|.*auto-dispatch.*origin:worker.*status:available.*tier:standard' "${TEST_TMP}/issues.log"; then
+	fail "no-patch alert group did not create worker-ready investigation issue"
 fi
+
+if grep -q 'owner/project|Investigate dependency alert: diskcache (pip)|.*needs-' "${TEST_TMP}/issues.log"; then
+	fail "no-patch alert group attached a Pulse-excluded needs-* hold label"
+fi
+
+# GH#43516: every generated auto-dispatch dependency issue (patched or no-patch)
+# must remain eligible under Pulse's canonical non-dispatchable label predicate.
+# shellcheck source=../infrastructure-advisory-lib.sh
+source "${SCRIPTS_DIR}/infrastructure-advisory-lib.sh"
+_dam_non_dispatchable_jq="$(pulse_non_dispatchable_labels_jq_definition)" ||
+	fail "could not load pulse_non_dispatchable_labels_jq_definition"
+while IFS='|' read -r _dam_repo _dam_title _dam_labels_csv; do
+	[[ -n "$_dam_labels_csv" ]] || continue
+	_dam_is_excluded=$(printf '%s\n' "$_dam_labels_csv" | jq -R 'split(",")' | jq -r "${_dam_non_dispatchable_jq}"$'\n''aidevops_has_non_dispatchable_label') ||
+		fail "failed to evaluate Pulse exclusion predicate for ${_dam_title}"
+	[[ "$_dam_is_excluded" == "false" ]] ||
+		fail "generated dependency issue is excluded from Pulse dispatch: ${_dam_repo} | ${_dam_title} | ${_dam_labels_csv}"
+done <"${TEST_TMP}/issues.log"
 
 if grep -q 'owner/disabled\|owner/contributor\|owner/local' "${TEST_TMP}/api.log"; then
 	fail "non-managed/opted-out repos were scanned"
