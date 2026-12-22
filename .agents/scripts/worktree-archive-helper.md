@@ -116,23 +116,10 @@ files. Git defines the inventory with `ls-files --others --exclude-standard`;
 ignored files and raw Git administration are excluded. `git-only` is the retained
 manifest policy name, not an alternative creation mode. There are no
 project-specific or directory-specific exclusions.
-GH#36883: a `config.worktree` whose keys are all runtime-local (currently only
-`codex.localenvironmentconfigpath`) is kept as exact bytes in the 0600
-`worktree-config-v1` artifact and fingerprinted by SHA-256 and key names, never
-values, so drift blocks `source-matches`. Restore never writes it or changes
-`extensions.worktreeConfig`; it reports the omitted keys (receipt field
-`omitted_runtime_config`). Other, mixed or comment-only content, symlinks and
-pending merges still fail with `git_admin:requires_preservation:config.worktree`
-or an equivalent refusal, and the source is retained.
-GH#42281: sparse worktrees archive: `core.sparseCheckout[Cone]` and `S` index entries
-(only with `info/sparse-checkout`, absent paths) are accepted; patterns are fingerprinted
-(`sparse_checkout`) and `restore --target` reapplies them. `assume-unchanged` stays refused.
-An empty or absent `config.worktree` does not block ordinary Git-only capture,
-including worktrees containing the disposable `codex-thread.json` runtime record.
-The shared repository must retain the recorded base. An empty delta needs no bundle.
-Unmerged and intent-to-add index entries fail closed because two patches cannot
-preserve their index state. Patch output explicitly overrides color and path-prefix
-preferences so user Git display settings cannot make the archive unappliable.
+GH#36883: a `config.worktree` whose keys are all runtime-local (currently only `codex.localenvironmentconfigpath`) is kept as exact bytes in the 0600 `worktree-config-v1` artifact and fingerprinted by SHA-256 and key names, never values, so drift blocks `source-matches`. Restore never writes it or changes `extensions.worktreeConfig`; it reports omitted keys (`omitted_runtime_config`). Other, mixed or comment-only content, symlinks and pending merges still fail with `git_admin:requires_preservation:config.worktree` or an equivalent refusal, and the source is retained.
+GH#43525: a `codex-archive.config` containing only `codex.archiveid` uses the same non-rebinding evidence pattern: compact archives keep exact bytes in the 0600 `codex-archive-config-v1` artifact, snapshots bind only its SHA-256 (`codex_archive_config_sha256`, never the value) so drift blocks `source-matches` and retirement, and restore (including legacy `git-admin.json`) omits it. Empty, oversized (>1 MiB), symlinked, mixed/unknown-key, or pending-merge states fail closed with `git_admin:requires_preservation:codex-archive.config` (or symlink/size refusals); `worker_lifecycle` retirement keeps working changes on `refs/aidevops/wip/<generation>` (GH#42502) without creating an unpinned compact archive.
+GH#42281: sparse worktrees archive: `core.sparseCheckout[Cone]` and `S` index entries (only with `info/sparse-checkout`, absent paths) are accepted; patterns are fingerprinted (`sparse_checkout`) and `restore --target` reapplies them. `assume-unchanged` stays refused.
+An empty or absent `config.worktree` does not block ordinary Git-only capture, including worktrees containing the disposable `codex-thread.json` runtime record. The shared repository must retain the recorded base. An empty delta needs no bundle. Unmerged and intent-to-add index entries fail closed because two patches cannot preserve their index state. Patch output explicitly overrides color and path-prefix preferences so user Git display settings cannot make the archive unappliable.
 
 Capture writes artifacts and its durable receipt, then reports `phase: archived`.
 It does not invoke archive verification, a trial restore, or repeated whole-tree

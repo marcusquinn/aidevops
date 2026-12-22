@@ -116,6 +116,11 @@ def git_index_state(path, head=None, dirs=None):
         # restored); unknown, mixed or comment-only configuration is refused.
         from worktree_archive_runtime_config import classify
         classify(root, admin)
+    if 'codex-archive.config' in state['files']:
+        # GH#43525: only codex.archiveid is preserved (as bytes, never
+        # restored); empty, unknown, mixed or comment-only files are refused.
+        from worktree_archive_codex_identity import classify as classify_codex_identity
+        classify_codex_identity(root, admin)
     if (admin / 'SQUASH_MSG').exists():
         raise ValueError('uncommitted squash draft requires separate preservation')
     # administration() listed the same private prefixes in this pass.

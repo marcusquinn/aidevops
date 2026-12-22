@@ -300,6 +300,72 @@ class RetirementContract(unittest.TestCase):
         self.assertEqual((self.target / "work.txt").read_text(), "unfinished result")
         self.assertEqual(len(self.wip_refs()), 1)
 
+    def codex_archive_config(self):
+        """Install a Codex archive identity marker in the disposable worktree."""
+        admin = retirement._git("-C", str(self.target), "rev-parse", "--absolute-git-dir")
+        config = Path(admin) / "codex-archive.config"
+        config.write_bytes(b"[codex]\n\tarchiveid = fixture-identity\n")
+        return config
+
+    def test_codex_archive_identity_retirement_preserves_work_without_restoring_config(self):
+        """Codex archive identity retires through the WIP ref without an unpinned archive (GH#43525, GH#42502)."""
+        self.create()
+        config = self.codex_archive_config()
+        result = self.retire()
+        self.assertEqual(result["status"], "retired")
+        self.assertFalse(self.target.exists())
+        self.assertFalse(config.exists())
+        self.assertNotIn(f"worktree {self.target}\n", self.git("worktree", "list", "--porcelain"))
+        files = self.wip_files(result)
+        self.assertEqual(files["work.txt"], "unfinished result")
+        self.assertNotIn("codex-archive.config", files)
+        self.assertEqual(list(self.output.iterdir()), [])
+
+    def test_codex_archive_identity_does_not_authorize_unowned_retirement(self):
+        """Codex archive identity must not bypass the existing ownership requirement."""
+        self.git("worktree", "add", "--detach", str(self.target))
+        GenerationEnrollment(self.store).resolve(self.target, create=True)
+        config = self.codex_archive_config()
+        content = config.read_bytes()
+        self.assertEqual(self.retire()["status"], "coverage-gap")
+        self.assertTrue(self.target.is_dir())
+        self.assertEqual(config.read_bytes(), content)
+        self.assertEqual(list(self.output.iterdir()), [])
+
+    def test_codex_archive_identity_preservation_failure_keeps_source(self):
+        """Mixed or unknown keys in codex-archive.config fail closed before source removal."""
+        self.create()
+        config = self.codex_archive_config()
+        content = config.read_bytes() + b"[fixture]\n\tprivate = keep\n"
+        config.write_bytes(content)
+        with self.assertRaises(subprocess.CalledProcessError) as caught:
+            self.retire()
+        self.assertIn("git_admin:requires_preservation:codex-archive.config", str(caught.exception.stderr))
+        self.assertTrue(self.target.is_dir())
+        self.assertEqual(config.read_bytes(), content)
+        self.assertEqual((self.target / "work.txt").read_text(), "unfinished result")
+
+    def test_codex_archive_identity_drift_before_relocation_keeps_source(self):
+        """Changed codex-archive.config invalidates preservation proof at the retirement boundary."""
+        self.create()
+        config = self.codex_archive_config()
+        original = config.read_bytes()
+        changed = original.replace(b"fixture-identity", b"other-identity")
+        finish = retirement._finish
+
+        def changed_source(*arguments):
+            """Inject a config write after capture and before relocation."""
+            config.write_bytes(changed)
+            return finish(*arguments)
+
+        with patch.object(retirement, "_finish", side_effect=changed_source):
+            with self.assertRaisesRegex(StoreConflict, "source-changed-before-relocation"):
+                self.retire()
+        self.assertTrue(self.target.is_dir())
+        self.assertEqual(config.read_bytes(), changed)
+        self.assertEqual((self.target / "work.txt").read_text(), "unfinished result")
+        self.assertEqual(len(self.wip_refs()), 1)
+
     def test_resume_after_move_preserves_public_replacement(self):
         self.create()
         self.interrupt_after_move()

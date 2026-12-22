@@ -126,7 +126,8 @@ def inventory(archive, manifest, capture_policy):
 
 def restored_view(snapshot):
     """The fingerprint a faithful restore must reproduce: runtime config is omitted."""
-    return {key: value for key, value in snapshot.items() if key not in (SHA_FIELD, KEYS_FIELD, SPARSE_FIELD)}
+    from worktree_archive_codex_identity import SHA_FIELD as IDENTITY_SHA_FIELD
+    return {key: value for key, value in snapshot.items() if key not in (SHA_FIELD, KEYS_FIELD, SPARSE_FIELD, IDENTITY_SHA_FIELD)}
 
 
 def omitted_keys(manifest):
