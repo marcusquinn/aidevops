@@ -123,15 +123,33 @@ def require_trash_entry(target: Path, plan: dict) -> None:
         raise StoreConflict("retirement-trash-entry-changed")
 
 
-def _untracked_outer(outer: Path) -> Path:
-    """Require a linked outer tree and no tracked trash in HEAD or the index."""
+def _untracked_outer(outer: Path, entry_name: str) -> Path:
+    """Require a linked outer tree and no tracked target entry in HEAD or the index.
+
+    Only the target entry is probed (GH#43534): a sibling an old commit tracked
+    under the trash root is never moved, so it must not strand an untracked
+    entry. `--literal-pathspecs` keeps glob or magic characters in the name
+    from matching anything but that exact path. The trash root itself must be
+    untracked or a tracked tree: a tracked file, symlink or gitlink there
+    still refuses.
+    """
+    if (not entry_name or entry_name in (".", "..")
+            or "/" in entry_name or "\0" in entry_name):
+        raise ValueError("invalid-or-guarded-nested-entry")
     admin = _git_directory(outer)
     git = native_git(os.environ.copy())
     if not git:
         raise ValueError("git-unavailable")
-    for probe in (["ls-files"], ["ls-tree", "HEAD"]):
-        if _run([git, "-C", str(outer), *probe, "--", TRASH_NAME], timeout=10):
+    command = [git, "--literal-pathspecs", "-C", str(outer)]
+    pathspec = f"{TRASH_NAME}/{entry_name}"
+    for probe in (["ls-files", "-z"], ["ls-tree", "-z", "HEAD"]):
+        if _run([*command, *probe, "--", pathspec], timeout=10):
             raise ValueError("tracked-nested-trash")
+    staged = _run([*command, "ls-files", "-z", "--", TRASH_NAME], timeout=10)
+    committed = _run([*command, "ls-tree", "-z", "HEAD", "--", TRASH_NAME], timeout=10)
+    if (TRASH_NAME in staged.split("\0")
+            or (committed and committed.split(" ", 2)[1:2] != ["tree"])):
+        raise ValueError("tracked-nested-trash")
     return admin.parent
 
 
@@ -149,10 +167,10 @@ def _require_stale_link(entry: Path, admins: Path) -> None:
         raise ValueError("nested-git-link-not-stale")
 
 
-def _require_private(path: Path, device: int) -> None:
+def _require_private(path: Path, device: int, forbidden: int = 0o077) -> None:
     info = path.lstat()
     if (not stat.S_ISDIR(info.st_mode) or info.st_dev != device
-            or info.st_uid != os.getuid() or info.st_mode & 0o077):
+            or info.st_uid != os.getuid() or info.st_mode & forbidden):
         raise ValueError("private-same-device-directory-required")
 
 
@@ -166,7 +184,11 @@ def _recovery_outer(base: Path, entry: Path, recovery: Path) -> Path:
     if outer.name in RESERVED_NAMES or outer.name == ".." or not stat.S_ISDIR(outer.lstat().st_mode):
         raise ValueError("invalid-outer-worktree")
     device = base.stat().st_dev
-    _require_private(root, device)
+    # A legacy source root `git checkout` created is 0755 (GH#43534). Integrity
+    # only needs that no other user can add, rename or remove its entries, so
+    # group/other write is refused while read is tolerated; the entry leaves
+    # for a destination that must stay strictly owner-only.
+    _require_private(root, device, forbidden=0o022)
     _require_private(recovery, device)
     return outer
 
@@ -180,7 +202,7 @@ def recover_nested(base: Path, entry: Path, recovery: Path) -> Path:
             or info.st_dev != base.stat().st_dev or _present(pending_retirement(entry))):
         raise ValueError("invalid-or-guarded-nested-entry")
     with DirectoryHandle(entry) as source, DirectoryHandle(recovery) as destination:
-        _require_stale_link(entry, _untracked_outer(outer))
+        _require_stale_link(entry, _untracked_outer(outer, entry.name))
         if not source.matches_path() or not destination.matches_path() or _present(pending_retirement(entry)):
             raise ValueError("nested-recovery-evidence-changed")
         # A fresh private container avoids overwriting an earlier recovery.

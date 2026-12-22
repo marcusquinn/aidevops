@@ -379,8 +379,81 @@ class RetirementContract(unittest.TestCase):
         self.target.rename(entry)
         with self.assertRaisesRegex(ValueError, "not-stale"):
             recover_nested(self.base, entry, self.output)
-        (entry.parent / "tracked").write_text("keep")
-        self.git("-C", str(self.outer), "add", ".reclaim-trash/tracked")
+        # A file inside the target entry, staged and then only in HEAD.
+        inside = f".reclaim-trash/{entry.name}/work.txt"
+        blob = self.git("-C", str(self.outer), "hash-object", "-w", str(entry / "work.txt"))
+        self.git("-C", str(self.outer), "update-index", "--add",
+                 "--cacheinfo", f"100644,{blob},{inside}")
+        with self.assertRaisesRegex(ValueError, "tracked-nested-trash"):
+            recover_nested(self.base, entry, self.output)
+        self.commit_outer("track nested entry")
+        self.git("-C", str(self.outer), "rm", "-q", "--cached", inside)
+        with self.assertRaisesRegex(ValueError, "tracked-nested-trash"):
+            recover_nested(self.base, entry, self.output)
+        self.assertTrue(entry.exists())
+        self.assertEqual(list(self.output.iterdir()), [])
+
+    def commit_outer(self, message):
+        self.git("-C", str(self.outer), "-c", "user.name=Fixture", "-c",
+                 "user.email=fixture@example.invalid", "commit", "-q", "-m", message)
+
+    def stale_nested(self, name):
+        """A linked tree moved into the outer trash whose Git admin was pruned."""
+        source = self.outer / f"source-{uuid4().hex[:8]}"
+        self.git("worktree", "add", "-q", "--detach", str(source))
+        (source / "work.txt").write_text("unfinished result")
+        entry = trash.trash_root(self.outer) / name
+        source.rename(entry)
+        self.git("worktree", "prune")
+        return entry
+
+    def test_recovery_allows_untracked_entry_beside_tracked_sibling(self):
+        """GH#43534: only the target entry's own tracked paths refuse recovery."""
+        self.create_nested()
+        self.git("worktree", "remove", "--force", str(self.target))
+        root = trash.trash_root(self.outer)
+        root.mkdir(mode=0o700)
+        sibling = ".reclaim-trash/sibling.0123456789ab/file.txt"
+        (self.outer / sibling).parent.mkdir()
+        (self.outer / sibling).write_text("keep")
+        self.git("-C", str(self.outer), "add", sibling)
+        staged = self.stale_nested("nested.abcdef012345")
+        saved = recover_nested(self.base, staged, self.output)
+        self.assertFalse(staged.exists())
+        self.assertEqual((saved / "work.txt").read_text(), "unfinished result")
+        self.assertEqual(self.git("-C", str(self.outer), "status", "--porcelain"),
+                         f"A  {sibling}")
+        # Committed sibling, a git-checkout 0755 root and a glob-like name
+        # that would match the sibling unless pathspecs are literal.
+        self.commit_outer("legacy tracked trash")
+        root.chmod(0o755)
+        glob = self.stale_nested("*.0123456789ab")
+        saved = recover_nested(self.base, glob, self.output)
+        self.assertEqual(saved.name, glob.name)
+        self.assertEqual((self.outer / sibling).read_text(), "keep")
+        self.assertEqual(self.git("-C", str(self.outer), "status", "--porcelain"), "")
+        # Group-writable sources and a non-private destination still refuse.
+        refused = self.stale_nested("refused.abcdef012345")
+        root.chmod(0o775)
+        with self.assertRaisesRegex(ValueError, "private-same-device"):
+            recover_nested(self.base, refused, self.output)
+        root.chmod(0o755)
+        self.output.chmod(0o750)
+        with self.assertRaisesRegex(ValueError, "private-same-device"):
+            recover_nested(self.base, refused, self.output)
+        self.output.chmod(0o700)
+        self.assertTrue(refused.exists())
+        self.assertEqual(len(list(self.output.iterdir())), 2)
+
+    def test_recovery_refuses_tracked_glob_named_entry(self):
+        """A literal probe still finds a tracked entry whose name has glob magic."""
+        self.create_nested()
+        trash.trash_root(self.outer).mkdir(mode=0o700)
+        entry = self.stale_nested("[n]ested.abcdef012345")
+        inside = f".reclaim-trash/{entry.name}/work.txt"
+        blob = self.git("-C", str(self.outer), "hash-object", "-w", str(entry / "work.txt"))
+        self.git("-C", str(self.outer), "update-index", "--add",
+                 "--cacheinfo", f"100644,{blob},{inside}")
         with self.assertRaisesRegex(ValueError, "tracked-nested-trash"):
             recover_nested(self.base, entry, self.output)
         self.assertTrue(entry.exists())
