@@ -217,12 +217,15 @@ slot root (`v2-plugin/gui/navigation.js`). Keep device details and project lists
 out of that row. Use native menu navigation, wrapping
 panel actions and scrollable results (`v2-plugin/gui/init.js`). Offer OpenMono
 for distance reading via the opt-in workflow, never as a hard-coded font.
-Project rails use the same path-derived colours as Tabby, always paired with a
-text label. Keep the local computer name visible and distinguish the cloud agent
+Project rails use the same path-derived colours as Tabby. Keep each rail beside
+its wrapping label in one full-width, focusable row, including pinned projects.
+Keep the local computer name visible and distinguish the cloud agent
 from the main composer. Require a second explicit click for routine and colour changes.
 Show device-local controls separately from portable presets. Name the target
-project before confirming automation changes. Show secret names on demand only,
-with a clear Hide action and a private terminal handoff instead of a value field.
+project before confirming automation changes. **Secrets** has its own menu item
+and page. Reveal names only on demand, with a clear Hide action. Use a masked
+native dialog for creation, never show existing values, and confirm deletion
+by name. Keep credential values out of chat, the clipboard and page state.
 
 AI DevOps has one brand and two design files:
 

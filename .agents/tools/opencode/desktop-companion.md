@@ -11,24 +11,33 @@ Keep `aidevops` and `agy` on the Desktop login PATH. Check `aidevops opencode-de
 companion --help` if a local helper is unavailable.
 
 Open **AIDevOps** (puzzle icon) above **New session** in Sessions mode.
-The menu groups **Projects**, **Antigravity**, **Pulse**, **This device** and
+The menu groups **Projects**, **Antigravity**, **Pulse**, **Secrets**, **This device** and
 **Preferences**. Projects opens a picker even without a session. Antigravity
 and Pulse need an open session for their workspace and history.
+
+## Secrets
+
+Open **AIDevOps → Secrets** on the local server. Choose **New secret**, enter
+an uppercase name, then enter the single-line value in the **masked** prompt.
+The plugin passes the value to `aidevops secret create NAME` via stdin, not
+chat, the clipboard or command arguments. Creation requires an initialised
+gopass store and jq. It refuses existing names and does not fall back to a file.
+
+Choose **Show secrets** to load names only. Filter by name or use **Hide**
+to clear the list. **Copy update command** still lets you replace an existing
+value in a private terminal. Check `aidevops secret status` first: `set` can
+use plaintext fallback. **Delete** asks for confirmation with the exact name
+before `aidevops secret rm NAME --yes` removes stored copies, including the
+active credentials file entry and any registry record. Check consumers first
+with `aidevops secret dependents NAME`. Revoke access separately at the provider.
+The companion does not enable pairing or sync.
 
 ## This device
 
 Open **AIDevOps → This device** or **Settings → AI DevOps · This device** on
-the local server. Choose **Projects** to search eligible registered roots.
+the local server. Choose **Show projects** to search eligible registered roots.
 Review and confirm changes to maintenance or Pulse. Disabling maintenance also
 disables Pulse; turning maintenance back on does not re-enable Pulse.
-
-**Secrets** reads the local `aidevops secret inventory` only on request.
-Filter by name. For a new entry type an uppercase variable name, not a value.
-Copy the set, update or removal command, review it in a private local terminal
-and follow the CLI prompt. Check `aidevops secret status` before storing a value:
-the CLI can fall back to plaintext when encrypted storage is unavailable.
-The clipboard contains the command and identifier, never the value. Refresh to
-verify or use **Hide** to clear the panel. No remote access, pairing or sync.
 
 ## Preferences
 

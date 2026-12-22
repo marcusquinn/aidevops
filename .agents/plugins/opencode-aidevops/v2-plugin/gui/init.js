@@ -88,15 +88,26 @@ module.exports = plugin.defineWindow(ctx => {
     });
   }
 
+  // Give Rune soft breaks without altering search, accessibility or actions.
+  const wrapName = label => label.replace(/[-_./]|[A-Za-z0-9]{16}/g, "$&\u200b");
+
   function projectRows(view, picker) {
     const q = search.Text().toLowerCase();
-    return projects.filter(p => p.name.toLowerCase().includes(q)).map(p =>
-      row([ui.frame({ w: 3, h: 20, fill: ui.hex(p.colour) }, []),
-        button(view, (p.pinned ? "Pinned · " : "") + p.name, () => {
+    return projects.filter(p => p.name.toLowerCase().includes(q)).map(p => {
+      const label = (p.pinned ? "Pinned · " : "") + p.name;
+      return ui.row({
+        role: "button", label, focusable: true, w: "full", gap: 9, py: 5, pr: 6,
+        align: "stretch", radius: 5, hover: "surface-hover",
+        onPress: view.Handler(() => {
           if (!local()) return;
           if (picker) dialog.Close();
           layout.OpenDraft({ directory: p.directory });
-        })]));
+        }),
+      }, [
+        ui.frame({ w: 3, minH: 18, fill: ui.hex(p.colour) }, []),
+        ui.text(wrapName(label), { grow: 1, shrink: true, minW: 0, wrap: true, size: 13, lineHeight: 18 }),
+      ]);
+    });
   }
 
   function projectList(view, picker = false) {
@@ -139,7 +150,7 @@ module.exports = plugin.defineWindow(ctx => {
   }
   // "preferences" resolves to Desktop's own General page before plugin pages.
   ctx.AddSettingsPage({ id: "workflow-settings", title: "AI DevOps", render: settings });
-  require("./device.js")(ctx, { local, text, button, row, identity: () => device, changed });
+  require("./device.js")(ctx, { local, text, wrapName, button, row, identity: () => device, changed });
   require("./navigation.js")(ctx, { local, open, app, layout, text, identity: () => device, changed });
   ctx.AddDialog({ id: "projects", title: "Projects", size: "large", render(view) {
     changed.Version();

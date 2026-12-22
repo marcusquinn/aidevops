@@ -24,12 +24,13 @@ module.exports = (ctx, { local, open, app, layout, text, identity, changed }) =>
         ...["Antigravity", "Pulse"].map(title => ({
           id: title, title, enabled: session, detail: session ? "" : "Open a session",
         })),
+        { id: "local-secrets", title: "Secrets" },
         { id: "device", title: "This device" },
         { id: "workflow-settings", title: "Preferences" },
       ],
     });
     if (!choice || !local()) return;
-    if (choice === "device" || choice === "workflow-settings") layout.OpenSettings(choice);
+    if (["local-secrets", "device", "workflow-settings"].includes(choice)) layout.OpenSettings(choice);
     else if (choice === "Projects" || app.Route().sessionId) open(choice);
   }
 

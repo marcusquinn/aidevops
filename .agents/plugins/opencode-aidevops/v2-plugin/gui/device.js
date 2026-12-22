@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 Marcus Quinn
-// Only local metadata. Never open a secret, prompt for a value, or use a session PTY.
+// Local inventory pages share filtering and paging, never stored secret values.
 const ui = require("@opencode/ui");
 const secretRows = require("./secret-names.js");
 
@@ -8,6 +8,7 @@ class Device {
   constructor(ctx, host) {
     this.host = host;
     this.process = ctx.GetService("Process");
+    this.dialog = ctx.GetService("Dialog");
     this.system = ctx.GetService("System");
     this.search = ctx.CreateEditor();
     this.search.Changed.Connect(() => this.reset());
@@ -76,7 +77,7 @@ class Device {
       if (armed && this.pending === key) this.load("Projects", ["repos", setting, value, item.directory]);
       else {
         this.pending = key;
-        this.message = "Confirm " + label + " for " + item.name + " on this device.";
+        this.message = "Confirm " + label + " for " + this.host.wrapName(item.name) + " on this device.";
         this.host.changed.Fire();
       }
     });
@@ -86,7 +87,7 @@ class Device {
     const { text, row } = this.host;
     const controls = [this.toggle(view, item, "maintenance")];
     if (item.maintenance) controls.push(this.toggle(view, item, "pulse"));
-    return ui.col({ gap: 4 }, [text(item.name),
+    return ui.col({ gap: 4 }, [text(this.host.wrapName(item.name)),
       text("Maintenance " + (item.maintenance ? "on" : "off") + " · Pulse " + (item.pulse ? "on" : "off")),
       row(controls)]);
   }
@@ -107,20 +108,31 @@ class Device {
     return rows;
   }
 
-  render(view) {
-    const { local, text, button, row, identity, changed } = this.host;
+  render(view, tab) {
+    const { local, text, row, identity, changed } = this.host;
     changed.Version();
     if (!local()) return text("Select the local server.");
-    const rows = [text(identity()), text("Local only · No cross-device sync"),
-      row(["Projects", "Secrets"].map(tab => button(view, tab, () => this.load(tab))))];
-    if (this.tab) {
+    const visible = this.tab === tab;
+    const rows = [text(identity()), text("Local only · No cross-device sync")];
+    const actions = [ui.button({
+      key: "show-names", text: visible ? "Refresh" : "Show " + tab.toLowerCase(),
+      size: "small", disabled: this.busy, onPress: view.Handler(() => this.load(tab)),
+    })];
+    if (visible) actions.push(ui.button({
+      key: "hide-names", text: "Hide", size: "small", onPress: view.Handler(() => this.clear()),
+    }));
+    if (tab === "Secrets") {
+      actions.unshift(secretRows.createButton(this, view));
+      rows.push(text("New secrets go to gopass. Stored values are never displayed."));
+    } else rows.push(text("Maintenance off also stops Pulse scheduling. Enabling Pulse allows automatic tasks."));
+    rows.push(row(actions));
+    if (this.message) rows.push(ui.text(this.message, { key: "inventory-status", wrap: true }));
+    if (visible) {
       const query = this.search.Text().trim().toLowerCase();
       const items = this.items.filter(item => item.name.toLowerCase().includes(query));
-      rows.push(ui.field({ editor: this.search, placeholder: "Filter names only", clearable: true }),
-        row([button(view, "Refresh", () => this.load(this.tab)), button(view, "Hide", () => this.clear())]));
-      if (this.tab === "Secrets") rows.push(...secretRows.instructions(this, view));
-      else rows.push(text("Maintenance off also stops Pulse scheduling. Enabling Pulse allows automatic tasks."));
-      rows.push(text(this.message), ...this.page(view, items));
+      rows.push(ui.field({ key: "inventory-filter", editor: this.search, label: "Filter " + tab, placeholder: "Filter names only", clearable: true }));
+      if (!items.length && !this.busy && query) rows.push(text("No matching names."));
+      rows.push(...this.page(view, items));
     }
     return ui.col({ pad: 12, gap: 10, scrollY: true }, rows);
   }
@@ -128,5 +140,7 @@ class Device {
 
 module.exports = (ctx, host) => {
   const panel = new Device(ctx, host);
-  ctx.AddSettingsPage({ id: "device", title: "AI DevOps · This device", render: view => panel.render(view) });
+  const secrets = new Device(ctx, host);
+  ctx.AddSettingsPage({ id: "device", title: "AI DevOps · This device", render: view => panel.render(view, "Projects") });
+  ctx.AddSettingsPage({ id: "local-secrets", title: "AI DevOps · Secrets", render: view => secrets.render(view, "Secrets") });
 };
