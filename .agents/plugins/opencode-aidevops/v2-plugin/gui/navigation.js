@@ -25,17 +25,24 @@ module.exports = (ctx, { local, open, app, layout, text, identity, changed }) =>
           id: title, title, enabled: session, detail: session ? "" : "Open a session",
         })),
         { id: "device", title: "This device" },
-        { id: "preferences", title: "Preferences" },
+        { id: "workflow-settings", title: "Preferences" },
       ],
     });
     if (!choice || !local()) return;
-    if (choice === "device" || choice === "preferences") layout.OpenSettings(choice);
+    if (choice === "device" || choice === "workflow-settings") layout.OpenSettings(choice);
     else if (choice === "Projects" || app.Route().sessionId) open(choice);
   }
 
   ctx.AddSlot({ id: "machine", at: "sidebar.section", render(view) {
     if (!local()) return null;
-    return ui.button({ key: anchorKey, text: "AIDevOps", icon: "puzzle",
-      variant: "ghost", h: 28, menuTrigger: true, onPress: view.Handler(() => task.spawn(navigate)) });
+    // Desktop replaces the slot root's key. Anchor the menu to the child instead.
+    return ui.col({ w: "full" }, [
+      ui.row({
+        key: anchorKey, role: "button", label: "AIDevOps", focusable: true,
+        w: "full", h: 28, px: 8, gap: 8, align: "center", justify: "start",
+        radius: 6, hover: "surface-hover", menuTrigger: true,
+        onPress: view.Handler(() => task.spawn(navigate)),
+      }, [ui.icon("puzzle", { size: 16 }), ui.text("AIDevOps", { size: 13, color: "text-muted" })]),
+    ]);
   } });
 };
