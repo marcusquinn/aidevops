@@ -96,6 +96,14 @@ OpenCode keeps its existing `--dir`, `--shared-db`, `--session-id` and Tabby opt
 Its `conversation`, `remote-interactive`, `desktop`, `server` and `attach` modes
 are forwarded unchanged to the existing launcher, without injecting main-agent or
 permission flags. `opencode-desktop` and `opencode-sandbox` remain available.
+Because `aidevops opencode` launches with `--auto`, `ask` rules do not prompt in
+an interactive session — only explicit `deny` rules block access. On OpenCode V2
+(where `external_directory` defaults to `allow`), configure the opt-in
+`runtime.opencode.denied_external_directories` list in
+`~/.config/aidevops/settings.json` (`reference/settings.md`) to deny mounted
+volumes such as `/Volumes`, `/media`, or `/mnt` while keeping the project,
+registered repos, and configured worktree base accessible; this is a
+tool-permission boundary, not an OS sandbox.
 
 ## Adapter references
 

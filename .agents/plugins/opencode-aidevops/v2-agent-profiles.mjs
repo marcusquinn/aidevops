@@ -5,7 +5,10 @@ import { readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
+  configuredExternalDirectoryDenyRoots,
+  configuredExternalDirectoryRepoAllows,
   isolatedExternalDirectoryDenies,
+  isWithinAnyRoot,
   managedExternalDirectories,
   resolveExternalReadIsolation,
 } from "./config-safety-guards.mjs";
@@ -130,29 +133,59 @@ export function registerV2PrimaryProfiles(editor, profiles, env = process.env, h
   return true;
 }
 
+function hasWildcardExternalDirectoryDeny(agent) {
+  return (agent?.permissions || []).some(
+    (rule) => rule?.effect === "deny" && rule?.resource === "*"
+      && (rule?.action === "external_directory" || rule?.action === "*"),
+  );
+}
+
 /**
  * V2 counterpart of V1 registerManagedDirectoryPermissions: allow the same
  * managed external directories (deployed agents, aidevops config, worktree
  * base, temp) on every agent. Rules are appended because V2 uses the last
- * matching rule. Hosts that ask for external_directory by default would
- * otherwise send every headless read of deployed workflows to the broker
- * (GH#35170). Read/edit/write fencing remains per-action.
+ * matching rule. Optional configured denies (GH#43530) precede the managed
+ * allows and matched repository allows so worktree bases and registered repos
+ * on denied volumes keep working, while collision denies (GH#41159) stay last
+ * and wildcard-denied agents (such as research-only) are not widened.
+ * Hosts that ask for external_directory by default would otherwise send every
+ * headless read of deployed workflows to the broker (GH#35170).
+ * Read/edit/write fencing remains per-action.
  */
 export function registerV2ManagedDirectoryPermissions(editor, env = process.env, home = homedir(), options = {}) {
   const isolation = options.isolation !== undefined
     ? options.isolation
     : resolveExternalReadIsolation(options.repositoryDir, env, home);
   const expand = (path) => (path === "~" || path.startsWith("~/") ? `${home}${path.slice(1)}` : path);
-  // GH#41159: collision denies follow the allows (last matching rule wins).
-  const rules = [
-    ...managedExternalDirectories(env, isolation)
-      .map((path) => ({ action: "external_directory", resource: expand(path), effect: "allow" })),
-    ...isolatedExternalDirectoryDenies(env, isolation)
-      .map((path) => ({ action: "external_directory", resource: expand(path), effect: "deny" })),
-  ];
+  const toRule = (effect) => (path) => ({ action: "external_directory", resource: expand(path), effect });
+  const deniedRoots = configuredExternalDirectoryDenyRoots(env, home, options);
+  const configuredDenies = deniedRoots.flatMap((root) => [root, `${root}/**`]).map(toRule("deny"));
+  const managedAllows = managedExternalDirectories(env, isolation, home).map(toRule("allow"));
+  // Managed allows outside denied roots precede configured denies (so denying a
+  // subpath under a broad allow like tmpdir still takes effect); managed allows
+  // inside a denied root (such as a worktree base on /Volumes/<name>) follow so
+  // they stay accessible.
+  const outerManagedAllows = deniedRoots.length
+    ? managedAllows.filter((rule) => !isWithinAnyRoot(rule.resource, deniedRoots))
+    : managedAllows;
+  const innerManagedAllows = deniedRoots.length
+    ? managedAllows.filter((rule) => isWithinAnyRoot(rule.resource, deniedRoots))
+    : [];
+  const repoAllows = configuredExternalDirectoryRepoAllows(
+    deniedRoots,
+    options.repositoryDir,
+    isolation,
+    env,
+    home,
+  ).map(toRule("allow"));
+  // GH#41159: collision denies follow all allows (last matching rule wins).
+  const collisionDenies = isolatedExternalDirectoryDenies(env, isolation, home).map(toRule("deny"));
+  const restrictedRules = [...outerManagedAllows, ...configuredDenies, ...innerManagedAllows, ...collisionDenies];
+  const standardRules = [...outerManagedAllows, ...configuredDenies, ...innerManagedAllows, ...repoAllows, ...collisionDenies];
   let updated = 0;
   for (const agent of editor.list()) {
-    editor.update(agent.id, (draft) => draft.permissions.push(...rules.map((rule) => ({ ...rule }))));
+    const selected = hasWildcardExternalDirectoryDeny(agent) ? restrictedRules : standardRules;
+    editor.update(agent.id, (draft) => draft.permissions.push(...selected.map((rule) => ({ ...rule }))));
     updated++;
   }
   return updated;

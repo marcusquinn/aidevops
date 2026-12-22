@@ -40,7 +40,7 @@ export function repoWorktreeName(canonicalRoot, reposConfig, home = homedir()) {
   return name.toLowerCase();
 }
 
-function canonicalRootFor(repositoryDir) {
+export function canonicalRootFor(repositoryDir) {
   if (typeof repositoryDir !== "string" || !repositoryDir) return "";
   try {
     const commonDir = execFileSync(
@@ -63,7 +63,7 @@ function readConfig(env, home) {
   }
 }
 
-function readRegistry(env, home) {
+export function readRegistry(env, home) {
   const reposConfig = readConfig(env, home);
   if (!Array.isArray(reposConfig?.initialized_repos)) return null;
   const registered = reposConfig.initialized_repos

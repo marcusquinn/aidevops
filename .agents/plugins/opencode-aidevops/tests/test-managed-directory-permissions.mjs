@@ -9,7 +9,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { managedExternalDirectories, registerManagedDirectoryPermissions } from "../config-hook.mjs";
-import { repoWorktreeName, resolveExternalReadIsolation } from "../config-safety-guards.mjs";
+import {
+  configuredExternalDirectoryDenies,
+  configuredExternalDirectoryDenyRoots,
+  configuredExternalDirectoryRepoAllows,
+  repoWorktreeName,
+  resolveExternalReadIsolation,
+} from "../config-safety-guards.mjs";
 
 const tempDirectories = new Set();
 function addTempDirectory(path) {
@@ -306,4 +312,29 @@ test("owner-nested clones use the owner-repo worktree name", () => {
   assert.equal(repoWorktreeName(join(gitDir, "Example-Org", "Service"), {}, "/h"), "example-org-service");
   assert.equal(repoWorktreeName(join(gitDir, "project"), {}, "/h"), "project");
   assert.equal(repoWorktreeName("/srv/src/a/b/c", { git_parent_dirs: ["/srv/src"] }, "/h"), "c");
+});
+
+test("configured external-directory denies normalize wildcards, aliases, and repo exceptions (GH#43530)", (t) => {
+  const { root, home, registry } = fixture(t);
+  const volumes = join(root, "volumes");
+  const alias = join(root, "volumes-alias");
+  const repo = join(volumes, "app");
+  mkdirSync(repo, { recursive: true });
+  symlinkSync(volumes, alias);
+  writeFileSync(registry, JSON.stringify({ initialized_repos: [{ path: repo }] }));
+
+  const env = {
+    AIDEVOPS_REPOS_JSON: registry,
+    AIDEVOPS_OPENCODE_DENIED_EXTERNAL_DIRECTORIES: `${alias}/*, /media/**`,
+  };
+  const roots = configuredExternalDirectoryDenyRoots(env, home);
+  assert.ok(roots.includes(alias));
+  assert.ok(roots.includes(volumes));
+  assert.ok(roots.includes("/media"));
+  const denies = configuredExternalDirectoryDenies(env, home);
+  assert.ok(denies.includes(volumes) && denies.includes(`${volumes}/**`));
+  assert.ok(denies.includes("/media") && denies.includes("/media/**"));
+  const repoAllows = configuredExternalDirectoryRepoAllows(roots, undefined, null, env, home);
+  assert.deepEqual(repoAllows, [repo, `${repo}/**`]);
+  assert.deepEqual(configuredExternalDirectoryRepoAllows([], repo, null, env, home), []);
 });

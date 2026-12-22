@@ -66,6 +66,7 @@
 | `runtime.opencode.v2_compaction_target` | number/false | `240000` | -- | OpenCode 2 usable-input compaction target on models with larger windows; `false` (or any value other than `240000`) keeps native limits. |
 | `runtime.opencode.v2_compaction_buffer` | integer | `32000` | -- | Fixed token reserve for managed isolated V2 setup. Existing host buffers are preserved; match any explicit override to `compaction.buffer` (0–100000). |
 | `runtime.opencode.specialist_visibility` | string | `"hide"` | `AIDEVOPS_SPECIALIST_VISIBILITY` | OpenCode interactive specialist picker visibility (`"hide"` shows only Build+; `"show"` reveals generated specialist main agents). Survives V2 service restarts and `aidevops update`. |
+| `runtime.opencode.denied_external_directories` | array | `[]` | `AIDEVOPS_OPENCODE_DENIED_EXTERNAL_DIRECTORIES` | Opt-in list of external directories denied on OpenCode V2 agents (for example `["/Volumes"]` on macOS, or `["/media", "/mnt"]` on Linux). Tool-permission boundary only, not an OS sandbox. |
 
 All models target 240K usable input unless their native window is smaller
 (GH#32807). xAI Grok targets 190K, below xAI's 200K long-context price band
@@ -96,6 +97,21 @@ compaction settings or unrelated models.
 Model routing is configured separately through
 `configs/model-routing-table.json`; the obsolete `settings.json`
 `model_routing` section is removed automatically during updates.
+
+`runtime.opencode.denied_external_directories` is opt-in and defaults to `[]`
+(no behavior change when unset). OpenCode V2 defaults `external_directory` to
+`allow` and `aidevops opencode` launches with `--auto`, which auto-approves
+`ask` rules; only explicit `deny` rules block access. Each configured path
+(trailing `/*` or `/**` normalized) adds `deny` rules for both `<path>` and
+`<path>/**` before aidevops managed-directory allows, so configured worktree
+bases (including on an external volume), `~/.aidevops`, `~/.config/aidevops`,
+temp directories, the session's own canonical repository, and registered
+repositories (unless `isolate_external_reads` is enabled) continue to work.
+Restricted subagents with wildcard external-directory denies (such as
+`research-only`) keep their tighter boundary. Root (`/`), `$HOME`, ancestors of
+`$HOME`, relative paths, `..`, and interior wildcards are ignored safely. These
+rules are an `external_directory` tool-permission boundary, not an OS sandbox
+(shell commands are governed separately by command policy).
 
 ### onboarding
 
