@@ -317,5 +317,31 @@ v2_ready_summary=$(
 assert_eq "0|v2|1|v1|1|1" "$v2_ready_summary" \
 	"V2 readiness uses AIDEVOPS_TRIAGE_PROVIDER_ALLOWLIST for public triage only"
 
+# 10. GH#43503: public triage V2 readiness succeeds even when V2 opencode.json sets an
+# interactive default model from a provider excluded by AIDEVOPS_TRIAGE_PROVIDER_ALLOWLIST.
+printf '{"model":"anthropic/claude-opus-5-5","default_agent":"Build+"}\n' >"${V2_ROOT}/config/opencode/opencode.json"
+v2_interactive_default_summary=$(
+	export SCRIPT_DIR="$REPO_SCRIPTS_DIR"
+	export AIDEVOPS_OPENCODE_V2_ROOT="$V2_ROOT"
+	export AIDEVOPS_OPENCODE_V2_OAUTH_POOL_FILE="${V2_ROOT}/auth/oauth-pool.json"
+	export AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST="anthropic"
+	export AIDEVOPS_TRIAGE_PROVIDER_ALLOWLIST="opencode-go"
+	unset AIDEVOPS_OPENCODE_PROFILE ANTHROPIC_API_KEY OPENAI_API_KEY OPENROUTER_API_KEY GEMINI_API_KEY GOOGLE_GENERATIVE_AI_API_KEY XAI_API_KEY DEEPSEEK_API_KEY
+	# shellcheck source=../headless-runtime-helper.sh
+	# shellcheck disable=SC1091
+	source "$HELPER" help >/dev/null
+
+	runtime_role="triage" private_workload=0
+	rc_triage=0; _headless_v2_readiness_check || rc_triage=$?
+	prof_triage=$(_headless_effective_opencode_profile 2>/dev/null)
+
+	runtime_role="worker" private_workload=0
+	rc_worker=0; _headless_v2_readiness_check || rc_worker=$?
+
+	printf '%s|%s|%s' "$rc_triage" "$prof_triage" "$rc_worker"
+)
+assert_eq "0|v2|1" "$v2_interactive_default_summary" \
+	"V2 triage readiness ignores excluded interactive opencode.json default model (GH#43503)"
+
 printf '\nTests: %d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [[ "$FAIL_COUNT" -eq 0 ]]

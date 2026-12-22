@@ -253,6 +253,28 @@ fi
 assert_eq "base-URL override still needs auth" "no V2 auth configured for openai" "$reason"
 printf '{"model":"anthropic/claude-opus-5-5","default_agent":"Build+"}\n' >"$v2_config"
 
+# GH#43503: headless launches pass -m explicitly; when AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST
+# excludes opencode.json's interactive default provider, v2-readiness --headless checks
+# headless-allowed V2 auth instead of rejecting V2 on the interactive default model.
+if reason=$(env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST=openai \
+	python3 "$HELPER" v2-readiness --headless); then
+	printf 'FAIL: headless allowlist accepted without auth for allowed provider\n' >&2
+	exit 1
+fi
+assert_eq "headless allowlist still requires allowed V2 auth" "no V2 auth configured for an allowed provider" "$reason"
+printf '{"openai":{"type":"oauth","refresh":"fixture"}}\n' >"$auth_file"
+assert_eq "headless allowlist ignores excluded interactive default model" "ready" \
+	"$(env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST=openai python3 "$HELPER" v2-readiness --headless)"
+assert_eq "interactive readiness ignores headless allowlist" "ready" \
+	"$(env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST=openai python3 "$HELPER" v2-readiness)"
+if reason=$(env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY AIDEVOPS_PROVIDER_ALLOWLIST=anthropic AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST=openai \
+	python3 "$HELPER" v2-readiness --headless); then
+	printf 'FAIL: global provider allowlist bypassed by headless allowlist\n' >&2
+	exit 1
+fi
+assert_eq "global provider allowlist still enforced" "no V2 auth configured for an allowed provider" "$reason"
+rm -f "$auth_file"
+
 # GH#42535: v2-readiness accepts non-free V2 state/opencode/model.json entries,
 # rejects free-only state entries, and --headless requires auth only.
 printf '{"plugins":["file://existing"],"default_agent":"Build+"}\n' >"$v2_config"
