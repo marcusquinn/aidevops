@@ -159,7 +159,11 @@ After a normal TUI exit, the shim reports the project directory back to Tabby.
 When Tabby quits or crashes, the marker remains the tab's saved directory, so
 the next launch restores that session. Set `AIDEVOPS_TABBY_V2_RECOVERY=0` to
 opt out. With V2's own tab strip disabled (`"tabs": {"mode": "off"}` in V2
-`cli.json`), each Tabby tab maps to one session.
+`cli.json`), each Tabby tab maps to one session. Run
+`aidevops opencode-runtime migrate-display --dry-run` to preview copying
+allowlisted display preferences (theme, diff view, and Tabby `tabs.mode = "off"`)
+into isolated V2 `cli.json` without overwriting existing V2 settings or copying
+V1 plugins, credentials, or server config.
 
 ### Migrating saved V1 tabs to V2 (opt-in)
 
