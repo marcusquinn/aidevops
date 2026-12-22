@@ -5,6 +5,15 @@ const GREETING_SKIP_LOG_LIMIT = 256;
 const ROOT_LOOKUP_CACHE_LIMIT = 256;
 const MAX_PINNED_GREETINGS = 500;
 
+// Only silent V2 version pins survive same-process plugin reloads. Do not
+// share custom greetings, mutable rules or the rest of the system prompt.
+export function sessionGreetingPins({ versionOnly, runtimeName }) {
+  if (!versionOnly || runtimeName !== "OpenCode") return new Map();
+  const pins = Symbol.for("aidevops.opencode.versionPins.v1");
+  if (!(globalThis[pins] instanceof Map)) globalThis[pins] = new Map();
+  return globalThis[pins];
+}
+
 /**
  * Resolve the greeting block once per session and replay the same bytes on
  * every later request (GH#32744). The block sits inside the cached framework

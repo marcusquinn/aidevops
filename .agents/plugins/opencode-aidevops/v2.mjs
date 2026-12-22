@@ -645,7 +645,7 @@ export async function setupAidevopsV2(ctx) {
       replaceSystemParts(event, legacy.system);
       event.messages = legacy.messages;
     };
-    const cacheMonitor = createOpenAICacheMonitor();
+    const cacheMonitor = createOpenAICacheMonitor(directory);
     await register(registrations, ctx.session.hook("context", async (event) => {
       await transformContext(event, { includeSteering: true });
       applyV2ReasoningOutputBudget(event, reasoningOutputBudget, catalogSnapshot);

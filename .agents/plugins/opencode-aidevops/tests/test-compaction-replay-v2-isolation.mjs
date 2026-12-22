@@ -14,9 +14,9 @@ test("V2 replay for an unchanged checkpoint is stable when another session recor
   try {
     const adapter = createV2CompactionReplay({ storeDir: dir });
     adapter.recordPrompt({ sessionID: "A", messageID: "a0", prompt: { text: "first hidden prompt" } });
-    const render = () => {
-      const messages = [{ id: "cp", role: "user", content: "<conversation-checkpoint>\nsummary" }];
-      assert.equal(adapter.inject({ sessionID: "A", messages }).injected, true);
+    const render = (tail = [], active = adapter) => {
+      const messages = [{ id: "cp", role: "user", content: "<conversation-checkpoint>\nsummary" }, ...tail];
+      assert.equal(active.inject({ sessionID: "A", messages }).injected, true);
       return JSON.stringify(messages[0]);
     };
     const first = render();
@@ -26,9 +26,15 @@ test("V2 replay for an unchanged checkpoint is stable when another session recor
       assert.equal(render(), first);
     }
     adapter.recordPrompt({ sessionID: "A", messageID: "a1", prompt: { text: "second hidden prompt" } });
+    const visible = [{ id: "a1", role: "user", content: "second hidden prompt" }];
+    assert.equal(render(visible), first);
+    assert.equal(render(visible, createV2CompactionReplay({ storeDir: dir })), first);
     const changed = render();
     assert.notEqual(changed, first);
     assert.ok(changed.includes("second hidden prompt"));
+    const nonce = (text) => /Replay boundary nonce: ([a-f0-9]{32})/.exec(text)[1];
+    assert.notEqual(nonce(changed), nonce(first));
+    assert.equal(render(visible), first);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

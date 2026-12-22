@@ -110,6 +110,7 @@ def main():
     parser.add_argument("--days", type=int, default=1)
     parser.add_argument("--learning", action="store_true", help="include retained local miner evidence")
     parser.add_argument("--cache", action="store_true", help="include OpenCode 2 OpenAI prefix and cache usage")
+    parser.add_argument("--cache-session", help="limit only the cache report to one exact OpenCode session ID")
     args = parser.parse_args()
     if not 1 <= args.days <= 30:
         parser.error("--days must be 1 to 30")
@@ -122,8 +123,8 @@ def main():
     result = {"since": since, "usage": read_database(path, ledger, since),
               "active_session_events": read_database(path, events, since),
               "local_memory_snapshot": read_database(memory_root / "memory.db", memory)}
-    if args.cache:
-        result["openai_cache"] = read_database(path, openai_cache, since)
+    if args.cache or args.cache_session is not None:
+        result["openai_cache"] = read_database(path, openai_cache, since, args.cache_session)
     if args.learning:
         miner = Path(os.environ.get("SESSION_MINER_MINER_DIR") or root / "session-miner")
         result["retained_signals"] = learning(miner, int(start.timestamp() * 1000))

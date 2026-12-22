@@ -1,0 +1,15 @@
+{
+  "providers": {
+    "openai": {
+      "models": {
+        "gpt-6.3-astra": {
+          "settings": {
+            "cache": {
+              "warming": { "interval": "4 minutes", "duration": "7 minutes" }
+            }
+          }
+        }
+      }
+    }
+  }
+}
