@@ -372,6 +372,7 @@ CREATE TABLE IF NOT EXISTS `session_v2` (
 	`time_suspended` integer,
 	`resume_attempts` integer DEFAULT 0 NOT NULL,
 	`time_busy` integer,
+	`doorbell` integer DEFAULT false NOT NULL,
 	CONSTRAINT `fk_session_v2_project_id_project_id_fk` FOREIGN KEY (`project_id`) REFERENCES `project`(`id`) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS `session_v2_project_idx` ON `session_v2` (`project_id`);
@@ -475,7 +476,12 @@ CREATE TABLE IF NOT EXISTS `blob_ref` (
 	CONSTRAINT `fk_blob_ref_hash_blob_hash_fk` FOREIGN KEY (`hash`) REFERENCES `blob`(`hash`) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS `blob_ref_session_idx` ON `blob_ref` (`session_id`);
+SCHEMA_SQL
+	return 0
+}
 
+_archive_v2_blob_asset_schema_sql() {
+	cat <<'SCHEMA_SQL'
 CREATE TABLE IF NOT EXISTS `blob_v2` (
 	`id` text PRIMARY KEY,
 	`session_id` text,
@@ -503,6 +509,35 @@ CREATE TABLE IF NOT EXISTS `blob_ref_v2` (
 );
 CREATE INDEX IF NOT EXISTS `blob_ref_v2_blob_idx` ON `blob_ref_v2` (`blob_id`);
 CREATE INDEX IF NOT EXISTS `blob_ref_v2_session_seq_idx` ON `blob_ref_v2` (`session_id`,`seq`);
+
+CREATE TABLE IF NOT EXISTS `session_asset` (
+	`id` text PRIMARY KEY,
+	`session_id` text NOT NULL,
+	`message_id` text NOT NULL,
+	`seq` integer NOT NULL,
+	`position` integer NOT NULL,
+	`call_id` text,
+	`source` text NOT NULL,
+	`type` text NOT NULL,
+	`mime` text NOT NULL,
+	`name` text,
+	`key` text NOT NULL,
+	`blob_id` text,
+	`path` text,
+	`environment_id` text,
+	`bytes` integer,
+	`width` integer,
+	`height` integer,
+	`duration_ms` integer,
+	`text` text,
+	`time_created` integer NOT NULL,
+	`time_updated` integer NOT NULL,
+	CONSTRAINT `fk_session_asset_session_id_session_v2_id_fk` FOREIGN KEY (`session_id`) REFERENCES `session_v2`(`id`) ON DELETE CASCADE,
+	CONSTRAINT `fk_session_asset_blob_id_blob_v2_id_fk` FOREIGN KEY (`blob_id`) REFERENCES `blob_v2`(`id`) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS `session_asset_session_seq_idx` ON `session_asset` (`session_id`,`seq`,`position`);
+CREATE INDEX IF NOT EXISTS `session_asset_session_key_idx` ON `session_asset` (`session_id`,`key`);
+CREATE INDEX IF NOT EXISTS `session_asset_blob_idx` ON `session_asset` (`blob_id`);
 SCHEMA_SQL
 	return 0
 }
@@ -601,6 +636,7 @@ project|icon_url_override|${ARCHIVE_TEXT_COLUMN_DEFINITION}
 project|time_active|${ARCHIVE_INTEGER_COLUMN_DEFINITION}
 project|time_archived|integer
 ${_ARCHIVE_V2_SESSION_TABLE}|time_busy|integer
+${_ARCHIVE_V2_SESSION_TABLE}|doorbell|${ARCHIVE_INTEGER_COLUMN_DEFINITION}
 session_inbox|wake_on_restart|${ARCHIVE_INTEGER_COLUMN_DEFINITION}
 codemode_repl_session|metadata|${ARCHIVE_TEXT_COLUMN_DEFINITION}
 MIGRATION_COLUMNS
@@ -622,9 +658,11 @@ create_archive_schema() {
 		{
 			_archive_v2_core_schema_sql
 			_archive_v2_aux_schema_sql
+			_archive_v2_blob_asset_schema_sql
 			_archive_v2_repl_event_schema_sql
 		} | sqlite3 "$archive_db" || return 1
 		_archive_migrate_v2_schema_columns "$archive_db" || return 1
+		sqlite3 "$archive_db" 'CREATE INDEX IF NOT EXISTS `session_v2_doorbell_idx` ON `session_v2` (`id`) WHERE "session_v2"."doorbell" = 1;' || return 1
 		return 0
 	fi
 	{
@@ -761,7 +799,7 @@ _archive_project_select_columns() {
 
 _archive_session_insert_columns() {
 	if [[ "$SESSION_TABLE_NAME" == "$_ARCHIVE_V2_SESSION_TABLE" ]]; then
-		printf '%s\n' "id, project_id, workspace_id, parent_id, fork_session_id, fork_boundary, slug, directory, path, title, version, share_url, summary_additions, summary_deletions, summary_files, summary_diffs, metadata, cost, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_cache_write, revert, permission, agent, model, time_created, time_updated, time_idle, time_viewed, idle_outcome, time_compacting, time_archived, time_suspended, resume_attempts, time_busy"
+		printf '%s\n' "id, project_id, workspace_id, parent_id, fork_session_id, fork_boundary, slug, directory, path, title, version, share_url, summary_additions, summary_deletions, summary_files, summary_diffs, metadata, cost, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_cache_write, revert, permission, agent, model, time_created, time_updated, time_idle, time_viewed, idle_outcome, time_compacting, time_archived, time_suspended, resume_attempts, time_busy, doorbell"
 		return 0
 	fi
 	printf '%s\n' "id, project_id, parent_id, slug, directory, title, version, share_url, summary_additions, summary_deletions, summary_files, summary_diffs, revert, permission, time_created, time_updated, time_compacting, time_archived, workspace_id, path, agent, model, cost, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_cache_write, metadata"
@@ -771,13 +809,19 @@ _archive_session_insert_columns() {
 _archive_session_select_columns() {
 	if [[ "$SESSION_TABLE_NAME" == "$_ARCHIVE_V2_SESSION_TABLE" ]]; then
 		local v2_base="id, project_id, workspace_id, parent_id, fork_session_id, fork_boundary, slug, directory, path, title, version, share_url, summary_additions, summary_deletions, summary_files, summary_diffs, metadata, cost, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_cache_write, revert, permission, agent, model, time_created, time_updated, time_idle, time_viewed, idle_outcome, time_compacting, time_archived, time_suspended, resume_attempts"
-		local v2_columns=""
+		local v2_columns="" v2_select=""
 		v2_columns=$(opencode_db_table_columns "$ACTIVE_DB" "$SESSION_TABLE_NAME") || return 1
 		if _archive_column_list_has "$v2_columns" time_busy; then
-			printf '%s\n' "${v2_base}, time_busy"
+			v2_select="${v2_base}, time_busy"
 		else
-			printf '%s\n' "${v2_base}, NULL AS time_busy"
+			v2_select="${v2_base}, NULL AS time_busy"
 		fi
+		if _archive_column_list_has "$v2_columns" doorbell; then
+			v2_select="${v2_select}, doorbell"
+		else
+			v2_select="${v2_select}, 0 AS doorbell"
+		fi
+		printf '%s\n' "$v2_select"
 		return 0
 	fi
 	local base_columns="id, project_id, parent_id, slug, directory, title, version, share_url, summary_additions, summary_deletions, summary_files, summary_diffs, revert, permission, time_created, time_updated, time_compacting, time_archived, workspace_id"

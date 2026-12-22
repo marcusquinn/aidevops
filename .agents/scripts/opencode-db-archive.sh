@@ -1494,13 +1494,48 @@ _archive_table_verify_guard_sql() {
 	return 0
 }
 
+_archive_blob_v2_ref_filter() {
+	local in_clause="$1"
+	local has_blob_ref_v2="$2"
+	local has_session_asset="$3"
+	local prefix="${4:-}"
+	local parts=""
+	if ((has_blob_ref_v2)); then
+		parts="SELECT DISTINCT blob_id FROM ${prefix}blob_ref_v2 WHERE session_id IN (${in_clause})"
+	fi
+	if ((has_session_asset)); then
+		local asset_q="SELECT DISTINCT blob_id FROM ${prefix}session_asset WHERE session_id IN (${in_clause}) AND blob_id IS NOT NULL"
+		parts="${parts:+${parts} UNION }${asset_q}"
+	fi
+	[[ -n "$parts" ]] || return 1
+	printf 'id IN (%s)' "$parts"
+	return 0
+}
+
+_archive_blob_v2_delete_sql() {
+	local in_clause="$1"
+	local has_blob_ref_v2="$2"
+	local has_session_asset="$3"
+	local prefix="${4:-}"
+	local guards=""
+	if ((has_blob_ref_v2)); then
+		guards="${guards} AND NOT EXISTS (SELECT 1 FROM ${prefix}blob_ref_v2 r WHERE r.blob_id = ${prefix}blob_v2.id AND r.session_id NOT IN (${in_clause}))"
+	fi
+	if ((has_session_asset)); then
+		guards="${guards} AND NOT EXISTS (SELECT 1 FROM ${prefix}session_asset sa WHERE sa.blob_id = ${prefix}blob_v2.id AND sa.session_id NOT IN (${in_clause}))"
+	fi
+	printf 'DELETE FROM %sblob_v2 WHERE session_id IN (%s)%s;' "$prefix" "$in_clause" "$guards"
+	return 0
+}
+
 _archive_v2_blob_batch_sql() {
 	local in_clause="$1"
 	local v2_tables_csv="${v2_session_tables// /,}"
 	local blob_ref_filter="hash IN (SELECT DISTINCT hash FROM blob_ref WHERE session_id IN ($in_clause))"
-	local blob_ref_v2_filter="id IN (SELECT DISTINCT blob_id FROM blob_ref_v2 WHERE session_id IN ($in_clause))"
 	local repl_blob_ref_filter="hash IN (SELECT DISTINCT hash FROM codemode_repl_blob_ref WHERE session_id IN ($in_clause))"
-	local guard_sql=""
+	local has_blob_ref_v2=0 has_session_asset=0 blob_v2_ref_filter="" guard_sql=""
+	_archive_column_list_has "$v2_tables_csv" blob_ref_v2 && has_blob_ref_v2=1
+	_archive_column_list_has "$v2_tables_csv" session_asset && has_session_asset=1
 	v2_blob_copy_sql=""
 	v2_blob_verify_sql=""
 	if ((has_blob_table)) && _archive_column_list_has "$v2_tables_csv" blob_ref; then
@@ -1508,9 +1543,10 @@ _archive_v2_blob_batch_sql() {
 		guard_sql=$(_archive_table_verify_guard_sql blob "$blob_ref_filter") || return 1
 		v2_blob_verify_sql="${v2_blob_verify_sql}${guard_sql}"
 	fi
-	if _archive_column_list_has "$v2_tables_csv" blob_v2 && _archive_column_list_has "$v2_tables_csv" blob_ref_v2; then
-		v2_blob_copy_sql="${v2_blob_copy_sql}$(_archive_copy_sql blob_v2 "$blob_ref_v2_filter")"$'\n' || return 1
-		guard_sql=$(_archive_table_verify_guard_sql blob_v2 "$blob_ref_v2_filter") || return 1
+	if _archive_column_list_has "$v2_tables_csv" blob_v2 && ((has_blob_ref_v2 || has_session_asset)); then
+		blob_v2_ref_filter=$(_archive_blob_v2_ref_filter "$in_clause" "$has_blob_ref_v2" "$has_session_asset") || return 1
+		v2_blob_copy_sql="${v2_blob_copy_sql}$(_archive_copy_sql blob_v2 "$blob_v2_ref_filter")"$'\n' || return 1
+		guard_sql=$(_archive_table_verify_guard_sql blob_v2 "$blob_v2_ref_filter") || return 1
 		v2_blob_verify_sql="${v2_blob_verify_sql}${guard_sql}"
 	fi
 	if ((has_codemode_repl_blob_table)) && _archive_column_list_has "$v2_tables_csv" codemode_repl_blob_ref; then
@@ -1532,8 +1568,9 @@ _archive_write_batch() {
 	local v2_blob_copy_sql="" v2_blob_verify_sql="" v2_session_copy_sql="" v2_session_delete_sql="" v2_table=""
 	local session_row_filter="session_id IN ($in_clause)"
 	local aggregate_row_filter="aggregate_id IN ($in_clause)"
-	local has_blob_ref_v2_table=0
+	local has_blob_ref_v2_table=0 has_session_asset_table=0
 	_archive_column_list_has "${v2_session_tables// /,}" blob_ref_v2 && has_blob_ref_v2_table=1
+	_archive_column_list_has "${v2_session_tables// /,}" session_asset && has_session_asset_table=1
 	for inbox_table in $inbox_session_tables; do
 		inbox_copy_sql="${inbox_copy_sql}$(_archive_copy_sql "$inbox_table" "$session_row_filter")"$'\n' || return 1
 		inbox_delete_sql="${inbox_delete_sql}DELETE FROM ${inbox_table} WHERE session_id IN ($in_clause);"$'\n'
@@ -1541,10 +1578,10 @@ _archive_write_batch() {
 	_archive_v2_blob_batch_sql "$in_clause" || return 1
 	for v2_table in $v2_session_tables; do
 		v2_session_copy_sql="${v2_session_copy_sql}$(_archive_copy_sql "$v2_table" "$session_row_filter")"$'\n' || return 1
-		# Prepend deletes so children (e.g. blob_ref_v2) are removed before parents
-		# (blob_v2), and keep any blob_v2 row still referenced by an unarchived session.
-		if [[ "$v2_table" == "blob_v2" ]] && ((has_blob_ref_v2_table)); then
-			v2_session_delete_sql="DELETE FROM blob_v2 WHERE session_id IN ($in_clause) AND NOT EXISTS (SELECT 1 FROM blob_ref_v2 r WHERE r.blob_id = blob_v2.id AND r.session_id NOT IN ($in_clause));"$'\n'"${v2_session_delete_sql}"
+		# Prepend deletes so children (e.g. blob_ref_v2, session_asset) are removed
+		# before parents (blob_v2), keeping blobs referenced by unarchived sessions.
+		if [[ "$v2_table" == "blob_v2" ]] && ((has_blob_ref_v2_table || has_session_asset_table)); then
+			v2_session_delete_sql="$(_archive_blob_v2_delete_sql "$in_clause" "$has_blob_ref_v2_table" "$has_session_asset_table")"$'\n'"${v2_session_delete_sql}"
 		else
 			v2_session_delete_sql="DELETE FROM ${v2_table} WHERE session_id IN ($in_clause);"$'\n'"${v2_session_delete_sql}"
 		fi
