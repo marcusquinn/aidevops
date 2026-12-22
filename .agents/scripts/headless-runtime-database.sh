@@ -746,8 +746,14 @@ _archive_completed_v2_worker_sessions() {
 	if [[ "$shared_db" == "$HOME/.aidevops/runtimes/opencode-v2/data/opencode/opencode.db" ]]; then
 		# Managed V2 uses exact completion receipts, not the legacy sweep
 		# or a direct SQLite fallback. A disabled policy must stay disabled.
-		python3 "$SCRIPT_DIR/opencode_archive_worker.py" merged "$worker_db" >/dev/null 2>&1 ||
-			print_warning "[lifecycle] managed_v2_archive_deferred pid=$$"
+		local archive_note=""
+		if ! archive_note=$(python3 "$SCRIPT_DIR/opencode_archive_worker.py" merged "$worker_db" 2>&1); then
+			archive_note="${archive_note//$'\n'/ }"
+			print_warning "[lifecycle] managed_v2_archive_deferred detail=${archive_note:0:200} pid=$$"
+		elif [[ -n "$archive_note" ]]; then
+			archive_note="${archive_note//$'\n'/ }"
+			print_info "[lifecycle] managed_v2_archive_skipped ${archive_note:0:200} pid=$$"
+		fi
 		return 0
 	fi
 	[[ "${AIDEVOPS_HEADLESS_ARCHIVE_ON_COMPLETE:-1}" != "0" ]] || return 0
