@@ -156,6 +156,8 @@ assert_contains "$(FAKE_PS_SAMPLE="  8388608  95.0" $HELPER macos health)" "fsev
 assert_contains "$(FAKE_PS_SAMPLE="  8388608  95.0" AIDEVOPS_FSEVENTSD_RSS_GB=16 $HELPER macos health)" "fseventsd_health=ok"
 assert_contains "$(FAKE_PS_SAMPLE="  8388608  95.0" AIDEVOPS_FSEVENTSD_RSS_GB=bad $HELPER macos health)" "fseventsd_health=unknown"
 assert_contains "$(FAKE_PS_SAMPLE="garbage" $HELPER macos health)" "fseventsd_health=unknown"
+assert_contains "$(FAKE_PS_SAMPLE="  8388608  95.0" $HELPER macos reminder --format=text --no-notify)" "OPENCODE_DISABLE_FILEWATCHER=1"
+assert_contains "$(FAKE_PS_SAMPLE="  8388608  95.0" $HELPER macos reminder --format=text --no-notify)" "restarting the Mac clears runaway fseventsd memory"
 
 # Failed desktop notifications remain retryable; only delivered ones throttle.
 printf "#!/bin/sh\nprintf 'attempt\\\\n' >>\"\$FAKE_NOTIFY_ATTEMPTS\"\nexit \"\$FAKE_NOTIFY_EXIT\"\n" >"$fakebin/osascript"

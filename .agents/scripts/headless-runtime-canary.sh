@@ -475,6 +475,8 @@ _execute_canary_probe() {
 			unset AIDEVOPS_OPENCODE_V2_CONFIG_DIR AIDEVOPS_OPENCODE_V2_CONFIG
 			# The pinned binary has no shim to replace inherited V1 paths.
 			unset OPENCODE_CONFIG_DIR OPENCODE_CONFIG
+			# GH#43493: one-shot V2 canary runs need no bundle file watchers.
+			[[ -z "${OPENCODE_DISABLE_FILEWATCHER+x}" ]] && export OPENCODE_DISABLE_FILEWATCHER=1
 		fi
 		XDG_CONFIG_HOME="$_canary_config_dir" XDG_DATA_HOME="$_canary_data_dir" \
 			AIDEVOPS_HEADLESS=1 \
