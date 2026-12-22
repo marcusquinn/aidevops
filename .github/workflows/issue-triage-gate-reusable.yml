@@ -117,9 +117,11 @@ jobs:
             const association = issue.author_association;
             const repoSlug = `${context.repo.owner}/${context.repo.repo}`;
             const issueLabels = new Set((issue.labels || []).map(label => label.name));
-            const originMatch = (issue.body || '').match(
-              /^<!-- aidevops:origin:(interactive|worker) -->$/m
-            );
+            const body = issue.body || '';
+            const aidevopsSigned = /^<!-- aidevops:sig -->\r?\n---\r?\n\[aidevops\.sh\]\(https:\/\/aidevops\.sh\)/m.test(body);
+            const originMatch = aidevopsSigned
+              ? body.match(/^<!-- aidevops:origin:(interactive|worker) -->\r?$/m)
+              : null;
             const reportedOrigin = originMatch ? `origin:${originMatch[1]}` : null;
 
             // OWNER/MEMBER are authoritative associations. Other associations
@@ -340,7 +342,6 @@ jobs:
             // gate; a forged footer merely restores the default welcome path.
             // Best effort: a failure here must not undo the trust labels.
             const isFrameworkRepo = repoSlug === process.env.AIDEVOPS_REPOSITORY;
-            const aidevopsSigned = /^<!-- aidevops:sig -->\r?$/m.test(issue.body || '');
             const notPostedWithAidevops = isFrameworkRepo && !aidevopsSigned;
             if (notPostedWithAidevops) {
               try {

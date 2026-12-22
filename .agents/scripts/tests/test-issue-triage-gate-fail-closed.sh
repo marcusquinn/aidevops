@@ -79,9 +79,9 @@ const source = fs.readFileSync(process.argv[2], 'utf8').split('          script:
 if (!source) throw new Error('workflow script not found');
 const script = source.split('\n').map(line => line.startsWith('            ') ? line.slice(12) : line).join('\n');
 const run = new (Object.getPrototypeOf(async function () {}).constructor)('context', 'github', 'core', script);
-const signed = 'Report\n\n<!-- aidevops:origin:interactive -->\n<!-- aidevops:sig -->\n---\nfooter';
+const signed = 'Report\n\n<!-- aidevops:origin:interactive -->\n<!-- aidevops:sig -->\n---\n[aidevops.sh](https://aidevops.sh) v3.39.0 plugin for [OpenCode](https://opencode.ai)';
 
-async function scenario(name, {repo = 'aidevops', body = '', permission = 'read', labelError = false}, expectLabel) {
+async function scenario(name, {repo = 'aidevops', body = '', permission = 'read', labelError = false}, expectLabel, expectOrigin = null) {
   process.env.AIDEVOPS_REPOSITORY = 'owner/aidevops';
   const labels = [];
   const comments = [];
@@ -99,15 +99,18 @@ async function scenario(name, {repo = 'aidevops', body = '', permission = 'read'
   const labelled = labels.includes('not-posted-with-aidevops');
   const asked = comments.some(body => body.includes('Please post issues with aidevops'));
   const trusted = permission === 'write';
-  if (labelled !== (expectLabel && !labelError) || asked !== expectLabel ||
+  const hasOrigin = expectOrigin ? labels.includes(expectOrigin) : !labels.some(label => label.startsWith('origin:'));
+  if (labelled !== (expectLabel && !labelError) || asked !== expectLabel || !hasOrigin ||
       (!trusted && !labels.includes('needs-maintainer-review'))) {
     throw new Error(`${name}: labels=${labels} asked=${asked}`);
   }
 }
 (async () => {
   await scenario('unsigned framework issue', {body: 'Plain web report'}, true);
-  await scenario('CRLF signed framework issue', {body: signed.replace(/\n/g, '\r\n')}, false);
-  await scenario('signed framework issue', {body: signed}, false);
+  await scenario('bare marker without rendered footer is unsigned', {body: 'Report\n\n<!-- aidevops:origin:interactive -->\n<!-- aidevops:sig -->'}, true);
+  await scenario('marker with non-aidevops footer is unsigned', {body: 'Report\n\n<!-- aidevops:origin:interactive -->\n<!-- aidevops:sig -->\n---\nfooter'}, true);
+  await scenario('CRLF signed framework issue', {body: signed.replace(/\n/g, '\r\n')}, false, 'origin:interactive');
+  await scenario('signed framework issue', {body: signed}, false, 'origin:interactive');
   await scenario('indented marker is not a signature', {body: 'x\n  <!-- aidevops:sig -->'}, true);
   await scenario('downstream repository', {repo: 'other', body: 'Plain web report'}, false);
   await scenario('trusted author', {body: 'Plain web report', permission: 'write'}, false);
