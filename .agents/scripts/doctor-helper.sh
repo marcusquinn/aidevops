@@ -145,6 +145,69 @@ resolve_install_path() {
 	return 0
 }
 
+# Resolve a path physically (following symlink ancestors via pwd -P; bash 3.2 safe).
+resolve_physical_path() {
+	local target="$1"
+	local resolved="$target"
+	local dir=""
+	local depth=0
+
+	while [[ -L "$resolved" && "$depth" -lt 40 ]]; do
+		depth=$((depth + 1))
+		dir=$(cd "$(dirname "$resolved")" 2>/dev/null && pwd -P) || return 1
+		resolved=$(readlink "$resolved") || return 1
+		if [[ "$resolved" != /* ]]; then
+			resolved="${dir}/${resolved}"
+		fi
+	done
+	[[ ! -L "$resolved" ]] || return 1
+	if [[ -d "$resolved" ]]; then
+		(cd "$resolved" 2>/dev/null && pwd -P) || return 1
+		return 0
+	fi
+	[[ -e "$resolved" ]] || return 1
+	dir=$(cd "$(dirname "$resolved")" 2>/dev/null && pwd -P) || return 1
+	printf '%s/%s\n' "$dir" "$(basename "$resolved")"
+	return 0
+}
+
+# Validate managed OpenCode V2 package metadata using a JSON parser (jq or python3).
+_verify_managed_v2_pkg_metadata() {
+	local root_pkg="$1"
+	local cli_pkg="$2"
+	local pkg_name="$3"
+
+	if command -v jq >/dev/null 2>&1; then
+		if jq -e --arg pkg "$pkg_name" '.dependencies[$pkg] | type == "string" and length > 0' "$root_pkg" >/dev/null 2>&1 &&
+			jq -e --arg pkg "$pkg_name" '.name == $pkg' "$cli_pkg" >/dev/null 2>&1; then
+			return 0
+		fi
+		return 1
+	fi
+	if command -v python3 >/dev/null 2>&1; then
+		if python3 - "$root_pkg" "$cli_pkg" "$pkg_name" >/dev/null 2>&1 <<'PYEOF'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        root = json.load(fh)
+    with open(sys.argv[2], encoding="utf-8") as fh:
+        cli = json.load(fh)
+except (OSError, ValueError):
+    sys.exit(1)
+pkg = sys.argv[3]
+deps = root.get("dependencies") if isinstance(root, dict) else None
+dep_val = deps.get(pkg) if isinstance(deps, dict) else None
+ok = isinstance(dep_val, str) and len(dep_val) > 0 and isinstance(cli, dict) and cli.get("name") == pkg
+sys.exit(0 if ok else 1)
+PYEOF
+		then
+			return 0
+		fi
+		return 1
+	fi
+	return 1
+}
+
 # Return 0 when resolved_path belongs to an aidevops-managed OpenCode V2 runtime
 # verified by runtime metadata (package.json + @opencode/cli + opencode2 bin),
 # not by directory name alone (GH#43489).
@@ -152,30 +215,34 @@ is_verified_managed_opencode_v2_path() {
 	local resolved_path="$1"
 	local v2_root="${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME:-}/.aidevops/runtimes/opencode-v2}"
 	local pkg_name="@opencode/cli"
-	local v2_runtime="" v2_runtime_real="" pkg_prefix="" v2_bin="" v2_bin_real=""
-	local root_pkg="" cli_pkg=""
+	local v2_runtime="" v2_runtime_real="" pkg_prefix="" resolved_real=""
+	local root_pkg="" cli_pkg="" v2_bin="" root_pkg_real="" cli_pkg_real="" v2_bin_real=""
 
 	[[ -n "$resolved_path" && -n "$v2_root" && -d "$v2_root" && ! -L "$v2_root" ]] || return 1
 	v2_runtime="${v2_root}/runtime"
 	[[ -d "$v2_runtime" && ! -L "$v2_runtime" ]] || return 1
-	v2_runtime_real=$(resolve_path "$v2_runtime")
+	v2_runtime_real=$(resolve_physical_path "$v2_runtime") || return 1
 	pkg_prefix="${v2_runtime_real}/node_modules/${pkg_name}/"
-	[[ "$resolved_path" == "${pkg_prefix}"* ]] || return 1
+
+	resolved_real=$(resolve_physical_path "$resolved_path") || return 1
+	[[ "$resolved_real" == "${pkg_prefix}"* ]] || return 1
 
 	root_pkg="${v2_runtime}/package.json"
 	cli_pkg="${v2_runtime}/node_modules/${pkg_name}/package.json"
 	v2_bin="${v2_runtime}/node_modules/.bin/opencode2"
 	[[ -f "$root_pkg" && ! -L "$root_pkg" && -f "$cli_pkg" && ! -L "$cli_pkg" && -e "$v2_bin" ]] || return 1
 
-	v2_bin_real=$(resolve_path "$v2_bin")
+	root_pkg_real=$(resolve_physical_path "$root_pkg") || return 1
+	cli_pkg_real=$(resolve_physical_path "$cli_pkg") || return 1
+	v2_bin_real=$(resolve_physical_path "$v2_bin") || return 1
+	[[ "$root_pkg_real" == "${v2_runtime_real}/package.json" ]] || return 1
+	[[ "$cli_pkg_real" == "${pkg_prefix}package.json" ]] || return 1
 	[[ "$v2_bin_real" == "${pkg_prefix}"* ]] || return 1
-	if command -v jq >/dev/null 2>&1; then
-		jq -e --arg pkg "$pkg_name" '.dependencies[$pkg] | type == "string" and length > 0' "$root_pkg" >/dev/null 2>&1 &&
-			jq -e --arg pkg "$pkg_name" '.name == $pkg' "$cli_pkg" >/dev/null 2>&1
-		return $?
+
+	if _verify_managed_v2_pkg_metadata "$root_pkg_real" "$cli_pkg_real" "$pkg_name"; then
+		return 0
 	fi
-	grep -q "\"${pkg_name}\"" "$root_pkg" 2>/dev/null && grep -q "\"${pkg_name}\"" "$cli_pkg" 2>/dev/null
-	return $?
+	return 1
 }
 
 # Detect the OpenCode major profile (v1, v2, or empty) for an opencode binary.
@@ -186,7 +253,11 @@ get_opencode_profile() {
 	local profile_helper="${SCRIPT_DIR}/opencode-runtime-profile.py"
 
 	if [[ -f "$profile_helper" ]] && command -v python3 >/dev/null 2>&1; then
-		profile=$(python3 "$profile_helper" installed "$binary_path" 2>/dev/null || true)
+		if profile=$(python3 "$profile_helper" installed "$binary_path" 2>/dev/null); then
+			printf '%s\n' "$profile"
+			return 0
+		fi
+		profile=""
 	fi
 	if [[ -z "$profile" && "$version" =~ ^([0-9]+)\. ]]; then
 		local major="${BASH_REMATCH[1]}"
@@ -556,12 +627,16 @@ report_managed_opencode_pair() {
 		print_detail ""
 	done <<<"$unique_paths"
 
+	local opencode2_resolved=""
 	opencode2_path=$(command -v opencode2 2>/dev/null || true)
 	if [[ -z "$opencode2_path" && -x "${HOME:-}/.local/bin/opencode2" ]]; then
 		opencode2_path="${HOME}/.local/bin/opencode2"
 	fi
 	if [[ -n "$opencode2_path" ]]; then
-		print_info "Managed V2 launcher: opencode2 -> $opencode2_path"
+		opencode2_resolved=$(resolve_install_path "$opencode2_path")
+		if is_verified_managed_opencode_v2_path "$opencode2_resolved"; then
+			print_info "Managed V2 launcher: opencode2 -> $opencode2_path"
+		fi
 	fi
 	return 0
 }

@@ -185,6 +185,88 @@ else
 	_fail "spoofed directory mismatch: rc=$rc_spoof out=$out_spoof json=$json_spoof"
 fi
 
+# 6. Symlinked node_modules/@opencode/cli escaping managed runtime root is rejected
+SYMLINK_ROOT="${SANDBOX}/symlink-v2"
+SYMLINK_RT="${SYMLINK_ROOT}/runtime"
+EXT_CLI="${SANDBOX}/external-cli"
+mkdir -p "${SYMLINK_RT}/node_modules/@opencode" "${SYMLINK_RT}/node_modules/.bin" "${EXT_CLI}/bin"
+_make_mock_bin "${EXT_CLI}/bin/opencode.exe" "opencode v2.6.6"
+printf '{"dependencies":{"@opencode/cli":"^2.6.6"}}\n' >"${SYMLINK_RT}/package.json"
+printf '{"name":"@opencode/cli","version":"2.6.6"}\n' >"${EXT_CLI}/package.json"
+ln -s "$EXT_CLI" "${SYMLINK_RT}/node_modules/@opencode/cli"
+ln -s "../@opencode/cli/bin/opencode.exe" "${SYMLINK_RT}/node_modules/.bin/opencode"
+ln -s "../@opencode/cli/bin/opencode.exe" "${SYMLINK_RT}/node_modules/.bin/opencode2"
+set +e
+out_sym=$(env -i HOME="$MOCK_HOME" PATH="${AIDEVOPS_BIN_DIR}:${SYMLINK_RT}/node_modules/.bin:${V1_BIN_DIR}:${ISOLATED_SYS}" \
+	AIDEVOPS_RUNTIME_ENV_LIBRARY_ONLY=1 AIDEVOPS_OPENCODE_V2_ROOT="$SYMLINK_ROOT" \
+	AIDEVOPS_CLI_USER_TARGET="${AIDEVOPS_BIN_DIR}/aidevops" bash "$DOCTOR" 2>&1)
+rc_sym=$?
+json_sym=$(env -i HOME="$MOCK_HOME" PATH="${AIDEVOPS_BIN_DIR}:${SYMLINK_RT}/node_modules/.bin:${V1_BIN_DIR}:${ISOLATED_SYS}" \
+	AIDEVOPS_RUNTIME_ENV_LIBRARY_ONLY=1 AIDEVOPS_OPENCODE_V2_ROOT="$SYMLINK_ROOT" \
+	AIDEVOPS_CLI_USER_TARGET="${AIDEVOPS_BIN_DIR}/aidevops" bash "$DOCTOR" --json 2>&1)
+set -e
+if [[ "$rc_sym" -eq 1 && "$out_sym" == *"2 installs found (conflict!)"* ]] &&
+	jq -e '.opencode.conflict == true and .opencode.managed_pair == false' <<<"$json_sym" >/dev/null; then
+	_pass "symlinked @opencode/cli directory escaping managed root is rejected"
+else
+	_fail "symlinked ancestor mismatch: rc=$rc_sym out=$out_sym json=$json_sym"
+fi
+
+# 7. Bogus metadata ({"description":"@opencode/cli"}) is rejected even without jq on PATH
+BAD_META_ROOT="${SANDBOX}/bad-meta-v2"
+BAD_META_RT="${BAD_META_ROOT}/runtime"
+mkdir -p "${BAD_META_RT}/node_modules/@opencode/cli/bin" "${BAD_META_RT}/node_modules/.bin"
+_make_mock_bin "${BAD_META_RT}/node_modules/@opencode/cli/bin/opencode.exe" "opencode v2.6.6"
+printf '{"description":"@opencode/cli"}\n' >"${BAD_META_RT}/package.json"
+printf '{"description":"@opencode/cli"}\n' >"${BAD_META_RT}/node_modules/@opencode/cli/package.json"
+ln -s "../@opencode/cli/bin/opencode.exe" "${BAD_META_RT}/node_modules/.bin/opencode"
+ln -s "../@opencode/cli/bin/opencode.exe" "${BAD_META_RT}/node_modules/.bin/opencode2"
+NO_JQ_SYS="${SANDBOX}/sysbin-nojq"
+mkdir -p "$NO_JQ_SYS"
+for cmd in bash env sed awk grep head tr wc basename dirname readlink which python3 cut sort cat rm uname mkdir chmod; do
+	cmd_path=$(command -v "$cmd" 2>/dev/null || true)
+	[[ -n "$cmd_path" ]] && ln -sf "$cmd_path" "${NO_JQ_SYS}/${cmd}"
+done
+set +e
+out_bad_meta=$(env -i HOME="$MOCK_HOME" PATH="${AIDEVOPS_BIN_DIR}:${BAD_META_RT}/node_modules/.bin:${V1_BIN_DIR}:${NO_JQ_SYS}" \
+	AIDEVOPS_RUNTIME_ENV_LIBRARY_ONLY=1 AIDEVOPS_OPENCODE_V2_ROOT="$BAD_META_ROOT" \
+	AIDEVOPS_CLI_USER_TARGET="${AIDEVOPS_BIN_DIR}/aidevops" bash "$DOCTOR" 2>&1)
+rc_bad_meta=$?
+set -e
+if [[ "$rc_bad_meta" -eq 1 && "$out_bad_meta" == *"2 installs found (conflict!)"* ]]; then
+	_pass "bogus package metadata rejected without jq"
+else
+	_fail "bogus metadata mismatch: rc=$rc_bad_meta out=$out_bad_meta"
+fi
+
+# 8. Executable rejected by opencode-runtime-profile.py (Claude Code) is not coerced into v1 fallback
+CLAUDE_BIN_DIR="${SANDBOX}/claude-bin"
+_make_mock_bin "${CLAUDE_BIN_DIR}/opencode" "1.0.0 (Claude Code)"
+set +e
+out_claude=$(_run_doctor "${AIDEVOPS_BIN_DIR}:${V2_BIN_DIR}:${CLAUDE_BIN_DIR}")
+rc_claude=$?
+json_claude=$(_run_doctor "${AIDEVOPS_BIN_DIR}:${V2_BIN_DIR}:${CLAUDE_BIN_DIR}" --json)
+set -e
+if [[ "$rc_claude" -eq 1 && "$out_claude" == *"2 installs found (conflict!)"* ]] &&
+	jq -e '.opencode.conflict == true and .opencode.managed_pair == false' <<<"$json_claude" >/dev/null; then
+	_pass "Claude Code binary rejected by profile helper is not treated as V1 fallback"
+else
+	_fail "Claude Code fallback mismatch: rc=$rc_claude out=$out_claude json=$json_claude"
+fi
+
+# 9. Unverified opencode2 executable on PATH is not printed as managed launcher
+FAKE_OC2_DIR="${SANDBOX}/fake-opencode2"
+_make_mock_bin "${FAKE_OC2_DIR}/opencode2" "opencode v2.6.6"
+set +e
+out_fake_oc2=$(_run_doctor "${AIDEVOPS_BIN_DIR}:${FAKE_OC2_DIR}:${V2_BIN_DIR}:${V1_BIN_DIR}")
+rc_fake_oc2=$?
+set -e
+if [[ "$rc_fake_oc2" -eq 0 && "$out_fake_oc2" != *"Managed V2 launcher: opencode2 -> ${FAKE_OC2_DIR}/opencode2"* ]]; then
+	_pass "unverified opencode2 on PATH is not reported as managed launcher"
+else
+	_fail "unverified opencode2 mismatch: rc=$rc_fake_oc2 out=$out_fake_oc2"
+fi
+
 printf '\nDoctor helper tests: %d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]] || exit 1
 exit 0
