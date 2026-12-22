@@ -662,7 +662,9 @@ create_archive_schema() {
 			_archive_v2_repl_event_schema_sql
 		} | sqlite3 "$archive_db" || return 1
 		_archive_migrate_v2_schema_columns "$archive_db" || return 1
-		sqlite3 "$archive_db" 'CREATE INDEX IF NOT EXISTS `session_v2_doorbell_idx` ON `session_v2` (`id`) WHERE "session_v2"."doorbell" = 1;' || return 1
+		sqlite3 "$archive_db" <<'DOORBELL_INDEX_SQL' || return 1
+CREATE INDEX IF NOT EXISTS `session_v2_doorbell_idx` ON `session_v2` (`id`) WHERE "session_v2"."doorbell" = 1;
+DOORBELL_INDEX_SQL
 		return 0
 	fi
 	{
