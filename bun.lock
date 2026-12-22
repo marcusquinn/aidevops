@@ -43,7 +43,7 @@
       "version": "0.0.0",
       "dependencies": {
         "@aidevops/gui-shared": "workspace:*",
-        "@fontsource/courier-prime": "5.3.0",
+        "@fontsource/courier-prime": "5.3.1",
         "@fontsource/dm-mono": "5.3.1",
         "@fontsource/dm-sans": "5.3.0",
         "@fontsource/fredoka": "5.3.0",
@@ -85,7 +85,7 @@
 
     "@borewit/text-codec": ["@borewit/text-codec@0.1.1", "", {}, "sha512-5L/uBxmjaCIX5h8Z+uu+kA9BQLkc/Wl06UGR5ajNRxu+/XjonB5i8JpgFMrPj3LXTCPA0pv8yxUvbUi+QthGGA=="],
 
-    "@fontsource/courier-prime": ["@fontsource/courier-prime@5.3.0", "", {}, "sha512-KIi1k4VG1Wv+/CGpb1AUpLkUuOAQA6zmvthqxOZGN0AV8BEgQgbK7qAtquv14zsBJAY1bb5BHIEbWVFLgENh0w=="],
+    "@fontsource/courier-prime": ["@fontsource/courier-prime@5.3.1", "", {}, "sha512-IsBDcWOzJV5BeOjIN/kv0/DMTLWgRNidVXoR6lceeKNnUzQxQQ3vPgituqXqCAjts3iicyE9KT/hWBV6+JwdAw=="],
 
     "@fontsource/dm-mono": ["@fontsource/dm-mono@5.3.1", "", {}, "sha512-yoXra+9ITIeHYnFfAxL99LyS3kbDsELwTDeO4V4S9NejRdZotGggEz40tr/a6zg0CO/pvLqw1FoySRgicng6Wg=="],
 
