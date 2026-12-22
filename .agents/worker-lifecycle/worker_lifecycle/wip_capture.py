@@ -54,26 +54,56 @@ def _branch(path: Path) -> str:
         return "detached"
 
 
-def _capture_trees(git: list[str], path: Path) -> tuple[str, str]:
+def _excluded_dirs(snapshot: dict) -> tuple[str, ...]:
+    """Plain directory names the snapshot left out of its untracked payload."""
+    names = snapshot.get("excluded_untracked_dirs", [])
+    if (not isinstance(names, list)
+            or not all(isinstance(name, str) and name and not set(name) & set("/\\*?[]:!")
+                       for name in names)
+            or names != sorted(set(names))):
+        raise ValueError("git_admin:wip_ref_invalid_exclusion")
+    return tuple(names)
+
+
+def _add_working(git: list[str], private: dict, excluded: tuple[str, ...]) -> None:
+    """Stage the working state, leaving untracked files below `excluded` dirs out.
+
+    GH#43583: `add --update` runs first, because the exclude pathspec would
+    otherwise also skip edits to tracked files below such a directory.
+    """
+    if not excluded:
+        _run([*git, "add", "--all"], extra=private)
+        return
+    _run([*git, "add", "--update"], extra=private)
+    _run([*git, "add", "--all", "--", ".",
+          *(f":(exclude,glob)**/{name}/**" for name in excluded)], extra=private)
+
+
+def _capture_trees(git: list[str], path: Path,
+                   excluded: tuple[str, ...] = ()) -> tuple[str, str]:
     """Return (index tree, working tree) built from a private copy of the index.
 
     `write-tree` may refresh the cache-tree and `add` rewrites stat data, so both
     run against a scratch index outside the worktree: the live index and working
     files are only read. `add --all` includes untracked files and honours
-    `.gitignore`, so ignored files stay excluded.
+    `.gitignore`, so ignored files stay excluded, as do untracked files below
+    the dirs the snapshot recorded as excluded.
     """
     live = _git_directory(path) / "index"
     with tempfile.TemporaryDirectory(prefix="aidevops-wip-index-") as scratch:
         index = Path(scratch) / "index"
         if os.path.lexists(live):
-            shutil.copyfile(live, index)
+            # Keep the live mtime: Git's racy-clean check compares entry stat data
+            # with the index file's mtime, so a fresh mtime would hide same-size
+            # edits made in the second the file was staged.
+            shutil.copy2(live, index)
         private = {"GIT_INDEX_FILE": str(index)}
         try:
             staged = _run([*git, "write-tree"], extra=private)
         except subprocess.CalledProcessError:
             # Unmerged stages have no tree: hold rather than drop them.
             raise ValueError("git_admin:wip_ref_index_unwritable") from None
-        _run([*git, "add", "--all"], extra=private)
+        _add_working(git, private, excluded)
         working = _run([*git, "write-tree"], extra=private)
     return staged, working
 
@@ -89,7 +119,7 @@ def _commit(git: list[str], tree: str, parents: list[str], *message: str) -> str
     return _run(command, extra=_WIP_IDENTITY)
 
 
-def _capture(path: Path, metadata: dict) -> str:
+def _capture(path: Path, metadata: dict, excluded: tuple[str, ...] = ()) -> str:
     """Commit the worktree's exact index and working state on top of HEAD.
 
     First parent HEAD keeps detached commits reachable; the second parent's tree
@@ -99,7 +129,7 @@ def _capture(path: Path, metadata: dict) -> str:
     head = metadata["head_sha"]
     if resolve_commit(git, "HEAD") != head:
         raise StoreConflict("source-changed-during-preservation")
-    staged, working = _capture_trees(git, path)
+    staged, working = _capture_trees(git, path, excluded)
     index = _commit(git, staged, [head], "aidevops lifecycle WIP index")
     data = dict(metadata, index_tree=staged, working_tree=working)
     return _commit(git, working, [head, index], "aidevops lifecycle WIP preservation",
@@ -161,7 +191,8 @@ def preserve_wip(
         "branch": _branch(path), "head_sha": str(snapshot["head"]),
         "snapshot_sha256": snapshot_digest(snapshot),
     }
-    wip = _capture(path, metadata)
+    # The snapshot digest in the WIP metadata binds the recorded exclusion.
+    wip = _capture(path, metadata, _excluded_dirs(snapshot))
     # Capture read the tree after the snapshot: pin only an unchanged state.
     if not snapshot_matches(path, snapshot):
         raise StoreConflict("source-changed-during-preservation")

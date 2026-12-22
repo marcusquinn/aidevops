@@ -756,6 +756,76 @@ class RetirementContract(unittest.TestCase):
         self.assertEqual(report["results"][0]["reason"], "untracked-payload-limit:missing-gitignore")
         self.assertTrue((modules / "f0.js").exists())
 
+    def explode_without_gitignore(self, default_ignore, other_files=0):
+        """GH#43583: a detached tree without node_modules in its own .gitignore.
+
+        The default branch moves on with `default_ignore` as its root .gitignore,
+        while the tree keeps the fixture's `*.ignored` file, so installed
+        dependencies count as untracked work. `vendor/node_modules/tracked.js`
+        is staged, then edited, so a tracked file sits below an ephemeral name.
+        """
+        self.create()
+        (self.repo / ".gitignore").write_text(default_ignore)
+        self.git("add", ".gitignore")
+        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                 "commit", "-q", "-m", "default gitignore")
+        for directory in ("node_modules/pkg", "vendor/node_modules"):
+            (self.target / directory).mkdir(parents=True)
+        for index in range(5):
+            (self.target / "node_modules" / "pkg" / f"f{index}.js").write_text("dependency")
+        tracked = self.target / "vendor" / "node_modules" / "tracked.js"
+        tracked.write_text("staged")
+        retirement._git("-C", str(self.target), "add", "vendor/node_modules/tracked.js")
+        tracked.write_text("edited")
+        (self.target / "vendor" / "node_modules" / "new.js").write_text("dependency")
+        (self.target / ".env").write_text("SETTING=local")
+        for index in range(other_files):
+            (self.target / f"other{index}.txt").write_text("other work")
+
+    def assert_missing_gitignore_hold(self):
+        config = self.cleanup_config()
+        with patch.dict(os.environ, {"AIDEVOPS_WORKTREE_ARCHIVE_MAX_UNTRACKED_FILES": "3"}):
+            report = cleanup_pass(self.store, config, self.output)
+        self.assertEqual((report["held"], report["retired"]), (1, 0), report)
+        self.assertEqual(report["results"][0]["reason"], "untracked-payload-limit:missing-gitignore")
+        self.assertEqual((self.target / "node_modules" / "pkg" / "f0.js").read_text(), "dependency")
+        self.assertEqual((self.target / "work.txt").read_text(), "unfinished result")
+        self.assertEqual(self.wip_refs(), [])
+
+    def test_missing_gitignore_retires_without_default_ignored_dependencies(self):
+        """GH#43583: leave out only dependency dirs the default branch ignores."""
+        self.explode_without_gitignore("# deps\n**/node_modules/\n*.log\n")
+        self.assertNotIn("excluded_untracked_dirs", preservation._snapshot(self.target))
+        with patch.dict(os.environ, {"AIDEVOPS_WORKTREE_ARCHIVE_MAX_UNTRACKED_FILES": "3"}):
+            snapshot = preservation._snapshot(self.target)
+            self.assertEqual(preservation._snapshot(self.target), snapshot)
+            report = cleanup_pass(self.store, self.cleanup_config(), self.output)
+        self.assertEqual(snapshot["excluded_untracked_dirs"], ["node_modules"])
+        self.assertEqual(snapshot["untracked_files"], 3)
+        self.assertEqual((report["held"], report["retired"], report["failed"]), (0, 1, 0), report)
+        self.assertFalse(self.target.exists())
+        files = self.wip_files(report["results"][0])
+        self.assertEqual(files["work.txt"], "unfinished result")
+        self.assertEqual(files[".env"], "SETTING=local")
+        self.assertEqual(files["vendor/node_modules/tracked.js"], "edited")
+        self.assertEqual([name for name in files if "node_modules/" in name],
+                         ["vendor/node_modules/tracked.js"])
+
+    def test_missing_gitignore_holds_when_default_branch_does_not_ignore(self):
+        """GH#43583: a dir the default branch does not ignore is never left out."""
+        self.explode_without_gitignore("dist/\n/node_modules\nnode_modules/*.js\n")
+        self.assert_missing_gitignore_hold()
+
+    def test_missing_gitignore_holds_when_negation_names_the_dir(self):
+        """GH#43583: any negation line mentioning the name withdraws it."""
+        self.explode_without_gitignore("node_modules/\n!node_modules/keep/\n")
+        self.assert_missing_gitignore_hold()
+
+    def test_missing_gitignore_holds_when_remaining_content_exceeds_limit(self):
+        """GH#43583: the unchanged limits still apply to everything left."""
+        self.explode_without_gitignore("node_modules\n", other_files=1)
+        self.assert_missing_gitignore_hold()
+
     def test_snapshot_recovery_hold_is_a_held_refusal(self):
         """GH#42613: aidevops-recovery-hold reports a named class, not unknown_entry."""
         command = [sys.executable, "-E", "-s", "-B",
