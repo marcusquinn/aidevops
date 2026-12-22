@@ -137,7 +137,8 @@ module.exports = plugin.defineWindow(ctx => {
       text("Antigravity · Disable data collection in Antigravity settings. ACP uses the official CLI with telemetry disabled; cloud processing still applies."),
     ]);
   }
-  ctx.AddSettingsPage({ id: "preferences", title: "AI DevOps", render: settings });
+  // "preferences" resolves to Desktop's own General page before plugin pages.
+  ctx.AddSettingsPage({ id: "workflow-settings", title: "AI DevOps", render: settings });
   require("./device.js")(ctx, { local, text, button, row, identity: () => device, changed });
   require("./navigation.js")(ctx, { local, open, app, layout, text, identity: () => device, changed });
   ctx.AddDialog({ id: "projects", title: "Projects", size: "large", render(view) {

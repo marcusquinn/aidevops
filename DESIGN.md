@@ -211,8 +211,10 @@ components:
 ## Overview
 
 The OpenCode Desktop companion follows the host theme, font, controls and spacing.
-Reserve one unboxed puzzle-icon **AIDevOps** menu row in the sidebar. Keep device
-details and project lists out of that row. Use native menu navigation, wrapping
+Left-align the single **AIDevOps** puzzle icon and label with **New session**.
+The full row opens the menu. Anchor it to a focusable child, not the host-owned
+slot root (`v2-plugin/gui/navigation.js`). Keep device details and project lists
+out of that row. Use native menu navigation, wrapping
 panel actions and scrollable results (`v2-plugin/gui/init.js`). Offer OpenMono
 for distance reading via the opt-in workflow, never as a hard-coded font.
 Project rails use the same path-derived colours as Tabby, always paired with a
