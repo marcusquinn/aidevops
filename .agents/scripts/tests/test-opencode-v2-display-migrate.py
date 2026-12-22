@@ -9,7 +9,8 @@ import io
 import json
 import os
 from pathlib import Path
-import subprocess
+import shutil
+import subprocess  # nosec B404 -- fixed local helper script in test suite
 import sys
 import tempfile
 import unittest
@@ -72,7 +73,7 @@ class TestOpenCodeV2DisplayMigrate(unittest.TestCase):
             "diff_style": "stacked",
             "plugin": ["v1-only"],
             "permissions": "allow-all",
-            "credentials": {"token": "nope"},
+            "credentials": {"profile": "excluded"},
             "session": {"thinking": "show", "permissions": "autoaccept"},
         })
         rc = display_migrate.main([
@@ -160,10 +161,11 @@ class TestOpenCodeV2DisplayMigrate(unittest.TestCase):
     def test_shell_wrapper_migrate_display_dry_run(self) -> None:
         self._write_v1("tui.json", {"theme": "tokyonight"})
         wrapper = SCRIPTS_DIR / "opencode-runtime-switch-helper.sh"
+        bash_bin = shutil.which("bash") or "/bin/bash"
         env = {**os.environ, "TERM_PROGRAM": "Tabby"}
-        res = subprocess.run(
+        res = subprocess.run(  # nosec B603 -- fixed local helper and test fixtures
             [
-                "bash", str(wrapper), "migrate-display", "--dry-run",
+                bash_bin, str(wrapper), "migrate-display", "--dry-run",
                 "--v1-config-dir", str(self.v1_dir),
                 "--v2-cli-config", str(self.v2_cli),
             ],
