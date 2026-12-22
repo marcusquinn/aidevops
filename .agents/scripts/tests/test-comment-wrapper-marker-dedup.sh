@@ -202,7 +202,7 @@ Body content.
 
 <!-- aidevops:sig -->
 ---
-pre-existing sig"
+[aidevops.sh](https://aidevops.sh) v0.0.0-test pre-existing sig"
 : >"$GH_STUB_BODY_FILE"
 gh_issue_comment 19951 --repo "owner/repo" --body "$pre_signed"
 captured_body=$(<"$GH_STUB_BODY_FILE")

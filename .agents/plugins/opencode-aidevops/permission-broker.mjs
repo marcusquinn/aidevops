@@ -46,7 +46,7 @@ function classifyRisk(permission, patterns, tool, targets = [], home = "") {
   const blocked = classifyNonGrantableRisk(permission, patterns, targets, FORBIDDEN_PATTERN, home);
   if (blocked) return blocked;
   const combined = patterns.join("\n");
-  if (["bash", "edit", "write"].includes(tool) || ["bash", "edit"].includes(permission)) {
+  if (["bash", "shell", "edit", "write"].includes(tool) || ["bash", "shell", "edit"].includes(permission)) {
     return { level: "high", grantable: true, reason: "capability can modify or execute content" };
   }
   if (HIGH_RISK_PATTERN.test(combined)) {

@@ -35,7 +35,7 @@ cat >"${TEST_ROOT}/approval-helper.sh" <<'STUB'
 [[ "$*" == 'verify issue 12 owner/app --require-authority' || "$*" == 'verify issue 11 owner/app --require-authority' ]] || exit 9
 printf 'verify\n' >>"${TEST_ROOT}/calls"
 case "$SCENARIO" in
-unsigned | request_unsigned | request_retry | request_super_* | request_older_* | policy_* | notice_*) printf 'NO_APPROVAL\n'; exit 1 ;;
+unsigned | request_unsigned | request_retry | request_super_* | request_older_* | request_retired_* | policy_* | notice_*) printf 'NO_APPROVAL\n'; exit 1 ;;
 api_error) printf 'API_ERROR\n'; exit 6 ;;
 bad_exit) printf 'VERIFIED\n'; exit 6 ;;
 stale) printf 'STALE_APPROVAL\n'; exit 2 ;;
@@ -98,7 +98,7 @@ pull_request_json() {
 	elif [[ "$SCENARIO" == request_retry && -f "${TEST_ROOT}/held-labels" ]]; then
 		labels=$(<"${TEST_ROOT}/held-labels")
 	fi
-	[[ "$SCENARIO" != changed && "$SCENARIO" != policy_changed ]] || head="$OTHER_SHA"
+	[[ "$SCENARIO" != changed && "$SCENARIO" != policy_changed && "$SCENARIO" != request_retired_moved ]] || head="$OTHER_SHA"
 	if [[ -f "${TEST_ROOT}/merged" || "$SCENARIO" == resumed || "$SCENARIO" == policy_resumed* ]]; then
 		merged=true
 		state=closed
@@ -131,6 +131,10 @@ request_issue_json() {
 	case "$SCENARIO" in
 	notice_young | notice_superseded_since | notice_future_since) created=$(date -u +%Y-%m-%dT%H:%M:%SZ) ;;
 	notice_*) created=2020-01-01T00:00:00Z ;;
+	policy_changed)
+		created=2020-01-01T00:00:00Z
+		body=$'<!-- aidevops:cloudron-release-approval 1.2.3 -->\n'"$body"
+		;;
 	esac
 	jq -cn --arg body "$body" --arg author "$author" --arg created "$created" \
 		'{state:"open",author_association:$author,body:$body,labels:[{name:"release-approval-required"}]} + (if $created == "" then {} else {created_at:$created} end)'
@@ -179,11 +183,34 @@ checks_rollup_response() {
 	local head="$HEAD_SHA" conclusion=SUCCESS
 	[[ "$SCENARIO" != checks_error ]] || return 1
 	[[ "$SCENARIO" != preflight_skipped ]] || conclusion=SKIPPED
-	[[ "$SCENARIO" != changed && "$SCENARIO" != policy_changed ]] || head="$OTHER_SHA"
+	[[ "$SCENARIO" != changed && "$SCENARIO" != policy_changed && "$SCENARIO" != request_retired_moved ]] || head="$OTHER_SHA"
 	jq -cn --arg head "$head" --arg conclusion "$conclusion" '
 		def run($name; $state): {__typename:"CheckRun",name:$name,status:"COMPLETED",conclusion:$state,startedAt:"2026-01-01T00:00:00Z",detailsUrl:"",checkSuite:{workflowRun:{event:"pull_request",workflow:{name:"Cloudron Catalog Publication"}}}};
 		[{data:{repository:{pullRequest:{commits:{nodes:[{commit:{oid:$head,statusCheckRollup:{contexts:{pageInfo:{hasNextPage:false},
 			nodes:[run("preflight"; $conclusion), run("publish"; "SKIPPED")]}}}}]}}}}}]'
+	return 0
+}
+
+close_request_issue() {
+	[[ "$SCENARIO" != close_error ]] || return 1
+	if [[ "$SCENARIO" == policy_changed ]]; then
+		request_issue_json | jq -c '. + {number:12,state:"closed",state_reason:"not_planned",closed_at:(now|todate)}' >"${TEST_ROOT}/retired"
+	fi
+	return 0
+}
+
+retired_requests() {
+	local version=1.2.3
+	case "$SCENARIO" in
+	request_retired_moved) jq -c '[.]' "${TEST_ROOT}/retired" ;;
+	request_retired_*)
+		[[ "$SCENARIO" != request_retired_other ]] || version=1.2.2
+		linked_request_issues 11 "$version" 2020-01-02T00:00:00Z 2020-01-01T00:00:00Z |
+			jq -c --arg scenario "$SCENARIO" 'map(. + {author_association:"OWNER",state:"closed",state_reason:"not_planned",
+				closed_at:(if $scenario == "request_retired_stale" then "2020-01-03T00:00:00Z" else now|todate end)})'
+		;;
+	*) printf '[]\n' ;;
+	esac
 	return 0
 }
 
@@ -216,9 +243,8 @@ gh() {
 			printf 'true\n'
 		fi
 		;;
-	'api repos/owner/app/issues?'*)
-		request_issues
-		;;
+	'api repos/owner/app/issues?state=closed&labels=release-approval-required&'*) retired_requests ;;
+	'api repos/owner/app/issues?'*) request_issues ;;
 	'api repos/owner/app/issues/12/comments?'*) request_comments_json ;;
 	'api repos/owner/app/issues/12') request_issue_json ;;
 	'api repos/owner/app/issues/7/comments?'*) pr_comments_json ;;
@@ -254,7 +280,7 @@ gh() {
 				  else . end'
 		fi
 		;;
-	'issue close') [[ "$SCENARIO" != close_error ]] || return 1 ;;
+	'issue close') close_request_issue || return 1 ;;
 	'api repos/owner/app/labels?'*)
 		[[ "$SCENARIO" != request_labels_error ]] || return 1
 		# GH#36292: a package repo without aidevops system labels.
@@ -608,6 +634,12 @@ export SCENARIO=request_super_since
 release_request owner/app 7 >/dev/null
 grep -Fq '"since":"2020-01-01T00:00:00Z"' "${TEST_ROOT}/request"
 printf 'PASS repeated same-version supersession preserves earliest since timestamp\n'
+for scenario in request_retired_merged request_retired_other request_retired_stale request_retired_error; do
+	export SCENARIO="$scenario"
+	release_request owner/app 7 >/dev/null
+	if grep -Fq '"since":' "${TEST_ROOT}/request"; then exit 1; fi
+done
+printf 'PASS merged, unrelated, stale and unverifiable closed requests do not supply since\n'
 for scenario in request_older_merged request_older_error; do
 	export SCENARIO="$scenario"
 	: >"${TEST_ROOT}/calls"
@@ -672,7 +704,10 @@ printf 'PASS common release authorization requires signature and matching head\n
 	printf 'PASS policy: a merged exact head reports a trusted recorded authority, else neutral wording, and never authorizes\n'
 	run_case policy_changed 0 false true true
 	grep -q 'issue close 12 --repo owner/app --reason not planned' "${TEST_ROOT}/calls"
-	printf 'PASS policy: an unsigned request whose head moved is retired for a fresh request\n'
+	export SCENARIO=request_retired_moved
+	release_request owner/app 7 >/dev/null
+	grep -Fq '"since":"2020-01-01T00:00:00Z"' "${TEST_ROOT}/request"
+	printf 'PASS policy: a fresh request inherits the retired moved-head request age\n'
 	export SCENARIO=policy_inactive
 	: >"${TEST_ROOT}/calls"
 	pull_request_json() {

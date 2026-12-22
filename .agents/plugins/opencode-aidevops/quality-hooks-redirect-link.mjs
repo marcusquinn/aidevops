@@ -20,6 +20,7 @@ import { join } from "path";
 
 const EXEMPT_TOOLS = new Set([
   "bash",
+  "shell",
   "edit",
   "write",
   "read",

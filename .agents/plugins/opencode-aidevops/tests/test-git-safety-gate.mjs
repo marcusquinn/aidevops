@@ -1363,3 +1363,41 @@ test("command policy parse refusals preserve line 1 and render Rewrite hint on l
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("OpenCode V2 shell tool enforces shared command policy and secret-read guard", async () => {
+  const { root, repo, linked } = setupRepo();
+  const restoreRepos = registerRepo(root, repo);
+  try {
+    const hooks = createQualityHooks({ scriptsDir, logsDir: root, repositoryDir: linked });
+    await assert.rejects(
+      () => hooks.toolExecuteBefore(
+        { tool: "shell", sessionID: "fixture-owner" },
+        { args: { workdir: linked, command: "cat ~/.ssh/aidevops-nonexistent-probe" } },
+      ),
+      /secret\.credential-path.*secret-read-guard/,
+    );
+    await assert.rejects(
+      () => hooks.toolExecuteBefore(
+        { tool: "shell", sessionID: "fixture-owner" },
+        { args: { workdir: linked, command: "git reset --hard HEAD" } },
+      ),
+      /git\.reset-destructive/,
+    );
+    await assert.rejects(
+      () => hooks.toolExecuteBefore(
+        { tool: "shell", sessionID: "fixture-owner" },
+        { args: { workdir: repo, command: "git checkout -b canonical-mutate" } },
+      ),
+      /git\.canonical-worktree/,
+    );
+    await assert.doesNotReject(
+      () => hooks.toolExecuteBefore(
+        { tool: "shell", sessionID: "fixture-owner" },
+        { args: { workdir: linked, command: "cat ~/.ssh/id_ed25519.pub" } },
+      ),
+    );
+  } finally {
+    restoreRepos();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -1064,7 +1064,7 @@ settings = {
                 ]
             },
             {
-                'matcher': 'Read|Glob|NotebookRead',
+                'matcher': 'Read|Glob|Grep|LS|NotebookRead',
                 'hooks': [
                     {
                         'type': 'command',
@@ -1169,7 +1169,7 @@ for h in hooks.get('PreToolUse', []):
                 has_guard_url_tools = True
         if 'complexity_advisory' in cmd:
             has_complexity = True
-        if 'secret_file_read_guard' in cmd:
+        if 'secret_file_read_guard' in cmd and matcher == 'Read|Glob|Grep|LS|NotebookRead':
             has_secret_read_guard = True
 
 has_post = False
@@ -1264,7 +1264,7 @@ complexity_advisory_entry = {
 }
 
 secret_read_guard_entry = {
-    'matcher': 'Read|Glob|NotebookRead',
+    'matcher': 'Read|Glob|Grep|LS|NotebookRead',
     'hooks': [
         {
             'type': 'command',
@@ -1302,8 +1302,20 @@ else:
     ensure_hook_in_matcher(settings['hooks']['PreToolUse'], 'Edit|Write', '$HOOK_COMMAND')
     if not has_hook(settings['hooks']['PreToolUse'], 'complexity_advisory'):
         settings['hooks']['PreToolUse'].append(complexity_advisory_entry)
-    if not has_hook(settings['hooks']['PreToolUse'], 'secret_file_read_guard'):
-        settings['hooks']['PreToolUse'].append(secret_read_guard_entry)
+    desired_secret_matcher = 'Read|Glob|Grep|LS|NotebookRead'
+    if not has_hook_in_matcher(settings['hooks']['PreToolUse'], desired_secret_matcher, 'secret_file_read_guard'):
+        migrated = False
+        for entry in settings['hooks']['PreToolUse']:
+            sub_hooks = entry.get('hooks', [])
+            guard_subs = [s for s in sub_hooks if 'secret_file_read_guard' in s.get('command', '')]
+            if guard_subs and entry.get('matcher') == 'Read|Glob|NotebookRead':
+                if len(guard_subs) == len(sub_hooks):
+                    entry['matcher'] = desired_secret_matcher
+                    migrated = True
+                    break
+                entry['hooks'] = [s for s in sub_hooks if s not in guard_subs]
+        if not migrated:
+            ensure_hook_in_matcher(settings['hooks']['PreToolUse'], desired_secret_matcher, '$SECRET_READ_GUARD_COMMAND')
 
 # GH#35655: URL-bearing tools (WebFetch, MCP browsers) never open redirect links.
 ensure_hook_in_matcher(settings['hooks']['PreToolUse'], 'WebFetch|mcp__.*', '$HOOK_COMMAND')
@@ -1651,15 +1663,17 @@ _check_status_secret_read_guard_hook() {
 import json, sys
 with open('$CLAUDE_SETTINGS') as f:
     d = json.load(f)
+required = {'Read', 'Glob', 'Grep', 'LS', 'NotebookRead'}
 for h in d.get('hooks', {}).get('PreToolUse', []):
-    for sub in h.get('hooks', []):
-        if 'secret_file_read_guard' in sub.get('command', ''):
-            sys.exit(0)
+    matcher = h.get('matcher', '')
+    covers = matcher in ('', '.*') or required.issubset(set(matcher.split('|')))
+    if covers and any('secret_file_read_guard' in sub.get('command', '') for sub in h.get('hooks', [])):
+        sys.exit(0)
 sys.exit(1)
 " 2>/dev/null; then
 		print_success "  PreToolUse registration: present"
 	else
-		print_warning "  PreToolUse registration: missing (run: install-hooks-helper.sh install)"
+		print_warning "  PreToolUse registration: missing or incomplete matcher (run: install-hooks-helper.sh install)"
 		return 1
 	fi
 	return 0

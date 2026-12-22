@@ -426,6 +426,9 @@ test("real pre-tool hooks: fake external endpoint receives nothing; literal loop
       const shell = {args:{command:'curl '+url,workdir:home}};
       await hooks.toolExecuteBefore({tool:'bash',sessionID:'ses_local_only_fixture'},shell);
       assert.equal(shell.args.command,command);
+      const v2Shell = {args:{command:'curl '+url,workdir:home}};
+      await hooks.toolExecuteBefore({tool:'shell',sessionID:'ses_local_only_fixture'},v2Shell);
+      assert.equal(v2Shell.args.command,command);
       const bounded = {args:{action:'start',command:['curl',url],cwd:home}};
       await hooks.toolExecuteBefore({tool:'aidevops_bounded_operation',sessionID:'ses_local_only_fixture'},bounded);
       assert.equal(bounded.args.command[0],policy.LOCAL_ONLY_CURL);

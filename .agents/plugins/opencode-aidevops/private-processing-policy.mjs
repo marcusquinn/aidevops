@@ -83,7 +83,7 @@ export async function notifyLocalFailure({ client, isHeadless, now, append, emit
 }
 
 const READ_TOOLS = /^(?:read|grep|glob|list)$/i;
-const SHELL_TOOLS = /(?:^|[._-])(?:bash|bounded_operation)$/i;
+const SHELL_TOOLS = /(?:^|[._-])(?:bash|shell|bounded_operation)$/i;
 const MUTATION_TOOLS = /(?:write|edit|apply_patch)$/i;
 // A shell cannot be safely classified by substring matching. With classified
 // roots, permit only literal, single-command file readers; opaque programs,

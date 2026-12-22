@@ -136,7 +136,7 @@ echo "Test 2: --body with existing signature is NOT modified"
 original_body="Hello world
 <!-- aidevops:sig -->
 ---
-existing signature"
+[aidevops.sh](https://aidevops.sh) v0.0.0-test existing signature"
 _gh_wrapper_auto_sig --repo "owner/repo" --title "test" --body "$original_body"
 body_val=""
 for ((i = 0; i < ${#_GH_WRAPPER_SIG_MODIFIED_ARGS[@]}; i++)); do
@@ -162,6 +162,18 @@ for ((i = 0; i < ${#_GH_WRAPPER_SIG_MODIFIED_ARGS[@]}; i++)); do
 done
 marker_count=$(grep -Fxc '<!-- aidevops:sig -->' <<<"$body_val" || true)
 assert_eq "inline marker prose receives one standalone marker" "1" "$marker_count"
+
+# GH#43543: a bare standalone marker in a reproduction block is not a rendered footer.
+bare_marker_body=$'Repro snippet:\n```\n<!-- aidevops:sig -->\n```'
+_gh_wrapper_auto_sig --repo "owner/repo" --title "test" --body "$bare_marker_body"
+body_val=""
+for ((i = 0; i < ${#_GH_WRAPPER_SIG_MODIFIED_ARGS[@]}; i++)); do
+	if [[ "${_GH_WRAPPER_SIG_MODIFIED_ARGS[i]}" == "--body" ]]; then
+		body_val="${_GH_WRAPPER_SIG_MODIFIED_ARGS[i + 1]}"
+		break
+	fi
+done
+assert_contains "bare standalone marker still receives stub footer" "stub footer" "$body_val"
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Test 3: --body=VALUE form (equals syntax)
@@ -221,7 +233,7 @@ fi
 echo ""
 echo "Test 5: --body-file with existing signature is NOT modified"
 body_file2="${TMPDIR_TEST}/test-body-signed.md"
-printf 'Already signed\n<!-- aidevops:sig -->\n---\nexisting' >"$body_file2"
+printf 'Already signed\n<!-- aidevops:sig -->\n---\n[aidevops.sh](https://aidevops.sh) existing' >"$body_file2"
 original_size=$(wc -c <"$body_file2" | tr -d ' ')
 _gh_wrapper_auto_sig --repo "owner/repo" --body-file "$body_file2"
 new_size=$(wc -c <"$body_file2" | tr -d ' ')
@@ -319,7 +331,7 @@ echo "Test 10 (t2393): gh_pr_comment dedups when body already signed"
 pre_signed_body="PR comment body
 <!-- aidevops:sig -->
 ---
-already signed"
+[aidevops.sh](https://aidevops.sh) v0.0.0-test already signed"
 : >"$GH_STUB_ARGS_FILE"
 gh_pr_comment 19999 --repo "owner/repo" --body "$pre_signed_body"
 captured=$(<"$GH_STUB_ARGS_FILE")
@@ -402,7 +414,7 @@ echo ""
 echo "Test 13 (GH#36978): body with a standalone origin marker keeps one marker"
 cat >"${TMPDIR_TEST}/gh-signature-helper.sh" <<'STUB'
 #!/usr/bin/env bash
-printf '\n<!-- aidevops:origin:interactive -->\n<!-- aidevops:sig -->\n---\nstub footer.\n'
+printf '\n<!-- aidevops:origin:interactive -->\n<!-- aidevops:sig -->\n---\n[aidevops.sh](https://aidevops.sh) v0.0.0-test stub footer.\n'
 exit 0
 STUB
 chmod +x "${TMPDIR_TEST}/gh-signature-helper.sh"

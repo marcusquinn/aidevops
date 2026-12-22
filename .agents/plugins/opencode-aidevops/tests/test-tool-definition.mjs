@@ -141,13 +141,15 @@ test("bounded check accepts a high-cardinality parent with spaces without output
   }
 });
 
-test("shell gains the bounded-operation note once, only when available", async () => {
+test("shell gains command-policy guidance always and bounded-operation note only when available", async () => {
   const { BOUNDED_OPERATION_SHELL_NOTE } = await import("../tool-definition.mjs");
   const out = { description: "Run shell" };
   await adaptToolDefinition({ toolID: "shell", boundedOperation: true }, out);
   await adaptToolDefinition({ toolID: "shell", boundedOperation: true }, out);
   assert.equal(out.description.split(BOUNDED_OPERATION_SHELL_NOTE).length - 1, 1);
+  assert.equal(out.description.split(BASH_COMMAND_POLICY_NOTE).length - 1, 1);
   const plain = { description: "Run shell" };
   await adaptToolDefinition({ toolID: "shell" }, plain);
-  assert.equal(plain.description, "Run shell");
+  assert.equal(plain.description, expectedBash("Run shell"));
+  assert.equal(plain.description.includes(BOUNDED_OPERATION_SHELL_NOTE), false);
 });

@@ -552,6 +552,11 @@ cmd_generate() {
 # footer — produce the full footer block (--- + signature)
 # =============================================================================
 
+_gh_sig_has_rendered_footer() {
+	LC_ALL=C awk '{ sub(/\r$/, ""); if (s == 2) { if (index($0, "[aidevops.sh](https://aidevops.sh)") == 1) { ok = 1; exit 0 } s = 0 } if (s == 1) { if ($0 == "---") { s = 2; next } s = 0 } if ($0 == "<!-- aidevops:sig -->") { s = 1 } } END { exit(ok ? 0 : 1) }' 2>/dev/null
+	return $?
+}
+
 cmd_footer() {
 	# Check for --body flag to enable dedup (skip if body already has signature)
 	local args=() body_to_check="" explicit_cli="" explicit_session_type=""
@@ -580,10 +585,10 @@ cmd_footer() {
 		esac
 	done
 
-	# Dedup only on the canonical marker occupying its own complete line.
-	# Root script references and inline marker documentation are body content,
-	# not evidence that a signature footer has already been appended.
-	if [[ -n "$body_to_check" ]] && grep -Fqx '<!-- aidevops:sig -->' <<<"$body_to_check"; then
+	# GH#43543: dedup only on a complete rendered signature footer block matching
+	# issue-triage-gate-reusable.yml (marker, ---, and [aidevops.sh] link). Bare
+	# markers inside reproduction code blocks or drafts must still be signed.
+	if [[ -n "$body_to_check" ]] && _gh_sig_has_rendered_footer <<<"$body_to_check"; then
 		return 0
 	fi
 

@@ -191,7 +191,7 @@ signed_body="already signed
 
 <!-- aidevops:sig -->
 ---
-prior sig"
+[aidevops.sh](https://aidevops.sh) v9.9.9 prior sig"
 "$SHIM_RUN" issue comment 123 --repo owner/repo --body "$signed_body" 2>/dev/null
 argv=$(_read_argv)
 # Count marker occurrences — should be exactly 1 (not doubled)
@@ -230,7 +230,7 @@ fi
 echo ""
 echo "Test 5: --body-file already signed is idempotent"
 signed_file="$TMP/signed.md"
-printf 'already signed\n\n<!-- aidevops:sig -->\n---\nprior sig\n' >"$signed_file"
+printf 'already signed\n\n<!-- aidevops:sig -->\n---\n[aidevops.sh](https://aidevops.sh) v9.9.9 prior sig\n' >"$signed_file"
 size_before=$(wc -c <"$signed_file" | tr -d ' ')
 _reset_log
 "$SHIM_RUN" issue comment 789 --repo owner/repo --body-file "$signed_file" 2>/dev/null
@@ -277,7 +277,7 @@ managed_root="$TMP/managed-temp"
 ephemeral_parent="${managed_root}/aidevops-triage-comment.Ab12Cd"
 ephemeral_body="${ephemeral_parent}/comment.md"
 mkdir -p "$ephemeral_parent"
-printf 'validated review body\n\n<!-- aidevops:sig -->\n---\nfixture\n' >"$ephemeral_body"
+printf 'validated review body\n\n<!-- aidevops:sig -->\n---\n[aidevops.sh](https://aidevops.sh) v9.9.9 fixture\n' >"$ephemeral_body"
 _reset_log
 STUB_GH_EPHEMERAL_SOURCE="$ephemeral_body" \
 	STUB_GH_EPHEMERAL_PARENT="$ephemeral_parent" \
@@ -305,7 +305,7 @@ fi
 blocked_parent="${managed_root}/aidevops-triage-comment.Ef34Gh"
 blocked_body="${blocked_parent}/comment.md"
 mkdir -p "$blocked_parent"
-printf 'validated blocked body\n\n<!-- aidevops:sig -->\n---\nfixture\n' >"$blocked_body"
+printf 'validated blocked body\n\n<!-- aidevops:sig -->\n---\n[aidevops.sh](https://aidevops.sh) v9.9.9 fixture\n' >"$blocked_body"
 printf 'unexpected\n' >"${blocked_parent}/unexpected"
 _reset_log
 if STUB_GH_EPHEMERAL_SOURCE="$blocked_body" \
@@ -326,7 +326,7 @@ rm -rf "$blocked_parent"
 bypass_parent="${managed_root}/aidevops-triage-comment.Ij56Kl"
 bypass_body="${bypass_parent}/comment.md"
 mkdir -p "$bypass_parent"
-printf 'validated bypass body\n\n<!-- aidevops:sig -->\n---\nfixture\n' >"$bypass_body"
+printf 'validated bypass body\n\n<!-- aidevops:sig -->\n---\n[aidevops.sh](https://aidevops.sh) v9.9.9 fixture\n' >"$bypass_body"
 _reset_log
 if AIDEVOPS_GH_SHIM_DISABLE=1 \
 	AIDEVOPS_TEMP_DIR="$managed_root" \

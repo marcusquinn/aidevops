@@ -14,7 +14,7 @@ const DEVICE_DIAGNOSTIC = /^\/dev\/(?:null|stdin|stdout|stderr|fd\/[0-9]+|u?rand
 // Paths only, from the recorded call, never request metadata or command text in
 // the persisted capture. Unknown names/expansions are omitted rather than guessed.
 export function recordedDeviceTargets(call) {
-  const candidates = call?.tool === "bash"
+  const candidates = (call?.tool === "bash" || call?.tool === "shell")
     ? [...String(call.command || "").matchAll(/(?:^|[ \t<>"'])(\/dev\/[A-Za-z0-9_./-]+)(?=$|[ \t<>"'|&;])/g)].map((match) => match[1])
     : [call?.target];
   return [...new Set(candidates.filter((target) => DEVICE_DIAGNOSTIC.test(target)))].slice(0, 20);
@@ -95,7 +95,7 @@ function isManagedTempRead(context, target, forbidden) {
 export function isWorkerRuntimeRead(context, raw, forbidden) {
   if ((raw?.permission || raw?.type) !== "external_directory") return false;
   const call = context.toolCalls.get(raw?.tool?.callID || raw?.callID || "");
-  if (call?.tool === "bash") {
+  if (call?.tool === "bash" || call?.tool === "shell") {
     const targets = runtimeRedirectionTargets(call.command);
     const source = raw?.patterns ?? raw?.pattern ?? [];
     const patterns = Array.isArray(source) ? source : [source];
