@@ -326,6 +326,7 @@ _seed_canary_v2_db() {
 	local provider="$2"
 	local db="${data_dir}/opencode/opencode.db"
 	local auth="${data_dir}/opencode/auth.json"
+	local anthropic_provider="anthropic"
 	local shared_db="" incomplete="no_template_or_shared_schema"
 	if declare -F _seed_worker_db_from_schema_template >/dev/null 2>&1 &&
 		_seed_worker_db_from_schema_template "$db"; then
@@ -347,13 +348,17 @@ _seed_canary_v2_db() {
 		incomplete="missing_legacy_import_marker"
 	fi
 	if [[ -z "$incomplete" ]]; then
-		if [[ "$provider" == "openai" ]] && declare -F _prepare_worker_openai_import >/dev/null 2>&1; then
-			_prepare_worker_openai_import "$data_dir" || true
+		if [[ -n "$provider" && "$provider" != "$anthropic_provider" ]]; then
+			if declare -F _prepare_worker_v2_auth_import >/dev/null 2>&1; then
+				_prepare_worker_v2_auth_import "$data_dir" "$provider" || true
+			elif [[ "$provider" == "openai" ]] && declare -F _prepare_worker_openai_import >/dev/null 2>&1; then
+				_prepare_worker_openai_import "$data_dir" || true
+			fi
 		fi
 		return 0
 	fi
 	# OpenCode will run the import: never let it natively import Anthropic OAuth.
-	if [[ "$provider" == "anthropic" && -f "$auth" ]] &&
+	if [[ "$provider" == "$anthropic_provider" && -f "$auth" ]] &&
 		jq -e '.anthropic.type == "oauth"' "$auth" >/dev/null 2>&1; then
 		rm -f "$auth"
 	fi
@@ -477,6 +482,9 @@ _execute_canary_probe() {
 			unset OPENCODE_CONFIG_DIR OPENCODE_CONFIG
 			# GH#43493: one-shot V2 canary runs need no bundle file watchers.
 			[[ -z "${OPENCODE_DISABLE_FILEWATCHER+x}" ]] && export OPENCODE_DISABLE_FILEWATCHER=1
+		fi
+		if declare -F _configure_opencode_models_path >/dev/null 2>&1; then
+			_configure_opencode_models_path
 		fi
 		XDG_CONFIG_HOME="$_canary_config_dir" XDG_DATA_HOME="$_canary_data_dir" \
 			AIDEVOPS_HEADLESS=1 \
