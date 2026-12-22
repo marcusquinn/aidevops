@@ -57,11 +57,14 @@ _opencode_archive_migrate_filter() {
 	project) printf 'id IN (SELECT project_id FROM src.%s WHERE id IN (%s))\n' "$sess_table" "$subq" ;;
 	blob) printf 'hash IN (SELECT hash FROM src.blob_ref WHERE session_id IN (%s))\n' "$subq" ;;
 	blob_v2)
+		local blob_v2_clause="session_id IN (${subq})"
 		if _opencode_archive_migrate_has_table "$legacy" blob_ref_v2; then
-			printf 'session_id IN (%s) OR id IN (SELECT blob_id FROM src.blob_ref_v2 WHERE session_id IN (%s))\n' "$subq" "$subq"
-		else
-			printf 'session_id IN (%s)\n' "$subq"
+			blob_v2_clause="${blob_v2_clause} OR id IN (SELECT blob_id FROM src.blob_ref_v2 WHERE session_id IN (${subq}))"
 		fi
+		if _opencode_archive_migrate_has_table "$legacy" session_asset; then
+			blob_v2_clause="${blob_v2_clause} OR id IN (SELECT blob_id FROM src.session_asset WHERE session_id IN (${subq}) AND blob_id IS NOT NULL)"
+		fi
+		printf '%s\n' "$blob_v2_clause"
 		;;
 	codemode_repl_blob) printf 'hash IN (SELECT hash FROM src.codemode_repl_blob_ref WHERE session_id IN (%s))\n' "$subq" ;;
 	*)

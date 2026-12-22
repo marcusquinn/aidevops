@@ -860,6 +860,200 @@ else
 	_fail "2.6.4 unknown-table fail-closed mismatch: rc=$rc out=$out"
 fi
 
+# 13. OpenCode 2.6.6 doorbell + session_asset schema (GH#43485): archive,
+#     shared blob_v2 protection via session_asset, restore, migrate-segments,
+#     and prune.
+_seed_v2_266_active_db() {
+	local db="$1"
+	local old_ms="1700000000000"
+	_seed_v2_264_active_db "$db"
+	sqlite3 "$db" <<SQL
+ALTER TABLE session_v2 ADD COLUMN doorbell integer DEFAULT false NOT NULL;
+CREATE INDEX session_v2_doorbell_idx ON session_v2 (id) WHERE "session_v2"."doorbell" = 1;
+UPDATE session_v2 SET doorbell = 1 WHERE id = 'ses_old_1';
+CREATE TABLE session_asset (
+  id text PRIMARY KEY,
+  session_id text NOT NULL,
+  message_id text NOT NULL,
+  seq integer NOT NULL,
+  position integer NOT NULL,
+  call_id text,
+  source text NOT NULL,
+  type text NOT NULL,
+  mime text NOT NULL,
+  name text,
+  key text NOT NULL,
+  blob_id text,
+  path text,
+  environment_id text,
+  bytes integer,
+  width integer,
+  height integer,
+  duration_ms integer,
+  text text,
+  time_created integer NOT NULL,
+  time_updated integer NOT NULL,
+  CONSTRAINT fk_session_asset_session_id_session_v2_id_fk FOREIGN KEY (session_id) REFERENCES session_v2(id) ON DELETE CASCADE,
+  CONSTRAINT fk_session_asset_blob_id_blob_v2_id_fk FOREIGN KEY (blob_id) REFERENCES blob_v2(id) ON DELETE SET NULL
+);
+CREATE INDEX session_asset_session_seq_idx ON session_asset (session_id, seq, position);
+CREATE INDEX session_asset_session_key_idx ON session_asset (session_id, key);
+CREATE INDEX session_asset_blob_idx ON session_asset (blob_id);
+INSERT INTO blob_v2 VALUES ('bv2_asset_shared', 'ses_old_1', 'sha_asset_shared', 'image/png', 16, 'asset.png', 16, 16, NULL, NULL, ${old_ms}, ${old_ms});
+INSERT INTO blob_v2 VALUES ('bv2_asset_null', NULL, 'sha_asset_null', 'text/plain', 9, 'null_asset.txt', NULL, NULL, NULL, NULL, ${old_ms}, ${old_ms});
+INSERT INTO session_asset VALUES ('sa_old_1', 'ses_old_1', 'm1', 1, 0, NULL, 'tool', 'image', 'image/png', 'asset.png', 'k1', 'bv2_asset_shared', NULL, NULL, 16, 16, 16, NULL, NULL, ${old_ms}, ${old_ms});
+INSERT INTO session_asset VALUES ('sa_old_2', 'ses_old_2', 'm3', 1, 0, NULL, 'tool', 'text', 'text/plain', 'null_asset.txt', 'k2', 'bv2_asset_null', NULL, NULL, 9, NULL, NULL, NULL, 'hello', ${old_ms}, ${old_ms});
+INSERT INTO session_asset VALUES ('sa_fresh', 'ses_fresh', 'm4', 1, 0, NULL, 'tool', 'image', 'image/png', 'asset.png', 'k3', 'bv2_asset_shared', NULL, NULL, 16, 16, 16, NULL, NULL, ${old_ms}, ${old_ms});
+SQL
+	return 0
+}
+
+_reset_v2_dbs
+_seed_v2_266_active_db "$ACTIVE_DB"
+
+# 13a. Archive preserves doorbell + session_asset + protects active session_asset shared blob_v2
+out=$(_run_archive archive --retention-days 30)
+arch_doorbell=$(sqlite3 "$ARCHIVE_DB" "SELECT doorbell FROM session_v2 WHERE id='ses_old_1';")
+act_sa=$(sqlite3 "$ACTIVE_DB" "SELECT GROUP_CONCAT(id, ',') FROM (SELECT id FROM session_asset ORDER BY id);")
+arch_sa=$(sqlite3 "$ARCHIVE_DB" "SELECT GROUP_CONCAT(id, ',') FROM (SELECT id FROM session_asset ORDER BY id);")
+act_asset_blob=$(sqlite3 "$ACTIVE_DB" "SELECT COUNT(*) FROM blob_v2 WHERE id='bv2_asset_shared';")
+arch_asset_blobs=$(sqlite3 "$ARCHIVE_DB" "SELECT GROUP_CONCAT(id, ',') FROM (SELECT id FROM blob_v2 WHERE id LIKE 'bv2_asset_%' ORDER BY id);")
+if [[ "$arch_doorbell" == "1" && "$act_sa" == "sa_fresh" && "$arch_sa" == "sa_old_1,sa_old_2" &&
+	"$act_asset_blob" == "1" && "$arch_asset_blobs" == "bv2_asset_null,bv2_asset_shared" ]]; then
+	_pass "2.6.6 archive carries doorbell, moves session_asset, and protects active shared blob_v2"
+else
+	_fail "2.6.6 archive mismatch: doorbell=$arch_doorbell act_sa=$act_sa arch_sa=$arch_sa act_asset_blob=$act_asset_blob arch_asset_blobs=$arch_asset_blobs out=$out"
+fi
+
+# 13b. Restore returns doorbell + session_asset + referenced blob_v2 cleanly
+out=$(_run_archive restore --session ses_old_1)
+restored_doorbell=$(sqlite3 "$ACTIVE_DB" "SELECT doorbell FROM session_v2 WHERE id='ses_old_1';")
+restored_sa=$(sqlite3 "$ACTIVE_DB" "SELECT COUNT(*) FROM session_asset WHERE id='sa_old_1';")
+arch_rem_sa=$(sqlite3 "$ARCHIVE_DB" "SELECT GROUP_CONCAT(id, ',') FROM (SELECT id FROM session_asset ORDER BY id);")
+if [[ "$restored_doorbell" == "1" && "$restored_sa" == "1" && "$arch_rem_sa" == "sa_old_2" ]]; then
+	_pass "2.6.6 restore brings back doorbell and session_asset rows intact"
+else
+	_fail "2.6.6 restore mismatch: doorbell=$restored_doorbell restored_sa=$restored_sa arch_rem_sa=$arch_rem_sa out=$out"
+fi
+
+# 13c. Re-archive + migrate-segments preserves session_asset and its referenced NULL-owner blob_v2
+_run_archive archive --retention-days 30 >/dev/null
+out=$(_run_archive migrate-segments --apply)
+seg1="${SANDBOX}/opencode-archive-2023-11.db"
+seg2="${SANDBOX}/opencode-archive-2024-01.db"
+if [[ -f "$seg1" && -f "$seg2" &&
+	"$(sqlite3 -readonly "$seg1" "SELECT COUNT(*) FROM session_asset WHERE id='sa_old_1';")" == "1" &&
+	"$(sqlite3 -readonly "$seg2" "SELECT COUNT(*) FROM session_asset WHERE id='sa_old_2';")" == "1" &&
+	"$(sqlite3 -readonly "$seg2" "SELECT COUNT(*) FROM blob_v2 WHERE id='bv2_asset_null';")" == "1" ]]; then
+	_pass "2.6.6 migrate-segments preserves session_asset and its referenced blob_v2"
+else
+	_fail "2.6.6 migrate-segments mismatch: out=$out"
+fi
+
+# 13d. Prune removes expired session_asset while keeping blob_v2 referenced by active session_asset
+_reset_v2_dbs
+_seed_v2_266_active_db "$ACTIVE_DB"
+out=$(_run_archive prune --older-than-days 30 --apply)
+prune_sa=$(sqlite3 "$ACTIVE_DB" "SELECT GROUP_CONCAT(id, ',') FROM (SELECT id FROM session_asset ORDER BY id);")
+prune_asset_blob=$(sqlite3 "$ACTIVE_DB" "SELECT COUNT(*) FROM blob_v2 WHERE id='bv2_asset_shared';")
+if [[ "$prune_sa" == "sa_fresh" && "$prune_asset_blob" == "1" ]]; then
+	_pass "2.6.6 prune removes expired session_asset and protects active shared blob_v2"
+else
+	_fail "2.6.6 prune mismatch: prune_sa=$prune_sa prune_asset_blob=$prune_asset_blob out=$out"
+fi
+
+# 14. Mixed V1+V2 databases (GH#43485): empty V2 residue passes as V1;
+#     empty V1 residue passes as V2; both populated fails closed (rc=3).
+_reset_v2_dbs
+_seed_v2_266_active_db "$ACTIVE_DB"
+sqlite3 "$ACTIVE_DB" <<'SQL'
+CREATE TABLE session (
+  id text PRIMARY KEY, project_id text NOT NULL, parent_id text, slug text NOT NULL,
+  directory text NOT NULL, title text NOT NULL, version text NOT NULL, share_url text,
+  summary_additions integer, summary_deletions integer, summary_files integer, summary_diffs text,
+  revert text, permission text, time_created integer NOT NULL, time_updated integer NOT NULL,
+  time_compacting integer, time_archived integer, workspace_id text, path text, agent text,
+  model text, cost real DEFAULT 0 NOT NULL, tokens_input integer DEFAULT 0 NOT NULL,
+  tokens_output integer DEFAULT 0 NOT NULL, tokens_reasoning integer DEFAULT 0 NOT NULL,
+  tokens_cache_read integer DEFAULT 0 NOT NULL, tokens_cache_write integer DEFAULT 0 NOT NULL,
+  metadata text
+);
+SQL
+# 14a. Mixed DB with empty V1 session table and populated session_v2 archives cleanly as V2
+out=$(_run_archive archive --retention-days 30)
+if [[ "$(sqlite3 "$ARCHIVE_DB" "SELECT COUNT(*) FROM session_v2;")" == "3" ]]; then
+	_pass "mixed DB with empty session table and populated session_v2 archives cleanly as V2"
+else
+	_fail "mixed V2-populated DB mismatch: out=$out"
+fi
+
+# 14b. Mixed DB with BOTH session and session_v2 populated fails closed (rc=3)
+_reset_v2_dbs
+_seed_v2_266_active_db "$ACTIVE_DB"
+sqlite3 "$ACTIVE_DB" <<'SQL'
+CREATE TABLE session (
+  id text PRIMARY KEY, project_id text NOT NULL, parent_id text, slug text NOT NULL,
+  directory text NOT NULL, title text NOT NULL, version text NOT NULL, share_url text,
+  summary_additions integer, summary_deletions integer, summary_files integer, summary_diffs text,
+  revert text, permission text, time_created integer NOT NULL, time_updated integer NOT NULL,
+  time_compacting integer, time_archived integer, workspace_id text, path text, agent text,
+  model text, cost real DEFAULT 0 NOT NULL, tokens_input integer DEFAULT 0 NOT NULL,
+  tokens_output integer DEFAULT 0 NOT NULL, tokens_reasoning integer DEFAULT 0 NOT NULL,
+  tokens_cache_read integer DEFAULT 0 NOT NULL, tokens_cache_write integer DEFAULT 0 NOT NULL,
+  metadata text
+);
+INSERT INTO session (id, project_id, slug, directory, title, version, time_created, time_updated)
+VALUES ('ses_v1_live', 'p1', 'v1', '/tmp/p1', 'V1 live', '1.19.6', 1700000000000, 1700000000000);
+SQL
+set +e
+out=$(_run_archive archive --retention-days 30)
+rc=$?
+set -e
+if [[ "$rc" -eq 3 && "$out" == *"mixed-v1-v2-populated"* ]]; then
+	_pass "mixed DB with both session and session_v2 populated fails closed (rc=3)"
+else
+	_fail "mixed both-populated fail-closed mismatch: rc=$rc out=$out"
+fi
+
+# 14c. Mixed DB with populated V1 session and empty V2 residue + artifact table passes validation
+sqlite3 "$ACTIVE_DB" <<'SQL'
+DELETE FROM session_asset;
+DELETE FROM blob_ref_v2;
+DELETE FROM blob_v2;
+DELETE FROM blob_ref;
+DELETE FROM codemode_repl_blob_ref;
+DELETE FROM codemode_repl_session;
+DELETE FROM job;
+DELETE FROM session_part;
+DELETE FROM session_message;
+DELETE FROM session_v2;
+CREATE TABLE message (id text PRIMARY KEY, session_id text NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL);
+CREATE TABLE part (id text PRIMARY KEY, message_id text NOT NULL, session_id text NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL);
+CREATE TABLE todo (session_id text NOT NULL, content text NOT NULL, status text NOT NULL, priority text NOT NULL, position integer NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL);
+CREATE TABLE session_share (session_id text PRIMARY KEY, id text NOT NULL, secret text NOT NULL, url text NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL);
+SQL
+if bash -c 'source "$1" && opencode_archive_schema_supported "$2" optional' _ "${SCRIPT_DIR}/../opencode-db-safety-lib.sh" "$ACTIVE_DB"; then
+	_pass "mixed DB with populated V1 session and empty V2 residue + artifact passes validation"
+else
+	_fail "mixed V1-populated DB with empty V2 residue failed validation"
+fi
+
+# 14d. Emptied mixed V2 DB (both session_v2 and session empty, V2 companion tables present, no V1 message/part) stays classified as v2
+EMPTY_MIXED_V2="${SANDBOX}/empty-mixed-v2.db"
+sqlite3 "$EMPTY_MIXED_V2" <<'SQL'
+CREATE TABLE project (id text PRIMARY KEY, worktree text NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL);
+CREATE TABLE session (id text PRIMARY KEY, project_id text NOT NULL, title text NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL);
+CREATE TABLE session_v2 (id text PRIMARY KEY, project_id text NOT NULL, title text NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL, doorbell integer);
+CREATE TABLE session_message (id text PRIMARY KEY, session_id text NOT NULL, data text NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL);
+CREATE TABLE session_asset (id text PRIMARY KEY, session_id text NOT NULL, text text);
+SQL
+empty_v2_kind=$(bash -c 'source "$1" && _opencode_db_session_schema_kind "$2"' _ "${SCRIPT_DIR}/../opencode-db-safety-lib.sh" "$EMPTY_MIXED_V2")
+if [[ "$empty_v2_kind" == "v2" ]]; then
+	_pass "emptied mixed V2 DB preserves v2 schema classification after last session archived"
+else
+	_fail "emptied mixed V2 DB classified as '${empty_v2_kind}' instead of v2"
+fi
+
 printf '\nV2 archive tests: %d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]] || exit 1
 exit 0

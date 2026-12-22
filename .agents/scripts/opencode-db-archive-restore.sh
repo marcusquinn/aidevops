@@ -105,14 +105,20 @@ EPOCH_DEFAULTS
 		columns=$(_archive_restore_column_list blob) || return 1
 		copy_sql="${copy_sql}INSERT OR IGNORE INTO main.blob (${columns}) SELECT ${columns} FROM archive.blob WHERE hash IN (SELECT DISTINCT hash FROM archive.blob_ref WHERE session_id IN (${ids}));"$'\n'
 	fi
-	local has_archive_blob_ref_v2=0
-	if _sqlite_has_table "$ARCHIVE_DB" blob_ref_v2; then
-		has_archive_blob_ref_v2=1
-	fi
+	local has_archive_blob_ref_v2=0 has_archive_session_asset=0
+	local has_active_blob_ref_v2=0 has_active_session_asset=0
+	_sqlite_has_table "$ARCHIVE_DB" blob_ref_v2 && has_archive_blob_ref_v2=1
+	_sqlite_has_table "$ARCHIVE_DB" session_asset && has_archive_session_asset=1
+	_sqlite_has_table "$ACTIVE_DB" blob_ref_v2 && has_active_blob_ref_v2=1
+	_sqlite_has_table "$ACTIVE_DB" session_asset && has_active_session_asset=1
+	local restore_ref_v2=$((has_archive_blob_ref_v2 && has_active_blob_ref_v2))
+	local restore_asset=$((has_archive_session_asset && has_active_session_asset))
 	if _sqlite_has_table "$ACTIVE_DB" blob_v2 && _sqlite_has_table "$ARCHIVE_DB" blob_v2 &&
-		_sqlite_has_table "$ACTIVE_DB" blob_ref_v2 && ((has_archive_blob_ref_v2)); then
+		((restore_ref_v2 || restore_asset)); then
+		local blob_v2_restore_filter=""
+		blob_v2_restore_filter=$(_archive_blob_v2_ref_filter "$ids" "$restore_ref_v2" "$restore_asset" "archive.") || return 1
 		columns=$(_archive_restore_column_list blob_v2) || return 1
-		copy_sql="${copy_sql}INSERT OR IGNORE INTO main.blob_v2 (${columns}) SELECT ${columns} FROM archive.blob_v2 WHERE id IN (SELECT DISTINCT blob_id FROM archive.blob_ref_v2 WHERE session_id IN (${ids}));"$'\n'
+		copy_sql="${copy_sql}INSERT OR IGNORE INTO main.blob_v2 (${columns}) SELECT ${columns} FROM archive.blob_v2 WHERE ${blob_v2_restore_filter};"$'\n'
 	fi
 	if _sqlite_has_table "$ACTIVE_DB" codemode_repl_blob && _sqlite_has_table "$ARCHIVE_DB" codemode_repl_blob &&
 		_sqlite_has_table "$ACTIVE_DB" codemode_repl_blob_ref && _sqlite_has_table "$ARCHIVE_DB" codemode_repl_blob_ref; then
@@ -125,8 +131,8 @@ EPOCH_DEFAULTS
 		[[ -n "$table_name" ]] || continue
 		columns=$(_archive_restore_column_list "$table_name") || return 1
 		copy_sql="${copy_sql}INSERT OR IGNORE INTO main.${table_name} (${columns}) SELECT ${columns} FROM archive.${table_name} WHERE session_id IN (${ids});"$'\n'
-		if [[ "$table_name" == "blob_v2" ]] && ((has_archive_blob_ref_v2)); then
-			delete_sql="DELETE FROM archive.blob_v2 WHERE session_id IN (${ids}) AND NOT EXISTS (SELECT 1 FROM archive.blob_ref_v2 r WHERE r.blob_id = archive.blob_v2.id AND r.session_id NOT IN (${ids}));"$'\n'"${delete_sql}"
+		if [[ "$table_name" == "blob_v2" ]] && ((has_archive_blob_ref_v2 || has_archive_session_asset)); then
+			delete_sql="$(_archive_blob_v2_delete_sql "$ids" "$has_archive_blob_ref_v2" "$has_archive_session_asset" "archive.")"$'\n'"${delete_sql}"
 		else
 			delete_sql="DELETE FROM archive.${table_name} WHERE session_id IN (${ids});"$'\n'"${delete_sql}"
 		fi

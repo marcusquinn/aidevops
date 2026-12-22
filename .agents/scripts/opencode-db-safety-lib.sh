@@ -20,7 +20,7 @@ OPENCODE_ARCHIVE_INBOX_SESSION_TABLES="session_inbox session_pending instruction
 # FK-safe copies (blob_ref_v2 references blob_v2(id)).
 # artifact and automation carry nullable session_id with project_id NOT NULL and
 # no FK to session_v2; they are project-owned and never archived with a session.
-OPENCODE_ARCHIVE_V2_SESSION_TABLES="session_part blob_ref blob_v2 blob_ref_v2 codemode_repl_session codemode_repl_blob_ref job"
+OPENCODE_ARCHIVE_V2_SESSION_TABLES="session_part blob_ref blob_v2 blob_ref_v2 session_asset codemode_repl_session codemode_repl_blob_ref job"
 OPENCODE_ARCHIVE_V2_BLOB_TABLES="blob codemode_repl_blob"
 
 opencode_db_file_signature() {
@@ -96,14 +96,70 @@ opencode_db_holder_count() {
 	return 0
 }
 
-opencode_db_is_v2_schema() {
+# Disambiguate a mixed DB where both session_v2 and session exist with 0 rows
+# (e.g., a mixed V2 DB after archiving its last session vs an empty V1 DB with
+# empty V2 residue). Prefer v2 when V2 message/part/asset tables exist without
+# V1 message/part tables; otherwise preserve v1 classification.
+_opencode_db_classify_empty_mixed_schema() {
 	local db_path="$1"
-	[[ -f "$db_path" && -r "$db_path" ]] || return 1
-	command -v sqlite3 >/dev/null 2>&1 || return 1
+	local pair="" v2_aux="" v1_aux=""
+	pair=$(sqlite3 -readonly "$db_path" \
+		"SELECT (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('session_message','session_part','session_asset')) || ':' || (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('message','part'));" 2>/dev/null || true)
+	v2_aux="${pair%%:*}"
+	v1_aux="${pair#*:}"
+	if [[ "$v2_aux" =~ ^[1-9][0-9]*$ && "${v1_aux:-0}" == "0" ]]; then
+		printf 'v2'
+		return 0
+	fi
+	printf 'v1'
+	return 0
+}
+
+# Classify a DB's authoritative session schema: v2, v1, mixed-populated, or unknown.
+# A mixed DB with both session and session_v2 is supported only when one side is empty;
+# when both hold rows, callers fail closed rather than silently archiving half the DB.
+_opencode_db_session_schema_kind() {
+	local db_path="$1"
+	[[ -f "$db_path" && -r "$db_path" ]] || {
+		printf 'unknown'
+		return 0
+	}
+	command -v sqlite3 >/dev/null 2>&1 || {
+		printf 'unknown'
+		return 0
+	}
 	local counts=""
 	counts=$(sqlite3 -readonly "$db_path" \
 		"SELECT (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='session_v2') || ':' || (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='session');" 2>/dev/null || true)
-	[[ "$counts" == "1:0" ]]
+	case "$counts" in
+	1:0) printf 'v2' ;;
+	0:1) printf 'v1' ;;
+	1:1)
+		local row_counts="" v2_rows="" v1_rows=""
+		row_counts=$(sqlite3 -readonly "$db_path" \
+			"SELECT (SELECT COUNT(*) FROM session_v2) || ':' || (SELECT COUNT(*) FROM session);" 2>/dev/null || true)
+		v2_rows="${row_counts%%:*}"
+		v1_rows="${row_counts#*:}"
+		if [[ ! "$v2_rows" =~ ^[0-9]+$ || ! "$v1_rows" =~ ^[0-9]+$ ]]; then
+			printf 'unknown'
+		elif ((v2_rows > 0 && v1_rows > 0)); then
+			printf 'mixed-populated'
+		elif ((v2_rows > 0)); then
+			printf 'v2'
+		elif ((v1_rows > 0)); then
+			printf 'v1'
+		else
+			_opencode_db_classify_empty_mixed_schema "$db_path"
+		fi
+		;;
+	*) printf 'unknown' ;;
+	esac
+	return 0
+}
+
+opencode_db_is_v2_schema() {
+	local db_path="$1"
+	[[ "$(_opencode_db_session_schema_kind "$db_path")" == "v2" ]]
 	return $?
 }
 
@@ -236,10 +292,11 @@ opencode_archive_table_schema_supported() {
 		fi
 		;;
 	session_v2)
-		# OpenCode 2.4.6 added session_v2.time_busy. V2 archives migrate
-		# additively, so both pre-2.4.6 and 2.4.6 shapes are valid in either mode.
+		# OpenCode 2.4.6 added session_v2.time_busy and 2.6.6 added doorbell.
+		# V2 archives migrate additively, so pre-2.4.6, 2.4.6, and 2.6.6 shapes
+		# are valid in either mode.
 		legacy="id,project_id,workspace_id,parent_id,fork_session_id,fork_boundary,slug,directory,path,title,version,share_url,summary_additions,summary_deletions,summary_files,summary_diffs,metadata,cost,tokens_input,tokens_output,tokens_reasoning,tokens_cache_read,tokens_cache_write,revert,permission,agent,model,time_created,time_updated,time_idle,time_viewed,idle_outcome,time_compacting,time_archived,time_suspended,resume_attempts"
-		supported="${legacy}|${legacy},time_busy"
+		supported="${legacy}|${legacy},time_busy|${legacy},time_busy,doorbell"
 		;;
 	message) supported="id,session_id,time_created,time_updated,data" ;;
 	part) supported="id,message_id,session_id,time_created,time_updated,data" ;;
@@ -266,6 +323,7 @@ opencode_archive_table_schema_supported() {
 	blob_ref) supported="session_id,message_id,hash,seq" ;;
 	blob_v2) supported="id,session_id,hash,mime,bytes,name,width,height,duration_ms,metadata,time_created,time_updated" ;;
 	blob_ref_v2) supported="session_id,message_id,blob_id,seq" ;;
+	session_asset) supported="id,session_id,message_id,seq,position,call_id,source,type,mime,name,key,blob_id,path,environment_id,bytes,width,height,duration_ms,text,time_created,time_updated" ;;
 	codemode_repl_blob) supported="hash,bytes,data" ;;
 	codemode_repl_blob_ref) supported="session_id,hash" ;;
 	codemode_repl_session)
@@ -297,6 +355,55 @@ opencode_archive_table_schema_supported() {
 	return 1
 }
 
+# Validate empty V2 residue tables present in an authoritative-V1 mixed DB.
+# Accepts either known V2 session_v2 schemas or the V1 session-inbox placeholder
+# (id,project_id,data), and fails closed if any V2-only session table holds rows.
+_opencode_archive_validate_empty_v2_residue() {
+	local db_path="$1"
+	local schema_mode="$2"
+	local table_name="" row_count="" actual_v2=""
+	actual_v2=$(opencode_db_table_columns "$db_path" session_v2 2>/dev/null || true)
+	if ! _opencode_archive_columns_match "$actual_v2" "id,project_id,data"; then
+		opencode_archive_table_schema_supported "$db_path" session_v2 "$schema_mode" || return 1
+	fi
+	for table_name in $OPENCODE_ARCHIVE_V2_SESSION_TABLES $OPENCODE_ARCHIVE_V2_BLOB_TABLES; do
+		opencode_db_table_exists "$db_path" "$table_name" || continue
+		opencode_archive_table_schema_supported "$db_path" "$table_name" "$schema_mode" || return 1
+	done
+	for table_name in session_v2 $OPENCODE_ARCHIVE_V2_SESSION_TABLES; do
+		opencode_db_table_exists "$db_path" "$table_name" || continue
+		row_count=$(sqlite3 -readonly "$db_path" "SELECT COUNT(*) FROM \"${table_name}\";" 2>/dev/null || true)
+		if [[ ! "$row_count" =~ ^[0-9]+$ || "$row_count" -gt 0 ]]; then
+			_opencode_archive_schema_set_error "$table_name" "rows=${row_count:-unknown}" "0-rows-in-v1-mixed-db" "mixed-v1-v2-populated"
+			return 1
+		fi
+	done
+	return 0
+}
+
+_opencode_archive_check_unknown_tables() {
+	local db_path="$1"
+	local known_session_tables_sql="$2"
+	local unknown_table="" unknown_columns=""
+
+	unknown_table=$(sqlite3 "$db_path" \
+		"SELECT DISTINCT m.name FROM sqlite_master m JOIN pragma_table_info(m.name) p WHERE m.type='table' AND p.name='session_id' AND m.name NOT IN (${known_session_tables_sql}) ORDER BY m.name LIMIT 1;" 2>/dev/null) || return 1
+	if [[ -n "$unknown_table" ]]; then
+		unknown_columns=$(opencode_db_table_columns "$db_path" "$unknown_table" 2>/dev/null || printf 'unavailable')
+		_opencode_archive_schema_set_error "$unknown_table" "$unknown_columns" "no-additional-session-id-table" "unknown-session-table"
+		return 1
+	fi
+
+	unknown_table=$(sqlite3 "$db_path" \
+		"SELECT DISTINCT m.name FROM sqlite_master m JOIN pragma_table_info(m.name) p WHERE m.type='table' AND p.name='aggregate_id' AND m.name NOT IN ('event','event_sequence') ORDER BY m.name LIMIT 1;" 2>/dev/null) || return 1
+	if [[ -n "$unknown_table" ]]; then
+		unknown_columns=$(opencode_db_table_columns "$db_path" "$unknown_table" 2>/dev/null || printf 'unavailable')
+		_opencode_archive_schema_set_error "$unknown_table" "$unknown_columns" "no-additional-aggregate-id-table" "unknown-aggregate-table"
+		return 1
+	fi
+	return 0
+}
+
 # Validate only complete logical-session schemas supported by the archive
 # contract. Optional mode accepts known active-DB generations; required mode
 # enforces the current aidevops-owned archive schema.
@@ -306,11 +413,10 @@ opencode_archive_schema_supported() {
 	local table_name=""
 	local session_columns=""
 	local current_session_columns="id,project_id,parent_id,slug,directory,title,version,share_url,summary_additions,summary_deletions,summary_files,summary_diffs,revert,permission,time_created,time_updated,time_compacting,time_archived,workspace_id,path,agent,model,cost,tokens_input,tokens_output,tokens_reasoning,tokens_cache_read,tokens_cache_write,metadata"
-	local unknown_session_tables=""
-	local unknown_aggregate_tables=""
-	local unknown_columns=""
 	local inbox_generation=0
+	local schema_kind=""
 	local known_session_tables_sql="'message','part','todo','session_share','session_message','session_input','session_context_epoch','session_inbox','session_pending','instruction_entry','instruction_state'"
+	local v2_known_session_tables_sql="'session_part','blob_ref','blob_v2','blob_ref_v2','session_asset','codemode_repl_session','codemode_repl_blob_ref','job','artifact','automation'"
 
 	OPENCODE_ARCHIVE_SCHEMA_ERROR_TABLE=""
 	OPENCODE_ARCHIVE_SCHEMA_ERROR_ACTUAL=""
@@ -321,7 +427,13 @@ opencode_archive_schema_supported() {
 		return 1
 	fi
 
-	if opencode_db_is_v2_schema "$db_path"; then
+	schema_kind=$(_opencode_db_session_schema_kind "$db_path")
+	if [[ "$schema_kind" == "mixed-populated" ]]; then
+		_opencode_archive_schema_set_error "session_v2" "session+session_v2" "single-authoritative-session-table" "mixed-v1-v2-populated"
+		return 1
+	fi
+
+	if [[ "$schema_kind" == "v2" ]]; then
 		for table_name in project session_v2 session_message; do
 			opencode_archive_table_schema_supported "$db_path" "$table_name" "$schema_mode" || return 1
 		done
@@ -333,7 +445,7 @@ opencode_archive_schema_supported() {
 		# artifact and automation carry nullable session_id with project_id NOT NULL
 		# and no FK to session_v2; exempt them as project-scoped tables while
 		# validating every V2 session-owned table above.
-		known_session_tables_sql="${known_session_tables_sql},'session_part','blob_ref','blob_v2','blob_ref_v2','codemode_repl_session','codemode_repl_blob_ref','job','artifact','automation'"
+		known_session_tables_sql="${known_session_tables_sql},${v2_known_session_tables_sql}"
 	else
 		for table_name in project session message part todo session_share; do
 			opencode_archive_table_schema_supported "$db_path" "$table_name" "$schema_mode" || return 1
@@ -368,22 +480,15 @@ opencode_archive_schema_supported() {
 				opencode_archive_table_schema_supported "$db_path" "$table_name" "$schema_mode" || return 1
 			fi
 		done
+
+		# Mixed V1+V2 DB where session_v2 is empty (e.g., V1 DB briefly opened by V2):
+		# verify every V2 residue table matches a known schema and holds no V2 session rows.
+		if [[ "$schema_mode" == "$OPENCODE_ARCHIVE_SCHEMA_MODE_OPTIONAL" ]] && opencode_db_table_exists "$db_path" session_v2; then
+			_opencode_archive_validate_empty_v2_residue "$db_path" "$schema_mode" || return 1
+			known_session_tables_sql="${known_session_tables_sql},${v2_known_session_tables_sql}"
+		fi
 	fi
 
-	unknown_session_tables=$(sqlite3 "$db_path" \
-		"SELECT DISTINCT m.name FROM sqlite_master m JOIN pragma_table_info(m.name) p WHERE m.type='table' AND p.name='session_id' AND m.name NOT IN (${known_session_tables_sql}) ORDER BY m.name LIMIT 1;" 2>/dev/null) || return 1
-	if [[ -n "$unknown_session_tables" ]]; then
-		unknown_columns=$(opencode_db_table_columns "$db_path" "$unknown_session_tables" 2>/dev/null || printf 'unavailable')
-		_opencode_archive_schema_set_error "$unknown_session_tables" "$unknown_columns" "no-additional-session-id-table" "unknown-session-table"
-		return 1
-	fi
-
-	unknown_aggregate_tables=$(sqlite3 "$db_path" \
-		"SELECT DISTINCT m.name FROM sqlite_master m JOIN pragma_table_info(m.name) p WHERE m.type='table' AND p.name='aggregate_id' AND m.name NOT IN ('event','event_sequence') ORDER BY m.name LIMIT 1;" 2>/dev/null) || return 1
-	if [[ -n "$unknown_aggregate_tables" ]]; then
-		unknown_columns=$(opencode_db_table_columns "$db_path" "$unknown_aggregate_tables" 2>/dev/null || printf 'unavailable')
-		_opencode_archive_schema_set_error "$unknown_aggregate_tables" "$unknown_columns" "no-additional-aggregate-id-table" "unknown-aggregate-table"
-		return 1
-	fi
+	_opencode_archive_check_unknown_tables "$db_path" "$known_session_tables_sql" || return 1
 	return 0
 }
