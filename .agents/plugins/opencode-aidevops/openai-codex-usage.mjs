@@ -33,11 +33,29 @@ function codexWindowFromHeaders(headers, prefix, now) {
   const fromAt = resetAtSec !== undefined ? toMs(resetAtSec) : 0;
   const fromAfter = !fromAt && resetAfterSec > 0 ? now + Math.round(resetAfterSec * 1000) : 0;
   const resetAt = fromAt || fromAfter;
-  if (usedPct === undefined && !resetAt) return null;
+  const minutes = codexHeaderNumber(headers, `${prefix}-window-minutes`);
   const remaining = usedPct !== undefined
     ? Math.max(0, Math.min(100, Math.round(100 - usedPct)))
     : null;
-  return { resetAt: resetAt > now ? resetAt : 0, remaining };
+  return { minutes, resetAt: resetAt > now ? resetAt : 0, remaining };
+}
+
+function classifyWindows(primary, secondary) {
+  const windows = [primary, secondary].filter(win => win.remaining !== null || win.resetAt);
+  if (primary.minutes === undefined && secondary.minutes === undefined) {
+    // Legacy slots: a reset-less secondary may just be a zero-usage placeholder.
+    return [windows.includes(primary) ? primary : null, secondary.resetAt ? secondary : null];
+  }
+
+  const timed = windows.filter(win => win.minutes > 0).sort((a, b) => a.minutes - b.minutes);
+  const shortest = timed[0];
+  const longest = timed.at(-1);
+  // Use the longest non-burst window even for plans with a nonstandard week.
+  const burst = shortest?.minutes <= 300 ? shortest : null;
+  const weekly = longest?.minutes > 300 ? longest : null;
+  const unclassified = windows.find(win => !(win.minutes > 0) && win.resetAt);
+  if (burst) return [burst, weekly ?? unclassified];
+  return [weekly ? unclassified : null, weekly];
 }
 
 function applyWindowFields(patch, win, keys) {
@@ -72,17 +90,18 @@ function codexPatchChanged(account, patch) {
 
 /**
  * Return the dual-window usage patch to persist for an OpenAI ChatGPT Codex
- * seat from `x-codex-{primary,secondary}-{used-percent,reset-after-seconds}`
- * response headers, or null when absent or unchanged recently.
- * Primary = 5h burst window; secondary = 7d weekly window.
+ * seat from `x-codex-*` response headers, or null when absent or unchanged
+ * recently. Window lengths, not slot names, identify burst and weekly usage.
  * @param {object} account - stored pool entry
  * @param {Headers|undefined|null} headers
  * @param {number} [now]
  */
 export function codexUsageUpdateFromHeaders(account, headers, now = Date.now()) {
   if (!headers || typeof headers.get !== "function") return null;
-  const fiveH = codexWindowFromHeaders(headers, "primary", now);
-  const weekly = codexWindowFromHeaders(headers, "secondary", now);
+  const [fiveH, weekly] = classifyWindows(
+    codexWindowFromHeaders(headers, "primary", now),
+    codexWindowFromHeaders(headers, "secondary", now),
+  );
   if (!fiveH && !weekly) return null;
   const patch = buildCodexPatch(fiveH, weekly, now);
   const stale = now - toMs(account?.usageObservedAt) >= USAGE_REWRITE_INTERVAL_MS;

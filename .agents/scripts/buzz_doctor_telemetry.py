@@ -13,6 +13,7 @@ import stat
 import time
 from typing import Any
 
+from buzz_doctor_v2_cold_start import scan_v2_cold_start_log
 from buzz_doctor_v2_telemetry import (
     HIGH_ERROR_MIN_CALLS,  # noqa: F401
     HIGH_ERROR_RATE_THRESHOLD,  # noqa: F401
@@ -149,6 +150,7 @@ def check_shard_telemetry(
     window_hours: int,
     worktrees: list[str] | None = None,
     member_by_worktree: dict[str, str] | None = None,
+    agents_dir: Path | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     work_dir = expand_path(
         os.environ.get("AIDEVOPS_WORK_DIR", str(home / ".aidevops" / ".agent-workspace" / "work"))
@@ -168,6 +170,15 @@ def check_shard_telemetry(
         v2_findings, v2_summary = scan_v2_shared_db(home, v2_db, window_hours, worktrees, member_by_worktree)
         findings.extend(v2_findings)
         _merge_v2_summary(stats, v2_summary)
+    cold_findings, cold_summary = scan_v2_cold_start_log(
+        home,
+        window_hours,
+        worktrees or [],
+        member_by_worktree,
+        agents_dir=agents_dir,
+    )
+    findings.extend(cold_findings)
+    stats["v2_cold_start"] = cold_summary
     return findings, stats
 
 

@@ -5,6 +5,8 @@
 import json
 from collections import Counter, defaultdict
 
+from harness_cache_turns import request_groups
+
 LARGE_INPUT = 50_000
 SEGMENTS = ("baseline", "system", "tools", "variant", "history", "shrink", "append", "unchanged")
 HEADER_STATES = ("same", "changed", "absent", "added", "removed")
@@ -26,19 +28,25 @@ def cache_groups(raw):
     evidence = json.loads(raw) if raw else {}
     segment = evidence.get("segment")
     yield "context", segment if segment in SEGMENTS else "unknown"
+    if evidence.get("monitor_changed") is True:
+        yield "monitor", "changed"
+    if segment == "history":
+        yield "history", "first_user" if evidence.get("index") == 0 and evidence.get("role") == "user" else "other"
     for field in ("affinity", "host_affinity", "account"):
         value = evidence.get(field)
         yield field, value if value in HEADER_STATES else "unknown"
     yield "timing", cache_timing(evidence.get("compacted"), evidence.get("gap_ms"))
 
 
-def cache_receipts(db, since):
+def cache_receipts(db, since, session_id=None):
     # Unary + keeps SQLite on the timestamp and subject indexes instead of
     # scanning every OpenAI request or all events in a long-lived session.
     # Look up evidence only on large inputs. Missing/expired events stay unknown.
     rows = db.execute("""
         SELECT r.session_id, r.message_id, r.model_id, coalesce(r.tokens_input, 0),
                coalesce(r.tokens_cache_read, 0), coalesce(r.tokens_cache_write, 0),
+               r.timestamp, julianday(r.timestamp), r.finish_reason, r.adapter_version,
+               r.parent_session_id, r.routing_population,
                CASE WHEN r.tokens_input >= ? AND r.session_id <> '' AND r.message_id <> '' THEN (
                    SELECT CASE WHEN json_valid(e.payload_json) THEN
                        CASE WHEN json_type(e.payload_json, '$.observation.cache_prefix') = 'object'
@@ -50,42 +58,66 @@ def cache_receipts(db, since):
                ) END
         FROM llm_requests r
         WHERE r.timestamp >= ? AND +r.provider_id = 'openai' AND r.adapter_version LIKE 'opencode-v2%'
+          AND (? IS NULL OR r.session_id = ?)
         ORDER BY r.timestamp, r.id
-    """, (LARGE_INPUT, since))
+    """, (LARGE_INPUT, since, session_id, session_id))
     seen = set()
-    for session, message, model, fresh, read, write, raw in rows:
+    for row in rows:
+        session, message = row[:2]
         if session and message:
             if (session, message) in seen:
                 continue
             seen.add((session, message))
-        yield model or "unknown", fresh, read, write, raw
+        yield row
 
 
-def model_report(total, groups):
-    prompt = total["cache_read"] + total["uncached_input"] + total["cache_write"]
+def hit_rate(counts):
+    prompt = counts["cache_read"] + counts["uncached_input"] + counts["cache_write"]
+    return round(100 * counts["cache_read"] / prompt, 2) if prompt else None
+
+
+def model_report(total, groups, all_groups):
+    by = defaultdict(dict)
+    for (field, value), counts in all_groups.items():
+        by[field][value] = {**counts, "hit_pct": hit_rate(counts)}
     breakdown: defaultdict[str, dict[str, Counter[str]]] = defaultdict(dict)
     for (field, value), counts in sorted(groups.items(), key=lambda item: -item[1]["uncached_input"]):
         if field != "read_tokens" or len(breakdown[field]) < 5:
             breakdown[field][value] = counts
     return {
-        **total, "hit_pct": round(100 * total["cache_read"] / prompt, 2) if prompt else None,
+        **total, "hit_pct": hit_rate(total), "by": by,
         "large_requests": total["large_requests"], "large_uncached_input": total["large_uncached_input"],
         "large_by": breakdown,
     }
 
 
-def openai_cache(db, since):
+def openai_cache(db, since, session_id=None):
+    compactions = defaultdict(list)
+    for session, stamp in db.execute("""
+        SELECT session_id, occurred_at FROM runtime_events WHERE occurred_at >= ?
+          AND event_type = 'session.compaction.ended' AND (? IS NULL OR session_id = ?)
+        ORDER BY occurred_at
+    """, (since, session_id, session_id)):
+        compactions[session].append(stamp)
+    previous = {}
     totals: defaultdict[str, Counter[str]] = defaultdict(Counter)
     groups: defaultdict[str, defaultdict[tuple[str, str], Counter[str]]] = defaultdict(lambda: defaultdict(Counter))
-    for model, fresh, read, write, raw in cache_receipts(db, since):
+    all_groups = defaultdict(lambda: defaultdict(Counter))
+    for row in cache_receipts(db, since, session_id):
+        session, _, model, fresh, read, write, *_, raw = row
+        model = model or "unknown"
         total = totals[model]
-        total.update(requests=1, cache_read=read, uncached_input=fresh, cache_write=write, any_hit=int(read > 0))
+        counts = dict(requests=1, cache_read=read, uncached_input=fresh, cache_write=write, any_hit=int(read > 0))
+        total.update(counts)
+        boundaries = request_groups(row, previous, compactions.get(session, ()), total)
+        for boundary in boundaries.items():
+            all_groups[model][boundary].update(counts)
         if fresh < LARGE_INPUT:
             continue
         total.update(large_requests=1, large_uncached_input=fresh)
-        for field, value in cache_groups(raw):
+        for field, value in (*boundaries.items(), *cache_groups(raw)):
             groups[model][(field, value)].update(requests=1, uncached_input=fresh)
         groups[model][("read_tokens", str(read))].update(requests=1, uncached_input=fresh)
 
-    models = {model: model_report(total, groups[model]) for model, total in totals.items()}
-    return {"large_input_min": LARGE_INPUT, "models": models}
+    models = {model: model_report(total, groups[model], all_groups[model]) for model, total in totals.items()}
+    return {"large_input_min": LARGE_INPUT, "session_filtered": session_id is not None, "models": models}

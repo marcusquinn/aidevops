@@ -120,9 +120,13 @@ Usage: aidevops opencode-desktop [launch options]
        aidevops opencode-desktop install-shortcut [options]
        aidevops opencode-desktop status [options]
        aidevops opencode-desktop native-enable | native-disable
+       aidevops opencode-desktop native-updates-on | native-updates-off
+       aidevops opencode-desktop companion --help
 
 Setup connects the normal macOS OpenCode.app to matching managed V2 via
 its zsh login probe. native-disable removes this and persists across updates.
+native-updates-on applies signed matching updates already staged by Desktop
+while the app is closed, now and during future setup and runtime updates.
 Use this launcher instead on other shells or when versions differ.
 Quit an already running Desktop first. V1 and explicit data overrides keep
 their separate stores. Set AIDEVOPS_OPENCODE_DESKTOP_AUTO_CONNECT=0 to opt out.
@@ -1404,7 +1408,7 @@ cmd_desktop_status() {
     if desktop_binary=$(detect_desktop_binary "${source_binary}"); then
         print_success "OpenCode Desktop source app found"
         if desktop_uses_v2_service "$desktop_binary"; then
-            print_info "Desktop 2: automatic local sign-in via opencode2 (fallback: OpenCode AIDevOps)"
+            print_info "Desktop 2: managed launcher available via aidevops opencode-desktop"
             if [[ "$desktop_binary" == /Applications/OpenCode.app/Contents/MacOS/OpenCode ]]; then
                 python3 "${SCRIPT_DIR}/opencode_desktop_native.py" status || print_info "Use the fallback launcher"
             fi
@@ -1586,7 +1590,11 @@ cmd_desktop() {
         shift || true
         cmd_desktop_install_shortcut "$@"
         ;;
-    native-enable | native-disable)
+    companion)
+        shift
+        python3 -B "${SCRIPT_DIR}/opencode_desktop_companion.py" "$@"
+        ;;
+    native-enable | native-disable | native-updates-on | native-updates-off)
         [[ $# -eq 1 ]] || { desktop_usage; return 1; }
         python3 "${SCRIPT_DIR}/opencode_desktop_native.py" "${subcommand#native-}"
         ;;
@@ -2423,6 +2431,10 @@ run_remote_interactive_session() {
 		export AIDEVOPS_TEAM_INTERFACE_OVERLAY="${canonical_overlay}"
 		export OPENCODE_DISABLE_AUTOUPDATE=1
 		export OPENCODE_DISABLE_SHARE=1
+		# GH#43457: Buzz V2 ACP runs against an immutable bundle and recycles
+		# via team-interface-acp-cwd-proxy.mjs on bundle updates; live module
+		# file watchers add ~360-380 synchronous registrations on cold start.
+		export OPENCODE_DISABLE_FILEWATCHER=1
 		# OpenCode V2 `acp` rejects V1's `--cwd` flag; cwd is bound via process
 		# cwd and team-interface-acp-cwd-proxy.mjs JSON-RPC session params.
 		exec node "${SCRIPT_DIR}/team-interface-acp-cwd-proxy.mjs" --cwd "${canonical_dir}" \
@@ -2476,12 +2488,12 @@ print_remote_interactive_dry_run() {
 	[[ -z "${model_pin}" ]] || printf 'model-pin: %s (verified route; applied by the ACP route guard)\n' "${model_pin}"
 	if [[ "${acp_profile}" == "v2" ]]; then
 		if [[ -n "${runtime_anchor}" ]]; then
-			printf 'cd %q && XDG_CONFIG_HOME=%q AIDEVOPS_REMOTE_RUNTIME_ANCHOR=%q AIDEVOPS_SESSION_ORIGIN=interactive AIDEVOPS_REMOTE_INTERFACE=1 AIDEVOPS_REMOTE_PROJECT_ROOT=%q AIDEVOPS_REMOTE_REPLY_CHANNEL=%q AIDEVOPS_TEAM_INTERFACE_OVERLAY=%q OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_SHARE=1 %q acp\n' \
+			printf 'cd %q && XDG_CONFIG_HOME=%q AIDEVOPS_REMOTE_RUNTIME_ANCHOR=%q AIDEVOPS_SESSION_ORIGIN=interactive AIDEVOPS_REMOTE_INTERFACE=1 AIDEVOPS_REMOTE_PROJECT_ROOT=%q AIDEVOPS_REMOTE_REPLY_CHANNEL=%q AIDEVOPS_TEAM_INTERFACE_OVERLAY=%q OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_SHARE=1 OPENCODE_DISABLE_FILEWATCHER=1 %q acp\n' \
 				"${canonical_dir}" "<pinned-runtime-config>" "<pinned-runtime-anchor>" \
 				"${canonical_dir}" "${reply_channel}" "${redacted_overlay}" "${opencode_binary}"
 			return 0
 		fi
-		printf 'cd %q && AIDEVOPS_SESSION_ORIGIN=interactive AIDEVOPS_REMOTE_INTERFACE=1 AIDEVOPS_REMOTE_PROJECT_ROOT=%q AIDEVOPS_REMOTE_REPLY_CHANNEL=%q AIDEVOPS_TEAM_INTERFACE_OVERLAY=%q OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_SHARE=1 %q acp\n' \
+		printf 'cd %q && AIDEVOPS_SESSION_ORIGIN=interactive AIDEVOPS_REMOTE_INTERFACE=1 AIDEVOPS_REMOTE_PROJECT_ROOT=%q AIDEVOPS_REMOTE_REPLY_CHANNEL=%q AIDEVOPS_TEAM_INTERFACE_OVERLAY=%q OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_SHARE=1 OPENCODE_DISABLE_FILEWATCHER=1 %q acp\n' \
 			"${canonical_dir}" "${canonical_dir}" "${reply_channel}" \
 			"${redacted_overlay}" "${opencode_binary}"
 		return 0
@@ -2609,6 +2621,11 @@ main() {
     if [[ "${session_route}" == "desktop" || "${session_route}" == "rune" ]]; then
         case "${2:-launch}" in
         status | install | install-app | install-shortcut | help | --help | -h) session_route="" ;;
+        native-enable | native-disable | native-updates-on | native-updates-off)
+            if [[ "${session_route}" == "desktop" ]]; then
+                session_route=""
+            fi
+            ;;
         esac
     fi
     case "${session_route}" in

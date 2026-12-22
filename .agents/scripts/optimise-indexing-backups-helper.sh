@@ -556,7 +556,7 @@ _fseventsd_action_line() {
         runaway:*)
             swap="$(LC_ALL=C sysctl -n vm.swapusage 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i == "used" && $(i+1) == "=") {print $(i+2); exit}}' || true)"
             [[ "$swap" =~ ^[0-9]+([.][0-9]+)?[MGTP]$ ]] || swap="$FSEVENTSD_UNKNOWN"
-            printf 'fseventsd is using %s GiB RSS (swap used: %s); compare macos health footprints and macos churn before changing backup coverage.\n' "${health#runaway:}" "$swap"
+            printf 'fseventsd is using %s GiB RSS (swap used: %s); compare macos health footprints and macos churn before changing backup coverage. One-shot OpenCode runs without OPENCODE_DISABLE_FILEWATCHER=1 add watcher pressure; restarting the Mac clears runaway fseventsd memory.\n' "${health#runaway:}" "$swap"
             ;;
     esac
     return 0

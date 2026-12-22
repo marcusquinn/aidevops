@@ -64,6 +64,7 @@ import { createReasoningOutputBudget } from "./reasoning-output-budget.mjs";
 import { adaptToolDefinition } from "./tool-definition.mjs";
 import { createTools, tool } from "./tools.mjs";
 import { createSchemaGatedTools } from "./tool-schema.mjs";
+import { desktopProfileTool } from "./desktop-profile.mjs";
 import { createTtsrHooks, isPluginGreetingEnabled } from "./ttsr.mjs";
 import { createRootSessionGreetingGate, useV2VersionMetadata } from "./root-session-greeting-gate.mjs";
 import { isAcpServer, isHeadless } from "./proxy-lifecycle.mjs";
@@ -337,42 +338,48 @@ export async function setupAidevopsV2(ctx) {
   const worktree = String(ctx.location?.project?.directory || directory);
   const registrations = [];
 
-  installPluginConsoleRouter({
-    logPath: join(LOGS_DIR, "opencode-plugin.log"),
-    debug: process.env.AIDEVOPS_PLUGIN_DEBUG === "1",
-  });
-  recordPluginHealthStage("imported", { runtime: "v2" });
-  const releaseBundleLease = retainPluginBundleHandle(MODULE_AGENTS_DIR);
-  const runtimeVersion = hostRuntimeVersion(ctx);
-  const releaseObservability = observabilityRelease(initObservability({
-    aidevopsVersion: currentAidevopsVersion(),
-    runtimeVersion,
-    adapterId: "opencode-v2",
-  }));
-
-  // GH#34125 #aidevops:trust-boundary: bind before any hook registers.
-  const localOnlyPolicy = initLocalOnlyPolicy(process.env);
-  const assertRoute = bindV2RoutePolicy(process.env, isHeadless());
-  const logLocalOnly = (line) => console.error(line);
-  // GH#38424: content-free binding state, so operators can confirm this process is bound.
-  logLocalOnly(formatLocalOnlyBinding(localOnlyPolicy));
+  // GH#43457: enforce remote-interactive directory/overlay boundaries before
+  // console routing, health probes, bundle leases, observability sqlite3, or
+  // MCP setup so mismatched locations fail fast without leaking handles.
   const conversation = loadTeamInterfaceConversation(process.env, AGENTS_DIR, {
     pluginEntryPath: PLUGIN_ENTRY_PATH,
     repositoryDir: directory,
   });
   const sessionMcpNames = replyChannelSessionMcps(conversation);
-  const mcpRuntime = createV2McpRuntime(ctx, WORKSPACE_DIR, {
-    repositoryDir: directory,
-    onUserMcpsChanged: () => ctx.agent.reload?.(),
-    // GH#42799: the Buzz reply-channel server is session-owned, never on demand.
-    sessionMcpNames,
-  });
+  let releaseBundleLease;
+  let releaseObservability;
+  let mcpRuntime;
   let boundedOperationManager;
   let stopEvents;
   let dbActivityHeartbeat;
   let sessionBus;
   let providerAuth;
   try {
+    installPluginConsoleRouter({
+      logPath: join(LOGS_DIR, "opencode-plugin.log"),
+      debug: process.env.AIDEVOPS_PLUGIN_DEBUG === "1",
+    });
+    recordPluginHealthStage("imported", { runtime: "v2" });
+    releaseBundleLease = retainPluginBundleHandle(MODULE_AGENTS_DIR);
+    const runtimeVersion = hostRuntimeVersion(ctx);
+    releaseObservability = observabilityRelease(initObservability({
+      aidevopsVersion: currentAidevopsVersion(),
+      runtimeVersion,
+      adapterId: "opencode-v2",
+    }));
+
+    // GH#34125 #aidevops:trust-boundary: bind before any hook registers.
+    const localOnlyPolicy = initLocalOnlyPolicy(process.env);
+    const assertRoute = bindV2RoutePolicy(process.env, isHeadless());
+    const logLocalOnly = (line) => console.error(line);
+    // GH#38424: content-free binding state, so operators can confirm this process is bound.
+    logLocalOnly(formatLocalOnlyBinding(localOnlyPolicy));
+    mcpRuntime = createV2McpRuntime(ctx, WORKSPACE_DIR, {
+      repositoryDir: directory,
+      onUserMcpsChanged: () => ctx.agent.reload?.(),
+      // GH#42799: the Buzz reply-channel server is session-owned, never on demand.
+      sessionMcpNames,
+    });
     await mcpRuntime.initialize();
     await mcpRuntime.client.status();
     const client = createCompatibilityClient(ctx, mcpRuntime.client, { isHeadless });
@@ -412,6 +419,9 @@ export async function setupAidevopsV2(ctx) {
       // the shared factory without depending on the concurrent V1 migration.
       tools.aidevops_mcp = createV2McpActivationTool(tool, mcpRuntime, directory);
       tools.aidevops_objective_receipt = createObjectiveReceiptTool(tool, recordObjectiveDecision);
+      if (process.env.AIDEVOPS_SESSION_ORIGIN !== "triage") {
+        tools.aidevops_desktop_profile = desktopProfileTool(tool);
+      }
       sessionBus.addTool(tools, tool);
       return tools;
     });
@@ -635,7 +645,7 @@ export async function setupAidevopsV2(ctx) {
       replaceSystemParts(event, legacy.system);
       event.messages = legacy.messages;
     };
-    const cacheMonitor = createOpenAICacheMonitor();
+    const cacheMonitor = createOpenAICacheMonitor(directory);
     await register(registrations, ctx.session.hook("context", async (event) => {
       await transformContext(event, { includeSteering: true });
       applyV2ReasoningOutputBudget(event, reasoningOutputBudget, catalogSnapshot);

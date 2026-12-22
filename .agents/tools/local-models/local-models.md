@@ -25,7 +25,7 @@ tools:
 - **Runtime**: llama.cpp (MIT, fastest, no daemon, localhost only)
 - **Models**: Any GGUF from HuggingFace (Qwen, Llama, DeepSeek, Mistral, Gemma, Phi)
 - **API**: OpenAI-compatible at `http://localhost:8080/v1`
-- **Helper**: `local-model-helper.sh [setup|start|stop|status|models|download|search|recommend|cleanup|usage|inventory|nudge|benchmark]`
+- **Helper**: `local-model-helper.sh [setup|start|stop|status|models|download|verify|search|recommend|cleanup|usage|inventory|nudge|benchmark]`
 
 **Use local when**: privacy/compliance, offline, bulk processing, simple tasks. **Avoid for**: complex reasoning, >32K context, frontier-model tasks. See `tools/context/model-routing.md`.
 
@@ -257,6 +257,14 @@ local-model-helper.sh benchmark --model <file>        # tok/s, time-to-first-tok
 ## Security
 
 Binds to `127.0.0.1` only. No daemon, no telemetry, no external connections during inference. No API keys required.
+
+### Download integrity and static artifact verification
+
+`local-model-helper.sh download` (and `pull`) pins and verifies every model before registering it in SQLite `model_inventory` (recording `revision` and `sha256`):
+
+1. **Immutable revision pinning**: resolves the Hugging Face commit SHA before downloading and passes `--revision <sha>` to `hf download` (or uses an explicit `--revision <sha>`).
+2. **Streaming SHA-256 verification**: compares the downloaded file against the Hugging Face LFS SHA-256 (or `--expected-sha256 <hex>`). A hash mismatch is never bypassable and removes the unverified file.
+3. **Read-only static header check** (`model-artifact-check.py`, also runnable directly via `local-model-helper.sh verify <file> [--json]`): inspects GGUF metadata headers (including `tokenizer.chat_template` for Jinja2/SSTI gadgets), safetensors JSON headers, pickle/PyTorch magic bytes, and repository `config.json` `auto_map` / `.py` siblings with strict byte caps and zero untrusted code execution. Missing coverage fails closed with `insufficient` (override intentionally with `--allow-unverified`; override high-severity static findings only after manual inspection with `--allow-unsafe`).
 
 ## See Also
 

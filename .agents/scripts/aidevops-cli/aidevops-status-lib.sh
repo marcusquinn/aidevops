@@ -117,11 +117,16 @@ _status_opencode_v2_upgrade_deferral() {
 		upgrade_lib="${AGENTS_DIR:-${HOME:-}/.aidevops/agents}/scripts/opencode-v2-runtime-upgrade-lib.sh"
 	fi
 	[[ -f "$upgrade_lib" ]] || return 0
-	local pending_msg=""
+	local pending_msg="" bundle_msg=""
 	# shellcheck disable=SC1090
 	pending_msg=$(source "$upgrade_lib" 2>/dev/null && opencode_v2_upgrade_deferral_summary 2>/dev/null || true)
 	if [[ -n "$pending_msg" ]]; then
 		print_warning "$pending_msg"
+	fi
+	# shellcheck disable=SC1090
+	bundle_msg=$(source "$upgrade_lib" 2>/dev/null && opencode_v2_bundle_deferral_summary 2>/dev/null || true)
+	if [[ -n "$bundle_msg" ]]; then
+		print_warning "$bundle_msg"
 	fi
 	return 0
 }
@@ -169,21 +174,90 @@ _status_runtime_config_parity() {
 	return 0
 }
 
+_status_credentials_file_has_allowlist() {
+	local file="$1"
+	[[ -f "$file" ]] || return 1
+	grep -Eq '^[[:space:]]*(export[[:space:]]+)?AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST=' "$file" 2>/dev/null
+	return $?
+}
+
+_status_resolve_tenant_credentials_file() {
+	local credentials_file="$1"
+	local config_dir="${credentials_file%/*}"
+	local tenant_re='^[A-Za-z0-9][A-Za-z0-9_-]*$'
+	local assign_re='^[[:space:]]*(export[[:space:]]+)?AIDEVOPS_ACTIVE_TENANT=([^#]*)$'
+	local source_re='^[[:space:]]*(source|\.)[[:space:]]+"?([^"[:space:];&|<>$`]+/credentials\.sh)"?[[:space:]]*$'
+	local line="" tenant="" raw="" sourced_path="" has_tenant_marker=false
+
+	[[ -f "$credentials_file" ]] || return 1
+	while IFS= read -r line || [[ -n "$line" ]]; do
+		if [[ "$line" =~ $assign_re ]]; then
+			has_tenant_marker=true
+			raw="${BASH_REMATCH[2]}"
+			raw="${raw#"${raw%%[![:space:]]*}"}"
+			raw="${raw%"${raw##*[![:space:]]}"}"
+			raw="${raw#\"}"
+			raw="${raw%\"}"
+			raw="${raw#\'}"
+			raw="${raw%\'}"
+			if [[ "$raw" =~ $tenant_re ]]; then
+				tenant="$raw"
+			fi
+		elif [[ -z "$sourced_path" && "$line" =~ $source_re ]]; then
+			sourced_path="${BASH_REMATCH[2]}"
+		fi
+	done <"$credentials_file"
+
+	if [[ "$has_tenant_marker" == "true" ]]; then
+		if [[ -z "$tenant" && -f "${config_dir}/active-tenant" ]]; then
+			raw=$(tr -d '[:space:]' <"${config_dir}/active-tenant" 2>/dev/null || true)
+			if [[ "$raw" =~ $tenant_re ]]; then
+				tenant="$raw"
+			fi
+		fi
+		[[ -n "$tenant" ]] || tenant="default"
+		local tenant_file="${config_dir}/tenants/${tenant}/credentials.sh"
+		if [[ -f "$tenant_file" ]]; then
+			printf '%s\t%s\n' "$tenant" "$tenant_file"
+			return 0
+		fi
+	fi
+
+	if [[ -n "$sourced_path" && "$sourced_path" != "$credentials_file" && -f "$sourced_path" ]]; then
+		printf '\t%s\n' "$sourced_path"
+		return 0
+	fi
+	return 1
+}
+
 _status_headless_runtime_config() {
 	print_header "Headless Runtime Configuration"
 	local allowlist_set=false
 	local credentials_file="${AIDEVOPS_CREDENTIALS_FILE:-${CONFIG_DIR:-$HOME/.config/aidevops}/credentials.sh}"
 	local credentials_has_allowlist=false
+	local active_tenant=""
+	local tenant_info=""
+	local tenant_credentials_file=""
 
 	if [[ -n "${AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST:-}" ]]; then
 		allowlist_set=true
 	fi
-	if [[ -f "$credentials_file" ]] && grep -Eq '^[[:space:]]*(export[[:space:]]+)?AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST=' "$credentials_file" 2>/dev/null; then
+	if _status_credentials_file_has_allowlist "$credentials_file"; then
 		credentials_has_allowlist=true
+	elif tenant_info=$(_status_resolve_tenant_credentials_file "$credentials_file"); then
+		active_tenant="${tenant_info%%$'\t'*}"
+		tenant_credentials_file="${tenant_info#*$'\t'}"
+		if _status_credentials_file_has_allowlist "$tenant_credentials_file"; then
+			credentials_has_allowlist=true
+		fi
 	fi
 
 	if [[ "$credentials_has_allowlist" == "true" ]]; then
-		print_success "Headless provider allowlist is configured in credentials.sh"
+		if [[ -n "$active_tenant" ]]; then
+			print_success "Headless provider allowlist is configured in credentials.sh (tenant: ${active_tenant})"
+		else
+			print_success "Headless provider allowlist is configured in credentials.sh"
+		fi
 	elif [[ "$allowlist_set" == "true" ]]; then
 		print_warning "Headless provider allowlist is only set in this shell; pulse/systemd/cron may not see shell rc files"
 		print_info "Add the export to ~/.config/aidevops/credentials.sh for daemon-visible headless routing"

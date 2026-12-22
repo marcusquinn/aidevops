@@ -9,6 +9,25 @@ import { comparePrefix, fingerprint, headerDigest } from "./openai-cache-prefix.
 const MAX_SESSIONS = 64;
 const enabled = () => process.env.AIDEVOPS_CACHE_STABILITY_LOG !== "0";
 
+// Preserve only monitor identity, never request fingerprints, across V2
+// in-process reloads. A changed monitor is evidence of a new instance, not
+// proof that a deployment or an eviction caused a particular cache miss.
+function monitorHandoff(directory) {
+  if (!directory) return;
+  const slot = Symbol.for("aidevops.openai.monitorEpoch.v1");
+  if (!(globalThis[slot] instanceof Map)) globalThis[slot] = new Map();
+  const epochs = globalThis[slot];
+  const epoch = Symbol();
+  return (id, deleted = false) => {
+    const key = JSON.stringify([directory, id]);
+    const previous = epochs.get(key);
+    epochs.delete(key);
+    if (!deleted) epochs.set(key, epoch);
+    if (epochs.size > 512) epochs.delete(epochs.keys().next().value);
+    return previous && previous !== epoch;
+  };
+}
+
 function compareHeader(before, after) {
   if (before === undefined || after === undefined) return "unknown";
   if (!before && !after) return "absent";
@@ -31,6 +50,11 @@ function describe(state, current, completed) {
 
 class OpenAICacheMonitor {
   #sessions = new Map();
+  #handoff;
+
+  constructor(directory) {
+    this.#handoff = monitorHandoff(directory);
+  }
 
   capture(event) {
     const id = event?.sessionID;
@@ -67,6 +91,7 @@ class OpenAICacheMonitor {
   };
 
   lifecycle({ type, data, created }) {
+    if (type === "session.deleted" && data?.sessionID) this.#handoff?.(data.sessionID, true);
     const state = this.#sessions.get(data?.sessionID);
     if (!state) return;
     if (type === "session.deleted") this.#sessions.delete(data.sessionID);
@@ -88,12 +113,13 @@ class OpenAICacheMonitor {
       return;
     }
     const observation = describe(state, current, info.time.completed);
+    if (this.#handoff?.(info.sessionID)) observation.monitor_changed = true;
     state.previous = { ...current, completed: info.time.completed };
     return observation;
   }
 }
 
 /** One instance per location. Never expose a hash, header, ID or content in the result. */
-export function createOpenAICacheMonitor() {
-  return new OpenAICacheMonitor();
+export function createOpenAICacheMonitor(directory) {
+  return new OpenAICacheMonitor(directory);
 }

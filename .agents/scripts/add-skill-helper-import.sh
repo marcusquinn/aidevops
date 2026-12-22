@@ -44,12 +44,68 @@ source "${SCRIPT_DIR}/add-skill-helper-curated.sh"
 # Security Scanning
 # =============================================================================
 
-# Scan a skill directory for security threats using Cisco Skill Scanner
+# Run stdlib static pre-install vetting (GH#43404) alongside Cisco Skill Scanner.
+# Runs even when skill-scanner is not installed so install-time hooks and
+# download-and-execute scripts are always caught before import.
+# Returns: 0 = clean/warn/override, 1 = blocked
+_scan_skill_preinstall() {
+	local scan_path="$1"
+	local skill_name="$2"
+	local skip_security="${3:-false}"
+	local checker="${SCRIPT_DIR}/preinstall-check.py"
+
+	if [[ ! -f "$checker" ]] || ! command -v python3 &>/dev/null; then
+		log_warning "Pre-install static checker unavailable for '$skill_name' (insufficient coverage)"
+		return 0
+	fi
+
+	local report="" rc=0
+	report=$(python3 "$checker" --json "$scan_path" 2>/dev/null) || rc=$?
+	if [[ -z "$report" ]]; then
+		log_warning "Pre-install static checker returned empty output for '$skill_name' (rc=$rc)"
+		return 0
+	fi
+
+	local decision="" high_count=0 medium_count=0 skipped_count=0
+	local insufficient_state="insufficient"
+	decision=$(printf '%s' "$report" | jq -r --arg fallback "$insufficient_state" '.decision // $fallback' 2>/dev/null || printf '%s' "$insufficient_state")
+	high_count=$(printf '%s' "$report" | jq -r '[.findings[]? | select(.severity == "high")] | length' 2>/dev/null || echo "0")
+	medium_count=$(printf '%s' "$report" | jq -r '[.findings[]? | select(.severity == "medium")] | length' 2>/dev/null || echo "0")
+	skipped_count=$(printf '%s' "$report" | jq -r '.skipped | length' 2>/dev/null || echo "0")
+
+	if [[ "$decision" == "block" || "$rc" -eq 2 ]]; then
+		echo ""
+		echo -e "${YELLOW}Pre-install static check flagged $high_count HIGH finding(s) in '$skill_name':${NC}"
+		printf '%s' "$report" | jq -r '.findings[]? | "  [\(.severity | ascii_upcase)] \(.id)\(if .file then " (\(.file))" else "" end): \(.message)"' 2>/dev/null || true
+		echo ""
+		_scan_skill_handle_critical "$skill_name" "0" "$high_count" "$medium_count" "HIGH" "$skip_security"
+		return $?
+	fi
+
+	if [[ "$decision" == "$insufficient_state" || "$rc" -eq 3 ]]; then
+		log_warning "Pre-install static check returned insufficient coverage ($skipped_count skipped) for '$skill_name' — review before trusting"
+		return 0
+	fi
+
+	if [[ "$decision" == "warn" ]]; then
+		log_warning "Pre-install static check found $medium_count warning(s) in '$skill_name' — review recommended"
+		printf '%s' "$report" | jq -r '.findings[]? | "  [\(.severity | ascii_upcase)] \(.id)\(if .file then " (\(.file))" else "" end): \(.message)"' 2>/dev/null || true
+	else
+		log_info "Pre-install static check: CLEAN"
+	fi
+	return 0
+}
+
+# Scan a skill directory for security threats using preinstall-check.py and Cisco Skill Scanner
 # Returns: 0 = safe or scanner not available, 1 = blocked (CRITICAL/HIGH found)
 scan_skill_security() {
 	local scan_path="$1"
 	local skill_name="$2"
 	local skip_security="${3:-false}"
+
+	if ! _scan_skill_preinstall "$scan_path" "$skill_name" "$skip_security"; then
+		return 1
+	fi
 
 	# Determine scanner command
 	local scanner_cmd=""

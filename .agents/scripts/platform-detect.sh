@@ -25,6 +25,7 @@
 #   aidevops_use_systemd      — returns 0 when the effective backend is systemd
 #   aidevops_host_fact_resolve_shellcheck — prints the real compiled shellcheck path (read-only)
 #   aidevops_host_fact_resolve_node       — prints a usable host/project node path (read-only)
+#   aidevops_host_fact_resolve_native     — prints the first PATH candidate for <cmd> that is not an aidevops shim
 #   aidevops_host_fact_is_nix_managed     — returns 0 when <cmd> resolves into /nix/store/
 #   aidevops_host_fact_list               — prints the owned host-fact identifiers
 #
@@ -520,18 +521,39 @@ aidevops_host_fact_resolve_node() {
 	return 1
 }
 
+# Print the first canonical PATH candidate for <cmd> that is not an aidevops
+# PATH shim. A shim is any executable whose canonical directory also holds
+# platform-detect.sh (deployed runtime bundles and older hot-deploy generations).
+# Read-only; returns 1 when no native candidate exists.
+aidevops_host_fact_resolve_native() {
+	local cmd="$1"
+	local path_dir="" candidate="" real="" real_dir=""
+	[[ -n "$cmd" ]] || return 1
+	local IFS=:
+	for path_dir in $PATH; do
+		[[ -n "$path_dir" ]] || path_dir="."
+		candidate="${path_dir}/${cmd}"
+		[[ -f "$candidate" && -x "$candidate" ]] || continue
+		real=$(_aidevops_host_fact_canonical_path "$candidate") || continue
+		[[ "$real" == /* ]] || continue
+		real_dir="${real%/*}"
+		[[ -f "${real_dir}/platform-detect.sh" ]] && continue
+		printf '%s\n' "$real"
+		return 0
+	done
+	return 1
+}
+
 # Return 0 when <cmd> resolves into /nix/store/ (including through the aidevops
 # ShellCheck shim, GH#41249 / GH#41327). Read-only host fact.
 aidevops_host_fact_is_nix_managed() {
 	local cmd="$1"
-	local binary="" resolved=""
+	local resolved=""
 	[[ -n "$cmd" ]] || return 1
 	if [[ "$cmd" == "shellcheck" ]]; then
 		resolved=$(aidevops_host_fact_resolve_shellcheck 2>/dev/null) || return 1
 	else
-		binary=$(command -v "$cmd" 2>/dev/null) || return 1
-		[[ "$binary" == /* ]] || return 1
-		resolved=$(_aidevops_host_fact_canonical_path "$binary") || return 1
+		resolved=$(aidevops_host_fact_resolve_native "$cmd") || return 1
 	fi
 	[[ "$resolved" == /nix/store/* ]]
 	return $?

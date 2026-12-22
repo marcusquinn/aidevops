@@ -7,12 +7,11 @@ import argparse
 import json
 import os
 from pathlib import Path
-import re
-import subprocess
 import sys
 from typing import Any
 
 from capability_browser_probe import playwright_live_evidence
+from capability_github_probe import github_live_evidence, validate_issue_scope
 from capability_readiness_probes import AssessmentContext, assess
 from capability_registry_validation import validate
 from capability_render_probe import render_live_evidence, validate_scope as validate_render_scope
@@ -20,7 +19,6 @@ from capability_render_probe import render_live_evidence, validate_scope as vali
 SCRIPT_DIR = Path(__file__).resolve().parent
 AGENTS_DIR = SCRIPT_DIR.parent
 DEFAULT_REGISTRY = AGENTS_DIR / "configs" / "capability-registry.json"
-GITHUB_TARGET_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 
 def load_json(path: Path) -> dict[str, Any]:
@@ -31,34 +29,6 @@ def load_json(path: Path) -> dict[str, Any]:
 def capability_for(registry: dict[str, Any], requested: str) -> dict[str, Any] | None:
     key = requested.casefold()
     return next((item for item in registry["capabilities"] if key in {name.casefold() for name in [item["name"], *item.get("aliases", [])]}), None)
-
-
-def github_live_evidence(target: str, operation: str) -> tuple[dict[str, str], dict[str, str]]:
-    if not GITHUB_TARGET_PATTERN.fullmatch(target):
-        raise ValueError("GitHub target must be OWNER/REPO")
-    try:
-        result = subprocess.run(  # nosec B603
-            ["gh", "api", f"repos/{target}"],
-            capture_output=True,
-            check=False,
-            text=True,
-            timeout=15,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return {"reachable": "false", "authorized": "unknown"}, {"target": target, "operation": operation}
-    if result.returncode != 0:
-        return {"reachable": "false", "authorized": "unknown"}, {"target": target, "operation": operation}
-    try:
-        payload = json.loads(result.stdout)
-    except json.JSONDecodeError:
-        return {"reachable": "false", "authorized": "unknown"}, {"target": target, "operation": operation}
-    permissions = payload.get("permissions") or {}
-    allowed = operation == "read"
-    if operation == "write":
-        allowed = bool(permissions.get("push") or permissions.get("maintain") or permissions.get("admin"))
-    elif operation == "admin":
-        allowed = bool(permissions.get("admin"))
-    return {"reachable": "true", "authorized": "true" if allowed else "false"}, {"target": target, "operation": operation}
 
 
 def generate(registry: dict[str, Any], output: Path) -> None:
@@ -81,7 +51,7 @@ def parse_args() -> argparse.Namespace:
         child.add_argument("capability", nargs="?" if command == "query" else None)
         child.add_argument("--runtime", choices=["opencode", "claude-code"])
         child.add_argument("--target")
-        child.add_argument("--operation", choices=["read", "write", "admin"], default="read")
+        child.add_argument("--operation", choices=["read", "issue-create", "write", "admin"], default="read")
         child.add_argument("--transport", choices=["mcp", "playwright"])
         child.add_argument("--workdir", type=Path)
     sub.add_parser("check")
@@ -131,19 +101,17 @@ def query_or_route(registry: dict[str, Any], args: argparse.Namespace) -> int:
         print(json.dumps({"error": "unknown_capability", "requested": args.capability}))
         return 2
     runtime = args.runtime or os.environ.get("AIDEVOPS_RUNTIME", "unknown").casefold()
-    if selected and selected["name"] == "render-service-readiness":
-        try:
-            validate_render_scope(args.target, args.operation, runtime, args.fixture is not None)
-        except ValueError as error:
-            print(json.dumps({"error": str(error)}))
-            return 2
-    fixture = load_json(args.fixture) if args.fixture else None
     try:
+        if args.operation == "issue-create":
+            validate_issue_scope(selected and selected["name"], args.target, args.fixture is not None)
+        if selected and selected["name"] == "render-service-readiness":
+            validate_render_scope(args.target, args.operation, runtime, args.fixture is not None)
         if args.transport:
             selected = browser_transport_capability(selected, args)
     except ValueError as error:
         print(json.dumps({"error": str(error)}))
         return 2
+    fixture = load_json(args.fixture) if args.fixture else None
     try:
         live_evidence, evidence_scope = probe_selected_capability(selected, args, runtime)
     except ValueError as error:

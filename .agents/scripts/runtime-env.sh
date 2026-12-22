@@ -117,15 +117,31 @@ aidevops_systemd_path_env() {
 	return 0
 }
 
+# Emit a shell fragment that puts the aidevops-owned directories first on PATH,
+# in aidevops_service_path order. Login profiles may assign PATH (/etc/profile on
+# Debian and NixOS) and drop them, or keep PATH (Ubuntu), so every earlier copy
+# is removed before each directory is prepended once: no duplicates, idempotent.
+# Other entries keep their order, including empty ones: after removal the
+# colon-wrapped rest is ":" only when nothing remains, while "::" is one empty
+# entry. Only constant $HOME-relative directories are used, so nothing from
+# setup time is re-baked (GH#40917). Bash 3.2 compatible (GH#43436).
+aidevops_login_path_restore_command() {
+	# Expand these variables in the scheduled login shell, not during setup.
+	# shellcheck disable=SC2016
+	printf '%s' 'if [[ -n "${HOME:-}" ]]; then for _aidevops_dir in "$HOME/.local/bin" "$HOME/.aidevops/bin" "$HOME/.aidevops/agents/scripts"; do _aidevops_path=":${PATH:-}:"; while [[ "$_aidevops_path" == *":${_aidevops_dir}:"* ]]; do _aidevops_path="${_aidevops_path//":${_aidevops_dir}:"/:}"; done; if [[ -z "${PATH:-}" || "$_aidevops_path" == ":" ]]; then PATH="$_aidevops_dir"; else _aidevops_path="${_aidevops_path#:}"; PATH="${_aidevops_dir}:${_aidevops_path%:}"; fi; done; unset _aidevops_dir _aidevops_path; export PATH; fi;'
+	return 0
+}
+
 # Compose before transport escaping: login profiles can replace the baked PATH.
 # Resolve nvm at execution time, not setup time, and explicitly select default
 # even when the profile already activated another version or the cwd has .nvmrc.
-# No nvm installation means no PATH change; never restore the stale baked PATH.
+# Then restore the aidevops-owned directories ahead of nvm's global npm bin
+# (GH#43294 order). Never restore the stale baked PATH itself.
 _scheduler_login_command() {
 	local exec_command="$1"
 	# Expand these variables in the scheduled login shell, not during setup.
 	# shellcheck disable=SC2016
-	printf '%s %s' 'if [[ -f "${NVM_DIR:-$HOME/.nvm}/nvm.sh" ]]; then export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"; . "$NVM_DIR/nvm.sh" --no-use && nvm use --silent default; fi;' "$exec_command"
+	printf '%s %s %s' 'if [[ -f "${NVM_DIR:-$HOME/.nvm}/nvm.sh" ]]; then export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"; . "$NVM_DIR/nvm.sh" --no-use && nvm use --silent default; fi;' "$(aidevops_login_path_restore_command)" "$exec_command"
 	return 0
 }
 

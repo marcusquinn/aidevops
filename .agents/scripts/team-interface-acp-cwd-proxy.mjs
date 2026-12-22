@@ -13,6 +13,7 @@ import {createRouteGuard, relayChildMessage} from "./_team_interface_acp_route.m
 
 const CONFIG_EXIT = 78;
 const SESSION_CWD_METHODS = new Set(["session/new", "session/load", "session/resume"]);
+const OPTIONAL_CWD_METHODS = new Set(["session/list"]);
 const RESTART_CHECK_METHODS = new Set([
   "session/new",
   "session/load",
@@ -26,6 +27,13 @@ function bindSessionCwd(line, cwd) {
     message = JSON.parse(line);
   } catch {
     throw new Error("ACP proxy received malformed NDJSON");
+  }
+  if (OPTIONAL_CWD_METHODS.has(message?.method)) {
+    if (message.params && typeof message.params === "object" && !Array.isArray(message.params)) {
+      message.params = {...message.params, cwd};
+      return {line: JSON.stringify(message), message};
+    }
+    return {line, message};
   }
   if (!SESSION_CWD_METHODS.has(message?.method)) {
     return {line, message};
@@ -123,6 +131,7 @@ async function main() {
   const env = childEnvironment();
   const guard = createRouteGuard(env);
   const child = spawn(command, commandArguments, {
+    cwd,
     env,
     shell: false,
     stdio: ["pipe", "pipe", "inherit"],

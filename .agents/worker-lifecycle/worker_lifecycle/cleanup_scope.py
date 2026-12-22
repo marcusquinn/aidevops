@@ -28,7 +28,7 @@ class CleanupScope:
     # Resolved on first use and kept for the pass, not per reviewed row.
     @cached_property
     def retired(self) -> RetiredParents:
-        return retired_parents(self.root, self.repositories)
+        return retired_parents(self.root, self.repositories, self.config)
 
     @cached_property
     def buzz_base(self) -> Path | None:

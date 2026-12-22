@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { apply } from "../plugins/buzz-aidevops/plugin.js";
 
-function createCrossRepoHost(reposJson, spawns, kills) {
+function createCrossRepoHost(reposJson, spawns, kills, beforeSession) {
   return {
     async readFile(path) {
       if (path.endsWith("repos.json")) return JSON.stringify(reposJson);
@@ -45,6 +45,7 @@ function createCrossRepoHost(reposJson, spawns, kills) {
               },
             });
           } else if (msg.method === "session/new") {
+            await beforeSession?.(project);
             emit({ jsonrpc: "2.0", id: msg.id, result: { sessionId: `ses_${project}` } });
           } else if (msg.method === "session/prompt") {
             emit({
@@ -81,7 +82,7 @@ function createCrossRepoKit(replies) {
   };
 }
 
-function createCrossRepoHarness(reposJson) {
+function createCrossRepoHarness(reposJson, beforeSession) {
   let registered = null;
   const spawns = [];
   const kills = [];
@@ -89,7 +90,7 @@ function createCrossRepoHarness(reposJson) {
   apply({
     react: { createElement: () => null },
     settingsCards: { register() {} },
-    host: createCrossRepoHost(reposJson, spawns, kills),
+    host: createCrossRepoHost(reposJson, spawns, kills, beforeSession),
     agents: {
       harness: createCrossRepoKit(replies),
       register(def) {
@@ -250,4 +251,32 @@ test("bounded per-repo ACP pool evicts least-recently-used idle process above 4 
   await h.send({ text: "repo:org/repo-5 start", conversationKey: "conv:5" });
   assert.equal(h.spawns.length, 5);
   assert.deepEqual(h.kills, ["/srv/git/repo-2"]);
+});
+
+test("pool eviction skips a sibling that is still cold-starting its session (GH#43458)", async () => {
+  const repos = [1, 2, 3, 4, 5].map((n) => ({
+    path: `/srv/git/repo-${n}`,
+    slug: `org/repo-${n}`,
+    buzz_cross_repo: true,
+  }));
+  let release;
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  const h = createCrossRepoHarness({ initialized_repos: repos }, (project) =>
+    project === "/srv/git/repo-1" ? held : undefined,
+  );
+
+  // repo-1 is least recently used, but its first session/new is still pending.
+  const cold = h.send({ text: "repo:org/repo-1 hi", conversationKey: "conv:1" });
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  for (const n of [2, 3, 4]) {
+    await h.send({ text: `repo:org/repo-${n} hi`, conversationKey: `conv:${n}` });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  await h.send({ text: "repo:org/repo-5 start", conversationKey: "conv:5" });
+  assert.deepEqual(h.kills, ["/srv/git/repo-2"]);
+
+  release();
+  assert.deepEqual(await cold, { ok: true });
 });

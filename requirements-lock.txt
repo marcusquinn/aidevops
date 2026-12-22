@@ -33,10 +33,13 @@ fsspec==2026.6.0
 gepa==0.0.22
 greenlet==3.5.6
 h11==0.16.0
+h2==4.4.1
 hf-xet==1.5.1
+hpack==4.2.0
 httpcore==1.0.9
 httpx==0.28.1
 huggingface_hub==1.21.0
+hyperframe==6.2.0
 idna==3.18
 importlib_metadata==8.9.0
 Jinja2==3.1.6
@@ -46,7 +49,7 @@ joblib==1.5.2
 json_repair==0.61.0
 jsonschema==4.26.0
 jsonschema-specifications==2025.9.1
-litellm==1.100.4
+litellm==1.109.0
 Mako==1.4.2
 markdown-it-py==4.2.0
 MarkupSafe==3.0.3
@@ -56,7 +59,6 @@ multiprocess==0.70.18
 numpy==2.0.2
 openai==2.20.0
 optuna==4.6.0
-orjson==3.11.9
 packaging==26.2
 pandas==2.3.3
 propcache==0.5.2

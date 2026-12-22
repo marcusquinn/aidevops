@@ -515,6 +515,21 @@ _is_buzz_acp_runtime() {
 	return 1
 }
 
+# Both the service and PTY need a same-user executable image, not just argv[0].
+_opencode_v2_image() {
+	local pid="$1"
+	local process_uid=""
+	[[ "$pid" =~ ^[1-9][0-9]*$ && "$pid" -gt 1 ]] || return 1
+	process_uid=$(ps -o uid= -p "$pid" 2>/dev/null | tr -d '[:space:]') || return 1
+	[[ -n "$process_uid" && "$process_uid" == "$(id -u)" ]] || return 1
+	case "$(_process_guard_platform)" in
+	Darwin) _get_process_executable_path "$pid" ;;
+	Linux) readlink "${AIDEVOPS_PROCESS_GUARD_PROC_ROOT:-/proc}/${pid}/exe" 2>/dev/null || return 1 ;;
+	*) return 1 ;;
+	esac
+	return 0
+}
+
 #######################################
 # Verify only the currently registered v2 shared service, never its children.
 # Read only the PID from registration; connection information is not logged.
@@ -524,21 +539,14 @@ _is_registered_opencode_v2_service() {
 	local v2_root="${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}"
 	local state_home="${AIDEVOPS_OPENCODE_V2_STATE_HOME:-${v2_root}/state}"
 	local service_file="${state_home}/opencode/service.json"
-	local registered_pid="" process_uid="" executable_path="" command_line=""
+	local registered_pid="" executable_path="" command_line=""
 
 	[[ "$pid" =~ ^[1-9][0-9]*$ && "$pid" -gt 1 ]] || return 1
 	[[ -r "$service_file" ]] || return 1
 	command -v jq >/dev/null 2>&1 || return 1
 	registered_pid=$(jq -er '.pid | select(type == "number" and . > 1 and . == floor)' "$service_file" 2>/dev/null) || return 1
 	[[ "$registered_pid" == "$pid" ]] || return 1
-	# ps proves current liveness and ownership without sending even signal zero.
-	process_uid=$(ps -o uid= -p "$pid" 2>/dev/null | tr -d '[:space:]') || return 1
-	[[ "$process_uid" == "$(id -u)" ]] || return 1
-	case "$(_process_guard_platform)" in
-	Darwin) executable_path=$(_get_process_executable_path "$pid") ;;
-	Linux) executable_path=$(readlink "${AIDEVOPS_PROCESS_GUARD_PROC_ROOT:-/proc}/${pid}/exe" 2>/dev/null) || return 1 ;;
-	*) return 1 ;;
-	esac
+	executable_path=$(_opencode_v2_image "$pid") || return 1
 	case "$executable_path" in
 	"${v2_root}/runtime/node_modules/@opencode/cli/bin/opencode" | "${v2_root}/runtime/node_modules/@opencode/cli/bin/opencode.exe") ;;
 	*) return 1 ;;
@@ -548,6 +556,28 @@ _is_registered_opencode_v2_service() {
 		return 0
 	fi
 	return 1
+}
+
+# The PTY daemon outlives individual commands. Only its verified service parent
+# owns its lifetime; never extend the exemption to shells or arbitrary children.
+_is_opencode_v2_pty_daemon() {
+	local pid="$1"
+	local v2_root="${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}"
+	local cache="${AIDEVOPS_OPENCODE_V2_CACHE_HOME:-${v2_root}/cache}/opencode/bin/opencode-pty"
+	local state="${AIDEVOPS_OPENCODE_V2_STATE_HOME:-${v2_root}/state}/opencode/pty"
+	local command_line="" image="" relative="" prefix="" parent_pid=""
+	local build_pattern='^[0-9]+\.[0-9]+\.[0-9]+-[0-9a-f]+/opencode-pty$'
+	local name_pattern='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+	command_line=$(_get_process_command "$pid")
+	[[ "$command_line" == "$cache/"* ]] || return 1
+	image=$(_opencode_v2_image "$pid") || return 1
+	relative="${image#"$cache/"}"
+	[[ "$relative" != "$image" && "$relative" =~ $build_pattern ]] || return 1
+	prefix="$image daemon --runtime-dir $state --name "
+	[[ "$command_line" == "$prefix"* && "${command_line#"$prefix"}" =~ $name_pattern ]] || return 1
+	parent_pid=$(_get_process_parent_pid "$pid")
+	_is_registered_opencode_v2_service "$parent_pid" || return 1
+	return 0
 }
 
 #######################################
@@ -581,6 +611,10 @@ _runtime_management_owner() {
 	fi
 	if _is_registered_opencode_v2_service "$pid"; then
 		printf '%s' "opencode-v2-service"
+		return 0
+	fi
+	if _is_opencode_v2_pty_daemon "$pid"; then
+		printf '%s' "opencode-v2-pty"
 		return 0
 	fi
 	if _is_opencode_desktop_process "$pid"; then

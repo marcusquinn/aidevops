@@ -71,6 +71,7 @@ cmd_select() {
 # "<tier>\t<model>\t<reason>" lines (reasons: tier_candidate_exclusion_reasons).
 cmd_tier_coverage() {
 	local -a tiers=()
+	local role=""
 	while [[ $# -gt 0 ]]; do
 		case "${1:-}" in
 		--tier)
@@ -80,6 +81,14 @@ cmd_tier_coverage() {
 				return 1
 			}
 			tiers+=("$tier_value")
+			shift 2
+			;;
+		--role)
+			role="${2:-}"
+			[[ -n "$role" ]] || {
+				print_error "--role requires a value"
+				return 1
+			}
 			shift 2
 			;;
 		*)
@@ -94,7 +103,7 @@ cmd_tier_coverage() {
 		while IFS= read -r line; do
 			[[ -n "$line" ]] || continue
 			printf '%s\t%s\t%s\n' "$tier" "${line%=*}" "${line##*=}"
-		done < <(tier_candidate_exclusion_reasons "$tier")
+		done < <(tier_candidate_exclusion_reasons "$tier" "$role")
 	done
 	return 0
 }

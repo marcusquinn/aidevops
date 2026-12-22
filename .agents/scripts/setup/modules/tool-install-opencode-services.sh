@@ -22,12 +22,26 @@ if [[ -z "${SCRIPT_DIR:-}" ]]; then
 	unset _tool_install_module_path
 fi
 
+_setup_opencode_archive_defaults() {
+	local root="${HOME}/.aidevops/runtimes/opencode-v2"
+	local helper="${HOME}/.aidevops/agents/scripts/opencode_archive_sync.py"
+	# This policy belongs only to the local, standard managed V2 profile.
+	[[ "${AIDEVOPS_OPENCODE_PROFILE:-v2}" == v2 && -z "${OPENCODE_SERVER_URL:-}" ]] || return 0
+	[[ "${AIDEVOPS_OPENCODE_V2_ROOT:-$root}" == "$root" &&
+		"${AIDEVOPS_OPENCODE_V2_DATA_HOME:-$root/data}" == "$root/data" &&
+		"${AIDEVOPS_OPENCODE_V2_STATE_HOME:-$root/state}" == "$root/state" ]] || return 0
+	[[ -x "$root/runtime/node_modules/.bin/opencode2" && -f "$helper" ]] || return 0
+	python3 "$helper" --setup || print_warning "Managed OpenCode archive preferences unchanged; check archive-sync"
+	return 0
+}
+
 setup_opencode_service() {
 	# Optional user-session service: never block other setup or enable a disabled
 	# installation. Existing histories keep their current default launch route.
 	case "${AIDEVOPS_OPENCODE_SERVICE:-1}" in
 	0 | false | no) return 0 ;;
 	esac
+	_setup_opencode_archive_defaults
 	# GH#43206: skip V1 managed service reconciliation when V1 is retired
 	# unless an explicit V1 rollback profile is requested.
 	if [[ "${AIDEVOPS_OPENCODE_PROFILE:-}" != "v1" ]] &&

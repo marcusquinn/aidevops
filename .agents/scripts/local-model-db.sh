@@ -151,6 +151,8 @@ init_usage_db() {
 				repo_source TEXT DEFAULT '',
 				size_bytes INTEGER DEFAULT 0,
 				quantization TEXT DEFAULT '',
+				revision TEXT DEFAULT '',
+				sha256 TEXT DEFAULT '',
 				first_seen TEXT NOT NULL DEFAULT (datetime('now')),
 				last_used TEXT NOT NULL DEFAULT (datetime('now')),
 				total_requests INTEGER DEFAULT 0
@@ -195,6 +197,8 @@ _migrate_legacy_db() {
 			repo_source TEXT DEFAULT '',
 			size_bytes INTEGER DEFAULT 0,
 			quantization TEXT DEFAULT '',
+			revision TEXT DEFAULT '',
+			sha256 TEXT DEFAULT '',
 			first_seen TEXT NOT NULL DEFAULT (datetime('now')),
 			last_used TEXT NOT NULL DEFAULT (datetime('now')),
 			total_requests INTEGER DEFAULT 0
@@ -254,6 +258,35 @@ _migrate_legacy_db() {
 	return 0
 }
 
+_ensure_inventory_columns() {
+	local inv_cols=""
+	inv_cols="$(sqlite3 "$LOCAL_USAGE_DB" "PRAGMA table_info('model_inventory');" 2>/dev/null || echo "")"
+	[[ -n "$inv_cols" ]] || return 0
+	if ! grep -q "file_path" <<<"$inv_cols"; then
+		sqlite3 "$LOCAL_USAGE_DB" "ALTER TABLE model_inventory ADD COLUMN file_path TEXT NOT NULL DEFAULT '';" 2>/dev/null || true
+	fi
+	if ! grep -q "repo_source" <<<"$inv_cols"; then
+		sqlite3 "$LOCAL_USAGE_DB" "ALTER TABLE model_inventory ADD COLUMN repo_source TEXT DEFAULT '';" 2>/dev/null || true
+	fi
+	if ! grep -q "size_bytes" <<<"$inv_cols"; then
+		sqlite3 "$LOCAL_USAGE_DB" "ALTER TABLE model_inventory ADD COLUMN size_bytes INTEGER DEFAULT 0;" 2>/dev/null || true
+	fi
+	if ! grep -q "quantization" <<<"$inv_cols"; then
+		sqlite3 "$LOCAL_USAGE_DB" "ALTER TABLE model_inventory ADD COLUMN quantization TEXT DEFAULT '';" 2>/dev/null || true
+	fi
+	if ! grep -q "first_seen" <<<"$inv_cols"; then
+		sqlite3 "$LOCAL_USAGE_DB" "ALTER TABLE model_inventory ADD COLUMN first_seen TEXT NOT NULL DEFAULT '';" 2>/dev/null || true
+		sqlite3 "$LOCAL_USAGE_DB" "UPDATE model_inventory SET first_seen = datetime('now') WHERE first_seen = '';" 2>/dev/null || true
+	fi
+	if ! grep -q "revision" <<<"$inv_cols"; then
+		sqlite3 "$LOCAL_USAGE_DB" "ALTER TABLE model_inventory ADD COLUMN revision TEXT DEFAULT '';" 2>/dev/null || true
+	fi
+	if ! grep -q "sha256" <<<"$inv_cols"; then
+		sqlite3 "$LOCAL_USAGE_DB" "ALTER TABLE model_inventory ADD COLUMN sha256 TEXT DEFAULT '';" 2>/dev/null || true
+	fi
+	return 0
+}
+
 # Ensure schema is current (add missing columns/tables idempotently)
 _ensure_schema_current() {
 	# Check if model_usage table exists (might be old schema with 'usage' table)
@@ -296,6 +329,8 @@ _ensure_schema_current() {
 				repo_source TEXT DEFAULT '',
 				size_bytes INTEGER DEFAULT 0,
 				quantization TEXT DEFAULT '',
+				revision TEXT DEFAULT '',
+				sha256 TEXT DEFAULT '',
 				first_seen TEXT NOT NULL DEFAULT (datetime('now')),
 				last_used TEXT NOT NULL DEFAULT (datetime('now')),
 				total_requests INTEGER DEFAULT 0
@@ -323,26 +358,7 @@ _ensure_schema_current() {
 		fi
 	fi
 
-	local inv_cols
-	inv_cols="$(sqlite3 "$LOCAL_USAGE_DB" "PRAGMA table_info('model_inventory');" 2>/dev/null || echo "")"
-	if [[ -n "$inv_cols" ]]; then
-		if ! grep -q "file_path" <<<"$inv_cols"; then
-			sqlite3 "$LOCAL_USAGE_DB" "ALTER TABLE model_inventory ADD COLUMN file_path TEXT NOT NULL DEFAULT '';" 2>/dev/null || true
-		fi
-		if ! grep -q "repo_source" <<<"$inv_cols"; then
-			sqlite3 "$LOCAL_USAGE_DB" "ALTER TABLE model_inventory ADD COLUMN repo_source TEXT DEFAULT '';" 2>/dev/null || true
-		fi
-		if ! grep -q "size_bytes" <<<"$inv_cols"; then
-			sqlite3 "$LOCAL_USAGE_DB" "ALTER TABLE model_inventory ADD COLUMN size_bytes INTEGER DEFAULT 0;" 2>/dev/null || true
-		fi
-		if ! grep -q "quantization" <<<"$inv_cols"; then
-			sqlite3 "$LOCAL_USAGE_DB" "ALTER TABLE model_inventory ADD COLUMN quantization TEXT DEFAULT '';" 2>/dev/null || true
-		fi
-		if ! grep -q "first_seen" <<<"$inv_cols"; then
-			sqlite3 "$LOCAL_USAGE_DB" "ALTER TABLE model_inventory ADD COLUMN first_seen TEXT NOT NULL DEFAULT '';" 2>/dev/null || true
-			sqlite3 "$LOCAL_USAGE_DB" "UPDATE model_inventory SET first_seen = datetime('now') WHERE first_seen = '';" 2>/dev/null || true
-		fi
-	fi
+	_ensure_inventory_columns
 
 	# Ensure indexes exist
 	sqlite3 "$LOCAL_USAGE_DB" <<-'SQLEOF' 2>/dev/null || true
@@ -395,33 +411,39 @@ record_usage() {
 	return 0
 }
 
-# Register a model in the inventory when downloaded (t1338.5)
+# Register a model in the inventory when downloaded (t1338.5, GH#43390)
 register_model_inventory() {
 	local model_name="$1"
 	local file_path="${2:-}"
 	local repo_source="${3:-}"
 	local size_bytes="${4:-0}"
 	local quantization="${5:-}"
+	local revision="${6:-}"
+	local sha256="${7:-}"
 
 	if ! suppress_stderr command -v sqlite3 || [[ ! -f "$LOCAL_USAGE_DB" ]]; then
 		return 0
 	fi
 
-	local escaped_name escaped_path escaped_repo escaped_quant safe_size_bytes
+	local escaped_name escaped_path escaped_repo escaped_quant escaped_rev escaped_sha safe_size_bytes
 	escaped_name="$(sql_escape "$model_name")"
 	escaped_path="$(sql_escape "$file_path")"
 	escaped_repo="$(sql_escape "$repo_source")"
 	escaped_quant="$(sql_escape "$quantization")"
+	escaped_rev="$(sql_escape "$revision")"
+	escaped_sha="$(sql_escape "$sha256")"
 	safe_size_bytes="$(sql_int "$size_bytes")"
 
 	log_stderr "register_model_inventory" sqlite3 "$LOCAL_USAGE_DB" <<-SQLEOF
-		INSERT INTO model_inventory (model, file_path, repo_source, size_bytes, quantization)
-		VALUES ('${escaped_name}', '${escaped_path}', '${escaped_repo}', ${safe_size_bytes}, '${escaped_quant}')
+		INSERT INTO model_inventory (model, file_path, repo_source, size_bytes, quantization, revision, sha256)
+		VALUES ('${escaped_name}', '${escaped_path}', '${escaped_repo}', ${safe_size_bytes}, '${escaped_quant}', '${escaped_rev}', '${escaped_sha}')
 		ON CONFLICT(model) DO UPDATE SET
 			file_path = '${escaped_path}',
 			repo_source = CASE WHEN '${escaped_repo}' != '' THEN '${escaped_repo}' ELSE repo_source END,
 			size_bytes = CASE WHEN ${safe_size_bytes} > 0 THEN ${safe_size_bytes} ELSE size_bytes END,
-			quantization = CASE WHEN '${escaped_quant}' != '' THEN '${escaped_quant}' ELSE quantization END;
+			quantization = CASE WHEN '${escaped_quant}' != '' THEN '${escaped_quant}' ELSE quantization END,
+			revision = CASE WHEN '${escaped_rev}' != '' THEN '${escaped_rev}' ELSE revision END,
+			sha256 = CASE WHEN '${escaped_sha}' != '' THEN '${escaped_sha}' ELSE sha256 END;
 	SQLEOF
 	return 0
 }

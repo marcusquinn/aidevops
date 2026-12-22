@@ -20,7 +20,15 @@ branch tree is not treated as a new disclosure. A repo basename is checked
 separately from its full slug. Public writes use this exception only when the
 local origin matches the target and its default-branch ref is available; without
 a verified public tree, entity checks remain strict. Secret and local-path checks
-always apply, even to text already present in the public tree.
+always apply to lines introduced by the pushed branch, even if identical text
+already exists in the public tree.
+
+When a pushed branch (new or rebased/merged existing) incorporates newer commits
+from a verified-public default branch (the push remote when its fetch URL matches
+the public target, or `upstream`/`origin` when affirmatively verified public),
+the pre-push hook diffs from the closest verified-public merge-base so untouched
+upstream commits do not trigger false positives; private or unverified remotes
+never exempt a public push (GH#43397).
 
 - Bypass: `PRIVACY_GUARD_DISABLE=1 git push ...`
 - Fail-open on offline/unauthenticated `gh`

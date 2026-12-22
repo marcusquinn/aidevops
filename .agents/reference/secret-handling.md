@@ -91,7 +91,8 @@ Import and pruning accept private, owned, regular non-symlink files and simple
 literal exports only. Names ending in `_KEY`, `_TOKEN`, `_SECRET`, `_PASSWORD`,
 `_PASS`, `_CREDENTIAL` or `_CREDENTIALS` (or those words alone) are candidates.
 Other names are retained as configuration, including
-`AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST`, `GCP_PROJECT_ID` and `GCP_SA_KEY_FILE`.
+`AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST`, `AIDEVOPS_TRIAGE_PROVIDER_ALLOWLIST`,
+`GCP_PROJECT_ID` and `GCP_SA_KEY_FILE`.
 Duplicate assignments and placeholders are kept. Files containing shell
 expressions, single-quoted values, multiline values, heredocs or any syntax
 other than comments, blank lines and simple literal exports are rejected as a

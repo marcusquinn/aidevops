@@ -16,6 +16,7 @@ import tempfile
 
 from lib.opencode_v2_packages import BIN, latest, prepare, version_at
 from lib.opencode_v2_service_io import service_idle
+from trusted_executable import trusted_executable
 
 SCRIPTS = Path(__file__).resolve().parent
 ROOT = Path(os.environ.get("AIDEVOPS_OPENCODE_V2_ROOT") or Path.home() / ".aidevops/runtimes/opencode-v2")
@@ -63,9 +64,14 @@ def rotate(candidate, installed, target):
 
 def activate(installed, target, rollback):
     lib = SCRIPTS / "opencode-v2-runtime-upgrade-lib.sh"
+    # Root-controlled bash from PATH (plus the platform default path): some
+    # hosts have no /bin/bash. Fail before any service or rotation step.
+    bash = trusted_executable("bash")
+    if bash is None:
+        raise FileNotFoundError("activation requires a root-controlled bash on PATH")
     guard = 'source "$1" && _opencode_v2_prepare_activation "$2" "$3"'
     rc = subprocess.run(  # nosec B603 -- fixed shell program, versions passed as positional arguments
-        ["/bin/bash", "-c", guard, "opencode-v2", lib, installed, target]
+        [bash, "-c", guard, "opencode-v2", lib, installed, target]
     ).returncode
     if rc not in (0, 3):  # 3 = this transaction stopped the service.
         return rc
@@ -74,8 +80,8 @@ def activate(installed, target, rollback):
     finally:
         if rc == 3:
             restart = 'source "$1" && _opencode_v2_restart_after_rotation'
-            result = subprocess.run(  # nosec B603 -- fixed system shell and bundled service helper
-                ["/bin/bash", "-c", restart, "opencode-v2", lib]
+            result = subprocess.run(  # nosec B603 -- fixed shell program and bundled service helper
+                [bash, "-c", restart, "opencode-v2", lib]
             )
             if result.returncode:
                 raise RuntimeError("service start failed; check opencode2 service status and aidevops opencode-runtime status")
@@ -134,7 +140,14 @@ def main():
         raise ValueError("no isolated runtime directory")
     with os.fdopen(os.open(ROOT / ".channel.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "r+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return maintain(args.action)
+        result = maintain(args.action)
+        # Desktop may finish staging after the CLI has already caught up.
+        if (not result and args.action in ("scheduled", "update", "resume")
+                and sys.platform == "darwin" and (ROOT / "desktop.staged-updates").is_file()):
+            from opencode_desktop_native import sync_bundle
+
+            sync_bundle()
+        return result
 
 
 if __name__ == "__main__":

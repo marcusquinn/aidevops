@@ -21,8 +21,11 @@ _OV2U_ZERO="0"
 _OV2U_SEMVER_RE='^([0-9]+)\.([0-9]+)\.([0-9]+)$'
 _OV2U_UINT_RE='^[0-9]+$'
 _OV2U_DEFERRAL_FILENAME="upgrade-deferral.json"
+_OV2U_BUNDLE_DEFERRAL_FILENAME="bundle-restart-deferral.json"
 _OV2U_FORCE_CMD="AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART=1 aidevops update"
 _OV2U_DEFAULT_IDLE_QUIET_SECONDS=60
+_OV2U_DEFAULT_BUNDLE_IDLE_GRACE_SECONDS=14400
+_OV2U_DEFAULT_BUNDLE_IDLE_QUIET_SECONDS=900
 _OV2U_DEFAULT_TOAST_INTERVAL_SECONDS=86400
 _OV2U_LAST_DEFERRAL_AGE=""
 _OV2U_LAST_DEFERRAL_COUNT=0
@@ -419,7 +422,7 @@ _opencode_v2_upgrade_heartbeats_quiet() {
 		hb_pid=$(jq -r '.pid // empty' "$hb" 2>/dev/null) || return 1
 		[[ "$hb_pid" == "$service_pid" ]] || continue
 		fields=$(jq -r '[(.busy_sessions // "" | tostring), (.last_activity_epoch // "" | tostring), (.updated_epoch // "" | tostring)] | join(" ")' "$hb" 2>/dev/null) || return 1
-		read -r hb_busy hb_last hb_updated <<<"$fields"
+		IFS=' ' read -r hb_busy hb_last hb_updated <<<"$fields"
 		[[ "$hb_busy" =~ $_OV2U_UINT_RE && "$hb_last" =~ $_OV2U_UINT_RE && "$hb_updated" =~ $_OV2U_UINT_RE ]] || return 1
 		((hb_busy == 0)) || return 1
 		((now_epoch - hb_last >= quiet_seconds)) || return 1
@@ -652,5 +655,237 @@ _opencode_v2_restart_after_rotation() {
 	fi
 	_opencode_v2_upgrade_service_cmd "$bin" start "${AIDEVOPS_OPENCODE_V2_STATE_HOME:-$root/state}" \
 		"${AIDEVOPS_OPENCODE_V2_DATA_HOME:-$root/data}" "${AIDEVOPS_OPENCODE_V2_CONFIG_HOME:-$root/config}" || return 1
+	return 0
+}
+
+# =============================================================================
+# GH#43392: Deferred OpenCode V2 bundle-restart persistence & safe recovery
+# =============================================================================
+
+_opencode_v2_bundle_state_home() {
+	local state_home="${1:-}"
+	if [[ -z "$state_home" ]]; then
+		local v2_root="${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}"
+		state_home="${AIDEVOPS_OPENCODE_V2_STATE_HOME:-${v2_root}/state}"
+	fi
+	printf '%s\n' "$state_home"
+	return 0
+}
+
+_opencode_v2_bundle_deferral_path() {
+	local state_home=""
+	state_home=$(_opencode_v2_bundle_state_home "${1:-}")
+	printf '%s/opencode/%s\n' "$state_home" "$_OV2U_BUNDLE_DEFERRAL_FILENAME"
+	return 0
+}
+
+opencode_v2_bundle_clear_deferral() {
+	local state_home="${1:-}"
+	local deferral_file=""
+	deferral_file=$(_opencode_v2_bundle_deferral_path "$state_home")
+	# #aidevops:trust-boundary: never follow or delete symlinked deferral state.
+	[[ -f "$deferral_file" && ! -L "$deferral_file" ]] || return 0
+	rm -f "$deferral_file" 2>/dev/null || true
+	return 0
+}
+
+_opencode_v2_bundle_live_pid() {
+	local state_home="$1"
+	local service_file="${state_home}/opencode/service.json"
+	# #aidevops:trust-boundary: refuse symlinked service.json.
+	[[ -f "$service_file" && ! -L "$service_file" ]] || return 1
+	command -v jq >/dev/null 2>&1 || return 1
+	local pid=""
+	pid=$(jq -r '.pid // empty' "$service_file" 2>/dev/null) || return 1
+	[[ "$pid" =~ $_OV2U_UINT_RE ]] && kill -0 "$pid" 2>/dev/null || return 1
+	printf '%s\n' "$pid"
+	return 0
+}
+
+_opencode_v2_bundle_read_deferral() {
+	local deferral_file="$1"
+	# #aidevops:trust-boundary: refuse symlinked deferral state.
+	[[ -f "$deferral_file" && ! -L "$deferral_file" ]] || return 1
+	command -v jq >/dev/null 2>&1 || return 1
+	jq -er --arg def "$_OV2U_STATUS_DEFERRED" '[(.service_pid // 0 | tostring), (.first_deferred_epoch // 0 | tostring), (.deferral_count // 0 | tostring), (.reason // $def)] | @tsv' \
+		"$deferral_file" 2>/dev/null || return 1
+	return 0
+}
+
+opencode_v2_bundle_record_deferral() {
+	local service_pid="$1"
+	local reason="$2"
+	local connected_clients="${3:-0}"
+	local busy_sessions="${4:-0}"
+	local state_home="${5:-}"
+	local deferral_file="" deferral_dir=""
+	deferral_file=$(_opencode_v2_bundle_deferral_path "$state_home")
+	deferral_dir="${deferral_file%/*}"
+	# #aidevops:trust-boundary: refuse symlinked state dir or deferral file.
+	[[ ! -L "$deferral_dir" && ! -L "$deferral_file" ]] || return 0
+	command -v jq >/dev/null 2>&1 || return 0
+	mkdir -p "$deferral_dir" 2>/dev/null || return 0
+	chmod 700 "$deferral_dir" 2>/dev/null || true
+	local now_epoch=""
+	local first_epoch=""
+	local count=0
+	local existing=""
+	now_epoch=$(_opencode_v2_upgrade_now_epoch)
+	first_epoch="$now_epoch"
+	if existing=$(_opencode_v2_bundle_read_deferral "$deferral_file"); then
+		local ex_pid=""
+		local ex_first=""
+		local ex_count=""
+		local _ex_reason=""
+		IFS=$'\t' read -r ex_pid ex_first ex_count _ex_reason <<<"$existing"
+		if [[ "$ex_pid" == "$service_pid" ]]; then
+			[[ "$ex_first" =~ $_OV2U_UINT_RE && "$ex_first" -gt 0 ]] && first_epoch="$ex_first"
+			[[ "$ex_count" =~ $_OV2U_UINT_RE ]] && count="$ex_count"
+		fi
+	fi
+	count=$((count + 1))
+	local deployed_ver=""
+	deployed_ver=$(cat "${HOME}/.aidevops/agents/VERSION" 2>/dev/null || printf '')
+	local tmp_file="${deferral_file}.$$.tmp"
+	if jq -n \
+		--argjson pid "$service_pid" \
+		--arg ver "$deployed_ver" \
+		--arg reason "$reason" \
+		--argjson first "$first_epoch" \
+		--argjson last "$now_epoch" \
+		--argjson cnt "$count" \
+		--argjson clients "$connected_clients" \
+		--argjson busy "$busy_sessions" \
+		'{service_pid: $pid, deployed_version: $ver, first_deferred_epoch: $first, last_deferred_epoch: $last, deferral_count: $cnt, reason: $reason, connected_clients: $clients, busy_sessions: $busy}' \
+		>"$tmp_file" 2>/dev/null; then
+		chmod 600 "$tmp_file" 2>/dev/null || true
+		mv -f "$tmp_file" "$deferral_file" 2>/dev/null || rm -f "$tmp_file" 2>/dev/null || true
+	else
+		rm -f "$tmp_file" 2>/dev/null || true
+	fi
+	return 0
+}
+
+# Fail-closed idle check before restarting a V2 service that has connected TCP
+# clients after a runtime-bundle activation (GH#43392, GH#43459).
+# Unlike infrequent OpenCode binary upgrades, runtime bundles activate frequently,
+# so connected-client restarts coalesce behind a default grace window (4h) and
+# require a longer quiet period (15m) plus an empty loopback /api/session/active
+# probe. Setting AIDEVOPS_OPENCODE_V2_BUNDLE_RESTART_IDLE_GRACE_SECONDS=0
+# disables automatic connected-client bundle restarts entirely.
+opencode_v2_bundle_verify_idle_for_restart() {
+	local service_pid="$1"
+	local service_file="$2"
+	local state_home="${3:-}"
+	local grace_s="${AIDEVOPS_OPENCODE_V2_BUNDLE_RESTART_IDLE_GRACE_SECONDS:-$_OV2U_DEFAULT_BUNDLE_IDLE_GRACE_SECONDS}"
+	local quiet_s="${AIDEVOPS_OPENCODE_V2_BUNDLE_RESTART_IDLE_QUIET_SECONDS:-${AIDEVOPS_OPENCODE_V2_UPGRADE_IDLE_QUIET_SECONDS:-$_OV2U_DEFAULT_BUNDLE_IDLE_QUIET_SECONDS}}"
+	[[ "$quiet_s" =~ $_OV2U_UINT_RE ]] || quiet_s="$_OV2U_DEFAULT_BUNDLE_IDLE_QUIET_SECONDS"
+	local now_epoch=""
+	now_epoch=$(_opencode_v2_upgrade_now_epoch)
+
+	local probe=0
+	if [[ "$grace_s" =~ $_OV2U_UINT_RE ]] && ((10#$grace_s > 0)); then
+		local deferral_file=""
+		local existing=""
+		local ex_pid=""
+		local ex_first=""
+		local _ex_cnt=""
+		local _ex_reason=""
+		deferral_file=$(_opencode_v2_bundle_deferral_path "$state_home")
+		if existing=$(_opencode_v2_bundle_read_deferral "$deferral_file"); then
+			IFS=$'\t' read -r ex_pid ex_first _ex_cnt _ex_reason <<<"$existing"
+			if [[ "$ex_pid" == "$service_pid" && "$ex_first" =~ $_OV2U_UINT_RE && "$ex_first" -gt 0 ]] &&
+				((now_epoch - ex_first >= 10#$grace_s)); then
+				probe=1
+			fi
+		fi
+	fi
+	((probe)) || return 1
+	_opencode_v2_upgrade_verify_idle_service "$service_pid" "$service_file" "$now_epoch" "$quiet_s"
+	return $?
+}
+
+opencode_v2_bundle_deferral_summary() {
+	local state_home=""
+	state_home=$(_opencode_v2_bundle_state_home "${1:-}")
+	local deferral_file=""
+	local existing=""
+	deferral_file=$(_opencode_v2_bundle_deferral_path "$state_home")
+	existing=$(_opencode_v2_bundle_read_deferral "$deferral_file") || return 1
+	local deferred_pid=""
+	local first_epoch=""
+	local count=""
+	local reason=""
+	IFS=$'\t' read -r deferred_pid first_epoch count reason <<<"$existing"
+	[[ "$deferred_pid" =~ $_OV2U_UINT_RE && "$first_epoch" =~ $_OV2U_UINT_RE ]] || return 1
+	local live_pid=""
+	if ! live_pid=$(_opencode_v2_bundle_live_pid "$state_home") || [[ "$live_pid" != "$deferred_pid" ]]; then
+		opencode_v2_bundle_clear_deferral "$state_home"
+		return 1
+	fi
+	local now_epoch="" age_s=0 age_label=""
+	now_epoch=$(_opencode_v2_upgrade_now_epoch)
+	((now_epoch >= first_epoch)) && age_s=$((now_epoch - first_epoch))
+	age_label=$(_opencode_v2_upgrade_format_age "$age_s")
+	printf "opencode2 bundle restart pending (deferred %s, %s run(s), reason: %s); run 'opencode2 service restart' when idle\n" \
+		"$age_label" "$count" "$reason"
+	return 0
+}
+
+opencode_v2_apply_deferred_bundle_restart() {
+	[[ "${AIDEVOPS_SKIP_OPENCODE_V2_SERVICE_RESTART:-0}" == "1" ]] && return 0
+	local state_home=""
+	state_home=$(_opencode_v2_bundle_state_home "${1:-}")
+	local deferral_file=""
+	local existing=""
+	deferral_file=$(_opencode_v2_bundle_deferral_path "$state_home")
+	existing=$(_opencode_v2_bundle_read_deferral "$deferral_file") || return 0
+	local deferred_pid=""
+	local _first=""
+	local _cnt=""
+	local _reason=""
+	IFS=$'\t' read -r deferred_pid _first _cnt _reason <<<"$existing"
+	local live_pid=""
+	if ! live_pid=$(_opencode_v2_bundle_live_pid "$state_home") || [[ "$live_pid" != "$deferred_pid" ]]; then
+		opencode_v2_bundle_clear_deferral "$state_home"
+		return 0
+	fi
+	if _opencode_v2_upgrade_process_is_self_or_ancestor "$live_pid"; then
+		opencode_v2_bundle_record_deferral "$live_pid" "self_hosted" 1 0 "$state_home"
+		return 0
+	fi
+	local service_file="${state_home}/opencode/service.json"
+	if [[ "${AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART:-0}" != "1" ]]; then
+		local busy_sessions=0 connected_clients=0
+		busy_sessions=$(_opencode_v2_upgrade_busy_sessions "$live_pid" 2>/dev/null || printf '0')
+		if [[ "$busy_sessions" =~ $_OV2U_UINT_RE ]] && ((busy_sessions > 0)); then
+			opencode_v2_bundle_record_deferral "$live_pid" "busy_sessions" 0 "$busy_sessions" "$state_home"
+			return 0
+		fi
+		connected_clients=$(_opencode_v2_upgrade_connected_clients "$live_pid" "$service_file" 2>/dev/null || printf '0')
+		if [[ "$connected_clients" =~ $_OV2U_UINT_RE ]] && ((connected_clients > 0)); then
+			if ! opencode_v2_bundle_verify_idle_for_restart "$live_pid" "$service_file" "$state_home"; then
+				opencode_v2_bundle_record_deferral "$live_pid" "connected_clients" "$connected_clients" 0 "$state_home"
+				return 0
+			fi
+		fi
+	fi
+	local v2_bin="" resolved_file="${HOME}/.aidevops/.opencode-v2-bin-resolved"
+	[[ -f "$resolved_file" && ! -L "$resolved_file" ]] && v2_bin=$(<"$resolved_file")
+	[[ -n "$v2_bin" && -x "$v2_bin" ]] || v2_bin="${HOME}/.local/bin/opencode2"
+	[[ -x "$v2_bin" ]] || return 0
+	local restart_rc=0
+	if declare -F timeout_sec >/dev/null 2>&1; then
+		timeout_sec 60 "$v2_bin" service restart >/dev/null 2>&1 || restart_rc=$?
+	else
+		"$v2_bin" service restart >/dev/null 2>&1 || restart_rc=$?
+	fi
+	if [[ "$restart_rc" -eq 0 ]]; then
+		opencode_v2_bundle_clear_deferral "$state_home"
+		_opencode_v2_upgrade_info "Applied deferred OpenCode V2 service restart to load the active aidevops bundle"
+	else
+		opencode_v2_bundle_record_deferral "$live_pid" "restart_failed" 0 0 "$state_home"
+		_opencode_v2_upgrade_warn "Deferred OpenCode V2 service restart failed (exit $restart_rc); run 'opencode2 service restart' manually"
+	fi
 	return 0
 }

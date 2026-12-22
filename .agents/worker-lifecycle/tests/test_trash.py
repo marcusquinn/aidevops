@@ -64,6 +64,24 @@ class NestedTrash(unittest.TestCase):
         self.assertEqual(trash.reap(self.outer, grace_seconds=0)["reaped"], 0)
         self.assertEqual((nested / "user-file").read_text(), "keep")
 
+    def test_repos_json_worktree_base_dir_honored_without_env(self):
+        import json
+        config = self.base / "repos.json"
+        for key in ("worktree_base_dir", "worktrees_dir"):
+            with self.subTest(key=key):
+                config.write_text(json.dumps({key: str(self.base)}), encoding="utf-8")
+                os.chmod(config, 0o600)
+                env = {k: v for k, v in os.environ.items()
+                       if k not in ("AIDEVOPS_WORKTREE_BASE_DIR", "AIDEVOPS_WORKTREES_DIR")}
+                env["AIDEVOPS_REPOS_JSON"] = str(config)
+                with patch.dict(os.environ, env, clear=True):
+                    self.assertEqual(trash._configured_base(), self.base)
+                    entry = trash.move_to_trash(self.tree, "repos-json")
+                    self.assertIsNotNone(entry)
+                    self.assertEqual(entry.parent, trash.trash_root(self.base))
+                    self.assertFalse(trash.trash_root(self.tree.parent).exists())
+                    entry.rename(self.tree)
+
 
 class TrashGrace(unittest.TestCase):
     def test_old_source_cannot_be_reaped_between_rename_and_stamp(self):

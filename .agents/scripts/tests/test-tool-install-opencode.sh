@@ -58,57 +58,53 @@ assert_eq() {
 # (~1900 lines) so we extract just the three relevant functions to avoid
 # pulling in unrelated dependencies.
 extract_functions() {
-	# Use awk to extract the three functions by name.
+	# Use a single state-machine pass so macOS BSD awk never hits its 50-range limit.
 	awk '
-		/^_setup_opencode_profile_id\(\)/, /^}$/ { print; next }
-		/^_setup_opencode_profile_value\(\)/, /^}$/ { print; next }
-		/^_setup_opencode_install_package\(\)/, /^}$/ { print; next }
-		/^_setup_maybe_upgrade_opencode_v2\(\)/, /^}$/ { print; next }
-		/^_setup_opencode_timeout_cmd\(\)/, /^}$/ { print; next }
-		/^_setup_opencode_version_output\(\)/, /^}$/ { print; next }
-		/^_setup_opencode_help_output\(\)/, /^}$/ { print; next }
-		/^_setup_opencode_help_identifies_opencode\(\)/, /^}$/ { print; next }
-		/^_setup_opencode_first_line\(\)/, /^}$/ { print; next }
-		/^_setup_opencode_homebrew_owner_action\(\)/, /^}$/ { print; next }
-		/^_setup_opencode_print_manual_install_hint\(\)/, /^}$/ { print; next }
-		/^_setup_opencode_v2_install_root\(\)/, /^}$/ { print; next }
-		/^_setup_opencode_v2_install_binary\(\)/, /^}$/ { print; next }
-		/^_setup_install_opencode_package\(\)/, /^}$/ { print; next }
-		/^_setup_opencode_installer\(\)/, /^}$/ { print; next }
-		/^_setup_opencode_print_missing_installer\(\)/, /^}$/ { print; next }
-		/^_setup_opencode_node_path_for_binary\(\)/, /^}$/ { print; next }
-		/^_setup_opencode_fallback_path_for_binary\(\)/, /^}$/ { print; next }
-		/^_setup_opencode_binary_is_ephemeral\(\)/, /^}$/ { print; next }
-		/^_setup_clear_canary_negative_cache\(\)/, /^}$/ { print; next }
-		/^_setup_opencode_has_shim_marker\(\)/, /^}$/ { print; next }
-		/^_setup_opencode_is_retired_v1_shim\(\)/, /^}$/ { print; next }
-		/^_setup_opencode_v1_is_retired\(\)/, /^}$/ { print; next }
-		/^_setup_opencode_managed_shim_target\(\)/, /^}$/ { print; next }
-		/^_setup_opencode_target_is_safe\(\)/, /^}$/ { print; next }
-		/^_setup_opencode_quote_value\(\)/, /^}$/ { print; next }
-		/^_setup_opencode_v2_shim_version_marker\(\)/, /^}$/ { print; next }
-		/^_setup_append_opencode_v2_session_guard\(\)/, /^}$/ { print; next }
-		/^_setup_append_opencode_v2_tabby_recovery\(\)/, /^}$/ { print; next }
-		/^_setup_write_opencode_v2_shim\(\)/, /^}$/ { print; next }
-		/^_setup_write_opencode_v1_retired_shim\(\)/, /^}$/ { print; next }
-		/^_setup_write_opencode_v1_shim\(\)/, /^}$/ { print; next }
-		/^_setup_opencode_shim_is_current\(\)/, /^}$/ { print; next }
-		/^_setup_ensure_opencode_stable_shim\(\)/, /^}$/ { print; next }
-		/^_setup_record_opencode_binary_path\(\)/, /^}$/ { print; next }
-		/^_setup_opencode_v2_preview_enabled\(\)/, /^}$/ { print; next }
-		/^_setup_find_valid_opencode_binary\(\)/, /^}$/ { print; next }
-		/^_setup_find_existing_v1_for_opencode1\(\)/, /^}$/ { print; next }
-		/^_setup_reconcile_opencode1_shim\(\)/, /^}$/ { print; next }
-		/^_setup_reconcile_retired_opencode_v1_shims\(\)/, /^}$/ { print; next }
-		/^_setup_find_post_install_opencode_binary\(\)/, /^}$/ { print; next }
-		/^_setup_record_valid_opencode_binary\(\)/, /^}$/ { print; next }
-		/^_setup_record_current_opencode_binary\(\)/, /^}$/ { print; next }
-		/^_setup_find_valid_opencode_alternative\(\)/, /^}$/ { print; next }
-		/^_setup_validate_opencode_binary\(\)/, /^}$/ { print; next }
-		/^_setup_opencode_force_heal\(\)/, /^}$/ { print; next }
-		/^_setup_opencode_first_time_install\(\)/, /^}$/ { print; next }
-		/^setup_opencode_cli\(\)/, /^}$/ { print; next }
-		/^setup_opencode_runtimes\(\)/, /^}$/ { print; next }
+		BEGIN {
+			fn_list = \
+				"_setup_opencode_profile_id _setup_opencode_profile_value " \
+				"_setup_opencode_install_package _setup_maybe_upgrade_opencode_v2 " \
+				"_setup_opencode_timeout_cmd _setup_opencode_version_output " \
+				"_setup_opencode_help_output _setup_opencode_help_identifies_opencode " \
+				"_setup_opencode_first_line _setup_opencode_homebrew_owner_action " \
+				"_setup_opencode_print_manual_install_hint _setup_opencode_v2_install_root " \
+				"_setup_opencode_v2_install_binary _setup_install_opencode_package " \
+				"_setup_opencode_installer _setup_opencode_print_missing_installer " \
+				"_setup_opencode_node_path_for_binary _setup_opencode_fallback_path_for_binary " \
+				"_setup_opencode_binary_is_ephemeral _setup_clear_canary_negative_cache " \
+				"_setup_opencode_has_shim_marker _setup_opencode_is_retired_v1_shim " \
+				"_setup_opencode_is_any_managed_shim _setup_opencode_v1_is_retired " \
+				"_setup_opencode_managed_shim_target _setup_opencode_target_is_safe " \
+				"_setup_opencode_unwrap_managed_shim _setup_opencode_quote_value " \
+				"_setup_opencode_v2_shim_version_marker _setup_append_opencode_v2_session_guard " \
+				"_setup_append_opencode_v2_tabby_recovery _setup_append_opencode_v2_recursion_guard " \
+				"_setup_write_opencode_v2_shim _setup_write_opencode_v1_retired_shim " \
+				"_setup_write_opencode_v1_shim _setup_opencode_shim_is_current " \
+				"_setup_opencode_resolve_non_shim_target _setup_ensure_opencode_stable_shim " \
+				"_setup_record_opencode_binary_path _setup_opencode_v2_preview_enabled " \
+				"_setup_find_valid_opencode_binary _setup_find_existing_v1_for_opencode1 " \
+				"_setup_reconcile_opencode1_shim _setup_reconcile_retired_opencode_v1_shims " \
+				"_setup_find_post_install_opencode_binary _setup_record_valid_opencode_binary " \
+				"_setup_record_current_opencode_binary _setup_find_valid_opencode_alternative " \
+				"_setup_validate_opencode_binary _setup_opencode_force_heal " \
+				"_setup_opencode_first_time_install setup_opencode_cli setup_opencode_runtimes"
+			n = split(fn_list, names, " ")
+			for (i = 1; i <= n; i++) want[names[i]] = 1
+			in_fn = 0
+		}
+		!in_fn && /^[A-Za-z0-9_]+\(\)/ {
+			fn = $0
+			sub(/\(\).*/, "", fn)
+			if (fn in want) {
+				in_fn = 1
+				print
+				next
+			}
+		}
+		in_fn {
+			print
+			if (/^}$/) in_fn = 0
+		}
 	' "$TOOL_INSTALL" >"$SANDBOX/extract.sh"
 	# Verify extraction worked
 	if ! grep -q "^_setup_validate_opencode_binary()" "$SANDBOX/extract.sh"; then
@@ -1504,6 +1500,81 @@ v2_tui_out=$(HOME="$v2_acp_shim_home" AIDEVOPS_REMOTE_INTERFACE=1 \
 	"$v2_acp_shim_home/.local/bin/opencode2")
 assert_eq "V2 shim still scrubs remote-interface context on normal TUI launch" \
 	"REMOTE= OVERLAY= ORIGIN= WORKER=" "$v2_tui_out"
+
+# GH#43391: V2 opencode2 shim must never target the retired-V1 opencode shim
+# (which execs opencode2 -> infinite loop / process exhaustion), and runtime
+# recursion guards must fail fast on both exec and Tabby-recovery loops while
+# allowing legitimate nested opencode2 calls.
+echo "GH#43391: retired-V1 shim cycle prevention and V2 runtime recursion guard"
+(
+	source_extracted
+	loop_home="$SANDBOX/gh43391-home"
+	loop_runtime="$loop_home/.aidevops/runtimes/opencode-v2/runtime/node_modules/.bin"
+	mkdir -p "$loop_home/.local/bin" "$loop_runtime"
+	cat >"$loop_runtime/opencode2" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+--version) printf 'opencode v2.6.6\n' ;;
+--help) printf 'OpenCode command line interface\nrun  Run OpenCode with a message\n' ;;
+nested-check) "$HOME/.local/bin/opencode2" --version ;;
+esac
+exit 0
+EOF
+	chmod +x "$loop_runtime/opencode2"
+	export HOME="$loop_home"
+	export AIDEVOPS_OPENCODE_PROFILE=v2
+	export AIDEVOPS_OPENCODE_V2_ROOT="$loop_home/.aidevops/runtimes/opencode-v2"
+	_setup_opencode_binary_is_ephemeral() { return 1; }
+	# Build valid V2 shim and retired-V1 shim (~/.local/bin/opencode -> ~/.local/bin/opencode2).
+	_setup_ensure_opencode_stable_shim "$loop_runtime/opencode2" >/dev/null
+	_setup_write_opencode_v1_retired_shim "$loop_home/.local/bin/opencode" "$loop_home/.local/bin/opencode2"
+	chmod +x "$loop_home/.local/bin/opencode"
+	# Cycle guard must reject retired-V1 shim as a target for opencode2.
+	if _setup_opencode_target_is_safe "$loop_home/.local/bin/opencode" "$loop_home/.local/bin/opencode2"; then
+		printf 'safe-check=accepted-cycle\n'
+	else
+		printf 'safe-check=rejected-cycle\n'
+	fi
+	# Calling _setup_ensure_opencode_stable_shim with the retired-V1 shim must
+	# unwrap to the real runtime binary rather than creating opencode2 -> opencode.
+	_setup_ensure_opencode_stable_shim "$loop_home/.local/bin/opencode" >/dev/null
+	printf 'v2-target=%s\n' "$(_setup_opencode_managed_shim_target "$loop_home/.local/bin/opencode2")"
+	printf 'normal-ver=%s\n' "$("$loop_home/.local/bin/opencode2" --version)"
+	printf 'tabby-ver=%s\n' "$(AIDEVOPS_TABBY_V2_RECOVERY=1 "$loop_home/.local/bin/opencode2" --version)"
+	printf 'nested-ver=%s\n' "$("$loop_home/.local/bin/opencode2" nested-check)"
+	# Even if a shim is artificially forced to target the retired-V1 shim, runtime
+	# recursion guards must fail fast (exit 126) on both exec and Tabby branches.
+	_setup_write_opencode_v2_shim "$loop_home/.local/bin/opencode2" "$loop_home/.local/bin/opencode" ""
+	chmod +x "$loop_home/.local/bin/opencode2"
+	rc_exec=0
+	"$loop_home/.local/bin/opencode2" --version >/dev/null 2>&1 || rc_exec=$?
+	rc_tabby=0
+	AIDEVOPS_TABBY_V2_RECOVERY=1 "$loop_home/.local/bin/opencode2" --version >/dev/null 2>&1 || rc_tabby=$?
+	printf 'exec-loop-rc=%s\n' "$rc_exec"
+	printf 'tabby-loop-rc=%s\n' "$rc_tabby"
+	# Self-heal: re-running _setup_ensure_opencode_stable_shim against the broken
+	# cycle must recover via _setup_find_valid_opencode_binary to the runtime binary.
+	_setup_ensure_opencode_stable_shim "$loop_home/.local/bin/opencode" >/dev/null
+	printf 'healed-target=%s\n' "$(_setup_opencode_managed_shim_target "$loop_home/.local/bin/opencode2")"
+) >"$SANDBOX/gh43391-results"
+assert_eq "GH#43391: target_is_safe rejects retired-V1 -> opencode2 cycle" \
+	"safe-check=rejected-cycle" "$(grep '^safe-check=' "$SANDBOX/gh43391-results")"
+assert_eq "GH#43391: opencode2 shim keeps runtime binary target when given retired-V1 shim" \
+	"v2-target=$SANDBOX/gh43391-home/.aidevops/runtimes/opencode-v2/runtime/node_modules/.bin/opencode2" \
+	"$(grep '^v2-target=' "$SANDBOX/gh43391-results")"
+assert_eq "GH#43391: opencode2 --version works normally" \
+	"normal-ver=opencode v2.6.6" "$(grep '^normal-ver=' "$SANDBOX/gh43391-results")"
+assert_eq "GH#43391: opencode2 --version works with AIDEVOPS_TABBY_V2_RECOVERY=1" \
+	"tabby-ver=opencode v2.6.6" "$(grep '^tabby-ver=' "$SANDBOX/gh43391-results")"
+assert_eq "GH#43391: nested opencode2 --version succeeds inside opencode2" \
+	"nested-ver=opencode v2.6.6" "$(grep '^nested-ver=' "$SANDBOX/gh43391-results")"
+assert_eq "GH#43391: runtime guard catches exec cycle with exit 126" \
+	"exec-loop-rc=126" "$(grep '^exec-loop-rc=' "$SANDBOX/gh43391-results")"
+assert_eq "GH#43391: runtime guard catches Tabby child cycle with exit 126" \
+	"tabby-loop-rc=126" "$(grep '^tabby-loop-rc=' "$SANDBOX/gh43391-results")"
+assert_eq "GH#43391: setup self-heals a broken cyclic opencode2 shim" \
+	"healed-target=$SANDBOX/gh43391-home/.aidevops/runtimes/opencode-v2/runtime/node_modules/.bin/opencode2" \
+	"$(grep '^healed-target=' "$SANDBOX/gh43391-results")"
 
 echo ""
 echo "===== Results: $PASS passed, $FAIL failed ====="

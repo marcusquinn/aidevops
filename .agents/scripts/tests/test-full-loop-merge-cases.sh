@@ -457,9 +457,11 @@ _merge_execute '$pr_number' '$repo' '$merge_method' '$has_admin' '$has_auto'
 RUNNER_EOF
 	chmod +x "$tmp_runner"
 
-	# Run in a subprocess with our stubs on PATH
+	# Run in a subprocess with our stubs on PATH. Drop inherited gh cache
+	# locations so the gh cache resolves under the fixture HOME (GH#43438).
 	local rc=0
-	env PATH="${TEST_ROOT}/bin:${scripts_dir}:${PATH}" \
+	env -u XDG_CACHE_HOME -u GH_CACHE_DIR \
+		PATH="${TEST_ROOT}/bin:${scripts_dir}:${PATH}" \
 		HOME="${TEST_ROOT}/home" \
 		FULL_LOOP_HEADLESS="${FULL_LOOP_HEADLESS:-}" \
 		FULL_LOOP_VERIFIED_PR_HEAD_SHA="${FULL_LOOP_VERIFIED_PR_HEAD_SHA:-}" \

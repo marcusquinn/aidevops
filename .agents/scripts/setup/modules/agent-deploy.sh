@@ -331,6 +331,7 @@ _verify_deployed_core_plugin_freshness() {
 		"plugins/opencode-aidevops/runtime-bundle-lease.mjs"
 		"plugins/opencode-aidevops/runtime-bundle-lease-lock.mjs"
 		"plugins/opencode-aidevops/runtime-profile.mjs"
+		"plugins/opencode-aidevops/tabby-archive.mjs"
 		"plugins/opencode-aidevops/tool-schema.mjs"
 		"plugins/opencode-aidevops/tui-prompts.mjs"
 		"plugins/opencode-aidevops/tui-messages.mjs"
@@ -1344,27 +1345,54 @@ _opencode_v2_connected_clients_count() {
 # OpenCode V2 runs a long-lived background service. After the runtime bundle
 # swaps underneath it, locations that service opens for the first time stop
 # loading the aidevops plugin, so provider OAuth hooks are absent and requests
-# fail with "API key is invalid". Restart the service when idle and no TUI
-# clients are attached; if any V2 session is busy or a client is connected,
-# defer with a warning so active or open interactive tabs are not disrupted
-# (override with AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART=1).
+# fail with "API key is invalid". Restart immediately when idle with no clients
+# attached. If any V2 session is busy, defer with a warning and persist a
+# deferral marker. If clients are connected, coalesce restarts behind the
+# bundle-restart grace window (AIDEVOPS_OPENCODE_V2_BUNDLE_RESTART_IDLE_GRACE_SECONDS,
+# default 4h; 0 disables automatic connected-client restarts) and require quiet
+# heartbeats (AIDEVOPS_OPENCODE_V2_BUNDLE_RESTART_IDLE_QUIET_SECONDS, default
+# 15m) plus an empty /api/session/active probe before restarting (GH#43392,
+# GH#43459; override with AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART=1).
 # Restart through the managed opencode2 shim: it drops the caller's session and
 # headless environment so the restarted service stays interactive (GH#32498).
+_agent_deploy_load_v2_upgrade_lib() {
+	declare -F opencode_v2_bundle_record_deferral >/dev/null 2>&1 && return 0
+	local lib_path=""
+	local mod_dir="${BASH_SOURCE[0]%/*}"
+	for lib_path in \
+		"${mod_dir}/../../opencode-v2-runtime-upgrade-lib.sh" \
+		"${HOME}/.aidevops/agents/scripts/opencode-v2-runtime-upgrade-lib.sh"; do
+		if [[ -f "$lib_path" ]]; then
+			# shellcheck source=../../opencode-v2-runtime-upgrade-lib.sh
+			# shellcheck disable=SC1091
+			source "$lib_path" && return 0
+		fi
+	done
+	return 1
+}
+
 _restart_opencode_v2_service_after_deploy() {
 	[[ "${AIDEVOPS_SKIP_OPENCODE_V2_SERVICE_RESTART:-0}" == "1" ]] && return 0
 	local v2_root="${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}"
 	local state_home="${AIDEVOPS_OPENCODE_V2_STATE_HOME:-${v2_root}/state}"
 	local service_file="${state_home}/opencode/service.json"
-	[[ -f "$service_file" ]] || return 0
-	command -v jq >/dev/null 2>&1 || return 0
+	local has_deferral_lib=0
+	_agent_deploy_load_v2_upgrade_lib && has_deferral_lib=1
+	if [[ ! -f "$service_file" ]] || ! command -v jq >/dev/null 2>&1; then
+		((has_deferral_lib)) && opencode_v2_bundle_clear_deferral "$state_home"
+		return 0
+	fi
 
 	local service_pid=""
 	service_pid=$(jq -r '.pid // empty' "$service_file" 2>/dev/null) || service_pid=""
-	[[ "$service_pid" =~ ^[0-9]+$ ]] || return 0
-	kill -0 "$service_pid" 2>/dev/null || return 0
+	if [[ ! "$service_pid" =~ ^[0-9]+$ ]] || ! kill -0 "$service_pid" 2>/dev/null; then
+		((has_deferral_lib)) && opencode_v2_bundle_clear_deferral "$state_home"
+		return 0
+	fi
 
 	# Never kill the service hosting the session that is running this setup.
 	if _process_is_self_or_ancestor "$service_pid"; then
+		((has_deferral_lib)) && opencode_v2_bundle_record_deferral "$service_pid" "self_hosted" 1 0 "$state_home"
 		print_warning "OpenCode V2 service hosts this session; run 'opencode2 service restart' afterwards to load the new aidevops bundle"
 		return 0
 	fi
@@ -1373,13 +1401,17 @@ _restart_opencode_v2_service_after_deploy() {
 		local busy_sessions=0 connected_clients=0
 		busy_sessions=$(_opencode_v2_busy_sessions_count "$service_pid")
 		if [[ "$busy_sessions" =~ ^[0-9]+$ ]] && ((busy_sessions > 0)); then
+			((has_deferral_lib)) && opencode_v2_bundle_record_deferral "$service_pid" "busy_sessions" 0 "$busy_sessions" "$state_home"
 			print_warning "OpenCode V2 service has ${busy_sessions} busy session(s); deferring restart — run 'opencode2 service restart' when idle (or set AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART=1)"
 			return 0
 		fi
 		connected_clients=$(_opencode_v2_connected_clients_count "$service_pid" "$service_file")
 		if [[ "$connected_clients" =~ ^[0-9]+$ ]] && ((connected_clients > 0)); then
-			print_warning "OpenCode V2 service has ${connected_clients} connected client(s); deferring restart — run 'opencode2 service restart' when idle (or set AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART=1)"
-			return 0
+			if [[ "$has_deferral_lib" -eq 0 ]] || ! opencode_v2_bundle_verify_idle_for_restart "$service_pid" "$service_file" "$state_home"; then
+				((has_deferral_lib)) && opencode_v2_bundle_record_deferral "$service_pid" "connected_clients" "$connected_clients" 0 "$state_home"
+				print_warning "OpenCode V2 service has ${connected_clients} connected client(s); deferring restart — run 'opencode2 service restart' when idle (or set AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART=1)"
+				return 0
+			fi
 		fi
 	fi
 
@@ -1388,6 +1420,7 @@ _restart_opencode_v2_service_after_deploy() {
 	[[ -f "$resolved_file" ]] && v2_bin=$(<"$resolved_file")
 	[[ -n "$v2_bin" && -x "$v2_bin" ]] || v2_bin="$HOME/.local/bin/opencode2"
 	if [[ ! -x "$v2_bin" ]]; then
+		((has_deferral_lib)) && opencode_v2_bundle_record_deferral "$service_pid" "binary_missing" 0 0 "$state_home"
 		print_warning "OpenCode V2 service is running but opencode2 was not found; run 'opencode2 service restart' to load the new aidevops bundle"
 		return 0
 	fi
@@ -1399,8 +1432,10 @@ _restart_opencode_v2_service_after_deploy() {
 		"$v2_bin" service restart >/dev/null 2>&1 || restart_rc=$?
 	fi
 	if [[ "$restart_rc" -eq 0 ]]; then
+		((has_deferral_lib)) && opencode_v2_bundle_clear_deferral "$state_home"
 		print_success "Restarted OpenCode V2 background service to load the new aidevops bundle"
 	else
+		((has_deferral_lib)) && opencode_v2_bundle_record_deferral "$service_pid" "restart_failed" 0 0 "$state_home"
 		print_warning "OpenCode V2 service restart failed (exit $restart_rc); run 'opencode2 service restart' manually"
 	fi
 	return 0
@@ -1501,6 +1536,28 @@ _migrate_opencode_v2_config_to_stable_plugin() {
 	return 0
 }
 
+# Desktop requires real files inside the package. Publish the descriptor last;
+# enabling the GUI remains a separate, hash-bound approval.
+_deploy_stable_opencode_gui() {
+	local gui="$1"
+	local dest="$2"
+	local asset="" relative=""
+	[[ -f "$gui/plugin.toml" ]] || return 0
+	[[ ! -L "$gui" && ! -L "$dest" ]] || return 1
+	mkdir -p "$dest" || return 1
+	[[ ! -L "$gui/icons" && ! -L "$dest/icons" ]] || return 1
+	if [[ -d "$gui/icons" ]]; then
+		mkdir -p "$dest/icons" || return 1
+	fi
+	for asset in "$gui"/*.js "$gui"/icons/*.svg "$gui/plugin.toml"; do
+		[[ "$asset" == "$gui/icons/*.svg" && ! -e "$asset" ]] && continue
+		relative="${asset#"$gui"/}"
+		[[ -f "$asset" && ! -L "$asset" && ! -d "$dest/$relative" ]] || return 1
+		_write_stable_plugin_file_atomic "$dest/$relative" "$(<"$asset")"$'\n' || return 1
+	done
+	return 0
+}
+
 # _deploy_stable_opencode_v2_plugin agents_dir [dest_dir]
 # OpenCode V2 validates local plugin directories via ConfigPluginSource.scan:
 # realpath(dir) must contain realpath(Bun.resolveSync(entry, dir)). Because
@@ -1538,6 +1595,7 @@ _deploy_stable_opencode_v2_plugin() {
 	else
 		pkg_json=$'{\n  "type": "module",\n  "main": "./index.mjs",\n  "exports": "./index.mjs"\n}\n'
 	fi
+	_deploy_stable_opencode_gui "$plugin_src_real/v2-plugin/gui" "$dest_dir/gui" || return 1
 	_write_stable_plugin_file_atomic "$dest_dir/package.json" "$pkg_json" || return 1
 
 	index_js=$(printf '%s\n' \

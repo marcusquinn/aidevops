@@ -145,6 +145,18 @@ EOF
 	garbage)
 		printf '{"last_timestamp":"not-a-date"}' >"$state_file"
 		;;
+	stale_with_fresh_tick)
+		local stale_ts fresh_ts tick_file
+		stale_ts=$(date -u -v-2H '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null \
+			|| date -u -d '-2 hours' '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null \
+			|| echo '2020-01-01T00:00:00Z')
+		fresh_ts=$(date -u -v-1M '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null \
+			|| date -u -d '-1 minute' '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null \
+			|| date -u '+%Y-%m-%dT%H:%M:%SZ')
+		printf '{"last_timestamp":"%s"}' "$stale_ts" >"$state_file"
+		tick_file="${state_file%.json}-scheduler-tick.json"
+		printf '{"last_scheduler_tick":"%s","last_skip_reason":"concurrent_update_running"}' "$fresh_ts" >"$tick_file"
+		;;
 	esac
 
 	# PATH order: stubs first, then real binaries.
@@ -615,6 +627,85 @@ else
 	print_result "systemd status distinguishes active from enabled and shows next fire" "FAIL" "$_status_output"
 fi
 
+# Test (GH#43395): concurrent-update skips record last_scheduler_tick without
+# clobbering latched deploy_refused state, and cmd_check clears stale
+# daemon-disabled.advisory only when the daemon is loaded (never following symlinks).
+test_concurrent_skip_tick_and_advisory_self_heal() (
+	local implementation="$1"
+	local fixture
+	fixture=$(mktemp -d)
+	trap 'rm -rf "$fixture"' EXIT
+	local HOME="$fixture/home"
+	local STATE_FILE="$HOME/.aidevops/cache/auto-update-state.json"
+	local AIDEVOPS_ADVISORIES_DIR="$HOME/.aidevops/advisories"
+	local INSTALL_DIR="$fixture/repo"
+	mkdir -p "$HOME/.aidevops/cache" "$AIDEVOPS_ADVISORIES_DIR" "$INSTALL_DIR" "$HOME/.aidevops/agents"
+	printf '3.39.450\n' >"$HOME/.aidevops/agents/VERSION"
+	printf '{"last_status":"deploy_refused","last_timestamp":"2020-01-01T00:00:00Z","deploy_refusal":{"first_timestamp":"2020-01-01T00:00:00Z","count":2,"target_version":"3.39.453","reason":"broker mismatch","fingerprint":"broker:abc"}}\n' >"$STATE_FILE"
+	printf '[WARN] auto-update daemon is not running normally\n' >"$AIDEVOPS_ADVISORIES_DIR/daemon-disabled.advisory"
+	# shellcheck source=../auto-update-helper-check.sh
+	source "$CHECK_LIBRARY"
+	if [[ "$implementation" == orchestrator ]]; then
+		eval "$(sed -n '/^_cmd_check_acquire() {/,/^}/p; /^cmd_check() {/,/^}/p' "$HELPER")"
+	fi
+	log_info() { : "$1"; return 0; }
+	log_warn() { : "$1"; return 0; }
+	is_feature_enabled() { return 0; }
+	is_update_running() { return 0; }
+	_daemon_is_loaded() { return 0; }
+
+	# 1. Concurrent skip records last_scheduler_tick in the dedicated tick file
+	#    without touching STATE_FILE (never races with deploy_refused writes) and clears advisory.
+	local rc=0
+	local state_before=""
+	state_before=$(<"$STATE_FILE")
+	_cmd_check_acquire || rc=$?
+	[[ "$rc" -eq 1 ]] || return 1
+	[[ "$(<"$STATE_FILE")" == "$state_before" ]] || return 1
+	local tick_file="${STATE_FILE%.json}-scheduler-tick.json"
+	jq -e '(.last_scheduler_tick | length > 0) and .last_skip_reason == "concurrent_update_running"' "$tick_file" >/dev/null || return 1
+	[[ ! -e "$AIDEVOPS_ADVISORIES_DIR/daemon-disabled.advisory" ]] || return 1
+
+	# 2. When daemon is NOT loaded, manual check must NOT clear daemon-disabled.advisory.
+	printf '[WARN] daemon not installed\n' >"$AIDEVOPS_ADVISORIES_DIR/daemon-disabled.advisory"
+	_daemon_is_loaded() { return 1; }
+	_auto_update_clear_daemon_disabled_advisory
+	[[ -f "$AIDEVOPS_ADVISORIES_DIR/daemon-disabled.advisory" ]] || return 1
+
+	# 3. Symlinked daemon-disabled.advisory must never be followed/deleted.
+	printf 'target\n' >"$fixture/victim"
+	rm -f "$AIDEVOPS_ADVISORIES_DIR/daemon-disabled.advisory"
+	ln -s "$fixture/victim" "$AIDEVOPS_ADVISORIES_DIR/daemon-disabled.advisory"
+	_daemon_is_loaded() { return 0; }
+	_auto_update_clear_daemon_disabled_advisory
+	[[ -L "$AIDEVOPS_ADVISORIES_DIR/daemon-disabled.advisory" && -f "$fixture/victim" ]] || return 1
+
+	# 4. Healthy up_to_date cmd_check clears stale regular daemon-disabled.advisory.
+	rm -f "$AIDEVOPS_ADVISORIES_DIR/daemon-disabled.advisory"
+	printf '[WARN] stale advisory\n' >"$AIDEVOPS_ADVISORIES_DIR/daemon-disabled.advisory"
+	printf '{"last_status":"up_to_date","last_timestamp":"2020-01-01T00:00:00Z"}\n' >"$STATE_FILE"
+	is_update_running() { return 1; }
+	acquire_lock() { return 0; }
+	release_lock() { return 0; }
+	ensure_dirs() { return 0; }
+	get_local_version() { printf '3.39.453\n'; }
+	get_remote_version() { printf '3.39.453\n'; }
+	_cmd_check_git_update() { return 0; }
+	_cmd_check_stale_agent_redeploy() { return 0; }
+	run_freshness_checks() { return 0; }
+	update_state() { _auto_update_write_state "$@"; }
+	cmd_check || return 1
+	[[ ! -e "$AIDEVOPS_ADVISORIES_DIR/daemon-disabled.advisory" ]] || return 1
+	return 0
+)
+for implementation in library orchestrator; do
+	if test_concurrent_skip_tick_and_advisory_self_heal "$implementation"; then
+		print_result "$implementation: GH#43395 concurrent skip records scheduler tick without clobbering refusal and self-heals advisory" "PASS"
+	else
+		print_result "$implementation: GH#43395 concurrent skip records scheduler tick without clobbering refusal and self-heals advisory" "FAIL"
+	fi
+done
+
 # Skip platform-specific runtime tests on non-macOS for now: the launchctl
 # stub model is macOS-shaped. The structural checks above cover the
 # correctness of the function definitions; runtime tests below only run
@@ -671,6 +762,16 @@ if [[ "$rc" -eq 1 ]]; then
 else
 	print_result "health-check exits 1 when state is stale" "FAIL" \
 		"got rc=$rc, expected 1"
+fi
+
+# Test 4b (GH#43395): loaded, stale last_timestamp but fresh last_scheduler_tick → exit 0
+rc=0
+_run_in_sandbox loaded stale_with_fresh_tick health-check --quiet || rc=$?
+if [[ "$rc" -eq 0 ]]; then
+	print_result "GH#43395 health-check exits 0 when last_scheduler_tick is fresh despite stale last_timestamp" "PASS"
+else
+	print_result "GH#43395 health-check exits 0 when last_scheduler_tick is fresh despite stale last_timestamp" "FAIL" \
+		"got rc=$rc, expected 0"
 fi
 
 # Test 5: loaded, garbage state → exit 1

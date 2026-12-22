@@ -50,6 +50,35 @@ test("codexUsageUpdateFromHeaders parses x-codex primary (5h) and secondary (7d)
   assert.equal(patch.usage7dResetAt, NOW + 172_800_000);
 });
 
+test("weekly Codex primary ignores an empty secondary and updates pacing aliases", () => {
+  const headers = new Headers({
+    "x-codex-primary-window-minutes": "10080",
+    "x-codex-primary-used-percent": "1",
+    "x-codex-primary-reset-after-seconds": "536400",
+    "x-codex-secondary-window-minutes": "0",
+    "x-codex-secondary-used-percent": "0",
+  });
+  const patch = codexUsageUpdateFromHeaders({}, headers, NOW);
+  assert.equal(patch.usage7dRemainingPct, 99);
+  assert.equal(patch.usage7dResetAt, NOW + 149 * HOUR);
+  assert.equal(patch.usageResetAt, patch.usage7dResetAt);
+  assert.equal(patch.usageRemainingPct, 99);
+  assert.equal(patch.usage5hRemainingPct, undefined);
+  assert.equal(patch.usage5hResetAt, undefined);
+
+  headers.set("x-codex-secondary-window-minutes", "300");
+  headers.set("x-codex-secondary-reset-after-seconds", "3600");
+  const both = codexUsageUpdateFromHeaders({}, headers, NOW);
+  assert.equal(both.usage5hRemainingPct, 100);
+  assert.equal(both.usage5hResetAt, NOW + HOUR);
+  assert.equal(both.usage7dRemainingPct, 99);
+});
+
+test("a reset-less secondary without a duration cannot invent weekly quota", () => {
+  const headers = new Headers({ "x-codex-secondary-used-percent": "0" });
+  assert.equal(codexUsageUpdateFromHeaders({}, headers, NOW), null);
+});
+
 test("freshly-reset seats stop starving behind seats with future resets", () => {
   const freshlyReset = {
     usageResetAt: NOW - 48 * HOUR,

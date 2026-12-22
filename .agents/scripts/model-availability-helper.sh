@@ -111,7 +111,7 @@ get_provider_key_vars() {
 	groq) echo "GROQ_API_KEY" ;;
 	deepseek) echo "DEEPSEEK_API_KEY" ;;
 	opencode) echo "OPENCODE_API_KEY" ;;
-	local | ollama) echo "" ;;
+	local | ollama | agy | antigravity | agy-3p | agy-gemini) echo "" ;;
 	*)
 		if declare -F _custom_provider_key_vars >/dev/null 2>&1; then
 			_custom_provider_key_vars "$provider"
@@ -123,11 +123,19 @@ get_provider_key_vars() {
 	return 0
 }
 
+# Check if a provider is an Antigravity (agy) virtual provider
+_is_agy_provider() {
+	case "${1:-}" in
+	agy | antigravity | agy-3p | agy-gemini) return 0 ;;
+	*) return 1 ;;
+	esac
+}
+
 # Check if a provider name is known
 is_known_provider() {
 	local provider="$1"
 	case "$provider" in
-	anthropic | openai | google | openrouter | groq | deepseek | zai-coding-plan | opencode-go | local | ollama) return 0 ;;
+	anthropic | openai | google | openrouter | groq | deepseek | zai-coding-plan | opencode-go | local | ollama | agy | antigravity | agy-3p | agy-gemini) return 0 ;;
 	*)
 		if declare -F _custom_provider_is_declared >/dev/null 2>&1; then
 			_custom_provider_is_declared "$provider"

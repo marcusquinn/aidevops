@@ -86,18 +86,20 @@ def _ledger_session_ids(ledger_db: Path) -> set[str]:
         return set()
 
 
-def _active_service_ids(service: tuple[str, dict[str, str]] | None) -> set[str]:
+def _active_service_ids(service: tuple[str, dict[str, str]] | None) -> set[str] | None:
     if service is None:
-        return set()
+        return None
     req = Request(f"{service[0]}/api/session/active", headers=service[1], method="GET")
     try:
         with urlopen(req, timeout=5) as resp:  # nosec B310 - loopback verified
             payload: Any = json.loads(resp.read().decode("utf-8") or "{}")
     except (HTTPError, URLError, OSError, ValueError):
-        return set()
+        return None
     items = payload.get("data") if isinstance(payload, dict) else payload
+    if isinstance(items, dict):
+        return set(items)
     if not isinstance(items, list):
-        return set()
+        return None
     return {
         item if isinstance(item, str) else item["id"]
         for item in items
@@ -193,6 +195,9 @@ def _cmd_sweep(args: argparse.Namespace) -> int:
     ledger_ids = _ledger_session_ids(Path(args.ledger_db).expanduser())
     service_json = Path(args.service_json).expanduser() if args.service_json else _default_service_json()
     active_ids = _active_service_ids(load_loopback_service(service_json))
+    if active_ids is None:
+        print("sweep deferred: active service state unavailable", file=sys.stderr)
+        return 1
     cutoff_ms = int((time.time() - max(0, args.min_age_seconds)) * 1000)
     candidates = _find_sweep_candidates(shared_db, ledger_ids, active_ids, cutoff_ms)
     batch = candidates[: args.limit] if args.limit > 0 else candidates

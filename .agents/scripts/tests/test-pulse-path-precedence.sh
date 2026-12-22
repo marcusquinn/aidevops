@@ -7,6 +7,15 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPTS_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 BASH_BIN="$(command -v bash)"
+# The fixture PATHs below hold only fake operator dirs and the daemon fallback,
+# which need not contain Git (NixOS keeps it in the system profile). This suite
+# asserts PATH composition, so pass the host's native Git through the supported
+# override instead of depending on where the host installs it (GH#43438).
+# shellcheck disable=SC2016 # Expanded by the child shell.
+NATIVE_GIT=$(AIDEVOPS_RUNTIME_ENV_LIBRARY_ONLY=1 "$BASH_BIN" -c 'source "$1/runtime-env.sh" && aidevops_resolve_native_git ""' _ "$SCRIPTS_DIR") || {
+	printf 'FAIL: native Git unavailable on the host PATH\n' >&2
+	exit 1
+}
 
 # Every launchd/cron entrypoint bootstraps PATH through runtime-env.sh with the
 # daemon profile. Exercise each script's actual bootstrap lines (not a copy)
@@ -33,7 +42,7 @@ for entry in "${entrypoints[@]}"; do
 	' "$script")"
 	for initial in configured empty unset; do
 		# shellcheck disable=SC2016 # Expand test arguments inside the isolated child shell.
-		"$BASH_BIN" -c '
+		AIDEVOPS_REAL_GIT_BIN="$NATIVE_GIT" "$BASH_BIN" -c '
 			set -eu
 			initial="$1"
 			block="$2"

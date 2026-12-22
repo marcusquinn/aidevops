@@ -19,7 +19,7 @@ import {
   REFRESH_TTL_MS,
   stripGreetingFallback,
 } from "./greeting.mjs";
-import { pinSessionGreeting } from "./root-session-greeting-gate.mjs";
+import { pinSessionGreeting, sessionGreetingPins } from "./root-session-greeting-gate.mjs";
 
 export { pinSessionGreeting };
 
@@ -75,9 +75,10 @@ export function getTokenAdvisoryInitial(input) {
  * Create per-session TTSR state.
  * @param {string} ttsrRulesPath
  * @param {(path: string) => string} readIfExists
+ * @param {Map<string, string>} pinnedGreetings
  * @returns {object}
  */
-function createTtsrState(ttsrRulesPath, readIfExists) {
+function createTtsrState(ttsrRulesPath, readIfExists, pinnedGreetings) {
   return {
     ttsrRulesPath,
     readIfExists,
@@ -88,7 +89,7 @@ function createTtsrState(ttsrRulesPath, readIfExists) {
     /** @type {Map<string, number>} Maps sessionID → highest threshold warned about. */
     tokenAdvisoryState: new Map(),
     /** @type {Map<string, string>} Maps root sessionID → greeting block pinned at first use. */
-    pinnedGreetings: new Map(),
+    pinnedGreetings,
   };
 }
 
@@ -430,7 +431,7 @@ export function createTtsrHooks(deps) {
   const isHeadless = deps.isHeadless || (() => false);
   const shouldInjectGreeting = deps.shouldInjectGreeting || (async () => !isHeadless());
   const ttsrRulesPath = join(agentsDir, "configs", "ttsr-rules.json");
-  const state = createTtsrState(ttsrRulesPath, readIfExists);
+  const state = createTtsrState(ttsrRulesPath, readIfExists, sessionGreetingPins(deps));
   const greetingOptions = {
     readGreetingCache: deps.readGreetingCache,
     now: deps.now,

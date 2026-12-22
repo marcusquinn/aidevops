@@ -210,6 +210,27 @@ components:
 
 ## Overview
 
+The OpenCode Desktop companion follows the host theme, font, controls and spacing.
+Left-align the single **AIDevOps** `>_` mark and label with **New session**.
+Use the same monochrome prompt mark for the panel and all three settings pages.
+The full row opens the menu. Anchor it to a focusable child, not the host-owned
+slot root (`v2-plugin/gui/navigation.js`). Keep device details and project lists
+out of that row. Use native menu navigation, wrapping
+panel actions and scrollable results (`v2-plugin/gui/init.js`). Offer OpenMono
+for distance reading via the opt-in workflow, never as a hard-coded font.
+Project rails use the same path-derived colours as Tabby. Keep each rail beside
+its wrapping label in one full-width, focusable row, including pinned projects.
+Keep the local computer name visible and distinguish the cloud agent
+from the main composer. Require a second explicit click for routine and colour changes.
+Show device-local controls separately from portable presets. Name the target
+project before confirming automation changes. **Secrets** has its own menu item
+and page. Reveal names only on demand, with a clear Hide action. Use a masked
+native dialog for creation, never show existing values, and confirm deletion
+by name. Keep credential values out of chat, the clipboard and page state.
+Use the settings viewport for continuous, virtualized inventory lists. Keep
+**Save Secret** above the composer contextual: only for a finished assistant
+suggestion. Always let the user review the name before entering a value.
+
 AI DevOps has one brand and two design files:
 
 | File | Owns |

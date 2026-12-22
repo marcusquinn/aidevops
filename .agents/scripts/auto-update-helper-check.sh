@@ -531,12 +531,16 @@ _cmd_check_acquire() {
 	# Skip if another update is already running
 	if is_update_running; then
 		log_info "Another update process is running, skipping"
+		_auto_update_record_scheduler_tick "concurrent_update_running"
+		_auto_update_clear_daemon_disabled_advisory
 		return 1
 	fi
 
 	# Acquire lock
 	if ! acquire_lock; then
 		log_warn "Could not acquire lock, skipping check"
+		_auto_update_record_scheduler_tick "lock_held"
+		_auto_update_clear_daemon_disabled_advisory
 		return 1
 	fi
 	return 0
@@ -574,6 +578,7 @@ cmd_check() {
 	if [[ "$current" == "unknown" || "$remote" == "unknown" ]]; then
 		log_warn "Could not determine versions (local=$current, remote=$remote)"
 		update_state "check" "$current" "version_unknown"
+		_auto_update_clear_daemon_disabled_advisory
 		run_freshness_checks
 		return 0
 	fi
@@ -588,6 +593,7 @@ cmd_check() {
 		if ! _state_has_unresolved_deploy_refusal "$current"; then
 			update_state "check" "$current" "up_to_date"
 		fi
+		_auto_update_clear_daemon_disabled_advisory
 		run_freshness_checks
 		return 0
 	fi
@@ -597,6 +603,7 @@ cmd_check() {
 		return 1
 	fi
 
+	_auto_update_clear_daemon_disabled_advisory
 	run_freshness_checks
 	return 0
 }

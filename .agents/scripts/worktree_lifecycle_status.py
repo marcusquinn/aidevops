@@ -15,6 +15,7 @@ import sqlite3
 import subprocess
 import time
 
+from canonical_write_worktree_base import worktree_base_dir_from_environment
 import worktree_lifetime_archive as archive
 import worktree_lifecycle_terminal as terminal
 import worktree_lifetime_launch as launch_contract
@@ -73,6 +74,7 @@ def records(limit, selected_paths=None):
                                  last_reconcile_at=last_attempt,
                                  reconcile_error=operation.get("reconcile_error"),
                                  lifecycle=launch_contract.summary(record))
+                    entry.update(process_reconciliation.observations(record, entry["source"]))
                 except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as error:
                     entry.update(state="unknown", error=type(error).__name__)
                 result["entries"].append(entry)
@@ -119,7 +121,7 @@ def report(limit):
     return {"schema": "aidevops.worktree-lifecycle-status/v1", "observed_at": time.time(),
             "registry": records(limit), "cleanup_last_success": last_success, "scheduler": scheduler(),
             "storage": {
-                "worktrees": storage(Path(os.environ.get("AIDEVOPS_WORKTREE_BASE_DIR") or home / "Git/_worktrees")),
+                "worktrees": storage(Path(worktree_base_dir_from_environment()).expanduser()),
                 "archives": storage(Path(os.environ.get("AIDEVOPS_WORKTREE_ARCHIVE_ROOT") or home / ".aidevops/recovery/archives")),
                 "recovery": storage(home / ".aidevops/recovery"),
             }}

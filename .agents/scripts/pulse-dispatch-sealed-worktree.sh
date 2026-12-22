@@ -319,7 +319,19 @@ _dlw_sealed_dirt_scan() {
 # Args: $1 - worktree path, $2 - newline-separated entry names.
 _dlw_relocate_nested_trash() {
 	local path="$1" names="$2" name="" output="" reason="" moved=0 rc=0
-	local base="${AIDEVOPS_WORKTREE_BASE_DIR:-${HOME:+${HOME}/Git/_worktrees}}"
+	local base=""
+	if ! declare -F aidevops_worktree_base_dir_configured >/dev/null 2>&1 &&
+		[[ -r "${_DLW_SYSTEMD_MODULE_DIR}/worktree-paths.sh" ]]; then
+		# shellcheck source=./worktree-paths.sh
+		source "${_DLW_SYSTEMD_MODULE_DIR}/worktree-paths.sh" || true
+	fi
+	if declare -F aidevops_worktree_base_dir_configured >/dev/null 2>&1; then
+		base=$(aidevops_worktree_base_dir_configured) || base=""
+	fi
+	base="${base:-${AIDEVOPS_WORKTREE_BASE_DIR:-${AIDEVOPS_WORKTREES_DIR:-${HOME:+${HOME}/Git/_worktrees}}}}"
+	if [[ -n "$base" && -d "$base" ]]; then
+		base=$(cd -P -- "$base" 2>/dev/null && pwd -P) || true
+	fi
 	local recovery="${AIDEVOPS_NESTED_TRASH_RECOVERY_DIR:-${HOME:+${HOME}/.aidevops/.agent-workspace/nested-trash-recovery}}"
 	local reaper="${_DLW_SYSTEMD_MODULE_DIR}/../worker-lifecycle/worktree-trash-reap.py"
 	[[ -n "$base" && -n "$recovery" && -f "$reaper" ]] || return 1

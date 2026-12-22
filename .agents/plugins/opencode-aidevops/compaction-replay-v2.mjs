@@ -18,6 +18,7 @@
 // whole user messages for those (compaction.ts retainUsers()).
 // ---------------------------------------------------------------------------
 
+import { prepareBoundary, replayBoundary } from "./compaction-replay-v2-boundary.mjs";
 import { buildReplayParts, PIN_METADATA_KEY, planReplay } from "./compaction-replay-budget.mjs";
 import { resolveReplayLimits } from "./compaction-pinned-input.mjs";
 import { replayWindowTokens } from "./compaction-replay-sizing.mjs";
@@ -70,8 +71,7 @@ export function findCheckpointIndex(messages) {
  * request. Text-only turns already quoted verbatim in the checkpoint's
  * recent tail are skipped.
  */
-function hiddenEntries(store, messages, checkpointText) {
-  const visible = new Set(messages.map((message) => message?.id).filter(Boolean));
+function hiddenEntries(store, visible, checkpointText) {
   const candidates = store.prompts.filter((entry) => !visible.has(entry.id));
   const quoted = quotedIDs(candidates, checkpointText);
   return candidates.filter((entry) => !quoted.has(entry.id)).map((entry) => ({
@@ -85,9 +85,11 @@ function hiddenEntries(store, messages, checkpointText) {
 
 function sessionStore(state, sessionID) {
   const cached = state.stores.get(sessionID);
-  if (cached) return cached;
-  const store = readStore(state.storeDir, sessionID);
-  boundedSet(state.stores, sessionID, store);
+  const store = cached || readStore(state.storeDir, sessionID);
+  if (!prepareBoundary(state.storeDir, store, stampOf(store))) {
+    log(state, "WARN", "Replay boundary is memory-only until store migration succeeds");
+  }
+  if (!cached) boundedSet(state.stores, sessionID, store);
   return store;
 }
 
@@ -107,9 +109,11 @@ const stampOf = (store) => storeVersions.get(store) || storeVersions.set(store, 
 const storeStamp = (store) => `${stampOf(store).id}.${stampOf(store).version}`;
 
 function persist(state, store) {
-  stampOf(store).version++;
+  const stamp = stampOf(store);
+  stamp.version++;
   try {
     writeStore(state.storeDir, store);
+    delete stamp.retryMigrationAt;
   } catch (error) {
     log(state, "WARN", `store write failed: ${errorText(error)}`);
   }
@@ -143,18 +147,20 @@ function replayParts(state, store, request, limits) {
   const checkpoint = messages[index];
   const anchorID = checkpoint.id || "checkpoint";
   const windowTokens = replayWindowTokens(request.model?.limit);
-  const key = `${anchorID}:${state.revision}:${storeStamp(store)}:${windowTokens}`;
+  const visible = new Set(messages.filter((m) => m?.role === "user" && m.id).map((m) => m.id));
+  const checkpointText = messageText(checkpoint);
+  const key = JSON.stringify([anchorID, state.revision, storeStamp(store), windowTokens, [...visible], limits]);
   const cached = state.cache.get(sessionID);
-  if (cached?.key === key) return cached.parts;
-  const entries = hiddenEntries(store, messages, messageText(checkpoint));
+  if (cached?.key === key && cached.checkpointText === checkpointText) return cached.parts;
+  const entries = hiddenEntries(store, visible, checkpointText);
   // GH#39958: media in tokens, PDFs as labels, whole replay within a window share.
   const { selection, maxMediaTokens } = planReplay(entries, limits, windowTokens);
   const context = { sessionID, anchorID, overflow: false, maxMedia: limits.maxMedia, maxMediaTokens, replayPdfs: limits.replayPdfs };
   const built = selection.selected.length > 0
-    ? buildReplayParts(selection, context)
+    ? buildReplayParts(selection, context, replayBoundary(store, context, selection))
     : { parts: [], messages: 0, media: 0, mediaTokens: 0 };
   const parts = built.parts.map((part) => toV2Part(part, state.media));
-  boundedSet(state.cache, sessionID, { key, parts });
+  boundedSet(state.cache, sessionID, { key, checkpointText, parts });
   log(state, "INFO", `prepared ${built.messages} user turn(s), ${built.media} attachment(s), ${selection.excerpted} excerpted, ${selection.omitted} elided, ~${built.mediaTokens} media tokens`);
   return parts;
 }

@@ -194,15 +194,15 @@ separate. Visibility never changes permissions.
 For the expanded selector across restarts and `aidevops update` (including V2's
 non-shell service), run `settings-helper.sh set runtime.opencode.specialist_visibility show`
 (`hide` to revert), then restart OpenCode (`opencode2 service restart` on V2) and
-regenerate V1 config if used. `AIDEVOPS_SPECIALIST_VISIBILITY` overrides the file
-(`env > settings.json > hide`); or use `subagent-index-helper.sh profiles TERM`.
+regenerate V1 config if used (`AIDEVOPS_SPECIALIST_VISIBILITY` overrides `settings.json`;
+`subagent-index-helper.sh profiles TERM` searches profiles). Run
+`aidevops opencode-runtime migrate-display --dry-run` to preview/migrate allowlisted
+V1 display preferences (theme, diffs, Tabby `"tabs": {"mode": "off"}`) into V2 `cli.json`.
 
 When adding, renaming, or modifying a primary agent, update the root source and
-index, confirm V1's generated profile, and run the V2 roster/permission tests
-(`node --test .agents/plugins/opencode-aidevops/tests/test-v2-agent-profiles.mjs`)
-plus the existing V1 agent generator checks. After deployment, restart each
-runtime and inspect both agent selectors and the resolved Build+ prompt. Do not
-infer V2 parity from a successful built-in Build session or a plugin import.
+index, confirm V1's generated profile, run `node --test .agents/plugins/opencode-aidevops/tests/test-v2-agent-profiles.mjs`
+and the V1 agent generator checks, then restart each runtime to verify selectors
+and the resolved Build+ prompt (do not infer V2 parity from built-in Build).
 
 ### V2 240K local compaction target
 

@@ -28,7 +28,7 @@ subscriptions, API keys, or local models.**
 [![Maintainability](https://qlty.sh/gh/marcusquinn/projects/aidevops/maintainability.svg)](https://qlty.sh/gh/marcusquinn/projects/aidevops)
 [![Codacy Badge](https://app.codacy.com/project/badge/Grade/2b1adbd66c454dae92234341e801b984)](https://app.codacy.com/gh/marcusquinn/aidevops/dashboard?utm_source=gh&utm_medium=referral&utm_content=&utm_campaign=Badge_grade)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Version](https://img.shields.io/badge/Version-3.39.453-blue.svg)](https://github.com/marcusquinn/aidevops/releases)
+[![Version](https://img.shields.io/badge/Version-3.39.466-blue.svg)](https://github.com/marcusquinn/aidevops/releases)
 [![npm version](https://img.shields.io/npm/v/aidevops)](https://www.npmjs.com/package/aidevops)
 [![Homebrew](https://img.shields.io/badge/homebrew-marcusquinn%2Ftap-orange)](https://github.com/marcusquinn/homebrew-tap)
 
@@ -486,6 +486,8 @@ aidevops issue status               # Inspect interactive issue claims (claim|re
   builds advertising connection-link support can opt in with
   `aidevops opencode-desktop --connect-managed --dir PATH` (unsupported builds,
   including released 1.18.32, retain manual server selection).
+  On Desktop 2.6.6, enable the optional [AI DevOps companion](.agents/tools/opencode/desktop-companion.md)
+  for project colours, workflow presets, Antigravity via ACP and Pulse receipts in Automations.
 - **Repositories where GitHub Actions cannot run:**
   Record `aidevops repos actions off owner/repo "billing blocked"` so full-loop
   and workers verify with configured local checks and trusted exact-head PR

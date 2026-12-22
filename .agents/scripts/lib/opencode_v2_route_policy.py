@@ -26,9 +26,20 @@ def _allowed(config, provider, model, headless):
     return provider not in ('opencode', 'openrouter') or any((providers, workers, models, enabled))
 
 
+def _headless_ignores_default(model, headless, acp):
+    """Headless launches pass -m explicitly and ignore excluded interactive defaults."""
+    if not (model and headless and not acp):
+        return False
+    provider, _, name = model.partition('/')
+    workers = _allowlist('AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST')
+    return bool(provider and name and workers and provider not in workers)
+
+
 def route_errors(config, authenticated, model, headless, acp):
     """Validate the exact provider, or permitted auth for model-less workers."""
     reasons = []
+    if _headless_ignores_default(model, headless, acp):
+        model = None
     if model:
         provider, _, name = model.partition('/')
         if not provider or not name:

@@ -47,13 +47,64 @@ instead of silently opening another database.
 
 After installing `/Applications/OpenCode.app`, run `aidevops update` or `aidevops opencode-desktop native-enable`. Fully quit Desktop once, then open **OpenCode** normally from Finder or the Dock. Check `aidevops opencode-desktop status` for configuration and `opencode2 service status` for the running server. A launcher `--dry-run` does not test a stock launch.
 
-On standard macOS zsh accounts, setup and updates maintain a marked block in `~/.zlogin`. Only the official app's framed login-shell environment probe gets the managed V2 directories. Desktop can reuse its existing registration and session database instead of starting another server on the default port (49374). No global launch environment, app bundle, Dock, provider credentials or saved connections are changed. `aidevops opencode-desktop native-disable` removes the block and persists across updates; `native-enable` reverses it.
+On standard macOS zsh accounts, setup and updates maintain a marked block in `~/.zlogin`. Only the official app's framed login-shell environment probe gets the managed V2 directories. Desktop can reuse its existing registration and session database instead of starting another server on the default port (49374). The probe does not change the app bundle, global launch environment, Dock, provider credentials or saved connections. `aidevops opencode-desktop native-disable` removes the block and persists across updates; `native-enable` reverses it.
+
+**Optional staged updates:** If Desktop is behind the CLI, let Desktop download its update, quit it and run `aidevops opencode-desktop native-updates-on`. This opts in to applying a matching update now and during setup and scheduled V2 maintenance, even if the CLI is already current. To stop, use `aidevops opencode-desktop native-updates-off`. Disabling native integration or holding a CLI rollback also suspends application updates.
+
+Only Desktop's own staged stable release matching the managed CLI and any existing service registration is eligible. The installer checks the publisher signature, Gatekeeper, architecture and bundled CLI, then atomically exchanges the closed, user-owned app on the same volume. It keeps the previous bundle at `~/.aidevops/runtimes/opencode-v2/desktop.previous/OpenCode.app`. It never quits Desktop, downloads an app, requests admin privileges or downgrades the app. If no eligible update is available, use the fallback below.
 
 **Fallback:** If Desktop and the managed CLI or running service versions differ, use **OpenCode AIDevOps** in `~/Applications` or `aidevops opencode-desktop`. The stock app can replace a different-version server, so the probe deliberately leaves it on its own defaults in that case. The fallback also works for other shells, custom XDG roots, existing stock service settings, or a Desktop release that no longer sends the supported zsh probe. Do not link the two `service.json` files.
 
-With a managed V2 installation the shortcut starts or reuses `opencode2` and selects its loopback URL. Desktop reads the matching password from the isolated service registration, not from arguments, the clipboard or an exported password. It does not need a provider key. A locked saved server such as `aidevops-plugin` is a different connection; select **This computer** instead. The wrapper does not change saved servers or a running app's selection. For a remote device use the [remote Desktop guide](../tools/opencode/opencode-v2-remote.md).
+With a managed V2 installation the shortcut starts or reuses `opencode2` and selects its loopback URL. Desktop reads the matching password from the isolated service registration, not from arguments, the clipboard or an exported password. It does not need a provider key. A locked saved server such as `aidevops-plugin` is a different connection. Select **This computer** and expand its chevron to see local projects. A red dot means the server is unreachable; check the versions above rather than authenticating a different server. The wrapper does not change saved servers or a running app's selection. For a remote device use the [remote Desktop guide](../tools/opencode/opencode-v2-remote.md).
 
 Set `AIDEVOPS_OPENCODE_DESKTOP_AUTO_CONNECT=0` to opt out. V1, explicit `--data-dir` or `--session-id`, and `--connect-managed` retain their original routes.
+
+## Sync Recent sessions with completed work (V2)
+
+`aidevops opencode-runtime archive-sync` previews eligible roots without writing.
+Setup and updates enable standard sync on managed local V2 installations that
+have no previous preference. Existing extended and disabled choices survive
+updates. Use `--disable` to stop, `--enable` to resume standard sync, or
+`--apply --limit 40` for a bounded one-off batch. Native archive is reversible
+from OpenCode; it does not delete history, clear resume links or move rows.
+
+After an isolated worker or Pulse run exits and merges, AIDevOps records the
+exact root ID and terminal activity stamps, not the title or prompt. Only a
+single, unviewed, idle root with matching local history qualifies. A resume
+invalidates its receipt before work starts. The managed service archives it
+on completion or retries on maintenance after two hours if unavailable. A
+manual restore is respected. Ambiguous older entries without a completion
+receipt are not swept by default. Managed V2 canaries already run standalone
+in disposable storage; a similar-looking chat is not a diagnostic.
+
+`AIDEVOPS_HEADLESS_ARCHIVE_ON_COMPLETE=0` excludes workers. In a new managed
+Tabby TUI, explicitly exiting OpenCode from an idle root starts a two-minute
+grace period. Reopening cancels it. A closed terminal window, lost connection,
+plugin restart or crash alone does not qualify. Receipts expire after a day.
+Live work, pending permissions and forms protect the whole session family.
+
+Preview the broader policy with `aidevops opencode-runtime archive-sync --extended`.
+Use `--apply --extended --limit 40` for one batch or `--enable --extended` to
+include it on maintenance ticks. Preview and apply follow the saved policy.
+`--enable` alone switches back to the standard rules; `--disable` stops both.
+
+After seven quiet days, the extended policy includes idle, unviewed ledger
+workers with an ended lifecycle, even in persistent checkouts. It also covers
+successful single-prompt tasks in removed workspaces with ended runs, untitled
+empty roots in removed workspaces and successful Tabby conversations in
+removed worktrees. Other interactive conversations need
+30 quiet days and evidence of viewing or a V2 Tabby recovery marker. Activity
+includes viewing, message edits and recovery updates, not just creation time.
+
+The extra rules skip client presence, unfinished turns, forks, pending work,
+provider resume links, shared sessions and previous archive receipts.
+Children and inbox items also block cleanup, except for those ledger workers
+and unviewed one-turn tasks in retired worktrees whose only children are
+finished `research-only` leaves. Only old, non-waking synthetic notices of
+cancelled shell jobs or terminal results for those children are allowed.
+No child or notification is removed. Titles alone never qualify a session.
+Selection requires trusted local history, ledger, lifecycle and client evidence.
+Only the managed service writes archives; SQLite is read-only for selection.
 
 ## Desktop 1: one remaining manual connection step
 

@@ -43,7 +43,9 @@ jobs:
       # Match the dependency setup in shell-suite-main-health.yml.
       - name: Install suite dependencies
         run: |
-          sudo apt-get update -qq
+          # Third-party runner-image apt sources (e.g. packages.microsoft.com) can
+          # be unsigned/403 and are irrelevant to ripgrep; don't fail on them.
+          sudo apt-get update -qq || echo "apt-get update reported errors; continuing"
           sudo apt-get install -y -qq ripgrep
       - name: Compare affected suites with base
         env:

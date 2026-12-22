@@ -210,10 +210,51 @@ class AbsenceContract(unittest.TestCase):
         self.assertEqual(report["results"][0]["outcome"], "parent-retired")
         self.assertFalse(self.reserved())
 
-    def scratch(self):
-        anchor = self.root / ".aidevops" / ".agent-workspace" / "tmp"
-        anchor.mkdir(mode=0o700, parents=True)
+    def test_repos_json_worktree_base_dir_anchors_absence_and_never_bound(self):
+        import json
+        ssd_base = self.root / "ssd-worktrees"
+        ssd_base.mkdir(parents=True)
+        config = self.cleanup_config()
+        data = json.loads(config.read_text(encoding="utf-8"))
+        data["worktree_base_dir"] = str(ssd_base)
+        config.write_text(json.dumps(data), encoding="utf-8")
+        os.chmod(config, 0o600)
+        self.retired_parent(ssd_base)
+        report = cleanup_pass(self.store, config, self.output)
+        self.assertEqual(report["results"][0]["outcome"], "parent-retired")
+        self.assertFalse(self.reserved())
+        self.assertEqual(absence.retired_parents(self.output, None, config).base, ssd_base)
+
+    def scratch(self, *parts, mode=0o700):
+        anchor = self.root.joinpath(*(parts or (".aidevops", ".agent-workspace", "tmp")))
+        anchor.mkdir(mode=mode, parents=True)
+        os.chmod(anchor, mode)
         return anchor
+
+    def test_sensitive_temp_root_reconciles_vanished_job(self):
+        self.retired_parent(self.scratch(".aidevops-private", "tmp"))
+        result = self.cleanup()["results"][0]
+        self.assertEqual(result["outcome"], "parent-retired")
+        self.assertEqual(result["preservation"], "unverified")
+        self.assertFalse(result["cleanup_authorized"])
+        self.assertFalse(self.reserved())
+
+    def test_sensitive_temp_root_live_owner_stays_reserved(self):
+        self.retired_parent(self.scratch(".aidevops-private", "tmp"), live=True)
+        self.assertEqual(self.cleanup()["results"][0]["status"], "waiting-for-runs")
+        self.assertTrue(self.reserved())
+
+    def test_sensitive_temp_root_requires_entire_job_gone(self):
+        anchor = self.scratch(".aidevops-private", "tmp")
+        self.retired_parent(anchor)
+        (anchor / "removed tree").mkdir()
+        self.assertEqual(self.cleanup()["results"][0]["status"], "source-absence-unconfirmed")
+        self.assertTrue(self.reserved())
+
+    def test_sensitive_temp_root_must_be_private(self):
+        self.retired_parent(self.scratch(".aidevops-private", "tmp", mode=0o755))
+        self.assertEqual(self.cleanup()["results"][0]["status"], "source-absence-unconfirmed")
+        self.assertTrue(self.reserved())
 
     def test_private_scratch_requires_ended_runs_and_preserves_history(self):
         self.retired_parent(self.scratch())

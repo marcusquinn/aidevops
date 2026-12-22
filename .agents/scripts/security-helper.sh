@@ -54,6 +54,7 @@ Commands:
   report [format]           Generate comprehensive security report
                             Formats: text (default), json, sarif
   install [tool]            Install security tools
+  preinstall <target>       Static pre-install vetting for untrusted repos/packages
   scanners <sub> [args]     Pinned gitleaks/trivy/zizmor/osv-scanner: install|status|run
   help                      Show this help message
 
@@ -1168,6 +1169,118 @@ cmd_install() {
 	return 0
 }
 
+# Run Cisco skill-scanner against a target directory when installed.
+# Prints: ok|warn|block|error|missing
+_preinstall_run_skill_scanner() {
+	local target="$1"
+	if ! check_command skill-scanner; then
+		printf 'missing\n'
+		return 0
+	fi
+	if [[ ! -d "$target" ]]; then
+		printf 'skipped\n'
+		return 0
+	fi
+	local out="" blocking_count=0 total=0
+	out=$(skill-scanner scan "$target" --format json 2>/dev/null) || {
+		printf 'error\n'
+		return 0
+	}
+	if [[ -z "$out" ]]; then
+		printf 'ok\n'
+		return 0
+	fi
+	total=$(printf '%s' "$out" | jq -r '.findings_count // (.findings | length) // 0' 2>/dev/null) || {
+		printf 'error\n'
+		return 0
+	}
+	blocking_count=$(printf '%s' "$out" | jq -r '[.findings[]? | select((.severity // "") | test("^(CRITICAL|HIGH)$"))] | length' 2>/dev/null) || blocking_count=0
+	if [[ "$blocking_count" -gt 0 ]]; then
+		printf 'block\n'
+	elif [[ "$total" -gt 0 ]]; then
+		printf 'warn\n'
+	else
+		printf 'ok\n'
+	fi
+	return 0
+}
+
+# Run read-only, byte-capped static pre-install vetting (GH#43404).
+# Exit codes: 0=clean/warn, 2=block, 3=insufficient coverage.
+cmd_preinstall() {
+	local target="" json_output=false require_scanners=false suppressions=""
+	local -a extra_args=()
+
+	while [[ $# -gt 0 ]]; do
+		local arg="$1"
+		case "$arg" in
+		--json)
+			json_output=true
+			shift
+			;;
+		--require-scanners)
+			require_scanners=true
+			shift
+			;;
+		--suppressions)
+			local next_arg="${2:-}"
+			suppressions="$next_arg"
+			shift 2
+			;;
+		--help | -h)
+			cat <<'EOF'
+Usage: security-helper.sh preinstall <target> [--json] [--require-scanners] [--suppressions FILE]
+
+Run read-only, byte-capped static pre-install vetting on an untrusted local
+repository, MCP server directory, skill, or package before installing it.
+Exit codes: 0=clean/warn, 2=block, 3=insufficient (unknown is never clean).
+EOF
+			return 0
+			;;
+		-*)
+			extra_args+=("$arg")
+			shift
+			;;
+		*)
+			if [[ -z "$target" ]]; then
+				target="$arg"
+			else
+				extra_args+=("$arg")
+			fi
+			shift
+			;;
+		esac
+	done
+
+	if [[ -z "$target" ]]; then
+		echo -e "${RED}Error: preinstall requires a <target> path${NC}" >&2
+		return 1
+	fi
+
+	local checker="${SCRIPT_DIR}/preinstall-check.py"
+	if [[ ! -f "$checker" ]]; then
+		echo -e "${RED}Error: static checker not found at ${checker}${NC}" >&2
+		return 3
+	fi
+
+	local -a py_args=("$checker")
+	[[ "$json_output" == true ]] && py_args+=(--json)
+	[[ -n "$suppressions" ]] && py_args+=(--suppressions "$suppressions")
+	if [[ "$require_scanners" == true ]]; then
+		local skill_status=""
+		skill_status=$(_preinstall_run_skill_scanner "$target")
+		py_args+=(--external-scanner "skill-scanner=${skill_status}")
+	fi
+	if [[ ${#extra_args[@]} -gt 0 ]]; then
+		py_args+=("${extra_args[@]}")
+	fi
+	py_args+=("$target")
+
+	local rc=0
+	python3 "${py_args[@]}" || rc=$?
+	return "$rc"
+}
+
 # Main entry point
 main() {
 	local command="${1:-help}"
@@ -1203,6 +1316,9 @@ main() {
 		;;
 	install)
 		cmd_install "$@"
+		;;
+	preinstall)
+		cmd_preinstall "$@"
 		;;
 	scanners)
 		"$SCRIPT_DIR/security-scanners-helper.sh" "$@"

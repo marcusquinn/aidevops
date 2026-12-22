@@ -37,6 +37,11 @@ def sealed_identity(slot, receipt):
     return load(creation, "canonical-creation/v1")
 
 
+def sealed_owner_matches(owner, sealed_owner):
+    """GH#43483: an absent owner row (dead owner pruned) matches, as in the unsealed path."""
+    return owner is None or list(owner) == sealed_owner
+
+
 def require_sealed_owner(target, sealed):
     """Refuse a transferred registration or owner, as cleanup would, but earlier."""
     from worktree_archive_registration import REGISTRATION_SQL, registration_table
@@ -47,7 +52,7 @@ def require_sealed_owner(target, sealed):
         owner = connection.execute("SELECT * FROM worktree_owners WHERE worktree_path = ?",
                                    (str(target),)).fetchone()
     require(row is not None and json.loads(row[0]) == sealed["registration"]
-            and list(owner or ()) == sealed["owner"], "restore-proof:registration-changed")
+            and sealed_owner_matches(owner, sealed["owner"]), "restore-proof:registration-changed")
 
 
 def require_sweep_reclaimable(slot, receipt):

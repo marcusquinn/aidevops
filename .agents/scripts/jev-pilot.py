@@ -13,8 +13,10 @@ import sys
 import uuid
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import jev_pilot as pilot
+from trusted_executable import trusted_executable
 
 
 def load_corpus(args):
@@ -30,10 +32,13 @@ def load_corpus(args):
 def scan_request(data):
     """A local pattern scan adds defence, not a guarantee against injection/PII."""
     scanner = Path(__file__).resolve().parent / "prompt-guard-helper.sh"
+    bash = trusted_executable("bash")
+    if bash is None:
+        return False  # No root-controlled scanner interpreter: fail closed.
     try:
         # Only the bundled scanner is executed; corpus content is stdin, never code/argv.
         result = subprocess.run(
-            ["/bin/bash", str(scanner), "scan-stdin"], input=json.dumps(pilot.make_request(data)),
+            [bash, str(scanner), "scan-stdin"], input=json.dumps(pilot.make_request(data)),
             text=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             timeout=15, check=False, shell=False)
     except (OSError, subprocess.TimeoutExpired):

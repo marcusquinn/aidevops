@@ -72,6 +72,9 @@ def quiescence(record, boot_id, drain, seal):
     # interval stays boot-bound (interval_valid), so it restarts after reboot,
     # while drain() records ended-boot receipts for bound prior-boot launches.
     del boot_id  # Kept for caller compatibility; drain() owns boot evidence.
+    if record.get("manager") == owner_lifetime.MANAGER:
+        import worktree_lifetime_reconcile as process_reconciliation
+        process_reconciliation.reconcile(record)
     census_cache = {}
     for launch in record["launches"]:
         if launch.get("kind") == owner_lifetime.KIND:

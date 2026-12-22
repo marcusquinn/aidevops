@@ -533,6 +533,52 @@ class ProducerCases:
         self.producer('verify', archive)
         self.assertEqual(list(journal.parent.glob('.restore-*')), [])
 
+    def _sealed_slot_for_owner_cases(self, label):
+        result = self.producer('capture', self.work, self.archives, 'test.sh', label)
+        archive = Path(result.stdout.decode().strip())
+        journal = producer_engine.journal_for_archive(archive)
+        import worktree_archive_snapshot as snapshot_engine
+        with patch.dict(os.environ, self.env), patch.object(
+                snapshot_engine, 'git_snapshot', side_effect=ValueError('fixture:proof-died')):
+            with self.assertRaisesRegex(ValueError, 'fixture:proof-died'):
+                producer_engine.check(archive)
+        slot = journal.parent / json.loads(journal.read_text())['canonical_restore']['slot']
+        return archive, journal, slot
+
+    def test_restore_slot_sweep_reclaims_slot_with_pruned_owner_row(self):
+        """GH#43483: an absent owner row with an unchanged registration is not a transfer."""
+        archive, journal, slot = self._sealed_slot_for_owner_cases('pruned-owner')
+        with closing(sqlite3.connect(self.env['WORKTREE_REGISTRY_DB'])) as connection:
+            connection.execute('DELETE FROM worktree_owners WHERE worktree_path = ?',
+                               (str(slot / 'worktree'),))
+            connection.commit()
+        def admissions():
+            with closing(sqlite3.connect(self.root / 'lifecycle' / 'registry.sqlite3')) as connection:
+                return connection.execute('SELECT path FROM generation_admissions WHERE path = ?',
+                                          (str(slot / 'worktree'),)).fetchall()
+        self.assertEqual(len(admissions()), 1)
+        swept = self.helper('sweep-restore-slots', '--apply', '--output-root', self.archives)
+        self.assertEqual(swept.stdout.decode(), f'removed\t{slot}\n')
+        self.assertFalse(os.path.lexists(slot))
+        self.assertEqual(json.loads(journal.read_text())['canonical_restore']['state'], 'cleaned')
+        self.assertEqual(admissions(), [])
+        self.assertNotIn(os.fsencode(slot), self.git(self.repo, 'worktree', 'list', '--porcelain'))
+        self.producer('verify', archive)
+
+    def test_restore_slot_sweep_retains_slot_with_different_owner_row(self):
+        """GH#43483: a present but different owner row still refuses."""
+        _archive, journal, slot = self._sealed_slot_for_owner_cases('foreign-owner')
+        with closing(sqlite3.connect(self.env['WORKTREE_REGISTRY_DB'])) as connection:
+            connection.execute('UPDATE worktree_owners SET task_id = ? WHERE worktree_path = ?',
+                               ('someone-else', str(slot / 'worktree')))
+            connection.commit()
+        before = journal.read_bytes()
+        retained = self.producer('sweep-restore-slots', self.archives, 'apply', check=False)
+        self.assertNotEqual(retained.returncode, 0)
+        self.assertIn(b'retained:restore-proof:registration-changed', retained.stderr)
+        self.assertTrue((slot / 'worktree').is_dir())
+        self.assertEqual(journal.read_bytes(), before)
+
     def test_restore_slot_sweep_rebinds_device_renumbered_by_reboot(self):
         """GH#41677: a journal from an earlier boot is re-bound only for a device-only change."""
         import worktree_archive_snapshot as snapshot_engine

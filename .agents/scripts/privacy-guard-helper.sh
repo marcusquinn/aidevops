@@ -1291,6 +1291,9 @@ privacy_resolve_default_remote_ref() {
 #######################################
 # Diff base for a new-branch push: the merge base with the verified default
 # ref, or the empty tree when none is known (full scan, GH#20225).
+# Note (GH#43397): privacy-guard-pre-push.sh resolves verified-public remotes
+# itself and passes an explicit commit or empty-tree SHA so unverified/private
+# origin refs cannot bypass a public push.
 # Arguments: $1=head SHA
 # Outputs: base commit or empty-tree SHA
 #######################################

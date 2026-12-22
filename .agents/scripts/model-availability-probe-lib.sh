@@ -802,11 +802,136 @@ _probe_opencode_subscription_provider() {
 	return 1
 }
 
+# #aidevops:trust-boundary: agy* virtual providers always run cloud models, so
+# fail closed whenever local-only runtime policy or private-workload isolation
+# is active — checked before any cache hit.
+_agy_probe_cloud_blocked() {
+	if [[ "${AIDEVOPS_PRIVATE_WORKLOAD:-0}" == "1" ]]; then
+		return 0
+	fi
+	if declare -F vault_runtime_policy_bound >/dev/null 2>&1; then
+		vault_runtime_policy_bound
+		return $?
+	fi
+	local policy=""
+	policy=$(printf '%s' "${AIDEVOPS_RUNTIME_POLICY:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+	case "$policy" in
+	"" | provider-ai | provider-allowed | provider-ai-approved) return 1 ;;
+	*) return 0 ;;
+	esac
+}
+
+_agy_probe_group_for_provider() {
+	case "${1:-}" in
+	agy-3p) printf '%s' "third_party" ;;
+	agy-gemini) printf '%s' "gemini" ;;
+	*) printf '%s' "auto" ;;
+	esac
+	return 0
+}
+
+_agy_probe_resolve_bin() {
+	local candidate="${AIDEVOPS_AGY_BIN:-agy}"
+	if [[ "$candidate" == */* ]]; then
+		[[ -x "$candidate" ]] || return 1
+		printf '%s' "$candidate"
+		return 0
+	fi
+	type -P "$candidate" 2>/dev/null || return 1
+	return 0
+}
+
+_probe_agy_provider() {
+	local provider="$1"
+	local quiet="$2"
+	local agy_bin=""
+	local preflight_py="${SCRIPT_DIR}/_agy_headless_preflight.py"
+	local group="" force_quota="${AIDEVOPS_AGY_FORCE_QUOTA:-0}"
+	local cache_file="${AIDEVOPS_AGY_CACHE_FILE:-${AIDEVOPS_AGY_STATUS_CACHE:-}}"
+
+	if _agy_probe_cloud_blocked; then
+		_record_health "$provider" "unhealthy" 0 0 "blocked by local-only or private policy" 0
+		[[ "$quiet" != "true" ]] && print_warning "$provider: blocked by local-only or private policy"
+		return 1
+	fi
+	if ! agy_bin=$(_agy_probe_resolve_bin); then
+		_record_health "$provider" "unhealthy" 0 0 "agy CLI not installed" 0
+		[[ "$quiet" != "true" ]] && print_warning "$provider: agy CLI not installed"
+		return 1
+	fi
+	if [[ ! -f "$preflight_py" ]] || ! command -v python3 >/dev/null 2>&1; then
+		_record_health "$provider" "unhealthy" 0 0 "agy preflight helper unavailable" 0
+		[[ "$quiet" != "true" ]] && print_warning "$provider: agy preflight helper unavailable"
+		return 1
+	fi
+
+	group=$(_agy_probe_group_for_provider "$provider")
+	local probe_out="" probe_rc=0 status="unhealthy" models_count="0" reason=""
+	probe_out=$(python3 "$preflight_py" probe "$agy_bin" "$group" "$force_quota" "$cache_file" 2>/dev/null) || probe_rc=$?
+	if [[ -n "$probe_out" ]]; then
+		IFS='|' read -r status models_count reason <<<"$probe_out"
+	fi
+	[[ "$models_count" =~ ^[0-9]+$ ]] || models_count=0
+	[[ -n "$status" ]] || status="unhealthy"
+	[[ -n "$reason" ]] || reason="agy probe failed"
+
+	_record_health "$provider" "$status" 0 0 "$reason" "$models_count"
+	if [[ "$quiet" != "true" ]]; then
+		if [[ "$probe_rc" -eq 0 ]]; then
+			print_success "$provider: $reason ($models_count models)"
+		else
+			print_warning "$provider: $reason"
+		fi
+	fi
+	return "$probe_rc"
+}
+
+_check_agy_model_available() {
+	local provider="$1"
+	local model_id="$2"
+	local quiet="$3"
+	local agy_bin=""
+	local preflight_py="${SCRIPT_DIR}/_agy_headless_preflight.py"
+	local group="" force_quota="${AIDEVOPS_AGY_FORCE_QUOTA:-0}"
+	local cache_file="${AIDEVOPS_AGY_CACHE_FILE:-${AIDEVOPS_AGY_STATUS_CACHE:-}}"
+
+	if _agy_probe_cloud_blocked; then
+		_record_model_availability "$model_id" "$provider" 0
+		[[ "$quiet" != "true" ]] && print_warning "${provider}/${model_id}: blocked by local-only or private policy"
+		return 1
+	fi
+	if ! agy_bin=$(_agy_probe_resolve_bin) || [[ ! -f "$preflight_py" ]] || ! command -v python3 >/dev/null 2>&1; then
+		_record_model_availability "$model_id" "$provider" 0
+		[[ "$quiet" != "true" ]] && print_warning "${provider}/${model_id}: agy preflight unavailable"
+		return 1
+	fi
+
+	group=$(_agy_probe_group_for_provider "$provider")
+	local err_out="" check_rc=0
+	err_out=$(python3 "$preflight_py" check-model "$agy_bin" "$group" "$provider" "$model_id" "$force_quota" "$cache_file" 2>/dev/null) || check_rc=$?
+	if [[ "$check_rc" -eq 0 ]]; then
+		_record_model_availability "$model_id" "$provider" 1
+		[[ "$quiet" != "true" ]] && print_success "${provider}/${model_id}: available (agy preflight confirmed)"
+		return 0
+	fi
+	_record_model_availability "$model_id" "$provider" 0
+	[[ "$quiet" != "true" ]] && print_warning "${provider}/${model_id}: unavailable (${err_out:-agy preflight rejected})"
+	return 1
+}
+
 probe_provider() {
 	local provider="$1"
 	local force="${2:-false}"
 	local custom_ttl="${3:-}"
 	local quiet="${4:-false}"
+
+	# #aidevops:trust-boundary: never let a cached healthy row bypass local-only
+	# or private-workload blocks for cloud agy* virtual providers.
+	if declare -F _is_agy_provider >/dev/null 2>&1 && _is_agy_provider "$provider" && _agy_probe_cloud_blocked; then
+		_record_health "$provider" "unhealthy" 0 0 "blocked by local-only or private policy" 0
+		[[ "$quiet" != "true" ]] && print_warning "$provider: blocked by local-only or private policy"
+		return 1
+	fi
 
 	local oauth_pool_exit=0
 	_probe_oauth_pool_cooldown_gate "$provider" "$quiet" || oauth_pool_exit=$?
@@ -830,6 +955,12 @@ probe_provider() {
 	fi
 	if [[ "$provider" == "zai-coding-plan" || "$provider" == "opencode-go" ]]; then
 		_probe_opencode_subscription_provider "$provider" "$quiet"
+		return $?
+	fi
+
+	# Antigravity (agy) virtual providers use zero-token preflight
+	if declare -F _is_agy_provider >/dev/null 2>&1 && _is_agy_provider "$provider"; then
+		_probe_agy_provider "$provider" "$quiet"
 		return $?
 	fi
 
@@ -1195,22 +1326,30 @@ check_model_available() {
 		return 1
 	fi
 
-	# Check model-specific availability from cache
-	local cached_available
-	cached_available=$(db_query "
+	# Check model-specific availability from cache (unless forced)
+	if [[ "$force" != "true" ]]; then
+		local cached_available
+		cached_available=$(db_query "
         SELECT available FROM model_availability
         WHERE model_id = '$(sql_escape "$model_id")' AND provider = '$(sql_escape "$provider")'
         AND (julianday('now') - julianday(checked_at)) * 86400 < ttl_seconds;
     ")
 
-	if [[ -n "$cached_available" ]]; then
-		if [[ "$cached_available" == "1" ]]; then
-			[[ "$quiet" != "true" ]] && print_info "$model_spec: available (cached)"
-			return 0
-		else
-			[[ "$quiet" != "true" ]] && print_warning "$model_spec: unavailable (cached)"
-			return 1
+		if [[ -n "$cached_available" ]]; then
+			if [[ "$cached_available" == "1" ]]; then
+				[[ "$quiet" != "true" ]] && print_info "$model_spec: available (cached)"
+				return 0
+			else
+				[[ "$quiet" != "true" ]] && print_warning "$model_spec: unavailable (cached)"
+				return 1
+			fi
 		fi
+	fi
+
+	# Antigravity (agy) virtual providers verify catalogue membership via zero-token preflight
+	if declare -F _is_agy_provider >/dev/null 2>&1 && _is_agy_provider "$provider"; then
+		_check_agy_model_available "$provider" "$model_id" "$quiet"
+		return $?
 	fi
 
 	# Model-level check 1: OpenCode models cache (instant, preferred)

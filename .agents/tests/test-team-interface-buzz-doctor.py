@@ -451,6 +451,139 @@ exit 1
         self.assertTrue(data["ok"])
         self.assertEqual(data["telemetry"]["v2_members"]["build-plus-test"]["expected_model"], "openai/gpt-5.4")
 
+    def _v2_log_path(self) -> Path:
+        log_path = self.home / ".aidevops" / "runtimes" / "opencode-v2" / "data" / "opencode" / "log" / "opencode.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        return log_path
+
+    @staticmethod
+    def _iso_utc(epoch_ms: int) -> str:
+        from datetime import datetime, timezone
+
+        return datetime.fromtimestamp(epoch_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+    def test_v2_cold_start_reports_healthy_latency_and_ignores_help_and_warm_reconnects(self) -> None:
+        (self.agents_bundle / "plugins" / "buzz-aidevops" / "plugin.js").write_text(
+            'const PLUGIN_VERSION = "1.3.5";\n'
+            'const START_TIMEOUT_MS = 180_000;\n'
+            'const REQUEST_TIMEOUT_MS = 60_000;\n'
+            'acp.request("session/new", { cwd }, REQUEST_TIMEOUT_MS);\n',
+            encoding="utf-8",
+        )
+        now_ms = int(time.time() * 1000)
+        start_ms = now_ms - 120_000
+        live_wt = self.root / "wt-live"
+        lines = [
+            f'timestamp={self._iso_utc(start_ms - 5_000)} level=INFO run=help01 message="cli starting" args="[\\"acp\\",\\"--help\\"]" role=cli',
+            f'timestamp={self._iso_utc(start_ms)} level=INFO run=acp001 message="cli starting" args="[\\"acp\\"]" role=cli',
+            f'timestamp={self._iso_utc(start_ms + 80)} level=INFO run=srv001 message="cli starting" args="[\\"serve\\",\\"--stdio\\",\\"--port\\",\\"0\\"]" role=cli',
+            f'timestamp={self._iso_utc(start_ms + 900)} level=INFO run=srv001 message="location services booted" directory={live_wt} durationMs=820 role=server',
+            f'timestamp={self._iso_utc(start_ms + 4_200)} level=INFO run=srv001 message="mcp connected" server=buzz tools=4 directory={live_wt} role=server',
+            # Warm second session connect on the same server run must not overwrite cold-start latency.
+            f'timestamp={self._iso_utc(start_ms + 45_000)} level=INFO run=srv001 message="mcp connected" server=buzz tools=4 directory={live_wt} role=server',
+        ]
+        self._v2_log_path().write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+        rc, out, err = self._run("--json")
+        self.assertEqual(rc, 0, f"expected healthy ok=True, got: {out} err={err}")
+        data = json.loads(out)
+        self.assertTrue(data["ok"])
+        cold = data["telemetry"]["v2_cold_start"]
+        self.assertTrue(cold["log_scanned"])
+        self.assertEqual(cold["session_open_bound_ms"], 60_000)
+        self.assertEqual(cold["warn_threshold_ms"], 30_000)
+        self.assertEqual(cold["acp_starts"], 1)
+        self.assertEqual(cold["connected_starts"], 1)
+        self.assertEqual(cold["missing_mcp_starts"], 0)
+        agent_info = cold["agents"]["build-plus-test"]
+        self.assertEqual(agent_info["latest_latency_ms"], 4_200)
+        self.assertEqual(agent_info["latest_status"], "ok")
+
+        rc_human, out_human, err_human = self._run()
+        self.assertEqual(rc_human, 0, err_human)
+        self.assertIn("V2 ACP cold-start latency", out_human)
+        self.assertIn("build-plus-test: 4.2s", out_human)
+
+    def test_v2_cold_start_warns_at_half_bound_and_respects_plugin_session_timeout(self) -> None:
+        (self.agents_bundle / "plugins" / "buzz-aidevops" / "plugin.js").write_text(
+            'const PLUGIN_VERSION = "1.3.5";\n'
+            'const REQUEST_TIMEOUT_MS = 60_000;\n'
+            'acp.request("session/new", { cwd }, REQUEST_TIMEOUT_MS);\n',
+            encoding="utf-8",
+        )
+        now_ms = int(time.time() * 1000)
+        start_ms = now_ms - 180_000
+        live_wt = self.root / "wt-live"
+        lines = [
+            f'timestamp={self._iso_utc(start_ms)} level=INFO run=acp002 message="cli starting" args="[\\"acp\\"]" role=cli',
+            f'timestamp={self._iso_utc(start_ms + 70)} level=INFO run=srv002 message="cli starting" args="[\\"serve\\",\\"--stdio\\",\\"--port\\",\\"0\\"]" role=cli',
+            f'timestamp={self._iso_utc(start_ms + 35_000)} level=INFO run=srv002 message="mcp connected" server=buzz tools=4 directory={live_wt} role=server',
+        ]
+        self._v2_log_path().write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+        rc, out, err = self._run("--json")
+        self.assertEqual(rc, 1, err)
+        data = json.loads(out)
+        self.assertFalse(data["ok"])
+        warn_findings = [f for f in data["findings"] if f["severity"] == "warning" and f["category"] == "telemetry"]
+        self.assertEqual(len(warn_findings), 1, data["findings"])
+        self.assertIn("35.0s", warn_findings[0]["summary"])
+        self.assertIn("60s", warn_findings[0]["summary"])
+
+        # Raising the plugin's session/new timeout to 180s raises the 50% warning threshold to 90s.
+        (self.agents_bundle / "plugins" / "buzz-aidevops" / "plugin.js").write_text(
+            'const PLUGIN_VERSION = "1.3.5";\n'
+            'const START_TIMEOUT_MS = 180_000;\n'
+            'acp.request("session/new", { cwd }, START_TIMEOUT_MS);\n',
+            encoding="utf-8",
+        )
+        rc2, out2, err2 = self._run("--json")
+        self.assertEqual(rc2, 0, f"expected 35s to be healthy under 180s bound: {out2} err={err2}")
+        data2 = json.loads(out2)
+        self.assertEqual(data2["telemetry"]["v2_cold_start"]["session_open_bound_ms"], 180_000)
+        self.assertEqual(data2["telemetry"]["v2_cold_start"]["warn_threshold_ms"], 90_000)
+
+    def test_v2_cold_start_fails_on_missing_mcp_connected_and_skips_inflight_or_symlink(self) -> None:
+        now_ms = int(time.time() * 1000)
+        live_wt = self.root / "wt-live"
+        # An in-flight start 5s ago (below 60s bound, no shutdown, no newer start) must stay clean.
+        inflight_ms = now_ms - 5_000
+        self._v2_log_path().write_text(
+            f'timestamp={self._iso_utc(inflight_ms)} level=INFO run=acp003 message="cli starting" args="[\\"acp\\"]" role=cli\n',
+            encoding="utf-8",
+        )
+        rc_inflight, out_inflight, err_inflight = self._run("--json")
+        self.assertEqual(rc_inflight, 0, f"in-flight start must not false-positive: {out_inflight} err={err_inflight}")
+
+        # A timed-out start (90s ago, > 60s bound) without mcp connected server=buzz fails with severity=error.
+        failed_ms = now_ms - 90_000
+        lines = [
+            f'timestamp={self._iso_utc(failed_ms)} level=INFO run=acp004 message="cli starting" args="[\\"acp\\"]" role=cli',
+            f'timestamp={self._iso_utc(failed_ms + 60)} level=INFO run=srv004 message="cli starting" args="[\\"serve\\",\\"--stdio\\",\\"--port\\",\\"0\\"]" role=cli',
+            f'timestamp={self._iso_utc(failed_ms + 2_000)} level=INFO run=srv004 message="location services booted" directory={live_wt} durationMs=1900 role=server',
+        ]
+        self._v2_log_path().write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+        rc_fail, out_fail, err_fail = self._run("--json")
+        self.assertEqual(rc_fail, 1, err_fail)
+        fail_data = json.loads(out_fail)
+        self.assertFalse(fail_data["ok"])
+        err_findings = [f for f in fail_data["findings"] if f["severity"] == "error" and f["category"] == "telemetry"]
+        self.assertEqual(len(err_findings), 1, fail_data["findings"])
+        self.assertEqual(err_findings[0]["target"], "build-plus-test")
+        self.assertIn("mcp connected server=buzz", err_findings[0]["summary"])
+        self.assertEqual(fail_data["telemetry"]["v2_cold_start"]["missing_mcp_starts"], 1)
+
+        # Symlinked opencode.log is refused safely.
+        target_log = self.root / "elsewhere.log"
+        target_log.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        log_path = self._v2_log_path()
+        log_path.unlink()
+        log_path.symlink_to(target_log)
+        rc_sym, out_sym, err_sym = self._run("--json")
+        self.assertEqual(rc_sym, 0, err_sym)
+        self.assertFalse(json.loads(out_sym)["telemetry"]["v2_cold_start"]["log_scanned"])
+
 
 if __name__ == "__main__":
     unittest.main()

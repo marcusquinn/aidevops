@@ -482,17 +482,14 @@ Reopen the TUI — `/sessions` now shows the full history.
 
 ## What aidevops cannot fix from outside opencode
 
-These require opencode source changes (tracked upstream):
+These require upstream opencode changes: raising `busy_timeout` (5000 ms → 30000 ms) and enabling `mmap_size` at open, retrying `SQLITE_BUSY` with backoff, switching read paths from `BEGIN IMMEDIATE` to `BEGIN DEFERRED`, and session-tree DB sharding (PR #21579). Periodic VACUUM + checkpoint is the main mitigation from outside opencode.
 
-- Raising `busy_timeout` 5000 ms → 30000 ms (per-connection, set at open)
-- Enabling `mmap_size` (per-connection — reduces read contention)
-- Retry-with-exponential-backoff on `SQLITE_BUSY` in the write path
-- Switching long `BEGIN IMMEDIATE` to `BEGIN DEFERRED` for read paths
-- Session-tree DB sharding (PR #21579)
+## One-shot V2 runs and file watchers
 
-Periodic VACUUM + checkpoint is the only mitigation applicable from
-outside opencode's process.
+Headless V2 workers, canaries, and Buzz ACP set `OPENCODE_DISABLE_FILEWATCHER=1` automatically (respecting any caller override) to avoid ~350 synchronous bundle file-watcher registrations per one-shot run and macOS `fseventsd` pressure (GH#43457, GH#43493). Scripts invoking `opencode2 --standalone run` directly should export `OPENCODE_DISABLE_FILEWATCHER=1`; the shared interactive V2 service keeps live watchers enabled.
 
 ## Isolated OpenCode V2 runtime upgrade deferral
 
 `aidevops update` and scheduled checks [stage stable V2 releases](auto-update.md#opencode-2-stable-channel) even while busy. Connected clients alone do not block activation: the service must have quiet heartbeats (`AIDEVOPS_OPENCODE_V2_UPGRADE_IDLE_QUIET_SECONDS`, default `60`), no active sessions or running jobs, a matching loopback service PID, and no external DB holders. By default check immediately; an explicit positive `AIDEVOPS_OPENCODE_V2_UPGRADE_IDLE_GRACE_SECONDS` adds a grace period, `0` disables automatic idle-client restarts. Pending changes (`state/opencode/upgrade-deferral.json`) appear in `aidevops status`, `aidevops opencode-runtime status` and throttled V2 toasts. From outside the host service, `AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART=1 aidevops update` bypasses client grace but not active-work or database checks.
+
+Runtime-bundle restarts (`state/opencode/bundle-restart-deferral.json`) run much more often than OpenCode binary upgrades, so when clients are connected they coalesce behind `AIDEVOPS_OPENCODE_V2_BUNDLE_RESTART_IDLE_GRACE_SECONDS` (default `14400`, 4 hours; `0` disables automatic connected-client bundle restarts) and require quiet heartbeats (`AIDEVOPS_OPENCODE_V2_BUNDLE_RESTART_IDLE_QUIET_SECONDS`, default `900`, 15 minutes; falls back to `AIDEVOPS_OPENCODE_V2_UPGRADE_IDLE_QUIET_SECONDS`) plus an empty `/api/session/active` probe. A deferral logged by `setup.sh` stays final for the rest of that `aidevops update` run; zero connected clients still restart immediately.

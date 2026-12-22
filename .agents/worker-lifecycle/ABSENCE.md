@@ -50,7 +50,7 @@ an existing event type. Explicit `release-vacant-path` keeps the original rules.
 
 Ordinary boundaries are the nearest existing ancestor equal to the real
 `<archive-root>/.producer-transactions` directory or worktree base
-(`AIDEVOPS_WORKTREE_BASE_DIR` or its default), and ephemeral `aidevops-sbx-*`
+(`AIDEVOPS_WORKTREE_BASE_DIR`, `repos.json` `worktree_base_dir`, or the default), and ephemeral `aidevops-sbx-*`
 sandboxes under the user runtime directory.
 
 For **unplanned absence only**, the whole first subtree must have vanished
@@ -58,6 +58,8 @@ below one of these additional private boundaries (GH#42823):
 
 - the native macOS user temp directory, not `$TMPDIR` or shared `/tmp`;
 - the default `~/.aidevops/.agent-workspace/tmp`, not a workspace override;
+- the default sensitive temp root `~/.aidevops-private/tmp` (headless auth
+  isolation directories), not an `AIDEVOPS_SENSITIVE_TEMP_DIR` override;
 - an archive producer transaction with a private regular `journal.json`,
   only for its exact `.restore-XXXXXXXX/worktree` layout.
 

@@ -187,11 +187,12 @@ function entryText(entry, index, total, nonce) {
  * @param {{ selected: Array<object>, omitted: number }} selection
  * @param {{ sessionID: string, anchorID: string, overflow: boolean, maxMedia: number,
  *   maxMediaTokens?: number, replayPdfs?: boolean, dropped?: string }} context
+ * @param {string} [boundary] V2 private-store-derived delimiter for this exact selection
  * @returns {{ parts: Array<object>, media: number, mediaTokens: number, messages: number }}
  */
-export function buildReplayParts(selection, context) {
+export function buildReplayParts(selection, context, boundary) {
   if (selection.selected.length === 0) return { parts: [], media: 0, mediaTokens: 0, messages: 0 };
-  const nonce = randomBytes(16).toString("hex");
+  const nonce = typeof boundary === "string" && /^[a-f0-9]{32}$/.test(boundary) ? boundary : randomBytes(16).toString("hex");
   const { sessionID, anchorID } = context;
   const total = selection.selected.length;
   const { keep, tokens } = mediaToReplay(selection.selected, context);

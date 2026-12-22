@@ -10,6 +10,151 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.466] - 2026-12-22
+
+### Changed
+
+- Version bump and maintenance updates
+
+## [3.39.465] - 2026-12-22
+
+### Added
+
+- offer allowlisted display preference migration for isolated V2 in Tabby (#43509)
+- Lazy Desktop inventories, prompt logo and session Save Secret (#43513)
+- Add Desktop Secrets management and wrap long project names (#43506)
+
+### Fixed
+
+- support OpenCode 2.6.6 doorbell/session_asset and mixed V1+V2 databases (#43507)
+- import V2 API-key credentials and seed models.dev catalog for workers and canary (#43514)
+- recognize verified managed OpenCode V2 and V1 fallback pair (#43508)
+- disable OpenCode V2 file watchers for headless runs and canary probes (#43512)
+- preserve instruction_blob and sibling content-addressed blobs during worker DB merge and resume seed (#43510)
+- ignore exited headless presence in V2 completion receipts and log skip reasons (#43504)
+- ignore excluded interactive default model in headless v2-readiness (#43505)
+- cold-start session/new timeout and missing working receipt (#43466)
+- Fix inert AIDevOps sidebar menu and Preferences routing (#43501)
+- Compact Desktop navigation and offer OpenMono in the workflow preset (#43499)
+- reconcile signal-less merged partial PRs on partial-delivery/v1 issues (#43498)
+
+## [3.39.464] - 2026-12-21
+
+### Fixed
+
+- fix Desktop GUI discovery and add local project and secret controls (#43494)
+
+## [3.39.463] - 2026-12-21
+
+### Fixed
+
+- reclaim sealed restore-proof slots whose dead owner row was pruned (#43486)
+- reconcile admissions below vanished headless auth scratch dirs (GH#43480) (#43484)
+
+## [3.39.462] - 2026-12-21
+
+### Changed
+
+- Maintenance: pin litellm 1.109.0 and lock HTTP/2 dependencies (#43467)
+- Maintenance: bump litellm to 1.109.0 and trust pip:litellm (#43465)
+
+### Fixed
+
+- avoid cold-start watchers, fail fast on mismatched cwd, and track V2 ACP latency in doctor (#43477)
+- map Codex quota slots by window duration (#43476)
+- coalesce connected-client bundle restarts and keep same-run deferrals final (#43475)
+- recognize gh 2.108 refreshable keychain service on macOS (#43473)
+
+## [3.39.461] - 2026-12-21
+
+### Added
+
+- Enable managed OpenCode V2 cleanup with exact worker completion receipts (#43455)
+- opt into reversible retired-task and idle conversation cleanup (#43435)
+
+### Changed
+
+- Maintenance: sync GitHub issue state to TODO.md [skip ci] (#43443)
+- Tests: keep four shell suites hermetic to the host PATH, Git shim and XDG cache (GH#43438) (#43440)
+
+### Fixed
+
+- recognize ended background runs in Desktop sidebar cleanup (#43453)
+- seed V2 canary database like workers (GH#43450) (#43451)
+- see through aidevops shims when detecting Nix-managed tools (#43448)
+- resolve bash from PATH instead of hardcoding /bin/bash (GH#43441) (#43442)
+- restore aidevops-owned PATH dirs after the scheduler login profile (GH#43436) (#43437)
+
+## [3.39.460] - 2026-12-21
+
+### Changed
+
+- Version bump and maintenance updates
+
+## [3.39.459] - 2026-12-21
+
+### Added
+
+- recognise agy-3p and agy-gemini virtual providers in model-availability-helper (#43431)
+
+### Fixed
+
+- honor repos.json worktree_base_dir in cleanup and restore owner-cgroup reconciliation (#43428)
+- inspect active multi-tenant credentials.sh for AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST (#43429)
+
+## [3.39.458] - 2026-12-21
+
+### Fixed
+
+- Sync finished workers and deliberate Tabby exits with OpenCode Desktop (#43421)
+- align stock macOS Desktop with staged V2 updates (#43416)
+
+## [3.39.457] - 2026-12-21
+
+### Fixed
+
+- Protect the shared OpenCode PTY daemon from two-hour age cleanup (#43419)
+
+## [3.39.456] - 2026-12-21
+
+### Added
+
+- add pre-install static vetting for repos, MCP servers, and skills (#43411)
+
+### Fixed
+
+- exclude footprint-deferred, negative-cached, held, and non-task issues (#43412)
+- use verified-public merge-base on rebased fork pushes (#43410)
+
+## [3.39.455] - 2026-12-21
+
+### Fixed
+
+- Pace shared hosting database starts across WP-CLI and fleet discovery (#43408)
+
+## [3.39.454] - 2026-12-20
+
+### Added
+
+- pin HF revisions, verify LFS SHA-256, and add static model artifact checker (#43405)
+
+### Changed
+
+- Tests: guard small-count suite-health signature (GH#43388) (#43389)
+- Documentation: refresh static star history (#43384)
+
+### Fixed
+
+- persist and safely apply deferred V2 bundle restarts (#43403)
+- track concurrent-skip scheduler ticks and self-heal daemon-disabled advisory (#43401)
+- skip retired OpenCode V1 and pin V1 owner/upgrade lookups (#43400)
+- emit stderr diagnostics for unknown args and failed preconditions (#43402)
+- source shared-constants-tooling.sh in aidevops CLI update path (#43399)
+- prevent V2 shim infinite loop with retired V1 shim (#43398)
+- Check GitHub issue creation independently of push access (#43377)
+- repair two red main-health shell suites (GH#43385) (#43387)
+- reconcile a failed staged snapshot before protected PR creation (#43379)
+
 ## [3.39.453] - 2026-12-20
 
 ### Added

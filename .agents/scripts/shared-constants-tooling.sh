@@ -178,12 +178,14 @@ aidevops_opencode_owner_payload() {
 	# shellcheck disable=SC2016  # Single quotes intentional: bash -c payload
 	printf '%s' \
 		'r="${AIDEVOPS_OPENCODE_BIN:-}"; [[ -n "$r" ]] || r=$(command -v '"${binary}"' 2>/dev/null || printf ""); ' \
-		'r_orig="$r"; r_depth=0; r_pat=' "'" '^exec[[:space:]]+"([^"\\]*)"[[:space:]]+"\$@"$' "'" '; ' \
-		'while [[ -n "$r" && -f "$r" && "$r_depth" -lt 16 ]] && grep -Fq "# aidevops:terminal-title-owner" "$r" 2>/dev/null; do ' \
+		'r_orig="$r"; r_depth=0; r_seen=(); r_pat=' "'" '^exec[[:space:]]+"([^"\\]*)"[[:space:]]+"\$@"$' "'" '; ' \
+		'while [[ -n "$r" && -f "$r" && "$r_depth" -lt 16 ]] && grep -Eq "# (aidevops:terminal-title-owner|aidevops-opencode-v1-retired-shim)" "$r" 2>/dev/null; do ' \
+		'r_cycle=0; for r_prev in ${r_seen[@]+"${r_seen[@]}"}; do [[ "$r" -ef "$r_prev" ]] && r_cycle=1; done; ' \
+		'if [[ "$r_cycle" -eq 1 ]]; then r="$r_orig"; break; fi; r_seen+=("$r"); ' \
 		'r_next=""; while IFS= read -r r_line || [[ -n "$r_line" ]]; do [[ "$r_line" =~ $r_pat ]] && r_next="${BASH_REMATCH[1]}"; done <"$r"; ' \
 		'if [[ "$r_next" == /* && -f "$r_next" && -x "$r_next" && ! "$r_next" -ef "$r" ]]; then r="$r_next"; r_depth=$((r_depth + 1)); else r="$r_orig"; break; fi; ' \
 		'done; ' \
-		'if [[ "$r_depth" -ge 16 ]] && grep -Fq "# aidevops:terminal-title-owner" "$r" 2>/dev/null; then r="$r_orig"; fi; ' \
+		'if [[ "$r_depth" -ge 16 ]] && grep -Eq "# (aidevops:terminal-title-owner|aidevops-opencode-v1-retired-shim)" "$r" 2>/dev/null; then r="$r_orig"; fi; ' \
 		'r_owner=none; if [[ -n "$r" ]]; then ' \
 		'r_owner=npm; if [[ "$r" == *bun* ]]; then r_owner=bun; fi; ' \
 		'if [[ '"${profile}"' == v1 ]] && command -v brew >/dev/null 2>&1; then ' \

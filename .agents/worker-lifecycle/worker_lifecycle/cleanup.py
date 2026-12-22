@@ -117,10 +117,11 @@ def _pull_request_hold(
 
 
 def _candidate(
-    store: LifecycleRegistry, repositories: dict[str, tuple[str, str]],
-    root: Path, generation: str, path: Path,
+    store: LifecycleRegistry, scope: CleanupScope,
+    generation: str, path: Path,
 ) -> dict[str, object]:
     """Classify one worktree path as a cleanup candidate and return its result."""
+    repositories, root, config = scope.repositories, scope.root, scope.config
     result: dict[str, object] = {
         "generation_id": generation, "status": "coverage-gap",
     }
@@ -135,7 +136,7 @@ def _candidate(
             path.lstat()
         except FileNotFoundError:
             return reconcile_absence(store, path, generation,
-                                     retired_parents(root, repositories))
+                                     retired_parents(root, repositories, config))
         if GenerationEnrollment(store).inspect(path) != generation:
             raise ValueError("cleanup-generation-changed")
         common = _git("-C", str(path), "rev-parse",
@@ -147,7 +148,8 @@ def _candidate(
         # GH#42299: a plan whose source, container, tree and Git admin dir are
         # all gone ends terminally instead of failing `_finish` every pass.
         reconciled = reconcile_planned_absence(
-            store, path, generation, retired_parents(root, repositories).covers)
+            store, path, generation,
+            retired_parents(root, repositories, config).covers)
         if reconciled is not None:
             return reconciled
         slug, base, root = plan["repo"], plan["base"], Path(plan["output_root"])
@@ -199,14 +201,14 @@ def finished_candidate(
     retirement, an absent source and an out-of-scope repository keep
     `_candidate`'s handling.
     """
-    repositories, root = scope.repositories, scope.root
+    repositories = scope.repositories
     plan = _event(store, _event_id(generation, "planned"))
     try:
         path.lstat()
     except FileNotFoundError:
-        return _candidate(store, repositories, root, generation, path)
+        return _candidate(store, scope, generation, path)
     if plan is not None:
-        return _candidate(store, repositories, root, generation, path)
+        return _candidate(store, scope, generation, path)
     if GenerationEnrollment(store).inspect(path) != generation:
         raise ValueError("cleanup-generation-changed")
     common = _git("-C", str(path), "rev-parse", "--path-format=absolute", "--git-common-dir")
@@ -225,7 +227,7 @@ def finished_candidate(
         reason = decision.reason
     if reason is not None:
         return dict(detail, generation_id=generation, status="held", reason=reason)
-    return dict(_candidate(store, repositories, root, generation, path),
+    return dict(_candidate(store, scope, generation, path),
                 decision=decision.action, **detail)
 
 
@@ -244,12 +246,12 @@ def _retire_candidate(
     if not planned and pull_request_authorized(store, generation):
         # An authorization granted on PR evidence is rechecked before any plan.
         return finished_candidate(store, scope, generation, path, cache)
-    result = _candidate(store, scope.repositories, scope.root, generation, path)
+    result = _candidate(store, scope, generation, path)
     if result.get("status") != "coverage-gap":
         return result
     return never_bound_outcome(
         close_never_bound(store, scope, generation, path),
-        lambda: _candidate(store, scope.repositories, scope.root, generation, path),
+        lambda: _candidate(store, scope, generation, path),
         lambda: finished_candidate(store, scope, generation, path, cache),
         lambda: {"generation_id": generation, "status": "held", "reason": GRACE})
 
@@ -274,7 +276,7 @@ def cleanup_worktree(
         generation = GenerationEnrollment(store).inspect_retirement(path)
     create_archive_root(root)
     validate_archive_path(root)
-    return _candidate(store, repositories, root, generation, path)
+    return _candidate(store, CleanupScope(repositories, root, config), generation, path)
 
 
 def cleanup_pass(

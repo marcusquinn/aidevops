@@ -135,12 +135,31 @@ when their trigger applies; never remove them merely to meet a token target.
 
 ```bash
 ~/.aidevops/agents/scripts/observability-helper.sh efficiency --days 1 --cache | jq '.openai_cache'
+~/.aidevops/agents/scripts/observability-helper.sh efficiency --cache-session "$OPENCODE_SESSION_ID" | jq '.openai_cache.models[] | .by.turn'
 ```
 
 The [local report](observability.md#openai-prompt-cache) counts OpenCode 2
 requests once per session/message pair. `hit_pct` divides cache reads by all
 input tokens (reads + writes + fresh input). `any_hit` counts requests with
 any reuse: even 18,304 cached tokens in a 200K prompt count as one hit.
+
+`--cache-session` filters only the cache section, by exact ID, without printing
+it. For Desktop versus TUI, compare sessions you used exclusively in each;
+the shared service cannot identify the submitting client from a step receipt.
+Match model, context size and gap, not just client. `by` groups **all** inputs:
+
+- `turn.after_stop` approximates a follow-up, `after_tool` a continuing loop.
+  `first_in_window` need not be a new session. Boundaries use the preceding
+  deduplicated V2 OpenAI receipt for that session in the reporting window.
+- `completion_gap` measures time between completion observations, not idle
+  time. Delayed handling can change the bucket. `adapter` and `model`
+  compare versions and model IDs. `population` separates known children and
+  headless roots; unclassified roots are not necessarily interactive.
+- `checkpoint.observed_compaction` uses independent compaction-end events,
+  even when the in-memory monitor was reset. Missing events are inconclusive.
+- `followup_overlap_not_read` bounds possible reuse on same-model follow-ups
+  without observed compaction: the smaller of the two prompt sizes less
+  reads, floored at zero. This is **not** measured waste or billable savings.
 
 `large_by` describes requests with at least 50,000 fresh input tokens.
 Each breakdown covers the same requests; don't add across breakdowns.
@@ -157,6 +176,10 @@ Each breakdown covers the same requests; don't add across breakdowns.
   means missing on both calls; `unknown` means insufficient evidence.
 - `timing` separates the first request after observed compaction from other
   requests completed less than 60 seconds apart or further apart.
+- `history.first_user` flags edits to message zero. `monitor.changed` means
+  another monitor instance observed that session in the same process and
+  directory (bounded to 512 recent pairs). This can indicate a plugin reload,
+  not necessarily a provider eviction. No marker survives a service restart.
 
 Inspect history changes before tuning compaction. If rapid misses recur
 despite append-only growth, check routing. The plugin observes its transformed
@@ -170,6 +193,35 @@ monitor persists no prompt text, digests, header values or credentials. It
 keeps fingerprints in memory for up to 64 sessions per location and skips
 contexts above 2,048 messages or a 2 MiB comparison budget. Older, skipped,
 disabled or expired observations are unknown, not evidence of stability.
+
+### OpenCode 2 replay and optional warming
+
+The [summary request](https://opencode.ai/docs/compaction/) appends guidance.
+Applying the summary necessarily replaces old history. Keep verbatim replay at
+the checkpoint, **before** newer instructions, not at the end of each follow-up.
+Visible additions leave an unchanged replay byte-stable. The existing private
+session store holds a random boundary key; changing the selected input changes
+the delimiter. Existing sessions can see a transition on upgrade. Failed key
+migration retries on the next access and then at most once per 30 seconds;
+reloads before persistence can change the delimiter again. Same-process
+reloads retain bounded version-only pins, not stale rules or tool definitions.
+
+For a [native warming](https://opencode.ai/docs/warming/) trial on OpenCode
+2.6.6, use a **new** private run with no existing inline config override:
+
+```bash
+OPENCODE_CONFIG_CONTENT="$(< ~/.aidevops/agents/configs/opencode-v2-warming-trial.json.txt)" opencode2 --standalone
+```
+
+This opts only OpenAI GPT-6.3 Astra into one warm request at four minutes
+within a seven-minute window after normal activity. Further normal requests
+reset that window. No change to the shared Desktop service. Exit the private
+run to stop the trial. For Desktop, merge the template's model setting into
+one local project's OpenCode config and remove that setting to roll back;
+it applies to all clients of that project. Preserve unrelated settings.
+Do not opt in if another warmer is active. Native warming costs quota, can
+be absent from step receipts and cannot repair a rewritten prefix. Compare
+follow-up reuse **and** provider usage against a similar unmodified session.
 
 ## Worker and continuation boundaries
 

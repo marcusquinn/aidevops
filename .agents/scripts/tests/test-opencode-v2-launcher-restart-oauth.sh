@@ -430,6 +430,244 @@ else
 	_fail "stable V2 AGENTS.md update or rollback failed"
 fi
 
+# 13. GH#43392: deferred V2 bundle restart persists state, surfaces in status,
+#     probes connected clients fail-closed, applies opportunistically when idle,
+#     auto-clears on PID change, and refuses symlinked deferral state.
+DEF_HOME="${SANDBOX}/deferral-home"
+DEF_V2_ROOT="${DEF_HOME}/.aidevops/runtimes/opencode-v2"
+DEF_STATE="${DEF_V2_ROOT}/state"
+DEF_FILE="${DEF_STATE}/opencode/bundle-restart-deferral.json"
+DEF_ACTIVITY="${SANDBOX}/def-activity"
+DEF_RESTART_LOG="${SANDBOX}/def-restarts.log"
+mkdir -p "${DEF_HOME}/.local/bin" "${DEF_HOME}/.aidevops/agents" "${DEF_STATE}/opencode" "$DEF_ACTIVITY"
+printf '3.39.453\n' >"${DEF_HOME}/.aidevops/agents/VERSION"
+cp "${FAKE_HOME}/.local/bin/opencode2" "${DEF_HOME}/.local/bin/opencode2"
+chmod +x "${DEF_HOME}/.local/bin/opencode2"
+
+sleep 30 &
+DEF_PID1=$!
+sleep 30 &
+DEF_PID2=$!
+trap 'kill "$DEF_PID1" "$DEF_PID2" 2>/dev/null || true; rm -rf "$SANDBOX"' EXIT
+printf '{"pid":%s}\n' "$DEF_PID1" >"${DEF_STATE}/opencode/service.json"
+def_now=$(date +%s)
+printf '{"pid":%s,"busy_sessions":1,"last_activity_epoch":%s,"updated_epoch":%s}\n' "$DEF_PID1" "$def_now" "$def_now" >"${DEF_ACTIVITY}/${DEF_PID1}-svc.json"
+
+# 13a. Busy deferral persists bundle-restart-deferral.json and surfaces in status summary.
+HOME="$DEF_HOME" OPENCODE_DB_ACTIVITY_DIR="$DEF_ACTIVITY" V2_RESTART_LOG="$DEF_RESTART_LOG" bash -c '
+	set -euo pipefail
+	print_warning() { :; }
+	print_success() { :; }
+	source "'"${SCRIPTS_DIR}"'/setup/modules/agent-deploy.sh"
+	_restart_opencode_v2_service_after_deploy
+'
+def_summary=$(HOME="$DEF_HOME" bash -c '
+	set -euo pipefail
+	source "'"${SCRIPTS_DIR}"'/opencode-v2-runtime-upgrade-lib.sh"
+	opencode_v2_bundle_deferral_summary
+' 2>/dev/null || true)
+if [[ -f "$DEF_FILE" && ! -L "$DEF_FILE" ]] &&
+	jq -e --argjson pid "$DEF_PID1" '.service_pid == $pid and .reason == "busy_sessions" and .deferral_count == 1' "$DEF_FILE" >/dev/null &&
+	[[ "$def_summary" == *"opencode2 bundle restart pending"* && "$def_summary" == *"busy_sessions"* ]]; then
+	_pass "GH#43392 busy bundle restart persists deferral state and surfaces in status summary"
+else
+	_fail "GH#43392 busy bundle deferral persistence/summary failed: summary='$def_summary'"
+fi
+
+# 13b. Opportunistic deferred apply restarts once idle and clears deferral file.
+printf '{"pid":%s,"busy_sessions":0,"last_activity_epoch":%s,"updated_epoch":%s}\n' "$DEF_PID1" "$((def_now - 600))" "$def_now" >"${DEF_ACTIVITY}/${DEF_PID1}-svc.json"
+HOME="$DEF_HOME" OPENCODE_DB_ACTIVITY_DIR="$DEF_ACTIVITY" V2_RESTART_LOG="$DEF_RESTART_LOG" bash -c '
+	set -euo pipefail
+	source "'"${SCRIPTS_DIR}"'/opencode-v2-runtime-upgrade-lib.sh"
+	opencode_v2_apply_deferred_bundle_restart >/dev/null 2>&1
+'
+if [[ ! -e "$DEF_FILE" && "$(wc -l <"$DEF_RESTART_LOG" | tr -d ' ')" == "1" ]]; then
+	_pass "GH#43392 opportunistic deferred apply restarts idle V2 service and clears deferral state"
+else
+	_fail "GH#43392 opportunistic deferred apply failed: exists=$([[ -e "$DEF_FILE" ]] && echo yes || echo no) count=$(wc -l <"$DEF_RESTART_LOG" 2>/dev/null || echo 0)"
+fi
+
+# 13c. Connected-client bundle restarts coalesce behind default 4h grace + 15m quiet; grace=0 keeps deferring (GH#43392, GH#43459).
+if command -v python3 >/dev/null 2>&1 && { command -v lsof >/dev/null 2>&1 || command -v ss >/dev/null 2>&1; }; then
+	DEF_PORT_FILE="${SANDBOX}/def-sock.port"
+	python3 -c '
+import socket, sys, time
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s.bind(("127.0.0.1", 0))
+s.listen(5)
+with open(sys.argv[1], "w") as f:
+    f.write(str(s.getsockname()[1]))
+conn, _ = s.accept()
+time.sleep(20)
+' "$DEF_PORT_FILE" &
+	DEF_SRV_PID=$!
+	for _ in $(seq 1 30); do
+		[[ -s "$DEF_PORT_FILE" ]] && break
+		sleep 0.1
+	done
+	DEF_SRV_PORT=$(<"$DEF_PORT_FILE")
+	python3 -c '
+import socket, sys, time
+c = socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=5)
+time.sleep(20)
+' "$DEF_SRV_PORT" &
+	DEF_CLI_PID=$!
+	sleep 0.3
+	printf '{"pid":%s,"url":"http://127.0.0.1:%s"}\n' "$DEF_SRV_PID" "$DEF_SRV_PORT" >"${DEF_STATE}/opencode/service.json"
+	printf '{"pid":%s,"busy_sessions":0,"last_activity_epoch":%s,"updated_epoch":%s}\n' "$DEF_SRV_PID" "$((def_now - 1200))" "$def_now" >"${DEF_ACTIVITY}/${DEF_SRV_PID}-svc.json"
+	DEF_PROBE_IDLE="${SANDBOX}/probe-idle.sh"
+	printf '#!/usr/bin/env bash\nexit 0\n' >"$DEF_PROBE_IDLE"
+	chmod +x "$DEF_PROBE_IDLE"
+
+	# Explicit grace=0 opt-out still defers and persists deferral even when probe is idle.
+	HOME="$DEF_HOME" OPENCODE_DB_ACTIVITY_DIR="$DEF_ACTIVITY" V2_RESTART_LOG="$DEF_RESTART_LOG" \
+		OPENCODE_V2_UPGRADE_SERVICE_PROBE_CMD="$DEF_PROBE_IDLE" \
+		OPENCODE_V2_UPGRADE_NOW_EPOCH="$def_now" \
+		AIDEVOPS_OPENCODE_V2_BUNDLE_RESTART_IDLE_GRACE_SECONDS=0 bash -c '
+		set -euo pipefail
+		print_warning() { :; }
+		print_success() { :; }
+		source "'"${SCRIPTS_DIR}"'/setup/modules/agent-deploy.sh"
+		_restart_opencode_v2_service_after_deploy
+	'
+	if [[ -f "$DEF_FILE" && "$(wc -l <"$DEF_RESTART_LOG" | tr -d ' ')" == "1" ]]; then
+		_pass "GH#43392 grace=0 opt-out keeps deferring connected-client bundle restart"
+	else
+		_fail "GH#43392 grace=0 opt-out check failed"
+	fi
+
+	# Default 4h coalesce grace defers a second bundle activation 10m later without restarting.
+	HOME="$DEF_HOME" OPENCODE_DB_ACTIVITY_DIR="$DEF_ACTIVITY" V2_RESTART_LOG="$DEF_RESTART_LOG" \
+		OPENCODE_V2_UPGRADE_SERVICE_PROBE_CMD="$DEF_PROBE_IDLE" \
+		OPENCODE_V2_UPGRADE_NOW_EPOCH="$((def_now + 600))" bash -c '
+		set -euo pipefail
+		print_warning() { :; }
+		print_success() { :; }
+		source "'"${SCRIPTS_DIR}"'/setup/modules/agent-deploy.sh"
+		_restart_opencode_v2_service_after_deploy
+	'
+	if [[ -f "$DEF_FILE" && "$(wc -l <"$DEF_RESTART_LOG" | tr -d ' ')" == "1" ]] &&
+		jq -e --argjson first "$def_now" '.first_deferred_epoch == $first and .deferral_count == 2' "$DEF_FILE" >/dev/null; then
+		_pass "GH#43459 connected-client bundle activations coalesce within default 4h grace window"
+	else
+		_fail "GH#43459 bundle coalescing check failed"
+	fi
+
+	# Even after 4h grace elapses, default 15m quiet threshold blocks restart when activity was 5m ago.
+	def_post_grace=$((def_now + 15000))
+	printf '{"pid":%s,"busy_sessions":0,"last_activity_epoch":%s,"updated_epoch":%s}\n' "$DEF_SRV_PID" "$((def_post_grace - 300))" "$def_post_grace" >"${DEF_ACTIVITY}/${DEF_SRV_PID}-svc.json"
+	HOME="$DEF_HOME" OPENCODE_DB_ACTIVITY_DIR="$DEF_ACTIVITY" V2_RESTART_LOG="$DEF_RESTART_LOG" \
+		OPENCODE_V2_UPGRADE_SERVICE_PROBE_CMD="$DEF_PROBE_IDLE" \
+		OPENCODE_V2_UPGRADE_NOW_EPOCH="$def_post_grace" bash -c '
+		set -euo pipefail
+		print_warning() { :; }
+		print_success() { :; }
+		source "'"${SCRIPTS_DIR}"'/setup/modules/agent-deploy.sh"
+		_restart_opencode_v2_service_after_deploy
+	'
+	if [[ -f "$DEF_FILE" && "$(wc -l <"$DEF_RESTART_LOG" | tr -d ' ')" == "1" ]]; then
+		_pass "GH#43459 post-grace restart waits for default 15m heartbeat quiet period"
+	else
+		_fail "GH#43459 15m quiet threshold check failed"
+	fi
+
+	# Once both 4h grace and 15m quiet period have elapsed (and probe is empty), restart once and clear deferral.
+	printf '{"pid":%s,"busy_sessions":0,"last_activity_epoch":%s,"updated_epoch":%s}\n' "$DEF_SRV_PID" "$((def_post_grace - 1200))" "$def_post_grace" >"${DEF_ACTIVITY}/${DEF_SRV_PID}-svc.json"
+	HOME="$DEF_HOME" OPENCODE_DB_ACTIVITY_DIR="$DEF_ACTIVITY" V2_RESTART_LOG="$DEF_RESTART_LOG" \
+		OPENCODE_V2_UPGRADE_SERVICE_PROBE_CMD="$DEF_PROBE_IDLE" \
+		OPENCODE_V2_UPGRADE_NOW_EPOCH="$def_post_grace" bash -c '
+		set -euo pipefail
+		print_warning() { :; }
+		print_success() { :; }
+		source "'"${SCRIPTS_DIR}"'/setup/modules/agent-deploy.sh"
+		_restart_opencode_v2_service_after_deploy
+	'
+	if [[ ! -e "$DEF_FILE" && "$(wc -l <"$DEF_RESTART_LOG" | tr -d ' ')" == "2" ]]; then
+		_pass "GH#43392/GH#43459 post-grace verified idle connected client restarts once and clears deferral"
+	else
+		_fail "GH#43392/GH#43459 post-grace verified idle connected client restart failed"
+	fi
+	kill "$DEF_CLI_PID" "$DEF_SRV_PID" 2>/dev/null || true
+	wait "$DEF_CLI_PID" "$DEF_SRV_PID" 2>/dev/null || true
+fi
+
+# 13d. Same-run aidevops update guard keeps setup.sh deferral final (GH#43459).
+printf '{"pid":%s}\n' "$DEF_PID1" >"${DEF_STATE}/opencode/service.json"
+printf '{"pid":%s,"busy_sessions":0,"last_activity_epoch":%s,"updated_epoch":%s}\n' "$DEF_PID1" "$((def_now - 1200))" "$def_now" >"${DEF_ACTIVITY}/${DEF_PID1}-svc.json"
+HOME="$DEF_HOME" bash -c '
+	set -euo pipefail
+	source "'"${SCRIPTS_DIR}"'/opencode-v2-runtime-upgrade-lib.sh"
+	opencode_v2_bundle_record_deferral "'"$DEF_PID1"'" "connected_clients" 1 0
+'
+same_run_before=$(wc -l <"$DEF_RESTART_LOG" | tr -d ' ')
+HOME="$DEF_HOME" PATH="${DEF_HOME}/.local/bin:${PATH}" AGENTS_DIR="${SCRIPTS_DIR}/.." \
+	OPENCODE_DB_ACTIVITY_DIR="$DEF_ACTIVITY" V2_RESTART_LOG="$DEF_RESTART_LOG" bash -c '
+	set -euo pipefail
+	print_warning() { :; }
+	print_info() { :; }
+	source "'"${SCRIPTS_DIR}"'/opencode-v2-runtime-upgrade-lib.sh"
+	source "'"${SCRIPTS_DIR}"'/aidevops-cli/aidevops-update-lib.sh"
+	opencode_v2_upgrade_isolated_runtime() { return 0; }
+	_update_converge_opencode_v2 v2 opencode2 true
+'
+same_run_after=$(wc -l <"$DEF_RESTART_LOG" | tr -d ' ')
+if [[ -f "$DEF_FILE" && "$same_run_after" == "$same_run_before" ]]; then
+	_pass "GH#43459 same-run _update_converge_opencode_v2 does not override setup.sh deferral"
+else
+	_fail "GH#43459 same-run update guard failed: exists=$([[ -f "$DEF_FILE" ]] && echo yes || echo no) before=$same_run_before after=$same_run_after"
+fi
+HOME="$DEF_HOME" PATH="${DEF_HOME}/.local/bin:${PATH}" AGENTS_DIR="${SCRIPTS_DIR}/.." \
+	OPENCODE_DB_ACTIVITY_DIR="$DEF_ACTIVITY" V2_RESTART_LOG="$DEF_RESTART_LOG" bash -c '
+	set -euo pipefail
+	print_warning() { :; }
+	print_info() { :; }
+	source "'"${SCRIPTS_DIR}"'/opencode-v2-runtime-upgrade-lib.sh"
+	source "'"${SCRIPTS_DIR}"'/aidevops-cli/aidevops-update-lib.sh"
+	opencode_v2_upgrade_isolated_runtime() { return 0; }
+	_update_converge_opencode_v2 v2 opencode2 false
+' >/dev/null 2>&1
+if [[ ! -e "$DEF_FILE" && "$(wc -l <"$DEF_RESTART_LOG" | tr -d ' ')" == "$((same_run_before + 1))" ]]; then
+	_pass "GH#43459 subsequent update run without setup.sh still applies pending deferred restart"
+else
+	_fail "GH#43459 subsequent deferred apply failed"
+fi
+
+# 13e. PID change (manual restart) auto-clears stale deferral state in status summary.
+printf '{"pid":%s}\n' "$DEF_PID1" >"${DEF_STATE}/opencode/service.json"
+HOME="$DEF_HOME" bash -c '
+	set -euo pipefail
+	source "'"${SCRIPTS_DIR}"'/opencode-v2-runtime-upgrade-lib.sh"
+	opencode_v2_bundle_record_deferral "'"$DEF_PID1"'" "connected_clients" 1 0
+'
+printf '{"pid":%s}\n' "$DEF_PID2" >"${DEF_STATE}/opencode/service.json"
+stale_rc=0
+HOME="$DEF_HOME" bash -c '
+	set -euo pipefail
+	source "'"${SCRIPTS_DIR}"'/opencode-v2-runtime-upgrade-lib.sh"
+	opencode_v2_bundle_deferral_summary
+' >/dev/null 2>&1 || stale_rc=$?
+if [[ "$stale_rc" -ne 0 && ! -e "$DEF_FILE" ]]; then
+	_pass "GH#43392 PID change auto-clears stale bundle-restart deferral"
+else
+	_fail "GH#43392 PID change auto-clear failed: rc=$stale_rc exists=$([[ -e "$DEF_FILE" ]] && echo yes || echo no)"
+fi
+
+# 13f. Symlinked bundle-restart-deferral.json is refused (never read, written, or unlinked).
+printf '{"sentinel":true}\n' >"${SANDBOX}/victim.json"
+ln -s "${SANDBOX}/victim.json" "$DEF_FILE"
+HOME="$DEF_HOME" bash -c '
+	set -euo pipefail
+	source "'"${SCRIPTS_DIR}"'/opencode-v2-runtime-upgrade-lib.sh"
+	opencode_v2_bundle_record_deferral "'"$DEF_PID2"'" "connected_clients" 1 0
+	opencode_v2_bundle_clear_deferral
+'
+if [[ -L "$DEF_FILE" ]] && grep -Fq '"sentinel":true' "${SANDBOX}/victim.json"; then
+	_pass "GH#43392 symlinked bundle-restart-deferral.json is never followed or removed"
+else
+	_fail "GH#43392 symlink trust-boundary check failed"
+fi
+kill "$DEF_PID1" "$DEF_PID2" 2>/dev/null || true
+
 printf '\nV2 launcher/restart/OAuth tests: %d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]] || exit 1
 exit 0

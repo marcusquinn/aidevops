@@ -31,30 +31,36 @@ NATIVE_CLEAR = dependency_scan.NATIVE_CLEAR
 NATIVE_UNKNOWN = dependency_scan.NATIVE_UNKNOWN
 NATIVE_UNRESOLVED = dependency_scan.NATIVE_UNRESOLVED
 REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
-BLOCKING_LABELS = frozenset({
-    "parent-task",
+DATED_HOLD_LABEL_RE = re.compile(r"^review:[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+EXPLICIT_HOLD_LABELS = frozenset({
     "needs-maintainer-review",
     "needs-maintainer-permissions",
+    "needs-maintainer-input",
+    "needs-credentials",
+    "needs-source-access",
+    "needs-dependency",
     "no-auto-dispatch",
+    "lockdown",
     "infrastructure",
     "hold-for-review",
     "blocked",
     "status:blocked",
+})
+BLOCKING_LABELS = EXPLICIT_HOLD_LABELS | frozenset({
+    "parent-task",
     "status:needs-info",
     "status:in-review",
     "consolidated",
     "duplicate",
 })
-EXPLICIT_HOLD_LABELS = frozenset({
-    "needs-maintainer-review",
-    "needs-maintainer-permissions",
-    "no-auto-dispatch",
-    "infrastructure",
-    "hold-for-review",
-    "blocked",
-    "status:blocked",
+PERSISTENT_DASHBOARD_LABELS = frozenset({
+    "persistent",
+    "quality-review",
+    "routine-tracking",
+    "supervisor",
+    "contributor",
+    "source:health-dashboard",
 })
-PERSISTENT_DASHBOARD_LABELS = frozenset({"persistent", "quality-review"})
 
 
 def _int_from_env(name: str, default: int) -> int:
@@ -77,6 +83,8 @@ def _empty_aggregate() -> dict[str, int]:
         "excluded_consolidation_hold": 0,
         "excluded_checkpoint_cooldown": 0,
         "excluded_capability_cooldown": 0,
+        "excluded_footprint_defer": 0,
+        "excluded_negative_cache": 0,
         "available_old": 0,
         "no_durable_progress_hour": 0,
         "no_durable_progress_owned": 0,
@@ -228,8 +236,9 @@ def _count_issue(
 ) -> bool:
     labels = _issue_labels(issue)
     assigned = bool(issue.get("assignees"))
-    blocked = bool(labels & BLOCKING_LABELS)
-    explicitly_held = bool(labels & EXPLICIT_HOLD_LABELS)
+    dated_hold = any(DATED_HOLD_LABEL_RE.fullmatch(label) for label in labels)
+    blocked = bool(labels & BLOCKING_LABELS) or dated_hold
+    explicitly_held = bool(labels & EXPLICIT_HOLD_LABELS) or dated_hold
     dependency_inconsistent = bool(issue.get("dependency_inconsistent"))
     has_tier = any(label.startswith("tier:") for label in labels)
     has_status = any(label.startswith("status:") for label in labels)
@@ -307,7 +316,7 @@ def _scan_repo(
         )
         aggregate[GH_ERRORS_KEY] += int(scan_error and within_budget)
         aggregate["dependency_unknown"] += int(scan_error)
-    holds = dispatch_holds.load(slug, int(now.timestamp()))
+    holds = dispatch_holds.load(slug, int(now.timestamp()), issues)
     repo_available = sum(
         int(_count_issue(aggregate, issue, now, old_minutes, holds.get(issue.get("number"), "")))
         for issue in issues

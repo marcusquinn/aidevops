@@ -501,6 +501,107 @@ test_unchanged_payload_shares_inodes() {
 	return 0
 }
 
+# GH#43396: unknown flags, missing option values, and failed preconditions must
+# emit clear stderr diagnostics instead of exiting 1 silently.
+test_stderr_diagnostics_on_invalid_args_and_preconditions() {
+	local repo_dir="${TEST_ROOT}/diag-repo"
+	local backup_root="${TEST_ROOT}/diag-backups"
+	local output="" backup_id="" err_out=""
+	local rc=0
+
+	setup_repo "$repo_dir" || return 1
+	printf 'tracked edit\n' >>"$repo_dir/README.md"
+	printf 'untracked payload\n' >"$repo_dir/stray.txt"
+	output=$(AIDEVOPS_REAL_GIT_BIN="$TEST_NATIVE_GIT" AIDEVOPS_DIRTY_BACKUP_ROOT="$backup_root" \
+		bash "$HELPER" backup --repo "$repo_dir" --operation-id diag --machine 2>/dev/null) || return 1
+	IFS='|' read -r backup_id _ <<<"$output"
+
+	# 1. Unknown flag (--backup-id) emits stderr error (keeps --backup canonical).
+	if err_out=$(AIDEVOPS_REAL_GIT_BIN="$TEST_NATIVE_GIT" AIDEVOPS_DIRTY_BACKUP_ROOT="$backup_root" \
+		bash "$HELPER" restore --repo "$repo_dir" --backup-id "$backup_id" --confirm RESTORE_DIRTY_WORKTREE_BACKUP 2>&1 >/dev/null); then
+		rc=1
+	fi
+	[[ "$err_out" == *"Unknown option: --backup-id"* ]] || rc=1
+
+	# 2. Missing option value does not crash silently on shift 2.
+	if err_out=$(AIDEVOPS_REAL_GIT_BIN="$TEST_NATIVE_GIT" AIDEVOPS_DIRTY_BACKUP_ROOT="$backup_root" \
+		bash "$HELPER" restore --repo "$repo_dir" --backup 2>&1 >/dev/null); then
+		rc=1
+	fi
+	[[ "$err_out" == *"Option --backup requires a value"* ]] || rc=1
+
+	# 3. Missing confirmation token on restore, clean, recover-clean, acknowledge.
+	if err_out=$(AIDEVOPS_REAL_GIT_BIN="$TEST_NATIVE_GIT" AIDEVOPS_DIRTY_BACKUP_ROOT="$backup_root" \
+		bash "$HELPER" restore --repo "$repo_dir" --backup "$backup_id" 2>&1 >/dev/null); then
+		rc=1
+	fi
+	[[ "$err_out" == *"RESTORE_DIRTY_WORKTREE_BACKUP"* ]] || rc=1
+
+	if err_out=$(AIDEVOPS_REAL_GIT_BIN="$TEST_NATIVE_GIT" AIDEVOPS_DIRTY_BACKUP_ROOT="$backup_root" \
+		bash "$HELPER" clean --repo "$repo_dir" --backup "$backup_id" 2>&1 >/dev/null); then
+		rc=1
+	fi
+	[[ "$err_out" == *"CLEAN_VERIFIED_DIRTY_WORKTREE_BACKUP"* ]] || rc=1
+
+	if err_out=$(AIDEVOPS_REAL_GIT_BIN="$TEST_NATIVE_GIT" AIDEVOPS_DIRTY_BACKUP_ROOT="$backup_root" \
+		bash "$HELPER" recover-clean --repo "$repo_dir" --backup "$backup_id" 2>&1 >/dev/null); then
+		rc=1
+	fi
+	[[ "$err_out" == *"RECOVER_DIRTY_WORKTREE_CLEAN"* ]] || rc=1
+
+	if err_out=$(AIDEVOPS_DIRTY_BACKUP_ROOT="$backup_root" \
+		bash "$HELPER" acknowledge --repo "$repo_dir" --backup "$backup_id" --confirm ACKNOWLEDGE_DIRTY_WORKTREE_BACKUP 2>&1 >/dev/null); then
+		rc=1
+	fi
+	[[ "$err_out" == *"acknowledge does not accept --repo"* ]] || rc=1
+
+	# 4. Restore precondition failures explain tracked dirty, unexpected untracked, and branch mismatch.
+	if err_out=$(AIDEVOPS_REAL_GIT_BIN="$TEST_NATIVE_GIT" AIDEVOPS_DIRTY_BACKUP_ROOT="$backup_root" \
+		bash "$HELPER" restore --repo "$repo_dir" --backup "$backup_id" --confirm RESTORE_DIRTY_WORKTREE_BACKUP 2>&1 >/dev/null); then
+		rc=1
+	fi
+	[[ "$err_out" == *"tracked or staged modifications exist"* ]] || rc=1
+
+	"$TEST_NATIVE_GIT" -C "$repo_dir" checkout -- README.md || return 1
+	printf 'extra\n' >"$repo_dir/extra-untracked.txt"
+	if err_out=$(AIDEVOPS_REAL_GIT_BIN="$TEST_NATIVE_GIT" AIDEVOPS_DIRTY_BACKUP_ROOT="$backup_root" \
+		bash "$HELPER" restore --repo "$repo_dir" --backup "$backup_id" --confirm RESTORE_DIRTY_WORKTREE_BACKUP 2>&1 >/dev/null); then
+		rc=1
+	fi
+	[[ "$err_out" == *"unexpected untracked file(s) not in backup: extra-untracked.txt"* ]] || rc=1
+
+	rm -f "$repo_dir/extra-untracked.txt"
+	"$TEST_NATIVE_GIT" -C "$repo_dir" checkout -q -b other-branch || return 1
+	if err_out=$(AIDEVOPS_REAL_GIT_BIN="$TEST_NATIVE_GIT" AIDEVOPS_DIRTY_BACKUP_ROOT="$backup_root" \
+		bash "$HELPER" restore --repo "$repo_dir" --backup "$backup_id" --confirm RESTORE_DIRTY_WORKTREE_BACKUP 2>&1 >/dev/null); then
+		rc=1
+	fi
+	[[ "$err_out" == *"current branch 'other-branch' does not match backup branch 'main'"* ]] || rc=1
+
+	# 5. Matches mismatch and prune invalid args emit stderr errors.
+	"$TEST_NATIVE_GIT" -C "$repo_dir" checkout -q main || return 1
+	if err_out=$(AIDEVOPS_REAL_GIT_BIN="$TEST_NATIVE_GIT" AIDEVOPS_DIRTY_BACKUP_ROOT="$backup_root" \
+		bash "$HELPER" matches --repo "$repo_dir" --backup "$backup_id" 2>&1 >/dev/null); then
+		rc=1
+	fi
+	[[ "$err_out" == *"does not match backup"* ]] || rc=1
+
+	if err_out=$(AIDEVOPS_DIRTY_BACKUP_ROOT="$backup_root" \
+		bash "$HELPER" prune --bogus-flag 2>&1 >/dev/null); then
+		rc=1
+	fi
+	[[ "$err_out" == *"Unknown prune option: --bogus-flag"* ]] || rc=1
+
+	if err_out=$(AIDEVOPS_DIRTY_BACKUP_ROOT="$backup_root" \
+		bash "$HELPER" prune --retention-days abc 2>&1 >/dev/null); then
+		rc=1
+	fi
+	[[ "$err_out" == *"Invalid --retention-days value"* ]] || rc=1
+
+	print_result "GH#43396 invalid args and failed preconditions emit clear stderr diagnostics" "$rc" "last_err=$err_out"
+	return 0
+}
+
 main() {
 	TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/dirty-backup-test.XXXXXX") || exit 1
 	trap teardown EXIT
@@ -514,6 +615,7 @@ main() {
 	test_moved_repo_behind_symlink
 	test_prune_continues_past_unverifiable_backup
 	test_unchanged_payload_shares_inodes
+	test_stderr_diagnostics_on_invalid_args_and_preconditions
 
 	printf '\nTests run: %s, failed: %s\n' "$TESTS_RUN" "$TESTS_FAILED"
 	[[ "$TESTS_FAILED" -eq 0 ]]

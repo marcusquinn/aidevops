@@ -298,7 +298,7 @@ _opencode_db_graph_schema_matches() {
 		destination_tables=$(_opencode_db_tables_with_column "$destination_db" "$column_name") || return 1
 		[[ "$source_tables" == "$destination_tables" ]] || return 1
 	done
-	for table_name in event_sequence event; do
+	for table_name in event_sequence event instruction_blob blob codemode_repl_blob; do
 		if _opencode_db_has_table "$source_db" "$table_name"; then
 			_opencode_db_has_table "$destination_db" "$table_name" || return 1
 		elif _opencode_db_has_table "$destination_db" "$table_name"; then
@@ -418,6 +418,9 @@ _initialize_worker_db_from_shared_schema_once() {
 		_worker_db_init_attempt_failed "sync_migration_ledgers" "$err_file"
 		return 1
 	fi
+	# GH#43488: carry non-secret models.dev catalog rows from shared V2 kv so
+	# isolated workers/templates resolve current models even if live fetch fails.
+	_sync_worker_db_models_catalog_kv "$worker_db" "$shared_db" || true
 	[[ "$err_file" == "$_HEADLESS_DB_NO_ERR_FILE" ]] || rm -f "$err_file" 2>/dev/null || true
 	return 0
 }
@@ -480,16 +483,89 @@ _worker_db_schema_template_usable() {
 	return 1
 }
 
+# Copy non-secret models-dev:* catalog rows from the shared V2 kv table into a
+# worker or canary DB (GH#43488). Best-effort: returns 0 when absent or non-V2.
+_sync_worker_db_models_catalog_kv() {
+	local worker_db="$1"
+	local shared_db="$2"
+	local cols="" shared_db_sql=""
+
+	_headless_db_profile_is_v2 || return 0
+	[[ -s "$worker_db" && ! -L "$worker_db" && -s "$shared_db" && ! -L "$shared_db" ]] || return 0
+	_opencode_db_has_table "$shared_db" kv || return 0
+	_opencode_db_has_table "$worker_db" kv || return 0
+	cols=$(_opencode_db_named_column_list "$shared_db" "$worker_db" kv) || return 0
+	shared_db_sql=$(sql_escape "$shared_db")
+	# #aidevops:trust-boundary — copy strictly non-secret models-dev:* catalog
+	# metadata from shared.kv; never copy unrelated kv entries. Deferred BEGIN
+	# writes only main.kv so shared_db is never write-locked.
+	if ! sqlite3_with_timeout "$worker_db" <<-SQL >/dev/null 2>&1; then
+		.bail on
+		ATTACH DATABASE '${shared_db_sql}' AS shared;
+		BEGIN;
+		INSERT OR REPLACE INTO main.kv (${cols})
+			SELECT ${cols} FROM shared.kv WHERE key GLOB 'models-dev:*';
+		COMMIT;
+		DETACH DATABASE shared;
+	SQL
+		return 1
+	fi
+	return 0
+}
+
+# Validate an optional caller-supplied OPENCODE_MODELS_PATH or
+# AIDEVOPS_OPENCODE_MODELS_PATH catalogue file (GH#43488).
+# #aidevops:trust-boundary: require a non-symlink regular file containing a
+# non-empty JSON object; reject symlinks, directories, or corrupt JSON.
+_configure_opencode_models_path() {
+	local candidate="${OPENCODE_MODELS_PATH:-${AIDEVOPS_OPENCODE_MODELS_PATH:-}}"
+	local warn_prefix="[lifecycle] opencode_models_path_ignored"
+	local resolved_dir="" resolved_path=""
+
+	[[ -n "$candidate" ]] || return 0
+	if [[ -L "$candidate" || ! -f "$candidate" || ! -r "$candidate" ]]; then
+		print_warning "${warn_prefix} reason=invalid_file pid=$$"
+		unset OPENCODE_MODELS_PATH
+		return 0
+	fi
+	if ! resolved_dir=$(cd "$(dirname "$candidate")" 2>/dev/null && pwd -P); then
+		print_warning "${warn_prefix} reason=unresolvable_dir pid=$$"
+		unset OPENCODE_MODELS_PATH
+		return 0
+	fi
+	resolved_path="${resolved_dir}/$(basename "$candidate")"
+	if [[ -L "$resolved_path" || ! -f "$resolved_path" ]]; then
+		print_warning "${warn_prefix} reason=symlink_ancestor pid=$$"
+		unset OPENCODE_MODELS_PATH
+		return 0
+	fi
+	if ! jq -e 'objects | length > 0' "$resolved_path" >/dev/null 2>&1; then
+		print_warning "${warn_prefix} reason=invalid_json pid=$$"
+		unset OPENCODE_MODELS_PATH
+		return 0
+	fi
+	export OPENCODE_MODELS_PATH="$resolved_path"
+	return 0
+}
+
 # Replace the worker DB with a copy of the template. Args: $1 = worker DB path.
 _seed_worker_db_from_schema_template() {
 	local worker_db="$1"
-	local template=""
+	local template="" shared_db="" kv_timeout=""
 	template=$(_worker_db_schema_template_path)
 	[[ -f "$template" ]] || return 1
 	rm -f "$worker_db" "${worker_db}-wal" "${worker_db}-shm" 2>/dev/null || return 1
 	if ! cp "$template" "$worker_db" 2>/dev/null || ! _worker_db_schema_template_usable "$worker_db"; then
 		rm -f "$worker_db" "${worker_db}-wal" "${worker_db}-shm" 2>/dev/null || true
 		return 1
+	fi
+	if _headless_db_profile_is_v2; then
+		shared_db=$(_headless_shared_opencode_db)
+		kv_timeout="${AIDEVOPS_MODELS_KV_SYNC_TIMEOUT_MS:-1000}"
+		if [[ "${AIDEVOPS_SQLITE_TIMEOUT_MS:-}" =~ ^[0-9]+$ && "$AIDEVOPS_SQLITE_TIMEOUT_MS" -lt "$kv_timeout" ]]; then
+			kv_timeout="$AIDEVOPS_SQLITE_TIMEOUT_MS"
+		fi
+		AIDEVOPS_SQLITE_TIMEOUT_MS="$kv_timeout" _sync_worker_db_models_catalog_kv "$worker_db" "$shared_db" || true
 	fi
 	return 0
 }
@@ -548,28 +624,43 @@ _initialize_worker_db_from_shared_schema() {
 }
 
 #######################################
-# GH#42711: the schema template includes the one-time V2 auth import marker
-# but no credentials. Let OpenCode import the scoped, post-rotation auth.json
-# itself so ChatGPT uses Codex rather than the Platform API. Never copy seats
-# from the interactive DB or change the shared/template migration ledger.
+# GH#42711 / GH#43488: the schema template includes the one-time V2 auth import
+# marker but no credentials. Let OpenCode import the single scoped,
+# post-rotation auth.json entry for OpenAI (oauth/api) or any non-Anthropic
+# API-key provider (such as opencode-go). Anthropic stays plugin-managed.
+# Never copy seats from the interactive DB or mutate the shared/template ledger.
 #######################################
-_prepare_worker_openai_import() {
+_prepare_worker_v2_auth_import() {
 	local isolated_dir="$1"
+	local provider="${2:-}"
 	local worker_db="${isolated_dir}/opencode/opencode.db"
-	local auth="${isolated_dir}/opencode/auth.json" changed=""
+	local auth="${isolated_dir}/opencode/auth.json"
+	local changed=""
 
 	# #aidevops:trust-boundary — only re-enable the native import for the
-	# single selected provider, never an unscoped fallback copy.
+	# single selected non-Anthropic provider, never an unscoped fallback copy.
+	[[ -n "$provider" && "$provider" != "anthropic" ]] || return 0
 	[[ -s "$worker_db" && ! -L "$worker_db" && -f "$auth" && ! -L "$auth" ]] || return 0
-	jq -e 'keys == ["openai"] and .openai.type == "oauth"' "$auth" >/dev/null 2>&1 || return 0
+	jq -e --arg p "$provider" \
+		'objects | (keys == [$p]) and ((.[$p] | objects) != null) and (.[$p].type as $t | if $p == "openai" then ($t == "oauth" or $t == "api") else ($t == "api") end)' \
+		"$auth" >/dev/null 2>&1 || return 0
 	_opencode_db_has_table "$worker_db" migration || return 0
 	changed=$(sqlite3_with_timeout "$worker_db" "
 DELETE FROM migration WHERE id = '20260805200742_import_legacy_credentials';
 SELECT changes();" 2>/dev/null) || return 1
 	if [[ "$changed" == "1" ]]; then
-		print_info "[lifecycle] db_auth_import_pending provider=openai pid=$$"
+		print_info "[lifecycle] db_auth_import_pending provider=${provider} pid=$$"
 	fi
 	return 0
+}
+
+# Backwards-compatible wrapper for callers invoking the OpenAI-only name.
+_prepare_worker_openai_import() {
+	local isolated_dir="$1"
+	if _prepare_worker_v2_auth_import "$isolated_dir" "openai"; then
+		return 0
+	fi
+	return 1
 }
 
 # Clear OpenCode V2 in-flight execution claims on a finished/killed worker DB
@@ -636,6 +727,72 @@ _bootstrap_empty_v2_shared_db() {
 	return 1
 }
 
+# Build SQL to INSERT OR IGNORE shared content-addressed blob tables (plus
+# unowned blob_v2 rows referenced by blob_ref_v2/session_asset) during worker
+# merge. Never delete blobs here because multiple sessions share them (GH#43482).
+_opencode_db_build_merge_blob_sql() {
+	local worker_db="$1"
+	local shared_db="$2"
+	local session_table="$3"
+	local sql="" table_name="" column_list=""
+	for table_name in instruction_blob blob codemode_repl_blob; do
+		_opencode_db_has_table "$shared_db" "$table_name" || continue
+		column_list=$(_opencode_db_named_column_list "$worker_db" "$shared_db" "$table_name") || return 1
+		sql="${sql}INSERT OR IGNORE INTO main.${table_name} (${column_list}) SELECT ${column_list} FROM worker.${table_name};"$'\n'
+	done
+	if _opencode_db_has_table "$shared_db" blob_v2; then
+		local ref_union=""
+		if _opencode_db_has_table "$shared_db" blob_ref_v2; then
+			ref_union="SELECT blob_id FROM worker.blob_ref_v2 WHERE session_id IN (SELECT id FROM worker.${session_table})"
+		fi
+		if _opencode_db_has_table "$shared_db" session_asset; then
+			ref_union="${ref_union:+${ref_union} UNION }SELECT blob_id FROM worker.session_asset WHERE blob_id IS NOT NULL AND session_id IN (SELECT id FROM worker.${session_table})"
+		fi
+		if [[ -n "$ref_union" ]]; then
+			column_list=$(_opencode_db_named_column_list "$worker_db" "$shared_db" blob_v2) || return 1
+			sql="${sql}INSERT OR IGNORE INTO main.blob_v2 (${column_list}) SELECT ${column_list} FROM worker.blob_v2 WHERE session_id IS NULL AND id IN (${ref_union});"$'\n'
+		fi
+	fi
+	printf '%s' "$sql"
+	return 0
+}
+
+# Build SQL to seed content-addressed blobs referenced by a resumed session
+# from shared DB into an isolated worker DB (GH#43482).
+_opencode_db_build_seed_blob_sql() {
+	local shared_db="$1"
+	local worker_db="$2"
+	local session_id_sql="$3"
+	local sql="" column_list=""
+	if _opencode_db_has_table "$shared_db" instruction_blob && _opencode_db_has_table "$shared_db" instruction_state; then
+		column_list=$(_opencode_db_named_column_list "$shared_db" "$worker_db" instruction_blob) || return 1
+		sql="${sql}INSERT OR IGNORE INTO main.instruction_blob (${column_list}) SELECT ${column_list} FROM shared.instruction_blob WHERE hash IN (SELECT j.value FROM shared.instruction_state i, json_each(i.initial_values) j WHERE i.session_id = '${session_id_sql}' AND json_valid(i.initial_values) AND length(j.value) = 64 UNION SELECT j.value FROM shared.instruction_state i, json_each(i.current_values) j WHERE i.session_id = '${session_id_sql}' AND json_valid(i.current_values) AND length(j.value) = 64);"$'\n'
+	fi
+	if _opencode_db_has_table "$shared_db" blob && _opencode_db_has_table "$shared_db" blob_ref; then
+		column_list=$(_opencode_db_named_column_list "$shared_db" "$worker_db" blob) || return 1
+		sql="${sql}INSERT OR IGNORE INTO main.blob (${column_list}) SELECT ${column_list} FROM shared.blob WHERE hash IN (SELECT hash FROM shared.blob_ref WHERE session_id = '${session_id_sql}');"$'\n'
+	fi
+	if _opencode_db_has_table "$shared_db" codemode_repl_blob && _opencode_db_has_table "$shared_db" codemode_repl_blob_ref; then
+		column_list=$(_opencode_db_named_column_list "$shared_db" "$worker_db" codemode_repl_blob) || return 1
+		sql="${sql}INSERT OR IGNORE INTO main.codemode_repl_blob (${column_list}) SELECT ${column_list} FROM shared.codemode_repl_blob WHERE hash IN (SELECT hash FROM shared.codemode_repl_blob_ref WHERE session_id = '${session_id_sql}');"$'\n'
+	fi
+	if _opencode_db_has_table "$shared_db" blob_v2; then
+		local ref_union=""
+		if _opencode_db_has_table "$shared_db" blob_ref_v2; then
+			ref_union="SELECT blob_id FROM shared.blob_ref_v2 WHERE session_id = '${session_id_sql}'"
+		fi
+		if _opencode_db_has_table "$shared_db" session_asset; then
+			ref_union="${ref_union:+${ref_union} UNION }SELECT blob_id FROM shared.session_asset WHERE blob_id IS NOT NULL AND session_id = '${session_id_sql}'"
+		fi
+		if [[ -n "$ref_union" ]]; then
+			column_list=$(_opencode_db_named_column_list "$shared_db" "$worker_db" blob_v2) || return 1
+			sql="${sql}INSERT OR IGNORE INTO main.blob_v2 (${column_list}) SELECT ${column_list} FROM shared.blob_v2 WHERE session_id IS NULL AND id IN (${ref_union});"$'\n'
+		fi
+	fi
+	printf '%s' "$sql"
+	return 0
+}
+
 #######################################
 # Merge worker's complete isolated session graph back to the shared DB.
 # Called after worker exits. Any schema drift or SQL failure rolls back and is
@@ -694,9 +851,10 @@ _merge_worker_db() {
 		delete_event_sql="DELETE FROM main.event WHERE aggregate_id IN (SELECT id FROM worker.${session_table});"
 		copy_event_sql="INSERT OR REPLACE INTO main.event (${column_list}) SELECT ${column_list} FROM worker.event WHERE aggregate_id IN (SELECT id FROM worker.${session_table});"
 	fi
-	local project_columns session_columns merge_error=""
+	local project_columns session_columns copy_blob_sql="" merge_error=""
 	project_columns=$(_opencode_db_named_column_list "$worker_db" "$shared_db" project) || return 1
 	session_columns=$(_opencode_db_named_column_list "$worker_db" "$shared_db" "$session_table") || return 1
+	copy_blob_sql=$(_opencode_db_build_merge_blob_sql "$worker_db" "$shared_db" "$session_table") || return 1
 
 	worker_db_sql=$(sql_escape "$worker_db")
 	if ! merge_error=$(
@@ -713,6 +871,7 @@ _merge_worker_db() {
 				WHERE id IN (SELECT project_id FROM worker.${session_table});
 			${copy_project_sql}
 			INSERT OR REPLACE INTO main.${session_table} (${session_columns}) SELECT ${session_columns} FROM worker.${session_table};
+			${copy_blob_sql}
 			${copy_session_sql}
 			${copy_event_sequence_sql}
 			${copy_event_sql}
@@ -743,6 +902,19 @@ _archive_completed_v2_worker_sessions() {
 	local stamp_dir="${AIDEVOPS_HEADLESS_RUNTIME_DIR:-${HOME}/.aidevops/.agent-workspace/headless-runtime}"
 	local stamp_file="${stamp_dir}/v2-headless-archive-sweep.done"
 
+	if [[ "$shared_db" == "$HOME/.aidevops/runtimes/opencode-v2/data/opencode/opencode.db" ]]; then
+		# Managed V2 uses exact completion receipts, not the legacy sweep
+		# or a direct SQLite fallback. A disabled policy must stay disabled.
+		local archive_note=""
+		if ! archive_note=$(python3 "$SCRIPT_DIR/opencode_archive_worker.py" merged "$worker_db" 2>&1); then
+			archive_note="${archive_note//$'\n'/ }"
+			print_warning "[lifecycle] managed_v2_archive_deferred detail=${archive_note:0:200} pid=$$"
+		elif [[ -n "$archive_note" ]]; then
+			archive_note="${archive_note//$'\n'/ }"
+			print_info "[lifecycle] managed_v2_archive_skipped ${archive_note:0:200} pid=$$"
+		fi
+		return 0
+	fi
 	[[ "${AIDEVOPS_HEADLESS_ARCHIVE_ON_COMPLETE:-1}" != "0" ]] || return 0
 	[[ -f "$archiver" && -f "$worker_db" && -f "$shared_db" ]] || return 0
 	[[ "$(_headless_session_table "$shared_db")" == "$_HEADLESS_SESSION_TABLE_V2" ]] || return 0
@@ -874,6 +1046,48 @@ SELECT (SELECT COUNT(*) FROM source_schema.${table_identifier} WHERE ${scope_ide
 	[[ "$result" == "1" ]]
 }
 
+_verify_worker_db_blobs() {
+	local source_db="$1"
+	local destination_db="$2"
+	local session_table="$3"
+	local source_db_sql="" missing=""
+	source_db_sql=$(sql_escape "$source_db")
+	if _opencode_db_has_table "$source_db" instruction_blob; then
+		missing=$(sqlite3_with_timeout "$destination_db" "
+ATTACH DATABASE '${source_db_sql}' AS source_schema;
+SELECT COUNT(*) FROM source_schema.instruction_blob s LEFT JOIN main.instruction_blob m ON m.hash = s.hash WHERE m.hash IS NULL;
+" 2>/dev/null) || return 1
+		[[ "$missing" == "0" ]] || return 1
+		if _opencode_db_has_table "$source_db" instruction_state; then
+			missing=$(sqlite3_with_timeout "$destination_db" "
+ATTACH DATABASE '${source_db_sql}' AS source_schema;
+SELECT (
+  SELECT COUNT(*) FROM main.instruction_state i, json_each(i.initial_values) j
+  LEFT JOIN main.instruction_blob b ON b.hash = j.value
+  WHERE i.session_id IN (SELECT id FROM source_schema.${session_table})
+    AND json_valid(i.initial_values) AND length(j.value) = 64 AND b.hash IS NULL
+) + (
+  SELECT COUNT(*) FROM main.instruction_state i, json_each(i.current_values) j
+  LEFT JOIN main.instruction_blob b ON b.hash = j.value
+  WHERE i.session_id IN (SELECT id FROM source_schema.${session_table})
+    AND json_valid(i.current_values) AND length(j.value) = 64 AND b.hash IS NULL
+);
+" 2>/dev/null) || return 1
+			[[ "$missing" == "0" ]] || return 1
+		fi
+	fi
+	local blob_table=""
+	for blob_table in blob codemode_repl_blob; do
+		_opencode_db_has_table "$source_db" "$blob_table" || continue
+		missing=$(sqlite3_with_timeout "$destination_db" "
+ATTACH DATABASE '${source_db_sql}' AS source_schema;
+SELECT COUNT(*) FROM source_schema.${blob_table} s LEFT JOIN main.${blob_table} m ON m.hash = s.hash WHERE m.hash IS NULL;
+" 2>/dev/null) || return 1
+		[[ "$missing" == "0" ]] || return 1
+	done
+	return 0
+}
+
 #######################################
 # Verify that every source session/project graph row is visible after merge.
 # Args: $1 = source worker DB, $2 = destination shared DB.
@@ -910,6 +1124,7 @@ _verify_worker_db_merge() {
 		_opencode_db_scoped_table_counts_match "$source_db" "$destination_db" "$table_name" aggregate_id \
 			"$session_scope_query" || return 1
 	done
+	_verify_worker_db_blobs "$source_db" "$destination_db" "$session_table" || return 1
 	return 0
 }
 
@@ -1122,6 +1337,10 @@ _seed_worker_db_session_context() {
 	session_id_sql=$(sql_escape "$session_id")
 	session_table=$(_headless_session_table "$shared_db")
 	_ensure_shared_session_active "$shared_db" "$session_id" || return 1
+	if [[ "$shared_db" == "$HOME/.aidevops/runtimes/opencode-v2/data/opencode/opencode.db" ]]; then
+		# Invalidate the previous receipt before isolated work can start.
+		python3 "$SCRIPT_DIR/opencode_archive_worker.py" resume "$session_id" >/dev/null 2>&1 || return 1
+	fi
 
 	if [[ ! -f "$worker_db" ]]; then
 		if ! _initialize_worker_db_from_shared_schema "$worker_db" "$shared_db"; then
@@ -1167,9 +1386,10 @@ _seed_worker_db_session_context() {
 		clear_event_sql="DELETE FROM main.event;"
 		copy_event_sql="INSERT OR REPLACE INTO main.event (${column_list}) SELECT ${column_list} FROM shared.event WHERE aggregate_id = '${session_id_sql}';"
 	fi
-	local project_columns session_columns
+	local project_columns session_columns copy_blob_sql=""
 	project_columns=$(_opencode_db_named_column_list "$shared_db" "$worker_db" project) || return 1
 	session_columns=$(_opencode_db_named_column_list "$shared_db" "$worker_db" "$session_table") || return 1
+	copy_blob_sql=$(_opencode_db_build_seed_blob_sql "$shared_db" "$worker_db" "$session_id_sql") || return 1
 	if ! sqlite3 "$worker_db" <<-SQL >/dev/null 2>&1; then
 		.bail on
 		.timeout 5000
@@ -1185,6 +1405,7 @@ _seed_worker_db_session_context() {
 			WHERE id IN (SELECT project_id FROM shared.${session_table} WHERE id = '${session_id_sql}');
 		${copy_project_sql}
 		INSERT OR REPLACE INTO ${session_table} (${session_columns}) SELECT ${session_columns} FROM shared.${session_table} WHERE id = '${session_id_sql}';
+		${copy_blob_sql}
 		${copy_session_sql}
 		${copy_event_sequence_sql}
 		${copy_event_sql}

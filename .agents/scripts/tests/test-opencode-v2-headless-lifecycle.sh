@@ -1192,6 +1192,74 @@ else
 	_fail "GH#43214 V2 validator allowed non-empty plugins array"
 fi
 
+# GH#43482: _merge_worker_db, _verify_worker_db_merge, and _seed_worker_db_session_context
+# preserve instruction_blob, blob, codemode_repl_blob, and unowned blob_v2 rows, and
+# _verify_worker_db_merge fails closed when a merged instruction_state hash is missing.
+GH43482_SHARED="${SANDBOX}/gh43482-v2/data/opencode/opencode.db"
+GH43482_WORKER_DIR="${SANDBOX}/gh43482-worker"
+GH43482_WORKER_DB="${GH43482_WORKER_DIR}/opencode/opencode.db"
+GH43482_SEED_DIR="${SANDBOX}/gh43482-seeded"
+mkdir -p "${GH43482_SHARED%/*}" "${GH43482_WORKER_DB%/*}" "${GH43482_SEED_DIR}/opencode"
+gh43482_h1="a111111111111111111111111111111111111111111111111111111111111111"
+gh43482_h2="b222222222222222222222222222222222222222222222222222222222222222"
+gh43482_h_shared="c333333333333333333333333333333333333333333333333333333333333333"
+gh43482_now=$(($(date +%s) * 1000))
+sqlite3 "$GH43482_WORKER_DB" <<SQL
+CREATE TABLE project (id text PRIMARY KEY, worktree text NOT NULL, name text, time_created integer NOT NULL, time_updated integer NOT NULL, sandboxes text NOT NULL);
+CREATE TABLE session_v2 (id text PRIMARY KEY, project_id text NOT NULL, parent_id text, slug text NOT NULL, directory text NOT NULL, title text NOT NULL, version text NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL);
+CREATE TABLE session_message (id text PRIMARY KEY, session_id text NOT NULL, type text NOT NULL, seq integer NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL);
+CREATE TABLE instruction_state (session_id text PRIMARY KEY, epoch_start integer NOT NULL, through_seq integer NOT NULL, initial_values text NOT NULL, current_values text NOT NULL);
+CREATE TABLE instruction_blob (hash text PRIMARY KEY, value text NOT NULL);
+CREATE TABLE blob (hash text PRIMARY KEY, mime text NOT NULL, bytes integer NOT NULL, data blob NOT NULL, time_created integer NOT NULL);
+CREATE TABLE blob_ref (session_id text NOT NULL, message_id text NOT NULL, hash text NOT NULL, seq integer NOT NULL, PRIMARY KEY(session_id, message_id, hash));
+CREATE TABLE codemode_repl_blob (hash text PRIMARY KEY, bytes integer NOT NULL, data blob NOT NULL);
+CREATE TABLE codemode_repl_blob_ref (session_id text NOT NULL, hash text NOT NULL, PRIMARY KEY(session_id, hash));
+CREATE TABLE blob_v2 (id text PRIMARY KEY, session_id text, hash text NOT NULL, mime text NOT NULL, bytes integer NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL);
+CREATE TABLE blob_ref_v2 (session_id text NOT NULL, message_id text NOT NULL, blob_id text NOT NULL, seq integer NOT NULL, PRIMARY KEY(session_id, message_id, blob_id));
+
+INSERT INTO project VALUES ('p_43482', '/repo/43482', 'P43482', ${gh43482_now}, ${gh43482_now}, '[]');
+INSERT INTO session_v2 VALUES ('ses_43482', 'p_43482', NULL, 's43482', '/repo/43482', 'GH43482 worker', '2.6.6', ${gh43482_now}, ${gh43482_now});
+INSERT INTO session_message VALUES ('m_43482', 'ses_43482', 'user', 1, ${gh43482_now}, ${gh43482_now}, '{"text":"hi"}');
+INSERT INTO instruction_blob VALUES ('${gh43482_h1}', 'initial instruction payload');
+INSERT INTO instruction_blob VALUES ('${gh43482_h2}', 'current instruction payload');
+INSERT INTO instruction_state VALUES ('ses_43482', 1, 2, '{"core/instructions":"${gh43482_h1}"}', '{"core/instructions":"${gh43482_h2}"}');
+INSERT INTO blob VALUES ('blob_h1', 'text/plain', 5, X'68656c6c6f', ${gh43482_now});
+INSERT INTO blob_ref VALUES ('ses_43482', 'm_43482', 'blob_h1', 1);
+INSERT INTO codemode_repl_blob VALUES ('repl_h1', 3, X'616263');
+INSERT INTO codemode_repl_blob_ref VALUES ('ses_43482', 'repl_h1');
+INSERT INTO blob_v2 VALUES ('bv2_unowned', NULL, 'sha_unowned', 'text/plain', 4, ${gh43482_now}, ${gh43482_now});
+INSERT INTO blob_ref_v2 VALUES ('ses_43482', 'm_43482', 'bv2_unowned', 1);
+SQL
+sqlite3 "$GH43482_WORKER_DB" .schema | sqlite3 "$GH43482_SHARED"
+# Pre-populate a shared blob that must never be deleted by a worker merge
+sqlite3 "$GH43482_SHARED" "INSERT INTO instruction_blob VALUES ('${gh43482_h_shared}', 'other session shared blob');"
+sqlite3 "$GH43482_WORKER_DB" .schema | sqlite3 "${GH43482_SEED_DIR}/opencode/opencode.db"
+
+gh43482_res=$(
+	AIDEVOPS_OPENCODE_PROFILE="v2" AIDEVOPS_OPENCODE_V2_ROOT="${SANDBOX}/gh43482-v2" \
+		AIDEVOPS_OPENCODE_V2_DATA_HOME="" \
+		GH43482_H_SHARED="${gh43482_h_shared}" GH43482_H2="${gh43482_h2}" bash -c '
+	set -euo pipefail
+	source "'"${SCRIPTS_DIR}"'/headless-runtime-helper.sh" >/dev/null
+	_merge_worker_db "'"${GH43482_WORKER_DIR}"'"
+	_verify_worker_db_merge "'"${GH43482_WORKER_DB}"'" "'"${GH43482_SHARED}"'"
+	missing_after_merge=$(sqlite3 "'"${GH43482_SHARED}"'" "SELECT COUNT(*) FROM instruction_state i, json_each(i.current_values) j LEFT JOIN instruction_blob b ON b.hash = j.value WHERE i.session_id = '\''ses_43482'\'' AND length(j.value) = 64 AND b.hash IS NULL;")
+	shared_kept=$(sqlite3 "'"${GH43482_SHARED}"'" "SELECT COUNT(*) FROM instruction_blob WHERE hash = '\''${GH43482_H_SHARED}'\'';")
+	blobs_merged=$(sqlite3 "'"${GH43482_SHARED}"'" "SELECT (SELECT COUNT(*) FROM instruction_blob) || \":\" || (SELECT COUNT(*) FROM blob) || \":\" || (SELECT COUNT(*) FROM codemode_repl_blob) || \":\" || (SELECT COUNT(*) FROM blob_v2 WHERE id = '\''bv2_unowned'\'');")
+	_seed_worker_db_session_context "'"${GH43482_SEED_DIR}"'" "ses_43482"
+	blobs_seeded=$(sqlite3 "'"${GH43482_SEED_DIR}"'/opencode/opencode.db" "SELECT (SELECT COUNT(*) FROM instruction_blob) || \":\" || (SELECT COUNT(*) FROM blob) || \":\" || (SELECT COUNT(*) FROM codemode_repl_blob) || \":\" || (SELECT COUNT(*) FROM blob_v2 WHERE id = '\''bv2_unowned'\'');")
+	sqlite3 "'"${GH43482_SHARED}"'" "DELETE FROM instruction_blob WHERE hash = '\''${GH43482_H2}'\'';"
+	verify_missing_rc=0
+	_verify_worker_db_merge "'"${GH43482_WORKER_DB}"'" "'"${GH43482_SHARED}"'" >/dev/null 2>&1 || verify_missing_rc=$?
+	printf "%s|%s|%s|%s|%s\n" "$missing_after_merge" "$shared_kept" "$blobs_merged" "$blobs_seeded" "$verify_missing_rc"
+'
+)
+if [[ "$gh43482_res" == "0|1|3:1:1:1|2:1:1:1|1" ]]; then
+	_pass "worker DB merge, verify, and resume seed preserve instruction_blob and sibling blobs and fail closed on missing blob (GH#43482)"
+else
+	_fail "GH#43482 blob preservation mismatch: '$gh43482_res'"
+fi
+
 printf '\nV2 headless lifecycle tests: %d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]] || exit 1
 exit 0

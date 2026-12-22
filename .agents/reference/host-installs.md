@@ -32,3 +32,29 @@ tokens or complete install commands. Re-recording the same name, method and path
 does not create a duplicate or update its existing record. If recording fails,
 report the failure rather than claiming the install was recorded. Run
 `aidevops installs` for the read-only inventory and untracked-install report.
+
+## Pre-install static vetting (GH#43404)
+
+Before installing or executing an untrusted third-party repository, MCP server,
+skill, or package locally, run read-only static vetting:
+
+```bash
+aidevops security preinstall <path> [--json] [--require-scanners] [--suppressions FILE]
+```
+
+- **Static checks (stdlib-only, never executes target code):** inspects npm
+  `package.json` lifecycle scripts (`preinstall`/`install`/`postinstall`/`prepare`),
+  Python `setup.py` AST execution hooks and `pyproject.toml` custom build backends,
+  Rust `build.rs`, shell download-and-execute / base64-pipe patterns, and symlinks
+  escaping the inspected root, under strict per-file byte and file-count caps.
+- **Fail-closed contract:** emits JSON (`aidevops.preinstall-check/v1`) with
+  `decision` (`clean|warn|block|insufficient`), `findings`, `coverage`, and
+  `skipped`. Exit codes: `0` (`clean`/`warn`), `2` (`block`), `3` (`insufficient`).
+  Unknown or missing scanner coverage (`--require-scanners`) is never reported as
+  `clean`.
+- **Combined skill import gating:** `add-skill-helper.sh` and `skill-update-helper.sh`
+  run `preinstall-check.py` automatically alongside Cisco `skill-scanner`, blocking
+  `high` findings unless `--skip-security` is explicitly passed.
+- **Expiring suppressions:** pass `--suppressions <file.json>` with
+  `{"suppressions": [{"id": "...", "path": "...", "reason": "...", "expires": "YYYY-MM-DD"}]}`.
+  Expired suppressions are never applied and emit an `expired_suppression` warning.

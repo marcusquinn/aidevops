@@ -268,6 +268,13 @@ Restart OpenCode after changing the override.
 To restore OpenAI priority, remove custom `models` arrays and disable per-tier
 `round_robin`. Keep any unrelated local overrides.
 
+Under `budget_paced` selection, optional `settings.pacing.fallback_only_providers`
+(provider list, e.g. `["anthropic"]`) holds listed providers strictly as overflow
+behind primary providers while primaries continue pacing against each other, and
+`settings.pacing.provider_weights` (positive numeric map) applies soft score
+multipliers. `provider_quota_pacing.py status` honors `AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST`
+by default (`--all` shows the unfiltered routing table).
+
 Example hard pin:
 
 ```bash

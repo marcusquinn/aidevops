@@ -7,7 +7,14 @@
 
 Dispatch issue-backed workers with `dispatch-single-issue-helper.sh dispatch NUMBER OWNER/REPO`. It performs deduplication and ownership ceremony, creates the worktree, and forwards the verified runner identity to `headless-runtime-helper.sh`. Use `headless-runtime-helper.sh run` directly only for non-issue headless jobs. Never use bare runtime CLIs: they skip lifecycle reinforcement and can stop after PR creation (GH#5096).
 
-Capability cataloguing is not evidence of live usability. Before routing execution that depends on an external tool or service, run `scripts/capability-readiness-helper.py route <capability> --runtime <opencode|claude-code>`. GitHub operations also require `--target OWNER/REPO --operation read|write|admin` so live reachability and repository permission evidence are bound to the intended action. Mandatory dimensions that are false **or unknown** force the declared fallback; the structured response reports the reason, coverage impact, and evidence scope. The canonical contract is `configs/capability-registry.json`; generated inventory: `reference/capability-registry.md`.
+Capability cataloguing is not evidence of live usability. Before routing execution that depends on an external tool or service, run `scripts/capability-readiness-helper.py route <capability> --runtime <opencode|claude-code>`. GitHub operations also require `--target OWNER/REPO --operation read|issue-create|write|admin` so live reachability and repository permission evidence are bound to the intended action. Mandatory dimensions that are false **or unknown** force the declared fallback; the structured response reports the reason, coverage impact, and evidence scope. The canonical contract is `configs/capability-registry.json`; generated inventory: `reference/capability-registry.md`.
+
+Use `issue-create` only to open a new issue on GitHub.com without labels,
+assignees or other repository changes. It checks `viewerCanCreateIssues`
+on that exact tracker without posting. It does not authorize comments,
+edits, pushes or administration, and does not replace user confirmation or
+the upstream project's reporting rules. Use `write` for managed issue creation
+with labels or assignment.
 
 For an existing repository Playwright runner, select the actual transport:
 

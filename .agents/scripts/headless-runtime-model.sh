@@ -46,12 +46,28 @@ _normalize_headless_tier() {
 	return 0
 }
 
+# #aidevops:trust-boundary: AIDEVOPS_TRIAGE_PROVIDER_ALLOWLIST applies ONLY to
+# public triage (role=triage without --private-workload). Private workloads,
+# workers, pulse, and model-replay stay strictly governed by
+# AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST.
+_effective_provider_allowlist() {
+	local selection_role="${1:-}"
+	if [[ -n "${AIDEVOPS_TRIAGE_PROVIDER_ALLOWLIST:-}" ]] && _headless_public_triage_role "$selection_role"; then
+		printf '%s' "$AIDEVOPS_TRIAGE_PROVIDER_ALLOWLIST"
+		return 0
+	fi
+	printf '%s' "${AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST:-}"
+	return 0
+}
+
 # Print routing-table tier candidates that pass the optional provider allowlist,
 # before dispatch-time auth/OAuth-pool availability filtering. Callers use this
 # to distinguish "configured but temporarily unavailable" from "not configured".
 _allowlisted_tier_candidates() {
 	local tier_name="$1"
-	local allowlist_raw="${AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST:-}"
+	local selection_role="${2:-}"
+	local allowlist_raw=""
+	allowlist_raw=$(_effective_provider_allowlist "$selection_role")
 	local -a allowlist=()
 	local provider="" model="" allowed_provider="" allowed=false
 	if [[ -n "$allowlist_raw" ]]; then
@@ -82,7 +98,8 @@ _allowlisted_tier_candidates() {
 _tier_has_allowlisted_candidates() {
 	local tier_name=""
 	tier_name=$(_normalize_headless_tier "${1:-standard}")
-	[[ -n "$(_allowlisted_tier_candidates "$tier_name")" ]] && return 0
+	local selection_role="${2:-}"
+	[[ -n "$(_allowlisted_tier_candidates "$tier_name" "$selection_role")" ]] && return 0
 	return 1
 }
 
@@ -259,7 +276,7 @@ get_configured_models() {
 			fi
 
 			models+=("$model")
-	done < <(_allowlisted_tier_candidates "$tier_name")
+	done < <(_allowlisted_tier_candidates "$tier_name" "$selection_role")
 
 	# Local is a privacy boundary: an empty local tier means unavailable, never
 	# permission to use the historical cloud fallback.
@@ -287,7 +304,7 @@ tier_candidate_exclusion_reasons() {
 	local allowlisted="" model="" provider="" reason="" in_allowlist=false
 	local agy_block_reason=""
 	local oauth_denied_ids="" oauth_denied_loaded=false
-	allowlisted=$'\n'"$(_allowlisted_tier_candidates "$tier_name")"$'\n'
+	allowlisted=$'\n'"$(_allowlisted_tier_candidates "$tier_name" "$selection_role")"$'\n'
 	while IFS= read -r model; do
 		[[ -n "$model" ]] || continue
 		provider=$(extract_provider "$model" 2>/dev/null || printf '%s' "")
@@ -682,7 +699,7 @@ _choose_model_auto() {
 	# is unavailable, so a transient cooldown of every configured provider
 	# looks like "nothing configured". Classify it as backoff (75) instead of a
 	# permanent configuration failure (1).
-	if [[ "$select_status" -eq 1 ]] && _tier_has_allowlisted_candidates "$tier_name"; then
+	if [[ "$select_status" -eq 1 ]] && _tier_has_allowlisted_candidates "$tier_name" "$role"; then
 		select_status=75
 	fi
 	if [[ "$select_status" -eq 1 ]]; then

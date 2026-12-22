@@ -20,6 +20,12 @@ _AIDEVOPS_UPDATE_LIB_LOADED=1
 _update_lib_dir="${BASH_SOURCE[0]%/*}"
 [[ "$_update_lib_dir" == "${BASH_SOURCE[0]}" ]] && _update_lib_dir="."
 _AIDEVOPS_UPDATE_HELPER_DIR="$(cd "${_update_lib_dir}/.." && pwd)"
+# GH#43394: ensure OpenCode profile and gh minimum-version helpers are loaded
+# even when aidevops-update-lib.sh is sourced standalone outside aidevops.sh.
+if [[ -f "${_AIDEVOPS_UPDATE_HELPER_DIR}/shared-constants-tooling.sh" ]]; then
+	# shellcheck source=../shared-constants-tooling.sh
+	source "${_AIDEVOPS_UPDATE_HELPER_DIR}/shared-constants-tooling.sh"
+fi
 # shellcheck source=aidevops-project-config-lib.sh
 source "${_update_lib_dir}/aidevops-project-config-lib.sh"
 unset _update_lib_dir
@@ -352,7 +358,7 @@ _update_semver_lt() {
 }
 
 _update_converge_opencode_v2() {
-	local opencode_profile="$1" opencode_binary="$2"
+	local opencode_profile="$1" opencode_binary="$2" bundle_restart_evaluated="${3:-false}"
 	[[ "$opencode_profile" == "v2" ]] || return 0
 	local v2_upgrade_lib="$AGENTS_DIR/scripts/opencode-v2-runtime-upgrade-lib.sh"
 	if [[ -f "$v2_upgrade_lib" ]] && command -v "$opencode_binary" &>/dev/null; then
@@ -362,6 +368,12 @@ _update_converge_opencode_v2() {
 		if declare -F opencode_v2_upgrade_isolated_runtime >/dev/null 2>&1; then
 			opencode_v2_upgrade_isolated_runtime "$(command -v "$opencode_binary")" ||
 				print_warning "OpenCode V2 upgrade pending; see aidevops opencode-runtime status"
+		fi
+		# GH#43459: if setup.sh already evaluated bundle restart in this same
+		# update run, keep that deferral decision final instead of overriding it.
+		if [[ "$bundle_restart_evaluated" != "true" ]] &&
+			declare -F opencode_v2_apply_deferred_bundle_restart >/dev/null 2>&1; then
+			opencode_v2_apply_deferred_bundle_restart || true
 		fi
 	fi
 	return 0
@@ -392,6 +404,7 @@ PY
 }
 
 _update_check_tools() {
+	local bundle_restart_evaluated="${1:-false}"
 	echo ""
 	print_header "Maintaining Key Tools"
 	local tool_check_script="$AGENTS_DIR/scripts/tool-version-check.sh"
@@ -422,8 +435,11 @@ _update_check_tools() {
 		opencode_last_canary_date=$(aidevops_opencode_profile_value lastCanaryDate "$opencode_profile")
 		opencode_last_canary_result=$(aidevops_opencode_profile_value lastCanaryResult "$opencode_profile")
 		opencode_review_deadline=$(aidevops_opencode_profile_value reviewDeadline "$opencode_profile")
+	elif [[ "$opencode_profile" == "v2" ]]; then
+		opencode_binary="opencode2"
+		opencode_package="@opencode/cli"
 	fi
-	_update_converge_opencode_v2 "$opencode_profile" "$opencode_binary"
+	_update_converge_opencode_v2 "$opencode_profile" "$opencode_binary" "$bundle_restart_evaluated"
 	local key_tool_cmds="$opencode_binary gh"
 	local key_tool_pkgs="$opencode_package brew:gh"
 	_update_warn_gh_minimum

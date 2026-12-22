@@ -877,9 +877,6 @@ _worker_briefed_auto_merge_disabled() {
 			if [[ -r "${resolver_dir}/secret-resolver.sh" ]]; then
 				# shellcheck source=./secret-resolver.sh
 				source "${resolver_dir}/secret-resolver.sh"
-			elif [[ -r "${resolver_dir}/../secret-resolver.sh" ]]; then
-				# shellcheck source=/dev/null
-				source "${resolver_dir}/../secret-resolver.sh"
 			fi
 		fi
 		if declare -F _aidevops_credential_file_value >/dev/null 2>&1; then

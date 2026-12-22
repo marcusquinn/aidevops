@@ -5,7 +5,9 @@
 
 from __future__ import annotations
 
+from contextlib import redirect_stdout
 from datetime import datetime, timezone
+import io
 import json
 import os
 from pathlib import Path
@@ -220,6 +222,132 @@ class ProviderQuotaPacingTests(unittest.TestCase):
         self.assertEqual(snap["counts"]["openai"], 2)
         self.assertEqual(snap["counts"]["anthropic"], 1)
         self.assertGreater(snap["affinity"]["openai"], snap["affinity"]["anthropic"])
+
+    def test_fallback_only_providers_rank_after_primaries_while_primaries_pace(self) -> None:
+        self._write_json("routing.json", {
+            "settings": {
+                "pacing": {
+                    "fallback_only_providers": ["anthropic"],
+                },
+            },
+        })
+        self._write_json("agy-status.json", {
+            "installed": True,
+            "authenticated": True,
+            "groups": {
+                "third_party": {
+                    "buckets": {
+                        "weekly": {"remaining_pct": 60.0, "reset_time": _iso_after(self.now_s, 120)},
+                        "5h": {"remaining_pct": 100.0, "reset_time": ""},
+                    }
+                },
+                "gemini": {
+                    "buckets": {
+                        "weekly": {"remaining_pct": 95.0, "reset_time": _iso_after(self.now_s, 48)},
+                        "5h": {"remaining_pct": 95.0, "reset_time": _iso_after(self.now_s, 4)},
+                    }
+                },
+            },
+        })
+        # 4-seat Anthropic near reset would normally outscore both agy pools by >5x.
+        self._write_json("oauth-pool.json", {
+            "anthropic": [
+                {
+                    "email": f"a{i}@example.com",
+                    "status": "active",
+                    "usage7dResetAt": int((self.now_s + 24 * 3600) * 1000),
+                    "usage7dRemainingPct": 97,
+                }
+                for i in range(4)
+            ],
+        })
+        cands = [
+            "anthropic/claude-sonnet-5-5",
+            "agy-3p/claude-sonnet-5-5-medium",
+            "agy-gemini/gemini-4-neon-medium",
+        ]
+        ranked = mod.score_candidates(cands, tier="standard", now_s=self.now_s)
+        self.assertEqual(
+            [r["model"] for r in ranked],
+            [
+                "agy-gemini/gemini-4-neon-medium",
+                "agy-3p/claude-sonnet-5-5-medium",
+                "anthropic/claude-sonnet-5-5",
+            ],
+        )
+        self.assertTrue(ranked[-1]["fallback_only"])
+        self.assertFalse(ranked[0]["fallback_only"])
+
+    def test_provider_weights_scale_scores_and_sanitize_invalid_values(self) -> None:
+        self._write_json("routing.json", {
+            "settings": {
+                "pacing": {
+                    "provider_weights": {
+                        "agy-gemini": 2.5,
+                        "agy-3p": 0.5,
+                        "openai": 0,
+                        "anthropic": -2,
+                        "bad_bool": True,
+                        "bad_str": "high",
+                    },
+                },
+            },
+        })
+        # Clean environment (no telemetry) still honors positive weights and ignores invalid ones.
+        cands = ["agy-3p/claude-sonnet-5-5-medium", "agy-gemini/gemini-4-neon-medium", "openai/gpt-6.3-astra"]
+        ranked = mod.score_candidates(cands, tier="standard", now_s=self.now_s)
+        self.assertEqual(ranked[0]["model"], "agy-gemini/gemini-4-neon-medium")
+        self.assertEqual(ranked[0]["weight"], 2.5)
+        self.assertEqual(ranked[1]["model"], "openai/gpt-6.3-astra")
+        self.assertEqual(ranked[1]["weight"], 1.0)
+        self.assertEqual(ranked[2]["model"], "agy-3p/claude-sonnet-5-5-medium")
+        self.assertEqual(ranked[2]["weight"], 0.5)
+
+    def test_status_honors_allowlist_and_all_flag(self) -> None:
+        routing_path = self._write_json("routing.json", {
+            "tiers": {
+                "standard": {
+                    "models": [
+                        "agy-3p/claude-sonnet-5-5-medium",
+                        "agy-gemini/gemini-4-neon-medium",
+                        "anthropic/claude-sonnet-5-5",
+                        "openai/gpt-6.3-astra",
+                    ],
+                },
+            },
+            "settings": {
+                "pacing": {
+                    "fallback_only_providers": ["anthropic"],
+                    "provider_weights": {"agy-3p": 1.5},
+                },
+            },
+        })
+        with mock.patch.dict(os.environ, {"AIDEVOPS_HEADLESS_PROVIDER_ALLOWLIST": "agy-3p,anthropic"}):
+            filtered_buf = io.StringIO()
+            with redirect_stdout(filtered_buf):
+                rc = mod.main(["status", "--tier", "standard", "--routing-table", str(routing_path), "--json"])
+            self.assertEqual(rc, 0)
+            filtered = json.loads(filtered_buf.getvalue())["tiers"]["standard"]
+            self.assertEqual(
+                [row["model"] for row in filtered],
+                ["agy-3p/claude-sonnet-5-5-medium", "anthropic/claude-sonnet-5-5"],
+            )
+
+            all_buf = io.StringIO()
+            with redirect_stdout(all_buf):
+                rc = mod.main(["status", "--tier", "standard", "--routing-table", str(routing_path), "--all", "--json"])
+            self.assertEqual(rc, 0)
+            unfiltered = json.loads(all_buf.getvalue())["tiers"]["standard"]
+            self.assertEqual(len(unfiltered), 4)
+
+            human_buf = io.StringIO()
+            with redirect_stdout(human_buf):
+                rc = mod.main(["status", "--tier", "standard", "--routing-table", str(routing_path)])
+            self.assertEqual(rc, 0)
+            human_out = human_buf.getvalue()
+            self.assertIn("[fallback-only]", human_out)
+            self.assertIn("weight=1.50", human_out)
+            self.assertNotIn("openai/gpt-6.3-astra", human_out)
 
 
 if __name__ == "__main__":
