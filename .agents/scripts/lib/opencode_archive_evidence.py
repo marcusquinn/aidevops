@@ -8,8 +8,9 @@ from contextlib import ExitStack, closing
 import os
 from pathlib import Path
 import sqlite3
+import subprocess  # nosec B404 -- fixed `ps` argv probe only, never a shell
 
-from lib.opencode_archive_policy import LEDGER, ROOT, STATE, owned
+from lib.opencode_archive_policy import LEDGER, ROOT, STATE, exited, owned
 from lib.opencode_v2_service_io import read_regular_json
 
 WORKSPACE = Path.home() / ".aidevops/.agent-workspace"
@@ -29,6 +30,42 @@ def missing(path: Path) -> bool:
     except FileNotFoundError:
         return True
     return False
+
+
+def _pid_start_token(pid: int) -> str | None:
+    """Return the UTC `ps` start token for a live PID, or None if unavailable."""
+    try:
+        result = subprocess.run(  # nosec B603 B607 -- fixed ps probe without shell
+            ["ps", "-o", "lstart=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+            env={**os.environ, "LC_ALL": "C", "TZ": "UTC"},
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    text = " ".join(result.stdout.split())
+    return f"ps:{text}" if result.returncode == 0 and text else None
+
+
+def presence_detached(path: Path) -> bool:
+    """Return True when no live client owns a session-bus presence record (GH#43481)."""
+    if missing(path):
+        return True
+    if not owned(path) or not path.is_file():
+        return False
+    data = read_regular_json(path)
+    if not data or data.get("kind") != "headless":
+        return False
+    pid = data.get("pid")
+    if exited(pid):
+        return True
+    token = data.get("start_token")
+    if not isinstance(token, str) or not token.startswith("ps:") or type(pid) is not int or pid < 2:
+        return False
+    live_token = _pid_start_token(pid)
+    return bool(live_token and live_token != token)
 
 
 class ArchiveEvidence:
@@ -104,7 +141,9 @@ class ArchiveEvidence:
     def protected(self, sid: str) -> bool:
         if not all(owned(p) and p.is_dir() for p in (self.presence, self.recovery)):
             raise ValueError("unsafe client evidence")
-        guards = (self.presence / f"{sid}.json", STATE / f"{sid}.close", STATE / f"{sid}.done")
+        if not presence_detached(self.presence / f"{sid}.json"):
+            return True
+        guards = (STATE / f"{sid}.close", STATE / f"{sid}.done")
         if not all(missing(p) for p in guards):
             return True
         return self.ledger.execute("SELECT 1 FROM provider_sessions WHERE session_id=?", (sid,)).fetchone() is not None

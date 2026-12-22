@@ -15,9 +15,19 @@ import tempfile
 import time
 
 from lib.opencode_archive_api import session_id
-from lib.opencode_archive_evidence import WORKSPACE, missing, readonly
+from lib.opencode_archive_evidence import WORKSPACE, missing, presence_detached, readonly
 from lib.opencode_archive_policy import ROOT, STATE, owned
 from lib.opencode_v2_service_io import read_regular_json
+
+_GUARD_NAMES = (
+    "time_viewed",
+    "time_archived",
+    "time_suspended",
+    "time_compacting",
+    "fork_session_id",
+    "share_url",
+    "revert",
+)
 
 
 @contextmanager
@@ -41,14 +51,44 @@ def save(sid: str, data: dict) -> None:
             Path(stream.name).unlink(missing_ok=True)
 
 
-def detached(sid: str) -> bool:
+def detached_reason(sid: str) -> str:
     bus = Path(os.getenv("AIDEVOPS_SESSION_BUS_DIR") or WORKSPACE / "state/session-bus")
     work = Path(os.getenv("AIDEVOPS_WORK_DIR") or WORKSPACE / "work")
-    clients = (bus / "presence" / f"{sid}.json", work / "opencode-tabby-recovery" / sid)
-    return all(missing(p) for p in (*clients, STATE / f"{sid}.done", STATE / f"{sid}.close"))
+    if not presence_detached(bus / "presence" / f"{sid}.json"):
+        return "presence_live"
+    checks = (
+        (work / "opencode-tabby-recovery" / sid, "tabby_recovery"),
+        (STATE / f"{sid}.done", "already_done"),
+        (STATE / f"{sid}.close", "tabby_close"),
+    )
+    for path, reason in checks:
+        if not missing(path):
+            return reason
+    return ""
 
 
-def snapshot(db: sqlite3.Connection, sid: str) -> list:
+def detached(sid: str) -> bool:
+    return detached_reason(sid) == ""
+
+
+def _row_guard_reason(guards: list) -> str:
+    for name, value in zip(_GUARD_NAMES, guards, strict=True):
+        if value is not None:
+            return f"guard_{name}"
+    return ""
+
+
+def _row_completion_reason(busy: object, idle: object, outcome: object) -> str:
+    if not busy or not idle:
+        return "missing_busy_or_idle"
+    if idle < busy:
+        return "idle_before_busy"
+    if outcome not in ("succeeded", "failed"):
+        return "outcome_not_terminal"
+    return ""
+
+
+def snapshot_with_reason(db: sqlite3.Connection, sid: str) -> tuple[list, str]:
     # No transcript or directory names in receipts. A changed message, part,
     # child or execution timestamp invalidates the entire retired generation.
     rows = db.execute(
@@ -57,35 +97,49 @@ def snapshot(db: sqlite3.Connection, sid: str) -> list:
            FROM session_v2 WHERE id=? OR parent_id=? ORDER BY parent_id, id""", (sid, sid),
     ).fetchall()
     if not rows or rows[0][:2] != (sid, None):
-        return []
+        return [], "root_row_missing"
     result = []
     for key, parent, created, updated, busy, idle, outcome, *guards in rows:
-        if any(v is not None for v in guards) or not detached(session_id(key)):
-            return []
-        if not busy or not idle or idle <= busy or outcome not in ("succeeded", "failed"):
-            return []
-        activity = activity_stamp(db, key, parent)
+        prefix = "child_" if parent is not None else ""
+        reason = (
+            _row_guard_reason(guards)
+            or detached_reason(session_id(key))
+            or _row_completion_reason(busy, idle, outcome)
+        )
+        if reason:
+            return [], f"{prefix}{reason}"
+        activity, activity_reason = activity_stamp_with_reason(db, key, parent)
         if not activity:
-            return []
+            return [], f"{prefix}{activity_reason}"
         result.append([key, created, updated, busy, idle, outcome, *activity])
-    return result
+    return result, ""
 
 
-def activity_stamp(db: sqlite3.Connection, key: str, parent: str | None) -> tuple:
+def snapshot(db: sqlite3.Connection, sid: str) -> list:
+    return snapshot_with_reason(db, sid)[0]
+
+
+def activity_stamp_with_reason(db: sqlite3.Connection, key: str, parent: str | None) -> tuple[tuple, str]:
     # Pending input, forks and deeper trees are ambiguous. Do not consume them.
     if db.execute(
         """SELECT 1 FROM session_inbox WHERE session_id=?
            UNION ALL SELECT 1 FROM session_v2 WHERE fork_session_id=? OR (parent_id=? AND ? IS NOT NULL)
            LIMIT 1""", (key, key, key, parent),
     ).fetchone():
-        return ()
+        return (), "pending_inbox_or_fork"
     messages = db.execute(
         "SELECT count(*), max(max(time_created,time_updated)) FROM session_message WHERE session_id=?", (key,),
     ).fetchone()
     parts = db.execute(
         "SELECT count(*), max(max(time_created,time_updated)) FROM session_part WHERE session_id=?", (key,),
     ).fetchone()
-    return (*messages, *parts) if messages[0] and messages[1] else ()
+    if not (messages[0] and messages[1]):
+        return (), "missing_messages"
+    return (*messages, *parts), ""
+
+
+def activity_stamp(db: sqlite3.Connection, key: str, parent: str | None) -> tuple:
+    return activity_stamp_with_reason(db, key, parent)[0]
 
 
 def completed(row: dict, *, immediate: bool = False) -> bool:
