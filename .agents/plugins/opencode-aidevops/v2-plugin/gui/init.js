@@ -149,7 +149,7 @@ module.exports = plugin.defineWindow(ctx => {
     ]);
   }
   // "preferences" resolves to Desktop's own General page before plugin pages.
-  ctx.AddSettingsPage({ id: "workflow-settings", title: "AI DevOps", render: settings });
+  ctx.AddSettingsPage({ id: "workflow-settings", title: "AI DevOps", icon: "aidevops", render: settings });
   require("./device.js")(ctx, { local, text, wrapName, button, row, identity: () => device, changed });
   require("./navigation.js")(ctx, { local, open, app, layout, text, identity: () => device, changed });
   ctx.AddDialog({ id: "projects", title: "Projects", size: "large", render(view) {
@@ -159,7 +159,7 @@ module.exports = plugin.defineWindow(ctx => {
     if (message) items.push(text(message));
     return ui.col({ h: "full", gap: 9, pad: 12 }, [...items, ...projectList(view, true)]);
   } });
-  ctx.AddPanel({ id: "desk", title: "AIDevOps", icon: "puzzle", width: 440,
+  ctx.AddPanel({ id: "desk", title: "AIDevOps", icon: "aidevops", width: 440,
     onClose: () => acp.stop(),
     render(view, props) {
       changed.Version();

@@ -10,7 +10,7 @@ The controls are optional; disabling the GUI does not uninstall the server plugi
 Keep `aidevops` and `agy` on the Desktop login PATH. Check `aidevops opencode-desktop
 companion --help` if a local helper is unavailable.
 
-Open **AIDevOps** (puzzle icon) above **New session** in Sessions mode.
+Open **AIDevOps** (`>_` icon) above **New session** in Sessions mode.
 The menu groups **Projects**, **Antigravity**, **Pulse**, **Secrets**, **This device** and
 **Preferences**. Projects opens a picker even without a session. Antigravity
 and Pulse need an open session for their workspace and history.
@@ -23,7 +23,15 @@ The plugin passes the value to `aidevops secret create NAME` via stdin, not
 chat, the clipboard or command arguments. Creation requires an initialised
 gopass store and jq. It refuses existing names and does not fall back to a file.
 
-Choose **Show secrets** to load names only. Filter by name or use **Hide**
+In a local session, **Save Secret** appears above the composer when the latest
+completed assistant reply suggests a name such as `SERVICE_API_KEY` in backticks
+or `aidevops secret set SERVICE_API_KEY`. You can also choose **Save Secret**
+from an assistant message’s menu, including older or shortened replies. Review
+or edit the suggested name (blank if ambiguous), then choose **Next** for the
+masked prompt. No suggested command is run. Never paste the value into chat.
+
+Choose **Show secrets** to load names only. Scroll continuously: Desktop renders
+rows as they come into view. Filter across the full list by name or use **Hide**
 to clear the list. **Copy update command** still lets you replace an existing
 value in a private terminal. Check `aidevops secret status` first: `set` can
 use plaintext fallback. **Delete** asks for confirmation with the exact name
