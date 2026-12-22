@@ -73,6 +73,8 @@ gh_pr_view() {
 		printf '%s\n' "$PR_SCOPE_JSON"
 	elif [[ " $* " == *" --json state,headRefOid,baseRefOid,baseRefName,labels "* ]]; then
 		printf '%s\n' "$PR_FINAL_JSON"
+	elif [[ "$1" == "99" && " $* " == *" --json state,changedFiles "* ]]; then
+		printf '%s\n' '{"state":"MERGED","changedFiles":0}'
 	else
 		printf '%s\n' "$PR_LABELS"
 	fi
@@ -80,6 +82,10 @@ gh_pr_view() {
 }
 
 gh() {
+	if [[ "$1 $2 $3" == "issue view 42" ]]; then
+		printf '%s\n' '{"state":"CLOSED","closedByPullRequestsReferences":[{"number":99,"repository":{"owner":{"login":"owner"},"name":"repo"}}]}'
+		return 0
+	fi
 	if [[ "$1" == "issue" && "$2" == "close" ]]; then
 		printf '%s\n' "$*" >>"${TEST_ROOT}/issue-close-calls"
 		return 0
@@ -110,11 +116,13 @@ gh_pr_close_safe() {
 }
 
 gh_pr_edit_safe() {
+	printf '%s\n' "$*" >>"${TEST_ROOT}/edit-calls"
 	printf '%s\n' "$@" >"${TEST_ROOT}/pr-edit-args"
 	return 0
 }
 
 _gh_idempotent_comment() {
+	printf '%s\n' "$3" >>"${TEST_ROOT}/comment-calls"
 	printf '%s\n' "$@" >"${TEST_ROOT}/idempotent-comment-args"
 	return 0
 }
@@ -557,8 +565,7 @@ test_policy_only_replacement_preserves_source() {
 	SUPERSEDING_PR="99"
 	_pulse_route_dependabot_pr_to_worker_issue "30038" "owner/repo" "app/dependabot" "head-current" "policy-ineligible" || route_rc=$?
 	[[ "$route_rc" -eq 6 && ! -e "${TEST_ROOT}/pr-close-args" ]] || return 1
-	assert_file_contains "policy-only replacement preserves source" "$LOGFILE" \
-		"replacement #99 lacks verified dependency-content coverage; preserving source"
+	assert_file_contains "policy-only replacement holds source" "${TEST_ROOT}/pr-edit-args" "hold-for-review"
 	BASE_TREE_JSON='{"truncated":false,"tree":[{"path":"package.json","type":"blob","mode":"100644","sha":"manifest-updated"},{"path":"bun.lock","type":"blob","mode":"100644","sha":"lock-updated"}]}'
 	CLOSED_ISSUES_JSON="[]"
 	SUPERSEDING_PR=""
@@ -675,6 +682,7 @@ test_non_default_base_ref_preserves_source() {
 test_completed_intake_without_replacement_does_not_duplicate() {
 	local route_rc=0
 
+	rm -f "${TEST_ROOT}/edit-calls" "${TEST_ROOT}/comment-calls"
 	rm -f "${TEST_ROOT}/create-args" "${TEST_ROOT}/pr-close-args"
 	OPEN_ISSUES_JSON="[]"
 	CLOSED_ISSUES_JSON='[{"number":42,"body":"<!-- aidevops:dependabot-pr-intake repo=owner/repo pr=30038 -->","labels":[{"name":"origin:worker"},{"name":"status:done"},{"name":"solved:worker"}]}]'
@@ -685,8 +693,18 @@ test_completed_intake_without_replacement_does_not_duplicate() {
 	_pulse_route_dependabot_pr_to_worker_issue "30038" "owner/repo" "app/dependabot" "head-current" "policy-ineligible" || route_rc=$?
 	[[ "$route_rc" -eq 6 ]] || return 1
 	[[ ! -e "${TEST_ROOT}/create-args" && ! -e "${TEST_ROOT}/pr-close-args" ]] || return 1
-	assert_file_contains "completed intake without replacement fails closed" \
-		"$LOGFILE" "completed intake #42 has no verified merged replacement; preserving source without duplicate intake"
+	assert_file_contains "evidence names zero-diff PR" "${TEST_ROOT}/idempotent-comment-args" "PR #99 merged with zero changed files"
+	PR_FINAL_JSON=$(jq '.labels = [{"name":"hold-for-review"}]' <<<"$PR_FINAL_JSON")
+	local before
+	before=$(wc -l <"$LOGFILE")
+	route_rc=0
+	_pulse_route_dependabot_pr_to_worker_issue "30038" "owner/repo" "app/dependabot" "head-current" "policy-ineligible" || route_rc=$?
+	[[ "$route_rc" -eq 6 && ! -e "${TEST_ROOT}/create-args" && ! -e "${TEST_ROOT}/pr-close-args" ]] || return 1
+	[[ "$(<"${TEST_ROOT}/edit-calls")" == "30038 --repo owner/repo --add-label hold-for-review" ]] || return 1
+	[[ "$(<"${TEST_ROOT}/comment-calls")" == "<!-- aidevops:dependabot-source-deferred intake=42 replacement=99 -->" ]] || return 1
+	[[ "$(wc -l <"$LOGFILE")" == "$before" ]] || return 1
+	PR_FINAL_JSON=$(jq '.labels = []' <<<"$PR_FINAL_JSON")
+	printf 'PASS zero-diff closing reference yields one comment and one hold across two passes\n'
 	CLOSED_ISSUES_JSON="[]"
 	return 0
 }

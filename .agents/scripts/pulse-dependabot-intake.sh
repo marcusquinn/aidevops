@@ -28,6 +28,7 @@ _pulse_dependabot_intake_marker() {
 # lane; other GitHub App bots qualify only via the maintainer-local
 # `trusted_dependency_bots` repos.json field and are re-proven at exact head.
 _PULSE_INTAKE_DEPENDABOT_SLUG="dependabot"
+_PULSE_INTAKE_BASE_MISMATCH="base-entry-mismatch"
 _PULSE_INTAKE_BOT_SLUG="$_PULSE_INTAKE_DEPENDABOT_SLUG"
 _PULSE_INTAKE_BOT_NAME="Dependabot"
 
@@ -290,8 +291,7 @@ _pulse_dependabot_source_content_on_base() {
 		base_entry=$(printf '%s' "$base_tree" | jq -er --arg path "$path" \
 			'[.tree[] | select(.path == $path and .type == "blob")] | if length == 1 then .[0] | [.sha, .mode, .type] | @tsv else error("base entry unavailable") end' 2>/dev/null) || return 2
 		if [[ "$source_entry" != "$base_entry" ]]; then
-			_PULSE_DEPENDABOT_SUPERSESSION_COVERAGE_REASON="base-entry-mismatch"
-			echo "[pulse-dependabot-intake] PR #${pr_number} in ${repo_slug}: merged replacement does not reproduce current source entry for ${path}; preserving source" >>"$LOGFILE"
+			_PULSE_DEPENDABOT_SUPERSESSION_COVERAGE_REASON="$_PULSE_INTAKE_BASE_MISMATCH"
 			return 1
 		fi
 	done <<<"$paths"
@@ -345,6 +345,7 @@ _pulse_dependabot_close_superseded_source_pr() {
 	_pulse_dependabot_source_content_on_base \
 		"$pr_number" "$repo_slug" "$expected_head_sha" || coverage_rc=$?
 	if [[ "$coverage_rc" -ne 0 ]]; then
+		[[ "$_PULSE_DEPENDABOT_SUPERSESSION_COVERAGE_REASON" == "$_PULSE_INTAKE_BASE_MISMATCH" ]] && return 2
 		echo "[pulse-dependabot-intake] PR #${pr_number} in ${repo_slug}: merged replacement PR #${superseding_pr} lacks exact source-content coverage (${_PULSE_DEPENDABOT_SUPERSESSION_COVERAGE_REASON:-unknown}); preserving source" >>"$LOGFILE"
 		return 2
 	fi
@@ -408,6 +409,49 @@ Maintainer action: inspect the added commits, then either close and recreate the
 	return 0
 }
 
+# GH#43586: a closing reference is useful evidence for a hold, never proof
+# for closing a source. Keep it separate from the verified superseding PR.
+_pulse_dependabot_defer_source() {
+	local pr="$1" repo="$2" head="$3" intake="$4" replacement="$5"
+	local snapshot="" refs="" detail="No merged replacement could be verified." marker="" body=""
+	snapshot=$(gh_pr_view "$pr" --repo "$repo" --json state,headRefOid,baseRefOid,baseRefName,labels 2>/dev/null) || return 1
+	jq -e --arg head "$head" '.state == "OPEN" and .headRefOid == $head and
+		(.labels | type == "array" and all(.[]; .name | type == "string"))' <<<"$snapshot" >/dev/null || return 1
+	if jq -e 'any(.labels[]; .name == "hold-for-review")' <<<"$snapshot" >/dev/null; then
+		return 0
+	fi
+	if [[ "${DRY_RUN:-0}" == "1" ]]; then
+		echo "[pulse-dependabot-intake] DRY-RUN: would hold PR #${pr} in ${repo} for completed intake #${intake}" >>"$LOGFILE"
+		return 0
+	fi
+	declare -F _gh_idempotent_comment >/dev/null 2>&1 || return 1
+	declare -F gh_pr_edit_safe >/dev/null 2>&1 || return 1
+	if [[ -z "$replacement" ]]; then
+		refs=$(gh issue view "$intake" --repo "$repo" --json state,closedByPullRequestsReferences 2>/dev/null) || return 1
+		replacement=$(jq -er --arg repo "$repo" --arg pr "$pr" '
+			select(.state == "CLOSED") | [.closedByPullRequestsReferences[]
+			| select((.repository.owner.login + "/" + .repository.name) == $repo)
+			| .number | select(type == "number" and tostring != $pr)]
+			| if length == 1 then .[0] else "none" end' <<<"$refs") || return 1
+	fi
+	if [[ "$replacement" =~ ^[0-9]+$ ]]; then
+		detail="Related PR #${replacement} does not establish coverage of this update."
+		if gh_pr_view "$replacement" --repo "$repo" --json state,changedFiles 2>/dev/null |
+			jq -e '.state == "MERGED" and .changedFiles == 0' >/dev/null; then
+			detail="Related PR #${replacement} merged with zero changed files."
+		fi
+	fi
+	marker="<!-- aidevops:dependabot-source-deferred intake=${intake} replacement=${replacement} -->"
+	body="${marker}
+Intake #${intake} completed without verified coverage of this Dependabot update. ${detail}
+
+Holding this PR for review. Please confirm whether to decline the update or resume it."
+	_gh_idempotent_comment "$pr" "$repo" "$marker" "$body" "pr" || return 1
+	gh_pr_edit_safe "$pr" --repo "$repo" --add-label hold-for-review >/dev/null 2>&1 || return 1
+	echo "[pulse-dependabot-intake] Held PR #${pr} in ${repo} for completed intake #${intake}: ${detail}" >>"$LOGFILE"
+	return 0
+}
+
 _pulse_dependabot_preflight_route() {
 	local pr_number="$1" repo_slug="$2" pr_author="$3" expected_head_sha="$4" marker="$5"
 	local reconcile_rc=0
@@ -448,12 +492,20 @@ _pulse_dependabot_preflight_route() {
 	# recorded none), so it cannot cover this head: create a fresh intake. The
 	# open-intake marker check prevents duplicates on later same-head passes.
 	if [[ "${_PULSE_DEPENDABOT_COMPLETED_INTAKE_ISSUE:-}" =~ ^[0-9]+$ &&
-		"${_PULSE_DEPENDABOT_SUPERSESSION_COVERAGE_REASON:-}" == "base-entry-mismatch" &&
+		"${_PULSE_DEPENDABOT_SUPERSESSION_COVERAGE_REASON:-}" == "$_PULSE_INTAKE_BASE_MISMATCH" &&
 		"${_PULSE_DEPENDABOT_COMPLETED_INTAKE_HEAD:-}" != "$expected_head_sha" ]]; then
 		echo "[pulse-dependabot-intake] PR #${pr_number} in ${repo_slug}: completed intake #${_PULSE_DEPENDABOT_COMPLETED_INTAKE_ISSUE} was for head ${_PULSE_DEPENDABOT_COMPLETED_INTAKE_HEAD:-unrecorded}, not current head ${expected_head_sha}; creating fresh intake" >>"$LOGFILE"
 		return 0
 	fi
 	if [[ "${_PULSE_DEPENDABOT_COMPLETED_INTAKE_ISSUE:-}" =~ ^[0-9]+$ ]]; then
+		# Never turn transient tree failures, close failures or stale heads into holds.
+		if [[ "$bot_slug" == "$_PULSE_INTAKE_DEPENDABOT_SLUG" &&
+			(-z "$_PULSE_DEPENDABOT_COMPLETED_INTAKE_HEAD" || "$_PULSE_DEPENDABOT_COMPLETED_INTAKE_HEAD" == "$expected_head_sha") &&
+			(-z "$_PULSE_DEPENDABOT_SUPERSEDING_PR" || "$_PULSE_DEPENDABOT_SUPERSESSION_COVERAGE_REASON" == "$_PULSE_INTAKE_BASE_MISMATCH") ]] &&
+			_pulse_dependabot_defer_source "$pr_number" "$repo_slug" "$expected_head_sha" \
+				"$_PULSE_DEPENDABOT_COMPLETED_INTAKE_ISSUE" "$_PULSE_DEPENDABOT_SUPERSEDING_PR"; then
+			return 6
+		fi
 		if [[ "${_PULSE_DEPENDABOT_SUPERSEDING_PR:-}" =~ ^[0-9]+$ ]]; then
 			echo "[pulse-dependabot-intake] PR #${pr_number} in ${repo_slug}: completed intake #${_PULSE_DEPENDABOT_COMPLETED_INTAKE_ISSUE} replacement #${_PULSE_DEPENDABOT_SUPERSEDING_PR} lacks verified dependency-content coverage; preserving source without duplicate intake" >>"$LOGFILE"
 		else
