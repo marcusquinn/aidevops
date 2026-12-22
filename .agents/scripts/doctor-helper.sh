@@ -145,9 +145,166 @@ resolve_install_path() {
 	return 0
 }
 
+# Resolve a path physically (following symlink ancestors via pwd -P; bash 3.2 safe).
+resolve_physical_path() {
+	local target="$1"
+	local resolved="$target"
+	local dir=""
+	local depth=0
+
+	while [[ -L "$resolved" && "$depth" -lt 40 ]]; do
+		depth=$((depth + 1))
+		dir=$(cd "$(dirname "$resolved")" 2>/dev/null && pwd -P) || return 1
+		resolved=$(readlink "$resolved") || return 1
+		if [[ "$resolved" != /* ]]; then
+			resolved="${dir}/${resolved}"
+		fi
+	done
+	[[ ! -L "$resolved" ]] || return 1
+	if [[ -d "$resolved" ]]; then
+		(cd "$resolved" 2>/dev/null && pwd -P) || return 1
+		return 0
+	fi
+	[[ -e "$resolved" ]] || return 1
+	dir=$(cd "$(dirname "$resolved")" 2>/dev/null && pwd -P) || return 1
+	printf '%s/%s\n' "$dir" "$(basename "$resolved")"
+	return 0
+}
+
+# Validate managed OpenCode V2 package metadata using a JSON parser (jq or python3).
+_verify_managed_v2_pkg_metadata() {
+	local root_pkg="$1"
+	local cli_pkg="$2"
+	local pkg_name="$3"
+
+	if command -v jq >/dev/null 2>&1; then
+		if jq -e --arg pkg "$pkg_name" '.dependencies[$pkg] | type == "string" and length > 0' "$root_pkg" >/dev/null 2>&1 &&
+			jq -e --arg pkg "$pkg_name" '.name == $pkg' "$cli_pkg" >/dev/null 2>&1; then
+			return 0
+		fi
+		return 1
+	fi
+	if command -v python3 >/dev/null 2>&1; then
+		if python3 - "$root_pkg" "$cli_pkg" "$pkg_name" >/dev/null 2>&1 <<'PYEOF'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        root = json.load(fh)
+    with open(sys.argv[2], encoding="utf-8") as fh:
+        cli = json.load(fh)
+except (OSError, ValueError):
+    sys.exit(1)
+pkg = sys.argv[3]
+deps = root.get("dependencies") if isinstance(root, dict) else None
+dep_val = deps.get(pkg) if isinstance(deps, dict) else None
+ok = isinstance(dep_val, str) and len(dep_val) > 0 and isinstance(cli, dict) and cli.get("name") == pkg
+sys.exit(0 if ok else 1)
+PYEOF
+		then
+			return 0
+		fi
+		return 1
+	fi
+	return 1
+}
+
+# Return 0 when resolved_path belongs to an aidevops-managed OpenCode V2 runtime
+# verified by runtime metadata (package.json + @opencode/cli + opencode2 bin),
+# not by directory name alone (GH#43489).
+is_verified_managed_opencode_v2_path() {
+	local resolved_path="$1"
+	local v2_root="${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME:-}/.aidevops/runtimes/opencode-v2}"
+	local pkg_name="@opencode/cli"
+	local v2_runtime="" v2_runtime_real="" pkg_prefix="" resolved_real=""
+	local root_pkg="" cli_pkg="" v2_bin="" root_pkg_real="" cli_pkg_real="" v2_bin_real=""
+
+	[[ -n "$resolved_path" && -n "$v2_root" && -d "$v2_root" && ! -L "$v2_root" ]] || return 1
+	v2_runtime="${v2_root}/runtime"
+	[[ -d "$v2_runtime" && ! -L "$v2_runtime" ]] || return 1
+	v2_runtime_real=$(resolve_physical_path "$v2_runtime") || return 1
+	pkg_prefix="${v2_runtime_real}/node_modules/${pkg_name}/"
+
+	resolved_real=$(resolve_physical_path "$resolved_path") || return 1
+	[[ "$resolved_real" == "${pkg_prefix}"* ]] || return 1
+
+	root_pkg="${v2_runtime}/package.json"
+	cli_pkg="${v2_runtime}/node_modules/${pkg_name}/package.json"
+	v2_bin="${v2_runtime}/node_modules/.bin/opencode2"
+	[[ -f "$root_pkg" && ! -L "$root_pkg" && -f "$cli_pkg" && ! -L "$cli_pkg" && -e "$v2_bin" ]] || return 1
+
+	root_pkg_real=$(resolve_physical_path "$root_pkg") || return 1
+	cli_pkg_real=$(resolve_physical_path "$cli_pkg") || return 1
+	v2_bin_real=$(resolve_physical_path "$v2_bin") || return 1
+	[[ "$root_pkg_real" == "${v2_runtime_real}/package.json" ]] || return 1
+	[[ "$cli_pkg_real" == "${pkg_prefix}package.json" ]] || return 1
+	[[ "$v2_bin_real" == "${pkg_prefix}"* ]] || return 1
+
+	if _verify_managed_v2_pkg_metadata "$root_pkg_real" "$cli_pkg_real" "$pkg_name"; then
+		return 0
+	fi
+	return 1
+}
+
+# Detect the OpenCode major profile (v1, v2, or empty) for an opencode binary.
+get_opencode_profile() {
+	local binary_path="$1"
+	local version="${2:-}"
+	local profile=""
+	local profile_helper="${SCRIPT_DIR}/opencode-runtime-profile.py"
+
+	if [[ -f "$profile_helper" ]] && command -v python3 >/dev/null 2>&1; then
+		if profile=$(python3 "$profile_helper" installed "$binary_path" 2>/dev/null); then
+			printf '%s\n' "$profile"
+			return 0
+		fi
+		profile=""
+	fi
+	if [[ -z "$profile" && "$version" =~ ^([0-9]+)\. ]]; then
+		local major="${BASH_REMATCH[1]}"
+		if [[ "$major" -ge 2 ]]; then
+			profile="v2"
+		elif [[ "$major" -eq 1 ]]; then
+			profile="v1"
+		fi
+	fi
+	printf '%s\n' "$profile"
+	return 0
+}
+
+# Return 0 when opencode has exactly two installs forming an intentional
+# managed V2 runtime (active on PATH) + V1 rollback fallback pair (GH#43489).
+is_managed_opencode_v2_v1_pair() {
+	local binary_name="$1"
+	local location_count="$2"
+	local unique_paths="$3"
+	local unique_resolved="$4"
+	local unique_versions="$5"
+
+	[[ "$binary_name" == "opencode" && "$location_count" -eq 2 ]] || return 1
+	local p1="" p2="" r1="" r2="" v1="" v2="" prof1="" prof2=""
+	p1=$(echo "$unique_paths" | sed -n '1p')
+	p2=$(echo "$unique_paths" | sed -n '2p')
+	r1=$(echo "$unique_resolved" | sed -n '1p')
+	r2=$(echo "$unique_resolved" | sed -n '2p')
+	v1=$(echo "$unique_versions" | sed -n '1p')
+	v2=$(echo "$unique_versions" | sed -n '2p')
+
+	is_verified_managed_opencode_v2_path "$r1" || return 1
+	is_verified_managed_opencode_v2_path "$r2" && return 1
+	prof1=$(get_opencode_profile "$p1" "$v1")
+	prof2=$(get_opencode_profile "$p2" "$v2")
+	[[ "$prof1" == "v2" && "$prof2" == "v1" ]]
+	return $?
+}
+
 # Identify install method from a resolved binary path
 identify_method() {
 	local resolved_path="$1"
+
+	if is_verified_managed_opencode_v2_path "$resolved_path"; then
+		echo "managed-v2"
+		return 0
+	fi
 
 	case "$resolved_path" in
 	*/node_modules/*)
@@ -196,7 +353,7 @@ is_managed_method() {
 	local method="$1"
 
 	case "$method" in
-	setup-launcher | aidevops-shim | git-repo) return 0 ;;
+	setup-launcher | aidevops-shim | git-repo | managed-v2) return 0 ;;
 	esac
 	return 1
 }
@@ -437,6 +594,53 @@ report_single_install() {
 	return 0
 }
 
+# Report an intentional managed OpenCode V2 + V1 fallback pair (GH#43489)
+report_managed_opencode_pair() {
+	local unique_paths="$1"
+	local unique_resolved="$2"
+	local unique_methods="$3"
+	local unique_versions="$4"
+
+	print_success "opencode: managed V2 runtime + V1 fallback pair (intentional)"
+	print_detail ""
+
+	local idx=0 loc="" resolved="" method="" version="" opencode2_path=""
+	while IFS= read -r loc; do
+		[[ -z "$loc" ]] && continue
+		idx=$((idx + 1))
+		resolved=$(echo "$unique_resolved" | sed -n "${idx}p")
+		method=$(echo "$unique_methods" | sed -n "${idx}p")
+		version=$(echo "$unique_versions" | sed -n "${idx}p")
+		if [[ $idx -eq 1 ]]; then
+			print_detail "  ${GREEN}#1 (active on PATH — managed V2 runtime)${NC}"
+			print_detail "    ${DIM}Command:${NC} opencode (inside managed V2 shell) / opencode2"
+		else
+			print_detail "  ${BLUE}#2 (V1 rollback fallback)${NC}"
+			print_detail "    ${DIM}Command:${NC} opencode (default shell / rollback)"
+		fi
+		print_detail "    ${DIM}Path:${NC}    $loc"
+		if [[ "$loc" != "$resolved" ]]; then
+			print_detail "    ${DIM}Target:${NC}  $resolved"
+		fi
+		print_detail "    ${DIM}Method:${NC}  $method"
+		print_detail "    ${DIM}Version:${NC} $version"
+		print_detail ""
+	done <<<"$unique_paths"
+
+	local opencode2_resolved=""
+	opencode2_path=$(command -v opencode2 2>/dev/null || true)
+	if [[ -z "$opencode2_path" && -x "${HOME:-}/.local/bin/opencode2" ]]; then
+		opencode2_path="${HOME}/.local/bin/opencode2"
+	fi
+	if [[ -n "$opencode2_path" ]]; then
+		opencode2_resolved=$(resolve_install_path "$opencode2_path")
+		if is_verified_managed_opencode_v2_path "$opencode2_resolved"; then
+			print_info "Managed V2 launcher: opencode2 -> $opencode2_path"
+		fi
+	fi
+	return 0
+}
+
 # Report conflict installs and check for version mismatches
 report_conflict_installs() {
 	local binary_name="$1"
@@ -588,6 +792,12 @@ diagnose_binary() {
 		return 0
 	fi
 
+	if is_managed_opencode_v2_v1_pair "$binary_name" "$location_count" \
+		"$unique_paths" "$unique_resolved" "$unique_versions"; then
+		report_managed_opencode_pair "$unique_paths" "$unique_resolved" "$unique_methods" "$unique_versions"
+		return 0
+	fi
+
 	report_conflict_installs "$binary_name" "$location_count" \
 		"$unique_paths" "$unique_resolved" "$unique_methods" "$unique_versions"
 
@@ -725,10 +935,11 @@ run_fix() {
 	local collected
 	collected=$(collect_unique_installs "$binary_name" "$locations_raw")
 
-	local unique_paths unique_resolved unique_methods unique_shim_wrapped
+	local unique_paths unique_resolved unique_methods unique_versions unique_shim_wrapped
 	unique_paths=$(echo "$collected" | awk 'BEGIN{b=0} /^---$/{b++;next} b==0{print}')
 	unique_resolved=$(echo "$collected" | awk 'BEGIN{b=0} /^---$/{b++;next} b==1{print}')
 	unique_methods=$(echo "$collected" | awk 'BEGIN{b=0} /^---$/{b++;next} b==2{print}')
+	unique_versions=$(echo "$collected" | awk 'BEGIN{b=0} /^---$/{b++;next} b==3{print}')
 	unique_shim_wrapped=$(echo "$collected" | awk 'BEGIN{b=0} /^---$/{b++;next} b==4{print}')
 
 	local count=0
@@ -738,6 +949,11 @@ run_fix() {
 	done <<<"$unique_paths"
 
 	[[ $count -le 1 ]] && return 0
+
+	if is_managed_opencode_v2_v1_pair "$binary_name" "$count" \
+		"$unique_paths" "$unique_resolved" "$unique_versions"; then
+		return 0
+	fi
 
 	local kept_indices
 	kept_indices=$(select_kept_indices "$binary_name" "$unique_methods" "$unique_shim_wrapped")
@@ -772,61 +988,69 @@ json_diagnose_binary() {
 		return 0
 	fi
 
-	local entries=""
-	local seen_resolved=""
-	local count=0
-	local first_entry=true
+	local collected=""
+	collected=$(collect_unique_installs "$binary_name" "$locations_raw")
+	local unique_paths unique_resolved unique_methods unique_versions
+	unique_paths=$(echo "$collected" | awk 'BEGIN{b=0} /^---$/{b++;next} b==0{print}')
+	unique_resolved=$(echo "$collected" | awk 'BEGIN{b=0} /^---$/{b++;next} b==1{print}')
+	unique_methods=$(echo "$collected" | awk 'BEGIN{b=0} /^---$/{b++;next} b==2{print}')
+	unique_versions=$(echo "$collected" | awk 'BEGIN{b=0} /^---$/{b++;next} b==3{print}')
 
+	local count=0 loc=""
 	while IFS= read -r loc; do
 		[[ -z "$loc" ]] && continue
-		local resolved
-		resolved=$(resolve_install_path "$loc")
-
-		local already_seen=false
-		while IFS= read -r seen; do
-			[[ -z "$seen" ]] && continue
-			if [[ "$seen" == "$resolved" ]]; then
-				already_seen=true
-				break
-			fi
-		done <<<"$seen_resolved"
-
-		[[ "$already_seen" == "true" ]] && continue
-		seen_resolved="${seen_resolved}${resolved}"$'\n'
-
-		local method
-		method=$(identify_method "$resolved")
-		local version
-		version=$(get_binary_version "$loc")
 		count=$((count + 1))
+	done <<<"$unique_paths"
 
-		local is_active="false"
-		[[ $count -eq 1 ]] && is_active="true"
+	local json_false="false"
+	local managed_pair="$json_false"
+	local has_conflicts="$json_false"
+	if is_managed_opencode_v2_v1_pair "$binary_name" "$count" \
+		"$unique_paths" "$unique_resolved" "$unique_versions"; then
+		managed_pair="true"
+	elif [[ $count -gt 1 ]]; then
+		has_conflicts="true"
+	fi
 
-		if [[ "$first_entry" == "true" ]]; then
-			first_entry=false
-		else
-			entries="${entries},"
+	local entries="" idx=0 resolved="" method="" version="" is_active="" role="" current_entry=""
+	while IFS= read -r loc; do
+		[[ -z "$loc" ]] && continue
+		idx=$((idx + 1))
+		resolved=$(echo "$unique_resolved" | sed -n "${idx}p")
+		method=$(echo "$unique_methods" | sed -n "${idx}p")
+		version=$(echo "$unique_versions" | sed -n "${idx}p")
+		is_active="$json_false"
+		[[ $idx -eq 1 ]] && is_active="true"
+		role=""
+		if [[ "$managed_pair" == "true" ]]; then
+			if [[ $idx -eq 1 ]]; then
+				role="managed-v2"
+			else
+				role="v1-fallback"
+			fi
 		fi
-
-		local current_entry
-		current_entry=$(jq -n \
-			--arg path "$loc" \
-			--arg resolved "$resolved" \
-			--arg method "$method" \
-			--arg version "$version" \
-			--argjson active "$is_active" \
-			'{path: $path, resolved: $resolved, method: $method, version: $version, active: $active}')
+		[[ $idx -gt 1 ]] && entries="${entries},"
+		if [[ -n "$role" ]]; then
+			current_entry=$(jq -n \
+				--arg path "$loc" --arg resolved "$resolved" \
+				--arg method "$method" --arg version "$version" \
+				--arg role "$role" --argjson active "$is_active" \
+				'{path: $path, resolved: $resolved, method: $method, version: $version, role: $role, active: $active}')
+		else
+			current_entry=$(jq -n \
+				--arg path "$loc" --arg resolved "$resolved" \
+				--arg method "$method" --arg version "$version" \
+				--argjson active "$is_active" \
+				'{path: $path, resolved: $resolved, method: $method, version: $version, active: $active}')
+		fi
 		entries="${entries}
       ${current_entry}"
-	done <<<"$locations_raw"
-
-	local has_conflicts="false"
-	[[ $count -gt 1 ]] && has_conflicts="true"
+	done <<<"$unique_paths"
 
 	echo "  \"$binary_name\": {
     \"installed\": true,
     \"conflict\": $has_conflicts,
+    \"managed_pair\": $managed_pair,
     \"location_count\": $count,
     \"locations\": [$entries
     ]
