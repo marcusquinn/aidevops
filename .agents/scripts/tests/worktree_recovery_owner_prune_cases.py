@@ -80,7 +80,7 @@ class OwnerPruneCases:
         """GH#43565: a slot re-claimed by another process still refuses after its owner is pruned."""
         self._assert_retained_after_prune('reclaimed-pruned', (
             'UPDATE worktree_owners SET owner_pid = owner_pid + 100000, owner_session = ? '
-            'WHERE worktree_path LIKE ?', ('other-session', '%/.restore-%/worktree')))
+            'WHERE worktree_path LIKE ?', ('other-session', '%/.restore-%/worktree')), managed_only=True)
 
     def test_restore_slot_sweep_retains_pruned_slot_with_changed_generation(self):
         """GH#43565: any registration change besides ownership_epoch still refuses."""
