@@ -298,7 +298,7 @@ _opencode_db_graph_schema_matches() {
 		destination_tables=$(_opencode_db_tables_with_column "$destination_db" "$column_name") || return 1
 		[[ "$source_tables" == "$destination_tables" ]] || return 1
 	done
-	for table_name in event_sequence event; do
+	for table_name in event_sequence event instruction_blob blob codemode_repl_blob; do
 		if _opencode_db_has_table "$source_db" "$table_name"; then
 			_opencode_db_has_table "$destination_db" "$table_name" || return 1
 		elif _opencode_db_has_table "$destination_db" "$table_name"; then
@@ -636,6 +636,72 @@ _bootstrap_empty_v2_shared_db() {
 	return 1
 }
 
+# Build SQL to INSERT OR IGNORE shared content-addressed blob tables (plus
+# unowned blob_v2 rows referenced by blob_ref_v2/session_asset) during worker
+# merge. Never delete blobs here because multiple sessions share them (GH#43482).
+_opencode_db_build_merge_blob_sql() {
+	local worker_db="$1"
+	local shared_db="$2"
+	local session_table="$3"
+	local sql="" table_name="" column_list=""
+	for table_name in instruction_blob blob codemode_repl_blob; do
+		_opencode_db_has_table "$shared_db" "$table_name" || continue
+		column_list=$(_opencode_db_named_column_list "$worker_db" "$shared_db" "$table_name") || return 1
+		sql="${sql}INSERT OR IGNORE INTO main.${table_name} (${column_list}) SELECT ${column_list} FROM worker.${table_name};"$'\n'
+	done
+	if _opencode_db_has_table "$shared_db" blob_v2; then
+		local ref_union=""
+		if _opencode_db_has_table "$shared_db" blob_ref_v2; then
+			ref_union="SELECT blob_id FROM worker.blob_ref_v2 WHERE session_id IN (SELECT id FROM worker.${session_table})"
+		fi
+		if _opencode_db_has_table "$shared_db" session_asset; then
+			ref_union="${ref_union:+${ref_union} UNION }SELECT blob_id FROM worker.session_asset WHERE blob_id IS NOT NULL AND session_id IN (SELECT id FROM worker.${session_table})"
+		fi
+		if [[ -n "$ref_union" ]]; then
+			column_list=$(_opencode_db_named_column_list "$worker_db" "$shared_db" blob_v2) || return 1
+			sql="${sql}INSERT OR IGNORE INTO main.blob_v2 (${column_list}) SELECT ${column_list} FROM worker.blob_v2 WHERE session_id IS NULL AND id IN (${ref_union});"$'\n'
+		fi
+	fi
+	printf '%s' "$sql"
+	return 0
+}
+
+# Build SQL to seed content-addressed blobs referenced by a resumed session
+# from shared DB into an isolated worker DB (GH#43482).
+_opencode_db_build_seed_blob_sql() {
+	local shared_db="$1"
+	local worker_db="$2"
+	local session_id_sql="$3"
+	local sql="" column_list=""
+	if _opencode_db_has_table "$shared_db" instruction_blob && _opencode_db_has_table "$shared_db" instruction_state; then
+		column_list=$(_opencode_db_named_column_list "$shared_db" "$worker_db" instruction_blob) || return 1
+		sql="${sql}INSERT OR IGNORE INTO main.instruction_blob (${column_list}) SELECT ${column_list} FROM shared.instruction_blob WHERE hash IN (SELECT j.value FROM shared.instruction_state i, json_each(i.initial_values) j WHERE i.session_id = '${session_id_sql}' AND json_valid(i.initial_values) AND length(j.value) = 64 UNION SELECT j.value FROM shared.instruction_state i, json_each(i.current_values) j WHERE i.session_id = '${session_id_sql}' AND json_valid(i.current_values) AND length(j.value) = 64);"$'\n'
+	fi
+	if _opencode_db_has_table "$shared_db" blob && _opencode_db_has_table "$shared_db" blob_ref; then
+		column_list=$(_opencode_db_named_column_list "$shared_db" "$worker_db" blob) || return 1
+		sql="${sql}INSERT OR IGNORE INTO main.blob (${column_list}) SELECT ${column_list} FROM shared.blob WHERE hash IN (SELECT hash FROM shared.blob_ref WHERE session_id = '${session_id_sql}');"$'\n'
+	fi
+	if _opencode_db_has_table "$shared_db" codemode_repl_blob && _opencode_db_has_table "$shared_db" codemode_repl_blob_ref; then
+		column_list=$(_opencode_db_named_column_list "$shared_db" "$worker_db" codemode_repl_blob) || return 1
+		sql="${sql}INSERT OR IGNORE INTO main.codemode_repl_blob (${column_list}) SELECT ${column_list} FROM shared.codemode_repl_blob WHERE hash IN (SELECT hash FROM shared.codemode_repl_blob_ref WHERE session_id = '${session_id_sql}');"$'\n'
+	fi
+	if _opencode_db_has_table "$shared_db" blob_v2; then
+		local ref_union=""
+		if _opencode_db_has_table "$shared_db" blob_ref_v2; then
+			ref_union="SELECT blob_id FROM shared.blob_ref_v2 WHERE session_id = '${session_id_sql}'"
+		fi
+		if _opencode_db_has_table "$shared_db" session_asset; then
+			ref_union="${ref_union:+${ref_union} UNION }SELECT blob_id FROM shared.session_asset WHERE blob_id IS NOT NULL AND session_id = '${session_id_sql}'"
+		fi
+		if [[ -n "$ref_union" ]]; then
+			column_list=$(_opencode_db_named_column_list "$shared_db" "$worker_db" blob_v2) || return 1
+			sql="${sql}INSERT OR IGNORE INTO main.blob_v2 (${column_list}) SELECT ${column_list} FROM shared.blob_v2 WHERE session_id IS NULL AND id IN (${ref_union});"$'\n'
+		fi
+	fi
+	printf '%s' "$sql"
+	return 0
+}
+
 #######################################
 # Merge worker's complete isolated session graph back to the shared DB.
 # Called after worker exits. Any schema drift or SQL failure rolls back and is
@@ -694,9 +760,10 @@ _merge_worker_db() {
 		delete_event_sql="DELETE FROM main.event WHERE aggregate_id IN (SELECT id FROM worker.${session_table});"
 		copy_event_sql="INSERT OR REPLACE INTO main.event (${column_list}) SELECT ${column_list} FROM worker.event WHERE aggregate_id IN (SELECT id FROM worker.${session_table});"
 	fi
-	local project_columns session_columns merge_error=""
+	local project_columns session_columns copy_blob_sql="" merge_error=""
 	project_columns=$(_opencode_db_named_column_list "$worker_db" "$shared_db" project) || return 1
 	session_columns=$(_opencode_db_named_column_list "$worker_db" "$shared_db" "$session_table") || return 1
+	copy_blob_sql=$(_opencode_db_build_merge_blob_sql "$worker_db" "$shared_db" "$session_table") || return 1
 
 	worker_db_sql=$(sql_escape "$worker_db")
 	if ! merge_error=$(
@@ -713,6 +780,7 @@ _merge_worker_db() {
 				WHERE id IN (SELECT project_id FROM worker.${session_table});
 			${copy_project_sql}
 			INSERT OR REPLACE INTO main.${session_table} (${session_columns}) SELECT ${session_columns} FROM worker.${session_table};
+			${copy_blob_sql}
 			${copy_session_sql}
 			${copy_event_sequence_sql}
 			${copy_event_sql}
@@ -887,6 +955,48 @@ SELECT (SELECT COUNT(*) FROM source_schema.${table_identifier} WHERE ${scope_ide
 	[[ "$result" == "1" ]]
 }
 
+_verify_worker_db_blobs() {
+	local source_db="$1"
+	local destination_db="$2"
+	local session_table="$3"
+	local source_db_sql="" missing=""
+	source_db_sql=$(sql_escape "$source_db")
+	if _opencode_db_has_table "$source_db" instruction_blob; then
+		missing=$(sqlite3_with_timeout "$destination_db" "
+ATTACH DATABASE '${source_db_sql}' AS source_schema;
+SELECT COUNT(*) FROM source_schema.instruction_blob s LEFT JOIN main.instruction_blob m ON m.hash = s.hash WHERE m.hash IS NULL;
+" 2>/dev/null) || return 1
+		[[ "$missing" == "0" ]] || return 1
+		if _opencode_db_has_table "$source_db" instruction_state; then
+			missing=$(sqlite3_with_timeout "$destination_db" "
+ATTACH DATABASE '${source_db_sql}' AS source_schema;
+SELECT (
+  SELECT COUNT(*) FROM main.instruction_state i, json_each(i.initial_values) j
+  LEFT JOIN main.instruction_blob b ON b.hash = j.value
+  WHERE i.session_id IN (SELECT id FROM source_schema.${session_table})
+    AND json_valid(i.initial_values) AND length(j.value) = 64 AND b.hash IS NULL
+) + (
+  SELECT COUNT(*) FROM main.instruction_state i, json_each(i.current_values) j
+  LEFT JOIN main.instruction_blob b ON b.hash = j.value
+  WHERE i.session_id IN (SELECT id FROM source_schema.${session_table})
+    AND json_valid(i.current_values) AND length(j.value) = 64 AND b.hash IS NULL
+);
+" 2>/dev/null) || return 1
+			[[ "$missing" == "0" ]] || return 1
+		fi
+	fi
+	local blob_table=""
+	for blob_table in blob codemode_repl_blob; do
+		_opencode_db_has_table "$source_db" "$blob_table" || continue
+		missing=$(sqlite3_with_timeout "$destination_db" "
+ATTACH DATABASE '${source_db_sql}' AS source_schema;
+SELECT COUNT(*) FROM source_schema.${blob_table} s LEFT JOIN main.${blob_table} m ON m.hash = s.hash WHERE m.hash IS NULL;
+" 2>/dev/null) || return 1
+		[[ "$missing" == "0" ]] || return 1
+	done
+	return 0
+}
+
 #######################################
 # Verify that every source session/project graph row is visible after merge.
 # Args: $1 = source worker DB, $2 = destination shared DB.
@@ -923,6 +1033,7 @@ _verify_worker_db_merge() {
 		_opencode_db_scoped_table_counts_match "$source_db" "$destination_db" "$table_name" aggregate_id \
 			"$session_scope_query" || return 1
 	done
+	_verify_worker_db_blobs "$source_db" "$destination_db" "$session_table" || return 1
 	return 0
 }
 
@@ -1184,9 +1295,10 @@ _seed_worker_db_session_context() {
 		clear_event_sql="DELETE FROM main.event;"
 		copy_event_sql="INSERT OR REPLACE INTO main.event (${column_list}) SELECT ${column_list} FROM shared.event WHERE aggregate_id = '${session_id_sql}';"
 	fi
-	local project_columns session_columns
+	local project_columns session_columns copy_blob_sql=""
 	project_columns=$(_opencode_db_named_column_list "$shared_db" "$worker_db" project) || return 1
 	session_columns=$(_opencode_db_named_column_list "$shared_db" "$worker_db" "$session_table") || return 1
+	copy_blob_sql=$(_opencode_db_build_seed_blob_sql "$shared_db" "$worker_db" "$session_id_sql") || return 1
 	if ! sqlite3 "$worker_db" <<-SQL >/dev/null 2>&1; then
 		.bail on
 		.timeout 5000
@@ -1202,6 +1314,7 @@ _seed_worker_db_session_context() {
 			WHERE id IN (SELECT project_id FROM shared.${session_table} WHERE id = '${session_id_sql}');
 		${copy_project_sql}
 		INSERT OR REPLACE INTO ${session_table} (${session_columns}) SELECT ${session_columns} FROM shared.${session_table} WHERE id = '${session_id_sql}';
+		${copy_blob_sql}
 		${copy_session_sql}
 		${copy_event_sequence_sql}
 		${copy_event_sql}
