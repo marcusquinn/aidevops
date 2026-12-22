@@ -171,13 +171,12 @@ _shim_sig_footer_for_body() {
 # [aidevops.sh] link) so bare markers in reproduction blocks still get signed.
 _shim_has_rendered_sig_footer() {
 	local file="${1:-}"
-	local script='{ sub(/\r$/, ""); if (s == 2) { if (index($0, "[aidevops.sh](https://aidevops.sh)") == 1) { ok = 1; exit 0 } s = 0 } if (s == 1) { if ($0 == "---") { s = 2; next } s = 0 } if ($0 == "<!-- aidevops:sig -->") { s = 1 } } END { exit(ok ? 0 : 1) }'
 	if [[ -n "$file" ]]; then
 		[[ -f "$file" ]] || return 1
-		LC_ALL=C awk "$script" <"$file" 2>/dev/null
+		_shim_has_rendered_sig_footer <"$file"
 		return $?
 	fi
-	LC_ALL=C awk "$script" 2>/dev/null
+	LC_ALL=C awk '{ sub(/\r$/, ""); if (s == 2) { if (index($0, "[aidevops.sh](https://aidevops.sh)") == 1) { ok = 1; exit 0 } s = 0 } if (s == 1) { if ($0 == "---") { s = 2; next } s = 0 } if ($0 == "<!-- aidevops:sig -->") { s = 1 } } END { exit(ok ? 0 : 1) }' 2>/dev/null
 	return $?
 }
 
