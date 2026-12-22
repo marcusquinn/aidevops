@@ -3,8 +3,9 @@
 """Read-only OpenCode 2 OpenAI cache diagnostics for the efficiency report."""
 
 import json
-from bisect import bisect_right
 from collections import Counter, defaultdict
+
+from harness_cache_turns import request_groups
 
 LARGE_INPUT = 50_000
 SEGMENTS = ("baseline", "system", "tools", "variant", "history", "shrink", "append", "unchanged")
@@ -70,24 +71,6 @@ def cache_receipts(db, since, session_id=None):
         yield row
 
 
-def request_groups(row, prior, compactions):
-    session, _, model, _, _, _, stamp, day, _, version, parent, population, _ = row
-    yield "population", "child" if parent and parent != session else (
-        "headless" if population == "headless" else "unclassified_root")
-    if not session or not prior:
-        yield "turn", "first_in_window" if session else "unknown"
-        return
-    old_model, old_stamp, old_day, finish, old_version, _ = prior
-    yield "turn", {"stop": "after_stop", "tool-calls": "after_tool"}.get(finish, "other")
-    yield "adapter", "same" if version == old_version else "changed"
-    yield "model", "same" if model == old_model else "changed"
-    if bisect_right(compactions, stamp) > bisect_right(compactions, old_stamp):
-        yield "checkpoint", "observed_compaction"
-    if day is not None and old_day is not None:
-        seconds = round((day - old_day) * 86400, 3)
-        yield "completion_gap", ("under_60s", "1_to_5m", "5_to_30m", "30m_plus")[bisect_right((60, 300, 1800), seconds)]
-
-
 def hit_rate(counts):
     prompt = counts["cache_read"] + counts["uncached_input"] + counts["cache_write"]
     return round(100 * counts["cache_read"] / prompt, 2) if prompt else None
@@ -121,25 +104,18 @@ def openai_cache(db, since, session_id=None):
     groups: defaultdict[str, defaultdict[tuple[str, str], Counter[str]]] = defaultdict(lambda: defaultdict(Counter))
     all_groups = defaultdict(lambda: defaultdict(Counter))
     for row in cache_receipts(db, since, session_id):
-        session, _, model, fresh, read, write, stamp, day, finish, version, _, _, raw = row
+        session, _, model, fresh, read, write, *_, raw = row
         model = model or "unknown"
         total = totals[model]
         counts = dict(requests=1, cache_read=read, uncached_input=fresh, cache_write=write, any_hit=int(read > 0))
         total.update(counts)
-        boundaries = list(request_groups(row, previous.get(session), compactions.get(session, ())))
-        prior = previous.get(session)
-        if (prior and session and row[2] and prior[0] == row[2] and prior[3] == "stop"
-                and ("checkpoint", "observed_compaction") not in boundaries):
-            # Upper bound only: shared token count does not prove byte equality.
-            overlap = min(prior[5], fresh + read + write)
-            total["followup_overlap_not_read"] += max(0, overlap - read)
-        previous[session] = (row[2], stamp, day, finish, version, fresh + read + write)
-        for boundary in boundaries:
+        boundaries = request_groups(row, previous, compactions.get(session, ()), total)
+        for boundary in boundaries.items():
             all_groups[model][boundary].update(counts)
         if fresh < LARGE_INPUT:
             continue
         total.update(large_requests=1, large_uncached_input=fresh)
-        for field, value in (*boundaries, *cache_groups(raw)):
+        for field, value in (*boundaries.items(), *cache_groups(raw)):
             groups[model][(field, value)].update(requests=1, uncached_input=fresh)
         groups[model][("read_tokens", str(read))].update(requests=1, uncached_input=fresh)
 
