@@ -90,6 +90,11 @@ def inventory(archive, manifest, capture_policy):
         raise SystemExit(str(error) if isinstance(error, ValueError) else "missing Codex identity artifact") from None
 
 
+def restorable_admin_files(files):
+    """Restore administration without binding the original Codex identity."""
+    return ((name, value) for name, value in files.items() if name != SOURCE_NAME)
+
+
 def main(argv):
     if len(argv) == 4 and argv[0] == "capture":
         capture(*argv[1:])

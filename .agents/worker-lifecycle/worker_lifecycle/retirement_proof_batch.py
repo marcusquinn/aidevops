@@ -136,16 +136,10 @@ def _archive_matches_claim(plan: dict, receipt: dict, claim: ReceiptClaim) -> bo
         data = (archive / "manifest.json").read_bytes()
     except OSError:
         return False
-    if hashlib.sha256(data).hexdigest() != expected_sha:
+    from .codex_archive_preservation import archive_identity_matches
+    if (hashlib.sha256(data).hexdigest() != expected_sha
+            or not archive_identity_matches(receipt, plan, root)):
         return False
-    snapshot = receipt.get("snapshot")
-    if isinstance(snapshot, dict) and "codex_archive_config_sha256" in snapshot:
-        # A manifest alone cannot prove the separately stored Codex identity.
-        from .retirement import _archive_preserved
-        try:
-            _archive_preserved(receipt, plan, root)
-        except (ValueError, OSError, subprocess.SubprocessError, KeyError, TypeError):
-            return False
     manifest = json.loads(data)
     return (
         manifest.get("repo") == claim.repository

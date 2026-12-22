@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 from pathlib import Path
 from uuid import UUID, uuid5
 
@@ -83,3 +84,16 @@ def preserve_codex_archive(
         store._event(connection, operation, receipt)
     return dict(current, status="archive-verified", archive=receipt["archive"],
                 common_repository_required=True, operation_id=operation)
+
+
+def archive_identity_matches(receipt: dict, plan: dict, root: Path) -> bool:
+    """Verify identity artifacts before accepting archive preservation proof."""
+    snapshot = receipt.get("snapshot")
+    if not isinstance(snapshot, dict) or "codex_archive_config_sha256" not in snapshot:
+        return True
+    from .retirement import _archive_preserved
+    try:
+        _archive_preserved(receipt, plan, root)
+    except (ValueError, OSError, subprocess.SubprocessError, KeyError, TypeError):
+        return False
+    return True
