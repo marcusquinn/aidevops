@@ -41,6 +41,7 @@ readonly TENANTS_DIR="$CONFIG_DIR/tenants"
 readonly GOPASS_PREFIX="aidevops"
 readonly INVENTORY_MAX_NAMES=512
 readonly INVENTORY_MAX_NAME_LENGTH=128
+readonly INVENTORY_AVAILABLE="available"
 readonly REDACTION_INIT_ERROR="Unable to initialize secret output redaction"
 
 # shellcheck source=./secret-systemd-creds-lib.sh
@@ -873,6 +874,44 @@ validate_set_name() {
 	return 0
 }
 
+# Create only: no replacement, fallback file or unfiltered backend diagnostics.
+# Serialise Desktop windows and repeat the name check after the masked prompt.
+cmd_create() (
+	local name="${1:-}" value="" lock_dir=""
+	if [[ $# -ne 1 || ! "$name" =~ ^[A-Z][A-Z0-9_]*$ || ${#name} -gt "$INVENTORY_MAX_NAME_LENGTH" || "$name" == "AIDEVOPS_ACTIVE_TENANT" ]]; then
+		print_error "Expected one uppercase, non-reserved secret name" >&2
+		return 1
+	fi
+	if ! has_gopass || ! command -v jq >/dev/null; then
+		print_error "Creating a secret requires gopass and jq" >&2
+		return 1
+	fi
+	value=$(read_secret_input "$name") || return 1
+	[[ "$value" != *$'\n'* && "$value" != *$'\r'* ]] || return 1
+	umask 077
+	mkdir -p "$CONFIG_DIR" || return 1
+	lock_dir=$(acquire_credentials_lock) || return 1
+	trap 'release_credentials_lock "$lock_dir"' EXIT
+	local -a query=(-e --arg name "$name" --arg ready "$INVENTORY_AVAILABLE")
+	if ! cmd_inventory | jq "${query[@]}" --argjson limit "$INVENTORY_MAX_NAMES" \
+		'.backends.gopass == $ready and (.secrets | length < $limit) and all(.secrets[]; .name != $name)' >/dev/null ||
+		resolve_injection_source "$name" >/dev/null; then
+		print_error "Name already in use or inventory unavailable; nothing was stored" >&2
+		return 1
+	fi
+	if ! printf '%s' "$value" | run_gopass insert "${GOPASS_PREFIX}/${name}" >/dev/null 2>&1; then
+		print_error "Could not create secret in gopass" >&2
+		return 1
+	fi
+	unset value
+	if ! cmd_inventory | jq "${query[@]}" \
+		'.backends.gopass == $ready and any(.secrets[]; .name == $name)' >/dev/null; then
+		print_error "Could not verify creation; check inventory before retrying" >&2
+		return 1
+	fi
+	return 0
+)
+
 # Set a secret (hidden single-line input, full stdin, or private file).
 # Optional metadata flags record which account the secret opens (GH#34680);
 # they are validated before the value is read so a rejection stores nothing.
@@ -1302,7 +1341,7 @@ cmd_inventory() (
 		local listing=""
 		# Whole-store listing: an empty prefix folder is "available", not an error.
 		if has_gopass && listing=$(run_gopass ls --flat 2>/dev/null); then
-			gopass_status="available"
+			gopass_status="$INVENTORY_AVAILABLE"
 			local secret_path=""
 			local inventory_name=""
 			local skipped_nested=0
@@ -1340,7 +1379,7 @@ cmd_inventory() (
 			print_error "Credentials inventory source must be owner-only" >&2
 			return 1
 		fi
-		credentials_status="available"
+		credentials_status="$INVENTORY_AVAILABLE"
 		local line=""
 		while IFS= read -r line; do
 			if [[ "$line" =~ ^export[[:space:]]+([A-Z][A-Z0-9_]*)= ]]; then
@@ -1681,6 +1720,7 @@ cmd_help() {
 	print_info "Commands:"
 	echo ""
 	echo "  init                              Initialize gopass store"
+	echo "  create <NAME>                     New single-line secret only (gopass, no plaintext fallback)"
 	echo "  set <NAME>                        Store a secret (interactive hidden input)"
 	echo "  set <NAME> --from-file PATH       Store a private regular file (chmod 600)"
 	echo "  set <NAME> --backend systemd-creds Store host-bound encrypted credentials (systemd 259+)"
@@ -1772,6 +1812,9 @@ main() {
 	case "$command" in
 	init)
 		cmd_init "$@"
+		;;
+	create)
+		cmd_create "$@" || return 1
 		;;
 	set)
 		cmd_set "$@"
