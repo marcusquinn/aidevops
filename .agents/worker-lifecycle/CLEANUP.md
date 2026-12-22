@@ -237,12 +237,11 @@ These verified integration points (paths relative to `scripts/`) are not an exha
 | Other creators | Release/recovery, scratch, workflow-sync and archive restore callers of `worktree_create_registered` | Cover their actual writer lifetime, not merely the short-lived creation subprocess |
 | Removal consumers | `pulse-cleanup-worktree-removal-lifecycle.sh`, `worktree-helper-cmds.sh`, `pulse-temp-worktree-cleanup.sh` | Replace legacy ownership authority only after coverage and generation checks are proven |
 
-Implement enrollment and identity propagation before switching cleanup consumers.
-`open_generation` reserves an existing canonical directory, not a pre-creation lock
-or persistent physical identity. Never use fresh UUIDs per launch, infer generation
-from path equality or automatically reopen closed paths. Interrupted creation and
-intentional path reuse need explicit recovery contracts; see [ABSENCE.md](ABSENCE.md)
-for terminal absence reconciliation and fixed-path reuse recovery (GH#37706).
+Implement enrollment and identity propagation before switching cleanup consumers. `open_generation` reserves an
+existing canonical directory, not a pre-creation lock or persistent physical identity. Never use fresh UUIDs per launch,
+infer generation from path equality or automatically reopen closed paths. Interrupted creation and intentional path
+reuse need explicit recovery contracts; see [ABSENCE.md](ABSENCE.md) for terminal absence reconciliation and fixed-path
+reuse recovery (GH#37706).
 
 ## Preparation and WIP preservation commands
 
@@ -265,13 +264,10 @@ The registry CLI provides three non-destructive operations:
 - `preserve-wip --path PATH --repo OWNER/REPO --base-branch BRANCH --output-root DIR` performs preparation, then commits
   staged, unstaged and untracked non-ignored state on `HEAD` from a private index copy (source only read) and pins it as
   `refs/aidevops/wip/GENERATION_ID` in the common repository (GH#42502): second parent = exact staged index; metadata
-  binds generation, source, repository, branch and snapshot digest. Status `wip-ref-verified`; no archive or
-  restore-proof worktree. `DIR` must still exist, be canonical, owned and outside the source worktree and its
-  administration directory. Missing evidence, a moved ref or failed verification leaves the source intact.
-  When the snapshot records `excluded_untracked_dirs` (an over-limit `:missing-gitignore` tree whose remaining content
-  fits once dependency dirs the default branch ignores are left out, GH#43583), capture runs `add --update` and then
-  `add --all` excluding untracked files below those names; see
-  [untracked payload limit](../reference/storage-lifecycle-worktree-recovery.md#untracked-payload-limit-diagnosis-gh43350).
+  binds generation, source, repository, branch and snapshot digest. Status `wip-ref-verified`; no archive or restore-proof
+  worktree. `DIR` must still exist, be canonical, owned and outside the source and its administration directory. Missing
+  evidence, a moved ref or failed verification leaves the source intact. A snapshot's `excluded_untracked_dirs` (GH#43583,
+  [limit rule](../reference/storage-lifecycle-worktree-recovery.md#untracked-payload-limit-diagnosis-gh43350)) makes capture run `add --update`, then `add --all` without untracked files below those names.
 
 `archive_path.validate_archive_path` is shared by preservation, retirement and both cleanup passes; it checks every component without following symlinks or changing permissions.
 The root and descendant directories must belong to the current user and deny group/other writes. Root/intermediate mode 0755 is allowed; individual archives must deny all group/other access. Ancestors must belong to root/current user and deny external writes, except sticky ancestors such as system temporary directories. Same-UID processes and administrators remain trusted.
