@@ -69,6 +69,7 @@ export { scrubCredentials } from "./quality-hooks-output-scrub.mjs";
 // Re-export for consumers that import from this module
 export { scanForSecrets } from "./quality-logging.mjs";
 export { checkSecretReadGate, isReadTool } from "./quality-hooks-secret-read.mjs";
+export { isBashTool };
 
 const OPERATION_TITLE_MAX_LENGTH = 500;
 
@@ -100,12 +101,12 @@ function isWriteOrEditTool(tool) {
 }
 
 /**
- * Check if a tool name is a Bash operation.
+ * Check if a tool name is a Bash or OpenCode V2 Shell operation.
  * @param {string} tool
  * @returns {boolean}
  */
 function isBashTool(tool) {
-  return tool === "Bash" || tool === "bash";
+  return tool === "Bash" || tool === "bash" || tool === "Shell" || tool === "shell";
 }
 
 /**

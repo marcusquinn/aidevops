@@ -9,7 +9,7 @@ import json
 import os
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +28,7 @@ from command_policy_process_termination import (
     _process_termination_guard_path,
 )
 from command_policy_redirect import evaluate_redirect_links
+from command_policy_secret_read import evaluate_secret_reads
 from trusted_executable import require_trusted_executable
 
 DECISION_RANK = {"allow": 0, "forbid": 1}
@@ -59,6 +60,7 @@ class _EvaluationOptions:
     approval_helper: str = ""
     owned_listener_roots: str = ""
     listener_table_fixture: str = ""
+    allow_secret_io: bool = False
 
 
 def _evaluate_static(
@@ -326,6 +328,10 @@ def evaluate_invocations(
         ),
         # GH#35655: redirect links are never opened in any session.
         evaluate_redirect_links(invocations),
+        # Block shell reads of credential stores and secret files across all runtimes.
+        evaluate_secret_reads(
+            invocations, cwd, allow_secret_io=options.allow_secret_io
+        ),
     ]
     if options.worker:
         decisions.append(evaluate_worker_signing(invocations))
@@ -344,22 +350,7 @@ def evaluate_invocations(
 def _evaluation_options(
     legacy_options: tuple[Any, ...], named_options: dict[str, Any]
 ) -> _EvaluationOptions:
-    names = (
-        "guard_path",
-        "worker",
-        "worker_id",
-        "network_helper",
-        "account_mutation_authorization",
-        "account_mutation_source",
-        "process_termination_guard",
-        "runtime_pid",
-        "runtime_process_identity",
-        "process_table_fixture",
-        "account_mutation_workspace_root",
-        "approval_helper",
-        "owned_listener_roots",
-        "listener_table_fixture",
-    )
+    names = tuple(field.name for field in fields(_EvaluationOptions))
     if len(legacy_options) > len(names):
         maximum_arguments = len(names) + 3
         raise TypeError(

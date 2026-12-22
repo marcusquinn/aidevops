@@ -5,7 +5,7 @@ import { resolvedRiskTargets } from "./permission-broker-read-only-root.mjs";
 
 const BROAD_ROOT_PATTERN = /^(?:~(?:\/(?:\*{1,2})?)?|\/(?:\*{1,2})?)$/;
 const BROAD_ROOT_MESSAGE = "Broad home or filesystem root external_directory access is denied and never grantable; keep workdir inside the worktree and pass explicit AIDEVOPS_TEMP_DIR or worktree paths.";
-const PATTERN_CAPABLE_PERMISSIONS = new Set(["bash", "external_directory"]);
+const PATTERN_CAPABLE_PERMISSIONS = new Set(["bash", "shell", "external_directory"]);
 
 function isBroadRootCandidate(value, home = "") {
   if (typeof value !== "string" || !value) return false;
@@ -56,7 +56,7 @@ export function broadRootExternalRequest(context, raw, forbidden, normalizePatte
 export function rejectBroadRootToolCall(context, input, forbidden) {
   if (!context.isHeadless()) return;
   const call = context.toolCalls.get(input?.callID || input?.callId);
-  const candidate = call?.tool === "bash" ? call?.workdir : (["glob", "grep", "list"].includes(call?.tool) ? call?.target : "");
+  const candidate = (call?.tool === "bash" || call?.tool === "shell") ? call?.workdir : (["glob", "grep", "list"].includes(call?.tool) ? call?.target : "");
   if (candidate && !forbidden.test(candidate) && isBroadRootCandidate(candidate, context.home)) {
     throw new Error(BROAD_ROOT_MESSAGE);
   }

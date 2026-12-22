@@ -19,12 +19,27 @@ SECRET_BASENAME_RE = re.compile(
 )
 SECRET_EXTENSION_RE = re.compile(r"\.(pem|key|p12|pfx|kdbx|age|asc|gpg)$", re.IGNORECASE)
 PUBLIC_KEY_RE = re.compile(r"\.pub$", re.IGNORECASE)
+HOST_RUNTIME_CONFIG_RE = re.compile(
+    r"(^|[/\\])\.config[/\\]opencode[/\\]opencode\.jsonc?$",
+    re.IGNORECASE,
+)
+HOST_CREDENTIAL_FILE_RE = re.compile(
+    r"(^|[/\\])(\.config[/\\]aidevops[/\\]credentials\.sh|\.config[/\\]gh[/\\]hosts\.ya?ml|\.netrc|\.git-credentials)$",
+    re.IGNORECASE,
+)
 SECRET_PATH_RE = re.compile(
     r"(^|[/\\])(\.ssh|\.gnupg|\.aws|\.azure|\.config[/\\]gcloud|\.kube|1password|op-vault|password-store)([/\\]|$)",
     re.IGNORECASE,
 )
-READ_TOOLS = {"Read", "read", "Glob", "glob", "NotebookRead", "notebook_read"}
-READ_PATH_KEYS = ("filePath", "file_path", "path", "pattern")
+READ_TOOLS = {
+    "Read", "read", "Glob", "glob", "Grep", "grep", "List", "list", "LS", "ls",
+    "NotebookRead", "notebook_read",
+}
+GREP_TOOLS = {"Grep", "grep"}
+GLOB_TOOLS = {"Glob", "glob"}
+READ_PATH_KEYS = ("filePath", "file_path", "path", "directory", "pattern")
+GREP_FILTER_KEYS = ("include", "glob")
+PATH_ONLY_KEYS = ("filePath", "file_path", "path", "directory")
 # GH#32526: loose name hints (secret/password/passwd) are routine in framework
 # source and docs. Tracked code/doc files carrying only these hints are
 # readable; strong credential names and every other extension stay blocked.
@@ -96,7 +111,7 @@ def _git_tracked_regular_file(absolute: str) -> bool:
     eligible = single_regular and bool(git) and not SECRET_PATH_RE.search(directory)
     if eligible:
         result = subprocess.run(  # nosec B603 - fixed git argv, no shell
-            [git, "-c", "core.fsmonitor=false", "-C", directory, "ls-files", "--error-unmatch", "--",
+            [git, "--literal-pathspecs", "-c", "core.fsmonitor=false", "-C", directory, "ls-files", "--error-unmatch", "--",
              os.path.basename(absolute)],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
@@ -110,13 +125,47 @@ def _git_tracked_regular_file(absolute: str) -> bool:
 
 
 def extract_path(tool_input: dict) -> str:
-    """Extract a path-like argument from a Claude Code read tool payload."""
+    """Extract the first path-like argument from a Claude Code read tool payload."""
     return str(next((tool_input[key] for key in READ_PATH_KEYS if tool_input.get(key)), ""))
 
 
-def secret_read_block_reason(path: str) -> str:
-    """Return a deny reason for high-risk secret paths, or empty string."""
-    normalized = os.path.normpath(path) if path else ""
+def _resolve_filter_against_root(root: str, value: str) -> str:
+    if not root or value.startswith("~") or os.path.isabs(value):
+        return value
+    return os.path.join(root, value)
+
+
+def extract_rooted_targets(
+    args: dict, base_keys: tuple[str, ...], filter_keys: tuple[str, ...]
+) -> list[str]:
+    """Extract path arguments and resolve relative filter arguments against the first root."""
+    def _strings(keys: tuple[str, ...]) -> list[str]:
+        raw = [args.get(key) for key in keys]
+        flat = [item for val in raw for item in (val if isinstance(val, list) else [val])]
+        return [item for item in flat if isinstance(item, str) and item.strip()]
+
+    base_paths = _strings(base_keys)
+    root = base_paths[0] if base_paths else ""
+    return base_paths + [_resolve_filter_against_root(root, val) for val in _strings(filter_keys)]
+
+
+def extract_paths(tool_name: str, tool_input: dict) -> list[str]:
+    """Extract all path-bearing arguments for a read/search tool payload.
+
+    For grep, inspect path/include/glob keys only — never the search regex `pattern`.
+    Relative filters are resolved against the search root so tracked source basenames
+    are checked at their real repository path without weakening wildcard checks.
+    """
+    if tool_name in GREP_TOOLS:
+        filter_keys: tuple[str, ...] = GREP_FILTER_KEYS
+    elif tool_name in GLOB_TOOLS:
+        filter_keys = ("pattern",)
+    else:
+        filter_keys = ()
+    return extract_rooted_targets(tool_input, PATH_ONLY_KEYS, filter_keys)
+
+
+def _single_path_block_reason(normalized: str) -> str:
     base = os.path.basename(normalized)
     if not normalized or PUBLIC_KEY_RE.search(base):
         return ""
@@ -126,9 +175,31 @@ def secret_read_block_reason(path: str) -> str:
             lambda: SECRET_BASENAME_RE.search(base) and not is_tracked_source_with_loose_secret_name(normalized),
         ),
         ("secret-bearing file extension", lambda: SECRET_EXTENSION_RE.search(base)),
-        ("credential-store path", lambda: SECRET_PATH_RE.search(normalized)),
+        ("host runtime config path", lambda: HOST_RUNTIME_CONFIG_RE.search(normalized)),
+        (
+            "credential-store path",
+            lambda: SECRET_PATH_RE.search(normalized) or HOST_CREDENTIAL_FILE_RE.search(normalized),
+        ),
     )
     return next((reason for reason, matches in rules if matches()), "")
+
+
+def secret_read_block_reason(path: str) -> str:
+    """Return a deny reason for high-risk secret paths, or empty string."""
+    if not isinstance(path, str) or not path:
+        return ""
+    raw_expanded = os.path.expanduser(path)
+    expanded = os.path.normpath(raw_expanded)
+    reason = _single_path_block_reason(expanded)
+    if reason:
+        return reason
+    try:
+        real_target = os.path.normpath(os.path.realpath(raw_expanded))
+        if real_target != os.path.abspath(expanded):
+            return _single_path_block_reason(real_target)
+    except OSError:
+        return ""
+    return ""
 
 
 def deny(path: str, reason: str) -> dict:
@@ -161,10 +232,11 @@ def main() -> None:
         return
 
     tool_input = data.get("tool_input") or {}
-    path = extract_path(tool_input)
-    reason = secret_read_block_reason(path)
-    if reason:
-        print(json.dumps(deny(path, reason)))
+    for path in extract_paths(tool_name, tool_input):
+        reason = secret_read_block_reason(path)
+        if reason:
+            print(json.dumps(deny(path, reason)))
+            return
 
 
 if __name__ == "__main__":

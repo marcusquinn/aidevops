@@ -33,20 +33,27 @@ const FALLBACK_INTENT_BY_OPERATION = new Map([
   ["use", "Using the requested tool"],
 ]);
 
-const TOOL_OPERATION_BY_NAME = new Map([
-  ["read", "read"],
-  ["grep", "search"],
-  ["glob", "search"],
+const LEGACY_TOOL_OPERATIONS = [
   ["osgrep", "search"],
-  ["bash", "execute"],
-  ["apply_patch", "write"],
-  ["edit", "write"],
-  ["write", "write"],
-  ["task", "research"],
-  ["ai_research", "research"],
-  ["webfetch", "fetch"],
-  ["todowrite", "track"],
-  ["skill", "load"],
+];
+
+const TOOL_OPERATION_BY_NAME = new Map([
+  ...LEGACY_TOOL_OPERATIONS,
+  ...Object.entries({
+    read: "read",
+    grep: "search",
+    glob: "search",
+    bash: "execute",
+    shell: "execute",
+    apply_patch: "write",
+    edit: "write",
+    write: "write",
+    task: "research",
+    ai_research: "research",
+    webfetch: "fetch",
+    todowrite: "track",
+    skill: "load",
+  }),
 ]);
 
 function operationClass(toolName) {

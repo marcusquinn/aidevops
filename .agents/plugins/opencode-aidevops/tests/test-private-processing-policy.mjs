@@ -205,8 +205,8 @@ test("real plugin factory: Read, Grep and Bash deny before synthetic content rea
     const hooks = await AidevopsPlugin({ directory: root, client: {} });
     process.env.AIDEVOPS_RUNTIME_POLICY = bound === 'yes' ? '' : 'local-only';
     const results = [];
-    for (const tool of ['read', 'grep', 'bash']) {
-      const args = tool === 'bash' ? { command: 'cat ' + secret, workdir: plain }
+    for (const tool of ['read', 'grep', 'bash', 'shell']) {
+      const args = (tool === 'bash' || tool === 'shell') ? { command: 'cat ' + secret, workdir: plain }
         : tool === 'read' ? { filePath: secret } : { path: secret, pattern: 'synthetic' };
       try {
         await hooks['tool.execute.before']({ tool, sessionID: 'ses_synthetic', callID: tool }, { args });
@@ -227,8 +227,9 @@ test("real plugin factory: Read, Grep and Bash deny before synthetic content rea
     } else {
       // The existing Grep file-path gate remains independent of transfer policy.
       assert.equal(results[0].content, SENTINEL);
-      // Bash cat may still be refused by the existing dedicated-file-tool gate.
+      // Bash/Shell cat may still be refused by the existing dedicated-file-tool gate.
       assert.doesNotMatch(results[2].denial || "", /VAULT_POLICY_DENIED/);
+      assert.doesNotMatch(results[3].denial || "", /VAULT_POLICY_DENIED/);
     }
   }
   const log = readFileSync(join(f.home, ".aidevops/.agent-workspace/private-processing-blockers.jsonl"), "utf8");

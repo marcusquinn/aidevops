@@ -84,35 +84,42 @@ Skip it:
   ]),
 });
 
-export async function adaptToolDefinition(input, output) {
-  if (typeof output.description === "string") {
-    const trims = Object.hasOwn(BUILTIN_DESCRIPTION_TRIMS, input.toolID)
-      ? BUILTIN_DESCRIPTION_TRIMS[input.toolID] : [];
-    for (const { original, replacement } of trims) {
-      output.description = output.description.replaceAll(original, replacement);
-    }
+function appendNoteOnce(output, note) {
+  if (typeof output.description === "string" && !output.description.includes(note)) {
+    output.description = `${output.description.trimEnd()}\n\n${note}`;
   }
-  if (input.toolID === "grep" && typeof output.description === "string"
-    && !output.description.includes(GREP_PATH_DESCRIPTION_NOTE)) {
+}
+
+function applyDescriptionTrims(toolID, output) {
+  if (typeof output.description !== "string" || !Object.hasOwn(BUILTIN_DESCRIPTION_TRIMS, toolID)) return;
+  for (const { original, replacement } of BUILTIN_DESCRIPTION_TRIMS[toolID]) {
+    output.description = output.description.replaceAll(original, replacement);
+  }
+}
+
+function adaptToolDescription(input, output) {
+  applyDescriptionTrims(input.toolID, output);
+  if (input.toolID === "grep") {
     // GH#33061: pairs with the grep-path-guard rejection so callers learn the
     // contract before a file path is refused.
-    output.description = `${output.description.trimEnd()}\n\n${GREP_PATH_DESCRIPTION_NOTE}`;
+    appendNoteOnce(output, GREP_PATH_DESCRIPTION_NOTE);
     return;
   }
-  if (input.toolID === "shell" && input.boundedOperation === true
-    && typeof output.description === "string"
-    && !output.description.includes(BOUNDED_OPERATION_SHELL_NOTE)) {
-    output.description = `${output.description.trimEnd()}\n\n${BOUNDED_OPERATION_SHELL_NOTE}`;
+  if (input.toolID === "shell") {
+    if (input.boundedOperation === true) appendNoteOnce(output, BOUNDED_OPERATION_SHELL_NOTE);
+    appendNoteOnce(output, BASH_COMMAND_POLICY_NOTE);
     return;
   }
   if (input.toolID === "bash" && typeof output.description === "string") {
     // Exact matching leaves future upstream revisions and other plugins' text
     // untouched rather than broadly deleting an unknown safety paragraph.
     output.description = output.description.replace(LEGACY_PARENT_GUIDANCE, BOUNDED_PARENT_GUIDANCE);
-    if (!output.description.includes(BASH_COMMAND_POLICY_NOTE)) {
-      output.description = `${output.description.trimEnd()}\n\n${BASH_COMMAND_POLICY_NOTE}`;
-    }
+    appendNoteOnce(output, BASH_COMMAND_POLICY_NOTE);
   }
+}
+
+export async function adaptToolDefinition(input, output) {
+  adaptToolDescription(input, output);
   if (input.toolID !== "apply_patch") return;
 
   const parameters = output.parameters;

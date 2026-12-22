@@ -197,6 +197,7 @@ def _check_action(
         args.approval_helper,
         args.owned_listener_roots,
         args.listener_table_fixture,
+        args.allow_secret_io,
     )
     print(json.dumps(result, sort_keys=True))
     return 0 if result["decision"] == "allow" else FORBID_EXIT
