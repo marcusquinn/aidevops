@@ -374,6 +374,17 @@ _invoke_opencode_disable_fff() {
 	return 0
 }
 
+# GH#43493: one-shot headless OpenCode V2 runs use an immutable bundle and exit
+# after one task; disabling file watchers avoids ~350 bundle watcher
+# registrations per run and macOS fseventsd pressure (mirrors Buzz ACP GH#43457).
+# Interactive shared-service TUIs are unaffected; any caller value wins.
+_invoke_opencode_disable_filewatcher() {
+	_headless_opencode_profile_is_v2 || return 0
+	[[ -z "${OPENCODE_DISABLE_FILEWATCHER+x}" ]] || return 0
+	export OPENCODE_DISABLE_FILEWATCHER=1
+	return 0
+}
+
 # Linux pins execute the package binary directly, bypassing the opencode2 shim.
 # Mirror its config and pool selection here, never the interactive data root.
 # GH#42902: like the shim (tool-install.sh GH_CONFIG_DIR pin), keep native gh
@@ -492,6 +503,7 @@ _invoke_opencode_prepare_child_command() {
 	_invoke_opencode_export_v2_child_isolation
 	_invoke_opencode_disable_snapshots
 	_invoke_opencode_disable_fff
+	_invoke_opencode_disable_filewatcher
 	_oc_cmd=("${cmd[@]}")
 	_invoke_opencode_translate_v2_pure_flag
 	_invoke_opencode_ensure_v2_standalone

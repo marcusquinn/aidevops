@@ -482,16 +482,11 @@ Reopen the TUI — `/sessions` now shows the full history.
 
 ## What aidevops cannot fix from outside opencode
 
-These require opencode source changes (tracked upstream):
+These require upstream opencode changes: raising `busy_timeout` (5000 ms → 30000 ms) and enabling `mmap_size` at open, retrying `SQLITE_BUSY` with backoff, switching read paths from `BEGIN IMMEDIATE` to `BEGIN DEFERRED`, and session-tree DB sharding (PR #21579). Periodic VACUUM + checkpoint is the main mitigation from outside opencode.
 
-- Raising `busy_timeout` 5000 ms → 30000 ms (per-connection, set at open)
-- Enabling `mmap_size` (per-connection — reduces read contention)
-- Retry-with-exponential-backoff on `SQLITE_BUSY` in the write path
-- Switching long `BEGIN IMMEDIATE` to `BEGIN DEFERRED` for read paths
-- Session-tree DB sharding (PR #21579)
+## One-shot V2 runs and file watchers
 
-Periodic VACUUM + checkpoint is the only mitigation applicable from
-outside opencode's process.
+Headless V2 workers, canaries, and Buzz ACP set `OPENCODE_DISABLE_FILEWATCHER=1` automatically (respecting any caller override) to avoid ~350 synchronous bundle file-watcher registrations per one-shot run and macOS `fseventsd` pressure (GH#43457, GH#43493). Scripts invoking `opencode2 --standalone run` directly should export `OPENCODE_DISABLE_FILEWATCHER=1`; the shared interactive V2 service keeps live watchers enabled.
 
 ## Isolated OpenCode V2 runtime upgrade deferral
 
