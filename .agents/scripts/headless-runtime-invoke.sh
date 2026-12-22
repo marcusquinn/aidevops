@@ -314,9 +314,9 @@ _invoke_opencode_export_isolation() {
 	if [[ "$runtime_role" != "${HEADLESS_ROLE_MODEL_REPLAY:-model-replay}" &&
 		-f "${isolated_data_dir}/opencode/auth.json" ]]; then
 		_maybe_rotate_isolated_auth "${isolated_data_dir}/opencode/auth.json" "${_invoke_provider:-anthropic}"
-		if [[ "${_invoke_provider:-}" == openai && "$public_triage" -ne 1 ]] && _headless_opencode_profile_is_v2; then
-			_prepare_worker_openai_import "$isolated_data_dir" || {
-				_invoke_opencode_fail_guard "worker_db_auth_import_failed" "Could not prepare isolated OpenAI authentication"
+		if [[ -n "${_invoke_provider:-}" && "${_invoke_provider:-}" != "anthropic" && "$public_triage" -ne 1 ]] && _headless_opencode_profile_is_v2; then
+			_prepare_worker_v2_auth_import "$isolated_data_dir" "${_invoke_provider}" || {
+				_invoke_opencode_fail_guard "worker_db_auth_import_failed" "Could not prepare isolated ${_invoke_provider} authentication"
 				return 1
 			}
 		fi
@@ -504,6 +504,9 @@ _invoke_opencode_prepare_child_command() {
 	_invoke_opencode_disable_snapshots
 	_invoke_opencode_disable_fff
 	_invoke_opencode_disable_filewatcher
+	if declare -F _configure_opencode_models_path >/dev/null 2>&1; then
+		_configure_opencode_models_path
+	fi
 	_oc_cmd=("${cmd[@]}")
 	_invoke_opencode_translate_v2_pure_flag
 	_invoke_opencode_ensure_v2_standalone

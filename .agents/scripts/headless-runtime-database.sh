@@ -418,6 +418,9 @@ _initialize_worker_db_from_shared_schema_once() {
 		_worker_db_init_attempt_failed "sync_migration_ledgers" "$err_file"
 		return 1
 	fi
+	# GH#43488: carry non-secret models.dev catalog rows from shared V2 kv so
+	# isolated workers/templates resolve current models even if live fetch fails.
+	_sync_worker_db_models_catalog_kv "$worker_db" "$shared_db" || true
 	[[ "$err_file" == "$_HEADLESS_DB_NO_ERR_FILE" ]] || rm -f "$err_file" 2>/dev/null || true
 	return 0
 }
@@ -480,16 +483,89 @@ _worker_db_schema_template_usable() {
 	return 1
 }
 
+# Copy non-secret models-dev:* catalog rows from the shared V2 kv table into a
+# worker or canary DB (GH#43488). Best-effort: returns 0 when absent or non-V2.
+_sync_worker_db_models_catalog_kv() {
+	local worker_db="$1"
+	local shared_db="$2"
+	local cols="" shared_db_sql=""
+
+	_headless_db_profile_is_v2 || return 0
+	[[ -s "$worker_db" && ! -L "$worker_db" && -s "$shared_db" && ! -L "$shared_db" ]] || return 0
+	_opencode_db_has_table "$shared_db" kv || return 0
+	_opencode_db_has_table "$worker_db" kv || return 0
+	cols=$(_opencode_db_named_column_list "$shared_db" "$worker_db" kv) || return 0
+	shared_db_sql=$(sql_escape "$shared_db")
+	# #aidevops:trust-boundary — copy strictly non-secret models-dev:* catalog
+	# metadata from shared.kv; never copy unrelated kv entries. Deferred BEGIN
+	# writes only main.kv so shared_db is never write-locked.
+	if ! sqlite3_with_timeout "$worker_db" <<-SQL >/dev/null 2>&1; then
+		.bail on
+		ATTACH DATABASE '${shared_db_sql}' AS shared;
+		BEGIN;
+		INSERT OR REPLACE INTO main.kv (${cols})
+			SELECT ${cols} FROM shared.kv WHERE key GLOB 'models-dev:*';
+		COMMIT;
+		DETACH DATABASE shared;
+	SQL
+		return 1
+	fi
+	return 0
+}
+
+# Validate an optional caller-supplied OPENCODE_MODELS_PATH or
+# AIDEVOPS_OPENCODE_MODELS_PATH catalogue file (GH#43488).
+# #aidevops:trust-boundary: require a non-symlink regular file containing a
+# non-empty JSON object; reject symlinks, directories, or corrupt JSON.
+_configure_opencode_models_path() {
+	local candidate="${OPENCODE_MODELS_PATH:-${AIDEVOPS_OPENCODE_MODELS_PATH:-}}"
+	local warn_prefix="[lifecycle] opencode_models_path_ignored"
+	local resolved_dir="" resolved_path=""
+
+	[[ -n "$candidate" ]] || return 0
+	if [[ -L "$candidate" || ! -f "$candidate" || ! -r "$candidate" ]]; then
+		print_warning "${warn_prefix} reason=invalid_file pid=$$"
+		unset OPENCODE_MODELS_PATH
+		return 0
+	fi
+	if ! resolved_dir=$(cd "$(dirname "$candidate")" 2>/dev/null && pwd -P); then
+		print_warning "${warn_prefix} reason=unresolvable_dir pid=$$"
+		unset OPENCODE_MODELS_PATH
+		return 0
+	fi
+	resolved_path="${resolved_dir}/$(basename "$candidate")"
+	if [[ -L "$resolved_path" || ! -f "$resolved_path" ]]; then
+		print_warning "${warn_prefix} reason=symlink_ancestor pid=$$"
+		unset OPENCODE_MODELS_PATH
+		return 0
+	fi
+	if ! jq -e 'objects | length > 0' "$resolved_path" >/dev/null 2>&1; then
+		print_warning "${warn_prefix} reason=invalid_json pid=$$"
+		unset OPENCODE_MODELS_PATH
+		return 0
+	fi
+	export OPENCODE_MODELS_PATH="$resolved_path"
+	return 0
+}
+
 # Replace the worker DB with a copy of the template. Args: $1 = worker DB path.
 _seed_worker_db_from_schema_template() {
 	local worker_db="$1"
-	local template=""
+	local template="" shared_db="" kv_timeout=""
 	template=$(_worker_db_schema_template_path)
 	[[ -f "$template" ]] || return 1
 	rm -f "$worker_db" "${worker_db}-wal" "${worker_db}-shm" 2>/dev/null || return 1
 	if ! cp "$template" "$worker_db" 2>/dev/null || ! _worker_db_schema_template_usable "$worker_db"; then
 		rm -f "$worker_db" "${worker_db}-wal" "${worker_db}-shm" 2>/dev/null || true
 		return 1
+	fi
+	if _headless_db_profile_is_v2; then
+		shared_db=$(_headless_shared_opencode_db)
+		kv_timeout="${AIDEVOPS_MODELS_KV_SYNC_TIMEOUT_MS:-1000}"
+		if [[ "${AIDEVOPS_SQLITE_TIMEOUT_MS:-}" =~ ^[0-9]+$ && "$AIDEVOPS_SQLITE_TIMEOUT_MS" -lt "$kv_timeout" ]]; then
+			kv_timeout="$AIDEVOPS_SQLITE_TIMEOUT_MS"
+		fi
+		AIDEVOPS_SQLITE_TIMEOUT_MS="$kv_timeout" _sync_worker_db_models_catalog_kv "$worker_db" "$shared_db" || true
 	fi
 	return 0
 }
@@ -548,28 +624,43 @@ _initialize_worker_db_from_shared_schema() {
 }
 
 #######################################
-# GH#42711: the schema template includes the one-time V2 auth import marker
-# but no credentials. Let OpenCode import the scoped, post-rotation auth.json
-# itself so ChatGPT uses Codex rather than the Platform API. Never copy seats
-# from the interactive DB or change the shared/template migration ledger.
+# GH#42711 / GH#43488: the schema template includes the one-time V2 auth import
+# marker but no credentials. Let OpenCode import the single scoped,
+# post-rotation auth.json entry for OpenAI (oauth/api) or any non-Anthropic
+# API-key provider (such as opencode-go). Anthropic stays plugin-managed.
+# Never copy seats from the interactive DB or mutate the shared/template ledger.
 #######################################
-_prepare_worker_openai_import() {
+_prepare_worker_v2_auth_import() {
 	local isolated_dir="$1"
+	local provider="${2:-}"
 	local worker_db="${isolated_dir}/opencode/opencode.db"
-	local auth="${isolated_dir}/opencode/auth.json" changed=""
+	local auth="${isolated_dir}/opencode/auth.json"
+	local changed=""
 
 	# #aidevops:trust-boundary — only re-enable the native import for the
-	# single selected provider, never an unscoped fallback copy.
+	# single selected non-Anthropic provider, never an unscoped fallback copy.
+	[[ -n "$provider" && "$provider" != "anthropic" ]] || return 0
 	[[ -s "$worker_db" && ! -L "$worker_db" && -f "$auth" && ! -L "$auth" ]] || return 0
-	jq -e 'keys == ["openai"] and .openai.type == "oauth"' "$auth" >/dev/null 2>&1 || return 0
+	jq -e --arg p "$provider" \
+		'objects | (keys == [$p]) and ((.[$p] | objects) != null) and (.[$p].type as $t | if $p == "openai" then ($t == "oauth" or $t == "api") else ($t == "api") end)' \
+		"$auth" >/dev/null 2>&1 || return 0
 	_opencode_db_has_table "$worker_db" migration || return 0
 	changed=$(sqlite3_with_timeout "$worker_db" "
 DELETE FROM migration WHERE id = '20260805200742_import_legacy_credentials';
 SELECT changes();" 2>/dev/null) || return 1
 	if [[ "$changed" == "1" ]]; then
-		print_info "[lifecycle] db_auth_import_pending provider=openai pid=$$"
+		print_info "[lifecycle] db_auth_import_pending provider=${provider} pid=$$"
 	fi
 	return 0
+}
+
+# Backwards-compatible wrapper for callers invoking the OpenAI-only name.
+_prepare_worker_openai_import() {
+	local isolated_dir="$1"
+	if _prepare_worker_v2_auth_import "$isolated_dir" "openai"; then
+		return 0
+	fi
+	return 1
 }
 
 # Clear OpenCode V2 in-flight execution claims on a finished/killed worker DB
