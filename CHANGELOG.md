@@ -10,6 +10,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.467] - 2026-12-22
+
+### Added
+
+- add opt-in V2 external-directory deny list (#43533)
+
+### Fixed
+
+- systemic Cloudron pulse dispatch, remote Dockerfile audit, 6.0.1 transition, and unsigned age (#43537)
+- bundle missing worktree_archive\_\* modules in registry zipapp ARCHIVE_SOURCES (#43535)
+- exclude ops audit-trail footers from t2007 spend (GH#43526) (#43527)
+- migrate legacy dependency investigation holds safely (#43522)
+- remove unused orjson pin and unblock no-patch alert dispatch (#43520)
+
 ## [3.39.466] - 2026-12-22
 
 ### Changed
