@@ -431,6 +431,13 @@ export function createTtsrHooks(deps) {
   const shouldInjectGreeting = deps.shouldInjectGreeting || (async () => !isHeadless());
   const ttsrRulesPath = join(agentsDir, "configs", "ttsr-rules.json");
   const state = createTtsrState(ttsrRulesPath, readIfExists);
+  // Keep only the bounded V2 version-only pins across same-process plugin
+  // reloads. Never share mutable rules, custom greetings or the entire system.
+  if (deps.versionOnly && deps.runtimeName === "OpenCode") {
+    const pins = Symbol.for("aidevops.opencode.versionPins.v1");
+    if (!(globalThis[pins] instanceof Map)) globalThis[pins] = new Map();
+    state.pinnedGreetings = globalThis[pins];
+  }
   const greetingOptions = {
     readGreetingCache: deps.readGreetingCache,
     now: deps.now,

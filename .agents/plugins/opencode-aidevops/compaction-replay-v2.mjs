@@ -18,6 +18,7 @@
 // whole user messages for those (compaction.ts retainUsers()).
 // ---------------------------------------------------------------------------
 
+import { createHmac, randomBytes } from "node:crypto";
 import { buildReplayParts, PIN_METADATA_KEY, planReplay } from "./compaction-replay-budget.mjs";
 import { resolveReplayLimits } from "./compaction-pinned-input.mjs";
 import { replayWindowTokens } from "./compaction-replay-sizing.mjs";
@@ -70,8 +71,7 @@ export function findCheckpointIndex(messages) {
  * request. Text-only turns already quoted verbatim in the checkpoint's
  * recent tail are skipped.
  */
-function hiddenEntries(store, messages, checkpointText) {
-  const visible = new Set(messages.map((message) => message?.id).filter(Boolean));
+function hiddenEntries(store, visible, checkpointText) {
   const candidates = store.prompts.filter((entry) => !visible.has(entry.id));
   const quoted = quotedIDs(candidates, checkpointText);
   return candidates.filter((entry) => !quoted.has(entry.id)).map((entry) => ({
@@ -87,6 +87,12 @@ function sessionStore(state, sessionID) {
   const cached = state.stores.get(sessionID);
   if (cached) return cached;
   const store = readStore(state.storeDir, sessionID);
+  // Private to the existing 0600 store. Upgrade old stores once, before
+  // returning them to any caller. Never include the key in LLM parts or logs.
+  if (typeof store.boundaryKey !== "string" || !/^[a-f0-9]{64}$/.test(store.boundaryKey)) {
+    store.boundaryKey = randomBytes(32).toString("hex");
+    if (store.prompts.length) persist(state, store);
+  }
   boundedSet(state.stores, sessionID, store);
   return store;
 }
@@ -143,20 +149,31 @@ function replayParts(state, store, request, limits) {
   const checkpoint = messages[index];
   const anchorID = checkpoint.id || "checkpoint";
   const windowTokens = replayWindowTokens(request.model?.limit);
-  const key = `${anchorID}:${state.revision}:${storeStamp(store)}:${windowTokens}`;
+  const visible = new Set(messages.filter((m) => m?.role === "user" && m.id).map((m) => m.id));
+  const checkpointText = messageText(checkpoint);
+  const key = JSON.stringify([anchorID, state.revision, storeStamp(store), windowTokens, [...visible], limits]);
   const cached = state.cache.get(sessionID);
-  if (cached?.key === key) return cached.parts;
-  const entries = hiddenEntries(store, messages, messageText(checkpoint));
+  if (cached?.key === key && cached.checkpointText === checkpointText) return cached.parts;
+  const entries = hiddenEntries(store, visible, checkpointText);
   // GH#39958: media in tokens, PDFs as labels, whole replay within a window share.
   const { selection, maxMediaTokens } = planReplay(entries, limits, windowTokens);
   const context = { sessionID, anchorID, overflow: false, maxMedia: limits.maxMedia, maxMediaTokens, replayPdfs: limits.replayPdfs };
   const built = selection.selected.length > 0
-    ? buildReplayParts(selection, context)
+    ? buildReplayParts(selection, context, replayBoundary(store, context, selection))
     : { parts: [], messages: 0, media: 0, mediaTokens: 0 };
   const parts = built.parts.map((part) => toV2Part(part, state.media));
-  boundedSet(state.cache, sessionID, { key, parts });
+  boundedSet(state.cache, sessionID, { key, checkpointText, parts });
   log(state, "INFO", `prepared ${built.messages} user turn(s), ${built.media} attachment(s), ${selection.excerpted} excerpted, ${selection.omitted} elided, ~${built.mediaTokens} media tokens`);
   return parts;
+}
+
+// A visible follow-up changes the store, not the hidden replay. Keep the
+// delimiter stable across rebuilds/reloads, but unpredictable to new input
+// even when it quotes an earlier delimiter. Do not hash the visible tail.
+function replayBoundary(store, context, selection) {
+  return createHmac("sha256", Buffer.from(store.boundaryKey, "hex"))
+    .update(JSON.stringify([context, selection.selected, selection.omitted]))
+    .digest("hex").slice(0, 32);
 }
 
 const alreadyInjected = (message) => contentParts(message).some((part) => part?.metadata?.[PIN_METADATA_KEY]);
