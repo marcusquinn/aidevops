@@ -43,7 +43,7 @@ module.exports = (ctx, { local, open, app, layout, text, identity, changed }) =>
         w: "full", h: 28, px: 8, gap: 8, align: "center", justify: "start",
         radius: 6, hover: "surface-hover", menuTrigger: true,
         onPress: view.Handler(() => task.spawn(navigate)),
-      }, [ui.icon("puzzle", { size: 16 }), ui.text("AIDevOps", { size: 13, color: "text-muted" })]),
+      }, [ui.icon("aidevops", { size: 16 }), ui.text("AIDevOps", { size: 13, color: "text-muted" })]),
     ]);
   } });
 };

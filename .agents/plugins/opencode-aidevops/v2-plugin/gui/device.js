@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 Marcus Quinn
-// Local inventory pages share filtering and paging, never stored secret values.
+// Local inventory pages share filtering and virtual rows, never stored secret values.
 const ui = require("@opencode/ui");
 const secretRows = require("./secret-names.js");
 
@@ -27,7 +27,7 @@ class Device {
   }
 
   reset(message = "") {
-    this.offset = 0;
+    this.revision = (this.revision || 0) + 1;
     this.pending = "";
     this.message = message;
     this.host.changed.Fire();
@@ -92,20 +92,15 @@ class Device {
       row(controls)]);
   }
 
-  page(view, items) {
-    const { button, row, changed } = this.host;
-    const move = delta => {
-      this.pending = "";
-      this.offset += delta;
-      changed.Fire();
-    };
-    const controls = [];
-    if (this.offset > 0) controls.push(button(view, "Previous", () => move(-8)));
-    if (this.offset + 8 < items.length) controls.push(button(view, "Next", () => move(8)));
-    const rows = items.slice(this.offset, this.offset + 8).map(item =>
-      this.tab === "Projects" ? this.project(view, item) : secretRows.row(this, view, item));
-    if (controls.length) rows.push(row(controls));
-    return rows;
+  list(view, items) {
+    const projects = this.tab === "Projects";
+    return ui.virtualList({
+      key: "inventory-rows", count: items.length, scrollY: false, gap: 10,
+      estimatedRowHeight: projects ? 66 : 28,
+      version: [this.revision, this.busy, this.pending].join(":"),
+      rowKey: index => projects ? items[index].directory : items[index].name,
+      renderRow: index => projects ? this.project(view, items[index]) : secretRows.row(this, view, items[index]),
+    });
   }
 
   render(view, tab) {
@@ -132,15 +127,17 @@ class Device {
       const items = this.items.filter(item => item.name.toLowerCase().includes(query));
       rows.push(ui.field({ key: "inventory-filter", editor: this.search, label: "Filter " + tab, placeholder: "Filter names only", clearable: true }));
       if (!items.length && !this.busy && query) rows.push(text("No matching names."));
-      rows.push(...this.page(view, items));
+      if (items.length) rows.push(this.list(view, items));
     }
-    return ui.col({ pad: 12, gap: 10, scrollY: true }, rows);
+    // Settings supplies the viewport. A nested unbounded scroller mounts every row.
+    return ui.col({ pad: 12, gap: 10 }, rows);
   }
 }
 
 module.exports = (ctx, host) => {
   const panel = new Device(ctx, host);
   const secrets = new Device(ctx, host);
-  ctx.AddSettingsPage({ id: "device", title: "AI DevOps · This device", render: view => panel.render(view, "Projects") });
-  ctx.AddSettingsPage({ id: "local-secrets", title: "AI DevOps · Secrets", render: view => secrets.render(view, "Secrets") });
+  ctx.AddSettingsPage({ id: "device", title: "AI DevOps · This device", icon: "aidevops", render: view => panel.render(view, "Projects") });
+  ctx.AddSettingsPage({ id: "local-secrets", title: "AI DevOps · Secrets", icon: "aidevops", render: view => secrets.render(view, "Secrets") });
+  require("./session-secret.js")(ctx, secrets, secretRows.change);
 };

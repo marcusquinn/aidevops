@@ -26,9 +26,10 @@ function copyUpdate(panel, item) {
   panel.reset("Command copied. Check aidevops secret status before running it in a private terminal: set can fall back to plaintext.");
 }
 
-async function create(panel, active) {
+async function create(panel, active, initial) {
   const name = await panel.dialog.PromptAsync({
-    title: "New secret", body: "Enter the name only. You’ll enter its value next.",
+    title: initial === undefined ? "New secret" : "Save Secret", initial,
+    body: "Review or edit the name only. You’ll enter its value next.",
     placeholder: "SERVICE_API_KEY", confirmLabel: "Next",
   });
   if (name == null || !active()) return "";
@@ -40,7 +41,8 @@ async function create(panel, active) {
 
 async function storeNew(panel, active, name) {
   const value = await panel.dialog.PromptAsync({
-    title: "Create " + name, body: "Enter a single-line value for gopass on this device.",
+    title: "Save Secret",
+    body: "Enter a single-line value for " + panel.host.wrapName(name) + ". It will be saved in gopass on this device.",
     secret: true, confirmLabel: "Create secret",
   });
   if (value == null || !active()) return "";
@@ -51,47 +53,52 @@ async function storeNew(panel, active, name) {
     program: "aidevops", args: ["secret", "create", name], stdin: value, timeout: 60,
   });
   if (!result.ok) throw new Error("Creation not verified");
-  return "Created " + name + ".";
+  return "Created " + panel.host.wrapName(name) + ".";
 }
 
 async function remove(panel, active, item) {
   if (!panel.items.includes(item) || !valid(item.name) || item.status !== "configured") return "";
   const confirmed = await panel.dialog.ConfirmAsync({
-    title: "Delete " + item.name + "?",
-    body: "Removes this name from local secret stores, the active credentials file and its registry record. Services using it may stop working. This does not revoke the provider key.",
+    title: "Delete secret?",
+    body: "Remove " + panel.host.wrapName(item.name) + " from local stores, the active credentials file and the registry? Services using it may stop working. This does not revoke the provider key.",
     confirmLabel: "Delete secret", cancelLabel: "Cancel", destructive: true,
   });
   if (!confirmed || !active() || !panel.items.includes(item)) return "";
   panel.message = "Deleting…";
   panel.host.changed.Fire();
   await panel.run(["secret", "rm", item.name, "--yes"]);
-  return "Deleted " + item.name + ".";
+  return "Deleted " + panel.host.wrapName(item.name) + ".";
 }
 
-function change(panel, item) {
+function change(panel, item, session) {
   if (panel.busy || !panel.host.local()) return;
   const generation = ++panel.generation;
-  const active = () => generation === panel.generation && panel.host.local();
+  const active = () => generation === panel.generation && panel.host.local() && (!session || session.current());
+  const report = message => {
+    panel.reset(message);
+    if (session) session.notify(message);
+  };
   panel.busy = true;
   panel.message = "";
   panel.host.changed.Fire();
   task.spawn(async () => {
     try {
-      const message = item ? await remove(panel, active, item) : await create(panel, active);
+      if (!active()) return;
+      const message = item ? await remove(panel, active, item) : await create(panel, active, session?.name);
       if (!active() || !message) return;
       if (panel.tab === "Secrets") {
         const items = inventory(await panel.run(["secret", "inventory"]));
         if (!active()) return;
         panel.items = items;
       }
-      panel.reset(message);
+      report(message);
     } catch {
       if (active()) {
         panel.items = [];
-        panel.reset("Could not verify the change. Check the local store and refresh before retrying.");
+        report("Could not verify the change. Check the local store and refresh before retrying.");
       }
     } finally {
-      if (active()) {
+      if (generation === panel.generation) {
         panel.busy = false;
         panel.host.changed.Fire();
       }
@@ -108,7 +115,7 @@ function createButton(panel, view) {
 
 function row(panel, view, item) {
   const ui = require("@opencode/ui");
-  const { text, button, row: actions } = panel.host;
+  const { button, row: actions } = panel.host;
   const controls = [button(view, "Copy update command", () => copyUpdate(panel, item))];
   if (item.status === "configured" && item.name !== "AIDEVOPS_ACTIVE_TENANT") {
     controls.push(ui.button({
@@ -118,7 +125,10 @@ function row(panel, view, item) {
   }
   const name = panel.host.wrapName(item.name);
   const label = item.status === "configured" ? name : name + " · Check locally";
-  return ui.col({ key: "entry-" + item.name, gap: 4 }, [text(label), actions(controls)]);
+  return ui.row({ key: "entry-" + item.name, gap: 8, align: "center", wrap: true }, [
+    ui.text(label, { w: 170, grow: 1, wrap: true, size: 13 }),
+    actions(controls),
+  ]);
 }
 
-module.exports = { inventory, createButton, row };
+module.exports = { inventory, createButton, row, change };
