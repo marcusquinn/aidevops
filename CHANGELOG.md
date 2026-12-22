@@ -10,6 +10,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.465] - 2026-12-22
+
+### Added
+
+- offer allowlisted display preference migration for isolated V2 in Tabby (#43509)
+- Lazy Desktop inventories, prompt logo and session Save Secret (#43513)
+- Add Desktop Secrets management and wrap long project names (#43506)
+
+### Fixed
+
+- support OpenCode 2.6.6 doorbell/session_asset and mixed V1+V2 databases (#43507)
+- import V2 API-key credentials and seed models.dev catalog for workers and canary (#43514)
+- recognize verified managed OpenCode V2 and V1 fallback pair (#43508)
+- disable OpenCode V2 file watchers for headless runs and canary probes (#43512)
+- preserve instruction_blob and sibling content-addressed blobs during worker DB merge and resume seed (#43510)
+- ignore exited headless presence in V2 completion receipts and log skip reasons (#43504)
+- ignore excluded interactive default model in headless v2-readiness (#43505)
+- cold-start session/new timeout and missing working receipt (#43466)
+- Fix inert AIDevOps sidebar menu and Preferences routing (#43501)
+- Compact Desktop navigation and offer OpenMono in the workflow preset (#43499)
+- reconcile signal-less merged partial PRs on partial-delivery/v1 issues (#43498)
+
 ## [3.39.464] - 2026-12-21
 
 ### Fixed
