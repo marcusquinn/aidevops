@@ -355,10 +355,13 @@ _dam_create_issue_for_group() {
     return 0
   fi
 
+  # Do not attach a needs-* hold label (such as needs-investigation) to
+  # auto-dispatched no-patch alerts: Pulse excludes every needs-* label except
+  # needs-secret:* via aidevops_has_non_dispatchable_label, hiding these
+  # worker-actionable issues from candidate enumeration and idle wake-up.
+  # The issue title ("Investigate dependency alert: ...") and body already
+  # distinguish unpatched alerts from patched remediations (GH#43516).
   labels=("auto-dispatch" "origin:worker" "status:available" "tier:standard" "type:bug" "security")
-  if [[ "$patched_version" == "none" || -z "$patched_version" ]]; then
-    labels=("auto-dispatch" "origin:worker" "status:available" "tier:standard" "type:bug" "security" "needs-investigation")
-  fi
 
   if [[ "$dry_run" == "1" ]]; then
     printf 'DRY_RUN repo=%s title=%s labels=%s\n' "$repo_slug" "$title" "${labels[*]}"

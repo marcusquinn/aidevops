@@ -59,7 +59,6 @@ multiprocess==0.70.18
 numpy==2.0.2
 openai==2.20.0
 optuna==4.6.0
-orjson==3.11.9
 packaging==26.2
 pandas==2.3.3
 propcache==0.5.2
