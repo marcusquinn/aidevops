@@ -1196,7 +1196,7 @@ unset _GH_PR_IDENTITY_ORIGIN
 # --- --body case -------------------------------------------------------------
 if [[ "${_modified_args[0]:-}:${_modified_args[1]:-}" != "pr:merge" &&
 	$_body_idx -ge 0 && -n "$_body_val" ]]; then
-	if ! grep -Fqx '<!-- aidevops:sig -->' <<<"$_body_val"; then
+	if ! _shim_has_rendered_sig_footer <<<"$_body_val"; then
 		_sig_footer=$(_shim_sig_helper_footer --body "$_body_val" 2>/dev/null || echo "")
 		if [[ -n "$_sig_footer" ]]; then
 			_new_body="${_body_val}${_sig_footer}"
@@ -1219,7 +1219,7 @@ fi
 # would make retry recovery ambiguous if the first write succeeded and closure
 # failed. This mirrors --body signing while preserving every close-only flag.
 if [[ $_comment_idx -ge 0 && -n "$_comment_val" ]]; then
-	if ! grep -Fqx '<!-- aidevops:sig -->' <<<"$_comment_val"; then
+	if ! _shim_has_rendered_sig_footer <<<"$_comment_val"; then
 		_sig_footer=$(_shim_sig_helper_footer --body "$_comment_val" 2>/dev/null || echo "")
 		if [[ -n "$_sig_footer" ]]; then
 			_new_comment="${_comment_val}${_sig_footer}"
@@ -1239,7 +1239,7 @@ fi
 # transport may outlive setup-time shell traps.
 if [[ "${_modified_args[0]:-}:${_modified_args[1]:-}" != "pr:merge" &&
 	$_body_file_idx -ge 0 && -n "$_body_file_val" && -f "$_body_file_val" ]]; then
-	if ! grep -Fqx '<!-- aidevops:sig -->' "$_body_file_val" 2>/dev/null; then
+	if ! _shim_has_rendered_sig_footer "$_body_file_val"; then
 		_file_content=$(<"$_body_file_val") || _file_content=""
 		_sig_footer=$(_shim_sig_helper_footer --body "$_file_content" 2>/dev/null || echo "")
 		if [[ -n "$_sig_footer" ]]; then

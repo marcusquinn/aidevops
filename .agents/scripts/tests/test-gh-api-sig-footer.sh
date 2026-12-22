@@ -81,7 +81,7 @@ _STUB_SIG_HELPER="${TMP}/gh-signature-helper.sh"
 cat >"$_STUB_SIG_HELPER" <<'STUB'
 #!/usr/bin/env bash
 if [[ "${1:-}" == "footer" ]]; then
-	printf '\n\n<!-- aidevops:sig -->\n---\nTest signature footer.\n'
+	printf '\n\n<!-- aidevops:sig -->\n---\n[aidevops.sh](https://aidevops.sh) v0.0.0-test signature footer.\n'
 fi
 exit 0
 STUB
@@ -151,6 +151,16 @@ if [[ "$marker_count" -eq 1 ]]; then
 else
 	fail "REST fallback signs a body containing an inline marker mention" \
 		"standalone marker count was ${marker_count}, expected 1"
+fi
+
+_BODY0B="${TMP}/body0b.md"
+printf 'Repro:\n<!-- aidevops:sig -->\n' >"$_BODY0B"
+_rest_append_sig "$_BODY0B"
+if grep -Fq '[aidevops.sh](https://aidevops.sh)' "$_BODY0B" 2>/dev/null; then
+	pass "REST fallback signs a body containing a bare standalone marker"
+else
+	fail "REST fallback signs a body containing a bare standalone marker" \
+		"rendered signature footer missing"
 fi
 
 # =============================================================================
@@ -234,6 +244,7 @@ _SHIM_FUNCS=$(awk '
 	/^_shim_body_is_ops_audit\(\)/      { printing=1; depth=0 }
 	/^_shim_sig_helper_footer\(\)/      { printing=1; depth=0 }
 	/^_shim_sig_footer_for_body\(\)/    { printing=1; depth=0 }
+	/^_shim_has_rendered_sig_footer\(\)/ { printing=1; depth=0 }
 	/^_shim_api_inject_body_sig\(\)/   { printing=1; depth=0 }
 	printing {
 		print
@@ -299,6 +310,27 @@ if _shim_api_is_write_endpoint; then
 else
 	fail "PATH shim injects sig on gh api -X POST /repos/X/Y/issues/N/comments -f body=@file" \
 		"_shim_api_is_write_endpoint returned false"
+fi
+
+# Test 5b (GH#43543): bare standalone marker still gets signed; complete footer is idempotent
+_BODY5B="${TMP}/body5b.md"
+printf 'Repro:\n<!-- aidevops:sig -->\n' >"$_BODY5B"
+_modified_args=(api -X POST /repos/owner/repo/issues/42/comments -f "body=@${_BODY5B}")
+_shim_api_inject_body_sig
+if grep -Fq '[aidevops.sh](https://aidevops.sh)' "$_BODY5B" 2>/dev/null; then
+	pass "PATH shim injects sig on gh api body=@file with bare standalone marker"
+else
+	fail "PATH shim injects sig on gh api body=@file with bare standalone marker" \
+		"rendered footer missing"
+fi
+before_size=$(wc -c <"$_BODY5B" | tr -d ' ')
+_shim_api_inject_body_sig
+after_size=$(wc -c <"$_BODY5B" | tr -d ' ')
+if [[ "$before_size" == "$after_size" ]]; then
+	pass "PATH shim skips duplicate sig on gh api body=@file with rendered footer"
+else
+	fail "PATH shim skips duplicate sig on gh api body=@file with rendered footer" \
+		"size changed ${before_size} -> ${after_size}"
 fi
 
 # =============================================================================

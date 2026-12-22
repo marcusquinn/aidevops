@@ -254,7 +254,11 @@ _rest_body_file_arg() {
 _rest_append_sig() {
 	local body_file="$1"
 	[[ -f "$body_file" ]] || return 0
-	grep -Fqx '<!-- aidevops:sig -->' "$body_file" 2>/dev/null && return 0
+	if declare -F _gh_wrapper_has_rendered_sig_footer >/dev/null 2>&1; then
+		_gh_wrapper_has_rendered_sig_footer "$body_file" && return 0
+	else
+		LC_ALL=C awk '{ sub(/\r$/, ""); if (s == 2) { if (index($0, "[aidevops.sh](https://aidevops.sh)") == 1) { ok = 1; exit 0 } s = 0 } if (s == 1) { if ($0 == "---") { s = 2; next } s = 0 } if ($0 == "<!-- aidevops:sig -->") { s = 1 } } END { exit(ok ? 0 : 1) }' <"$body_file" 2>/dev/null && return 0
+	fi
 	local helper="" _cand
 	for _cand in \
 		"${HOME}/.aidevops/agents/scripts/gh-signature-helper.sh" \

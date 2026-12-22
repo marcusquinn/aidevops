@@ -584,9 +584,17 @@ result=$("$HELPER" footer --body "Documentation mentions <!-- aidevops:sig --> i
 	--cli "OpenCode" --model "m" --tokens 1)
 assert_contains "inline marker mention still receives footer" "<!-- aidevops:sig -->" "$result"
 
+result=$("$HELPER" footer --body $'Reproduction block\n<!-- aidevops:sig -->' \
+	--cli "OpenCode" --model "m" --tokens 1)
+assert_contains "bare standalone marker still receives rendered footer" "[aidevops.sh](https://aidevops.sh)" "$result"
+
 result=$("$HELPER" footer --body $'Existing footer\n<!-- aidevops:sig -->\n---\nsigned' \
 	--cli "OpenCode" --model "m" --tokens 1)
-assert_eq "standalone marker suppresses duplicate footer" "" "$result"
+assert_contains "non-aidevops footer after marker still receives rendered footer" "[aidevops.sh](https://aidevops.sh)" "$result"
+
+result=$("$HELPER" footer --body $'Existing footer\n<!-- aidevops:sig -->\n---\n[aidevops.sh](https://aidevops.sh) v1.0.0' \
+	--cli "OpenCode" --model "m" --tokens 1)
+assert_eq "complete rendered signature footer suppresses duplicate footer" "" "$result"
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Test 23: prompt cache hit rate overrides and OpenCode DB aggregation

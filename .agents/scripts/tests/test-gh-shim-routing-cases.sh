@@ -579,6 +579,42 @@ else
 	_fail "direct REST inline marker signing" "standalone marker appeared $marker_count times, expected 1"
 fi
 
+# GH#43543: a bare standalone marker in a reproduction block must still receive
+# a complete rendered footer on --body, --comment, --body-file, and REST body.
+bare_marker_body=$'Repro:\n```\n<!-- aidevops:sig -->\n```'
+_reset_log
+AIDEVOPS_HEADLESS=1 AIDEVOPS_REPOS_JSON="$repos_json" "$SHIM_RUN" \
+	issue comment 789 --repo managed/repo --body "$bare_marker_body" 2>/dev/null
+argv=$(_read_argv)
+if [[ "$argv" == *"[aidevops.sh](https://aidevops.sh) v9.9.9 stub footer"* ]]; then
+	_pass "gh shim --body signs a body containing a bare standalone marker"
+else
+	_fail "gh shim --body bare standalone marker signing" "argv: $argv"
+fi
+
+_reset_log
+AIDEVOPS_HEADLESS=1 AIDEVOPS_REPOS_JSON="$repos_json" "$SHIM_RUN" \
+	issue close 789 --repo managed/repo --comment "$bare_marker_body" 2>/dev/null
+argv=$(_read_argv)
+if [[ "$argv" == *"[aidevops.sh](https://aidevops.sh) v9.9.9 stub footer"* ]]; then
+	_pass "gh shim --comment signs a close comment containing a bare standalone marker"
+else
+	_fail "gh shim --comment bare standalone marker signing" "argv: $argv"
+fi
+
+_reset_log
+bare_body_file="$TMP/bare-marker-body.md"
+printf '%s\n' "$bare_marker_body" >"$bare_body_file"
+AIDEVOPS_HEADLESS=1 AIDEVOPS_REPOS_JSON="$repos_json" "$SHIM_RUN" \
+	issue comment 789 --repo managed/repo --body-file "$bare_body_file" 2>/dev/null
+argv=$(_read_argv)
+tmp_signed_path=$(grep -m1 -E '/aidevops-gh-shim-body\.' <<<"$argv" || true)
+if [[ -n "$tmp_signed_path" && "$tmp_signed_path" != "$bare_body_file" ]]; then
+	_pass "gh shim --body-file signs a file containing a bare standalone marker"
+else
+	_fail "gh shim --body-file bare standalone marker signing" "argv: $argv"
+fi
+
 repos_json_missing_role="$TMP/repos-missing-role.json"
 printf '{"initialized_repos":[{"slug":"managed/repo","maintainer":"managed","pulse":true}]}' >"$repos_json_missing_role"
 _reset_log

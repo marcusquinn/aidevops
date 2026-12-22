@@ -431,12 +431,25 @@ _gh_wrapper_collect_close_comment_arg() {
 	return 0
 }
 
+# GH#43543: match the complete rendered aidevops footer block (marker, ---, and
+# [aidevops.sh] link) so bare markers in reproduction blocks still get signed.
+_gh_wrapper_has_rendered_sig_footer() {
+	local file="${1:-}"
+	if [[ -n "$file" ]]; then
+		[[ -f "$file" ]] || return 1
+		_gh_wrapper_has_rendered_sig_footer <"$file"
+		return $?
+	fi
+	LC_ALL=C awk '{ sub(/\r$/, ""); if (s == 2) { if (index($0, "[aidevops.sh](https://aidevops.sh)") == 1) { ok = 1; exit 0 } s = 0 } if (s == 1) { if ($0 == "---") { s = 2; next } s = 0 } if ($0 == "<!-- aidevops:sig -->") { s = 1 } } END { exit(ok ? 0 : 1) }' 2>/dev/null
+	return $?
+}
+
 _gh_wrapper_auto_sig_close_comment() {
 	local sig_helper="$1"
 	shift
 	_gh_wrapper_collect_close_comment_arg "$@"
 	[[ $_GH_WRAPPER_COMMENT_IDX -ge 0 && -n "$_GH_WRAPPER_COMMENT_VAL" ]] || return 1
-	grep -Fqx '<!-- aidevops:sig -->' <<<"$_GH_WRAPPER_COMMENT_VAL" && return 0
+	_gh_wrapper_has_rendered_sig_footer <<<"$_GH_WRAPPER_COMMENT_VAL" && return 0
 	local comment_sig_footer
 	comment_sig_footer=$("$sig_helper" footer --body "$_GH_WRAPPER_COMMENT_VAL" 2>/dev/null || echo "")
 	[[ -z "$comment_sig_footer" ]] && return 0
@@ -453,7 +466,7 @@ _gh_wrapper_auto_sig_close_comment() {
 _gh_wrapper_auto_sig_inline() {
 	local sig_helper="$1" body_val="$2" body_idx="$3" is_eq_form="$4"
 	local sig_footer
-	if grep -Fqx '<!-- aidevops:sig -->' <<<"$body_val"; then
+	if _gh_wrapper_has_rendered_sig_footer <<<"$body_val"; then
 		# A signature alone does not preserve the origin provenance.
 		grep -Eq '^<!-- aidevops:origin:(interactive|worker) -->$' <<<"$body_val" && return 0
 		sig_footer=$'\n'"<!-- aidevops:$(session_origin_label) -->"
@@ -526,7 +539,7 @@ _gh_wrapper_auto_sig() {
 	if [[ $body_file_idx -ge 0 && -n "$body_file_val" && -f "$body_file_val" ]]; then
 		local abs_body_file_val
 		abs_body_file_val=$(_gh_wrapper_abs_body_file_path "$body_file_val") || abs_body_file_val="$body_file_val"
-		if grep -Fqx '<!-- aidevops:sig -->' "$abs_body_file_val" 2>/dev/null &&
+		if _gh_wrapper_has_rendered_sig_footer "$abs_body_file_val" &&
 			grep -Eq '^<!-- aidevops:origin:(interactive|worker) -->$' "$abs_body_file_val"; then
 			if [[ "$bf_is_eq" -eq 1 ]]; then
 				_GH_WRAPPER_SIG_MODIFIED_ARGS[body_file_idx]="--body-file=${abs_body_file_val}"
@@ -536,7 +549,7 @@ _gh_wrapper_auto_sig() {
 			return 0
 		fi
 		local sig_footer
-		if grep -Fqx '<!-- aidevops:sig -->' "$abs_body_file_val"; then
+		if _gh_wrapper_has_rendered_sig_footer "$abs_body_file_val"; then
 			sig_footer=$'\n'"<!-- aidevops:$(session_origin_label) -->"
 		else
 			sig_footer=$("$sig_helper" footer 2>/dev/null || echo "")
