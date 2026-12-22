@@ -16,6 +16,14 @@ import {
 } from "./team-interface-context.mjs";
 
 export { repoWorktreeName, resolveExternalReadIsolation } from "./external-read-isolation.mjs";
+export {
+  buildV2ExternalDirectoryRuleSets,
+  configuredExternalDirectoryDenies,
+  configuredExternalDirectoryDenyRoots,
+  configuredExternalDirectoryRepoAllows,
+  hasWildcardExternalDirectoryDeny,
+  isWithinAnyRoot,
+} from "./external-directory-denies.mjs";
 
 const tempDirectories = new Set();
 

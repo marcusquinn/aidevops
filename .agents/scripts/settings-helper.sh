@@ -85,7 +85,8 @@ _generate_defaults() {
     "opencode": {
       "astra_context_cap": true,
       "astra_compaction_target": 240000,
-      "specialist_visibility": "hide"
+      "specialist_visibility": "hide",
+      "denied_external_directories": []
     }
   },
   "onboarding": {
@@ -139,6 +140,7 @@ _env_var_for_key() {
 	supervisor.peak_hours_worker_fraction) echo "AIDEVOPS_PEAK_HOURS_WORKER_FRACTION" ;;
 	repo_sync.enabled) echo "AIDEVOPS_REPO_SYNC" ;;
 	runtime.opencode.specialist_visibility) echo "AIDEVOPS_SPECIALIST_VISIBILITY" ;;
+	runtime.opencode.denied_external_directories) echo "AIDEVOPS_OPENCODE_DENIED_EXTERNAL_DIRECTORIES" ;;
 	browser.playwright_executable) echo "AIDEVOPS_PLAYWRIGHT_EXECUTABLE" ;;
 	*) echo "" ;;
 	esac
@@ -569,6 +571,7 @@ SETTINGS KEYS (dot-notation):
     onboarding.familiarity               Concepts user is familiar with
     ui.color_output                      Color terminal output (default: true)
     ui.verbose                           Verbose output (default: false)
+    runtime.opencode.denied_external_directories  OpenCode V2 opt-in external directory deny list (default: [])
     browser.playwright_executable        System browser for Playwright (default: unset; bundled Chromium)
 
 PRECEDENCE:

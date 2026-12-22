@@ -2,9 +2,10 @@
 // SPDX-FileCopyrightText: 2026 Marcus Quinn
 
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import {
   loadV2PrimaryProfiles,
@@ -158,4 +159,144 @@ test("V2 agents receive V1 managed external-directory allows after existing rule
     assert.ok(resources.every((resource) => !resource.startsWith("~")));
   }
   assert.deepEqual(target.get("explore").permissions[0], deny);
+});
+
+function lastExternalDirectoryEffect(permissions, targetPath) {
+  let effect = "allow";
+  for (const rule of permissions) {
+    if (rule.action !== "external_directory") continue;
+    const matched = rule.resource === "*"
+      || rule.resource === targetPath
+      || (rule.resource.endsWith("/**") && targetPath.startsWith(`${rule.resource.slice(0, -3)}/`));
+    if (matched) effect = rule.effect;
+  }
+  return effect;
+}
+
+test("V2 configured external-directory denies precede managed allows and preserve repos (GH#43530)", (t) => {
+  const root = realpathSync(mkdtempSync(join(process.env.AIDEVOPS_TEMP_DIR || tmpdir(), "v2-deny-vols-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, "home");
+  const volumes = join(root, "volumes");
+  const worktreeBase = join(volumes, "_worktrees");
+  const ownRepo = join(volumes, "own");
+  const otherRepo = join(volumes, "other");
+  const homeRepo = join(home, "Git", "local");
+  for (const dir of [join(home, ".config", "aidevops"), worktreeBase, ownRepo, otherRepo, homeRepo]) {
+    mkdirSync(dir, { recursive: true });
+  }
+  execFileSync("git", ["init", "-q", ownRepo]);
+  execFileSync("git", ["-C", ownRepo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "init"]);
+  const worktree = join(worktreeBase, "own-feature");
+  execFileSync("git", ["-C", ownRepo, "worktree", "add", "-q", "--detach", worktree, "HEAD"]);
+
+  const settingsFile = join(home, ".config", "aidevops", "settings.json");
+  const reposFile = join(home, ".config", "aidevops", "repos.json");
+  writeFileSync(settingsFile, JSON.stringify({
+    runtime: { opencode: { denied_external_directories: [`${volumes}/*`] } },
+  }));
+  writeFileSync(reposFile, JSON.stringify({
+    worktree_base_dir: worktreeBase,
+    initialized_repos: [{ path: ownRepo }, { path: otherRepo }, { path: homeRepo }],
+  }));
+
+  const target = editor([
+    { id: "Build+", permissions: [{ action: "*", resource: "*", effect: "allow" }] },
+    { id: "research-only", permissions: [{ action: "external_directory", resource: "*", effect: "deny" }] },
+  ]);
+  const env = { AIDEVOPS_SETTINGS_FILE: settingsFile, AIDEVOPS_REPOS_JSON: reposFile };
+  assert.equal(registerV2ManagedDirectoryPermissions(target, env, home, { repositoryDir: worktree }), 2);
+
+  const buildPerms = target.get("Build+").permissions;
+  const denyIndex = buildPerms.findIndex((r) => r.action === "external_directory" && r.resource === `${volumes}/**` && r.effect === "deny");
+  const wtAllowIndex = buildPerms.findIndex((r) => r.action === "external_directory" && r.resource === `${worktreeBase}/**` && r.effect === "allow");
+  const repoAllowIndex = buildPerms.findIndex((r) => r.action === "external_directory" && r.resource === `${ownRepo}/**` && r.effect === "allow");
+  assert.ok(denyIndex >= 0 && wtAllowIndex > denyIndex && repoAllowIndex > denyIndex);
+  assert.equal(lastExternalDirectoryEffect(buildPerms, volumes), "deny");
+  assert.equal(lastExternalDirectoryEffect(buildPerms, join(volumes, "backup", "secret.txt")), "deny");
+  assert.equal(lastExternalDirectoryEffect(buildPerms, join(worktreeBase, "own-feature", "file.js")), "allow");
+  assert.equal(lastExternalDirectoryEffect(buildPerms, join(ownRepo, "README.md")), "allow");
+  assert.equal(lastExternalDirectoryEffect(buildPerms, join(otherRepo, "README.md")), "allow");
+  assert.equal(lastExternalDirectoryEffect(buildPerms, join(home, ".aidevops", "agents", "AGENTS.md")), "allow");
+  assert.equal(buildPerms.some((r) => r.resource === homeRepo || r.resource === `${homeRepo}/**`), false);
+
+  const researchPerms = target.get("research-only").permissions;
+  assert.equal(researchPerms.some((r) => r.resource === `${ownRepo}/**` || r.resource === `${otherRepo}/**`), false);
+});
+
+test("V2 configured denies honour isolate_external_reads, env overrides, and reject unsafe roots (GH#43530)", (t) => {
+  const root = realpathSync(mkdtempSync(join(process.env.AIDEVOPS_TEMP_DIR || tmpdir(), "v2-deny-iso-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, "home");
+  const volumes = join(root, "volumes");
+  const volLink = join(root, "volumes-link");
+  const worktreeBase = join(volumes, "_worktrees");
+  const ownRepo = join(volumes, "own");
+  const collidingRepo = join(volumes, "own-extra");
+  const otherRepo = join(volumes, "other");
+  for (const dir of [join(home, ".config", "aidevops"), worktreeBase, ownRepo, collidingRepo, otherRepo]) {
+    mkdirSync(dir, { recursive: true });
+  }
+  symlinkSync(volumes, volLink);
+  execFileSync("git", ["init", "-q", ownRepo]);
+  execFileSync("git", ["-C", ownRepo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "init"]);
+  const worktree = join(worktreeBase, "own-feature");
+  execFileSync("git", ["-C", ownRepo, "worktree", "add", "-q", "--detach", worktree, "HEAD"]);
+
+  const settingsFile = join(home, ".config", "aidevops", "settings.json");
+  const reposFile = join(home, ".config", "aidevops", "repos.json");
+  writeFileSync(settingsFile, JSON.stringify({
+    runtime: { opencode: { denied_external_directories: [volLink] } },
+  }));
+  writeFileSync(reposFile, JSON.stringify({
+    worktree_base_dir: worktreeBase,
+    initialized_repos: [
+      { path: ownRepo, isolate_external_reads: true },
+      { path: collidingRepo },
+      { path: otherRepo },
+    ],
+  }));
+
+  const env = { AIDEVOPS_SETTINGS_FILE: settingsFile, AIDEVOPS_REPOS_JSON: reposFile };
+  const isolated = editor([{ id: "Build+", permissions: [] }]);
+  registerV2ManagedDirectoryPermissions(isolated, env, home, { repositoryDir: worktree });
+  const perms = isolated.get("Build+").permissions;
+  assert.equal(lastExternalDirectoryEffect(perms, join(volLink, "backup", "x")), "deny");
+  assert.equal(lastExternalDirectoryEffect(perms, join(volumes, "backup", "x")), "deny");
+  assert.equal(lastExternalDirectoryEffect(perms, join(ownRepo, "README.md")), "allow");
+  assert.equal(lastExternalDirectoryEffect(perms, join(otherRepo, "README.md")), "deny");
+  assert.equal(perms.some((r) => r.resource === `${worktreeBase}/own-extra-*/**` && r.effect === "deny"), true);
+
+  // Empty env override disables configured denies from settings.json.
+  const disabled = editor([{ id: "Build+", permissions: [] }]);
+  registerV2ManagedDirectoryPermissions(
+    disabled,
+    { ...env, AIDEVOPS_OPENCODE_DENIED_EXTERNAL_DIRECTORIES: "" },
+    home,
+    { repositoryDir: worktree },
+  );
+  assert.equal(disabled.get("Build+").permissions.some((r) => r.resource === `${volumes}/**`), false);
+
+  // Unsafe roots and malformed settings fail safely without emitting denies.
+  const unsafe = editor([{ id: "Build+", permissions: [] }]);
+  registerV2ManagedDirectoryPermissions(
+    unsafe,
+    {
+      ...env,
+      AIDEVOPS_OPENCODE_DENIED_EXTERNAL_DIRECTORIES: JSON.stringify([
+        "/", "~", home, dirname(home), "relative/dir", "/tmp/../etc", "/Volumes/*/bad", 42,
+      ]),
+    },
+    home,
+    { repositoryDir: worktree },
+  );
+  assert.equal(
+    unsafe.get("Build+").permissions.some((r) => r.effect === "deny" && !r.resource.includes("own-extra-")),
+    false,
+  );
+
+  writeFileSync(settingsFile, "{invalid");
+  const malformed = editor([{ id: "Build+", permissions: [] }]);
+  registerV2ManagedDirectoryPermissions(malformed, env, home, { repositoryDir: worktree });
+  assert.equal(malformed.get("Build+").permissions.some((r) => r.resource === `${volumes}/**`), false);
 });
