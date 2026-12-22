@@ -578,22 +578,23 @@ class ProducerCases:
         managed = self._install_production_triggers(slot)
         sealed = self._registration(slot)
         self._delete_owner(slot)
+
+        def admissions():
+            with closing(sqlite3.connect(self.root / 'lifecycle' / 'registry.sqlite3')) as connection:
+                return connection.execute('SELECT path FROM generation_admissions WHERE path = ?',
+                                          (str(slot / 'worktree'),)).fetchall()
+
         if managed:
             current = self._registration(slot)
             self.assertNotEqual(current['ownership_epoch'], sealed.get('ownership_epoch'))
             self.assertEqual({**current, 'ownership_epoch': None}, {**sealed, 'ownership_epoch': None})
-        def admissions():
-            if not managed:
-                return []
-            with closing(sqlite3.connect(self.root / 'lifecycle' / 'registry.sqlite3')) as connection:
-                return connection.execute('SELECT path FROM generation_admissions WHERE path = ?',
-                                          (str(slot / 'worktree'),)).fetchall()
-        self.assertEqual(len(admissions()), 1 if managed else 0)
+            self.assertEqual(len(admissions()), 1)
         swept = self.helper('sweep-restore-slots', '--apply', '--output-root', self.archives)
         self.assertEqual(swept.stdout.decode(), f'removed\t{slot}\n')
         self.assertFalse(os.path.lexists(slot))
         self.assertEqual(json.loads(journal.read_text())['canonical_restore']['state'], 'cleaned')
-        self.assertEqual(admissions(), [])
+        if managed:
+            self.assertEqual(admissions(), [])
         self.assertNotIn(os.fsencode(slot), self.git(self.repo, 'worktree', 'list', '--porcelain'))
         self.producer('verify', archive)
 
