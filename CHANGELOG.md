@@ -10,6 +10,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.469] - 2026-12-22
+
+### Changed
+
+- Maintenance: bump @fontsource/ubuntu from 5.3.0 to 5.3.1 (#43564)
+- Maintenance: pin CodeQL SARIF upload to v4.39.7 (#43563)
+
+### Fixed
+
+- harden secret-read and OpenCode V2 shell guards (#43540)
+- retain unsigned age after moved-head retirement (#43557)
+
 ## [3.39.468] - 2026-12-22
 
 ### Fixed
