@@ -17,9 +17,11 @@ import {
 
 export { repoWorktreeName, resolveExternalReadIsolation } from "./external-read-isolation.mjs";
 export {
+  buildV2ExternalDirectoryRuleSets,
   configuredExternalDirectoryDenies,
   configuredExternalDirectoryDenyRoots,
   configuredExternalDirectoryRepoAllows,
+  hasWildcardExternalDirectoryDeny,
   isWithinAnyRoot,
 } from "./external-directory-denies.mjs";
 

@@ -147,3 +147,46 @@ export function configuredExternalDirectoryRepoAllows(
   }
   return [...allowed].sort().flatMap(expandRootPair);
 }
+
+export function hasWildcardExternalDirectoryDeny(agent) {
+  return (agent?.permissions || []).some(
+    (rule) => rule?.effect === "deny" && rule?.resource === "*"
+      && (rule?.action === "external_directory" || rule?.action === "*"),
+  );
+}
+
+export function buildV2ExternalDirectoryRuleSets({
+  managedAllows,
+  collisionDenies,
+  env = process.env,
+  home = homedir(),
+  isolation = null,
+  options = {},
+}) {
+  const toRule = (effect) => (path) => ({
+    action: "external_directory",
+    resource: expandHome(path, home),
+    effect,
+  });
+  const deniedRoots = configuredExternalDirectoryDenyRoots(env, home, options);
+  const configuredDenies = deniedRoots.flatMap(expandRootPair).map(toRule("deny"));
+  const allows = managedAllows.map(toRule("allow"));
+  const outerAllows = deniedRoots.length
+    ? allows.filter((rule) => !isWithinAnyRoot(rule.resource, deniedRoots))
+    : allows;
+  const innerAllows = deniedRoots.length
+    ? allows.filter((rule) => isWithinAnyRoot(rule.resource, deniedRoots))
+    : [];
+  const repoAllows = configuredExternalDirectoryRepoAllows(
+    deniedRoots,
+    options.repositoryDir,
+    isolation,
+    env,
+    home,
+  ).map(toRule("allow"));
+  const denies = collisionDenies.map(toRule("deny"));
+  return {
+    restricted: [...outerAllows, ...configuredDenies, ...innerAllows, ...denies],
+    standard: [...outerAllows, ...configuredDenies, ...innerAllows, ...repoAllows, ...denies],
+  };
+}
