@@ -4,12 +4,14 @@
 
 import { execFileSync } from "child_process";
 import { lstatSync, realpathSync } from "fs";
+import { homedir } from "os";
 import { basename, dirname, normalize, resolve } from "path";
 
 const SECRET_BASENAME_RE = /^(id_(rsa|dsa|ecdsa|ed25519)|\.env(\..*)?|credentials(\.sh|\.json|\.ya?ml)?|service-account(\.json)?|kubeconfig|config\.json|op-vault-export.*|.*password.*|.*passwd.*|.*secret.*)$/i;
 const SECRET_EXTENSION_RE = /\.(pem|key|p12|pfx|kdbx|age|asc|gpg)$/i;
 const PUBLIC_KEY_RE = /\.pub$/i;
 const HOST_RUNTIME_CONFIG_RE = /(^|[/\\])\.config[/\\]opencode[/\\]opencode\.jsonc?$/i;
+const HOST_CREDENTIAL_FILE_RE = /(^|[/\\])(\.config[/\\]aidevops[/\\]credentials\.sh|\.config[/\\]gh[/\\]hosts\.ya?ml|\.netrc|\.git-credentials)$/i;
 const SECRET_PATH_RE = /(^|[/\\])(\.ssh|\.gnupg|\.aws|\.azure|\.config[/\\]gcloud|\.kube|1password|op-vault|password-store)([/\\]|$)/i;
 // GH#32526: loose name hints (secret/password/passwd) are routine in framework
 // source and docs. Tracked code/doc files carrying only these hints are
@@ -24,7 +26,15 @@ const TRACKED_SOURCE_EXTENSION_RE = /\.(sh|bash|zsh|mjs|cjs|js|jsx|ts|tsx|mts|ct
 // GH#41860: secretlint's own scanner config/ignore files contain "secret" in
 // the tool name, not credentials. Keep identical to secret_file_read_guard.py.
 const TRACKED_SCANNER_CONFIG_BASENAME_RE = /^\.secretlint(rc(\.(json|ya?ml|c?js|mjs))?|ignore)$/i;
-const READ_PATH_KEYS = ["filePath", "file_path", "path", "pattern"];
+const READ_PATH_KEYS = ["filePath", "file_path", "path", "directory", "pattern"];
+const GREP_PATH_KEYS = ["filePath", "file_path", "path", "directory", "include", "glob"];
+const PATH_ONLY_KEYS = ["filePath", "file_path", "path", "directory"];
+const READ_TOOLS = new Set([
+  "Read", "read", "Glob", "glob", "Grep", "grep", "List", "list", "LS", "ls",
+  "NotebookRead", "notebook_read",
+]);
+const GREP_TOOLS = new Set(["Grep", "grep"]);
+const GLOB_TOOLS = new Set(["Glob", "glob"]);
 const GIT_ENV_OVERRIDES = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_CEILING_DIRECTORIES"];
 
 function gitEnvironment() {
@@ -72,23 +82,56 @@ function isGitTrackedRegularFile(absolute) {
   return eligible;
 }
 
+function expandTilde(filePath) {
+  if (filePath === "~") return homedir();
+  if (filePath.startsWith("~/") || filePath.startsWith("~\\")) {
+    return `${homedir()}${filePath.slice(1)}`;
+  }
+  return filePath;
+}
+
+function resolveRealTarget(filePath) {
+  try {
+    return realpathSync(expandTilde(filePath));
+  } catch {
+    return "";
+  }
+}
+
 /**
- * Check if a tool name is a file read operation.
+ * Check if a tool name is a file read or search operation.
  * @param {string} tool
  * @returns {boolean}
  */
 export function isReadTool(tool) {
-  return ["Read", "read", "Glob", "glob", "NotebookRead", "notebook_read"].includes(tool || "");
+  return READ_TOOLS.has(tool || "");
 }
 
 /**
- * Extract a path-like argument from a file-read tool payload.
+ * Extract the first path-like argument from a file-read tool payload.
  * @param {object} args
  * @returns {string}
  */
 export function extractReadPath(args = {}) {
   const key = READ_PATH_KEYS.find((name) => args?.[name]);
   return key ? args[key] : "";
+}
+
+/**
+ * Extract all path-bearing arguments for a read/search tool call.
+ * For grep, inspect path/include arguments only — never the search regex `pattern`.
+ * For glob, inspect both `path` and `pattern`.
+ * @param {string} tool
+ * @param {object} args
+ * @returns {string[]}
+ */
+export function extractReadPaths(tool, args = {}) {
+  const keys = GREP_TOOLS.has(tool || "")
+    ? GREP_PATH_KEYS
+    : (GLOB_TOOLS.has(tool || "") ? READ_PATH_KEYS : PATH_ONLY_KEYS);
+  return keys
+    .map((name) => args?.[name])
+    .filter((value) => typeof value === "string" && value.trim() !== "");
 }
 
 /**
@@ -112,8 +155,7 @@ export function secretReadBlockReason(filePath) {
   return blockReason(filePath, true);
 }
 
-function blockReason(filePath, allowTrackedSource) {
-  const normalized = typeof filePath === "string" && filePath ? normalize(filePath) : "";
+function singlePathBlockReason(normalized, allowTrackedSource) {
   const base = basename(normalized);
   if (!normalized || PUBLIC_KEY_RE.test(base)) return "";
   const exemptSource = () => allowTrackedSource && isTrackedSourceWithLooseSecretName(normalized);
@@ -121,24 +163,37 @@ function blockReason(filePath, allowTrackedSource) {
     ["secret-bearing basename", () => SECRET_BASENAME_RE.test(base) && !exemptSource()],
     ["secret-bearing file extension", () => SECRET_EXTENSION_RE.test(base)],
     ["host runtime config path", () => HOST_RUNTIME_CONFIG_RE.test(normalized)],
-    ["credential-store path", () => SECRET_PATH_RE.test(normalized)],
+    ["credential-store path", () => SECRET_PATH_RE.test(normalized) || HOST_CREDENTIAL_FILE_RE.test(normalized)],
   ];
   const match = rules.find(([, test]) => test());
   return match ? match[0] : "";
 }
 
+function blockReason(filePath, allowTrackedSource) {
+  if (typeof filePath !== "string" || !filePath) return "";
+  const expanded = normalize(expandTilde(filePath));
+  const directReason = singlePathBlockReason(expanded, allowTrackedSource);
+  if (directReason) return directReason;
+  const realTarget = resolveRealTarget(filePath);
+  if (realTarget && realTarget !== expanded) {
+    return singlePathBlockReason(normalize(realTarget), allowTrackedSource);
+  }
+  return "";
+}
+
 /**
- * Block OpenCode file-read tools before secret content enters model context.
+ * Block OpenCode file-read and search tools before secret content enters model context.
  * @param {string} tool
  * @param {object} args
  * @param {Function} log
  */
 export function checkSecretReadGate(tool, args, log = () => {}) {
   if (!isReadTool(tool)) return;
-  const filePath = extractReadPath(args);
-  const reason = secretReadBlockReason(filePath);
-  if (!reason) return;
-  const message = `[secret-read-guard] blocked ${tool} of ${filePath}: ${reason}`;
-  log("WARN", message);
-  throw new Error(`${message}\n\nUse a non-secret fixture or ask the user to inspect the file locally. Public key files ending .pub are allowed.`);
+  for (const filePath of extractReadPaths(tool, args)) {
+    const reason = secretReadBlockReason(filePath);
+    if (!reason) continue;
+    const message = `[secret-read-guard] blocked ${tool} of ${filePath}: ${reason}`;
+    log("WARN", message);
+    throw new Error(`${message}\n\nUse a non-secret fixture or ask the user to inspect the file locally. Public key files ending .pub are allowed.`);
+  }
 }

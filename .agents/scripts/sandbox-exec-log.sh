@@ -255,20 +255,33 @@ _sandbox_emit_redacted_output() {
 # Arguments:
 #   $1 - exact argv JSON array
 #   $2 - worker ID
+#   $3 - allow_secret_io ("true" when operator passed --allow-secret-io)
 _sandbox_check_command_policy() {
 	local argv_json="$1"
 	local worker_id="$2"
+	local allow_secret_io="${3:-false}"
 	local result=""
 	local status=0
 	local decision=""
 	local rule_id=""
 	local reason=""
+	local -a policy_args=(
+		"$COMMAND_POLICY_HELPER"
+		check-command
+		--worker
+		--worker-id "$worker_id"
+		--cwd "$PWD"
+		--argv-json "$argv_json"
+	)
 
 	if [[ ! -f "$COMMAND_POLICY_HELPER" ]]; then
 		log_sandbox "$SANDBOX_ERROR_LEVEL" "Required command policy helper is unavailable: ${COMMAND_POLICY_HELPER}"
 		return 1
 	fi
-	result="$(python3 "$COMMAND_POLICY_HELPER" check-command --worker --worker-id "$worker_id" --cwd "$PWD" --argv-json "$argv_json")" || status=$?
+	if [[ "$allow_secret_io" == "true" ]]; then
+		policy_args+=(--allow-secret-io)
+	fi
+	result="$(python3 "${policy_args[@]}")" || status=$?
 	decision="$(printf '%s' "$result" | jq -r '.decision // empty' 2>/dev/null)" || decision=""
 	rule_id="$(printf '%s' "$result" | jq -r '.rule_id // "policy.invalid-response"' 2>/dev/null)" || rule_id="policy.invalid-response"
 	reason="$(printf '%s' "$result" | jq -r '.reason // "command policy returned an invalid response"' 2>/dev/null)" || reason="command policy returned an invalid response"

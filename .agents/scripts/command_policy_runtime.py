@@ -64,6 +64,10 @@ def _argument_parser() -> argparse.ArgumentParser:
     parser.add_argument("--owned-listener-roots", default="")
     parser.add_argument("--listener-table-fixture", default="")
     parser.add_argument("--approval-helper", default="")
+    # #aidevops:trust-boundary — operator-only CLI override used exclusively by
+    # sandbox-exec-helper.sh --allow-secret-io; never read from environment
+    # variables and never forwarded by interactive or worker agent hooks.
+    parser.add_argument("--allow-secret-io", action="store_true")
     parser.add_argument("--worker", action="store_true")
     parser.add_argument(
         "--worker-id", default=os.environ.get("AIDEVOPS_WORKER_ID", "unknown")

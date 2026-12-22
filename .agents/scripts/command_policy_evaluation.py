@@ -28,6 +28,7 @@ from command_policy_process_termination import (
     _process_termination_guard_path,
 )
 from command_policy_redirect import evaluate_redirect_links
+from command_policy_secret_read import evaluate_secret_reads
 from trusted_executable import require_trusted_executable
 
 DECISION_RANK = {"allow": 0, "forbid": 1}
@@ -59,6 +60,7 @@ class _EvaluationOptions:
     approval_helper: str = ""
     owned_listener_roots: str = ""
     listener_table_fixture: str = ""
+    allow_secret_io: bool = False
 
 
 def _evaluate_static(
@@ -326,6 +328,10 @@ def evaluate_invocations(
         ),
         # GH#35655: redirect links are never opened in any session.
         evaluate_redirect_links(invocations),
+        # Block shell reads of credential stores and secret files across all runtimes.
+        evaluate_secret_reads(
+            invocations, cwd, allow_secret_io=options.allow_secret_io
+        ),
     ]
     if options.worker:
         decisions.append(evaluate_worker_signing(invocations))
@@ -359,6 +365,7 @@ def _evaluation_options(
         "approval_helper",
         "owned_listener_roots",
         "listener_table_fixture",
+        "allow_secret_io",
     )
     if len(legacy_options) > len(names):
         maximum_arguments = len(names) + 3

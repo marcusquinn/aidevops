@@ -99,10 +99,14 @@ export async function adaptToolDefinition(input, output) {
     output.description = `${output.description.trimEnd()}\n\n${GREP_PATH_DESCRIPTION_NOTE}`;
     return;
   }
-  if (input.toolID === "shell" && input.boundedOperation === true
-    && typeof output.description === "string"
-    && !output.description.includes(BOUNDED_OPERATION_SHELL_NOTE)) {
-    output.description = `${output.description.trimEnd()}\n\n${BOUNDED_OPERATION_SHELL_NOTE}`;
+  if (input.toolID === "shell" && typeof output.description === "string") {
+    if (input.boundedOperation === true
+      && !output.description.includes(BOUNDED_OPERATION_SHELL_NOTE)) {
+      output.description = `${output.description.trimEnd()}\n\n${BOUNDED_OPERATION_SHELL_NOTE}`;
+    }
+    if (!output.description.includes(BASH_COMMAND_POLICY_NOTE)) {
+      output.description = `${output.description.trimEnd()}\n\n${BASH_COMMAND_POLICY_NOTE}`;
+    }
     return;
   }
   if (input.toolID === "bash" && typeof output.description === "string") {

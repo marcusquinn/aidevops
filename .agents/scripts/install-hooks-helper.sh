@@ -1169,7 +1169,7 @@ for h in hooks.get('PreToolUse', []):
                 has_guard_url_tools = True
         if 'complexity_advisory' in cmd:
             has_complexity = True
-        if 'secret_file_read_guard' in cmd:
+        if 'secret_file_read_guard' in cmd and matcher == 'Read|Glob|Grep|LS|NotebookRead':
             has_secret_read_guard = True
 
 has_post = False
@@ -1264,7 +1264,7 @@ complexity_advisory_entry = {
 }
 
 secret_read_guard_entry = {
-    'matcher': 'Read|Glob|NotebookRead',
+    'matcher': 'Read|Glob|Grep|LS|NotebookRead',
     'hooks': [
         {
             'type': 'command',
@@ -1304,6 +1304,11 @@ else:
         settings['hooks']['PreToolUse'].append(complexity_advisory_entry)
     if not has_hook(settings['hooks']['PreToolUse'], 'secret_file_read_guard'):
         settings['hooks']['PreToolUse'].append(secret_read_guard_entry)
+    else:
+        for entry in settings['hooks']['PreToolUse']:
+            if any('secret_file_read_guard' in sub.get('command', '') for sub in entry.get('hooks', [])):
+                if entry.get('matcher') == 'Read|Glob|NotebookRead':
+                    entry['matcher'] = 'Read|Glob|Grep|LS|NotebookRead'
 
 # GH#35655: URL-bearing tools (WebFetch, MCP browsers) never open redirect links.
 ensure_hook_in_matcher(settings['hooks']['PreToolUse'], 'WebFetch|mcp__.*', '$HOOK_COMMAND')

@@ -296,11 +296,13 @@ logs, issue bodies, command arguments, or transcripts.
 
 Secret protection is deliberately layered so one missed path does not expose raw material:
 
-1. **Pre-read deny:** OpenCode file-read tools are blocked by `quality-hooks-secret-read.mjs`; Claude Code `Read|Glob|NotebookRead` calls are blocked by `secret_file_read_guard.py`. Obvious secret paths include private SSH key names, `.pem`, `.key`, `.env`, credentials files, cloud/kube credential stores, and password-manager exports. Public key files ending `.pub` remain allowed.
-2. **Command guard:** `sandbox-exec-helper.sh` blocks shell reads of the same high-risk paths unless the caller explicitly uses the audited local bypass for a user-approved operation.
-3. **Transcript scrub:** `credential-transcript-scrub.py` redacts known token prefixes and PEM/private-key blocks if upstream prevention misses a result.
+1. **Pre-read deny:** OpenCode file-read and search tools (`read`, `glob`, `grep`, `list`) are blocked by `quality-hooks-secret-read.mjs`; Claude Code (`Read|Glob|Grep|LS|NotebookRead`) and Antigravity read/search tools are blocked by `secret_file_read_guard.py`. Obvious secret paths include private SSH key names, `.pem`, `.key`, `.env`, credentials files, host runtime/credential configs, cloud/kube credential stores, and password-manager exports. Public key files ending `.pub` remain allowed.
+2. **Command guard:** `command-policy-helper.py` (`command_policy_secret_read.py`) blocks shell commands across OpenCode (V1 `bash` and V2 `shell`), Claude Code, Antigravity, Codex, `aidevops_bounded_operation`, and `sandbox-exec-helper.sh` when parsed argv targets credential-store paths, secret files, password-manager value reads (`gopass show`/`cat`, `pass show`/`cat`, `op read`), or sensitive environment variable prints (`printenv`). `sandbox-exec-helper.sh` retains an operator-only `--allow-secret-io` CLI override for explicitly approved local operations.
+3. **Transcript scrub:** `credential-transcript-scrub.py` and `quality-hooks-output-scrub.mjs` redact known token prefixes, sensitive key/value assignments, and PEM/private-key blocks if upstream prevention misses a result.
 4. **GitHub egress guard:** the `gh` PATH shim scans issue/PR/comment body text and body files before writes to public repositories, blocking private-key material and credential-token patterns.
 5. **Pre-push guard:** `privacy-guard-pre-push.sh` blocks public pushes that introduce synthetic or real private-key material. Tests must use synthetic fixtures only; never read or commit real credential files.
+
+**Security boundary (not an OS sandbox):** Pre-read and command-policy secret guards are defense-in-depth tool-boundary checks over tool arguments and parsed argv, not an OS-level filesystem sandbox. Commands that read files indirectly (for example, through a separately written script, compiled binary, or runtime not subject to hook inspection) or exfiltrate non-standard formats can only be contained by OS-level isolation such as Seatbelt, containers, or VM boundaries.
 
 ---
 

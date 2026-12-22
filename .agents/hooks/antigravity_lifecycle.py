@@ -24,7 +24,8 @@ _DIRECT_FILE_TOOLS = frozenset({
     "multi_replace_file_content",
     "write_to_file",
 })
-_PATH_ARG_KEYS = ("Path", "TargetFile", "path", "file_path", "filePath")
+_PATH_ARG_KEYS = ("Path", "TargetFile", "AbsolutePath", "SearchPath", "SearchDirectory", "DirectoryPath", "path", "file_path", "filePath", "directory")
+_READ_INSPECTION_TOOLS = frozenset({"read_file", "view_file", "grep_search", "find_by_name", "list_dir"})
 _UNMANAGED_WORKSPACES = frozenset({"branch", "share"})
 _TRUTHY = frozenset({"1", "true", "yes"})
 
@@ -113,15 +114,21 @@ def _check_file_write(tool_name: str, args: dict[str, Any], event: dict[str, Any
     return _translate_guard_result(guard._check_canonical_write(target_path, session_id=session_id))
 
 
-def _check_file_read(args: dict[str, Any]) -> dict[str, Any]:
+def _extract_read_targets(tool_name: str, args: dict[str, Any]) -> list[str]:
+    """Return all path-like arguments from a read/search tool call."""
+    extra_keys = ("Includes", "Pattern") if tool_name == "find_by_name" else ("Includes",)
+    raw_values = [args.get(key) for key in (*_PATH_ARG_KEYS, *extra_keys)]
+    items = [item for val in raw_values for item in (val if isinstance(val, list) else [val])]
+    return [item for item in items if isinstance(item, str) and item.strip()]
+
+
+def _check_file_read(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
     """Block high-risk secret/key file reads via shared secret_file_read_guard (#aidevops:trust-boundary)."""
-    target_path = _extract_target_path(args)
-    if not target_path:
-        return _allow()
-    reason = secret_guard.secret_read_block_reason(os.path.expanduser(target_path))
-    if not reason:
-        return _allow()
-    return _translate_guard_result(secret_guard.deny(target_path, reason))
+    for target_path in _extract_read_targets(tool_name, args):
+        reason = secret_guard.secret_read_block_reason(os.path.expanduser(target_path))
+        if reason:
+            return _translate_guard_result(secret_guard.deny(target_path, reason))
+    return _allow()
 
 
 def _check_subagent_workspace(args: dict[str, Any]) -> dict[str, Any]:
@@ -156,13 +163,14 @@ def _check_pre_tool_use(event: dict[str, Any]) -> dict[str, Any]:
 
     handlers = {
         "run_command": lambda: _check_run_command(args, event),
-        "read_file": lambda: _check_file_read(args),
         "invoke_subagent": lambda: _check_subagent_workspace(args),
         "swarm": lambda: _check_subagent_workspace(args),
         "search_marketplace": _check_marketplace,
     }
     if tool_name in handlers:
         return handlers[tool_name]()
+    if tool_name in _READ_INSPECTION_TOOLS:
+        return _check_file_read(tool_name, args)
     if tool_name in _DIRECT_FILE_TOOLS:
         return _check_file_write(tool_name, args, event)
     return _allow()

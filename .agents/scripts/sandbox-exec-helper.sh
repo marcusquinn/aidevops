@@ -280,7 +280,7 @@ sandbox_run() {
 	_sandbox_run_check_secret_guard \
 		"$secret_io_guard" "$allow_secret_io" "$heuristic_text" \
 		"$timeout_secs" "$block_network" "$extra_passthrough" "$audit_cmd_str" || return $?
-	if ! _sandbox_check_command_policy "$argv_json" "$worker_id"; then
+	if ! _sandbox_check_command_policy "$argv_json" "$worker_id" "$allow_secret_io"; then
 		log_execution "$audit_cmd_str" 126 0 "$timeout_secs" "$block_network" "$extra_passthrough"
 		return 126
 	fi

@@ -43,6 +43,7 @@ export function assertLocalOnlyToolCall(tool, args = {}, policy = activeLocalOnl
   const name = String(tool || "").toLowerCase();
   switch (name) {
     case "bash":
+    case "shell":
     case "functions_bash":
       assertLocalOnlyToolDestination(canonicalizeLocalOnlyShell(args), policy);
       break;

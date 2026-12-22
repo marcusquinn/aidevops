@@ -39,6 +39,7 @@ const TOOL_OPERATION_BY_NAME = new Map([
   ["glob", "search"],
   ["osgrep", "search"],
   ["bash", "execute"],
+  ["shell", "execute"],
   ["apply_patch", "write"],
   ["edit", "write"],
   ["write", "write"],
