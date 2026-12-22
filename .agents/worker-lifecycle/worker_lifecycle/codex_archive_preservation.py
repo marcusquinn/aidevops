@@ -8,13 +8,13 @@ from pathlib import Path
 from uuid import UUID, uuid5
 
 from .cleanup_plan import prepare_cleanup
-from .preservation import _helper, _retain_base, _run, _verify
+from .preservation import _helper, _retain_base, _run, _verify, snapshot_matches
 from .storage import LifecycleRegistry, StoreConflict, encode
 from .wip_ref import native_git
 
 
 def preserve_codex_archive(
-    store: LifecycleRegistry, path: Path, repo: str, base_branch: str,
+    store: LifecycleRegistry, path: Path, source: tuple[str, str],
     root: Path, generation: str, snapshot: dict,
 ) -> dict[str, object]:
     """Preserve private administration bytes before creating a retirement plan.
@@ -23,6 +23,7 @@ def preserve_codex_archive(
     A retry verifies an existing receipt instead of replacing its archive.
     A crash before the receipt can leave an unused archive, never lost work.
     """
+    repo, base_branch = source
     operation = str(uuid5(UUID(generation), encode({
         "type": "preserve-codex-archive", "snapshot": snapshot,
         "repo": repo, "base_branch": base_branch,
@@ -38,7 +39,7 @@ def preserve_codex_archive(
         archive = Path(_helper(
             "archive", str(path), "--repo", repo, "--unattributed",
             "--reason", "unattributed-worktree", "--base-branch", base_branch,
-            "--output-root", str(root),
+            "--output-root", str(root), "--bundle-commits",
         ))
         manifest = _verify(archive, path, root, snapshot)
         if manifest.get("source_worktree") != str(path):
@@ -76,6 +77,8 @@ def preserve_codex_archive(
     if (current["generation_id"] != generation
             or current["status"] != "registered-runs-ended"):
         raise StoreConflict("registered-runs-changed-during-preservation")
+    if not snapshot_matches(path, snapshot):
+        raise StoreConflict("source-changed-during-preservation")
     with store.connection(write=True) as connection:
         store._event(connection, operation, receipt)
     return dict(current, status="archive-verified", archive=receipt["archive"],

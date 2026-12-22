@@ -306,6 +306,20 @@ class RetirementContract(unittest.TestCase):
         self.assertTrue(self.target.is_dir())
         self.assertEqual((self.target / "work.txt").read_text(), "unfinished result")
 
+    def test_codex_archive_detects_late_source_change(self):
+        from worker_lifecycle import codex_archive_preservation
+        from worker_lifecycle.wip_capture import preserve_wip
+
+        self.create()
+        admin = retirement._git("-C", str(self.target), "rev-parse", "--absolute-git-dir")
+        (Path(admin) / "codex-archive.config").write_bytes(
+            b'[codex]\n\tarchiveid = fixture-identity\n')
+        with patch.object(codex_archive_preservation, "snapshot_matches", return_value=False):
+            with self.assertRaisesRegex(StoreConflict, "source-changed-during-preservation"):
+                preserve_wip(self.store, self.target, "fixture/repository", "main", self.output)
+        self.assertTrue(self.target.is_dir())
+        self.assertEqual((self.target / "work.txt").read_text(), "unfinished result")
+
     def test_codex_archive_batch_proof_rechecks_identity_artifact(self):
         from types import SimpleNamespace
         from worker_lifecycle.retirement_proof_batch import _archive_matches_claim
