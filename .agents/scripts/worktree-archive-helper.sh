@@ -579,6 +579,13 @@ discard_failed_archive() {
 	return 0
 }
 
+bind_archive_identity() {
+	local archive_dir="$1" fingerprint="$2"
+	python3 "${SCRIPT_DIR}/worktree_archive_codex_identity.py" bind "$archive_dir" "$fingerprint" || return 1
+	python3 "${SCRIPT_DIR}/worktree_archive_runtime_config.py" bind "$archive_dir" "$fingerprint" || return 1
+	return 0
+}
+
 archive_worktree() {
 	local worktree="${1:-}"
 	shift || true
@@ -667,11 +674,7 @@ archive_worktree() {
 		die "worktree changed during archive capture: $worktree"
 		return 1
 	fi
-	python3 "${SCRIPT_DIR}/worktree_archive_codex_identity.py" bind "$archive_dir" "$fingerprint_after" || {
-		discard_failed_archive "$archive_dir"
-		return 1
-	}
-	python3 "${SCRIPT_DIR}/worktree_archive_runtime_config.py" bind "$archive_dir" "$fingerprint_after" || {
+	bind_archive_identity "$archive_dir" "$fingerprint_after" || {
 		discard_failed_archive "$archive_dir"
 		return 1
 	}
