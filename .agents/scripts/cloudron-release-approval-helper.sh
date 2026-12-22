@@ -386,6 +386,9 @@ release_request() {
 		printf '%s\nAPPROVAL_COMMAND=%s\n' "$url" "$command"
 		return 0
 	fi
+	if [[ -z "$prior_since" ]]; then
+		prior_since=$(release_retired_since "$repo" "$version")
+	fi
 	# A durable hold prevents ordinary merge automation from publishing first.
 	# Retry an interrupted request only when its dedicated PR label is present.
 	release_ensure_labels "$repo" || { release_request_interrupted "$repo" "$pr"; return 4; }
@@ -415,6 +418,37 @@ release_superseded_since() {
 	fi
 	[[ "$since" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || return 0
 	printf '%s\n' "$since"
+	return 0
+}
+
+# GH#43545: a moved head can retire its request before the next request runs.
+# Only notice age is inherited. Limit history to one page and seven days
+# since closure (not creation, so a long-running unsigned chain survives).
+release_retired_since() {
+	local repo="$1" version="$2" history="" candidate="" body="" metadata=""
+	local number="" verdict="" since="" earliest=""
+	history=$(gh api "repos/${repo}/issues?state=closed&labels=release-approval-required&sort=updated&direction=desc&per_page=100") || return 0
+	while IFS= read -r candidate; do
+		body=$(jq -r '.body' <<<"$candidate") || continue
+		metadata=$(release_metadata "$body" "$repo") || continue
+		[[ "$(jq -r '.version' <<<"$metadata")" == "$version" ]] || continue
+		since=$(release_superseded_since "$metadata" "$candidate")
+		[[ -n "$since" && ( -z "$earliest" || "$since" < "$earliest" ) ]] || continue
+		number=$(jq -r '.number' <<<"$candidate") || continue
+		[[ "$number" =~ ^[1-9][0-9]*$ ]] || continue
+		if verdict=$(release_verify "$repo" "$number"); then
+			continue
+		fi
+		[[ "$verdict" == NO_APPROVAL ]] || continue
+		release_request_pr_unmerged "$repo" "$body" || continue
+		earliest="$since"
+	done < <(jq -c --arg trusted "$RELEASE_TRUSTED_AUTHOR" --arg marker "<!-- aidevops:cloudron-release-approval ${version} -->" '
+		.[] | select(.pull_request == null and .state_reason == "not_planned")
+		| select((.author_association // "") | test($trusted))
+		| select((.body // "") | contains($marker))
+		| select(.closed_at | fromdateiso8601? | . >= now - 7*86400 and . <= now)
+	' <<<"$history")
+	printf '%s\n' "$earliest"
 	return 0
 }
 
