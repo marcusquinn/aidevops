@@ -36,6 +36,7 @@ function createRecoveryHost(behavior, stats) {
         exited,
         kill: async () => {
           stats.killCount += 1;
+          stats.onKill?.();
           resolveExit(0);
         },
         async write(line) {
@@ -78,9 +79,9 @@ function createRecoveryKit(replies, stats) {
   };
 }
 
-function createRecoveryHarness(behavior) {
+function createRecoveryHarness(behavior, { onKill } = {}) {
   let registered = null;
-  const stats = { spawnCount: 0, killCount: 0, restoreCount: 0 };
+  const stats = { spawnCount: 0, killCount: 0, restoreCount: 0, onKill };
   const replies = [];
   apply({
     react: { createElement: () => null },
@@ -94,7 +95,7 @@ function createRecoveryHarness(behavior) {
     },
   });
 
-  async function runTurn() {
+  async function runTurn(overrides = {}) {
     let donePromise;
     await registered.run({
       agent: { key: "agent:1", name: "aidevops-test" },
@@ -102,6 +103,7 @@ function createRecoveryHarness(behavior) {
       workingUntil(promise) {
         donePromise = promise;
       },
+      ...overrides,
     });
     return donePromise;
   }
@@ -208,6 +210,89 @@ test("transparently restarts ACP on -32001 restartRequired during session/new an
   assert.equal(outcome.ok, false);
   assert.equal(failing.stats.spawnCount, 2);
   assert.match(failing.replies[0].text, /still broken/);
+});
+
+test("acknowledges before a cold start, gives the first session/new the start bound, and restarts once on timeout (GH#43458)", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const flush = async () => {
+    for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+  const events = [];
+  const h = createRecoveryHarness(({ generation, msg, emit }) => {
+    if (msg.method === "session/new") {
+      events.push(`new:${generation}`);
+      // The first process hangs while booting, as a slow OpenCode V2 cold start can.
+      if (generation === 1) return;
+      emit({ jsonrpc: "2.0", id: msg.id, result: { sessionId: `ses_${generation}` } });
+      return;
+    }
+    if (msg.method === "session/prompt") {
+      emit({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: msg.params.sessionId,
+          update: { sessionUpdate: "agent_message_chunk", content: { text: "Warmed up." } },
+        },
+      });
+      emit({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+    }
+  });
+
+  // runTurn resolves with the turn's result, so start it without awaiting.
+  const done = h.runTurn({
+    acknowledged: () => events.push("ack"),
+    step: (title) => events.push(`step:${title}`),
+  });
+  await flush();
+  assert.deepEqual(events, ["ack", "step:Starting aidevops", "new:1"]);
+
+  // The 60 s request bound no longer applies to a new process's first session.
+  t.mock.timers.tick(61_000);
+  await flush();
+  assert.equal(h.stats.killCount, 0);
+
+  t.mock.timers.tick(120_000);
+  await flush();
+  assert.deepEqual(await done, { ok: true });
+  assert.equal(h.stats.spawnCount, 2);
+  assert.deepEqual(events, [
+    "ack",
+    "step:Starting aidevops",
+    "new:1",
+    "step:Starting aidevops",
+    "new:2",
+    "step:Writing reply",
+  ]);
+  assert.equal(h.replies.length, 1);
+  assert.equal(h.replies[0].text, "Warmed up.");
+});
+
+test("Stop during the ACP restart skips the second session attempt (GH#43458)", async () => {
+  let stop;
+  const steps = [];
+  const h = createRecoveryHarness(
+    ({ msg, emit }) => {
+      if (msg.method !== "session/new") return;
+      emit({
+        jsonrpc: "2.0",
+        id: msg.id,
+        error: { code: -32001, message: "restart required", data: { restartRequired: true } },
+      });
+    },
+    // Only restartAcp() kills here, so Stop lands after the retry was chosen.
+    { onKill: () => void stop() },
+  );
+  const result = await h.runTurn({
+    interruptible: (fn) => {
+      stop = fn;
+    },
+    step: (title) => steps.push(title),
+  });
+  assert.deepEqual(result, { ok: true, stopped: true });
+  assert.equal(h.stats.spawnCount, 1);
+  assert.deepEqual(steps, ["Starting aidevops"]);
+  assert.equal(h.replies.length, 0);
 });
 
 async function handleResumePrompt(msg, emit, mcpHandler) {
