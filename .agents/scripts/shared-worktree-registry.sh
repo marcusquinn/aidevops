@@ -426,6 +426,25 @@ _wt_delete_owner_row() {
 	return 0
 }
 
+# Only schema constants are accepted as SQL identifiers.
+_wt_ensure_owner_column() {
+	local column="$1" present
+	case "$column" in
+	owner_dead_seen_at | owner_comm | owner_process_start) ;;
+	*) return 1 ;;
+	esac
+	present=$(_wt_sqlite3 "$WORKTREE_REGISTRY_DB" "
+		SELECT 1 FROM pragma_table_info('worktree_owners')
+		WHERE name = '$column';
+	" 2>/dev/null || echo "")
+	if [[ -z "$present" ]]; then
+		_wt_sqlite3 "$WORKTREE_REGISTRY_DB" "
+			ALTER TABLE worktree_owners ADD COLUMN $column TEXT DEFAULT '';
+		" 2>/dev/null || return 1
+	fi
+	return 0
+}
+
 # Initialize the registry database
 _init_registry_db() {
 	mkdir -p "$WORKTREE_REGISTRY_DIR" 2>/dev/null || true
@@ -444,41 +463,10 @@ _init_registry_db() {
         );
     " 2>/dev/null || true
 
-	local has_dead_seen_column
-	has_dead_seen_column=$(_wt_sqlite3 "$WORKTREE_REGISTRY_DB" "
-        SELECT 1 FROM pragma_table_info('worktree_owners')
-        WHERE name = 'owner_dead_seen_at';
-    " 2>/dev/null || echo "")
-	if [[ -z "$has_dead_seen_column" ]]; then
-		_wt_sqlite3 "$WORKTREE_REGISTRY_DB" "
-            ALTER TABLE worktree_owners
-            ADD COLUMN owner_dead_seen_at TEXT DEFAULT '';
-        " 2>/dev/null || true
-	fi
-
-	local has_owner_comm_column
-	has_owner_comm_column=$(_wt_sqlite3 "$WORKTREE_REGISTRY_DB" "
-        SELECT 1 FROM pragma_table_info('worktree_owners')
-        WHERE name = 'owner_comm';
-    " 2>/dev/null || echo "")
-	if [[ -z "$has_owner_comm_column" ]]; then
-		_wt_sqlite3 "$WORKTREE_REGISTRY_DB" "
-            ALTER TABLE worktree_owners
-            ADD COLUMN owner_comm TEXT DEFAULT '';
-		" 2>/dev/null || true
-	fi
-
+	_wt_ensure_owner_column owner_dead_seen_at || true
+	_wt_ensure_owner_column owner_comm || true
+	_wt_ensure_owner_column owner_process_start || return 1
 	local has_owner_process_start_column
-	has_owner_process_start_column=$(_wt_sqlite3 "$WORKTREE_REGISTRY_DB" "
-        SELECT 1 FROM pragma_table_info('worktree_owners')
-        WHERE name = 'owner_process_start';
-    " 2>/dev/null || echo "")
-	if [[ -z "$has_owner_process_start_column" ]]; then
-		_wt_sqlite3 "$WORKTREE_REGISTRY_DB" "
-            ALTER TABLE worktree_owners
-            ADD COLUMN owner_process_start TEXT DEFAULT '';
-		" 2>/dev/null || return 1
-	fi
 	has_owner_process_start_column=$(_wt_sqlite3 "$WORKTREE_REGISTRY_DB" "
         SELECT 1 FROM pragma_table_info('worktree_owners')
         WHERE name = 'owner_process_start';
@@ -506,59 +494,7 @@ remove_canonical_worktree_owner() {
 # GH#43068: an enrolled tree admits the owner as a lifecycle run first; a
 # refusal (closed generation, unavailable store) fails without a registry write.
 register_worktree() {
-	local wt_path="$1"
-	local branch="$2"
-	shift 2
-
-	local task_id="" batch_id="" session_id="" owner_pid_override="" lifecycle_opt_out=0
-	while [[ $# -gt 0 ]]; do
-		case "$1" in
-		--no-lifecycle-admit)
-			lifecycle_opt_out=1
-			shift
-			;;
-		--task)
-			task_id="${2:-}"
-			shift 2
-			;;
-		--batch)
-			batch_id="${2:-}"
-			shift 2
-			;;
-		--session)
-			session_id="${2:-}"
-			shift 2
-			;;
-		--owner-pid)
-			owner_pid_override="${2:-}"
-			shift 2
-			;;
-		*) shift ;;
-		esac
-	done
-
-	if [[ -z "$session_id" ]]; then
-		session_id=$(_wt_caller_session_id)
-	fi
-
-	local owner_pid
-	owner_pid=$(_resolve_worktree_owner_pid "$owner_pid_override")
-	local owner_comm
-	owner_comm=$(_get_proc_comm "$owner_pid")
-	local owner_process_start=""
-	owner_process_start=$(_wt_process_start_token_for_pid "$owner_pid") || return 1
-
-	_init_registry_db || return 1
-	wt_path=$(_wt_registry_lookup_path "$wt_path")
-	if _wt_path_is_canonical "$wt_path"; then
-		_wt_delete_owner_row "$wt_path" || return 1
-		return 1
-	fi
-	_wt_admit_lifecycle_owner "$wt_path" "$owner_pid" "$session_id" "$task_id" "$lifecycle_opt_out" || return 1
-
-	python3 "${_WORKTREE_REGISTRY_SCRIPT_DIR}/shared-worktree-registry-owner.py" register \
-		"$WORKTREE_REGISTRY_DB" "$wt_path" "$branch" "$owner_pid" "$session_id" \
-		"$batch_id" "$task_id" "$owner_comm" "$owner_process_start" 0 || return 1
+	_wt_record_owner register "$@" || return 1
 	return 0
 }
 
@@ -596,36 +532,39 @@ _wt_claim_owner_record() {
 #   1 - another live owner currently holds the worktree, or (GH#43068) the
 #       enrolled tree refused lifecycle admission (WORKTREE_CLAIM_STATUS=unavailable)
 claim_worktree_ownership() {
-	local wt_path="$1"
-	local branch="$2"
-	shift 2
 	# A failure to inspect/write the registry is not proof of another live owner.
 	WORKTREE_CLAIM_STATUS="unavailable"
+	_wt_record_owner claim "$@" || return 1
+	return 0
+}
 
+# Register admits before writing; claim admits only after winning the row.
+_wt_record_owner() {
+	local mode="$1" wt_path="$2" branch="$3"
+	shift 3
 	local task_id="" batch_id="" session_id="" owner_pid_override="" lifecycle_opt_out=0
 	while [[ $# -gt 0 ]]; do
-		case "$1" in
+		local option="$1"
+		shift
+		case "$option" in
 		--no-lifecycle-admit)
 			lifecycle_opt_out=1
+			;;
+		--task | --batch | --session | --owner-pid)
+			# An explicit empty task is valid; a missing value must not eat a flag.
+			[[ $# -gt 0 ]] || return 1
+			local value="$1"
+			case "$value" in
+			--task | --batch | --session | --owner-pid | --no-lifecycle-admit) return 1 ;;
+			esac
+			case "$option" in
+			--task) task_id="$value" ;;
+			--batch) batch_id="$value" ;;
+			--session) session_id="$value" ;;
+			--owner-pid) owner_pid_override="$value" ;;
+			esac
 			shift
 			;;
-		--task)
-			task_id="${2:-}"
-			shift 2
-			;;
-		--batch)
-			batch_id="${2:-}"
-			shift 2
-			;;
-		--session)
-			session_id="${2:-}"
-			shift 2
-			;;
-		--owner-pid)
-			owner_pid_override="${2:-}"
-			shift 2
-			;;
-		*) shift ;;
 		esac
 	done
 
@@ -639,14 +578,25 @@ claim_worktree_ownership() {
 	owner_comm=$(_get_proc_comm "$owner_pid")
 	local owner_process_start=""
 	owner_process_start=$(_wt_process_start_token_for_pid "$owner_pid") || return 1
+
 	local trusted_opencode_session=0
-	_wt_is_trusted_opencode_session "$session_id" && trusted_opencode_session=1
+	if [[ "$mode" == "claim" ]] && _wt_is_trusted_opencode_session "$session_id"; then
+		trusted_opencode_session=1
+	fi
 
 	_init_registry_db || return 1
 	wt_path=$(_wt_registry_lookup_path "$wt_path")
 	if _wt_path_is_canonical "$wt_path"; then
 		_wt_delete_owner_row "$wt_path" || return 1
 		return 1
+	fi
+	if [[ "$mode" == "register" ]]; then
+		_wt_admit_lifecycle_owner "$wt_path" "$owner_pid" "$session_id" "$task_id" "$lifecycle_opt_out" || return 1
+
+		python3 "${_WORKTREE_REGISTRY_SCRIPT_DIR}/shared-worktree-registry-owner.py" register \
+			"$WORKTREE_REGISTRY_DB" "$wt_path" "$branch" "$owner_pid" "$session_id" \
+			"$batch_id" "$task_id" "$owner_comm" "$owner_process_start" 0 || return 1
+		return 0
 	fi
 
 	local final_owner_info=""
@@ -770,7 +720,7 @@ transfer_worktree_ownership_if_expected() {
 	[[ -n "$wt_path" && -n "$task_id" && "$task_id" == "$expected_task_id" ]] || return 1
 	[[ "$expected_owner_pid" =~ ^[0-9]+$ && -n "$expected_created_at" && -n "$expected_process_start" ]] || return 1
 	if [[ -z "$session_id" ]]; then
-		session_id="${OPENCODE_SESSION_ID:-${CLAUDE_SESSION_ID:-}}"
+		session_id=$(_wt_caller_session_id)
 	fi
 
 	local owner_pid=""
@@ -886,12 +836,20 @@ unregister_worktree_if_owner_pid() {
 # This atomic compare-and-delete prevents cleanup failure paths from erasing a
 # replacement owner that reused the same process ID.
 unregister_worktree_if_owner_contract() {
+	_wt_exact_owner_contract delete "$@" || return 1
+	return 0
+}
+
+# The check and the atomic delete must match the same process generation.
+_wt_exact_owner_contract() {
+	local action="$1"
+	shift
 	local wt_path="$1"
 	local expected_owner_pid="$2"
 	local expected_owner_session="$3"
 	local expected_task_id="$4"
 	local expected_process_start=""
-	local changed="0"
+	local predicate result
 
 	[[ "$expected_owner_pid" =~ ^[0-9]+$ ]] || return 1
 	[[ -n "$expected_owner_session" && -n "$expected_task_id" ]] || return 1
@@ -899,17 +857,29 @@ unregister_worktree_if_owner_contract() {
 	command -v sqlite3 >/dev/null 2>&1 || return 1
 	[[ -f "$WORKTREE_REGISTRY_DB" ]] || return 1
 	wt_path=$(_wt_registry_lookup_path "$wt_path") || return 1
-	changed=$(_wt_sqlite3 "$WORKTREE_REGISTRY_DB" "
-		DELETE FROM worktree_owners
-		WHERE worktree_path = '$(_wt_sql_escape "$wt_path")'
+	predicate="worktree_path = '$(_wt_sql_escape "$wt_path")'
 		  AND owner_pid = ${expected_owner_pid}
 		  AND owner_session = '$(_wt_sql_escape "$expected_owner_session")'
 		  AND task_id = '$(_wt_sql_escape "$expected_task_id")'
-		  AND COALESCE(owner_process_start, '') = '$(_wt_sql_escape "$expected_process_start")';
-		SELECT changes();
-	" 2>/dev/null) || return 1
-	[[ "$changed" == "1" ]] || return 1
-	_wt_relinquish_lifecycle_owner "$wt_path" "$expected_owner_pid" "$expected_owner_session"
+		  AND COALESCE(owner_process_start, '') = '$(_wt_sql_escape "$expected_process_start")'"
+	case "$action" in
+	check)
+		result=$(_wt_sqlite3 "$WORKTREE_REGISTRY_DB" "
+			SELECT 1 FROM worktree_owners WHERE $predicate LIMIT 1;
+		" 2>/dev/null) || return 1
+		;;
+	delete)
+		result=$(_wt_sqlite3 "$WORKTREE_REGISTRY_DB" "
+			DELETE FROM worktree_owners WHERE $predicate;
+			SELECT changes();
+		" 2>/dev/null) || return 1
+		;;
+	*) return 1 ;;
+	esac
+	[[ "$result" == "1" ]] || return 1
+	if [[ "$action" == "delete" ]]; then
+		_wt_relinquish_lifecycle_owner "$wt_path" "$expected_owner_pid" "$expected_owner_session"
+	fi
 	return 0
 }
 
@@ -947,30 +917,7 @@ unregister_worktree_if_owner_session() {
 # contract. Callers use this positive proof after acquiring destructive leases;
 # missing, replaced, malformed, or unreadable registry evidence must fail closed.
 worktree_has_exact_owner_contract() {
-	local wt_path="$1"
-	local expected_owner_pid="$2"
-	local expected_owner_session="$3"
-	local expected_task_id="$4"
-	local expected_process_start=""
-	local exact_match=""
-
-	[[ "$expected_owner_pid" =~ ^[0-9]+$ ]] || return 1
-	[[ -n "$expected_owner_session" && -n "$expected_task_id" ]] || return 1
-	expected_process_start=$(_wt_process_start_token_for_pid "$expected_owner_pid") || return 1
-	command -v sqlite3 >/dev/null 2>&1 || return 1
-	[[ -f "$WORKTREE_REGISTRY_DB" ]] || return 1
-	wt_path=$(_wt_registry_lookup_path "$wt_path") || return 1
-	exact_match=$(_wt_sqlite3 "$WORKTREE_REGISTRY_DB" "
-		SELECT 1
-		FROM worktree_owners
-		WHERE worktree_path = '$(_wt_sql_escape "$wt_path")'
-		  AND owner_pid = ${expected_owner_pid}
-		  AND owner_session = '$(_wt_sql_escape "$expected_owner_session")'
-		  AND task_id = '$(_wt_sql_escape "$expected_task_id")'
-		  AND COALESCE(owner_process_start, '') = '$(_wt_sql_escape "$expected_process_start")'
-		LIMIT 1;
-	" 2>/dev/null) || return 1
-	[[ "$exact_match" == "1" ]] || return 1
+	_wt_exact_owner_contract check "$@" || return 1
 	return 0
 }
 
