@@ -55,11 +55,16 @@ process.env.AIDEVOPS_LIFECYCLE_STATE_DIR = join(lifecycleRoot, "state");
 process.env.OPENCODE_PID = String(process.pid);
 process.env.OPENCODE_PID_START_IDENTITY = processStartIdentity(process.pid);
 process.env.OPENCODE_SESSION_ID = "fixture-owner";
-after(() => {
-  for (const key of lifecycleKeys) {
-    if (lifecycleEnvironment[key] === undefined) delete process.env[key];
-    else process.env[key] = lifecycleEnvironment[key];
+
+function restoreEnvironment(snapshot) {
+  for (const [key, value] of Object.entries(snapshot)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
   }
+}
+
+after(() => {
+  restoreEnvironment(lifecycleEnvironment);
   rmSync(lifecycleRoot, { recursive: true, force: true });
 });
 
@@ -1286,10 +1291,7 @@ test("headless workers cannot write or run mutating git in sibling worktrees", (
     delete process.env.AIDEVOPS_HEADLESS;
     assert.doesNotThrow(() => checkCanonicalWriteSafetyGate(join(sibling, "README.md"), scriptsDir, linked));
   } finally {
-    for (const key of keys) {
-      if (previous[key] === undefined) delete process.env[key];
-      else process.env[key] = previous[key];
-    }
+    restoreEnvironment(previous);
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -1357,10 +1359,7 @@ test("headless workers may mutate only worktrees enrolled for their own issue", 
       /Sibling worktrees are read-only for workers/,
     );
   } finally {
-    for (const key of keys) {
-      if (previous[key] === undefined) delete process.env[key];
-      else process.env[key] = previous[key];
-    }
+    restoreEnvironment(previous);
     rmSync(root, { recursive: true, force: true });
   }
 });
