@@ -10,6 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.472] - 2026-12-23
+
+### Added
+
+- complete base_image_updates digest, baseline, and CLI support (#43616)
+- detect base 6.0.x unsigned Redis APT source and guide build-fix splits (#43614)
+
+### Fixed
+
+- refuse approval requests for dirty PRs or already-published versions (#43615)
+
 ## [3.39.471] - 2026-12-23
 
 ### Changed
