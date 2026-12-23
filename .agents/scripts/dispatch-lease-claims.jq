@@ -88,8 +88,10 @@ input as $comments |
         | select(trusted_author(.claim_association; .claim_author))
    )) as $parsed_claims |
 # Keep every event in snapshot order, including comments carrying both markers.
-(reduce (select($parsed_claims != []) | $comments[] | comment_events) as $event
-    ({}; .[$event.key] += [$event])) as $index |
+([select($parsed_claims != []) | $comments[] | comment_events]
+ | group_by(.key)
+ | map({key: .[0].key, value: .})
+ | from_entries) as $index |
 [$parsed_claims[]
  | . as $claim
  | [$claim.created_epoch, ($claim.id | tonumber? // 0)] as $order
