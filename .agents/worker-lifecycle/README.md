@@ -1,15 +1,15 @@
 # Worker Lifecycle
 
-Portable, user-space worker lifecycle tracking, developed as an observe-only replacement for
-the legacy lifecycle. See [DESIGN.md](DESIGN.md) for the full architecture.
+Portable, user-space worker lifecycle tracking and the single authority for retiring
+linked worktrees. See [DESIGN.md](DESIGN.md) for the full architecture.
 
 ## Process observation
 
 Python 3.9+ at runtime (the framework floor: macOS `/usr/bin/python3`; static checks
 target 3.10, so keep 3.10+ `typing` names under `TYPE_CHECKING`, GH#38706); standard
 library only. No installation, daemon, database or scheduler
-is needed for this slice. No command changes worktrees, ownership, legacy state,
-or processes. Python bytecode writes can be disabled with `-B` as below.
+is needed for process observation, and its commands change no worktrees, ownership,
+legacy state or processes. Python bytecode writes can be disabled with `-B` as below.
 
 Run from this directory:
 
@@ -82,8 +82,8 @@ reconciliation. These integrations do not establish coverage of every interactiv
 session or runtime. Native macOS AI-worker/sandbox launcher verification remains
 outstanding. See [COMPATIBILITY.md](COMPATIBILITY.md) for tested fingerprints.
 
-The launcher-independent, report-only cleanup decision table and preservation
-requirements are documented in [CLEANUP.md](CLEANUP.md). The temporary
+The cleanup decision table, preservation requirements and retirement commands are
+documented in [CLEANUP.md](CLEANUP.md). The temporary
 observation-era legacy cleanup pass was removed in GH#42505.
 
 For the new native storage/exec checks, copy the standalone
