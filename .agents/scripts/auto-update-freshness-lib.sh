@@ -55,10 +55,7 @@ run_freshness_checks() {
 		# shellcheck source=opencode-v2-runtime-upgrade-lib.sh
 		(source "$v2_upgrade_lib" && opencode_v2_apply_deferred_bundle_restart) >>"$LOG_FILE" 2>&1 || true
 	fi
-	if [[ -f "$HOME/.aidevops/runtimes/opencode-v2/archive-sync/enabled" && -f "$SCRIPT_DIR/opencode_archive_sync.py" ]]; then
-		python3 "$SCRIPT_DIR/opencode_archive_sync.py" --scheduled >>"$LOG_FILE" 2>&1 ||
-			log_warn "OpenCode V2 archive sync deferred; check aidevops opencode-runtime archive-sync"
-	fi
+	_run_opencode_v2_archive_sync
 	check_skill_freshness
 	check_openclaw_freshness
 	check_tool_freshness
@@ -989,5 +986,183 @@ update_venv_health_timestamp() {
 				'{last_venv_health_check: $ts}' >"$STATE_FILE"
 		fi
 	fi
+	return 0
+}
+
+# =============================================================================
+# OpenCode V2 archive-sync scheduled run & repeated-deferral alert (GH#43648)
+# =============================================================================
+
+_ARCHIVE_SYNC_REASON_UNKNOWN="unspecified_error"
+
+_archive_sync_deferral_state_path() {
+	local v2_root="${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}"
+	printf '%s/archive-sync/deferral-state.json\n' "$v2_root"
+	return 0
+}
+
+_archive_sync_now_epoch() {
+	local uint_re='^[0-9]+$'
+	if [[ -n "${AIDEVOPS_ARCHIVE_SYNC_NOW_EPOCH:-}" && "${AIDEVOPS_ARCHIVE_SYNC_NOW_EPOCH}" =~ $uint_re ]]; then
+		printf '%s\n' "$AIDEVOPS_ARCHIVE_SYNC_NOW_EPOCH"
+		return 0
+	fi
+	date +%s
+	return 0
+}
+
+_archive_sync_extract_reason() {
+	local output="${1:-}"
+	local reason_re='\(([a-z0-9_]+)\)'
+	if [[ "$output" =~ $reason_re ]]; then
+		printf '%s\n' "${BASH_REMATCH[1]}"
+		return 0
+	fi
+	printf '%s\n' "$_ARCHIVE_SYNC_REASON_UNKNOWN"
+	return 0
+}
+
+_archive_sync_recovery_hint() {
+	local reason="${1:-$_ARCHIVE_SYNC_REASON_UNKNOWN}"
+	case "$reason" in
+	service_missing) printf "run 'opencode2 service start'" ;;
+	service_non_loopback) printf "run 'opencode2 service unset hostname && opencode2 service start'" ;;
+	*) printf "run 'opencode2 service restart' when idle or check 'aidevops opencode-runtime archive-sync'" ;;
+	esac
+	return 0
+}
+
+_archive_sync_emit_tui_toast() {
+	local reason="$1" count="$2" now_epoch="$3"
+	local toast_dir="${AIDEVOPS_V2_TOAST_DIR:-${HOME}/.aidevops/.agent-workspace/state/v2-tui-toasts}"
+	local spool_path="${toast_dir}/toasts.jsonl"
+	# #aidevops:trust-boundary: refuse symlinked toast spool directory or file.
+	[[ ! -L "$toast_dir" && ! -L "$spool_path" ]] || return 1
+	command -v jq >/dev/null 2>&1 || return 1
+	mkdir -p "$toast_dir" 2>/dev/null || return 1
+	chmod 700 "$toast_dir" 2>/dev/null || true
+	local hint="" msg="" entry="" tmp_file=""
+	hint=$(_archive_sync_recovery_hint "$reason")
+	msg="OpenCode V2 archive sync deferred ${count} consecutive cycles (reason: ${reason}); ${hint}"
+	entry=$(jq -cn \
+		--arg id "ocas-${now_epoch}-$$" \
+		--argjson ts "$((now_epoch * 1000))" \
+		--arg title "OpenCode V2 archive sync stalled" \
+		--arg msg "$msg" \
+		'{id: $id, ts: $ts, sessionID: "", toast: {title: $title, message: $msg, variant: "warning", duration: 12000}}' 2>/dev/null) || return 1
+	tmp_file="${toast_dir}/.toasts.ocas.$$.tmp"
+	if [[ -f "$spool_path" && ! -L "$spool_path" ]]; then
+		{
+			tail -n 39 "$spool_path" 2>/dev/null || true
+			printf '%s\n' "$entry"
+		} >"$tmp_file" || {
+			rm -f "$tmp_file" 2>/dev/null || true
+			return 1
+		}
+	else
+		printf '%s\n' "$entry" >"$tmp_file" || {
+			rm -f "$tmp_file" 2>/dev/null || true
+			return 1
+		}
+	fi
+	chmod 600 "$tmp_file" 2>/dev/null || true
+	mv -f "$tmp_file" "$spool_path" 2>/dev/null || {
+		rm -f "$tmp_file" 2>/dev/null || true
+		return 1
+	}
+	return 0
+}
+
+_archive_sync_clear_deferral() {
+	local state_file=""
+	state_file=$(_archive_sync_deferral_state_path)
+	# #aidevops:trust-boundary: never follow or delete symlinked state.
+	[[ -f "$state_file" && ! -L "$state_file" ]] || return 0
+	rm -f "$state_file" 2>/dev/null || true
+	return 0
+}
+
+_archive_sync_record_deferral() {
+	local reason="${1:-$_ARCHIVE_SYNC_REASON_UNKNOWN}"
+	local state_file="" state_dir="" now_epoch="" first_epoch="" count=0 last_toast=0
+	local threshold="${AIDEVOPS_ARCHIVE_SYNC_ALERT_THRESHOLD:-6}"
+	local toast_interval="${AIDEVOPS_ARCHIVE_SYNC_TOAST_INTERVAL_SECONDS:-86400}"
+	local uint_re='^[0-9]+$'
+	[[ "$threshold" =~ $uint_re && "$threshold" -ge 1 ]] || threshold=6
+	[[ "$toast_interval" =~ $uint_re && "$toast_interval" -ge 60 ]] || toast_interval=86400
+	state_file=$(_archive_sync_deferral_state_path)
+	state_dir="${state_file%/*}"
+	# #aidevops:trust-boundary: refuse symlinked state dir or file.
+	[[ ! -L "$state_dir" && ! -L "$state_file" ]] || return 0
+	command -v jq >/dev/null 2>&1 || return 0
+	mkdir -p "$state_dir" 2>/dev/null || return 0
+	chmod 700 "$state_dir" 2>/dev/null || true
+	now_epoch=$(_archive_sync_now_epoch)
+	first_epoch="$now_epoch"
+	if [[ -f "$state_file" && ! -L "$state_file" ]]; then
+		local existing="" ex_first="" ex_count="" ex_toast=""
+		if existing=$(jq -er '[(.first_deferred_epoch // 0), (.deferral_count // 0), (.last_toast_epoch // 0)] | @tsv' "$state_file" 2>/dev/null); then
+			IFS=$'\t' read -r ex_first ex_count ex_toast <<<"$existing"
+			[[ "$ex_first" =~ $uint_re && "$ex_first" -gt 0 ]] && first_epoch="$ex_first"
+			[[ "$ex_count" =~ $uint_re ]] && count="$ex_count"
+			[[ "$ex_toast" =~ $uint_re ]] && last_toast="$ex_toast"
+		fi
+	fi
+	count=$((count + 1))
+	if ((count >= threshold)) && ((last_toast == 0 || now_epoch - last_toast >= toast_interval)); then
+		if _archive_sync_emit_tui_toast "$reason" "$count" "$now_epoch"; then
+			last_toast="$now_epoch"
+		fi
+	fi
+	local tmp_file="${state_file}.$$.tmp"
+	if jq -n \
+		--arg reason "$reason" \
+		--argjson first "$first_epoch" \
+		--argjson last "$now_epoch" \
+		--argjson cnt "$count" \
+		--argjson toast "$last_toast" \
+		'{first_deferred_epoch: $first, last_deferred_epoch: $last, deferral_count: $cnt, reason: $reason, last_toast_epoch: $toast}' \
+		>"$tmp_file" 2>/dev/null; then
+		chmod 600 "$tmp_file" 2>/dev/null || true
+		mv -f "$tmp_file" "$state_file" 2>/dev/null || rm -f "$tmp_file" 2>/dev/null || true
+	else
+		rm -f "$tmp_file" 2>/dev/null || true
+	fi
+	return 0
+}
+
+opencode_v2_archive_sync_deferral_summary() {
+	local state_file="" threshold="${AIDEVOPS_ARCHIVE_SYNC_ALERT_THRESHOLD:-6}"
+	local uint_re='^[0-9]+$'
+	[[ "$threshold" =~ $uint_re && "$threshold" -ge 1 ]] || threshold=6
+	state_file=$(_archive_sync_deferral_state_path)
+	[[ -f "$state_file" && ! -L "$state_file" ]] || return 1
+	command -v jq >/dev/null 2>&1 || return 1
+	local fields="" count="" reason=""
+	fields=$(jq -er --arg fallback "$_ARCHIVE_SYNC_REASON_UNKNOWN" '[(.deferral_count // 0 | tostring), (.reason // $fallback)] | @tsv' "$state_file" 2>/dev/null) || return 1
+	IFS=$'\t' read -r count reason <<<"$fields"
+	[[ "$count" =~ $uint_re ]] && ((count >= threshold)) || return 1
+	local hint=""
+	hint=$(_archive_sync_recovery_hint "$reason")
+	printf 'opencode2 archive sync deferred %s consecutive cycle(s) (reason: %s); %s\n' "$count" "$reason" "$hint"
+	return 0
+}
+
+_run_opencode_v2_archive_sync() {
+	local v2_root="${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}"
+	local sync_script="$SCRIPT_DIR/opencode_archive_sync.py"
+	[[ -f "${v2_root}/archive-sync/enabled" && -f "$sync_script" ]] || return 0
+	local sync_output="" sync_rc=0 reason=""
+	sync_output=$(python3 "$sync_script" --scheduled 2>&1) || sync_rc=$?
+	if [[ -n "$sync_output" ]]; then
+		printf '%s\n' "$sync_output" >>"$LOG_FILE"
+	fi
+	if [[ "$sync_rc" -eq 0 ]]; then
+		_archive_sync_clear_deferral
+		return 0
+	fi
+	reason=$(_archive_sync_extract_reason "$sync_output")
+	_archive_sync_record_deferral "$reason"
+	log_warn "OpenCode V2 archive sync deferred (reason: ${reason}); check aidevops opencode-runtime archive-sync"
 	return 0
 }

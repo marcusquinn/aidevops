@@ -130,6 +130,30 @@ def _is_non_loopback_bind(raw_url: str) -> str | None:
     return host
 
 
+def _diagnose_service_url(raw_url: object) -> str:
+    """Return a static reason code describing why a service URL failed loopback validation."""
+    if not isinstance(raw_url, str) or not raw_url.strip():
+        return "service_url_missing"
+    if _is_non_loopback_bind(raw_url) is not None:
+        return "service_non_loopback"
+    return "service_invalid_url"
+
+
+def diagnose_loopback_service_error(service_path: Path) -> str:
+    """Return a fixed static reason code when load_loopback_service cannot load service_path."""
+    # #aidevops:trust-boundary: static reason codes only; never leak paths, URLs, or secrets.
+    path_checks = (
+        (service_path.is_symlink(), "service_symlink"),
+        (not service_path.exists(), "service_missing"),
+        (not service_path.is_file(), "service_not_file"),
+    )
+    reason = next((code for failed, code in path_checks if failed), "")
+    if reason:
+        return reason
+    data = read_regular_json(service_path)
+    return "service_invalid_json" if data is None else _diagnose_service_url(data.get("url"))
+
+
 def describe_loopback_service_error(service_path: Path, action: str) -> str:
     """Return an actionable message distinguishing offline vs non-loopback V2 service binds."""
     data = read_regular_json(service_path) or {}

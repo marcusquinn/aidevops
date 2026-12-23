@@ -928,11 +928,19 @@ _v2_reboot_trigger_status() {
 
 _v2_upgrade_deferral_status() {
 	local upgrade_lib="${SCRIPT_DIR}/opencode-v2-runtime-upgrade-lib.sh"
-	[[ -f "$upgrade_lib" ]] || return 0
-	local summary=""
-	# shellcheck source=opencode-v2-runtime-upgrade-lib.sh
-	summary=$(source "$upgrade_lib" 2>/dev/null && opencode_v2_upgrade_deferral_summary 2>/dev/null || true)
-	[[ -n "$summary" ]] && printf '  V2 upgrade:      %s\n' "$summary"
+	if [[ -f "$upgrade_lib" ]]; then
+		local summary=""
+		# shellcheck source=opencode-v2-runtime-upgrade-lib.sh
+		summary=$(source "$upgrade_lib" 2>/dev/null && opencode_v2_upgrade_deferral_summary 2>/dev/null || true)
+		[[ -n "$summary" ]] && printf '  V2 upgrade:      %s\n' "$summary"
+	fi
+	local freshness_lib="${SCRIPT_DIR}/auto-update-freshness-lib.sh"
+	if [[ -f "$freshness_lib" ]]; then
+		local archive_summary=""
+		# shellcheck source=auto-update-freshness-lib.sh
+		archive_summary=$(source "$freshness_lib" 2>/dev/null && opencode_v2_archive_sync_deferral_summary 2>/dev/null || true)
+		[[ -n "$archive_summary" ]] && printf '  Archive sync:    %s\n' "$archive_summary"
+	fi
 	return 0
 }
 

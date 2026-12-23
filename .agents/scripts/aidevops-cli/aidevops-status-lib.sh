@@ -128,6 +128,18 @@ _status_opencode_v2_upgrade_deferral() {
 	if [[ -n "$bundle_msg" ]]; then
 		print_warning "$bundle_msg"
 	fi
+	local freshness_lib="${SCRIPT_DIR%/aidevops-cli}/auto-update-freshness-lib.sh"
+	if [[ ! -f "$freshness_lib" ]]; then
+		freshness_lib="${AGENTS_DIR:-${HOME:-}/.aidevops/agents}/scripts/auto-update-freshness-lib.sh"
+	fi
+	if [[ -f "$freshness_lib" ]]; then
+		local archive_msg=""
+		# shellcheck disable=SC1090
+		archive_msg=$(source "$freshness_lib" 2>/dev/null && opencode_v2_archive_sync_deferral_summary 2>/dev/null || true)
+		if [[ -n "$archive_msg" ]]; then
+			print_warning "$archive_msg"
+		fi
+	fi
 	return 0
 }
 

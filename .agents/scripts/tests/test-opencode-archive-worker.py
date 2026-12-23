@@ -24,9 +24,11 @@ SCRIPTS_DIR = Path(__file__).resolve().parent.parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+import lib.opencode_archive_api as archive_api  # noqa: E402
 import lib.opencode_archive_evidence as archive_evidence  # noqa: E402
 import lib.opencode_archive_policy as archive_policy  # noqa: E402
 import lib.opencode_archive_receipts as archive_receipts  # noqa: E402
+import opencode_archive_sync as archive_sync  # noqa: E402
 import opencode_archive_worker as archive_worker  # noqa: E402
 
 
@@ -370,6 +372,115 @@ class TestOpenCodeArchiveWorkerReceipts(unittest.TestCase):
             archive_worker._format_deferral(ValueError("/private/secret/path")),
             "Managed worker archive deferred: ValueError",
         )
+        self.assertEqual(
+            archive_sync._format_deferral(ValueError("managed V2 service registration missing")),
+            "Archive sync deferred: ValueError (service_missing); check managed V2 service and worker ledger",
+        )
+        self.assertEqual(
+            archive_sync._format_deferral(ValueError("/private/secret/path")),
+            "Archive sync deferred: ValueError; check managed V2 service and worker ledger",
+        )
+
+    def test_archive_api_distinguishes_registration_rejection_reasons(self) -> None:
+        svc_dir = self.root / "svc-cases"
+        svc_dir.mkdir(mode=0o700)
+        missing_path = svc_dir / "missing.json"
+        target_file = svc_dir / "target.json"
+        target_file.write_text('{"url":"http://127.0.0.1:4567","pid":123}', encoding="utf-8")
+        sym_path = svc_dir / "symlink.json"
+        sym_path.symlink_to(target_file)
+        dir_path = svc_dir / "not-a-file"
+        dir_path.mkdir(mode=0o700)
+        bad_json = svc_dir / "invalid.json"
+        bad_json.write_text("{not-json", encoding="utf-8")
+        no_url = svc_dir / "no-url.json"
+        no_url.write_text('{"pid":123}', encoding="utf-8")
+        non_loopback = svc_dir / "remote.json"
+        non_loopback.write_text('{"url":"http://100.64.0.9:4567","pid":123}', encoding="utf-8")
+        bad_url = svc_dir / "bad-url.json"
+        bad_url.write_text('{"url":"ftp://127.0.0.1:4567","pid":123}', encoding="utf-8")
+        localhost_url = svc_dir / "localhost.json"
+        localhost_url.write_text('{"url":"http://localhost:4567","pid":123}', encoding="utf-8")
+
+        cases = (
+            (missing_path, "service_missing"),
+            (sym_path, "service_symlink"),
+            (dir_path, "service_not_file"),
+            (bad_json, "service_invalid_json"),
+            (no_url, "service_url_missing"),
+            (non_loopback, "service_non_loopback"),
+            (bad_url, "service_invalid_url"),
+            (localhost_url, "service_non_ipv4_loopback"),
+        )
+        for path, expected_code in cases:
+            with self.subTest(expected_code=expected_code):
+                with self.assertRaises(ValueError) as ctx:
+                    archive_api.ArchiveAPI(path)
+                self.assertEqual(archive_api.deferral_reason_code(ctx.exception), expected_code)
+                formatted = archive_sync._format_deferral(ctx.exception)
+                self.assertIn(f"({expected_code})", formatted)
+                self.assertNotIn("100.64.0.9", formatted)
+                self.assertNotIn(str(path), formatted)
+
+    def test_scheduled_deferral_counter_alerts_once_and_resets_on_success(self) -> None:
+        fake_home = self.root / "alert-home"
+        v2_root = fake_home / ".aidevops/runtimes/opencode-v2"
+        archive_dir = v2_root / "archive-sync"
+        toast_dir = fake_home / ".aidevops/.agent-workspace/state/v2-tui-toasts"
+        log_file = fake_home / ".aidevops/logs/auto-update.log"
+        archive_dir.mkdir(parents=True, mode=0o700)
+        log_file.parent.mkdir(parents=True, mode=0o700)
+        (archive_dir / "enabled").write_bytes(b"enabled\n")
+        fake_scripts = self.root / "fake-scripts"
+        fake_scripts.mkdir(mode=0o700)
+        stub_sync = fake_scripts / "opencode_archive_sync.py"
+        stub_sync.write_text(
+            "import os, sys\n"
+            "if os.environ.get('STUB_SYNC_OK') == '1':\n"
+            "    print('Confirmed archived=1; remaining or skipped=0')\n"
+            "    sys.exit(0)\n"
+            "sys.exit('Archive sync deferred: ValueError (service_missing); check managed V2 service and worker ledger')\n",
+            encoding="utf-8",
+        )
+        bash_bin = shutil.which("bash") or "/bin/bash"
+        script = "\n".join(
+            [
+                "set -euo pipefail",
+                f"export HOME={_shq(fake_home)}",
+                f"export AIDEVOPS_OPENCODE_V2_ROOT={_shq(v2_root)}",
+                f"export AIDEVOPS_V2_TOAST_DIR={_shq(toast_dir)}",
+                "export AIDEVOPS_ARCHIVE_SYNC_ALERT_THRESHOLD=3",
+                "export AIDEVOPS_ARCHIVE_SYNC_TOAST_INTERVAL_SECONDS=3600",
+                "export AIDEVOPS_ARCHIVE_SYNC_NOW_EPOCH=1700000000",
+                f"LOG_FILE={_shq(log_file)}",
+                f"SCRIPT_DIR={_shq(fake_scripts)}",
+                "log_warn() { printf '[WARN] %s\\n' \"$*\" >>\"$LOG_FILE\"; }",
+                f"source {_shq(SCRIPTS_DIR / 'auto-update-freshness-lib.sh')}",
+                "_run_opencode_v2_archive_sync",
+                "_run_opencode_v2_archive_sync",
+                "test ! -f \"$AIDEVOPS_V2_TOAST_DIR/toasts.jsonl\"",
+                "_run_opencode_v2_archive_sync",
+                "_run_opencode_v2_archive_sync",
+                "SUMMARY=$(opencode_v2_archive_sync_deferral_summary)",
+                "printf 'SUMMARY=%s\\n' \"$SUMMARY\"",
+                "STUB_SYNC_OK=1 _run_opencode_v2_archive_sync",
+                "if opencode_v2_archive_sync_deferral_summary >/dev/null 2>&1; then exit 1; fi",
+            ]
+        )
+        proc = subprocess.run(  # nosec B603 -- hermetic unit test invoking bash with fixed script
+            [bash_bin, "-c", script],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
+        self.assertIn("SUMMARY=opencode2 archive sync deferred 4 consecutive cycle(s) (reason: service_missing)", proc.stdout)
+        toast_lines = (toast_dir / "toasts.jsonl").read_text(encoding="utf-8").strip().splitlines()
+        self.assertEqual(len(toast_lines), 1)
+        payload = json.loads(toast_lines[0])
+        self.assertIn("service_missing", payload["toast"]["message"])
+        self.assertIn("opencode2 service start", payload["toast"]["message"])
+        self.assertFalse((archive_dir / "deferral-state.json").exists())
 
     def test_shell_database_helpers_enforce_mode_canonicalize_and_log(self) -> None:
         fake_home = self.root / "home"
@@ -530,7 +641,7 @@ class TestOpenCodeArchiveWorkerReceipts(unittest.TestCase):
             self.assertTrue(diag_log.is_file(), f"missing diag log; stdout={proc.stdout} stderr={proc.stderr}")
             diag_text = diag_log.read_text(encoding="utf-8")
             self.assertIn("managed_v2_archive_deferred", diag_text)
-            self.assertIn("service_unavailable", diag_text)
+            self.assertIn("service_missing", diag_text)
             self.assertIn("reason=worker_db_writable_mode", diag_text)
         finally:
             shutil.rmtree(os_tmp_parent, ignore_errors=True)
