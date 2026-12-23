@@ -13,7 +13,7 @@ from pathlib import Path
 import shutil
 import sqlite3
 import stat
-import subprocess
+import subprocess  # nosec B404 -- hermetic unit test harness for bash helpers
 import sys
 import tempfile
 import unittest
@@ -29,12 +29,33 @@ import lib.opencode_archive_receipts as archive_receipts  # noqa: E402
 import opencode_archive_worker as archive_worker  # noqa: E402
 
 
-def _create_worker_db(db_path: Path, sid: str, overrides: dict[str, int | str | None] | None = None) -> None:
+def _insert_worker_session(
+    conn: sqlite3.Connection,
+    sid: str,
+    overrides: dict[str, int | str | None] | None = None,
+) -> None:
     opts = overrides or {}
     viewed = opts.get("viewed")
     busy = opts.get("busy", 1000)
     idle = opts.get("idle", 2000)
     outcome = opts.get("outcome", "succeeded")
+    conn.execute(
+        """INSERT INTO session_v2
+           (id, parent_id, time_created, time_updated, time_busy, time_idle, idle_outcome, time_viewed)
+           VALUES (?, NULL, 900, 2000, ?, ?, ?, ?)""",
+        (sid, busy, idle, outcome, viewed),
+    )
+    conn.execute(
+        "INSERT INTO session_message (id, session_id, time_created, time_updated) VALUES ('m1', ?, 1000, 1500)",
+        (sid,),
+    )
+    conn.execute(
+        "INSERT INTO session_part (id, session_id, time_created, time_updated) VALUES ('p1', ?, 1000, 1500)",
+        (sid,),
+    )
+
+
+def _create_worker_db(db_path: Path, sid: str, overrides: dict[str, int | str | None] | None = None) -> None:
     conn = sqlite3.connect(db_path)
     try:
         conn.executescript(
@@ -70,20 +91,7 @@ def _create_worker_db(db_path: Path, sid: str, overrides: dict[str, int | str | 
             );
             """
         )
-        conn.execute(
-            """INSERT INTO session_v2
-               (id, parent_id, time_created, time_updated, time_busy, time_idle, idle_outcome, time_viewed)
-               VALUES (?, NULL, 900, 2000, ?, ?, ?, ?)""",
-            (sid, busy, idle, outcome, viewed),
-        )
-        conn.execute(
-            "INSERT INTO session_message (id, session_id, time_created, time_updated) VALUES ('m1', ?, 1000, 1500)",
-            (sid,),
-        )
-        conn.execute(
-            "INSERT INTO session_part (id, session_id, time_created, time_updated) VALUES ('p1', ?, 1000, 1500)",
-            (sid,),
-        )
+        _insert_worker_session(conn, sid, overrides)
         conn.commit()
     finally:
         conn.close()
@@ -397,52 +405,70 @@ class TestOpenCodeArchiveWorkerReceipts(unittest.TestCase):
         _create_worker_db(grp_db, sid_writable_dir)
         grp_db.chmod(0o664)
 
-        # Real OS temp dir under /tmp (root-owned symlink -> /private/tmp on macOS)
+        # Default OS temp dir (behind root-owned /var -> /private/var on macOS)
         # to exercise legitimate OS-ancestor canonicalization end-to-end.
-        os_tmp_parent = tempfile.mkdtemp(prefix="aidevops-43590-", dir="/tmp")
+        os_tmp_parent = tempfile.mkdtemp(prefix="aidevops-43590-")
         try:
             os.chmod(os_tmp_parent, 0o700)
             os_iso = Path(os_tmp_parent) / "opencode"
             os_iso.mkdir(mode=0o700)
             os_db_via_tmp = f"{os_tmp_parent}/opencode/opencode.db"
             os_db_physical = str((Path(os_tmp_parent).resolve()) / "opencode/opencode.db")
+            bash_bin = shutil.which("bash") or "/bin/bash"
+            bash_prelude = "\n".join(
+                [
+                    "set -euo pipefail",
+                    f"export HOME='{fake_home}'",
+                    "export AIDEVOPS_OPENCODE_PROFILE='v2'",
+                    f"export AIDEVOPS_HEADLESS_RUNTIME_DIR='{headless_dir}'",
+                    f"export AIDEVOPS_WORKER_DB_TEMPLATE='{template_db}'",
+                    f"export STATE_DB='{headless_dir}/state.db'",
+                    f"export AIDEVOPS_LOGS_DIR='{logs_dir}'",
+                    f"export AIDEVOPS_SESSION_BUS_DIR='{self.bus_dir}'",
+                    f"export AIDEVOPS_WORK_DIR='{self.work_dir}'",
+                    f"SCRIPT_DIR='{SCRIPTS_DIR}'",
+                    f"source '{SCRIPTS_DIR}/shared-constants.sh'",
+                    f"source '{SCRIPTS_DIR}/headless-runtime-lib.sh'",
+                    "umask 0002",
+                ]
+            )
+            init_script = "\n".join(
+                [
+                    bash_prelude,
+                    f"_initialize_worker_db_from_shared_schema_once '{worker_db_real}' '{shared_db}'",
+                    f"_seed_worker_db_from_schema_template '{seeded_db}'",
+                    f"_initialize_worker_db_from_shared_schema_once '{os_db_via_tmp}' '{shared_db}'",
+                ]
+            )
+            init_proc = subprocess.run(  # nosec B603 -- hermetic unit test invoking bash with fixed script
+                [bash_bin, "-c", init_script],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(init_proc.returncode, 0, f"stdout={init_proc.stdout}\nstderr={init_proc.stderr}")
 
-            script = f"""
-set -euo pipefail
-export HOME='{fake_home}'
-export AIDEVOPS_OPENCODE_PROFILE='v2'
-export AIDEVOPS_HEADLESS_RUNTIME_DIR='{headless_dir}'
-export AIDEVOPS_WORKER_DB_TEMPLATE='{template_db}'
-export STATE_DB='{headless_dir}/state.db'
-export AIDEVOPS_LOGS_DIR='{logs_dir}'
-export AIDEVOPS_SESSION_BUS_DIR='{self.bus_dir}'
-export AIDEVOPS_WORK_DIR='{self.work_dir}'
-SCRIPT_DIR='{SCRIPTS_DIR}'
-source '{SCRIPTS_DIR}/shared-constants.sh'
-source '{SCRIPTS_DIR}/headless-runtime-lib.sh'
-umask 0002
-_initialize_worker_db_from_shared_schema_once '{worker_db_real}' '{shared_db}'
-_seed_worker_db_from_schema_template '{seeded_db}'
-_initialize_worker_db_from_shared_schema_once '{os_db_via_tmp}' '{shared_db}'
-sqlite3 '{os_db_via_tmp}' "
-INSERT INTO session_v2 (id, parent_id, time_created, time_updated, time_busy, time_idle, idle_outcome)
-VALUES ('{self.sid}', NULL, 900, 2000, 1000, 2000, 'succeeded');
-INSERT INTO session_message (id, session_id, time_created, time_updated) VALUES ('m1', '{self.sid}', 1000, 1500);
-INSERT INTO session_part (id, session_id, time_created, time_updated) VALUES ('p1', '{self.sid}', 1000, 1500);
-"
-rc_user=0; out_user=$(_canonicalize_managed_v2_worker_db '{user_ancestor_path}') || rc_user=$?
-rc_dbl=0; out_dbl=$(_canonicalize_managed_v2_worker_db '{double_slash_sym_path}') || rc_dbl=$?
-rc_dot=0; out_dot=$(_canonicalize_managed_v2_worker_db '{dotdot_path}') || rc_dot=$?
-rc_sym=0; out_sym=$(_canonicalize_managed_v2_worker_db '{sym_db}') || rc_sym=$?
-rc_os=0; out_os=$(_canonicalize_managed_v2_worker_db '{os_db_via_tmp}') || rc_os=$?
-printf 'RC_USER=%s OUT_USER=%s\\nRC_DBL=%s OUT_DBL=%s\\nRC_DOT=%s OUT_DOT=%s\\nRC_SYM=%s OUT_SYM=%s\\nRC_OS=%s OUT_OS=%s\\n' \
-  "$rc_user" "$out_user" "$rc_dbl" "$out_dbl" "$rc_dot" "$out_dot" "$rc_sym" "$out_sym" "$rc_os" "$out_os"
-_archive_completed_v2_worker_sessions '{os_db_via_tmp}' '{shared_db}'
-_archive_completed_v2_worker_sessions '{priv_db}' '{shared_db}'
-_archive_completed_v2_worker_sessions '{grp_db}' '{shared_db}'
-"""
-            proc = subprocess.run(
-                ["bash", "-c", script],
+            with closing(sqlite3.connect(os_db_via_tmp)) as conn:
+                _insert_worker_session(conn, self.sid)
+                conn.commit()
+
+            archive_script = "\n".join(
+                [
+                    bash_prelude,
+                    f"rc_user=0; out_user=$(_canonicalize_managed_v2_worker_db '{user_ancestor_path}') || rc_user=$?",
+                    f"rc_dbl=0; out_dbl=$(_canonicalize_managed_v2_worker_db '{double_slash_sym_path}') || rc_dbl=$?",
+                    f"rc_dot=0; out_dot=$(_canonicalize_managed_v2_worker_db '{dotdot_path}') || rc_dot=$?",
+                    f"rc_sym=0; out_sym=$(_canonicalize_managed_v2_worker_db '{sym_db}') || rc_sym=$?",
+                    f"rc_os=0; out_os=$(_canonicalize_managed_v2_worker_db '{os_db_via_tmp}') || rc_os=$?",
+                    "printf 'RC_USER=%s OUT_USER=%s\\nRC_DBL=%s OUT_DBL=%s\\nRC_DOT=%s OUT_DOT=%s\\nRC_SYM=%s OUT_SYM=%s\\nRC_OS=%s OUT_OS=%s\\n' \\",
+                    '  "$rc_user" "$out_user" "$rc_dbl" "$out_dbl" "$rc_dot" "$out_dot" "$rc_sym" "$out_sym" "$rc_os" "$out_os"',
+                    f"_archive_completed_v2_worker_sessions '{os_db_via_tmp}' '{shared_db}'",
+                    f"_archive_completed_v2_worker_sessions '{priv_db}' '{shared_db}'",
+                    f"_archive_completed_v2_worker_sessions '{grp_db}' '{shared_db}'",
+                ]
+            )
+            proc = subprocess.run(  # nosec B603 -- hermetic unit test invoking bash with fixed script
+                [bash_bin, "-c", archive_script],
                 capture_output=True,
                 text=True,
                 check=False,
