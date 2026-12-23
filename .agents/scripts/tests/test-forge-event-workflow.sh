@@ -283,7 +283,7 @@ if grep -q '/zip' "${test_root}/api.log"; then
 	exit 1
 fi
 
-# Invalid-JSON failures and invalid inventory shapes defer without touching state.
+# Exercise restore failures without touching durable state.
 mkdir -p "${test_root}/invalid-bin"
 cat >"${test_root}/invalid-bin/gh" <<'GH'
 #!/usr/bin/env bash
@@ -295,13 +295,20 @@ if [[ "${GH_INVALID_PHASE:-}" == "$phase" ]]; then
 	case "${GH_INVALID_MODE:-}" in
 	cli-json) printf 'gh: unexpected end of JSON input SECRET-BODY\n' >&2; exit 1 ;;
 	cli-auth) printf 'gh: Bad credentials (HTTP 401)\n' >&2; exit 1 ;;
+	cli-missing) printf 'gh: Not Found (HTTP 404)\n' >&2; exit 1 ;;
 	empty) exit 0 ;;
 	notjson) printf '<html>oops</html>\n'; exit 0 ;;
 	wrongshape) printf '{"artifacts":"nope"}\n'; exit 0 ;;
 	esac
 fi
 case "$phase" in
-exact) printf '{"artifacts":[]}\n' ;;
+exact)
+	if [[ "${GH_INVALID_PHASE:-}" == "zip" ]]; then
+		printf '{"artifacts":[{"id":42,"name":"forge-coordinator-R_1","expired":false}]}\n'
+	else
+		printf '{"artifacts":[]}\n'
+	fi
+	;;
 legacy) printf '{"total_count":1,"artifacts":[{"id":23,"name":"forge-coordinator-R_1-new","created_at":"2026-02-01T00:00:00Z","expired":false}]}\n' ;;
 zip) printf 'partial' ;;
 esac
@@ -349,6 +356,25 @@ for case_spec in "exact-cli:exact:cli-json:exact-name-inventory" "legacy-cli:leg
 		exit 1
 	fi
 done
+
+# Issue Sync runs 51387654641 and 51391820148: exact inventory succeeded,
+# then the listed artifact disappeared before its zip could be downloaded.
+run_invalid_case vanished zip cli-missing
+[[ "$INVALID_RC" -eq 0 ]]
+[[ -f "${INVALID_DIR}/.restore-deferred" ]]
+grep -q 'actions/artifacts/42/zip' "${INVALID_DIR}.log"
+grep -q 'phase=zip-download category=artifact_vanished' "${INVALID_DIR}.err"
+grep -q 'Coordinator restore deferred' "${INVALID_DIR}.err"
+
+# Neither a 404 during inventory nor a 401 during download is that race.
+run_invalid_case missing-inventory exact cli-missing
+[[ "$INVALID_RC" -ne 0 ]]
+[[ ! -f "${INVALID_DIR}/.restore-deferred" ]]
+grep -q 'phase=exact-name-inventory category=gh_failure' "${INVALID_DIR}.err"
+run_invalid_case zip-auth zip cli-auth
+[[ "$INVALID_RC" -ne 0 ]]
+[[ ! -f "${INVALID_DIR}/.restore-deferred" ]]
+grep -q 'phase=zip-download category=gh_failure' "${INVALID_DIR}.err"
 
 # Authorization failures and extraction failures remain explicit failures.
 run_invalid_case auth exact cli-auth
