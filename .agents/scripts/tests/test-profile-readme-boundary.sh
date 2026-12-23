@@ -105,6 +105,10 @@ install_helper_with_libs() {
 	chmod +x "${helper_dir}/profile-harness-usage.py"
 	cp -R "${SOURCE_HELPER%/*}/profile_harness_metrics" "${helper_dir}/profile_harness_metrics"
 	_test_copy_shared_deps "${SOURCE_HELPER%/*}" "${helper_dir}" shared-worktree-registry.sh shared-worktree-create.sh worker-lifecycle-state.sh gh-closing-reference-lib.sh || return 1
+	# Stage the same native resolver used by enrollment in an installed runtime.
+	local scripts_dir="${helper_dir%/*}/scripts"
+	mkdir -p "$scripts_dir" || return 1
+	cp "${SOURCE_HELPER%/*}/native_git.py" "$scripts_dir/" || return 1
 	# Creation and managed producers need the registry, launcher and Python package.
 	local lifecycle_dir="${helper_dir%/*}/worker-lifecycle"
 	mkdir -p "$lifecycle_dir" || return 1
