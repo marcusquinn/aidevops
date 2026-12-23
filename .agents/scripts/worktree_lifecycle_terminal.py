@@ -96,10 +96,10 @@ def retire(managed, path):
     from worker_lifecycle.cleanup_scope import CleanupScope, repositories
     from worker_lifecycle.enrollment import GenerationEnrollment
     from worker_lifecycle.finished_pull_requests import LOOKUP_TIMEOUT, pull_request_state, registry_prs
+    from worker_lifecycle.git_command import common_directory
     from worker_lifecycle.never_owned import _adoptable, _pre_enrollment_hold, _prepare_archive_root
     from worker_lifecycle.preservation import require_recoverable_git_locks
     from worker_lifecycle.pull_requests import OpenPullRequestCache
-    from worker_lifecycle.retirement import _git
     from worker_lifecycle.storage import LifecycleRegistry
     from worker_lifecycle.unowned_evidence import authorize_closed_task
 
@@ -113,7 +113,7 @@ def retire(managed, path):
     config = Path(os.environ.get("AIDEVOPS_REPOS_JSON") or Path.home() / ".config/aidevops/repos.json").expanduser()
     root = Path(os.environ.get("AIDEVOPS_WORKTREE_ARCHIVE_ROOT") or Path.home() / ".aidevops/recovery/archives")
     scope = CleanupScope(repositories(config), root, config)
-    common = _git("-C", str(path), "rev-parse", "--path-format=absolute", "--git-common-dir")
+    common = common_directory(path)
     slug = scope.repositories[common][0]
     archive.require(task["repo"] in ("", slug), "repository mismatch")
     directory = lifecycle_state_dir()

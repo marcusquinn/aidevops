@@ -6,14 +6,14 @@ from collections.abc import Callable
 from contextvars import ContextVar
 from pathlib import Path
 
-from .retirement import _git
+from .git_command import git
 
 _REPOSITORY: ContextVar[Path | None] = ContextVar("cleanup_repository", default=None)
 
 
 def _linked_paths(checkout: Path) -> set[str]:
     """Exclude the canonical checkout and the caller's own trees."""
-    listing = _git("-C", str(checkout), "worktree", "list", "--porcelain", "-z")
+    listing = git("-C", str(checkout), "worktree", "list", "--porcelain", "-z")
     paths = [Path(field.removeprefix("worktree ")) for field in listing.split("\0")
              if field.startswith("worktree ")]
     if not paths or paths[0] != checkout:

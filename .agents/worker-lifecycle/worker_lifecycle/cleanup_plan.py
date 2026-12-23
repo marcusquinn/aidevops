@@ -10,6 +10,7 @@ from uuid import UUID, uuid5
 
 from .admission import AdmissionRegistry
 from .enrollment import MARKER, GenerationEnrollment, _git_directory, _read_marker
+from .git_command import common_directory
 from .journal_archive import archived_admit_payload
 from .process import ObservationUnavailable, ProcessAdapter, ProcessIdentity
 from .unowned_evidence import unowned_authorized
@@ -142,7 +143,7 @@ def foreign_marker(store: LifecycleRegistry, path: Path) -> dict[str, object]:
         # Same installation: normal enrollment, cleanup and diagnostics apply.
         raise StoreConflict("marker-matches-current-installation")
     require_foreign_unregistered(store, path, generation)
-    common = Path(_native_common(path))
+    common = Path(common_directory(path))
     if (admin.parent != common / "worktrees" or admin.resolve(strict=True) != admin
             or (admin / "gitdir").read_text(encoding="utf-8").rstrip("\n")
             != str(path / ".git")):
@@ -151,12 +152,6 @@ def foreign_marker(store: LifecycleRegistry, path: Path) -> dict[str, object]:
         "generation_id": generation, "admin": admin, "common": common,
         "marker_sha256": marker_digest(marker),
     }
-
-
-def _native_common(path: Path) -> str:
-    from .retirement import _git  # Deferred: retirement imports this module.
-
-    return _git("-C", str(path), "rev-parse", "--path-format=absolute", "--git-common-dir")
 
 
 def _refresh_runs(

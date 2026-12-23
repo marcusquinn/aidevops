@@ -14,14 +14,12 @@ WIP as `refs/aidevops/wip/<generation>`; legacy archive receipts still verify
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from dataclasses import dataclass
 import hashlib
-import json
 import os
 from pathlib import Path
-import subprocess  # nosec B404 # classify Git failures only; execution is via _run
+import subprocess  # nosec B404 # classify Git failures only; execution is via git_command
 from uuid import UUID
 
 from .archive_path import validate_archive_path
@@ -29,18 +27,19 @@ from .cleanup_plan import prepare_cleanup
 from .directory_handle import DirectoryHandle
 from .filesystem import validate_private_path as _private
 from .interrupted_removal import (
-    BOUNDARY, native_timeout, removal_started, require_removable, restore_git_link,
-    validation_boundary,
+    BOUNDARY, removal_started, require_removable, restore_git_link, validation_boundary,
 )
 from .enrollment import (
     MARKER, _directory_inode, _git_directory, _read_marker,
 )
-from .preservation import (
-    _run, inherit_operation_lock, snapshot_matches, verify_preservation,
-)
+from .git_command import common_directory, git as _git
+from .preservation import snapshot_matches, verify_preservation
 from .recovery import prepare_retirement, recovery_evidence
 from .retirement_containers import finish_retired
-from .retirement_locks import event_id as _event_id, lock_exclusive_named
+from .retirement_journal import (
+    event_id as _event_id, generation_lock as _lock, read_event as _event,
+    record_phase as _record,
+)
 from .retirement_queue import retirement_turn
 from .retirement_trash import (
     guard_retirement, planned_target, release_admission as _release_admission,
@@ -51,7 +50,7 @@ from .storage import LifecycleRegistry, StoreConflict
 from .trash import move_to_trash, require_trash_destination, trash_entry
 from .wip_capture import preserve_wip
 from .wip_ref import (
-    git_ref_receipt, native_git, preservation_fields, verify_planned_wip_ref,
+    git_ref_receipt, preservation_fields, verify_planned_wip_ref,
 )
 
 # Removal mode of every plan journaled since GH#42504; older plans carry none.
@@ -69,47 +68,6 @@ class ArchiveTarget:
 def _id(path: Path) -> list[int]:
     info = path.lstat()
     return [info.st_dev, info.st_ino]
-
-
-def _event(store: LifecycleRegistry, key: str) -> dict | None:
-    with store.connection() as connection:
-        row = connection.execute(
-            "SELECT payload FROM events WHERE event_id=?", (key,),
-        ).fetchone()
-    value = json.loads(row["payload"]) if row else None
-    if value is not None and not isinstance(value, dict):
-        raise StoreConflict("invalid-retirement-event")
-    return value
-
-
-def _record(store: LifecycleRegistry, generation: str, phase: str, data: dict) -> None:
-    with store.connection(write=True) as connection:
-        store._event(connection, _event_id(generation, phase), data)
-
-
-@contextmanager
-def _lock(store: LifecycleRegistry, generation: str) -> Iterator[None]:
-    path = store.directory / f"retirement-{generation}.lock"
-    descriptor = os.open(
-        path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600,
-    )
-    try:
-        _private(path)
-        if not lock_exclusive_named(descriptor, path):
-            raise StoreConflict("invalid-retirement-lock")
-        # Close our descriptor, never explicitly unlock the shared description:
-        # an already-started helper may still own it after controller death.
-        with inherit_operation_lock(descriptor):
-            yield
-    finally:
-        os.close(descriptor)
-
-
-def _git(*arguments: str) -> str:
-    # Reuse the framework resolver, not a PATH shim or a second resolver policy.
-    executable = native_git()
-    # Native removal of a large tree outlives ordinary helper calls (GH#37326).
-    return _run([executable, *arguments], native_timeout(arguments))
 
 
 def _preserved(store: LifecycleRegistry, plan: dict, root: Path) -> dict:
@@ -154,8 +112,7 @@ def _plan_fields(
             or preserved["generation_id"] != generation):
         raise StoreConflict("preservation-incomplete")
     admin = _git_directory(path)
-    common = Path(_git("-C", str(path), "rev-parse", "--path-format=absolute",
-                       "--git-common-dir"))
+    common = Path(common_directory(path))
     return {
         "type": "retirement-planned", "generation_id": generation,
         "source": str(path), "repo": repo, "base": base, "output_root": str(root),

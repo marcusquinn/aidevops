@@ -22,11 +22,13 @@ from .directory_handle import DirectoryHandle
 from .enrollment import _directory_inode
 from .filesystem import validate_private_path as _private
 from .foreign_proof import RECEIPT, prove, require_foreign_identity
+from .git_command import git as _git
 from .preservation import _helper, _retain_base, _snapshot, _verify, snapshot_entries
-from .retirement import (
-    ArchiveTarget, _event, _event_id, _git, _lock, _preserved, _remove_private,
-)
+from .retirement import ArchiveTarget, _preserved, _remove_private
 from .retirement_fence import release_path, reserve
+from .retirement_journal import (
+    event_id as _event_id, generation_lock as _lock, read_event as _event,
+)
 from .storage import LifecycleRegistry, StoreConflict, encode
 
 __all__ = ["RECEIPT", "retire_foreign_worktree"]

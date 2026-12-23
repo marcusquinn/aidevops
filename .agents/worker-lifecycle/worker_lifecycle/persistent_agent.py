@@ -6,12 +6,13 @@ import json
 import os
 from pathlib import Path
 import re
-import subprocess  # nosec B404 # classify Git exception types only; execution is via retirement._git
+import subprocess  # nosec B404 # classify Git exception types only; execution is via git_command
 from typing import cast
 
 from .enrollment import GenerationEnrollment
+from .git_command import git
 from .permissions import FilePolicy, read_owned_file
-from .retirement import _event, _event_id, _git
+from .retirement_journal import event_id as _event_id, read_event as _event
 from .storage import LifecycleRegistry
 
 # Mirrors `aidevops_is_buzz_agent_branch` in `.agents/scripts/worktree-paths.sh`
@@ -99,7 +100,7 @@ def is_persistent_agent_worktree(
         return True
     if branch is None:
         try:
-            branch = _git("-C", str(path), "rev-parse", "--symbolic-full-name", "HEAD")
+            branch = git("-C", str(path), "rev-parse", "--symbolic-full-name", "HEAD")
         except (OSError, ValueError, subprocess.SubprocessError):
             branch = ""
     return is_buzz_agent_branch(branch)

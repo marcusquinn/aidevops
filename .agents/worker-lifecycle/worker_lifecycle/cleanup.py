@@ -21,6 +21,7 @@ from .cleanup_scope import CleanupScope, repositories as _repositories
 from .enrollment import GenerationEnrollment
 from .filesystem import validate_private_path as _private
 from .finished_pull_requests import FinishedDetail, finished_evidence
+from .git_command import common_directory
 from .hold_policy import HoldSchedule
 from .interrupted_removal import journaled_removals, resume_failed, resume_first
 from .never_bound import GRACE, close_never_bound, outcome as never_bound_outcome
@@ -29,10 +30,11 @@ from .preservation import require_recoverable_git_locks
 from .pull_requests import OpenPullRequestCache
 from .unowned_evidence import authorize as authorize_unowned
 from .unowned_evidence import pull_request_authorized
-from .retirement import (
-    ArchiveTarget, _event, _event_id, _git, _lock, retire_worktree,
-)
+from .retirement import ArchiveTarget, retire_worktree
 from .retirement_absence import reconcile_planned_absence, report_unverified_reconciliations
+from .retirement_journal import (
+    event_id as _event_id, generation_lock as _lock, read_event as _event,
+)
 from .retirement_lookup import planned_generation
 from .retirement_queue import PassSteps, review_then_retire
 from .storage import LifecycleRegistry, identifier
@@ -109,8 +111,7 @@ def _pull_request_hold(
         return None
     if GenerationEnrollment(store).inspect(path) != generation:
         raise ValueError("cleanup-generation-changed")
-    common = _git("-C", str(path), "rev-parse",
-                  "--path-format=absolute", "--git-common-dir")
+    common = common_directory(path)
     if common not in repositories:
         return None
     return pull_requests.hold_reason(path, repositories[common][0])
@@ -139,8 +140,7 @@ def _candidate(
                                      retired_parents(root, repositories, config))
         if GenerationEnrollment(store).inspect(path) != generation:
             raise ValueError("cleanup-generation-changed")
-        common = _git("-C", str(path), "rev-parse",
-                      "--path-format=absolute", "--git-common-dir")
+        common = common_directory(path)
     if common not in repositories:
         return dict(result, status="outside-maintenance-scope")
     slug, base = repositories[common]
@@ -211,7 +211,7 @@ def finished_candidate(
         return _candidate(store, scope, generation, path)
     if GenerationEnrollment(store).inspect(path) != generation:
         raise ValueError("cleanup-generation-changed")
-    common = _git("-C", str(path), "rev-parse", "--path-format=absolute", "--git-common-dir")
+    common = common_directory(path)
     if common not in repositories:
         return {"generation_id": generation, "status": "outside-maintenance-scope"}
     slug = repositories[common][0]

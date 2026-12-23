@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from .retirement import _event, _event_id
+from .retirement_journal import event_id as _event_id, read_event as _event
 from .storage import LifecycleRegistry
 
 
