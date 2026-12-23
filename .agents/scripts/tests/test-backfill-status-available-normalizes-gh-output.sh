@@ -37,6 +37,11 @@ if [[ "${1:-}" == "issue" && "${2:-}" == "list" ]]; then
 	exit 0
 fi
 
+if [[ "${1:-}" == api && "${2:-}" == repos/owner/repo/issues/* ]]; then
+	printf '%s\n' '{"state":"open","assignees":[],"labels":[{"name":"auto-dispatch"}],"created_at":"2020-01-01T00:00:00Z","updated_at":"2020-01-01T00:00:00Z"}'
+	exit 0
+fi
+
 exit 1
 GHEOF
 	chmod +x "${TEST_ROOT}/bin/gh"
