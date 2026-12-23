@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
 
-// Headless workers read widely but write only inside their own worktree and
-// managed temp. Sibling worktrees are read-only (GH#35139).
+// Headless workers read widely but write only inside their own worktree,
+// managed temp, and linked worktrees enrolled for their own dispatched issue
+// by this runtime (GH#43625). Other sibling worktrees are read-only (GH#35139).
 
-import { realpathSync } from "fs";
-import { homedir } from "os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "path";
+import { resolve } from "path";
 import { isHeadless } from "./proxy-lifecycle.mjs";
 import { assertWorkerPushTarget } from "./worker-push-fence.mjs";
+import { isOutsideWorkerRoots, managedTempRoot, physicalPath, workerIssue } from "./worker-write-roots.mjs";
 
 // Stable prefix; fenceMessage() appends the target and the accepted roots.
 export const SIBLING_WORKTREE_MESSAGE =
@@ -22,51 +22,22 @@ const MUTATING_WORKTREE_SUBCOMMANDS = new Set(["remove", "move", "prune", "add"]
 // Git options that consume the following token as a value.
 const GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"]);
 
-function pathIsWithin(candidate, parent) {
-  const relation = relative(parent, candidate);
-  return relation === "" || (relation !== ".." && !relation.startsWith(`..${sep}`) && !isAbsolute(relation));
-}
-
-// Resolve symlinks for the longest existing ancestor, then re-append the rest.
-function physicalPath(target) {
-  let current = resolve(target);
-  const tail = [];
-  for (;;) {
-    try {
-      return join(realpathSync(current), ...tail.reverse());
-    } catch {
-      const parent = dirname(current);
-      if (parent === current) return resolve(target);
-      tail.push(current.slice(parent.length).replace(/^[\\/]+/, ""));
-      current = parent;
-    }
-  }
-}
-
-function managedTempRoot(env) {
-  return physicalPath(env.AIDEVOPS_TEMP_DIR || join(env.HOME || homedir(), ".aidevops", ".agent-workspace", "tmp"));
-}
-
-function allowedRoots(env) {
-  return [env.WORKER_WORKTREE_PATH && physicalPath(env.WORKER_WORKTREE_PATH), managedTempRoot(env)].filter(Boolean);
-}
-
-// Name both accepted roots: a block that only pointed at the worktree sent
+// Name every accepted root: a block that only pointed at the worktree sent
 // private scratch work into Git, where repository tools refuse it (GH#35495).
 function fenceMessage(label, target, env) {
+  const issue = workerIssue(env);
+  const enrolled = issue
+    ? `, AIDEVOPS_TEMP_DIR (${managedTempRoot(env)}), or a linked worktree this worker enrolled for issue #${issue} `
+      + `(worktree-helper.sh add <branch> --issue ${issue}). `
+    : ` or AIDEVOPS_TEMP_DIR (${managedTempRoot(env)}). `;
   return `${SIBLING_WORKTREE_MESSAGE} ${label}: ${target} is outside the worker write roots. `
-    + `Workers write only inside their own worktree (${physicalPath(env.WORKER_WORKTREE_PATH)}) `
-    + `or AIDEVOPS_TEMP_DIR (${managedTempRoot(env)}). Copy repository files into the worktree; `
+    + `Workers write only inside their own worktree (${physicalPath(env.WORKER_WORKTREE_PATH)})${enrolled}`
+    + "Copy repository files into the worktree; "
     + "put scratch or private artifacts in a new 0700 subdirectory of AIDEVOPS_TEMP_DIR.";
 }
 
 function workerFenceActive(env) {
   return isHeadless() && Boolean(env.WORKER_WORKTREE_PATH);
-}
-
-function isOutsideWorkerRoots(target, env) {
-  const physical = physicalPath(target);
-  return !allowedRoots(env).some((root) => pathIsWithin(physical, root));
 }
 
 export function assertWorkerWritePaths(paths, env = process.env) {

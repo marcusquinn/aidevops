@@ -28,6 +28,7 @@ import {
   isDirectFileMutationTool,
 } from "../quality-hooks-git-safety.mjs";
 import { validateBashWorkingDirectory } from "../quality-hooks-workdir.mjs";
+import { SIBLING_WORKTREE_MESSAGE } from "../worker-write-fence.mjs";
 import { createQualityHooks } from "../quality-hooks.mjs";
 import { processStartIdentity } from "../process-start-identity.mjs";
 import { resolveTrustedExecutable } from "../../../scripts/trusted-executable.mjs";
@@ -54,11 +55,16 @@ process.env.AIDEVOPS_LIFECYCLE_STATE_DIR = join(lifecycleRoot, "state");
 process.env.OPENCODE_PID = String(process.pid);
 process.env.OPENCODE_PID_START_IDENTITY = processStartIdentity(process.pid);
 process.env.OPENCODE_SESSION_ID = "fixture-owner";
-after(() => {
-  for (const key of lifecycleKeys) {
-    if (lifecycleEnvironment[key] === undefined) delete process.env[key];
-    else process.env[key] = lifecycleEnvironment[key];
+
+function restoreEnvironment(snapshot) {
+  for (const [key, value] of Object.entries(snapshot)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
   }
+}
+
+after(() => {
+  restoreEnvironment(lifecycleEnvironment);
   rmSync(lifecycleRoot, { recursive: true, force: true });
 });
 
@@ -1285,10 +1291,75 @@ test("headless workers cannot write or run mutating git in sibling worktrees", (
     delete process.env.AIDEVOPS_HEADLESS;
     assert.doesNotThrow(() => checkCanonicalWriteSafetyGate(join(sibling, "README.md"), scriptsDir, linked));
   } finally {
-    for (const key of keys) {
-      if (previous[key] === undefined) delete process.env[key];
-      else process.env[key] = previous[key];
+    restoreEnvironment(previous);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// GH#43625: a worktree this runtime enrolled for its own issue is writable;
+// another issue's or another owner's enrolled worktree stays read-only.
+test("headless workers may mutate only worktrees enrolled for their own issue", () => {
+  const { root, repo, linked } = setupRepo();
+  const own = join(root, "own-data");
+  const otherIssue = join(root, "other-issue");
+  const otherOwner = join(root, "other-owner");
+  const database = join(root, "registry.db");
+  const keys = ["AIDEVOPS_HEADLESS", "WORKER_WORKTREE_PATH", "AIDEVOPS_TEMP_DIR", "WORKER_ISSUE_NUMBER", "WORKTREE_REGISTRY_DB"];
+  const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  try {
+    execFileSync(realGit, ["worktree", "add", "-q", "-b", "chore/data-gh41", own], { cwd: repo });
+    execFileSync(realGit, ["worktree", "add", "-q", "-b", "chore/data-gh42", otherIssue], { cwd: repo });
+    execFileSync(realGit, ["worktree", "add", "-q", "-b", "chore/data-other", otherOwner], { cwd: repo });
+    const rows = [
+      [own, "chore/data-gh41", process.pid, "", "41"],
+      [otherIssue, "chore/data-gh42", process.pid, "", "42"],
+      [otherOwner, "chore/data-other", 1, "ses_other_owner", "41"],
+      [repo, "main", process.pid, "", "41"],
+    ];
+    execFileSync("python3", ["-c", [
+      "import json, sqlite3, sys",
+      "db = sqlite3.connect(sys.argv[1])",
+      "db.execute('CREATE TABLE worktree_owners (worktree_path TEXT PRIMARY KEY, branch TEXT, owner_pid INTEGER, owner_session TEXT, owner_batch TEXT, task_id TEXT)')",
+      "db.executemany('INSERT INTO worktree_owners VALUES (?, ?, ?, ?, \\'\\', ?)', json.loads(sys.argv[2]))",
+      "db.commit()",
+    ].join("\n"), database, JSON.stringify(rows)]);
+    process.env.AIDEVOPS_HEADLESS = "1";
+    process.env.WORKER_WORKTREE_PATH = linked;
+    process.env.AIDEVOPS_TEMP_DIR = join(root, "managed-tmp");
+    process.env.WORKER_ISSUE_NUMBER = "41";
+    process.env.WORKTREE_REGISTRY_DB = database;
+
+    writeFileSync(join(own, "data.json"), "{}\n");
+    assert.doesNotThrow(() => checkCommandSafetyGate(`git -C ${own} add data.json`, scriptsDir, linked));
+    assert.doesNotThrow(() => checkCommandSafetyGate("git commit -m data", scriptsDir, own));
+    assert.doesNotThrow(() => checkCanonicalWriteSafetyGate(join(own, "data.json"), scriptsDir, linked));
+    for (const blocked of [otherIssue, otherOwner, repo]) {
+      assert.throws(
+        () => checkCommandSafetyGate(`git -C ${blocked} add README.md`, scriptsDir, linked),
+        (error) => error.message.startsWith(SIBLING_WORKTREE_MESSAGE)
+          && error.message.includes("enrolled for issue #41"),
+      );
     }
+    assert.throws(
+      () => checkCanonicalWriteSafetyGate(join(otherOwner, "README.md"), scriptsDir, linked),
+      /Sibling worktrees are read-only for workers/,
+    );
+
+    // A missing or unreadable registry fails closed.
+    process.env.WORKTREE_REGISTRY_DB = join(root, "missing", "registry.db");
+    assert.throws(
+      () => checkCommandSafetyGate(`git -C ${own} add data.json`, scriptsDir, linked),
+      /Sibling worktrees are read-only for workers/,
+    );
+    // Without a dispatched issue there is no enrolled root.
+    process.env.WORKTREE_REGISTRY_DB = database;
+    delete process.env.WORKER_ISSUE_NUMBER;
+    assert.throws(
+      () => checkCommandSafetyGate(`git -C ${own} add data.json`, scriptsDir, linked),
+      /Sibling worktrees are read-only for workers/,
+    );
+  } finally {
+    restoreEnvironment(previous);
     rmSync(root, { recursive: true, force: true });
   }
 });
