@@ -4,7 +4,7 @@
  */
 
 import {
-  ensureValidToken, getAccounts, patchAccount, findAccountIndex, poolAccountKey, poolAccountLabel,
+  ensureValidToken, forceRefreshToken, getAccounts, patchAccount, findAccountIndex, poolAccountKey, poolAccountLabel,
 } from "./oauth-pool.mjs";
 import { compareByReset } from "./oauth-pool-ordering.mjs";
 
@@ -94,10 +94,11 @@ export function isOnCooldown(account) {
 
 /** @param {any} client @param {object} account @param {boolean} forceRefresh */
 export async function tryGetAndInjectToken(client, account, forceRefresh) {
-  const accountArg = forceRefresh ? { ...account, expires: 0 } : account;
   let token;
   try {
-    token = await ensureValidToken("anthropic", accountArg);
+    token = forceRefresh
+      ? await forceRefreshToken("anthropic", account)
+      : await ensureValidToken("anthropic", account);
   } catch (err) {
     console.error(`[aidevops] provider-auth: ensureValidToken failed for ${poolAccountLabel(account)}: ${err.message}`);
     return null;
@@ -134,8 +135,9 @@ export async function tryActivatePoolAccount(client, account) {
 /** @param {any} client @param {object[]} accounts */
 export async function rotatePoolAccounts(client, accounts) {
   for (const account of sortAccountsByPriority(accounts)) {
-    if (isOnCooldown(account)) {
-      console.error(`[aidevops] provider-auth: skipping ${poolAccountLabel(account)} — cooldown active`);
+    if (account.status === "auth-error" || isOnCooldown(account)) {
+      const reason = account.status === "auth-error" ? "auth-error" : "cooldown active";
+      console.error(`[aidevops] provider-auth: skipping ${poolAccountLabel(account)} — ${reason}`);
       continue;
     }
     const result = await tryActivatePoolAccount(client, account);
@@ -181,4 +183,18 @@ export function resolveCurrentAccount(accounts, sessionAccountKey, accessToken) 
     if (found) return found;
   }
   return accounts.find((a) => a.access === accessToken) ?? getMostRecentlyUsedAccount(accounts);
+}
+
+/** @param {object[]} accounts @param {string} accessToken @param {string|null} sessionAccountKey */
+export function findTokenSeat(accounts, accessToken, sessionAccountKey) {
+  if (sessionAccountKey) {
+    const seat = findSeat(accounts, sessionAccountKey);
+    if (seat) return seat;
+  }
+  return accounts.find((a) => a.access === accessToken) ?? null;
+}
+
+/** @param {object|null} seat */
+export function isSeatUnavailable(seat) {
+  return Boolean(seat && (seat.status === "auth-error" || isOnCooldown(seat)));
 }

@@ -73,7 +73,7 @@ export {
   decodeCursorJWT, readCursorAuthJsonCredentials, readCursorStateDbCredentials,
   isCursorAgentAvailable, ensureValidToken, normalizeExpiredCooldowns,
   authFailureBackoffMs, markAuthRefreshFailure, markRejectedTokenFailure,
-  forceRefreshOpenAIToken,
+  forceRefreshToken, forceRefreshOpenAIToken,
 } from "./oauth-pool-refresh.mjs";
 
 // Auth hooks & provider registration

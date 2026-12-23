@@ -11,6 +11,7 @@ import * as vm from "node:vm";
 const script = fileURLToPath(import.meta.url);
 const realModules = new Set([
   "provider-auth.mjs", "provider-auth-pool.mjs", "provider-auth-pool-recovery.mjs",
+  "provider-auth-rejection-recovery.mjs",
   "oauth-pool-ordering.mjs", // pure comparator, no I/O (t19125)
   "oauth-pool-usage-headers.mjs", // pure header parser, no I/O
   "cache-keepalive.mjs", // timer-only scheduler; sends nothing in probe runs (t19356)
@@ -33,6 +34,9 @@ export async function ensureValidToken(provider, account) {
   if (provider !== 'anthropic' || !accounts.includes(account)) throw Error('Unexpected refresh');
   return account.access;
 }
+export async function forceRefreshToken(provider, account) {
+  return ensureValidToken(provider, account);
+}
 export function poolAccountKey(account) {
   const email = account?.email || '';
   return account?.orgId ? email + '#' + account.orgId : email;
@@ -51,6 +55,7 @@ export function patchAccount(provider, ref, patch) {
 }
 export function normalizeExpiredCooldowns() {}
 export function markAuthRefreshFailure() { throw Error('Unexpected auth refresh failure'); }
+export function markRejectedTokenFailure() { throw Error('Unexpected rejected token failure'); }
 `;
 
 const requestStub = `

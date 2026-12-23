@@ -336,9 +336,14 @@ async function refreshAndStoreToken(provider, account, force = false) {
   });
 }
 
+/** Force-refresh an account even when its local expiry is in the future. */
+export async function forceRefreshToken(provider, account) {
+  return refreshAndStoreToken(provider, account, true);
+}
+
 /** Force-refresh an OpenAI account even when its local expiry is in the future. */
 export async function forceRefreshOpenAIToken(account) {
-  return refreshAndStoreToken("openai", account, true);
+  return forceRefreshToken("openai", account);
 }
 
 /**
