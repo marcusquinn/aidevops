@@ -343,24 +343,26 @@ capture_untracked() {
 	local worktree="$1"
 	local archive_dir="$2"
 	local include_ignored="${3:-0}"
-	local inventory="$archive_dir/untracked-files.nul"
-	if [[ "$include_ignored" == "1" ]]; then
-		git -C "$worktree" ls-files --others -z >"$inventory" || return 1
-	else
-		git -C "$worktree" ls-files --others --exclude-standard -z >"$inventory" || return 1
-	fi
-	python3 - "$worktree" "$inventory" "$archive_dir" "$MAX_UNTRACKED_FILES" "$MAX_UNTRACKED_BYTES" <<'PY'
+	local fingerprint="${4:-}"
+	python3 - "$worktree" "$include_ignored" "$archive_dir" "$MAX_UNTRACKED_FILES" "$MAX_UNTRACKED_BYTES" "$SCRIPT_DIR" "$fingerprint" <<'PY'
+import json
 import os
 import pathlib
 import sys
 import tarfile
 
+sys.path.insert(0, sys.argv[6])
+from worktree_archive_fingerprint import default_gitignore, untracked_paths
+
 root = pathlib.Path(sys.argv[1]).resolve()
-inventory = pathlib.Path(sys.argv[2])
 archive = pathlib.Path(sys.argv[3])
 limit_files = int(sys.argv[4])
 limit_bytes = int(sys.argv[5])
-raw_paths = sorted(p for p in inventory.read_bytes().split(b"\0") if p)
+include_ignored = sys.argv[2] == "1"
+blob = None
+if not include_ignored:
+    blob = json.loads(sys.argv[7]).get("default_gitignore_blob") if sys.argv[7] else default_gitignore(root)
+raw_paths = untracked_paths(root, blob, include_ignored=include_ignored)
 display = []
 total = 0
 paths = []
@@ -377,7 +379,6 @@ for raw in raw_paths:
 if len(paths) > limit_files or total > limit_bytes:
     raise SystemExit("untracked payload exceeds configured limit")
 (archive / "untracked-files.txt").write_text("".join(path + "\n" for path in display), encoding='utf-8')
-inventory.unlink()
 if paths:
     with tarfile.open(archive / "untracked.tar.gz", "w:gz", format=tarfile.PAX_FORMAT) as output:
         for _, rel, target in paths:
@@ -497,7 +498,7 @@ bind_archive_identity() {
 capture_archive_payload() {
 	local worktree="$1" archive_dir="$2" head_sha="$3" base_sha="$4"
 	local failure_log="$5" remote_state="${6:-unknown}" admin_dir="${7:-}"
-	local commit_count
+	local fingerprint="$8" commit_count
 	[[ -n "$admin_dir" ]] || admin_dir=$(git -C "$worktree" rev-parse --absolute-git-dir) || return 1
 	if [[ -e "$admin_dir/MERGE_HEAD" ]]; then
 		: >"$archive_dir/diff.patch"
@@ -515,7 +516,7 @@ capture_archive_payload() {
 		python3 "${SCRIPT_DIR}/worktree_archive_snapshot.py" auto-merge-capture "$worktree" "$archive_dir" "$base_sha" "$admin_dir" || return 1
 		capture_archive_identity "$worktree" "$archive_dir" "$admin_dir" || return 1
 	fi
-	capture_untracked "$worktree" "$archive_dir" || return 1
+	capture_untracked "$worktree" "$archive_dir" 0 "$fingerprint" || return 1
 	if [[ -n "$failure_log" ]]; then
 		[[ -f "$failure_log" ]] || { die "failure log does not exist"; return 1; }
 		python3 - "$failure_log" "$archive_dir/failure.log" <<'PY'
@@ -663,7 +664,7 @@ archive_worktree() {
 	archive_capacity_check "$worktree" "$output_root" "$head_sha" "$base_sha" "$remote_state" || return 1
 	mkdir -p "${archive_dir%/*}" || return 1
 	mkdir -m 700 "$archive_dir" || return 1
-	capture_archive_payload "$worktree" "$archive_dir" "$head_sha" "$base_sha" "$failure_log" "$remote_state" "$admin_dir" || {
+	capture_archive_payload "$worktree" "$archive_dir" "$head_sha" "$base_sha" "$failure_log" "$remote_state" "$admin_dir" "$fingerprint_before" || {
 		discard_failed_archive "$archive_dir"
 		return 1
 	}
