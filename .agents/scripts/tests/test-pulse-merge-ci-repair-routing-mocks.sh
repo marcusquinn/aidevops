@@ -78,6 +78,9 @@ if [[ "${1:-} ${2:-}" == "run view" ]]; then
 	infra_registry_rate_limit)
 		printf '%s\n' 'Error response from daemon: toomanyrequests: Rate exceeded while pulling public.ecr.aws/docker/library/postgres:18'
 		;;
+	infra_registry_data_limit)
+		printf '%s\n' 'docker: Error response from daemon: error from registry: Data limit exceeded'
+		;;
 	infra_dockerhub_rate_limit)
 		printf '%s\n' 'toomanyrequests: You have reached your unauthenticated pull rate limit.'
 		;;
@@ -151,7 +154,7 @@ _append_gh_mock_routes() {
 		fi
 		if [[ "$*" == *"name,bucket,state,link"* ]]; then
 			case "${TEST_CHECK_SCENARIO:-terminal_failure}:${_is_required}" in
-				terminal_failure:1 | log_exit_143:1 | required_and_advisory:1 | nonrequired_baseline:1 | infra_registry_rate_limit:1 | infra_dockerhub_rate_limit:1 | infra_github_api_rate_limit:1 | billing_blocked:1 | zero_step_no_annotation:1)
+				terminal_failure:1 | log_exit_143:1 | required_and_advisory:1 | nonrequired_baseline:1 | infra_registry_rate_limit:1 | infra_registry_data_limit:1 | infra_dockerhub_rate_limit:1 | infra_github_api_rate_limit:1 | billing_blocked:1 | zero_step_no_annotation:1)
 					printf '%s\n' '[{"name":"Lint","bucket":"fail","state":"FAILURE","link":"https://github.com/owner/repo/actions/runs/123/job/456"}]'
 					;;
 				nonrequired_baseline:0)
