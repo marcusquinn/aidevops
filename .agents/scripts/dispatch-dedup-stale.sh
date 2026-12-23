@@ -1737,6 +1737,86 @@ _stale_assignment_has_recent_open_pr_activity() {
 	return 1
 }
 
+# GH#43653: attempt-local "<repo>|<sha><TAB><committer date>" entries, each
+# prefixed by a newline. A commit SHA names immutable content, so its date can
+# be reused between the cold scan and the final fence; ref listings and stale
+# decisions are never cached. _is_stale_assignment discards it on return.
+_STALE_COMMIT_DATE_CACHE=""
+_STALE_COMMIT_DATE_HIT=""
+
+# Sets _STALE_COMMIT_DATE_HIT without a subshell. Returns 0 on hit, 1 on miss.
+_stale_commit_date_cache_get() {
+	local key="$1"
+	local rest=""
+	_STALE_COMMIT_DATE_HIT=""
+	case "$_STALE_COMMIT_DATE_CACHE" in
+	*$'\n'"$key"$'\t'*) ;;
+	*) return 1 ;;
+	esac
+	rest="${_STALE_COMMIT_DATE_CACHE#*$'\n'"$key"$'\t'}"
+	_STALE_COMMIT_DATE_HIT="${rest%%$'\n'*}"
+	[[ -n "$_STALE_COMMIT_DATE_HIT" ]] && return 0
+	return 1
+}
+
+_stale_commit_date_cache_put() {
+	local key="$1"
+	local commit_ts="$2"
+	[[ -n "$key" && -n "$commit_ts" && "$commit_ts" != *[[:space:]]* ]] || return 0
+	_stale_commit_date_cache_get "$key" && return 0
+	_STALE_COMMIT_DATE_CACHE="${_STALE_COMMIT_DATE_CACHE}"$'\n'"${key}"$'\t'"${commit_ts}"
+	return 0
+}
+
+# Read one bounded group of commit dates with a single GraphQL request and
+# cache only well-formed answers. Returns 1 when the request yields no data so
+# the caller stops batching; missing SHAs fall back to per-commit REST reads.
+_stale_commit_date_fetch_group() {
+	local repo_slug="$1"
+	local fields="$2"
+	local response="" parsed="" oid="" commit_ts=""
+	response=$(gh api graphql -f query="query(\$o:String!,\$r:String!){repository(owner:\$o,name:\$r){${fields}}}" \
+		-f o="${repo_slug%%/*}" -f r="${repo_slug#*/}" 2>/dev/null) || true
+	parsed=$(printf '%s' "$response" | jq -r '
+		(.data.repository // {}) | to_entries[] | .value | select(type == "object")
+		| select((.oid // "" | tostring) | test("^[a-fA-F0-9]{40,64}$"))
+		| select((.committedDate // "" | tostring) | test("^\\S+$"))
+		| [.oid, .committedDate] | @tsv
+	' 2>/dev/null) || return 1
+	[[ -n "$parsed" ]] || return 1
+	while IFS=$'\t' read -r oid commit_ts; do
+		[[ -n "$oid" && -n "$commit_ts" ]] || continue
+		[[ "$(_ts_to_epoch "$commit_ts")" -gt 0 ]] || continue
+		_stale_commit_date_cache_put "${repo_slug}|${oid}" "$commit_ts"
+	done <<<"$parsed"
+	return 0
+}
+
+# Prefetch uncached tip dates in groups of STALE_COMMIT_DATE_BATCH_SIZE
+# (default 50, max 100). Best effort; never decides staleness by itself.
+_stale_commit_date_prefetch() {
+	local repo_slug="$1"
+	local rows="$2"
+	local batch_size="${STALE_COMMIT_DATE_BATCH_SIZE:-50}"
+	local branch="" sha="" fields="" count=0
+	[[ "$batch_size" =~ ^[1-9][0-9]*$ ]] || batch_size=50
+	[[ "$batch_size" -gt 100 ]] && batch_size=100
+	while IFS=$'\t' read -r branch sha; do
+		[[ -n "$branch" && "$sha" =~ ^[a-fA-F0-9]{40,64}$ ]] || continue
+		_stale_commit_date_cache_get "${repo_slug}|${sha}" && continue
+		[[ "$fields" == *"\"${sha}\""* ]] && continue
+		fields="${fields}c${count}:object(oid:\"${sha}\"){...on Commit{oid committedDate}} "
+		count=$((count + 1))
+		if [[ "$count" -ge "$batch_size" ]]; then
+			_stale_commit_date_fetch_group "$repo_slug" "$fields" || return 0
+			fields=""
+			count=0
+		fi
+	done <<<"$rows"
+	[[ -n "$fields" ]] && _stale_commit_date_fetch_group "$repo_slug" "$fields"
+	return 0
+}
+
 # GH#33383: remote issue branches are progress even before a PR exists.
 # Returns 0 for recent OR indeterminate evidence (protect ownership), 1 only
 # after all matching remote tips are known to be old. Committer time is a proxy
@@ -1764,12 +1844,19 @@ _stale_assignment_has_recent_branch_activity() {
 		| select(($branch | test("gh" + $issue + "([^0-9]|$)")) or ($named != "" and $branch == $named))
 		| [$branch, .object.sha] | @tsv
 	' 2>/dev/null) || return 0
+	# GH#43653: refs above are always live; only immutable SHA dates are reused.
+	_stale_commit_date_prefetch "$repo_slug" "$rows"
 	while IFS=$'\t' read -r branch sha; do
 		[[ -n "$branch" ]] || continue
 		[[ "$sha" =~ ^[a-fA-F0-9]{40,64}$ ]] || return 0
-		commit_ts=$(gh api "repos/${repo_slug}/git/commits/${sha}" --jq '.committer.date // empty' 2>/dev/null) || return 0
+		if _stale_commit_date_cache_get "${repo_slug}|${sha}"; then
+			commit_ts="$_STALE_COMMIT_DATE_HIT"
+		else
+			commit_ts=$(gh api "repos/${repo_slug}/git/commits/${sha}" --jq '.committer.date // empty' 2>/dev/null) || return 0
+		fi
 		commit_epoch=$(_ts_to_epoch "$commit_ts")
 		[[ "$commit_epoch" -gt 0 ]] || return 0
+		_stale_commit_date_cache_put "${repo_slug}|${sha}" "$commit_ts"
 		if [[ "$commit_epoch" -gt "$newest_epoch" ]]; then
 			newest_epoch="$commit_epoch"
 			_STALE_BRANCH_CHECKPOINT="${branch} (commit ${sha}, committed ${commit_ts})"
@@ -1802,7 +1889,16 @@ _stale_assignment_load_threshold_context() {
 
 # GH#30274: a live interactive stamp + owned worktree outranks age and absent
 # headless-worker evidence, so the function checks that fence before API reads.
+# GH#43653: one call is one attempt; its commit-date cache is discarded on return.
 _is_stale_assignment() {
+	local rc=0
+	_STALE_COMMIT_DATE_CACHE=""
+	_is_stale_assignment_evaluate "$@" || rc=$?
+	_STALE_COMMIT_DATE_CACHE=""
+	return "$rc"
+}
+
+_is_stale_assignment_evaluate() {
 	local issue_number="$1"
 	local repo_slug="$2"
 	local blocking_assignees="$3"
