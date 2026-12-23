@@ -253,7 +253,7 @@ _cost_pr_batch_size() {
 	local size="${AIDEVOPS_DISPATCH_COST_PR_BATCH_SIZE:-$_COST_PR_BATCH_DEFAULT}"
 	if [[ ! "$size" =~ ^[1-9][0-9]*$ ]]; then
 		size="$_COST_PR_BATCH_DEFAULT"
-	elif [[ "$size" -gt "$_COST_PR_BATCH_MAX" ]]; then
+	elif [[ ${#size} -gt ${#_COST_PR_BATCH_MAX} || "$size" -gt "$_COST_PR_BATCH_MAX" ]]; then
 		size="$_COST_PR_BATCH_MAX"
 	fi
 	printf '%s\n' "$size"
@@ -368,6 +368,16 @@ _cost_eval_pr_batch_graphql_json() {
 	return $?
 }
 
+# Strip padding and bound significant digits before comparing with GraphQL's
+# signed Int maximum. Write to the caller's local variable without a subshell.
+_cost_normalize_pr_number() {
+	local raw="$1" dest="$2"
+	[[ "$raw" =~ ^0*([1-9][0-9]{0,9})$ ]] || return 1
+	[[ "${BASH_REMATCH[1]}" -le 2147483647 ]] || return 1
+	printf -v "$dest" '%s' "${BASH_REMATCH[1]}"
+	return 0
+}
+
 # Verify one bounded batch of candidate PRs through aliased GraphQL reads
 # (GH#43652). Fetches live title/body/mergedAt/baseRepository on every call so
 # edited, unmerged or unrelated PRs cannot create stale budget resets.
@@ -387,8 +397,10 @@ _cost_verify_pr_batch_graphql() {
 		kind="${item%%:*}"
 		pr="${item#*:}"
 		[[ "$kind" == "$_COST_KIND_CLOSEOUT" || "$kind" == "$_COST_KIND_REPORT" ]] || continue
-		[[ "$pr" =~ ^[0-9]+$ ]] || continue
-		pr_num=$((10#$pr))
+		if ! _cost_normalize_pr_number "$pr" pr_num; then
+			[[ "$kind" == "$_COST_KIND_REPORT" ]] && continue
+			return 2
+		fi
 		alias="p${idx}"
 		fields+=" ${alias}:pullRequest(number:${pr_num}){number title body mergedAt baseRepository{nameWithOwner}}"
 		if [[ -n "$meta_items" ]]; then
@@ -432,8 +444,10 @@ _cost_verify_pr_batch_rest() {
 	link_re=$(_cost_issue_link_regex "$issue_number")
 	for item in "$@"; do
 		kind="${item%%:*}"
-		pr_number="${item#*:}"
-		[[ "$pr_number" =~ ^[0-9]+$ ]] || continue
+		if ! _cost_normalize_pr_number "${item#*:}" pr_number; then
+			[[ "$kind" == "$_COST_KIND_REPORT" ]] && continue
+			return 1
+		fi
 		if ! pr_json=$(gh api "repos/${repo_slug}/pulls/${pr_number}" 2>/dev/null); then
 			[[ "$kind" == "$_COST_KIND_REPORT" ]] && continue
 			return 1
