@@ -20,13 +20,18 @@
 #   - This script provides standalone/cron usage for the same logic
 #   - Cron: */5 * * * * ~/.aidevops/agents/scripts/process-guard-helper.sh kill-runaways
 #
-# Configuration (environment variables):
-#   CHILD_RSS_LIMIT_KB     - Max RSS per child process (default: 2097152 = 2GB)
-#   CHILD_RUNTIME_LIMIT    - Max unmanaged runtime in seconds (default: 7200 = 2h)
-#   SHELLCHECK_RSS_LIMIT_KB - ShellCheck-specific RSS limit (default: 1048576 = 1GB)
-#   SHELLCHECK_RUNTIME_LIMIT - ShellCheck-specific runtime (default: 300 = 5min)
+# Configuration (environment variables or ~/.config/aidevops/config.jsonc):
+#   AIDEVOPS_DEVICE_PROFILE         - Host role: shared (default) or dedicated
+#   CHILD_RSS_LIMIT_KB              - Explicit child RSS limit in KB (overrides MB/adaptive)
+#   AIDEVOPS_CHILD_RSS_LIMIT_MB     - Explicit child RSS limit in MB (0 = adaptive)
+#   OPENCODE_V2_SERVICE_RSS_LIMIT_KB - Explicit shared V2 service soft RSS limit in KB
+#   AIDEVOPS_V2_SERVICE_RSS_LIMIT_MB - Explicit shared V2 service soft RSS limit in MB (0 = adaptive)
+#   OPENCODE_V2_SERVICE_RSS_HARD_CAP_KB - Emergency shared V2 service hard RSS cap in KB
+#   CHILD_RUNTIME_LIMIT             - Max unmanaged runtime in seconds (default: 7200 = 2h)
+#   SHELLCHECK_RSS_LIMIT_KB         - ShellCheck-specific RSS limit (default: 1048576 = 1GB)
+#   SHELLCHECK_RUNTIME_LIMIT        - ShellCheck-specific runtime (default: 300 = 5min)
 #   STALE_PLAYWRIGHT_LIST_AGE_LIMIT - Max aidevops Playwright --list age (default: 900 = 15min)
-#   SESSION_COUNT_WARN     - Warn when >N interactive sessions (default: 5)
+#   SESSION_COUNT_WARN              - Warn when >N interactive sessions (default: 5)
 #
 # =============================================================================
 
@@ -60,24 +65,191 @@ _validate_int() {
 	return 0
 }
 
+readonly PROCESS_RUNTIME_OK='OK'
+readonly PROCESS_RUNTIME_MANAGED='MANAGED'
+readonly PROCESS_RUNTIME_OVER='OVER'
+readonly PROCESS_CGROUP_UNKNOWN='unknown'
+readonly PROCESS_GUARD_PROFILE_SHARED='shared'
+readonly PROCESS_GUARD_PROFILE_DEDICATED='dedicated'
+readonly PROCESS_GUARD_CLASS_AI_RUNTIME='ai-runtime'
+readonly PROCESS_GUARD_V2_OWNER='opencode-v2-service'
+# macOS launchd job for the aidevops persistent OpenCode server
+# (opencode_service_state.py LABEL; Linux uses aidevops-opencode-server.service).
+readonly PROCESS_GUARD_OPENCODE_SERVER_LABEL='sh.aidevops.opencode-server'
+readonly PROCESS_GUARD_LINEAGE_MAX_DEPTH=32
+readonly PROCESS_GUARD_DEFAULT_RAM_FALLBACK_MB=8192
+readonly PROCESS_GUARD_V2_TOAST_COOLDOWN_DEFAULT=3600
+
+# Read a scalar key from ~/.config/aidevops/config.jsonc when present without
+# failing when deployed defaults are absent (e.g. isolated test HOME).
+_process_guard_config_get() {
+	local key="$1" default="${2:-}"
+	local user_cfg="${JSONC_USER:-${HOME}/.config/aidevops/config.jsonc}"
+	if [[ -r "$user_cfg" ]]; then
+		if ! declare -F _jsonc_get_raw >/dev/null 2>&1 && [[ -r "${SCRIPT_DIR}/config-helper.sh" ]]; then
+			# shellcheck source=config-helper.sh
+			source "${SCRIPT_DIR}/config-helper.sh" 2>/dev/null || true
+		fi
+		if declare -F _jsonc_get_raw >/dev/null 2>&1; then
+			local val=""
+			val=$(_jsonc_get_raw "$user_cfg" "$key" 2>/dev/null || true)
+			if [[ -n "$val" && "$val" != 'null' ]]; then
+				printf '%s' "$val"
+				return 0
+			fi
+		fi
+	fi
+	printf '%s' "$default"
+	return 0
+}
+
+_process_guard_clamp_int() {
+	local value="$1" min_val="$2" max_val="$3"
+	if ((value < min_val)); then
+		printf '%d' "$min_val"
+	elif ((value > max_val)); then
+		printf '%d' "$max_val"
+	else
+		printf '%d' "$value"
+	fi
+	return 0
+}
+
+# Detect total host RAM in MiB; falls back conservatively to 8192 MiB.
+_process_guard_total_ram_mb() {
+	if [[ -n "${AIDEVOPS_PROCESS_GUARD_TOTAL_RAM_MB:-}" && "${AIDEVOPS_PROCESS_GUARD_TOTAL_RAM_MB}" =~ ^[1-9][0-9]*$ ]]; then
+		printf '%d' "$((10#${AIDEVOPS_PROCESS_GUARD_TOTAL_RAM_MB}))"
+		return 0
+	fi
+	local ram_mb=""
+	if [[ -r /proc/meminfo ]]; then
+		ram_mb=$(awk '/^MemTotal:/ {print int($2/1024); exit}' /proc/meminfo 2>/dev/null || true)
+	elif [[ "$(uname 2>/dev/null || true)" == 'Darwin' ]]; then
+		local mem_bytes=""
+		mem_bytes=$(sysctl -n hw.memsize 2>/dev/null || true)
+		if [[ "$mem_bytes" =~ ^[1-9][0-9]*$ ]]; then
+			ram_mb=$((mem_bytes / 1048576))
+		fi
+	fi
+	if [[ "$ram_mb" =~ ^[1-9][0-9]*$ ]]; then
+		printf '%d' "$ram_mb"
+		return 0
+	fi
+	printf '%d' "$PROCESS_GUARD_DEFAULT_RAM_FALLBACK_MB"
+	return 0
+}
+
+_process_guard_resolve_profile() {
+	local raw="${AIDEVOPS_DEVICE_PROFILE:-}"
+	if [[ -z "$raw" ]]; then
+		raw=$(_process_guard_config_get 'safety.device_profile' "$PROCESS_GUARD_PROFILE_SHARED")
+	fi
+	local lowered=""
+	lowered=$(printf '%s' "$raw" | tr '[:upper:]' '[:lower:]')
+	case "$lowered" in
+	shared | dedicated)
+		printf '%s' "$lowered"
+		return 0
+		;;
+	*)
+		echo "[process-guard] Invalid safety.device_profile: ${raw} — using ${PROCESS_GUARD_PROFILE_SHARED}" >&2
+		printf '%s' "$PROCESS_GUARD_PROFILE_SHARED"
+		return 0
+		;;
+	esac
+}
+
+# Compute globally bounded adaptive child and shared-V2 soft limits in MiB.
+# Prints "<child_mb> <v2_soft_mb>".
+_process_guard_compute_adaptive_limits_mb() {
+	local total_mb="$1" profile="$2"
+	local child_mb=0 v2_soft_mb=0
+	if [[ "$profile" == "$PROCESS_GUARD_PROFILE_DEDICATED" ]]; then
+		child_mb=$(_process_guard_clamp_int "$((total_mb * 25 / 100))" 2048 16384)
+		v2_soft_mb=$(_process_guard_clamp_int "$((total_mb * 30 / 100))" 3072 24576)
+	else
+		child_mb=$(_process_guard_clamp_int "$((total_mb * 15 / 100))" 1024 8192)
+		v2_soft_mb=$(_process_guard_clamp_int "$((total_mb * 20 / 100))" 2048 12288)
+	fi
+	printf '%d %d\n' "$child_mb" "$v2_soft_mb"
+	return 0
+}
+
+# Resolve adaptive + configured RSS limits once at startup (and callable in tests).
+# Precedence: explicit *_KB env > explicit *_MB env > config.jsonc > adaptive RAM+profile.
+_process_guard_resolve_rss_limits() {
+	PROCESS_GUARD_TOTAL_RAM_MB=$(_process_guard_total_ram_mb)
+	PROCESS_GUARD_DEVICE_PROFILE=$(_process_guard_resolve_profile)
+
+	local adaptive_child_mb=0 adaptive_v2_mb=0
+	read -r adaptive_child_mb adaptive_v2_mb < <(_process_guard_compute_adaptive_limits_mb "$PROCESS_GUARD_TOTAL_RAM_MB" "$PROCESS_GUARD_DEVICE_PROFILE")
+	local adaptive_child_kb=$((adaptive_child_mb * 1024))
+	local adaptive_v2_kb=$((adaptive_v2_mb * 1024))
+
+	if [[ -n "${CHILD_RSS_LIMIT_KB:-}" ]]; then
+		CHILD_RSS_LIMIT_KB=$(_validate_int CHILD_RSS_LIMIT_KB "$CHILD_RSS_LIMIT_KB" "$adaptive_child_kb" 1)
+	else
+		local child_mb_cfg="${AIDEVOPS_CHILD_RSS_LIMIT_MB:-}"
+		if [[ -z "$child_mb_cfg" ]]; then
+			child_mb_cfg=$(_process_guard_config_get 'safety.child_rss_limit_mb' '0')
+		fi
+		child_mb_cfg=$(_validate_int AIDEVOPS_CHILD_RSS_LIMIT_MB "$child_mb_cfg" 0 0)
+		if ((child_mb_cfg > 0)); then
+			CHILD_RSS_LIMIT_KB=$((child_mb_cfg * 1024))
+		else
+			CHILD_RSS_LIMIT_KB="$adaptive_child_kb"
+		fi
+	fi
+
+	local v2_explicit=0
+	if [[ -n "${OPENCODE_V2_SERVICE_RSS_LIMIT_KB:-}" ]]; then
+		OPENCODE_V2_SERVICE_RSS_LIMIT_KB=$(_validate_int OPENCODE_V2_SERVICE_RSS_LIMIT_KB "$OPENCODE_V2_SERVICE_RSS_LIMIT_KB" "$adaptive_v2_kb" 1)
+		v2_explicit=1
+	else
+		local v2_mb_cfg="${AIDEVOPS_V2_SERVICE_RSS_LIMIT_MB:-}"
+		if [[ -z "$v2_mb_cfg" ]]; then
+			v2_mb_cfg=$(_process_guard_config_get 'safety.v2_service_rss_limit_mb' '0')
+		fi
+		v2_mb_cfg=$(_validate_int AIDEVOPS_V2_SERVICE_RSS_LIMIT_MB "$v2_mb_cfg" 0 0)
+		if ((v2_mb_cfg > 0)); then
+			OPENCODE_V2_SERVICE_RSS_LIMIT_KB=$((v2_mb_cfg * 1024))
+			v2_explicit=1
+		else
+			OPENCODE_V2_SERVICE_RSS_LIMIT_KB="$adaptive_v2_kb"
+		fi
+	fi
+	if ((v2_explicit == 0 && OPENCODE_V2_SERVICE_RSS_LIMIT_KB < CHILD_RSS_LIMIT_KB)); then
+		OPENCODE_V2_SERVICE_RSS_LIMIT_KB="$CHILD_RSS_LIMIT_KB"
+	fi
+
+	local soft_mb=$((OPENCODE_V2_SERVICE_RSS_LIMIT_KB / 1024))
+	local double_soft_mb=$((soft_mb * 2))
+	local half_ram_mb=$((PROCESS_GUARD_TOTAL_RAM_MB * 50 / 100))
+	local default_hard_mb="$double_soft_mb"
+	if ((half_ram_mb < default_hard_mb)); then
+		default_hard_mb="$half_ram_mb"
+	fi
+	if ((default_hard_mb < soft_mb)); then
+		default_hard_mb="$soft_mb"
+	fi
+	local default_hard_kb=$((default_hard_mb * 1024))
+	if [[ -n "${OPENCODE_V2_SERVICE_RSS_HARD_CAP_KB:-}" ]]; then
+		OPENCODE_V2_SERVICE_RSS_HARD_CAP_KB=$(_validate_int OPENCODE_V2_SERVICE_RSS_HARD_CAP_KB "$OPENCODE_V2_SERVICE_RSS_HARD_CAP_KB" "$default_hard_kb" "$OPENCODE_V2_SERVICE_RSS_LIMIT_KB")
+	else
+		OPENCODE_V2_SERVICE_RSS_HARD_CAP_KB="$default_hard_kb"
+	fi
+	return 0
+}
+
 # Configuration defaults
-CHILD_RSS_LIMIT_KB="${CHILD_RSS_LIMIT_KB:-2097152}"
 CHILD_RUNTIME_LIMIT="${CHILD_RUNTIME_LIMIT:-7200}"
 SHELLCHECK_RSS_LIMIT_KB="${SHELLCHECK_RSS_LIMIT_KB:-1048576}"
 SHELLCHECK_RUNTIME_LIMIT="${SHELLCHECK_RUNTIME_LIMIT:-300}"
 STALE_PLAYWRIGHT_LIST_AGE_LIMIT="${STALE_PLAYWRIGHT_LIST_AGE_LIMIT:-900}"
 SESSION_COUNT_WARN="${SESSION_COUNT_WARN:-5}"
-readonly PROCESS_RUNTIME_OK="OK"
-readonly PROCESS_RUNTIME_MANAGED="MANAGED"
-readonly PROCESS_RUNTIME_OVER="OVER"
-readonly PROCESS_CGROUP_UNKNOWN='unknown'
-# macOS launchd job for the aidevops persistent OpenCode server
-# (opencode_service_state.py LABEL; Linux uses aidevops-opencode-server.service).
-readonly PROCESS_GUARD_OPENCODE_SERVER_LABEL='sh.aidevops.opencode-server'
-readonly PROCESS_GUARD_LINEAGE_MAX_DEPTH=32
 
-# Validate all numeric config to prevent command injection via arithmetic expansion
-CHILD_RSS_LIMIT_KB=$(_validate_int CHILD_RSS_LIMIT_KB "$CHILD_RSS_LIMIT_KB" 2097152 1)
+# Resolve adaptive/configured RSS limits and validate all numeric config
+_process_guard_resolve_rss_limits
 CHILD_RUNTIME_LIMIT=$(_validate_int CHILD_RUNTIME_LIMIT "$CHILD_RUNTIME_LIMIT" 7200 1)
 SHELLCHECK_RSS_LIMIT_KB=$(_validate_int SHELLCHECK_RSS_LIMIT_KB "$SHELLCHECK_RSS_LIMIT_KB" 1048576 1)
 SHELLCHECK_RUNTIME_LIMIT=$(_validate_int SHELLCHECK_RUNTIME_LIMIT "$SHELLCHECK_RUNTIME_LIMIT" 300 1)
@@ -933,10 +1105,10 @@ cmd_scan() {
 		local cwd_path
 		cwd_path=$(_get_process_cwd "$pid")
 
-		local rss_limit="$CHILD_RSS_LIMIT_KB"
+		local rss_limit=""
 		local runtime_limit="$CHILD_RUNTIME_LIMIT"
+		rss_limit=$(_effective_rss_limit_kb "$pid" "$cmd_base")
 		if [[ "$cmd_base" == "shellcheck" ]]; then
-			rss_limit="$SHELLCHECK_RSS_LIMIT_KB"
 			runtime_limit="$SHELLCHECK_RUNTIME_LIMIT"
 		fi
 		runtime_status=$(_classify_runtime_limit "$pid" "$age_seconds" "$runtime_limit")
@@ -995,12 +1167,185 @@ cmd_scan() {
 	return 0
 }
 
+# Select effective RSS limit in KB for a process.
+# Verified shared OpenCode V2 service uses its own adaptive soft ceiling;
+# ShellCheck uses its dedicated limit; all other processes use CHILD_RSS_LIMIT_KB.
+_effective_rss_limit_kb() {
+	local pid="$1" cmd_base="$2"
+	if [[ "$cmd_base" == "shellcheck" ]]; then
+		printf '%s' "$SHELLCHECK_RSS_LIMIT_KB"
+		return 0
+	fi
+	if _is_registered_opencode_v2_service "$pid"; then
+		printf '%s' "$OPENCODE_V2_SERVICE_RSS_LIMIT_KB"
+		return 0
+	fi
+	printf '%s' "$CHILD_RSS_LIMIT_KB"
+	return 0
+}
+
+_process_guard_load_v2_upgrade_lib() {
+	if declare -F _opencode_v2_upgrade_busy_sessions >/dev/null 2>&1; then
+		return 0
+	fi
+	if [[ -r "${SCRIPT_DIR}/opencode-v2-runtime-upgrade-lib.sh" ]]; then
+		# shellcheck source=opencode-v2-runtime-upgrade-lib.sh
+		source "${SCRIPT_DIR}/opencode-v2-runtime-upgrade-lib.sh" 2>/dev/null || return 1
+		return 0
+	fi
+	return 1
+}
+
+# Fail-closed idle check for the shared OpenCode V2 service before recycling.
+_process_guard_v2_service_is_idle() {
+	local service_pid="$1"
+	local v2_root="${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}"
+	local state_home="${AIDEVOPS_OPENCODE_V2_STATE_HOME:-${v2_root}/state}"
+	local service_file="${state_home}/opencode/service.json"
+	_process_guard_load_v2_upgrade_lib || return 1
+	if _opencode_v2_upgrade_process_is_self_or_ancestor "$service_pid"; then
+		return 1
+	fi
+	local busy_sessions=0 connected_clients=0
+	busy_sessions=$(_opencode_v2_upgrade_busy_sessions "$service_pid" 2>/dev/null || printf '1')
+	if ! [[ "$busy_sessions" =~ ^[0-9]+$ ]] || ((busy_sessions > 0)); then
+		return 1
+	fi
+	connected_clients=$(_opencode_v2_upgrade_connected_clients "$service_pid" "$service_file" 2>/dev/null || printf '1')
+	if ! [[ "$connected_clients" =~ ^[0-9]+$ ]]; then
+		return 1
+	fi
+	if ((connected_clients == 0)); then
+		return 0
+	fi
+	local now_epoch="" quiet_s="${AIDEVOPS_PROCESS_GUARD_V2_IDLE_QUIET_SECONDS:-60}"
+	now_epoch=$(date +%s 2>/dev/null || printf '0')
+	[[ "$quiet_s" =~ ^[0-9]+$ ]] || quiet_s=60
+	_opencode_v2_upgrade_verify_idle_service "$service_pid" "$service_file" "$now_epoch" "$quiet_s"
+	return $?
+}
+
+# Restart the shared OpenCode V2 service via its own lifecycle CLI so it stays up.
+_process_guard_v2_service_restart() {
+	local v2_root="${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}"
+	local state_home="${AIDEVOPS_OPENCODE_V2_STATE_HOME:-${v2_root}/state}"
+	local data_home="${AIDEVOPS_OPENCODE_V2_DATA_HOME:-${v2_root}/data}"
+	local config_home="${AIDEVOPS_OPENCODE_V2_CONFIG_HOME:-${v2_root}/config}"
+	_process_guard_load_v2_upgrade_lib || return 1
+	local v2_bin=""
+	v2_bin=$(_opencode_v2_upgrade_resolve_bin '' "${v2_root}/runtime" 2>/dev/null) || return 1
+	_opencode_v2_upgrade_service_cmd "$v2_bin" restart "$state_home" "$data_home" "$config_home"
+	return $?
+}
+
+# Emit a rate-limited V2 TUI warning toast when shared-service RSS restart is deferred.
+_process_guard_emit_v2_rss_toast() {
+	local rss_mb="$1" limit_mb="$2" hard_cap_mb="$3" detail_msg="${4:-}"
+	local v2_root="${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}"
+	local state_home="${AIDEVOPS_OPENCODE_V2_STATE_HOME:-${v2_root}/state}"
+	local state_dir="${state_home}/opencode"
+	local stamp_file="${state_dir}/process-guard-rss-toast.epoch"
+	local toast_dir="${AIDEVOPS_V2_TOAST_DIR:-${HOME}/.aidevops/.agent-workspace/state/v2-tui-toasts}"
+	local spool_path="${toast_dir}/toasts.jsonl"
+	# #aidevops:trust-boundary: refuse symlinked state or toast spool paths.
+	[[ ! -L "$state_dir" && ! -L "$stamp_file" && ! -L "$toast_dir" && ! -L "$spool_path" ]] || return 1
+	command -v jq >/dev/null 2>&1 || return 1
+	local now_epoch="" cooldown="${AIDEVOPS_PROCESS_GUARD_RSS_TOAST_COOLDOWN_SECONDS:-$PROCESS_GUARD_V2_TOAST_COOLDOWN_DEFAULT}"
+	now_epoch="${AIDEVOPS_PROCESS_GUARD_NOW_EPOCH:-$(date +%s 2>/dev/null || printf '0')}"
+	[[ "$now_epoch" =~ ^[0-9]+$ ]] || now_epoch=0
+	[[ "$cooldown" =~ ^[0-9]+$ ]] || cooldown="$PROCESS_GUARD_V2_TOAST_COOLDOWN_DEFAULT"
+	if [[ -f "$stamp_file" && ! -L "$stamp_file" ]]; then
+		local last_epoch=""
+		IFS= read -r last_epoch <"$stamp_file" 2>/dev/null || last_epoch=0
+		if [[ "$last_epoch" =~ ^[0-9]+$ ]] && ((last_epoch > 0 && now_epoch >= last_epoch && now_epoch - last_epoch < cooldown)); then
+			return 0
+		fi
+	fi
+	mkdir -p "$state_dir" "$toast_dir" 2>/dev/null || return 1
+	chmod 700 "$state_dir" "$toast_dir" 2>/dev/null || true
+	local msg="${detail_msg:-opencode2 shared service RSS ${rss_mb}MB exceeds ${limit_mb}MB soft limit (hard cap ${hard_cap_mb}MB); run 'opencode2 service restart' when idle}"
+	local entry="" tmp_file=""
+	entry=$(jq -cn \
+		--arg id "pg-v2rss-${now_epoch}-$$" \
+		--argjson ts "$((now_epoch * 1000))" \
+		--arg title 'OpenCode V2 service memory high' \
+		--arg msg "$msg" \
+		'{id: $id, ts: $ts, sessionID: "", toast: {title: $title, message: $msg, variant: "warning", duration: 12000}}' 2>/dev/null) || return 1
+	tmp_file="${toast_dir}/.toasts.pg.$$.tmp"
+	if [[ -f "$spool_path" && ! -L "$spool_path" ]]; then
+		{
+			tail -n 39 "$spool_path" 2>/dev/null || true
+			printf '%s\n' "$entry"
+		} >"$tmp_file" || {
+			rm -f "$tmp_file" 2>/dev/null || true
+			return 1
+		}
+	else
+		printf '%s\n' "$entry" >"$tmp_file" || {
+			rm -f "$tmp_file" 2>/dev/null || true
+			return 1
+		}
+	fi
+	chmod 600 "$tmp_file" 2>/dev/null || true
+	mv -f "$tmp_file" "$spool_path" 2>/dev/null || {
+		rm -f "$tmp_file" 2>/dev/null || true
+		return 1
+	}
+	printf '%s\n' "$now_epoch" >"$stamp_file" 2>/dev/null || true
+	return 0
+}
+
+# Handle verified shared OpenCode V2 service over RSS without blind SIGTERM/SIGKILL:
+# recycle via `opencode2 service restart` when idle or >= hard cap; otherwise defer and notify.
+_handle_opencode_v2_service_over_rss() {
+	local pid="$1" ppid="$2" cmd_base="$3" rss="$4" rss_limit="$5" age_seconds="$6"
+	local rss_mb=$((rss / 1024))
+	local limit_mb=$((rss_limit / 1024))
+	local hard_cap_kb="$OPENCODE_V2_SERVICE_RSS_HARD_CAP_KB"
+	local hard_cap_mb=$((hard_cap_kb / 1024))
+	local ts="" cgroup_path="" reason="" should_restart=0
+	ts=$(_process_guard_timestamp)
+	cgroup_path=$(_get_process_cgroup_path "$pid")
+
+	if ((rss >= hard_cap_kb)); then
+		should_restart=1
+		reason="RSS ${rss_mb}MB >= hard cap ${hard_cap_mb}MB (soft ${limit_mb}MB)"
+	elif _process_guard_v2_service_is_idle "$pid"; then
+		should_restart=1
+		reason="RSS ${rss_mb}MB > ${limit_mb}MB (service idle)"
+	else
+		reason="RSS ${rss_mb}MB > ${limit_mb}MB (active sessions; hard cap ${hard_cap_mb}MB)"
+	fi
+
+	if ((should_restart == 1)); then
+		if _process_guard_v2_service_restart; then
+			echo "Restarted ${PROCESS_GUARD_V2_OWNER} PID ${pid} (${cmd_base}) — ${reason}"
+			printf '[process-guard] %s action=restart owner=%s pid=%s ppid=%s class=%s cmd=%s rss_mb=%s limit_mb=%s hard_cap_mb=%s age_seconds=%s cgroup=%s reason=%s\n' \
+				"$ts" "$PROCESS_GUARD_V2_OWNER" "$pid" "$ppid" "$PROCESS_GUARD_CLASS_AI_RUNTIME" "$cmd_base" "$rss_mb" "$limit_mb" "$hard_cap_mb" "$age_seconds" "$cgroup_path" "$reason" >>"$LOGFILE"
+		else
+			echo "Failed to restart ${PROCESS_GUARD_V2_OWNER} PID ${pid} (${cmd_base}) — ${reason}"
+			printf '[process-guard] %s action=restart-failed owner=%s pid=%s ppid=%s class=%s cmd=%s rss_mb=%s limit_mb=%s hard_cap_mb=%s age_seconds=%s cgroup=%s reason=%s\n' \
+				"$ts" "$PROCESS_GUARD_V2_OWNER" "$pid" "$ppid" "$PROCESS_GUARD_CLASS_AI_RUNTIME" "$cmd_base" "$rss_mb" "$limit_mb" "$hard_cap_mb" "$age_seconds" "$cgroup_path" "$reason" >>"$LOGFILE"
+			_process_guard_emit_v2_rss_toast "$rss_mb" "$limit_mb" "$hard_cap_mb" \
+				"opencode2 shared service RSS ${rss_mb}MB exceeded ${limit_mb}MB and graceful restart failed; run 'opencode2 service restart'" || true
+		fi
+		return 0
+	fi
+
+	echo "Deferred restart for ${PROCESS_GUARD_V2_OWNER} PID ${pid} (${cmd_base}) — ${reason}"
+	printf '[process-guard] %s action=defer-restart owner=%s pid=%s ppid=%s class=%s cmd=%s rss_mb=%s limit_mb=%s hard_cap_mb=%s age_seconds=%s cgroup=%s reason=%s\n' \
+		"$ts" "$PROCESS_GUARD_V2_OWNER" "$pid" "$ppid" "$PROCESS_GUARD_CLASS_AI_RUNTIME" "$cmd_base" "$rss_mb" "$limit_mb" "$hard_cap_mb" "$age_seconds" "$cgroup_path" "$reason" >>"$LOGFILE"
+	_process_guard_emit_v2_rss_toast "$rss_mb" "$limit_mb" "$hard_cap_mb" || true
+	return 0
+}
+
 #######################################
 # Kill processes exceeding RSS or runtime limits
 # Output: report of killed processes
 #######################################
 cmd_kill_runaways() {
 	local killed=0
+	local v2_handled=0
 	local total_freed_mb=0
 	_report_orphan_test_servers reap
 
@@ -1027,10 +1372,10 @@ cmd_kill_runaways() {
 		local cwd_path
 		cwd_path=$(_get_process_cwd "$pid")
 
-		local rss_limit="$CHILD_RSS_LIMIT_KB"
+		local rss_limit=""
 		local runtime_limit="$CHILD_RUNTIME_LIMIT"
+		rss_limit=$(_effective_rss_limit_kb "$pid" "$cmd_base")
 		if [[ "$cmd_base" == "shellcheck" ]]; then
-			rss_limit="$SHELLCHECK_RSS_LIMIT_KB"
 			runtime_limit="$SHELLCHECK_RUNTIME_LIMIT"
 		fi
 		runtime_status=$(_classify_runtime_limit "$pid" "$age_seconds" "$runtime_limit")
@@ -1060,6 +1405,11 @@ cmd_kill_runaways() {
 		fi
 
 		if [[ -n "$violation" ]]; then
+			if [[ "$rss" -gt "$rss_limit" ]] && _is_registered_opencode_v2_service "$pid"; then
+				_handle_opencode_v2_service_over_rss "$pid" "$ppid" "$cmd_base" "$rss" "$rss_limit" "$age_seconds"
+				v2_handled=$((v2_handled + 1))
+				continue
+			fi
 			local stale_supervisor=0
 			if _is_bounded_operation_supervisor "$pid"; then
 				# Recheck ownership/children immediately before signalling. A supervisor
@@ -1087,7 +1437,7 @@ cmd_kill_runaways() {
 	if [[ "$killed" -gt 0 ]]; then
 		echo "Killed $killed process(es), freed ~${total_freed_mb}MB"
 		printf '[process-guard] %s Killed %s process(es), freed ~%sMB\n' "$(_process_guard_timestamp)" "$killed" "$total_freed_mb" >>"$LOGFILE"
-	else
+	elif [[ "$v2_handled" -eq 0 ]]; then
 		echo "No runaway processes found"
 	fi
 	return 0
@@ -1107,7 +1457,7 @@ _log_runaway_kill() {
 			process_class='node'
 		fi
 		;;
-	opencode | opencode-ai | claude | claude-ai) process_class='ai-runtime' ;;
+	opencode | opencode.exe | opencode-cli | opencode-ai | claude | claude-ai) process_class="$PROCESS_GUARD_CLASS_AI_RUNTIME" ;;
 	esac
 	killed_at=$(_process_guard_timestamp)
 	cgroup_path=$(_get_process_cgroup_path "$pid")
@@ -1216,10 +1566,10 @@ cmd_status() {
 		local runtime_status
 		local cwd_path
 		cwd_path=$(_get_process_cwd "$pid")
-		local rss_limit="$CHILD_RSS_LIMIT_KB"
+		local rss_limit=""
 		local runtime_limit="$CHILD_RUNTIME_LIMIT"
+		rss_limit=$(_effective_rss_limit_kb "$pid" "$cmd_base")
 		if [[ "$cmd_base" == "shellcheck" ]]; then
-			rss_limit="$SHELLCHECK_RSS_LIMIT_KB"
 			runtime_limit="$SHELLCHECK_RUNTIME_LIMIT"
 		fi
 		runtime_status=$(_classify_runtime_limit "$pid" "$age_seconds" "$runtime_limit")
@@ -1253,14 +1603,19 @@ cmd_status() {
 		mem_avail_mb=$(((vm_free + vm_inactive) * page_size / 1048576))
 	fi
 
-	printf '{"timestamp":"%s","process_count":%d,"total_rss_mb":%d,"violations":%d,"session_count":%d,"session_warn_threshold":%d,"mem_available_mb":"%s"}\n' \
+	printf '{"timestamp":"%s","process_count":%d,"total_rss_mb":%d,"violations":%d,"session_count":%d,"session_warn_threshold":%d,"mem_available_mb":"%s","device_profile":"%s","total_ram_mb":%d,"child_rss_limit_mb":%d,"v2_service_rss_limit_mb":%d,"v2_service_rss_hard_cap_mb":%d}\n' \
 		"$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
 		"$process_count" \
 		"$((total_rss_kb / 1024))" \
 		"$violations" \
 		"$session_count" \
 		"$SESSION_COUNT_WARN" \
-		"$mem_avail_mb"
+		"$mem_avail_mb" \
+		"$PROCESS_GUARD_DEVICE_PROFILE" \
+		"$PROCESS_GUARD_TOTAL_RAM_MB" \
+		"$((CHILD_RSS_LIMIT_KB / 1024))" \
+		"$((OPENCODE_V2_SERVICE_RSS_LIMIT_KB / 1024))" \
+		"$((OPENCODE_V2_SERVICE_RSS_HARD_CAP_KB / 1024))"
 	return 0
 }
 
@@ -1303,8 +1658,10 @@ cmd_help() {
 	echo "  process-guard-helper.sh status            Full status report (JSON)"
 	echo "  process-guard-helper.sh help              Show this help"
 	echo ""
-	echo "Configuration (environment variables):"
+	echo "Configuration (environment variables or ~/.config/aidevops/config.jsonc):"
+	echo "  AIDEVOPS_DEVICE_PROFILE=${PROCESS_GUARD_DEVICE_PROFILE} (host RAM: ${PROCESS_GUARD_TOTAL_RAM_MB}MB)"
 	echo "  CHILD_RSS_LIMIT_KB=${CHILD_RSS_LIMIT_KB} ($((CHILD_RSS_LIMIT_KB / 1024))MB)"
+	echo "  OPENCODE_V2_SERVICE_RSS_LIMIT_KB=${OPENCODE_V2_SERVICE_RSS_LIMIT_KB} ($((OPENCODE_V2_SERVICE_RSS_LIMIT_KB / 1024))MB soft, hard cap $((OPENCODE_V2_SERVICE_RSS_HARD_CAP_KB / 1024))MB)"
 	echo "  CHILD_RUNTIME_LIMIT=${CHILD_RUNTIME_LIMIT}s"
 	echo "  SHELLCHECK_RSS_LIMIT_KB=${SHELLCHECK_RSS_LIMIT_KB} ($((SHELLCHECK_RSS_LIMIT_KB / 1024))MB)"
 	echo "  SHELLCHECK_RUNTIME_LIMIT=${SHELLCHECK_RUNTIME_LIMIT}s"

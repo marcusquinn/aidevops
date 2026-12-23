@@ -352,6 +352,24 @@
           "default": 5,
           "minimum": 0,
           "description": "Maximum concurrent interactive AI sessions before warning. 0 disables. Env: AIDEVOPS_MAX_SESSIONS"
+        },
+        "device_profile": {
+          "type": "string",
+          "default": "shared",
+          "enum": ["shared", "dedicated"],
+          "description": "Host usage profile for adaptive process-guard RAM bounds: shared (conservative for laptops/desktops/shared hosts) or dedicated (dedicated runners/servers). Env: AIDEVOPS_DEVICE_PROFILE"
+        },
+        "child_rss_limit_mb": {
+          "type": "integer",
+          "default": 0,
+          "minimum": 0,
+          "description": "Per-child RSS limit in MB for process-guard. 0 = auto from total host RAM and safety.device_profile with global floor/ceiling bounds. Env: CHILD_RSS_LIMIT_KB or AIDEVOPS_CHILD_RSS_LIMIT_MB"
+        },
+        "v2_service_rss_limit_mb": {
+          "type": "integer",
+          "default": 0,
+          "minimum": 0,
+          "description": "Soft/graceful-restart RSS limit in MB for the registered shared OpenCode V2 service. 0 = auto from total host RAM and safety.device_profile with global floor/ceiling bounds. Env: OPENCODE_V2_SERVICE_RSS_LIMIT_KB or AIDEVOPS_V2_SERVICE_RSS_LIMIT_MB"
         }
       },
       "additionalProperties": false

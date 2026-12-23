@@ -40,6 +40,8 @@ MOCK_UIDS=""
 MOCK_PARENTS=""
 MOCK_CHILDREN=""
 MOCK_CHILD_STATUS=1
+MOCK_V2_IDLE=1
+MOCK_V2_RESTART_LOG="${TEST_ROOT}/v2-restart.log"
 DESKTOP_CLI="/Users/test/Library/Application Support/ai.opencode.desktop/cli/2.0.24/opencode-cli"
 
 ps() {
@@ -657,6 +659,61 @@ test_v2_pty_daemon() {
 	return 0
 }
 
+_assert_v2_service_over_rss_lifecycle() {
+	local platform="$1" binary="$2" v2_root="$3" registration="$4" output=""
+	# Service above child limit (2GB) but within V2 service soft limit (4GB) stays untouched.
+	MOCK_PROCESS_LINE="5101 1 ? 3000000 2:00:01 $MOCK_COMMAND"
+	assert_eq "$platform status uses V2 soft limit" "0" "$(cmd_status | jq -r '.violations')"
+	assert_eq "$platform kill path preserves service under V2 soft limit" "No runaway processes found" "$(cmd_kill_runaways)"
+	assert_eq "$platform service under V2 soft limit gets no signal" "" "$(<"$MOCK_KILL_LOG")"
+	# Busy service over V2 soft limit (4GB) but under hard cap (8GB) defers restart and emits one rate-limited toast.
+	MOCK_PROCESS_LINE="5101 1 ? 5000000 2:00:01 $MOCK_COMMAND"
+	MOCK_V2_IDLE=1
+	export AIDEVOPS_V2_TOAST_DIR="${TEST_ROOT}/toasts-${platform}"
+	export AIDEVOPS_PROCESS_GUARD_NOW_EPOCH=1700000000
+	export AIDEVOPS_PROCESS_GUARD_RSS_TOAST_COOLDOWN_SECONDS=3600
+	rm -rf "$AIDEVOPS_V2_TOAST_DIR" "${v2_root}/state/opencode/process-guard-rss-toast.epoch"
+	_process_guard_v2_service_is_idle() { return "$MOCK_V2_IDLE"; }
+	_process_guard_v2_service_restart() { printf 'restart\n' >>"$MOCK_V2_RESTART_LOG"; return 0; }
+	output=$(cmd_kill_runaways)
+	assert_eq "$platform busy V2 service over soft limit defers" "yes" "$(if [[ "$output" == *'Deferred restart for opencode-v2-service'* ]]; then printf yes; fi)"
+	assert_eq "$platform busy V2 service gets no raw kill signal" "" "$(<"$MOCK_KILL_LOG")"
+	assert_eq "$platform busy V2 service not restarted yet" "" "$(<"$MOCK_V2_RESTART_LOG")"
+	assert_eq "$platform busy V2 deferral logged with ai-runtime" "yes" "$(if grep -q 'action=defer-restart owner=opencode-v2-service .*class=ai-runtime' "$LOGFILE"; then printf yes; fi)"
+	assert_eq "$platform busy V2 emits one toast" "1" "$(wc -l <"${AIDEVOPS_V2_TOAST_DIR}/toasts.jsonl" | tr -d '[:space:]')"
+	# Second run within cooldown does not duplicate toast.
+	output=$(cmd_kill_runaways)
+	assert_eq "$platform toast cooldown suppresses duplicate" "1" "$(wc -l <"${AIDEVOPS_V2_TOAST_DIR}/toasts.jsonl" | tr -d '[:space:]')"
+	# Idle service over V2 soft limit performs graceful service restart with no raw kill signal.
+	MOCK_V2_IDLE=0
+	output=$(cmd_kill_runaways)
+	assert_eq "$platform idle V2 service over soft limit restarts gracefully" "yes" "$(if [[ "$output" == *'Restarted opencode-v2-service'* ]]; then printf yes; fi)"
+	assert_eq "$platform idle V2 restart sends no raw kill" "" "$(<"$MOCK_KILL_LOG")"
+	assert_eq "$platform idle V2 invoked graceful restart once" "1" "$(wc -l <"$MOCK_V2_RESTART_LOG" | tr -d '[:space:]')"
+	assert_eq "$platform idle V2 restart logged" "yes" "$(if grep -q 'action=restart owner=opencode-v2-service .*class=ai-runtime' "$LOGFILE"; then printf yes; fi)"
+	# Emergency hard cap triggers graceful restart even when busy, still without raw SIGKILL.
+	MOCK_V2_IDLE=1
+	MOCK_PROCESS_LINE="5101 1 ? 9000000 2:00:01 $MOCK_COMMAND"
+	output=$(cmd_kill_runaways)
+	assert_eq "$platform busy V2 over hard cap restarts gracefully" "yes" "$(if [[ "$output" == *'hard cap'* && "$output" == *'Restarted opencode-v2-service'* ]]; then printf yes; fi)"
+	assert_eq "$platform hard cap restart sends no raw kill" "" "$(<"$MOCK_KILL_LOG")"
+	assert_eq "$platform hard cap invoked graceful restart" "2" "$(wc -l <"$MOCK_V2_RESTART_LOG" | tr -d '[:space:]')"
+	unset AIDEVOPS_V2_TOAST_DIR AIDEVOPS_PROCESS_GUARD_NOW_EPOCH AIDEVOPS_PROCESS_GUARD_RSS_TOAST_COOLDOWN_SECONDS
+	test_v2_pty_daemon "$platform" "$binary" "$v2_root"
+	# Unregistered opencode.exe exceeding child RSS still gets killed with class=ai-runtime.
+	rm -f "$registration"
+	: >"$MOCK_KILL_LOG"
+	: >"$LOGFILE"
+	MOCK_PROCESS_LINE="5101 1 ? 3000000 00:05:00 $binary run"
+	MOCK_PROCESS_AGE=300
+	output=$(cmd_kill_runaways)
+	assert_eq "$platform unregistered opencode.exe over RSS killed" "yes" "$(if [[ -s "$MOCK_KILL_LOG" ]]; then printf yes; fi)"
+	assert_eq "$platform unregistered opencode.exe attributed as ai-runtime" "yes" "$(if grep -q 'action=kill pid=5101 .*class=ai-runtime cmd=opencode.exe' "$LOGFILE"; then printf yes; fi)"
+	printf '{"pid":5101}\n' >"$registration"
+	MOCK_PROCESS_AGE=7201
+	return 0
+}
+
 test_registered_v2_service() {
 	local platform="" output="" binary="" invalid=""
 	local v2_root="${HOME}/.aidevops/runtimes/opencode-v2"
@@ -680,17 +737,18 @@ test_registered_v2_service() {
 		MOCK_PROCESS_AGE=7201
 		CHILD_RUNTIME_LIMIT=7200
 		CHILD_RSS_LIMIT_KB=2097152
+		OPENCODE_V2_SERVICE_RSS_LIMIT_KB=4194304
+		OPENCODE_V2_SERVICE_RSS_HARD_CAP_KB=8388608
 		: >"$MOCK_KILL_LOG"
+		: >"$MOCK_V2_RESTART_LOG"
+		: >"$LOGFILE"
 		output=$(cmd_scan)
 		assert_eq "$platform scan reports managed v2 service" "yes" "$(if [[ "$output" == *'runtime delegated to opencode-v2-service'* ]]; then printf yes; fi)"
 		output=$(cmd_status)
 		assert_eq "$platform status excludes service age violation" "0" "$(jq -r '.violations' <<<"$output")"
 		assert_eq "$platform kill path preserves service" "No runaway processes found" "$(cmd_kill_runaways)"
 		assert_eq "$platform service gets no signal" "" "$(<"$MOCK_KILL_LOG")"
-		MOCK_PROCESS_LINE="5101 1 ? 3000000 2:00:01 $MOCK_COMMAND"
-		output=$(cmd_kill_runaways)
-		assert_eq "$platform independent RSS limit remains enforced" "yes" "$(if [[ "$output" == *'RSS '* && -s "$MOCK_KILL_LOG" ]]; then printf yes; fi)"
-		test_v2_pty_daemon "$platform" "$binary" "$v2_root"
+		_assert_v2_service_over_rss_lifecycle "$platform" "$binary" "$v2_root" "$registration"
 		for invalid in 'opencode.exe run' 'node opencode.exe serve --service' "$binary serve" "$binary serve --service-extra" "$binary serve --service run"; do
 			MOCK_COMMAND="$invalid"
 			assert_eq "$platform non-service argv stays governed" "OVER" "$(_classify_runtime_limit 5101 7201 7200)"
@@ -807,6 +865,123 @@ test_linux_opencode_desktop_and_launcher_protection() {
 	return 0
 }
 
+test_adaptive_rss_limits_and_setup_policy() {
+	local out=""
+	# Pure floor/ceiling adaptive limits across host RAM specs and shared/dedicated profiles.
+	out=$(
+		HOME="${TEST_ROOT}/adaptive-home" AIDEVOPS_PROCESS_GUARD_TOTAL_RAM_MB=4096 AIDEVOPS_DEVICE_PROFILE=shared \
+			CHILD_RSS_LIMIT_KB="" OPENCODE_V2_SERVICE_RSS_LIMIT_KB="" OPENCODE_V2_SERVICE_RSS_HARD_CAP_KB="" \
+			bash -c 'source "$1"; printf "%s %s %s %s" "$PROCESS_GUARD_DEVICE_PROFILE" "$((CHILD_RSS_LIMIT_KB/1024))" "$((OPENCODE_V2_SERVICE_RSS_LIMIT_KB/1024))" "$((OPENCODE_V2_SERVICE_RSS_HARD_CAP_KB/1024))"' _ "$HELPER"
+	)
+	assert_eq "4GB shared hits floors and 50% hard cap" "shared 1024 2048 2048" "$out"
+
+	out=$(
+		HOME="${TEST_ROOT}/adaptive-home" AIDEVOPS_PROCESS_GUARD_TOTAL_RAM_MB=8192 AIDEVOPS_DEVICE_PROFILE=shared \
+			CHILD_RSS_LIMIT_KB="" OPENCODE_V2_SERVICE_RSS_LIMIT_KB="" OPENCODE_V2_SERVICE_RSS_HARD_CAP_KB="" \
+			bash -c 'source "$1"; printf "%s %s %s %s" "$PROCESS_GUARD_DEVICE_PROFILE" "$((CHILD_RSS_LIMIT_KB/1024))" "$((OPENCODE_V2_SERVICE_RSS_LIMIT_KB/1024))" "$((OPENCODE_V2_SERVICE_RSS_HARD_CAP_KB/1024))"' _ "$HELPER"
+	)
+	assert_eq "8GB shared scales safely" "shared 1228 2048 4096" "$out"
+
+	out=$(
+		HOME="${TEST_ROOT}/adaptive-home" AIDEVOPS_PROCESS_GUARD_TOTAL_RAM_MB=16384 AIDEVOPS_DEVICE_PROFILE=shared \
+			CHILD_RSS_LIMIT_KB="" OPENCODE_V2_SERVICE_RSS_LIMIT_KB="" OPENCODE_V2_SERVICE_RSS_HARD_CAP_KB="" \
+			bash -c 'source "$1"; printf "%s %s %s %s" "$PROCESS_GUARD_DEVICE_PROFILE" "$((CHILD_RSS_LIMIT_KB/1024))" "$((OPENCODE_V2_SERVICE_RSS_LIMIT_KB/1024))" "$((OPENCODE_V2_SERVICE_RSS_HARD_CAP_KB/1024))"' _ "$HELPER"
+	)
+	assert_eq "16GB shared scales proportionally" "shared 2457 3276 6552" "$out"
+
+	out=$(
+		HOME="${TEST_ROOT}/adaptive-home" AIDEVOPS_PROCESS_GUARD_TOTAL_RAM_MB=65536 AIDEVOPS_DEVICE_PROFILE=shared \
+			CHILD_RSS_LIMIT_KB="" OPENCODE_V2_SERVICE_RSS_LIMIT_KB="" OPENCODE_V2_SERVICE_RSS_HARD_CAP_KB="" \
+			bash -c 'source "$1"; printf "%s %s %s %s" "$PROCESS_GUARD_DEVICE_PROFILE" "$((CHILD_RSS_LIMIT_KB/1024))" "$((OPENCODE_V2_SERVICE_RSS_LIMIT_KB/1024))" "$((OPENCODE_V2_SERVICE_RSS_HARD_CAP_KB/1024))"' _ "$HELPER"
+	)
+	assert_eq "64GB shared hits shared ceilings" "shared 8192 12288 24576" "$out"
+
+	out=$(
+		HOME="${TEST_ROOT}/adaptive-home" AIDEVOPS_PROCESS_GUARD_TOTAL_RAM_MB=8192 AIDEVOPS_DEVICE_PROFILE=dedicated \
+			CHILD_RSS_LIMIT_KB="" OPENCODE_V2_SERVICE_RSS_LIMIT_KB="" OPENCODE_V2_SERVICE_RSS_HARD_CAP_KB="" \
+			bash -c 'source "$1"; printf "%s %s %s %s" "$PROCESS_GUARD_DEVICE_PROFILE" "$((CHILD_RSS_LIMIT_KB/1024))" "$((OPENCODE_V2_SERVICE_RSS_LIMIT_KB/1024))" "$((OPENCODE_V2_SERVICE_RSS_HARD_CAP_KB/1024))"' _ "$HELPER"
+	)
+	assert_eq "8GB dedicated uses dedicated floors and 50% hard cap" "dedicated 2048 3072 4096" "$out"
+
+	out=$(
+		HOME="${TEST_ROOT}/adaptive-home" AIDEVOPS_PROCESS_GUARD_TOTAL_RAM_MB=65536 AIDEVOPS_DEVICE_PROFILE=dedicated \
+			CHILD_RSS_LIMIT_KB="" OPENCODE_V2_SERVICE_RSS_LIMIT_KB="" OPENCODE_V2_SERVICE_RSS_HARD_CAP_KB="" \
+			bash -c 'source "$1"; printf "%s %s %s %s" "$PROCESS_GUARD_DEVICE_PROFILE" "$((CHILD_RSS_LIMIT_KB/1024))" "$((OPENCODE_V2_SERVICE_RSS_LIMIT_KB/1024))" "$((OPENCODE_V2_SERVICE_RSS_HARD_CAP_KB/1024))"' _ "$HELPER"
+	)
+	assert_eq "64GB dedicated scales higher" "dedicated 16384 19660 32768" "$out"
+
+	out=$(
+		HOME="${TEST_ROOT}/adaptive-home" AIDEVOPS_PROCESS_GUARD_TOTAL_RAM_MB=131072 AIDEVOPS_DEVICE_PROFILE=dedicated \
+			CHILD_RSS_LIMIT_KB="" OPENCODE_V2_SERVICE_RSS_LIMIT_KB="" OPENCODE_V2_SERVICE_RSS_HARD_CAP_KB="" \
+			bash -c 'source "$1"; printf "%s %s %s %s" "$PROCESS_GUARD_DEVICE_PROFILE" "$((CHILD_RSS_LIMIT_KB/1024))" "$((OPENCODE_V2_SERVICE_RSS_LIMIT_KB/1024))" "$((OPENCODE_V2_SERVICE_RSS_HARD_CAP_KB/1024))"' _ "$HELPER"
+	)
+	assert_eq "128GB dedicated hits dedicated ceilings" "dedicated 16384 24576 49152" "$out"
+
+	# config.jsonc overrides profile and explicit MB limits, while env KB beats config.
+	local cfg_home="${TEST_ROOT}/cfg-home"
+	mkdir -p "${cfg_home}/.config/aidevops"
+	cat >"${cfg_home}/.config/aidevops/config.jsonc" <<'EOF'
+{
+  // Dedicated workstation overrides
+  "safety": {
+    "device_profile": "dedicated",
+    "child_rss_limit_mb": 6144,
+    "v2_service_rss_limit_mb": 10240
+  }
+}
+EOF
+	out=$(
+		HOME="$cfg_home" JSONC_USER="${cfg_home}/.config/aidevops/config.jsonc" AIDEVOPS_PROCESS_GUARD_TOTAL_RAM_MB=65536 \
+			AIDEVOPS_DEVICE_PROFILE="" CHILD_RSS_LIMIT_KB="" OPENCODE_V2_SERVICE_RSS_LIMIT_KB="" OPENCODE_V2_SERVICE_RSS_HARD_CAP_KB="" \
+			bash -c 'source "$1"; printf "%s %s %s" "$PROCESS_GUARD_DEVICE_PROFILE" "$((CHILD_RSS_LIMIT_KB/1024))" "$((OPENCODE_V2_SERVICE_RSS_LIMIT_KB/1024))"' _ "$HELPER"
+	)
+	assert_eq "config.jsonc overrides profile and MB limits" "dedicated 6144 10240" "$out"
+
+	out=$(
+		HOME="$cfg_home" JSONC_USER="${cfg_home}/.config/aidevops/config.jsonc" AIDEVOPS_PROCESS_GUARD_TOTAL_RAM_MB=65536 \
+			CHILD_RSS_LIMIT_KB=3145728 OPENCODE_V2_SERVICE_RSS_LIMIT_KB=5242880 OPENCODE_V2_SERVICE_RSS_HARD_CAP_KB="" \
+			bash -c 'source "$1"; printf "%s %s" "$((CHILD_RSS_LIMIT_KB/1024))" "$((OPENCODE_V2_SERVICE_RSS_LIMIT_KB/1024))"' _ "$HELPER"
+	)
+	assert_eq "explicit KB env vars override config.jsonc" "3072 5120" "$out"
+
+	# Scheduler templates no longer hardcode an 8 GB CHILD_RSS_LIMIT_KB.
+	local schedulers_file="${REPO_ROOT}/.agents/scripts/setup/modules/schedulers.sh"
+	assert_eq "schedulers.sh omits hardcoded 8GB CHILD_RSS_LIMIT_KB" "no" "$(if grep -q '8388608' "$schedulers_file"; then printf yes; else printf no; fi)"
+
+	# Non-interactive setup backfills process-guard when Pulse is enabled or already present.
+	local runtime_helpers="${REPO_ROOT}/.agents/scripts/setup/_runtime_helpers.sh"
+	local setup_exec="${REPO_ROOT}/.agents/scripts/setup/modules/setup-execution.sh"
+	assert_eq "setup-execution wires non-interactive process-guard helper" "yes" "$(if grep -q '_should_setup_noninteractive_process_guard' "$setup_exec"; then printf yes; else printf no; fi)"
+	out=$(
+		bash -c '
+			source "$1"
+			_scheduler_detect_installed() { return 1; }
+			config_enabled() { [[ "$1" == "orchestration.supervisor_pulse" ]]; }
+			if _should_setup_noninteractive_process_guard; then printf yes; else printf no; fi
+		' _ "$runtime_helpers"
+	)
+	assert_eq "non-interactive setup installs process-guard when Pulse is enabled" "yes" "$out"
+	out=$(
+		bash -c '
+			source "$1"
+			_scheduler_detect_installed() { [[ "$1" == "Process guard" ]]; }
+			config_enabled() { return 1; }
+			if _should_setup_noninteractive_process_guard; then printf yes; else printf no; fi
+		' _ "$runtime_helpers"
+	)
+	assert_eq "non-interactive setup refreshes existing process-guard when Pulse is disabled" "yes" "$out"
+	out=$(
+		bash -c '
+			source "$1"
+			_scheduler_detect_installed() { return 1; }
+			config_enabled() { return 1; }
+			if _should_setup_noninteractive_process_guard; then printf yes; else printf no; fi
+		' _ "$runtime_helpers"
+	)
+	assert_eq "non-interactive setup skips process-guard when absent and Pulse disabled" "no" "$out"
+	return 0
+}
+
 main() {
 	test_managed_worker_runtime_is_delegated
 	test_managed_worker_descendant_is_delegated
@@ -839,6 +1014,7 @@ main() {
 	test_command_basename_handles_spaced_paths
 	test_registered_v2_service
 	test_linux_opencode_desktop_and_launcher_protection
+	test_adaptive_rss_limits_and_setup_policy
 
 	printf '\n%s/%s tests passed.\n' "$((TESTS_RUN - TESTS_FAILED))" "$TESTS_RUN"
 	if [[ "$TESTS_FAILED" -gt 0 ]]; then

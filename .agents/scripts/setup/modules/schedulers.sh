@@ -347,8 +347,6 @@ setup_process_guard() {
 		<string>524288</string>
 		<key>SHELLCHECK_RUNTIME_LIMIT</key>
 		<string>120</string>
-		<key>CHILD_RSS_LIMIT_KB</key>
-		<string>8388608</string>
 		<key>CHILD_RUNTIME_LIMIT</key>
 		<string>7200</string>
 	</dict>
@@ -377,7 +375,6 @@ GUARD_PLIST
 			"$guard_log" \
 			"SHELLCHECK_RSS_LIMIT_KB=524288
 SHELLCHECK_RUNTIME_LIMIT=120
-CHILD_RSS_LIMIT_KB=8388608
 CHILD_RUNTIME_LIMIT=7200" \
 			"Process guard enabled (every 30s)" \
 			"Failed to install process guard scheduler" \
