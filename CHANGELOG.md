@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.473] - 2026-12-23
+
+### Fixed
+
+- rotate Anthropic OAuth pool on 403 org blocks and post-refresh rejections (#43619)
+
 ## [3.39.472] - 2026-12-23
 
 ### Added
