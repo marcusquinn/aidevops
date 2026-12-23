@@ -10,6 +10,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.471] - 2026-12-23
+
+### Changed
+
+- Tests: exercise hosted PR creation and privacy refusal without PAT retry (#43613)
+- Tests: cover multistage final-FROM base-image bump (#43605)
+
+### Fixed
+
+- fix missing V2 issue-worker completion receipts and log all archive-hook exits (#43604)
+- verify tracker API success and cover superseded PR closure (#43611)
+- exclude tracking and release records from aged decisions (#43610)
+- forward policy supersede and dry-run flags (#43602)
+
 ## [3.39.470] - 2026-12-23
 
 ### Added
