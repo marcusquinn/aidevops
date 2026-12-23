@@ -845,11 +845,6 @@ _dd_fetch_trusted_issue_comments() {
 
 	# GH#43085: one pagination per dispatch attempt via the shared snapshot.
 	raw_comments=$(dispatch_comment_thread_fetch "$repo_slug" "$issue_number" 2>/dev/null) || return 1
-	# GH#42943 #aidevops:trust-boundary — resolve private-org renewal authors
-	# before filtering. This promotion never authorizes a retry directive.
-	if [[ "$raw_comments" == *"$_TBC_RENEWAL_MARKER"* ]]; then
-		raw_comments=$(_terminal_blocker_promote_permitted_holds "$raw_comments" "$repo_slug" "^<!-- $_TBC_RENEWAL_MARKER -->") || return 1
-	fi
 	local comments_json="" permission_trusted_authors=""
 	comments_json=$(printf '%s' "$raw_comments" | jq -c '
 		[ (
@@ -872,13 +867,21 @@ _dd_fetch_trusted_issue_comments() {
 	permission_trusted_authors=$(_claim_permission_trusted_authors "$comments_json" "$repo_slug") || return 1
 	# GH#43635 #aidevops:trust-boundary — reuse verified write permission for
 	# retry selection, without changing association or trusting a bare collaborator.
-	printf '%s' "$comments_json" | jq -c --argjson permission_trusted_authors "$permission_trusted_authors" '
-		map(if (.author as $login | $permission_trusted_authors | index($login) != null)
-			then .tbc_write=true else . end)
-		|
-		map(select(.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR"
-			or ((.author_association == "CONTRIBUTOR" or .author_association == "NONE") and .tbc_write == true)))
-	' 2>/dev/null || return 1
+	comments_json=$(jq -c --argjson writers "$permission_trusted_authors" '
+		map(if .author_association == "CONTRIBUTOR" or .author_association == "NONE"
+			then .tbc_write = (.author as $login | $writers | index($login) != null) else . end)
+	' <<<"$comments_json") || return 1
+	# GH#42943: retain renewal promotion only for verified hold evidence.
+	if [[ "$comments_json" == *"$_TBC_RENEWAL_MARKER"* ]]; then
+		comments_json=$(_terminal_blocker_promote_permitted_holds "$comments_json" "$repo_slug" "^<!-- $_TBC_RENEWAL_MARKER -->") || return 1
+	elif [[ "$comments_json" == *"$_TBC_RETRY_MARKER"* ]]; then
+		comments_json=$(_terminal_blocker_check_writers "$comments_json" "$repo_slug") || return 1
+	fi
+	jq -c --argjson trusted "$_TBC_TRUSTED_ASSOCIATIONS" --arg marker "$_TBC_RETRY_MARKER" "${_TBC_HOLD_EVIDENCE_JQ}"'
+		map(if authoritative_author($trusted) or
+			((.author_association == "CONTRIBUTOR" or .author_association == "NONE") and .tbc_write == true) then .
+			elif .tbc_write == true and retry_directive then .body=$marker | .body_start=$marker else empty end)
+	' <<<"$comments_json" || return 1
 	return 0
 }
 

@@ -680,23 +680,16 @@ _terminal_blocker_promote_permitted_holds() {
 	local input="$1"
 	local repo="$2"
 	local pattern="${3:-aidevops:terminal-blocker-(observation|circuit|renewal) }"
-	local raw="" login="" permission=""
-	raw=$(printf '%s' "$input" | jq -c 'flatten') || return 1
-	while IFS= read -r login; do
-		permission=$(_terminal_blocker_collaborator_permission "$login" "$repo") || continue
-		case "$permission" in
-		admin | maintain | write)
-			raw=$(printf '%s' "$raw" | jq -c --arg login "$login" --arg pattern "$pattern" --argjson trusted_set "$_TBC_TRUSTED_ASSOCIATIONS" '
-				map(if (.user.login // "") == $login and ((.body // "") | test($pattern))
-					and (.author_association as $a | $trusted_set | index($a) | not)
-					then .author_association = $trusted_set[2] else . end)') || return 1
-			;;
-		esac
-	done < <(printf '%s' "$raw" | jq -r --arg pattern "$pattern" --argjson trusted_set "$_TBC_TRUSTED_ASSOCIATIONS" '
-		[.[] | select(.author_association as $a | $trusted_set | index($a) | not)
-		| select((.body // "") | test($pattern))
-		| (.user.login // "")] | unique[]')
-	printf '%s' "$raw"
+	local authors=""
+	authors=$(jq -c --arg pattern "$pattern" --argjson trusted "$_TBC_TRUSTED_ASSOCIATIONS" "${_TBC_HOLD_EVIDENCE_JQ}"'
+		[.[] | select(authoritative_author($trusted) | not)
+		 | select(.body | test($pattern)) | .author] | unique
+	' <<<"$input") || return 1
+	input=$(_terminal_blocker_check_writers "$input" "$repo" "$authors") || return 1
+	jq -c --arg pattern "$pattern" --argjson trusted "$_TBC_TRUSTED_ASSOCIATIONS" "${_TBC_HOLD_EVIDENCE_JQ}"'
+		map(if .tbc_write == true and (authoritative_author($trusted) | not) and (.body | test($pattern))
+			then .author_association = $trusted[2] else . end)
+	' <<<"$input" || return 1
 	return 0
 }
 
@@ -754,6 +747,9 @@ terminal_blocker_fetch_trusted_comments() {
 	local raw=""
 	[[ "$self_login" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,37}[A-Za-z0-9])?$ ]] || self_login=""
 	raw=$(terminal_blocker_fetch_comments "$repo_slug" "$issue_number") || return 1
+	# Never import cached authority from the API payload.
+	raw=$(jq -c '[flatten[] | {id, author:(.user.login // ""), body:(.body // ""),
+		created_at, author_association:(.author_association // "")}]' <<<"$raw") || return 1
 	# GH#41082 #aidevops:trust-boundary — keep-only release checks
 	# (TERMINAL_BLOCKER_HOLD_TRUSTED=true) promote hold-shaped comments from
 	# authors with verified write permission to COLLABORATOR, because private
@@ -762,16 +758,15 @@ terminal_blocker_fetch_trusted_comments() {
 		raw=$(_terminal_blocker_promote_permitted_holds "$raw" "$repo_slug") || return 1
 	elif [[ "$raw" == *"$_TBC_RENEWAL_MARKER"* ]]; then
 		raw=$(_terminal_blocker_promote_permitted_holds "$raw" "$repo_slug" "^<!-- $_TBC_RENEWAL_MARKER -->") || return 1
+	else
+		raw=$(_terminal_blocker_check_writers "$raw" "$repo_slug") || return 1
 	fi
-	raw=$(printf '%s' "$raw" | jq -c '
-		[(if type == "array" and ((.[0]? | type) == "array") then .[] else . end)[]
-		| {id: .id, author: (.user.login // ""), body: (.body // ""), created_at: .created_at,
-		   author_association: (.author_association // "")}]
-	' 2>/dev/null) || return 1
-	raw=$(_terminal_blocker_check_writers "$raw" "$repo_slug") || return 1
-	jq -c --arg self "$self_login" --argjson trusted_set "$_TBC_TRUSTED_ASSOCIATIONS" "${_TBC_HOLD_EVIDENCE_JQ}"'
-		map(select(authoritative_author($trusted_set) or ($self != "" and .author == $self)
-			or (.tbc_write == true and retry_directive)))
+	# Retain only the directive for authors admitted solely to retry. Other
+	# markers in their prose must not become trusted evidence for callers.
+	jq -c --arg self "$self_login" --arg marker "$_TBC_RETRY_MARKER" \
+		--argjson trusted_set "$_TBC_TRUSTED_ASSOCIATIONS" "${_TBC_HOLD_EVIDENCE_JQ}"'
+		map(if authoritative_author($trusted_set) or ($self != "" and .author == $self) then .
+			elif .tbc_write == true and retry_directive then .body=$marker else empty end)
 	' <<<"$raw" || return 1
 	return 0
 }
@@ -1251,7 +1246,7 @@ terminal_blocker_permission_peer_preference_active() {
 # observation, which has no circuit for the recovery owner to re-arm. Report
 # whether the newest trusted observation still holds a recoverable class.
 # Returns 0 (prints a summary) while the observed task revision is current and
-# no later OWNER/MEMBER retry exists; 1 when re-armed or not applicable; 2 when
+# no later trusted retry exists; 1 when re-armed or not applicable; 2 when
 # the current revision cannot be computed (fail closed: keep the hold).
 terminal_blocker_observation_hold_active() {
 	local comments_json="$1"
@@ -1405,7 +1400,7 @@ _terminal_blocker_recovery() {
 		;;
 	*)
 		owner="worker-triage"
-		action='Interpret the protected dossier and record a known blocker class or repair the brief. A brief or dependency change, or an OWNER/MEMBER retry directive, re-arms dispatch.'
+		action='Interpret the protected dossier and record a known blocker class or repair the brief. A brief or dependency change, or a trusted retry directive, re-arms dispatch.'
 		;;
 	esac
 	[[ "$issue" =~ ^[0-9]+$ ]] || issue="$_TBC_UNKNOWN"
@@ -1469,7 +1464,7 @@ terminal_blocker_circuit_comment() {
 		disposition='Shared contention remains eligible for bounded checkpoint continuation; no person needs to act.'
 	fi
 	[[ -z "$latest" ]] || summary=$'The latest attempt\'s request follows.\n\n'"$latest"
-	printf '<!-- ops:start — workers: skip this comment, it is audit trail not implementation context -->\n%s\n<!-- %s revision=%s blocker=%s -->\nTERMINAL_BLOCKER_CIRCUIT active=true observations=2 task_revision=%s blocker=%s\n\n%s %s\n\nAn OWNER/MEMBER can retry without deleting history by posting %s as a standalone line. Relevant revisions re-arm code/brief blockers, but never permission blockers. Retry schedules verification only and grants no access.\n<!-- ops:end -->\n' \
+	printf '<!-- ops:start — workers: skip this comment, it is audit trail not implementation context -->\n%s\n<!-- %s revision=%s blocker=%s -->\nTERMINAL_BLOCKER_CIRCUIT active=true observations=2 task_revision=%s blocker=%s\n\n%s %s\n\nAn OWNER/MEMBER or verified repository writer can retry without deleting history by posting %s as a standalone line. Relevant revisions re-arm code/brief blockers, but never permission blockers. Retry schedules verification only and grants no access.\n<!-- ops:end -->\n' \
 		"$machine_readable_release" "$_TBC_CIRCUIT_MARKER" "$task_revision" \
 		"$blocker_fingerprint" "$task_revision" "$blocker_fingerprint" \
 		"$disposition" "$summary" "$_TBC_RETRY_MARKER"

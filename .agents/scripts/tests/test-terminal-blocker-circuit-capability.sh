@@ -226,12 +226,12 @@ test_untried_runner_fleet_exemption() {
 			created_at:("2026-10-27T10:00:0"+(.key|tostring)+"Z"),body:("CLAIM_RELEASED reason=blocked runner="+.value+" ts=now\n<!-- aidevops:terminal-blocker-observation revision="+$r+" blocker="+$f+" -->")})')
 		_terminal_blocker_fleet_ready() { return 0; }
 		_terminal_blocker_fleet_dashboard() { printf '99\n'; return 0; }
+		_capability_contributor_retries "$comments" "$brief" || exit 1
 		terminal_blocker_fetch_trusted_comments() { printf '[]\n'; return 0; }
 		gh() { return 1; }
 		# A login with an observation stays held.
 		out=$(TERMINAL_BLOCKER_SELF_LOGIN=alpha terminal_blocker_fleet_hold_active "$comments" "$brief" owner/repo 42 "$TEST_ROOT") || exit 1
 		[[ "$out" == *probe=falsified* ]] || exit 1
-		_capability_contributor_retries "$comments" "$brief" || exit 1
 		# Failing readiness keeps an untried login held and leaves no stamp.
 		_terminal_blocker_fleet_ready() { return 1; }
 		TERMINAL_BLOCKER_SELF_LOGIN='delta' terminal_blocker_fleet_hold_active "$comments" "$brief" owner/repo 42 "$TEST_ROOT" >/dev/null || exit 1
