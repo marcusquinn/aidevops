@@ -1361,6 +1361,49 @@ _dirty_pr_action_conflict() {
 	return 0
 }
 
+# Only the single-PR tracker created by _recover_interactive_pr_work_issue
+# should follow a superseded PR into the closed state.
+_dps_is_interactive_tracking_issue_for_pr() {
+	local pr_number="$1" repo_slug="$2" issue_number="$3"
+	local issue="" identity="" author="" association=""
+	[[ "$issue_number" =~ ^[0-9]+$ ]] || return 1
+	issue=$(gh api "repos/${repo_slug}/issues/${issue_number}" 2>/dev/null) || return 1
+	identity=$(jq -er --arg marker "<!-- pulse-interactive-tracking:${pr_number} -->" '
+			select(.pull_request == null and .state == "open")
+			| select((.body // "") | contains($marker))
+			| select(.labels | type == "array" and all(.[];
+				.name | ascii_downcase | test("^(parent-task|persistent|hold-for-review|do-not-close)$") | not))
+			| [.user.login, .author_association] | @tsv
+		' <<<"$issue" 2>/dev/null) || return 1
+	IFS=$'\t' read -r author association <<<"$identity"
+	[[ -n "$author" && -n "$association" ]] || return 1
+	#aidevops:trust-boundary — the marker alone cannot authorize an issue close.
+	_dps_hold_author_trusted "$repo_slug" "$author" "$association" || return 1
+	return 0
+}
+
+_dps_close_interactive_tracking_issue() {
+	local pr_number="$1" repo_slug="$2" issue_number="$3" reason="$4"
+	local body_file
+	if ! body_file=$(mktemp); then
+		_dps_log "Warning: cannot prepare tracking issue #$issue_number comment ($repo_slug)"
+		return 1
+	fi
+	if ! printf 'Closing this tracking issue because PR #%s was auto-closed as superseded.\n' "$pr_number" >"$body_file" ||
+		! gh_issue_comment "$issue_number" --repo "$repo_slug" --body-file "$body_file" >/dev/null 2>&1; then
+		rm -f "$body_file"
+		_dps_log "Warning: could not comment on tracking issue #$issue_number ($repo_slug)"
+		return 1
+	fi
+	rm -f "$body_file"
+	if ! gh issue close "$issue_number" --repo "$repo_slug" --reason "not planned" >/dev/null 2>&1; then
+		_dps_log "Warning: could not close tracking issue #$issue_number ($repo_slug)"
+		return 1
+	fi
+	_dps_log "PR #$pr_number ($repo_slug): closed tracking issue #$issue_number ($reason)"
+	return 0
+}
+
 # Close action: post a comment, then close the PR with --delete-branch.
 _dirty_pr_action_close() {
 	local pr_number="$1"
@@ -1392,8 +1435,11 @@ _dirty_pr_action_close() {
 		fi
 	fi
 
-	local linked_hint=""
-	if [[ -n "$linked" ]]; then
+	local linked_hint="" tracking=false
+	if [[ -n "$linked" ]] && _dps_is_interactive_tracking_issue_for_pr "$pr_number" "$repo_slug" "$linked"; then
+		tracking=true
+		linked_hint="Attempting to close single-PR tracking issue #$linked alongside this superseded PR."
+	elif [[ -n "$linked" ]]; then
 		linked_hint=$(printf 'The linked issue #%s remains open and available to worker re-dispatch.' "$linked")
 	fi
 	if [[ "$reason" =~ ^linked-issue-([0-9]+)-closed-by-pr-([0-9]+)$ ]]; then
@@ -1422,6 +1468,9 @@ _Triggered by \`pulse-dirty-pr-sweep.sh\` (t2350 / GH#19948)._"
 		_dps_state_record_action "$key" "$_DIRTY_ACTION_CLOSE"
 		_dps_record_audit "$_DIRTY_ACTION_CLOSE" "$repo_slug" "$pr_number" "ok"
 		_dps_log "PR #$pr_number ($repo_slug): closed"
+		if [[ "$tracking" == true ]] && _dps_is_interactive_tracking_issue_for_pr "$pr_number" "$repo_slug" "$linked"; then
+			_dps_close_interactive_tracking_issue "$pr_number" "$repo_slug" "$linked" "$reason" || true
+		fi
 		return 0
 	fi
 	_dps_log "PR #$pr_number ($repo_slug): close failed"

@@ -576,6 +576,83 @@ else
 fi
 _DIRTY_PR_SWEEP_DRY_RUN=0
 
+# Isolate the signed comment and permission stubs from later sweep tests.
+check_tracker_close() (
+	local scenario="$1" marker="<!-- pulse-interactive-tracking:200 -->"
+	local labels='[]' state=open pr=null rc=0
+	case "$scenario" in
+	ordinary) marker="" ;;
+	wrong-pr) marker="<!-- pulse-interactive-tracking:999 -->" ;;
+	parent-task|persistent|hold-for-review|do-not-close) labels="[{\"name\":\"$scenario\"}]" ;;
+	closed) state=closed ;;
+	pull-request) pr='{}' ;;
+	dry-run) _DIRTY_PR_SWEEP_DRY_RUN=1 ;;
+	esac
+	_extract_linked_issue() {
+		printf '301\n'
+		return 0
+	}
+	_gh_actor_has_repo_write_authority() {
+		[[ "$*" == "test/repo writer CONTRIBUTOR" ]] || return 1
+		[[ "$scenario" != untrusted ]] || return 1
+		[[ "$scenario" != lookup-error ]] || return 2
+		return 0
+	}
+	_dps_post_comment_if_new() {
+		local body="$4"
+		printf '%s\n' "$body" >"$TEST_ROOT/pr-comment"
+		return 0
+	}
+	gh_issue_comment() {
+		local file="$5"
+		grep -q 'PR #200 .*superseded' "$file" || return 1
+		printf 'comment %s\n' "$*" >>"$GH_CALLS_LOG"
+		return 0
+	}
+	gh() {
+		case "$*" in
+		"api repos/test/repo/issues/301")
+			jq -n --arg body "$marker" --arg state "$state" --argjson labels "$labels" --argjson pr "$pr" \
+				'{body:$body,state:$state,labels:$labels,pull_request:$pr,user:{login:"writer"},author_association:"MEMBER"}'
+			[[ "$scenario" != api-error ]] || return 1
+			;;
+		"pr close "*)
+			command gh "$@"
+			[[ "$scenario" != pr-failure ]] || return 1
+			;;
+		*) command gh "$@" ;;
+		esac
+		return 0
+	}
+	: >"$GH_CALLS_LOG"
+	: >"$TEST_ROOT/pr-comment"
+	printf '{}' >"$DIRTY_PR_SWEEP_STATE_FILE"
+	_dirty_pr_action_close 200 test/repo >/dev/null 2>&1 || rc=$?
+	if [[ "$scenario" == matching ]]; then
+		grep -q 'tracking issue #301' "$TEST_ROOT/pr-comment" || return 1
+		! grep -q 'remains open and available' "$TEST_ROOT/pr-comment" || return 1
+		grep -E '^(gh (pr|issue) close|comment)' "$GH_CALLS_LOG" |
+			awk 'NR==1 && /^gh pr close 200 / {p=1}
+			     NR==2 && /^comment 301 --repo test\/repo --body-file / {c=1}
+			     NR==3 && $0=="gh issue close 301 --repo test/repo --reason not planned" {i=1}
+			     END {exit !(NR==3 && p && c && i)}' || return 1
+	else
+		if grep -Eq '^(comment|gh issue close)' "$GH_CALLS_LOG"; then return 1; fi
+		case "$scenario" in
+		dry-run) ! grep -q 'gh pr close' "$GH_CALLS_LOG" || return 1 ;;
+		pr-failure) [[ "$rc" == 1 ]] || return 1; return 0 ;;
+		*) grep -q 'remains open and available' "$TEST_ROOT/pr-comment" || return 1 ;;
+		esac
+	fi
+	[[ "$rc" == 0 ]] || return 1
+	return 0
+)
+for tracker_case in matching ordinary wrong-pr parent-task persistent hold-for-review do-not-close \
+	untrusted lookup-error api-error closed pull-request dry-run pr-failure; do
+	check_tracker_close "$tracker_case"
+	print_result "tracking issue close: $tracker_case" "$?"
+done
+
 # Restore PATH.
 export PATH="$PATH_ORIG"
 
