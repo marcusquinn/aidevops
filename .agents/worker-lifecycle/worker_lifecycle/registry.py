@@ -66,10 +66,10 @@ Handler = Callable[[LifecycleRegistry, argparse.Namespace], Mapping[str, object]
 
 def _command(
     commands: argparse._SubParsersAction, name: str, handler: Handler, *,
-    help: str | None = None,
+    help_text: str | None = None,
 ) -> argparse.ArgumentParser:
     """Bind the store operation and its transaction policy alongside its flags."""
-    parser = commands.add_parser(name) if help is None else commands.add_parser(name, help=help)
+    parser = commands.add_parser(name) if help_text is None else commands.add_parser(name, help=help_text)
     parser.set_defaults(handler=handler, auto_upgrade=False, retry=False)
     return parser
 
@@ -92,27 +92,27 @@ def _store_commands(commands: argparse._SubParsersAction) -> None:
     initialize.add_argument("--max-events", type=int, default=DEFAULT_MAX_EVENTS)
     _command(
         commands, "status", _status,
-        help="report aggregate registry state",
+        help_text="report aggregate registry state",
     )
     reuse = commands.add_parser("reuse-status", help="read-only worktree reuse preflight; never admits launch")
     reuse.set_defaults(standalone=_read_only)
     reuse.add_argument("--path", required=True, type=Path)
     compact = _command(
         commands, "compact", _compact,
-        help="preview archive-first retention (at most 1000 events per batch)",
+        help_text="preview archive-first retention (at most 1000 events per batch)",
     )
     compact.add_argument("--min-age-seconds", type=int, default=None,
                          help="default: AIDEVOPS_LIFECYCLE_RETENTION_SECONDS or 86400")
     compact.add_argument("--apply", action="store_true", help="archive, verify, then delete eligible event rows")
     capacity = _command(
         commands, "raise-capacity", _capacity,
-        help="preview a backed-up capacity increase; never lower the cap",
+        help_text="preview a backed-up capacity increase; never lower the cap",
     )
     capacity.add_argument("--max-events", type=int, required=True)
     capacity.add_argument("--apply", action="store_true")
     upgrade = _command(
         commands, "upgrade", _upgrade,
-        help="back up and upgrade schema-1 state",
+        help_text="back up and upgrade schema-1 state",
     )
     upgrade.add_argument("--backup-dir", type=Path,
                          help="NEW private directory; defaults to a unique directory inside state")
@@ -128,18 +128,18 @@ def _store_commands(commands: argparse._SubParsersAction) -> None:
 def _runs_commands(commands: argparse._SubParsersAction) -> None:
     _command(
         commands, "ingest", _ingest,
-        help="accept one stable event envelope from stdin without recapturing its PID",
+        help_text="accept one stable event envelope from stdin without recapturing its PID",
     )
     register = _command(
         commands, "register", _register,
-        help="capture an explicit run's process",
+        help_text="capture an explicit run's process",
     )
     register.add_argument("--event-id", required=True)
     register.add_argument("--run-id", required=True)
     register.add_argument("--pid", type=int, required=True)
     bind = _command(
         commands, "bind", _bind,
-        help="record a hypothetical binding; no ownership claim",
+        help_text="record a hypothetical binding; no ownership claim",
     )
     bind.add_argument("--event-id", required=True)
     bind.add_argument("--run-id", required=True)
@@ -150,7 +150,7 @@ def _runs_commands(commands: argparse._SubParsersAction) -> None:
     scan.add_argument("--limit", type=int, default=100)
     session = _command(
         commands, "admit-session", _session,
-        help="admit a runtime-identified owner before writes",
+        help_text="admit a runtime-identified owner before writes",
     )
     session.set_defaults(auto_upgrade=True, retry=True)
     session.add_argument("--path", required=True, type=Path)
@@ -164,7 +164,7 @@ def _runs_commands(commands: argparse._SubParsersAction) -> None:
     )
     relinquish = _command(
         commands, "relinquish-session", _session,
-        help="end the calling session's own run on a tree; never closes, archives or removes",
+        help_text="end the calling session's own run on a tree; never closes, archives or removes",
     )
     relinquish.add_argument("--path", required=True, type=Path)
     relinquish.add_argument("--pid", required=True, type=int)
@@ -178,7 +178,7 @@ def _runs_commands(commands: argparse._SubParsersAction) -> None:
 def _worktrees_commands(commands: argparse._SubParsersAction) -> None:
     create = _command(
         commands, "create-worktree", _create,
-        help="create and admit a fresh tree",
+        help_text="create and admit a fresh tree",
     )
     create.set_defaults(auto_upgrade=True)
     create.add_argument("--repo", required=True, type=Path)
@@ -190,12 +190,12 @@ def _worktrees_commands(commands: argparse._SubParsersAction) -> None:
     create.add_argument("git_options", nargs=argparse.REMAINDER)
     prepare = _command(
         commands, "prepare-cleanup", _prepare,
-        help="close quiescent admission; never delete",
+        help_text="close quiescent admission; never delete",
     )
     prepare.add_argument("--path", required=True, type=Path)
     preserve = _command(
         commands, "preserve-wip", _preserve,
-        help="close admission and verify a WIP archive; never delete",
+        help_text="close admission and verify a WIP archive; never delete",
     )
     preserve.add_argument("--path", required=True, type=Path)
     preserve.add_argument("--repo", required=True)
@@ -203,7 +203,7 @@ def _worktrees_commands(commands: argparse._SubParsersAction) -> None:
     preserve.add_argument("--output-root", required=True, type=Path)
     retire = _command(
         commands, "retire-worktree", _retire,
-        help="archive and remove a controlled generation",
+        help_text="archive and remove a controlled generation",
     )
     retire.add_argument("--path", required=True, type=Path)
     retire.add_argument("--generation-id", required=True)
@@ -212,7 +212,7 @@ def _worktrees_commands(commands: argparse._SubParsersAction) -> None:
     retire.add_argument("--output-root", required=True, type=Path)
     foreign = _command(
         commands, "retire-foreign-worktree", _foreign,
-        help="archive and remove a copied foreign-generation tree after rescue proof",
+        help_text="archive and remove a copied foreign-generation tree after rescue proof",
     )
     foreign.add_argument("--path", required=True, type=Path)
     foreign.add_argument("--repo", required=True)
@@ -226,7 +226,7 @@ def _worktrees_commands(commands: argparse._SubParsersAction) -> None:
 def _cleanup_commands(commands: argparse._SubParsersAction) -> None:
     cleanup = _command(
         commands, "cleanup", cleanup_cli.cleanup,
-        help="retire controlled registry candidates",
+        help_text="retire controlled registry candidates",
     )
     cleanup.add_argument("--repos-config", required=True, type=Path)
     cleanup.add_argument("--output-root", required=True, type=Path)
@@ -249,14 +249,14 @@ def _cleanup_commands(commands: argparse._SubParsersAction) -> None:
     )
     targeted = _command(
         commands, "cleanup-worktree", cleanup_cli.cleanup_worktree,
-        help="retire only the current controlled generation",
+        help_text="retire only the current controlled generation",
     )
     targeted.add_argument("--path", required=True, type=Path)
     targeted.add_argument("--repos-config", required=True, type=Path)
     targeted.add_argument("--output-root", required=True, type=Path)
     enrolled_only = _command(
         commands, "retire-enrolled-only", cleanup_cli.retire_enrolled_only,
-        help="preview or confirm archive-first retirement of a never-owned enrolled tree",
+        help_text="preview or confirm archive-first retirement of a never-owned enrolled tree",
     )
     enrolled_only.add_argument("--path", required=True, type=Path)
     enrolled_only.add_argument("--repos-config", required=True, type=Path)
@@ -264,7 +264,7 @@ def _cleanup_commands(commands: argparse._SubParsersAction) -> None:
     enrolled_only.add_argument("--confirm", action="store_true")
     unowned = _command(
         commands, "reclaim-unowned", cleanup_cli.reclaim_unowned,
-        help="archive-first retirement of a never-owned enrolled tree on checked evidence",
+        help_text="archive-first retirement of a never-owned enrolled tree on checked evidence",
     )
     unowned.add_argument("--path", required=True, type=Path)
     unowned.add_argument("--repos-config", required=True, type=Path)
@@ -274,7 +274,7 @@ def _cleanup_commands(commands: argparse._SubParsersAction) -> None:
 def _maintenance_commands(commands: argparse._SubParsersAction) -> None:
     prelaunch = _command(
         commands, "release-prelaunch-abort", cleanup_cli.release_prelaunch_abort,
-        help="close the still never-bound generation of a worker that aborted before "
+        help_text="close the still never-bound generation of a worker that aborted before "
              "launch, journaling the cause; never archives or deletes (GH#42465)",
     )
     prelaunch.add_argument("--path", required=True, type=Path)
@@ -282,19 +282,19 @@ def _maintenance_commands(commands: argparse._SubParsersAction) -> None:
     prelaunch.add_argument("--attempt-id", required=True)
     vacant = _command(
         commands, "release-vacant-path", cleanup_cli.release_vacant_path,
-        help="release the stale reservation of an absent path before re-creating it; never deletes",
+        help_text="release the stale reservation of an absent path before re-creating it; never deletes",
     )
     vacant.add_argument("--path", required=True, type=Path)
     vacant.add_argument("--restore-proof", help=argparse.SUPPRESS)  # Producer telemetry, never authority.
     replaced = _command(
         commands, "release-replaced-path", cleanup_cli.release_replaced_path,
-        help="preview or confirm releasing a reservation whose tree was replaced; never deletes",
+        help_text="preview or confirm releasing a reservation whose tree was replaced; never deletes",
     )
     replaced.add_argument("--path", required=True, type=Path)
     replaced.add_argument("--confirm", action="store_true")
     proof = _command(
         commands, "verify-retirement", _verify,
-        help="verify dated cleanup-receipt evidence; never delete",
+        help_text="verify dated cleanup-receipt evidence; never delete",
     )
     proof.add_argument("--path", required=True, type=Path)
     proof.add_argument("--repo", required=True)
@@ -302,16 +302,16 @@ def _maintenance_commands(commands: argparse._SubParsersAction) -> None:
     proof.add_argument("--receipt-created-at", required=True)
     _command(
         commands, "verify-retirement-batch", _verify_batch,
-        help="verify many dated cleanup receipts from stdin TSV in one pass; never delete",
+        help_text="verify many dated cleanup receipts from stdin TSV in one pass; never delete",
     )
     rebind = _command(
         commands, "rebind-moved-worktree", cleanup_cli.rebind_moved_worktree,
-        help="re-bind a same-installation tree after its canonical checkout moved; never deletes",
+        help_text="re-bind a same-installation tree after its canonical checkout moved; never deletes",
     )
     rebind.add_argument("--path", required=True, type=Path)
     enrollment = _command(
         commands, "enroll", enrollment_result,
-        help="enroll or resolve a linked worktree; schema 2 required",
+        help_text="enroll or resolve a linked worktree; schema 2 required",
     )
     enrollment.set_defaults(auto_upgrade=True, retry=True)
     enrollment.add_argument("--path", required=True, type=Path)
@@ -321,7 +321,7 @@ def _maintenance_commands(commands: argparse._SubParsersAction) -> None:
                             help="legacy compatibility flag; enrollment now requires automatic upgrade")
     resolve = _command(
         commands, "resolve-generation", enrollment_result,
-        help="enroll or resolve a linked worktree; schema 2 required",
+        help_text="enroll or resolve a linked worktree; schema 2 required",
     )
     resolve.add_argument("--path", required=True, type=Path)
 
