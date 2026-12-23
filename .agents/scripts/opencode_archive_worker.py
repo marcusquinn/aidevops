@@ -15,23 +15,13 @@ import stat
 import sys
 import time
 
-from lib.opencode_archive_api import ArchiveAPI, session_id
+from lib.opencode_archive_api import ArchiveAPI, DEFER_REASON_CODES, deferral_reason_code, session_id
 from lib.opencode_archive_evidence import missing, readonly
 from lib.opencode_archive_policy import ENABLED, LEDGER, ROOT, STATE, owned, record_archive
 from lib.opencode_archive_receipts import completed, generation_lock, save, snapshot_with_reason
 from lib.opencode_v2_service_io import read_regular_json
 
-_DEFER_REASON_CODES = {
-    "unsafe archive evidence": "unsafe_archive_evidence",
-    "managed V2 loopback service unavailable": "service_unavailable",
-    "managed service identity changed": "service_identity_changed",
-    "unavailable or oversized V2 response": "service_response_invalid",
-    "session identity changed": "session_identity_changed",
-    "archive request not accepted": "archive_request_rejected",
-    "archive not confirmed by service": "archive_not_confirmed",
-    "invalid session identity": "invalid_session_id",
-    "unknown archive hook": "unknown_archive_hook",
-}
+_DEFER_REASON_CODES = DEFER_REASON_CODES
 
 
 def enabled() -> bool:
@@ -102,7 +92,7 @@ def _archive_root_reason() -> str:
 
 
 def _format_deferral(error: Exception) -> str:
-    code = _DEFER_REASON_CODES.get(str(error)) if isinstance(error, ValueError) else None
+    code = deferral_reason_code(error)
     suffix = f" ({code})" if code else ""
     return f"Managed worker archive deferred: {type(error).__name__}{suffix}"
 

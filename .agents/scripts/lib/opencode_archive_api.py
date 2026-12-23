@@ -10,9 +10,55 @@ from pathlib import Path
 import re
 from urllib.parse import quote, urlparse
 
-from lib.opencode_v2_service_io import load_loopback_service, read_regular_json
+from lib.opencode_v2_service_io import (
+    diagnose_loopback_service_error,
+    load_loopback_service,
+    read_regular_json,
+)
 
 SESSION = re.compile(r"ses_[A-Za-z0-9_-]{1,120}")
+
+_SERVICE_ERROR_MESSAGES = {
+    "service_missing": "managed V2 service registration missing",
+    "service_symlink": "managed V2 service registration symlink",
+    "service_not_file": "managed V2 service registration not a regular file",
+    "service_invalid_json": "managed V2 service registration invalid json",
+    "service_url_missing": "managed V2 service url missing",
+    "service_non_loopback": "managed V2 service bound off loopback",
+    "service_invalid_url": "managed V2 service url invalid",
+}
+
+DEFER_REASON_CODES = {
+    "unsafe archive evidence": "unsafe_archive_evidence",
+    "managed V2 loopback service unavailable": "service_unavailable",
+    "managed V2 service registration missing": "service_missing",
+    "managed V2 service registration symlink": "service_symlink",
+    "managed V2 service registration not a regular file": "service_not_file",
+    "managed V2 service registration invalid json": "service_invalid_json",
+    "managed V2 service url missing": "service_url_missing",
+    "managed V2 service bound off loopback": "service_non_loopback",
+    "managed V2 service url invalid": "service_invalid_url",
+    "managed V2 service url not ipv4 loopback": "service_non_ipv4_loopback",
+    "managed service identity changed": "service_identity_changed",
+    "unavailable or oversized V2 response": "service_response_invalid",
+    "session identity changed": "session_identity_changed",
+    "archive request not accepted": "archive_request_rejected",
+    "archive not confirmed by service": "archive_not_confirmed",
+    "invalid session identity": "invalid_session_id",
+    "unknown archive hook": "unknown_archive_hook",
+    "expected managed root and limit 1..1000": "invalid_root_or_limit",
+    "unsafe archive state directory": "unsafe_state_dir",
+    "archive preview exceeds 8000 sessions": "preview_limit_exceeded",
+    "unknown V2 activity shape": "unknown_activity_shape",
+    "unknown V2 pending work shape": "unknown_pending_shape",
+}
+
+
+def deferral_reason_code(error: Exception) -> str | None:
+    """Return a fixed static deferral reason code for known archive errors."""
+    if isinstance(error, ValueError):
+        return DEFER_REASON_CODES.get(str(error))
+    return None
 
 
 def session_id(value: object) -> str:
@@ -25,8 +71,11 @@ class ArchiveAPI:
     def __init__(self, registration: Path):
         record = read_regular_json(registration) or {}
         endpoint = load_loopback_service(registration)
-        if not endpoint or not re.fullmatch(r"http://127\.0\.0\.1:\d+", endpoint[0]):
-            raise ValueError("managed V2 loopback service unavailable")
+        if not endpoint:
+            code = diagnose_loopback_service_error(registration)
+            raise ValueError(_SERVICE_ERROR_MESSAGES.get(code, "managed V2 loopback service unavailable"))
+        if not re.fullmatch(r"http://127\.0\.0\.1:\d+", endpoint[0]):
+            raise ValueError("managed V2 service url not ipv4 loopback")
         self.url, self.headers = endpoint
         self.pid = record.get("pid")
         self.parents: dict[str, str | None] = {}

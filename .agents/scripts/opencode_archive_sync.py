@@ -14,7 +14,7 @@ import os
 import sqlite3
 import sys
 
-from lib.opencode_archive_api import ArchiveAPI
+from lib.opencode_archive_api import ArchiveAPI, deferral_reason_code
 from lib.opencode_archive_evidence import ArchiveEvidence
 from lib.opencode_archive_policy import ENABLED, ROOT, STATE, deliberate_exit, owned, record_archive, workers
 from lib.opencode_archive_receipts import completed, generation_lock
@@ -147,8 +147,14 @@ def main() -> None:
             run_sync(True, args.limit, args.extended or extended_enabled())
 
 
+def _format_deferral(error: Exception) -> str:
+    code = deferral_reason_code(error)
+    suffix = f" ({code})" if code else ""
+    return f"Archive sync deferred: {type(error).__name__}{suffix}; check managed V2 service and worker ledger"
+
+
 if __name__ == "__main__":
     try:
         main()
     except (OSError, ValueError, TypeError, KeyError, HTTPException, sqlite3.Error) as error:
-        sys.exit(f"Archive sync deferred: {type(error).__name__}; check managed V2 service and worker ledger")
+        sys.exit(_format_deferral(error))
