@@ -334,7 +334,9 @@ $(_scheduler_row "$os" 30 "sh.aidevops.process-guard" "aidevops-process-guard")
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| \`CHILD_RSS_LIMIT_KB\` | 8388608 (8GB) | Max RSS per child process |
+| \`AIDEVOPS_DEVICE_PROFILE\` | \`shared\` (\`safety.device_profile\`) | Host profile: \`shared\` (laptops/desktops/shared hosts) or \`dedicated\` (runners/servers) |
+| \`CHILD_RSS_LIMIT_KB\` | Auto from host RAM & profile | Max RSS per child process (\`shared\`: 15% RAM clamped 1–8 GB; \`dedicated\`: 25% clamped 2–16 GB; override via \`safety.child_rss_limit_mb\` or env) |
+| \`OPENCODE_V2_SERVICE_RSS_LIMIT_KB\` | Auto from host RAM & profile | Graceful-restart RSS ceiling for the registered shared OpenCode V2 service (\`shared\`: 20% RAM clamped 2–12 GB; \`dedicated\`: 30% clamped 3–24 GB; override via \`safety.v2_service_rss_limit_mb\` or env) |
 | \`CHILD_RUNTIME_LIMIT\` | 7200 (2h) | Max runtime in seconds |
 | \`SHELLCHECK_RSS_LIMIT_KB\` | 524288 (512MB) | ShellCheck-specific RSS limit |
 | \`SHELLCHECK_RUNTIME_LIMIT\` | 120 (2min) | ShellCheck-specific runtime limit |

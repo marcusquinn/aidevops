@@ -365,6 +365,10 @@ _config_env_map() {
 	keywords.hub_slug) echo "AIDEVOPS_KEYWORDS_HUB_SLUG" ;;
 	keywords.hub_path) echo "AIDEVOPS_KEYWORDS_HUB_PATH" ;;
 	keywords.dataforseo_estimate_usd) echo "AIDEVOPS_KEYWORDS_DATAFORSEO_ESTIMATE_USD" ;;
+	safety.max_interactive_sessions) echo "AIDEVOPS_MAX_SESSIONS" ;;
+	safety.device_profile) echo "AIDEVOPS_DEVICE_PROFILE" ;;
+	safety.child_rss_limit_mb) echo "AIDEVOPS_CHILD_RSS_LIMIT_MB" ;;
+	safety.v2_service_rss_limit_mb) echo "AIDEVOPS_V2_SERVICE_RSS_LIMIT_MB" ;;
 	*) echo "" ;;
 	esac
 	return 0

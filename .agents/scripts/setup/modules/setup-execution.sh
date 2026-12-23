@@ -811,8 +811,8 @@ _setup_noninteractive_schedulers() {
 		_time_step "$SETUP_STAGE_PULSE" setup_supervisor_pulse "$os"
 	fi
 	_setup_pulse_dependent_schedulers
-	# Regenerate other schedulers if already installed (GH#17695 Finding B).
-	if _should_setup_noninteractive_scheduler "Process guard" "sh.aidevops.process-guard" "aidevops: process-guard" "aidevops-process-guard"; then
+	# Regenerate process guard if installed or backfill when Pulse is enabled (GH#43646).
+	if _should_setup_noninteractive_process_guard; then
 		_time_step "setup_process_guard" setup_process_guard
 	fi
 	if _should_setup_noninteractive_scheduler "Memory pressure" "sh.aidevops.memory-pressure-monitor" "aidevops: memory-pressure-monitor" "aidevops-memory-pressure-monitor"; then

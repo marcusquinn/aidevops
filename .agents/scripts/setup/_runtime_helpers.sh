@@ -156,6 +156,24 @@ _should_setup_noninteractive_failure_miner() {
 	return 1
 }
 
+# Process guard is a safety net for runaway AI processes and backs routine r903.
+# Interactive setup installs it unconditionally (setup-postflight.sh), but the
+# generic regenerate-only gate left non-interactive Pulse installs permanently on
+# the Pulse fallback (GH#43646). Install it whenever already present or Pulse is active.
+_should_setup_noninteractive_process_guard() {
+	if _should_setup_noninteractive_scheduler \
+		"Process guard" \
+		"sh.aidevops.process-guard" \
+		"aidevops: process-guard" \
+		"aidevops-process-guard"; then
+		return 0
+	fi
+	if _should_setup_noninteractive_supervisor_pulse; then
+		return 0
+	fi
+	return 1
+}
+
 # The profile README's input-activity rows are measured only by the
 # per-minute sampler that setup_screen_time_snapshot installs: on Linux it is
 # the screen-time row (no OS store), on macOS the "Input activity (Mac)" row

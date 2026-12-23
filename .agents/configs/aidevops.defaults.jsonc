@@ -264,7 +264,24 @@
     // Counts processes matching known AI coding assistants (opencode, claude, etc.).
     // Set to 0 to disable the session count check.
     // Env override: AIDEVOPS_MAX_SESSIONS
-    "max_interactive_sessions": 5
+    "max_interactive_sessions": 5,
+
+    // Host usage profile for adaptive resource limits (GH#43646).
+    // "shared" keeps conservative floor/ceiling RAM bounds for laptops, desktops,
+    // and shared hosts; "dedicated" allows higher bounds on dedicated runners/servers.
+    // Env override: AIDEVOPS_DEVICE_PROFILE
+    "device_profile": "shared",
+
+    // Per-child RSS limit in MB for process-guard (0 = auto from total host RAM
+    // and safety.device_profile: shared 15% clamped [1024, 8192] MB; dedicated
+    // 25% clamped [2048, 16384] MB). Env overrides: CHILD_RSS_LIMIT_KB, AIDEVOPS_CHILD_RSS_LIMIT_MB
+    "child_rss_limit_mb": 0,
+
+    // Separate soft/graceful-restart RSS limit in MB for the registered shared
+    // OpenCode V2 service (0 = auto from total host RAM and safety.device_profile:
+    // shared 20% clamped [2048, 12288] MB; dedicated 30% clamped [3072, 24576] MB).
+    // Env overrides: OPENCODE_V2_SERVICE_RSS_LIMIT_KB, AIDEVOPS_V2_SERVICE_RSS_LIMIT_MB
+    "v2_service_rss_limit_mb": 0
   },
 
   // ---------------------------------------------------------------------------
