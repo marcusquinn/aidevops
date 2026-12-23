@@ -74,15 +74,15 @@ source "${SCRIPT_DIR}/pulse-wrapper-cycle-todo-sync.sh"
 #######################################
 _pulse_resolve_fetch_url() {
 	local repo_path="$1"
-	local remote_url="$2"
+	local fetch_source="$2"
 	local base="" resolved=""
 
-	if [[ "$remote_url" == /* || "$remote_url" == *://* || "$remote_url" =~ ^[^/]+: ]]; then
-		printf '%s' "$remote_url"
+	if [[ "$fetch_source" == /* || "$fetch_source" == *://* || "$fetch_source" =~ ^[^/]+: ]]; then
+		printf '%s' "$fetch_source"
 		return 0
 	fi
 	base=$(_pulse_git_isolated_env git -C "$repo_path" rev-parse --show-toplevel 2>/dev/null) || base="$repo_path"
-	resolved=$(cd "$base" 2>/dev/null && cd "$remote_url" 2>/dev/null && pwd -P) || return 1
+	resolved=$(cd "$base" 2>/dev/null && cd "$fetch_source" 2>/dev/null && pwd -P) || return 1
 	[[ -n "$resolved" ]] || return 1
 	printf '%s' "$resolved"
 	return 0
