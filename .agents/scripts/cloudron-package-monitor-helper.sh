@@ -430,7 +430,7 @@ _cloudron_monitor_policy_brief() {
 	fi
 	if [[ "$fingerprint" == compatibility-* ]]; then
 		manifest_rule="Base image bump: increment only the package patch version; leave upstreamVersion and every other manifest field identical."
-		pinned_rule="Pinned files may change only the final \`FROM cloudron/base:<old-tag>@<old-digest>\` line to the framework's \`CLOUDRON_PINNED_BASE_IMAGE\` (same major version only; a major base transition needs a per-release \`sudo aidevops approve\`). Check files may change only by whole-token old→new package and base version substitution plus inserted lines fully matching the policy's check_insertion_pattern."
+		pinned_rule="Pinned files may change only the final \`FROM cloudron/base:<old-tag>@<old-digest>\` line to the framework's \`CLOUDRON_PINNED_BASE_IMAGE\` (same major version only; a major base transition needs a per-release \`sudo aidevops approve\`). Check files may change only by whole-token old→new package version, base version and base digest substitution plus inserted lines fully matching the policy's check_insertion_pattern."
 	fi
 	if [[ "$fingerprint" == secondary-upstream-* ]]; then
 		manifest_rule="Secondary image bump: increment only the package patch version; leave upstreamVersion and every other manifest field identical."
@@ -445,7 +445,7 @@ _cloudron_monitor_policy_brief() {
 - Keep the PR's closing reference to this upstream finding issue; the routine classifier requires exactly one open, trusted finding.
 - After running \`cloudron-release-approval-helper.sh request <repo> <pr>\` (once checks pass), run \`cloudron-release-approval-helper.sh check-policy <repo> <pr>\` and fix any unintended \`NOT_ROUTINE\` formatting drift before handoff.
 EOF
-	if [[ "$fingerprint" != secondary-upstream-* && "$fingerprint" != compatibility-* ]] && jq -e '.catalog_baseline.file // empty' <<<"$policy" >/dev/null; then
+	if [[ "$fingerprint" != secondary-upstream-* ]] && jq -e '.catalog_baseline.file // empty' <<<"$policy" >/dev/null; then
 		printf "\n- In \`%s\`, append exactly one \`<base version> <sha256>\` line, computed as in the repository test/package-test.sh: \`jq -cS '.versions[\"<base version>\"].manifest' CloudronVersions.json | shasum -a 256\`. Use the base package version and preserve all existing lines. Do not edit CloudronVersions.json.\n" \
 			"$(jq -r '.catalog_baseline.file' <<<"$policy")"
 	fi
@@ -527,18 +527,22 @@ ${package_test_note}"
 	release_note="- Prepare and verify the release PR, then run \`cloudron-release-approval-helper.sh request <repo> <pr>\`; do not merge. Merge and publication happen only after signed maintainer approval of the release issue."
 	if [[ "$fingerprint" == upstream-v* || "$fingerprint" == upstream-commit-* || "$fingerprint" == secondary-upstream-* || "$fingerprint" == compatibility-* ]]; then
 		active_policy=$(_cloudron_monitor_active_policy "$slug") || active_policy=""
-		# aidevops:trust-boundary — compatibility briefs follow a policy only when it opts in.
-		if [[ "$fingerprint" == compatibility-* && -n "$active_policy" ]] &&
-			! jq -e '.base_image_updates == true' <<<"${active_policy#*$'\t'}" >/dev/null; then
-			active_policy=""
+		# aidevops:trust-boundary — compatibility briefs follow a policy only when it opts in
+		# and the finding actually names the framework-pinned base image.
+		if [[ "$fingerprint" == compatibility-* && -n "$active_policy" ]]; then
+			if ! jq -e '.base_image_updates == true' <<<"${active_policy#*$'\t'}" >/dev/null ||
+				[[ -z "${CLOUDRON_PINNED_BASE_IMAGE:-}" || "$summary" != *"$CLOUDRON_PINNED_BASE_IMAGE"* ]]; then
+				active_policy=""
+			fi
 		fi
 	fi
 	if [[ -n "$active_policy" ]]; then
 		IFS=$'\t' read -r policy_number policy <<<"$active_policy"
-		local is_secondary=0
-		[[ "$fingerprint" == secondary-upstream-* || "$fingerprint" == compatibility-* ]] && is_secondary=1
-		files_scope=$(jq -r --argjson secondary "$is_secondary" \
-			'(.companion_image.verify_file // null) as $verifier | ["CloudronManifest.json"] + (.changelog_files // []) + (.pinned_files // []) + (.check_files // []) + (if $secondary == 1 then [] else [$verifier, .catalog_baseline.file] end) | map(select(. != null and ($secondary != 1 or . != $verifier))) | unique[] | "- `\(.)`"' <<<"$policy") || return 1
+		local omit_verifier=0 omit_baseline=0
+		[[ "$fingerprint" == secondary-upstream-* || "$fingerprint" == compatibility-* ]] && omit_verifier=1
+		[[ "$fingerprint" == secondary-upstream-* ]] && omit_baseline=1
+		files_scope=$(jq -r --argjson omit_verifier "$omit_verifier" --argjson omit_baseline "$omit_baseline" \
+			'(.companion_image.verify_file // null) as $verifier | ["CloudronManifest.json"] + (.changelog_files // []) + (.pinned_files // []) + (.check_files // []) + (if $omit_verifier == 1 then [] else [$verifier] end) + (if $omit_baseline == 1 then [] else [.catalog_baseline.file] end) | map(select(. != null and ($omit_verifier != 1 or . != $verifier))) | unique[] | "- `\(.)`"' <<<"$policy") || return 1
 		policy_section=$(_cloudron_monitor_policy_brief "$policy_number" "$policy" "$fingerprint") || return 1
 		file_notes='- Manifest: package patch version and upstreamVersion only, unless the policy section below permits more.
 - Changelogs: additions only; pinned files: version tokens and policy-proven pins only.

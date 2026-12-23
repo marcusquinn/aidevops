@@ -54,7 +54,7 @@ def declared_entry(doc, policy):
     return entries[0], finding["version"]
 
 
-def changed_names(doc, classes, host, verify_file=None):
+def changed_names(doc, classes, host, verify_file=None, baseline_file=None):
     changelogs, pinned, checks = (classes[key] for key in host.POLICY_FILE_CLASSES)
     files = doc.get("files")
     require(isinstance(files, list) and 0 < len(files) <= host.MAX_FILES, "changed file list is empty or too large")
@@ -67,7 +67,8 @@ def changed_names(doc, classes, host, verify_file=None):
                 name + ": only in-place modifications qualify")
         # aidevops:trust-boundary — the companion verifier needs companion proof, never generic substitution.
         require(name != verify_file, name + ": companion verify file must stay unchanged on a secondary bump")
-        require(name == host.MANIFEST or name in changelogs | pinned | checks, name + ": outside the standing policy")
+        require(name in (host.MANIFEST, baseline_file) or name in changelogs | pinned | checks,
+                name + ": outside the standing policy")
         names.append(name)
     require(len(set(names)) == len(names) and host.MANIFEST in names, "the manifest must change exactly once")
     return files, names

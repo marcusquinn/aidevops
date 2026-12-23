@@ -193,7 +193,9 @@ def check_secondary(doc, policy, classes):
 
 
 def check_image_bump(doc, policy, classes):
-    """Secondary-image (GH#42909) or base-image (GH#43601) bump: package patch plus one proven FROM pin."""
+    """Secondary-image (GH#42909) or base-image (GH#43601/GH#43606) bump: package patch plus one proven FROM pin."""
+    require(not (doc.get("finding_secondary") is not None and doc.get("finding_compatibility") is not None),
+            "ambiguous finding types")
     validate_pin_fields(policy)
     # aidevops:trust-boundary — the companion verifier is never a generic
     # substitution target; any change to it leaves the policy.

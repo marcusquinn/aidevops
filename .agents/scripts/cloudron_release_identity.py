@@ -35,7 +35,7 @@ def substitute_versions(text, mapping):
     olds = sorted(mapping, key=len, reverse=True)
     alternatives = []
     for old in olds:
-        if COMMIT_VERSION.fullmatch(old):
+        if COMMIT_VERSION.fullmatch(old) or IMAGE_DIGEST.fullmatch(old):
             alternatives.append(r"(?<![A-Za-z0-9_])" + re.escape(old) + r"(?![A-Za-z0-9_])")
         else:
             alternatives.append(r"(?<![0-9.])" + re.escape(old) + r"(?![0-9]|\.[0-9])")
