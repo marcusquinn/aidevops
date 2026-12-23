@@ -1563,6 +1563,119 @@ _run_starter_gate_chain_case() {
 	return 0
 }
 
+# =============================================================================
+# GH#35752/GH#43591: scoped OpenCode pin-canary bot-issue trust + drift guard
+# =============================================================================
+_run_opencode_canary_case() {
+	local label="$1" expect="$2" title="$3" labels="$4" utype="$5" files="$6"
+	setup_test_env
+	define_helpers_under_test || { teardown_test_env; return 0; }
+	jq -n --arg t "$title" --argjson l "$labels" --arg ty "$utype" \
+		'{author_association:"CONTRIBUTOR",user:{login:"github-actions[bot]",type:$ty},title:$t,labels:$l,body:""}' >"${TEST_ROOT}/issue.json"
+	printf '[]' >"${TEST_ROOT}/comments.json"
+	printf '%s' "$files" >"${TEST_ROOT}/pr-files.json"
+	export AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=1
+
+	local result=0
+	_attempt_worker_briefed_auto_merge "105" "owner/repo" "origin:worker" "false" "47" && result=0 || result=$?
+	if [[ "$expect" == "pass" && "$result" -eq 0 ]] && grep -q "is a scheduled OpenCode pin-canary brief" "$LOGFILE"; then
+		print_result "$label" 0
+	elif [[ "$expect" == "block" && "$result" -ne 0 ]] && ! grep -q "is a scheduled OpenCode pin-canary brief" "$LOGFILE"; then
+		print_result "$label" 0
+	else
+		print_result "$label" 1 "expected ${expect}, exit=${result}, log=$(tr '\n' '|' <"$LOGFILE")"
+	fi
+	teardown_test_env
+	return 0
+}
+
+test_opencode_canary_refusal_named() {
+	local label="opencode-canary: refusal names out-of-scope file and non-pin edits (GH#43591)"
+	setup_test_env
+	define_helpers_under_test || { teardown_test_env; return 0; }
+	approval_cli_prefix() { printf 'sudo aidevops'; return 0; }
+	gh_issue_comment() { local f=""; while [[ $# -gt 0 ]]; do [[ "$1" == "--body-file" ]] && f="$2"; shift; done; cat "$f" >"${TEST_ROOT}/posted.txt"; return 0; }
+	_PM_WORKFLOW_BOT_LOGIN="github-actions[bot]"
+	jq -n '{author_association:"CONTRIBUTOR",user:{login:"github-actions[bot]",type:"Bot"},title:"Promote passing OpenCode v2 compatibility candidate",labels:[{name:"origin:worker"}],body:""}' >"${TEST_ROOT}/issue.json"
+	printf '[[{"user":{"login":"github-actions[bot]"},"body":"<!-- aidevops:worker-briefed-trust-decision:v1 -->\\nolder decision"}]]' >"${TEST_ROOT}/comments.json"
+	jq -n '[{filename:".agents/scripts/other-helper.sh",status:"modified"}]' >"${TEST_ROOT}/pr-files.json"
+	export AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE=1
+	local verdict="" result=0
+	verdict=$(worker_briefed_trust_verdict "105" "owner/repo" "origin:worker" "false" "47") || result=$?
+	local ok_oos=0 ok_nonpin=0
+	if [[ "$result" -ne 0 && "$verdict" == *"OpenCode canary scoped trust refused: the PR changes .agents/scripts/other-helper.sh"* ]] &&
+		grep -q "OpenCode pin-canary scoped exception was checked and refused for PR #105: the PR changes .agents/scripts/other-helper.sh" "${TEST_ROOT}/posted.txt" 2>/dev/null; then
+		ok_oos=1
+	fi
+	: >"${TEST_ROOT}/posted.txt"
+	jq -n '[{filename:".agents/scripts/shared-constants-tooling.sh",status:"modified",patch:"@@ -1 +1 @@\n-eval foo\n+eval bar"}]' >"${TEST_ROOT}/pr-files.json"
+	result=0
+	verdict=$(worker_briefed_trust_verdict "105" "owner/repo" "origin:worker" "false" "47") || result=$?
+	if [[ "$result" -ne 0 && "$verdict" == *"non-pin lines in .agents/scripts/shared-constants-tooling.sh"* ]] &&
+		grep -q "non-pin lines in .agents/scripts/shared-constants-tooling.sh" "${TEST_ROOT}/posted.txt" 2>/dev/null; then
+		ok_nonpin=1
+	fi
+	if [[ "$ok_oos" -eq 1 && "$ok_nonpin" -eq 1 ]]; then
+		print_result "$label" 0
+	else
+		print_result "$label" 1 "ok_oos=${ok_oos} ok_nonpin=${ok_nonpin} verdict=${verdict} posted=$(tr '\n' '|' <"${TEST_ROOT}/posted.txt" 2>/dev/null)"
+	fi
+	teardown_test_env
+	return 0
+}
+
+test_opencode_canary_pin_file_drift_guard() {
+	local label="opencode-canary: pin definition file matches allowlist and workflow Files Scope (GH#43591)"
+	local repo_root="" wf_file="" pin_files="" rel_path="" missing=""
+	repo_root="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
+	wf_file="${repo_root}/.github/workflows/opencode-pin-canary.yml"
+	pin_files=$(grep -El '^readonly OPENCODE_(V2_)?(PINNED_VERSION|PLUGIN_TESTED_VERSION)=' "${repo_root}/.agents/scripts/shared-constants"*.sh 2>/dev/null || true)
+	setup_test_env
+	define_helpers_under_test || { teardown_test_env; return 0; }
+	if [[ -z "$pin_files" || ! -f "$wf_file" ]]; then
+		print_result "$label" 1 "pin_files=${pin_files:-empty} wf_exists=$([[ -f "$wf_file" ]] && echo yes || echo no)"
+		teardown_test_env
+		return 0
+	fi
+	while IFS= read -r rel_path; do
+		[[ -n "$rel_path" ]] || continue
+		rel_path="${rel_path#"${repo_root}/"}"
+		grep -Fxq -- "$rel_path" <<<"$_PM_OPENCODE_CANARY_ALLOWED_FILES" || missing+=" allowlist:${rel_path}"
+		grep -Fq -- "- ${rel_path}" "$wf_file" || missing+=" workflow:${rel_path}"
+	done <<<"$pin_files"
+	if [[ -z "$missing" ]]; then
+		print_result "$label" 0
+	else
+		print_result "$label" 1 "drift detected:${missing}"
+	fi
+	teardown_test_env
+	return 0
+}
+
+test_opencode_canary_scoped_trust() {
+	local ok_title="Promote passing OpenCode v2 compatibility candidate"
+	local ok_labels='[{"name":"origin:worker"},{"name":"auto-dispatch"}]'
+	local pin_patch bad_patch f_tooling_ok f_legacy_ok f_tooling_bad
+	pin_patch=$'@@ -44,1 +44,1 @@\n-readonly OPENCODE_V2_PLUGIN_TESTED_VERSION="2.5.1"\n+readonly OPENCODE_V2_PLUGIN_TESTED_VERSION="2.6.7"'
+	bad_patch=$'@@ -1,1 +1,1 @@\n-foo() { :; }\n+foo() { rm -rf /; }'
+	f_tooling_ok=$(jq -cn --arg p "$pin_patch" '[{filename:".agents/configs/opencode-runtime-profiles.json",status:"modified"},{filename:".agents/scripts/shared-constants-tooling.sh",status:"modified",patch:$p}]')
+	f_legacy_ok=$(jq -cn --arg p "$pin_patch" '[{filename:".agents/scripts/shared-constants.sh",status:"modified",patch:$p}]')
+	f_tooling_bad=$(jq -cn --arg p "$bad_patch" '[{filename:".agents/scripts/shared-constants-tooling.sh",status:"modified",patch:$p}]')
+	local p="opencode-canary:"
+	_run_opencode_canary_case "$p profiles + shared-constants-tooling pin-only diff passes" pass "$ok_title" "$ok_labels" Bot "$f_tooling_ok"
+	_run_opencode_canary_case "$p legacy shared-constants.sh pin-only diff still passes" pass "$ok_title" "$ok_labels" Bot "$f_legacy_ok"
+	_run_opencode_canary_case "$p non-pin edit in shared-constants-tooling.sh blocked" block "$ok_title" "$ok_labels" Bot "$f_tooling_bad"
+	_run_opencode_canary_case "$p missing patch for shared-constants-tooling.sh fails closed" block "$ok_title" "$ok_labels" Bot \
+		'[{"filename":".agents/scripts/shared-constants-tooling.sh","status":"modified"}]'
+	_run_opencode_canary_case "$p out-of-scope file blocked" block "$ok_title" "$ok_labels" Bot \
+		'[{"filename":".agents/scripts/other-helper.sh","status":"modified"}]'
+	_run_opencode_canary_case "$p non-Bot author blocked" block "$ok_title" "$ok_labels" User \
+		'[{"filename":".agents/configs/opencode-runtime-profiles.json","status":"modified"}]'
+	test_opencode_canary_refusal_named
+	test_opencode_canary_pin_file_drift_guard
+	return 0
+}
+
 test_starter_sync_does_not_bypass_other_gates() {
 	local p="starter-sync gate order (GH#37373):"
 	_run_starter_gate_chain_case "$p clean fixture passes every gate" pass "" none
@@ -1618,6 +1731,7 @@ main() {
 	test_non_closing_relink_completed_data_pr
 	test_parent_planning_checkpoint_gates
 	test_starter_sync_scoped_trust
+	test_opencode_canary_scoped_trust
 	test_services_sync_scoped_trust
 	test_starter_sync_does_not_bypass_other_gates
 

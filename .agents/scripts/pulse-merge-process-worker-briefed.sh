@@ -88,10 +88,11 @@ _is_trusted_issue_author() {
 
 # Files a worker may change when briefed by the scheduled OpenCode pin canary.
 # Keep aligned with the Files Scope + verification tests emitted by
-# .github/workflows/opencode-pin-canary.yml (GH#35752/GH#35753).
+# .github/workflows/opencode-pin-canary.yml (GH#35752/GH#35753/GH#43591).
 _PM_OPENCODE_CANARY_ALLOWED_FILES=".agents/scripts/opencode-pin-canary.sh
 .agents/configs/opencode-runtime-profiles.json
 .agents/scripts/shared-constants.sh
+.agents/scripts/shared-constants-tooling.sh
 .agents/plugins/opencode-aidevops/package.json
 .agents/plugins/opencode-aidevops/package-lock.json
 .agents/scripts/tests/test-opencode-pin-policy.sh
@@ -150,6 +151,7 @@ _is_trusted_opencode_canary_issue_pr() {
 	local issue_api="$3"
 	local issue_meta="" login="" user_type="" title="" labels=""
 	local re_title='^(Promote passing OpenCode v[0-9]+ compatibility candidate|OpenCode v[0-9]+ compatibility pin review is due)$'
+	_PM_OPENCODE_CANARY_REFUSAL=""
 
 	[[ "$pr_number" =~ ^[0-9]+$ && -n "$repo_slug" && -n "$issue_api" ]] || return 1
 	issue_meta=$(gh api "$issue_api" \
@@ -160,28 +162,38 @@ _is_trusted_opencode_canary_issue_pr() {
 	[[ "$title" =~ $re_title ]] || return 1
 	[[ ",${labels}," == *",origin:worker,"* ]] || return 1
 
-	local files_json="" file_count="" path="" patch=""
+	local files_json="" file_count="" path="" patch="" const_file=""
 	files_json=$(gh api "repos/${repo_slug}/pulls/${pr_number}/files?per_page=100" 2>/dev/null) || return 1
 	# `arrays` emits nothing for non-array payloads, so the integer check fails closed.
 	file_count=$(printf '%s' "$files_json" | jq -r 'arrays | length' 2>/dev/null) || return 1
 	[[ "$file_count" =~ ^[0-9]+$ ]] || return 1
-	[[ "$file_count" -gt 0 && "$file_count" -le "$_PM_OPENCODE_CANARY_MAX_FILES" ]] || return 1
+	if [[ "$file_count" -le 0 || "$file_count" -gt "$_PM_OPENCODE_CANARY_MAX_FILES" ]]; then
+		_PM_OPENCODE_CANARY_REFUSAL="PR file count (${file_count}) is empty or exceeds the canary limit (${_PM_OPENCODE_CANARY_MAX_FILES})"
+		return 1
+	fi
 
 	while IFS= read -r path; do
 		[[ -n "$path" ]] || return 1
 		if ! grep -Fxq -- "$path" <<<"$_PM_OPENCODE_CANARY_ALLOWED_FILES"; then
+			_PM_OPENCODE_CANARY_REFUSAL="the PR changes ${path}, which is outside the OpenCode canary allowlist"
 			echo "[pulse-merge] worker-briefed auto-merge: PR #${pr_number} in ${repo_slug} — canary-briefed PR changes out-of-scope file ${path} (GH#35752)" >>"$LOGFILE"
 			return 1
 		fi
 	done < <(printf '%s' "$files_json" | jq -r '.[] | (if .status == "renamed" then "<renamed>" else .filename end)')
 
-	if printf '%s' "$files_json" | jq -e '.[] | select(.filename == ".agents/scripts/shared-constants.sh")' >/dev/null 2>&1; then
-		patch=$(printf '%s' "$files_json" | jq -r '.[] | select(.filename == ".agents/scripts/shared-constants.sh") | .patch // ""') || return 1
-		if ! _pm_canary_shared_constants_patch_ok "$patch"; then
-			echo "[pulse-merge] worker-briefed auto-merge: PR #${pr_number} in ${repo_slug} — canary-briefed PR changes non-pin lines in shared-constants.sh (GH#35752)" >>"$LOGFILE"
-			return 1
+	# #aidevops:trust-boundary — both shared-constants.sh and shared-constants-tooling.sh
+	# hold shared shell globals; canary-briefed diffs in either file are strictly
+	# limited to OPENCODE_* pin-metadata lines (GH#35752/GH#43591).
+	for const_file in ".agents/scripts/shared-constants.sh" ".agents/scripts/shared-constants-tooling.sh"; do
+		if printf '%s' "$files_json" | jq -e --arg f "$const_file" '.[] | select(.filename == $f)' >/dev/null 2>&1; then
+			patch=$(printf '%s' "$files_json" | jq -r --arg f "$const_file" '.[] | select(.filename == $f) | .patch // ""') || return 1
+			if ! _pm_canary_shared_constants_patch_ok "$patch"; then
+				_PM_OPENCODE_CANARY_REFUSAL="the PR changes non-pin lines in ${const_file}"
+				echo "[pulse-merge] worker-briefed auto-merge: PR #${pr_number} in ${repo_slug} — canary-briefed PR changes non-pin lines in ${const_file##*/} (GH#35752)" >>"$LOGFILE"
+				return 1
+			fi
 		fi
-	fi
+	done
 	return 0
 }
 
@@ -842,16 +854,23 @@ _worker_briefed_trust_check() {
 		elif _is_trusted_services_sync_issue_pr "$pr_number" "$repo_slug" "$_issue_api"; then
 			echo "[pulse-merge] worker-briefed auto-merge: PR #${pr_number} in ${repo_slug} — linked issue #${linked_issue} is a services-sync brief and the diff stays within index.html/data/services-sync.json (GH#40239)" >>"$LOGFILE"
 		elif [[ "$_has_crypto" != "$_true_status" ]]; then
+			local _scoped_refusal="" _scoped_kind=""
 			WORKER_BRIEFED_TRUST_REASON="linked issue #${linked_issue} author_association=${issue_author_assoc} (not OWNER/MEMBER) and no cryptographic approval signature found (t2449/t3052)"
-			# GH#39910: name the scoped refusal, so the fix is not mistaken for an approval.
+			# GH#39910/GH#43591: name the scoped refusal, so the fix is not mistaken for an approval.
 			if [[ -n "${_PM_STARTER_SYNC_REFUSAL:-}" ]]; then
-				WORKER_BRIEFED_TRUST_REASON+="; starter-sync scoped trust refused: ${_PM_STARTER_SYNC_REFUSAL} (GH#39910)"
+				_scoped_refusal="$_PM_STARTER_SYNC_REFUSAL"
+				_scoped_kind="starter-sync"
+				WORKER_BRIEFED_TRUST_REASON+="; starter-sync scoped trust refused: ${_scoped_refusal} (GH#39910)"
+			elif [[ -n "${_PM_OPENCODE_CANARY_REFUSAL:-}" ]]; then
+				_scoped_refusal="$_PM_OPENCODE_CANARY_REFUSAL"
+				_scoped_kind="canary"
+				WORKER_BRIEFED_TRUST_REASON+="; OpenCode canary scoped trust refused: ${_scoped_refusal} (GH#43591)"
 			fi
 			# GH#38496: only a maintainer approval can unblock it; pulse cannot.
 			_WORKER_BRIEFED_PERMANENT_BLOCK="untrusted_issue_author_no_crypto_approval"
 			echo "[pulse-merge] worker-briefed auto-merge: skipping PR #${pr_number} in ${repo_slug} — ${WORKER_BRIEFED_TRUST_REASON}" >>"$LOGFILE"
 			if [[ "$issue_author_login" == "$_PM_WORKFLOW_BOT_LOGIN" ]]; then
-				_worker_briefed_record_bot_decision "$linked_issue" "$repo_slug" "${_PM_STARTER_SYNC_REFUSAL:-}" "$pr_number" ||
+				_worker_briefed_record_bot_decision "$linked_issue" "$repo_slug" "$_scoped_refusal" "$pr_number" "$_scoped_kind" ||
 					echo "[pulse-merge] could not record bot issue #${linked_issue} approval decision in ${repo_slug}; retry on next pass" >>"$LOGFILE"
 			fi
 			return 1
@@ -934,7 +953,7 @@ _worker_briefed_pr_eligible() {
 # for. The comment then names it and the fix a worker can make, and is posted
 # once per distinct refusal instead of once per issue.
 _worker_briefed_record_bot_decision() {
-	local issue_number="$1" repo_slug="$2" refusal="${3:-}" pr_number="${4:-}"
+	local issue_number="$1" repo_slug="$2" refusal="${3:-}" pr_number="${4:-}" scoped_kind="${5:-starter-sync}"
 	local marker="<!-- aidevops:worker-briefed-trust-decision:v1 -->"
 	local actor="" comments="" body_file="" candidate="" rc=0 scoped_text=""
 	[[ "${DRY_RUN:-0}" != "1" ]] || return 0
@@ -954,7 +973,11 @@ _worker_briefed_record_bot_decision() {
 		'.[][] | select((.body // "") | contains($marker) and contains($refusal)) | .user.login // empty' <<<"$comments")
 	local approve_lead="Next action (maintainer):"
 	if [[ -n "$refusal" ]]; then
-		scoped_text=" The starter-sync scoped exception was checked and refused${pr_number:+ for PR #${pr_number}}: ${refusal}. Next action (worker or interactive session): keep the PR to the issue's Files Scope, or move a change that belongs to the starter there first; the next merge pass re-checks every new head."
+		if [[ "$scoped_kind" == "canary" ]]; then
+			scoped_text=" The OpenCode pin-canary scoped exception was checked and refused${pr_number:+ for PR #${pr_number}}: ${refusal}. Next action (worker or interactive session): keep the PR to the canary allowlist and pin-metadata lines, or update _PM_OPENCODE_CANARY_ALLOWED_FILES if a pin file moved; the next merge pass re-checks every new head."
+		else
+			scoped_text=" The starter-sync scoped exception was checked and refused${pr_number:+ for PR #${pr_number}}: ${refusal}. Next action (worker or interactive session): keep the PR to the issue's Files Scope, or move a change that belongs to the starter there first; the next merge pass re-checks every new head."
+		fi
 		approve_lead="Or, to merge it as it is (maintainer):"
 	fi
 	body_file=$(mktemp "${TMPDIR:-/tmp}/worker-briefed-decision.XXXXXX") || return 1

@@ -52,6 +52,32 @@ readonly _PMP_BACKLOG_HUMAN_APPROVAL_NEEDED="human-approval-needed"
 readonly _PMP_BACKLOG_OTHER="other"
 
 #######################################
+# GH#43591: true when the PR has a fresh, head-matched permanent t2449 block
+# marker written by pulse-merge-process-worker-briefed.sh (GH#38496). Advisory
+# scheduling hint only — never suppresses live merge-pass evaluation when a
+# maintainer posts a new cryptographic approval.
+#
+# Args: $1 - repo slug, $2 - PR number, $3 - head SHA
+# Returns: 0 when head-matched marker is fresh, 1 otherwise
+#######################################
+_pmp_pr_has_t2449_permanent_block() {
+	local repo_slug="$1" pr_number="$2" head_sha="$3"
+	local state_dir="${PULSE_T2449_BLOCK_STATE_DIR:-${HOME}/.aidevops/.agent-workspace/pulse-t2449-permanent-blocks}"
+	local ttl="${PULSE_T2449_BLOCK_MARKER_TTL:-7200}"
+	local marker="" recorded_head="" _block_class="" recorded_at=""
+	local current_epoch=""
+	[[ "$repo_slug" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ && "$pr_number" =~ ^[1-9][0-9]*$ && "$head_sha" =~ ^[0-9a-f]{40}$ ]] || return 1
+	[[ "$ttl" =~ ^[1-9][0-9]*$ ]] || ttl=7200
+	marker="${state_dir}/${repo_slug%%/*}--${repo_slug##*/}--pr-${pr_number}"
+	[[ -f "$marker" && ! -L "$marker" ]] || return 1
+	IFS=$'\t' read -r recorded_head _block_class recorded_at <"$marker" || return 1
+	[[ "$recorded_head" == "$head_sha" && "$recorded_at" =~ ^[0-9]+$ ]] || return 1
+	current_epoch=$(_pmp_now_epoch)
+	[[ "$current_epoch" =~ ^[0-9]+$ && "$current_epoch" -ge "$recorded_at" && $((current_epoch - recorded_at)) -lt "$ttl" ]] || return 1
+	return 0
+}
+
+#######################################
 # Classify one PR object into a scheduling/observability backlog bucket.
 # This is intentionally advisory: it never decides merge eligibility. The
 # existing per-PR gate stack remains authoritative.
@@ -64,13 +90,13 @@ _pmp_classify_pr_backlog_state() {
 	local pr_obj="$1"
 	local repo_slug="${2:-}"
 	local _RS=$'\x1e'
-	local number="" mergeable="" review_decision="" is_draft="" labels="" failed_count="" pending_count=""
-	IFS="$_RS" read -r number mergeable review_decision is_draft labels failed_count pending_count < <(
+	local number="" head_sha="" mergeable="" review_decision="" is_draft="" labels="" failed_count="" pending_count=""
+	IFS="$_RS" read -r number head_sha mergeable review_decision is_draft labels failed_count pending_count < <(
 		printf '%s' "$pr_obj" | jq -r --arg failure "$_PMP_CHECK_FAILURE" '
 			def up(v): (v // "" | ascii_upcase);
 			def failed: [.statusCheckRollup[]? | select(up(.conclusion) == $failure or up(.state) == $failure)] | length;
 			def pending: [.statusCheckRollup[]? | select(up(.status) == "QUEUED" or up(.status) == "IN_PROGRESS" or up(.state) == "PENDING" or up(.state) == "EXPECTED" or ((up(.conclusion) == "") and (up(.state) != "SUCCESS") and (up(.status) != "COMPLETED")))] | length;
-			"\(.number // "")\u001e\(.mergeable // "UNKNOWN")\u001e\(if ((has("reviewDecision") | not) or .reviewDecision == null or (.reviewDecision | tostring | length) == 0) then "UNKNOWN" else .reviewDecision end)\u001e\(.isDraft // false)\u001e\([.labels[].name] | join(","))\u001e\(failed)\u001e\(pending)"' 2>/dev/null
+			"\(.number // "")\u001e\(.headRefOid // "")\u001e\(.mergeable // "UNKNOWN")\u001e\(if ((has("reviewDecision") | not) or .reviewDecision == null or (.reviewDecision | tostring | length) == 0) then "UNKNOWN" else .reviewDecision end)\u001e\(.isDraft // false)\u001e\([.labels[].name] | join(","))\u001e\(failed)\u001e\(pending)"' 2>/dev/null
 	)
 	_pmp_normalize_mergeable_state_into mergeable "$mergeable"
 	_pmp_normalize_review_decision_into review_decision "$review_decision"
@@ -79,7 +105,8 @@ _pmp_classify_pr_backlog_state() {
 	[[ "$pending_count" =~ ^[0-9]+$ ]] || pending_count=0
 
 	if [[ "$is_draft" == "true" || ",${labels}," == *",hold-for-review,"* || "$review_decision" == "CHANGES_REQUESTED" ]] ||
-		_pmp_review_decision_is_unknown "$review_decision"; then
+		_pmp_review_decision_is_unknown "$review_decision" ||
+		{ [[ -n "$repo_slug" ]] && _pmp_pr_has_t2449_permanent_block "$repo_slug" "$number" "$head_sha"; }; then
 		printf '%s' "$_PMP_BACKLOG_HUMAN_APPROVAL_NEEDED"
 		return 0
 	fi
@@ -230,6 +257,9 @@ _pmp_ci_repair_lane_eligible() {
 	pr_number="${number_head%%|*}"
 	head_sha="${number_head#*|}"
 	[[ "$pr_number" =~ ^[1-9][0-9]*$ && "$head_sha" =~ ^[0-9A-Za-z]+$ ]] || return 1
+	if _pmp_pr_has_t2449_permanent_block "$repo_slug" "$pr_number" "$head_sha"; then
+		return 1
+	fi
 	if [[ "$walk_active" == "1" && -n "${PULSE_MERGE_PR_CURSOR_FILE:-}" && -f "$served_file" ]] &&
 		grep -Fxq -- "${repo_slug}|${pr_number}|${head_sha}" "$served_file" 2>/dev/null; then
 		return 1
