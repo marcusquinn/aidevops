@@ -266,6 +266,30 @@ _ever_nmr_cache_set() {
 	return 0
 }
 
+# gh --jq runs per page. Instead, validate the entire --slurp envelope before
+# accepting a negative. Scope pipefail to this lookup even for non-strict callers:
+# a failed transport can leave syntactically valid partial output.
+_ever_nmr_timeline_status() {
+	local endpoint="$1"
+	(
+		set -o pipefail
+		gh api "$endpoint" --method GET -f per_page=100 --paginate --slurp |
+			jq -sr '
+				def nonempty_string: type == "string" and length > 0;
+				def valid_event:
+					type == "object" and (.event | nonempty_string) and
+					(.event != "labeled" or (.label.name | nonempty_string));
+				if length != 1 or (.[0] | type != "array" or length == 0) then
+					error("missing timeline pages")
+				elif any(.[0][]; type != "array" or any(.[]; valid_event | not)) then
+					error("invalid timeline page")
+				else
+					any(.[0][][]; .event == "labeled" and .label.name == "needs-maintainer-review")
+				end'
+	) 2>/dev/null || return 1
+	return 0
+}
+
 #######################################
 # Check if an issue was ever labeled needs-maintainer-review (t1894).
 # Uses the immutable GitHub timeline API — label removal does not erase
@@ -276,7 +300,7 @@ _ever_nmr_cache_set() {
 #   $1 - issue number
 #   $2 - repo slug (owner/repo)
 #   $3 - optional precomputed status: true|false|unknown
-# Returns: 0 if the issue was ever NMR-labeled, 1 otherwise
+# Returns: 0 if ever NMR-labeled or history is unavailable, 1 if verified clear
 #######################################
 issue_was_ever_nmr() {
 	local issue_num="$1"
@@ -305,17 +329,15 @@ issue_was_ever_nmr() {
 		;;
 	esac
 
-	local ever_count
-	ever_count=$(gh api "repos/${slug}/issues/${issue_num}/timeline" --paginate \
-		--jq '[.[] | select(.event == "labeled" and .label.name == "needs-maintainer-review")] | length' \
-		2>/dev/null) || ever_count=0
-	[[ "$ever_count" =~ ^[0-9]+$ ]] || ever_count=0
-
-	if [[ "$ever_count" -gt 0 ]]; then
-		_ever_nmr_cache_set "$issue_num" "$slug" "$NMR_CACHE_TRUE"
-		return 0
-	fi
-
-	_ever_nmr_cache_set "$issue_num" "$slug" "$NMR_CACHE_FALSE"
-	return 1
+	# Only a verified negative may bypass approval. Retry unknowns next time
+	# rather than persisting them as either negative or immutable positive.
+	local status
+	status=$(_ever_nmr_timeline_status "repos/${slug}/issues/${issue_num}/timeline") || return 0
+	case "$status" in
+	true | false)
+		_ever_nmr_cache_set "$issue_num" "$slug" "$status"
+		[[ "$status" == "$NMR_CACHE_TRUE" ]] || return 1
+		;;
+	esac
+	return 0
 }
