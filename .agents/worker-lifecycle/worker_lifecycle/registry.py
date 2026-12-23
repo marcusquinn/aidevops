@@ -66,11 +66,11 @@ Handler = Callable[[LifecycleRegistry, argparse.Namespace], Mapping[str, object]
 
 def _command(
     commands: argparse._SubParsersAction, name: str, handler: Handler, *,
-    help: str | None = None, auto_upgrade: bool = False, retry: bool = False,
+    help: str | None = None,
 ) -> argparse.ArgumentParser:
     """Bind the store operation and its transaction policy alongside its flags."""
     parser = commands.add_parser(name) if help is None else commands.add_parser(name, help=help)
-    parser.set_defaults(handler=handler, auto_upgrade=auto_upgrade, retry=retry)
+    parser.set_defaults(handler=handler, auto_upgrade=False, retry=False)
     return parser
 
 
@@ -145,12 +145,14 @@ def _runs_commands(commands: argparse._SubParsersAction) -> None:
     bind.add_argument("--run-id", required=True)
     bind.add_argument("--generation-id", required=True)
     bind.add_argument("--path", required=True)
-    scan = _command(commands, "reconcile", _reconcile, auto_upgrade=True)
+    scan = _command(commands, "reconcile", _reconcile)
+    scan.set_defaults(auto_upgrade=True)
     scan.add_argument("--limit", type=int, default=100)
     session = _command(
-        commands, "admit-session", _session, auto_upgrade=True, retry=True,
+        commands, "admit-session", _session,
         help="admit a runtime-identified owner before writes",
     )
+    session.set_defaults(auto_upgrade=True, retry=True)
     session.add_argument("--path", required=True, type=Path)
     session.add_argument("--pid", required=True, type=int)
     session.add_argument("--session-id", required=True)
@@ -175,9 +177,10 @@ def _runs_commands(commands: argparse._SubParsersAction) -> None:
 
 def _worktrees_commands(commands: argparse._SubParsersAction) -> None:
     create = _command(
-        commands, "create-worktree", _create, auto_upgrade=True,
+        commands, "create-worktree", _create,
         help="create and admit a fresh tree",
     )
+    create.set_defaults(auto_upgrade=True)
     create.add_argument("--repo", required=True, type=Path)
     create.add_argument("--path", required=True, type=Path)
     create.add_argument("--ref", required=True)
@@ -307,9 +310,10 @@ def _maintenance_commands(commands: argparse._SubParsersAction) -> None:
     )
     rebind.add_argument("--path", required=True, type=Path)
     enrollment = _command(
-        commands, "enroll", enrollment_result, auto_upgrade=True, retry=True,
+        commands, "enroll", enrollment_result,
         help="enroll or resolve a linked worktree; schema 2 required",
     )
+    enrollment.set_defaults(auto_upgrade=True, retry=True)
     enrollment.add_argument("--path", required=True, type=Path)
     enrollment.add_argument("--initialize", action="store_true",
                             help="create absent state; existing schema 1 is backed up and upgraded")
