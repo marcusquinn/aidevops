@@ -1438,7 +1438,7 @@ _dirty_pr_action_close() {
 	local linked_hint="" tracking=false
 	if [[ -n "$linked" ]] && _dps_is_interactive_tracking_issue_for_pr "$pr_number" "$repo_slug" "$linked"; then
 		tracking=true
-		linked_hint="Closing single-PR tracking issue #$linked alongside this superseded PR."
+		linked_hint="Attempting to close single-PR tracking issue #$linked alongside this superseded PR."
 	elif [[ -n "$linked" ]]; then
 		linked_hint=$(printf 'The linked issue #%s remains open and available to worker re-dispatch.' "$linked")
 	fi
@@ -1468,7 +1468,7 @@ _Triggered by \`pulse-dirty-pr-sweep.sh\` (t2350 / GH#19948)._"
 		_dps_state_record_action "$key" "$_DIRTY_ACTION_CLOSE"
 		_dps_record_audit "$_DIRTY_ACTION_CLOSE" "$repo_slug" "$pr_number" "ok"
 		_dps_log "PR #$pr_number ($repo_slug): closed"
-		if [[ "$tracking" == true ]]; then
+		if [[ "$tracking" == true ]] && _dps_is_interactive_tracking_issue_for_pr "$pr_number" "$repo_slug" "$linked"; then
 			_dps_close_interactive_tracking_issue "$pr_number" "$repo_slug" "$linked" "$reason" || true
 		fi
 		return 0
