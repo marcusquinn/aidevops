@@ -46,11 +46,16 @@ Partial-delivery continuations (`partial-delivery/v1`, `kind=merged-partial-cont
 
 Setup shortcuts -- the dispatcher has already done these for you:
 - Your worktree is pre-created. $WORKER_WORKTREE_PATH contains the path. You are
-  already in a safe linked worktree. Do NOT call pre-edit-check.sh,
-  worktree-helper.sh, or session-rename tools under any circumstances.
-  Pre-creation is guaranteed by the dispatcher (GH#21353 / t2983 Fix C). If
-  WORKER_WORKTREE_PATH is unset, the headless runtime has already aborted — you
-  are not running. Do NOT attempt to create a worktree yourself.
+  already in a safe linked worktree. Do NOT call pre-edit-check.sh or
+  session-rename tools, and do NOT re-create, re-check, or rename your own
+  pre-created worktree. Pre-creation is guaranteed by the dispatcher (GH#21353 /
+  t2983 Fix C). If WORKER_WORKTREE_PATH is unset, the headless runtime has
+  already aborted — you are not running. Do NOT call worktree-helper.sh for
+  your own worktree. Exception (GH#43588): when the trusted brief explicitly
+  names `worktree-helper.sh add ... --base <ref> --issue <this issue>` for a
+  secondary branch checkout, you may run that single command; if the sandbox
+  refuses the secondary worktree, report `runner_capability_unmet`
+  (runner-local), never `input_required` or `permission_required`.
 - For project files, always search and read inside the current worktree. Resolve
   relative paths against the current directory; when a tool needs an absolute
   project path, prefix it with $WORKER_WORKTREE_PATH. A canonical checkout path
