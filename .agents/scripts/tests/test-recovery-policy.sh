@@ -500,7 +500,7 @@ test_policy_change_ends_decision_suppression() {
 }
 
 test_supervisor_prompt_contract() {
-	local cycle="${SCRIPT_DIR}/pulse-wrapper-cycle.sh" status=0 needle=""
+	local cycle="${SCRIPT_DIR}/pulse-wrapper-cycle-supervisor.sh" status=0 needle=""
 	for needle in 'recovery-policy-helper.sh <repo>' 'reference/recovery-policy.md' \
 		'outlier_hold, session_cap_split, brief_authority, scope_acceptance' 'Exit 3 or 1 means no policy authority' \
 		'intake policy_remote' 'wake=human_decision' 'scope acceptances with wake=dependency_change' 'wake=brief_revision' \

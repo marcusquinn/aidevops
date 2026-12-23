@@ -99,7 +99,7 @@ fi
 echo ""
 echo "${TEST_BLUE}--- Static source checks ---${TEST_NC}"
 
-cycle_source=$(cat "$CYCLE_FILE")
+cycle_source=$(cat "$CYCLE_FILE" "$SCRIPT_DIR"/pulse-wrapper-cycle-*.sh)
 
 # Needle strings for static checks (stored in vars to avoid SC2016 — the
 # dollar sign in these strings is intentional literal text, not expansion).
