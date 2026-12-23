@@ -214,6 +214,16 @@ retired_requests() {
 	return 0
 }
 
+catalog_versions_json() {
+	[[ "$SCENARIO" != catalog_error ]] || return 1
+	if [[ "$SCENARIO" == request* ]]; then
+		printf '{"versions":{"1.2.2":{"manifest":{"version":"1.2.2"}}}}\n'
+	else
+		printf '{"versions":{"1.2.3":{"manifest":{"version":"1.2.3"}}}}\n'
+	fi
+	return 0
+}
+
 gh() {
 	local command="$1" target="${2:-}"
 	printf '%s\n' "$*" >>"${TEST_ROOT}/calls"
@@ -250,29 +260,18 @@ gh() {
 	'api repos/owner/app/issues/7/comments?'*) pr_comments_json ;;
 	'api repos/owner/app/pulls/7') pull_request_json || return 1 ;;
 	'api repos/owner/app/pulls/9') linked_pull_json || return 1 ;;
-	'api repos/owner/app/contents/CloudronManifest.json?ref=main')
-		printf '{"version":"1.2.2","upstreamVersion":"4.5.5","changelog":"file://CHANGELOG"}\n'
-		;;
+	'api repos/owner/app/contents/CloudronManifest.json?ref=main') printf '{"version":"1.2.2","upstreamVersion":"4.5.5","changelog":"file://CHANGELOG"}\n' ;;
 	'api repos/owner/app/contents/CloudronManifest.json?'*) printf '{"version":"1.2.3","upstreamVersion":"4.5.6","changelog":"file://CHANGELOG"}\n' ;;
 	'api repos/owner/app/contents/.github/workflows/cloudron-catalog-publish.yml?'*)
 		printf 'jobs:\n  catalog:\n    uses: marcusquinn/aidevops/.github/workflows/cloudron-catalog-publish-reusable.yml@%s\n    with:\n      aidevops_ref: %s\n' "$HEAD_SHA" "$HEAD_SHA"
-		if [[ "$SCENARIO" != missing_pass ]]; then
-			printf "    secrets:\n      CLOUDRON_RELEASE_PAT: \${{ secrets.CLOUDRON_RELEASE_PAT }}\n"
-		fi
+		[[ "$SCENARIO" == missing_pass ]] || printf "    secrets:\n      CLOUDRON_RELEASE_PAT: \${{ secrets.CLOUDRON_RELEASE_PAT }}\n"
 		;;
 	'api repos/owner/app/contents/CHANGELOG?'*)
 		# A changelog example must never make an unfinished request look finalized.
 		# shellcheck disable=SC2016 # Markdown command backticks are literal.
 		printf '[1.2.3]\n* Upgrade upstream\nMaintainer command: `sudo aidevops approve issue 12 owner/app`\n\n[1.2.2]\n* Old entry\n'
 		;;
-	'api repos/owner/app/contents/CloudronVersions.json?'*)
-		[[ "$SCENARIO" != catalog_error ]] || return 1
-		if [[ "$SCENARIO" == request* ]]; then
-			printf '{"versions":{"1.2.2":{"manifest":{"version":"1.2.2"}}}}\n'
-		else
-			printf '{"versions":{"1.2.3":{"manifest":{"version":"1.2.3"}}}}\n'
-		fi
-		;;
+	'api repos/owner/app/contents/CloudronVersions.json?'*) catalog_versions_json || return 1 ;;
 	'api repos/owner/app/git/ref/tags/v1.2.3') jq -cn --arg sha "$HEAD_SHA" '{object:{sha:$sha}}' ;;
 	'api repos/owner/app/releases/tags/v1.2.3') printf '{"tag_name":"v1.2.3","draft":false,"html_url":"https://example.invalid/release"}\n' ;;
 	'api repos/owner/app/compare/'*) printf 'ahead\n' ;;
