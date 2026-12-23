@@ -10,7 +10,6 @@ import os
 from pathlib import Path
 import shutil
 import subprocess  # nosec B404 # fixed local Git, explicit argv
-import sys
 import tempfile
 from uuid import UUID, uuid5
 
@@ -18,7 +17,7 @@ from .archive_path import validate_archive_path
 from .cleanup_plan import prepare_cleanup
 from .enrollment import _git_directory
 from .preservation import (
-    SCRIPTS, _run, _snapshot, recover_abandoned_locks, require_recoverable_git_locks,
+    _run, _snapshot, recover_abandoned_locks, require_recoverable_git_locks,
     snapshot_matches,
 )
 from .storage import LifecycleRegistry, StoreConflict, encode
@@ -55,7 +54,7 @@ def _branch(path: Path) -> str:
         return "detached"
 
 
-def _capture_trees(git: list[str], path: Path, ignore_blob: str | None) -> tuple[str, str]:
+def _capture_trees(git: list[str], path: Path) -> tuple[str, str]:
     """Return (index tree, working tree) built from a private copy of the index.
 
     `write-tree` may refresh the cache-tree and `add` rewrites stat data, so both
@@ -76,22 +75,7 @@ def _capture_trees(git: list[str], path: Path, ignore_blob: str | None) -> tuple
         except subprocess.CalledProcessError:
             # Unmerged stages have no tree: hold rather than drop them.
             raise ValueError("git_admin:wip_ref_index_unwritable") from None
-        if ignore_blob is None:
-            _run([*git, "add", "--all"], extra=private)
-        else:
-            # Reuse the snapshot's exact Git inventory rather than replacing
-            # core.excludesFile (which can change the priority of negations).
-            inventory = Path(scratch) / "untracked.nul"
-            try:
-                _run([sys.executable, "-E", "-s", "-B",
-                      str(SCRIPTS / "worktree_archive_fingerprint.py"),
-                      str(path), ignore_blob, str(inventory)])
-            except subprocess.CalledProcessError:
-                raise ValueError("git_admin:untracked_inventory_unavailable") from None
-            _run([*git, "add", "--update"], extra=private)
-            if inventory.stat().st_size:
-                _run([*git, "--literal-pathspecs", "add", "--pathspec-file-nul",
-                      f"--pathspec-from-file={inventory}"], extra=private)
+        _run([*git, "add", "--all"], extra=private)
         working = _run([*git, "write-tree"], extra=private)
     return staged, working
 
@@ -107,7 +91,7 @@ def _commit(git: list[str], tree: str, parents: list[str], *message: str) -> str
     return _run(command, extra=_WIP_IDENTITY)
 
 
-def _capture(path: Path, metadata: dict, ignore_blob: str | None) -> str:
+def _capture(path: Path, metadata: dict) -> str:
     """Commit the worktree's exact index and working state on top of HEAD.
 
     First parent HEAD keeps detached commits reachable; the second parent's tree
@@ -117,7 +101,7 @@ def _capture(path: Path, metadata: dict, ignore_blob: str | None) -> str:
     head = metadata["head_sha"]
     if resolve_commit(git, "HEAD") != head:
         raise StoreConflict("source-changed-during-preservation")
-    staged, working = _capture_trees(git, path, ignore_blob)
+    staged, working = _capture_trees(git, path)
     index = _commit(git, staged, [head], "aidevops lifecycle WIP index")
     data = dict(metadata, index_tree=staged, working_tree=working)
     return _commit(git, working, [head, index], "aidevops lifecycle WIP preservation",
@@ -179,7 +163,7 @@ def preserve_wip(
         "branch": _branch(path), "head_sha": str(snapshot["head"]),
         "snapshot_sha256": snapshot_digest(snapshot),
     }
-    wip = _capture(path, metadata, snapshot.get("default_gitignore_blob"))
+    wip = _capture(path, metadata)
     # Capture read the tree after the snapshot: pin only an unchanged state.
     if not snapshot_matches(path, snapshot):
         raise StoreConflict("source-changed-during-preservation")
