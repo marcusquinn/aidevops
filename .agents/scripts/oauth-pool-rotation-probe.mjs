@@ -33,6 +33,9 @@ export async function ensureValidToken(provider, account) {
   if (provider !== 'anthropic' || !accounts.includes(account)) throw Error('Unexpected refresh');
   return account.access;
 }
+export async function forceRefreshToken(provider, account) {
+  return ensureValidToken(provider, account);
+}
 export function poolAccountKey(account) {
   const email = account?.email || '';
   return account?.orgId ? email + '#' + account.orgId : email;
@@ -51,6 +54,7 @@ export function patchAccount(provider, ref, patch) {
 }
 export function normalizeExpiredCooldowns() {}
 export function markAuthRefreshFailure() { throw Error('Unexpected auth refresh failure'); }
+export function markRejectedTokenFailure() { throw Error('Unexpected rejected token failure'); }
 `;
 
 const requestStub = `

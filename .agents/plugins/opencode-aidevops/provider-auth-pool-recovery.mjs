@@ -100,14 +100,17 @@ export async function waitForCooldownRecovery(client, currentEmail, logPrefix) {
 /** @param {string} logPrefix */
 export function forceClearAllCooldowns(logPrefix) {
   const accounts = getAccounts("anthropic");
-  for (const acc of accounts) patchAccount("anthropic", acc, { status: "idle", cooldownUntil: 0 });
+  for (const acc of accounts) {
+    if (acc.status === "auth-error") continue;
+    patchAccount("anthropic", acc, { status: "idle", cooldownUntil: 0 });
+  }
   console.error(`[aidevops] provider-auth: ${logPrefix} — force-cleared all cooldowns after ${MAX_EXHAUSTION_WAIT_MS / 1000}s. Returning response for opencode retry.`);
 }
 
 /** @param {object[]} accounts @param {string} sessionAccountKey */
 export function findSessionAccount(accounts, sessionAccountKey) {
   const account = findSeat(accounts, sessionAccountKey);
-  if (!account || isOnCooldown(account)) return null;
+  if (!account || account.status === "auth-error" || isOnCooldown(account)) return null;
   return account;
 }
 
