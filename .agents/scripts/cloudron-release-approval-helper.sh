@@ -515,8 +515,9 @@ release_metadata() {
 release_policy_body() {
 	local repo="$1" command="$2" policy=""
 	local mode="${3:-semver}" upstream="${4:-}"
-	local zero_minor="${5:-false}"
+	local zero_minor="${5:-false}" base_image_updates="${6:-false}"
 	[[ "$zero_minor" == false || ( "$zero_minor" == true && "$mode" != commits && "$mode" != commits-license-url ) ]] || return 1
+	[[ "$base_image_updates" == false || "$base_image_updates" == true ]] || return 1
 	# Inserted check lines: single-quoted or expansion-free double-quoted
 	# changelog assertions only (\x22 ", \x24 $, \x27 ', \x60 backtick).
 	local insertion='\t*assert_contains CHANGELOG(\.md)? (\x27[^\x27\x24\x60\\]*\x27|\x22([^\x22\x24\x60\\]|\\\x60)*\x22) \|\| return 1'
@@ -564,13 +565,12 @@ release_policy_body() {
 			# shellcheck disable=SC2016 # Markdown backticks are literal.
 			printf 'Secondary image policy: for each signed `secondary_images` entry (`repository`, `image`, optional `tag_prefix` default `v`, optional `zero_minor` opt-in), one open trusted `secondary-upstream-<repository>-<version>` monitor finding authorizes a bump where `CloudronManifest.json` changes only the package patch `version` (`upstreamVersion` stays identical), and the listed pinned files change only the matching `FROM <image>:<old-tag>@<old-digest>` to `FROM <image>:<new-tag>@<new-digest>`. The new tag must equal the finding version, be strictly higher within the same major version, and resolve in the registry to exactly that digest. Check files change only by whole-token old to new package and secondary version substitution plus inserted lines matching `check_insertion_pattern`; changelog files are additions only. Undeclared images, other file edits or unresolvable proofs are not routine. A new signature is required for this mode.\n\n'
 		fi
-		if jq -e '.base_image_updates == true' <<<"$upstream" >/dev/null; then
-			# shellcheck disable=SC2016 # Markdown backticks are literal.
-			printf 'Base image policy: one open trusted `compatibility-<checksum>` monitor finding authorizes a same-major `cloudron/base` refresh where `CloudronManifest.json` changes only the package patch `version`, the listed pinned files change only the `FROM cloudron/base:<old-tag>@<old-digest>` line to the framework `CLOUDRON_PINNED_BASE_IMAGE` (whose digest must equal the live registry digest), check files change only by whole-token version substitution plus `check_insertion_pattern` lines, and changelogs are additions only. Major base transitions and every other edit remain non-routine.\n\n'
-		fi
 		if jq -e '.catalog_baseline != null' <<<"$upstream" >/dev/null; then
 			# shellcheck disable=SC2016 # Markdown backticks are literal.
 			printf 'Catalog baseline policy: as the sole exception to the default catalog checksum exclusion, the signed `catalog_baseline.file` may append exactly one `<base package version> <sha256>` line and newline, preserving all existing bytes. The digest must be independently computed from the published base-version manifest in the catalog at the PR merge base using `jq -cS` plus its terminating newline. No PR-provided checksum is trusted. An unchanged baseline requires no proof.\n\n'
+		fi
+		if jq -e '.base_image_updates == true' <<<"$upstream" >/dev/null; then
+			base_image_updates=true
 		fi
 		;;
 	*) return 1 ;;
@@ -580,6 +580,12 @@ release_policy_body() {
 		# Conditional text preserves existing signed policy bodies byte-for-byte.
 		# shellcheck disable=SC2016 # Markdown backticks are literal.
 		printf '0.x minor upstream releases are routine: the signed `zero_minor: "routine"` opt-in allows strictly increasing releases within major 0. Major changes, including 0.x to 1.x, still require a per-release signature. 0.x minors may contain breaking changes or destructive migrations; add `needs-maintainer-review` to stop an individual PR. All other rules still apply. Adding this opt-in requires a new policy signature.\n\n'
+	fi
+	if [[ "$base_image_updates" == true ]]; then
+		policy=$(jq -c 'del(.base_image_updates) + {base_image_updates:true}' <<<"$policy") || return 1
+		# Conditional text preserves existing signed policy bodies byte-for-byte.
+		# shellcheck disable=SC2016 # Markdown backticks are literal.
+		printf 'Base image policy: one open trusted `compatibility-<checksum>` monitor finding naming the framework `CLOUDRON_PINNED_BASE_IMAGE` authorizes a same-major `cloudron/base` refresh where `CloudronManifest.json` changes only the package patch `version`, the listed pinned files change only the final `FROM cloudron/base:<old-tag>@<old-digest>` line to `CLOUDRON_PINNED_BASE_IMAGE` (whose digest must equal the live registry digest), check files change only by whole-token package version, base tag and base digest substitution plus `check_insertion_pattern` lines, changelogs are additions only, and a signed `catalog_baseline.file` may append one verified base-version digest line. Major base transitions and every other edit remain non-routine. Adding this opt-in requires a new policy signature.\n\n'
 	fi
 	# The `<request>` placeholder keeps `sudo aidevops`: signed policy text must
 	# render identically on every host. Only the final command line varies (GH#39027).
@@ -808,6 +814,25 @@ release_secondary_proof() {
 	return 0
 }
 
+# Verify that an open trusted compatibility-<checksum> finding names the exact
+# framework-pinned CLOUDRON_PINNED_BASE_IMAGE when base_image_updates is opted in (GH#43606).
+release_compat_base_finding() {
+	local repo="$1" policy="$2" issue_number="$3" fingerprint="$4"
+	local pinned="${CLOUDRON_PINNED_BASE_IMAGE:-}" snapshot=''
+	jq -e '.base_image_updates == true' <<<"$policy" >/dev/null || return 1
+	[[ "$pinned" =~ ^(cloudron/base):([0-9]+\.[0-9]+\.[0-9]+)@(sha256:[a-f0-9]{64})$ ]] || return 1
+	snapshot=$(release_issue_snapshot "$repo" "$issue_number") || return 1
+	#aidevops:trust-boundary — bind the open OWNER/MEMBER compatibility issue
+	# to both its exact monitor marker and the exact framework-pinned base ref.
+	jq -e --arg fp "$fingerprint" --arg pinned "$pinned" --arg trusted "$RELEASE_TRUSTED_AUTHOR" --arg state open '
+		select(.pull_request == null and .state == $state and ((.author_association // "") | test($trusted)))
+		| (.body // "") as $body
+		| ($body | split("\n") | map(rtrimstr("\r")) | index("<!-- aidevops:cloudron-package-monitor " + $fp + " -->") != null)
+		  and ($body | contains($pinned))' <<<"$snapshot" >/dev/null || return 1
+	jq -cn --arg fp "$fingerprint" '{fingerprint:$fp}' || return 1
+	return 0
+}
+
 # Registry proof for the framework's pinned Cloudron base image (GH#43601). The
 # target comes from CLOUDRON_PINNED_BASE_IMAGE, never from PR content, and its
 # digest must equal what the registry resolves for that tag.
@@ -925,9 +950,9 @@ release_policy_authorizes() {
 		return 1
 		;;
 	*:compatibility-*)
-		# aidevops:trust-boundary — only a signed base_image_updates opt-in applies to audit findings.
-		compat_finding=$(jq -ce --arg fp "$fingerprint" 'select(.base_image_updates == true) | {fingerprint:$fp}' <<<"$policy") ||
-			release_not_routine_msg "$repo" "$pr" "compatibility finding ${fingerprint} needs a policy opting in to base_image_updates" || return 1
+		# aidevops:trust-boundary — only a signed base_image_updates opt-in and a finding naming CLOUDRON_PINNED_BASE_IMAGE apply.
+		compat_finding=$(release_compat_base_finding "$repo" "$policy" "$finding_number" "$fingerprint") ||
+			release_not_routine_msg "$repo" "$pr" "compatibility finding ${fingerprint} is not authorized as a routine base-image bump by policy #${number}" || return 1
 		;;
 	*:secondary-upstream-*)
 		secondary_finding=$(release_secondary_finding "$policy" "$fingerprint") ||
@@ -974,10 +999,10 @@ release_policy_authorizes() {
 			companion_proof=$(release_companion_proof "$policy" "$contents" "$release_proof") ||
 				release_not_routine_msg "$repo" "$pr" 'companion image proof could not be verified' || return 1
 		fi
-		if jq -e --argjson policy "$policy" 'any(.[]; .filename == $policy.catalog_baseline.file)' <<<"$files" >/dev/null; then
-			catalog_baseline_proof=$(release_catalog_baseline_proof "$repo" "$merge_base" "$contents") ||
-				release_not_routine_msg "$repo" "$pr" 'catalog baseline proof could not be verified' || return 1
-		fi
+	fi
+	if [[ "$secondary_finding" == null ]] && jq -e --argjson policy "$policy" 'any(.[]; .filename == $policy.catalog_baseline.file)' <<<"$files" >/dev/null; then
+		catalog_baseline_proof=$(release_catalog_baseline_proof "$repo" "$merge_base" "$contents") ||
+			release_not_routine_msg "$repo" "$pr" 'catalog baseline proof could not be verified' || return 1
 	fi
 	# GH#39648: stream the proof inputs; exactly nine JSON values fail closed.
 	document=$(printf '%s\n' "$policy" "$files" "$contents" "$upstream_proof" "$release_proof" "$pin_proof" "$companion_proof" "$catalog_baseline_proof" "$secondary_finding" |
@@ -1058,9 +1083,9 @@ release_ensure_policy_labels() {
 
 # Create the standing policy issue awaiting finalization; prints its URL.
 release_policy_create() {
-	local repo="$1" mode="$2" upstream="$3" zero_minor="$4"
+	local repo="$1" mode="$2" upstream="$3" zero_minor="$4" base_image_updates="${5:-false}"
 	release_ensure_policy_labels "$repo" || return 1
-	release_policy_body "$repo" 'Policy finalization pending. Do not sign until the maintainer command appears.' "$mode" "$upstream" "$zero_minor" |
+	release_policy_body "$repo" 'Policy finalization pending. Do not sign until the maintainer command appears.' "$mode" "$upstream" "$zero_minor" "$base_image_updates" |
 		gh_create_issue --repo "$repo" --title "Standing release policy: ${repo##*/} routine upstream bumps" --body-file - \
 			--label "$RELEASE_POLICY_LABEL" --label persistent --label no-auto-dispatch || return 1
 	return 0
@@ -1069,10 +1094,11 @@ release_policy_create() {
 # Replace a signed or unverifiable standing policy (explicit --supersede only).
 # `persistent` is removed first so the reopen guard cannot undo the closure.
 release_policy_supersede() {
-	local repo="$1" old_issue="$2" old_url="$3" mode="$4" upstream="$5" zero_minor="$6" dry_run="$7"
+	local repo="$1" old_issue="$2" old_url="$3" mode="$4" upstream="$5" zero_minor="$6" dry_run="$7" base_image_updates="${8:-false}"
 	local new_url='' new_issue='' command='' note='' fields="mode=${mode}"
 	[[ -z "$upstream" ]] || fields="${fields} upstream=${upstream}"
 	[[ "$zero_minor" != true ]] || fields="${fields} zero_minor=routine"
+	[[ "$base_image_updates" != true ]] || fields="${fields} base_image_updates=true"
 	if [[ "$dry_run" == true ]]; then
 		printf 'Dry run: would remove persistent from and close policy %s as not planned, then create a replacement policy (%s) for signing.\n' "$old_url" "$fields"
 		return 0
@@ -1081,11 +1107,11 @@ release_policy_supersede() {
 	printf -v note 'Superseded by a new standing release policy (%s). This policy no longer authorizes releases; sign the replacement to continue.' "$fields"
 	release_comment "$repo" "$old_issue" "$note" || return 1
 	gh issue close "$old_issue" --repo "$repo" --reason 'not planned' >/dev/null || return 1
-	new_url=$(release_policy_create "$repo" "$mode" "$upstream" "$zero_minor") || return 1
+	new_url=$(release_policy_create "$repo" "$mode" "$upstream" "$zero_minor" "$base_image_updates") || return 1
 	new_issue="${new_url##*/}"
 	[[ "$new_url" == https://* && "$new_issue" =~ ^[1-9][0-9]*$ ]] || release_error 'Created issue URL has no valid issue number.' || return 1
 	printf -v command '%s approve issue %s %s' "$(approval_cli_prefix)" "$new_issue" "$repo"
-	release_policy_body "$repo" "Maintainer command: \`${command}\`" "$mode" "$upstream" "$zero_minor" |
+	release_policy_body "$repo" "Maintainer command: \`${command}\`" "$mode" "$upstream" "$zero_minor" "$base_image_updates" |
 		gh_issue_edit_safe "$new_issue" --repo "$repo" --body-file - >/dev/null || return 1
 	printf '%s\nAPPROVAL_COMMAND=%s\nSUPERSEDED=%s\n' "$new_url" "$command" "$old_url"
 	return 0
@@ -1096,11 +1122,11 @@ release_policy_supersede() {
 release_policy_request() {
 	local repo="$1" existing='' rc=0 url='' issue='' command='' body='' verdict='' verify_rc=0 expected=''
 	local mode="${2:-semver}" upstream="${3:-}" existing_command='' existing_expected=''
-	local zero_minor="${4:-false}" supersede="${5:-false}" dry_run="${6:-false}"
+	local zero_minor="${4:-false}" supersede="${5:-false}" dry_run="${6:-false}" base_image_updates="${7:-false}"
 	local maintainer_prefix='Maintainer command:'
 	release_authority "$repo" || return 1
 	# Validate the requested signed schema before creating any issue.
-	release_policy_body "$repo" validation "$mode" "$upstream" "$zero_minor" >/dev/null || return 1
+	release_policy_body "$repo" validation "$mode" "$upstream" "$zero_minor" "$base_image_updates" >/dev/null || return 1
 	existing=$(release_policy_issue "$repo") || rc=$?
 	[[ "$rc" -eq 0 || "$rc" -eq 2 ]] || return 1
 	if [[ "$rc" -eq 0 ]]; then
@@ -1111,18 +1137,18 @@ release_policy_request() {
 			printf 'Dry run: no standing policy exists; would create one for signing.\n'
 			return 0
 		fi
-		url=$(release_policy_create "$repo" "$mode" "$upstream" "$zero_minor") || return 1
+		url=$(release_policy_create "$repo" "$mode" "$upstream" "$zero_minor" "$base_image_updates") || return 1
 	fi
 	issue="${url##*/}"
 	[[ "$url" == https://* && "$issue" =~ ^[1-9][0-9]*$ ]] || release_error 'Created issue URL has no valid issue number.' || return 1
 	printf -v command '%s approve issue %s %s' "$(approval_cli_prefix)" "$issue" "$repo"
-	expected=$(release_policy_body "$repo" "${maintainer_prefix} \`${command}\`" "$mode" "$upstream" "$zero_minor") || return 1
+	expected=$(release_policy_body "$repo" "${maintainer_prefix} \`${command}\`" "$mode" "$upstream" "$zero_minor" "$base_image_updates") || return 1
 	if [[ "$rc" -eq 0 ]]; then
 		# Only the exact canonical body is ready to sign. Its command prefix may
 		# come from another host's approval_cli_prefix (GH#39027).
 		existing_command=$(release_body_command "${body//$'\r'/}" "$issue" "$repo") || existing_command=""
 		if [[ -n "$existing_command" && "$existing_command" != "$command" ]]; then
-			existing_expected=$(release_policy_body "$repo" "${maintainer_prefix} \`${existing_command}\`" "$mode" "$upstream" "$zero_minor") || return 1
+			existing_expected=$(release_policy_body "$repo" "${maintainer_prefix} \`${existing_command}\`" "$mode" "$upstream" "$zero_minor" "$base_image_updates") || return 1
 		else
 			existing_expected="$expected"
 		fi
@@ -1134,7 +1160,7 @@ release_policy_request() {
 		if [[ "$verify_rc" -ne 0 && "$verdict" == NO_APPROVAL ]]; then
 			:
 		elif [[ "$supersede" == true ]]; then
-			release_policy_supersede "$repo" "$issue" "$url" "$mode" "$upstream" "$zero_minor" "$dry_run" || return 1
+			release_policy_supersede "$repo" "$issue" "$url" "$mode" "$upstream" "$zero_minor" "$dry_run" "$base_image_updates" || return 1
 			return 0
 		else
 			release_error 'Existing policy body needs finalization; signed or unverifiable policies must not be rewritten. To replace it, re-run policy-request with --supersede (closes the old policy and creates a replacement to sign).' || return 1
@@ -1981,13 +2007,14 @@ main() {
 		;;
 	policy-request)
 		[[ $# -ge 2 && "$arg2" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 1
-		local policy_mode=semver policy_upstream='' zero_minor=false dry_run=false supersede=false
+		local policy_mode=semver policy_upstream='' zero_minor=false base_image_updates=false dry_run=false supersede=false
 		shift 2
 		while [[ $# -gt 0 ]]; do
 			local policy_option="$1" policy_value="${2:-}"
 			case "$policy_option" in
 			--supersede) [[ "$supersede" == false ]] || return 1; supersede=true; shift ;;
 			--zero-minor-routine) [[ "$zero_minor" == false ]] || return 1; zero_minor=true; shift ;;
+			--base-image-updates) [[ "$base_image_updates" == false ]] || return 1; base_image_updates=true; shift ;;
 			--dry-run) [[ "$dry_run" == false ]] || return 1; dry_run=true; shift ;;
 			commits | commits-license-url | release-identity | pins)
 				[[ $# -ge 2 && "$policy_mode" == semver ]] || return 1
@@ -1996,9 +2023,9 @@ main() {
 			esac
 		done
 		if [[ "$dry_run" == true && "$supersede" == false ]]; then
-			release_policy_body "$arg2" 'Dry run only. Create or finalize the policy before signing.' "$policy_mode" "$policy_upstream" "$zero_minor" || return 1
+			release_policy_body "$arg2" 'Dry run only. Create or finalize the policy before signing.' "$policy_mode" "$policy_upstream" "$zero_minor" "$base_image_updates" || return 1
 		else
-			release_policy_request "$arg2" "$policy_mode" "$policy_upstream" "$zero_minor" "$supersede" "$dry_run" || return 1
+			release_policy_request "$arg2" "$policy_mode" "$policy_upstream" "$zero_minor" "$supersede" "$dry_run" "$base_image_updates" || return 1
 		fi
 		;;
 	process)
@@ -2029,7 +2056,7 @@ main() {
 		release_process "$apply" "$repo_filter" "$issue_filter" || return 1
 		;;
 	help | --help | -h)
-		printf 'Usage: cloudron-release-approval-helper.sh request <repo> <pr> | check-policy <repo> <pr> | policy-request <repo> [--zero-minor-routine] [--supersede] [--dry-run] [commits <upstream-owner/repo> | commits-license-url <upstream-owner/repo> | release-identity <upstream-owner/repo:COMMIT_ARG:images-asset> | pins <json: upstream_repository, registry_images, release_checksum, license_version_url, release_identity>] | merge-guard <repo> <pr> <head> | process [--repo owner/repo] [--issue N] [--apply]\n'
+		printf 'Usage: cloudron-release-approval-helper.sh request <repo> <pr> | check-policy <repo> <pr> | policy-request <repo> [--zero-minor-routine] [--base-image-updates] [--supersede] [--dry-run] [commits <upstream-owner/repo> | commits-license-url <upstream-owner/repo> | release-identity <upstream-owner/repo:COMMIT_ARG:images-asset> | pins <json: upstream_repository, registry_images, release_checksum, license_version_url, release_identity, secondary_images, catalog_baseline, base_image_updates>] | merge-guard <repo> <pr> <head> | process [--repo owner/repo] [--issue N] [--apply]\n'
 		;;
 	*) return 1 ;;
 	esac

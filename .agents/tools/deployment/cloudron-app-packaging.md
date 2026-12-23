@@ -411,11 +411,7 @@ head through the normal full-loop gates. Head drift requests re-approval;
 verification/API errors fail closed. The helper waits boundedly for the main
 catalog run, resumes on subsequent invocations, and closes the release issue
 only after the catalog version, `v<version>` tag and GitHub release are verified.
-Catalog race recovery/reconciliation remains owned by the publishing workflow
-and upstream monitor (GH#35649). Optionally, one signed `release-standing-policy`
-issue (`policy-request <repo>`) lets `r924` publish unsigned requests that
-`cloudron_routine_bump.py` proves are routine upstream-only bumps; every other
-change keeps per-release signing (see `cloudron-app-publishing-skill.md`).
+Catalog race recovery/reconciliation remains owned by the publishing workflow and upstream monitor (GH#35649). Optionally, one signed `release-standing-policy` issue (`policy-request <repo>`) lets `r924` publish unsigned requests that `cloudron_routine_bump.py` proves are routine upstream-only bumps (and, when opted in via `--base-image-updates` / `base_image_updates: true`, same-major `cloudron/base` compatibility-audit bumps); every other change keeps per-release signing (see `cloudron-app-publishing-skill.md`).
 
 This dedicated label does not change `needs-maintainer-review` semantics and
 trusted authors alone cannot satisfy it. Signing authorizes only this release's

@@ -819,15 +819,41 @@ test_monitor_secondary_upstream_images() {
 	assert_equal 1 "$(grep -c '^- Secondary image bump: increment only the package patch version; leave upstreamVersion' <<<"$scope" || true)" 'secondary brief keeps upstreamVersion unchanged'
 	assert_equal 1 "$(grep -c '^PRIMARY - Increment only the package patch version and update upstreamVersion' <<<"$scope" || true)" 'primary brief is unchanged'
 	assert_equal 2 "$(grep -c 'separate follow-up issue/PR' <<<"$scope" || true)" 'briefs keep optional runtime script changes out of routine bumps'
-	# GH#43601: compatibility briefs carry base-image standing-policy constraints.
+	# GH#43601 / GH#43606: compatibility briefs carry base-image standing-policy constraints,
+	# including base digest substitution and optional catalog_baseline instructions.
 	scope=$(
 		# shellcheck source=../cloudron-package-monitor-helper.sh
 		source "$HELPER"
-		_cloudron_monitor_policy_brief 7 '{"pinned_files":["Dockerfile"],"base_image_updates":true}' compatibility-12345
+		_cloudron_monitor_policy_brief 7 '{"pinned_files":["Dockerfile"],"base_image_updates":true,"catalog_baseline":{"file":"test/published-catalog-manifests.sha256"}}' compatibility-12345
 	)
 	assert_equal 1 "$(grep -c '^- Base image bump: increment only the package patch version' <<<"$scope" || true)" 'compatibility brief keeps upstreamVersion unchanged'
 	assert_equal 1 "$(grep -c 'CLOUDRON_PINNED_BASE_IMAGE' <<<"$scope" || true)" 'compatibility brief names the framework base pin'
+	assert_equal 1 "$(grep -c 'base digest substitution' <<<"$scope" || true)" 'compatibility brief mentions base digest substitution in check files'
+	assert_equal 1 "$(grep -c 'test/published-catalog-manifests.sha256' <<<"$scope" || true)" 'compatibility brief includes catalog_baseline guidance when signed'
 	assert_equal 1 "$(grep -c '^## Standing release policy #7' <<<"$scope" || true)" 'compatibility brief includes the standing policy section'
+	# Non-base compatibility findings (not naming CLOUDRON_PINNED_BASE_IMAGE) must not receive the base standing-policy brief.
+	local compat_log="${TEST_ROOT}/compat-issue-bodies.log"
+	: >"$compat_log"
+	(
+		# shellcheck source=../cloudron-package-monitor-helper.sh
+		source "$HELPER"
+		_cloudron_monitor_ensure_label() { return 0; }
+		_cloudron_monitor_active_policy() { printf '7\t{"changelog_files":["CHANGELOG"],"pinned_files":["Dockerfile"],"check_files":["test/package-test.sh"],"base_image_updates":true,"companion_image":{"verify_file":"test/verify.sh"},"catalog_baseline":{"file":"test/published-catalog-manifests.sha256"}}\n'; }
+		mock_issue_writer() {
+			local body_path=""
+			while [[ $# -gt 0 ]]; do
+				if [[ "$1" == --body-file ]]; then body_path="$2"; shift 2; else shift; fi
+			done
+			cat "$body_path" >>"$compat_log"
+			printf '\n===ISSUE_END===\n' >>"$compat_log"
+			printf 'https://github.com/owner/app/issues/99\n'
+		}
+		CLOUDRON_PACKAGE_ISSUE_WRAPPER=mock_issue_writer _cloudron_monitor_create_issue owner/app "Compat base" compatibility-111 "Update to ${CLOUDRON_PINNED_BASE_IMAGE}" "verify" >/dev/null
+		CLOUDRON_PACKAGE_ISSUE_WRAPPER=mock_issue_writer _cloudron_monitor_create_issue owner/app "Compat metadata" compatibility-222 "Fix packagerUrl metadata drift" "verify" >/dev/null
+	)
+	assert_equal 1 "$(grep -c '^## Standing release policy #7' "$compat_log" || true)" 'only base-image compatibility finding receives standing policy brief'
+	assert_equal 1 "$(grep -c "^- \`test/published-catalog-manifests.sha256\`$" "$compat_log" || true)" 'base-image compatibility Files Scope includes catalog_baseline.file'
+	assert_equal 0 "$(grep -c "^- \`test/verify.sh\`$" "$compat_log" || true)" 'base-image compatibility Files Scope omits companion verify_file'
 	return 0
 }
 

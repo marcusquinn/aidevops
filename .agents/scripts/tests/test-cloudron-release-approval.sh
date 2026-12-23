@@ -1329,6 +1329,30 @@ BI_MS_FINAL="FROM cloudron/base:6.0.1@${SD_OLD} AS builder"$'\n'"FROM cloudron/b
 assert_base_image not 'builder stage changed, final FROM untouched' ".contents.Dockerfile.base = \"$(b64 "$BI_MS_BASE")\" | $(bi_dockerfile_head "$BI_MS_BUILDER")" 'only the final FROM stage may change'
 assert_base_image routine 'final stage FROM changed in multistage file' ".contents.Dockerfile.base = \"$(b64 "$BI_MS_BASE")\" | $(bi_dockerfile_head "$BI_MS_FINAL")"
 assert_base_image not 'changelog missing' 'del(.files[0])' 'a changelog entry is required'
+# GH#43606: base digest substitution in check files, catalog_baseline, docker.io prefix,
+# unpinned final stage rejection, 0.x rejection, and dual-finding ambiguity.
+BI_DIG_BASE_CHECK=$'main() {\n\tjq -e \'.version == "0.1.43"\' m || return 1\n\tassert_contains Dockerfile "FROM cloudron/base:6.0.1@'"${SD_OLD}"$'" || return 1\n}\n'
+BI_DIG_HEAD_CHECK=$'main() {\n\tjq -e \'.version == "0.1.44"\' m || return 1\n\tassert_contains Dockerfile "FROM cloudron/base:6.0.2@'"${BI_DIGEST}"$'" || return 1\n}\n'
+assert_base_image routine 'check file substitutes old base digest to new base digest' \
+	".contents[\"test/package-test.sh\"] = {base: \"$(b64 "$BI_DIG_BASE_CHECK")\", head: \"$(b64 "$BI_DIG_HEAD_CHECK")\"}"
+assert_base_image not 'check file rejects wrong digest substitution' \
+	".contents[\"test/package-test.sh\"] = {base: \"$(b64 "$BI_DIG_BASE_CHECK")\", head: \"$(b64 "${BI_DIG_HEAD_CHECK/${BI_DIGEST}/${SD_BAD}}")\"}" 'check file changes beyond'
+assert_base_image routine 'explicit docker.io/cloudron/base prefix in Dockerfile' \
+	".contents.Dockerfile.base = \"$(b64 "${BI_BASE_DOCKERFILE/cloudron\/base:/docker.io\/cloudron\/base:}")\" | $(bi_dockerfile_head "${BI_HEAD_DOCKERFILE/cloudron\/base:/docker.io\/cloudron\/base:}")"
+BI_CATALOG_SHA=$(printf 'e%.0s' {1..64})
+assert_base_image routine 'verified catalog_baseline append on base image bump' \
+	".policy.catalog_baseline = {file: \"test/published-catalog-manifests.sha256\"} | .catalog_baseline_proof = {version: \"0.1.43\", sha256: \"${BI_CATALOG_SHA}\"} | .files += [{filename: \"test/published-catalog-manifests.sha256\", status: \"modified\", additions: 1, deletions: 0}] | .contents[\"test/published-catalog-manifests.sha256\"] = {base: \"$(b64 $'0.1.42 prev\n')\", head: \"$(b64 $'0.1.42 prev\n0.1.43 '"${BI_CATALOG_SHA}"$'\n')\"}"
+assert_base_image not 'catalog_baseline missing proof on base image bump' \
+	".policy.catalog_baseline = {file: \"test/published-catalog-manifests.sha256\"} | .files += [{filename: \"test/published-catalog-manifests.sha256\", status: \"modified\", additions: 1, deletions: 0}] | .contents[\"test/published-catalog-manifests.sha256\"] = {base: \"$(b64 $'0.1.42 prev\n')\", head: \"$(b64 $'0.1.42 prev\n0.1.43 '"${BI_CATALOG_SHA}"$'\n')\"}" 'catalog_baseline: missing proof'
+assert_base_image not 'unpinned final FROM stage rejected' \
+	".contents.Dockerfile.base = \"$(b64 "${BI_BASE_DOCKERFILE}"$'FROM ubuntu:24.04\n')\" | $(bi_dockerfile_head "${BI_HEAD_DOCKERFILE}"$'FROM ubuntu:24.04\n')" 'only the final FROM stage may change'
+assert_base_image not 'final FROM stage unpinned in head rejected' \
+	"$(bi_dockerfile_head $'FROM cloudron/base:6.0.2\nARG AIDEVOPS_VERSION=3.39.87\n')" 'final FROM stage must be digest-pinned'
+assert_base_image not 'Dockerfile omitted from changed files' 'del(.files[2])' 'a pinned file must update cloudron/base'
+assert_base_image not 'unchanged base digest rejected' ".contents.Dockerfile.base = \"$(b64 "${BI_BASE_DOCKERFILE/${SD_OLD}/${BI_DIGEST}}")\"" 'digest must change'
+assert_base_image not '0.x minor base jump rejected' \
+	".contents.Dockerfile.base = \"$(b64 "${BI_BASE_DOCKERFILE/6.0.1/0.1.0}")\" | $(bi_dockerfile_head "${BI_HEAD_DOCKERFILE/6.0.2/0.2.0}") | .pin_proof.base_image.pinned = \"cloudron/base:0.2.0@${BI_DIGEST}\" | .pin_proof.base_image.registry = {\"cloudron/base:0.2.0\": \"${BI_DIGEST}\"}" '0.x minor secondary bump'
+assert_base_image not 'dual secondary and compatibility findings rejected' '.finding_secondary = {repository: "up/dashboard", version: "2.101.0"}' 'ambiguous finding types'
 
 # GH#38013: SHA policies require a fresh signed mode and repository. A commit
 # fingerprint alone is not ancestry evidence, and prefixes are whole tokens.
@@ -1764,6 +1788,28 @@ PY
 		! release_policy_body owner/app cmd pins "$bad" >/dev/null || { printf 'FAIL secondary pins policy accepted %s\n' "$bad"; exit 1; }
 	done
 	printf 'PASS secondary pins policy body validation\n'
+	# GH#43606: --base-image-updates works across every policy mode, matches pins JSON byte-for-byte, and preserves defaults.
+	bi_preview=$(main policy-request owner/app --base-image-updates --dry-run) || exit 1
+	bi_preview_policy=$(release_policy_metadata "$bi_preview" owner/app) || exit 1
+	jq -e '.base_image_updates == true' <<<"$bi_preview_policy" >/dev/null || exit 1
+	[[ "$bi_preview" == *'Base image policy:'* && "$bi_preview" == *'new policy signature'* ]] || exit 1
+	jq -e 'has("base_image_updates") | not' <<<"$default_policy" >/dev/null || exit 1
+	for mode in commits commits-license-url; do
+		mode_preview=$(main policy-request owner/app "$mode" up/proj --base-image-updates --dry-run) || exit 1
+		release_policy_metadata "$mode_preview" owner/app | jq -e '.base_image_updates == true and .upstream_mode == "commits"' >/dev/null || exit 1
+	done
+	pins_bi_flag=$(main policy-request owner/app --base-image-updates pins '{"catalog_baseline":{"file":"test/published-catalog-manifests.sha256"}}' --dry-run) || exit 1
+	pins_bi_json=$(main policy-request owner/app pins '{"base_image_updates":true,"catalog_baseline":{"file":"test/published-catalog-manifests.sha256"}}' --dry-run) || exit 1
+	[[ "$pins_bi_flag" == "$pins_bi_json" ]] || { printf 'FAIL pins base_image_updates flag vs JSON body mismatch\n'; exit 1; }
+	(
+		release_policy_request() {
+			local repo="$1" mode="$2" upstream="$3" zero_minor="$4" supersede="$5" dry_run="$6" base_image_updates="$7"
+			[[ "$repo" == owner/app && "$mode" == semver && -z "$upstream" && "$zero_minor" == false && "$supersede" == false && "$dry_run" == false && "$base_image_updates" == true ]] || return 1
+			return 0
+		}
+		main policy-request owner/app --base-image-updates
+	) || exit 1
+	printf 'PASS base_image_updates CLI preview, pins parity, and request forwarding\n'
 	BASE_SHA=cccccccccccccccccccccccccccccccccccccccc
 	MAIN_SHA=dddddddddddddddddddddddddddddddddddddddd
 	policy_issue_json() {
@@ -2036,15 +2082,15 @@ PY
 	}
 	export POLICY_CASE=verified
 	: >"${TEST_ROOT}/calls"
-	# GH#43600: exercise the CLI parser, not just the positional helper.
-	policy_args=(policy-request owner/app --zero-minor-routine pins "$PINS_JSON")
+	# GH#43600 / GH#43606: exercise the CLI parser, including --base-image-updates.
+	policy_args=(policy-request owner/app --zero-minor-routine --base-image-updates pins "$PINS_JSON")
 	refusal=$(main "${policy_args[@]}" 2>&1) && exit 1
 	[[ "$refusal" == *'--supersede'* ]] || exit 1
 	if grep -Eq '^(create |issue-edit )|issue close' "${TEST_ROOT}/calls"; then exit 1; fi
 	cp "${TEST_ROOT}/calls" "${TEST_ROOT}/policy-reads"
 	: >"${TEST_ROOT}/calls"
 	dry=$(main "${policy_args[@]}" --supersede --dry-run) || exit 1
-	[[ "$dry" == *'Dry run: would remove persistent'*"mode=pins upstream=$PINS_JSON zero_minor=routine"* ]] || exit 1
+	[[ "$dry" == *'Dry run: would remove persistent'*"mode=pins upstream=$PINS_JSON zero_minor=routine base_image_updates=true"* ]] || exit 1
 	cmp "${TEST_ROOT}/policy-reads" "${TEST_ROOT}/calls" || exit 1
 	: >"${TEST_ROOT}/calls"
 	superseded=$(main "${policy_args[@]}" --supersede) || exit 1
@@ -2053,7 +2099,7 @@ PY
 	grep -q '^create ' "${TEST_ROOT}/calls"
 	grep -q '^issue-edit 50 ' "${TEST_ROOT}/calls"
 	release_policy_metadata "$(<"${TEST_ROOT}/policy-body")" owner/app |
-		jq -e '.zero_minor == "routine" and .registry_images == ["ghcr.io/up/svc"]' >/dev/null
+		jq -e '.zero_minor == "routine" and .base_image_updates == true and .registry_images == ["ghcr.io/up/svc"]' >/dev/null
 	printf 'PASS --supersede replaces a signed policy; refusal and dry-run are non-mutating\n'
 	: >"${TEST_ROOT}/calls"
 	if release_policy_request owner/app commits '../unsafe' 2>/dev/null; then exit 1; fi
@@ -2071,6 +2117,102 @@ PY
 		if grep -q '^issue-edit ' "${TEST_ROOT}/calls"; then exit 1; fi
 	done
 	printf 'PASS a non-canonical signed, stale or unverifiable policy body is never rewritten or offered for signing\n'
+)
+
+# GH#43606: end-to-end release_policy_authorizes with compatibility finding,
+# CLOUDRON_PINNED_BASE_IMAGE binding, digest substitution, and catalog_baseline.
+(
+	# shellcheck source=../cloudron-release-approval-helper.sh
+	source "${SOURCE_DIR}/cloudron-release-approval-helper.sh"
+	SCRIPT_DIR="$SOURCE_DIR"
+	BASE_SHA=cccccccccccccccccccccccccccccccccccccccc
+	MAIN_SHA=dddddddddddddddddddddddddddddddddddddddd
+	OLD_BASE_DIGEST="sha256:$(printf 'a%.0s' {1..64})"
+	NEW_BASE_DIGEST="sha256:$(printf 'b%.0s' {1..64})"
+	CLOUDRON_PINNED_BASE_IMAGE="cloudron/base:6.0.2@${NEW_BASE_DIGEST}"
+	BI_BASELINE_DIGEST=$(jq -cS '.' <<<'{"a":2,"z":1}' | shasum -a 256 | awk '{print $1}')
+	release_verify() { printf 'VERIFIED\n'; return 0; }
+	release_checks() { printf '[{"name":"preflight","bucket":"pass"}]\n'; return 0; }
+	release_registry_digest() {
+		[[ "$1" == docker.io/cloudron/base && "$2" == 6.0.2 ]] || return 1
+		printf '%s\n' "$NEW_BASE_DIGEST"
+		return 0
+	}
+	BI_OPT_IN=true
+	BI_ISSUE_NAMES_PIN=true
+	gh() {
+		local cmd="$1" target="${2:-}"
+		case "$cmd $target" in
+		'api repos/owner/app/issues?state=open&labels=release-standing-policy&per_page=100')
+			local body=''
+			body=$(release_policy_body owner/app "Maintainer command: \`sudo aidevops approve issue 50 owner/app\`" pins '{"catalog_baseline":{"file":"test/published-catalog-manifests.sha256"}}' false "$BI_OPT_IN")
+			jq -cn --arg body "$body" '[{number:50,html_url:"https://example.invalid/50",author_association:"OWNER",body:$body,state:"open",closed_at:null,updated_at:"2026-12-23T00:00:00Z",labels:[{name:"release-standing-policy"}]}]'
+			;;
+		'api repos/owner/app/issues/50')
+			local body=''
+			body=$(release_policy_body owner/app "Maintainer command: \`sudo aidevops approve issue 50 owner/app\`" pins '{"catalog_baseline":{"file":"test/published-catalog-manifests.sha256"}}' false "$BI_OPT_IN")
+			jq -cn --arg body "$body" '{number:50,html_url:"https://example.invalid/50",author_association:"OWNER",body:$body,state:"open",closed_at:null,updated_at:"2026-12-23T00:00:00Z",labels:[{name:"release-standing-policy"}]}'
+			;;
+		'api repos/owner/app/pulls/7')
+			jq -cn --arg head "$HEAD_SHA" '{state:"open",closed_at:null,merged:false,draft:false,author_association:"OWNER",head:{sha:$head,repo:{full_name:"owner/app"}},base:{ref:"main",repo:{full_name:"owner/app"}},auto_merge:null,labels:[{name:"release-approval-required"},{name:"hold-for-review"}]}'
+			;;
+		'pr view') jq -cn --arg head "$HEAD_SHA" '{closingIssuesReferences:[{number:31}],headRefOid:$head}' ;;
+		'api repos/owner/app/issues/31')
+			local ref_text="Update to ${CLOUDRON_PINNED_BASE_IMAGE}"
+			[[ "$BI_ISSUE_NAMES_PIN" == true ]] || ref_text='Fix packagerUrl metadata drift only'
+			jq -cn --arg ref "$ref_text" '{state:"open",pull_request:null,author_association:"OWNER",body:("Audit\n<!-- aidevops:cloudron-package-monitor compatibility-12345 -->\n" + $ref + "\n")}'
+			;;
+		'api repos/owner/app/git/ref/heads/main') printf '%s\n' "$MAIN_SHA" ;;
+		"api repos/owner/app/compare/${MAIN_SHA}...${HEAD_SHA}")
+			jq -cn --arg base "$BASE_SHA" '{merge_base_commit:{sha:$base},files:[
+				{filename:"CHANGELOG",status:"modified",additions:3,deletions:0},
+				{filename:"CloudronManifest.json",status:"modified",additions:1,deletions:1},
+				{filename:"Dockerfile",status:"modified",additions:1,deletions:1},
+				{filename:"test/package-test.sh",status:"modified",additions:2,deletions:2},
+				{filename:"test/published-catalog-manifests.sha256",status:"modified",additions:1,deletions:0}]}'
+			;;
+		'api repos/owner/app/contents/'*)
+			local rel="${target#repos/owner/app/contents/}" path='' ref=''
+			path="${rel%%\?ref=*}"
+			ref="${rel##*\?ref=}"
+			case "${path}@${ref}" in
+			"CloudronManifest.json@${BASE_SHA}") b64 '{"id":"io.example.app","version":"0.3.6","upstreamVersion":"1.0.21","changelog":"file://CHANGELOG"}' ;;
+			"CloudronManifest.json@${HEAD_SHA}") b64 '{"id":"io.example.app","version":"0.3.7","upstreamVersion":"1.0.21","changelog":"file://CHANGELOG"}' ;;
+			"Dockerfile@${BASE_SHA}") b64 "FROM cloudron/base:6.0.1@${OLD_BASE_DIGEST}"$'\n' ;;
+			"Dockerfile@${HEAD_SHA}") b64 "FROM cloudron/base:6.0.2@${NEW_BASE_DIGEST}"$'\n' ;;
+			"test/package-test.sh@${BASE_SHA}") b64 $'main() {\n\tjq -e \'.version == "0.3.6"\' m || return 1\n\tassert_contains Dockerfile "FROM cloudron/base:6.0.1@'"${OLD_BASE_DIGEST}"$'" || return 1\n}\n' ;;
+			"test/package-test.sh@${HEAD_SHA}") b64 $'main() {\n\tjq -e \'.version == "0.3.7"\' m || return 1\n\tassert_contains Dockerfile "FROM cloudron/base:6.0.2@'"${NEW_BASE_DIGEST}"$'" || return 1\n}\n' ;;
+			"CloudronVersions.json@${BASE_SHA}") b64 '{"versions":{"0.3.6":{"publishState":"published","manifest":{"z":1,"a":2}}}}' ;;
+			"test/published-catalog-manifests.sha256@${BASE_SHA}") b64 $'0.3.5 prev\n' ;;
+			"test/published-catalog-manifests.sha256@${HEAD_SHA}") b64 $'0.3.5 prev\n0.3.6 '"${BI_BASELINE_DIGEST}"$'\n' ;;
+			*) return 1 ;;
+			esac
+			printf '\n'
+			;;
+		*) return 1 ;;
+		esac
+		return 0
+	}
+	[[ "$(release_policy_authorizes owner/app 7 "$HEAD_SHA")" == 50 ]] || { printf 'FAIL release_policy_authorizes base bump with catalog_baseline\n'; exit 1; }
+	printf 'PASS release_policy_authorizes authorizes compatibility base bump with digest substitution and catalog_baseline\n'
+	BI_ISSUE_NAMES_PIN=false
+	if release_policy_authorizes owner/app 7 "$HEAD_SHA" >/dev/null 2>&1; then
+		printf 'FAIL compatibility issue without CLOUDRON_PINNED_BASE_IMAGE was authorized\n'
+		exit 1
+	fi
+	printf 'PASS release_policy_authorizes fails closed when compatibility issue omits CLOUDRON_PINNED_BASE_IMAGE\n'
+	BI_ISSUE_NAMES_PIN=true
+	BI_OPT_IN=false
+	if release_policy_authorizes owner/app 7 "$HEAD_SHA" >/dev/null 2>&1; then
+		printf 'FAIL compatibility base bump authorized without base_image_updates opt-in\n'
+		exit 1
+	fi
+	printf 'PASS release_policy_authorizes fails closed without base_image_updates opt-in\n'
+	# Compatibility fingerprints must never match upstream-supersession predicates.
+	! release_finding_on_main compatibility-12345 1.0.21 || exit 1
+	! release_finding_newer 40 upstream-v2.0.0 31 compatibility-12345 || exit 1
+	! release_finding_newer 40 compatibility-99999 31 compatibility-12345 || exit 1
+	printf 'PASS compatibility findings stay isolated from upstream supersession\n'
 )
 
 # GH#42895: verified non-required Qlty bot usage/out-of-minutes commit statuses
