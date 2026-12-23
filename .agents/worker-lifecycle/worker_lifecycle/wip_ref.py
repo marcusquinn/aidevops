@@ -8,15 +8,14 @@ from __future__ import annotations
 
 from functools import lru_cache
 import hashlib
-import importlib.util
 import json
 from pathlib import Path
 import re
 import subprocess  # nosec B404 # fixed local Git, explicit argv
 from uuid import UUID
 
-from .enrollment import _directory_inode
-from .preservation import SCRIPTS, _run
+from .enrollment import _directory_inode, resolve_native_git
+from .preservation import _run
 from .storage import StoreConflict, encode
 
 
@@ -32,17 +31,7 @@ def native_git() -> str:
 
     Resolved once per process; a failure raises and is not cached.
     """
-    spec = importlib.util.spec_from_file_location(
-        "lifecycle_native_git", SCRIPTS / "native_git.py",
-    )
-    if spec is None or spec.loader is None:
-        raise ValueError("native-git-resolver-unavailable")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    try:
-        return module.real_git()
-    except RuntimeError as error:
-        raise ValueError("native-git-unavailable") from error
+    return resolve_native_git()
 
 
 def wip_reference(generation: str) -> str:
