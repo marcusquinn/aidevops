@@ -1,10 +1,14 @@
 # Explicit lifecycle registry
 
-This registry provides observe-only lifecycle tracking, not a replacement cleanup
-controller. It never modifies the legacy registry, claims
-worktrees, signals workers or authorizes deletion. `cleanup_authorized` is always
-false. Ordinary OpenCode worker launches collect metadata automatically in a local
-private database; there is no additional scheduler or change to cleanup authority.
+The registry tracks worker runs in a local private database and is the single authority
+for retiring linked worktrees ([DESIGN.md](DESIGN.md)). It never modifies the legacy registry.
+Tracking commands such as `register`, `bind`, `reconcile` and `status` never move or remove a
+worktree. `cleanup`, `cleanup-worktree`, `retire-worktree`, `retire-foreign-worktree`,
+`retire-enrolled-only` and `reclaim-unowned` do, once every guard passes ([CLEANUP.md](CLEANUP.md)).
+
+`cleanup_authorized: false` and the stored `mode='observe-only'` are fixed compatibility values.
+No result permits its reader to delete anything, but the registry itself does retire worktrees.
+An un-enrolled launch is observe-only: it is recorded but supplies no proof for retirement.
 
 ## Commands
 
@@ -270,11 +274,11 @@ or disk-full simulations. The latest native evidence is linked in
 [COMPATIBILITY.md](COMPATIBILITY.md). Each report applies only to its recorded
 artifact and environment.
 
-Before treating collection as complete lifecycle evidence: implement durable launch-boundary event delivery,
-session completion semantics, physical generation capture, host/context binding,
-retention and bounded scheduling. Active authority additionally needs
-the no-writers contract, migration and rollback from DESIGN.md. Do not enable
-cleanup based on this observe-only lifecycle tracking slice.
+Before treating collection as complete lifecycle evidence: implement durable
+launch-boundary event delivery, session completion semantics, physical generation capture,
+host/context binding, retention and bounded scheduling. Until then, a tracking record
+alone never justifies cleanup: retirement needs the enrollment, admission and preservation
+evidence described in [CLEANUP.md](CLEANUP.md).
 
 ## Automatic pre-exec observation
 
@@ -328,28 +332,25 @@ the private store. Concurrent initializers briefly wait for the winning initiali
 commit. Existing state is validated, never replaced, migrated or repaired; interrupted
 initialization refuses launch and requires explicit investigation.
 Direct CLI calls without `--initialize` still require an initialized store.
-The bare hook comes after
-the existing sandbox-required guard. For sandbox execution, the launcher supplies
-a worktree hint via `AIDEVOPS_LIFECYCLE_WORKTREE` to `sandbox-exec-helper.sh`;
-it is not added to the child's env
-allowlist. Original argv passes normal admission before the exec shim is inserted
-inside env clearing, egress containment and optional seatbelt. Protected/private
-workloads are excluded from observation. Their native guard permits only an
-unregistered worktree; it does not create state or record private runs. An enrolled
-or marked worktree cannot bypass admission through private mode or observation
-opt-out. Never disable sandbox policy to exercise observation.
-No producer queue is enabled or shipped; durable delivery is a later boundary.
+The bare hook comes after the existing sandbox-required guard. For sandbox execution, the
+launcher supplies a worktree hint via `AIDEVOPS_LIFECYCLE_WORKTREE` to
+`sandbox-exec-helper.sh`; it is not added to the child's env allowlist. Original argv
+passes normal admission before the exec shim is inserted inside env clearing, egress
+containment and optional seatbelt. Protected/private workloads are excluded from
+observation. Their native guard permits only an unregistered worktree; it does not create
+state or record private runs. An enrolled or marked worktree cannot bypass admission
+through private mode or observation opt-out. Never disable sandbox policy to exercise
+observation. No producer queue is enabled or shipped; durable delivery is a later boundary.
 
-The hooks start the native gate with `python3 -E -s -B`.
-They resolve the Python executable and check launcher bootstrap with `--help`
-before wrapping the command. An unavailable entry or incompatible interpreter
-refuses execution with status 75. The same resolved
-executable is used after sandbox environment clearing.
-Python-specific environment variables and user-site customization cannot alter
-observer startup; these flags do not remove variables from the native command's
-environment. The installed interpreter and system packages remain trusted.
-Interpreter/bootstrap failures before the handler is entered are not fail-open;
-the wrapper does not retry a native command whose execution may have begun.
+The hooks start the native gate with `python3 -E -s -B`. They resolve the Python
+executable and check launcher bootstrap with `--help` before wrapping the command. An
+unavailable entry or incompatible interpreter refuses execution with status 75. The same
+resolved executable is used after sandbox environment clearing. Python-specific
+environment variables and user-site customization cannot alter observer startup; these
+flags do not remove variables from the native command's environment. The installed
+interpreter and system packages remain trusted. Interpreter/bootstrap failures before the
+handler is entered are not fail-open; the wrapper does not retry a native command whose
+execution may have begun.
 
 Only after a successful lookup confirms an unregistered, unmarked path may an
 observation failure print `observation-gap` and still exec the native command.

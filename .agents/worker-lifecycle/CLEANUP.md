@@ -13,9 +13,9 @@ Independent writers, including jobs outliving their launcher, must register sepa
 ordinary children remain the runtime's responsibility. Lifecycle neither discovers nor controls process
 trees: unregistered independent writers are outside the contract, not owners inferred from PID, PPID or cwd.
 
-`worker_lifecycle/cleanup_policy.py` is a **report-only decision table**: no I/O, always `cleanup_authorized=False`.
-Its assertions are inputs for future verified collectors, not CLI flags or proof objects. No production
-collector or destructive executor is connected; its tests do not validate archive/restore.
+`worker_lifecycle/cleanup_policy.py` is a **decision table**: no I/O, always `cleanup_authorized=False`. Its inputs come
+from verified collectors, not CLI flags. The `cleanup` pass applies it to finished-PR evidence (`finished_pull_requests.py`):
+`hold` keeps the tree, any other decision still goes through guarded retirement. Its tests do not validate archive/restore.
 
 `directory_handle.py` compares a read-only descriptor's device/inode with the canonical path for one operation.
 Replacement, lost access, process change or closure invalidates it. It is not persistent generation identity,
@@ -38,7 +38,7 @@ launches without silently changing the observe-only contract.
    not closure over live work.
 3. Inventory all results; incomplete inventory means hold, not an empty worktree.
 4. Propose archive for unpreserved results, removal for verified preservation, hold for unknowns.
-5. A future executor must revalidate evidence and perform the protected operation; reports never authorize deletion.
+5. Guarded retirement revalidates evidence and performs the protected operation; reports never authorize deletion.
 
 | Evidence | Report |
 |----------|--------|
