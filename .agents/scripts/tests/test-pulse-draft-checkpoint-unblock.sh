@@ -956,9 +956,10 @@ test_cycle_stamp_behavior() {
 
 test_cycle_wiring() {
 	local sweep="" all_fresh="" passes=""
-	sweep=$(awk '/^_pulse_stale_blocked_sweep_repo\(\)/,/^}/' "$CYCLE_FILE")
-	all_fresh=$(awk '/^_pulse_stale_blocked_repo_all_fresh\(\)/,/^}/' "$CYCLE_FILE")
-	passes=$(grep -E '^_PULSE_STALE_BLOCKED_OPTIONAL_PASSES=' "$CYCLE_FILE")
+	local stale_file="${SCRIPT_DIR_TEST}/../pulse-wrapper-cycle-stale-blocked.sh"
+	sweep=$(awk '/^_pulse_stale_blocked_sweep_repo\(\)/,/^}/' "$stale_file")
+	all_fresh=$(awk '/^_pulse_stale_blocked_repo_all_fresh\(\)/,/^}/' "$stale_file")
+	passes=$(grep -E '^_PULSE_STALE_BLOCKED_OPTIONAL_PASSES=' "$stale_file")
 	if [[ "$passes" == *"_pm_reconcile_draft_checkpoint_blocks:draft-checkpoint-unblock-complete"* &&
 		"$sweep" == *"in \$_PULSE_STALE_BLOCKED_OPTIONAL_PASSES"* &&
 		"$all_fresh" == *"draft-checkpoint-unblock-complete"* ]] &&

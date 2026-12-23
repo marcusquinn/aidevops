@@ -521,7 +521,7 @@ else
 	fail "disabled canonical cache records forced live decisions"
 fi
 
-SOURCE_CYCLE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/pulse-wrapper-cycle.sh"
+SOURCE_CYCLE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/pulse-wrapper-cycle-supervisor.sh"
 if grep -q 'Do not run Bash tool calls with workdir set to managed repository paths' "$SOURCE_CYCLE" &&
 	grep -q 'external_directory permission' "$SOURCE_CYCLE" &&
 	grep -q '_pulse_supervisor_prompt' "$SOURCE_CYCLE"; then

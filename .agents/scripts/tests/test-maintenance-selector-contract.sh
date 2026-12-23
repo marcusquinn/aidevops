@@ -70,12 +70,12 @@ required_functions = {
         "_reevaluate_simplification_labels",
     ],
     ".agents/scripts/pulse-wrapper-cycle-gates.sh": ["_pulse_scope_repos_for_available_work_gate"],
-    ".agents/scripts/pulse-wrapper-cycle.sh": [
+    ".agents/scripts/pulse-wrapper-cycle-stale-blocked.sh": [
         # GH#38680: the stale-blocked claim fallback, ready lane and rotation
         # all select repos through this one function.
         "_pulse_stale_blocked_pulse_repos",
-        "sync_todo_refs_all_repos",
     ],
+    ".agents/scripts/pulse-wrapper-cycle-todo-sync.sh": ["sync_todo_refs_all_repos"],
     ".agents/scripts/session-miner-pulse.sh": ["run_actuation"],
     ".agents/scripts/setup/modules/migrations.sh": ["backfill_issue_relationships"],
     ".agents/scripts/stats-health-dashboard-data.sh": [

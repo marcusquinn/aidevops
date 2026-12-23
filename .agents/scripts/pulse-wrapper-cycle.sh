@@ -47,21 +47,25 @@ if [[ -f "${SCRIPT_DIR}/pulse-todo-sync-workspace.sh" ]]; then
 	source "${SCRIPT_DIR}/pulse-todo-sync-workspace.sh"
 fi
 
+# Sub-modules live beside this file regardless of the caller's SCRIPT_DIR.
+_pulse_cycle_dir="${BASH_SOURCE[0]%/*}"
+[[ "$_pulse_cycle_dir" == "${BASH_SOURCE[0]}" ]] && _pulse_cycle_dir="."
+
 # shellcheck source=./pulse-wrapper-cycle-refresh.sh
 # shellcheck disable=SC1091  # sub-library resolved at runtime via $SCRIPT_DIR
-source "${SCRIPT_DIR}/pulse-wrapper-cycle-refresh.sh"
+source "${_pulse_cycle_dir}/pulse-wrapper-cycle-refresh.sh"
 
 # shellcheck source=./pulse-wrapper-cycle-supervisor.sh
 # shellcheck disable=SC1091  # sub-library resolved at runtime via $SCRIPT_DIR
-source "${SCRIPT_DIR}/pulse-wrapper-cycle-supervisor.sh"
+source "${_pulse_cycle_dir}/pulse-wrapper-cycle-supervisor.sh"
 
 # shellcheck source=./pulse-wrapper-cycle-stale-blocked.sh
 # shellcheck disable=SC1091  # sub-library resolved at runtime via $SCRIPT_DIR
-source "${SCRIPT_DIR}/pulse-wrapper-cycle-stale-blocked.sh"
+source "${_pulse_cycle_dir}/pulse-wrapper-cycle-stale-blocked.sh"
 
 # shellcheck source=./pulse-wrapper-cycle-todo-sync.sh
 # shellcheck disable=SC1091  # sub-library resolved at runtime via $SCRIPT_DIR
-source "${SCRIPT_DIR}/pulse-wrapper-cycle-todo-sync.sh"
+source "${_pulse_cycle_dir}/pulse-wrapper-cycle-todo-sync.sh"
 
 #######################################
 # GH#38785: Resolve the canonical origin URL for a fetch run from the sidecar

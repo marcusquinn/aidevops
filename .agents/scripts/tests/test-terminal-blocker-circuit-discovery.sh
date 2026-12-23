@@ -77,7 +77,7 @@ _supervisor_budget_progress_checks() {
 	local issue=0 pass=0 out="" rc=0 stage=""
 	# Match the command delivered to the supervisor, not just helper defaults.
 	local profile='env BLOCKER_RECOVERY_BUDGET_SECONDS=300 BLOCKER_RECOVERY_STAGE_SECONDS=40 BLOCKER_RECOVERY_DISCOVERY_SECONDS=60 bash'
-	rg -Fq "$profile" "${SCRIPT_DIR}/pulse-wrapper-cycle.sh" || return 1
+	rg -Fq "$profile" "${SCRIPT_DIR}/pulse-wrapper-cycle-supervisor.sh" || return 1
 	TBR_ROOT="${TEST_ROOT}/supervisor-budget"
 	export AIDEVOPS_BLOCKER_RECOVERY_DIR="$TBR_ROOT"
 	_tbr_init_dirs || return 1
