@@ -52,9 +52,10 @@ _headless_db_profile_is_v2() {
 
 _headless_shared_opencode_db() {
 	if _headless_db_profile_is_v2; then
-		local v2_data="${AIDEVOPS_OPENCODE_V2_DATA_HOME:-${AIDEVOPS_OPENCODE_V2_ROOT:+${AIDEVOPS_OPENCODE_V2_ROOT}/data}}"
+		local v2_root="${AIDEVOPS_OPENCODE_V2_ROOT:-}"
+		local v2_data="${AIDEVOPS_OPENCODE_V2_DATA_HOME:-${v2_root:+${v2_root%/}/data}}"
 		v2_data="${v2_data:-${HOME}/.aidevops/runtimes/opencode-v2/data}"
-		printf '%s/opencode/opencode.db' "$v2_data"
+		printf '%s/opencode/opencode.db' "${v2_data%/}"
 		return 0
 	fi
 	printf '%s/.local/share/opencode/opencode.db' "${HOME}"
@@ -398,7 +399,9 @@ _initialize_worker_db_from_shared_schema_once() {
 		_worker_db_init_attempt_failed "reset_worker_db" "$_HEADLESS_DB_NO_ERR_FILE"
 		return 1
 	fi
-	if ! printf '%s\n' "$schema_sql" | sqlite3_with_timeout "$worker_db" >/dev/null 2>"$err_file"; then
+	# GH#43590: create the isolated DB under umask 077 (0600) so umask 0002
+	# hosts do not produce a 0664 file rejected by opencode_archive_policy.owned.
+	if ! (umask 077 && printf '%s\n' "$schema_sql" | sqlite3_with_timeout "$worker_db") >/dev/null 2>"$err_file"; then
 		_worker_db_init_attempt_failed "apply_schema" "$err_file"
 		rm -f "$worker_db" "${worker_db}-wal" "${worker_db}-shm" 2>/dev/null || true
 		return 1
@@ -555,7 +558,7 @@ _seed_worker_db_from_schema_template() {
 	template=$(_worker_db_schema_template_path)
 	[[ -f "$template" ]] || return 1
 	rm -f "$worker_db" "${worker_db}-wal" "${worker_db}-shm" 2>/dev/null || return 1
-	if ! cp "$template" "$worker_db" 2>/dev/null || ! _worker_db_schema_template_usable "$worker_db"; then
+	if ! (umask 077 && cp "$template" "$worker_db" 2>/dev/null && chmod 600 "$worker_db" 2>/dev/null) || ! _worker_db_schema_template_usable "$worker_db"; then
 		rm -f "$worker_db" "${worker_db}-wal" "${worker_db}-shm" 2>/dev/null || true
 		return 1
 	fi
@@ -888,6 +891,130 @@ _merge_worker_db() {
 	return 0
 }
 
+# Return "uid mode" (octal permissions) for a path without following symlinks.
+_managed_v2_lstat_uid_mode() {
+	local target="$1"
+	local info=""
+	info=$(stat -c '%u %a' "$target" 2>/dev/null || true)
+	if [[ ! "$info" =~ ^[0-9]+\ [0-7]{3,6}$ ]]; then
+		info=$(stat -f '%u %Lp' "$target" 2>/dev/null || true)
+	fi
+	[[ "$info" =~ ^[0-9]+\ [0-7]{3,6}$ ]] || return 1
+	printf '%s' "$info"
+	return 0
+}
+
+# Validate one path prefix during managed V2 worker-DB canonicalization.
+# The final three segments (isolated_dir/opencode/opencode.db) must be owned
+# non-symlinks; higher symlink ancestors are permitted only when root-owned
+# (e.g. macOS /var -> /private/var or /tmp -> /private/tmp).
+_managed_v2_validate_worker_db_component() {
+	local cur="$1"
+	local remaining="$2"
+	local stat_info="" owner_uid=""
+	if [[ "$remaining" -le 2 ]]; then
+		[[ ! -L "$cur" && -O "$cur" ]] || return 1
+		if [[ "$remaining" -eq 0 ]]; then
+			[[ -f "$cur" ]] || return 1
+		else
+			[[ -d "$cur" ]] || return 1
+		fi
+		return 0
+	fi
+	if [[ -L "$cur" ]]; then
+		stat_info=$(_managed_v2_lstat_uid_mode "$cur") || return 1
+		owner_uid="${stat_info%% *}"
+		[[ "$owner_uid" == "0" ]] || return 1
+	fi
+	return 0
+}
+
+# Resolve a verified non-symlink worker DB to its physical path so OS-level
+# root-owned temp symlink ancestors satisfy opencode_archive_policy.owned
+# without ever following a symlinked isolated dir, opencode/ dir, opencode.db
+# file, `..`, or any user-owned symlink ancestor (GH#43590).
+# Prints the physical path (rc=0) or the original path unchanged (rc=1).
+_canonicalize_managed_v2_worker_db() {
+	local worker_db="$1"
+	local -a parts=()
+	local remainder="" part="" cur="" idx=0 count=0 remaining=0
+	local physical_dir="" worker_dir="" worker_base=""
+
+	# #aidevops:trust-boundary: require absolute path with no trailing slash.
+	if [[ "$worker_db" != /* || "$worker_db" == */ ]]; then
+		printf '%s' "$worker_db"
+		return 1
+	fi
+	remainder="${worker_db#/}"
+	while [[ -n "$remainder" ]]; do
+		if [[ "$remainder" == */* ]]; then
+			part="${remainder%%/*}"
+			remainder="${remainder#*/}"
+		else
+			part="$remainder"
+			remainder=""
+		fi
+		[[ -n "$part" ]] || continue
+		if [[ "$part" == "." || "$part" == ".." ]]; then
+			printf '%s' "$worker_db"
+			return 1
+		fi
+		parts+=("$part")
+	done
+	count=${#parts[@]}
+	if [[ "$count" -lt 3 ]]; then
+		printf '%s' "$worker_db"
+		return 1
+	fi
+	for ((idx = 0; idx < count; idx++)); do
+		cur="${cur}/${parts[$idx]}"
+		remaining=$((count - 1 - idx))
+		if ! _managed_v2_validate_worker_db_component "$cur" "$remaining"; then
+			printf '%s' "$worker_db"
+			return 1
+		fi
+	done
+	worker_dir="${cur%/*}"
+	worker_base="${cur##*/}"
+	if physical_dir=$(cd -- "$worker_dir" 2>/dev/null && pwd -P) && [[ -n "$physical_dir" ]]; then
+		printf '%s/%s' "$physical_dir" "$worker_base"
+		return 0
+	fi
+	printf '%s' "$worker_db"
+	return 1
+}
+
+# Tighten a verified isolated worker DB to 0600 only when its enclosing isolated
+# dir is user-owned and not group/world-writable (GH#43590: umask 0002 hosts).
+_tighten_isolated_worker_db_mode() {
+	local safe_worker_db="$1"
+	local worker_dir="${safe_worker_db%/*}"
+	local isolated_parent="${worker_dir%/*}"
+	local stat_info="" dir_mode="" mode_val=0
+	stat_info=$(_managed_v2_lstat_uid_mode "$isolated_parent") || return 0
+	dir_mode="${stat_info#* }"
+	mode_val=$((8#$dir_mode))
+	if ! ((mode_val & 0022)); then
+		chmod 600 "$safe_worker_db" 2>/dev/null || true
+	fi
+	return 0
+}
+
+# Persist non-secret managed V2 archive-hook skip/deferral reasons into
+# ~/.aidevops/logs/ in addition to the per-worker temp log (GH#43590).
+_log_managed_v2_archive_diagnostic() {
+	local event="$1"
+	local detail="$2"
+	local log_dir="${AIDEVOPS_LOGS_DIR:-${HOME}/.aidevops/logs}"
+	local log_file="${log_dir}/opencode-archive-worker.log"
+	local ts=""
+	mkdir -p "$log_dir" 2>/dev/null || return 0
+	[[ ! -L "$log_dir" && ! -L "$log_file" ]] || return 0
+	ts=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf 'unknown')
+	printf '%s [lifecycle] %s %s pid=%s\n' "$ts" "$event" "${detail:0:200}" "$$" >>"$log_file" 2>/dev/null || true
+	return 0
+}
+
 #######################################
 # GH#43212: reversibly archive finished headless V2 top-level sessions so pulse
 # and worker runs leave the desktop/mobile Recent list while staying resumable
@@ -905,13 +1032,18 @@ _archive_completed_v2_worker_sessions() {
 	if [[ "$shared_db" == "$HOME/.aidevops/runtimes/opencode-v2/data/opencode/opencode.db" ]]; then
 		# Managed V2 uses exact completion receipts, not the legacy sweep
 		# or a direct SQLite fallback. A disabled policy must stay disabled.
-		local archive_note=""
-		if ! archive_note=$(python3 "$SCRIPT_DIR/opencode_archive_worker.py" merged "$worker_db" 2>&1); then
+		local archive_note="" archive_worker_db=""
+		if archive_worker_db=$(_canonicalize_managed_v2_worker_db "$worker_db"); then
+			_tighten_isolated_worker_db_mode "$archive_worker_db"
+		fi
+		if ! archive_note=$(python3 "$SCRIPT_DIR/opencode_archive_worker.py" merged "$archive_worker_db" 2>&1); then
 			archive_note="${archive_note//$'\n'/ }"
 			print_warning "[lifecycle] managed_v2_archive_deferred detail=${archive_note:0:200} pid=$$"
+			_log_managed_v2_archive_diagnostic "managed_v2_archive_deferred" "detail=${archive_note:0:200}"
 		elif [[ -n "$archive_note" ]]; then
 			archive_note="${archive_note//$'\n'/ }"
 			print_info "[lifecycle] managed_v2_archive_skipped ${archive_note:0:200} pid=$$"
+			_log_managed_v2_archive_diagnostic "managed_v2_archive_skipped" "${archive_note:0:200}"
 		fi
 		return 0
 	fi

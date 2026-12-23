@@ -384,6 +384,49 @@ test_launch_script_fast_fails_before_prewarm() {
 }
 
 # ---------------------------------------------------------------------------
+# Test: _dlw_prewarm_opencode_db allocates a physical 0700 sensitive-temp dir
+# (GH#43590: avoids macOS /var -> /private/var symlink rejection in owned())
+# ---------------------------------------------------------------------------
+test_prewarm_uses_sensitive_temp_physical_path() {
+	local launch_path="$SCRIPT_DIR/../pulse-dispatch-worker-launch.sh"
+	local sensitive_helper="$SCRIPT_DIR/../sensitive-temp-helper.sh"
+	local bin_dir="${TEST_DIR}/bin_sens"
+	local worker_log="${TEST_DIR}/worker_sens.log"
+	local sens_root="${TEST_DIR}/private-tmp"
+	: >"$worker_log"
+	make_mock_opencode_ok "$bin_dir"
+
+	local actual_dir=""
+	actual_dir=$(
+		export PATH="${bin_dir}:${PATH}"
+		export AIDEVOPS_SENSITIVE_TEMP_DIR="$sens_root"
+		_DLW_UNKNOWN_VALUE="unknown"
+		# shellcheck source=../sensitive-temp-helper.sh
+		source "$sensitive_helper"
+		eval "$(awk '/^_dlw_append_lifecycle_log\(\) \{/,/^}$/ { print }' "$launch_path")"
+		eval "$(awk '/^_dlw_prewarm_opencode_db\(\) \{/,/^}$/ { print }' "$launch_path")"
+		_dlw_prewarm_opencode_db "$worker_log" "attempt:gh43590"
+		printf '%s' "$_DLW_PREWARM_DIR"
+	)
+
+	local rc=0
+	local physical_dir=""
+	if [[ -n "$actual_dir" && -d "$actual_dir" ]]; then
+		physical_dir=$(cd "$actual_dir" && pwd -P)
+	fi
+	if [[ -z "$actual_dir" || "$actual_dir" != "$physical_dir" || "$actual_dir" != */aidevops-headless-prewarm.* ]]; then
+		print_result "prewarm_dir_physical_sensitive_temp" 1 "expected physical */aidevops-headless-prewarm.*, got actual='${actual_dir}' physical='${physical_dir}'"
+		rc=1
+	else
+		print_result "prewarm_dir_physical_sensitive_temp" 0
+	fi
+
+	[[ -n "$actual_dir" && -d "$actual_dir" ]] && rm -rf "$actual_dir"
+	if [[ "$rc" -eq 0 ]]; then return 0; fi
+	return 1
+}
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 main() {
@@ -397,6 +440,7 @@ main() {
 	test_headless_runtime_honours_prewarm_dir
 	test_launch_script_has_prewarm
 	test_launch_script_fast_fails_before_prewarm
+	test_prewarm_uses_sensitive_temp_physical_path
 
 	echo ""
 	echo "Results: ${TESTS_PASSED}/${TESTS_RUN} passed, ${TESTS_FAILED} failed"
