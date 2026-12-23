@@ -24,9 +24,8 @@ from worker_lifecycle import (
 from worker_lifecycle.admission import AdmissionClosed, AdmissionRegistry
 from worker_lifecycle.cleanup import cleanup_pass, cleanup_worktree
 from worker_lifecycle.never_owned import adopt_backlog, reclaim_unowned, retire_enrolled_only
-from worker_lifecycle.owner_reconcile import reconcile_owner_runs
 from worker_lifecycle.cleanup_plan import (
-    _runs, enrolled_only_event_id, never_owned_authorized, prepare_cleanup,
+    enrolled_only_event_id, never_owned_authorized, prepare_cleanup,
 )
 from worker_lifecycle.creation import WorktreeSpec, create_worktree
 from worker_lifecycle.enrollment import MARKER, GenerationEnrollment, _git_directory
@@ -1387,23 +1386,6 @@ class RetirementContract(unittest.TestCase):
         self.assertEqual((report["retired"], report["failed"]), (1, 0), report)
         self.assertEqual(list(self.root.glob(".lifecycle-retire-*")), [])
         self.assertNotIn(".lifecycle-retire-", self.git("worktree", "list", "--porcelain"))
-
-    def test_reconcile_owner_runs_ends_dead_owner_and_keeps_live_owner(self):
-        """GH#41374: only a vanished process ends a run row; a live owner stays."""
-        self.create()
-        generation = GenerationEnrollment(self.store).inspect(self.target)
-        states = [row["state"] for row in _runs(self.store, generation)]
-        self.assertNotIn("ended", states)
-        self.assertEqual(reconcile_owner_runs(self.store, generation), 0)
-        self.assertEqual(
-            {row["state"] for row in _runs(self.store, generation)}, {"ended"})
-        live = self.root / "live-worktree"
-        create_worktree(
-            self.store, WorktreeSpec(self.repo, live, "HEAD", ("--detach",)),
-            os.getpid(), "live-owner",
-        )
-        live_generation = GenerationEnrollment(self.store).inspect(live)
-        self.assertEqual(reconcile_owner_runs(self.store, live_generation), 1)
 
     def test_reuse_status_reports_private_container_tree_as_excluded(self):
         """GH#41374: a relocated tree is a stable `excluded` answer, not an error."""

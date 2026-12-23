@@ -40,8 +40,8 @@ REGISTRY_SOURCES = ("__init__.py", "process.py", "runtime.py", "linux.py", "maco
                     "interrupted_removal.py", "helper_budget.py",
                     "retirement_fence.py", "foreign_git.py", "foreign_proof.py",
                     "foreign_retirement.py", "never_owned.py",
-                    # Reuse preflight exclusion and owner-run reconciliation (GH#41374).
-                    "reuse_exclusion.py", "owner_reconcile.py",
+                    # Reuse preflight exclusion (GH#41374).
+                    "reuse_exclusion.py",
                     # Persistent Buzz agent worktree exclusion (GH#42082).
                     "persistent_agent.py",
                     # Registry-owned PR-finished retirement and backlog adoption (GH#41980).
