@@ -239,9 +239,314 @@ _cost_verified_nominator_logins() {
 	return 0
 }
 
+# Bound aliased GraphQL PR verification batch size (GH#43652).
+# Default 40 fits ~100KB / 1 GraphQL point per batch; hard-capped at 50.
+_COST_PR_BATCH_DEFAULT=40
+_COST_PR_BATCH_MAX=50
+_COST_KIND_CLOSEOUT="closeout"
+_COST_KIND_REPORT="report"
+_COST_DIGITS_RE='^[0-9]+$'
+_COST_TYPE_OBJECT="object"
+_COST_TYPE_NUMBER="number"
+
+_cost_pr_batch_size() {
+	local size="${AIDEVOPS_DISPATCH_COST_PR_BATCH_SIZE:-$_COST_PR_BATCH_DEFAULT}"
+	if [[ ! "$size" =~ ^[1-9][0-9]*$ ]]; then
+		size="$_COST_PR_BATCH_DEFAULT"
+	elif [[ ${#size} -gt ${#_COST_PR_BATCH_MAX} || "$size" -gt "$_COST_PR_BATCH_MAX" ]]; then
+		size="$_COST_PR_BATCH_MAX"
+	fi
+	printf '%s\n' "$size"
+	return 0
+}
+
+_cost_issue_link_regex() {
+	local issue_number="$1"
+	printf '(?i)\\b(for|ref|resolves)\\s+#%s([^0-9]|$)' "$issue_number"
+	return 0
+}
+
+# Extract the latest verified merge epoch and verified cross-referenced PR map
+# from the live slurped timeline payload in one jq pass.
+# Args: issue number, repo slug, slurped timeline JSON.
+# Stdout: JSON {"epoch": <int>, "prs": {"<pr>": <epoch>, ...}}
+# Returns 1 on parse failure.
+_cost_timeline_checkpoint_summary() {
+	local issue_number="$1" repo_slug="$2" timeline_json="$3"
+	local link_re
+	link_re=$(_cost_issue_link_regex "$issue_number")
+	printf '%s' "$timeline_json" | jq -c \
+		--arg repo "$repo_slug" --arg link_re "$link_re" \
+		--arg t_obj "$_COST_TYPE_OBJECT" --arg t_num "$_COST_TYPE_NUMBER" '
+		[.[][]
+		 | select(.event == "cross-referenced")
+		 | .source.issue
+		 | select(.repository.full_name == $repo)
+		 | select(([.title, .body] | map(. // empty) | join("\n")) | test($link_re))
+		 | select((.pull_request.merged_at // "") != "")
+		 | {
+			epoch: (.pull_request.merged_at | fromdateiso8601),
+			pr: (if ((.pull_request | type) == $t_obj) and ((.number | type) == $t_num)
+				then (.number | tostring) else null end)
+		   }] as $hits
+		| {
+			epoch: ([$hits[].epoch] | max // 0),
+			prs: (reduce ($hits[] | select(.pr != null)) as $h ({};
+				if (.[$h.pr] // 0) < $h.epoch then .[$h.pr] = $h.epoch else . end))
+		  }
+	' 2>/dev/null
+	return $?
+}
+
+# Validate and evaluate one GraphQL PR batch response against repository
+# identity, issue linkage and live merge timestamp. Only confirmed per-alias
+# NOT_FOUND errors are accepted alongside partial data; any other error marks
+# the batch unusable so the caller falls back to REST.
+# Args: response JSON, batch meta JSON, repo slug, issue number, graphql exit code.
+_cost_eval_pr_batch_graphql_json() {
+	local response="$1" meta_json="$2" repo_slug="$3" issue_number="$4" graphql_rc="$5"
+	local link_re
+	link_re=$(_cost_issue_link_regex "$issue_number")
+	printf '%s' "$response" | jq -c \
+		--argjson meta "$meta_json" --arg repo "$repo_slug" \
+		--arg link_re "$link_re" --argjson graphql_rc "$graphql_rc" \
+		--arg t_obj "$_COST_TYPE_OBJECT" --arg t_num "$_COST_TYPE_NUMBER" \
+		--arg k_closeout "$_COST_KIND_CLOSEOUT" '
+		"invalid" as $st_bad | "verified" as $st_ok | "missing" as $st_miss
+		| if (type != $t_obj) or ((.data.repository | type) != $t_obj) then
+			{usable: 0}
+		else
+			.data.repository as $r
+			| (.errors // []) as $errs
+			| ($meta | map(.alias)) as $aliases
+			| if (all($meta[]; .alias as $a | $r | has($a)) | not)
+				or (($errs | type) != "array")
+				or (($graphql_rc != 0) and (($errs | length) == 0))
+				or (all($errs[];
+					(type == $t_obj)
+					and (.type == "NOT_FOUND")
+					and ((.path | type) == "array")
+					and ((.path | length) == 2)
+					and (.path[0] == "repository")
+					and ((.path[1] | type) == "string")
+					and (.path[1] as $a | (($aliases | index($a)) != null) and ($r[$a] == null))) | not) then
+				{usable: 0}
+			else
+				[$meta[] as $m
+				 | $r[$m.alias] as $pr
+				 | if $pr == null then
+					{kind: $m.kind, pr: $m.pr, status: $st_miss}
+				   elif (($pr | type) != $t_obj)
+					or (($pr.number != null) and ($pr.number != $m.pr))
+					or (($pr.baseRepository != null) and (($pr.baseRepository | type) != $t_obj)) then
+					{kind: $m.kind, pr: $m.pr, status: $st_bad}
+				   elif (($pr.baseRepository.nameWithOwner // "") != $repo) then
+					{kind: $m.kind, pr: $m.pr, status: "unmatched"}
+				   elif ((([$pr.title, $pr.body] | map(. // empty) | join("\n"))
+					| test($link_re)) | not) then
+					{kind: $m.kind, pr: $m.pr, status: "unmatched"}
+				   elif (($pr.mergedAt // "") == "") then
+					{kind: $m.kind, pr: $m.pr, status: "unmerged"}
+				   else
+					(try ($pr.mergedAt | fromdateiso8601) catch null) as $epoch
+					| if ($epoch | type) == $t_num then
+						{kind: $m.kind, pr: $m.pr, status: $st_ok, epoch: $epoch}
+					  else
+						{kind: $m.kind, pr: $m.pr, status: $st_bad}
+					  end
+				   end] as $rows
+				| {
+					usable: 1,
+					closeout_failed: (if any($rows[]; .kind == $k_closeout
+						and (.status == $st_miss or .status == $st_bad)) then 1 else 0 end),
+					verified: [$rows[] | select(.status == $st_ok)
+						| "\(.kind) \(.pr) \(.epoch)"]
+				  }
+			end
+		end
+	' 2>/dev/null
+	return $?
+}
+
+# Strip padding and bound significant digits before comparing with GraphQL's
+# signed Int maximum. Write to the caller's local variable without a subshell.
+_cost_normalize_pr_number() {
+	local raw="$1" dest="$2"
+	[[ "$raw" =~ ^0*([1-9][0-9]{0,9})$ ]] || return 1
+	[[ "${BASH_REMATCH[1]}" -le 2147483647 ]] || return 1
+	printf -v "$dest" '%s' "${BASH_REMATCH[1]}"
+	return 0
+}
+
+# Verify one bounded batch of candidate PRs through aliased GraphQL reads
+# (GH#43652). Fetches live title/body/mergedAt/baseRepository on every call so
+# edited, unmerged or unrelated PRs cannot create stale budget resets.
+# Args: issue number, repo slug, "kind:pr" items...
+# Stdout: "<kind> <pr> <epoch>" lines for verified PRs.
+# Returns: 0 = verified batch, 1 = GraphQL unavailable (fall back to REST),
+#          2 = confirmed missing/invalid required closeout PR (caller fail-open).
+_cost_verify_pr_batch_graphql() {
+	local issue_number="$1" repo_slug="$2"
+	shift 2
+	[[ "$repo_slug" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 1
+	[[ "$#" -gt 0 ]] || return 0
+
+	local owner="${repo_slug%%/*}" name="${repo_slug#*/}"
+	local fields="" meta_items="" item kind pr pr_num alias idx=0
+	for item in "$@"; do
+		kind="${item%%:*}"
+		pr="${item#*:}"
+		[[ "$kind" == "$_COST_KIND_CLOSEOUT" || "$kind" == "$_COST_KIND_REPORT" ]] || continue
+		if ! _cost_normalize_pr_number "$pr" pr_num; then
+			[[ "$kind" == "$_COST_KIND_REPORT" ]] && continue
+			return 2
+		fi
+		alias="p${idx}"
+		fields+=" ${alias}:pullRequest(number:${pr_num}){number title body mergedAt baseRepository{nameWithOwner}}"
+		if [[ -n "$meta_items" ]]; then
+			meta_items+=","
+		fi
+		meta_items+="{\"alias\":\"${alias}\",\"kind\":\"${kind}\",\"pr\":${pr_num}}"
+		idx=$((idx + 1))
+	done
+	[[ "$idx" -gt 0 ]] || return 0
+
+	local query meta_json="[${meta_items}]"
+	# shellcheck disable=SC2016  # GraphQL variable syntax must remain literal
+	query='query($owner:String!,$name:String!){rateLimit{cost} repository(owner:$owner,name:$name){'"${fields}"'}}'
+
+	local response="" graphql_rc=0
+	response=$(AIDEVOPS_GH_GRAPHQL_COST_FROM_RESPONSE=1 \
+		AIDEVOPS_GH_ROUTE_DECISION="dispatch-cost-pr-batch-exact-cost" \
+		gh api graphql -f owner="$owner" -f name="$name" -f query="$query" 2>/dev/null) || graphql_rc=$?
+	[[ -n "$response" ]] || return 1
+
+	local parsed="" usable="" closeout_failed=""
+	parsed=$(_cost_eval_pr_batch_graphql_json "$response" "$meta_json" \
+		"$repo_slug" "$issue_number" "$graphql_rc") || return 1
+	usable=$(printf '%s' "$parsed" | jq -r '.usable' 2>/dev/null) || return 1
+	[[ "$usable" == "1" ]] || return 1
+	closeout_failed=$(printf '%s' "$parsed" | jq -r '.closeout_failed' 2>/dev/null) || return 1
+	[[ "$closeout_failed" == "1" ]] && return 2
+	printf '%s' "$parsed" | jq -r '.verified[]' 2>/dev/null || return 1
+	return 0
+}
+
+# REST fallback for verifying a batch of candidate PRs when GraphQL is
+# unavailable or unsupported. Preserves fail-open on missing/invalid closeout
+# PRs and skip-on-error for optional prose report PRs.
+# Args: issue number, repo slug, "kind:pr" items...
+# Stdout: "<kind> <pr> <epoch>" lines for verified PRs.
+_cost_verify_pr_batch_rest() {
+	local issue_number="$1" repo_slug="$2"
+	shift 2
+	local link_re item kind pr_number pr_json merge_epoch
+	link_re=$(_cost_issue_link_regex "$issue_number")
+	for item in "$@"; do
+		kind="${item%%:*}"
+		if ! _cost_normalize_pr_number "${item#*:}" pr_number; then
+			[[ "$kind" == "$_COST_KIND_REPORT" ]] && continue
+			return 1
+		fi
+		if ! pr_json=$(gh api "repos/${repo_slug}/pulls/${pr_number}" 2>/dev/null); then
+			[[ "$kind" == "$_COST_KIND_REPORT" ]] && continue
+			return 1
+		fi
+		if ! merge_epoch=$(printf '%s' "$pr_json" | jq -r --arg repo "$repo_slug" --arg link_re "$link_re" '
+			select(.base.repo.full_name == $repo)
+			| select(([.title, .body] | map(. // empty) | join("\n")) | test($link_re))
+			| .merged_at // empty | fromdateiso8601
+		' 2>/dev/null); then
+			[[ "$kind" == "$_COST_KIND_REPORT" ]] && continue
+			return 1
+		fi
+		if [[ "$merge_epoch" =~ ^[0-9]+$ ]]; then
+			printf '%s %s %s\n' "$kind" "$pr_number" "$merge_epoch"
+		fi
+	done
+	return 0
+}
+
+# Verify candidate PRs by reusing live timeline matches first, then fetching
+# remaining PRs in bounded GraphQL batches with REST fallback (GH#43652).
+# Args: issue number, repo slug, candidate lines ("kind pr"), timeline PR map JSON.
+# Stdout: "<kind> <pr> <epoch>" lines for verified PRs.
+# Returns 1 on required closeout failure or parse error.
+_cost_verify_pr_candidates() {
+	local issue_number="$1" repo_slug="$2" candidates="$3" timeline_prs_json="${4:-}"
+	[[ -n "$timeline_prs_json" ]] || timeline_prs_json='{}'
+	local batch_size
+	batch_size=$(_cost_pr_batch_size)
+
+	local plan_lines="" line tag rest
+	plan_lines=$(printf '%s\n' "$candidates" | jq -Rr \
+		--argjson known "$timeline_prs_json" \
+		--arg k_closeout "$_COST_KIND_CLOSEOUT" --arg k_report "$_COST_KIND_REPORT" \
+		--arg digits_re "$_COST_DIGITS_RE" --arg t_num "$_COST_TYPE_NUMBER" '
+		select(length > 0)
+		| split(" ")
+		| select(length == 2 and (.[0] == $k_closeout or .[0] == $k_report)
+			and (.[1] | test($digits_re)))
+		| .[0] as $kind | .[1] as $pr
+		| if ($known[$pr] | type) == $t_num then
+			"v \($kind) \($pr) \($known[$pr])"
+		  else
+			"f \($kind):\($pr)"
+		  end
+	' 2>/dev/null) || return 1
+
+	local -a fetch_items=()
+	local verified_out=""
+	while IFS= read -r line; do
+		[[ -n "$line" ]] || continue
+		tag="${line%% *}"
+		rest="${line#* }"
+		if [[ "$tag" == "v" ]]; then
+			verified_out+="${rest}"$'\n'
+		elif [[ "$tag" == "f" ]]; then
+			fetch_items+=("$rest")
+		fi
+	done <<<"$plan_lines"
+
+	local total="${#fetch_items[@]}" idx=0 graphql_ok=1 batch_out="" batch_rc=0
+	while [[ "$idx" -lt "$total" ]]; do
+		local -a batch=("${fetch_items[@]:$idx:$batch_size}")
+		batch_out=""
+		batch_rc=0
+		if [[ "$graphql_ok" -eq 1 ]]; then
+			batch_out=$(_cost_verify_pr_batch_graphql "$issue_number" "$repo_slug" "${batch[@]}") || batch_rc=$?
+			case "$batch_rc" in
+			0)
+				if [[ -n "$batch_out" ]]; then
+					verified_out+="${batch_out}"$'\n'
+				fi
+				idx=$((idx + batch_size))
+				continue
+				;;
+			2)
+				return 1
+				;;
+			*)
+				graphql_ok=0
+				;;
+			esac
+		fi
+		batch_out=$(_cost_verify_pr_batch_rest "$issue_number" "$repo_slug" "${batch[@]}") || return 1
+		if [[ -n "$batch_out" ]]; then
+			verified_out+="${batch_out}"$'\n'
+		fi
+		idx=$((idx + batch_size))
+	done
+
+	printf '%s' "$verified_out"
+	return 0
+}
+
 # GH#34248: GitHub can omit cross-reference events for delivered partial PRs.
-# Closeout markers supply candidates only; verify each PR through REST before
-# treating its actual merge time as a checkpoint. Never reset from prose alone.
+# Closeout markers supply candidates only; verify each PR through live GitHub
+# PR data (timeline reuse + bounded GraphQL batches with REST fallback,
+# GH#43652) before treating its actual merge time as a checkpoint. Never reset
+# from prose alone.
 # Args: issue number, repo slug, slurped comments JSON.
 # Stdout: JSON with latest verified merge epoch and verified closeout PRs.
 # Returns 1 on fetch/parse failure.
@@ -249,75 +554,63 @@ _cost_checkpoint_from_closeouts() {
 	local issue_number="$1" repo_slug="$2" comments_json="$3"
 	# Delivered checkpoints start a new spend window, not a lifetime budget.
 	# Reference creation time is not merge time; unrelated PRs cannot reset spend.
-	local timeline_json checkpoint_epoch
-	timeline_json=$(gh api "repos/${repo_slug}/issues/${issue_number}/timeline" --paginate --slurp 2>/dev/null) || return 1
-	checkpoint_epoch=$(printf '%s' "$timeline_json" | jq -r --arg repo "$repo_slug" --arg issue "$issue_number" '
-		[.[][]
-		 | select(.event == "cross-referenced")
-		 | .source.issue
-		 | select(.repository.full_name == $repo)
-		 | select(((.title // "") + "\n" + (.body // ""))
-			| test("(?i)\\b(for|ref|resolves)\\s+#" + $issue + "([^0-9]|$)"))
-		 | .pull_request.merged_at // empty
-		 | fromdateiso8601] | max // 0
-	' 2>/dev/null) || return 1
+	local timeline_json timeline_summary checkpoint_epoch timeline_prs_json
+	timeline_json=$(gh api "repos/${repo_slug}/issues/${issue_number}/timeline" \
+		--method GET -f per_page=100 --paginate --slurp 2>/dev/null) || return 1
+	timeline_summary=$(_cost_timeline_checkpoint_summary "$issue_number" "$repo_slug" \
+		"$timeline_json") || return 1
+	checkpoint_epoch=$(printf '%s' "$timeline_summary" | jq -r '.epoch' 2>/dev/null) || return 1
+	[[ "$checkpoint_epoch" =~ ^[0-9]+$ ]] || return 1
+	timeline_prs_json=$(printf '%s' "$timeline_summary" | jq -c '.prs' 2>/dev/null) || return 1
 
 	# GH#34342: continuation workers often report merged checkpoints only as
 	# "PR #N" prose in their signed comments, with neither timeline events nor a
 	# closeout marker. Those mentions are candidates only (at most the three
-	# highest numbers, to bound REST calls); unlike closeouts, an unreadable or
+	# highest numbers, to bound lookups); unlike closeouts, an unreadable or
 	# non-PR mention is skipped rather than failing the whole aggregation.
-	local candidates kind pr_number pr_json merge_epoch trusted_logins
-	local verified_closeouts='[]' verified_reports='[]'
+	local candidates trusted_logins verified_lines=""
 	trusted_logins=$(_cost_verified_nominator_logins "$repo_slug" "$comments_json") || return 1
 	candidates=$(printf '%s' "$comments_json" | jq -r --arg repo "$repo_slug" --argjson logins "$trusted_logins" \
-		--arg sig "$_COST_SIGNATURE_MARKER" --argjson assoc "$_COST_TRUSTED_ASSOCIATIONS" '
+		--arg sig "$_COST_SIGNATURE_MARKER" --argjson assoc "$_COST_TRUSTED_ASSOCIATIONS" \
+		--arg k_closeout "$_COST_KIND_CLOSEOUT" --arg k_report "$_COST_KIND_REPORT" '
 		[.[][] | select(((.author_association // "NONE") as $a | $assoc | index($a) != null)
 			or ((.user.login // "") as $who | $logins | index($who) != null))
 		 | .body // ""] as $trusted
 		| ([$trusted[] | scan("<!-- PARTIAL_PARENT_CLOSEOUT:PR#([0-9]+) -->") | .[0] | tonumber]
 			| unique) as $closeouts
-		| ($closeouts[] | "closeout \(.)"),
+		| ($closeouts[] | "\($k_closeout) \(.)"),
 		  ([$trusted[] | select(contains($sig))
 			| select(test("<!-- PARTIAL_PARENT_CLOSEOUT:PR#[0-9]+ -->") | not)
 			| (scan("\\bPR #([0-9]+)\\b") | .[0] | tonumber),
 			  (scan("https://github\\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([0-9]+)\\b")
 				| select(.[0] == $repo) | .[1] | tonumber)]
-			| unique - $closeouts | reverse | .[:3][] | "report \(.)")
+			| unique - $closeouts | reverse | .[:3][] | "\($k_report) \(.)")
 	' 2>/dev/null) || return 1
-	while read -r kind pr_number; do
-		[[ "$pr_number" =~ ^[0-9]+$ ]] || continue
-		if ! pr_json=$(gh api "repos/${repo_slug}/pulls/${pr_number}" 2>/dev/null); then
-			[[ "$kind" == "report" ]] && continue
-			return 1
-		fi
-		if ! merge_epoch=$(printf '%s' "$pr_json" | jq -r --arg repo "$repo_slug" --arg issue "$issue_number" '
-			select(.base.repo.full_name == $repo)
-			| select(((.title // "") + "\n" + (.body // ""))
-				| test("(?i)\\b(for|ref|resolves)\\s+#" + $issue + "([^0-9]|$)"))
-			| .merged_at // empty | fromdateiso8601
-		' 2>/dev/null); then
-			[[ "$kind" == "report" ]] && continue
-			return 1
-		fi
-		if [[ "$merge_epoch" =~ ^[0-9]+$ ]]; then
-			if [[ "$kind" == "closeout" ]]; then
-				verified_closeouts=$(printf '%s' "$verified_closeouts" | jq -c \
-					--argjson pr "$pr_number" --argjson epoch "$merge_epoch" \
-					'. + [{pr: $pr, epoch: $epoch}]') || return 1
-			else
-				verified_reports=$(printf '%s' "$verified_reports" | jq -c \
-					--argjson pr "$pr_number" --argjson epoch "$merge_epoch" \
-					'. + [{pr: $pr, epoch: $epoch}]') || return 1
-			fi
-			if [[ "$merge_epoch" -gt "$checkpoint_epoch" ]]; then
-				checkpoint_epoch="$merge_epoch"
-			fi
-		fi
-	done <<<"$candidates"
-	jq -cn --argjson epoch "$checkpoint_epoch" --argjson closeouts "$verified_closeouts" \
-		--argjson reports "$verified_reports" --arg repo "$repo_slug" --argjson logins "$trusted_logins" \
-		'{epoch: $epoch, closeouts: $closeouts, reports: $reports, repo: $repo, trusted_logins: $logins}' || return 1
+	if [[ -n "$candidates" ]]; then
+		verified_lines=$(_cost_verify_pr_candidates "$issue_number" "$repo_slug" \
+			"$candidates" "$timeline_prs_json") || return 1
+	fi
+	printf '%s\n' "$verified_lines" | jq -Rsc \
+		--argjson base_epoch "$checkpoint_epoch" \
+		--arg repo "$repo_slug" \
+		--argjson logins "$trusted_logins" \
+		--arg k_closeout "$_COST_KIND_CLOSEOUT" \
+		--arg k_report "$_COST_KIND_REPORT" \
+		--arg digits_re "$_COST_DIGITS_RE" '
+		[split("\n")[]
+		 | select(length > 0)
+		 | split(" ")
+		 | select(length == 3 and (.[0] == $k_closeout or .[0] == $k_report)
+			and (.[1] | test($digits_re)) and (.[2] | test($digits_re)))
+		 | {kind: .[0], pr: (.[1] | tonumber), epoch: (.[2] | tonumber)}] as $items
+		| {
+			epoch: (([$base_epoch] + [$items[].epoch]) | max // 0),
+			closeouts: [$items[] | select(.kind == $k_closeout) | {pr, epoch}],
+			reports: [$items[] | select(.kind == $k_report) | {pr, epoch}],
+			repo: $repo,
+			trusted_logins: $logins
+		  }
+	' || return 1
 	return 0
 }
 
