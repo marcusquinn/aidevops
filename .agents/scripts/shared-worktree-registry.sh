@@ -543,29 +543,27 @@ _wt_record_owner() {
 	local mode="$1" wt_path="$2" branch="$3"
 	shift 3
 	local task_id="" batch_id="" session_id="" owner_pid_override="" lifecycle_opt_out=0
-	local option
 	while [[ $# -gt 0 ]]; do
-		option="$1"
+		local option="$1"
 		shift
 		case "$option" in
 		--no-lifecycle-admit)
 			lifecycle_opt_out=1
 			;;
-		--task)
-			task_id="${1:-}"
-			shift || return 1
-			;;
-		--batch)
-			batch_id="${1:-}"
-			shift || return 1
-			;;
-		--session)
-			session_id="${1:-}"
-			shift || return 1
-			;;
-		--owner-pid)
-			owner_pid_override="${1:-}"
-			shift || return 1
+		--task | --batch | --session | --owner-pid)
+			# An explicit empty task is valid; a missing value must not eat a flag.
+			[[ $# -gt 0 ]] || return 1
+			local value="$1"
+			case "$value" in
+			--task | --batch | --session | --owner-pid | --no-lifecycle-admit) return 1 ;;
+			esac
+			case "$option" in
+			--task) task_id="$value" ;;
+			--batch) batch_id="$value" ;;
+			--session) session_id="$value" ;;
+			--owner-pid) owner_pid_override="$value" ;;
+			esac
+			shift
 			;;
 		esac
 	done
