@@ -192,6 +192,20 @@ def check_secondary(doc, policy, classes):
     return check_secondary_bump(doc, policy, classes, sys.modules[__name__])
 
 
+def check_image_bump(doc, policy, classes):
+    """Secondary-image (GH#42909) or base-image (GH#43601) bump: package patch plus one proven FROM pin."""
+    validate_pin_fields(policy)
+    # aidevops:trust-boundary — the companion verifier is never a generic
+    # substitution target; any change to it leaves the policy.
+    image_classes = dict(classes)
+    image_classes["check_files"] = classes["check_files"] - {
+        companion_verify_file(policy, classes["changelog_files"] | classes["pinned_files"])}
+    if doc.get("finding_secondary") is not None:
+        return check_secondary(doc, policy, image_classes)
+    from cloudron_base_image import check_base_image_bump
+    return check_base_image_bump(doc, policy, image_classes, sys.modules[__name__])
+
+
 def check(doc, repository):
     require(isinstance(doc, dict), "input must be an object")
     policy = doc.get("policy")
@@ -200,19 +214,8 @@ def check(doc, repository):
     classes = {key: policy_paths(policy, key) for key in POLICY_FILE_CLASSES}
     changelogs, pinned, checks = (classes[key] for key in POLICY_FILE_CLASSES)
     require(not (changelogs & pinned or changelogs & checks or pinned & checks), "policy file classes overlap")
-    if doc.get("finding_secondary") is not None:
-        validate_pin_fields(policy)
-        # aidevops:trust-boundary — the companion verifier is never a generic
-        # secondary substitution target; any change to it leaves the policy.
-        secondary_classes = dict(classes)
-        secondary_classes["check_files"] = checks - {companion_verify_file(policy, changelogs | pinned)}
-        return check_secondary(doc, policy, secondary_classes)
-    if doc.get("finding_compatibility") is not None:
-        validate_pin_fields(policy)
-        base_classes = dict(classes)
-        base_classes["check_files"] = checks - {companion_verify_file(policy, changelogs | pinned)}
-        from cloudron_base_image import check_base_image_bump
-        return check_base_image_bump(doc, policy, base_classes, sys.modules[__name__])
+    if doc.get("finding_secondary") is not None or doc.get("finding_compatibility") is not None:
+        return check_image_bump(doc, policy, classes)
     verify_file = companion_verify_file(policy, changelogs | pinned)
     baseline_file = catalog_baseline_file(policy)
     # Companion verification is byte-exact, never generic version substitution.
