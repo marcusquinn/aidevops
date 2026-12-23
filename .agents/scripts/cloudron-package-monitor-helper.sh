@@ -442,6 +442,7 @@ _cloudron_monitor_policy_brief() {
 - ${manifest_rule}
 - ${pinned_rule}
 - Changelogs: additions only. Do not edit README, docs, scripts or any other file outside Files Scope, even to refresh derived values. Optional runtime script improvements (for example helper scripts shipped in the package) belong in a separate follow-up issue/PR, not in a routine upstream bump; bundle them only when required for compatibility or safety, and expect that doing so intentionally requires a per-release \`sudo aidevops approve\`.
+- If \`catalog / preflight\` fails due to a pre-existing \`Dockerfile\` or base-image build break (such as \`packages.redis.io\` \`NO_PUBKEY 1DAFBC586C45B649\`), do not silently bundle the Dockerfile fix into the routine upstream bump PR without calling it out — either file a separate non-release \`auto-dispatch\` build-fix issue in the same repo first (so the upstream bump stays \`ROUTINE_BUMP\` under the standing policy once rebased), or if bundled, explicitly report the \`check-policy\` \`NOT_ROUTINE\` reason on the PR before requesting approval.
 - Keep the PR's closing reference to this upstream finding issue; the routine classifier requires exactly one open, trusted finding.
 - After running \`cloudron-release-approval-helper.sh request <repo> <pr>\` (once checks pass), run \`cloudron-release-approval-helper.sh check-policy <repo> <pr>\` and fix any unintended \`NOT_ROUTINE\` formatting drift before handoff.
 EOF

@@ -1644,6 +1644,90 @@ test_monitor_compatibility_uses_remote_default_branch() {
 	return 0
 }
 
+test_monitor_redis_apt_compatibility_and_brief_split_guidance() {
+	local home_dir="${TEST_ROOT}/redis-apt-home"
+	local repo_dir="${TEST_ROOT}/redis-apt-package"
+	local bin_dir="${TEST_ROOT}/redis-apt-bin"
+	local log_file="${TEST_ROOT}/redis-apt-issues.log"
+	local out=""
+	write_fake_commands "$bin_dir"
+	write_fixture "$home_dir" "$repo_dir"
+	: >"$log_file"
+
+	# 1. cloudron/base:6.0.2 + RUN apt-get update without redis.list cleanup -> reports compatibility finding.
+	HOME="$home_dir" PATH="${bin_dir}:$PATH" MONITOR_TEST_LOG="$log_file" \
+		MONITOR_REMOTE_DOCKERFILE="$(printf 'FROM %s\nRUN apt-get update && apt-get install -y curl\n' "$PINNED_BASE")" \
+		CLOUDRON_PACKAGE_ISSUE_WRAPPER="${bin_dir}/gh_create_issue" bash "$HELPER" compatibility --apply >/dev/null
+	assert_equal 1 "$(grep -c '^CALL exampleorg/example-package$' "$log_file" || true)" "base 6.0.x with raw apt-get update files compatibility finding"
+	assert_equal 1 "$(grep -Fc '/etc/apt/sources.list.d/redis.list' "$log_file" || true)" "finding names redis.list remediation"
+	assert_equal 1 "$(grep -Fc 'NO_PUBKEY 1DAFBC586C45B649' "$log_file" || true)" "finding names NO_PUBKEY failure"
+
+	# Verify audit-only policy behavior and stage/order edge cases directly in release lib.
+	out=$(
+		# shellcheck source=../cloudron-package-release-lib.sh
+		source "${SCRIPT_DIR}/../cloudron-package-release-lib.sh"
+		cloudron_package_unavailable_sources() { return 0; }
+		printf 'FROM %s\nRUN apt-get update && rm -f /etc/apt/sources.list.d/redis.list\n' "$PINNED_BASE" >"${repo_dir}/Dockerfile"
+		if cloudron_package_compatibility_findings "$repo_dir" CloudronManifest.json audit >/dev/null; then
+			printf 'after_order=clean\n'
+		else
+			printf 'after_order=finding\n'
+		fi
+		if cloudron_package_compatibility_findings "$repo_dir" CloudronManifest.json release >/dev/null; then
+			printf 'release_policy=clean\n'
+		else
+			printf 'release_policy=finding\n'
+		fi
+		printf 'FROM %s\nRUN rm -f /etc/apt/sources.list.d/redis.list \\\n  && apt-get update \\\n  && apt-get install -y curl\n' "$PINNED_BASE" >"${repo_dir}/Dockerfile"
+		if cloudron_package_compatibility_findings "$repo_dir" CloudronManifest.json audit >/dev/null; then
+			printf 'rm_before_multiline=clean\n'
+		else
+			printf 'rm_before_multiline=finding\n'
+		fi
+		printf 'FROM %s\nRUN curl -fsSL https://example.com/key | gpg --dearmor -o /usr/share/keyrings/redis-archive-keyring.gpg\nRUN apt-get update\n' "$PINNED_BASE" >"${repo_dir}/Dockerfile"
+		if cloudron_package_compatibility_findings "$repo_dir" CloudronManifest.json audit >/dev/null; then
+			printf 'keyring_refresh=clean\n'
+		else
+			printf 'keyring_refresh=finding\n'
+		fi
+		printf 'FROM %s\nCMD ["/app/code/start.sh"]\n' "$PINNED_BASE" >"${repo_dir}/Dockerfile"
+		if cloudron_package_compatibility_findings "$repo_dir" CloudronManifest.json audit >/dev/null; then
+			printf 'no_apt=clean\n'
+		else
+			printf 'no_apt=finding\n'
+		fi
+	)
+	assert_equal 1 "$(grep -Fc 'after_order=finding' <<<"$out" || true)" "removing redis.list after apt-get update still reports finding"
+	assert_equal 1 "$(grep -Fc 'release_policy=clean' <<<"$out" || true)" "redis.list check stays audit-only under release policy"
+	assert_equal 1 "$(grep -Fc 'rm_before_multiline=clean' <<<"$out" || true)" "removing redis.list before multiline apt-get update is clean"
+	assert_equal 1 "$(grep -Fc 'keyring_refresh=clean' <<<"$out" || true)" "refreshing redis-archive-keyring.gpg before apt-get update is clean"
+	assert_equal 1 "$(grep -Fc 'no_apt=clean' <<<"$out" || true)" "base 6.0.x without apt-get update is clean"
+
+	# 2. cloudron/base:6.0.2 + RUN rm -f /etc/apt/sources.list.d/redis.list && apt-get update -> clean in monitor sweep.
+	: >"$log_file"
+	HOME="$home_dir" PATH="${bin_dir}:$PATH" MONITOR_TEST_LOG="$log_file" \
+		MONITOR_REMOTE_DOCKERFILE="$(printf 'FROM %s\nRUN rm -f /etc/apt/sources.list.d/redis.list && apt-get update\n' "$PINNED_BASE")" \
+		CLOUDRON_PACKAGE_ISSUE_WRAPPER="${bin_dir}/gh_create_issue" bash "$HELPER" compatibility --apply >/dev/null
+	assert_equal 0 "$(grep -c '^CALL ' "$log_file" || true)" "base 6.0.x with redis.list removal before apt-get update files no finding"
+
+	# 3. cloudron/base:6.0.2 without apt-get update -> clean in monitor sweep.
+	HOME="$home_dir" PATH="${bin_dir}:$PATH" MONITOR_TEST_LOG="$log_file" \
+		MONITOR_REMOTE_DOCKERFILE="$(printf 'FROM %s\nCMD ["/app/code/start.sh"]\n' "$PINNED_BASE")" \
+		CLOUDRON_PACKAGE_ISSUE_WRAPPER="${bin_dir}/gh_create_issue" bash "$HELPER" compatibility --apply >/dev/null
+	assert_equal 0 "$(grep -c '^CALL ' "$log_file" || true)" "base 6.0.x without apt-get update files no finding"
+
+	# 4. _cloudron_monitor_policy_brief renders pre-existing build-fix split guidance.
+	out=$(
+		# shellcheck source=../cloudron-package-monitor-helper.sh
+		source "$HELPER"
+		_cloudron_monitor_policy_brief 67 '{"pinned_files":["Dockerfile"]}' upstream-v0.29.0
+	)
+	assert_equal 1 "$(grep -Fc 'NO_PUBKEY 1DAFBC586C45B649' <<<"$out" || true)" "policy brief mentions pre-existing Redis APT build break"
+	assert_equal 1 "$(grep -Fc "separate non-release \`auto-dispatch\` build-fix issue" <<<"$out" || true)" "policy brief guides splitting pre-existing Dockerfile fixes"
+	assert_equal 1 "$(grep -Fc "explicitly report the \`check-policy\` \`NOT_ROUTINE\` reason" <<<"$out" || true)" "policy brief requires reporting NOT_ROUTINE when bundled"
+	return 0
+}
+
 main() {
 	TEST_ROOT=$(mktemp -d)
 	trap cleanup EXIT
@@ -1652,6 +1736,7 @@ main() {
 	test_monitor_reconciles_catalog_once
 	test_monitor_deduplicates_and_preserves_source
 	test_monitor_compatibility_uses_remote_default_branch
+	test_monitor_redis_apt_compatibility_and_brief_split_guidance
 	test_monitor_setup_audit_reports_gaps
 	test_monitor_reports_stranded_upstream_findings
 	test_monitor_supersedes_only_idle_upstream_findings
