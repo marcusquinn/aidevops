@@ -77,6 +77,12 @@ FIXTURE_COMMENTS_JSON="${TEST_ROOT}/fixture-comments.json"
 FIXTURE_TIMELINE_JSON="${TEST_ROOT}/fixture-timeline.json"
 FIXTURE_PR_JSON="${TEST_ROOT}/fixture-pr.json"
 FIXTURE_EARLY_PR_JSON="${TEST_ROOT}/fixture-early-pr.json"
+FIXTURE_PR_MAP_JSON="${TEST_ROOT}/fixture-pr-map.json"
+FIXTURE_GQL_PR_MODE="${TEST_ROOT}/fixture-gql-pr-mode"
+FIXTURE_REST_PR_MAP="${TEST_ROOT}/fixture-rest-pr-map"
+: >"$FIXTURE_GQL_PR_MODE"
+: >"$FIXTURE_REST_PR_MAP"
+printf '{}' >"$FIXTURE_PR_MAP_JSON"
 # Collaborator permission verdict for permission lookups: a permission name,
 # "404" (confirmed non-collaborator) or "fail" (API error). Default: 404.
 FIXTURE_PERMISSION="${TEST_ROOT}/fixture-permission"
@@ -110,6 +116,7 @@ fi
 # gh api repos/<slug>/issues/<num>/comments --paginate
 if [[ "\$1" == "api" ]]; then
 	# Exact batched status-label snapshot used by ensure_status_labels_exist.
+	[[ "\$2" == "graphql" && -s "${FIXTURE_GQL_PR_MODE}" && " \$* " == *"pullRequest(number:"* ]] && exec "${STUB_DIR}/gh-graphql-pr" "\$@"
 	if [[ "\$2" == "graphql" ]]; then
 		cat "${FIXTURE_STATUS_JSON}"
 		exit 0
@@ -131,14 +138,7 @@ if [[ "\$1" == "api" ]]; then
 		exit 0
 	fi
 	[[ " \$* " == *"/collaborators/"*"/permission "* ]] && exec "${STUB_DIR}/gh-permission" "\$@"
-	if [[ "\$2" == "repos/"*"/pulls/"* ]]; then
-		if [[ "\$2" == "repos/owner/repo/pulls/41" ]]; then
-			cat "${FIXTURE_EARLY_PR_JSON}" 2>/dev/null || exit 1
-			exit 0
-		fi
-		cat "${FIXTURE_PR_JSON}" 2>/dev/null || exit 1
-		exit 0
-	fi
+	[[ "\$2" == "repos/"*"/pulls/"* ]] && exec "${STUB_DIR}/gh-rest-pr" "\$@"
 	if [[ "\$2" == "user" ]]; then
 		echo '{"login":"test-runner"}'
 		exit 0
@@ -192,6 +192,66 @@ exit 0
 STUB
 	chmod +x "${STUB_DIR}/gh"
 	write_stub_gh_permission
+	write_stub_gh_rest_pr
+	write_stub_gh_graphql_pr
+	return 0
+}
+
+write_stub_gh_rest_pr() {
+	cat >"${STUB_DIR}/gh-rest-pr" <<STUB
+#!/usr/bin/env bash
+if [[ -s "${FIXTURE_REST_PR_MAP}" ]]; then
+	pr_num="\${2##*/}"
+	jq -ce --arg n "\$pr_num" '.[\$n] | objects | {base:{repo:{full_name:(.baseRepository.nameWithOwner // "")}},title:(.title // ""),body:(.body // ""),merged_at:.mergedAt}' "${FIXTURE_PR_MAP_JSON}" 2>/dev/null || exit 1
+	exit 0
+fi
+if [[ "\$2" == "repos/owner/repo/pulls/41" ]]; then
+	cat "${FIXTURE_EARLY_PR_JSON}" 2>/dev/null || exit 1
+	exit 0
+fi
+cat "${FIXTURE_PR_JSON}" 2>/dev/null || exit 1
+exit 0
+STUB
+	chmod +x "${STUB_DIR}/gh-rest-pr"
+	return 0
+}
+
+write_stub_gh_graphql_pr() {
+	cat >"${STUB_DIR}/gh-graphql-pr" <<STUB
+#!/usr/bin/env bash
+mode=\$(<"${FIXTURE_GQL_PR_MODE}")
+if [[ "\$mode" == "rate_limit" ]]; then
+	printf '{"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}\n'
+	exit 1
+fi
+query=""
+for arg in "\$@"; do
+	if [[ "\$arg" == query=* ]]; then
+		query="\${arg#query=}"
+	fi
+done
+pairs=\$(printf '%s\n' "\$query" | grep -Eo 'p[0-9]+:pullRequest\\(number:[0-9]+\\)' || true)
+response=\$(printf '%s\n' "\$pairs" | jq -Rsc --slurpfile map "${FIXTURE_PR_MAP_JSON}" '
+	(\$map[0] // {}) as \$m
+	| [split("\\n")[] | select(length > 0)
+	   | capture("^(?<alias>p[0-9]+):pullRequest\\\\(number:(?<num>[0-9]+)\\\\)\$")] as \$reqs
+	| {
+		data: {
+			rateLimit: {cost: 1},
+			repository: (reduce \$reqs[] as \$r ({}; .[\$r.alias] = (\$m[\$r.num] // null)))
+		},
+		errors: [\$reqs[] | select((\$m[.num] // null) == null)
+			| {type: "NOT_FOUND", path: ["repository", .alias], message: "Could not resolve to a PullRequest"}]
+	  }
+	| if (.errors | length) == 0 then del(.errors) else . end
+') || exit 1
+printf '%s\n' "\$response"
+if printf '%s' "\$response" | jq -e '(.errors // [] | length) > 0' >/dev/null 2>&1; then
+	exit 1
+fi
+exit 0
+STUB
+	chmod +x "${STUB_DIR}/gh-graphql-pr"
 	return 0
 }
 
@@ -1117,6 +1177,311 @@ run_check_cost_budget 18309 "owner/defaults" simple
 assertion_rc=1
 if [[ "$rc" -eq 0 && "$output" == *"budget=20000K"* ]]; then assertion_rc=0; fi
 print_result "GH#40483: unmeasured simple tier keeps the 20M limit" "$assertion_rc" "(rc=$rc output='$output')"
+
+# =============================================================================
+# GH#43652 — bounded historical PR verification, timeline reuse, live edits,
+# partial failure semantics, and REST fallback
+# =============================================================================
+export AIDEVOPS_STATE_DIR="${TEST_ROOT}/state-gh43652"
+printf 'map' >"$FIXTURE_GQL_PR_MODE"
+: >"$FIXTURE_REST_PR_MAP"
+printf '[]' >"$FIXTURE_TIMELINE_JSON"
+write_fixture_issue '[{"name":"tier:standard"}]'
+
+count_stub_matches() {
+	local pattern="$1"
+	local matched=0
+	matched=$(grep -Ec "$pattern" "$STUB_LOG" 2>/dev/null || true)
+	printf '%s\n' "${matched:-0}"
+	return 0
+}
+
+run_cached_sum() {
+	local issue="$1" ts="$2"
+	bash -c '
+		SCRIPT_DIR="$1"
+		source "${SCRIPT_DIR}/shared-constants.sh"
+		source "${SCRIPT_DIR}/dispatch-dedup-cost.sh"
+		_sum_issue_token_spend "$2" "owner/repo" "$3"
+	' _ "$TEST_SCRIPTS_DIR" "$issue" "$ts" 2>/dev/null || return 1
+	return 0
+}
+
+# Build a 189-closeout + 3-report multi-checkpoint replay (192 PRs, all missing
+# from the timeline). PR #1050 (mid-history, NOT among the newest PR numbers)
+# holds the latest merge timestamp and supplies a resumed-session baseline.
+jq -n '
+	[range(1; 190) | . as $i | {
+		created_at: (if $i == 50 then "2026-12-02T00:30:30Z"
+			else ("2026-12-01T" + (($i / 60 | floor | tostring) | if length == 1 then "0" + . else . end)
+				+ ":" + (($i % 60 | tostring) | if length == 1 then "0" + . else . end) + ":30Z") end),
+		author_association: "MEMBER",
+		user: {login: "worker-a"},
+		body: (if $i == 50 then
+				"<!-- PARTIAL_PARENT_CLOSEOUT:PR#1050 -->\n<!-- aidevops:usage:full-v1 -->\nspent 1h and 1,000,000 tokens"
+			else
+				"<!-- PARTIAL_PARENT_CLOSEOUT:PR#\(1000 + $i) -->\nspent 5m and 200,000 tokens"
+			end)
+	}]
+	+ [range(1; 4) | {
+		created_at: "2026-12-02T00:0\(.):30Z",
+		author_association: "MEMBER",
+		user: {login: "worker-b"},
+		body: "Merged PR #\(2000 + .).\n<!-- aidevops:sig -->\nspent 5m and 100,000 tokens"
+	}]
+	+ [{
+		created_at: "2026-12-02T00:15:00Z",
+		author_association: "MEMBER",
+		user: {login: "worker-c"},
+		body: "Pre-checkpoint attempt.\n<!-- aidevops:sig -->\n<!-- aidevops:usage:full-v1 -->\nspent 5m and 700,000 tokens"
+	},
+	{
+		created_at: "2026-12-02T00:35:30Z",
+		author_association: "MEMBER",
+		user: {login: "worker-a"},
+		body: "Post-checkpoint continuation.\n<!-- aidevops:sig -->\n<!-- aidevops:usage:full-v1 -->\nspent 1h 5m and 1,240,000 tokens"
+	}]
+' >"$FIXTURE_COMMENTS_JSON"
+
+jq -n '
+	(reduce range(1; 190) as $i ({};
+		.[(1000 + $i) | tostring] = {
+			number: (1000 + $i),
+			title: "Partial \(1000 + $i)",
+			body: "For #18401",
+			mergedAt: (if $i == 50 then "2026-12-02T00:30:00Z" else "2026-12-01T00:00:00Z" end),
+			baseRepository: {nameWithOwner: "owner/repo"}
+		}))
+	+ (reduce range(1; 4) as $j ({};
+		.[(2000 + $j) | tostring] = {
+			number: (2000 + $j),
+			title: "Report \(2000 + $j)",
+			body: "For #18401",
+			mergedAt: "2026-12-02T00:00:00Z",
+			baseRepository: {nameWithOwner: "owner/repo"}
+		}))
+' >"$FIXTURE_PR_MAP_JSON"
+
+REPLAY_T1="2026-12-02T00:35:30Z"
+REPLAY_T2="2026-12-02T00:40:00Z"
+REPLAY_T3="2026-12-02T00:45:00Z"
+REPLAY_META_T1="{\"state\":\"OPEN\",\"assignees\":[],\"labels\":[{\"name\":\"tier:standard\"}],\"updatedAt\":\"${REPLAY_T1}\"}"
+REPLAY_META_T2="{\"state\":\"OPEN\",\"assignees\":[],\"labels\":[{\"name\":\"tier:standard\"}],\"updatedAt\":\"${REPLAY_T2}\"}"
+REPLAY_META_T3="{\"state\":\"OPEN\",\"assignees\":[],\"labels\":[{\"name\":\"tier:standard\"}],\"updatedAt\":\"${REPLAY_T3}\"}"
+
+# 1. Cold 192-PR replay uses 5 bounded GraphQL batches (0 serial /pulls/ calls)
+#    and preserves the out-of-order mid-history cutoff + cumulative session baseline.
+: >"$STUB_LOG"
+sum_output=$(run_cached_sum 18401 "$REPLAY_T1")
+gql_calls=$(count_stub_matches '^api graphql ')
+pull_calls=$(count_stub_matches 'repos/owner/repo/pulls/')
+assertion_rc=1
+if [[ "$sum_output" == "240000|1" && "$gql_calls" -eq 5 && "$pull_calls" -eq 0 ]]; then assertion_rc=0; fi
+print_result "GH#43652: cold 192-PR replay verifies mid-history cutoff and baseline in 5 GraphQL batches (0 serial pulls)" "$assertion_rc" \
+	"(sum='$sum_output' gql=$gql_calls pulls=$pull_calls)"
+
+# 2. Unchanged updatedAt reuses aggregate cache (0 remote calls).
+: >"$STUB_LOG"
+run_cached_check 18401 "$REPLAY_META_T1"
+gql_calls=$(count_stub_matches '^api graphql ')
+pull_calls=$(count_stub_matches 'repos/owner/repo/pulls/')
+comment_calls=$(count_comment_calls 18401)
+assertion_rc=1
+if [[ "$rc" -eq 1 && "$comment_calls" -eq 0 && "$gql_calls" -eq 0 && "$pull_calls" -eq 0 ]]; then assertion_rc=0; fi
+print_result "GH#43652: unchanged updatedAt reuses full-v1 cache after multi-checkpoint replay" "$assertion_rc" \
+	"(rc=$rc comments=$comment_calls gql=$gql_calls pulls=$pull_calls)"
+
+# 3. Repeat guard after only an operational comment changes updatedAt keeps
+#    aggregate invalidation, excludes ops spend, and avoids serial pull calls.
+jq '. + [{
+	created_at: "2026-12-02T00:40:00Z",
+	author_association: "OWNER",
+	user: {login: "runner"},
+	body: "<!-- ops:start -->\nDISPATCH_CLAIM nonce=abc\n<!-- ops:end -->\n<!-- aidevops:sig -->\nspent 16h and 99,000,000 tokens as a headless worker."
+}]' "$FIXTURE_COMMENTS_JSON" >"${FIXTURE_COMMENTS_JSON}.tmp" && mv "${FIXTURE_COMMENTS_JSON}.tmp" "$FIXTURE_COMMENTS_JSON"
+: >"$STUB_LOG"
+run_cached_check 18401 "$REPLAY_META_T2"
+gql_calls=$(count_stub_matches '^api graphql ')
+pull_calls=$(count_stub_matches 'repos/owner/repo/pulls/')
+comment_calls=$(count_comment_calls 18401)
+assertion_rc=1
+if [[ "$rc" -eq 1 && -z "$output" && "$comment_calls" -eq 1 && "$gql_calls" -eq 5 && "$pull_calls" -eq 0 ]]; then assertion_rc=0; fi
+print_result "GH#43652: second guard after ops comment stays bounded (5 GraphQL batches, 0 serial pulls)" "$assertion_rc" \
+	"(rc=$rc comments=$comment_calls gql=$gql_calls pulls=$pull_calls output='$output')"
+
+# 4. Edited PR body removing issue linkage between guards cannot create a false reset.
+jq '.["1050"].body = "For #99999"' "$FIXTURE_PR_MAP_JSON" >"${FIXTURE_PR_MAP_JSON}.tmp" && mv "${FIXTURE_PR_MAP_JSON}.tmp" "$FIXTURE_PR_MAP_JSON"
+: >"$STUB_LOG"
+run_cached_check 18401 "$REPLAY_META_T3"
+pull_calls=$(count_stub_matches 'repos/owner/repo/pulls/')
+assertion_rc=1
+if [[ "$rc" -eq 0 && "$output" == *"COST_BUDGET_EXCEEDED"* && "$pull_calls" -eq 0 ]]; then assertion_rc=0; fi
+print_result "GH#43652: edited PR body removing linkage immediately revokes false budget reset" "$assertion_rc" \
+	"(rc=$rc pulls=$pull_calls output='$output')"
+
+# 5. Untrusted nominator, unrelated repo, prefix collision and unmerged PR in
+#    GraphQL batches cannot reset spend.
+cat >"$FIXTURE_COMMENTS_JSON" <<'JSON'
+[
+  {"created_at":"2026-12-03T10:00:00Z","author_association":"MEMBER","user":{"login":"w"},"body":"spent 5m and 500,000 tokens"},
+  {"created_at":"2026-12-03T11:00:00Z","author_association":"MEMBER","user":{"login":"w"},"body":"spent 5m and 400,000 tokens"},
+  {"created_at":"2026-12-03T12:00:30Z","author_association":"NONE","user":{"login":"outsider"},"body":"<!-- PARTIAL_PARENT_CLOSEOUT:PR#3001 -->"},
+  {"created_at":"2026-12-03T12:00:31Z","author_association":"MEMBER","user":{"login":"w"},"body":"<!-- PARTIAL_PARENT_CLOSEOUT:PR#3002 -->"},
+  {"created_at":"2026-12-03T12:00:32Z","author_association":"MEMBER","user":{"login":"w"},"body":"<!-- PARTIAL_PARENT_CLOSEOUT:PR#3003 -->"},
+  {"created_at":"2026-12-03T12:00:33Z","author_association":"MEMBER","user":{"login":"w"},"body":"<!-- PARTIAL_PARENT_CLOSEOUT:PR#3004 -->"}
+]
+JSON
+cat >"$FIXTURE_PR_MAP_JSON" <<'JSON'
+{
+  "3001":{"number":3001,"title":"Valid if trusted","body":"For #18402","mergedAt":"2026-12-03T12:00:00Z","baseRepository":{"nameWithOwner":"owner/repo"}},
+  "3002":{"number":3002,"title":"Other repo","body":"For #18402","mergedAt":"2026-12-03T12:00:00Z","baseRepository":{"nameWithOwner":"other/repo"}},
+  "3003":{"number":3003,"title":"Prefix collision","body":"For #184020","mergedAt":"2026-12-03T12:00:00Z","baseRepository":{"nameWithOwner":"owner/repo"}},
+  "3004":{"number":3004,"title":"Unmerged","body":"For #18402","mergedAt":null,"baseRepository":{"nameWithOwner":"owner/repo"}}
+}
+JSON
+: >"$STUB_LOG"
+sum_output=$(run_cached_sum 18402 "2026-12-03T12:00:33Z")
+assertion_rc=1
+if [[ "$sum_output" == "900000|2" ]] && ! grep -q 'pullRequest(number:3001)' "$STUB_LOG"; then assertion_rc=0; fi
+print_result "GH#43652: untrusted, unrelated, prefix-colliding and unmerged PRs cannot reset budget" "$assertion_rc" \
+	"(sum='$sum_output')"
+
+# 6a. Partial GraphQL NOT_FOUND skips optional prose report while keeping closeout verification.
+cat >"$FIXTURE_COMMENTS_JSON" <<'JSON'
+[
+  {"created_at":"2026-12-04T10:00:00Z","author_association":"MEMBER","user":{"login":"w"},"body":"spent 5m and 700,000 tokens"},
+  {"created_at":"2026-12-04T12:00:20Z","author_association":"MEMBER","user":{"login":"w"},"body":"<!-- PARTIAL_PARENT_CLOSEOUT:PR#3010 -->"},
+  {"created_at":"2026-12-04T12:01:00Z","author_association":"MEMBER","user":{"login":"w"},"body":"Mentioned PR #3099.\n<!-- aidevops:sig -->\nspent 5m and 300,000 tokens"}
+]
+JSON
+cat >"$FIXTURE_PR_MAP_JSON" <<'JSON'
+{
+  "3010":{"number":3010,"title":"Delivered","body":"For #18403","mergedAt":"2026-12-04T12:00:00Z","baseRepository":{"nameWithOwner":"owner/repo"}}
+}
+JSON
+: >"$STUB_LOG"
+sum_output=$(run_cached_sum 18403 "2026-12-04T12:01:00Z")
+pull_calls=$(count_stub_matches 'repos/owner/repo/pulls/')
+assertion_rc=1
+if [[ "$sum_output" == "300000|1" && "$pull_calls" -eq 0 ]]; then assertion_rc=0; fi
+print_result "GH#43652: missing optional report PR in GraphQL batch is skipped without REST fallback" "$assertion_rc" \
+	"(sum='$sum_output' pulls=$pull_calls)"
+
+# 6b. Missing required closeout PR fails open and never writes an incomplete cache entry.
+cat >"$FIXTURE_COMMENTS_JSON" <<'JSON'
+[
+  {"created_at":"2026-12-04T10:00:00Z","author_association":"MEMBER","user":{"login":"w"},"body":"spent 5m and 900,000 tokens"},
+  {"created_at":"2026-12-04T12:00:20Z","author_association":"MEMBER","user":{"login":"w"},"body":"<!-- PARTIAL_PARENT_CLOSEOUT:PR#3010 -->"},
+  {"created_at":"2026-12-04T12:00:25Z","author_association":"MEMBER","user":{"login":"w"},"body":"<!-- PARTIAL_PARENT_CLOSEOUT:PR#3098 -->"}
+]
+JSON
+: >"$STUB_LOG"
+missing_closeout_rc=0
+sum_output=$(run_cached_sum 18404 "2026-12-04T12:00:25Z") || missing_closeout_rc=$?
+pull_calls=$(count_stub_matches 'repos/owner/repo/pulls/')
+incomplete_cache="${AIDEVOPS_STATE_DIR}/dispatch-cost-cache/full-v1/owner__repo/18404"
+assertion_rc=1
+if [[ "$missing_closeout_rc" -ne 0 && -z "$sum_output" && "$pull_calls" -eq 0 && ! -e "$incomplete_cache" ]]; then assertion_rc=0; fi
+print_result "GH#43652: missing required closeout PR fails open without caching incomplete verification" "$assertion_rc" \
+	"(rc=$missing_closeout_rc sum='$sum_output' pulls=$pull_calls)"
+
+# 7. Timeline reuse skips GraphQL/REST queries for already-verified cross-referenced PRs
+#    while preserving resumed-session baselines.
+jq -n '[range(4001; 4011) | {
+	event: "cross-referenced",
+	source: {issue: {
+		number: .,
+		repository: {full_name: "owner/repo"},
+		title: "Timeline PR \(.)",
+		body: "For #18405",
+		pull_request: {merged_at: (if . == 4005 then "2026-12-05T12:00:00Z" else "2026-12-05T10:00:00Z" end)}
+	}}
+}]' >"$FIXTURE_TIMELINE_JSON"
+jq -n '[range(4001; 4013) | {
+	created_at: (if . == 4005 then "2026-12-05T12:00:30Z" else "2026-12-05T10:00:30Z" end),
+	author_association: "MEMBER",
+	user: {login: "worker-t"},
+	body: (if . == 4005 then
+			"<!-- PARTIAL_PARENT_CLOSEOUT:PR#4005 -->\n<!-- aidevops:usage:full-v1 -->\nspent 1h and 1,000,000 tokens"
+		else
+			"<!-- PARTIAL_PARENT_CLOSEOUT:PR#\(.) -->"
+		end)
+}] + [{
+	created_at: "2026-12-05T12:05:30Z",
+	author_association: "MEMBER",
+	user: {login: "worker-t"},
+	body: "<!-- aidevops:sig -->\n<!-- aidevops:usage:full-v1 -->\nspent 1h 5m and 1,240,000 tokens"
+}]' >"$FIXTURE_COMMENTS_JSON"
+cat >"$FIXTURE_PR_MAP_JSON" <<'JSON'
+{
+  "4011":{"number":4011,"title":"Off timeline 1","body":"For #18405","mergedAt":"2026-12-05T10:00:00Z","baseRepository":{"nameWithOwner":"owner/repo"}},
+  "4012":{"number":4012,"title":"Off timeline 2","body":"For #18405","mergedAt":"2026-12-05T10:00:00Z","baseRepository":{"nameWithOwner":"owner/repo"}}
+}
+JSON
+: >"$STUB_LOG"
+sum_output=$(run_cached_sum 18405 "2026-12-05T12:05:30Z")
+gql_calls=$(count_stub_matches '^api graphql ')
+pull_calls=$(count_stub_matches 'repos/owner/repo/pulls/')
+assertion_rc=1
+if [[ "$sum_output" == "240000|1" && "$gql_calls" -eq 1 && "$pull_calls" -eq 0 ]] &&
+	! grep -q 'pullRequest(number:4005)' "$STUB_LOG" &&
+	grep -q 'pullRequest(number:4011)' "$STUB_LOG"; then
+	assertion_rc=0
+fi
+print_result "GH#43652: timeline reuse skips verified timeline PRs and queries only off-timeline PRs" "$assertion_rc" \
+	"(sum='$sum_output' gql=$gql_calls pulls=$pull_calls)"
+
+# 7b. When all closeout PRs are already verified in timeline, zero PR calls run.
+jq '[.[] | select((.body | contains("PR#4011") or contains("PR#4012")) | not)]' "$FIXTURE_COMMENTS_JSON" >"${FIXTURE_COMMENTS_JSON}.tmp" &&
+	mv "${FIXTURE_COMMENTS_JSON}.tmp" "$FIXTURE_COMMENTS_JSON"
+: >"$STUB_LOG"
+sum_output=$(run_cached_sum 18405 "2026-12-05T12:06:00Z")
+gql_calls=$(count_stub_matches '^api graphql ')
+pull_calls=$(count_stub_matches 'repos/owner/repo/pulls/')
+assertion_rc=1
+if [[ "$sum_output" == "240000|1" && "$gql_calls" -eq 0 && "$pull_calls" -eq 0 ]]; then assertion_rc=0; fi
+print_result "GH#43652: fully timeline-covered closeouts make zero GraphQL or REST pull calls" "$assertion_rc" \
+	"(sum='$sum_output' gql=$gql_calls pulls=$pull_calls)"
+
+# 8. GraphQL rate-limit error falls back to REST once without retrying GraphQL on every batch.
+printf '[]' >"$FIXTURE_TIMELINE_JSON"
+printf 'rate_limit' >"$FIXTURE_GQL_PR_MODE"
+printf '1' >"$FIXTURE_REST_PR_MAP"
+jq -n '[range(5001; 5007) | {
+	created_at: "2026-12-06T10:00:30Z",
+	author_association: "MEMBER",
+	user: {login: "worker-r"},
+	body: "<!-- PARTIAL_PARENT_CLOSEOUT:PR#\(.) -->"
+}] + [{
+	created_at: "2026-12-06T09:00:00Z",
+	author_association: "MEMBER",
+	user: {login: "worker-r"},
+	body: "spent 5m and 700,000 tokens"
+}, {
+	created_at: "2026-12-06T12:00:00Z",
+	author_association: "MEMBER",
+	user: {login: "worker-r"},
+	body: "spent 5m and 300,000 tokens"
+}]' >"$FIXTURE_COMMENTS_JSON"
+jq -n 'reduce range(5001; 5007) as $n ({}; .[$n | tostring] = {
+	number: $n,
+	title: "Fallback \($n)",
+	body: "For #18406",
+	mergedAt: "2026-12-06T10:00:00Z",
+	baseRepository: {nameWithOwner: "owner/repo"}
+})' >"$FIXTURE_PR_MAP_JSON"
+: >"$STUB_LOG"
+sum_output=$(AIDEVOPS_DISPATCH_COST_PR_BATCH_SIZE=2 run_cached_sum 18406 "2026-12-06T12:00:00Z")
+gql_calls=$(count_stub_matches '^api graphql ')
+pull_calls=$(count_stub_matches 'repos/owner/repo/pulls/')
+assertion_rc=1
+if [[ "$sum_output" == "300000|1" && "$gql_calls" -eq 1 && "$pull_calls" -eq 6 ]]; then assertion_rc=0; fi
+print_result "GH#43652: GraphQL rate-limit fails over to REST once across remaining batches" "$assertion_rc" \
+	"(sum='$sum_output' gql=$gql_calls pulls=$pull_calls)"
+
+: >"$FIXTURE_GQL_PR_MODE"
+: >"$FIXTURE_REST_PR_MAP"
+unset AIDEVOPS_STATE_DIR
 
 export PATH="$OLD_PATH"
 
