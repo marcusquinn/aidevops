@@ -318,13 +318,18 @@ issue_was_ever_nmr() {
 		;;
 	esac
 
+	# _NMR_EVER_HISTORY distinguishes verified history from unavailable history
+	# (both return 0), so notifiers never claim history that was not verified.
+	_NMR_EVER_HISTORY="unknown"
 	local cache_status
 	cache_status=$(_ever_nmr_cache_get "$issue_num" "$slug")
 	case "$cache_status" in
 	true)
+		_NMR_EVER_HISTORY="$NMR_CACHE_TRUE"
 		return 0
 		;;
 	false)
+		_NMR_EVER_HISTORY="$NMR_CACHE_FALSE"
 		return 1
 		;;
 	esac
@@ -336,6 +341,7 @@ issue_was_ever_nmr() {
 	case "$status" in
 	true | false)
 		_ever_nmr_cache_set "$issue_num" "$slug" "$status"
+		_NMR_EVER_HISTORY="$status"
 		[[ "$status" == "$NMR_CACHE_TRUE" ]] || return 1
 		;;
 	esac
