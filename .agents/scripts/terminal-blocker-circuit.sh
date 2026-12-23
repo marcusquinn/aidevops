@@ -87,11 +87,16 @@ def retry_after($event):
 # whatever association GitHub reports, including CONTRIBUTOR/NONE on app-routed
 # or private-org reads (GH#35090, GH#35569). Otherwise its circuit never opens and identical
 # blockers redispatch forever. This only strengthens holds: other
-# collaborators stay ignored, and clearing a hold (retry) remains OWNER/MEMBER.
+# collaborators stay ignored. A retry has a separate write-permission check.
 # shellcheck disable=SC2016 # Shared jq definitions, not shell expansions.
 _TBC_HOLD_EVIDENCE_JQ='
 def authoritative_author($authoritative):
   .author_association as $a | $authoritative | index($a) != null;
+def retry_directive:
+  (.body // "") | test("(?m)^terminal-blocker-circuit:retry[ \\t]*\\r?$")
+    and (contains("aidevops:terminal-blocker-circuit") | not);
+def trusted_retry($authoritative):
+  retry_directive and (authoritative_author($authoritative) or .tbc_write == true);
 def hold_evidence($authoritative; $self):
   authoritative_author($authoritative)
   or ($self != "" and ((.author // .user.login // "") == $self));
@@ -705,6 +710,41 @@ _terminal_blocker_collaborator_permission() {
 	return $?
 }
 
+# GH#43635 #aidevops:trust-boundary — only repository write permission can
+# supplement OWNER/MEMBER for a retry. Cache both decisions in this normalized
+# thread, never in the association or across fetches. Other permission checks
+# in the same pass can supply additional logins and reuse the result.
+_terminal_blocker_check_writers() {
+	local comments="$1" repo="$2" extra="${3:-[]}"
+	local logins="" login="" permission="" allowed=false
+	if [[ "$comments" != *"$_TBC_RETRY_MARKER"* && "$extra" == '[]' ]]; then
+		printf '%s\n' "$comments"
+		return 0
+	fi
+	logins=$(jq -r --argjson extra "$extra" --argjson authoritative "$_TBC_AUTHORITATIVE_ASSOCIATIONS" \
+		"${_TBC_HOLD_EVIDENCE_JQ}"'
+		[.[] | select(authoritative_author($authoritative) | not)
+		 | select(.tbc_write == null)
+		 | (.author // .user.login // "") as $login
+		 | select(retry_directive or ($extra | index($login) != null))
+		 | $login | strings | select(test("^[A-Za-z0-9-]+$"))] | unique[]
+	' <<<"$comments") || return 1
+	while IFS= read -r login; do
+		[[ -n "$login" ]] || continue
+		allowed=false
+		if permission=$(_terminal_blocker_collaborator_permission "$login" "$repo"); then
+			case "$permission" in
+			admin | maintain | write) allowed=true ;;
+			esac
+		fi
+		comments=$(jq -c --arg login "$login" --argjson allowed "$allowed" '
+			map(if (.author // .user.login // "") == $login then .tbc_write=$allowed else . end)
+		' <<<"$comments") || return 1
+	done <<<"$logins"
+	printf '%s\n' "$comments"
+	return 0
+}
+
 # Optional $3: this runner's authenticated login. Its own comments are kept
 # whatever association GitHub reports (see the observation epoch below).
 terminal_blocker_fetch_trusted_comments() {
@@ -717,20 +757,22 @@ terminal_blocker_fetch_trusted_comments() {
 	# GH#41082 #aidevops:trust-boundary — keep-only release checks
 	# (TERMINAL_BLOCKER_HOLD_TRUSTED=true) promote hold-shaped comments from
 	# authors with verified write permission to COLLABORATOR, because private
-	# org members report CONTRIBUTOR. Retry directives need OWNER/MEMBER, so
-	# this can only keep a hold, never clear one.
+	# org members report CONTRIBUTOR. This promotion is not retry authority.
 	if [[ "${TERMINAL_BLOCKER_HOLD_TRUSTED:-}" == true ]]; then
 		raw=$(_terminal_blocker_promote_permitted_holds "$raw" "$repo_slug") || return 1
 	elif [[ "$raw" == *"$_TBC_RENEWAL_MARKER"* ]]; then
 		raw=$(_terminal_blocker_promote_permitted_holds "$raw" "$repo_slug" "^<!-- $_TBC_RENEWAL_MARKER -->") || return 1
 	fi
-	printf '%s' "$raw" | jq -c --arg self "$self_login" --argjson trusted_set "$_TBC_TRUSTED_ASSOCIATIONS" '
-		def trusted: . as $a | $trusted_set | index($a) != null;
+	raw=$(printf '%s' "$raw" | jq -c '
 		[(if type == "array" and ((.[0]? | type) == "array") then .[] else . end)[]
 		| {id: .id, author: (.user.login // ""), body: (.body // ""), created_at: .created_at,
-		   author_association: (.author_association // "")}
-		| select((.author_association | trusted) or ($self != "" and .author == $self))]
-	' 2>/dev/null || return 1
+		   author_association: (.author_association // "")}]
+	' 2>/dev/null) || return 1
+	raw=$(_terminal_blocker_check_writers "$raw" "$repo_slug") || return 1
+	jq -c --arg self "$self_login" --argjson trusted_set "$_TBC_TRUSTED_ASSOCIATIONS" "${_TBC_HOLD_EVIDENCE_JQ}"'
+		map(select(authoritative_author($trusted_set) or ($self != "" and .author == $self)
+			or (.tbc_write == true and retry_directive)))
+	' <<<"$raw" || return 1
 	return 0
 }
 
@@ -749,7 +791,7 @@ def peer_claim($self; $at):
 # Fetch once, keeping ordinary trusted evidence plus narrowly authorized claims.
 terminal_blocker_fetch_capability_comments() {
 	local issue="$1" repo="$2" self="$3"
-	local comments='' observation_at='' claims='' login='' permission='' authorized='[]'
+	local comments='' observation_at='' claims='[]'
 	comments=$(terminal_blocker_fetch_comments "$repo" "$issue") || return 1
 	comments=$(jq -c '
 		[flatten[]
@@ -762,28 +804,16 @@ terminal_blocker_fetch_capability_comments() {
 	' <<<"$comments") || return 1
 	if [[ "$observation_at" != 0 ]]; then
 		claims=$(jq -c --arg self "$self" --argjson at "$observation_at" "${_TBC_PEER_CLAIM_JQ}"'
-			[.[] | peer_claim($self; $at)
-			| select(capability_trusted | not)]
+			[.[] | peer_claim($self; $at) | select(capability_trusted | not) | .author] | unique
 		' <<<"$comments") || return 1
-		# aidevops:trust-boundary — non-authoritative associations require write
-		# permission. Check each distinct later claimant once; errors never lift.
-		while IFS= read -r login; do
-			[[ "$login" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,37}[A-Za-z0-9])?$ ]] || continue
-			permission=$(_terminal_blocker_collaborator_permission "$login" "$repo") || continue
-			case "$permission" in
-			admin | maintain | write)
-				authorized=$(jq -c --arg login "$login" '. + [$login]' <<<"$authorized") || return 1
-				;;
-			esac
-		done < <(jq -r '[.[].author] | unique[]' <<<"$claims")
 	fi
-	# Never promote the author's association: permission only authorizes the
-	# claim supersede check, not retry directives, observations or other holds.
-	jq -c --arg self "$self" --argjson at "$observation_at" --argjson authorized "$authorized" "${_TBC_PEER_CLAIM_JQ}"'
-		map(if (.author as $a | $authorized | index($a)) != null
+	# Check a peer who also posted a retry once, without promoting other rows.
+	comments=$(_terminal_blocker_check_writers "$comments" "$repo" "$claims") || return 1
+	jq -c --arg self "$self" --argjson at "$observation_at" --argjson claims "$claims" "${_TBC_PEER_CLAIM_JQ}${_TBC_HOLD_EVIDENCE_JQ}"'
+		map(if .tbc_write == true and (.author as $a | $claims | index($a)) != null
 			then (if ([peer_claim($self; $at)] | length) > 0 then .capability_peer_authorized=true else . end) else . end)
 		| map(select(.author == $self or capability_trusted or .author_association == "COLLABORATOR"
-			or .capability_peer_authorized == true))
+			or .capability_peer_authorized == true or (.tbc_write == true and retry_directive)))
 	' <<<"$comments" || return 1
 	return 0
 }
@@ -796,7 +826,7 @@ terminal_blocker_fetch_capability_comments() {
 # reads label org members CONTRIBUTOR/NONE (GH#34598, GH#34703); requiring
 # OWNER/MEMBER/COLLABORATOR here dropped the observation and the same login
 # redispatched an unchanged brief every cycle. Suppression stays login-local
-# and clearing it (retry) still requires OWNER/MEMBER.
+# and clearing it (retry) still requires separate authority.
 terminal_blocker_runner_capability_observation_epoch() {
 	local comments_json="$1" issue_json="$2" repo="$3" issue="$4"
 	local self='' observation='' revision='' blocker='' retry=''
@@ -875,7 +905,7 @@ _terminal_blocker_latest_marker() {
 	self_login=$(_terminal_blocker_self_login)
 	# aidevops:trust-boundary — a deterministic marker is not a signature.
 	# OWNER/MEMBER (or this runner's own login, GH#33025) open holds; only
-	# OWNER/MEMBER retry directives clear them. GH#41038: a release-side check
+	# trusted retry directives clear them. GH#41038: a release-side check
 	# (TERMINAL_BLOCKER_HOLD_TRUSTED=true) also honours COLLABORATOR-authored
 	# observations, since a peer runner's hold is otherwise invisible and the
 	# check can only keep an issue blocked, never release or dispatch it.
@@ -894,14 +924,9 @@ _terminal_blocker_latest_retry_comment() {
 	local comments_json="$1"
 	# aidevops:trust-boundary — retry affects scheduling, not source authority;
 	# ambiguous collaborators and quoted recovery prose cannot authorize it.
-	printf '%s' "$comments_json" | jq -c --arg marker "$_TBC_RETRY_MARKER" \
-		--argjson authoritative "$_TBC_AUTHORITATIVE_ASSOCIATIONS" \
-		--arg circuit_marker "$_TBC_CIRCUIT_MARKER" "${_TBC_ORDER_JQ}"'
-		[.[] | select(.author_association as $a | $authoritative | index($a) != null)
-		| select(valid_time)
-		| select((.body // "") as $body
-		| ($body | test("(?m)^" + $marker + "[ \\t]*\\r?$")) and (($body | contains($circuit_marker)) | not))
-		]
+	printf '%s' "$comments_json" | jq -c --argjson authoritative "$_TBC_AUTHORITATIVE_ASSOCIATIONS" \
+		"${_TBC_ORDER_JQ}${_TBC_HOLD_EVIDENCE_JQ}"'
+		[.[] | select(valid_time and trusted_retry($authoritative))]
 		| sort_by(.created_at, (comment_id // 0), .body) | last // empty
 	' 2>/dev/null
 	return $?
@@ -1074,11 +1099,10 @@ terminal_blocker_permission_window_spent() {
 	local spent_filter='
 		def text: .body // $empty;
 		def automation: text | test($automation_re);
-		def retry_directive: text | test($retry_re);
 		def same_key: text | (contains($observation_key) or contains($circuit_key));
 		def bare_release: hold_shaped and (text | test($marker_re) | not);
 		[.[] | select(valid_time)] | sort_by(.created_at, (comment_id // 9007199254740992), .body) | to_entries
-		| ([.[] | select(.value | authoritative_author($authoritative) and (retry_directive or (automation | not))) | .key] | max // -1) as $input
+		| ([.[] | select(.value | trusted_retry($authoritative) or (authoritative_author($authoritative) and (automation | not))) | .key] | max // -1) as $input
 		| [.[] | select(.value | hold_evidence($authoritative; $self))] as $evidence
 		| ([$evidence[] | select(.key <= $input and (.value | same_key))] | length > 0) as $held_before
 		| [$evidence[] | select(.key > $input)] as $after
@@ -1093,7 +1117,6 @@ terminal_blocker_permission_window_spent() {
 	'
 	result=$(jq -r --arg self "$self_login" --arg empty '' --arg open open --arg spent 'spent ' \
 		--arg automation_re 'aidevops:origin:worker|<!-- ops:start|aidevops:terminal-blocker-|<!-- dispatch-|aidevops:ops |aidevops:dispatch |(?m)^(DISPATCH_CLAIM|DISPATCH_LEASE|CLAIM_RELEASED) ' \
-		--arg retry_re '(?m)^'"$_TBC_RETRY_MARKER"'[ \t]*\r?$' \
 		--arg marker_re 'aidevops:terminal-blocker-(observation|circuit) ' \
 		--arg observation_key "<!-- ${_TBC_OBSERVATION_MARKER} ${key} -->" \
 		--arg circuit_key "<!-- ${_TBC_CIRCUIT_MARKER} ${key} -->" \
@@ -1258,6 +1281,7 @@ terminal_blocker_observation_hold_active() {
 	[[ "$observed_revision" =~ ^[a-f0-9]{24}$ && "$fingerprint" =~ ^[a-f0-9]{24}$ ]] || return 1
 	reason=$(_terminal_blocker_reason "$fingerprint")
 	terminal_blocker_observation_recoverable "$reason" || return 1
+	comments_json=$(_terminal_blocker_check_writers "$comments_json" "$repo_slug") || return 2
 	retry=$(_terminal_blocker_latest_retry_comment "$comments_json") || retry=""
 	if _terminal_blocker_retry_after "$retry" "$observation"; then
 		return 1
@@ -1464,15 +1488,13 @@ terminal_blocker_backoff_active() {
 	self_login=$(_terminal_blocker_self_login)
 	# aidevops:trust-boundary — bare COLLABORATOR is not proof of write access.
 	# Accept OWNER/MEMBER releases, or this runner's own login (GH#33025), whose
-	# runner matches the API author. Only OWNER/MEMBER retries clear evidence;
+	# runner matches the API author. Only trusted retries clear evidence;
 	# a retry must be a standalone directive, not quoted recovery instructions.
 	evidence=$(printf '%s' "$comments_json" | jq -r --argjson now "$now_epoch" --arg self "$self_login" \
 		--argjson associations "$_TBC_AUTHORITATIVE_ASSOCIATIONS" "${_TBC_ORDER_JQ}${_TBC_HOLD_EVIDENCE_JQ}"'
 		def epoch: try (.created_at | fromdateiso8601) catch 0;
 		[.[] | select(epoch > 0 and epoch <= $now)] as $timely
-		| ([$timely[] | select(authoritative_author($associations))
-			| select((.body // "") | test("(?m)^terminal-blocker-circuit:retry[ \\t]*\\r?$"))
-			| select((.body // "") | contains("aidevops:terminal-blocker-circuit") | not)]
+		| ([$timely[] | select(trusted_retry($associations))]
 			| sort_by(.created_at, (comment_id // 0), .body) | last) as $retry
 		| [$timely[] | select(hold_evidence($associations; $self))
 			| select(.body // "" | test("Terminal blocker: reason=(runner_capability_unmet|resource_contended) ") | not)
@@ -1503,22 +1525,14 @@ terminal_blocker_backoff_active() {
 # authenticated runners on this exact task revision, not two attempts/devices.
 _terminal_blocker_fleet_authorize() {
 	local comments="$1" repo="$2"
-	local login="" permission=""
+	local authors=""
 	# aidevops:trust-boundary — association alone does not prove a collaborator
 	# can write. Verify actual repository permission before fleet aggregation.
-	while IFS= read -r login; do
-		[[ "$login" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,37}[A-Za-z0-9])?$ ]] || continue
-		permission=$(_terminal_blocker_collaborator_permission "$login" "$repo") || continue
-		case "$permission" in
-		admin | maintain | write)
-			comments=$(jq -c --arg login "$login" 'map(if (.author // .user.login // "") == $login then .author_association="MEMBER" else . end)' <<<"$comments") || return 1
-			;;
-		esac
-	done < <(jq -r --argjson authoritative "$_TBC_AUTHORITATIVE_ASSOCIATIONS" "${_TBC_HOLD_EVIDENCE_JQ}"'
+	authors=$(jq -c --argjson authoritative "$_TBC_AUTHORITATIVE_ASSOCIATIONS" "${_TBC_HOLD_EVIDENCE_JQ}"'
 		[.[] | select(authoritative_author($authoritative) | not)
 		| select(.body // empty | test("aidevops:terminal-blocker-observation|^<!-- aidevops:fleet-capability"))
-		| (.author // .user.login // "")] | unique[]' <<<"$comments")
-	printf '%s\n' "$comments"
+		| (.author // .user.login // "")] | unique' <<<"$comments") || return 1
+	_terminal_blocker_check_writers "$comments" "$repo" "$authors" || return 1
 	return 0
 }
 
@@ -1527,7 +1541,7 @@ _terminal_blocker_fleet_authorize() {
 # shellcheck disable=SC2016 # jq definitions, not shell expansions.
 _TBC_FLEET_ROWS_JQ='
 def fleet_rows($authoritative; $marker):
-  [.[] | select(authoritative_author($authoritative))
+  [.[] | select(authoritative_author($authoritative) or .tbc_write == true)
   | . as $comment
   | select((.body // "") | contains($marker))
   | ((.body // "") | try capture("(?m)^CLAIM_RELEASED reason=blocked runner=(?<runner>[A-Za-z0-9-]+) ") catch null) as $release
@@ -1642,7 +1656,7 @@ _terminal_blocker_fleet_existing() {
 	# aidevops:trust-boundary — a copied marker does not authorize edits/deletes.
 	matches=$(jq -c --argjson authoritative "$_TBC_AUTHORITATIVE_ASSOCIATIONS" \
 		--arg marker "<!-- ${_TBC_FLEET_MARKER}${fingerprint} -->" "${_TBC_HOLD_EVIDENCE_JQ}"'
-		[.[] | select(authoritative_author($authoritative))
+		[.[] | select(authoritative_author($authoritative) or .tbc_write == true)
 		| select((.body // "") | startswith($marker))] | sort_by(.id)' <<<"$shared") || return 1
 	existing=$(jq -c 'first // {}' <<<"$matches")
 	if [[ "$(jq 'length' <<<"$matches")" -gt 1 ]]; then
@@ -1700,7 +1714,7 @@ terminal_blocker_fleet_hold_active() {
 	local comments="$1" brief="$2" repo="$3" issue="$4" path="$5"
 	local fingerprint=""
 	local revision="" observations="" dashboard="" checkpoint="" existing='{}'
-	local original="$comments" falsified='' retry=''
+	local falsified='' retry=''
 	fingerprint=$(_terminal_blocker_hash "$_TBC_RUNNER_CAPABILITY_KEY") || return 1
 	# Avoid dependency/API work on issues without capability observations.
 	[[ "$comments" == *"blocker=${fingerprint}"* ]] || return 1
@@ -1714,13 +1728,11 @@ terminal_blocker_fleet_hold_active() {
 	observations=$(_terminal_blocker_fleet_observations "$comments" "$revision" "$fingerprint") || return 1
 	[[ "$(jq 'length' <<<"$observations")" -ge 2 ]] || return 1
 	# GH#36417: a failure after the hold formed falsified the readiness probe.
-	# Only a brief revision (new task revision) or an OWNER/MEMBER retry posted
+	# Only a brief revision (new task revision) or a trusted retry posted
 	# after the latest observation may wake it; the retry buys one launch.
-	# aidevops:trust-boundary — read the retry from the unauthorized comments so
-	# write-collaborator promotion for observations never authorizes a retry.
 	falsified=$(_terminal_blocker_fleet_falsified "$comments" "$revision" "$fingerprint") || return 1
 	if [[ "$(jq -r '.post // 0' <<<"$falsified")" -gt 0 ]]; then
-		retry=$(_terminal_blocker_latest_retry_comment "$original") || retry=""
+		retry=$(_terminal_blocker_latest_retry_comment "$comments") || retry=""
 		_terminal_blocker_retry_after "$retry" "$(jq -c '.latest' <<<"$falsified")" && return 1
 		# A per-address capability failure is runner-local: let a runner with no
 		# observation on this revision make one launch. Its own failure then
@@ -1808,6 +1820,7 @@ terminal_blocker_circuit_active() {
 	_TBC_UNTRIED_STAMP=""
 	terminal_blocker_dated_hold_active "$comments_json" "$issue_json" "$repo_slug" "$issue_number" && return 0
 	terminal_blocker_session_cap_hold_active "$issue_json" "$repo_slug" "$issue_number" && return 0
+	comments_json=$(_terminal_blocker_check_writers "$comments_json" "$repo_slug") || return 0
 	terminal_blocker_input_circuit_active "$comments_json" "$issue_json" "$repo_slug" "$issue_number" "$repo_path" || input_rc=$?
 	[[ "$input_rc" -eq 1 ]] || return 0
 	_terminal_blocker_report_ignored_evidence "$comments_json"

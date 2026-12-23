@@ -870,10 +870,14 @@ _dd_fetch_trusted_issue_comments() {
 		]
 	' 2>/dev/null) || return 1
 	permission_trusted_authors=$(_claim_permission_trusted_authors "$comments_json" "$repo_slug") || return 1
+	# GH#43635 #aidevops:trust-boundary — reuse verified write permission for
+	# retry selection, without changing association or trusting a bare collaborator.
 	printf '%s' "$comments_json" | jq -c --argjson permission_trusted_authors "$permission_trusted_authors" '
+		map(if (.author as $login | $permission_trusted_authors | index($login) != null)
+			then .tbc_write=true else . end)
+		|
 		map(select(.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR"
-			or ((.author_association == "CONTRIBUTOR" or .author_association == "NONE")
-				and (.author as $login | $permission_trusted_authors | index($login) != null))))
+			or ((.author_association == "CONTRIBUTOR" or .author_association == "NONE") and .tbc_write == true)))
 	' 2>/dev/null || return 1
 	return 0
 }
