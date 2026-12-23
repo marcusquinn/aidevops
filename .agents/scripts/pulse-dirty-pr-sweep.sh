@@ -1365,16 +1365,16 @@ _dirty_pr_action_conflict() {
 # should follow a superseded PR into the closed state.
 _dps_is_interactive_tracking_issue_for_pr() {
 	local pr_number="$1" repo_slug="$2" issue_number="$3"
-	local identity author association
+	local issue identity author association
 	[[ "$issue_number" =~ ^[0-9]+$ ]] || return 1
-	identity=$(gh api "repos/${repo_slug}/issues/${issue_number}" 2>/dev/null |
-		jq -er --arg marker "<!-- pulse-interactive-tracking:${pr_number} -->" '
+	issue=$(gh api "repos/${repo_slug}/issues/${issue_number}" 2>/dev/null) || return 1
+	identity=$(jq -er --arg marker "<!-- pulse-interactive-tracking:${pr_number} -->" '
 			select(.pull_request == null and .state == "open")
 			| select((.body // "") | contains($marker))
 			| select(.labels | type == "array" and all(.[];
 				.name | ascii_downcase | test("^(parent-task|persistent|hold-for-review|do-not-close)$") | not))
 			| [.user.login, .author_association] | @tsv
-		' 2>/dev/null) || return 1
+		' <<<"$issue" 2>/dev/null) || return 1
 	IFS=$'\t' read -r author association <<<"$identity"
 	[[ -n "$author" && -n "$association" ]] || return 1
 	#aidevops:trust-boundary — the marker alone cannot authorize an issue close.
