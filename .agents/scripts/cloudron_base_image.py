@@ -14,7 +14,7 @@ FROM tag and digest, check-file version tokens and changelog additions change.
 
 import re
 
-from cloudron_release_identity import IMAGE_DIGEST, normalize_image, require
+from cloudron_release_identity import IMAGE_DIGEST, from_refs, normalize_image, require
 from cloudron_secondary_image import (
     base_secondary_tag, changed_names, check_changed_files, check_versions, package_versions,
 )
@@ -41,6 +41,18 @@ def base_image_target(doc):
     return tag, {ref: digest}
 
 
+def final_stage_only(files, classes, contents, host):
+    """Only the final FROM of a changed pinned file may move; earlier stages stay identical."""
+    for item in files:
+        name = item["filename"]
+        if name in classes["pinned_files"]:
+            old_refs = from_refs(host.file_text(contents, name, "base"))
+            new_refs = from_refs(host.file_text(contents, name, "head"))
+            # aidevops:trust-boundary — a bump outside the final stage is outside the signed scope.
+            require(len(old_refs) == len(new_refs) and old_refs[:-1] == new_refs[:-1],
+                    name + ": only the final FROM stage may change")
+
+
 def check_base_image_bump(doc, policy, classes, host):
     """A signed base_image_updates opt-in authorizes a same-major cloudron/base refresh."""
     # aidevops:trust-boundary — only the explicit signed opt-in enables this class.
@@ -59,5 +71,6 @@ def check_base_image_bump(doc, policy, classes, host):
     require(normalize_image("cloudron/base:" + new_tag) == BASE_IMAGE, "base image pin is invalid")
     ctx = (classes, contents, entry, (old_tag, new_tag), registry,
            {old_version: new_version, old_tag: new_tag}, host.insertion_pattern(policy))
+    final_stage_only(files, classes, contents, host)
     check_changed_files(files, ctx, host)
     return True
