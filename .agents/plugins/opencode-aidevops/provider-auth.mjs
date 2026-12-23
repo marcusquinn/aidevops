@@ -21,12 +21,11 @@
  */
 
 import {
-  ensureValidToken, forceRefreshToken, getAccounts, patchAccount, normalizeExpiredCooldowns,
-  markAuthRefreshFailure, markRejectedTokenFailure,
+  getAccounts, patchAccount, normalizeExpiredCooldowns,
   poolAccountKey, poolAccountLabel,
 } from "./oauth-pool.mjs";
 import {
-  injectAccountToken, activateAccount, tokenResult, isOnCooldown,
+  activateAccount, tokenResult, findTokenSeat, isSeatUnavailable,
   getSessionAccountToken, resolveSessionKeyFromToken,
   rotatePoolAccounts, getAvailableAlternates, rotateToAlternateAccount,
   resolveCurrentAccount, findSeat,
@@ -35,6 +34,7 @@ import {
   parseRetryAfterMs,
   recoverFromExhaustion, refreshSessionOwnAccount,
 } from "./provider-auth-pool-recovery.mjs";
+import { isAuthRejectionStatus, recoverAuthRejection } from "./provider-auth-rejection-recovery.mjs";
 import { buildRequestHeaders, transformRequestBody, addBetaQueryParam, transformResponseStream } from "./provider-auth-request.mjs";
 import { usageUpdateFromHeaders } from "./oauth-pool-ordering.mjs";
 import { createCacheKeepalive } from "./cache-keepalive.mjs";
@@ -90,19 +90,6 @@ async function applyTokenAndRetry(token, seatKey, ctx) {
   const sessionAccountKey = activateAccount(seatKey);
   const response = await fetch(ctx.requestInput, { ...ctx.requestInit, body: ctx.body, headers: ctx.requestHeaders });
   return { response, sessionAccountKey };
-}
-
-/**
- * Try force-refreshing the current account's token.
- * @param {any} client @param {object|null} currentAccount @param {string} currentLabel
- */
-async function forceRefreshCurrentAccount(client, currentAccount, currentLabel) {
-  if (!currentAccount?.refresh) return null;
-  const freshToken = await forceRefreshToken("anthropic", currentAccount);
-  if (!freshToken || currentAccount.status === "auth-error") return null;
-  try { await injectAccountToken(client, currentAccount); } catch { /* best-effort */ }
-  console.error(`[aidevops] provider-auth: token refreshed for ${currentLabel} — retrying request`);
-  return freshToken;
 }
 
 /**
@@ -176,20 +163,6 @@ async function getAuthWithPoolRecovery(getAuth, client, sessionAccountKey) {
   }
 }
 
-/** @param {object[]} accounts @param {string} accessToken @param {string|null} sessionAccountKey */
-function findTokenSeat(accounts, accessToken, sessionAccountKey) {
-  if (sessionAccountKey) {
-    const seat = findSeat(accounts, sessionAccountKey);
-    if (seat) return seat;
-  }
-  return accounts.find((a) => a.access === accessToken) ?? null;
-}
-
-/** @param {object|null} seat */
-function isSeatUnavailable(seat) {
-  return Boolean(seat && (seat.status === "auth-error" || isOnCooldown(seat)));
-}
-
 /**
  * Resolve the current session's access token.
  * Handles session affinity, pre-request unavailable-seat skip, pool rotation,
@@ -222,144 +195,17 @@ async function resolveAccessToken(client, auth, sessionAccountKey) {
   return recoverFromExhaustion(client, auth, sessionAccountKey);
 }
 
-/** @param {number} status @returns {boolean} */
-function isAuthRejectionStatus(status) {
-  return status === 401 || status === 403;
-}
-
 /**
- * Detect Anthropic HTTP 403 org-level OAuth blocks (oauth_not_allowed_for_organization).
- * Refreshing the same seat's token cannot clear an org-level policy rejection.
- * Clones the response so callers can still read the body if all seats fail.
- * @param {Response} response @returns {Promise<boolean>}
+ * Handle 401/403 response via pool recovery helper.
+ * @param {any} client @param {Response} response @param {{ accessToken: string, sessionAccountKey: string|null, ctx: object, triedKeys: Set<string>|undefined }} recoveryCtx
  */
-async function isOrgOAuthNotAllowedError(response) {
-  if (response.status !== 403) return false;
-  try {
-    const body = await response.clone().json();
-    const err = body?.error;
-    if (err?.details?.error_code === "oauth_not_allowed_for_organization") return true;
-    const message = typeof err?.message === "string" ? err.message.toLowerCase() : "";
-    return err?.type === "permission_error" && message.includes("oauth authentication is currently not allowed");
-  } catch {
-    return false;
-  }
-}
-
-/**
- * When a rotated alternate fails on a cached (not just-refreshed) token and the
- * rejection is not an org-level OAuth block, try one in-place refresh before
- * marking the alternate as auth-error.
- */
-async function tryRefreshRejectedAlternate(client, response, rotated, cachedBefore, ctx) {
-  if (rotated.token !== cachedBefore || await isOrgOAuthNotAllowedError(response)) return null;
-  const seat = findSeat(getAccounts("anthropic"), rotated.key);
-  if (!seat || isSeatUnavailable(seat)) return null;
-  const freshToken = await forceRefreshCurrentAccount(client, seat, rotated.label);
-  if (!freshToken) return null;
-  return applyTokenAndRetry(freshToken, rotated.key, ctx);
-}
-
-/**
- * Rotate through eligible alternate seats after an auth or permission rejection.
- * Marks any alternate that also returns 401/403 as rejected and stops on the
- * first non-401/403 response or once every eligible alternate has been tried.
- */
-async function rotateAfterAuthRejection(client, lastResponse, state, ctx, triedKeys) {
-  const tried = triedKeys ?? new Set();
-  if (state.currentKey && state.currentKey !== "unknown") tried.add(state.currentKey);
-  let response = lastResponse;
-  let sessionAccountKey = state.currentKey !== "unknown" ? state.currentKey : null;
-  while (true) {
-    const accounts = getAccounts("anthropic");
-    normalizeExpiredCooldowns("anthropic", accounts);
-    const alternates = getAvailableAlternates(accounts, sessionAccountKey || state.currentKey)
-      .filter((a) => !tried.has(poolAccountKey(a)));
-    if (alternates.length === 0) break;
-    const cachedTokens = new Map(alternates.map((a) => [poolAccountKey(a), a.access]));
-    const rotated = await rotateToAlternateAccount(client, alternates, false);
-    if (!rotated) break;
-    tried.add(rotated.key);
-    console.error(`[aidevops] provider-auth: rotated to ${rotated.label} — retrying request`);
-    let retried = await applyTokenAndRetry(rotated.token, rotated.key, ctx);
-    if (isAuthRejectionStatus(retried.response.status)) {
-      const refreshed = await tryRefreshRejectedAlternate(
-        client, retried.response, rotated, cachedTokens.get(rotated.key), ctx,
-      );
-      if (refreshed) retried = refreshed;
-    }
-    response = retried.response;
-    sessionAccountKey = retried.sessionAccountKey;
-    if (!isAuthRejectionStatus(response.status)) return { response, sessionAccountKey };
-    const rejectedSeat = findSeat(getAccounts("anthropic"), rotated.key);
-    if (rejectedSeat && rejectedSeat.status !== "auth-error") {
-      markRejectedTokenFailure("anthropic", rejectedSeat);
-    }
-  }
-  console.error(
-    `[aidevops] provider-auth: ${response.status} for ${state.currentLabel} — all accounts exhausted. ` +
-    `Pool has ${state.accounts.length} account(s). Use /model-accounts-pool to check status.`,
-  );
-  return { response, sessionAccountKey };
-}
-
-/**
- * Reuse a concurrently refreshed token if another request already updated this
- * seat on disk; otherwise force-refresh once.
- */
-async function resolveRefreshedSeatToken(client, currentAccount, currentLabel, failedToken) {
-  if (
-    currentAccount?.access &&
-    failedToken &&
-    currentAccount.access !== failedToken &&
-    currentAccount.expires > Date.now()
-  ) {
-    console.error(`[aidevops] provider-auth: reusing already-refreshed token for ${currentLabel} — retrying request`);
-    return currentAccount.access;
-  }
-  return forceRefreshCurrentAccount(client, currentAccount, currentLabel);
-}
-
-/**
- * Handle 401/403 response: skip refresh on non-refreshable org OAuth blocks or
- * seats already marked unavailable, otherwise retry once with a refreshed token,
- * and rotate through eligible alternates if refresh fails or rejection persists.
- */
-async function handle401Recovery(client, response, accessToken, sessionAccountKey, ctx, triedKeys) {
-  const state = resolvePoolState(sessionAccountKey, accessToken);
-  const { currentAccount, currentKey, currentLabel } = state;
-  if (await isOrgOAuthNotAllowedError(response)) {
-    console.error(
-      `[aidevops] provider-auth: 403 (oauth_not_allowed_for_organization) for ${currentLabel} — marking seat unavailable and rotating`,
-    );
-    if (currentAccount) markRejectedTokenFailure("anthropic", currentAccount);
-    return rotateAfterAuthRejection(client, response, state, ctx, triedKeys);
-  }
-  if (isSeatUnavailable(currentAccount)) {
-    console.error(
-      `[aidevops] provider-auth: ${response.status} for unavailable seat ${currentLabel} (${currentAccount.status}) — skipping refresh and rotating`,
-    );
-    return rotateAfterAuthRejection(client, response, state, ctx, triedKeys);
-  }
-  console.error(
-    `[aidevops] provider-auth: ${response.status} (invalid/revoked token) for ${currentLabel} — attempting refresh...`,
-  );
-  const freshToken = await resolveRefreshedSeatToken(client, currentAccount, currentLabel, accessToken);
-  if (freshToken) {
-    const retried = await applyTokenAndRetry(freshToken, currentKey, ctx);
-    if (!isAuthRejectionStatus(retried.response.status)) return retried;
-    console.error(
-      `[aidevops] provider-auth: ${retried.response.status} persisted after refresh for ${currentLabel} — marking seat unavailable and rotating`,
-    );
-    const refreshedSeat = findSeat(getAccounts("anthropic"), currentKey) || currentAccount;
-    if (refreshedSeat) markRejectedTokenFailure("anthropic", refreshedSeat);
-    return rotateAfterAuthRejection(client, retried.response, state, ctx, triedKeys);
-  }
-  console.error(`[aidevops] provider-auth: refresh failed for ${currentLabel} — rotating to next account`);
-  if (currentAccount && currentAccount.status !== "auth-error") {
-    markAuthRefreshFailure("anthropic", currentAccount);
-  }
-  return rotateAfterAuthRejection(client, response, state, ctx, triedKeys);
+async function handle401Recovery(client, response, recoveryCtx) {
+  const state = resolvePoolState(recoveryCtx.sessionAccountKey, recoveryCtx.accessToken);
+  return recoverAuthRejection(client, response, {
+    ...recoveryCtx,
+    state,
+    retryFn: applyTokenAndRetry,
+  });
 }
 
 /**
@@ -487,9 +333,9 @@ async function executeAuthenticatedFetch(client, getAuth, input, init, sessionAc
   const triedKeys = new Set([currentKey].filter(Boolean));
   let response = await fetch(ctx.requestInput, { ...ctx.requestInit, body: ctx.body, headers: ctx.requestHeaders });
   if (isAuthRejectionStatus(response.status)) {
-    ({ response, sessionAccountKey: currentKey } = await handle401Recovery(
-      client, response, accessToken, currentKey, ctx, triedKeys,
-    ));
+    ({ response, sessionAccountKey: currentKey } = await handle401Recovery(client, response, {
+      accessToken, sessionAccountKey: currentKey, ctx, triedKeys,
+    }));
   }
   if (response.status === 400 && await isThirdPartyBillingError(response)) {
     ({ response, sessionAccountKey: currentKey } = await handle400ThirdPartyRecovery(client, response, accessToken, currentKey, ctx));

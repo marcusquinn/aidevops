@@ -184,3 +184,17 @@ export function resolveCurrentAccount(accounts, sessionAccountKey, accessToken) 
   }
   return accounts.find((a) => a.access === accessToken) ?? getMostRecentlyUsedAccount(accounts);
 }
+
+/** @param {object[]} accounts @param {string} accessToken @param {string|null} sessionAccountKey */
+export function findTokenSeat(accounts, accessToken, sessionAccountKey) {
+  if (sessionAccountKey) {
+    const seat = findSeat(accounts, sessionAccountKey);
+    if (seat) return seat;
+  }
+  return accounts.find((a) => a.access === accessToken) ?? null;
+}
+
+/** @param {object|null} seat */
+export function isSeatUnavailable(seat) {
+  return Boolean(seat && (seat.status === "auth-error" || isOnCooldown(seat)));
+}
