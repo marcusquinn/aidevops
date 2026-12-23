@@ -1177,8 +1177,11 @@ _health_aged_hold_section() {
 			return 0
 		}
 	done
+	# Tracking records and release approvals are not plain-reply decisions.
 	rows=$(jq -r --argjson days "$age_days" '
 		[.[][] | select(has("pull_request") | not)
+			| select(any(.labels[]?.name; . == ("persistent", "release-standing-policy",
+				"release-approval-required", "supervisor", "quality-review", "routine-tracking")) | not)
 			| {number, title, url: .html_url, createdAt: .created_at, updatedAt: (.updated_at // .created_at)}
 			| select(.url | test("^https://github\\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/issues/[0-9]+$"))
 			| .created_epoch = (.createdAt | fromdateiso8601)
