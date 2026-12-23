@@ -14,6 +14,9 @@ TEST_ROOT=""
 ORIGINAL_HOME="${HOME}"
 GH_MARKER_FILE=""
 LOGFILE=""
+TIMELINE_SIZE=1
+LABEL_AT=1
+TIMELINE_FAULT=""
 
 print_result() {
 	local test_name="$1"
@@ -53,20 +56,58 @@ teardown_test_env() {
 	return 0
 }
 
-gh() {
-	printf 'called\n' >>"$GH_MARKER_FILE"
-	if [[ "${1:-}" == "api" ]]; then
-		printf '1\n'
-		return 0
-	fi
-	return 1
-}
-
-# Exercise the production module (GH#37869), not a private copy. It has no
-# top-level side effects; the gh stub above stands in for the transport.
+# Exercise the production cache and the shim's real Link loop and page framing.
 TEST_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=../pulse-nmr-approval-cache.sh
 source "${TEST_SCRIPT_DIR}/../pulse-nmr-approval-cache.sh"
+# shellcheck source=../gh-rest-pagination-lib.sh
+source "${TEST_SCRIPT_DIR}/../gh-rest-pagination-lib.sh"
+
+gh() {
+	_ghrp_prepare rest "$@" || return 1
+	_ghrp_run gh rest cache-test 0 "$@" || return 1
+	if [[ "$TIMELINE_FAULT" == "partial" ]]; then
+		# Even valid-looking negative stdout is not evidence on a failed read.
+		return 1
+	fi
+	return 0
+}
+
+# Replace only the single-page transport. GitHub defaults to 30 events; next
+# links carry the selected size after the shim strips the first request fields.
+_shim_run_single_transport() {
+	shift 4
+	local endpoint="$2"
+	local page="$AIDEVOPS_GH_PAGE_NUMBER" size=30
+	printf '%s\n' "$*" >>"$GH_MARKER_FILE"
+	if [[ "$*" == *"per_page=100"* ]]; then
+		size=100
+	fi
+	local start=$(((page - 1) * size + 1)) end=$((page * size))
+	printf 'HTTP/2 200 OK\r\nContent-Type: application/json\r\n'
+	if [[ "$end" -lt "$TIMELINE_SIZE" ]]; then
+		printf 'Link: </%s?per_page=%s&page=%s>; rel="next"\r\n' "${endpoint%%\?*}" "$size" "$((page + 1))"
+	else
+		end="$TIMELINE_SIZE"
+	fi
+	printf '\r\n'
+	if [[ "$page" -eq 2 && -n "$TIMELINE_FAULT" && "$TIMELINE_FAULT" != "partial" ]]; then
+		case "$TIMELINE_FAULT" in
+		failed) return 1 ;;
+		truncated) printf '[' ;;
+		object) printf '{}' ;;
+		event) printf '[{}]' ;;
+		label) printf '[{"event":"labeled"}]' ;;
+		*) return 1 ;;
+		esac
+		return 0
+	fi
+	jq -cn --argjson start "$start" --argjson end "$end" --argjson label "$LABEL_AT" '
+		[range($start; $end + 1) |
+			if . == $label then {event:"labeled", label:{name:"needs-maintainer-review"}}
+			else {event:"commented"} end]' || return 1
+	return 0
+}
 
 # Create the cache lock dir, optionally with an owner record, and backdate it.
 # Arguments: $1 - owner PID or empty, $2 - touch -t stamp or empty (now)
@@ -145,7 +186,7 @@ test_stale_negative_cache_refreshes_from_api() {
 		print_result "stale negative cache refreshes via timeline API" 1 "function returned false after refresh"
 		return 0
 	fi
-	if [[ -f "$GH_MARKER_FILE" ]]; then
+	if [[ -f "$GH_MARKER_FILE" && "$(cached_value 17460)" == "true" ]]; then
 		print_result "stale negative cache refreshes via timeline API" 0
 		return 0
 	fi
@@ -164,6 +205,64 @@ test_known_status_short_circuits_cache_and_api() {
 		return 0
 	fi
 	print_result "known ever-NMR status short-circuits cache and API" 1 "function returned false"
+	return 0
+}
+
+test_timeline_pages() {
+	local TIMELINE_SIZE=241 LABEL_AT=241
+	local endpoint="repos/owner/repo/issues/17462/timeline"
+	local counts expected result name
+	reset_lock_state
+	counts=$(gh api "$endpoint" --paginate --jq '[.[] | select(.event == "labeled")] | length')
+	name="default pagination emits nine counts, with the match on page nine"
+	if [[ "$counts" == $'0\n0\n0\n0\n0\n0\n0\n0\n1' && "$(wc -l <"$GH_MARKER_FILE")" -eq 9 ]]; then
+		print_result "$name" 0
+	else
+		print_result "$name" 1 "$counts"
+	fi
+
+	for LABEL_AT in 1 241 0; do
+		reset_lock_state
+		expected=true
+		[[ "$LABEL_AT" != 0 ]] || expected=false
+		name="241 events, label position $LABEL_AT: three GETs cold, zero warm"
+		result=false
+		issue_was_ever_nmr 17462 owner/repo && result=true
+		if [[ "$result" != "$expected" || "$(cached_value 17462)" != "$expected" ]] ||
+			[[ "$(wc -l <"$GH_MARKER_FILE")" -ne 3 ]] ||
+			! grep -Fxq "api $endpoint --method GET -f per_page=100 --include" "$GH_MARKER_FILE"; then
+			print_result "$name" 1 "cold lookup or request shape was incorrect"
+			continue
+		fi
+		rm -f "$GH_MARKER_FILE"
+		result=false
+		issue_was_ever_nmr 17462 owner/repo && result=true
+		if [[ "$result" == "$expected" && ! -f "$GH_MARKER_FILE" ]]; then
+			print_result "$name" 0
+		else
+			print_result "$name" 1 "warm lookup did not reuse the decision"
+		fi
+	done
+	return 0
+}
+
+test_unverified_history_retries() {
+	local TIMELINE_SIZE=101 LABEL_AT=0 TIMELINE_FAULT name
+	for TIMELINE_FAULT in failed partial truncated object event label; do
+		reset_lock_state
+		name="$TIMELINE_FAULT timeline requires review without caching; complete retry clears it"
+		if (
+			set +o pipefail
+			issue_was_ever_nmr 17463 owner/repo
+		) &&
+			[[ "$(cached_value 17463)" == "missing" ]] &&
+			! TIMELINE_FAULT="" issue_was_ever_nmr 17463 owner/repo &&
+			[[ "$(cached_value 17463)" == "false" ]]; then
+			print_result "$name" 0
+		else
+			print_result "$name" 1
+		fi
+	done
 	return 0
 }
 
@@ -364,6 +463,8 @@ main() {
 	test_negative_cache_is_reused_within_ttl
 	test_stale_negative_cache_refreshes_from_api
 	test_known_status_short_circuits_cache_and_api
+	test_timeline_pages
+	test_unverified_history_retries
 	test_old_ownerless_lock_is_reclaimed
 	test_fresh_ownerless_lock_is_respected
 	test_dead_owner_lock_is_reclaimed

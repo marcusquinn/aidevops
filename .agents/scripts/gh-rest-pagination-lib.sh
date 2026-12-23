@@ -510,6 +510,8 @@ _ghrp_emit_page_output() {
 	local body_file="$2"
 	local header_file="${3:-}"
 	if [[ "$_GHRP_SLURP_REQUESTED" -eq 1 ]]; then
+		# An empty page body would vanish from `jq -s`, hiding a missing page.
+		[[ -s "$body_file" ]] || return 1
 		_GHRP_PAGE_FILES+=("$body_file")
 	elif [[ "$_GHRP_INCLUDE_REQUESTED" -eq 1 ]]; then
 		command cat "$response_file" || return 1

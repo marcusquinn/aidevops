@@ -1116,9 +1116,13 @@ notify_ever_nmr_without_approval() {
 	fi
 
 	# Condition 2: issue must have ever-NMR history (timeline check via cache).
+	_NMR_EVER_HISTORY=""
 	if ! issue_was_ever_nmr "$issue_number" "$repo_slug"; then
 		return 0
 	fi
+	# Unavailable history keeps the gate closed but must not trigger a
+	# remediation comment claiming the label was removed.
+	[[ "${_NMR_EVER_HISTORY:-}" != "unknown" ]] || return 0
 
 	# Condition 3: no cryptographic approval exists.
 	# Delegate to issue_has_required_approval with known_status="true" (ever-NMR
