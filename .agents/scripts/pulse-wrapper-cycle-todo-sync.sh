@@ -11,8 +11,6 @@
 #
 # Part of aidevops framework: https://aidevops.sh
 
-# Apply strict mode only when executed directly (not when sourced)
-[[ "${BASH_SOURCE[0]}" == "${0}" ]] && set -euo pipefail
 
 # Include guard
 [[ -n "${_PULSE_WRAPPER_CYCLE_TODO_SYNC_LIB_LOADED:-}" ]] && return 0
