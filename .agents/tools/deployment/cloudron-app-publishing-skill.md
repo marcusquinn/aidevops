@@ -100,14 +100,9 @@ Unknown values fail closed. This semver-only flag also works with the
 may contain breaking changes or destructive migrations. Use
 `needs-maintainer-review` as the per-PR brake before merge/publication.
 
-**Secondary images (GH#42909).** Register an independently versioned pinned
-image in `cloudron_package.secondary_upstreams` (`reference/repos-json-fields.md`),
-then sign `policy-request <repo> --supersede pins '{"secondary_images":[{"repository":"owner/repo","image":"docker.io/owner/image"}]}'`
-(optional `tag_prefix`, default `v`; `zero_minor`). A linked finding qualifies
-only if just the package patch `version` changes (`upstreamVersion` identical)
-and the pinned `FROM` moves to the registry-proven newer tag and digest in the
-same major; anything else fails closed. Keep runtime script edits in a separate
-PR: bundling them needs a per-release `sudo aidevops approve`.
+**Secondary images (GH#42909).** Register an independently versioned pinned image in `cloudron_package.secondary_upstreams` (`reference/repos-json-fields.md`), then sign `policy-request <repo> --supersede pins '{"secondary_images":[{"repository":"owner/repo","image":"docker.io/owner/image"}]}'` (optional `tag_prefix`, default `v`; `zero_minor`). A linked finding qualifies only if just the package patch `version` changes (`upstreamVersion` identical) and the pinned `FROM` moves to the registry-proven newer tag and digest in the same major; anything else fails closed. Keep runtime script edits in a separate PR: bundling them needs a per-release `sudo aidevops approve`.
+
+**Base image bumps (GH#43601).** When `CLOUDRON_PINNED_BASE_IMAGE` moves, the compatibility audit files a `compatibility-<checksum>` finding. Opt in with `policy-request <repo> --supersede pins '{"base_image_updates":true}'` (then `sudo aidevops approve`). A PR linking exactly one open trusted compatibility finding qualifies only if the manifest changes just the package patch `version`, the Dockerfile's `FROM cloudron/base:<old>@<digest>` moves to the framework's `CLOUDRON_PINNED_BASE_IMAGE` (digest verified against the live registry) within the same major, check files change only by whole-token version substitution, and changelogs only gain lines. Major base transitions (such as 5.x to 6.x), digest mismatches or any other edit need a per-release `sudo aidevops approve`. Policies without the opt-in are unchanged.
 
 **Upgrading a signed policy.** Without `--supersede`, `policy-request` refuses
 to rewrite a signed policy. Re-run it with `--supersede` (add `--dry-run` to

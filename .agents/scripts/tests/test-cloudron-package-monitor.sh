@@ -819,6 +819,15 @@ test_monitor_secondary_upstream_images() {
 	assert_equal 1 "$(grep -c '^- Secondary image bump: increment only the package patch version; leave upstreamVersion' <<<"$scope" || true)" 'secondary brief keeps upstreamVersion unchanged'
 	assert_equal 1 "$(grep -c '^PRIMARY - Increment only the package patch version and update upstreamVersion' <<<"$scope" || true)" 'primary brief is unchanged'
 	assert_equal 2 "$(grep -c 'separate follow-up issue/PR' <<<"$scope" || true)" 'briefs keep optional runtime script changes out of routine bumps'
+	# GH#43601: compatibility briefs carry base-image standing-policy constraints.
+	scope=$(
+		# shellcheck source=../cloudron-package-monitor-helper.sh
+		source "$HELPER"
+		_cloudron_monitor_policy_brief 7 '{"pinned_files":["Dockerfile"],"base_image_updates":true}' compatibility-12345
+	)
+	assert_equal 1 "$(grep -c '^- Base image bump: increment only the package patch version' <<<"$scope" || true)" 'compatibility brief keeps upstreamVersion unchanged'
+	assert_equal 1 "$(grep -c 'CLOUDRON_PINNED_BASE_IMAGE' <<<"$scope" || true)" 'compatibility brief names the framework base pin'
+	assert_equal 1 "$(grep -c '^## Standing release policy #7' <<<"$scope" || true)" 'compatibility brief includes the standing policy section'
 	return 0
 }
 
