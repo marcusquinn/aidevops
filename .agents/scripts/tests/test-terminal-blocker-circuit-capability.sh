@@ -177,6 +177,39 @@ $fragment" '[{author_association:"OWNER",author:"maintainer",body:$body,created_
 	return 0
 }
 
+# GH#43635: a private-org writer may appear as CONTRIBUTOR. Two retries
+# from the same login must cost one permission read, including on failure.
+_capability_contributor_retries() (
+	local observations="$1" brief="$2"
+	local retry_thread="" fetched="" access="" requests="$TEST_ROOT/retry-requests"
+	local TERMINAL_BLOCKER_SELF_LOGIN=alpha TERMINAL_BLOCKER_NOW_EPOCH=1793095260
+	retry_thread=$(jq -c 'map(.user.login=.author | del(.author)) + [range(4;6) |
+		{id:.,user:{login:"private-writer"},author_association:"CONTRIBUTOR",
+		 created_at:"2026-10-27T10:00:05Z",body:"terminal-blocker-circuit:retry"}]' <<<"$observations") || return 1
+	terminal_blocker_fetch_comments() { printf '%s\n' "$retry_thread"; return 0; }
+	gh() {
+		local operation="$1" endpoint="$2"
+		[[ "$operation" == api && "$endpoint" == repos/owner/repo/collaborators/private-writer/permission ]] || return 1
+		printf 'lookup\n' >>"$requests"
+		[[ "$access" != error ]] || return 1
+		printf '%s\n' "$access"
+		return 0
+	}
+	for access in write read error; do
+		: >"$requests"
+		fetched=$(terminal_blocker_fetch_trusted_comments 42 owner/repo) || return 1
+		if [[ "$access" == write ]]; then
+			terminal_blocker_fleet_hold_active "$fetched" "$brief" owner/repo 42 "$TEST_ROOT" >/dev/null && return 1
+			terminal_blocker_backoff_active "$fetched" >/dev/null && return 1
+		else
+			terminal_blocker_fleet_hold_active "$fetched" "$brief" owner/repo 42 "$TEST_ROOT" >/dev/null || return 1
+			terminal_blocker_backoff_active "$fetched" >/dev/null || return 1
+		fi
+		[[ "$(<"$requests")" == lookup ]] || return 1
+	done
+	return 0
+)
+
 # A probe=falsified fleet hold lets a runner with no observation on this
 # revision launch once; runners with an observation, or a spent stamp, stay held.
 test_untried_runner_fleet_exemption() {
@@ -193,6 +226,7 @@ test_untried_runner_fleet_exemption() {
 			created_at:("2026-10-27T10:00:0"+(.key|tostring)+"Z"),body:("CLAIM_RELEASED reason=blocked runner="+.value+" ts=now\n<!-- aidevops:terminal-blocker-observation revision="+$r+" blocker="+$f+" -->")})')
 		_terminal_blocker_fleet_ready() { return 0; }
 		_terminal_blocker_fleet_dashboard() { printf '99\n'; return 0; }
+		_capability_contributor_retries "$comments" "$brief" || exit 1
 		terminal_blocker_fetch_trusted_comments() { printf '[]\n'; return 0; }
 		gh() { return 1; }
 		# A login with an observation stays held.
@@ -272,11 +306,12 @@ _capability_cooldown_peer_claim_cases() {
 			[[ "$(<"$peer_requests")" == runner-two ]] || return 1
 		done
 	done
-	# A verified peer does not gain retry authority or promote unrelated rows.
+	# Write permission verifies the standalone retry separately from the two
+	# claims; the old claim is not promoted, nor is the association changed.
 	peer_permission="write"
 	fetched=$(terminal_blocker_fetch_capability_comments 42 owner/repo runner-one) || return 1
-	jq -e '[.[] | select(.author == "runner-two")] | length == 2 and all(.author_association == "NONE" and .capability_peer_authorized == true)' <<<"$fetched" >/dev/null || return 1
-	[[ -z "$(_terminal_blocker_latest_retry_comment "$fetched")" ]] || return 1
+	jq -e '[.[] | select(.author == "runner-two")] | map(.id) == [2,3,6] and all(.author_association == "NONE" and (.capability_peer_authorized == true) == (.id != 6))' <<<"$fetched" >/dev/null || return 1
+	[[ "$(_terminal_blocker_latest_retry_comment "$fetched" | jq -r .id)" == 6 ]] || return 1
 	# Self claims and claims at/before the observation never trigger a lookup.
 	fixture_comments=$(jq -c '. + [(.[0] | .id=7 | .body="DISPATCH_CLAIM runner=runner-one attempt=self"),
 		(.[0] | .id=8 | .user.login="runner-two" | .author_association="NONE" | .body="DISPATCH_CLAIM runner=runner-two attempt=same-time")]' <<<"$original_comments") || return 1
