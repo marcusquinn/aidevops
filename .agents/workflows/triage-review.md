@@ -70,7 +70,7 @@ Analyze issue/PR using ONLY the pre-fetched context above. Do not explore the co
 5. **Workload tier**: Apply `reference/task-taxonomy.md` and recommend
    `tier:simple`, `tier:standard`, or `tier:thinking`; runtime routing selects the
    model. Do not infer the tier from file, estimate, checklist, or keyword counts.
-6. **Resolution Ownership**: Select one canonical root-cause fix and give the worker exact files, pattern, and verification. Never ask the contributor to choose an implementation or provide facts already available in the evidence.
+6. **Resolution Ownership**: Select one canonical root-cause fix and give the worker exact files, pattern, and verification. Never ask the contributor to choose an implementation or provide facts already available in the evidence. Flag proposed hard-coded limits or defaults tuned to one device spec or usage mode as a flexibility hazard and redirect to adaptive floor/ceiling bounds across shared and dedicated hosts plus local config/env overrides (GH#43666).
 
 ### For PRs (all of the above, plus)
 

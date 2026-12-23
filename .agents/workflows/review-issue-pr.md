@@ -104,6 +104,7 @@ Verify the issue's cited symptoms actually match the codebase's behaviour. A rev
 - **Producer/consumer mismatch** → when one helper writes state and another validates it, test the full chain. A validator-only fixture can pass while the writer still emits data the validator rejects (e.g., `sync-workflows` output later flagged by `check-workflows`).
 - **Security/setup advisory suppression** → identify the actual credential path and require positive-path evidence before approving suppression. For issue-sync protected publication, inspect both branch protection and `actions/permissions/workflow`: enabled Actions PR creation makes the job token sufficient, while a disabled setting requires the bounded `SYNC_PAT` PR API fallback. Never infer that the PAT should bypass protection.
 - **Designed behaviour reported as a bug** → find the change that introduced the behaviour (`git log -S`, its linked issue) and the docs that describe it. If it is deliberate, the request is a workflow-strategy change: apply `reference/workflow-strategy.md` (GH#40581).
+- **Hard-coded user/host-specific defaults (flexibility hazard, GH#43666)** → reject suggested global constants tuned to one reporter's hardware specs or single usage mode (for example, raising a flat RSS or concurrency default from a 64 GB dedicated machine that would OOM an 8–16 GB shared laptop or VPS). Keep the valid bug verdict separate, and redirect the canonical fix to adaptive sizing with globally safe floor/ceiling bounds across device specs and host roles (`shared` to `dedicated`) plus explicit local config/env overrides.
 
 If the framing doesn't match reality, the review documents the mismatch before proposing changes. "The cited symptom doesn't reproduce, but here's what's actually happening" is more useful than reviewing a fix for a non-existent problem.
 
@@ -151,6 +152,7 @@ The reviewer owns the technical decision. Trace the root cause far enough to sel
 | **Completeness** | Edge cases and error conditions handled? |
 | **Consistency** | Follows existing codebase patterns? Right abstraction level? |
 | **Performance** | Introduces regressions? |
+| **Flexibility** | Works safely across device specs and uses (`shared` to `dedicated`) via adaptive floor/ceiling bounds and local overrides, rather than hard-coded single-host defaults? |
 | **Maintainability** | Easy to maintain, understand, debug? |
 
 ### 4. Scope Assessment
@@ -183,6 +185,7 @@ A fix that looks right in isolation can defeat invariants elsewhere. Every non-t
 | **Recent decisions** | Does this contradict an architectural change landed in the last 30 days? | A new cache can defeat a just-added invalidation; a new retry can defeat a just-added idempotency guard. Read the last 30 days of commits on affected files. |
 | **Design rationale** | Why does the current behaviour exist? Is this "optimization" removing something load-bearing? | Comments and commit messages usually explain why — read them before proposing removal. |
 | **Invariants** | What invariants does the current code maintain? Does the proposed change preserve them? | E.g., "content hash must invalidate on file change" — a proposed cache must honour this. |
+| **Cross-device flexibility** | Does this hard-code limits or assumptions for one machine spec or usage mode? | Shared defaults must hold across low-RAM shared devices and high-RAM dedicated hosts using bounded floor/ceiling calculation and explicit overrides (GH#43666). |
 
 #### 6.2 Safety gate interaction
 
@@ -469,10 +472,10 @@ Use this only when the issue reports a real defect. When the issue's goal is to 
 
 ```bash
 gh issue view 123 --json title,body,labels,author,createdAt,comments; gh issue list --search "keyword" --state all
-gh pr view 456 --json title,body,files,additions,deletions,author; gh pr diff 456 --stat
-gh pr checks 456
+gh pr view 456 --json title,body,files,additions,deletions,author; gh pr diff 456 --stat; gh pr checks 456
 gh pr review 456 --comment --body-file /absolute/path/to/review.md
-gh pr review 456 --request-changes --body-file /absolute/path/to/review.md; gh pr review 456 --approve --body-file /absolute/path/to/review.md
+gh pr review 456 --request-changes --body-file /absolute/path/to/review.md
+gh pr review 456 --approve --body-file /absolute/path/to/review.md
 gh issue comment 123 --body-file /absolute/path/to/closing-comment.md && gh issue close 123
 rg "relevant_function" --type js --type ts --type py --type sh; git log --oneline -20 -- path/to/affected/file
 ```
@@ -491,10 +494,4 @@ rg "relevant_function" --type js --type ts --type py --type sh; git log --onelin
 | `not-posted-with-aidevops` | External framework issue without the aidevops signature footer; skips Pulse triage (see 0.0) |
 
 ## Related Workflows
-
-| Workflow | When to Use |
-|----------|-------------|
-| `workflows/pr.md` | After approving, run full quality checks |
-| `tools/code-review/code-standards.md` | Evaluating code quality |
-| `/linters-local` | Run before final approval |
-| `tools/git/github-cli.md` | GitHub CLI reference |
+- `workflows/pr.md` (quality checks after approving) · `tools/code-review/code-standards.md` (code quality) · `/linters-local` (pre-approval lint) · `tools/git/github-cli.md` (GitHub CLI reference)
