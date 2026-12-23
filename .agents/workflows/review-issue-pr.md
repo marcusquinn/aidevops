@@ -472,10 +472,8 @@ Use this only when the issue reports a real defect. When the issue's goal is to 
 
 ```bash
 gh issue view 123 --json title,body,labels,author,createdAt,comments; gh issue list --search "keyword" --state all
-gh pr view 456 --json title,body,files,additions,deletions,author; gh pr diff 456 --stat
-gh pr checks 456
-gh pr review 456 --comment --body-file /absolute/path/to/review.md
-gh pr review 456 --request-changes --body-file /absolute/path/to/review.md; gh pr review 456 --approve --body-file /absolute/path/to/review.md
+gh pr view 456 --json title,body,files,additions,deletions,author; gh pr diff 456 --stat; gh pr checks 456
+gh pr review 456 --comment|--request-changes|--approve --body-file /absolute/path/to/review.md
 gh issue comment 123 --body-file /absolute/path/to/closing-comment.md && gh issue close 123
 rg "relevant_function" --type js --type ts --type py --type sh; git log --oneline -20 -- path/to/affected/file
 ```
@@ -494,10 +492,4 @@ rg "relevant_function" --type js --type ts --type py --type sh; git log --onelin
 | `not-posted-with-aidevops` | External framework issue without the aidevops signature footer; skips Pulse triage (see 0.0) |
 
 ## Related Workflows
-
-| Workflow | When to Use |
-|----------|-------------|
-| `workflows/pr.md` | After approving, run full quality checks |
-| `tools/code-review/code-standards.md` | Evaluating code quality |
-| `/linters-local` | Run before final approval |
-| `tools/git/github-cli.md` | GitHub CLI reference |
+- `workflows/pr.md` (quality checks after approving) · `tools/code-review/code-standards.md` (code quality) · `/linters-local` (pre-approval lint) · `tools/git/github-cli.md` (GitHub CLI reference)
