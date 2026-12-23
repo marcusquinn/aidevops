@@ -64,6 +64,31 @@ source "${SCRIPT_DIR}/pulse-wrapper-cycle-stale-blocked.sh"
 source "${SCRIPT_DIR}/pulse-wrapper-cycle-todo-sync.sh"
 
 #######################################
+# GH#38785: Resolve the canonical origin URL for a fetch run from the sidecar
+# cache. Git resolves a relative local URL from the checkout top level, so a
+# relative path must be made absolute before running from another directory.
+# Absolute paths, scheme://, and scp-style host:path URLs pass through.
+# Arguments: repo_path, remote_url
+# Stdout: fetchable URL
+# Returns: 0 resolved; 1 relative local path that does not resolve
+#######################################
+_pulse_resolve_fetch_url() {
+	local repo_path="$1"
+	local remote_url="$2"
+	local base="" resolved=""
+
+	if [[ "$remote_url" == /* || "$remote_url" == *://* || "$remote_url" =~ ^[^/]+: ]]; then
+		printf '%s' "$remote_url"
+		return 0
+	fi
+	base=$(_pulse_git_isolated_env git -C "$repo_path" rev-parse --show-toplevel 2>/dev/null) || base="$repo_path"
+	resolved=$(cd "$base" 2>/dev/null && cd "$remote_url" 2>/dev/null && pwd -P) || return 1
+	[[ -n "$resolved" ]] || return 1
+	printf '%s' "$resolved"
+	return 0
+}
+
+#######################################
 # _pulse_todo_sync_planning_intent
 #
 # Resolve whether the registered repository adopted TODO-based planning from
