@@ -100,6 +100,56 @@ if _should_run_llm_supervisor; then
 	fail "recent daily success triggered another sweep with unchanged fresh backlog"
 fi
 
+# GH#43626: exercise the detached handoff, real negative cache and stall
+# decision together. Keep the synthetic runner deadline inside the test HOME.
+(
+	PULSE_LLM_STALL_THRESHOLD=1
+	REPOS_JSON="${ROOT}/stall-repos.json"
+	printf '%s\n' '{"initialized_repos":[{"slug":"org/project","pulse":true}]}' >"$REPOS_JSON"
+	_PULSE_DISPATCH_ENGINE_SCRIPT_DIR="$ROOT"
+	printf '%s\n' "[[ \$3 == 2 ]] || exit 1" "echo \"runner_capability_unmet reason=source_cooldown until=\$wake\"" >"${ROOT}/runner-source-cooldown-helper.sh"
+	export wake=$((now_epoch + 120))
+	ranked=$(jq -nc '[1,2] | map({number:.,repo_slug:"org/project",product_discovery_complete:true,
+		createdAt:"2026-01-01T00:00:00Z",updatedAt:"2026-01-02T00:00:00Z"})')
+	_dispatch_negative_cache_record "$(jq -c '.[0]' <<<"$ranked")" terminal_blocker_circuit
+	_dispatch_publish_stall_candidates "$now_epoch" "$ranked"
+	gh_issue_list() {
+		if [[ "$*" == *--jq* ]]; then printf '2\n'; else printf '%s\n' "$ranked"; fi
+		return 0
+	}
+	gh_pr_list() {
+		if [[ "$*" == *--jq* ]]; then printf '1\n'; else printf '%s\n' "$fixture_prs"; fi
+		return 0
+	}
+	fixture_prs='[{"labels":[{"name":"hold-for-review"}]}]'
+	printf '1 2 1\n' >"${PULSE_DIR}/backlog_snapshot.txt"
+	if _should_run_llm_supervisor; then fail "held and cooled candidates triggered stall"; fi
+	grep -Fq "all candidates gated (earliest_wake=${wake})" "$LOGFILE" || fail "missing earliest wake"
+	[[ "$(<"${PULSE_DIR}/backlog_snapshot.txt")" == "1 2 1" ]] || fail "suppression postponed retry"
+	wake=$((now_epoch - 1))
+	_should_run_llm_supervisor || fail "expired source cooldown suppressed stall"
+	[[ "$(<"${PULSE_DIR}/llm_trigger_mode")" == stall ]] || fail "expired gate did not select stall"
+	wake=$((now_epoch + 120))
+	fixture_prs='[{"mergeable":"MERGEABLE","reviewDecision":"APPROVED"}]'
+	if _pulse_stall_all_gated; then fail "merge-ready PR suppressed stall"; fi
+	fixture_prs='[]'
+	_pulse_stall_all_gated || fail "empty PR backlog did not permit suppression"
+	ranked=$(jq -c '.[0].updatedAt="2026-01-03T00:00:00Z"' <<<"$ranked")
+	if _pulse_stall_all_gated; then fail "revised candidate suppressed stall"; fi
+	_dispatch_publish_stall_candidates "$now_epoch" "$ranked"
+	if _pulse_stall_all_gated; then fail "runnable candidate suppressed stall"; fi
+	_dispatch_exact_pr_rest_json() {
+		printf '%s\n' '{"state":"open","updated_at":"2026-01-03T00:00:00Z","head":{"sha":"abc"},"labels":[{"name":"hold-for-review"}]}'
+		return 0
+	}
+	fixture_prs='[{"number":3,"labels":[{"name":"hold-for-review"}]}]'
+	_dispatch_negative_cache_record "$(jq -c '.[0]' <<<"$ranked")" dedup_pr_evidence 3
+	_pulse_stall_all_gated || fail "current PR hold did not permit suppression"
+	_dispatch_publish_stall_candidates "$((now_epoch - 901))" "$ranked"
+	if _pulse_stall_all_gated; then fail "stale census suppressed stall"; fi
+	rm -f "${PULSE_DIR}/stall-candidates.json"
+)
+
 # Migration may reuse a positively identified daily completion, not a stall.
 rm -f "${PULSE_DIR}/last_daily_sweep_success_epoch"
 if _should_run_llm_supervisor; then

@@ -617,6 +617,9 @@ _should_run_llm_supervisor() {
 			echo "[pulse-wrapper] LLM supervisor: stall trigger suppressed — runner-health breaker paused (t2897)" >>"$LOGFILE"
 			return 1
 		fi
+		if _pulse_stall_all_gated 2>>"$LOGFILE"; then
+			return 1
+		fi
 		echo "[pulse-wrapper] LLM supervisor: backlog stalled for ${snap_age}s (issues=${current_issues} prs=${current_prs}, unchanged from ${snap_issues}+${snap_prs})" >>"$LOGFILE"
 		_update_backlog_snapshot "$now_epoch" "$current_issues" "$current_prs"
 		_pulse_write_trigger_mode "stall" || return 1
