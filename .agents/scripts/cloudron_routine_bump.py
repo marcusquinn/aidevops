@@ -207,6 +207,12 @@ def check(doc, repository):
         secondary_classes = dict(classes)
         secondary_classes["check_files"] = checks - {companion_verify_file(policy, changelogs | pinned)}
         return check_secondary(doc, policy, secondary_classes)
+    if doc.get("finding_compatibility") is not None:
+        validate_pin_fields(policy)
+        base_classes = dict(classes)
+        base_classes["check_files"] = checks - {companion_verify_file(policy, changelogs | pinned)}
+        from cloudron_base_image import check_base_image_bump
+        return check_base_image_bump(doc, policy, base_classes, sys.modules[__name__])
     verify_file = companion_verify_file(policy, changelogs | pinned)
     baseline_file = catalog_baseline_file(policy)
     # Companion verification is byte-exact, never generic version substitution.

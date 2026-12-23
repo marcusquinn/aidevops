@@ -109,6 +109,19 @@ and the pinned `FROM` moves to the registry-proven newer tag and digest in the
 same major; anything else fails closed. Keep runtime script edits in a separate
 PR: bundling them needs a per-release `sudo aidevops approve`.
 
+**Base image bumps (GH#43601).** When `CLOUDRON_PINNED_BASE_IMAGE` moves, the
+weekly compatibility audit files a `compatibility-<checksum>` finding. Opt in
+with `policy-request <repo> --supersede pins '{"base_image_updates":true}'`
+(then `sudo aidevops approve`). A PR linking exactly one open trusted
+compatibility finding qualifies only if the manifest changes just the package
+patch `version`, the Dockerfile's `FROM cloudron/base:<old>@<digest>` moves to
+the framework's `CLOUDRON_PINNED_BASE_IMAGE` (digest verified against the live
+registry) within the same major, check files change only by whole-token version
+substitution, and changelogs only gain lines. Major base transitions (for
+example 5.x to 6.x), digest mismatches or any other file edit fail closed and
+need a per-release `sudo aidevops approve`. Existing policies without the
+opt-in behave unchanged.
+
 **Upgrading a signed policy.** Without `--supersede`, `policy-request` refuses
 to rewrite a signed policy. Re-run it with `--supersede` (add `--dry-run` to
 preview) to remove `persistent` from the old policy, comment, close it as not

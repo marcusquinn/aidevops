@@ -19,7 +19,7 @@ FROM_REF = re.compile(r"(?m)^FROM[ \t]+(?:--[^ \t]+[ \t]+)*([^ \t@]+)@(sha256:[a
 REGISTRY_IMAGE = re.compile(r"(ghcr\.io|docker\.io)(/[a-z0-9][a-z0-9._-]*){2,4}")
 CHECKSUM_FILE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.{}-]*")
 SHA256_HEX = re.compile(r"[a-f0-9]{64}")
-PIN_KEYS = {"upstream_repository", "release_identity", "registry_images", "release_checksum", "license_version_url", "companion_image", "catalog_baseline", "secondary_images"}
+PIN_KEYS = {"upstream_repository", "release_identity", "registry_images", "release_checksum", "license_version_url", "companion_image", "catalog_baseline", "secondary_images", "base_image_updates"}
 # Full signed policies contain every pin opt-in plus identity and upstream rules.
 POLICY_KEYS = PIN_KEYS | {
     "schema", "kind", "repository", "changelog_files", "pinned_files", "check_files", "check_insertion_pattern",
@@ -150,6 +150,7 @@ def validate_pin_fields(policy):
     check_registry_images(policy)
     check_release_checksum(policy)
     secondary_images(policy)
+    require(policy.get("base_image_updates", True) is True, "policy base_image_updates is invalid")
     catalog_baseline_file(policy)
     if "companion_image" in policy:
         from cloudron_companion_image import validate_companion
