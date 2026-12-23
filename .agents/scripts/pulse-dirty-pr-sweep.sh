@@ -1365,7 +1365,7 @@ _dirty_pr_action_conflict() {
 # should follow a superseded PR into the closed state.
 _dps_is_interactive_tracking_issue_for_pr() {
 	local pr_number="$1" repo_slug="$2" issue_number="$3"
-	local issue identity author association
+	local issue="" identity="" author="" association=""
 	[[ "$issue_number" =~ ^[0-9]+$ ]] || return 1
 	issue=$(gh api "repos/${repo_slug}/issues/${issue_number}" 2>/dev/null) || return 1
 	identity=$(jq -er --arg marker "<!-- pulse-interactive-tracking:${pr_number} -->" '
