@@ -35,15 +35,15 @@
       "configAgentKey": "agents",
       "configPermissionKey": "permissions",
       "minimumVersion": "2.0.3",
-      "testedVersion": "2.5.1",
+      "testedVersion": "2.6.7",
       "headlessPin": "latest",
       "pinReason": "Follow the managed stable V2 channel; testedVersion is diagnostic only",
       "pinPlatform": "Linux",
       "pinRuntimeMode": "headless",
       "introducedDate": "2026-09-15",
-      "lastCanaryDate": "2026-12-16",
-      "lastCanaryResult": "pass:2.5.1",
-      "reviewDeadline": "2026-12-23"
+      "lastCanaryDate": "2026-12-22",
+      "lastCanaryResult": "pass:2.6.7",
+      "reviewDeadline": "2026-12-29"
     }
   }
 }
