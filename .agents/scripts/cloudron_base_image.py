@@ -14,7 +14,7 @@ FROM tag and digest, check-file version tokens and changelog additions change.
 
 import re
 
-from cloudron_release_identity import IMAGE_DIGEST, normalize_image, require
+from cloudron_release_identity import IMAGE_DIGEST, from_refs, normalize_image, require
 from cloudron_secondary_image import (
     base_secondary_tag, changed_names, check_changed_files, check_versions, package_versions,
 )
@@ -41,6 +41,18 @@ def base_image_target(doc):
     return tag, {ref: digest}
 
 
+def require_final_stage_only(contents, names, classes, host):
+    """Only the last FROM of a changed pinned file may differ (multistage builder stages stay fixed)."""
+    for name in names:
+        if name not in classes["pinned_files"]:
+            continue
+        old_refs = from_refs(host.file_text(contents, name, "base"))
+        new_refs = from_refs(host.file_text(contents, name, "head"))
+        # aidevops:trust-boundary — the brief permits only the final FROM line to move.
+        require(len(old_refs) == len(new_refs) and old_refs[:-1] == new_refs[:-1],
+                name + ": only the final FROM may change")
+
+
 def check_base_image_bump(doc, policy, classes, host):
     """A signed base_image_updates opt-in authorizes a same-major cloudron/base refresh."""
     # aidevops:trust-boundary — only the explicit signed opt-in enables this class.
@@ -52,6 +64,7 @@ def check_base_image_bump(doc, policy, classes, host):
     contents = doc.get("contents")
     old_version, new_version = package_versions(contents, host)
     entry = {"repository": "cloudron/base", "image": BASE_IMAGE, "tag_prefix": "", "zero_minor": True}
+    require_final_stage_only(contents, names, classes, host)
     old_tag = base_secondary_tag(contents, names, classes, entry, host)
     # aidevops:trust-boundary — a major base transition needs a per-release signature.
     check_versions(old_tag, new_tag, entry, host)
