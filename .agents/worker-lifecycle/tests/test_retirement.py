@@ -796,14 +796,18 @@ class RetirementContract(unittest.TestCase):
         })
 
     def test_missing_gitignore_excludes_secrets_under_limit_and_keeps_user_rules(self):
-        self.orphan_without_gitignore("node_modules/\n.env\n*.ignored\n*.tmp\n!keep.tmp\n")
+        self.orphan_without_gitignore("node_modules/\n.env\n*.ignored\n*.tmp\n!keep.tmp\n!user.local\n")
         excludes = self.root / "user ignore"
         excludes.write_text("user.local\n")
         self.git("config", "core.excludesFile", str(excludes))
+        # A negation in either policy must not cancel the other's exclusion.
+        (self.target / "vendor/.gitignore").write_text("!.env\n")
+        (self.target / "vendor/.env").write_text("local fixture")
         for name in ("user.local", "skip.tmp", "keep.tmp", ":(glob)*"):
             (self.target / name).write_text("fixture")
         files = self.wip_files(self.retire())
-        self.assertEqual(set(files), {"work.txt", "vendor/node_modules/tracked.js", "keep.tmp", ":(glob)*"})
+        self.assertEqual(set(files), {"work.txt", "vendor/node_modules/tracked.js",
+                                      "vendor/.gitignore", "keep.tmp", ":(glob)*"})
 
     def test_missing_gitignore_holds_when_default_does_not_ignore_dependencies(self):
         self.orphan_without_gitignore(".env\n")

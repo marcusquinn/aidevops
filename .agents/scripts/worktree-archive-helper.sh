@@ -352,14 +352,17 @@ import sys
 import tarfile
 
 sys.path.insert(0, sys.argv[6])
-from worktree_archive_fingerprint import untracked_paths
+from worktree_archive_fingerprint import default_gitignore, untracked_paths
 
 root = pathlib.Path(sys.argv[1]).resolve()
 archive = pathlib.Path(sys.argv[3])
 limit_files = int(sys.argv[4])
 limit_bytes = int(sys.argv[5])
-blob = json.loads(sys.argv[7]).get("default_gitignore_blob") if sys.argv[7] else None
-raw_paths = untracked_paths(root, blob, include_ignored=sys.argv[2] == "1")
+include_ignored = sys.argv[2] == "1"
+blob = None
+if not include_ignored:
+    blob = json.loads(sys.argv[7]).get("default_gitignore_blob") if sys.argv[7] else default_gitignore(root)
+raw_paths = untracked_paths(root, blob, include_ignored=include_ignored)
 display = []
 total = 0
 paths = []

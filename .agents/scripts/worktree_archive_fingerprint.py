@@ -20,7 +20,7 @@ from worktree_archive_untracked import untracked_contents
 _EPHEMERAL_DIRS = frozenset({"node_modules", ".reclaim-trash", ".cache", ".turbo", ".next"})
 
 
-def _default_gitignore(root):
+def default_gitignore(root):
     """Resolve the fallback once. A missing entry is not an unreadable blob."""
     if os.path.lexists(root / ".gitignore"):
         return None
@@ -39,6 +39,22 @@ def _default_gitignore(root):
     return None
 
 
+def _standard_ignored(root, paths):
+    """Keep normal excludes independent of negations in the fallback and vice versa."""
+    if not paths:
+        return set()
+    # Prefix relative paths: check-ignore interprets a leading colon as
+    # pathspec magic, but does not support --literal-pathspecs.
+    data = b"".join(b"./" + name + b"\0" for name in paths)
+    try:
+        ignored = git(root, "check-ignore", "-z", "--stdin", data=data)
+    except subprocess.CalledProcessError as error:
+        if error.returncode == 1:  # no paths ignored
+            return set()
+        raise
+    return {name.removeprefix(b"./") for name in ignored.split(b"\0") if name}
+
+
 def untracked_paths(root, blob, *, include_ignored=False):
     """Use Git's own rules, preserving standard excludes and raw path bytes."""
     args = ("ls-files", "--others", "-z")
@@ -52,13 +68,17 @@ def untracked_paths(root, blob, *, include_ignored=False):
         with tempfile.TemporaryDirectory(prefix="aidevops-ignore-") as directory:
             rules = Path(directory) / "exclude"
             rules.write_bytes(git(root, "cat-file", "blob", blob))
-            listing = git(root, *args, "--exclude-standard", f"--exclude-from={rules}")
+            # Prune ignored dependencies before checking the remaining paths.
+            # A single combined list lets a nested !rule re-include secrets.
+            listing = git(root, *args, f"--exclude-from={rules}")
+        paths = set(filter(None, listing.split(b"\0")))
+        return sorted(paths - _standard_ignored(root, paths))
     return sorted(filter(None, listing.split(b"\0")))
 
 
 def _snapshot_paths(root, result):
     try:
-        blob = _default_gitignore(root)
+        blob = default_gitignore(root)
         if blob is not None:
             result["default_gitignore_blob"] = blob
         return untracked_paths(root, blob)
