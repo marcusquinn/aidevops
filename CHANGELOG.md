@@ -10,6 +10,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.474] - 2026-12-23
+
+### Changed
+
+- Refactor: split pulse-wrapper-cycle.sh into focused modules (GH#43654) (#43661)
+- Tests: cover stale backfill hits and live tier selection (GH#43627) (#43629)
+
+### Fixed
+
+- adaptive RAM/profile RSS limits and graceful V2 service restart (#43673)
+- defer coordinator restore when artifact 404s on zip download (#43672)
+- log archive-sync deferral reasons and alert on repeated deferral (#43669)
+- protect Linux OpenCode Desktop and exec desktop launchers (#43667)
+- resolve detached OpenCode launches before sandboxing (#43660)
+- cache pinned bash 3.2 image and add mirror fallback (#43665)
+- honor terminal blocker retries from verified repository writers (#43636)
+- let headless workers write worktrees enrolled for their own issue (GH#43625) (#43632)
+- skip stall launches for fully gated backlogs (#43630)
+
 ## [3.39.473] - 2026-12-23
 
 ### Fixed
