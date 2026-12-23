@@ -77,6 +77,13 @@ handle_gh_restore_failure() {
 		defer_restore "$state_dir" "$repository" "GitHub returned an empty or malformed response during ${phase}" || return 1
 		return 0
 	fi
+	# An artifact listed by the inventory can be deleted or expire (concurrent
+	# cleanup/retention) before its zip is fetched: treat that 404 as transient.
+	if [[ "$phase" == "zip-download" ]] && grep -qE 'HTTP 404' "$error_file"; then
+		report_restore_phase "$phase" "artifact_vanished"
+		defer_restore "$state_dir" "$repository" "Coordinator artifact disappeared between inventory and download" || return 1
+		return 0
+	fi
 	report_restore_phase "$phase" "gh_failure"
 	print_error_file "$error_file"
 	return 1
