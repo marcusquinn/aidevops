@@ -5,7 +5,7 @@ The executor is shared by reclaim and registry retirement (GH#42504);
 keeps recently trashed trees restorable.
 """
 
-from worker_lifecycle.trash import main
+from worker_lifecycle.trash_cli import main
 
 
 if __name__ == "__main__":
