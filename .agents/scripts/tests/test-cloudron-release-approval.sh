@@ -2139,12 +2139,12 @@ PY
 		case "$cmd $target" in
 		'api repos/owner/app/issues?state=open&labels=release-standing-policy&per_page=100')
 			local body=''
-			body=$(release_policy_body owner/app 'Maintainer command: `sudo aidevops approve issue 50 owner/app`' pins '{"catalog_baseline":{"file":"test/published-catalog-manifests.sha256"}}' false "$BI_OPT_IN")
+			body=$(release_policy_body owner/app "Maintainer command: \`sudo aidevops approve issue 50 owner/app\`" pins '{"catalog_baseline":{"file":"test/published-catalog-manifests.sha256"}}' false "$BI_OPT_IN")
 			jq -cn --arg body "$body" '[{number:50,html_url:"https://example.invalid/50",author_association:"OWNER",body:$body,state:"open",closed_at:null,updated_at:"2026-12-23T00:00:00Z",labels:[{name:"release-standing-policy"}]}]'
 			;;
 		'api repos/owner/app/issues/50')
 			local body=''
-			body=$(release_policy_body owner/app 'Maintainer command: `sudo aidevops approve issue 50 owner/app`' pins '{"catalog_baseline":{"file":"test/published-catalog-manifests.sha256"}}' false "$BI_OPT_IN")
+			body=$(release_policy_body owner/app "Maintainer command: \`sudo aidevops approve issue 50 owner/app\`" pins '{"catalog_baseline":{"file":"test/published-catalog-manifests.sha256"}}' false "$BI_OPT_IN")
 			jq -cn --arg body "$body" '{number:50,html_url:"https://example.invalid/50",author_association:"OWNER",body:$body,state:"open",closed_at:null,updated_at:"2026-12-23T00:00:00Z",labels:[{name:"release-standing-policy"}]}'
 			;;
 		'api repos/owner/app/pulls/7')

@@ -852,8 +852,8 @@ test_monitor_secondary_upstream_images() {
 		CLOUDRON_PACKAGE_ISSUE_WRAPPER=mock_issue_writer _cloudron_monitor_create_issue owner/app "Compat metadata" compatibility-222 "Fix packagerUrl metadata drift" "verify" >/dev/null
 	)
 	assert_equal 1 "$(grep -c '^## Standing release policy #7' "$compat_log" || true)" 'only base-image compatibility finding receives standing policy brief'
-	assert_equal 1 "$(grep -c '^- `test/published-catalog-manifests.sha256`$' "$compat_log" || true)" 'base-image compatibility Files Scope includes catalog_baseline.file'
-	assert_equal 0 "$(grep -c '^- `test/verify.sh`$' "$compat_log" || true)" 'base-image compatibility Files Scope omits companion verify_file'
+	assert_equal 1 "$(grep -c "^- \`test/published-catalog-manifests.sha256\`$" "$compat_log" || true)" 'base-image compatibility Files Scope includes catalog_baseline.file'
+	assert_equal 0 "$(grep -c "^- \`test/verify.sh\`$" "$compat_log" || true)" 'base-image compatibility Files Scope omits companion verify_file'
 	return 0
 }
 
