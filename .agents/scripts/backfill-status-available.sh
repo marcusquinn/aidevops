@@ -171,14 +171,24 @@ emit_json_record() {
 	return 0
 }
 
-# Check if the issue has any tier:* label.
-# Args: $1 = compact JSON array of label name strings
-# Returns 0 if a tier label exists, 1 if not.
-has_tier_label() {
-	local labels_json="$1"
-	printf '%s' "$labels_json" | jq -e '[.[] | select(startswith("tier:"))] | length > 0' \
-		>/dev/null 2>&1
-	return $?
+# Search can lag a claim. Use one live snapshot for both eligibility and tier
+# selection, allowing ten minutes for multi-step dispatch updates (GH#43627).
+# Print 1 to add a tier, 0 to keep one, or nothing to skip.
+live_tier_decision() {
+	local repo="$1"
+	local num="$2"
+	gh api "repos/$repo/issues/$num" | jq -r --args '
+		select(.state == "open" and .assignees == [] and (.labels | type == "array"))
+		| (now - 600) as $cutoff
+		| select((.created_at | fromdateiso8601) <= $cutoff
+			and (.updated_at | fromdateiso8601) <= $cutoff)
+		| [.labels[].name | ascii_downcase]
+		| select(index("auto-dispatch") != null)
+		| select(all(.[]; (startswith("status:") or
+			(. as $name | $ARGS.positional | index($name) != null)) | not))
+		| if any(.[]; startswith("tier:")) then 0 else 1 end
+	' "${EXCLUSION_LABELS[@]}" || return 1
+	return 0
 }
 
 # Normalize gh issue list output to a single compact JSON array.
@@ -189,18 +199,17 @@ normalize_issues_json() {
 	return $?
 }
 
-# Apply labels to a single issue. Purely additive — never removes labels.
+# Add both labels in one request. set_issue_status removes sibling statuses
+# and blocked companions, which could undo a claim made after the live read.
 # Args: $1=repo $2=issue_number $3=add_tier (1=add tier:standard, 0=skip)
 apply_labels() {
 	local repo="$1"
 	local num="$2"
 	local add_tier="$3"
 
-	gh issue edit "$num" --repo "$repo" --add-label "status:available" 2>/dev/null || return 1
-
-	if [[ "$add_tier" -eq 1 ]]; then
-		gh issue edit "$num" --repo "$repo" --add-label "tier:standard" 2>/dev/null || return 1
-	fi
+	local -a labels=(-f 'labels[]=status:available')
+	[[ "$add_tier" -eq 1 ]] && labels+=(-f 'labels[]=tier:standard')
+	gh api --silent --method POST "repos/$repo/issues/$num/labels" "${labels[@]}" || return 1
 	return 0
 }
 
@@ -219,7 +228,7 @@ process_repo() {
 		--state open \
 		--limit 200 \
 		--search "$search_query" \
-		--json number,title,labels,author 2>/dev/null) || issues_json="[]"
+		--json number,title,author 2>/dev/null) || issues_json="[]"
 	issues_json=$(normalize_issues_json "$issues_json") || issues_json="[]"
 
 	local count
@@ -233,22 +242,20 @@ process_repo() {
 	# Process each candidate
 	local i=0
 	while [[ "$i" -lt "$count" ]]; do
-		local issue_json num title labels_json add_tier
+		local issue_json num title add_tier
 		issue_json=$(printf '%s' "$issues_json" | jq -c ".[$i]")
+		i=$((i + 1))
 		if _is_renovate_dependency_dashboard_issue "$issue_json"; then
-			i=$((i + 1))
 			continue
 		fi
-		num=$(printf '%s' "$issues_json" | jq -r ".[$i].number")
-		title=$(printf '%s' "$issues_json" | jq -r ".[$i].title | .[0:80]")
-		labels_json=$(printf '%s' "$issues_json" | jq -c "[.[$i].labels[].name]")
-
-		# Determine if we need to add tier:standard
-		if has_tier_label "$labels_json"; then
-			add_tier=0
-		else
-			add_tier=1
+		num=$(jq -r '.number' <<<"$issue_json")
+		title=$(jq -r '.title | .[0:80]' <<<"$issue_json")
+		if ! add_tier=$(live_tier_decision "$repo" "$num"); then
+			printf 'Failed to verify %s#%s; skipping\n' "$repo" "$num" >&2
+			TOTAL_FAILED=$((TOTAL_FAILED + 1))
+			continue
 		fi
+		[[ -n "$add_tier" ]] || continue
 
 		TOTAL_FOUND=$((TOTAL_FOUND + 1))
 
@@ -281,7 +288,6 @@ process_repo() {
 			fi
 		fi
 
-		i=$((i + 1))
 	done
 
 	return 0

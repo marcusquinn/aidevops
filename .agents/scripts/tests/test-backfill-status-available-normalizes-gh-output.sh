@@ -34,7 +34,33 @@ setup_test_env() {
 #!/usr/bin/env bash
 if [[ "${1:-}" == "issue" && "${2:-}" == "list" ]]; then
 	printf '[{"number":1,"title":"ordinary candidate","author":{"login":"reporter"},"labels":[{"name":"auto-dispatch"}]},{"number":2,"title":"Dependency Dashboard","author":{"is_bot":true,"login":"app/renovate"},"labels":[{"name":"auto-dispatch"}]},{"number":3,"title":"chore(deps): update jq","author":{"is_bot":true,"login":"app/renovate"},"labels":[{"name":"auto-dispatch"}]},{"number":4,"title":"Dependency Dashboard help","author":{"login":"reporter"},"labels":[{"name":"auto-dispatch"}]}]\n[]\n'
+	# Stale search hits must be rejected in both modes (GH#43627).
+	jq -cn '[range(5;12) | {number:.,title:"stale hit",author:{login:"reporter"}}]'
 	exit 0
+fi
+
+if [[ "${1:-}" == api && "${2:-}" == repos/owner/repo/issues/* ]]; then
+	jq -cn --argjson n "${2##*/}" '
+		{state:"open",assignees:[],labels:[{name:"auto-dispatch"}],
+		 created_at:"2020-01-01T00:00:00Z",updated_at:"2020-01-01T00:00:00Z"}
+		| if $n == 3 then .labels += [{name:"tier:high"}]
+		  elif $n == 5 then .labels += [{name:"status:custom"}]
+		  elif $n == 6 then .assignees = [{login:"worker"}]
+		  elif $n == 7 then .updated_at = (now | todate)
+		  elif $n == 8 then .state = "closed"
+		  elif $n == 9 then .labels += [{name:"hold-for-review"}]
+		  elif $n == 10 then .labels = []
+		  elif $n == 11 then .created_at = (now | todate)
+		  else . end'
+	exit 0
+fi
+
+if [[ "$*" == "api --silent --method POST repos/owner/repo/issues/"* ]]; then
+	case "$*" in
+	*"/3/labels -f labels[]=status:available") exit 0 ;;
+	*/[14]"/labels -f labels[]=status:available -f labels[]=tier:standard") exit 0 ;;
+	*) exit 1 ;;
+	esac
 fi
 
 exit 1
@@ -65,7 +91,10 @@ main() {
 		fail "expected ordinary, actionable Renovate, and non-bot dashboard-title issues"
 	fi
 
-	printf 'PASS backfill-status-available normalizes gh output\n'
+	output=$("$BACKFILL_SCRIPT" --apply --repo owner/repo)
+	[[ "$output" == *"found=3 applied=3 failed=0"* ]] || fail "unexpected live backfill: $output"
+
+	printf 'PASS backfill-status-available normalizes gh output and verifies live candidates\n'
 	return 0
 }
 
