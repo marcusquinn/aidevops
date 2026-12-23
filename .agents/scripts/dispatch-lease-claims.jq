@@ -17,8 +17,16 @@ def lease_key($author; $token; $device; $session):
 def release_key($author; $id; $nonce; $runner):
     ["release", $author, ($id | tostring), $nonce, $runner] | tojson;
 
-def lease_event($body; $author):
+# Only inspect author metadata on comments that actually carry a marker.
+def trusted_event_author:
+    author_login as $author
+    #aidevops:trust-boundary
+    | select($author != "" and trusted_author((.author_association // ""); $author))
+    | $author;
+
+def lease_event($body):
     select($body | test("(^|[[:space:]])DISPATCH_LEASE[[:space:]]+phase="; "i"))
+    | trusted_event_author as $author
     | field($body; "phase") as $phase
     | select($phase == "prelaunch" or $phase == "ready" or $phase == "terminal")
     | field($body; "lease_token") as $token
@@ -28,8 +36,9 @@ def lease_event($body; $author):
        phase:$phase, expires:(field($body; "expires_at") | tonumber? // 0),
        attempt_id:(if $attempt_id == "" then "unknown" else $attempt_id end)};
 
-def release_event($body; $author):
+def release_event($body):
     select($body | test("(^|[[:space:]])CLAIM_RELEASED([[:space:]]|$)"; "i"))
+    | trusted_event_author as $author
     | field($body; "claim_id") as $claim_id
     | field($body; "nonce") as $nonce
     | field($body; "runner") as $runner
@@ -39,11 +48,8 @@ def release_event($body; $author):
 
 def comment_events:
     . as $comment
-    | author_login as $author
-    #aidevops:trust-boundary
-    | select($author != "" and trusted_author((.author_association // ""); $author))
     | (.body // "") as $body
-    | (lease_event($body; $author), release_event($body; $author))
+    | (lease_event($body), release_event($body))
     | . + {at:($comment.created_at // ""), epoch:($comment.created_at | fromdateiso8601? // 0),
            id:($comment.id | tonumber? // 0)};
 
@@ -82,7 +88,7 @@ input as $comments |
         | select(trusted_author(.claim_association; .claim_author))
    )) as $parsed_claims |
 # Keep every event in snapshot order, including comments carrying both markers.
-(reduce ($comments[] | select($parsed_claims != []) | comment_events) as $event
+(reduce (select($parsed_claims != []) | $comments[] | comment_events) as $event
     ({}; .[$event.key] += [$event])) as $index |
 [$parsed_claims[]
  | . as $claim
