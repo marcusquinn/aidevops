@@ -148,6 +148,70 @@ else
 	print_result "non-AVX2 musl resolution prefers baseline native binary" 1 "$resolved_fixture"
 fi
 
+# GH#43651: the detached user manager cannot see the caller's shim directory.
+# Keep discovery inside the fixture even on hosts with a system-wide OpenCode.
+run_detached_checks() {
+	local root="$1"
+	local shim="$root/.local/bin/opencode2" pin="$root/pinned/opencode2"
+	local candidate cmd=() output_file="$root/output" exit_code_file="$root/exit"
+	export HOME="$root" STATE_DIR="$root" AIDEVOPS_OPENCODE_PROFILE=v2
+	# shellcheck disable=SC1091
+	source "$TEST_SCRIPTS_DIR/headless-runtime-profile.sh"
+	# shellcheck disable=SC1091
+	source "$TEST_SCRIPTS_DIR/headless-runtime-lib.sh"
+	# shellcheck disable=SC1091
+	source "$TEST_SCRIPTS_DIR/headless-runtime-invoke.sh"
+	local fixture_candidates=()
+	while IFS= read -r candidate; do
+		[[ "$candidate" == "$root/"* ]] && fixture_candidates+=("$candidate")
+	done < <(_opencode_fixed_candidate_paths)
+	_opencode_fixed_candidate_paths() {
+		printf '%s\n' "${fixture_candidates[@]}"
+		return 0
+	}
+	mkdir -p "$root/bin"
+	ln -s "$(command -v bash)" "$root/bin/bash"
+	ln -s "$(command -v rm)" "$root/bin/rm"
+	ln -s "$(command -v sleep)" "$root/bin/sleep"
+	write_version_binary "$shim" "opencode v2.6.7"
+	write_version_binary "$pin" "opencode v2.6.6"
+	write_version_binary "$root/bin/custom" "unknown"
+	local PATH="$root/bin"
+	_headless_resolve_profile_opencode_bin v2 opencode2 name || return 1
+	local OPENCODE_BIN_DEFAULT="$_HEADLESS_RESOLVED_OPENCODE_BIN"
+	_enforce_opencode_version_pin || return 1
+	_headless_heal_opencode_binary_for_profile || return 1
+	cmd=("$HEADLESS_OPENCODE_BIN" --version)
+	_invoke_opencode_validate_binary_profile || return 1
+	[[ "${cmd[0]}" == "$shim" && "${cmd[1]}" == --version && "$("${cmd[@]}")" == "opencode v2.6.7" ]] || return 1
+
+	# An inherited executable without semver is not a missing default. Even
+	# a bare argv supplied directly at invocation must bind its actual file.
+	_headless_resolve_profile_opencode_bin v2 custom name || return 1
+	cmd=("$_HEADLESS_RESOLVED_OPENCODE_BIN" --version)
+	_invoke_opencode_validate_binary_profile || return 1
+	[[ "${cmd[0]}" == "$root/bin/custom" && -z "$_HEADLESS_OPENCODE_BIN_VERSION" ]] || return 1
+
+	# A pin bound before healing must win over the discoverable default.
+	HEADLESS_OPENCODE_BIN="$pin"
+	_headless_heal_opencode_binary_for_profile || return 1
+	cmd=("$HEADLESS_OPENCODE_BIN" --version)
+	_invoke_opencode_validate_binary_profile || return 1
+	[[ "${cmd[0]}" == "$pin" && "$("${cmd[@]}")" == "opencode v2.6.6" ]] || return 1
+	rm "$pin"
+	if _headless_heal_opencode_binary_for_profile; then return 1; fi
+	if _invoke_opencode_validate_binary_profile; then return 1; fi
+	[[ "$(<"$exit_code_file")" == 86 && "$(<"${exit_code_file}.prelaunch_guard")" == runtime_binary_profile_mismatch ]] || return 1
+
+	printf '#!/usr/bin/env bash\nprintf "1.19.6\\n"\n' >"$shim"
+	HEADLESS_OPENCODE_BIN=opencode2
+	if _headless_heal_opencode_binary_for_profile; then return 1; fi
+	return 0
+}
+
+(run_detached_checks "$fixture_root/detached")
+print_result "detached V2 resolves a missing default, retains pins and rejects absent or incompatible binaries" "$?"
+
 echo ""
 echo "Tests run: $TESTS_RUN"
 echo "Failed:    $TESTS_FAILED"

@@ -69,28 +69,35 @@ _invoke_opencode_validate_binary_profile() {
 		else
 			_invoke_bin="${_invoke_launch_dir%/}/${_invoke_bin}"
 		fi
-		if [[ -n "${cmd[0]+x}" && -n "${cmd[0]}" ]]; then
-			cmd[0]="$_invoke_bin"
-		fi
-		HEADLESS_OPENCODE_BIN="$_invoke_bin"
 	fi
 	local _mismatch_detail=""
+	# Native lifecycle callers can supply only _oc_cmd and no profile helper.
+	# An empty OpenCode selection is fatal when rejected or checked by the matcher.
 	if [[ -z "$_invoke_bin" && "${_HEADLESS_OPENCODE_BIN_MISMATCHED:-0}" == "1" ]]; then
 		_mismatch_detail="No compatible OpenCode binary found for effective profile '${_invoke_profile}'"
-	elif [[ -n "$_invoke_bin" ]] && declare -F _headless_opencode_binary_matches_profile >/dev/null 2>&1; then
+	elif declare -F _headless_opencode_binary_matches_profile >/dev/null 2>&1; then
 		local _invoke_bin_rc=0
 		_headless_opencode_binary_matches_profile "$_invoke_bin" "$_invoke_profile" || _invoke_bin_rc=$?
-		if [[ "$_invoke_bin_rc" -eq 1 ]]; then
-			_mismatch_detail="OpenCode binary '${_invoke_bin}' (version='${_HEADLESS_OPENCODE_BIN_VERSION:-unknown}') does not match effective profile '${_invoke_profile}'"
-		fi
+		case "$_invoke_bin_rc" in
+		0 | 2)
+			# Bind the file probed here before the sandbox changes PATH or cwd.
+			_invoke_bin="$_HEADLESS_OPENCODE_BIN_PATH"
+			;;
+		1) _mismatch_detail="OpenCode version '${_HEADLESS_OPENCODE_BIN_VERSION:-unknown}' does not match effective profile '${_invoke_profile}'" ;;
+		*) _mismatch_detail="OpenCode executable unavailable for profile '${_invoke_profile}'; check the selected binary and installation" ;;
+		esac
+	fi
+	# Preserve the launch-directory resolution even for rejected relative argv.
+	if [[ -n "${cmd[0]:-}" ]]; then
+		cmd[0]="$_invoke_bin"
 	fi
 	if [[ -n "$_mismatch_detail" ]]; then
 		rm -f "${STATE_DIR:-${HOME}/.aidevops/.agent-workspace/headless-runtime}/canary-last-pass" 2>/dev/null || true
 		_invoke_opencode_fail_guard "runtime_binary_profile_mismatch" \
-			"$_mismatch_detail" \
-			"OpenCode binary does not match effective profile"
+			"$_mismatch_detail"
 		return 1
 	fi
+	HEADLESS_OPENCODE_BIN="$_invoke_bin"
 	# Pin the validated profile for the rest of this invocation so exporting
 	# isolated XDG_DATA_HOME cannot re-probe V2 readiness and flip V1 -> V2
 	# mid-launch (GH#42546).

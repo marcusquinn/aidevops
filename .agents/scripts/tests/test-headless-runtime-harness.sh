@@ -78,6 +78,12 @@ setup_test_env() {
 		AIDEVOPS_DISPATCH_LEASE_TOKEN AIDEVOPS_DISPATCH_LEASE_DEVICE \
 		AIDEVOPS_DISPATCH_LEASE_SESSION
 	mkdir -p "${HOME}/.aidevops/logs"
+	# An unavailable OpenCode executable is now fatal (GH#43651); CI runners
+	# have none installed, so provide a minimal v1 stub for default-name lookups.
+	mkdir -p "${TEST_ROOT}/stub-bin"
+	printf '#!/bin/sh\necho "1.0.0"\n' >"${TEST_ROOT}/stub-bin/opencode"
+	chmod +x "${TEST_ROOT}/stub-bin/opencode"
+	PATH="${TEST_ROOT}/stub-bin:${PATH}"
 	set +e
 	# shellcheck source=/dev/null
 	source "$HELPER_SCRIPT" >/dev/null 2>&1
