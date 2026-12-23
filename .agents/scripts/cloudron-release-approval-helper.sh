@@ -822,6 +822,24 @@ release_catalog_baseline_proof() {
 	return 0
 }
 
+# Print {path: {base, head}} base64 contents for the manifest and every changed
+# pinned or check file (merge base and exact head); fails closed on any read error.
+release_policy_contents() {
+	local repo="$1" merge_base="$2" head="$3" policy="$4" files="$5"
+	local contents='{}' path='' base_content='' head_content=''
+	while IFS= read -r path; do
+		[[ -n "$path" ]] || continue
+		base_content=$(release_raw_contents "$repo" "$path" "$merge_base") || return 1
+		head_content=$(release_raw_contents "$repo" "$path" "$head") || return 1
+		# GH#39648: one line each (base64 has no whitespace), read on stdin.
+		contents=$(printf '%s\n' "$contents" "$base_content" "$head_content" |
+			jq -cnR --arg path "$path" '(input | fromjson) as $c | input as $b | input as $h | $c + {($path): {base: $b, head: $h}}') || return 1
+	done < <(jq -r --argjson policy "$policy" '[.[].filename | select(. == "CloudronManifest.json" or . == $policy.catalog_baseline.file or (. as $name | (($policy.pinned_files // []) + ($policy.check_files // [])) | index($name) != null))]
+		+ (if $policy.companion_image != null then ["Dockerfile", $policy.companion_image.verify_file] else [] end) | unique[]' <<<"$files")
+	printf '%s\n' "$contents"
+	return 0
+}
+
 release_not_routine_msg() {
 	local repo="$1" pr="$2" detail="$3"
 	printf '%s PR #%s: NOT_ROUTINE: %s\n' "$repo" "$pr" "$detail" >&2
@@ -833,8 +851,7 @@ release_not_routine_msg() {
 release_policy_authorizes() {
 	local repo="$1" pr="$2" head="$3"
 	local active='' number='' policy='' snapshot='' view='' finding='' fingerprint='' compare='' merge_base=''
-	local files='' contents='{}' path='' base_content='' head_content='' document='' verdict='' rc=0
-	local finding_state='' main_sha='' mode='' finding_number='' upstream_proof='null' finding_version='' release_proof='null' pin_proof='null'
+	local files='' contents='{}' document='' verdict='' rc=0 finding_state='' main_sha='' mode='' finding_number='' upstream_proof='null' finding_version='' release_proof='null' pin_proof='null'
 	local companion_proof='null' catalog_baseline_proof='null' secondary_finding='null' compat_finding='null'
 	active=$(release_policy_active "$repo") || release_not_routine_msg "$repo" "$pr" 'no active verified standing release policy' || return 1
 	IFS=$'\t' read -r number policy <<<"$active"
@@ -863,9 +880,8 @@ release_policy_authorizes() {
 		;;
 	*:compatibility-*)
 		# aidevops:trust-boundary — only a signed base_image_updates opt-in applies to audit findings.
-		jq -e '.base_image_updates == true' <<<"$policy" >/dev/null ||
+		compat_finding=$(jq -ce --arg fp "$fingerprint" 'select(.base_image_updates == true) | {fingerprint:$fp}' <<<"$policy") ||
 			release_not_routine_msg "$repo" "$pr" "compatibility finding ${fingerprint} needs a policy opting in to base_image_updates" || return 1
-		compat_finding=$(jq -cn --arg fp "$fingerprint" '{fingerprint:$fp}') || return 1
 		;;
 	*:secondary-upstream-*)
 		secondary_finding=$(release_secondary_finding "$policy" "$fingerprint") ||
@@ -878,8 +894,7 @@ release_policy_authorizes() {
 		return 1
 		;;
 	esac
-	# Squash merge applies the merge-base diff; main moving does not change it.
-	# Resolve the branch to a SHA so a same-named tag cannot shift the base.
+	# Squash merge applies the merge-base diff; resolve main to a SHA so a same-named tag cannot shift it.
 	main_sha=$(gh api "repos/${repo}/git/ref/heads/main" --jq '.object.sha') || release_not_routine_msg "$repo" "$pr" 'unable to resolve main branch SHA' || return 1
 	[[ "$main_sha" =~ $RELEASE_SHA_PATTERN ]] || release_not_routine_msg "$repo" "$pr" 'invalid main branch SHA' || return 1
 	compare=$(gh api "repos/${repo}/compare/${main_sha}...${head}") || release_not_routine_msg "$repo" "$pr" 'unable to compare main against PR head' || return 1
@@ -887,15 +902,8 @@ release_policy_authorizes() {
 	files=$(jq -ec --argjson max "$RELEASE_POLICY_MAX_FILES" '.files | arrays | select(length > 0 and length <= $max)
 		| map({filename, status, additions, deletions} + (if has("previous_filename") then {previous_filename} else {} end))' <<<"$compare") ||
 		release_not_routine_msg "$repo" "$pr" 'changed file list is empty or exceeds policy limit' || return 1
-	while IFS= read -r path; do
-		[[ -n "$path" ]] || continue
-		base_content=$(release_raw_contents "$repo" "$path" "$merge_base") || release_not_routine_msg "$repo" "$pr" "unable to read base content for ${path}" || return 1
-		head_content=$(release_raw_contents "$repo" "$path" "$head") || release_not_routine_msg "$repo" "$pr" "unable to read head content for ${path}" || return 1
-		# GH#39648: one line each (base64 has no whitespace), read on stdin.
-		contents=$(printf '%s\n' "$contents" "$base_content" "$head_content" |
-			jq -cnR --arg path "$path" '(input | fromjson) as $c | input as $b | input as $h | $c + {($path): {base: $b, head: $h}}') || return 1
-	done < <(jq -r --argjson policy "$policy" '[.[].filename | select(. == "CloudronManifest.json" or . == $policy.catalog_baseline.file or (. as $name | (($policy.pinned_files // []) + ($policy.check_files // [])) | index($name) != null))]
-		+ (if $policy.companion_image != null then ["Dockerfile", $policy.companion_image.verify_file] else [] end) | unique[]' <<<"$files")
+	contents=$(release_policy_contents "$repo" "$merge_base" "$head" "$policy" "$files") ||
+		release_not_routine_msg "$repo" "$pr" 'unable to read changed file contents' || return 1
 	if [[ "$compat_finding" != null ]]; then
 		pin_proof=$(release_base_image_proof) ||
 			release_not_routine_msg "$repo" "$pr" 'base image registry proof could not be verified' || return 1
