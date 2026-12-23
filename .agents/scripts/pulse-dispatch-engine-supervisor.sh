@@ -9,6 +9,81 @@
 [[ -n "${_PULSE_DISPATCH_ENGINE_SUPERVISOR_LOADED:-}" ]] && return 0
 _PULSE_DISPATCH_ENGINE_SUPERVISOR_LOADED=1
 
+# Reuse dispatch's revision, TTL and PR fingerprint checks. Only durable
+# holds qualify; transient capacity, ownership and unknown failures do not.
+_pulse_stall_gate_deadline() {
+	local row="$1" repo="$2" issue="$3" reason="" evidence=""
+	if reason=$(_dispatch_negative_cache_reason "$row" "" snapshot_only); then
+		case "$reason" in
+		terminal_blocker_circuit | terminal_blocker_fleet_hold | terminal_blocker_session_cap_hold) ;;
+		dedup_pr_evidence) _dispatch_pr_evidence_cache_is_held "$issue" "$repo" || return 1 ;;
+		*) return 1 ;;
+		esac
+		printf 'held\n'
+		return 0
+	fi
+	evidence=$(bash "${_PULSE_DISPATCH_ENGINE_SCRIPT_DIR}/runner-source-cooldown-helper.sh" check "$repo" "$issue") || return 1
+	[[ "$evidence" =~ ^runner_capability_unmet\ reason=source_cooldown\ until=([1-9][0-9]{0,10})$ ]] || return 1
+	printf '%s\n' "${BASH_REMATCH[1]}"
+	return 0
+}
+
+# Verify the complete managed set, not just repositories with candidates.
+# A failed/truncated read or uncertain merge state must leave the stall enabled.
+_pulse_stall_backlog_held() {
+	local snapshot="$1" repos="" slug="" issues="" prs="" remaining=""
+	repos=$(jq -er '[.initialized_repos[] | select(.maintenance != false and .pulse == true and
+		(.local_only // false) == false and .slug != "") | .slug] | select(length > 0) | .[]' "$REPOS_JSON") || return 1
+	remaining=$(jq '.candidates | length' <<<"$snapshot") || return 1
+	while IFS= read -r slug; do
+		issues=$(gh_issue_list --repo "$slug" --state open --json number,updatedAt,createdAt --limit 500) || return 1
+		local count=""
+		count=$(jq -er --arg repo "$slug" --argjson census "$snapshot" '
+			arrays | select(length < 500 and all(.[]; (.createdAt | fromdateiso8601) <= $census.captured_at)) |
+			INDEX(.[]; .number) as $open |
+			$census.candidates | map(select(.repo_slug == $repo)) |
+			select(all(.[]; .updatedAt == $open[.number|tostring].updatedAt)) | length
+		' <<<"$issues") || return 1
+		remaining=$((remaining - count))
+		prs=$(gh_pr_list --repo "$slug" --state open --json number,isDraft,labels,mergeable,reviewDecision,statusCheckRollup --limit 200) || return 1
+		jq -e 'arrays | length < 200 and all(.[];
+			.isDraft == true or any(.labels[]?; .name == "hold-for-review" or .name == "needs-review-fixes") or
+			.reviewDecision == "CHANGES_REQUESTED" or .reviewDecision == "REVIEW_REQUIRED" or
+			.mergeable == "CONFLICTING" or any(.statusCheckRollup[]?;
+				.status == "QUEUED" or .status == "IN_PROGRESS" or .state == "PENDING" or
+				.state == "FAILURE" or .conclusion == "FAILURE"))
+		' <<<"$prs" >/dev/null || return 1
+	done <<<"$repos"
+	((remaining == 0)) || return 1
+	return 0
+}
+
+_pulse_stall_all_gated() {
+	local file="${PULSE_DIR}/stall-candidates.json" snapshot="" rows="" row="" repo="" issue=""
+	local deadline="" earliest=held now="" expires=""
+	[[ -f "$file" && ! -L "$file" && "${_PULSE_SUPERVISOR_STATE_INCOMPLETE:-0}" == 0 ]] || return 1
+	snapshot=$(jq -ce 'select(.captured_at <= now and .captured_at > now - 900 and
+		(.candidates | type == "array" and length > 0 and all(.[];
+			(.number | tostring | test("^[1-9][0-9]*$")) and
+			(.repo_slug | test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")) and
+			(.updatedAt | type == "string" and length > 0))))' "$file") || return 1
+	expires=$(jq -er '.captured_at + 900 | floor' <<<"$snapshot") || return 1
+	rows=$(jq -cr '.candidates[] | [.repo_slug,.number,(.|tojson)] | join("\t")' <<<"$snapshot") || return 1
+	while IFS=$'\t' read -r repo issue row; do
+		deadline=$(_pulse_stall_gate_deadline "$row" "$repo" "$issue") || return 1
+		[[ "$deadline" != held ]] || continue
+		if [[ "$earliest" == held ]] || ((deadline < earliest)); then
+			earliest="$deadline"
+		fi
+	done <<<"$rows"
+	_pulse_stall_backlog_held "$snapshot" || return 1
+	now=$(date +%s) || return 1
+	((now < expires)) && [[ "$(<"$file")" == "$snapshot" ]] || return 1
+	[[ "$earliest" == held ]] || ((now < earliest)) || return 1
+	echo "[pulse-wrapper] LLM supervisor: stall trigger suppressed — all candidates gated (earliest_wake=${earliest})" >>"$LOGFILE"
+	return 0
+}
+
 _pulse_read_epoch_file() {
 	local file_path="$1"
 	local epoch="0"

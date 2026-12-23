@@ -295,6 +295,7 @@ _dispatch_invalidate_candidate_snapshot() {
 	local reason="${1:-state_mutation}"
 	local per_repo_limit="${2:-${PULSE_DISPATCH_CANDIDATE_SCAN_LIMIT:-1000}}"
 	local snapshot_file="" dependency_normalization_mode="" removed_snapshot=0
+	[[ -z "${PULSE_DIR:-}" || "$reason" == event_refill ]] || rm -f "${PULSE_DIR}/stall-candidates.json" || true
 	local _PULSE_FIRST_DISPATCH_WAVE=0 wave=""
 	for wave in 0 1 handoff; do
 		# A worker exit frees capacity, not candidate eligibility. Preserve the
@@ -697,9 +698,28 @@ _dispatch_ranked_candidates_json() {
 	elif [[ -n "$snapshot_tmp" ]]; then
 		rm -f "$snapshot_tmp" 2>/dev/null || true
 	fi
+	_dispatch_publish_stall_candidates "$enumerated_epoch" "$candidates_json" || true
 	_dispatch_stats_increment "dispatch_candidate_snapshot_miss"
 	_dispatch_filter_consumed_ranked_candidates "$snapshot_file" "$candidates_json"
 	return 0
+}
+
+# The detached supervisor cannot see cycle-local files. Publish identities
+# before consumption, never issue bodies or a renewed timestamp on cache hits.
+_dispatch_publish_stall_candidates() {
+	local epoch="$1" ranked="$2" tmp="" file="${PULSE_DIR:-}/stall-candidates.json"
+	[[ -n "${PULSE_DIR:-}" ]] || return 1
+	rm -f "$file" || return 1
+	[[ "${_PULSE_FIRST_DISPATCH_WAVE:-0}" == 0 ]] || return 1
+	tmp=$(mktemp "${file}.XXXXXX") || return 1
+	if jq -ce --argjson epoch "$epoch" '
+		select(length > 0 and all(.[]; .product_discovery_complete == true)) |
+		{captured_at:$epoch,candidates:map({repo_slug,number,updatedAt})}
+	' <<<"$ranked" >"$tmp" && mv -f "$tmp" "$file"; then
+		return 0
+	fi
+	rm -f "$tmp"
+	return 1
 }
 
 # Cache only claims with explicit TTL evidence. The newest trusted comment must
