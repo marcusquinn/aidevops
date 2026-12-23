@@ -44,7 +44,7 @@ readonly OPENCODE_PLUGIN_TESTED_VERSION="1.19.6"
 # Workers use the managed V2 binary, including an operator rollback. The
 # last canary is a comparison baseline, not an installation ceiling.
 readonly OPENCODE_V2_PINNED_VERSION="latest"
-readonly OPENCODE_V2_PLUGIN_TESTED_VERSION="2.5.1"
+readonly OPENCODE_V2_PLUGIN_TESTED_VERSION="2.6.7"
 
 _aidevops_opencode_profile_helper() {
 	local sibling_dir="${BASH_SOURCE[0]%/*}"
