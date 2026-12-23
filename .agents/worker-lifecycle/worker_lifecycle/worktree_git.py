@@ -20,6 +20,7 @@ import subprocess  # nosec B404 -- fixed git and gh invocations only.
 from typing import Union
 
 from .trash import move_to_trash
+from .wip_ref import native_git
 
 __all__ = [
     "BUDGET_EXHAUSTED",
@@ -101,7 +102,6 @@ def run(command: list[str], timeout: Timeout = 60) -> tuple[int, str]:
 
 def _git_executable() -> str:
     """The cached native Git; the PATH name only when it cannot be resolved."""
-    from .wip_ref import native_git  # Deferred: avoids an import cycle.
     try:
         return native_git()
     except ValueError:
