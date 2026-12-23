@@ -756,6 +756,24 @@ class RetirementContract(unittest.TestCase):
         self.assertEqual(report["results"][0]["reason"], "untracked-payload-limit:missing-gitignore")
         self.assertTrue((modules / "f0.js").exists())
 
+    def test_same_second_same_size_edit_survives_wip_capture(self):
+        self.create()
+        tracked = self.target / "tracked.txt"
+        index = _git_directory(self.target) / "index"
+        # Model a whole-second filesystem without racing a wall-clock tick.
+        second = int(time.time()) - 2
+        self.git("config", "core.trustctime", "false")
+        tracked.write_text("v1")
+        os.utime(tracked, (second, second))
+        retirement._git("-C", str(self.target), "add", "tracked.txt")
+        os.utime(index, (second, second))
+        tracked.write_text("v2")
+        os.utime(tracked, (second, second))
+        self.assertEqual(int(tracked.stat().st_mtime), int(index.stat().st_mtime))
+        result = self.retire()
+        self.assertEqual(self.wip_files(result)["tracked.txt"], "v2")
+        self.assertEqual(self.git("show", f"{result['wip_sha']}^2:tracked.txt"), "v1")
+
     def test_snapshot_recovery_hold_is_a_held_refusal(self):
         """GH#42613: aidevops-recovery-hold reports a named class, not unknown_entry."""
         command = [sys.executable, "-E", "-s", "-B",

@@ -66,7 +66,9 @@ def _capture_trees(git: list[str], path: Path) -> tuple[str, str]:
     with tempfile.TemporaryDirectory(prefix="aidevops-wip-index-") as scratch:
         index = Path(scratch) / "index"
         if os.path.lexists(live):
-            shutil.copyfile(live, index)
+            # Git compares entry timestamps to the index mtime to detect
+            # racy-clean files. A new mtime can hide a same-size edit.
+            shutil.copy2(live, index)
         private = {"GIT_INDEX_FILE": str(index)}
         try:
             staged = _run([*git, "write-tree"], extra=private)
