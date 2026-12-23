@@ -184,6 +184,27 @@ rm -f "${PULSE_MERGE_PR_CURSOR_FILE}.lane-ci-served" "${PULSE_MERGE_PR_CURSOR_FI
 unset -f ci_sort
 unset AIDEVOPS_CI_REPAIR_STATE_DIR PULSE_MERGE_PR_CURSOR_FILE
 
+# GH#43591: head-matched permanent t2449-blocked PRs classify as
+# human-approval-needed and are excluded from the CI-repair lane.
+export PULSE_T2449_BLOCK_STATE_DIR="$TEST_TMPDIR/t2449-blocks"
+mkdir -p "$PULSE_T2449_BLOCK_STATE_DIR"
+t2449_head="91bbe4e3d3f67927c32b1c3dfc50990d3e2ab873"
+t2449_new_head="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+t2449_now=$(date +%s)
+t2449_pr=$(printf '%s' "$small_fix_pr" | jq -c --arg h "$t2449_head" '.number = 43529 | .headRefOid = $h')
+printf '%s\t%s\t%s\n' "$t2449_head" "untrusted_issue_author_no_crypto_approval" "$t2449_now" >"$PULSE_T2449_BLOCK_STATE_DIR/owner--repo--pr-43529"
+assert_eq "2n: head-matched permanent t2449-blocked PR classifies as human-approval-needed" \
+	"human-approval-needed" "$(_pmp_classify_pr_backlog_state "$t2449_pr" owner/repo)"
+assert_eq "2o: head-matched permanent t2449-blocked PR is excluded from CI-repair lane" \
+	"41,43529" "$(_pmp_sort_prs_by_backlog_priority "[$t2449_pr,$ci_ready]" owner/repo | jq -r '[.[] | "\(.number)\(if ._pulseCiRepairLane then "*" else "" end)"] | join(",")')"
+t2449_pushed=$(printf '%s' "$t2449_pr" | jq -c --arg h "$t2449_new_head" '.headRefOid = $h')
+assert_eq "2p: new head SHA clears permanent t2449 backlog demotion" \
+	"small-fix-needed" "$(_pmp_classify_pr_backlog_state "$t2449_pushed" owner/repo)"
+printf '%s\t%s\t%s\n' "$t2449_head" "untrusted_issue_author_no_crypto_approval" "$((t2449_now - 8000))" >"$PULSE_T2449_BLOCK_STATE_DIR/owner--repo--pr-43529"
+assert_eq "2q: expired t2449 permanent-block marker restores small-fix-needed" \
+	"small-fix-needed" "$(_pmp_classify_pr_backlog_state "$t2449_pr" owner/repo)"
+unset PULSE_T2449_BLOCK_STATE_DIR
+
 _pulse_merge_queue_priority_keys() { printf '|99|'; return 0; }
 gh_pr_view() {
 	local pr_number="$1"
