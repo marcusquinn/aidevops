@@ -44,6 +44,10 @@ if [[ -r "${_DLW_SCRIPT_DIR}/gh-signature-helper-detect.sh" ]]; then
 	# shellcheck source=gh-signature-helper-detect.sh
 	source "${_DLW_SCRIPT_DIR}/gh-signature-helper-detect.sh"
 fi
+if [[ -r "${_DLW_SCRIPT_DIR}/sensitive-temp-helper.sh" ]]; then
+	# shellcheck source=sensitive-temp-helper.sh
+	source "${_DLW_SCRIPT_DIR}/sensitive-temp-helper.sh"
+fi
 # shellcheck source=pulse-dispatch-worker-prompt.sh
 # shellcheck disable=SC1091  # _DLW_SCRIPT_DIR is resolved at runtime.
 source "${_DLW_SCRIPT_DIR}/pulse-dispatch-worker-prompt.sh"
@@ -346,11 +350,22 @@ _dlw_prewarm_opencode_db() {
 
 	command -v opencode >/dev/null 2>&1 || return 0
 
-	_DLW_PREWARM_DIR=$(mktemp -d "${TMPDIR:-/tmp}/aidevops-worker-auth.XXXXXX") || { _DLW_PREWARM_DIR=""; return 0; }
-	mkdir -p "${_DLW_PREWARM_DIR}/opencode"
+	# GH#43590: prefer sensitive-temp-helper.sh so the prewarm dir gets a
+	# physical 0700 path (matching _cleanup_headless_runtime_temp_paths and
+	# opencode_archive_policy.owned without /var or /tmp symlink drift).
+	if declare -F aidevops_sensitive_temp_create_dir >/dev/null 2>&1; then
+		_DLW_PREWARM_DIR=$(aidevops_sensitive_temp_create_dir "headless-prewarm" 2>/dev/null) || _DLW_PREWARM_DIR=""
+	fi
+	if [[ -z "$_DLW_PREWARM_DIR" ]]; then
+		_DLW_PREWARM_DIR=$(umask 077 && mktemp -d "${TMPDIR:-/tmp}/aidevops-worker-auth.XXXXXX") || {
+			_DLW_PREWARM_DIR=""
+			return 0
+		}
+	fi
+	(umask 077 && mkdir -p "${_DLW_PREWARM_DIR}/opencode")
 	{
 		_dlw_append_lifecycle_log "$worker_log" "$attempt_id" "opencode_warm_start pid=$$"
-		if XDG_DATA_HOME="$_DLW_PREWARM_DIR" timeout "${OPENCODE_PREWARM_TIMEOUT_SECONDS:-90}" opencode --version >/dev/null 2>&1; then
+		if (umask 077 && XDG_DATA_HOME="$_DLW_PREWARM_DIR" timeout "${OPENCODE_PREWARM_TIMEOUT_SECONDS:-90}" opencode --version >/dev/null 2>&1); then
 			_dlw_append_lifecycle_log "$worker_log" "$attempt_id" "opencode_warm_done pid=$$"
 		else
 			_dlw_append_lifecycle_log "$worker_log" "$attempt_id" "WARN opencode warm-up failed or timed out — fallback to cold-start pid=$$"

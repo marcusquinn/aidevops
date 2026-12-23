@@ -11,6 +11,7 @@ from http.client import HTTPException
 import os
 from pathlib import Path
 import sqlite3
+import stat
 import sys
 import time
 
@@ -19,6 +20,18 @@ from lib.opencode_archive_evidence import missing, readonly
 from lib.opencode_archive_policy import ENABLED, LEDGER, ROOT, STATE, owned, record_archive
 from lib.opencode_archive_receipts import completed, generation_lock, save, snapshot_with_reason
 from lib.opencode_v2_service_io import read_regular_json
+
+_DEFER_REASON_CODES = {
+    "unsafe archive evidence": "unsafe_archive_evidence",
+    "managed V2 loopback service unavailable": "service_unavailable",
+    "managed service identity changed": "service_identity_changed",
+    "unavailable or oversized V2 response": "service_response_invalid",
+    "session identity changed": "session_identity_changed",
+    "archive request not accepted": "archive_request_rejected",
+    "archive not confirmed by service": "archive_not_confirmed",
+    "invalid session identity": "invalid_session_id",
+    "unknown archive hook": "unknown_archive_hook",
+}
 
 
 def enabled() -> bool:
@@ -55,15 +68,64 @@ def _evaluate_worker_generation(
     return generation, ""
 
 
+def _worker_db_reason(worker_db: Path) -> str:
+    # #aidevops:trust-boundary: classify unsafe worker DB paths before readonly()
+    # so logs distinguish symlink/mode/owner rejections without leaking paths.
+    try:
+        st = worker_db.lstat()
+    except FileNotFoundError:
+        return "worker_db_missing"
+    except OSError:
+        return "worker_db_unreadable"
+    checks = (
+        (stat.S_ISLNK(st.st_mode), "worker_db_symlink"),
+        (not stat.S_ISREG(st.st_mode), "worker_db_not_file"),
+        (st.st_uid != os.getuid(), "worker_db_wrong_owner"),
+        (bool(st.st_mode & 0o022), "worker_db_writable_mode"),
+        (worker_db.resolve() != worker_db, "worker_db_symlink_ancestor"),
+    )
+    return next((reason for failed, reason in checks if failed), "")
+
+
+def _archive_root_reason() -> str:
+    if not ROOT.exists() and not ROOT.is_symlink():
+        reason = "root_absent"
+    elif not owned(ROOT):
+        reason = "root_not_owned"
+    elif not STATE.exists() and not STATE.is_symlink():
+        reason = "state_absent"
+    elif not STATE.is_dir() or not owned(STATE):
+        reason = "state_not_owned"
+    else:
+        reason = ""
+    return reason
+
+
+def _format_deferral(error: Exception) -> str:
+    code = _DEFER_REASON_CODES.get(str(error)) if isinstance(error, ValueError) else None
+    suffix = f" ({code})" if code else ""
+    return f"Managed worker archive deferred: {type(error).__name__}{suffix}"
+
+
+def _resolve_merge_root(
+    stack: ExitStack, worker_db: Path
+) -> tuple[sqlite3.Connection | None, str, str]:
+    db_reason = _worker_db_reason(worker_db)
+    if db_reason:
+        return None, "", db_reason
+    db = readonly(stack, worker_db)
+    roots = db.execute("SELECT id FROM session_v2 WHERE parent_id IS NULL LIMIT 2").fetchall()
+    if len(roots) != 1:
+        return None, "", "no_root_session" if not roots else "multiple_root_sessions"
+    sid = session_id(roots[0][0])
+    return (None, "", "already_done") if not missing(STATE / f"{sid}.done") else (db, sid, "")
+
+
 def record_merge_with_reason(worker_db: Path) -> tuple[str, str]:
     with ExitStack() as stack:
-        db = readonly(stack, worker_db)
-        roots = db.execute("SELECT id FROM session_v2 WHERE parent_id IS NULL LIMIT 2").fetchall()
-        if len(roots) != 1:
-            return "", "no_root_session" if not roots else "multiple_root_sessions"
-        sid = session_id(roots[0][0])
-        if not missing(STATE / f"{sid}.done"):
-            return "", "already_done"
+        db, sid, reason = _resolve_merge_root(stack, worker_db)
+        if db is None:
+            return "", reason
         previous = read_regular_json(STATE / f"{sid}.worker") or {}
         resume = previous.get("resume", 0)
         # Never let a failed merge check or opted-out attempt reuse an old
@@ -100,7 +162,10 @@ def archive_now(sid: str) -> str:
 
 
 def main(action: str, value: str) -> None:
-    if not owned(ROOT) or not STATE.is_dir() or not owned(STATE):
+    root_reason = _archive_root_reason()
+    if root_reason:
+        if action == "merged" and root_reason != "state_absent":
+            print(f"reason={root_reason}")
         return
     with generation_lock():
         if action == "resume":
@@ -124,4 +189,4 @@ if __name__ == "__main__":
     try:
         main(*sys.argv[1:])
     except (OSError, ValueError, TypeError, KeyError, HTTPException, sqlite3.Error) as error:
-        sys.exit(f"Managed worker archive deferred: {type(error).__name__}")
+        sys.exit(_format_deferral(error))
