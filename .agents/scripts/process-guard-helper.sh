@@ -333,23 +333,127 @@ _is_managed_opencode_server_process() {
 }
 
 #######################################
-# Return whether a macOS process is part of the OpenCode desktop app: any
-# executable inside OpenCode.app (Electron helpers, crashpad, Squirrel ShipIt),
-# or the app-bundled CLI running its `serve` subcommand. Command-line text is
-# never sufficient: the executable image path is the ownership evidence, and
-# the subcommand only narrows it so bundled-CLI `run` sessions stay governed.
+# Return whether a Linux process belongs to a freedesktop/systemd desktop
+# application unit for OpenCode Desktop (e.g. GNOME app-gnome-ai.opencode.desktop-*.scope
+# or KDE app-ai.opencode.desktop@*.service).
+# Arguments:
+#   $1 - PID
+# Returns: 0 when in a verified OpenCode Desktop app scope/unit, 1 otherwise
+#######################################
+_is_linux_opencode_desktop_cgroup() {
+	local pid="$1"
+	local cgroup_path=""
+	local scope_regex='/app\.slice/app(-[a-z0-9_.-]+)?-ai\.opencode\.desktop([@-][^/]+)?\.(scope|service)(/|$)'
+
+	[[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+	cgroup_path=$(_get_process_cgroup_path "$pid")
+	[[ "$cgroup_path" != "$PROCESS_CGROUP_UNKNOWN" ]] || return 1
+	if [[ "$cgroup_path" =~ $scope_regex ]]; then
+		return 0
+	fi
+	return 1
+}
+
+#######################################
+# Return whether a Linux process is a genuine OpenCode Desktop GUI binary
+# running inside its desktop app scope (not a headless CLI subcommand).
+# Arguments:
+#   $1 - PID
+# Returns: 0 for verified Linux OpenCode Desktop binary, 1 otherwise
+#######################################
+_is_linux_opencode_desktop_binary() {
+	local pid="$1"
+	local executable_path="" command_line="" token="" first=1
+
+	_is_linux_opencode_desktop_cgroup "$pid" || return 1
+	executable_path=$(_opencode_v2_image "$pid") || return 1
+	executable_path="${executable_path% (deleted)}"
+	case "$executable_path" in
+	/usr/bin/opencode | /usr/local/bin/opencode | /usr/bin/opencode-rune | /usr/local/bin/opencode-rune | \
+		/usr/bin/opencode-desktop | /usr/local/bin/opencode-desktop | \
+		/opt/*/opencode | /opt/*/opencode-rune | /opt/*/opencode-desktop | \
+		/usr/lib/opencode/* | /opt/OpenCode/* | \
+		*/OpenCode*.AppImage | */opencode-rune) ;;
+	*) return 1 ;;
+	esac
+	command_line=$(_get_process_command "$pid")
+	[[ -n "$command_line" ]] || return 1
+	for token in $command_line; do
+		if [[ "$first" -eq 1 ]]; then
+			first=0
+			continue
+		fi
+		case "$token" in
+		run | serve | acp | service | mcp | auth | models | session | db | export | import | stats | upgrade | uninstall)
+			return 1
+			;;
+		esac
+	done
+	return 0
+}
+
+#######################################
+# Return whether a Linux shell process is the aidevops desktop launcher actively
+# parenting a verified Linux OpenCode Desktop process in the same desktop scope.
+# Arbitrary bash processes and childless/unrelated shells remain governed.
+# Arguments:
+#   $1 - PID
+# Returns: 0 for verified active Linux OpenCode Desktop launcher, 1 otherwise
+#######################################
+_is_linux_opencode_desktop_launcher() {
+	local pid="$1"
+	local executable_path="" command_line="" cgroup_path="" children="" child_pid=""
+	local launcher_pattern='(^|[[:space:]])((/[^[:space:]]*/)?aidevops[[:space:]]+(opencode-rune|oc-rune|opencode-desktop|oc-desktop)|/[^[:space:]]*/agents/scripts/opencode-rune-launcher\.sh|/[^[:space:]]*/agents/scripts/opencode-launcher-helper\.sh[[:space:]]+desktop)([[:space:]]|$)'
+
+	_is_linux_opencode_desktop_cgroup "$pid" || return 1
+	executable_path=$(_opencode_v2_image "$pid") || return 1
+	executable_path="${executable_path% (deleted)}"
+	case "${executable_path##*/}" in
+	bash | sh) ;;
+	*) return 1 ;;
+	esac
+	command_line=$(_get_process_command "$pid")
+	[[ "$command_line" =~ $launcher_pattern ]] || return 1
+	cgroup_path=$(_get_process_cgroup_path "$pid")
+	children=$(pgrep -P "$pid" 2>/dev/null) || return 1
+	for child_pid in $children; do
+		[[ "$child_pid" =~ ^[1-9][0-9]*$ ]] || continue
+		if [[ "$(_get_process_cgroup_path "$child_pid")" == "$cgroup_path" ]] &&
+			_is_linux_opencode_desktop_binary "$child_pid"; then
+			return 0
+		fi
+	done
+	return 1
+}
+
+#######################################
+# Return whether a process is part of the OpenCode desktop app:
+# - macOS: any executable inside OpenCode.app (Electron helpers, crashpad,
+#   Squirrel ShipIt), or the app-bundled CLI running its `serve` subcommand.
+# - Linux (GH#43662): a same-user OpenCode Desktop binary inside a verified
+#   `ai.opencode.desktop` systemd app scope/unit (excluding CLI subcommands),
+#   or its active aidevops launcher parenting that verified desktop process.
+# Command-line text alone is never sufficient ownership evidence.
 # Arguments:
 #   $1 - PID
 # Returns: 0 for OpenCode desktop-owned processes, 1 otherwise
 #######################################
 _is_opencode_desktop_process() {
 	local pid="$1"
+	local platform=""
 	local executable_path=""
 	local command_line=""
 	local arguments=""
 
 	[[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
-	[[ "$(_process_guard_platform)" == "Darwin" ]] || return 1
+	platform=$(_process_guard_platform)
+	if [[ "$platform" == "Linux" ]]; then
+		if _is_linux_opencode_desktop_binary "$pid" || _is_linux_opencode_desktop_launcher "$pid"; then
+			return 0
+		fi
+		return 1
+	fi
+	[[ "$platform" == "Darwin" ]] || return 1
 	executable_path=$(_get_process_executable_path "$pid")
 	[[ -n "$executable_path" ]] || return 1
 	case "$executable_path" in

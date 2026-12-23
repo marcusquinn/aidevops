@@ -216,7 +216,12 @@ test_dispatch() {
 	local out
 	out=$(bash "$HELPER" rune --help 2>&1) || true
 	if [[ "$out" == *"Launch OpenCode (Rune)"* ]]; then _pass "opencode-launcher-helper.sh rune delegates"; else _fail "helper dispatch: ${out}"; fi
-	if rg -q 'opencode-rune \| oc-rune' "${REPO_ROOT}/aidevops.sh"; then _pass "aidevops.sh wires opencode-rune/oc-rune"; else _fail "aidevops.sh wiring"; fi
+	if rg -q 'opencode-rune \| oc-rune\) _exec_helper "opencode-rune-launcher\.sh"' "${REPO_ROOT}/aidevops.sh" \
+		&& rg -q 'opencode-desktop \| oc-desktop\) _exec_helper "opencode-launcher-helper\.sh" desktop' "${REPO_ROOT}/aidevops.sh"; then
+		_pass "aidevops.sh exec-dispatches opencode-rune and opencode-desktop"
+	else
+		_fail "aidevops.sh exec wiring"
+	fi
 	return 0
 }
 

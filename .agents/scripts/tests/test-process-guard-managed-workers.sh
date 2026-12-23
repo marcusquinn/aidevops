@@ -34,6 +34,8 @@ MOCK_LAUNCHD_PID=""
 MOCK_SERVICE_UID="$(id -u)"
 MOCK_PTY_UID="$(id -u)"
 MOCK_PTY_IMAGE=""
+# Space-separated "pid:uid" overrides for ps -o uid= lookups.
+MOCK_UIDS=""
 # Space-separated "pid:ppid" pairs for the lineage walk.
 MOCK_PARENTS=""
 MOCK_CHILDREN=""
@@ -48,6 +50,15 @@ ps() {
 	if [[ "$*" == '-o uid= -p 5102' ]]; then
 		printf '%s\n' "$MOCK_PTY_UID"
 		return 0
+	fi
+	if [[ "${1:-}" == "-o" && "${2:-}" == "uid=" && "${3:-}" == "-p" && -n "${4:-}" && -n "$MOCK_UIDS" ]]; then
+		local pair=""
+		for pair in $MOCK_UIDS; do
+			if [[ "${pair%%:*}" == "$4" ]]; then
+				printf '%s\n' "${pair#*:}"
+				return 0
+			fi
+		done
 	fi
 	command ps "$@"
 	return $?
@@ -717,6 +728,85 @@ test_registered_v2_service() {
 	return 0
 }
 
+test_linux_opencode_desktop_and_launcher_protection() {
+	local uid="" scope="" output=""
+	uid="$(id -u)"
+	scope="/user.slice/user-${uid}.slice/user@${uid}.service/app.slice/app-gnome-ai.opencode.desktop-5201.scope"
+	MOCK_PLATFORM="Linux"
+	MOCK_UIDS="5201:${uid} 5202:${uid} 5203:${uid} 5204:${uid} 5205:${uid} 5206:99999 5207:${uid}"
+	MOCK_PARENTS="5202:5201 5203:5201 5204:1 5205:1 5206:1 5207:1"
+	mkdir -p \
+		"${AIDEVOPS_PROCESS_GUARD_PROC_ROOT}/5201" \
+		"${AIDEVOPS_PROCESS_GUARD_PROC_ROOT}/5202" \
+		"${AIDEVOPS_PROCESS_GUARD_PROC_ROOT}/5203" \
+		"${AIDEVOPS_PROCESS_GUARD_PROC_ROOT}/5204" \
+		"${AIDEVOPS_PROCESS_GUARD_PROC_ROOT}/5205" \
+		"${AIDEVOPS_PROCESS_GUARD_PROC_ROOT}/5206" \
+		"${AIDEVOPS_PROCESS_GUARD_PROC_ROOT}/5207"
+	printf '0::%s\n' "$scope" >"${AIDEVOPS_PROCESS_GUARD_PROC_ROOT}/5201/cgroup"
+	printf '0::%s\n' "$scope" >"${AIDEVOPS_PROCESS_GUARD_PROC_ROOT}/5202/cgroup"
+	printf '0::%s\n' "$scope" >"${AIDEVOPS_PROCESS_GUARD_PROC_ROOT}/5203/cgroup"
+	printf '0::%s\n' "/user.slice/user-${uid}.slice/user@${uid}.service/app.slice/app-gnome-org.gnome.Terminal-5204.scope" >"${AIDEVOPS_PROCESS_GUARD_PROC_ROOT}/5204/cgroup"
+	printf '0::%s\n' "$scope" >"${AIDEVOPS_PROCESS_GUARD_PROC_ROOT}/5205/cgroup"
+	printf '0::%s\n' "$scope" >"${AIDEVOPS_PROCESS_GUARD_PROC_ROOT}/5206/cgroup"
+	printf '0::%s\n' "$scope" >"${AIDEVOPS_PROCESS_GUARD_PROC_ROOT}/5207/cgroup"
+	ln -sf "/usr/bin/bash" "${AIDEVOPS_PROCESS_GUARD_PROC_ROOT}/5201/exe"
+	ln -sf "/usr/bin/opencode" "${AIDEVOPS_PROCESS_GUARD_PROC_ROOT}/5202/exe"
+	ln -sf "/usr/bin/opencode" "${AIDEVOPS_PROCESS_GUARD_PROC_ROOT}/5203/exe"
+	ln -sf "/usr/bin/opencode" "${AIDEVOPS_PROCESS_GUARD_PROC_ROOT}/5204/exe"
+	ln -sf "/usr/bin/bash" "${AIDEVOPS_PROCESS_GUARD_PROC_ROOT}/5205/exe"
+	ln -sf "/usr/bin/opencode" "${AIDEVOPS_PROCESS_GUARD_PROC_ROOT}/5206/exe"
+	ln -sf "/bin/sleep" "${AIDEVOPS_PROCESS_GUARD_PROC_ROOT}/5207/exe"
+	MOCK_COMMANDS="5201|bash /usr/local/bin/aidevops opencode-rune launch --native-service-file --source-binary /usr/bin/opencode
+5202|/usr/bin/opencode
+5203|/usr/bin/opencode run --model x
+5204|/usr/bin/opencode
+5205|/usr/bin/bash -c opencode-something
+5206|/usr/bin/opencode
+5207|/usr/bin/opencode"
+	MOCK_CHILDREN="5202"
+	MOCK_CHILD_STATUS=0
+
+	assert_eq "Linux desktop GUI binary is delegated" "MANAGED" "$(_classify_runtime_limit 5202 7228 7200)"
+	assert_eq "Linux desktop owner label" "opencode-desktop-app" "$(_runtime_management_owner 5202)"
+	assert_eq "Linux aidevops desktop launcher is delegated" "MANAGED" "$(_classify_runtime_limit 5201 7227 7200)"
+	assert_eq "Linux headless CLI run in desktop scope stays governed" "OVER" "$(_classify_runtime_limit 5203 7228 7200)"
+	assert_eq "Linux opencode outside desktop scope stays governed" "OVER" "$(_classify_runtime_limit 5204 7228 7200)"
+	assert_eq "Linux unrelated bash in desktop scope stays governed" "OVER" "$(_classify_runtime_limit 5205 7228 7200)"
+	assert_eq "Linux foreign-UID desktop binary stays governed" "OVER" "$(_classify_runtime_limit 5206 7228 7200)"
+	assert_eq "Linux forged argv binary in desktop scope stays governed" "OVER" "$(_classify_runtime_limit 5207 7228 7200)"
+
+	# Integrated cmd_kill_runaways exercises both launcher and desktop GUI together.
+	MOCK_PROCESS_LINE="5201 30815 ? 6144 02:00:27 bash /usr/local/bin/aidevops opencode-rune launch --native-service-file --source-binary /usr/bin/opencode
+5202 5201 ? 342016 02:00:28 /usr/bin/opencode"
+	MOCK_PROCESS_AGE=7228
+	CHILD_RUNTIME_LIMIT=7200
+	CHILD_RSS_LIMIT_KB=8388608
+	: >"$MOCK_KILL_LOG"
+	assert_eq "kill-runaways skips both Linux desktop and launcher past 7200s" "No runaway processes found" "$(cmd_kill_runaways)"
+	assert_eq "Linux desktop and launcher receive no age kill signals" "" "$(<"$MOCK_KILL_LOG")"
+	output=$(cmd_scan)
+	assert_eq "scan reports Linux desktop managed owner" "yes" "$(if [[ "$output" == *'runtime delegated to opencode-desktop-app'* ]]; then printf yes; fi)"
+	assert_eq "status reports zero violations for Linux desktop and launcher" "0" "$(cmd_status | jq -r '.violations')"
+
+	# RSS enforcement remains active for Linux desktop processes.
+	CHILD_RSS_LIMIT_KB=262144
+	: >"$MOCK_KILL_LOG"
+	output=$(cmd_kill_runaways)
+	assert_eq "Linux desktop over RSS limit remains kill-eligible" "yes" "$(if [[ "$output" == *"Killing PID 5202"* && "$(<"$MOCK_KILL_LOG")" == *5202* ]]; then printf yes; fi)"
+
+	# Childless launcher is no longer protected.
+	CHILD_RSS_LIMIT_KB=8388608
+	MOCK_CHILDREN=""
+	MOCK_CHILD_STATUS=1
+	assert_eq "Linux childless launcher stays governed" "OVER" "$(_classify_runtime_limit 5201 7227 7200)"
+
+	MOCK_COMMANDS=""
+	MOCK_UIDS=""
+	MOCK_PARENTS=""
+	return 0
+}
+
 main() {
 	test_managed_worker_runtime_is_delegated
 	test_managed_worker_descendant_is_delegated
@@ -748,6 +838,7 @@ main() {
 	test_stale_bounded_operation_supervisor_reaping
 	test_command_basename_handles_spaced_paths
 	test_registered_v2_service
+	test_linux_opencode_desktop_and_launcher_protection
 
 	printf '\n%s/%s tests passed.\n' "$((TESTS_RUN - TESTS_FAILED))" "$TESTS_RUN"
 	if [[ "$TESTS_FAILED" -gt 0 ]]; then

@@ -1949,8 +1949,10 @@ _main_dispatch_opencode_tools() {
 	case "$command" in
 	opencode-db | oc-db) _dispatch_helper "opencode-db-maintenance-helper.sh" "opencode-db-maintenance-helper.sh" "$@" ;;
 	opencode-runtime | oc-runtime) _dispatch_helper "opencode-runtime-switch-helper.sh" "opencode-runtime-switch-helper.sh" "$@" ;;
-	opencode-desktop | oc-desktop) _dispatch_helper "opencode-launcher-helper.sh" "opencode-launcher-helper.sh" desktop "$@" ;;
-	opencode-rune | oc-rune) _dispatch_helper "opencode-rune-launcher.sh" "opencode-rune-launcher.sh" "$@" ;;
+	# GH#43662: exec desktop launchers so no lingering aidevops bash wrapper remains
+	# above the GUI process (and subject to process-guard runtime limits).
+	opencode-desktop | oc-desktop) _exec_helper "opencode-launcher-helper.sh" desktop "$@" ;;
+	opencode-rune | oc-rune) _exec_helper "opencode-rune-launcher.sh" "$@" ;;
 	opencode-sandbox | oc-sandbox) _dispatch_helper "opencode-sandbox-helper.sh" "opencode-sandbox-helper.sh" "$@" ;;
 	sessions | session-bus) _dispatch_helper "session-bus-helper.sh" "session-bus-helper.sh" "$@" ;;
 	agy-serve) _dispatch_helper "agy-serve-helper.sh" "agy-serve-helper.sh" "$@" ;;
