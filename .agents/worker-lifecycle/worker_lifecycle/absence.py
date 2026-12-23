@@ -13,13 +13,14 @@ from uuid import UUID, uuid5
 from .cleanup_plan import _refresh_runs, _runs
 from .directory_handle import DirectoryHandle
 from .ephemeral_sandbox import ScratchParent, in_sandbox, runtime_directory, scratch_parent
+from .journal import event_payload
 from .journal_archive_lookup import archived_event_payload
 from .restore_proof_evidence import proof_removal
 from .retirement_journal import (
     event_id as _event_id, generation_lock as _lock, read_event as _event,
 )
 from .runtime import adapter_for, require_ready
-from .storage import LifecycleRegistry, StoreConflict, event_payload
+from .storage import LifecycleRegistry, StoreConflict
 from .worktree_base import configured_worktree_base
 
 

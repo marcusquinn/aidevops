@@ -20,7 +20,8 @@ import re
 from uuid import UUID, uuid5
 
 from .admission import AdmissionClosed, AdmissionRegistry
-from .storage import LifecycleRegistry, StoreConflict, event_payload
+from .journal import event_payload
+from .storage import LifecycleRegistry, StoreConflict
 from .worktree_git import (
     EVIDENCE_CHANGED, _preservable, fingerprint, fingerprint_state, state_verdict,
 )

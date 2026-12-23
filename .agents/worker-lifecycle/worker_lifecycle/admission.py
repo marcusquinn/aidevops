@@ -17,12 +17,11 @@ import time
 from typing import TypeVar
 from uuid import UUID, uuid5
 
+from .journal import event_payload
 from .process import ProcessIdentity
 from .refusal import failure_category
 from .retirement_fence import require_not_removing, require_unfenced
-from .storage import (
-    LifecycleRegistry, SCHEMA, StoreConflict, encode, event_payload, identifier,
-)
+from .storage import LifecycleRegistry, SCHEMA, StoreConflict, encode, identifier
 
 # Bounded wait for a transiently busy registry writer (GH#36921). Each attempt
 # also waits up to the store's busy timeout, so total wait stays below

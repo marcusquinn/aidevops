@@ -66,18 +66,6 @@ def encode(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
-def event_payload(connection: sqlite3.Connection, event_id: str) -> str | None:
-    """Return one journaled event's stored JSON text, or None when absent.
-
-    Reads through the caller's open connection, so the row belongs to the same
-    transaction as the caller's other reads and writes.
-    """
-    row = connection.execute(
-        "SELECT payload FROM events WHERE event_id=?", (event_id,),
-    ).fetchone()
-    return None if row is None else row["payload"]
-
-
 def _private(path: Path, directory: bool = False) -> None:
     """Compatibility adapter; filesystem policy is independent of SQLite."""
     validate_private_path(path, directory=directory)

@@ -12,9 +12,10 @@ import json
 import os
 
 from .filesystem import validate_private_path as _private
+from .journal import event_payload
 from .preservation import inherit_operation_lock
 from .retirement_locks import event_id, lock_exclusive_named
-from .storage import LifecycleRegistry, StoreConflict, event_payload
+from .storage import LifecycleRegistry, StoreConflict
 
 __all__ = ["event_id", "generation_lock", "read_event", "record_phase"]
 

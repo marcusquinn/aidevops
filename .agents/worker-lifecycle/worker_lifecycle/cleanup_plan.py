@@ -11,12 +11,13 @@ from uuid import UUID, uuid5
 from .admission import AdmissionRegistry
 from .enrollment import MARKER, GenerationEnrollment, _git_directory, _read_marker
 from .git_command import common_directory
+from .journal import event_payload
 from .journal_archive import archived_admit_payload
 from .process import ObservationUnavailable, ProcessAdapter, ProcessIdentity
 from .unowned_evidence import unowned_authorized
 from .retirement_queue import record_observation
 from .runtime import adapter_for, require_ready
-from .storage import LifecycleRegistry, StoreConflict, event_payload
+from .storage import LifecycleRegistry, StoreConflict
 
 ANCESTOR_LIMIT = 64
 

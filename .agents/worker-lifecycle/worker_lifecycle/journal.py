@@ -17,6 +17,18 @@ from .storage import (
 )
 
 
+def event_payload(connection: sqlite3.Connection, event_id: str) -> str | None:
+    """Return one journaled event's stored JSON text, or None when absent.
+
+    Reads through the caller's open connection, so the row belongs to the same
+    transaction as the caller's other reads and writes.
+    """
+    row = connection.execute(
+        "SELECT payload FROM events WHERE event_id=?", (event_id,),
+    ).fetchone()
+    return None if row is None else row["payload"]
+
+
 def append_event(connection: sqlite3.Connection, event_id: str, payload: dict) -> tuple[int, bool]:
     """Preserve replay conflicts before checking capacity or appending evidence."""
     identifier(event_id)
