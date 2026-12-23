@@ -501,7 +501,182 @@ test_remote_branch_liveness() {
 	return 0
 }
 
+# GH#43653: replay many old matching tips through the cold scan and the final
+# takeover fence. Refs are listed live both times; commit dates are not reread.
+# Helpers run inside the test subshell and share its locals (dynamic scope).
+_replay_write_tips() {
+	local tips="$1"
+	local i=0 sha=""
+	: >"$tips"
+	for ((i = 1; i <= 120; i++)); do
+		sha=$(printf '%040x' "$i")
+		# The newest old tip sits mid-list so ordering cannot hide it.
+		if [[ "$i" -eq 77 ]]; then
+			printf 'feature/auto-%s-gh2905\t%s\t2950\n' "$i" "$sha" >>"$tips"
+		else
+			printf 'feature/auto-%s-gh2905\t%s\t%s\n' "$i" "$sha" "$((2000 + i))" >>"$tips"
+		fi
+	done
+	# A recent tip on another issue's branch must never be considered.
+	printf 'feature/auto-x-gh29050\t%040x\t9990\n' 999 >>"$tips"
+	return 0
+}
+
+_replay_install_gh_stub() {
+	gh() {
+		local args="$*" want=""
+		printf '%s\n' "$args" >>"$api_log"
+		# Pair case-pattern parentheses for Bash 3.2 inside nested $().
+		case "$args" in
+		(*git/matching-refs/heads/*)
+			[[ "$refs_failed" == true ]] && return 1
+			jq -Rsc '[split("\n")[] | select(length > 0) | split("\t") | {ref: ("refs/heads/" + .[0]), object: {sha: .[1]}}] | [.]' "$tips"
+			;;
+		(*graphql*)
+			[[ "$graphql_enabled" == true ]] || return 1
+			want=$(printf '%s' "$args" | grep -oE 'oid:"[0-9a-f]{40}"' | tr -d '"' | cut -d: -f2 | tr '\n' ' ')
+			jq -Rsc --arg want " $want" '{data: {repository: ([split("\n")[] | select(length > 0) | split("\t")
+				| select(. as $t | $want | contains(" " + $t[1] + " ")) | {key: ("c" + .[1]), value: {oid: .[1], committedDate: .[2]}}] | from_entries)}}' "$tips"
+			;;
+		(*git/commits/*)
+			want="${args#*git/commits/}"
+			awk -F '\t' -v sha="${want%% *}" '$2 == sha { print $3; found = 1 } END { exit found ? 0 : 1 }' "$tips" || return 1
+			;;
+		(*) return 1 ;;
+		esac
+		return 0
+	}
+	return 0
+}
+
+_replay_install_stubs() {
+	date() { printf '10000\n'; return 0; }
+	_ts_to_epoch() { local ts="$1"; [[ "$ts" =~ ^[0-9]+$ ]] || ts=0; printf '%s\n' "$ts"; return 0; }
+	_interactive_claim_fence_blocks_dispatch() { return 1; }
+	_stale_assignment_fetch_comments_json() { printf '[]'; return 0; }
+	_stale_assignment_load_threshold_context() {
+		_STALE_CONTEXT_INTERACTIVE=false
+		_STALE_CONTEXT_THRESHOLD=600
+		_STALE_CONTEXT_CREATED_AT=1
+		_STALE_CONTEXT_UPDATED_AT=1000
+		return 0
+	}
+	_issue_too_young_for_staleness() { return 1; }
+	_stale_assignment_latest_dispatch_ts() { printf '1000'; return 0; }
+	_stale_assignment_latest_activity_ts() { printf '1000'; return 0; }
+	_stale_assignment_has_recent_open_pr_activity() { return 1; }
+	_stale_recovery_fetch_comments_pages() { printf '[[]]'; return 0; }
+	# Production recovery reaches the same final fence before any mutation;
+	# $between simulates a change that lands between the two scans.
+	_recover_stale_assignment() {
+		local issue="$1" repo="$2"
+		counts[${#counts[@]}]="$(grep -c 'git/commits/' "$api_log")/$(grep -c graphql "$api_log")"
+		case "$between" in
+		(move)
+			awk -F '\t' -v OFS='\t' -v sha="$(printf '%040x' 555)" '$1 == "feature/auto-5-gh2905" { $2 = sha; $3 = 9950 } 1' "$tips" >"${tips}.new"
+			mv "${tips}.new" "$tips"
+			;;
+		(add) printf 'feature/new-gh2905\t%040x\t9960\n' 556 >>"$tips" ;;
+		(refs) refs_failed=true ;;
+		esac
+		_stale_recovery_final_evidence_recheck "$issue" "$repo" "" true || return 1
+		recovered=$((recovered + 1))
+		return 0
+	}
+	_replay_install_gh_stub
+	return 0
+}
+
+# Counts are "<REST commit reads>/<GraphQL group reads>" after the cold scan
+# (counts[0]) and after the final fence (whole log).
+_replay_assert_counts() {
+	local label="$1" want_cold="$2" want_total="$3"
+	local total="" refs_reads=""
+	total="$(grep -c 'git/commits/' "$api_log")/$(grep -c graphql "$api_log")"
+	refs_reads=$(grep -c 'matching-refs' "$api_log")
+	if [[ "${counts[0]:-}" != "$want_cold" || "$total" != "$want_total" || "$refs_reads" -ne 2 ]]; then
+		printf '%s counts cold=%s total=%s refs=%s' "$label" "${counts[0]:-}" "$total" "$refs_reads"
+		return 1
+	fi
+	if [[ "$_STALE_BRANCH_CHECKPOINT" != "feature/auto-77-gh2905 (commit $(printf '%040x' 77), committed 2950)" ]]; then
+		printf '%s checkpoint=%s' "$label" "$_STALE_BRANCH_CHECKPOINT"
+		return 1
+	fi
+	if [[ -n "$_STALE_COMMIT_DATE_CACHE" ]]; then
+		printf '%s cache survived attempt' "$label"
+		return 1
+	fi
+	return 0
+}
+
+_replay_fence_blocks_takeover() {
+	cp "$tips" "${tips}.orig"
+	for between in move add refs; do
+		cp "${tips}.orig" "$tips"
+		refs_failed=false
+		: >"$api_log"
+		if _is_stale_assignment 2905 owner/repo runner; then
+			printf 'takeover after %s' "$between"
+			return 1
+		fi
+		# Only the new or moved tip needs one more grouped date read.
+		if [[ "$between" != refs && "$(grep -c graphql "$api_log")" -ne 4 ]]; then
+			printf '%s graphql reads' "$between"
+			return 1
+		fi
+		if [[ "$(grep -c 'matching-refs' "$api_log")" -ne 2 || "$recovered" -ne 2 ]]; then
+			printf '%s fence' "$between"
+			return 1
+		fi
+		if grep -qiE 'DELETE|git/refs/' "$api_log"; then
+			printf 'branch mutation attempted'
+			return 1
+		fi
+	done
+	return 0
+}
+
+test_large_branch_replay_reuses_commit_dates() {
+	local result=""
+	result=$(
+		(
+			# shellcheck source=../dispatch-dedup-stale.sh
+			source "${SCRIPTS_DIR}/dispatch-dedup-stale.sh"
+			SCRIPT_DIR="$SCRIPTS_DIR"
+			STALE_ASSIGNMENT_THRESHOLD_SECONDS=600
+			local api_log="${TMP_DIR}/replay-api.log" tips="${TMP_DIR}/replay-tips.tsv"
+			local graphql_enabled=false refs_failed=false recovered=0 between=""
+			local -a counts=()
+			_replay_write_tips "$tips"
+			_replay_install_stubs
+			# Legacy REST fallback (GraphQL refused): the final scan reuses every
+			# cold-read date instead of reading all 120 commits again.
+			: >"$api_log"
+			_is_stale_assignment 2905 owner/repo runner || { printf 'rest replay not recovered'; exit 1; }
+			_replay_assert_counts rest "120/1" "120/1" || exit 1
+			# Bounded groups: 120 tips cost three grouped reads and no REST reads.
+			graphql_enabled=true
+			counts=()
+			: >"$api_log"
+			_is_stale_assignment 2905 owner/repo runner || { printf 'batched replay not recovered'; exit 1; }
+			_replay_assert_counts batched "0/3" "0/3" || exit 1
+			[[ "$recovered" -eq 2 ]] || exit 1
+			# A moved tip, a new branch, or an incomplete live listing at the fence
+			# all block takeover.
+			_replay_fence_blocks_takeover || exit 1
+			printf 'ok before=240 REST reads, after=120 REST reads (fallback) or 3 grouped reads'
+		)
+	) || true
+	if [[ "$result" == ok* ]]; then
+		pass "large branch replay reuses commit dates and rechecks live refs (${result#ok })"
+	else
+		fail "large branch replay reuses commit dates and rechecks live refs" "$result"
+	fi
+	return 0
+}
+
 test_remote_branch_liveness
+test_large_branch_replay_reuses_commit_dates
 test_active_claim_classifier_preserves_evidence
 test_live_owner_remains_blocked
 test_stale_recovery_without_claim_skips_fast_fail
