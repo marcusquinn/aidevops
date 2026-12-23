@@ -1552,8 +1552,9 @@ _ci_repair_launch_worker() {
 	local outcome_file="" outcome_id=""
 	# GH#40607: a runtime-verify-high dispatch names its kind and session so
 	# verify-runtime can bind a headless verifier to exactly this PR and head.
-	local verify_kind="${_CI_REPAIR_RUNTIME_VERIFY_KIND:-}" session_title="CI repair"
+	local verify_kind="${_CI_REPAIR_RUNTIME_VERIFY_KIND:-}" rework_kind="${_CI_REPAIR_PR_REWORK_KIND:-}" session_title="CI repair"
 	[[ -z "$verify_kind" ]] || session_title="runtime verify"
+	[[ -z "$rework_kind" ]] || session_title="PR rework"
 
 	[[ "$wait_max" =~ ^[0-9]+$ ]] || wait_max=200
 	outcome_file=$(_ci_repair_outcome_file "$lease_dir" "$attempt")
@@ -1577,6 +1578,7 @@ _ci_repair_launch_worker() {
 		AIDEVOPS_RUNTIME_PENDING_COMPLETION="${_CI_REPAIR_RUNTIME_COMPLETION:-0}" \
 		AIDEVOPS_RUNTIME_VERIFY_KIND="$verify_kind" \
 		AIDEVOPS_RUNTIME_VERIFY_DISPATCH="${verify_kind:+$session_key}" \
+		AIDEVOPS_PR_REWORK_KIND="$rework_kind" \
 		AIDEVOPS_HEADLESS_OUTCOME_FILE="$outcome_file" AIDEVOPS_HEADLESS_OUTCOME_ID="$outcome_id" \
 		"$helper" run --role worker --session-key "$session_key" --dir "$worktree_path" \
 		--title "PR #${pr_number}: ${session_title}" --prompt-file "$prompt_file" --detach \
@@ -1661,6 +1663,10 @@ _ci_repair_write_prompt() {
 
 	if [[ "${_CI_REPAIR_RUNTIME_VERIFY_KIND:-}" == runtime-verify-high ]]; then
 		_ci_repair_write_runtime_verify_prompt "$@"
+		return $?
+	fi
+	if [[ "${_CI_REPAIR_PR_REWORK_KIND:-}" == pr-rework ]]; then
+		_ci_repair_write_pr_rework_prompt "$@"
 		return $?
 	fi
 	if [[ "${_CI_REPAIR_RUNTIME_COMPLETION:-0}" == 1 ]]; then

@@ -237,6 +237,11 @@ source "${_PULSE_MERGE_DIR}/pulse-merge-review-thread-remediation.sh"
 # shellcheck disable=SC1091
 source "${_PULSE_MERGE_DIR}/pulse-merge-runtime-pending-notice.sh"
 
+# GH#43593: route worker PRs labelled needs-review-fixes to in-place rework.
+# shellcheck source=./pulse-merge-pr-rework.sh
+# shellcheck disable=SC1091
+source "${_PULSE_MERGE_DIR}/pulse-merge-pr-rework.sh"
+
 # _release_interactive_claim_on_merge is now provided by shared-claim-lifecycle.sh
 # (sourced at the top of this module, t2429/GH#20067). The backward-compatible
 # underscore-prefixed alias is defined there so all existing call sites
@@ -614,9 +619,11 @@ _pm_gate_origin_authority() {
 	fi
 	local _pm_rdate_re=',review:[0-9]{4}-[0-9]{2}-[0-9]{2},'
 	local _pm_labels_padded=",${labels_str},"
-	if [[ "$is_draft" == "true" || "$_pm_labels_padded" == *",hold-for-review,"* || "$_pm_labels_padded" =~ $_pm_rdate_re ]]; then
-		local stop_rc=0
-		echo "[pulse-wrapper] Merge pass: skipping PR #${pr_number} in ${repo_slug} — PR is draft or has hold-for-review" >>"$LOGFILE"
+	declare -F _pmrw_route_rework_pr >/dev/null 2>&1 && _pmrw_route_rework_pr "$pr_number" "$repo_slug" "$linked_issue" "$labels_str" || true
+	if [[ "$is_draft" == "true" || "$_pm_labels_padded" == *",hold-for-review,"* || "$_pm_labels_padded" == *",needs-review-fixes,"* || "$_pm_labels_padded" =~ $_pm_rdate_re ]]; then
+		local stop_rc=0 _pm_rework_note=""
+		[[ "$_pm_labels_padded" == *",needs-review-fixes,"* ]] && _pm_rework_note=" (needs-review-fixes)"
+		echo "[pulse-wrapper] Merge pass: skipping PR #${pr_number} in ${repo_slug} — PR is draft or has hold-for-review${_pm_rework_note}" >>"$LOGFILE"
 		# #aidevops:trust-boundary — selection must revoke an already armed merge.
 		# Do not invoke the draft fallback for PRs without a native request.
 		if [[ "${DRY_RUN:-0}" != "1" ]] && printf '%s' "$info_json" | jq -e '.autoMergeRequest | type == "object"' >/dev/null; then
