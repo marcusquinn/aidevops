@@ -71,7 +71,9 @@ _invoke_opencode_validate_binary_profile() {
 		fi
 	fi
 	local _mismatch_detail=""
-	if [[ -z "$_invoke_bin" ]]; then
+	# Native lifecycle callers can supply only _oc_cmd and no profile helper.
+	# An empty OpenCode selection is fatal when rejected or checked by the matcher.
+	if [[ -z "$_invoke_bin" && "${_HEADLESS_OPENCODE_BIN_MISMATCHED:-0}" == "1" ]]; then
 		_mismatch_detail="No compatible OpenCode binary found for effective profile '${_invoke_profile}'"
 	elif declare -F _headless_opencode_binary_matches_profile >/dev/null 2>&1; then
 		local _invoke_bin_rc=0
