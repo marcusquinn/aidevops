@@ -54,6 +54,14 @@ class BundleContract(unittest.TestCase):
             bundle = root / "registry.pyz"
             build(bundle, suite="registry")
             with zipfile.ZipFile(bundle) as archive:
+                # Importing the dispatchers alone never executes their lazy imports.
+                for dispatcher in ("registry", "cleanup_cli"):
+                    source = archive.read(f"worker_lifecycle/{dispatcher}.py")
+                    for node in ast.walk(ast.parse(source)):
+                        if isinstance(node, ast.ImportFrom) and node.level == 1:
+                            targets = [node.module] if node.module else [a.name for a in node.names]
+                            for target in targets:
+                                self.assertIn(f"worker_lifecycle/{target}.py", archive.namelist())
                 modules = sorted(
                     name[:-3].replace("/", ".").removesuffix(".__init__")
                     for name in archive.namelist()

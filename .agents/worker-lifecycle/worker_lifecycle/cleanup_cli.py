@@ -3,14 +3,15 @@
 import argparse
 from collections.abc import Mapping
 
-from . import cleanup, never_bound, never_owned, path_release, rebind
 from .admission import wait_out_contention
-from .cleanup_repository import cleanup_repository_pass
 from .storage import LifecycleRegistry
 from .upgrade import upgrade_registry
 
 
-def _cleanup(store: LifecycleRegistry, args: argparse.Namespace) -> Mapping[str, object]:
+def cleanup(store: LifecycleRegistry, args: argparse.Namespace) -> Mapping[str, object]:
+    from . import cleanup, never_owned
+    from .cleanup_repository import cleanup_repository_pass
+
     if args.adopt_base_dir is None:
         # The review covers every ready row; retirements are budgeted (GH#42463).
         pass_args = (store, args.repos_config, args.output_root,
@@ -27,33 +28,47 @@ def _cleanup(store: LifecycleRegistry, args: argparse.Namespace) -> Mapping[str,
     )
 
 
-def cleanup_operation(store: LifecycleRegistry, args: argparse.Namespace) -> Mapping[str, object]:
-    operations = {
-        "rebind-moved-worktree": lambda: rebind.rebind_moved_admin(store, args.path),
-        "cleanup-worktree": lambda: cleanup.cleanup_worktree(
-            store, args.repos_config, args.output_root, args.path,
-        ),
-        "retire-enrolled-only": lambda: never_owned.retire_enrolled_only(
-            store, args.repos_config, args.output_root, args.path, args.confirm,
-        ),
-        "reclaim-unowned": lambda: never_owned.reclaim_unowned(
-            store, args.repos_config, args.output_root, args.path,
-        ),
-        "release-vacant-path": lambda: path_release.release_vacant_path(
-            store, args.path, restore_proof=args.restore_proof,
-        ),
-        "release-replaced-path": lambda: path_release.release_replaced_path(
-            store, args.path, args.confirm,
-        ),
-        # Idempotent: a retried attempt replays as already-released.
-        "release-prelaunch-abort": lambda: wait_out_contention(
-            lambda: never_bound.release_prelaunch_abort(
-                store, args.path, args.cause, args.attempt_id,
-            )
-        ),
-        "cleanup": lambda: _cleanup(store, args),
-    }
-    operation = operations.get(args.operation)
-    if operation is None:
-        raise ValueError("unsupported-cleanup-operation")
-    return operation()
+def cleanup_worktree(store: LifecycleRegistry, args: argparse.Namespace) -> Mapping[str, object]:
+    from . import cleanup
+
+    return cleanup.cleanup_worktree(store, args.repos_config, args.output_root, args.path)
+
+
+def retire_enrolled_only(store: LifecycleRegistry, args: argparse.Namespace) -> Mapping[str, object]:
+    from . import never_owned
+
+    return never_owned.retire_enrolled_only(
+        store, args.repos_config, args.output_root, args.path, args.confirm,
+    )
+
+
+def reclaim_unowned(store: LifecycleRegistry, args: argparse.Namespace) -> Mapping[str, object]:
+    from . import never_owned
+
+    return never_owned.reclaim_unowned(store, args.repos_config, args.output_root, args.path)
+
+
+def release_vacant_path(store: LifecycleRegistry, args: argparse.Namespace) -> Mapping[str, object]:
+    from . import path_release
+
+    return path_release.release_vacant_path(store, args.path, restore_proof=args.restore_proof)
+
+
+def release_replaced_path(store: LifecycleRegistry, args: argparse.Namespace) -> Mapping[str, object]:
+    from . import path_release
+
+    return path_release.release_replaced_path(store, args.path, args.confirm)
+
+
+def release_prelaunch_abort(store: LifecycleRegistry, args: argparse.Namespace) -> Mapping[str, object]:
+    from . import never_bound
+
+    return wait_out_contention(
+        lambda: never_bound.release_prelaunch_abort(store, args.path, args.cause, args.attempt_id)
+    )
+
+
+def rebind_moved_worktree(store: LifecycleRegistry, args: argparse.Namespace) -> Mapping[str, object]:
+    from . import rebind
+
+    return rebind.rebind_moved_admin(store, args.path)
