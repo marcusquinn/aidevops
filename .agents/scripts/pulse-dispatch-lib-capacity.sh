@@ -653,6 +653,8 @@ _dispatch_ranked_candidates_json() {
 			return 0
 		fi
 	fi
+	# A new scan supersedes the last observation even if enumeration fails.
+	[[ -z "${PULSE_DIR:-}" ]] || rm -f "${PULSE_DIR}/stall-candidates.json" || true
 	if [[ -L "$snapshot_file" ]]; then
 		rm -f "$snapshot_file" 2>/dev/null || {
 			build_ranked_dispatch_candidates_json "$per_repo_limit" "$dependency_normalization_mode"

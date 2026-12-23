@@ -36,10 +36,10 @@ _pulse_stall_backlog_held() {
 		(.local_only // false) == false and .slug != "") | .slug] | select(length > 0) | .[]' "$REPOS_JSON") || return 1
 	remaining=$(jq '.candidates | length' <<<"$snapshot") || return 1
 	while IFS= read -r slug; do
-		issues=$(gh_issue_list --repo "$slug" --state open --json number,updatedAt,createdAt --limit 500) || return 1
+		issues=$(gh_issue_list --repo "$slug" --state open --json number,updatedAt --limit 500) || return 1
 		local count=""
 		count=$(jq -er --arg repo "$slug" --argjson census "$snapshot" '
-			arrays | select(length < 500 and all(.[]; (.createdAt | fromdateiso8601) <= $census.captured_at)) |
+			arrays | select(length < 500 and all(.[]; (.updatedAt | fromdateiso8601) <= $census.captured_at)) |
 			INDEX(.[]; .number) as $open |
 			$census.candidates | map(select(.repo_slug == $repo)) |
 			select(all(.[]; .updatedAt == $open[.number|tostring].updatedAt)) | length
@@ -61,6 +61,7 @@ _pulse_stall_backlog_held() {
 _pulse_stall_all_gated() {
 	local file="${PULSE_DIR}/stall-candidates.json" snapshot="" rows="" row="" repo="" issue=""
 	local deadline="" earliest=held now="" expires=""
+	[[ "${PULSE_DISPATCH_CANDIDATE_SNAPSHOT_ENABLED:-1}" != 0 ]] || return 1
 	[[ -f "$file" && ! -L "$file" && "${_PULSE_SUPERVISOR_STATE_INCOMPLETE:-0}" == 0 ]] || return 1
 	snapshot=$(jq -ce 'select(.captured_at <= now and .captured_at > now - 900 and
 		(.candidates | type == "array" and length > 0 and all(.[];
