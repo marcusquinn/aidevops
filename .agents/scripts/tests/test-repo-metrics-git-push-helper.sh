@@ -95,6 +95,11 @@ gh_create_pr() {
 	# GH#41099: the stub replaces only the API call. The production body still
 	# passes the real worker PR-body guard that gh_create_pr applies.
 	_GH_PR_IDENTITY_ORIGIN=origin:worker _gh_validate_pr_closing_keywords "$@" || return 1
+	if [[ "$API_MODE" == privacy ]]; then
+		local body_file="${!#}"
+		privacy_guard_public_write "$GITHUB_REPOSITORY" "$METRICS_PR_TITLE
+$(<"$body_file")" || return 1
+	fi
 	if [[ "$API_MODE" == refused ]]; then
 		printf '[SAFETY] fixture body refusal; keep one standalone For #N line\n' >&2
 		return 1
@@ -237,6 +242,43 @@ fi
 assert 'body refusal reports the wrapper reason' grep -q 'wrapper refused it (fixture body refusal' "${TEST_TMP}/refused.log"
 assert 'body refusal is not blamed on permissions' test "$(grep -c 'pull-requests: write' "${TEST_TMP}/refused.log")" = 0
 assert 'body refusal skips the token-independent PAT retry' test "$(wc -l <"${PR_STATE}-attempts" | tr -d ' ')" = 1
+
+test_runner_privacy() {
+	local HOME="${TEST_TMP}/runner-home"
+	local GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted
+	local PRIVACY_REPOS_CONFIG="${HOME}/.config/aidevops/repos.json"
+	export HOME GITHUB_ACTIONS RUNNER_ENVIRONMENT PRIVACY_REPOS_CONFIG
+	mkdir -p "$HOME"
+	# shellcheck source=../privacy-guard-helper.sh
+	source "${TEST_SCRIPT_DIR}/../privacy-guard-helper.sh"
+	# Override the production visibility lookup after loading the guard.
+	privacy_is_target_public() {
+		return 0
+	}
+	fixture hosted
+	protect
+	artifacts 1
+	API_MODE=privacy
+	publish
+	assert 'hosted runner passes the public guard without repos.json' test -f "$PR_STATE"
+	assert 'no persistent runner inventory is installed' test ! -e "$PRIVACY_REPOS_CONFIG"
+
+	fixture privacy-block
+	protect
+	artifacts 1
+	API_MODE=privacy
+	AIDEVOPS_METRICS_PR_TOKEN=fixture-pat-token
+	PRIVACY_REPOS_CONFIG="${HOME}/missing-explicit.json"
+	if publish >"${TEST_TMP}/privacy.log" 2>&1; then
+		printf 'FAIL missing configured inventory must block publication\n' >&2
+		exit 1
+	fi
+	assert 'privacy refusal reports the wrapper reason' grep -Fq 'wrapper refused it (Private entity inventory could not be loaded.' "${TEST_TMP}/privacy.log"
+	assert 'privacy refusal is not blamed on permissions' test "$(grep -c 'pull-requests: write' "${TEST_TMP}/privacy.log")" = 0
+	assert 'privacy refusal skips PAT retry' test "$(wc -l <"${PR_STATE}-attempts" | tr -d ' ')" = 1
+	return 0
+}
+test_runner_privacy
 
 fixture partial
 protect

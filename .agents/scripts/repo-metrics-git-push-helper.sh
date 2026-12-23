@@ -51,15 +51,15 @@ metrics_pr_create() {
 	return $?
 }
 
-# Print the wrapper's first [SAFETY] refusal reason from a captured stderr file.
+# Print the first token-independent wrapper refusal from captured stderr.
 # Returns 0 with the reason, or 1 when creation failed for another reason.
 metrics_pr_refusal() {
 	local err_file="$1"
 	local line=""
 	[[ -f "$err_file" ]] || return 1
 	while IFS= read -r line || [[ -n "$line" ]]; do
-		if [[ "$line" == '[SAFETY] '* ]]; then
-			printf '%s\n' "${line#'[SAFETY] '}"
+		if [[ "$line" == '[SAFETY] '* || "$line" == '[privacy-guard][BLOCK] '* ]]; then
+			printf '%s\n' "${line#* }"
 			return 0
 		fi
 	done <"$err_file"
@@ -82,7 +82,7 @@ metrics_ensure_pr() {
 	fi
 	# GH#41099: exactly one routine-pr marker gives this issue-less worker PR its
 	# identity in the PR-body guard (gh-closing-reference-lib.sh).
-	cat >"$body_file" <<EOF
+	cat >"$body_file" <<'EOF' || return 1
 <!-- aidevops:routine-pr:repository-metrics -->
 ## Repository metrics publication
 
@@ -97,6 +97,16 @@ queued, not merged. GITHUB_TOKEN-created PR events can suppress Actions triggers
 use the repository's authorized check-trigger mechanism before merging, never
 bypass required checks. No automatic approval or merge is requested.
 EOF
+	# Hosted Actions runners have no registered repos. Supply an inventory only
+	# for this literal PR and its retry, never replacing an operator's config.
+	local default_inventory="${HOME}/.config/aidevops/repos.json"
+	if [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted &&
+		"${PRIVACY_REPOS_CONFIG:-$default_inventory}" == "$default_inventory" &&
+		! -e "$default_inventory" && ! -L "$default_inventory" ]]; then
+		local PRIVACY_REPOS_CONFIG="${state_dir}/repos.json"
+		printf '%s\n' '{"initialized_repos":[]}' >"$PRIVACY_REPOS_CONFIG" || return 1
+		export PRIVACY_REPOS_CONFIG
+	fi
 	if ! existing=$(metrics_pr_create "$repo" "$base" "$body_file" 2>"$err_file"); then
 		cat "$err_file" >&2
 		refusal=$(metrics_pr_refusal "$err_file") || refusal=""
