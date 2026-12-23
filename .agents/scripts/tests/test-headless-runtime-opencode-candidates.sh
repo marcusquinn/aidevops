@@ -172,8 +172,10 @@ run_detached_checks() {
 	mkdir -p "$root/bin"
 	ln -s "$(command -v bash)" "$root/bin/bash"
 	ln -s "$(command -v rm)" "$root/bin/rm"
+	ln -s "$(command -v sleep)" "$root/bin/sleep"
 	write_version_binary "$shim" "opencode v2.6.7"
 	write_version_binary "$pin" "opencode v2.6.6"
+	write_version_binary "$root/bin/custom" "unknown"
 	local PATH="$root/bin"
 	_headless_resolve_profile_opencode_bin v2 opencode2 name || return 1
 	local OPENCODE_BIN_DEFAULT="$_HEADLESS_RESOLVED_OPENCODE_BIN"
@@ -182,6 +184,13 @@ run_detached_checks() {
 	cmd=("$HEADLESS_OPENCODE_BIN" --version)
 	_invoke_opencode_validate_binary_profile || return 1
 	[[ "${cmd[0]}" == "$shim" && "${cmd[1]}" == --version && "$("${cmd[@]}")" == "opencode v2.6.7" ]] || return 1
+
+	# An inherited executable without semver is not a missing default. Even
+	# a bare argv supplied directly at invocation must bind its actual file.
+	_headless_resolve_profile_opencode_bin v2 custom name || return 1
+	cmd=("$_HEADLESS_RESOLVED_OPENCODE_BIN" --version)
+	_invoke_opencode_validate_binary_profile || return 1
+	[[ "${cmd[0]}" == "$root/bin/custom" && -z "$_HEADLESS_OPENCODE_BIN_VERSION" ]] || return 1
 
 	# A pin bound before healing must win over the discoverable default.
 	HEADLESS_OPENCODE_BIN="$pin"

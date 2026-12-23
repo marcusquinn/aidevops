@@ -288,7 +288,8 @@ _headless_resolve_profile_opencode_bin() {
 					v1_alt="${HOME}/.local/bin/opencode1"
 				fi
 				if [[ -n "$v1_alt" ]] && _headless_opencode_binary_matches_profile "$v1_alt" "v1"; then
-					_HEADLESS_RESOLVED_OPENCODE_BIN=$([[ "$resolve_mode" == "path" ]] && printf '%s' "$v1_alt" || printf 'opencode1')
+					# The legacy shim may only exist outside the manager's PATH.
+					_HEADLESS_RESOLVED_OPENCODE_BIN="$v1_alt"
 					return 0
 				fi
 			fi
