@@ -36,6 +36,8 @@ REGISTRY_SOURCES = ("__init__.py", "process.py", "runtime.py", "linux.py", "maco
                     "cleanup_failure.py", "cleanup_quarantine.py", "pull_requests.py",
                     # Per-reason hold scheduling cleanup.py imports (GH#42174).
                     "hold_policy.py",
+                    # Advisory state files the quarantine and hold schedule share.
+                    "pass_state.py",
                     "pull_requests_graphql.py", "refusal.py",
                     "interrupted_removal.py", "helper_budget.py",
                     "retirement_fence.py", "foreign_git.py", "foreign_proof.py",

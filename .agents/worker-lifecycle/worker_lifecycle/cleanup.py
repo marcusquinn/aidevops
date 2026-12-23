@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 import subprocess  # nosec B404 # classify helper exceptions, never execute error argv
-import tempfile
 import time
 from uuid import UUID, uuid5
 
@@ -25,6 +23,7 @@ from .git_command import common_directory
 from .hold_policy import HoldSchedule
 from .interrupted_removal import journaled_removals, resume_failed, resume_first
 from .never_bound import GRACE, close_never_bound, outcome as never_bound_outcome
+from .pass_state import replace_text
 from .persistent_agent import persistent_agent_hold
 from .preservation import require_recoverable_git_locks
 from .pull_requests import OpenPullRequestCache
@@ -75,20 +74,7 @@ class _Cursor:
         pending, self._pending = self._pending, None
         if pending is None:
             return
-        temporary = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w", encoding="ascii", dir=self._store.directory,
-                prefix=".cleanup-position-", delete=False,
-            ) as stream:
-                temporary = Path(stream.name)
-                stream.write(pending + "\n")
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temporary, self._store.directory / "cleanup-position")
-        finally:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
+        replace_text(self._store.directory / "cleanup-position", pending + "\n", encoding="ascii")
 
 
 def _pull_request_hold(

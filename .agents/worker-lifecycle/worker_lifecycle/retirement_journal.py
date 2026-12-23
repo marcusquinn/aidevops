@@ -12,6 +12,7 @@ import json
 import os
 
 from .filesystem import validate_private_path as _private
+from .journal import event_payload
 from .preservation import inherit_operation_lock
 from .retirement_locks import event_id, lock_exclusive_named
 from .storage import LifecycleRegistry, StoreConflict
@@ -22,10 +23,8 @@ __all__ = ["event_id", "generation_lock", "read_event", "record_phase"]
 def read_event(store: LifecycleRegistry, key: str) -> dict | None:
     """Return one journaled event payload, or None when it was never recorded."""
     with store.connection() as connection:
-        row = connection.execute(
-            "SELECT payload FROM events WHERE event_id=?", (key,),
-        ).fetchone()
-    value = json.loads(row["payload"]) if row else None
+        stored = event_payload(connection, key)
+    value = None if stored is None else json.loads(stored)
     if value is not None and not isinstance(value, dict):
         raise StoreConflict("invalid-retirement-event")
     return value

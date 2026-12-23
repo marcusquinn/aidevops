@@ -21,15 +21,11 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
-import json
-import math
-import os
 from pathlib import Path
-import tempfile
 import time
 from typing import Callable, Literal
 
-from .filesystem import validate_private_path as _private
+from .pass_state import KeyedState, finite_number
 
 HOUR = 3600
 DAY = 24 * HOUR
@@ -91,8 +87,6 @@ _PREFIX_POLICIES: tuple[tuple[str, HoldPolicy], ...] = (
 )
 
 _KEY_LIMIT = 160
-_MAX_ENTRIES = 5000
-_MAX_BYTES = 2097152
 # A next-check time further ahead than any policy allows means the wall clock
 # moved backwards; the row is examined instead of skipped.
 _MAX_RECHECK = max(policy.recheck_seconds for policy in POLICIES.values()) or DAY
@@ -125,54 +119,45 @@ def effective_ttl_action(policy: HoldPolicy) -> str:
     return policy.ttl_action if policy.ttl_action in ENABLED_TTL_ACTIONS else "report"
 
 
-def _number(value: object) -> bool:
-    """Return True for a finite non-boolean int or float."""
-    return (not isinstance(value, bool) and isinstance(value, (int, float))
-            and math.isfinite(value))
-
-
 def _valid(key: object, value: object) -> bool:
     """Return True for a well-formed schedule entry."""
     if not isinstance(key, str) or not isinstance(value, dict):
         return False
     reason = value.get("reason")
     return (isinstance(reason, str) and 0 < len(reason) <= _KEY_LIMIT
-            and all(_number(value.get(field))
+            and all(finite_number(value.get(field))
                     for field in ("since", "checked", "accrued", "until"))
             and isinstance(value.get("attention"), bool))
 
 
-class HoldSchedule:
+class HoldSchedule(KeyedState):
     """Durable per-generation hold state, loaded once and saved once per pass.
 
-    Follows `CleanupQuarantine`: a private file in the store directory, atomic
-    replacement, bounded size. Entries store the hold reason, its start, the
-    last check, accrued hold seconds, the next check and the attention flag.
+    Entries store the hold reason, its start, the last check, accrued hold
+    seconds, the next check and the attention flag.
     """
+
+    max_entries = 5000
+    max_bytes = 2097152
+    order_field = "checked"  # A full file keeps the entries checked most recently.
+    unavailable_key = "hold_schedule_unavailable"
 
     def __init__(self, directory: Path, name: str = "cleanup-holds"):
         """Load the schedule from the given store directory."""
-        self.directory = Path(directory)
-        self.name = name
-        self.path = self.directory / name
-        self.reported_at = 0.0
-        self.entries = self._load()
-        self.changed = False
+        self.reported_at = 0.0  # Loading the file replaces it.
+        super().__init__(directory, name)
 
-    def _load(self) -> dict:
-        """Load valid entries from the private schedule file, or an empty dict."""
-        try:
-            _private(self.path)
-            if self.path.stat().st_size > _MAX_BYTES:
-                return {}
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-        except (FileNotFoundError, ValueError, OSError):
-            return {}
-        if not isinstance(data, dict) or not isinstance(data.get("entries"), dict):
+    def _decode(self, data: dict) -> dict:
+        """Read the versioned document: the daily report time and the entries."""
+        if not isinstance(data.get("entries"), dict):
             return {}
         reported = data.get("reported_at", 0.0)
-        self.reported_at = float(reported) if _number(reported) else 0.0
+        self.reported_at = float(reported) if finite_number(reported) else 0.0
         return {key: value for key, value in data["entries"].items() if _valid(key, value)}
+
+    def _encode(self, entries: dict) -> dict:
+        """Write the versioned document read by `_decode`."""
+        return {"version": 1, "reported_at": self.reported_at, "entries": entries}
 
     def deferred(self, generation: str, now: float | None = None) -> bool:
         """Report whether a generation's next check is still in the future."""
@@ -246,13 +231,6 @@ class HoldSchedule:
             report["needs_attention_daily"] = daily
         self.save(report)
 
-    def retain(self, keys: set[str]) -> None:
-        """Drop entries for generations that no longer hold an admission."""
-        stale = [key for key in self.entries if key not in keys]
-        for key in stale:
-            del self.entries[key]
-        self.changed |= bool(stale)
-
     def needs_attention(self, keys: set[str]) -> dict[str, int]:
         """Count needs-attention generations among ``keys`` by hold reason."""
         counts = Counter(entry["reason"] for key, entry in self.entries.items()
@@ -267,33 +245,3 @@ class HoldSchedule:
         self.reported_at = now
         self.changed = True
         return counts
-
-    def save(self, report: dict) -> None:
-        """Persist changes; a write failure must not hide the pass report."""
-        if not self.changed:
-            return
-        try:
-            self._write()
-        except OSError:
-            report["hold_schedule_unavailable"] = True
-
-    def _write(self) -> None:
-        """Persist the retained entries atomically."""
-        temporary = None
-        # Keep the file bounded: retain the entries checked most recently.
-        kept = dict(sorted(self.entries.items(), key=lambda pair: pair[1]["checked"])
-                    [-_MAX_ENTRIES:])
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w", encoding="utf-8", dir=self.directory,
-                prefix=f".{self.name}-", delete=False,
-            ) as stream:
-                temporary = Path(stream.name)
-                json.dump({"version": 1, "reported_at": self.reported_at,
-                           "entries": kept}, stream)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temporary, self.path)
-        finally:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)

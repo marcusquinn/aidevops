@@ -5,6 +5,7 @@ from pathlib import Path
 from uuid import UUID, uuid5
 
 from .cleanup_plan import _runs, enrolled_only_authorized, prepare_cleanup
+from .journal import event_payload
 from .preservation import require_recoverable_git_locks
 from .unowned_evidence import unowned_authorized
 from .enrollment import GenerationEnrollment, _directory_inode, _git_directory
@@ -55,11 +56,8 @@ def prepare_retirement(
 ) -> dict:
     """Require creation provenance or explicitly journal current recovery evidence."""
     with store.connection() as connection:
-        row = connection.execute(
-            "SELECT payload FROM events WHERE event_id=?",
-            (str(uuid5(UUID(generation), "created-worktree")),),
-        ).fetchone()
-    creation = json.loads(row["payload"]) if row else None
+        receipt = event_payload(connection, str(uuid5(UUID(generation), "created-worktree")))
+    creation = None if receipt is None else json.loads(receipt)
     verified = any(row["admitted"] and creation == {
         "type": "created-worktree", "generation_id": generation,
         "creator_run_id": row["run_id"], "path": str(path),
@@ -76,12 +74,10 @@ def prepare_retirement(
         evidence = recovery_evidence(store, path, generation)
         event_id = str(uuid5(UUID(generation), "retirement-recovered"))
         with store.connection(write=True) as connection:
-            stored = connection.execute(
-                "SELECT payload FROM events WHERE event_id=?", (event_id,),
-            ).fetchone()
+            stored = event_payload(connection, event_id)
             # The stored evidence already authorized this exact tree; a later
             # proof kind (legacy confirmation, then Reclaim) is not a conflict.
-            if stored is None or not _same_tree(json.loads(stored["payload"]), evidence):
+            if stored is None or not _same_tree(json.loads(stored), evidence):
                 store._event(connection, event_id, evidence)
     return prepared
 

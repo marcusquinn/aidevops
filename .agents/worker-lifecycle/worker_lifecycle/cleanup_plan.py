@@ -11,6 +11,7 @@ from uuid import UUID, uuid5
 from .admission import AdmissionRegistry
 from .enrollment import MARKER, GenerationEnrollment, _git_directory, _read_marker
 from .git_command import common_directory
+from .journal import event_payload
 from .journal_archive import archived_admit_payload
 from .process import ObservationUnavailable, ProcessAdapter, ProcessIdentity
 from .unowned_evidence import unowned_authorized
@@ -41,13 +42,12 @@ def _runs(store: LifecycleRegistry, generation: str) -> list[dict]:
         result = []
         for row in rows:
             admit_id = str(uuid5(UUID(row["run_id"]), "admit"))
-            event = connection.execute(
-                "SELECT payload FROM events WHERE event_id=?", (admit_id,),
-            ).fetchone()
+            raw = event_payload(connection, admit_id)
             # Compaction archives ended runs' admits while the tree stays
             # enrolled; the tombstone-bound archive copy still proves admission
             # (GH#41452: otherwise the tree is coverage-gap forever).
-            raw = event["payload"] if event else archived_admit_payload(store, connection, admit_id)
+            if raw is None:
+                raw = archived_admit_payload(store, connection, admit_id)
             payload = json.loads(raw) if raw else {}
             admitted = _is_admitted(payload, dict(row), generation)
             result.append(dict(row, admitted=admitted))
@@ -61,10 +61,7 @@ def enrolled_only_event_id(generation: str) -> str:
 def enrolled_only_authorized(store: LifecycleRegistry, generation: str) -> bool:
     """True only for the operator-confirmed, closed, never-owned generation."""
     with store.connection() as connection:
-        event = connection.execute(
-            "SELECT payload FROM events WHERE event_id=?",
-            (enrolled_only_event_id(generation),),
-        ).fetchone()
+        event = event_payload(connection, enrolled_only_event_id(generation))
         admission = connection.execute(
             "SELECT state FROM generation_admissions WHERE generation_id=?",
             (generation,),
@@ -75,7 +72,7 @@ def enrolled_only_authorized(store: LifecycleRegistry, generation: str) -> bool:
     }
     if event is None or admission is None:
         return False
-    if json.loads(event["payload"]) != expected or admission["state"] != "closed":
+    if json.loads(event) != expected or admission["state"] != "closed":
         return False
     return not _runs(store, generation)
 
@@ -271,11 +268,8 @@ def prepare_cleanup(store: LifecycleRegistry, path: Path) -> dict[str, object]:
     }
     rows = _runs(store, generation)
     with store.connection() as connection:
-        creation = connection.execute(
-            "SELECT payload FROM events WHERE event_id=?",
-            (str(uuid5(UUID(generation), "created-worktree")),),
-        ).fetchone()
-    receipt = json.loads(creation["payload"]) if creation else None
+        creation = event_payload(connection, str(uuid5(UUID(generation), "created-worktree")))
+    receipt = None if creation is None else json.loads(creation)
     result["creation_verified"] = any(
         row["admitted"] and receipt == {
             "type": "created-worktree", "generation_id": generation,

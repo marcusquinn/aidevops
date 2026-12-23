@@ -13,6 +13,7 @@ from uuid import UUID, uuid5
 from .cleanup_plan import _refresh_runs, _runs
 from .directory_handle import DirectoryHandle
 from .ephemeral_sandbox import ScratchParent, in_sandbox, runtime_directory, scratch_parent
+from .journal import event_payload
 from .journal_archive_lookup import archived_event_payload
 from .restore_proof_evidence import proof_removal
 from .retirement_journal import (
@@ -119,12 +120,9 @@ def _commit_absence(
     expected = sorted((row["run_id"], row["version"], "ended") for row in rows)
     if [tuple(row) for row in current] != expected:
         return dict(result, status="retry-required")
-    creation = connection.execute(
-        "SELECT payload FROM events WHERE event_id=?",
-        (str(uuid5(UUID(generation), "created-worktree")),),
-    ).fetchone()
+    creation = event_payload(connection, str(uuid5(UUID(generation), "created-worktree")))
     if creation is not None:
-        receipt = json.loads(creation["payload"])
+        receipt = json.loads(creation)
         if not any(receipt == {
             "type": "created-worktree", "generation_id": generation,
             "creator_run_id": row["run_id"], "path": str(path),

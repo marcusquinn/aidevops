@@ -20,6 +20,7 @@ import re
 from uuid import UUID, uuid5
 
 from .admission import AdmissionClosed, AdmissionRegistry
+from .journal import event_payload
 from .storage import LifecycleRegistry, StoreConflict
 from .worktree_git import (
     EVIDENCE_CHANGED, _preservable, fingerprint, fingerprint_state, state_verdict,
@@ -164,10 +165,7 @@ def _finished(evidence: object) -> bool:
 def unowned_authorized(store: LifecycleRegistry, generation: str) -> bool:
     """True only for a closed generation authorized on verified unowned evidence."""
     with store.connection() as connection:
-        event = connection.execute(
-            "SELECT payload FROM events WHERE event_id=?",
-            (unowned_event_id(generation),),
-        ).fetchone()
+        event = event_payload(connection, unowned_event_id(generation))
         admission = connection.execute(
             "SELECT state FROM generation_admissions WHERE generation_id=?",
             (generation,),
@@ -178,7 +176,7 @@ def unowned_authorized(store: LifecycleRegistry, generation: str) -> bool:
     if event is None or admission is None or bound is not None:
         return False
     try:
-        payload = json.loads(event["payload"])
+        payload = json.loads(event)
     except ValueError:
         return False
     if not isinstance(payload, dict):
@@ -207,10 +205,7 @@ def pull_request_authorized(store: LifecycleRegistry, generation: str) -> bool:
     if not unowned_authorized(store, generation):
         return False
     with store.connection() as connection:
-        event = connection.execute(
-            "SELECT payload FROM events WHERE event_id=?",
-            (unowned_event_id(generation),),
-        ).fetchone()
+        event = event_payload(connection, unowned_event_id(generation))
     # No PR means the ordinary pass holds; only managed reconciliation
     # can refresh the issue evidence for a retry before planning.
-    return event is not None and bool({"pull_request", "closed_task"} & json.loads(event["payload"]).keys())
+    return event is not None and bool({"pull_request", "closed_task"} & json.loads(event).keys())
