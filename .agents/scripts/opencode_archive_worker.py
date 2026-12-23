@@ -77,17 +77,14 @@ def _worker_db_reason(worker_db: Path) -> str:
         return "worker_db_missing"
     except OSError:
         return "worker_db_unreadable"
-    if stat.S_ISLNK(st.st_mode):
-        return "worker_db_symlink"
-    if not stat.S_ISREG(st.st_mode):
-        return "worker_db_not_file"
-    if st.st_uid != os.getuid():
-        return "worker_db_wrong_owner"
-    if st.st_mode & 0o022:
-        return "worker_db_writable_mode"
-    if worker_db.resolve() != worker_db:
-        return "worker_db_symlink_ancestor"
-    return ""
+    checks = (
+        (stat.S_ISLNK(st.st_mode), "worker_db_symlink"),
+        (not stat.S_ISREG(st.st_mode), "worker_db_not_file"),
+        (st.st_uid != os.getuid(), "worker_db_wrong_owner"),
+        (bool(st.st_mode & 0o022), "worker_db_writable_mode"),
+        (worker_db.resolve() != worker_db, "worker_db_symlink_ancestor"),
+    )
+    return next((reason for failed, reason in checks if failed), "")
 
 
 def _archive_root_reason() -> str:
@@ -95,30 +92,34 @@ def _archive_root_reason() -> str:
         return "state_absent"
     if not owned(ROOT):
         return "root_not_owned"
-    if not STATE.is_dir() or not owned(STATE):
-        return "state_not_owned"
-    return ""
+    return "state_not_owned" if not STATE.is_dir() or not owned(STATE) else ""
 
 
 def _format_deferral(error: Exception) -> str:
     code = _DEFER_REASON_CODES.get(str(error)) if isinstance(error, ValueError) else None
-    if code:
-        return f"Managed worker archive deferred: {type(error).__name__} ({code})"
-    return f"Managed worker archive deferred: {type(error).__name__}"
+    suffix = f" ({code})" if code else ""
+    return f"Managed worker archive deferred: {type(error).__name__}{suffix}"
+
+
+def _resolve_merge_root(
+    stack: ExitStack, worker_db: Path
+) -> tuple[sqlite3.Connection | None, str, str]:
+    db_reason = _worker_db_reason(worker_db)
+    if db_reason:
+        return None, "", db_reason
+    db = readonly(stack, worker_db)
+    roots = db.execute("SELECT id FROM session_v2 WHERE parent_id IS NULL LIMIT 2").fetchall()
+    if len(roots) != 1:
+        return None, "", "no_root_session" if not roots else "multiple_root_sessions"
+    sid = session_id(roots[0][0])
+    return (None, "", "already_done") if not missing(STATE / f"{sid}.done") else (db, sid, "")
 
 
 def record_merge_with_reason(worker_db: Path) -> tuple[str, str]:
-    db_reason = _worker_db_reason(worker_db)
-    if db_reason:
-        return "", db_reason
     with ExitStack() as stack:
-        db = readonly(stack, worker_db)
-        roots = db.execute("SELECT id FROM session_v2 WHERE parent_id IS NULL LIMIT 2").fetchall()
-        if len(roots) != 1:
-            return "", "no_root_session" if not roots else "multiple_root_sessions"
-        sid = session_id(roots[0][0])
-        if not missing(STATE / f"{sid}.done"):
-            return "", "already_done"
+        db, sid, reason = _resolve_merge_root(stack, worker_db)
+        if db is None:
+            return "", reason
         previous = read_regular_json(STATE / f"{sid}.worker") or {}
         resume = previous.get("resume", 0)
         # Never let a failed merge check or opted-out attempt reuse an old
