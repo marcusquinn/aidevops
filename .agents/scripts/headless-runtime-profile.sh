@@ -28,6 +28,7 @@ _HEADLESS_V2_HELPER_INCOMPATIBLE=0
 _HEADLESS_EFFECTIVE_OPENCODE_PROFILE=""
 _HEADLESS_EFFECTIVE_OPENCODE_PROFILE_KEY=""
 _HEADLESS_OPENCODE_BIN_VERSION=""
+_HEADLESS_OPENCODE_BIN_PATH=""
 _HEADLESS_RESOLVED_OPENCODE_BIN=""
 _HEADLESS_OPENCODE_BIN_MISMATCHED=0
 
@@ -196,15 +197,23 @@ _headless_effective_opencode_profile() {
 # Returns:
 #   0 = executable returns semver matching the profile major (1 for v1, 2 for v2)
 #   1 = executable positively contradicts the profile (wrong major or Claude Code)
-#   2 = missing, unexecutable, or unversioned (preserves minimal test stubs)
+#   2 = executable exists but version is unknown (preserves minimal test stubs)
+#   3 = no executable file to pass to exec (GH#43651)
 _headless_opencode_binary_matches_profile() {
 	local bin="${1:-}"
 	local profile="${2:-v1}"
 	local expected_major=1
 	[[ "$profile" == "v2" ]] && expected_major=2
 	_HEADLESS_OPENCODE_BIN_VERSION=""
-	[[ -n "$bin" ]] || return 2
-	command -v "$bin" >/dev/null 2>&1 || return 2
+	_HEADLESS_OPENCODE_BIN_PATH=""
+	if [[ "$bin" != */* ]]; then
+		# Shell functions and relative PATH entries are not stable across the
+		# sandbox's exec and working-directory change. Probe the file we bind.
+		bin=$(type -P -- "$bin" 2>/dev/null) || return 3
+		[[ "$bin" == /* ]] || return 3
+	fi
+	[[ -f "$bin" && -x "$bin" ]] || return 3
+	_HEADLESS_OPENCODE_BIN_PATH="$bin"
 
 	local version_output=""
 	if declare -F timeout_sec >/dev/null 2>&1; then
@@ -297,10 +306,9 @@ _headless_resolve_profile_opencode_bin() {
 	return 0
 }
 
-# Validate HEADLESS_OPENCODE_BIN against the effective profile and self-heal
-# through _find_alternative_opencode_binary when a positively mismatched binary
-# is bound (GH#42495). Clears any cached canary pass when no matching binary
-# exists so subsequent dispatch preflights fail closed instead of looping.
+# After pin enforcement, recover a mismatched binary (GH#42495) or a default
+# name missing from a detached manager's PATH (GH#43651). Never replace an
+# absent explicit selection with a different install.
 _headless_heal_opencode_binary_for_profile() {
 	_headless_resolve_effective_opencode_profile
 	local effective_profile="${_HEADLESS_EFFECTIVE_OPENCODE_PROFILE:-v1}"
@@ -309,17 +317,24 @@ _headless_heal_opencode_binary_for_profile() {
 	local current_bin="${HEADLESS_OPENCODE_BIN:-${OPENCODE_BIN_DEFAULT:-$expected_bin}}"
 	local match_rc=0
 	_headless_opencode_binary_matches_profile "$current_bin" "$effective_profile" || match_rc=$?
-	[[ "$match_rc" -eq 1 ]] || return 0
+	if [[ "$match_rc" == 0 || "$match_rc" == 2 ]]; then
+		HEADLESS_OPENCODE_BIN="$_HEADLESS_OPENCODE_BIN_PATH"
+		return 0
+	fi
 
 	local wrong_version="${_HEADLESS_OPENCODE_BIN_VERSION:-unknown}"
 	local alt_bin=""
-	if declare -F _find_alternative_opencode_binary >/dev/null 2>&1 &&
-		alt_bin=$(_find_alternative_opencode_binary); then
+	if [[ "$match_rc" == 1 || "$current_bin" == "$expected_bin" ]] &&
+		declare -F _find_alternative_opencode_binary >/dev/null 2>&1 &&
+		alt_bin=$(_find_alternative_opencode_binary) && [[ "$alt_bin" == /* && -f "$alt_bin" && -x "$alt_bin" ]]; then
 		printf '[lifecycle] opencode_bin_healed from=%s version=%s to=%s profile=%s\n' \
 			"$current_bin" "$wrong_version" "$alt_bin" "$effective_profile" >&2
 		HEADLESS_OPENCODE_BIN="$alt_bin"
 		export OPENCODE_BIN="$alt_bin"
 		return 0
+	fi
+	if [[ "$match_rc" == 3 ]]; then
+		printf '[lifecycle] opencode_bin_unavailable profile=%s: check the selected executable and profile installation\n' "$effective_profile" >&2
 	fi
 	rm -f "${STATE_DIR:-${HOME}/.aidevops/.agent-workspace/headless-runtime}/canary-last-pass" 2>/dev/null || true
 	return 1
