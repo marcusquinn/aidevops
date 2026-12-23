@@ -130,6 +130,7 @@ A precondition measured on one runner (local telemetry, logs, data or checkouts)
 is not an external event: brief authors name `runner_capability_unmet` for it,
 and workers use that class even when a brief names another, so the runner that
 meets it continues instead of the issue blocking globally (#35605).
+A sandbox refusal of a brief-named secondary branch checkout (`worktree-helper.sh add ... --base <ref> --issue <N>`, permitted by the headless worker contract) is likewise `runner_capability_unmet`, never `input_required` or `permission_required` (GH#43588).
 
 Runner-pinned artifacts (GH#42399): when a decision or blocker pins work to a
 runner-local artifact (for example a capture under `.agent-workspace/tmp`), record

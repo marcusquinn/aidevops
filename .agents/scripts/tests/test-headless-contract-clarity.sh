@@ -105,49 +105,39 @@ test_no_worktree_creation_fallback() {
 }
 
 # ---------------------------------------------------------------------------
-# Case 3: The unconditional prohibition on worktree-helper.sh is present
+# Case 3: Own-worktree ban and brief-mandated secondary branch exception (GH#43588)
 # ---------------------------------------------------------------------------
-test_unconditional_do_not_call_worktree_helper() {
+test_own_worktree_ban_and_secondary_exception() {
 	local output
 	output=$(append_worker_headless_contract "/full-loop Implement GH#1")
 
-	if [[ "$output" == *"worktree-helper.sh"* ]]; then
-		_pass "unconditional_do_not_call_worktree_helper"
+	if [[ "$output" == *"Do NOT call pre-edit-check.sh"* ]] &&
+		[[ "$output" == *"do NOT re-create, re-check, or rename your own"* ]] &&
+		[[ "$output" == *"Do NOT call worktree-helper.sh for"* ]] &&
+		[[ "$output" == *"worktree-helper.sh add ... --base <ref> --issue <this issue>"* ]] &&
+		[[ "$output" == *"runner_capability_unmet"* ]]; then
+		_pass "own_worktree_ban_and_secondary_exception"
 	else
-		_fail "unconditional_do_not_call_worktree_helper" \
-			"Expected 'worktree-helper.sh' mention (prohibition) in contract output"
+		_fail "own_worktree_ban_and_secondary_exception" \
+			"Expected own-worktree/pre-edit-check ban plus brief-named secondary worktree exception"
 	fi
 	return 0
 }
 
 # ---------------------------------------------------------------------------
 # Case 4: V6 contradiction pattern does NOT appear
-#   - "do not call worktree-helper.sh" (prohibition) AND
-#   - "create a worktree ... via worktree-helper.sh" (fallback)
-# Both must not appear together.
+#   - blanket "worktree-helper.sh ... under any circumstances" prohibition AND
+#   - V6 fallback "create a worktree ... via worktree-helper.sh"
+# Neither the blanket ban nor the V6 own-worktree fallback may appear.
 # ---------------------------------------------------------------------------
 test_no_simultaneous_prohibit_and_permit() {
 	local output
 	output=$(append_worker_headless_contract "/full-loop Implement GH#1")
 
-	local has_prohibit=0
-	local has_fallback=0
-
-	# Prohibition clause — present in both V6 and V7
-	if [[ "$output" == *"Do NOT call"*"worktree-helper.sh"* ]] || \
-	   [[ "$output" == *"worktree-helper.sh"*"under any circumstances"* ]]; then
-		has_prohibit=1
-	fi
-
-	# Fallback clause — was present in V6, must be absent in V7
-	if [[ "$output" == *"create a worktree"*"worktree-helper.sh"* ]] || \
-	   [[ "$output" == *"worktree-helper.sh add"* ]]; then
-		has_fallback=1
-	fi
-
-	if [[ "$has_prohibit" -eq 1 && "$has_fallback" -eq 1 ]]; then
+	if [[ "$output" == *"worktree-helper.sh"*"under any circumstances"* ]] ||
+		[[ "$output" == *"create a worktree"*"worktree-helper.sh"* ]]; then
 		_fail "no_simultaneous_prohibit_and_permit" \
-			"Both the prohibition and the fallback clause are present (V6 contradiction)"
+			"Blanket worktree-helper.sh ban or V6 own-worktree fallback clause is present"
 	else
 		_pass "no_simultaneous_prohibit_and_permit"
 	fi
@@ -282,7 +272,7 @@ test_staged_recovery() {
 # ---------------------------------------------------------------------------
 test_contract_version_is_v9
 test_no_worktree_creation_fallback
-test_unconditional_do_not_call_worktree_helper
+test_own_worktree_ban_and_secondary_exception
 test_no_simultaneous_prohibit_and_permit
 test_non_fullloop_passthrough
 test_no_double_injection
