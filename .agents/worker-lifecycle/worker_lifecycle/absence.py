@@ -19,7 +19,7 @@ from .retirement_journal import (
     event_id as _event_id, generation_lock as _lock, read_event as _event,
 )
 from .runtime import adapter_for, require_ready
-from .storage import LifecycleRegistry, StoreConflict
+from .storage import LifecycleRegistry, StoreConflict, event_payload
 from .worktree_base import configured_worktree_base
 
 
@@ -119,12 +119,9 @@ def _commit_absence(
     expected = sorted((row["run_id"], row["version"], "ended") for row in rows)
     if [tuple(row) for row in current] != expected:
         return dict(result, status="retry-required")
-    creation = connection.execute(
-        "SELECT payload FROM events WHERE event_id=?",
-        (str(uuid5(UUID(generation), "created-worktree")),),
-    ).fetchone()
+    creation = event_payload(connection, str(uuid5(UUID(generation), "created-worktree")))
     if creation is not None:
-        receipt = json.loads(creation["payload"])
+        receipt = json.loads(creation)
         if not any(receipt == {
             "type": "created-worktree", "generation_id": generation,
             "creator_run_id": row["run_id"], "path": str(path),

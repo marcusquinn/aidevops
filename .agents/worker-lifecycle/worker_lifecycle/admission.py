@@ -20,7 +20,9 @@ from uuid import UUID, uuid5
 from .process import ProcessIdentity
 from .refusal import failure_category
 from .retirement_fence import require_not_removing, require_unfenced
-from .storage import LifecycleRegistry, SCHEMA, StoreConflict, encode, identifier
+from .storage import (
+    LifecycleRegistry, SCHEMA, StoreConflict, encode, event_payload, identifier,
+)
 
 # Bounded wait for a transiently busy registry writer (GH#36921). Each attempt
 # also waits up to the store's busy timeout, so total wait stays below
@@ -118,12 +120,10 @@ class AdmissionRegistry:
         identifier(event_id)
         with self.store.connection() as connection:
             self._require_schema(connection)
-            row = connection.execute(
-                "SELECT payload FROM events WHERE event_id=?", (event_id,),
-            ).fetchone()
-            if row is None:
+            stored = event_payload(connection, event_id)
+            if stored is None:
                 return False
-            if row["payload"] != encode(payload):
+            if stored != encode(payload):
                 raise StoreConflict("event-id-payload-conflict")
             return True
 
@@ -227,11 +227,9 @@ class AdmissionRegistry:
                     "SELECT 1 FROM events WHERE event_id=?", (creation,),
                 ).fetchone()):
                 raise StoreConflict("generation-has-admitted-owner")
-            stored = connection.execute(
-                "SELECT payload FROM events WHERE event_id=?", (event_id,),
-            ).fetchone()
+            stored = event_payload(connection, event_id)
             if stored is not None:
-                previous = json.loads(stored["payload"])
+                previous = json.loads(stored)
                 if (previous.get("type"), previous.get("generation_id")) != (
                         payload.get("type"), generation_id):
                     raise StoreConflict("event-id-payload-conflict")
