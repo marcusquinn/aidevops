@@ -107,9 +107,17 @@ ALL criteria must hold:
 4. All required status checks PASS or SKIPPED.
 5. No `CHANGES_REQUESTED` review from any reviewer with non-bot association.
 6. PR is **not a draft**.
-7. PR does **not** carry the `hold-for-review` label.
+7. PR does **not** carry the `hold-for-review` or `needs-review-fixes` label.
 8. PR passes `review-bot-gate`; under the default this may be `PASS_ADVISORY`, while explicit `completion_behavior: strict` requires bots to settle beyond `min_edit_lag_seconds`.
 9. PR does **not** carry `origin:worker-takeover` (takeover PRs follow normal review flow).
+
+### In-Place Worker PR Rework (`needs-review-fixes`, GH#43593)
+
+To request automated in-place rework on an open worker PR (`origin:worker` or `origin:worker-takeover`) — including a worker PR opened under your own GitHub login, where GitHub forbids submitting a `CHANGES_REQUESTED` review — edit the linked issue brief and/or post a PR comment describing the changes, then apply the **`needs-review-fixes`** label to the PR (`pulse-merge-pr-rework.sh`):
+
+- **`needs-review-fixes` alone:** blocks auto-merge on all transports, dispatches a bounded exact-head rework worker on the existing PR branch against the latest issue body and trusted collaborator PR comments, and removes `needs-review-fixes` once the reworked head is pushed and verified so normal CI/review/auto-merge finishes the PR.
+- **`hold-for-review` + `needs-review-fixes`:** dispatches the same in-place rework worker (bypassing the `hold_for_review` memo), then preserves `hold-for-review` after rework so a human inspects the updated diff before merge.
+- **Trust boundary:** only a live write-authorized human collaborator (`admin`/`maintain`/`write`) applying `needs-review-fixes` triggers rework; bot and external comments are excluded from rework context; fork PRs, `origin:interactive` PRs without takeover, `no-takeover`, `needs-maintainer-review`, `external-contributor`, `release-approval-required`, and closed/blocked linked issues fail closed.
 
 Feature flag: `AIDEVOPS_WORKER_BRIEFED_AUTO_MERGE` (default `1`=on). Set to `0` in the process environment or `~/.config/aidevops/credentials.sh` to fall back to manual-merge-only for both `origin:worker` and `origin:worker-takeover` PRs across Pulse, manual `dispatch-single-issue-helper.sh`, systemd workers, and direct `full-loop-helper.sh merge` (GH#42648, GH#43332). Precedence: explicit process environment → safe non-executing parse of `~/.config/aidevops/credentials.sh` (never `gopass`) → default `1`.
 

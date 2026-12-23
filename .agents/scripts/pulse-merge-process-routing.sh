@@ -95,6 +95,7 @@ _dispatch_pr_repair_by_kind() {
 		ci) _dispatch_ci_fix_worker "$pr_number" "$repo_slug" "$linked_issue" "$checks_json" || dispatch_rc=$? ;;
 		runtime-pending-legacy) _dispatch_runtime_pending_completion_worker "$pr_number" "$repo_slug" "$linked_issue" || dispatch_rc=$? ;;
 		runtime-verify-high) _dispatch_runtime_verify_high_worker "$pr_number" "$repo_slug" "$linked_issue" || dispatch_rc=$? ;;
+		pr-rework) _dispatch_pr_rework_worker "$pr_number" "$repo_slug" "$linked_issue" || dispatch_rc=$? ;;
 	esac
 	return "$dispatch_rc"
 }
@@ -464,6 +465,7 @@ _route_pr_to_fix_worker() {
 		ci)       routed_label="ci-feedback-routed" ;;
 		runtime-pending-legacy) routed_label="runtime-pending-legacy-routed" ;;
 		runtime-verify-high) routed_label="runtime-verify-high-routed" ;;
+		pr-rework) routed_label="pr-rework-routed" ;;
 		*)
 			echo "[pulse-wrapper] _route_pr_to_fix_worker: unknown kind '${kind}'" >>"$LOGFILE"
 			return 1

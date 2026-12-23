@@ -14,6 +14,7 @@
 
 [[ -n "${_PULSE_MERGE_PASS_LOADED:-}" ]] && return 0
 _PULSE_MERGE_PASS_LOADED=1
+_PMP_REWORK_LABEL="needs-review-fixes"
 
 if [[ -z "${SCRIPT_DIR:-}" ]]; then
 	_pmp_pass_path="${BASH_SOURCE[0]%/*}"
@@ -1126,7 +1127,8 @@ _pmp_record_interactive_owned_verdict() {
 _pmp_record_hold_for_review_verdict() {
 	local repo_slug="$1" pr_number="$2"
 	[[ -n "${pr_obj:-}" && "$pr_number" =~ ^[0-9]+$ ]] || return 0
-	jq -e --argjson number "$pr_number" '.number == $number' <<<"$pr_obj" >/dev/null 2>&1 || return 0
+	jq -e --argjson number "$pr_number" --arg rework "$_PMP_REWORK_LABEL" \
+		'.number == $number and ([.labels[]?.name] | index($rework) == null)' <<<"$pr_obj" >/dev/null 2>&1 || return 0
 	_pmp_record_negative_verdict "$repo_slug" "$pr_obj" hold_for_review
 	return 0
 }
@@ -1216,12 +1218,12 @@ _pmp_negative_verdict_hit() {
 	# Re-check the negative condition as well as the key: even a stale or damaged
 	# memo must not park an apparently eligible PR. Never cache pass/eligible.
 	case "$verdict" in
-	draft) jq -e '.isDraft == true' <<<"$pr_obj" >/dev/null || return 1 ;;
+	draft) jq -e --arg rework "$_PMP_REWORK_LABEL" '.isDraft == true and ([.labels[]?.name] | index($rework) == null)' <<<"$pr_obj" >/dev/null || return 1 ;;
 	mergeable_unknown) jq -e --arg unknown "${PULSE_UNKNOWN_STATE:-UNKNOWN}" '((.mergeable // "") | tostring) as $m | ($m == "" or $m == $unknown)' <<<"$pr_obj" >/dev/null || return 1 ;;
 	review_unknown) jq -e --arg unknown "${PULSE_UNKNOWN_STATE:-UNKNOWN}" '((.reviewDecision // "") | tostring) as $d | ($d == "" or $d == $unknown)' <<<"$pr_obj" >/dev/null || return 1 ;;
 	interactive_owned) _pmp_interactive_owned_labels_hold "$pr_obj" || return 1 ;;
 	ci_routed) _pmp_ci_routed_lease_holds "$repo_slug" "$pr_obj" "$detail" || return 1 ;;
-	hold_for_review) jq -e '.isDraft != true and ([.labels[]?.name] | index("hold-for-review") != null)' <<<"$pr_obj" >/dev/null || return 1; verdict_ttl="${AIDEVOPS_MERGE_VERDICT_HOLD_TTL_S:-900}" ;;
+	hold_for_review) jq -e --arg rework "$_PMP_REWORK_LABEL" '.isDraft != true and ([.labels[]?.name] | index("hold-for-review") != null and index($rework) == null)' <<<"$pr_obj" >/dev/null || return 1; verdict_ttl="${AIDEVOPS_MERGE_VERDICT_HOLD_TTL_S:-900}" ;;
 	cloudron_release_held) jq -e '.isDraft != true' <<<"$pr_obj" >/dev/null || return 1; verdict_ttl="${AIDEVOPS_MERGE_VERDICT_CLOUDRON_TTL_S:-900}" ;;
 	*) return 1 ;;
 	esac

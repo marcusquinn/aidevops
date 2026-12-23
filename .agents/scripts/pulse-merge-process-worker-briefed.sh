@@ -924,10 +924,19 @@ _worker_briefed_pr_eligible() {
 		return 1
 	fi
 
+	local padded_labels=",${labels_str},"
 	# Gate: no hold-for-review opt-out label
-	if [[ ",${labels_str}," == *",hold-for-review,"* ]]; then
+	if [[ "$padded_labels" == *",hold-for-review,"* ]]; then
 		WORKER_BRIEFED_TRUST_REASON="hold-for-review label (t2449)"
 		echo "[pulse-merge] worker-briefed auto-merge: skipping PR #${pr_number} in ${repo_slug} — hold-for-review label (t2449)" >>"$LOGFILE"
+		return 1
+	fi
+
+	# #aidevops:trust-boundary — GH#43593: needs-review-fixes blocks automated
+	# merge on every transport until rework completes and clears the label.
+	if [[ "$padded_labels" == *",needs-review-fixes,"* ]]; then
+		WORKER_BRIEFED_TRUST_REASON="needs-review-fixes label (GH#43593)"
+		echo "[pulse-merge] worker-briefed auto-merge: skipping PR #${pr_number} in ${repo_slug} — needs-review-fixes label (GH#43593)" >>"$LOGFILE"
 		return 1
 	fi
 

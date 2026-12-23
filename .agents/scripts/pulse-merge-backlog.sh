@@ -104,7 +104,8 @@ _pmp_classify_pr_backlog_state() {
 	[[ "$failed_count" =~ ^[0-9]+$ ]] || failed_count=0
 	[[ "$pending_count" =~ ^[0-9]+$ ]] || pending_count=0
 
-	if [[ "$is_draft" == "true" || ",${labels}," == *",hold-for-review,"* || "$review_decision" == "CHANGES_REQUESTED" ]] ||
+	local padded_labels=",${labels},"
+	if [[ "$is_draft" == "true" || "$padded_labels" == *",hold-for-review,"* || "$padded_labels" == *",needs-review-fixes,"* || "$review_decision" == "CHANGES_REQUESTED" ]] ||
 		_pmp_review_decision_is_unknown "$review_decision" ||
 		{ [[ -n "$repo_slug" ]] && _pmp_pr_has_t2449_permanent_block "$repo_slug" "$number" "$head_sha"; }; then
 		printf '%s' "$_PMP_BACKLOG_HUMAN_APPROVAL_NEEDED"
