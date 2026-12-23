@@ -600,8 +600,18 @@ test_aged_holds() (
 				 {author_association:"NONE",body:"Recommended path: untrusted"}]]'
 		else
 			jq -n 'def issue($n; $seconds): {number:$n,title:"held",html_url:("https://github.com/owner/repo/issues/" + ($n|tostring)),created_at:((now-$seconds)|floor|todateiso8601)};
-				[[range(1;101) | issue(.; 3*86400+3600+.*10)],
-				 [issue(101;3*86400+7200), (issue(102;9*86400) + {pull_request:{}}), issue(103;2*86400)]]'
+				def held($n; $labels): issue($n; 9*86400) + {labels: ($labels | map({name:.}))};
+				[[range(1;100) | issue(.; 3*86400+3600+.*10)] +
+				 [held(104; ["no-auto-dispatch","persistent","release-standing-policy"])],
+				 [(issue(100;3*86400+4600) + {labels:[{name:"no-auto-dispatch"}]}),
+				  (issue(101;3*86400+7200) + {labels:[{name:"hold-for-review"}]}),
+				  (issue(102;9*86400) + {pull_request:{}}), issue(103;2*86400),
+				  held(105; ["no-auto-dispatch","release-approval-required"]),
+				  held(106; ["no-auto-dispatch","persistent"]),
+				  held(107; ["no-auto-dispatch","release-standing-policy"]),
+				  held(108; ["no-auto-dispatch","supervisor"]),
+				  held(109; ["no-auto-dispatch","quality-review"]),
+				  held(110; ["no-auto-dispatch","routine-tracking"])]]'
 		fi
 		return 0
 	}
@@ -610,6 +620,7 @@ test_aged_holds() (
 	[[ "$result" == *"days (101)"* && "$result" == *"91 more not shown"* ]] || return 1
 	first=$(printf '%s\n' "$result" | jq -Rs 'split("\n") | map(select(startswith("| 3d"))) | .[0]')
 	[[ "$first" == *"#101 held | latest"* && "$result" != *"untrusted"* ]] || return 1
+	[[ "$result" == *"#100 held"* && "$result" != *"#104 held"* && "$result" != *"#105 held"* ]] || return 1
 	# Fetch failures must survive optional-section rendering; a healthy empty
 	# response must still omit the section entirely.
 	fetch_mode=failed
