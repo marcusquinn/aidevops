@@ -1975,19 +1975,24 @@ PY
 	}
 	export POLICY_CASE=verified
 	: >"${TEST_ROOT}/calls"
-	refusal=$(release_policy_request owner/app semver '' true 2>&1) && exit 1
+	# GH#43600: exercise the CLI parser, not just the positional helper.
+	policy_args=(policy-request owner/app --zero-minor-routine pins "$PINS_JSON")
+	refusal=$(main "${policy_args[@]}" 2>&1) && exit 1
 	[[ "$refusal" == *'--supersede'* ]] || exit 1
 	if grep -Eq '^(create |issue-edit )|issue close' "${TEST_ROOT}/calls"; then exit 1; fi
+	cp "${TEST_ROOT}/calls" "${TEST_ROOT}/policy-reads"
 	: >"${TEST_ROOT}/calls"
-	dry=$(release_policy_request owner/app semver '' true true true) || exit 1
-	[[ "$dry" == *'Dry run: would remove persistent'* ]] || exit 1
-	if grep -Eq '^(create |issue-edit )|issue close' "${TEST_ROOT}/calls"; then exit 1; fi
+	dry=$(main "${policy_args[@]}" --supersede --dry-run) || exit 1
+	[[ "$dry" == *'Dry run: would remove persistent'*"mode=pins upstream=$PINS_JSON zero_minor=routine"* ]] || exit 1
+	cmp "${TEST_ROOT}/policy-reads" "${TEST_ROOT}/calls" || exit 1
 	: >"${TEST_ROOT}/calls"
-	superseded=$(release_policy_request owner/app semver '' true true) || exit 1
+	superseded=$(main "${policy_args[@]}" --supersede) || exit 1
 	[[ "$superseded" == *'SUPERSEDED='* ]] || exit 1
 	grep -q '^gh issue close 50 --repo owner/app --reason not planned' "${TEST_ROOT}/calls"
 	grep -q '^create ' "${TEST_ROOT}/calls"
 	grep -q '^issue-edit 50 ' "${TEST_ROOT}/calls"
+	release_policy_metadata "$(<"${TEST_ROOT}/policy-body")" owner/app |
+		jq -e '.zero_minor == "routine" and .registry_images == ["ghcr.io/up/svc"]' >/dev/null
 	printf 'PASS --supersede replaces a signed policy; refusal and dry-run are non-mutating\n'
 	: >"${TEST_ROOT}/calls"
 	if release_policy_request owner/app commits '../unsafe' 2>/dev/null; then exit 1; fi
