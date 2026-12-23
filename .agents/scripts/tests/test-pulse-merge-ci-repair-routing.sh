@@ -85,6 +85,7 @@ _ci_repair_case_specs() {
 		test_ci_feedback_skips_infra_timeout_checks \
 		test_ci_feedback_skips_failed_check_with_exit_143_log \
 		test_ci_feedback_skips_registry_rate_limit_failure \
+		test_ci_feedback_skips_registry_data_limit_failure \
 		test_ci_feedback_skips_dockerhub_pull_rate_limit_failure \
 		test_ci_feedback_skips_github_api_rate_limit_failure \
 		test_ci_feedback_skips_billing_blocked_check \

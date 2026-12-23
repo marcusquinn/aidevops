@@ -1767,6 +1767,24 @@ test_ci_feedback_skips_registry_rate_limit_failure() {
 	return 0
 }
 
+test_ci_feedback_skips_registry_data_limit_failure() {
+	setup_test_env
+	TEST_CHECK_SCENARIO="infra_registry_data_limit"
+	define_feedback_helpers || { print_result "defines feedback helpers for registry data limit" 1 "could not extract feedback helpers"; teardown_test_env; return 0; }
+
+	_dispatch_ci_fix_worker "100" "owner/repo" "42"
+
+	if grep -qF 'PR #100: CI repair' "$GH_LOG"; then
+		print_result "registry data limit does not dispatch a code repair" 1 "Dispatch log: $(cat "$GH_LOG")"
+	elif ! grep -qF 'classified as infrastructure failure' "$LOGFILE"; then
+		print_result "registry data limit records infrastructure classification" 1 "Log: $(cat "$LOGFILE")"
+	else
+		print_result "registry data limit is classified as infrastructure" 0
+	fi
+	teardown_test_env
+	return 0
+}
+
 test_ci_feedback_skips_dockerhub_pull_rate_limit_failure() {
 	setup_test_env
 	TEST_CHECK_SCENARIO="infra_dockerhub_rate_limit"
