@@ -167,7 +167,7 @@ _CI_REPAIR_PR_REWORK_KIND="pr-rework" _ci_repair_write_prompt "$prompt_out" \
 assert_eq "2a: prompt removes needs-review-fixes after push" "yes" \
 	"$(grep -q -- '--remove-label needs-review-fixes' "$prompt_out" && echo yes || echo no)"
 assert_eq "2b: prompt preserves hold-for-review" "yes" \
-	"$(grep -q 'NEVER remove `hold-for-review`' "$prompt_out" && echo yes || echo no)"
+	"$(grep -qF "NEVER remove \`hold-for-review\`" "$prompt_out" && echo yes || echo no)"
 assert_eq "2c: prompt forbids opening a new PR" "yes" \
 	"$(grep -q 'Do NOT open a new PR' "$prompt_out" && echo yes || echo no)"
 
