@@ -136,6 +136,83 @@ cloudron_package_unavailable_sources() {
 	return 1
 }
 
+# Detect cloudron/base:6.0.x stages that run apt-get update before removing the
+# expired packages.redis.io APT source or refreshing its signing keyring (GH#43145).
+_cloudron_release_redis_apt_finding() {
+	local dockerfile="$1"
+	if awk '
+		function check_run(cmd,    apt_pos, fix_pos) {
+			if (!in_base60 || redis_handled) return
+			apt_pos = match(cmd, /(^|[ \t;&|("'"'"'])apt-get([ \t]+(-[A-Za-z0-9=_-]+|[A-Za-z0-9_.:\/-]+=[A-Za-z0-9_.:\/-]+))*[ \t]+update([ \t;&|)"'"'"']|$)/)
+			fix_pos = match(cmd, /((rm|mv|unlink)[ \t]+[^;&|]*|>[ \t]*)\/etc\/apt\/sources\.list\.d\/(redis\.list|redis\.\*|\*)|\/usr\/share\/keyrings\/redis-archive-keyring\.gpg/)
+			if (fix_pos > 0 && (apt_pos == 0 || fix_pos < apt_pos)) {
+				redis_handled = 1
+				if (current_stage != "") stage_handled[current_stage] = 1
+				return
+			}
+			if (apt_pos > 0) {
+				found = 1
+			}
+		}
+		function process_instruction(instr,    n, parts, i, image, key, alias_name) {
+			sub(/^[ \t]+/, "", instr)
+			if (instr == "") return
+			n = split(instr, parts, /[ \t]+/)
+			if (parts[1] ~ /^[Ff][Rr][Oo][Mm]$/) {
+				i = 2
+				while (i <= n && parts[i] ~ /^--/) i++
+				image = (i <= n ? parts[i] : "")
+				key = tolower(image)
+				if (key in stage_base60) {
+					in_base60 = stage_base60[key]
+					redis_handled = stage_handled[key]
+				} else {
+					sub(/^docker\.io\//, "", key)
+					in_base60 = (key ~ /^cloudron\/base:6\.0\./ ? 1 : 0)
+					redis_handled = 0
+				}
+				current_stage = ""
+				if (i + 2 <= n && toupper(parts[i + 1]) == "AS") {
+					alias_name = tolower(parts[i + 2])
+					current_stage = alias_name
+					stage_base60[alias_name] = in_base60
+					stage_handled[alias_name] = redis_handled
+				}
+				return
+			}
+			if (parts[1] ~ /^[Rr][Uu][Nn]$/) {
+				sub(/^[Rr][Uu][Nn][ \t]+/, "", instr)
+				check_run(instr)
+			}
+		}
+		{
+			line = $0
+			sub(/\r$/, "", line)
+			if (line ~ /^[ \t]*#/) next
+			if (buf != "") {
+				sub(/^[ \t]+/, "", line)
+				buf = buf " " line
+			} else {
+				buf = line
+			}
+			if (buf ~ /\\[ \t]*$/) {
+				sub(/\\[ \t]*$/, "", buf)
+				next
+			}
+			process_instruction(buf)
+			buf = ""
+		}
+		END {
+			if (buf != "") process_instruction(buf)
+			exit(found ? 0 : 1)
+		}
+	' "$dockerfile"; then
+		printf '%s\n' "- Dockerfile uses cloudron/base:6.0.x and runs apt-get update without removing /etc/apt/sources.list.d/redis.list (or refreshing /usr/share/keyrings/redis-archive-keyring.gpg), which fails with NO_PUBKEY 1DAFBC586C45B649; open a non-release Dockerfile fix PR to run \`rm -f /etc/apt/sources.list.d/redis.list\` before \`apt-get update\` or drop redundant \`apt-get\` calls (cloudron-app-packaging.md, GH#43145)."
+		return 1
+	fi
+	return 0
+}
+
 # Print actionable compatibility findings and return non-zero when any exist.
 # The release policy permits the exact legacy pin; audits still report its upgrade.
 cloudron_package_compatibility_findings() {
@@ -209,6 +286,13 @@ cloudron_package_compatibility_findings() {
 		if ! source_findings=$(cloudron_package_unavailable_sources "$dockerfile"); then
 			printf '%s\n' "$source_findings"
 			findings=$((findings + 1))
+		fi
+		if [[ "$policy" != release ]]; then
+			local redis_apt_finding=""
+			if ! redis_apt_finding=$(_cloudron_release_redis_apt_finding "$dockerfile"); then
+				printf '%s\n' "$redis_apt_finding"
+				findings=$((findings + 1))
+			fi
 		fi
 	fi
 
