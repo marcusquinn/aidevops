@@ -41,16 +41,16 @@ def base_image_target(doc):
     return tag, {ref: digest}
 
 
-def require_final_stage_only(contents, names, classes, host):
-    """Only the last FROM of a changed pinned file may differ (multistage builder stages stay fixed)."""
-    for name in names:
-        if name not in classes["pinned_files"]:
-            continue
-        old_refs = from_refs(host.file_text(contents, name, "base"))
-        new_refs = from_refs(host.file_text(contents, name, "head"))
-        # aidevops:trust-boundary — the brief permits only the final FROM line to move.
-        require(len(old_refs) == len(new_refs) and old_refs[:-1] == new_refs[:-1],
-                name + ": only the final FROM may change")
+def final_stage_only(files, classes, contents, host):
+    """Only the final FROM of a changed pinned file may move; earlier stages stay identical."""
+    for item in files:
+        name = item["filename"]
+        if name in classes["pinned_files"]:
+            old_refs = from_refs(host.file_text(contents, name, "base"))
+            new_refs = from_refs(host.file_text(contents, name, "head"))
+            # aidevops:trust-boundary — a bump outside the final stage is outside the signed scope.
+            require(len(old_refs) == len(new_refs) and old_refs[:-1] == new_refs[:-1],
+                    name + ": only the final FROM stage may change")
 
 
 def check_base_image_bump(doc, policy, classes, host):
@@ -64,7 +64,6 @@ def check_base_image_bump(doc, policy, classes, host):
     contents = doc.get("contents")
     old_version, new_version = package_versions(contents, host)
     entry = {"repository": "cloudron/base", "image": BASE_IMAGE, "tag_prefix": "", "zero_minor": True}
-    require_final_stage_only(contents, names, classes, host)
     old_tag = base_secondary_tag(contents, names, classes, entry, host)
     # aidevops:trust-boundary — a major base transition needs a per-release signature.
     check_versions(old_tag, new_tag, entry, host)
@@ -72,5 +71,6 @@ def check_base_image_bump(doc, policy, classes, host):
     require(normalize_image("cloudron/base:" + new_tag) == BASE_IMAGE, "base image pin is invalid")
     ctx = (classes, contents, entry, (old_tag, new_tag), registry,
            {old_version: new_version, old_tag: new_tag}, host.insertion_pattern(policy))
+    final_stage_only(files, classes, contents, host)
     check_changed_files(files, ctx, host)
     return True
