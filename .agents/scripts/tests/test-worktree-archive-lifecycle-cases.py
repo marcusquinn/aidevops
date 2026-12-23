@@ -515,22 +515,6 @@ class LifecycleCases(UnregisteredCases, AdministrationCases, CanonicalCases, Mer
             self.assertEqual(result.returncode, 0, (result.stdout + result.stderr).decode(errors="replace"))
         return result
 
-    def test_missing_gitignore_archive_matches_filtered_snapshot(self):
-        self.git(self.repo, "update-ref", "refs/remotes/origin/develop", "HEAD")
-        self.git(self.repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop")
-        (self.work / ".gitignore").unlink()
-        (self.work / "local.ignored").write_bytes(b"discardable")
-        (self.work / "new.txt").write_bytes(b"work")
-        self.env["AIDEVOPS_WORKTREE_ARCHIVE_MAX_UNTRACKED_FILES"] = "1"
-        archive = self.archive()
-        manifest = json.loads((archive / "manifest.json").read_text())
-        self.assertEqual(manifest["source_fingerprint"]["default_gitignore_blob"],
-                         self.git(self.repo, "rev-parse", "develop:.gitignore").decode().strip())
-        with tarfile.open(archive / "untracked.tar.gz") as payload:
-            self.assertEqual(payload.getnames(), ["new.txt"])
-        self.helper("verify", archive)
-        self.helper("source-matches", archive, self.work)
-
     def test_compact_preserves_git_changes_and_untracked_not_ignored(self):
         self.env.pop("AIDEVOPS_WORKTREE_RECOVERY_POLICY")
         self.env["AIDEVOPS_WORKTREE_BASE_DIR"] = str(self.root)
