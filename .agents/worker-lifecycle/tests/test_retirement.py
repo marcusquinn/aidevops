@@ -756,6 +756,83 @@ class RetirementContract(unittest.TestCase):
         self.assertEqual(report["results"][0]["reason"], "untracked-payload-limit:missing-gitignore")
         self.assertTrue((modules / "f0.js").exists())
 
+    def commit_default_ignore(self, rules):
+        (self.repo / ".gitignore").write_text(rules)
+        self.git("add", ".gitignore")
+        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                 "commit", "-qm", "default gitignore")
+
+    def orphan_without_gitignore(self, rules):
+        self.create()
+        self.commit_default_ignore(rules)
+        (self.target / ".gitignore").unlink()
+        git = ("-C", str(self.target))
+        retirement._git(*git, "switch", "--orphan", "data")
+        tracked = self.target / "vendor/node_modules/tracked.js"
+        tracked.parent.mkdir(parents=True)
+        tracked.write_text("original")
+        retirement._git(*git, "add", "vendor/node_modules/tracked.js")
+        retirement._git(*git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                        "commit", "-qm", "orphan data")
+        tracked.write_text("edited")
+        for directory in ("node_modules/pkg", "vendor/node_modules"):
+            modules = self.target / directory
+            modules.mkdir(parents=True, exist_ok=True)
+            for index in range(3):
+                (modules / f"f{index}.js").write_text("dependency")
+        (self.target / ".env").write_text("local fixture")
+
+    def test_missing_gitignore_retires_over_limit_without_ignored_files(self):
+        self.orphan_without_gitignore("**/node_modules/\n.env\n*.ignored\n")
+        with patch.dict(os.environ, {"AIDEVOPS_WORKTREE_ARCHIVE_MAX_UNTRACKED_FILES": "1"}):
+            snapshot = preservation._snapshot(self.target)
+            self.assertEqual(snapshot["default_gitignore_blob"], self.git("rev-parse", "main:.gitignore"))
+            self.assertEqual(snapshot["untracked_files"], 1)
+            self.assertEqual(preservation._snapshot(self.target), snapshot)
+            report = cleanup_pass(self.store, self.cleanup_config(), self.output)
+        self.assertEqual((report["held"], report["retired"], report["failed"]), (0, 1, 0), report)
+        self.assertEqual(self.wip_files(report["results"][0]), {
+            "work.txt": "unfinished result", "vendor/node_modules/tracked.js": "edited",
+        })
+
+    def test_missing_gitignore_excludes_secrets_under_limit_and_keeps_user_rules(self):
+        self.orphan_without_gitignore("node_modules/\n.env\n*.ignored\n*.tmp\n!keep.tmp\n")
+        excludes = self.root / "user ignore"
+        excludes.write_text("user.local\n")
+        self.git("config", "core.excludesFile", str(excludes))
+        for name in ("user.local", "skip.tmp", "keep.tmp", ":(glob)*"):
+            (self.target / name).write_text("fixture")
+        files = self.wip_files(self.retire())
+        self.assertEqual(set(files), {"work.txt", "vendor/node_modules/tracked.js", "keep.tmp", ":(glob)*"})
+
+    def test_missing_gitignore_holds_when_default_does_not_ignore_dependencies(self):
+        self.orphan_without_gitignore(".env\n")
+        with patch.dict(os.environ, {"AIDEVOPS_WORKTREE_ARCHIVE_MAX_UNTRACKED_FILES": "3"}):
+            report = cleanup_pass(self.store, self.cleanup_config(), self.output)
+        self.assertEqual((report["held"], report["retired"]), (1, 0), report)
+        self.assertEqual(report["results"][0]["reason"], "untracked-payload-limit:missing-gitignore")
+        self.assertTrue((self.target / "node_modules/pkg/f0.js").exists())
+        self.assertEqual(self.wip_refs(), [])
+
+    def test_missing_gitignore_holds_when_remaining_bytes_exceed_limit(self):
+        self.orphan_without_gitignore("node_modules/\n.env\n*.ignored\n")
+        with patch.dict(os.environ, {"AIDEVOPS_WORKTREE_ARCHIVE_MAX_UNTRACKED_BYTES": "1"}):
+            report = cleanup_pass(self.store, self.cleanup_config(), self.output)
+        self.assertEqual((report["held"], report["retired"]), (1, 0), report)
+        self.assertTrue((self.target / "work.txt").exists())
+        self.assertEqual(self.wip_refs(), [])
+
+    def test_own_gitignore_unchanged_and_missing_gitignore_binds_rule_changes(self):
+        self.create()
+        before = preservation._snapshot(self.target)
+        self.commit_default_ignore("*.ignored\nwork.txt\n")
+        self.assertEqual(preservation._snapshot(self.target), before)
+        (self.target / ".gitignore").unlink()
+        fallback = preservation._snapshot(self.target)
+        self.assertEqual(fallback["untracked_files"], 0)
+        self.commit_default_ignore("*.ignored\nwork.txt\n# changed policy\n")
+        self.assertFalse(preservation.snapshot_matches(self.target, fallback))
+
     def test_same_second_same_size_edit_survives_wip_capture(self):
         self.create()
         tracked = self.target / "tracked.txt"

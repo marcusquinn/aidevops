@@ -6,7 +6,9 @@
 import hashlib
 import json
 import os
+import re
 import subprocess
+import tempfile
 from pathlib import Path
 
 from worktree_archive_git import git
@@ -18,17 +20,53 @@ from worktree_archive_untracked import untracked_contents
 _EPHEMERAL_DIRS = frozenset({"node_modules", ".reclaim-trash", ".cache", ".turbo", ".next"})
 
 
-def _default_branch_has_gitignore(root):
-    for ref in ("origin/HEAD", "origin/main", "origin/master", "main", "master"):
-        try:
-            git(root, "cat-file", "-e", ref + ":.gitignore")
-        except (subprocess.SubprocessError, OSError, ValueError):
+def _default_gitignore(root):
+    """Resolve the fallback once. A missing entry is not an unreadable blob."""
+    if os.path.lexists(root / ".gitignore"):
+        return None
+    refs = ("refs/remotes/origin/HEAD", "refs/remotes/origin/main",
+            "refs/remotes/origin/master", "refs/heads/main", "refs/heads/master")
+    available = git(root, "for-each-ref", "--format=%(refname)", *refs).splitlines()
+    for ref in refs:
+        if ref.encode() not in available:
             continue
-        return True
-    return False
+        entry = git(root, "ls-tree", ref, "--", ".gitignore")
+        if entry.startswith(b"100"):
+            return entry.split()[2].decode("ascii")
+        # Never borrow deletion policy from another branch when the
+        # identified default branch itself has no regular .gitignore.
+        break
+    return None
 
 
-def _limit_cause(root, paths):
+def untracked_paths(root, blob, *, include_ignored=False):
+    """Use Git's own rules, preserving standard excludes and raw path bytes."""
+    args = ("ls-files", "--others", "-z")
+    if include_ignored:
+        listing = git(root, *args)
+    elif blob is None:
+        listing = git(root, *args, "--exclude-standard")
+    else:
+        if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", blob):
+            raise ValueError("git_admin:invalid_gitignore_blob")
+        with tempfile.TemporaryDirectory(prefix="aidevops-ignore-") as directory:
+            rules = Path(directory) / "exclude"
+            rules.write_bytes(git(root, "cat-file", "blob", blob))
+            listing = git(root, *args, "--exclude-standard", f"--exclude-from={rules}")
+    return sorted(filter(None, listing.split(b"\0")))
+
+
+def _snapshot_paths(root, result):
+    try:
+        blob = _default_gitignore(root)
+        if blob is not None:
+            result["default_gitignore_blob"] = blob
+        return untracked_paths(root, blob)
+    except (subprocess.SubprocessError, OSError) as error:
+        raise ValueError("git_admin:untracked_inventory_unavailable") from error
+
+
+def _limit_cause(paths, fallback):
     """Return ':missing-gitignore' when the limit is a missing-.gitignore explosion.
 
     Triggers when most untracked paths sit under well-known ephemeral dirs, or
@@ -40,7 +78,7 @@ def _limit_cause(root, paths):
     ephemeral = sum(1 for raw in paths if _EPHEMERAL_DIRS.intersection(os.fsdecode(raw).split("/")[:-1]))
     if ephemeral * 2 > len(paths):
         return ":missing-gitignore"
-    if not (root / ".gitignore").exists() and _default_branch_has_gitignore(root):
+    if fallback:
         return ":missing-gitignore"
     return ""
 
@@ -78,7 +116,7 @@ def git_snapshot(path, patches=None, metadata=None, include_untracked=True):
                   'files': len(state['working']), 'bytes': sum(len(value[1]) // 2 for value in state['working'].values() if value),
                   'merge_sha256': merge_digest(state)}
         if include_untracked:
-            paths = sorted(filter(None, git(root, 'ls-files', '--others', '--exclude-standard', '-z').split(b'\0')))
+            paths = _snapshot_paths(root, result)
             contents = untracked_contents(root, paths)
             result.update(untracked_files=len(paths), untracked_symlink_modes=True,
                           untracked_sha256=hashlib.sha256(json.dumps(contents, ensure_ascii=True).encode('ascii')).hexdigest())
@@ -106,13 +144,25 @@ def git_snapshot(path, patches=None, metadata=None, include_untracked=True):
     from worktree_archive_codex_identity import fingerprint_fields as identity_fields
     result.update(identity_fields(root, admin))
     if include_untracked:
-        paths = sorted(filter(None, git(root, "ls-files", "--others", "--exclude-standard", "-z").split(b"\0")))
+        paths = _snapshot_paths(root, result)
         size = sum((root / os.fsdecode(raw)).lstat().st_size for raw in paths)
         if (len(paths) > int(os.environ.get("AIDEVOPS_WORKTREE_ARCHIVE_MAX_UNTRACKED_FILES", "10000"))
                 or size > int(os.environ.get("AIDEVOPS_WORKTREE_ARCHIVE_MAX_UNTRACKED_BYTES", "1073741824"))):
-            raise ValueError("untracked payload exceeds configured limit" + _limit_cause(root, paths))
+            cause = _limit_cause(paths, "default_gitignore_blob" in result)
+            raise ValueError("untracked payload exceeds configured limit" + cause)
         contents = untracked_contents(root, paths)
         result.update(schema=3, untracked_files=len(paths), bytes=result["bytes"] + size,
                       untracked_symlink_modes=True,
                       untracked_sha256=hashlib.sha256(json.dumps(contents, ensure_ascii=True).encode("ascii")).hexdigest())
     return result
+
+
+if __name__ == "__main__":
+    # Lifecycle runs archive helpers in an isolated interpreter. Hand off
+    # literal names through a private file, never a decoded argv or stdout.
+    import sys
+
+    source, ignore_blob, inventory = sys.argv[1:]
+    with Path(inventory).open("xb") as output:
+        for name in untracked_paths(Path(source), ignore_blob):
+            output.write(name + b"\0")

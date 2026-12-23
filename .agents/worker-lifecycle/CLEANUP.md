@@ -262,12 +262,11 @@ The registry CLI provides three non-destructive operations:
   permanent (re-admission of that session refuses with `session-owner-already-ended`) and never closes admission,
   archives or removes. Explicit `worktree-helper.sh remove` opts in (`WORKER_LIFECYCLE_RELINQUISH_CALLER=1`), relinquishing
   only on `waiting-for-caller` and retrying once; Pulse and release cleanup do not (GH#37432).
-- `preserve-wip --path PATH --repo OWNER/REPO --base-branch BRANCH --output-root DIR` performs preparation, then commits
-  staged, unstaged and untracked non-ignored state on `HEAD` from a private index copy (source only read) and pins it as
-  `refs/aidevops/wip/GENERATION_ID` in the common repository (GH#42502): second parent = exact staged index; metadata
-  binds generation, source, repository, branch and snapshot digest. Status `wip-ref-verified`; no archive or
-  restore-proof worktree. `DIR` must still exist, be canonical, owned and outside the source worktree and its
-  administration directory. Missing evidence, a moved ref or failed verification leaves the source intact.
+- `preserve-wip --path PATH --repo OWNER/REPO --base-branch BRANCH --output-root DIR` prepares, then commits staged, unstaged and non-ignored untracked state on `HEAD`.
+  A private index preserves the live timestamp for same-second edits without writing to the source. The common repository pins
+  `refs/aidevops/wip/GENERATION_ID` (GH#42502): second parent = exact staged index; metadata binds generation, source, repository, branch and snapshot digest.
+  Status `wip-ref-verified`; no archive or restore-proof worktree. `DIR` must exist, be canonical, owned and outside the source and its Git admin directory.
+  Missing evidence, a moved ref or failed verification leaves the source intact.
 
 `archive_path.validate_archive_path` is shared by preservation, retirement and both cleanup passes; it checks every component without following symlinks or changing permissions.
 The root and descendant directories must belong to the current user and deny group/other writes. Root/intermediate mode 0755 is allowed; individual archives must deny all group/other access. Ancestors must belong to root/current user and deny external writes, except sticky ancestors such as system temporary directories. Same-UID processes and administrators remain trusted.
@@ -363,14 +362,13 @@ Old archives are not automatically rewritten; retained Git base objects remain r
 
 ## Preservation policy and executor invariants
 
-An archive must preserve local commits and required Git objects, index/staging
-state, unstaged modifications, deletions, non-ignored untracked files,
-symlinks and executable modes. Submodules, external dependencies and unsupported
-filesystem features must be handled explicitly or block the operation.
+Preserve local commits, required Git objects, index state, unstaged edits, deletions, non-ignored untracked files, symlinks and executable modes.
+Handle submodules, external dependencies and unsupported filesystem features explicitly or block the operation.
 
-Honor Git ignore policy, including local configuration/databases: no filename exceptions
-or content-based guesses may add ignored files. Exclusion is not a secret scanner; archives
-stay local/private, with no automatic public push, PR or upload.
+Honor Git ignore policy, including local configuration/databases: no filename exceptions or content-based guesses may add ignored files.
+When the worktree lacks a root `.gitignore`, apply the default branch's root `.gitignore` alongside standard excludes before counting files or bytes (GH#43583).
+WIP and tar capture use the snapshot's blob ID. An unreadable blob or changed snapshot stops retirement. Save tracked edits even in ignored directories.
+Ignored untracked files have no archive copy after reclaim trash expires. Exclusion is not a secret scanner; archives stay local/private with no automatic public push, PR or upload.
 
 The executor must:
 
