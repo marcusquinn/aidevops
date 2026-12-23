@@ -10,8 +10,48 @@ def field($body; $name):
 def author_login:
     .author // .user.login // "";
 
-def comment_order:
-    [(.created_at | fromdateiso8601? // 0), (.id | tonumber? // 0)];
+# Encode tuples rather than joining fields: marker values can contain delimiters.
+def lease_key($author; $token; $device; $session):
+    ["lease", $author, $token, $device, $session] | tojson;
+
+def release_key($author; $id; $nonce; $runner):
+    ["release", $author, ($id | tostring), $nonce, $runner] | tojson;
+
+# Only inspect author metadata on comments that actually carry a marker.
+def trusted_event_author:
+    author_login as $author
+    #aidevops:trust-boundary
+    | select($author != "" and trusted_author((.author_association // ""); $author))
+    | $author;
+
+def lease_event($body):
+    select($body | test("(^|[[:space:]])DISPATCH_LEASE[[:space:]]+phase="; "i"))
+    | trusted_event_author as $author
+    | field($body; "phase") as $phase
+    | select($phase == "prelaunch" or $phase == "ready" or $phase == "terminal")
+    | field($body; "lease_token") as $token
+    | select($token != "")
+    | field($body; "attempt_id") as $attempt_id
+    | {key:lease_key($author; $token; field($body; "device"); field($body; "session")),
+       phase:$phase, expires:(field($body; "expires_at") | tonumber? // 0),
+       attempt_id:(if $attempt_id == "" then "unknown" else $attempt_id end)};
+
+def release_event($body):
+    select($body | test("(^|[[:space:]])CLAIM_RELEASED([[:space:]]|$)"; "i"))
+    | trusted_event_author as $author
+    | field($body; "claim_id") as $claim_id
+    | field($body; "nonce") as $nonce
+    | field($body; "runner") as $runner
+    | select($claim_id != "" and $nonce != "" and $runner != "")
+    | {key:release_key($author; $claim_id; $nonce; $runner),
+       phase:"terminal", expires:0, attempt_id:"release"};
+
+def comment_events:
+    . as $comment
+    | (.body // "") as $body
+    | (lease_event($body), release_event($body))
+    | . + {at:($comment.created_at // ""), epoch:($comment.created_at | fromdateiso8601? // 0),
+           id:($comment.id | tonumber? // 0)};
 
 input as $claims |
 input as $comments |
@@ -47,46 +87,18 @@ input as $comments |
        | select(.claim_author != "" and .claim_author == .runner)
         | select(trusted_author(.claim_association; .claim_author))
    )) as $parsed_claims |
+# Keep every event in snapshot order, including comments carrying both markers.
+([select($parsed_claims != []) | $comments[] | comment_events]
+ | group_by(.key)
+ | map({key: .[0].key, value: .})
+ | from_entries) as $index |
 [$parsed_claims[]
  | . as $claim
- | ([ $comments[]
-      | . as $comment
-      | ($comment.body // "") as $body
-      | select($body | test("(^|[[:space:]])DISPATCH_LEASE[[:space:]]+phase="; "i"))
-      | (field($body; "phase")) as $phase
-      | (field($body; "lease_token")) as $lease_token
-      | (field($body; "device")) as $device
-      | (field($body; "session")) as $session
-      | (field($body; "expires_at")) as $expires
-      | (field($body; "attempt_id")) as $attempt_id
-      #aidevops:trust-boundary
-       | select(trusted_author(($comment.author_association // ""); ($comment | author_login)))
-      | select(($comment | author_login) != "" and ($comment | author_login) == $claim.claim_author)
-      | select($lease_token != "" and $lease_token == $claim.lease_token and $device == $claim.device and $session == $claim.session)
-      | select($phase == "prelaunch" or $phase == "ready" or $phase == "terminal")
-      | select($comment | comment_order > [$claim.created_epoch, ($claim.id | tonumber? // 0)])
-      | {phase:$phase, expires:($expires | tonumber? // 0), at:($comment.created_at // ""),
-         epoch:($comment.created_at | fromdateiso8601? // 0), id:($comment.id | tonumber? // 0),
-         attempt_id:(if $attempt_id == "" then "unknown" else $attempt_id end)}
-    ]
-    + [ $comments[]
-        | . as $comment
-        | ($comment.body // "") as $body
-        | select($body | test("(^|[[:space:]])CLAIM_RELEASED([[:space:]]|$)"; "i"))
-        | (field($body; "claim_id")) as $claim_id
-        | (field($body; "nonce")) as $nonce
-        | (field($body; "runner")) as $runner
-        #aidevops:trust-boundary
-         | select(trusted_author(($comment.author_association // ""); ($comment | author_login)))
-        | select(($comment | author_login) != "" and ($comment | author_login) == $claim.claim_author)
-        | select($claim_id != "" and $nonce != "" and $runner != "")
-        | select($runner == $claim.runner)
-        | select($claim_id == ($claim.id | tostring) and $nonce == $claim.nonce)
-        | select($comment | comment_order > [$claim.created_epoch, ($claim.id | tonumber? // 0)])
-        | {phase:"terminal", expires:0, at:($comment.created_at // ""),
-           epoch:($comment.created_at | fromdateiso8601? // 0), id:($comment.id | tonumber? // 0),
-           attempt_id:"release"}
-      ]
+ | [$claim.created_epoch, ($claim.id | tonumber? // 0)] as $order
+ # Lease events precede releases on exact ties, as in the original stable sort.
+ | (($index[lease_key(.claim_author; .lease_token; .device; .session)] // [])
+    + ($index[release_key(.claim_author; .id; .nonce; .runner)] // [])
+    | map(select([.epoch, .id] > $order))
     | sort_by([.epoch, .id])) as $events
   # GH#42979: an exact-match terminal event (CLAIM_RELEASED or DISPATCH_LEASE
   # phase=terminal, already trust-filtered above) retires the claim even after
