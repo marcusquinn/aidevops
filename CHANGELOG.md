@@ -10,6 +10,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.470] - 2026-12-23
+
+### Added
+
+- support in-place exact-head rework for worker PRs via needs-review-fixes (#43596)
+
+### Changed
+
+- Maintenance: promote OpenCode v2 tested version to 2.6.7 after passing canary (GH#43528) (#43529)
+- Maintenance: bump @fontsource/courier-prime from 5.3.0 to 5.3.1 (#43576)
+- Maintenance: bump @fontsource/tilt-neon from 5.3.0 to 5.3.1 (#43573)
+- Maintenance: bump @fontsource/ibm-plex-mono from 5.3.0 to 5.3.2 (#43570)
+- Maintenance: bump hono from 4.13.24 to 5.0.0 (#43566)
+
+### Fixed
+
+- update hono to 4.13.26 (#43597)
+- honor default ignore rules when a worktree lacks .gitignore (#43592)
+- allow shared-constants-tooling.sh in canary trust scope and demote trust-blocked PRs from CI-repair lane (#43594)
+- allow brief-mandated secondary branch worktrees (GH#43588) (#43589)
+- hold uncovered Dependabot updates after intake completion (GH#43586) (#43587)
+- defer Dependabot intake while terminal labels settle (GH#43581) (#43582)
+- reclaim restore slots with pruned owner row (GH#43565) (#43567)
+
 ## [3.39.469] - 2026-12-22
 
 ### Changed
