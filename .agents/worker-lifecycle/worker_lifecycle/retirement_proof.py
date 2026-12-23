@@ -9,7 +9,8 @@ import os
 from pathlib import Path
 
 from .journal_archive import read_archive_events as _read_archive_events
-from .retirement import _event, _event_id, _preserved
+from .retirement import _preserved
+from .retirement_journal import event_id as _event_id, read_event as _event
 from .retirement_proof_paths import verify_terminal_path_retirement
 from .storage import LifecycleRegistry, StoreConflict
 from .wip_ref import git_ref_receipt, preservation_fields

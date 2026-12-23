@@ -20,7 +20,9 @@ from uuid import UUID, uuid5
 from .absence import reconcile_absence
 from .cleanup_plan import _refresh_runs, _runs
 from .enrollment import MARKER, _git_directory
-from .retirement import _event, _event_id, _lock
+from .retirement_journal import (
+    event_id as _event_id, generation_lock as _lock, read_event as _event,
+)
 from .runtime import adapter_for, require_ready
 from .storage import LifecycleRegistry, StoreConflict
 

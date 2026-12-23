@@ -32,6 +32,7 @@ import time
 from uuid import NAMESPACE_URL, uuid5
 
 from .enrollment import _git_directory
+from .git_command import git
 from .interrupted_removal import restore_git_link
 from .storage import LifecycleRegistry, StoreCapacity, StoreConflict
 
@@ -190,15 +191,13 @@ def resolve_deletion_only(store: LifecycleRegistry, container: str,
     (the caller keeps its operator-review report). Errors from Git or the
     filesystem propagate to the caller, which treats them as "not resolved".
     """
-    from .retirement import _git  # Deferred: retirement imports this module.
-
     path = Path(container)
     tree = path / "tree"
     info = path.lstat()
     outcome = None
     if _owned(path, info, plan) and stat.S_ISDIR(tree.lstat().st_mode):
-        if _published_deletions(_git, tree, plan):
-            _git("--git-dir", plan["common"], "worktree", "remove", "--force", str(tree))
+        if _published_deletions(git, tree, plan):
+            git("--git-dir", plan["common"], "worktree", "remove", "--force", str(tree))
             outcome = _tree_removed(store, path, info, plan)
     return outcome
 

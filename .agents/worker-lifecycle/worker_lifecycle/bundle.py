@@ -21,6 +21,8 @@ REGISTRY_SOURCES = ("__init__.py", "process.py", "runtime.py", "linux.py", "maco
                     # Shared trash executor retirement.py imports (GH#42504).
                     "trash.py", "trash_pressure.py", "retirement_trash.py",
                     "retirement.py", "retirement_containers.py",
+                    # Shared Git runner, journal and lock primitives below retirement.py.
+                    "git_command.py", "retirement_journal.py",
                     "retirement_locks.py", "retirement_lookup.py",
                     # Review-then-retire queue gate retirement.py imports (GH#42463).
                     "retirement_queue.py",

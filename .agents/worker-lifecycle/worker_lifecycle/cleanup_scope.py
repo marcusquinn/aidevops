@@ -7,12 +7,12 @@ from functools import cached_property
 import json
 from pathlib import Path
 import re
-import subprocess  # nosec B404 # exception type only; Git execution is audited in retirement.py
+import subprocess  # nosec B404 # exception type only; Git execution is audited in git_command.py
 
 from .absence import RetiredParents, retired_parents
+from .git_command import common_directory, git
 from .permissions import FilePolicy, read_owned_file
 from .persistent_agent import buzz_worktree_base
-from .retirement import _git
 
 # Group write is accepted only for the owner's user-private group (umask 002).
 REPOSITORY_CONFIG = FilePolicy("unsafe-repository-config", max_size=1048576, private=False)
@@ -66,10 +66,9 @@ def _repository_scope(entry: dict, *, explicit: bool = False) -> tuple[str, str,
         repo = Path(location).expanduser().resolve(strict=True)
         if not (repo / ".git").is_dir() or (repo / ".git").is_symlink():
             return None
-        common = _git("-C", str(repo), "rev-parse", "--path-format=absolute",
-                      "--git-common-dir")
+        common = common_directory(repo)
         # Use an actual branch, not a guessed default or a SHA as a branch name.
-        base = _git("-C", str(repo), "symbolic-ref", "--short", "HEAD")
+        base = git("-C", str(repo), "symbolic-ref", "--short", "HEAD")
     except (FileNotFoundError, subprocess.CalledProcessError):
         # Missing or detached registrations cannot establish repository scope.
         return None

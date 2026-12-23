@@ -9,9 +9,9 @@ import json
 from pathlib import Path
 import subprocess  # nosec B404 # fixed gh argv, validated slug
 
+from .git_command import git
 from .pull_requests_graphql import graphql_open_pull_requests
 from .pull_requests_graphql import valid_slug as _valid_slug
-from .retirement import _git
 
 
 def pull_request_repositories(slug: str) -> list[str]:
@@ -98,8 +98,8 @@ def matches_open_pull_request(prs: list, head: str, branch: str, slug: str) -> b
 
 def worktree_identity(path: Path) -> tuple[str, str]:
     """Return the worktree HEAD commit and symbolic ref (``HEAD`` when detached)."""
-    head = _git("-C", str(path), "rev-parse", "HEAD")
-    branch = _git("-C", str(path), "rev-parse", "--symbolic-full-name", "HEAD")
+    head = git("-C", str(path), "rev-parse", "HEAD")
+    branch = git("-C", str(path), "rev-parse", "--symbolic-full-name", "HEAD")
     return head, branch
 
 
@@ -116,7 +116,7 @@ class OpenPullRequestCache:
 
         A checkout without configured remotes has no pushed branch to protect.
         """
-        if not _git("-C", str(path), "remote"):
+        if not git("-C", str(path), "remote"):
             return None
         head, branch = worktree_identity(path)
         if slug not in self.results:

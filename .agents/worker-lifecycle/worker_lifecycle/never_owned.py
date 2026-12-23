@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-import subprocess  # nosec B404 # exception types only; Git execution is audited in retirement.py
+import subprocess  # nosec B404 # exception types only; Git execution is audited in git_command.py
 import time
 from typing import Literal, TypedDict
 
@@ -27,6 +27,7 @@ from .cleanup_policy import pull_request_hold
 from .cleanup_scope import CleanupScope, repositories as load_repositories
 from .enrollment import GenerationEnrollment, _git_directory
 from .finished_pull_requests import LOOKUP_TIMEOUT, pull_request_state, registry_prs
+from .git_command import common_directory
 from .trash import RESERVED_NAMES
 from .unowned_evidence import (
     authorize as authorize_unowned, references, unowned_authorized,
@@ -34,7 +35,6 @@ from .unowned_evidence import (
 from .worktree_git import locked, metadata_directory
 from .persistent_agent import is_persistent_agent_worktree
 from .pull_requests import OpenPullRequestCache
-from .retirement import _git
 from .retirement_containers import container_name
 from .storage import LifecycleRegistry
 
@@ -64,8 +64,7 @@ def _never_owned(
     }
     if admission is None or owned(store, generation):
         return generation, repositories, dict(result, status="not-enrolled-only")
-    common = _git("-C", str(path), "rev-parse", "--path-format=absolute",
-                  "--git-common-dir")
+    common = common_directory(path)
     if common not in repositories:
         return generation, repositories, dict(result, status="outside-maintenance-scope")
     return generation, repositories, result
@@ -205,8 +204,7 @@ def _adopt_one(
     retirement archives first) through `finished_candidate`, where a session
     that admits first wins deterministically (closure refuses a bound run).
     """
-    common = _git("-C", str(path), "rev-parse", "--path-format=absolute",
-                  "--git-common-dir")
+    common = common_directory(path)
     if common not in scope.repositories:
         return {"status": "outside-maintenance-scope"}
     slug = scope.repositories[common][0]
