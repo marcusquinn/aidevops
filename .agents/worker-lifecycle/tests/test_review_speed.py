@@ -1,5 +1,6 @@
 """Read-only cleanup review hot path stays cheap without weakening guards (GH#42538)."""
 
+import importlib.util
 import os
 from pathlib import Path
 import subprocess  # nosec B404 # fixed Git fixtures, explicit argv
@@ -142,8 +143,8 @@ class NativeGitContract(unittest.TestCase):
     def test_resolver_runs_once_and_reclaim_uses_it(self):
         wip_ref.native_git.cache_clear()
         self.addCleanup(wip_ref.native_git.cache_clear)
-        with patch.object(wip_ref.importlib.util, "spec_from_file_location",
-                          wraps=wip_ref.importlib.util.spec_from_file_location) as load:
+        with patch.object(importlib.util, "spec_from_file_location",
+                          wraps=importlib.util.spec_from_file_location) as load:
             first, second = wip_ref.native_git(), wip_ref.native_git()
             self.assertEqual(first, second)
             self.assertEqual(load.call_count, 1)

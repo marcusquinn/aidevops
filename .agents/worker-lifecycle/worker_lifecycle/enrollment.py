@@ -6,6 +6,7 @@ Copied metadata and inode reuse outside this protocol are not excluded by it.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 from functools import lru_cache
@@ -26,25 +27,30 @@ MARKER_POLICY = FilePolicy("generation-marker-must-be-private-owned-file", max_s
                            private=True, single_link=False)
 
 
-def _is_shim(candidate: str) -> bool:
-    """A Git shim sits beside the canonical guard; broken links are never native."""
+def resolve_native_git(env: dict[str, str] | None = None) -> str:
+    """Load the framework resolver from the source or extracted validator layout."""
+    script = Path(__file__).resolve().parents[2] / "scripts" / "native_git.py"
+    spec = importlib.util.spec_from_file_location("lifecycle_native_git", script)
+    if spec is None or spec.loader is None:
+        raise ValueError("native-git-resolver-unavailable")
+    module = importlib.util.module_from_spec(spec)
     try:
-        return (Path(candidate).resolve(strict=True).parent / "canonical-git-command-guard.py").is_file()
-    except (OSError, RuntimeError):
-        return True
+        spec.loader.exec_module(module)
+    except (OSError, ImportError) as error:
+        raise ValueError("native-git-resolver-unavailable") from error
+    try:
+        return module.real_git(env=env)
+    except RuntimeError as error:
+        raise ValueError("native-git-unavailable") from error
 
 
 @lru_cache(maxsize=4)
 def _native_git_for(override: str, search_path: str) -> str | None:
     """Resolve native Git, skipping the aidevops shim (memoizes the executable only)."""
-    candidates = [override] if override else [
-        os.path.join(directory, "git") for directory in search_path.split(os.pathsep)
-        if os.path.isabs(directory)]
-    for candidate in candidates:
-        if (os.path.isabs(candidate) and os.path.isfile(candidate)
-                and os.access(candidate, os.X_OK) and not _is_shim(candidate)):
-            return os.path.realpath(candidate)
-    return None
+    try:
+        return resolve_native_git({"AIDEVOPS_REAL_GIT_BIN": override, "PATH": search_path})
+    except ValueError:
+        return None
 
 
 def native_git(env: dict[str, str]) -> str | None:

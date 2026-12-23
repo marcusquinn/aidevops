@@ -3,6 +3,7 @@
 """Native Git discovery shared by policy adapters; never recurse into a shim."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 import os
 from pathlib import Path
 
@@ -25,15 +26,16 @@ def _usable(candidate: str) -> bool:
             and os.access(candidate, os.X_OK) and not is_git_shim(candidate))
 
 
-def real_git(explicit: str = "") -> str:
+def real_git(explicit: str = "", *, env: Mapping[str, str] | None = None) -> str:
     """Use a validated override or the first non-shim absolute PATH candidate."""
-    override = (explicit or os.environ.get("AIDEVOPS_REAL_GIT_BIN", "")
-                or os.environ.get("AIDEVOPS_REAL_GIT", ""))
+    environment = os.environ if env is None else env
+    override = (explicit or environment.get("AIDEVOPS_REAL_GIT_BIN", "")
+                or environment.get("AIDEVOPS_REAL_GIT", ""))
     if override:
         if not _usable(override):
             raise NativeGitUnavailable("BLOCKED: invalid native Git override")
         return os.path.realpath(override)
-    for directory in os.environ.get("PATH", "").split(os.pathsep):
+    for directory in environment.get("PATH", "").split(os.pathsep):
         if not os.path.isabs(directory):
             continue
         candidate = os.path.join(directory, "git")
