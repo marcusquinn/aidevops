@@ -214,6 +214,16 @@ retired_requests() {
 	return 0
 }
 
+catalog_versions_json() {
+	[[ "$SCENARIO" != catalog_error ]] || return 1
+	if [[ "$SCENARIO" == request* ]]; then
+		printf '{"versions":{"1.2.2":{"manifest":{"version":"1.2.2"}}}}\n'
+	else
+		printf '{"versions":{"1.2.3":{"manifest":{"version":"1.2.3"}}}}\n'
+	fi
+	return 0
+}
+
 gh() {
 	local command="$1" target="${2:-}"
 	printf '%s\n' "$*" >>"${TEST_ROOT}/calls"
@@ -250,22 +260,18 @@ gh() {
 	'api repos/owner/app/issues/7/comments?'*) pr_comments_json ;;
 	'api repos/owner/app/pulls/7') pull_request_json || return 1 ;;
 	'api repos/owner/app/pulls/9') linked_pull_json || return 1 ;;
+	'api repos/owner/app/contents/CloudronManifest.json?ref=main') printf '{"version":"1.2.2","upstreamVersion":"4.5.5","changelog":"file://CHANGELOG"}\n' ;;
 	'api repos/owner/app/contents/CloudronManifest.json?'*) printf '{"version":"1.2.3","upstreamVersion":"4.5.6","changelog":"file://CHANGELOG"}\n' ;;
 	'api repos/owner/app/contents/.github/workflows/cloudron-catalog-publish.yml?'*)
 		printf 'jobs:\n  catalog:\n    uses: marcusquinn/aidevops/.github/workflows/cloudron-catalog-publish-reusable.yml@%s\n    with:\n      aidevops_ref: %s\n' "$HEAD_SHA" "$HEAD_SHA"
-		if [[ "$SCENARIO" != missing_pass ]]; then
-			printf "    secrets:\n      CLOUDRON_RELEASE_PAT: \${{ secrets.CLOUDRON_RELEASE_PAT }}\n"
-		fi
+		[[ "$SCENARIO" == missing_pass ]] || printf "    secrets:\n      CLOUDRON_RELEASE_PAT: \${{ secrets.CLOUDRON_RELEASE_PAT }}\n"
 		;;
 	'api repos/owner/app/contents/CHANGELOG?'*)
 		# A changelog example must never make an unfinished request look finalized.
 		# shellcheck disable=SC2016 # Markdown command backticks are literal.
 		printf '[1.2.3]\n* Upgrade upstream\nMaintainer command: `sudo aidevops approve issue 12 owner/app`\n\n[1.2.2]\n* Old entry\n'
 		;;
-	'api repos/owner/app/contents/CloudronVersions.json?'*)
-		[[ "$SCENARIO" != catalog_error ]] || return 1
-		printf '{"versions":{"1.2.3":{"manifest":{"version":"1.2.3"}}}}\n'
-		;;
+	'api repos/owner/app/contents/CloudronVersions.json?'*) catalog_versions_json || return 1 ;;
 	'api repos/owner/app/git/ref/tags/v1.2.3') jq -cn --arg sha "$HEAD_SHA" '{object:{sha:$sha}}' ;;
 	'api repos/owner/app/releases/tags/v1.2.3') printf '{"tag_name":"v1.2.3","draft":false,"html_url":"https://example.invalid/release"}\n' ;;
 	'api repos/owner/app/compare/'*) printf 'ahead\n' ;;
@@ -2160,4 +2166,138 @@ PY
 		exit 1
 	}
 	printf 'PASS release_retry_interrupted skips worker PRs already evaluated by release_reconcile_held\n'
+)
+
+# GH#43603: release_request refuses DIRTY PRs and already-published / non-newer
+# versions; process --apply skips such held PRs cleanly without issue churn.
+(
+	# shellcheck source=../cloudron-release-approval-helper.sh
+	source "${SOURCE_DIR}/cloudron-release-approval-helper.sh"
+	REPOS_FILE="${TEST_ROOT}/repos-43603.json"
+	printf '%s\n' '{"initialized_repos":[{"slug":"owner/app","app_type":"cloudron-package"}]}' >"$REPOS_FILE"
+	SCRIPT_DIR="$TEST_ROOT"
+	release_authority() { return 0; }
+	release_runtime_testing_precheck() { return 0; }
+	release_publication_preflight() { return 0; }
+	release_checks() { printf '[{"name":"preflight","bucket":"pass","link":""}]\n'; return 0; }
+	release_request_threads_clear() { return 0; }
+	release_ensure_labels() { return 0; }
+	release_issues() { printf '[]\n'; return 0; }
+	release_retired_since() { return 0; }
+	release_supersede_older() { return 0; }
+	gh_pr_edit_safe() { printf 'pr-edit %s\n' "$*" >>"${TEST_ROOT}/calls-43603"; return 0; }
+	gh_create_issue() {
+		cat >/dev/null
+		printf 'create-issue %s\n' "$*" >>"${TEST_ROOT}/calls-43603"
+		printf 'https://example.com/issue/99\n'
+		return 0
+	}
+	gh_issue_edit_safe() { cat >/dev/null; return 0; }
+	release_pr() {
+		jq -cn --arg head "$HEAD_SHA" --arg mode "$GUARD_MODE" '
+			{head:{sha:$head,repo:{full_name:"owner/app"}},base:{ref:"main",repo:{full_name:"owner/app"}},
+			 state:"open",merged:false,draft:false,labels:[{name:"release-approval-required"},{name:"hold-for-review"}],auto_merge:null}
+			| if $mode == "dirty_false" then . + {mergeable:false,mergeable_state:"clean"}
+			  elif $mode == "dirty_state" then . + {mergeable:true,mergeable_state:"dirty"}
+			  elif $mode == "mergeable_null" then . + {mergeable:null,mergeable_state:"unknown"}
+			  else . + {mergeable:true,mergeable_state:"clean"} end'
+		return 0
+	}
+	release_contents() {
+		local path="$2" ref="$3"
+		case "${path}@${ref}" in
+		"CloudronManifest.json@${HEAD_SHA}")
+			printf '{"version":"0.1.24","upstreamVersion":"1.0.0","changelog":"file://CHANGELOG"}\n'
+			;;
+		'CloudronManifest.json@main')
+			case "$GUARD_MODE" in
+			version_equal) printf '{"version":"0.1.24","upstreamVersion":"1.0.0"}\n' ;;
+			version_older) printf '{"version":"0.1.26","upstreamVersion":"1.0.2"}\n' ;;
+			*) printf '{"version":"0.1.23","upstreamVersion":"1.0.0"}\n' ;;
+			esac
+			;;
+		'CloudronVersions.json@main')
+			case "$GUARD_MODE" in
+			version_published) printf '{"versions":{"0.1.23":{},"0.1.24":{}}}\n' ;;
+			catalog_404) printf 'gh: Not Found (HTTP 404)\n' >&2; return 1 ;;
+			catalog_500) printf 'gh: server error (HTTP 500)\n' >&2; return 1 ;;
+			*) printf '{"versions":{"0.1.23":{}}}\n' ;;
+			esac
+			;;
+		"CHANGELOG@${HEAD_SHA}")
+			printf '[0.1.24]\n* Base image bump\n'
+			;;
+		*) return 1 ;;
+		esac
+		return 0
+	}
+	assert_guard_refuses() {
+		local mode="$1" expected_rc="$2" expected_msg="$3" out="" rc=0
+		GUARD_MODE="$mode"
+		: >"${TEST_ROOT}/calls-43603"
+		out=$(release_request owner/app 101 2>&1) || rc=$?
+		[[ "$rc" -eq "$expected_rc" && "$out" == *"$expected_msg"* ]] || {
+			printf 'FAIL 43603 %s rc=%s out=%s\n' "$mode" "$rc" "$out" >&2
+			exit 1
+		}
+		[[ ! -s "${TEST_ROOT}/calls-43603" ]] || {
+			printf 'FAIL 43603 %s wrote unexpected mutations\n' "$mode" >&2
+			exit 1
+		}
+		printf 'PASS 43603 request refuses %s\n' "$mode"
+		return 0
+	}
+	assert_guard_refuses dirty_false 5 'is conflicting'
+	assert_guard_refuses dirty_state 5 'is conflicting'
+	assert_guard_refuses version_equal 5 'is not newer than main CloudronManifest.json version 0.1.24'
+	assert_guard_refuses version_older 5 'is not newer than main CloudronManifest.json version 0.1.26'
+	assert_guard_refuses version_published 5 'is already published in CloudronVersions.json on main'
+	assert_guard_refuses catalog_500 1 'Unable to read main CloudronVersions.json'
+
+	# Transient mergeable=null/unknown and missing initial CloudronVersions.json (404) succeed.
+	for mode in mergeable_null catalog_404; do
+		GUARD_MODE="$mode"
+		: >"${TEST_ROOT}/calls-43603"
+		release_request owner/app 101 >/dev/null || {
+			printf 'FAIL 43603 %s should succeed\n' "$mode" >&2
+			exit 1
+		}
+		grep -q '^create-issue ' "${TEST_ROOT}/calls-43603" || {
+			printf 'FAIL 43603 %s did not create request\n' "$mode" >&2
+			exit 1
+		}
+		printf 'PASS 43603 request allows %s\n' "$mode"
+	done
+
+	# process --apply skips held non-upstream dirty or already-published PRs
+	# across both release_reconcile_held (worker PR #101) and release_retry_interrupted (human PR #102).
+	gh() {
+		if [[ "${1:-}" == "pr" && "${2:-}" == "list" ]]; then
+			if [[ "$*" == *origin:worker* || "$*" == *closingIssuesReferences* ]]; then
+				printf '[{"number":101,"isDraft":false,"isCrossRepository":false,"headRefOid":"%s","labels":[{"name":"release-approval-required"},{"name":"origin:worker"}],"closingIssuesReferences":[]}]\n' "$HEAD_SHA"
+			else
+				printf '[{"number":101,"isDraft":false,"isCrossRepository":false},{"number":102,"isDraft":false,"isCrossRepository":false}]\n'
+			fi
+			return 0
+		fi
+		return 1
+	}
+	for mode in dirty_state version_published version_older; do
+		GUARD_MODE="$mode"
+		: >"${TEST_ROOT}/calls-43603"
+		out=$(release_process true owner/app 2>&1) || {
+			printf 'FAIL 43603 process --apply failed for %s: %s\n' "$mode" "$out" >&2
+			exit 1
+		}
+		[[ ! -s "${TEST_ROOT}/calls-43603" ]] || {
+			printf 'FAIL 43603 process --apply created issue for %s\n' "$mode" >&2
+			exit 1
+		}
+		[[ "$out" == *'owner/app PR #101: release approval request skipped'* &&
+			"$out" == *'owner/app PR #102: release approval request skipped'* ]] || {
+			printf 'FAIL 43603 process --apply missing skip diagnostics for %s: %s\n' "$mode" "$out" >&2
+			exit 1
+		}
+		printf 'PASS 43603 process --apply skips %s held PRs without issue churn\n' "$mode"
+	done
 )

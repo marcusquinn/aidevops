@@ -311,23 +311,46 @@ release_supersede_older() {
 	return 0
 }
 
-release_request() {
-	local repo="$1" pr="$2"
-	local snapshot="" sha="" manifest="" version="" upstream="" notes="" checks="" issues="" existing="" url="" older="" rc=0
-	local issue="" metadata="" command="" existing_body="" maintainer_prefix='Maintainer command:'
-	local verdict="" publication_body="" existing_command="" prior_since=""
-	[[ "$pr" =~ ^[1-9][0-9]*$ ]] || release_error 'PR number must be a positive integer.' || return 1
-	release_authority "$repo" || return 1
-	snapshot=$(release_pr "$repo" "$pr") || return 1
-	[[ "$(jq -r '.state' <<<"$snapshot")" == open ]] || release_error "PR #${pr} must be open before requesting approval." || return 1
-	release_runtime_testing_precheck "$pr" "$snapshot" || return 1
-	sha=$(jq -r '.head.sha' <<<"$snapshot")
-	release_publication_preflight "$repo" "$sha" || return 1
-	checks=$(release_checks "$repo" "$pr" "$sha") || release_error 'PR checks must all pass before requesting approval.' || return 1
-	manifest=$(release_contents "$repo" CloudronManifest.json "$sha") || return 1
-	version=$(jq -er '.version | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))' <<<"$manifest") || return 1
-	upstream=$(jq -er '.upstreamVersion | select(type == "string" and length > 0)' <<<"$manifest") || return 1
-	local changelog=""
+# GH#43603: refuse approval requests for conflicting (dirty) PRs; treat
+# transient unknown/null mergeability conservatively. Returns 5 for skip/refuse.
+release_pr_mergeability_guard() {
+	local pr="$1" snapshot="$2"
+	if jq -e '(.mergeable == false) or (((.mergeable_state // "") | ascii_downcase) == "dirty")' <<<"$snapshot" >/dev/null; then
+		release_error "PR #${pr} is conflicting (mergeable=false / mergeable_state=dirty); rebase it onto main before requesting release approval." || true
+		return 5
+	fi
+	return 0
+}
+
+# GH#43603: refuse approval requests when the PR target version is not strictly
+# greater than main's CloudronManifest.json version or is already published in
+# main's CloudronVersions.json. Returns 5 for stale version, 1 on read/parse error.
+release_version_unpublished_guard() {
+	local repo="$1" pr="$2" version="$3"
+	local main_manifest="" main_version="" catalog="" catalog_rc=0
+	main_manifest=$(release_contents "$repo" CloudronManifest.json main) || release_error "Unable to read main CloudronManifest.json in ${repo}." || return 1
+	main_version=$(jq -er '.version | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))' <<<"$main_manifest") || release_error "Unable to parse main CloudronManifest.json version in ${repo}." || return 1
+	if ! release_version_newer "$version" "$main_version"; then
+		release_error "PR #${pr} target version ${version} is not newer than main CloudronManifest.json version ${main_version}; rebase and bump version before requesting release approval." || true
+		return 5
+	fi
+	catalog=$(release_contents "$repo" CloudronVersions.json main 2>&1) || catalog_rc=$?
+	if [[ "$catalog_rc" -eq 0 ]]; then
+		jq -e 'type == "object"' <<<"$catalog" >/dev/null 2>&1 || release_error "Unable to parse main CloudronVersions.json in ${repo}." || return 1
+		if jq -e --arg version "$version" '(.versions // {}) | type == "object" and has($version)' <<<"$catalog" >/dev/null; then
+			release_error "PR #${pr} target version ${version} is already published in CloudronVersions.json on main; rebase and bump version before requesting release approval." || true
+			return 5
+		fi
+	elif [[ "$catalog" != *'404'* && "$catalog" != *'Not Found'* ]]; then
+		release_error "Unable to read main CloudronVersions.json in ${repo}." || return 1
+	fi
+	return 0
+}
+
+# Extract non-empty changelog notes for the PR's target version.
+release_changelog_notes() {
+	local repo="$1" sha="$2" manifest="$3" version="$4"
+	local changelog="" notes=""
 	changelog=$(jq -r '.changelog // "file://CHANGELOG.md" | sub("^file://"; "")' <<<"$manifest") || return 1
 	[[ "$changelog" =~ ^[A-Za-z0-9_./-]+$ && "$changelog" != *..* && "$changelog" != /* ]] || return 1
 	notes=$(release_contents "$repo" "$changelog" "$sha") || return 1
@@ -337,6 +360,29 @@ release_request() {
 		found { print }
 	')
 	[[ -n "${notes//[[:space:]]/}" ]] || release_error 'Release changelog entry is empty.' || return 1
+	printf '%s\n' "$notes"
+	return 0
+}
+
+release_request() {
+	local repo="$1" pr="$2"
+	local snapshot="" sha="" manifest="" version="" upstream="" notes="" checks="" issues="" existing="" url="" older="" rc=0
+	local issue="" metadata="" command="" existing_body="" maintainer_prefix='Maintainer command:'
+	local verdict="" publication_body="" existing_command="" prior_since=""
+	[[ "$pr" =~ ^[1-9][0-9]*$ ]] || release_error 'PR number must be a positive integer.' || return 1
+	release_authority "$repo" || return 1
+	snapshot=$(release_pr "$repo" "$pr") || return 1
+	[[ "$(jq -r '.state' <<<"$snapshot")" == open ]] || release_error "PR #${pr} must be open before requesting approval." || return 1
+	release_pr_mergeability_guard "$pr" "$snapshot" || return $?
+	release_runtime_testing_precheck "$pr" "$snapshot" || return 1
+	sha=$(jq -r '.head.sha' <<<"$snapshot")
+	release_publication_preflight "$repo" "$sha" || return 1
+	checks=$(release_checks "$repo" "$pr" "$sha") || release_error 'PR checks must all pass before requesting approval.' || return 1
+	manifest=$(release_contents "$repo" CloudronManifest.json "$sha") || return 1
+	version=$(jq -er '.version | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))' <<<"$manifest") || return 1
+	release_version_unpublished_guard "$repo" "$pr" "$version" || return $?
+	upstream=$(jq -er '.upstreamVersion | select(type == "string" and length > 0)' <<<"$manifest") || return 1
+	notes=$(release_changelog_notes "$repo" "$sha" "$manifest" "$version") || return 1
 	#aidevops:trust-boundary — a bare hold belongs to another review workflow.
 	jq -e --arg label "$RELEASE_APPROVAL_LABEL" '(all(.labels[]; .name != "hold-for-review") or any(.labels[]; .name == $label)) and .auto_merge == null' <<<"$snapshot" >/dev/null || release_error 'Resolve existing PR hold/auto-merge before requesting a release.' || return 1
 	release_request_threads_clear "$repo" "$pr" || return 3
@@ -1696,6 +1742,12 @@ release_request_held() {
 		# GH#39648: no approval exists yet, so a remediation push costs nothing.
 		printf '%s PR #%s: release approval request waits for resolved review-bot threads\n' "$repo" "$pr"
 		release_dispatch_thread_remediation "$repo" "$pr"
+		return 3
+	fi
+	if [[ "$rc" -eq 5 ]]; then
+		# GH#43603: conflicting (dirty) or already-published version heads wait
+		# for a rebase/version bump without churning unsigned approval issues.
+		printf '%s PR #%s: release approval request skipped (dirty PR or already-published version)\n' "$repo" "$pr"
 		return 3
 	fi
 	[[ "$rc" -eq 0 ]] || return 1
