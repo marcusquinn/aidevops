@@ -1909,7 +1909,7 @@ main() {
 		if [[ "$dry_run" == true && "$supersede" == false ]]; then
 			release_policy_body "$arg2" 'Dry run only. Create or finalize the policy before signing.' "$policy_mode" "$policy_upstream" "$zero_minor" || return 1
 		else
-			release_policy_request "$arg2" "$policy_mode" "$policy_upstream" "$zero_minor" || return 1
+			release_policy_request "$arg2" "$policy_mode" "$policy_upstream" "$zero_minor" "$supersede" "$dry_run" || return 1
 		fi
 		;;
 	process)
