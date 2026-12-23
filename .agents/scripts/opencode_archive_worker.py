@@ -88,11 +88,17 @@ def _worker_db_reason(worker_db: Path) -> str:
 
 
 def _archive_root_reason() -> str:
-    if not STATE.exists() and not STATE.is_symlink():
-        return "state_absent"
-    if not owned(ROOT):
-        return "root_not_owned"
-    return "state_not_owned" if not STATE.is_dir() or not owned(STATE) else ""
+    if not ROOT.exists() and not ROOT.is_symlink():
+        reason = "root_absent"
+    elif not owned(ROOT):
+        reason = "root_not_owned"
+    elif not STATE.exists() and not STATE.is_symlink():
+        reason = "state_absent"
+    elif not STATE.is_dir() or not owned(STATE):
+        reason = "state_not_owned"
+    else:
+        reason = ""
+    return reason
 
 
 def _format_deferral(error: Exception) -> str:

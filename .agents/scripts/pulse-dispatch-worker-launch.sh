@@ -357,9 +357,7 @@ _dlw_prewarm_opencode_db() {
 		_DLW_PREWARM_DIR=$(aidevops_sensitive_temp_create_dir "headless-prewarm" 2>/dev/null) || _DLW_PREWARM_DIR=""
 	fi
 	if [[ -z "$_DLW_PREWARM_DIR" ]]; then
-		local fallback_tmp="${TMPDIR:-/tmp}"
-		fallback_tmp="${fallback_tmp%/}"
-		_DLW_PREWARM_DIR=$(umask 077 && mktemp -d "${fallback_tmp:-/tmp}/aidevops-worker-auth.XXXXXX") || {
+		_DLW_PREWARM_DIR=$(umask 077 && mktemp -d "${TMPDIR:-/tmp}/aidevops-worker-auth.XXXXXX") || {
 			_DLW_PREWARM_DIR=""
 			return 0
 		}

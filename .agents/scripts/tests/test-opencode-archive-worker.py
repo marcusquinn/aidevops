@@ -10,6 +10,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import sqlite3
 import stat
@@ -97,6 +98,23 @@ def _create_worker_db(db_path: Path, sid: str, overrides: dict[str, int | str | 
         conn.close()
 
 
+def _shq(value: object) -> str:
+    return shlex.quote(str(value))
+
+
+def _has_only_root_symlinks(path: Path) -> bool:
+    cur = Path(path.anchor) if path.anchor else Path("/")
+    for part in path.parts[1:]:
+        cur = cur / part
+        try:
+            st = cur.lstat()
+        except OSError:
+            return False
+        if stat.S_ISLNK(st.st_mode) and st.st_uid != 0:
+            return False
+    return True
+
+
 def _create_ledger(ledger_path: Path, *sids: str) -> None:
     conn = sqlite3.connect(ledger_path)
     try:
@@ -118,8 +136,11 @@ class TestOpenCodeArchiveWorkerReceipts(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name).resolve()
         self.v2_root = self.root / "opencode-v2"
+        self.v2_root.mkdir(mode=0o700)
+        self.v2_root.chmod(0o700)
         self.state = self.v2_root / "archive-sync"
-        self.state.mkdir(parents=True, mode=0o700)
+        self.state.mkdir(mode=0o700)
+        self.state.chmod(0o700)
         self.enabled = self.state / "enabled"
         self.enabled.write_bytes(b"enabled\n")
         self.enabled.chmod(0o600)
@@ -326,6 +347,13 @@ class TestOpenCodeArchiveWorkerReceipts(unittest.TestCase):
         finally:
             self.state.chmod(0o700)
 
+        absent_root = self.root / "missing-opencode-v2"
+        with mock.patch.object(archive_worker, "ROOT", absent_root):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                archive_worker.main("merged", str(self.worker_db))
+            self.assertEqual(buf.getvalue().strip(), "reason=root_absent")
+
         absent_state = self.v2_root / "missing-archive-sync"
         with mock.patch.object(archive_worker, "STATE", absent_state):
             buf = io.StringIO()
@@ -350,8 +378,11 @@ class TestOpenCodeArchiveWorkerReceipts(unittest.TestCase):
         state_dir = v2_root / "archive-sync"
         headless_dir = fake_home / ".aidevops/.agent-workspace/headless-runtime"
         logs_dir = fake_home / ".aidevops/logs"
+        v2_root.mkdir(parents=True, mode=0o700)
+        v2_root.chmod(0o700)
         shared_db.parent.mkdir(parents=True, mode=0o700)
-        state_dir.mkdir(parents=True, mode=0o700)
+        state_dir.mkdir(mode=0o700)
+        state_dir.chmod(0o700)
         headless_dir.mkdir(parents=True, mode=0o700)
         (state_dir / "enabled").write_bytes(b"enabled\n")
         (state_dir / "enabled").chmod(0o600)
@@ -382,6 +413,8 @@ class TestOpenCodeArchiveWorkerReceipts(unittest.TestCase):
         worker_db_real = real_tree / "isolated/opencode/opencode.db"
         user_alias = self.root / "user-alias"
         user_alias.symlink_to(real_tree)
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            os.lchown(user_alias, 65534, 65534)
         sym_isolated = self.root / "sym-isolated"
         sym_isolated.symlink_to(real_tree / "isolated")
         sym_db = real_tree / "isolated/opencode/symlink.db"
@@ -405,11 +438,13 @@ class TestOpenCodeArchiveWorkerReceipts(unittest.TestCase):
         _create_worker_db(grp_db, sid_writable_dir)
         grp_db.chmod(0o664)
 
-        # Default OS temp dir (behind root-owned /var -> /private/var on macOS)
-        # to exercise legitimate OS-ancestor canonicalization end-to-end.
-        os_tmp_parent = tempfile.mkdtemp(prefix="aidevops-43590-")
+        # Use the default OS temp root when its symlink ancestors (if any) are
+        # root-owned (e.g. macOS /var -> /private/var); fall back to the
+        # controlled physical fixture root if TMPDIR points through a user symlink.
+        sys_tmp = Path(tempfile.gettempdir())
+        tmp_base = str(sys_tmp) if _has_only_root_symlinks(sys_tmp) else str(self.root)
+        os_tmp_parent = tempfile.mkdtemp(prefix="aidevops-43590-", dir=tmp_base)
         try:
-            os.chmod(os_tmp_parent, 0o700)
             os_iso = Path(os_tmp_parent) / "opencode"
             os_iso.mkdir(mode=0o700)
             os_db_via_tmp = f"{os_tmp_parent}/opencode/opencode.db"
@@ -418,26 +453,26 @@ class TestOpenCodeArchiveWorkerReceipts(unittest.TestCase):
             bash_prelude = "\n".join(
                 [
                     "set -euo pipefail",
-                    f"export HOME='{fake_home}'",
+                    f"export HOME={_shq(fake_home)}",
                     "export AIDEVOPS_OPENCODE_PROFILE='v2'",
-                    f"export AIDEVOPS_HEADLESS_RUNTIME_DIR='{headless_dir}'",
-                    f"export AIDEVOPS_WORKER_DB_TEMPLATE='{template_db}'",
-                    f"export STATE_DB='{headless_dir}/state.db'",
-                    f"export AIDEVOPS_LOGS_DIR='{logs_dir}'",
-                    f"export AIDEVOPS_SESSION_BUS_DIR='{self.bus_dir}'",
-                    f"export AIDEVOPS_WORK_DIR='{self.work_dir}'",
-                    f"SCRIPT_DIR='{SCRIPTS_DIR}'",
-                    f"source '{SCRIPTS_DIR}/shared-constants.sh'",
-                    f"source '{SCRIPTS_DIR}/headless-runtime-lib.sh'",
+                    f"export AIDEVOPS_HEADLESS_RUNTIME_DIR={_shq(headless_dir)}",
+                    f"export AIDEVOPS_WORKER_DB_TEMPLATE={_shq(template_db)}",
+                    f"export STATE_DB={_shq(headless_dir / 'state.db')}",
+                    f"export AIDEVOPS_LOGS_DIR={_shq(logs_dir)}",
+                    f"export AIDEVOPS_SESSION_BUS_DIR={_shq(self.bus_dir)}",
+                    f"export AIDEVOPS_WORK_DIR={_shq(self.work_dir)}",
+                    f"SCRIPT_DIR={_shq(SCRIPTS_DIR)}",
+                    f"source {_shq(SCRIPTS_DIR / 'shared-constants.sh')}",
+                    f"source {_shq(SCRIPTS_DIR / 'headless-runtime-lib.sh')}",
                     "umask 0002",
                 ]
             )
             init_script = "\n".join(
                 [
                     bash_prelude,
-                    f"_initialize_worker_db_from_shared_schema_once '{worker_db_real}' '{shared_db}'",
-                    f"_seed_worker_db_from_schema_template '{seeded_db}'",
-                    f"_initialize_worker_db_from_shared_schema_once '{os_db_via_tmp}' '{shared_db}'",
+                    f"_initialize_worker_db_from_shared_schema_once {_shq(worker_db_real)} {_shq(shared_db)}",
+                    f"_seed_worker_db_from_schema_template {_shq(seeded_db)}",
+                    f"_initialize_worker_db_from_shared_schema_once {_shq(os_db_via_tmp)} {_shq(shared_db)}",
                 ]
             )
             init_proc = subprocess.run(  # nosec B603 -- hermetic unit test invoking bash with fixed script
@@ -455,16 +490,16 @@ class TestOpenCodeArchiveWorkerReceipts(unittest.TestCase):
             archive_script = "\n".join(
                 [
                     bash_prelude,
-                    f"rc_user=0; out_user=$(_canonicalize_managed_v2_worker_db '{user_ancestor_path}') || rc_user=$?",
-                    f"rc_dbl=0; out_dbl=$(_canonicalize_managed_v2_worker_db '{double_slash_sym_path}') || rc_dbl=$?",
-                    f"rc_dot=0; out_dot=$(_canonicalize_managed_v2_worker_db '{dotdot_path}') || rc_dot=$?",
-                    f"rc_sym=0; out_sym=$(_canonicalize_managed_v2_worker_db '{sym_db}') || rc_sym=$?",
-                    f"rc_os=0; out_os=$(_canonicalize_managed_v2_worker_db '{os_db_via_tmp}') || rc_os=$?",
+                    f"rc_user=0; out_user=$(_canonicalize_managed_v2_worker_db {_shq(user_ancestor_path)}) || rc_user=$?",
+                    f"rc_dbl=0; out_dbl=$(_canonicalize_managed_v2_worker_db {_shq(double_slash_sym_path)}) || rc_dbl=$?",
+                    f"rc_dot=0; out_dot=$(_canonicalize_managed_v2_worker_db {_shq(dotdot_path)}) || rc_dot=$?",
+                    f"rc_sym=0; out_sym=$(_canonicalize_managed_v2_worker_db {_shq(sym_db)}) || rc_sym=$?",
+                    f"rc_os=0; out_os=$(_canonicalize_managed_v2_worker_db {_shq(os_db_via_tmp)}) || rc_os=$?",
                     "printf 'RC_USER=%s OUT_USER=%s\\nRC_DBL=%s OUT_DBL=%s\\nRC_DOT=%s OUT_DOT=%s\\nRC_SYM=%s OUT_SYM=%s\\nRC_OS=%s OUT_OS=%s\\n' \\",
                     '  "$rc_user" "$out_user" "$rc_dbl" "$out_dbl" "$rc_dot" "$out_dot" "$rc_sym" "$out_sym" "$rc_os" "$out_os"',
-                    f"_archive_completed_v2_worker_sessions '{os_db_via_tmp}' '{shared_db}'",
-                    f"_archive_completed_v2_worker_sessions '{priv_db}' '{shared_db}'",
-                    f"_archive_completed_v2_worker_sessions '{grp_db}' '{shared_db}'",
+                    f"_archive_completed_v2_worker_sessions {_shq(os_db_via_tmp)} {_shq(shared_db)}",
+                    f"_archive_completed_v2_worker_sessions {_shq(priv_db)} {_shq(shared_db)}",
+                    f"_archive_completed_v2_worker_sessions {_shq(grp_db)} {_shq(shared_db)}",
                 ]
             )
             proc = subprocess.run(  # nosec B603 -- hermetic unit test invoking bash with fixed script
