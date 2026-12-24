@@ -10,6 +10,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit
 CORE_SCRIPT="${SCRIPT_DIR}/../pulse-dispatch-commit-gates.sh"
 ORCHESTRATOR_SCRIPT="${SCRIPT_DIR}/../pulse-dispatch-core.sh"
+ADMISSION_SCRIPT="${SCRIPT_DIR}/../pulse-dispatch-admission.sh"
 
 readonly TEST_RED='\033[0;31m'
 readonly TEST_GREEN='\033[0;32m'
@@ -371,7 +372,7 @@ test_dedup_author_gate_integration() {
 	local caller_src
 	# The orchestrator delegates to four extracted gates. Include their actual
 	# implementations so this isolated integration check exercises the caller chain.
-	caller_src=$(awk '/^_dispatch_dedup_capacity_gates\(\) \{/,/^}$/ { print } /^_dispatch_dedup_state_label_gates\(\) \{/,/^}$/ { print } /^_dispatch_dedup_dependency_gates\(\) \{/,/^}$/ { print } /^_dispatch_dedup_scope_gates\(\) \{/,/^}$/ { print } /^_dispatch_dedup_check_layers\(\) \{/,/^}$/ { print }' "$ORCHESTRATOR_SCRIPT")
+	caller_src=$(awk '/^_dispatch_dedup_capacity_gates\(\) \{/,/^}$/ { print } /^_dispatch_dedup_state_label_gates\(\) \{/,/^}$/ { print } /^_dispatch_dedup_dependency_gates\(\) \{/,/^}$/ { print } /^_dispatch_dedup_scope_gates\(\) \{/,/^}$/ { print } /^_dispatch_dedup_check_layers\(\) \{/,/^}$/ { print }' "$ADMISSION_SCRIPT" "$CORE_SCRIPT" "$ORCHESTRATOR_SCRIPT")
 	eval "$caller_src"
 	# Isolate unrelated pre-dispatch dependencies; exercise the actual caller,
 	# author gate, JSON validation and GitHub mock together without network I/O.

@@ -4,7 +4,7 @@
 # GH#36626: pressure cleanup is asynchronous; admission stays fail-closed.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CORE_SCRIPT="${SCRIPT_DIR}/../pulse-dispatch-core.sh"
+CORE_SCRIPT="${SCRIPT_DIR}/../pulse-dispatch-admission.sh"
 TEST_ROOT=$(mktemp -d)
 trap 'rm -rf "$TEST_ROOT"' EXIT
 LOGFILE="${TEST_ROOT}/pulse.log"

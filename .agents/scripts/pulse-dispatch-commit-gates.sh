@@ -721,3 +721,151 @@ _is_task_committed_to_main() {
 #   $1 - issue metadata JSON with optional .labels[].name
 # Returns: 0 when an interactive hold label is present, 1 otherwise
 #######################################
+_dispatch_has_interactive_hold() {
+	local issue_meta_json="$1"
+	[[ -n "$issue_meta_json" ]] || return 1
+	printf '%s' "$issue_meta_json" |
+		jq -e --arg auto_dispatch_label "$_PULSE_DISPATCH_AUTO_LABEL" '
+			([.labels[]?.name]) as $labels |
+			(($labels | index($auto_dispatch_label)) | not) and
+			(
+				($labels | index("status:in-review")) or
+				(($labels | index("origin:interactive")) and (((.assignees // []) | length) > 0))
+			)
+		' >/dev/null 2>&1
+	return $?
+}
+
+_dispatch_dedup_state_label_gates() {
+	local issue_number="$1" repo_slug="$2" issue_meta_json="$3"
+	local _dss_t0="" _ds_stage_attempt_id="" target_state=""
+	# REST fallback returns lowercase state while GraphQL returns uppercase.
+	target_state=$(printf '%s' "$issue_meta_json" | jq -r '.state // ""' 2>/dev/null | tr '[:lower:]' '[:upper:]')
+
+	_dss_t0=$(_ds_now_ns)
+	_ds_stage_start "$issue_number" "$repo_slug" "state_check" "$_dss_t0" _ds_stage_attempt_id
+	if [[ "$target_state" != "$_PULSE_DISPATCH_OPEN_STATE" ]]; then
+		echo "[dispatch_with_dedup] Dispatch blocked for #${issue_number} in ${repo_slug}: issue state is ${target_state:-unknown}" >>"$LOGFILE"
+		_ds_record "$issue_number" "$repo_slug" "dedup.state_check" "$_dss_t0"
+		return 1
+	fi
+	_ds_record "$issue_number" "$repo_slug" "dedup.state_check" "$_dss_t0"
+
+	# publication:pending is an unconditional hold while canonical planning is
+	# absent from the default branch. It is checked here as defence-in-depth
+	# before direct-dispatch paths can claim or launch a worker.
+	_dss_t0=$(_ds_now_ns)
+	_ds_stage_start "$issue_number" "$repo_slug" "publication_pending" "$_dss_t0" _ds_stage_attempt_id
+	if _has_publication_pending_label "$issue_meta_json"; then
+		echo "[dispatch_with_dedup] Dispatch blocked for #${issue_number} in ${repo_slug}: publication:pending label present" >>"$LOGFILE"
+		_ds_record "$issue_number" "$repo_slug" "dedup.publication_pending" "$_dss_t0"
+		return 1
+	fi
+	_ds_record "$issue_number" "$repo_slug" "dedup.publication_pending" "$_dss_t0"
+
+	# GH#20219: parent-task / meta added here as defence-in-depth. The
+	# canonical parent-task guard is in dispatch-dedup-helper.sh Layer 6
+	# (_is_assigned_check_parent_task), but adding it to the early management-
+	# label block ensures it fires even if Layer 6 is somehow bypassed (e.g.
+	# dedup_helper missing, jq failure in the helper, or a direct-dispatch
+	# code path that skips check_dispatch_dedup). This closes Factor 1 of
+	# the #20161 incident where a parent-task issue was dispatched despite
+	# the label being continuously present.
+	_dss_t0=$(_ds_now_ns)
+	_ds_stage_start "$issue_number" "$repo_slug" "mgmt_label" "$_dss_t0" _ds_stage_attempt_id
+	if _has_consolidated_label "$issue_meta_json"; then
+		echo "[dispatch_with_dedup] Dispatch blocked for #${issue_number} in ${repo_slug}: consolidated issue label present (GH#23187)" >>"$LOGFILE"
+		_ds_record "$issue_number" "$repo_slug" "dedup.mgmt_label" "$_dss_t0"
+		return 1
+	fi
+	_ds_record "$issue_number" "$repo_slug" "dedup.mgmt_label" "$_dss_t0"
+
+	_dss_t0=$(_ds_now_ns)
+	_ds_stage_start "$issue_number" "$repo_slug" "label_checks" "$_dss_t0" _ds_stage_attempt_id
+	if printf '%s' "$issue_meta_json" | jq -e '.labels | map(.name) | index("status:needs-info")' >/dev/null 2>&1; then
+		echo "[dispatch_with_dedup] NEEDS_INFO_BLOCKED for #${issue_number} in ${repo_slug}: status:needs-info label present" >>"$LOGFILE"
+		_ds_record "$issue_number" "$repo_slug" "$_PULSE_DISPATCH_DEDUP_LABEL_CHECK_STAGE" "$_dss_t0"
+		return 1
+	fi
+	if printf '%s' "$issue_meta_json" | jq -e '.labels | map(.name) | (index("supervisor") or index("contributor") or index("persistent") or index("quality-review") or index("on hold") or index("blocked") or index("parent-task") or index("meta"))' >/dev/null 2>&1; then
+		echo "[dispatch_with_dedup] DISPATCH_BLOCK_REASON reason=policy_gate signal=management_label issue=#${issue_number} repo=${repo_slug}" >>"$LOGFILE"
+		_ds_record "$issue_number" "$repo_slug" "$_PULSE_DISPATCH_DEDUP_LABEL_CHECK_STAGE" "$_dss_t0"
+		return 1
+	fi
+
+	# t2424/GH#20030: resolved-status label check (defence-in-depth alongside eligibility gate).
+	# status:done and status:resolved signal already-completed work. Checking here (in the
+	# dedup layers) catches these before the more expensive eligibility check fires.
+	if printf '%s' "$issue_meta_json" | jq -e '.labels | map(.name) | (index("status:done") or index("status:resolved"))' >/dev/null 2>&1; then
+		echo "[dispatch_with_dedup] Dispatch blocked for #${issue_number} in ${repo_slug}: status:done or status:resolved label present (t2424)" >>"$LOGFILE"
+		_ds_record "$issue_number" "$repo_slug" "$_PULSE_DISPATCH_DEDUP_LABEL_CHECK_STAGE" "$_dss_t0"
+		return 1
+	fi
+	_ds_record "$issue_number" "$repo_slug" "$_PULSE_DISPATCH_DEDUP_LABEL_CHECK_STAGE" "$_dss_t0"
+
+	# t1894/GH#18648: Cryptographic approval gate (ever-NMR) with
+	# review-followup exemption for bot-generated cleanup issues.
+	_dss_t0=$(_ds_now_ns)
+	_ds_stage_start "$issue_number" "$repo_slug" "nmr_gate" "$_dss_t0" _ds_stage_attempt_id
+	if _check_nmr_approval_gate "$issue_number" "$repo_slug" "$issue_meta_json"; then
+		_ds_record "$issue_number" "$repo_slug" "dedup.nmr_gate" "$_dss_t0"
+		return 1
+	fi
+	_ds_record "$issue_number" "$repo_slug" "dedup.nmr_gate" "$_dss_t0"
+	return 0
+}
+
+_dispatch_dedup_dependency_gates() {
+	local issue_number="$1" repo_slug="$2" repo_path="$3" issue_meta_json="$4"
+	local _dss_t0="" _ds_stage_attempt_id="" target_title=""
+	target_title=$(printf '%s' "$issue_meta_json" | jq -r '.title // ""' 2>/dev/null)
+
+	if [[ "$target_title" == \[Supervisor:* ]]; then
+		echo "[dispatch_with_dedup] Dispatch blocked for #${issue_number} in ${repo_slug}: supervisor telemetry title" >>"$LOGFILE"
+		return 1
+	fi
+
+	# t3040: commit-subject dedup gate REMOVED from dispatch hot path
+	# (cost 100-156s/candidate). Workers do their own t2046 duplicate
+	# discovery; helpers retained for diagnostic use. Regression guard:
+	# tests/test-pulse-dispatch-core-t3040-gate-removed.sh.
+
+	# t1927/GH#23932: Blocked-by enforcement — skip dispatch if a dependency is unresolved.
+	# Checks GitHub's native blockedBy relationship field first, then falls back
+	# to issue-body markers such as "blocked-by:tNNN" or "Blocked by #NNN".
+	# t2996: body now travels in $issue_meta_json (`,body` was added at the
+	# canonical gh call), so no gate re-fetches it.
+	_dss_t0=$(_ds_now_ns)
+	_ds_stage_start "$issue_number" "$repo_slug" "blocked_by" "$_dss_t0" _ds_stage_attempt_id
+	local _dispatch_issue_body
+	_dispatch_issue_body=$(printf '%s' "$issue_meta_json" | jq -r '.body // ""' 2>/dev/null) || _dispatch_issue_body=""
+	if _dedup_dependabot_intake_target "$issue_number" "$repo_slug" "$_dispatch_issue_body" "$issue_meta_json"; then
+		# GH#32979: owned = another intake legitimately holds the target
+		# (benign); anything else is a fail-closed read or evidence failure.
+		local _dependabot_reason="dependabot_target_unverified"
+		[[ "${_DEDUP_DEPENDABOT_BLOCK:-}" == "owned" ]] && _dependabot_reason="dependabot_target_owned"
+		echo "[dispatch_with_dedup] DISPATCH_BLOCK_REASON reason=${_dependabot_reason} signal=dependabot_target_${_DEDUP_DEPENDABOT_BLOCK:-unknown} issue=#${issue_number} repo=${repo_slug}" >>"$LOGFILE"
+		_ds_record "$issue_number" "$repo_slug" "dedup.dependabot_target" "$_dss_t0"
+		return 1
+	fi
+	local _dispatch_issue_labels
+	_dispatch_issue_labels=$(printf '%s' "$issue_meta_json" | jq -c '.labels // []') || _dispatch_issue_labels='null'
+	if is_blocked_by_unresolved "$_dispatch_issue_body" "$repo_slug" "$issue_number" "$_dispatch_issue_labels" "$target_title"; then
+		echo "[dispatch_with_dedup] Dispatch blocked for #${issue_number} in ${repo_slug}: unresolved blocked-by dependency (t1927)" >>"$LOGFILE"
+		_ds_record "$issue_number" "$repo_slug" "dedup.blocked_by" "$_dss_t0"
+		return 1
+	fi
+	# GH#39856: an unexpired body aidevops:not-before time gate refuses dispatch
+	# even if another path advertised the issue as available. Body-only, so the
+	# gate costs no API call; comment markers keep status:blocked through the
+	# dependency passes, which own the release.
+	if declare -F issue_not_before_blocks >/dev/null 2>&1 &&
+		[[ "$_dispatch_issue_body" == *"aidevops:not-before"* ]] &&
+		issue_not_before_blocks '[]' "$_dispatch_issue_body" false; then
+		echo "[dispatch_with_dedup] DISPATCH_BLOCK_REASON reason=not_before_pending issue=#${issue_number} repo=${repo_slug}" >>"$LOGFILE"
+		_ds_record "$issue_number" "$repo_slug" "dedup.not_before" "$_dss_t0"
+		return 1
+	fi
+	_ds_record "$issue_number" "$repo_slug" "dedup.blocked_by" "$_dss_t0"
+	return 0
+}

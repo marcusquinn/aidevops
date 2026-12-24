@@ -1117,7 +1117,7 @@ assert_interrupted_dispatch_progress_contract() {
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ENGINE="$SCRIPT_DIR/pulse-dispatch-engine.sh"
 HOUSEKEEPING="$SCRIPT_DIR/pulse-dispatch-engine-housekeeping.sh"
-CORE="$SCRIPT_DIR/pulse-dispatch-core.sh"
+COMMIT_GATES="$SCRIPT_DIR/pulse-dispatch-commit-gates.sh"
 DISPATCH_LOCKS="$SCRIPT_DIR/pulse-dispatch-locks.sh"
 DISPATCH_LIB="$SCRIPT_DIR/pulse-dispatch-lib.sh"
 DISPATCH_CAPACITY_LIB="$SCRIPT_DIR/pulse-dispatch-lib-capacity.sh"
@@ -1433,12 +1433,12 @@ assert_not_grep \
 assert_grep \
 	"10f: NMR gate entry is recorded before the potentially slow gate" \
 	'_ds_stage_start.*nmr_gate' \
-	"$CORE"
+	"$COMMIT_GATES"
 assert_order \
 	"10g: NMR stage entry precedes gate execution" \
 	'_ds_stage_start.*nmr_gate' \
 	'^[[:space:]]*if _check_nmr_approval_gate' \
-	"$CORE"
+	"$COMMIT_GATES"
 
 # --- GH#34000: preflight timeouts must not starve the deterministic pipeline ---
 

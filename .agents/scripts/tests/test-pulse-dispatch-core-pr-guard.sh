@@ -9,6 +9,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit
 CORE_SCRIPT="${SCRIPT_DIR}/../pulse-dispatch-core.sh"
+ADMISSION_SCRIPT="${SCRIPT_DIR}/../pulse-dispatch-admission.sh"
 GATES_SCRIPT="${SCRIPT_DIR}/../pulse-dispatch-commit-gates.sh"
 LAYERS_SCRIPT="${SCRIPT_DIR}/../pulse-dispatch-dedup-layers.sh"
 
@@ -43,13 +44,12 @@ print_result() {
 
 define_helpers_under_test() {
 	local helper_src
-	helper_src=$(python3 - "$CORE_SCRIPT" "$GATES_SCRIPT" <<'PY'
+	helper_src=$(python3 - "$GATES_SCRIPT" <<'PY'
 import pathlib
 import sys
 
+text = pathlib.Path(sys.argv[1]).read_text()
 for name in ("_dispatch_target_is_pull_request", "_dispatch_has_interactive_hold"):
-    path = pathlib.Path(sys.argv[2] if name == "_dispatch_target_is_pull_request" else sys.argv[1])
-    text = path.read_text()
     start = text.index(f"{name}() {{")
     depth = 0
     end = None
@@ -67,7 +67,7 @@ for name in ("_dispatch_target_is_pull_request", "_dispatch_has_interactive_hold
 PY
 	)
 	if [[ -z "$helper_src" ]]; then
-		printf 'ERROR: could not extract dispatch guard helpers from %s\n' "$CORE_SCRIPT" >&2
+		printf 'ERROR: could not extract dispatch guard helpers from %s\n' "$GATES_SCRIPT" >&2
 		return 1
 	fi
 	# shellcheck disable=SC1090
@@ -170,16 +170,16 @@ test_interactive_hold_allows_worker_issue() {
 }
 
 test_interactive_hold_emits_structured_block_reason() {
-	if grep -q 'DISPATCH_BLOCK_REASON reason=interactive_review_hold' "$LAYERS_SCRIPT" && grep -q 'return 3' "$CORE_SCRIPT"; then
+	if grep -q 'DISPATCH_BLOCK_REASON reason=interactive_review_hold' "$LAYERS_SCRIPT" && grep -q 'return 3' "$ADMISSION_SCRIPT"; then
 		print_result "interactive hold emits structured benign block reason" 0
 		return 0
 	fi
-	print_result "interactive hold emits structured benign block reason" 1 "expected structured reason and benign rc=3 in dispatch core"
+	print_result "interactive hold emits structured benign block reason" 1 "expected structured reason and benign rc=3 in dispatch admission"
 	return 0
 }
 
 test_checkpoint_route_precedes_generic_interactive_hold() {
-	if grep -q '_dispatch_interactive_hold_gate' "$CORE_SCRIPT" && python3 - "$LAYERS_SCRIPT" <<'PY'
+	if grep -q '_dispatch_interactive_hold_gate' "$ADMISSION_SCRIPT" && python3 - "$LAYERS_SCRIPT" <<'PY'
 import pathlib
 import sys
 
