@@ -35,7 +35,7 @@ jq -n --arg repo "$ROOT/repo" --arg other "$ROOT/other" \
 
 extract_gate_function() {
 	local name="$1"
-	awk -v name="$name" '$0 ~ "^" name "\\(\\) \\{" {capture=1} capture {print} capture && /^}$/ {exit}' "$SCRIPTS/pulse-dispatch-core.sh"
+	awk -v name="$name" '$0 ~ "^" name "\\(\\) \\{" {capture=1} capture {print} capture && /^}$/ {exit}' "$SCRIPTS/pulse-dispatch-admission.sh"
 	return 0
 }
 # shellcheck source=../disk-capacity-lib.sh
