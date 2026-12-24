@@ -9,6 +9,8 @@ COORDINATOR="${SCRIPT_DIR}/task-coordinator.mjs"
 PROJECTION_REDUCER="${SCRIPT_DIR}/task-projection-reducer.mjs"
 # shellcheck source=./planning-publisher.sh
 source "${SCRIPT_DIR}/planning-publisher.sh"
+# shellcheck source=./ci-skip-directive-lib.sh
+source "${SCRIPT_DIR}/ci-skip-directive-lib.sh"
 
 PUBLICATION_MAX_CONCURRENCY="${AIDEVOPS_PUBLICATION_MAX_CONCURRENCY:-4}"
 PUBLICATION_LEASE_SECONDS="${AIDEVOPS_PUBLICATION_LEASE_SECONDS:-120}"
@@ -164,7 +166,9 @@ _publication_process_lease() {
 		return 0
 	fi
 	if [[ $rc -eq 0 ]]; then
-		AIDEVOPS_PLANNING_PUSH_GUARD=_publication_push_guard planning_publish "$repo_path" "plan: publish queued task projections" "$remote_name" "$branch_name" "$paths" || rc=$?
+		local publish_msg=""
+		publish_msg=$(ci_skip_append_planning_directives "plan: publish queued task projections")
+		AIDEVOPS_PLANNING_PUSH_GUARD=_publication_push_guard planning_publish "$repo_path" "$publish_msg" "$remote_name" "$branch_name" "$paths" || rc=$?
 	fi
 	kill "$heartbeat_pid" >/dev/null 2>&1 || true
 	wait "$heartbeat_pid" 2>/dev/null || true

@@ -19,6 +19,37 @@ _CI_SKIP_DIRECTIVE_LIB_LOADED=1
 _CI_SKIP_BRACKET_RE='\[(skip ci|ci skip|no ci|skip actions|actions skip)\]'
 _CI_SKIP_TRAILER_RE='^[[:space:]]*skip-checks:[[:space:]]*true[[:space:]]*$'
 
+# Directives appended to planning-only direct publication commits (TODO.md,
+# todo/**) so neither GitHub Actions nor Render auto-deploy triggers on
+# bookkeeping commits (GH#43691).
+_CI_SKIP_PLANNING_TOKENS=('[skip ci]' '[skip render]')
+# shellcheck disable=SC2034  # exported to sourcing callers
+CI_SKIP_PLANNING_DIRECTIVES='[skip ci] [skip render]'
+
+# ci_skip_append_planning_directives: append any missing planning-only skip
+# directives to the subject line of commit message $1, preserving body lines.
+ci_skip_append_planning_directives() {
+	local message="$1"
+	local subject="" rest="" token=""
+	if [[ "$message" == *$'\n'* ]]; then
+		subject="${message%%$'\n'*}"
+		rest="${message#*$'\n'}"
+	else
+		subject="$message"
+	fi
+	for token in "${_CI_SKIP_PLANNING_TOKENS[@]}"; do
+		if [[ "$subject" != *"$token"* ]]; then
+			subject="${subject}${subject:+ }${token}"
+		fi
+	done
+	if [[ -n "$rest" ]]; then
+		printf '%s\n%s\n' "$subject" "$rest"
+	else
+		printf '%s\n' "$subject"
+	fi
+	return 0
+}
+
 # ci_skip_directive_in_text: succeed (0) when stdin-free text arg $1 holds a directive.
 ci_skip_directive_in_text() {
 	local text="$1"

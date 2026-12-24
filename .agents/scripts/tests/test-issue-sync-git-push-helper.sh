@@ -452,7 +452,7 @@ test_protected_branch_uses_one_rebased_pr() {
 		fail "GH006 retries create exactly one PR"
 	elif [[ "$(<"$head_file")" != "aidevops/issue-sync-todo" ]]; then
 		fail "issue-sync PR uses deterministic branch identity"
-	elif [[ "$(<"$title_file")" != *"[skip ci]"* ]]; then
+	elif [[ "$(<"$title_file")" != "chore: sync GitHub issue state to TODO.md [skip ci]" ]]; then
 		fail "issue-sync PR title preserves merge-loop prevention"
 	elif [[ "$(<"${title_file}.body")" != *"Ref #9001"* ]]; then
 		fail "issue-sync PR body preserves changed-task linkage"
@@ -467,7 +467,7 @@ test_protected_branch_uses_one_rebased_pr() {
 	elif ! jq -e '.initialized_repos == [{"slug":"example/repo","role":"maintainer"}]' \
 		"$output_a.runner"/aidevops-issue-sync-ci-context.* >/dev/null 2>&1; then
 		fail "GitHub Actions publication scopes write policy to the current repository"
-	elif [[ "$branch_message" == *"[skip ci]"* ]]; then
+	elif [[ "$branch_message" == *"[skip ci]"* || "$branch_message" == *"[skip render]"* ]]; then
 		fail "issue-sync PR branch still runs required checks"
 	elif [[ "$(git -C "$work_a" status --short)" != *"TODO.md"* ||
 		"$(git -C "$work_b" status --short)" != *"TODO.md"* ]]; then
