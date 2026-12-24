@@ -556,7 +556,8 @@ _full_loop_enforce_nonrequired_check_gate() {
 	FULL_LOOP_PR_CHECK_STATUS="$_FULL_LOOP_CHECK_TERMINAL_FAILURE"
 	FULL_LOOP_PR_FAILURE_EVIDENCE="${_PULSE_MERGE_PREFLIGHT_BLOCKING_CHECKS_JSON:-[]}"
 	export FULL_LOOP_PR_CHECK_STATUS FULL_LOOP_PR_FAILURE_EVIDENCE
-	failure_names=$(printf '%s' "$FULL_LOOP_PR_FAILURE_EVIDENCE" | jq -r 'map(.name) | join(",")' 2>/dev/null) || failure_names=""
+	failure_names="${_PULSE_MERGE_PREFLIGHT_BLOCKING_NAMES:-}"
+	[[ -n "$failure_names" ]] || failure_names=$(printf '%s' "$FULL_LOOP_PR_FAILURE_EVIDENCE" | jq -r 'map(.name) | join(",")' 2>/dev/null) || failure_names=""
 	_full_loop_persist_pr_check_evidence "$FULL_LOOP_PR_CHECK_STATUS" "$verified_head" "${failure_names:-nonrequired-check-failure}" || true
 	print_error "PR #${pr_number} has terminal non-required check failures at the current head: ${failure_names:-unclassified} (GH#27137 parity)"
 	return 1

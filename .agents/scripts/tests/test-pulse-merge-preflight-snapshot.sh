@@ -218,9 +218,14 @@ stub_forge_run() {
 	if [[ "$1" == repos/owner/repo/actions/runs/101 ]]; then
 		printf '{"workflow_id":9,"created_at":"2026-01-01T00:00:00Z"}\n'
 	elif [[ "$1" == *head_sha=* ]]; then
+		[[ "${NEWER_RUNS_FAIL_LOOKUP:-0}" == "1" ]] && return 1
 		# Serve workflow-run objects (equal timestamps) and evaluate the caller's jq filter,
 		# so the run_number comparison is genuinely exercised.
 		local filter="${2:-length}" number="" runs=""
+		if [[ -n "${NEWER_RUNS_JSON:-}" ]]; then
+			printf '{"workflow_runs":%s}\n' "$NEWER_RUNS_JSON" | jq -r "$filter"
+			return $?
+		fi
 		for number in ${NEWER_RUN_NUMBERS:-}; do
 			runs="${runs:+$runs,}{\"run_number\":${number},\"created_at\":\"2026-01-01T00:00:00Z\"}"
 		done
@@ -260,6 +265,61 @@ stub_qlty_credit_metadata() {
 	return 0
 }
 
+stub_check_runs() {
+	if [[ "$SNAPSHOT_MODE" == "large_payload" ]]; then
+		printf '[{"padding":"'
+		dd if=/dev/zero bs=1024 count=512 2>/dev/null | tr '\000' x
+		printf '","check_runs":[{"name":"required-a","status":"completed","conclusion":"success","completed_at":"2026-01-01T00:01:00Z"}]}]\n'
+		return 0
+	fi
+	[[ "$SNAPSHOT_MODE" == "empty_check_runs" ]] && return 0
+	local required_conclusion="success" required_url="" broad_status="completed" broad_conclusion="success"
+	local broad_completed_at="2026-01-01T00:01:00Z" extra_check=""
+	extra_check=$(stub_advisory_companion_check)
+	[[ "$SNAPSHOT_MODE" == "required_fail" ]] && required_conclusion="failure"
+	if [[ "$SNAPSHOT_MODE" == "required_infra_fail" ]]; then
+		required_conclusion="failure"
+		required_url=',"details_url":"https://github.com/owner/repo/actions/runs/303/job/404"'
+	fi
+	if [[ "$SNAPSHOT_MODE" == "pending" ]]; then
+		broad_status="in_progress"
+		broad_conclusion="null"
+	fi
+	[[ "$SNAPSHOT_MODE" == "recent" ]] && broad_completed_at="2026-01-01T00:09:50Z"
+	if [[ "$SNAPSHOT_MODE" == "unclassified_fail" ]]; then
+		extra_check=',{"name":"CodeFactor","status":"completed","conclusion":"failure","details_url":"https://github.com/owner/repo/runs/99","completed_at":"2026-01-01T00:01:00Z"}'
+	elif [[ "$SNAPSHOT_MODE" == "infra_fail" || "$SNAPSHOT_MODE" == "forge_cancelled" ]]; then
+		extra_check=',{"name":"sync / Record ordered forge event","status":"completed","conclusion":"'"$([[ "$SNAPSHOT_MODE" == infra_fail ]] && printf failure || printf cancelled)"'","details_url":"https://github.com/owner/repo/actions/runs/101/job/202","completed_at":"2026-01-01T00:01:00Z"}'
+	elif [[ "$SNAPSHOT_MODE" == "cancelled_workflow" ]]; then
+		extra_check=',{"name":"Cancelled scan","status":"completed","conclusion":"cancelled","details_url":"https://github.com/owner/repo/actions/runs/707/job/808","completed_at":"2026-01-01T00:01:00Z"},{"name":"Cancelled lint","status":"completed","conclusion":"cancelled","details_url":"https://github.com/owner/repo/actions/runs/707/job/809","completed_at":"2026-01-01T00:01:00Z"}'
+	elif [[ "$SNAPSHOT_MODE" == "cancelled_unexpanded_matrix" ]]; then
+		extra_check=',{"name":"ci / check (${{ matrix.name }})","status":"completed","conclusion":"cancelled","details_url":"https://github.com/owner/repo/actions/runs/707/job/810","completed_at":"2026-01-01T00:01:00Z"},{"name":"ci / check (go)","status":"completed","conclusion":"success","completed_at":"2026-01-01T00:01:05Z"}'
+	elif [[ "$SNAPSHOT_MODE" == "configured_fail" ]]; then
+		extra_check=',{"name":"CodeFactor","status":"completed","conclusion":"failure","completed_at":"2026-01-01T00:01:00Z"}'
+	elif [[ "$SNAPSHOT_MODE" == "review_alias_cancelled" ]]; then
+		extra_check=',{"name":"gate / review-bot-gate","status":"completed","conclusion":"cancelled","completed_at":"2026-01-01T00:01:02Z"}'
+	elif [[ "$SNAPSHOT_MODE" == "review_alias_skipped" ]]; then
+		extra_check=',{"name":"gate / review-bot-gate","status":"completed","conclusion":"skipped","completed_at":"2026-01-01T00:01:02Z"}'
+	elif [[ "$SNAPSHOT_MODE" == "review_alias_neutral" ]]; then
+		extra_check=',{"name":"gate / review-bot-gate","status":"completed","conclusion":"neutral","completed_at":"2026-01-01T00:01:02Z"}'
+	elif [[ "$SNAPSHOT_MODE" == "review_stable_fail" ]]; then
+		extra_check=',{"name":"gate / review-bot-gate","status":"completed","conclusion":"success","completed_at":"2026-01-01T00:01:02Z"}'
+	elif [[ "$SNAPSHOT_MODE" == "maintainer_alias_fail" ]]; then
+		extra_check=',{"name":"maintainer-gate","status":"completed","conclusion":"success","completed_at":"2026-01-01T00:01:00Z"},{"name":"Maintainer Review & Assignee Gate","status":"completed","conclusion":"failure","completed_at":"2026-01-01T00:01:01Z"},{"name":"gate / Maintainer Review & Assignee Gate","status":"completed","conclusion":"success","completed_at":"2026-01-01T00:01:02Z"}'
+	elif [[ "$SNAPSHOT_MODE" == "maintainer_infra_fail" ]]; then
+		extra_check=',{"name":"gate / Maintainer Review & Assignee Gate","status":"completed","conclusion":"failure","details_url":"https://github.com/owner/repo/actions/runs/505/job/606","completed_at":"2026-01-01T00:01:02Z"}'
+	elif [[ "$SNAPSHOT_MODE" == "maintainer_stable_fail" ]]; then
+		extra_check=',{"name":"maintainer-gate","status":"completed","conclusion":"failure","completed_at":"2026-01-01T00:01:02Z"},{"name":"gate / Maintainer Review & Assignee Gate","status":"completed","conclusion":"success","completed_at":"2026-01-01T00:01:01Z"}'
+	elif [[ "$SNAPSHOT_MODE" == "maintainer_legacy_fail" ]]; then
+		extra_check=',{"name":"Maintainer Review & Assignee Gate","status":"completed","conclusion":"failure","completed_at":"2026-01-01T00:01:01Z"},{"name":"gate / Maintainer Review & Assignee Gate","status":"completed","conclusion":"failure","completed_at":"2026-01-01T00:01:02Z"}'
+	elif [[ "$SNAPSHOT_MODE" == "same_name_source_conflict" ]]; then
+		extra_check=',{"name":"ProviderMirror","status":"completed","conclusion":"success","completed_at":"2026-01-01T00:01:02Z"}'
+	fi
+	printf '[{"check_runs":[{"name":"required-a","status":"completed","conclusion":"%s"%s,"completed_at":"2026-01-01T00:01:00Z"},{"name":"Framework Validation","status":"%s","conclusion":%s,"completed_at":"%s"},{"name":"Qlty Smell Regression","status":"completed","conclusion":"success","completed_at":"2026-01-01T00:01:00Z"},{"name":"Qlty Smell Threshold","status":"completed","conclusion":"failure","completed_at":"2026-01-01T00:01:00Z"}%s]}]\n' \
+		"$required_conclusion" "$required_url" "$broad_status" "$([[ "$broad_conclusion" == "null" ]] && printf 'null' || printf '"%s"' "$broad_conclusion")" "$broad_completed_at" "$extra_check"
+	return 0
+}
+
 gh() {
 	local command="$1" endpoint="${2:-}"
 	if [[ "$command" == "run" && "$endpoint" == "rerun" ]]; then
@@ -274,10 +334,22 @@ gh() {
 	fi
 
 	case "$endpoint" in
-	repos/owner/repo) stub_qlty_credit_metadata; return $? ;;
-	repos/owner/repo/actions/runs/707) stub_cancelled_run; return $? ;;
-	repos/owner/repo/actions/runs/101 | repos/owner/repo/actions/workflows/9/runs*) stub_forge_run_with_jq "$endpoint" "$@"; return $? ;;
-	repos/owner/repo/pulls/7) stub_pull_head; return $? ;;
+	repos/owner/repo)
+		stub_qlty_credit_metadata
+		return $?
+		;;
+	repos/owner/repo/actions/runs/707)
+		stub_cancelled_run
+		return $?
+		;;
+	repos/owner/repo/actions/runs/101 | repos/owner/repo/actions/workflows/9/runs*)
+		stub_forge_run_with_jq "$endpoint" "$@"
+		return $?
+		;;
+	repos/owner/repo/pulls/7)
+		stub_pull_head
+		return $?
+		;;
 	repos/owner/repo/rules/branches/*)
 		printf '%s|%s|%s\n' "${AIDEVOPS_GH_QUOTA_COST:-}" \
 			"${AIDEVOPS_GH_ROUTE_DECISION:-}" "$endpoint" >>"$RULES_ATTRIBUTION_LOG"
@@ -285,64 +357,23 @@ gh() {
 		return $?
 		;;
 	*check-runs*)
-		if [[ "$SNAPSHOT_MODE" == "large_payload" ]]; then
-			printf '[{"padding":"'
-			dd if=/dev/zero bs=1024 count=512 2>/dev/null | tr '\000' x
-			printf '","check_runs":[{"name":"required-a","status":"completed","conclusion":"success","completed_at":"2026-01-01T00:01:00Z"}]}]\n'
-			return 0
-		fi
-		[[ "$SNAPSHOT_MODE" == "empty_check_runs" ]] && return 0
-		local required_conclusion="success" required_url="" broad_status="completed" broad_conclusion="success"
-		local broad_completed_at="2026-01-01T00:01:00Z" extra_check=""
-		extra_check=$(stub_advisory_companion_check)
-		[[ "$SNAPSHOT_MODE" == "required_fail" ]] && required_conclusion="failure"
-		if [[ "$SNAPSHOT_MODE" == "required_infra_fail" ]]; then
-			required_conclusion="failure"
-			required_url=',"details_url":"https://github.com/owner/repo/actions/runs/303/job/404"'
-		fi
-		if [[ "$SNAPSHOT_MODE" == "pending" ]]; then
-			broad_status="in_progress"
-			broad_conclusion="null"
-		fi
-		[[ "$SNAPSHOT_MODE" == "recent" ]] && broad_completed_at="2026-01-01T00:09:50Z"
-		if [[ "$SNAPSHOT_MODE" == "unclassified_fail" ]]; then
-			extra_check=',{"name":"CodeFactor","status":"completed","conclusion":"failure","details_url":"https://github.com/owner/repo/runs/99","completed_at":"2026-01-01T00:01:00Z"}'
-		elif [[ "$SNAPSHOT_MODE" == "infra_fail" || "$SNAPSHOT_MODE" == "forge_cancelled" ]]; then
-			extra_check=',{"name":"sync / Record ordered forge event","status":"completed","conclusion":"'"$([[ "$SNAPSHOT_MODE" == infra_fail ]] && printf failure || printf cancelled)"'","details_url":"https://github.com/owner/repo/actions/runs/101/job/202","completed_at":"2026-01-01T00:01:00Z"}'
-		elif [[ "$SNAPSHOT_MODE" == "cancelled_workflow" ]]; then
-			extra_check=',{"name":"Cancelled scan","status":"completed","conclusion":"cancelled","details_url":"https://github.com/owner/repo/actions/runs/707/job/808","completed_at":"2026-01-01T00:01:00Z"},{"name":"Cancelled lint","status":"completed","conclusion":"cancelled","details_url":"https://github.com/owner/repo/actions/runs/707/job/809","completed_at":"2026-01-01T00:01:00Z"}'
-		elif [[ "$SNAPSHOT_MODE" == "configured_fail" ]]; then
-			extra_check=',{"name":"CodeFactor","status":"completed","conclusion":"failure","completed_at":"2026-01-01T00:01:00Z"}'
-		elif [[ "$SNAPSHOT_MODE" == "review_alias_cancelled" ]]; then
-			extra_check=',{"name":"gate / review-bot-gate","status":"completed","conclusion":"cancelled","completed_at":"2026-01-01T00:01:02Z"}'
-		elif [[ "$SNAPSHOT_MODE" == "review_alias_skipped" ]]; then
-			extra_check=',{"name":"gate / review-bot-gate","status":"completed","conclusion":"skipped","completed_at":"2026-01-01T00:01:02Z"}'
-		elif [[ "$SNAPSHOT_MODE" == "review_alias_neutral" ]]; then
-			extra_check=',{"name":"gate / review-bot-gate","status":"completed","conclusion":"neutral","completed_at":"2026-01-01T00:01:02Z"}'
-		elif [[ "$SNAPSHOT_MODE" == "review_stable_fail" ]]; then
-			extra_check=',{"name":"gate / review-bot-gate","status":"completed","conclusion":"success","completed_at":"2026-01-01T00:01:02Z"}'
-		elif [[ "$SNAPSHOT_MODE" == "maintainer_alias_fail" ]]; then
-			extra_check=',{"name":"maintainer-gate","status":"completed","conclusion":"success","completed_at":"2026-01-01T00:01:00Z"},{"name":"Maintainer Review & Assignee Gate","status":"completed","conclusion":"failure","completed_at":"2026-01-01T00:01:01Z"},{"name":"gate / Maintainer Review & Assignee Gate","status":"completed","conclusion":"success","completed_at":"2026-01-01T00:01:02Z"}'
-		elif [[ "$SNAPSHOT_MODE" == "maintainer_infra_fail" ]]; then
-			extra_check=',{"name":"gate / Maintainer Review & Assignee Gate","status":"completed","conclusion":"failure","details_url":"https://github.com/owner/repo/actions/runs/505/job/606","completed_at":"2026-01-01T00:01:02Z"}'
-		elif [[ "$SNAPSHOT_MODE" == "maintainer_stable_fail" ]]; then
-			extra_check=',{"name":"maintainer-gate","status":"completed","conclusion":"failure","completed_at":"2026-01-01T00:01:02Z"},{"name":"gate / Maintainer Review & Assignee Gate","status":"completed","conclusion":"success","completed_at":"2026-01-01T00:01:01Z"}'
-		elif [[ "$SNAPSHOT_MODE" == "maintainer_legacy_fail" ]]; then
-			extra_check=',{"name":"Maintainer Review & Assignee Gate","status":"completed","conclusion":"failure","completed_at":"2026-01-01T00:01:01Z"},{"name":"gate / Maintainer Review & Assignee Gate","status":"completed","conclusion":"failure","completed_at":"2026-01-01T00:01:02Z"}'
-		elif [[ "$SNAPSHOT_MODE" == "same_name_source_conflict" ]]; then
-			extra_check=',{"name":"ProviderMirror","status":"completed","conclusion":"success","completed_at":"2026-01-01T00:01:02Z"}'
-		fi
-		printf '[{"check_runs":[{"name":"required-a","status":"completed","conclusion":"%s"%s,"completed_at":"2026-01-01T00:01:00Z"},{"name":"Framework Validation","status":"%s","conclusion":%s,"completed_at":"%s"},{"name":"Qlty Smell Regression","status":"completed","conclusion":"success","completed_at":"2026-01-01T00:01:00Z"},{"name":"Qlty Smell Threshold","status":"completed","conclusion":"failure","completed_at":"2026-01-01T00:01:00Z"}%s]}]\n' \
-			"$required_conclusion" "$required_url" "$broad_status" "$([[ "$broad_conclusion" == "null" ]] && printf 'null' || printf '"%s"' "$broad_conclusion")" "$broad_completed_at" "$extra_check"
+		stub_check_runs
+		return $?
 		;;
-	*commits/sha-reviewed/status*) stub_commit_status; return $? ;;
+	*commits/sha-reviewed/status*)
+		stub_commit_status
+		return $?
+		;;
 	*pulls/7/reviews*)
 		printf '%s\n' '[[{"user":{"login":"gemini-code-assist[bot]"},"submitted_at":"2026-01-01T00:00:30Z"}]]'
 		;;
 	*issues/7/comments*)
 		printf '%s\n' '[[]]'
 		;;
-	*pulls/7/comments*) stub_inline_comments; return $? ;;
+	*pulls/7/comments*)
+		stub_inline_comments
+		return $?
+		;;
 	*)
 		printf 'Unhandled gh endpoint: %s\n' "$endpoint" >&2
 		return 1
@@ -473,7 +504,115 @@ assert_cancelled_workflow_recovery() {
 		TESTS_FAILED=$((TESTS_FAILED + 1))
 	fi
 	assert_cancelled_run_supersession "$url"
+	assert_superseded_cancelled_matrix_check
 	assert_gate "fresh successful snapshot clears cancelled blockers" happy_advisory 0
+	return 0
+}
+
+# GH#43692: non-required cancelled check (e.g. unexpanded matrix placeholder)
+# clears only when the newest same-workflow run on the same head succeeded;
+# otherwise it stays blocked and names the check in diagnostics.
+assert_superseded_cancelled_matrix_check() {
+	local expected_name='ci / check (${{ matrix.name }})'
+	local required_checks='[{"name":"ci / check (${{ matrix.name }})","family":"ci / check (${{ matrix.name }})","source":"check_run","status":"completed","conclusion":"cancelled","link":"https://github.com/owner/repo/actions/runs/707/job/810"}]'
+	local rc=0
+	CANCELLED_RUN_SHA=sha-reviewed
+	CANCELLED_RUN_CONCLUSION=cancelled
+	CANCELLED_RUN_ATTEMPT=1
+
+	# 1. Newer same-workflow run succeeded -> merges.
+	NEWER_RUNS_JSON='[{"run_number":5,"status":"completed","conclusion":"cancelled"},{"run_number":6,"status":"completed","conclusion":"success"}]'
+	assert_gate "superseded cancelled unexpanded matrix check passes when newer run succeeded (GH#43692)" cancelled_unexpanded_matrix 0
+	TESTS_RUN=$((TESTS_RUN + 1))
+	if [[ -z "${_PULSE_MERGE_PREFLIGHT_BLOCKING_NAMES:-}" ]] &&
+		grep -qF "IGNORED non-required superseded cancelled check '${expected_name}'" "$LOGFILE"; then
+		printf 'PASS superseded cancelled matrix check is audited and leaves no blocking names\n'
+	else
+		printf 'FAIL superseded cancelled matrix check audit/blocking names (names=%s)\n' "${_PULSE_MERGE_PREFLIGHT_BLOCKING_NAMES:-}"
+		TESTS_FAILED=$((TESTS_FAILED + 1))
+	fi
+
+	# 2. Required cancelled check still blocks even when a newer same-workflow run succeeded.
+	rc=0
+	_pmrc_snapshot_checks_acceptable owner/repo 7 "$required_checks" "$expected_name" '' sha-reviewed || rc=$?
+	TESTS_RUN=$((TESTS_RUN + 1))
+	if [[ "$rc" -eq 1 && "${_PULSE_MERGE_PREFLIGHT_BLOCKING_NAMES:-}" == "$expected_name" ]]; then
+		printf 'PASS required cancelled check still blocks even with newer successful run\n'
+	else
+		printf 'FAIL required cancelled check did not block or omitted name (rc=%s names=%s)\n' "$rc" "${_PULSE_MERGE_PREFLIGHT_BLOCKING_NAMES:-}"
+		TESTS_FAILED=$((TESTS_FAILED + 1))
+	fi
+
+	# 3. Newer same-workflow run failed -> blocks and names the cancelled check.
+	NEWER_RUNS_JSON='[{"run_number":5,"status":"completed","conclusion":"cancelled"},{"run_number":6,"status":"completed","conclusion":"failure"}]'
+	assert_gate "superseded cancelled matrix check blocks when newer run failed (GH#43692)" cancelled_unexpanded_matrix 1
+	TESTS_RUN=$((TESTS_RUN + 1))
+	if [[ "${_PULSE_MERGE_PREFLIGHT_BLOCKING_NAMES:-}" == "$expected_name" && "$_PULSE_MERGE_PREFLIGHT_BLOCKING_CHECKS_JSON" == "[]" ]]; then
+		printf 'PASS failed newer run blocks and names cancelled check without code repair\n'
+	else
+		printf 'FAIL failed newer run diagnostic/repair state (names=%s json=%s)\n' "${_PULSE_MERGE_PREFLIGHT_BLOCKING_NAMES:-}" "$_PULSE_MERGE_PREFLIGHT_BLOCKING_CHECKS_JSON"
+		TESTS_FAILED=$((TESTS_FAILED + 1))
+	fi
+
+	# 4. Newer same-workflow run still pending -> blocks and names the cancelled check.
+	NEWER_RUNS_JSON='[{"run_number":5,"status":"completed","conclusion":"cancelled"},{"run_number":6,"status":"in_progress","conclusion":null}]'
+	assert_gate "superseded cancelled matrix check blocks when newer run is pending (GH#43692)" cancelled_unexpanded_matrix 1
+	TESTS_RUN=$((TESTS_RUN + 1))
+	if [[ "${_PULSE_MERGE_PREFLIGHT_BLOCKING_NAMES:-}" == "$expected_name" ]]; then
+		printf 'PASS pending newer run blocks and names cancelled check\n'
+	else
+		printf 'FAIL pending newer run diagnostic name (names=%s)\n' "${_PULSE_MERGE_PREFLIGHT_BLOCKING_NAMES:-}"
+		TESTS_FAILED=$((TESTS_FAILED + 1))
+	fi
+
+	# 5. Unreadable newer-run lookup -> blocks and names the cancelled check.
+	NEWER_RUNS_JSON=""
+	NEWER_RUNS_FAIL_LOOKUP=1
+	assert_gate "superseded cancelled matrix check blocks when newer-run lookup fails (GH#43692)" cancelled_unexpanded_matrix 1
+	NEWER_RUNS_FAIL_LOOKUP=0
+	TESTS_RUN=$((TESTS_RUN + 1))
+	if [[ "${_PULSE_MERGE_PREFLIGHT_BLOCKING_NAMES:-}" == "$expected_name" ]]; then
+		printf 'PASS unreadable newer-run lookup blocks and names cancelled check\n'
+	else
+		printf 'FAIL unreadable newer-run lookup diagnostic name (names=%s)\n' "${_PULSE_MERGE_PREFLIGHT_BLOCKING_NAMES:-}"
+		TESTS_FAILED=$((TESTS_FAILED + 1))
+	fi
+
+	NEWER_RUNS_JSON=""
+	NEWER_RUNS_FAIL_LOOKUP=0
+	assert_full_loop_cancelled_diagnostic "$expected_name"
+	return 0
+}
+
+# GH#43692: full-loop-helper-readiness.sh prints the cancelled check name instead of unclassified.
+assert_full_loop_cancelled_diagnostic() {
+	local expected_name="$1" fl_out="" fl_rc=0
+	fl_out=$(bash -c '
+		set -uo pipefail
+		_FULL_LOOP_COMMIT_DIR="'"${SCRIPT_DIR}/.."'"
+		LOGFILE="'"${LOGFILE}"'"
+		print_error() { printf "ERROR: %s\n" "$*"; }
+		_full_loop_persist_pr_check_evidence() { return 0; }
+		_pmrc_snapshot_checks_with_retry() { printf "%s\n" "[]"; return 0; }
+		_pmrc_snapshot_checks_acceptable() {
+			_PULSE_MERGE_PREFLIGHT_BLOCKER_KIND="checks-failed"
+			_PULSE_MERGE_PREFLIGHT_BLOCKING_CHECKS_JSON="[]"
+			_PULSE_MERGE_PREFLIGHT_BLOCKING_NAMES="ci / check (\${{ matrix.name }})"
+			return 1
+		}
+		PMRC_BLOCKER_CHECKS_ACTIVE="checks-active"
+		PMRC_BLOCKER_CHECKS_FAILED="checks-failed"
+		_FULL_LOOP_CHECK_TERMINAL_FAILURE="terminal-failure"
+		source "'"${SCRIPT_DIR}/.."'/full-loop-helper-readiness.sh"
+		_full_loop_enforce_nonrequired_check_gate 7 owner/repo sha-reviewed "[]"
+	' 2>&1) || fl_rc=$?
+	TESTS_RUN=$((TESTS_RUN + 1))
+	if [[ "$fl_rc" -eq 1 ]] && grep -qF "at the current head: ${expected_name} (GH#27137 parity)" <<<"$fl_out"; then
+		printf 'PASS full-loop diagnostic names blocking cancelled check instead of unclassified\n'
+	else
+		printf 'FAIL full-loop diagnostic output (rc=%s out=%s)\n' "$fl_rc" "$fl_out"
+		TESTS_FAILED=$((TESTS_FAILED + 1))
+	fi
 	return 0
 }
 

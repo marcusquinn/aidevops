@@ -42,6 +42,7 @@ PMRC_BLOCKER_SNAPSHOT_UNAVAILABLE="snapshot-unavailable"
 PMRC_BLOCKER_HEAD_CHANGED="head-changed"
 PMRC_BLOCKER_PROSPECTIVE_TODO="prospective-todo"
 : "${_PULSE_MERGE_PREFLIGHT_BLOCKING_CHECKS_JSON:=[]}"
+: "${_PULSE_MERGE_PREFLIGHT_BLOCKING_NAMES:=}"
 : "${_PULSE_MERGE_PREFLIGHT_BLOCKER_KIND:=}"
 
 # shellcheck source=./pulse-merge-required-checks-contexts.sh
@@ -309,9 +310,10 @@ _pmrc_snapshot_checks_acceptable() {
 	local evidence_json="${5:-}"
 	local head_sha="${6:-}"
 	local required_json="" configured_contexts_json="" human_gate_contexts_json="" rows="" name="" informational="" family="" status="" conclusion="" required="" members="" link=""
-	local blocking_names=""
+	local blocking_names="" diagnostic_names=""
 	local blockers=0 pending=0 advisory=0
 	_PULSE_MERGE_PREFLIGHT_BLOCKING_CHECKS_JSON="[]"
+	_PULSE_MERGE_PREFLIGHT_BLOCKING_NAMES=""
 
 	required_json=$(printf '%s' "$required_contexts" | jq -Rsc '[split("\n")[] | select(length > 0)]') || return 1
 	_pmrc_snapshot_load_configured_contexts "$repo_slug" "$pr_number" \
@@ -344,9 +346,13 @@ _pmrc_snapshot_checks_acceptable() {
 			continue
 		fi
 		if [[ "$conclusion" == cancelled ]]; then
+			if _pmrc_is_superseded_cancelled_check "$name" "$conclusion" "$required" "$family" "$repo_slug" "$pr_number" "$head_sha" "$link"; then
+				advisory=$((advisory + 1))
+				continue
+			fi
 			_pmrc_rerun_cancelled_check "$repo_slug" "$pr_number" "$head_sha" "$link" || true
-			# Never classify cancellation as advisory or dispatch code repair.
-			# Only a later authoritative successful snapshot can clear this gate.
+			aidevops_log_line "[pulse-merge] pre-merge snapshot: cancelled check '${name}' is terminal-cancelled for PR #${pr_number} in ${repo_slug} (required=${required}) — merge blocked (GH#43692)"
+			diagnostic_names="${diagnostic_names}${name}"$'\n'
 			blockers=$((blockers + 1))
 			continue
 		fi
@@ -383,7 +389,7 @@ _pmrc_snapshot_checks_acceptable() {
 			blockers=$((blockers + 1))
 		fi
 	done <<<"$rows"
-	_pmrc_export_blocking_checks "$blocking_names" "$checks_json"
+	_pmrc_export_blocking_checks "$blocking_names" "$checks_json" "$diagnostic_names"
 	if [[ "$pending" -gt 0 || "$blockers" -gt 0 ]]; then
 		if [[ "$blockers" -gt 0 ]]; then
 			_PULSE_MERGE_PREFLIGHT_BLOCKER_KIND="$PMRC_BLOCKER_CHECKS_FAILED"
@@ -475,6 +481,7 @@ _pulse_merge_preflight_snapshot_gate() {
 	local live_gate_evidence="${_PULSE_REVIEW_GATE_EVIDENCE:-}"
 	local pr_json="" pr_coordinates="" current_head_sha="" base_branch="" required_contexts="" checks_json="" activity_json=""
 	_PULSE_MERGE_PREFLIGHT_BLOCKING_CHECKS_JSON="[]"
+	_PULSE_MERGE_PREFLIGHT_BLOCKING_NAMES=""
 	_PULSE_MERGE_PREFLIGHT_BLOCKER_KIND=""
 
 	pr_json=$(_pmrc_gh_read gh api "repos/${repo_slug}/pulls/${pr_number}" 2>/dev/null) || {

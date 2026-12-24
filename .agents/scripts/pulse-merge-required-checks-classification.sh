@@ -153,24 +153,46 @@ _pmrc_rerun_infrastructure_check() {
 	return 0
 }
 
-# GH#42131: prove from run data that a cancelled run was superseded by a later
-# run of the same workflow on the same head SHA (concurrency cancellation).
+# GH#42131 / GH#43692: prove from run data that a cancelled run was superseded
+# by a later run of the same workflow on the same head SHA (concurrency
+# cancellation).
 # Args: $1=repo_slug $2=head_sha $3=run_json (the cancelled run)
-# Returns: 0=a later same-workflow same-head run exists, 1=confirmed none,
-# 2=lookup failed/unknown (caller must defer, not rerun)
+#       $4=require_success (optional, default 0; 1 requires the newest same-head
+#          run of the workflow to be completed with conclusion=success)
+# Returns: 0=superseded (and newest run succeeded when $4=1), 1=confirmed not
+# superseded (or newest run not successful when $4=1), 2=lookup failed/unknown
+# (caller must defer / keep blocking)
 # Ordering uses run_number (monotonic per workflow; unaffected by same-second
 # created_at ties).
 _pmrc_cancelled_run_superseded() {
-	local repo_slug="$1" head_sha="$2" run_json="$3"
-	local workflow_id="" run_number="" newer=""
+	local repo_slug="$1" head_sha="$2" run_json="$3" require_success="${4:-0}"
+	local workflow_id="" run_number="" newer="" jq_filter=""
 	workflow_id=$(jq -er '.workflow_id | select(. != null)' <<<"$run_json" 2>/dev/null) || return 2
 	run_number=$(jq -er --arg number "$PMRC_JSON_NUMBER" '.run_number | select(type == $number)' <<<"$run_json" 2>/dev/null) || return 2
 	[[ "$workflow_id" =~ ^[0-9]+$ && "$run_number" =~ ^[0-9]+$ && "$head_sha" =~ ^[A-Za-z0-9_-]+$ ]] || return 2
+	if [[ "$require_success" == "1" ]]; then
+		jq_filter="([.workflow_runs[] | select(.run_number > ${run_number})] | sort_by(.run_number) | last) as \$latest | if \$latest == null then \"none\" elif (\$latest.status == \"completed\" and \$latest.conclusion == \"success\") then \"success\" else \"unsuccessful\" end"
+		newer=$(_pmrc_gh_read gh api "repos/${repo_slug}/actions/workflows/${workflow_id}/runs?head_sha=${head_sha}&per_page=100" \
+			--jq "$jq_filter" 2>/dev/null) || return 2
+		case "$newer" in
+		success) return 0 ;;
+		none | unsuccessful) return 1 ;;
+		*) return 2 ;;
+		esac
+	fi
 	newer=$(_pmrc_gh_read gh api "repos/${repo_slug}/actions/workflows/${workflow_id}/runs?head_sha=${head_sha}&per_page=100" \
 		--jq "[.workflow_runs[] | select(.run_number > ${run_number})] | length" 2>/dev/null) || return 2
 	[[ "$newer" =~ ^[0-9]+$ ]] || return 2
 	[[ "$newer" -ge 1 ]] && return 0
 	return 1
+}
+
+# Fetch a GitHub Actions workflow run payload for the given repo and run ID.
+# Args: $1=repo_slug $2=run_id
+_pmrc_fetch_actions_run_json() {
+	local repo_slug="$1" run_id="$2"
+	_pmrc_gh_read gh api "repos/${repo_slug}/actions/runs/${run_id}" 2>/dev/null
+	return $?
 }
 
 # Validate a cancelled run is safe to rerun and print its run_attempt.
@@ -185,7 +207,7 @@ _pmrc_cancelled_rerun_eligible_attempt() {
 	fi
 	_pmrc_actions_incident_blocks_rerun && return 1
 	# A stale check URL must never rerun a different commit or an active run.
-	run_json=$(_pmrc_gh_read gh api "repos/${repo_slug}/actions/runs/${run_id}" 2>/dev/null) || return 1
+	run_json=$(_pmrc_fetch_actions_run_json "$repo_slug" "$run_id") || return 1
 	attempt=$(jq -er --arg head "$head_sha" --arg number "$PMRC_JSON_NUMBER" \
 		--arg cancelled cancelled --arg failure "$PMRC_CHECK_FAILURE" '
 		select(.head_sha == $head and .status == "completed"
@@ -324,10 +346,16 @@ _pmrc_snapshot_load_configured_contexts() {
 	return 0
 }
 
-# Export terminal blocking checks as CI-repair evidence for the router.
-# Args: $1=newline-separated blocking names $2=checks_json
+# Export terminal blocking checks as CI-repair evidence for the router, and
+# export all blocking check names (including non-repairable cancelled checks)
+# for operator diagnostics.
+# Args: $1=newline-separated repairable blocking names $2=checks_json
+#       $3=optional newline-separated diagnostic-only blocking names
 _pmrc_export_blocking_checks() {
-	local blocking_names="$1" checks_json="$2"
+	local blocking_names="$1" checks_json="$2" diagnostic_names="${3:-}"
+	if [[ -n "$blocking_names" || -n "$diagnostic_names" ]]; then
+		_PULSE_MERGE_PREFLIGHT_BLOCKING_NAMES=$(printf '%s%s' "$blocking_names" "$diagnostic_names" | jq -Rsr '[split("\n")[] | select(length > 0)] | unique | join(",")' 2>/dev/null) || _PULSE_MERGE_PREFLIGHT_BLOCKING_NAMES=""
+	fi
 	[[ -n "$blocking_names" ]] || return 0
 	_PULSE_MERGE_PREFLIGHT_BLOCKING_CHECKS_JSON=$(jq -c --arg names "$blocking_names" '
 		($names | split("\n") | map(select(length > 0))) as $blocking_names
@@ -517,12 +545,38 @@ _pmrc_is_superseded_forge_recorder() {
 	run_id="${check_url#*/actions/runs/}"
 	run_id="${run_id%%[/?#]*}"
 	[[ "$run_id" =~ ^[0-9]+$ ]] || return 1
-	fr_json=$(_pmrc_gh_read gh api "repos/${repo_slug}/actions/runs/${run_id}" 2>/dev/null) || return 1
+	fr_json=$(_pmrc_fetch_actions_run_json "$repo_slug" "$run_id") || return 1
 	workflow_id=$(jq -er '.workflow_id | select(. != null)' <<<"$fr_json") || return 1
 	created_at=$(jq -er '.created_at | select(. != null)' <<<"$fr_json") || return 1
 	newer=$(_pmrc_gh_read gh api "repos/${repo_slug}/actions/workflows/${workflow_id}/runs?per_page=20" \
 		--jq "[.workflow_runs[] | select(.created_at > \"${created_at}\")] | length" 2>/dev/null) || return 1
 	[[ "$newer" =~ ^[1-9][0-9]*$ ]] || return 1
 	echo "[pulse-merge] pre-merge snapshot: IGNORED non-required concurrency-superseded forge-event recorder '${name}' for PR #${pr_number} in ${repo_slug} (GH#39664)" >>"$LOGFILE"
+	return 0
+}
+
+# GH#43692: a non-required cancelled check (for example an unexpanded matrix
+# placeholder like `ci / check (${{ matrix.name }})`) from a concurrency-cancelled
+# run is never replaced by a newer run's expanded check names. When a newer run
+# of the same workflow on the same head completed successfully, do not block.
+# Keep blocking when the lookup fails or the newest same-workflow run is not
+# successful.
+# Args: $1=name $2=conclusion $3=required $4=family $5=repo_slug $6=pr_number $7=head_sha $8=check_url
+# Returns: 0=benign superseded cancellation (logged), 1=otherwise
+_pmrc_is_superseded_cancelled_check() {
+	local name="$1" conclusion="$2" required="$3" family="$4" repo_slug="$5" pr_number="$6" head_sha="$7" check_url="${8:-}"
+	local run_id="" run_json="" url_prefix="https://github.com/${repo_slug}/actions/runs/"
+	[[ "$conclusion" == cancelled && "$required" != "$PMRC_BOOL_TRUE" && "$family" != "$PMRC_MAINTAINER_GATE" ]] || return 1
+	[[ "$repo_slug" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ && "$head_sha" =~ ^[A-Za-z0-9_-]+$ ]] || return 1
+	[[ "$check_url" == "${url_prefix}"* ]] || return 1
+	run_id="${check_url#*/actions/runs/}"
+	run_id="${run_id%%[/?#]*}"
+	[[ "$run_id" =~ ^[0-9]+$ ]] || return 1
+	run_json=$(_pmrc_fetch_actions_run_json "$repo_slug" "$run_id") || return 1
+	jq -e --arg head "$head_sha" --arg cancelled cancelled '
+		.head_sha == $head and .status == "completed" and .conclusion == $cancelled
+	' <<<"$run_json" >/dev/null 2>&1 || return 1
+	_pmrc_cancelled_run_superseded "$repo_slug" "$head_sha" "$run_json" 1 || return 1
+	aidevops_log_line "[pulse-merge] pre-merge snapshot: IGNORED non-required superseded cancelled check '${name}' (run=${run_id}) for PR #${pr_number} in ${repo_slug} — newer same-workflow run succeeded on head ${head_sha} (GH#43692)"
 	return 0
 }
