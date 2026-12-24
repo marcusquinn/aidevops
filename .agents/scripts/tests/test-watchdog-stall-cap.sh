@@ -53,6 +53,8 @@ setup_test_env() {
 	# shellcheck source=/dev/null
 	source "$HELPER_SCRIPT" >/dev/null 2>&1
 	set -e
+	# Attempts are simulated below; CI need not have an OpenCode executable.
+	_headless_heal_opencode_binary_for_profile() { return 0; }
 	return 0
 }
 

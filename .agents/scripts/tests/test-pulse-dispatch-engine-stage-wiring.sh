@@ -1411,8 +1411,10 @@ assert_grep \
 	"$DISPATCH_CANDIDATES_LIB"
 assert_grep \
 	"10b3: active claim dedup returns benign rc=3 to suppress Stage failed" \
-	'_dedup_layer6_assignee_and_stale.*&& return 3' \
-	"$DISPATCH_LOCKS"
+	'^[[:space:]]*return 3$' \
+	<(awk '/_dedup_layer6_assignee_and_stale .*; then$/ {claim=1}
+		claim && /^\tfi$/ {exit}
+		claim && /^[[:space:]]*return / {print; exit}' "$DISPATCH_LOCKS")
 assert_grep \
 	"10b4: refill skips candidates blocked by active claim in current cycle" \
 	'skip:already_assigned blocked:' \
