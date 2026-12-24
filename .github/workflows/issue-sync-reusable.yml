@@ -1895,9 +1895,12 @@ jobs:
             SCRIPT_DIR="$GITHUB_WORKSPACE/__aidevops/.agents/scripts"
             # shellcheck source=/dev/null
             source "$SCRIPT_DIR/planning-publisher.sh"
+            # shellcheck source=/dev/null
+            source "$SCRIPT_DIR/ci-skip-directive-lib.sh"
+            PLANS_COMMIT_MSG=$(ci_skip_append_planning_directives "chore: sync PLANS.md status for $TASK_IDS (PR #${PR_NUMBER})")
             if ! planning_publish \
               "$GITHUB_WORKSPACE" \
-              "chore: sync PLANS.md status for $TASK_IDS (PR #${PR_NUMBER}) [skip ci]" \
+              "$PLANS_COMMIT_MSG" \
               origin "$ISSUE_SYNC_TARGET_BRANCH" todo/PLANS.md; then
               echo "::error::Failed to publish PLANS.md status with a fenced planning update"
               exit 1

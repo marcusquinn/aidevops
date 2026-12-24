@@ -16,11 +16,13 @@ source "${ISSUE_SYNC_SCRIPT_DIR}/planning-publisher.sh"
 source "${ISSUE_SYNC_SCRIPT_DIR}/shared-gh-wrappers.sh"
 # shellcheck source=./issue-sync-lib-parse.sh
 source "${ISSUE_SYNC_SCRIPT_DIR}/issue-sync-lib-parse.sh"
+# shellcheck source=./ci-skip-directive-lib.sh
+source "${ISSUE_SYNC_SCRIPT_DIR}/ci-skip-directive-lib.sh"
 
 ISSUE_SYNC_PR_BRANCH="${AIDEVOPS_ISSUE_SYNC_PR_BRANCH:-aidevops/issue-sync-todo}"
 ISSUE_SYNC_PR_MARKER="<!-- aidevops:issue-sync-todo-pr -->"
 ISSUE_SYNC_COMMIT_SUBJECT="chore: sync GitHub issue state to TODO.md"
-ISSUE_SYNC_DEFAULT_COMMIT_MESSAGE="${ISSUE_SYNC_COMMIT_SUBJECT} [skip ci]"
+ISSUE_SYNC_DEFAULT_COMMIT_MESSAGE="${ISSUE_SYNC_COMMIT_SUBJECT} ${CI_SKIP_PLANNING_DIRECTIVES}"
 ISSUE_SYNC_LAST_PUBLISH_OUTPUT=""
 ISSUE_SYNC_LAST_PUBLISH_RESULT=""
 ISSUE_SYNC_BASE_SHA=""
@@ -617,6 +619,7 @@ issue_sync_publish_todo() {
 	local default_branch="$1"
 	local attempts="$2"
 	local commit_msg="$3"
+	commit_msg=$(ci_skip_append_planning_directives "$commit_msg")
 	local repo_path=""
 	local state_dir=""
 	local source_file=""

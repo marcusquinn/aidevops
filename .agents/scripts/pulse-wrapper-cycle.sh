@@ -59,6 +59,10 @@ source "${_pulse_cycle_dir}/pulse-wrapper-cycle-refresh.sh"
 # shellcheck disable=SC1091  # sub-library resolved at runtime via $SCRIPT_DIR
 source "${_pulse_cycle_dir}/pulse-wrapper-cycle-supervisor.sh"
 
+# shellcheck source=./ci-skip-directive-lib.sh
+# shellcheck disable=SC1091  # sub-library resolved at runtime via $SCRIPT_DIR
+source "${_pulse_cycle_dir}/ci-skip-directive-lib.sh"
+
 # shellcheck source=./pulse-wrapper-cycle-stale-blocked.sh
 # shellcheck disable=SC1091  # sub-library resolved at runtime via $SCRIPT_DIR
 source "${_pulse_cycle_dir}/pulse-wrapper-cycle-stale-blocked.sh"
@@ -272,9 +276,11 @@ sync_todo_refs_for_repo() (
 	PLANNING_PUBLICATION_ID=""
 	PLANNING_PUBLISHED_COMMIT=""
 	lifecycle_stage="publication"
+	local publish_msg=""
+	publish_msg=$(ci_skip_append_planning_directives "chore: sync GitHub issue refs to TODO.md")
 	TMPDIR="${AIDEVOPS_TEMP_DIR:-${HOME}/.aidevops/.agent-workspace/tmp}" \
 		AIDEVOPS_PLANNING_BASE_SHA="$base_sha" \
-		planning_publish "$workspace" "chore: sync GitHub issue refs to TODO.md [skip ci]" \
+		planning_publish "$workspace" "$publish_msg" \
 		origin "$branch_name" "$changed_paths" || publication_rc=$?
 	case "$publication_rc" in
 	0) printf '[pulse-wrapper] TODO ref sync status=%s repo=%s commit=%s\n' \
