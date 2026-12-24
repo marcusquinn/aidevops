@@ -14,6 +14,7 @@ from headless_runtime_provider_events import (
     agy_stream_error_record,
     plaintext_model_unavailable,
     provider_event_record,
+    structured_model_not_found,
     structured_model_unavailable,
     structured_quota_error,
     trusted_legacy_record,
@@ -35,7 +36,9 @@ def structured_api_error(obj):
     direct = (
         {"credential_missing": True}
         if error_name == "ProviderAuthError"
-        else provider_event_record(error_name, error) or structured_quota_error(error_name, error)
+        else provider_event_record(error_name, error)
+        or structured_model_not_found(error_name, error)
+        or structured_quota_error(error_name, error)
     )
     if direct:
         return direct
