@@ -668,6 +668,139 @@ else
 fi
 kill "$DEF_PID1" "$DEF_PID2" 2>/dev/null || true
 
+# 14. GH#43689: Linux systemd --user transient-scope detachment for opencode2 start/restart
+SCOPE_HOME="${SANDBOX}/scope-home"
+SCOPE_BIN="${SANDBOX}/scope-bin"
+SCOPE_STATE="${SCOPE_HOME}/.aidevops/runtimes/opencode-v2/state"
+SCOPE_RUN_LOG="${SANDBOX}/systemd-run.log"
+SCOPE_SVC_LOG="${SANDBOX}/scope-service.log"
+mkdir -p "${SCOPE_HOME}/.local/bin" "$SCOPE_BIN" "${SCOPE_STATE}/opencode"
+
+cat >"${SCOPE_BIN}/systemd-run" <<'SH'
+#!/usr/bin/env bash
+printf '%s|caller_xdg_cfg=%s\n' "$*" "${XDG_CONFIG_HOME:-}" >>"${SCOPE_RUN_LOG}"
+while [[ $# -gt 0 ]]; do
+	if [[ "$1" == "--" ]]; then
+		shift
+		break
+	fi
+	shift
+done
+"$@"
+exit $?
+SH
+cat >"${SCOPE_HOME}/.local/bin/opencode2" <<'SH'
+#!/usr/bin/env bash
+fd7_state="closed"
+if ( : >&7 ) 2>/dev/null; then
+	fd7_state="open"
+fi
+printf '%s|xdg_state=%s|xdg_data=%s|xdg_cfg=%s|fd7=%s\n' \
+	"$*" "${XDG_STATE_HOME:-}" "${XDG_DATA_HOME:-}" "${XDG_CONFIG_HOME:-}" "$fd7_state" >>"${SCOPE_SVC_LOG}"
+exit "${FAKE_OPENCODE2_RC:-0}"
+SH
+chmod +x "${SCOPE_BIN}/systemd-run" "${SCOPE_HOME}/.local/bin/opencode2"
+
+# 14a. _opencode_v2_upgrade_service_cmd wraps start/restart in transient scope, skips stop, closes FD 7, never retries.
+: >"$SCOPE_RUN_LOG"
+: >"$SCOPE_SVC_LOG"
+HOME="$SCOPE_HOME" PATH="${SCOPE_BIN}:${PATH}" SCOPE_RUN_LOG="$SCOPE_RUN_LOG" SCOPE_SVC_LOG="$SCOPE_SVC_LOG" \
+	XDG_CONFIG_HOME="${SANDBOX}/caller-xdg-cfg" bash -c '
+	set -euo pipefail
+	source "'"${SCRIPTS_DIR}"'/opencode-v2-runtime-upgrade-lib.sh"
+	systemd_scope_available() { return 0; }
+	exec 7>"'"${SANDBOX}"'/caller-lock.fd"
+	_opencode_v2_upgrade_service_cmd "'"${SCOPE_HOME}"'/.local/bin/opencode2" start \
+		"'"${SANDBOX}"'/v2-state" "'"${SANDBOX}"'/v2-data" "'"${SANDBOX}"'/v2-cfg"
+	_opencode_v2_upgrade_service_cmd "'"${SCOPE_HOME}"'/.local/bin/opencode2" restart
+	_opencode_v2_upgrade_service_cmd "'"${SCOPE_HOME}"'/.local/bin/opencode2" stop \
+		"'"${SANDBOX}"'/v2-state" "'"${SANDBOX}"'/v2-data" "'"${SANDBOX}"'/v2-cfg"
+	fail_rc=0
+	FAKE_OPENCODE2_RC=42 _opencode_v2_upgrade_service_cmd "'"${SCOPE_HOME}"'/.local/bin/opencode2" restart || fail_rc=$?
+	[[ "$fail_rc" -eq 42 ]]
+'
+scope_run_count=$(wc -l <"$SCOPE_RUN_LOG" | tr -d ' ')
+scope_svc_count=$(wc -l <"$SCOPE_SVC_LOG" | tr -d ' ')
+scope_run_1=$(sed -n '1p' "$SCOPE_RUN_LOG")
+scope_run_2=$(sed -n '2p' "$SCOPE_RUN_LOG")
+scope_run_3=$(sed -n '3p' "$SCOPE_RUN_LOG")
+scope_svc_1=$(sed -n '1p' "$SCOPE_SVC_LOG")
+scope_svc_2=$(sed -n '2p' "$SCOPE_SVC_LOG")
+scope_svc_3=$(sed -n '3p' "$SCOPE_SVC_LOG")
+scope_unit_1=$(grep -oE -- '--unit=[^ ]+' <<<"$scope_run_1" || true)
+scope_unit_2=$(grep -oE -- '--unit=[^ ]+' <<<"$scope_run_2" || true)
+scope_unit_3=$(grep -oE -- '--unit=[^ ]+' <<<"$scope_run_3" || true)
+if [[ "$scope_run_count" == "3" && "$scope_svc_count" == "4" ]] &&
+	[[ "$scope_unit_1" == --unit=aidevops-opencode2-service-start-* ]] &&
+	[[ "$scope_unit_2" == --unit=aidevops-opencode2-service-restart-* ]] &&
+	[[ "$scope_unit_3" == --unit=aidevops-opencode2-service-restart-* ]] &&
+	[[ "$scope_unit_2" != "$scope_unit_3" ]] &&
+	[[ "$scope_run_1" == *"--user --scope --collect --quiet"* ]] &&
+	[[ "$scope_run_1" == *"-- env XDG_STATE_HOME=${SANDBOX}/v2-state XDG_DATA_HOME=${SANDBOX}/v2-data XDG_CONFIG_HOME=${SANDBOX}/v2-cfg"* ]] &&
+	[[ "$scope_run_1" == *"|caller_xdg_cfg=${SANDBOX}/caller-xdg-cfg"* ]] &&
+	[[ "$scope_svc_1" == *"service start|xdg_state=${SANDBOX}/v2-state|xdg_data=${SANDBOX}/v2-data|xdg_cfg=${SANDBOX}/v2-cfg|fd7=closed"* ]] &&
+	[[ "$scope_svc_2" == *"service restart|xdg_state=|xdg_data=|xdg_cfg=${SANDBOX}/caller-xdg-cfg|fd7=closed"* ]] &&
+	[[ "$scope_svc_3" == *"service stop|xdg_state=${SANDBOX}/v2-state|xdg_data=${SANDBOX}/v2-data|xdg_cfg=${SANDBOX}/v2-cfg|"* ]]; then
+	_pass "GH#43689 _opencode_v2_upgrade_service_cmd scopes start/restart with unique units, FD hygiene, XDG preservation, skips stop, and does not retry"
+else
+	_fail "GH#43689 _opencode_v2_upgrade_service_cmd scope check failed: run_count=$scope_run_count svc_count=$scope_svc_count run_log='$(cat "$SCOPE_RUN_LOG")' svc_log='$(cat "$SCOPE_SVC_LOG")'"
+fi
+
+# 14b. Both opencode_v2_apply_deferred_bundle_restart and _restart_opencode_v2_service_after_deploy use transient scope on Linux systemd.
+: >"$SCOPE_RUN_LOG"
+: >"$SCOPE_SVC_LOG"
+sleep 30 &
+SCOPE_SVC_PID=$!
+trap 'kill "$SCOPE_SVC_PID" 2>/dev/null || true; rm -rf "$SANDBOX"' EXIT
+printf '{"pid":%s}\n' "$SCOPE_SVC_PID" >"${SCOPE_STATE}/opencode/service.json"
+HOME="$SCOPE_HOME" PATH="${SCOPE_BIN}:${PATH}" SCOPE_RUN_LOG="$SCOPE_RUN_LOG" SCOPE_SVC_LOG="$SCOPE_SVC_LOG" \
+	XDG_CONFIG_HOME="${SANDBOX}/caller-xdg-cfg" bash -c '
+	set -euo pipefail
+	print_warning() { :; }
+	print_success() { :; }
+	source "'"${SCRIPTS_DIR}"'/opencode-v2-runtime-upgrade-lib.sh"
+	source "'"${SCRIPTS_DIR}"'/setup/modules/agent-deploy.sh"
+	systemd_scope_available() { return 0; }
+	opencode_v2_bundle_record_deferral "'"$SCOPE_SVC_PID"'" "busy_sessions" 0 1
+	AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART=1 opencode_v2_apply_deferred_bundle_restart >/dev/null 2>&1
+	AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART=1 _restart_opencode_v2_service_after_deploy
+'
+if [[ "$(wc -l <"$SCOPE_RUN_LOG" | tr -d ' ')" == "2" && "$(wc -l <"$SCOPE_SVC_LOG" | tr -d ' ')" == "2" ]] &&
+	grep -Fq -- "--unit=aidevops-opencode2-service-restart-" "$SCOPE_RUN_LOG" &&
+	! grep -Fq -- "-- env " "$SCOPE_RUN_LOG" &&
+	grep -Fq "service restart|xdg_state=|xdg_data=|xdg_cfg=${SANDBOX}/caller-xdg-cfg|fd7=closed" "$SCOPE_SVC_LOG"; then
+	_pass "GH#43689 deferred bundle restart and post-deploy restart both use transient scope and preserve caller XDG"
+else
+	_fail "GH#43689 bundle/deploy caller scope check failed: run_log='$(cat "$SCOPE_RUN_LOG")' svc_log='$(cat "$SCOPE_SVC_LOG")'"
+fi
+
+# 14c. Non-systemd hosts fall back directly without invoking systemd-run.
+: >"$SCOPE_RUN_LOG"
+: >"$SCOPE_SVC_LOG"
+HOME="$SCOPE_HOME" PATH="${SCOPE_BIN}:${PATH}" SCOPE_RUN_LOG="$SCOPE_RUN_LOG" SCOPE_SVC_LOG="$SCOPE_SVC_LOG" \
+	XDG_CONFIG_HOME="${SANDBOX}/caller-xdg-cfg" bash -c '
+	set -euo pipefail
+	source "'"${SCRIPTS_DIR}"'/opencode-v2-runtime-upgrade-lib.sh"
+	systemd_scope_available() { return 1; }
+	_opencode_v2_upgrade_service_cmd "'"${SCOPE_HOME}"'/.local/bin/opencode2" restart
+'
+if [[ ! -s "$SCOPE_RUN_LOG" ]] &&
+	grep -Fq "service restart|xdg_state=|xdg_data=|xdg_cfg=${SANDBOX}/caller-xdg-cfg|" "$SCOPE_SVC_LOG"; then
+	_pass "GH#43689 non-systemd hosts execute opencode2 service restart directly without systemd-run"
+else
+	_fail "GH#43689 non-systemd fallback check failed: run_log='$(cat "$SCOPE_RUN_LOG")' svc_log='$(cat "$SCOPE_SVC_LOG")'"
+fi
+kill "$SCOPE_SVC_PID" 2>/dev/null || true
+wait "$SCOPE_SVC_PID" 2>/dev/null || true
+
+# 14d. Regression guard: scheduled oneshot units retain KillMode=control-group.
+if grep -Fq 'KillMode=control-group' "${SCRIPTS_DIR}/auto-update-helper-scheduler.sh" &&
+	grep -Fq 'KillMode=control-group' "${SCRIPTS_DIR}/setup/modules/schedulers-linux.sh"; then
+	_pass "GH#43689 auto-update, process-guard, and supervisor-pulse units retain KillMode=control-group"
+else
+	_fail "GH#43689 KillMode=control-group regression guard failed"
+fi
+
 printf '\nV2 launcher/restart/OAuth tests: %d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]] || exit 1
 exit 0

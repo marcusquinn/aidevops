@@ -29,6 +29,12 @@ _OV2U_DEFAULT_BUNDLE_IDLE_QUIET_SECONDS=900
 _OV2U_DEFAULT_TOAST_INTERVAL_SECONDS=86400
 _OV2U_LAST_DEFERRAL_AGE=""
 _OV2U_LAST_DEFERRAL_COUNT=0
+_OV2U_SCOPE_SEQ=0
+if [[ -f "${_OV2U_SCRIPT_DIR}/systemd-scope-launch.sh" ]]; then
+	# shellcheck source=systemd-scope-launch.sh
+	# shellcheck disable=SC1091
+	source "${_OV2U_SCRIPT_DIR}/systemd-scope-launch.sh"
+fi
 
 _opencode_v2_upgrade_info() {
 	local msg="${1:-}"
@@ -254,16 +260,35 @@ _opencode_v2_upgrade_binary_is_isolated() {
 _opencode_v2_upgrade_service_cmd() {
 	local service_bin="$1" subcmd="$2" state_home="${3:-}" data_home="${4:-}" config_home="${5:-}"
 	local rc=0
-	if declare -F timeout_sec >/dev/null 2>&1; then
-		XDG_STATE_HOME="${state_home:-${XDG_STATE_HOME:-}}" \
-			XDG_DATA_HOME="${data_home:-${XDG_DATA_HOME:-}}" \
-			XDG_CONFIG_HOME="${config_home:-${XDG_CONFIG_HOME:-}}" \
-			timeout_sec 60 "$service_bin" service "$subcmd" >/dev/null 2>&1 || rc=$?
+	local -a target_cmd=()
+	if [[ -n "$state_home" || -n "$data_home" || -n "$config_home" ]]; then
+		target_cmd=(env)
+		[[ -n "$state_home" ]] && target_cmd+=("XDG_STATE_HOME=${state_home}")
+		[[ -n "$data_home" ]] && target_cmd+=("XDG_DATA_HOME=${data_home}")
+		[[ -n "$config_home" ]] && target_cmd+=("XDG_CONFIG_HOME=${config_home}")
+		target_cmd+=("$service_bin" service "$subcmd")
 	else
-		XDG_STATE_HOME="${state_home:-${XDG_STATE_HOME:-}}" \
-			XDG_DATA_HOME="${data_home:-${XDG_DATA_HOME:-}}" \
-			XDG_CONFIG_HOME="${config_home:-${XDG_CONFIG_HOME:-}}" \
-			"$service_bin" service "$subcmd" >/dev/null 2>&1 || rc=$?
+		target_cmd=("$service_bin" service "$subcmd")
+	fi
+
+	# GH#43689: on Linux systemd --user hosts, start/restart spawns opencode.exe
+	# via setsid(), which stays in the caller's unit cgroup and is SIGTERMed when
+	# KillMode=control-group oneshot units (auto-update, process-guard, pulse) exit.
+	# Run start/restart synchronously inside its own transient .scope unit.
+	if [[ "$subcmd" == "start" || "$subcmd" == "restart" ]] &&
+		declare -F systemd_scope_available >/dev/null 2>&1 &&
+		declare -F systemd_scope_run >/dev/null 2>&1 &&
+		systemd_scope_available; then
+		_OV2U_SCOPE_SEQ=$((_OV2U_SCOPE_SEQ + 1))
+		local scope_name="aidevops-opencode2-service-${subcmd}-$$-${_OV2U_SCOPE_SEQ}-${RANDOM:-0}"
+		systemd_scope_run --timeout 60 "$scope_name" "aidevops opencode2 service ${subcmd}" "${target_cmd[@]}" >/dev/null 2>&1 || rc=$?
+		return "$rc"
+	fi
+
+	if declare -F timeout_sec >/dev/null 2>&1; then
+		timeout_sec 60 "${target_cmd[@]}" >/dev/null 2>&1 || rc=$?
+	else
+		"${target_cmd[@]}" >/dev/null 2>&1 || rc=$?
 	fi
 	return "$rc"
 }
@@ -875,11 +900,7 @@ opencode_v2_apply_deferred_bundle_restart() {
 	[[ -n "$v2_bin" && -x "$v2_bin" ]] || v2_bin="${HOME}/.local/bin/opencode2"
 	[[ -x "$v2_bin" ]] || return 0
 	local restart_rc=0
-	if declare -F timeout_sec >/dev/null 2>&1; then
-		timeout_sec 60 "$v2_bin" service restart >/dev/null 2>&1 || restart_rc=$?
-	else
-		"$v2_bin" service restart >/dev/null 2>&1 || restart_rc=$?
-	fi
+	_opencode_v2_upgrade_service_cmd "$v2_bin" restart || restart_rc=$?
 	if [[ "$restart_rc" -eq 0 ]]; then
 		opencode_v2_bundle_clear_deferral "$state_home"
 		_opencode_v2_upgrade_info "Applied deferred OpenCode V2 service restart to load the active aidevops bundle"

@@ -18,6 +18,7 @@
 #   - systemd_scope_available
 #   - systemd_scope_pid_in_scope
 #   - systemd_scope_launch
+#   - systemd_scope_run
 
 [[ -n "${_SYSTEMD_SCOPE_LAUNCH_LOADED:-}" ]] && return 0
 _SYSTEMD_SCOPE_LAUNCH_LOADED=1
@@ -87,4 +88,37 @@ systemd_scope_launch() {
 	done
 	printf '%s systemd_scope_unconfirmed\n' "$launched_pid"
 	return 0
+}
+
+#######################################
+# Run a synchronous command once inside its own transient user scope so any
+# detached daemon it spawns leaves the caller's unit cgroup (GH#43689).
+# Preserves the command's exit status and caller environment; closes stdin and
+# inherited FDs 3..9 so spawned daemons cannot pin caller pipes or locks.
+# Contract: caller verifies systemd_scope_available first and never retries
+# directly after a non-zero exit.
+# Args: [--timeout <seconds>] <scope_name> <description> <command...>
+# Returns: command exit status
+#######################################
+systemd_scope_run() {
+	local timeout_secs=0
+	if [[ "${1:-}" == "--timeout" && $# -ge 2 ]]; then
+		timeout_secs="${2:-0}"
+		shift 2
+	fi
+	local scope_name="$1"
+	local description="$2"
+	shift 2
+	local -a cmd=(
+		systemd-run --user --scope --collect --quiet
+		--unit="$scope_name" --description="$description"
+		-- "$@"
+	)
+	local rc=0
+	if [[ "$timeout_secs" =~ ^[0-9]+$ ]] && ((timeout_secs > 0)) && declare -F timeout_sec >/dev/null 2>&1; then
+		timeout_sec "$timeout_secs" "${cmd[@]}" </dev/null 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- || rc=$?
+	else
+		"${cmd[@]}" </dev/null 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- || rc=$?
+	fi
+	return "$rc"
 }
