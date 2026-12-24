@@ -59,9 +59,11 @@ source "${_pulse_cycle_dir}/pulse-wrapper-cycle-refresh.sh"
 # shellcheck disable=SC1091  # sub-library resolved at runtime via $SCRIPT_DIR
 source "${_pulse_cycle_dir}/pulse-wrapper-cycle-supervisor.sh"
 
-# shellcheck source=./ci-skip-directive-lib.sh
-# shellcheck disable=SC1091  # sub-library resolved at runtime via $SCRIPT_DIR
-source "${_pulse_cycle_dir}/ci-skip-directive-lib.sh"
+if [[ -f "${_pulse_cycle_dir}/ci-skip-directive-lib.sh" ]]; then
+	# shellcheck source=./ci-skip-directive-lib.sh
+	# shellcheck disable=SC1091  # sub-library resolved at runtime via $SCRIPT_DIR
+	source "${_pulse_cycle_dir}/ci-skip-directive-lib.sh"
+fi
 
 # shellcheck source=./pulse-wrapper-cycle-stale-blocked.sh
 # shellcheck disable=SC1091  # sub-library resolved at runtime via $SCRIPT_DIR
@@ -276,8 +278,12 @@ sync_todo_refs_for_repo() (
 	PLANNING_PUBLICATION_ID=""
 	PLANNING_PUBLISHED_COMMIT=""
 	lifecycle_stage="publication"
-	local publish_msg=""
-	publish_msg=$(ci_skip_append_planning_directives "chore: sync GitHub issue refs to TODO.md")
+	local publish_msg="chore: sync GitHub issue refs to TODO.md"
+	if declare -F ci_skip_append_planning_directives >/dev/null 2>&1; then
+		publish_msg=$(ci_skip_append_planning_directives "$publish_msg")
+	else
+		publish_msg="${publish_msg} ${CI_SKIP_PLANNING_DIRECTIVES:-[skip ci] [skip render]}"
+	fi
 	TMPDIR="${AIDEVOPS_TEMP_DIR:-${HOME}/.aidevops/.agent-workspace/tmp}" \
 		AIDEVOPS_PLANNING_BASE_SHA="$base_sha" \
 		planning_publish "$workspace" "$publish_msg" \
