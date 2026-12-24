@@ -10,6 +10,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.475] - 2026-12-24
+
+### Changed
+
+- Tests: guard Issue Sync coordinator zip download failures (#43676)
+
+### Fixed
+
+- classify ProviderModelNotFoundError as model_unavailable (#43700)
+- expose token validation sub-reasons and fix slow-detach revocation race (#43699)
+- include Render deploy-skip token in planning publication commits (#43697)
+- unblock superseded cancelled matrix checks and name cancelled blockers (#43696)
+- wrap start/restart in transient systemd user scope on Linux (#43695)
+- repair three Shell Suite Main Health regressions (GH#43684) (#43688)
+- refuse tracked case aliases during nested recovery (GH#43680) (#43681)
+- defer GH#40909 untried-launch stamp commit until launch (#43679)
+
 ## [3.39.474] - 2026-12-23
 
 ### Changed
