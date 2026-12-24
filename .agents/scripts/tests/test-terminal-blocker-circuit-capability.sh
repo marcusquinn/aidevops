@@ -250,6 +250,141 @@ test_untried_runner_fleet_exemption() {
 		exit 0
 	); then status=1; fi
 	print_result "probe=falsified hold lets an untried runner launch once and keeps observed runners held" "$status"
+	_untried_stamp_deferred_commit_checks
+	return 0
+}
+
+# GH#43677: verify Layer 6 is-assigned, downstream scope gate deferral, and
+# fail-closed launch commit using the real pulse dispatch functions.
+# Uses brief, base_comments, expected_stamp, handoff_file from caller scope.
+_untried_stamp_pipeline_commit_checks() {
+	local locks_fn="" core_fn="" launch_fn="" rc=0
+	locks_fn=$(awk '/^check_dispatch_dedup\(\) \{/,/^}$/ { print }' "${SCRIPT_DIR}/pulse-dispatch-locks.sh")
+	core_fn=$(awk '/^_dispatch_dedup_check_layers\(\) \{/,/^}$/ { print }' "${SCRIPT_DIR}/pulse-dispatch-core.sh")
+	launch_fn=$(awk '/^_dlw_commit_pending_untried_stamp\(\) \{/,/^}$/ { print }' "${SCRIPT_DIR}/pulse-dispatch-worker-launch.sh")
+	eval "$locks_fn"
+	eval "$core_fn"
+	eval "$launch_fn"
+	LOGFILE="${AIDEVOPS_TEMP_DIR}/pulse.log"
+	: >"$LOGFILE"
+	_dedup_layer_timed() { shift 3; "$@"; }
+	_dedup_layer1_ledger_check() { return 1; }
+	_dedup_layer2_process_match() { return 1; }
+	_dedup_layer3_title_match() { return 1; }
+	_dedup_audit_alert_locality() { return 1; }
+	_dedup_layer4_pr_evidence() { return 1; }
+	_dedup_layer5_dispatch_comment() {
+		ISSUE_META_JSON="$brief" DISPATCH_REPO_PATH="$TEST_ROOT" \
+			AIDEVOPS_DDH_UNTRIED_STAMP_FILE="${AIDEVOPS_DDH_UNTRIED_STAMP_FILE:-}" \
+			has_dispatch_comment "$1" "$2" "$3"
+	}
+	# (2a) Layer 6 is-assigned deferral after Layer 5 passes does not create the stamp.
+	_dedup_layer6_assignee_and_stale() { printf 'ASSIGNED: issue #42 is assigned to alpha\n'; return 0; }
+	: >"$handoff_file"
+	AIDEVOPS_DDH_UNTRIED_STAMP_FILE="$handoff_file" \
+		check_dispatch_dedup 42 owner/repo "Issue #42" "Check tools" delta >/dev/null 2>&1 || rc=$?
+	[[ "$rc" -eq 3 && ! -e "$expected_stamp" && ! -s "$handoff_file" ]] || return 1
+
+	# (2b) Downstream scope gate deferral after check_dispatch_dedup passes does not create the stamp.
+	_dedup_layer6_assignee_and_stale() { return 1; }
+	_ds_now_ns() { printf '0\n'; }
+	_ds_stage_start() { return 0; }
+	_ds_record() { return 0; }
+	_dispatch_dedup_capacity_gates() { return 0; }
+	_dispatch_dedup_state_label_gates() { return 0; }
+	_dispatch_dedup_dependency_gates() { return 0; }
+	_dlw_preclaim_zero_attempt_backoff() { return 1; }
+	_dispatch_dedup_scope_gates() { return 1; }
+	_check_external_issue_author_gate() { return 1; }
+	local _dispatch_pending_untried_stamp=""
+	rc=0
+	_dispatch_dedup_check_layers 42 owner/repo "Issue #42" "Check tools" delta "$TEST_ROOT" "$brief" || rc=$?
+	[[ "$rc" -eq 1 && -z "$_dispatch_pending_untried_stamp" && ! -e "$expected_stamp" ]] || return 1
+
+	# (2c) Passing all dedup/scope/author gates records pending stamp without writing it yet.
+	_dispatch_dedup_scope_gates() { return 0; }
+	rc=0
+	_dispatch_dedup_check_layers 42 owner/repo "Issue #42" "Check tools" delta "$TEST_ROOT" "$brief" || rc=$?
+	[[ "$rc" -eq 0 && "$_dispatch_pending_untried_stamp" == "$expected_stamp" && ! -e "$expected_stamp" ]] || return 1
+
+	# (3a) Launch commit fails closed when stamp persistence fails.
+	local pre_runtime_reason=""
+	_dlw_pre_runtime_failure() { pre_runtime_reason="$3"; return "$4"; }
+	mkdir -p "${HOME}/.aidevops/logs"
+	: >"${HOME}/.aidevops/logs/terminal-blocker-untried"
+	rc=0
+	_dlw_commit_pending_untried_stamp 42 owner/repo || rc=$?
+	[[ "$rc" -eq 2 && "$pre_runtime_reason" == "untried_stamp_commit_failed" ]] || return 1
+	rm -f "${HOME}/.aidevops/logs/terminal-blocker-untried"
+
+	# (3b) Launch commit writes the stamp and blocks subsequent untried attempts.
+	_dispatch_pending_untried_stamp="$expected_stamp"
+	_dlw_commit_pending_untried_stamp 42 owner/repo || return 1
+	[[ -f "$expected_stamp" && -z "$_dispatch_pending_untried_stamp" ]] || return 1
+	TERMINAL_BLOCKER_SELF_LOGIN='delta' terminal_blocker_fleet_hold_active "$base_comments" "$brief" owner/repo 42 "$TEST_ROOT" >/dev/null || return 1
+	return 0
+}
+
+# GH#43677: has_dispatch_comment must not burn the GH#40909 untried-launch
+# stamp on Layer 5 blocks, Layer 6 is-assigned blocks, or downstream scope/gate
+# deferrals; the stamp is committed only at launch and fails closed on error.
+_untried_stamp_deferred_commit_checks() {
+	local status=0
+	if ! (
+		local brief='{"title":"Check tools","body":"### Files Scope\n- tool.sh"}'
+		local revision="" fingerprint="" base_comments="" active_dispatch_comments=""
+		local expected_stamp="" handoff_file="" now_iso=""
+		HOME="$TEST_ROOT/untried-deferred-home"
+		AIDEVOPS_TEMP_DIR="$TEST_ROOT/untried-deferred-tmp"
+		mkdir -p "$HOME" "$AIDEVOPS_TEMP_DIR"
+		export HOME AIDEVOPS_TEMP_DIR
+		# shellcheck source=../dispatch-dedup-helper.sh
+		source "${SCRIPT_DIR}/dispatch-dedup-helper.sh"
+		revision=$(terminal_blocker_task_revision "$brief" owner/repo 42 "$TEST_ROOT" runner_capability_unmet)
+		fingerprint=$(_terminal_blocker_hash 'v2:runner_capability_unmet')
+		expected_stamp="${HOME}/.aidevops/logs/terminal-blocker-untried/owner--repo--42--${revision}--delta"
+		base_comments=$(jq -nc --arg r "$revision" --arg f "$fingerprint" '
+			["alpha","beta","gamma"] | to_entries | map({id:(.key+1),author:.value,author_association:"MEMBER",
+			created_at:("2026-10-27T10:00:0"+(.key|tostring)+"Z"),body:("CLAIM_RELEASED reason=blocked runner="+.value+" ts=now\n<!-- aidevops:terminal-blocker-observation revision="+$r+" blocker="+$f+" -->"),body_start:"CLAIM_RELEASED"})')
+		now_iso=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+		active_dispatch_comments=$(jq -c --arg ts "$now_iso" '. + [{id:99,author:"alpha",author_association:"MEMBER",created_at:$ts,body:"Dispatching worker for #42",body_start:"Dispatching worker for #42"}]' <<<"$base_comments")
+
+		_terminal_blocker_fleet_ready() { return 0; }
+		_terminal_blocker_fleet_dashboard() { printf '99\n'; return 0; }
+		terminal_blocker_fetch_trusted_comments() { printf '[]\n'; return 0; }
+		_dd_opportunistic_peer_scan() { return 0; }
+		gh() { return 1; }
+
+		# (1a) Layer 5 active Dispatching worker comment blocks without burning the stamp.
+		_dd_fetch_trusted_issue_comments() { printf '%s\n' "$active_dispatch_comments"; return 0; }
+		handoff_file="${AIDEVOPS_TEMP_DIR}/handoff-1a"
+		: >"$handoff_file"
+		ISSUE_META_JSON="$brief" DISPATCH_REPO_PATH="$TEST_ROOT" has_dispatch_comment 42 owner/repo delta >/dev/null 2>&1 || exit 1
+		[[ ! -e "$expected_stamp" ]] || exit 1
+		ISSUE_META_JSON="$brief" DISPATCH_REPO_PATH="$TEST_ROOT" AIDEVOPS_DDH_UNTRIED_STAMP_FILE="$handoff_file" \
+			has_dispatch_comment 42 owner/repo delta >/dev/null 2>&1 || exit 1
+		[[ ! -e "$expected_stamp" && ! -s "$handoff_file" ]] || exit 1
+
+		# (1b) Layer 5 permission peer preference blocks without burning the stamp.
+		_dd_fetch_trusted_issue_comments() { printf '%s\n' "$base_comments"; return 0; }
+		terminal_blocker_permission_peer_preference_active() { return 0; }
+		: >"$handoff_file"
+		ISSUE_META_JSON="$brief" DISPATCH_REPO_PATH="$TEST_ROOT" AIDEVOPS_DDH_UNTRIED_STAMP_FILE="$handoff_file" \
+			has_dispatch_comment 42 owner/repo delta >/dev/null 2>&1 || exit 1
+		[[ ! -e "$expected_stamp" && ! -s "$handoff_file" ]] || exit 1
+		terminal_blocker_permission_peer_preference_active() { return 1; }
+
+		# (1c) Broken/symlink handoff file fails closed and does not bypass the bound.
+		local bad_handoff="${AIDEVOPS_TEMP_DIR}/handoff-link"
+		ln -s "$handoff_file" "$bad_handoff"
+		ISSUE_META_JSON="$brief" DISPATCH_REPO_PATH="$TEST_ROOT" AIDEVOPS_DDH_UNTRIED_STAMP_FILE="$bad_handoff" \
+			has_dispatch_comment 42 owner/repo delta >/dev/null 2>&1 || exit 1
+		[[ ! -e "$expected_stamp" ]] || exit 1
+
+		_untried_stamp_pipeline_commit_checks || exit 1
+		exit 0
+	); then status=1; fi
+	print_result "untried-launch stamp is deferred past Layer 5/Layer 6/scope gates and committed fail-closed at launch (GH#43677)" "$status"
 	return 0
 }
 

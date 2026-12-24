@@ -250,11 +250,45 @@ check_dispatch_dedup() {
 	# dispatch_max a distinct benign rc so the stage wrapper suppresses generic
 	# "Stage failed" noise and refill loops can skip this candidate for the
 	# current pulse cycle (GH#23541).
-	_dedup_layer_timed "$issue_number" "$repo_slug" "dedup.layer5_dispatch_comment" \
-		_dedup_layer5_dispatch_comment "$issue_number" "$repo_slug" "$self_login" && return 3
-	_dedup_layer_timed "$issue_number" "$repo_slug" "dedup.layer6_assignee" \
-		_dedup_layer6_assignee_and_stale "$issue_number" "$repo_slug" "$self_login" && return 3
-	[[ "$_pr_evidence_rc" -eq 2 ]] && return 0
+	# GH#43677: defer any pending GH#40909 untried-launch stamp out of Layer 5
+	# so a Layer 6 block or draft-PR deferral never burns the runner's one-launch
+	# exemption. Direct callers without AIDEVOPS_DDH_UNTRIED_STAMP_FILE use a
+	# private scratch file that is discarded on exit.
+	local _local_untried_stamp_file=""
+	local _active_untried_stamp_file="${AIDEVOPS_DDH_UNTRIED_STAMP_FILE:-}"
+	if [[ -z "$_active_untried_stamp_file" ]]; then
+		local _stamp_tmp_dir="${AIDEVOPS_TEMP_DIR:-${HOME}/.aidevops/.agent-workspace/tmp}"
+		mkdir -p "$_stamp_tmp_dir" 2>/dev/null || true
+		_local_untried_stamp_file=$(
+			umask 077
+			mktemp "${_stamp_tmp_dir}/untried-stamp.XXXXXX" 2>/dev/null
+		) || _local_untried_stamp_file=""
+		_active_untried_stamp_file="$_local_untried_stamp_file"
+	fi
+	if AIDEVOPS_DDH_UNTRIED_STAMP_FILE="$_active_untried_stamp_file" \
+		_dedup_layer_timed "$issue_number" "$repo_slug" "dedup.layer5_dispatch_comment" \
+		_dedup_layer5_dispatch_comment "$issue_number" "$repo_slug" "$self_login"; then
+		[[ -z "$_local_untried_stamp_file" ]] || rm -f "$_local_untried_stamp_file" 2>/dev/null || true
+		return 3
+	fi
+	if _dedup_layer_timed "$issue_number" "$repo_slug" "dedup.layer6_assignee" \
+		_dedup_layer6_assignee_and_stale "$issue_number" "$repo_slug" "$self_login"; then
+		if [[ -n "$_local_untried_stamp_file" ]]; then
+			rm -f "$_local_untried_stamp_file" 2>/dev/null || true
+		elif [[ -n "$_active_untried_stamp_file" && -f "$_active_untried_stamp_file" && ! -L "$_active_untried_stamp_file" ]]; then
+			: >"$_active_untried_stamp_file" 2>/dev/null || true
+		fi
+		return 3
+	fi
+	if [[ "$_pr_evidence_rc" -eq 2 ]]; then
+		if [[ -n "$_local_untried_stamp_file" ]]; then
+			rm -f "$_local_untried_stamp_file" 2>/dev/null || true
+		elif [[ -n "$_active_untried_stamp_file" && -f "$_active_untried_stamp_file" && ! -L "$_active_untried_stamp_file" ]]; then
+			: >"$_active_untried_stamp_file" 2>/dev/null || true
+		fi
+		return 0
+	fi
+	[[ -z "$_local_untried_stamp_file" ]] || rm -f "$_local_untried_stamp_file" 2>/dev/null || true
 
 	return 1
 }

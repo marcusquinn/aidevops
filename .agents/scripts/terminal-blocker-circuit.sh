@@ -1695,10 +1695,17 @@ _terminal_blocker_untried_launch() {
 
 # Spend the pending untried-launch stamp. Call only when dispatch commits to
 # launching; a failed launch keeps the stamp spent (one launch per runner).
+# Optional $1 overrides _TBC_UNTRIED_STAMP for deferred cross-process handoff
+# (GH#43677) and must resolve to a direct child of the untried-stamp directory.
 terminal_blocker_untried_commit() {
-	local stamp="$_TBC_UNTRIED_STAMP"
+	local stamp="${1:-$_TBC_UNTRIED_STAMP}"
 	_TBC_UNTRIED_STAMP=""
 	[[ -n "$stamp" ]] || return 0
+	local dir="${HOME}/.aidevops/logs/terminal-blocker-untried"
+	local base="${stamp#"${dir}/"}"
+	if [[ "$stamp" != "${dir}/"* || -z "$base" || "$base" == */* || "$base" == "." || "$base" == ".." || "$stamp" == *$'\n'* ]]; then
+		return 1
+	fi
 	[[ ! -e "$stamp" && ! -L "$stamp" ]] || return 0
 	mkdir -p "${stamp%/*}" 2>/dev/null || return 1
 	printf '%s\n' "$(date +%s)" >"$stamp" 2>/dev/null || return 1
