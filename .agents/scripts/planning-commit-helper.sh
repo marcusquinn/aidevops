@@ -23,6 +23,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit
 source "${SCRIPT_DIR}/shared-constants.sh"
 # shellcheck source=./planning-publisher.sh
 source "${SCRIPT_DIR}/planning-publisher.sh"
+# shellcheck source=./ci-skip-directive-lib.sh
+source "${SCRIPT_DIR}/ci-skip-directive-lib.sh"
 
 set -euo pipefail
 
@@ -653,8 +655,10 @@ commit_planning_files() {
 	fi
 	local changed_paths=""
 	changed_paths=$(_planning_publish_changed_paths "$repo_root")
+	local direct_commit_msg=""
+	direct_commit_msg=$(ci_skip_append_planning_directives "$commit_msg")
 	if AIDEVOPS_PLANNING_WRITE_RECEIPT=true \
-		planning_publish "$repo_root" "$commit_msg" origin "$default_branch" "$changed_paths"; then
+		planning_publish "$repo_root" "$direct_commit_msg" origin "$default_branch" "$changed_paths"; then
 		if [[ "$PLANNING_PUBLISHED_COMMIT" != "$PLANNING_PUBLICATION_SOURCE_HEAD" &&
 			(-z "$PLANNING_PUBLICATION_RECEIPT" || -z "$PLANNING_PUBLICATION_HANDOFF_ID") ]]; then
 			log_error "Planning files reached the remote branch, but no verified checkout-free merge handoff receipt is available"

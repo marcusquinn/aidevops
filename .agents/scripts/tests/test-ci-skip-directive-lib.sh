@@ -51,4 +51,16 @@ rc=0
 ci_skip_directive_in_head HEAD "$d" || rc=$?
 check "clean not flagged" 1 "$rc"
 
+# GH#43691: planning-only direct commit skip directive set includes Render token
+check "planning directives include [skip ci] and [skip render]" "[skip ci] [skip render]" "$CI_SKIP_PLANNING_DIRECTIVES"
+check "append directives to bare subject" "chore: sync [skip ci] [skip render]" "$(ci_skip_append_planning_directives "chore: sync")"
+check "append missing Render token without duplicating [skip ci]" "chore: sync [skip ci] [skip render]" "$(ci_skip_append_planning_directives "chore: sync [skip ci]")"
+check "append directives idempotent" "chore: sync [skip ci] [skip render]" "$(ci_skip_append_planning_directives "chore: sync [skip ci] [skip render]")"
+multiline_msg=$'chore: sync\n\nBody line'
+expected_multiline=$'chore: sync [skip ci] [skip render]\n\nBody line'
+check "append directives preserves commit body" "$expected_multiline" "$(ci_skip_append_planning_directives "$multiline_msg")"
+rc=0
+ci_skip_directive_in_text "feat: app change [skip render]" || rc=$?
+check "Render token alone does not trigger GitHub CI-skip detector" 1 "$rc"
+
 exit "$fail"

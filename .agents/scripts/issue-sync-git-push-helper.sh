@@ -16,6 +16,8 @@ source "${ISSUE_SYNC_SCRIPT_DIR}/planning-publisher.sh"
 source "${ISSUE_SYNC_SCRIPT_DIR}/shared-gh-wrappers.sh"
 # shellcheck source=./issue-sync-lib-parse.sh
 source "${ISSUE_SYNC_SCRIPT_DIR}/issue-sync-lib-parse.sh"
+# shellcheck source=./ci-skip-directive-lib.sh
+source "${ISSUE_SYNC_SCRIPT_DIR}/ci-skip-directive-lib.sh"
 
 ISSUE_SYNC_PR_BRANCH="${AIDEVOPS_ISSUE_SYNC_PR_BRANCH:-aidevops/issue-sync-todo}"
 ISSUE_SYNC_PR_MARKER="<!-- aidevops:issue-sync-todo-pr -->"
@@ -63,7 +65,7 @@ issue_sync_is_gh006() {
 issue_sync_pr_commit_message() {
 	local commit_msg="$1"
 	local sanitized=""
-	sanitized=$(printf '%s\n' "$commit_msg" | sed -E 's/[[:space:]]*\[skip ci\]//g')
+	sanitized=$(printf '%s\n' "$commit_msg" | sed -E 's/[[:space:]]*\[skip (render|ci)\]//g')
 	[[ -n "$sanitized" ]] || sanitized="$ISSUE_SYNC_COMMIT_SUBJECT"
 	printf '%s\n' "$sanitized"
 	return 0
@@ -617,6 +619,8 @@ issue_sync_publish_todo() {
 	local default_branch="$1"
 	local attempts="$2"
 	local commit_msg="$3"
+	local direct_msg
+	direct_msg=$(ci_skip_append_planning_directives "$commit_msg") || return 1
 	local repo_path=""
 	local state_dir=""
 	local source_file=""
@@ -656,7 +660,7 @@ issue_sync_publish_todo() {
 		AIDEVOPS_PLANNING_PARENT_BRANCH="" \
 			AIDEVOPS_PLANNING_BASE_SHA="$ISSUE_SYNC_BASE_SHA" \
 			PLANNING_PUBLISH_MAX_RETRIES=1 \
-			issue_sync_capture_planning_publish "$repo_path" "$commit_msg" origin \
+			issue_sync_capture_planning_publish "$repo_path" "$direct_msg" origin \
 			"$default_branch" TODO.md "$output_file" || rc=$?
 		cp -p "$source_file" "${repo_path}/TODO.md" || {
 			rm -rf "$state_dir"

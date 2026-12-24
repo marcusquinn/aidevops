@@ -9,6 +9,12 @@ _PULSE_TODO_HANDOFF_CLOSED="closed"
 _PULSE_TODO_HANDOFF_PREFIX="aidevops/pulse-todo-"
 _PULSE_TODO_ARCHIVE_PREFIX="aidevops/pulse-todo-archive-"
 
+if ! declare -F ci_skip_append_planning_directives >/dev/null 2>&1 &&
+	[[ -f "${BASH_SOURCE[0]%/*}/ci-skip-directive-lib.sh" ]]; then
+	# shellcheck source=./ci-skip-directive-lib.sh
+	source "${BASH_SOURCE[0]%/*}/ci-skip-directive-lib.sh"
+fi
+
 _pulse_todo_handoff_identity() {
 	local workspace="$1" repo_slug="$2" base_sha="$3" changed_paths="$4" kind="${5:-todo}"
 	local snapshot="" digest="" prefix="$_PULSE_TODO_HANDOFF_PREFIX"
@@ -241,7 +247,12 @@ pulse_todo_archive_stage() {
 	local workspace="$1" repo_slug="$2" default_branch="$3" base_sha="$4" script_dir="$5"
 	local helper="${script_dir}/todo-archive-helper.sh" log="${WRAPPER_LOGFILE:-/dev/null}"
 	local out="" moved="" pending_url="" open_file="" open_count="" changed_paths="" rc=0
-	local msg="chore: archive done TODO rows to todo/done/ [skip ci]"
+	local msg="chore: archive done TODO rows to todo/done/"
+	if declare -F ci_skip_append_planning_directives >/dev/null 2>&1; then
+		msg=$(ci_skip_append_planning_directives "$msg")
+	else
+		msg="${msg} ${CI_SKIP_PLANNING_DIRECTIVES:-[skip ci] [skip render]}"
+	fi
 	[[ -f "$helper" ]] || return 10
 	out=$(bash "$helper" archive --repo "$workspace" --dry-run) || {
 		printf '[pulse-wrapper] TODO archive status=retryable_failure stage=probe repo=%s\n' "$repo_slug" >>"$log"
