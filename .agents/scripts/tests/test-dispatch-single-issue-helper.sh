@@ -497,6 +497,137 @@ FIXTURE
 	return 0
 }
 
+_test_setup_slow_detach_fixtures() {
+	local root="$1"
+	mkdir -p "$root/bin" "$root/home" "$root/repo" "$root/logs"
+	cat >"$root/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "auth" && "${2:-}" == "token" ]]; then
+	printf '%s\n' 'fixture-delegated-token-not-real'
+	exit 0
+fi
+exit 0
+STUB
+	cat >"$root/bin/curl" <<'STUB'
+#!/usr/bin/env bash
+cat >/dev/null
+for arg in "$@"; do
+	if [[ "$arg" == '%{http_code}' ]]; then
+		printf '200'
+		exit 0
+	fi
+done
+printf '{}'
+exit 0
+STUB
+	cat >"$root/slow-runtime" <<'FIXTURE'
+#!/usr/bin/env bash
+set -euo pipefail
+SCRIPT_DIR="$FIXTURE_SCRIPTS"
+source "$SCRIPT_DIR/headless-runtime-lib.sh"
+source "$SCRIPT_DIR/headless-runtime-run.sh"
+source "$SCRIPT_DIR/headless-runtime-worker-prepare.sh"
+source "$SCRIPT_DIR/shared-temp-workspace.sh"
+_hrff_capture_external_outcome_contract() { return 0; }
+_ensure_valid_launch_cwd() { return 0; }
+_validate_issue_worker_env_contract() { return 0; }
+_recover_deleted_cwd_before_launch() { return 0; }
+role=worker private_workload=0 detach=0
+session_key="$FIXTURE_SESSION" work_dir="$WORKER_WORKTREE_PATH" title=fixture prompt=fixture
+_cmd_run_stop=0
+for arg in "$@"; do [[ "$arg" != --detach ]] || detach=1; done
+shift
+# Simulate a slow outer --detach launcher (>3s) without slowing preflight.
+if [[ "$detach" -eq 1 && "${AIDEVOPS_GIT_AUTH_PREFLIGHT_ONLY:-0}" != "1" ]]; then
+	sleep 3.3
+fi
+_prepare_cmd_run_environment "$@" || exit 1
+[[ "$_cmd_run_stop" != 1 ]] || exit 0
+# Detached child: token must still exist and validate cleanly after slow detach.
+[[ -f "$AIDEVOPS_GIT_AUTH_TOKEN_FILE" ]] || exit 1
+_headless_git_auth_sandbox_env_is_normalized || exit 1
+printf '%s\n' "$$" >"$FIXTURE_ROOT/child.pid"
+printf '[lifecycle] worker_started session=%s\n' "$session_key"
+for ((tick = 0; tick < 80; tick++)); do
+	[[ ! -f "$FIXTURE_ROOT/release-child" ]] || break
+	sleep 0.1
+done
+cleanup_headless_git_auth
+printf '%s\n' cleaned >"$FIXTURE_ROOT/cleaned"
+FIXTURE
+	chmod 700 "$root/bin/gh" "$root/bin/curl" "$root/slow-runtime"
+	return 0
+}
+
+# GH#43694: exercise real worker-token-helper.sh create (delegated strategy) +
+# --local-only validation across a slow outer --detach wrapper (>3s) so neither
+# create/validate drift nor premature PID-resolution revocation can regress.
+test_delegated_token_create_validate_and_slow_detach_contract() {
+	local root="" result=0
+	root=$(mktemp -d)
+	root=$(cd "$root" && pwd -P)
+	_test_setup_slow_detach_fixtures "$root"
+	(
+		export HOME="$root/home" PATH="$root/bin:$PATH"
+		export GH_TOKEN="fixture-delegated-token-not-real"
+		export FIXTURE_ROOT="$root" FIXTURE_SCRIPTS="$_DSI_SCRIPT_DIR"
+		export FIXTURE_SESSION="slow-detach-43694-$$"
+		export AIDEVOPS_WORKSPACE_DIR="$root/workspace"
+		export AIDEVOPS_DSI_READY_TIMEOUT_SECONDS=15
+		export AIDEVOPS_DSI_STARTUP_STABILITY_TENTHS=3
+		export AIDEVOPS_DSI_PID_RESOLVE_TIMEOUT_SECONDS=10
+		command git -C "$root/repo" init -q
+		command git -C "$root/repo" remote add origin https://github.com/owner/repo.git
+		_DSI_TOKEN_HELPER="$_DSI_SCRIPT_DIR/worker-token-helper.sh"
+		_DSI_ASKPASS_HELPER="$_DSI_SCRIPT_DIR/github-auth-askpass.sh"
+		_DSI_HEADLESS="$root/slow-runtime"
+		_DSI_LOG_DIR="$root/logs"
+		_DSI_WORKTREE_PATH="$root/repo"
+		_DSI_ISSUE_URL="https://github.com/owner/repo/issues/43694"
+		_DSI_ISSUE_TITLE="GH#43694 slow detach fixture"
+		_DSI_TIER="thinking"
+		_DSI_SELECTED_MODEL=""
+		_DSI_ARG_AGENT="Build+"
+		_DSI_MANAGED_WORKTREE=0
+		_DSI_DISPATCH_BASE_BRANCH="main"
+		_dsi_register_ledger() {
+			printf '%s\n' "$4" >"$root/ledger.pid"
+			return 0
+		}
+		_dsi_prepare_worker_git_auth owner/repo "$root/repo" fixture >/dev/null 2>&1 || exit 1
+		local created_token="$_DSI_GIT_AUTH_TOKEN_FILE"
+		[[ -f "$created_token" && -f "${created_token%.token}.meta" ]] || exit 1
+		[[ "$(jq -r '.strategy' "${created_token%.token}.meta")" == "delegated" ]] || exit 1
+		# Direct --local-only validation against the real created token must pass with empty stdout.
+		local local_out=""
+		local_out=$("$_DSI_TOKEN_HELPER" validate --token-file "$created_token" --repo owner/repo --local-only 2>/dev/null) || exit 1
+		[[ -z "$local_out" ]] || exit 1
+		# Full _dsi_launch_and_report must wait out the >3s detach without revoking the token.
+		_dsi_launch_and_report 43694 owner/repo fixture "$FIXTURE_SESSION" >/dev/null 2>&1 || exit 1
+		[[ -f "$root/child.pid" && -f "$root/ledger.pid" ]] || exit 1
+		local child_pid="" ledger_pid=""
+		child_pid=$(<"$root/child.pid")
+		ledger_pid=$(<"$root/ledger.pid")
+		[[ "$child_pid" =~ ^[0-9]+$ && "$ledger_pid" == "$child_pid" ]] || exit 1
+		[[ -f "$created_token" ]] || exit 1
+		: >"$root/release-child"
+		local wait_tick=0
+		for ((wait_tick = 0; wait_tick < 50; wait_tick++)); do
+			[[ ! -f "$root/cleaned" ]] || break
+			sleep 0.1
+		done
+		[[ -f "$root/cleaned" && ! -e "$created_token" ]] || exit 1
+	) || result=1
+	if [[ -f "$root/child.pid" ]]; then
+		local leftover_pid=""
+		leftover_pid=$(<"$root/child.pid")
+		kill "$leftover_pid" 2>/dev/null || true
+	fi
+	rm -rf "$root"
+	print_result "real delegated token create+validate survives >3s outer detach without premature revocation (GH#43694)" "$result"
+	return 0
+}
+
 test_askpass_rejects_changed_origin() {
 	local test_dir="" home_dir="" repo_dir="" token_dir="" token_file=""
 	test_dir=$(mktemp -d)
@@ -1093,6 +1224,7 @@ _run_tests() {
 	test_launch_worker_forwards_github_login
 	test_launch_worker_forwards_auto_merge_policy
 	test_launch_worker_forwards_bounded_git_auth
+	test_delegated_token_create_validate_and_slow_detach_contract
 	test_askpass_rejects_changed_origin
 	test_origin_identity_drift_prerequisite_and_repair
 	test_create_worktree_uses_target_repo_path
@@ -1108,6 +1240,9 @@ _run_tests() {
 	test_launch_report_waits_before_success_message
 	test_runtime_profile_helper_guard_blocks_skewed_helper
 	test_readiness_rejects_post_marker_startup_crash_with_excerpt
+	test_resolve_worker_pid_waits_for_live_launcher_and_rechecks_on_exit
+	test_readiness_rechecks_dispatched_pid_when_launcher_exits_late
+	test_prelaunch_reset_preserves_token_while_detached_worker_alive
 	test_prelaunch_signal_trap_resets_and_disarms
 	test_live_dispatch_detects_issue_repo
 	test_guard_blocks_ledger_duplicate
