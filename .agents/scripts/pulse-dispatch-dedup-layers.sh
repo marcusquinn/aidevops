@@ -492,6 +492,7 @@ _dedup_layer5_dispatch_comment() {
 		local dispatch_comment_output=""
 		if dispatch_comment_output=$(ISSUE_META_JSON="${ISSUE_META_JSON:-}" \
 			DISPATCH_REPO_PATH="${DISPATCH_REPO_PATH:-}" \
+			AIDEVOPS_DDH_UNTRIED_STAMP_FILE="${AIDEVOPS_DDH_UNTRIED_STAMP_FILE:-}" \
 			"$dedup_helper" has-dispatch-comment "$issue_number" "$repo_slug" "$self_login" 2>>"$LOGFILE"); then
 			echo "[pulse-wrapper] Dedup: #${issue_number} in ${repo_slug} has active dispatch comment — ${dispatch_comment_output}" >>"$LOGFILE"
 			printf '%s\n' "$dispatch_comment_output"

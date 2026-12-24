@@ -1366,6 +1366,32 @@ _dlw_filter_merged_feedback() {
 	return 0
 }
 
+# GH#43677: spend any deferred GH#40909 untried-launch stamp only when dispatch
+# has passed every read-only, scope, author, claim, worktree, and ownership
+# gate and is about to spawn the worker. Fails closed before spawn if stamp
+# persistence fails; once committed, a subsequent spawn failure keeps it spent.
+_dlw_commit_pending_untried_stamp() {
+	local issue_number="$1"
+	local repo_slug="$2"
+	local pending_stamp="${_dispatch_pending_untried_stamp:-}"
+	_dispatch_pending_untried_stamp=""
+	[[ -n "$pending_stamp" ]] || return 0
+	if ! declare -F terminal_blocker_untried_commit >/dev/null 2>&1; then
+		local tbc_script="${SCRIPT_DIR:-${BASH_SOURCE[0]%/*}}/terminal-blocker-circuit.sh"
+		if [[ -r "$tbc_script" ]]; then
+			# shellcheck source=terminal-blocker-circuit.sh
+			source "$tbc_script"
+		fi
+	fi
+	if ! declare -F terminal_blocker_untried_commit >/dev/null 2>&1 ||
+		! terminal_blocker_untried_commit "$pending_stamp"; then
+		echo "[dispatch_worker_launch] ERROR: untried-launch stamp persistence failed for #${issue_number} (${repo_slug}); aborting before worker spawn (GH#43677)" >>"$LOGFILE"
+		_dlw_pre_runtime_failure "$issue_number" "$repo_slug" "untried_stamp_commit_failed" 2 || return $?
+		return 1
+	fi
+	return 0
+}
+
 _dispatch_launch_worker() {
 	local issue_number="$1"
 	local repo_slug="$2"
@@ -1447,6 +1473,7 @@ _dispatch_launch_worker() {
 	_dlw_start_codegraph_init "$issue_number" "$worker_worktree_path"
 
 	_dlw_live_issue_open_guard "$issue_number" "$repo_slug" "$self_login" || return 1
+	_dlw_commit_pending_untried_stamp "$issue_number" "$repo_slug" || return $?
 	_ds_t0=$(_ds_now_ns)
 	if ! worker_pid=$(_dlw_nohup_launch "$issue_number" "$repo_slug" "$dispatch_title" "$issue_title" \
 		"$session_key" "$worker_log" "$launch_prompt" "$repo_path" \
