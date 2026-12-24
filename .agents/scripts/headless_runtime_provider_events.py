@@ -145,36 +145,28 @@ def provider_event_record(error_name, error):
     return {"event_result": result}
 
 
+def _match_structured_error_event(error_name, error, names, result):
+    data = error.get("data") if isinstance(error.get("data"), dict) else {}
+    candidates = (
+        str(error_name or "").lower(),
+        str(error.get("code") or "").lower(),
+        str(error.get("type") or "").lower(),
+        str(data.get("code") or "").lower(),
+        str(data.get("type") or "").lower(),
+    )
+    return {"event_result": result} if any(candidate in names for candidate in candidates) else None
+
+
 def structured_quota_error(error_name, error):
     """GH#42875: recognize direct Codex/OpenCode structured quota error events
     such as error.type=usage_limit_reached or error.name=AI.Error.QuotaExceeded.
     """
-    data = error.get("data") if isinstance(error.get("data"), dict) else {}
-    candidates = (
-        str(error_name or "").lower(),
-        str(error.get("code") or "").lower(),
-        str(error.get("type") or "").lower(),
-        str(data.get("code") or "").lower(),
-        str(data.get("type") or "").lower(),
-    )
-    if any(candidate in QUOTA_EVENT_NAMES for candidate in candidates):
-        return {"event_result": _QUOTA_EVENT_RESULT}
-    return None
+    return _match_structured_error_event(error_name, error, QUOTA_EVENT_NAMES, _QUOTA_EVENT_RESULT)
 
 
 def structured_model_not_found(error_name, error):
     """GH#43693: recognize OpenCode ProviderModelNotFoundError events."""
-    data = error.get("data") if isinstance(error.get("data"), dict) else {}
-    candidates = (
-        str(error_name or "").lower(),
-        str(error.get("code") or "").lower(),
-        str(error.get("type") or "").lower(),
-        str(data.get("code") or "").lower(),
-        str(data.get("type") or "").lower(),
-    )
-    if any(candidate in MODEL_NOT_FOUND_EVENT_NAMES for candidate in candidates):
-        return {"event_result": _MODEL_NOT_FOUND_RESULT}
-    return None
+    return _match_structured_error_event(error_name, error, MODEL_NOT_FOUND_EVENT_NAMES, _MODEL_NOT_FOUND_RESULT)
 
 
 def structured_model_unavailable(record, details):
