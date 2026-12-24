@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import stat
 import tempfile
+import unicodedata
 
 from .cleanup_plan import _runs, never_owned_authorized
 from .directory_handle import DirectoryHandle
@@ -123,13 +124,42 @@ def require_trash_entry(target: Path, plan: dict) -> None:
         raise StoreConflict("retirement-trash-entry-changed")
 
 
+def _entry_key(name: str) -> str:
+    """Conservatively refuse case and normalization aliases on every volume."""
+    return unicodedata.normalize("NFD", name.casefold())
+
+
+def _check_tracked_entry(command: list[str], entry_name: str) -> None:
+    target = _entry_key(entry_name)
+    staged = _run([*command, "ls-files", "-z", "--", f":(icase,literal){TRASH_NAME}"], timeout=10)
+    for path in staged.split("\0"):
+        if not path:
+            continue
+        _, separator, nested = path.partition("/")
+        if not separator or _entry_key(nested.partition("/")[0]) == target:
+            raise ValueError("tracked-nested-trash")
+
+    # ls-tree lacks icase pathspecs. Inspect only the top level and each
+    # matching root's immediate children, using Git's actual tree spelling.
+    roots = _run([*command, "ls-tree", "-z", "HEAD"], timeout=10)
+    for record in roots.split("\0"):
+        metadata, _, root = record.partition("\t")
+        if _entry_key(root) != TRASH_NAME:
+            continue
+        if metadata.split(" ")[1:2] != ["tree"]:
+            raise ValueError("tracked-nested-trash")
+        children = _run([*command, "ls-tree", "-z", "--name-only", f"HEAD:{root}"], timeout=10)
+        if any(_entry_key(name) == target for name in children.split("\0")):
+            raise ValueError("tracked-nested-trash")
+
+
 def _untracked_outer(outer: Path, entry_name: str) -> Path:
     """Require a linked outer tree and no tracked target entry in HEAD or the index.
 
     Only the target entry is probed (GH#43534): a sibling an old commit tracked
     under the trash root is never moved, so it must not strand an untracked
-    entry. `--literal-pathspecs` keeps glob or magic characters in the name
-    from matching anything but that exact path. The trash root itself must be
+    entry. Compare names as data, never as globs or pathspec magic.
+    The trash root itself must be
     untracked or a tracked tree: a tracked file, symlink or gitlink there
     still refuses.
     """
@@ -140,16 +170,7 @@ def _untracked_outer(outer: Path, entry_name: str) -> Path:
     git = native_git(os.environ.copy())
     if not git:
         raise ValueError("git-unavailable")
-    command = [git, "--literal-pathspecs", "-C", str(outer)]
-    pathspec = f"{TRASH_NAME}/{entry_name}"
-    for probe in (["ls-files", "-z"], ["ls-tree", "-z", "HEAD"]):
-        if _run([*command, *probe, "--", pathspec], timeout=10):
-            raise ValueError("tracked-nested-trash")
-    staged = _run([*command, "ls-files", "-z", "--", TRASH_NAME], timeout=10)
-    committed = _run([*command, "ls-tree", "-z", "HEAD", "--", TRASH_NAME], timeout=10)
-    if (TRASH_NAME in staged.split("\0")
-            or (committed and committed.split(" ", 2)[1:2] != ["tree"])):
-        raise ValueError("tracked-nested-trash")
+    _check_tracked_entry([git, "-C", str(outer)], entry_name)
     return admin.parent
 
 

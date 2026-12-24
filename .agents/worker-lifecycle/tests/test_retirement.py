@@ -472,6 +472,36 @@ class RetirementContract(unittest.TestCase):
         self.git("worktree", "prune")
         return entry
 
+    def check_tracked_recovery_refusal(self, mode, path):
+        self.create_nested()
+        trash.trash_root(self.outer).mkdir(mode=0o700)
+        entry = self.stale_nested("nested.abcdef012345")
+        oid = (self.git("rev-parse", "HEAD") if mode == "160000" else
+               self.git("hash-object", "-w", str(entry / "work.txt")))
+        outer = ("-C", str(self.outer))
+        self.git(*outer, "update-index", "--add", "--cacheinfo", f"{mode},{oid},{path}")
+        for state in ("index", "HEAD"):
+            if state == "HEAD":
+                self.commit_outer("track recovery alias")
+                self.git(*outer, "update-index", "--force-remove", "--", path)
+            with self.subTest(state=state):
+                with self.assertRaisesRegex(ValueError, "tracked-nested-trash"):
+                    recover_nested(self.base, entry, self.output)
+                self.assertTrue(entry.is_dir())
+                self.assertEqual(list(self.output.iterdir()), [])
+
+    def test_recovery_refuses_case_variant_descendant(self):
+        self.check_tracked_recovery_refusal("100644", ".Reclaim-Trash/Nested.abcdef012345/work.txt")
+
+    def test_recovery_refuses_file_root(self):
+        self.check_tracked_recovery_refusal("100644", ".reclaim-trash")
+
+    def test_recovery_refuses_symlink_root(self):
+        self.check_tracked_recovery_refusal("120000", ".reclaim-trash")
+
+    def test_recovery_refuses_gitlink_root(self):
+        self.check_tracked_recovery_refusal("160000", ".reclaim-trash")
+
     def test_recovery_allows_untracked_entry_beside_tracked_sibling(self):
         """GH#43534: only the target entry's own tracked paths refuse recovery."""
         self.create_nested()
