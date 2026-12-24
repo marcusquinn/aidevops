@@ -982,6 +982,81 @@ EOF
 	return 0
 }
 
+test_v2_service_restart_systemd_scope() {
+	local scope_home="${TEST_ROOT}/v2-scope-home"
+	local scope_bin="${TEST_ROOT}/v2-scope-bin"
+	local v2_root="${scope_home}/.aidevops/runtimes/opencode-v2"
+	local run_log="${TEST_ROOT}/pg-systemd-run.log"
+	local svc_log="${TEST_ROOT}/pg-v2-service.log"
+	mkdir -p "${scope_home}/.local/bin" "${v2_root}/runtime/node_modules/.bin" "$scope_bin"
+
+	cat >"${scope_bin}/systemd-run" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${PG_SCOPE_RUN_LOG}"
+while [[ $# -gt 0 ]]; do
+	if [[ "$1" == "--" ]]; then
+		shift
+		break
+	fi
+	shift
+done
+"$@"
+exit $?
+SH
+	cat >"${v2_root}/runtime/node_modules/.bin/opencode2" <<'SH'
+#!/usr/bin/env bash
+printf '%s|state=%s|data=%s|cfg=%s\n' \
+	"$*" "${XDG_STATE_HOME:-}" "${XDG_DATA_HOME:-}" "${XDG_CONFIG_HOME:-}" >>"${PG_SCOPE_SVC_LOG}"
+exit 0
+SH
+	chmod +x "${scope_bin}/systemd-run" "${v2_root}/runtime/node_modules/.bin/opencode2"
+
+	# Linux systemd host: _process_guard_v2_service_restart inherits transient scope wrapping.
+	: >"$run_log"
+	: >"$svc_log"
+	HOME="$scope_home" PATH="${scope_bin}:${PATH}" PG_SCOPE_RUN_LOG="$run_log" PG_SCOPE_SVC_LOG="$svc_log" \
+		bash -c '
+		set -euo pipefail
+		source "$1"
+		_process_guard_load_v2_upgrade_lib
+		systemd_scope_available() { return 0; }
+		_process_guard_v2_service_restart
+	' _ "$HELPER"
+	assert_eq "process-guard V2 restart invokes systemd-run once on Linux systemd" "1" "$(wc -l <"$run_log" | tr -d '[:space:]')"
+	assert_eq "process-guard V2 restart uses transient user scope flags" "yes" "$(if grep -Fq -- '--user --scope --collect --quiet' "$run_log" && grep -Fq -- '--unit=aidevops-opencode2-service-restart-' "$run_log"; then printf yes; else printf no; fi)"
+	assert_eq "process-guard V2 restart passes XDG overrides inside scope" "yes" "$(if grep -Fq "service restart|state=${v2_root}/state|data=${v2_root}/data|cfg=${v2_root}/config" "$svc_log"; then printf yes; else printf no; fi)"
+
+	# Non-systemd host: _process_guard_v2_service_restart runs directly without systemd-run.
+	: >"$run_log"
+	: >"$svc_log"
+	HOME="$scope_home" PATH="${scope_bin}:${PATH}" PG_SCOPE_RUN_LOG="$run_log" PG_SCOPE_SVC_LOG="$svc_log" \
+		bash -c '
+		set -euo pipefail
+		source "$1"
+		_process_guard_load_v2_upgrade_lib
+		systemd_scope_available() { return 1; }
+		_process_guard_v2_service_restart
+	' _ "$HELPER"
+	assert_eq "process-guard V2 restart skips systemd-run when unavailable" "" "$(<"$run_log")"
+	assert_eq "process-guard V2 restart runs directly when systemd unavailable" "1" "$(wc -l <"$svc_log" | tr -d '[:space:]')"
+
+	# Scoped opencode.exe PID inside aidevops-opencode2-service-*.scope remains classified as opencode-v2-service.
+	local registration="${HOME}/.aidevops/runtimes/opencode-v2/state/opencode/service.json"
+	local binary="${HOME}/.aidevops/runtimes/opencode-v2/runtime/node_modules/@opencode/cli/bin/opencode.exe"
+	mkdir -p "${registration%/*}" "${AIDEVOPS_PROCESS_GUARD_PROC_ROOT}/5101"
+	printf '{"pid":5101}\n' >"$registration"
+	printf '0::/user.slice/user-1000.slice/user@1000.service/app.slice/aidevops-opencode2-service-restart-999-1-42.scope\n' >"${AIDEVOPS_PROCESS_GUARD_PROC_ROOT}/5101/cgroup"
+	ln -sf "$binary" "${AIDEVOPS_PROCESS_GUARD_PROC_ROOT}/5101/exe"
+	MOCK_PLATFORM="Linux"
+	MOCK_EXECUTABLE_PATH="$binary"
+	MOCK_COMMAND="$binary serve --service"
+	MOCK_SERVICE_UID="$(id -u)"
+	assert_eq "scoped opencode2 service owner remains opencode-v2-service" "opencode-v2-service" "$(_runtime_management_owner 5101)"
+	assert_eq "scoped opencode2 service runtime stays MANAGED" "MANAGED" "$(_classify_runtime_limit 5101 7201 7200)"
+	rm -f "$registration" "${AIDEVOPS_PROCESS_GUARD_PROC_ROOT}/5101/cgroup" "${AIDEVOPS_PROCESS_GUARD_PROC_ROOT}/5101/exe"
+	return 0
+}
+
 main() {
 	test_managed_worker_runtime_is_delegated
 	test_managed_worker_descendant_is_delegated
@@ -1015,6 +1090,7 @@ main() {
 	test_registered_v2_service
 	test_linux_opencode_desktop_and_launcher_protection
 	test_adaptive_rss_limits_and_setup_policy
+	test_v2_service_restart_systemd_scope
 
 	printf '\n%s/%s tests passed.\n' "$((TESTS_RUN - TESTS_FAILED))" "$TESTS_RUN"
 	if [[ "$TESTS_FAILED" -gt 0 ]]; then

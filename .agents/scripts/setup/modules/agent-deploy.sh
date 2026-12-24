@@ -1426,7 +1426,9 @@ _restart_opencode_v2_service_after_deploy() {
 	fi
 
 	local restart_rc=0
-	if declare -F timeout_sec >/dev/null 2>&1; then
+	if declare -F _opencode_v2_upgrade_service_cmd >/dev/null 2>&1; then
+		_opencode_v2_upgrade_service_cmd "$v2_bin" restart || restart_rc=$?
+	elif declare -F timeout_sec >/dev/null 2>&1; then
 		timeout_sec 60 "$v2_bin" service restart >/dev/null 2>&1 || restart_rc=$?
 	else
 		"$v2_bin" service restart >/dev/null 2>&1 || restart_rc=$?
