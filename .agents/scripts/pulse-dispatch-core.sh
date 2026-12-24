@@ -135,6 +135,7 @@ _dispatch_dedup_check_layers() {
 	local issue_number="$1" repo_slug="$2" dispatch_title="$3" issue_title="$4"
 	local self_login="$5" repo_path="$6" issue_meta_json="$7"
 	local _dss_t0="" _ds_stage_attempt_id="" gate_rc=0
+	_dispatch_pending_untried_stamp=""
 	_dispatch_dedup_capacity_gates "$issue_number" "$repo_slug" "$issue_title" \
 		"$self_login" "$repo_path" "$issue_meta_json" || gate_rc=$?
 	[[ "$gate_rc" -eq 0 ]] || return "$gate_rc"
@@ -162,9 +163,21 @@ _dispatch_dedup_check_layers() {
 	_ds_stage_start "$issue_number" "$repo_slug" "7_layers" "$_dss_t0" _ds_stage_attempt_id
 	local _dedup_rc=0
 	local _dedup_signal=""
+	# GH#43677: pass a private handoff file so Layer 5 defers any pending
+	# GH#40909 untried-launch stamp until all read-only, scope, author, and
+	# pre-launch ownership gates pass.
+	local _untried_stamp_dir="${AIDEVOPS_TEMP_DIR:-${HOME}/.aidevops/.agent-workspace/tmp}"
+	local _untried_stamp_file=""
+	mkdir -p "$_untried_stamp_dir" 2>/dev/null || true
+	_untried_stamp_file=$(
+		umask 077
+		mktemp "${_untried_stamp_dir}/untried-stamp.XXXXXX" 2>/dev/null
+	) || _untried_stamp_file=""
 	_dedup_signal=$(ISSUE_META_JSON="$issue_meta_json" DISPATCH_REPO_PATH="$repo_path" \
+		AIDEVOPS_DDH_UNTRIED_STAMP_FILE="$_untried_stamp_file" \
 		check_dispatch_dedup "$issue_number" "$repo_slug" "$dispatch_title" "$issue_title" "$self_login") || _dedup_rc=$?
 	if [[ "$_dedup_rc" -eq 0 || "$_dedup_rc" -eq 3 ]]; then
+		[[ -z "$_untried_stamp_file" ]] || rm -f "$_untried_stamp_file" 2>/dev/null || true
 		local _dedup_block_signal="dedup_guard_blocked"
 		local _dedup_block_reason="dedup_active_claim"
 		if [[ -n "$_dedup_signal" ]]; then
@@ -180,6 +193,11 @@ _dispatch_dedup_check_layers() {
 		fi
 		return 1
 	fi
+	local _pending_untried_stamp=""
+	if [[ -n "$_untried_stamp_file" && -f "$_untried_stamp_file" && ! -L "$_untried_stamp_file" ]]; then
+		IFS= read -r _pending_untried_stamp <"$_untried_stamp_file" || _pending_untried_stamp=""
+	fi
+	[[ -z "$_untried_stamp_file" ]] || rm -f "$_untried_stamp_file" 2>/dev/null || true
 	_ds_record "$issue_number" "$repo_slug" "dedup.7_layers" "$_dss_t0"
 
 	_dispatch_dedup_scope_gates "$issue_number" "$repo_slug" "$repo_path" "$issue_meta_json" || gate_rc=$?
@@ -195,6 +213,7 @@ _dispatch_dedup_check_layers() {
 	fi
 	_ds_record "$issue_number" "$repo_slug" "dedup.external_author_gate" "$_dss_t0"
 
+	_dispatch_pending_untried_stamp="$_pending_untried_stamp"
 	return 0
 }
 
@@ -701,6 +720,9 @@ dispatch_with_dedup() {
 	local _dedup_check_rc=0
 	# GH#41726: set by _dispatch_disk_admission via dynamic scope.
 	local _dispatch_disk_reservation_epoch="" _dispatch_disk_reservation_kb=0
+	# GH#43677: set by _dispatch_dedup_check_layers via dynamic scope and
+	# committed only immediately before worker launch in _dispatch_launch_worker.
+	local _dispatch_pending_untried_stamp=""
 	_dispatch_scoped_dedup_check_layers \
 		"$issue_number" "$repo_slug" "$dispatch_title" "$issue_title" \
 		"$self_login" "$repo_path" "$issue_meta_json" || _dedup_check_rc=$?

@@ -1007,6 +1007,32 @@ _dd_has_trusted_completion_after_dispatch() {
 	return 1
 }
 
+# GH#43677: finalize any pending GH#40909 untried-launch stamp only when Layer 5
+# has passed every check (non-blocked). When the caller supplies a private
+# AIDEVOPS_DDH_UNTRIED_STAMP_FILE, pass the pending stamp path out so dispatch
+# commits it only immediately before worker launch; direct CLI callers without
+# a handoff file still commit here and fail closed on persistence failure.
+# Returns: 1 = non-blocked (continue), 0 = blocked (fail closed).
+_dd_finalize_untried_stamp() {
+	local stamp="${_TBC_UNTRIED_STAMP:-}"
+	_TBC_UNTRIED_STAMP=""
+	[[ -n "$stamp" ]] || return 1
+	local handoff_file="${AIDEVOPS_DDH_UNTRIED_STAMP_FILE:-}"
+	if [[ -n "$handoff_file" ]]; then
+		if [[ -f "$handoff_file" && ! -L "$handoff_file" && -O "$handoff_file" && -w "$handoff_file" ]] &&
+			printf '%s\n' "$stamp" >"$handoff_file" 2>/dev/null; then
+			return 1
+		fi
+		printf 'has_dispatch_comment: untried-launch stamp handoff failed; holding dispatch\n' >&2
+		return 0
+	fi
+	if ! terminal_blocker_untried_commit "$stamp"; then
+		printf 'has_dispatch_comment: untried-launch stamp persistence failed; holding dispatch\n' >&2
+		return 0
+	fi
+	return 1
+}
+
 has_dispatch_comment() {
 	local issue_number="$1"
 	local repo_slug="$2"
@@ -1014,6 +1040,7 @@ has_dispatch_comment() {
 	# regardless of author (GH#15317); it only identifies this runner's own
 	# terminal-blocker hold evidence (GH#33025).
 	local self_login="${3:-}"
+	_TBC_UNTRIED_STAMP=""
 
 	if [[ ! "$issue_number" =~ ^[0-9]+$ ]] || [[ -z "$repo_slug" ]]; then
 		return 1
@@ -1042,18 +1069,14 @@ has_dispatch_comment() {
 	# evidence; see terminal-blocker-circuit.sh _TBC_HOLD_EVIDENCE_JQ.
 	if TERMINAL_BLOCKER_SELF_LOGIN="$self_login" terminal_blocker_circuit_active "$comments_json" \
 		"${ISSUE_META_JSON:-}" "$repo_slug" "$issue_number" "${DISPATCH_REPO_PATH:-}"; then
-		return 0
-	fi
-	# Not held: spend any pending one-launch exemption for this runner.
-	# Fail closed if storage cannot record it; the next evaluation may retry.
-	if ! terminal_blocker_untried_commit; then
-		printf 'has_dispatch_comment: untried-launch stamp persistence failed; holding dispatch\n' >&2
+		_TBC_UNTRIED_STAMP=""
 		return 0
 	fi
 	# GH#38957: after a permission_required re-arm, the releasing login yields
 	# first claim to peers for a bounded grace period. Dispatch only: recovery
 	# also calls terminal_blocker_circuit_active and must not see it as a hold.
 	if TERMINAL_BLOCKER_SELF_LOGIN="$self_login" terminal_blocker_permission_peer_preference_active "$comments_json"; then
+		_TBC_UNTRIED_STAMP=""
 		return 0
 	fi
 
@@ -1071,7 +1094,8 @@ has_dispatch_comment() {
 	' 2>/dev/null) || last_dispatch_json=""
 
 	if [[ -z "$last_dispatch_json" || "$last_dispatch_json" == "null" ]]; then
-		return 1
+		_dd_finalize_untried_stamp
+		return $?
 	fi
 
 	local dispatch_created_at dispatch_author dispatch_id dispatch_body
@@ -1083,24 +1107,28 @@ has_dispatch_comment() {
 
 	# Check if the dispatch comment is within TTL
 	if ! _is_dispatch_comment_active "$dispatch_created_at" "$dispatch_author" "$issue_number" "$now_epoch" "$max_age" "${3:-}"; then
-		return 1
+		_dd_finalize_untried_stamp
+		return $?
 	fi
 
 	# A CLAIM_RELEASED write can fail after the worker has already emitted its
 	# structured terminal lease transition. Reconcile that authenticated
 	# transition as equivalent durable completion evidence (GH#28437).
 	if _dd_has_matching_terminal_lease "$comments_json" "$dispatch_created_at" "$dispatch_id" "$dispatch_author" "$dispatch_body" "$repo_slug"; then
-		return 1
+		_dd_finalize_untried_stamp
+		return $?
 	fi
 
 	# GH#17503: trusted completion/failure evidence posted after dispatch retires
 	# the lock early; untrusted issue comments cannot mutate coordination state.
 	if _dd_has_trusted_completion_after_dispatch "$comments_json" "$dispatch_created_at" "$dispatch_id" "$dispatch_author" "$dispatch_body"; then
 		# Worker completed or failed — dispatch comment superseded, safe to re-dispatch
-		return 1
+		_dd_finalize_untried_stamp
+		return $?
 	fi
 
 	# Dispatch comment is active and not superseded — block re-dispatch
+	_TBC_UNTRIED_STAMP=""
 	return 0
 }
 
