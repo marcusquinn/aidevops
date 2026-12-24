@@ -226,17 +226,15 @@ restart_safety_pid_background_jobs() {
 		-v self_pid="$$" \
 		-v pty_dir="$pty_runtime_dir" '
 		function is_idle_sidecar(args, label) {
-			if (label == "ps" || label == "awk" || label == "gawk" || label == "mawk") return 1
-			if (label ~ /-language-server$/ || label == "gopls" || label == "rust-analyzer" ||
-				label == "clangd" || label == "zls" || label == "jdtls" || label == "sourcekit-lsp" ||
-				label ~ /^based?pyright/) return 1
-			if (args ~ /(^|[\/[:space:]])(mcp-server|@modelcontextprotocol|context7-mcp)/) return 1
+			if (label ~ /^(ps|awk|gawk|mawk|gopls|rust-analyzer|clangd|zls|jdtls|sourcekit-lsp|based?pyright)$/) return 1
+			if (label ~ /-language-server$/ || label ~ /^based?pyright/) return 1
+			if (args ~ /(^|[\/ \t])(mcp-server|@modelcontextprotocol|context7-mcp)/) return 1
 			return 0
 		}
 		function safe_label(args,   tok, base) {
 			tok = args
-			sub(/^[[:space:]]+/, "", tok)
-			sub(/[[:space:]].*$/, "", tok)
+			sub(/^[ \t]+/, "", tok)
+			sub(/[ \t].*$/, "", tok)
 			base = tok
 			sub(/^.*\//, "", base)
 			gsub(/[^A-Za-z0-9._-]/, "", base)
@@ -249,7 +247,7 @@ restart_safety_pid_background_jobs() {
 			p = $1 + 0
 			pp = $2 + 0
 			line = $0
-			sub(/^[[:space:]]*[0-9]+[[:space:]]+[0-9]+[[:space:]]+[^[:space:]]+[[:space:]]*/, "", line)
+			sub(/^[ \t]*[0-9]+[ \t]+[0-9]+[ \t]+[^ \t]+[ \t]*/, "", line)
 			pid_seen[p] = 1
 			ppid[p] = pp
 			args_of[p] = line
@@ -280,7 +278,7 @@ restart_safety_pid_background_jobs() {
 			for (i = 1; i <= n; i++) {
 				p = order[i]
 				a = args_of[p]
-				if (a ~ /(^|[\/[:space:]])opencode-pty([[:space:]]|$)/ && a ~ /[[:space:]]daemon([[:space:]]|$)/) {
+				if (a ~ /(^|[\/ \t])opencode-pty([ \t]|$)/ && a ~ /[ \t]daemon([ \t]|$)/) {
 					if (desc[p] || (pty_dir != "" && index(a, pty_dir) > 0)) {
 						pty_daemon[p] = 1
 					}
@@ -471,7 +469,7 @@ _rs_scan_holds() {
 		return 0
 	fi
 
-	local file="" base="" fields="" hid="" hreason="" hsession="" hpid="" htok="" hexpires=""
+	local file='' base='' fields='' hid='' hreason='' hsession='' hpid='' htok='' hexpires=''
 	local prev_nullglob=0
 	shopt -q nullglob && prev_nullglob=1
 	shopt -s nullglob
@@ -519,7 +517,7 @@ _rs_scan_holds() {
 restart_safety_has_active_hold() {
 	RESTART_SAFETY_HOLD_REASON=""
 	RESTART_SAFETY_HOLD_COUNT=0
-	local rows="" status="" detail="" hid="" hpid="" hsession="" hexpires="" hreason="" _file=""
+	local rows='' status='' detail='' hid='' hpid='' hsession='' hexpires='' hreason='' _file=''
 	local unreadable_reason=""
 	rows=$(_rs_scan_holds)
 	[[ -n "$rows" ]] || return 0
@@ -699,7 +697,7 @@ _rs_cmd_hold_clear() {
 	[[ -d "$holds_dir" ]] || return 0
 
 	if ((all_stale)); then
-		local rows="" removed=0 status="" detail="" hid="" hpid="" hsession="" hexpires="" hreason="" file=""
+		local rows='' removed=0 status='' detail='' hid='' hpid='' hsession='' hexpires='' hreason='' file=''
 		rows=$(_rs_scan_holds)
 		while IFS="$_RS_SEP" read -r status detail hid hpid hsession hexpires hreason file; do
 			if [[ "$status" == "$_RS_ST_STALE" || "$status" == "$_RS_ST_EXPIRED" ]] && [[ -f "$file" && ! -L "$file" ]]; then
@@ -713,7 +711,7 @@ _rs_cmd_hold_clear() {
 
 	if ((mine)); then
 		local caller_pid="${AIDEVOPS_RESTART_HOLD_CALLER_PID:-$PPID}"
-		local caller_sid="" rows="" removed=0 status="" detail="" hid="" hpid="" hsession="" hexpires="" hreason="" file=""
+		local caller_sid='' rows='' removed=0 status='' detail='' hid='' hpid='' hsession='' hexpires='' hreason='' file=''
 		caller_sid=$(_rs_current_session_id)
 		rows=$(_rs_scan_holds)
 		while IFS="$_RS_SEP" read -r status detail hid hpid hsession hexpires hreason file; do
@@ -770,7 +768,7 @@ _rs_cmd_hold_list() {
 	done
 	local rows=""
 	rows=$(_rs_scan_holds)
-	local active=0 unreadable=0 status="" detail="" hid="" hpid="" hsession="" hexpires="" hreason="" _file=""
+	local active=0 unreadable=0 status='' detail='' hid='' hpid='' hsession='' hexpires='' hreason='' _file=''
 	while IFS="$_RS_SEP" read -r status detail hid hpid hsession hexpires hreason _file; do
 		[[ -n "$status" ]] || continue
 		[[ "$status" == "$_RS_ST_ACTIVE" ]] && active=$((active + 1))
@@ -856,7 +854,7 @@ _rs_items_to_json() {
 }
 
 _rs_check_holds_into() {
-	local rows="" status="" detail="" hid="" hpid="" hsession="" hexpires="" hreason="" _file=""
+	local rows='' status='' detail='' hid='' hpid='' hsession='' hexpires='' hreason='' _file=''
 	rows=$(_rs_scan_holds)
 	while IFS="$_RS_SEP" read -r status detail hid hpid hsession hexpires hreason _file; do
 		[[ -n "$status" ]] || continue
@@ -934,7 +932,7 @@ _rs_check_sessions_into() {
 		if [[ "$kind" == "tui" || "$kind" == "serve" ]] && [[ "$checked_pids" != *" ${pid} "* ]]; then
 			checked_pids+="${pid} "
 			_RS_KNOWN_OC_PIDS+="${pid} "
-			local bg_procs="" bg_count=0 job_pid="" _jppid="" jkind="" jlabel=""
+			local bg_procs='' bg_count=0 job_pid='' _jppid='' jkind='' jlabel=''
 			if bg_procs=$(restart_safety_pid_background_jobs "$pid"); then
 				if [[ -n "${bg_procs//[[:space:]]/}" ]]; then
 					while IFS=$'\t' read -r job_pid _jppid jkind jlabel; do
@@ -998,7 +996,7 @@ _rs_check_v2_service_into() {
 		fi
 	fi
 
-	local pty_procs="" job_pid="" _jppid="" jkind="" jlabel=""
+	local pty_procs='' job_pid='' _jppid='' jkind='' jlabel=''
 	if pty_procs=$(restart_safety_pid_background_jobs "$raw_pid" "${state_home}/opencode/pty"); then
 		while IFS=$'\t' read -r job_pid _jppid jkind jlabel; do
 			[[ -n "$job_pid" ]] || continue
@@ -1104,7 +1102,7 @@ _rs_check_untracked_opencode_procs_into() {
 		[[ " $args " != *"$_RS_RUN_ARG"* ]] || continue
 		[[ "$_RS_KNOWN_OC_PIDS" != *" ${p} "* ]] || continue
 		_RS_KNOWN_OC_PIDS+="${p} "
-		local bg_procs="" job_pid="" _jppid="" jkind="" jlabel=""
+		local bg_procs='' job_pid='' _jppid='' jkind='' jlabel=''
 		if bg_procs=$(restart_safety_pid_background_jobs "$p"); then
 			while IFS=$'\t' read -r job_pid _jppid jkind jlabel; do
 				[[ -n "$job_pid" ]] || continue
@@ -1204,11 +1202,11 @@ _rs_check_workers_into() {
 _rs_check_automations_into() {
 	local now_epoch="$1" window_minutes="$2"
 	((window_minutes > 0)) || return 0
-	local jobs_dir="" launchd_dir="" systemd_dir="" crontab_cmd=""
+	local jobs_dir="" launchd_dir="" systemd_dir="" crontab_file=""
 	jobs_dir=$(_rs_deferred_jobs_dir)
 	launchd_dir="${AIDEVOPS_RESTART_CHECK_LAUNCHD_DIR:-${HOME}/Library/LaunchAgents}"
 	systemd_dir="${AIDEVOPS_RESTART_CHECK_SYSTEMD_DIR:-${HOME}/.config/systemd/user}"
-	crontab_cmd="${AIDEVOPS_RESTART_CHECK_CRONTAB_CMD:-}"
+	crontab_file="${AIDEVOPS_RESTART_CHECK_CRONTAB_FILE:-}"
 
 	local probe_py="${_RS_SCRIPT_DIR}/lib/restart_safety_schedules.py"
 	if command -v python3 >/dev/null 2>&1 && [[ -f "$probe_py" && ! -L "$probe_py" ]]; then
@@ -1219,9 +1217,9 @@ _rs_check_automations_into() {
 			--deferred-jobs-dir "$jobs_dir" \
 			--launchd-dir "$launchd_dir" \
 			--systemd-dir "$systemd_dir" \
-			--crontab-cmd "$crontab_cmd" 2>/dev/null); then
+			--crontab-file "$crontab_file" 2>/dev/null); then
 			if command -v jq >/dev/null 2>&1; then
-				local line="" kind="" label="" due="" detail=""
+				local line='' kind='' label='' due='' detail=''
 				while IFS="$_RS_SEP" read -r kind label due; do
 					[[ -n "$kind" ]] || continue
 					_rs_append_item _RS_BLOCKERS "automation_due" \
@@ -1273,7 +1271,7 @@ _rs_render_check_output() {
 	else
 		printf 'DO NOT RESTART (UNKNOWN): %s unverifiable check(s)\n' "$unknown_count"
 	fi
-	local cat="" detail=""
+	local cat='' detail=''
 	if ((blocker_count > 0)); then
 		printf 'Blockers:\n'
 		while IFS="$_RS_SEP" read -r cat detail; do

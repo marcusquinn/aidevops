@@ -14,11 +14,11 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 
-import { ACTIVE_SESSION_STATES, sessionIDFrom, shellIDFrom } from "./session-turn-state.mjs";
+import { ACTIVE_SESSION_STATES, sessionIDFrom } from "./session-turn-state.mjs";
+import { HeartbeatShellTracker } from "./db-activity-shells.mjs";
 import { processStartToken } from "./process-liveness.mjs";
 
 const MAX_TRACKED_SESSIONS = 64;
-const MAX_TRACKED_SHELLS_PER_SESSION = 32;
 const DEFAULT_THROTTLE_MS = 30_000;
 const DEFAULT_REFRESH_MS = 300_000;
 const SAFE_SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -79,11 +79,6 @@ const LIFECYCLE_HANDLERS = {
   "session.shell.exited": endShell,
 };
 
-function positivePid(value) {
-  const num = Number(value);
-  return Number.isSafeInteger(num) && num > 1 ? num : 0;
-}
-
 export function defaultActivityDir(env = process.env, home = homedir()) {
   return env.OPENCODE_DB_ACTIVITY_DIR
     || join(home, ".aidevops", ".agent-workspace", "state", "opencode-activity");
@@ -107,8 +102,11 @@ class DbActivityHeartbeat {
     this.refreshMs = options.refreshMs ?? 0;
     this.file = join(this.dir, `${this.pid}-${this.instance}.json`);
     this.busy = new Set();
-    this.shells = new Map();
-    this.shellSeq = 0;
+    this.shellTracker = new HeartbeatShellTracker({
+      now: this.now,
+      startTokenFn: this.startTokenFn,
+      isProcessGoneFn: this.isProcessGoneFn,
+    });
     this.sessions = new Set();
     this.lastActivityAt = this.now();
     this.lastWriteAt = 0;
@@ -124,47 +122,31 @@ class DbActivityHeartbeat {
     while (this.sessions.size > MAX_TRACKED_SESSIONS) {
       // Evict the oldest idle session first so busy and background-job IDs stay listed.
       const victim =
-        [...this.sessions].find((id) => !this.busy.has(id) && !this.shells.has(id)) ??
+        [...this.sessions].find((id) => !this.busy.has(id) && !this.shellTracker.has(id)) ??
         this.sessions.values().next().value;
       this.sessions.delete(victim);
     }
   }
 
   reconcileShells() {
-    let changed = false;
-    for (const [sessionID, entries] of this.shells.entries()) {
-      for (const [shellKey, meta] of entries.entries()) {
-        if (!meta.pid) continue;
-        const gone = this.isProcessGoneFn(meta.pid);
-        const currentToken = !gone && meta.startToken ? this.startTokenFn(meta.pid) : null;
-        const reused = Boolean(meta.startToken && currentToken && currentToken !== meta.startToken);
-        if (gone || reused) {
-          entries.delete(shellKey);
-          changed = true;
-        }
-      }
-      if (entries.size === 0) this.shells.delete(sessionID);
-    }
-    return changed;
+    return this.shellTracker.reconcile();
   }
 
   backgroundJobCount() {
-    let total = 0;
-    for (const entries of this.shells.values()) total += entries.size;
-    return total;
+    return this.shellTracker.count();
   }
 
   snapshot() {
-    this.reconcileShells();
-    const backgroundJobs = this.backgroundJobCount();
-    const backgroundJobSessions = [...this.shells.keys()].filter((id) => SAFE_SESSION_ID.test(id));
-    const activeSessionIDs = [...new Set([...this.busy, ...this.shells.keys()])];
+    this.shellTracker.reconcile();
+    const shellKeys = this.shellTracker.sessionKeys();
+    const backgroundJobSessions = shellKeys.filter((id) => SAFE_SESSION_ID.test(id));
+    const activeSessionIDs = [...new Set([...this.busy, ...shellKeys])];
     return {
       pid: this.pid,
       process_start_token: this.startToken,
       instance: this.instance,
       busy_sessions: this.busy.size,
-      background_jobs: backgroundJobs,
+      background_jobs: this.shellTracker.count(),
       background_job_sessions: backgroundJobSessions,
       last_activity_epoch: Math.floor(this.lastActivityAt / 1000),
       updated_epoch: Math.floor(this.now() / 1000),
@@ -234,47 +216,18 @@ class DbActivityHeartbeat {
   }
 
   startShell(sessionID, event) {
-    const owner = sessionID || "__anonymous__";
-    const payload = eventPayload(event);
-    const pid = positivePid(payload.pid);
-    const key = shellIDFrom(event) || `shell:${++this.shellSeq}`;
-    let entries = this.shells.get(owner);
-    if (!entries) {
-      entries = new Map();
-      this.shells.set(owner, entries);
-    }
-    const hadKey = entries.has(key);
-    entries.set(key, {
-      pid,
-      startToken: pid ? this.startTokenFn(pid) : null,
-      startedAt: this.now(),
-    });
-    while (entries.size > MAX_TRACKED_SHELLS_PER_SESSION) {
-      entries.delete(entries.keys().next().value);
-    }
     this.lastActivityAt = this.now();
-    return !hadKey;
+    return this.shellTracker.start(sessionID, event);
   }
 
   endShell(sessionID, event) {
-    const owner = sessionID || "__anonymous__";
-    const entries = this.shells.get(owner);
     this.lastActivityAt = this.now();
-    if (!entries || entries.size === 0) return false;
-    const key = shellIDFrom(event);
-    let removed = false;
-    if (key && entries.has(key)) {
-      removed = entries.delete(key);
-    } else if (entries.size > 0) {
-      removed = entries.delete(entries.keys().next().value);
-    }
-    if (entries.size === 0) this.shells.delete(owner);
-    return removed;
+    return this.shellTracker.end(sessionID, event);
   }
 
   forget(sessionID) {
     this.busy.delete(sessionID);
-    this.shells.delete(sessionID);
+    this.shellTracker.deleteSession(sessionID);
     this.sessions.delete(sessionID);
     return true;
   }

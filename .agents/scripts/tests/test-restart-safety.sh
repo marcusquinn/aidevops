@@ -69,19 +69,39 @@ mkdir -p "$FAKE_HOME/.local/bin" "$FAKE_HOME/.aidevops" "$FAKE_BIN" "$HOLDS_DIR"
 	"$SCHED_DIR/jobs" "$LAUNCHD_DIR" "$SYSTEMD_DIR"
 : >"$PS_PIDS_FILE"
 
+REAL_PS=$(command -v ps)
+
 # Filtered ps wrapper so host workers/sessions outside our sandbox never leak into tests.
-cat >"${FAKE_BIN}/ps" <<'EOF'
+cat >"${FAKE_BIN}/ps" <<EOF
 #!/usr/bin/env bash
-if [[ "${1:-}" == "-axo" || "${1:-}" == "-eo" ]]; then
-	fmt="${2:-pid=,ppid=,stat=,args=}"
-	[[ -s "${RS_TEST_PS_PIDS_FILE:-}" ]] || exit 0
-	pids=$(tr '\n' ',' <"$RS_TEST_PS_PIDS_FILE" | sed 's/,$//')
-	[[ -n "$pids" ]] || exit 0
-	exec /bin/ps -o "$fmt" -p "$pids"
+if [[ "\${1:-}" == "-axo" || "\${1:-}" == "-eo" ]]; then
+	fmt="\${2:-pid=,ppid=,stat=,args=}"
+	[[ -s "\${RS_TEST_PS_PIDS_FILE:-}" ]] || exit 0
+	pids=\$(tr '\n' ',' <"\$RS_TEST_PS_PIDS_FILE" | sed 's/,\$//')
+	[[ -n "\$pids" ]] || exit 0
+	exec "${REAL_PS}" -o "\$fmt" -p "\$pids"
 fi
-exec /bin/ps "$@"
+exec "${REAL_PS}" "\$@"
 EOF
 chmod +x "${FAKE_BIN}/ps"
+
+_file_perm() {
+	python3 -c 'import os, sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777)[2:])' "$1"
+	return $?
+}
+
+_wait_child_pid() {
+	local parent="$1" child=""
+	for _ in $(seq 1 20); do
+		child=$("$REAL_PS" -axo pid=,ppid= | awk -v p="$parent" '$2 == p && !found { print $1; found=1 }')
+		if [[ -n "$child" ]]; then
+			printf '%s\n' "$child"
+			return 0
+		fi
+		sleep 0.1
+	done
+	return 0
+}
 
 _track_ps_pid() {
 	printf '%s\n' "$1" >>"$PS_PIDS_FILE"
@@ -110,8 +130,9 @@ _rs_env() {
 		AIDEVOPS_DEFERRED_JOB_DIR="$SCHED_DIR" \
 		AIDEVOPS_RESTART_CHECK_LAUNCHD_DIR="$LAUNCHD_DIR" \
 		AIDEVOPS_RESTART_CHECK_SYSTEMD_DIR="$SYSTEMD_DIR" \
-		AIDEVOPS_RESTART_CHECK_CRONTAB_CMD="none" \
+		AIDEVOPS_RESTART_CHECK_CRONTAB_FILE="none" \
 		AIDEVOPS_RESTART_SAFETY_PS="${FAKE_BIN}/ps" \
+		PATH="${FAKE_BIN}:${PATH}" \
 		RS_TEST_PS_PIDS_FILE="$PS_PIDS_FILE" \
 		"$@"
 	return $?
@@ -149,8 +170,8 @@ else
 fi
 
 # Check permissions (0700 dir, 0600 file).
-dir_perm=$(stat -f '%Lp' "$HOLDS_DIR" 2>/dev/null || stat -c '%a' "$HOLDS_DIR")
-file_perm=$(stat -f '%Lp' "${HOLDS_DIR}/${hold_id}.json" 2>/dev/null || stat -c '%a' "${HOLDS_DIR}/${hold_id}.json")
+dir_perm=$(_file_perm "$HOLDS_DIR")
+file_perm=$(_file_perm "${HOLDS_DIR}/${hold_id}.json")
 if [[ "$dir_perm" == "700" && "$file_perm" == "600" ]]; then
 	_pass "restart-hold enforces 0700 dir and 0600 file permissions"
 else
@@ -238,13 +259,12 @@ mkfifo "$TUI_BG_FIFO"
 bash -c 'exec -a opencode bash -c "trap \"exit 0\" TERM; sleep 30 & exec 3<>\"\$1\"; while :; do read -r -t 1 _ <&3 || true; done" _ "$1"' _ "$TUI_BG_FIFO" &
 TUI_WITH_BG_PID=$!
 PIDS_TO_KILL+=("$TUI_WITH_BG_PID")
-sleep 0.3
-BG_CHILD_PID=$(/bin/ps -axo pid=,ppid= | awk -v p="$TUI_WITH_BG_PID" '$2 == p && !found { print $1; found=1 }')
+BG_CHILD_PID=$(_wait_child_pid "$TUI_WITH_BG_PID")
 [[ -n "$BG_CHILD_PID" ]] && PIDS_TO_KILL+=("$BG_CHILD_PID")
 _track_ps_pid "$TUI_WITH_BG_PID"
 [[ -n "$BG_CHILD_PID" ]] && _track_ps_pid "$BG_CHILD_PID"
 
-tok_tui="ps:$(LC_ALL=C TZ=UTC /bin/ps -o lstart= -p "$TUI_WITH_BG_PID" | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')"
+tok_tui="ps:$(LC_ALL=C TZ=UTC "$REAL_PS" -o lstart= -p "$TUI_WITH_BG_PID" | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')"
 now_s=$(date +%s)
 jq -nc --argjson pid "$TUI_WITH_BG_PID" --arg tok "$tok_tui" --argjson last "$((now_s - 1000))" \
 	'{v: 1, session_id: "ses_bg_deploy", handle: "proj-deploy", pid: $pid, start_token: $tok,
@@ -418,8 +438,7 @@ mkfifo "$PTY_FIFO"
 bash -c 'exec -a opencode-pty bash -c "trap \"exit 0\" TERM; sleep 30 & exec 3<>\"\$1\"; while :; do read -r -t 1 _ <&3 || true; done" _ "$@"' _ "$PTY_FIFO" daemon --runtime-dir "${V2_STATE}/opencode/pty" --name test-pty &
 FAKE_PTY_PID=$!
 PIDS_TO_KILL+=("$FAKE_PTY_PID")
-sleep 0.3
-FAKE_PTY_CHILD=$(/bin/ps -axo pid=,ppid= | awk -v p="$FAKE_PTY_PID" '$2 == p && !found { print $1; found=1 }')
+FAKE_PTY_CHILD=$(_wait_child_pid "$FAKE_PTY_PID")
 [[ -n "$FAKE_PTY_CHILD" ]] && PIDS_TO_KILL+=("$FAKE_PTY_CHILD")
 _track_ps_pid "$FAKE_PTY_PID"
 [[ -n "$FAKE_PTY_CHILD" ]] && _track_ps_pid "$FAKE_PTY_CHILD"
@@ -479,7 +498,7 @@ wait "$V2_HTTP_PID" 2>/dev/null || true
 # ---------------------------------------------------------------------------
 echo "Test 5: headless workers and imminent scheduled automations block; pulse poller does not"
 _start_idle_proc WORKER_PID
-tok_worker="ps:$(LC_ALL=C TZ=UTC /bin/ps -o lstart= -p "$WORKER_PID" | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')"
+tok_worker="ps:$(LC_ALL=C TZ=UTC "$REAL_PS" -o lstart= -p "$WORKER_PID" | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')"
 jq -nc --argjson pid "$WORKER_PID" --arg tok "$tok_worker" --argjson exp "$((now_s + 3600))" \
 	'{session_key:"issue-999",repo_slug:"owner/repo",issue_number:"999",pid:$pid,owner_process_start:$tok,status:"in-flight",lease_phase:"ready",lease_expires_at:$exp}' \
 	>"${LEDGER_DIR}/dispatch-ledger.jsonl"

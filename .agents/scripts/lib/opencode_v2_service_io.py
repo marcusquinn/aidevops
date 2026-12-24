@@ -8,21 +8,17 @@ import base64
 from http.client import HTTPConnection, HTTPSConnection
 import ipaddress
 import json
-import os
 from pathlib import Path
-import re
-import subprocess  # nosec B404 -- read-only portable ps inspection
 from typing import Any
 from urllib.parse import ParseResult, urlparse
 
+try:
+    from .opencode_v2_service_idle import service_has_background_descendants, shells_are_idle
+except ImportError:
+    from opencode_v2_service_idle import service_has_background_descendants, shells_are_idle
+
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _TERMINAL_JOB_STATUSES = frozenset({"completed", "error", "cancelled"})
-_TERMINAL_SHELL_STATUSES = frozenset({"completed", "exited", "stopped", "error", "cancelled"})
-_IDLE_SIDECAR_RE = re.compile(
-    r"(?:^|[/:])(?:ps|awk|gawk|mawk|.*-language-server|gopls|rust-analyzer|clangd|zls|jdtls|sourcekit-lsp|based?pyright.*)$"
-)
-_MCP_SIDECAR_RE = re.compile(r"(?:^|[/\s])(?:mcp-server|@modelcontextprotocol|context7-mcp)")
-_OPENCODE_PTY_DAEMON_RE = re.compile(r"(?:^|[/\s])opencode-pty(?:\s|$).*\sdaemon(?:\s|$)")
 
 
 def read_regular_json(path: Path) -> dict[str, Any] | None:
@@ -119,128 +115,34 @@ def _get_local(url: str, headers: dict[str, str], route: str) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def _shells_are_idle(url: str, headers: dict[str, str]) -> bool:
-    """Fail closed if /api/shell returns HTTP 200 with any non-terminal shell entry."""
-    status, payload = _get_local_status(url, headers, "/api/shell")
-    if status != 200 or payload is None:
-        return True
-    data = payload.get("data")
-    if data is None:
-        return True
-    items = list(data.values()) if isinstance(data, dict) else data
-    if not isinstance(items, list):
+def _active_sessions_idle(active: object, exclude_session: str | None) -> bool:
+    if not isinstance(active, dict):
         return False
-    for entry in items:
-        if not isinstance(entry, dict):
-            return False
-        shell_status = str(entry.get("status") or "").lower()
-        if shell_status not in _TERMINAL_SHELL_STATUSES:
-            return False
-    return True
+    if exclude_session:
+        return all(sid == exclude_session for sid in active)
+    return active == {}
 
 
-def _service_has_background_descendants(pid: int, pty_runtime_dir: Path | None = None) -> bool | None:
-    """Return True if pid (or its opencode-pty daemon) owns live background jobs, False if none, None on scan error."""
-    ps_bin = os.environ.get("AIDEVOPS_RESTART_SAFETY_PS") or "ps"
-    try:
-        proc = subprocess.run(  # nosec B603 -- fixed read-only ps flags
-            [ps_bin, "-axo", "pid=,ppid=,stat=,args="],
-            capture_output=True,
-            text=True,
-            env={**os.environ, "LC_ALL": "C"},
-            timeout=5,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if proc.returncode != 0:
-        return None
-
-    ppid_map: dict[int, int] = {}
-    args_map: dict[int, str] = {}
-    for line in proc.stdout.splitlines():
-        parts = line.strip().split(None, 3)
-        if len(parts) < 4:
-            continue
-        raw_pid, raw_ppid, stat, cmd_args = parts
-        if not (raw_pid.isdigit() and raw_ppid.isdigit()) or stat.startswith("Z"):
-            continue
-        p_int = int(raw_pid)
-        ppid_map[p_int] = int(raw_ppid)
-        args_map[p_int] = cmd_args
-
-    # Exclude our own inspection process chain so a check run inside a session
-    # does not false-detect its own ps/python command.
-    skip_self: set[int] = set()
-    cur = os.getpid()
-    for _ in range(64):
-        if cur <= 1:
-            break
-        skip_self.add(cur)
-        nxt = ppid_map.get(cur)
-        if nxt is None:
-            break
-        cur = nxt
-
-    descendants: set[int] = {pid}
-    changed = True
-    while changed:
-        changed = False
-        for p_int, pp_int in ppid_map.items():
-            if p_int not in descendants and pp_int in descendants:
-                descendants.add(p_int)
-                changed = True
-
-    pty_dir_str = str(pty_runtime_dir) if pty_runtime_dir else ""
-    pty_daemons: set[int] = set()
-    for p_int, cmd_args in args_map.items():
-        if _OPENCODE_PTY_DAEMON_RE.search(cmd_args):
-            if p_int in descendants or (pty_dir_str and pty_dir_str in cmd_args):
-                pty_daemons.add(p_int)
-
-    for p_int, pp_int in ppid_map.items():
-        if p_int == pid or p_int in skip_self or p_int in pty_daemons:
-            continue
-        if pp_int in pty_daemons:
-            return True
-        if pp_int == pid:
-            cmd_args = args_map.get(p_int, "")
-            first_tok = cmd_args.split(None, 1)[0] if cmd_args else ""
-            base = Path(first_tok).name if first_tok else ""
-            if _IDLE_SIDECAR_RE.search(base) or _MCP_SIDECAR_RE.search(cmd_args):
-                continue
-            return True
-    return False
+def _jobs_idle(jobs: object) -> bool:
+    return isinstance(jobs, list) and all(
+        isinstance(job, dict) and job.get("status") in _TERMINAL_JOB_STATUSES for job in jobs
+    )
 
 
 def service_idle(service: Path, expected_pid: int | None, exclude_session: str | None = None) -> bool:
     """Require the registered process, zero active sessions, no unfinished jobs, and no live PTY/background shells."""
     pid = (read_regular_json(service) or {}).get("pid")
-    if type(pid) is not int or pid <= 1 or (expected_pid is not None and pid != expected_pid):
-        return False
     endpoint = load_loopback_service(service)
-    if not endpoint:
+    if type(pid) is not int or pid <= 1 or (expected_pid is not None and pid != expected_pid) or not endpoint:
         return False
     url, headers = endpoint
     if _get_local(url, headers, "/api/info").get("pid") != pid:
         return False
-    active = _get_local(url, headers, "/api/session/active").get("data")
-    if not isinstance(active, dict):
+    sessions_ok = _active_sessions_idle(_get_local(url, headers, "/api/session/active").get("data"), exclude_session)
+    jobs_ok = _jobs_idle(_get_local(url, headers, "/api/experimental/job").get("data"))
+    if not (sessions_ok and jobs_ok and shells_are_idle(_get_local_status, url, headers)):
         return False
-    if exclude_session:
-        if any(sid != exclude_session for sid in active):
-            return False
-    elif active != {}:
-        return False
-    jobs = _get_local(url, headers, "/api/experimental/job").get("data")
-    if not (
-        isinstance(jobs, list)
-        and all(isinstance(job, dict) and job.get("status") in _TERMINAL_JOB_STATUSES for job in jobs)
-    ):
-        return False
-    if not _shells_are_idle(url, headers):
-        return False
-    return _service_has_background_descendants(pid, service.parent / "pty") is False
+    return service_has_background_descendants(pid, service.parent / "pty") is False
 
 
 def _is_non_loopback_bind(raw_url: str) -> str | None:
