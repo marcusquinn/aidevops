@@ -301,6 +301,50 @@ check_classification \
 	'timestamp=2026-12-11T16:00:00Z level=error providerID=opencode-go message="provider.no-route: Model unavailable: opencode-go/deepseek-v4.1-flash"' \
 	"model_unavailable" "model_unavailable" "404" "" "trusted_provider"
 
+# GH#43693: OpenCode ProviderModelNotFoundError and line-anchored CLI stderr
+# 'Model not found: provider/model' classify as model_unavailable (404), while
+# quoted tool output and untrusted prose remain local_error / default_local.
+check_classification \
+	"opencode_cli_model_not_found_with_suggestion" \
+	'Model not found: openai/gpt-6.2-terra. Did you mean: gpt-5.6-terra, gpt-5.6-terra-fast, gpt-5.6-terra-flex?
+[WORKER_EXIT_DIAGNOSTICS] cause=local_error provider_error_type=none classification_source=default_local' \
+	"model_unavailable" "model_unavailable" "404" "" "trusted_provider"
+
+check_classification \
+	"opencode_plaintext_provider_model_not_found_error" \
+	'Error: ProviderModelNotFoundError: openai/gpt-6.2-terra' \
+	"model_unavailable" "model_unavailable" "404" "" "trusted_provider"
+
+check_classification \
+	"opencode_structured_provider_model_not_found_error" \
+	'{"type":"error","error":{"name":"ProviderModelNotFoundError","data":{"providerID":"openai","modelID":"gpt-6.2-terra"}}}' \
+	"model_unavailable" "model_unavailable" "404" "" "trusted_provider"
+
+check_classification \
+	"opencode_error_log_provider_model_not_found" \
+	'timestamp=2026-12-24T20:30:00Z level=error providerID=openai message="ProviderModelNotFoundError: Model not found: openai/gpt-6.2-terra"' \
+	"model_unavailable" "model_unavailable" "404" "" "trusted_provider"
+
+check_classification \
+	"opencode_model_not_found_in_tool_output_ignored" \
+	'{"type":"tool_use","part":{"state":{"output":"Model not found: openai/gpt-6.2-terra. Did you mean: gpt-5.6-terra?"}}}' \
+	"local_error" "" "" "" "default_local"
+
+check_classification \
+	"opencode_structured_model_not_found_in_tool_output_ignored" \
+	'{"type":"tool_use","part":{"state":{"output":"{\"type\":\"error\",\"error\":{\"name\":\"ProviderModelNotFoundError\",\"data\":{\"providerID\":\"openai\",\"modelID\":\"gpt-6.2-terra\"}}}"}}}' \
+	"local_error" "" "" "" "default_local"
+
+check_classification \
+	"untrusted_prose_model_not_found_ignored" \
+	'Docs example: Model not found: openai/gpt-6.2-terra.' \
+	"local_error" "" "" "" "default_local"
+
+check_classification \
+	"public_triage_oauth_model_not_found_note_stays_default_local" \
+	'Public triage provider authentication unavailable: Anthropic OAuth requires the plugin disabled by OPENCODE_PURE (Model not found)' \
+	"local_error" "" "" "" "default_local"
+
 # GH#42875: Codex / ChatGPT usage_limit_reached, provider.quota, usage_not_included,
 # and AI.Error.QuotaExceeded classify as quota_exceeded (429), while untrusted
 # tool output carrying the same strings stays local_error.
