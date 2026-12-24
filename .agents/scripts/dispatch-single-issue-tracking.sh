@@ -282,34 +282,82 @@ _dsi_guard_no_existing_dispatch() {
 }
 
 #######################################
+# Extract the detached child PID printed by _detach_worker or systemd launch.
+# Args: $1 - launcher_log path
+# Stdout: numeric PID
+# Returns: 0 found, 1 not yet present
+#######################################
+_dsi_extract_dispatched_pid() {
+	local worker_log="$1"
+	[[ -n "$worker_log" && -s "$worker_log" ]] || return 1
+	local pid=""
+	pid=$(grep -oE 'Dispatched PID: [0-9]+' "$worker_log" 2>/dev/null | awk 'NR == 1 {print $3}')
+	[[ "$pid" =~ ^[0-9]+$ ]] || return 1
+	printf '%s\n' "$pid"
+	return 0
+}
+
+#######################################
+# Resolve the PID-extraction poll budget in tenths of a second.
+# Defaults to 30s (300 ticks) so a slow outer --detach wrapper on macOS has
+# time to source helpers before detaching; tests can override via
+# AIDEVOPS_DSI_PID_RESOLVE_TENTHS or AIDEVOPS_DSI_PID_RESOLVE_TIMEOUT_SECONDS.
+# Stdout: integer max attempts (0.1s ticks)
+#######################################
+_dsi_pid_resolve_max_attempts() {
+	local tenths="${AIDEVOPS_DSI_PID_RESOLVE_TENTHS:-}"
+	if [[ "$tenths" =~ ^[0-9]+$ ]]; then
+		printf '%s\n' "$tenths"
+		return 0
+	fi
+	local timeout_s="${AIDEVOPS_DSI_PID_RESOLVE_TIMEOUT_SECONDS:-30}"
+	if ! [[ "$timeout_s" =~ ^[0-9]+$ ]]; then
+		timeout_s=30
+	fi
+	printf '%s\n' "$((timeout_s * 10))"
+	return 0
+}
+
+#######################################
 # Resolve the real worker PID from the worker_log file.
 # _detach_worker (headless-runtime-worker-prepare.sh) prints "Dispatched PID: <pid>"
 # for the detached worker process itself; under systemd it runs in its own
 # user scope outside the caller's cgroup (GH#33993).
-# We poll the log briefly waiting for that line; if it never appears,
-# fall back to the launch wrapper PID (degraded — ledger may show dead PID).
+# We poll while launch_pid is alive (up to the configured budget) and re-check
+# the log after launch_pid exits before falling back to launch_pid.
 # Args: $1 - worker_log path, $2 - launch_pid (fallback)
 # Stdout: PID (single integer)
 #######################################
 _dsi_resolve_worker_pid() {
 	local worker_log="$1"
 	local launch_pid="$2"
+	local max_attempts=""
+	max_attempts=$(_dsi_pid_resolve_max_attempts)
 	local attempts=0
-	while [[ $attempts -lt 30 ]]; do
-		if [[ -s "$worker_log" ]]; then
-			local pid
-			pid=$(grep -oE 'Dispatched PID: [0-9]+' "$worker_log" 2>/dev/null | awk 'NR == 1 {print $3}')
-			if [[ -n "$pid" ]]; then
-				echo "$pid"
+	local pid=""
+	while [[ "$attempts" -lt "$max_attempts" ]]; do
+		if pid=$(_dsi_extract_dispatched_pid "$worker_log"); then
+			printf '%s\n' "$pid"
+			return 0
+		fi
+		if [[ -n "$launch_pid" ]] && ! kill -0 "$launch_pid" 2>/dev/null; then
+			sleep 0.1
+			if pid=$(_dsi_extract_dispatched_pid "$worker_log"); then
+				printf '%s\n' "$pid"
 				return 0
 			fi
+			break
 		fi
 		sleep 0.1
 		attempts=$((attempts + 1))
 	done
+	if pid=$(_dsi_extract_dispatched_pid "$worker_log"); then
+		printf '%s\n' "$pid"
+		return 0
+	fi
 	# Fallback: caller can decide what to do with degraded state
-	_dsi_warn "Could not extract worker PID from log within 3s — using launch wrapper PID (ledger may go stale)"
-	echo "$launch_pid"
+	_dsi_warn "Could not extract worker PID from log — using launch wrapper PID (ledger may go stale)"
+	printf '%s\n' "$launch_pid"
 	return 0
 }
 
@@ -408,6 +456,31 @@ _dsi_fail_worker_readiness() {
 	return 1
 }
 
+# Reconcile tracked worker PID with "Dispatched PID:" in launcher_log.
+# Updates _DSI_READINESS_WORKER_PID and _DSI_READINESS_PID_RESOLVED in place.
+# Returns: 0 if the tracked/resolved worker PID is alive (or empty), 1 if dead.
+_dsi_readiness_pid_alive() {
+	local launcher_log="$1"
+	local resolved_pid=""
+	if [[ "${_DSI_READINESS_PID_RESOLVED:-0}" -eq 0 ]] &&
+		resolved_pid=$(_dsi_extract_dispatched_pid "$launcher_log"); then
+		_DSI_READINESS_WORKER_PID="$resolved_pid"
+		_DSI_READINESS_PID_RESOLVED=1
+	fi
+	if [[ -z "${_DSI_READINESS_WORKER_PID:-}" ]] || kill -0 "$_DSI_READINESS_WORKER_PID" 2>/dev/null; then
+		return 0
+	fi
+	if [[ "${_DSI_READINESS_PID_RESOLVED:-0}" -eq 0 ]]; then
+		sleep 0.1
+		if resolved_pid=$(_dsi_extract_dispatched_pid "$launcher_log"); then
+			_DSI_READINESS_WORKER_PID="$resolved_pid"
+			_DSI_READINESS_PID_RESOLVED=1
+			kill -0 "$_DSI_READINESS_WORKER_PID" 2>/dev/null && return 0
+		fi
+	fi
+	return 1
+}
+
 _dsi_wait_for_worker_readiness() {
 	local issue_number="$1"
 	local repo_slug="$2"
@@ -422,8 +495,20 @@ _dsi_wait_for_worker_readiness() {
 	local attempts=0
 	local max_attempts=$((timeout_s * 10))
 	local abort_msg="Worker launch failed — runtime aborted during startup"
+	local resolved_pid=""
+	_DSI_READINESS_WORKER_PID="$worker_pid"
+	_DSI_READINESS_PID_RESOLVED=0
+	if resolved_pid=$(_dsi_extract_dispatched_pid "$launcher_log"); then
+		_DSI_READINESS_WORKER_PID="$resolved_pid"
+		_DSI_READINESS_PID_RESOLVED=1
+	fi
 
 	while [[ "$attempts" -le "$max_attempts" ]]; do
+		if [[ "$_DSI_READINESS_PID_RESOLVED" -eq 0 ]] &&
+			resolved_pid=$(_dsi_extract_dispatched_pid "$launcher_log"); then
+			_DSI_READINESS_WORKER_PID="$resolved_pid"
+			_DSI_READINESS_PID_RESOLVED=1
+		fi
 		if [[ -z "$runtime_log" ]]; then
 			runtime_log=$(_dsi_detached_runtime_log "$launcher_log") || runtime_log=""
 		fi
@@ -444,7 +529,7 @@ _dsi_wait_for_worker_readiness() {
 					_dsi_fail_worker_readiness "$abort_msg" "$launcher_log" "$runtime_log"
 					return 1
 				fi
-				if [[ -n "$worker_pid" ]] && ! kill -0 "$worker_pid" 2>/dev/null; then
+				if ! _dsi_readiness_pid_alive "$launcher_log"; then
 					_dsi_fail_worker_readiness "Worker launch failed — detached child exited immediately after startup" "$launcher_log" "$runtime_log"
 					return 1
 				fi
@@ -455,14 +540,14 @@ _dsi_wait_for_worker_readiness() {
 				_dsi_fail_worker_readiness "$abort_msg" "$launcher_log" "$runtime_log"
 				return 1
 			fi
-			if [[ -n "$worker_pid" ]] && ! kill -0 "$worker_pid" 2>/dev/null; then
+			if ! _dsi_readiness_pid_alive "$launcher_log"; then
 				_dsi_fail_worker_readiness "Worker launch failed — detached child exited before readiness" "$launcher_log" "$runtime_log"
 				return 1
 			fi
 			return 0
 		fi
 
-		if [[ -n "$worker_pid" ]] && ! kill -0 "$worker_pid" 2>/dev/null; then
+		if ! _dsi_readiness_pid_alive "$launcher_log"; then
 			_dsi_fail_worker_readiness "Worker launch failed — detached child exited before readiness" "$launcher_log" "$runtime_log"
 			return 1
 		fi
@@ -475,7 +560,7 @@ _dsi_wait_for_worker_readiness() {
 	done
 
 	_dsi_err "Worker launch did not reach readiness within ${timeout_s}s"
-	_dsi_info "  Worker PID:   ${worker_pid}"
+	_dsi_info "  Worker PID:   ${_DSI_READINESS_WORKER_PID}"
 	_dsi_info "  Launcher log: ${launcher_log}"
 	_dsi_info "  Runtime log:  ${runtime_log:-<not reported by launcher>}"
 	_dsi_print_runtime_error_excerpt "$runtime_log"

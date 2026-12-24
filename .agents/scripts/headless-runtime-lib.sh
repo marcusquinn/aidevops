@@ -1005,11 +1005,40 @@ _normalize_headless_github_origin() {
 }
 
 _headless_git_auth_reject() {
-	# Reasons are fixed literals from local gates, never credential/metadata values.
+	# Reasons and details are fixed literals from local gates, never credential/metadata values.
 	local reason="$1"
+	local detail="${2:-}"
 	_HEADLESS_GIT_AUTH_REJECTION="$reason"
-	printf 'worker_git_auth_rejected reason=%s\n' "$_HEADLESS_GIT_AUTH_REJECTION" >&2
+	_HEADLESS_GIT_AUTH_REJECTION_DETAIL="$detail"
+	if [[ -n "$detail" ]]; then
+		printf 'worker_git_auth_rejected reason=%s detail=%s\n' "$_HEADLESS_GIT_AUTH_REJECTION" "$_HEADLESS_GIT_AUTH_REJECTION_DETAIL" >&2
+	else
+		printf 'worker_git_auth_rejected reason=%s\n' "$_HEADLESS_GIT_AUTH_REJECTION" >&2
+	fi
 	return 1
+}
+
+_sanitize_headless_token_validation_detail() {
+	# #aidevops:trust-boundary — closed allowlist of fixed local-validation
+	# literals; never pass through raw helper stdout, paths, or metadata values.
+	local raw_output="${1:-}"
+	local candidate="" line=""
+	while IFS= read -r line; do
+		case "$line" in
+		token_validation_failed\ reason=*)
+			candidate="${line#token_validation_failed reason=}"
+			;;
+		esac
+	done <<<"$raw_output"
+	case "$candidate" in
+	missing | path | meta_missing | uid | mode | meta_shape | repo | expiry | helper_error)
+		printf '%s' "$candidate"
+		;;
+	*)
+		printf '%s' "helper_error"
+		;;
+	esac
+	return 0
 }
 
 prepare_headless_git_auth_sandbox_env() {
@@ -1017,6 +1046,7 @@ prepare_headless_git_auth_sandbox_env() {
 	local token_file="${AIDEVOPS_GIT_AUTH_TOKEN_FILE:-}"
 	unset _AIDEVOPS_HEADLESS_GIT_AUTH_ENV_CONFIGURED
 	_HEADLESS_GIT_AUTH_REJECTION=""
+	_HEADLESS_GIT_AUTH_REJECTION_DETAIL=""
 	[[ "$role" == "worker" ]] || return 0
 	[[ -n "$token_file" ]] || return 0
 	local expected_origin="${AIDEVOPS_GIT_AUTH_EXPECTED_ORIGIN:-}"
@@ -1062,11 +1092,12 @@ prepare_headless_git_auth_sandbox_env() {
 	}
 	# aidevops:trust-boundary — only a locally validated, repository-bound token
 	# contract may cross the clean worker sandbox.
-	"$token_helper" validate --token-file "$token_file" --repo "$repo_slug" --local-only \
-		>/dev/null 2>&1 || {
-		_headless_git_auth_reject token_invalid
+	local token_validation_output="" token_validation_detail=""
+	if ! token_validation_output=$("$token_helper" validate --token-file "$token_file" --repo "$repo_slug" --local-only 2>/dev/null); then
+		token_validation_detail=$(_sanitize_headless_token_validation_detail "$token_validation_output")
+		_headless_git_auth_reject token_invalid "$token_validation_detail"
 		return 1
-	}
+	fi
 	export GIT_ASKPASS="$expected_askpass"
 	export _AIDEVOPS_HEADLESS_GIT_AUTH_ENV_CONFIGURED=1
 	return 0

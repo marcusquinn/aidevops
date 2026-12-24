@@ -427,3 +427,151 @@ test_prelaunch_signal_trap_resets_and_disarms() {
 		"rc=$rc disarmed_rc=$disarmed_rc log=$log_content"
 	return 0
 }
+
+test_resolve_worker_pid_waits_for_live_launcher_and_rechecks_on_exit() {
+	local dir=""
+	dir=$(mktemp -d)
+
+	# Case 1: live outer launcher writes Dispatched PID after a delay.
+	local slow_log="${dir}/slow.log"
+	: >"$slow_log"
+	(
+		sleep 0.4
+		printf '[INFO] Dispatched PID: 54321\n' >>"$slow_log"
+	) &
+	local slow_launch_pid=$!
+	local slow_resolved=""
+	slow_resolved=$(AIDEVOPS_DSI_PID_RESOLVE_TENTHS=20 _dsi_resolve_worker_pid "$slow_log" "$slow_launch_pid" 2>/dev/null)
+	wait "$slow_launch_pid" 2>/dev/null || true
+
+	# Case 2: outer launcher writes Dispatched PID and exits before first check.
+	local fast_log="${dir}/fast.log"
+	: >"$fast_log"
+	(
+		printf '[INFO] Dispatched PID: 65432\n' >>"$fast_log"
+		exit 0
+	) &
+	local fast_launch_pid=$!
+	wait "$fast_launch_pid" 2>/dev/null || true
+	local fast_resolved=""
+	fast_resolved=$(AIDEVOPS_DSI_PID_RESOLVE_TENTHS=5 _dsi_resolve_worker_pid "$fast_log" "$fast_launch_pid" 2>/dev/null)
+
+	# Case 3: crashed launcher without Dispatched PID returns quickly (no full timeout hang).
+	local crash_log="${dir}/crash.log"
+	: >"$crash_log"
+	(exit 1) &
+	local crash_launch_pid=$!
+	wait "$crash_launch_pid" 2>/dev/null || true
+	local start_s="" end_s="" crash_resolved=""
+	start_s=$(date +%s)
+	crash_resolved=$(AIDEVOPS_DSI_PID_RESOLVE_TIMEOUT_SECONDS=15 _dsi_resolve_worker_pid "$crash_log" "$crash_launch_pid" 2>/dev/null)
+	end_s=$(date +%s)
+	local elapsed_s=$((end_s - start_s))
+	rm -rf "$dir"
+
+	local passed=1
+	if [[ "$slow_resolved" == "54321" && "$fast_resolved" == "65432" &&
+		"$crash_resolved" == "$crash_launch_pid" && "$elapsed_s" -lt 4 ]]; then
+		passed=0
+	fi
+	print_result "PID resolution waits for live launcher, re-checks on exit, and fails fast on dead wrapper" "$passed" \
+		"slow=$slow_resolved fast=$fast_resolved crash=$crash_resolved elapsed=${elapsed_s}s"
+	return 0
+}
+
+test_readiness_rechecks_dispatched_pid_when_launcher_exits_late() {
+	local dir=""
+	dir=$(mktemp -d)
+	local launcher_log="${dir}/launcher.log"
+	local runtime_log="${dir}/runtime.log"
+	local session_key="manual-cli-late-detach-$$"
+	: >"$launcher_log"
+	: >"$runtime_log"
+
+	# Detached child stays alive while outer launcher detaches late and exits.
+	(
+		sleep 0.4
+		printf '[lifecycle] worker_started session=%s\n' "$session_key" >>"$runtime_log"
+		sleep 5
+	) &
+	local real_child_pid=$!
+	(
+		sleep 0.2
+		printf '[INFO] Detaching worker (log: %s)\n' "$runtime_log" >>"$launcher_log"
+		printf '[INFO] Dispatched PID: %s\n' "$real_child_pid" >>"$launcher_log"
+		exit 0
+	) &
+	local wrapper_pid=$!
+
+	local out="" rc=0
+	AIDEVOPS_DSI_READY_TIMEOUT_SECONDS=3 AIDEVOPS_DSI_STARTUP_STABILITY_TENTHS=3 \
+		_dsi_wait_for_worker_readiness 43694 owner/repo "$session_key" "$wrapper_pid" "$launcher_log" >"${dir}/ready.out" 2>&1 || rc=$?
+	out=$(<"${dir}/ready.out")
+	local tracked_pid="${_DSI_READINESS_WORKER_PID:-}"
+	kill "$real_child_pid" 2>/dev/null || true
+	wait "$wrapper_pid" "$real_child_pid" 2>/dev/null || true
+	rm -rf "$dir"
+
+	local passed=1
+	if [[ "$rc" -eq 0 && "$tracked_pid" == "$real_child_pid" ]]; then
+		passed=0
+	fi
+	print_result "readiness switches to Dispatched PID when slow outer wrapper exits after detaching" "$passed" \
+		"rc=$rc tracked=$tracked_pid expected=$real_child_pid out=$out"
+	return 0
+}
+
+test_prelaunch_reset_preserves_token_while_detached_worker_alive() {
+	local dir=""
+	dir=$(mktemp -d)
+	dir=$(cd "$dir" && pwd -P)
+	local home_dir="${dir}/home"
+	local token_dir="${home_dir}/.aidevops/.agent-workspace/tokens"
+	local token_file="${token_dir}/worker-live.token"
+	local meta_file="${token_dir}/worker-live.meta"
+	local launcher_log="${dir}/launcher.log"
+	mkdir -p "$token_dir"
+	chmod 700 "$token_dir"
+	printf '%s' 'fixture-only-not-a-credential' >"$token_file"
+	printf '%s\n' '{"repo":"owner/repo","strategy":"delegated","expires_at":"2099-01-01T00:00:00Z"}' >"$meta_file"
+	chmod 600 "$token_file" "$meta_file"
+
+	(sleep 5) &
+	local live_pid=$!
+	printf '[INFO] Dispatched PID: %s\n' "$live_pid" >"$launcher_log"
+
+	local preserved_ok=1 revoked_ok=1
+	(
+		export HOME="$home_dir"
+		_DSI_TOKEN_HELPER="$_DSI_SCRIPT_DIR/worker-token-helper.sh"
+		_DSI_ARG_NO_CEREMONY=1
+		_dsi_release_consensus_claim() { return 0; }
+		_DSI_GIT_AUTH_TOKEN_FILE="$token_file"
+		_DSI_LAST_LAUNCH_LOG="$launcher_log"
+		_DSI_LAST_DETACHED_WORKER_PID="$live_pid"
+		_dsi_reset_after_prelaunch_failure 43694 owner/repo runner-self worker_launch_failed >/dev/null 2>&1
+		[[ -f "$token_file" && -f "$meta_file" && -z "$_DSI_GIT_AUTH_TOKEN_FILE" ]] || exit 1
+	) && preserved_ok=0
+
+	kill "$live_pid" 2>/dev/null || true
+	wait "$live_pid" 2>/dev/null || true
+
+	(
+		export HOME="$home_dir"
+		_DSI_TOKEN_HELPER="$_DSI_SCRIPT_DIR/worker-token-helper.sh"
+		_DSI_ARG_NO_CEREMONY=1
+		_dsi_release_consensus_claim() { return 0; }
+		_DSI_GIT_AUTH_TOKEN_FILE="$token_file"
+		_DSI_LAST_LAUNCH_LOG="$launcher_log"
+		_DSI_LAST_DETACHED_WORKER_PID="$live_pid"
+		_dsi_reset_after_prelaunch_failure 43694 owner/repo runner-self worker_launch_failed >/dev/null 2>&1
+		[[ ! -e "$token_file" && ! -e "$meta_file" ]] || exit 1
+	) && revoked_ok=0
+
+	rm -rf "$dir"
+	local passed=1
+	[[ "$preserved_ok" -eq 0 && "$revoked_ok" -eq 0 ]] && passed=0
+	print_result "prelaunch reset preserves token while detached worker is alive and revokes once dead" "$passed" \
+		"preserved_ok=$preserved_ok revoked_ok=$revoked_ok"
+	return 0
+}

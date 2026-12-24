@@ -126,6 +126,9 @@ _DSI_GIT_AUTH_TOKEN_FILE=""
 _DSI_GIT_AUTH_EXPECTED_ORIGIN=""
 _DSI_GIT_AUTHOR_NAME=""
 _DSI_GIT_AUTHOR_EMAIL=""
+_DSI_LAST_LAUNCH_LOG=""
+_DSI_LAST_LAUNCH_PID=""
+_DSI_LAST_DETACHED_WORKER_PID=""
 
 # Colors (guarded — don't collide with shared-constants)
 [[ -z "${_DSI_GREEN+x}" ]] && _DSI_GREEN='\033[0;32m'
@@ -647,6 +650,60 @@ _dsi_normalize_github_https_origin() {
 	return 0
 }
 
+_dsi_clear_launch_tracking() {
+	_DSI_LAST_LAUNCH_LOG=""
+	_DSI_LAST_LAUNCH_PID=""
+	_DSI_LAST_DETACHED_WORKER_PID=""
+	return 0
+}
+
+_dsi_sanitize_token_validation_detail() {
+	# #aidevops:trust-boundary — closed allowlist of fixed literal validation
+	# reasons; never log token bytes, paths, or metadata values.
+	local raw_output="${1:-}"
+	local candidate="" line=""
+	while IFS= read -r line; do
+		case "$line" in
+		token_validation_failed\ reason=*)
+			candidate="${line#token_validation_failed reason=}"
+			;;
+		esac
+	done <<<"$raw_output"
+	case "$candidate" in
+	missing | path | meta_missing | uid | mode | meta_shape | repo | expiry | api_rejected | helper_error)
+		printf '%s' "$candidate"
+		;;
+	*)
+		printf '%s' "helper_error"
+		;;
+	esac
+	return 0
+}
+
+# Check whether a resolved detached worker PID for the current launch is still
+# alive. Re-checks the launcher log (including once after a just-exited launch
+# wrapper) so prelaunch cleanup never revokes a token out from under a live
+# detached worker that owns its own cleanup_headless_git_auth.
+_dsi_live_detached_worker_pid() {
+	local candidate_pid=""
+	if [[ -n "${_DSI_LAST_LAUNCH_LOG:-}" ]]; then
+		candidate_pid=$(_dsi_extract_dispatched_pid "$_DSI_LAST_LAUNCH_LOG") || candidate_pid=""
+		if [[ -z "$candidate_pid" && -n "${_DSI_LAST_LAUNCH_PID:-}" ]] &&
+			! kill -0 "$_DSI_LAST_LAUNCH_PID" 2>/dev/null; then
+			sleep 0.1
+			candidate_pid=$(_dsi_extract_dispatched_pid "$_DSI_LAST_LAUNCH_LOG") || candidate_pid=""
+		fi
+	fi
+	if [[ -z "$candidate_pid" && -n "${_DSI_LAST_DETACHED_WORKER_PID:-}" ]]; then
+		candidate_pid="$_DSI_LAST_DETACHED_WORKER_PID"
+	fi
+	if [[ "$candidate_pid" =~ ^[0-9]+$ ]] && kill -0 "$candidate_pid" 2>/dev/null; then
+		printf '%s\n' "$candidate_pid"
+		return 0
+	fi
+	return 1
+}
+
 _dsi_clear_worker_git_auth() {
 	_DSI_GIT_AUTH_TOKEN_FILE=""
 	_DSI_GIT_AUTH_EXPECTED_ORIGIN=""
@@ -689,10 +746,12 @@ _dsi_prepare_worker_git_auth() {
 		return 0
 	}
 	[[ -n "$token_file" ]] || return 0
-	if ! "$_DSI_TOKEN_HELPER" validate --token-file "$token_file" --repo "$repo_slug" >/dev/null 2>&1; then
+	local validate_out="" validate_detail=""
+	if ! validate_out=$("$_DSI_TOKEN_HELPER" validate --token-file "$token_file" --repo "$repo_slug" 2>/dev/null); then
+		validate_detail=$(_dsi_sanitize_token_validation_detail "$validate_out")
 		_DSI_GIT_AUTH_TOKEN_FILE="$token_file"
 		_dsi_revoke_worker_git_auth
-		_dsi_err "Scoped Git credential failed repository-bound validation"
+		_dsi_err "Scoped Git credential failed repository-bound validation (detail=${validate_detail})"
 		return 1
 	fi
 	meta_file="${token_file%.token}.meta"
@@ -1957,7 +2016,14 @@ _dsi_reset_after_prelaunch_failure() {
 	local self_login="$3"
 	local reason="$4"
 	_dsi_disarm_prelaunch_trap
-	_dsi_revoke_worker_git_auth
+	local live_worker_pid=""
+	if live_worker_pid=$(_dsi_live_detached_worker_pid); then
+		_dsi_warn "Detached worker PID ${live_worker_pid} is still alive; preserving repository-bound Git auth token for worker cleanup"
+		_dsi_clear_worker_git_auth
+	else
+		_dsi_revoke_worker_git_auth
+	fi
+	_dsi_clear_launch_tracking
 
 	_dsi_release_consensus_claim "$issue_number" "$repo_slug" "$self_login" "$reason" || true
 	if [[ "$_DSI_ARG_NO_CEREMONY" -eq 1 ]]; then
@@ -1996,17 +2062,30 @@ _dsi_launch_and_report() {
 	# GH#36005: the worker argv carries this attempt (and drops any inherited
 	# start marker) because a managed systemd unit does not inherit our env.
 	_dsi_ensure_attempt_id
+	_dsi_clear_launch_tracking
+	_DSI_LAST_LAUNCH_LOG="$worker_log"
 	local launch_pid
 	launch_pid=$(_dsi_launch_worker \
 		"$session_key" "$_DSI_WORKTREE_PATH" "$_DSI_ISSUE_TITLE" \
 		"$prompt" "$_DSI_TIER" "$_DSI_SELECTED_MODEL" \
 		"$_DSI_ARG_AGENT" "$worker_log" "$issue_number" "$repo_slug" "$self_login") || return 1
 
-	local worker_pid
+	_DSI_LAST_LAUNCH_PID="$launch_pid"
+	local worker_pid resolved_pid=""
 	worker_pid=$(_dsi_resolve_worker_pid "$worker_log" "$launch_pid")
+	if resolved_pid=$(_dsi_extract_dispatched_pid "$worker_log"); then
+		_DSI_LAST_DETACHED_WORKER_PID="$resolved_pid"
+	fi
 	_dsi_wait_for_worker_readiness "$issue_number" "$repo_slug" "$session_key" "$worker_pid" "$worker_log" || return 1
+	if resolved_pid=$(_dsi_extract_dispatched_pid "$worker_log"); then
+		worker_pid="$resolved_pid"
+		_DSI_LAST_DETACHED_WORKER_PID="$resolved_pid"
+	elif [[ -n "${_DSI_READINESS_WORKER_PID:-}" ]]; then
+		worker_pid="$_DSI_READINESS_WORKER_PID"
+	fi
 
 	_dsi_register_ledger "$issue_number" "$repo_slug" "$session_key" "$worker_pid"
+	_dsi_clear_launch_tracking
 
 	_dsi_ok "Worker launched"
 	_dsi_info "  Worker PID: ${worker_pid}"

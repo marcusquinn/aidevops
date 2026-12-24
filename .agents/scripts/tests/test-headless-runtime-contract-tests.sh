@@ -20,6 +20,98 @@ _test_git_auth_token_fixture() {
 	return 0
 }
 
+_test_git_auth_token_detail_cases() {
+	local root="$1" scripts="$2"
+	local subcase="" expected_detail="" output=""
+	for subcase in mode_meta mode_dir expiry_past expiry_unparseable repo meta_shape meta_missing path_outside path_symlink uid; do
+		_test_git_auth_token_fixture "$root"
+		expected_detail=""
+		output=$(
+			exec 2>&1
+			local meta_file="${AIDEVOPS_GIT_AUTH_TOKEN_FILE%.token}.meta"
+			case "$subcase" in
+			(mode_meta)
+				chmod 644 "$meta_file"
+				;;
+			(mode_dir)
+				chmod 755 "$root/.aidevops/.agent-workspace/tokens"
+				;;
+			(expiry_past)
+				jq '.expires_at="2000-01-01T00:00:00Z"' "$meta_file" >"${meta_file}.new"
+				mv "${meta_file}.new" "$meta_file"
+				chmod 600 "$meta_file"
+				;;
+			(expiry_unparseable)
+				jq '.expires_at="not-a-timestamp"' "$meta_file" >"${meta_file}.new"
+				mv "${meta_file}.new" "$meta_file"
+				chmod 600 "$meta_file"
+				;;
+			(repo)
+				jq '.repo="owner/other"' "$meta_file" >"${meta_file}.new"
+				mv "${meta_file}.new" "$meta_file"
+				chmod 600 "$meta_file"
+				;;
+			(meta_shape)
+				printf '%s\n' '{"repo":"owner/repo","strategy":"unknown","expires_at":"2099-01-01T00:00:00Z"}' >"$meta_file"
+				chmod 600 "$meta_file"
+				;;
+			(meta_missing)
+				rm -f "$meta_file"
+				;;
+			(path_outside)
+				cp "$AIDEVOPS_GIT_AUTH_TOKEN_FILE" "$root/outside.token"
+				chmod 600 "$root/outside.token"
+				export AIDEVOPS_GIT_AUTH_TOKEN_FILE="$root/outside.token"
+				;;
+			(path_symlink)
+				ln -sf "$AIDEVOPS_GIT_AUTH_TOKEN_FILE" "$root/.aidevops/.agent-workspace/tokens/worker-link.token"
+				export AIDEVOPS_GIT_AUTH_TOKEN_FILE="$root/.aidevops/.agent-workspace/tokens/worker-link.token"
+				;;
+			(uid)
+				mkdir -p "$root/fake-uid-bin"
+				printf '#!/usr/bin/env bash\nprintf "99999\\n"\n' >"$root/fake-uid-bin/id"
+				chmod 700 "$root/fake-uid-bin/id"
+				export PATH="$root/fake-uid-bin:$PATH"
+				;;
+			esac
+			if prepare_headless_git_auth_sandbox_env worker; then exit 1; fi
+			[[ -z "${_AIDEVOPS_HEADLESS_GIT_AUTH_ENV_CONFIGURED:-}" ]] || exit 1
+		) || return 1
+		case "$subcase" in
+		mode_meta | mode_dir) expected_detail="mode" ;;
+		expiry_past | expiry_unparseable) expected_detail="expiry" ;;
+		repo) expected_detail="repo" ;;
+		meta_shape) expected_detail="meta_shape" ;;
+		meta_missing) expected_detail="meta_missing" ;;
+		path_outside | path_symlink) expected_detail="path" ;;
+		uid) expected_detail="uid" ;;
+		esac
+		[[ "$output" == "worker_git_auth_rejected reason=token_invalid detail=$expected_detail" ]] || return 1
+		[[ "$output" != *'fixture-only-not-a-credential'* && "$output" != *"$root"* && "$output" != *'owner/'* ]] || return 1
+		chmod 700 "$root/.aidevops/.agent-workspace/tokens"
+	done
+	# Unrecognized or leaky validator output must collapse to detail=helper_error.
+	_test_git_auth_token_fixture "$root"
+	mkdir -p "$root/bad-helper-dir"
+	cp "$scripts/github-auth-askpass.sh" "$root/bad-helper-dir/github-auth-askpass.sh"
+	cat >"$root/bad-helper-dir/worker-token-helper.sh" <<'BADHELPER'
+#!/usr/bin/env bash
+printf 'secret-token-value %s\n' "$*"
+printf 'token_validation_failed reason=secret_leak\n'
+exit 1
+BADHELPER
+	chmod 700 "$root/bad-helper-dir/github-auth-askpass.sh" "$root/bad-helper-dir/worker-token-helper.sh"
+	output=$(
+		exec 2>&1
+		SCRIPT_DIR="$root/bad-helper-dir"
+		export GIT_ASKPASS="$root/bad-helper-dir/github-auth-askpass.sh"
+		if prepare_headless_git_auth_sandbox_env worker; then exit 1; fi
+	) || return 1
+	[[ "$output" == 'worker_git_auth_rejected reason=token_invalid detail=helper_error' ]] || return 1
+	[[ "$output" != *'secret-token-value'* && "$output" != *'secret_leak'* ]] || return 1
+	return 0
+}
+
 test_repository_bound_git_auth_contract() {
 	local root="" scripts="" result=0
 	root=$(mktemp -d)
@@ -56,8 +148,10 @@ test_repository_bound_git_auth_contract() {
 			done
 		done
 		_test_git_auth_token_fixture "$root"
-		local reason="" output=""
+		local reason="" expected_output="" output=""
 		for reason in repository_mismatch askpass_mismatch identity_invalid token_invalid; do
+			expected_output="worker_git_auth_rejected reason=$reason"
+			[[ "$reason" == "token_invalid" ]] && expected_output="worker_git_auth_rejected reason=token_invalid detail=mode"
 			output=$(
 				exec 2>&1
 				# Parenthesized patterns keep Bash 3.2's command-substitution
@@ -71,9 +165,11 @@ test_repository_bound_git_auth_contract() {
 				if prepare_headless_git_auth_sandbox_env worker; then exit 1; fi
 				[[ -z "${_AIDEVOPS_HEADLESS_GIT_AUTH_ENV_CONFIGURED:-}" ]] || exit 1
 			) || exit 1
-			[[ "$output" == "worker_git_auth_rejected reason=$reason" ]] || exit 1
+			[[ "$output" == "$expected_output" ]] || exit 1
 		done
 		chmod 600 "$AIDEVOPS_GIT_AUTH_TOKEN_FILE"
+		_test_git_auth_token_detail_cases "$root" "$scripts" || exit 1
+		_test_git_auth_token_fixture "$root"
 		cleanup_headless_git_auth
 		[[ ! -e "$root/.aidevops/.agent-workspace/tokens/worker-fixture.token" ]] || exit 1
 		export AIDEVOPS_GIT_AUTH_TOKEN_FILE="$root/.aidevops/.agent-workspace/tokens/worker-fixture.token"
@@ -82,7 +178,7 @@ test_repository_bound_git_auth_contract() {
 		export GIT_COMMITTER_NAME=fixture GIT_COMMITTER_EMAIL=fixture@example.invalid
 		export AIDEVOPS_GIT_AUTH_EXPECTED_ORIGIN=https://github.com/owner/repo
 		if prepare_headless_git_auth_sandbox_env worker 2>"$root/rejection"; then exit 1; fi
-		[[ "$(<"$root/rejection")" == 'worker_git_auth_rejected reason=token_invalid' ]] || exit 1
+		[[ "$(<"$root/rejection")" == 'worker_git_auth_rejected reason=token_invalid detail=missing' ]] || exit 1
 	) || result=1
 	rm -rf "$root"
 	print_result "repository-bound contract normalizes exact helper aliases and rejects invalid/revoked fixtures without secrets" "$result"

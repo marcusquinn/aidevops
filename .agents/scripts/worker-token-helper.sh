@@ -46,6 +46,16 @@ readonly CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/aidevops"
 readonly GITHUB_ACCEPT_HEADER="Accept: application/vnd.github+json"
 readonly TOKEN_STRATEGY_DELEGATED="delegated"
 readonly APP_CONFIG="${CONFIG_DIR}/github-app.json"
+readonly TOKEN_REASON_MISSING="missing"
+readonly TOKEN_REASON_PATH="path"
+readonly TOKEN_REASON_META_MISSING="meta_missing"
+readonly TOKEN_REASON_UID="uid"
+readonly TOKEN_REASON_MODE="mode"
+readonly TOKEN_REASON_META_SHAPE="meta_shape"
+readonly TOKEN_REASON_REPO="repo"
+readonly TOKEN_REASON_EXPIRY="expiry"
+readonly TOKEN_REASON_API_REJECTED="api_rejected"
+readonly TOKEN_REASON_HELPER_ERROR="helper_error"
 
 # Default permissions for worker tokens — minimal set for PR workflow
 readonly DEFAULT_PERMISSIONS="contents:write,pull_requests:write,issues:write"
@@ -436,37 +446,154 @@ _file_uid() {
 	return $?
 }
 
-_validate_token_artifacts() {
+_WORKER_TOKEN_VALIDATION_REASON=""
+
+# #aidevops:trust-boundary — emit only a closed allowlist of fixed literal
+# validation failure reasons; never output token bytes, paths, or metadata.
+_normalize_token_validation_reason() {
+	local reason="${1:-}"
+	case "$reason" in
+	"$TOKEN_REASON_MISSING" | "$TOKEN_REASON_PATH" | "$TOKEN_REASON_META_MISSING" | \
+		"$TOKEN_REASON_UID" | "$TOKEN_REASON_MODE" | "$TOKEN_REASON_META_SHAPE" | \
+		"$TOKEN_REASON_REPO" | "$TOKEN_REASON_EXPIRY" | "$TOKEN_REASON_API_REJECTED" | \
+		"$TOKEN_REASON_HELPER_ERROR")
+		printf '%s' "$reason"
+		;;
+	*)
+		printf '%s' "$TOKEN_REASON_HELPER_ERROR"
+		;;
+	esac
+	return 0
+}
+
+_emit_token_validation_failure() {
+	local reason=""
+	reason=$(_normalize_token_validation_reason "${1:-}")
+	printf 'token_validation_failed reason=%s\n' "$reason"
+	return 0
+}
+
+_validate_token_path_and_meta() {
 	local token_file="$1"
 	local token_dir_real="" token_real="" meta_file="" meta_real=""
-	local expected_uid="" token_uid="" meta_uid="" dir_uid=""
-	local token_mode="" meta_mode="" dir_mode=""
 
-	[[ -d "$TOKEN_DIR" && ! -L "$TOKEN_DIR" ]] || return 1
-	[[ -f "$token_file" && ! -L "$token_file" && "$token_file" == *.token ]] || return 1
-	token_dir_real=$(realpath "$TOKEN_DIR" 2>/dev/null) || return 1
-	token_real=$(realpath "$token_file" 2>/dev/null) || return 1
-	[[ "$token_real" == "${token_dir_real}/"* && "$token_real" == "$token_file" ]] || return 1
+	if [[ -z "$token_file" ]]; then
+		_WORKER_TOKEN_VALIDATION_REASON="$TOKEN_REASON_MISSING"
+		return 1
+	fi
+	if [[ "$token_file" != *.token ]]; then
+		_WORKER_TOKEN_VALIDATION_REASON="$TOKEN_REASON_PATH"
+		return 1
+	fi
+	if [[ -L "$TOKEN_DIR" ]] || [[ -e "$TOKEN_DIR" && ! -d "$TOKEN_DIR" ]]; then
+		_WORKER_TOKEN_VALIDATION_REASON="$TOKEN_REASON_PATH"
+		return 1
+	fi
+	if [[ ! -d "$TOKEN_DIR" ]]; then
+		if [[ "$token_file" == "${TOKEN_DIR}/"* && "$token_file" != *"/../"* && "$token_file" != *"/.." && ! -e "$token_file" && ! -L "$token_file" ]]; then
+			_WORKER_TOKEN_VALIDATION_REASON="$TOKEN_REASON_MISSING"
+		else
+			_WORKER_TOKEN_VALIDATION_REASON="$TOKEN_REASON_PATH"
+		fi
+		return 1
+	fi
+	if [[ ! -e "$token_file" && ! -L "$token_file" ]]; then
+		if [[ "$token_file" == "${TOKEN_DIR}/"* && "$token_file" != *"/../"* && "$token_file" != *"/.." ]]; then
+			_WORKER_TOKEN_VALIDATION_REASON="$TOKEN_REASON_MISSING"
+		else
+			_WORKER_TOKEN_VALIDATION_REASON="$TOKEN_REASON_PATH"
+		fi
+		return 1
+	fi
+	if [[ -L "$token_file" || ! -f "$token_file" ]]; then
+		_WORKER_TOKEN_VALIDATION_REASON="$TOKEN_REASON_PATH"
+		return 1
+	fi
+	if ! command -v realpath >/dev/null 2>&1; then
+		_WORKER_TOKEN_VALIDATION_REASON="$TOKEN_REASON_HELPER_ERROR"
+		return 1
+	fi
+	token_dir_real=$(realpath "$TOKEN_DIR" 2>/dev/null) || {
+		_WORKER_TOKEN_VALIDATION_REASON="$TOKEN_REASON_PATH"
+		return 1
+	}
+	token_real=$(realpath "$token_file" 2>/dev/null) || {
+		_WORKER_TOKEN_VALIDATION_REASON="$TOKEN_REASON_PATH"
+		return 1
+	}
+	if [[ "$token_real" != "${token_dir_real}/"* || "$token_real" != "$token_file" ]]; then
+		_WORKER_TOKEN_VALIDATION_REASON="$TOKEN_REASON_PATH"
+		return 1
+	fi
 	meta_file="${token_file%.token}.meta"
-	[[ -f "$meta_file" && ! -L "$meta_file" ]] || return 1
-	meta_real=$(realpath "$meta_file" 2>/dev/null) || return 1
-	[[ "$meta_real" == "${token_dir_real}/"* && "$meta_real" == "$meta_file" ]] || return 1
-
-	expected_uid=$(id -u)
-	token_uid=$(_file_uid "$token_file") || return 1
-	meta_uid=$(_file_uid "$meta_file") || return 1
-	dir_uid=$(_file_uid "$TOKEN_DIR") || return 1
-	token_mode=$(_file_perms "$token_file")
-	meta_mode=$(_file_perms "$meta_file")
-	dir_mode=$(_file_perms "$TOKEN_DIR")
-	[[ "$token_uid" == "$expected_uid" && "$meta_uid" == "$expected_uid" && "$dir_uid" == "$expected_uid" ]] || return 1
-	[[ "$token_mode" == "600" && "$meta_mode" == "600" && "$dir_mode" == "700" ]] || return 1
-	jq -e 'type == "object" and (.repo | type == "string") and
-		(.strategy == "github-app" or .strategy == "delegated") and
-		(.expires_at | type == "string")' "$meta_file" >/dev/null 2>&1 || return 1
+	if [[ ! -e "$meta_file" && ! -L "$meta_file" ]]; then
+		_WORKER_TOKEN_VALIDATION_REASON="$TOKEN_REASON_META_MISSING"
+		return 1
+	fi
+	if [[ -L "$meta_file" || ! -f "$meta_file" ]]; then
+		_WORKER_TOKEN_VALIDATION_REASON="$TOKEN_REASON_PATH"
+		return 1
+	fi
+	meta_real=$(realpath "$meta_file" 2>/dev/null) || {
+		_WORKER_TOKEN_VALIDATION_REASON="$TOKEN_REASON_PATH"
+		return 1
+	}
+	if [[ "$meta_real" != "${token_dir_real}/"* || "$meta_real" != "$meta_file" ]]; then
+		_WORKER_TOKEN_VALIDATION_REASON="$TOKEN_REASON_PATH"
+		return 1
+	fi
 
 	_WORKER_TOKEN_REAL_PATH="$token_real"
 	_WORKER_TOKEN_META_FILE="$meta_real"
+	return 0
+}
+
+_validate_token_artifacts() {
+	local token_file="$1"
+	local expected_uid="" token_uid="" meta_uid="" dir_uid=""
+	local token_mode="" meta_mode="" dir_mode=""
+	_WORKER_TOKEN_VALIDATION_REASON=""
+
+	_validate_token_path_and_meta "$token_file" || return 1
+
+	expected_uid=$(id -u 2>/dev/null) || {
+		_WORKER_TOKEN_VALIDATION_REASON="$TOKEN_REASON_HELPER_ERROR"
+		return 1
+	}
+	token_uid=$(_file_uid "$_WORKER_TOKEN_REAL_PATH" 2>/dev/null) || {
+		_WORKER_TOKEN_VALIDATION_REASON="$TOKEN_REASON_UID"
+		return 1
+	}
+	meta_uid=$(_file_uid "$_WORKER_TOKEN_META_FILE" 2>/dev/null) || {
+		_WORKER_TOKEN_VALIDATION_REASON="$TOKEN_REASON_UID"
+		return 1
+	}
+	dir_uid=$(_file_uid "$TOKEN_DIR" 2>/dev/null) || {
+		_WORKER_TOKEN_VALIDATION_REASON="$TOKEN_REASON_UID"
+		return 1
+	}
+	if [[ "$token_uid" != "$expected_uid" || "$meta_uid" != "$expected_uid" || "$dir_uid" != "$expected_uid" ]]; then
+		_WORKER_TOKEN_VALIDATION_REASON="$TOKEN_REASON_UID"
+		return 1
+	fi
+	token_mode=$(_file_perms "$_WORKER_TOKEN_REAL_PATH")
+	meta_mode=$(_file_perms "$_WORKER_TOKEN_META_FILE")
+	dir_mode=$(_file_perms "$TOKEN_DIR")
+	if [[ "$token_mode" != "600" || "$meta_mode" != "600" || "$dir_mode" != "700" ]]; then
+		_WORKER_TOKEN_VALIDATION_REASON="$TOKEN_REASON_MODE"
+		return 1
+	fi
+	if ! command -v jq >/dev/null 2>&1; then
+		_WORKER_TOKEN_VALIDATION_REASON="$TOKEN_REASON_HELPER_ERROR"
+		return 1
+	fi
+	if ! jq -e 'type == "object" and (.repo | type == "string") and
+		(.strategy == "github-app" or .strategy == "delegated") and
+		(.expires_at | type == "string")' "$_WORKER_TOKEN_META_FILE" >/dev/null 2>&1; then
+		_WORKER_TOKEN_VALIDATION_REASON="$TOKEN_REASON_META_SHAPE"
+		return 1
+	fi
+
 	return 0
 }
 
@@ -475,7 +602,7 @@ read_token_file() {
 	local token_file="$1"
 
 	if ! _validate_token_artifacts "$token_file"; then
-		log_token "ERROR" "Token file or metadata failed canonical path, ownership, or mode validation"
+		log_token "ERROR" "Token file or metadata failed canonical path, ownership, or mode validation (reason=${_WORKER_TOKEN_VALIDATION_REASON:-$TOKEN_REASON_HELPER_ERROR})"
 		return 1
 	fi
 
@@ -563,12 +690,18 @@ cmd_validate() {
 	while [[ $# -gt 0 ]]; do
 		case "$1" in
 		--token-file | -f)
-			[[ $# -ge 2 ]] || return 1
+			[[ $# -ge 2 ]] || {
+				_emit_token_validation_failure "$TOKEN_REASON_MISSING"
+				return 1
+			}
 			token_file="$2"
 			shift 2
 			;;
 		--repo | -r)
-			[[ $# -ge 2 ]] || return 1
+			[[ $# -ge 2 ]] || {
+				_emit_token_validation_failure "$TOKEN_REASON_HELPER_ERROR"
+				return 1
+			}
 			expected_repo="$2"
 			shift 2
 			;;
@@ -584,23 +717,31 @@ cmd_validate() {
 
 	if [[ -z "$token_file" ]]; then
 		log_token "ERROR" "Token file required: --token-file /path/to/token"
+		_emit_token_validation_failure "$TOKEN_REASON_MISSING"
 		return 1
 	fi
 
 	if ! _validate_token_artifacts "$token_file"; then
-		log_token "ERROR" "Token file or metadata failed canonical path, ownership, or mode validation"
+		local artifact_reason="${_WORKER_TOKEN_VALIDATION_REASON:-$TOKEN_REASON_HELPER_ERROR}"
+		log_token "ERROR" "Token file or metadata failed canonical path, ownership, or mode validation (reason=${artifact_reason})"
+		_emit_token_validation_failure "$artifact_reason"
 		return 1
 	fi
 
 	# Check metadata for expiry
 	local meta_file="$_WORKER_TOKEN_META_FILE"
-	local expires_at strategy repo
-	expires_at=$(jq -r '.expires_at // empty' "$meta_file" 2>/dev/null)
-	strategy=$(jq -r '.strategy // empty' "$meta_file" 2>/dev/null)
-	repo=$(jq -r '.repo // empty' "$meta_file" 2>/dev/null)
-	[[ "$repo" =~ ^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$ ]] || return 1
+	local expires_at="" strategy="" repo=""
+	expires_at=$(jq -r '.expires_at // empty' "$meta_file" 2>/dev/null) || expires_at=""
+	strategy=$(jq -r '.strategy // empty' "$meta_file" 2>/dev/null) || strategy=""
+	repo=$(jq -r '.repo // empty' "$meta_file" 2>/dev/null) || repo=""
+	if [[ ! "$repo" =~ ^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$ ]]; then
+		log_token "ERROR" "Token repository metadata is malformed"
+		_emit_token_validation_failure "$TOKEN_REASON_META_SHAPE"
+		return 1
+	fi
 	if [[ -n "$expected_repo" && "$repo" != "$expected_repo" ]]; then
 		log_token "ERROR" "Token repository metadata does not match the requested repository"
+		_emit_token_validation_failure "$TOKEN_REASON_REPO"
 		return 1
 	fi
 
@@ -614,13 +755,24 @@ cmd_validate() {
 
 	if [[ "$expires_epoch" -le 0 || "$now_epoch" -gt "$expires_epoch" ]]; then
 		log_token "WARN" "Token has expired or has invalid expiry metadata"
+		_emit_token_validation_failure "$TOKEN_REASON_EXPIRY"
 		return 1
 	fi
 	[[ "$local_only" -eq 0 ]] || return 0
+	_validate_token_remote "$strategy" "$repo"
+	return $?
+}
+
+_validate_token_remote() {
+	local strategy="$1"
+	local repo="$2"
 
 	# Validate token against GitHub API (without exposing the value)
-	local token
-	token=$(cat "$_WORKER_TOKEN_REAL_PATH") || return 1
+	local token=""
+	token=$(cat "$_WORKER_TOKEN_REAL_PATH") || {
+		_emit_token_validation_failure "$TOKEN_REASON_MISSING"
+		return 1
+	}
 
 	local http_code
 	local validation_url="https://api.github.com/user"
@@ -636,6 +788,7 @@ cmd_validate() {
 		return 0
 	else
 		log_token "WARN" "Token validation failed (HTTP ${http_code})"
+		_emit_token_validation_failure "$TOKEN_REASON_API_REJECTED"
 		return 1
 	fi
 }
