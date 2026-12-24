@@ -171,3 +171,54 @@ test("startup prunes dead and recycled PIDs but preserves live and unknown ident
     f.cleanup();
   }
 });
+
+test("GH#43690: tracks background shells across turn idle and reconciles dead shell PIDs", () => {
+  let deadPids = new Set();
+  const parent = process.env.AIDEVOPS_TEMP_DIR || join(homedir(), ".aidevops", ".agent-workspace", "tmp");
+  mkdirSync(parent, { recursive: true });
+  const dir = mkdtempSync(join(parent, "db-activity-heartbeat-bg-"));
+  let currentTime = 2_000_000;
+  const heartbeat = createDbActivityHeartbeat({
+    dir,
+    pid: 4242,
+    instance: "bg",
+    now: () => currentTime,
+    throttleMs: 30_000,
+    startTokenFn: (pid) => `tok:${pid}`,
+    isProcessGoneFn: (pid) => deadPids.has(pid),
+  });
+  const read = () => JSON.parse(readFileSync(heartbeat.file, "utf8"));
+  try {
+    heartbeat.write();
+    heartbeat.handleEvent(v2Event("session.execution.started", { sessionID: "ses_bg1" }));
+    heartbeat.handleEvent(v2Event("session.shell.started", { sessionID: "ses_bg1", shellID: "sh_1", pid: 9001 }));
+    heartbeat.handleEvent(v2Event("session.execution.succeeded", { sessionID: "ses_bg1" }));
+    let state = read();
+    assert.equal(state.busy_sessions, 0, "turn ended so busy_sessions drops to 0");
+    assert.equal(state.background_jobs, 1, "running background shell remains tracked");
+    assert.deepEqual(state.background_job_sessions, ["ses_bg1"]);
+    assert.equal(state.sessions_complete, true);
+
+    // Second shell in same session increments count; ending first decrements cleanly.
+    heartbeat.handleEvent(v2Event("session.shell.started", { sessionID: "ses_bg1", shellID: "sh_2", pid: 9002 }));
+    assert.equal(read().background_jobs, 2);
+    heartbeat.handleEvent(v2Event("session.shell.ended", { sessionID: "ses_bg1", shellID: "sh_1" }));
+    assert.equal(read().background_jobs, 1);
+
+    // Dropped session.shell.ended (e.g. crash/shutdown): dead PID is reconciled on next snapshot.
+    deadPids.add(9002);
+    heartbeat.write();
+    state = read();
+    assert.equal(state.background_jobs, 0, "dead shell PID reconciled without leaked job");
+    assert.deepEqual(state.background_job_sessions, []);
+
+    // session.deleted clears active shells for that session.
+    heartbeat.handleEvent(v2Event("session.shell.started", { sessionID: "ses_bg2", shellID: "sh_3" }));
+    assert.equal(read().background_jobs, 1);
+    heartbeat.handleEvent(v2Event("session.deleted", { sessionID: "ses_bg2" }));
+    assert.equal(read().background_jobs, 0);
+  } finally {
+    heartbeat.remove();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

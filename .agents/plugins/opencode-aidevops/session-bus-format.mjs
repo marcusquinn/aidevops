@@ -58,12 +58,19 @@ function toolLabel(record, now) {
   return `running ${truncate(record.tool.name, 40)} since ${ago(since, now)}`;
 }
 
+export function formatStatus(record) {
+  const base = record?.status || "unknown";
+  const jobs = Number(record?.background_jobs) || 0;
+  if (jobs <= 0) return base;
+  return `${base} (${jobs} background ${jobs === 1 ? "job" : "jobs"})`;
+}
+
 export function formatPresenceRow(record, now = Date.now()) {
   const where = [record.repo || basename(String(record.worktree || "")), record.branch].filter(Boolean).join("@");
   const parts = [
     `${record.handle}${kindLabel(record)}`,
     viaLabel(record),
-    record.status || "unknown",
+    formatStatus(record),
     where,
     truncate(record.title, 60),
     displayAddress(record),
@@ -80,7 +87,7 @@ export function formatWhoRow(record, now = Date.now()) {
   const refs = [record.issue ? `#${record.issue}` : "", record.pr ? `PR#${record.pr}` : ""].filter(Boolean).join(" ");
   const parts = [
     `${record.handle}${kindLabel(record)}`,
-    record.status || "unknown",
+    formatStatus(record),
     refs,
     [record.repo, record.branch].filter(Boolean).join("@"),
     `worktree ${basename(String(record.worktree || record.directory || "")) || "?"}`,
@@ -92,7 +99,9 @@ export function formatWhoRow(record, now = Date.now()) {
   return parts.filter(Boolean).join(" · ");
 }
 
-const busyRank = (record) => (record.status === "busy" || record.status === "permission" ? 0 : 1);
+const busyRank = (record) => (
+  record.status === "busy" || record.status === "permission" || Number(record.background_jobs) > 0 ? 0 : 1
+);
 // Interactive sessions, then workers, then read-only records.
 const kindRank = (record) => (isWorker(record) ? 1 : isMessageable(record) ? 0 : 2);
 

@@ -126,9 +126,10 @@ def main():
     parser.add_argument("action", choices=["target", "status", "update", "scheduled", "rollback", "resume", "idle"])
     parser.add_argument("--service", type=Path)
     parser.add_argument("--pid", type=int)
+    parser.add_argument("--exclude-session", default="")
     args = parser.parse_args()
     if args.action == "idle":
-        return 0 if args.service and service_idle(args.service, args.pid) else 2
+        return 0 if args.service and service_idle(args.service, args.pid, exclude_session=args.exclude_session or None) else 2
     if args.action == "target":
         print(latest())
         return 0

@@ -18,6 +18,7 @@
 import { createSessionBusHooks } from "./session-bus-plugin.mjs";
 import { rehydrateV2SessionBus } from "./session-bus-reload.mjs";
 import { addressedRootTitle, isSessionTitleAddressEnabled } from "./session-title-suffix.mjs";
+import { shellIDFrom } from "./session-turn-state.mjs";
 
 const WAKE_DESCRIPTION = "aidevops session-bus";
 const TITLE_EVENTS = new Set(["session.created", "session.renamed", "session.updated", "session.execution.started"]);
@@ -26,6 +27,12 @@ const IDLE_EVENTS = new Set([
   "session.execution.failed",
   "session.execution.interrupted",
 ]);
+const SHELL_END_EVENTS = new Set([
+  "session.shell.ended",
+  "session.shell.failed",
+  "session.shell.cancelled",
+  "session.shell.exited",
+]);
 // Work milestones only: per-token deltas would re-run the root check per chunk.
 const ACTIVITY_EVENTS = new Set([
   "session.step.started",
@@ -33,11 +40,19 @@ const ACTIVITY_EVENTS = new Set([
   "session.tool.called",
   "session.tool.success",
   "session.tool.failed",
-  "session.shell.started",
-  "session.shell.ended",
   "session.compaction.started",
   "session.compaction.ended",
 ]);
+
+function shellEventProperties(event, data, sessionID) {
+  const shellID = shellIDFrom(event);
+  const pid = Number(data?.pid);
+  return {
+    sessionID,
+    ...(shellID ? { shellID } : {}),
+    ...(Number.isSafeInteger(pid) && pid > 1 ? { pid } : {}),
+  };
+}
 
 /** V2 Session.Info -> the V1 fields the bus reads (`directory` lives in `location`). */
 export function v1SessionInfo(info) {
@@ -88,6 +103,8 @@ export function normalizeV2BusEvent(event) {
   else if (passthrough) result = event;
   else if (type === "session.execution.started") result = { type: "session.status", properties: { sessionID, status: { type: "busy" } } };
   else if (IDLE_EVENTS.has(type)) result = { type: "session.idle", properties: { sessionID } };
+  else if (type === "session.shell.started") result = { type: "session.shell.started", properties: shellEventProperties(event, data, sessionID) };
+  else if (SHELL_END_EVENTS.has(type)) result = { type: "session.shell.ended", properties: shellEventProperties(event, data, sessionID) };
   else if (type === "session.created" || type === "session.updated") result = sessionInfoEvent(type, data, sessionID);
   else if (type === "session.renamed") result = { type: "session.updated", properties: { sessionID } };
   else if (ACTIVITY_EVENTS.has(type)) result = { type: "message.updated", properties: { sessionID } };

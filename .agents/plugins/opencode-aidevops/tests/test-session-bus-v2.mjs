@@ -344,6 +344,60 @@ test("V2 Messages registers under Prompts, shows root-session rows and honours t
   assert.equal(setupMessagesSlot(api, { env: { AIDEVOPS_TUI_MESSAGES: "false" }, ...renderer }), undefined);
 });
 
+test("GH#43690: V2 session-bus tracks background shells across turn idle and formats list/who/show", async () => {
+  const sessionID = "ses_v2bg01";
+  const ctx = fakeCtx({
+    [sessionID]: { id: sessionID, title: "Deploy prod", location: { directory: root } },
+  });
+  const hooks = v2Hooks(ctx);
+  const tools = {};
+  hooks.addTool(tools, Object.assign((definition) => definition, { schema: fakeSchema() }));
+
+  // Normalization keeps shell start/end events and drops raw command text.
+  const startedNorm = normalizeV2BusEvent({
+    type: "session.shell.started",
+    data: { sessionID, shellID: "sh_deploy", pid: 4242, command: "SECRET_TOKEN=abc deploy.sh" },
+  });
+  assert.deepEqual(startedNorm, {
+    type: "session.shell.started",
+    properties: { sessionID, shellID: "sh_deploy", pid: 4242 },
+  });
+  const endedNorm = normalizeV2BusEvent({
+    type: "session.shell.failed",
+    data: { sessionID, shellID: "sh_deploy" },
+  });
+  assert.deepEqual(endedNorm, {
+    type: "session.shell.ended",
+    properties: { sessionID, shellID: "sh_deploy" },
+  });
+
+  await hooks.handleEvent(v2Event("session.created", { sessionID, info: { id: sessionID, title: "Deploy prod", location: { directory: root } } }));
+  await hooks.handleEvent(v2Event("session.execution.started", { sessionID }));
+  await hooks.handleEvent(v2Event("session.shell.started", { sessionID, shellID: "sh_1" }));
+  await hooks.handleEvent(v2Event("session.execution.succeeded", { sessionID }));
+
+  let [presence] = store.readPresence(root);
+  assert.equal(presence.status, "idle");
+  assert.equal(presence.background_jobs, 1);
+  assert.match(store.formatPresenceRow(presence), /idle \(1 background job\)/);
+  assert.match(store.formatWhoRow(presence), /idle \(1 background job\)/);
+
+  const shown = await tools.aidevops_sessions.execute({ action: "show", to: sessionID }, { sessionID });
+  assert.match(shown, /idle \(1 background job\)/);
+  assert.match(shown, /background jobs: 1/);
+
+  await hooks.handleEvent(v2Event("session.shell.started", { sessionID, shellID: "sh_2" }));
+  [presence] = store.readPresence(root);
+  assert.equal(presence.background_jobs, 2);
+  assert.match(store.formatPresenceRow(presence), /idle \(2 background jobs\)/);
+
+  await hooks.handleEvent(v2Event("session.shell.ended", { sessionID, shellID: "sh_1" }));
+  await hooks.handleEvent(v2Event("session.shell.ended", { sessionID, shellID: "sh_2" }));
+  [presence] = store.readPresence(root);
+  assert.equal(presence.background_jobs, undefined);
+  assert.doesNotMatch(store.formatPresenceRow(presence), /background job/);
+});
+
 function fakeSchema() {
   const chain = () => ({ optional: chain, int: chain, min: chain, max: chain });
   return { enum: chain, string: chain, number: chain };

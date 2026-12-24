@@ -112,6 +112,9 @@ fi
 # 3. Idle-deferred V2 service restart in agent-deploy.sh
 ACTIVITY_DIR="${SANDBOX}/activity"
 RESTART_LOG="${SANDBOX}/restarts.log"
+PROBE_IDLE="${SANDBOX}/probe-idle-basic.sh"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$PROBE_IDLE"
+chmod +x "$PROBE_IDLE"
 mkdir -p "${V2_ROOT}/state/opencode" "$ACTIVITY_DIR"
 sleep 30 &
 DUMMY_PID=$!
@@ -148,9 +151,40 @@ else
 	_fail "agent-deploy force restart mismatch: out='$out_force'"
 fi
 
-# Idle heartbeat allows automatic restart
-printf '{"pid":%s,"busy_sessions":0,"updated_epoch":%s}\n' "$DUMMY_PID" "$now_s" >"${ACTIVITY_DIR}/${DUMMY_PID}-svc.json"
-out_idle=$(HOME="$FAKE_HOME" OPENCODE_DB_ACTIVITY_DIR="$ACTIVITY_DIR" V2_RESTART_LOG="$RESTART_LOG" bash -c '
+# Missing or stale heartbeat fails closed even when zero clients are connected (GH#43690)
+out_missing_hb=$(HOME="$FAKE_HOME" OPENCODE_DB_ACTIVITY_DIR="${SANDBOX}/missing-activity" \
+	OPENCODE_V2_UPGRADE_SERVICE_PROBE_CMD="$PROBE_IDLE" V2_RESTART_LOG="$RESTART_LOG" bash -c '
+	set -euo pipefail
+	print_warning() { printf "WARN: %s\n" "$1"; return 0; }
+	print_success() { printf "OK: %s\n" "$1"; return 0; }
+	source "'"${SCRIPTS_DIR}"'/setup/modules/agent-deploy.sh"
+	_restart_opencode_v2_service_after_deploy
+')
+if [[ "$out_missing_hb" == *"heartbeat is unknown"* && "$(wc -l <"$RESTART_LOG" | tr -d ' ')" == "1" ]]; then
+	_pass "agent-deploy fails closed when heartbeat directory is missing (GH#43690)"
+else
+	_fail "agent-deploy missing-heartbeat deferral mismatch: out='$out_missing_hb'"
+fi
+
+printf '{"pid":%s,"busy_sessions":0,"background_jobs":1,"updated_epoch":%s}\n' "$DUMMY_PID" "$now_s" >"${ACTIVITY_DIR}/${DUMMY_PID}-svc.json"
+out_bg_job=$(HOME="$FAKE_HOME" OPENCODE_DB_ACTIVITY_DIR="$ACTIVITY_DIR" \
+	OPENCODE_V2_UPGRADE_SERVICE_PROBE_CMD="$PROBE_IDLE" V2_RESTART_LOG="$RESTART_LOG" bash -c '
+	set -euo pipefail
+	print_warning() { printf "WARN: %s\n" "$1"; return 0; }
+	print_success() { printf "OK: %s\n" "$1"; return 0; }
+	source "'"${SCRIPTS_DIR}"'/setup/modules/agent-deploy.sh"
+	_restart_opencode_v2_service_after_deploy
+')
+if [[ "$out_bg_job" == *"1 background job(s); deferring restart"* && "$(wc -l <"$RESTART_LOG" | tr -d ' ')" == "1" ]]; then
+	_pass "agent-deploy defers V2 service restart when background_jobs > 0 (GH#43690)"
+else
+	_fail "agent-deploy background_jobs deferral mismatch: out='$out_bg_job'"
+fi
+
+# Idle heartbeat with verified idle API probe allows automatic restart
+printf '{"pid":%s,"busy_sessions":0,"background_jobs":0,"updated_epoch":%s}\n' "$DUMMY_PID" "$now_s" >"${ACTIVITY_DIR}/${DUMMY_PID}-svc.json"
+out_idle=$(HOME="$FAKE_HOME" OPENCODE_DB_ACTIVITY_DIR="$ACTIVITY_DIR" \
+	OPENCODE_V2_UPGRADE_SERVICE_PROBE_CMD="$PROBE_IDLE" V2_RESTART_LOG="$RESTART_LOG" bash -c '
 	set -euo pipefail
 	print_warning() { printf "WARN: %s\n" "$1"; return 0; }
 	print_success() { printf "OK: %s\n" "$1"; return 0; }
@@ -475,8 +509,12 @@ else
 fi
 
 # 13b. Opportunistic deferred apply restarts once idle and clears deferral file.
+DEF_PROBE_IDLE="${SANDBOX}/probe-idle.sh"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$DEF_PROBE_IDLE"
+chmod +x "$DEF_PROBE_IDLE"
 printf '{"pid":%s,"busy_sessions":0,"last_activity_epoch":%s,"updated_epoch":%s}\n' "$DEF_PID1" "$((def_now - 600))" "$def_now" >"${DEF_ACTIVITY}/${DEF_PID1}-svc.json"
-HOME="$DEF_HOME" OPENCODE_DB_ACTIVITY_DIR="$DEF_ACTIVITY" V2_RESTART_LOG="$DEF_RESTART_LOG" bash -c '
+HOME="$DEF_HOME" OPENCODE_DB_ACTIVITY_DIR="$DEF_ACTIVITY" V2_RESTART_LOG="$DEF_RESTART_LOG" \
+	OPENCODE_V2_UPGRADE_SERVICE_PROBE_CMD="$DEF_PROBE_IDLE" bash -c '
 	set -euo pipefail
 	source "'"${SCRIPTS_DIR}"'/opencode-v2-runtime-upgrade-lib.sh"
 	opencode_v2_apply_deferred_bundle_restart >/dev/null 2>&1
@@ -515,9 +553,6 @@ time.sleep(20)
 	sleep 0.3
 	printf '{"pid":%s,"url":"http://127.0.0.1:%s"}\n' "$DEF_SRV_PID" "$DEF_SRV_PORT" >"${DEF_STATE}/opencode/service.json"
 	printf '{"pid":%s,"busy_sessions":0,"last_activity_epoch":%s,"updated_epoch":%s}\n' "$DEF_SRV_PID" "$((def_now - 1200))" "$def_now" >"${DEF_ACTIVITY}/${DEF_SRV_PID}-svc.json"
-	DEF_PROBE_IDLE="${SANDBOX}/probe-idle.sh"
-	printf '#!/usr/bin/env bash\nexit 0\n' >"$DEF_PROBE_IDLE"
-	chmod +x "$DEF_PROBE_IDLE"
 
 	# Explicit grace=0 opt-out still defers and persists deferral even when probe is idle.
 	HOME="$DEF_HOME" OPENCODE_DB_ACTIVITY_DIR="$DEF_ACTIVITY" V2_RESTART_LOG="$DEF_RESTART_LOG" \
@@ -617,7 +652,8 @@ else
 	_fail "GH#43459 same-run update guard failed: exists=$([[ -f "$DEF_FILE" ]] && echo yes || echo no) before=$same_run_before after=$same_run_after"
 fi
 HOME="$DEF_HOME" PATH="${DEF_HOME}/.local/bin:${PATH}" AGENTS_DIR="${SCRIPTS_DIR}/.." \
-	OPENCODE_DB_ACTIVITY_DIR="$DEF_ACTIVITY" V2_RESTART_LOG="$DEF_RESTART_LOG" bash -c '
+	OPENCODE_DB_ACTIVITY_DIR="$DEF_ACTIVITY" V2_RESTART_LOG="$DEF_RESTART_LOG" \
+	OPENCODE_V2_UPGRADE_SERVICE_PROBE_CMD="$DEF_PROBE_IDLE" bash -c '
 	set -euo pipefail
 	print_warning() { :; }
 	print_info() { :; }

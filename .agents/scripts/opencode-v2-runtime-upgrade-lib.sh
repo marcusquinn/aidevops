@@ -17,6 +17,7 @@ OPENCODE_V2_UPGRADE_STATUS=""
 _OV2U_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _OV2U_CHANNEL="${_OV2U_SCRIPT_DIR}/opencode_v2_channel.py"
 _OV2U_STATUS_DEFERRED="deferred"
+_OV2U_REASON_BG_JOBS="background_jobs"
 _OV2U_ZERO="0"
 _OV2U_SEMVER_RE='^([0-9]+)\.([0-9]+)\.([0-9]+)$'
 _OV2U_UINT_RE='^[0-9]+$'
@@ -124,30 +125,38 @@ _opencode_v2_upgrade_resolve_lsof() {
 	return 1
 }
 
-_opencode_v2_upgrade_busy_sessions() {
-	local service_pid="$1"
-	local activity_dir="${OPENCODE_DB_ACTIVITY_DIR:-${HOME}/.aidevops/.agent-workspace/state/opencode-activity}"
-	if [[ -z "${OPENCODE_DB_ACTIVITY_DIR:-}" && ! -d "$activity_dir" && -d "${HOME}/.aidevops/.agent-workspace/work/opencode-activity" ]]; then
-		activity_dir="${HOME}/.aidevops/.agent-workspace/work/opencode-activity"
-	fi
-	if [[ ! -d "$activity_dir" ]] || ! command -v jq >/dev/null 2>&1; then
-		printf '%s\n' "$_OV2U_ZERO"
-		return 0
-	fi
-	local now_epoch="" max_age=900 total_busy=0 hb="" hb_pid="" hb_busy="" hb_updated=""
-	now_epoch=$(date +%s)
-	for hb in "$activity_dir"/*.json; do
-		[[ -f "$hb" && ! -L "$hb" ]] || continue
-		hb_pid=$(jq -r '.pid // empty' "$hb" 2>/dev/null) || continue
-		[[ "$hb_pid" == "$service_pid" ]] || continue
-		hb_updated=$(jq -r '.updated_epoch // 0' "$hb" 2>/dev/null) || hb_updated=0
-		hb_busy=$(jq -r '.busy_sessions // 0' "$hb" 2>/dev/null) || hb_busy=0
-		[[ "$hb_updated" =~ $_OV2U_UINT_RE && "$hb_busy" =~ $_OV2U_UINT_RE ]] || continue
-		if ((now_epoch - hb_updated <= max_age && hb_busy > 0)); then
-			total_busy=$((total_busy + hb_busy))
+_opencode_v2_load_restart_safety_lib() {
+	declare -F restart_safety_heartbeat_inspect >/dev/null 2>&1 && return 0
+	local lib_path=""
+	for lib_path in \
+		"${_OV2U_SCRIPT_DIR}/restart-safety-helper.sh" \
+		"${HOME}/.aidevops/agents/scripts/restart-safety-helper.sh"; do
+		if [[ -f "$lib_path" && ! -L "$lib_path" ]]; then
+			# shellcheck source=restart-safety-helper.sh
+			# shellcheck disable=SC1091
+			source "$lib_path" && return 0
 		fi
 	done
-	printf '%s\n' "$total_busy"
+	return 1
+}
+
+# Print busy_sessions + background_jobs for a live V2 service PID.
+# Fail-closed (GH#43690): returns 1 and prints "unknown" when heartbeats are
+# missing, stale (>900s), symlinked, or unreadable — never prints 0 on unknown.
+_opencode_v2_upgrade_busy_sessions() {
+	local service_pid="$1"
+	if ! _opencode_v2_load_restart_safety_lib; then
+		printf 'unknown\n'
+		return 1
+	fi
+	local now_epoch="" hb_rc=0
+	now_epoch=$(_opencode_v2_upgrade_now_epoch)
+	restart_safety_heartbeat_inspect "$service_pid" "$now_epoch" 900 0 || hb_rc=$?
+	if ((hb_rc == 2)); then
+		printf 'unknown\n'
+		return 1
+	fi
+	printf '%s\n' "$((RESTART_SAFETY_HB_BUSY + RESTART_SAFETY_HB_BG_JOBS))"
 	return 0
 }
 
@@ -435,34 +444,26 @@ _opencode_v2_upgrade_record_deferral() {
 
 _opencode_v2_upgrade_heartbeats_quiet() {
 	local service_pid="$1" now_epoch="$2" quiet_seconds="$3"
-	local activity_dir="${OPENCODE_DB_ACTIVITY_DIR:-${HOME}/.aidevops/.agent-workspace/state/opencode-activity}"
-	if [[ -z "${OPENCODE_DB_ACTIVITY_DIR:-}" && ! -d "$activity_dir" && -d "${HOME}/.aidevops/.agent-workspace/work/opencode-activity" ]]; then
-		activity_dir="${HOME}/.aidevops/.agent-workspace/work/opencode-activity"
-	fi
-	[[ -d "$activity_dir" ]] || return 0
-	command -v jq >/dev/null 2>&1 || return 1
-	local hb="" fields="" hb_pid="" hb_busy="" hb_last="" hb_updated=""
-	for hb in "$activity_dir"/*.json; do
-		[[ -f "$hb" && ! -L "$hb" ]] || continue
-		hb_pid=$(jq -r '.pid // empty' "$hb" 2>/dev/null) || return 1
-		[[ "$hb_pid" == "$service_pid" ]] || continue
-		fields=$(jq -r '[(.busy_sessions // "" | tostring), (.last_activity_epoch // "" | tostring), (.updated_epoch // "" | tostring)] | join(" ")' "$hb" 2>/dev/null) || return 1
-		IFS=' ' read -r hb_busy hb_last hb_updated <<<"$fields"
-		[[ "$hb_busy" =~ $_OV2U_UINT_RE && "$hb_last" =~ $_OV2U_UINT_RE && "$hb_updated" =~ $_OV2U_UINT_RE ]] || return 1
-		((hb_busy == 0)) || return 1
-		((now_epoch - hb_last >= quiet_seconds)) || return 1
-	done
-	return 0
+	# #aidevops:trust-boundary: missing or stale heartbeats fail closed (GH#43690).
+	_opencode_v2_load_restart_safety_lib || return 1
+	restart_safety_heartbeat_inspect "$service_pid" "$now_epoch" 900 "$quiet_seconds"
+	return $?
 }
 
-# Fail-closed verification that a running V2 service with connected TCP clients
-# has zero active sessions and quiet heartbeats before allowing a post-grace
-# automatic upgrade restart. Also account for jobs outside active turns.
+# Fail-closed verification that a running V2 service has no active restart hold,
+# fresh quiet heartbeats (0 busy sessions, 0 background jobs), zero live PTY /
+# background descendants, and a positive loopback API idle check (GH#43690).
 _opencode_v2_upgrade_verify_idle_service() {
 	local service_pid="$1" service_file="$2" now_epoch="$3" quiet_seconds="$4"
 	# #aidevops:trust-boundary: never restart on heartbeat absence alone;
-	# require quiet heartbeats AND a positive loopback /api/session/active empty check.
+	# require no restart hold, fresh quiet heartbeats, zero live background
+	# descendants AND a positive loopback API idle check.
+	_opencode_v2_load_restart_safety_lib || return 1
+	restart_safety_has_active_hold || return 1
 	_opencode_v2_upgrade_heartbeats_quiet "$service_pid" "$now_epoch" "$quiet_seconds" || return 1
+	local bg_procs=""
+	bg_procs=$(restart_safety_pid_background_jobs "$service_pid" "${service_file%/service.json}/pty") || return 1
+	[[ -z "${bg_procs//[[:space:]]/}" ]] || return 1
 	local active_out=""
 	if [[ -n "${OPENCODE_V2_UPGRADE_SERVICE_PROBE_CMD:-}" ]]; then
 		active_out=$("$OPENCODE_V2_UPGRADE_SERVICE_PROBE_CMD" "$service_pid" "$service_file" 2>/dev/null) || return 1
@@ -547,12 +548,51 @@ _opencode_v2_upgrade_check_safety() {
 			return 2
 		fi
 		if [[ "${AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART:-0}" != "1" ]]; then
-			local busy_sessions=0 connected_clients=0
-			busy_sessions=$(_opencode_v2_upgrade_busy_sessions "$service_pid")
-			if [[ "$busy_sessions" =~ $_OV2U_UINT_RE ]] && ((busy_sessions > 0)); then
-				[[ -n "$deferral_file" ]] && _opencode_v2_upgrade_record_deferral "$deferral_file" "$installed_ver" "$target_ver" "busy_sessions" 0 "$now_epoch"
+			if ! _opencode_v2_load_restart_safety_lib; then
+				[[ -n "$deferral_file" ]] && _opencode_v2_upgrade_record_deferral "$deferral_file" "$installed_ver" "$target_ver" "restart_safety_lib_missing" 0 "$now_epoch"
 				OPENCODE_V2_UPGRADE_STATUS="$_OV2U_STATUS_DEFERRED"
-				_opencode_v2_upgrade_warn "OpenCode V2 service has ${busy_sessions} busy session(s); deferring isolated runtime upgrade (${installed_ver} -> ${target_ver}) until idle"
+				_opencode_v2_upgrade_warn "Restart safety helper unavailable; deferring isolated runtime upgrade (${installed_ver} -> ${target_ver})"
+				return 2
+			fi
+			local hold_rc=0
+			restart_safety_has_active_hold || hold_rc=$?
+			if ((hold_rc != 0)); then
+				local hold_reason_code="restart_hold"
+				((hold_rc == 2)) && hold_reason_code="restart_hold_unverifiable"
+				[[ -n "$deferral_file" ]] && _opencode_v2_upgrade_record_deferral "$deferral_file" "$installed_ver" "$target_ver" "$hold_reason_code" 0 "$now_epoch"
+				OPENCODE_V2_UPGRADE_STATUS="$_OV2U_STATUS_DEFERRED"
+				_opencode_v2_upgrade_warn "Active restart hold (${RESTART_SAFETY_HOLD_REASON}); deferring isolated runtime upgrade (${installed_ver} -> ${target_ver})"
+				return 2
+			fi
+			local hb_rc=0 connected_clients=0
+			restart_safety_heartbeat_inspect "$service_pid" "$now_epoch" 900 0 || hb_rc=$?
+			if ((hb_rc == 2)); then
+				[[ -n "$deferral_file" ]] && _opencode_v2_upgrade_record_deferral "$deferral_file" "$installed_ver" "$target_ver" "heartbeat_unknown" 0 "$now_epoch"
+				OPENCODE_V2_UPGRADE_STATUS="$_OV2U_STATUS_DEFERRED"
+				_opencode_v2_upgrade_warn "OpenCode V2 service heartbeat is unknown (${RESTART_SAFETY_HB_REASON}); deferring isolated runtime upgrade (${installed_ver} -> ${target_ver})"
+				return 2
+			fi
+			if ((hb_rc == 1)); then
+				local busy_reason="busy_sessions"
+				if ((RESTART_SAFETY_HB_BUSY == 0 && RESTART_SAFETY_HB_BG_JOBS > 0)); then
+					busy_reason="$_OV2U_REASON_BG_JOBS"
+				fi
+				[[ -n "$deferral_file" ]] && _opencode_v2_upgrade_record_deferral "$deferral_file" "$installed_ver" "$target_ver" "$busy_reason" 0 "$now_epoch"
+				OPENCODE_V2_UPGRADE_STATUS="$_OV2U_STATUS_DEFERRED"
+				_opencode_v2_upgrade_warn "OpenCode V2 service has ${RESTART_SAFETY_HB_REASON}; deferring isolated runtime upgrade (${installed_ver} -> ${target_ver}) until idle"
+				return 2
+			fi
+			local bg_procs=""
+			if ! bg_procs=$(restart_safety_pid_background_jobs "$service_pid" "${service_file%/service.json}/pty"); then
+				[[ -n "$deferral_file" ]] && _opencode_v2_upgrade_record_deferral "$deferral_file" "$installed_ver" "$target_ver" "process_scan_unknown" 0 "$now_epoch"
+				OPENCODE_V2_UPGRADE_STATUS="$_OV2U_STATUS_DEFERRED"
+				_opencode_v2_upgrade_warn "Cannot inspect OpenCode V2 service descendant processes; deferring isolated runtime upgrade (${installed_ver} -> ${target_ver})"
+				return 2
+			fi
+			if [[ -n "${bg_procs//[[:space:]]/}" ]]; then
+				[[ -n "$deferral_file" ]] && _opencode_v2_upgrade_record_deferral "$deferral_file" "$installed_ver" "$target_ver" "$_OV2U_REASON_BG_JOBS" 0 "$now_epoch"
+				OPENCODE_V2_UPGRADE_STATUS="$_OV2U_STATUS_DEFERRED"
+				_opencode_v2_upgrade_warn "OpenCode V2 service has live background shell/PTY process(es); deferring isolated runtime upgrade (${installed_ver} -> ${target_ver})"
 				return 2
 			fi
 			connected_clients=$(_opencode_v2_upgrade_connected_clients "$service_pid" "$service_file")
@@ -881,16 +921,51 @@ opencode_v2_apply_deferred_bundle_restart() {
 	fi
 	local service_file="${state_home}/opencode/service.json"
 	if [[ "${AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART:-0}" != "1" ]]; then
-		local busy_sessions=0 connected_clients=0
-		busy_sessions=$(_opencode_v2_upgrade_busy_sessions "$live_pid" 2>/dev/null || printf '0')
-		if [[ "$busy_sessions" =~ $_OV2U_UINT_RE ]] && ((busy_sessions > 0)); then
-			opencode_v2_bundle_record_deferral "$live_pid" "busy_sessions" 0 "$busy_sessions" "$state_home"
+		if ! _opencode_v2_load_restart_safety_lib; then
+			opencode_v2_bundle_record_deferral "$live_pid" "restart_safety_lib_missing" 0 0 "$state_home"
+			return 0
+		fi
+		local hold_rc=0
+		restart_safety_has_active_hold || hold_rc=$?
+		if ((hold_rc != 0)); then
+			local hold_reason_code="restart_hold"
+			((hold_rc == 2)) && hold_reason_code="restart_hold_unverifiable"
+			opencode_v2_bundle_record_deferral "$live_pid" "$hold_reason_code" 0 0 "$state_home"
+			return 0
+		fi
+		local now_epoch="" hb_rc=0 connected_clients=0
+		now_epoch=$(_opencode_v2_upgrade_now_epoch)
+		restart_safety_heartbeat_inspect "$live_pid" "$now_epoch" 900 0 || hb_rc=$?
+		if ((hb_rc == 2)); then
+			opencode_v2_bundle_record_deferral "$live_pid" "heartbeat_unknown" 0 0 "$state_home"
+			return 0
+		fi
+		if ((hb_rc == 1)); then
+			local busy_reason="busy_sessions"
+			if ((RESTART_SAFETY_HB_BUSY == 0 && RESTART_SAFETY_HB_BG_JOBS > 0)); then
+				busy_reason="$_OV2U_REASON_BG_JOBS"
+			fi
+			opencode_v2_bundle_record_deferral "$live_pid" "$busy_reason" 0 "$((RESTART_SAFETY_HB_BUSY + RESTART_SAFETY_HB_BG_JOBS))" "$state_home"
+			return 0
+		fi
+		local bg_procs=""
+		if ! bg_procs=$(restart_safety_pid_background_jobs "$live_pid" "${state_home}/opencode/pty"); then
+			opencode_v2_bundle_record_deferral "$live_pid" "process_scan_unknown" 0 0 "$state_home"
+			return 0
+		fi
+		if [[ -n "${bg_procs//[[:space:]]/}" ]]; then
+			opencode_v2_bundle_record_deferral "$live_pid" "$_OV2U_REASON_BG_JOBS" 0 1 "$state_home"
 			return 0
 		fi
 		connected_clients=$(_opencode_v2_upgrade_connected_clients "$live_pid" "$service_file" 2>/dev/null || printf '0')
 		if [[ "$connected_clients" =~ $_OV2U_UINT_RE ]] && ((connected_clients > 0)); then
 			if ! opencode_v2_bundle_verify_idle_for_restart "$live_pid" "$service_file" "$state_home"; then
 				opencode_v2_bundle_record_deferral "$live_pid" "connected_clients" "$connected_clients" 0 "$state_home"
+				return 0
+			fi
+		else
+			if ! _opencode_v2_upgrade_verify_idle_service "$live_pid" "$service_file" "$now_epoch" 0; then
+				opencode_v2_bundle_record_deferral "$live_pid" "activity_unverified" 0 0 "$state_home"
 				return 0
 			fi
 		fi

@@ -14,11 +14,13 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 
-import { ACTIVE_SESSION_STATES, sessionIDFrom } from "./session-turn-state.mjs";
+import { ACTIVE_SESSION_STATES, sessionIDFrom, shellIDFrom } from "./session-turn-state.mjs";
 import { processStartToken } from "./process-liveness.mjs";
 
 const MAX_TRACKED_SESSIONS = 64;
+const MAX_TRACKED_SHELLS_PER_SESSION = 32;
 const DEFAULT_THROTTLE_MS = 30_000;
+const DEFAULT_REFRESH_MS = 300_000;
 const SAFE_SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
 // Events that represent model, tool or user work rather than metadata.
@@ -57,6 +59,7 @@ function isActivityEvent(type) {
 }
 
 const markIdle = (hb, sessionID) => hb.markIdle(sessionID);
+const endShell = (hb, sessionID, event) => hb.endShell(sessionID, event);
 
 // Session lifecycle events: handler returns true when busy state changed,
 // which forces an immediate (unthrottled) write. The V2 execution events back
@@ -69,7 +72,17 @@ const LIFECYCLE_HANDLERS = {
   "session.execution.succeeded": markIdle,
   "session.execution.failed": markIdle,
   "session.execution.interrupted": markIdle,
+  "session.shell.started": (hb, sessionID, event) => hb.startShell(sessionID, event),
+  "session.shell.ended": endShell,
+  "session.shell.failed": endShell,
+  "session.shell.cancelled": endShell,
+  "session.shell.exited": endShell,
 };
+
+function positivePid(value) {
+  const num = Number(value);
+  return Number.isSafeInteger(num) && num > 1 ? num : 0;
+}
 
 export function defaultActivityDir(env = process.env, home = homedir()) {
   return env.OPENCODE_DB_ACTIVITY_DIR
@@ -85,16 +98,22 @@ class DbActivityHeartbeat {
   constructor(options = {}) {
     this.dir = options.dir || defaultActivityDir(options.env);
     this.pid = options.pid ?? process.pid;
-    this.startToken = processStartToken(this.pid);
+    this.startTokenFn = options.startTokenFn || processStartToken;
+    this.isProcessGoneFn = options.isProcessGoneFn || isProcessGone;
+    this.startToken = this.startTokenFn(this.pid);
     this.instance = options.instance || randomUUID().slice(0, 8);
     this.now = options.now || (() => Date.now());
     this.throttleMs = options.throttleMs ?? DEFAULT_THROTTLE_MS;
+    this.refreshMs = options.refreshMs ?? 0;
     this.file = join(this.dir, `${this.pid}-${this.instance}.json`);
     this.busy = new Set();
+    this.shells = new Map();
+    this.shellSeq = 0;
     this.sessions = new Set();
     this.lastActivityAt = this.now();
     this.lastWriteAt = 0;
     this.timer = null;
+    this.refreshTimer = null;
     this.disabled = false;
   }
 
@@ -103,31 +122,74 @@ class DbActivityHeartbeat {
     this.sessions.delete(sessionID);
     this.sessions.add(sessionID);
     while (this.sessions.size > MAX_TRACKED_SESSIONS) {
-      // Evict the oldest idle session first so busy IDs stay listed.
+      // Evict the oldest idle session first so busy and background-job IDs stay listed.
       const victim =
-        [...this.sessions].find((id) => !this.busy.has(id)) ??
+        [...this.sessions].find((id) => !this.busy.has(id) && !this.shells.has(id)) ??
         this.sessions.values().next().value;
       this.sessions.delete(victim);
     }
   }
 
+  reconcileShells() {
+    let changed = false;
+    for (const [sessionID, entries] of this.shells.entries()) {
+      for (const [shellKey, meta] of entries.entries()) {
+        if (!meta.pid) continue;
+        const gone = this.isProcessGoneFn(meta.pid);
+        const currentToken = !gone && meta.startToken ? this.startTokenFn(meta.pid) : null;
+        const reused = Boolean(meta.startToken && currentToken && currentToken !== meta.startToken);
+        if (gone || reused) {
+          entries.delete(shellKey);
+          changed = true;
+        }
+      }
+      if (entries.size === 0) this.shells.delete(sessionID);
+    }
+    return changed;
+  }
+
+  backgroundJobCount() {
+    let total = 0;
+    for (const entries of this.shells.values()) total += entries.size;
+    return total;
+  }
+
   snapshot() {
+    this.reconcileShells();
+    const backgroundJobs = this.backgroundJobCount();
+    const backgroundJobSessions = [...this.shells.keys()].filter((id) => SAFE_SESSION_ID.test(id));
+    const activeSessionIDs = [...new Set([...this.busy, ...this.shells.keys()])];
     return {
       pid: this.pid,
       process_start_token: this.startToken,
       instance: this.instance,
       busy_sessions: this.busy.size,
+      background_jobs: backgroundJobs,
+      background_job_sessions: backgroundJobSessions,
       last_activity_epoch: Math.floor(this.lastActivityAt / 1000),
       updated_epoch: Math.floor(this.now() / 1000),
       sessions: [...this.sessions],
-      // False when a busy session is missing from `sessions` (cap eviction).
-      sessions_complete: [...this.busy].every((id) => this.sessions.has(id)),
+      // False when a busy or background-job session is missing from `sessions` (cap eviction).
+      sessions_complete: activeSessionIDs.every((id) => this.sessions.has(id)),
     };
   }
 
   clearTimer() {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
+  }
+
+  startRefresh() {
+    if (this.refreshTimer || !Number.isFinite(this.refreshMs) || this.refreshMs <= 0) return;
+    this.refreshTimer = setInterval(() => {
+      if (!this.disabled) this.write();
+    }, this.refreshMs);
+    this.refreshTimer.unref?.();
+  }
+
+  clearRefresh() {
+    if (this.refreshTimer) clearInterval(this.refreshTimer);
+    this.refreshTimer = null;
   }
 
   write() {
@@ -171,8 +233,48 @@ class DbActivityHeartbeat {
     return this.busy.delete(sessionID);
   }
 
+  startShell(sessionID, event) {
+    const owner = sessionID || "__anonymous__";
+    const payload = eventPayload(event);
+    const pid = positivePid(payload.pid);
+    const key = shellIDFrom(event) || `shell:${++this.shellSeq}`;
+    let entries = this.shells.get(owner);
+    if (!entries) {
+      entries = new Map();
+      this.shells.set(owner, entries);
+    }
+    const hadKey = entries.has(key);
+    entries.set(key, {
+      pid,
+      startToken: pid ? this.startTokenFn(pid) : null,
+      startedAt: this.now(),
+    });
+    while (entries.size > MAX_TRACKED_SHELLS_PER_SESSION) {
+      entries.delete(entries.keys().next().value);
+    }
+    this.lastActivityAt = this.now();
+    return !hadKey;
+  }
+
+  endShell(sessionID, event) {
+    const owner = sessionID || "__anonymous__";
+    const entries = this.shells.get(owner);
+    this.lastActivityAt = this.now();
+    if (!entries || entries.size === 0) return false;
+    const key = shellIDFrom(event);
+    let removed = false;
+    if (key && entries.has(key)) {
+      removed = entries.delete(key);
+    } else if (entries.size > 0) {
+      removed = entries.delete(entries.keys().next().value);
+    }
+    if (entries.size === 0) this.shells.delete(owner);
+    return removed;
+  }
+
   forget(sessionID) {
     this.busy.delete(sessionID);
+    this.shells.delete(sessionID);
     this.sessions.delete(sessionID);
     return true;
   }
@@ -196,6 +298,7 @@ class DbActivityHeartbeat {
 
   remove() {
     this.clearTimer();
+    this.clearRefresh();
     this.disabled = true;
     try {
       rmSync(this.file, { force: true });
@@ -259,8 +362,12 @@ async function pruneStaleHeartbeats(dir, ownFile) {
 
 /** Install the process-wide heartbeat once and remove it on normal exit. */
 export function installDbActivityHeartbeat(options = {}) {
-  const heartbeat = createDbActivityHeartbeat(options);
+  const heartbeat = createDbActivityHeartbeat({
+    refreshMs: DEFAULT_REFRESH_MS,
+    ...options,
+  });
   heartbeat.write();
+  heartbeat.startRefresh();
   void pruneStaleHeartbeats(heartbeat.dir, heartbeat.file);
   process.once("exit", () => heartbeat.remove());
   return heartbeat;

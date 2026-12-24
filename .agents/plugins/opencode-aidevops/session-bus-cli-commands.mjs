@@ -21,6 +21,7 @@ export function listCommand({ root, options, out }) {
   if (options.redact) records = records.map((record) => ({
     session_id: record.session_id, handle: record.session_id, kind: record.kind,
     messageable: record.messageable, status: record.status, last_activity_epoch: record.last_activity_epoch,
+    ...(Number(record.background_jobs) > 0 ? { background_jobs: Number(record.background_jobs) } : {}),
   }));
   if (options.json) return print(out, records, true);
   const hidden = all.length - records.length;

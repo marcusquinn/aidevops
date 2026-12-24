@@ -29,6 +29,7 @@ import {
   isStatusEvent,
   isTrackedEvent,
   newSessionState,
+  reconcileBackgroundShells,
   rememberTurn,
   setStatus,
 } from "./session-bus-events.mjs";
@@ -273,6 +274,9 @@ class SessionBus {
     if (this.ticking || this.disposed) return;
     this.ticking = true;
     try {
+      for (const state of this.sessions.values()) {
+        if (reconcileBackgroundShells(state)) this.writePresence(state);
+      }
       await pollInboxes(this);
       this.overlap.recheck(this);
     } catch (error) {

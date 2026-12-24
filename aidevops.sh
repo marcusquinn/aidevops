@@ -1945,6 +1945,7 @@ _main_dispatch_sync() {
 # OpenCode database, desktop, sandbox, runtime-switch and session-bus commands.
 _main_dispatch_opencode_tools() {
 	local command="$1"
+	local restart_helper="restart-safety-helper.sh"
 	shift
 	case "$command" in
 	opencode-db | oc-db) _dispatch_helper "opencode-db-maintenance-helper.sh" "opencode-db-maintenance-helper.sh" "$@" ;;
@@ -1955,6 +1956,9 @@ _main_dispatch_opencode_tools() {
 	opencode-rune | oc-rune) _exec_helper "opencode-rune-launcher.sh" "$@" ;;
 	opencode-sandbox | oc-sandbox) _dispatch_helper "opencode-sandbox-helper.sh" "opencode-sandbox-helper.sh" "$@" ;;
 	sessions | session-bus) _dispatch_helper "session-bus-helper.sh" "session-bus-helper.sh" "$@" ;;
+	restart-check | restart_check) _dispatch_helper "$restart_helper" "$restart_helper" check "$@" ;;
+	restart-hold | restart_hold) AIDEVOPS_RESTART_HOLD_CALLER_PID="${AIDEVOPS_RESTART_HOLD_CALLER_PID:-$PPID}" _dispatch_helper "$restart_helper" "$restart_helper" hold "$@" ;;
+	restart-guard | restart_guard) _dispatch_helper "$restart_helper" "$restart_helper" guard "$@" ;;
 	agy-serve) _dispatch_helper "agy-serve-helper.sh" "agy-serve-helper.sh" "$@" ;;
 	*) return 1 ;;
 	esac
@@ -2005,7 +2009,7 @@ _main_dispatch() {
 	cleanup) _main_dispatch_cleanup "$@" ;;
 	client-format) _cmd_client_format "$@" ;;
 	github-app-auth | github-app | gh-auth) _dispatch_helper "github-app-auth-helper.sh" "github-app-auth-helper.sh" "$@" ;;
-	opencode-db | oc-db | opencode-runtime | oc-runtime | opencode-desktop | oc-desktop | opencode-rune | oc-rune | opencode-sandbox | oc-sandbox | sessions | session-bus | agy-serve) _main_dispatch_opencode_tools "$command" "$@" ;;
+	opencode-db | oc-db | opencode-runtime | oc-runtime | opencode-desktop | oc-desktop | opencode-rune | oc-rune | opencode-sandbox | oc-sandbox | sessions | session-bus | restart-check | restart_check | restart-hold | restart_hold | restart-guard | restart_guard | agy-serve) _main_dispatch_opencode_tools "$command" "$@" ;;
 	opencode | oc | codex | claude | claude-code | cursor | cursor-agent | droid | gemini | gemini-cli | continue | cn | kilo | kiro | kiro-cli | aider | amp | kimi | qwen | antigravity | agy | grok | grok-build | windsurf | devin | devin-desktop)
 		_dispatch_helper "runtime-launcher-helper.sh" "runtime-launcher-helper.sh" "$command" "$@" ;;
 	review-gate | review_gate) _dispatch_helper "review-gate-config-helper.sh" "review-gate-config-helper.sh" "$@" ;;
