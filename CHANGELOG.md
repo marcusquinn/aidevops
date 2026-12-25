@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.477] - 2026-12-25
+
+### Fixed
+
+- detect runtime PEP 604 unions on Python 3.9 (#43712)
+
 ## [3.39.476] - 2026-12-25
 
 ### Added
