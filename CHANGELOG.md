@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.480] - 2026-12-25
+
+### Fixed
+
+- block merge while head workflow runs are active (#43725)
+- scope S2612 exception to the isolated Bash trust test (#43724)
+
 ## [3.39.479] - 2026-12-25
 
 ### Fixed
