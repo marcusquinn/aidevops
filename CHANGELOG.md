@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.479] - 2026-12-25
+
+### Fixed
+
+- reopen refill on live RAM headroom after stale zero in pulse-max-workers (#43719)
+
 ## [3.39.478] - 2026-12-25
 
 ### Fixed
