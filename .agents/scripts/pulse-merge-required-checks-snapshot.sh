@@ -96,20 +96,26 @@ _pmrc_record_preflight_check_mismatch() {
 	return 0
 }
 
+_PMRC_SOURCE_WORKFLOW_RUN="workflow_run"
+
 # Logical-family merge for _pmrc_normalize_snapshot_checks_json (a jq def kept
 # outside the function body). It reads that call's --arg bindings: the
 # maintainer and review-gate aliases fold into one stable family each.
+# Active workflow_run entries bypass alias folding and keep run-id uniqueness
+# so a gate status cannot hide an in-flight workflow run (GH#43722).
 # shellcheck disable=SC2016  # jq program is intentionally single-quoted.
 _PMRC_JQ_LOGICAL_FAMILIES='
 	def pmrc_logical_families($in_progress):
 		map(. + {
 			family: (
-				if (.name == $maintainer or .name == $maintainer_display or .name == $maintainer_workflow) then $maintainer
+				if .source == $workflow_run then .name
+				elif (.name == $maintainer or .name == $maintainer_display or .name == $maintainer_workflow) then $maintainer
 				elif (.name == $review_gate or .name == $review_gate_workflow) then $review_gate
 				else .name end
 			),
 			family_key: (
-				if (.name == $maintainer or .name == $maintainer_display or .name == $maintainer_workflow) then $maintainer
+				if .source == $workflow_run then (.source + "\u0000" + (.run_id // .name))
+				elif (.name == $maintainer or .name == $maintainer_display or .name == $maintainer_workflow) then $maintainer
 				elif (.name == $review_gate or .name == $review_gate_workflow) then $review_gate
 				else (.source + "\u0000" + .name) end
 			)
@@ -119,7 +125,7 @@ _PMRC_JQ_LOGICAL_FAMILIES='
 		| map(
 			. as $members
 			| .[0].family as $family
-			| if ($family == $maintainer or $family == $review_gate) then
+			| if .[0].source != $workflow_run and ($family == $maintainer or $family == $review_gate) then
 				# The stable branch-protection context is authoritative when present.
 				# The explicit review-gate commit status is its stable context; legacy
 				# workflow aliases remain fallback evidence only. This prevents a stale
@@ -145,10 +151,45 @@ _PMRC_JQ_LOGICAL_FAMILIES='
 					members: [$members[] | {name, source, app_slug, status, conclusion, link, observed_at}]
 				} else
 				($members | sort_by(.observed_at) | last) as $latest
-				| ($latest | del(.family_key)) + {members: [$members[] | {name, source, app_slug, status, conclusion, link, observed_at}]}
+				| ($latest | del(.family_key, .run_id)) + {members: [$members[] | {name, source, app_slug, status, conclusion, link, observed_at}]}
 			end
 		)
 		| sort_by(.name);
+'
+
+# Active head workflow-run projection for _pmrc_normalize_snapshot_checks_json
+# (GH#43722). Emits queued/pending/waiting/requested/in_progress runs for
+# $head_sha whose run ID is not already represented by an active check run, so
+# pull_request_target and queued runs without head check runs still block merge
+# without double-counting active check runs or defeating stale-pending ignores.
+# shellcheck disable=SC2016  # jq program is intentionally single-quoted.
+_PMRC_JQ_ACTIVE_WORKFLOW_RUNS='
+	def pmrc_active_workflow_runs($wf_pages; $active_run_ids; $pending; $in_progress):
+		[
+			$wf_pages[]?.workflow_runs[]?
+			| select(.head_sha == $head_sha)
+			| ((.status // "") | ascii_downcase) as $wf_status
+			| select(
+				$wf_status == "queued"
+				or $wf_status == $pending
+				or $wf_status == "waiting"
+				or $wf_status == "requested"
+				or $wf_status == $in_progress
+			)
+			| if (.id | type) != $number_type then error("invalid workflow run id") else . end
+			| (.id | tostring) as $run_id
+			| select(($active_run_ids | index($run_id)) == null)
+			| {
+				source: $workflow_run,
+				name: (if (.name | type) == $string_type and (.name | length) > 0 then .name else "workflow#\($run_id)" end),
+				app_slug: "github-actions",
+				status: $wf_status,
+				conclusion: "",
+				link: (.html_url // ""),
+				observed_at: (.updated_at // .created_at // ""),
+				run_id: $run_id
+			}
+		];
 '
 
 # GH#38234: GitHub can leave a finished check run reporting status=in_progress
@@ -162,14 +203,19 @@ _pmrc_normalize_snapshot_checks_json() {
 	checks_json=$(jq -s \
 		--arg completed "$PMRC_CHECK_COMPLETED" --arg success "$PMRC_CHECK_SUCCESS" --arg failure "$PMRC_CHECK_FAILURE" \
 		--arg array_type "$PMRC_JSON_ARRAY" --arg object_type "$PMRC_JSON_OBJECT" --arg number_type "$PMRC_JSON_NUMBER" \
+		--arg string_type "$PMRC_JSON_STRING" --arg head_sha "$head_sha" --arg workflow_run "$_PMRC_SOURCE_WORKFLOW_RUN" \
 		--arg skipped "$PMRC_CHECK_SKIPPED" --arg neutral "$PMRC_CHECK_NEUTRAL" --arg maintainer "$PMRC_MAINTAINER_GATE" \
 		--arg maintainer_display "$PMRC_MAINTAINER_GATE_DISPLAY" --arg maintainer_workflow "$PMRC_MAINTAINER_GATE_WORKFLOW" \
 		--arg review_gate "$PMRC_REVIEW_BOT_GATE" --arg review_gate_workflow "$PMRC_REVIEW_BOT_GATE_WORKFLOW" \
-		"${_PMRC_JQ_LOGICAL_FAMILIES}"'
-		if length != 2 or (.[0] | type) != $array_type or (.[1] | type) != $object_type
-		then error("invalid check-runs or commit-status response")
+		"${_PMRC_JQ_LOGICAL_FAMILIES}${_PMRC_JQ_ACTIVE_WORKFLOW_RUNS}"'
+		if (length != 2 and length != 3)
+			or (.[0] | type) != $array_type
+			or (.[1] | type) != $object_type
+			or (length == 3 and ((.[2] | type) != $array_type
+				or any(.[2][]; type != $object_type or (.workflow_runs | type) != $array_type)))
+		then error("invalid check-runs, commit-status, or workflow-runs response")
 		else . end |
-		.[0] as $pages | .[1] as $statuses |
+		.[0] as $pages | .[1] as $statuses | (if length == 3 then .[2] else [] end) as $wf_pages |
 		"pending" as $pending | "in_progress" as $in_progress | "error" as $error |
 		[
 			$pages[]?.check_runs[]? | ((.conclusion // "") | ascii_downcase) as $run_conclusion | {
@@ -210,6 +256,15 @@ _pmrc_normalize_snapshot_checks_json() {
 			| ([$runs[] | select(.conclusion != $skipped)] | last) as $executed
 			| ($executed // last) | del(.order_id)
 		)
+		| (
+			[
+				.[]
+				| select(.source == "check_run" and .status != $completed)
+				| (.link // "")
+				| try capture("/actions/runs/(?<id>[0-9]+)(/|$)").id catch empty
+			] | unique
+		) as $active_run_ids
+		| . + pmrc_active_workflow_runs($wf_pages; $active_run_ids; $pending; $in_progress)
 		| pmrc_logical_families($in_progress)
 	' 2>/dev/null) || {
 		_pmrc_snapshot_log_failure "$repo_slug" "${PMRC_SUBJECT_HEAD_PREFIX}${head_sha:0:12}" "check-set parse"
@@ -222,7 +277,7 @@ _pmrc_normalize_snapshot_checks_json() {
 _pmrc_snapshot_checks_json() {
 	local repo_slug="$1"
 	local head_sha="$2"
-	local runs_pages="" statuses_json="" checks_json=""
+	local runs_pages="" statuses_json="" workflow_runs_pages="" checks_json=""
 
 	local read_rc=0
 	runs_pages=$(_pmrc_gh_read gh api "repos/${repo_slug}/commits/${head_sha}/check-runs?per_page=100" \
@@ -236,9 +291,16 @@ _pmrc_snapshot_checks_json() {
 		_pmrc_snapshot_log_failure "$repo_slug" "${PMRC_SUBJECT_HEAD_PREFIX}${head_sha:0:12}" "commit-status fetch"
 		return "$read_rc"
 	fi
+	workflow_runs_pages=$(AIDEVOPS_GH_ROUTE_DECISION="pulse-snapshot-workflow-runs-rest" \
+		_pmrc_gh_read gh api "repos/${repo_slug}/actions/runs?head_sha=${head_sha}&per_page=100" \
+		--paginate --slurp 2>/dev/null) || read_rc=$?
+	if [[ "$read_rc" -ne 0 ]]; then
+		_pmrc_snapshot_log_failure "$repo_slug" "${PMRC_SUBJECT_HEAD_PREFIX}${head_sha:0:12}" "workflow-runs fetch"
+		return "$read_rc"
+	fi
 	# Stream API documents over stdin instead of passing large check-run payloads
 	# through --argjson, which can exceed the OS per-argument limit (GH#28164).
-	checks_json=$(printf '%s\n%s\n' "$runs_pages" "$statuses_json" |
+	checks_json=$(printf '%s\n%s\n%s\n' "$runs_pages" "$statuses_json" "$workflow_runs_pages" |
 		_pmrc_normalize_snapshot_checks_json "$repo_slug" "$head_sha") || return 1
 	printf '%s\n' "$checks_json"
 	return 0

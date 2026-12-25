@@ -63,18 +63,20 @@ _pmrc_gh_read() {
 	"check_runs_timeout:"*check-runs*)
 		return 124
 		;;
-	"check_runs_deferred_then_success:"*check-runs* | "check_runs_timeout_then_success:"*check-runs*)
+	"check_runs_deferred_then_success:"*check-runs* | "check_runs_timeout_then_success:"*check-runs* | \
+		"workflow_runs_deferred_then_success:"*actions/runs*head_sha=*)
 		local read_count=0
 		[[ -f "$SNAPSHOT_READ_COUNT_FILE" ]] && read_count=$(<"$SNAPSHOT_READ_COUNT_FILE")
 		read_count=$((read_count + 1))
 		printf '%s\n' "$read_count" >"$SNAPSHOT_READ_COUNT_FILE"
 		if [[ "$read_count" -eq 1 ]]; then
-			[[ "$SNAPSHOT_MODE" == "check_runs_deferred_then_success" ]] && return 75
+			[[ "$SNAPSHOT_MODE" == *_deferred_then_success ]] && return 75
 			return 124
 		fi
 		;;
 	"pr_fetch_error:repos/owner/repo/pulls/7" | "check_runs_error:"*check-runs* | \
-		"status_error:"*commits/sha-reviewed/status* | "reviews_error:"*pulls/7/reviews* | \
+		"status_error:"*commits/sha-reviewed/status* | "workflow_runs_error:"*actions/runs*head_sha=* | \
+		"reviews_error:"*pulls/7/reviews* | \
 		"issue_comments_error:"*issues/7/comments* | "inline_comments_error:"*pulls/7/comments*)
 		return 1
 		;;
@@ -100,6 +102,7 @@ _required_contexts_for_default_branch() {
 	local repo_slug="$1"
 	[[ -n "$repo_slug" ]] || return 1
 	[[ "$SNAPSHOT_MODE" == "required_contexts_error" ]] && return 1
+	[[ "$SNAPSHOT_MODE" == empty_rollup_* ]] && return 0
 	printf 'required-a\n'
 	[[ "$SNAPSHOT_MODE" == "qlty_usage_pending_required" ]] && printf 'qlty usage\n'
 	[[ "$SNAPSHOT_MODE" == "qlty_quota_exhausted_required" || "$SNAPSHOT_MODE" == "qlty_credits_required" ]] && printf 'qlty check\n'
@@ -166,7 +169,7 @@ stub_inline_comments() {
 stub_commit_status() {
 	local gate_at="2026-01-01T00:01:10Z"
 	[[ "$SNAPSHOT_MODE" == "stale_gate" ]] && gate_at="2026-01-01T00:00:20Z"
-	if [[ "$SNAPSHOT_MODE" == "no_status_gate" || "$SNAPSHOT_MODE" == "review_alias_skipped" || "$SNAPSHOT_MODE" == "review_alias_neutral" ]]; then
+	if [[ "$SNAPSHOT_MODE" == "no_status_gate" || "$SNAPSHOT_MODE" == "review_alias_skipped" || "$SNAPSHOT_MODE" == "review_alias_neutral" || "$SNAPSHOT_MODE" == empty_rollup_* ]]; then
 		printf '%s\n' '{"statuses":[]}'
 	elif [[ "$SNAPSHOT_MODE" == "review_stable_fail" ]]; then
 		printf '{"statuses":[{"context":"review-bot-gate","state":"failure","updated_at":"%s"}]}\n' "$gate_at"
@@ -273,6 +276,14 @@ stub_check_runs() {
 		return 0
 	fi
 	[[ "$SNAPSHOT_MODE" == "empty_check_runs" ]] && return 0
+	if [[ "$SNAPSHOT_MODE" == empty_rollup_* ]]; then
+		printf '%s\n' '[{"check_runs":[]}]'
+		return 0
+	fi
+	if [[ "$SNAPSHOT_MODE" == "stale_pending_with_parent_workflow" ]]; then
+		printf '%s\n' '[{"check_runs":[{"name":"required-a","status":"completed","conclusion":"success","completed_at":"2026-01-01T00:01:00Z"},{"name":"Hung Advisory","status":"in_progress","conclusion":null,"started_at":"2026-01-01T00:00:00Z","details_url":"https://github.com/owner/repo/actions/runs/808/job/909"}]}]'
+		return 0
+	fi
 	local required_conclusion="success" required_url="" broad_status="completed" broad_conclusion="success"
 	local broad_completed_at="2026-01-01T00:01:00Z" extra_check=""
 	extra_check=$(stub_advisory_companion_check)
@@ -320,6 +331,37 @@ stub_check_runs() {
 	return 0
 }
 
+stub_head_workflow_runs() {
+	case "$SNAPSHOT_MODE" in
+	workflow_runs_malformed)
+		printf '%s\n' '[{"unexpected":"shape"}]'
+		;;
+	empty_rollup_in_progress)
+		printf '%s\n' '[{"workflow_runs":[{"id":9001,"name":"Self-Hosted Tests","event":"pull_request_target","head_sha":"sha-reviewed","status":"in_progress","conclusion":null,"html_url":"https://github.com/owner/repo/actions/runs/9001","updated_at":"2026-01-01T00:01:00Z"}]}]'
+		;;
+	empty_rollup_two_active)
+		printf '%s\n' '[{"workflow_runs":[{"id":9001,"name":"Self-Hosted Tests","event":"pull_request_target","head_sha":"sha-reviewed","status":"pending","conclusion":null,"html_url":"https://github.com/owner/repo/actions/runs/9001","updated_at":"2026-01-01T00:01:00Z"},{"id":9002,"name":"Self-Hosted Tests","event":"pull_request_target","head_sha":"sha-reviewed","status":"in_progress","conclusion":null,"html_url":"https://github.com/owner/repo/actions/runs/9002","updated_at":"2026-01-01T00:01:05Z"}]}]'
+		;;
+	empty_rollup_queued | empty_rollup_waiting | empty_rollup_requested)
+		local wf_status="${SNAPSHOT_MODE#empty_rollup_}"
+		printf '[{"workflow_runs":[{"id":9003,"name":"Self-Hosted Tests","event":"pull_request_target","head_sha":"sha-reviewed","status":"%s","conclusion":null,"html_url":"https://github.com/owner/repo/actions/runs/9003","created_at":"2026-01-01T00:01:00Z"}]}]\n' "$wf_status"
+		;;
+	empty_rollup_completed_only)
+		printf '%s\n' '[{"workflow_runs":[{"id":9004,"name":"Self-Hosted Tests","event":"pull_request_target","head_sha":"sha-reviewed","status":"completed","conclusion":"success","html_url":"https://github.com/owner/repo/actions/runs/9004","updated_at":"2026-01-01T00:01:00Z"},{"id":9005,"name":"Other Head","event":"pull_request_target","head_sha":"sha-other","status":"in_progress","conclusion":null,"html_url":"https://github.com/owner/repo/actions/runs/9005","updated_at":"2026-01-01T00:01:00Z"}]}]'
+		;;
+	nonempty_with_active_prt_gate_name)
+		printf '%s\n' '[{"workflow_runs":[{"id":9006,"name":"review-bot-gate","event":"pull_request_target","head_sha":"sha-reviewed","status":"in_progress","conclusion":null,"html_url":"https://github.com/owner/repo/actions/runs/9006","updated_at":"2026-01-01T00:01:00Z"}]}]'
+		;;
+	stale_pending_with_parent_workflow)
+		printf '%s\n' '[{"workflow_runs":[{"id":808,"name":"Hung Advisory","event":"pull_request","head_sha":"sha-reviewed","status":"in_progress","conclusion":null,"html_url":"https://github.com/owner/repo/actions/runs/808","updated_at":"2026-01-01T00:00:00Z"}]}]'
+		;;
+	*)
+		printf '%s\n' '[{"workflow_runs":[]}]'
+		;;
+	esac
+	return 0
+}
+
 gh() {
 	local command="$1" endpoint="${2:-}"
 	if [[ "$command" == "run" && "$endpoint" == "rerun" ]]; then
@@ -344,6 +386,10 @@ gh() {
 		;;
 	repos/owner/repo/actions/runs/101 | repos/owner/repo/actions/workflows/9/runs*)
 		stub_forge_run_with_jq "$endpoint" "$@"
+		return $?
+		;;
+	repos/owner/repo/actions/runs?head_sha=*)
+		stub_head_workflow_runs
 		return $?
 		;;
 	repos/owner/repo/pulls/7)
@@ -704,6 +750,8 @@ assert_snapshot_acquisition_failures_are_audited() {
 	assert_gate_logged "required-context lookup failure" required_contexts_error "required-context lookup failed"
 	assert_gate_logged "check-runs fetch failure" check_runs_error "check-runs fetch failed"
 	assert_gate_logged "commit-status fetch failure" status_error "commit-status fetch failed"
+	assert_gate_logged "workflow-runs fetch failure" workflow_runs_error "workflow-runs fetch failed"
+	assert_gate_logged "malformed workflow-runs response" workflow_runs_malformed "check-set parse failed"
 	assert_gate_logged "check-set parse failure" empty_check_runs "check-set parse failed"
 	assert_gate_logged "reviews fetch failure" reviews_error "reviews fetch failed"
 	assert_gate_logged "issue-comments fetch failure" issue_comments_error "issue-comments fetch failed"
@@ -1065,8 +1113,57 @@ assert_stale_pending_checks() {
 	return 0
 }
 
+# GH#43722: active head workflow runs (e.g. pull_request_target without head
+# check runs yet) must block snapshot acceptance with PMRC_BLOCKER_CHECKS_ACTIVE
+# without breaking empty-check repos with no active runs or stale-pending ignores.
+assert_active_head_workflow_runs() {
+	set_live_evidence PASS
+	assert_gate_blocker "empty rollup with active in_progress head workflow run blocks merge (GH#43722)" \
+		empty_rollup_in_progress 1 "$PMRC_BLOCKER_CHECKS_ACTIVE"
+	TESTS_RUN=$((TESTS_RUN + 1))
+	if grep -qF "not ready (active=1, blocking_failures=0, advisory_failures=0)" "$LOGFILE"; then
+		printf 'PASS empty rollup with one active workflow run logs active=1\n'
+	else
+		printf 'FAIL empty rollup active=1 diagnostic missing\n'
+		TESTS_FAILED=$((TESTS_FAILED + 1))
+	fi
+	assert_gate_blocker "empty rollup with two concurrent runs of one workflow blocks merge (GH#43722)" \
+		empty_rollup_two_active 1 "$PMRC_BLOCKER_CHECKS_ACTIVE"
+	TESTS_RUN=$((TESTS_RUN + 1))
+	if grep -qF "not ready (active=2, blocking_failures=0, advisory_failures=0)" "$LOGFILE"; then
+		printf 'PASS concurrent pending and in_progress workflow runs both count as active=2\n'
+	else
+		printf 'FAIL concurrent workflow runs active=2 diagnostic missing\n'
+		TESTS_FAILED=$((TESTS_FAILED + 1))
+	fi
+	assert_gate_blocker "empty rollup with queued head workflow run blocks merge (GH#43722)" \
+		empty_rollup_queued 1 "$PMRC_BLOCKER_CHECKS_ACTIVE"
+	assert_gate_blocker "empty rollup with waiting head workflow run blocks merge (GH#43722)" \
+		empty_rollup_waiting 1 "$PMRC_BLOCKER_CHECKS_ACTIVE"
+	assert_gate_blocker "empty rollup with requested head workflow run blocks merge (GH#43722)" \
+		empty_rollup_requested 1 "$PMRC_BLOCKER_CHECKS_ACTIVE"
+	assert_gate "empty rollup with no active head workflow runs keeps existing pass behavior (GH#43722)" \
+		empty_rollup_none 0
+	assert_gate "empty rollup with only completed or other-head workflow runs passes (GH#43722)" \
+		empty_rollup_completed_only 0
+	_PULSE_REVIEW_GATE_EVIDENCE=""
+	assert_gate_blocker "non-empty passing checks with unrepresented active pull_request_target run blocks merge (GH#43722)" \
+		nonempty_with_active_prt_gate_name 1 "$PMRC_BLOCKER_CHECKS_ACTIVE"
+	PULSE_MERGE_STALE_NONREQUIRED_PENDING_SECONDS=300
+	assert_gate "stale non-required pending check run is not re-blocked by its parent workflow run (GH#43722)" \
+		stale_pending_with_parent_workflow 0
+	unset PULSE_MERGE_STALE_NONREQUIRED_PENDING_SECONDS
+	AIDEVOPS_PULSE_MERGE_SNAPSHOT_RETRY_DELAY_SECONDS=0
+	export AIDEVOPS_PULSE_MERGE_SNAPSHOT_RETRY_DELAY_SECONDS
+	assert_gate "admission-deferred workflow-runs read recovers on one bounded retry (GH#43722)" \
+		workflow_runs_deferred_then_success 0
+	unset AIDEVOPS_PULSE_MERGE_SNAPSHOT_RETRY_DELAY_SECONDS
+	return 0
+}
+
 main() {
 	assert_stale_pending_checks
+	assert_active_head_workflow_runs
 	assert_infrastructure_rerun_unset_defaults_safe
 	assert_infrastructure_rerun_unset_logfile_safe
 	assert_actions_incident_suppresses_infrastructure_rerun

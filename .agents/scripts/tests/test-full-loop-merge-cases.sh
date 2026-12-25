@@ -1820,14 +1820,16 @@ test_exact_check_deferral_preserves_retry_deadline() {
 	return 0
 }
 
-# GH#39227: the full-loop gate mirrors the pulse (GH#27137) handling of
-# non-required terminal failures after required checks pass.
+# GH#39227 / GH#43722: the full-loop gate mirrors the pulse (GH#27137) handling
+# of non-required terminal failures after required checks pass, and keeps active
+# checks/workflow runs pending when no required contexts are configured.
 test_nonrequired_check_failure_parity() {
 	local scenario="" expected="" rc=0
-	for scenario in unclassified-failure classified-advisory pending-nonrequired snapshot-unavailable; do
+	for scenario in unclassified-failure classified-advisory pending-nonrequired no-required-active-workflow snapshot-unavailable; do
 		rc=0
 		(
 			local scripts_dir="${SCRIPT_DIR}/.." fixture=""
+			local required_arg='[{"name":"required-ci","state":"SUCCESS","bucket":"pass"}]'
 			SCRIPT_DIR="$scripts_dir"
 			# shellcheck source=/dev/null
 			source "$scripts_dir/shared-constants.sh"
@@ -1841,6 +1843,10 @@ test_nonrequired_check_failure_parity() {
 			unclassified-failure) fixture='[{"name":"required-ci","status":"completed","conclusion":"success"},{"name":"Pulse Unbound-Var Lint","status":"completed","conclusion":"failure"}]' ;;
 			classified-advisory) fixture='[{"name":"required-ci","status":"completed","conclusion":"success"},{"name":"qlty check","status":"completed","conclusion":"failure"},{"name":"Qlty Regression Gate","status":"completed","conclusion":"success"}]' ;;
 			pending-nonrequired) fixture='[{"name":"required-ci","status":"completed","conclusion":"success"},{"name":"slow-lint","status":"in_progress","conclusion":""}]' ;;
+			no-required-active-workflow)
+				required_arg='[]'
+				fixture='[{"name":"Self-Hosted Tests","family":"Self-Hosted Tests","source":"workflow_run","app_slug":"github-actions","status":"in_progress","conclusion":""}]'
+				;;
 			*) fixture='[]' ;;
 			esac
 			_pmrc_snapshot_checks_with_retry() {
@@ -1851,7 +1857,7 @@ test_nonrequired_check_failure_parity() {
 			export LOGFILE="$TEST_ROOT/logs/nonrequired-parity.log"
 			_full_loop_enforce_nonrequired_check_gate 42 testorg/testrepo \
 				0123456789abcdef0123456789abcdef01234567 \
-				'[{"name":"required-ci","state":"SUCCESS","bucket":"pass"}]' >/dev/null 2>&1
+				"$required_arg" >/dev/null 2>&1
 		) || rc=$?
 		case "$scenario" in
 		classified-advisory | pending-nonrequired) expected=0 ;;
