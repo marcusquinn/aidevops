@@ -276,6 +276,11 @@ _sweep_sonarcloud_issues() {
 	type_breakdown=$(_sanitize_markdown "$type_breakdown")
 
 	local issues_md="
+
+#### Project-wide issue inventory
+
+These counts cover all open issues. Only findings that affect a failing gate condition need to be resolved to restore the badge.
+
 - **Open issues**: ${total_issues}
 - **By severity**:
 ${severity_breakdown}
@@ -294,7 +299,7 @@ ${type_breakdown}
 	if [[ -n "$rules_breakdown" ]]; then
 		rules_breakdown=$(_sanitize_markdown "$rules_breakdown")
 		issues_md="${issues_md}
-- **Top rules (fix these for maximum badge improvement)**:
+- **Top rules by open issue count**:
 ${rules_breakdown}
 "
 	fi
