@@ -655,8 +655,10 @@ commit_planning_files() {
 	fi
 	local changed_paths=""
 	changed_paths=$(_planning_publish_changed_paths "$repo_root")
+	local repo_slug=""
+	repo_slug=$(_todo_origin_slug "$repo_root" 2>/dev/null || true)
 	local direct_commit_msg=""
-	direct_commit_msg=$(ci_skip_append_planning_directives "$commit_msg")
+	direct_commit_msg=$(ci_skip_append_planning_directives "$commit_msg" "$repo_slug" "$repo_root")
 	if AIDEVOPS_PLANNING_WRITE_RECEIPT=true \
 		planning_publish "$repo_root" "$direct_commit_msg" origin "$default_branch" "$changed_paths"; then
 		if [[ "$PLANNING_PUBLISHED_COMMIT" != "$PLANNING_PUBLICATION_SOURCE_HEAD" &&

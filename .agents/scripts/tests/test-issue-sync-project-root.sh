@@ -157,6 +157,10 @@ gh() {
 		printf '%s\n' '[]'
 		return 0
 	fi
+	if [[ "$1" == "api" && "$2" == repos/*/pulls\?state=open* ]]; then
+		printf '%s\n' '[]'
+		return 0
+	fi
 	return 1
 }
 
@@ -243,6 +247,10 @@ gh() {
 	fi
 	if [[ "$1 $2" == "repo view" ]]; then
 		printf '%s\n' 'WRITE'
+		return 0
+	fi
+	if [[ "$1" == "api" && "$2" == repos/*/pulls\?state=open* ]]; then
+		printf '%s\n' '[]'
 		return 0
 	fi
 	return 1

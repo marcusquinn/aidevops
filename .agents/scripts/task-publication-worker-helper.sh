@@ -167,7 +167,7 @@ _publication_process_lease() {
 	fi
 	if [[ $rc -eq 0 ]]; then
 		local publish_msg=""
-		publish_msg=$(ci_skip_append_planning_directives "plan: publish queued task projections")
+		publish_msg=$(ci_skip_append_planning_directives "plan: publish queued task projections" "" "$repo_path")
 		AIDEVOPS_PLANNING_PUSH_GUARD=_publication_push_guard planning_publish "$repo_path" "$publish_msg" "$remote_name" "$branch_name" "$paths" || rc=$?
 	fi
 	kill "$heartbeat_pid" >/dev/null 2>&1 || true
