@@ -36,9 +36,12 @@ bash-upgrade-helper.sh status
 
 **Why actually upgrade, not just emit an advisory?** The framework's `aidevops update` already auto-pulls and auto-deploys new versions of aidevops every ~10 minutes — trusting it to `brew upgrade bash` (one binary, minor bumps only) is strictly less risky. Replacing a binary on disk does NOT kill running processes; existing bash processes continue on their in-memory copy. Only new invocations pick up the new version, and the re-exec guard makes that transparent.
 
+**Cross-user trust boundary (GH#43708):** `shared-constants.sh`, `bash-upgrade-helper.sh`, `pulse-events-tickle.sh`, `setup/modules/core.sh`, `setup/modules/schedulers-pulse.sh`, and fallback daemon `PATH` composition in `runtime-env.sh` validate Homebrew/bash candidates through `aidevops_executable_is_self_or_root_trusted` / `aidevops_dir_chain_is_self_or_root_trusted`. Any executable, symlink hop, or parent directory owned by another user, world-writable, or group-writable by an untrusted group is skipped, so isolated macOS service users stay on `/bin/bash` (or their own bash) rather than executing another user's Homebrew prefix.
+
 **Opt-out**:
 - Set `AIDEVOPS_AUTO_UPGRADE_BASH=0` in your shell profile to disable `ensure` (no auto install, no auto upgrade). You can still run `brew install bash` / `brew upgrade bash` manually at any time.
-- Set `AIDEVOPS_BASH_REEXECED=1` to disable the runtime re-exec guard (scripts will run on whatever bash invoked them — e.g. `/bin/bash` 3.2 on macOS).
+- Set `AIDEVOPS_NO_BASH_REEXEC=1` as a persistent opt-out for isolated/service users to disable runtime re-exec (never cleared on Bash 4+, unlike internal anti-loop `AIDEVOPS_BASH_REEXECED=1`).
+- Set `AIDEVOPS_BASH_REEXECED=1` for single-invocation anti-loop suppression (cleared automatically once on Bash 4+ per t2201).
 
 **Rollback:** `brew uninstall bash`. The runtime guard falls through gracefully when no modern bash is found, and scripts continue running on 3.2 (subject to the known bug class).
 

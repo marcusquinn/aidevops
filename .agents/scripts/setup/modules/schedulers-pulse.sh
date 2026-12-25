@@ -50,22 +50,39 @@ unset _schedulers_pulse_dir
 # Resolve the modern bash binary path for use in launchd ProgramArguments.
 # Launchd bypasses the shebang when ProgramArguments specifies an explicit
 # interpreter, so we must resolve the path at plist generation time.
-# Falls back to /bin/bash if no modern bash is available (the re-exec guard
-# in shared-constants.sh provides defense-in-depth). (GH#19632 / t2176)
+# Falls back to /bin/bash if no trusted modern bash is available (the re-exec
+# guard in shared-constants.sh provides defense-in-depth). (GH#19632 / GH#43708)
 _resolve_modern_bash() {
-	local candidate
-	for candidate in /opt/homebrew/bin/bash /usr/local/bin/bash /home/linuxbrew/.linuxbrew/bin/bash; do
-		if [[ -x "$candidate" ]]; then
-			# Verify it's actually bash 4+
-			local ver
-			# shellcheck disable=SC2016  # single quotes intentional: evaluated by $candidate, not current shell
-			ver=$("$candidate" -c 'echo "${BASH_VERSINFO[0]}"' 2>/dev/null) || continue
-			if [[ "${ver:-0}" -ge 4 ]]; then
-				printf '%s' "$candidate"
-				return 0
-			fi
+	if ! declare -F aidevops_executable_is_self_or_root_trusted >/dev/null 2>&1; then
+		local runtime_env="${INSTALL_DIR:-${BASH_SOURCE[0]%/*}/../../..}/.agents/scripts/runtime-env.sh"
+		[[ -f "$runtime_env" ]] || runtime_env="${HOME}/.aidevops/agents/scripts/runtime-env.sh"
+		if [[ -f "$runtime_env" ]]; then
+			# shellcheck source=../../runtime-env.sh
+			AIDEVOPS_RUNTIME_ENV_LIBRARY_ONLY=1 source "$runtime_env" || true
 		fi
-	done
+	fi
+	local dir=""
+	local candidate=""
+	local ver=""
+	local -a fallback_dirs=()
+	if declare -F aidevops_executable_is_self_or_root_trusted >/dev/null 2>&1 &&
+		declare -F aidevops_is_homebrew_prefix_path >/dev/null 2>&1; then
+		IFS=':' read -r -a fallback_dirs <<<"${AIDEVOPS_DAEMON_PATH_FALLBACK:-/opt/homebrew/bin:/usr/local/bin}"
+		for dir in ${fallback_dirs[@]+"${fallback_dirs[@]}"}; do
+			aidevops_is_homebrew_prefix_path "$dir" || continue
+			candidate="${dir}/bash"
+			# #aidevops:trust-boundary (GH#43708): never execute or bake another user's bash.
+			if aidevops_executable_is_self_or_root_trusted "$candidate"; then
+				# Verify it's actually bash 4+
+				# shellcheck disable=SC2016  # single quotes intentional: evaluated by $candidate, not current shell
+				ver=$("$candidate" -c 'echo "${BASH_VERSINFO[0]}"' 2>/dev/null) || continue
+				if [[ "${ver:-0}" -ge 4 ]]; then
+					printf '%s' "$candidate"
+					return 0
+				fi
+			fi
+		done
+	fi
 	# No modern bash found — fall back to /bin/bash. The re-exec guard in
 	# shared-constants.sh handles this case at runtime.
 	printf '%s' "/bin/bash"

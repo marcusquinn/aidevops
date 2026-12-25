@@ -97,9 +97,35 @@ _bu_platform() {
 	esac
 }
 
+# #aidevops:trust-boundary (GH#43708): load only the ownership/permission trust
+# primitives from runtime-env.sh without mutating PATH or sourcing shared-constants.sh.
+_BU_SCRIPT_DIR="${BASH_SOURCE[0]%/*}"
+[[ "$_BU_SCRIPT_DIR" == "${BASH_SOURCE[0]}" ]] && _BU_SCRIPT_DIR="."
+if [[ -f "${_BU_SCRIPT_DIR}/runtime-env.sh" ]]; then
+	# shellcheck source=runtime-env.sh
+	AIDEVOPS_RUNTIME_ENV_LIBRARY_ONLY=1 source "${_BU_SCRIPT_DIR}/runtime-env.sh" || true
+fi
+unset _BU_SCRIPT_DIR
+
+_bu_executable_is_trusted() {
+	local candidate="$1"
+	declare -F aidevops_executable_is_self_or_root_trusted >/dev/null 2>&1 || return 1
+	aidevops_executable_is_self_or_root_trusted "$candidate"
+	return $?
+}
+
+_bu_trusted_brew() {
+	local brew_bin=""
+	brew_bin="$(command -v brew 2>/dev/null || true)"
+	[[ -n "$brew_bin" ]] || return 1
+	_bu_executable_is_trusted "$brew_bin" || return 1
+	printf '%s' "$brew_bin"
+	return 0
+}
+
 # -------------------------------------------------------------------
-# Modern-bash detection: find the first candidate >= _MIN_MAJOR_VERSION.
-# Uses bash -c to extract BASH_VERSINFO from each candidate safely.
+# Modern-bash detection: find the first trusted candidate >= _MIN_MAJOR_VERSION.
+# Uses bash -c to extract BASH_VERSINFO from each trusted candidate safely.
 # Output: absolute path to modern bash, or empty string.
 # -------------------------------------------------------------------
 
@@ -107,7 +133,7 @@ _bu_find_modern_bash() {
 	local candidate
 	local major
 	for candidate in $_BASH_UPGRADE_CANDIDATES; do
-		[[ -x "$candidate" ]] || continue
+		_bu_executable_is_trusted "$candidate" || continue
 		# Query the candidate's major version without running it in our context.
 		major=$("$candidate" -c 'echo "${BASH_VERSINFO[0]}"' 2>/dev/null || echo "0")
 		if [[ "$major" =~ ^[0-9]+$ ]] && [[ "$major" -ge "$_MIN_MAJOR_VERSION" ]]; then
@@ -117,10 +143,11 @@ _bu_find_modern_bash() {
 	done
 
 	# Fall back to `brew --prefix` in case the user has an unusual prefix.
-	if command -v brew >/dev/null 2>&1; then
+	local brew_bin=""
+	if brew_bin="$(_bu_trusted_brew)"; then
 		local brew_prefix
-		brew_prefix="$(brew --prefix 2>/dev/null || echo "")"
-		if [[ -n "$brew_prefix" && -x "${brew_prefix}/bin/bash" ]]; then
+		brew_prefix="$("$brew_bin" --prefix 2>/dev/null || echo "")"
+		if [[ -n "$brew_prefix" ]] && _bu_executable_is_trusted "${brew_prefix}/bin/bash"; then
 			major=$("${brew_prefix}/bin/bash" -c 'echo "${BASH_VERSINFO[0]}"' 2>/dev/null || echo "0")
 			if [[ "$major" =~ ^[0-9]+$ ]] && [[ "$major" -ge "$_MIN_MAJOR_VERSION" ]]; then
 				echo "${brew_prefix}/bin/bash"
@@ -134,7 +161,7 @@ _bu_find_modern_bash() {
 	# user-installed alternative.
 	local path_bash
 	path_bash="$(command -v bash 2>/dev/null || echo "")"
-	if [[ -n "$path_bash" && -x "$path_bash" && "$path_bash" != "/bin/bash" ]]; then
+	if [[ -n "$path_bash" && "$path_bash" != "/bin/bash" ]] && _bu_executable_is_trusted "$path_bash"; then
 		major=$("$path_bash" -c 'echo "${BASH_VERSINFO[0]}"' 2>/dev/null || echo "0")
 		if [[ "$major" =~ ^[0-9]+$ ]] && [[ "$major" -ge "$_MIN_MAJOR_VERSION" ]]; then
 			echo "$path_bash"
@@ -314,8 +341,9 @@ _bu_cmd_install() {
 	esac
 
 	# macOS path.
-	if ! command -v brew >/dev/null 2>&1; then
-		_bu_error "Homebrew is not installed. Install it first:"
+	local brew_bin=""
+	if ! brew_bin="$(_bu_trusted_brew)"; then
+		_bu_error "Trusted Homebrew is not installed for the current user. Install it first:"
 		printf '  /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"\n' >&2
 		_bu_write_advisory "bash-3.2-upgrade | macOS needs bash 4+ via Homebrew. Install Homebrew then run: aidevops update"
 		return 3
@@ -346,7 +374,7 @@ _bu_cmd_install() {
 
 	_bu_info "running: brew install bash"
 	local brew_rc=0
-	brew install bash || brew_rc=$?
+	"$brew_bin" install bash || brew_rc=$?
 
 	# Verify via detection, not via brew's exit code. brew install can
 	# return non-zero for unrelated cleanup failures (e.g. dnsmasq
@@ -388,8 +416,9 @@ _bu_cmd_upgrade() {
 		;;
 	esac
 
-	if ! command -v brew >/dev/null 2>&1; then
-		_bu_info "Homebrew not installed; nothing to upgrade"
+	local brew_bin=""
+	if ! brew_bin="$(_bu_trusted_brew)"; then
+		_bu_info "Trusted Homebrew not installed; nothing to upgrade"
 		return 0
 	fi
 
@@ -399,13 +428,13 @@ _bu_cmd_upgrade() {
 	fi
 
 	# Only run brew upgrade if bash is actually outdated.
-	if brew outdated bash >/dev/null 2>&1; then
+	if "$brew_bin" outdated bash >/dev/null 2>&1; then
 		_bu_info "bash is up to date; no upgrade needed"
 		return 0
 	fi
 
 	_bu_info "running: brew upgrade bash"
-	if brew upgrade bash 2>&1; then
+	if "$brew_bin" upgrade bash 2>&1; then
 		_bu_info "brew upgrade bash succeeded"
 		return 0
 	fi
@@ -424,7 +453,8 @@ _bu_cmd_upgrade() {
 # -------------------------------------------------------------------
 
 _bu_maybe_brew_update() {
-	command -v brew >/dev/null 2>&1 || return 1
+	local brew_bin=""
+	brew_bin="$(_bu_trusted_brew)" || return 1
 
 	local now last_fetch
 	now="$(date +%s 2>/dev/null || echo 0)"
@@ -441,7 +471,7 @@ _bu_maybe_brew_update() {
 	fi
 
 	_bu_info "refreshing Homebrew package index (brew update)"
-	if brew update >/dev/null 2>&1; then
+	if "$brew_bin" update >/dev/null 2>&1; then
 		echo "$now" >"$_BREW_UPDATE_STATE" 2>/dev/null || true
 		return 0
 	fi
@@ -487,8 +517,9 @@ _bu_cmd_ensure() {
 		return 0
 	fi
 
-	# Homebrew missing — can't install or upgrade. Write advisory and return.
-	if ! command -v brew >/dev/null 2>&1; then
+	# Homebrew missing or owned by another user — can't install or upgrade.
+	local brew_bin=""
+	if ! brew_bin="$(_bu_trusted_brew)"; then
 		_bu_write_advisory "bash-3.2-upgrade | macOS needs bash 4+ via Homebrew. Install Homebrew then run: aidevops update"
 		return 3
 	fi
@@ -506,7 +537,7 @@ _bu_cmd_ensure() {
 	_bu_maybe_brew_update || true
 
 	local outdated_info
-	outdated_info="$(brew outdated bash 2>/dev/null || true)"
+	outdated_info="$("$brew_bin" outdated bash 2>/dev/null || true)"
 	if [[ -z "$outdated_info" ]]; then
 		_bu_info "bash is up to date at ${existing}"
 		_bu_dismiss_advisory_if_resolved
@@ -516,7 +547,7 @@ _bu_cmd_ensure() {
 	# Case 3: installed but drifted → silent upgrade.
 	_bu_info "running: brew upgrade bash (drift detected)"
 	local brew_rc=0
-	brew upgrade bash >/dev/null 2>&1 || brew_rc=$?
+	"$brew_bin" upgrade bash >/dev/null 2>&1 || brew_rc=$?
 
 	# Verify via detection, same pattern as install (brew exit code
 	# can be non-zero for unrelated cleanup errors).
@@ -583,11 +614,12 @@ _bu_cmd_update_check() {
 	fi
 
 	# Case 2: Modern bash installed but drifted behind Homebrew latest → upgrade advisory.
-	if command -v brew >/dev/null 2>&1; then
-		if brew outdated bash >/dev/null 2>&1; then
+	local brew_bin=""
+	if brew_bin="$(_bu_trusted_brew)"; then
+		if "$brew_bin" outdated bash >/dev/null 2>&1; then
 			# brew outdated exits 0 when there are outdated packages to show
 			local outdated_info
-			outdated_info="$(brew outdated bash 2>/dev/null || true)"
+			outdated_info="$("$brew_bin" outdated bash 2>/dev/null || true)"
 			if [[ -n "$outdated_info" ]]; then
 				_bu_write_advisory "bash-upgrade-drift | Homebrew bash has an update available. Run: brew upgrade bash"
 			fi

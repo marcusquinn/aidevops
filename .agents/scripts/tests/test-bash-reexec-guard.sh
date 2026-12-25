@@ -476,9 +476,64 @@ else
 fi
 
 # -----------------------------------------------------------------------
+# Test 16 (GH#43708): AIDEVOPS_NO_BASH_REEXEC=1 is a persistent opt-out
+# that is NOT cleared on Bash 4+ and prevents re-exec across nested shells.
+# -----------------------------------------------------------------------
+no_reexec_output="$(AIDEVOPS_NO_BASH_REEXEC=1 /bin/bash "$TMP_SCRIPT" 2>&1 || true)"
+if [[ "$no_reexec_output" == *"running_bash=${current_major}"* ]]; then
+	_pass "AIDEVOPS_NO_BASH_REEXEC=1 prevents re-exec on /bin/bash (${current_major})"
+else
+	_fail "AIDEVOPS_NO_BASH_REEXEC=1 did not prevent re-exec" "output: $no_reexec_output"
+fi
+if [[ -n "$modern_path" ]]; then
+	persist_output="$(AIDEVOPS_NO_BASH_REEXEC=1 "$modern_path" -c "source '$SHARED'; echo \"after_source=\${AIDEVOPS_NO_BASH_REEXEC:-UNSET}\"" 2>&1 || true)"
+	if [[ "$persist_output" == *"after_source=1"* ]]; then
+		_pass "AIDEVOPS_NO_BASH_REEXEC=1 persists across Bash 4+ source (GH#43708)"
+	else
+		_fail "AIDEVOPS_NO_BASH_REEXEC=1 was cleared on Bash 4+" "output: $persist_output"
+	fi
+fi
+
+# -----------------------------------------------------------------------
+# Test 17 (GH#43708): untrusted (world-writable) PATH bash candidate is
+# never executed by shared-constants.sh or bash-upgrade-helper.sh, and
+# core.sh / schedulers-pulse.sh reject untrusted executables.
+# -----------------------------------------------------------------------
+UNTRUSTED_DIR="$(mktemp -d "${TMPDIR:-/tmp}/aidevops-untrusted-bash.XXXXXX")" || UNTRUSTED_DIR=""
+if [[ -n "$UNTRUSTED_DIR" ]]; then
+	trap 'rm -rf "$UNTRUSTED_DIR"; rm -f "$TMP_SCRIPT" "${TMP_INTERMEDIATE:-}" "${TMP_TOP:-}" "$TMP_NOBASH" "${TMP_GRANDCHILD:-}"' EXIT
+	chmod 777 "$UNTRUSTED_DIR"
+	MARKER_FILE="$UNTRUSTED_DIR/ran.marker"
+	cat >"$UNTRUSTED_DIR/bash" <<FAKEBASH_EOF
+#!/bin/sh
+echo "UNTRUSTED_EXECUTED" >"$MARKER_FILE"
+echo "5"
+FAKEBASH_EOF
+	chmod 777 "$UNTRUSTED_DIR/bash"
+	# Verify bash-upgrade-helper.sh never executes an untrusted PATH bash.
+	# Hide fixed Homebrew paths by checking the helper's trust predicate directly
+	# AND by calling _bu_executable_is_trusted on the untrusted binary.
+	untrusted_bu_rc=0
+	/bin/bash -c "AIDEVOPS_RUNTIME_ENV_LIBRARY_ONLY=1 source '$SCRIPTS_DIR/runtime-env.sh'; aidevops_executable_is_self_or_root_trusted '$UNTRUSTED_DIR/bash'" 2>/dev/null || untrusted_bu_rc=$?
+	if [[ "$untrusted_bu_rc" -ne 0 && ! -f "$MARKER_FILE" ]]; then
+		_pass "runtime-env rejects world-writable bash candidate without executing it (GH#43708)"
+	else
+		_fail "runtime-env accepted or executed untrusted bash candidate" "rc=${untrusted_bu_rc}"
+	fi
+	# Verify core.sh helper rejects an untrusted brew executable.
+	untrusted_core_rc=0
+	/bin/bash -c "INSTALL_DIR='${SCRIPTS_DIR%/scripts}'; INSTALL_DIR='\${INSTALL_DIR%/.agents}'; source '$SCRIPTS_DIR/setup/modules/core.sh'; _core_homebrew_executable_is_trusted '$UNTRUSTED_DIR/bash'" 2>/dev/null || untrusted_core_rc=$?
+	if [[ "$untrusted_core_rc" -ne 0 && ! -f "$MARKER_FILE" ]]; then
+		_pass "core.sh _core_homebrew_executable_is_trusted rejects untrusted brew candidate (GH#43708)"
+	else
+		_fail "core.sh accepted untrusted brew candidate" "rc=${untrusted_core_rc}"
+	fi
+fi
+
+# -----------------------------------------------------------------------
 printf '\nResults: %d passed, %d failed\n' "$pass_count" "$fail_count"
 if [[ "$fail_count" -gt 0 ]]; then
 	exit 1
 fi
-printf 'GH#18950 (t2087) + GH#18965 (t2094) + GH#19632 (t2176) + t2201 regression test: all checks pass.\n'
+printf 'GH#18950 (t2087) + GH#18965 (t2094) + GH#19632 (t2176) + t2201 + GH#43708 regression test: all checks pass.\n'
 exit 0

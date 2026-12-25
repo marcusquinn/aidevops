@@ -56,12 +56,15 @@ for entry in "${entrypoints[@]}"; do
 				[[ "$PATH" == /operator/toolchain:/operator/tools:* ]] || exit 1
 			fi
 			[[ "$PATH" != :* && "$PATH" != *::* && "$PATH" != *: ]] || exit 1
-			# Every existing daemon fallback root is present; missing ones are
-			# never added. The list comes from runtime-env.sh, not a copy.
+			# Every existing trusted daemon fallback root is present; missing
+			# or untrusted (cross-user/writable) ones are never added (GH#43708).
 			[[ -n "${AIDEVOPS_DAEMON_PATH_FALLBACK:-}" ]] || exit 1
 			IFS=: read -r -a fallback_dirs <<<"$AIDEVOPS_DAEMON_PATH_FALLBACK"
 			for dir in "${fallback_dirs[@]}"; do
-				if [[ -d "$dir" ]]; then
+				if [[ -d "$dir" ]] && {
+					! aidevops_is_homebrew_prefix_path "$dir" ||
+						aidevops_dir_chain_is_self_or_root_trusted "$dir"
+				}; then
 					[[ ":$PATH:" == *":$dir:"* ]] || exit 1
 				else
 					[[ ":$PATH:" != *":$dir:"* ]] || exit 1
@@ -69,7 +72,8 @@ for entry in "${entrypoints[@]}"; do
 			done
 			# Package-manager roots precede system roots (Homebrew bash 5
 			# over /bin/bash 3.2 when launchd starts with an empty PATH).
-			if [[ "$initial" != configured && -d /opt/homebrew/bin ]]; then
+			if [[ "$initial" != configured && -d /opt/homebrew/bin ]] &&
+				aidevops_dir_chain_is_self_or_root_trusted /opt/homebrew/bin; then
 				[[ "$PATH" == /opt/homebrew/bin:* ]] || exit 1
 			fi
 		' "$script" "$initial" "$block" || {

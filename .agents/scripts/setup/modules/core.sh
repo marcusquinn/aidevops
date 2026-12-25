@@ -376,80 +376,81 @@ ensure_homebrew() {
 	fi
 }
 
+# #aidevops:trust-boundary (GH#43708): verify a Homebrew executable is owned by
+# the current user or root before executing or eval'ing its output.
+_core_homebrew_executable_is_trusted() {
+	local candidate="$1"
+	if ! declare -F aidevops_executable_is_self_or_root_trusted >/dev/null 2>&1; then
+		local runtime_env="${INSTALL_DIR:-${BASH_SOURCE[0]%/*}/../../..}/.agents/scripts/runtime-env.sh"
+		[[ -f "$runtime_env" ]] || runtime_env="${HOME}/.aidevops/agents/scripts/runtime-env.sh"
+		if [[ -f "$runtime_env" ]]; then
+			# shellcheck source=../../runtime-env.sh
+			AIDEVOPS_RUNTIME_ENV_LIBRARY_ONLY=1 source "$runtime_env" || true
+		fi
+	fi
+	declare -F aidevops_executable_is_self_or_root_trusted >/dev/null 2>&1 || return 1
+	aidevops_executable_is_self_or_root_trusted "$candidate"
+	return $?
+}
+
+# Activate one verified Homebrew binary for this session and optionally rc files.
+_core_activate_homebrew_bin() {
+	local brew_bin="$1"
+	local warn_label="$2"
+	local rc_comment="$3"
+	local bin_dir="${brew_bin%/*}"
+	[[ ":$PATH:" != *":${bin_dir}:"* ]] || return 0
+	eval "$("$brew_bin" shellenv)"
+	print_warning "${warn_label} not in PATH - added for this session"
+	if [[ "$NON_INTERACTIVE" != "true" ]]; then
+		local brew_line="eval \"\$(${brew_bin} shellenv)\""
+		local fixed_rc=false
+		local rc_file=""
+		while IFS= read -r rc_file; do
+			[[ -z "$rc_file" ]] && continue
+			if ! grep -qF "$brew_bin" "$rc_file" 2>/dev/null; then
+				{
+					echo ""
+					echo "$rc_comment"
+					echo "$brew_line"
+				} >>"$rc_file"
+				print_success "Added Homebrew to PATH in $rc_file"
+				fixed_rc=true
+			fi
+		done < <(get_all_shell_rcs)
+		if [[ "$fixed_rc" == "false" ]]; then
+			echo ""
+			echo "  To fix permanently, add to your shell rc file:"
+			echo "    $brew_line"
+			echo ""
+		fi
+	fi
+	return 0
+}
+
 # Fix Homebrew PATH for Apple Silicon and Intel Macs when brew is not in PATH.
 # Modifies rc files only during interactive setup (not updates).
 _check_req_fix_homebrew_path() {
-	# Apple Silicon Homebrew
-	if [[ -x "/opt/homebrew/bin/brew" ]] && [[ ":$PATH:" != *":/opt/homebrew/bin:"* ]]; then
-		eval "$(/opt/homebrew/bin/brew shellenv)"
-		print_warning "Homebrew not in PATH - added for this session"
-
-		# Only modify rc files during interactive setup (not updates)
-		# Users may intentionally remove these lines; re-adding on every update is harmful
-		if [[ "$NON_INTERACTIVE" != "true" ]]; then
-			# shellcheck disable=SC2016 # brew_line is written to rc files; must expand at shell startup, not now
-			local brew_line='eval "$(/opt/homebrew/bin/brew shellenv)"'
-			local fixed_rc=false
-			local rc_file
-			while IFS= read -r rc_file; do
-				[[ -z "$rc_file" ]] && continue
-				if ! grep -q '/opt/homebrew/bin/brew' "$rc_file" 2>/dev/null; then
-					{
-						echo ""
-						echo "# Homebrew (added by aidevops setup)"
-						echo "$brew_line"
-					} >>"$rc_file"
-					print_success "Added Homebrew to PATH in $rc_file"
-					fixed_rc=true
-				fi
-			done < <(get_all_shell_rcs)
-
-			if [[ "$fixed_rc" == "false" ]]; then
-				echo ""
-				echo "  To fix permanently, add to your shell rc file:"
-				echo "    $brew_line"
-				echo ""
-			fi
+	local arm_brew="/opt/homebrew/bin/brew"
+	local intel_brew="/usr/local/bin/brew"
+	local arm_brew_trusted=false
+	if [[ -x "$arm_brew" ]]; then
+		if _core_homebrew_executable_is_trusted "$arm_brew"; then
+			arm_brew_trusted=true
+			_core_activate_homebrew_bin "$arm_brew" "Homebrew" "# Homebrew (added by aidevops setup)"
+		else
+			print_info "Skipping ${arm_brew} (owned or writable by another user)"
 		fi
 	fi
 
-	# Also check Intel Mac Homebrew location
-	# Skip entirely on Apple Silicon (ARM brew exists) — Intel brew shellenv prepends
-	# /usr/local/bin to PATH, causing x86 binaries to shadow ARM ones (GH#1510)
-	if [[ -x "/usr/local/bin/brew" ]] && [[ ":$PATH:" != *":/usr/local/bin:"* ]]; then
-		# On Apple Silicon with dual brew, do NOT add Intel brew to PATH — it breaks ARM brew
-		if [[ -x "/opt/homebrew/bin/brew" ]]; then
+	# Skip Intel Homebrew when ARM Homebrew is trusted (GH#1510).
+	if [[ -x "$intel_brew" ]] && [[ ":$PATH:" != *":/usr/local/bin:"* ]]; then
+		if [[ "$arm_brew_trusted" == "true" ]]; then
 			print_info "Intel Homebrew found but skipped (Apple Silicon uses /opt/homebrew)"
+		elif ! _core_homebrew_executable_is_trusted "$intel_brew"; then
+			print_info "Skipping ${intel_brew} (owned or writable by another user)"
 		else
-			eval "$(/usr/local/bin/brew shellenv)"
-			print_warning "Homebrew (/usr/local/bin) not in PATH - added for this session"
-
-			# Only modify rc files during interactive setup (not updates)
-			if [[ "$NON_INTERACTIVE" != "true" ]]; then
-				# shellcheck disable=SC2016 # intel_brew_line is written to rc files; must expand at shell startup, not now
-				local intel_brew_line='eval "$(/usr/local/bin/brew shellenv)"'
-				local intel_fixed_rc=false
-				local intel_rc
-				while IFS= read -r intel_rc; do
-					[[ -z "$intel_rc" ]] && continue
-					if ! grep -q '/usr/local/bin/brew' "$intel_rc" 2>/dev/null; then
-						{
-							echo ""
-							echo "# Homebrew Intel Mac (added by aidevops setup)"
-							echo "$intel_brew_line"
-						} >>"$intel_rc"
-						print_success "Added Homebrew to PATH in $intel_rc"
-						intel_fixed_rc=true
-					fi
-				done < <(get_all_shell_rcs)
-
-				if [[ "$intel_fixed_rc" == "false" ]]; then
-					echo ""
-					echo "  To fix permanently, add to your shell rc file:"
-					echo "    $intel_brew_line"
-					echo ""
-				fi
-			fi
+			_core_activate_homebrew_bin "$intel_brew" "Homebrew (/usr/local/bin)" "# Homebrew Intel Mac (added by aidevops setup)"
 		fi
 	fi
 	return 0

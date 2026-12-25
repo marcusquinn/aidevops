@@ -1651,6 +1651,11 @@ _setup_find_valid_opencode_binary() {
 		[[ "$candidate" == "$shim_path" ]] && continue
 		candidate_path=$(command -v "$candidate" 2>/dev/null || printf '%s' "$candidate")
 		[[ "$candidate_path" == "$shim_path" ]] && continue
+		# #aidevops:trust-boundary (GH#43708): skip Homebrew binaries owned by another user.
+		if declare -F aidevops_is_homebrew_prefix_path >/dev/null 2>&1 &&
+			aidevops_is_homebrew_prefix_path "$candidate_path"; then
+			aidevops_executable_is_self_or_root_trusted "$candidate_path" || continue
+		fi
 		_setup_opencode_is_retired_v1_shim "$candidate_path" && continue
 		_setup_opencode_target_is_safe "$candidate_path" "$shim_path" || continue
 		if _setup_opencode_binary_is_ephemeral "$candidate_path" &&

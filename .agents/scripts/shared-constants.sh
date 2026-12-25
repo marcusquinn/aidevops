@@ -71,8 +71,15 @@ fi
 #     with a second full run of the caller: duplicated side effects, and
 #     the subshell's status/output become the nested run's. Subshells fall
 #     through to the no-modern-bash path instead.
+#   - AIDEVOPS_NO_BASH_REEXEC=1 is the persistent operator/service-user opt-out
+#     (never cleared on Bash 4+). AIDEVOPS_BASH_REEXECED=1 is internal anti-loop
+#     state set before exec and cleared on Bash 4+ (t2201).
+#   - #aidevops:trust-boundary (GH#43708): every candidate (including PATH bash)
+#     must pass aidevops_executable_is_self_or_root_trusted so an isolated user
+#     never execs a Homebrew bash owned or writable by another local user.
 if [[ "${BASH_VERSINFO[0]:-0}" -lt 4 ]] &&
 	[[ "${BASH_SUBSHELL:-0}" -eq 0 ]] &&
+	[[ "${AIDEVOPS_NO_BASH_REEXEC:-0}" != "1" ]] &&
 	[[ -z "${AIDEVOPS_BASH_REEXECED:-}" ]] &&
 	[[ -n "${BASH_SOURCE[1]:-}" ]]; then
 	# Walk BASH_SOURCE[] to find the outermost caller, not just
@@ -100,7 +107,8 @@ if [[ "${BASH_VERSINFO[0]:-0}" -lt 4 ]] &&
 		_aidevops_path_bash="$(command -v bash 2>/dev/null || true)"
 		[[ -n "$_aidevops_path_bash" ]] && _aidevops_bash_candidate_paths+=("$_aidevops_path_bash")
 		for _aidevops_bash_candidate in "${_aidevops_bash_candidate_paths[@]}"; do
-			if [[ -n "$_aidevops_bash_candidate" && -f "$_aidevops_bash_candidate" && -x "$_aidevops_bash_candidate" && "$_aidevops_bash_candidate" != "/bin/bash" ]]; then
+			if [[ -n "$_aidevops_bash_candidate" && "$_aidevops_bash_candidate" != "/bin/bash" ]] &&
+				aidevops_executable_is_self_or_root_trusted "$_aidevops_bash_candidate"; then
 				export AIDEVOPS_BASH_REEXECED=1
 				exec "$_aidevops_bash_candidate" "$_aidevops_top_caller" "$@"
 			fi
