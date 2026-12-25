@@ -529,6 +529,19 @@ _pulse_cap_shared_host_target() {
 	return 0
 }
 
+# Clamp a worker target to MAX_WORKERS_CAP and the shared-host ceiling, matching
+# calculate_max_workers in pulse-capacity-alloc.sh (GH#43717).
+# Arguments: $1 target, $2 detected runners, $3 shared ceiling.
+_pulse_capacity_apply_host_caps() {
+	local target="$1" runners="$2" host_worker_cap="$3"
+	if [[ "${MAX_WORKERS_CAP:-}" =~ ^[1-9][0-9]*$ ]] && ((target > MAX_WORKERS_CAP)); then
+		target="$MAX_WORKERS_CAP"
+	fi
+	target=$(_pulse_cap_shared_host_target "$target" "$runners" "$host_worker_cap")
+	printf '%s\n' "$target"
+	return 0
+}
+
 #######################################
 # Write diagnostics separately so stdout remains the two-field admission API.
 _pulse_capacity_write_underfill_snapshot() {
@@ -564,9 +577,9 @@ pulse_apply_provider_load_capacity_cap() {
 	[[ "$active_workers" =~ ^[0-9]+$ ]] || active_workers=0
 	[[ "$min_worker_floor" =~ ^[0-9]+$ ]] || min_worker_floor=6
 
-	# Re-sample RAM on refill: preflight's capacity file may be stale. Neither
-	# the floor nor any other cap may exceed RAM headroom. This limits
-	# launches, not running workers.
+	# Re-sample RAM on refill: preflight's capacity file may be stale (too high
+	# or a stale 0 after workers exit, GH#43717). Neither the floor nor any
+	# other cap may exceed RAM headroom. This limits launches, not running workers.
 	local ram_slots="" ram_available_mb="" ram_growth_mb="" _ram_workers_seen=""
 	read -r ram_slots ram_available_mb ram_growth_mb _ram_workers_seen <<<"$(_pulse_ram_admission)"
 	[[ "$ram_slots" =~ ^[0-9]+$ ]] || ram_slots=0
@@ -574,11 +587,14 @@ pulse_apply_provider_load_capacity_cap() {
 	local colocated_runners="" host_worker_cap=""
 	colocated_runners=$(_pulse_colocated_runner_count)
 	host_worker_cap=$(_pulse_shared_host_worker_cap "$colocated_runners")
-	if ((raw_max_workers == 0 || ram_slots == 0)); then
+	if ((ram_slots == 0)); then
 		printf '[pulse-wrapper] Dispatch_capacity: admission=closed reason=ram ram_available_mb=%s ram_reserve_mb=%s ram_worker_growth_mb=%s ram_per_worker_mb=%s ram_slots=%s simultaneous_target_raw=%s active_workers=%s colocated_runners=%s tune=orchestration.ram_reserve_mb,orchestration.ram_per_worker_mb\n' \
 			"${ram_available_mb:-na}" "${RAM_RESERVE_MB:-6144}" "${ram_growth_mb:-na}" "${RAM_PER_WORKER_MB:-1536}" "$ram_slots" "$raw_max_workers" "$active_workers" "$colocated_runners" >>"${LOGFILE:-/dev/null}" 2>/dev/null || true
 		printf '0 0\n'
 		return 0
+	fi
+	if ((raw_max_workers == 0)); then
+		raw_max_workers=$(_pulse_capacity_apply_host_caps "$ram_cap" "$colocated_runners" "$host_worker_cap")
 	fi
 
 	local provider="" account_total="" account_available="" account_limited="" account_auth_errors=""
@@ -620,7 +636,7 @@ pulse_apply_provider_load_capacity_cap() {
 	if ((account_cap >= 0 && final_max > account_cap)); then
 		final_max="$account_cap"
 	fi
-	final_max=$(_pulse_cap_shared_host_target "$final_max" "$colocated_runners" "$host_worker_cap")
+	final_max=$(_pulse_capacity_apply_host_caps "$final_max" "$colocated_runners" "$host_worker_cap")
 	if ((rate_limits > 0 || service_interruptions > 0 || provider_5xx > 0 || failures >= 3)); then
 		if ((final_max > 1)); then
 			final_max=$(((final_max + 1) / 2))

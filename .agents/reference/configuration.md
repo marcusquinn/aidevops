@@ -137,8 +137,13 @@ How admission is computed each preflight and refill pass:
   continue); a host running no workers keeps one slot while one worker fits.
 - Defaults: `RAM_PER_WORKER_MB=1536` (measured worker trees 0.7–1.6 GB),
   `RAM_RESERVE_MB=6144`. Override per host with `orchestration.ram_per_worker_mb`
-  and `orchestration.ram_reserve_mb` in `config.jsonc`; the environment
-  variables of the same names win when set.
+  and `orchestration.ram_reserve_mb` in `config.jsonc` (recommended: read by
+  both full cycles and detached refill runs); the environment variables of the
+  same names win when set. On Linux systemd runners, unit drop-ins on
+  `aidevops-supervisor-pulse.service` do not propagate to detached
+  `systemd-run --user` observer/refill units (GH#41772), so configure host RAM
+  settings in `config.jsonc` (`aidevops config set orchestration.ram_reserve_mb <MB>`)
+  to keep worker-exit refills aligned with the main cycle.
   Dispatch logs show `admission_policy=ram_only` with `ram_available_mb`,
   `ram_worker_growth_mb`, `ram_slots` and `ram_cap`.
 
