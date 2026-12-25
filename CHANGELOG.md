@@ -10,6 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.476] - 2026-12-25
+
+### Added
+
+- track background shells, add restart holds and host restart-check (GH#43690) (#43701)
+
+### Fixed
+
+- charge straddling sessions only their post-reset share (GH#43703) (#43706)
+- report active local GitHub cooldown instead of auth error (#43705)
+
 ## [3.39.475] - 2026-12-24
 
 ### Changed
