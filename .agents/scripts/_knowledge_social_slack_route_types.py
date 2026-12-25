@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from _knowledge_social_slack import PageRequest
 from _knowledge_social_slack_contract import (
@@ -19,7 +19,8 @@ from _knowledge_social_slack_contract import (
 )
 
 Api = Callable[[str, dict[str, str]], ApiResult]
-PageResult = ApiResult | dict[str, Any]
+if TYPE_CHECKING:
+    PageResult = ApiResult | dict[str, Any]
 
 
 @dataclass(frozen=True)

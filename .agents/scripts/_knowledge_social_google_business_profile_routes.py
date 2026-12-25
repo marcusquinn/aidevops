@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, timedelta
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 
 class RouteError(RuntimeError):
@@ -23,7 +23,8 @@ class ReadRoute:
     params: dict[str, Any] | None
 
 
-RouteBuilder = Callable[[str, str, str | None, int], ReadRoute]
+if TYPE_CHECKING:
+    RouteBuilder = Callable[[str, str, str | None, int], ReadRoute]
 
 
 def _common(token: str | None, limit: int) -> dict[str, Any]:

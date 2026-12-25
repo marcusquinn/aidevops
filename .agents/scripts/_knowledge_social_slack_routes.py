@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from _knowledge_social_slack import PageRequest
 from _knowledge_social_slack_conversation_routes import conversation_page
@@ -22,12 +22,14 @@ from _knowledge_social_slack_records import (
 from _knowledge_social_slack_route_types import (
     Api,
     ConversationTarget,
-    PageResult,
     next_cursor,
     page_payload,
     require_scope,
     verified_result,
 )
+
+if TYPE_CHECKING:
+    from _knowledge_social_slack_route_types import PageResult
 
 
 def _workspace(api: Api, request: PageRequest, identity: dict[str, Any]) -> PageResult:

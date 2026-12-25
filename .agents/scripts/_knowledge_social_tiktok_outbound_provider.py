@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
 from _knowledge_social_outbound import ClaimedOperation
 from _knowledge_social_outbound_provider import (
@@ -17,7 +17,8 @@ from _knowledge_social_outbound_provider import (
 from knowledge_social_store import SocialStoreError, validate_opaque
 
 Transport = Callable[[dict[str, str]], dict[str, str]]
-ProviderOutcome = tuple[str | None, str | None]
+if TYPE_CHECKING:
+    ProviderOutcome = tuple[str | None, str | None]
 
 
 def _provider_outcome(result: dict[str, str]) -> ProviderOutcome:

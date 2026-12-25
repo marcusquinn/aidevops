@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from _knowledge_social_slack import PageRequest, slack_timestamp
 from _knowledge_social_slack_contract import (
@@ -27,12 +27,14 @@ from _knowledge_social_slack_records import (
 from _knowledge_social_slack_route_types import (
     Api,
     ConversationTarget,
-    PageResult,
     next_cursor,
     page_payload,
     require_scope,
     verified_result,
 )
+
+if TYPE_CHECKING:
+    from _knowledge_social_slack_route_types import PageResult
 
 KIND_READ_SCOPE = {
     "public_channel": "channels:read",
@@ -254,7 +256,8 @@ def _files(
     return page_payload(request, records, _next_file_cursor(root, page_number))
 
 
-TargetRoute = Callable[[Api, PageRequest, dict[str, Any], ConversationTarget], PageResult]
+if TYPE_CHECKING:
+    TargetRoute = Callable[[Api, PageRequest, dict[str, Any], ConversationTarget], PageResult]
 TARGET_ROUTES: dict[str, TargetRoute] = {
     "info": _conversation_info,
     "members": _members,

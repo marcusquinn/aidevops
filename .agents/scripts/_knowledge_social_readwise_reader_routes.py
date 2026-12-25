@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from _knowledge_social_readwise_reader import PageRequest
 from _knowledge_social_readwise_reader_contract import (
@@ -20,7 +20,8 @@ from _knowledge_social_readwise_reader_contract import (
 from _knowledge_social_readwise_reader_identity import resource_id
 
 Api = Callable[[str, dict[str, str]], ApiResult]
-PageResult = ApiResult | dict[str, Any]
+if TYPE_CHECKING:
+    PageResult = ApiResult | dict[str, Any]
 EXACT_READ_PATHS = frozenset({"/api/v2/auth/", "/api/v3/list/", "/api/v3/tags/"})
 
 

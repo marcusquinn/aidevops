@@ -13,7 +13,7 @@ import uuid
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
-from typing import Any, Callable, Iterator, Mapping
+from typing import TYPE_CHECKING, Any, Callable, Iterator, Mapping
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
@@ -62,7 +62,8 @@ class SyncResult:
         }
 
 
-Transport = Callable[[str | None], tuple[int, Mapping[str, Any], float | None]]
+if TYPE_CHECKING:
+    Transport = Callable[[str | None], tuple[int, Mapping[str, Any], float | None]]
 
 
 @dataclass(frozen=True)

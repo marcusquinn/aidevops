@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from _knowledge_social_ghost import PageRequest, namespaced_id
 from _knowledge_social_ghost_contract import (
@@ -22,7 +22,8 @@ from _knowledge_social_ghost_contract import (
 from knowledge_social_import import reject_credentials
 
 Api = Callable[[str, dict[str, str]], ApiResult]
-PageResult = ApiResult | dict[str, Any]
+if TYPE_CHECKING:
+    PageResult = ApiResult | dict[str, Any]
 
 SITE_PATH = "/ghost/api/admin/site/"
 STREAM_PATHS = {

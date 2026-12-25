@@ -3,7 +3,7 @@
 # SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
 """Reject annotation and typing constructs that break Python 3.9 at runtime.
 
-Python 3.9 (macOS ``/usr/bin/python3``) is the framework floor. Two checks:
+Python 3.9 (macOS ``/usr/bin/python3``) is the framework floor. Three checks:
 
 1. ``X | None`` in a function signature, or at module or class level, raises
    ``TypeError`` at import time unless the module has
@@ -11,7 +11,9 @@ Python 3.9 (macOS ``/usr/bin/python3``) is the framework floor. Two checks:
    annotations in function bodies are never evaluated, so they are ignored.
 2. Importing a ``typing`` name added after 3.9 (``TypeGuard``, ``ParamSpec``,
    ...) raises ``ImportError`` (GH#38706). Imports under
-   ``if TYPE_CHECKING:`` or in a ``try`` that handles ``ImportError`` are safe.
+    ``if TYPE_CHECKING:`` or in a ``try`` that handles ``ImportError`` are safe.
+3. Postponing annotations does not postpone type alias values or type
+   arguments to runtime calls such as ``isinstance`` (GH#43711).
 
 Static AST analysis: runs on any Python 3.9+ and never imports targets.
 
@@ -24,6 +26,8 @@ from __future__ import annotations
 import ast
 import sys
 from pathlib import Path
+
+from python_runtime_unions import RuntimeUnionExprFinder, is_guard, uses_union_operator
 
 FIX_HINT = "add 'from __future__ import annotations' after the module docstring"
 TYPING_FIX_HINT = ("import it under 'if TYPE_CHECKING:' (annotations must be "
@@ -51,13 +55,6 @@ def _has_postponed_annotations(tree: ast.Module) -> bool:
     return False
 
 
-def _uses_union_operator(annotation: ast.expr | None) -> bool:
-    if annotation is None:
-        return False
-    return any(isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr)
-               for node in ast.walk(annotation))
-
-
 class _RuntimeAnnotationFinder(ast.NodeVisitor):
     """Collect line numbers of union annotations evaluated at runtime."""
 
@@ -66,7 +63,7 @@ class _RuntimeAnnotationFinder(ast.NodeVisitor):
         self._function_depth = 0
 
     def _record(self, annotation: ast.expr | None) -> None:
-        if _uses_union_operator(annotation):
+        if uses_union_operator(annotation):
             self.lines.append(annotation.lineno)
 
     def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
@@ -103,19 +100,6 @@ class _RuntimeAnnotationFinder(ast.NodeVisitor):
             self._record(node.annotation)
 
 
-def _is_guard(test: ast.expr) -> bool:
-    """True for `TYPE_CHECKING`, `typing.TYPE_CHECKING` or `sys.version_info >= ...`."""
-    if isinstance(test, ast.Name):
-        return test.id == "TYPE_CHECKING"
-    if isinstance(test, ast.Attribute):
-        return test.attr == "TYPE_CHECKING"
-    if isinstance(test, ast.Compare) and len(test.ops) == 1:
-        left = test.left
-        return (isinstance(left, ast.Attribute) and left.attr == "version_info"
-                and isinstance(test.ops[0], (ast.Gt, ast.GtE)))
-    return False
-
-
 def _handles_import_error(node: ast.Try) -> bool:
     """True when a handler is bare or names an ImportError-compatible type."""
     for handler in node.handlers:
@@ -138,7 +122,7 @@ class _RuntimeTypingImportFinder(ast.NodeVisitor):
             self.visit(statement)
 
     def visit_If(self, node: ast.If) -> None:
-        if not _is_guard(node.test):
+        if not is_guard(node.test):
             self._visit_all(node.body)
         self._visit_all(node.orelse)
 
@@ -175,6 +159,11 @@ def check_file(path: Path) -> list[str]:
     messages.extend(
         f"{path}:{line}: typing.{name} does not exist on Python 3.9; {TYPING_FIX_HINT}"
         for line, name in sorted(set(typing_finder.findings)))
+    unions = RuntimeUnionExprFinder()
+    unions.visit(tree)
+    messages.extend(
+        f"{path}:{line}: runtime PEP 604 union fails on Python 3.9; {hint}"
+        for line, hint in sorted(set(unions.findings)))
     return messages
 
 

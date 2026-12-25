@@ -11,7 +11,7 @@ import os
 import re
 import sys
 import time
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -38,7 +38,8 @@ MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 HTTP_TIMEOUT_SECONDS = 60
 PROFILE_NAME = re.compile(r"^[a-z0-9][a-z0-9_]{0,63}$")
 UrlOpen = Callable[..., Any]
-PageValues = tuple[str, str, str, str | None, int]
+if TYPE_CHECKING:
+    PageValues = tuple[str, str, str, str | None, int]
 READ_EDGES = {
     product: frozenset(stream.edge for stream in spec.streams.values())
     for product, spec in PRODUCTS.items()

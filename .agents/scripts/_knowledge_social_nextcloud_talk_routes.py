@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from _knowledge_social_nextcloud_talk import (
     PageRequest,
@@ -29,7 +29,8 @@ from _knowledge_social_nextcloud_talk_http import ProfileConfig
 from _knowledge_social_nextcloud_talk_identity import room_id
 
 Api = Callable[[str, dict[str, str]], ApiResult]
-PageResult = ApiResult | dict[str, Any]
+if TYPE_CHECKING:
+    PageResult = ApiResult | dict[str, Any]
 
 
 def _timestamp(value: Any, field: str) -> str | None:

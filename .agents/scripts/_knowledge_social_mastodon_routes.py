@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 from urllib.parse import quote, urlsplit
 
 from _knowledge_social_mastodon import PageRequest, namespaced_id
@@ -22,7 +22,8 @@ from _knowledge_social_mastodon_contract import (
 )
 
 Api = Callable[[str, dict[str, str]], ApiResult]
-PageResult = ApiResult | dict[str, Any]
+if TYPE_CHECKING:
+    PageResult = ApiResult | dict[str, Any]
 
 EXACT_READ_PATHS = frozenset(
     {
