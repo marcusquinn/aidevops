@@ -797,16 +797,22 @@ if [[ "$rc" -eq 1 && -z "$output" ]] && ! grep -qE '^issue (edit|comment) ' "$ST
 print_result "resumed worker after merged receipt does not falsely trip thinking budget" "$assertion_rc" "(rc=$rc output='$output')"
 
 # Receipt metadata cannot reduce a different session or an unverified delivery.
+# An untrusted receipt verifies no delivery, so the whole footer stays charged.
+# A rejected receipt of a verified delivery supplies no baseline either; the
+# 1d 5h session began a day before the 18:44:24 merge, so GH#43703 charges only
+# its 1h 22m 29s post-merge time share (1393983 * 4949 / 104400 = 66080).
 receipt_fixture=$(<"$FIXTURE_COMMENTS_JSON")
-for receipt_filter in \
-	'.[0].author_association = "NONE"' \
-	'.[0].user.login = "other-runner"' \
-	'.[0].created_at = "2026-05-04T18:47:37Z"' \
-	'.[0].body |= sub("1d 3h"; "5m")'; do
+for receipt_case in \
+	'.[0].author_association = "NONE"@@1393983|1' \
+	'.[0].user.login = "other-runner"@@66080|1' \
+	'.[0].created_at = "2026-05-04T18:47:37Z"@@66080|1' \
+	'.[0].body |= sub("1d 3h"; "5m")@@66080|1'; do
+	receipt_filter="${receipt_case%%@@*}"
+	receipt_expected="${receipt_case#*@@}"
 	printf '%s' "$receipt_fixture" | jq "$receipt_filter" >"$FIXTURE_COMMENTS_JSON"
 	sum_output=$("$DEDUP_HELPER" sum-issue-token-spend 18014 "owner/repo" 2>/dev/null)
 	assertion_rc=1
-	if [[ "$sum_output" == "1393983|1" ]]; then assertion_rc=0; fi
+	if [[ "$sum_output" == "$receipt_expected" ]]; then assertion_rc=0; fi
 	print_result "receipt baseline rejects $receipt_filter" "$assertion_rc" "(got: '$sum_output')"
 done
 printf '%s' "$receipt_fixture" >"$FIXTURE_COMMENTS_JSON"
@@ -920,10 +926,13 @@ for report_filter in \
 	print_result "URL checkpoint rejects $report_filter" "$assertion_rc" "(got: '$sum_output')"
 done
 # A stale copy can nominate a verified checkpoint but cannot erase later usage.
+# GH#43703: its 1h session began before the 19:25 merge, so it is charged its
+# 3-minute post-merge share (7262638 * 180 / 3600 = 363131), never the whole
+# delivered session again, and the later 40K increment still counts.
 printf '%s' "$URL_REPORT_FIXTURE" | jq '.[1].created_at = "2026-05-03T19:28:00Z"' >"$FIXTURE_COMMENTS_JSON"
 sum_output=$("$DEDUP_HELPER" sum-issue-token-spend 18014 "owner/repo" 2>/dev/null)
 assertion_rc=1
-if [[ "$sum_output" == "7302638|2" ]]; then assertion_rc=0; fi
+if [[ "$sum_output" == "403131|2" ]]; then assertion_rc=0; fi
 print_result "delayed signed URL report remains chargeable" "$assertion_rc" "(got: '$sum_output')"
 printf '%s' "$URL_REPORT_FIXTURE" >"$FIXTURE_COMMENTS_JSON"
 for pr_filter in '.merged_at = null' '.body = "For #99999"' '.base.repo.full_name = "other/repo"'; do
@@ -1351,7 +1360,7 @@ cat >"$FIXTURE_COMMENTS_JSON" <<'JSON'
 [
   {"created_at":"2026-12-04T10:00:00Z","author_association":"MEMBER","user":{"login":"w"},"body":"spent 5m and 700,000 tokens"},
   {"created_at":"2026-12-04T12:00:20Z","author_association":"MEMBER","user":{"login":"w"},"body":"<!-- PARTIAL_PARENT_CLOSEOUT:PR#3010 -->"},
-  {"created_at":"2026-12-04T12:01:00Z","author_association":"MEMBER","user":{"login":"w"},"body":"Mentioned PR #3099.\n<!-- aidevops:sig -->\nspent 5m and 300,000 tokens"}
+  {"created_at":"2026-12-04T12:01:00Z","author_association":"MEMBER","user":{"login":"w"},"body":"Mentioned PR #3099.\n<!-- aidevops:sig -->\nspent 1m and 300,000 tokens"}
 ]
 JSON
 cat >"$FIXTURE_PR_MAP_JSON" <<'JSON'
