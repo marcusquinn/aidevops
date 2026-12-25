@@ -21,7 +21,7 @@ from restart_safety_schedule_match import (
     cron_matches,
     iter_window_minutes,
     launchd_interval_matches,
-    systemd_oncalendar_matches,
+    systemd_oncalendar_due_in,
 )
 
 # High-frequency background pollers run every 1-5 minutes continuously; they
@@ -73,6 +73,10 @@ def _read_regular_json_dict(entry: Path) -> tuple[dict[str, Any] | None, str | N
     return data, None
 
 
+_DEFERRED_TERMINAL_STATUSES = frozenset({"success", "failure", "completed", "cancelled", "canceled", "expired"})
+_CRONTAB_ABSENT_RE = re.compile(r"no crontab for\b", re.IGNORECASE)
+
+
 def _evaluate_deferred_job(entry: Path, now_epoch: int, window_seconds: int) -> ItemOutcome:
     data, error = _read_regular_json_dict(entry)
     if error is not None or data is None:
@@ -80,13 +84,23 @@ def _evaluate_deferred_job(entry: Path, now_epoch: int, window_seconds: int) -> 
     status = str(data.get("status") or "").lower()
     job_id = _safe_label(str(data.get("id") or entry.stem))
     job_name = _safe_label(str(data.get("name") or job_id))
-    run_at = data.get("run_at_epoch")
-    blocker: dict[str, Any] | None = None
-    if status == "running":
-        blocker = {"kind": "deferred_job_running", "id": job_id, "label": job_name, "due_in_seconds": 0}
-    elif status == "pending" and isinstance(run_at, int) and run_at <= now_epoch + window_seconds:
-        blocker = {"kind": "deferred_job_due", "id": job_id, "label": job_name, "due_in_seconds": max(0, run_at - now_epoch)}
-    return blocker, None
+    due_epoch = data.get("due_epoch")
+    if status in {"running", "claimed"}:
+        return {"kind": "deferred_job_running", "id": job_id, "label": job_name, "due_in_seconds": 0}, None
+    if status == "queued":
+        if not isinstance(due_epoch, int) or isinstance(due_epoch, bool):
+            return None, {"kind": "deferred_job_unverifiable", "detail": f"missing or invalid due_epoch: {job_name}"}
+        if due_epoch <= now_epoch + window_seconds:
+            return {
+                "kind": "deferred_job_due",
+                "id": job_id,
+                "label": job_name,
+                "due_in_seconds": max(0, due_epoch - now_epoch),
+            }, None
+        return None, None
+    if status in _DEFERRED_TERMINAL_STATUSES:
+        return None, None
+    return None, {"kind": "deferred_job_unverifiable", "detail": f"unrecognized status '{_safe_label(status or 'missing')}': {job_name}"}
 
 
 def _read_regular_plist_dict(plist_path: Path) -> tuple[dict[str, Any] | None, str | None]:
@@ -120,26 +134,30 @@ def _evaluate_launchd_plist(plist_path: Path, points: list[tuple[datetime, int]]
     return ({"kind": "launchd_routine_due", "label": label, "due_in_seconds": due_in}, None) if due_in is not None else (None, None)
 
 
-def _read_crontab_file(crontab_file: str) -> str:
+def _read_crontab_file(crontab_file: str) -> tuple[str, str | None]:
     path = Path(crontab_file)
     if path.is_symlink() or not path.is_file():
-        return ""
+        return "", f"unreadable crontab file: {_safe_label(path.name)}"
     try:
-        return path.read_text(encoding="utf-8")
+        return path.read_text(encoding="utf-8"), None
     except OSError:
-        return ""
+        return "", f"unreadable crontab file: {_safe_label(path.name)}"
 
 
-def _read_crontab_text(crontab_file: str) -> str:
+def _read_crontab_text(crontab_file: str) -> tuple[str, str | None]:
     if crontab_file == "none":
-        return ""
+        return "", None
     if crontab_file:
         return _read_crontab_file(crontab_file)
     try:
         proc = subprocess.run(["crontab", "-l"], capture_output=True, text=True, timeout=5, check=False)  # nosec B603,B607
     except (OSError, subprocess.SubprocessError):
-        return ""
-    return proc.stdout if proc.returncode == 0 else ""
+        return "", "crontab -l failed or timed out"
+    if proc.returncode == 0:
+        return proc.stdout, None
+    if _CRONTAB_ABSENT_RE.search(proc.stderr or "") and not (proc.stdout or "").strip():
+        return "", None
+    return "", f"crontab -l exited with status {proc.returncode}"
 
 
 def _evaluate_crontab_line(raw_line: str, points: list[tuple[datetime, int]]) -> dict[str, Any] | None:
@@ -159,12 +177,16 @@ def _evaluate_crontab_line(raw_line: str, points: list[tuple[datetime, int]]) ->
 
 
 def _check_crontab(crontab_file: str, points: list[tuple[datetime, int]]) -> ResultPair:
-    text = _read_crontab_text(crontab_file) if points else ""
+    if not points:
+        return [], []
+    text, error = _read_crontab_text(crontab_file)
+    if error is not None:
+        return [], [{"kind": "crontab_unverifiable", "detail": error}]
     blockers = [b for line in text.splitlines() if (b := _evaluate_crontab_line(line, points)) is not None]
     return blockers, []
 
 
-def _evaluate_systemd_timer(timer_path: Path, points: list[tuple[datetime, int]]) -> ItemOutcome:
+def _evaluate_systemd_timer(timer_path: Path, now_dt: datetime, window_minutes: int) -> ItemOutcome:
     label = _safe_label(timer_path.stem)
     if timer_path.is_symlink() or not timer_path.is_file() or _POLLER_LABEL_RE.search(label):
         return None, None
@@ -172,9 +194,29 @@ def _evaluate_systemd_timer(timer_path: Path, points: list[tuple[datetime, int]]
         content = timer_path.read_text(encoding="utf-8")
     except OSError:
         return None, {"kind": "systemd_unverifiable", "detail": f"unreadable timer: {label}"}
-    specs = [line.split("=", 1)[1].strip() for line in content.splitlines() if line.strip().startswith("OnCalendar=")]
-    due_in = next((d for dt, d in points if any(systemd_oncalendar_matches(s, dt) for s in specs)), None)
-    return ({"kind": "systemd_timer_due", "label": label, "due_in_seconds": due_in}, None) if due_in is not None else (None, None)
+    specs: list[str] = []
+    for raw_line in content.splitlines():
+        stripped = raw_line.strip()
+        if not stripped.startswith("OnCalendar="):
+            continue
+        spec_val = stripped.split("=", 1)[1].strip()
+        if not spec_val:
+            specs.clear()
+        else:
+            specs.append(spec_val)
+    earliest_due: int | None = None
+    has_unsupported = False
+    for spec in specs:
+        due_s, supported = systemd_oncalendar_due_in(spec, now_dt, window_minutes)
+        if not supported:
+            has_unsupported = True
+        elif due_s is not None and (earliest_due is None or due_s < earliest_due):
+            earliest_due = due_s
+    if earliest_due is not None:
+        return {"kind": "systemd_timer_due", "label": label, "due_in_seconds": earliest_due}, None
+    if has_unsupported:
+        return None, {"kind": "systemd_unverifiable", "detail": f"unsupported OnCalendar in timer: {label}"}
+    return None, None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -188,7 +230,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     window_minutes = max(0, args.window_minutes)
-    points = iter_window_minutes(datetime.fromtimestamp(args.now_epoch), window_minutes)
+    now_dt = datetime.fromtimestamp(args.now_epoch)
+    points = iter_window_minutes(now_dt, window_minutes)
 
     results = [
         _scan_dir(
@@ -210,8 +253,8 @@ def main(argv: list[str] | None = None) -> int:
             "*aidevops*.timer",
             "systemd_unverifiable",
             "systemd user directory is symlink or unreadable",
-            lambda p: _evaluate_systemd_timer(p, points),
-        ) if points else ([], []),
+            lambda p: _evaluate_systemd_timer(p, now_dt, window_minutes),
+        ) if window_minutes > 0 else ([], []),
         _check_crontab(args.crontab_file, points),
     ]
     blockers = [item for part_b, _ in results for item in part_b]

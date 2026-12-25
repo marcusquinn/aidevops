@@ -48,6 +48,7 @@ _RS_SEP=$'\x1f'
 _RS_ST_ACTIVE="active"
 _RS_ST_STALE="stale"
 _RS_ST_EXPIRED="expired"
+_RS_ST_UNREADABLE="unreadable"
 _RS_ST_IDLE="idle"
 _RS_ST_BUSY="busy"
 _RS_CAT_BG_JOB="background_job"
@@ -57,6 +58,8 @@ _RS_CAT_HB_UNK="heartbeat_unknown"
 _RS_CAT_PROC_UNK="process_scan_unknown"
 _RS_CAT_BUS_UNK="session_bus_unknown"
 _RS_CAT_V2_UNK="v2_service_unknown"
+_RS_CAT_WORKERS_UNK="workers_unknown"
+_RS_CAT_AUTO_UNK="automations_unknown"
 _RS_RUN_ARG=" run "
 _RS_JQ_JOIN_CLEAN='map(tostring | gsub("[" + $sep + "\r\n]"; " ")) | join($sep)'
 
@@ -167,15 +170,21 @@ _rs_parse_duration() {
 	return 0
 }
 
+# Return codes: 0 = alive (non-zombie), 1 = confirmed dead/zombie, 2 = ps inspection failed.
 _rs_pid_alive() {
 	local pid="$1"
-	local ps_bin="" stat=""
+	local ps_bin="" stat="" ps_rc=0
 	[[ "$pid" =~ $_RS_POS_INT_RE ]] || return 1
 	kill -0 "$pid" 2>/dev/null || return 1
 	ps_bin=$(_rs_ps_bin)
-	stat=$(LC_ALL=C "$ps_bin" -o stat= -p "$pid" 2>/dev/null || true)
+	stat=$(LC_ALL=C "$ps_bin" -o stat= -p "$pid" 2>/dev/null) || ps_rc=$?
 	stat="${stat//[[:space:]]/}"
-	[[ -n "$stat" && "$stat" != Z* ]] || return 1
+	if ((ps_rc != 0)) || [[ -z "$stat" ]]; then
+		# Distinguish a race where the process just exited from a ps failure.
+		kill -0 "$pid" 2>/dev/null || return 1
+		return 2
+	fi
+	[[ "$stat" != Z* ]] || return 1
 	return 0
 }
 
@@ -500,19 +509,25 @@ _rs_scan_holds() {
 			_rs_emit_hold_row unreadable invalid_fields "${base%.json}" 0 "" 0 "hold file is missing required fields" "$file"
 			continue
 		fi
-		local status="$_RS_ST_ACTIVE" detail="$_RS_ST_ACTIVE"
+		local status="$_RS_ST_ACTIVE" detail="$_RS_ST_ACTIVE" alive_rc=0
 		if ((hexpires <= now_epoch)); then
 			status="$_RS_ST_EXPIRED"
 			detail="$_RS_ST_EXPIRED"
-		elif ! _rs_pid_alive "$hpid"; then
-			status="$_RS_ST_STALE"
-			detail="process_dead"
-		elif [[ -n "$htok" ]]; then
-			local cur_tok=""
-			cur_tok=$(_rs_pid_start_token "$hpid")
-			if [[ -n "$cur_tok" && "$cur_tok" != "$htok" ]]; then
+		else
+			_rs_pid_alive "$hpid" || alive_rc=$?
+			if ((alive_rc == 2)); then
+				status="$_RS_ST_UNREADABLE"
+				detail="pid_inspect_failed"
+			elif ((alive_rc != 0)); then
 				status="$_RS_ST_STALE"
-				detail="pid_reused"
+				detail="process_dead"
+			elif [[ -n "$htok" ]]; then
+				local cur_tok=""
+				cur_tok=$(_rs_pid_start_token "$hpid")
+				if [[ -n "$cur_tok" && "$cur_tok" != "$htok" ]]; then
+					status="$_RS_ST_STALE"
+					detail="pid_reused"
+				fi
 			fi
 		fi
 		_rs_emit_hold_row "$status" "$detail" "$hid" "$hpid" "$hsession" "$hexpires" "$hreason" "$file"
@@ -538,7 +553,7 @@ restart_safety_has_active_hold() {
 			RESTART_SAFETY_HOLD_COUNT=$((RESTART_SAFETY_HOLD_COUNT + 1))
 			local item="${hid} (pid ${hpid}${hsession:+, session ${hsession}}): ${hreason}"
 			RESTART_SAFETY_HOLD_REASON="${RESTART_SAFETY_HOLD_REASON:+${RESTART_SAFETY_HOLD_REASON}; }${item}"
-		elif [[ "$status" == "unreadable" && -z "$unreadable_reason" ]]; then
+		elif [[ "$status" == "$_RS_ST_UNREADABLE" && -z "$unreadable_reason" ]]; then
 			unreadable_reason="${hid} (${detail}): ${hreason}"
 		fi
 	done <<<"$rows"
@@ -658,7 +673,12 @@ _rs_cmd_hold_set() {
 		return 1
 	fi
 	[[ -n "$pid" ]] || pid="${AIDEVOPS_RESTART_HOLD_CALLER_PID:-$PPID}"
-	if ! _rs_pid_alive "$pid"; then
+	local alive_rc=0
+	_rs_pid_alive "$pid" || alive_rc=$?
+	if ((alive_rc == 2)); then
+		printf '[ERROR] Cannot verify holder PID %s with ps\n' "$pid" >&2
+		return 1
+	elif ((alive_rc != 0)); then
 		printf '[ERROR] Holder PID %s is not a live process\n' "$pid" >&2
 		return 1
 	fi
@@ -783,7 +803,7 @@ _rs_cmd_hold_list() {
 	while IFS="$_RS_SEP" read -r status detail hid hpid hsession hexpires hreason _file; do
 		[[ -n "$status" ]] || continue
 		[[ "$status" == "$_RS_ST_ACTIVE" ]] && active=$((active + 1))
-		[[ "$status" == "unreadable" ]] && unreadable=$((unreadable + 1))
+		[[ "$status" == "$_RS_ST_UNREADABLE" ]] && unreadable=$((unreadable + 1))
 	done <<<"$rows"
 
 	if ((json_out)); then
@@ -918,7 +938,15 @@ _rs_check_sessions_into() {
 		fi
 		IFS="$_RS_SEP" read -r sid handle kind status pid tok bg_jobs <<<"$fields"
 		[[ -n "$sid" && "$pid" =~ $_RS_POS_INT_RE ]] || continue
-		_rs_pid_alive "$pid" || continue
+		local alive_rc=0
+		_rs_pid_alive "$pid" || alive_rc=$?
+		if ((alive_rc == 2)); then
+			_rs_append_item _RS_UNKNOWNS "$_RS_CAT_PROC_UNK" \
+				"could not inspect process state for session ${handle:-$sid} (${sid}, pid ${pid})"
+			continue
+		elif ((alive_rc != 0)); then
+			continue
+		fi
 		if [[ -n "$tok" ]]; then
 			local cur_tok=""
 			cur_tok=$(_rs_pid_start_token "$pid")
@@ -985,7 +1013,16 @@ _rs_check_v2_service_into() {
 		_rs_append_item _RS_UNKNOWNS "$_RS_CAT_V2_UNK" "OpenCode V2 service.json is unreadable or missing pid"
 		return 0
 	fi
-	[[ "$raw_pid" =~ $_RS_POS_INT_RE ]] && _rs_pid_alive "$raw_pid" || return 0
+	[[ "$raw_pid" =~ $_RS_POS_INT_RE ]] || return 0
+	local alive_rc=0
+	_rs_pid_alive "$raw_pid" || alive_rc=$?
+	if ((alive_rc == 2)); then
+		_rs_append_item _RS_UNKNOWNS "$_RS_CAT_V2_UNK" \
+			"could not inspect process state for OpenCode V2 service (pid ${raw_pid})"
+		return 0
+	elif ((alive_rc != 0)); then
+		return 0
+	fi
 	_RS_V2_SVC_PID="$raw_pid"
 	_RS_KNOWN_OC_PIDS+="${raw_pid} "
 
@@ -1027,17 +1064,22 @@ _rs_check_v2_service_into() {
 			_rs_append_item _RS_BLOCKERS "v2_service_active" \
 				"OpenCode V2 service (pid ${raw_pid}) API probe reports active work or unavailable endpoint"
 		fi
-	elif [[ -n "$svc_url" ]] && command -v python3 >/dev/null 2>&1; then
-		local idle_args=(idle --service "$service_file" --pid "$raw_pid")
-		if ((exclude_self)) && [[ -n "$self_sid" ]]; then
-			idle_args+=(--exclude-session "$self_sid")
+	elif [[ -n "$svc_url" ]]; then
+		if command -v python3 >/dev/null 2>&1; then
+			local idle_args=(idle --service "$service_file" --pid "$raw_pid")
+			if ((exclude_self)) && [[ -n "$self_sid" ]]; then
+				idle_args+=(--exclude-session "$self_sid")
+			fi
+			python3 "${_RS_SCRIPT_DIR}/opencode_v2_channel.py" "${idle_args[@]}" >/dev/null 2>&1 || probe_rc=$?
+			if ((probe_rc != 0)); then
+				_rs_append_item _RS_BLOCKERS "v2_service_active" \
+					"OpenCode V2 service (pid ${raw_pid}) loopback API reports active session/job or is unreachable"
+			fi
+		else
+			_rs_append_item _RS_UNKNOWNS "$_RS_CAT_V2_UNK" \
+				"python3 unavailable to probe OpenCode V2 service (pid ${raw_pid}) loopback API"
 		fi
-		python3 "${_RS_SCRIPT_DIR}/opencode_v2_channel.py" "${idle_args[@]}" >/dev/null 2>&1 || probe_rc=$?
-		if ((probe_rc != 0)); then
-			_rs_append_item _RS_BLOCKERS "v2_service_active" \
-				"OpenCode V2 service (pid ${raw_pid}) loopback API reports active session/job or is unreachable"
-		fi
-	elif [[ -z "$svc_url" ]]; then
+	else
 		_rs_append_item _RS_UNKNOWNS "$_RS_CAT_V2_UNK" \
 			"OpenCode V2 service (pid ${raw_pid}) service.json has no loopback URL to verify"
 	fi
@@ -1062,7 +1104,15 @@ _rs_check_other_heartbeats_into() {
 		[[ "$hb_pid" =~ $_RS_POS_INT_RE ]] || continue
 		[[ "$seen_hb_pids" != *" ${hb_pid} "* ]] || continue
 		seen_hb_pids+="${hb_pid} "
-		_rs_pid_alive "$hb_pid" || continue
+		local alive_rc=0
+		_rs_pid_alive "$hb_pid" || alive_rc=$?
+		if ((alive_rc == 2)); then
+			_rs_append_item _RS_UNKNOWNS "$_RS_CAT_PROC_UNK" \
+				"could not inspect process state for OpenCode heartbeat owner (pid ${hb_pid})"
+			continue
+		elif ((alive_rc != 0)); then
+			continue
+		fi
 		_RS_KNOWN_OC_PIDS+="${hb_pid} "
 		local other_rc=0
 		restart_safety_heartbeat_inspect "$hb_pid" "$now_epoch" "$max_age" 0 || other_rc=$?
@@ -1151,38 +1201,53 @@ _rs_check_workers_into() {
 	local seen_worker_pids=" "
 
 	if [[ -L "$ledger_file" ]]; then
-		_rs_append_item _RS_UNKNOWNS "workers_unknown" "dispatch ledger is a symlink"
-	elif [[ -f "$ledger_file" ]] && command -v jq >/dev/null 2>&1; then
-		local entries="" sk="" repo="" issue="" wpid="" wtok="" wexp=""
-		entries=$(jq -sr --argjson now "$now_epoch" --arg sep "$_RS_SEP" "
-			group_by(.session_key)[]
-			| last
-			| select(.status == \"in-flight\" and (.lease_phase // \"\") != \"terminal\")
-			| select((.lease_expires_at // 0) == 0 or (.lease_expires_at // 0) >= \$now)
-			| [(.session_key // \"\"), (.repo_slug // \"\"), (.issue_number // \"\" | tostring),
-			   (.pid // 0 | tostring), (.owner_process_start // \"\"), (.lease_expires_at // 0 | tostring)]
-			| ${_RS_JQ_JOIN_CLEAN}
-		" "$ledger_file" 2>/dev/null || true)
-		while IFS="$_RS_SEP" read -r sk repo issue wpid wtok wexp; do
-			[[ -n "$sk" ]] || continue
-			if [[ "$wpid" =~ $_RS_POS_INT_RE ]]; then
-				_rs_pid_alive "$wpid" || continue
-				if [[ -n "$wtok" ]]; then
-					local cur_tok=""
-					cur_tok=$(_rs_pid_start_token "$wpid")
-					if [[ -n "$cur_tok" && "$cur_tok" != "$wtok" ]]; then
-						continue
+		_rs_append_item _RS_UNKNOWNS "$_RS_CAT_WORKERS_UNK" "dispatch ledger is a symlink"
+	elif [[ -f "$ledger_file" ]]; then
+		if ! command -v jq >/dev/null 2>&1; then
+			_rs_append_item _RS_UNKNOWNS "$_RS_CAT_WORKERS_UNK" "jq unavailable to read dispatch ledger"
+		else
+			local entries="" sk="" repo="" issue="" wpid="" wtok="" wexp=""
+			if entries=$(jq -sr --argjson now "$now_epoch" --arg sep "$_RS_SEP" "
+				group_by(.session_key)[]
+				| last
+				| select(.status == \"in-flight\" and (.lease_phase // \"\") != \"terminal\")
+				| select((.lease_expires_at // 0) == 0 or (.lease_expires_at // 0) >= \$now)
+				| [(.session_key // \"\"), (.repo_slug // \"\"), (.issue_number // \"\" | tostring),
+				   (.pid // 0 | tostring), (.owner_process_start // \"\"), (.lease_expires_at // 0 | tostring)]
+				| ${_RS_JQ_JOIN_CLEAN}
+			" "$ledger_file" 2>/dev/null); then
+				while IFS="$_RS_SEP" read -r sk repo issue wpid wtok wexp; do
+					[[ -n "$sk" ]] || continue
+					local target="${repo}${issue:+#${issue}}"
+					if [[ "$wpid" =~ $_RS_POS_INT_RE ]]; then
+						local alive_rc=0
+						_rs_pid_alive "$wpid" || alive_rc=$?
+						if ((alive_rc == 2)); then
+							_rs_append_item _RS_UNKNOWNS "$_RS_CAT_WORKERS_UNK" \
+								"could not inspect process state for worker ${sk}${target:+ (${target})} (pid ${wpid})"
+							continue
+						elif ((alive_rc != 0)); then
+							continue
+						fi
+						if [[ -n "$wtok" ]]; then
+							local cur_tok=""
+							cur_tok=$(_rs_pid_start_token "$wpid")
+							if [[ -n "$cur_tok" && "$cur_tok" != "$wtok" ]]; then
+								continue
+							fi
+						fi
+						if ((exclude_self)) && _rs_is_self_or_ancestor "$wpid"; then
+							continue
+						fi
+						seen_worker_pids+="${wpid} "
 					fi
-				fi
-				if ((exclude_self)) && _rs_is_self_or_ancestor "$wpid"; then
-					continue
-				fi
-				seen_worker_pids+="${wpid} "
+					_rs_append_item _RS_BLOCKERS "headless_worker" \
+						"in-flight worker ${sk}${target:+ (${target})}${wpid:+ pid ${wpid}}"
+				done <<<"$entries"
+			else
+				_rs_append_item _RS_UNKNOWNS "$_RS_CAT_WORKERS_UNK" "dispatch ledger is unreadable or malformed"
 			fi
-			local target="${repo}${issue:+#${issue}}"
-			_rs_append_item _RS_BLOCKERS "headless_worker" \
-				"in-flight worker ${sk}${target:+ (${target})}${wpid:+ pid ${wpid}}"
-		done <<<"$entries"
+		fi
 	fi
 
 	local ps_bin="" ps_out="" p="" pp="" st="" args=""
@@ -1240,12 +1305,14 @@ _rs_check_automations_into() {
 					[[ -n "$kind" ]] || continue
 					_rs_append_item _RS_UNKNOWNS "$kind" "$detail"
 				done < <(jq -r --arg sep "$_RS_SEP" '.unknowns[]? | [.kind, .detail] | join($sep)' <<<"$out" 2>/dev/null || true)
+			else
+				_rs_append_item _RS_UNKNOWNS "$_RS_CAT_AUTO_UNK" "jq unavailable to parse scheduled automations"
 			fi
 		else
-			_rs_append_item _RS_UNKNOWNS "automations_unknown" "failed to inspect scheduled automations"
+			_rs_append_item _RS_UNKNOWNS "$_RS_CAT_AUTO_UNK" "failed to inspect scheduled automations"
 		fi
-	elif [[ -d "$jobs_dir" ]]; then
-		_rs_append_item _RS_UNKNOWNS "automations_unknown" "python3 unavailable to inspect scheduled automations"
+	else
+		_rs_append_item _RS_UNKNOWNS "$_RS_CAT_AUTO_UNK" "python3 or schedule probe unavailable to inspect scheduled automations"
 	fi
 	return 0
 }

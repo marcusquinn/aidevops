@@ -515,9 +515,9 @@ else
 fi
 rm -f "${LEDGER_DIR}/dispatch-ledger.jsonl"
 
-# Deferred one-shot job due in 5 minutes blocks; due in 2 hours does not.
-jq -nc --argjson run_at "$((now_s + 300))" \
-	'{id:"job-deploy",name:"nightly-deploy",status:"pending",run_at_epoch:$run_at}' \
+# Deferred one-shot job due in 5 minutes blocks (real queued/due_epoch schema).
+jq -nc --argjson due_epoch "$((now_s + 300))" \
+	'{id:"job-deploy",name:"nightly-deploy",status:"queued",due_epoch:$due_epoch}' \
 	>"${SCHED_DIR}/jobs/job-deploy.json"
 rc=0
 auto_out=$(_rs_env AIDEVOPS_RESTART_SAFETY_NOW_EPOCH="$now_s" bash "$RS_HELPER" check --window 15 2>&1) || rc=$?

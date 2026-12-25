@@ -19,7 +19,10 @@ _SYSTEMD_DAYS = {
     "sun": 6,
 }
 _SYSTEMD_CALENDAR_RE = re.compile(
-    r"(?:([A-Za-z]{3})\s+)?(\*|\d{4})-(\*|\d{1,2})-(\*|\d{1,2})\s+(\*|\d{1,2}):(\*|\d{1,2})(?::(\*|\d{1,2}))?"
+    r"(?:([A-Za-z]{3})\s+)?"
+    r"(\*|\d{4})-((?:\*|\d{1,2})(?:/\d{1,2})?)-((?:\*|\d{1,2})(?:/\d{1,2})?)\s+"
+    r"((?:\*|\d{1,2})(?:/\d{1,2})?):((?:\*|\d{1,2})(?:/\d{1,2})?)"
+    r"(?::((?:\*|\d{1,2})(?:/\d{1,2})?))?"
 )
 _SYSTEMD_SHORTHANDS: dict[str, Callable[[datetime], bool]] = {
     "hourly": lambda dt: dt.minute == 0,
@@ -39,8 +42,6 @@ def iter_window_minutes(now_dt: datetime, window_minutes: int) -> list[tuple[dat
     for offset in range(0, window_minutes + 1):
         candidate = base + timedelta(minutes=offset)
         delta_s = int((candidate - now_dt).total_seconds())
-        if delta_s < 0 and offset == 0:
-            delta_s = 0
         if 0 <= delta_s <= max_delta:
             points.append((candidate, delta_s))
     return points
@@ -139,17 +140,103 @@ def cron_matches(expr: str, dt: datetime) -> bool:
     return base_match and _cron_day_matches(parts[2], parts[4], doms, dows, dt)
 
 
-def systemd_oncalendar_matches(spec: str, dt: datetime) -> bool:
-    """Return True if a common systemd OnCalendar spec matches dt."""
+def _parse_systemd_field(tok: str, min_val: int, max_val: int) -> set[int] | None:
+    if tok == "*":
+        return set(range(min_val, max_val + 1))
+    if "/" in tok:
+        base, step_s = tok.split("/", 1)
+        if not step_s.isdigit() or int(step_s) <= 0:
+            return None
+        step = int(step_s)
+        if base == "*":
+            start = min_val
+        elif base.isdigit():
+            start = int(base)
+            if start < 0 or start > max_val:
+                return None
+        else:
+            return None
+        return {val for val in range(start, max_val + 1, step) if val >= min_val}
+    if tok.isdigit():
+        val = int(tok)
+        return {val} if min_val <= val <= max_val else None
+    return None
+
+
+def _parse_systemd_calendar(
+    spec: str,
+) -> tuple[int | None, str, set[int], set[int], set[int], set[int], list[int]] | None:
+    match = _SYSTEMD_CALENDAR_RE.fullmatch(spec)
+    if not match:
+        return None
+    dow_tok, year_tok, mon_tok, day_tok, hour_tok, min_tok, sec_tok = match.groups()
+    dow = _SYSTEMD_DAYS.get(dow_tok.lower()) if dow_tok else None
+    if dow_tok and dow is None:
+        return None
+    months = _parse_systemd_field(mon_tok, 1, 12)
+    days = _parse_systemd_field(day_tok, 1, 31)
+    hours = _parse_systemd_field(hour_tok, 0, 23)
+    minutes = _parse_systemd_field(min_tok, 0, 59)
+    seconds = _parse_systemd_field(sec_tok or "0", 0, 59)
+    if months is None or days is None or hours is None or minutes is None or seconds is None:
+        return None
+    return dow, year_tok, months, days, hours, minutes, sorted(seconds)
+
+
+def systemd_oncalendar_matches(spec: str, dt: datetime) -> bool | None:
+    """Return True/False if a supported systemd OnCalendar spec matches dt, or None if unsupported."""
     cleaned = spec.strip()
     shorthand = _SYSTEMD_SHORTHANDS.get(cleaned)
     if shorthand is not None:
         return shorthand(dt)
-    match = _SYSTEMD_CALENDAR_RE.fullmatch(cleaned)
-    if not match:
+    parsed = _parse_systemd_calendar(cleaned)
+    if parsed is None:
+        return None
+    dow, year_tok, months, days, hours, minutes, seconds = parsed
+    if dow is not None and dow != dt.weekday():
         return False
-    dow_tok, year_tok, mon_tok, day_tok, hour_tok, min_tok, _sec_tok = match.groups()
-    if dow_tok and _SYSTEMD_DAYS.get(dow_tok.lower()) != dt.weekday():
+    if year_tok != "*" and int(year_tok) != dt.year:
         return False
-    fields = ((year_tok, dt.year), (mon_tok, dt.month), (day_tok, dt.day), (hour_tok, dt.hour), (min_tok, dt.minute))
-    return all(tok == "*" or int(tok) == actual for tok, actual in fields)
+    return (
+        dt.month in months
+        and dt.day in days
+        and dt.hour in hours
+        and dt.minute in minutes
+        and dt.second in seconds
+    )
+
+
+def systemd_oncalendar_due_in(spec: str, now_dt: datetime, window_minutes: int) -> tuple[int | None, bool]:
+    """Return (due_in_seconds, supported) for a systemd OnCalendar spec in [now_dt, now_dt + window_minutes]."""
+    cleaned = spec.strip()
+    shorthand = _SYSTEMD_SHORTHANDS.get(cleaned)
+    if shorthand is not None:
+        points = iter_window_minutes(now_dt, window_minutes)
+        return next((d for dt, d in points if shorthand(dt)), None), True
+    parsed = _parse_systemd_calendar(cleaned)
+    if parsed is None:
+        return None, False
+    if window_minutes <= 0:
+        return None, True
+    dow, year_tok, months, days, hours, minutes, seconds = parsed
+    base = now_dt.replace(second=0, microsecond=0)
+    max_delta = window_minutes * 60
+    for offset in range(0, window_minutes + 1):
+        cand_min = base + timedelta(minutes=offset)
+        if dow is not None and dow != cand_min.weekday():
+            continue
+        if year_tok != "*" and int(year_tok) != cand_min.year:
+            continue
+        if not (
+            cand_min.month in months
+            and cand_min.day in days
+            and cand_min.hour in hours
+            and cand_min.minute in minutes
+        ):
+            continue
+        for sec in seconds:
+            cand = cand_min.replace(second=sec)
+            delta_s = int((cand - now_dt).total_seconds())
+            if 0 <= delta_s <= max_delta:
+                return delta_s, True
+    return None, True

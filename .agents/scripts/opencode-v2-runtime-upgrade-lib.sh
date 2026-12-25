@@ -669,9 +669,9 @@ _opencode_v2_prepare_activation() {
 	_opencode_v2_upgrade_check_safety "$service_running" "$service_pid" "$service_file" "$db_path" "$installed_ver" "$target_ver" "$deferral_file" || safety_rc=$?
 	[[ "$safety_rc" -eq 0 ]] || return "$safety_rc"
 
-	if [[ "$service_running" -eq 1 ]] && ! _opencode_v2_upgrade_verify_idle_service "$service_pid" "$service_file" "$(_opencode_v2_upgrade_now_epoch)" 0; then
+	if [[ "$service_running" -eq 1 && "${AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART:-0}" != "1" ]] && ! _opencode_v2_upgrade_verify_idle_service "$service_pid" "$service_file" "$(_opencode_v2_upgrade_now_epoch)" 0; then
 		_opencode_v2_upgrade_record_deferral "$deferral_file" "$installed_ver" "$target_ver" "activity_unverified" 0 "$(_opencode_v2_upgrade_now_epoch)"
-		_opencode_v2_upgrade_warn "OpenCode V2 activity is busy or unknown; retaining staged runtime"
+		_opencode_v2_upgrade_warn "OpenCode V2 activity is busy or unknown; retaining staged runtime — run '${_OV2U_FORCE_CMD}' when idle"
 		return 2
 	fi
 	if _opencode_v2_minor_changed "$installed_ver" "$target_ver" && [[ -f "$db_path" ]]; then
@@ -689,8 +689,8 @@ _opencode_v2_prepare_activation() {
 	fi
 	if [[ "$service_running" -eq 1 ]]; then
 		# A backup can take time. Recheck native activity immediately before stop.
-		if ! _opencode_v2_upgrade_verify_idle_service "$service_pid" "$service_file" "$(_opencode_v2_upgrade_now_epoch)" 0; then
-			_opencode_v2_upgrade_warn "OpenCode V2 activity is busy or unknown; retaining staged runtime"
+		if [[ "${AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART:-0}" != "1" ]] && ! _opencode_v2_upgrade_verify_idle_service "$service_pid" "$service_file" "$(_opencode_v2_upgrade_now_epoch)" 0; then
+			_opencode_v2_upgrade_warn "OpenCode V2 activity is busy or unknown; retaining staged runtime — run '${_OV2U_FORCE_CMD}' when idle"
 			return 2
 		fi
 		if ! _opencode_v2_upgrade_service_cmd "$service_bin" stop "$state_home" "$data_home" "$config_home"; then
