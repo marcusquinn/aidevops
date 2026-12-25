@@ -78,15 +78,22 @@ class SessionBus {
       onWrite: (record) => this.overlap.observe(record),
     });
     this.timer = null;
+    this.shellTimer = null;
+    this.started = false;
     this.ticking = false;
     this._exitHandler = null;
   }
 
   start() {
+    this.started = true;
     const sweep = this.timers.setTimeout(() => this.sweep(), SWEEP_DELAY_MS);
     sweep?.unref?.();
-    this.timer = this.timers.setInterval(() => this.tick(), POLL_MS);
-    this.timer?.unref?.();
+    if (this.wakeable) {
+      this.timer = this.timers.setInterval(() => this.tick(), POLL_MS);
+      this.timer?.unref?.();
+    } else {
+      this.syncShellTimer();
+    }
     return this;
   }
 
@@ -141,6 +148,7 @@ class SessionBus {
     if (state) this.presence.clearTimer(state);
     this.sessions.delete(sessionID);
     this.presence.remove(sessionID);
+    this.syncShellTimer();
   }
 
   // -------------------------------------------------------------------------
@@ -152,6 +160,7 @@ class SessionBus {
   }
 
   writePresence(state) {
+    this.syncShellTimer();
     return this.presence.write(state);
   }
 
@@ -189,6 +198,7 @@ class SessionBus {
     if (!(await this.isRoot(sessionID, info))) return;
     const state = this.state(sessionID);
     this.schedulePresence(state, applyEvent(state, type, props, this.now()));
+    this.syncShellTimer();
     if (state.status === "idle" && isStatusEvent(type)) await this.onIdle(sessionID);
   }
 
@@ -273,13 +283,40 @@ class SessionBus {
     return deliverToIdle(this, sessionID, state, pending);
   }
 
+  hasBackgroundShells() {
+    for (const state of this.sessions.values()) {
+      if (state.backgroundShells?.size) return true;
+    }
+    return false;
+  }
+
+  // Non-wakeable workers run no inbox poll timer (t18905); only arm a
+  // lightweight shell-PID reconciliation interval while shells are tracked.
+  syncShellTimer() {
+    if (this.wakeable || this.disposed || !this.started) return;
+    const needed = this.hasBackgroundShells();
+    if (needed && !this.shellTimer) {
+      this.shellTimer = this.timers.setInterval(() => this.reconcileShells(), POLL_MS);
+      this.shellTimer?.unref?.();
+    } else if (!needed && this.shellTimer) {
+      this.timers.clearInterval(this.shellTimer);
+      this.shellTimer = null;
+    }
+  }
+
+  reconcileShells() {
+    if (this.disposed) return;
+    for (const state of this.sessions.values()) {
+      if (reconcileBackgroundShells(state)) this.writePresence(state);
+    }
+    this.syncShellTimer();
+  }
+
   async tick() {
     if (this.ticking || this.disposed) return;
     this.ticking = true;
     try {
-      for (const state of this.sessions.values()) {
-        if (reconcileBackgroundShells(state)) this.writePresence(state);
-      }
+      this.reconcileShells();
       if (!this.wakeable) return;
       await pollInboxes(this);
       this.overlap.recheck(this);

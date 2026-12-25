@@ -125,7 +125,14 @@ export function disposeSessionBus(bus, sendIdleNotices, warn, { handoff = false 
   if (handoff && isReloadHandoffEligible(bus)) captureReloadHandoff(bus);
   else emitExitNotices(bus, sendIdleNotices, warn);
   bus.presence.disposed = true;
-  if (bus.timer) bus.timers.clearInterval(bus.timer);
+  if (bus.timer) {
+    bus.timers.clearInterval(bus.timer);
+    bus.timer = null;
+  }
+  if (bus.shellTimer) {
+    bus.timers.clearInterval(bus.shellTimer);
+    bus.shellTimer = null;
+  }
   for (const state of bus.sessions.values()) bus.presence.clearTimer(state);
   for (const sessionID of bus.sessions.keys()) bus.presence.remove(sessionID, { quiet: true });
 }

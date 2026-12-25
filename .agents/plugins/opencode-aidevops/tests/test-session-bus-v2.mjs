@@ -200,6 +200,7 @@ test("headless V2 workers receive at tool results, get no tool or poll and are n
   assert.equal(hooks.bus.messageable, true);
   assert.equal(hooks.bus.wakeable, false);
   assert.equal(hooks.bus.timer, null, "workers run no poll timer");
+  assert.equal(hooks.bus.shellTimer, null, "workers run no shell timer without background shells");
   const tools = {};
   hooks.addTool(tools, Object.assign((definition) => definition, { schema: fakeSchema() }));
   assert.equal(tools.aidevops_sessions, undefined, "workers get no tool schema");
@@ -240,6 +241,13 @@ test("headless V2 workers receive at tool results, get no tool or poll and are n
   assert.match(done.output, /answer from your shell: aidevops sessions reply msg_\w+/);
   assert.match(done.output, /you run without a user/);
   assert.equal(store.pendingMessages(root, "ses_v2head1").length, 0);
+
+  // Background shells arm only the lightweight shell-reconcile timer, never the inbox poll timer.
+  await hooks.handleEvent(v2Event("session.shell.started", { sessionID: "ses_v2head1", shellID: "sh_worker1" }));
+  assert.equal(hooks.bus.timer, null, "workers still run no inbox poll timer");
+  assert.notEqual(hooks.bus.shellTimer, null, "active background shell arms shell reconciliation timer");
+  await hooks.handleEvent(v2Event("session.shell.ended", { sessionID: "ses_v2head1", shellID: "sh_worker1" }));
+  assert.equal(hooks.bus.shellTimer, null, "ending the last background shell clears the shell timer");
 });
 
 test("a session held by a V1 and a V2 process gets each message exactly once", async () => {
