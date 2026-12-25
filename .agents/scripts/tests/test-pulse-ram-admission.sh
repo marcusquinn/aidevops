@@ -261,9 +261,41 @@ memory_mb=1024 active=7
 assert_equal "$(pulse_apply_provider_load_capacity_cap 20 7 6)" '0 0' 'exhausted RAM closes refill'
 assert_equal "$(_dispatch_compute_capacity)" '0 7 0' 'exhausted RAM keeps running workers with no new slots'
 [[ "$(<"$LOGFILE")" == *'admission=closed reason=ram ram_available_mb=1024'* ]]
-memory_mb=131072 active=0
+memory_mb=1024 active=0
 printf '0\n' >"${HOME}/.aidevops/logs/pulse-max-workers"
-assert_equal "$(_dispatch_compute_capacity)" '0 0 0' 'closed preflight file is not reopened by floor'
+assert_equal "$(pulse_apply_provider_load_capacity_cap 0 0 6)" '0 0' 'stored zero stays closed when live RAM has no slots'
+assert_equal "$(_dispatch_compute_capacity)" '0 0 0' 'exhausted RAM with stored zero is not reopened by floor'
+# GH#43717: stale zero from an earlier preflight must reopen once live RAM has
+# free slots, still bounded by RAM headroom, MAX_WORKERS_CAP, shared-host cap
+# and account cap.
+memory_mb=6144 active=0
+assert_equal "$(pulse_apply_provider_load_capacity_cap 0 0 6)" '1 0' 'stored zero reopens to 1 when live solo RAM slot is free'
+assert_equal "$(_dispatch_compute_capacity)" '1 0 1' 'worker-exit refill dispatches 1 slot after stale preflight zero'
+[[ "$(<"$LOGFILE")" == *'simultaneous_target_raw=1 simultaneous_target_final=1 active_workers=0'* ]]
+memory_mb=12288 active=2
+assert_equal "$(pulse_apply_provider_load_capacity_cap 0 2 6)" '6 1' 'stored zero derives active_workers plus live ram_slots'
+memory_mb=131072 active=0
+MAX_WORKERS_CAP=2 MAX_WORKERS_CAP_AUTO=0
+assert_equal "$(pulse_apply_provider_load_capacity_cap 0 0 6)" '2 0' 'stored zero recovery never exceeds explicit MAX_WORKERS_CAP'
+assert_equal "$(_dispatch_compute_capacity)" '2 0 2' 'dispatch compute respects explicit MAX_WORKERS_CAP on stale zero recovery'
+MAX_WORKERS_CAP=20 MAX_WORKERS_CAP_AUTO=0
+_pulse_capacity_provider_account_counts() {
+	printf '1 1 0 0\n'
+	return 0
+}
+_pulse_capacity_account_multiplier() {
+	printf '1 test\n'
+	return 0
+}
+assert_equal "$(pulse_apply_provider_load_capacity_cap 0 0 6)" '1 0' 'stored zero recovery respects account cap'
+_pulse_capacity_provider_account_counts() {
+	printf '0 -1 0 0\n'
+	return 0
+}
+_pulse_capacity_account_multiplier() {
+	printf '24 default\n'
+	return 0
+}
 
 # GH#33770: share the auto ceiling, never divide an already-shared cached target.
 MAX_WORKERS_CAP=12 MAX_WORKERS_CAP_AUTO=1
@@ -279,6 +311,7 @@ done
 assert_equal "$(pulse_apply_provider_load_capacity_cap 12 7 6)" '6 0' 'refill caps stale target without terminating existing workers'
 MAX_WORKERS_CAP=4
 assert_equal "$(pulse_apply_provider_load_capacity_cap 4 0 6)" '2 0' 'minimum floor cannot undo host sharing'
+assert_equal "$(pulse_apply_provider_load_capacity_cap 0 0 6)" '2 0' 'stored zero recovery respects shared-host cap'
 MAX_WORKERS_CAP=2
 MOCK_PROCESSES+=$'\n1003 S bash /opt/pulse-wrapper.sh'
 calculate_max_workers
