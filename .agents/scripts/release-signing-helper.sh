@@ -9,16 +9,24 @@
 # so fall back to it for the same authenticated login rather than failing.
 _release_signing_registered_keys() {
 	local kind="$1"
-	local login="" keys=""
+	local login="" keys="" errfile="${_RELEASE_SIGNING_ERR_FILE:-/dev/null}" err=""
 	case "$kind" in
 	ssh_signing_keys | gpg_keys) ;;
 	*) return 1 ;;
 	esac
 	# Failed gh requests can emit error JSON on stdout. Do not concatenate it
 	# (or partial pagination output) with the successful public fallback pages.
-	if keys=$(gh api --paginate --slurp "user/${kind}" 2>/dev/null); then
+	# stderr goes to the caller-owned file (this runs in a command substitution).
+	if keys=$(gh api --paginate --slurp "user/${kind}" 2>"$errfile"); then
 		printf '%s\n' "$keys"
 		return 0
+	fi
+	# A local cooldown defers every further read; skip the fallback calls.
+	[[ "$errfile" == /dev/null ]] || err=$(<"$errfile")
+	if [[ "$err" == *'[gh-cooldown]'* ||
+		"$err" == *'deferred_by=primary_cooldown'* ||
+		"$err" == *'deferred_by=secondary_cooldown'* ]]; then
+		return 1
 	fi
 	login=$(gh api user --jq '.login' 2>/dev/null) || return 1
 	[[ "$login" =~ ^[A-Za-z0-9-]+$ ]] || return 1
@@ -30,7 +38,30 @@ _release_signing_registered_keys() {
 # not misattribute that cooldown to authentication. /rate_limit is unmetered.
 _release_signing_key_read_failed() {
 	local label="$1"
-	local remaining=""
+	local remaining="" retry_at="" cooldown=0 suffix="" err=""
+	[[ -z "${_RELEASE_SIGNING_ERR_FILE:-}" ]] || err=$(<"$_RELEASE_SIGNING_ERR_FILE")
+	# Local host-wide cooldowns defer reads while unmetered /rate_limit still
+	# reports quota for this token; detect them first.
+	if [[ "$err" == *'[gh-cooldown]'* ||
+		"$err" == *'deferred_by=primary_cooldown'* ||
+		"$err" == *'deferred_by=secondary_cooldown'* ]]; then
+		cooldown=1
+		retry_at=$(grep -Eo '(retry_at|expires_at)=[0-9]+' <<<"$err" | head -n 1 | cut -d= -f2) || retry_at=""
+	fi
+	if [[ "$cooldown" -eq 0 ]] && declare -F _gh_primary_cooldown_active >/dev/null 2>&1 && _gh_primary_cooldown_active core; then
+		cooldown=1
+	fi
+	if [[ "$cooldown" -eq 0 ]] && declare -F _gh_secondary_cooldown_active >/dev/null 2>&1 && _gh_secondary_cooldown_active; then
+		cooldown=1
+		if declare -F _gh_secondary_cooldown_expires_at >/dev/null 2>&1; then
+			retry_at=$(_gh_secondary_cooldown_expires_at 2>/dev/null) || retry_at=""
+		fi
+	fi
+	if [[ "$cooldown" -eq 1 ]]; then
+		[[ "$retry_at" =~ ^[0-9]+$ ]] && suffix=" (retry_at=${retry_at})"
+		printf 'Release signing preflight: local GitHub cooldown is active, so %s cannot be read%s; retry after the cooldown expires\n' "$label" "$suffix" >&2
+		return 0
+	fi
 	remaining=$(gh api rate_limit --jq '.resources.core.remaining' 2>/dev/null) || remaining=""
 	if [[ "$remaining" == "0" ]]; then
 		printf 'Release signing preflight: GitHub REST quota is exhausted, so %s cannot be read; retry after the cooldown (gh api rate_limit)\n' "$label" >&2
@@ -41,6 +72,16 @@ _release_signing_key_read_failed() {
 }
 
 release_signing_preflight() {
+	local repo_root="$1"
+	local rc=0
+	_RELEASE_SIGNING_ERR_FILE=$(mktemp) || _RELEASE_SIGNING_ERR_FILE=""
+	_release_signing_preflight_inner "$repo_root" || rc=$?
+	[[ -z "$_RELEASE_SIGNING_ERR_FILE" ]] || rm -f "$_RELEASE_SIGNING_ERR_FILE"
+	_RELEASE_SIGNING_ERR_FILE=""
+	return "$rc"
+}
+
+_release_signing_preflight_inner() {
 	local repo_root="$1"
 	local format="" key="" keys="" fingerprint="" registered="" candidate=""
 	local program="" key_ids="" exact="" selector=""

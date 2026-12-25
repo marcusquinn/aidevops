@@ -58,6 +58,51 @@ if release_signing_preflight "$ROOT/repo" 2>/dev/null; then
 	printf 'FAIL unavailable signing-key API accepted\n'
 	exit 1
 fi
+if release_signing_preflight "$ROOT/repo" 2>"$ROOT/err"; then
+	printf 'FAIL API failure accepted\n'
+	exit 1
+fi
+grep -q 'check gh authentication and key-read permission' "$ROOT/err"
+# Local cooldown (in-process helper) with non-zero /rate_limit quota.
+_gh_primary_cooldown_active() { return 0; }
+gh_orig=$(declare -f gh)
+gh() {
+	[[ "$*" == 'api rate_limit --jq .resources.core.remaining' ]] && {
+		printf '4781\n'
+		return 0
+	}
+	return 1
+}
+if release_signing_preflight "$ROOT/repo" 2>"$ROOT/err"; then
+	printf 'FAIL cooldown accepted\n'
+	exit 1
+fi
+grep -q 'cooldown' "$ROOT/err"
+if grep -q 'check gh authentication' "$ROOT/err"; then
+	printf 'FAIL cooldown misreported as authentication\n'
+	exit 1
+fi
+unset -f _gh_primary_cooldown_active
+# Governed gh stderr deferral without sourced cooldown helpers.
+gh() {
+	[[ "$*" == 'api rate_limit --jq .resources.core.remaining' ]] && {
+		printf '4781\n'
+		return 0
+	}
+	printf '[gh-cooldown] primary-core active=true retry_at=1798155706\n[gh-transport] error_kind=github-api-read-deferred attempted=false deferred_by=primary_cooldown retry_at=1798155706 resource=core\n' >&2
+	return 75
+}
+if release_signing_preflight "$ROOT/repo" 2>"$ROOT/err"; then
+	printf 'FAIL deferral accepted\n'
+	exit 1
+fi
+grep -q '1798155706' "$ROOT/err"
+if grep -q 'check gh authentication' "$ROOT/err"; then
+	printf 'FAIL deferral misreported as authentication\n'
+	exit 1
+fi
+eval "$gh_orig"
+printf 'PASS local cooldown reported instead of authentication error\n'
 API_FAIL=0
 PUBLIC_ONLY=1
 release_signing_preflight "$ROOT/repo" 2>"$ROOT/err"
