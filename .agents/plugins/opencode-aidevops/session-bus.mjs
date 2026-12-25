@@ -46,6 +46,7 @@ export { isWakeEligible } from "./session-bus-delivery.mjs";
 export { remoteEndpoint } from "./session-bus-remote.mjs";
 import { remoteEndpoint } from "./session-bus-remote.mjs";
 import { disposeSessionBus } from "./session-bus-reload-store.mjs";
+import { hasBackgroundShells, reconcileShells, syncShellTimer } from "./session-bus-shells.mjs";
 
 const POLL_MS = 5000;
 const SWEEP_DELAY_MS = 3000;
@@ -77,16 +78,21 @@ class SessionBus {
       onWrite: (record) => this.overlap.observe(record),
     });
     this.timer = null;
+    this.shellTimer = null;
+    this.started = false;
     this.ticking = false;
     this._exitHandler = null;
   }
 
   start() {
+    this.started = true;
     const sweep = this.timers.setTimeout(() => this.sweep(), SWEEP_DELAY_MS);
     sweep?.unref?.();
     if (this.wakeable) {
       this.timer = this.timers.setInterval(() => this.tick(), POLL_MS);
       this.timer?.unref?.();
+    } else {
+      this.syncShellTimer();
     }
     return this;
   }
@@ -127,7 +133,12 @@ class SessionBus {
     if (!state) {
       state = newSessionState(sessionID, this.directory, this.now());
       this.sessions.set(sessionID, state);
-      while (this.sessions.size > MAX_TRACKED) this.forget(this.sessions.keys().next().value);
+      // Only inactive owners are evictable. Allow temporary overflow when
+      // every older root owns shells; the incoming event may start one too.
+      for (const [id, candidate] of this.sessions) {
+        if (this.sessions.size <= MAX_TRACKED || id === sessionID) break;
+        if (!candidate.backgroundShells.size) this.forget(id);
+      }
     }
     return state;
   }
@@ -137,6 +148,7 @@ class SessionBus {
     if (state) this.presence.clearTimer(state);
     this.sessions.delete(sessionID);
     this.presence.remove(sessionID);
+    this.syncShellTimer();
   }
 
   // -------------------------------------------------------------------------
@@ -148,6 +160,7 @@ class SessionBus {
   }
 
   writePresence(state) {
+    this.syncShellTimer();
     return this.presence.write(state);
   }
 
@@ -185,6 +198,7 @@ class SessionBus {
     if (!(await this.isRoot(sessionID, info))) return;
     const state = this.state(sessionID);
     this.schedulePresence(state, applyEvent(state, type, props, this.now()));
+    this.syncShellTimer();
     if (state.status === "idle" && isStatusEvent(type)) await this.onIdle(sessionID);
   }
 
@@ -269,10 +283,26 @@ class SessionBus {
     return deliverToIdle(this, sessionID, state, pending);
   }
 
+  hasBackgroundShells() {
+    return hasBackgroundShells(this.sessions);
+  }
+
+  // Non-wakeable workers run no inbox poll timer (t18905); only arm a
+  // lightweight shell-PID reconciliation interval while shells are tracked.
+  syncShellTimer() {
+    syncShellTimer(this, POLL_MS);
+  }
+
+  reconcileShells() {
+    reconcileShells(this, POLL_MS);
+  }
+
   async tick() {
     if (this.ticking || this.disposed) return;
     this.ticking = true;
     try {
+      this.reconcileShells();
+      if (!this.wakeable) return;
       await pollInboxes(this);
       this.overlap.recheck(this);
     } catch (error) {

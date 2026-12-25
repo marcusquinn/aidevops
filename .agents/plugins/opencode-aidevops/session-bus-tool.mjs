@@ -76,11 +76,13 @@ function showAction(root, args) {
   if (!record) throw new Error("that session is not running");
   const traffic = store.recentTraffic(root, record.session_id, { limit: 3 }).length;
   const worker = record.worker;
+  const backgroundJobs = Number(record.background_jobs) || 0;
   return [
     store.formatPresenceRow(record),
     `kind: ${record.kind}${store.isMessageable(record) ? "" : " (read-only)"}`,
     `worktree: ${record.worktree || record.directory || "?"}`,
     `issue: ${record.issue ?? "-"} · pr: ${record.pr ?? "-"} · recent bus messages: ${traffic}`,
+    ...(backgroundJobs > 0 ? [`background jobs: ${backgroundJobs}`] : []),
     ...(worker ? [`worker: ${worker.repo}#${worker.issue}${worker.tier ? ` · tier ${worker.tier}` : ""} · started ${store.ago(worker.started_epoch)}`] : []),
     ...(record.tool?.name ? [`running: ${record.tool.name} since ${store.ago(record.tool.since_epoch)}`] : []),
   ].join("\n");

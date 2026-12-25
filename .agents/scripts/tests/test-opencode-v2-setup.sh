@@ -409,17 +409,35 @@ printf '%s\n' "$SANDBOX/bin/opencode2-service" >"$HOME/.aidevops/.opencode-v2-bi
 sleep 30 &
 fake_service_pid=$!
 printf '{"pid":%s}\n' "$fake_service_pid" >"$service_state/opencode/service.json"
-AIDEVOPS_OPENCODE_V2_STATE_HOME="$service_state" _restart_opencode_v2_service_after_deploy
+# GH#43690: missing heartbeat fails closed (must defer instead of restarting).
+OPENCODE_DB_ACTIVITY_DIR="$SANDBOX/absent-activity" \
+	AIDEVOPS_OPENCODE_V2_STATE_HOME="$service_state" _restart_opencode_v2_service_after_deploy
+[[ ! -s "$restart_log" ]] || { printf 'V2 service restarted without activity heartbeat\n' >&2; exit 1; }
+# With fresh idle heartbeat and verified idle API probe, restart proceeds.
+v2_activity_dir="$SANDBOX/v2-activity"
+mkdir -p "$v2_activity_dir"
+printf '{"pid":%s,"busy_sessions":0,"background_jobs":0,"last_activity_epoch":%s,"updated_epoch":%s}\n' \
+	"$fake_service_pid" "$(($(date +%s) - 600))" "$(date +%s)" >"$v2_activity_dir/${fake_service_pid}-svc.json"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$SANDBOX/bin/probe-idle"
+chmod +x "$SANDBOX/bin/probe-idle"
+OPENCODE_DB_ACTIVITY_DIR="$v2_activity_dir" \
+	OPENCODE_V2_UPGRADE_SERVICE_PROBE_CMD="$SANDBOX/bin/probe-idle" \
+	AIDEVOPS_OPENCODE_V2_STATE_HOME="$service_state" _restart_opencode_v2_service_after_deploy
 grep -Fxq 'service restart' "$restart_log" || { printf 'running V2 service was not restarted\n' >&2; exit 1; }
 : >"$restart_log"
-AIDEVOPS_SKIP_OPENCODE_V2_SERVICE_RESTART=1 AIDEVOPS_OPENCODE_V2_STATE_HOME="$service_state" \
-	_restart_opencode_v2_service_after_deploy
+AIDEVOPS_SKIP_OPENCODE_V2_SERVICE_RESTART=1 OPENCODE_DB_ACTIVITY_DIR="$v2_activity_dir" \
+	OPENCODE_V2_UPGRADE_SERVICE_PROBE_CMD="$SANDBOX/bin/probe-idle" \
+	AIDEVOPS_OPENCODE_V2_STATE_HOME="$service_state" _restart_opencode_v2_service_after_deploy
 printf '{"pid":%s}\n' "$$" >"$service_state/opencode/service.json"
-AIDEVOPS_OPENCODE_V2_STATE_HOME="$service_state" _restart_opencode_v2_service_after_deploy
+OPENCODE_DB_ACTIVITY_DIR="$v2_activity_dir" \
+	OPENCODE_V2_UPGRADE_SERVICE_PROBE_CMD="$SANDBOX/bin/probe-idle" \
+	AIDEVOPS_OPENCODE_V2_STATE_HOME="$service_state" _restart_opencode_v2_service_after_deploy
 kill "$fake_service_pid" 2>/dev/null
 wait "$fake_service_pid" 2>/dev/null || true
 printf '{"pid":%s}\n' "$fake_service_pid" >"$service_state/opencode/service.json"
-AIDEVOPS_OPENCODE_V2_STATE_HOME="$service_state" _restart_opencode_v2_service_after_deploy
+OPENCODE_DB_ACTIVITY_DIR="$v2_activity_dir" \
+	OPENCODE_V2_UPGRADE_SERVICE_PROBE_CMD="$SANDBOX/bin/probe-idle" \
+	AIDEVOPS_OPENCODE_V2_STATE_HOME="$service_state" _restart_opencode_v2_service_after_deploy
 [[ ! -s "$restart_log" ]] || { printf 'V2 service restarted when it must be skipped\n' >&2; exit 1; }
 set -e
 

@@ -9,6 +9,7 @@ import { promisify } from "node:util";
 
 import * as store from "./session-bus-store.mjs";
 import { warn } from "./session-bus-client.mjs";
+import { backgroundJobCount } from "./session-bus-events.mjs";
 import { stripSessionAddressToken } from "./session-title-suffix.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -131,6 +132,7 @@ export class PresencePublisher {
     const directory = state.directory || this.directory;
     const git = this.gitInfo.get(directory);
     const refs = store.parseTitleRefs(state.title);
+    const backgroundJobs = backgroundJobCount(state);
     const base = {
       v: store.BUS_VERSION,
       session_id: state.sessionID,
@@ -149,6 +151,8 @@ export class PresencePublisher {
       status: state.status,
       current_task: state.task,
       last_activity_epoch: Math.floor(state.lastActivityMs / 1000),
+      // GH#43690: additive; active background shell jobs owned by this session.
+      ...(backgroundJobs > 0 ? { background_jobs: backgroundJobs } : {}),
       // t18898: additive, only for remote-hosted sessions so local records stay unchanged.
       ...(this.remote ? { interface: this.remote.interface, ...(this.remote.agent ? { agent: this.remote.agent } : {}) } : {}),
       // t18905: additive; dispatch facts for pulse workers, and the tool running now.

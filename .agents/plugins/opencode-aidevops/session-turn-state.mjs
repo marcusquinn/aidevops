@@ -10,6 +10,7 @@ import { classifyError } from "./session-turn-outcomes.mjs";
 const MAX_TRACKED_IDS = 32;
 const ACTIVE_TOOL_STATES = new Set(["pending", "running"]);
 export const ACTIVE_SESSION_STATES = new Set(["busy", "retry"]);
+const SAFE_SHELL_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
 
 function capMap(map, limit) {
   while (map.size > limit) map.delete(map.keys().next().value);
@@ -35,8 +36,25 @@ export function sessionIDFrom(event) {
   return String(candidates.find(Boolean) || "");
 }
 
+export function shellIDFrom(event) {
+  const payload = event?.properties || event?.data || {};
+  const candidates = [
+    payload.shellID,
+    payload.shellId,
+    payload.jobID,
+    payload.jobId,
+    payload.id,
+    payload.callID,
+    payload.partID,
+    payload.pid !== undefined && payload.pid !== null ? `pid:${payload.pid}` : "",
+  ];
+  const raw = String(candidates.find((value) => value !== undefined && value !== null && String(value).trim()) || "").trim();
+  return SAFE_SHELL_ID.test(raw) ? raw : "";
+}
+
 export function initialState() {
   return {
+    activeShells: new Set(),
     activeTools: new Map(),
     error: null,
     lastActivityAt: 0,
@@ -208,12 +226,38 @@ function replyPermission(state, event) {
   return false;
 }
 
+function startShell(state, event) {
+  const key = shellIDFrom(event) || "default";
+  state.activeShells.add(key);
+  capSet(state.activeShells, MAX_TRACKED_IDS);
+  return false;
+}
+
+function endShell(state, event) {
+  const key = shellIDFrom(event);
+  if (key && state.activeShells.has(key)) {
+    state.activeShells.delete(key);
+  } else if (state.activeShells.size > 0) {
+    state.activeShells.delete(state.activeShells.values().next().value);
+  }
+  return false;
+}
+
+export function hasActiveWork(state) {
+  return Boolean(state && (ACTIVE_SESSION_STATES.has(state.status) || (state.activeShells?.size ?? 0) > 0));
+}
+
 const EVENT_REDUCERS = new Map([
   ["session.created", updateSession],
   ["session.updated", updateSession],
   ["session.status", updateStatus],
   ["session.idle", markIdle],
   ["session.error", recordSessionError],
+  ["session.shell.started", startShell],
+  ["session.shell.ended", endShell],
+  ["session.shell.failed", endShell],
+  ["session.shell.cancelled", endShell],
+  ["session.shell.exited", endShell],
   ["message.updated", updateMessage],
   ["message.part.updated", updatePart],
   ["message.part.delta", updateDelta],

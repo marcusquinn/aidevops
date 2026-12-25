@@ -128,13 +128,20 @@ export OPENCODE_RESTART_POLL=1
 export OPENCODE_RESTART_EXIT_TIMEOUT=5
 unset OPENCODE_RESTART_ALLOW_UNATTENDED
 
-# _spawn <var> [env…] — start a fake `opencode` TUI; sets the named variable to its PID.
+# _spawn <var> [env…] — start a fake `opencode` TUI with zero child processes;
+# sets the named variable to its PID. Uses a read-write FIFO + builtin `read -t 1`
+# instead of spawning `sleep` children so descendant background-job checks see
+# a genuinely idle TUI (GH#43690).
+_SPAWN_SEQ=0
 _spawn() {
 	local var="$1"
 	shift
+	_SPAWN_SEQ=$((_SPAWN_SEQ + 1))
+	local fifo="${SANDBOX}/tui-wait-${_SPAWN_SEQ}.fifo"
+	mkfifo "$fifo"
 	# bash, not sleep: multicall coreutils (NixOS, BusyBox) dispatch on argv0.
 	env -u TMUX -u TMUX_PANE -u STY -u WINDOW "$@" \
-		bash -c 'exec -a opencode bash -c "trap \"exit 0\" TERM; while :; do sleep 1; done"' &
+		bash -c 'exec -a opencode bash -c "trap \"exit 0\" TERM; exec 3<>\"\$1\"; while :; do read -r -t 1 _ <&3 || true; done" _ "$1"' _ "$fifo" &
 	local pid=$!
 	HOLDER_PIDS+=("$pid")
 	printf -v "$var" '%s' "$pid"

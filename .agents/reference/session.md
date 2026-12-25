@@ -410,6 +410,18 @@ Long-lived OpenCode TUIs hold `opencode.db`, which blocks archive/VACUUM, and th
 - Heartbeat-less tmux TUIs (started before the heartbeat plugin; no session-bus presence) are listed with `session_id` `unknown`, source `tmux`. Evidence is pane-only: busy means `tmux capture-pane` shows `esc interrupt`; idle also needs `#{window_activity}` older than `OPENCODE_RESTART_TMUX_QUIET_SECONDS` (default 3600). The helper reads only these markers and the exit `Continue  opencode -s <id>` token, never pane text. After SIGTERM, `resume` relaunches that exact session, or plain `opencode` in the original cwd when the TUI was on its home screen. The evidence is weaker than a heartbeat: a TUI mid-thought with no footer marker can be misjudged, so the long quiet period applies. `inventory --all` is a superset of the default listing and includes heartbeat and tmux rows. The archive blocked notice lists every heartbeat-less holder.
 - If archive/maintenance has not succeeded for 72h (`INTERACTIVE_HOLDER_NOTICE_SECONDS`) while TUIs hold the DB, the storage report and the session-start notice name the oldest holder's PID, session ID and age, and suggest the command above.
 
+### Host & Service Restart Safety (GH#43690)
+
+Never suggest or run a host reboot, logout, OpenCode V2 service restart, or interactive TUI restart unless `aidevops restart-check` (or `aidevops restart-check --exclude-self` when invoked from inside an interactive session) passed in the same turn. `"idle"` session status alone is not proof that a restart is safe: a session whose model turn has ended may still own a running background shell (shown as `idle (N background job(s))` in `aidevops sessions list`/`who`), or an operator job may hold an explicit restart hold.
+
+- **Host preflight (read-only)**: `aidevops restart-check [--json] [--exclude-self] [--window MINUTES]` checks active restart holds, busy sessions, background jobs (plugin heartbeats, session-bus presence, and live `opencode-pty`/descendant processes), loopback V2 service `/api/session/active`, `/api/experimental/job`, and `/api/shell`, live headless workers, and scheduled automations due soon. Exit `0` = safe; exit `2` = active blocker; exit `3` = unknown/unverifiable (missing or stale >900s heartbeats, unreadable telemetry) — always treat `unknown` as **do not restart**.
+- **Restart holds**: Critical scripts (deploys, migrations, backups) set an explicit owner-only hold (`~/.aidevops/.agent-workspace/state/restart-holds/`, `0700`/`0600`, symlink-refusing) bound to PID, `process_start_token`, and bounded TTL:
+  - `hold_id=$(aidevops restart-hold set --reason "production deploy" --ttl 1h --pid $$)`
+  - `aidevops restart-hold clear "$hold_id"` (or `clear --all-stale` / `clear --mine`)
+  - `aidevops restart-hold list [--json]` — holds whose holder PID exited or was reused, or whose TTL expired, report as `stale`/`expired` and do not deadlock restarts permanently.
+- **Guarded execution**: `aidevops restart-guard -- <command...>` re-runs `aidevops restart-check` immediately before executing `<command...>` so a job started after an earlier check is not interrupted.
+- **Automatic restart paths**: `opencode-session-restart-helper.sh`, `opencode-v2-runtime-upgrade-lib.sh`, and `setup/modules/agent-deploy.sh` all fail closed on missing/stale heartbeats, active restart holds, background shells, and unverified V2 service activity (including when zero TCP clients are connected). Manual override for V2 service restarts remains `AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART=1`.
+
 ## Git Workflow Detail
 
 - Before edits: run the pre-edit check from `AGENTS.md`.

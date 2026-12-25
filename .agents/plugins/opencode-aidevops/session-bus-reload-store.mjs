@@ -51,6 +51,8 @@ function snapshotState(sessionID, state, defaultDir, now) {
     wakeRetryAt: Number.isFinite(state.wakeRetryAt) ? state.wakeRetryAt : 0,
     tool: cloneOptional(state.tool),
     toolCalls: Number.isSafeInteger(state.toolCalls) ? state.toolCalls : 0,
+    backgroundShells: new Map(state.backgroundShells),
+    backgroundShellSeq: state.backgroundShellSeq,
     keepaliveWake: cloneOptional(state.keepaliveWake),
   };
 }
@@ -70,8 +72,9 @@ export function captureReloadHandoff(bus) {
   const now = bus.now();
   const entries = new Map();
   for (const [sessionID, state] of bus.sessions) {
-    if (entries.size >= MAX_REHYDRATE) break;
-    if (store.isSafeId(sessionID) && bus.tree.isKnownRoot(sessionID) && VERIFIED_STATUSES.has(state?.status)) {
+    const ownsShells = Boolean(state.backgroundShells?.size);
+    if (!ownsShells && (entries.size >= MAX_REHYDRATE || !VERIFIED_STATUSES.has(state.status))) continue;
+    if (store.isSafeId(sessionID) && bus.tree.isKnownRoot(sessionID)) {
       entries.set(sessionID, snapshotState(sessionID, state, bus.directory, now));
     }
   }
@@ -122,7 +125,14 @@ export function disposeSessionBus(bus, sendIdleNotices, warn, { handoff = false 
   if (handoff && isReloadHandoffEligible(bus)) captureReloadHandoff(bus);
   else emitExitNotices(bus, sendIdleNotices, warn);
   bus.presence.disposed = true;
-  if (bus.timer) bus.timers.clearInterval(bus.timer);
+  if (bus.timer) {
+    bus.timers.clearInterval(bus.timer);
+    bus.timer = null;
+  }
+  if (bus.shellTimer) {
+    bus.timers.clearInterval(bus.shellTimer);
+    bus.shellTimer = null;
+  }
   for (const state of bus.sessions.values()) bus.presence.clearTimer(state);
   for (const sessionID of bus.sessions.keys()) bus.presence.remove(sessionID, { quiet: true });
 }

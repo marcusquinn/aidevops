@@ -5,6 +5,40 @@
 // OpenCode events and turns that change it. Pure functions: callers decide
 // when to publish presence.
 
+import { processStartToken } from "./process-liveness.mjs";
+
+const MAX_TRACKED_SHELLS = 32;
+const SAFE_SHELL_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
+
+function isPidGone(pid) {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return error?.code === "ESRCH";
+  }
+}
+
+function positivePid(value) {
+  const num = Number(value);
+  return Number.isSafeInteger(num) && num > 1 ? num : 0;
+}
+
+function safeShellKey(props) {
+  const candidates = [
+    props?.shellID,
+    props?.shellId,
+    props?.jobID,
+    props?.jobId,
+    props?.id,
+    props?.callID,
+    props?.partID,
+    props?.pid !== undefined && props?.pid !== null ? `pid:${props.pid}` : "",
+  ];
+  const raw = String(candidates.find((value) => value !== undefined && value !== null && String(value).trim()) || "").trim();
+  return SAFE_SHELL_ID.test(raw) ? raw : "";
+}
+
 /**
  * OpenCode session status type -> bus status. `retry` is a turn still in
  * progress, so it counts as busy; unknown types return "" (no change).
@@ -24,11 +58,14 @@ const STATUS_FROM_EVENT = {
 };
 
 const SESSION_INFO_EVENTS = new Set(["session.created", "session.updated"]);
+const SHELL_EVENTS = new Set(["session.shell.started", "session.shell.ended"]);
 const ACTIVITY_EVENTS = new Set(["message.updated", "message.part.updated", "todo.updated"]);
 
 export const isSessionInfoEvent = (type) => SESSION_INFO_EVENTS.has(type);
 export const isStatusEvent = (type) => Object.hasOwn(STATUS_FROM_EVENT, type);
-export const isTrackedEvent = (type) => isStatusEvent(type) || isSessionInfoEvent(type) || ACTIVITY_EVENTS.has(type);
+export const isShellEvent = (type) => SHELL_EVENTS.has(type);
+export const isTrackedEvent = (type) =>
+  isStatusEvent(type) || isSessionInfoEvent(type) || isShellEvent(type) || ACTIVITY_EVENTS.has(type);
 
 export function newSessionState(sessionID, directory, now) {
   return {
@@ -36,6 +73,8 @@ export function newSessionState(sessionID, directory, now) {
     title: "",
     directory,
     status: "unknown",
+    backgroundShells: new Map(),
+    backgroundShellSeq: 0,
     task: "",
     agent: "",
     model: null,
@@ -78,6 +117,56 @@ function updateWrittenTitle(state) {
   return true;
 }
 
+/** Drop tracked background shells whose recorded PID exited or was reused. */
+export function reconcileBackgroundShells(
+  state,
+  { isGone = isPidGone, startTokenFn = processStartToken } = {},
+) {
+  if (!(state?.backgroundShells instanceof Map) || state.backgroundShells.size === 0) return false;
+  let changed = false;
+  for (const [key, meta] of state.backgroundShells.entries()) {
+    if (!meta?.pid) continue;
+    const gone = isGone(meta.pid);
+    const current = !gone && meta.startToken ? startTokenFn(meta.pid) : null;
+    const reused = Boolean(meta.startToken && current && current !== meta.startToken);
+    if (gone || reused) {
+      state.backgroundShells.delete(key);
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+// Record-only readers must not consume the next tick's presence update.
+export function backgroundJobCount(state) {
+  return state?.backgroundShells instanceof Map ? state.backgroundShells.size : 0;
+}
+
+function updateBackgroundShell(state, type, props, now, startTokenFn = processStartToken) {
+  if (!(state.backgroundShells instanceof Map)) state.backgroundShells = new Map();
+  const before = state.backgroundShells.size;
+  if (type === "session.shell.started") {
+    const pid = positivePid(props?.pid);
+    const key = safeShellKey(props) || `shell:${++state.backgroundShellSeq}`;
+    state.backgroundShells.set(key, {
+      pid,
+      startToken: pid ? startTokenFn(pid) : null,
+      startedAt: now,
+    });
+    while (state.backgroundShells.size > MAX_TRACKED_SHELLS) {
+      state.backgroundShells.delete(state.backgroundShells.keys().next().value);
+    }
+  } else if (type === "session.shell.ended") {
+    const key = safeShellKey(props);
+    if (key && state.backgroundShells.has(key)) {
+      state.backgroundShells.delete(key);
+    } else if (state.backgroundShells.size > 0) {
+      state.backgroundShells.delete(state.backgroundShells.keys().next().value);
+    }
+  }
+  return state.backgroundShells.size !== before;
+}
+
 /**
  * Apply one tracked event to a root session's state. Returns true when
  * presence should be written now rather than throttled.
@@ -86,6 +175,7 @@ export function applyEvent(state, type, props, now) {
   const isSessionInfo = isSessionInfoEvent(type);
   let urgent = isSessionInfo && updateWrittenTitle(state);
   if (isStatusEvent(type)) urgent = setStatus(state, STATUS_FROM_EVENT[type](props)) || urgent;
+  if (isShellEvent(type)) urgent = updateBackgroundShell(state, type, props, now) || urgent;
   // A new session is idle until a status event says otherwise.
   if (type === "session.created" && state.status === "unknown") urgent = setStatus(state, "idle") || urgent;
   if (type === "todo.updated") urgent = updateTask(state, props.todos) || urgent;

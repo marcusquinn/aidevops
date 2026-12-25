@@ -1283,35 +1283,18 @@ _process_is_self_or_ancestor() {
 	return 1
 }
 
-# Count live busy sessions reported by V2 service heartbeats (GH#35902).
-# Checks activity heartbeats matching service_pid (or any fresh heartbeat with
-# busy_sessions > 0 whose PID matches service_pid) so setup defers restarting
-# the V2 background service while interactive sessions are mid-turn.
+# Count live busy sessions + background jobs reported by V2 service heartbeats
+# (GH#35902, GH#43690). Fail-closed: returns 1 and prints "unknown" when the
+# activity directory or matching fresh heartbeat is missing, stale (>900s),
+# symlinked, or unreadable — never prints 0 on unknown state.
 _opencode_v2_busy_sessions_count() {
 	local service_pid="$1"
-	local activity_dir="${OPENCODE_DB_ACTIVITY_DIR:-${HOME}/.aidevops/.agent-workspace/state/opencode-activity}"
-	if [[ -z "${OPENCODE_DB_ACTIVITY_DIR:-}" && ! -d "$activity_dir" && -d "${HOME}/.aidevops/.agent-workspace/work/opencode-activity" ]]; then
-		activity_dir="${HOME}/.aidevops/.agent-workspace/work/opencode-activity"
+	if _agent_deploy_load_v2_upgrade_lib && declare -F _opencode_v2_upgrade_busy_sessions >/dev/null 2>&1; then
+		_opencode_v2_upgrade_busy_sessions "$service_pid"
+		return $?
 	fi
-	[[ -d "$activity_dir" ]] || {
-		printf '0\n'
-		return 0
-	}
-	local now_epoch="" max_age=900 total_busy=0 hb="" hb_pid="" hb_busy="" hb_updated=""
-	now_epoch=$(date +%s)
-	for hb in "$activity_dir"/*.json; do
-		[[ -f "$hb" && ! -L "$hb" ]] || continue
-		hb_pid=$(jq -r '.pid // empty' "$hb" 2>/dev/null) || continue
-		[[ "$hb_pid" == "$service_pid" ]] || continue
-		hb_updated=$(jq -r '.updated_epoch // 0' "$hb" 2>/dev/null) || hb_updated=0
-		hb_busy=$(jq -r '.busy_sessions // 0' "$hb" 2>/dev/null) || hb_busy=0
-		[[ "$hb_updated" =~ ^[0-9]+$ && "$hb_busy" =~ ^[0-9]+$ ]] || continue
-		if ((now_epoch - hb_updated <= max_age && hb_busy > 0)); then
-			total_busy=$((total_busy + hb_busy))
-		fi
-	done
-	printf '%s\n' "$total_busy"
-	return 0
+	printf 'unknown\n'
+	return 1
 }
 
 # Count live non-service client PIDs with ESTABLISHED TCP connections to the V2
@@ -1371,6 +1354,66 @@ _agent_deploy_load_v2_upgrade_lib() {
 	return 1
 }
 
+_opencode_v2_deploy_restart_gate() {
+	local service_pid="$1" service_file="$2" state_home="$3" has_deferral_lib="$4"
+	if [[ "$has_deferral_lib" -eq 0 ]] || ! _opencode_v2_load_restart_safety_lib; then
+		((has_deferral_lib)) && opencode_v2_bundle_record_deferral "$service_pid" "restart_safety_lib_missing" 0 0 "$state_home"
+		print_warning "Restart safety helper unavailable; deferring OpenCode V2 service restart — run 'opencode2 service restart' when idle (or set AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART=1)"
+		return 1
+	fi
+	local hold_rc=0
+	restart_safety_has_active_hold || hold_rc=$?
+	if ((hold_rc != 0)); then
+		local hold_reason_code="restart_hold"
+		((hold_rc == 2)) && hold_reason_code="restart_hold_unverifiable"
+		opencode_v2_bundle_record_deferral "$service_pid" "$hold_reason_code" 0 0 "$state_home"
+		print_warning "Active restart hold (${RESTART_SAFETY_HOLD_REASON}); deferring OpenCode V2 service restart — run 'opencode2 service restart' when idle (or set AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART=1)"
+		return 1
+	fi
+	local now_epoch="" hb_rc=0 connected_clients=0
+	now_epoch=$(_opencode_v2_upgrade_now_epoch)
+	restart_safety_heartbeat_inspect "$service_pid" "$now_epoch" 900 0 || hb_rc=$?
+	if ((hb_rc == 2)); then
+		opencode_v2_bundle_record_deferral "$service_pid" "heartbeat_unknown" 0 0 "$state_home"
+		print_warning "OpenCode V2 service heartbeat is unknown (${RESTART_SAFETY_HB_REASON}); deferring restart — run 'opencode2 service restart' when idle (or set AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART=1)"
+		return 1
+	fi
+	if ((hb_rc == 1)); then
+		if ((RESTART_SAFETY_HB_BUSY > 0)); then
+			opencode_v2_bundle_record_deferral "$service_pid" "busy_sessions" 0 "$RESTART_SAFETY_HB_BUSY" "$state_home"
+			print_warning "OpenCode V2 service has ${RESTART_SAFETY_HB_BUSY} busy session(s); deferring restart — run 'opencode2 service restart' when idle (or set AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART=1)"
+			return 1
+		fi
+		opencode_v2_bundle_record_deferral "$service_pid" "background_jobs" 0 "$RESTART_SAFETY_HB_BG_JOBS" "$state_home"
+		print_warning "OpenCode V2 service has ${RESTART_SAFETY_HB_BG_JOBS} background job(s); deferring restart — run 'opencode2 service restart' when idle (or set AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART=1)"
+		return 1
+	fi
+	local bg_procs=""
+	if ! bg_procs=$(restart_safety_pid_background_jobs "$service_pid" "${state_home}/opencode/pty"); then
+		opencode_v2_bundle_record_deferral "$service_pid" "process_scan_unknown" 0 0 "$state_home"
+		print_warning "Cannot inspect OpenCode V2 service descendant processes; deferring restart — run 'opencode2 service restart' when idle (or set AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART=1)"
+		return 1
+	fi
+	if [[ -n "${bg_procs//[[:space:]]/}" ]]; then
+		opencode_v2_bundle_record_deferral "$service_pid" "background_jobs" 0 1 "$state_home"
+		print_warning "OpenCode V2 service has live background shell/PTY process(es); deferring restart — run 'opencode2 service restart' when idle (or set AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART=1)"
+		return 1
+	fi
+	connected_clients=$(_opencode_v2_connected_clients_count "$service_pid" "$service_file")
+	if [[ "$connected_clients" =~ ^[0-9]+$ ]] && ((connected_clients > 0)); then
+		if ! opencode_v2_bundle_verify_idle_for_restart "$service_pid" "$service_file" "$state_home"; then
+			opencode_v2_bundle_record_deferral "$service_pid" "connected_clients" "$connected_clients" 0 "$state_home"
+			print_warning "OpenCode V2 service has ${connected_clients} connected client(s); deferring restart — run 'opencode2 service restart' when idle (or set AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART=1)"
+			return 1
+		fi
+	elif ! _opencode_v2_upgrade_verify_idle_service "$service_pid" "$service_file" "$now_epoch" 0; then
+		opencode_v2_bundle_record_deferral "$service_pid" "activity_unverified" 0 0 "$state_home"
+		print_warning "OpenCode V2 service activity is busy or unverified; deferring restart — run 'opencode2 service restart' when idle (or set AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART=1)"
+		return 1
+	fi
+	return 0
+}
+
 _restart_opencode_v2_service_after_deploy() {
 	[[ "${AIDEVOPS_SKIP_OPENCODE_V2_SERVICE_RESTART:-0}" == "1" ]] && return 0
 	local v2_root="${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}"
@@ -1398,21 +1441,7 @@ _restart_opencode_v2_service_after_deploy() {
 	fi
 
 	if [[ "${AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART:-0}" != "1" ]]; then
-		local busy_sessions=0 connected_clients=0
-		busy_sessions=$(_opencode_v2_busy_sessions_count "$service_pid")
-		if [[ "$busy_sessions" =~ ^[0-9]+$ ]] && ((busy_sessions > 0)); then
-			((has_deferral_lib)) && opencode_v2_bundle_record_deferral "$service_pid" "busy_sessions" 0 "$busy_sessions" "$state_home"
-			print_warning "OpenCode V2 service has ${busy_sessions} busy session(s); deferring restart — run 'opencode2 service restart' when idle (or set AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART=1)"
-			return 0
-		fi
-		connected_clients=$(_opencode_v2_connected_clients_count "$service_pid" "$service_file")
-		if [[ "$connected_clients" =~ ^[0-9]+$ ]] && ((connected_clients > 0)); then
-			if [[ "$has_deferral_lib" -eq 0 ]] || ! opencode_v2_bundle_verify_idle_for_restart "$service_pid" "$service_file" "$state_home"; then
-				((has_deferral_lib)) && opencode_v2_bundle_record_deferral "$service_pid" "connected_clients" "$connected_clients" 0 "$state_home"
-				print_warning "OpenCode V2 service has ${connected_clients} connected client(s); deferring restart — run 'opencode2 service restart' when idle (or set AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART=1)"
-				return 0
-			fi
-		fi
+		_opencode_v2_deploy_restart_gate "$service_pid" "$service_file" "$state_home" "$has_deferral_lib" || return 0
 	fi
 
 	local v2_bin=""

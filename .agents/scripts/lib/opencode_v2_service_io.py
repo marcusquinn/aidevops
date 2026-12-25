@@ -12,7 +12,13 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import ParseResult, urlparse
 
+try:
+    from .opencode_v2_service_idle import service_has_background_descendants, shells_are_idle
+except ImportError:
+    from opencode_v2_service_idle import service_has_background_descendants, shells_are_idle
+
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_TERMINAL_JOB_STATUSES = frozenset({"completed", "error", "cancelled"})
 
 
 def read_regular_json(path: Path) -> dict[str, Any] | None:
@@ -84,39 +90,60 @@ def load_loopback_service(service_path: Path) -> tuple[str, dict[str, str]] | No
     return base_url, headers
 
 
-def _get_local(url: str, headers: dict[str, str], route: str) -> dict[str, Any]:
+def _get_local_status(url: str, headers: dict[str, str], route: str) -> tuple[int, dict[str, Any] | None]:
     """Direct connection only: no proxies or credential-bearing redirects."""
     parsed = urlparse(url)
     if not parsed.hostname or not parsed.port:
-        return {}
+        return 0, None
     transport = HTTPSConnection if parsed.scheme == "https" else HTTPConnection
     conn = transport(parsed.hostname, parsed.port, timeout=4)
     try:
         conn.request("GET", route, headers=headers)
         response = conn.getresponse()
-        data = json.loads(response.read(1048576)) if response.status == 200 else None
-        return data if isinstance(data, dict) else {}
+        body = response.read(1048576)
+        if response.status != 200:
+            return response.status, None
+        data = json.loads(body)
+        return response.status, data if isinstance(data, dict) else None
     finally:
         conn.close()
 
 
-def service_idle(service: Path, expected_pid: int | None) -> bool:
-    """Require the registered process, zero active sessions and no unfinished jobs."""
-    pid = (read_regular_json(service) or {}).get("pid")
-    if type(pid) is not int or pid <= 1 or (expected_pid is not None and pid != expected_pid):
+def _get_local(url: str, headers: dict[str, str], route: str) -> dict[str, Any]:
+    """Direct connection only: no proxies or credential-bearing redirects."""
+    _status, data = _get_local_status(url, headers, route)
+    return data if isinstance(data, dict) else {}
+
+
+def _active_sessions_idle(active: object, exclude_session: str | None) -> bool:
+    if not isinstance(active, dict):
         return False
+    if exclude_session:
+        return all(sid == exclude_session for sid in active)
+    return active == {}
+
+
+def _jobs_idle(jobs: object) -> bool:
+    return isinstance(jobs, list) and all(
+        isinstance(job, dict) and isinstance(job.get("status"), str) and job["status"] in _TERMINAL_JOB_STATUSES
+        for job in jobs
+    )
+
+
+def service_idle(service: Path, expected_pid: int | None, exclude_session: str | None = None) -> bool:
+    """Require the registered process, zero active sessions, no unfinished jobs, and no live PTY/background shells."""
+    pid = (read_regular_json(service) or {}).get("pid")
     endpoint = load_loopback_service(service)
-    if not endpoint:
+    if type(pid) is not int or pid <= 1 or (expected_pid is not None and pid != expected_pid) or not endpoint:
         return False
     url, headers = endpoint
     if _get_local(url, headers, "/api/info").get("pid") != pid:
         return False
-    if _get_local(url, headers, "/api/session/active").get("data") != {}:
+    sessions_ok = _active_sessions_idle(_get_local(url, headers, "/api/session/active").get("data"), exclude_session)
+    jobs_ok = _jobs_idle(_get_local(url, headers, "/api/experimental/job").get("data"))
+    if not (sessions_ok and jobs_ok and shells_are_idle(_get_local_status, url, headers)):
         return False
-    jobs = _get_local(url, headers, "/api/experimental/job").get("data")
-    return isinstance(jobs, list) and all(
-        isinstance(job, dict) and job.get("status") in ("completed", "error", "cancelled") for job in jobs
-    )
+    return service_has_background_descendants(pid, service.parent / "pty") is False
 
 
 def _is_non_loopback_bind(raw_url: str) -> str | None:

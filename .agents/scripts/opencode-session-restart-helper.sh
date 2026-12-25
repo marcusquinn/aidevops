@@ -45,6 +45,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 [[ -f "${SCRIPT_DIR}/shared-constants.sh" ]] && source "${SCRIPT_DIR}/shared-constants.sh"
 # shellcheck source=opencode-db-idle-gate-lib.sh
 source "${SCRIPT_DIR}/opencode-db-idle-gate-lib.sh"
+# shellcheck source=restart-safety-helper.sh disable=SC1091
+[[ -f "${SCRIPT_DIR}/restart-safety-helper.sh" ]] && source "${SCRIPT_DIR}/restart-safety-helper.sh"
 
 if ! declare -f print_info >/dev/null 2>&1; then
 	print_info() { printf '[INFO] %s\n' "$*"; return 0; }
@@ -262,7 +264,7 @@ _presence_rows() {
 	printf '%s' "$records" | jq -rs '
 		group_by(.pid)[] | (max_by(.updated_epoch // 0)) as $r
 		| [($r.pid | tostring), $r.session_id,
-		   (if all(.[]; .status == "idle") then "idle" else "busy" end),
+		   (if all(.[]; .status == "idle" and ((.background_jobs // 0) == 0)) then "idle" else "busy" end),
 		   ($r.directory // ""), (($r.last_activity_epoch // 0) | tostring),
 		   ($r.start_token // ""), "presence"] | map(tostring | gsub("[\u001f\n]"; " ")) | join("\u001f")' 2>/dev/null || true
 	return 0
@@ -277,35 +279,72 @@ _row() {
 
 # _heartbeat_row <pid> — fallback row from the activity heartbeat for a DB
 # holder without session-bus presence. Requires exactly one open session.
+# Fail-closed (GH#43690): missing/stale updated_epoch marks status "unknown",
+# and any background_jobs > 0 marks status "busy".
 _heartbeat_row() {
 	local pid="$1"
-	local dir file fields busy last sessions count
+	local dir file fields busy bg_jobs last updated sessions count now max_age status
 	dir=$(opencode_db_activity_dir)
+	now=$(date +%s)
+	max_age=$(_uint_or "${AIDEVOPS_RESTART_HEARTBEAT_MAX_AGE:-900}" 900)
 	for file in "$dir/${pid}"-*.json; do
-		[[ -f "$file" ]] || continue
-		fields=$(jq -r '[(.busy_sessions // "" | tostring), (.last_activity_epoch // "" | tostring)] | join(" ")' "$file" 2>/dev/null || true)
-		read -r busy last <<<"$fields"
+		[[ -f "$file" && ! -L "$file" ]] || continue
+		fields=$(jq -r '[(.busy_sessions // "" | tostring), (.background_jobs // 0 | tostring), (.last_activity_epoch // "" | tostring), (.updated_epoch // "" | tostring)] | join(" ")' "$file" 2>/dev/null || true)
+		read -r busy bg_jobs last updated <<<"$fields"
 		sessions=$(jq -r '.sessions[]? | strings' "$file" 2>/dev/null | awk 'NF' || true)
 		count=$(printf '%s\n' "$sessions" | awk 'NF' | wc -l | tr -d ' ')
-		[[ "$busy" =~ ^[0-9]+$ && "$last" =~ ^[0-9]+$ && "$count" -eq 1 ]] || continue
-		_row "$pid" "$sessions" "$([[ "$busy" -eq 0 ]] && printf idle || printf busy)" "$(_pid_cwd "$pid")" "$last" "" heartbeat
+		[[ "$busy" =~ ^[0-9]+$ && "$bg_jobs" =~ ^[0-9]+$ && "$last" =~ ^[0-9]+$ && "$count" -eq 1 ]] || continue
+		if [[ ! "$updated" =~ ^[0-9]+$ ]] || ((now >= updated && now - updated > max_age)); then
+			status=unknown
+		elif ((busy > 0 || bg_jobs > 0)); then
+			status=busy
+		else
+			status=idle
+		fi
+		_row "$pid" "$sessions" "$status" "$(_pid_cwd "$pid")" "$last" "" heartbeat
 		return 0
 	done
 	return 0
 }
 
 # _heartbeat_busy <pid> — success when any heartbeat for the PID reports busy
-# sessions (covers multi-session heartbeats that _heartbeat_row rejects).
+# sessions or background jobs (covers multi-session heartbeats that _heartbeat_row rejects).
 _heartbeat_busy() {
 	local pid="$1"
-	local dir file busy
+	local dir file fields busy bg_jobs
 	dir=$(opencode_db_activity_dir)
 	for file in "$dir/${pid}"-*.json; do
-		[[ -f "$file" ]] || continue
-		busy=$(jq -r '(.busy_sessions // 0) | tostring' "$file" 2>/dev/null || true)
-		[[ "$busy" =~ ^[0-9]+$ && "$busy" -gt 0 ]] && return 0
+		[[ -f "$file" && ! -L "$file" ]] || continue
+		fields=$(jq -r '[(.busy_sessions // 0 | tostring), (.background_jobs // 0 | tostring)] | join(" ")' "$file" 2>/dev/null || true)
+		read -r busy bg_jobs <<<"$fields"
+		if [[ "$busy" =~ ^[0-9]+$ && "$busy" -gt 0 ]] || [[ "$bg_jobs" =~ ^[0-9]+$ && "$bg_jobs" -gt 0 ]]; then
+			return 0
+		fi
 	done
 	return 1
+}
+
+# _status_with_descendants <pid> <status> — escalate idle to busy when live
+# background shell / PTY descendants exist, or to unknown if inspection fails.
+_status_with_descendants() {
+	local pid="$1"
+	local status="$2"
+	[[ "$status" == idle ]] || { printf '%s' "$status"; return 0; }
+	if ! declare -F restart_safety_pid_background_jobs >/dev/null 2>&1; then
+		printf 'unknown'
+		return 0
+	fi
+	local bg_procs=""
+	if ! bg_procs=$(AIDEVOPS_RESTART_SAFETY_PS="$OPENCODE_RESTART_PS" restart_safety_pid_background_jobs "$pid"); then
+		printf 'unknown'
+		return 0
+	fi
+	if [[ -n "${bg_procs//[[:space:]]/}" ]]; then
+		printf 'busy'
+		return 0
+	fi
+	printf '%s' "$status"
+	return 0
 }
 
 # _tmux_row <pid> — fallback row for a holder with neither session-bus presence
@@ -323,6 +362,7 @@ _tmux_row() {
 	activity=$(_uint_or "${activity//[[:space:]]/}" 0)
 	[[ "$activity" -gt 0 ]] || return 0
 	if grep -q 'esc interrupt' <<<"$screen" || _heartbeat_busy "$pid"; then status=busy; fi
+	status=$(_status_with_descendants "$pid" "$status")
 	_row "$pid" unknown "$status" "$(_pid_cwd "$pid")" "$activity" "$(_pid_start_token "$pid")" tmux "$(_pid_age_seconds "$pid")" "$kind" "$target" "$socket"
 	return 0
 }
@@ -354,6 +394,7 @@ _inventory_rows() {
 		if [[ "$holders" != '*' ]] && ! grep -qx "$pid" <<<"$holders"; then continue; fi
 		_pid_verified "$pid" "$token" || continue
 		seen+="${pid} "
+		status=$(_status_with_descendants "$pid" "$status")
 		[[ -n "$cwd" ]] || cwd=$(_pid_cwd "$pid")
 		IFS="$SEP" read -r kind target socket < <(_pane_locate "$pid")
 		_row "$pid" "$sid" "$status" "$cwd" "$last" "$token" "$source" "$(_pid_age_seconds "$pid")" "$kind" "$target" "$socket"
@@ -365,6 +406,7 @@ _inventory_rows() {
 		if [[ -n "$row" ]]; then
 			IFS="$SEP" read -r pid sid status cwd last token source <<<"$row"
 			[[ "$sid" =~ $RESTART_SESSION_RE ]] || continue
+			status=$(_status_with_descendants "$pid" "$status")
 			IFS="$SEP" read -r kind target socket < <(_pane_locate "$pid")
 			_row "$pid" "$sid" "$status" "$cwd" "$last" "$token" "$source" "$(_pid_age_seconds "$pid")" "$kind" "$target" "$socket"
 		else
@@ -716,6 +758,16 @@ _stop_one() {
 		print_warning "Session ${sid}: PID ${pid} changed before stop; skipped"
 		return 1
 	fi
+	if declare -F restart_safety_has_active_hold >/dev/null 2>&1; then
+		if ! restart_safety_has_active_hold; then
+			print_warning "Active restart hold (${RESTART_SAFETY_HOLD_REASON}); skipping stop of ${sid}"
+			return 1
+		fi
+	fi
+	if [[ "$(_status_with_descendants "$pid" idle)" != idle ]]; then
+		print_warning "Session ${sid} (PID ${pid}) has active background process(es) or unverifiable state; skipped"
+		return 1
+	fi
 	# A Tabby tab's launcher waits for the hold release and reopens the session
 	# in the same tab, keeping its profile name and colour (bare TTYs cannot).
 	# A launcher without hold support (or a failed hold write) leaves a shell
@@ -805,6 +857,12 @@ cmd_stop() {
 _stop_targets() {
 	local rows targets="" row pid sid status last source quiet fresh skipped=0 stopped=0 auth=0
 	command -v jq >/dev/null 2>&1 || { print_error "jq is required"; return 1; }
+	if declare -F restart_safety_has_active_hold >/dev/null 2>&1; then
+		if ! restart_safety_has_active_hold; then
+			print_warning "Restart blocked by active or unverifiable restart hold (${RESTART_SAFETY_HOLD_REASON}); skipping interactive TUI stop"
+			return 2
+		fi
+	fi
 	rows=$(_inventory_rows "$STOP_ALL")
 	while IFS= read -r row; do
 		[[ -n "$row" ]] || continue

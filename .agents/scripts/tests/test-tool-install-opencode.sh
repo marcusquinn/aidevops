@@ -1267,6 +1267,10 @@ chmod +x "$v2_up_bin/npm"
 sleep 30 &
 v2_dummy_svc_pid=$!
 printf '{"pid":%s,"url":"http://127.0.0.1:49991"}\n' "$v2_dummy_svc_pid" >"$v2_up_state/service.json"
+mkdir -p "$v2_up_home/activity"
+v2_test17_now=$(date +%s)
+printf '{"pid":%s,"busy_sessions":0,"background_jobs":0,"last_activity_epoch":%s,"updated_epoch":%s}\n' \
+	"$v2_dummy_svc_pid" "$((v2_test17_now - 600))" "$v2_test17_now" >"$v2_up_home/activity/${v2_dummy_svc_pid}-svc.json"
 (
 	source_extracted
 	export HOME="$v2_up_home"
@@ -1274,6 +1278,7 @@ printf '{"pid":%s,"url":"http://127.0.0.1:49991"}\n' "$v2_dummy_svc_pid" >"$v2_u
 	sqlite_dir=$(dirname "$(command -v sqlite3 2>/dev/null || printf '/usr/bin/true')")
 	PATH="$v2_up_home/.local/bin:$v2_up_bin:$jq_dir:$sqlite_dir:/usr/bin:/bin"
 	export PATH
+	export OPENCODE_DB_ACTIVITY_DIR="$v2_up_home/activity"
 	export OPENCODE_V2_UPGRADE_LSOF_CMD="$v2_up_bin/lsof"
 	export OPENCODE_V2_UPGRADE_SERVICE_PROBE_CMD=/usr/bin/true
 	AIDEVOPS_OPENCODE_PROFILE=v2 setup_opencode_cli
@@ -1338,10 +1343,12 @@ rm -f "$v2_up_home/npm-upgrade-calls"
 assert_eq "external DB holder logs deferral warning" "1" "$(grep -c 'non-service holder' "$SANDBOX/out18a" || true)"
 
 # Case 18b: connected client on V2 service port defers upgrade without stopping service.
-rm -f "$v2_up_state/upgrade-deferral.json"
+rm -f "$v2_up_state/upgrade-deferral.json" "$v2_up_home/activity"/*.json
 sleep 30 &
 v2_busy_svc_pid=$!
 printf '{"pid":%s,"url":"http://127.0.0.1:49992"}\n' "$v2_busy_svc_pid" >"$v2_up_state/service.json"
+printf '{"pid":%s,"busy_sessions":0,"background_jobs":0,"last_activity_epoch":1699990000,"updated_epoch":1699999900}\n' \
+	"$v2_busy_svc_pid" >"$v2_up_home/activity/${v2_busy_svc_pid}-svc.json"
 cat >"$v2_up_bin/lsof-client" <<'EOF'
 #!/usr/bin/env bash
 if [[ "${1:-}" == "-nP" ]]; then
@@ -1357,6 +1364,7 @@ chmod +x "$v2_up_bin/lsof-client"
 	jq_dir=$(dirname "$(command -v jq 2>/dev/null || printf '/usr/bin/true')")
 	PATH="$v2_up_home/.local/bin:$v2_up_bin:$jq_dir:/usr/bin:/bin"
 	export PATH
+	export OPENCODE_DB_ACTIVITY_DIR="$v2_up_home/activity"
 	export OPENCODE_V2_UPGRADE_LSOF_CMD="$v2_up_bin/lsof-client"
 	export AIDEVOPS_OPENCODE_V2_UPGRADE_IDLE_GRACE_SECONDS=86400
 	export OPENCODE_V2_UPGRADE_NOW_EPOCH=1700000000
@@ -1396,12 +1404,16 @@ chmod +x "$v2_up_bin/probe-busy" "$v2_up_bin/probe-fail" "$v2_up_bin/probe-idle"
 sleep 30 &
 v2_busy_svc_pid=$!
 printf '{"pid":%s,"url":"http://127.0.0.1:49992"}\n' "$v2_busy_svc_pid" >"$v2_up_state/service.json"
+rm -f "$v2_up_home/activity"/*.json
+printf '{"pid":%s,"busy_sessions":0,"background_jobs":0,"last_activity_epoch":1700080000,"updated_epoch":1700089900}\n' \
+	"$v2_busy_svc_pid" >"$v2_up_home/activity/${v2_busy_svc_pid}-svc.json"
 (
 	source_extracted
 	export HOME="$v2_up_home"
 	jq_dir=$(dirname "$(command -v jq 2>/dev/null || printf '/usr/bin/true')")
 	PATH="$v2_up_home/.local/bin:$v2_up_bin:$jq_dir:/usr/bin:/bin"
 	export PATH
+	export OPENCODE_DB_ACTIVITY_DIR="$v2_up_home/activity"
 	export OPENCODE_V2_UPGRADE_LSOF_CMD="$v2_up_bin/lsof-client"
 	export OPENCODE_V2_UPGRADE_SERVICE_PROBE_CMD="$v2_up_bin/probe-busy"
 	export OPENCODE_V2_UPGRADE_NOW_EPOCH=1700090000
@@ -1419,6 +1431,7 @@ assert_eq "repeated deferral emits V2 TUI toast entry" "1" "$(grep -c 'OpenCode 
 	jq_dir=$(dirname "$(command -v jq 2>/dev/null || printf '/usr/bin/true')")
 	PATH="$v2_up_home/.local/bin:$v2_up_bin:$jq_dir:/usr/bin:/bin"
 	export PATH
+	export OPENCODE_DB_ACTIVITY_DIR="$v2_up_home/activity"
 	export OPENCODE_V2_UPGRADE_LSOF_CMD="$v2_up_bin/lsof-client"
 	export OPENCODE_V2_UPGRADE_SERVICE_PROBE_CMD="$v2_up_bin/probe-fail"
 	export OPENCODE_V2_UPGRADE_NOW_EPOCH=1700090100
@@ -1434,6 +1447,7 @@ assert_eq "toast throttle prevents duplicate toasts inside 24h window" "1" "$(wc
 	jq_dir=$(dirname "$(command -v jq 2>/dev/null || printf '/usr/bin/true')")
 	PATH="$v2_up_home/.local/bin:$v2_up_bin:$jq_dir:/usr/bin:/bin"
 	export PATH
+	export OPENCODE_DB_ACTIVITY_DIR="$v2_up_home/activity"
 	export OPENCODE_V2_UPGRADE_LSOF_CMD="$v2_up_bin/lsof-client"
 	export OPENCODE_V2_UPGRADE_SERVICE_PROBE_CMD="$v2_up_bin/probe-idle"
 	export OPENCODE_V2_UPGRADE_NOW_EPOCH=1700090200
