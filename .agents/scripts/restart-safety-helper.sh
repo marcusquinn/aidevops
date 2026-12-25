@@ -170,18 +170,19 @@ _rs_parse_duration() {
 	return 0
 }
 
-# Return codes: 0 = alive (non-zombie), 1 = confirmed dead/zombie, 2 = ps inspection failed.
+# Return codes: 0 = alive (non-zombie), 1 = confirmed dead/zombie, 2 = unverifiable.
 _rs_pid_alive() {
 	local pid="$1"
-	local ps_bin="" stat="" ps_rc=0
-	[[ "$pid" =~ $_RS_POS_INT_RE ]] || return 1
-	kill -0 "$pid" 2>/dev/null || return 1
+	local ps_bin="" stat="" ps_rc=0 diagnostic=""
+	[[ "$pid" =~ $_RS_POS_INT_RE ]] || return 2
 	ps_bin=$(_rs_ps_bin)
 	stat=$(LC_ALL=C "$ps_bin" -o stat= -p "$pid" 2>/dev/null) || ps_rc=$?
 	stat="${stat//[[:space:]]/}"
 	if ((ps_rc != 0)) || [[ -z "$stat" ]]; then
-		# Distinguish a race where the process just exited from a ps failure.
-		kill -0 "$pid" 2>/dev/null || return 1
+		# A denied signal probe (EPERM) is not evidence of process exit.
+		if ! diagnostic=$(LC_ALL=C kill -0 "$pid" 2>&1); then
+			[[ "$diagnostic" == *" No such process" ]] && return 1
+		fi
 		return 2
 	fi
 	[[ "$stat" != Z* ]] || return 1
