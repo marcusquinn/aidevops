@@ -620,9 +620,18 @@ test_finalized_worker_profile() {
 
 	_insert_session "$v2" 1100 other
 	_insert_assistant_message "$v2" other 1200
+	_insert_assistant_message "$v2" other 1250
 	assert_eq "mixed concurrent profile scoped" "$(_hrff_resolved_attempt_activity_count 1000)" "1"
 	assert_eq "mixed unrelated session excluded" "$(classify_worker_exit 0 1000 absent)" "worker_noop_zero_output"
+	local _WORKER_ISOLATED_DB_PATH="$v2"
+	AIDEVOPS_OPENCODE_PROFILE=v1
+	assert_eq "mixed legacy profile scoped" "$(_hrff_resolved_attempt_activity_count 1000)" "2"
+	AIDEVOPS_OPENCODE_PROFILE=unknown
+	assert_eq "mixed ambiguous activity" "$(_hrff_resolved_attempt_activity_count 1000 || printf unknown)" "unknown"
+	assert_eq "mixed ambiguous exit" "$(classify_worker_exit 1 1000)" "process_exit"
+	AIDEVOPS_OPENCODE_PROFILE=v2
 	sqlite3 "$v2" "DROP TABLE session_message;"
+	local _WORKER_ATTEMPT_ACTIVITY_START_MS=1000 _WORKER_ATTEMPT_ACTIVITY_COUNT=0
 	assert_eq "mixed missing messages unknown" "$(classify_worker_exit 0 1000)" "clean"
 	assert_eq "mixed unreadable continuation" "$(classify_worker_exit 1 1150 s)" "process_exit"
 	return 0
