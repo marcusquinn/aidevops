@@ -397,6 +397,7 @@ export async function setupAidevopsV2(ctx) {
       directory,
       headless: isHeadless(),
       remote: remoteBusContext(conversation),
+      tui: client.tui,
       log: (level, message) => qualityLog(level, message),
     });
     const baseTools = createSchemaGatedTools(tool, () => {

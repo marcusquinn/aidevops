@@ -36,6 +36,11 @@ if [[ -f "${_OV2U_SCRIPT_DIR}/systemd-scope-launch.sh" ]]; then
 	# shellcheck disable=SC1091
 	source "${_OV2U_SCRIPT_DIR}/systemd-scope-launch.sh"
 fi
+if [[ -f "${_OV2U_SCRIPT_DIR}/opencode-v2-restart-recovery-lib.sh" ]]; then
+	# shellcheck source=opencode-v2-restart-recovery-lib.sh
+	# shellcheck disable=SC1091
+	source "${_OV2U_SCRIPT_DIR}/opencode-v2-restart-recovery-lib.sh"
+fi
 
 _opencode_v2_upgrade_info() {
 	local msg="${1:-}"
@@ -693,7 +698,14 @@ _opencode_v2_prepare_activation() {
 			_opencode_v2_upgrade_warn "OpenCode V2 activity is busy or unknown; retaining staged runtime — run '${_OV2U_FORCE_CMD}' when idle"
 			return 2
 		fi
+		local restart_snapshot_id=""
+		if declare -F opencode_v2_restart_capture_snapshot >/dev/null 2>&1; then
+			restart_snapshot_id=$(opencode_v2_restart_capture_snapshot "$service_pid" "runtime_upgrade" "$state_home")
+		fi
 		if ! _opencode_v2_upgrade_service_cmd "$service_bin" stop "$state_home" "$data_home" "$config_home"; then
+			if [[ -n "$restart_snapshot_id" ]] && declare -F opencode_v2_restart_clear_snapshot >/dev/null 2>&1; then
+				opencode_v2_restart_clear_snapshot "$restart_snapshot_id" "$state_home"
+			fi
 			OPENCODE_V2_UPGRADE_STATUS="$_OV2U_STATUS_DEFERRED"
 			_opencode_v2_upgrade_warn "Failed to stop OpenCode V2 service before upgrade; deferring isolated runtime upgrade (${installed_ver} -> ${target_ver})"
 			return 2
@@ -713,13 +725,20 @@ _opencode_v2_prepare_activation() {
 
 _opencode_v2_restart_after_rotation() {
 	local root="${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}"
+	local state_home="${AIDEVOPS_OPENCODE_V2_STATE_HOME:-$root/state}"
 	local bin="$root/runtime/node_modules/.bin/opencode2"
 	if [[ "$root" == "$HOME/.aidevops/runtimes/opencode-v2" && -x "$HOME/.local/bin/opencode2" ]] &&
 		_opencode_v2_upgrade_binary_is_isolated "$HOME/.local/bin/opencode2" "$root/runtime"; then
 		bin="$HOME/.local/bin/opencode2"
 	fi
-	_opencode_v2_upgrade_service_cmd "$bin" start "${AIDEVOPS_OPENCODE_V2_STATE_HOME:-$root/state}" \
-		"${AIDEVOPS_OPENCODE_V2_DATA_HOME:-$root/data}" "${AIDEVOPS_OPENCODE_V2_CONFIG_HOME:-$root/config}" || return 1
+	local start_rc=0
+	_opencode_v2_upgrade_service_cmd "$bin" start "$state_home" \
+		"${AIDEVOPS_OPENCODE_V2_DATA_HOME:-$root/data}" "${AIDEVOPS_OPENCODE_V2_CONFIG_HOME:-$root/config}" || start_rc=$?
+	if declare -F opencode_v2_restart_verify_health >/dev/null 2>&1; then
+		opencode_v2_restart_verify_health "$state_home" "$start_rc" "runtime_upgrade" || return 1
+	elif [[ "$start_rc" -ne 0 ]]; then
+		return 1
+	fi
 	return 0
 }
 
@@ -974,14 +993,22 @@ opencode_v2_apply_deferred_bundle_restart() {
 	[[ -f "$resolved_file" && ! -L "$resolved_file" ]] && v2_bin=$(<"$resolved_file")
 	[[ -n "$v2_bin" && -x "$v2_bin" ]] || v2_bin="${HOME}/.local/bin/opencode2"
 	[[ -x "$v2_bin" ]] || return 0
-	local restart_rc=0
+	if declare -F opencode_v2_restart_capture_snapshot >/dev/null 2>&1; then
+		opencode_v2_restart_capture_snapshot "$live_pid" "deferred_bundle_restart" "$state_home" >/dev/null
+	fi
+	local restart_rc=0 health_rc=0
 	_opencode_v2_upgrade_service_cmd "$v2_bin" restart || restart_rc=$?
-	if [[ "$restart_rc" -eq 0 ]]; then
+	if declare -F opencode_v2_restart_verify_health >/dev/null 2>&1; then
+		opencode_v2_restart_verify_health "$state_home" "$restart_rc" "deferred_bundle_restart" || health_rc=$?
+	else
+		health_rc="$restart_rc"
+	fi
+	if [[ "$restart_rc" -eq 0 && "$health_rc" -eq 0 ]]; then
 		opencode_v2_bundle_clear_deferral "$state_home"
 		_opencode_v2_upgrade_info "Applied deferred OpenCode V2 service restart to load the active aidevops bundle"
 	else
 		opencode_v2_bundle_record_deferral "$live_pid" "restart_failed" 0 0 "$state_home"
-		_opencode_v2_upgrade_warn "Deferred OpenCode V2 service restart failed (exit $restart_rc); run 'opencode2 service restart' manually"
+		_opencode_v2_upgrade_warn "Deferred OpenCode V2 service restart failed (exit $restart_rc, health $health_rc); run 'opencode2 service restart' manually"
 	fi
 	return 0
 }

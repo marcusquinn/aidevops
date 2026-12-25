@@ -67,6 +67,7 @@
 | `runtime.opencode.v2_compaction_buffer` | integer | `32000` | -- | Fixed token reserve for managed isolated V2 setup. Existing host buffers are preserved; match any explicit override to `compaction.buffer` (0–100000). |
 | `runtime.opencode.specialist_visibility` | string | `"hide"` | `AIDEVOPS_SPECIALIST_VISIBILITY` | OpenCode interactive specialist picker visibility (`"hide"` shows only Build+; `"show"` reveals generated specialist main agents). Survives V2 service restarts and `aidevops update`. |
 | `runtime.opencode.denied_external_directories` | array | `[]` | `AIDEVOPS_OPENCODE_DENIED_EXTERNAL_DIRECTORIES` | Opt-in list of external directories denied on OpenCode V2 agents (for example `["/Volumes"]` on macOS, or `["/media", "/mnt"]` on Linux). Tool-permission boundary only, not an OS sandbox. |
+| `runtime.opencode.auto_resume_interrupted` | boolean | `false` | `AIDEVOPS_OPENCODE_V2_AUTO_RESUME_INTERRUPTED` | Auto-resume actively executing OpenCode V2 root sessions after a service restart or crash via one bounded synthetic wake (`keepalive on` sessions already resume; reporting is always on). |
 
 All models target 240K usable input unless their native window is smaller
 (GH#32807). xAI Grok targets 190K, below xAI's 200K long-context price band

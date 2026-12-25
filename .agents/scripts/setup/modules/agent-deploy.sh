@@ -1454,7 +1454,10 @@ _restart_opencode_v2_service_after_deploy() {
 		return 0
 	fi
 
-	local restart_rc=0
+	if declare -F opencode_v2_restart_capture_snapshot >/dev/null 2>&1; then
+		opencode_v2_restart_capture_snapshot "$service_pid" "agent_deploy" "$state_home" >/dev/null
+	fi
+	local restart_rc=0 health_rc=0
 	if declare -F _opencode_v2_upgrade_service_cmd >/dev/null 2>&1; then
 		_opencode_v2_upgrade_service_cmd "$v2_bin" restart || restart_rc=$?
 	elif declare -F timeout_sec >/dev/null 2>&1; then
@@ -1462,12 +1465,17 @@ _restart_opencode_v2_service_after_deploy() {
 	else
 		"$v2_bin" service restart >/dev/null 2>&1 || restart_rc=$?
 	fi
-	if [[ "$restart_rc" -eq 0 ]]; then
+	if declare -F opencode_v2_restart_verify_health >/dev/null 2>&1; then
+		opencode_v2_restart_verify_health "$state_home" "$restart_rc" "agent_deploy" || health_rc=$?
+	else
+		health_rc="$restart_rc"
+	fi
+	if [[ "$restart_rc" -eq 0 && "$health_rc" -eq 0 ]]; then
 		((has_deferral_lib)) && opencode_v2_bundle_clear_deferral "$state_home"
 		print_success "Restarted OpenCode V2 background service to load the new aidevops bundle"
 	else
 		((has_deferral_lib)) && opencode_v2_bundle_record_deferral "$service_pid" "restart_failed" 0 0 "$state_home"
-		print_warning "OpenCode V2 service restart failed (exit $restart_rc); run 'opencode2 service restart' manually"
+		print_warning "OpenCode V2 service restart failed (exit $restart_rc, health $health_rc); run 'opencode2 service restart' manually"
 	fi
 	return 0
 }
