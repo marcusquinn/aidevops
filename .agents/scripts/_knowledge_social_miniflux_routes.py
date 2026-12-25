@@ -8,7 +8,7 @@ from __future__ import annotations
 import hashlib
 import time
 from datetime import datetime
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 from xml.etree import ElementTree
 
 from _knowledge_social_miniflux import ENTRY_STREAMS, PageRequest
@@ -23,7 +23,8 @@ from _knowledge_social_miniflux_contract import (
 from _knowledge_social_miniflux_identity import resource_id, user_id
 
 Api = Callable[[str, dict[str, str]], ApiResult]
-PageResult = ApiResult | dict[str, Any]
+if TYPE_CHECKING:
+    PageResult = ApiResult | dict[str, Any]
 EXACT_READ_PATHS = frozenset({"/v1/me", "/v1/entries", "/v1/feeds", "/v1/categories", "/v1/export"})
 STREAM_PATHS = {
     "entries": "/v1/entries", "read": "/v1/entries",

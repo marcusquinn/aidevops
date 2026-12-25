@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from _knowledge_social_lemmy import PageRequest
 from _knowledge_social_lemmy_contract import (
@@ -27,7 +27,8 @@ from _knowledge_social_lemmy_records import (
 from _knowledge_social_lemmy_streams import STREAMS, V4_STREAMS
 
 Api = Callable[[str, dict[str, str]], ApiResult]
-PageResult = ApiResult | dict[str, Any]
+if TYPE_CHECKING:
+    PageResult = ApiResult | dict[str, Any]
 
 QUERY_KEYS = {
     "/api/v4/person/content": frozenset({"person_id", "type_", "page_cursor", "limit"}),

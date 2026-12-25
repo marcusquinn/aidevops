@@ -11,7 +11,7 @@ campaign bodies, and undocumented endpoint guesses outside this module.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
 from _knowledge_social_outbound import ClaimedOperation
 from _knowledge_social_outbound_provider import (
@@ -27,7 +27,8 @@ META_PRODUCTS = {
     "meta_threads": "threads",
 }
 Transport = Callable[[dict[str, str]], dict[str, str]]
-ProviderOutcome = tuple[str | None, str | None]
+if TYPE_CHECKING:
+    ProviderOutcome = tuple[str | None, str | None]
 
 
 def _product(claimed: ClaimedOperation) -> str:

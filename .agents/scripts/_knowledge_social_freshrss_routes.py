@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from _knowledge_social_freshrss import ITEM_STREAMS, PageRequest
 from _knowledge_social_freshrss_contract import (
@@ -29,7 +29,8 @@ from _knowledge_social_freshrss_items import (
 from _knowledge_social_freshrss_opml import parse_opml
 
 Api = Callable[[str, dict[str, str]], ApiResult]
-PageResult = ApiResult | dict[str, Any]
+if TYPE_CHECKING:
+    PageResult = ApiResult | dict[str, Any]
 IDENTITY_PATH = "/reader/api/0/user-info"
 SUBSCRIPTIONS_PATH = "/reader/api/0/subscription/list"
 TAGS_PATH = "/reader/api/0/tag/list"

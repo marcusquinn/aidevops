@@ -8,7 +8,7 @@ from __future__ import annotations
 import base64
 import json
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from _knowledge_social_hashnode import PageRequest
 from _knowledge_social_hashnode_contract import (
@@ -32,7 +32,8 @@ from _knowledge_social_hashnode_identity import (
 from knowledge_social_import import canonical_json, reject_credentials
 
 GraphApi = Callable[[str, dict[str, Any]], ApiResult]
-PageResult = ApiResult | dict[str, Any]
+if TYPE_CHECKING:
+    PageResult = ApiResult | dict[str, Any]
 ROUTE_CURSOR_PREFIX = "hashnode-route-v1:"
 
 

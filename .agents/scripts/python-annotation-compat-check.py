@@ -3,7 +3,7 @@
 # SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
 """Reject annotation and typing constructs that break Python 3.9 at runtime.
 
-Python 3.9 (macOS ``/usr/bin/python3``) is the framework floor. Two checks:
+Python 3.9 (macOS ``/usr/bin/python3``) is the framework floor. Three checks:
 
 1. ``X | None`` in a function signature, or at module or class level, raises
    ``TypeError`` at import time unless the module has
@@ -11,7 +11,9 @@ Python 3.9 (macOS ``/usr/bin/python3``) is the framework floor. Two checks:
    annotations in function bodies are never evaluated, so they are ignored.
 2. Importing a ``typing`` name added after 3.9 (``TypeGuard``, ``ParamSpec``,
    ...) raises ``ImportError`` (GH#38706). Imports under
-   ``if TYPE_CHECKING:`` or in a ``try`` that handles ``ImportError`` are safe.
+    ``if TYPE_CHECKING:`` or in a ``try`` that handles ``ImportError`` are safe.
+3. Postponing annotations does not postpone type alias values or type
+   arguments to runtime calls such as ``isinstance`` (GH#43711).
 
 Static AST analysis: runs on any Python 3.9+ and never imports targets.
 
@@ -156,6 +158,94 @@ class _RuntimeTypingImportFinder(ast.NodeVisitor):
                                  if alias.name in PY310_TYPING_NAMES)
 
 
+_TYPE_NAMES = frozenset({
+    "object", "str", "int", "float", "complex", "bool", "bytes", "bytearray",
+    "dict", "list", "tuple", "set", "frozenset", "type", "Any", "Callable",
+    "Path", "Sequence", "Mapping", "Iterable", "Iterator", "Union", "Optional",
+    "Type", "Literal", "Final", "ClassVar", "Dict", "List", "Tuple", "Set",
+})
+_ALIAS_HINT = ("guard the alias under 'if TYPE_CHECKING:' with "
+               "'from __future__ import annotations' or use typing.Union/Optional")
+
+
+def _name(expr: ast.expr) -> str:
+    if isinstance(expr, ast.Name):
+        return expr.id
+    return expr.attr if isinstance(expr, ast.Attribute) else ""
+
+
+def _type_operand(expr: ast.expr) -> bool:
+    if isinstance(expr, ast.Constant):
+        return expr.value is None
+    if isinstance(expr, ast.Subscript):
+        expr = expr.value
+    return _name(expr) in _TYPE_NAMES
+
+
+def _has_type_union(value: ast.expr) -> bool:
+    # Do not infer a type from arbitrary names, flag attributes or indexing.
+    return any(isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.BitOr)
+               and (_type_operand(expr.left) or _type_operand(expr.right))
+               for expr in ast.walk(value))
+
+
+class _RuntimeUnionExprFinder(ast.NodeVisitor):
+    """Check alias values in module/class scope and runtime calls in all scopes."""
+
+    def __init__(self) -> None:
+        self.findings: list[tuple[int, str]] = []
+        self._alias_scope = True
+
+    def visit_If(self, node: ast.If) -> None:
+        self.visit(node.test)
+        if not _is_guard(node.test):
+            for statement in node.body:
+                self.visit(statement)
+        for statement in node.orelse:
+            self.visit(statement)
+
+    def _scope(self, node: ast.AST, aliases: bool) -> None:
+        previous = self._alias_scope
+        self._alias_scope = aliases
+        self.generic_visit(node)
+        self._alias_scope = previous
+
+    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        self._scope(node, False)
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._scope(node, True)
+
+    def visit_Assign(self, node: ast.Assign | ast.AnnAssign) -> None:
+        value = node.value
+        if (self._alias_scope and isinstance(value, (ast.BinOp, ast.Subscript))
+                and _has_type_union(value)):
+            self.findings.append((value.lineno, _ALIAS_HINT))
+        if value is not None:
+            self.visit(value)
+
+    visit_AnnAssign = visit_Assign
+
+    def visit_Call(self, node: ast.Call) -> None:
+        name = _name(node.func)
+        if name in {"isinstance", "issubclass"} and len(node.args) >= 2:
+            if _uses_union_operator(node.args[1]):
+                self.findings.append((node.lineno, f"use a tuple of types in {name}, e.g. (A, B)"))
+        elif name == "cast" and node.args:
+            self._check_type_argument(node.args[0])
+        elif name == "TypeVar":
+            for keyword in node.keywords:
+                if keyword.arg == "bound":
+                    self._check_type_argument(keyword.value)
+        self.generic_visit(node)
+
+    def _check_type_argument(self, value: ast.expr) -> None:
+        if _uses_union_operator(value):
+            self.findings.append((value.lineno, "use typing.Union/Optional for runtime type arguments"))
+
+
 def check_file(path: Path) -> list[str]:
     """Return violation messages for one file; unparsable files are skipped."""
     try:
@@ -175,6 +265,11 @@ def check_file(path: Path) -> list[str]:
     messages.extend(
         f"{path}:{line}: typing.{name} does not exist on Python 3.9; {TYPING_FIX_HINT}"
         for line, name in sorted(set(typing_finder.findings)))
+    unions = _RuntimeUnionExprFinder()
+    unions.visit(tree)
+    messages.extend(
+        f"{path}:{line}: runtime PEP 604 union fails on Python 3.9; {hint}"
+        for line, hint in sorted(set(unions.findings)))
     return messages
 
 

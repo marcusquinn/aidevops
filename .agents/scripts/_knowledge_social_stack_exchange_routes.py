@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import time
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from _knowledge_social_stack_exchange import PageRequest
 from _knowledge_social_stack_exchange_contract import (
@@ -25,7 +25,8 @@ from _knowledge_social_stack_exchange_identity import (
 )
 
 Api = Callable[[str, dict[str, str]], ApiResult]
-PageResult = ApiResult | dict[str, Any]
+if TYPE_CHECKING:
+    PageResult = ApiResult | dict[str, Any]
 
 EXACT_READ_PATHS = frozenset(
     {

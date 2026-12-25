@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from functools import partial
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from _knowledge_social_discourse import (
     MAX_MESSAGE_PAGE_ITEMS,
@@ -34,8 +34,9 @@ from _knowledge_social_discourse_routes import (
 )
 
 Api = Callable[[str, dict[str, str]], ApiResult]
-PageResult = ApiResult | dict[str, Any]
-PageHandler = Callable[[Api, PageRequest, dict[str, Any]], PageResult]
+if TYPE_CHECKING:
+    PageResult = ApiResult | dict[str, Any]
+    PageHandler = Callable[[Api, PageRequest, dict[str, Any]], PageResult]
 
 
 def _snapshot_mode(request: PageRequest, snapshot: bool | None) -> bool:

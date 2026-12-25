@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 from urllib.parse import quote
 
 from _knowledge_social_nodebb import (
@@ -29,7 +29,8 @@ from _knowledge_social_nodebb_contract import (
 )
 
 Api = Callable[[str, dict[str, str]], ApiResult]
-PageResult = ApiResult | dict[str, Any]
+if TYPE_CHECKING:
+    PageResult = ApiResult | dict[str, Any]
 
 EXACT_READ_PATHS = frozenset(
     {"/api/self", "/api/config", "/api/v3/ping", "/api/notifications", "/api/v3/chats"}

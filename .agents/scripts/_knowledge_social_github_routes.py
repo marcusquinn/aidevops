@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 from urllib.parse import urlsplit
 
 from _knowledge_social_github import PageRequest, STREAMS
@@ -22,7 +22,8 @@ from _knowledge_social_github_identity import namespaced_id, node_id, provider_a
 
 RestApi = Callable[[str, dict[str, str]], ApiResult]
 GraphApi = Callable[[str, dict[str, Any]], ApiResult]
-PageResult = ApiResult | dict[str, Any]
+if TYPE_CHECKING:
+    PageResult = ApiResult | dict[str, Any]
 
 EXACT_READ_PATHS = frozenset(
     {

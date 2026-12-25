@@ -8,7 +8,7 @@ from __future__ import annotations
 import hashlib
 import os
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from _knowledge_social_telegram_contract import (
     CoverageDetail,
@@ -218,7 +218,8 @@ def _export_chats(request: TelegramRequest, root: dict[str, Any]) -> list[Any]:
     return raw_chats
 
 
-CoverageSpec = tuple[str, str, str | None, bool]
+if TYPE_CHECKING:
+    CoverageSpec = tuple[str, str, str | None, bool]
 
 
 def _select_coverage(
