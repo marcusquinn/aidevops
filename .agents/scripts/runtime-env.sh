@@ -58,6 +58,40 @@ aidevops_compose_path() {
 	return 0
 }
 
+# True when path lies under a shared package-manager prefix (Homebrew/Linuxbrew).
+aidevops_is_homebrew_prefix_path() {
+	case "${1:-}" in
+	/opt/homebrew | /opt/homebrew/* | /usr/local | /usr/local/* | */.linuxbrew | */.linuxbrew/*)
+		return 0
+		;;
+	esac
+	return 1
+}
+
+# Filter fallback package-manager roots through self-or-root trust so a
+# multi-user host never injects another user's Homebrew bin into PATH (GH#43708).
+# #aidevops:trust-boundary: skips untrusted /opt/homebrew, /usr/local, linuxbrew.
+_aidevops_filter_trusted_fallback_dirs() {
+	local fallback_path="$1"
+	local input_path="${2:-}"
+	local result=""
+	local dir=""
+	local -a dirs=()
+	IFS=':' read -r -a dirs <<<"$fallback_path"
+	for dir in ${dirs[@]+"${dirs[@]}"}; do
+		[[ "$dir" == /* && -d "$dir" ]] || continue
+		case ":${input_path}:" in
+		*":${dir}:"*) continue ;;
+		esac
+		if aidevops_is_homebrew_prefix_path "$dir"; then
+			aidevops_dir_chain_is_self_or_root_trusted "$dir" || continue
+		fi
+		result="${result:+${result}:}${dir}"
+	done
+	printf '%s' "$result"
+	return 0
+}
+
 # Normalise an inherited PATH for non-login environments: keep its order,
 # de-duplicate, and append generic system roots only as a fallback.
 aidevops_runtime_path() {
@@ -65,7 +99,8 @@ aidevops_runtime_path() {
 	local _arp_fallback="$AIDEVOPS_SYSTEM_PATH_FALLBACK"
 	[[ "${AIDEVOPS_PATH_PROFILE:-}" != "daemon" ]] || _arp_fallback="$AIDEVOPS_DAEMON_PATH_FALLBACK"
 	# Inherited entries are kept even if missing (they may appear later, e.g.
-	# a mounted toolchain); fallback roots are only added when present.
+	# a mounted toolchain); fallback roots are only added when present and trusted.
+	_arp_fallback=$(_aidevops_filter_trusted_fallback_dirs "$_arp_fallback" "$input_path")
 	_arp_fallback=$(aidevops_compose_path "$_arp_fallback")
 	AIDEVOPS_PATH_KEEP_MISSING=1 aidevops_compose_path "$input_path" "$_arp_fallback"
 	return 0
@@ -78,6 +113,7 @@ aidevops_runtime_path() {
 aidevops_service_path() {
 	local input_path="${1:-${PATH:-}}"
 	local stable_path=""
+	local fallback_path=""
 	if [[ -n "${HOME:-}" ]]; then
 		# npm global bin goes ahead of ~/.bun/bin so a stale Bun-global copy
 		# never shadows the npm copy the updater installs. Resolved once.
@@ -100,7 +136,8 @@ aidevops_service_path() {
 		stable_path="${HOME}/.aidevops/agents/scripts:${HOME}/.aidevops/bin:${HOME}/.local/bin:${_AIDEVOPS_NPM_GLOBAL_BIN:+${_AIDEVOPS_NPM_GLOBAL_BIN}:}${HOME}/.bun/bin"
 	fi
 	stable_path=$(AIDEVOPS_PATH_KEEP_MISSING=1 aidevops_compose_path "$stable_path")
-	input_path=$(aidevops_compose_path "$input_path" "$AIDEVOPS_DAEMON_PATH_FALLBACK")
+	fallback_path=$(_aidevops_filter_trusted_fallback_dirs "$AIDEVOPS_DAEMON_PATH_FALLBACK" "$input_path")
+	input_path=$(aidevops_compose_path "$input_path" "$fallback_path")
 	AIDEVOPS_PATH_KEEP_MISSING=1 aidevops_compose_path "$stable_path" "$input_path"
 	return 0
 }
@@ -177,6 +214,163 @@ aidevops_bootstrap_metadata() (
 	_stat_batch '%u %a' "$candidate" || return 1
 	return 0
 )
+
+# Same isolated metadata lookup including numeric GID for cross-user trust checks.
+aidevops_bootstrap_metadata_ugm() (
+	local candidate="$1"
+	PATH=$(command -p getconf PATH) || return 1
+	export PATH
+	unset _PORTABLE_STAT_LOADED
+	# shellcheck source=portable-stat.sh
+	source "${BASH_SOURCE[0]%/*}/portable-stat.sh" || return 1
+	_stat_batch '%u %g %a' "$candidate" || return 1
+	return 0
+)
+
+# #aidevops:trust-boundary (GH#43708): check whether a group-writable (0020)
+# self-owned path's group allows writes only from root or the owner (or on
+# macOS, the root-equivalent admin group when the owner is an admin member).
+_aidevops_group_is_trusted_for_owner() {
+	local gid="$1"
+	local euid="$2"
+	local cur_user="" darwin_platform="" grp_line="" grp_members="" member="" other_primary=""
+	local -a members=()
+	[[ "$gid" =~ ^[0-9]+$ && "$euid" =~ ^[0-9]+$ ]] || return 1
+	[[ "$gid" == "0" ]] && return 0
+	darwin_platform="$(printf '\104\141\162\167\151\156')"
+	if [[ "$(command -p uname -s 2>/dev/null || true)" == "$darwin_platform" ]]; then
+		if [[ "$gid" == "80" ]]; then
+			case " $(command -p id -G 2>/dev/null || true) " in
+			*" 80 "*) return 0 ;;
+			*) return 1 ;;
+			esac
+		fi
+		return 1
+	fi
+	cur_user="$(command -p id -un 2>/dev/null || true)"
+	[[ -n "$cur_user" ]] || return 1
+	grp_line="$(command -p getent group "$gid" 2>/dev/null)" || return 1
+	grp_members="${grp_line##*:}"
+	if [[ -n "$grp_members" ]]; then
+		IFS=',' read -r -a members <<<"$grp_members"
+		for member in ${members[@]+"${members[@]}"}; do
+			[[ -z "$member" || "$member" == "root" || "$member" == "$cur_user" ]] || return 1
+		done
+	fi
+	other_primary="$(
+		PATH=$(command -p getconf PATH) || exit 1
+		getent passwd 2>/dev/null | awk -F: -v g="$gid" -v u="$cur_user" '$4 == g && $3 != 0 && $1 != u { print $1; exit }'
+	)" || return 1
+	[[ -z "$other_primary" ]] || return 1
+	return 0
+}
+
+# #aidevops:trust-boundary (GH#43708): evaluate one stat entry (uid, gid, octal
+# mode) for self-or-root local tool trust. Distinct from root-only trust in
+# aidevops_dir_chain_is_trusted / aidevops_resolve_trusted_tool.
+_aidevops_owner_mode_is_trusted() {
+	local uid="$1"
+	local gid="$2"
+	local mode="$3"
+	local euid="$4"
+	local allow_sticky="${5:-0}"
+	local is_sticky="${6:-0}"
+	[[ "$uid" =~ ^[0-9]+$ && "$gid" =~ ^[0-9]+$ && "$mode" =~ ^[0-7]+$ && "$euid" =~ ^[0-9]+$ ]] || return 1
+	if [[ "$uid" == "0" ]]; then
+		if (((8#$mode & 0022) != 0)); then
+			[[ "$allow_sticky" == "1" && "$is_sticky" == "1" ]] || return 1
+		fi
+		return 0
+	fi
+	[[ "$uid" == "$euid" ]] || return 1
+	(((8#$mode & 0002) == 0)) || return 1
+	if (((8#$mode & 0020) != 0)); then
+		_aidevops_group_is_trusted_for_owner "$gid" "$euid" || return 1
+	fi
+	return 0
+}
+
+# #aidevops:trust-boundary (GH#43708): verify a directory chain is owned by the
+# current user or root, with no world-write, no untrusted group-write, and no
+# sticky leaf directory (sticky ancestors such as /tmp remain allowed).
+aidevops_dir_chain_is_self_or_root_trusted() {
+	local dir="$1"
+	local hops="${2:-0}"
+	local euid="${3:-}"
+	local physical="" metadata="" uid="" gid="" mode="" current="$dir" target=""
+	local is_sticky="0" allow_sticky="0"
+	[[ -n "$dir" && "$dir" == /* ]] || return 1
+	[[ "$hops" -lt 40 ]] || return 1
+	[[ -n "$euid" ]] || euid="$(command -p id -u 2>/dev/null || true)"
+	[[ "$euid" =~ ^[0-9]+$ ]] || return 1
+	physical=$(cd -P -- "$dir" 2>/dev/null && pwd -P) || return 1
+	[[ -k "$physical" ]] && return 1
+	while :; do
+		metadata=$(aidevops_bootstrap_metadata_ugm "$current") || return 1
+		IFS=' ' read -r uid gid mode <<<"$metadata"
+		if [[ -L "$current" ]]; then
+			[[ "$uid" == "0" || "$uid" == "$euid" ]] || return 1
+			target=$(command -p readlink "$current") || return 1
+			[[ "$target" == /* ]] || target="${current%/*}/$target"
+			aidevops_dir_chain_is_self_or_root_trusted "$target" "$((hops + 1))" "$euid" || return 1
+		else
+			is_sticky="0"
+			[[ -k "$current" ]] && is_sticky="1"
+			_aidevops_owner_mode_is_trusted "$uid" "$gid" "$mode" "$euid" "$allow_sticky" "$is_sticky" || return 1
+		fi
+		allow_sticky="1"
+		[[ "$current" == / ]] && break
+		current="${current%/*}"
+		[[ -n "$current" ]] || current=/
+	done
+	allow_sticky="0"
+	while :; do
+		metadata=$(aidevops_bootstrap_metadata_ugm "$physical") || return 1
+		IFS=' ' read -r uid gid mode <<<"$metadata"
+		is_sticky="0"
+		[[ -k "$physical" ]] && is_sticky="1"
+		_aidevops_owner_mode_is_trusted "$uid" "$gid" "$mode" "$euid" "$allow_sticky" "$is_sticky" || return 1
+		allow_sticky="1"
+		[[ "$physical" == "/" ]] && break
+		physical="${physical%/*}"
+		[[ -n "$physical" ]] || physical="/"
+	done
+	return 0
+}
+
+# #aidevops:trust-boundary (GH#43708): verify an executable, every symlink hop,
+# and both logical and physical parent directory chains are controlled only by
+# the current user or root (prevents cross-user binary execution on shared hosts).
+aidevops_executable_is_self_or_root_trusted() {
+	local candidate="$1"
+	local euid="${2:-}"
+	local current="$candidate" directory="" link="" metadata="" uid="" gid="" mode=""
+	local hops=0
+	[[ -n "$candidate" && "$candidate" == /* && -f "$candidate" && -x "$candidate" ]] || return 1
+	[[ -n "$euid" ]] || euid="$(command -p id -u 2>/dev/null || true)"
+	[[ "$euid" =~ ^[0-9]+$ ]] || return 1
+	while :; do
+		aidevops_dir_chain_is_self_or_root_trusted "${current%/*}/" 0 "$euid" || return 1
+		metadata=$(aidevops_bootstrap_metadata_ugm "$current") || return 1
+		IFS=' ' read -r uid gid mode <<<"$metadata"
+		if [[ -L "$current" ]]; then
+			[[ "$uid" == "0" || "$uid" == "$euid" ]] || return 1
+			[[ "$hops" -lt 40 ]] || return 1
+			directory=$(cd -P -- "${current%/*}/" 2>/dev/null && pwd -P) || return 1
+			link=$(command -p readlink "$current") || return 1
+			case "$link" in
+			/*) current="$link" ;;
+			*) current="${directory%/}/${link}" ;;
+			esac
+			hops=$((hops + 1))
+			continue
+		fi
+		[[ -f "$current" && -x "$current" ]] || return 1
+		_aidevops_owner_mode_is_trusted "$uid" "$gid" "$mode" "$euid" 0 0 || return 1
+		break
+	done
+	return 0
+}
 
 # Bootstrap only: root ownership, no group/other writes; sticky ancestors allowed.
 aidevops_dir_chain_is_trusted() {

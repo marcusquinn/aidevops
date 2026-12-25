@@ -555,13 +555,17 @@ NODE
 }
 
 # _append_node_dirs_to_path prefix
-# Appends prefix/bin and keg-only node bin dirs containing node to PATH.
+# Appends trusted prefix/bin and keg-only node bin dirs containing node to PATH.
 _append_node_dirs_to_path() {
 	local prefix="$1"
 	local dir=""
 	[[ -n "$prefix" && -d "$prefix" ]] || return 0
 	for dir in "$prefix/bin" "$prefix"/opt/node@*/bin "$prefix/opt/node/bin"; do
 		[[ -d "$dir" && -x "$dir/node" ]] || continue
+		# #aidevops:trust-boundary (GH#43708): skip Homebrew dirs owned by another user.
+		if declare -F aidevops_executable_is_self_or_root_trusted >/dev/null 2>&1; then
+			aidevops_executable_is_self_or_root_trusted "$dir/node" || continue
+		fi
 		case ":${PATH}:" in
 		*":${dir}:"*) ;;
 		*) PATH="${PATH:+$PATH:}${dir}" ;;
@@ -572,15 +576,26 @@ _append_node_dirs_to_path() {
 
 # _ensure_node_npm_on_path
 # Background services may run with a frozen PATH lacking node (GH#40815).
-# When node or npm is unresolved, append Homebrew bin and keg-only node dirs.
+# When node or npm is unresolved, append trusted Homebrew bin and keg-only node dirs.
 _ensure_node_npm_on_path() {
 	if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then
 		return 0
 	fi
-	local brew_prefix=""
+	if ! declare -F aidevops_executable_is_self_or_root_trusted >/dev/null 2>&1; then
+		local runtime_env="${INSTALL_DIR:-${BASH_SOURCE[0]%/*}/../../..}/.agents/scripts/runtime-env.sh"
+		[[ -f "$runtime_env" ]] || runtime_env="${HOME}/.aidevops/agents/scripts/runtime-env.sh"
+		if [[ -f "$runtime_env" ]]; then
+			# shellcheck source=../../runtime-env.sh
+			AIDEVOPS_RUNTIME_ENV_LIBRARY_ONLY=1 source "$runtime_env" || true
+		fi
+	fi
+	local brew_prefix="" brew_bin=""
 	local prefix=""
-	if command -v brew >/dev/null 2>&1; then
-		brew_prefix=$(brew --prefix 2>/dev/null) || brew_prefix=""
+	if brew_bin=$(command -v brew 2>/dev/null) && [[ -n "$brew_bin" ]]; then
+		if ! declare -F aidevops_executable_is_self_or_root_trusted >/dev/null 2>&1 ||
+			aidevops_executable_is_self_or_root_trusted "$brew_bin"; then
+			brew_prefix=$("$brew_bin" --prefix 2>/dev/null) || brew_prefix=""
+		fi
 	fi
 	for prefix in "$brew_prefix" /opt/homebrew /usr/local; do
 		_append_node_dirs_to_path "$prefix"

@@ -475,12 +475,16 @@ find_opencode_config() {
 # Return latest Homebrew python@3.x formula (e.g. python@3.13).
 # Returns 0 and prints formula on success, 1 if unavailable.
 get_latest_homebrew_python_formula() {
-	if ! command -v brew >/dev/null 2>&1; then
+	local brew_bin=""
+	brew_bin=$(command -v brew 2>/dev/null || true)
+	[[ -n "$brew_bin" ]] || return 1
+	if declare -F aidevops_executable_is_self_or_root_trusted >/dev/null 2>&1 &&
+		! aidevops_executable_is_self_or_root_trusted "$brew_bin"; then
 		return 1
 	fi
 
 	local latest_formula
-	latest_formula=$(brew search --formula '/^python@3\.[0-9]+$/' 2>/dev/null |
+	latest_formula=$("$brew_bin" search --formula '/^python@3\.[0-9]+$/' 2>/dev/null |
 		sort -t. -k2 -n -r | head -n 1)
 
 	if [[ -n "$latest_formula" ]]; then
@@ -491,7 +495,7 @@ get_latest_homebrew_python_formula() {
 	return 1
 }
 
-# Find best python3 binary (prefer Homebrew/pyenv over system)
+# Find best python3 binary (prefer trusted Homebrew/pyenv over system)
 find_python3() {
 	local candidates=(
 		"/opt/homebrew/bin/python3"
@@ -500,18 +504,23 @@ find_python3() {
 	)
 
 	# Add installed Homebrew versioned Python paths (including keg-only formulae)
-	if command -v brew >/dev/null 2>&1; then
+	local brew_bin=""
+	brew_bin=$(command -v brew 2>/dev/null || true)
+	if [[ -n "$brew_bin" ]] && {
+		! declare -F aidevops_executable_is_self_or_root_trusted >/dev/null 2>&1 ||
+			aidevops_executable_is_self_or_root_trusted "$brew_bin"
+	}; then
 		local formula
 		while IFS= read -r formula; do
 			[[ -z "$formula" ]] && continue
 			local prefix
-			prefix=$(brew --prefix "$formula" 2>/dev/null || true)
+			prefix=$("$brew_bin" --prefix "$formula" 2>/dev/null || true)
 			[[ -z "$prefix" ]] && continue
 			local minor
 			minor="${formula#python@3.}"
 			candidates+=("$prefix/bin/python3")
 			candidates+=("$prefix/bin/python3.${minor}")
-		done < <(brew list --formula 2>/dev/null | awk '/^python@3\.[0-9]+$/ {print}')
+		done < <("$brew_bin" list --formula 2>/dev/null | awk '/^python@3\.[0-9]+$/ {print}')
 	fi
 
 	# Fallback to python3 on PATH
@@ -527,6 +536,10 @@ find_python3() {
 	local candidate
 	for candidate in "${candidates[@]}"; do
 		[[ -x "$candidate" ]] || continue
+		# #aidevops:trust-boundary (GH#43708): skip python3 binaries owned by another user.
+		if declare -F aidevops_executable_is_self_or_root_trusted >/dev/null 2>&1; then
+			aidevops_executable_is_self_or_root_trusted "$candidate" || continue
+		fi
 		if [[ "$seen_candidates" == *" ${candidate} "* ]]; then
 			continue
 		fi

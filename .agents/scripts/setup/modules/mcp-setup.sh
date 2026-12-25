@@ -171,6 +171,11 @@ resolve_mcp_binary_path() {
 
 	for path in "${search_paths[@]}"; do
 		if [[ -x "$path" ]]; then
+			# #aidevops:trust-boundary (GH#43708): skip Homebrew binaries owned by another user.
+			if declare -F aidevops_is_homebrew_prefix_path >/dev/null 2>&1 &&
+				aidevops_is_homebrew_prefix_path "$path"; then
+				aidevops_executable_is_self_or_root_trusted "$path" || continue
+			fi
 			resolved="$path"
 			break
 		fi
@@ -720,6 +725,11 @@ _setup_opencode_plugins_resolve_binary() {
 		"${HOME}/.npm-global/bin/${binary_name}" \
 		"${HOME}/.bun/bin/${binary_name}"; do
 		[[ -n "$candidate" && -x "$candidate" ]] || continue
+		# #aidevops:trust-boundary (GH#43708): skip Homebrew binaries owned by another user.
+		if declare -F aidevops_is_homebrew_prefix_path >/dev/null 2>&1 &&
+			aidevops_is_homebrew_prefix_path "$candidate"; then
+			aidevops_executable_is_self_or_root_trusted "$candidate" || continue
+		fi
 		printf '%s\n' "$candidate"
 		return 0
 	done

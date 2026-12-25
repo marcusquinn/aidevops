@@ -81,4 +81,43 @@ ln -s "$workspace/chain/hop2" "$workspace/chain/hop1"
 resolved=$(aidevops_physical_path "$workspace/chain/hop1") || fail "symlink chain not resolved"
 [[ "$resolved" == "$(readlink -f "$SCRIPT_DIR/git")" ]] || fail "symlink chain resolved wrongly: $resolved"
 
-printf 'PASS: PATH-only resolution, inherited-before-system order, shim skip, trusted lookup, override\n'
+# 6. Cross-user / self-or-root local tool trust boundary (GH#43708).
+# Pure ownership/mode policy matrix (independent of local UIDs):
+_aidevops_owner_mode_is_trusted 0 0 755 502 0 0 || fail "root 755 rejected"
+! _aidevops_owner_mode_is_trusted 0 80 775 502 0 0 || fail "root group-writable 775 accepted"
+! _aidevops_owner_mode_is_trusted 0 0 777 502 0 0 || fail "root world-writable leaf accepted"
+_aidevops_owner_mode_is_trusted 0 0 1777 502 1 1 || fail "root sticky ancestor 1777 rejected"
+! _aidevops_owner_mode_is_trusted 0 0 1777 502 0 1 || fail "root sticky leaf 1777 accepted"
+! _aidevops_owner_mode_is_trusted 501 80 755 502 0 0 || fail "foreign-owned 755 accepted for isolated user"
+! _aidevops_owner_mode_is_trusted 501 80 775 502 0 0 || fail "foreign-owned 775 accepted for isolated user"
+_aidevops_owner_mode_is_trusted 502 20 755 502 0 0 || fail "self-owned 755 rejected"
+! _aidevops_owner_mode_is_trusted 502 20 777 502 0 0 || fail "self-owned world-writable 777 accepted"
+if [[ "$(uname -s)" == "Darwin" ]]; then
+	! _aidevops_owner_mode_is_trusted 502 20 775 502 0 0 || fail "self-owned staff-writable 775 accepted on macOS"
+fi
+
+# Real-filesystem checks: self-owned 0755 passes; world-writable dir/file/symlink target fails.
+# Keep outer $workspace 0700 so no other local user can traverse into the test fixtures.
+mkdir -p "$workspace/safe-bin" "$workspace/world-dir" "$workspace/link-dir"
+chmod 700 "$workspace"
+chmod 755 "$workspace/safe-bin" "$workspace/link-dir"
+fixture_world_mode="0757"
+chmod "$fixture_world_mode" "$workspace/world-dir"
+printf '#!/bin/sh\necho ok\n' >"$workspace/safe-bin/tool"
+printf '#!/bin/sh\necho ok\n' >"$workspace/safe-bin/world-tool"
+printf '#!/bin/sh\necho ok\n' >"$workspace/world-dir/tool"
+chmod 755 "$workspace/safe-bin/tool" "$workspace/world-dir/tool"
+chmod "$fixture_world_mode" "$workspace/safe-bin/world-tool"
+ln -s "$workspace/world-dir/tool" "$workspace/link-dir/bad-link"
+ln -s "$workspace/safe-bin/tool" "$workspace/link-dir/good-link"
+aidevops_executable_is_self_or_root_trusted "$workspace/safe-bin/tool" || fail "safe self-owned tool rejected"
+aidevops_executable_is_self_or_root_trusted "$workspace/link-dir/good-link" || fail "safe symlink to self-owned tool rejected"
+! aidevops_executable_is_self_or_root_trusted "$workspace/safe-bin/world-tool" || fail "world-writable executable accepted"
+! aidevops_executable_is_self_or_root_trusted "$workspace/world-dir/tool" || fail "executable inside world-writable dir accepted"
+! aidevops_executable_is_self_or_root_trusted "$workspace/link-dir/bad-link" || fail "symlink to untrusted dir accepted"
+# Existing root-only resolver remains strictly root-only (never accepts self-owned tools).
+if [[ "$(id -u)" -ne 0 ]] && aidevops_resolve_trusted_tool tool "$workspace/safe-bin" >/dev/null 2>&1; then
+	fail "aidevops_resolve_trusted_tool accepted self-owned tool (must remain root-only)"
+fi
+
+printf 'PASS: PATH-only resolution, inherited-before-system order, shim skip, trusted lookup, cross-user trust, override\n'

@@ -337,19 +337,29 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
 	# Apply strict mode and re-exec under modern bash for CLI invocations.
 	set -euo pipefail
 
-	# shellcheck disable=SC2292
-	if [ "${AIDEVOPS_BASH_REEXECED:-}" != "1" ]; then
-		_cli_modern_bash=""
-		if [ -x "/opt/homebrew/bin/bash" ]; then
-			_cli_modern_bash="/opt/homebrew/bin/bash"
-		elif [ -x "/usr/local/bin/bash" ]; then
-			_cli_modern_bash="/usr/local/bin/bash"
+	# #aidevops:trust-boundary (GH#43708): never re-exec into another user's bash.
+	if [[ "${AIDEVOPS_NO_BASH_REEXEC:-0}" != "1" && "${AIDEVOPS_BASH_REEXECED:-}" != "1" && "${BASH_VERSINFO[0]:-3}" -lt 4 ]]; then
+		_cli_runtime_env="${BASH_SOURCE[0]%/*}/runtime-env.sh"
+		if [[ -f "$_cli_runtime_env" ]]; then
+			# shellcheck source=runtime-env.sh
+			AIDEVOPS_RUNTIME_ENV_LIBRARY_ONLY=1 source "$_cli_runtime_env" || true
 		fi
-		if [ -n "$_cli_modern_bash" ] && [ "${BASH_VERSINFO[0]:-3}" -lt 4 ]; then
-			export AIDEVOPS_BASH_REEXECED=1
-			exec "$_cli_modern_bash" "$0" "$@"
+		unset _cli_runtime_env
+		if declare -F aidevops_executable_is_self_or_root_trusted >/dev/null 2>&1; then
+			_cli_modern_bash=""
+			for _cli_candidate in "/opt/homebrew/bin/bash" "/usr/local/bin/bash"; do
+				if aidevops_executable_is_self_or_root_trusted "$_cli_candidate"; then
+					_cli_modern_bash="$_cli_candidate"
+					break
+				fi
+			done
+			unset _cli_candidate
+			if [[ -n "$_cli_modern_bash" ]]; then
+				export AIDEVOPS_BASH_REEXECED=1
+				exec "$_cli_modern_bash" "$0" "$@"
+			fi
+			unset _cli_modern_bash
 		fi
-		unset _cli_modern_bash
 	fi
 
 	_cli_owner="${1:-}"
