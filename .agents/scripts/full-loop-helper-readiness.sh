@@ -495,11 +495,13 @@ _full_loop_accept_rbg_override() {
 }
 
 #######################################
-# Pulse parity (GH#27137, GH#39227): after required checks pass, a terminal
-# non-required failure that the pulse classifiers do not treat as advisory
-# (infrastructure, Qlty companions, provider quota, configured advisories)
-# blocks the merge. Pending non-required checks never block. Snapshot read
-# failures defer the merge; they are neither a pass nor a CI failure.
+# Pulse parity (GH#27137, GH#39227, GH#43722): after required checks pass, a
+# terminal non-required failure that the pulse classifiers do not treat as
+# advisory (infrastructure, Qlty companions, provider quota, configured
+# advisories) blocks the merge. Pending non-required checks never block once
+# required checks have passed; when no required contexts are configured, active
+# checks or head workflow runs remain pending. Snapshot read failures defer the
+# merge; they are neither a pass nor a CI failure.
 # Args: $1=pr_number, $2=repo, $3=verified head, $4=required checks JSON
 # Returns: 0=acceptable, 1=blocked or deferred
 #######################################
@@ -544,7 +546,16 @@ _full_loop_enforce_nonrequired_check_gate() {
 	fi
 	kind="${_PULSE_MERGE_PREFLIGHT_BLOCKER_KIND:-}"
 	case "$kind" in
-	"$PMRC_BLOCKER_CHECKS_ACTIVE") return 0 ;; # only pending non-required checks
+	"$PMRC_BLOCKER_CHECKS_ACTIVE")
+		if [[ -n "$required_contexts" ]]; then
+			return 0 # only pending non-required checks after required checks passed
+		fi
+		FULL_LOOP_PR_CHECK_STATUS="${_FULL_LOOP_CHECK_PENDING:-pending}"
+		export FULL_LOOP_PR_CHECK_STATUS
+		_full_loop_persist_pr_check_evidence "$FULL_LOOP_PR_CHECK_STATUS" "$verified_head" "active-checks-pending" || true
+		print_info "PR #${pr_number} has active checks or workflow runs at the current head (no required checks configured); waiting before merge (GH#43722)"
+		return 1
+		;;
 	"$PMRC_BLOCKER_CHECKS_FAILED") ;;
 	*)
 		FULL_LOOP_REQUIRED_CHECKS_ERROR_EVIDENCE="nonrequired-snapshot-unavailable"
