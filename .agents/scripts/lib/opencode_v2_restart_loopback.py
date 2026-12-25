@@ -5,9 +5,10 @@
 
 from __future__ import annotations
 
+import http.client
 import os
 from pathlib import Path
-from typing import Any, Callable
+from typing import Callable
 
 try:
     from .opencode_v2_restart_io import as_safe_id
@@ -29,7 +30,7 @@ def _collect_active_api(
 ) -> None:
     try:
         active_payload = _get_local(url, headers, "/api/session/active").get("data")
-    except OSError:
+    except (OSError, ValueError, http.client.HTTPException):
         return
     if not isinstance(active_payload, dict):
         return
@@ -50,7 +51,7 @@ def _collect_shell_api(
 ) -> None:
     try:
         shell_status, shell_payload = _get_local_status(url, headers, "/api/shell")
-    except OSError:
+    except (OSError, ValueError, http.client.HTTPException):
         return
     if shell_status != 200 or not isinstance(shell_payload, dict):
         return
@@ -82,7 +83,7 @@ def collect_loopback_candidates(
     url, headers = endpoint
     try:
         info = _get_local(url, headers, "/api/info")
-    except OSError:
+    except (OSError, ValueError, http.client.HTTPException):
         return
     if info.get("pid") != old_pid:
         return

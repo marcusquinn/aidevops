@@ -245,6 +245,24 @@ else
 	_fail "verify-health healthy check failed: rc=$ok_rc adv_exists=$([[ -e "$ADV_FILE" ]] && echo yes || echo no)"
 fi
 
+# Missing URL in service.json is treated as unhealthy (never clears failure advisory on PID-only stub).
+mv "${V2_STATE}/opencode/service.json" "${V2_STATE}/opencode/service.json.bak"
+jq -n --argjson pid "$SRV_PID" '{pid: $pid}' >"${V2_STATE}/opencode/service.json"
+no_url_rc=0
+HOME="$FAKE_HOME" AIDEVOPS_V2_TOAST_DIR="$TOAST_DIR" AIDEVOPS_ADVISORIES_DIR="$ADV_DIR" \
+	AIDEVOPS_OPENCODE_V2_HEALTH_TIMEOUT_SECONDS="0.2" bash -c '
+		set -euo pipefail
+		source "'"${SCRIPTS_DIR}"'/opencode-v2-restart-recovery-lib.sh"
+		opencode_v2_restart_verify_health "'"$V2_STATE"'" 0 "agent_deploy"
+	' || no_url_rc=$?
+mv "${V2_STATE}/opencode/service.json.bak" "${V2_STATE}/opencode/service.json"
+if [[ "$no_url_rc" -ne 0 && -f "$ADV_FILE" ]] && grep -Fq "missing loopback URL" "$ADV_FILE"; then
+	_pass "verify-health rejects PID-only service.json without loopback URL"
+else
+	_fail "verify-health missing-URL rejection failed: rc=$no_url_rc adv='$(cat "$ADV_FILE" 2>/dev/null || true)'"
+fi
+rm -f "$ADV_FILE"
+
 echo "Test 4: symlink refusal (#aidevops:trust-boundary)"
 VICTIM="${SANDBOX}/victim.txt"
 printf 'keep-untouched\n' >"$VICTIM"

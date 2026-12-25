@@ -59,11 +59,11 @@ export function captureDeadServePresence(root, {
   now = Date.now(),
 } = {}) {
   const parsed = readValidPresenceRecords(root);
-  const tokens = tokenFn(parsed.map((record) => record.pid));
+  const tokens = tokenFn([...parsed.map((record) => record.pid), currentPid]);
   const interrupted = [];
   const deadServeKeepalive = [];
   for (const record of parsed) {
-    if (record.kind !== "serve" || record.interface || record.pid === currentPid) continue;
+    if (record.kind !== "serve" || record.interface) continue;
     if (isLivePresence(record, tokens)) continue;
     const item = toInterruptedRecord(record);
     if (item) interrupted.push(item);

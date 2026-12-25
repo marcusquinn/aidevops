@@ -395,3 +395,63 @@ test("GH#43709 trust-boundary refuses symlinked snapshot and settings files", as
   // Confirm victim file was not overwritten.
   assert.equal(JSON.parse(readFileSync(victim, "utf8")).consumed_by, null);
 });
+
+test("GH#43709 preserves permission state, handles PID reuse via start_token, and retains transient lookup failures", async () => {
+  const clock = 1_761_000_000_000;
+  writeFileSync(settingsFile, `${JSON.stringify({ runtime: { opencode: { auto_resume_interrupted: true } } })}\n`);
+  store.writeJsonAtomic(join(root, "keepalive", "ses_permKeep.json"), {
+    v: 1, on: true, set_at: clock - 900_000, expires_at: clock + 3_600_000,
+    idle_threshold_s: 600, base_idle_threshold_s: 600, consecutive_no_progress: 0, last_wake_ms: 0, wake_times: [],
+  });
+  // Snapshot shares process.pid (PID reuse after reboot) but has a distinct prior start_token.
+  writeSnapshot({
+    version: 1,
+    restart_id: "rst_edge_01",
+    reason: "reboot_pid_reuse",
+    old_pid: process.pid,
+    old_start_token: "ps:Thu Dec 24 00:00:00 2026",
+    restarted_at: "2026-12-25T17:00:00Z",
+    restarted_epoch: Math.floor(clock / 1000) - 2,
+    interrupted_sessions: [
+      { session_id: "ses_permKeep", status: "permission", background_jobs: 0, was_permission: true },
+      { session_id: "ses_transient1", status: "busy", background_jobs: 0, was_permission: false },
+    ],
+    keepalive_sessions: ["ses_permKeep"],
+    consumed_by: null,
+  });
+
+  let failTransient = true;
+  const baseSessions = {
+    ses_permKeep: { id: "ses_permKeep", title: "Perm KA", location: { directory: root } },
+    ses_transient1: { id: "ses_transient1", title: "Transient", location: { directory: root } },
+  };
+  const ctx = fakeCtx(baseSessions);
+  const origGet = ctx.session.get;
+  ctx.session.get = async ({ sessionID }) => {
+    if (sessionID === "ses_transient1" && failTransient) throw new Error("ECONNRESET");
+    return origGet({ sessionID });
+  };
+
+  const hooks = makeHooks(ctx, { stateHome, settingsFile, now: () => clock });
+  await hooks.rehydrate();
+
+  // Permission session keeps status="permission" so keepalivePass skips it.
+  const byId = new Map(store.readPresence(root).map((rec) => [rec.session_id, rec]));
+  assert.equal(byId.get("ses_permKeep")?.status, "permission", "captured permission state preserved on rehydrate");
+  const kaRow = keepalivePass(root, { now: clock, send: false }).find((row) => row.session_id === "ses_permKeep");
+  assert.equal(kaRow?.reason, "permission-pending");
+  assert.equal(ctx.calls.synthetic.length, 0, "permission session not woken and transient session deferred");
+
+  // Snapshot remains unconsumed with only the unresolved transient candidate.
+  const pendingSnap = JSON.parse(readFileSync(restartRecoverySnapshotPath(stateHome), "utf8"));
+  assert.equal(pendingSnap.consumed_by, null);
+  assert.deepEqual(pendingSnap.interrupted_sessions.map((item) => item.session_id), ["ses_transient1"]);
+
+  // Once transient error clears, retry recovers ses_transient1 and consumes the snapshot.
+  failTransient = false;
+  await recoverV2RestartSessions({ bus: hooks.bus, ctx, stateHome, settingsFile });
+  assert.equal(ctx.calls.synthetic.length, 1);
+  assert.equal(ctx.calls.synthetic[0].sessionID, "ses_transient1");
+  const finalSnap = JSON.parse(readFileSync(restartRecoverySnapshotPath(stateHome), "utf8"));
+  assert.equal(finalSnap.consumed_by?.pid, process.pid);
+});

@@ -12,24 +12,16 @@
 import { homedir } from "node:os";
 
 import * as store from "./session-bus-store.mjs";
-import { deliverToIdle, sendIdleNotices } from "./session-bus-delivery.mjs";
-import { keepaliveActive, readKeepalive } from "./session-bus-keepalive.mjs";
+import { recoverSingleCandidate, rehydrateKeepaliveSessions } from "./session-bus-restart-deliver.mjs";
 import {
-  claimRecoveryMarker,
   isAutoResumeInterruptedEnabled,
   pruneRestartRecoveryMarkers,
 } from "./session-bus-restart-markers.mjs";
-import {
-  buildRestartText,
-  defaultNormalizeInfo,
-  emitSummaryToast,
-  fetchActiveRootSession,
-  rehydrateIdleSession,
-} from "./session-bus-restart-notices.mjs";
+import { defaultNormalizeInfo, emitSummaryToast } from "./session-bus-restart-notices.mjs";
 import { captureDeadServePresence } from "./session-bus-restart-presweep.mjs";
 import {
   collectKeepaliveIds,
-  markSnapshotConsumed,
+  finalizeSnapshot,
   mergeCandidates,
   readPendingSnapshot,
   resolveV2StateHome,
@@ -44,58 +36,10 @@ export {
   restartRecoverySnapshotPath,
 };
 
-const MAX_AUTO_RESUME_PER_RESTART = 8;
-
 function isEligibleServeBus(bus, ctx) {
   if (!bus || bus.disposed || bus.kind !== "serve") return false;
   if (bus.remote || !bus.wakeable) return false;
   return typeof ctx?.session?.get === "function";
-}
-
-function shouldAutoResume(candidate, context) {
-  if (candidate.wasPermission || context.summary.resumed >= MAX_AUTO_RESUME_PER_RESTART) return false;
-  return context.autoResumeSetting || keepaliveActive(readKeepalive(context.bus.root, candidate.sessionID), context.now);
-}
-
-async function recoverSingleCandidate(candidate, context) {
-  const { bus, ctx, normalizeInfo, now, summary, reportedHandles, log } = context;
-  const info = await fetchActiveRootSession(ctx, candidate.sessionID, normalizeInfo);
-  if (!info) {
-    summary.skipped += 1;
-    return;
-  }
-  const state = rehydrateIdleSession(bus, info, candidate.lastActivityMs);
-  if (!claimRecoveryMarker(bus.root, candidate.restartId, candidate.sessionID, now)) {
-    summary.skipped += 1;
-    return;
-  }
-  sendIdleNotices(bus, candidate.sessionID, state, { exited: true });
-  const wake = shouldAutoResume(candidate, context);
-  const text = buildRestartText(candidate, wake);
-  try {
-    if (wake) {
-      store.sendRestartWake(bus.root, { to: candidate.sessionID, toHandle: state.handle, text, now });
-      if (await deliverToIdle(bus, candidate.sessionID, state)) summary.resumed += 1;
-    } else {
-      store.sendRestartNotice(bus.root, { to: candidate.sessionID, toHandle: state.handle, text, now });
-    }
-    summary.reported += 1;
-    reportedHandles.push(state.handle || candidate.sessionID);
-  } catch (error) {
-    log("WARN", `[session-bus] restart recovery notice skipped for ${candidate.sessionID}: ${error?.message ?? error}`);
-  }
-}
-
-async function rehydrateKeepaliveSessions(keepaliveMap, handledIds, context) {
-  const { bus, ctx, normalizeInfo, now, summary } = context;
-  for (const [sessionID, fallbackActivityMs] of keepaliveMap) {
-    if (bus.disposed || handledIds.has(sessionID)) continue;
-    if (!keepaliveActive(readKeepalive(bus.root, sessionID), now)) continue;
-    const info = await fetchActiveRootSession(ctx, sessionID, normalizeInfo);
-    if (!info) continue;
-    rehydrateIdleSession(bus, info, fallbackActivityMs);
-    summary.rehydratedKeepalive += 1;
-  }
 }
 
 /**
@@ -119,19 +63,23 @@ export async function recoverV2RestartSessions({
   if (!isEligibleServeBus(bus, ctx)) return summary;
 
   const now = bus.now();
+  const startToken = bus.presence.processToken();
   const effectiveStateHome = stateHome === null ? null : (stateHome || resolveV2StateHome(env, home));
-  const snapshot = effectiveStateHome ? readPendingSnapshot(effectiveStateHome, currentPid, now) : null;
+  const snapshot = effectiveStateHome ? readPendingSnapshot(effectiveStateHome, currentPid, now, startToken) : null;
   const interrupted = mergeCandidates(snapshot?.data || null, preSweep, now);
   const keepaliveMap = collectKeepaliveIds(snapshot?.data || null, preSweep);
+  const unresolvedIds = new Set();
   if (interrupted.length === 0 && keepaliveMap.size === 0) {
-    markSnapshotConsumed(snapshot, currentPid, bus.presence.processToken(), now);
+    finalizeSnapshot(snapshot, { currentPid, startToken, now, unresolvedIds });
     return summary;
   }
 
   const autoResumeSetting = isAutoResumeInterruptedEnabled(env, home, { settingsFile });
   const reportedHandles = [];
   const handledIds = new Set();
-  const context = { bus, ctx, normalizeInfo, now, autoResumeSetting, summary, reportedHandles, log };
+  const context = {
+    bus, ctx, normalizeInfo, now, autoResumeSetting, summary, reportedHandles, unresolvedIds, queuedWakes: 0, log,
+  };
   for (const candidate of interrupted) {
     if (bus.disposed) break;
     handledIds.add(candidate.sessionID);
@@ -139,7 +87,7 @@ export async function recoverV2RestartSessions({
   }
   await rehydrateKeepaliveSessions(keepaliveMap, handledIds, context);
   await emitSummaryToast(tui, bus.client, reportedHandles, summary.resumed);
-  markSnapshotConsumed(snapshot, currentPid, bus.presence.processToken(), now);
+  finalizeSnapshot(snapshot, { currentPid, startToken, now, unresolvedIds });
   return summary;
 }
 

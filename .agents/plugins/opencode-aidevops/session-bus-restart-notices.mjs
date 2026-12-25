@@ -15,14 +15,21 @@ function isArchivedOrDeleted(info) {
   return Boolean(info?.archived === true || info?.deleted === true || info?.time?.archived || info?.time?.deleted);
 }
 
+function isNotFoundError(error) {
+  if (error?.status === 404 || error?.statusCode === 404 || error?.code === "ENOENT") return true;
+  return /\bnot[\s_-]?found\b/i.test(String(error?.message || ""));
+}
+
 export async function fetchActiveRootSession(ctx, sessionID, normalizeInfo) {
   try {
     const raw = await ctx.session.get({ sessionID });
     const info = normalizeInfo(raw);
-    if (!info || info.id !== sessionID || info.parentID || isArchivedOrDeleted(raw)) return null;
-    return info;
-  } catch {
-    return null;
+    if (!info || info.id !== sessionID || info.parentID || isArchivedOrDeleted(raw)) {
+      return { status: "excluded", info: null };
+    }
+    return { status: "ok", info };
+  } catch (error) {
+    return { status: isNotFoundError(error) ? "excluded" : "transient", info: null };
   }
 }
 
@@ -32,16 +39,16 @@ function hostUpdatedMs(info) {
   return updated > 1e12 ? updated : updated * 1000;
 }
 
-export function rehydrateIdleSession(bus, info, fallbackActivityMs) {
+export function rehydrateRecoveredSession(bus, info, fallbackActivityMs, { wasPermission = false } = {}) {
   bus.tree.remember(info);
   const existing = bus.sessions.get(info.id);
-  if (existing && existing.status === "busy") return existing;
+  if (existing && (existing.status === "busy" || existing.status === "permission")) return existing;
   const state = bus.state(info.id);
   if (info.title) state.title = info.title;
   if (info.directory) state.directory = info.directory;
   const activityMs = fallbackActivityMs ?? hostUpdatedMs(info);
   if (activityMs !== null) state.lastActivityMs = activityMs;
-  state.status = "idle";
+  state.status = wasPermission ? "permission" : "idle";
   state.written = state.title;
   bus.writePresence(state);
   return state;

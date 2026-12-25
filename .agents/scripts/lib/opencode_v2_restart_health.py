@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import http.client
 import os
 from pathlib import Path
 import time
@@ -50,10 +51,11 @@ def _check_loopback_info(service_file: Path, expected_pid: int) -> tuple[bool, s
     url, headers = endpoint
     try:
         info = _get_local(url, headers, "/api/info")
-    except OSError as exc:
+    except (OSError, ValueError, http.client.HTTPException) as exc:
         return False, f"loopback /api/info unreachable ({exc.__class__.__name__})"
-    if info.get("pid") != expected_pid:
-        return False, f"loopback /api/info pid mismatch (expected {expected_pid}, got {info.get('pid')!r})"
+    if not isinstance(info, dict) or info.get("pid") != expected_pid:
+        got_pid = info.get("pid") if isinstance(info, dict) else None
+        return False, f"loopback /api/info pid mismatch (expected {expected_pid}, got {got_pid!r})"
     return True, "ok"
 
 
@@ -64,9 +66,11 @@ def _service_once_healthy(service_file: Path) -> tuple[bool, str]:
     pid = data.get("pid")
     if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 1 or not pid_alive(pid):
         return False, f"service PID {pid!r} is not alive after restart"
-    raw_url = data.get("url")
-    if not isinstance(raw_url, str) or not raw_url.strip() or os.environ.get("OPENCODE_V2_UPGRADE_SERVICE_PROBE_CMD"):
+    if os.environ.get("OPENCODE_V2_UPGRADE_SERVICE_PROBE_CMD"):
         return True, "ok"
+    raw_url = data.get("url")
+    if not isinstance(raw_url, str) or not raw_url.strip():
+        return False, "service.json missing loopback URL after restart"
     return _check_loopback_info(service_file, pid)
 
 

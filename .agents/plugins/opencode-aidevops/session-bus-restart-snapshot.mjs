@@ -26,27 +26,46 @@ export function restartRecoverySnapshotPath(stateHome) {
   return join(stateHome, "opencode", SNAPSHOT_FILENAME);
 }
 
-export function readPendingSnapshot(stateHome, currentPid, now) {
+function isSameIncarnation(data, currentPid, currentStartToken) {
+  if (data.old_pid !== currentPid) return false;
+  if (!currentStartToken || !data.old_start_token) return true;
+  return data.old_start_token === currentStartToken;
+}
+
+export function readPendingSnapshot(stateHome, currentPid, now, currentStartToken = "") {
   const path = restartRecoverySnapshotPath(stateHome);
   const data = readRegularJson(path);
   if (!data || data.version !== 1 || data.consumed_by) return null;
-  if (!store.isSafeId(data.restart_id) || !Number.isSafeInteger(data.old_pid) || data.old_pid === currentPid) {
-    return null;
-  }
+  if (!store.isSafeId(data.restart_id) || !Number.isSafeInteger(data.old_pid)) return null;
+  if (isSameIncarnation(data, currentPid, currentStartToken)) return null;
   const epochMs = Number(data.restarted_epoch) * 1000;
   if (!Number.isFinite(epochMs) || now - epochMs > MAX_SNAPSHOT_AGE_MS) return null;
   return { path, data };
 }
 
-export function markSnapshotConsumed(snapshot, currentPid, startToken, now) {
+export function finalizeSnapshot(snapshot, { currentPid, startToken, now, unresolvedIds }) {
   if (!snapshot) return;
   try {
     if (lstatSync(snapshot.path).isSymbolicLink()) return;
-    const updated = {
+    if (unresolvedIds?.size > 0) {
+      const remaining = (Array.isArray(snapshot.data.interrupted_sessions) ? snapshot.data.interrupted_sessions : [])
+        .filter((item) => unresolvedIds.has(item?.session_id));
+      const keepalive = (Array.isArray(snapshot.data.keepalive_sessions) ? snapshot.data.keepalive_sessions : [])
+        .filter((sid) => unresolvedIds.has(sid));
+      if (remaining.length > 0 || keepalive.length > 0) {
+        store.writeJsonAtomic(snapshot.path, {
+          ...snapshot.data,
+          interrupted_sessions: remaining,
+          keepalive_sessions: keepalive,
+          consumed_by: null,
+        });
+        return;
+      }
+    }
+    store.writeJsonAtomic(snapshot.path, {
       ...snapshot.data,
       consumed_by: { pid: currentPid, start_token: startToken, consumed_at: new Date(now).toISOString() },
-    };
-    store.writeJsonAtomic(snapshot.path, updated);
+    });
   } catch { /* best-effort */ }
 }
 

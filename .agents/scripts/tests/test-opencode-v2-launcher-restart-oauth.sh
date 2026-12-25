@@ -137,7 +137,8 @@ else
 fi
 
 # Force override restarts even while busy
-out_force=$(HOME="$FAKE_HOME" OPENCODE_DB_ACTIVITY_DIR="$ACTIVITY_DIR" V2_RESTART_LOG="$RESTART_LOG" \
+out_force=$(HOME="$FAKE_HOME" OPENCODE_DB_ACTIVITY_DIR="$ACTIVITY_DIR" \
+	OPENCODE_V2_UPGRADE_SERVICE_PROBE_CMD="$PROBE_IDLE" V2_RESTART_LOG="$RESTART_LOG" \
 	AIDEVOPS_FORCE_OPENCODE_V2_SERVICE_RESTART=1 bash -c '
 	set -euo pipefail
 	print_warning() { printf "WARN: %s\n" "$1"; return 0; }

@@ -70,6 +70,14 @@ export function claimRecoveryMarker(root, restartId, sessionID, now) {
   }
 }
 
+/** Release an uncommitted recovery marker so a failed send stays retryable. */
+export function releaseRecoveryMarker(root, restartId, sessionID) {
+  const file = markerPath(root, restartId, sessionID);
+  try {
+    if (lstatSync(file).isFile()) rmSync(file, { force: true });
+  } catch { /* already absent */ }
+}
+
 /** Remove restart-recovery dedup markers past the bus retention cutoff. */
 export function pruneRestartRecoveryMarkers(root, cutoff) {
   let removed = 0;
