@@ -21,7 +21,10 @@ from restart_safety_schedule_match import (
     cron_matches,
     iter_window_minutes,
     launchd_interval_matches,
-    systemd_oncalendar_due_in,
+)
+from restart_safety_systemd_match import (
+    extract_systemd_oncalendar_specs,
+    systemd_timer_due_in,
 )
 
 # High-frequency background pollers run every 1-5 minutes continuously; they
@@ -77,6 +80,21 @@ _DEFERRED_TERMINAL_STATUSES = frozenset({"success", "failure", "completed", "can
 _CRONTAB_ABSENT_RE = re.compile(r"no crontab for\b", re.IGNORECASE)
 
 
+def _evaluate_queued_job(
+    job_id: str, job_name: str, due_epoch: Any, now_epoch: int, window_seconds: int
+) -> ItemOutcome:
+    if not isinstance(due_epoch, int) or isinstance(due_epoch, bool):
+        return None, {"kind": "deferred_job_unverifiable", "detail": f"missing or invalid due_epoch: {job_name}"}
+    if due_epoch > now_epoch + window_seconds:
+        return None, None
+    return {
+        "kind": "deferred_job_due",
+        "id": job_id,
+        "label": job_name,
+        "due_in_seconds": max(0, due_epoch - now_epoch),
+    }, None
+
+
 def _evaluate_deferred_job(entry: Path, now_epoch: int, window_seconds: int) -> ItemOutcome:
     data, error = _read_regular_json_dict(entry)
     if error is not None or data is None:
@@ -84,23 +102,19 @@ def _evaluate_deferred_job(entry: Path, now_epoch: int, window_seconds: int) -> 
     status = str(data.get("status") or "").lower()
     job_id = _safe_label(str(data.get("id") or entry.stem))
     job_name = _safe_label(str(data.get("name") or job_id))
-    due_epoch = data.get("due_epoch")
     if status in {"running", "claimed"}:
         return {"kind": "deferred_job_running", "id": job_id, "label": job_name, "due_in_seconds": 0}, None
     if status == "queued":
-        if not isinstance(due_epoch, int) or isinstance(due_epoch, bool):
-            return None, {"kind": "deferred_job_unverifiable", "detail": f"missing or invalid due_epoch: {job_name}"}
-        if due_epoch <= now_epoch + window_seconds:
-            return {
-                "kind": "deferred_job_due",
-                "id": job_id,
-                "label": job_name,
-                "due_in_seconds": max(0, due_epoch - now_epoch),
-            }, None
-        return None, None
-    if status in _DEFERRED_TERMINAL_STATUSES:
-        return None, None
-    return None, {"kind": "deferred_job_unverifiable", "detail": f"unrecognized status '{_safe_label(status or 'missing')}': {job_name}"}
+        return _evaluate_queued_job(job_id, job_name, data.get("due_epoch"), now_epoch, window_seconds)
+    unknown = (
+        None
+        if status in _DEFERRED_TERMINAL_STATUSES
+        else {
+            "kind": "deferred_job_unverifiable",
+            "detail": f"unrecognized status '{_safe_label(status or 'missing')}': {job_name}",
+        }
+    )
+    return None, unknown
 
 
 def _read_regular_plist_dict(plist_path: Path) -> tuple[dict[str, Any] | None, str | None]:
@@ -145,19 +159,16 @@ def _read_crontab_file(crontab_file: str) -> tuple[str, str | None]:
 
 
 def _read_crontab_text(crontab_file: str) -> tuple[str, str | None]:
-    if crontab_file == "none":
-        return "", None
     if crontab_file:
-        return _read_crontab_file(crontab_file)
+        return ("", None) if crontab_file == "none" else _read_crontab_file(crontab_file)
     try:
         proc = subprocess.run(["crontab", "-l"], capture_output=True, text=True, timeout=5, check=False)  # nosec B603,B607
     except (OSError, subprocess.SubprocessError):
         return "", "crontab -l failed or timed out"
     if proc.returncode == 0:
         return proc.stdout, None
-    if _CRONTAB_ABSENT_RE.search(proc.stderr or "") and not (proc.stdout or "").strip():
-        return "", None
-    return "", f"crontab -l exited with status {proc.returncode}"
+    is_absent = bool(_CRONTAB_ABSENT_RE.search(proc.stderr or "")) and not (proc.stdout or "").strip()
+    return "", None if is_absent else f"crontab -l exited with status {proc.returncode}"
 
 
 def _evaluate_crontab_line(raw_line: str, points: list[tuple[datetime, int]]) -> dict[str, Any] | None:
@@ -194,29 +205,17 @@ def _evaluate_systemd_timer(timer_path: Path, now_dt: datetime, window_minutes: 
         content = timer_path.read_text(encoding="utf-8")
     except OSError:
         return None, {"kind": "systemd_unverifiable", "detail": f"unreadable timer: {label}"}
-    specs: list[str] = []
-    for raw_line in content.splitlines():
-        stripped = raw_line.strip()
-        if not stripped.startswith("OnCalendar="):
-            continue
-        spec_val = stripped.split("=", 1)[1].strip()
-        if not spec_val:
-            specs.clear()
-        else:
-            specs.append(spec_val)
-    earliest_due: int | None = None
-    has_unsupported = False
-    for spec in specs:
-        due_s, supported = systemd_oncalendar_due_in(spec, now_dt, window_minutes)
-        if not supported:
-            has_unsupported = True
-        elif due_s is not None and (earliest_due is None or due_s < earliest_due):
-            earliest_due = due_s
+    earliest_due, has_unsupported = systemd_timer_due_in(
+        extract_systemd_oncalendar_specs(content), now_dt, window_minutes
+    )
     if earliest_due is not None:
         return {"kind": "systemd_timer_due", "label": label, "due_in_seconds": earliest_due}, None
-    if has_unsupported:
-        return None, {"kind": "systemd_unverifiable", "detail": f"unsupported OnCalendar in timer: {label}"}
-    return None, None
+    unknown = (
+        {"kind": "systemd_unverifiable", "detail": f"unsupported OnCalendar in timer: {label}"}
+        if has_unsupported
+        else None
+    )
+    return None, unknown
 
 
 def main(argv: list[str] | None = None) -> int:
