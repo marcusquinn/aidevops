@@ -5,11 +5,14 @@
 
 from __future__ import annotations
 
-import subprocess
+import io
+import runpy
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 CHECKER = Path(__file__).resolve().parents[1] / "python-annotation-compat-check.py"
 FUTURE = "from __future__ import annotations\n"
@@ -17,18 +20,20 @@ FUTURE = "from __future__ import annotations\n"
 
 class CompatibilityTests(unittest.TestCase):
     def check_source(self, source: str, hint: str = "") -> None:
+        stdout, stderr = io.StringIO(), io.StringIO()
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "sample.py"
             path.write_text(source, encoding="utf-8")
-            result = subprocess.run(
-                [sys.executable, str(CHECKER), str(path)], capture_output=True, text=True, check=False
-            )
-        self.assertEqual(result.stderr, "")
-        self.assertEqual(result.returncode, int(bool(hint)), result.stdout)
+            with patch.object(sys, "path", [str(CHECKER.parent), *sys.path]):
+                main = runpy.run_path(str(CHECKER))["main"]
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                status = main([str(path)])
+        self.assertEqual(stderr.getvalue(), "")
+        self.assertEqual(status, int(bool(hint)), stdout.getvalue())
         if hint:
-            self.assertIn(hint, result.stdout)
+            self.assertIn(hint, stdout.getvalue())
         else:
-            self.assertEqual(result.stdout, "")
+            self.assertEqual(stdout.getvalue(), "")
 
     def test_runtime_aliases(self) -> None:
         for source in (
