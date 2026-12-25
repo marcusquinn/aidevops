@@ -125,7 +125,8 @@ def _active_sessions_idle(active: object, exclude_session: str | None) -> bool:
 
 def _jobs_idle(jobs: object) -> bool:
     return isinstance(jobs, list) and all(
-        isinstance(job, dict) and job.get("status") in _TERMINAL_JOB_STATUSES for job in jobs
+        isinstance(job, dict) and isinstance(job.get("status"), str) and job["status"] in _TERMINAL_JOB_STATUSES
+        for job in jobs
     )
 
 

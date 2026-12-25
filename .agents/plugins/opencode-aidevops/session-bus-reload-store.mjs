@@ -51,6 +51,8 @@ function snapshotState(sessionID, state, defaultDir, now) {
     wakeRetryAt: Number.isFinite(state.wakeRetryAt) ? state.wakeRetryAt : 0,
     tool: cloneOptional(state.tool),
     toolCalls: Number.isSafeInteger(state.toolCalls) ? state.toolCalls : 0,
+    backgroundShells: new Map(state.backgroundShells),
+    backgroundShellSeq: state.backgroundShellSeq,
     keepaliveWake: cloneOptional(state.keepaliveWake),
   };
 }
@@ -70,7 +72,7 @@ export function captureReloadHandoff(bus) {
   const now = bus.now();
   const entries = new Map();
   for (const [sessionID, state] of bus.sessions) {
-    if (entries.size >= MAX_REHYDRATE) break;
+    if (entries.size >= MAX_REHYDRATE && !state.backgroundShells?.size) continue;
     if (store.isSafeId(sessionID) && bus.tree.isKnownRoot(sessionID) && VERIFIED_STATUSES.has(state?.status)) {
       entries.set(sessionID, snapshotState(sessionID, state, bus.directory, now));
     }

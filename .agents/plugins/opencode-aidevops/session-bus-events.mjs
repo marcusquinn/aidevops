@@ -137,8 +137,8 @@ export function reconcileBackgroundShells(
   return changed;
 }
 
-export function backgroundJobCount(state, options) {
-  reconcileBackgroundShells(state, options);
+// Record-only readers must not consume the next tick's presence update.
+export function backgroundJobCount(state) {
   return state?.backgroundShells instanceof Map ? state.backgroundShells.size : 0;
 }
 

@@ -9,7 +9,7 @@ import { join } from "node:path";
 
 import * as store from "./session-bus-store.mjs";
 import { keepaliveActive, readKeepalive } from "./session-bus-keepalive.mjs";
-import { statusFromType } from "./session-bus-events.mjs";
+import { reconcileBackgroundShells, statusFromType } from "./session-bus-events.mjs";
 import {
   VERIFIED_STATUSES,
   consumeReloadHandoff,
@@ -59,7 +59,10 @@ function collectCandidateIds(bus, handoff, currentStartToken, now) {
   const add = (id) => {
     if (seen.size < MAX_REHYDRATE && store.isSafeId(id)) seen.add(id);
   };
-  for (const id of handoff.keys()) add(id);
+  for (const [id, snapshot] of handoff) {
+    if (snapshot.backgroundShells?.size && store.isSafeId(id)) seen.add(id);
+    else add(id);
+  }
   const foreign = otherProcessOwners(bus.root, currentStartToken);
   const files = store.listDir(join(bus.root, "keepalive")).filter((file) => file.endsWith(".json")).sort();
   for (const file of files) {
@@ -76,6 +79,9 @@ function applySnapshot(state, info, snapshot, defaultDir) {
   state.model = snapshot.model ? { ...snapshot.model } : null;
   state.wakeTimes = [...snapshot.wakeTimes];
   state.tool = snapshot.tool ? { ...snapshot.tool } : null;
+  state.backgroundShells = new Map(snapshot.backgroundShells);
+  state.backgroundShellSeq = snapshot.backgroundShellSeq ?? 0;
+  reconcileBackgroundShells(state);
   if (snapshot.keepaliveWake) state.keepaliveWake = { ...snapshot.keepaliveWake };
 }
 

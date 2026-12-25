@@ -336,7 +336,14 @@ _rs_inspect_single_heartbeat_file() {
 		fi
 		return 1
 	fi
-	if [[ -n "$hb_tok" && -n "$live_token" && "$hb_tok" != "$live_token" ]]; then
+	# Heartbeats use process-liveness.mjs, unlike UTC ps-based restart holds.
+	if [[ "$hb_tok" =~ $_RS_UINT_RE && "$pid" =~ $_RS_POS_INT_RE ]]; then
+		# Field 22 is the twentieth field after the final ')' of comm.
+		live_token=$(awk '{sub(/^.*\) /, ""); print $20}' "/proc/$pid/stat" 2>/dev/null || true)
+	elif [[ "$hb_tok" == ps:* && "$hb_tok" != "$live_token" ]]; then
+		live_token=$(LC_ALL=C "$(_rs_ps_bin)" -o lstart= -p "$pid" 2>/dev/null | awk '{$1=$1; print "ps:" $0}' || true)
+	fi
+	if [[ -n "$hb_tok" && "$hb_tok" != "$live_token" ]]; then
 		return 1
 	fi
 	if [[ ! "$hb_busy" =~ $_RS_UINT_RE || ! "$hb_bg" =~ $_RS_UINT_RE || ! "$hb_updated" =~ $_RS_UINT_RE ]]; then
@@ -464,6 +471,10 @@ _rs_scan_holds() {
 		return 0
 	fi
 	[[ -d "$holds_dir" ]] || return 0
+	if [[ ! -r "$holds_dir" || ! -x "$holds_dir" ]]; then
+		_rs_emit_hold_row unreadable holds_dir_inaccessible holds-dir 0 "" 0 "cannot list or search restart holds directory" "$holds_dir"
+		return 0
+	fi
 	if ! command -v jq >/dev/null 2>&1; then
 		_rs_emit_hold_row unreadable jq_missing holds-dir 0 "" 0 "jq unavailable to inspect restart holds" "$holds_dir"
 		return 0

@@ -389,8 +389,12 @@ else
 fi
 
 # 4c. Fresh idle heartbeat + idle V2 HTTP API -> exit 0 (SAFE).
-printf '{"pid":%s,"busy_sessions":0,"background_jobs":0,"last_activity_epoch":%s,"updated_epoch":%s}\n' \
-	"$V2_HTTP_PID" "$((now_s - 300))" "$now_s" >"${ACTIVITY_DIR}/${V2_HTTP_PID}-svc.json"
+hb_start=""
+if [[ -r "/proc/${V2_HTTP_PID}/stat" ]]; then
+	hb_start=$(python3 -c 'import sys; print(open(sys.argv[1]).read().rsplit(")", 1)[1].split()[19])' "/proc/${V2_HTTP_PID}/stat")
+fi
+printf '{"pid":%s,"process_start_token":"%s","busy_sessions":0,"background_jobs":0,"last_activity_epoch":%s,"updated_epoch":%s}\n' \
+	"$V2_HTTP_PID" "$hb_start" "$((now_s - 300))" "$now_s" >"${ACTIVITY_DIR}/${V2_HTTP_PID}-svc.json"
 rc=0
 idle_v2_out=$(_rs_env bash "$RS_HELPER" check 2>&1) || rc=$?
 if [[ "$rc" -eq 0 && "$idle_v2_out" == *"SAFE"* ]]; then

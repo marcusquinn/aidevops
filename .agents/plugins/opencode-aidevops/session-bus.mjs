@@ -128,7 +128,12 @@ class SessionBus {
     if (!state) {
       state = newSessionState(sessionID, this.directory, this.now());
       this.sessions.set(sessionID, state);
-      while (this.sessions.size > MAX_TRACKED) this.forget(this.sessions.keys().next().value);
+      // Only inactive owners are evictable. Allow temporary overflow when
+      // every older root owns shells; the incoming event may start one too.
+      for (const [id, candidate] of this.sessions) {
+        if (this.sessions.size <= MAX_TRACKED || id === sessionID) break;
+        if (!candidate.backgroundShells.size) this.forget(id);
+      }
     }
     return state;
   }

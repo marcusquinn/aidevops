@@ -16,7 +16,7 @@ _IDLE_SIDECAR_RE = re.compile(
     r"(?:^|[/:])(?:ps|awk|gawk|mawk|.*-language-server|gopls|rust-analyzer|clangd|zls|jdtls|sourcekit-lsp|based?pyright.*)$"
 )
 _MCP_SIDECAR_RE = re.compile(r"(?:^|[/\s])(?:mcp-server|@modelcontextprotocol|context7-mcp)")
-_OPENCODE_PTY_DAEMON_RE = re.compile(r"(?:^|[/\s])opencode-pty(?:\s|$).*\sdaemon(?:\s|$)")
+_OPENCODE_PTY_DAEMON_RE = re.compile(r"(?:^|[/\s])opencode-pty(?=\s).*\sdaemon(?:\s|$)")
 
 GetStatusFn = Callable[[str, dict[str, str], str], tuple[int, dict[str, Any] | None]]
 
@@ -26,13 +26,11 @@ def _shell_entry_is_terminal(entry: object) -> bool:
 
 
 def shells_are_idle(get_status: GetStatusFn, url: str, headers: dict[str, str]) -> bool:
-    """Fail closed if /api/shell returns HTTP 200 with any non-terminal shell entry."""
+    """Require a successful shell inventory containing only terminal entries."""
     status, payload = get_status(url, headers, "/api/shell")
-    if status != 200 or payload is None:
-        return True
+    if status != 200 or not isinstance(payload, dict):
+        return False
     data = payload.get("data")
-    if data is None:
-        return True
     items = list(data.values()) if isinstance(data, dict) else data
     return isinstance(items, list) and all(_shell_entry_is_terminal(entry) for entry in items)
 
