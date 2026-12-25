@@ -118,6 +118,19 @@ export function sendReleaseNotice(root, { to, toHandle, text, now }) {
   return writeMessage(root, { from, to, toHandle, type: "info", text, now }, true);
 }
 
+// GH#43709: fixed sender for post-restart recovery notices and opt-in wakes.
+const RESTART_SENDER = Object.freeze({
+  session_id: "", handle: "opencode-restart", repo: "", branch: "", origin: "cli:opencode-restart",
+});
+
+export function sendRestartNotice(root, { to, toHandle, text, now }) {
+  return writeMessage(root, { from: RESTART_SENDER, to, toHandle, type: "info", text, now }, true);
+}
+
+export function sendRestartWake(root, { to, toHandle, text, now }) {
+  return writeMessage(root, { from: RESTART_SENDER, to, toHandle, type: "ask", text, hops: 0, now }, true);
+}
+
 function writeMessage(root, options, releaseNotice) {
   if (!isSafeId(options?.to)) throw new Error("invalid recipient session ID");
   if (pendingCount(root, options.to) >= LIMITS.inboxPending) {

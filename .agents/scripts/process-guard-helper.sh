@@ -73,6 +73,7 @@ readonly PROCESS_GUARD_PROFILE_SHARED='shared'
 readonly PROCESS_GUARD_PROFILE_DEDICATED='dedicated'
 readonly PROCESS_GUARD_CLASS_AI_RUNTIME='ai-runtime'
 readonly PROCESS_GUARD_V2_OWNER='opencode-v2-service'
+readonly PROCESS_GUARD_V2_RESTART_REASON='process_guard_rss'
 # macOS launchd job for the aidevops persistent OpenCode server
 # (opencode_service_state.py LABEL; Linux uses aidevops-opencode-server.service).
 readonly PROCESS_GUARD_OPENCODE_SERVER_LABEL='sh.aidevops.opencode-server'
@@ -1227,6 +1228,8 @@ _process_guard_v2_service_is_idle() {
 
 # Restart the shared OpenCode V2 service via its own lifecycle CLI so it stays up.
 _process_guard_v2_service_restart() {
+	local service_pid="${1:-}"
+	_PROCESS_GUARD_V2_FAILURE_REPORTED=0
 	local v2_root="${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}"
 	local state_home="${AIDEVOPS_OPENCODE_V2_STATE_HOME:-${v2_root}/state}"
 	local data_home="${AIDEVOPS_OPENCODE_V2_DATA_HOME:-${v2_root}/data}"
@@ -1234,8 +1237,22 @@ _process_guard_v2_service_restart() {
 	_process_guard_load_v2_upgrade_lib || return 1
 	local v2_bin=""
 	v2_bin=$(_opencode_v2_upgrade_resolve_bin '' "${v2_root}/runtime" 2>/dev/null) || return 1
-	_opencode_v2_upgrade_service_cmd "$v2_bin" restart "$state_home" "$data_home" "$config_home"
-	return $?
+	local had_service_file=0
+	[[ -f "${state_home}/opencode/service.json" ]] && had_service_file=1
+	if [[ -n "$service_pid" ]] && declare -F opencode_v2_restart_capture_snapshot >/dev/null 2>&1; then
+		opencode_v2_restart_capture_snapshot "$service_pid" "$PROCESS_GUARD_V2_RESTART_REASON" "$state_home" >/dev/null
+	fi
+	local restart_rc=0
+	_opencode_v2_upgrade_service_cmd "$v2_bin" restart "$state_home" "$data_home" "$config_home" || restart_rc=$?
+	if ((restart_rc != 0 || had_service_file == 1)) || [[ -n "$service_pid" ]]; then
+		if declare -F opencode_v2_restart_verify_health >/dev/null 2>&1; then
+			if ! opencode_v2_restart_verify_health "$state_home" "$restart_rc" "$PROCESS_GUARD_V2_RESTART_REASON"; then
+				_PROCESS_GUARD_V2_FAILURE_REPORTED=1
+				return 1
+			fi
+		fi
+	fi
+	return "$restart_rc"
 }
 
 # Emit a rate-limited V2 TUI warning toast when shared-service RSS restart is deferred.
@@ -1318,7 +1335,7 @@ _handle_opencode_v2_service_over_rss() {
 	fi
 
 	if ((should_restart == 1)); then
-		if _process_guard_v2_service_restart; then
+		if _process_guard_v2_service_restart "$pid"; then
 			echo "Restarted ${PROCESS_GUARD_V2_OWNER} PID ${pid} (${cmd_base}) — ${reason}"
 			printf '[process-guard] %s action=restart owner=%s pid=%s ppid=%s class=%s cmd=%s rss_mb=%s limit_mb=%s hard_cap_mb=%s age_seconds=%s cgroup=%s reason=%s\n' \
 				"$ts" "$PROCESS_GUARD_V2_OWNER" "$pid" "$ppid" "$PROCESS_GUARD_CLASS_AI_RUNTIME" "$cmd_base" "$rss_mb" "$limit_mb" "$hard_cap_mb" "$age_seconds" "$cgroup_path" "$reason" >>"$LOGFILE"
@@ -1328,6 +1345,9 @@ _handle_opencode_v2_service_over_rss() {
 				"$ts" "$PROCESS_GUARD_V2_OWNER" "$pid" "$ppid" "$PROCESS_GUARD_CLASS_AI_RUNTIME" "$cmd_base" "$rss_mb" "$limit_mb" "$hard_cap_mb" "$age_seconds" "$cgroup_path" "$reason" >>"$LOGFILE"
 			_process_guard_emit_v2_rss_toast "$rss_mb" "$limit_mb" "$hard_cap_mb" \
 				"opencode2 shared service RSS ${rss_mb}MB exceeded ${limit_mb}MB and graceful restart failed; run 'opencode2 service restart'" || true
+			if ((${_PROCESS_GUARD_V2_FAILURE_REPORTED:-0} == 0)) && declare -F opencode_v2_restart_record_failure >/dev/null 2>&1; then
+				opencode_v2_restart_record_failure "$PROCESS_GUARD_V2_RESTART_REASON" "RSS ${rss_mb}MB exceeded ${limit_mb}MB and graceful restart failed" || true
+			fi
 		fi
 		return 0
 	fi

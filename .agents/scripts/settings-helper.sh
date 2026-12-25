@@ -86,7 +86,8 @@ _generate_defaults() {
       "astra_context_cap": true,
       "astra_compaction_target": 240000,
       "specialist_visibility": "hide",
-      "denied_external_directories": []
+      "denied_external_directories": [],
+      "auto_resume_interrupted": false
     }
   },
   "onboarding": {
@@ -141,6 +142,7 @@ _env_var_for_key() {
 	repo_sync.enabled) echo "AIDEVOPS_REPO_SYNC" ;;
 	runtime.opencode.specialist_visibility) echo "AIDEVOPS_SPECIALIST_VISIBILITY" ;;
 	runtime.opencode.denied_external_directories) echo "AIDEVOPS_OPENCODE_DENIED_EXTERNAL_DIRECTORIES" ;;
+	runtime.opencode.auto_resume_interrupted) echo "AIDEVOPS_OPENCODE_V2_AUTO_RESUME_INTERRUPTED" ;;
 	browser.playwright_executable) echo "AIDEVOPS_PLAYWRIGHT_EXECUTABLE" ;;
 	*) echo "" ;;
 	esac
@@ -572,6 +574,7 @@ SETTINGS KEYS (dot-notation):
     ui.color_output                      Color terminal output (default: true)
     ui.verbose                           Verbose output (default: false)
     runtime.opencode.denied_external_directories  OpenCode V2 opt-in external directory deny list (default: [])
+    runtime.opencode.auto_resume_interrupted      Auto-resume interrupted OpenCode V2 sessions after service restart (default: false)
     browser.playwright_executable        System browser for Playwright (default: unset; bundled Chromium)
 
 PRECEDENCE:

@@ -17,6 +17,7 @@
 
 import { createSessionBusHooks } from "./session-bus-plugin.mjs";
 import { rehydrateV2SessionBus } from "./session-bus-reload.mjs";
+import { prepareV2RestartRecovery } from "./session-bus-restart-recovery.mjs";
 import { addressedRootTitle, isSessionTitleAddressEnabled } from "./session-title-suffix.mjs";
 import { shellIDFrom } from "./session-turn-state.mjs";
 
@@ -71,7 +72,7 @@ function wakeText(body) {
  * ignores the V1 agent/model: a synthetic message resumes the session with
  * its own current agent and model.
  */
-export function createV2SessionBusClient(ctx) {
+export function createV2SessionBusClient(ctx, { tui = null } = {}) {
   const session = {
     async get({ path }) {
       return { data: v1SessionInfo(await ctx.session.get({ sessionID: path.id })) };
@@ -89,7 +90,7 @@ export function createV2SessionBusClient(ctx) {
       return {};
     };
   }
-  return { session };
+  return tui ? { session, tui } : { session };
 }
 
 /** V2 `{ type, data }` event -> V1 `{ type, properties }`, or null when the bus ignores it. */
@@ -149,11 +150,14 @@ async function syncRootTitle(ctx, bus, sessionID, log) {
  * @param {object} options - { ctx, directory, headless, log(level, message) }
  */
 export function createV2SessionBusHooks({
-  ctx, directory, headless = false, remote = null, log = () => {},
-  kind, root, now, start, git,
+  ctx, directory, headless = false, remote = null, tui = null, log = () => {},
+  kind, root, now, start, git, stateHome, settingsFile, env,
 }) {
+  const restartRecovery = prepareV2RestartRecovery({
+    root, headless, remote, now, env, stateHome, settingsFile, tui, ctx, normalizeInfo: v1SessionInfo, log,
+  });
   const hooks = createSessionBusHooks({
-    client: createV2SessionBusClient(ctx),
+    client: createV2SessionBusClient(ctx, { tui }),
     directory,
     remote,
     headless,
@@ -201,8 +205,9 @@ export function createV2SessionBusHooks({
       await hooks.handleEvent({ event: normalized });
       if (TITLE_EVENTS.has(event.type)) await syncRootTitle(ctx, bus, sessionID, log);
     },
-    /** Rehydrate live owned root sessions after a V2 plugin reload (GH#43281). */
+    /** Rehydrate live owned root sessions after a V2 restart (GH#43709) or plugin reload (GH#43281). */
     async rehydrate() {
+      await restartRecovery.recover(bus);
       try {
         return await rehydrateV2SessionBus({ bus, ctx, normalizeInfo: v1SessionInfo, log });
       } catch (error) {

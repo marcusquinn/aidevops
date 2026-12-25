@@ -411,6 +411,7 @@ Root: `~/.aidevops/.agent-workspace/state/session-bus/` (override `AIDEVOPS_SESS
 | `outbox/<app>/` | Replies for senders without a session (`cli`, chat gateways). |
 | `chat-wake/<session>.json` | Atomic persistent owner-chat wake setting, default off; pruned after retention when presence is absent. |
 | `keepalive/<session>.json` | Mission keepalive opt-in (t19047), default off; pruned after expiry once presence is gone. |
+| `restart-recovery/<hash>.json` | Sent-once idempotency marker per `(restart_id, session_id)` for OpenCode V2 restart recovery (GH#43709); pruned after 7 days. |
 | `overlaps/<hash>.json` | One marker per sent overlap notice (sender, recipient, shared key); pruned after 7 days. |
 | `release-watch/<owner@repo>/<session>.json` | Release-lane watch per root session, keyed by repo (unlike `subs/`); removed on expiry (7 days) or when presence is gone. `notices/` holds sent-once markers, pruned after 7 days. |
 | `issue-watch/<session>/<owner@repo@n>.json` | Issue/PR watch (t19157) per root session; removed on expiry (7 days), `--off`, or when presence is gone. |
@@ -431,6 +432,15 @@ Antigravity (`agy` App and CLI) sessions join the same local store through the p
   - **Interactive `agy` CLI:** Run `aidevops sessions watch-inbox --once` as a background task; it publishes `relays/watcher-<session>.json`, blocks until a wake-eligible message arrives, and exits `0` without claiming it so Antigravity's native background-task wakeup triggers `PreInvocation`.
   - **Managed warm `agy` CLI daemon (`aidevops agy-serve`, t19636):** Wraps `agy --input-format stream-json --output-format stream-json` behind an authenticated loopback (`127.0.0.1`) HTTP server (`start [--daemon]`, `status`, `send`, `stop`) and publishes `kind: "agy-serve"` (`[agy-serve]`, wakeable directly). It polls its bus inbox while idle and wakes the warm process automatically with prompt-cache preservation.
   - Without an active relay or watcher, idle Antigravity tabs queue messages in `inbox/agy_<id>/` for up to 7 days and deliver them on the tab's next turn. Ephemeral read-only `agy_consultant` subprocesses set `AIDEVOPS_SESSION_BUS_DISABLE=1` so they do not publish presence.
+
+## OpenCode V2 service restart recovery (GH#43709)
+
+Managed OpenCode V2 restarts (post-deploy bundle reload, runtime upgrade, deferred bundle restart, and `process-guard` RSS recycle) capture an owner-only (`0700`/`0600`, symlink-refusing) snapshot at `<v2-state-home>/opencode/restart-recovery.json` before stopping the service, verify loopback `/api/info` health after restart, and emit a V2 TUI toast plus `~/.aidevops/advisories/opencode-v2-restart-failed.advisory` if restart or health verification fails (cleared on the next healthy restart).
+
+- **Default ON reporting:** When the new V2 `serve` PID starts, it verifies each recorded interrupted root session (`busy` or active background shells/PTYs) via `session.get`, queues one deduplicated non-waking `info` notice (`origin: cli:opencode-restart`) to its bus inbox stating that prior turns/shells exited and advising checkpoint/state verification without blindly replaying mutating commands, fires `notify-when-idle` subscribers, and emits one summary V2 TUI toast.
+- **Opt-in / keepalive auto-resume:** Sessions with active `keepalive on` — or any interrupted non-permission local session when `runtime.opencode.auto_resume_interrupted` (`AIDEVOPS_OPENCODE_V2_AUTO_RESUME_INTERRUPTED=1`, default `false`) is enabled — receive one bounded synthetic wake (`ask`, capped at 8 per restart and subject to the hourly wake budget). Idle/finished, archived, deleted, subagent (`parentID`), permission-waiting, headless, and remote chat-driven sessions are never auto-resumed.
+- **Keepalive continuity across process restarts:** Verified prior-PID `serve` keepalive sessions rehydrate to `idle` on the new PID instead of staying stuck in `status: "unknown"`, while unverifiable in-process reloads without handoff keep failing closed (GH#43281).
+- **Crash and reboot coverage:** Before the startup presence sweep deletes dead-PID records, `serve` inspects dead `kind: "serve"` `presence/*.json` files (`busy` or `background_jobs > 0`) as a fallback with deterministic `(old_pid, old_start_token, session_id)` deduplication. Unhandled crashes before presence was written or sessions whose presence had already been swept cannot be recovered automatically; use session checkpoints (`reference/session.md`) for manual resumption.
 
 ## Troubleshooting
 
