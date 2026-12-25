@@ -21,6 +21,7 @@
 import { LIMITS, pruneBusFiles } from "./session-bus-files.mjs";
 import { pruneBindings } from "./session-bus-bindings.mjs";
 import { pruneIssueWatches } from "./session-bus-issue-watch.mjs";
+import { pruneRestartRecoveryMarkers } from "./session-bus-restart-markers.mjs";
 
 export * from "./session-bus-files.mjs";
 export * from "./session-bus-bindings.mjs";
@@ -38,8 +39,9 @@ export * from "./session-bus-format.mjs";
  * so they are composed here.
  */
 export function pruneBus(root, now = Date.now()) {
-  const removed = pruneBusFiles(root, now);
-  pruneBindings(root, now - LIMITS.retentionMs);
+  const cutoff = now - LIMITS.retentionMs;
+  const removed = pruneBusFiles(root, now) + pruneRestartRecoveryMarkers(root, cutoff);
+  pruneBindings(root, cutoff);
   pruneIssueWatches(root, now);
   return removed;
 }

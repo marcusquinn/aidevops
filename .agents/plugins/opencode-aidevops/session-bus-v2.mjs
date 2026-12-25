@@ -15,10 +15,9 @@
 // via `v2-tui-toast-bridge.mjs` (GH#42481); session-bus arrivals also render
 // as `•` rows in the Messages sidebar.
 
-import * as store from "./session-bus-store.mjs";
 import { createSessionBusHooks } from "./session-bus-plugin.mjs";
 import { rehydrateV2SessionBus } from "./session-bus-reload.mjs";
-import { captureDeadServePresence, recoverV2RestartSessions } from "./session-bus-restart-recovery.mjs";
+import { prepareV2RestartRecovery } from "./session-bus-restart-recovery.mjs";
 import { addressedRootTitle, isSessionTitleAddressEnabled } from "./session-title-suffix.mjs";
 import { shellIDFrom } from "./session-turn-state.mjs";
 
@@ -154,12 +153,9 @@ export function createV2SessionBusHooks({
   ctx, directory, headless = false, remote = null, tui = null, log = () => {},
   kind, root, now, start, git, stateHome, settingsFile, env,
 }) {
-  // GH#43709: capture dead-PID serve presence synchronously before SessionBus.start()
-  // schedules sweep(), so crash/reboot recovery is never raced by presence pruning.
-  const busRootDir = root || store.busRoot(env || process.env);
-  const preSweep = !headless && !remote
-    ? captureDeadServePresence(busRootDir, { now: typeof now === "function" ? now() : Date.now() })
-    : null;
+  const restartRecovery = prepareV2RestartRecovery({
+    root, headless, remote, now, env, stateHome, settingsFile, tui, ctx, normalizeInfo: v1SessionInfo, log,
+  });
   const hooks = createSessionBusHooks({
     client: createV2SessionBusClient(ctx, { tui }),
     directory,
@@ -211,25 +207,7 @@ export function createV2SessionBusHooks({
     },
     /** Rehydrate live owned root sessions after a V2 restart (GH#43709) or plugin reload (GH#43281). */
     async rehydrate() {
-      const effectiveEnv = env || process.env;
-      const resolvedStateHome = stateHome !== undefined
-        ? stateHome
-        : (root && !effectiveEnv.AIDEVOPS_OPENCODE_V2_STATE_HOME && !effectiveEnv.AIDEVOPS_OPENCODE_V2_ROOT ? null : undefined);
-      try {
-        await recoverV2RestartSessions({
-          bus,
-          ctx,
-          normalizeInfo: v1SessionInfo,
-          tui,
-          stateHome: resolvedStateHome,
-          preSweep,
-          env: effectiveEnv,
-          settingsFile,
-          log,
-        });
-      } catch (error) {
-        log("WARN", `[session-bus] V2 restart recovery skipped: ${error?.message ?? error}`);
-      }
+      await restartRecovery.recover(bus);
       try {
         return await rehydrateV2SessionBus({ bus, ctx, normalizeInfo: v1SessionInfo, log });
       } catch (error) {

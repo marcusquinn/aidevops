@@ -179,17 +179,6 @@ export function pruneBusFiles(root, now = Date.now()) {
   }
   for (const key of listDir(join(root, "sent"))) pruneFiles(sentDir(root, key), cutoff, removed);
   pruneOverlapMarkers(root, cutoff, removed);
-  // GH#43709: restart-recovery dedup markers past retention.
-  for (const name of listDir(join(root, "restart-recovery"))) {
-    const file = join(root, "restart-recovery", name);
-    try {
-      if (name.endsWith(".tmp")) pruneTemp(file);
-      else if (statSync(file).mtimeMs < cutoff) {
-        rmSync(file, { force: true });
-        removed.count += 1;
-      }
-    } catch { /* removed concurrently */ }
-  }
   for (const name of listDir(join(root, "chat-wake"))) {
     const sessionID = name.replace(/\.json$/, "");
     if (!name.endsWith(".json") || !isSafeId(sessionID)) continue;

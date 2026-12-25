@@ -69,7 +69,8 @@ _file_perm() {
 
 # Start a real authenticated loopback HTTP fixture representing a V2 service.
 PORT_FILE="${SANDBOX}/mock-v2.port"
-python3 - "$PORT_FILE" <<'PY' &
+TEST_AUTH_TOKEN="loopback-fixture-token"
+python3 - "$PORT_FILE" "$TEST_AUTH_TOKEN" <<'PY' &
 import base64
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -77,8 +78,9 @@ import os
 import sys
 
 port_file = sys.argv[1]
+auth_token = sys.argv[2]
 pid = os.getpid()
-expected_auth = "Basic " + base64.b64encode(b"opencode:secret123").decode("ascii")
+expected_auth = "Basic " + base64.b64encode(f"opencode:{auth_token}".encode("utf-8")).decode("ascii")
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
@@ -134,33 +136,34 @@ if [[ -z "$SRV_PORT" ]]; then
 	exit 1
 fi
 
-jq -n --argjson pid "$SRV_PID" --arg url "http://127.0.0.1:${SRV_PORT}" --arg pw "secret123" \
+jq -n --argjson pid "$SRV_PID" --arg url "http://127.0.0.1:${SRV_PORT}" --arg pw "$TEST_AUTH_TOKEN" \
 	'{pid: $pid, url: $url, password: $pw}' >"${V2_STATE}/opencode/service.json"
 
 now_s=$(date +%s)
 future_ms=$(((now_s + 3600) * 1000))
+WORK_DIR="${SANDBOX}/w"
 
 # Populate session-bus presence + keepalive fixtures.
-jq -n --argjson pid "$SRV_PID" --argjson now "$now_s" \
-	'{v:1,session_id:"ses_busy1",handle:"repo-busy1",pid:$pid,kind:"serve",status:"busy",background_jobs:0,directory:"/tmp/w",last_activity_epoch:$now}' \
+jq -n --argjson pid "$SRV_PID" --argjson now "$now_s" --arg dir "$WORK_DIR" \
+	'{v:1,session_id:"ses_busy1",handle:"repo-busy1",pid:$pid,kind:"serve",status:"busy",background_jobs:0,directory:$dir,last_activity_epoch:$now}' \
 	>"${BUS_DIR}/presence/ses_busy1.json"
-jq -n --argjson pid "$SRV_PID" --argjson now "$now_s" \
-	'{v:1,session_id:"ses_bg1",handle:"repo-bg1",pid:$pid,kind:"serve",status:"idle",background_jobs:2,directory:"/tmp/w",last_activity_epoch:$now}' \
+jq -n --argjson pid "$SRV_PID" --argjson now "$now_s" --arg dir "$WORK_DIR" \
+	'{v:1,session_id:"ses_bg1",handle:"repo-bg1",pid:$pid,kind:"serve",status:"idle",background_jobs:2,directory:$dir,last_activity_epoch:$now}' \
 	>"${BUS_DIR}/presence/ses_bg1.json"
-jq -n --argjson pid "$SRV_PID" --argjson now "$now_s" \
-	'{v:1,session_id:"ses_perm1",handle:"repo-perm1",pid:$pid,kind:"serve",status:"permission",background_jobs:0,directory:"/tmp/w",last_activity_epoch:$now}' \
+jq -n --argjson pid "$SRV_PID" --argjson now "$now_s" --arg dir "$WORK_DIR" \
+	'{v:1,session_id:"ses_perm1",handle:"repo-perm1",pid:$pid,kind:"serve",status:"permission",background_jobs:0,directory:$dir,last_activity_epoch:$now}' \
 	>"${BUS_DIR}/presence/ses_perm1.json"
-jq -n --argjson pid "$SRV_PID" --argjson now "$now_s" \
-	'{v:1,session_id:"ses_idleKa1",handle:"repo-ka1",pid:$pid,kind:"serve",status:"idle",background_jobs:0,directory:"/tmp/w",last_activity_epoch:$now}' \
+jq -n --argjson pid "$SRV_PID" --argjson now "$now_s" --arg dir "$WORK_DIR" \
+	'{v:1,session_id:"ses_idleKa1",handle:"repo-ka1",pid:$pid,kind:"serve",status:"idle",background_jobs:0,directory:$dir,last_activity_epoch:$now}' \
 	>"${BUS_DIR}/presence/ses_idleKa1.json"
-jq -n --argjson pid "$SRV_PID" --argjson now "$now_s" \
-	'{v:1,session_id:"ses_idlePlain1",handle:"repo-idle1",pid:$pid,kind:"serve",status:"idle",background_jobs:0,directory:"/tmp/w",last_activity_epoch:$now}' \
+jq -n --argjson pid "$SRV_PID" --argjson now "$now_s" --arg dir "$WORK_DIR" \
+	'{v:1,session_id:"ses_idlePlain1",handle:"repo-idle1",pid:$pid,kind:"serve",status:"idle",background_jobs:0,directory:$dir,last_activity_epoch:$now}' \
 	>"${BUS_DIR}/presence/ses_idlePlain1.json"
-jq -n --argjson pid "$SRV_PID" --argjson now "$now_s" \
-	'{v:1,session_id:"ses_remote1",handle:"repo-rem1",pid:$pid,kind:"serve",interface:"matrix",status:"busy",background_jobs:0,directory:"/tmp/w",last_activity_epoch:$now}' \
+jq -n --argjson pid "$SRV_PID" --argjson now "$now_s" --arg dir "$WORK_DIR" \
+	'{v:1,session_id:"ses_remote1",handle:"repo-rem1",pid:$pid,kind:"serve",interface:"matrix",status:"busy",background_jobs:0,directory:$dir,last_activity_epoch:$now}' \
 	>"${BUS_DIR}/presence/ses_remote1.json"
-jq -n --argjson pid "$SRV_PID" --argjson now "$now_s" \
-	'{v:1,session_id:"ses_headless1",handle:"repo-worker",pid:$pid,kind:"headless",status:"busy",background_jobs:0,directory:"/tmp/w",last_activity_epoch:$now}' \
+jq -n --argjson pid "$SRV_PID" --argjson now "$now_s" --arg dir "$WORK_DIR" \
+	'{v:1,session_id:"ses_headless1",handle:"repo-worker",pid:$pid,kind:"headless",status:"busy",background_jobs:0,directory:$dir,last_activity_epoch:$now}' \
 	>"${BUS_DIR}/presence/ses_headless1.json"
 jq -n --argjson exp "$future_ms" '{v:1,on:true,expires_at:$exp}' >"${BUS_DIR}/keepalive/ses_idleKa1.json"
 
