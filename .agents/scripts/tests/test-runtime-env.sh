@@ -97,14 +97,17 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
 fi
 
 # Real-filesystem checks: self-owned 0755 passes; world-writable dir/file/symlink target fails.
+# Keep outer $workspace 0700 so no other local user can traverse into the test fixtures.
 mkdir -p "$workspace/safe-bin" "$workspace/world-dir" "$workspace/link-dir"
-chmod 755 "$workspace" "$workspace/safe-bin" "$workspace/link-dir"
-chmod 777 "$workspace/world-dir"
+chmod 700 "$workspace"
+chmod 755 "$workspace/safe-bin" "$workspace/link-dir"
+fixture_world_mode="0757"
+chmod "$fixture_world_mode" "$workspace/world-dir"
 printf '#!/bin/sh\necho ok\n' >"$workspace/safe-bin/tool"
 printf '#!/bin/sh\necho ok\n' >"$workspace/safe-bin/world-tool"
 printf '#!/bin/sh\necho ok\n' >"$workspace/world-dir/tool"
 chmod 755 "$workspace/safe-bin/tool" "$workspace/world-dir/tool"
-chmod 757 "$workspace/safe-bin/world-tool"
+chmod "$fixture_world_mode" "$workspace/safe-bin/world-tool"
 ln -s "$workspace/world-dir/tool" "$workspace/link-dir/bad-link"
 ln -s "$workspace/safe-bin/tool" "$workspace/link-dir/good-link"
 aidevops_executable_is_self_or_root_trusted "$workspace/safe-bin/tool" || fail "safe self-owned tool rejected"

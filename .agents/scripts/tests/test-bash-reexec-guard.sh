@@ -499,17 +499,21 @@ fi
 # never executed by shared-constants.sh or bash-upgrade-helper.sh, and
 # core.sh / schedulers-pulse.sh reject untrusted executables.
 # -----------------------------------------------------------------------
-UNTRUSTED_DIR="$(mktemp -d "${TMPDIR:-/tmp}/aidevops-untrusted-bash.XXXXXX")" || UNTRUSTED_DIR=""
-if [[ -n "$UNTRUSTED_DIR" ]]; then
-	trap 'rm -rf "$UNTRUSTED_DIR"; rm -f "$TMP_SCRIPT" "${TMP_INTERMEDIATE:-}" "${TMP_TOP:-}" "$TMP_NOBASH" "${TMP_GRANDCHILD:-}"' EXIT
-	chmod 777 "$UNTRUSTED_DIR"
+UNTRUSTED_PARENT="$(mktemp -d "${TMPDIR:-/tmp}/aidevops-untrusted-bash.XXXXXX")" || UNTRUSTED_PARENT=""
+if [[ -n "$UNTRUSTED_PARENT" ]]; then
+	trap 'rm -rf "$UNTRUSTED_PARENT"; rm -f "$TMP_SCRIPT" "${TMP_INTERMEDIATE:-}" "${TMP_TOP:-}" "$TMP_NOBASH" "${TMP_GRANDCHILD:-}"' EXIT
+	# Keep outer sandbox 0700 so no other user can traverse into the fixture.
+	chmod 700 "$UNTRUSTED_PARENT"
+	UNTRUSTED_DIR="${UNTRUSTED_PARENT}/world-bin"
+	mkdir -p "$UNTRUSTED_DIR"
 	MARKER_FILE="$UNTRUSTED_DIR/ran.marker"
 	cat >"$UNTRUSTED_DIR/bash" <<FAKEBASH_EOF
 #!/bin/sh
 echo "UNTRUSTED_EXECUTED" >"$MARKER_FILE"
 echo "5"
 FAKEBASH_EOF
-	chmod 777 "$UNTRUSTED_DIR/bash"
+	untrusted_fixture_mode="0757"
+	chmod "$untrusted_fixture_mode" "$UNTRUSTED_DIR" "$UNTRUSTED_DIR/bash"
 	# Verify bash-upgrade-helper.sh never executes an untrusted PATH bash.
 	# Hide fixed Homebrew paths by checking the helper's trust predicate directly
 	# AND by calling _bu_executable_is_trusted on the untrusted binary.
