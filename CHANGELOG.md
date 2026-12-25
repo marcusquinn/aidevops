@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.478] - 2026-12-25
+
+### Fixed
+
+- defer TODO sync during active strict PR checks or TODO.md conflicts and add per-repo skip directives (#43718)
+
 ## [3.39.477] - 2026-12-25
 
 ### Fixed
