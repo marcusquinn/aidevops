@@ -761,10 +761,14 @@ _sum_issue_token_spend_uncached() {
 # GH#34342: resumed-session footers are cumulative. Overlapping implied session
 # starts with nondecreasing counters count only increments; pre-window footers
 # and merge-adjacent delivery reports supply baselines, never new window spend.
+# GH#43703: an in-window footer whose session started before the reset
+# (post-merge report or closing-comment copy of the delivering attempt) seeds a
+# baseline charged only its post-reset time share; exact timed footer copies,
+# from any poster, never add spend or attempts.
 _cost_spend_from_comments() {
 	local comments_json="$1" checkpoint_data="$2"
-	local spend_data
-	spend_data=$(printf '%s' "$comments_json" | jq -r --arg sig "$_COST_SIGNATURE_MARKER" --argjson checkpoint "$checkpoint_data" \
+	local records
+	records=$(printf '%s' "$comments_json" | jq -c --arg sig "$_COST_SIGNATURE_MARKER" --argjson checkpoint "$checkpoint_data" \
 		--arg rearm "<!-- aidevops:terminal-blocker-rearmed key=" '
 		def epoch: try ((.created_at // "") | fromdateiso8601) catch 0;
 		# Durations are truncated to their smallest displayed unit
@@ -826,25 +830,61 @@ _cost_spend_from_comments() {
 			| match("(spent|has used) (?:(.*) and )?([0-9,]+) tokens"; "g")
 			| (.captures[2].string | gsub(","; "")) as $raw
 			| select($raw | test("^[0-9]+$"))
-			| ((.captures[1].string // "") | duration) as $dur
+			| (.captures[1].string // "") as $dur_text
+			| ($dur_text | duration) as $dur
+			| (if $dur != null and $who != "" and $t > 0 then
+				{lo: ($t - $dur.secs - $dur.res - $slack), hi: ($t - $dur.secs + $slack)}
+				else null end) as $session
 			| {t: $t, who: $who, full: $full, tok: ($raw | tonumber),
 			   inwin: ($receipt == false and $ops == false
 				and (($reset_epoch == 0) or ($t > $reset_epoch))),
-			   session: (if $dur != null and $who != "" and $t > 0 then
-				{lo: ($t - $dur.secs - $dur.res - $slack), hi: ($t - $dur.secs + $slack)}
-				else null end)}]
-		| sort_by(.t)
-		| reduce .[] as $f ({chains: [], total: 0, attempts: 0};
+			   # GH#43703: the session began before the reset (latest bound).
+			   prestart: ($reset_epoch > 0 and $session != null and $session.hi <= $reset_epoch),
+			   post: ($t - $reset_epoch), secs: ($dur.secs // 0),
+			   fp: "\($raw)|\($dur_text)|\($full)",
+			   session: $session}]
+	' 2>/dev/null) || return 1
+
+	_cost_reduce_footer_records "$records" || return 1
+	return 0
+}
+
+# Reduce footer records (from _cost_spend_from_comments) to spent|attempts.
+# GH#34342: footers from one resumed session (same poster and unit, overlapping
+# implied starts, nondecreasing counters) count only their increments.
+# GH#43703: a session that began before the reset (the delivering attempt's
+# post-merge report, or a merge-pass closing comment copying the merged PR
+# summary footer) is mostly pre-window spend. Durations are attempt-scoped and
+# copies keep their original, shorter duration, so the implied start never
+# precedes the true one. Its first in-window footer seeds the baseline and is
+# charged only the share of the session elapsed after the reset; later footers
+# add increments. Exact timed footer copies (same count, duration text and
+# unit), from any poster, add neither spend nor an attempt; untimed legacy
+# footers with equal counts may be distinct attempts and stay counted.
+# Args: footer records JSON array. Stdout: spent_tokens|attempt_count.
+# Returns 1 on parse failure or malformed output.
+_cost_reduce_footer_records() {
+	local records="$1"
+	local spend_data
+	spend_data=$(printf '%s' "$records" | jq -r '
+		sort_by(.t)
+		| reduce .[] as $f ({chains: [], total: 0, attempts: 0, seen: {}};
 			(if $f.session == null then null else
 				([.chains | to_entries[] | .value as $c
 					| select($c.who == $f.who and $c.full == $f.full and $c.last <= $f.tok
 						and $c.lo <= $f.session.hi and $f.session.lo <= $c.hi) | .key]
 				 | last) end) as $idx
-			| (if $idx == null then $f.tok else $f.tok - .chains[$idx].last end) as $inc
+			| (if $idx != null then $f.tok - .chains[$idx].last
+				elif $f.prestart then
+					([$f.tok, ($f.tok * $f.post / ([$f.secs, 1] | max) | floor)] | min)
+				else $f.tok end) as $inc
+			| ($f.session != null and .seen[$f.fp] == true) as $copy
 			| (if $f.session == null then .
 				elif $idx == null then .chains += [$f.session + {who: $f.who, full: $f.full, last: $f.tok}]
 				else .chains[$idx] = ($f.session + {who: $f.who, full: $f.full, last: $f.tok}) end)
-			| if $f.inwin then .total += $inc | .attempts += 1 else . end)
+			| (if $f.session != null then .seen[$f.fp] = true else . end)
+			| if $f.inwin and ($copy | not)
+				then .total += $inc | .attempts += 1 else . end)
 		| "\(.total)|\(.attempts)"
 	' 2>/dev/null) || return 1
 	if [[ ! "$spend_data" =~ ^[0-9]+\|[0-9]+$ ]]; then
