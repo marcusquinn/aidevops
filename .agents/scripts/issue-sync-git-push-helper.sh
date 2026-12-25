@@ -64,8 +64,14 @@ issue_sync_is_gh006() {
 
 issue_sync_pr_commit_message() {
 	local commit_msg="$1"
+	local repo_slug="${2:-}"
+	local repo_path="${3:-}"
 	local sanitized=""
-	sanitized=$(printf '%s\n' "$commit_msg" | sed -E 's/[[:space:]]*\[skip (render|ci)\]//g')
+	if declare -F ci_skip_strip_planning_directives >/dev/null 2>&1; then
+		sanitized=$(ci_skip_strip_planning_directives "$commit_msg" "$repo_slug" "$repo_path")
+	else
+		sanitized=$(printf '%s\n' "$commit_msg" | sed -E 's/[[:space:]]*\[skip (render|ci)\]//g')
+	fi
 	[[ -n "$sanitized" ]] || sanitized="$ISSUE_SYNC_COMMIT_SUBJECT"
 	printf '%s\n' "$sanitized"
 	return 0
@@ -578,11 +584,13 @@ issue_sync_publish_via_pr() {
 	local state_dir="$6"
 	local branch_commit_msg=""
 	local output_file="${state_dir}/pr-publish-output"
+	local repo_slug=""
 	local attempt=0
 	local rc=0
 	local branch_rc=0
 
-	branch_commit_msg=$(issue_sync_pr_commit_message "$commit_msg") || return 1
+	repo_slug=$(issue_sync_repo_slug "$repo_path" 2>/dev/null || true)
+	branch_commit_msg=$(issue_sync_pr_commit_message "$commit_msg" "$repo_slug" "$repo_path") || return 1
 	while [[ "$attempt" -lt "$attempts" ]]; do
 		attempt=$((attempt + 1))
 		issue_sync_prepare_pr_snapshot "$repo_path" "$default_branch" "$source_file" "$state_dir" || return 1
@@ -619,9 +627,9 @@ issue_sync_publish_todo() {
 	local default_branch="$1"
 	local attempts="$2"
 	local commit_msg="$3"
-	local direct_msg
-	direct_msg=$(ci_skip_append_planning_directives "$commit_msg") || return 1
+	local direct_msg=""
 	local repo_path=""
+	local repo_slug=""
 	local state_dir=""
 	local source_file=""
 	local output_file=""
@@ -633,6 +641,8 @@ issue_sync_publish_todo() {
 		return 2
 	}
 	repo_path=$(issue_sync_git rev-parse --show-toplevel) || return 1
+	repo_slug=$(issue_sync_repo_slug "$repo_path" 2>/dev/null || true)
+	direct_msg=$(ci_skip_append_planning_directives "$commit_msg" "$repo_slug" "$repo_path") || return 1
 	[[ -f "${repo_path}/TODO.md" && ! -L "${repo_path}/TODO.md" ]] || {
 		echo "::error::TODO.md must be a regular file"
 		return 1

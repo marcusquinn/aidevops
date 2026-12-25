@@ -143,7 +143,7 @@ sync_todo_refs_for_repo() (
 	local script_dir="${SCRIPT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)}"
 	local workspace="" base_sha="" branch_name="" changed_paths=""
 	local stage="" sync_failed=0 publication_rc=0 snapshot_rc=0 retry_action="none"
-	local lifecycle_stage="workspace" planning_intent=""
+	local lifecycle_stage="workspace" stage_complete="complete" planning_intent=""
 	local _pulse_todo_sync_exit_rc=0
 	_PULSE_TODO_SYNC_WORKSPACE=""
 	_PULSE_TODO_SYNC_WORKSPACE_ROOT=""
@@ -248,18 +248,23 @@ sync_todo_refs_for_repo() (
 		# Archive failures are logged by the stage and never fail the ref sync.
 		local archive_rc=0
 		lifecycle_stage="archive"
-		pulse_todo_archive_stage "$workspace" "$repo_slug" "$branch_name" "$base_sha" "$script_dir" || archive_rc=$?
+		pulse_todo_archive_stage "$workspace" "$repo_slug" "$branch_name" "$base_sha" "$script_dir" "$repo_path" || archive_rc=$?
 		case "$archive_rc" in
-		10) ;;
+		10)
+			_pulse_todo_defer_clear "$repo_slug"
+			;;
 		4) return 4 ;;
+		5)
+			lifecycle_stage="$stage_complete"
+			return 5 ;;
 		*)
-			lifecycle_stage="complete"
+			lifecycle_stage="$stage_complete"
 			return 0 ;;
 		esac
 		lifecycle_stage="publication"
 	fi
 	if [[ -n "$changed_paths" ]]; then
-		local handoff_rc=0
+		local handoff_rc=0 defer_rc=0
 		pulse_todo_publication_handoff "$workspace" "$repo_slug" "$branch_name" \
 			"$base_sha" "$changed_paths" check || handoff_rc=$?
 		case "$handoff_rc" in
@@ -273,6 +278,20 @@ sync_todo_refs_for_repo() (
 				"$repo_slug" >>"$WRAPPER_LOGFILE"
 			return 1 ;;
 		esac
+		pulse_todo_check_publication_deferral "$workspace" "$repo_slug" "$branch_name" \
+			"$changed_paths" "$repo_path" || defer_rc=$?
+		if [[ "$defer_rc" -eq "${_PULSE_TODO_DEFER_EXIT_CODE:-5}" ]]; then
+			printf '[pulse-wrapper] TODO ref sync status=deferred reason=%s repo=%s %s elapsed=%ss cap=%ss\n' \
+				"$_PULSE_TODO_DEFER_REASON" "$repo_slug" "$_PULSE_TODO_DEFER_DETAIL" \
+				"$_PULSE_TODO_DEFER_ELAPSED" "$_PULSE_TODO_DEFER_CAP" >>"$WRAPPER_LOGFILE"
+			lifecycle_stage="$stage_complete"
+			return "$defer_rc"
+		fi
+		if [[ "${_PULSE_TODO_DEFER_CAP_EXCEEDED:-0}" -eq 1 ]]; then
+			printf '[pulse-wrapper] TODO ref sync status=defer_cap_exceeded reason=%s repo=%s %s elapsed=%ss cap=%ss\n' \
+				"$_PULSE_TODO_DEFER_REASON" "$repo_slug" "$_PULSE_TODO_DEFER_DETAIL" \
+				"$_PULSE_TODO_DEFER_ELAPSED" "$_PULSE_TODO_DEFER_CAP" >>"$WRAPPER_LOGFILE"
+		fi
 	fi
 	PLANNING_PUBLISH_RESULT=""
 	PLANNING_PUBLICATION_ID=""
@@ -280,7 +299,7 @@ sync_todo_refs_for_repo() (
 	lifecycle_stage="publication"
 	local publish_msg="chore: sync GitHub issue refs to TODO.md"
 	if declare -F ci_skip_append_planning_directives >/dev/null 2>&1; then
-		publish_msg=$(ci_skip_append_planning_directives "$publish_msg")
+		publish_msg=$(ci_skip_append_planning_directives "$publish_msg" "$repo_slug" "$repo_path" "$workspace")
 	else
 		publish_msg="${publish_msg} ${CI_SKIP_PLANNING_DIRECTIVES:-[skip ci] [skip render]}"
 	fi
@@ -289,8 +308,10 @@ sync_todo_refs_for_repo() (
 		planning_publish "$workspace" "$publish_msg" \
 		origin "$branch_name" "$changed_paths" || publication_rc=$?
 	case "$publication_rc" in
-	0) printf '[pulse-wrapper] TODO ref sync status=%s repo=%s commit=%s\n' \
-		"${PLANNING_PUBLISH_RESULT:-noop}" "$repo_slug" "${PLANNING_PUBLISHED_COMMIT:0:12}" >>"$WRAPPER_LOGFILE" ;;
+	0)
+		_pulse_todo_defer_clear "$repo_slug"
+		printf '[pulse-wrapper] TODO ref sync status=%s repo=%s commit=%s\n' \
+			"${PLANNING_PUBLISH_RESULT:-noop}" "$repo_slug" "${PLANNING_PUBLISHED_COMMIT:0:12}" >>"$WRAPPER_LOGFILE" ;;
 	2) printf '[pulse-wrapper] TODO ref sync status=retryable_conflict repo=%s base=%s\n' \
 		"$repo_slug" "${base_sha:0:12}" >>"$WRAPPER_LOGFILE" ;;
 	4)
@@ -308,7 +329,7 @@ sync_todo_refs_for_repo() (
 		"$repo_slug" "$publication_rc" >>"$WRAPPER_LOGFILE" ;;
 	esac
 	if [[ "$publication_rc" -eq 0 ]]; then
-		lifecycle_stage="complete"
+		lifecycle_stage="$stage_complete"
 	fi
 	return "$publication_rc"
 )

@@ -469,4 +469,32 @@ sync_todo_refs_all_repos || rotate_rc=$?
 }
 assert_first_repo "owner/repo-4" "$START_LOG" || exit 1
 
+# 4. GH#43714: deferred repos (exit 5) are non-failures and do not enter starvation priority.
+: >"$WRAPPER_LOGFILE"
+sync_todo_refs_for_repo() {
+	local repo_slug="$1"
+	local repo_path="$2"
+	: "$repo_path"
+	if [[ "$repo_slug" == "owner/repo-2" ]]; then
+		return 5
+	fi
+	return 0
+}
+defer_batch_rc=0
+sync_todo_refs_all_repos || defer_batch_rc=$?
+[[ "$defer_batch_rc" -eq 0 ]] || {
+	printf 'FAIL deferred repo (rc=5) caused batch failure: rc=%s\n' "$defer_batch_rc" >&2
+	exit 1
+}
+jq -e '.priority == []' "$AIDEVOPS_PULSE_TODO_SYNC_STATE_FILE" >/dev/null || {
+	printf 'FAIL deferred repo (rc=5) entered starvation priority\n' >&2
+	cat "$AIDEVOPS_PULSE_TODO_SYNC_STATE_FILE" >&2
+	exit 1
+}
+grep -q 'TODO ref sync batch completed scheduled=6 failures=0' "$WRAPPER_LOGFILE" || {
+	printf 'FAIL deferred repo incremented batch failure counter\n' >&2
+	cat "$WRAPPER_LOGFILE" >&2
+	exit 1
+}
+
 printf 'PASS TODO reference sync uses bounded parallel jobs and preserves aggregate retry budgets\n'

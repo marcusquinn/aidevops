@@ -378,7 +378,9 @@ _pulse_todo_sync_save_state() {
 _pulse_todo_sync_record_result() {
 	local slug="$1"
 	local job_rc="$2"
-	[[ "$job_rc" -ne 0 ]] || return 0
+	# 0 = synced/noop; 5 = cleanly deferred for active strict checks or open-PR
+	# TODO.md conflict (GH#43714) — neither is a batch failure or starvation.
+	[[ "$job_rc" -ne 0 && "$job_rc" -ne 5 ]] || return 0
 	_PULSE_TODO_SYNC_FAILURES=$((_PULSE_TODO_SYNC_FAILURES + 1))
 	case "$job_rc" in
 	75 | 124 | 137 | 143)

@@ -26,11 +26,113 @@ _CI_SKIP_PLANNING_TOKENS=('[skip ci]' '[skip render]')
 # shellcheck disable=SC2034  # exported to sourcing callers
 CI_SKIP_PLANNING_DIRECTIVES='[skip ci] [skip render]'
 
+# _ci_skip_sanitize_token: normalize one skip directive token; reject control chars or blanks.
+_ci_skip_sanitize_token() {
+	local raw="$1"
+	local cleaned=""
+	[[ "$raw" != *$'\n'* && "$raw" != *$'\r'* ]] || return 1
+	cleaned=$(printf '%s' "$raw" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+	[[ -n "$cleaned" ]] || return 1
+	printf '%s\n' "$cleaned"
+	return 0
+}
+
+# _ci_skip_read_config_tokens: emit planning_skip_directives from .aidevops.json
+# (when $2 is empty) or from repos.json for slug $2. Accepts string or string[].
+_ci_skip_read_config_tokens() {
+	local config_file="$1"
+	local repo_slug="${2:-}"
+	local raw="" line="" cleaned=""
+	[[ -n "$config_file" && -f "$config_file" ]] || return 0
+	command -v jq >/dev/null 2>&1 || return 0
+	if [[ -n "$repo_slug" ]]; then
+		raw=$(jq -r --arg slug "$repo_slug" '
+			[.initialized_repos[]? | select(.slug == $slug) | .planning_skip_directives // empty]
+			| .[0] // empty
+			| if type == "array" then .[] else . end
+			| select(type == "string")
+		' "$config_file" 2>/dev/null || true)
+	else
+		raw=$(jq -r '
+			(.planning_skip_directives // empty)
+			| if type == "array" then .[] else . end
+			| select(type == "string")
+		' "$config_file" 2>/dev/null || true)
+	fi
+	[[ -n "$raw" ]] || return 0
+	while IFS= read -r line; do
+		if cleaned=$(_ci_skip_sanitize_token "$line"); then
+			printf '%s\n' "$cleaned"
+		fi
+	done <<<"$raw"
+	return 0
+}
+
+# _ci_skip_env_tokens: parse AIDEVOPS_PLANNING_EXTRA_SKIP_DIRECTIVES.
+# Supports newline-delimited phrases, multiple bracketed phrases on one line
+# (e.g. "[skip netlify] [vercel skip]"), or a single bare phrase.
+_ci_skip_env_tokens() {
+	local raw="${AIDEVOPS_PLANNING_EXTRA_SKIP_DIRECTIVES:-}"
+	local line="" cleaned="" extracted=""
+	[[ -n "$raw" ]] || return 0
+	if [[ "$raw" == *$'\n'* ]]; then
+		while IFS= read -r line; do
+			if cleaned=$(_ci_skip_sanitize_token "$line"); then
+				printf '%s\n' "$cleaned"
+			fi
+		done <<<"$raw"
+		return 0
+	fi
+	if [[ "$raw" == *'['*']'* ]]; then
+		extracted=$(printf '%s\n' "$raw" | grep -oE '\[[^][]+\]' || true)
+		while IFS= read -r line; do
+			if cleaned=$(_ci_skip_sanitize_token "$line"); then
+				printf '%s\n' "$cleaned"
+			fi
+		done <<<"$extracted"
+		return 0
+	fi
+	if cleaned=$(_ci_skip_sanitize_token "$raw"); then
+		printf '%s\n' "$cleaned"
+	fi
+	return 0
+}
+
+# ci_skip_extra_planning_directives: emit deduplicated per-repo and env extra
+# skip directives (GH#43714). Precedence: repo .aidevops.json -> fallback
+# workspace .aidevops.json -> repos.json entry -> env override.
+ci_skip_extra_planning_directives() {
+	local repo_slug="${1:-}"
+	local repo_path="${2:-}"
+	local fallback_path="${3:-}"
+	local repos_json="${AIDEVOPS_REPOS_JSON:-${REPOS_JSON:-${HOME}/.config/aidevops/repos.json}}"
+	local tokens=""
+	if [[ -n "$repo_path" && -f "${repo_path}/.aidevops.json" ]]; then
+		tokens=$(_ci_skip_read_config_tokens "${repo_path}/.aidevops.json")
+	fi
+	if [[ -z "$tokens" && -n "$fallback_path" && "$fallback_path" != "$repo_path" &&
+		-f "${fallback_path}/.aidevops.json" ]]; then
+		tokens=$(_ci_skip_read_config_tokens "${fallback_path}/.aidevops.json")
+	fi
+	if [[ -z "$tokens" && -n "$repo_slug" && -f "$repos_json" ]]; then
+		tokens=$(_ci_skip_read_config_tokens "$repos_json" "$repo_slug")
+	fi
+	{
+		[[ -z "$tokens" ]] || printf '%s\n' "$tokens"
+		_ci_skip_env_tokens
+	} | awk 'NF && !seen[$0]++'
+	return 0
+}
+
 # ci_skip_append_planning_directives: append any missing planning-only skip
-# directives to the subject line of commit message $1, preserving body lines.
+# directives (built-in defaults plus optional per-repo/env extras) to the
+# subject line of commit message $1, preserving body lines.
 ci_skip_append_planning_directives() {
 	local message="$1"
-	local subject="" rest="" token=""
+	local repo_slug="${2:-}"
+	local repo_path="${3:-}"
+	local fallback_path="${4:-}"
+	local subject="" rest="" token="" extra_tokens=""
 	if [[ "$message" == *$'\n'* ]]; then
 		subject="${message%%$'\n'*}"
 		rest="${message#*$'\n'}"
@@ -42,11 +144,43 @@ ci_skip_append_planning_directives() {
 			subject="${subject}${subject:+ }${token}"
 		fi
 	done
+	extra_tokens=$(ci_skip_extra_planning_directives "$repo_slug" "$repo_path" "$fallback_path")
+	if [[ -n "$extra_tokens" ]]; then
+		while IFS= read -r token; do
+			[[ -n "$token" ]] || continue
+			if [[ "$subject" != *"$token"* ]]; then
+				subject="${subject}${subject:+ }${token}"
+			fi
+		done <<<"$extra_tokens"
+	fi
 	if [[ -n "$rest" ]]; then
 		printf '%s\n%s\n' "$subject" "$rest"
 	else
 		printf '%s\n' "$subject"
 	fi
+	return 0
+}
+
+# ci_skip_strip_planning_directives: remove built-in and configured per-repo
+# planning skip tokens from commit message $1 so PR branch commits still run
+# required checks (GH#43714).
+ci_skip_strip_planning_directives() {
+	local message="$1"
+	local repo_slug="${2:-}"
+	local repo_path="${3:-}"
+	local fallback_path="${4:-}"
+	local cleaned="$message" token="" extra_tokens=""
+	for token in "${_CI_SKIP_PLANNING_TOKENS[@]}"; do
+		cleaned="${cleaned//"$token"/}"
+	done
+	extra_tokens=$(ci_skip_extra_planning_directives "$repo_slug" "$repo_path" "$fallback_path")
+	if [[ -n "$extra_tokens" ]]; then
+		while IFS= read -r token; do
+			[[ -n "$token" ]] || continue
+			cleaned="${cleaned//"$token"/}"
+		done <<<"$extra_tokens"
+	fi
+	printf '%s\n' "$cleaned" | sed -E 's/[[:space:]]{2,}/ /g; s/^[[:space:]]+//; s/[[:space:]]+$//'
 	return 0
 }
 
