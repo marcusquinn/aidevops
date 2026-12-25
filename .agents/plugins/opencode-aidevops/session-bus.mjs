@@ -29,7 +29,6 @@ import {
   isStatusEvent,
   isTrackedEvent,
   newSessionState,
-  reconcileBackgroundShells,
   rememberTurn,
   setStatus,
 } from "./session-bus-events.mjs";
@@ -47,6 +46,7 @@ export { isWakeEligible } from "./session-bus-delivery.mjs";
 export { remoteEndpoint } from "./session-bus-remote.mjs";
 import { remoteEndpoint } from "./session-bus-remote.mjs";
 import { disposeSessionBus } from "./session-bus-reload-store.mjs";
+import { hasBackgroundShells, reconcileShells, syncShellTimer } from "./session-bus-shells.mjs";
 
 const POLL_MS = 5000;
 const SWEEP_DELAY_MS = 3000;
@@ -284,32 +284,17 @@ class SessionBus {
   }
 
   hasBackgroundShells() {
-    for (const state of this.sessions.values()) {
-      if (state.backgroundShells?.size) return true;
-    }
-    return false;
+    return hasBackgroundShells(this.sessions);
   }
 
   // Non-wakeable workers run no inbox poll timer (t18905); only arm a
   // lightweight shell-PID reconciliation interval while shells are tracked.
   syncShellTimer() {
-    if (this.wakeable || this.disposed || !this.started) return;
-    const needed = this.hasBackgroundShells();
-    if (needed && !this.shellTimer) {
-      this.shellTimer = this.timers.setInterval(() => this.reconcileShells(), POLL_MS);
-      this.shellTimer?.unref?.();
-    } else if (!needed && this.shellTimer) {
-      this.timers.clearInterval(this.shellTimer);
-      this.shellTimer = null;
-    }
+    syncShellTimer(this, POLL_MS);
   }
 
   reconcileShells() {
-    if (this.disposed) return;
-    for (const state of this.sessions.values()) {
-      if (reconcileBackgroundShells(state)) this.writePresence(state);
-    }
-    this.syncShellTimer();
+    reconcileShells(this, POLL_MS);
   }
 
   async tick() {
