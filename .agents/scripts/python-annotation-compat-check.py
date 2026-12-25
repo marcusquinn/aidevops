@@ -230,16 +230,22 @@ class _RuntimeUnionExprFinder(ast.NodeVisitor):
 
     def visit_Call(self, node: ast.Call) -> None:
         name = _name(node.func)
-        if name in {"isinstance", "issubclass"} and len(node.args) >= 2:
-            if _uses_union_operator(node.args[1]):
-                self.findings.append((node.lineno, f"use a tuple of types in {name}, e.g. (A, B)"))
+        if name in {"isinstance", "issubclass"}:
+            self._check_class_check(node, name)
         elif name == "cast" and node.args:
             self._check_type_argument(node.args[0])
         elif name == "TypeVar":
-            for keyword in node.keywords:
-                if keyword.arg == "bound":
-                    self._check_type_argument(keyword.value)
+            self._check_typevar_bound(node)
         self.generic_visit(node)
+
+    def _check_class_check(self, node: ast.Call, name: str) -> None:
+        if len(node.args) >= 2 and _uses_union_operator(node.args[1]):
+            self.findings.append((node.lineno, f"use a tuple of types in {name}, e.g. (A, B)"))
+
+    def _check_typevar_bound(self, node: ast.Call) -> None:
+        for keyword in node.keywords:
+            if keyword.arg == "bound":
+                self._check_type_argument(keyword.value)
 
     def _check_type_argument(self, value: ast.expr) -> None:
         if _uses_union_operator(value):
