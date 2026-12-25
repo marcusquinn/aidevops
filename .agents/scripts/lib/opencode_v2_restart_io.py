@@ -12,7 +12,6 @@ from pathlib import Path
 import re
 import secrets
 import stat
-import subprocess  # nosec B404 -- fixed read-only ps lstart lookup
 import tempfile
 import time
 from typing import Any
@@ -46,28 +45,6 @@ def pid_alive(pid: int) -> bool:
         return True
     except OSError:
         return False
-
-
-def _ps_executable() -> str:
-    for candidate in ("/bin/ps", "/usr/bin/ps"):
-        if Path(candidate).is_file():
-            return candidate
-    return "ps"
-
-
-def pid_start_token(pid: int) -> str:
-    if isinstance(pid, bool) or pid <= 1:
-        return ""
-    cmd = [_ps_executable(), "-o", "lstart=", "-p", str(int(pid))]
-    env = {**os.environ, "LC_ALL": "C", "TZ": "UTC"}
-    try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=3, check=False)  # nosec B603,B607
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    if proc.returncode != 0:
-        return ""
-    normalized = " ".join(proc.stdout.strip().split())
-    return f"ps:{normalized}" if normalized else ""
 
 
 def ensure_private_dir(directory: Path) -> bool:

@@ -17,7 +17,6 @@ try:
     from .opencode_v2_restart_io import (
         SNAPSHOT_FILENAME,
         as_safe_id,
-        pid_start_token,
         sanitize_reason,
         write_text_atomic,
     )
@@ -27,12 +26,20 @@ except ImportError:
     from opencode_v2_restart_io import (
         SNAPSHOT_FILENAME,
         as_safe_id,
-        pid_start_token,
         sanitize_reason,
         write_text_atomic,
     )
     from opencode_v2_restart_loopback import collect_loopback_candidates
     from opencode_v2_service_io import read_regular_json
+
+
+@dataclass(frozen=True)
+class CaptureRequest:
+    state_home: Path
+    old_pid: int
+    reason: str
+    bus_dir: Path
+    old_start_token: str = ""
 
 
 @dataclass(frozen=True)
@@ -116,18 +123,24 @@ def _record_presence_entry(
     return sid
 
 
+def _extract_start_token(record: dict[str, Any]) -> str:
+    raw = record.get("start_token")
+    return raw.strip() if isinstance(raw, str) else ""
+
+
 def _collect_presence_candidates(
     bus_dir: Path,
     old_pid: int,
     now_ms: int,
-) -> tuple[dict[str, dict[str, Any]], set[str], set[str]]:
+) -> tuple[dict[str, dict[str, Any]], set[str], set[str], str]:
     sessions: dict[str, dict[str, Any]] = {}
     excluded: set[str] = set()
     keepalive_ids: set[str] = set()
+    observed_token = ""
     presence_dir = bus_dir / "presence"
     keepalive_dir = bus_dir / "keepalive"
     if presence_dir.is_symlink() or not presence_dir.is_dir():
-        return sessions, excluded, keepalive_ids
+        return sessions, excluded, keepalive_ids, observed_token
     for entry in sorted(presence_dir.iterdir()):
         if entry.suffix != ".json":
             continue
@@ -135,21 +148,26 @@ def _collect_presence_candidates(
         if not record:
             continue
         sid = _record_presence_entry(record, old_pid, sessions, excluded)
-        if sid and _is_active_keepalive(keepalive_dir, sid, now_ms):
+        if not sid:
+            continue
+        observed_token = observed_token or _extract_start_token(record)
+        if _is_active_keepalive(keepalive_dir, sid, now_ms):
             keepalive_ids.add(sid)
-    return sessions, excluded, keepalive_ids
+    return sessions, excluded, keepalive_ids, observed_token
 
 
-def capture_snapshot(state_home: Path, old_pid: int, reason: str, bus_dir: Path) -> str:
+def capture_snapshot(request: CaptureRequest) -> str:
     """Capture pre-restart interrupted and keepalive V2 sessions into restart-recovery.json."""
     now_epoch = int(time.time())
-    restart_id = f"rst_{now_epoch}_{old_pid}_{secrets.token_hex(4)}"
-    service_file = state_home / "opencode" / "service.json"
-    sessions, excluded, keepalive_ids = _collect_presence_candidates(bus_dir, old_pid, now_epoch * 1000)
+    restart_id = f"rst_{now_epoch}_{request.old_pid}_{secrets.token_hex(4)}"
+    service_file = request.state_home / "opencode" / "service.json"
+    sessions, excluded, keepalive_ids, observed_token = _collect_presence_candidates(
+        request.bus_dir, request.old_pid, now_epoch * 1000
+    )
     if service_file.is_file() and not service_file.is_symlink():
         collect_loopback_candidates(
             service_file,
-            old_pid,
+            request.old_pid,
             excluded,
             lambda sid, src, bg: _merge_session(sessions, SessionObservation(session_id=sid, source=src, background_jobs=bg)),
         )
@@ -157,16 +175,16 @@ def capture_snapshot(state_home: Path, old_pid: int, reason: str, bus_dir: Path)
     snapshot = {
         "version": 1,
         "restart_id": restart_id,
-        "reason": sanitize_reason(reason),
-        "old_pid": old_pid,
-        "old_start_token": pid_start_token(old_pid),
+        "reason": sanitize_reason(request.reason),
+        "old_pid": request.old_pid,
+        "old_start_token": (request.old_start_token or observed_token)[:128],
         "restarted_at": datetime.fromtimestamp(now_epoch, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "restarted_epoch": now_epoch,
         "interrupted_sessions": [sessions[sid] for sid in sorted(sessions)],
         "keepalive_sessions": sorted(keepalive_ids),
         "consumed_by": None,
     }
-    target = state_home / "opencode" / SNAPSHOT_FILENAME
+    target = request.state_home / "opencode" / SNAPSHOT_FILENAME
     return restart_id if write_text_atomic(target, json.dumps(snapshot, indent=2) + "\n") else ""
 
 

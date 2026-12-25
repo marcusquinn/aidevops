@@ -19,7 +19,7 @@ try:
         emit_failure_toast,
         write_failure_advisory,
     )
-    from .opencode_v2_restart_snapshot import capture_snapshot, clear_snapshot
+    from .opencode_v2_restart_snapshot import CaptureRequest, capture_snapshot, clear_snapshot
 except ImportError:
     from opencode_v2_restart_health import HealthCheckConfig, parse_timeout, verify_health
     from opencode_v2_restart_io import (
@@ -30,9 +30,10 @@ except ImportError:
         emit_failure_toast,
         write_failure_advisory,
     )
-    from opencode_v2_restart_snapshot import capture_snapshot, clear_snapshot
+    from opencode_v2_restart_snapshot import CaptureRequest, capture_snapshot, clear_snapshot
 
 __all__ = [
+    "CaptureRequest",
     "HealthCheckConfig",
     "capture_snapshot",
     "clear_failure_advisory",
@@ -51,6 +52,7 @@ def _build_parser() -> argparse.ArgumentParser:
     cap = sub.add_parser("capture")
     cap.add_argument("--state-home", type=Path, required=True)
     cap.add_argument("--old-pid", type=int, required=True)
+    cap.add_argument("--old-start-token", default="")
     cap.add_argument("--reason", default="service_restart")
     cap.add_argument("--bus-dir", type=Path, default=None)
 
@@ -75,7 +77,15 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _cmd_capture(args: argparse.Namespace) -> int:
-    rid = capture_snapshot(args.state_home, args.old_pid, args.reason, args.bus_dir or default_bus_dir())
+    rid = capture_snapshot(
+        CaptureRequest(
+            state_home=args.state_home,
+            old_pid=args.old_pid,
+            reason=args.reason,
+            bus_dir=args.bus_dir or default_bus_dir(),
+            old_start_token=args.old_start_token,
+        )
+    )
     if rid:
         print(rid)
         return 0

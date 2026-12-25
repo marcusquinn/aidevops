@@ -35,9 +35,15 @@ opencode_v2_restart_capture_snapshot() {
 	[[ "$old_pid" =~ $_OV2RR_UINT_RE ]] || return 0
 	[[ -r "$_OV2RR_HELPER" ]] || return 0
 	command -v python3 >/dev/null 2>&1 || return 0
+	local start_raw="" start_token=""
+	start_raw=$(LC_ALL=C TZ=UTC ps -o lstart= -p "$old_pid" 2>/dev/null | awk '{$1=$1; print}' || true)
+	if [[ -n "$start_raw" ]]; then
+		start_token="ps:${start_raw}"
+	fi
 	python3 "$_OV2RR_HELPER" capture \
 		--state-home "$state_home" \
 		--old-pid "$old_pid" \
+		--old-start-token "$start_token" \
 		--reason "$reason" 2>/dev/null || true
 	return 0
 }
