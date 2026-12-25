@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 import re
 import subprocess  # nosec B404 -- read-only portable ps inspection
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 _TERMINAL_SHELL_STATUSES = frozenset({"completed", "exited", "stopped", "error", "cancelled"})
 _IDLE_SIDECAR_RE = re.compile(
@@ -18,7 +18,8 @@ _IDLE_SIDECAR_RE = re.compile(
 _MCP_SIDECAR_RE = re.compile(r"(?:^|[/\s])(?:mcp-server|@modelcontextprotocol|context7-mcp)")
 _OPENCODE_PTY_DAEMON_RE = re.compile(r"(?:^|[/\s])opencode-pty(?=\s).*\sdaemon(?:\s|$)")
 
-GetStatusFn = Callable[[str, dict[str, str], str], tuple[int, dict[str, Any] | None]]
+if TYPE_CHECKING:
+    GetStatusFn = Callable[[str, dict[str, str], str], tuple[int, dict[str, Any] | None]]
 
 
 def _shell_entry_is_terminal(entry: object) -> bool:

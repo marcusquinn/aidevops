@@ -14,7 +14,7 @@ import plistlib
 import re
 import subprocess  # nosec B404 -- read-only crontab inspection
 import sys
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from restart_safety_schedule_match import (
     cron_is_high_frequency_poller,
@@ -39,8 +39,9 @@ _CRON_POLLER_CMD_RE = re.compile(
     re.IGNORECASE,
 )
 
-ResultPair = tuple[list[dict[str, Any]], list[dict[str, Any]]]
-ItemOutcome = tuple[dict[str, Any] | None, dict[str, Any] | None]
+if TYPE_CHECKING:
+    ResultPair = tuple[list[dict[str, Any]], list[dict[str, Any]]]
+    ItemOutcome = tuple[dict[str, Any] | None, dict[str, Any] | None]
 
 
 def _safe_label(raw: str, max_len: int = 96) -> str:
