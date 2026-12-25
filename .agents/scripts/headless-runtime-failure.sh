@@ -69,9 +69,59 @@ readonly _HRFF_RETRY_CLASS_MAINTAINER_GATE="maintainer_gate"
 readonly _HRFF_RETRY_CLASS_REMEDIATION="meaningful_remediation"
 readonly _HRFF_RETRY_CLASS_UNKNOWN="unknown"
 readonly _HRFF_OPEN_ISSUE_STATE="open"
-readonly _HRFF_SESSION_COUNT_QUERY_PREFIX="SELECT count(*) FROM session WHERE time_created >= "
 # Projection-only reason for a blocked exit that recorded no hold evidence.
 readonly _HRFF_REASON_BLOCKED_UNRECORDED="blocked_unrecorded"
+
+# GH#43729: migrations can leave both session tables in the active DB.
+# Resolve only from this attempt's rows, never from database-wide row totals.
+_hrff_attempt_session_table() {
+	local db_path="$1"
+	local start_epoch_ms="$2"
+	local persisted_session_id="${3:-}"
+	local profile="${AIDEVOPS_OPENCODE_PROFILE:-${AIDEVOPS_EFFECTIVE_OPENCODE_PROFILE:-${_HEADLESS_EFFECTIVE_OPENCODE_PROFILE:-}}}"
+	local tables="" scope="" matches=""
+	tables=$(sqlite3 -readonly "$db_path" "SELECT group_concat(name, ',') FROM
+		(SELECT name FROM sqlite_master WHERE type='table' AND name IN ('session','session_v2') ORDER BY name);" 2>/dev/null) || return 1
+	case "$tables" in
+	session | session_v2)
+		printf '%s\n' "$tables"
+		return 0
+		;;
+	session,session_v2) ;;
+	*) return 1 ;;
+	esac
+
+	if [[ -n "$persisted_session_id" ]]; then
+		scope="id = '${persisted_session_id//\'/\'\'}'"
+	elif [[ "$start_epoch_ms" =~ ^[0-9]+$ && "$start_epoch_ms" -gt 0 ]]; then
+		scope="time_created >= ${start_epoch_ms}"
+	else
+		return 1
+	fi
+	matches=$(sqlite3 -readonly "$db_path" "SELECT EXISTS(SELECT 1 FROM session WHERE ${scope}),
+		EXISTS(SELECT 1 FROM session_v2 WHERE ${scope});" 2>/dev/null) || return 1
+	# A unique persisted ID identifies a continuation. A fresh row in the
+	# opposite profile alone could instead belong to a concurrent worker.
+	case "$matches" in
+	'1|0')
+		[[ -n "$persisted_session_id" || "$profile" != v2 ]] || return 1
+		printf 'session\n'
+		;;
+	'0|1')
+		[[ -n "$persisted_session_id" || "$profile" != v1 ]] || return 1
+		printf 'session_v2\n'
+		;;
+	'0|0' | '1|1')
+		case "$profile" in
+		v1) printf 'session\n' ;;
+		v2) printf 'session_v2\n' ;;
+		*) return 1 ;;
+		esac
+		;;
+	*) return 1 ;;
+	esac
+	return 0
+}
 
 #######################################
 # Count attempt-local OpenCode model activity. Fresh runs are scoped to sessions
@@ -89,27 +139,20 @@ _hrff_attempt_activity_count() {
 	local session_scope=""
 	local query=""
 	local count=""
-	local has_v2="" has_v1=""
+	local sess_tbl=""
 
 	command -v sqlite3 >/dev/null 2>&1 || return 1
 	[[ -f "$db_path" && "$start_epoch_ms" =~ ^[0-9]+$ && "$start_epoch_ms" -gt 0 ]] || return 1
-	has_v2=$(sqlite3 -readonly "$db_path" "SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_v2' LIMIT 1;" 2>/dev/null || true)
-	has_v1=$(sqlite3 -readonly "$db_path" "SELECT 1 FROM sqlite_master WHERE type='table' AND name='session' LIMIT 1;" 2>/dev/null || true)
-	if [[ "$has_v2" == "1" && "$has_v1" != "1" ]]; then
-		if [[ -n "$persisted_session_id" ]]; then
-			persisted_session_sql="${persisted_session_id//\'/\'\'}"
-			session_scope="= '${persisted_session_sql}'"
-		else
-			session_scope="IN (SELECT id FROM session_v2 WHERE time_created >= ${start_epoch_ms})"
-		fi
+	sess_tbl=$(_hrff_attempt_session_table "$db_path" "$start_epoch_ms" "$persisted_session_id") || return 1
+	if [[ -n "$persisted_session_id" ]]; then
+		persisted_session_sql="${persisted_session_id//\'/\'\'}"
+		session_scope="= '${persisted_session_sql}'"
+	else
+		session_scope="IN (SELECT id FROM ${sess_tbl} WHERE time_created >= ${start_epoch_ms})"
+	fi
+	if [[ "$sess_tbl" == session_v2 ]]; then
 		query="SELECT count(*) FROM session_message m WHERE m.session_id ${session_scope} AND m.time_created >= ${start_epoch_ms} AND m.type = 'assistant' AND json_valid(m.data) AND (json_extract(m.data, '\$.time.completed') IS NOT NULL OR COALESCE(json_array_length(m.data, '\$.content'), 0) > 0)"
 	else
-		if [[ -n "$persisted_session_id" ]]; then
-			persisted_session_sql="${persisted_session_id//\'/\'\'}"
-			session_scope="= '${persisted_session_sql}'"
-		else
-			session_scope="IN (SELECT id FROM session WHERE time_created >= ${start_epoch_ms})"
-		fi
 		query="SELECT (SELECT count(*) FROM message m WHERE m.session_id ${session_scope} AND m.time_created >= ${start_epoch_ms} AND json_valid(m.data) AND json_extract(m.data, '\$.role') = 'assistant' AND json_extract(m.data, '\$.time.completed') IS NOT NULL) + (SELECT count(*) FROM part p JOIN message m ON m.id = p.message_id WHERE m.session_id ${session_scope} AND p.time_created >= ${start_epoch_ms} AND json_valid(m.data) AND json_extract(m.data, '\$.role') = 'assistant')"
 	fi
 	count=$(sqlite3 -readonly "$db_path" "$query" 2>/dev/null) || return 1
@@ -169,7 +212,8 @@ _hrff_resolved_attempt_activity_count() {
 		count=0
 	fi
 	if [[ ! "$count" =~ ^[0-9]+$ ]]; then
-		[[ "$has_snapshot" -eq 1 ]] || return 1
+		# A previous zero cannot establish inactivity in an unreadable live DB.
+		[[ "$snapshot" -gt 0 ]] || return 1
 		count=0
 	fi
 	printf '%s\n' "$((count + snapshot))"

@@ -609,6 +609,22 @@ test_finalized_worker_profile() {
 	assert_eq "finalized v2 session" "$(classify_worker_exit 1 1000)" "crash_during_execution"
 	assert_eq "finalized v2 release activity" "$(_hrff_resolved_attempt_activity_count 1000)" "1"
 	assert_eq "live isolated DB wins" "$(_WORKER_ISOLATED_DB_PATH="$v1" classify_worker_exit 1 1000)" "crash_during_startup"
+
+	_make_db "$v2"
+	assert_eq "mixed fresh session" "$(classify_worker_exit 1 1000)" "crash_during_execution"
+	assert_eq "mixed fresh activity" "$(_hrff_resolved_attempt_activity_count 1000)" "1"
+	assert_eq "mixed continuation" "$(classify_worker_exit 1 1150 s)" "crash_during_execution"
+	assert_eq "mixed continuation activity" "$(_hrff_resolved_attempt_activity_count 1150 s)" "1"
+	assert_eq "mixed old session excluded" "$(classify_worker_exit 0 1150)" "worker_noop_zero_output"
+	assert_eq "mixed old message excluded" "$(classify_worker_exit 0 1300 s)" "worker_noop_zero_output"
+
+	_insert_session "$v2" 1100 other
+	_insert_assistant_message "$v2" other 1200
+	assert_eq "mixed concurrent profile scoped" "$(_hrff_resolved_attempt_activity_count 1000)" "1"
+	assert_eq "mixed unrelated session excluded" "$(classify_worker_exit 0 1000 absent)" "worker_noop_zero_output"
+	sqlite3 "$v2" "DROP TABLE session_message;"
+	assert_eq "mixed missing messages unknown" "$(classify_worker_exit 0 1000)" "clean"
+	assert_eq "mixed unreadable continuation" "$(classify_worker_exit 1 1150 s)" "process_exit"
 	return 0
 }
 
