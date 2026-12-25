@@ -502,7 +502,11 @@ wait "$V2_HTTP_PID" 2>/dev/null || true
 # ---------------------------------------------------------------------------
 echo "Test 5: headless workers and imminent scheduled automations block; pulse poller does not"
 _start_idle_proc WORKER_PID
-tok_worker="ps:$(LC_ALL=C TZ=UTC "$REAL_PS" -o lstart= -p "$WORKER_PID" | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')"
+tok_worker=$(
+	# shellcheck source=../shared-constants.sh
+	source "${RS_HELPER%/*}/shared-constants.sh"
+	_process_start_token "$WORKER_PID"
+)
 jq -nc --argjson pid "$WORKER_PID" --arg tok "$tok_worker" --argjson exp "$((now_s + 3600))" \
 	'{session_key:"issue-999",repo_slug:"owner/repo",issue_number:"999",pid:$pid,owner_process_start:$tok,status:"in-flight",lease_phase:"ready",lease_expires_at:$exp}' \
 	>"${LEDGER_DIR}/dispatch-ledger.jsonl"

@@ -114,15 +114,25 @@ function resolveRestoredStatus(info, snapshot) {
   return snapshot && VERIFIED_STATUSES.has(snapshot.status) ? snapshot.status : "unknown";
 }
 
-function isLiveOrDeleted(bus, sessionID) {
-  return bus.sessions.has(sessionID) || bus.tree.roots.get(sessionID) === false;
+function retainLiveState(bus, sessionID, snapshot) {
+  if (bus.disposed || bus.tree.roots.get(sessionID) === false) return true;
+  const live = bus.sessions.get(sessionID);
+  if (!live) return false;
+  // An event won the lookup race. Keep its fields and newer keyed shells.
+  if (snapshot?.backgroundShells?.size) {
+    live.backgroundShells = new Map([...snapshot.backgroundShells, ...live.backgroundShells]);
+    live.backgroundShellSeq = Math.max(live.backgroundShellSeq, snapshot.backgroundShellSeq ?? 0);
+    reconcileBackgroundShells(live);
+    bus.writePresence(live);
+  }
+  return true;
 }
 
 async function rehydrateOne(runtime, sessionID, snapshot) {
   const { bus, ctx, normalizeInfo, log } = runtime;
-  if (isLiveOrDeleted(bus, sessionID)) return "skip";
+  if (retainLiveState(bus, sessionID, snapshot)) return "skip";
   const info = await fetchLiveRootInfo(ctx, sessionID, normalizeInfo);
-  if (bus.disposed || !info || isLiveOrDeleted(bus, sessionID)) return "skip";
+  if (retainLiveState(bus, sessionID, snapshot) || !info) return "skip";
   const status = resolveRestoredStatus(info, snapshot);
   bus.writePresence(applyRestoredState(bus, info, snapshot, status));
   if (status === "unknown") {

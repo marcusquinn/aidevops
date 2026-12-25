@@ -85,10 +85,8 @@ class SessionBus {
   start() {
     const sweep = this.timers.setTimeout(() => this.sweep(), SWEEP_DELAY_MS);
     sweep?.unref?.();
-    if (this.wakeable) {
-      this.timer = this.timers.setInterval(() => this.tick(), POLL_MS);
-      this.timer?.unref?.();
-    }
+    this.timer = this.timers.setInterval(() => this.tick(), POLL_MS);
+    this.timer?.unref?.();
     return this;
   }
 
@@ -282,6 +280,7 @@ class SessionBus {
       for (const state of this.sessions.values()) {
         if (reconcileBackgroundShells(state)) this.writePresence(state);
       }
+      if (!this.wakeable) return;
       await pollInboxes(this);
       this.overlap.recheck(this);
     } catch (error) {

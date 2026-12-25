@@ -72,8 +72,9 @@ export function captureReloadHandoff(bus) {
   const now = bus.now();
   const entries = new Map();
   for (const [sessionID, state] of bus.sessions) {
-    if (entries.size >= MAX_REHYDRATE && !state.backgroundShells?.size) continue;
-    if (store.isSafeId(sessionID) && bus.tree.isKnownRoot(sessionID) && VERIFIED_STATUSES.has(state?.status)) {
+    const ownsShells = Boolean(state.backgroundShells?.size);
+    if (!ownsShells && (entries.size >= MAX_REHYDRATE || !VERIFIED_STATUSES.has(state.status))) continue;
+    if (store.isSafeId(sessionID) && bus.tree.isKnownRoot(sessionID)) {
       entries.set(sessionID, snapshotState(sessionID, state, bus.directory, now));
     }
   }

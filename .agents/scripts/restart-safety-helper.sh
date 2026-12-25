@@ -202,6 +202,18 @@ _rs_pid_start_token() {
 	return 0
 }
 
+# The dispatch ledger stores Linux ticks or raw lstart, not heartbeat tokens.
+# Load its producer only in the command substitution, away from sourcing callers.
+_rs_ledger_start_token() {
+	local pid="$1"
+	if ! declare -F _process_start_token >/dev/null; then
+		# shellcheck source=./shared-constants.sh
+		source "${_RS_SCRIPT_DIR}/shared-constants.sh" || return 1
+	fi
+	_process_start_token "$pid" || return 1
+	return 0
+}
+
 _rs_is_self_or_ancestor() {
 	local target_pid="$1"
 	local current_pid="$$" depth=0 ps_bin=""
@@ -1232,7 +1244,7 @@ _rs_check_workers_into() {
 						fi
 						if [[ -n "$wtok" ]]; then
 							local cur_tok=""
-							cur_tok=$(_rs_pid_start_token "$wpid")
+							cur_tok=$(_rs_ledger_start_token "$wpid") || cur_tok=""
 							if [[ -n "$cur_tok" && "$cur_tok" != "$wtok" ]]; then
 								continue
 							fi
@@ -1492,7 +1504,7 @@ EOF
 		return 1
 	fi
 	local rc=0
-	cmd_check "${check_args[@]}" || rc=$?
+	cmd_check ${check_args[@]+"${check_args[@]}"} || rc=$?
 	if ((rc != 0)); then
 		printf '[ERROR] Refusing to execute command because restart-check failed (exit %s)\n' "$rc" >&2
 		return "$rc"
