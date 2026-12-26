@@ -367,6 +367,63 @@ else
 		"expected collapsed Task Brief without frontmatter or duplicate title"
 fi
 
+# GH#43735: examples and rules are content, not brief metadata.
+cat >"$TMP/literal.md" <<'BRIEF'
+# t9006: duplicate title
+## What
+```text
+# first comment
+# second comment
+value=1
+```
+---
+## Verification
+LINE-AFTER-RULE
+# Additional context
+BRIEF
+result=$(_compose_issue_brief "base body" "$TMP/literal.md")
+expected=$(sed '1d' "$TMP/literal.md")
+if [[ "$result" == *"$expected"* && "$result" != *"duplicate title"* ]]; then
+	pass "B1a only the title is stripped; comments, rule and subsequent headings survive"
+else
+	fail "B1a literal brief content" "$result"
+fi
+
+cat >"$TMP/fenced-sections.md" <<'BRIEF'
+## What
+   ~~~yaml
+---
+## How
+## Acceptance criteria
+- [ ] not a criterion
+   ~~~~
+## How
+### Implementation Steps
+1. Copy this example:
+````md
+```
+~~~~
+## Acceptance Criteria
+- [ ] example only
+````
+2. Keep this step.
+## Acceptance Criteria
+- [ ] actual criterion
+## Verification
+Verify the file.
+BRIEF
+promoted_body=$(_compose_issue_worker_guidance "base body" "$TMP/fenced-sections.md")
+result=$(_compose_issue_brief "$promoted_body" "$TMP/fenced-sections.md")
+example=$(sed -n '1,7p' "$TMP/fenced-sections.md")
+guidance=$(sed -n '9,17p' "$TMP/fenced-sections.md")
+if [[ "$promoted_body" == *$'## Done when\n\n- [ ] actual criterion\n\n<details>'* &&
+	"$promoted_body" == *"## Worker Guidance"$'\n\n'"$guidance"* &&
+	"$result" == *"## Task Brief"$'\n\n'"$example"$'\n## Verification\nVerify the file.'* ]]; then
+	pass "B1b promotion and inlining agree on fenced headings, checkboxes and closing delimiters"
+else
+	fail "B1b fenced section boundaries" "$result"
+fi
+
 # Test B2: central brief workflow reference is appended once
 result=$(_compose_issue_brief_workflow_reference "base body")
 if [[ "$result" == *"<summary>Brief workflow contract</summary>"* ]] && [[ "$result" == *"## Brief Workflow"* ]] && [[ "$result" == *".agents/workflows/brief.md"* ]]; then

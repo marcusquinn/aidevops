@@ -555,6 +555,72 @@ _compose_issue_sections() {
 	return 0
 }
 
+# Promotion and deduplication must agree on section boundaries (GH#43735).
+# Read the existing issue body on stdin, then render one view of the brief.
+_issue_brief_view() {
+	local view="$1"
+	local brief_file="$2"
+	awk -v view="$view" '
+		BEGIN { inlining=(view == "brief"); criteria="criteria" }
+		# Include both delimiters in the literal block. An indented verify
+		# block under a checklist item can also have list indentation.
+		function fenced(s,    c, n) {
+			if (section == criteria && item != "") sub(/^[ \t]+/, "", s)
+			else sub(/^ ? ? ?/, "", s)
+			if (!match(s, /^(```+|~~~+)/)) return width > 0
+			c=substr(s, 1, 1); n=RLENGTH
+			if (width) {
+				if (c == marker && n >= width && substr(s, n+1) ~ /^[ \t]*$/) width=0
+			} else {
+				if (c == "`" && index(substr(s, n+1), "`")) return 0
+				marker=c; width=n
+			}
+			return 1
+		}
+		FNR == 1 { width=0 }
+		FILENAME == "-" {
+			if (fenced($0)) next
+			if (/^## Worker Guidance[ \t]*$/) has_how=1
+			if (/^## Done when[ \t]*$/) has_done=1
+			if (view == criteria && tolower($0) ~ /^## (done when|acceptance criteria)[ \t]*$/) exit
+			next
+		}
+		FNR == 1 && /^---$/ { front=1; next }
+		front { if (/^---$/) front=0; next }
+		{ literal=fenced($0) }
+		!literal && /^## / {
+			# Each promoted view selects only its first matching section.
+			if (!inlining && active) exit
+			section=""
+			if (/^## How([[:space:](]|$)/ && !seen_how++) section="how"
+			if (/^## Acceptance [Cc]riteria[[:space:]]*$/ && !seen_criteria++) section=criteria
+			active=(section == view)
+			skip=(section == "how" && has_how) || (section == criteria && has_done)
+			if (!inlining) next
+		}
+		inlining {
+			if (!literal && !started && /^# /) { started=1; next }
+			if (!/^[ \t]*$/ && !/^<!-- aidevops:brief-schema=v2 -->$/) started=1
+			if (!skip) print
+			next
+		}
+		!active { next }
+		view == "how" { print; next }
+		literal { next }
+		/^- \[[ xX]\]/ { if (item != "") print item; item=$0; next }
+		item == "" || /^[ \t]*$/ { next }
+		/^[ \t]/ {
+			sub(/^[ \t]+/, "")
+			sub(/[ \t]+$/, "")
+			item = item " " $0
+			next
+		}
+		{ print item; item="" }
+		END { if (item != "") print item }
+	' - "$brief_file" || return 1
+	return 0
+}
+
 # Extract worker guidance from the brief's "How" section (t1900).
 # Promotes the complete schema-v2 How contract, including write surface,
 # hazards/compatibility, and verification-before-dispatch sections. The raw
@@ -573,11 +639,7 @@ _compose_issue_worker_guidance() {
 
 	# Extract the "How" section content between "## How" and the next "##" heading
 	local how_section
-	how_section=$(awk '
-		/^## How/ { capture=1; next }
-		/^## / && capture { exit }
-		capture { print }
-	' "$brief_file")
+	how_section=$(_issue_brief_view how "$brief_file" </dev/null) || return 1
 
 	if [[ -z "$how_section" ]]; then
 		echo "$body"
@@ -606,39 +668,7 @@ _compose_issue_worker_guidance() {
 
 	if [[ "$promote" -eq 1 ]]; then
 		local done_when=""
-		if ! printf '%s\n' "$body" | grep -iE '^## (Done when|Acceptance Criteria)[[:space:]]*$' >/dev/null; then
-			done_when=$(awk '
-				/^## Acceptance [Cc]riteria[[:space:]]*$/ { capture=1; next }
-				/^## / && capture { exit }
-				!capture { next }
-				/^- \[[ xX]\]/ { if (item != "") print item; item=$0; fence=0; next }
-				item == "" { next }
-				fence {
-					s=$0; sub(/^[ \t]+/, "", s)
-					n=0
-					while (substr(s, n + 1, 1) == fchar) n++
-					if (n >= flen && substr(s, n + 1) ~ /^[ \t]*$/) fence=0
-					next
-				}
-				/^[ \t]+(```|~~~)/ {
-					s=$0; sub(/^[ \t]+/, "", s)
-					fchar=substr(s, 1, 1); flen=0
-					while (substr(s, flen + 1, 1) == fchar) flen++
-					fence=1
-					next
-				}
-				/^[ \t]*$/ { next }
-				/^[ \t]/ {
-					line=$0
-					sub(/^[ \t]+/, "", line)
-					sub(/[ \t]+$/, "", line)
-					item = item " " line
-					next
-				}
-				{ print item; item="" }
-				END { if (item != "") print item }
-			' "$brief_file")
-		fi
+		done_when=$(_issue_brief_view criteria "$brief_file" <<<"$body") || return 1
 		if [[ -n "$done_when" ]]; then
 			body="$body"$'\n\n'"## Done when"$'\n\n'"$done_when"
 		fi
@@ -663,20 +693,7 @@ _compose_issue_brief() {
 	fi
 
 	local brief_content
-	local drop_promoted_how=0
-	local drop_promoted_acceptance=0
-	[[ "$body" == *"## Worker Guidance"* ]] && drop_promoted_how=1
-	[[ "$body" == *"## Done when"* ]] && drop_promoted_acceptance=1
-	brief_content=$(awk -v drop_how="$drop_promoted_how" -v drop_acceptance="$drop_promoted_acceptance" '
-		BEGIN { in_front=0; front_done=0 }
-		/^---$/ && !front_done { in_front=!in_front; if(!in_front) front_done=1; next }
-		!in_front && /^# / { next }
-		!in_front && drop_how == 1 && /^## How([[:space:](]|$)/ { in_how=1; next }
-		!in_front && in_how && /^## / { in_how=0 }
-		!in_front && drop_acceptance == 1 && /^## Acceptance [Cc]riteria[[:space:]]*$/ { in_acceptance=1; next }
-		!in_front && in_acceptance && /^## / { in_acceptance=0 }
-		!in_front && !in_how && !in_acceptance { print }
-	' "$brief_file")
+	brief_content=$(_issue_brief_view brief "$brief_file" <<<"$body") || return 1
 
 	if [[ -n "$brief_content" && ${#brief_content} -gt 10 ]]; then
 		body="$body"$'\n\n'"$ISSUE_SYNC_DETAILS_OPEN"$'\n'"<summary>Full task brief and audit context</summary>"$'\n\n'"## Task Brief"$'\n\n'"$brief_content"$'\n\n'"$ISSUE_SYNC_DETAILS_CLOSE"
