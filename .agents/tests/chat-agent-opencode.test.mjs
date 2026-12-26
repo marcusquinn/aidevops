@@ -135,7 +135,8 @@ test("helper selects managed V2 over PATH, reports matching health and honors V1
   await stub(`${home}/secret-helper.sh`, "200");
   await stub(`${home}/opencode2`, "wrong");
   await stub(`${bin}/opencode2`, "managed");
-  await stub(`${bin}/opencode`, "legacy");
+  await stub(`${bin}/opencode`, "2.6.7");
+  await writeFile(`${bin}/opencode1`, '#!/bin/sh\nif [ "$1" = --version ]; then echo 1.19.6; else echo legacy; fi\n', { mode: 0o700 });
   const env = { HOME: home, PATH: `${home}:${process.env.PATH}`, AIDEVOPS_OPENCODE_PROFILE: "v2",
     TEST_CONSTANTS: fileURLToPath(new URL("../scripts/shared-constants.sh", import.meta.url)),
     AIDEVOPS_OPENCODE_PROFILE_FILE: fileURLToPath(new URL("../configs/opencode-runtime-profiles.json", import.meta.url)) };

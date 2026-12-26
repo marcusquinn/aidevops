@@ -91,6 +91,9 @@ export function createContext(configPath) {
     });
   };
   ctx.reconnect();
+  if (ctx.oc.v2 && ctx.variant && !ctx.model?.modelID) {
+    throw new Error("OpenCode V2 requires opencode.model (provider/model) when opencode.variant is set");
+  }
   ctx.roomState = (token) => (state.rooms[token] ||= { seenId: 0, deliveredId: 0, sessionId: null, name: "" });
   ctx.isOwn = (msg) => msg.actorType === "users" && msg.actorId === ctx.uid;
   ctx.isBridgePost = (msg) => ctx.isOwn(msg) && String(msg.referenceId || "").startsWith(BRIDGE_REF);

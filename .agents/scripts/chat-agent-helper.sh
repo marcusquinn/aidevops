@@ -111,9 +111,19 @@ _runtime() {
 }
 
 _runtime_bin() {
-	local profile="$1" runtime binary
-	runtime="$(_runtime "$profile")" || return 1
+	local profile="$1" runtime="${2:-}" binary candidate
+	runtime="${runtime:-$(_runtime "$profile")}" || return 1
 	binary="$(python3 "$SCRIPT_DIR/opencode-runtime-profile.py" get "$runtime" binary)" || return 1
+	if [[ "$runtime" == v1 ]]; then
+		# Setup may keep V1 as opencode1 and redirect opencode to V2.
+		while IFS= read -r candidate; do
+			if [[ "$(python3 "$SCRIPT_DIR/opencode-runtime-profile.py" installed "$candidate")" == v1 ]]; then
+				printf '%s\n' "$candidate"
+				return 0
+			fi
+		done < <(PATH="$HOME/.local/bin:$PATH" type -aP opencode1 "$binary" 2>/dev/null)
+		return 1
+	fi
 	# Prefer the managed shim even when invoked from an old Homebrew-first plist.
 	PATH="$HOME/.local/bin:$PATH" command -v "$binary" || return 1
 	return 0
@@ -397,8 +407,9 @@ _write_plist() {
 	plist="${CHAT_AGENT_LAUNCH_DIR}/${label}.plist"
 	logdir="$(_data_dir "$profile")/logs"
 	mkdir -p "$logdir" "$CHAT_AGENT_LAUNCH_DIR"
-	local dir binary
-	binary="$(_runtime_bin "$profile")" || _die "cannot install launchd job: selected OpenCode runtime unavailable"
+	local dir binary runtime
+	runtime="$(_runtime "$profile")" || _die "invalid OpenCode runtime"
+	binary="$(_runtime_bin "$profile" "$runtime")" || _die "cannot install launchd job: selected OpenCode runtime unavailable"
 	path_value=""
 	for dir in "$HOME/.local/bin" "$(dirname "$binary")" "$(dirname "$(command -v node)")" \
 		/opt/homebrew/bin /usr/local/bin /usr/bin /bin /usr/sbin /sbin; do
@@ -430,6 +441,7 @@ _write_plist() {
 		<key>PATH</key><string>${x_path}</string>
 		<key>HOME</key><string>${x_home}</string>
 		<key>XDG_CONFIG_HOME</key><string>${x_xdg}</string>
+		<key>AIDEVOPS_OPENCODE_PROFILE</key><string>${runtime}</string>
 	</dict>
 	<key>RunAtLoad</key><true/>
 	<key>KeepAlive</key><true/>

@@ -51,17 +51,22 @@ export class OpenCodeClient extends OpenCodeServer {
   }
 
   /** Queue a prompt; returns immediately. `text` is the user turn, `system` an extra system prompt. */
-  async promptAsync(id, { text, system, agent, model, variant }) {
+  async promptAsync(id, { text, system, agent, model, variant, ownsTurn = () => true }) {
     if (this.v2) {
       const path = this.sessionPath(id);
+      if (!ownsTurn()) return;
       if (agent) await this.call("POST", `${path}/agent`, { body: { agent } });
+      if (!ownsTurn()) return;
       if (model) await this.call("POST", `${path}/model`, {
         body: { model: { providerID: model.providerID, id: model.modelID, variant } },
       });
+      if (!ownsTurn()) return;
       // V2 has no per-prompt system field. Keep trusted context before the chat text.
       await this.call("POST", `${path}/prompt`, {
         body: { text: system ? `${system}\n\n${text}` : text, delivery: "queue" }, timeoutMs: 60000,
       });
+      // An earlier interrupt may have arrived before the server admitted this prompt.
+      if (!ownsTurn()) await this.abort(id);
       return;
     }
     const body = { parts: [{ type: "text", text }], system, agent, variant };
