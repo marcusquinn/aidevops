@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 Marcus Quinn
 
-import { readdirSync, readFileSync, realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, sep } from "node:path";
+import { join } from "node:path";
 import {
   buildV2ExternalDirectoryRuleSets,
   hasWildcardExternalDirectoryDeny,
@@ -13,7 +13,6 @@ import {
 } from "./config-safety-guards.mjs";
 
 const SOURCE = /^([A-Za-z0-9 +.-]+),([a-z0-9-]+\.md),([^\n]*?),((?:simple|standard|thinking))(?:,|$)/;
-const CUSTOM_FILE = /^[a-z0-9][a-z0-9-]*\.md$/;
 // Host releases differ (shell/bash, subagent/task); rules for unused aliases never match.
 const ACTIONS = { bash: ["shell", "bash"], task: ["subagent", "task"], write: ["edit"], patch: ["edit"] };
 
@@ -28,7 +27,7 @@ function toolLines(frontmatter) {
   return lines;
 }
 
-function deniedTools(source) {
+export function deniedTools(source) {
   const frontmatter = /^---\n([\s\S]*?)\n---/.exec(source)?.[1];
   if (!frontmatter) return null;
   const denied = [];
@@ -84,100 +83,6 @@ export function loadV2PrimaryProfiles(agentsDir) {
   } catch {
     return []; // No canonical source means keep the host Build fallback.
   }
-}
-
-function customDisplayName(filename) {
-  return filename.replace(/\.md$/, "").split("-").map((w) => w[0].toUpperCase() + w.slice(1)).join("-");
-}
-
-function allowedCustomRoots(root) {
-  const roots = [];
-  for (const dir of ["custom", "draft"]) {
-    try {
-      roots.push(realpathSync(join(root, dir)));
-    } catch {
-      // Optional tier directory absent.
-    }
-  }
-  return roots;
-}
-
-function indexedPrimaryFiles(root) {
-  const files = new Set();
-  try {
-    const index = readFileSync(join(root, "subagent-index.toon"), "utf8");
-    const block = /<!--TOON:agents\[\d+\]\{name,file,purpose,model_tier,triggers\}:\n([\s\S]*?)-->/.exec(index)?.[1];
-    if (!block) return files;
-    for (const row of block.trim().split("\n")) {
-      const match = SOURCE.exec(row.trim());
-      if (match) files.add(match[2]);
-    }
-  } catch {
-    // Missing index leaves only custom-dir containment active.
-  }
-  return files;
-}
-
-function customPrimaryFromFile(root, file, roots, reservedNames, coreFiles) {
-  if (!CUSTOM_FILE.test(file) || coreFiles.has(file)) return null;
-  const name = customDisplayName(file);
-  if (reservedNames.has(name)) return null;
-  let real;
-  try {
-    real = realpathSync(join(root, file));
-  } catch {
-    return null;
-  }
-  // #aidevops:trust-boundary — only follow symlinks contained inside custom/ or draft/.
-  const withinCustom = roots.some((base) => real.startsWith(`${base}${sep}`));
-  if (real !== join(root, file) && !withinCustom) return null;
-  const source = readFileSync(real, "utf8").trim();
-  const frontmatter = /^---\n([\s\S]*?)\n---/.exec(source)?.[1];
-  if (!frontmatter || !/^mode:[ \t]*primary[ \t]*$/m.test(frontmatter)) return null;
-  const denied = deniedTools(source);
-  if (!denied) return null;
-  const descMatch = /^description:[ \t]*(.+?)[ \t]*$/m.exec(frontmatter);
-  const description = descMatch
-    ? descMatch[1].replace(/^['"]|['"]$/g, "").trim()
-    : `Read ~/.aidevops/agents/${file}`;
-  return { name, description, system: source, denied };
-}
-
-/** Discover synced custom/draft mode: primary agents from the deployed agents root. */
-export function loadV2CustomPrimaryProfiles(agentsDir, reservedNames = new Set()) {
-  try {
-    const root = realpathSync(agentsDir);
-    const roots = allowedCustomRoots(root);
-    const coreFiles = indexedPrimaryFiles(root);
-    const reserved = new Set(reservedNames);
-    const entries = [];
-    for (const file of readdirSync(root).sort()) {
-      const profile = customPrimaryFromFile(root, file, roots, reserved, coreFiles);
-      if (!profile) continue;
-      entries.push(profile);
-      reserved.add(profile.name);
-    }
-    return entries;
-  } catch {
-    return [];
-  }
-}
-
-export function registerV2CustomPrimaryProfiles(editor, profiles) {
-  let registered = 0;
-  for (const profile of profiles) {
-    if (editor.get(profile.name)) continue; // Operator/project/core profiles take precedence.
-    editor.update(profile.name, (agent) => {
-      agent.name = profile.name;
-      agent.description = profile.description;
-      agent.system = profile.system;
-      agent.mode = "primary";
-      agent.hidden = false;
-      agent.permissions.push(...profile.denied);
-    });
-    registered++;
-  }
-  return registered;
 }
 
 function readSpecialistVisibilitySetting(settingsFile) {

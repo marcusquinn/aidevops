@@ -8,12 +8,14 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import {
-  loadV2CustomPrimaryProfiles,
   loadV2PrimaryProfiles,
-  registerV2CustomPrimaryProfiles,
   registerV2ManagedDirectoryPermissions,
   registerV2PrimaryProfiles,
 } from "../v2-agent-profiles.mjs";
+import {
+  loadV2CustomPrimaryProfiles,
+  registerV2CustomPrimaryProfiles,
+} from "../v2-custom-primary-profiles.mjs";
 
 function editor(initial = []) {
   const agents = new Map(initial.map((agent) => [agent.id, agent]));
