@@ -187,7 +187,9 @@ _pulse_stall_all_gated() {
 		fi
 		return 1
 	fi
-	if ! snapshot=$(jq -ce 'select(
+	# Check the entire input before filtering: select() can silently discard
+	# a second, invalid document and leave a seemingly valid held census.
+	if ! snapshot=$(jq -sce 'select(length == 1) | .[0] | select(
 		any(objects; true) and
 		(.captured_at | any(numbers; true)) and
 		(.candidates | any(arrays; length > 0 and all(.[];
@@ -195,7 +197,7 @@ _pulse_stall_all_gated() {
 			(.number | any(numbers; . == floor and . >= 1)) and
 			(.repo_slug | any(strings; test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"))) and
 			(.updatedAt | any(strings; length > 0 and ((try fromdateiso8601 catch null) | any(numbers; true)))))))
-	)' <<<"$raw_snapshot" 2>/dev/null) || [[ "$snapshot" == *$'\n'* ]]; then
+	)' <<<"$raw_snapshot" 2>/dev/null); then
 		_pulse_stall_gate_open "$_PULSE_STALL_REASON_SNAPSHOT_INVALID"
 		return 1
 	fi

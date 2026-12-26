@@ -277,6 +277,12 @@ fi
 	printf '{"captured_at":%s,"candidates":[' "$now_epoch" >"${PULSE_DIR}/stall-candidates.json"
 	assert_stall_open "snapshot_invalid" "partial snapshot"
 
+	# A valid held census cannot justify suppression when the file contains
+	# another document, even one that would be filtered out by the schema.
+	_dispatch_publish_stall_candidates "$now_epoch" "$ranked"
+	printf '\n{}\n' >>"${PULSE_DIR}/stall-candidates.json"
+	assert_stall_open "snapshot_invalid" "extra snapshot document"
+
 	# Stale/expired snapshot opens the gate.
 	_dispatch_publish_stall_candidates "$((now_epoch - 901))" "$ranked"
 	assert_stall_open "snapshot_stale" "stale snapshot"
