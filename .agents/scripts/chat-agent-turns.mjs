@@ -7,7 +7,7 @@
 // their mentions and retry with backoff.
 
 import { PromptBuilder } from "./chat-agent-prompt.mjs";
-import { short, sleep } from "./chat-agent-context.mjs";
+import { ensureSession, short, sleep } from "./chat-agent-context.mjs";
 import { turnUserIndex } from "./chat-agent-text.mjs";
 
 const EYES = "👀";
@@ -68,17 +68,6 @@ export class Turns {
       .catch((e) => this.ctx.log(`notice post failed: ${e.message}`));
   }
 
-  async ensureSession(token) {
-    const { ctx } = this;
-    const rs = ctx.roomState(token);
-    if (rs.sessionId && (await ctx.oc.getSession(rs.sessionId))) return rs.sessionId;
-    if (rs.sessionId) ctx.log(`session for ${short(token)} vanished; bootstrapping a new one`);
-    const s = await ctx.oc.createSession({ title: ctx.cfg.sessionTitlePrefix + (rs.name || token), permission: ctx.permissionRuleset, agent: ctx.agent, model: ctx.model });
-    Object.assign(rs, { sessionId: s.id, deliveredId: 0 });
-    ctx.save();
-    return s.id;
-  }
-
   async submit(turn, text, system) {
     const { oc, state, agent, model, variant } = this.ctx;
     const ownsTurn = () => state.turns[turn.token] === turn && !turn.cancelRequested;
@@ -105,7 +94,7 @@ export class Turns {
     ctx.save();
 
     try {
-      turn.sessionId = await this.ensureSession(token);
+      turn.sessionId = await ensureSession(ctx, token);
       if (state.turns[token] !== turn) return; // expired and replaced while preparing
       const uptoId = Math.max(rs.seenId, ...turn.mentions.map((m) => m.id));
       const bootstrap = !rs.deliveredId;
@@ -208,9 +197,10 @@ export class Turns {
       if (answer) ctx.log(`turn ${turn.id} answer undeliverable (${terminal ? "terminal error" : "retries exhausted"}); releasing its slot`);
     }
     const answered = Boolean(answer) && delivered; // an undeliverable answer is a failure to the requester
+    const reaction = answered ? DONE : FAIL;
     for (const m of turn.mentions) {
       ctx.nc.unreact(token, m.id, EYES);
-      ctx.nc.react(token, m.id, answered ? DONE : FAIL);
+      ctx.nc.react(token, m.id, reaction);
     }
     delete ctx.state.turns[token];
     ctx.save();

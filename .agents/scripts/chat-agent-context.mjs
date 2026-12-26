@@ -31,6 +31,16 @@ export const MINUTE = 60000;
 export const short = (token) => String(token).slice(0, 6);
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+export async function ensureSession(ctx, token) {
+  const rs = ctx.roomState(token);
+  if (rs.sessionId && (await ctx.oc.getSession(rs.sessionId))) return rs.sessionId;
+  if (rs.sessionId) ctx.log(`session for ${short(token)} vanished; bootstrapping a new one`);
+  const s = await ctx.oc.createSession({ title: ctx.cfg.sessionTitlePrefix + (rs.name || token), permission: ctx.permissionRuleset, agent: ctx.agent, model: ctx.model });
+  Object.assign(rs, { sessionId: s.id, deliveredId: 0 });
+  ctx.save();
+  return s.id;
+}
+
 function env(name) {
   const v = name ? process.env[name] : "";
   if (!v) throw new Error(`environment variable ${name} is not set (inject with aidevops secret)`);
