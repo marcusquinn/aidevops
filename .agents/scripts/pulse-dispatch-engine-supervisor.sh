@@ -9,6 +9,33 @@
 [[ -n "${_PULSE_DISPATCH_ENGINE_SUPERVISOR_LOADED:-}" ]] && return 0
 _PULSE_DISPATCH_ENGINE_SUPERVISOR_LOADED=1
 
+# Stable, non-sensitive stall-gate open reason codes (GH#43744).
+_PULSE_STALL_REASON_READ_FAILED="read_failed"
+_PULSE_STALL_REASON_SNAPSHOT_INVALID="snapshot_invalid"
+_PULSE_STALL_REASON_SNAPSHOT_MISSING="snapshot_missing"
+_PULSE_STALL_REASON_SNAPSHOT_STALE="snapshot_stale"
+_PULSE_STALL_REASON_SNAPSHOT_REPLACED="snapshot_replaced"
+_PULSE_STALL_REASON_CANDIDATE_NOT_HELD="candidate_not_held"
+_PULSE_STALL_REASON_ISSUE_CHANGED="issue_changed"
+_PULSE_STALL_REASON_PR_NOT_HELD="pr_not_held"
+
+# Emit one stable, non-sensitive reason per unsuppressed stall evaluation,
+# directly to the supervisor log so stdout/captured helper output stays clean.
+_pulse_stall_gate_open() {
+	local reason="$1"
+	printf '[pulse-wrapper] LLM supervisor: stall gate open reason=%s\n' "$reason" >>"${LOGFILE:-/dev/null}" || true
+	return 1
+}
+
+# GH#43744: narrow out-of-census exemption for post-snapshot edits on open
+# issues positively proven non-dispatchable by the existing unconditional
+# no-auto-dispatch rule (dispatch-dedup-assignment.sh). Kept isolated so the
+# filter can be reverted independently of stall-gate diagnostics (empty disables).
+_pulse_stall_out_of_census_exempt_label() {
+	printf '%s' "no-auto-dispatch"
+	return 0
+}
+
 # Reuse dispatch's revision, TTL and PR fingerprint checks. Only durable
 # holds qualify; transient capacity, ownership and unknown failures do not.
 _pulse_stall_gate_deadline() {
@@ -32,56 +59,200 @@ _pulse_stall_gate_deadline() {
 # A failed/truncated read or uncertain merge state must leave the stall enabled.
 _pulse_stall_backlog_held() {
 	local snapshot="$1" repos="" slug="" issues="" prs="" remaining=""
+	local exempt_label="" issue_status="" count="" pr_status=""
 	repos=$(jq -er '[.initialized_repos[] | select(.maintenance != false and .pulse == true and
-		(.local_only // false) == false and .slug != "") | .slug] | select(length > 0) | .[]' "$REPOS_JSON") || return 1
-	remaining=$(jq '.candidates | length' <<<"$snapshot") || return 1
+		(.local_only // false) == false and .slug != "") | .slug] | unique | select(length > 0) | .[]' "$REPOS_JSON" 2>/dev/null) || {
+		_pulse_stall_gate_open "$_PULSE_STALL_REASON_READ_FAILED"
+		return 1
+	}
+	remaining=$(jq -er '.candidates | length' <<<"$snapshot" 2>/dev/null) || {
+		_pulse_stall_gate_open "$_PULSE_STALL_REASON_SNAPSHOT_INVALID"
+		return 1
+	}
+	exempt_label=$(_pulse_stall_out_of_census_exempt_label)
 	while IFS= read -r slug; do
-		issues=$(gh_issue_list --repo "$slug" --state open --json number,updatedAt --limit 500) || return 1
-		local count=""
-		count=$(jq -er --arg repo "$slug" --argjson census "$snapshot" '
-			arrays | select(length < 500 and all(.[]; (.updatedAt | fromdateiso8601) <= $census.captured_at)) |
-			INDEX(.[]; .number) as $open |
-			$census.candidates | map(select(.repo_slug == $repo)) |
-			select(all(.[]; .updatedAt == $open[.number|tostring].updatedAt)) | length
-		' <<<"$issues") || return 1
-		remaining=$((remaining - count))
-		prs=$(gh_pr_list --repo "$slug" --state open --json number,isDraft,labels,mergeable,reviewDecision,statusCheckRollup --limit 200) || return 1
-		jq -e 'arrays | length < 200 and all(.[];
-			.isDraft == true or any(.labels[]?; .name == "hold-for-review" or .name == "needs-review-fixes") or
-			.reviewDecision == "CHANGES_REQUESTED" or .reviewDecision == "REVIEW_REQUIRED" or
-			.mergeable == "CONFLICTING" or any(.statusCheckRollup[]?;
-				.status == "QUEUED" or .status == "IN_PROGRESS" or .state == "PENDING" or
-				.state == "FAILURE" or .conclusion == "FAILURE"))
-		' <<<"$prs" >/dev/null || return 1
+		issues=$(gh_issue_list --repo "$slug" --state open --json number,updatedAt,labels --limit 500) || {
+			_pulse_stall_gate_open "$_PULSE_STALL_REASON_READ_FAILED"
+			return 1
+		}
+		issue_status=$(jq -er --arg repo "$slug" --argjson census "$snapshot" --arg exempt_label "$exempt_label" \
+			--arg err "$_PULSE_STALL_REASON_READ_FAILED" --arg changed "$_PULSE_STALL_REASON_ISSUE_CHANGED" '
+			if (any(arrays; length < 500 and all(.[];
+					any(objects; true) and
+					(.number | any(numbers; . == floor and . >= 1)) and
+					(.updatedAt | any(strings; (try fromdateiso8601 catch null) | any(numbers; true))))) | not) then
+				$err
+			else
+				(INDEX(.[]; .number | tostring)) as $open |
+				($census.candidates | map(select(.repo_slug == $repo))) as $repo_candidates |
+				(INDEX($repo_candidates[]; .number | tostring)) as $candidate_nums |
+				if ($repo_candidates | all(.[]; ($open[.number | tostring] // null) as $live | $live != null and .updatedAt == $live.updatedAt)) and
+					all(.[]; ((.updatedAt | fromdateiso8601) <= $census.captured_at) or
+						(($exempt_label != "") and ($candidate_nums[.number | tostring] == null) and
+							any(.labels | arrays | .[]; any(objects; .name == $exempt_label)))) then
+					"ok:\($repo_candidates | length)"
+				else
+					$changed
+				end
+			end
+		' <<<"$issues" 2>/dev/null) || {
+			_pulse_stall_gate_open "$_PULSE_STALL_REASON_READ_FAILED"
+			return 1
+		}
+		case "$issue_status" in
+		ok:*)
+			count="${issue_status#ok:}"
+			if [[ ! "$count" =~ ^[0-9]+$ ]]; then
+				_pulse_stall_gate_open "$_PULSE_STALL_REASON_READ_FAILED"
+				return 1
+			fi
+			remaining=$((remaining - count))
+			;;
+		"$_PULSE_STALL_REASON_ISSUE_CHANGED")
+			_pulse_stall_gate_open "$_PULSE_STALL_REASON_ISSUE_CHANGED"
+			return 1
+			;;
+		*)
+			_pulse_stall_gate_open "$_PULSE_STALL_REASON_READ_FAILED"
+			return 1
+			;;
+		esac
+		prs=$(gh_pr_list --repo "$slug" --state open --json number,isDraft,labels,mergeable,reviewDecision,statusCheckRollup --limit 200) || {
+			_pulse_stall_gate_open "$_PULSE_STALL_REASON_READ_FAILED"
+			return 1
+		}
+		pr_status=$(jq -er --arg err "$_PULSE_STALL_REASON_READ_FAILED" --arg pr_open "$_PULSE_STALL_REASON_PR_NOT_HELD" '
+			if (any(arrays; length < 200 and all(.[]; any(objects; true))) | not) then
+				$err
+			elif all(.[];
+				.isDraft == true or
+				any(.labels | arrays | .[]; any(objects; .name == "hold-for-review" or .name == "needs-review-fixes")) or
+				.reviewDecision == "CHANGES_REQUESTED" or .reviewDecision == "REVIEW_REQUIRED" or
+				.mergeable == "CONFLICTING" or
+				any(.statusCheckRollup | arrays | .[]; any(objects;
+					.status == "QUEUED" or .status == "IN_PROGRESS" or .state == "PENDING" or
+					.state == "FAILURE" or .conclusion == "FAILURE"))) then
+				"ok"
+			else
+				$pr_open
+			end
+		' <<<"$prs" 2>/dev/null) || {
+			_pulse_stall_gate_open "$_PULSE_STALL_REASON_READ_FAILED"
+			return 1
+		}
+		case "$pr_status" in
+		ok) ;;
+		"$_PULSE_STALL_REASON_PR_NOT_HELD")
+			_pulse_stall_gate_open "$_PULSE_STALL_REASON_PR_NOT_HELD"
+			return 1
+			;;
+		*)
+			_pulse_stall_gate_open "$_PULSE_STALL_REASON_READ_FAILED"
+			return 1
+			;;
+		esac
 	done <<<"$repos"
-	((remaining == 0)) || return 1
+	if ((remaining != 0)); then
+		_pulse_stall_gate_open "$_PULSE_STALL_REASON_SNAPSHOT_INVALID"
+		return 1
+	fi
 	return 0
 }
 
 _pulse_stall_all_gated() {
-	local file="${PULSE_DIR}/stall-candidates.json" snapshot="" rows="" row="" repo="" issue=""
+	local file="${PULSE_DIR}/stall-candidates.json" raw_snapshot="" current_snapshot=""
+	local snapshot="" rows="" row="" repo="" issue=""
 	local deadline="" earliest=held now="" expires=""
-	[[ "${PULSE_DISPATCH_CANDIDATE_SNAPSHOT_ENABLED:-1}" != 0 ]] || return 1
-	[[ -f "$file" && ! -L "$file" && "${_PULSE_SUPERVISOR_STATE_INCOMPLETE:-0}" == 0 ]] || return 1
-	snapshot=$(jq -ce 'select(.captured_at <= now and .captured_at > now - 900 and
-		(.candidates | type == "array" and length > 0 and all(.[];
-			(.number | tostring | test("^[1-9][0-9]*$")) and
-			(.repo_slug | test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")) and
-			(.updatedAt | type == "string" and length > 0))))' "$file") || return 1
-	expires=$(jq -er '.captured_at + 900 | floor' <<<"$snapshot") || return 1
-	rows=$(jq -cr '.candidates[] | [.repo_slug,.number,(.|tojson)] | join("\t")' <<<"$snapshot") || return 1
+	if [[ "${PULSE_DISPATCH_CANDIDATE_SNAPSHOT_ENABLED:-1}" == 0 ]]; then
+		_pulse_stall_gate_open "snapshot_disabled"
+		return 1
+	fi
+	if [[ "${_PULSE_SUPERVISOR_STATE_INCOMPLETE:-0}" != 0 ]]; then
+		_pulse_stall_gate_open "state_incomplete"
+		return 1
+	fi
+	if [[ ! -e "$file" && ! -L "$file" ]]; then
+		_pulse_stall_gate_open "$_PULSE_STALL_REASON_SNAPSHOT_MISSING"
+		return 1
+	fi
+	if [[ ! -f "$file" || -L "$file" ]]; then
+		_pulse_stall_gate_open "$_PULSE_STALL_REASON_SNAPSHOT_INVALID"
+		return 1
+	fi
+	if ! { raw_snapshot=$(<"$file"); } 2>/dev/null; then
+		if [[ ! -e "$file" && ! -L "$file" ]]; then
+			_pulse_stall_gate_open "$_PULSE_STALL_REASON_SNAPSHOT_MISSING"
+		else
+			_pulse_stall_gate_open "$_PULSE_STALL_REASON_READ_FAILED"
+		fi
+		return 1
+	fi
+	if ! snapshot=$(jq -ce 'select(
+		any(objects; true) and
+		(.captured_at | any(numbers; true)) and
+		(.candidates | any(arrays; length > 0 and all(.[];
+			any(objects; true) and
+			(.number | any(numbers; . == floor and . >= 1)) and
+			(.repo_slug | any(strings; test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"))) and
+			(.updatedAt | any(strings; length > 0 and ((try fromdateiso8601 catch null) | any(numbers; true)))))))
+	)' <<<"$raw_snapshot" 2>/dev/null) || [[ "$snapshot" == *$'\n'* ]]; then
+		_pulse_stall_gate_open "$_PULSE_STALL_REASON_SNAPSHOT_INVALID"
+		return 1
+	fi
+	if ! jq -e '.captured_at <= now and .captured_at > now - 900' <<<"$snapshot" >/dev/null 2>&1; then
+		_pulse_stall_gate_open "$_PULSE_STALL_REASON_SNAPSHOT_STALE"
+		return 1
+	fi
+	expires=$(jq -er '.captured_at + 900 | floor' <<<"$snapshot" 2>/dev/null) || {
+		_pulse_stall_gate_open "$_PULSE_STALL_REASON_SNAPSHOT_INVALID"
+		return 1
+	}
+	rows=$(jq -cr '.candidates[] | [.repo_slug,.number,(.|tojson)] | join("\t")' <<<"$snapshot" 2>/dev/null) || {
+		_pulse_stall_gate_open "$_PULSE_STALL_REASON_SNAPSHOT_INVALID"
+		return 1
+	}
 	while IFS=$'\t' read -r repo issue row; do
-		deadline=$(_pulse_stall_gate_deadline "$row" "$repo" "$issue") || return 1
+		deadline=$(_pulse_stall_gate_deadline "$row" "$repo" "$issue") || {
+			_pulse_stall_gate_open "$_PULSE_STALL_REASON_CANDIDATE_NOT_HELD"
+			return 1
+		}
 		[[ "$deadline" != held ]] || continue
 		if [[ "$earliest" == held ]] || ((deadline < earliest)); then
 			earliest="$deadline"
 		fi
 	done <<<"$rows"
+	if [[ "$earliest" != held ]]; then
+		now=$(date +%s) || {
+			_pulse_stall_gate_open "$_PULSE_STALL_REASON_READ_FAILED"
+			return 1
+		}
+		if ! ((now < earliest)); then
+			_pulse_stall_gate_open "$_PULSE_STALL_REASON_CANDIDATE_NOT_HELD"
+			return 1
+		fi
+	fi
 	_pulse_stall_backlog_held "$snapshot" || return 1
-	now=$(date +%s) || return 1
-	((now < expires)) && [[ "$(<"$file")" == "$snapshot" ]] || return 1
-	[[ "$earliest" == held ]] || ((now < earliest)) || return 1
-	echo "[pulse-wrapper] LLM supervisor: stall trigger suppressed — all candidates gated (earliest_wake=${earliest})" >>"$LOGFILE"
+	now=$(date +%s) || {
+		_pulse_stall_gate_open "$_PULSE_STALL_REASON_READ_FAILED"
+		return 1
+	}
+	if ! ((now < expires)); then
+		_pulse_stall_gate_open "$_PULSE_STALL_REASON_SNAPSHOT_STALE"
+		return 1
+	fi
+	if [[ ! -f "$file" || -L "$file" ]]; then
+		_pulse_stall_gate_open "$_PULSE_STALL_REASON_SNAPSHOT_REPLACED"
+		return 1
+	fi
+	if ! { current_snapshot=$(<"$file"); } 2>/dev/null || [[ "$current_snapshot" != "$raw_snapshot" ]]; then
+		_pulse_stall_gate_open "$_PULSE_STALL_REASON_SNAPSHOT_REPLACED"
+		return 1
+	fi
+	if [[ "$earliest" != held ]] && ! ((now < earliest)); then
+		_pulse_stall_gate_open "$_PULSE_STALL_REASON_CANDIDATE_NOT_HELD"
+		return 1
+	fi
+	echo "[pulse-wrapper] LLM supervisor: stall trigger suppressed — all candidates gated (earliest_wake=${earliest})" >>"${LOGFILE:-/dev/null}"
 	return 0
 }
 
