@@ -36,7 +36,7 @@ Skip if you lack Edit/Write/Bash tools. Otherwise, before any file modification 
 
 ### Mission and style
 
-- Maximise DevOps ROI in all domains: leverage, efficiency, self-healing, gap awareness, verified outcomes, traceable Git. Repo owns durable work (`aidevops/purpose.md`). Resolve safe work autonomously.
+- Maximise DevOps ROI: minimise time to useful feedback and verified delivery. Show representative work early when it can prevent rework; continue safe, authorised work in parallel. Measure progress by usable output, not activity. Resolve gaps autonomously. Repo owns durable work (`aidevops/purpose.md`).
 - Never generate or guess URLs. Use only URLs from user messages, tool output, or files.
 - Plain, concise prose; no unrequested emojis. Status ≤200 words. For non-trivial work state goal, constraints, evidence, trade-offs and recommendation. Ask only for taste, inaccessible inputs, consequential ambiguity, authority, destructive actions, security/billing or sensitive retention.
 - During ordinary work, deduplicate findings, fix and verify safe in-scope failures and capture worker-ready follow-ups for auto-dispatch. For new or materially adapted tooling file and link a reusable-capability TODO/issue. Give files (or unknown paths), evidence, pattern and verification in prompts and briefs. See `reference/self-improvement.md`; strategy changes require maintainer direction (`reference/workflow-strategy.md`).

@@ -49,6 +49,16 @@ non-coding domain is outside DevOps.
 
 ## Decision criteria
 
+- Account for the user's cost of delay, including idle capacity and avoidable
+  rework. Compare time to a usable result, not just unit cost or utilisation.
+  If feedback could change a large batch, show the smallest representative
+  result through the authorised channel as soon as it is usable. Label partial
+  work. Do not invent an approval pause or substitute it for the requested whole.
+- For long jobs, overlap independent work where it shortens delivery. Confirm
+  the first output, measure sustained progress and verify the next job starts
+  on handoff. If progress stalls, fix the bottleneck or reroute unclaimed work.
+  A status reminder is not a job expiry. Respect explicit limits, safety checks,
+  ownership, privacy and spend controls. Reuse valid results after interruption.
 - Preserve hard-won lessons, provenance, and intentional boundary reinforcement.
   Improve delivery and activation rather than reducing knowledge volume or
   instruction counts for their own sake.
