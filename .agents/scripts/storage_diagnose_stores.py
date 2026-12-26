@@ -65,6 +65,10 @@ def platform_stores(family):
 def store_catalogue(family, extra_paths):
     bases = worktree_bases()
     workspace = os.path.join(HOME, ".aidevops", ".agent-workspace")
+    work_root = os.environ.get("AIDEVOPS_WORK_DIR") or os.path.join(workspace, "work")
+    v2_root = os.environ.get("AIDEVOPS_OPENCODE_V2_ROOT") or os.path.join(
+        HOME, ".aidevops", "runtimes", "opencode-v2"
+    )
     stores = [
         store("worktrees", bases, "worktrees", "active work", "aidevops cleanup worktrees (preview)"),
         store("orphan-quarantine", [os.path.join(b, "_orphan") for b in bases], "quarantine",
@@ -76,11 +80,15 @@ def store_catalogue(family, extra_paths):
               "backups", "recovery data", "aidevops cleanup dirty-backups (preview)"),
         store("aidevops-tmp", [os.path.join(workspace, "tmp")], "temporary", False,
               "aidevops cleanup tmp (preview)"),
+        store("aidevops-work", [work_root], "workspace", "agent work packs",
+              "inspect per-pack usage read-only; prune superseded drafts or offload cold archives to a separate volume"),
         store("aidevops-recovery", [os.path.join(HOME, ".aidevops", "recovery")], "backups",
               "recovery data", "inspect read-only; no automatic expiry"),
         store("aidevops-logs", [os.path.join(HOME, ".aidevops", "logs")], "logs", False,
               "aidevops cleanup observability (preview)"),
         store("opencode-data", [os.path.join(HOME, ".local", "share", "opencode")], "history-database",
+              "session history", "aidevops cleanup opencode (preview); never delete databases"),
+        store("opencode-v2-data", [os.path.join(v2_root, "data")], "history-database",
               "session history", "aidevops cleanup opencode (preview); never delete databases"),
         store("system-temp", [tempfile.gettempdir()], "temporary", False, "owned by the OS and each tool"),
     ]

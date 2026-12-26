@@ -465,6 +465,26 @@ _sc_snapshots_summary() {
 	return 0
 }
 
+# GH#43754: read-only agent workspace pack summary, never part of SC_STORES so
+# `cleanup all --apply` never deletes working pack data.
+_sc_work_report_row() {
+	local root="${AIDEVOPS_WORK_DIR:-${HOME}/.aidevops/.agent-workspace/work}"
+	local warn_gib="${AIDEVOPS_WORK_WARN_GIB:-50}"
+	[[ "$warn_gib" =~ ^[1-9][0-9]*$ ]] || warn_gib=50
+	local helper="${SCRIPT_DIR}/storage_work_report.py" out="" wsize="?" wnote=""
+	if [[ -f "$helper" ]] && command -v python3 >/dev/null 2>&1; then
+		out=$(timeout_sec "$SC_SIZE_TIMEOUT" python3 -B "$helper" "$root" "$SC_SIZE_TIMEOUT" "$warn_gib" 2>/dev/null) || out=""
+	fi
+	if [[ -n "$out" && "$out" == *$'\t'* ]]; then
+		wsize="${out%%$'\t'*}"
+		wnote="${out#*$'\t'}"
+	else
+		wnote="agent work packs (read-only; probe timed out or unavailable; never auto-cleaned)"
+	fi
+	printf '%-14s %-9s %s\n' "work" "$wsize" "$wnote"
+	return 0
+}
+
 # GH#43102: opt-in, read-only efficiency findings. Never part of the default
 # report. Output is aggregate only: no paths, arguments, users or log lines.
 SC_EFF_TIMEOUT="${STORAGE_CLEANUP_EFFICIENCY_TIMEOUT:-20}"
@@ -657,6 +677,8 @@ cmd_report() {
 		[[ ! "$isolated_trash" =~ ^[0-9]+$ ]] || size=$(_sc_human_kb "$isolated_trash")
 		printf '%-14s %-9s %s\n' "isolated-trash" "$size" "${isolated_note:-unavailable; never auto-cleaned}"
 	fi
+	# GH#43754: read-only row, not a store: `cleanup all` never touches work packs.
+	_sc_work_report_row
 	# GH#41319: read-only row, not a store: `cleanup all` never touches snapshots.
 	printf '%-14s %-9s %s\n' "snapshots" "(info)" "$(_sc_snapshots_summary)"
 	if [[ "$timed_out" -eq 1 ]]; then

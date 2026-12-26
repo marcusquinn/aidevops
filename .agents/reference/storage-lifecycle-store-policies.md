@@ -255,7 +255,53 @@ owning store's existing preview:
   worktree cleanup;
 - OpenCode and other history databases: `aidevops cleanup opencode`; never
   delete a database or its `-wal` file by hand;
+- agent work packs under `~/.aidevops/.agent-workspace/work`: reported
+  read-only; never auto-deleted by framework cleanup;
 - recovery copies under `~/.aidevops/recovery`: inspect read-only.
 
 Allocation inside a store is not proof of exclusive ownership: clones, hard links,
 compression and snapshots can share blocks. Do not sum overlapping stores.
+
+## Agent Workspace Pack Hygiene (GH#43754)
+
+Long-running agent packs under `~/.aidevops/.agent-workspace/work/<pack>/` can
+accumulate hundreds of gigabytes of renders, builds, datasets, or intermediate
+artifacts if left unmanaged. `aidevops cleanup report` shows a bounded,
+read-only `work` row (top packs by allocated size, an advisory warning above
+`AIDEVOPS_WORK_WARN_GIB`, default `50`, and same-volume `_Archive` detection),
+and `aidevops cleanup diagnose` includes `aidevops-work` and `opencode-v2-data`
+so workspace or V2 session growth is never hidden in unexplained residual loss.
+Framework cleanup never deletes pack working data automatically.
+
+Agent packs and domain workflows producing large local artifacts should enforce
+five hygiene invariants:
+
+1. **Forward-only draft deletion:** When an iterative workflow moves strictly
+   forward toward an approved target (models, media outputs, generated assets,
+   draft builds), superseded unissued trials and intermediate versions become
+   redundant once a newer version is approved — delete them outright rather than
+   accumulating local recovery copies on the OS volume. Protect only vendor
+   originals, issued/submitted records, and live external shares.
+2. **Never archive onto the same volume:** Packing or moving superseded work
+   into a local `_Archive/` folder on the same filesystem (`st_dev`) frees zero
+   bytes, syncs wastefully if inside a cloud-synced tree, and under
+   copy-on-write snapshot filesystems temporarily doubles physical disk usage
+   until local snapshots thin. Cold archives must target a separate physical or
+   external volume (`st_dev` check before offload) with readback verification.
+3. **Zero duplication of large binary assets:** Never copy large binary project,
+   model, or dataset files into per-shard, per-job, or per-attempt directories.
+   Keep one canonical file per active stage or option and reference it by path
+   plus SHA-256 (or link when read-only).
+4. **Bounded streaming scratch for loose sequences:** Never accumulate unbounded
+   loose frame, chunk, or artifact sequences on the OS volume. Encode or pack
+   per bounded batch, verify output integrity (frame/record count and digest),
+   and unlink transient scratch immediately. Keep metadata and compute ledgers
+   strictly lightweight.
+5. **Centralised hygiene helpers over ad-hoc scripts:** Put workspace audit,
+   pruning, and verified external-offload logic in one shared pack or framework
+   helper instead of generating one-off per-project cleanup scripts.
+
+When high-churn local databases (such as legacy runtime session stores) are
+intentionally retained on the OS volume, exclude them from backup transfer
+schedules (for example, `tmutil addexclusion` on macOS) to avoid backup churn,
+while remembering that directory exclusions do not prevent OS volume snapshots.
