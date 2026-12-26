@@ -1101,11 +1101,12 @@ _PCC_JQ_STALL_DEFS="${_PCC_JQ_OUTAGE_DEFS}"'
 #         <TAB>released attempt (attempt:<id>, or - when unknown)
 #         <TAB>progress releases<TAB>non-progress releases (only with $8)
 #         [<TAB>earlier checkpoint release id]
-# Returns: 0 when a stall release owns the draft, 1 otherwise
+# Returns: 0 when a stall release owns the draft, 1 when none, 2 on evaluation error
 #######################################
 _pcc_stall_release_evidence() {
 	local comments="$1" head_date="$2" key="$3"
 	local trusted_logins="${4:-[]}" pr_created="${5:-}" alt_key="${6:-}" fuse_key="${7:-}" commits="${8:-[]}" session="${9:-}"
+	local rc=0
 	# Preserve orphan boundaries in history for both fuses, but never turn a
 	# normal closing terminal lease into a second release. Edited events fence.
 	comments=$(jq -c --arg pr_created "$pr_created" --arg session "$session" --argjson trusted_logins "$trusted_logins" \
@@ -1128,12 +1129,18 @@ _pcc_stall_release_evidence() {
 		(group_by(.start) | map(max_by(.id).id)) as $orphans |
 		[$all[] | if (.id as $id | $orphans | index($id)) != null
 			then .body = "CLAIM_RELEASED reason=orphaned_terminal_lease" else . end]
-	' <<<"$comments") || return 1
-	jq -er --arg head_date "$head_date" --arg key "$key" --arg pattern "$_PCC_STALL_RELEASE_PATTERN" \
+	' <<<"$comments") || return 2
+	[[ -n "$comments" ]] || return 2
+	# Comments and commits travel on stdin; argv cannot carry long PR histories
+	# on Linux where MAX_ARG_STRLEN is 128 KiB (GH#43740).
+	printf '%s\n%s\n' "$comments" "$commits" | jq -ser \
+		--arg head_date "$head_date" --arg key "$key" --arg pattern "$_PCC_STALL_RELEASE_PATTERN" \
 		--arg pr_created "$pr_created" --arg alt_key "$alt_key" --arg fuse_key "$fuse_key" \
-		--arg extended "${8:+true}" --argjson commits "$commits" --arg session "$session" \
+		--arg extended "${8:+true}" --arg session "$session" \
 		--argjson trusted_logins "$trusted_logins" --arg capability "$_PCC_CAPABILITY_RELEASE_LINE" \
-		"${_PCC_JQ_RELEASE_DEFS}${_PCC_JQ_LAUNCH_DEFS}${_PCC_JQ_STALL_DEFS}"'
+		'if length == 2 then . else error("expected comments and commits") end
+		| (.[1] | if type == "array" then . else error("commits must be an array") end) as $commits
+		| .[0] | '"${_PCC_JQ_RELEASE_DEFS}${_PCC_JQ_LAUNCH_DEFS}${_PCC_JQ_STALL_DEFS}"'
 		def count_since($c; $since):
 			[$c[] | select(counted_stall($c) and ((.created_at // "") | (try epoch catch 0)) > $since)] as $stalls
 			| ([$stalls[] | select(capability_release | not)] | length) +
@@ -1178,8 +1185,12 @@ _pcc_stall_release_evidence() {
 				((if $pr_epoch == null then 0 else count_since($c; $pr_epoch) end) - $progress | tostring)] else [] end)
 			+ (if $pick.id == $release.id then [] else [($pick.id | tostring)] end)
 		| @tsv
-	' <<<"$comments"
-	return $?
+	' || rc=$?
+	case "$rc" in
+		0) return 0 ;;
+		1 | 4) return 1 ;;
+		*) return 2 ;;
+	esac
 }
 
 #######################################
@@ -1247,7 +1258,7 @@ _pcc_dispatch_stalled() {
 	local runner=""
 	local pr_json="" head="" head_date="" pr_created="" assignees="" comments="" evidence="" key=""
 	local trusted_logins=""
-	local release_id="" reason="" stalls="" posted="" pr_releases="" fuse_posted="" attention_epoch=""
+	local release_id="" reason="" stalls="" posted="" pr_releases="" fuse_posted="" attention_epoch="" evidence_rc=0
 	local release_epoch="" attempt="" approval_release="" commits="[]" progress=0 nonprogress=0 outage_release=false
 	# Dynamic scope confines routing to this dispatch; other PR/review workers
 	# cannot inherit a previous checkpoint's escalation in a long-lived scanner.
@@ -1279,8 +1290,9 @@ _pcc_dispatch_stalled() {
 	evidence=$(_pcc_stall_release_evidence "$comments" "$head_date" "$key" "$trusted_logins" \
 		"$pr_created" "${_PCC_ATTENTION_MARKER} pr=${pr} head=${head}" \
 		"${_PCC_STALL_FUSE_MARKER} pr=${pr} -->" "$commits" "$(_pcc_session_key "$repo" "$pr")") || {
+		evidence_rc=$?
 		_pcc_dispatch_without_stall_release "$repo" "$path" "$issue" "$pr" "$login" \
-			"$runner" "$pr_json" "$comments" "$head_date" "$trusted_logins"
+			"$runner" "$pr_json" "$comments" "$head_date" "$trusted_logins" "$evidence_rc"
 		return $?
 	}
 	IFS=$'\t' read -r release_id reason stalls posted pr_releases fuse_posted attention_epoch \

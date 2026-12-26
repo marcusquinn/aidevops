@@ -886,7 +886,12 @@ _pcc_dispatch_attempt_end_unblocked_draft() {
 #######################################
 _pcc_dispatch_without_stall_release() {
 	local repo="$1" path="$2" issue="$3" pr="$4" login="$5" runner="$6"
-	local pr_json="$7" comments="$8" head_date="$9" trusted_logins="${10:-[]}" route_rc=0
+	local pr_json="$7" comments="$8" head_date="$9" trusted_logins="${10:-[]}" evidence_rc="${11:-1}" route_rc=0
+	if [[ "$evidence_rc" -ne 1 ]]; then
+		printf 'STALLED_CHECKPOINT_CONTINUATION_SKIPPED: PR #%s in %s — stall release evidence evaluation failed (rc=%s) issue=#%s\n' \
+			"$pr" "$repo" "$evidence_rc" "$issue"
+		return 1
+	fi
 	_pcc_dispatch_expired_recovery_draft "$repo" "$path" "$issue" "$pr" "$login" \
 		"$runner" "$pr_json" "$comments" "$head_date" "$trusted_logins" || route_rc=$?
 	[[ "$route_rc" -eq 3 ]] || return "$route_rc"
@@ -904,8 +909,10 @@ _pcc_dispatch_without_stall_release() {
 
 #######################################
 # Read a PR's commits through REST, which supplies parent counts that the
-# gh pr view commit projection omits. Callers treat failure as no metadata,
-# so no release is credited as progress.
+# gh pr view commit projection omits. Projects each commit to the fields
+# window_progress reads (parent count, author/committer dates, author login)
+# to keep large PR histories compact (GH#43740). Callers treat failure as no
+# metadata, so no release is credited as progress.
 # GH#38185: gh rejects --slurp with --jq, so the pages are flattened with jq.
 # Args: $1=repo slug, $2=PR number
 # Output: flat JSON commit array; returns 1 when unreadable
@@ -914,7 +921,11 @@ _pcc_pr_rest_commits() {
 	local repo="$1" pr="$2"
 	(set -o pipefail
 		gh api --paginate --slurp "repos/${repo}/pulls/${pr}/commits?per_page=100" |
-			jq -c 'if type == "array" then flatten else error("invalid commit pages") end') || return 1
+			jq -c 'if type == "array" then [flatten[] | {
+				parents: (if (.parents | type) == "array" then [.parents[] | {}] else .parents end),
+				commit: {author: {date: .commit.author.date}, committer: {date: .commit.committer.date}},
+				author: {login: .author.login}
+			}] else error("invalid commit pages") end') || return 1
 	return 0
 }
 

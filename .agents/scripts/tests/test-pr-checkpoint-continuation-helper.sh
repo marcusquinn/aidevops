@@ -333,6 +333,97 @@ else
 	print_result 'unreadable head commit date emits STALLED_CHECKPOINT_CONTINUATION_SKIPPED instead of silent return (GH#42288)' 1
 fi
 
+# GH#43740: _pcc_stall_release_evidence passes commits on stdin instead of argv
+# so >128 KiB PR commit histories never hit Linux MAX_ARG_STRLEN (E2BIG).
+test_large_commit_payload_stall_evidence() (
+	local comments="" small_commits="" large_commits="" small_out="" large_out="" projected="" proj_out=""
+	comments='[
+		{"id":1,"created_at":"2026-09-30T01:00:00Z","author_association":"OWNER","user":{"login":"owner-runner"},"body":"DISPATCH_CLAIM runner=owner-runner"},
+		{"id":2,"created_at":"2026-09-30T01:05:00Z","author_association":"OWNER","user":{"login":"owner-runner"},"body":"DISPATCH_LEASE phase=ready lease_token=tok-big-pr attempt_id=attempt:big-pr"},
+		{"id":3,"created_at":"2026-09-30T02:00:00Z","author_association":"OWNER","user":{"login":"owner-runner"},"body":"CLAIM_RELEASED reason=watchdog_kill:hard_kill_stall runner=owner-runner"}
+	]'
+	small_commits='[
+		{"parents":[{"sha":"aaa"}],"commit":{"author":{"date":"2026-09-30T01:30:00Z"},"committer":{"date":"2026-09-30T01:35:00Z"}},"author":{"login":"owner-runner"}}
+	]'
+	# Build a >150 KiB REST commits payload (exceeding Linux 128 KiB MAX_ARG_STRLEN).
+	large_commits=$(jq -nc '
+		("x" * 2048) as $pad |
+		[range(0; 80) | {
+			sha: ("000000000000000000000000000000000000" + (1000 + . | tostring)),
+			parents: [{sha: "p1"}, {sha: "p2"}],
+			commit: {
+				message: $pad,
+				author: {date: "2026-09-30T00:10:00Z"},
+				committer: {date: "2026-09-30T00:10:00Z"}
+			},
+			author: null
+		}] + [{
+			sha: "1111111111111111111111111111111111111111",
+			parents: [{sha: "aaa"}],
+			commit: {
+				message: $pad,
+				author: {date: "2026-09-30T01:30:00Z"},
+				committer: {date: "2026-09-30T01:35:00Z"}
+			},
+			author: {login: "owner-runner", avatar_url: "https://example.test/avatar"}
+		}]')
+	[[ "${#large_commits}" -gt 131072 ]] || return 1
+	small_out=$(_pcc_stall_release_evidence "$comments" "2026-09-30T00:00:00Z" key '[]' "2026-09-29T23:00:00Z" "" "" "$small_commits") || return 1
+	large_out=$(_pcc_stall_release_evidence "$comments" "2026-09-30T00:00:00Z" key '[]' "2026-09-29T23:00:00Z" "" "" "$large_commits") || return 1
+	[[ "$small_out" == "$large_out" && "$large_out" == *$'\t1\t0' ]] || return 1
+
+	# Verify _pcc_pr_rest_commits projects large commit pages while preserving window_progress.
+	gh() {
+		printf '[%s]\n' "$large_commits"
+		return 0
+	}
+	projected=$(_pcc_pr_rest_commits owner/repo 42) || return 1
+	[[ "${#projected}" -lt 20000 ]] || return 1
+	proj_out=$(_pcc_stall_release_evidence "$comments" "2026-09-30T00:00:00Z" key '[]' "2026-09-29T23:00:00Z" "" "" "$projected") || return 1
+	[[ "$proj_out" == "$small_out" ]] || return 1
+	return 0
+)
+if test_large_commit_payload_stall_evidence; then
+	print_result 'stall release evidence handles >128 KiB commit payloads on stdin and projects REST commits (GH#43740)' 0
+else
+	print_result 'stall release evidence handles >128 KiB commit payloads on stdin and projects REST commits (GH#43740)' 1
+fi
+
+# GH#43740: evidence evaluation failures must return rc=2 and emit a distinct
+# diagnostic rather than falling through to "has no current stall release".
+test_stall_evidence_evaluation_failure_distinct() (
+	local output_file="${TEST_ROOT}/stall-eval-fail.out"
+	local rc=0 output=""
+	_pcc_stall_release_evidence '[]' "2026-09-30T00:00:00Z" key >/dev/null 2>&1 || rc=$?
+	[[ "$rc" -eq 1 ]] || return 1
+	rc=0
+	_pcc_stall_release_evidence '[]' "2026-09-30T00:00:00Z" key '[]' "" "" "" '{"not":"array"}' >/dev/null 2>&1 || rc=$?
+	[[ "$rc" -eq 2 ]] || return 1
+	rc=0
+	_pcc_stall_release_evidence 'not-json' "2026-09-30T00:00:00Z" key >/dev/null 2>&1 || rc=$?
+	[[ "$rc" -eq 2 ]] || return 1
+
+	STUB_PR_JSON=$(valid_pr_json 'Resolves #123' '[]' '' 'worker-bot' |
+		jq -c '.createdAt = "2026-09-29T22:00:00Z" | .commits = [{oid:.headRefOid,committedDate:"2026-09-30T00:00:00Z"}]')
+	STUB_ISSUE_JSON=$(jq -nc '{number:123,body:"Preserve checkpoint scope",state:"open",labels:[{name:"status:available"}],assignees:[]}')
+	STUB_COMMENTS_JSON=$(jq -nc '[[{id:1,created_at:"2026-09-30T01:00:00Z",author_association:"OWNER",user:{login:"owner-runner"},body:"CLAIM_RELEASED reason=watchdog_kill:hard_kill_stall runner=owner-runner"}]]')
+	export STUB_PR_JSON STUB_ISSUE_JSON STUB_COMMENTS_JSON
+	DISPATCH_ARGS=""
+	_pcc_stall_release_evidence() { return 2; }
+	rc=0
+	_pcc_dispatch_stalled owner/repo "${TEST_ROOT}/repo" 123 42 current-runner >"$output_file" || rc=$?
+	output="$(<"$output_file")"
+	[[ "$rc" -ne 0 && -z "$DISPATCH_ARGS" &&
+		"$output" == *'STALLED_CHECKPOINT_CONTINUATION_SKIPPED: PR #42 in owner/repo — stall release evidence evaluation failed (rc=2) issue=#123'* &&
+		"$output" != *'has no current stall release'* ]] || return 1
+	return 0
+)
+if test_stall_evidence_evaluation_failure_distinct; then
+	print_result 'stall release evidence evaluation failure is reported distinctly from missing evidence (GH#43740)' 0
+else
+	print_result 'stall release evidence evaluation failure is reported distinctly from missing evidence (GH#43740)' 1
+fi
+
 if [[ "$TESTS_FAILED" -eq 0 ]]; then
 	printf 'All %d tests passed\n' "$TESTS_RUN"
 	exit 0
