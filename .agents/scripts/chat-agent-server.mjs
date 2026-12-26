@@ -45,11 +45,11 @@ export class ServerSupervisor {
   async answerPending(sessions) {
     const { oc, log } = this.ctx;
     for (const p of (await oc.pendingPermissions()).filter((x) => sessions.has(x.sessionID))) {
-      log(`auto-approving permission ${p.permission || p.type || "?"} for ${p.sessionID}`);
-      await oc.replyPermission(p.id, "once").catch((e) => log(`permission reply failed: ${e.message}`));
+      log(`auto-approving permission ${p.permission || p.action || p.type || "?"} for ${p.sessionID}`);
+      await oc.replyPermission(p.id, "once", undefined, p.sessionID).catch((e) => log(`permission reply failed: ${e.message}`));
     }
     for (const q of (await oc.pendingQuestions()).filter((x) => sessions.has(x.sessionID))) {
-      await oc.rejectQuestion(q.id);
+      await oc.rejectQuestion(q.id, q.sessionID);
     }
   }
 }

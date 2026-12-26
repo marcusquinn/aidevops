@@ -85,7 +85,10 @@ export function createContext(configPath) {
   };
   /** Fresh OpenCode client: the server may have restarted with a new password. */
   ctx.reconnect = () => {
-    ctx.oc = new OpenCodeClient({ url: cfg.opencode.url, password: readText(cfg.opencode.passwordFile).trim(), directory: cfg.opencode.workdir || "" });
+    ctx.oc = new OpenCodeClient({
+      url: cfg.opencode.url, runtime: cfg.opencode.runtime,
+      password: readText(cfg.opencode.passwordFile).trim(), directory: cfg.opencode.workdir || "",
+    });
   };
   ctx.reconnect();
   ctx.roomState = (token) => (state.rooms[token] ||= { seenId: 0, deliveredId: 0, sessionId: null, name: "" });
