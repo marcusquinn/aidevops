@@ -150,6 +150,186 @@ fi
 	rm -f "${PULSE_DIR}/stall-candidates.json"
 )
 
+# GH#43744: verify stall gate reason logging, narrow no-auto-dispatch exemption,
+# fail-open checks, and unchanged daily-sweep/blocker-recovery triggers.
+(
+	PULSE_LLM_STALL_THRESHOLD=1
+	REPOS_JSON="${ROOT}/stall-repos-43744.json"
+	printf '%s\n' '{"initialized_repos":[{"slug":"org/project","pulse":true}]}' >"$REPOS_JSON"
+	_PULSE_DISPATCH_ENGINE_SCRIPT_DIR="$ROOT"
+	printf '%s\n' "[[ \$3 == 2 ]] || exit 1" "echo \"runner_capability_unmet reason=source_cooldown until=\$wake\"" >"${ROOT}/runner-source-cooldown-helper.sh"
+	export wake=$((now_epoch + 120))
+	saved_daily=$(<"${PULSE_DIR}/last_daily_sweep_success_epoch")
+	saved_backlog=$(<"${PULSE_DIR}/backlog_snapshot.txt")
+	ranked=$(jq -nc '[1,2] | map({number:.,repo_slug:"org/project",product_discovery_complete:true,
+		createdAt:"2026-01-01T00:00:00Z",updatedAt:"2026-01-02T00:00:00Z",labels:[]})')
+	future_iso=$(jq -nr --argjson t "$((now_epoch + 60))" '$t | todateiso8601')
+	_dispatch_negative_cache_record "$(jq -c '.[0]' <<<"$ranked")" terminal_blocker_circuit
+
+	fixture_issues="$ranked"
+	fixture_prs='[{"number":10,"labels":[{"name":"hold-for-review"}]}]'
+	fail_issue_api=0
+	fail_pr_api=0
+	replace_snapshot_during_pr=0
+
+	# Enforce that live issue reads actually request labels (strip labels if omitted).
+	gh_issue_list() {
+		if [[ "$*" == *--jq* ]]; then
+			printf '2\n'
+			return 0
+		fi
+		[[ "$fail_issue_api" == 0 ]] || return 1
+		if [[ "$*" == *labels* ]]; then
+			printf '%s\n' "$fixture_issues"
+		else
+			jq -c 'map(del(.labels))' <<<"$fixture_issues"
+		fi
+		return 0
+	}
+	gh_pr_list() {
+		if [[ "$*" == *--jq* ]]; then
+			printf '1\n'
+			return 0
+		fi
+		[[ "$fail_pr_api" == 0 ]] || return 1
+		if [[ "$replace_snapshot_during_pr" == 1 ]]; then
+			printf '%s\n' '{"captured_at":1,"candidates":[]}' >"${PULSE_DIR}/stall-candidates.json"
+		fi
+		printf '%s\n' "$fixture_prs"
+		return 0
+	}
+
+	assert_stall_open() {
+		local expected_reason="$1" label="$2" log_before=0 new_lines="" open_count=0
+		rm -f "${PULSE_DIR}/llm_trigger_mode"
+		printf '1 2 1\n' >"${PULSE_DIR}/backlog_snapshot.txt"
+		log_before=$(wc -l <"$LOGFILE")
+		_should_run_llm_supervisor || fail "${label}: did not trigger supervisor"
+		[[ "$(<"${PULSE_DIR}/llm_trigger_mode")" == "stall" ]] || fail "${label}: trigger was not stall"
+		new_lines=$(tail -n "+$((log_before + 1))" "$LOGFILE")
+		open_count=$(grep -c "LLM supervisor: stall gate open reason=" <<<"$new_lines" || true)
+		[[ "$open_count" == "1" ]] || fail "${label}: expected 1 gate-open log line, got ${open_count}"
+		grep -Fq "LLM supervisor: stall gate open reason=${expected_reason}" <<<"$new_lines" ||
+			fail "${label}: expected reason=${expected_reason}, got: ${new_lines}"
+		return 0
+	}
+
+	assert_stall_suppressed() {
+		local label="$1" log_before=0 new_lines=""
+		rm -f "${PULSE_DIR}/llm_trigger_mode"
+		printf '1 2 1\n' >"${PULSE_DIR}/backlog_snapshot.txt"
+		log_before=$(wc -l <"$LOGFILE")
+		if _should_run_llm_supervisor; then
+			fail "${label}: unexpectedly triggered supervisor"
+		fi
+		[[ ! -f "${PULSE_DIR}/llm_trigger_mode" ]] || fail "${label}: wrote trigger mode while suppressed"
+		[[ "$(<"${PULSE_DIR}/backlog_snapshot.txt")" == "1 2 1" ]] || fail "${label}: suppression advanced backlog snapshot"
+		new_lines=$(tail -n "+$((log_before + 1))" "$LOGFILE")
+		grep -Fq "LLM supervisor: stall trigger suppressed" <<<"$new_lines" || fail "${label}: missing suppression log"
+		if grep -Fq "LLM supervisor: stall gate open reason=" <<<"$new_lines"; then
+			fail "${label}: logged gate-open reason while suppressed"
+		fi
+		return 0
+	}
+
+	_dispatch_publish_stall_candidates "$now_epoch" "$ranked"
+
+	# Unrelated out-of-census no-auto-dispatch edit stays suppressed.
+	fixture_issues=$(jq -c --arg ts "$future_iso" \
+		'. + [{number:99,updatedAt:$ts,labels:[{name:"no-auto-dispatch"}]}]' <<<"$ranked")
+	assert_stall_suppressed "unrelated no-auto-dispatch edit"
+	gate_stdout=$(_pulse_stall_all_gated)
+	[[ -z "$gate_stdout" ]] || fail "suppressed gate wrote to stdout: ${gate_stdout}"
+
+	# Inverse hold-removal (no-auto-dispatch removed) opens the gate.
+	fixture_issues=$(jq -c --arg ts "$future_iso" \
+		'. + [{number:99,updatedAt:$ts,labels:[]}]' <<<"$ranked")
+	assert_stall_open "issue_changed" "hold removed on out-of-census issue"
+
+	# Unknown eligibility (labels absent) on edited out-of-census issue fails open.
+	fixture_issues=$(jq -c --arg ts "$future_iso" \
+		'. + [{number:99,updatedAt:$ts}]' <<<"$ranked")
+	assert_stall_open "issue_changed" "unknown eligibility on edited issue"
+
+	# Non-exempt label on edited out-of-census issue still opens the gate.
+	fixture_issues=$(jq -c --arg ts "$future_iso" \
+		'. + [{number:99,updatedAt:$ts,labels:[{name:"hold-for-review"}]}]' <<<"$ranked")
+	assert_stall_open "issue_changed" "non-exempt label edit"
+
+	# Newly dispatchable issue opens the gate.
+	fixture_issues=$(jq -c --arg ts "$future_iso" \
+		'. + [{number:100,updatedAt:$ts,labels:[{name:"auto-dispatch"}]}]' <<<"$ranked")
+	assert_stall_open "issue_changed" "new runnable issue"
+
+	# Changed ranked candidate opens the gate even if no-auto-dispatch is added.
+	fixture_issues=$(jq -c --arg ts "$future_iso" \
+		'.[0].updatedAt=$ts | .[0].labels=[{name:"no-auto-dispatch"}]' <<<"$ranked")
+	assert_stall_open "issue_changed" "changed ranked candidate with no-auto-dispatch"
+	fixture_issues="$ranked"
+
+	# Missing snapshot opens the gate with clean stdout.
+	rm -f "${PULSE_DIR}/stall-candidates.json"
+	gate_stdout=$(_pulse_stall_all_gated || true)
+	[[ -z "$gate_stdout" ]] || fail "open gate wrote to stdout: ${gate_stdout}"
+	assert_stall_open "snapshot_missing" "missing snapshot"
+
+	# Partial/truncated snapshot opens the gate.
+	printf '{"captured_at":%s,"candidates":[' "$now_epoch" >"${PULSE_DIR}/stall-candidates.json"
+	assert_stall_open "snapshot_invalid" "partial snapshot"
+
+	# Stale/expired snapshot opens the gate.
+	_dispatch_publish_stall_candidates "$((now_epoch - 901))" "$ranked"
+	assert_stall_open "snapshot_stale" "stale snapshot"
+
+	# Snapshot replaced during evaluation opens the gate.
+	_dispatch_publish_stall_candidates "$now_epoch" "$ranked"
+	replace_snapshot_during_pr=1
+	assert_stall_open "snapshot_replaced" "replaced snapshot"
+	replace_snapshot_during_pr=0
+	_dispatch_publish_stall_candidates "$now_epoch" "$ranked"
+
+	# Failed issue and PR API reads fail open.
+	fail_issue_api=1
+	assert_stall_open "read_failed" "failed issue API"
+	fail_issue_api=0
+	fail_pr_api=1
+	assert_stall_open "read_failed" "failed PR API"
+	fail_pr_api=0
+
+	# Truncated PR read (200 limit reached) fails open.
+	fixture_prs=$(jq -nc '[range(200) | {number:(.+1),labels:[{name:"hold-for-review"}]}]')
+	assert_stall_open "read_failed" "truncated PR list"
+
+	# Merge-ready PR opens the gate.
+	fixture_prs='[{"number":10,"mergeable":"MERGEABLE","reviewDecision":"APPROVED"}]'
+	assert_stall_open "pr_not_held" "merge-ready PR"
+	fixture_prs='[{"number":10,"labels":[{"name":"hold-for-review"}]}]'
+
+	# Expired cooldown opens the gate.
+	wake=$((now_epoch - 1))
+	assert_stall_open "candidate_not_held" "expired candidate cooldown"
+	wake=$((now_epoch + 120))
+
+	# Daily-sweep and blocker-recovery triggers remain unchanged while stall is suppressed.
+	assert_stall_suppressed "held baseline before non-stall triggers"
+	_pulse_blocker_recovery_due() {
+		_pulse_write_trigger_mode "blocker_recovery"
+		return 0
+	}
+	rm -f "${PULSE_DIR}/llm_trigger_mode"
+	_should_run_llm_supervisor || fail "blocker recovery trigger blocked by held stall gate"
+	[[ "$(<"${PULSE_DIR}/llm_trigger_mode")" == "blocker_recovery" ]] || fail "blocker recovery mode changed"
+	_pulse_blocker_recovery_due() { return 1; }
+	printf '%s\n' "$((now_epoch - 1000))" >"${PULSE_DIR}/last_daily_sweep_success_epoch"
+	rm -f "${PULSE_DIR}/llm_trigger_mode"
+	_should_run_llm_supervisor || fail "daily sweep trigger blocked by held stall gate"
+	[[ "$(<"${PULSE_DIR}/llm_trigger_mode")" == "daily_sweep" ]] || fail "daily sweep mode changed"
+
+	printf '%s\n' "$saved_daily" >"${PULSE_DIR}/last_daily_sweep_success_epoch"
+	printf '%s\n' "$saved_backlog" >"${PULSE_DIR}/backlog_snapshot.txt"
+	rm -f "${PULSE_DIR}/stall-candidates.json" "${PULSE_DIR}/llm_trigger_mode"
+)
+
 # Migration may reuse a positively identified daily completion, not a stall.
 rm -f "${PULSE_DIR}/last_daily_sweep_success_epoch"
 if _should_run_llm_supervisor; then
