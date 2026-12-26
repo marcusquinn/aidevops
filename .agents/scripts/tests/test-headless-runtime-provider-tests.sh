@@ -504,7 +504,57 @@ test_service_interruption_exhausted_metric_preserves_context() {
 	return 0
 }
 
+test_canary_output_validation_accepts_four_and_digit_only_in_answer() {
+	local case_root="${TEST_ROOT}/canary-output-validation"
+	mkdir -p "$case_root"
+
+	local _check_canary_case
+	_check_canary_case() {
+		local label="$1"
+		local expected_rc="$2"
+		local probe_exit="$3"
+		local content="$4"
+		local slug
+		slug=$(printf '%s' "$label" | tr ' /.:' '____')
+		local case_dir="${case_root}/${slug}"
+		mkdir -p "$case_dir"
+		local out_file="${case_dir}/output.txt"
+		local pass_file="${case_dir}/canary-last-pass"
+		local fail_file="${case_dir}/canary-last-fail"
+		local reason_file="${case_dir}/canary-last-fail.reason"
+		printf '%b' "$content" >"$out_file"
+		local actual_rc=0
+		_canary_output_is_success "$out_file" "$pass_file" "$fail_file" "$reason_file" "$probe_exit" || actual_rc=$?
+		if [[ "$actual_rc" -eq "$expected_rc" ]] &&
+			{ [[ "$expected_rc" -ne 0 ]] || [[ -f "$pass_file" ]]; } &&
+			{ [[ "$expected_rc" -eq 0 ]] || [[ ! -f "$pass_file" ]]; }; then
+			print_result "canary output validation: ${label}" 0
+		else
+			print_result "canary output validation: ${label}" 1 \
+				"Expected rc=${expected_rc}, got rc=${actual_rc} (exit=${probe_exit}, pass_file_exists=$([[ -f "$pass_file" ]] && echo yes || echo no))"
+		fi
+		return 0
+	}
+
+	_check_canary_case "word Four with exit 0 passes" 0 0 'Four\n'
+	_check_canary_case "digit 4 with exit 0 passes" 0 0 '4\n'
+	_check_canary_case "sentence Two plus two is 4 with header and exit 0 passes" 0 0 \
+		'> Build+ · grok-4.6\nTwo plus two is 4.\n'
+	_check_canary_case "ANSI header with digit 4 and exit 0 passes" 0 0 \
+		'\033[1m> Build+ · grok-4.6\033[0m\n4\n'
+	_check_canary_case "header line only fails" 1 0 '> Build+ · grok-4.6\n'
+	_check_canary_case "empty output fails" 1 0 ''
+	_check_canary_case "provider error with model containing 4 fails on exit 0" 1 0 \
+		'> Build+ · grok-4.6\nError: model xai/grok-4.6 failed: rate limit exceeded\n'
+	_check_canary_case "non-zero exit with digit 4 in error text fails" 1 1 \
+		'> Build+ · grok-4.6\nHTTP 404 error (code 4)\n'
+	_check_canary_case "non-zero exit with plain 4 fails" 1 1 '4\n'
+	unset -f _check_canary_case
+	return 0
+}
+
 test_canary_pins_vanilla_agent_with_isolated_plugin_config() {
+	test_canary_output_validation_accepts_four_and_digit_only_in_answer
 	local canary_root="${TEST_ROOT}/canary-agent"
 	local fake_bin_dir="${canary_root}/bin"
 	local plugin_dir="${canary_root}/plugin path"

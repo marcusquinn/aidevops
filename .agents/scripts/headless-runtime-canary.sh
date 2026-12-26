@@ -507,7 +507,34 @@ _canary_output_is_success() {
 	local cache_file="$2"
 	local fail_cache_file="$3"
 	local fail_reason_file="$4"
-	if ! grep -qwi 'four' "$canary_output"; then
+	local canary_exit="${5:-1}"
+	[[ -f "$canary_output" ]] || return 1
+
+	# GH#43741: strip ANSI escapes, CRs, and OpenCode run header lines
+	# (e.g. "> Build+ · grok-4.6") before matching so a digit in the model
+	# name cannot satisfy the canary on empty or error output.
+	local esc=$'\033'
+	local answer_text=""
+	answer_text=$(tr -d '\r' <"$canary_output" |
+		sed -E "s/${esc}\[[0-9;?]*[[:alpha:]]//g" |
+		grep -vE '^[[:space:]]*>[[:space:]]' || true)
+	[[ -n "$answer_text" ]] || return 1
+
+	local matched=0
+	if grep -qwi 'four' <<<"$answer_text"; then
+		matched=1
+	elif [[ "$canary_exit" == "0" ]] &&
+		grep -qE '(^|[[:space:](*"'\''=:;])4($|[[:space:])*"'\'',!?:;]|\.[[:space:])*"'\'',!?:;]*$|\.[[:space:]])' <<<"$answer_text"; then
+		matched=1
+		if declare -F classify_failure_reason >/dev/null 2>&1; then
+			case "$(classify_failure_reason "$canary_output")" in
+			access_denied | auth_error | quota_exceeded | rate_limit | provider_error | model_unavailable)
+				matched=0
+				;;
+			esac
+		fi
+	fi
+	if [[ "$matched" -ne 1 ]]; then
 		return 1
 	fi
 	mkdir -p "${STATE_DIR}" 2>/dev/null || true
@@ -584,7 +611,7 @@ _run_canary_test() {
 	local canary_exit="${_CANARY_PROBE_EXIT:-1}"
 	unset _CANARY_PROBE_EXIT
 	_cleanup_canary_isolation "$_canary_data_dir" "$_canary_config_dir"
-	if _canary_output_is_success "$canary_output" "$cache_file" "$fail_cache_file" "$fail_reason_file"; then
+	if _canary_output_is_success "$canary_output" "$cache_file" "$fail_cache_file" "$fail_reason_file" "$canary_exit"; then
 		return 0
 	fi
 
