@@ -12,7 +12,7 @@ import {
   selectRuntimePoolAccount,
 } from "./oauth-pool.mjs";
 import { assertNoSentinelWithoutPoolAccounts } from "./oauth-pool-display.mjs";
-import { transformResponseStream } from "./provider-auth-request.mjs";
+import { inspectAnthropicBadRequest, transformResponseStream } from "./provider-auth-request.mjs";
 import {
   isOpenAIAuthFailureResponse,
   isOpenAIUsageLimitResponse,
@@ -192,6 +192,10 @@ function createHttpResponseHook(runtime) {
       runtime.cacheKeepalive.recordRequest(event.sessionID, context, context.rawBody, event.response.status);
     }
     if (provider === "anthropic") recordAnthropicUsage(runtime, account, event.response);
+    if (provider === "anthropic" && event.response.status === 400) {
+      event.response = (await inspectAnthropicBadRequest(event.response)).response;
+      return;
+    }
     if (provider === "openai" && event.request.headers.get("authorization") !== `Bearer ${account.access}`) return;
     if (provider === "openai") recordOpenAIUsage(runtime, account, event.response);
     const { usageLimited, authFailed } = await classifyProviderResponse(provider, event.response);

@@ -21,11 +21,8 @@ import {
 // CLI version detection (for User-Agent strings)
 // ---------------------------------------------------------------------------
 
-// Anthropic gates newer models on the advertised Claude Code client version:
-// claude-opus-5-5 requires >= 2.1.280 and rejects older clients with
-// "Claude Code <ver> does not support this model". Hosts without the `claude`
-// CLI on PATH fall back to this constant, so it must stay at or above the
-// highest gate currently enforced by the API.
+// Compatibility metadata for hosts without a detectable CLI. This is not
+// evidence that Claude Code is installed or that a model supports this client.
 const FALLBACK_CLAUDE_VERSION = "2.1.280";
 const FALLBACK_OPENCODE_VERSION = "1.2.27";
 
@@ -40,7 +37,7 @@ function detectCliVersion(binaries, fallback) {
   return fallback;
 }
 
-const DETECTED_CLAUDE_VERSION = detectCliVersion(["claude"], FALLBACK_CLAUDE_VERSION);
+export const DETECTED_CLAUDE_VERSION = detectCliVersion(["claude"], null);
 /** Detected OpenCode 1 CLI version, or null; user-facing text must not show the UA fallback. */
 export const DETECTED_OPENCODE_RUNTIME_VERSION = detectCliVersion(["opencode", "oc"], null);
 const DETECTED_OPENCODE_VERSION = DETECTED_OPENCODE_RUNTIME_VERSION || FALLBACK_OPENCODE_VERSION;
@@ -82,7 +79,7 @@ function detectStainlessPackageVersion() {
 
 export const DETECTED_STAINLESS_PACKAGE_VERSION = detectStainlessPackageVersion();
 
-export const ANTHROPIC_USER_AGENT = `claude-cli/${DETECTED_CLAUDE_VERSION} (external, cli)`;
+export const ANTHROPIC_USER_AGENT = `claude-cli/${DETECTED_CLAUDE_VERSION ?? FALLBACK_CLAUDE_VERSION} (external, cli)`;
 export const OPENCODE_USER_AGENT = `opencode/${DETECTED_OPENCODE_VERSION}`;
 
 export function getAnthropicUserAgent() {

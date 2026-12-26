@@ -30,6 +30,44 @@ function makeSingleSeatSelector(account, getClock) {
   };
 }
 
+test("V2 gives installation or update guidance only for Anthropic client version errors (GH#43745)", async () => {
+  const { DETECTED_CLAUDE_VERSION } = await import("../oauth-pool-token-endpoint.mjs");
+  const account = { email: "client@example.com", access: "fixture", status: "idle" };
+  const runtime = createV2ProviderAuthRuntime({
+    getAccounts: () => [account],
+    selectRuntimePoolAccount: makeSingleSeatSelector(account, Date.now),
+    markRejectedTokenFailure: () => assert.fail("client version must not reject a seat"),
+    ensureProviderActivation: () => {},
+  });
+  const error = { message: "Version 2.1.290 or newer required.", details: { error_code: "claude_code_version_too_old" } };
+  const event = makeAnthropicEvent("ses_gh43745");
+  await runtime.httpRequest(event);
+  const upstream = Response.json({ type: "error", error }, {
+    status: 400, headers: { "request-id": "original", "content-length": "55", "content-encoding": "gzip" },
+  });
+  event.response = upstream;
+  await runtime.httpResponse(event);
+  assert.equal(upstream.bodyUsed, false);
+  assert.equal(event.response.status, 400);
+  assert.equal(event.response.headers.get("request-id"), "original");
+  assert.equal(event.response.headers.get("content-length"), null);
+  assert.equal(event.response.headers.get("content-encoding"), null);
+  const body = await event.response.json();
+  assert.deepEqual(body.error.details, error.details);
+  const action = DETECTED_CLAUDE_VERSION ? `Update Claude Code (detected ${DETECTED_CLAUDE_VERSION})` : "Install Claude Code";
+  assert.ok(body.error.message.startsWith(`${error.message} ${action}`));
+  if (!DETECTED_CLAUDE_VERSION) assert.match(body.error.message, /PATH/);
+  const retry = { ...event, attempt: 1, decision: { retry: false } };
+  runtime.retry(retry);
+  assert.deepEqual(retry.decision, { retry: false });
+
+  const other = makeAnthropicEvent("ses_other");
+  await runtime.httpRequest(other);
+  other.response = Response.json({ error: { message: error.message } }, { status: 400 });
+  await runtime.httpResponse(other);
+  assert.deepEqual(await other.response.json(), { error: { message: error.message } });
+});
+
 test("V2 single-seat Anthropic pool logs 429 cooldown and never leaks POOL_MARKER upstream (GH#43347)", async () => {
   let clock = Date.parse("2026-12-19T18:17:45.000Z");
   const account = { email: "sole@example.com", access: "sole-token", status: "idle", cooldownUntil: null };
