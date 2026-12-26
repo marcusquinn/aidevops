@@ -69,6 +69,7 @@ readonly PROCESS_RUNTIME_OK='OK'
 readonly PROCESS_RUNTIME_MANAGED='MANAGED'
 readonly PROCESS_RUNTIME_OVER='OVER'
 readonly PROCESS_CGROUP_UNKNOWN='unknown'
+readonly PROCESS_GUARD_PLATFORM_LINUX='Linux'
 readonly PROCESS_GUARD_PROFILE_SHARED='shared'
 readonly PROCESS_GUARD_PROFILE_DEDICATED='dedicated'
 readonly PROCESS_GUARD_CLASS_AI_RUNTIME='ai-runtime'
@@ -267,18 +268,64 @@ _process_guard_timestamp() {
 }
 
 #######################################
-# List aidevops-related processes using pgrep (SC2009: avoids ps|grep)
-# Output: ps fields (pid,ppid,tty,rss,etime,command) for matching processes
+# Return the effective numeric UID of the current process (overridable in tests).
+#######################################
+_process_guard_current_uid() {
+	id -u 2>/dev/null || true
+	return 0
+}
+
+#######################################
+# Return the effective numeric UID of a process, or fail when unknown/absent.
+# Arguments:
+#   $1 - PID
+#######################################
+_get_process_uid() {
+	local pid="$1"
+	local process_uid=""
+	[[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+	process_uid=$(ps -o uid= -p "$pid" 2>/dev/null | tr -d '[:space:]') || return 1
+	[[ "$process_uid" =~ ^[0-9]+$ ]] || return 1
+	printf '%s' "$process_uid"
+	return 0
+}
+
+#######################################
+# Return whether a process belongs to the current effective UID.
+# Foreign and unknown UIDs fail closed (return 1).
+# Arguments:
+#   $1 - PID
+#######################################
+_is_current_user_process() {
+	local pid="$1"
+	local current_uid="" process_uid=""
+	current_uid=$(_process_guard_current_uid)
+	[[ "$current_uid" =~ ^[0-9]+$ ]] || return 1
+	process_uid=$(_get_process_uid "$pid") || return 1
+	[[ "$process_uid" == "$current_uid" ]]
+	return $?
+}
+
+#######################################
+# List aidevops-related processes owned by the current user (SC2009: avoids ps|grep).
+# Output: ps fields (pid,ppid,tty,rss,etime,command) for same-UID matching processes
 #######################################
 _list_ai_processes() {
-	# pgrep -f matches against the full command line; -d, separates PIDs with commas.
-	# We use pgrep to find PIDs, then pass them directly to ps — no grep needed.
-	local pids
-	pids=$(pgrep -f 'opencode|shellcheck|node.*opencode|playwright[[:space:]]+test[[:space:]]+--list|pnpm .*playwright[[:space:]]+test[[:space:]]+--list' 2>/dev/null | tr '\n' ',' | sed 's/,$//')
+	local current_uid=""
+	current_uid=$(_process_guard_current_uid)
+	[[ "$current_uid" =~ ^[0-9]+$ ]] || return 0
+	# Restrict discovery to the current effective UID so foreign-user services
+	# (e.g. system earlyoom) are never scanned, counted, or signalled.
+	local pids=""
+	pids=$(pgrep -u "$current_uid" -f 'opencode|shellcheck|node.*opencode|playwright[[:space:]]+test[[:space:]]+--list|pnpm .*playwright[[:space:]]+test[[:space:]]+--list' 2>/dev/null | tr '\n' ',' | sed 's/,$//')
 	if [[ -z "$pids" ]]; then
 		return 0
 	fi
-	ps -p "$pids" -o pid=,ppid=,tty=,rss=,etime=,command= 2>/dev/null || true
+	# Emit numeric UID alongside fields and filter foreign/unknown UIDs in case
+	# a PID changed owner between pgrep and ps; strip only the leading UID field
+	# so internal spacing in command= is preserved verbatim.
+	ps -ww -p "$pids" -o uid=,pid=,ppid=,tty=,rss=,etime=,command= 2>/dev/null |
+		awk -v uid="$current_uid" '$1 == uid { sub(/^[[:space:]]*[0-9]+[[:space:]]+/, ""); print }' || true
 	return 0
 }
 
@@ -795,10 +842,8 @@ _is_buzz_acp_runtime() {
 # Both the service and PTY need a same-user executable image, not just argv[0].
 _opencode_v2_image() {
 	local pid="$1"
-	local process_uid=""
 	[[ "$pid" =~ ^[1-9][0-9]*$ && "$pid" -gt 1 ]] || return 1
-	process_uid=$(ps -o uid= -p "$pid" 2>/dev/null | tr -d '[:space:]') || return 1
-	[[ -n "$process_uid" && "$process_uid" == "$(id -u)" ]] || return 1
+	_is_current_user_process "$pid" || return 1
 	case "$(_process_guard_platform)" in
 	Darwin) _get_process_executable_path "$pid" ;;
 	Linux) readlink "${AIDEVOPS_PROCESS_GUARD_PROC_ROOT:-/proc}/${pid}/exe" 2>/dev/null || return 1 ;;
@@ -857,6 +902,206 @@ _is_opencode_v2_pty_daemon() {
 	return 0
 }
 
+# =============================================================================
+# Custom Linux user systemd OpenCode server classifier (GH#43743 — age only)
+# Kept separable from signal-accounting helpers for independent rollback.
+# =============================================================================
+
+# Extract the unit name when a cgroup path directly names a service unit inside
+# the current user's systemd user manager hierarchy (never system/other-user
+# slices, scopes, or nested sub-cgroups).
+_extract_current_user_systemd_service_unit() {
+	local cgroup_path="$1"
+	local current_uid="$2"
+	local unit_regex="" unit_name=""
+
+	[[ "$current_uid" =~ ^[0-9]+$ ]] || return 1
+	unit_regex="^/user\\.slice/user-${current_uid}\\.slice/user@${current_uid}\\.service/([A-Za-z0-9\\:_@.-]+\\.slice/)*[A-Za-z0-9\\:_@.-]+\\.service\$"
+	[[ "$cgroup_path" =~ $unit_regex ]] || return 1
+	unit_name="${cgroup_path##*/}"
+	[[ -n "$unit_name" && "$unit_name" != -* && "$unit_name" != .* && "$unit_name" != *..* ]] || return 1
+	printf '%s' "$unit_name"
+	return 0
+}
+
+# Query authoritative unit properties from the current user's systemd manager
+# (overridable in tests). Never trusts unit enablement alone.
+_get_user_systemd_service_properties() {
+	local unit_name="$1"
+	local current_uid="${2:-}"
+	local runtime_dir=""
+	command -v systemctl >/dev/null 2>&1 || return 1
+	if [[ -z "${XDG_RUNTIME_DIR:-}" && "$current_uid" =~ ^[0-9]+$ ]]; then
+		runtime_dir="/run/user/${current_uid}"
+		if [[ -d "$runtime_dir" && -O "$runtime_dir" ]]; then
+			XDG_RUNTIME_DIR="$runtime_dir" systemctl --user show \
+				-p Id -p LoadState -p ActiveState -p SubState -p MainPID -p ControlGroup -- "$unit_name" 2>/dev/null
+			return $?
+		fi
+	fi
+	systemctl --user show \
+		-p Id -p LoadState -p ActiveState -p SubState -p MainPID -p ControlGroup -- "$unit_name" 2>/dev/null
+	return $?
+}
+
+# Verify that a Linux executable image path resolves to a trusted OpenCode
+# server installation rather than an arbitrary binary or lookalike.
+_is_trusted_linux_opencode_server_image() {
+	local executable_path="$1"
+	local v2_root="${AIDEVOPS_OPENCODE_V2_ROOT:-${HOME}/.aidevops/runtimes/opencode-v2}"
+	local default_v2_root="${HOME}/.aidevops/runtimes/opencode-v2"
+	local base="" dir="" parent_dir=""
+
+	executable_path="${executable_path% (deleted)}"
+	[[ "$executable_path" == /* && "$executable_path" != */../* && "$executable_path" != */.. ]] || return 1
+	base="${executable_path##*/}"
+	dir="${executable_path%/*}"
+	case "$base" in
+	opencode | opencode2 | opencode-cli | opencode.exe | .opencode) ;;
+	*) return 1 ;;
+	esac
+	if [[ "$base" == ".opencode" && "$dir" != */node_modules/* ]]; then
+		return 1
+	fi
+	if [[ "$dir" == */bin ]]; then
+		parent_dir="${dir%/bin}"
+		if [[ -n "${HOMEBREW_PREFIX:-}" && "${HOMEBREW_PREFIX}" == /*/.linuxbrew && "${HOMEBREW_PREFIX}" != */../* && "${HOMEBREW_PREFIX}" != /tmp/* && "${HOMEBREW_PREFIX}" != /var/tmp/* ]]; then
+			case "$parent_dir" in
+			"${HOMEBREW_PREFIX}" | "${HOMEBREW_PREFIX}/Cellar/opencode"*"/"*) return 0 ;;
+			esac
+		fi
+		case "$parent_dir" in
+		"${v2_root}/runtime/node_modules/@opencode/cli" | \
+			"${v2_root}/runtime/node_modules/@opencode/"* | \
+			"${default_v2_root}/runtime/node_modules/@opencode/cli" | \
+			"${default_v2_root}/runtime/node_modules/@opencode/"* | \
+			/usr | /usr/local | /usr/lib/opencode | \
+			/usr/lib/node_modules/@opencode/* | /usr/local/lib/node_modules/@opencode/* | \
+			/usr/lib/node_modules/opencode-* | /usr/local/lib/node_modules/opencode-* | \
+			/opt/* | /nix/store/*-opencode* | \
+			"${HOME}/.local" | "${HOME}/.opencode" | "${HOME}/.opencode2" | \
+			"${HOME}/.local/share/opencode" | "${HOME}/.local/share/opencode/"* | \
+			"${HOME}/.bun/install/global/node_modules/@opencode/"* | \
+			"${HOME}/.bun/install/global/node_modules/opencode-"* | \
+			"${HOME}/.npm-global/lib/node_modules/@opencode/"* | \
+			"${HOME}/.npm-global/lib/node_modules/opencode-"* | \
+			"${HOME}/.local/share/pnpm/global/"*"/node_modules/@opencode/"* | \
+			"${HOME}/.nvm/versions/node/"*"/lib/node_modules/@opencode/"* | \
+			"${HOME}/.fnm/node-versions/"*"/installation/lib/node_modules/@opencode/"* | \
+			"${HOME}/.linuxbrew" | "${HOME}/.linuxbrew/Cellar/opencode"*"/"*)
+			return 0
+			;;
+		esac
+		return 1
+	fi
+	case "$dir" in
+	/usr/lib/opencode | /opt/* | "${HOME}/.local/share/opencode" | "${HOME}/.local/share/opencode/"*)
+		return 0
+		;;
+	esac
+	return 1
+}
+
+# Verify that the process command line invokes the `serve` subcommand of
+# OpenCode (never `run`, `acp`, bare TUI, or a wrapper shell/interpreter).
+_is_opencode_serve_invocation() {
+	local command_line="$1"
+	local executable_path="$2"
+	local -a tokens=()
+	local argv0_base="" exe_base="" token=""
+	local idx=0 skip_next=0 seen_serve=0
+
+	[[ -n "$command_line" ]] || return 1
+	IFS=$' \t' read -r -a tokens <<<"$command_line"
+	[[ "${#tokens[@]}" -ge 2 ]] || return 1
+	argv0_base="${tokens[0]##*/}"
+	exe_base="${executable_path% (deleted)}"
+	exe_base="${exe_base##*/}"
+	if [[ "$argv0_base" != "$exe_base" ]]; then
+		case "$argv0_base" in
+		opencode | opencode2 | opencode-cli | opencode.exe | .opencode) ;;
+		*) return 1 ;;
+		esac
+	fi
+
+	for ((idx = 1; idx < ${#tokens[@]}; idx++)); do
+		token="${tokens[idx]}"
+		if ((seen_serve == 1)); then
+			case "$token" in
+			--) break ;;
+			-h | --help) return 1 ;;
+			esac
+			continue
+		fi
+		if ((skip_next == 1)); then
+			skip_next=0
+			continue
+		fi
+		case "$token" in
+		--) return 1 ;;
+		--log-level | --config | --cwd | --directory | -c | -m | --model | -s | --session | --prompt | --agent | --hostname | --port | --mdns-domain | --cors | --replay-limit)
+			skip_next=1
+			;;
+		-*) ;;
+		serve)
+			seen_serve=1
+			;;
+		*)
+			return 1
+			;;
+		esac
+	done
+	[[ "$seen_serve" -eq 1 ]]
+	return $?
+}
+
+#######################################
+# Return whether a Linux process is the verified MainPID of an active user
+# systemd service running a trusted OpenCode `serve` process (GH#43743).
+# Delegates age only; RSS ceilings and the registered V2 restart path remain
+# separate, and descendants inside the unit cgroup are never exempted.
+# Arguments:
+#   $1 - PID
+# Returns: 0 when all five proofs agree, 1 otherwise
+#######################################
+_is_user_systemd_opencode_server_process() {
+	local pid="$1"
+	local current_uid="" cgroup_path="" unit_name=""
+	local executable_path="" command_line="" props=""
+	local key="" value="" prop_id="" load_state="" active_state="" sub_state="" main_pid="" control_group=""
+
+	[[ "$pid" =~ ^[1-9][0-9]*$ && "$pid" -gt 1 ]] || return 1
+	[[ "$(_process_guard_platform)" == "$PROCESS_GUARD_PLATFORM_LINUX" ]] || return 1
+	current_uid=$(_process_guard_current_uid)
+	[[ "$current_uid" =~ ^[0-9]+$ ]] || return 1
+	cgroup_path=$(_get_process_cgroup_path "$pid")
+	[[ "$cgroup_path" != "$PROCESS_CGROUP_UNKNOWN" ]] || return 1
+	unit_name=$(_extract_current_user_systemd_service_unit "$cgroup_path" "$current_uid") || return 1
+	executable_path=$(_opencode_v2_image "$pid") || return 1
+	_is_trusted_linux_opencode_server_image "$executable_path" || return 1
+	command_line=$(_get_process_command "$pid")
+	_is_opencode_serve_invocation "$command_line" "$executable_path" || return 1
+	props=$(_get_user_systemd_service_properties "$unit_name" "$current_uid") || return 1
+	[[ -n "$props" ]] || return 1
+
+	while IFS='=' read -r key value || [[ -n "$key" ]]; do
+		case "$key" in
+		Id) prop_id="$value" ;;
+		LoadState) load_state="$value" ;;
+		ActiveState) active_state="$value" ;;
+		SubState) sub_state="$value" ;;
+		MainPID) main_pid="$value" ;;
+		ControlGroup) control_group="$value" ;;
+		esac
+	done <<<"$props"
+
+	[[ "$prop_id" == "$unit_name" ]] || return 1
+	[[ "$load_state" == "loaded" && "$active_state" == "active" && "$sub_state" == "running" ]] || return 1
+	[[ "$main_pid" =~ ^[1-9][0-9]*$ && "$main_pid" == "$pid" ]] || return 1
+	[[ -n "$control_group" && "$control_group" == "$cgroup_path" ]] || return 1
+	return 0
+}
+
 #######################################
 # Describe the lifecycle owner that supersedes the generic runtime limit.
 # Arguments:
@@ -896,6 +1141,10 @@ _runtime_management_owner() {
 	fi
 	if _is_opencode_desktop_process "$pid"; then
 		printf '%s' "opencode-desktop-app"
+		return 0
+	fi
+	if _is_user_systemd_opencode_server_process "$pid"; then
+		printf '%s' "opencode-systemd-user-service"
 		return 0
 	fi
 	return 0
@@ -1090,6 +1339,7 @@ cmd_scan() {
 		read -r pid ppid tty rss etime cmd_full <<<"$line"
 
 		[[ "$pid" =~ ^[0-9]+$ ]] || continue
+		_is_current_user_process "$pid" || continue
 		[[ "$rss" =~ ^[0-9]+$ ]] || rss=0
 
 		# Extract basename for limit selection (e.g., /usr/bin/shellcheck → shellcheck)
@@ -1359,12 +1609,66 @@ _handle_opencode_v2_service_over_rss() {
 	return 0
 }
 
+# Emit final summary lines for cmd_kill_runaways.
+_emit_kill_runaways_summary() {
+	local killed="$1" total_freed_mb="$2" v2_handled="$3" refused="$4" unconfirmed="$5"
+	if [[ "$killed" -gt 0 ]]; then
+		echo "Killed $killed process(es), freed ~${total_freed_mb}MB"
+		printf '[process-guard] %s Killed %s process(es), freed ~%sMB\n' "$(_process_guard_timestamp)" "$killed" "$total_freed_mb" >>"$LOGFILE"
+	fi
+	if [[ "$refused" -gt 0 || "$unconfirmed" -gt 0 ]]; then
+		echo "Termination incomplete: ${refused} refused, ${unconfirmed} unconfirmed"
+		printf '[process-guard] %s action=kill-summary killed=%s freed_mb=%s refused=%s unconfirmed=%s\n' \
+			"$(_process_guard_timestamp)" "$killed" "$total_freed_mb" "$refused" "$unconfirmed" >>"$LOGFILE"
+	fi
+	if [[ "$killed" -eq 0 && "$v2_handled" -eq 0 && "$refused" -eq 0 && "$unconfirmed" -eq 0 ]]; then
+		echo "No runaway processes found"
+	fi
+	return 0
+}
+
+# Reap one non-V2 runaway violation and record confirmed vs refused/unconfirmed outcome.
+# Returns: 0 confirmed kill, 1 refused, 2 unconfirmed, 3 skipped (stale supervisor recovered).
+_reap_runaway_violation() {
+	local pid="$1" ppid="$2" cmd_base="$3" cmd_full="$4"
+	local rss="$5" rss_limit="$6" age_seconds="$7" runtime_limit="$8" violation="$9"
+	local stale_supervisor=0 rss_mb=$((rss / 1024)) cgroup_path="" term_rc=0
+
+	if _is_bounded_operation_supervisor "$pid"; then
+		# Recheck ownership/children immediately before signalling. A supervisor
+		# that is no longer stale may only be terminated for excessive RSS.
+		if _is_stale_bounded_operation_supervisor "$pid" "$(_get_process_age "$pid")"; then
+			stale_supervisor=1
+			violation="stale orphan bounded-operation supervisor (budget and kill grace exhausted, bundle missing or older)"
+		elif [[ "$rss" -le "$rss_limit" ]]; then
+			return 3
+		fi
+	fi
+	# Capture cgroup before signalling because /proc/<pid>/cgroup vanishes on exit.
+	cgroup_path=$(_get_process_cgroup_path "$pid")
+	_terminate_runaway_pid "$pid" "$cmd_full" "$stale_supervisor" || term_rc=$?
+	if [[ "$term_rc" -eq 0 && "${_PROCESS_GUARD_TERM_OUTCOME:-}" == "$PROCESS_GUARD_OUTCOME_CONFIRMED" ]]; then
+		_log_runaway_kill "$pid" "$ppid" "$cmd_base" "$cmd_full" "$rss_mb" "$age_seconds" "$runtime_limit" "$violation" "$cgroup_path"
+		return 0
+	fi
+	if [[ "${_PROCESS_GUARD_TERM_OUTCOME:-}" == "$PROCESS_GUARD_OUTCOME_REFUSED" ]]; then
+		_log_runaway_attempt "$PROCESS_GUARD_OUTCOME_REFUSED" "${_PROCESS_GUARD_TERM_DETAIL:-unknown}" \
+			"$pid" "$ppid" "$cmd_base" "$cmd_full" "$rss_mb" "$age_seconds" "$runtime_limit" "$violation" "$cgroup_path"
+		return 1
+	fi
+	_log_runaway_attempt "$PROCESS_GUARD_OUTCOME_UNCONFIRMED" "${_PROCESS_GUARD_TERM_DETAIL:-unknown}" \
+		"$pid" "$ppid" "$cmd_base" "$cmd_full" "$rss_mb" "$age_seconds" "$runtime_limit" "$violation" "$cgroup_path"
+	return 2
+}
+
 #######################################
 # Kill processes exceeding RSS or runtime limits
 # Output: report of killed processes
 #######################################
 cmd_kill_runaways() {
 	local killed=0
+	local refused=0
+	local unconfirmed=0
 	local v2_handled=0
 	local total_freed_mb=0
 	_report_orphan_test_servers reap
@@ -1376,6 +1680,7 @@ cmd_kill_runaways() {
 		read -r pid ppid tty rss etime cmd_full <<<"$line"
 
 		[[ "$pid" =~ ^[0-9]+$ ]] || continue
+		_is_current_user_process "$pid" || continue
 		[[ "$rss" =~ ^[0-9]+$ ]] || rss=0
 
 		# Skip TTY-attached processes — these are interactive user sessions
@@ -1383,17 +1688,12 @@ cmd_kill_runaways() {
 			continue
 		fi
 
-		local cmd_base
+		local cmd_base age_seconds runtime_status cwd_path
 		cmd_base=$(_command_basename "$cmd_full")
-
-		local age_seconds
 		age_seconds=$(_get_process_age "$pid")
-		local runtime_status
-		local cwd_path
 		cwd_path=$(_get_process_cwd "$pid")
 
-		local rss_limit=""
-		local runtime_limit="$CHILD_RUNTIME_LIMIT"
+		local rss_limit="" runtime_limit="$CHILD_RUNTIME_LIMIT"
 		rss_limit=$(_effective_rss_limit_kb "$pid" "$cmd_base")
 		if [[ "$cmd_base" == "shellcheck" ]]; then
 			runtime_limit="$SHELLCHECK_RUNTIME_LIMIT"
@@ -1402,17 +1702,13 @@ cmd_kill_runaways() {
 
 		local violation=""
 		if [[ "$rss" -gt "$rss_limit" ]]; then
-			local rss_mb=$((rss / 1024))
-			violation="RSS ${rss_mb}MB > $((rss_limit / 1024))MB"
+			violation="RSS $((rss / 1024))MB > $((rss_limit / 1024))MB"
 		elif [[ "$runtime_status" == "$PROCESS_RUNTIME_OVER" ]]; then
 			violation="runtime ${age_seconds}s > ${runtime_limit}s"
 		fi
 
 		# Managed service trees delegate generic age-based cleanup only; orphan and
 		# stale-Playwright checks below still apply to them.
-		# Orphan shellcheck reaper: if parent is PID 1 (reparented because the
-		# language server that spawned it exited) and alive >120s, kill it.
-		# Nobody is reading the output, so the work is wasted CPU.
 		if [[ -z "$violation" ]] && [[ "$cmd_base" == "shellcheck" ]]; then
 			[[ "$ppid" =~ ^[0-9]+$ ]] || ppid=0
 			if [[ "$ppid" -eq 1 ]] && [[ "$age_seconds" -gt 120 ]]; then
@@ -1424,50 +1720,32 @@ cmd_kill_runaways() {
 			violation=$(_classify_stale_playwright_list "$age_seconds" "$tty" "$cwd_path" "$cmd_full")
 		fi
 
-		if [[ -n "$violation" ]]; then
-			if [[ "$rss" -gt "$rss_limit" ]] && _is_registered_opencode_v2_service "$pid"; then
-				_handle_opencode_v2_service_over_rss "$pid" "$ppid" "$cmd_base" "$rss" "$rss_limit" "$age_seconds"
-				v2_handled=$((v2_handled + 1))
-				continue
-			fi
-			local stale_supervisor=0
-			if _is_bounded_operation_supervisor "$pid"; then
-				# Recheck ownership/children immediately before signalling. A supervisor
-				# that is no longer stale may only be terminated for excessive RSS.
-				if _is_stale_bounded_operation_supervisor "$pid" "$(_get_process_age "$pid")"; then
-					stale_supervisor=1
-					violation="stale orphan bounded-operation supervisor (budget and kill grace exhausted, bundle missing or older)"
-				elif [[ "$rss" -le "$rss_limit" ]]; then
-					continue
-				fi
-			fi
-			local rss_mb=$((rss / 1024))
-			_log_runaway_kill "$pid" "$ppid" "$cmd_base" "$cmd_full" "$rss_mb" "$age_seconds" "$runtime_limit" "$violation"
-			if [[ "$stale_supervisor" -eq 1 ]]; then
-				# Pre-GH#40209 deadlocks cannot run the SIGTERM handler.
-				kill -9 "$pid" 2>/dev/null || continue
-			else
-				_terminate_runaway_pid "$pid"
-			fi
-			killed=$((killed + 1))
-			total_freed_mb=$((total_freed_mb + rss_mb))
+		[[ -n "$violation" ]] || continue
+		if [[ "$rss" -gt "$rss_limit" ]] && _is_registered_opencode_v2_service "$pid"; then
+			_handle_opencode_v2_service_over_rss "$pid" "$ppid" "$cmd_base" "$rss" "$rss_limit" "$age_seconds"
+			v2_handled=$((v2_handled + 1))
+			continue
 		fi
+		local reap_rc=0
+		_reap_runaway_violation "$pid" "$ppid" "$cmd_base" "$cmd_full" "$rss" "$rss_limit" "$age_seconds" "$runtime_limit" "$violation" || reap_rc=$?
+		case "$reap_rc" in
+		0)
+			killed=$((killed + 1))
+			total_freed_mb=$((total_freed_mb + rss / 1024))
+			;;
+		1) refused=$((refused + 1)) ;;
+		2) unconfirmed=$((unconfirmed + 1)) ;;
+		esac
 	done < <(_list_ai_processes)
 
-	if [[ "$killed" -gt 0 ]]; then
-		echo "Killed $killed process(es), freed ~${total_freed_mb}MB"
-		printf '[process-guard] %s Killed %s process(es), freed ~%sMB\n' "$(_process_guard_timestamp)" "$killed" "$total_freed_mb" >>"$LOGFILE"
-	elif [[ "$v2_handled" -eq 0 ]]; then
-		echo "No runaway processes found"
-	fi
+	_emit_kill_runaways_summary "$killed" "$total_freed_mb" "$v2_handled" "$refused" "$unconfirmed"
 	return 0
 }
 
-# Keep process attribution and audit formatting separate from reap policy.
-_log_runaway_kill() {
-	local pid="$1" ppid="$2" cmd_base="$3" cmd_full="$4"
-	local rss_mb="$5" age_seconds="$6" runtime_limit="$7" violation="$8"
-	local process_class='other' killed_at="" cgroup_path=""
+# Classify process basename/cmdline for structured audit logging.
+_classify_process_log_class() {
+	local cmd_base="$1" cmd_full="$2"
+	local process_class='other'
 	case "$cmd_base" in
 	shellcheck) process_class='lint' ;;
 	node)
@@ -1477,28 +1755,410 @@ _log_runaway_kill() {
 			process_class='node'
 		fi
 		;;
-	opencode | opencode.exe | opencode-cli | opencode-ai | claude | claude-ai) process_class="$PROCESS_GUARD_CLASS_AI_RUNTIME" ;;
+	opencode | opencode2 | opencode.exe | opencode-cli | opencode-ai | claude | claude-ai)
+		process_class="$PROCESS_GUARD_CLASS_AI_RUNTIME"
+		;;
 	esac
+	printf '%s' "$process_class"
+	return 0
+}
+
+# Keep process attribution and audit formatting separate from reap policy.
+# Called only after a confirmed exit of the original target process.
+_log_runaway_kill() {
+	local pid="$1" ppid="$2" cmd_base="$3" cmd_full="$4"
+	local rss_mb="$5" age_seconds="$6" runtime_limit="$7" violation="$8"
+	local cgroup_path="${9:-}"
+	local process_class="" killed_at=""
+	process_class=$(_classify_process_log_class "$cmd_base" "$cmd_full")
 	killed_at=$(_process_guard_timestamp)
-	cgroup_path=$(_get_process_cgroup_path "$pid")
+	if [[ -z "$cgroup_path" ]]; then
+		cgroup_path=$(_get_process_cgroup_path "$pid")
+	fi
+	# Preserve legacy stdout prefix for existing callers/tests; emitted post-exit only.
 	echo "Killing PID $pid ($cmd_base) — $violation"
 	printf '[process-guard] %s action=kill pid=%s ppid=%s class=%s cmd=%s rss_mb=%s age_seconds=%s runtime_limit_seconds=%s cgroup=%s reason=%s\n' \
 		"$killed_at" "$pid" "$ppid" "$process_class" "$cmd_base" "$rss_mb" "$age_seconds" "$runtime_limit" "$cgroup_path" "$violation" >>"$LOGFILE"
 	return 0
 }
 
-# Preserve the existing generic runaway termination policy independently of
-# historical test-server attribution and whole-group cleanup.
+# Record a refused or unconfirmed termination attempt separately from confirmed kills.
+_log_runaway_attempt() {
+	local outcome="$1" detail="$2" pid="$3" ppid="$4" cmd_base="$5" cmd_full="$6"
+	local rss_mb="$7" age_seconds="$8" runtime_limit="$9" violation="${10}"
+	local cgroup_path="${11:-}"
+	local process_class="" logged_at="" action="kill-unconfirmed" label="Unconfirmed kill"
+	if [[ "$outcome" == "$PROCESS_GUARD_OUTCOME_REFUSED" ]]; then
+		action="kill-refused"
+		label="Refused kill"
+	fi
+	process_class=$(_classify_process_log_class "$cmd_base" "$cmd_full")
+	logged_at=$(_process_guard_timestamp)
+	if [[ -z "$cgroup_path" ]]; then
+		cgroup_path=$(_get_process_cgroup_path "$pid")
+	fi
+	echo "${label} for PID ${pid} (${cmd_base}) [${detail}] — ${violation}"
+	printf '[process-guard] %s action=%s outcome=%s detail=%s pid=%s ppid=%s class=%s cmd=%s rss_mb=%s age_seconds=%s runtime_limit_seconds=%s cgroup=%s reason=%s\n' \
+		"$logged_at" "$action" "$outcome" "$detail" "$pid" "$ppid" "$process_class" "$cmd_base" "$rss_mb" "$age_seconds" "$runtime_limit" "$cgroup_path" "$violation" >>"$LOGFILE"
+	return 0
+}
+
+# =============================================================================
+# Signal verification, PID-reuse protection, and exit accounting (GH#43743)
+# Kept separable from custom systemd unit classification for independent rollback.
+# =============================================================================
+
+readonly PROCESS_GUARD_OUTCOME_CONFIRMED='confirmed'
+readonly PROCESS_GUARD_OUTCOME_REFUSED='refused'
+readonly PROCESS_GUARD_OUTCOME_UNCONFIRMED='unconfirmed'
+readonly PROCESS_GUARD_PROBE_ALIVE_SAME='alive_same'
+readonly PROCESS_GUARD_PROBE_ALIVE_REUSED='alive_reused'
+readonly PROCESS_GUARD_PROBE_GONE='gone'
+readonly PROCESS_GUARD_PROBE_DENIED='denied'
+readonly PROCESS_GUARD_DETAIL_PROBE_DENIED='probe_permission_denied'
+
+_PROCESS_GUARD_LAST_KILL_ERR=""
+_PROCESS_GUARD_TERM_OUTCOME=""
+_PROCESS_GUARD_TERM_DETAIL=""
+_PROCESS_GUARD_VERIFIED_IDENTITY=""
+
+_is_eperm_error() {
+	local err_text="$1"
+	local err_lower=""
+	err_lower=$(printf '%s' "$err_text" | tr '[:upper:]' '[:lower:]')
+	case "$err_lower" in
+	*"operation not permitted"* | *"permission denied"* | *"eperm"*) return 0 ;;
+	esac
+	return 1
+}
+
+_is_esrch_error() {
+	local err_text="$1"
+	local err_lower=""
+	err_lower=$(printf '%s' "$err_text" | tr '[:upper:]' '[:lower:]')
+	case "$err_lower" in
+	*"no such process"* | *"esrch"*) return 0 ;;
+	esac
+	return 1
+}
+
+# Return an immutable process birth token: kernel /proc/<pid>/stat starttime on
+# Linux when available, else portable `ps -o lstart=`.
+_get_process_start_token() {
+	local pid="$1"
+	local proc_root="${AIDEVOPS_PROCESS_GUARD_PROC_ROOT:-/proc}"
+	local stat_file="${proc_root%/}/${pid}/stat"
+	local stat_line="" rest="" starttime="" lstart=""
+
+	[[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+	if [[ "$(_process_guard_platform)" == "$PROCESS_GUARD_PLATFORM_LINUX" && -r "$stat_file" ]]; then
+		IFS= read -r stat_line <"$stat_file" 2>/dev/null || stat_line=""
+		if [[ "$stat_line" == *") "* ]]; then
+			rest="${stat_line##*) }"
+			starttime=$(awk '{print $20}' <<<"$rest" 2>/dev/null || true)
+			if [[ "$starttime" =~ ^[0-9]+$ ]]; then
+				printf 'stat:%s' "$starttime"
+				return 0
+			fi
+		fi
+	fi
+	lstart=$(ps -o lstart= -p "$pid" 2>/dev/null | awk '{$1=$1; print}' || true)
+	if [[ -n "$lstart" ]]; then
+		printf 'lstart:%s' "$lstart"
+		return 0
+	fi
+	return 1
+}
+
+# Snapshot a process's identity (UID, start token, trimmed command) to detect
+# PID reuse or ownership changes across signal/escalation boundaries.
+_get_process_identity() {
+	local pid="$1"
+	local uid="" start_token="" cmd=""
+
+	[[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+	uid=$(_get_process_uid "$pid") || return 1
+	start_token=$(_get_process_start_token "$pid") || return 1
+	cmd=$(_get_process_command "$pid")
+	cmd="${cmd#"${cmd%%[![:space:]]*}"}"
+	cmd="${cmd%"${cmd##*[![:space:]]}"}"
+	[[ -n "$cmd" ]] || return 1
+	printf '%s\t%s\t%s' "$uid" "$start_token" "$cmd"
+	return 0
+}
+
+# Send a signal (or null probe -0) while capturing stderr under C locale.
+_send_signal() {
+	local sig="$1"
+	local pid="$2"
+	local err="" rc=0
+	if [[ -n "$sig" ]]; then
+		err=$(LC_ALL=C kill "$sig" "$pid" 2>&1) || rc=$?
+	else
+		err=$(LC_ALL=C kill "$pid" 2>&1) || rc=$?
+	fi
+	_PROCESS_GUARD_LAST_KILL_ERR="$err"
+	return "$rc"
+}
+
+# Classify a non-zero kill(1) failure without ever inferring death from EPERM.
+_classify_signal_failure() {
+	local sig_err="$1"
+	local sig_name="$2"
+	if _is_eperm_error "$sig_err"; then
+		_PROCESS_GUARD_TERM_OUTCOME="$PROCESS_GUARD_OUTCOME_REFUSED"
+		_PROCESS_GUARD_TERM_DETAIL="${sig_name}_denied"
+		return 1
+	fi
+	if _is_esrch_error "$sig_err"; then
+		_PROCESS_GUARD_TERM_OUTCOME="$PROCESS_GUARD_OUTCOME_UNCONFIRMED"
+		_PROCESS_GUARD_TERM_DETAIL="already_gone_before_${sig_name}"
+		return 2
+	fi
+	_PROCESS_GUARD_TERM_OUTCOME="$PROCESS_GUARD_OUTCOME_UNCONFIRMED"
+	_PROCESS_GUARD_TERM_DETAIL="${sig_name}_failed"
+	return 2
+}
+
+# Verify PID safety, same-UID ownership, and command identity before sending any signal.
+# Populates _PROCESS_GUARD_VERIFIED_IDENTITY on success.
+_verify_target_before_signal() {
+	local pid="$1"
+	local expected_cmd="${2:-}"
+	local current_uid="" live_uid="" identity=""
+
+	_PROCESS_GUARD_VERIFIED_IDENTITY=""
+	_PROCESS_GUARD_TERM_OUTCOME="$PROCESS_GUARD_OUTCOME_REFUSED"
+	_PROCESS_GUARD_TERM_DETAIL="invalid_or_protected_pid"
+	# GH#40830: pattern-matched runaways are never PID <= 1 or this guard itself.
+	[[ "$pid" =~ ^[1-9][0-9]*$ && "$pid" != "1" && "$pid" != "$$" ]] || return 1
+
+	current_uid=$(_process_guard_current_uid)
+	if [[ ! "$current_uid" =~ ^[0-9]+$ ]]; then
+		_PROCESS_GUARD_TERM_DETAIL="unknown_current_uid"
+		return 1
+	fi
+	live_uid=$(_get_process_uid "$pid") || {
+		_PROCESS_GUARD_TERM_DETAIL="unknown_uid"
+		return 1
+	}
+	if [[ "$live_uid" != "$current_uid" ]]; then
+		_PROCESS_GUARD_TERM_DETAIL="foreign_uid=${live_uid}"
+		return 1
+	fi
+	identity=$(_get_process_identity "$pid") || {
+		_PROCESS_GUARD_TERM_DETAIL="identity_unavailable"
+		return 1
+	}
+	if [[ -n "$expected_cmd" ]]; then
+		local trimmed_expected="" live_cmd=""
+		trimmed_expected="${expected_cmd#"${expected_cmd%%[![:space:]]*}"}"
+		trimmed_expected="${trimmed_expected%"${trimmed_expected##*[![:space:]]}"}"
+		live_cmd="${identity#*$'\t'}"
+		live_cmd="${live_cmd#*$'\t'}"
+		if [[ "$live_cmd" != "$trimmed_expected" ]]; then
+			_PROCESS_GUARD_TERM_OUTCOME="$PROCESS_GUARD_OUTCOME_UNCONFIRMED"
+			_PROCESS_GUARD_TERM_DETAIL="pid_reused_before_signal"
+			return 2
+		fi
+	fi
+	_PROCESS_GUARD_VERIFIED_IDENTITY="$identity"
+	return 0
+}
+
+# Probe target PID state without ever inferring death from a permission error.
+# Output: alive_same | alive_reused | gone | denied | unconfirmed
+_probe_target_status() {
+	local pid="$1"
+	local expected_identity="$2"
+	local probe_rc=0 probe_err="" live_identity="" live_rc=0
+
+	_send_signal -0 "$pid" || probe_rc=$?
+	probe_err="$_PROCESS_GUARD_LAST_KILL_ERR"
+	if [[ "$probe_rc" -eq 0 ]]; then
+		live_identity=$(_get_process_identity "$pid") || live_rc=$?
+		if [[ "$live_rc" -eq 0 ]]; then
+			if [[ "$live_identity" == "$expected_identity" ]]; then
+				printf '%s' "$PROCESS_GUARD_PROBE_ALIVE_SAME"
+			else
+				printf '%s' "$PROCESS_GUARD_PROBE_ALIVE_REUSED"
+			fi
+			return 0
+		fi
+		# Process may have exited right between kill -0 and ps inspection; re-probe once.
+		probe_rc=0
+		_send_signal -0 "$pid" || probe_rc=$?
+		probe_err="$_PROCESS_GUARD_LAST_KILL_ERR"
+		if [[ "$probe_rc" -ne 0 ]] && _is_eperm_error "$probe_err"; then
+			printf '%s' "$PROCESS_GUARD_PROBE_DENIED"
+			return 0
+		fi
+		if [[ "$probe_rc" -ne 0 ]] && _is_esrch_error "$probe_err" && ! _get_process_uid "$pid" >/dev/null; then
+			printf '%s' "$PROCESS_GUARD_PROBE_GONE"
+			return 0
+		fi
+		printf '%s' "$PROCESS_GUARD_OUTCOME_UNCONFIRMED"
+		return 0
+	fi
+
+	# Never infer death from EPERM / permission denial.
+	if _is_eperm_error "$probe_err"; then
+		printf '%s' "$PROCESS_GUARD_PROBE_DENIED"
+		return 0
+	fi
+	if _is_esrch_error "$probe_err"; then
+		if ! _get_process_uid "$pid" >/dev/null; then
+			printf '%s' "$PROCESS_GUARD_PROBE_GONE"
+			return 0
+		fi
+		live_identity=$(_get_process_identity "$pid") || live_rc=$?
+		if [[ "$live_rc" -eq 0 && "$live_identity" != "$expected_identity" ]]; then
+			printf '%s' "$PROCESS_GUARD_PROBE_ALIVE_REUSED"
+		else
+			printf '%s' "$PROCESS_GUARD_OUTCOME_UNCONFIRMED"
+		fi
+		return 0
+	fi
+	if _get_process_uid "$pid" >/dev/null; then
+		printf '%s' "$PROCESS_GUARD_PROBE_DENIED"
+		return 0
+	fi
+	printf '%s' "$PROCESS_GUARD_OUTCOME_UNCONFIRMED"
+	return 0
+}
+
+# Confirm post-SIGKILL exit with one bounded wait when the target is still shutting down.
+_confirm_sigkill_exit() {
+	local pid="$1"
+	local expected_identity="$2"
+	local state=""
+
+	state=$(_probe_target_status "$pid" "$expected_identity")
+	if [[ "$state" == "$PROCESS_GUARD_PROBE_ALIVE_SAME" ]]; then
+		sleep 1
+		state=$(_probe_target_status "$pid" "$expected_identity")
+	fi
+	case "$state" in
+	"$PROCESS_GUARD_PROBE_GONE")
+		_PROCESS_GUARD_TERM_OUTCOME="$PROCESS_GUARD_OUTCOME_CONFIRMED"
+		_PROCESS_GUARD_TERM_DETAIL="sigkill_confirmed"
+		return 0
+		;;
+	"$PROCESS_GUARD_PROBE_DENIED")
+		_PROCESS_GUARD_TERM_OUTCOME="$PROCESS_GUARD_OUTCOME_REFUSED"
+		_PROCESS_GUARD_TERM_DETAIL="$PROCESS_GUARD_DETAIL_PROBE_DENIED"
+		return 1
+		;;
+	"$PROCESS_GUARD_PROBE_ALIVE_SAME")
+		_PROCESS_GUARD_TERM_OUTCOME="$PROCESS_GUARD_OUTCOME_UNCONFIRMED"
+		_PROCESS_GUARD_TERM_DETAIL="still_alive_after_sigkill"
+		return 2
+		;;
+	"$PROCESS_GUARD_PROBE_ALIVE_REUSED")
+		_PROCESS_GUARD_TERM_OUTCOME="$PROCESS_GUARD_OUTCOME_UNCONFIRMED"
+		_PROCESS_GUARD_TERM_DETAIL="pid_reused_after_sigkill"
+		return 2
+		;;
+	*)
+		_PROCESS_GUARD_TERM_OUTCOME="$PROCESS_GUARD_OUTCOME_UNCONFIRMED"
+		_PROCESS_GUARD_TERM_DETAIL="exit_unconfirmed"
+		return 2
+		;;
+	esac
+}
+
+# Escalate to SIGKILL after SIGTERM and confirm exit of the original target.
+_escalate_sigkill_verified() {
+	local pid="$1"
+	local expected_identity="$2"
+	local allow_esrch_confirm="${3:-0}"
+	local sig_rc=0 sig_err="" state=""
+
+	_send_signal -9 "$pid" || sig_rc=$?
+	sig_err="$_PROCESS_GUARD_LAST_KILL_ERR"
+	if [[ "$sig_rc" -ne 0 ]]; then
+		if [[ "$allow_esrch_confirm" -eq 1 ]] && _is_esrch_error "$sig_err"; then
+			state=$(_probe_target_status "$pid" "$expected_identity")
+			if [[ "$state" == "$PROCESS_GUARD_PROBE_GONE" ]]; then
+				_PROCESS_GUARD_TERM_OUTCOME="$PROCESS_GUARD_OUTCOME_CONFIRMED"
+				_PROCESS_GUARD_TERM_DETAIL="exited_before_sigkill"
+				return 0
+			fi
+			if [[ "$state" == "$PROCESS_GUARD_PROBE_DENIED" ]]; then
+				_PROCESS_GUARD_TERM_OUTCOME="$PROCESS_GUARD_OUTCOME_REFUSED"
+				_PROCESS_GUARD_TERM_DETAIL="$PROCESS_GUARD_DETAIL_PROBE_DENIED"
+				return 1
+			fi
+			_PROCESS_GUARD_TERM_OUTCOME="$PROCESS_GUARD_OUTCOME_UNCONFIRMED"
+			_PROCESS_GUARD_TERM_DETAIL="exit_unconfirmed_after_sigkill_esrch"
+			return 2
+		fi
+		_classify_signal_failure "$sig_err" "sigkill"
+		return $?
+	fi
+	_confirm_sigkill_exit "$pid" "$expected_identity"
+	return $?
+}
+
+# Terminate a verified current-user runaway PID with identity recheck before
+# escalation and confirmed exit verification.
+# Arguments:
+#   $1 - PID
+#   $2 - optional expected command line captured during scan
+#   $3 - optional direct_sigkill flag (1 skips SIGTERM for deadlocked stale supervisors)
+# Returns: 0 confirmed exit, 1 refused (no/denied signal), 2 unconfirmed
 _terminate_runaway_pid() {
 	local pid="$1"
-	# GH#40830: pattern-matched runaways are never PID <= 1 or this guard itself.
-	[[ "$pid" =~ ^[1-9][0-9]*$ && "$pid" != "1" && "$pid" != "$$" ]] || return 0
-	kill "$pid" 2>/dev/null || true
-	sleep 1
-	if kill -0 "$pid" 2>/dev/null; then
-		kill -9 "$pid" 2>/dev/null || true
+	local expected_cmd="${2:-}"
+	local direct_sigkill="${3:-0}"
+	local verify_rc=0 expected_identity="" sig_rc=0 state=""
+
+	_verify_target_before_signal "$pid" "$expected_cmd" || verify_rc=$?
+	if [[ "$verify_rc" -ne 0 ]]; then
+		return "$verify_rc"
 	fi
-	return 0
+	expected_identity="$_PROCESS_GUARD_VERIFIED_IDENTITY"
+
+	if [[ "$direct_sigkill" -eq 1 ]]; then
+		# Pre-GH#40209 deadlocks cannot run the SIGTERM handler.
+		_escalate_sigkill_verified "$pid" "$expected_identity" 0
+		return $?
+	fi
+
+	_send_signal "" "$pid" || sig_rc=$?
+	if [[ "$sig_rc" -ne 0 ]]; then
+		_classify_signal_failure "$_PROCESS_GUARD_LAST_KILL_ERR" "sigterm"
+		return $?
+	fi
+
+	sleep 1
+	state=$(_probe_target_status "$pid" "$expected_identity")
+	case "$state" in
+	"$PROCESS_GUARD_PROBE_GONE")
+		_PROCESS_GUARD_TERM_OUTCOME="$PROCESS_GUARD_OUTCOME_CONFIRMED"
+		_PROCESS_GUARD_TERM_DETAIL="sigterm_confirmed"
+		return 0
+		;;
+	"$PROCESS_GUARD_PROBE_DENIED")
+		_PROCESS_GUARD_TERM_OUTCOME="$PROCESS_GUARD_OUTCOME_REFUSED"
+		_PROCESS_GUARD_TERM_DETAIL="$PROCESS_GUARD_DETAIL_PROBE_DENIED"
+		return 1
+		;;
+	"$PROCESS_GUARD_PROBE_ALIVE_REUSED")
+		_PROCESS_GUARD_TERM_OUTCOME="$PROCESS_GUARD_OUTCOME_UNCONFIRMED"
+		_PROCESS_GUARD_TERM_DETAIL="pid_reused_before_sigkill"
+		return 2
+		;;
+	"$PROCESS_GUARD_PROBE_ALIVE_SAME")
+		_escalate_sigkill_verified "$pid" "$expected_identity" 1
+		return $?
+		;;
+	*)
+		_PROCESS_GUARD_TERM_OUTCOME="$PROCESS_GUARD_OUTCOME_UNCONFIRMED"
+		_PROCESS_GUARD_TERM_DETAIL="identity_unconfirmed_before_sigkill"
+		return 2
+		;;
+	esac
 }
 
 # Historical orphan servers are report-only by default. Opt in to same-user
@@ -1570,6 +2230,8 @@ cmd_status() {
 		# Fields: pid, ppid, tty, rss, etime, command (command is last — may contain spaces)
 		local pid ppid tty rss etime cmd_full
 		read -r pid ppid tty rss etime cmd_full <<<"$line"
+		[[ "$pid" =~ ^[0-9]+$ ]] || continue
+		_is_current_user_process "$pid" || continue
 		[[ "$rss" =~ ^[0-9]+$ ]] || rss=0
 		total_rss_kb=$((total_rss_kb + rss))
 		process_count=$((process_count + 1))
