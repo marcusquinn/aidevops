@@ -7,6 +7,50 @@
 
 import { execFile } from "node:child_process";
 
+/** Authenticated transport shared by health checks and the session client. */
+export class OpenCodeServer {
+  constructor({ url, username = "opencode", password = "", directory = "", runtime = "v2" }) {
+    if (!["v1", "v2"].includes(runtime)) throw new Error("Unknown OpenCode runtime");
+    this.v2 = runtime === "v2";
+    this.url = url.replace(/\/+$/, "");
+    this.auth = password ? "Basic " + Buffer.from(`${username}:${password}`).toString("base64") : "";
+    this.directory = directory;
+  }
+
+  sessionPath(id) {
+    return `${this.v2 ? "/api" : ""}/session/${encodeURIComponent(id)}`;
+  }
+
+  async call(method, path, { body, query, timeoutMs = 30000 } = {}) {
+    const url = new URL(this.url + path);
+    url.search = new URLSearchParams(query).toString();
+    if (!this.v2 && this.directory) url.searchParams.set("directory", this.directory);
+    const headers = { Accept: "application/json" };
+    if (this.auth) headers.Authorization = this.auth;
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    const res = await fetch(url, {
+      method, headers, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs),
+    });
+    const text = await res.text();
+    if (!res.ok) {
+      const err = new Error(`opencode ${method} ${path}: HTTP ${res.status} ${text.slice(0, 200)}`);
+      err.status = res.status;
+      throw err;
+    }
+    if (!text) return null;
+    try { return JSON.parse(text); } catch { return text; }
+  }
+
+  async healthy() {
+    try {
+      const h = await this.call("GET", this.v2 ? "/api/info" : "/global/health", { timeoutMs: 5000 });
+      return this.v2 ? /^v?2\./.test(h?.version) : h?.healthy === true;
+    } catch {
+      return false;
+    }
+  }
+}
+
 export class ServerSupervisor {
   constructor(ctx) {
     this.ctx = ctx;

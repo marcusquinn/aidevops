@@ -77,6 +77,19 @@ test("V2 queues turns and adapts newest-first messages and session-scoped decisi
   assert.equal(await client.getSession("missing"), null);
 });
 
+test("V2 terminal events prevent partial text being delivered as a successful answer", async (t) => {
+  const { url } = await fixture(t, {
+    "GET /api/session/ses_a/message?limit=30&order=desc": { data: [
+      { type: "idle", outcome: "interrupted" },
+      { type: "idle", outcome: "failed", error: { type: "ProviderError", message: "failed" } },
+      { type: "idle", outcome: "succeeded" },
+    ] },
+  });
+  const messages = await new OpenCodeClient({ url }).messages("ses_a");
+  assert.deepEqual(messages.map((m) => m.info.error?.name), [undefined, "ProviderError", "interrupted"]);
+  assert.deepEqual(messages.map((m) => m.info.role), ["idle", "assistant", "assistant"]);
+});
+
 test("explicit V1 uses legacy routes and never silently switches protocols", async (t) => {
   const routes = {
     "GET /global/health": { healthy: true },

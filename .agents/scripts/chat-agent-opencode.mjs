@@ -4,80 +4,36 @@
 // chat-agent-opencode.mjs — minimal OpenCode server (`opencode serve`) HTTP client for
 // chat-agent-bridge.mjs. Adapt V2 envelopes to the bridge's chronological message format.
 
+import { OpenCodeServer } from "./chat-agent-server.mjs";
+
 function bridgeMessage({ id, type, time, text, content, outcome, error }) {
   const info = { id, role: type, time };
-  if (type === "idle" && outcome === "failed") {
+  if (type === "idle" && outcome !== "succeeded") {
     info.role = "assistant";
-    info.error = error || { name: "failed" };
+    info.error = { name: error?.type || outcome };
   }
   return { info, parts: type === "user" ? [{ type: "text", text }] : content || [] };
 }
 
-export class OpenCodeClient {
-  constructor({ url, username = "opencode", password = "", directory = "", runtime = "v2" }) {
-    if (!["v1", "v2"].includes(runtime)) throw new Error("Unknown OpenCode runtime");
-    this.v2 = runtime === "v2";
-    this.url = url.replace(/\/+$/, "");
-    this.auth = password ? "Basic " + Buffer.from(`${username}:${password}`).toString("base64") : "";
-    this.directory = directory;
-  }
-
-  async call(method, path, { body, query, timeoutMs = 30000 } = {}) {
-    const q = { ...query };
-    if (!this.v2 && this.directory) q.directory = this.directory;
-    const qs = Object.keys(q).length ? "?" + new URLSearchParams(q).toString() : "";
-    const res = await fetch(this.url + path + qs, {
-      method,
-      headers: {
-        Accept: "application/json",
-        ...(this.auth ? { Authorization: this.auth } : {}),
-        ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
-      },
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    const text = await res.text();
-    if (!res.ok) {
-      const err = new Error(`opencode ${method} ${path}: HTTP ${res.status} ${text.slice(0, 200)}`);
-      err.status = res.status;
-      throw err;
-    }
-    if (!text) return null;
-    try { return JSON.parse(text); } catch { return text; }
-  }
-
-  async healthy() {
-    try {
-      const h = await this.call("GET", this.v2 ? "/api/info" : "/global/health", { timeoutMs: 5000 });
-      return this.v2 ? /^v?2\./.test(h?.version) : h?.healthy === true;
-    } catch {
-      return false;
-    }
-  }
-
+export class OpenCodeClient extends OpenCodeServer {
   async createSession({ title, permission, agent, model }) {
-    const body = { title };
-    if (agent) body.agent = agent;
+    const body = { title, agent };
     if (model) body.model = { providerID: model.providerID, id: model.modelID };
     if (this.v2) {
       if (this.directory) body.location = { directory: this.directory };
-      if (permission) body.permissions = permission.map((rule) => rule.effect ? rule : {
+      body.permissions = permission?.map((rule) => rule.effect ? rule : {
         action: rule.permission, resource: rule.pattern, effect: rule.action,
       });
       return (await this.call("POST", "/api/session", { body })).data;
     }
-    if (permission) body.permission = permission;
+    body.permission = permission;
     try {
       return await this.call("POST", "/session", { body });
     } catch (err) {
       // Older servers reject agent/model on create; they are also sent per prompt.
       if (err.status !== 400) throw err;
-      return this.call("POST", "/session", { body: { title, ...(permission ? { permission } : {}) } });
+      return this.call("POST", "/session", { body: { title, permission } });
     }
-  }
-
-  sessionPath(id) {
-    return `${this.v2 ? "/api" : ""}/session/${encodeURIComponent(id)}`;
   }
 
   async getSession(id) {
@@ -108,12 +64,9 @@ export class OpenCodeClient {
       });
       return;
     }
-    const body = { parts: [{ type: "text", text }] };
-    if (system) body.system = system;
-    if (agent) body.agent = agent;
+    const body = { parts: [{ type: "text", text }], system, agent, variant };
     if (model) body.model = { providerID: model.providerID, modelID: model.modelID };
-    if (variant) body.variant = variant;
-    await this.call("POST", `/session/${id}/prompt_async`, { body, timeoutMs: 60000 });
+    await this.call("POST", `${this.sessionPath(id)}/prompt_async`, { body, timeoutMs: 60000 });
   }
 
   async abort(id) {
