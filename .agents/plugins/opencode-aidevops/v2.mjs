@@ -70,7 +70,9 @@ import { createRootSessionGreetingGate, useV2VersionMetadata } from "./root-sess
 import { isAcpServer, isHeadless } from "./proxy-lifecycle.mjs";
 import { createV2McpActivationTool, createV2McpRuntime } from "./v2-mcp-adapter.mjs";
 import {
+  loadV2CustomPrimaryProfiles,
   loadV2PrimaryProfiles,
+  registerV2CustomPrimaryProfiles,
   registerV2ManagedDirectoryPermissions,
   registerV2PrimaryProfiles,
 } from "./v2-agent-profiles.mjs";
@@ -502,6 +504,9 @@ export async function setupAidevopsV2(ctx) {
     // this service process has no reliable terminal and must not write titles.
 
     const primaryProfiles = loadV2PrimaryProfiles(ACTIVE_AGENTS_DIR);
+    const customPrimaryProfiles = isRestrictedConversation(conversation)
+      ? []
+      : loadV2CustomPrimaryProfiles(AGENTS_DIR, new Set(primaryProfiles.map((profile) => profile.name)));
     const modelRouting = loadModelRouting([
       process.env.AIDEVOPS_MODEL_ROUTING_TABLE,
       join(AGENTS_DIR, "custom", "configs", "model-routing-table.json"),
@@ -511,6 +516,7 @@ export async function setupAidevopsV2(ctx) {
     let managedResearch = false;
     await register(registrations, ctx.agent.transform((editor) => {
       registerV2PrimaryProfiles(editor, primaryProfiles);
+      registerV2CustomPrimaryProfiles(editor, customPrimaryProfiles);
       const existing = editor.get("research-only");
       registerV2SubagentProfiles(editor, { agentsDir: AGENTS_DIR, routing: modelRouting });
       managedResearch = !existing && Boolean(editor.get("research-only")) && !isRestrictedConversation(conversation);
