@@ -175,8 +175,14 @@ _merge_release_provenance_method() {
 _merge_read_qlty_billing_skips() {
 	local pr_number="$1"
 	local repo="$2"
-	"${SCRIPT_DIR}/gh-checks-wait-helper.sh" qlty-skips "$pr_number" --repo "$repo" 2>/dev/null
-	return $?
+	local budget="" rc=0
+	budget=$(_flm_merge_read_timeout)
+	print_info "POST_MERGE_STEP=qlty_observation timeout=${budget}s" >&2
+	timeout_sec "$budget" "${SCRIPT_DIR}/gh-checks-wait-helper.sh" qlty-skips "$pr_number" --repo "$repo" 2>/dev/null || rc=$?
+	if [[ "$rc" -eq 124 ]]; then
+		print_warning "Qlty observation timed out for PR #${pr_number}" >&2
+	fi
+	return "$rc"
 }
 
 # Print the body with the skipped-check note inserted, or return 1 when the
@@ -514,6 +520,7 @@ ${sig_footer}"
 # Best-effort post-merge records; never change the merge outcome.
 _merge_record_post_merge_audits() {
 	local pr_number="$1" repo="$2" merge_sha="$3"
+	print_info "POST_MERGE_STEP=audits read_timeout=$(_flm_merge_read_timeout)s"
 	[[ -z "${_FULL_LOOP_RBG_OVERRIDE_REASON:-}" ]] || _merge_record_rbg_override "$pr_number" "$repo" "$merge_sha"
 	[[ -z "${_FULL_LOOP_RUNTIME_WAIVER_REASON:-}" ]] || _merge_record_runtime_waiver "$pr_number" "$repo" "$merge_sha"
 	_merge_record_qlty_billing_skips "$pr_number" "$repo"

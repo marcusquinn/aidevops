@@ -88,7 +88,12 @@ _merge_reconcile_planning_publication() {
 	local reconciler="${SCRIPT_DIR}/planning-publication-reconcile.sh"
 
 	[[ -x "$reconciler" && "$merge_sha" =~ ^[0-9a-f]{40}$ ]] || return 0
-	changed_files=$(gh api --paginate "repos/${repo}/pulls/${pr_number}/files" --jq '.[].filename' 2>/dev/null || true)
+	print_info "POST_MERGE_STEP=planning_files read_timeout=$(_flm_merge_read_timeout)s"
+	if ! changed_files=$(_flm_gh_read gh api --paginate "repos/${repo}/pulls/${pr_number}/files" --jq '.[].filename'); then
+		print_warning "Planning publication reconcile deferred for merged PR #${pr_number}: changed files unavailable"
+		printf 'PLANNING_RECONCILE_NEXT=planning-publication-reconcile.sh reconcile --repo %q --sha %q\n' "$repo" "$merge_sha"
+		return 0
+	fi
 	if ! grep -qE '^(TODO\.md|todo/tasks/)' <<<"$changed_files"; then
 		return 0
 	fi
@@ -262,17 +267,24 @@ _merge_canonical_remote_head() {
 	local default_branch="$2"
 	local ls_output=""
 	local remote_head=""
-	if ! ls_output=$(git -C "$canonical_dir" ls-remote origin "refs/heads/${default_branch}" 2>&1); then
-		if [[ "$ls_output" == *"canonical Git guard"* ]]; then
-			print_warning "CANONICAL_SYNC_PENDING=true reason=canonical_guard_denied"
+	local budget="" rc=0
+	budget=$(_flm_merge_read_timeout)
+	# stdout is captured as the SHA. Bound only the read, never a recovery write.
+	print_info "POST_MERGE_STEP=canonical_remote_head timeout=${budget}s" >&2
+	ls_output=$(GIT_TERMINAL_PROMPT=0 timeout_sec "$budget" git -C "$canonical_dir" ls-remote origin "refs/heads/${default_branch}" 2>&1) || rc=$?
+	if [[ "$rc" -ne 0 ]]; then
+		if [[ "$rc" -eq 124 ]]; then
+			print_warning "CANONICAL_SYNC_PENDING=true reason=origin_query_timeout" >&2
+		elif [[ "$ls_output" == *"canonical Git guard"* ]]; then
+			print_warning "CANONICAL_SYNC_PENDING=true reason=canonical_guard_denied" >&2
 		else
-			print_warning "CANONICAL_SYNC_PENDING=true reason=origin_query_failed"
+			print_warning "CANONICAL_SYNC_PENDING=true reason=origin_query_failed" >&2
 		fi
 		return 1
 	fi
 	remote_head=$(printf '%s\n' "$ls_output" | awk -v ref="refs/heads/${default_branch}" '!found && $2 == ref { print $1; found=1 }')
 	if [[ ! "$remote_head" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
-		print_warning "CANONICAL_SYNC_PENDING=true reason=origin_query_failed"
+		print_warning "CANONICAL_SYNC_PENDING=true reason=origin_query_failed" >&2
 		return 1
 	fi
 	printf '%s\n' "$remote_head"
@@ -335,6 +347,7 @@ _merge_fast_forward_canonical() {
 		print_warning "CANONICAL_SYNC_PENDING=true reason=fast_forward_refused detail=recovery_helper_unavailable"
 		return 1
 	}
+	print_info "POST_MERGE_STEP=canonical_fast_forward"
 	if helper_output=$(bash "$helper" \
 		fast-forward-current --repo "$canonical_dir" --branch "$default_branch" \
 		--issue "$issue_number" --confirm FAST_FORWARD_CANONICAL_BRANCH 2>&1); then
