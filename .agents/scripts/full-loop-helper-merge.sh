@@ -1000,7 +1000,8 @@ _merge_finalize_post_merge() {
 	local cleanup_target="$4"
 	_merge_capture_session_distill_provenance "$pr_number" "$repo" "$cleanup_target"
 	local linked_issue=""
-	linked_issue=$(gh pr view "$pr_number" --repo "$repo" --json body \
+	print_info "POST_MERGE_STEP=linked_issue read_timeout=$(_flm_merge_read_timeout)s"
+	linked_issue=$(_flm_gh_read gh pr view "$pr_number" --repo "$repo" --json body \
 		--jq '.body' 2>/dev/null |
 		grep -oiE '(close[sd]?|fix(e[sd])?|resolve[sd]?)\s+#[0-9]+' |
 		grep -oE '[0-9]+' | sed -n '1p') || linked_issue=""

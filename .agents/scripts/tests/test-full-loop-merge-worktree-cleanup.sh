@@ -1012,19 +1012,33 @@ test_canonical_guard_denial_is_reported() {
 	make_fast_forward_fixture "guard"
 	local output=""
 	local rc=0
-	git() {
-		if [[ "$*" == *"ls-remote"* ]]; then
+	# Intercept the external command at the deadline boundary, not a shell
+	# function named git that a native timeout executable cannot invoke.
+	output=$(
+		timeout_sec() {
+			[[ "$*" == *"ls-remote"* ]] || return 1
 			printf 'BLOCKED by canonical Git guard: canonical worktree mutation\n' >&2
 			return 1
-		fi
-		command git "$@"
-		return $?
-	}
-	output=$(_merge_refresh_canonical_for_cleanup "$FF_CANONICAL" "main" 2>&1) && rc=1
-	unset -f git
+		}
+		_merge_refresh_canonical_for_cleanup "$FF_CANONICAL" "main" 2>&1
+	) && rc=1
 	[[ "$output" == *"reason=canonical_guard_denied"* ]] || rc=1
 	[[ "$output" != *"origin_fetch_failed"* ]] || rc=1
 	print_result "canonical guard denial is reported instead of a fetch failure" "$rc" "$output"
+
+	rc=0
+	output=$(
+		timeout_sec() {
+			[[ "$GIT_TERMINAL_PROMPT" == 0 && "$*" == "3 git -C $FF_CANONICAL ls-remote origin refs/heads/main" ]] || return 1
+			printf '%s\trefs/heads/main\n' "$FF_TIP"
+			return 124
+		}
+		AIDEVOPS_MERGE_GH_READ_TIMEOUT=3 _merge_report_canonical_sync_state "$FF_CANONICAL" "43732" "$FF_TIP" 2>&1
+	) && rc=1
+	[[ "$output" == *"POST_MERGE_STEP=canonical_remote_head timeout=3s"* ]] || rc=1
+	[[ "$output" == *"CANONICAL_SYNC_PENDING=true reason=origin_query_timeout"* ]] || rc=1
+	[[ "$output" != *"LIFECYCLE_STATE=CANONICAL_SYNCED"* && ! -s "$FF_HELPER_LOG" ]] || rc=1
+	print_result "remote timeout discards partial evidence and leaves sync pending" "$rc" "$output"
 	return 0
 }
 
