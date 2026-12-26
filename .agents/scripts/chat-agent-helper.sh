@@ -97,15 +97,43 @@ _password_file() {
 	return 0
 }
 
-# Prints the OpenCode server health JSON, or nothing. Credentials go via curl config on
+_runtime() {
+	local profile="$1" runtime
+	runtime="$(_cfg "$profile" '.opencode.runtime')"
+	if [[ -z "$runtime" ]]; then
+		runtime="$(python3 "$SCRIPT_DIR/opencode-runtime-profile.py" selected)" || return 1
+	fi
+	case "$runtime" in
+	v1 | v2) printf '%s\n' "$runtime" ;;
+	*) _die "opencode.runtime must be v1 or v2" ;;
+	esac
+	return 0
+}
+
+_runtime_bin() {
+	local profile="$1" runtime binary
+	runtime="$(_runtime "$profile")" || return 1
+	binary="$(python3 "$SCRIPT_DIR/opencode-runtime-profile.py" get "$runtime" binary)" || return 1
+	# Prefer the managed shim even when invoked from an old Homebrew-first plist.
+	PATH="$HOME/.local/bin:$PATH" command -v "$binary" || return 1
+	return 0
+}
+
+# Prints the OpenCode server version, or nothing. Credentials go via curl config on
 # stdin so they never appear in the process list.
 _server_health() {
 	local profile="$1"
-	local pwfile pw=""
+	local pwfile pw="" runtime route=/global/health
+	runtime="$(_runtime "$profile")" || return 1
+	[[ "$runtime" == v2 ]] && route=/api/info
 	pwfile="$(_password_file "$profile")"
 	[[ -s "$pwfile" ]] && pw="$(<"$pwfile")"
 	printf 'user = "opencode:%s"\n' "$pw" |
-		curl -s -m 5 -K - "$(_server_url "$profile")/global/health" 2>/dev/null || true
+		curl -fs -m 5 -K - "$(_server_url "$profile")${route}" |
+		jq -er --arg runtime "$runtime" '
+			select($runtime == "v2" or .healthy == true)
+			| .version | ltrimstr("v") | select(startswith($runtime[1:] + ".")) | "v" + .
+		' 2>/dev/null || true
 	return 0
 }
 
@@ -193,6 +221,15 @@ cmd_sandbox_profile() {
 		done
 		printf '(allow file-read* file-write* (subpath %s))\n' "$(_sbpl_quote "$path")"
 	done < <(jq -r '.sandbox.allowPaths[]? // empty' "$file")
+	# Keep V2 code and config read-only. Never reopen a protected tree:
+	# data, state, cache and tmp follow the operator's allowPaths above.
+	if [[ "$(_runtime "$profile")" == v2 ]]; then
+		local root_v2="${AIDEVOPS_OPENCODE_V2_ROOT:-$HOME/.aidevops/runtimes/opencode-v2}"
+		for path in config runtime bin; do
+			printf '(deny file-write* (subpath %s))\n' "$(_sbpl_quote "$root_v2/$path")"
+		done
+		printf '(deny file-read* file-write* (subpath %s))\n' "$(_sbpl_quote "$HOME/.local/share/opencode")"
+	fi
 	while IFS= read -r path; do
 		[[ -n "$path" ]] || continue
 		printf '(deny file-write* (subpath %s))\n' "$(_sbpl_quote "$path")"
@@ -273,9 +310,9 @@ cmd_run_server() {
 	while IFS= read -r key; do
 		[[ "$key" =~ ^[A-Z_][A-Z0-9_]*$ ]] && unset "$key"
 	done < <(jq -r '.sandbox.unsetEnv[]? // empty' "$(_config_file "$profile")")
-	cd "$workdir"
 	local opencode_bin
-	opencode_bin="$(command -v opencode)" || _die "opencode not found on PATH"
+	opencode_bin="$(_runtime_bin "$profile")" || _die "selected OpenCode runtime unavailable"
+	cd "$workdir"
 	if [[ "$(_cfg "$profile" '.sandbox.enabled')" == "true" ]]; then
 		# After a reboot an external volume may mount after login. Starting without it would
 		# leave the agent blind, so exit and let launchd retry (ThrottleInterval).
@@ -305,9 +342,11 @@ _bridge_env() {
 	mkdir -p "$data"
 	runtime="${data}/runtime.json"
 	# Derived settings are written next to state so the user config stays declarative.
-	jq --arg url "$(_server_url "$profile")" --arg pw "$(_password_file "$profile")" \
+	local selected
+	selected="$(_runtime "$profile")" || _die "invalid OpenCode runtime"
+	jq --arg selected "$selected" --arg url "$(_server_url "$profile")" --arg pw "$(_password_file "$profile")" \
 		--arg restart "gui/$(id -u)/$(_label "$profile" server)" \
-		'.opencode.url = $url | .opencode.passwordFile = $pw
+		'.opencode.runtime = $selected | .opencode.url = $url | .opencode.passwordFile = $pw
 		| .opencode.restartCommand = ["/bin/launchctl", "kickstart", "-k", $restart]' \
 		"$file" >"${runtime}.tmp"
 	chmod 600 "${runtime}.tmp"
@@ -358,9 +397,10 @@ _write_plist() {
 	plist="${CHAT_AGENT_LAUNCH_DIR}/${label}.plist"
 	logdir="$(_data_dir "$profile")/logs"
 	mkdir -p "$logdir" "$CHAT_AGENT_LAUNCH_DIR"
-	local dir
+	local dir binary
+	binary="$(_runtime_bin "$profile")" || _die "cannot install launchd job: selected OpenCode runtime unavailable"
 	path_value=""
-	for dir in "$(dirname "$(command -v node)")" "$(dirname "$(command -v opencode)")" "$HOME/.local/bin" \
+	for dir in "$HOME/.local/bin" "$(dirname "$binary")" "$(dirname "$(command -v node)")" \
 		/opt/homebrew/bin /usr/local/bin /usr/bin /bin /usr/sbin /sbin; do
 		case ":${path_value}:" in *":${dir}:"*) ;; *) path_value="${path_value:+${path_value}:}${dir}" ;; esac
 	done
@@ -576,9 +616,17 @@ cmd_attach() {
 	st="$(_data_dir "$profile")/state.json"
 	sid="$(jq -r --arg m "$match" '[.rooms[] | select((.name|ascii_downcase|contains($m|ascii_downcase)) and .sessionId)][0].sessionId // empty' "$st")"
 	[[ -n "$sid" ]] || _die "no channel with a session matches '${match}'"
-	# shellcheck disable=SC2016 # the $(cat ...) is printed for the user to run, not expanded here
-	printf 'opencode attach %s --session %s --password "$(cat %q)"\n' \
-		"$(_server_url "$profile")" "$sid" "$(_password_file "$profile")"
+	local binary
+	binary="$(_runtime_bin "$profile")" || _die "selected OpenCode runtime unavailable"
+	if [[ "$(_runtime "$profile")" == v2 ]]; then
+		# shellcheck disable=SC2016 # printed for the operator
+		printf 'OPENCODE_SERVER_PASSWORD="$(cat %q)" %q --server %q --session %q\n' \
+			"$(_password_file "$profile")" "$binary" "$(_server_url "$profile")" "$sid"
+	else
+		# shellcheck disable=SC2016 # printed for the operator
+		printf '%q attach %q --session %q --password "$(cat %q)"\n' \
+			"$binary" "$(_server_url "$profile")" "$sid" "$(_password_file "$profile")"
+	fi
 	print_info "attaching joins the live session; avoid prompting it while a chat turn is running"
 	return 0
 }
@@ -623,8 +671,8 @@ cmd_doctor() {
 	node_major="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
 	[[ "$node_major" -ge 22 ]] && rc=0 || rc=1
 	_check "$rc" "node ${node_major} (>= 22 for global WebSocket)" || fails=$((fails + 1))
-	command -v opencode >/dev/null && rc=0 || rc=1
-	_check "$rc" "opencode on PATH" || fails=$((fails + 1))
+	_runtime_bin "$profile" >/dev/null && rc=0 || rc=1
+	_check "$rc" "opencode $(_runtime "$profile") on PATH" || fails=$((fails + 1))
 	[[ -d "$(_cfg "$profile" '.opencode.workdir')" ]] && rc=0 || rc=1
 	_check "$rc" "workdir exists" || fails=$((fails + 1))
 	local prompt_file
