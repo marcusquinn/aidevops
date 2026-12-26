@@ -10,6 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.481] - 2026-12-26
+
+### Fixed
+
+- bound silent post-merge reads and report progress (#43733)
+- select attempt-local OpenCode tables for worker exits (#43730)
+- distinguish project inventory from badge blockers (#43728)
+
 ## [3.39.480] - 2026-12-25
 
 ### Fixed
