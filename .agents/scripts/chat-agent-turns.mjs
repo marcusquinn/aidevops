@@ -76,7 +76,7 @@ export class Turns {
     try {
       await oc.promptAsync(turn.sessionId, { text, system, agent, model, variant, ownsTurn });
     } finally {
-      this.submitting.delete(turn.token);
+      if (this.submitting.delete(turn.token)) this.schedule(); // wake queued work skipped while submitting
     }
   }
 
