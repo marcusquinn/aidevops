@@ -1080,12 +1080,21 @@ PY
 restore_backup_state() {
 	local repo_path="$1"
 	local backup_dir="$2"
+	local prior_head="${3:-}"
 	local index_tree=""
 	local worktree_tree=""
+	if [[ -n "$prior_head" ]]; then
+		verify_backup_dir "$repo_path" "$backup_dir" || return 1
+	fi
 	index_tree=$(manifest_value "$backup_dir/manifest.tsv" index_tree)
 	worktree_tree=$(manifest_value "$backup_dir/manifest.tsv" worktree_tree)
 	if [[ -s "$backup_dir/nested-roots.nul" ]]; then
 		python3 "$SCRIPT_DIR/dirty_worktree_nested.py" preflight "$REAL_GIT" "$repo_path" "$backup_dir" "$worktree_tree" "$index_tree" || return 1
+	fi
+	if [[ -n "$prior_head" ]]; then
+		# A ref transaction can run hooks. The index and files must still
+		# match the pre-transaction tip, not the newly selected HEAD.
+		untracked_state_is_backup_copy "$repo_path" "$backup_dir" "$prior_head" || return 1
 	fi
 	"$REAL_GIT" -C "$repo_path" read-tree --reset -u "$worktree_tree" || return 1
 	restore_preserved_untracked "$repo_path" "$backup_dir" || return 1
@@ -1227,18 +1236,25 @@ cmd_recover_clean() {
 untracked_state_is_backup_copy() {
 	local repo_path="$1"
 	local backup_dir="$2"
+	local prior_head="${3:-}"
 	local tracked_status=""
 	local visible_path=""
 	local tracked_path=""
-	tracked_status=$("$REAL_GIT" -C "$repo_path" status --porcelain=v1 --untracked-files=no) || {
+	if [[ -n "$prior_head" ]]; then
+		[[ "$("$REAL_GIT" -C "$repo_path" rev-parse --verify HEAD)" == "$(manifest_value "$backup_dir/manifest.tsv" head)" ]] || return 1
+		[[ "$("$REAL_GIT" -C "$repo_path" symbolic-ref --quiet --short HEAD)" == "$(manifest_value "$backup_dir/manifest.tsv" branch)" ]] || return 1
+		"$REAL_GIT" -C "$repo_path" diff --cached --quiet "$prior_head" -- || return 1
+		"$REAL_GIT" -C "$repo_path" diff --quiet -- || return 1
+	elif ! tracked_status=$("$REAL_GIT" -C "$repo_path" status --porcelain=v1 --untracked-files=no); then
 		print_error "Unable to read tracked Git status in ${repo_path}"
 		return 1
-	}
+	fi
 	[[ -z "$tracked_status" ]] || {
 		print_error "Refusing restore into ${repo_path}: tracked or staged modifications exist (worktree must be clean of tracked changes)"
 		return 1
 	}
-	if [[ -s "$backup_dir/nested-roots.nul" ]]; then
+	# The post-ref caller just checked both destination trees and live roots.
+	if [[ -z "$prior_head" && -s "$backup_dir/nested-roots.nul" ]]; then
 		python3 "$SCRIPT_DIR/dirty_worktree_nested.py" preflight "$REAL_GIT" "$repo_path" "$backup_dir" || return 1
 	fi
 	visible_path=$(mktemp) || return 1
@@ -1315,6 +1331,12 @@ rollback_restore() {
 	local rollback_head="$4"
 	local untracked_nul="$5"
 	"$REAL_GIT" -C "$repo_path" update-ref "$branch_ref" "$rollback_head" "$original_head" || return 1
+	# Never turn a failed nested preflight into an unconditional unlink or
+	# reset. Only the ref transition can safely be undone after live drift.
+	if [[ -z "$untracked_nul" ]]; then
+		print_error "Ref restored; inspect the checkout and backup ${PARSED_BACKUP_ID} before retrying"
+		return 0
+	fi
 	remove_preserved_untracked "$repo_path" "$untracked_nul" || return 1
 	"$REAL_GIT" -C "$repo_path" read-tree --reset -u "$rollback_head" || return 1
 	return 0
@@ -1349,14 +1371,19 @@ cmd_restore() {
 	}
 	original_head=$(manifest_value "$backup_dir/manifest.tsv" head)
 	local branch_ref="refs/heads/${branch}"
+	local prior_head=""
+	local rollback_inventory="$backup_dir/$UNTRACKED_LIST_NAME"
+	if [[ -s "$backup_dir/nested-roots.nul" ]]; then
+		prior_head="$rollback_head"
+		rollback_inventory=""
+	fi
 	"$REAL_GIT" -C "$repo_path" update-ref "$branch_ref" "$original_head" "$rollback_head" || {
 		print_error "Failed to update ${branch_ref} to backup HEAD ${original_head}"
 		return 1
 	}
-	if ! restore_backup_state "$repo_path" "$backup_dir"; then
+	if ! restore_backup_state "$repo_path" "$backup_dir" "$prior_head"; then
 		print_error "Failed to restore backup state for ${PARSED_BACKUP_ID}; rolling back to ${rollback_head}"
-		rollback_restore "$repo_path" "$branch_ref" "$original_head" "$rollback_head" \
-			"$backup_dir"/"$UNTRACKED_LIST_NAME" || return 1
+		rollback_restore "$repo_path" "$branch_ref" "$original_head" "$rollback_head" "$rollback_inventory" || return 1
 		return 1
 	fi
 	manifest_set "$backup_dir/manifest.tsv" state restored || return 1

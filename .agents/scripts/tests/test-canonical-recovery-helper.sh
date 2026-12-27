@@ -1820,6 +1820,32 @@ test_nested_sync() {
 	fi
 	[[ "$("$TEST_NATIVE_GIT" -C "$UNT_REPO" rev-parse HEAD)" == "$tip" ]] || return 1
 	cp "$unborn/scratch.txt" "$linked/scratch.txt" || return 1
+	# Ref-only restore rollback must not unlink a newer sibling, regardless
+	# of whether a linked checkout also changed during the ref transaction.
+	mkdir "$ROOT/nested-hooks" || return 1
+	"$TEST_NATIVE_GIT" -C "$UNT_REPO" config core.hooksPath "$ROOT/nested-hooks" || return 1
+	local hook="$ROOT/nested-hooks/reference-transaction"
+	local drift=""
+	printf '%s\n' '#!/bin/sh' 'test "$1" = committed || exit 0' \
+		"grep -q ' $before refs/heads/main\$' || exit 0" \
+		'printf "new edit\n" >drafts/ordinary' \
+		'if test "$DRIFT" = both; then printf "nested edit\n" >active/scratch.txt; fi' >"$hook"
+	chmod +x "$hook" || return 1
+	for drift in both sibling; do
+		if DRIFT="$drift" bash "$DIRTY_HELPER" restore --repo "$UNT_REPO" --backup "$id" \
+			--confirm RESTORE_DIRTY_WORKTREE_BACKUP 2>/dev/null; then
+			return 1
+		fi
+		[[ "$("$TEST_NATIVE_GIT" -C "$UNT_REPO" rev-parse HEAD)" == "$tip" && -f "$UNT_REPO/incoming.txt" ]] || return 1
+		grep -qx 'new edit' "$UNT_REPO/drafts/ordinary" || return 1
+		if [[ "$drift" == both ]]; then
+			grep -qx 'nested edit' "$linked/scratch.txt" || return 1
+			cp "$unborn/scratch.txt" "$linked/scratch.txt" || return 1
+		fi
+		printf 'sibling\n' >"$UNT_REPO/drafts/ordinary"
+	done
+	rm "$hook" || return 1
+	printf 'PASS GH#43778 post-ref restore refusal retains intervening sibling and nested edits\n'
 	bash "$DIRTY_HELPER" restore --repo "$UNT_REPO" --backup "$id" --confirm RESTORE_DIRTY_WORKTREE_BACKUP || return 1
 	[[ "$("$TEST_NATIVE_GIT" -C "$UNT_REPO" rev-parse HEAD)" == "$before" ]] || return 1
 	bash "$HELPER" fast-forward-current --repo "$UNT_REPO" --branch main --issue 43778 \
@@ -1843,8 +1869,6 @@ test_nested_sync() {
 	"$TEST_NATIVE_GIT" -C "$UNT_REPO" branch overlapping origin/main || return 1
 	"$TEST_NATIVE_GIT" -C "$UNT_PEER" rm -q active/new.txt || return 1
 	unt_push_peer_commit disjoint.txt 'safe new tip'
-	mkdir "$ROOT/nested-hooks" || return 1
-	"$TEST_NATIVE_GIT" -C "$UNT_REPO" config core.hooksPath "$ROOT/nested-hooks" || return 1
 	printf '%s\n' '#!/bin/sh' 'test -f disjoint.txt || exit 0' \
 		'"$AIDEVOPS_REAL_GIT_BIN" symbolic-ref HEAD refs/heads/overlapping' >"$ROOT/nested-hooks/post-index-change"
 	chmod +x "$ROOT/nested-hooks/post-index-change" || return 1
