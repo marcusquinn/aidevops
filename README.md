@@ -199,7 +199,8 @@ aidevops model-accounts-pool check           # live token test
 Restart OpenCode after changing pool accounts. Never paste keys or tokens into an
 AI chat; store other service credentials with `aidevops secret set NAME`.
 
-For Gemini, use official Antigravity (`agy`) or a billing-backed Gemini API key.
+For Gemini, use official Antigravity (`agy`) or a billing-backed Gemini API key
+with OpenCode V2's native Google provider. The V1 pool proxy ignores the key.
 Eligible personal Ultra subscribers can use OpenCode `/connect` → **Google AI Ultra plan**
 → **Sign in with Google (AI Ultra)** instead of the pool. **Privacy:** Google may
 review submitted prompts, code, tool calls and responses and use them for model
