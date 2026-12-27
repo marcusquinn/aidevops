@@ -623,12 +623,18 @@ _pulse_stage_cycle_timeout() {
 	return 0
 }
 
+# GH#43742: caller-local outcome state (never exported) so callers can
+# distinguish pre-start cycle deferral from a real watchdog timeout while
+# keeping the shared 124 exit-code contract intact.
 run_stage_with_timeout() {
 	local stage_name="$1"
 	local timeout_seconds="$2"
 	shift 2
 
+	_PULSE_STAGE_LAST_OUTCOME="" _PULSE_STAGE_LAST_TIMEOUT="" _PULSE_STAGE_LAST_DURATION=""
+
 	if [[ -z "$stage_name" ]] || [[ "$#" -lt 1 ]]; then
+		_PULSE_STAGE_LAST_OUTCOME="invalid_args" _PULSE_STAGE_LAST_DURATION=0
 		echo "[pulse-wrapper] run_stage_with_timeout: invalid arguments" >>"$LOGFILE"
 		return 1
 	fi
@@ -636,7 +642,12 @@ run_stage_with_timeout() {
 	if [[ "$timeout_seconds" -lt 1 ]]; then
 		timeout_seconds=1
 	fi
-	timeout_seconds=$(_pulse_stage_cycle_timeout "$stage_name" "$timeout_seconds") || return $?
+	local cycle_rc=0
+	timeout_seconds=$(_pulse_stage_cycle_timeout "$stage_name" "$timeout_seconds") || cycle_rc=$?
+	if [[ "$cycle_rc" -ne 0 ]]; then
+		_PULSE_STAGE_LAST_OUTCOME="deferred" _PULSE_STAGE_LAST_DURATION=0
+		return "$cycle_rc"
+	fi
 	local fused=0
 	_pulse_stage_fuse_claim "$stage_name" && fused=1
 
@@ -657,6 +668,7 @@ run_stage_with_timeout() {
 		"$@"
 	) &
 	local stage_pid=$!
+	_PULSE_STAGE_LAST_TIMEOUT="$timeout_seconds"
 	local last_heartbeat=0
 
 	while kill -0 "$stage_pid" 2>/dev/null; do
@@ -677,6 +689,7 @@ run_stage_with_timeout() {
 			fi
 			wait "$stage_pid" 2>/dev/null || true
 			_pulse_stage_record_timing "$stage_name" "$elapsed" 124 "$stage_pid" "$fused"
+			_PULSE_STAGE_LAST_OUTCOME="timeout" _PULSE_STAGE_LAST_DURATION="$elapsed"
 			return 124
 		fi
 		# GH#35695: Refresh only while the owner is actively supervising an
@@ -697,12 +710,15 @@ run_stage_with_timeout() {
 	stage_end=$(date +%s)
 	local stage_duration=$((stage_end - stage_start))
 	_pulse_stage_record_timing "$stage_name" "$stage_duration" "$stage_status" "$stage_pid" "$fused"
+	_PULSE_STAGE_LAST_DURATION="$stage_duration"
 
 	if [[ "$stage_status" -ne 0 ]]; then
+		_PULSE_STAGE_LAST_OUTCOME="failed"
 		echo "[pulse-wrapper] Stage failed: ${stage_name} exited with ${stage_status} (${stage_duration}s)" >>"$LOGFILE"
 		return "$stage_status"
 	fi
 
+	_PULSE_STAGE_LAST_OUTCOME="completed"
 	echo "[pulse-wrapper] Stage complete: ${stage_name} (${stage_status}, ${stage_duration}s)" >>"$LOGFILE"
 	return 0
 }
