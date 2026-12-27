@@ -127,9 +127,10 @@ scripts = repo / '.agents/scripts'
 # t18409: structural preservation, not a claim of model comprehension. Keep the
 # protected rules in the core even when no optional hook/reference is delivered.
 core_rules = (
-    'Maximise DevOps ROI in all domains',
+    'Maximise DevOps ROI: minimise time to useful feedback and verified delivery',
+    'Measure progress by usable output, not activity',
+    'Resolve gaps autonomously',
     'Repo owns durable work',
-    'leverage, efficiency, self-healing, gap awareness, verified outcomes, traceable Git',
     'Full-loop and merge consent do not authorize publication',
     'Context pressure is not completion: checkpoint, compact or roll over, and continue',
     'Never present intent as completed work',
