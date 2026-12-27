@@ -10,6 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.484] - 2026-12-27
+
+### Added
+
+- preserve channel sessions during OpenCode 2 migration (#43764)
+
+### Fixed
+
+- Retire Google pool enrollment and explain native Gemini data terms (#43766)
+
 ## [3.39.483] - 2026-12-27
 
 ### Added
