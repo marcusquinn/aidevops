@@ -87,7 +87,8 @@ def member(path, info):
     return item
 
 
-def add_file(archive, budget, fd, name, path, info):
+def add_file(archive, budget, fd, path, info):
+    name = os.path.basename(path)
     item = member(path, info)
     if stat.S_ISLNK(info.st_mode):
         item.type = tarfile.SYMTYPE
@@ -124,7 +125,7 @@ def add_directory(archive, budget, fd, path, root=False):
             with directory(fd, name) as child:
                 add_directory(archive, budget, child, child_path)
         else:
-            add_file(archive, budget, fd, name, child_path, entry)
+            add_file(archive, budget, fd, child_path, entry)
     require(info.st_ctime_ns == os.fstat(fd).st_ctime_ns, "nested directory changed during capture")
 
 
