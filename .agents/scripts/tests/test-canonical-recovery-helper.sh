@@ -1846,11 +1846,34 @@ test_nested_sync() {
 	done
 	rm "$hook" || return 1
 	printf 'PASS GH#43778 post-ref restore refusal retains intervening sibling and nested edits\n'
+	hook="$ROOT/nested-hooks/post-index-change"
+	printf '%s\n' '#!/bin/sh' 'test ! -f incoming.txt || exit 0' \
+		'printf "index edit\n" >drafts/ordinary' 'rm "$0"' >"$hook"
+	chmod +x "$hook" || return 1
+	if bash "$DIRTY_HELPER" restore --repo "$UNT_REPO" --backup "$id" --confirm RESTORE_DIRTY_WORKTREE_BACKUP 2>/dev/null; then
+		return 1
+	fi
+	[[ "$("$TEST_NATIVE_GIT" -C "$UNT_REPO" rev-parse HEAD)" == "$tip" && ! -e "$hook" ]] || return 1
+	grep -qx 'index edit' "$UNT_REPO/drafts/ordinary" || return 1
+	printf 'PASS GH#43778 post-index-change sibling survives restore and ref rollback\n'
+	# Repair the disposable outer index after the deliberate partial restore.
+	"$TEST_NATIVE_GIT" -C "$UNT_REPO" restore --source=HEAD --staged --worktree -- incoming.txt || return 1
+	printf 'sibling\n' >"$UNT_REPO/drafts/ordinary"
 	bash "$DIRTY_HELPER" restore --repo "$UNT_REPO" --backup "$id" --confirm RESTORE_DIRTY_WORKTREE_BACKUP || return 1
 	[[ "$("$TEST_NATIVE_GIT" -C "$UNT_REPO" rev-parse HEAD)" == "$before" ]] || return 1
 	bash "$HELPER" fast-forward-current --repo "$UNT_REPO" --branch main --issue 43778 \
 		--confirm FAST_FORWARD_CANONICAL_BRANCH || return 1
 	[[ "$("$TEST_NATIVE_GIT" -C "$UNT_REPO" rev-parse HEAD)" == "$tip" ]] || return 1
+	test_nested_overlaps "$tip" "$linked" "$registration" "$unborn" || return 1
+	return 0
+}
+
+test_nested_overlaps() {
+	local tip="$1"
+	local linked="$2"
+	local registration="$3"
+	local unborn="$4"
+	local output=""
 	mkdir -p "$UNT_PEER/active"
 	unt_push_peer_commit active/new.txt 'would enter linked worktree'
 	if output=$(bash "$HELPER" sync-mirror --repo "$UNT_REPO" --issue 43778 \

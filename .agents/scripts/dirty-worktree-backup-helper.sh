@@ -476,8 +476,7 @@ capture_state() {
 	local index_path=""
 	local temp_index="$capture_dir/worktree.index"
 	local link_backup=""
-	local nested_root=""
-	local -a stage_paths=(.)
+	local stage_mode="-A"
 
 	mkdir -p "$capture_dir/untracked"
 	CAPTURE_HEAD=$("$REAL_GIT" -C "$repo_path" rev-parse --verify 'HEAD^{commit}') || return 1
@@ -487,15 +486,11 @@ capture_state() {
 	index_path=$("$REAL_GIT" -C "$repo_path" rev-parse --git-path index) || return 1
 	[[ "$index_path" == /* ]] || index_path="$repo_path/$index_path"
 	cp -p "$index_path" "$temp_index" || return 1
-	# Git cannot stage an unborn checkout. A committed one becomes a gitlink,
-	# which does not preserve any of its local files (GH#43778).
+	# In v4 the filesystem payload owns all untracked data. Git only records
+	# tracked edits: no unborn staging, gitlinks, or duplicate sibling writes.
 	inventory_untracked_files "$repo_path" "$capture_dir" || return 1
-	if [[ -s "$capture_dir/nested-roots.nul" ]]; then
-		while IFS= read -r -d '' nested_root; do
-			stage_paths+=(":(top,literal,exclude)$nested_root")
-		done <"$capture_dir/nested-roots.nul"
-	fi
-	GIT_INDEX_FILE="$temp_index" "$REAL_GIT" -C "$repo_path" add -A -- "${stage_paths[@]}" || return 1
+	[[ ! -s "$capture_dir/nested-roots.nul" ]] || stage_mode="-u"
+	GIT_INDEX_FILE="$temp_index" "$REAL_GIT" -C "$repo_path" add "$stage_mode" -- . || return 1
 	CAPTURE_WORKTREE_TREE=$(GIT_INDEX_FILE="$temp_index" "$REAL_GIT" -C "$repo_path" write-tree) || return 1
 	rm -f "$temp_index"
 
@@ -1037,7 +1032,8 @@ PY
 restore_preserved_untracked() {
 	local repo_path="$1"
 	local backup_dir="$2"
-	python3 - "$repo_path" "$backup_dir/untracked" "$backup_dir/$UNTRACKED_LIST_NAME" 2>/dev/null <<'PY'
+	local create_only="$3"
+	python3 - "$repo_path" "$backup_dir/untracked" "$backup_dir/$UNTRACKED_LIST_NAME" "$create_only" <<'PY'
 import os
 import pathlib
 import shutil
@@ -1063,8 +1059,22 @@ for raw in paths:
     metadata = source.lstat()
     if not (stat.S_ISREG(metadata.st_mode) or stat.S_ISLNK(metadata.st_mode)):
         raise SystemExit("unsupported untracked backup file type")
+    if sys.argv[4] == "true" and target_parent != root / relative.parent:
+        raise SystemExit("refusing redirected sibling restore")
     target_parent.mkdir(parents=True, exist_ok=True)
     target = target_parent / relative.name
+    if sys.argv[4] == "true":
+        # A Git index hook may have changed a sibling since preflight.
+        # Never replace one. The final fingerprint verifies existing copies.
+        if os.path.lexists(target):
+            continue
+        if stat.S_ISLNK(metadata.st_mode):
+            target.symlink_to(os.readlink(source))
+        else:
+            with source.open("rb") as saved, target.open("xb") as restored:
+                os.fchmod(restored.fileno(), stat.S_IMODE(metadata.st_mode))
+                shutil.copyfileobj(saved, restored)
+        continue
     if target.is_symlink() or target.is_file():
         target.unlink()
     elif target.exists():
@@ -1083,12 +1093,14 @@ restore_backup_state() {
 	local prior_head="${3:-}"
 	local index_tree=""
 	local worktree_tree=""
+	local create_only=false
 	if [[ -n "$prior_head" ]]; then
 		verify_backup_dir "$repo_path" "$backup_dir" || return 1
 	fi
 	index_tree=$(manifest_value "$backup_dir/manifest.tsv" index_tree)
 	worktree_tree=$(manifest_value "$backup_dir/manifest.tsv" worktree_tree)
 	if [[ -s "$backup_dir/nested-roots.nul" ]]; then
+		create_only=true
 		python3 "$SCRIPT_DIR/dirty_worktree_nested.py" preflight "$REAL_GIT" "$repo_path" "$backup_dir" "$worktree_tree" "$index_tree" || return 1
 	fi
 	if [[ -n "$prior_head" ]]; then
@@ -1097,7 +1109,7 @@ restore_backup_state() {
 		untracked_state_is_backup_copy "$repo_path" "$backup_dir" "$prior_head" || return 1
 	fi
 	"$REAL_GIT" -C "$repo_path" read-tree --reset -u "$worktree_tree" || return 1
-	restore_preserved_untracked "$repo_path" "$backup_dir" || return 1
+	restore_preserved_untracked "$repo_path" "$backup_dir" "$create_only" || return 1
 	"$REAL_GIT" -C "$repo_path" read-tree "$index_tree" || return 1
 	current_state_matches_backup "$repo_path" "$backup_dir" || return 1
 	return 0
