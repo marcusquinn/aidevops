@@ -188,19 +188,12 @@ function createHttpResponseHook(runtime) {
     runtime.requestAccounts.delete(event.request);
     const context = runtime.requestContexts.get(event.request);
     runtime.requestContexts.delete(event.request);
-    if (provider === "anthropic") {
-      if (context) {
-        runtime.cacheKeepalive.recordRequest(event.sessionID, context, context.rawBody, event.response.status);
-      }
-      recordAnthropicUsage(runtime, account, event.response);
-      if (event.response.status === 400) {
-        event.response = (await inspectAnthropicBadRequest(event.response)).response;
-        return;
-      }
-    } else if (provider === "openai") {
-      if (event.request.headers.get("authorization") !== `Bearer ${account.access}`) return;
-      recordOpenAIUsage(runtime, account, event.response);
+    if (provider === "anthropic" && context) {
+      runtime.cacheKeepalive.recordRequest(event.sessionID, context, context.rawBody, event.response.status);
     }
+    if (provider === "anthropic") recordAnthropicUsage(runtime, account, event.response);
+    if (provider === "openai" && event.request.headers.get("authorization") !== `Bearer ${account.access}`) return;
+    if (provider === "openai") recordOpenAIUsage(runtime, account, event.response);
     const { usageLimited, authFailed } = await classifyProviderResponse(provider, event.response);
     if (usageLimited) {
       const now = runtime.now();
@@ -224,7 +217,10 @@ function createHttpResponseHook(runtime) {
       runtime.rejectAccount(provider, account);
       runtime.retryState.set(key, { seat: poolAccountKey(account), delay: 0 });
     }
-    if (provider === "anthropic") event.response = transformResponseStream(event.response);
+    if (provider === "anthropic") {
+      const { response } = await inspectAnthropicBadRequest(event.response);
+      event.response = transformResponseStream(response);
+    }
   };
 }
 
