@@ -10,6 +10,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.483] - 2026-12-27
+
+### Added
+
+- add agent workspace and V2 data visibility plus pack hygiene policy (#43756)
+- use the selected OpenCode runtime and V2 API (#43747)
+
+### Fixed
+
+- Require successful canary answers before caching runtime health (#43761)
+- Reject ambiguous stall snapshots before schema filtering (#43758)
+- bound TODO ref sync to stage deadline and checkpoint priority state (#43752)
+- register synced custom primary agent profiles (#43755)
+- delegate Linux user systemd OpenCode server age and verify signal exits (#43751)
+- pass PR commits on stdin in \_pcc_stall_release_evidence (GH#43740) (#43750)
+- accept digit 4 in canary answer text on exit 0 (#43749)
+- log stall gate open reasons and exempt out-of-census no-auto-dispatch edits (#43748)
+
 ## [3.39.482] - 2026-12-26
 
 ### Changed
