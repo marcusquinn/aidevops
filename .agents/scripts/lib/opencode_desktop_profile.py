@@ -78,7 +78,7 @@ def compatible_registration(registration: dict, target: str) -> bool:
     if version == target:
         return True
     pid = registration.get("pid")
-    if not re.fullmatch(r"2\.\d+\.\d+", str(version)) or type(pid) is not int or not 1 < pid <= 99999:
+    if not re.fullmatch(r"2\.\d+\.\d+", str(version)) or not isinstance(pid, int) or not 1 < pid <= 99999:
         return False
     try:
         os.kill(pid, 0)

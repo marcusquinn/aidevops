@@ -18,7 +18,7 @@ import re
 import shutil
 import sqlite3
 import stat
-import subprocess
+import subprocess  # nosec B404 -- only absolute ps and launchctl with fixed operations, no shell
 import sys
 import tempfile
 
@@ -166,8 +166,9 @@ def snapshot() -> None:
 def require_closed() -> None:
     # macOS pgrep normally omits its ancestors, including the Desktop hosting
     # an integrated terminal. Enumerate executable names, never arguments.
-    result = subprocess.run(["/bin/ps", "-axo", "uid=,comm="], capture_output=True,
-                            timeout=5, check=True, text=True, errors="replace")
+    result = subprocess.run(  # nosec B603 -- absolute system binary and literal options only
+        ["/bin/ps", "-axo", "uid=,comm="], capture_output=True,
+        timeout=5, check=True, text=True, errors="replace")
     owned = [parts[1] for line in result.stdout.splitlines()
              if len(parts := line.split(None, 1)) == 2 and parts[0] == str(os.getuid())]
     require(owned, "Cannot verify Desktop is closed")
@@ -216,11 +217,12 @@ def schedule(enable: bool) -> None:
         require(AGENT.read_bytes() == definition, "Unmanaged LaunchAgent; leaving unchanged")
     elif not enable:
         return
-    cmd = ["/bin/launchctl"]
-    loaded = subprocess.run(cmd + ["print", service], capture_output=True, check=False).returncode == 0
+    loaded = subprocess.run(  # nosec B603 -- fixed launchctl command, numeric uid and constant label
+        ["/bin/launchctl", "print", service], capture_output=True, timeout=10, check=False).returncode == 0
     if not enable:
         if loaded:
-            subprocess.run(cmd + ["bootout", service], check=True)
+            subprocess.run(  # nosec B603 -- verified owned agent, fixed domain and label
+                ["/bin/launchctl", "bootout", service], timeout=15, check=True)
         AGENT.unlink()
         print("Local Desktop snapshots disabled")
         return
@@ -235,7 +237,8 @@ def schedule(enable: bool) -> None:
         with AGENT.open("xb") as stream:
             stream.write(definition)
     if not loaded:
-        subprocess.run(cmd + ["bootstrap", domain, str(AGENT)], check=True)
+        subprocess.run(  # nosec B603 -- only the generated or byte-matched user LaunchAgent, no shell
+            ["/bin/launchctl", "bootstrap", domain, str(AGENT)], timeout=15, check=True)
     print("Local Desktop snapshots enabled")
 
 

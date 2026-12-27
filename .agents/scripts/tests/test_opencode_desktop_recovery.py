@@ -3,22 +3,23 @@
 # SPDX-FileCopyrightText: 2026 Marcus Quinn
 """Exercise the login probe and the Desktop store, never the user's profile."""
 
-import json
 from contextlib import closing
+from importlib import import_module
+import json
 import os
 from pathlib import Path
 import plistlib
 import sqlite3
-import subprocess
+import subprocess  # nosec B404 -- isolated repository hook and a fixed child to test dead PID handling
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(SCRIPTS))
-import opencode_desktop_recovery as recovery
-from lib import opencode_desktop_profile as profile
+with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
+    recovery = import_module("opencode_desktop_recovery")
+    profile = import_module("lib.opencode_desktop_profile")
 
 URL = "http://127.0.0.1:4097"
 
@@ -125,13 +126,13 @@ class Recovery(unittest.TestCase):
         stock.write_text("{}")
         # Only substitute the installed app location and the parent identity.
         hook = (SCRIPTS / "opencode-desktop-login.sh").read_text()
-        hook = hook.replace("/Applications/OpenCode.app/Contents", str(app))
+        hook = hook.replace("/Applications/OpenCode.app/Contents", "$HOME/Contents")
         hook = hook.replace('$(/bin/ps -p "$PPID" -o comm=)', "$app/MacOS/OpenCode")
         probe = hook + '\nprint -r -- "${XDG_STATE_HOME:-stock}"'
 
         def run(**env):
-            return subprocess.check_output(["/bin/zsh", "-fc", probe], text=True,
-                                           env={"HOME": str(self.home), **env}).strip()
+            return subprocess.check_output(  # nosec B603 -- repository hook, fixed zsh, isolated fixture HOME
+                ["/bin/zsh", "-fc", probe], text=True, timeout=10, env={"HOME": str(self.home), **env}).strip()
 
         self.assertEqual(run(), "stock")
         (root / "desktop.prefer-managed").write_text("managed\n")
@@ -142,8 +143,8 @@ class Recovery(unittest.TestCase):
         data = {"url": URL, "version": "2.6.6", "pid": os.getpid()}
         registration.write_text(json.dumps(data))
         self.assertEqual(run(), "stock")
-        dead = subprocess.Popen(["/usr/bin/true"])
-        dead.wait()
+        dead = subprocess.Popen(["/usr/bin/true"])  # nosec B603 -- fixed no-op to obtain a reaped PID
+        dead.wait(timeout=5)
         registration.write_text(json.dumps(dict(data, pid=dead.pid)))
         self.assertEqual(run(), str(root / "state"))
         (app / "Resources/opencode-cli.version").write_text("2.6.5")

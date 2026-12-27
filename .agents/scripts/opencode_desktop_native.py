@@ -11,7 +11,7 @@ import hashlib
 import os
 from pathlib import Path
 import plistlib
-import subprocess
+import subprocess  # nosec B404 -- exception handling for signed staged updates only
 import sys
 
 from lib.opencode_desktop_profile import HOME, ROOT, contents, eligible, replace, set_preference, versions
