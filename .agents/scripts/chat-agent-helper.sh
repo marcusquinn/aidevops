@@ -14,6 +14,7 @@
 #   chat-agent-helper.sh start|stop|restart <profile> [server|bridge]
 #   chat-agent-helper.sh status [profile]             # Jobs, health, heartbeat, in-flight turns
 #   chat-agent-helper.sh rooms <profile>              # Channel -> session map
+#   chat-agent-helper.sh migrate-sessions <profile> [--dry-run] [--source PATH] [--include-children|--no-children]
 #   chat-agent-helper.sh attach <profile> <room-text> # Print the command to open a channel's session
 #   chat-agent-helper.sh reconcile <profile>          # Run the room provisioner + poll now
 #   chat-agent-helper.sh post <profile> <channel> <file|->  # Post as the agent (handoff; session gets it as context)
@@ -775,8 +776,99 @@ cmd_doctor() {
 	return 0
 }
 
+# UNION (not UNION ALL) also terminates on cyclic parent links.
+_migration_children() {
+	local db="$1"
+	shift
+	python3 - "$db" "$@" <<'PY' || return 1
+import sqlite3
+import sys
+from pathlib import Path
+
+roots = set(sys.argv[2:])
+uri = Path(sys.argv[1]).resolve().as_uri() + "?mode=ro"
+db = sqlite3.connect(uri, uri=True)
+db.execute("PRAGMA query_only = 1")
+if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session'").fetchone():
+    descendants = set()
+    for root in roots:
+        rows = db.execute("""
+            WITH RECURSIVE tree(id) AS (
+                SELECT ?
+                UNION
+                SELECT s.id FROM session s JOIN tree t ON s.parent_id = t.id
+            )
+            SELECT id FROM tree
+        """, (root,))
+        descendants.update(row[0] for row in rows)
+    for sid in sorted(descendants - roots):
+        print(sid)
+PY
+	return 0
+}
+
+cmd_migrate_sessions() {
+	local profile="${1:-}" children=1 source_db=''
+	local -a args=(migrate-history)
+	_require_config "$profile"
+	shift
+	while (($#)); do
+		local option="$1" value="${2:-}"
+		case "$option" in
+		--dry-run) args+=(--dry-run) ;;
+		--no-children) children=0 ;;
+		--include-children) children=1 ;;
+		--source)
+			[[ -z "$source_db" ]] || _die "specify only one --source"
+			[[ -f "$value" && -r "$value" ]] || _die "--source requires a readable V1 database"
+			source_db="$value"
+			args+=(--source "$source_db")
+			shift
+			;;
+		*) _die "unknown migrate-sessions option: $option" ;;
+		esac
+		shift
+	done
+	_migrate_selected "$profile" "$children" "$source_db" "${args[@]}"
+	return 0
+}
+
+_migrate_selected() {
+	local profile="$1" children="$2" source_db="${3:-${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db}"
+	shift 3
+	local state roots='' extra sid
+	local -a args=("$@")
+	state="$(_data_dir "$profile")/state.json"
+	if [[ -f "$state" ]]; then
+		roots=$(jq -r '.rooms // {} | .[] | .sessionId // empty | select(length > 0)' "$state" | sort -u)
+	fi
+	# Never run an unfiltered history import.
+	if [[ -z "$roots" ]]; then
+		printf '%s: no active channel sessions to migrate\n' "$profile"
+		return 0
+	fi
+	local -a ids=()
+	while IFS= read -r sid; do
+		ids+=("$sid")
+	done <<<"$roots"
+	local root_count="${#ids[@]}"
+	if [[ "$children" == 1 && -f "$source_db" && -r "$source_db" ]]; then
+		extra=$(_migration_children "$source_db" "${ids[@]}")
+		while IFS= read -r sid; do
+			[[ -z "$sid" ]] || ids+=("$sid")
+		done <<<"$extra"
+	fi
+	for sid in "${ids[@]}"; do
+		[[ "$sid" =~ ^ses_[[:alnum:]_-]+$ ]] || _die "invalid session ID in migration selection"
+		args+=(--session "$sid")
+	done
+	printf '%s: %d channel sessions, %d child sessions\n' "$profile" "$root_count" "$((${#ids[@]} - root_count))"
+	exec bash "${CHAT_AGENT_RUNTIME_SWITCH_HELPER:-${SCRIPT_DIR}/opencode-runtime-switch-helper.sh}" "${args[@]}"
+	return 0
+}
+
 usage() {
-	sed -n '4,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+	sed -n '4,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 	return 0
 }
 
@@ -792,6 +884,7 @@ main() {
 	restart) cmd_restart "${1:?profile}" "${2:-}" ;;
 	status) cmd_status "${1:-}" ;;
 	rooms) cmd_rooms "${1:?profile}" ;;
+	migrate-sessions) cmd_migrate_sessions "$@" ;;
 	attach) cmd_attach "${1:?profile}" "${2:-}" ;;
 	reconcile) cmd_reconcile "${1:?profile}" ;;
 	post) cmd_post "${1:?profile}" "${2:-}" "${3:-}" ;;
