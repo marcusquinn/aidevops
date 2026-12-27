@@ -234,6 +234,7 @@ def schedule(enable: bool) -> None:
         with script.open("xb") as stream:
             stream.write(source)
     if not AGENT.exists():
+        AGENT.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with AGENT.open("xb") as stream:
             stream.write(definition)
     if not loaded:

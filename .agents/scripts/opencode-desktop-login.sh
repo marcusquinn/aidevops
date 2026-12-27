@@ -24,7 +24,9 @@ _aidevops_desktop_roots() {
 	done
 	# Only explicit opt-in may select managed over independent stock settings.
 	if [[ -e "$preference" || -L "$preference" ]]; then
-		[[ -f "$preference" && -O "$preference" && ! -L "$preference" && "$(<"$preference")" == managed ]] || return 1
+		[[ -f "$preference" && -O "$preference" && ! -L "$preference" ]] || return 1
+		[[ "$(/usr/bin/find "$preference" -type f -links 1 ! -perm -0020 ! -perm -0002 -print)" == "$preference" ]] || return 1
+		printf 'managed\n' | /usr/bin/cmp -s - "$preference" || return 1
 	else
 		for file in "$HOME/.local/state/opencode/service.json" "$HOME/.config/opencode/service.json"; do
 			[[ ! -e "$file" && ! -L "$file" ]] || return 1

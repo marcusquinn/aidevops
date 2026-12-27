@@ -90,6 +90,24 @@ class Recovery(unittest.TestCase):
             recovery.restore(saved.name)
         self.assertFalse(recovery.snapshots("undo"))
 
+    def test_first_install_and_local_changes(self):
+        agent = self.home / "Library/LaunchAgents" / (recovery.LABEL + ".plist")
+        self.addCleanup(os.umask, os.umask(0o077))
+        with patch.object(recovery, "AGENT", agent), patch.object(subprocess, "run") as cli:
+            cli.return_value.returncode = 1
+            recovery.schedule(True)
+            self.assertEqual(plistlib.loads(agent.read_bytes())["StartInterval"], 120)
+            self.assertEqual(cli.call_args.args[0][1], "bootstrap")
+            helper = self.store / "recovery.py"
+            helper.write_text("# local edit\n")
+            with self.assertRaisesRegex(ValueError, "script differs"):
+                recovery.schedule(True)
+            self.assertEqual(helper.read_text(), "# local edit\n")
+            agent.write_text("unmanaged")
+            with self.assertRaisesRegex(ValueError, "Unmanaged LaunchAgent"):
+                recovery.schedule(False)
+            self.assertEqual(agent.read_text(), "unmanaged")
+
     def test_running_client_and_path_escape(self):
         with self.assertRaises(ValueError):
             recovery.restore("../saved-20260101-000000-000000.sqlite")
@@ -135,7 +153,14 @@ class Recovery(unittest.TestCase):
                 ["/bin/zsh", "-fc", probe], text=True, timeout=10, env={"HOME": str(self.home), **env}).strip()
 
         self.assertEqual(run(), "stock")
-        (root / "desktop.prefer-managed").write_text("managed\n")
+        marker = root / "desktop.prefer-managed"
+        for text, mode in (("managed", 0o600), ("managed\n\n", 0o600), ("managed\n", 0o620)):
+            marker.write_text(text)
+            marker.chmod(mode)
+            self.assertEqual(run(), "stock")
+            with patch.object(profile, "ROOT", root), self.assertRaises(ValueError):
+                profile.prefers_managed()
+        marker.chmod(0o600)
         self.assertEqual(run(), str(root / "state"))
         self.assertEqual(run(AIDEVOPS_OPENCODE_PROFILE="v1"), "stock")
         self.assertEqual(run(XDG_STATE_HOME="/custom"), "/custom")

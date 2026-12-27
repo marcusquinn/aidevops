@@ -71,6 +71,8 @@ These opt-ins are independent:
 
 Run `aidevops opencode-desktop recovery list` to compare saved pin and tab counts. Save any newer drafts elsewhere and fully quit Desktop. In an **external terminal**, start `opencode2 service start`, run `aidevops opencode-desktop recovery restore <exact-filename>` and then `aidevops opencode-desktop`. Restore replaces the local UI store, not session history. It refuses pending outbox operations, schema or plugin trust changes and a running client. Restore the printed `undo-…` file the same way to reverse it. Undo and manually saved copies do not rotate. Never restore automatically over newer work or assume the most recent layout is the best one.
 
+**Updating the standalone helper:** `recovery enable` refuses to overwrite differing code. Run `aidevops opencode-desktop recovery disable`, then compare `~/.aidevops/desktop-recovery/recovery.py` with `~/.aidevops/agents/scripts/opencode_desktop_recovery.py`. After reviewing any local edits, rename only `recovery.py` to an unused backup name in the same private directory. Run `aidevops opencode-desktop recovery enable` and `aidevops opencode-desktop recovery list`. If installation fails, keep the backups and review the error before restarting the job.
+
 ## Sync Recent sessions with completed work (V2)
 
 `aidevops opencode-runtime archive-sync` previews eligible roots without writing.
