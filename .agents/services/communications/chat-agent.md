@@ -27,7 +27,7 @@ tools:
 | Daemon | `chat-agent-bridge.mjs` (Node ≥ 22, zero dependencies), wiring `chat-agent-*.mjs` modules: `context` (config, state, clients), `inbox` + `access` + `commands` (mentions, groups, `!status`/`!stop`/`!reset`/`!help`), `turns` + `prompt` (delivery), `watchdog` + `server` (stall and crash recovery), `rooms` (managed channels), `broker` (+ `-files`, `-issues`, `-data`: optional audience-scoped files, review-held issue filing and named read-only data queries), adapters `talk`, `push`, `opencode`; `post` is the handoff CLI |
 | Config | `~/.config/aidevops/chat-agent/<profile>.json` (600). No secrets inside: it names aidevops secrets |
 | State, logs | `~/.aidevops/.agent-workspace/chat-agent/<profile>/` (`state.json`, `rooms-index.json`, `logs/`, `transcripts/`) |
-| launchd | `sh.aidevops.chat-agent-<profile>-server` (sandboxed `opencode serve`) and `…-bridge` |
+| launchd | `sh.aidevops.chat-agent-<profile>-server` (sandboxed `opencode2 serve` on V2) and `…-bridge` |
 | Platforms | Nextcloud Talk (an ordinary user account, not a Talk bot). The bridge is split so other chat adapters can be added |
 | Instant delivery | Nextcloud `notify_push` websocket; falls back to polling (20 s without push, 60 s safety poll with push) |
 
@@ -46,10 +46,21 @@ Setting up another instance or team: follow "New deployment checklist", "System 
 
 <!-- AI-CONTEXT-END -->
 
+## Migrating an installed profile to OpenCode 2
+
+The helper follows `opencode-runtime-profile.py selected`. With `v2`, it runs the managed `opencode2` shim, not Homebrew's legacy `opencode`. There is no automatic downgrade if the shim is missing. To pin one chat profile, set `opencode.runtime` to `"v2"` or, for rollback, `"v1"` in its JSON and reinstall both jobs.
+
+1. Let active turns finish. V2 uses a different session store; switching runtimes does not copy channel history. Check the configured agent and model are available in V2.
+2. Review `sandbox.allowPaths`: remove legacy `~/.local/share/opencode` entries. The V2 sandbox denies that tree. If `protectRoots` covers `~/.aidevops/runtimes/opencode-v2`, explicitly allow the required existing subdirectories: `bin`, `runtime`, `config` (read-only), `data`, `state`, `cache` and `tmp` (writable). Do not allow the entire home directory.
+3. Run `chat-agent-helper.sh install team-ai` (substitute the profile name) to regenerate launchd PATH and restart both jobs. For later config-only changes use `chat-agent-helper.sh restart team-ai`.
+4. Run `chat-agent-helper.sh doctor team-ai` and `chat-agent-helper.sh status team-ai`. Look for `v2.x` from authenticated `/api/info`, then send a test mention. Only explicit V1 selection uses `/global/health` and the old database.
+
+V2 queues turns via `/api/session/{id}/prompt`. Its API has no per-turn system field, so the bridge prefixes the chat context to the user text. Treat that context as session-visible, not a security boundary. Keep secrets out of prompt files.
+
 ## Design
 
 ```text
-Talk channel ──@mention──▶ notify_push websocket / poll ──▶ bridge ──prompt_async──▶ opencode serve (sandboxed)
+Talk channel ──@mention──▶ notify_push websocket / poll ──▶ bridge ──queued turn──▶ OpenCode server (sandboxed)
      ▲                                                        │  one session per channel
      └──────────────── reply (Markdown, file links) ◀─────────┘  watchdog: stall → resume → re-run
 ```

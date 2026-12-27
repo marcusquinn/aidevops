@@ -31,6 +31,16 @@ export const MINUTE = 60000;
 export const short = (token) => String(token).slice(0, 6);
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+export async function ensureSession(ctx, token) {
+  const rs = ctx.roomState(token);
+  if (rs.sessionId && (await ctx.oc.getSession(rs.sessionId))) return rs.sessionId;
+  if (rs.sessionId) ctx.log(`session for ${short(token)} vanished; bootstrapping a new one`);
+  const s = await ctx.oc.createSession({ title: ctx.cfg.sessionTitlePrefix + (rs.name || token), permission: ctx.permissionRuleset, agent: ctx.agent, model: ctx.model });
+  Object.assign(rs, { sessionId: s.id, deliveredId: 0 });
+  ctx.save();
+  return s.id;
+}
+
 function env(name) {
   const v = name ? process.env[name] : "";
   if (!v) throw new Error(`environment variable ${name} is not set (inject with aidevops secret)`);
@@ -85,9 +95,15 @@ export function createContext(configPath) {
   };
   /** Fresh OpenCode client: the server may have restarted with a new password. */
   ctx.reconnect = () => {
-    ctx.oc = new OpenCodeClient({ url: cfg.opencode.url, password: readText(cfg.opencode.passwordFile).trim(), directory: cfg.opencode.workdir || "" });
+    ctx.oc = new OpenCodeClient({
+      url: cfg.opencode.url, runtime: cfg.opencode.runtime,
+      password: readText(cfg.opencode.passwordFile).trim(), directory: cfg.opencode.workdir || "",
+    });
   };
   ctx.reconnect();
+  if (ctx.oc.v2 && ctx.variant && !ctx.model?.modelID) {
+    throw new Error("OpenCode V2 requires opencode.model (provider/model) when opencode.variant is set");
+  }
   ctx.roomState = (token) => (state.rooms[token] ||= { seenId: 0, deliveredId: 0, sessionId: null, name: "" });
   ctx.isOwn = (msg) => msg.actorType === "users" && msg.actorId === ctx.uid;
   ctx.isBridgePost = (msg) => ctx.isOwn(msg) && String(msg.referenceId || "").startsWith(BRIDGE_REF);

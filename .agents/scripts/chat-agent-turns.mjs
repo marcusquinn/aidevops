@@ -7,7 +7,7 @@
 // their mentions and retry with backoff.
 
 import { PromptBuilder } from "./chat-agent-prompt.mjs";
-import { short, sleep } from "./chat-agent-context.mjs";
+import { ensureSession, short, sleep } from "./chat-agent-context.mjs";
 import { turnUserIndex } from "./chat-agent-text.mjs";
 
 const EYES = "👀";
@@ -19,6 +19,7 @@ export class Turns {
   constructor(ctx) {
     this.ctx = ctx;
     this.prompt = new PromptBuilder(ctx);
+    this.submitting = new Set();
     this.schedule = this.schedule.bind(this);
   }
 
@@ -27,7 +28,7 @@ export class Turns {
     const { cfg, state } = this.ctx;
     const now = Date.now();
     const ready = Object.entries(state.queue)
-      .filter(([token, q]) => q.length && !state.turns[token] && !(state.retry[token]?.at > now))
+      .filter(([token, q]) => q.length && !state.turns[token] && !this.submitting.has(token) && !(state.retry[token]?.at > now))
       .sort((a, b) => a[1][0].at - b[1][0].at)
       .slice(0, Math.max(0, cfg.maxConcurrent - Object.keys(state.turns).length));
     for (const [token] of ready) {
@@ -67,15 +68,16 @@ export class Turns {
       .catch((e) => this.ctx.log(`notice post failed: ${e.message}`));
   }
 
-  async ensureSession(token) {
-    const { ctx } = this;
-    const rs = ctx.roomState(token);
-    if (rs.sessionId && (await ctx.oc.getSession(rs.sessionId))) return rs.sessionId;
-    if (rs.sessionId) ctx.log(`session for ${short(token)} vanished; bootstrapping a new one`);
-    const s = await ctx.oc.createSession({ title: ctx.cfg.sessionTitlePrefix + (rs.name || token), permission: ctx.permissionRuleset, agent: ctx.agent, model: ctx.model });
-    Object.assign(rs, { sessionId: s.id, deliveredId: 0 });
-    ctx.save();
-    return s.id;
+  async submit(turn, text, system) {
+    const { oc, state, agent, model, variant } = this.ctx;
+    const ownsTurn = () => state.turns[turn.token] === turn && !turn.cancelRequested;
+    // V2 interrupts are session-wide. Don't start a replacement until cleanup finishes.
+    if (oc.v2) this.submitting.add(turn.token);
+    try {
+      await oc.promptAsync(turn.sessionId, { text, system, agent, model, variant, ownsTurn });
+    } finally {
+      if (this.submitting.delete(turn.token)) this.schedule(); // wake queued work skipped while submitting
+    }
   }
 
   async start(token) {
@@ -92,7 +94,7 @@ export class Turns {
     ctx.save();
 
     try {
-      turn.sessionId = await this.ensureSession(token);
+      turn.sessionId = await ensureSession(ctx, token);
       if (state.turns[token] !== turn) return; // expired and replaced while preparing
       const uptoId = Math.max(rs.seenId, ...turn.mentions.map((m) => m.id));
       const bootstrap = !rs.deliveredId;
@@ -102,8 +104,8 @@ export class Turns {
       if (state.turns[token] !== turn) return;
       turn.uptoId = uptoId; // persisted before sending so a crash can reconcile with the session
       ctx.save();
-      await ctx.oc.promptAsync(turn.sessionId, { text, system, agent: ctx.agent, model: ctx.model, variant: ctx.variant });
-      if (state.turns[token] !== turn) return;
+      await this.submit(turn, text, system);
+      if (state.turns[token] !== turn || turn.cancelRequested) return;
       Object.assign(turn, { promptedAt: Date.now(), progressAt: Date.now() });
       rs.deliveredId = uptoId;
       ctx.save();
@@ -126,7 +128,8 @@ export class Turns {
     await sleep(1500);
     if (ctx.state.turns[turn.token] !== turn || turn.cancelRequested) return; // stopped or replaced during the wait
     const text = `[chat-agent turn:${turn.id} resume:${turn.resumes}] Your previous run on this request stopped before finishing (${reason}). Continue from where you left off, then give your final reply for the channel.`;
-    await ctx.oc.promptAsync(turn.sessionId, { text, agent: ctx.agent, model: ctx.model, variant: ctx.variant });
+    await this.submit(turn, text);
+    if (ctx.state.turns[turn.token] !== turn || turn.cancelRequested) return;
     Object.assign(turn, { promptedAt: Date.now(), progressAt: Date.now() });
     ctx.save();
   }
@@ -194,9 +197,10 @@ export class Turns {
       if (answer) ctx.log(`turn ${turn.id} answer undeliverable (${terminal ? "terminal error" : "retries exhausted"}); releasing its slot`);
     }
     const answered = Boolean(answer) && delivered; // an undeliverable answer is a failure to the requester
+    const reaction = answered ? DONE : FAIL;
     for (const m of turn.mentions) {
       ctx.nc.unreact(token, m.id, EYES);
-      ctx.nc.react(token, m.id, answered ? DONE : FAIL);
+      ctx.nc.react(token, m.id, reaction);
     }
     delete ctx.state.turns[token];
     ctx.save();
