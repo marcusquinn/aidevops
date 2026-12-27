@@ -119,12 +119,14 @@ desktop_usage() {
 Usage: aidevops opencode-desktop [launch options]
        aidevops opencode-desktop install-shortcut [options]
        aidevops opencode-desktop status [options]
-       aidevops opencode-desktop native-enable | native-disable
+       aidevops opencode-desktop native-enable | native-prefer-managed | native-disable
        aidevops opencode-desktop native-updates-on | native-updates-off
+       aidevops opencode-desktop recovery --help
        aidevops opencode-desktop companion --help
 
 Setup connects the normal macOS OpenCode.app to matching managed V2 via
 its zsh login probe. native-disable removes this and persists across updates.
+native-prefer-managed explicitly prefers managed even with separate stock settings.
 native-updates-on applies signed matching updates already staged by Desktop
 while the app is closed, now and during future setup and runtime updates.
 Use this launcher instead on other shells or when versions differ.
@@ -1594,7 +1596,11 @@ cmd_desktop() {
         shift
         python3 -B "${SCRIPT_DIR}/opencode_desktop_companion.py" "$@"
         ;;
-    native-enable | native-disable | native-updates-on | native-updates-off)
+    recovery)
+        shift
+        python3 -I "${SCRIPT_DIR}/opencode_desktop_recovery.py" "$@"
+        ;;
+    native-enable | native-prefer-managed | native-disable | native-updates-on | native-updates-off)
         [[ $# -eq 1 ]] || { desktop_usage; return 1; }
         python3 "${SCRIPT_DIR}/opencode_desktop_native.py" "${subcommand#native-}"
         ;;
@@ -2621,7 +2627,7 @@ main() {
     if [[ "${session_route}" == "desktop" || "${session_route}" == "rune" ]]; then
         case "${2:-launch}" in
         status | install | install-app | install-shortcut | help | --help | -h) session_route="" ;;
-        native-enable | native-disable | native-updates-on | native-updates-off)
+        native-enable | native-prefer-managed | native-disable | native-updates-on | native-updates-off | recovery)
             if [[ "${session_route}" == "desktop" ]]; then
                 session_route=""
             fi

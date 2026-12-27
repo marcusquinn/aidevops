@@ -51,13 +51,25 @@ On standard macOS zsh accounts, setup and updates maintain a marked block in `~/
 
 **Optional staged updates:** If Desktop is behind the CLI, let Desktop download its update, quit it and run `aidevops opencode-desktop native-updates-on`. This opts in to applying a matching update now and during setup and scheduled V2 maintenance, even if the CLI is already current. To stop, use `aidevops opencode-desktop native-updates-off`. Disabling native integration or holding a CLI rollback also suspends application updates.
 
-Only Desktop's own staged stable release matching the managed CLI and any existing service registration is eligible. The installer checks the publisher signature, Gatekeeper, architecture and bundled CLI, then atomically exchanges the closed, user-owned app on the same volume. It keeps the previous bundle at `~/.aidevops/runtimes/opencode-v2/desktop.previous/OpenCode.app`. It never quits Desktop, downloads an app, requests admin privileges or downgrades the app. If no eligible update is available, use the fallback below.
+Only Desktop's own staged stable release matching the managed CLI and any live service registration is eligible. The installer checks the publisher signature, Gatekeeper, architecture and bundled CLI, then atomically exchanges the closed, user-owned app on the same volume. It keeps the previous bundle at `~/.aidevops/runtimes/opencode-v2/desktop.previous/OpenCode.app`. It never quits Desktop, downloads an app, requests admin privileges or downgrades the app. If no eligible update is available, use the fallback below.
 
 **Fallback:** If Desktop and the managed CLI or running service versions differ, use **OpenCode AIDevOps** in `~/Applications` or `aidevops opencode-desktop`. The stock app can replace a different-version server, so the probe deliberately leaves it on its own defaults in that case. The fallback also works for other shells, custom XDG roots, existing stock service settings, or a Desktop release that no longer sends the supported zsh probe. Do not link the two `service.json` files.
 
 With a managed V2 installation the shortcut starts or reuses `opencode2` and selects its loopback URL. Desktop reads the matching password from the isolated service registration, not from arguments, the clipboard or an exported password. It does not need a provider key. A locked saved server such as `aidevops-plugin` is a different connection. Select **This computer** and expand its chevron to see local projects. A red dot means the server is unreachable; check the versions above rather than authenticating a different server. The wrapper does not change saved servers or a running app's selection. For a remote device use the [remote Desktop guide](../tools/opencode/opencode-v2-remote.md).
 
 Set `AIDEVOPS_OPENCODE_DESKTOP_AUTO_CONNECT=0` to opt out. V1, explicit `--data-dir` or `--session-id`, and `--connect-managed` retain their original routes.
+
+### Protect and recover the macOS Desktop sidebar
+
+After a crash, opening a different server can prune saved pins and tabs even though the sessions still exist. Avoid repeatedly reopening the wrong profile. Check `opencode2 service status` and `aidevops opencode-desktop status`. A stale local registration with a dead PID no longer blocks a matching Desktop and CLI. A live version mismatch still requires **OpenCode AIDevOps**.
+
+These opt-ins are independent:
+
+- `aidevops opencode-desktop native-prefer-managed` selects managed even when a prior launch created separate stock service files. Neither set of files is rewritten. `native-disable` clears the preference; follow with `native-enable` to resume conservative automatic selection.
+- `aidevops opencode-runtime reboot-trigger enable` starts the managed service once at login. Use `reboot-trigger disable` to remove it.
+- `aidevops opencode-desktop recovery enable` installs a user LaunchAgent and a standalone recovery helper. Every two minutes it checks for changed, nonempty layouts referencing the managed endpoint. It reads a stable copy including the SQLite WAL. The private local snapshots in `~/.aidevops/desktop-recovery` include **the entire Desktop UI store**, including drafts, previews, settings and plugin data, not the service session database. Keep this directory private. The newest 12 changes and up to seven sampled days are retained. `recovery disable` unloads the job without erasing copies.
+
+Run `aidevops opencode-desktop recovery list` to compare saved pin and tab counts. Save any newer drafts elsewhere and fully quit Desktop. In an **external terminal**, start `opencode2 service start`, run `aidevops opencode-desktop recovery restore <exact-filename>` and then `aidevops opencode-desktop`. Restore replaces the local UI store, not session history. It refuses pending outbox operations, schema or plugin trust changes and a running client. Restore the printed `undo-…` file the same way to reverse it. Undo and manually saved copies do not rotate. Never restore automatically over newer work or assume the most recent layout is the best one.
 
 ## Sync Recent sessions with completed work (V2)
 

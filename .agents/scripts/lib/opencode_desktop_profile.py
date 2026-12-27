@@ -70,6 +70,25 @@ def eligible() -> bool:
     return app.get("CFBundleIdentifier") == "ai.opencode.desktop" and str(app.get("CFBundleShortVersionString")).startswith("2.")
 
 
+def compatible_registration(registration: dict, target: str) -> bool:
+    """A stopped older service is not a reason to switch session databases."""
+    if not re.fullmatch(r"http://127\.0\.0\.1:\d+/?", str(registration.get("url"))):
+        return False
+    version = registration.get("version")
+    if version == target:
+        return True
+    pid = registration.get("pid")
+    if not re.fullmatch(r"2\.\d+\.\d+", str(version)) or type(pid) is not int or not 1 < pid <= 99999:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
 def versions() -> tuple[str, str]:
     version = (APP / "Resources/opencode-cli.version").read_text().strip()
     package = read_regular_json(ROOT / "runtime/node_modules/@opencode/cli/package.json") or {}
@@ -78,11 +97,14 @@ def versions() -> tuple[str, str]:
     registration = read_regular_json(path) or {}
     if not all(re.fullmatch(r"2\.\d+\.\d+", v) for v in (version, target)):
         raise ValueError("unknown Desktop or managed CLI version")
-    if os.path.lexists(path) and (registration.get("version") != target or not re.fullmatch(
-            r"http://127\.0\.0\.1:\d+/?", str(registration.get("url")))):
+    if os.path.lexists(path) and not compatible_registration(registration, target):
         raise ValueError("service registration does not match the managed CLI; check opencode2 service status")
     if not read_regular_json(ROOT / "config/opencode/service.json"):
         raise ValueError("managed service configuration unavailable; use OpenCode AIDevOps")
-    if any(os.path.lexists(HOME / base / "opencode/service.json") for base in (".config", ".local/state")):
-        raise ValueError("separate service registration preserved; use OpenCode AIDevOps")
+    marker = ROOT / "desktop.prefer-managed"
+    if os.path.lexists(marker):
+        if contents(marker) != b"managed\n":
+            raise ValueError("invalid Desktop preference")
+    elif any(os.path.lexists(HOME / base / "opencode/service.json") for base in (".config", ".local/state")):
+        raise ValueError("separate service preserved; use OpenCode AIDevOps or opt in with native-prefer-managed")
     return version, target

@@ -20,6 +20,7 @@ LOGIN = HOME / ".zlogin"
 HOOK = ROOT / "desktop-login.sh"
 DISABLED = ROOT / "desktop.disabled"
 UPDATES = ROOT / "desktop.staged-updates"
+PREFERENCE = ROOT / "desktop.prefer-managed"
 MARKER = b"# aidevops: OpenCode Desktop login probe"
 HOOK_MARKER = b"# aidevops: desktop-login sha256="
 BLOCK = b"""
@@ -100,6 +101,11 @@ def sync_bundle() -> None:
 
 def configure_login(action: str, disabled: bytes) -> None:
     profile, previous = installation()
+    if action in ("prefer-managed", "disable"):
+        preference = contents(PREFERENCE)
+        if os.path.lexists(PREFERENCE) and preference != b"managed\n":
+            raise ValueError("unmanaged Desktop preference")
+        replace(PREFERENCE, preference, b"managed\n" if action == "prefer-managed" else b"")
     if action == "disable":
         replace(DISABLED, disabled, b"disabled\n")
         replace(LOGIN, profile, profile.replace(BLOCK, b""))
@@ -109,7 +115,7 @@ def configure_login(action: str, disabled: bytes) -> None:
     replace(HOOK, previous, managed_hook(Path(__file__).with_name("opencode-desktop-login.sh").read_bytes()))
     if BLOCK not in profile:
         replace(LOGIN, profile, profile + BLOCK)
-    if action == "enable":
+    if action in ("enable", "prefer-managed"):
         replace(DISABLED, disabled, b"")
 
 
@@ -129,7 +135,7 @@ def reconcile(action: str) -> None:
             replace(UPDATES, b"enabled\n", b"")
         print("Stock Desktop staged updates: off")
         return
-    if disabled and action not in ("enable", "disable"):
+    if disabled and action not in ("enable", "prefer-managed", "disable"):
         if action == "updates-on":
             raise ValueError("enable native integration first with aidevops opencode-desktop native-enable")
         print("Stock Desktop integration disabled")
@@ -150,7 +156,7 @@ def reconcile(action: str) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["sync", "enable", "disable", "status", "updates-on", "updates-off"])
+    parser.add_argument("action", choices=["sync", "enable", "prefer-managed", "disable", "status", "updates-on", "updates-off"])
     try:
         action = parser.parse_args().action
         if action == "status":
