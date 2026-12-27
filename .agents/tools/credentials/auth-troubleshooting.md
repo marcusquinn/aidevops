@@ -41,8 +41,7 @@ aidevops model-accounts-pool add anthropic        # 5. re-add account if pool em
 | Re-authed but still broken | `assign-pending anthropic` |
 | "invalid request data" | `diagnose` (checks CCH, plugin, full pipeline) |
 | Error affects all providers | `reset-cooldowns all` then `check` |
-| Google Gemini CLI rate-limited | `rotate google` |
-| Google token expired | `refresh google` or `add google` |
+| Gemini sign-in or expired Google pool token | [Use the native provider](#google-gemini), not pool enrollment |
 
 ## Command reference
 
@@ -58,17 +57,33 @@ aidevops model-accounts-pool add anthropic        # 5. re-add account if pool em
 | `add anthropic` | Claude Pro/Max — browser OAuth |
 | `add openai` | ChatGPT Plus/Pro — browser OAuth |
 | `add cursor` | Cursor Pro — reads from local IDE |
-| `add google` | Google AI Pro/Ultra/Workspace — browser OAuth |
 | `import claude-cli` | Import from existing Claude CLI auth |
 | `remove <provider> <email>` | Remove an account |
 
 All commands prefixed with `aidevops model-accounts-pool`.
 
-## Google AI Pool
+## Google Gemini
 
-Supports Google AI Pro (~$25/mo), Ultra (~$65/mo), and Workspace with Gemini add-on. Tokens injected as `GOOGLE_OAUTH_ACCESS_TOKEN` (ADC bearer token) — picked up by Gemini CLI, Vertex AI SDK, and `generativelanguage.googleapis.com` automatically. Google auth failures never affect Anthropic/OpenAI/Cursor providers.
+Google pool enrollment is retired. Existing entries remain available for management
+(`list google`, `remove google <email>`), but OpenCode V2 does not use them for
+Gemini requests. Do not import, proxy or reuse Antigravity credentials.
 
-**Health check:** `aidevops model-accounts-pool check google` validates against `generativelanguage.googleapis.com/v1beta/models`.
+- Use the official Antigravity runtime (`agy` or ACP) for Antigravity access.
+- For work requiring paid data terms, choose **Gemini API key** in OpenCode
+  `/connect` and use a project with active Cloud Billing.
+- For eligible personal Ultra subscribers only, [OpenCode](https://opencode.ai/docs/providers/#google)
+  offers `/connect` → **Google AI Ultra plan** → **Sign in with Google (AI Ultra)**.
+  Check that the consent screen names OpenCode. Pro and Workspace do not qualify.
+  Check [current pilot availability](https://aistudio.google.com/docs/google-ai-plan-in-other-apps)
+  before connecting; the initial pilot runs through 9 January 2027.
+
+**Privacy warning:** Even though Ultra is paid, third-party plan requests use
+[Unpaid Services terms](https://aistudio.google.com/docs/terms#unpaid-services).
+Google may log submitted prompts, code context, tool calls and responses, have
+people review them and use them for model training. Do not send confidential,
+sensitive or personal data. Paid-service data protections apply in the EEA,
+Switzerland and the UK. These terms concern requests sent through this route,
+not all local sessions.
 
 ## Linux: GNOME Keyring
 
@@ -89,4 +104,3 @@ Applies when `gh` keeps its token in the Secret Service keyring: no `GH_TOKEN`/`
 - `assign-pending` needed when OAuth completes but email lookup fails — token saved as `_pending_<provider>` until assigned.
 - Pool file: `~/.aidevops/oauth-pool.json` — if corrupt or missing, `add` recreates it.
 - If `ANTHROPIC_API_KEY` is set in your shell (e.g. `.bashrc`), pool injection overrides it at startup. Remove manual API key env vars to avoid confusion.
-- Google tokens expire after ~1 hour (standard OAuth2). Pool auto-refreshes via stored refresh token; if refresh fails, re-auth with `add google`.

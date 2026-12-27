@@ -63,7 +63,7 @@ Preferred CLI (same commands, no path needed):
   aidevops model-accounts-pool <command>
 
 Commands:
-  add [anthropic|openai|cursor|google|xai]        Add an account (OAuth; OpenAI/xAI use device flow)
+  add [anthropic|openai|cursor|xai]               Add an account (OAuth; OpenAI/xAI use device flow)
   check [anthropic|openai|cursor|google|xai|all]  Health check: token expiry + live validity
   diagnose [anthropic]                            Full pipeline diagnostics (pool, plugin, CCH, runtime)
   probe-rotation anthropic                       Offline simulated rotation (no accounts/network/restart)
@@ -93,7 +93,6 @@ Examples:
   oauth-pool-helper.sh add anthropic                      # Claude Pro/Max (browser OAuth)
   oauth-pool-helper.sh add openai                         # ChatGPT Plus/Pro (device flow default)
   oauth-pool-helper.sh add cursor                         # Cursor Pro (reads from IDE)
-  oauth-pool-helper.sh add google                         # Google AI Pro/Ultra/Workspace (browser OAuth)
   oauth-pool-helper.sh add xai                            # xAI SuperGrok (OAuth2 device flow)
   oauth-pool-helper.sh import claude-cli                  # Import from Claude CLI auth
   oauth-pool-helper.sh check                              # Check all accounts
@@ -117,11 +116,12 @@ Notes:
     so per-worker rotation cannot corrupt the interactive session auth (t2249).
   - After adding/rotating an account, restart OpenCode to use the new token
   - Expired tokens auto-refresh on rotate; use 'refresh' to refresh manually
-  - If refresh fails, re-auth with 'add' using the same email
+  - For providers accepting new accounts, re-auth with 'add' using the same email
   - The pool auto-rotates between accounts when one hits rate limits
   - Cursor reads credentials from your local Cursor IDE — log in there first
-  - Google tokens are injected as GOOGLE_OAUTH_ACCESS_TOKEN (ADC bearer) for Gemini CLI / Vertex AI
-  - Google requires AI Pro (~$25/mo), AI Ultra (~$65/mo), or Workspace with Gemini subscription
+  - Google pool enrollment is retired. Use agy or a billing-backed Gemini API key.
+    OpenCode /connect → Google AI Ultra plan (eligible personal accounts only):
+    Google may review submitted code, prompts, tool calls and responses for model training.
   - 'assign-pending' assigns tokens saved when email could not be identified during OAuth
   - One email can hold several Anthropic seats (e.g. Team + Personal): each grant's
     organization is stored, so adding the other org adds a seat instead of replacing it.

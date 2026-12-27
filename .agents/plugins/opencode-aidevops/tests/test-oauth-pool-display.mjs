@@ -38,6 +38,9 @@ test("display module preserves account action exports", () => {
 test("pool remediation uses the supported account-add command", async () => {
   assert.equal(poolAccountAddCommand("openai"), "aidevops model-accounts-pool add openai");
   assert.equal(poolAccountAddCommand("xai"), "aidevops model-accounts-pool add xai");
+  const google = await poolActionRotate({}, "google", [], () => async () => true);
+  assert.match(google, /\/connect.*Google AI Ultra plan.*model training/);
+  assert.doesNotMatch(google, /add google/);
   assert.equal(poolAccountAddCommand("unknown"), "aidevops model-accounts-pool add anthropic");
   assert.match(
     await poolActionRotate({}, "openai", [], () => async () => true),

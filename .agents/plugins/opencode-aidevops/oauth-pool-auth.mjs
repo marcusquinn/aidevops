@@ -39,5 +39,4 @@ export function createCursorPoolAuthHook(client) {
 
 export { createPoolAuthHook } from "./oauth-pool-auth-anthropic.mjs";
 export { createOpenAIPoolAuthHook } from "./oauth-pool-auth-openai.mjs";
-export { createGooglePoolAuthHook } from "./oauth-pool-auth-google.mjs";
 export { registerPoolProvider } from "./oauth-pool-auth-provider.mjs";

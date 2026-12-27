@@ -13,7 +13,7 @@ import { tool } from "./tools.mjs";
 import {
   poolActionList, poolActionRemove, poolActionStatus,
   poolActionResetCooldowns, poolActionRotate, poolActionAssignPending,
-  poolActionCheck, poolActionSetPriority, poolAccountAddCommand,
+  poolActionCheck, poolActionSetPriority, poolAccountAddHint,
 } from "./oauth-pool-display.mjs";
 
 const z = tool.schema;
@@ -37,7 +37,7 @@ export function createPoolTool(client) {
       const provider = args.provider || "anthropic";
       const accounts = getAccounts(provider);
       const now = Date.now();
-      const hint = `To add an account, run \`${poolAccountAddCommand(provider)}\`.`;
+      const hint = poolAccountAddHint(provider);
       const actions = {
         "list": () => poolActionList(provider, accounts, hint, now),
         "remove": () => poolActionRemove(provider, args.email, args.org),

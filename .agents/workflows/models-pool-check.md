@@ -26,6 +26,12 @@ Run in parallel: `oauth-pool-helper.sh check` (pool state) and `claude auth stat
 
 ### Step 2: Choose the path
 
+**Google exception for all paths:** Never add or re-add Google pool accounts,
+or remove an existing entry as a repair. Use official `agy`, a billing-backed
+Gemini API key, or OpenCode `/connect` → **Google AI Ultra plan** if eligible.
+Before sign-in, explain that Google may review submitted code, prompts, tool calls
+and responses for model training. See [Gemini data terms and eligibility](../tools/credentials/auth-troubleshooting.md#google-gemini).
+
 #### Path A — no accounts exist
 
 If `claude auth status --json` shows `loggedIn: true` with `pro` or `max`, say: "You're already logged into Claude CLI with a **{subscriptionType}** account ({email}). Run in a separate terminal: `oauth-pool-helper.sh import claude-cli`"
@@ -37,9 +43,8 @@ Otherwise, ask which provider they have and run the matching command:
 | Anthropic | Claude Pro or Max ($20-100/mo) | `oauth-pool-helper.sh add anthropic` |
 | OpenAI | ChatGPT Plus or Pro ($20-200/mo) | `oauth-pool-helper.sh add openai` |
 | Cursor | Cursor Pro ($20/mo) | `opencode auth login --provider cursor` |
-| Google | AI Pro or Ultra ($25-65/mo) | `oauth-pool-helper.sh add google` |
 
-Anthropic/OpenAI/Google: browser opens → authorize → paste code → restart app. Cursor: browser opens → authorize → tokens saved automatically → restart app.
+Anthropic/OpenAI: browser opens → authorize → paste code → restart app. Cursor: browser opens → authorize → tokens saved automatically → restart app.
 
 #### Path B — accounts exist and are healthy
 

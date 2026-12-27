@@ -8,7 +8,6 @@
 #   - Anthropic and OpenAI: PKCE browser OAuth flows
 #   - OpenAI: device flow via OpenCode CLI (default)
 #   - Cursor: reads credentials from local Cursor IDE installation
-#   - Google: OAuth2 PKCE flow with ADC bearer token injection
 #   - xAI: OAuth2 device authorization flow (SuperGrok subscription)
 #
 # Usage: source "${SCRIPT_DIR}/oauth-pool-add.sh"
@@ -406,24 +405,37 @@ _cmd_add_exchange_and_save() {
 # Add account
 # ---------------------------------------------------------------------------
 
+# Never send a failed Google refresh or an old add command back through OAuth.
+_pool_add_hint() {
+	local provider="$1"
+	if [[ "$provider" == "google" ]]; then
+		print_info "Google pool enrollment is retired. Use official Antigravity (agy) or a billing-backed Gemini API key."
+		print_info "Eligible personal Ultra subscribers: OpenCode /connect → Google AI Ultra plan → Sign in with Google (AI Ultra)."
+		print_warning "This third-party Ultra route uses Unpaid Services terms. Google may review prompts, code, tool calls and responses and use them for model training. Do not send confidential data."
+		print_info "Eligibility and regional exceptions: https://aistudio.google.com/docs/google-ai-plan-in-other-apps"
+	else
+		print_info "To add an account: aidevops model-accounts-pool add ${provider}"
+	fi
+	return 0
+}
+
 cmd_add() {
 	local provider="${1:-anthropic}"
 	local prefill_email="${2:-}"
 
-	if [[ "$provider" != "anthropic" && "$provider" != "openai" && "$provider" != "cursor" && "$provider" != "google" && "$provider" != "xai" ]]; then
-		print_error "Unsupported provider: $provider (supported: anthropic, openai, cursor, google, xai)"
+	if [[ "$provider" == "google" ]]; then
+		_pool_add_hint "$provider" >&2
+		return 1
+	fi
+
+	if [[ "$provider" != "anthropic" && "$provider" != "openai" && "$provider" != "cursor" && "$provider" != "xai" ]]; then
+		print_error "Unsupported provider: $provider (supported: anthropic, openai, cursor, xai)"
 		return 1
 	fi
 
 	# Cursor uses a different flow — read from local IDE installation
 	if [[ "$provider" == "cursor" ]]; then
 		cmd_add_cursor
-		return $?
-	fi
-
-	# Google uses its own OAuth flow with ADC token injection
-	if [[ "$provider" == "google" ]]; then
-		cmd_add_google "$prefill_email"
 		return $?
 	fi
 
@@ -640,161 +652,6 @@ cmd_add_cursor() {
 	now_iso=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 	_add_save_to_pool "cursor" "$email" "$access_token" "${refresh_token:-}" "$expires_ms" "$now_iso"
 	print_info "Restart OpenCode to use the Cursor provider."
-	return 0
-}
-
-# ---------------------------------------------------------------------------
-# Add Google account — helpers
-# ---------------------------------------------------------------------------
-
-# Build the Google OAuth2 authorize URL with PKCE.
-# Usage: _google_build_authorize_url "$challenge" "$state_nonce"
-# Prints the full URL to stdout.
-_google_build_authorize_url() {
-	local challenge="$1"
-	local state_nonce="$2"
-	local encoded_scopes encoded_redirect
-	encoded_scopes=$(urlencode "$GOOGLE_SCOPES")
-	encoded_redirect=$(urlencode "$GOOGLE_REDIRECT_URI")
-	printf '%s?client_id=%s&response_type=code&redirect_uri=%s&scope=%s&code_challenge=%s&code_challenge_method=S256&state=%s&access_type=offline&prompt=consent' \
-		"$GOOGLE_AUTHORIZE_URL" "$GOOGLE_CLIENT_ID" \
-		"$encoded_redirect" "$encoded_scopes" \
-		"$challenge" "$state_nonce"
-	return 0
-}
-
-# Exchange a Google authorization code for tokens.
-# Prints two lines: http_status, then body JSON.
-_google_exchange_code() {
-	local auth_code="$1"
-	local verifier="$2"
-	local token_body
-	token_body=$(CODE="$auth_code" CLIENT_ID="$GOOGLE_CLIENT_ID" \
-		REDIR="$GOOGLE_REDIRECT_URI" VERIFIER="$verifier" python3 -c "
-import json, os
-print(json.dumps({
-    'code': os.environ['CODE'],
-    'grant_type': 'authorization_code',
-    'client_id': os.environ['CLIENT_ID'],
-    'redirect_uri': os.environ['REDIR'],
-    'code_verifier': os.environ['VERIFIER'],
-}))")
-	_oauth_exchange_code "$GOOGLE_TOKEN_ENDPOINT" "application/json" "aidevops/1.0" "$token_body"
-	return 0
-}
-
-# Report the result of a Google token health check to the user.
-# Usage: _google_report_health "$health_status"
-# Returns 1 if the token is definitively invalid (HTTP_401).
-_google_report_health() {
-	local health_status="$1"
-	case "$health_status" in
-	OK)
-		print_success "Token validated against Gemini API"
-		;;
-	HTTP_403)
-		print_warning "Token valid but Gemini API returned 403 — account may lack AI Pro/Ultra subscription"
-		print_info "Token will still be stored; check your Google AI subscription at https://one.google.com/about/google-ai-plans/"
-		;;
-	HTTP_401)
-		print_error "Token invalid (401) — authorization may have failed"
-		return 1
-		;;
-	*)
-		print_warning "Could not validate against Gemini API (${health_status}) — storing token anyway"
-		;;
-	esac
-	return 0
-}
-
-# Validate a Google access token against the Gemini API.
-# Prints one of: OK, HTTP_NNN, NETWORK_ERROR, ERROR.
-_google_validate_token() {
-	local access_token="$1"
-	local health_check_url="$2"
-	ACCESS="$access_token" HEALTH_URL="$health_check_url" python3 "$POOL_OPS" google-validate 2>/dev/null
-	return 0
-}
-
-# ---------------------------------------------------------------------------
-# Add Google account (OAuth2 PKCE flow, ADC bearer token injection)
-# ---------------------------------------------------------------------------
-
-cmd_add_google() {
-	local prefill_email="${1:-}"
-
-	print_info "Adding Google AI account to pool..."
-	print_info "Supported plans: Google AI Pro (~\$25/mo), AI Ultra (~\$65/mo), Workspace with Gemini"
-	print_info "Token is injected as GOOGLE_OAUTH_ACCESS_TOKEN (ADC bearer) for Gemini CLI / Vertex AI"
-	echo "" >&2
-
-	local email
-	email=$(_add_prompt_email "$prefill_email" "Google account email: ") || return 1
-
-	# Generate PKCE + state nonce
-	local verifier challenge state_nonce
-	verifier=$(generate_verifier)
-	challenge=$(generate_challenge "$verifier")
-	state_nonce=$(openssl rand -hex 24)
-
-	local full_url
-	full_url=$(_google_build_authorize_url "$challenge" "$state_nonce")
-
-	print_info "Opening browser for Google OAuth..."
-	print_info "Sign in with your Google AI Pro/Ultra or Workspace account."
-	open_browser "$full_url"
-
-	# Google OOB flow: the authorization code is shown in the browser
-	local auth_code
-	auth_code=$(oauth_prompt_read 'Paste the authorization code from the browser: ')
-	if [[ -z "$auth_code" ]]; then
-		print_error "No authorization code provided"
-		return 1
-	fi
-	auth_code="${auth_code// /}"
-
-	print_info "Exchanging authorization code for tokens..."
-
-	local response http_status body
-	response=$(_google_exchange_code "$auth_code" "$verifier") || {
-		print_error "curl failed during token exchange"
-		return 1
-	}
-	http_status=$(printf '%s' "$response" | tail -1)
-	body=$(printf '%s' "$response" | sed '$d')
-
-	if [[ "$http_status" != "200" ]]; then
-		print_error "Token exchange failed: HTTP ${http_status}"
-		local error_msg
-		error_msg=$(printf '%s' "$body" | extract_token_error)
-		print_error "Error: ${error_msg}"
-		return 1
-	fi
-
-	local token_fields access_token refresh_token expires_in
-	token_fields=$(printf '%s' "$body" | _extract_token_fields)
-	access_token=$(printf '%s\n' "$token_fields" | sed -n '1p')
-	refresh_token=$(printf '%s\n' "$token_fields" | sed -n '2p')
-	expires_in=$(printf '%s\n' "$token_fields" | sed -n '3p')
-
-	if [[ -z "$access_token" ]]; then
-		print_error "No access token in response"
-		return 1
-	fi
-
-	# Validate token against Gemini API (health check)
-	print_info "Validating token against Gemini API..."
-	local health_status
-	health_status=$(_google_validate_token "$access_token" "$GOOGLE_HEALTH_CHECK_URL")
-	_google_report_health "$health_status" || return 1
-
-	local now_ms expires_ms now_iso
-	now_ms=$(get_now_ms)
-	expires_ms=$((now_ms + expires_in * 1000))
-	now_iso=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-	_add_save_to_pool "google" "$email" "$access_token" "$refresh_token" "$expires_ms" "$now_iso" || return 1
-	print_info "Token injected as GOOGLE_OAUTH_ACCESS_TOKEN for Gemini CLI / Vertex AI."
-	print_info "Restart OpenCode to use the new token."
 	return 0
 }
 

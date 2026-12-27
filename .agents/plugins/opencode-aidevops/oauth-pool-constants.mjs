@@ -94,14 +94,17 @@ export const OPENAI_REDIRECT_URI = "http://localhost:1455/auth/callback";
 export const OPENAI_OAUTH_SCOPES = "openid profile email offline_access";
 
 // ---------------------------------------------------------------------------
-// Google OAuth constants (issue #5614)
+// Legacy Google accounts: refresh and health only, no enrollment (GH#43765)
 // ---------------------------------------------------------------------------
+
+export const GOOGLE_POOL_HINT = [
+  "Google pool enrollment is retired. The Google pool is not connected to provider requests in OpenCode V2.",
+  "Use agy or a billing-backed Gemini API key. Eligible personal subscribers can use OpenCode /connect → Google AI Ultra plan.",
+  "On that plan Google may review submitted prompts, code, tool calls and responses for model training. Do not send confidential data.",
+].join(" ");
 
 export const GOOGLE_CLIENT_ID = "681255809395-oo8ft6t5t0rnmhfqgpnkqtev5b9a2i5j.apps.googleusercontent.com";
 export const GOOGLE_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
-export const GOOGLE_OAUTH_AUTHORIZE_URL = "https://accounts.google.com/o/oauth2/v2/auth";
-export const GOOGLE_REDIRECT_URI = "urn:ietf:wg:oauth:2.0:oob";
-export const GOOGLE_OAUTH_SCOPES = "https://www.googleapis.com/auth/generative-language https://www.googleapis.com/auth/cloud-platform openid email profile";
 export const GOOGLE_HEALTH_CHECK_URL = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1";
 
 // ---------------------------------------------------------------------------

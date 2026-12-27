@@ -190,7 +190,6 @@ opencode auth login                          # choose "OpenCode Go" or "NanoGPT"
 # OAuth account pool for subscription plans (browser sign-in; add one or more each)
 aidevops model-accounts-pool add anthropic   # Claude Pro/Max
 aidevops model-accounts-pool add openai      # ChatGPT Plus/Pro
-aidevops model-accounts-pool add google      # Google AI Pro/Ultra/Workspace
 aidevops model-accounts-pool add cursor      # Grok Build (formerly Cursor) Pro
 
 aidevops model-accounts-pool status          # pool health
@@ -199,6 +198,13 @@ aidevops model-accounts-pool check           # live token test
 
 Restart OpenCode after changing pool accounts. Never paste keys or tokens into an
 AI chat; store other service credentials with `aidevops secret set NAME`.
+
+For Gemini, use official Antigravity (`agy`) or a billing-backed Gemini API key.
+Eligible personal Ultra subscribers can use OpenCode `/connect` → **Google AI Ultra plan**
+→ **Sign in with Google (AI Ultra)** instead of the pool. **Privacy:** Google may
+review submitted prompts, code, tool calls and responses and use them for model
+training. [Check the data terms](.agents/tools/credentials/auth-troubleshooting.md#google-gemini)
+before connecting. Do not send confidential code through this plan.
 
 #### B. Organize local repositories and terminal workspaces
 

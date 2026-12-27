@@ -15,7 +15,7 @@ import {
   ANTHROPIC_USER_AGENT, OPENCODE_USER_AGENT,
   getEndpointCooldownValue,
 } from "./oauth-pool-token-endpoint.mjs";
-import { GOOGLE_HEALTH_CHECK_URL, XAI_HEALTH_CHECK_URL } from "./oauth-pool-constants.mjs";
+import { GOOGLE_HEALTH_CHECK_URL, GOOGLE_POOL_HINT, XAI_HEALTH_CHECK_URL } from "./oauth-pool-constants.mjs";
 
 export function formatDuration(ms) {
   const mins = Math.floor(ms / 60000);
@@ -125,7 +125,8 @@ export async function poolActionCheck(providerArg, now) {
     const pending = getPendingToken(prov);
     if (pending) results.push(`  PENDING: Unassigned token (added: ${pending.added})`);
   }
+  if (results.length === 0 && providerArg === "google") return GOOGLE_POOL_HINT;
   return results.length === 0
-    ? `No accounts in any pool.\n\nTo add an account, run \`aidevops model-accounts-pool add <provider>\` with anthropic, openai, xai, cursor, or google.`
+    ? `No accounts in any pool.\n\nTo add an account, run \`aidevops model-accounts-pool add <provider>\` with anthropic, openai, xai, or cursor.`
     : `OAuth Pool Health Check${results.join("\n")}`;
 }
