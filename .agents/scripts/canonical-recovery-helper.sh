@@ -1513,6 +1513,14 @@ if [[ "$cmd" == "$FAST_FORWARD_CMD" || "$cmd" == "$SYNC_MIRROR_CMD" ]]; then
 			exit 1
 		fi
 		[[ -n "$restore_worktree_sha" ]] || restore_worktree_sha="$local_sha"
+		# A concurrent HEAD can select a third tree, outside the original
+		# preflight. Never materialize that tree inside a protected checkout.
+		if [[ "$sync_nested" == true ]] &&
+			! python3 "$SCRIPT_DIR/dirty_worktree_nested.py" preflight "$REAL_GIT" "$repo_path" \
+				"$sync_backup_dir" "$restore_worktree_sha"; then
+			printf 'BLOCKED: local ref rolled back; unsafe concurrent branch tree not applied. Backup: %s\n' "$sync_backup_id" >&2
+			exit 1
+		fi
 		if ! "$REAL_GIT" -C "$repo_path" read-tree --dry-run -u -m "$target_sha" "$restore_worktree_sha" ||
 			! "$REAL_GIT" -C "$repo_path" read-tree -u -m "$target_sha" "$restore_worktree_sha"; then
 			printf 'CRITICAL: canonical ref was rolled back but the concurrent branch worktree could not be restored\n' >&2

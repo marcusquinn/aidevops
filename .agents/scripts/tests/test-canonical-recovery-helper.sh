@@ -1837,6 +1837,27 @@ test_nested_sync() {
 	[[ -f "$registration/locked" && ! -e "$linked/new.txt" && -f "$UNT_REPO/drafts/ordinary" ]] || return 1
 	cmp -s "$ROOT/gitfile" "$linked/.git" || return 1
 	cmp -s "$unborn/scratch.txt" "$linked/scratch.txt" || return 1
+
+	# After read-tree writes the safe tip, switch HEAD alone to the rejected
+	# tree. Git can add active/new.txt without overwriting an existing file.
+	"$TEST_NATIVE_GIT" -C "$UNT_REPO" branch overlapping origin/main || return 1
+	"$TEST_NATIVE_GIT" -C "$UNT_PEER" rm -q active/new.txt || return 1
+	unt_push_peer_commit disjoint.txt 'safe new tip'
+	mkdir "$ROOT/nested-hooks" || return 1
+	"$TEST_NATIVE_GIT" -C "$UNT_REPO" config core.hooksPath "$ROOT/nested-hooks" || return 1
+	printf '%s\n' '#!/bin/sh' 'test -f disjoint.txt || exit 0' \
+		'"$AIDEVOPS_REAL_GIT_BIN" symbolic-ref HEAD refs/heads/overlapping' >"$ROOT/nested-hooks/post-index-change"
+	chmod +x "$ROOT/nested-hooks/post-index-change" || return 1
+	if output=$(bash "$HELPER" sync-mirror --repo "$UNT_REPO" --issue 43778 \
+		--confirm SYNCHRONIZE_CANONICAL_MIRROR 2>&1); then
+		return 1
+	fi
+	[[ "$output" == *"unsafe concurrent branch tree not applied"* ]] || return 1
+	[[ "$("$TEST_NATIVE_GIT" -C "$UNT_REPO" rev-parse main)" == "$tip" ]] || return 1
+	[[ "$("$TEST_NATIVE_GIT" -C "$UNT_REPO" branch --show-current)" == overlapping ]] || return 1
+	[[ -f "$UNT_REPO/disjoint.txt" && ! -e "$linked/new.txt" && -f "$registration/locked" ]] || return 1
+	cmp -s "$ROOT/gitfile" "$linked/.git" || return 1
+	printf 'PASS GH#43778 concurrent rollback refuses an overlapping third tree before read-tree\n'
 	return 0
 }
 
