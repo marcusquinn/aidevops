@@ -34,6 +34,17 @@ default; the `AIDEVOPS_DIRTY_BACKUP_MAX_UNTRACKED_FILES` and
 raise those explicit bounds. It prints the backup ID and exact restore command.
 Use `verify` and `matches` before any explicit `clean` operation.
 
+An untracked nested Git repository stays **in place**, even with no first
+commit. A v4 backup records its roots in `nested-roots.nul` and its files,
+directories, modes, symlinks, ignored data and literal `.git` entries in a
+private `nested.tar` under the same shared limits. Never share this archive:
+it can contain secrets. A linked worktree's external Git store is not copied.
+Ordinary backups remain v3. Clean, sync and rollback verify the protected
+roots instead of deleting or extracting over them. Missing, replaced or
+changed roots and overlapping tracked paths block the operation. For manual
+recovery inspect the archive in isolation, not over a live checkout.
+Local-only three-way replay refuses these backups before cleanup.
+
 ## Audited mirror synchronization
 
 The scheduled `repo-sync-helper.sh check` remains **read-only by default**.

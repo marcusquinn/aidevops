@@ -602,10 +602,69 @@ test_stderr_diagnostics_on_invalid_args_and_preconditions() {
 	return 0
 }
 
+test_nested_backup() {
+	local repo="$TEST_ROOT/nested-outer"
+	local child="$repo/local/[new repo]"
+	local saved="$TEST_ROOT/saved.bin"
+	local output="" id="" dir=""
+	local -x AIDEVOPS_DIRTY_BACKUP_ROOT="$TEST_ROOT/nested-backups"
+	local -x AIDEVOPS_REAL_GIT_BIN="$TEST_NATIVE_GIT"
+	setup_repo "$repo" || return 1
+	setup_repo "$repo/committed" || return 1
+	"$TEST_NATIVE_GIT" init -q "$child" || return 1
+	printf 'ignored.bin\n' >"$child/.gitignore"
+	printf '\001ignored\000payload\377' >"$saved"
+	cp "$saved" "$child/ignored.bin" || return 1
+	chmod 640 "$child/ignored.bin" || return 1
+	ln -s "$saved" "$child/link" || return 1
+	printf 'ordinary\n' >"$repo/local/sibling"
+	printf 'dirty\n' >>"$repo/README.md"
+	if AIDEVOPS_DIRTY_BACKUP_MAX_UNTRACKED_FILES=2 bash "$HELPER" backup --repo "$repo" --machine 2>/dev/null; then
+		return 1
+	fi
+	output=$(bash "$HELPER" backup --repo "$repo" --machine) || return 1
+	IFS='|' read -r id dir <<<"$output"
+	[[ -s "$dir/nested.tar" && -s "$dir/nested-roots.nul" ]] || return 1
+	bash "$HELPER" verify --repo "$repo" --backup "$id" || return 1
+	bash "$HELPER" matches --repo "$repo" --backup "$id" || return 1
+	python3 - "$dir/nested.tar" "$saved" <<'PY' || return 1
+import pathlib
+import sys
+import tarfile
+
+with tarfile.open(sys.argv[1]) as saved:
+    prefix = "local/[new repo]/"
+    assert saved.getmember(prefix + ".git/HEAD").isfile()
+    assert saved.getmember("committed/.git/HEAD").isfile()
+    assert saved.getmember(prefix + "link").issym()
+    assert saved.getmember(prefix + "ignored.bin").mode == 0o640
+    assert saved.extractfile(prefix + "ignored.bin").read() == pathlib.Path(sys.argv[2]).read_bytes()
+PY
+	printf 'drift' >>"$child/ignored.bin"
+	if bash "$HELPER" clean --repo "$repo" --backup "$id" --confirm CLEAN_VERIFIED_DIRTY_WORKTREE_BACKUP 2>/dev/null; then
+		return 1
+	fi
+	[[ -f "$repo/local/sibling" ]] || return 1
+	cp "$saved" "$child/ignored.bin" || return 1
+	chmod 640 "$child/ignored.bin" || return 1
+	bash "$HELPER" clean --repo "$repo" --backup "$id" --confirm CLEAN_VERIFIED_DIRTY_WORKTREE_BACKUP || return 1
+	[[ ! -e "$repo/local/sibling" && -d "$child/.git" && -d "$repo/committed/.git" ]] || return 1
+	bash "$HELPER" restore --repo "$repo" --backup "$id" --confirm RESTORE_DIRTY_WORKTREE_BACKUP || return 1
+	bash "$HELPER" matches --repo "$repo" --backup "$id" || return 1
+	cmp -s "$saved" "$child/ignored.bin" || return 1
+	printf 'changed' >>"$dir/nested.tar"
+	if bash "$HELPER" verify --repo "$repo" --backup "$id" 2>/dev/null; then
+		return 1
+	fi
+	return 0
+}
+
 main() {
 	TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/dirty-backup-test.XXXXXX") || exit 1
 	trap teardown EXIT
 
+	test_nested_backup
+	print_result "GH#43778 nested repositories are bounded, verified and never unlinked" "$?" ""
 	test_round_trip_preserves_exact_state
 	test_clean_refuses_changed_state
 	test_ignored_descendants_and_clean_rollback

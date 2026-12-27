@@ -440,6 +440,9 @@ ffl_preserve_and_clean() {
 		{ ffl_block "canonical dirty state could not be preserved"; return 1; }
 	IFS='|' read -r backup_id backup_dir <<<"${backup_output##*$'\n'}"
 	[[ -n "$backup_id" && -d "$backup_dir" ]] || { ffl_block "canonical backup evidence is incomplete"; return 1; }
+	# Local-only three-way replay requires an empty checkout after cleaning.
+	[[ ! -s "$backup_dir/nested-roots.nul" ]] ||
+		{ ffl_block "local fast-forward cannot replay edits over protected nested repositories"; return 1; }
 	AIDEVOPS_REAL_GIT_BIN="$REAL_GIT" bash "$backup_helper" verify --repo "$repo" --backup "$backup_id" >/dev/null ||
 		{ ffl_block "canonical backup verification failed"; return 1; }
 	AIDEVOPS_REAL_GIT_BIN="$REAL_GIT" bash "$backup_helper" matches --repo "$repo" --backup "$backup_id" >/dev/null ||

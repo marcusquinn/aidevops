@@ -16,6 +16,7 @@ BACKUP_ROOT="${AIDEVOPS_DIRTY_BACKUP_ROOT:-${HOME}/.aidevops/.agent-workspace/tm
 DEFAULT_RETENTION_DAYS="${AIDEVOPS_DIRTY_BACKUP_RETENTION_DAYS:-30}"
 REAL_GIT="${AIDEVOPS_REAL_GIT_BIN:-aidevops-native-git-not-found}"
 BACKUP_SCHEMA="dirty-worktree-backup-v3"
+NESTED_BACKUP_SCHEMA="dirty-worktree-backup-v4"
 LEGACY_BACKUP_SCHEMA="dirty-worktree-backup-v2"
 UNTRACKED_LIST_NAME="untracked-files.nul"
 MAX_UNTRACKED_FILES="${AIDEVOPS_DIRTY_BACKUP_MAX_UNTRACKED_FILES:-10000}"
@@ -163,22 +164,41 @@ PY
 		"$REAL_GIT" -C "$repo_path" ls-files --others --ignored --exclude-standard -z -- "$ignore_dir" \
 			>>"$combined_path" || return 1
 	done <"$ignore_dirs_path"
-	python3 - "$combined_path" "$capture_dir/$UNTRACKED_LIST_NAME" 2>/dev/null <<'PY'
+	python3 - "$combined_path" "$capture_dir/$UNTRACKED_LIST_NAME" "$capture_dir/nested-roots.nul" <<'PY'
 import pathlib
 import sys
 
 source = pathlib.Path(sys.argv[1]).read_bytes().split(b"\0")
 paths = set()
+roots = set()
 for raw in source:
     if not raw:
         continue
     path = pathlib.PurePosixPath(raw.decode("utf-8", "surrogateescape"))
     if path.is_absolute() or ".." in path.parts:
         raise SystemExit("invalid combined inventory")
-    paths.add(raw)
-pathlib.Path(sys.argv[2]).write_bytes(b"".join(path + b"\0" for path in sorted(paths)))
+    if raw.endswith(b"/"):
+        roots.add(raw[:-1])
+    else:
+        paths.add(raw)
+for target, entries in ((sys.argv[2], paths), (sys.argv[3], roots)):
+    if entries or target == sys.argv[2]:
+        pathlib.Path(target).write_bytes(b"".join(path + b"\0" for path in sorted(entries)))
 PY
 	return $?
+}
+
+backup_clean_state() {
+	local repo_path="$1"
+	local backup_dir="$2"
+	local status=""
+	if [[ -s "$backup_dir/nested-roots.nul" ]]; then
+		python3 "$SCRIPT_DIR/dirty_worktree_nested.py" clean "$REAL_GIT" "$repo_path" "$backup_dir" || return 1
+	else
+		status=$(repo_status "$repo_path") || return 1
+		[[ -z "$status" ]] || return 1
+	fi
+	return 0
 }
 
 hash_untracked_payload() {
@@ -196,6 +216,18 @@ paths = pathlib.Path(sys.argv[2]).read_bytes().split(b"\0")
 max_files = int(sys.argv[3])
 max_bytes = int(sys.argv[4])
 digest = hashlib.sha256()
+backup = root.parent
+roots = backup / "nested-roots.nul"
+if roots.exists():
+    digest.update(b"nested-v4\0")
+    for target in (roots, backup / "nested.tar"):
+        info = target.lstat()
+        if not stat.S_ISREG(info.st_mode) or not info.st_size:
+            raise SystemExit("invalid nested backup")
+        digest.update(info.st_size.to_bytes(8, "big"))
+        with target.open("rb") as handle:
+            for block in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(block)
 count = 0
 total = 0
 for raw in paths:
@@ -291,7 +323,7 @@ repo_slug_from_remote() {
 
 repo_status() {
 	local repo_path="$1"
-	"$REAL_GIT" -C "$repo_path" status --porcelain=v1 2>/dev/null
+	"$REAL_GIT" -C "$repo_path" status --porcelain=v1 --untracked-files=normal 2>/dev/null
 	return $?
 }
 
@@ -444,6 +476,8 @@ capture_state() {
 	local index_path=""
 	local temp_index="$capture_dir/worktree.index"
 	local link_backup=""
+	local nested_root=""
+	local -a stage_paths=(.)
 
 	mkdir -p "$capture_dir/untracked"
 	CAPTURE_HEAD=$("$REAL_GIT" -C "$repo_path" rev-parse --verify 'HEAD^{commit}') || return 1
@@ -453,7 +487,15 @@ capture_state() {
 	index_path=$("$REAL_GIT" -C "$repo_path" rev-parse --git-path index) || return 1
 	[[ "$index_path" == /* ]] || index_path="$repo_path/$index_path"
 	cp -p "$index_path" "$temp_index" || return 1
-	GIT_INDEX_FILE="$temp_index" "$REAL_GIT" -C "$repo_path" add -A -- . || return 1
+	# Git cannot stage an unborn checkout. A committed one becomes a gitlink,
+	# which does not preserve any of its local files (GH#43778).
+	inventory_untracked_files "$repo_path" "$capture_dir" || return 1
+	if [[ -s "$capture_dir/nested-roots.nul" ]]; then
+		while IFS= read -r -d '' nested_root; do
+			stage_paths+=(":(top,literal,exclude)$nested_root")
+		done <"$capture_dir/nested-roots.nul"
+	fi
+	GIT_INDEX_FILE="$temp_index" "$REAL_GIT" -C "$repo_path" add -A -- "${stage_paths[@]}" || return 1
 	CAPTURE_WORKTREE_TREE=$(GIT_INDEX_FILE="$temp_index" "$REAL_GIT" -C "$repo_path" write-tree) || return 1
 	rm -f "$temp_index"
 
@@ -461,9 +503,11 @@ capture_state() {
 	"$REAL_GIT" -C "$repo_path" status --porcelain=v1 -z >"$capture_dir/git-status.nul"
 	"$REAL_GIT" -C "$repo_path" diff --binary >"$capture_dir/tracked.patch"
 	"$REAL_GIT" -C "$repo_path" diff --cached --binary >"$capture_dir/staged.patch"
-	inventory_untracked_files "$repo_path" "$capture_dir" || return 1
 	link_backup=$(find_payload_link_backup "$repo_path" || true)
 	copy_untracked_files "$repo_path" "$capture_dir" "${link_backup:+$link_backup/untracked}" || return 1
+	if [[ -s "$capture_dir/nested-roots.nul" ]]; then
+		python3 "$SCRIPT_DIR/dirty_worktree_nested.py" capture "$REAL_GIT" "$repo_path" "$capture_dir" "$CAPTURE_WORKTREE_TREE" || return 1
+	fi
 	CAPTURE_UNTRACKED_HASH=$(hash_untracked_payload "$capture_dir/untracked" \
 		"$capture_dir/$UNTRACKED_LIST_NAME") || return 1
 	CAPTURE_STATUS_HASH=$(hash_file "$capture_dir/git-status.nul") || return 1
@@ -528,7 +572,9 @@ write_backup_manifest() {
 	untracked_list_hash=$(hash_file "$manifest_dir"/"$UNTRACKED_LIST_NAME") || return 1
 
 	: >"$manifest_path"
-	manifest_write "$manifest_path" schema "$BACKUP_SCHEMA"
+	local schema="$BACKUP_SCHEMA"
+	[[ ! -s "$manifest_dir/nested-roots.nul" ]] || schema="$NESTED_BACKUP_SCHEMA"
+	manifest_write "$manifest_path" schema "$schema"
 	manifest_write "$manifest_path" created_at "$created_at"
 	manifest_write "$manifest_path" state open
 	manifest_write "$manifest_path" backup_id "$backup_id"
@@ -574,8 +620,15 @@ verify_backup_dir() {
 	local schema=""
 
 	schema=$(manifest_value "$manifest_path" schema)
-	[[ "$schema" == "$BACKUP_SCHEMA" || "$schema" == "$LEGACY_BACKUP_SCHEMA" ]] ||
+	[[ "$schema" == "$BACKUP_SCHEMA" || "$schema" == "$LEGACY_BACKUP_SCHEMA" || "$schema" == "$NESTED_BACKUP_SCHEMA" ]] ||
 		{ verify_fail "$backup_dir" "unsupported schema '${schema}'"; return 1; }
+	if [[ "$schema" == "$NESTED_BACKUP_SCHEMA" ]]; then
+		[[ -s "$backup_dir/nested-roots.nul" && -s "$backup_dir/nested.tar" ]] ||
+			{ verify_fail "$backup_dir" "missing nested repository evidence"; return 1; }
+	elif [[ -e "$backup_dir/nested-roots.nul" || -e "$backup_dir/nested.tar" ]]; then
+		verify_fail "$backup_dir" "unexpected nested repository evidence"
+		return 1
+	fi
 	actual=$(manifest_value "$manifest_path" repo_path)
 	same_repo_path "$actual" "$repo_path" ||
 		{ verify_fail "$backup_dir" "manifest repo_path '${actual}' does not resolve to '${repo_path}'"; return 1; }
@@ -617,7 +670,7 @@ verify_backup_dir() {
 	actual=$(hash_file "$backup_dir"/"$UNTRACKED_LIST_NAME") || { verify_fail "$backup_dir" "${UNTRACKED_LIST_NAME} unreadable"; return 1; }
 	expected_hash=$(manifest_value "$manifest_path" untracked_list_sha256)
 	[[ "$actual" == "$expected_hash" ]] || { verify_fail "$backup_dir" "${UNTRACKED_LIST_NAME} hash mismatch"; return 1; }
-	if [[ "$schema" == "$BACKUP_SCHEMA" ]]; then
+	if [[ "$schema" != "$LEGACY_BACKUP_SCHEMA" ]]; then
 		actual=$(hash_untracked_payload "$backup_dir/untracked" "$backup_dir/$UNTRACKED_LIST_NAME") ||
 			{ verify_fail "$backup_dir" "untracked payload unreadable"; return 1; }
 		expected_hash=$(manifest_value "$manifest_path" untracked_payload_sha256)
@@ -1031,6 +1084,9 @@ restore_backup_state() {
 	local worktree_tree=""
 	index_tree=$(manifest_value "$backup_dir/manifest.tsv" index_tree)
 	worktree_tree=$(manifest_value "$backup_dir/manifest.tsv" worktree_tree)
+	if [[ -s "$backup_dir/nested-roots.nul" ]]; then
+		python3 "$SCRIPT_DIR/dirty_worktree_nested.py" preflight "$REAL_GIT" "$repo_path" "$backup_dir" "$worktree_tree" "$index_tree" || return 1
+	fi
 	"$REAL_GIT" -C "$repo_path" read-tree --reset -u "$worktree_tree" || return 1
 	restore_preserved_untracked "$repo_path" "$backup_dir" || return 1
 	"$REAL_GIT" -C "$repo_path" read-tree "$index_tree" || return 1
@@ -1080,8 +1136,8 @@ cmd_clean() {
 	verify_backup_dir "$repo_path" "$backup_dir" || return 1
 	local backup_schema=""
 	backup_schema=$(manifest_value "$backup_dir/manifest.tsv" schema)
-	[[ "$backup_schema" == "$BACKUP_SCHEMA" ]] || {
-		print_error "Refusing to clean backup ${PARSED_BACKUP_ID}: unsupported schema '${backup_schema}' (requires ${BACKUP_SCHEMA})"
+	[[ "$backup_schema" == "$BACKUP_SCHEMA" || "$backup_schema" == "$NESTED_BACKUP_SCHEMA" ]] || {
+		print_error "Refusing to clean backup ${PARSED_BACKUP_ID}: unsupported schema '${backup_schema}'"
 		return 1
 	}
 	recover_interrupted_clean "$repo_path" "$backup_dir" || return 1
@@ -1101,7 +1157,7 @@ cmd_clean() {
 		! "$REAL_GIT" -C "$repo_path" read-tree --reset -u "$original_head" ||
 		{ [[ -n "${AIDEVOPS_DIRTY_BACKUP_AFTER_REMOVE_HOOK:-}" ]] &&
 			! bash "$AIDEVOPS_DIRTY_BACKUP_AFTER_REMOVE_HOOK"; } ||
-		[[ -n "$("$REAL_GIT" -C "$repo_path" status --porcelain=v1)" ]]; then
+		! backup_clean_state "$repo_path" "$backup_dir"; then
 		print_error "Clean failed for backup ${PARSED_BACKUP_ID}; rolling back to captured state"
 		rollback_clean "$repo_path" "$backup_dir" || return 1
 		return 1
@@ -1164,6 +1220,9 @@ untracked_state_is_backup_copy() {
 		print_error "Refusing restore into ${repo_path}: tracked or staged modifications exist (worktree must be clean of tracked changes)"
 		return 1
 	}
+	if [[ -s "$backup_dir/nested-roots.nul" ]]; then
+		python3 "$SCRIPT_DIR/dirty_worktree_nested.py" preflight "$REAL_GIT" "$repo_path" "$backup_dir" || return 1
+	fi
 	visible_path=$(mktemp) || return 1
 	tracked_path=$(mktemp) || {
 		rm -f "$visible_path"
@@ -1192,6 +1251,9 @@ if inventory_path.exists():
     inventory = {raw for raw in inventory_path.read_bytes().split(b"\0") if raw}
 visible = {raw for raw in pathlib.Path(sys.argv[4]).read_bytes().split(b"\0") if raw}
 tracked = {raw for raw in pathlib.Path(sys.argv[5]).read_bytes().split(b"\0") if raw}
+roots = inventory_path.parent / "nested-roots.nul"
+if roots.exists():
+    visible -= {raw + b"/" for raw in roots.read_bytes().split(b"\0") if raw}
 extra = sorted(visible - inventory)
 if extra:
     sample = ", ".join(os.fsdecode(p) for p in extra[:5])
