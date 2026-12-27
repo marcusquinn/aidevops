@@ -22,7 +22,7 @@ _aidevops_desktop_roots() {
 	for file in "$root" "$root/state" "$root/state/opencode" "$root/config" "$root/config/opencode" "$root/data" "$root/cache"; do
 		[[ -d "$file" && -O "$file" && ! -L "$file" ]] || return 1
 	done
-	# Only explicit opt-in may select managed over independent stock settings.
+	# A saved managed setup or explicit preference survives a stock fallback.
 	if [[ -e "$preference" || -L "$preference" ]]; then
 		[[ -f "$preference" && -O "$preference" && ! -L "$preference" ]] || return 1
 		[[ "$(/usr/bin/find "$preference" -type f -links 1 ! -perm -0020 ! -perm -0002 -print)" == "$preference" ]] || return 1

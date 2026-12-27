@@ -49,6 +49,8 @@ After installing `/Applications/OpenCode.app`, run `aidevops update` or `aidevop
 
 On standard macOS zsh accounts, setup and updates maintain a marked block in `~/.zlogin`. Only the official app's framed login-shell environment probe gets the managed V2 directories. Desktop can reuse its existing registration and session database instead of starting another server on the default port (49374). The probe does not change the app bundle, global launch environment, Dock, provider credentials or saved connections. `aidevops opencode-desktop native-disable` removes the block and persists across updates; `native-enable` reverses it.
 
+**Restart default:** When Desktop and the managed CLI match and no separate stock service is configured or registered, setup, updates and `native-enable` remember managed V2. If a later fallback creates stock service files, the next compatible app launch still uses the managed history, including after a macOS restart. `status` reports the saved default without changing it. This works on demand; it does not require a login job or an automatic snapshot restore.
+
 **Optional staged updates:** If Desktop is behind the CLI, let Desktop download its update, quit it and run `aidevops opencode-desktop native-updates-on`. This opts in to applying a matching update now and during setup and scheduled V2 maintenance, even if the CLI is already current. To stop, use `aidevops opencode-desktop native-updates-off`. Disabling native integration or holding a CLI rollback also suspends application updates.
 
 Only Desktop's own staged stable release matching the managed CLI and any live service registration is eligible. The installer checks the publisher signature, Gatekeeper, architecture and bundled CLI, then atomically exchanges the closed, user-owned app on the same volume. It keeps the previous bundle at `~/.aidevops/runtimes/opencode-v2/desktop.previous/OpenCode.app`. It never quits Desktop, downloads an app, requests admin privileges or downgrades the app. If no eligible update is available, use the fallback below.
@@ -65,7 +67,7 @@ After a crash, opening a different server can prune saved pins and tabs even tho
 
 These opt-ins are independent:
 
-- `aidevops opencode-desktop native-prefer-managed` selects managed even when a prior launch created separate stock service files. Neither set of files is rewritten. `native-disable` clears the preference; follow with `native-enable` to resume conservative automatic selection.
+- If stock service files already exist at first setup, `aidevops opencode-desktop native-prefer-managed` explicitly selects managed. Neither set of files is rewritten. `native-disable` clears the saved default. Sessions created on the other service stay there; restoring a layout does not import them.
 - `aidevops opencode-runtime reboot-trigger enable` starts the managed service once at login. Use `reboot-trigger disable` to remove it.
 - `aidevops opencode-desktop recovery enable` installs a user LaunchAgent and a standalone recovery helper. Every two minutes it checks for changed, nonempty layouts referencing the managed endpoint. It reads a stable copy including the SQLite WAL. The private local snapshots in `~/.aidevops/desktop-recovery` include **the entire Desktop UI store**, including drafts, previews, settings and plugin data, not the service session database. Keep this directory private. The newest 12 changes and up to seven sampled days are retained. `recovery disable` unloads the job without erasing copies.
 
