@@ -14,7 +14,9 @@ import plistlib
 import subprocess  # nosec B404 -- exception handling for signed staged updates only
 import sys
 
-from lib.opencode_desktop_profile import HOME, ROOT, contents, eligible, replace, set_preference, versions
+from lib.opencode_desktop_profile import (
+    HOME, ROOT, contents, eligible, prefers_managed, replace, set_preference, versions,
+)
 
 LOGIN = HOME / ".zlogin"
 HOOK = ROOT / "desktop-login.sh"
@@ -39,10 +41,11 @@ def managed_hook(source: bytes) -> bytes:
     return HOOK_MARKER + hashlib.sha256(source).hexdigest().encode() + b"\n" + source
 
 
-def report() -> None:
+def report(version: str, target: str) -> None:
     enabled = updates_enabled()
     print("Stock Desktop staged updates: " + ("on" if enabled else "off"))
-    version, target = versions()
+    if prefers_managed():
+        print("Stock Desktop: managed V2 is the saved default for compatible launches")
     if version != target:
         print(f"Stock Desktop: version mismatch (Desktop {version}, opencode2 {target}); use OpenCode AIDevOps")
         if not enabled:
@@ -147,7 +150,13 @@ def reconcile(action: str) -> None:
         configure_login(action, disabled)
     if action != "status":
         sync_bundle()
-    report()
+    version, target = versions()
+    # Without a saved preference, versions() refuses either pre-existing stock
+    # service file. Remember a compatible managed setup before a transient
+    # fallback can create those files and divert every subsequent cold start.
+    if action in ("sync", "enable") and version == target:
+        set_preference(True)
+    report(version, target)
 
 
 if __name__ == "__main__":

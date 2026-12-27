@@ -19,6 +19,7 @@ from unittest.mock import patch
 SCRIPTS = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
     recovery = import_module("opencode_desktop_recovery")
+    native = import_module("opencode_desktop_native")
     profile = import_module("lib.opencode_desktop_profile")
 
 URL = "http://127.0.0.1:4097"
@@ -126,8 +127,7 @@ class Recovery(unittest.TestCase):
             self.assertFalse(profile.compatible_registration(registration, "2.6.7"))
         self.assertFalse(profile.compatible_registration(dict(registration, pid=os.getpid()), "2.6.7"))
 
-    @unittest.skipUnless(sys.platform == "darwin", "macOS zsh and plutil")
-    def test_native_login(self):
+    def desktop_paths(self):
         root = self.home / ".aidevops/runtimes/opencode-v2"
         app = self.home / "Contents"
         for directory in ("config/opencode", "state/opencode", "runtime/node_modules/.bin",
@@ -141,6 +141,48 @@ class Recovery(unittest.TestCase):
         (root / "config/opencode/service.json").write_text('{"port":4097}')
         stock = self.home / ".config/opencode/service.json"
         stock.parent.mkdir(parents=True)
+        return root, app, stock
+
+    def test_setup_remembers_managed_only_when_unambiguous(self):
+        root, app, stock = self.desktop_paths()
+        marker = root / "desktop.prefer-managed"
+        with patch.multiple(profile, ROOT=root, HOME=self.home, APP=app), patch.multiple(
+            native, ROOT=root, LOGIN=self.home / ".zlogin", HOOK=root / "desktop-login.sh",
+            DISABLED=root / "desktop.disabled", UPDATES=root / "desktop.staged-updates",
+            eligible=lambda: True,
+        ):
+            stock.write_text("{}")
+            with self.assertRaisesRegex(ValueError, "separate service"):
+                native.reconcile("sync")
+            self.assertFalse(marker.exists())
+            stock.unlink()
+            (app / "Resources/opencode-cli.version").write_text("2.6.6")
+            native.reconcile("sync")
+            self.assertFalse(marker.exists())
+            (app / "Resources/opencode-cli.version").write_text("2.6.7")
+            native.reconcile("status")
+            self.assertFalse(marker.exists())
+            native.reconcile("sync")
+            self.assertTrue(profile.prefers_managed())
+            # A fallback launch creates its own registration before next login.
+            registration = self.home / ".local/state/opencode/service.json"
+            registration.parent.mkdir(parents=True)
+            registration.write_text("{}")
+            native.reconcile("sync")
+            self.assertTrue(profile.prefers_managed())
+            native.reconcile("disable")
+            native.reconcile("sync")
+            self.assertFalse(marker.exists())
+            with self.assertRaisesRegex(ValueError, "separate service"):
+                native.reconcile("enable")
+            self.assertFalse(marker.exists())
+            native.reconcile("prefer-managed")
+            self.assertTrue(profile.prefers_managed())
+            self.assertEqual(registration.read_text(), "{}")
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS zsh and plutil")
+    def test_native_login(self):
+        root, app, stock = self.desktop_paths()
         stock.write_text("{}")
         # Only substitute the installed app location and the parent identity.
         hook = (SCRIPTS / "opencode-desktop-login.sh").read_text()
