@@ -89,6 +89,20 @@ def compatible_registration(registration: dict, target: str) -> bool:
     return False
 
 
+def prefers_managed() -> bool:
+    marker = ROOT / "desktop.prefer-managed"
+    if not os.path.lexists(marker):
+        return False
+    if contents(marker) != b"managed\n":
+        raise ValueError("invalid Desktop preference")
+    return True
+
+
+def set_preference(enabled: bool) -> None:
+    current = b"managed\n" if prefers_managed() else b""
+    replace(ROOT / "desktop.prefer-managed", current, b"managed\n" if enabled else b"")
+
+
 def versions() -> tuple[str, str]:
     version = (APP / "Resources/opencode-cli.version").read_text().strip()
     package = read_regular_json(ROOT / "runtime/node_modules/@opencode/cli/package.json") or {}
@@ -101,10 +115,7 @@ def versions() -> tuple[str, str]:
         raise ValueError("service registration does not match the managed CLI; check opencode2 service status")
     if not read_regular_json(ROOT / "config/opencode/service.json"):
         raise ValueError("managed service configuration unavailable; use OpenCode AIDevOps")
-    marker = ROOT / "desktop.prefer-managed"
-    if os.path.lexists(marker):
-        if contents(marker) != b"managed\n":
-            raise ValueError("invalid Desktop preference")
-    elif any(os.path.lexists(HOME / base / "opencode/service.json") for base in (".config", ".local/state")):
+    if not prefers_managed() and any(os.path.lexists(HOME / base / "opencode/service.json")
+                                     for base in (".config", ".local/state")):
         raise ValueError("separate service preserved; use OpenCode AIDevOps or opt in with native-prefer-managed")
     return version, target

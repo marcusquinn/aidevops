@@ -14,13 +14,12 @@ import plistlib
 import subprocess
 import sys
 
-from lib.opencode_desktop_profile import HOME, ROOT, contents, eligible, replace, versions
+from lib.opencode_desktop_profile import HOME, ROOT, contents, eligible, replace, set_preference, versions
 
 LOGIN = HOME / ".zlogin"
 HOOK = ROOT / "desktop-login.sh"
 DISABLED = ROOT / "desktop.disabled"
 UPDATES = ROOT / "desktop.staged-updates"
-PREFERENCE = ROOT / "desktop.prefer-managed"
 MARKER = b"# aidevops: OpenCode Desktop login probe"
 HOOK_MARKER = b"# aidevops: desktop-login sha256="
 BLOCK = b"""
@@ -102,10 +101,7 @@ def sync_bundle() -> None:
 def configure_login(action: str, disabled: bytes) -> None:
     profile, previous = installation()
     if action in ("prefer-managed", "disable"):
-        preference = contents(PREFERENCE)
-        if os.path.lexists(PREFERENCE) and preference != b"managed\n":
-            raise ValueError("unmanaged Desktop preference")
-        replace(PREFERENCE, preference, b"managed\n" if action == "prefer-managed" else b"")
+        set_preference(action == "prefer-managed")
     if action == "disable":
         replace(DISABLED, disabled, b"disabled\n")
         replace(LOGIN, profile, profile.replace(BLOCK, b""))

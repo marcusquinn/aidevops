@@ -117,6 +117,13 @@ def describe(path: Path) -> tuple[str, int, int]:
         return layout(db)
 
 
+def list_snapshots() -> None:
+    for prefix in ("saved", "snap", "undo"):
+        for path in snapshots(prefix):
+            _, pins, tabs = describe(path)
+            print(f"{path.name}: {pins} pins, {tabs} tabs")
+
+
 def snapshot() -> None:
     # Rune can hold exclusive WAL locks. Recover only a stable private copy,
     # never attach to the live WAL or checkpoint it behind the client's back.
@@ -210,24 +217,26 @@ def schedule(enable: bool) -> None:
     elif not enable:
         return
     cmd = ["/bin/launchctl"]
-    if enable:
-        source = Path(__file__).read_bytes()
-        if os.path.lexists(script):
-            private(script)
-            require(script.read_bytes() == source, "Existing recovery script differs; review it before replacing")
-        else:
-            with script.open("xb") as stream:
-                stream.write(source)
-        if not AGENT.exists():
-            with AGENT.open("xb") as stream:
-                stream.write(definition)
-        if subprocess.run(cmd + ["print", service], capture_output=True, check=False).returncode:
-            subprocess.run(cmd + ["bootstrap", domain, str(AGENT)], check=True)
-    else:
-        if not subprocess.run(cmd + ["print", service], capture_output=True, check=False).returncode:
+    loaded = subprocess.run(cmd + ["print", service], capture_output=True, check=False).returncode == 0
+    if not enable:
+        if loaded:
             subprocess.run(cmd + ["bootout", service], check=True)
         AGENT.unlink()
-    print("Local Desktop snapshots " + ("enabled" if enable else "disabled"))
+        print("Local Desktop snapshots disabled")
+        return
+    source = Path(__file__).read_bytes()
+    if os.path.lexists(script):
+        private(script)
+        require(script.read_bytes() == source, "Existing recovery script differs; review it before replacing")
+    else:
+        with script.open("xb") as stream:
+            stream.write(source)
+    if not AGENT.exists():
+        with AGENT.open("xb") as stream:
+            stream.write(definition)
+    if not loaded:
+        subprocess.run(cmd + ["bootstrap", domain, str(AGENT)], check=True)
+    print("Local Desktop snapshots enabled")
 
 
 def main() -> None:
@@ -254,10 +263,7 @@ def main() -> None:
         elif args.action == "restore":
             restore(args.name)
         else:
-            for prefix in ("saved", "snap", "undo"):
-                for path in snapshots(prefix):
-                    _, pins, tabs = describe(path)
-                    print(f"{path.name}: {pins} pins, {tabs} tabs")
+            list_snapshots()
 
 
 if __name__ == "__main__":
