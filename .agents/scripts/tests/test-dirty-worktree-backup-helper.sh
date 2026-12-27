@@ -649,7 +649,25 @@ PY
 	chmod 640 "$child/ignored.bin" || return 1
 	bash "$HELPER" clean --repo "$repo" --backup "$id" --confirm CLEAN_VERIFIED_DIRTY_WORKTREE_BACKUP || return 1
 	[[ ! -e "$repo/local/sibling" && -d "$child/.git" && -d "$repo/committed/.git" ]] || return 1
-	bash "$HELPER" restore --repo "$repo" --backup "$id" --confirm RESTORE_DIRTY_WORKTREE_BACKUP || return 1
+	# Simulate interruption after reset but before recording completion.
+	awk -F '\t' 'BEGIN { OFS="\t" } $1 == "clean_state" { $2="in_progress" } { print }' \
+		"$dir/manifest.tsv" >"$dir/interrupted" || return 1
+	mv "$dir/interrupted" "$dir/manifest.tsv" || return 1
+	printf 'new sibling\n' >"$repo/local/sibling"
+	if bash "$HELPER" clean --repo "$repo" --backup "$id" --confirm CLEAN_VERIFIED_DIRTY_WORKTREE_BACKUP 2>/dev/null; then
+		return 1
+	fi
+	grep -qx 'new sibling' "$repo/local/sibling" || return 1
+	rm "$repo/local/sibling" || return 1
+	cp "$repo/README.md" "$TEST_ROOT/clean-readme" || return 1
+	printf 'new tracked edit\n' >>"$repo/README.md"
+	if bash "$HELPER" recover-clean --repo "$repo" --backup "$id" --confirm RECOVER_DIRTY_WORKTREE_CLEAN 2>/dev/null; then
+		return 1
+	fi
+	grep -qx 'new tracked edit' "$repo/README.md" || return 1
+	cp "$TEST_ROOT/clean-readme" "$repo/README.md" || return 1
+	bash "$HELPER" recover-clean --repo "$repo" --backup "$id" --confirm RECOVER_DIRTY_WORKTREE_CLEAN || return 1
+	printf 'PASS GH#43778 interrupted nested clean protects newer sibling and tracked edits before safe recovery\n'
 	bash "$HELPER" matches --repo "$repo" --backup "$id" || return 1
 	cmp -s "$saved" "$child/ignored.bin" || return 1
 	printf 'changed' >>"$dir/nested.tar"

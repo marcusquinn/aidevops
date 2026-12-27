@@ -1098,7 +1098,25 @@ rollback_clean() {
 	local repo_path="$1"
 	local backup_dir="$2"
 	local rolled_back_at=""
-	if ! restore_backup_state "$repo_path" "$backup_dir"; then
+	local already_restored=false
+	# The mutable clean marker is a recovery hint, not permission to reset
+	# newer edits. Accept an intact snapshot or a safe, verified clean target.
+	if [[ -s "$backup_dir/nested-roots.nul" ]]; then
+		local manifest="$backup_dir/manifest.tsv"
+		verify_backup_dir "$repo_path" "$backup_dir" || return 1
+		if [[ "$("$REAL_GIT" -C "$repo_path" rev-parse --verify HEAD)" != "$(manifest_value "$manifest" head)" ||
+			"$("$REAL_GIT" -C "$repo_path" symbolic-ref --quiet --short HEAD)" != "$(manifest_value "$manifest" branch)" ]]; then
+			print_error "Refusing interrupted nested clean recovery: branch or HEAD changed"
+			return 1
+		fi
+		if current_state_matches_backup "$repo_path" "$backup_dir"; then
+			already_restored=true
+		elif ! untracked_state_is_backup_copy "$repo_path" "$backup_dir"; then
+			printf 'CLEAN_ROLLBACK_REQUIRED_BACKUP_ID=%s\n' "$PARSED_BACKUP_ID" >&2
+			return 1
+		fi
+	fi
+	if [[ "$already_restored" == false ]] && ! restore_backup_state "$repo_path" "$backup_dir"; then
 		manifest_set "$backup_dir/manifest.tsv" clean_state rollback_failed || true
 		printf 'CLEAN_ROLLBACK_REQUIRED_BACKUP_ID=%s\n' "$PARSED_BACKUP_ID" >&2
 		return 1
