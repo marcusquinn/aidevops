@@ -27,7 +27,7 @@ function toolLines(frontmatter) {
   return lines;
 }
 
-function deniedTools(source) {
+export function deniedTools(source) {
   const frontmatter = /^---\n([\s\S]*?)\n---/.exec(source)?.[1];
   if (!frontmatter) return null;
   const denied = [];

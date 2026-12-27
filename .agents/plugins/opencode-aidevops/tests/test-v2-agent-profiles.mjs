@@ -12,6 +12,10 @@ import {
   registerV2ManagedDirectoryPermissions,
   registerV2PrimaryProfiles,
 } from "../v2-agent-profiles.mjs";
+import {
+  loadV2CustomPrimaryProfiles,
+  registerV2CustomPrimaryProfiles,
+} from "../v2-custom-primary-profiles.mjs";
 
 function editor(initial = []) {
   const agents = new Map(initial.map((agent) => [agent.id, agent]));
@@ -299,4 +303,51 @@ test("V2 configured denies honour isolate_external_reads, env overrides, and rej
   const malformed = editor([{ id: "Build+", permissions: [] }]);
   registerV2ManagedDirectoryPermissions(malformed, env, home, { repositoryDir: worktree });
   assert.equal(malformed.get("Build+").permissions.some((r) => r.resource === `${volumes}/**`), false);
+});
+
+test("V2 loads and registers synced custom primary profiles while rejecting symlink escapes (GH#43753)", (t) => {
+  const root = realpathSync(mkdtempSync(join(process.env.AIDEVOPS_TEMP_DIR || tmpdir(), "v2-custom-primary-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const agentsDir = join(root, "agents");
+  const userCustom = join(root, "user-custom");
+  const packDir = join(userCustom, "team-pack", "domain-ops");
+  const outsideDir = join(root, "outside");
+  for (const dir of [agentsDir, packDir, outsideDir]) mkdirSync(dir, { recursive: true });
+  symlinkSync(userCustom, join(agentsDir, "custom"));
+  writeFileSync(
+    join(agentsDir, "subagent-index.toon"),
+    "<!--TOON:agents[2]{name,file,purpose,model_tier,triggers}:\nBuild+,build-plus.md,Build,thinking,code\nPR,pr.md,PR,standard,pr\n-->",
+  );
+  writeFileSync(join(agentsDir, "build-plus.md"), "---\ndescription: Build\nmode: primary\n---\nCore Build");
+  writeFileSync(join(agentsDir, "pr.md"), "---\ndescription: PR\nmode: primary\n---\nCore PR");
+  writeFileSync(
+    join(packDir, "domain-ops.md"),
+    "---\ndescription: Domain operations primary\nmode: primary\ntools:\n  read: true\n  bash: false\n---\nDomain Ops Prompt",
+  );
+  symlinkSync(join(packDir, "domain-ops.md"), join(agentsDir, "domain-ops.md"));
+  // Non-primary file in custom/ should be ignored.
+  writeFileSync(join(packDir, "helper-sub.md"), "---\ndescription: Sub\nmode: subagent\n---\nSub");
+  symlinkSync(join(packDir, "helper-sub.md"), join(agentsDir, "helper-sub.md"));
+  // Symlink escaping outside custom/ or draft/ must be rejected.
+  writeFileSync(join(outsideDir, "escape.md"), "---\ndescription: Escape\nmode: primary\n---\nEscaped");
+  symlinkSync(join(outsideDir, "escape.md"), join(agentsDir, "escape.md"));
+
+  const core = loadV2PrimaryProfiles(agentsDir);
+  const custom = loadV2CustomPrimaryProfiles(agentsDir, new Set(core.map((p) => p.name)));
+  assert.deepEqual(custom.map((p) => p.name), ["Domain-Ops"]);
+  assert.equal(custom[0].description, "Domain operations primary");
+  assert.deepEqual(custom[0].denied, [
+    { action: "shell", resource: "*", effect: "deny" },
+    { action: "bash", resource: "*", effect: "deny" },
+  ]);
+
+  const target = editor([{ id: "build", mode: "primary", permissions: [] }]);
+  registerV2PrimaryProfiles(target, core, {}, undefined, { settingsFile: join(root, "absent.json") });
+  assert.equal(registerV2CustomPrimaryProfiles(target, custom), 1);
+  const registered = target.get("Domain-Ops");
+  assert.equal(registered.mode, "primary");
+  assert.equal(registered.hidden, false);
+  assert.deepEqual(registered.permissions, custom[0].denied);
+  assert.equal(target.get("Escape"), undefined);
+  assert.equal(target.get("Pr"), undefined);
 });
