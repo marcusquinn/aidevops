@@ -549,6 +549,12 @@ test_canary_output_validation_accepts_four_and_digit_only_in_answer() {
 	_check_canary_case "non-zero exit with digit 4 in error text fails" 1 1 \
 		'> Build+ · grok-4.6\nHTTP 404 error (code 4)\n'
 	_check_canary_case "non-zero exit with plain 4 fails" 1 1 '4\n'
+	_check_canary_case "non-zero exit with word Four fails" 1 1 'Four\n'
+	_check_canary_case "word in diagnostic fails" 1 0 'Four invalid arguments\n'
+	_check_canary_case "digit in diagnostic fails" 1 0 'Processed 4 requests\n'
+	_check_canary_case "echoed canary prompt fails" 1 0 'What is two plus two? Answer with the single word: Four\n'
+	_check_canary_case "formatted answer passes" 0 0 'The answer is **Four**.\r\n'
+	_check_canary_case "arithmetic answer passes" 0 0 '2 + 2 = 4.\n'
 	unset -f _check_canary_case
 	return 0
 }
