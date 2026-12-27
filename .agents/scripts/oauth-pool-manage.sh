@@ -240,14 +240,15 @@ cmd_check() {
 		printf '  Token endpoint: OK\n'
 	done
 
-	if [[ "$found_any" == "false" ]]; then
+	if [[ "$found_any" == "false" && "$provider" == "google" ]]; then
+		_pool_add_hint "$provider"
+	elif [[ "$found_any" == "false" ]]; then
 		print_info "No accounts in any pool."
 		echo ""
 		echo "To add an account:"
 		echo "  oauth-pool-helper.sh add anthropic    # Claude Pro/Max"
 		echo "  oauth-pool-helper.sh add openai       # ChatGPT Plus/Pro (device flow default)"
 		echo "  oauth-pool-helper.sh add cursor       # Cursor Pro (reads from IDE)"
-		echo "  oauth-pool-helper.sh add google       # Google AI Pro/Ultra/Workspace"
 		echo "  oauth-pool-helper.sh add xai          # xAI SuperGrok (device flow)"
 	fi
 	return 0
@@ -426,7 +427,7 @@ cmd_rotate() {
 
 	if [[ "$account_count" -lt 2 ]]; then
 		print_error "Cannot rotate: only ${account_count} account(s) in ${provider} pool. Need at least 2."
-		print_info "Add more accounts: oauth-pool-helper.sh add ${provider}"
+		_pool_add_hint "$provider"
 		return 1
 	fi
 
@@ -645,7 +646,8 @@ cmd_refresh() {
 		print_info "Restart OpenCode sessions to pick up refreshed credentials."
 	fi
 	if [[ "$had_failure" == "true" ]]; then
-		print_warning "Some accounts failed to refresh — may need re-auth via: oauth-pool-helper.sh add ${provider}"
+		print_warning "Some accounts failed to refresh."
+		_pool_add_hint "$provider" >&2
 		return 2
 	fi
 	if [[ "$had_any_failure" == "true" ]]; then
@@ -860,14 +862,15 @@ cmd_status() {
 		printf '%s' "$pool" | NOW_MS="$now_ms" PROV="$prov" python3 "$POOL_OPS" status-stats 2>/dev/null
 	done
 
-	if [[ "$found_any" == "false" ]]; then
+	if [[ "$found_any" == "false" && "$provider" == "google" ]]; then
+		_pool_add_hint "$provider"
+	elif [[ "$found_any" == "false" ]]; then
 		print_info "No accounts in any pool."
 		echo ""
 		echo "Add an account:"
 		echo "  aidevops model-accounts-pool add anthropic    # Claude Pro/Max"
 		echo "  aidevops model-accounts-pool add openai       # ChatGPT Plus/Pro (device flow default)"
 		echo "  aidevops model-accounts-pool add cursor       # Cursor Pro"
-		echo "  aidevops model-accounts-pool add google       # Google AI Pro/Ultra/Workspace"
 		echo "  aidevops model-accounts-pool add xai          # xAI SuperGrok (device flow)"
 		echo "  aidevops model-accounts-pool import claude-cli"
 	fi
@@ -907,8 +910,7 @@ cmd_assign_pending() {
 	if [[ "$pending_info" == "NONE" ]]; then
 		print_info "No pending token for ${provider}."
 		print_info "Pending tokens are created when OAuth completes but the email cannot be identified."
-		print_info "If you recently re-authenticated and it didn't take effect, try:"
-		print_info "  aidevops model-accounts-pool add ${provider}"
+		_pool_add_hint "$provider"
 		return 0
 	fi
 

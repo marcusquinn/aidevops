@@ -14,14 +14,13 @@ import { execSync } from "child_process";
 
 import {
   ANTHROPIC_CLIENT_ID, ANTHROPIC_REDIRECT_URI,
-  GOOGLE_CLIENT_ID, GOOGLE_REDIRECT_URI,
   OPENAI_CLIENT_ID, OPENAI_ISSUER, OPENAI_REDIRECT_URI,
 } from "./oauth-pool-constants.mjs";
 import { resolveAnthropicSeat } from "./oauth-pool-anthropic-org.mjs";
 
 import {
   ANTHROPIC_USER_AGENT, OPENCODE_USER_AGENT,
-  fetchTokenEndpoint, fetchOpenAITokenEndpoint, fetchGoogleTokenEndpoint,
+  fetchTokenEndpoint, fetchOpenAITokenEndpoint,
 } from "./oauth-pool-token-endpoint.mjs";
 
 import {
@@ -36,7 +35,7 @@ import {
 
 import {
   injectPoolToken, injectOpenAIPoolToken,
-  injectCursorPoolToken, injectGooglePoolToken,
+  injectCursorPoolToken,
 } from "./oauth-pool.mjs";
 
 async function resolveAnthropicEmail(accessToken) {
@@ -156,42 +155,5 @@ export async function handleCursorAuthorize(email, client) {
     provider: "cursor", client, email: resolvedEmail,
     tokenData: { refresh: creds.refresh || "", access: creds.access, expires: tokenInfo.expiresAt || (Date.now() + 3600_000) },
     injectFn: injectCursorPoolToken, successExtras: { key: "cursor-pool" },
-  });
-}
-
-// NOTE: expectedState cannot be validated in this flow. GOOGLE_REDIRECT_URI is
-// the OOB (urn:ietf:wg:oauth:2.0:oob) redirect, which causes Google to display
-// the authorization code directly in the browser page rather than performing an
-// HTTP redirect. Because there is no redirect, the state nonce is never returned
-// to our process. We still include state in the authorize URL to prevent
-// redirect-level CSRF; the absence of callback-side validation is an inherent
-// limitation of the OOB grant type, not a fixable bug in this code.
-// eslint-disable-next-line no-unused-vars
-export async function handleGoogleCallback(code, pkce, expectedState, email, client) {
-  const authCode = code?.trim();
-  if (!authCode || authCode.length < 5) return { type: "failed" };
-  const result = await fetchGoogleTokenEndpoint(
-    JSON.stringify({
-      code: authCode, grant_type: "authorization_code",
-      client_id: GOOGLE_CLIENT_ID, redirect_uri: GOOGLE_REDIRECT_URI,
-      code_verifier: pkce.verifier,
-    }),
-    "Google token exchange",
-  );
-  if (!result.ok) return { type: "failed" };
-  const json = await result.json();
-  let resolvedEmail = email;
-  if (json.id_token && resolvedEmail === "unknown") {
-    resolvedEmail = resolveEmailFromJWTClaims(json.id_token) || "unknown";
-    if (resolvedEmail !== "unknown") console.error(`[aidevops] OAuth pool: resolved Google email ${resolvedEmail} from ID token`);
-  }
-  if (resolvedEmail === "unknown" && json.access_token) {
-    resolvedEmail = (await resolveEmailFromEndpoint(json.access_token, "https://www.googleapis.com/oauth2/v3/userinfo")) || "unknown";
-    if (resolvedEmail !== "unknown") console.error(`[aidevops] OAuth pool: resolved Google email ${resolvedEmail}`);
-  }
-  return saveAccountAndInject({
-    provider: "google", client, email: resolvedEmail,
-    tokenData: { refresh: json.refresh_token || "", access: json.access_token, expires: Date.now() + (json.expires_in || 3600) * 1000 },
-    envKey: "GOOGLE_OAUTH_ACCESS_TOKEN", injectFn: injectGooglePoolToken,
   });
 }

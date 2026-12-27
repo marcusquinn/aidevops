@@ -22,7 +22,7 @@
  *   - anthropic: Claude Pro/Max accounts (claude.ai OAuth)
  *   - openai: ChatGPT Plus/Pro accounts (auth.openai.com OAuth)
  *   - cursor: Cursor Pro accounts (cursor-agent CLI + local proxy sidecar)
- *   - google: Google AI Pro/Ultra/Workspace (ADC bearer token)
+ *   - google: legacy accounts only (no subscription enrollment)
  *
  * References:
  *   - Built-in auth plugin: opencode-anthropic-auth@0.0.13
@@ -79,7 +79,7 @@ export {
 // Auth hooks & provider registration
 export {
   createPoolAuthHook, createOpenAIPoolAuthHook,
-  createCursorPoolAuthHook, createGooglePoolAuthHook,
+  createCursorPoolAuthHook,
   registerPoolProvider,
 } from "./oauth-pool-auth.mjs";
 

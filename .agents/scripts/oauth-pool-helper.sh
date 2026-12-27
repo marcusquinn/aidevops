@@ -7,7 +7,7 @@
 # accounts when the OpenCode TUI auth hooks are unavailable.
 #
 # Usage:
-#   oauth-pool-helper.sh add [anthropic|openai|cursor|google|xai]       # Add account via OAuth/device flow
+#   oauth-pool-helper.sh add [anthropic|openai|cursor|xai]       # Add account via OAuth/device flow
 #   oauth-pool-helper.sh check [anthropic|openai|cursor|google|xai|all] # Health check all accounts
 #   oauth-pool-helper.sh list [anthropic|openai|cursor|google|xai|all]  # List accounts
 #   oauth-pool-helper.sh remove <provider> <email> [--org O]            # Remove an account (O picks one seat)
@@ -22,7 +22,7 @@
 #           No token values are printed to stdout/stderr.
 #
 # Sub-libraries (sourced below):
-#   oauth-pool-add.sh      — add account flows (anthropic, openai, cursor, google, xai)
+#   oauth-pool-add.sh      — add account flows (anthropic, openai, cursor, xai)
 #   oauth-pool-manage.sh   — check/list/remove/rotate/refresh/status/etc.
 #   oauth-pool-diagnose.sh — help text and full pipeline diagnostics
 
@@ -77,17 +77,6 @@ OPENAI_TOKEN_ENDPOINT="https://auth.openai.com/oauth/token"
 OPENAI_AUTHORIZE_URL="https://auth.openai.com/oauth/authorize"
 OPENAI_REDIRECT_URI="http://localhost:1455/auth/callback"
 OPENAI_SCOPES="openid profile email offline_access"
-
-# Google OAuth (AI Pro/Ultra/Workspace subscription accounts)
-# Client ID is the Google Cloud OAuth2 client for Gemini CLI / AI Studio.
-# Tokens are injected as ADC bearer tokens (GOOGLE_OAUTH_ACCESS_TOKEN env var)
-# which Gemini CLI, Vertex AI SDK, and generativelanguage.googleapis.com pick up.
-GOOGLE_CLIENT_ID="681255809395-oo8ft6t5t0rnmhfqgpnkqtev5b9a2i5j.apps.googleusercontent.com"
-GOOGLE_TOKEN_ENDPOINT="https://oauth2.googleapis.com/token"
-GOOGLE_AUTHORIZE_URL="https://accounts.google.com/o/oauth2/v2/auth"
-GOOGLE_REDIRECT_URI="urn:ietf:wg:oauth:2.0:oob"
-GOOGLE_SCOPES="https://www.googleapis.com/auth/generative-language https://www.googleapis.com/auth/cloud-platform openid email profile"
-GOOGLE_HEALTH_CHECK_URL="https://generativelanguage.googleapis.com/v1beta/models?pageSize=1"
 
 # xAI OAuth (SuperGrok subscription via OAuth2 device flow, GH#42547)
 # Alignment: matches @opencode/cli 2.4.6 opencode.provider.xai OAuth contract.

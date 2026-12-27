@@ -9,11 +9,10 @@ import { registerPoolProvider } from "../oauth-pool-auth.mjs";
 test("registerPoolProvider remains available through the auth module", () => {
   const config = {};
 
-  assert.equal(registerPoolProvider(config), 4);
+  assert.equal(registerPoolProvider(config), 3);
   assert.deepEqual(Object.keys(config.provider).sort(), [
     "anthropic-pool",
     "cursor-pool",
-    "google-pool",
     "openai-pool",
   ]);
   assert.equal(config.provider["openai-pool"].npm, "@ai-sdk/openai");
@@ -34,7 +33,7 @@ test("registerPoolProvider repairs stale definitions without dropping extras", (
     },
   };
 
-  assert.equal(registerPoolProvider(config), 4);
+  assert.equal(registerPoolProvider(config), 3);
   assert.equal(config.provider["anthropic-pool"].name, "Anthropic Pool (Account Management)");
   assert.deepEqual(config.provider["anthropic-pool"].options, { custom: true });
 });

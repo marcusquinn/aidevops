@@ -12,7 +12,7 @@ import { existsSync } from "fs";
 import {
   getAccounts, getPendingToken, getPoolFilePath, poolAccountKey, poolAccountLabel,
 } from "./oauth-pool-storage.mjs";
-import { resolvePoolFile } from "./oauth-pool-constants.mjs";
+import { GOOGLE_POOL_HINT, resolvePoolFile } from "./oauth-pool-constants.mjs";
 import { describeUsage } from "./oauth-pool-ordering.mjs";
 import { getEndpointCooldownValue } from "./oauth-pool-token-endpoint.mjs";
 export {
@@ -32,6 +32,7 @@ const POOL_PROVIDERS = new Set(["anthropic", "openai", "xai", "cursor", "google"
 export function assertNoSentinelWithoutPoolAccounts(provider, vars, poolPath, env = process.env) {
   if (!vars) return;
   if (env[vars[0]] !== "aidevops-oauth-pool" && env[vars[1]] !== "oauth-pool") return;
+  if (provider === "google") throw new Error(GOOGLE_POOL_HINT);
   const configured = env.AIDEVOPS_OAUTH_POOL_FILE || "";
   if (configured && !existsSync(configured) && existsSync(`${configured}.migrated`)) {
     throw new Error(`[aidevops] OAuth pool for ${provider} moved (${configured}.migrated); run 'opencode2 service restart' to use ${poolPath}.`);
@@ -43,6 +44,7 @@ export function assertNoSentinelWithoutPoolAccounts(provider, vars, poolPath, en
 }
 
 export function poolAccountAddCommand(provider) {
+  if (provider === "google") return GOOGLE_POOL_HINT;
   const selected = POOL_PROVIDERS.has(provider) ? provider : "anthropic";
   if (process.env.AIDEVOPS_OPENCODE_PROFILE === "v2") {
     if (selected !== "anthropic" && selected !== "openai" && selected !== "xai") {
@@ -56,6 +58,11 @@ export function poolAccountAddCommand(provider) {
     return `AIDEVOPS_OAUTH_POOL_FILE=${quotedFile} ${mode}aidevops model-accounts-pool add ${selected}`;
   }
   return `aidevops model-accounts-pool add ${selected}`;
+}
+
+export function poolAccountAddHint(provider) {
+  const command = poolAccountAddCommand(provider);
+  return provider === "google" ? command : `To add an account, run \`${command}\`.`;
 }
 
 function shouldShowSeatUsage(provider, account) {
@@ -111,7 +118,7 @@ export function poolActionStatus(provider, accounts, hint, now) {
 
 export async function poolActionRotate(client, provider, accounts, resolveInjectFn) {
   if (accounts.length < 2) {
-    return `Cannot rotate: only ${accounts.length} account(s). Add more with \`${poolAccountAddCommand(provider)}\`.`;
+    return `Cannot rotate: only ${accounts.length} account(s). ${poolAccountAddHint(provider)}`;
   }
   const current = [...accounts].sort((a, b) => new Date(b.lastUsed || 0) - new Date(a.lastUsed || 0))[0];
   // Skip by seat key, not email, so same-email seats rotate (GH#38959).

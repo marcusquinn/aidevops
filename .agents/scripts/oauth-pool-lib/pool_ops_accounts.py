@@ -252,7 +252,9 @@ def cmd_status_stats() -> None:
     print(f"  Rate limited   : {rate_lim}")
     print(f"  Auth errors    : {auth_err}")
     if available == 0 and total > 0:
-        if auth_err > 0:
+        if prov == "google":
+            print("  WARNING: Google pool enrollment is retired. Use agy or a billing-backed Gemini API key.")
+        elif auth_err > 0:
             # reset-cooldowns marks auth-error accounts idle without
             # validating credentials, so it must not be the recovery advice.
             print(
