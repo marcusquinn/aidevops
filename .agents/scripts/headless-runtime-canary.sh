@@ -508,7 +508,7 @@ _canary_output_is_success() {
 	local fail_cache_file="$3"
 	local fail_reason_file="$4"
 	local canary_exit="${5:-1}"
-	[[ -f "$canary_output" ]] || return 1
+	[[ "$canary_exit" == "0" && -f "$canary_output" ]] || return 1
 
 	# GH#43741: strip ANSI escapes, CRs, and OpenCode run header lines
 	# (e.g. "> Build+ · grok-4.6") before matching so a digit in the model
@@ -520,22 +520,18 @@ _canary_output_is_success() {
 		grep -vE '^[[:space:]]*>[[:space:]]' || true)
 	[[ -n "$answer_text" ]] || return 1
 
-	local matched=0
-	if grep -qwi 'four' <<<"$answer_text"; then
-		matched=1
-	elif [[ "$canary_exit" == "0" ]] &&
-		grep -qE '(^|[[:space:](*"'\''=:;])4($|[[:space:])*"'\'',!?:;]|\.[[:space:])*"'\'',!?:;]*$|\.[[:space:]])' <<<"$answer_text"; then
-		matched=1
-		if declare -F classify_failure_reason >/dev/null 2>&1; then
-			case "$(classify_failure_reason "$canary_output")" in
-			access_denied | auth_error | quota_exceeded | rate_limit | provider_error | model_unavailable)
-				matched=0
-				;;
-			esac
-		fi
-	fi
-	if [[ "$matched" -ne 1 ]]; then
-		return 1
+	# GH#43759: the prompt itself contains "Four". Require a complete answer
+	# line, not the prompt, a diagnostic count or an arbitrary substring.
+	local subject='((the[[:space:]]+)?answer|two[[:space:]]+plus[[:space:]]+two|2[[:space:]]*[+][[:space:]]*2)'
+	local separator='([[:space:]]+(is|equals)[[:space:]]+|[[:space:]]*[:=][[:space:]]*)'
+	local answer="[(\"'\`*]*(four|4)[)\"'\`*]*[.!]?"
+	grep -Eiqx "[[:space:]]*(${subject}${separator})?${answer}[[:space:]]*" <<<"$answer_text" || return 1
+	if declare -F classify_failure_reason >/dev/null 2>&1; then
+		case "$(classify_failure_reason "$canary_output")" in
+		access_denied | auth_error | quota_exceeded | rate_limit | provider_error | model_unavailable)
+			return 1
+			;;
+		esac
 	fi
 	mkdir -p "${STATE_DIR}" 2>/dev/null || true
 	date +%s >"$cache_file"
