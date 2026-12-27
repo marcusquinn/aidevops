@@ -37,19 +37,32 @@ def disjoint(roots, paths):
         require(not overlap, "tracked or ordinary path overlaps a protected nested repository")
 
 
+def mount_identity(fd):
+    device = os.fstat(fd).st_dev
+    if sys.platform != "linux":
+        return device, None
+    # A Linux bind mount (including a single file) can retain the parent's
+    # st_dev. Check the opened descriptor, never a re-resolved pathname.
+    with Path(f"/proc/self/fdinfo/{fd}").open(encoding="ascii") as lines:
+        for line in lines:
+            if line.startswith("mnt_id:"):
+                return device, int(line.partition(":")[2])
+    raise ValueError("cannot verify nested mount identity")
+
+
 @contextmanager
 def directory(parent, path):
     # Pin each component, not just the leaf. A gitfile is data, not a path
     # to resolve. Neither a symlink nor a mount may extend the capture.
     fd = os.dup(parent)
     try:
+        mount = mount_identity(fd)
         for part in path.split("/"):
             require(part not in ("", ".", ".."), "invalid nested path")
             child = os.open(part, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
-            device = os.fstat(fd).st_dev
             os.close(fd)
             fd = child
-            require(os.fstat(fd).st_dev == device, "nested repository crosses a mount")
+            require(mount_identity(fd) == mount, "nested repository crosses a mount")
         yield fd
     finally:
         os.close(fd)
@@ -88,6 +101,7 @@ def add_file(archive, budget, fd, name, path, info):
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     with os.fdopen(os.open(name, flags, dir_fd=fd), "rb") as source:
         require(os.path.samestat(info, os.fstat(source.fileno())), "nested file replaced")
+        require(mount_identity(source.fileno()) == mount_identity(fd), "nested file crosses a mount")
         archive.addfile(item, source)
         after = os.fstat(source.fileno())
         require(info.st_ctime_ns == after.st_ctime_ns, "nested file changed during capture")
