@@ -69,13 +69,25 @@ Google pool enrollment is retired. Existing entries remain available for managem
 Gemini requests. Do not import, proxy or reuse Antigravity credentials.
 
 - Use the official Antigravity runtime (`agy` or ACP) for Antigravity access.
-- For work requiring paid data terms, choose **Gemini API key** in OpenCode
-  `/connect` and use a project with active Cloud Billing.
+- For paid data terms, use **OpenCode V2 with the native Google provider**.
+  In `/connect`, choose **Gemini API key** for a project with active Cloud Billing.
 - For eligible personal Ultra subscribers only, [OpenCode](https://opencode.ai/docs/providers/#google)
   offers `/connect` → **Google AI Ultra plan** → **Sign in with Google (AI Ultra)**.
   Check that the consent screen names OpenCode. Pro and Workspace do not qualify.
   Check [current pilot availability](https://aistudio.google.com/docs/google-ai-plan-in-other-apps)
   before connecting; the initial pilot runs through 9 January 2027.
+
+**Verify the paid route before sending work.** Use a V2 profile isolated from
+V1 settings. Check the effective Google endpoint, including project overrides.
+If it points to loopback or another proxy, stop. V1 can restore its loopback
+`provider.google.api` after discovering models from retained accounts, even
+with a key set. The aidevops proxy strips `x-goog-api-key` and uses a pool
+token instead. Editing the V1 endpoint once is not a reliable cutover.
+
+With permission to incur API charges, send a non-sensitive test prompt through
+the selected Gemini model. Match the request to the intended key in that
+project's API usage metrics. If attribution is unclear, treat the paid route
+as unverified. A successful response alone does not identify the billing project.
 
 **Privacy warning:** Even though Ultra is paid, third-party plan requests use
 [Unpaid Services terms](https://aistudio.google.com/docs/terms#unpaid-services).

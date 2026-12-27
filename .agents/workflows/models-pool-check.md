@@ -28,7 +28,8 @@ Run in parallel: `oauth-pool-helper.sh check` (pool state) and `claude auth stat
 
 **Google exception for all paths:** Never add or re-add Google pool accounts,
 or remove an existing entry as a repair. Use official `agy`, a billing-backed
-Gemini API key, or OpenCode `/connect` → **Google AI Ultra plan** if eligible.
+Gemini API key through native OpenCode V2, or OpenCode `/connect` →
+**Google AI Ultra plan** if eligible. Skip paths A–D for Google sign-in.
 Before sign-in, explain that Google may review submitted code, prompts, tool calls
 and responses for model training. See [Gemini data terms and eligibility](../tools/credentials/auth-troubleshooting.md#google-gemini).
 
@@ -72,4 +73,14 @@ Give one fix at a time:
 
 ### Step 3: Verify
 
-After any add, import, remove, or re-auth: run `oauth-pool-helper.sh check` and report the result.
+For Google sign-in, confirm the active account in `agy` or the selected
+Google connection in OpenCode. For an API key, follow the
+[paid route verification](../tools/credentials/auth-troubleshooting.md#google-gemini).
+For Antigravity or Ultra, test a non-sensitive prompt in that runtime with
+the intended account and model when authorized. Report the runtime, route
+and result without credentials. If the route cannot be confirmed, report it
+as unverified.
+
+After pool changes, run `oauth-pool-helper.sh check` and report pool health
+separately. Neither a healthy legacy account nor an empty pool verifies
+native Google sign-in.
