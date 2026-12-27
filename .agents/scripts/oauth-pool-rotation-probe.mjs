@@ -67,6 +67,7 @@ export function buildRequestHeaders(input, init, token) {
 export function transformRequestBody(body) { return body; }
 export function addBetaQueryParam(input) { return input; }
 export function transformResponseStream(response) { return response; }
+export async function inspectAnthropicBadRequest() { throw new Error("Unexpected HTTP 400 in rotation probe"); }
 `;
 
 const harness = `

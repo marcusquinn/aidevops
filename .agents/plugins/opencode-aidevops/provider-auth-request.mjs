@@ -4,11 +4,46 @@
  */
 
 import { getAnthropicUserAgent, DETECTED_STAINLESS_PACKAGE_VERSION } from "./oauth-pool.mjs";
+import { DETECTED_CLAUDE_VERSION } from "./oauth-pool-token-endpoint.mjs";
 import { loadCCHConstants } from "./provider-auth-cch.mjs";
+import { jsonResponse } from "./response-helpers.mjs";
 
 export { TOOL_PREFIX } from "./provider-auth-tool-names.mjs";
 export { injectIntentParameter, transformRequestBody } from "./provider-auth-body.mjs";
 export { transformResponseStream } from "./provider-auth-stream.mjs";
+
+// GH#43745: a client-version rejection applies to every seat. Check the
+// structured code before the legacy "third-party" billing text heuristic.
+export async function inspectAnthropicBadRequest(response) {
+  const unchanged = { response, billingError: false };
+  if (response.status !== 400) return unchanged;
+  let body;
+  try {
+    body = await response.clone().json();
+  } catch {
+    return unchanged;
+  }
+  const error = body?.error;
+  if (typeof error?.message !== "string") return unchanged;
+  const code = error.details?.error_code ?? error.error_code ?? body.error_code;
+  if (code !== "claude_code_version_too_old") {
+    const billingError = error.type === "invalid_request_error" && /third-party/i.test(error.message);
+    return { response, billingError };
+  }
+
+  const action = DETECTED_CLAUDE_VERSION
+    ? `Update Claude Code (detected ${DETECTED_CLAUDE_VERSION}) on the OpenCode host.`
+    : "Install Claude Code on the OpenCode host and make sure claude is on the service's PATH.";
+  error.message = `${error.message} ${action} Check claude --version there and restart the OpenCode service.`;
+  const headers = new Headers(response.headers);
+  headers.delete("content-length");
+  headers.delete("content-encoding");
+  headers.delete("transfer-encoding");
+  return {
+    response: jsonResponse(body, { status: response.status, statusText: response.statusText, headers }),
+    billingError: false,
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Tool name namespace

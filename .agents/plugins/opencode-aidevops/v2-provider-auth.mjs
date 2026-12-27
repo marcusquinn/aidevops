@@ -12,7 +12,7 @@ import {
   selectRuntimePoolAccount,
 } from "./oauth-pool.mjs";
 import { assertNoSentinelWithoutPoolAccounts } from "./oauth-pool-display.mjs";
-import { transformResponseStream } from "./provider-auth-request.mjs";
+import { inspectAnthropicBadRequest, transformResponseStream } from "./provider-auth-request.mjs";
 import {
   isOpenAIAuthFailureResponse,
   isOpenAIUsageLimitResponse,
@@ -217,7 +217,10 @@ function createHttpResponseHook(runtime) {
       runtime.rejectAccount(provider, account);
       runtime.retryState.set(key, { seat: poolAccountKey(account), delay: 0 });
     }
-    if (provider === "anthropic") event.response = transformResponseStream(event.response);
+    if (provider === "anthropic") {
+      const { response } = await inspectAnthropicBadRequest(event.response);
+      event.response = transformResponseStream(response);
+    }
   };
 }
 

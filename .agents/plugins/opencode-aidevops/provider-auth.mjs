@@ -35,7 +35,9 @@ import {
   recoverFromExhaustion, refreshSessionOwnAccount,
 } from "./provider-auth-pool-recovery.mjs";
 import { isAuthRejectionStatus, recoverAuthRejection } from "./provider-auth-rejection-recovery.mjs";
-import { buildRequestHeaders, transformRequestBody, addBetaQueryParam, transformResponseStream } from "./provider-auth-request.mjs";
+import {
+  buildRequestHeaders, transformRequestBody, addBetaQueryParam, transformResponseStream, inspectAnthropicBadRequest,
+} from "./provider-auth-request.mjs";
 import { usageUpdateFromHeaders } from "./oauth-pool-ordering.mjs";
 import { createCacheKeepalive } from "./cache-keepalive.mjs";
 
@@ -251,22 +253,6 @@ function zeroOutModelCosts(provider) {
 }
 
 /**
- * Check if a response body contains the "third-party apps" billing error.
- * Clones the response so the original remains consumable for the caller.
- * @param {Response} response @returns {Promise<boolean>}
- */
-async function isThirdPartyBillingError(response) {
-  if (response.status !== 400) return false;
-  try {
-    const cloned = response.clone();
-    const body = await cloned.json();
-    return body?.error?.type === "invalid_request_error" &&
-      typeof body?.error?.message === "string" &&
-      body.error.message.toLowerCase().includes("third-party");
-  } catch { return false; }
-}
-
-/**
  * Handle 400 "third-party apps" billing error: rotate to another account.
  * This error means Anthropic classified the connection as third-party,
  * which fails when the account doesn't have "extra usage" enabled.
@@ -337,13 +323,20 @@ async function executeAuthenticatedFetch(client, getAuth, input, init, sessionAc
       accessToken, sessionAccountKey: currentKey, ctx, triedKeys,
     }));
   }
-  if (response.status === 400 && await isThirdPartyBillingError(response)) {
+  const beforeRotation = response;
+  const failure = response.status === 400 ? await inspectAnthropicBadRequest(response) : null;
+  if (failure?.billingError) {
     ({ response, sessionAccountKey: currentKey } = await handle400ThirdPartyRecovery(client, response, accessToken, currentKey, ctx));
   }
   if (response.status === 429) {
     ({ response, sessionAccountKey: currentKey } = await handle429Recovery(client, response, {
       accessToken, sessionAccountKey: currentKey, requestCtx: ctx, triedKeys,
     }));
+  }
+  // A billing or rate-limit retry can itself reach the model's version gate.
+  if (response.status === 400) {
+    const finalError = response === beforeRotation ? failure : await inspectAnthropicBadRequest(response);
+    response = finalError.response;
   }
   recordSeatUsage(currentKey, response);
   cacheKeepalive.recordRequest(sessionID, {

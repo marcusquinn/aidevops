@@ -96,6 +96,32 @@ function makeAccount(email, access, overrides = {}) {
   };
 }
 
+test("a Claude Code version gate is not a third-party billing failure (GH#43745)", async (t) => {
+  const active = makeAccount("first@example.com", "first-token", { status: "active" });
+  const fixture = createPoolFixture(t, [active, makeAccount("second@example.com", "second-token")]);
+  const authSetCalls = [];
+  let requests = 0;
+  globalThis.fetch = async () => {
+    requests++;
+    return Response.json({
+      error: {
+        type: "invalid_request_error",
+        message: "This third-party client needs Claude Code 2.1.290 or newer.",
+        details: { error_code: "claude_code_version_too_old" },
+      },
+    }, { status: 400 });
+  };
+  const hook = await loadHook(authSetCalls);
+  const auth = await hook.loader(async () => ({ ...active, type: "oauth" }), { models: {} });
+  const result = await auth.fetch("https://api.anthropic.com/v1/messages", { method: "POST", body: "{}" });
+  assert.equal(result.status, 400);
+  assert.match((await result.json()).error.message, /2\.1\.290 or newer\. (Install|Update) Claude Code/);
+  assert.equal(requests, 1);
+  assert.equal(fixture.refreshCount(), 0);
+  assert.deepEqual(authSetCalls, []);
+  assert.equal(fixture.readPool()[0].status, "active");
+});
+
 test("403 oauth_not_allowed_for_organization skips refresh, marks seat auth-error, and rotates", async (t) => {
   const blocked = makeAccount("blocked@example.com", "blocked-token", { status: "active" });
   const healthy = makeAccount("healthy@example.com", "healthy-token");
