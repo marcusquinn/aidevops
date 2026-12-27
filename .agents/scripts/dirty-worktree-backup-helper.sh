@@ -476,7 +476,7 @@ capture_state() {
 	local index_path=""
 	local temp_index="$capture_dir/worktree.index"
 	local link_backup=""
-	local stage_mode="-A"
+	local -a stage_args=(-A -- .)
 
 	mkdir -p "$capture_dir/untracked"
 	CAPTURE_HEAD=$("$REAL_GIT" -C "$repo_path" rev-parse --verify 'HEAD^{commit}') || return 1
@@ -489,8 +489,9 @@ capture_state() {
 	# In v4 the filesystem payload owns all untracked data. Git only records
 	# tracked edits: no unborn staging, gitlinks, or duplicate sibling writes.
 	inventory_untracked_files "$repo_path" "$capture_dir" || return 1
-	[[ ! -s "$capture_dir/nested-roots.nul" ]] || stage_mode="-u"
-	GIT_INDEX_FILE="$temp_index" "$REAL_GIT" -C "$repo_path" add "$stage_mode" -- . || return 1
+	# No pathspec: an empty index has nothing matching "." for add -u.
+	[[ ! -s "$capture_dir/nested-roots.nul" ]] || stage_args=(-u)
+	GIT_INDEX_FILE="$temp_index" "$REAL_GIT" -C "$repo_path" add "${stage_args[@]}" || return 1
 	CAPTURE_WORKTREE_TREE=$(GIT_INDEX_FILE="$temp_index" "$REAL_GIT" -C "$repo_path" write-tree) || return 1
 	rm -f "$temp_index"
 
