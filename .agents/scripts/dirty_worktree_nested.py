@@ -4,6 +4,7 @@
 """Protect untracked Git roots in place. Never extract over a live repository."""
 
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -162,14 +163,19 @@ def main(action, git, repo, backup_path, *targets):
     backup = Path(backup_path)
     roots = names((backup / "nested-roots.nul").read_bytes())
     require(roots and action in ("capture", "preflight", "live", "clean"), "invalid nested check")
+    executable = shutil.which(git)
+    if not executable or not os.path.isabs(executable):
+        raise ValueError("native Git executable unavailable")
 
     def output(*args):
-        return names(subprocess.check_output([git, "-C", repo, *args]))
+        argv = [executable, "-C", repo, *args]
+        return names(subprocess.check_output(argv))  # nosec B603 -- resolved Git, fixed read commands, no shell
 
     if action in ("capture", "preflight"):
         disjoint(roots, names((backup / "untracked-files.nul").read_bytes()))
         disjoint(roots, output("ls-files", "--cached", "-z"))
         for target in ("HEAD", *targets):
+            require(not target.startswith("-"), "invalid nested tree reference")
             disjoint(roots, output("ls-tree", "-r", "--name-only", "-z", target))
     if action == "clean":
         status = output("status", "--porcelain=v1", "--untracked-files=all", "-z")

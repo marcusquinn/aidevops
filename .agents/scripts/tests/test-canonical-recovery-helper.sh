@@ -1826,13 +1826,16 @@ test_nested_sync() {
 	"$TEST_NATIVE_GIT" -C "$UNT_REPO" config core.hooksPath "$ROOT/nested-hooks" || return 1
 	local hook="$ROOT/nested-hooks/reference-transaction"
 	local drift=""
-	printf '%s\n' '#!/bin/sh' 'test "$1" = committed || exit 0' \
-		"grep -q ' $before refs/heads/main\$' || exit 0" \
-		'printf "new edit\n" >drafts/ordinary' \
-		'if test "$DRIFT" = both; then printf "nested edit\n" >active/scratch.txt; fi' >"$hook"
+	cat >"$hook" <<'HOOK'
+#!/bin/sh
+test "$1" = committed || exit 0
+grep -q " $RESTORE_TIP refs/heads/main$" || exit 0
+printf "new edit\n" >drafts/ordinary
+if test "$DRIFT" = both; then printf "nested edit\n" >active/scratch.txt; fi
+HOOK
 	chmod +x "$hook" || return 1
 	for drift in both sibling; do
-		if DRIFT="$drift" bash "$DIRTY_HELPER" restore --repo "$UNT_REPO" --backup "$id" \
+		if RESTORE_TIP="$before" DRIFT="$drift" bash "$DIRTY_HELPER" restore --repo "$UNT_REPO" --backup "$id" \
 			--confirm RESTORE_DIRTY_WORKTREE_BACKUP 2>/dev/null; then
 			return 1
 		fi
@@ -1847,8 +1850,12 @@ test_nested_sync() {
 	rm "$hook" || return 1
 	printf 'PASS GH#43778 post-ref restore refusal retains intervening sibling and nested edits\n'
 	hook="$ROOT/nested-hooks/post-index-change"
-	printf '%s\n' '#!/bin/sh' 'test ! -f incoming.txt || exit 0' \
-		'printf "index edit\n" >drafts/ordinary' 'rm "$0"' >"$hook"
+	cat >"$hook" <<'HOOK'
+#!/bin/sh
+test ! -f incoming.txt || exit 0
+printf "index edit\n" >drafts/ordinary
+rm "$0"
+HOOK
 	chmod +x "$hook" || return 1
 	if bash "$DIRTY_HELPER" restore --repo "$UNT_REPO" --backup "$id" --confirm RESTORE_DIRTY_WORKTREE_BACKUP 2>/dev/null; then
 		return 1
@@ -1892,8 +1899,11 @@ test_nested_overlaps() {
 	"$TEST_NATIVE_GIT" -C "$UNT_REPO" branch overlapping origin/main || return 1
 	"$TEST_NATIVE_GIT" -C "$UNT_PEER" rm -q active/new.txt || return 1
 	unt_push_peer_commit disjoint.txt 'safe new tip'
-	printf '%s\n' '#!/bin/sh' 'test -f disjoint.txt || exit 0' \
-		'"$AIDEVOPS_REAL_GIT_BIN" symbolic-ref HEAD refs/heads/overlapping' >"$ROOT/nested-hooks/post-index-change"
+	cat >"$ROOT/nested-hooks/post-index-change" <<'HOOK'
+#!/bin/sh
+test -f disjoint.txt || exit 0
+"$AIDEVOPS_REAL_GIT_BIN" symbolic-ref HEAD refs/heads/overlapping
+HOOK
 	chmod +x "$ROOT/nested-hooks/post-index-change" || return 1
 	if output=$(bash "$HELPER" sync-mirror --repo "$UNT_REPO" --issue 43778 \
 		--confirm SYNCHRONIZE_CANONICAL_MIRROR 2>&1); then
