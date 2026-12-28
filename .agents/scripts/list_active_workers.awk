@@ -20,8 +20,18 @@ function is_launcher(cmd) {
     return cmd ~ /^(([^[:space:]]*\/)?(bash|sh)[[:space:]]+)?([^[:space:]]*\/)?headless-runtime-helper\.sh[[:space:]]+run([[:space:]]|$)/
 }
 
+function is_sandbox_wrapper(cmd) {
+    return cmd ~ /^(([^[:space:]]*\/)?(bash|sh)[[:space:]]+)?([^[:space:]]*\/)?sandbox-exec-helper\.sh([[:space:]]|$)/
+}
+
 function is_runtime(cmd) {
     return cmd ~ /^(([^[:space:]]*\/)?(node|bun)[[:space:]]+)?([^[:space:]]*\/)?\.?opencode[[:space:]]+run([[:space:]]|$)/ || cmd ~ /^([^[:space:]]*\/)?(claude|Claude|agy)([[:space:]]|$)/
+}
+
+function join_fields(start_col,    out, idx) {
+    out = ""
+    for (idx = start_col; idx <= NF; idx++) out = out (out == "" ? "" : " ") $idx
+    return out
 }
 
 # Return true only if the whole known ancestry avoids non-worker launchers.
@@ -73,10 +83,19 @@ function remember(key, identity, rank, output) {
 
     stat_column = watchdog ? 4 : 3
     time_column = stat_column + 1
-    cmd = ""
-    for (i = time_column + 1; i <= NF; i++) cmd = cmd (cmd == "" ? "" : " ") $i
+    cmd = join_fields(time_column + 1)
+    exec_cmd = cmd
+    if (!watchdog) {
+        if ($2 ~ /^[0-9]+$/ && $4 ~ /^[0-9-]+:[0-9]/) {
+            exec_cmd = cmd
+        } else if ($2 ~ /^[0-9]+$/ && $3 ~ /^[0-9-]+:[0-9]/) {
+            exec_cmd = join_fields(4)
+        } else {
+            exec_cmd = join_fields(2)
+        }
+    }
     stat = $stat_column
-    metadata = cmd
+    metadata = exec_cmd
     role = ""
     if (watchdog && is_launcher(cmd)) {
         # Launcher prompt arguments are opaque, not identity or role evidence.
@@ -101,10 +120,12 @@ function remember(key, identity, rank, output) {
         if (role != "" && role != "worker") next
     }
 
-    is_headless_wrapper = ($0 ~ /(^|[[:space:]\/])headless-runtime-helper\.sh([[:space:]]|$)/ && $0 ~ /(^|[[:space:]])run([[:space:]]|$)/ && $0 ~ /--role[[:space:]]+worker/)
-    if (watchdog) is_headless_wrapper = is_launcher(cmd) && role == "worker"
-    has_worker_prompt = ($0 ~ /\/full-loop/ || $0 ~ /\/review-issue-pr/)
-    has_worker_binary = ($0 ~ /(^|[[:space:]\/])(\.?opencode|claude|Claude|agy)([[:space:]]|$)/ || $0 ~ /(^|[[:space:]\/])headless-runtime-helper\.sh([[:space:]]|$)/)
+    is_headless_wrapper = is_launcher(exec_cmd) && role == "worker"
+    # GH#43788: require word/quote boundaries on slash commands and match worker
+    # executables at command position so helper scripts (e.g. full-loop-helper.sh
+    # with "Claude" in --testing text) or git/gh commands are never counted.
+    has_worker_prompt = (exec_cmd ~ /(^|[[:space:]"'])\/(full-loop|review-issue-pr)([[:space:]"']|$)/)
+    has_worker_binary = (is_launcher(exec_cmd) || is_runtime(exec_cmd) || (is_sandbox_wrapper(exec_cmd) && exec_cmd ~ /(^|[[:space:]\/])(\.?opencode|claude|Claude|agy)([[:space:]]|$)/))
 
     if (!(has_worker_prompt || is_headless_wrapper)) next
     if ($0 ~ /(^|[[:space:]])\/pulse([[:space:]]|$)/) next
