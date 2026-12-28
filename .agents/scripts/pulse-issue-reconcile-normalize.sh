@@ -254,26 +254,28 @@ _blocked_companion_hold_requeue_is_stale() {
 	return 0
 }
 
-# GH#43008: succeeds (0) when needs-maintainer-input on a status:available issue
-# is a live escalation (human hold present, or labeled:needs-maintainer-input
-# is at least as recent as the latest labeled:status:available and
-# unlabeled:status:blocked events). Returns 1 when status:available is strictly
-# newer (stale orphan safe to strip), and 2 on API lookup failure (fail closed:
-# never strip a potentially live maintainer escalation on transient errors).
+# GH#43008, GH#43781: 0 live escalation, 1 stale companion, 2 indeterminate.
+# Unlike available, an active review needs positive, strictly ordered evidence
+# before we can change ownership. A hold alone does not date the escalation.
 _blocked_companion_maintainer_escalation_is_live() {
-	local issue_num="$1" slug="$2" live="$3"
+	local issue_num="$1" slug="$2" live="$3" status_label="$4"
 	local nmi_label="${BLOCKED_NEEDS_MAINTAINER_INPUT:-needs-maintainer-input}"
-	local avail_label="$_LI_AVAILABLE_LABEL"
 	local blocked_label="$_LI_BLOCKED_LABEL"
-	if declare -F issue_labels_csv_have_human_hold >/dev/null 2>&1 &&
+	if [[ "$status_label" == "$_LI_AVAILABLE_LABEL" ]] &&
+		declare -F issue_labels_csv_have_human_hold >/dev/null 2>&1 &&
 		issue_labels_csv_have_human_hold "$live"; then
 		return 0
 	fi
 	local times="" nmi_at="" clear_at=""
 	times=$(gh api --paginate "repos/${slug}/issues/${issue_num}/events?per_page=100" \
-		--jq '.[] | select((.event == "labeled" and (.label.name == "'"${nmi_label}"'" or .label.name == "'"${avail_label}"'")) or (.event == "unlabeled" and .label.name == "'"${blocked_label}"'")) | "\(.event):\(.label.name)\t\(.created_at)"' 2>/dev/null) || return 2
+		--jq '.[] | select((.event == "labeled" and (.label.name == "'"${nmi_label}"'" or .label.name == "'"${status_label}"'")) or (.event == "unlabeled" and .label.name == "'"${blocked_label}"'")) | "\(.event):\(.label.name)\t\(.created_at)"' 2>/dev/null) || return 2
 	nmi_at=$(printf '%s\n' "$times" | awk -F'\t' -v k="labeled:${nmi_label}" '$1 == k && $2 > m {m = $2} END {print m}')
-	clear_at=$(printf '%s\n' "$times" | awk -F'\t' -v a="labeled:${avail_label}" -v b="unlabeled:${blocked_label}" '($1 == a || $1 == b) && $2 > m {m = $2} END {print m}')
+	clear_at=$(printf '%s\n' "$times" | awk -F'\t' -v a="labeled:${status_label}" -v b="unlabeled:${blocked_label}" '($1 == a || $1 == b) && $2 > m {m = $2} END {print m}')
+	if [[ "$status_label" != "$_LI_AVAILABLE_LABEL" ]]; then
+		[[ "$times" == *"labeled:${status_label}"$'\t'* && "$nmi_at" != "$clear_at" ]] || return 2
+		local stamp='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+		[[ "$nmi_at" =~ $stamp && "$clear_at" =~ $stamp ]] || return 2
+	fi
 	[[ -n "$nmi_at" ]] || return 1
 	if [[ -z "$clear_at" || "$nmi_at" > "$clear_at" || "$nmi_at" == "$clear_at" ]]; then
 		return 0
@@ -292,8 +294,9 @@ _enforce_blocked_companion_one_issue() {
 	local issue_num="$1" slug="$2" mode="$3"
 	local live="" label=""
 	local -a edit_flags=()
-	live=$(gh api "repos/${slug}/issues/${issue_num}" \
-		--jq 'select(.state == "open") | [.labels[]?.name] | join(",")' 2>/dev/null) || return 1
+	local issue_path="repos/${slug}/issues/${issue_num}"
+	local open_labels='select(.state == "open") | [.labels[]?.name] | join(",")'
+	live=$(gh api "$issue_path" --jq "$open_labels" 2>/dev/null) || return 1
 	[[ -n "$live" ]] || return 1
 	live=",${live},"
 	case "$mode" in
@@ -345,24 +348,26 @@ _enforce_blocked_companion_one_issue() {
 	orphan)
 		# Require a live core status other than blocked; a statusless hold keeps
 		# its human companion.
-		[[ "$live" != *"$_LI_BLOCKED_CSV"* && "$live" == *",status:"* ]] || return 1
+		local status_prefix=",status:"
+		[[ "$live" != *"$_LI_BLOCKED_CSV"* && "$live" == *"$status_prefix"* ]] || return 1
 		local nmi_label="${BLOCKED_NEEDS_MAINTAINER_INPUT:-needs-maintainer-input}"
-		local avail_csv=",${_LI_AVAILABLE_LABEL},"
-		# GH#43008: when a live escalation adds needs-maintainer-input onto a
-		# status:available issue (for example runner_capability_unmet escalated
-		# to human_decision), heal status:available -> status:blocked instead of
-		# stripping needs-maintainer-input and hiding the issue from /decisions.
-		if [[ "$live" == *"$avail_csv"* && "$live" == *",${nmi_label},"* &&
-			! "$live" =~ $_LI_ORPHAN_ACTIVE_RE && "$live" != *",status:done,"* ]]; then
-			local esc_rc=0
-			_blocked_companion_maintainer_escalation_is_live "$issue_num" "$slug" "$live" || esc_rc=$?
+		local status_label="$_LI_AVAILABLE_LABEL" review_label="status:in-review"
+		[[ "$live" != *",${review_label},"* ]] || status_label="$review_label"
+		if [[ "$live" == *",${status_label},"* && "$live" == *",${nmi_label},"* ]]; then
+			# A racing second status belongs to the status invariant, not this repair.
+			[[ "${live/,${status_label},/,}" != *"$status_prefix"* ]] || return 1
+			local esc_rc=0 current=""
+			_blocked_companion_maintainer_escalation_is_live "$issue_num" "$slug" "$live" "$status_label" || esc_rc=$?
+			[[ "$esc_rc" -ne 2 ]] || return 1
+			if [[ "$status_label" == "$review_label" ]]; then
+				current=$(gh api "$issue_path" --jq "$open_labels" 2>/dev/null) || return 1
+				[[ ",${current}," == "$live" ]] || return 1
+			fi
 			if [[ "$esc_rc" -eq 0 ]]; then
-				edit_flags=(--remove-label "$_LI_AVAILABLE_LABEL" --add-label "$_LI_BLOCKED_LABEL")
+				edit_flags=(--remove-label "$status_label" --add-label "$_LI_BLOCKED_LABEL")
 				while IFS= read -r label; do
 					[[ -n "$label" && "$label" != "$nmi_label" && "$live" == *",${label},"* ]] && edit_flags+=(--remove-label "$label")
 				done < <(_li_owned_companion_labels)
-			elif [[ "$esc_rc" -eq 2 ]]; then
-				return 1
 			fi
 		fi
 		if [[ "${#edit_flags[@]}" -eq 0 ]]; then
@@ -429,6 +434,8 @@ _enforce_orphan_active_status_one_issue() {
 	status_name="${BASH_REMATCH[1]}"
 	# Exactly one core status: multi-status issues belong to the status invariant.
 	[[ "$labels" != *",status:${_LI_AVAILABLE_STATUS},"* && "$labels" != *"$_LI_BLOCKED_CSV"* && "$labels" != *",status:done,"* ]] || return 1
+	# An unresolved escalation must not be cleared by the subsequent idle pass.
+	[[ "$status_name" != "in-review" || "$labels" != *",${BLOCKED_NEEDS_MAINTAINER_INPUT:-needs-maintainer-input},"* ]] || return 1
 	[[ "$labels" != *",parent-task,"* ]] || return 1
 	idle_hours=$(((now_epoch - updated_epoch) / 3600))
 	[[ "$idle_hours" -ge "$hours" ]] || return 1
