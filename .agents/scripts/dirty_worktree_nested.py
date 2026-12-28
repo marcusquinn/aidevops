@@ -163,10 +163,18 @@ def main(action, git, repo, *arguments):
     executable = shutil.which(git)
     if not executable or not os.path.isabs(executable):
         raise ValueError("native Git executable unavailable")
+    # -C does not override a caller's explicit repository or index. Preserve
+    # unrelated configuration and transport restrictions.
+    env = os.environ.copy()
+    for selector in (
+        "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    ):
+        env.pop(selector, None)
 
     def output(*args):
         argv = [executable, "-C", repo, *args]
-        return names(subprocess.check_output(argv))  # nosec B603 -- resolved Git, fixed read commands, no shell
+        return names(subprocess.check_output(argv, env=env))  # nosec B603 -- resolved Git, fixed reads, no shell
 
     if action == "ignored":
         # Porcelain can be empty after a previous sync introduced ignore

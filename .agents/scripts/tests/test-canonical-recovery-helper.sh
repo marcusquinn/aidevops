@@ -1893,7 +1893,8 @@ test_nested_overlaps() {
 	"$TEST_NATIVE_GIT" -C "$UNT_PEER" rm -q .gitignore || return 1
 	mkdir -p "$UNT_PEER/drafts/unborn" || return 1
 	unt_push_peer_commit drafts/unborn/later 'incoming conflict'
-	if output=$(bash "$HELPER" fast-forward-current --repo "$UNT_REPO" --branch main --issue 43778 \
+	if output=$(GIT_DIR="$UNT_PEER/.git" GIT_INDEX_FILE="$UNT_PEER/.git/index" \
+		bash "$HELPER" fast-forward-current --repo "$UNT_REPO" --branch main --issue 43778 \
 		--confirm FAST_FORWARD_CANONICAL_BRANCH 2>&1); then
 		return 1
 	fi

@@ -623,10 +623,14 @@ test_nested_backup() {
 	if AIDEVOPS_DIRTY_BACKUP_MAX_UNTRACKED_FILES=2 bash "$HELPER" backup --repo "$repo" --machine 2>/dev/null; then
 		return 1
 	fi
-	output=$(bash "$HELPER" backup --repo "$repo" --machine) || return 1
+	output=$(GIT_DIR="$repo/committed/.git" GIT_INDEX_FILE="$repo/committed/.git/index" \
+		bash "$HELPER" backup --repo "$repo" --machine) || return 1
 	IFS='|' read -r id dir <<<"$output"
 	[[ -s "$dir/nested.tar" && -s "$dir/nested-roots.nul" ]] || return 1
 	bash "$HELPER" verify --repo "$repo" --backup "$id" || return 1
+	GIT_DIR="$repo/committed/.git" GIT_INDEX_FILE="$repo/committed/.git/index" \
+		python3 "${HELPER%/*}/dirty_worktree_nested.py" preflight "$TEST_NATIVE_GIT" "$repo" "$dir" || return 1
+	printf 'PASS GH#43778 backup and preflight use the explicit repository despite foreign Git selectors\n'
 	bash "$HELPER" matches --repo "$repo" --backup "$id" || return 1
 	python3 - "$dir/nested.tar" "$saved" <<'PY' || return 1
 import pathlib
