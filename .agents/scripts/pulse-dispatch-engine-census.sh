@@ -797,6 +797,27 @@ _dispatch_census_scan_repo() {
 	return 0
 }
 
+# GH#43782: product reservations can ignore an incomplete tooling repo or a
+# missing checkout. Stall suppression cannot. Require a positive pre-filter
+# empty observation and full coverage for every slot in this private scan.
+_dispatch_empty_census_evidence() {
+	local dir="$1" polled="$2" index=0 prefix="" slugs="" slug=""
+	((polled > 0)) || return 1
+	for ((index = 1; index <= polled; index++)); do
+		prefix="${dir}/${index}"
+		[[ -s "${prefix}.row" && -s "${prefix}.rc" && -s "${prefix}.complete" &&
+			-s "${prefix}.json" && -s "${prefix}.complete.empty" ]] || return 1
+		[[ "$(<"${prefix}.rc")" == 0 && "$(<"${prefix}.complete")" == 1 &&
+			"$(<"${prefix}.json")" == '[]' ]] || return 1
+		slug=$(<"${prefix}.complete.empty")
+		[[ "$slug" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 1
+		slugs+="${slug}"$'\n'
+	done
+	jq -Rnc --arg slugs "$slugs" --argjson count "$polled" \
+		'$slugs | split("\n") | map(select(length > 0)) | unique | select(length == $count) | {empty_repos:.}' || return 1
+	return 0
+}
+
 # Start census scan <index> under <dir>; in the background when parallel.
 # <index>.row records "pid|slug|path|priority" for the slot wait and absorb.
 # Args: dir, index, parallelism, slug, path, priority, then the scan's base

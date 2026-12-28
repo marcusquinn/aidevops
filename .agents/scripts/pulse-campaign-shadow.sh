@@ -129,6 +129,12 @@ _pulse_campaign_filter_candidates() {
 		printf '[]\n'
 		return 1
 	fi
+	# GH#43782: a PR backlog or a later capability filter can temporarily
+	# hide real candidates. Only certify absence before either filter.
+	if [[ "${_dispatch_stall_evidence:-}" == 1 && -n "$completeness_file" &&
+		"$candidates" == '[]' && "$filtered" == '[]' ]]; then
+		printf '%s\n' "$repo_slug" >"${completeness_file}.empty" || true
+	fi
 	printf '%s\n' "$filtered"
 	return 0
 }

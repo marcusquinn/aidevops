@@ -232,6 +232,22 @@ fi
 		return 0
 	}
 
+	# GH#43782: an empty snapshot still needs positive coverage, live
+	# arrivals/PR checks and the final replacement check.
+	(
+		local_repos='["org/project"]'
+		fixture_issues=$(jq -c 'map(.labels = [{name:"status:blocked"}])' <<<"$ranked")
+		if _dispatch_publish_stall_candidates "$now_epoch" '[]'; then fail "uncertified empty scan published"; fi
+		assert_stall_open snapshot_missing "uncertified empty scan"
+		_dispatch_publish_stall_candidates "$now_epoch" '[]' '["org/other"]'
+		assert_stall_open snapshot_invalid "managed set changed after empty scan"
+		_dispatch_publish_stall_candidates "$now_epoch" '[]' "$local_repos"
+		assert_stall_suppressed "complete empty scan with held backlog"
+		(fixture_prs='[{"number":10,"isDraft":false,"mergeable":"MERGEABLE"}]'; assert_stall_open pr_not_held "ready PR after empty scan")
+		(fixture_issues=$(jq -c --arg ts "$future_iso" '.[0] |= (.updatedAt=$ts | .labels=[])' <<<"$fixture_issues"); assert_stall_open issue_changed "arrival after empty scan")
+		replace_snapshot_during_pr=1
+		assert_stall_open snapshot_replaced "empty snapshot replaced during live checks"
+	)
 	_dispatch_publish_stall_candidates "$now_epoch" "$ranked"
 
 	# Unrelated out-of-census no-auto-dispatch edit stays suppressed.

@@ -606,10 +606,23 @@ _dispatch_snapshot_unconsumed_candidates() {
 	return 0
 }
 
+_dispatch_store_ranked_snapshot() {
+	local snapshot_file="$1" now_epoch="$2" enumerated_epoch="$3" snapshot_ttl="$4" candidates_json="$5" carried="$6" snapshot_tmp=""
+	snapshot_tmp=$(mktemp "${snapshot_file}.tmp.XXXXXX" 2>/dev/null) || return 1
+	if (umask 077 && jq -nc --arg schema "$_DISPATCH_CANDIDATE_SNAPSHOT_SCHEMA" --argjson captured_at "$now_epoch" \
+		--argjson enumerated_at "$enumerated_epoch" --argjson census_seconds "$snapshot_ttl" --argjson candidates "$candidates_json" --argjson carried "$carried" \
+		'{schema:$schema,captured_at:$captured_at,enumerated_at:$enumerated_at,census_seconds:$census_seconds,candidates:$candidates} + $carried' >"$snapshot_tmp") 2>/dev/null &&
+		mv "$snapshot_tmp" "$snapshot_file" 2>/dev/null; then
+		return 0
+	fi
+	rm -f "$snapshot_tmp" 2>/dev/null || true
+	return 1
+}
+
 _dispatch_ranked_candidates_json() {
 	local per_repo_limit="${1:-${PULSE_RUNNABLE_ISSUE_LIMIT:-1000}}"
 	local dependency_normalization_mode="${2:-normalize}"
-	local snapshot_file="" snapshot_tmp="" candidates_json="[]"
+	local snapshot_file="" candidates_json="[]"
 	local now_epoch="" snapshot_ttl=300 started_epoch=0 snapshot_fresh=0
 	local first_wave_remainder="" enumerated_epoch=0 reuse_ttl=300 tail_remainder=""
 	now_epoch=$(date +%s) || return 1
@@ -661,13 +674,18 @@ _dispatch_ranked_candidates_json() {
 			return $?
 		}
 	fi
-	if ! candidates_json=$(build_ranked_dispatch_candidates_json "$per_repo_limit" "$dependency_normalization_mode"); then
+	if ! candidates_json=$(build_ranked_dispatch_candidates_json "$per_repo_limit" "$dependency_normalization_mode" with-stall-evidence); then
 		# An unavailable arrival census must not suppress fresh known work.
 		[[ -n "${first_wave_remainder}${tail_remainder}" ]] || return 1
 		now_epoch=$(date +%s) || return 1
 		_dispatch_candidate_snapshot_is_fresh "$snapshot_file" "$now_epoch" "$reuse_ttl" || return 1
 		printf '%s\n' "${first_wave_remainder:-$tail_remainder}"
 		return 0
+	fi
+	local empty_repos='[]'
+	if [[ "$candidates_json" == '{'* ]]; then
+		empty_repos=$(jq -sce 'select(length == 1) | .[0].empty_repos | arrays | select(length > 0)' <<<"$candidates_json") || return 1
+		candidates_json='[]'
 	fi
 	if ! jq -e 'type == "array"' >/dev/null 2>&1 <<<"$candidates_json"; then
 		return 1
@@ -692,15 +710,11 @@ _dispatch_ranked_candidates_json() {
 		now_epoch=$(jq -r '.captured_at' "$snapshot_file") || return 1
 		carried=$(jq -c '{handed_off_at,census_seconds,reuse_window} | with_entries(select(.value | type == "number"))' "$snapshot_file" 2>/dev/null) || carried="{}"
 	fi
-	snapshot_tmp=$(mktemp "${snapshot_file}.tmp.XXXXXX" 2>/dev/null || true)
-	if [[ -n "$snapshot_tmp" ]] && (umask 077 && jq -nc --arg schema "$_DISPATCH_CANDIDATE_SNAPSHOT_SCHEMA" --argjson captured_at "$now_epoch" \
-		--argjson enumerated_at "$enumerated_epoch" --argjson census_seconds "$snapshot_ttl" --argjson candidates "$candidates_json" --argjson carried "$carried" \
-		'{schema:$schema,captured_at:$captured_at,enumerated_at:$enumerated_at,census_seconds:$census_seconds,candidates:$candidates} + $carried' >"$snapshot_tmp") 2>/dev/null; then
-		mv "$snapshot_tmp" "$snapshot_file" 2>/dev/null || rm -f "$snapshot_tmp" 2>/dev/null || true
-	elif [[ -n "$snapshot_tmp" ]]; then
-		rm -f "$snapshot_tmp" 2>/dev/null || true
-	fi
-	_dispatch_publish_stall_candidates "$enumerated_epoch" "$candidates_json" || true
+	_dispatch_store_ranked_snapshot "$snapshot_file" "$now_epoch" "$enumerated_epoch" "$snapshot_ttl" "$candidates_json" "$carried" || true
+	# Empty observations have no per-issue revisions: even an arrival in the
+	# first second of enumeration must invalidate the supervisor's evidence.
+	[[ "$empty_repos" == '[]' ]] || enumerated_epoch=$((started_epoch - 1))
+	_dispatch_publish_stall_candidates "$enumerated_epoch" "$candidates_json" "$empty_repos" || true
 	_dispatch_stats_increment "dispatch_candidate_snapshot_miss"
 	_dispatch_filter_consumed_ranked_candidates "$snapshot_file" "$candidates_json"
 	return 0
@@ -710,13 +724,20 @@ _dispatch_ranked_candidates_json() {
 # before consumption, never issue bodies or a renewed timestamp on cache hits.
 _dispatch_publish_stall_candidates() {
 	local epoch="$1" ranked="$2" tmp="" file="${PULSE_DIR:-}/stall-candidates.json"
+	local empty_repos="${3:-[]}"
 	[[ -n "${PULSE_DIR:-}" ]] || return 1
 	rm -f "$file" || return 1
 	[[ "${_PULSE_FIRST_DISPATCH_WAVE:-0}" == 0 ]] || return 1
 	tmp=$(mktemp "${file}.XXXXXX") || return 1
-	if jq -ce --argjson epoch "$epoch" '
-		select(length > 0 and all(.[]; .product_discovery_complete == true)) |
-		{captured_at:$epoch,candidates:map({repo_slug,number,updatedAt})}
+	if jq -sce --argjson epoch "$epoch" --argjson repos "$empty_repos" '
+		select(length == 1) | .[0] | arrays |
+		if length == 0 then
+			select($repos | any(arrays; length > 0)) |
+			{captured_at:$epoch,candidates:[],empty_repos:$repos}
+		else
+			select(all(.[]; .product_discovery_complete == true)) |
+			{captured_at:$epoch,candidates:map({repo_slug,number,updatedAt})}
+		end
 	' <<<"$ranked" >"$tmp" && mv -f "$tmp" "$file"; then
 		return 0
 	fi

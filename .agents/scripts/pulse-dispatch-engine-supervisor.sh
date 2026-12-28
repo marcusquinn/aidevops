@@ -55,20 +55,33 @@ _pulse_stall_gate_deadline() {
 	return 0
 }
 
+_pulse_stall_managed_repos() {
+	local snapshot="$1" remaining="$2" repos=""
+	repos=$(jq -ser 'select(length == 1) | .[0] | [.initialized_repos[] | select(.maintenance != false and .pulse == true and
+		(.local_only // false) == false and .slug != "") | .slug] | unique | select(length > 0) | .[]' "$REPOS_JSON" 2>/dev/null) || {
+		_pulse_stall_gate_open "$_PULSE_STALL_REASON_READ_FAILED"
+		return 1
+	}
+	# A repo added since enumeration can contain old, newly eligible work.
+	if [[ "$remaining" == 0 ]] && ! jq -e --arg repos "$repos" \
+		'.empty_repos == ($repos | split("\n"))' <<<"$snapshot" >/dev/null 2>&1; then
+		_pulse_stall_gate_open "$_PULSE_STALL_REASON_SNAPSHOT_INVALID"
+		return 1
+	fi
+	printf '%s\n' "$repos"
+	return 0
+}
+
 # Verify the complete managed set, not just repositories with candidates.
 # A failed/truncated read or uncertain merge state must leave the stall enabled.
 _pulse_stall_backlog_held() {
 	local snapshot="$1" repos="" slug="" issues="" prs="" remaining=""
 	local exempt_label="" issue_status="" count="" pr_status=""
-	repos=$(jq -er '[.initialized_repos[] | select(.maintenance != false and .pulse == true and
-		(.local_only // false) == false and .slug != "") | .slug] | unique | select(length > 0) | .[]' "$REPOS_JSON" 2>/dev/null) || {
-		_pulse_stall_gate_open "$_PULSE_STALL_REASON_READ_FAILED"
-		return 1
-	}
 	remaining=$(jq -er '.candidates | length' <<<"$snapshot" 2>/dev/null) || {
 		_pulse_stall_gate_open "$_PULSE_STALL_REASON_SNAPSHOT_INVALID"
 		return 1
 	}
+	repos=$(_pulse_stall_managed_repos "$snapshot" "$remaining") || return 1
 	exempt_label=$(_pulse_stall_out_of_census_exempt_label)
 	while IFS= read -r slug; do
 		issues=$(gh_issue_list --repo "$slug" --state open --json number,updatedAt,labels --limit 500) || {
@@ -192,11 +205,13 @@ _pulse_stall_all_gated() {
 	if ! snapshot=$(jq -sce 'select(length == 1) | .[0] | select(
 		any(objects; true) and
 		(.captured_at | any(numbers; true)) and
+		((.candidates == [] and (.empty_repos | any(arrays; length > 0 and
+			all(.[]; any(strings; test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")))))) or
 		(.candidates | any(arrays; length > 0 and all(.[];
 			any(objects; true) and
 			(.number | any(numbers; . == floor and . >= 1)) and
 			(.repo_slug | any(strings; test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"))) and
-			(.updatedAt | any(strings; length > 0 and ((try fromdateiso8601 catch null) | any(numbers; true)))))))
+			(.updatedAt | any(strings; length > 0 and ((try fromdateiso8601 catch null) | any(numbers; true))))))))
 	)' <<<"$raw_snapshot" 2>/dev/null); then
 		_pulse_stall_gate_open "$_PULSE_STALL_REASON_SNAPSHOT_INVALID"
 		return 1
@@ -213,7 +228,7 @@ _pulse_stall_all_gated() {
 		_pulse_stall_gate_open "$_PULSE_STALL_REASON_SNAPSHOT_INVALID"
 		return 1
 	}
-	while IFS=$'\t' read -r repo issue row; do
+	while [[ -n "$rows" ]] && IFS=$'\t' read -r repo issue row; do
 		deadline=$(_pulse_stall_gate_deadline "$row" "$repo" "$issue") || {
 			_pulse_stall_gate_open "$_PULSE_STALL_REASON_CANDIDATE_NOT_HELD"
 			return 1

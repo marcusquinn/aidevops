@@ -86,6 +86,7 @@ _append_ranked_repo_candidates() {
 # Arguments:
 #   $1 - max issues to fetch per repo (optional)
 #   $2 - dependency normalization mode (optional: normalize or skip)
+#   $3 - with-stall-evidence: allow {empty_repos:[...]} for a proven empty scan
 # Returns: JSON array sorted by score desc, createdAt asc, updatedAt asc
 #######################################
 build_ranked_dispatch_candidates_json() {
@@ -105,7 +106,12 @@ build_ranked_dispatch_candidates_json() {
 		return 0
 	fi
 
-	local tmp_candidates scan_dir product_complete=true scan_failed=0 census_flags=0 parallel=1
+	local tmp_candidates scan_dir product_complete=true census_flags=0 parallel=1
+	# Dynamically scoped to the campaign adapter inside the bounded scan.
+	local _dispatch_stall_evidence=0 repo_rows="" empty_evidence=""
+	if [[ "${3:-}" == with-stall-evidence && "${_PULSE_FIRST_DISPATCH_WAVE:-0}" == 0 ]]; then
+		_dispatch_stall_evidence=1
+	fi
 	local cursor="" cursor_file="${HOME}/.aidevops/cache/pulse-first-wave-cursor" first_wave_bounds=""
 	local deadline=0 repo_budget="${PULSE_REPO_ENUMERATION_BUDGET_S:-15}" remaining=0 admit_rc=0 polled=0 stopped_at=""
 	[[ "$repo_budget" =~ ^[1-9][0-9]{0,2}$ ]] || repo_budget=15
@@ -125,8 +131,14 @@ build_ranked_dispatch_candidates_json() {
 	}
 	: >"$tmp_candidates"
 
+	# Process substitution loses the registry reader's status. Keep useful
+	# partial rows, but never let a partial read certify an empty census.
+	repo_rows=$(_dispatch_repository_rows "$cursor") || _dispatch_stall_evidence=0
 	while IFS='|' read -r repo_slug repo_path repo_priority ph_start ph_end expires repo_interval repo_lead; do
-		[[ -n "$repo_slug" && -n "$repo_path" ]] || continue
+		if [[ -z "$repo_slug" || -z "$repo_path" ]]; then
+			_dispatch_stall_evidence=0
+			continue
+		fi
 		# GH#38730: take a free scan slot before measuring the remainder, so
 		# every launched scan's budget stays clamped to the census deadline.
 		((parallel == 1 || polled < parallel)) ||
@@ -146,6 +158,7 @@ build_ranked_dispatch_candidates_json() {
 		admit_rc=0
 		_dispatch_census_admit_repo "$repo_slug" "$repo_priority" "$ph_start" "$ph_end" "$expires" \
 			"$repo_interval" "$repo_budget" "$remaining" "$polled" || admit_rc=$?
+		((admit_rc == 0)) || _dispatch_stall_evidence=0
 		((admit_rc < 2)) || product_complete=false
 		((admit_rc != 3)) || { stopped_at="$repo_slug" && break; }
 		((admit_rc == 0)) || continue
@@ -159,27 +172,34 @@ build_ranked_dispatch_candidates_json() {
 		# A serial census absorbs each scan at once: first waves count candidates between repositories.
 		((parallel > 1)) || _dispatch_census_absorb_scans "$scan_dir" "$polled" "$polled" "$deadline" \
 			"$tmp_candidates" "$age_bonus_per_day" "$age_bonus_cap" "$current_epoch" || census_flags=$((census_flags | $?))
-	done < <(_dispatch_repository_rows "$cursor")
+	done <<<"$repo_rows"
 	if ((parallel > 1 && polled > 0)); then
 		_dispatch_census_absorb_scans "$scan_dir" 1 "$polled" "$deadline" "$tmp_candidates" \
 			"$age_bonus_per_day" "$age_bonus_cap" "$current_epoch" || census_flags=$((census_flags | $?))
 		echo "[pulse-wrapper] Candidate census parallel scans: repos=${polled} max_parallel=${parallel} (GH#38730)" >>"$LOGFILE"
 	fi
+	if [[ "$_dispatch_stall_evidence" == 1 && -z "$stopped_at" && "$census_flags" == 0 && ! -s "$tmp_candidates" ]]; then
+		empty_evidence=$(_dispatch_empty_census_evidence "$scan_dir" "$polled") || empty_evidence=""
+	fi
 	rm -rf "$scan_dir"
-	(((census_flags & 1) == 0)) || scan_failed=1
+	[[ -z "$stopped_at" || -n "$first_wave_bounds" ]] || _dispatch_census_carry_unreached "$cursor" "$stopped_at" \
+		"$tmp_candidates" "$age_bonus_per_day" "$age_bonus_cap" "$current_epoch"
+	_dispatch_ranked_scan_result "$tmp_candidates" "$product_complete" "$census_flags" "$first_wave_bounds" "$empty_evidence" || return 1
+	return 0
+}
+
+# Partial results can still dispatch; an empty failed scan must signal failure.
+_dispatch_ranked_scan_result() {
+	local tmp_candidates="$1" product_complete="$2" census_flags="$3" first_wave_bounds="$4" empty_evidence="$5"
+	if [[ ! -s "$tmp_candidates" ]]; then
+		rm -f "$tmp_candidates"
+		printf '%s\n' "${empty_evidence:-[]}"
+		(((census_flags & 1) == 0)) || return 1
+		return 0
+	fi
 	(((census_flags & 2) == 0)) || product_complete=false
 	# GH#33647/GH#34331: partial waves never imply complete product discovery.
 	(((census_flags & 4) == 0)) || [[ -z "$first_wave_bounds" ]] || product_complete=false
-	[[ -z "$stopped_at" || -n "$first_wave_bounds" ]] || _dispatch_census_carry_unreached "$cursor" "$stopped_at" \
-		"$tmp_candidates" "$age_bonus_per_day" "$age_bonus_cap" "$current_epoch"
-
-	if [[ ! -s "$tmp_candidates" ]]; then
-		rm -f "$tmp_candidates"
-		printf '[]\n'
-		[[ "$scan_failed" -eq 0 ]]
-		return $?
-	fi
-
 	_dispatch_finish_ranked_census "$tmp_candidates" "$product_complete"
 	return 0
 }
