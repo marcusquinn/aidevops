@@ -135,8 +135,8 @@ process_failed_runs() {
 # Input: Actions runs API payload ({workflow_runs:[...]}) and the default branch.
 # Only events with no open PR to repair are kept (push on the default branch,
 # schedule, workflow_dispatch, issues, pull_request_target). A workflow+event
-# group counts only when its newest completed run also failed, so recovered
-# failures never cluster (GH#30197 rule, GH#39228).
+# group counts only failures newer than its latest passing run, so recovered
+# failures never cluster even after a later failure (GH#30197, GH#39228, GH#43789).
 #
 # Settle window (GH#40695): a group whose newest run is a zero-job
 # startup_failure is a likely transient GitHub Actions platform outage, so it is
@@ -170,6 +170,7 @@ select_current_workflow_failures_json() {
 			(.[0].conclusion != $failing[2])
 			or (($now - ((.[0].updated_at // .[0].created_at) | fromdateiso8601? // 0)) >= $settle)
 		))
+		| map((map(.conclusion == "success") | index(true)) as $ok | if $ok == null then . else .[:$ok] end)
 		| map(.[] | select(.conclusion as $c | $failing | index($c)))
 	'
 	return 0
