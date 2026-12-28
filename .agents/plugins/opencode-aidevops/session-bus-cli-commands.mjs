@@ -112,6 +112,7 @@ export function sendCommand(context, type) {
   const resolved = messageableTarget(root, target, from);
   const text = store.validBody(readText(options, words));
   if (options.origin) from.trust = chatTrust(options.origin, options.actor, text, env);
+  const targetHandle = store.resolvedTargetHandle(resolved);
   const message = store.sendMessage(root, {
     from,
     to: resolved.record ? resolved.record.session_id : resolved.sessionID,
@@ -119,10 +120,7 @@ export function sendCommand(context, type) {
     type,
     text,
   });
-  const waitingNote = !resolved.record
-    ? (resolved.recent?.unloaded ? " Session is unloaded/offline; message is kept and waiting until it resumes." : " Session is not running; message is kept and waiting until it resumes.")
-    : "";
-  print(out, `Sent ${type} ${message.id} to ${resolved.record?.handle || resolved.recent?.handle || resolved.sessionID}.${waitingNote}${replyHint(type, from)}`, false);
+  print(out, `Sent ${type} ${message.id} to ${targetHandle}.${store.offlineWaitingNote(resolved)}${replyHint(type, from)}`, false);
   if (!options.wait) return undefined;
   return waitForOutboxReply(context, message.id, store.parseChatOrigin(from.origin)?.app || "cli");
 }

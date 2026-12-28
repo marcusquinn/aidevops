@@ -62,25 +62,27 @@ function recipientKind(record) {
 /** GH#40449/t19630/t19635/GH#43797: return true when an ask cannot wake the recipient, so waiting cannot help. */
 export function remoteAskToIdle(record, sender, root = "") {
   if (!record) return true;
+  const remote = Boolean(remoteSenderApp(sender));
   if (store.isAntigravity(record)) {
-    if (ACTIVE_STATUSES.has(record.status)) return false;
-    return !store.canWakeAntigravity(root, record) || Boolean(remoteSenderApp(sender));
+    return !ACTIVE_STATUSES.has(record.status) && (!store.canWakeAntigravity(root, record) || remote);
   }
-  if (record.unloaded && record.status === "unknown") return true;
-  if (recipientKind(record) !== "idle" || record.interface) return false;
-  return Boolean(remoteSenderApp(sender));
+  return (record.unloaded && record.status === "unknown")
+    || (recipientKind(record) === "idle" && !record.interface && remote);
+}
+
+function offlineNote(recent) {
+  return recent?.unloaded
+    ? `${recent.handle || recent.session_id} is offline (its project was unloaded). The message is kept for 7 days and waiting to be delivered when the session resumes.`
+    : OFFLINE_NOTE;
 }
 
 export function deliveryNote(type, record, sender, root = "", recent = null) {
-  const kind = recipientKind(record);
-  if (kind === "offline") {
-    if (recent?.unloaded) {
-      return `${recent.handle || recent.session_id} is offline (its project was unloaded). The message is kept for 7 days and waiting to be delivered when the session resumes.`;
-    }
-    return OFFLINE_NOTE;
-  }
-  if (kind === "worker") return workerNote(type, record);
-  if (kind === "antigravity") return antigravityNote(type, record, sender, root);
-  if (kind === "active") return `${record.handle} is ${record.status}; it sees the message at its next tool result.`;
-  return idleNote(type, record, sender);
+  const notes = {
+    offline: () => offlineNote(recent),
+    worker: () => workerNote(type, record),
+    antigravity: () => antigravityNote(type, record, sender, root),
+    active: () => `${record.handle} is ${record.status}; it sees the message at its next tool result.`,
+    idle: () => idleNote(type, record, sender),
+  };
+  return notes[recipientKind(record)]();
 }

@@ -10,7 +10,7 @@ import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 
 import { busRoot, isSafeId } from "./session-bus-files.mjs";
-import { readRecentSessions } from "./session-bus-presence-store.mjs";
+import { readRecentSessions } from "./session-bus-recent.mjs";
 import {
   CHANNEL_TARGET_PREFIX,
   channelLabel,

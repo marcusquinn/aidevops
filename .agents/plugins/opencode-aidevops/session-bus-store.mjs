@@ -21,11 +21,13 @@
 import { LIMITS, pruneBusFiles } from "./session-bus-files.mjs";
 import { pruneBindings } from "./session-bus-bindings.mjs";
 import { pruneIssueWatches } from "./session-bus-issue-watch.mjs";
+import { pruneRecentSessions } from "./session-bus-recent.mjs";
 import { pruneRestartRecoveryMarkers } from "./session-bus-restart-markers.mjs";
 
 export * from "./session-bus-files.mjs";
 export * from "./session-bus-bindings.mjs";
 export * from "./session-bus-presence-store.mjs";
+export * from "./session-bus-recent.mjs";
 export * from "./session-bus-targets.mjs";
 export * from "./session-bus-messages.mjs";
 export * from "./session-bus-inbox.mjs";
@@ -40,7 +42,9 @@ export * from "./session-bus-format.mjs";
  */
 export function pruneBus(root, now = Date.now()) {
   const cutoff = now - LIMITS.retentionMs;
-  const removed = pruneBusFiles(root, now) + pruneRestartRecoveryMarkers(root, cutoff);
+  const removed = pruneBusFiles(root, now)
+    + pruneRestartRecoveryMarkers(root, cutoff)
+    + pruneRecentSessions(root, cutoff);
   pruneBindings(root, cutoff);
   pruneIssueWatches(root, now);
   return removed;

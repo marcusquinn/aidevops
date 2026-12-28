@@ -10,13 +10,11 @@ import { spawnSync } from "node:child_process";
 
 import {
   BUS_VERSION,
-  LIMITS,
   MESSAGEABLE_KINDS,
   isSafeId,
   listDir,
   presenceDir,
   readJson,
-  recentDir,
   relaysDir,
   writeJsonAtomic,
 } from "./session-bus-files.mjs";
@@ -108,56 +106,6 @@ export function writePresence(root, record) {
 export function removePresence(root, sessionID) {
   if (!isSafeId(sessionID)) return;
   rmSync(join(presenceDir(root), `${sessionID}.json`), { force: true });
-}
-
-const ADDRESSABLE_ID = /^(?:ses_|agy_)/;
-
-/**
- * GH#43797: record a recently seen messageable session so `@xxxxxx` addresses
- * resolve offline when a project unloads or a process exits.
- */
-export function writeRecentSession(root, record) {
-  const sessionID = record?.session_id;
-  if (!root || !isSafeId(sessionID) || !ADDRESSABLE_ID.test(sessionID)) return false;
-  if (!isMessageable(record)) return false;
-  const epoch = Number.isFinite(record.updated_epoch) ? record.updated_epoch : Math.floor(Date.now() / 1000);
-  writeJsonAtomic(join(recentDir(root), `${sessionID}.json`), {
-    v: BUS_VERSION,
-    session_id: sessionID,
-    handle: String(record.handle || ""),
-    title: String(record.title || "").slice(0, 200),
-    repo: String(record.repo || ""),
-    branch: String(record.branch || ""),
-    worktree: String(record.worktree || ""),
-    directory: String(record.directory || ""),
-    kind: String(record.kind || ""),
-    messageable: true,
-    pid: Number.isSafeInteger(record.pid) ? record.pid : 0,
-    start_token: String(record.start_token || ""),
-    unloaded: Boolean(record.unloaded),
-    last_activity_epoch: Number.isFinite(record.last_activity_epoch) ? record.last_activity_epoch : epoch,
-    updated_epoch: epoch,
-  });
-  return true;
-}
-
-export function removeRecentSession(root, sessionID) {
-  if (!root || !isSafeId(sessionID)) return;
-  rmSync(join(recentDir(root), `${sessionID}.json`), { force: true });
-}
-
-export function readRecentSessions(root, { now = Date.now(), maxAgeMs = LIMITS.retentionMs } = {}) {
-  if (!root) return [];
-  const dir = recentDir(root);
-  const cutoffSec = Math.floor((now - maxAgeMs) / 1000);
-  const records = [];
-  for (const name of listDir(dir).filter((file) => file.endsWith(".json"))) {
-    const record = readJson(join(dir, name));
-    if (record?.v !== BUS_VERSION || !isSafeId(record.session_id) || !ADDRESSABLE_ID.test(record.session_id)) continue;
-    if (Number.isFinite(record.updated_epoch) && record.updated_epoch < cutoffSec) continue;
-    records.push(record);
-  }
-  return records.sort((left, right) => Number(right.updated_epoch || 0) - Number(left.updated_epoch || 0));
 }
 
 function presenceRecords(root, sweep) {

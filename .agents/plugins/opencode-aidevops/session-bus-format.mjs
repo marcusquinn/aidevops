@@ -36,10 +36,11 @@ export function viaLabel(record) {
   return `via ${app.charAt(0).toUpperCase()}${app.slice(1)}${agent ? ` agent ${agent}` : ""}`;
 }
 
+const KIND_LABELS = { antigravity: " [antigravity]", "agy-serve": " [agy-serve]" };
+
 function kindLabel(record) {
   if (isWorker(record)) return " [worker]";
-  if (record.kind === "antigravity") return " [antigravity]";
-  if (record.kind === "agy-serve") return " [agy-serve]";
+  if (KIND_LABELS[record.kind]) return KIND_LABELS[record.kind];
   return isMessageable(record) ? "" : ` [${record.kind || "headless"}, read-only]`;
 }
 
@@ -60,11 +61,12 @@ function toolLabel(record, now) {
 
 export function formatStatus(record) {
   const base = record?.status || "unknown";
-  const details = [];
-  if (record?.unloaded) details.push("project unloaded");
   const jobs = Number(record?.background_jobs) || 0;
-  if (jobs > 0) details.push(`${jobs} background ${jobs === 1 ? "job" : "jobs"}`);
-  return details.length > 0 ? `${base} (${details.join(", ")})` : base;
+  const details = [
+    record?.unloaded && "project unloaded",
+    jobs > 0 && `${jobs} background ${jobs === 1 ? "job" : "jobs"}`,
+  ].filter(Boolean);
+  return details.length ? `${base} (${details.join(", ")})` : base;
 }
 
 export function formatPresenceRow(record, now = Date.now()) {

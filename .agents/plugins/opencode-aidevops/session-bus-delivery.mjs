@@ -14,7 +14,7 @@ import { chatWakeEnabled } from "./session-bus-chat-trust.mjs";
 import { isKeepaliveMessage, keepaliveActive, readKeepalive, settleKeepalive } from "./session-bus-keepalive.mjs";
 import { canPrompt, liveStatuses, promptSession, showToast, warn } from "./session-bus-client.mjs";
 import { setStatus, statusFromType } from "./session-bus-events.mjs";
-import { pollStandbyInboxes } from "./session-bus-unload-standby.mjs";
+import { pollStandbyInboxes } from "./session-bus-unload-poll.mjs";
 
 const HOUR_MS = 60 * 60 * 1000;
 const WAKE_RETRY_MS = 30 * 1000;
