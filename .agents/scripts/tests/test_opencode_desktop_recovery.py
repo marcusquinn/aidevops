@@ -157,6 +157,12 @@ class Recovery(unittest.TestCase):
         ), patch.dict(os.environ, {}, clear=True):
             with redirect_stdout(StringIO()):
                 native.reconcile("enable")
+            for key in ("OPENCODE_DESKTOP_SERVER_CHANNEL", "OPENCODE_SERVER_URL", "RUNE_DIRS_ROOT", "OPENCODE_CONFIG"):
+                with self.subTest(key=key), patch.dict(os.environ, {key: "custom-override"}), redirect_stdout(StringIO()) as output:
+                    native.reconcile("status")
+                    self.assertIn(native.FALLBACK, output.getvalue())
+                    self.assertNotIn(official, output.getvalue())
+                    self.assertNotIn("custom-override", output.getvalue())
             for version, state, disabled, expected in (
                 ("2.6.7", ".local/state", False, official),
                 ("2.6.7", str(root / "state"), False, official),

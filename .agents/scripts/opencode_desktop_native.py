@@ -15,7 +15,7 @@ import subprocess  # nosec B404 -- exception handling for signed staged updates 
 import sys
 
 from lib.opencode_desktop_profile import (
-    HOME, ROOT, contents, custom_login_paths, eligible, prefers_managed, replace, set_preference, versions,
+    HOME, ROOT, contents, eligible, login_overrides, prefers_managed, replace, set_preference, versions,
 )
 
 LOGIN = HOME / ".zlogin"
@@ -52,12 +52,12 @@ def report(version: str, target: str) -> None:
         print(FALLBACK)
         if not enabled:
             print("To apply matching signed updates while Desktop is closed: aidevops opencode-desktop native-updates-on")
-    elif custom_login_paths():
-        print("Stock Desktop: custom XDG paths detected; native sign-in may be skipped")
+    elif login_overrides():
+        print("Stock Desktop: server or path overrides detected; native sign-in may be skipped")
         print(FALLBACK)
     else:
         print(f"Stock Desktop: login probe configured for {version}")
-        print("Recommended: open /Applications/OpenCode.app from Finder or the Dock.")
+        print("Recommended: open /Applications/OpenCode.app from Finder or the Dock for a standard login environment.")
 
 
 def disabled_marker() -> bytes:

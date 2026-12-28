@@ -57,18 +57,24 @@ def bundle_info(path: Path) -> dict:
     return info
 
 
-def custom_login_paths() -> bool:
-    """A status check can itself run inside the isolated managed service."""
-    for name, standard, managed in (
-        ("XDG_CONFIG_HOME", ".config", "config"),
-        ("XDG_DATA_HOME", ".local/share", "data"),
-        ("XDG_STATE_HOME", ".local/state", "state"),
-        ("XDG_CACHE_HOME", ".cache", "cache"),
-    ):
-        value = os.getenv(name)
-        if value and Path(value) not in (HOME / standard, ROOT / managed):
-            return True
-    return False
+def login_overrides() -> bool:
+    """Check visible probe blockers without exposing any environment values."""
+    server_keys = ("RUNE_DIRS_ROOT", "OPENCODE_SERVER_URL", "OPENCODE_SERVER_PASSWORD", "OPENCODE_DESKTOP_SERVER_CHANNEL")
+    if any(os.getenv(key) for key in server_keys):
+        return True
+    # Status can run inside the managed service itself. Only recognize its
+    # config overrides when the caller also uses the managed config root.
+    config = ROOT / "config/opencode"
+    managed = os.getenv("XDG_CONFIG_HOME") == str(ROOT / "config")
+    allowed = {
+        "XDG_CONFIG_HOME": (HOME / ".config", ROOT / "config"),
+        "XDG_DATA_HOME": (HOME / ".local/share", ROOT / "data"),
+        "XDG_STATE_HOME": (HOME / ".local/state", ROOT / "state"),
+        "XDG_CACHE_HOME": (HOME / ".cache", ROOT / "cache"),
+        "OPENCODE_CONFIG_DIR": (config,) if managed else (),
+        "OPENCODE_CONFIG": (config / "opencode.json",) if managed else (),
+    }
+    return any(os.getenv(key) and Path(os.environ[key]) not in paths for key, paths in allowed.items())
 
 
 def eligible() -> bool:
