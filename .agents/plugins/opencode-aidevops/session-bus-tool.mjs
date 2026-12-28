@@ -116,13 +116,17 @@ function sendAction(root, sender, args, type, onSent = () => {}) {
   const message = store.sendMessage(root, {
     from: sender.from,
     to: record ? record.session_id : resolved.sessionID,
-    toHandle: record?.handle || "",
+    toHandle: record?.handle || resolved.recent?.handle || "",
     type,
     text: requireText(args),
     hops: sender.hops,
   });
   onSent(message);
-  return { message, record, text: `Sent ${type} ${message.id} to ${record?.handle || resolved.sessionID}. ${deliveryNote(type, record, sender, root)}` };
+  return {
+    message,
+    record,
+    text: `Sent ${type} ${message.id} to ${record?.handle || resolved.recent?.handle || resolved.sessionID}. ${deliveryNote(type, record, sender, root, resolved.recent)}`,
+  };
 }
 
 function replyAction(root, sender, args) {

@@ -10,6 +10,7 @@ import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 
 import { busRoot, isSafeId } from "./session-bus-files.mjs";
+import { readRecentSessions } from "./session-bus-recent.mjs";
 import {
   CHANNEL_TARGET_PREFIX,
   channelLabel,
@@ -48,11 +49,23 @@ function matchesSessionTail(record, tail) {
 
 // Do not fall back to a title mention, or silently pick the other session
 // when an explicit address collides with the sender's own ID.
-function addressResult(records, query, selfID) {
+// GH#43797: when no live session matches `@xxxxxx`, fall back fail-closed to a
+// unique recently seen session ID so messages wait in its inbox instead of
+// dropping when an idle project unloads.
+function addressResult(records, query, selfID, root, now) {
   const tail = query.slice(1);
   const found = records.filter((record) => matchesSessionTail(record, tail));
-  if (!found.length) return { error: `no live session matches "${query}"; run list to see sessions` };
-  return tierResult(found, query, found.length === 1 ? selfID : "");
+  if (found.length) return tierResult(found, query, found.length === 1 ? selfID : "");
+  const recent = readRecentSessions(root, now === undefined ? {} : { now })
+    .filter((record) => matchesSessionTail(record, tail));
+  if (!recent.length) return { error: `no live session matches "${query}"; run list to see sessions` };
+  const others = recent.filter((record) => record.session_id !== selfID);
+  if (others.length === 0) return { error: SELF_TARGET };
+  if (others.length === 1) return { record: null, sessionID: others[0].session_id, recent: others[0], offline: true };
+  return {
+    error: `no live session matches "${query}", and ${others.length} recent offline sessions share that address; use a full session ID`,
+    candidates: others,
+  };
 }
 
 // Exact tiers first; the first tier with any match wins. Several matches in
@@ -110,11 +123,11 @@ function channelResult(records, query, selfID, root) {
  * Resolve `to` against live presence records. `root` is only read for
  * `channel:` targets (default: the bus root from the environment).
  */
-export function resolveTarget(records, to, selfID = "", { root = busRoot() } = {}) {
+export function resolveTarget(records, to, selfID = "", { root = busRoot(), now } = {}) {
   const query = String(to || "").trim();
   if (!query) return { error: "missing target: pass `to` (session ID, @id, handle, #issue, PR#n, repo, worktree or channel:<app>:<channel>)" };
   if (isChannelTarget(query)) return channelResult(records, query, selfID, root);
-  if (EXPLICIT_ADDRESS.test(query)) return addressResult(records, query, selfID);
+  if (EXPLICIT_ADDRESS.test(query)) return addressResult(records, query, selfID, root, now);
   for (const matches of TARGET_TIERS) {
     const found = records.filter((record) => matches(record, query));
     if (found.length > 0) return tierResult(found, query, selfID);

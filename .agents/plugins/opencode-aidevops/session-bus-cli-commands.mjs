@@ -112,14 +112,15 @@ export function sendCommand(context, type) {
   const resolved = messageableTarget(root, target, from);
   const text = store.validBody(readText(options, words));
   if (options.origin) from.trust = chatTrust(options.origin, options.actor, text, env);
+  const targetHandle = store.resolvedTargetHandle(resolved);
   const message = store.sendMessage(root, {
     from,
     to: resolved.record ? resolved.record.session_id : resolved.sessionID,
-    toHandle: resolved.record?.handle || "",
+    toHandle: resolved.record?.handle || resolved.recent?.handle || "",
     type,
     text,
   });
-  print(out, `Sent ${type} ${message.id} to ${resolved.record?.handle || resolved.sessionID}.${replyHint(type, from)}`, false);
+  print(out, `Sent ${type} ${message.id} to ${targetHandle}.${store.offlineWaitingNote(resolved)}${replyHint(type, from)}`, false);
   if (!options.wait) return undefined;
   return waitForOutboxReply(context, message.id, store.parseChatOrigin(from.origin)?.app || "cli");
 }

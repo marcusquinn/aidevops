@@ -15,6 +15,7 @@ import {
   consumeReloadHandoff,
   isReloadHandoffEligible,
 } from "./session-bus-reload-store.mjs";
+import { claimStandbySessions } from "./session-bus-unload-standby.mjs";
 
 export {
   HANDOFF_TTL_MS,
@@ -26,6 +27,12 @@ export {
   reloadHandoffKey,
   reloadHandoffStore,
 } from "./session-bus-reload-store.mjs";
+export {
+  ACTIVE_SERVE_BUSES_SYMBOL,
+  STANDBY_SESSIONS_SYMBOL,
+  activeServeBuses,
+  standbyStore,
+} from "./session-bus-unload-standby.mjs";
 
 const MAX_REHYDRATE = 64;
 const SCALAR_SNAPSHOT_KEYS = [
@@ -149,7 +156,9 @@ export async function rehydrateV2SessionBus({ bus, ctx, normalizeInfo, log = () 
   const ready = isReloadHandoffEligible(bus) && !bus.disposed && typeof ctx?.session?.get === "function";
   const currentStartToken = ready ? bus.presence.processToken() : "";
   if (!currentStartToken) return { restored: 0, suspended: 0 };
-  const handoff = consumeReloadHandoff(bus);
+  const standby = claimStandbySessions(bus);
+  const shortHandoff = consumeReloadHandoff(bus);
+  const handoff = new Map([...standby, ...shortHandoff]);
   const candidates = collectCandidateIds(bus, handoff, currentStartToken, bus.now());
   const runtime = { bus, ctx, normalizeInfo, log };
   const counts = { restored: 0, suspended: 0 };

@@ -46,6 +46,7 @@ export { isWakeEligible } from "./session-bus-delivery.mjs";
 export { remoteEndpoint } from "./session-bus-remote.mjs";
 import { remoteEndpoint } from "./session-bus-remote.mjs";
 import { disposeSessionBus } from "./session-bus-reload-store.mjs";
+import { registerServeBus, releaseStandbySession } from "./session-bus-unload-standby.mjs";
 import { hasBackgroundShells, reconcileShells, syncShellTimer } from "./session-bus-shells.mjs";
 
 const POLL_MS = 5000;
@@ -82,6 +83,7 @@ class SessionBus {
     this.started = false;
     this.ticking = false;
     this._exitHandler = null;
+    registerServeBus(this);
   }
 
   start() {
@@ -190,12 +192,15 @@ class SessionBus {
 
   onDeleted(sessionID) {
     this.tree.markDeleted(sessionID);
+    releaseStandbySession(this.root, sessionID);
+    store.removeRecentSession(this.root, sessionID);
     this.forget(sessionID);
   }
 
   async onTrackedEvent(sessionID, type, props) {
     const info = isSessionInfoEvent(type) && props.info?.id === sessionID ? props.info : null;
     if (!(await this.isRoot(sessionID, info))) return;
+    releaseStandbySession(this.root, sessionID);
     const state = this.state(sessionID);
     this.schedulePresence(state, applyEvent(state, type, props, this.now()));
     this.syncShellTimer();
@@ -205,6 +210,7 @@ class SessionBus {
   async chatMessage(input, output) {
     const sessionID = input?.sessionID;
     if (!(await this.isRoot(sessionID))) return;
+    releaseStandbySession(this.root, sessionID);
     const state = this.state(sessionID);
     rememberTurn(state, input, this.now());
     this.schedulePresence(state, setStatus(state, "busy"));
