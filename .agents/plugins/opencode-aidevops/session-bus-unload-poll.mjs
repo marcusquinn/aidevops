@@ -47,7 +47,7 @@ export async function pollStandbyInboxes(bus, deliverToIdle) {
   const startToken = bus.presence.processToken();
   if (!startToken) return;
   const entries = standbyStore();
-  for (const [key, entry] of [...entries]) {
+  for (const [key, entry] of Array.from(entries)) {
     if (bus.disposed) break;
     if (entry.root !== bus.root || entry.pid !== process.pid || entry.startToken !== startToken) continue;
     await pollStandbyEntry(bus, entries, key, entry, deliverToIdle);
