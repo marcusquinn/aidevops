@@ -294,6 +294,42 @@ test_counts_review_issue_pr_workers() {
 	return 0
 }
 
+test_ignores_full_loop_helper_subshells_and_prose_args() {
+	# GH#43788: full-loop-helper.sh subshells mentioning a runtime name in free-text
+	# args (e.g. --testing "... Claude ...") and non-worker commands mentioning
+	# /full-loop + Claude must never inflate active worker counts.
+	local own_uid helper_cmd output
+	own_uid=$(command id -u)
+	helper_cmd="bash /opt/aidevops/agents/scripts/full-loop-helper.sh commit-and-pr --issue 43788 --testing \"Independent Claude review approved\""
+	PS_MOCK_UID_AWARE=1
+	PS_MOCK_OUTPUT="${own_uid} 801 S 02:10 bash /opt/aidevops/agents/scripts/headless-runtime-helper.sh run --role worker --session-key issue-43788 --dir /repo-a --title \"Issue #43788\"
+${own_uid} 802 S 00:05 ${helper_cmd}
+${own_uid} 803 S 00:04 ${helper_cmd}
+${own_uid} 804 S 00:03 ${helper_cmd}
+${own_uid} 805 S 00:02 git commit -m \"fix /full-loop with Claude\""
+	output=$(count_active_workers)
+	PS_MOCK_UID_AWARE=0
+	if [[ "$output" != "1" ]]; then
+		print_result "ignores full-loop-helper subshells alongside active worker (GH#43788)" 1 "Expected 1 active worker, got '${output}'"
+		return 0
+	fi
+	print_result "ignores full-loop-helper subshells alongside active worker (GH#43788)" 0
+
+	PS_MOCK_UID_AWARE=1
+	PS_MOCK_OUTPUT="${own_uid} 812 S 00:05 ${helper_cmd}
+${own_uid} 813 S 00:04 ${helper_cmd}
+${own_uid} 814 S 00:03 ${helper_cmd}
+${own_uid} 815 S 00:02 gh pr create --body \"Run /full-loop with Claude\""
+	output=$(count_active_workers)
+	PS_MOCK_UID_AWARE=0
+	if [[ "$output" == "0" ]]; then
+		print_result "counts zero for full-loop-helper and non-worker prose without a worker (GH#43788)" 0
+	else
+		print_result "counts zero for full-loop-helper and non-worker prose without a worker (GH#43788)" 1 "Expected 0 active workers, got '${output}'"
+	fi
+	return 0
+}
+
 test_policy_compatible_command_router() {
 	local output=""
 	output=$(
@@ -1335,6 +1371,7 @@ _run_fast_worker_count_cases() {
 	test_has_worker_exact_dir_match_no_sibling_false_positive
 	test_has_worker_exact_dir_match_accepts_correct_path
 	test_counts_review_issue_pr_workers
+	test_ignores_full_loop_helper_subshells_and_prose_args
 	test_policy_compatible_command_router
 	test_command_router_outcomes_under_errexit
 	test_list_dispatchable_candidates_default_open_except_needs_labels
