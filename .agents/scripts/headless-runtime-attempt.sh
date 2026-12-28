@@ -85,7 +85,7 @@ _headless_worker_signing_probe_failure_kind() {
 	local drop_agent="$2"
 	if [[ ! -d "$work_dir" ]]; then
 		printf 'worktree_missing\n'
-	elif headless_signing_is_main_worktree "$work_dir"; then
+	elif headless_signing_is_main_worktree "$work_dir" || headless_signing_is_non_git_dir "$work_dir"; then
 		printf 'isolated_sign_failed\n'
 	elif ! git -C "$work_dir" rev-parse --verify --quiet 'HEAD^{tree}' >/dev/null 2>&1; then
 		printf 'head_tree_unresolved\n'

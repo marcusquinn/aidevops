@@ -32,6 +32,7 @@ main() {
 	test_run_attempt_command_reports_cwd_recovery_failure
 	run_worker_signing_contract_tests
 	test_worker_signing_probe_signs_with_real_git
+	test_worker_signing_probe_non_git_directory
 	test_repository_bound_git_auth_contract
 	run_private_workload_attempt_identity_tests
 	test_startup_no_activity_timeout_returns_watchdog_continue

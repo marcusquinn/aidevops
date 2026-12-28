@@ -524,6 +524,72 @@ test_worker_signing_probe_signs_with_real_git() {
 	return 0
 }
 
+_non_git_signing_probe_case() {
+	local case_name="$1"
+	local dir_kind="$2"
+	local signer_mode="$3"
+	local case_root="${TEST_ROOT}/signing-nongit-${case_name}"
+	local target_dir="${case_root}/workspace"
+	local global_cfg="${case_root}/gitconfig"
+	local signer="${case_root}/fake-gpg.sh"
+	local marker="${case_root}/signer-invoked"
+	local status=0 kind=""
+	mkdir -p "$case_root"
+	case "$dir_kind" in
+	non-git) mkdir -p "$target_dir" ;;
+	broken-worktree)
+		mkdir -p "$target_dir"
+		printf 'gitdir: %s/missing-gitdir\n' "$case_root" >"${target_dir}/.git"
+		;;
+	missing) target_dir="${case_root}/does-not-exist" ;;
+	esac
+	{
+		printf '%s\n' '#!/usr/bin/env bash'
+		printf ': >%q\n' "$marker"
+		if [[ "$signer_mode" == "ok" ]]; then
+			printf '%s\n' "printf '\\n[GNUPG:] SIG_CREATED D 1 8 00 0 FIXTURE\\n' >&2" \
+				"printf '%s\\n' '-----BEGIN PGP SIGNATURE-----' 'fixture' '-----END PGP SIGNATURE-----'" \
+				'exit 0'
+		else
+			printf '%s\n' 'exit 1'
+		fi
+	} >"$signer"
+	chmod 700 "$signer"
+	printf '[user]\n\tname = aidevops-test\n\temail = aidevops-test@example.invalid\n\tsigningkey = FIXTURE\n[gpg]\n\tformat = openpgp\n\tprogram = %s\n[commit]\n\tgpgsign = true\n' "$signer" >"$global_cfg"
+	(
+		unset GIT_CONFIG_COUNT
+		export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$global_cfg"
+		headless_signing_commit_probe "$target_dir" 1
+	) >/dev/null 2>&1 || status=$?
+	if [[ "$status" -ne 0 ]]; then
+		kind=$(
+			unset GIT_CONFIG_COUNT
+			export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$global_cfg"
+			_headless_worker_signing_probe_failure_kind "$target_dir" 1
+		)
+	fi
+	printf '%s:%s:%s\n' "$status" "$([[ -f "$marker" ]] && printf yes || printf no)" "${kind:-none}"
+	return 0
+}
+
+# GH#43787: non-git routine folders use the isolated probe when global signing
+# is on, while broken linked worktrees and missing folders keep failing closed.
+test_worker_signing_probe_non_git_directory() {
+	local usable="" unusable="" broken="" missing=""
+	usable=$(_non_git_signing_probe_case usable non-git ok)
+	unusable=$(_non_git_signing_probe_case unusable non-git fail)
+	broken=$(_non_git_signing_probe_case broken broken-worktree ok)
+	missing=$(_non_git_signing_probe_case missing missing ok)
+	if [[ "$usable" == "0:yes:none" && "$unusable" == "1:yes:isolated_sign_failed" &&
+		"$broken" == "1:no:head_tree_unresolved" && "$missing" == "1:no:worktree_missing" ]]; then
+		print_result "worker signing probe uses isolated repo for non-git dirs and keeps broken/missing closed (GH#43787)" 0
+	else
+		print_result "worker signing probe uses isolated repo for non-git dirs and keeps broken/missing closed (GH#43787)" 1 \
+			"usable=${usable} unusable=${unusable} broken=${broken} missing=${missing}"
+	fi
+	return 0
+}
+
 run_failure_evidence_tests() {
 	test_fast_rate_limit_classifier_requires_trusted_provider_evidence
 	test_fast_rate_limit_monitor_ignores_uuid_metadata

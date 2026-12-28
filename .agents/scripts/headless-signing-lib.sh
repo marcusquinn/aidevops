@@ -48,6 +48,16 @@ headless_signing_is_main_worktree() {
 	return 0
 }
 
+# headless_signing_is_non_git_dir <dir> — 0 when <dir> exists and is outside
+# any Git repository (e.g. a scheduled routine workspace, GH#43787). Keeps
+# damaged worktrees (which still hold a .git entry) failing closed.
+headless_signing_is_non_git_dir() {
+	local work_dir="$1"
+	[[ -d "$work_dir" && ! -e "$work_dir/.git" && ! -L "$work_dir/.git" ]] || return 1
+	! git -C "$work_dir" rev-parse --git-dir >/dev/null 2>&1 || return 1
+	return 0
+}
+
 # headless_signing_commit_probe <dir> [drop_agent]
 # Create a signed commit object without prompting, moving refs, or touching
 # the worktree. drop_agent=1 probes without the caller's ssh-agent (sandboxed
@@ -55,16 +65,15 @@ headless_signing_is_main_worktree() {
 # commit-tree ignores commit.gpgsign, so -S is passed whenever <dir> requires
 # signing; without it the probe never signs and cannot detect an unusable key
 # or agent (GH#36515). Directories without required signing stay unsigned.
-# GH#37336: a main worktree (canonical checkout, e.g. an LLM routine work_dir)
-# is probed in a private bare repository with the same effective signing
-# config, because the canonical Git guard rejects commit-tree there (rc=42)
-# and the swallowed rejection was misreported as worker_signing_unavailable.
+# GH#37336 / GH#43787: a main worktree (canonical checkout) or non-git routine
+# directory is probed in a private bare repository with the same effective
+# signing config, avoiding canonical object writes (rc=42) and missing HEAD^{tree}.
 headless_signing_commit_probe() {
 	local work_dir="$1"
 	local drop_agent="${2:-0}"
 	local tree_id=""
 	local sign_args=()
-	if headless_signing_is_main_worktree "$work_dir"; then
+	if headless_signing_is_main_worktree "$work_dir" || headless_signing_is_non_git_dir "$work_dir"; then
 		headless_signing_required "$work_dir" || return 0
 		headless_signing_commit_probe_isolated "$work_dir" "$drop_agent" || return 1
 		return 0
