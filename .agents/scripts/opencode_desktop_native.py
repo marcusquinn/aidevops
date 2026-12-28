@@ -15,7 +15,7 @@ import subprocess  # nosec B404 -- exception handling for signed staged updates 
 import sys
 
 from lib.opencode_desktop_profile import (
-    HOME, ROOT, contents, eligible, prefers_managed, replace, set_preference, versions,
+    HOME, ROOT, contents, custom_login_paths, eligible, prefers_managed, replace, set_preference, versions,
 )
 
 LOGIN = HOME / ".zlogin"
@@ -40,20 +40,6 @@ esac
 def managed_hook(source: bytes) -> bytes:
     """Mark the deployed copy so an update never silently replaces a local edit."""
     return HOOK_MARKER + hashlib.sha256(source).hexdigest().encode() + b"\n" + source
-
-
-def custom_login_paths() -> bool:
-    """A status check can itself run inside the isolated managed service."""
-    for name, standard, managed in (
-        ("XDG_CONFIG_HOME", ".config", "config"),
-        ("XDG_DATA_HOME", ".local/share", "data"),
-        ("XDG_STATE_HOME", ".local/state", "state"),
-        ("XDG_CACHE_HOME", ".cache", "cache"),
-    ):
-        value = os.getenv(name)
-        if value and Path(value) not in (HOME / standard, ROOT / managed):
-            return True
-    return False
 
 
 def report(version: str, target: str) -> None:

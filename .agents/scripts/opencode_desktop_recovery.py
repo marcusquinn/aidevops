@@ -231,7 +231,12 @@ def schedule(enable: bool) -> None:
     source = Path(__file__).read_bytes()
     if os.path.lexists(script):
         private(script)
-        require(script.read_bytes() == source, "Existing recovery script differs; review it before replacing")
+        installed = script.read_bytes()
+        # v3.39.485 runs the same scheduled snapshot job. Leave that exact
+        # copy in place; only the CLI restore instructions have changed.
+        previous = "f9c45a30d89cefb1e0627bc00354dc6e2007c0bf6fde57e02e6625a2f9d5cad5"
+        require(installed == source or hashlib.sha256(installed).hexdigest() == previous,
+                "Existing recovery script differs; review it before replacing")
     else:
         with script.open("xb") as stream:
             stream.write(source)

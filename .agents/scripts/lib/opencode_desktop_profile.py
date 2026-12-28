@@ -57,6 +57,20 @@ def bundle_info(path: Path) -> dict:
     return info
 
 
+def custom_login_paths() -> bool:
+    """A status check can itself run inside the isolated managed service."""
+    for name, standard, managed in (
+        ("XDG_CONFIG_HOME", ".config", "config"),
+        ("XDG_DATA_HOME", ".local/share", "data"),
+        ("XDG_STATE_HOME", ".local/state", "state"),
+        ("XDG_CACHE_HOME", ".cache", "cache"),
+    ):
+        value = os.getenv(name)
+        if value and Path(value) not in (HOME / standard, ROOT / managed):
+            return True
+    return False
+
+
 def eligible() -> bool:
     if sys.platform != "darwin" or os.getuid() == 0 or pwd.getpwuid(os.getuid()).pw_shell.split("/")[-1] != "zsh":
         return False
