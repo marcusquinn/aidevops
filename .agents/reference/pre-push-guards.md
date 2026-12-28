@@ -146,6 +146,10 @@ an interrupted writer cannot leave stale lock ownership behind.
 
 Code-diff pushes legitimately take ~75s or more (privacy, complexity, repo-verify typecheck, secretlint/SonarCloud). The helper's push timeout defaults to 300s; override with `AIDEVOPS_PUSH_TIMEOUT_S=<seconds>` (positive integer; invalid values fall back to 300). A timeout advisory means `git push` did not finish within that budget. The budget covers pre-push hooks and the network transfer. To check a slow hook, use the debug flags above rather than bypassing; `--skip-hooks` is for doc-only diffs only.
 
+Exit **124** means the local budget expired. If `Connection to github.com closed by remote host` appears during a long check and the push exits **141** (SIGPIPE) despite `lint passed`, check the remote branch before retrying. Git opens the connection **before** pre-push; a larger timeout cannot keep an idle connection alive.
+
+For a single ordinary SSH push destination, the helper uses a 15-second OpenSSH heartbeat when no interval is active. It leaves configured commands, variants, active intervals and non-SSH pushes alone. For a custom client, configure keepalives there. To use OpenSSH exactly as configured, set `GIT_SSH_COMMAND=ssh`. `ServerAliveCountMax` counts **unanswered** probes, not the duration of a healthy hook. Verification still runs on every push.
+
 ### Test harness
 
 `.agents/scripts/tests/test-repo-verify-pre-push-hook.sh` — hermetic end-to-end scenarios covering bypass paths, all three discovery layers, Python environment resolution, autofix amend + recheck, and the typecheck-never-autofixes invariant. Run: `bash .agents/scripts/tests/test-repo-verify-pre-push-hook.sh`.

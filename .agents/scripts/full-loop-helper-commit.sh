@@ -884,6 +884,37 @@ _pr_head_ref_for_repo() {
 	return 0
 }
 
+# Git connects before running pre-push. Only supply a heartbeat for a single,
+# unambiguous OpenSSH destination with no caller-selected transport (GH#43783).
+# Never interpolate remote text into the command Git will execute.
+_push_needs_ssh_keepalive() {
+	[[ -z "${GIT_SSH+x}${GIT_SSH_COMMAND+x}${GIT_SSH_VARIANT+x}" ]] || return 1
+	local url="" destination="" port="" rc=0 settings=""
+	url=$(git remote get-url --push --all origin 2>/dev/null) || return 1
+	[[ -n "$url" && "$url" != *$'\n'* ]] || return 1
+	local endpoint='([[:alnum:]_.][-[:alnum:]_.+]*@)?[[:alnum:]_][-[:alnum:]_.]*'
+	local uri="^ssh://(${endpoint})(:([0-9]+))?/.+" scp="^(${endpoint}):[^:].*"
+	local -a options=()
+	if [[ "$url" =~ $uri ]]; then
+		destination="${BASH_REMATCH[1]}"
+		port="${BASH_REMATCH[4]}"
+		[[ -z "$port" ]] || options=(-p "$port")
+	elif [[ "$url" != *://* && ! "$url" =~ ^[[:alpha:]]: && "$url" =~ $scp ]]; then
+		destination="${BASH_REMATCH[1]}"
+	else
+		return 1
+	fi
+	git config --get-regexp --name-only '^(core\.sshcommand|ssh\.variant)$' >/dev/null 2>&1 || rc=$?
+	[[ "$rc" == 1 ]] || return 1
+	[[ "$(ssh -V 2>&1)" == OpenSSH_* ]] || return 1
+	# Query effective host settings (including aliases and Include files).
+	# Respect an existing interval or disabled probes; leave failures alone.
+	settings=$(ssh -G ${options[@]+"${options[@]}"} "$destination" 2>/dev/null) || return 1
+	grep -qx 'serveraliveinterval 0' <<<"$settings" || return 1
+	grep -Eq '^serveralivecountmax [1-9][0-9]*$' <<<"$settings" || return 1
+	return 0
+}
+
 # Push a branch after all final-diff metadata validation has passed.
 # Args: $1=branch $2=skip_hooks (0|1, optional, default 0) $3=repo slug (optional)
 #       $4=explicitly authorized --replace-pr number (optional)
@@ -969,6 +1000,9 @@ _push_branch() {
 	fi
 	[[ "$skip_hooks" == "1" ]] && _push_args+=(--no-verify)
 
+	if _push_needs_ssh_keepalive; then
+		local -x GIT_SSH_COMMAND='ssh -o ServerAliveInterval=15'
+	fi
 	local push_rc
 	push_rc=0
 	if command -v timeout >/dev/null 2>&1; then
