@@ -60,9 +60,11 @@ function toolLabel(record, now) {
 
 export function formatStatus(record) {
   const base = record?.status || "unknown";
+  const details = [];
+  if (record?.unloaded) details.push("project unloaded");
   const jobs = Number(record?.background_jobs) || 0;
-  if (jobs <= 0) return base;
-  return `${base} (${jobs} background ${jobs === 1 ? "job" : "jobs"})`;
+  if (jobs > 0) details.push(`${jobs} background ${jobs === 1 ? "job" : "jobs"}`);
+  return details.length > 0 ? `${base} (${details.join(", ")})` : base;
 }
 
 export function formatPresenceRow(record, now = Date.now()) {

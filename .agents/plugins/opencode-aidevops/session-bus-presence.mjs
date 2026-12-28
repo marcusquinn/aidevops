@@ -174,6 +174,12 @@ export class PresencePublisher {
     if (!record.start_token) return false;
     try {
       store.writePresence(this.root, record);
+      if (this.messageable && (!state._recentWritten || state._recentHandle !== record.handle || state._recentTitle !== record.title)) {
+        store.writeRecentSession(this.root, record);
+        state._recentWritten = true;
+        state._recentHandle = record.handle;
+        state._recentTitle = record.title;
+      }
       state.lastWriteMs = this.now();
       state.handle = record.handle;
     } catch (error) {

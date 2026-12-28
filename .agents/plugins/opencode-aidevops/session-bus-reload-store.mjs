@@ -5,6 +5,7 @@
 // interactive OpenCode V2 session-bus instances (serve/tui).
 
 import * as store from "./session-bus-store.mjs";
+import { parkUnloadedSessions, unregisterServeBus } from "./session-bus-unload-standby.mjs";
 
 export const RELOAD_HANDOFF_SYMBOL = Symbol.for("aidevops.sessionBus.reloadHandoff.v1");
 export const HANDOFF_TTL_MS = 60_000;
@@ -33,7 +34,7 @@ function cloneOptional(value) {
   return value ? { ...value } : null;
 }
 
-function snapshotState(sessionID, state, defaultDir, now) {
+export function snapshotState(sessionID, state, defaultDir, now) {
   return {
     sessionID,
     title: String(state.title ?? ""),
@@ -115,15 +116,32 @@ function emitExitNotices(bus, sendIdleNotices, warn) {
   }
 }
 
-/** Dispose one SessionBus instance, capturing a reload handoff when requested. */
+function recordRecentOnDispose(bus, unloaded) {
+  if (!bus.messageable) return;
+  for (const [sessionID, state] of bus.sessions) {
+    if (!store.isSafeId(sessionID) || !bus.tree.isKnownRoot(sessionID)) continue;
+    try {
+      store.writeRecentSession(bus.root, { ...bus.record(state), unloaded });
+    } catch { /* best-effort recent address capture */ }
+  }
+}
+
+/** Dispose one SessionBus instance, capturing reload handoff / standby when requested. */
 export function disposeSessionBus(bus, sendIdleNotices, warn, { handoff = false } = {}) {
   if (bus.disposed) return;
   if (bus._exitHandler) {
     process.off("exit", bus._exitHandler);
     bus._exitHandler = null;
   }
-  if (handoff && isReloadHandoffEligible(bus)) captureReloadHandoff(bus);
-  else emitExitNotices(bus, sendIdleNotices, warn);
+  recordRecentOnDispose(bus, Boolean(handoff));
+  let parked = new Set();
+  if (handoff && isReloadHandoffEligible(bus)) {
+    captureReloadHandoff(bus);
+    parked = parkUnloadedSessions(bus, snapshotState);
+  } else {
+    emitExitNotices(bus, sendIdleNotices, warn);
+    unregisterServeBus(bus);
+  }
   bus.presence.disposed = true;
   if (bus.timer) {
     bus.timers.clearInterval(bus.timer);
@@ -134,5 +152,7 @@ export function disposeSessionBus(bus, sendIdleNotices, warn, { handoff = false 
     bus.shellTimer = null;
   }
   for (const state of bus.sessions.values()) bus.presence.clearTimer(state);
-  for (const sessionID of bus.sessions.keys()) bus.presence.remove(sessionID, { quiet: true });
+  for (const sessionID of bus.sessions.keys()) {
+    if (!parked.has(sessionID)) bus.presence.remove(sessionID, { quiet: true });
+  }
 }

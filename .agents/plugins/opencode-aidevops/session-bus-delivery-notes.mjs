@@ -7,7 +7,7 @@
 
 import * as store from "./session-bus-store.mjs";
 
-const OFFLINE_NOTE = "That session is not running. The message is kept for 7 days and delivered when the session resumes in any OpenCode process.";
+const OFFLINE_NOTE = "That session is not running. The message is kept for 7 days and waiting to be delivered when the session resumes in any OpenCode process.";
 const ACTIVE_STATUSES = new Set(["busy", "permission"]);
 
 function workerNote(type, record) {
@@ -40,8 +40,11 @@ function remoteSenderApp(sender) {
 
 /** An idle interactive session: info waits for its next turn; an ask wakes it unless a chat app drives either side. */
 function idleNote(type, record, sender) {
-  const state = `${record.handle} is ${record.status};`;
+  const state = `${record.handle} is ${record.status}${record.unloaded ? " (project unloaded)" : ""};`;
   if (type !== "ask") return `${state} info messages wait for its next turn.`;
+  if (record.unloaded && record.status !== "idle") {
+    return `${state} it cannot be woken while unloaded; the message is kept and waiting until the session resumes.`;
+  }
   if (record.interface) return `${state} ${store.viaLabel(record)}, so the question does not wake it. This session is driven from ${record.interface}; it answers on its next chat turn.`;
   const app = remoteSenderApp(sender);
   if (app) return `${state} this session is remote-hosted (${app}), so the question does not wake it. It arrives at that session's next turn or tool result, and its reply arrives in this session.`;
@@ -56,19 +59,26 @@ function recipientKind(record) {
   return ACTIVE_STATUSES.has(record.status) ? "active" : "idle";
 }
 
-/** GH#40449/t19630/t19635: return true when an ask to an idle session cannot wake it, so waiting cannot help. */
+/** GH#40449/t19630/t19635/GH#43797: return true when an ask cannot wake the recipient, so waiting cannot help. */
 export function remoteAskToIdle(record, sender, root = "") {
+  if (!record) return true;
   if (store.isAntigravity(record)) {
     if (ACTIVE_STATUSES.has(record.status)) return false;
     return !store.canWakeAntigravity(root, record) || Boolean(remoteSenderApp(sender));
   }
+  if (record.unloaded && record.status === "unknown") return true;
   if (recipientKind(record) !== "idle" || record.interface) return false;
   return Boolean(remoteSenderApp(sender));
 }
 
-export function deliveryNote(type, record, sender, root = "") {
+export function deliveryNote(type, record, sender, root = "", recent = null) {
   const kind = recipientKind(record);
-  if (kind === "offline") return OFFLINE_NOTE;
+  if (kind === "offline") {
+    if (recent?.unloaded) {
+      return `${recent.handle || recent.session_id} is offline (its project was unloaded). The message is kept for 7 days and waiting to be delivered when the session resumes.`;
+    }
+    return OFFLINE_NOTE;
+  }
   if (kind === "worker") return workerNote(type, record);
   if (kind === "antigravity") return antigravityNote(type, record, sender, root);
   if (kind === "active") return `${record.handle} is ${record.status}; it sees the message at its next tool result.`;

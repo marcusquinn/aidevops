@@ -115,11 +115,14 @@ export function sendCommand(context, type) {
   const message = store.sendMessage(root, {
     from,
     to: resolved.record ? resolved.record.session_id : resolved.sessionID,
-    toHandle: resolved.record?.handle || "",
+    toHandle: resolved.record?.handle || resolved.recent?.handle || "",
     type,
     text,
   });
-  print(out, `Sent ${type} ${message.id} to ${resolved.record?.handle || resolved.sessionID}.${replyHint(type, from)}`, false);
+  const waitingNote = !resolved.record
+    ? (resolved.recent?.unloaded ? " Session is unloaded/offline; message is kept and waiting until it resumes." : " Session is not running; message is kept and waiting until it resumes.")
+    : "";
+  print(out, `Sent ${type} ${message.id} to ${resolved.record?.handle || resolved.recent?.handle || resolved.sessionID}.${waitingNote}${replyHint(type, from)}`, false);
   if (!options.wait) return undefined;
   return waitForOutboxReply(context, message.id, store.parseChatOrigin(from.origin)?.app || "cli");
 }

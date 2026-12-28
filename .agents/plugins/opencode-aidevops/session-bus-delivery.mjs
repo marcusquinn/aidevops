@@ -14,6 +14,7 @@ import { chatWakeEnabled } from "./session-bus-chat-trust.mjs";
 import { isKeepaliveMessage, keepaliveActive, readKeepalive, settleKeepalive } from "./session-bus-keepalive.mjs";
 import { canPrompt, liveStatuses, promptSession, showToast, warn } from "./session-bus-client.mjs";
 import { setStatus, statusFromType } from "./session-bus-events.mjs";
+import { pollStandbyInboxes } from "./session-bus-unload-standby.mjs";
 
 const HOUR_MS = 60 * 60 * 1000;
 const WAKE_RETRY_MS = 30 * 1000;
@@ -202,4 +203,5 @@ export async function pollInboxes(bus) {
   for (const [sessionID, state] of bus.sessions) {
     if (bus.tree.isKnownRoot(sessionID)) await pollSession(bus, sessionID, state, live);
   }
+  await pollStandbyInboxes(bus, deliverToIdle);
 }

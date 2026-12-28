@@ -93,6 +93,7 @@ export function messageFiles(dir) {
 export const fileTime = (name) => Number(name.slice(0, 13));
 
 export const presenceDir = (root) => join(root, "presence");
+export const recentDir = (root) => join(root, "recent");
 export const inboxDir = (root, sessionID) => join(root, "inbox", sessionID);
 export const deliveredDir = (root, sessionID) => join(inboxDir(root, sessionID), "delivered");
 export const sentDir = (root, senderKey) => join(root, "sent", senderKey);
@@ -195,5 +196,19 @@ export function pruneBusFiles(root, now = Date.now()) {
     if (expired && !readJson(join(presenceDir(root), name))) rmSync(file, { force: true });
   }
   pruneReleaseWatches(root, now, cutoff);
+  const recentCutoffSec = Math.floor(cutoff / 1000);
+  for (const name of listDir(recentDir(root))) {
+    const file = join(recentDir(root), name);
+    if (name.endsWith(".tmp")) {
+      pruneTemp(file);
+    } else if (name.endsWith(".json")) {
+      const record = readJson(file);
+      const stale = !Number.isFinite(record?.updated_epoch) || record.updated_epoch < recentCutoffSec;
+      if (stale && !readJson(join(presenceDir(root), name))) {
+        rmSync(file, { force: true });
+        removed.count += 1;
+      }
+    }
+  }
   return removed.count;
 }
