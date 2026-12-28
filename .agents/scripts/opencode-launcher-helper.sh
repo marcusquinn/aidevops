@@ -124,8 +124,10 @@ Usage: aidevops opencode-desktop [launch options]
        aidevops opencode-desktop recovery --help
        aidevops opencode-desktop companion --help
 
-Setup connects the normal macOS OpenCode.app to matching managed V2 via
-its zsh login probe. native-disable removes this and persists across updates.
+For Desktop 2, run status to check the next launch. When compatible, open
+/Applications/OpenCode.app from Finder or the Dock. OpenCode AIDevOps is
+an optional fallback and can show a separate running Dock icon.
+native-disable removes the zsh login probe and persists across updates.
 native-prefer-managed explicitly prefers managed even with separate stock settings.
 native-updates-on applies signed matching updates already staged by Desktop
 while the app is closed, now and during future setup and runtime updates.
@@ -1366,6 +1368,19 @@ cmd_desktop_install_shortcut() {
     return 0
 }
 
+desktop_launch_guidance() {
+    local binary="$1"
+    if [[ -n "${AIDEVOPS_OPENCODE_DESKTOP_DATA_DIR:-}" ]] || ! desktop_uses_v2_service "$binary"; then
+        print_info "Managed Desktop 2 auto-connect is not selected or unavailable. Check your profile before opening a managed layout."
+    elif [[ "$binary" != /Applications/OpenCode.app/Contents/MacOS/OpenCode ]]; then
+        print_info "Custom app: use the managed fallback with aidevops opencode-desktop --source-binary PATH"
+    else
+        python3 -B "${SCRIPT_DIR}/opencode_desktop_native.py" status ||
+            print_info "For managed V2, use the fallback: aidevops opencode-desktop"
+    fi
+    return 0
+}
+
 cmd_desktop_status() {
     local app_name="OpenCode AIDevOps"
     local app_dir="${AIDEVOPS_OPENCODE_DESKTOP_APP_DIR:-${HOME}/Applications}"
@@ -1400,23 +1415,17 @@ cmd_desktop_status() {
         esac
     done
 
-    app_path=$(desktop_app_path "${app_name}" "${app_dir}")
-    if [[ -d "${app_path}" ]]; then
-        print_success "Desktop shortcut installed: ${app_path}"
-    else
-        print_info "Desktop shortcut not installed: ${app_path}"
-    fi
     local desktop_binary=""
     if desktop_binary=$(detect_desktop_binary "${source_binary}"); then
-        print_success "OpenCode Desktop source app found"
-        if desktop_uses_v2_service "$desktop_binary"; then
-            print_info "Desktop 2: managed launcher available via aidevops opencode-desktop"
-            if [[ "$desktop_binary" == /Applications/OpenCode.app/Contents/MacOS/OpenCode ]]; then
-                python3 "${SCRIPT_DIR}/opencode_desktop_native.py" status || print_info "Use the fallback launcher"
-            fi
-        fi
+        desktop_launch_guidance "$desktop_binary"
     else
         print_info "OpenCode Desktop source app not found"
+    fi
+    app_path=$(desktop_app_path "${app_name}" "${app_dir}")
+    if [[ -d "${app_path}" ]]; then
+        print_info "Optional shortcut installed: ${app_path}"
+    else
+        print_info "Optional shortcut not installed: ${app_path}"
     fi
     return 0
 }
@@ -1598,7 +1607,13 @@ cmd_desktop() {
         ;;
     recovery)
         shift
-        python3 -I "${SCRIPT_DIR}/opencode_desktop_recovery.py" "$@"
+        local action="${1:-}" snapshot="${2:-}"
+        python3 -I "${SCRIPT_DIR}/opencode_desktop_recovery.py" "$@" || return $?
+        # Only a verified managed restore warrants launch advice. An undo
+        # can belong to another service; argparse also exits zero for help.
+        if [[ $# == 2 && "$action" == restore && ( "$snapshot" == snap-*.sqlite || "$snapshot" == saved-*.sqlite ) ]]; then
+            cmd_desktop_status
+        fi
         ;;
     native-enable | native-prefer-managed | native-disable | native-updates-on | native-updates-off)
         [[ $# -eq 1 ]] || { desktop_usage; return 1; }

@@ -286,21 +286,20 @@ OPENCODE_DB_MAINTENANCE_HOUR=8 \
 
 ## OpenCode Desktop isolation on macOS
 
-OpenCode Desktop (`OpenCode.app`) also honors `XDG_DATA_HOME` for the session
-database. To keep Desktop off the shared CLI hot spot, aidevops installs a
-macOS app wrapper when Desktop is present:
+**Desktop 2:** Run `aidevops opencode-desktop status`. When it recommends
+the official app, open `/Applications/OpenCode.app` from Finder or the Dock.
+The managed service owns the history; the app does not need a separate
+Desktop database. Use `aidevops opencode-desktop` as a fallback if versions
+differ or native sign-in is unavailable. The optional **OpenCode AIDevOps**
+shortcut can show a second running icon. There is no need to pin it.
+See [sign-in and sidebar recovery](opencode-service.md#desktop-2-automatic-local-sign-in-on-macos).
 
-```bash
-aidevops opencode-desktop install-shortcut
-open ~/Applications/OpenCode\ AIDevOps.app
-```
+### Desktop 1 and explicit isolated launches
 
-The generated `~/Applications/OpenCode AIDevOps.app` calls the deployed
-`opencode-launcher-helper.sh`, which exports an isolated Desktop data directory
-under `~/.aidevops/.agent-workspace/work/opencode-desktop/` before execing
-`/Applications/OpenCode.app/Contents/MacOS/OpenCode`. This keeps Desktop session
-rows out of `~/.local/share/opencode/opencode.db` while preserving the normal
-Electron app support directory for window state and preferences.
+For Desktop 1, `aidevops opencode-desktop` sets `XDG_DATA_HOME` to an isolated
+directory under `~/.aidevops/.agent-workspace/work/opencode-desktop/` before
+starting the app. This keeps Desktop sessions out of the shared CLI database
+while preserving window state and preferences.
 
 Desktop and TUI shards intentionally do not reuse each other's
 `XDG_DATA_HOME`. Older launcher versions wrote an
@@ -309,12 +308,12 @@ because directing independent Desktop and TUI processes to one SQLite WAL
 reintroduces the write contention that isolation prevents. Direct launch modes
 therefore keep separate Desktop and TUI history by design.
 
-CLI entry points:
+Desktop 1 CLI entry points:
 
 ```bash
 aidevops opencode-desktop                 # launch Desktop with isolated DB
 aidevops opencode-desktop --dir ~/Git/repo # per-project Desktop shard
-aidevops opencode-desktop status          # show wrapper/source status
+aidevops opencode-desktop install-shortcut # install the optional wrapper
 ```
 
 ### Opt-in server-backed continuity prototype

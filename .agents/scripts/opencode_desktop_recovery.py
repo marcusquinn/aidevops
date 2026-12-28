@@ -200,7 +200,9 @@ def restore(name: str) -> None:
         require_closed()
         src.backup(dst, progress=stop_if_busy)
         require(layout(dst) == expected, "Restored layout did not verify; use the rollback copy")
-    print(f"Restored {expected[1]} pins, {expected[2]} tabs. Launch with aidevops opencode-desktop.")
+    print(f"Restored {expected[1]} pins, {expected[2]} tabs.")
+    if name.startswith("undo-"):
+        print("Rollback may belong to another service. Verify the original service before reopening Desktop.")
 
 
 def schedule(enable: bool) -> None:

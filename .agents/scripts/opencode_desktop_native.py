@@ -22,6 +22,7 @@ LOGIN = HOME / ".zlogin"
 HOOK = ROOT / "desktop-login.sh"
 DISABLED = ROOT / "desktop.disabled"
 UPDATES = ROOT / "desktop.staged-updates"
+FALLBACK = "For managed V2, use the fallback: aidevops opencode-desktop"
 MARKER = b"# aidevops: OpenCode Desktop login probe"
 HOOK_MARKER = b"# aidevops: desktop-login sha256="
 BLOCK = b"""
@@ -41,17 +42,36 @@ def managed_hook(source: bytes) -> bytes:
     return HOOK_MARKER + hashlib.sha256(source).hexdigest().encode() + b"\n" + source
 
 
+def custom_login_paths() -> bool:
+    """A status check can itself run inside the isolated managed service."""
+    for name, standard, managed in (
+        ("XDG_CONFIG_HOME", ".config", "config"),
+        ("XDG_DATA_HOME", ".local/share", "data"),
+        ("XDG_STATE_HOME", ".local/state", "state"),
+        ("XDG_CACHE_HOME", ".cache", "cache"),
+    ):
+        value = os.getenv(name)
+        if value and Path(value) not in (HOME / standard, ROOT / managed):
+            return True
+    return False
+
+
 def report(version: str, target: str) -> None:
     enabled = updates_enabled()
     print("Stock Desktop staged updates: " + ("on" if enabled else "off"))
     if prefers_managed():
         print("Stock Desktop: managed V2 is the saved default for compatible launches")
     if version != target:
-        print(f"Stock Desktop: version mismatch (Desktop {version}, opencode2 {target}); use OpenCode AIDevOps")
+        print(f"Stock Desktop: version mismatch (Desktop {version}, opencode2 {target})")
+        print(FALLBACK)
         if not enabled:
             print("To apply matching signed updates while Desktop is closed: aidevops opencode-desktop native-updates-on")
+    elif custom_login_paths():
+        print("Stock Desktop: custom XDG paths detected; native sign-in may be skipped")
+        print(FALLBACK)
     else:
-        print(f"Stock Desktop: login probe configured for {version}; open /Applications/OpenCode.app")
+        print(f"Stock Desktop: login probe configured for {version}")
+        print("Recommended: open /Applications/OpenCode.app from Finder or the Dock.")
 
 
 def disabled_marker() -> bytes:
@@ -138,6 +158,8 @@ def reconcile(action: str) -> None:
         if action == "updates-on":
             raise ValueError("enable native integration first with aidevops opencode-desktop native-enable")
         print("Stock Desktop integration disabled")
+        if action == "status":
+            print(FALLBACK)
         return
     if action == "disable":
         configure_login(action, disabled)
