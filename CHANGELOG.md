@@ -10,6 +10,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.485] - 2026-12-28
+
+### Changed
+
+- Documentation: verify native Gemini routing separately from pool health (#43770)
+- Documentation: refresh static star history (#43768)
+
+### Fixed
+
+- preserve untracked nested repositories during canonical sync (#43779)
+- remember the managed Desktop default across restarts (#43777)
+- preserve managed Desktop continuity after reboot (#43774)
+- align universal guidance checks with the current mission (#43772)
+
 ## [3.39.484] - 2026-12-27
 
 ### Added
