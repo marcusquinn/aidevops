@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.487] - 2026-12-28
+
+### Fixed
+
+- suppress stall launches only for proven empty censuses (#43792)
+- keep OpenSSH pushes alive during slow verification (#43791)
+
 ## [3.39.486] - 2026-12-28
 
 ### Fixed
