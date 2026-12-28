@@ -15,13 +15,14 @@ import subprocess  # nosec B404 -- exception handling for signed staged updates 
 import sys
 
 from lib.opencode_desktop_profile import (
-    HOME, ROOT, contents, eligible, prefers_managed, replace, set_preference, versions,
+    HOME, ROOT, contents, eligible, login_overrides, prefers_managed, replace, set_preference, versions,
 )
 
 LOGIN = HOME / ".zlogin"
 HOOK = ROOT / "desktop-login.sh"
 DISABLED = ROOT / "desktop.disabled"
 UPDATES = ROOT / "desktop.staged-updates"
+FALLBACK = "For managed V2, use the fallback: aidevops opencode-desktop"
 MARKER = b"# aidevops: OpenCode Desktop login probe"
 HOOK_MARKER = b"# aidevops: desktop-login sha256="
 BLOCK = b"""
@@ -47,11 +48,16 @@ def report(version: str, target: str) -> None:
     if prefers_managed():
         print("Stock Desktop: managed V2 is the saved default for compatible launches")
     if version != target:
-        print(f"Stock Desktop: version mismatch (Desktop {version}, opencode2 {target}); use OpenCode AIDevOps")
+        print(f"Stock Desktop: version mismatch (Desktop {version}, opencode2 {target})")
+        print(FALLBACK)
         if not enabled:
             print("To apply matching signed updates while Desktop is closed: aidevops opencode-desktop native-updates-on")
+    elif login_overrides():
+        print("Stock Desktop: server or path overrides detected; native sign-in may be skipped")
+        print(FALLBACK)
     else:
-        print(f"Stock Desktop: login probe configured for {version}; open /Applications/OpenCode.app")
+        print(f"Stock Desktop: login probe configured for {version}")
+        print("Recommended: open /Applications/OpenCode.app from Finder or the Dock for a standard login environment.")
 
 
 def disabled_marker() -> bytes:
@@ -138,6 +144,8 @@ def reconcile(action: str) -> None:
         if action == "updates-on":
             raise ValueError("enable native integration first with aidevops opencode-desktop native-enable")
         print("Stock Desktop integration disabled")
+        if action == "status":
+            print(FALLBACK)
         return
     if action == "disable":
         configure_login(action, disabled)

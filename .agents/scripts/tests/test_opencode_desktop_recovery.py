@@ -3,8 +3,9 @@
 # SPDX-FileCopyrightText: 2026 Marcus Quinn
 """Exercise the login probe and the Desktop store, never the user's profile."""
 
-from contextlib import closing
+from contextlib import closing, redirect_stdout
 from importlib import import_module
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -69,10 +70,14 @@ class Recovery(unittest.TestCase):
         self.assertEqual(recovery.snapshots("snap"), [saved])
         self.db.close()
         with patch.object(recovery, "require_closed"):
-            recovery.restore(saved.name)
+            with redirect_stdout(StringIO()) as output:
+                recovery.restore(saved.name)
+            self.assertNotIn("Launch with", output.getvalue())
             with closing(recovery.connect(self.live, "rw")) as restored:
                 self.assertEqual(recovery.layout(restored)[1:], (1, 2))
-            recovery.restore(recovery.snapshots("undo")[0].name)
+            with redirect_stdout(StringIO()) as output:
+                recovery.restore(recovery.snapshots("undo")[0].name)
+            self.assertIn("Verify the original service", output.getvalue())
             with closing(recovery.connect(self.live, "rw")) as original:
                 self.assertEqual(recovery.layout(original)[1:], (1, 0))
 
@@ -142,6 +147,38 @@ class Recovery(unittest.TestCase):
         stock = self.home / ".config/opencode/service.json"
         stock.parent.mkdir(parents=True)
         return root, app, stock
+
+    def test_launch_recommendation(self):
+        root, app, _ = self.desktop_paths()
+        official = "open /Applications/OpenCode.app from Finder or the Dock"
+        with patch.multiple(profile, ROOT=root, HOME=self.home, APP=app), patch.multiple(
+            native, ROOT=root, HOME=self.home, LOGIN=self.home / ".zlogin", HOOK=root / "desktop-login.sh",
+            DISABLED=root / "desktop.disabled", UPDATES=root / "desktop.staged-updates", eligible=lambda: True,
+        ), patch.dict(os.environ, {}, clear=True):
+            with redirect_stdout(StringIO()):
+                native.reconcile("enable")
+            for key in ("OPENCODE_DESKTOP_SERVER_CHANNEL", "OPENCODE_SERVER_URL", "RUNE_DIRS_ROOT", "OPENCODE_CONFIG"):
+                with self.subTest(key=key), patch.dict(os.environ, {key: "custom-override"}), redirect_stdout(StringIO()) as output:
+                    native.reconcile("status")
+                    self.assertIn(native.FALLBACK, output.getvalue())
+                    self.assertNotIn(official, output.getvalue())
+                    self.assertNotIn("custom-override", output.getvalue())
+            for version, state, disabled, expected in (
+                ("2.6.7", ".local/state", False, official),
+                ("2.6.7", str(root / "state"), False, official),
+                ("2.6.6", ".local/state", False, native.FALLBACK),
+                ("2.6.7", "custom", False, native.FALLBACK),
+                ("2.6.7", ".local/state", True, native.FALLBACK),
+            ):
+                with self.subTest(version=version, state=state, disabled=disabled):
+                    (app / "Resources/opencode-cli.version").write_text(version)
+                    os.environ["XDG_STATE_HOME"] = str(self.home / state)
+                    if disabled:
+                        native.DISABLED.write_text("disabled\n")
+                    with redirect_stdout(StringIO()) as output:
+                        native.reconcile("status")
+                    self.assertIn(expected, output.getvalue())
+                    self.assertNotIn(native.FALLBACK if expected == official else official, output.getvalue())
 
     def test_setup_remembers_managed_only_when_unambiguous(self):
         root, app, stock = self.desktop_paths()
