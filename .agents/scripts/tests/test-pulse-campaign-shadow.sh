@@ -195,6 +195,27 @@ for SNAPSHOT_MODE in empty failed filter_failed; do
 	assert_equal "$expected_complete" "$(jq -r '.[0].product_discovery_complete' <<<"$ranked")" "ranked snapshot retains ${SNAPSHOT_MODE} product evidence"
 done
 
+# GH#43782: carry positive absence across the real bounded scan, ranking
+# subshell and atomic publication. Keep the normal ranked-array interface.
+(
+	PULSE_DIR="$TEST_ROOT"
+	_PULSE_CYCLE_ID="empty-census"
+	REPOS_JSON="${TEST_ROOT}/empty-repos.json"
+	jq '.initialized_repos |= .[:1] | .initialized_repos[0].priority = "tooling"' "${TEST_ROOT}/repos.json" >"$REPOS_JSON"
+	stall_file="${PULSE_DIR}/stall-candidates.json"
+	SNAPSHOT_MODE=empty
+	assert_equal '[]' "$(_dispatch_ranked_candidates_json 100 skip)" "empty ranking"
+	jq -e '.candidates == [] and .empty_repos == ["o/product"] and .captured_at < now' "$stall_file" >/dev/null
+	for SNAPSHOT_MODE in filter_failed failed; do
+		_dispatch_ranked_candidates_json 100 skip >/dev/null || true
+		[[ ! -e "$stall_file" ]] || exit 1
+	done
+	SNAPSHOT_MODE=empty
+	check_repo_pulse_interval() { return 1; }
+	assert_equal '[]' "$(_dispatch_ranked_candidates_json 100 skip)" "interval-skipped ranking"
+	[[ ! -e "$stall_file" ]] || exit 1
+)
+
 # A failed wrapper cannot resurrect stale successful side-channel evidence.
 pulse_campaign_shadow_candidates_json() {
 	local repo_slug="$1" repo_path="$2" limit="$3" mode="$4" completeness_file="$5"
