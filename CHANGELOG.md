@@ -10,6 +10,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.488] - 2026-12-28
+
+### Changed
+
+- Maintenance: update worker egress node-forge to 1.5.0 (#43802)
+
+### Fixed
+
+- keep idle V2 sessions addressable and wakeable across project unload (#43807)
+- prevent non-worker helper subshells from inflating active worker count (#43806)
+- count only workflow failures newer than the latest passing run (#43805)
+- use isolated commit signing probe for non-git routine directories (#43804)
+
 ## [3.39.487] - 2026-12-28
 
 ### Fixed
