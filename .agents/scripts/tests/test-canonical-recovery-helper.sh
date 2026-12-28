@@ -1784,3 +1784,169 @@ else
 	printf 'FAIL reinstatement wrote through an incoming tracked directory symlink\n%s\n' "$unt_link_output"
 	exit 1
 fi
+
+# GH#43778: leave both an unborn repo and an externally registered worktree
+# at their original paths throughout sync, fast-forward and rollback.
+test_nested_sync() {
+	local unborn="$UNT_REPO/drafts/unborn"
+	local linked="$UNT_REPO/active"
+	local before="" tip="" output="" id="" registration=""
+	local -x AIDEVOPS_REAL_GIT_BIN="$TEST_NATIVE_GIT"
+	local -x AIDEVOPS_DIRTY_BACKUP_ROOT="$UNT_BACKUPS"
+	local -x WORKTREE_REGISTRY_DIR="$SYNC_REGISTRY_DIR"
+	local -x WORKTREE_REGISTRY_DB="$SYNC_REGISTRY_DB"
+	"$TEST_NATIVE_GIT" init -q "$unborn" || return 1
+	"$TEST_NATIVE_GIT" -C "$UNT_PEER" worktree add -q --detach "$linked" HEAD || return 1
+	"$TEST_NATIVE_GIT" -C "$UNT_PEER" worktree lock "$linked" || return 1
+	registration=$("$TEST_NATIVE_GIT" -C "$linked" rev-parse --absolute-git-dir) || return 1
+	cp "$linked/.git" "$ROOT/gitfile" || return 1
+	printf 'scratch.txt\n' >"$unborn/.gitignore"
+	printf '\000\001\377' >"$unborn/scratch.txt"
+	cp "$unborn/scratch.txt" "$linked/scratch.txt" || return 1
+	printf 'sibling\n' >"$UNT_REPO/drafts/ordinary"
+	before=$("$TEST_NATIVE_GIT" -C "$UNT_REPO" rev-parse HEAD) || return 1
+	unt_push_peer_commit incoming.txt 'disjoint'
+	tip=$("$TEST_NATIVE_GIT" -C "$UNT_REMOTE" rev-parse refs/heads/main) || return 1
+	[[ "$before" != "$tip" ]] || return 1
+	output=$(bash "$HELPER" sync-mirror --repo "$UNT_REPO" --issue 43778 \
+		--confirm SYNCHRONIZE_CANONICAL_MIRROR) || return 1
+	id=$(backup_id_from_output "$output") || return 1
+	[[ "$("$TEST_NATIVE_GIT" -C "$UNT_REPO" rev-parse HEAD)" == "$tip" ]] || return 1
+	[[ -f "$registration/locked" && -f "$UNT_REPO/drafts/ordinary" ]] || return 1
+	cmp -s "$ROOT/gitfile" "$linked/.git" || return 1
+	printf 'modified\n' >>"$linked/scratch.txt"
+	if bash "$DIRTY_HELPER" restore --repo "$UNT_REPO" --backup "$id" --confirm RESTORE_DIRTY_WORKTREE_BACKUP 2>/dev/null; then
+		return 1
+	fi
+	[[ "$("$TEST_NATIVE_GIT" -C "$UNT_REPO" rev-parse HEAD)" == "$tip" ]] || return 1
+	cp "$unborn/scratch.txt" "$linked/scratch.txt" || return 1
+	# Ref-only restore rollback must not unlink a newer sibling, regardless
+	# of whether a linked checkout also changed during the ref transaction.
+	mkdir "$ROOT/nested-hooks" || return 1
+	"$TEST_NATIVE_GIT" -C "$UNT_REPO" config core.hooksPath "$ROOT/nested-hooks" || return 1
+	local hook="$ROOT/nested-hooks/reference-transaction"
+	local drift=""
+	cat >"$hook" <<'HOOK'
+#!/bin/sh
+test "$1" = committed || exit 0
+grep -q " $RESTORE_TIP refs/heads/main$" || exit 0
+printf "new edit\n" >drafts/ordinary
+if test "$DRIFT" = both; then printf "nested edit\n" >active/scratch.txt; fi
+HOOK
+	chmod +x "$hook" || return 1
+	for drift in both sibling; do
+		if RESTORE_TIP="$before" DRIFT="$drift" bash "$DIRTY_HELPER" restore --repo "$UNT_REPO" --backup "$id" \
+			--confirm RESTORE_DIRTY_WORKTREE_BACKUP 2>/dev/null; then
+			return 1
+		fi
+		[[ "$("$TEST_NATIVE_GIT" -C "$UNT_REPO" rev-parse HEAD)" == "$tip" && -f "$UNT_REPO/incoming.txt" ]] || return 1
+		grep -qx 'new edit' "$UNT_REPO/drafts/ordinary" || return 1
+		if [[ "$drift" == both ]]; then
+			grep -qx 'nested edit' "$linked/scratch.txt" || return 1
+			cp "$unborn/scratch.txt" "$linked/scratch.txt" || return 1
+		fi
+		printf 'sibling\n' >"$UNT_REPO/drafts/ordinary"
+	done
+	rm "$hook" || return 1
+	printf 'PASS GH#43778 post-ref restore refusal retains intervening sibling and nested edits\n'
+	hook="$ROOT/nested-hooks/post-index-change"
+	cat >"$hook" <<'HOOK'
+#!/bin/sh
+test ! -f incoming.txt || exit 0
+printf "index edit\n" >drafts/ordinary
+rm "$0"
+HOOK
+	chmod +x "$hook" || return 1
+	if bash "$DIRTY_HELPER" restore --repo "$UNT_REPO" --backup "$id" --confirm RESTORE_DIRTY_WORKTREE_BACKUP 2>/dev/null; then
+		return 1
+	fi
+	[[ "$("$TEST_NATIVE_GIT" -C "$UNT_REPO" rev-parse HEAD)" == "$tip" && ! -e "$hook" ]] || return 1
+	grep -qx 'index edit' "$UNT_REPO/drafts/ordinary" || return 1
+	printf 'PASS GH#43778 post-index-change sibling survives restore and ref rollback\n'
+	# Repair the disposable outer index after the deliberate partial restore.
+	"$TEST_NATIVE_GIT" -C "$UNT_REPO" restore --source=HEAD --staged --worktree -- incoming.txt || return 1
+	printf 'sibling\n' >"$UNT_REPO/drafts/ordinary"
+	bash "$DIRTY_HELPER" restore --repo "$UNT_REPO" --backup "$id" --confirm RESTORE_DIRTY_WORKTREE_BACKUP || return 1
+	[[ "$("$TEST_NATIVE_GIT" -C "$UNT_REPO" rev-parse HEAD)" == "$before" ]] || return 1
+	bash "$HELPER" fast-forward-current --repo "$UNT_REPO" --branch main --issue 43778 \
+		--confirm FAST_FORWARD_CANONICAL_BRANCH || return 1
+	[[ "$("$TEST_NATIVE_GIT" -C "$UNT_REPO" rev-parse HEAD)" == "$tip" ]] || return 1
+	test_nested_overlaps "$tip" "$linked" "$registration" "$unborn" || return 1
+	return 0
+}
+
+test_nested_overlaps() {
+	local tip="$1"
+	local linked="$2"
+	local registration="$3"
+	local unborn="$4"
+	local output=""
+	local hidden_id="" hidden_tip=""
+	# Hide the protected roots with one tip, then collide on the next one
+	# while ordinary status is empty and the ignored data has changed.
+	unt_push_peer_commit .gitignore $'*\n!.gitignore'
+	output=$(bash "$HELPER" sync-mirror --repo "$UNT_REPO" --issue 43778 --confirm SYNCHRONIZE_CANONICAL_MIRROR) || return 1
+	hidden_id=$(backup_id_from_output "$output") || return 1
+	hidden_tip=$("$TEST_NATIVE_GIT" -C "$UNT_REPO" rev-parse HEAD) || return 1
+	printf 'new ignored edit\n' >"$unborn/later"
+	[[ -z "$("$TEST_NATIVE_GIT" -C "$UNT_REPO" status --porcelain)" ]] || return 1
+	"$TEST_NATIVE_GIT" -C "$UNT_PEER" rm -q .gitignore || return 1
+	mkdir -p "$UNT_PEER/drafts/unborn" || return 1
+	unt_push_peer_commit drafts/unborn/later 'incoming conflict'
+	if output=$(GIT_DIR="$UNT_PEER/.git" GIT_INDEX_FILE="$UNT_PEER/.git/index" \
+		bash "$HELPER" fast-forward-current --repo "$UNT_REPO" --branch main --issue 43778 \
+		--confirm FAST_FORWARD_CANONICAL_BRANCH 2>&1); then
+		return 1
+	fi
+	[[ "$output" == *"overlaps a protected nested repository"* ]] || return 1
+	[[ "$("$TEST_NATIVE_GIT" -C "$UNT_REPO" rev-parse HEAD)" == "$hidden_tip" ]] || return 1
+	grep -qx 'new ignored edit' "$unborn/later" || return 1
+	printf 'PASS GH#43778 ignored nested checkout survives a later overlapping update with clean status\n'
+	# Revert the fixture edit and restore the original visible checkout.
+	mv "$unborn/later" "$ROOT/saved-ignored-edit" || return 1
+	bash "$DIRTY_HELPER" restore --repo "$UNT_REPO" --backup "$hidden_id" --confirm RESTORE_DIRTY_WORKTREE_BACKUP || return 1
+	[[ "$("$TEST_NATIVE_GIT" -C "$UNT_REPO" rev-parse HEAD)" == "$tip" ]] || return 1
+	"$TEST_NATIVE_GIT" -C "$UNT_PEER" rm -q drafts/unborn/later || return 1
+	mkdir -p "$UNT_PEER/active"
+	unt_push_peer_commit active/new.txt 'would enter linked worktree'
+	if output=$(bash "$HELPER" sync-mirror --repo "$UNT_REPO" --issue 43778 \
+		--confirm SYNCHRONIZE_CANONICAL_MIRROR 2>&1); then
+		return 1
+	fi
+	[[ "$output" == *"overlaps a protected nested repository"* ]] || return 1
+	[[ "$("$TEST_NATIVE_GIT" -C "$UNT_REPO" rev-parse HEAD)" == "$tip" ]] || return 1
+	[[ "$("$TEST_NATIVE_GIT" -C "$linked" rev-parse --absolute-git-dir)" == "$registration" ]] || return 1
+	[[ -f "$registration/locked" && ! -e "$linked/new.txt" && -f "$UNT_REPO/drafts/ordinary" ]] || return 1
+	cmp -s "$ROOT/gitfile" "$linked/.git" || return 1
+	cmp -s "$unborn/scratch.txt" "$linked/scratch.txt" || return 1
+
+	# After read-tree writes the safe tip, switch HEAD alone to the rejected
+	# tree. Git can add active/new.txt without overwriting an existing file.
+	"$TEST_NATIVE_GIT" -C "$UNT_REPO" branch overlapping origin/main || return 1
+	"$TEST_NATIVE_GIT" -C "$UNT_PEER" rm -q active/new.txt || return 1
+	unt_push_peer_commit disjoint.txt 'safe new tip'
+	cat >"$ROOT/nested-hooks/post-index-change" <<'HOOK'
+#!/bin/sh
+test -f disjoint.txt || exit 0
+"$AIDEVOPS_REAL_GIT_BIN" symbolic-ref HEAD refs/heads/overlapping
+HOOK
+	chmod +x "$ROOT/nested-hooks/post-index-change" || return 1
+	if output=$(bash "$HELPER" sync-mirror --repo "$UNT_REPO" --issue 43778 \
+		--confirm SYNCHRONIZE_CANONICAL_MIRROR 2>&1); then
+		return 1
+	fi
+	[[ "$output" == *"unsafe concurrent branch tree not applied"* ]] || return 1
+	[[ "$("$TEST_NATIVE_GIT" -C "$UNT_REPO" rev-parse main)" == "$tip" ]] || return 1
+	[[ "$("$TEST_NATIVE_GIT" -C "$UNT_REPO" branch --show-current)" == overlapping ]] || return 1
+	[[ -f "$UNT_REPO/disjoint.txt" && ! -e "$linked/new.txt" && -f "$registration/locked" ]] || return 1
+	cmp -s "$ROOT/gitfile" "$linked/.git" || return 1
+	printf 'PASS GH#43778 concurrent rollback refuses an overlapping third tree before read-tree\n'
+	return 0
+}
+
+if test_nested_sync; then
+	printf 'PASS GH#43778 sync, fast-forward and rollback protect nested roots and refuse incoming overlaps\n'
+else
+	printf 'FAIL GH#43778 nested repository preservation\n'
+	exit 1
+fi

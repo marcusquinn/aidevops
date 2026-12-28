@@ -3,6 +3,10 @@
 # SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
 
 set -euo pipefail
+# Never let a caller's hook environment redirect recovery away from --repo.
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE \
+	GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+
 # Supports: sync-mirror --repo PATH --reason aidevops-update
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 # GH#41020: load before argv parsing, locks or side effects. Its Bash 3.2
@@ -989,8 +993,25 @@ fi
 sync_backup_id=""
 sync_backup_dir=""
 sync_tracked_dirty=false
+sync_nested=false
+
+# A protected checkout is never removed for synchronization. Only its exact
+# verified state may remain, including during ref and worktree rollback.
+sync_checkout_clean() {
+	local status=""
+	if [[ "$sync_nested" == true ]]; then
+		python3 "$SCRIPT_DIR/dirty_worktree_nested.py" clean "$REAL_GIT" "$repo_path" "$sync_backup_dir" || return 1
+	else
+		status=$("$REAL_GIT" -C "$repo_path" status --porcelain --untracked-files=normal) || return 1
+		[[ -z "$status" ]] || return 1
+	fi
+	return 0
+}
+
 if [[ "$cmd" == "$SYNC_MIRROR_CMD" || "$cmd" == "$FAST_FORWARD_CMD" ]]; then
-	canonical_status=$("$REAL_GIT" -C "$repo_path" status --porcelain=v1) || {
+	# A previous tip may have hidden an active checkout from porcelain.
+	python3 "$SCRIPT_DIR/dirty_worktree_nested.py" ignored "$REAL_GIT" "$repo_path" "$target_sha" || exit 1
+	canonical_status=$("$REAL_GIT" -C "$repo_path" status --porcelain=v1 --untracked-files=normal) || {
 		printf 'BLOCKED: canonical worktree status cannot be read safely\n' >&2
 		exit 1
 	}
@@ -1035,6 +1056,13 @@ if [[ "$cmd" == "$SYNC_MIRROR_CMD" || "$cmd" == "$FAST_FORWARD_CMD" ]]; then
 			printf 'BLOCKED: canonical state changed after backup\n' >&2
 			exit 1
 		}
+		if [[ -s "$sync_backup_dir/nested-roots.nul" ]]; then
+			sync_nested=true
+			# Check the entire incoming tree, not just existing leaves: Git can
+			# otherwise merge new files into another checkout without a conflict.
+			python3 "$SCRIPT_DIR/dirty_worktree_nested.py" preflight "$REAL_GIT" "$repo_path" \
+				"$sync_backup_dir" "$target_sha" || exit 1
+		fi
 		printf 'PRESERVED_BACKUP_ID=%s\n' "$sync_backup_id"
 		printf 'PRESERVED_BACKUP_DIR=%s\n' "$sync_backup_dir"
 		printf 'RESTORE_COMMAND=%q restore --repo %q --backup %q --confirm RESTORE_DIRTY_WORKTREE_BACKUP\n' \
@@ -1074,7 +1102,7 @@ if [[ "$cmd" == "$SYNC_MIRROR_CMD" || "$cmd" == "$FAST_FORWARD_CMD" ]]; then
 			printf 'BLOCKED: canonical local ref changed during preservation\n' >&2
 			exit 1
 		}
-		[[ -z "$("$REAL_GIT" -C "$repo_path" status --porcelain)" ]] || {
+		sync_checkout_clean || {
 			printf 'BLOCKED: canonical worktree remains dirty after preservation\n' >&2
 			exit 1
 		}
@@ -1355,7 +1383,7 @@ if [[ "$cmd" == "$FAST_FORWARD_CMD" || "$cmd" == "$SYNC_MIRROR_CMD" ]]; then
 		printf 'BLOCKED: canonical branch changed during fast-forward\n' >&2
 		exit 1
 	}
-	[[ -z "$("$REAL_GIT" -C "$repo_path" status --porcelain)" ]] || {
+	sync_checkout_clean || {
 		printf 'BLOCKED: canonical worktree changed during fast-forward\n' >&2
 		exit 1
 	}
@@ -1375,6 +1403,9 @@ if [[ "$cmd" == "$FAST_FORWARD_CMD" || "$cmd" == "$SYNC_MIRROR_CMD" ]]; then
 			printf 'BLOCKED: canonical pre-update hook failed\n' >&2
 			exit 1
 		}
+		if [[ "$sync_nested" == true ]]; then
+			sync_checkout_clean || exit 1
+		fi
 	fi
 	expected_local_oid="$local_sha"
 	[[ "$local_state" == "$LOCAL_STATE_BORN" ]] || expected_local_oid="$null_oid"
@@ -1396,7 +1427,7 @@ if [[ "$cmd" == "$FAST_FORWARD_CMD" || "$cmd" == "$SYNC_MIRROR_CMD" ]]; then
 			exit 1
 		fi
 		if ! verify_initial_local_state "$repo_path" "$local_ref" "$local_state" "$local_sha" ||
-			[[ -n "$("$REAL_GIT" -C "$repo_path" status --porcelain)" ]]; then
+			! sync_checkout_clean; then
 			printf 'CRITICAL: canonical local ref rolled back but the pre-update state is inconsistent\n' >&2
 			exit 1
 		fi
@@ -1412,7 +1443,7 @@ if [[ "$cmd" == "$FAST_FORWARD_CMD" || "$cmd" == "$SYNC_MIRROR_CMD" ]]; then
 				exit 1
 			fi
 			if ! verify_initial_local_state "$repo_path" "$local_ref" "$local_state" "$local_sha" ||
-				[[ -n "$("$REAL_GIT" -C "$repo_path" status --porcelain)" ]]; then
+				! sync_checkout_clean; then
 				printf 'CRITICAL: canonical pre-worktree-update rollback left inconsistent state\n' >&2
 				exit 1
 			fi
@@ -1420,14 +1451,16 @@ if [[ "$cmd" == "$FAST_FORWARD_CMD" || "$cmd" == "$SYNC_MIRROR_CMD" ]]; then
 			exit 1
 		fi
 	fi
-	if ! verify_post_cas_state "$repo_path" "$local_ref" "$target_branch" "$remote_ref" "$target_sha"; then
+	if ! verify_post_cas_state "$repo_path" "$local_ref" "$target_branch" "$remote_ref" "$target_sha" ||
+		{ [[ "$sync_nested" == true ]] &&
+			! python3 "$SCRIPT_DIR/dirty_worktree_nested.py" live "$REAL_GIT" "$repo_path" "$sync_backup_dir"; }; then
 		if ! rollback_local_ref "$repo_path" "$local_ref" "$local_state" "$local_sha" \
 			"$target_sha" "$rollback_message"; then
 			printf 'CRITICAL: canonical state changed before the worktree update and the local ref rollback failed\n' >&2
 			exit 1
 		fi
 		if ! verify_initial_local_state "$repo_path" "$local_ref" "$local_state" "$local_sha" ||
-			[[ -n "$("$REAL_GIT" -C "$repo_path" status --porcelain)" ]]; then
+			! sync_checkout_clean; then
 			printf 'CRITICAL: canonical pre-worktree drift rollback left inconsistent state\n' >&2
 			exit 1
 		fi
@@ -1453,7 +1486,7 @@ if [[ "$cmd" == "$FAST_FORWARD_CMD" || "$cmd" == "$SYNC_MIRROR_CMD" ]]; then
 			exit 1
 		fi
 		if ! verify_initial_local_state "$repo_path" "$local_ref" "$local_state" "$local_sha" ||
-			[[ -n "$("$REAL_GIT" -C "$repo_path" status --porcelain)" ]]; then
+			! sync_checkout_clean; then
 			printf 'CRITICAL: canonical worktree update rollback left inconsistent state\n' >&2
 			exit 1
 		fi
@@ -1486,6 +1519,15 @@ if [[ "$cmd" == "$FAST_FORWARD_CMD" || "$cmd" == "$SYNC_MIRROR_CMD" ]]; then
 			exit 1
 		fi
 		[[ -n "$restore_worktree_sha" ]] || restore_worktree_sha="$local_sha"
+		# A concurrent HEAD can select a third tree, outside the original
+		# preflight. Never materialize that tree inside a protected checkout.
+		python3 "$SCRIPT_DIR/dirty_worktree_nested.py" ignored "$REAL_GIT" "$repo_path" "$restore_worktree_sha" || exit 1
+		if [[ "$sync_nested" == true ]] &&
+			! python3 "$SCRIPT_DIR/dirty_worktree_nested.py" preflight "$REAL_GIT" "$repo_path" \
+				"$sync_backup_dir" "$restore_worktree_sha"; then
+			printf 'BLOCKED: local ref rolled back; unsafe concurrent branch tree not applied. Backup: %s\n' "$sync_backup_id" >&2
+			exit 1
+		fi
 		if ! "$REAL_GIT" -C "$repo_path" read-tree --dry-run -u -m "$target_sha" "$restore_worktree_sha" ||
 			! "$REAL_GIT" -C "$repo_path" read-tree -u -m "$target_sha" "$restore_worktree_sha"; then
 			printf 'CRITICAL: canonical ref was rolled back but the concurrent branch worktree could not be restored\n' >&2
@@ -1502,7 +1544,7 @@ if [[ "$cmd" == "$FAST_FORWARD_CMD" || "$cmd" == "$SYNC_MIRROR_CMD" ]]; then
 				current_head_sha=""
 			fi
 			if [[ "$current_head_sha" != "$restore_worktree_sha" ]] ||
-				[[ -n "$("$REAL_GIT" -C "$repo_path" status --porcelain)" ]]; then
+				! sync_checkout_clean; then
 				printf 'CRITICAL: canonical ref was rolled back but the concurrent branch remains inconsistent\n' >&2
 				exit 1
 			fi
@@ -1514,7 +1556,7 @@ if [[ "$cmd" == "$FAST_FORWARD_CMD" || "$cmd" == "$SYNC_MIRROR_CMD" ]]; then
 	[[ "$("$REAL_GIT" -C "$repo_path" rev-parse HEAD)" == "$target_sha" ]] || exit 1
 	[[ "$("$REAL_GIT" -C "$repo_path" rev-parse --verify "${local_ref}^{commit}")" == "$target_sha" ]] || exit 1
 	[[ "$("$REAL_GIT" -C "$repo_path" rev-parse --verify "${remote_ref}^{commit}")" == "$target_sha" ]] || exit 1
-	[[ -z "$("$REAL_GIT" -C "$repo_path" status --porcelain)" ]] || exit 1
+	sync_checkout_clean || exit 1
 	if [[ -n "$config_preserve_dir" ]]; then
 		project_config_reinstate "$repo_path" "$config_preserve_dir" || true
 	fi

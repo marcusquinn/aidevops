@@ -602,10 +602,104 @@ test_stderr_diagnostics_on_invalid_args_and_preconditions() {
 	return 0
 }
 
+test_nested_backup() {
+	local repo="$TEST_ROOT/nested-outer"
+	local child="$repo/local/[new repo]"
+	local saved="$TEST_ROOT/saved.bin"
+	local output="" id="" dir=""
+	local -x AIDEVOPS_DIRTY_BACKUP_ROOT="$TEST_ROOT/nested-backups"
+	local -x AIDEVOPS_REAL_GIT_BIN="$TEST_NATIVE_GIT"
+	setup_repo "$repo" || return 1
+	"$TEST_NATIVE_GIT" -C "$repo" switch -q --detach HEAD || return 1
+	setup_repo "$repo/committed" || return 1
+	"$TEST_NATIVE_GIT" init -q "$child" || return 1
+	printf 'ignored.bin\n' >"$child/.gitignore"
+	printf '\001ignored\000payload\377' >"$saved"
+	cp "$saved" "$child/ignored.bin" || return 1
+	chmod 640 "$child/ignored.bin" || return 1
+	ln -s "$saved" "$child/link" || return 1
+	printf 'ordinary\n' >"$repo/local/sibling"
+	printf 'dirty\n' >>"$repo/README.md"
+	if AIDEVOPS_DIRTY_BACKUP_MAX_UNTRACKED_FILES=2 bash "$HELPER" backup --repo "$repo" --machine 2>/dev/null; then
+		return 1
+	fi
+	output=$(GIT_DIR="$repo/committed/.git" GIT_INDEX_FILE="$repo/committed/.git/index" \
+		bash "$HELPER" backup --repo "$repo" --machine) || return 1
+	IFS='|' read -r id dir <<<"$output"
+	[[ -s "$dir/nested.tar" && -s "$dir/nested-roots.nul" ]] || return 1
+	bash "$HELPER" verify --repo "$repo" --backup "$id" || return 1
+	GIT_DIR="$repo/committed/.git" GIT_INDEX_FILE="$repo/committed/.git/index" \
+		python3 "${HELPER%/*}/dirty_worktree_nested.py" preflight "$TEST_NATIVE_GIT" "$repo" "$dir" || return 1
+	printf 'PASS GH#43778 backup and preflight use the explicit repository despite foreign Git selectors\n'
+	bash "$HELPER" matches --repo "$repo" --backup "$id" || return 1
+	python3 - "$dir/nested.tar" "$saved" <<'PY' || return 1
+import pathlib
+import sys
+import tarfile
+
+with tarfile.open(sys.argv[1]) as saved:
+    prefix = "local/[new repo]/"
+    assert saved.getmember(prefix + ".git/HEAD").isfile()
+    assert saved.getmember("committed/.git/HEAD").isfile()
+    assert saved.getmember(prefix + "link").issym()
+    assert saved.getmember(prefix + "ignored.bin").mode == 0o640
+    assert saved.extractfile(prefix + "ignored.bin").read() == pathlib.Path(sys.argv[2]).read_bytes()
+PY
+	printf 'drift' >>"$child/ignored.bin"
+	if bash "$HELPER" clean --repo "$repo" --backup "$id" --confirm CLEAN_VERIFIED_DIRTY_WORKTREE_BACKUP 2>/dev/null; then
+		return 1
+	fi
+	[[ -f "$repo/local/sibling" ]] || return 1
+	cp "$saved" "$child/ignored.bin" || return 1
+	chmod 640 "$child/ignored.bin" || return 1
+	# Interruption between sibling removal and tracked reset, on detached HEAD.
+	printf 'clean_state\tin_progress\n' >>"$dir/manifest.tsv"
+	rm "$repo/local/sibling" || return 1
+	"$TEST_NATIVE_GIT" -C "$repo" switch -qc alternate || return 1
+	if bash "$HELPER" recover-clean --repo "$repo" --backup "$id" --confirm RECOVER_DIRTY_WORKTREE_CLEAN 2>/dev/null; then
+		return 1
+	fi
+	[[ ! -e "$repo/local/sibling" ]] || return 1
+	"$TEST_NATIVE_GIT" -C "$repo" switch -q --detach HEAD || return 1
+	bash "$HELPER" recover-clean --repo "$repo" --backup "$id" --confirm RECOVER_DIRTY_WORKTREE_CLEAN || return 1
+	grep -qx 'ordinary' "$repo/local/sibling" && grep -qx 'dirty' "$repo/README.md" || return 1
+	printf 'PASS GH#43778 detached partial clean recovers captured edits and refuses a branch change\n'
+	bash "$HELPER" clean --repo "$repo" --backup "$id" --confirm CLEAN_VERIFIED_DIRTY_WORKTREE_BACKUP || return 1
+	[[ ! -e "$repo/local/sibling" && -d "$child/.git" && -d "$repo/committed/.git" ]] || return 1
+	# Simulate interruption after reset but before recording completion.
+	awk -F '\t' 'BEGIN { OFS="\t" } $1 == "clean_state" { $2="in_progress" } { print }' \
+		"$dir/manifest.tsv" >"$dir/interrupted" || return 1
+	mv "$dir/interrupted" "$dir/manifest.tsv" || return 1
+	printf 'new sibling\n' >"$repo/local/sibling"
+	if bash "$HELPER" clean --repo "$repo" --backup "$id" --confirm CLEAN_VERIFIED_DIRTY_WORKTREE_BACKUP 2>/dev/null; then
+		return 1
+	fi
+	grep -qx 'new sibling' "$repo/local/sibling" || return 1
+	rm "$repo/local/sibling" || return 1
+	cp "$repo/README.md" "$TEST_ROOT/clean-readme" || return 1
+	printf 'new tracked edit\n' >>"$repo/README.md"
+	if bash "$HELPER" recover-clean --repo "$repo" --backup "$id" --confirm RECOVER_DIRTY_WORKTREE_CLEAN 2>/dev/null; then
+		return 1
+	fi
+	grep -qx 'new tracked edit' "$repo/README.md" || return 1
+	cp "$TEST_ROOT/clean-readme" "$repo/README.md" || return 1
+	bash "$HELPER" recover-clean --repo "$repo" --backup "$id" --confirm RECOVER_DIRTY_WORKTREE_CLEAN || return 1
+	printf 'PASS GH#43778 interrupted nested clean protects newer sibling and tracked edits before safe recovery\n'
+	bash "$HELPER" matches --repo "$repo" --backup "$id" || return 1
+	cmp -s "$saved" "$child/ignored.bin" || return 1
+	printf 'changed' >>"$dir/nested.tar"
+	if bash "$HELPER" verify --repo "$repo" --backup "$id" 2>/dev/null; then
+		return 1
+	fi
+	return 0
+}
+
 main() {
 	TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/dirty-backup-test.XXXXXX") || exit 1
 	trap teardown EXIT
 
+	test_nested_backup
+	print_result "GH#43778 nested repositories are bounded, verified and never unlinked" "$?" ""
 	test_round_trip_preserves_exact_state
 	test_clean_refuses_changed_state
 	test_ignored_descendants_and_clean_rollback

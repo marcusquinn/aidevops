@@ -4,6 +4,10 @@
 
 set -euo pipefail
 
+# The explicit repository owns all reads, temporary indexes and backup refs.
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE \
+	GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 # shellcheck source=shared-constants.sh
 source "${SCRIPT_DIR}/shared-constants.sh"
@@ -16,6 +20,7 @@ BACKUP_ROOT="${AIDEVOPS_DIRTY_BACKUP_ROOT:-${HOME}/.aidevops/.agent-workspace/tm
 DEFAULT_RETENTION_DAYS="${AIDEVOPS_DIRTY_BACKUP_RETENTION_DAYS:-30}"
 REAL_GIT="${AIDEVOPS_REAL_GIT_BIN:-aidevops-native-git-not-found}"
 BACKUP_SCHEMA="dirty-worktree-backup-v3"
+NESTED_BACKUP_SCHEMA="dirty-worktree-backup-v4"
 LEGACY_BACKUP_SCHEMA="dirty-worktree-backup-v2"
 UNTRACKED_LIST_NAME="untracked-files.nul"
 MAX_UNTRACKED_FILES="${AIDEVOPS_DIRTY_BACKUP_MAX_UNTRACKED_FILES:-10000}"
@@ -163,22 +168,41 @@ PY
 		"$REAL_GIT" -C "$repo_path" ls-files --others --ignored --exclude-standard -z -- "$ignore_dir" \
 			>>"$combined_path" || return 1
 	done <"$ignore_dirs_path"
-	python3 - "$combined_path" "$capture_dir/$UNTRACKED_LIST_NAME" 2>/dev/null <<'PY'
+	python3 - "$combined_path" "$capture_dir/$UNTRACKED_LIST_NAME" "$capture_dir/nested-roots.nul" <<'PY'
 import pathlib
 import sys
 
 source = pathlib.Path(sys.argv[1]).read_bytes().split(b"\0")
 paths = set()
+roots = set()
 for raw in source:
     if not raw:
         continue
     path = pathlib.PurePosixPath(raw.decode("utf-8", "surrogateescape"))
     if path.is_absolute() or ".." in path.parts:
         raise SystemExit("invalid combined inventory")
-    paths.add(raw)
-pathlib.Path(sys.argv[2]).write_bytes(b"".join(path + b"\0" for path in sorted(paths)))
+    if raw.endswith(b"/"):
+        roots.add(raw[:-1])
+    else:
+        paths.add(raw)
+for target, entries in ((sys.argv[2], paths), (sys.argv[3], roots)):
+    if entries or target == sys.argv[2]:
+        pathlib.Path(target).write_bytes(b"".join(path + b"\0" for path in sorted(entries)))
 PY
 	return $?
+}
+
+backup_clean_state() {
+	local repo_path="$1"
+	local backup_dir="$2"
+	local status=""
+	if [[ -s "$backup_dir/nested-roots.nul" ]]; then
+		python3 "$SCRIPT_DIR/dirty_worktree_nested.py" clean "$REAL_GIT" "$repo_path" "$backup_dir" || return 1
+	else
+		status=$(repo_status "$repo_path") || return 1
+		[[ -z "$status" ]] || return 1
+	fi
+	return 0
 }
 
 hash_untracked_payload() {
@@ -196,6 +220,18 @@ paths = pathlib.Path(sys.argv[2]).read_bytes().split(b"\0")
 max_files = int(sys.argv[3])
 max_bytes = int(sys.argv[4])
 digest = hashlib.sha256()
+backup = root.parent
+roots = backup / "nested-roots.nul"
+if roots.exists():
+    digest.update(b"nested-v4\0")
+    for target in (roots, backup / "nested.tar"):
+        info = target.lstat()
+        if not stat.S_ISREG(info.st_mode) or not info.st_size:
+            raise SystemExit("invalid nested backup")
+        digest.update(info.st_size.to_bytes(8, "big"))
+        with target.open("rb") as handle:
+            for block in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(block)
 count = 0
 total = 0
 for raw in paths:
@@ -291,7 +327,7 @@ repo_slug_from_remote() {
 
 repo_status() {
 	local repo_path="$1"
-	"$REAL_GIT" -C "$repo_path" status --porcelain=v1 2>/dev/null
+	"$REAL_GIT" -C "$repo_path" status --porcelain=v1 --untracked-files=normal 2>/dev/null
 	return $?
 }
 
@@ -444,6 +480,7 @@ capture_state() {
 	local index_path=""
 	local temp_index="$capture_dir/worktree.index"
 	local link_backup=""
+	local -a stage_args=(-A -- .)
 
 	mkdir -p "$capture_dir/untracked"
 	CAPTURE_HEAD=$("$REAL_GIT" -C "$repo_path" rev-parse --verify 'HEAD^{commit}') || return 1
@@ -453,7 +490,12 @@ capture_state() {
 	index_path=$("$REAL_GIT" -C "$repo_path" rev-parse --git-path index) || return 1
 	[[ "$index_path" == /* ]] || index_path="$repo_path/$index_path"
 	cp -p "$index_path" "$temp_index" || return 1
-	GIT_INDEX_FILE="$temp_index" "$REAL_GIT" -C "$repo_path" add -A -- . || return 1
+	# In v4 the filesystem payload owns all untracked data. Git only records
+	# tracked edits: no unborn staging, gitlinks, or duplicate sibling writes.
+	inventory_untracked_files "$repo_path" "$capture_dir" || return 1
+	# No pathspec: an empty index has nothing matching "." for add -u.
+	[[ ! -s "$capture_dir/nested-roots.nul" ]] || stage_args=(-u)
+	GIT_INDEX_FILE="$temp_index" "$REAL_GIT" -C "$repo_path" add "${stage_args[@]}" || return 1
 	CAPTURE_WORKTREE_TREE=$(GIT_INDEX_FILE="$temp_index" "$REAL_GIT" -C "$repo_path" write-tree) || return 1
 	rm -f "$temp_index"
 
@@ -461,9 +503,11 @@ capture_state() {
 	"$REAL_GIT" -C "$repo_path" status --porcelain=v1 -z >"$capture_dir/git-status.nul"
 	"$REAL_GIT" -C "$repo_path" diff --binary >"$capture_dir/tracked.patch"
 	"$REAL_GIT" -C "$repo_path" diff --cached --binary >"$capture_dir/staged.patch"
-	inventory_untracked_files "$repo_path" "$capture_dir" || return 1
 	link_backup=$(find_payload_link_backup "$repo_path" || true)
 	copy_untracked_files "$repo_path" "$capture_dir" "${link_backup:+$link_backup/untracked}" || return 1
+	if [[ -s "$capture_dir/nested-roots.nul" ]]; then
+		python3 "$SCRIPT_DIR/dirty_worktree_nested.py" capture "$REAL_GIT" "$repo_path" "$capture_dir" "$CAPTURE_WORKTREE_TREE" || return 1
+	fi
 	CAPTURE_UNTRACKED_HASH=$(hash_untracked_payload "$capture_dir/untracked" \
 		"$capture_dir/$UNTRACKED_LIST_NAME") || return 1
 	CAPTURE_STATUS_HASH=$(hash_file "$capture_dir/git-status.nul") || return 1
@@ -528,7 +572,9 @@ write_backup_manifest() {
 	untracked_list_hash=$(hash_file "$manifest_dir"/"$UNTRACKED_LIST_NAME") || return 1
 
 	: >"$manifest_path"
-	manifest_write "$manifest_path" schema "$BACKUP_SCHEMA"
+	local schema="$BACKUP_SCHEMA"
+	[[ ! -s "$manifest_dir/nested-roots.nul" ]] || schema="$NESTED_BACKUP_SCHEMA"
+	manifest_write "$manifest_path" schema "$schema"
 	manifest_write "$manifest_path" created_at "$created_at"
 	manifest_write "$manifest_path" state open
 	manifest_write "$manifest_path" backup_id "$backup_id"
@@ -574,8 +620,15 @@ verify_backup_dir() {
 	local schema=""
 
 	schema=$(manifest_value "$manifest_path" schema)
-	[[ "$schema" == "$BACKUP_SCHEMA" || "$schema" == "$LEGACY_BACKUP_SCHEMA" ]] ||
+	[[ "$schema" == "$BACKUP_SCHEMA" || "$schema" == "$LEGACY_BACKUP_SCHEMA" || "$schema" == "$NESTED_BACKUP_SCHEMA" ]] ||
 		{ verify_fail "$backup_dir" "unsupported schema '${schema}'"; return 1; }
+	if [[ "$schema" == "$NESTED_BACKUP_SCHEMA" ]]; then
+		[[ -s "$backup_dir/nested-roots.nul" && -s "$backup_dir/nested.tar" ]] ||
+			{ verify_fail "$backup_dir" "missing nested repository evidence"; return 1; }
+	elif [[ -e "$backup_dir/nested-roots.nul" || -e "$backup_dir/nested.tar" ]]; then
+		verify_fail "$backup_dir" "unexpected nested repository evidence"
+		return 1
+	fi
 	actual=$(manifest_value "$manifest_path" repo_path)
 	same_repo_path "$actual" "$repo_path" ||
 		{ verify_fail "$backup_dir" "manifest repo_path '${actual}' does not resolve to '${repo_path}'"; return 1; }
@@ -617,7 +670,7 @@ verify_backup_dir() {
 	actual=$(hash_file "$backup_dir"/"$UNTRACKED_LIST_NAME") || { verify_fail "$backup_dir" "${UNTRACKED_LIST_NAME} unreadable"; return 1; }
 	expected_hash=$(manifest_value "$manifest_path" untracked_list_sha256)
 	[[ "$actual" == "$expected_hash" ]] || { verify_fail "$backup_dir" "${UNTRACKED_LIST_NAME} hash mismatch"; return 1; }
-	if [[ "$schema" == "$BACKUP_SCHEMA" ]]; then
+	if [[ "$schema" != "$LEGACY_BACKUP_SCHEMA" ]]; then
 		actual=$(hash_untracked_payload "$backup_dir/untracked" "$backup_dir/$UNTRACKED_LIST_NAME") ||
 			{ verify_fail "$backup_dir" "untracked payload unreadable"; return 1; }
 		expected_hash=$(manifest_value "$manifest_path" untracked_payload_sha256)
@@ -984,7 +1037,8 @@ PY
 restore_preserved_untracked() {
 	local repo_path="$1"
 	local backup_dir="$2"
-	python3 - "$repo_path" "$backup_dir/untracked" "$backup_dir/$UNTRACKED_LIST_NAME" 2>/dev/null <<'PY'
+	local create_only="$3"
+	python3 - "$repo_path" "$backup_dir/untracked" "$backup_dir/$UNTRACKED_LIST_NAME" "$create_only" <<'PY'
 import os
 import pathlib
 import shutil
@@ -1010,8 +1064,22 @@ for raw in paths:
     metadata = source.lstat()
     if not (stat.S_ISREG(metadata.st_mode) or stat.S_ISLNK(metadata.st_mode)):
         raise SystemExit("unsupported untracked backup file type")
+    if sys.argv[4] == "true" and target_parent != root / relative.parent:
+        raise SystemExit("refusing redirected sibling restore")
     target_parent.mkdir(parents=True, exist_ok=True)
     target = target_parent / relative.name
+    if sys.argv[4] == "true":
+        # A Git index hook may have changed a sibling since preflight.
+        # Never replace one. The final fingerprint verifies existing copies.
+        if os.path.lexists(target):
+            continue
+        if stat.S_ISLNK(metadata.st_mode):
+            target.symlink_to(os.readlink(source))
+        else:
+            with source.open("rb") as saved, target.open("xb") as restored:
+                os.fchmod(restored.fileno(), stat.S_IMODE(metadata.st_mode))
+                shutil.copyfileobj(saved, restored)
+        continue
     if target.is_symlink() or target.is_file():
         target.unlink()
     elif target.exists():
@@ -1027,12 +1095,26 @@ PY
 restore_backup_state() {
 	local repo_path="$1"
 	local backup_dir="$2"
+	local prior_head="${3:-}"
 	local index_tree=""
 	local worktree_tree=""
+	local create_only=false
+	if [[ -n "$prior_head" ]]; then
+		verify_backup_dir "$repo_path" "$backup_dir" || return 1
+	fi
 	index_tree=$(manifest_value "$backup_dir/manifest.tsv" index_tree)
 	worktree_tree=$(manifest_value "$backup_dir/manifest.tsv" worktree_tree)
+	if [[ -s "$backup_dir/nested-roots.nul" ]]; then
+		create_only=true
+		python3 "$SCRIPT_DIR/dirty_worktree_nested.py" preflight "$REAL_GIT" "$repo_path" "$backup_dir" "$worktree_tree" "$index_tree" || return 1
+	fi
+	if [[ -n "$prior_head" ]]; then
+		# A ref transaction can run hooks. The index and files must still
+		# match the pre-transaction tip, not the newly selected HEAD.
+		untracked_state_is_backup_copy "$repo_path" "$backup_dir" "$prior_head" || return 1
+	fi
 	"$REAL_GIT" -C "$repo_path" read-tree --reset -u "$worktree_tree" || return 1
-	restore_preserved_untracked "$repo_path" "$backup_dir" || return 1
+	restore_preserved_untracked "$repo_path" "$backup_dir" "$create_only" || return 1
 	"$REAL_GIT" -C "$repo_path" read-tree "$index_tree" || return 1
 	current_state_matches_backup "$repo_path" "$backup_dir" || return 1
 	return 0
@@ -1042,7 +1124,36 @@ rollback_clean() {
 	local repo_path="$1"
 	local backup_dir="$2"
 	local rolled_back_at=""
-	if ! restore_backup_state "$repo_path" "$backup_dir"; then
+	local already_restored=false
+	# The mutable clean marker is a recovery hint, not permission to reset
+	# newer edits. Accept an intact snapshot or a safe, verified clean target.
+	if [[ -s "$backup_dir/nested-roots.nul" ]]; then
+		local manifest="$backup_dir/manifest.tsv"
+		local current_branch=""
+		verify_backup_dir "$repo_path" "$backup_dir" || return 1
+		current_branch=$("$REAL_GIT" -C "$repo_path" symbolic-ref --quiet --short HEAD) || {
+			[[ "$?" -eq 1 ]] || return 1
+			current_branch="detached"
+		}
+		if [[ "$("$REAL_GIT" -C "$repo_path" rev-parse --verify HEAD)" != "$(manifest_value "$manifest" head)" ||
+			"$current_branch" != "$(manifest_value "$manifest" branch)" ]]; then
+			print_error "Refusing interrupted nested clean recovery: branch or HEAD changed"
+			return 1
+		fi
+		if "$REAL_GIT" -C "$repo_path" diff --cached --quiet "$(manifest_value "$manifest" index_tree)" -- &&
+			"$REAL_GIT" -C "$repo_path" diff --quiet "$(manifest_value "$manifest" worktree_tree)" --; then
+			# Interrupted before reset: the captured edits are still present.
+			# Fill only missing files, then verify the entire snapshot.
+			python3 "$SCRIPT_DIR/dirty_worktree_nested.py" preflight "$REAL_GIT" "$repo_path" "$backup_dir" || return 1
+			restore_preserved_untracked "$repo_path" "$backup_dir" true || return 1
+			current_state_matches_backup "$repo_path" "$backup_dir" || return 1
+			already_restored=true
+		elif ! untracked_state_is_backup_copy "$repo_path" "$backup_dir"; then
+			printf 'CLEAN_ROLLBACK_REQUIRED_BACKUP_ID=%s\n' "$PARSED_BACKUP_ID" >&2
+			return 1
+		fi
+	fi
+	if [[ "$already_restored" == false ]] && ! restore_backup_state "$repo_path" "$backup_dir"; then
 		manifest_set "$backup_dir/manifest.tsv" clean_state rollback_failed || true
 		printf 'CLEAN_ROLLBACK_REQUIRED_BACKUP_ID=%s\n' "$PARSED_BACKUP_ID" >&2
 		return 1
@@ -1080,8 +1191,8 @@ cmd_clean() {
 	verify_backup_dir "$repo_path" "$backup_dir" || return 1
 	local backup_schema=""
 	backup_schema=$(manifest_value "$backup_dir/manifest.tsv" schema)
-	[[ "$backup_schema" == "$BACKUP_SCHEMA" ]] || {
-		print_error "Refusing to clean backup ${PARSED_BACKUP_ID}: unsupported schema '${backup_schema}' (requires ${BACKUP_SCHEMA})"
+	[[ "$backup_schema" == "$BACKUP_SCHEMA" || "$backup_schema" == "$NESTED_BACKUP_SCHEMA" ]] || {
+		print_error "Refusing to clean backup ${PARSED_BACKUP_ID}: unsupported schema '${backup_schema}'"
 		return 1
 	}
 	recover_interrupted_clean "$repo_path" "$backup_dir" || return 1
@@ -1101,7 +1212,7 @@ cmd_clean() {
 		! "$REAL_GIT" -C "$repo_path" read-tree --reset -u "$original_head" ||
 		{ [[ -n "${AIDEVOPS_DIRTY_BACKUP_AFTER_REMOVE_HOOK:-}" ]] &&
 			! bash "$AIDEVOPS_DIRTY_BACKUP_AFTER_REMOVE_HOOK"; } ||
-		[[ -n "$("$REAL_GIT" -C "$repo_path" status --porcelain=v1)" ]]; then
+		! backup_clean_state "$repo_path" "$backup_dir"; then
 		print_error "Clean failed for backup ${PARSED_BACKUP_ID}; rolling back to captured state"
 		rollback_clean "$repo_path" "$backup_dir" || return 1
 		return 1
@@ -1153,17 +1264,27 @@ cmd_recover_clean() {
 untracked_state_is_backup_copy() {
 	local repo_path="$1"
 	local backup_dir="$2"
+	local prior_head="${3:-}"
 	local tracked_status=""
 	local visible_path=""
 	local tracked_path=""
-	tracked_status=$("$REAL_GIT" -C "$repo_path" status --porcelain=v1 --untracked-files=no) || {
+	if [[ -n "$prior_head" ]]; then
+		[[ "$("$REAL_GIT" -C "$repo_path" rev-parse --verify HEAD)" == "$(manifest_value "$backup_dir/manifest.tsv" head)" ]] || return 1
+		[[ "$("$REAL_GIT" -C "$repo_path" symbolic-ref --quiet --short HEAD)" == "$(manifest_value "$backup_dir/manifest.tsv" branch)" ]] || return 1
+		"$REAL_GIT" -C "$repo_path" diff --cached --quiet "$prior_head" -- || return 1
+		"$REAL_GIT" -C "$repo_path" diff --quiet -- || return 1
+	elif ! tracked_status=$("$REAL_GIT" -C "$repo_path" status --porcelain=v1 --untracked-files=no); then
 		print_error "Unable to read tracked Git status in ${repo_path}"
 		return 1
-	}
+	fi
 	[[ -z "$tracked_status" ]] || {
 		print_error "Refusing restore into ${repo_path}: tracked or staged modifications exist (worktree must be clean of tracked changes)"
 		return 1
 	}
+	# The post-ref caller just checked both destination trees and live roots.
+	if [[ -z "$prior_head" && -s "$backup_dir/nested-roots.nul" ]]; then
+		python3 "$SCRIPT_DIR/dirty_worktree_nested.py" preflight "$REAL_GIT" "$repo_path" "$backup_dir" || return 1
+	fi
 	visible_path=$(mktemp) || return 1
 	tracked_path=$(mktemp) || {
 		rm -f "$visible_path"
@@ -1192,6 +1313,9 @@ if inventory_path.exists():
     inventory = {raw for raw in inventory_path.read_bytes().split(b"\0") if raw}
 visible = {raw for raw in pathlib.Path(sys.argv[4]).read_bytes().split(b"\0") if raw}
 tracked = {raw for raw in pathlib.Path(sys.argv[5]).read_bytes().split(b"\0") if raw}
+roots = inventory_path.parent / "nested-roots.nul"
+if roots.exists():
+    visible -= {raw + b"/" for raw in roots.read_bytes().split(b"\0") if raw}
 extra = sorted(visible - inventory)
 if extra:
     sample = ", ".join(os.fsdecode(p) for p in extra[:5])
@@ -1235,6 +1359,12 @@ rollback_restore() {
 	local rollback_head="$4"
 	local untracked_nul="$5"
 	"$REAL_GIT" -C "$repo_path" update-ref "$branch_ref" "$rollback_head" "$original_head" || return 1
+	# Never turn a failed nested preflight into an unconditional unlink or
+	# reset. Only the ref transition can safely be undone after live drift.
+	if [[ -z "$untracked_nul" ]]; then
+		print_error "Ref restored; inspect the checkout and backup ${PARSED_BACKUP_ID} before retrying"
+		return 0
+	fi
 	remove_preserved_untracked "$repo_path" "$untracked_nul" || return 1
 	"$REAL_GIT" -C "$repo_path" read-tree --reset -u "$rollback_head" || return 1
 	return 0
@@ -1269,14 +1399,19 @@ cmd_restore() {
 	}
 	original_head=$(manifest_value "$backup_dir/manifest.tsv" head)
 	local branch_ref="refs/heads/${branch}"
+	local prior_head=""
+	local rollback_inventory="$backup_dir/$UNTRACKED_LIST_NAME"
+	if [[ -s "$backup_dir/nested-roots.nul" ]]; then
+		prior_head="$rollback_head"
+		rollback_inventory=""
+	fi
 	"$REAL_GIT" -C "$repo_path" update-ref "$branch_ref" "$original_head" "$rollback_head" || {
 		print_error "Failed to update ${branch_ref} to backup HEAD ${original_head}"
 		return 1
 	}
-	if ! restore_backup_state "$repo_path" "$backup_dir"; then
+	if ! restore_backup_state "$repo_path" "$backup_dir" "$prior_head"; then
 		print_error "Failed to restore backup state for ${PARSED_BACKUP_ID}; rolling back to ${rollback_head}"
-		rollback_restore "$repo_path" "$branch_ref" "$original_head" "$rollback_head" \
-			"$backup_dir"/"$UNTRACKED_LIST_NAME" || return 1
+		rollback_restore "$repo_path" "$branch_ref" "$original_head" "$rollback_head" "$rollback_inventory" || return 1
 		return 1
 	fi
 	manifest_set "$backup_dir/manifest.tsv" state restored || return 1
