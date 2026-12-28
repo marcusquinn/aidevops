@@ -159,10 +159,7 @@ def snapshot(repo, backup, roots, capture):
             require(not saved.read(1), "incomplete nested repository comparison")
 
 
-def main(action, git, repo, backup_path, *targets):
-    backup = Path(backup_path)
-    roots = names((backup / "nested-roots.nul").read_bytes())
-    require(roots and action in ("capture", "preflight", "live", "clean"), "invalid nested check")
+def main(action, git, repo, *arguments):
     executable = shutil.which(git)
     if not executable or not os.path.isabs(executable):
         raise ValueError("native Git executable unavailable")
@@ -171,6 +168,21 @@ def main(action, git, repo, backup_path, *targets):
         argv = [executable, "-C", repo, *args]
         return names(subprocess.check_output(argv))  # nosec B603 -- resolved Git, fixed read commands, no shell
 
+    if action == "ignored":
+        # Porcelain can be empty after a previous sync introduced ignore
+        # rules. Without --directory, Git collapses only embedded repos.
+        (target,) = arguments
+        require(not target.startswith("-"), "invalid nested tree reference")
+        ignored = output("ls-files", "--others", "--ignored", "--exclude-standard", "-z")
+        hidden = [path[:-1] for path in ignored if path.endswith("/")]
+        if hidden:
+            disjoint(hidden, output("ls-tree", "-r", "--name-only", "-z", target))
+        return
+
+    backup_path, *targets = arguments
+    backup = Path(backup_path)
+    roots = names((backup / "nested-roots.nul").read_bytes())
+    require(roots and action in ("capture", "preflight", "live", "clean"), "invalid nested check")
     if action in ("capture", "preflight"):
         disjoint(roots, names((backup / "untracked-files.nul").read_bytes()))
         disjoint(roots, output("ls-files", "--cached", "-z"))

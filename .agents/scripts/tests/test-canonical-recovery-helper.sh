@@ -1881,6 +1881,31 @@ test_nested_overlaps() {
 	local registration="$3"
 	local unborn="$4"
 	local output=""
+	local hidden_id="" hidden_tip=""
+	# Hide the protected roots with one tip, then collide on the next one
+	# while ordinary status is empty and the ignored data has changed.
+	unt_push_peer_commit .gitignore $'*\n!.gitignore'
+	output=$(bash "$HELPER" sync-mirror --repo "$UNT_REPO" --issue 43778 --confirm SYNCHRONIZE_CANONICAL_MIRROR) || return 1
+	hidden_id=$(backup_id_from_output "$output") || return 1
+	hidden_tip=$("$TEST_NATIVE_GIT" -C "$UNT_REPO" rev-parse HEAD) || return 1
+	printf 'new ignored edit\n' >"$unborn/later"
+	[[ -z "$("$TEST_NATIVE_GIT" -C "$UNT_REPO" status --porcelain)" ]] || return 1
+	"$TEST_NATIVE_GIT" -C "$UNT_PEER" rm -q .gitignore || return 1
+	mkdir -p "$UNT_PEER/drafts/unborn" || return 1
+	unt_push_peer_commit drafts/unborn/later 'incoming conflict'
+	if output=$(bash "$HELPER" fast-forward-current --repo "$UNT_REPO" --branch main --issue 43778 \
+		--confirm FAST_FORWARD_CANONICAL_BRANCH 2>&1); then
+		return 1
+	fi
+	[[ "$output" == *"overlaps a protected nested repository"* ]] || return 1
+	[[ "$("$TEST_NATIVE_GIT" -C "$UNT_REPO" rev-parse HEAD)" == "$hidden_tip" ]] || return 1
+	grep -qx 'new ignored edit' "$unborn/later" || return 1
+	printf 'PASS GH#43778 ignored nested checkout survives a later overlapping update with clean status\n'
+	# Revert the fixture edit and restore the original visible checkout.
+	mv "$unborn/later" "$ROOT/saved-ignored-edit" || return 1
+	bash "$DIRTY_HELPER" restore --repo "$UNT_REPO" --backup "$hidden_id" --confirm RESTORE_DIRTY_WORKTREE_BACKUP || return 1
+	[[ "$("$TEST_NATIVE_GIT" -C "$UNT_REPO" rev-parse HEAD)" == "$tip" ]] || return 1
+	"$TEST_NATIVE_GIT" -C "$UNT_PEER" rm -q drafts/unborn/later || return 1
 	mkdir -p "$UNT_PEER/active"
 	unt_push_peer_commit active/new.txt 'would enter linked worktree'
 	if output=$(bash "$HELPER" sync-mirror --repo "$UNT_REPO" --issue 43778 \

@@ -1005,6 +1005,8 @@ sync_checkout_clean() {
 }
 
 if [[ "$cmd" == "$SYNC_MIRROR_CMD" || "$cmd" == "$FAST_FORWARD_CMD" ]]; then
+	# A previous tip may have hidden an active checkout from porcelain.
+	python3 "$SCRIPT_DIR/dirty_worktree_nested.py" ignored "$REAL_GIT" "$repo_path" "$target_sha" || exit 1
 	canonical_status=$("$REAL_GIT" -C "$repo_path" status --porcelain=v1 --untracked-files=normal) || {
 		printf 'BLOCKED: canonical worktree status cannot be read safely\n' >&2
 		exit 1
@@ -1515,6 +1517,7 @@ if [[ "$cmd" == "$FAST_FORWARD_CMD" || "$cmd" == "$SYNC_MIRROR_CMD" ]]; then
 		[[ -n "$restore_worktree_sha" ]] || restore_worktree_sha="$local_sha"
 		# A concurrent HEAD can select a third tree, outside the original
 		# preflight. Never materialize that tree inside a protected checkout.
+		python3 "$SCRIPT_DIR/dirty_worktree_nested.py" ignored "$REAL_GIT" "$repo_path" "$restore_worktree_sha" || exit 1
 		if [[ "$sync_nested" == true ]] &&
 			! python3 "$SCRIPT_DIR/dirty_worktree_nested.py" preflight "$REAL_GIT" "$repo_path" \
 				"$sync_backup_dir" "$restore_worktree_sha"; then

@@ -1125,13 +1125,24 @@ rollback_clean() {
 	# newer edits. Accept an intact snapshot or a safe, verified clean target.
 	if [[ -s "$backup_dir/nested-roots.nul" ]]; then
 		local manifest="$backup_dir/manifest.tsv"
+		local current_branch=""
 		verify_backup_dir "$repo_path" "$backup_dir" || return 1
+		current_branch=$("$REAL_GIT" -C "$repo_path" symbolic-ref --quiet --short HEAD) || {
+			[[ "$?" -eq 1 ]] || return 1
+			current_branch="detached"
+		}
 		if [[ "$("$REAL_GIT" -C "$repo_path" rev-parse --verify HEAD)" != "$(manifest_value "$manifest" head)" ||
-			"$("$REAL_GIT" -C "$repo_path" symbolic-ref --quiet --short HEAD)" != "$(manifest_value "$manifest" branch)" ]]; then
+			"$current_branch" != "$(manifest_value "$manifest" branch)" ]]; then
 			print_error "Refusing interrupted nested clean recovery: branch or HEAD changed"
 			return 1
 		fi
-		if current_state_matches_backup "$repo_path" "$backup_dir"; then
+		if "$REAL_GIT" -C "$repo_path" diff --cached --quiet "$(manifest_value "$manifest" index_tree)" -- &&
+			"$REAL_GIT" -C "$repo_path" diff --quiet "$(manifest_value "$manifest" worktree_tree)" --; then
+			# Interrupted before reset: the captured edits are still present.
+			# Fill only missing files, then verify the entire snapshot.
+			python3 "$SCRIPT_DIR/dirty_worktree_nested.py" preflight "$REAL_GIT" "$repo_path" "$backup_dir" || return 1
+			restore_preserved_untracked "$repo_path" "$backup_dir" true || return 1
+			current_state_matches_backup "$repo_path" "$backup_dir" || return 1
 			already_restored=true
 		elif ! untracked_state_is_backup_copy "$repo_path" "$backup_dir"; then
 			printf 'CLEAN_ROLLBACK_REQUIRED_BACKUP_ID=%s\n' "$PARSED_BACKUP_ID" >&2

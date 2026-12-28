@@ -610,6 +610,7 @@ test_nested_backup() {
 	local -x AIDEVOPS_DIRTY_BACKUP_ROOT="$TEST_ROOT/nested-backups"
 	local -x AIDEVOPS_REAL_GIT_BIN="$TEST_NATIVE_GIT"
 	setup_repo "$repo" || return 1
+	"$TEST_NATIVE_GIT" -C "$repo" switch -q --detach HEAD || return 1
 	setup_repo "$repo/committed" || return 1
 	"$TEST_NATIVE_GIT" init -q "$child" || return 1
 	printf 'ignored.bin\n' >"$child/.gitignore"
@@ -647,6 +648,18 @@ PY
 	[[ -f "$repo/local/sibling" ]] || return 1
 	cp "$saved" "$child/ignored.bin" || return 1
 	chmod 640 "$child/ignored.bin" || return 1
+	# Interruption between sibling removal and tracked reset, on detached HEAD.
+	printf 'clean_state\tin_progress\n' >>"$dir/manifest.tsv"
+	rm "$repo/local/sibling" || return 1
+	"$TEST_NATIVE_GIT" -C "$repo" switch -qc alternate || return 1
+	if bash "$HELPER" recover-clean --repo "$repo" --backup "$id" --confirm RECOVER_DIRTY_WORKTREE_CLEAN 2>/dev/null; then
+		return 1
+	fi
+	[[ ! -e "$repo/local/sibling" ]] || return 1
+	"$TEST_NATIVE_GIT" -C "$repo" switch -q --detach HEAD || return 1
+	bash "$HELPER" recover-clean --repo "$repo" --backup "$id" --confirm RECOVER_DIRTY_WORKTREE_CLEAN || return 1
+	grep -qx 'ordinary' "$repo/local/sibling" && grep -qx 'dirty' "$repo/README.md" || return 1
+	printf 'PASS GH#43778 detached partial clean recovers captured edits and refuses a branch change\n'
 	bash "$HELPER" clean --repo "$repo" --backup "$id" --confirm CLEAN_VERIFIED_DIRTY_WORKTREE_BACKUP || return 1
 	[[ ! -e "$repo/local/sibling" && -d "$child/.git" && -d "$repo/committed/.git" ]] || return 1
 	# Simulate interruption after reset but before recording completion.
