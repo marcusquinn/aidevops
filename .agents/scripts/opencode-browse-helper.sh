@@ -61,8 +61,12 @@ Examples:
   aidevops opencode-browse install
   aidevops opencode-browse pair            # add another browser, e.g. Chrome
   aidevops opencode-browse pair --list
-  aidevops opencode-browse run -- execute --rm 'await page.goto("https://example.com"); return await page.title()'
-  aidevops opencode-browse run -- session new github --allow-origin github.com
+  aidevops opencode-browse run -- tabs --help
+  aidevops opencode-browse run -- handoff --help
+  aidevops opencode-browse run -- navigate --json '{"url":"https://example.com","allowedOrigins":["https://example.com"],"readOnly":true}'
+
+Use the returned tab ID for snapshot and cleanup. A connected browser can open
+a new task tab without lending. Only an existing user tab needs to be lent.
 
 Extension: https://chromewebstore.google.com/detail/mfnicocicmmlkpjnaffgihfjhdgjkdjg
 Docs: ~/.aidevops/agents/tools/browser/opencode-browse.md
