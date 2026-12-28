@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.486] - 2026-12-28
+
+### Fixed
+
+- recommend the official macOS app for compatible launches and recovery (#43785)
+- preserve live maintainer escalations during review (#43790)
+
 ## [3.39.485] - 2026-12-28
 
 ### Changed
