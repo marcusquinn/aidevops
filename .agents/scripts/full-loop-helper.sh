@@ -1,18 +1,9 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
-# =============================================================================
-# Full Development Loop Orchestrator -- state management for AI-driven dev workflow.
-# =============================================================================
+# Full development loop orchestrator
 # Phases: task -> preflight -> pr-create -> pr-review -> postflight -> deploy
 # Decision logic lives in full-loop.md; this script handles state + background exec.
-#
-# Sub-libraries (sourced below):
-#   full-loop-helper-state.sh   -- state persistence, phase emitters, lifecycle commands
-#   full-loop-helper-risk.sh    -- PR runtime-risk and testing-evidence classification
-#   full-loop-helper-commit.sh  -- staging, validators, PR creation, merge summary
-#   full-loop-helper-merge.sh   -- merge execution, admin fallback, resource unlocking
-#   full-loop-helper-help.sh    -- `help` command reference (show_help)
 
 set -euo pipefail
 
