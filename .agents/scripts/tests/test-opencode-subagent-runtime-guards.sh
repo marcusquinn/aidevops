@@ -45,6 +45,12 @@ mode: subagent
 Stale generated prompt
 EOF_OBSOLETE
 
+mkdir -p "$AGENTS_DIR/prompts"
+for profile in named-model-review specialist-advisor; do
+	printf 'Canonical prompt for %s\n' "$profile" >"$AGENTS_DIR/prompts/$profile.md"
+	cp "$agent_dir/obsolete.md" "$agent_dir/$profile.md"
+done
+
 cat >"$AGENTS_DIR/tools/code-review/bounded-review.md" <<'EOF_AGENT'
 ---
 description: Bounded review agent
@@ -184,6 +190,7 @@ fi
 
 cmp "$TEST_ROOT/operator-original.md" "$agent_dir/operator-worker.md"
 [[ ! -e "$agent_dir/obsolete.md" ]]
+[[ ! -e "$agent_dir/named-model-review.md" && ! -e "$agent_dir/specialist-advisor.md" ]]
 grep -q '^<!-- aidevops:generated-subagent -->$' "$agent_dir/bounded-review.md"
 grep -q '^<!-- aidevops:generated-subagent -->$' "$sandboxed_generated"
 grep -q '^<!-- aidevops:generated-subagent -->$' "$research_generated"

@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { routingCandidates, routingModelIdentity, routingProfile, routingTierForModel, routingVariant, selectConnectedRoutingCandidate } from "./model-routing.mjs";
 import { isModelUnavailable } from "./model-unavailability.mjs";
+import { generatedPromptReader } from "./named-model-review.mjs";
 
 export const SPECIALIST_ADVISOR = "specialist-advisor";
 
@@ -12,6 +13,9 @@ export const SPECIALIST_ADVISOR = "specialist-advisor";
 // Existing user profiles (including disable:true) retain ownership of their name.
 export function registerSpecialistAdvisor(config, agentsDir, routing, state) {
   const route = routing?.specialistAdvisor;
+  if (generatedPromptReader(config.agent?.[SPECIALIST_ADVISOR], SPECIALIST_ADVISOR)) {
+    delete config.agent[SPECIALIST_ADVISOR];
+  }
   if (state && state.specialistAdvisor !== config.agent?.[SPECIALIST_ADVISOR]) {
     delete state.specialistAdvisor;
   }

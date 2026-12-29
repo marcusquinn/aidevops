@@ -151,7 +151,11 @@ async function routeChatMessage(context, output) {
 async function routeDelegatedMessage(context, output, agentName) {
   const domainRegistry = context.agentRoutingState?.domainDelegation;
   let route = null;
-  if (agentName === NAMED_MODEL_REVIEW && context.agentRoutingState?.namedModelReview) {
+  if (agentName === NAMED_MODEL_REVIEW) {
+    // Leave genuine custom profiles alone, but never silently route a named
+    // evidence envelope (or an unregistered managed profile) by workload.
+    if (context.agentRoutingState?.userNamedModelReview &&
+        !/^\s*(?:\[effort:\w+\]\s*)?\{/.test(context.messageText(output.parts))) return false;
     route = () => routeNamedModelMessage(context, output);
   } else if (domainRegistry?.profiles?.has(agentName)) {
     route = () => routeDomainMessage(context, output, domainRegistry, agentName);
