@@ -12,7 +12,7 @@
  */
 
 import { existsSync, lstatSync } from "fs";
-import { join } from "path";
+import { isAbsolute, join, relative, sep } from "path";
 import { homedir, platform } from "os";
 
 // ---------------------------------------------------------------------------
@@ -20,6 +20,30 @@ import { homedir, platform } from "os";
 // ---------------------------------------------------------------------------
 
 const HOME = homedir();
+
+// Enforce the boundary at I/O, not when formatting a hypothetical pool path.
+// Pin it before a fixture or subprocess can replace HOME or an XDG override.
+const validationRoot = process.env.AIDEVOPS_VALIDATION_ROOT;
+const rootIdentity = validationRoot && lstatSync(validationRoot, { bigint: true });
+
+function validationRootIntact() {
+  const now = lstatSync(validationRoot, { bigint: true, throwIfNoEntry: false });
+  return now?.isDirectory() && now.dev === rootIdentity.dev && now.ino === rootIdentity.ino;
+}
+
+export function credentialStorePath(path) {
+  if (!validationRoot) return path;
+  const parts = relative(validationRoot, path).split(sep);
+  const refused = new Error("Credential store outside validation sandbox");
+  if (!validationRootIntact()) throw refused;
+  if (!isAbsolute(validationRoot) || !isAbsolute(path) || !parts[0] || parts[0] === "..") throw refused;
+  let current = validationRoot;
+  for (const part of parts) {
+    current = join(current, part);
+    if (lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) throw refused;
+  }
+  return current;
+}
 
 function isRegularNonSymlinkFile(path) {
   try {

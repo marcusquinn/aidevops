@@ -13,11 +13,12 @@ import {
 } from "fs";
 import { randomUUID } from "crypto";
 import { dirname } from "path";
-import { resolvePoolFile } from "./oauth-pool-constants.mjs";
+import { credentialStorePath, resolvePoolFile } from "./oauth-pool-constants.mjs";
 
 function currentPoolPaths() {
-  const poolFile = resolvePoolFile();
+  const poolFile = getPoolFilePath();
   const lockDir = `${poolFile}.lock.d`;
+  credentialStorePath(lockDir);
   return { poolFile, lockDir, ownerFile: `${lockDir}/owner` };
 }
 
@@ -582,4 +583,4 @@ export function patchAccount(provider, ref, patch) {
 }
 
 /** Get the active pool file path. */
-export function getPoolFilePath() { return resolvePoolFile(); }
+export function getPoolFilePath() { return credentialStorePath(resolvePoolFile()); }

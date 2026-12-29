@@ -78,6 +78,57 @@ git() {
 TEST_ROOT=$(mktemp -d)
 trap 'rm -rf "$TEST_ROOT"' EXIT
 
+# Run the real pipeline before defining any fake executables. Deliberately
+# fail with synthetic output on both streams; never print a failed canary.
+(
+	export AIDEVOPS_TEMP_DIR="$TEST_ROOT" AIDEVOPS_OAUTH_POOL_FILE="$TEST_ROOT/outside.json"
+	export XDG_DATA_HOME="$TEST_ROOT/outside" OPENCODE_AUTH_FILE="$TEST_ROOT/outside.json"
+	export ANTHROPIC_API_KEY="fixture-parent-only" UNRELATED_PROVIDER_VALUE="fixture-parent-only"
+	rc=0
+	_validator_run 30 "$TEST_ROOT/capture.log" node -e '
+		const e = process.env;
+		if (e.AIDEVOPS_OAUTH_POOL_FILE || e.XDG_DATA_HOME || e.OPENCODE_AUTH_FILE ||
+			e.ANTHROPIC_API_KEY || e.UNRELATED_PROVIDER_VALUE ||
+			!e.HOME || e.HOME !== e.AIDEVOPS_VALIDATION_ROOT || e.TMPDIR !== e.HOME + "/tmp") process.exit(9);
+		console.log("not ok 1 - safe diagnostic");
+		console.log("Bearer " + "fixture-output-only.jwt+tail==");
+		console.error("actual: fixture-output-only");
+		console.error("expected: [\n\n  \"fixture-output-only\"\n]");
+		console.error("test at tests/example.mjs:1:2");
+		process.exitCode = 42;
+	' || rc=$?
+	[[ "$rc" == 42 ]] || exit 1
+	_validator_print_failure_log "$TEST_ROOT/capture.log" 2>"$TEST_ROOT/forwarded"
+	for log in "$TEST_ROOT/capture.log" "$TEST_ROOT/forwarded" "$TEST_ROOT"/validator-logs/check-failed.*; do
+		grep -q 'safe diagnostic' "$log" || exit 1
+		grep -q 'test at tests/example.mjs' "$log" || exit 1
+		if grep -q 'fixture-output-only' "$log"; then exit 1; fi
+	done
+	_VALIDATOR_CAPTURE="$TEST_ROOT/absent.mjs"
+	rc=0
+	_validator_run 30 "$TEST_ROOT/filter-failure.log" printf 'fixture-output-only\n' 2>/dev/null || rc=$?
+	[[ "$rc" == 125 && ! -s "$TEST_ROOT/filter-failure.log" ]]
+)
+print_result "isolated validator scrubs both streams before storage and fails closed" "$?"
+
+# Only the fake executables need the fixture controls. Exercise the real
+# empty-environment boundary without adding test variables to production.
+env() {
+	local flag="${1:-}" key=""
+	local -a controls=()
+	if [[ "$flag" == -i ]]; then
+		shift
+		for key in NPM_CALL_LOG NPM_INSTALL_FAIL NPM_FAKE_ACTION NPM_FIX_TARGET NPM_FAKE_OUTPUT NPM_FAKE_RC \
+			NODE_CALL_LOG NODE_FAKE_OUTPUT NODE_FAKE_RC REAL_NODE; do
+			controls+=("$key=${!key-}")
+		done
+		command env -i "${controls[@]}" "$@" || return $?
+	else
+		command env "$@" || return $?
+	fi
+	return 0
+}
+
 FAKE_BIN="${TEST_ROOT}/bin"
 mkdir -p "$FAKE_BIN"
 cat >"${FAKE_BIN}/npm" <<'EOF'

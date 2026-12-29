@@ -1,3 +1,4 @@
+import "./auth-fixture.mjs";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -25,7 +26,7 @@ test("provider auth recovers when getAuth throws Token refresh failed: 401", asy
   process.env.HOME = home;
   const authSetCalls = [];
   globalThis.fetch = async (_input, init) => {
-    assert.equal(init.headers.get("authorization"), "Bearer valid-pool-access");
+    assert.ok(init.headers.get("authorization") === "Bearer valid-pool-access", "unexpected authorization");
     return new Response("ok", { status: 200 });
   };
 
@@ -45,9 +46,27 @@ test("provider auth recovers when getAuth throws Token refresh failed: 401", asy
 
     assert.equal(response.status, 200);
     assert.equal(authSetCalls.length, 1);
-    assert.equal(authSetCalls[0].body.access, "valid-pool-access");
+    assert.ok(authSetCalls[0].body.access === "valid-pool-access", "unexpected access value");
   } finally {
     process.env.HOME = previousHome;
     globalThis.fetch = previousFetch;
+  }
+});
+
+test("provider storage refuses paths outside fixtures, including symlink parents", async () => {
+  const { getPoolFilePath } = await import("../oauth-pool-storage.mjs");
+  const { readCurrentProviderAuth } = await import("../oauth-pool.mjs");
+  const { symlinkSync } = await import("node:fs");
+  const root = process.env.AIDEVOPS_VALIDATION_ROOT;
+  const link = join(root, "escaped");
+  symlinkSync(tmpdir() + "/..", link);
+  try {
+    process.env.AIDEVOPS_OAUTH_POOL_FILE = join(root, "..", "outside.json");
+    assert.throws(getPoolFilePath, /outside validation sandbox/);
+    process.env.XDG_DATA_HOME = link;
+    assert.throws(() => readCurrentProviderAuth("anthropic"), /outside validation sandbox/);
+  } finally {
+    delete process.env.AIDEVOPS_OAUTH_POOL_FILE;
+    delete process.env.XDG_DATA_HOME;
   }
 });

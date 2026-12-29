@@ -43,6 +43,7 @@ import {
 } from "./oauth-pool-storage.mjs";
 import { ensureValidToken, normalizeExpiredCooldowns } from "./oauth-pool-refresh.mjs";
 import { compareByReset } from "./oauth-pool-ordering.mjs";
+import { credentialStorePath } from "./oauth-pool-constants.mjs";
 
 // ---------------------------------------------------------------------------
 // Re-exports — public API (backward-compatible surface)
@@ -107,7 +108,7 @@ function compareAccountPriority(a, b) {
 
 function openCodeAuthPath() {
   const dataHome = process.env.XDG_DATA_HOME || join(homedir(), ".local", "share");
-  return join(dataHome, "opencode", "auth.json");
+  return credentialStorePath(join(dataHome, "opencode", "auth.json"));
 }
 
 /** Read the OpenCode auth entry currently active for one provider. */

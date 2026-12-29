@@ -50,6 +50,17 @@ Even when the user requests a testing deliverable, tie it to the behaviour,
 decision, or risk it is intended to protect. Start from the session aim and the
 uncertainty blocking it.
 
+**Validation credential boundary.** Full-loop Node checks, installs, retries
+and base comparisons run with an allowlisted environment and disposable HOME.
+Do not forward operator credentials, XDG paths or real pool locations to fix a
+fixture. Provider tests must import `tests/auth-fixture.mjs` before plugin
+imports, mock network transports and compare credentials as booleans with
+constant diagnostics. Use synthetic data only. For standalone shell checks
+start with `env -i` and a private HOME and TMPDIR. Test isolation protects
+against accidental inheritance, not malicious code: use a disposable offline
+sandbox for untrusted workloads. Only the filtered validator stream belongs
+in diagnostics; never attach original logs to issues or chat.
+
 Time-to-functional is the default priority. Running existing checks and creating
 new test assets are separate decisions:
 

@@ -218,12 +218,12 @@ describe("registered secret value redaction (GH#32362)", () => {
     try {
       const half = Math.floor(secret.length / 2);
       const script = `process.stdout.write(${JSON.stringify(`provider --auth ${secret.slice(0, half)}`)});`
-        + `setTimeout(() => { process.stdout.write(${JSON.stringify(`${secret.slice(half)} ready\n`)}); process.exit(0); }, 60);`;
+        + `setTimeout(() => { process.stdout.write(${JSON.stringify(`${secret.slice(half)} ready\nBearer synthetic.piece==\n`)}); process.exit(0); }, 60);`;
       await manager.start({ command: [process.execPath, "-e", script], cwd: root, budgetMs: 5000 }, { sessionID: "ses_fixture" });
       const deadline = Date.now() + 5000;
       while (recorded.length === 0 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
       assert.equal(recorded.length, 1);
-      assert.equal(recorded[0], `provider --auth ${TOKEN} ready\n`);
+      assert.equal(recorded[0], `provider --auth ${TOKEN} ready\nBearer [redacted-credential]\n`);
     } finally {
       manager.dispose();
     }
