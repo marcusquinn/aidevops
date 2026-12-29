@@ -150,7 +150,8 @@ client in a step receipt. Label only sessions used exclusively in one client:
 ```bash
 ~/.aidevops/agents/scripts/observability-helper.sh efficiency --days 7 --cache-compactions \
   --cache-client "desktop:$DESKTOP_SESSION" --cache-client "tui:$TUI_SESSION" |
-  jq '{reuse: .openai_cache.models[].by.followup_client, generation: .openai_compactions.models}'
+  jq '{reuse: ((.openai_cache.models // {}) | map_values(.by.followup_client // {})),
+       generation: .openai_compactions.models}'
 ```
 
 Repeat `--cache-client` for additional sessions. Labels apply only to this
