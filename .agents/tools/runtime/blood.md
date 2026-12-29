@@ -24,7 +24,9 @@ Use for [Anomaly Blood](https://blood-lang.org/) code, compiler diagnostics,
 or a stack comparison. A medical reference, `package.lock` alone, or an example
 in a vendored directory does not make the project a Blood project. For making a
 film see [Bloodshot and BloodGrip](../video/bloodshot.md); for HTTP collections
-see [Transfuse](../api/transfuse.md). Neither is required to develop in Blood.
+see [Transfuse](../api/transfuse.md). For self-hosted outbound mail see
+[BloodMTA](../../services/email/email-providers.md#bloodmta) (local evaluation
+only, no real mail). None of these tools is required to develop in Blood.
 
 This is a read-only guide. The implementing session owns authorised edits and
 commands in the project worktree. Discovery never installs or updates tools.

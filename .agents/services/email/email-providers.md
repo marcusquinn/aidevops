@@ -26,6 +26,7 @@ tools:
 - **Privacy**: A+ (Proton, Tuta, Cloudron) > A (Fastmail, mailbox.org, StartMail, Disroot, ChatMail) > B (Purelymail, Zoho, IONOS, Namecheap, iCloud) > C (GWS, M365, GMX, mail.com, Hostinger) > D (Gmail, Outlook, Yahoo)
 - **Provisioning helpers**: Purelymail domains, DNS, mailboxes and routing via `purelymail-helper.sh` (`services/email/purelymail.md`)
 - **Default protocol**: IMAP. POP only for shared mailboxes where all users must read the same emails.
+- **Self-hosted outbound transport**: [BloodMTA](#bloodmta) is a local evaluation candidate, not a mailbox provider or a live sending route.
 
 <!-- AI-CONTEXT-END -->
 
@@ -37,6 +38,32 @@ cp configs/email-providers.json.txt configs/email-providers.json
 ```
 
 ## Provider Selection
+
+### BloodMTA
+
+[Sequenzy's BloodMTA](https://github.com/Sequenzy/bloodmta) is a self-hosted
+outbound mail transfer agent written in Blood. It accepts SMTP or local HTTP
+submissions, queues messages on disk and can sign them with DKIM. Consider it
+when comparing outbound infrastructure such as KumoMTA, not for IMAP hosting,
+campaign management or as an automatic replacement for an existing relay.
+
+**Local evaluation only.** The [site](https://blood-mta.com/) and
+[README](https://github.com/Sequenzy/bloodmta/blob/085a5670496101b49f9f7b838f5eae3dea941dbe/README.md)
+report production use. At that same revision, [SECURITY.md](https://github.com/Sequenzy/bloodmta/blob/085a5670496101b49f9f7b838f5eae3dea941dbe/SECURITY.md)
+says not to send real mail and the [signing review](https://github.com/Sequenzy/bloodmta/blob/085a5670496101b49f9f7b838f5eae3dea941dbe/docs/security/rsa-signing-review.md)
+describes an internal review, not an external audit. Keep live traffic on the
+existing service. Recheck these sources at the target revision before considering
+a change. Discovery does not authorise installation, DNS changes or sending.
+
+- For an authorised trial use synthetic messages, loopback listeners and a local
+  sink with external delivery blocked. The [reviewed workspace](https://github.com/Sequenzy/bloodmta/blob/085a5670496101b49f9f7b838f5eae3dea941dbe/workspace.blood)
+  pins Blood 0.0.23; check the [project toolchain](../../tools/runtime/blood.md)
+  rather than upgrading it.
+- Distinguish submission from delivery. SMTP `250` after DATA and HTTP `201`
+  confirm a synced queue entry, not recipient delivery. Opt-in [HTTP `202`](https://github.com/Sequenzy/bloodmta/blob/085a5670496101b49f9f7b838f5eae3dea941dbe/API.md)
+  is provisional and can be lost. Reconcile receipts and sink counts after
+  restart, checking for duplicates. Compare like-for-like durability and signing;
+  loopback throughput does not predict inbox placement.
 
 ### By Privacy Rating
 
