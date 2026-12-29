@@ -58,9 +58,9 @@ Prefer flat files and prefix-based names. Add subdirectories only when a prefix 
 
 ## Agent Creation Rules
 
-1. Create the primary agent as `.agents/<name>.md` with concise routing context.
-2. Add deeper knowledge under `.agents/<name>/` only when needed.
-3. Put reusable how-to knowledge in `tools/`, `services/`, `workflows/`, or `reference/` instead of burying it in one agent directory.
+1. Link common tasks to `.agents/<name>.md` and its decision sections.
+2. Keep specialist detail in `.agents/<name>/` and shared procedures above.
+3. Update one rule per lesson. Check both entry paths and actual defaults.
 4. Keep private repo names, client names, credentials, and internal URLs out of public TODO entries, issue bodies, PR comments, and logs.
 5. Verify new scripts with `shellcheck` and include explicit `return 0` / `return 1` in every function.
 
