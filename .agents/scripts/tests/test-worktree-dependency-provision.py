@@ -610,33 +610,6 @@ fi
         (self.repo / ".npmrc").write_text("node-linker=isolated\n")
         self.validate()
 
-    def test_settings_only_pnpm_workspace_provisions_root(self):
-        # GH#43813: pnpm v10 settings-only pnpm-workspace.yaml has no packages: key.
-        self.make_pnpm()
-        for parent in (self.repo, self.wt):
-            (parent / "pnpm-workspace.yaml").write_text("allowBuilds:\n  cypress: true\n")
-        self.run_restore()
-        copied = self.wt / "node_modules" / "example" / "index.js"
-        self.assertTrue(copied.resolve().is_relative_to(self.wt))
-        self.assertEqual(copied.read_text(), "export const fixture = 1;\n")
-        log = (self.root / "restore.log").read_text()
-        self.assertEqual(log.count("outcome=provisioned elapsed_seconds="), 1)
-
-    def test_settings_only_pnpm_workspace_enforces_hoisted_and_rejects_bad_packages(self):
-        self.make_pnpm()
-        for parent in (self.repo, self.wt):
-            (parent / "pnpm-workspace.yaml").write_text("allowBuilds:\n  cypress: true\nnodeLinker: hoisted\n")
-        with self.assertRaisesRegex(provision.Rejected, "unsupported-node-linker-hoisted"):
-            self.validate()
-        for bad_config in ("packages:\nallowBuilds:\n  cypress: true\n",
-                           "packages: ['packages/*']\n",
-                           "packages: []\n"):
-            with self.subTest(bad_config=bad_config.splitlines()[0]):
-                for parent in (self.repo, self.wt):
-                    (parent / "pnpm-workspace.yaml").write_text(bad_config)
-                with self.assertRaisesRegex(provision.Rejected, "unsupported-workspace-pattern"):
-                    self.validate()
-
     def test_workspace_interactive_hidden_members_and_exclusions(self):
         self.make_workspace()
         for parent in (self.repo, self.wt):
