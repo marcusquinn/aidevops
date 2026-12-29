@@ -275,11 +275,16 @@ const cfg = JSON.parse(fs.readFileSync(process.env.CONFIG_PATH, 'utf8'));
 const rows = [];
 const {SELECTED, CUSTOM_ROOT, INDEX_PATH} = process.env;
 // Never publish another checkout's unverified changes during a local refresh.
-if (SELECTED && fs.existsSync(INDEX_PATH)) {
-  const lines = fs.readFileSync(INDEX_PATH, 'utf8').trimEnd().split('\n');
-  if (!lines.shift()?.startsWith('<!--TOON:agent_source_capabilities[') || lines.pop() !== '-->')
-    throw Error('Invalid capability registry');
-  rows.push(...lines.filter(line => !line.startsWith(SELECTED + ',')));
+if (SELECTED) {
+  const index = path.join(path.dirname(INDEX_PATH), 'subagent-index.toon');
+  const previous = fs.existsSync(INDEX_PATH) ? INDEX_PATH : index;
+  const lines = fs.existsSync(previous) ? fs.readFileSync(previous, 'utf8').split('\n') : [];
+  const start = lines.findIndex(line => line.startsWith('<!--TOON:agent_source_capabilities['));
+  if (start >= 0) {
+    const end = lines.indexOf('-->', start);
+    if (end < 0) throw Error('Invalid capability registry');
+    rows.push(...lines.slice(start + 1, end).filter(line => !line.startsWith(SELECTED + ',')));
+  } else if (previous === INDEX_PATH) throw Error('Invalid capability registry');
 }
 for(const src of cfg.sources || []) {
   if (SELECTED && src.name !== SELECTED) continue;
@@ -723,8 +728,11 @@ cmd_status() {
 # Resolve an indirect .agents root once. Never follow nested links or allow
 # --delete to operate on an alias of another deployment or the checkout.
 local_pack_path() {
-	local name="$1"
-	node - "$CONFIG_FILE" "$CUSTOM_DIR" "$name" <<'NODE' || return 1
+	local name="$1" config="$CONFIG_FILE"
+	if [[ ! -f "$config" && -f "$LEGACY_CONFIG_FILE" ]]; then
+		config="$LEGACY_CONFIG_FILE"
+	fi
+	node - "$config" "$CUSTOM_DIR" "$name" <<'NODE' || return 1
 const fs = require('fs');
 const path = require('path');
 const [, , config, custom, name] = process.argv;
@@ -738,7 +746,8 @@ for (const dir of [custom, dest]) {
   const stat = fs.lstatSync(dir, {throwIfNoEntry:false});
   if (stat && !stat.isDirectory()) throw Error('Unsafe deployment directory');
 }
-const target = path.join(fs.realpathSync(path.dirname(custom)), 'custom', name);
+const agents = path.dirname(custom);
+const target = path.join(fs.existsSync(agents) ? fs.realpathSync(agents) : agents, 'custom', name);
 if (/[\r\n]/.test(root) || root === '/' || (target+'/').startsWith(root+'/') ||
     (root+'/').startsWith(target+'/')) throw Error('Unsafe source path');
 function validate(dir) {
@@ -751,8 +760,8 @@ validate(root);
 const pack = JSON.parse(fs.readFileSync(path.join(root, 'agent-pack.json')));
 if (typeof pack.version !== 'string' || !pack.version.trim() || /[,\r\n]/.test(pack.version))
   throw Error('Missing or invalid pack version');
-const agents = pack.primary_agents || pack.agents || [];
-const primaries = Array.isArray(agents) ? agents : [agents];
+const declared = pack.primary_agents || pack.agents || [];
+const primaries = Array.isArray(declared) ? declared : [declared];
 if (!primaries.length) throw Error('No primary agent declared');
 for (const agent of primaries) {
   const id = typeof agent === 'string' ? agent : agent.name;
@@ -789,20 +798,23 @@ sync_local_pack() {
 		error "Unsafe source name or discovery path"
 		return 1
 	fi
-	ensure_config
 	root=$(local_pack_path "$name")
 	[[ -n "$root" && -s "$root/agent-pack.json" ]] || return 1
+	ensure_config
 	mkdir -p "$dest"
 	changes=$(rsync -aci --delete -- "$root/" "$dest/")
 	# Check independently: even a successful copy process may have skipped files.
-	if ! diff -qr --no-dereference "$root" "$dest"; then
+	local unexpected
+	unexpected=$(find "$dest" ! -type f ! -type d -print -quit)
+	if [[ -n "$unexpected" ]] || ! diff -qr "$root" "$dest"; then
 		error "Deployment verification failed: $name"
 		return 1
 	fi
 	register_source_links "$dest" "$name"
 	generate_capability_registry "$name"
 	AIDEVOPS_AGENTS_DIR="$AGENTS_DIR" bash "$SCRIPT_DIR/subagent-index-helper.sh" generate --local-only
-	version=$(node - "$dest/agent-pack.json" "$CAPABILITY_INDEX_FILE" "$index" "$name" <<'NODE'
+	version=$(
+		node - "$dest/agent-pack.json" "$CAPABILITY_INDEX_FILE" "$index" "$name" <<'NODE'
 const fs = require('fs');
 const [, , manifest, registry, index, name] = process.argv;
 const version = JSON.parse(fs.readFileSync(manifest)).version.trim();
@@ -973,7 +985,7 @@ command_target_owned_by_source() {
 
 link_source_command() {
 	local md_file="$1" target="$2" source_name="$3"
-	if [[ -n "${local_owner:-}" && ( -e "$target" || -L "$target" ) ]]; then
+	if [[ -n "${local_owner:-}" && (-e "$target" || -L "$target") ]]; then
 		command_target_owned_by_source "$target" "$md_file" "$source_name" || return 0
 		[[ "$(readlink "$target")" != "$md_file" ]] || return 0
 	fi
