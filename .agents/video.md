@@ -27,7 +27,8 @@ artifact ownership, permissions and session learning.
   when it resolves a material ambiguity; do not require generated imagery.
 - Load only the selected route: `tools/video/video-editor.md` for local editing,
   `tools/video/davinci-resolve.md` for an approved Resolve connection,
-  `tools/video/remotion/remotion.md` for code-driven video, or
+  `tools/video/remotion/remotion.md` for React video,
+  `tools/video/bloodshot.md` for Bloodshot films and BloodGrip camera moves, or
   `content/media-generation-providers.md` for an authorised generation job.
   Code-rendered motion design (launch films, kinetic type, loops) also loads
   `tools/video/motion-design.md` for its render contract and frame critique.

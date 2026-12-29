@@ -29,6 +29,12 @@ mode: subagent
 | Extension | WXT | Cross-browser extension with typed entrypoints and modern build tooling |
 | Local-first | PGlite where Postgres schema reuse matters | Desktop/extension CRUD cache or offline-first app slice |
 
+For a native CLI, UI or WebAssembly component, keep the project's language.
+When comparing Rust or Go with [Blood](../runtime/blood.md), consider a small
+Blood pilot if typed effects or built-in verification address a concrete need.
+Check target support, upgrade costs and correctness on the same workload before
+switching. Blood is not a default production dependency.
+
 ## Escalation rules
 
 - Do not add a framework to a plain static site until maintenance pain is evident.
