@@ -513,6 +513,22 @@ Worker aborted PR creation: issue #${issue_number} was already closed by the tim
 	return 0
 }
 
+# GH#43812: provision hold-for-review before opening or labelling a held PR so
+# a repository without the label never receives an open unheld PR.
+_ensure_pr_hold_label_provisioned() {
+	local repo="$1"
+	local hold_scope="${2:-trusted PR-only scope}"
+	if ! declare -F ensure_hold_for_review_label_exists >/dev/null 2>&1; then
+		print_error "Hold-for-review label provisioning helper unavailable for ${repo} (${hold_scope}); aborting before opening an unheld PR"
+		return 1
+	fi
+	if ! ensure_hold_for_review_label_exists "$repo"; then
+		print_error "Could not provision hold-for-review label in ${repo} (${hold_scope}); aborting before opening an unheld PR"
+		return 1
+	fi
+	return 0
+}
+
 # GH#34052: a trusted PR-only task ends at a verified ready PR. The live
 # hold-for-review label refuses every full-loop, pulse, auto-merge and stuck-PR
 # merge transport until a maintainer removes it. Verify the postcondition so a
@@ -524,6 +540,7 @@ _apply_pr_only_hold() {
 	local hold_scope="${3:-trusted PR-only scope}"
 	local hold_tokens="${4:-}"
 	local labels=""
+	_ensure_pr_hold_label_provisioned "$repo" "$hold_scope" || return 1
 	if ! gh_pr_edit_safe "$pr_number" --repo "$repo" --add-label "hold-for-review" >/dev/null; then
 		print_error "Could not apply hold-for-review to PR #${pr_number} (${hold_scope}); rerun commit-and-pr before any merge"
 		return 1
@@ -580,6 +597,9 @@ _commit_and_pr_publish() {
 	if _pr_body_declares_runtime_pending "$pr_body"; then
 		hold_scope="${hold_scope:+${hold_scope}; }runtime verification pending"
 		hold_tokens="${hold_tokens:+${hold_tokens},}runtime-pending"
+	fi
+	if [[ -n "$hold_scope" ]]; then
+		_ensure_pr_hold_label_provisioned "$repo" "$hold_scope" || return 1
 	fi
 	pr_number=$(_create_or_continue_pr "$continuation_pr" "$repo" "$pr_title" "$pr_body" \
 		"$origin_label" "${extra_labels[@]+"${extra_labels[@]}"}") || {
