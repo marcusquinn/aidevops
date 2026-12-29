@@ -322,7 +322,13 @@ _detect_node_project() {
 		((.workspaces // []) |
 		 if arrays then length > 0 else ((.packages? // []) | length > 0) end)
 	' package.json 2>/dev/null || echo "false")
-	if [[ "$has_relevant_scripts" != "true" && ! -f pnpm-workspace.yaml ]]; then
+	# GH#43809: a settings-only pnpm-workspace.yaml (no packages: key) is a
+	# single-package pnpm project, not a workspace manifest.
+	local has_pnpm_workspace_packages=0
+	if [[ -f pnpm-workspace.yaml ]] && grep -qE '^packages:' pnpm-workspace.yaml 2>/dev/null; then
+		has_pnpm_workspace_packages=1
+	fi
+	if [[ "$has_relevant_scripts" != "true" && "$has_pnpm_workspace_packages" -eq 0 ]]; then
 		return 1
 	fi
 	pm="npm"
