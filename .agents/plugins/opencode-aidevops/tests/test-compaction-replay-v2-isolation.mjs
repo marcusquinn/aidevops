@@ -39,3 +39,33 @@ test("V2 replay for an unchanged checkpoint is stable when another session recor
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("identical hidden turns and inline media survive a new anchor and same-location reload", (t) => {
+  const storeDir = mkdtempSync(join(process.env.AIDEVOPS_TEMP_DIR || tmpdir(), "replay-reload-"));
+  t.after(() => rmSync(storeDir, { recursive: true, force: true }));
+  class Asset {
+    constructor({ source }) { this.source = source; }
+    inline() { return { mime: this.source.mediaType, base64: this.source.data }; }
+  }
+  const options = { storeDir, hostVersion: "2.6.7", directory: "location" };
+  const sessionID = "media";
+  const adapter = createV2CompactionReplay(options);
+  adapter.recordPrompt({ sessionID, messageID: "one", prompt: { text: "original aim" } });
+  adapter.recordPrompt({ sessionID, messageID: "two", prompt: { text: "later correction" } });
+  const media = new Asset({ source: { type: "base64", mediaType: "image/png", data: "AA==" } });
+  adapter.inject({ sessionID, messages: [{ role: "user", id: "one", content: [{ type: "media", media }] }] });
+  const render = (active, id) => {
+    const messages = [{ id, role: "user", content: `<conversation-checkpoint>\n${id}` }];
+    assert.ok(active.inject({ sessionID, messages }).injected);
+    assert.equal(messages[0].content.at(-1).text, `<conversation-checkpoint>\n${id}`);
+    return messages[0].content.slice(0, -1);
+  };
+  const before = render(adapter, "first");
+  assert.ok(before.some((part) => part.media instanceof Asset));
+  assert.deepEqual(render(createV2CompactionReplay(options), "second"), before);
+  const isolated = render(createV2CompactionReplay({ ...options, directory: "elsewhere" }), "third");
+  assert.ok(!isolated.some((part) => part.media));
+  const messages = [{ role: "user", native: { checkpoint: true }, content: [] }];
+  assert.equal(adapter.inject({ sessionID, messages }).reason, "no_compaction");
+  assert.deepEqual(messages[0].content, []);
+});

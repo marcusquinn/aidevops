@@ -602,6 +602,7 @@ export async function setupAidevopsV2(ctx) {
     // recent images, in front of the compaction checkpoint.
     const compactionReplay = createV2CompactionReplay({
       storeDir: join(WORKSPACE_DIR, "compaction-replay"),
+      directory,
       hostVersion: runtimeVersion,
       qualityLog,
     });

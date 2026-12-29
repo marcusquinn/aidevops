@@ -1544,14 +1544,15 @@ _write_stable_plugin_file_atomic() {
 	local name="${dest_file##*/}"
 	local tmp_file=""
 
+	# The host watches these directories, not just the final filenames.
+	# Even creating and removing a temporary file can wake a live location.
+	if [[ -f "$dest_file" && ! -L "$dest_file" ]] && printf '%s' "$content" | cmp -s - "$dest_file"; then
+		return 0
+	fi
 	tmp_file=$(mktemp "$dest_dir/.${name}.XXXXXX") || return 1
 	if ! printf '%s' "$content" >"$tmp_file"; then
 		rm -f "$tmp_file"
 		return 1
-	fi
-	if [[ -f "$dest_file" && ! -L "$dest_file" ]] && cmp -s "$tmp_file" "$dest_file"; then
-		rm -f "$tmp_file"
-		return 0
 	fi
 	if ! chmod 644 "$tmp_file" || ! mv -f "$tmp_file" "$dest_file"; then
 		rm -f "$tmp_file"
