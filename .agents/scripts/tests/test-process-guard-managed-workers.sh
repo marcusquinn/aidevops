@@ -625,6 +625,48 @@ test_macos_unrelated_or_missing_server_job_stays_over() {
 	return 0
 }
 
+test_macos_chat_agent_age_not_rss() {
+	reset_macos_mocks
+	local mock_role=server mock_owner=4712 mock_profile=team-ai
+	launchctl() {
+		local action="$1" target="${2:-}" label="sh.aidevops.chat-agent-team-ai-${mock_role}"
+		case "$action" in
+		list) printf '4712\t0\t%s\n' "$label" ;;
+		print)
+			[[ "$target" == "gui/$(id -u)/$label" ]] || return 1
+			printf '\targuments = {\n\t\t/bin/bash\n\t\t%s\n\t\trun-%s\n\t\t%s\n\t}\n\tpid = %s\n' \
+				"$HOME/.aidevops/agents/scripts/chat-agent-helper.sh" "$mock_role" "$mock_profile" "$mock_owner"
+			;;
+		*) return 1 ;;
+		esac
+		return 0
+	}
+	MOCK_PROCESS_LINE='4712 1 ?? 693248 02:00:29 opencode2 serve --hostname 127.0.0.1 --port 8123'
+	MOCK_PROCESS_AGE=7229
+	CHILD_RUNTIME_LIMIT=7200
+	CHILD_RSS_LIMIT_KB=8388608
+	: >"$MOCK_KILL_LOG"
+	assert_eq "chat server at two hours" "chat-agent-service" "$(_runtime_management_owner 4712)"
+	assert_eq "skip chat server age" "No runaway processes found" "$(cmd_kill_runaways)"
+	assert_eq "no age signal to chat server" "" "$(<"$MOCK_KILL_LOG")"
+	CHILD_RSS_LIMIT_KB=524288
+	cmd_kill_runaways >/dev/null
+	assert_eq "chat service RSS still enforced" "4712" "$(grep -o '4712' "$MOCK_KILL_LOG" | sort -u)"
+	: >"$MOCK_DEAD_PIDS_FILE"
+	: >"$MOCK_KILL_LOG"
+	mock_role=bridge
+	assert_eq "bridge job is managed" "MANAGED" "$(_classify_runtime_limit 4712 7229 7200)"
+	assert_eq "identical argv outside job" "OVER" "$(_classify_runtime_limit 4713 7229 7200)"
+	mock_profile=other
+	assert_eq "mismatched launch profile" "OVER" "$(_classify_runtime_limit 4712 7229 7200)"
+	mock_profile=team-ai
+	mock_owner=4714
+	assert_eq "replaced PID is not delegated" "OVER" "$(_classify_runtime_limit 4712 7229 7200)"
+	unset -f launchctl
+	MOCK_PLATFORM="Linux"
+	return 0
+}
+
 test_macos_desktop_bundle_processes_are_delegated() {
 	reset_macos_mocks
 	local bundle="/Applications/OpenCode.app/Contents"
@@ -1762,6 +1804,7 @@ main() {
 	test_linux_opencode_server_unit_is_delegated
 	test_macos_opencode_server_lineage_is_delegated
 	test_macos_unrelated_or_missing_server_job_stays_over
+	test_macos_chat_agent_age_not_rss
 	test_macos_desktop_bundle_processes_are_delegated
 	test_macos_desktop_cli_only_serve_is_delegated
 	test_desktop_argv_text_is_not_ownership_evidence
