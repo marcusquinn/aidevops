@@ -135,8 +135,14 @@ function contextRoundTrip(socketPath, query) {
   });
 }
 
+// The validator's private HOME is already scratch. Nesting another workspace
+// below it exceeds the kernel's Unix socket path limit on macOS.
+function socketParent() {
+  return process.env.AIDEVOPS_VALIDATION_ROOT ? homedir() : join(homedir(), ".aidevops", ".agent-workspace", "tmp");
+}
+
 test("source context transport returns only bounded metadata and sanitized failure", async () => {
-  const parent = join(homedir(), ".aidevops", ".agent-workspace", "tmp");
+  const parent = socketParent();
   mkdirSync(parent, { recursive: true });
   const directory = mkdtempSync(join(parent, "sc-"));
   const fixture = contextFixture();
@@ -155,7 +161,7 @@ test("source context transport returns only bounded metadata and sanitized failu
 });
 
 test("Python context probe uses kernel peer identity rather than a claimed PID", async () => {
-  const parent = join(homedir(), ".aidevops", ".agent-workspace", "tmp");
+  const parent = socketParent();
   mkdirSync(parent, { recursive: true });
   const root = mkdtempSync(join(parent, "sc-"));
   const directory = join(root, "p");
@@ -192,7 +198,7 @@ test("Python context probe uses kernel peer identity rather than a claimed PID",
 });
 
 test("runtime adapter uses fresh V1 SDK lookup, exact linked ownership and private lazy transport", async () => {
-  const parent = join(homedir(), ".aidevops", ".agent-workspace", "tmp");
+  const parent = socketParent();
   mkdirSync(parent, { recursive: true });
   const root = mkdtempSync(join(parent, "r"));
   const repo = join(root, "repo");

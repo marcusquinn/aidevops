@@ -609,7 +609,8 @@ async function checkSignedManifest(inLinkedWorktree, bound = false, atomic = fal
     let proposal;
     let proposalId;
     if (bound) {
-      runtimeRoot = mkdtempSync(join(tempParent, "b"));
+      // Keep the context socket below sun_path under a disposable validator HOME.
+      runtimeRoot = mkdtempSync(join(process.env.AIDEVOPS_VALIDATION_ROOT ? homedir() : tempParent, "b"));
       const ownerScripts = join(root, "owner-scripts");
       mkdirSync(ownerScripts);
       writeFileSync(join(ownerScripts, "worktree-helper.sh"), '#!/bin/sh\nprintf "VERIFIED\\n"\n', { mode: 0o700 });

@@ -43,12 +43,21 @@ _validator_provider_rerun() {
 # Every install/check, retry and base comparison gets a private home. Omitted
 # XDG variables fall back to that HOME, including when a fixture changes it.
 # The parent (git/gh) keeps its environment. Never spool unfiltered output.
-_validator_run() {
+_validator_run() (
 	local limit="$1" log="$2" home="" concurrency="${AIDEVOPS_PLUGIN_TEST_CONCURRENCY:-}"
 	shift 2
 	local -a status=() clean=() guard=()
 	umask 077
-	home=$(mktemp -d "${log}.home.XXXXXX") || return 1
+	# Source-context sockets require trusted ancestry and <104 bytes on
+	# macOS. A nested snapshot HOME violates both constraints. The private
+	# short home is per invocation and removed on exit, including timeout.
+	if [[ "$PWD" == */.agents/plugins/opencode-aidevops ]]; then
+		[[ "${HOME:-}" == /* && -O "$HOME" && ! -L "$HOME" ]] || return 125
+		home=$(mktemp -d "${HOME%/}/.v.XXXXXX") || return 125
+		trap 'rm -rf -- "${home:?}"' EXIT
+	else
+		home=$(mktemp -d "${log}.home.XXXXXX") || return 125
+	fi
 	mkdir "$home/tmp" || return 1
 	[[ "$concurrency" =~ ^[1-9][0-9]*$ ]] || concurrency=""
 	clean=(env -i "HOME=$home" "TMPDIR=$home/tmp" "PATH=$PATH" "AIDEVOPS_VALIDATION_ROOT=$home"
@@ -66,7 +75,7 @@ _validator_run() {
 	fi
 	[[ "${status[0]}" -eq 0 ]] || return "${status[0]}"
 	return 0
-}
+)
 
 _restore_validator_repo_root() {
 	local repo_root="$1"
