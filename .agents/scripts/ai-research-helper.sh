@@ -566,18 +566,22 @@ call_opencode() {
 	mkdir -p "$run_dir" 2>/dev/null || run_dir="/tmp"
 	wrapped_prompt="You are a non-interactive AI research helper. Do not use tools. Do not ask follow-up questions. Do not greet. Return only the requested answer text, with no preamble or markdown. Task:\n${prompt}"
 
-	if [[ -n "$timeout_cmd" ]]; then
-		raw=$(cd "$run_dir" && AIDEVOPS_HEADLESS=1 AIDEVOPS_OPENCODE_PROFILE="$effective_profile" $timeout_cmd "$opencode_bin" run --format json -m "$model_id" "${variant_args[@]}" "$wrapped_prompt" 2>&1) || {
-			_log_opencode_failure "OpenCode AI research call failed" "$model_id" "$raw"
-			opencode_auth_failure "$raw" && return 2
-			return 1
-		}
-	else
-		raw=$(cd "$run_dir" && AIDEVOPS_HEADLESS=1 AIDEVOPS_OPENCODE_PROFILE="$effective_profile" "$opencode_bin" run --format json -m "$model_id" "${variant_args[@]}" "$wrapped_prompt" 2>&1) || {
-			_log_opencode_failure "OpenCode AI research call failed" "$model_id" "$raw"
-			opencode_auth_failure "$raw" && return 2
-			return 1
-		}
+	# GH#43832: correlate a *new* root without trusting mixed provider output
+	# or using --session (which could resume an existing conversation).
+	local title="" run_rc=0 archive_helper="${SCRIPT_DIR}/opencode_archive_research.py"
+	if [[ "$effective_profile" == v2 && "${AIDEVOPS_HEADLESS_ARCHIVE_ON_COMPLETE:-}" != 0 && -f "$archive_helper" ]]; then
+		title=$(python3 -EsB "$archive_helper" prepare 2>/dev/null) || title=""
+		[[ -z "$title" ]] || variant_args+=(--title "$title")
+	fi
+	# shellcheck disable=SC2086 # optional, fixed timeout command and 90s argument
+	raw=$(cd "$run_dir" && AIDEVOPS_HEADLESS=1 AIDEVOPS_OPENCODE_PROFILE="$effective_profile" $timeout_cmd "$opencode_bin" run --format json -m "$model_id" "${variant_args[@]}" "$wrapped_prompt" 2>&1) || run_rc=$?
+	if [[ -n "$title" && "$run_rc" -lt 124 ]]; then
+		python3 -EsB "$archive_helper" finish "$title" "$run_dir" >/dev/null 2>&1 || true
+	fi
+	if [[ "$run_rc" -ne 0 ]]; then
+		_log_opencode_failure "OpenCode AI research call failed" "$model_id" "$raw"
+		opencode_auth_failure "$raw" && return 2
+		return 1
 	fi
 
 	text=$(extract_opencode_text "$raw") || text=""
