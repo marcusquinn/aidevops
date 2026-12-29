@@ -19,3 +19,4 @@ mergify[bot]
 allcontributors[bot]
 codecov[bot]
 stale[bot]
+ma-lalonde-bot
