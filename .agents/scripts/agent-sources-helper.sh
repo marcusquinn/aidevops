@@ -78,6 +78,8 @@ show_help() {
 	echo ""
 	echo "Usage:"
 	echo "  agent-sources-helper.sh sync              Sync all configured sources"
+	echo "  agent-sources-helper.sh sync --local-only <name>"
+	echo "                                            Verify and deploy one local agent pack without pulling"
 	echo "  agent-sources-helper.sh add <path>        Add a local repo as agent source"
 	echo "  agent-sources-helper.sh add-remote <url>  Clone a remote repo and add"
 	echo "  agent-sources-helper.sh remove <name>     Remove a source config"
@@ -225,6 +227,7 @@ update_last_synced() {
 # Missing or invalid manifests are ignored so directory scanning remains the
 # fail-open behaviour for private repos that have not adopted agent-pack.json.
 generate_capability_registry() {
+	local selected="${1:-}"
 	ensure_config
 	mkdir -p "$(dirname "${CAPABILITY_INDEX_FILE}")"
 	if ! command -v node >/dev/null 2>&1; then
@@ -235,7 +238,7 @@ generate_capability_registry() {
 EOF_CAPABILITIES
 		return 0
 	fi
-	CONFIG_PATH="${CONFIG_FILE}" INDEX_PATH="${CAPABILITY_INDEX_FILE}" node <<'NODE'
+	SELECTED="$selected" CUSTOM_ROOT="$CUSTOM_DIR" CONFIG_PATH="${CONFIG_FILE}" INDEX_PATH="${CAPABILITY_INDEX_FILE}" node <<'NODE'
 const fs = require('fs');
 const path = require('path');
 
@@ -270,11 +273,21 @@ function outputNames(manifest) {
 
 const cfg = JSON.parse(fs.readFileSync(process.env.CONFIG_PATH, 'utf8'));
 const rows = [];
+const {SELECTED, CUSTOM_ROOT, INDEX_PATH} = process.env;
+// Never publish another checkout's unverified changes during a local refresh.
+if (SELECTED && fs.existsSync(INDEX_PATH)) {
+  const lines = fs.readFileSync(INDEX_PATH, 'utf8').trimEnd().split('\n');
+  if (!lines.shift()?.startsWith('<!--TOON:agent_source_capabilities[') || lines.pop() !== '-->')
+    throw Error('Invalid capability registry');
+  rows.push(...lines.filter(line => !line.startsWith(SELECTED + ',')));
+}
 for(const src of cfg.sources || []) {
+  if (SELECTED && src.name !== SELECTED) continue;
   const sourceName = scalar(src.name || 'unknown');
   const localPath = src.local_path || '';
-  const manifestPath = path.join(localPath, '.agents', 'agent-pack.json');
-  if(!localPath || !fs.existsSync(manifestPath)) continue;
+  const manifestPath = SELECTED ? path.join(CUSTOM_ROOT, SELECTED, 'agent-pack.json')
+    : path.join(localPath, '.agents', 'agent-pack.json');
+  if(!SELECTED && (!localPath || !fs.existsSync(manifestPath))) continue;
   try {
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
     rows.push([
@@ -294,6 +307,7 @@ for(const src of cfg.sources || []) {
       'ok'
     ].join(','));
   } catch (error) {
+    if (SELECTED) throw error;
     rows.push([
       sourceName, sourceName, '', '', '', '', '', '', '', '', '', 'private', 'false', 'invalid-manifest'
     ].join(','));
@@ -306,7 +320,8 @@ const body = [
   '-->',
   ''
 ].join('\n');
-fs.writeFileSync(process.env.INDEX_PATH, body);
+if (!SELECTED || !fs.existsSync(INDEX_PATH) || fs.readFileSync(INDEX_PATH, 'utf8') !== body)
+  fs.writeFileSync(INDEX_PATH, body);
 NODE
 	return 0
 }
@@ -705,6 +720,107 @@ cmd_status() {
 	return 0
 }
 
+# Resolve an indirect .agents root once. Never follow nested links or allow
+# --delete to operate on an alias of another deployment or the checkout.
+local_pack_path() {
+	local name="$1"
+	node - "$CONFIG_FILE" "$CUSTOM_DIR" "$name" <<'NODE' || return 1
+const fs = require('fs');
+const path = require('path');
+const [, , config, custom, name] = process.argv;
+const matches = JSON.parse(fs.readFileSync(config)).sources.filter(s => s.name === name);
+if (matches.length !== 1) throw Error('Unknown or ambiguous source name');
+const checkout = matches[0].local_path;
+if (!path.isAbsolute(checkout)) throw Error('Expected an absolute local checkout');
+const root = fs.realpathSync(path.join(checkout, '.agents'));
+const dest = path.join(custom, name);
+for (const dir of [custom, dest]) {
+  const stat = fs.lstatSync(dir, {throwIfNoEntry:false});
+  if (stat && !stat.isDirectory()) throw Error('Unsafe deployment directory');
+}
+const target = path.join(fs.realpathSync(path.dirname(custom)), 'custom', name);
+if (/[\r\n]/.test(root) || root === '/' || (target+'/').startsWith(root+'/') ||
+    (root+'/').startsWith(target+'/')) throw Error('Unsafe source path');
+function validate(dir) {
+  for (const entry of fs.readdirSync(dir, {withFileTypes:true})) {
+    if (entry.isDirectory()) validate(path.join(dir, entry.name));
+    else if (!entry.isFile()) throw Error('Unsafe source entry: ' + entry.name);
+  }
+}
+validate(root);
+const pack = JSON.parse(fs.readFileSync(path.join(root, 'agent-pack.json')));
+if (typeof pack.version !== 'string' || !pack.version.trim() || /[,\r\n]/.test(pack.version))
+  throw Error('Missing or invalid pack version');
+const agents = pack.primary_agents || pack.agents || [];
+const primaries = Array.isArray(agents) ? agents : [agents];
+if (!primaries.length) throw Error('No primary agent declared');
+for (const agent of primaries) {
+  const id = typeof agent === 'string' ? agent : agent.name;
+  const files = agent.file || agent.path ? [agent.file || agent.path] : [`${id}.md`, `${id}/${id}.md`];
+  if (!files.some(file => {
+    const full = path.resolve(root, file);
+    return full.startsWith(root + '/') && full.endsWith('.md') &&
+      fs.statSync(full, {throwIfNoEntry:false})?.isFile() && fs.readFileSync(full, 'utf8').trim();
+  })) throw Error('Missing primary agent');
+}
+console.log(root);
+NODE
+	return 0
+}
+
+register_source_links() {
+	local dest_dir="$1" name="$2" agent_dir agent_name
+	sync_root_primary_agents "${dest_dir}"
+	for agent_dir in "${dest_dir}"/*/; do
+		[[ -d "${agent_dir}" ]] || continue
+		agent_name="$(basename "${agent_dir}")"
+		sync_primary_agent "${agent_dir}" "${agent_name}"
+		sync_slash_commands "${agent_dir}" "${agent_name}" "${name}"
+	done
+	sync_shared_slash_commands "${dest_dir}/scripts/commands" "${name}"
+	return 0
+}
+
+sync_local_pack() {
+	local name="$1" root changes version agent_count
+	local dest="${CUSTOM_DIR}/${name}" index="${AGENTS_DIR}/subagent-index.toon"
+	local total_primary=0 total_commands=0 local_owner="$name"
+	if [[ ! "$name" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ || -L "$CAPABILITY_INDEX_FILE" || -L "$index" ]]; then
+		error "Unsafe source name or discovery path"
+		return 1
+	fi
+	ensure_config
+	root=$(local_pack_path "$name")
+	[[ -n "$root" && -s "$root/agent-pack.json" ]] || return 1
+	mkdir -p "$dest"
+	changes=$(rsync -aci --delete -- "$root/" "$dest/")
+	# Check independently: even a successful copy process may have skipped files.
+	if ! diff -qr --no-dereference "$root" "$dest"; then
+		error "Deployment verification failed: $name"
+		return 1
+	fi
+	register_source_links "$dest" "$name"
+	generate_capability_registry "$name"
+	AIDEVOPS_AGENTS_DIR="$AGENTS_DIR" bash "$SCRIPT_DIR/subagent-index-helper.sh" generate --local-only
+	version=$(node - "$dest/agent-pack.json" "$CAPABILITY_INDEX_FILE" "$index" "$name" <<'NODE'
+const fs = require('fs');
+const [, , manifest, registry, index, name] = process.argv;
+const version = JSON.parse(fs.readFileSync(manifest)).version.trim();
+const block = fs.readFileSync(registry, 'utf8');
+const rows = block.split('\n').filter(row => row.startsWith(name + ','));
+if (rows.length !== 1 || rows[0].split(',')[2] !== version || !rows[0].endsWith(',ok') ||
+    !fs.readFileSync(index, 'utf8').includes(block)) throw Error('Discovery verification failed');
+console.log(version);
+NODE
+	)
+	agent_count=$(count_source_agent_entries "$dest")
+	if [[ -n "$changes" ]]; then
+		update_last_synced "$name" "$agent_count"
+	fi
+	printf 'Verified %s version %s in deployment and both indexes\n' "$name" "$version"
+	return 0
+}
+
 # Sync all configured sources: pull latest, rsync agents, register primary agents, deploy commands
 cmd_sync() {
 	ensure_config
@@ -769,15 +885,7 @@ cmd_sync() {
 
 		# Post-sync: register core-style root primary agents, package-style primary
 		# agents, package-local commands, and shared scripts/commands.
-		sync_root_primary_agents "${dest_dir}"
-		local agent_dir agent_name
-		for agent_dir in "${dest_dir}"/*/; do
-			[[ -d "${agent_dir}" ]] || continue
-			agent_name="$(basename "${agent_dir}")"
-			sync_primary_agent "${agent_dir}" "${agent_name}"
-			sync_slash_commands "${agent_dir}" "${agent_name}" "${name}"
-		done
-		sync_shared_slash_commands "${dest_dir}/scripts/commands" "${name}"
+		register_source_links "$dest_dir" "$name"
 
 		update_last_synced "${name}" "${agent_count}"
 		success "  Synced ${agent_count} agent(s) to custom/${name}/"
@@ -817,6 +925,10 @@ sync_primary_agent() {
 	# Symlink to agents root for auto-discovery
 	local link_target="${AGENTS_DIR}/${agent_name}.md"
 	if [[ -L "${link_target}" ]]; then
+		if [[ -n "${local_owner:-}" ]]; then
+			command_target_owned_by_source "$link_target" "$agent_md" "$local_owner" || return 0
+			[[ "$(readlink "$link_target")" != "$agent_md" ]] || return 0
+		fi
 		rm -f "${link_target}"
 	elif [[ -f "${link_target}" ]]; then
 		# Don't overwrite a real file (core agent)
@@ -859,6 +971,17 @@ command_target_owned_by_source() {
 	return 1
 }
 
+link_source_command() {
+	local md_file="$1" target="$2" source_name="$3"
+	if [[ -n "${local_owner:-}" && ( -e "$target" || -L "$target" ) ]]; then
+		command_target_owned_by_source "$target" "$md_file" "$source_name" || return 0
+		[[ "$(readlink "$target")" != "$md_file" ]] || return 0
+	fi
+	ln -sfn "$md_file" "$target"
+	((++total_commands))
+	return 0
+}
+
 # Deploy slash commands from an agent directory to OpenCode command dir
 # Slash commands are .md files with 'agent:' in frontmatter (not the agent doc itself, not subagents)
 sync_slash_commands() {
@@ -893,8 +1016,7 @@ sync_slash_commands() {
 		fi
 
 		# Symlink rather than copy — stays in sync without re-running
-		ln -sf "${md_file}" "${target}"
-		((++total_commands))
+		link_source_command "$md_file" "$target" "$source_name"
 	done
 	return 0
 }
@@ -922,8 +1044,7 @@ sync_shared_slash_commands() {
 			target="${opencode_cmd_dir}/${suffixed_name}.md"
 			warn "  Command collision: /${cmd_name} exists, deploying as /${suffixed_name}"
 		fi
-		ln -sf "${md_file}" "${target}"
-		((++total_commands))
+		link_source_command "$md_file" "$target" "$source_name"
 	done
 	return 0
 }
@@ -937,7 +1058,15 @@ main() {
 
 	case "${command}" in
 	sync)
-		cmd_sync
+		local option="${1:-}" selected="${2:-}"
+		if [[ $# == 0 ]]; then
+			cmd_sync
+		elif [[ $# == 2 && "$option" == --local-only ]]; then
+			sync_local_pack "$selected"
+		else
+			error "Usage: agent-sources-helper.sh sync [--local-only <name>]"
+			return 1
+		fi
 		;;
 	add)
 		if [[ -z "${1:-}" ]]; then

@@ -237,6 +237,7 @@ count_index_leaf_entries() {
 }
 
 cmd_generate() {
+	local mode="${1:-}"
 	if [[ ! -d "$AGENTS_DIR" ]]; then
 		echo "Error: ${AGENTS_DIR} not found. Run setup.sh first." >&2
 		return 1
@@ -250,7 +251,10 @@ cmd_generate() {
 	result_file=$(mktemp)
 
 	generate_subagents_block "$AGENTS_DIR" >"$new_block_file"
-	generate_plugin_agents_block "$AGENTS_DIR" >"$plugin_block_file"
+	# A single local pack refresh must not execute unrelated plugin loaders.
+	if [[ "$mode" != --local-only ]]; then
+		generate_plugin_agents_block "$AGENTS_DIR" >"$plugin_block_file"
+	fi
 	generate_agent_source_capabilities_block "$AGENTS_DIR" >"$capability_block_file"
 
 	if [[ -f "$INDEX_FILE" ]]; then
@@ -264,7 +268,7 @@ cmd_generate() {
 				cat "$new_block_file"
 				continue
 			fi
-			if [[ "$line" == "<!--TOON:plugin_agents["* ]]; then
+			if [[ "$mode" != --local-only && "$line" == "<!--TOON:plugin_agents["* ]]; then
 				in_block=1
 				continue
 			fi
@@ -301,7 +305,11 @@ cmd_generate() {
 		cat "$capability_block_file" >>"$tmpfile"
 	fi
 
-	mv "$tmpfile" "$INDEX_FILE"
+	if [[ "$mode" == --local-only ]] && cmp -s "$tmpfile" "$INDEX_FILE"; then
+		rm -f "$tmpfile"
+	else
+		mv "$tmpfile" "$INDEX_FILE"
+	fi
 	rm -f "$new_block_file" "$plugin_block_file" "$capability_block_file" "$result_file" 2>/dev/null
 
 	# Count entries for summary
@@ -403,7 +411,7 @@ EOF
 command_arg="${1:-help}"
 
 case "$command_arg" in
-generate) cmd_generate ;;
+generate) cmd_generate "${2:-}" ;;
 check) cmd_check ;;
 profiles) python3 "${_sih_dir}/lib/agent_catalogue.py" "$AGENTS_DIR" "${2:-}" ;;
 help | --help | -h) cmd_help ;;
