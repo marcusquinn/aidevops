@@ -12,9 +12,9 @@ import re
 
 from _worktree_dependency_manifest import Rejected
 
-# A top-level key, optionally quoted (valid YAML), with optional space before ':'.
+# Match block (optionally indented/quoted) and flow-mapping nodeLinker: hoisted.
 HOISTED_WORKSPACE_SETTING = re.compile(
-    rb"^(?:nodeLinker|'nodeLinker'|\"nodeLinker\")[ \t]*:[ \t]*['\"]?hoisted['\"]?[ \t]*(?:#.*)?\r?$",
+    rb"(?:^|[{,])[ \t]*(?:nodeLinker|'nodeLinker'|\"nodeLinker\")[ \t]*:[ \t]*['\"]?hoisted['\"]?[ \t]*(?=[},#]|\r?$)",
     re.MULTILINE,
 )
 HOISTED_NPMRC_SETTING = re.compile(rb"^[ \t]*node-linker[ \t]*=[ \t]*['\"]?hoisted['\"]?[ \t]*\r?$", re.MULTILINE)

@@ -39,6 +39,12 @@ class WorkspaceManifestTests(unittest.TestCase):
             b"packages:\n",
             b"packages: ['packages/*']\n",
             b"packages: []\n",
+            b'"packages": []\n',
+            b"'packages': ['packages/*']\n",
+            b"packages : []\n",
+            b"packages : ['packages/*']\n",
+            b"{packages: ['packages/*']}\n",
+            b"  allowBuilds: {}\n",
         ):
             with self.subTest(bad_config=bad_config.decode("utf-8").splitlines()[0]):
                 with self.assertRaisesRegex(manifest.Rejected, "unsupported-workspace-pattern"):
@@ -62,13 +68,29 @@ class SettingsOnlyProvisionTests(unittest.TestCase):
         log = (self.fixture.root / "restore.log").read_text()
         self.assertEqual(log.count("outcome=provisioned elapsed_seconds="), 1)
 
+    def test_quoted_and_spaced_packages_reject_mismatched_member(self):
+        for parent, version in ((self.fixture.repo, "1.0.0"), (self.fixture.wt, "2.0.0")):
+            self.fixture.write(parent / "packages/a/package.json", {"name": "a", "version": version})
+        for bad_config in ('"packages": []\n', "packages : []\n", "'packages': ['packages/*']\n"):
+            with self.subTest(bad_config=bad_config.strip()):
+                for parent in (self.fixture.repo, self.fixture.wt):
+                    (parent / "pnpm-workspace.yaml").write_text(bad_config)
+                with self.assertRaisesRegex(provision_tests.provision.Rejected, "unsupported-workspace-pattern"):
+                    self.fixture.validate()
+
     def test_settings_only_pnpm_workspace_enforces_hoisted(self):
-        for parent in (self.fixture.repo, self.fixture.wt):
-            (parent / "pnpm-workspace.yaml").write_text(
-                "allowBuilds:\n  cypress: true\nnodeLinker: hoisted\n"
-            )
-        with self.assertRaisesRegex(provision_tests.provision.Rejected, "unsupported-node-linker-hoisted"):
-            self.fixture.validate()
+        hoisted_clone = _load_module("_worktree_dependency_hoisted_clone_test", SCRIPTS / "_worktree_dependency_hoisted_clone.py")
+        for config_text in (
+            "allowBuilds:\n  cypress: true\nnodeLinker: hoisted\n",
+            "  nodeLinker: hoisted\n",
+            "{nodeLinker: hoisted}\n",
+        ):
+            with self.subTest(config=config_text.strip()):
+                for parent in (self.fixture.repo, self.fixture.wt):
+                    (parent / "pnpm-workspace.yaml").write_text(config_text)
+                self.assertTrue(hoisted_clone.workspace_is_hoisted(self.fixture.repo, self.fixture.wt))
+                with self.assertRaisesRegex(provision_tests.provision.Rejected, "unsupported-node-linker-hoisted"):
+                    self.fixture.validate()
 
 
 if __name__ == "__main__":

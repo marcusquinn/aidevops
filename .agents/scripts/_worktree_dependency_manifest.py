@@ -52,29 +52,43 @@ def workspace_pattern(line):
     return pattern
 
 
+PACKAGES_HEADER_RE = re.compile(r"^(?:packages|'packages'|\"packages\")[ \t]*:[ \t]*(?:#.*)?$")
+PACKAGES_KEY_RE = re.compile(r"^(?:packages|'packages'|\"packages\")[ \t]*:")
+TOP_LEVEL_KEY_RE = re.compile(r"^(?:[A-Za-z0-9_.-]+|'[^'\n]+'|\"[^\"\n]+\")[ \t]*:")
+
+
 def workspace_patterns(config):
     """Parse only the supported YAML packages block, not unrelated settings.
 
     A settings-only pnpm-workspace.yaml (no packages: key) is valid for a
-    single-package pnpm project (GH#43813) and yields no extra patterns; an
-    empty or inline/flow packages: declaration still fails closed.
+    single-package pnpm project (GH#43813) and yields no extra patterns; quoted
+    or spaced packages keys, empty/inline packages declarations, indented root
+    mappings, and flow-style root mappings fail closed.
     """
     patterns = []
     saw_packages = False
+    seen_top_key = False
     section = False
     for line in config.decode("utf-8").splitlines():
-        if re.fullmatch(r"packages:[ \t]*(?:#.*)?", line):
-            saw_packages = True
-            section = True
-            continue
-        if re.match(r"packages:", line):
-            raise Rejected("unsupported-workspace-pattern")
         if not line.strip() or line.lstrip().startswith("#"):
             continue
-        if section and not line.startswith(" "):
-            section = False
-        if section:
-            patterns.append(workspace_pattern(line))
+        if PACKAGES_HEADER_RE.fullmatch(line):
+            saw_packages = True
+            seen_top_key = True
+            section = True
+            continue
+        if PACKAGES_KEY_RE.match(line):
+            raise Rejected("unsupported-workspace-pattern")
+        if line[0] in (" ", "\t"):
+            if not seen_top_key:
+                raise Rejected("unsupported-workspace-pattern")
+            if section:
+                patterns.append(workspace_pattern(line))
+            continue
+        section = False
+        if not TOP_LEVEL_KEY_RE.match(line):
+            raise Rejected("unsupported-workspace-pattern")
+        seen_top_key = True
     if saw_packages and not patterns:
         raise Rejected("unsupported-workspace-pattern")
     return patterns
