@@ -22,7 +22,7 @@
 // Secrets arrive via environment variables named in the config (never in the config file).
 // Run through chat-agent-helper.sh; see services/communications/chat-agent.md.
 
-import { writeFileSync, appendFileSync } from "node:fs";
+import { readFileSync, writeFileSync, appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { createContext, MINUTE, sleep } from "./chat-agent-context.mjs";
 import { Inbox } from "./chat-agent-inbox.mjs";
@@ -32,6 +32,7 @@ import { channelCommands } from "./chat-agent-commands.mjs";
 import { RoomReconciler, runProvisioner } from "./chat-agent-rooms.mjs";
 import { PushListener } from "./chat-agent-push.mjs";
 import { startBroker } from "./chat-agent-broker.mjs";
+import { monitorProfile } from "./chat-agent-monitor.mjs";
 
 const i = process.argv.indexOf("--config");
 const configPath = i > 0 ? process.argv[i + 1] : "";
@@ -39,16 +40,20 @@ if (!configPath) {
   console.error("usage: chat-agent-bridge.mjs --config <profile.json>");
   process.exit(2);
 }
+// The post helper can regenerate runtime.json while the daemon is running.
+const startupConfig = JSON.parse(readFileSync(configPath, "utf8"));
 const ctx = createContext(configPath);
 const { cfg, log } = ctx;
 const turns = new Turns(ctx);
 const inbox = new Inbox(ctx, turns, channelCommands(ctx));
-const watchdog = new Watchdog(ctx, turns).tick;
+const watchdog = new Watchdog(ctx, turns);
 const reconciler = new RoomReconciler(ctx);
 let reconciling = false;
+let paused = false;
+const poll = () => !paused && inbox.poll();
 
 async function reconcile() {
-  if (!cfg.reconcile?.command || reconciling) return;
+  if (paused || !cfg.reconcile?.command || reconciling) return;
   reconciling = true;
   try {
     const plan = await runProvisioner(cfg.reconcile);
@@ -79,7 +84,7 @@ function startPush() {
     onEvent: (type) => {
       if (type !== "notify_notification" && type !== "notify_activity") return;
       clearTimeout(debounce);
-      debounce = setTimeout(inbox.poll, 1500);
+      debounce = setTimeout(poll, 1500);
     },
   });
 }
@@ -87,13 +92,31 @@ function startPush() {
 function startTimers(push) {
   setInterval(() => {
     const every = (push.connected ? cfg.pollSeconds : cfg.pollSecondsNoPush) * 1000;
-    if (inbox.sinceLastPoll() >= every) inbox.poll();
+    if (inbox.sinceLastPoll() >= every) poll();
   }, 5000);
-  setInterval(watchdog, cfg.watchdogSeconds * 1000);
+  setInterval(() => !paused && watchdog.tick(), cfg.watchdogSeconds * 1000);
   if (cfg.reconcile?.command) setInterval(reconcile, (cfg.reconcile.intervalMinutes || 10) * MINUTE);
   const heartbeat = join(ctx.stateDir, "heartbeat");
   setInterval(() => writeFileSync(heartbeat, String(Date.now())), 30000);
   writeFileSync(heartbeat, String(Date.now()));
+}
+
+function startMaintenance(push) {
+  const index = process.argv.indexOf("--managed-profile");
+  if (index < 0 || process.platform !== "darwin") return;
+  try {
+    monitorProfile(ctx, process.argv[index + 1], startupConfig, {
+      ready: () => !inbox.polling && !watchdog.running && !reconciling && !turns.submitting.size,
+      pause: (value) => { paused = value; },
+      exit: () => {
+        push.stop();
+        ctx.saveNow();
+        process.exit(0); // launchd KeepAlive re-enters the stable helper
+      },
+    });
+  } catch {
+    log("runtime monitor unavailable; no automatic restarts");
+  }
 }
 
 async function main() {
@@ -105,9 +128,10 @@ async function main() {
   await reconcile();
   await inbox.poll();
   startTimers(push);
+  startMaintenance(push);
   process.on("SIGUSR1", () => {
     log("SIGUSR1: reconcile + poll");
-    reconcile().then(inbox.poll);
+    reconcile().then(poll);
   });
   for (const sig of ["SIGTERM", "SIGINT"]) {
     process.on(sig, () => {

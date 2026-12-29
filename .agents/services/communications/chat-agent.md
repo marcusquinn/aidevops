@@ -53,7 +53,7 @@ The helper follows `opencode-runtime-profile.py selected`. With `v2`, it runs th
 1. Check that the configured agent and model are available in V2. Let active turns finish, then run `chat-agent-helper.sh uninstall team-ai` to stop both jobs without deleting state. Substitute the profile name throughout.
 2. Before restarting the bridge, preview the import with `chat-agent-helper.sh migrate-sessions team-ai --dry-run`. Check the counts, then run `chat-agent-helper.sh migrate-sessions team-ai`. Resolve any import errors before accepting mentions: a missing session causes the bridge to start a new one. The importer preserves exact `ses_...` IDs, so leave `state.json` unchanged.
 3. Review `sandbox.allowPaths`: remove legacy `~/.local/share/opencode` entries. The V2 sandbox denies that tree. If `protectRoots` covers `~/.aidevops/runtimes/opencode-v2`, explicitly allow the required existing subdirectories: `bin`, `runtime`, `config` (read-only), `data`, `state`, `cache` and `tmp` (writable). Do not allow the entire home directory.
-4. Run `chat-agent-helper.sh install team-ai` to regenerate launchd PATH and restart both jobs. For later config-only changes use `chat-agent-helper.sh restart team-ai`.
+4. Run `chat-agent-helper.sh install team-ai` to regenerate launchd PATH and restart both jobs. For subsequent changes see [Rolling upgrades](#rolling-upgrades).
 5. Run `chat-agent-helper.sh doctor team-ai` and `chat-agent-helper.sh status team-ai`. Look for `v2.x` from authenticated `/api/info`, then send a test mention that checks prior context. Only explicit V1 selection uses `/global/health` and the old database.
 
 By default, the helper includes descendant subagent sessions from `$XDG_DATA_HOME/opencode/opencode.db` (normally `~/.local/share/opencode/opencode.db`). Use `--source PATH` on both commands for another V1 database or `--no-children` to select only active channel sessions. With no saved sessions the helper does nothing.
@@ -206,7 +206,8 @@ This affects every room on that profile.
 }
 ```
 
-For an installed profile, check `chat-agent-helper.sh status <profile>` and
+For a managed profile, check `chat-agent-helper.sh status <profile>` and
+allow the [rolling upgrade](#rolling-upgrades) to finish. For manual recovery
 wait for active and queued work to finish. Restart only the affected roles:
 
 - Model, effort or `systemPromptFile`: `chat-agent-helper.sh restart <profile> bridge`.
@@ -270,7 +271,39 @@ chat-agent-helper.sh post <profile> "<channel name|token|key>" summary.md   # ha
 
 **Secret scope.** `run-bridge` resolves `secrets` and exports them to the bridge process only. A data adapter receives only the names in `broker.data.env`. The sandboxed `opencode serve` (the model) receives neither, only `opencode.env`, so never put a credential in `opencode.env`.
 
-**What needs a restart.** Changes to `systemPromptFile`, the profile JSON, `secrets` or an adapter's queries (the catalogue is cached for 10 minutes) need `restart <profile> bridge`. Changes to `sandbox`, `opencode.env` or `opencode.port` also need `restart <profile> server`; when unsure, restart both. After a framework update (`aidevops update` or `setup.sh`), restart both, then check `status` and the bridge log.
+### Rolling upgrades
+
+Managed macOS LaunchAgents using the stable installed helper check the validated
+bundle and deployment stamp every 31 seconds. A bridge predating the monitor
+reports `untracked`: **once**, when both in-flight and queued counts are zero,
+restart that bridge. Its first check of a legacy server without a generation
+receipt schedules one supervised server replacement. Do not reinstall jobs or
+reset rooms on routine updates.
+
+- Bridge modules, model, effort and prompt content affect the bridge. Sandbox
+  and server environment affect the server. The shared launcher affects both.
+  An unrelated version bump alone does nothing. Live V2 plugin reload gets
+  first chance: only a stale post-update request receipt with changed plugin
+  code requests a server fallback. Secret **values** are never fingerprinted;
+  after rotating them, restart the bridge manually when idle.
+- `pending:stable` waits for consistent inputs. `deferred:*` retries without
+  interrupting turns, queued mentions, polls, submissions or reconciliation.
+  During replacement the bridge stops admitting work; Talk retains incoming
+  messages behind the saved cursor. The server goes first, with a new PID,
+  matching launch inputs, listener ownership and authenticated health required
+  before the bridge exits into launchd KeepAlive. No synthetic turn, compaction,
+  replay or `!reset` is part of an upgrade.
+- `current` means the roles match, **not** that a model request ran.
+  `adapter: verified` requires a matching V2 version receipt for a mapped room
+  after the latest plugin generation was observed, not a hash attestation.
+  `pending` waits for ordinary activity; `unavailable` means telemetry cannot
+  be read; `stale` reports a mismatch. Check `status` and the role logs for
+  `failed:server` or `failed:bridge` (one automatic attempt per target), a stale
+  process receipt or sustained deferral. Correct the cause before manual recovery.
+- `manual:identity` protects account, endpoint, permission, store and runtime
+  changes. Review the migration and preserve the old mapping before changing
+  those inputs. A restart is not a permission migration. Never assume another
+  transport or a manually started daemon is a managed launchd profile.
 
 **Handoffs.** To continue work from a local OpenCode session in chat, have that session write a summary (done, in progress, next steps, key paths) and `post` it. The message appears in the channel under the agent's name; the channel's session receives it as context on its next turn (it never starts a turn itself). Mechanism: the bridge tags its own replies with a `chat-agent-bridge-` `referenceId` and leaves only those out of transcripts.
 
