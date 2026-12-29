@@ -941,6 +941,9 @@ gh_create_issue() {
 	target_repo=$(_gh_extract_repo_from_args "$@" 2>/dev/null || true)
 	_gh_ci_ensure_requested_reminder_label "$target_repo" "$@" || return 1
 	_gh_ci_settle_derived_labels "$target_repo" "$origin_label" || _origin_label_args=()
+	managed_creator_label_args "$target_repo" "${_GH_WRAPPER_GENERATED_FOOTER:-}" \
+		_gh_current_user_allows_repo_write _gh_managed_label_names_snapshot _gh_managed_label_create_runner "$@"
+	set -- "$@" ${_MANAGED_CREATOR_ARGS[@]+"${_MANAGED_CREATOR_ARGS[@]}"}
 	# Build command arrays safely; avoid empty-arg injection (GH#22056).
 	local -a _issue_cmd=(gh issue create "$@")
 	local -a _rest_args=("$@")

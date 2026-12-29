@@ -5,6 +5,7 @@
 // root sessions are parked in process-scoped standby.
 
 import * as store from "./session-bus-store.mjs";
+import { archivedIdle } from "./session-bus-events.mjs";
 import {
   activeServeBuses,
   isStandbyEligible,
@@ -24,6 +25,7 @@ async function pollStandbyEntry(bus, entries, key, entry, deliverToIdle) {
     syncExitCleanup();
     return;
   }
+  if (archivedIdle(entry.snapshot)) return;
   const pending = bus.unreserved(store.pendingMessages(bus.root, entry.sessionID));
   if (pending.length === 0) return;
   void bus.toasts.announce(entry.presenceRecord.handle, pending);

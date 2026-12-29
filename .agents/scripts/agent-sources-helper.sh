@@ -728,35 +728,46 @@ cmd_status() {
 # Resolve an indirect .agents root once. Never follow nested links or allow
 # --delete to operate on an alias of another deployment or the checkout.
 local_pack_path() {
-	local name="$1" config="$CONFIG_FILE"
+	local name="$1" config="$CONFIG_FILE" check_links="${2:-}"
 	if [[ ! -f "$config" && -f "$LEGACY_CONFIG_FILE" ]]; then
 		config="$LEGACY_CONFIG_FILE"
 	fi
-	node - "$config" "$CUSTOM_DIR" "$name" <<'NODE' || return 1
+	node - "$config" "$CUSTOM_DIR" "$name" "$check_links" <<'NODE' || return 1
 const fs = require('fs');
 const path = require('path');
-const [, , config, custom, name] = process.argv;
+const [, , config, custom, name, checkLinks] = process.argv;
 const matches = JSON.parse(fs.readFileSync(config)).sources.filter(s => s.name === name);
 if (matches.length !== 1) throw Error('Unknown or ambiguous source name');
 const checkout = matches[0].local_path;
 if (!path.isAbsolute(checkout)) throw Error('Expected an absolute local checkout');
 const root = fs.realpathSync(path.join(checkout, '.agents'));
 const dest = path.join(custom, name);
-for (const dir of [custom, dest]) {
-  const stat = fs.lstatSync(dir, {throwIfNoEntry:false});
-  if (stat && !stat.isDirectory()) throw Error('Unsafe deployment directory');
+const mount = fs.lstatSync(custom, {throwIfNoEntry:false});
+if (mount?.isSymbolicLink()) {
+  // setup/modules/agent-deploy-bundle.sh links only this managed directory.
+  const base = path.join(process.env.HOME, '.aidevops');
+  const stable = path.join(base, 'user-agents', 'custom');
+  if (custom !== path.join(base, 'agents', 'custom') || fs.readlinkSync(custom) !== stable ||
+      !fs.lstatSync(path.dirname(stable)).isDirectory() || !fs.lstatSync(stable).isDirectory())
+    throw Error('Unexpected custom mount');
+} else if (mount && !mount.isDirectory()) {
+  throw Error('Unsafe deployment directory');
 }
+const leaf = fs.lstatSync(dest, {throwIfNoEntry:false});
+if (leaf && !leaf.isDirectory()) throw Error('Unsafe pack destination');
 const agents = path.dirname(custom);
-const target = path.join(fs.existsSync(agents) ? fs.realpathSync(agents) : agents, 'custom', name);
+const parent = mount ? fs.realpathSync(custom) :
+  path.join(fs.existsSync(agents) ? fs.realpathSync(agents) : agents, 'custom');
+const target = path.join(parent, name);
 if (/[\r\n]/.test(root) || root === '/' || (target+'/').startsWith(root+'/') ||
-    (root+'/').startsWith(target+'/')) throw Error('Unsafe source path');
+    (root+'/').startsWith(parent+'/')) throw Error('Unsafe source path');
 function validate(dir) {
   for (const entry of fs.readdirSync(dir, {withFileTypes:true})) {
     if (entry.isDirectory()) validate(path.join(dir, entry.name));
     else if (!entry.isFile()) throw Error('Unsafe source entry: ' + entry.name);
   }
 }
-validate(root);
+if (!checkLinks) validate(root);
 const pack = JSON.parse(fs.readFileSync(path.join(root, 'agent-pack.json')));
 if (typeof pack.version !== 'string' || !pack.version.trim() || /[,\r\n]/.test(pack.version))
   throw Error('Missing or invalid pack version');
@@ -768,9 +779,25 @@ for (const agent of primaries) {
   const files = agent.file || agent.path ? [agent.file || agent.path] : [`${id}.md`, `${id}/${id}.md`];
   if (!files.some(file => {
     const full = path.resolve(root, file);
-    return full.startsWith(root + '/') && full.endsWith('.md') &&
-      fs.statSync(full, {throwIfNoEntry:false})?.isFile() && fs.readFileSync(full, 'utf8').trim();
-  })) throw Error('Missing primary agent');
+    const relative = path.relative(root, full);
+    const base = path.basename(full, '.md');
+    if (!base || ![`${base}.md`, `${base}/${base}.md`].includes(relative) ||
+        !fs.statSync(full, {throwIfNoEntry:false})?.isFile()) return false;
+    const header = fs.readFileSync(full, 'utf8').split(/^---$/m)[1];
+    if (!header || !/^mode:[ \t]*primary$/m.test(header)) return false;
+    const link = path.join(agents, path.basename(full));
+    const entry = fs.lstatSync(link, {throwIfNoEntry:false});
+    if (!checkLinks) {
+      if (!entry) return true;
+      if (!entry.isSymbolicLink()) return false;
+      const existing = fs.readlinkSync(link);
+      return existing.startsWith(dest + '/') || existing.startsWith(target + '/') ||
+        (existing.startsWith(path.join(process.env.HOME, '.aidevops/runtime-bundles') + '/') &&
+         existing.includes(`/agents/custom/${name}/`));
+    }
+    return entry?.isSymbolicLink() && fs.existsSync(link) &&
+      fs.realpathSync(link) === path.join(target, relative);
+  })) throw Error('Missing or conflicting primary agent');
 }
 console.log(root);
 NODE
@@ -811,6 +838,8 @@ sync_local_pack() {
 		return 1
 	fi
 	register_source_links "$dest" "$name"
+	# A skipped collision is not a usable primary, even if the bytes copied.
+	local_pack_path "$name" verify-links >/dev/null || return 1
 	generate_capability_registry "$name"
 	AIDEVOPS_AGENTS_DIR="$AGENTS_DIR" bash "$SCRIPT_DIR/subagent-index-helper.sh" generate --local-only
 	version=$(

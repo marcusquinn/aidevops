@@ -108,6 +108,42 @@ managed_labels_ensure_specs() {
 	return 0
 }
 
+# GH#43868: only consume the footer generated for this creation. A pre-signed
+# report is handled by the opened-event workflow, not by the forwarding actor.
+managed_creator_label_args() {
+	local repo="$1" footer="$2" permission="$3" inventory="$4" create="$5"
+	shift 5
+	_MANAGED_CREATOR_ARGS=()
+	[[ -n "$repo" && "$footer" == *'<!-- aidevops:sig -->'* ]] || return 0
+	local -a existing=() specs=() args=()
+	local flag="" expect_label=0
+	for flag in "$@"; do
+		if [[ "$expect_label" == 1 ]]; then
+			existing+=("$flag")
+			expect_label=0
+			continue
+		fi
+		case "$flag" in
+		--label | -l) expect_label=1 ;;
+		--label=* | -l=*) existing+=("${flag#*=}") ;;
+		-l?*) existing+=("${flag#-l}") ;;
+		esac
+	done
+	local helper="${BASH_SOURCE[0]%/*}/issue-creator-labels.mjs" names="" name=""
+	names=$(node "$helper" --footer ${existing[@]+"${existing[@]}"} <<<"$footer" 2>/dev/null) || return 0
+	[[ -n "$names" ]] || return 0
+	# #aidevops:trust-boundary — do not provision labels on external targets.
+	"$permission" "$repo" >/dev/null 2>&1 || return 0
+	while IFS= read -r name; do
+		[[ "$name" =~ ^creator-(harness|model):[a-z0-9][a-z0-9_.-]{0,35}$ ]] || return 0
+		args+=(--label "$name")
+		specs+=("$name" "Reported issue creator; not a dispatch instruction" "DDEBF7")
+	done <<<"$names"
+	managed_labels_ensure_specs "$repo" "$inventory" "$create" "${specs[@]}" >/dev/null 2>&1 || return 0
+	_MANAGED_CREATOR_ARGS=("${args[@]}")
+	return 0
+}
+
 managed_labels_ensure_origin_set() {
 	local repo="$1"
 	local inventory_runner="$2"

@@ -760,6 +760,9 @@ run_transient_create() (
 	if [[ "$kind" == "issue" ]]; then
 		_gh_ci_prepare_todo_labels() { _GH_CI_FILTERED_ARGS=("$@"); _GH_CI_TODO_LABEL_ARGS=(); return 0; }
 		_gh_ci_prepare_parent_contract_and_signature() { _GH_CI_READY_ARGS=("$@"); return 0; }
+		_GH_WRAPPER_GENERATED_FOOTER=$'<!-- aidevops:sig -->\n---\n[aidevops.sh](https://aidevops.sh) v3.0.0 plugin for Claude Code with opus-test'
+		_gh_current_user_allows_repo_write() { return 0; }
+		_gh_managed_label_names_snapshot() { printf 'creator-harness:claude-code\ncreator-model:opus-test\n'; return 0; }
 		_gh_ci_prepare_trusted_nmr_labels() { _GH_CI_TRUST_NORMALIZED_ARGS=("$@"); return 0; }
 		_gh_ci_prepare_status_label() { _GH_CI_STATUS_LABEL_ARGS=(); return 0; }
 		_gh_ci_validate_dispatch_scope() { return 0; }
@@ -786,6 +789,9 @@ for create_kind in issue pr; do
 		create_rc=0
 		create_output=$(run_transient_create "$create_kind" 2>"$TMP/transient.err") || create_rc=$?
 		create_count=$(grep -cE '^api -X POST /repos/owner/repo/(issues|pulls) ' "$GH_CALLS" || true)
+		if [[ "$create_kind" == issue ]] && ! grep -qE '^api -X POST .*labels\[\]=creator-harness:claude-code.*labels\[\]=creator-model:opus-test' "$GH_CALLS"; then
+			fail "REST fallback lost original issue creator labels"
+		fi
 		if [[ "$create_rc" -eq 0 && "$create_count" -eq 1 && "$create_output" == https://github.com/owner/repo/*/9999 ]]; then
 			pass "$create_kind retries $create_error exactly once through REST"
 		else

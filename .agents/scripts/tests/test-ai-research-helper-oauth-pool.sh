@@ -33,6 +33,11 @@ setup_sandbox() {
 	TEST_ROOT=$(mktemp -d)
 	export TEST_ROOT
 	export HOME="${TEST_ROOT}/home"
+	# A live V2 host exports absolute credential paths that changing HOME
+	# alone cannot isolate. Never inspect or print an operator credential.
+	unset AIDEVOPS_OAUTH_POOL_FILE AIDEVOPS_OPENCODE_PROFILE OPENCODE_BIN OPENCODE_AUTH_FILE
+	unset AIDEVOPS_OPENCODE_V2_ROOT AIDEVOPS_OPENCODE_V2_DATA_HOME OPENCODE_CONFIG OPENCODE_CONFIG_DIR
+	unset XDG_DATA_HOME XDG_CONFIG_HOME XDG_STATE_HOME
 	export AIDEVOPS_MODEL_ROUTING_TABLE="${REPO_ROOT}/.agents/configs/model-routing-table.json"
 	export AIDEVOPS_AI_RESEARCH_OPENCODE_DIR="$TEST_ROOT"
 	export AIDEVOPS_HEADLESS_RUNTIME_DIR="${TEST_ROOT}/runtime"
@@ -120,7 +125,7 @@ assert_probe() {
 		record_result "$name" 0
 		return 0
 	fi
-	record_result "$name" 1 "rc=${actual_rc} token=${actual_token}"
+	record_result "$name" 1 "rc=${actual_rc}; credential mismatch (values withheld)"
 	return 0
 }
 

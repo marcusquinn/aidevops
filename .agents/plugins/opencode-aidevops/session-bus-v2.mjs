@@ -16,6 +16,7 @@
 // as `•` rows in the Messages sidebar.
 
 import { createSessionBusHooks } from "./session-bus-plugin.mjs";
+import { archiveReconciler } from "./session-bus-archive.mjs";
 import { rehydrateV2SessionBus } from "./session-bus-reload.mjs";
 import { prepareV2RestartRecovery } from "./session-bus-restart-recovery.mjs";
 import { addressedRootTitle, isSessionTitleAddressEnabled } from "./session-title-suffix.mjs";
@@ -170,6 +171,7 @@ export function createV2SessionBusHooks({
     git,
   });
   const { bus } = hooks;
+  bus.refreshArchive = archiveReconciler(bus, ctx);
   return {
     bus,
     addTool: hooks.addTool,

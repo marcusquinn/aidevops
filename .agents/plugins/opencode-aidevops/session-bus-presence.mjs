@@ -9,7 +9,7 @@ import { promisify } from "node:util";
 
 import * as store from "./session-bus-store.mjs";
 import { warn } from "./session-bus-client.mjs";
-import { backgroundJobCount } from "./session-bus-events.mjs";
+import { archivedIdle, backgroundJobCount } from "./session-bus-events.mjs";
 import { stripSessionAddressToken } from "./session-title-suffix.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -170,6 +170,11 @@ export class PresencePublisher {
   write(state) {
     if (this.disposed) return false;
     this.clearTimer(state);
+    if (this.kind !== "headless" && archivedIdle(state)) {
+      this.remove(state.sessionID);
+      state.lastWriteMs = 0;
+      return false;
+    }
     const record = this.record(state);
     if (!record.start_token) return false;
     try {

@@ -316,7 +316,7 @@ if [[ -n "${STUB_SIG_LOG:-}" ]]; then
 		printf '%s\n' "$arg" >>"$STUB_SIG_LOG"
 	done
 fi
-printf '\n\n<!-- aidevops:sig -->\n---\n[aidevops.sh](https://aidevops.sh) v9.9.9 stub footer\n'
+printf '\n\n<!-- aidevops:sig -->\n---\n[aidevops.sh](https://aidevops.sh) v9.9.9 %s\n' "${STUB_SIGNATURE:-stub footer}"
 EOF
 chmod +x "$TMP/scripts/gh-signature-helper.sh"
 
@@ -329,6 +329,7 @@ cp "$REPO_DIR/.agents/scripts/mkdir-exclusive.sh" "$TMP/scripts/mkdir-exclusive.
 cp "$REPO_DIR/.agents/scripts/gh-native-transport-lib.sh" "$TMP/scripts/gh-native-transport-lib.sh"
 cp "$REPO_DIR/.agents/scripts/gh-api-guards-lib.sh" "$TMP/scripts/gh-api-guards-lib.sh"
 cp "$REPO_DIR/.agents/scripts/managed-label-provisioning-lib.sh" "$TMP/scripts/managed-label-provisioning-lib.sh"
+cp "$REPO_DIR/.agents/scripts/issue-creator-labels.mjs" "$TMP/scripts/issue-creator-labels.mjs"
 cp "$REPO_DIR/.agents/scripts/gh-write-policy-lib.sh" "$TMP/scripts/gh-write-policy-lib.sh"
 cp "$REPO_DIR/.agents/scripts/full-loop-helper-subject.sh" "$TMP/scripts/full-loop-helper-subject.sh"
 cp "$REPO_DIR/.agents/scripts/gh-closing-reference-lib.sh" "$TMP/scripts/gh-closing-reference-lib.sh"

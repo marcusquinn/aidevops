@@ -649,6 +649,11 @@ _resolve_basename_collisions_for_generate() {
 		-not -path "*/loop-state/*" -not -name "*-skill.md" -print0 2>/dev/null |
 		while IFS= read -r -d '' f; do
 			local name priority
+			# GH#43824: these are private prompt inputs to tool-free plugin
+			# profiles, not standalone agents. Both generators use this resolver.
+			case "${f#"$AGENTS_DIR"/}" in
+			prompts/named-model-review.md | prompts/specialist-advisor.md) continue ;;
+			esac
 			name=$(basename "$f" .md)
 			[[ "$name" == "AGENTS" || "$name" == "README" ]] && continue
 			priority=1
