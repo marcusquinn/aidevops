@@ -705,6 +705,9 @@ main() {
 	if _worktree_pressure_present; then
 		pressure=1
 	fi
+	if [[ "$mode" != "$lifecycle_only_mode" && "${AIDEVOPS_DISK_CAPACITY_REASON:-}" == available && -d "$LOG_DIR/disk-recovery" ]]; then
+		_disk_recovery_report "${AIDEVOPS_DISK_CAPACITY_PROBE_PATH:-}" 0
+	fi
 	if [[ "$pressure" -eq 0 ]] && ! _cadence_ok; then
 		echo "[cleanup-worktrees-async] outcome=skipped reason=cadence" >>"$LOGFILE"
 		return 0
@@ -761,6 +764,16 @@ _sample_disk_growth() {
 	return 0
 }
 
+# GH#43823: only measured filesystem pressure triggers scratch recovery.
+# Quota, count, and uncertain probes never expand cleanup authority.
+_disk_recovery_report() {
+	local probe="$1" before="$2"
+	[[ -n "$probe" && -f "$SCRIPT_DIR/pulse-disk-recovery.py" ]] || return 0
+	python3 -EsB "$SCRIPT_DIR/pulse-disk-recovery.py" report "$probe" \
+		"${AIDEVOPS_DISK_CAPACITY_REASON:-unknown}" "$before" "${AIDEVOPS_DISK_FILESYSTEM_AVAILABLE_KB:-0}" >>"$LOGFILE" 2>&1 || true
+	return 0
+}
+
 # Run the guarded cleanup pass under the held async lock and log its outcome.
 # $1: cleanup_worktrees budget in seconds; $2: 1 for --lifecycle-only scope;
 # $3: optional pressure reason when triggered under capacity/disk pressure.
@@ -769,7 +782,19 @@ _run_cleanup_pass() {
 	local lifecycle_only="$2"
 	local pressure_reason="${3:-}"
 	local lifecycle_retired=0
+	local probe="" before="${AIDEVOPS_DISK_FILESYSTEM_AVAILABLE_KB:-0}" scratch_rc=0
+	if [[ "$lifecycle_only" -eq 0 && "$pressure_reason" == disk-critical && "${AIDEVOPS_DISK_CAPACITY_SOURCE:-}" == filesystem ]]; then
+		case "${AIDEVOPS_DISK_CAPACITY_REASON:-}" in
+		below-minimum-kb | below-minimum-percent) probe="${AIDEVOPS_DISK_CAPACITY_PROBE_PATH:-}" ;;
+		esac
+	fi
 	echo "[cleanup-worktrees-async] Starting cleanup_worktrees (cadence OK)" >>"$LOGFILE"
+	if [[ -n "$probe" ]]; then
+		bash "$SCRIPT_DIR/system-cleanup.sh" --pulse "$probe" >>"$LOGFILE" 2>&1 || scratch_rc=$?
+		if [[ "$scratch_rc" -ne 0 ]]; then
+			printf '[cleanup-worktrees-async] scratch failed rc=%s\n' "$scratch_rc" >>"$LOGFILE"
+		fi
+	fi
 	_reconcile_worktree_registry
 	_reconcile_lifecycle_receipts
 	_release_retained_worker_units
@@ -829,6 +854,10 @@ _run_cleanup_pass() {
 		outcome="no-progress"
 	fi
 	printf '%s\n' "[cleanup-worktrees-async] outcome=${outcome} removed=${removed_count} archived=${archived_count} archive_failed=${archive_failed_count} refused=${refused_count} skip_reasons=${skip_reasons}" >>"$LOGFILE"
+	if [[ -n "$probe" && "$scratch_rc" -eq 0 && ( "$outcome" == success || "$outcome" == no-progress ) ]]; then
+		aidevops_worktree_capacity_check "$probe" || true
+		_disk_recovery_report "$probe" "$before"
+	fi
 
 	return 0
 }

@@ -73,6 +73,36 @@ class CleanupTests(unittest.TestCase):
         return subprocess.run(['bash', str(SCRIPTS / 'system-cleanup.sh'), *args],
                               env=self.env, check=True, text=True, capture_output=True, timeout=10).stdout
 
+    def test_pressure_and_preflight_share_owner_aware_pass(self):
+        live = self.create()
+        expired = self.root / 'expired'
+        expired.mkdir()
+        self.old(expired)
+        self.cleanup('--pulse', str(self.base))
+        self.assertTrue(live.exists())
+        self.assertFalse(expired.exists())
+        self.assertIn('skipped=recent', self.cleanup('--pulse'))
+
+    def test_stall_notifies_once_until_recovery(self):
+        alerts = self.base / 'alerts'
+        spool = self.base / 'toasts'
+        self.env.update(AIDEVOPS_ADVISORIES_DIR=str(alerts), AIDEVOPS_V2_TOAST_DIR=str(spool))
+
+        def report(reason='below-minimum-kb', after='10'):
+            subprocess.run([sys.executable, '-B', str(SCRIPTS / 'pulse-disk-recovery.py'),
+                            'report', str(self.root), reason, '10', after], env=self.env, check=True)
+
+        report()
+        report(after='20')
+        report()
+        self.assertFalse(alerts.exists())
+        report()
+        report()
+        self.assertEqual(len(list(alerts.glob('*.advisory'))), 1)
+        self.assertEqual(len((spool / 'toasts.jsonl').read_text().splitlines()), 1)
+        report('available')
+        self.assertFalse(list(alerts.glob('*.advisory')))
+
     def old(self, path):
         stamp = time.time() - 30 * 86400
         for parent, dirs, files in os.walk(path):
