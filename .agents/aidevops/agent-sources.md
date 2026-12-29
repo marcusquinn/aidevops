@@ -30,8 +30,18 @@ aidevops sources add-remote git@github.com:user/agents.git    # Clone and add
 aidevops sources list                                         # List sources
 aidevops sources status                                       # Path, agent count, git state
 aidevops sources sync                                         # Pull, rsync, symlink
+aidevops sources sync --local-only my-private-agents
 aidevops sources remove my-private-agents                     # Remove source, keep files on disk
 ```
+
+Use `sync --local-only <name>` after updating **one registered checkout**.
+It mirrors that checkout's `.agents/` including local changes; do not edit
+the deployed copy. It does not pull sources or invoke plugin loaders.
+Use `sources list` for the exact name. The pack needs a versioned manifest
+and a declared primary. A successful refresh verifies the copied tree,
+primary link and both discovery views. If a primary name conflicts, resolve
+the ownership in the source rather than replacing another agent's link.
+This updates discovery for new sessions, not the history of a running one.
 
 ## File Classification
 

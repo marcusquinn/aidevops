@@ -196,6 +196,40 @@ SH
 	local -a refresh=("$helper" sync --local-only private-pack)
 	"${refresh[@]}"
 	diff -r "$HOME/pack-tree" "$dest"
+	# Match setup's stable user state: the active bundle links custom/ out.
+	local stable="$HOME/.aidevops/user-agents/custom"
+	mkdir -p "$HOME/.aidevops/user-agents"
+	mv "$agents/custom" "$stable"
+	ln -s "$stable" "$agents/custom"
+	printf 'mounted\n' >"$src/helper.sh"
+	"${refresh[@]}"
+	cmp "$src/helper.sh" "$stable/private-pack/helper.sh"
+	cmp "$src/example-agent/example-agent.md" "$agents/example-agent.md"
+	grep -q '^custom/private-pack/example-agent/,.*example-agent' "$index"
+	# Do not claim a version when the declared entry point belongs elsewhere.
+	mv "$agents/example-agent.md" "$HOME/primary-before"
+	printf 'local guide\n' >"$agents/example-agent.md"
+	if "${refresh[@]}" 2>/dev/null; then return 1; fi
+	grep -qx 'local guide' "$agents/example-agent.md"
+	rm "$agents/example-agent.md"
+	ln -s "$other/agent-pack.json" "$agents/example-agent.md"
+	printf 'not deployed\n' >"$src/helper.sh"
+	if "${refresh[@]}" 2>/dev/null; then return 1; fi
+	grep -qx 'mounted' "$dest/helper.sh"
+	[[ "$(readlink "$agents/example-agent.md")" == "$other/agent-pack.json" ]]
+	cp -p "$dest/helper.sh" "$src/helper.sh"
+	mv "$HOME/primary-before" "$agents/example-agent.md"
+	# A different link or a destination aliased as the source must fail closed.
+	rm "$agents/custom"
+	ln -s "$HOME/other" "$agents/custom"
+	if "${refresh[@]}" 2>/dev/null; then return 1; fi
+	[[ ! -e "$HOME/other/private-pack" ]]
+	rm "$agents/custom" "$src"
+	ln -s "$stable" "$agents/custom"
+	ln -s "$stable/private-pack" "$src"
+	if "${refresh[@]}" 2>/dev/null; then return 1; fi
+	rm "$src"
+	ln -s "$HOME/pack-tree" "$src"
 	cmp "$other/agent-pack.json" "$HOME/unpublished"
 	grep -q '"version":"1"' "$agents/custom/other/agent-pack.json"
 	jq '.sources[] | select(.name=="other")' "$config" | cmp - "$HOME/other-before"
