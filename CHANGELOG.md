@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.490] - 2026-12-29
+
+### Fixed
+
+- support settings-only pnpm-workspace.yaml without packages key (#43816)
+
 ## [3.39.489] - 2026-12-29
 
 ### Fixed
