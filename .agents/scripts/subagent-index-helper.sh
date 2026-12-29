@@ -63,22 +63,33 @@ generate_agent_source_capabilities_block() {
 }
 
 # ---------------------------------------------------------------------------
+# Follow only setup's stable custom mount at the search root, never nested
+# links or a replacement pointing into an unrelated tree.
+is_index_root() {
+	local root="$1" stable="$HOME/.aidevops/user-agents/custom"
+	[[ -d "$root" ]] || return 1
+	[[ -L "$root" ]] || return 0
+	[[ "$root" == */custom && "$(readlink "$root")" == "$stable" &&
+		! -L "${stable%/*}" && ! -L "$stable" ]] || return 1
+	return 0
+}
+
 # Generate subagents block: pure find + awk (no per-file reads)
 # ---------------------------------------------------------------------------
 
 generate_subagents_block() {
 	local agents_dir="$1"
-	local search_dirs=""
+	local -a search_dirs=()
 
 	# Build list of existing directories to scan
 	for subdir in $SUBAGENT_DIRS; do
 		local dir_path="${agents_dir}/${subdir}"
-		if [[ -d "$dir_path" ]]; then
-			search_dirs="${search_dirs} ${dir_path}"
+		if is_index_root "$dir_path"; then
+			search_dirs+=("$dir_path")
 		fi
 	done
 
-	if [[ -z "$search_dirs" ]]; then
+	if [[ ${#search_dirs[@]} -eq 0 ]]; then
 		echo "<!--TOON:subagents[0]{folder,purpose,key_files}:"
 		echo "-->"
 		return 0
@@ -86,8 +97,7 @@ generate_subagents_block() {
 
 	# Single find + awk pipeline: no shell loops, no per-file reads
 	# Use byte ordering regardless of the caller's locale to avoid index churn.
-	# shellcheck disable=SC2086
-	find $search_dirs -name "*.md" -type f 2>/dev/null | LC_ALL=C sort | awk -v agents_dir="$agents_dir" '
+	find -H "${search_dirs[@]}" -name "*.md" -type f 2>/dev/null | LC_ALL=C sort | awk -v agents_dir="$agents_dir" '
     BEGIN { count = 0 }
     {
         # Extract filename without .md
@@ -199,9 +209,9 @@ count_subagent_markdown_files() {
 
 	for subdir in ${SUBAGENT_DIRS:-}; do
 		local dir_path="${agents_dir}/${subdir}"
-		[[ -d "$dir_path" ]] || continue
+		is_index_root "$dir_path" || continue
 		local dir_count
-		dir_count=$(find "$dir_path" -name "*.md" -type f \
+		dir_count=$(find -H "$dir_path" -name "*.md" -type f \
 			-not -name "README.md" -not -name "AGENTS.md" \
 			-not -name "*-skill.md" \
 			-not -path "*/tools/design/library/*" 2>/dev/null | wc -l | tr -d ' ')
@@ -260,12 +270,12 @@ cmd_generate() {
 	if [[ -f "$INDEX_FILE" ]]; then
 		# Preserve existing sections (agents, model_tiers, workflows, scripts),
 		# replace the subagents block, and refresh plugin_agents at EOF.
-		# Uses sed to delete old block, then inserts new block from file
-		local in_block=0
+		local in_block=0 replaced=0
 		while IFS= read -r line; do
 			if [[ "$line" == "<!--TOON:subagents["* ]]; then
 				in_block=1
-				cat "$new_block_file"
+				[[ "$replaced" == 1 ]] || cat "$new_block_file"
+				replaced=1
 				continue
 			fi
 			if [[ "$mode" != --local-only && "$line" == "<!--TOON:plugin_agents["* ]]; then
@@ -282,6 +292,10 @@ cmd_generate() {
 			fi
 			echo "$line"
 		done <"$INDEX_FILE" >"$result_file"
+		# A partial index may contain other sections but no guide rows.
+		if [[ "$replaced" == 0 ]]; then
+			cat "$new_block_file" >>"$result_file"
+		fi
 		# Drop trailing blank lines left before refreshed EOF blocks so repeated
 		# generation is byte-for-byte deterministic.
 		awk '
@@ -312,11 +326,10 @@ cmd_generate() {
 	fi
 	rm -f "$new_block_file" "$plugin_block_file" "$capability_block_file" "$result_file" 2>/dev/null
 
-	# Count entries for summary
+	# Count real guides, including single-file rows, not pipes in other blocks.
 	local entry_count
-	entry_count=$(grep -c '|' "$INDEX_FILE" 2>/dev/null || true)
-	[[ "$entry_count" =~ ^[0-9]+$ ]] || entry_count=0
-	echo "Generated ${INDEX_FILE} (${entry_count} entries with key_files)"
+	entry_count=$(count_index_leaf_entries "$INDEX_FILE")
+	echo "Generated ${INDEX_FILE} (${entry_count} indexed guides)"
 	return 0
 }
 
