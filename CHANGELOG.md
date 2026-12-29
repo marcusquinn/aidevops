@@ -10,6 +10,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.39.493] - 2026-12-29
+
+### Added
+
+- label the reporting harness and model on issue creation and triage (#43880)
+- verify a single local pack refresh (#43870)
+
+### Changed
+
+- Documentation: Add version-aware Blood guidance and route Bloodshot, BloodGrip and Transfuse (#43875)
+- Maintenance: add version-aware Blood language and ecosystem guidance proposal (#43871)
+- Documentation: make repository lessons discoverable from fresh sessions (#43866)
+- Maintenance: bump hono from 5.0.3 to 5.0.5 (#43865)
+- Maintenance: bump @types/bun from 1.4.5 to 1.5.0 (#43863)
+- Maintenance: bump @fontsource/inter from 5.3.0 to 5.3.2 (#43862)
+
+### Fixed
+
+- withdraw archived idle presence from active and parked V2 sessions (#43879)
+- verify local refresh and guide discovery on bundled installs (#43877)
+- archive completed direct V2 research runs with generation checks (#43878)
+- keep plugin-owned reviewer prompts out of generated agents (#43874)
+
 ## [3.39.492] - 2026-12-29
 
 ### Changed
