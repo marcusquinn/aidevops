@@ -7,6 +7,7 @@
 //
 //   node --test .agents/plugins/opencode-aidevops/tests/test-provider-auth-cch.mjs
 
+import "./auth-fixture.mjs";
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 

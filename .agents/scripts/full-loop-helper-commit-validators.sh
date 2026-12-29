@@ -24,6 +24,58 @@
 _FULL_LOOP_COMMIT_VALIDATORS_LIB_LOADED=1
 # shellcheck source=./project-node-runtime.sh
 source "${SCRIPT_DIR:-${BASH_SOURCE[0]%/*}}/project-node-runtime.sh"
+_VALIDATOR_CAPTURE="$(cd "${BASH_SOURCE[0]%/*}" && pwd)/validator-capture.mjs"
+
+# Baseline files may predate the test bootstrap. Use the current guard for
+# direct provider reruns, not a module from the older checkout.
+_validator_provider_rerun() {
+	local arg=""
+	[[ "$PWD" == */.agents/plugins/opencode-aidevops ]] || return 1
+	for arg in "$@"; do
+		case "$arg" in
+		tests/test-oauth-pool-callback-server.mjs) continue ;;
+		tests/test-*provider*.mjs | tests/test-*oauth*.mjs) return 0 ;;
+		esac
+	done
+	return 1
+}
+
+# Every install/check, retry and base comparison gets a private home. Omitted
+# XDG variables fall back to that HOME, including when a fixture changes it.
+# The parent (git/gh) keeps its environment. Never spool unfiltered output.
+_validator_run() (
+	local limit="$1" log="$2" home="" concurrency="${AIDEVOPS_PLUGIN_TEST_CONCURRENCY:-}"
+	shift 2
+	local -a status=() clean=() guard=()
+	umask 077
+	# Source-context sockets require trusted ancestry and <104 bytes on
+	# macOS. A nested snapshot HOME violates both constraints. The private
+	# short home is per invocation and removed on exit, including timeout.
+	if [[ "$PWD" == */.agents/plugins/opencode-aidevops ]]; then
+		[[ "${HOME:-}" == /* && -O "$HOME" && ! -L "$HOME" ]] || return 125
+		home=$(mktemp -d "${HOME%/}/.v.XXXXXX") || return 125
+		trap 'rm -rf -- "${home:?}"' EXIT
+	else
+		home=$(mktemp -d "${log}.home.XXXXXX") || return 125
+	fi
+	mkdir "$home/tmp" || return 1
+	[[ "$concurrency" =~ ^[1-9][0-9]*$ ]] || concurrency=""
+	clean=(env -i "HOME=$home" "TMPDIR=$home/tmp" "PATH=$PATH" "AIDEVOPS_VALIDATION_ROOT=$home"
+		"AIDEVOPS_PLUGIN_TEST_CONCURRENCY=$concurrency" "LANG=en_US.UTF-8" "CI=true")
+	if _validator_provider_rerun "$@"; then
+		printf '#!/bin/sh\nexit 77\n' >"$home/curl" && chmod 700 "$home/curl" || return 125
+		guard=("PATH=$home:$PATH" "NODE_OPTIONS=--import=\"${_VALIDATOR_CAPTURE%/*}/validator-deny-auth-network.mjs\"")
+	fi
+	timeout_sec "$limit" "${clean[@]}" ${guard[@]+"${guard[@]}"} "$@" 2>&1 |
+		"${clean[@]}" node "$_VALIDATOR_CAPTURE" >"$log" 2>/dev/null
+	status=("${PIPESTATUS[@]}")
+	if [[ "${status[1]}" -ne 0 ]]; then
+		print_error "[validators] diagnostic filter unavailable; output withheld"
+		return 125
+	fi
+	[[ "${status[0]}" -eq 0 ]] || return "${status[0]}"
+	return 0
+)
 
 _restore_validator_repo_root() {
 	local repo_root="$1"
@@ -343,8 +395,8 @@ _validator_install_scope_deps() {
 		local install_rc=0
 		(
 			cd "$scope" || exit 1
-			timeout_sec "$t" npm ci --ignore-scripts --no-audit --no-fund
-		) >"${snapshot_dir}/install.log" 2>&1 || install_rc=$?
+			_validator_run "$t" "${snapshot_dir}/install.log" npm ci --ignore-scripts --no-audit --no-fund
+		) || install_rc=$?
 		if [[ "$install_rc" -ne 0 ]]; then
 			print_error "[validators] ENVIRONMENT FAILURE (exit ${install_rc}): npm ci (${scope_label})"
 			[[ "$install_rc" -eq 124 ]] && _validator_timeout_remedy
@@ -398,8 +450,8 @@ _run_scoped_node_checks() {
 		command_rc=0
 		(
 			cd "$scope" || exit 1
-			timeout_sec "$phase_timeout" "$pm" run "$script_name"
-		) >"${snapshot_dir}/command-${check_index}.log" 2>&1 || command_rc=$?
+			_validator_run "$phase_timeout" "${snapshot_dir}/command-${check_index}.log" "$pm" run "$script_name"
+		) || command_rc=$?
 		_restore_validator_repo_root "$(git rev-parse --show-toplevel 2>/dev/null)" "$script_name" || return 1
 		_validator_snapshot "${snapshot_dir}/after-${check_index}" || return 1
 		_validator_state_unchanged "${snapshot_dir}/before-${check_index}" "${snapshot_dir}/after-${check_index}" "$pm run $script_name ($scope_label)" || return 1
@@ -438,15 +490,17 @@ _run_scoped_node_checks() {
 
 # The snapshot directory is deleted after a failure, and Node's test runner
 # prints a failing file's assertion above its summary, so `tail -20` alone can
-# leave only "test failed" (GH#39068). Retain the full log, then print failure
+# leave only "test failed" (GH#39068). Retain the sanitized log, then print failure
 # records before the tail.
 _validator_print_failure_log() {
 	local log_file="$1"
 	local keep_dir="${AIDEVOPS_TEMP_DIR:-${HOME}/.aidevops/.agent-workspace/tmp}/validator-logs"
 	local kept_log="" excerpt=""
-	if mkdir -p "$keep_dir" 2>/dev/null && kept_log=$(mktemp "${keep_dir}/check-failed.XXXXXX" 2>/dev/null); then
-		if cp "$log_file" "$kept_log" 2>/dev/null; then
-			print_error "[validators] full log retained: ${kept_log}"
+	if (umask 077 && mkdir -p "$keep_dir") 2>/dev/null && [[ ! -L "$keep_dir" && -O "$keep_dir" ]] &&
+		chmod 700 "$keep_dir" &&
+		kept_log=$(mktemp "${keep_dir}/check-failed.XXXXXX" 2>/dev/null); then
+		if cp "$log_file" "$kept_log" 2>/dev/null && chmod 600 "$kept_log"; then
+			print_error "[validators] sanitized log retained: ${kept_log}"
 		else
 			rm -f "$kept_log"
 		fi
@@ -494,8 +548,8 @@ _validator_rerun_flaky_plugin_tests() {
 		rerun_rc=0
 		(
 			cd "$scope" || exit 1
-			timeout_sec "$rerun_timeout" node --test --test-concurrency=1 --test-reporter=spec "${patterns[@]}" "${files[@]}"
-		) >"$rerun_log" 2>&1 || rerun_rc=$?
+			_validator_run "$rerun_timeout" "$rerun_log" node --test --test-concurrency=1 --test-reporter=spec "${patterns[@]}" "${files[@]}"
+		) || rerun_rc=$?
 		_validator_snapshot "${snapshot_dir}/after-rerun-${check_index}" || return 1
 		_validator_state_unchanged "${snapshot_dir}/before-${check_index}" "${snapshot_dir}/after-rerun-${check_index}" \
 			"serialized rerun of ${command_label}" || return 1
@@ -709,10 +763,10 @@ _validator_install_base_deps() {
 		# shellcheck source=js-runtime-lib.sh
 		source "${SCRIPT_DIR:-${BASH_SOURCE[0]%/*}}/js-runtime-lib.sh"
 		bun_bin=$(require_bun 2>/dev/null) || return 1
-		(cd "$dir" || exit 1; timeout_sec "$t" "$bun_bin" install --frozen-lockfile --ignore-scripts) >"$log_file" 2>&1 || return 1
+		(cd "$dir" || exit 1; _validator_run "$t" "$log_file" "$bun_bin" install --frozen-lockfile --ignore-scripts) || return 1
 		return 0
 	fi
-	(cd "$dir" || exit 1; timeout_sec "$t" npm ci --ignore-scripts --no-audit --no-fund) >"$log_file" 2>&1 || return 1
+	(cd "$dir" || exit 1; _validator_run "$t" "$log_file" npm ci --ignore-scripts --no-audit --no-fund) || return 1
 	return 0
 }
 
@@ -764,8 +818,8 @@ _validator_baseline_reproduces() {
 			rc=0
 			(
 				cd "${base_dir}/${scope}" || exit 1
-				timeout_sec "$t" node --test --test-concurrency=1 --test-reporter=spec "$file"
-			) >"$base_log" 2>&1 || rc=$?
+				_validator_run "$t" "$base_log" node --test --test-concurrency=1 --test-reporter=spec "$file"
+			) || rc=$?
 			# Only exit 1 is a failed test; pass, timeout, launch and signal errors block.
 			if [[ "$rc" -ne 1 ]]; then
 				result=1

@@ -21,11 +21,25 @@ import { fileURLToPath } from "node:url";
 
 import { createQualityHooks, scrubCredentials } from "../quality-hooks.mjs";
 import { DISPLAY_REDACTION_NOTE_PREFIX } from "../quality-hooks-output-scrub.mjs";
+import { scrubBackgroundResults } from "../background-result-scrub.mjs";
 import { createSecretValueRedactor } from "../registered-value-redaction.mjs";
 import { RegisteredValueSources } from "../registered-value-sources.mjs";
 
 const REDACTION_TOKEN = "[redacted-credential]";
 const PEM_REDACTION_TOKEN = "[redacted-private-key]";
+
+test("opaque bearer diffs are scrubbed in tool and synthetic background output", () => {
+  const value = "fixture-only.part+value/opaque==";
+  const text = `<background-result>+ 'Bearer \x1b[31m${value}\x1b[0m'</background-result>`;
+  assertScrub(text, `<background-result>+ 'Bearer ${REDACTION_TOKEN}'</background-result>`, 1);
+  const human = { type: "text", text };
+  const completion = { ...human, synthetic: true, text: `${text} opaque-fixture` };
+  const redactor = { redactText: (input) => ({ text: input.replace("opaque-fixture", REDACTION_TOKEN) }) };
+  scrubBackgroundResults({ messages: [{ info: { role: "user" }, parts: [human, completion] }] }, redactor);
+  assert.ok(!completion.text.includes(value));
+  assert.ok(!completion.text.includes("opaque-fixture"));
+  assert.equal(human.text, text);
+});
 
 function assertScrub(input, expected, expectedCount) {
   const { scrubbed, count } = scrubCredentials(input);

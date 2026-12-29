@@ -10,6 +10,7 @@ import { connect } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { socketParent } from "./source-socket-fixture.mjs";
 import { createSourceAccessRuntime } from "../source-access-runtime.mjs";
 import { createShellEnvHook } from "../shell-env.mjs";
 import { canonicalReceiptPayload, sourceAccessBrokerMatches } from "../source-access-approval.mjs";
@@ -136,7 +137,7 @@ function contextRoundTrip(socketPath, query) {
 }
 
 test("source context transport returns only bounded metadata and sanitized failure", async () => {
-  const parent = join(homedir(), ".aidevops", ".agent-workspace", "tmp");
+  const parent = socketParent();
   mkdirSync(parent, { recursive: true });
   const directory = mkdtempSync(join(parent, "sc-"));
   const fixture = contextFixture();
@@ -155,7 +156,7 @@ test("source context transport returns only bounded metadata and sanitized failu
 });
 
 test("Python context probe uses kernel peer identity rather than a claimed PID", async () => {
-  const parent = join(homedir(), ".aidevops", ".agent-workspace", "tmp");
+  const parent = socketParent();
   mkdirSync(parent, { recursive: true });
   const root = mkdtempSync(join(parent, "sc-"));
   const directory = join(root, "p");
@@ -192,7 +193,7 @@ test("Python context probe uses kernel peer identity rather than a claimed PID",
 });
 
 test("runtime adapter uses fresh V1 SDK lookup, exact linked ownership and private lazy transport", async () => {
-  const parent = join(homedir(), ".aidevops", ".agent-workspace", "tmp");
+  const parent = socketParent();
   mkdirSync(parent, { recursive: true });
   const root = mkdtempSync(join(parent, "r"));
   const repo = join(root, "repo");

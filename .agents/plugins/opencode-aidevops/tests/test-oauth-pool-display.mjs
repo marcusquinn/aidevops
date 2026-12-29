@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2025-2026 Marcus Quinn
 
+import "./auth-fixture.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 

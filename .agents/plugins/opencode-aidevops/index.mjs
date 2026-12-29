@@ -39,6 +39,7 @@ import { enforceManagedMcpArtifactPath } from "./mcp-activation-tool.mjs";
 import { cleanupManagedWorkspacesBestEffort } from "./mcp-workspace-recovery.mjs";
 import { normalizeMcpArtifactPaths } from "./mcp-artifact-paths.mjs";
 import { createQualityHooks } from "./quality-hooks.mjs";
+import { scrubBackgroundResults } from "./background-result-scrub.mjs";
 import { releasePreEditSessionOwnership } from "./pre-edit-check-process.mjs";
 import { createPlaywriterSelectionGuard } from "./playwriter-selection-guard.mjs";
 import { createInstructionReminderCompactor } from "./instruction-reminders.mjs";
@@ -642,6 +643,7 @@ export async function AidevopsPlugin({ directory, client }) {
   // so corrections are applied to the final message list. Fail-open — errors
   // in any step must not block the message.
   const messagesTransformHook = async (input, output) => {
+    scrubBackgroundResults(output);
     // GH#37997: first, so replay and later hooks see the repaired history.
     compactionLoopGuard.transformMessages(input, output);
     await compactionInputReplay.inject(input, output);

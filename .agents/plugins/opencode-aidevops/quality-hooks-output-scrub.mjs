@@ -6,6 +6,7 @@
 import { parseStructuredText } from "./structured-text-parser.mjs";
 import { scrubEscapedNonStringCredentials } from "./escaped-credential-values.mjs";
 import { followingLineText, isCodeOrProseValue } from "./display-redaction.mjs";
+import { stripVTControlCharacters } from "node:util";
 
 export {
   appendDisplayRedactionNote,
@@ -155,7 +156,13 @@ function scrubPlainCredentials(text) {
   const pairScrubbed = redactGroupValues(NAME_VALUE_PAIR_PATTERN, escapedScrubbed.text, true);
   const urlScrubbed = redactGroupValues(URL_USERINFO_PATTERN, pairScrubbed.text, false);
   count += escapedScrubbed.count + pairScrubbed.count + urlScrubbed.count;
-  const namedScrubbed = urlScrubbed.text.replace(
+  // Match the entire bearer (including JWT dots, slashes and padding) before
+  // an assignment or prefix matcher can replace only the first segment.
+  const bearerScrubbed = urlScrubbed.text.replace(/\b(Bearer[ \t]+)[\w.~+/-]+=*/gi, (_match, scheme) => {
+    count++;
+    return `${scheme}${REDACTION_TOKEN}`;
+  });
+  const namedScrubbed = bearerScrubbed.replace(
     NAMED_CREDENTIAL_ASSIGNMENT_PATTERN,
     (match, boundary, name, separator, value, offset, source) => {
       const keep = !isSensitiveFieldName(name)
@@ -174,11 +181,13 @@ function scrubPlainCredentials(text) {
 }
 
 export function scrubCredentials(text) {
-  const parsed = parseStructuredText(text);
+  const plain = text.includes("\x1b") ? stripVTControlCharacters(text) : text;
+  const parsed = parseStructuredText(plain);
   const scrubbed = parsed && scrubValue(parsed.value);
-  return scrubbed?.count > 0
+  const result = scrubbed?.count > 0
     ? { scrubbed: parsed.stringify(scrubbed.value), count: scrubbed.count }
-    : scrubPlainCredentials(text);
+    : scrubPlainCredentials(plain);
+  return result.count ? result : { scrubbed: text, count: 0 };
 }
 
 function scrubValue(value) {

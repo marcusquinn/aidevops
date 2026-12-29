@@ -34,6 +34,7 @@ import {
 import { resolveSessionOwnedWorktreeRoot } from "./gpt-image-worktree.mjs";
 import { liveSupervisorRoots, processStartIdentity } from "./process-start-identity.mjs";
 import { defaultSecretValueRedactor } from "./registered-value-redaction.mjs";
+import { scrubCredentials } from "./quality-hooks-output-scrub.mjs";
 import { runtimeOwner } from "./runtime-owner.mjs";
 import { createOperationRecord } from "./bounded-operation-record.mjs";
 import { armCommandExitWatchdog, watchSupervisorExit } from "./exit-close-grace.mjs";
@@ -230,7 +231,8 @@ export class BoundedInteractiveOperationManager {
       // GH#32362: redact registered secret values from the complete capture
       // before storage, so later offset/limit windows cannot split a value.
       const captured = Buffer.concat(operation.output).toString("utf8");
-      operation.outputID = await this.recordOutput(this.secretRedactor.redactText(captured).text, {
+      const safe = scrubCredentials(this.secretRedactor.redactText(captured).text);
+      operation.outputID = await this.recordOutput(safe.scrubbed, {
         exitCode: operation.processExit,
         state: finalState,
         terminationCause: operation.terminationCause || null,
