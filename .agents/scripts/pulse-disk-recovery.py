@@ -17,6 +17,12 @@ from lib.opencode_v2_restart_io import (
 STATE = Path(os.environ.get("AIDEVOPS_LOG_DIR", Path.home() / ".aidevops/logs")) / "disk-recovery"
 
 
+def sweep_budget() -> int:
+    raw = os.environ.get("PULSE_SCRATCH_CLEANUP_MAX_SECONDS", "")
+    seconds = int(raw) if raw.isdecimal() and len(raw) <= 6 else 0
+    return min(seconds or 60, 300)
+
+
 def sweep(volume: str = "") -> None:
     """Share one nonblocking sweep with scheduled preflight. Never relax eligibility."""
     root = Path(os.environ.get("AIDEVOPS_TEMP_DIR", Path.home() / ".aidevops/.agent-workspace/tmp"))
@@ -37,14 +43,30 @@ def sweep(volume: str = "") -> None:
         if stamp.is_file() and not stamp.is_symlink() and 0 <= time.time() - stamp.stat().st_mtime < 60:
             print("[system-cleanup] skipped=recent")
             return
-        raw = os.environ.get("PULSE_SCRATCH_CLEANUP_MAX_SECONDS", "")
-        budget = int(raw) if raw.isdecimal() and 0 < len(raw) <= 6 and int(raw) else 60
         helper = Path(__file__).with_name("task-temp-helper.sh")
-        subprocess.run(["bash", str(helper), "cleanup", "--force", "--max-seconds", str(budget)],
+        subprocess.run(["bash", str(helper), "cleanup", "--force", "--max-seconds", str(sweep_budget())],
                        check=True, pass_fds=(fd,))
         write_text_atomic(stamp, "completed\n")
     finally:
         os.close(fd)
+
+
+def record_refusal(state: Path, advisory: Path, before: int, after: int) -> None:
+    previous = state.read_text(encoding="ascii").strip() if state.is_file() else ""
+    if previous == "notified":
+        return
+    if after > before:
+        write_text_atomic(state, "progress\n")
+        return
+    if previous != "stalled":
+        write_text_atomic(state, "stalled\n")
+        return
+    message = (f"Dispatch still blocked: {after} KiB free after repeated cleanup. "
+               "Run aidevops cleanup diagnose; review tool-owned caches before manual cleanup.")
+    if write_text_atomic(advisory, message + "\n"):
+        write_text_atomic(state, "notified\n")
+        emit_failure_toast(default_toast_dir(), "Disk recovery stalled", message)
+        print("[cleanup-worktrees-async] " + message)
 
 
 def report(volume: str, reason: str, before: str, after: str) -> None:
@@ -52,30 +74,14 @@ def report(volume: str, reason: str, before: str, after: str) -> None:
     device = os.stat(volume).st_dev
     state = STATE / f"blocked-{device}"
     advisory = default_advisories_dir() / f"disk-pressure-{device}.advisory"
+    if any(path.parent.is_symlink() or path.is_symlink() for path in (state, advisory)):
+        return
     if reason == "available":
         for path in (state, advisory):
-            if not path.parent.is_symlink() and not path.is_symlink() and path.is_file():
+            if path.is_file():
                 path.unlink()
-        return
-    if reason not in ("below-minimum-kb", "below-minimum-percent"):
-        return
-    if state.is_symlink() or STATE.is_symlink():
-        return
-    previous = state.read_text(encoding="ascii").strip() if state.is_file() else ""
-    if previous == "notified":
-        return
-    if int(after) > int(before):
-        write_text_atomic(state, "progress\n")
-        return
-    if previous != "stalled":
-        write_text_atomic(state, "stalled\n")
-        return
-    message = (f"Dispatch still blocked: {int(after)} KiB free after repeated cleanup. "
-               "Run aidevops cleanup diagnose; review tool-owned caches before manual cleanup.")
-    if write_text_atomic(advisory, message + "\n"):
-        write_text_atomic(state, "notified\n")
-        emit_failure_toast(default_toast_dir(), "Disk recovery stalled", message)
-        print("[cleanup-worktrees-async] " + message)
+    elif reason in ("below-minimum-kb", "below-minimum-percent"):
+        record_refusal(state, advisory, int(before), int(after))
 
 
 if __name__ == "__main__":
