@@ -54,12 +54,18 @@ _validator_file_is_node_related() {
 _validator_workspace_patterns() {
 	# pnpm keeps its authoritative workspace declaration outside package.json.
 	# Parse the standard block-list form without executing a package-manager script.
+	# A settings-only pnpm-workspace.yaml (no packages: key) is valid for a
+	# single-package pnpm project (GH#43809) and yields no workspace patterns.
 	if [[ -f pnpm-workspace.yaml ]]; then
 		local line="" pattern="" in_packages=0 count=0
 		while IFS= read -r line || [[ -n "$line" ]]; do
+			line="${line%$'\r'}"
 			if [[ "$line" =~ ^packages:[[:space:]]*(#.*)?$ ]]; then
 				in_packages=1
 				continue
+			elif [[ "$line" =~ ^packages:[[:space:]]*[^#[:space:]] ]]; then
+				print_error "[validators] unsupported pnpm workspace packages declaration"
+				return 1
 			fi
 			[[ "$in_packages" -eq 1 ]] || continue
 			[[ "$line" =~ ^[[:space:]]*(#.*)?$ ]] && continue
@@ -80,6 +86,9 @@ _validator_workspace_patterns() {
 				return 1
 			fi
 		done <pnpm-workspace.yaml
+		if [[ "$in_packages" -eq 0 ]]; then
+			return 0
+		fi
 		if [[ "$count" -eq 0 ]]; then
 			print_error "[validators] pnpm-workspace.yaml has no supported package patterns"
 			return 1

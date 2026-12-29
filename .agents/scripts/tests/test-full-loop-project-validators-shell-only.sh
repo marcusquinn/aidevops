@@ -830,6 +830,89 @@ else
 	print_result "shared changes without check-capable scopes fail closed" 1 "rc=${no_checks_rc}"
 fi
 
+# GH#43809: a settings-only pnpm-workspace.yaml (no packages: key) behaves as a
+# single-package project, while empty or inline packages: declarations fail closed.
+PNPM_SETTINGS_REPO="${TEST_ROOT}/pnpm-settings-only"
+make_repo "$PNPM_SETTINGS_REPO"
+NPM_CALL_LOG="${TEST_ROOT}/pnpm-settings-root.log"
+export NPM_CALL_LOG NPM_FAKE_RC=0
+(
+	cd "$PNPM_SETTINGS_REPO" || exit 1
+	printf '%s\n' 'lockfileVersion: 9.0' >pnpm-lock.yaml
+	cat >pnpm-workspace.yaml <<'EOF'
+allowBuilds:
+  cypress: true
+EOF
+	printf '%s\n' 'export const ok = true;' >index.ts
+	git add pnpm-lock.yaml pnpm-workspace.yaml index.ts
+	git -c user.name='Test User' -c user.email='test@example.invalid' commit -qm 'add settings-only pnpm-workspace.yaml'
+	PATH="${FAKE_BIN}:$PATH" _run_project_validators 0
+) 2>"${TEST_ROOT}/pnpm-settings-root.err"
+pnpm_settings_rc=$?
+if [[ "$pnpm_settings_rc" -eq 0 && $(wc -l <"$NPM_CALL_LOG") -eq 1 ]] &&
+	grep -q '/pnpm-settings-only|run typecheck' "$NPM_CALL_LOG"; then
+	print_result "settings-only pnpm-workspace.yaml runs root scope checks" 0
+else
+	print_result "settings-only pnpm-workspace.yaml runs root scope checks" 1 "rc=${pnpm_settings_rc}"
+fi
+
+NPM_CALL_LOG="${TEST_ROOT}/pnpm-settings-noscripts.log"
+export NPM_CALL_LOG NPM_FAKE_RC=0
+(
+	cd "$PNPM_SETTINGS_REPO" || exit 1
+	printf '%s\n' '{"name":"settings-only","private":true}' >package.json
+	git add package.json
+	git -c user.name='Test User' -c user.email='test@example.invalid' commit -qm 'remove root scripts'
+	PATH="${FAKE_BIN}:$PATH" _run_project_validators 0
+) 2>"${TEST_ROOT}/pnpm-settings-noscripts.err"
+pnpm_noscripts_rc=$?
+if [[ "$pnpm_noscripts_rc" -eq 0 && ! -s "$NPM_CALL_LOG" ]]; then
+	print_result "settings-only pnpm-workspace.yaml without root scripts skips validators" 0
+else
+	print_result "settings-only pnpm-workspace.yaml without root scripts skips validators" 1 "rc=${pnpm_noscripts_rc}"
+fi
+
+NPM_CALL_LOG="${TEST_ROOT}/pnpm-empty-packages.log"
+export NPM_CALL_LOG NPM_FAKE_RC=0
+(
+	cd "$PNPM_SETTINGS_REPO" || exit 1
+	cat >pnpm-workspace.yaml <<'EOF'
+packages:
+allowBuilds:
+  cypress: true
+EOF
+	git add pnpm-workspace.yaml
+	git -c user.name='Test User' -c user.email='test@example.invalid' commit -qm 'empty packages block'
+	PATH="${FAKE_BIN}:$PATH" _run_project_validators 0
+) 2>"${TEST_ROOT}/pnpm-empty-packages.err"
+pnpm_empty_rc=$?
+if [[ "$pnpm_empty_rc" -ne 0 && ! -s "$NPM_CALL_LOG" ]] &&
+	grep -q 'pnpm-workspace.yaml has no supported package patterns' "${TEST_ROOT}/pnpm-empty-packages.err"; then
+	print_result "empty packages block in pnpm-workspace.yaml still fails closed" 0
+else
+	print_result "empty packages block in pnpm-workspace.yaml still fails closed" 1 "rc=${pnpm_empty_rc}"
+fi
+
+for inline_decl in "packages: ['packages/*']" "packages: []"; do
+	NPM_CALL_LOG="${TEST_ROOT}/pnpm-inline-packages.log"
+	: >"$NPM_CALL_LOG"
+	export NPM_CALL_LOG NPM_FAKE_RC=0
+	(
+		cd "$PNPM_SETTINGS_REPO" || exit 1
+		printf '%s\n' "$inline_decl" >pnpm-workspace.yaml
+		git add pnpm-workspace.yaml
+		git -c user.name='Test User' -c user.email='test@example.invalid' commit -qm "inline ${inline_decl}"
+		PATH="${FAKE_BIN}:$PATH" _run_project_validators 0
+	) 2>"${TEST_ROOT}/pnpm-inline-packages.err"
+	pnpm_inline_rc=$?
+	if [[ "$pnpm_inline_rc" -ne 0 && ! -s "$NPM_CALL_LOG" ]] &&
+		grep -q 'unsupported pnpm workspace packages declaration' "${TEST_ROOT}/pnpm-inline-packages.err"; then
+		print_result "inline ${inline_decl} still fails closed" 0
+	else
+		print_result "inline ${inline_decl} still fails closed" 1 "rc=${pnpm_inline_rc}"
+	fi
+done
+
 # A locked workspace in a fresh worktree installs once, then reuses its
 # installed lock marker. Install failures are environment failures, not tests.
 LOCK_REPO="${TEST_ROOT}/locked-workspace"
