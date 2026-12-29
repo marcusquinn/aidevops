@@ -9,6 +9,9 @@ import { fileURLToPath } from "node:url";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { OpenCodeClient, messageText, toolRunning } from "../scripts/chat-agent-opencode.mjs";
+import { generation } from "../scripts/chat-agent-generation.mjs";
+import { decision, evidenceStart } from "../scripts/chat-agent-monitor.mjs";
+import { idle, planUpgrade, serializedUpgrade, serverIdle } from "../scripts/chat-agent-upgrade.mjs";
 
 async function fixture(t, routes) {
   const calls = [];
@@ -75,6 +78,67 @@ test("V2 queues turns and adapts newest-first messages and session-scoped decisi
   assert.deepEqual(calls[6].body, { text: "context\n\nturn", delivery: "queue" });
   assert.deepEqual(calls[11].body, { decision: "once" });
   assert.equal(await client.getSession("missing"), null);
+  assert.equal(await serverIdle(client), false);
+  routes["GET /api/session/active"] = { data: [] };
+  assert.equal(await serverIdle(client), false);
+  routes["GET /api/session/active"] = { data: {} };
+  assert.equal(await serverIdle(client), true);
+});
+
+test("role identity ignores release churn and isolates prompt, sandbox and plugin changes", () => {
+  const code = { launcher: "helper", modules: "bridge", version: "1.2.3", plugin: "old" };
+  const profile = { opencode: { port: 8010, model: "model" } };
+  const loaded = generation(code, profile, "v2", "prompt");
+  const plan = (change, config, prompt, adapter) =>
+    planUpgrade(loaded, loaded, generation({ ...code, ...change }, config || profile, "v2", prompt || "prompt"), adapter);
+  const noop = { bridge: false, server: false };
+  assert.deepEqual(plan({ version: "1.2.4" }), noop);
+  assert.deepEqual(plan({ modules: "new" }), { ...noop, bridge: true });
+  assert.deepEqual(plan({}, profile, "changed"), { ...noop, bridge: true });
+  assert.deepEqual(plan({}, { ...profile, sandbox: { enabled: true } }), { ...noop, server: true });
+  assert.deepEqual(plan({}, { opencode: { port: 8011 } }), { manual: true });
+  assert.deepEqual(plan({ plugin: "new" }, profile, "prompt", "pending"), noop);
+  assert.deepEqual(plan({ plugin: "new" }, profile, "prompt", "verified"), noop);
+  assert.deepEqual(plan({ plugin: "new" }, profile, "prompt", "stale"), { ...noop, server: true });
+  assert.deepEqual(plan({ launcher: "new" }), { bridge: true, server: true });
+  const nextLaunch = generation(code, profile, "v1", "prompt");
+  assert.deepEqual(planUpgrade(loaded, loaded, nextLaunch), { manual: true });
+  const prior = { target: code.version, plugin: "old", since: 1 };
+  assert.equal(evidenceStart(code, prior), 1);
+  assert.ok(evidenceStart({ ...code, plugin: "new" }, prior) > 1);
+});
+
+test("maintenance never consumes a turn or queue and does not hand off after failed server health", async (t) => {
+  const directory = await mkdtemp(`${process.env.AIDEVOPS_TEMP_DIR || tmpdir()}/chat-roll-`);
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const { url } = await fixture(t, { "GET /api/info": { version: "2.6.7" }, "GET /api/session/active": { data: {} } });
+  const state = { rooms: { room: { sessionId: "ses_a", deliveredId: 29 } }, turns: { room: {} }, queue: { room: [{}] } };
+  const events = [];
+  const host = {
+    client: new OpenCodeClient({ url }), ready: () => idle(state), current: () => true,
+    pause: (value) => events.push(value ? "pause" : "resume"), save: () => events.push("saved"),
+    beforeRestart: () => events.push("attempted"), replaceServer: async () => false,
+  };
+  const both = { server: true, bridge: true };
+  const roll = () => serializedUpgrade(directory, host, both);
+  assert.equal(await roll(), "deferred:busy");
+  delete state.turns.room;
+  assert.equal(await roll(), "deferred:busy");
+  assert.deepEqual(events, []);
+  state.queue.room = [];
+  assert.equal(await roll(), "failed:server");
+  assert.deepEqual(events, ["pause", "saved", "attempted", "resume"]);
+  assert.equal(decision(both, "v2", { key: "v1" }), "pending:stable");
+  assert.equal(decision(both, "v2", { key: "v2", attempt: "v2" }), "failed:server");
+  const previous = { key: "v2", bridgeAttempt: "v2" };
+  assert.equal(decision({ bridge: true }, "v2", previous), "failed:bridge");
+  assert.equal(decision({ bridge: false }, "v2", previous), "current");
+  host.replaceServer = async () => {
+    assert.equal(await roll(), "deferred:other-profile");
+    return true;
+  };
+  assert.equal(await roll(), "replacing:bridge");
+  assert.deepEqual(state.rooms.room, { sessionId: "ses_a", deliveredId: 29 });
 });
 
 test("V2 terminal events prevent partial text being delivered as a successful answer", async (t) => {

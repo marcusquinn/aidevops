@@ -12,7 +12,7 @@
 #   chat-agent-helper.sh install <profile>            # Install + start launchd jobs
 #   chat-agent-helper.sh uninstall <profile>          # Stop + remove launchd jobs (keeps state)
 #   chat-agent-helper.sh start|stop|restart <profile> [server|bridge]
-#   chat-agent-helper.sh status [profile]             # Jobs, health, heartbeat, in-flight turns
+#   chat-agent-helper.sh status [profile]             # Jobs, health, upgrades, adapter, turns
 #   chat-agent-helper.sh rooms <profile>              # Channel -> session map
 #   chat-agent-helper.sh migrate-sessions <profile> [--dry-run] [--source PATH] [--include-children|--no-children]
 #   chat-agent-helper.sh attach <profile> <room-text> # Print the command to open a channel's session
@@ -297,6 +297,10 @@ cmd_run_server() {
 	pwfile="$(_password_file "$profile")"
 	[[ -n "$port" && -d "$workdir" ]] || _die "opencode.port and an existing opencode.workdir are required"
 	mkdir -p "$data"
+	if [[ -f "$SCRIPT_DIR/chat-agent-generation.mjs" ]]; then
+		node "$SCRIPT_DIR/chat-agent-generation.mjs" --stamp-server "$$" "$(_config_file "$profile")" "$data" "$(_runtime "$profile")" ||
+			print_warning "Unable to record server generation"
+	fi
 	if [[ ! -s "$pwfile" ]]; then
 		(umask 077 && openssl rand -hex 24 >"$pwfile")
 	fi
@@ -375,7 +379,11 @@ _bridge_env() {
 cmd_run_bridge() {
 	local profile="$1"
 	_bridge_env "$profile"
-	exec node "${SCRIPT_DIR}/chat-agent-bridge.mjs" --config "$(_data_dir "$profile")/runtime.json"
+	local -a args=(--config "$(_data_dir "$profile")/runtime.json")
+	if [[ "$SCRIPT_DIR" == "$HOME/.aidevops/agents/scripts" ]]; then
+		args+=(--managed-profile "$(_config_file "$profile")")
+	fi
+	exec node "${SCRIPT_DIR}/chat-agent-bridge.mjs" "${args[@]}"
 }
 
 # post <profile> <channel> <file|->: post as the agent account (handoffs, announcements).
@@ -586,14 +594,26 @@ cmd_status() {
 		print_info "no chat-agent profiles configured"
 		return 0
 	}
-	local p data hb age health
+	local p data hb age health bridge_job server_job
 	for p in "${profiles[@]}"; do
 		data="$(_data_dir "$p")"
 		printf '%s\n' "== ${p}"
-		printf '  server: %s\n' "$(_job_state "$(_label "$p" server)")"
-		printf '  bridge: %s\n' "$(_job_state "$(_label "$p" bridge)")"
+		server_job="$(_job_state "$(_label "$p" server)")"
+		bridge_job="$(_job_state "$(_label "$p" bridge)")"
+		printf '  server: %s\n' "$server_job"
+		printf '  bridge: %s\n' "$bridge_job"
 		health="$(_server_health "$p")"
 		printf '  opencode: %s\n' "${health:-unreachable}"
+		if [[ -f "$data/upgrade.json" ]]; then
+			jq -r --arg bridge "${bridge_job##* }" --arg server "${server_job##* }" '
+				if (.pid|tostring) != $bridge or (.serverPid and (.serverPid|tostring) != $server) then
+					"  upgrade: stale process receipt"
+				else "  upgrade: \(.status) (loaded \(.loaded), target \(.target // "unknown"))",
+					"  adapter: \(.adapter // "unknown") \(.observed // "")"
+				end' "$data/upgrade.json" || print_warning "Invalid upgrade receipt"
+		else
+			printf '  upgrade: untracked (waiting for managed bridge startup)\n'
+		fi
 		hb="${data}/heartbeat"
 		if [[ -f "$hb" ]]; then
 			age=$((($(date +%s) * 1000 - $(<"$hb")) / 1000))
